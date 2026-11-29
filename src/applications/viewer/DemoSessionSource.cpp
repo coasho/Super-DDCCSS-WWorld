@@ -111,8 +111,9 @@ void DemoSessionSource::syncMissionGui(ui::MissionGui& gui,
                                        const std::string& followType,
                                        const sim::VehicleState* target,
                                        const ipc::TacticalOverlayFrameV1* tactical,
-                                       double simTime) {
-    gui.updateReplay(tactical, target, selectedSlot, followName, followType, simTime);
+                                       double simTime,
+                                       const ipc::AvionicsShowcaseFrameV1* avionics) {
+    gui.updateReplay(tactical, target, selectedSlot, followName, followType, simTime, avionics);
 }
 
 void DemoSessionSource::syncWeaponDiagnostics(ui::WeaponDiagnosticsGui& gui,

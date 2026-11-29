@@ -2,6 +2,7 @@
 
 #include "contracts/world_stream/WorldLayout.h"
 #include "contracts/world_stream/SnapshotBatch.h"
+#include "visualization/ui/DebriefTimeline.h"
 #include "visualization/ui/ViewerControls.h"
 
 #include <vsg/all.h>
@@ -98,6 +99,9 @@ public:
     static void projectLabel(const vsg::dvec3& posEcef, const vsg::dmat4& view, const vsg::dmat4& proj,
                              std::uint32_t width, std::uint32_t height, Label& out) noexcept;
     void setLabels(std::vector<Label> labels) { labels_ = std::move(labels); }
+    void setDebriefEvents(std::vector<DebriefEvent> events) { debriefEvents_ = std::move(events); }
+    void setEngineeringSummary(std::string summary) { engineeringSummary_ = std::move(summary); }
+    void setAgentVisibleMask(std::vector<unsigned char> mask) { agentVisibleMask_ = std::move(mask); }
 
     void record(vsg::CommandBuffer&) const override;
 
@@ -114,6 +118,9 @@ private:
     std::string aircraft_;
     const sim::SnapshotBatch* batch_ = nullptr;
     std::vector<Label> labels_;
+    std::vector<DebriefEvent> debriefEvents_;
+    std::string engineeringSummary_;
+    std::vector<unsigned char> agentVisibleMask_;
     Source source_;
     std::vector<VehicleMeta> vehicles_;
     const std::vector<ipc::FlightStatus>* status_ = nullptr;

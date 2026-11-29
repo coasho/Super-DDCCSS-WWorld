@@ -5,10 +5,12 @@
 // mirroring, recording playback, and demo mode share one uniform frame pipeline.
 
 #include "applications/viewer/SessionSnapshot.h"
+#include "visualization/ui/DebriefTimeline.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace fsim::ipc {
 class WorldMirror;
@@ -43,7 +45,8 @@ public:
                                 const std::string& followType,
                                 const sim::VehicleState* target,
                                 const ipc::TacticalOverlayFrameV1* tactical,
-                                double simTime) = 0;
+                                double simTime,
+                                const ipc::AvionicsShowcaseFrameV1* avionics = nullptr) = 0;
 
     /// Feed referee WeaponDiagnosticsGui using live or bound-replay native capture.
     virtual void syncWeaponDiagnostics(ui::WeaponDiagnosticsGui& gui,
@@ -52,6 +55,12 @@ public:
 
     /// Optional read-only access to the active live WorldMirror (nullptr for Replay / Demo / detached).
     virtual const ipc::WorldMirror* liveMirror() const noexcept { return nullptr; }
+
+    /// Optional chronological Tacview-grade debrief timeline events (populated by ReplaySessionSource).
+    virtual const std::vector<ui::DebriefEvent>& debriefEvents() const noexcept {
+        static const std::vector<ui::DebriefEvent> kEmpty;
+        return kEmpty;
+    }
 
     /// Optional initial-frame seed right after scene compilation (used by Demo to start moving cleanly).
     virtual void onSceneReady(bool initialPaused) { (void)initialPaused; }

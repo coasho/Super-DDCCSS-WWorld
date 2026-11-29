@@ -322,6 +322,7 @@ World::World(const WorldOptions& options)
 World::~World() {
     stopStandbyPreloader();
     stopClutterPool();
+    avionicsRecorder_.close();
     tacticalRecorder_.close();
     combatVfxRecorder_.close();
     debrisRecorder_.close();
@@ -4013,6 +4014,7 @@ void World::step(unsigned n) {
                 publisher_->setDebris(collectDebrisFrame());
                 publisher_->setCombatVfx(collectCombatVfxFrame());
                 publisher_->setTacticalOverlay(collectTacticalOverlayFrame());
+                publisher_->setAvionicsShowcase(collectAvionicsShowcaseFrame());
                 if (publisher_->publish(simTime_, Span<const sim::VehicleState>(pubStates), Span<const sim::ControlInputs>(poolInputs_), false,
                                         Span<const ipc::FlightStatus>(poolStatus_),collectWeaponControls()))
                     {publishMission();publishWeaponDiagnosticsV1();}
@@ -4033,6 +4035,7 @@ void World::publishNow() {
     publisher_->setDebris(collectDebrisFrame());
     publisher_->setCombatVfx(collectCombatVfxFrame());
     publisher_->setTacticalOverlay(collectTacticalOverlayFrame());
+    publisher_->setAvionicsShowcase(collectAvionicsShowcaseFrame());
     publisher_->publish(simTime_, Span<const sim::VehicleState>(pubStates), Span<const sim::ControlInputs>(poolInputs_), true, Span<const ipc::FlightStatus>(poolStatus_),collectWeaponControls());
     publishMission();
     publishWeaponDiagnosticsV1();
@@ -4925,6 +4928,14 @@ void World::recordFrame() {
         if (!tacticalRecorder_.isOpen() && !options_.recordPath.empty())
             tacticalRecorder_.open(options_.recordPath.string() + ".tact");
         if (tacticalRecorder_.isOpen()) tacticalRecorder_.write(tactFrame);
+    }
+    // Optional companion .m15 sidecar (VIS-M15): lazy-opened for Live+Replay avionics/X-Ray/kill-cam parity.
+    const auto avFrame = collectAvionicsShowcaseFrame();
+    const bool wantAvSidecar = !avFrame.empty() || avionicsRecorder_.isOpen();
+    if (wantAvSidecar) {
+        if (!avionicsRecorder_.isOpen() && !options_.recordPath.empty())
+            avionicsRecorder_.open(options_.recordPath.string() + ".m15");
+        if (avionicsRecorder_.isOpen()) avionicsRecorder_.write(avFrame);
     }
 }
 

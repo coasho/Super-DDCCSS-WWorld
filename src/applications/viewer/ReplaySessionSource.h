@@ -10,6 +10,7 @@
 #include "foundation/transport/DebrisSegmentV1.h"
 #include "foundation/transport/Recording.h"
 #include "foundation/transport/TacticalOverlaySegmentV1.h"
+#include "foundation/transport/AvionicsShowcaseSegmentV1.h"
 #include "foundation/transport/WeaponDiagnosticCaptureBindingV1.h"
 #include "visualization/scene/Interpolator.h"
 
@@ -48,7 +49,8 @@ public:
                         const std::string& followType,
                         const sim::VehicleState* target,
                         const ipc::TacticalOverlayFrameV1* tactical,
-                        double simTime) override;
+                        double simTime,
+                        const ipc::AvionicsShowcaseFrameV1* avionics = nullptr) override;
 
     void syncWeaponDiagnostics(ui::WeaponDiagnosticsGui& gui,
                                int selectedSlot,
@@ -57,11 +59,13 @@ public:
     double currentReplayTime() const noexcept { return replayTime_; }
     std::size_t currentFrameIndex() const noexcept { return replayFrame_; }
     bool empty() const noexcept { return recording_.frames().empty(); }
+    const std::vector<ui::DebriefEvent>& debriefEvents() const noexcept override { return debriefEvents_; }
 
 private:
     static constexpr std::size_t kNoFrame = static_cast<std::size_t>(-1);
 
     void initBuffers();
+    void rebuildDebriefTimeline();
     void resetPlayback(double toTime, SessionResetReason reason, SessionFrame& out);
     std::vector<ms::WeaponControlSnapshotV1> filterRecordedWeaponControls(const ipc::Recording::Frame& frame) const;
 
@@ -70,6 +74,7 @@ private:
     ipc::DebrisReplayV1 debrisReplay_;
     ipc::CombatVfxReplayV1 combatVfxReplay_;
     ipc::TacticalOverlayReplayV1 tacticalReplay_;
+    ipc::AvionicsShowcaseReplayV1 avionicsReplay_;
     std::unique_ptr<ipc::BoundWeaponDiagnosticsReplayV1> weaponDiagnosticsReplay_;
     bool weaponDiagnosticsLoaded_ = false;
     std::unique_ptr<ipc::WeaponDiagnosticFrameV1> weaponDiagnosticsScratch_;
@@ -95,6 +100,8 @@ private:
     ipc::DebrisFrameV1 activeDebrisFrame_;
     ipc::CombatVfxFrameV1 activeCombatVfxFrame_;
     ipc::TacticalOverlayFrameV1 activeTacticalFrame_;
+    ipc::AvionicsShowcaseFrameV1 activeAvionicsFrame_;
+    std::vector<ui::DebriefEvent> debriefEvents_;
 };
 
 } // namespace fsim::app

@@ -14,6 +14,21 @@ inline constexpr std::uint32_t kOverlayWeapons = 1u << 4; ///< 5-D launchZoneV2 
 inline constexpr std::uint32_t kOverlaySwaths  = 1u << 5; ///< SAR spotlight footprints & Weather radar reflectivity swaths
 inline constexpr std::uint32_t kOverlayAll     = 0x3Fu;
 
+// VIS-M15 toggleable 3-D Engineering Showcase overlay bitmask (0 = OFF, 0.0 ms cost).
+inline constexpr std::uint32_t kEngRcsLoaded = 1u << 0; ///< 3-D RCS polar lobe shell with carried stores (B-37)
+inline constexpr std::uint32_t kEngRcsClean  = 1u << 1; ///< 3-D RCS polar lobe shell for clean airframe (B-37 comparison)
+inline constexpr std::uint32_t kEngXRay      = 1u << 2; ///< Translucent airframe X-Ray cutaway (tanks, engines, crew, CG B-33, fins)
+inline constexpr std::uint32_t kEngKillCam   = 1u << 3; ///< Terminal Kill-Cam 3-D overlay (FragmentFieldV1, Kingery-Bulmash, THOR)
+inline constexpr std::uint32_t kEngAll       = 0x0Fu;
+
+// VIS-M15 Dual-Reality Fog-of-War perspective mode.
+enum class FogOfWarMode : int {
+    RefereeTruth = 0,    ///< Full referee truth 3-D scene (default)
+    AgentFogOfWar = 1,   ///< Strict Agent perception only (truth == 0; enemy truth slots & IDs hidden)
+    SplitComparison = 2, ///< Synchronized side-by-side Truth | Strict Agent tactical comparison overlay
+};
+inline constexpr int kFogOfWarModeCount = 3;
+
 // Scheme 3 Role-Based Workspace Presets & Extensible Plugin Panel Masks.
 enum class WorkspacePreset : int {
     Clean = 0,    ///< Pure spectator: frameless top bar only (ZERO right/left panels, radar NOT forced)
@@ -22,17 +37,22 @@ enum class WorkspacePreset : int {
     Weapon = 3,   ///< Weapons & guidance: Airborne Radar + Own DLZ/Stores + 6-DOF Aero + Fleet
     Flight = 4,   ///< Flight dynamics: 6-DOF Aero/Propulsion + Own Links/Fusion + Fleet (no forced radar)
     Custom = 5,   ///< User-selected custom plugin combination (radar freely toggleable)
+    Avionics = 6, ///< VIS-M15 Full Avionics Showcase: Radar + R-D + 360 RWR + EO/IR + HSD/SMS + Fleet
 };
-inline constexpr int kWorkspacePresetCount = 6;
+inline constexpr int kWorkspacePresetCount = 7;
 
-inline constexpr std::uint32_t kPanelRadar   = 1u << 0; ///< Airborne Radar B-Scope / PPI (optional, radar aircraft only)
-inline constexpr std::uint32_t kPanelSignal  = 1u << 1; ///< Native Signal-Level Range-Doppler (strictly real MissionRangeDoppler)
-inline constexpr std::uint32_t kPanelEw      = 1u << 2; ///< Own-Platform EA Transmitter & Own RWR/ESM Intercepts (zero truth peeking)
-inline constexpr std::uint32_t kPanelWeapon  = 1u << 3; ///< Own Fire-Control 5-D DLZ / LCOS / CCIP & Mounted Stores
-inline constexpr std::uint32_t kPanelAero    = 1u << 4; ///< Own 6-DOF Aerodynamics, Flight Controls & up to 8-Engine / Rotor Propulsion
-inline constexpr std::uint32_t kPanelComms   = 1u << 5; ///< Own Link 16 / C2 / Mode 5 IFF / PNT & Native Multi-Sensor Fusion
-inline constexpr std::uint32_t kPanelFleet   = 1u << 6; ///< Bottom-left Fleet roster & focus selector
-inline constexpr std::uint32_t kPanelAll     = 0x7Fu;
+inline constexpr std::uint32_t kPanelRadar     = 1u << 0;  ///< Airborne Radar B-Scope / PPI (optional, radar aircraft only)
+inline constexpr std::uint32_t kPanelSignal    = 1u << 1;  ///< Native Signal-Level Range-Doppler (strictly real MissionRangeDoppler / .m15)
+inline constexpr std::uint32_t kPanelEw        = 1u << 2;  ///< Own-Platform EA Transmitter & 360° Polar RWR/ESM Threat Ring
+inline constexpr std::uint32_t kPanelWeapon    = 1u << 3;  ///< Own Fire-Control 5-D DLZ / LCOS / CCIP & Mounted Stores
+inline constexpr std::uint32_t kPanelAero      = 1u << 4;  ///< Own 6-DOF Aerodynamics, Flight Controls & up to 8-Engine / Rotor Propulsion
+inline constexpr std::uint32_t kPanelComms     = 1u << 5;  ///< Own Link 16 / C2 / Mode 5 IFF / PNT & Native Multi-Sensor Fusion
+inline constexpr std::uint32_t kPanelFleet     = 1u << 6;  ///< Bottom-left Fleet roster & focus selector
+inline constexpr std::uint32_t kPanelEoir      = 1u << 7;  ///< VIS-M15 EO/IR / EOTS / IRST Targeting Pod FLIR MFD (White-Hot / Black-Hot + LRF)
+inline constexpr std::uint32_t kPanelSeekerPip = 1u << 8;  ///< VIS-M15 Live Missile Seeker-Head Terminal PiP (thermal focal plane / RF R-D)
+inline constexpr std::uint32_t kPanelSarWx     = 1u << 9;  ///< VIS-M15 SAR Spotlight, Weather dBZ Sweep & Terrain Clearance Profile MFD
+inline constexpr std::uint32_t kPanelHsdSms    = 1u << 10; ///< VIS-M15 HSD Situation Display & SMS Stores / Gun Magazine / Live Mass & CG (B-33)
+inline constexpr std::uint32_t kPanelAll       = 0x7FFu;
 
 /// Resolve the active plugin panel bitmask for a workspace preset.
 /// Note: Airborne Radar is a normal toggleable plugin (never forced in Clean, Flight, or Custom).
@@ -44,6 +64,7 @@ inline constexpr std::uint32_t panelsForWorkspace(WorkspacePreset preset, std::u
     case WorkspacePreset::Weapon:   return kPanelRadar | kPanelWeapon | kPanelAero | kPanelFleet;
     case WorkspacePreset::Flight:   return kPanelAero | kPanelComms | kPanelFleet;
     case WorkspacePreset::Custom:   return customMask;
+    case WorkspacePreset::Avionics: return kPanelRadar | kPanelSignal | kPanelEw | kPanelEoir | kPanelHsdSms | kPanelFleet;
     }
     return kPanelRadar | kPanelSignal | kPanelFleet;
 }
@@ -68,6 +89,11 @@ struct ViewerControls {
     std::atomic<bool> cameraReset{false};
     // VIS-M14 Tactical/EMSO 3-D overlay controls (toggled via MonitorGui or --overlays).
     std::atomic<std::uint32_t> tacticalOverlayMask{0u}; ///< bitmask of kOverlay* (default 0 = OFF)
+    // VIS-M15 Showcase controls (all default OFF / Truth / 1.0x for zero overhead when unused).
+    std::atomic<int> fogOfWarMode{static_cast<int>(FogOfWarMode::RefereeTruth)}; ///< 0=Truth, 1=Agent Fog-of-War, 2=Split Truth|Agent
+    std::atomic<bool> eoirBlackHot{false}; ///< EO/IR FLIR polarity: false = White-Hot, true = Black-Hot
+    std::atomic<std::uint32_t> engineeringOverlayMask{0u}; ///< bitmask of kEng* (0 = OFF, 0.0 ms)
+    std::atomic<float> replaySpeed{1.0f}; ///< Replay-only playback speed [0.05..2.0]; strictly ignored in live 1x mirror
     // Smooth feathered cloud clearance above the bounding region formed by all active entities (prevents distant cloud occlusion).
     std::atomic<bool> clearCloudsAboveEntities{false};
     // Scheme 3 extensible workspace, plugin panel, and panel size controls.

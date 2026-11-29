@@ -31,7 +31,10 @@ bool ViewerPrefs::operator==(const ViewerPrefs& o) const noexcept {
            customPanelMask == o.customPanelMask &&
            nearlyEqual(panelScale, o.panelScale, 1e-3) &&
            nearlyEqual(rightDockWidthPx, o.rightDockWidthPx, 0.25) &&
-           nearlyEqual(solarLocalHours, o.solarLocalHours, 1e-3);
+           nearlyEqual(solarLocalHours, o.solarLocalHours, 1e-3) &&
+           fogOfWarMode == o.fogOfWarMode &&
+           eoirBlackHot == o.eoirBlackHot &&
+           engineeringOverlayMask == o.engineeringOverlayMask;
 }
 
 ViewerPrefs sanitizeViewerPrefs(ViewerPrefs p) noexcept {
@@ -41,6 +44,8 @@ ViewerPrefs sanitizeViewerPrefs(ViewerPrefs p) noexcept {
     p.customPanelMask &= kPanelAll;
     p.panelScale = std::isfinite(p.panelScale) ? std::clamp(p.panelScale, 0.75f, 1.35f) : 1.0f;
     p.rightDockWidthPx = std::isfinite(p.rightDockWidthPx) ? std::clamp(p.rightDockWidthPx, 280.0f, 520.0f) : 370.0f;
+    p.fogOfWarMode = std::clamp(p.fogOfWarMode, 0, kFogOfWarModeCount - 1);
+    p.engineeringOverlayMask &= kEngAll;
     if (!std::isfinite(p.solarLocalHours)) {
         p.solarLocalHours = 13.5;
     } else if (p.solarLocalHours < 0.0) {
@@ -63,6 +68,9 @@ ViewerPrefs captureViewerPrefs(const ViewerControls& controls, double fallbackSo
     p.customPanelMask = controls.customPanelMask.load(std::memory_order_relaxed);
     p.panelScale = controls.panelScale.load(std::memory_order_relaxed);
     p.rightDockWidthPx = controls.rightDockWidthPx.load(std::memory_order_relaxed);
+    p.fogOfWarMode = controls.fogOfWarMode.load(std::memory_order_relaxed);
+    p.eoirBlackHot = controls.eoirBlackHot.load(std::memory_order_relaxed);
+    p.engineeringOverlayMask = controls.engineeringOverlayMask.load(std::memory_order_relaxed);
     const double rawSolar = controls.solarLocalHours.load(std::memory_order_relaxed);
     p.solarLocalHours = (rawSolar <= -1.5) ? fallbackSolarHours : rawSolar;
     return sanitizeViewerPrefs(p);
@@ -79,6 +87,9 @@ void applyViewerPrefs(const ViewerPrefs& prefs, ViewerControls& controls) noexce
     controls.customPanelMask.store(s.customPanelMask, std::memory_order_relaxed);
     controls.panelScale.store(s.panelScale, std::memory_order_relaxed);
     controls.rightDockWidthPx.store(s.rightDockWidthPx, std::memory_order_relaxed);
+    controls.fogOfWarMode.store(s.fogOfWarMode, std::memory_order_relaxed);
+    controls.eoirBlackHot.store(s.eoirBlackHot, std::memory_order_relaxed);
+    controls.engineeringOverlayMask.store(s.engineeringOverlayMask, std::memory_order_relaxed);
     controls.solarLocalHours.store(s.solarLocalHours, std::memory_order_relaxed);
 }
 
@@ -115,6 +126,12 @@ bool loadViewerPrefs(const std::filesystem::path& path, ViewerPrefs& out) noexce
             p.rightDockWidthPx = static_cast<float>(doc.number("rightDockWidthPx", p.rightDockWidthPx));
         }
         if (doc.has("solarLocalHours")) p.solarLocalHours = doc.number("solarLocalHours", p.solarLocalHours);
+        if (doc.has("fogOfWarMode")) p.fogOfWarMode = static_cast<int>(std::llround(doc.number("fogOfWarMode", p.fogOfWarMode)));
+        if (doc.has("eoirBlackHot")) p.eoirBlackHot = doc.boolean("eoirBlackHot", p.eoirBlackHot);
+        if (doc.has("engineeringOverlayMask")) {
+            const double v = doc.number("engineeringOverlayMask", static_cast<double>(p.engineeringOverlayMask));
+            if (std::isfinite(v) && v >= 0.0) p.engineeringOverlayMask = static_cast<std::uint32_t>(std::llround(v));
+        }
 
         out = sanitizeViewerPrefs(p);
         return true;
@@ -133,7 +150,7 @@ bool saveViewerPrefs(const std::filesystem::path& path, const ViewerPrefs& prefs
         std::error_code ec;
         if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
 
-        char buf[640];
+        char buf[896];
         const int n = std::snprintf(
             buf, sizeof buf,
             "{\n"
@@ -147,7 +164,10 @@ bool saveViewerPrefs(const std::filesystem::path& path, const ViewerPrefs& prefs
             "  \"customPanelMask\": %u,\n"
             "  \"panelScale\": %.3f,\n"
             "  \"rightDockWidthPx\": %.1f,\n"
-            "  \"solarLocalHours\": %.3f\n"
+            "  \"solarLocalHours\": %.3f,\n"
+            "  \"fogOfWarMode\": %d,\n"
+            "  \"eoirBlackHot\": %s,\n"
+            "  \"engineeringOverlayMask\": %u\n"
             "}\n",
             s.cameraMode,
             s.alignCameraWithNose ? "true" : "false",
@@ -158,7 +178,10 @@ bool saveViewerPrefs(const std::filesystem::path& path, const ViewerPrefs& prefs
             static_cast<unsigned>(s.customPanelMask),
             static_cast<double>(s.panelScale),
             static_cast<double>(s.rightDockWidthPx),
-            s.solarLocalHours);
+            s.solarLocalHours,
+            s.fogOfWarMode,
+            s.eoirBlackHot ? "true" : "false",
+            static_cast<unsigned>(s.engineeringOverlayMask));
         if (n <= 0 || static_cast<std::size_t>(n) >= sizeof buf) return false;
 
         std::filesystem::path tmp = path;

@@ -280,6 +280,7 @@ void LiveMirrorSessionSource::advance(const SessionAdvanceInput& input, SessionF
         }
         out.combatVfxFrame = &mirror_.combatVfx();
         out.tacticalFrame = &mirror_.tactical();
+        out.avionicsFrame = &mirror_.avionics();
     }
 
     out.alive = &alive_;
@@ -318,11 +319,12 @@ void LiveMirrorSessionSource::syncMissionGui(ui::MissionGui& gui,
                                              const std::string& followType,
                                              const sim::VehicleState* target,
                                              const ipc::TacticalOverlayFrameV1* tactical,
-                                             double simTime) {
+                                             double simTime,
+                                             const ipc::AvionicsShowcaseFrameV1* avionics) {
     if (mirror_.valid()) {
-        gui.update(&mirror_, selectedSlot, followName, simTime, tactical, target, followType);
+        gui.update(&mirror_, selectedSlot, followName, simTime, tactical, target, followType, avionics);
     } else {
-        gui.updateReplay(tactical, target, selectedSlot, followName, followType, simTime);
+        gui.updateReplay(tactical, target, selectedSlot, followName, followType, simTime, avionics);
     }
 }
 

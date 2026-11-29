@@ -49,6 +49,8 @@ bool WorldMirror::open(const std::string& name) {
 }
 
 void WorldMirror::close() {
+    avionicsSegment_.close();
+    avionics_ = AvionicsShowcaseFrameV1{};
     tacticalSegment_.close();
     tactical_ = TacticalOverlayFrameV1{};
     combatVfxSegment_.close();
@@ -202,6 +204,10 @@ bool WorldMirror::pollSnapshot(sim::SnapshotBatch& out) {
         if (!tacticalSegment_.read(sequence, tactical_)) {
             if (tacticalSegment_.open(name_, header_->publisherPid, incarnation_))
                 tacticalSegment_.read(sequence, tactical_);
+        }
+        if (!avionicsSegment_.read(sequence, avionics_)) {
+            if (avionicsSegment_.open(name_, header_->publisherPid, incarnation_))
+                avionicsSegment_.read(sequence, avionics_);
         }
         out.simTime = simTime;
         out.wallNs = wallNs;

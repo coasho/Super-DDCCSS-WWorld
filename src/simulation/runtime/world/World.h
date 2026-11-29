@@ -54,6 +54,7 @@
 #include "foundation/io/TerrainTiles.h"
 #include "foundation/transport/Recording.h"
 #include "foundation/transport/TacticalOverlaySegmentV1.h"
+#include "foundation/transport/AvionicsShowcaseSegmentV1.h"
 #include "foundation/transport/WorldPublisher.h"
 #include "foundation/transport/WeaponDiagnosticsV1.h"
 #include "foundation/transport/WeaponThermalBandV1.h"
@@ -1327,6 +1328,21 @@ private:
     ipc::CombatVfxRecorderV1 combatVfxRecorder_;
     ipc::TacticalOverlayRecorderV1 tacticalRecorder_;
     ipc::TacticalOverlayFrameV1 collectTacticalOverlayFrame() const;
+    ipc::AvionicsShowcaseRecorderV1 avionicsRecorder_;
+    ipc::AvionicsShowcaseFrameV1 collectAvionicsShowcaseFrame() const;
+    void captureAvionicsFragmentKillV1(std::uint32_t weapon, std::uint64_t generation,
+                                       const ms::damage::FragmentFieldV1& field,
+                                       double burstEpoch, std::string_view store, double explosiveKg);
+    void captureAvionicsImpactKillV1(std::uint32_t weapon, const Entry& victim, const ms::damage::Impact& impact);
+    std::deque<ipc::AvionicsTerminalKillWireV1> recentTerminalKills_;
+    struct RcsPolarCacheEntry {
+        bool valid = false;
+        std::string aircraft;
+        std::uint64_t storeRevision = 0;
+        std::uint64_t doorsRevision = 0;
+        ipc::AvionicsRcsPolarWireV1 wire{};
+    };
+    mutable std::unordered_map<std::uint32_t, RcsPolarCacheEntry> rcsPolarCache_;
     struct TimedCombatVfxEvent {
         double simTime = 0.0;
         ipc::CombatVfxEventWireV1 wire;

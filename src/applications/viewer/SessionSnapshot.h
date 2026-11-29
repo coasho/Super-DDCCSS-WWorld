@@ -9,10 +9,12 @@
 #include "contracts/world_stream/DebrisLayoutV1.h"
 #include "contracts/world_stream/SnapshotBatch.h"
 #include "contracts/world_stream/TacticalOverlayLayoutV1.h"
+#include "contracts/world_stream/AvionicsShowcaseLayoutV1.h"
 #include "contracts/world_stream/WorldLayout.h"
 #include "foundation/transport/CombatVfxSegmentV1.h"
 #include "foundation/transport/DebrisSegmentV1.h"
 #include "foundation/transport/TacticalOverlaySegmentV1.h"
+#include "foundation/transport/AvionicsShowcaseSegmentV1.h"
 #include "fsim/EnvironmentState.h"
 #include "fsim/MissionSystems.h"
 #include "fsim/Span.h"
@@ -154,6 +156,7 @@ struct SessionFrame {
     const ipc::DebrisFrameV1* debrisFrame = nullptr;
     const ipc::CombatVfxFrameV1* combatVfxFrame = nullptr;
     const ipc::TacticalOverlayFrameV1* tacticalFrame = nullptr;
+    const ipc::AvionicsShowcaseFrameV1* avionicsFrame = nullptr;
 
     /// Optional unconsumed publisher focus request (acknowledged back via IViewerSessionSource::acknowledgeFocus).
     std::optional<FocusRequest> pendingFocus;
@@ -202,6 +205,7 @@ struct SessionFrame {
         debrisFrame = nullptr;
         combatVfxFrame = nullptr;
         tacticalFrame = nullptr;
+        avionicsFrame = nullptr;
         pendingFocus.reset();
         hasSourceStatus = false;
         sourceStatus = {};

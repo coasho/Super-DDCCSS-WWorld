@@ -8,6 +8,7 @@
 #include "foundation/transport/DebrisSegmentV1.h"
 #include "foundation/transport/CombatVfxSegmentV1.h"
 #include "foundation/transport/TacticalOverlaySegmentV1.h"
+#include "foundation/transport/AvionicsShowcaseSegmentV1.h"
 
 #include <cstdint>
 #include <string>
@@ -52,6 +53,8 @@ public:
     void setCombatVfx(const CombatVfxFrameV1& frame);
     /// Additive VIS-M14 tactical, EMSO & extended propulsion telemetry published alongside the next snapshot.
     void setTacticalOverlay(const TacticalOverlayFrameV1& frame);
+    /// Additive VIS-M15 avionics MFD, EO/IR, RWR, SMS/CG, RCS polar, X-Ray & kill-cam snapshot.
+    void setAvionicsShowcase(const AvionicsShowcaseFrameV1& frame);
     /// Ask the viewers to follow this vehicle (its id); each request is followed once, then the user's choice stands.
     void requestFocus(std::uint32_t vehicleId) noexcept;
 
@@ -85,6 +88,8 @@ private:
     CombatVfxFrameV1 combatVfxFrame_;
     TacticalOverlaySegmentV1 tacticalSegment_;
     TacticalOverlayFrameV1 tacticalFrame_;
+    AvionicsShowcaseSegmentV1 avionicsSegment_;
+    AvionicsShowcaseFrameV1 avionicsFrame_;
     std::vector<std::unique_ptr<FusionRecordV1>> fusionRows_;
     WorldHeader* header_ = nullptr;
     unsigned char* base_ = nullptr;

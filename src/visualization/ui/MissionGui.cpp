@@ -130,6 +130,25 @@ void MissionGui::reset() {
     if (record_) record_ = std::make_unique<ipc::MissionRecord>();
     if (fusion_) *fusion_ = ipc::FusionRecordV1{};
     cacheFocusedTactical(nullptr, -1);
+    cacheFocusedAvionics(nullptr, -1);
+}
+
+void MissionGui::cacheFocusedAvionics(const ipc::AvionicsShowcaseFrameV1* avionics, int slot) {
+    focusedRadarCtx_.reset();
+    focusedRdMap_.reset();
+    if (!avionics || slot < 0) return;
+    for (const auto& ctx : avionics->radarContexts) {
+        if (static_cast<int>(ctx.slot) == slot) {
+            focusedRadarCtx_ = ctx;
+            break;
+        }
+    }
+    for (const auto& rd : avionics->rdMaps) {
+        if (static_cast<int>(rd.slot) == slot && rd.rows > 0 && rd.columns > 0) {
+            focusedRdMap_ = rd;
+            break;
+        }
+    }
 }
 
 void MissionGui::cacheFocusedTactical(const ipc::TacticalOverlayFrameV1* tactical, int slot) {
@@ -174,7 +193,8 @@ void MissionGui::update(const ipc::WorldMirror* mirror,
                         double simTime,
                         const ipc::TacticalOverlayFrameV1* tactical,
                         const sim::VehicleState* ownState,
-                        const std::string& type) {
+                        const std::string& type,
+                        const ipc::AvionicsShowcaseFrameV1* avionics) {
     replayMode_ = false;
     fusionValid_ = false;
     mirrored_ = mirror && mirror->valid();
@@ -189,6 +209,7 @@ void MissionGui::update(const ipc::WorldMirror* mirror,
         slot_ = -1;
         supportsRadar_ = false;
         cacheFocusedTactical(nullptr, -1);
+        cacheFocusedAvionics(nullptr, -1);
         return;
     }
     if (slot != slot_) {
@@ -198,7 +219,8 @@ void MissionGui::update(const ipc::WorldMirror* mirror,
     if (mirror->mission(static_cast<std::uint32_t>(slot), *record_, valid_ ? record_->revision : ~0ull)) valid_ = true;
     fusionValid_ = mirror->fusion(static_cast<std::uint32_t>(slot), *fusion_);
     cacheFocusedTactical(tactical, slot);
-    supportsRadar_ = (valid_ && record_->radarCount > 0) || !focusedRadars_.empty();
+    cacheFocusedAvionics(avionics, slot);
+    supportsRadar_ = (valid_ && record_->radarCount > 0) || !focusedRadars_.empty() || focusedRdMap_.has_value();
 }
 
 void MissionGui::updateReplay(const ipc::TacticalOverlayFrameV1* tactical,
@@ -206,7 +228,8 @@ void MissionGui::updateReplay(const ipc::TacticalOverlayFrameV1* tactical,
                               int slot,
                               const std::string& name,
                               const std::string& type,
-                              double simTime) {
+                              double simTime,
+                              const ipc::AvionicsShowcaseFrameV1* avionics) {
     mirrored_ = false;
     valid_ = false;
     fusionValid_ = false;
@@ -221,10 +244,12 @@ void MissionGui::updateReplay(const ipc::TacticalOverlayFrameV1* tactical,
     if (!replayMode_) {
         supportsRadar_ = false;
         cacheFocusedTactical(nullptr, -1);
+        cacheFocusedAvionics(nullptr, -1);
         return;
     }
     cacheFocusedTactical(tactical, slot);
-    supportsRadar_ = !focusedRadars_.empty() || supportsAirborneRadar(type_);
+    cacheFocusedAvionics(avionics, slot);
+    supportsRadar_ = !focusedRadars_.empty() || focusedRdMap_.has_value() || supportsAirborneRadar(type_);
 }
 
 void MissionGui::drawDismissButton(std::uint32_t panelBit, std::uint32_t activePanels) const {
@@ -262,9 +287,11 @@ void MissionGui::record(vsg::CommandBuffer&) const {
     const std::uint32_t customMask = controls_ ? controls_->customPanelMask.load(std::memory_order_relaxed) : 0u;
     const std::uint32_t activePanels = panelsForWorkspace(preset, customMask);
 
-    const bool hasNativeRd = mirrored_ && valid_ && record_->rangeDoppler.radar < record_->radarCount &&
-                             record_->radars[record_->rangeDoppler.radar].signalLevel &&
-                             record_->rangeDoppler.rows > 0 && record_->rangeDoppler.columns > 0;
+    const bool hasLiveRd = mirrored_ && valid_ && record_->rangeDoppler.radar < record_->radarCount &&
+                           record_->radars[record_->rangeDoppler.radar].signalLevel &&
+                           record_->rangeDoppler.rows > 0 && record_->rangeDoppler.columns > 0;
+    const bool hasStreamRd = focusedRdMap_.has_value() && focusedRdMap_->rows > 0 && focusedRdMap_->columns > 0;
+    const bool hasNativeRd = hasLiveRd || hasStreamRd;
 
     struct DockSlot {
         std::uint32_t bit = 0u;
@@ -277,15 +304,17 @@ void MissionGui::record(vsg::CommandBuffer&) const {
     if ((activePanels & kPanelRadar) != 0u && supportsRadar_) {
         docked.push_back({kPanelRadar, 1.20f});
     }
-    // 2. Authentic Native Signal-Level Range-Doppler: strictly real MissionRangeDoppler ONLY!
+    // 2. Authentic Native Signal-Level Range-Doppler: strictly real MissionRangeDoppler / .m15 ONLY!
     //    (Hidden automatically in preset modes when no signal-level matrix is present; never fabricated!)
     if ((activePanels & kPanelSignal) != 0u && supportsRadar_ &&
         (hasNativeRd || preset == WorkspacePreset::Custom)) {
         docked.push_back({kPanelSignal, hasNativeRd ? 1.15f : 0.45f});
     }
-    // 3. Own-Platform EA Transmitter & Own RWR/ESM Receiver Intercepts (zero enemy truth peeking!)
-    if ((activePanels & kPanelEw) != 0u && (!ownJammers_.empty() || !focusedEsm_.empty() || !focusedRadars_.empty())) {
-        docked.push_back({kPanelEw, 0.90f});
+    // 3. Own-Platform EA Transmitter & 360° Polar RWR/ESM Threat Ring (zero enemy truth peeking!)
+    if ((activePanels & kPanelEw) != 0u &&
+        (!ownJammers_.empty() || !focusedEsm_.empty() || !focusedRadars_.empty() ||
+         preset == WorkspacePreset::Avionics || preset == WorkspacePreset::Emso || preset == WorkspacePreset::Custom)) {
+        docked.push_back({kPanelEw, 1.05f});
     }
     // 4. Own Fire-Control DLZ / LCOS / CCIP & Mounted Stores
     if ((activePanels & kPanelWeapon) != 0u && (!focusedWeapons_.empty() || (valid_ && record_->storeCount > 0) || !supportsRadar_)) {
@@ -452,6 +481,30 @@ void MissionGui::drawLiveRadarBody(const ipc::MissionRadar& r) const {
             const float bx = std::clamp(xOf(r.beamAzimuthRad), p0.x, p1.x);
             dl->AddLine(ImVec2(bx, p0.y), ImVec2(bx, p1.y), beamCol, 2.0f * k);
         }
+        // VIS-M15: Vertical EA Jammer Azimuth Strobes strictly from own receiver context
+        if (focusedRadarCtx_ && focusedRadarCtx_->jamStrobeCount > 0u) {
+            const std::uint32_t nStr = std::min(focusedRadarCtx_->jamStrobeCount, ipc::kAvionicsMaxJamStrobesV1);
+            for (std::uint32_t si = 0; si < nStr; ++si) {
+                const double az = static_cast<double>(focusedRadarCtx_->jamStrobeAzRad[si]);
+                if (std::abs(az) > limit) continue;
+                const double hw = std::max(0.025, static_cast<double>(focusedRadarCtx_->jamStrobeWidthRad[si]));
+                const float sx0 = std::clamp(xOf(az - hw), p0.x, p1.x);
+                const float sx1 = std::clamp(xOf(az + hw), p0.x, p1.x);
+                const float scx = std::clamp(xOf(az), p0.x + 2.0f, p1.x - 2.0f);
+                const float alpha01 = std::clamp(focusedRadarCtx_->jamStrobeStrengthDb[si] / 35.0f, 0.30f, 0.85f);
+                dl->AddRectFilled(ImVec2(sx0, p0.y), ImVec2(sx1, p1.y),
+                                  colour(216, 62, 232, static_cast<int>(alpha01 * 92.0f)));
+                // Dashed jammer strobe centerline + top chevron ("JAM")
+                constexpr int kSegs = 12;
+                for (int d = 0; d < kSegs; ++d) {
+                    const float y0 = p0.y + size.y * (static_cast<float>(d) / static_cast<float>(kSegs));
+                    const float y1 = p0.y + size.y * ((static_cast<float>(d) + 0.55f) / static_cast<float>(kSegs));
+                    dl->AddLine(ImVec2(scx, y0), ImVec2(scx, y1), colour(255, 118, 255, 235), 1.6f * k);
+                }
+                dl->AddText(ImVec2(std::clamp(scx - 10.0f * k, p0.x + 2.0f, p1.x - 24.0f * k), p0.y + 3.0f * k),
+                            colour(255, 140, 255, 255), "JAM");
+            }
+        }
         for (std::uint32_t i = 0; i < r.recentCount && i < ipc::kMissionDetections; ++i) {
             const auto& d = r.recent[i];
             if (d.rangeM > scale) continue;
@@ -499,9 +552,16 @@ void MissionGui::drawLiveRadarBody(const ipc::MissionRadar& r) const {
         }
     }
 
-    ImGui::TextDisabled("航迹 %u（暂定 %u）· 探测 %llu",
-                        static_cast<unsigned>(r.trackCount), static_cast<unsigned>(r.tentativeTracks),
-                        static_cast<unsigned long long>(r.detections));
+    if (focusedRadarCtx_ && (focusedRadarCtx_->flags & ipc::kAvRadarHasNotch) != 0u) {
+        ImGui::TextDisabled("航迹 %u(暂定 %u) · 凹口 ±%.0f m/s · 干扰条 %u",
+                            static_cast<unsigned>(r.trackCount), static_cast<unsigned>(r.tentativeTracks),
+                            static_cast<double>(focusedRadarCtx_->notchHalfWidthMs),
+                            static_cast<unsigned>(focusedRadarCtx_->jamStrobeCount));
+    } else {
+        ImGui::TextDisabled("航迹 %u（暂定 %u）· 探测 %llu",
+                            static_cast<unsigned>(r.trackCount), static_cast<unsigned>(r.tentativeTracks),
+                            static_cast<unsigned long long>(r.detections));
+    }
 }
 
 void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) const {
@@ -620,6 +680,29 @@ void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) co
                                    : (illum ? colour(255, 194, 52, 255) : colour(102, 240, 186, 225)),
                         2.0f * k);
         }
+        // VIS-M15: Replay-parity vertical EA jammer azimuth strobes strictly from own receiver context
+        if (!isSeeker && focusedRadarCtx_ && focusedRadarCtx_->jamStrobeCount > 0u) {
+            const std::uint32_t nStr = std::min(focusedRadarCtx_->jamStrobeCount, ipc::kAvionicsMaxJamStrobesV1);
+            for (std::uint32_t si = 0; si < nStr; ++si) {
+                const double az = static_cast<double>(focusedRadarCtx_->jamStrobeAzRad[si]);
+                if (std::abs(az) > limit) continue;
+                const double hw = std::max(0.025, static_cast<double>(focusedRadarCtx_->jamStrobeWidthRad[si]));
+                const float sx0 = std::clamp(xOf(az - hw), p0.x, p1.x);
+                const float sx1 = std::clamp(xOf(az + hw), p0.x, p1.x);
+                const float scx = std::clamp(xOf(az), p0.x + 2.0f, p1.x - 2.0f);
+                const float alpha01 = std::clamp(focusedRadarCtx_->jamStrobeStrengthDb[si] / 35.0f, 0.30f, 0.85f);
+                dl->AddRectFilled(ImVec2(sx0, p0.y), ImVec2(sx1, p1.y),
+                                  colour(216, 62, 232, static_cast<int>(alpha01 * 92.0f)));
+                constexpr int kSegs = 12;
+                for (int d = 0; d < kSegs; ++d) {
+                    const float y0 = p0.y + size.y * (static_cast<float>(d) / static_cast<float>(kSegs));
+                    const float y1 = p0.y + size.y * ((static_cast<float>(d) + 0.55f) / static_cast<float>(kSegs));
+                    dl->AddLine(ImVec2(scx, y0), ImVec2(scx, y1), colour(255, 118, 255, 235), 1.6f * k);
+                }
+                dl->AddText(ImVec2(std::clamp(scx - 10.0f * k, p0.x + 2.0f, p1.x - 24.0f * k), p0.y + 3.0f * k),
+                            colour(255, 140, 255, 255), "JAM");
+            }
+        }
         if (tgtValid && std::abs(tgtAz) <= limit) {
             const float tx = std::clamp(xOf(tgtAz), p0.x + 5.0f, p1.x - 5.0f);
             if (passiveAngleOnly) {
@@ -674,9 +757,18 @@ void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) co
         }
     }
 
-    ImGui::TextDisabled("波束 %+.1f°/%+.1f°",
-                        static_cast<double>(r.beamAzimuthRad) / kDeg,
-                        static_cast<double>(r.beamElevationRad) / kDeg);
+    if (!isSeeker && focusedRadarCtx_) {
+        ImGui::TextDisabled("波束 %+.1f°/%+.1f° · 航迹 %u(暂定 %u) · 凹口 ±%.0f m/s",
+                            static_cast<double>(r.beamAzimuthRad) / kDeg,
+                            static_cast<double>(r.beamElevationRad) / kDeg,
+                            static_cast<unsigned>(focusedRadarCtx_->confirmedTrackCount),
+                            static_cast<unsigned>(focusedRadarCtx_->tentativeTrackCount),
+                            static_cast<double>(focusedRadarCtx_->notchHalfWidthMs));
+    } else {
+        ImGui::TextDisabled("波束 %+.1f°/%+.1f°",
+                            static_cast<double>(r.beamAzimuthRad) / kDeg,
+                            static_cast<double>(r.beamElevationRad) / kDeg);
+    }
 }
 
 void MissionGui::drawStandbyRadarBody() const {
@@ -703,31 +795,136 @@ void MissionGui::drawStandbyRadarBody() const {
 void MissionGui::drawRangeDopplerPanel(const DockRect& rect, std::uint32_t activePanels) const {
     ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h), ImGuiCond_Always);
-    const bool hasNativeRd = mirrored_ && valid_ && record_->rangeDoppler.radar < record_->radarCount &&
-                             record_->radars[record_->rangeDoppler.radar].signalLevel &&
-                             record_->rangeDoppler.rows > 0 && record_->rangeDoppler.columns > 0;
-    const ipc::MissionPayload* p = nullptr;
-    if (hasNativeRd) {
+    const bool hasLiveRd = mirrored_ && valid_ && record_->rangeDoppler.radar < record_->radarCount &&
+                           record_->radars[record_->rangeDoppler.radar].signalLevel &&
+                           record_->rangeDoppler.rows > 0 && record_->rangeDoppler.columns > 0;
+    const bool hasStreamRd = focusedRdMap_.has_value() && focusedRdMap_->rows > 0 && focusedRdMap_->columns > 0;
+    const char* desig = "";
+    if (hasLiveRd) {
         const auto& rad = record_->radars[record_->rangeDoppler.radar];
-        if (rad.payload < record_->payloadCount) p = &record_->payloads[rad.payload];
+        if (rad.payload < record_->payloadCount) desig = record_->payloads[rad.payload].designation;
+    } else if (hasStreamRd) {
+        desig = focusedRdMap_->designation;
     }
     char title[128];
-    std::snprintf(title, sizeof title, "原生距离-多普勒 %s###rd_panel", p ? p->designation : "");
+    std::snprintf(title, sizeof title, "原生距离-多普勒 %s###rd_panel", desig);
     if (!beginMandatoryPanel(title, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
         ImGui::End();
         return;
     }
     ImGui::SetWindowFontScale(rect.fontScale);
 
-    if (hasNativeRd) {
+    if (hasLiveRd) {
         drawNativeRangeDoppler(record_->rangeDoppler);
+    } else if (hasStreamRd) {
+        drawNativeRangeDopplerWire(*focusedRdMap_);
     } else {
         ImGui::TextColored(cautionText(), "当前无原生信号级 R-D 矩阵数据");
-        ImGui::TextWrapped("为保证严格真实不虚造，本面板仅渲染信号级雷达处理器实时输出的 128×64 距离-多普勒矩阵。"
-                           "实时信号级镜像模式下将自动呈现纯黑底绿磷 R-D 画面；回放录制链路将在 VIS-M15 补齐。");
+        ImGui::TextWrapped("为保证严格真实不虚造，本面板仅渲染信号级雷达处理器实时或 .m15 回放流输出的 128×64 距离-多普勒矩阵。");
     }
     drawDismissButton(kPanelSignal, activePanels);
     ImGui::End();
+}
+
+void MissionGui::drawNativeRangeDopplerWire(const ipc::AvionicsRangeDopplerWireV1& rd) const {
+    const float k = uiScale();
+    const int rows = static_cast<int>(std::min(rd.rows, ipc::kAvionicsRdMaxRowsV1));
+    const int cols = static_cast<int>(std::min(rd.columns, ipc::kAvionicsRdMaxColsV1));
+    ImGui::TextDisabled("PRF %.1f kHz · 模糊距离 %.1f km × %.0f m/s",
+                        static_cast<double>(rd.prfHz) * 1e-3,
+                        static_cast<double>(rd.ambiguousRangeM) * 1e-3,
+                        static_cast<double>(rd.ambiguousRateMs));
+
+    const float axisW = ImGui::CalcTextSize("00.0").x + 4.0f * k;
+    const float axisH = ImGui::GetTextLineHeightWithSpacing();
+    const float footerH = 1.6f * ImGui::GetTextLineHeightWithSpacing();
+    ImVec2 avail = ImGui::GetContentRegionAvail();
+    avail.y -= footerH;
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const ImVec2 size(std::max(60.0f * k, avail.x - axisW), std::max(60.0f * k, avail.y - axisH));
+    ImGui::InvisibleButton("rd_native_wire", ImVec2(size.x + axisW, size.y + axisH));
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p0(origin.x + axisW, origin.y), p1(p0.x + size.x, p0.y + size.y);
+
+    dl->AddRectFilled(p0, p1, colour(0, 0, 0, 255));
+    const float cw = size.x / static_cast<float>(cols);
+    const float ch = size.y / static_cast<float>(rows);
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < cols; ++c) {
+            const int q = rd.db[static_cast<std::size_t>(r) * static_cast<std::size_t>(cols) + static_cast<std::size_t>(c)];
+            if (q < 12) continue;
+            const float x = p0.x + static_cast<float>(c) * cw;
+            const float y = p1.y - static_cast<float>(r + 1) * ch;
+            dl->AddRectFilled(ImVec2(x, y), ImVec2(x + cw, y + ch), phosphorGreenHeat(q));
+        }
+    }
+
+    const int colBin = std::max<int>(1, static_cast<int>(rd.columnBin));
+    const int rowBin = std::max<int>(1, static_cast<int>(rd.rowBin));
+    const int filters = cols * colBin;
+    const double va = static_cast<double>(rd.ambiguousRateMs);
+    auto xAt = [&](double closing) {
+        double f = closing / va;
+        f -= std::floor(f + 0.5);
+        return p0.x + static_cast<float>((f + 0.5) * static_cast<double>(filters) / static_cast<double>(colBin)) * cw;
+    };
+    auto yAt = [&](double rangeM) { return p1.y - static_cast<float>((rangeM - rd.firstRangeM) / rd.rowM) * ch; };
+    const ImU32 grid = colour(60, 70, 80, 255);
+    const ImU32 labelCol = colour(150, 160, 170, 255);
+    const ImU32 notch = colour(90, 140, 255, 220);
+
+    if (std::isfinite(rd.mainBeamRateMs) && rd.notchMs > 0.0f) {
+        const double centre = -static_cast<double>(rd.mainBeamRateMs);
+        for (double edge : {centre - rd.notchMs, centre + rd.notchMs}) {
+            const float x = xAt(edge);
+            dl->AddLine(ImVec2(x, p0.y), ImVec2(x, p1.y), notch, 1.0f * k);
+        }
+    }
+    if (std::isfinite(rd.altitudeM) && rd.notchMs > 0.0f && rd.ambiguousRangeM > 0.0f) {
+        const double folded = std::fmod(static_cast<double>(rd.altitudeM), static_cast<double>(rd.ambiguousRangeM));
+        const float y = yAt(folded);
+        dl->AddRect(ImVec2(xAt(-rd.notchMs), y - 2.5f * static_cast<float>(rowBin) * ch),
+                    ImVec2(xAt(rd.notchMs), y + 2.5f * static_cast<float>(rowBin) * ch),
+                    notch, 0.0f, 0, 1.0f * k);
+    }
+    for (std::uint16_t i = 0; i < rd.peakCount && i < ipc::kAvionicsRdMaxPeaksV1; ++i) {
+        const ImVec2 c(p0.x + (static_cast<float>(rd.peakCol[i]) + 0.5f) * cw,
+                       p1.y - (static_cast<float>(rd.peakRow[i]) + 0.5f) * ch);
+        dl->AddCircle(c, std::max(4.0f * k, 0.8f * std::max(cw, ch)), colour(255, 80, 200, 255), 16, 1.5f * k);
+    }
+
+    char text[32];
+    const double top = rd.firstRangeM + static_cast<double>(rows) * static_cast<double>(rd.rowM);
+    const double step = top > 20e3 ? 5e3 : top > 8e3 ? 2e3 : 1e3;
+    for (double rr = step; rr < top; rr += step) {
+        const float y = yAt(rr);
+        if (y < p0.y || y > p1.y) continue;
+        dl->AddLine(ImVec2(p0.x - 3.0f * k, y), ImVec2(p0.x, y), grid);
+        std::snprintf(text, sizeof text, "%.0f", rr * 1e-3);
+        dl->AddText(ImVec2(origin.x, y - ImGui::GetTextLineHeight() * 0.5f), labelCol, text);
+    }
+    const double vStep = va > 300.0 ? 100.0 : va > 120.0 ? 50.0 : 25.0;
+    const double halfVa = 0.5 * va;
+    for (double v = -std::floor(halfVa / vStep) * vStep; v <= halfVa; v += vStep) {
+        const float x = p0.x + static_cast<float>((v / va + 0.5)) * size.x;
+        dl->AddLine(ImVec2(x, p1.y), ImVec2(x, p1.y + 3.0f * k), grid);
+        std::snprintf(text, sizeof text, "%+.0f", v);
+        dl->AddText(ImVec2(x - ImGui::CalcTextSize(text).x * 0.5f, p1.y + 3.0f * k), labelCol, text);
+    }
+    dl->AddRect(p0, p1, grid);
+
+    if (hovered && mouse.x >= p0.x && mouse.x < p1.x && mouse.y >= p0.y && mouse.y < p1.y) {
+        const int c = std::clamp(static_cast<int>((mouse.x - p0.x) / cw), 0, cols - 1);
+        const int r = std::clamp(static_cast<int>((p1.y - mouse.y) / ch), 0, rows - 1);
+        const int q = rd.db[static_cast<std::size_t>(r) * static_cast<std::size_t>(cols) + static_cast<std::size_t>(c)];
+        const double rngKm = (rd.firstRangeM + (static_cast<double>(r) + 0.5) * static_cast<double>(rd.rowM)) * 1e-3;
+        const double vel = ((static_cast<double>(c) + 0.5) / static_cast<double>(cols) - 0.5) * va;
+        ImGui::TextDisabled("%.1f km · %+.0f m/s · +%.1f dB", rngKm, vel, static_cast<double>(q) * 0.25);
+    } else {
+        ImGui::TextDisabled("CFAR 峰值 %u · 蓝线=主瓣/高度杂波凹口", static_cast<unsigned>(rd.peakCount));
+    }
 }
 
 void MissionGui::drawNativeRangeDoppler(const ipc::MissionRangeDoppler& rd) const {
@@ -830,13 +1027,14 @@ void MissionGui::drawNativeRangeDoppler(const ipc::MissionRangeDoppler& rd) cons
 }
 
 // ============================================================================
-// Plugin 3: Strictly Own-Platform EA Transmitter & Own RWR/ESM Receiver ONLY
-//           (NEVER peeks enemy jammer ERP, frequency, or true position!)
+// Plugin 3: Strictly Own-Platform EA Transmitter & 360° Polar RWR Threat Ring
+//           (NEVER peeks enemy jammer ERP, frequency, or true range!)
 // ============================================================================
 void MissionGui::drawEwPanel(const DockRect& rect, std::uint32_t activePanels) const {
+    const float k = uiScale() * rect.fontScale;
     ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h), ImGuiCond_Always);
-    if (!beginMandatoryPanel("本机电子战与侦察###ew_panel", ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+    if (!beginMandatoryPanel("360° RWR 威胁环与电子战###ew_panel", ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
         ImGui::End();
         return;
     }
@@ -845,29 +1043,128 @@ void MissionGui::drawEwPanel(const DockRect& rect, std::uint32_t activePanels) c
     // 1. Own platform's OWN active EA transmitter (if focused on an EA aircraft like EA-18G)
     if (!ownJammers_.empty()) {
         for (const auto& j : ownJammers_) {
-            ImGui::TextColored(tint(0.84f, 0.56f, 1.0f), "本机干扰发射 · %.1f GHz · %.0f dBW · 带宽 %.0f MHz",
+            ImGui::TextColored(tint(0.84f, 0.56f, 1.0f), "本机干扰 · %.1f GHz · %.0f dBW · %.0f MHz",
                                static_cast<double>(j.frequencyGhz), static_cast<double>(j.erpDbw),
                                static_cast<double>(j.bandwidthMhz));
         }
     }
-    // 2. Own radar receiver front-end noise elevation (strictly own receiver measurement)
     if (!focusedRadars_.empty() && (focusedRadars_[0].flags & ipc::kTactRadarJammed) != 0u) {
-        ImGui::TextColored(cautionText(), "雷达接收机实测噪声抬升: +%.1f dB",
+        ImGui::TextColored(cautionText(), "接收机底噪抬升 +%.1f dB",
                            static_cast<double>(focusedRadars_[0].jammerRatioDb));
     }
 
-    // 3. Strictly own RWR / ESM receiver intercepts (bearing-only or own triangulated CEP50 — never truth range!)
-    ImGui::Separator();
-    ImGui::Text("本机 RWR / ESM 截获辐射源: %zu 条", focusedEsm_.size());
+    // 2. Authentic 360° Polar RWR Threat Scope (strictly bearing-only / threat-ring priority, ZERO truth range!)
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float tableReserve = focusedEsm_.empty() ? (1.8f * ImGui::GetTextLineHeightWithSpacing())
+                                                   : std::min(88.0f * k, avail.y * 0.34f);
+    const float scopeSide = std::clamp(std::min(avail.x, avail.y - tableReserve - 1.5f * ImGui::GetTextLineHeightWithSpacing()),
+                                       92.0f * k, 210.0f * k);
+    const float offsetX = std::max(0.0f, (avail.x - scopeSide) * 0.5f);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + offsetX);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("rwr_polar_scope", ImVec2(scopeSide, scopeSide));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    const ImVec2 center(p0.x + scopeSide * 0.5f, p0.y + scopeSide * 0.5f);
+    const float R = scopeSide * 0.46f;
+    // Deep cockpit CRT green-phosphor circular RWR face
+    dl->AddCircleFilled(center, R + 3.0f * k, colour(4, 15, 11, 250), 64);
+    dl->AddCircle(center, R + 3.0f * k, colour(58, 168, 112, 210), 64, 1.5f * k);
+    // 3 concentric lethality rings (inner = lethal/lock, middle = track, outer = search/EW)
+    dl->AddCircle(center, R * 0.34f, colour(42, 112, 74, 130), 48, 1.0f);
+    dl->AddCircle(center, R * 0.67f, colour(42, 112, 74, 150), 48, 1.0f);
+    dl->AddCircle(center, R,         colour(56, 156, 102, 195), 64, 1.1f);
+    // 30° bezel tick marks
+    for (int deg = 0; deg < 360; deg += 30) {
+        const double rad = deg * kDeg;
+        const float sn = static_cast<float>(std::sin(rad));
+        const float cs = static_cast<float>(std::cos(rad));
+        const float rIn = (deg % 90 == 0) ? (R * 0.86f) : (R * 0.92f);
+        dl->AddLine(ImVec2(center.x + sn * rIn, center.y - cs * rIn),
+                    ImVec2(center.x + sn * R,   center.y - cs * R),
+                    colour(64, 178, 118, 210), (deg % 90 == 0) ? 1.4f * k : 1.0f);
+    }
+    // Own-ship nose-up center cross silhouette
+    const float ac = 5.5f * k;
+    dl->AddLine(ImVec2(center.x, center.y - ac * 1.3f), ImVec2(center.x, center.y + ac), colour(96, 245, 162, 245), 1.5f * k);
+    dl->AddLine(ImVec2(center.x - ac, center.y), ImVec2(center.x + ac, center.y), colour(96, 245, 162, 245), 1.5f * k);
+    dl->AddLine(ImVec2(center.x - ac * 0.45f, center.y + ac * 0.75f), ImVec2(center.x + ac * 0.45f, center.y + ac * 0.75f),
+                colour(96, 245, 162, 245), 1.3f * k);
+
+    // Plot strictly own RWR/ESM bearing-only intercepts (ring radius determined by lethality/mode + received dBm ONLY!)
+    const float pulse = 0.55f + 0.45f * static_cast<float>(std::sin(simTime_ * 9.0));
+    for (std::size_t i = 0; i < std::min<std::size_t>(focusedEsm_.size(), 12u); ++i) {
+        const auto& e = focusedEsm_[i];
+        const double azDeg = hasOwnState_ ? bodyRayAzimuthDeg(ownState_, e.rayDirEcef) : 0.0;
+        const double azRad = azDeg * kDeg;
+        const float sn = static_cast<float>(std::sin(azRad));
+        const float cs = static_cast<float>(std::cos(azRad));
+
+        // Threat ring radius strictly by emitter mode & received power (never truth range!)
+        const float pwrNorm = std::clamp((static_cast<float>(e.receivedDbm) + 95.0f) / 65.0f, 0.0f, 1.0f);
+        float ringFrac = 0.84f - 0.14f * pwrNorm;
+        ImU32 symCol = colour(88, 242, 134, 250);
+        const char* glyph = "S";
+        bool critical = (e.flags & ipc::kTactEsmWarning) != 0u;
+        switch (e.emitterMode) {
+        case 5: // Seeker (missile active)
+            ringFrac = 0.30f;
+            symCol = colour(255, 68, 72, 255);
+            glyph = "M";
+            critical = true;
+            break;
+        case 2: // Illuminator / Lock
+            ringFrac = 0.38f;
+            symCol = colour(255, 86, 68, 255);
+            glyph = "L";
+            critical = true;
+            break;
+        case 1: // Tracking radar
+            ringFrac = 0.56f;
+            symCol = colour(255, 208, 66, 255);
+            glyph = "T";
+            break;
+        case 3: // Jammer strobe
+            ringFrac = 0.78f;
+            symCol = colour(232, 108, 255, 255);
+            glyph = "J";
+            break;
+        case 4: // Datalink
+            ringFrac = 0.86f;
+            symCol = colour(88, 212, 248, 230);
+            glyph = "D";
+            break;
+        default: // Search radar
+            ringFrac = 0.80f - 0.12f * pwrNorm;
+            symCol = colour(88, 242, 134, 245);
+            glyph = "S";
+            break;
+        }
+        const ImVec2 rimPt(center.x + sn * R, center.y - cs * R);
+        const ImVec2 symPt(center.x + sn * R * ringFrac, center.y - cs * R * ringFrac);
+        // Bearing-only radial strobe line (never terminates at truth range!)
+        dl->AddLine(center, rimPt, (symCol & 0x00FFFFFFu) | 0x48000000u, critical ? 1.5f * k : 1.0f * k);
+        if (critical) {
+            const float d = (7.2f + 2.2f * pulse) * k;
+            const ImVec2 dia[4] = {{symPt.x, symPt.y - d}, {symPt.x + d, symPt.y}, {symPt.x, symPt.y + d}, {symPt.x - d, symPt.y}};
+            dl->AddPolyline(dia, 4, symCol, ImDrawFlags_Closed, 1.8f * k);
+        } else {
+            dl->AddCircle(symPt, 6.2f * k, symCol, 16, 1.3f * k);
+        }
+        const ImVec2 tsz = ImGui::CalcTextSize(glyph);
+        dl->AddText(ImVec2(symPt.x - tsz.x * 0.5f, symPt.y - tsz.y * 0.5f), symCol, glyph);
+    }
+
+    // 3. Compact own intercept readout table
     if (focusedEsm_.empty()) {
-        ImGui::TextDisabled("当前未截获外部辐射源");
+        ImGui::TextDisabled("空域静默 · 当前未截获外部辐射源（纯本机接收）");
     } else if (ImGui::BeginTable("own_esm", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("类型");
-        ImGui::TableSetupColumn("相对方位");
-        ImGui::TableSetupColumn("接收电平");
-        ImGui::TableSetupColumn("定位状态");
+        ImGui::TableSetupColumn("方位");
+        ImGui::TableSetupColumn("电平");
+        ImGui::TableSetupColumn("状态");
         ImGui::TableHeadersRow();
-        for (std::size_t i = 0; i < std::min<std::size_t>(focusedEsm_.size(), 6u); ++i) {
+        for (std::size_t i = 0; i < std::min<std::size_t>(focusedEsm_.size(), 4u); ++i) {
             const auto& e = focusedEsm_[i];
             const bool warn = (e.flags & ipc::kTactEsmWarning) != 0u;
             const bool hasGeo = (e.flags & ipc::kTactEsmHasGeo) != 0u && e.crlbCep50M > 1.0f;
@@ -886,7 +1183,6 @@ void MissionGui::drawEwPanel(const DockRect& rect, std::uint32_t activePanels) c
         }
         ImGui::EndTable();
     }
-    ImGui::TextDisabled("完整 360° RWR 威胁方位环将在 VIS-M15 实现");
     drawDismissButton(kPanelEw, activePanels);
     ImGui::End();
 }

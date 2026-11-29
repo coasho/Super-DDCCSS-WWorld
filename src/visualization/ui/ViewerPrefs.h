@@ -19,6 +19,9 @@ struct ViewerPrefs {
     float panelScale = 1.0f;
     float rightDockWidthPx = 370.0f;
     double solarLocalHours = 13.5; ///< >= 0.0 fixed local solar hour [0..24), -1.0 real-time UTC
+    int fogOfWarMode = static_cast<int>(FogOfWarMode::RefereeTruth);
+    bool eoirBlackHot = false;
+    std::uint32_t engineeringOverlayMask = 0u;
 
     bool operator==(const ViewerPrefs& other) const noexcept;
     bool operator!=(const ViewerPrefs& other) const noexcept { return !(*this == other); }

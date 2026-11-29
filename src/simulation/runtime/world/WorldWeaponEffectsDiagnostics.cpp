@@ -13,6 +13,7 @@ void World::pruneWeaponEffectsDiagnosticsV1() {
 void World::captureWeaponFragmentDiagnosticsV1(std::uint32_t weapon,std::uint64_t generation,
     const ms::damage::FragmentFieldV1& field,double epoch,double burstEpoch,
     std::string_view name,std::string_view store,double explosiveKg,std::uint32_t topology) {
+    captureAvionicsFragmentKillV1(weapon, generation, field, burstEpoch, store, explosiveKg);
     if(!options_.publish||!weapon||!generation||!field.valid||!std::isfinite(epoch)||
        !std::isfinite(burstEpoch)||burstEpoch<0||burstEpoch>epoch||epoch>simTime_||
        !std::isfinite(explosiveKg)||explosiveKg<0)return;
@@ -73,6 +74,7 @@ void World::captureWeaponFragmentDiagnosticsV1(std::uint32_t weapon,std::uint64_
 }
 void World::captureWeaponImpactDiagnosticsV1(std::uint32_t weapon,std::uint64_t generation,
     const Entry& victim,const ms::damage::Impact& impact) {
+    captureAvionicsImpactKillV1(weapon, victim, impact);
     if(!options_.publish||!weapon||!generation)return;
     const auto found=weaponEffectsDiagnosticsV1_.find({weapon,generation});
     if(found==weaponEffectsDiagnosticsV1_.end())return;

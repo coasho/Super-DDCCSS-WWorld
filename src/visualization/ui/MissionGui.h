@@ -10,9 +10,11 @@
 //   - kPanelAero   : Own 6-DOF Aerodynamics, Flight Controls & up to 8-Engine / Rotor Propulsion
 //   - kPanelComms  : Own Link 16 / C2 / Mode 5 IFF / PNT & Native Multi-Sensor Fusion
 
+#include "contracts/world_stream/AvionicsShowcaseLayoutV1.h"
 #include "contracts/world_stream/FusionFrameV1.h"
 #include "contracts/world_stream/TacticalOverlayLayoutV1.h"
 #include "contracts/world_stream/WorldLayout.h"
+#include "foundation/transport/AvionicsShowcaseSegmentV1.h"
 #include "foundation/transport/TacticalOverlaySegmentV1.h"
 #include "fsim/VehicleState.h"
 #include "visualization/ui/ViewerControls.h"
@@ -20,6 +22,7 @@
 #include <vsg/all.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,23 +37,25 @@ public:
     explicit MissionGui(std::shared_ptr<ViewerControls> controls);
 
     /// Live mirror update: read followed vehicle's native mission record, fusion table,
-    /// own VehicleState, and companion tactical telemetry frame.
+    /// own VehicleState, companion tactical telemetry frame, and optional VIS-M15 avionics frame.
     void update(const ipc::WorldMirror* mirror,
                 int slot,
                 const std::string& name,
                 double simTime,
                 const ipc::TacticalOverlayFrameV1* tactical = nullptr,
                 const sim::VehicleState* ownState = nullptr,
-                const std::string& type = {});
+                const std::string& type = {},
+                const ipc::AvionicsShowcaseFrameV1* avionics = nullptr);
 
     /// Replay mode update: bind optional own-platform panels strictly to the
-    /// focused vehicle using recorded VehicleState + TacticalOverlayFrameV1.
+    /// focused vehicle using recorded VehicleState + TacticalOverlayFrameV1 + AvionicsShowcaseFrameV1.
     void updateReplay(const ipc::TacticalOverlayFrameV1* tactical,
                       const sim::VehicleState* ownState,
                       int slot,
                       const std::string& name,
                       const std::string& type,
-                      double simTime);
+                      double simTime,
+                      const ipc::AvionicsShowcaseFrameV1* avionics = nullptr);
 
     /// Clear cached live/replay mission, fusion, and focused-tactical state on session reset.
     void reset();
@@ -78,8 +83,10 @@ private:
     void drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& radar) const;
     void drawStandbyRadarBody() const;
     void drawNativeRangeDoppler(const ipc::MissionRangeDoppler& map) const;
+    void drawNativeRangeDopplerWire(const ipc::AvionicsRangeDopplerWireV1& map) const;
 
     void cacheFocusedTactical(const ipc::TacticalOverlayFrameV1* tactical, int slot);
+    void cacheFocusedAvionics(const ipc::AvionicsShowcaseFrameV1* avionics, int slot);
 
     std::shared_ptr<ViewerControls> controls_;
     std::unique_ptr<ipc::MissionRecord> record_;
@@ -93,13 +100,15 @@ private:
     bool hasOwnState_ = false;
     sim::VehicleState ownState_{};
 
-    // Strictly own-platform slices cached from TacticalOverlayFrameV1 (zero omniscient enemy peeking!)
+    // Strictly own-platform slices cached from TacticalOverlayFrameV1 & AvionicsShowcaseFrameV1 (zero omniscient peeking!)
     std::vector<ipc::TacticalRadarVolumeWireV1> focusedRadars_;
     std::vector<ipc::TacticalJammerLobeWireV1> ownJammers_; ///< ONLY j.slot == slot_ (own EA transmitter)
     std::vector<ipc::TacticalEsmRayWireV1> focusedEsm_;      ///< ONLY e.observerSlot == slot_ (own RWR/ESM receiver)
     std::vector<ipc::TacticalWeaponCueWireV1> focusedWeapons_;
     std::vector<ipc::TacticalLinkPulseWireV1> focusedLinks_;
     std::vector<ipc::TacticalPropulsionExtWireV1> focusedProp_;
+    std::optional<ipc::AvionicsRadarContextWireV1> focusedRadarCtx_;
+    std::optional<ipc::AvionicsRangeDopplerWireV1> focusedRdMap_;
 
     int slot_ = -1;
     std::string name_;

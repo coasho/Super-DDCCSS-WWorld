@@ -1,0 +1,208 @@
+#include "visualization/ui/DebriefTimeline.h"
+#include "visualization/ui/Colour.h"
+#include "visualization/ui/MonitorGui.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <unordered_map>
+
+namespace fsim::ui {
+
+const char* debriefKindName(DebriefEventKind kind) noexcept {
+    switch (kind) {
+    case DebriefEventKind::Detect:         return "探测";
+    case DebriefEventKind::Lock:           return "锁定";
+    case DebriefEventKind::Jam:            return "干扰";
+    case DebriefEventKind::C2Consent:      return "授权";
+    case DebriefEventKind::Launch:         return "发射";
+    case DebriefEventKind::Countermeasure: return "诱饵";
+    case DebriefEventKind::GunBurst:       return "机炮";
+    case DebriefEventKind::Detonation:     return "起爆";
+    case DebriefEventKind::ComponentKill:  return "毁伤";
+    case DebriefEventKind::BreakupImpact:  return "解体";
+    }
+    return "事件";
+}
+
+std::uint32_t debriefKindColor(DebriefEventKind kind) noexcept {
+    switch (kind) {
+    case DebriefEventKind::Detect:         return colour(76, 214, 248, 255);
+    case DebriefEventKind::Lock:           return colour(255, 212, 62, 255);
+    case DebriefEventKind::Jam:            return colour(224, 92, 248, 255);
+    case DebriefEventKind::C2Consent:      return colour(252, 184, 54, 255);
+    case DebriefEventKind::Launch:         return colour(255, 146, 48, 255);
+    case DebriefEventKind::Countermeasure: return colour(224, 232, 242, 255);
+    case DebriefEventKind::GunBurst:       return colour(255, 238, 108, 255);
+    case DebriefEventKind::Detonation:     return colour(255, 76, 56, 255);
+    case DebriefEventKind::ComponentKill:  return colour(242, 60, 88, 255);
+    case DebriefEventKind::BreakupImpact:  return colour(216, 42, 52, 255);
+    }
+    return colour(180, 198, 218, 255);
+}
+
+float clampReplaySpeed(float speed) noexcept {
+    if (!std::isfinite(speed)) return 1.0f;
+    return std::clamp(speed, 0.05f, 2.0f);
+}
+
+std::vector<DebriefEvent> extractDebriefEvents(
+    const ipc::Recording& recording,
+    const ipc::TacticalOverlayReplayV1* tactical,
+    const ipc::CombatVfxReplayV1* combatVfx,
+    const ipc::AvionicsShowcaseReplayV1* avionics) {
+    std::vector<DebriefEvent> out;
+    const auto& frames = recording.frames();
+    if (frames.empty()) return out;
+
+    const double startT = frames.front().simTime;
+    const double endT = frames.back().simTime;
+    std::unordered_map<std::uint32_t, std::string> slotNames;
+    std::unordered_map<std::uint64_t, double> lastEmit;
+
+    auto nameOf = [&](std::uint32_t slot) -> std::string {
+        const auto it = slotNames.find(slot);
+        return (it != slotNames.end() && !it->second.empty()) ? it->second : ("v" + std::to_string(slot));
+    };
+
+    auto pushUnique = [&](double t, std::uint32_t slot, DebriefEventKind kind, std::string label, double cooldownS) {
+        if (!std::isfinite(t) || t < startT - 0.1 || t > endT + 0.1) return;
+        const std::uint64_t key = (static_cast<std::uint64_t>(slot) << 8u) | static_cast<std::uint64_t>(kind);
+        const auto it = lastEmit.find(key);
+        if (it != lastEmit.end() && std::abs(t - it->second) < cooldownS) return;
+        lastEmit[key] = t;
+        out.push_back(DebriefEvent{std::clamp(t, startT, endT), slot, kind, std::move(label)});
+    };
+
+    // 1. Primary .fsrec recording: weapon launches + native EngagementEvents (Detonation, Fire, CrewLost, Separated)
+    std::unordered_map<std::uint32_t, std::uint32_t> seenId;
+    std::unordered_map<std::uint32_t, std::uint32_t> idToSlot;
+    for (const auto& f : frames) {
+        for (const auto& [slot, row] : f.tableChanges) {
+            const std::string nm(row.name, ::strnlen(row.name, ipc::kNameLength));
+            const std::string tp(row.type, ::strnlen(row.type, ipc::kTypeLength));
+            if (!nm.empty()) slotNames[slot] = nm;
+            if (row.id != 0u) idToSlot[row.id] = slot;
+            if (row.alive && seenId[slot] != row.id) {
+                seenId[slot] = row.id;
+                const auto glyph = MonitorGui::classifyVehicleGlyph(tp, nm);
+                if (glyph == MonitorGui::LabelGlyph::Missile || glyph == MonitorGui::LabelGlyph::BombStore) {
+                    pushUnique(f.simTime, slot, DebriefEventKind::Launch, nm + " 发射", 0.5);
+                }
+            }
+        }
+        for (const auto& e : f.events) {
+            const auto kind = static_cast<ipc::EngagementKind>(e.kind);
+            const std::string detail(e.name, ::strnlen(e.name, sizeof e.name));
+            const std::string who = nameOf(e.slot);
+            if (kind == ipc::EngagementKind::Detonation) {
+                char buf[96];
+                std::snprintf(buf, sizeof buf, "%s 起爆 (%.1f kg TNT)", who.c_str(), e.amountKg);
+                pushUnique(e.simTime, e.slot, DebriefEventKind::Detonation, buf, 0.4);
+            } else if (kind == ipc::EngagementKind::Fire) {
+                pushUnique(e.simTime, e.slot, DebriefEventKind::ComponentKill,
+                           who + " 起火" + (detail.empty() ? "" : (" [" + detail + "]")), 1.5);
+            } else if (kind == ipc::EngagementKind::CrewLost) {
+                pushUnique(e.simTime, e.slot, DebriefEventKind::ComponentKill, who + " 乘员失能", 2.0);
+            } else if (kind == ipc::EngagementKind::Separated) {
+                pushUnique(e.simTime, e.slot, DebriefEventKind::BreakupImpact,
+                           who + " 结构解体" + (detail.empty() ? "" : (" [" + detail + "]")), 0.6);
+            }
+        }
+    }
+
+    // 2. Tactical overlay replay (.tact): radar detect, STT lock, jamming, C2 consent
+    if (tactical && !tactical->empty()) {
+        const double step = std::max(0.25, (endT - startT) / 160.0);
+        ipc::TacticalOverlayFrameV1 tf;
+        for (double t = startT; t <= endT + 1e-6; t += step) {
+            if (!tactical->atTime(t, tf)) continue;
+            for (const auto& r : tf.radars) {
+                if ((r.flags & ipc::kTactRadarSeeker) != 0u) continue;
+                if ((r.flags & (ipc::kTactRadarSttLock | ipc::kTactRadarIlluminating)) != 0u) {
+                    pushUnique(tf.simTime, r.slot, DebriefEventKind::Lock, nameOf(r.slot) + " 雷达锁定/照射", 6.0);
+                }
+                if ((r.flags & ipc::kTactRadarJammed) != 0u) {
+                    pushUnique(tf.simTime, r.slot, DebriefEventKind::Jam, nameOf(r.slot) + " 遭受电子压制", 6.0);
+                }
+            }
+            for (const auto& j : tf.jammers) {
+                pushUnique(tf.simTime, j.slot, DebriefEventKind::Jam, nameOf(j.slot) + " 开启电子干扰", 8.0);
+            }
+            for (const auto& tr : tf.radarTracks) {
+                if ((tr.flags & ipc::kTactTrackConfirmed) != 0u) {
+                    pushUnique(tf.simTime, tr.slot, DebriefEventKind::Detect, nameOf(tr.slot) + " 雷达建立航迹", 8.0);
+                }
+            }
+            for (const auto& lk : tf.links) {
+                if (static_cast<ipc::TacticalLinkKindV1>(lk.kind) == ipc::TacticalLinkKindV1::C2Consent) {
+                    pushUnique(tf.simTime, lk.fromSlot, DebriefEventKind::C2Consent, nameOf(lk.fromSlot) + " C2 授权链路", 6.0);
+                }
+            }
+        }
+    }
+
+    // 3. Combat VFX replay (.vfx): gun muzzle bursts & chaff/flare countermeasure bursts
+    if (combatVfx && !combatVfx->empty()) {
+        const auto slotOfId = [&](std::uint32_t vehId) -> std::uint32_t {
+            const auto it = idToSlot.find(vehId);
+            return it != idToSlot.end() ? it->second : 0u;
+        };
+        const double step = std::max(0.25, (endT - startT) / 160.0);
+        ipc::CombatVfxFrameV1 vf;
+        for (double t = startT; t <= endT + 1e-6; t += step) {
+            if (!combatVfx->atTime(t, vf)) continue;
+            for (const auto& ev : vf.events) {
+                const auto ek = static_cast<ipc::CombatVfxEventKindV1>(ev.kind);
+                const std::uint32_t slot = slotOfId(ev.sourceVehicleId);
+                if (ek == ipc::CombatVfxEventKindV1::MuzzleFlash) {
+                    pushUnique(vf.simTime, slot, DebriefEventKind::GunBurst, nameOf(slot) + " 机炮射击", 3.0);
+                } else if (ek == ipc::CombatVfxEventKindV1::CountermeasureEject) {
+                    const bool isFlare = (ev.flags == static_cast<std::uint8_t>(ipc::DecoyKindV1::Flare));
+                    pushUnique(vf.simTime, slot, DebriefEventKind::Countermeasure,
+                               nameOf(slot) + (isFlare ? " 投放红外诱饵弹" : " 投放箔条干扰弹"), 3.5);
+                }
+            }
+            for (const auto& d : vf.decoys) {
+                const std::uint32_t slot = slotOfId(d.ownerVehicleId);
+                const bool isFlare = (d.kind == static_cast<std::uint8_t>(ipc::DecoyKindV1::Flare));
+                pushUnique(vf.simTime, slot, DebriefEventKind::Countermeasure,
+                           nameOf(slot) + (isFlare ? " 投放红外诱饵弹" : " 投放箔条干扰弹"), 3.5);
+            }
+        }
+    }
+
+    // 4. VIS-M15 Avionics showcase replay (.m15): Terminal Kill-Cam & C2 ROLE_QB consent queue
+    if (avionics && !avionics->empty()) {
+        const double step = std::max(0.25, (endT - startT) / 160.0);
+        ipc::AvionicsShowcaseFrameV1 af;
+        for (double t = startT; t <= endT + 1e-6; t += step) {
+            if (!avionics->atTime(t, af)) continue;
+            for (const auto& k : af.terminalKills) {
+                char buf[112];
+                std::snprintf(buf, sizeof buf, "末段杀伤 · %s (脱靶 %.1fm · 破片命中 %.0f)",
+                              k.weaponName[0] ? k.weaponName : "弹药",
+                              static_cast<double>(k.missDistanceM),
+                              static_cast<double>(k.fragmentsStriking));
+                pushUnique(k.burstSimTimeS > 0.0 ? k.burstSimTimeS : af.simTime,
+                           k.victimSlot, DebriefEventKind::Detonation, buf, 0.3);
+            }
+            for (const auto& s : af.smsCg) {
+                if ((s.flags & ipc::kAvSmsC2Pending) != 0u && s.c2PendingCount > 0u) {
+                    pushUnique(af.simTime, s.slot, DebriefEventKind::C2Consent,
+                               nameOf(s.slot) + " C2 待授权: " + (s.c2Banner[0] ? std::string(s.c2Banner) : std::string("ROLE_QB")),
+                               5.0);
+                }
+            }
+        }
+    }
+
+    std::sort(out.begin(), out.end(), [](const DebriefEvent& a, const DebriefEvent& b) {
+        if (std::abs(a.simTime - b.simTime) > 1e-6) return a.simTime < b.simTime;
+        return static_cast<int>(a.kind) < static_cast<int>(b.kind);
+    });
+    return out;
+}
+
+} // namespace fsim::ui

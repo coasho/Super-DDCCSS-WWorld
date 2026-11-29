@@ -75,6 +75,7 @@ WorldPublisher::WorldPublisher(const Options& options) : options_(options) {
     debrisSegment_.create(options_.name,kMaxDebrisV1,options_.capacity,h->publisherPid,incarnation);
     combatVfxSegment_.create(options_.name,kMaxProjectilesV1,kMaxDecoysV1,kMaxCombatVfxEventsV1,h->publisherPid,incarnation);
     tacticalSegment_.create(options_.name,h->publisherPid,incarnation);
+    avionicsSegment_.create(options_.name,h->publisherPid,incarnation);
     fusionRows_.resize(options_.capacity);
     header_ = h;
     writeSlot_ = 1;
@@ -203,6 +204,11 @@ void WorldPublisher::setTacticalOverlay(const TacticalOverlayFrameV1& frame) {
     tacticalFrame_ = frame;
 }
 
+void WorldPublisher::setAvionicsShowcase(const AvionicsShowcaseFrameV1& frame) {
+    if (!header_) return;
+    avionicsFrame_ = frame;
+}
+
 bool WorldPublisher::publish(double simTime, Span<const sim::VehicleState> states, Span<const sim::ControlInputs> inputs,
                              bool force, Span<const FlightStatus> status,
                              const std::vector<ms::WeaponControlSnapshotV1>& controls) noexcept {
@@ -236,6 +242,7 @@ bool WorldPublisher::publish(double simTime, Span<const sim::VehicleState> state
     debrisSegment_.publish(s->sequence,debrisFrame_);
     combatVfxSegment_.publish(s->sequence,combatVfxFrame_);
     tacticalSegment_.publish(s->sequence,tacticalFrame_);
+    avionicsSegment_.publish(s->sequence,avionicsFrame_);
     s->simTime = simTime;
     s->wallNs = now;
     for (std::uint32_t i = 0; i < n; ++i) {

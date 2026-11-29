@@ -36,7 +36,8 @@ public:
                         const std::string& followType,
                         const sim::VehicleState* target,
                         const ipc::TacticalOverlayFrameV1* tactical,
-                        double simTime) override;
+                        double simTime,
+                        const ipc::AvionicsShowcaseFrameV1* avionics = nullptr) override;
 
     void syncWeaponDiagnostics(ui::WeaponDiagnosticsGui& gui,
                                int selectedSlot,

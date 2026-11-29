@@ -19,6 +19,7 @@ add_library(fsim_session STATIC
     world/WorldWeaponDiagnostics.cpp
     world/WorldWeaponSensorDiagnostics.cpp
     world/WorldWeaponEffectsDiagnostics.cpp
+    world/WorldAvionicsShowcase.cpp
     world/Frames.cpp
     world/Geometry.cpp
     world/Marshalls.cpp

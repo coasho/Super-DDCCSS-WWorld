@@ -50,6 +50,8 @@ add_library(fsim_world STATIC
     ../vfx/effects/GpuParticles.cpp
     ../vfx/effects/TacticalVolumes.h
     ../vfx/effects/TacticalVolumes.cpp
+    ../vfx/effects/EngineeringOverlay.h
+    ../vfx/effects/EngineeringOverlay.cpp
     Terrain.h
     Terrain.cpp)
 add_library(fsim::world ALIAS fsim_world)

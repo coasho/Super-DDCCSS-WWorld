@@ -91,6 +91,17 @@ std::unique_ptr<ReplaySessionSource> ReplaySessionSource::load(const std::string
         }
     }
 
+    const std::string m15Companion = replayPath + ".m15";
+    if (std::filesystem::is_regular_file(m15Companion, companionError)) {
+        std::string m15Error;
+        if (src->avionicsReplay_.load(m15Companion, &m15Error)) {
+            LOG_INFO("app") << "avionics showcase companion '" << m15Companion << "' (" << src->avionicsReplay_.frameCount() << " frames)";
+        } else {
+            LOG_WARN("app") << "could not load avionics showcase companion '" << m15Companion << "': " << m15Error;
+        }
+    }
+
+    src->rebuildDebriefTimeline();
     return src;
 }
 
@@ -100,6 +111,15 @@ ReplaySessionSource::ReplaySessionSource(ipc::Recording recording, std::string d
       slots_(std::max<std::size_t>(1, recording_.header().capacity)),
       interpolator_(slots_) {
     initBuffers();
+    rebuildDebriefTimeline();
+}
+
+void ReplaySessionSource::rebuildDebriefTimeline() {
+    debriefEvents_ = ui::extractDebriefEvents(
+        recording_,
+        tacticalReplay_.empty() ? nullptr : &tacticalReplay_,
+        combatVfxReplay_.empty() ? nullptr : &combatVfxReplay_,
+        avionicsReplay_.empty() ? nullptr : &avionicsReplay_);
 }
 
 ReplaySessionSource::~ReplaySessionSource() = default;
@@ -323,6 +343,9 @@ void ReplaySessionSource::advance(const SessionAdvanceInput& input, SessionFrame
         if (!tacticalReplay_.empty() && tacticalReplay_.atTime(out.renderTime, activeTacticalFrame_)) {
             out.tacticalFrame = &activeTacticalFrame_;
         }
+        if (!avionicsReplay_.empty() && avionicsReplay_.atTime(out.renderTime, activeAvionicsFrame_)) {
+            out.avionicsFrame = &activeAvionicsFrame_;
+        }
     }
 
     out.displaySimTime = replayTime_;
@@ -352,8 +375,9 @@ void ReplaySessionSource::syncMissionGui(ui::MissionGui& gui,
                                          const std::string& followType,
                                          const sim::VehicleState* target,
                                          const ipc::TacticalOverlayFrameV1* tactical,
-                                         double simTime) {
-    gui.updateReplay(tactical, target, selectedSlot, followName, followType, simTime);
+                                         double simTime,
+                                         const ipc::AvionicsShowcaseFrameV1* avionics) {
+    gui.updateReplay(tactical, target, selectedSlot, followName, followType, simTime, avionics);
 }
 
 void ReplaySessionSource::syncWeaponDiagnostics(ui::WeaponDiagnosticsGui& gui,

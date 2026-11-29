@@ -36,8 +36,11 @@
 #include "visualization/scene/SkyDome.h"
 #include "visualization/scene/Terrain.h"
 #include "visualization/scene/VehicleVisuals.h"
+#include "visualization/ui/AvionicsMfdGui.h"
 #include "visualization/ui/CameraPreview.h"
 #include "visualization/ui/Colour.h"
+#include "visualization/ui/DebriefTimeline.h"
+#include "visualization/ui/FogOfWarView.h"
 #include "visualization/ui/KeyHandler.h"
 #include "visualization/ui/MissionGui.h"
 #include "visualization/ui/MonitorGui.h"
@@ -47,6 +50,7 @@
 #include "visualization/ui/WeaponDiagnosticsGui.h"
 #include "visualization/vfx/effects/Airflow.h"
 #include "visualization/vfx/effects/DebrisVisuals.h"
+#include "visualization/vfx/effects/EngineeringOverlay.h"
 #include "visualization/vfx/effects/FlowVolumes.h"
 #include "visualization/vfx/effects/GpuParticles.h"
 #include "visualization/vfx/effects/TacticalVolumes.h"
@@ -137,6 +141,12 @@ struct ViewerOptions {
     bool clearCloudsSet = false;
     int workspacePreset = static_cast<int>(ui::WorkspacePreset::AirRadar);
     bool workspacePresetSet = false;
+    int fogOfWarMode = static_cast<int>(ui::FogOfWarMode::RefereeTruth);
+    bool fogOfWarModeSet = false;
+    std::uint32_t engineeringOverlayMask = 0u;
+    bool engineeringOverlayMaskSet = false;
+    float replaySpeed = 1.0f;
+    bool replaySpeedSet = false;
     float panelScale = 1.0f;
     bool panelScaleSet = false;
     bool sunLocalSet = false;
@@ -260,13 +270,17 @@ void usageAll(const char* prog) {
         "  --debug-layer            Vulkan validation layer\n"
         "  --camera chase|orbit|overview|free   initial camera (orbit)\n"
         "  --overlays all|none|radar,jammer,esm,links,weapons,swaths   initial 3-D tactical/EMSO overlays (none)\n"
+        "  --workspace clean|air-radar|emso|weapon|flight|avionics     initial UI workspace preset\n"
+        "  --fog-of-war truth|agent|split       initial Referee Truth vs. strict Agent Fog-of-War mode (truth)\n"
+        "  --engineering all|none|rcs,rcs-clean,rcs-delta,xray,killcam initial 3-D engineering showcase layers (none)\n"
+        "  --replay-speed <0.05..2.0>           replay-only playback speed multiplier (ignored in live runs; live is 1x)\n"
         "  --chase-distance <m>     start this far from the vehicle (40; attached to a world the view\n"
         "                           starts regional unless this is given)\n"
         "  --chase-azimuth <deg>  --chase-elevation <deg>   where the camera sits (180 = behind, 14 up)\n"
         "  --follow <slot>          start on that vehicle, or go to it when it appears (zero-based recording slot; native scene evidence reports entity slots)\n"
         "  --log-level <lvl>\n"
-        "Keys: space pause (demo), . step (demo), tab next vehicle, c camera, -/= zoom, r reset view,\n"
-        "      esc quit\n"
+        "Keys: space pause (demo/replay), . step (demo/replay), tab next vehicle, c camera, f fog-of-war,\n"
+        "      -/= zoom, r reset view, esc quit\n"
         "Mouse: left drag rotates, wheel zooms (6 m .. whole Earth), space + left drag pans - drags the globe in free mode or\n"
         "      while no vehicle exists; locked to a vehicle the camera only rotates; the eye never goes below the terrain\n",
         prog);
@@ -460,8 +474,39 @@ bool parse(int argc, char** argv, ViewerOptions& o) {
                 else if (v == "emso" || v == "ew") o.workspacePreset = static_cast<int>(ui::WorkspacePreset::Emso);
                 else if (v == "weapon" || v == "weapons") o.workspacePreset = static_cast<int>(ui::WorkspacePreset::Weapon);
                 else if (v == "flight" || v == "aero") o.workspacePreset = static_cast<int>(ui::WorkspacePreset::Flight);
+                else if (v == "avionics" || v == "mfd" || v == "m15") o.workspacePreset = static_cast<int>(ui::WorkspacePreset::Avionics);
                 else o.workspacePreset = static_cast<int>(ui::WorkspacePreset::AirRadar);
                 o.workspacePresetSet = true;
+            } else if (a == "--fog-of-war") {
+                const std::string v = next();
+                if (v == "agent" || v == "fog") o.fogOfWarMode = static_cast<int>(ui::FogOfWarMode::AgentFogOfWar);
+                else if (v == "split" || v == "dual") o.fogOfWarMode = static_cast<int>(ui::FogOfWarMode::SplitComparison);
+                else o.fogOfWarMode = static_cast<int>(ui::FogOfWarMode::RefereeTruth);
+                o.fogOfWarModeSet = true;
+            } else if (a == "--engineering") {
+                const std::string v = next();
+                std::uint32_t em = 0u;
+                if (v == "all") em = ui::kEngAll;
+                else if (v != "none" && v != "off") {
+                    std::size_t pos = 0;
+                    while (pos <= v.size()) {
+                        const auto comma = v.find(',', pos);
+                        const std::string tok = v.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+                        if (tok == "rcs" || tok == "rcs-loaded") em |= ui::kEngRcsLoaded;
+                        else if (tok == "rcs-clean" || tok == "clean-rcs") em |= ui::kEngRcsClean;
+                        else if (tok == "rcs-delta") em |= ui::kEngRcsLoaded | ui::kEngRcsClean;
+                        else if (tok == "xray" || tok == "x-ray") em |= ui::kEngXRay;
+                        else if (tok == "killcam" || tok == "kill") em |= ui::kEngKillCam;
+                        else if (tok == "all") em = ui::kEngAll;
+                        if (comma == std::string::npos) break;
+                        pos = comma + 1;
+                    }
+                }
+                o.engineeringOverlayMask = em;
+                o.engineeringOverlayMaskSet = true;
+            } else if (a == "--replay-speed") {
+                o.replaySpeed = ui::clampReplaySpeed(std::stof(next()));
+                o.replaySpeedSet = true;
             } else if (a == "--panel-scale") {
                 o.panelScale = std::clamp(std::stof(next()), 0.75f, 1.35f);
                 o.panelScaleSet = true;
@@ -595,7 +640,8 @@ void configureImGuiStyleAndFonts(std::uint32_t windowHeight) {
                     "时钟场景光照当地太阳高度角清晨正午后黄昏夜晚"
                     "布局紧凑标准宽松隐藏字号调节规划接入虚造威胁环吊舱画面质心迷雾对比绿磷仅测向接收电平相对类型实测噪声抬升峰值凹口矩阵补齐右键拖拽"
                     "避云遮挡柔和边缘远距视野清除下方云海锁定回波友敌"
-                    "导引头主动半红外成像中段制末跟踪失丢被测角截获载机照线弹框架视场");
+                    "导引头主动半红外成像中段制末跟踪失丢被测角截获载机照线弹框架视场"
+                    "航电热白黑极瓣洁净挂复盘透视油箱引擎破片超压脱靶命中事件轴倍速极慢近炸快进留空副舱炮净空剖面聚束抗铁团块斜真值分屏比例尺隐身遮蔽待授同构干扰条预设毁伤解体起爆诱饵");
     builder.BuildRanges(&glyphRanges);
 
     const float fontPx = std::round(21.0f * uiDpi);
@@ -951,6 +997,7 @@ int main(int argc, char** argv) {
     addBackdrop(debris.solidNode());
     world::GpuParticles combatParticles(viewer.options(), shaderDir);
     world::TacticalVolumes tacticalVolumes(viewer.options(), shaderDir);
+    world::EngineeringOverlay engineeringOverlay(viewer.options(), shaderDir);
     addBackdrop(clouds.over());
 
     world::Trails trails(slots, 900, 0.25, viewer.options());
@@ -1041,6 +1088,9 @@ int main(int argc, char** argv) {
     if (opt.tacticalOverlayMaskSet) controls->tacticalOverlayMask.store(opt.tacticalOverlayMask, std::memory_order_relaxed);
     if (opt.clearCloudsSet) controls->clearCloudsAboveEntities.store(opt.clearCloudsAboveEntities, std::memory_order_relaxed);
     if (opt.workspacePresetSet) controls->workspacePreset.store(opt.workspacePreset, std::memory_order_relaxed);
+    if (opt.fogOfWarModeSet) controls->fogOfWarMode.store(opt.fogOfWarMode, std::memory_order_relaxed);
+    if (opt.engineeringOverlayMaskSet) controls->engineeringOverlayMask.store(opt.engineeringOverlayMask, std::memory_order_relaxed);
+    if (isReplay && opt.replaySpeedSet) controls->replaySpeed.store(opt.replaySpeed, std::memory_order_relaxed);
     if (opt.panelScaleSet) controls->panelScale.store(opt.panelScale, std::memory_order_relaxed);
     if (opt.sunUtcHours >= 0.0) controls->solarLocalHours.store(-2.0, std::memory_order_relaxed);
     else if (opt.sunLocalSet) controls->solarLocalHours.store(opt.sunLocalHours, std::memory_order_relaxed);
@@ -1050,6 +1100,7 @@ int main(int argc, char** argv) {
     double prefsDirtyWallS = 0.0;
 
     auto gui = ui::MonitorGui::create(controls, session->monitorLabel());
+    gui->setDebriefEvents(session->debriefEvents());
     auto imgui = viewer.createImGui();
     auto tacticalOverlays = ui::TacticalOverlays::create(controls);
     imgui->addChild(tacticalOverlays);
@@ -1060,6 +1111,10 @@ int main(int argc, char** argv) {
     imgui->addChild(cameraPreview);
     auto missionGui = ui::MissionGui::create(controls);
     imgui->addChild(missionGui);
+    auto avionicsMfdGui = ui::AvionicsMfdGui::create(controls);
+    imgui->addChild(avionicsMfdGui);
+    auto fogOfWarView = ui::FogOfWarView::create(controls);
+    imgui->addChild(fogOfWarView);
     auto weaponDiagnosticsGui = ui::WeaponDiagnosticsGui::create();
     imgui->addChild(WeaponDiagnosticsLayerV1::create(weaponDiagnosticsGui));
     configureImGuiStyleAndFonts(viewer.window()->extent2D().height);
@@ -1087,6 +1142,9 @@ int main(int argc, char** argv) {
     }
     if (!tacticalVolumes.build(viewer.sceneDepth(), viewer.sceneColour(), viewer.depthPrepass().first)) {
         LOG_WARN("viewer") << "VIS-M14 3-D tactical volume pass unavailable";
+    }
+    if (!engineeringOverlay.build(viewer.sceneDepth())) {
+        LOG_WARN("viewer") << "VIS-M15 3-D engineering overlay pass unavailable";
     }
 
     // --- Telemetry & GPU Timestamps --------------------------------------------------
@@ -1159,6 +1217,8 @@ int main(int argc, char** argv) {
     if (wantGpuTimer) overGroup->addChild(gpuTimer.mark("combat vfx"));
     overGroup->addChild(tacticalVolumes.node());
     if (wantGpuTimer) overGroup->addChild(gpuTimer.mark("tactical 3d"));
+    overGroup->addChild(engineeringOverlay.node());
+    if (wantGpuTimer) overGroup->addChild(gpuTimer.mark("engineering 3d"));
 
     if (!viewer.setScene(scene, ellipsoid, imgui, beforePass, overGroup, betweenPass)) return 1;
     vapour.compiled();
@@ -1166,6 +1226,7 @@ int main(int argc, char** argv) {
     debris.compiled();
     combatParticles.compiled();
     tacticalVolumes.compiled();
+    engineeringOverlay.compiled();
     try {
         clouds.build(winExt.width, winExt.height, [&viewer](vsg::ref_ptr<vsg::Node> node) { return viewer.compile(node); });
     } catch (const std::exception& error) {
@@ -1257,6 +1318,8 @@ int main(int argc, char** argv) {
     resetCoordinator.registerParticipant("combat_particles", [&](app::SessionResetReason) { combatParticles.clear(); });
     resetCoordinator.registerParticipant("tactical_overlays", [&](app::SessionResetReason) { tacticalOverlays->clear(); });
     resetCoordinator.registerParticipant("mission_gui", [&](app::SessionResetReason) { missionGui->reset(); });
+    resetCoordinator.registerParticipant("avionics_mfd", [&](app::SessionResetReason) { avionicsMfdGui->reset(); });
+    resetCoordinator.registerParticipant("fog_of_war", [&](app::SessionResetReason) { fogOfWarView->reset(); });
     resetCoordinator.registerParticipant("tactical_hud", [&](app::SessionResetReason) { hudBuilder.reset(); });
     resetCoordinator.registerParticipant("camera_director", [&](app::SessionResetReason reason) {
         cameraDirector.reset(reason);
@@ -1355,7 +1418,10 @@ int main(int argc, char** argv) {
         advInput.frameSeconds = viewer.frameSeconds();
         advInput.wallSeconds = wallSeconds;
         advInput.paused = controls->paused.load(std::memory_order_relaxed);
-        advInput.timeFactor = 1.0;
+        // Replay-only slow-motion speed (0.05x .. 2.0x); Live Mirror & Demo strictly remain 1.0x real time!
+        advInput.timeFactor = isReplay
+            ? static_cast<double>(ui::clampReplaySpeed(controls->replaySpeed.load(std::memory_order_relaxed)))
+            : 1.0;
         advInput.singleStep = controls->singleStep.exchange(false);
         advInput.seekTo = controls->seekTo.exchange(-1.0);
         advInput.attachWorldIndex = controls->attachWorld.exchange(-1);
@@ -1474,13 +1540,21 @@ int main(int argc, char** argv) {
                     if (vd.slot < slots && alive[vd.slot] && vd.hullRetired != 0) retiredNow[vd.slot] = 1u;
                 }
             }
+            const bool strictAgentFog = controls->fogOfWarMode.load(std::memory_order_relaxed) ==
+                                        static_cast<int>(ui::FogOfWarMode::AgentFogOfWar);
+            const std::vector<unsigned char> agentMask = strictAgentFog
+                ? ui::computeAgentVisibleSlots(slots, selected, alive, meta, frame.tacticalFrame)
+                : std::vector<unsigned char>{};
+            gui->setAgentVisibleMask(agentMask);
             for (std::size_t i = 0; i < slots; ++i) {
                 visuals.setHullRetired(i, retiredNow[i] != 0u);
                 const bool poseValid = alive[i] && i < frame.drawnStates.size() &&
                                        app::isValidEcefPosition(frame.drawnStates[i].positionEcef);
-                visibleAlive[i] = poseValid ? 1u : 0u;
-                visuals.setVisible(i, poseValid);
-                trails.setEnabled(i, poseValid);
+                const bool agentLegal = !strictAgentFog || (i < agentMask.size() && agentMask[i] != 0u);
+                const bool shown = poseValid && agentLegal;
+                visibleAlive[i] = shown ? 1u : 0u;
+                visuals.setVisible(i, shown);
+                trails.setEnabled(i, shown);
                 trails.setSlotVisible(i, false);
             }
             visuals.setWeaponControlsTime(frame.interpMetrics.renderSimTime, opt.interpolate);
@@ -1624,9 +1698,14 @@ int main(int argc, char** argv) {
                 tacticalVolumes.update(tactMask, frame.tacticalFrame, frame.drawnStates, visibleAlive, tactSides, selected,
                                        projMat, viewer.lookAt()->eye, ext.width, ext.height, light, frame.renderTime,
                                        wallSec, sunDir, activeCloudBaseM, camFwd);
+                const std::uint32_t engMask = controls->engineeringOverlayMask.load(std::memory_order_relaxed);
+                engineeringOverlay.update(engMask, frame.avionicsFrame, frame.drawnStates, visibleAlive, &visuals, selected,
+                                          projMat, viewer.lookAt()->eye, ext.width, ext.height, light, frame.renderTime,
+                                          wallSec, sunDir);
                 const bool tactActive = tacticalVolumes.lastVertexCount() > 0;
+                const bool engActive = engineeringOverlay.lastVertexCount() > 0;
                 if (tactActive) viewer.setSceneCopied(true);
-                viewer.setSceneDepthCopied(flow->active() || debris.trailQuadCount() > 0 || combatParticles.active() || tactActive);
+                viewer.setSceneDepthCopied(flow->active() || debris.trailQuadCount() > 0 || combatParticles.active() || tactActive || engActive);
 
                 vapour.update(frame.drawnStates, visibleAlive, visuals, viewMat, projMat, viewer.lookAt()->eye, sunDir, light);
                 tacticalOverlays->update(frame.tacticalFrame, frame.drawnStates, alive, meta, selected,
@@ -1636,6 +1715,9 @@ int main(int argc, char** argv) {
                 tacticalVolumes.update(0u, nullptr, {}, alive, {}, selected,
                                        viewer.camera()->projectionMatrix->transform(), viewer.lookAt()->eye,
                                        ext.width, ext.height, 1.0f, 0.0, 0.0);
+                engineeringOverlay.update(0u, nullptr, {}, alive, &visuals, selected,
+                                          viewer.camera()->projectionMatrix->transform(), viewer.lookAt()->eye,
+                                          ext.width, ext.height, 1.0f, 0.0, 0.0);
                 tacticalOverlays->update(nullptr, {}, alive, meta, selected,
                                          viewer.camera()->viewMatrix->transform(), viewer.camera()->projectionMatrix->transform(),
                                          viewer.lookAt()->eye, ext.width, ext.height, 0.0);
@@ -1666,8 +1748,62 @@ int main(int argc, char** argv) {
             const std::size_t at = static_cast<std::size_t>(std::max(selected, 0));
             const std::string followName = at < meta.size() ? meta[at].name : std::string();
             const std::string followType = at < meta.size() ? meta[at].type : std::string();
-            session->syncMissionGui(*missionGui, anyAlive ? selected : -1, followName, followType,
-                                    target, frame.tacticalFrame, frame.hasBatch ? frame.simTime : 0.0);
+            const int activeSlot = anyAlive ? selected : -1;
+            const double uiSimTime = frame.hasBatch ? frame.simTime : 0.0;
+            session->syncMissionGui(*missionGui, activeSlot, followName, followType,
+                                    target, frame.tacticalFrame, uiSimTime, frame.avionicsFrame);
+            avionicsMfdGui->update(session->liveMirror(), frame.avionicsFrame, frame.tacticalFrame,
+                                   weaponDiagnosticsGui->snapshot(), target,
+                                   frame.rawBatch ? &frame.rawBatch->states : nullptr,
+                                   frame.alive, frame.vehicleMeta, activeSlot, followName, followType, uiSimTime);
+            fogOfWarView->update(session->liveMirror(), frame.avionicsFrame, frame.tacticalFrame,
+                                 frame.rawBatch ? &frame.rawBatch->states : nullptr,
+                                 frame.alive, frame.vehicleMeta, activeSlot,
+                                 viewer.camera()->viewMatrix->transform(), viewer.camera()->projectionMatrix->transform(),
+                                 ext.width, ext.height, uiSimTime);
+
+            // Build concise native VIS-M15 engineering legend summary when any 3-D engineering layer is active
+            std::string engSummary;
+            const std::uint32_t engMask = controls->engineeringOverlayMask.load(std::memory_order_relaxed);
+            if (engMask != 0u && frame.avionicsFrame && activeSlot >= 0) {
+                char ebuf[220];
+                if ((engMask & (ui::kEngRcsLoaded | ui::kEngRcsClean)) != 0u) {
+                    for (const auto& rcs : frame.avionicsFrame->rcsPolars) {
+                        if (static_cast<int>(rcs.slot) != activeSlot) continue;
+                        std::snprintf(ebuf, sizeof ebuf,
+                                      "RCS(%.0fGHz) 机头: 洁净 %.1f / 挂载 %.1f dBsm · 侧向 %.1f/%.1f · 挂架增量 %+.1f dB [%s]",
+                                      static_cast<double>(rcs.frequencyGhz),
+                                      static_cast<double>(rcs.cleanNoseDbsm), static_cast<double>(rcs.loadedNoseDbsm),
+                                      static_cast<double>(rcs.cleanBeamDbsm), static_cast<double>(rcs.loadedBeamDbsm),
+                                      static_cast<double>(rcs.externalDeltaDb), rcs.loadoutSummary);
+                        engSummary = ebuf;
+                        break;
+                    }
+                }
+                if ((engMask & ui::kEngXRay) != 0u) {
+                    for (const auto& s : frame.avionicsFrame->smsCg) {
+                        if (static_cast<int>(s.slot) != activeSlot) continue;
+                        std::snprintf(ebuf, sizeof ebuf, "%sX-Ray CG(B-33): X%+.2f Y%+.2f Z%+.2f m · 油 %.0f kg",
+                                      engSummary.empty() ? "" : " | ",
+                                      static_cast<double>(s.cgBodyM[0]), static_cast<double>(s.cgBodyM[1]),
+                                      static_cast<double>(s.cgBodyM[2]), static_cast<double>(s.fuelKg));
+                        engSummary += ebuf;
+                        break;
+                    }
+                }
+                if ((engMask & ui::kEngKillCam) != 0u && !frame.avionicsFrame->terminalKills.empty()) {
+                    const auto& k = frame.avionicsFrame->terminalKills.back();
+                    std::snprintf(ebuf, sizeof ebuf, "%s末段杀伤(%s): 脱靶 %.1fm · 50kPa=%.1fm/20kPa=%.1fm · 破片 %.0f/%.0f · THOR=%u",
+                                  engSummary.empty() ? "" : " | ",
+                                  k.weaponName[0] ? k.weaponName : "弹药",
+                                  static_cast<double>(k.missDistanceM),
+                                  static_cast<double>(k.blastR50kPaM), static_cast<double>(k.blastR20kPaM),
+                                  static_cast<double>(k.fragmentsStriking), static_cast<double>(k.fragmentsThrown),
+                                  static_cast<unsigned>(k.hitCount));
+                    engSummary += ebuf;
+                }
+            }
+            gui->setEngineeringSummary(std::move(engSummary));
         }
         controls->fps.store(viewer.fps(), std::memory_order_relaxed);
         controls->frameMs.store(viewer.frameSeconds() * 1e3, std::memory_order_relaxed);

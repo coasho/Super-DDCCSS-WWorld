@@ -969,13 +969,23 @@ void MonitorGui::drawMonitor() const {
     ImGui::SameLine(0.0f, 4.0f * s);
     const bool isCustomOrExt = (activePreset == static_cast<int>(WorkspacePreset::Custom) ||
                                 activePreset == static_cast<int>(WorkspacePreset::Emso) ||
-                                activePreset == static_cast<int>(WorkspacePreset::Weapon));
+                                activePreset == static_cast<int>(WorkspacePreset::Weapon) ||
+                                activePreset == static_cast<int>(WorkspacePreset::Avionics));
     if (isCustomOrExt) ImGui::PushStyleColor(ImGuiCol_Button, tint(0.14f, 0.46f, 0.78f, 0.92f));
     if (ImGui::Button("+ 面板 ▼")) ImGui::OpenPopup("workspace_plugins_popup");
     if (isCustomOrExt) ImGui::PopStyleColor();
 
     if (ImGui::BeginPopup("workspace_plugins_popup")) {
         ImGui::TextDisabled("自由勾选面板（100%% 真实原生数据，不再强制显示雷达）");
+        if (ImGui::SmallButton("航电全开预设 (VIS-M15)")) {
+            controls_->workspacePreset.store(static_cast<int>(WorkspacePreset::Avionics), std::memory_order_relaxed);
+            controls_->customPanelMask.store(panelsForWorkspace(WorkspacePreset::Avionics, 0u), std::memory_order_relaxed);
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("电子战预设")) {
+            controls_->workspacePreset.store(static_cast<int>(WorkspacePreset::Emso), std::memory_order_relaxed);
+            controls_->customPanelMask.store(panelsForWorkspace(WorkspacePreset::Emso, 0u), std::memory_order_relaxed);
+        }
         ImGui::Separator();
         std::uint32_t curMask = panelsForWorkspace(static_cast<WorkspacePreset>(activePreset),
                                                    controls_->customPanelMask.load(std::memory_order_relaxed));
@@ -988,9 +998,14 @@ void MonitorGui::drawMonitor() const {
                 changed = true;
             }
         };
-        modCheck("机载雷达 B-Scope / PPI（仅雷达机型）", kPanelRadar);
-        modCheck("原生距离-多普勒（绿磷信号级 R-D）", kPanelSignal);
-        modCheck("本机电子战发射与 RWR/ESM 截获", kPanelEw);
+        modCheck("机载雷达 B-Scope / PPI（含干扰条与凹口）", kPanelRadar);
+        modCheck("原生距离-多普勒（绿磷信号级 R-D · 实时/回放同构）", kPanelSignal);
+        modCheck("360° 极坐标 RWR 威胁环与本机电子战", kPanelEw);
+        modCheck("EO/IR 热成像吊舱 FLIR（白热/黑热 + LRF）", kPanelEoir);
+        modCheck("导弹导引头实时画面 PiP（焦平面 / RF R-D）", kPanelSeekerPip);
+        modCheck("SAR 聚束 / 气象 dBZ / 地形净空雷达", kPanelSarWx);
+        modCheck("HSD 战术态势与 SMS 弹药 / 机炮 / 质心", kPanelHsdSms);
+        ImGui::Separator();
         modCheck("本机武器包线与外挂状态", kPanelWeapon);
         modCheck("本机 6-DOF 气动舵面与推进", kPanelAero);
         modCheck("本机数据链 / PNT / 融合航迹", kPanelComms);
@@ -999,14 +1014,6 @@ void MonitorGui::drawMonitor() const {
             controls_->customPanelMask.store(curMask, std::memory_order_relaxed);
             controls_->workspacePreset.store(static_cast<int>(WorkspacePreset::Custom), std::memory_order_relaxed);
         }
-        ImGui::Separator();
-        ImGui::TextDisabled("规划中真实面板（VIS-M15 接入真实物理流，绝不虚造）：");
-        ImGui::BeginDisabled();
-        bool f = false;
-        ImGui::Checkbox("完整 RWR 威胁方位环 & 信号级回放录制 [VIS-M15]", &f);
-        ImGui::Checkbox("EO/IR 热成像吊舱 & 导弹导引头实时画面 [VIS-M15]", &f);
-        ImGui::Checkbox("SAR / 气象雷达 & SMS 质心 / 战争迷雾对比 [VIS-M15]", &f);
-        ImGui::EndDisabled();
         ImGui::EndPopup();
     }
 
@@ -1060,28 +1067,36 @@ void MonitorGui::drawMonitor() const {
     if (ImGui::Button("重置")) controls_->cameraReset.store(true, std::memory_order_relaxed);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("重置相机视距与角度 [R]");
 
-    // 3-D Tactical Overlays & Cloud Clearance Popover
+    // 3-D Tactical Overlays, VIS-M15 Engineering Overlays, Fog-of-War & Cloud Clearance Popover
     std::uint32_t mask = controls_->tacticalOverlayMask.load(std::memory_order_relaxed);
+    std::uint32_t engMask = controls_->engineeringOverlayMask.load(std::memory_order_relaxed);
+    int fowMode = std::clamp(controls_->fogOfWarMode.load(std::memory_order_relaxed), 0, kFogOfWarModeCount - 1);
     bool clearClouds = controls_->clearCloudsAboveEntities.load(std::memory_order_relaxed);
     ImGui::SameLine(0.0f, 5.0f * s);
-    if (mask != 0u || clearClouds) ImGui::PushStyleColor(ImGuiCol_Button, tint(0.11f, 0.39f, 0.50f, 0.88f));
-    const char* layerLabel = (mask == kOverlayAll && clearClouds) ? "3-D 图层 · 全开/避云 ▼"
+    const bool any3d = (mask != 0u || engMask != 0u || clearClouds || (compact && fowMode != 0));
+    if (any3d) ImGui::PushStyleColor(ImGuiCol_Button, tint(0.11f, 0.39f, 0.50f, 0.88f));
+    const char* layerLabel = (engMask != 0u && mask != 0u)        ? "3-D 图层 · 全/透视 ▼"
+                           : (engMask != 0u)                      ? "3-D 图层 · 透视 ▼"
+                           : (mask == kOverlayAll && clearClouds) ? "3-D 图层 · 全开/避云 ▼"
                            : (mask == kOverlayAll)                ? "3-D 图层 · 全开 ▼"
                            : (mask != 0u && clearClouds)          ? "3-D 图层 · 部分/避云 ▼"
                            : (mask != 0u)                         ? "3-D 图层 · 部分 ▼"
                            : clearClouds                          ? "3-D 图层 · 避云 ▼"
                                                                   : "3-D 图层 · 关 ▼";
     if (ImGui::Button(layerLabel)) ImGui::OpenPopup("tact_overlay_popup");
-    if (mask != 0u || clearClouds) ImGui::PopStyleColor();
+    if (any3d) ImGui::PopStyleColor();
 
     if (ImGui::BeginPopup("tact_overlay_popup")) {
         ImGui::TextDisabled("3-D 态势图层（仅显示当前聚焦载具）");
         if (ImGui::SmallButton("全开")) mask = kOverlayAll;
         ImGui::SameLine();
-        if (ImGui::SmallButton("全关 (0 ms)")) mask = 0u;
+        if (ImGui::SmallButton("全关 (0 ms)")) {
+            mask = 0u;
+            engMask = 0u;
+        }
         ImGui::Separator();
-        auto toggleBit = [&](const char* label, std::uint32_t bit, ImU32 swatchCol) {
-            bool on = (mask & bit) != 0u;
+        auto toggleBit = [&](const char* label, std::uint32_t& targetMask, std::uint32_t bit, ImU32 swatchCol) {
+            bool on = (targetMask & bit) != 0u;
             const ImVec2 p = ImGui::GetCursorScreenPos();
             const float dotR = 3.5f * s;
             const float cy = p.y + ImGui::GetFrameHeight() * 0.5f;
@@ -1089,17 +1104,35 @@ void MonitorGui::drawMonitor() const {
             ImGui::Dummy(ImVec2(dotR * 2.4f, 0.0f));
             ImGui::SameLine(0.0f, 4.0f * s);
             if (ImGui::Checkbox(label, &on)) {
-                if (on) mask |= bit;
-                else mask &= ~bit;
+                if (on) targetMask |= bit;
+                else targetMask &= ~bit;
             }
         };
-        toggleBit("雷达走廊 / 导弹导引头与烧穿", kOverlayRadar, colour(56, 184, 255, 255));
-        toggleBit("电子干扰锥 (EA)", kOverlayJammer, colour(198, 96, 252, 255));
-        toggleBit("电子侦察与误差椭球", kOverlayEsm, colour(252, 206, 56, 255));
-        toggleBit("武器射程门 (DLZ/LCOS)", kOverlayWeapons, colour(50, 224, 132, 255));
-        toggleBit("数据链 / IFF / 导航", kOverlayLinks, colour(46, 228, 168, 255));
-        toggleBit("SAR / 气象条带", kOverlaySwaths, colour(56, 208, 236, 255));
+        toggleBit("雷达走廊 / 导弹导引头与烧穿", mask, kOverlayRadar, colour(56, 184, 255, 255));
+        toggleBit("电子干扰锥 (EA)", mask, kOverlayJammer, colour(198, 96, 252, 255));
+        toggleBit("电子侦察与误差椭球", mask, kOverlayEsm, colour(252, 206, 56, 255));
+        toggleBit("武器射程门 (DLZ/LCOS)", mask, kOverlayWeapons, colour(50, 224, 132, 255));
+        toggleBit("数据链 / IFF / 导航", mask, kOverlayLinks, colour(46, 228, 168, 255));
+        toggleBit("SAR / 气象条带", mask, kOverlaySwaths, colour(56, 208, 236, 255));
         controls_->tacticalOverlayMask.store(mask, std::memory_order_relaxed);
+        ImGui::Separator();
+        ImGui::TextDisabled("VIS-M15 工程透视与杀伤复盘 3-D 层");
+        toggleBit("3-D RCS 极瓣包络 · 当前挂载态 (B-37)", engMask, kEngRcsLoaded, colour(255, 168, 52, 255));
+        toggleBit("3-D RCS 极瓣对比 · 洁净机身态 (B-37)", engMask, kEngRcsClean, colour(72, 236, 255, 255));
+        toggleBit("机身 X-Ray 内部透视（油箱/发动机/质心/舵面）", engMask, kEngXRay, colour(62, 232, 146, 255));
+        toggleBit("末段杀伤复盘（破片射线 / 超压球 / THOR 命中）", engMask, kEngKillCam, colour(255, 84, 68, 255));
+        controls_->engineeringOverlayMask.store(engMask, std::memory_order_relaxed);
+        if (compact) {
+            ImGui::Separator();
+            ImGui::TextDisabled("战争迷雾双视界 [F]");
+            const char* fowNames[3] = {"裁判真值 (Truth)", "纯智能体战争迷雾 (truth=0)", "左右同步分屏对比 (Truth | Agent)"};
+            for (int m = 0; m < kFogOfWarModeCount; ++m) {
+                if (ImGui::RadioButton(fowNames[m], fowMode == m)) {
+                    fowMode = m;
+                    controls_->fogOfWarMode.store(fowMode, std::memory_order_relaxed);
+                }
+            }
+        }
         ImGui::Separator();
         ImGui::TextDisabled("远距视野防云遮挡");
         if (ImGui::Checkbox("实体区域上方隐藏云层（柔和边缘）", &clearClouds)) {
@@ -1109,6 +1142,32 @@ void MonitorGui::drawMonitor() const {
             ImGui::SetTooltip("开启后平滑清除所有实体所在区域上方的云层，保留边缘缓慢过渡与下方云海");
         }
         ImGui::EndPopup();
+    }
+
+    // Dedicated Fog-of-War Dual-Reality Pill on wide screens (4K / 1440p / 1080p)
+    if (!compact) {
+        ImGui::SameLine(0.0f, 5.0f * s);
+        const char* fowShort[3] = {"真值 ▼###fow_btn", "迷雾 ▼###fow_btn", "分屏 ▼###fow_btn"};
+        if (fowMode != 0) ImGui::PushStyleColor(ImGuiCol_Button, tint(0.10f, 0.48f, 0.56f, 0.94f));
+        if (ImGui::Button(fowShort[fowMode])) ImGui::OpenPopup("fow_mode_popup");
+        if (fowMode != 0) ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("切换裁判真值 / 纯智能体战争迷雾 (truth=0) / 分屏对比 [快捷键 F]");
+        if (ImGui::BeginPopup("fow_mode_popup")) {
+            ImGui::TextDisabled("战争迷雾双视界 [F]");
+            ImGui::Separator();
+            const char* fowItems[3] = {
+                "裁判真值视图 (Referee Truth)",
+                "纯智能体战争迷雾 (Agent truth=0 · 隐藏未探测敌机)",
+                "左右同步分屏对比 (Truth | Agent)"
+            };
+            for (int m = 0; m < kFogOfWarModeCount; ++m) {
+                if (ImGui::Selectable(fowItems[m], fowMode == m)) {
+                    fowMode = m;
+                    controls_->fogOfWarMode.store(fowMode, std::memory_order_relaxed);
+                }
+            }
+            ImGui::EndPopup();
+        }
     }
 
     // Scene Solar Clock Popover (00:00..24:00 local solar time + presets + Real-Time UTC)
@@ -1224,6 +1283,20 @@ void MonitorGui::drawMonitor() const {
     ImGui::End();
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(5);
+
+    // Floating VIS-M15 Engineering Telemetry Strip right beneath the top bar when any 3-D engineering layer is active
+    if (!engineeringSummary_.empty() && controls_->engineeringOverlayMask.load(std::memory_order_relaxed) != 0u) {
+        ImDrawList* bg = ImGui::GetBackgroundDrawList();
+        const ImVec2 tSz = ImGui::CalcTextSize(engineeringSummary_.c_str());
+        const float padX = 11.0f * s, padY = 4.0f * s;
+        const float x0 = l.margin;
+        const float y0 = winPos.y + winSz.y + 6.0f * s;
+        const float x1 = std::min(l.display.x - l.margin, x0 + tSz.x + padX * 2.0f);
+        const float y1 = y0 + tSz.y + padY * 2.0f;
+        bg->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), colour(12, 22, 34, 226), 7.0f * s);
+        bg->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), colour(86, 212, 244, 195), 7.0f * s, 0, 1.1f * s);
+        bg->AddText(ImVec2(x0 + padX, y0 + padY), colour(224, 246, 255, 255), engineeringSummary_.c_str());
+    }
 }
 
 void MonitorGui::drawReplayBar() const {
@@ -1236,7 +1309,7 @@ void MonitorGui::drawReplayBar() const {
 
     const Layout l = layout(controls_.get());
     const float s = l.scale;
-    const float barW = std::min(560.0f * s, std::max(320.0f * s, l.display.x * 0.42f));
+    const float barW = std::min(680.0f * s, std::max(340.0f * s, l.display.x * 0.48f));
     const float leftR = controls_->leftDockRightPx.load(std::memory_order_relaxed);
     const float rightL = controls_->rightDockLeftPx.load(std::memory_order_relaxed);
     const float availLeft = leftR > 10.0f ? (leftR + 12.0f * s) : l.margin;
@@ -1244,7 +1317,7 @@ void MonitorGui::drawReplayBar() const {
     const float actualW = std::min(barW, std::max(240.0f * s, availRight - availLeft));
     const float centerX = (availLeft + availRight) * 0.5f;
     const float posX = std::clamp(centerX - actualW * 0.5f, availLeft, std::max(availLeft, availRight - actualW));
-    const float barH = 38.0f * s;
+    const float barH = 42.0f * s;
 
     ImGui::SetNextWindowPos(ImVec2(posX, l.display.y - l.margin - barH), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(actualW, barH), ImGuiCond_Always);
@@ -1252,9 +1325,9 @@ void MonitorGui::drawReplayBar() const {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 18.0f * s);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * s, 6.0f * s));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * s);
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f * s, 4.0f * s));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(0.043f, 0.063f, 0.094f, 0.88f));
-    ImGui::PushStyleColor(ImGuiCol_Border, tint(0.46f, 0.62f, 0.82f, 0.28f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(5.0f * s, 4.0f * s));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(0.043f, 0.063f, 0.094f, 0.90f));
+    ImGui::PushStyleColor(ImGuiCol_Border, tint(0.46f, 0.62f, 0.82f, 0.30f));
 
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
@@ -1273,22 +1346,126 @@ void MonitorGui::drawReplayBar() const {
     ImGui::PopStyleColor();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("暂停 / 继续回放 [Space]");
 
-    ImGui::SameLine(0.0f, 5.0f * s);
+    ImGui::SameLine(0.0f, 4.0f * s);
     if (ImGui::Button("单步")) controls_->singleStep.store(true, std::memory_order_relaxed);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("单步前进一帧 [.]");
 
-    ImGui::SameLine(0.0f, 8.0f * s);
+    // VIS-M15 Replay-Only Slow-Motion / Playback Speed Selector (0.05x .. 2.0x; NEVER available in 1x live runs!)
+    ImGui::SameLine(0.0f, 4.0f * s);
+    const float curSpeed = clampReplaySpeed(controls_->replaySpeed.load(std::memory_order_relaxed));
+    char spdBtn[32];
+    if (curSpeed < 0.1f) std::snprintf(spdBtn, sizeof spdBtn, "%.2f×▼###rspd", static_cast<double>(curSpeed));
+    else std::snprintf(spdBtn, sizeof spdBtn, "%.1f×▼###rspd", static_cast<double>(curSpeed));
+    const bool isSlowMo = curSpeed < 0.95f;
+    if (isSlowMo) ImGui::PushStyleColor(ImGuiCol_Button, tint(0.68f, 0.36f, 0.08f, 0.94f));
+    if (ImGui::Button(spdBtn)) ImGui::OpenPopup("replay_speed_popup");
+    if (isSlowMo) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("仅限回放慢放倍速（实时仿真严格保持 1.0×）");
+    if (ImGui::BeginPopup("replay_speed_popup")) {
+        ImGui::TextDisabled("回放倍速（末段杀伤复盘专用）");
+        ImGui::Separator();
+        struct SpdOpt { float v; const char* lbl; };
+        static constexpr SpdOpt kSpeeds[] = {
+            {0.05f, "0.05×  极慢杀伤复盘"},
+            {0.10f, "0.10×  近炸/破片慢放"},
+            {0.20f, "0.20×  末段拦截慢速"},
+            {0.50f, "0.50×  半速分析"},
+            {1.00f, "1.00×  标准实时"},
+            {2.00f, "2.00×  快进"},
+        };
+        for (const auto& opt : kSpeeds) {
+            if (ImGui::Selectable(opt.lbl, std::abs(curSpeed - opt.v) < 0.02f)) {
+                controls_->replaySpeed.store(opt.v, std::memory_order_relaxed);
+            }
+        }
+        ImGui::EndPopup();
+    }
+
+    // Optional Debrief Event List Popover button when recording has chronological events
+    const bool hasEvents = !debriefEvents_.empty();
+    if (hasEvents) {
+        ImGui::SameLine(0.0f, 4.0f * s);
+        char evBtn[32];
+        std::snprintf(evBtn, sizeof evBtn, "事件(%zu)▼###devt", debriefEvents_.size());
+        if (ImGui::Button(evBtn)) ImGui::OpenPopup("debrief_events_popup");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("点击展开 Tacview 级复盘事件轴并跳转聚焦");
+        if (ImGui::BeginPopup("debrief_events_popup")) {
+            ImGui::TextDisabled("复盘事件轴（点击即跳转时刻并聚焦目标）");
+            ImGui::Separator();
+            if (ImGui::BeginChild("debrief_list", ImVec2(320.0f * s, std::min(280.0f * s, 26.0f * s * static_cast<float>(debriefEvents_.size()) + 12.0f * s)))) {
+                for (std::size_t idx = 0; idx < debriefEvents_.size(); ++idx) {
+                    const auto& ev = debriefEvents_[idx];
+                    const ImU32 col = debriefKindColor(ev.kind);
+                    ImVec4 tc = ImGui::ColorConvertU32ToFloat4(col);
+                    ImGui::PushStyleColor(ImGuiCol_Text, tc);
+                    char row[160];
+                    std::snprintf(row, sizeof row, "%5.1fs [%s] %s###dev_%zu",
+                                  ev.simTime, debriefKindName(ev.kind), ev.label.c_str(), idx);
+                    if (ImGui::Selectable(row)) {
+                        controls_->seekTo.store(ev.simTime, std::memory_order_relaxed);
+                        controls_->selectedVehicle.store(static_cast<int>(ev.slot), std::memory_order_relaxed);
+                        controls_->focusJumpRequested.store(true, std::memory_order_relaxed);
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::PopStyleColor();
+                }
+            }
+            ImGui::EndChild();
+            ImGui::EndPopup();
+        }
+    }
+
+    ImGui::SameLine(0.0f, 6.0f * s);
     const double simTime = controls_->simTime.load(std::memory_order_relaxed);
     char tBuf[40];
     std::snprintf(tBuf, sizeof tBuf, "%.1fs / %.1fs", simTime, end);
-    const float readoutW = ImGui::CalcTextSize(tBuf).x + 12.0f * s;
-    const float sliderW = std::max(80.0f * s, ImGui::GetContentRegionAvail().x - readoutW);
+    const float readoutW = ImGui::CalcTextSize(tBuf).x + 10.0f * s;
+    const float sliderW = std::max(72.0f * s, ImGui::GetContentRegionAvail().x - readoutW);
+    const ImVec2 sliderPos = ImGui::GetCursorScreenPos();
+    const float sliderH = ImGui::GetFrameHeight();
     float at = static_cast<float>(simTime);
     ImGui::SetNextItemWidth(sliderW);
     if (ImGui::SliderFloat("##replay_timeline", &at, static_cast<float>(start), static_cast<float>(end), "")) {
         controls_->seekTo.store(static_cast<double>(at), std::memory_order_relaxed);
     }
-    ImGui::SameLine(0.0f, 8.0f * s);
+
+    // VIS-M15 Color-coded Tacview-grade event marker pins on the scrubber track with hover tooltips & click-to-jump
+    if (hasEvents && (end - start) > 1e-4) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        const bool mouseDown = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+        const float padX = 6.0f * s;
+        const float trackW = std::max(10.0f, sliderW - padX * 2.0f);
+        const DebriefEvent* hoveredEv = nullptr;
+        float bestDist = 7.0f * s;
+        for (const auto& ev : debriefEvents_) {
+            const float u = static_cast<float>(std::clamp((ev.simTime - start) / (end - start), 0.0, 1.0));
+            const float mx = sliderPos.x + padX + u * trackW;
+            const ImU32 col = debriefKindColor(ev.kind);
+            dl->AddLine(ImVec2(mx, sliderPos.y + 2.0f), ImVec2(mx, sliderPos.y + sliderH - 2.0f), col, 2.0f * s);
+            dl->AddCircleFilled(ImVec2(mx, sliderPos.y + 3.0f * s), 2.8f * s, col, 8);
+            const float dx = std::abs(mouse.x - mx);
+            if (mouse.y >= sliderPos.y - 3.0f * s && mouse.y <= sliderPos.y + sliderH + 3.0f * s && dx < bestDist) {
+                bestDist = dx;
+                hoveredEv = &ev;
+            }
+        }
+        if (hoveredEv) {
+            ImGui::BeginTooltip();
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(debriefKindColor(hoveredEv->kind)),
+                               "t=%.2fs · [%s] %s", hoveredEv->simTime, debriefKindName(hoveredEv->kind),
+                               hoveredEv->label.c_str());
+            ImGui::TextDisabled("点击直接跳转该事件并聚焦载具");
+            ImGui::EndTooltip();
+            if (mouseDown) {
+                controls_->seekTo.store(hoveredEv->simTime, std::memory_order_relaxed);
+                controls_->selectedVehicle.store(static_cast<int>(hoveredEv->slot), std::memory_order_relaxed);
+                controls_->focusJumpRequested.store(true, std::memory_order_relaxed);
+            }
+        }
+    }
+
+    ImGui::SameLine(0.0f, 6.0f * s);
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("%s", tBuf);
     if (ImGui::IsItemHovered() && !aircraft_.empty()) ImGui::SetTooltip("%s", aircraft_.c_str());
@@ -1397,8 +1574,14 @@ void MonitorGui::drawVehicleList() const {
         ImGui::TableSetupColumn("状态");
         ImGui::TableHeadersRow();
 
+        const bool strictAgentFog = controls_->fogOfWarMode.load(std::memory_order_relaxed) ==
+                                    static_cast<int>(FogOfWarMode::AgentFogOfWar);
         for (std::size_t i = 0; i < batch_->states.size(); ++i) {
             if (i < vehicles_.size() && !vehicles_[i].alive) continue;
+            if (strictAgentFog && !agentVisibleMask_.empty() &&
+                (i >= agentVisibleMask_.size() || agentVisibleMask_[i] == 0u)) {
+                continue; // Strict zero-truth-leakage: hide unperceived enemy slots in Agent Fog-of-War!
+            }
             const auto& s = batch_->states[i];
             const bool isSelected = (static_cast<int>(i) == selected);
             const char* word = "";

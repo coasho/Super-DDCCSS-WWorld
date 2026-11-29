@@ -7,6 +7,7 @@
 #include "foundation/transport/DebrisSegmentV1.h"
 #include "foundation/transport/CombatVfxSegmentV1.h"
 #include "foundation/transport/TacticalOverlaySegmentV1.h"
+#include "foundation/transport/AvionicsShowcaseSegmentV1.h"
 #include "contracts/world_stream/SnapshotBatch.h"
 
 #include <cstdint>
@@ -77,6 +78,7 @@ public:
     const DebrisFrameV1& debris() const noexcept { return debris_; }
     const CombatVfxFrameV1& combatVfx() const noexcept { return combatVfx_; }
     const TacticalOverlayFrameV1& tactical() const noexcept { return tactical_; }
+    const AvionicsShowcaseFrameV1& avionics() const noexcept { return avionics_; }
     std::int64_t lastWallNs() const noexcept { return lastWallNs_; }
     /// The engagement's events written since the last call, appended to `out` in their order (the first call: those
     /// still in the ring - a viewer that attaches to a fire sees it); how many.
@@ -104,6 +106,8 @@ private:
     CombatVfxFrameV1 combatVfx_;
     TacticalOverlaySegmentV1 tacticalSegment_;
     TacticalOverlayFrameV1 tactical_;
+    AvionicsShowcaseSegmentV1 avionicsSegment_;
+    AvionicsShowcaseFrameV1 avionics_;
     std::vector<ms::WeaponControlSnapshotV1> weaponControls_;
     const WorldHeader* header_ = nullptr;
     const unsigned char* base_ = nullptr;

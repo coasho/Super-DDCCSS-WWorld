@@ -1359,3 +1359,25 @@ if(TARGET flightsim-viewer)
     add_test(NAME viewer_session COMMAND fsim_viewer_session_test)
     set_tests_properties(viewer_session PROPERTIES LABELS "render;viewer;parity" TIMEOUT 60 RUN_SERIAL TRUE)
 endif()
+
+# VIS-M15: Native AvionicsShowcaseLayoutV1 wire contracts, SHM/.m15 transport, B-37 RCS, SMS/CG & signal-level R-D parity.
+add_executable(fsim_vis_m15_transport_test simulation/test_vis_m15_transport.cpp)
+target_link_libraries(fsim_vis_m15_transport_test PRIVATE fsim::session fsim::ms fsim::ipc Catch2::Catch2WithMain)
+target_compile_definitions(fsim_vis_m15_transport_test PRIVATE
+    FSIM_TEST_JSBSIM_ROOT="${FSIM_JSBSIM_DATA_DIR}"
+    FSIM_TEST_STORE_DIR="${CMAKE_SOURCE_DIR}/assets/stores"
+    FSIM_TEST_AIRCRAFT_DIR="${CMAKE_SOURCE_DIR}/aircraft")
+add_dependencies(fsim_vis_m15_transport_test fsim_m03_native_runtime)
+fsim_set_warnings(fsim_vis_m15_transport_test)
+add_test(NAME vis_m15_transport COMMAND fsim_vis_m15_transport_test)
+set_tests_properties(vis_m15_transport PROPERTIES LABELS "vis-m15;avionics;parity;native-engagement" TIMEOUT 300 RUN_SERIAL TRUE)
+
+# VIS-M15: Fighter Avionics MFD Suite, Zero-Truth-Leakage Fog-of-War, Debrief Timeline & Replay Slow-Motion UI tests.
+if(TARGET fsim_ui)
+    add_executable(fsim_vis_m15_ui_test visualization/test_vis_m15_ui.cpp)
+    target_link_libraries(fsim_vis_m15_ui_test PRIVATE fsim::ui fsim::world fsim::render fsim::ipc fsim::core Catch2::Catch2WithMain)
+    fsim_set_warnings(fsim_vis_m15_ui_test)
+    fsim_relax_third_party_warnings(fsim_vis_m15_ui_test)
+    add_test(NAME vis_m15_ui COMMAND fsim_vis_m15_ui_test)
+    set_tests_properties(vis_m15_ui PROPERTIES LABELS "render;vis-m15;ui;fog-of-war" TIMEOUT 60 RUN_SERIAL TRUE)
+endif()

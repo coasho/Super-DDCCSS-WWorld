@@ -1,0 +1,103 @@
+#pragma once
+
+// VIS-M15 Fighter Avionics MFD Suite (Strictly Native SDK / IPC Data Only):
+//   - kPanelEoir      : EO/IR / EOTS / IRST Targeting Pod FLIR MFD (White-Hot / Black-Hot + LRF vs PASSIVE - NO RNG)
+//   - kPanelSeekerPip : Live Missile Seeker-Head Terminal PiP (128x128 thermal focal plane / RF R-D / seeker reticle)
+//   - kPanelSarWx     : SAR Spotlight (NESZ + jamming), Weather dBZ Sweep & Terrain Clearance Elevation Profile MFD
+//   - kPanelHsdSms    : HSD (Link 16 peers, fused tracks + covariance rings, playtime ring, C2 ROLE_QB) & SMS / Gun / Live CG (B-33)
+//
+// Zero-cost when unchecked (returns immediately before ImGui draw calls).
+// Strictly Agent-scoped: never reads or displays unperceived enemy truth state.
+
+#include "contracts/world_stream/AvionicsShowcaseLayoutV1.h"
+#include "contracts/world_stream/FusionFrameV1.h"
+#include "contracts/world_stream/TacticalOverlayLayoutV1.h"
+#include "foundation/transport/AvionicsShowcaseSegmentV1.h"
+#include "foundation/transport/TacticalOverlaySegmentV1.h"
+#include "foundation/transport/WeaponDiagnosticsV1.h"
+#include "fsim/VehicleState.h"
+#include "visualization/ui/MonitorGui.h"
+#include "visualization/ui/ViewerControls.h"
+
+#include <vsg/all.h>
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace fsim::ipc {
+class WorldMirror;
+}
+
+namespace fsim::ui {
+
+class AvionicsMfdGui : public vsg::Inherit<vsg::Command, AvionicsMfdGui> {
+public:
+    explicit AvionicsMfdGui(std::shared_ptr<ViewerControls> controls);
+
+    struct PeerSummary {
+        std::uint32_t slot = 0;
+        std::string name;
+        double relEastM = 0.0;
+        double relNorthM = 0.0;
+        double headingRad = 0.0;
+        bool isC2 = false;
+    };
+
+    /// Update focused-platform native avionics, optical, swath, SMS/CG, fusion, and missile seeker snapshots.
+    /// Identical path for Live Mirror (mirror != nullptr) and Replay (mirror == nullptr).
+    void update(const ipc::WorldMirror* mirror,
+                const ipc::AvionicsShowcaseFrameV1* avionics,
+                const ipc::TacticalOverlayFrameV1* tactical,
+                std::shared_ptr<const ipc::WeaponDiagnosticFrameV1> weaponDiag,
+                const sim::VehicleState* ownState,
+                const std::vector<sim::VehicleState>* allStates,
+                const std::vector<unsigned char>* alive,
+                const std::vector<MonitorGui::VehicleMeta>* meta,
+                int slot,
+                const std::string& name,
+                const std::string& type,
+                double simTime);
+
+    /// Clear all cached native snapshots cleanly on session reset / seek / loop / world replace.
+    void reset();
+
+    void record(vsg::CommandBuffer&) const override;
+
+private:
+    struct DockRect {
+        float x = 0.0f, y = 0.0f, w = 360.0f, h = 240.0f;
+        float fontScale = 1.0f;
+    };
+
+    void drawDismissButton(std::uint32_t panelBit, std::uint32_t activePanels) const;
+    void drawEoirPanel(const DockRect& rect, std::uint32_t activePanels) const;
+    void drawSeekerPipPanel(const DockRect& rect, std::uint32_t activePanels) const;
+    void drawSarWxPanel(const DockRect& rect, std::uint32_t activePanels) const;
+    void drawHsdSmsPanel(const DockRect& rect, std::uint32_t activePanels) const;
+
+    std::shared_ptr<ViewerControls> controls_;
+    bool activeSession_ = false;
+    int slot_ = -1;
+    std::string name_;
+    std::string type_;
+    double simTime_ = 0.0;
+    bool hasOwnState_ = false;
+    sim::VehicleState ownState_{};
+
+    // Strictly own-platform filtered slices (zero truth leakage)
+    std::vector<ipc::AvionicsOpticalContactWireV1> ownOptical_;
+    std::optional<ipc::AvionicsSmsCgWireV1> ownSmsCg_;
+    std::vector<ipc::AvionicsSwathDetailWireV1> ownSwaths_;
+    std::vector<ipc::TacticalRadarVolumeWireV1> activeSeekers_;
+    std::vector<ipc::TacticalRadarTrackWireV1> ownRadarTracks_;
+    std::vector<PeerSummary> ownPeers_;
+    std::unique_ptr<ipc::FusionRecordV1> ownFusion_;
+    bool fusionValid_ = false;
+    std::shared_ptr<const ipc::WeaponDiagnosticFrameV1> weaponDiag_;
+
+    mutable bool seekerIronbow_ = false;
+};
+
+} // namespace fsim::ui
