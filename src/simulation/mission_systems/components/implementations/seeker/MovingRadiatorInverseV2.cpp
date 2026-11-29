@@ -1526,7 +1526,7 @@ public:
         if(useParallelNull) {
             const unsigned nCoarse=p.height+1u;
             std::vector<Ground> coarseEval(nCoarse);
-            std::vector<bool> coarseOk(nCoarse,false);
+            std::vector<std::uint8_t> coarseOk(nCoarse,0u);
             std::atomic<unsigned> nextRow{0u};
             const unsigned coarseWorkers=std::min(nullMaxW,nCoarse);
             const auto tCoarse0=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
@@ -1535,7 +1535,7 @@ public:
                     const unsigned row=nextRow.fetch_add(1u,std::memory_order_relaxed);
                     if(row>=nCoarse)break;
                     const double cut=low+(high-low)*row/p.height;
-                    coarseOk[row]=evaluateGroundStateless(cut,coarseEval[row]);
+                    coarseOk[row]=evaluateGroundStateless(cut,coarseEval[row])?1u:0u;
                 }
             };
             phasePoolV5.run(coarseWorkers,coarseWork);
@@ -4270,6 +4270,7 @@ public:
             Shape lowerStep{},upperStep{};
             for(unsigned i=0;i<7;++i){lowerStep[i]=lower[i]-current[i];upperStep[i]=upper[i]-current[i];}
             bool accepted=false;
+            double lastRelGain=1.0;
             for(unsigned trial=0;trial<12;++trial) {
                 if(profile.enabled)++profile.trials;
                 Shape delta{};if(!boxStep(jacobian,residual,lowerStep,upperStep,damping,delta,&profile))break;
@@ -4280,6 +4281,7 @@ public:
                 if(fit&&fit->cost<local->cost) {
                     const double gain=local->cost-fit->cost;
                     const double relGain=gain/std::max(local->cost,variance);
+                    lastRelGain=relGain;
                     const double resNorm=fit->cost/variance;
                     const double tol=(resNorm>25.0*diagnostic.residualBound)?5e-3:((resNorm>10.0*diagnostic.residualBound)?1e-3:(resNorm>2.0*diagnostic.residualBound?1e-4:1e-7));
                     tinySteps=(relGain<tol)?(tinySteps+1u):0u;
@@ -4297,7 +4299,10 @@ public:
             }
             const double curResNorm=local->cost/variance;
             const unsigned maxTiny=(curResNorm>10.0*diagnostic.residualBound)?2u:3u;
+            const bool extremeClose=diagnostic.nullResidual>400.0*diagnostic.residualBound;
             const bool hopelessStart=
+                (extremeClose&&iteration>=4u&&curResNorm>12.0*effBound&&lastRelGain<0.25)||
+                (extremeClose&&iteration>=6u&&curResNorm>5.0*effBound)||
                 (iteration>=6u&&curResNorm>20.0*effBound&&local->cost>0.20*startCost)||
                 (iteration>=9u&&curResNorm>4.0*effBound)||
                 (iteration>=15u&&curResNorm>25.0*diagnostic.residualBound);
@@ -4351,11 +4356,12 @@ public:
             if(diagnostic.refusal==21)return selected;
             if(!alternateBranchPossible()&&explainedWithinBound())return selected;
         }
+        const bool extremeCloseRange=diagnostic.nullResidual>400.0*diagnostic.residualBound;
         std::vector<double> starts;
         if(priorStart&&explainedWithinBound()) {
             starts.push_back((*priorStart)[6]);
         } else {
-            const std::size_t maxStarts=(diagnostic.nullResidual>1000.0*diagnostic.residualBound)?3u:5u;
+            const std::size_t maxStarts=extremeCloseRange?2u:5u;
             if(proposalCut>=low&&proposalCut<=high)starts.push_back(proposalCut);
             if(std::find(starts.begin(),starts.end(),nullCutoff)==starts.end())starts.push_back(nullCutoff);
             for(const auto& minimum:nullMinima) {
@@ -4368,11 +4374,14 @@ public:
         // the at most 5 cutoff starts, preserving the original ranking order.
         struct RankSource {Shape shape;std::vector<double> projected;double norm2;};
         std::array<std::optional<std::vector<RankSource>>,2> rankBanks;
-        for(const double cutoff:starts) {
+        for(std::size_t startIdx=0;startIdx<starts.size();++startIdx) {
+            const double cutoff=starts[startIdx];
             const auto* ground=calibration(cutoff);if(!ground)break;
             auto residual=data;for(unsigned j=0;j<count;++j)residual[j]-=ground->amplitude*ground->wave[j];
             for(unsigned branch=0;branch<2;++branch) {
                 if(branch==1&&!alternateBranchPossible())continue;
+                if(branch==1&&extremeCloseRange&&startIdx>0u&&
+                   (!std::isfinite(selected.fit.cost)||selected.fit.cost/variance>15.0*effectiveResidualBound))continue;
                 double best=-infinity;std::optional<Shape> initial;
                 if(!rankBanks[branch]) {
                     rankBanks[branch].emplace();auto& bank=*rankBanks[branch];
@@ -4549,13 +4558,15 @@ public:
         // failed residual can request independent causal measured-history
         // continuations; physical budgets, null updates, 7D curvature, finite
         // mirrors, domain/profile screens and admission remain unchanged below.
-        if(priorStart&&(!std::isfinite(selected.fit.cost)||selected.fit.cost/variance>effectiveResidualBound)) {
+        if(priorStart&&(!std::isfinite(selected.fit.cost)||selected.fit.cost/variance>effectiveResidualBound)&&
+           !(extremeCloseRange&&std::isfinite(selected.fit.cost)&&selected.fit.cost/variance>5.0*effectiveResidualBound)) {
             std::vector<double> priorCutoffs{(*priorStart)[6]};
             if(!exactScalar(nullCutoff,(*priorStart)[6]))priorCutoffs.push_back(nullCutoff);
             std::vector<std::array<double,2>> priorExtents{{(*priorStart)[4],(*priorStart)[5]}};
-            const bool allowSwapExtents=
-                std::max((*priorStart)[4],(*priorStart)[5])<=0.40*std::min(2*halfX,2*halfY)||
-                (std::isfinite(selected.fit.cost)&&selected.fit.cost/variance<=15.0*effectiveResidualBound);
+            const bool allowSwapExtents=!extremeCloseRange
+                ? (std::max((*priorStart)[4],(*priorStart)[5])<=0.40*std::min(2*halfX,2*halfY)||
+                   (std::isfinite(selected.fit.cost)&&selected.fit.cost/variance<=15.0*effectiveResidualBound))
+                : (std::isfinite(selected.fit.cost)&&selected.fit.cost/variance<=4.0*effectiveResidualBound);
             if(allowSwapExtents&&(*priorStart)[4]!=(*priorStart)[5]) {
                 if((*priorStart)[5]<=2*halfX&&(*priorStart)[4]<=2*halfY)
                     priorExtents.push_back({(*priorStart)[5],(*priorStart)[4]});

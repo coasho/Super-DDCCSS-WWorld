@@ -175,7 +175,11 @@ void WorldPublisher::requestFocus(std::uint32_t vehicleId) noexcept {
 }
 
 bool WorldPublisher::due() const noexcept {
-    return header_ && static_cast<double>(platform::Clock::nanoseconds() - lastPublishNs_) * 1e-9 >= options_.publishIntervalSeconds;
+    if (!header_) return false;
+    if (options_.publishIntervalSeconds <= 0.0 || lastPublishNs_ == 0) return true;
+    const std::int64_t intervalNs = static_cast<std::int64_t>(options_.publishIntervalSeconds * 1e9);
+    const std::int64_t gateNs = intervalNs - intervalNs / 7;
+    return (platform::Clock::nanoseconds() - lastPublishNs_) >= gateNs;
 }
 
 void WorldPublisher::setFusion(std::uint32_t index,const FusionRecordV1& record) {
@@ -204,8 +208,17 @@ bool WorldPublisher::publish(double simTime, Span<const sim::VehicleState> state
                              const std::vector<ms::WeaponControlSnapshotV1>& controls) noexcept {
     if (!header_) return false;
     const std::int64_t now = platform::Clock::nanoseconds();
-    if (!force && static_cast<double>(now - lastPublishNs_) * 1e-9 < options_.publishIntervalSeconds) return false;
-    lastPublishNs_ = now;
+    const std::int64_t intervalNs = options_.publishIntervalSeconds > 0.0
+        ? static_cast<std::int64_t>(options_.publishIntervalSeconds * 1e9)
+        : 0;
+    if (!force && intervalNs > 0 && lastPublishNs_ != 0 && (now - lastPublishNs_) < (intervalNs - intervalNs / 7))
+        return false;
+    if (!force && intervalNs > 0 && lastPublishNs_ != 0) {
+        const std::int64_t nextAnchor = lastPublishNs_ + intervalNs;
+        lastPublishNs_ = (now > nextAnchor + intervalNs / 2) ? now : nextAnchor;
+    } else {
+        lastPublishNs_ = now;
+    }
 
     // Rotate through the slots, skipping the latest one (readers copy from it;
     // a reader still copying an older slot simply retries its seqlock).

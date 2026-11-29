@@ -32,20 +32,22 @@ void rotateBodyToEcef(const double* R, const double* v, double* out) noexcept {
         out[r] = R[r * 3 + 0] * v[0] + R[r * 3 + 1] * v[1] + R[r * 3 + 2] * v[2];
 }
 
-// Integrate Attitude.h's ECEF->body quaternion forward by body-frame angular rate
-// omegaBody over dt: since bodyToEcefFromQuaternion maps q to R_b2e = R_std(q),
-// body-fixed angular rate integrates by Hamilton right-multiplication q * exp(+0.5*w*dt).
+// Integrate Attitude.h's ECEF->body quaternion by body-frame angular rate
+// omegaBody over dt (positive or negative): since bodyToEcefFromQuaternion maps
+// q to R_b2e = R_std(q), body-fixed angular rate integrates by Hamilton
+// right-multiplication q * exp(+0.5*w*dt).
 void integrateBodyAttitude(const double* qIn, const double* omegaBody, double dt, double* qOut) noexcept {
     const double wx = std::isfinite(omegaBody[0]) ? omegaBody[0] : 0.0;
     const double wy = std::isfinite(omegaBody[1]) ? omegaBody[1] : 0.0;
     const double wz = std::isfinite(omegaBody[2]) ? omegaBody[2] : 0.0;
-    const double angle = std::hypot(std::hypot(wx, wy), wz) * dt;
-    if (!(angle > 1e-12) || !std::isfinite(angle)) {
+    const double omegaMag = std::hypot(std::hypot(wx, wy), wz);
+    const double angle = omegaMag * dt;
+    if (!(std::abs(angle) > 1e-12) || !(omegaMag > 0.0) || !std::isfinite(angle)) {
         for (int i = 0; i < 4; ++i) qOut[i] = qIn[i];
         return;
     }
     const double half = 0.5 * angle;
-    const double s = std::sin(half) / (angle / dt); // sin(|w|*dt/2) / |w|
+    const double s = std::sin(half) / omegaMag; // sin(|w|*dt/2) / |w| (signed with dt)
     const double dw = std::cos(half), dx = s * wx, dy = s * wy, dz = s * wz;
     const double aw = qIn[0], ax = qIn[1], ay = qIn[2], az = qIn[3];
     double rw = aw * dw - ax * dx - ay * dy - az * dz;
@@ -72,6 +74,9 @@ void Interpolator::reset() noexcept {
     stepSeconds_ = 1.0 / 60.0;
     renderTime_ = 0.0;
     frameSeconds_ = 0.0;
+    frameWindow_.fill(0.0);
+    frameWindowCount_ = 0;
+    frameWindowPos_ = 0;
     clockStarted_ = false;
     spacingInitialized_ = false;
     pace_ = 1.0;
@@ -102,14 +107,26 @@ void Interpolator::push(const sim::SnapshotBatch& batch) {
     }
     ring_.push_back(Sample{batch.simTime, batch.wallNs, batch.states});
     while (ring_.size() > kRing) ring_.pop_front();
-    if (autoPace_ && ring_.size() >= 2 && ring_.front().wallNs != 0 && ring_.back().wallNs > ring_.front().wallNs) {
-        const double dSim = ring_.back().simTime - ring_.front().simTime;
-        const double dWall = static_cast<double>(ring_.back().wallNs - ring_.front().wallNs) * 1e-9;
-        if (dSim > 1e-6 && dWall > 0.05) {
-            double measured = std::clamp(dSim / dWall, 0.05, 20.0);
-            // Near nominal 1x real time, lock cleanly to 1.0 so OS timer jitter never wobbles pace.
-            if (std::abs(measured - 1.0) < 0.04) measured = 1.0;
-            pace_ += 0.15 * (measured - pace_);
+    if (autoPace_ && ring_.size() >= 6 && ring_.back().wallNs != 0) {
+        // Find the oldest contiguous sample after any > 0.25 s startup/attach gap so
+        // initial world creation latency never depresses steady-state pace_.
+        std::size_t baseIdx = 0;
+        for (std::size_t k = ring_.size() - 1; k > 0; --k) {
+            if (ring_[k].wallNs == 0 || ring_[k - 1].wallNs == 0 ||
+                static_cast<double>(ring_[k].wallNs - ring_[k - 1].wallNs) * 1e-9 > 0.25) {
+                baseIdx = k;
+                break;
+            }
+        }
+        if (baseIdx + 2 < ring_.size() && ring_.back().wallNs > ring_[baseIdx].wallNs) {
+            const double dSim = ring_.back().simTime - ring_[baseIdx].simTime;
+            const double dWall = static_cast<double>(ring_.back().wallNs - ring_[baseIdx].wallNs) * 1e-9;
+            if (dSim > 1e-6 && dWall > 0.25) {
+                double measured = std::clamp(dSim / dWall, 0.05, 20.0);
+                // Near nominal 1x real time, lock cleanly to 1.0 so OS timer jitter or brief sim spikes never wobble pace.
+                if (std::abs(measured - 1.0) < 0.08) measured = 1.0;
+                pace_ += 0.06 * (measured - pace_);
+            }
         }
     }
     if (!clockStarted_) {
@@ -127,15 +144,33 @@ bool Interpolator::update(double frameSeconds, double timeFactor, bool paused) {
     }
 
     // Advance the render clock and keep it `delaySteps_` behind the simulation.
-    // The simulation clock is estimated continuously from the newest snapshot's
-    // wall-clock stamp (sim time + wall time since it was published x factor),
-    // not from the snapshot's sim time alone: that would make the target a
-    // saw-tooth at the snapshot rate and modulate the apparent speed.
-    // Frames are displayed on the monitor's cadence; the CPU-side frame time
-    // jitters by +-5% around it (wake-up after present). Advancing the clock by
-    // a filtered period keeps per-frame motion even on screen.
-    if (frameSeconds_ <= 0.0 || std::abs(frameSeconds - frameSeconds_) > 0.5 * frameSeconds_) frameSeconds_ = frameSeconds; // start / mode change
-    else frameSeconds_ += 0.05 * (frameSeconds - frameSeconds_);
+    // Clamp outlier display frames (e.g. first-frame .glb load or shader compile)
+    // and filter via a 5-sample trimmed mean + EMA so neither a 350 ms load frame
+    // nor 3.5 ms / 11.5 ms GPU jitter destabilizes per-frame motion.
+    const double rawDt = std::isfinite(frameSeconds) ? std::clamp(frameSeconds, 0.0, 0.05) : 0.0;
+    if (rawDt > 0.0) {
+        const double sampleDt = (frameWindowCount_ == 0) ? std::min(rawDt, 1.0 / 60.0) : rawDt;
+        frameWindow_[frameWindowPos_] = sampleDt;
+        frameWindowPos_ = (frameWindowPos_ + 1) % frameWindow_.size();
+        if (frameWindowCount_ < frameWindow_.size()) ++frameWindowCount_;
+        double estDt = sampleDt;
+        if (frameWindowCount_ >= 3) {
+            std::array<double, 5> sorted = frameWindow_;
+            const std::size_t n = std::min(frameWindowCount_, sorted.size());
+            for (std::size_t i = 1; i < n; ++i) {
+                const double v = sorted[i];
+                std::size_t j = i;
+                while (j > 0 && sorted[j - 1] > v) { sorted[j] = sorted[j - 1]; --j; }
+                sorted[j] = v;
+            }
+            double sum = 0.0;
+            for (std::size_t i = 1; i + 1 < n; ++i) sum += sorted[i];
+            estDt = sum / static_cast<double>(n - 2);
+        }
+        if (frameSeconds_ <= 0.0) frameSeconds_ = estDt;
+        else frameSeconds_ += 0.15 * (estDt - frameSeconds_);
+    }
+    const double stepDt = (rawDt > 0.0) ? frameSeconds_ : 0.0;
     const Sample& last = ring_.back();
     const double sincePublish = last.wallNs != 0
         ? static_cast<double>(platform::Clock::nanoseconds() - last.wallNs) * 1e-9
@@ -144,24 +179,39 @@ bool Interpolator::update(double frameSeconds, double timeFactor, bool paused) {
     if (autoPace_) {
         effectiveFactor = (last.wallNs != 0 && sincePublish > 0.5) ? 0.0 : pace_;
     }
-    if (!paused) renderTime_ += frameSeconds_ * effectiveFactor;
-    double estimate = last.simTime;
-    if (last.wallNs != 0 && !paused && effectiveFactor > 0.0) {
-        estimate += std::clamp(sincePublish, 0.0, 4.0 * stepSeconds_) * effectiveFactor;
-    }
-    const double target = estimate - delaySteps_ * stepSeconds_;
-    const double err = target - renderTime_;
-    if (std::abs(err) > 1.0) {
-        // Large discontinuity (seek, reset, or multi-second pause): snap cleanly.
-        renderTime_ = target;
-    } else if (std::abs(err) > 2.0 * stepSeconds_) {
-        // Moderate transient jitter or CPU hiccup: smooth bounded catch-up without visible jump.
-        const double maxSlew = 0.30 * frameSeconds_ * std::max(effectiveFactor, 0.25);
-        renderTime_ += std::clamp(err * 0.12, -maxSlew, maxSlew);
-    } else {
-        // Fine drift correction: at most 2.5% speed modulation.
-        const double maxDrift = 0.025 * frameSeconds_ * std::max(effectiveFactor, 0.25);
-        renderTime_ += std::clamp(err * 0.05, -maxDrift, maxDrift);
+    const double prevRenderTime = renderTime_;
+    const double maxExtrap = std::max(0.25, 4.0 * stepSeconds_);
+    if (!paused && effectiveFactor > 0.0 && stepDt > 0.0) {
+        // Smooth C1 ease-out brake when extrapolating ahead of the newest snapshot:
+        // prevents running into a hard clamp wall (freeze -> teleport cycles) if a
+        // simulation tick briefly stalls.
+        const double lead = std::max(0.0, renderTime_ - last.simTime);
+        const double frac = std::clamp(lead / maxExtrap, 0.0, 1.0);
+        const double brake = (1.0 - frac) * (1.0 - frac);
+        renderTime_ += stepDt * effectiveFactor * brake;
+        double estimate = last.simTime;
+        if (last.wallNs != 0) {
+            estimate += std::clamp(sincePublish, 0.0, maxExtrap) * effectiveFactor;
+        }
+        const double target = estimate - delaySteps_ * stepSeconds_;
+        const double err = target - renderTime_;
+        if (std::abs(err) > 2.0) {
+            // Large discontinuity (seek, reset, or multi-second pause): snap cleanly.
+            renderTime_ = target;
+        } else if (std::abs(err) > 2.0 * stepSeconds_) {
+            // Moderate transient jitter or CPU hiccup: smooth bounded catch-up without visible jump.
+            const double maxSlew = 0.25 * stepDt * effectiveFactor;
+            renderTime_ += std::clamp(err * 0.10, -maxSlew, maxSlew);
+        } else {
+            // Fine drift correction: at most 2.5% speed modulation.
+            const double maxDrift = 0.025 * stepDt * effectiveFactor;
+            renderTime_ += std::clamp(err * 0.05, -maxDrift, maxDrift);
+        }
+        // Outside large timeline seeks, never rewind renderTime_ backwards (prevents
+        // aircraft flying in reverse) and never exceed last.simTime + maxExtrap.
+        if (std::abs(err) <= 2.0) {
+            renderTime_ = std::clamp(renderTime_, prevRenderTime, last.simTime + maxExtrap);
+        }
     }
     sample();
     return true;
@@ -187,7 +237,8 @@ void Interpolator::sample() {
         return;
     }
     if (renderTime_ >= newest) {
-        const double dt = std::min(renderTime_ - newest, 3.0 * stepSeconds_); // bounded extrapolation
+        const double maxExtrap = std::max(0.25, 4.0 * stepSeconds_);
+        const double dt = std::min(renderTime_ - newest, maxExtrap); // bounded extrapolation matching update()
         const auto& b = ring_.back().states;
         for (std::size_t i = 0; i < vehicles_; ++i) extrapolate(b[i], dt, out_[i]);
         return;
@@ -198,14 +249,30 @@ void Interpolator::sample() {
     const Sample& b = ring_[hi];
     const double span = b.simTime - a.simTime;
     const double t = span > 0.0 ? std::clamp((renderTime_ - a.simTime) / span, 0.0, 1.0) : 1.0;
-    for (std::size_t i = 0; i < vehicles_; ++i) blend(a.states[i], b.states[i], t, out_[i]);
+    for (std::size_t i = 0; i < vehicles_; ++i) blend(a.states[i], b.states[i], span, t, out_[i]);
 }
 
-void Interpolator::blend(const sim::VehicleState& a, const sim::VehicleState& b, double t, sim::VehicleState& out) {
+void Interpolator::blend(const sim::VehicleState& a, const sim::VehicleState& b, double span, double t, sim::VehicleState& out) {
     out = b; // discrete fields (flags, counts, engine data) from the newer sample
-    // a vehicle not yet there in the older sample (its slot empty, at the Earth's centre): where the newer has it - a
-    // blend drew a store just released, its first frame, thousands of kilometres down, and its trail began there
-    if (a.positionEcef[0] == 0.0 && a.positionEcef[1] == 0.0 && a.positionEcef[2] == 0.0) return;
+    // A vehicle not yet present in the older sample (its slot empty, at Earth's centre):
+    // never interpolate from (0,0,0). When the newer sample has valid motion, smoothly
+    // back-extrapolate over the batch span so a newly released missile glides off its
+    // rail at 1x speed (even when unpopulated a.simTime == 0.0 at t > 5 s).
+    if (a.positionEcef[0] == 0.0 && a.positionEcef[1] == 0.0 && a.positionEcef[2] == 0.0) {
+        const double dt = (std::isfinite(span) && span > 1e-9) ? span : (b.simTime - a.simTime);
+        const double dtBack = -(1.0 - t) * dt;
+        const double speed2 = b.velocityBodyMs[0] * b.velocityBodyMs[0] +
+                              b.velocityBodyMs[1] * b.velocityBodyMs[1] +
+                              b.velocityBodyMs[2] * b.velocityBodyMs[2];
+        const double r0Norm2 = b.rotationBodyToEcef[0] * b.rotationBodyToEcef[0] +
+                               b.rotationBodyToEcef[3] * b.rotationBodyToEcef[3] +
+                               b.rotationBodyToEcef[6] * b.rotationBodyToEcef[6];
+        if (std::isfinite(dt) && dt > 1e-9 && dt < 0.5 && dtBack < 0.0 &&
+            std::isfinite(speed2) && speed2 > 1e-6 && std::isfinite(r0Norm2) && r0Norm2 > 0.5) {
+            extrapolate(b, dtBack, out);
+        }
+        return;
+    }
 
     // C1 Cubic Hermite position interpolation using ECEF velocities at both endpoints,
     // eliminating chord corner-cutting during high-G missile/fighter turns while falling
@@ -272,9 +339,9 @@ void Interpolator::blend(const sim::VehicleState& a, const sim::VehicleState& b,
 
 void Interpolator::extrapolate(const sim::VehicleState& b, double dt, sim::VehicleState& out) {
     out = b;
-    if (!(dt > 0.0) || !std::isfinite(dt)) return;
+    if (dt == 0.0 || !std::isfinite(dt)) return;
     // Integrate attitude with body angular rates (eliminates frozen-angle stepping on high-G turns)
-    // and advance position with midpoint-rotated ECEF velocity along the curved arc.
+    // and advance (or back-extrapolate on spawn) position with midpoint-rotated ECEF velocity.
     double qHalf[4], rHalf[9];
     integrateBodyAttitude(b.attitudeEcefToBody, b.angularRateBodyRadS, 0.5 * dt, qHalf);
     bodyToEcefFromQuaternion(qHalf, rHalf);

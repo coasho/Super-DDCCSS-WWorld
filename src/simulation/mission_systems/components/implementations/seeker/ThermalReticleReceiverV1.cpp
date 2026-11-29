@@ -11,7 +11,6 @@
 #include <limits>
 #include <mutex>
 #include <numeric>
-#include <chrono>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -1288,6 +1287,8 @@ struct UnitGroundPrepV1 {
     bool valid=false,monoOk=false,symmetricX=false;
     double g2Offset=0;
     double g3Offset=0,g3W0=0,g3W1=0;
+    double g5Offset1=0,g5Offset2=0,g5W0=0,g5W1=0,g5W2=0;
+    bool g5Valid=false;
     struct Row {double low=0,high=0,sourceLow=0,sourceHigh=0,full=0,constant=0,minCy=0,maxCy=0,minY2=0,maxY2=0;};
     struct Col {double px0=0,px1=0,mid=0,sx0=0,sx1=0,ix=0;std::array<double,4> xBounds{};bool uncut=false;};
     std::array<Row,128> rows{};
@@ -1301,7 +1302,7 @@ struct UnitGroundPrepV1 {
     mutable unsigned waveColStride=0;
     mutable std::array<double,128> rowGlobalMinCos{},rowGlobalMaxCos{},colU{};
     mutable std::vector<double> colRowMinCos,colRowMaxCos;
-    mutable std::vector<std::array<NodeGeom,5>> colNodes;
+    mutable std::vector<std::array<NodeGeom,9>> colNodes;
     mutable std::vector<double> scratchMixedVals;
 
     void ensureWaveBounds() const {
@@ -1341,7 +1342,9 @@ struct UnitGroundPrepV1 {
         const double tyBot=std::tan(bottom),tyTop=std::tan(top);
         const double tyBot2=tyBot*tyBot,tyTop2=tyTop*tyTop;
         const double cTyBot=c*tyBot,cTyTop=c*tyTop;
-        const std::array<double,5> offsets{0.,-g2Offset,g2Offset,-g3Offset,g3Offset};
+        const std::array<double,9> offsets{0.,-g2Offset,g2Offset,-g3Offset,g3Offset,
+            -g5Offset1,g5Offset1,-g5Offset2,g5Offset2};
+        const unsigned nodeCount=g5Valid?9u:5u;
         for(unsigned col=0;col<waveColStride;++col) {
             const auto& ci=cols[col];
             const std::size_t base=static_cast<std::size_t>(col)*p.height;
@@ -1351,7 +1354,7 @@ struct UnitGroundPrepV1 {
                 const auto cr=bounds(ci.xBounds,info);
                 colRowMinCos[base+row]=cr[0];colRowMaxCos[base+row]=cr[1];
             }
-            for(unsigned k=0;k<5;++k) {
+            for(unsigned k=0;k<nodeCount;++k) {
                 const double tx=std::tan(ci.mid+offsets[k]);
                 const double tx2=tx*tx;
                 const double n=a+b*tx;
@@ -1365,6 +1368,117 @@ struct UnitGroundPrepV1 {
 
     static double gaussianPrimitiveFast(double z) noexcept {
         return gaussianPrimitiveTableV1().eval(z);
+    }
+
+    // Targeted exact 1D adaptive Gauss-Kronrod (G7/K15) over [ci.sx0, ci.sx1]
+    // ONLY for the specific rows in column `col` where 3-pt Gauss had |g3-g2| > 1e-9.
+    // Converges to <= 1e-10 without abandoning the column or falling back to a full 4096-px frame.
+    bool evalColumnRowsGK(unsigned col,double cutoff,const unsigned* gkRows,unsigned gkCount,double* outVals) const noexcept {
+        if(gkCount==0u)return true;
+        static constexpr double kXk[15]={
+            -0.99145537112081263921,-0.94910791234275852453,-0.86486442335976907279,
+            -0.74153118559939443986,-0.58608723546769113029,-0.40584515137739716691,
+            -0.20778495500789846760, 0.0,
+             0.20778495500789846760, 0.40584515137739716691, 0.58608723546769113029,
+             0.74153118559939443986, 0.86486442335976907279, 0.94910791234275852453,
+             0.99145537112081263921
+        };
+        static constexpr double kWk[15]={
+            0.02293532201052922496,0.06309209262997855329,0.10479001032225018384,
+            0.14065325971552591875,0.16900472663926790283,0.19035057806478540991,
+            0.20443294007529889241,0.20948214108472782801,
+            0.20443294007529889241,0.19035057806478540991,0.16900472663926790283,
+            0.14065325971552591875,0.10479001032225018384,0.06309209262997855329,
+            0.02293532201052922496
+        };
+        static constexpr double kWg[7]={
+            0.12948496616886969327,0.27970539148927666790,0.38183005050511894495,
+            0.41795918367346938776,0.38183005050511894495,0.27970539148927666790,
+            0.12948496616886969327
+        };
+        const auto& ci=cols[col];
+        const double invSigma=1.0/sigma,invPitch=1.0/pitch;
+        const double invSqrt2Sigma=1.0/(std::sqrt(2.0)*sigma);
+        const double inv2Pitch2=0.5*invPitch*invPitch;
+        const double tyBot=std::tan(bottom),tyTop=std::tan(top);
+        const double tyBot2=tyBot*tyBot,tyTop2=tyTop*tyTop;
+        const double cTyBot=c*tyBot,cTyTop=c*tyTop;
+        const double aa=c*c-cutoff*cutoff;
+        const bool aaTiny=std::abs(aa)<1e-14;
+        const double inv2Aa=aaTiny?0.:(1.0/(2.0*aa));
+        const double cut2=cutoff*cutoff;
+        const auto evalAtX=[&](double x,double* vals) noexcept {
+            const double tx=std::tan(x),tx2=tx*tx,n=a+b*tx;
+            const double fBot=(n+cTyBot)/std::sqrt(1.0+tx2+tyBot2);
+            if(fBot>=cutoff){for(unsigned k=0;k<gkCount;++k)vals[k]=0.;return;}
+            const double fTop=(n+cTyTop)/std::sqrt(1.0+tx2+tyTop2);
+            if(fTop<cutoff){for(unsigned k=0;k<gkCount;++k)vals[k]=rows[gkRows[k]].full;return;}
+            double yRoot=top;bool foundRoot=false;
+            if(cutoff==0.0) {
+                const double y=std::atan(-n/c);
+                if(y>bottom&&y<top){yRoot=y;foundRoot=true;}
+            } else {
+                const double bb=2.0*n*c,cc=n*n-cut2*(1.0+tx2);
+                const auto checkRoot=[&](double t) noexcept {
+                    const double num=n+c*t;
+                    if((cutoff>0.0&&num<0.0)||(cutoff<0.0&&num>0.0))return;
+                    const double y=std::atan(t);
+                    if(y>bottom&&y<top){yRoot=y;foundRoot=true;}
+                };
+                if(aaTiny){if(std::abs(bb)>1e-14)checkRoot(-cc/bb);}
+                else {
+                    const double disc=bb*bb-4.0*aa*cc;
+                    if(disc>=0.){const double sq=std::sqrt(disc);checkRoot((-bb-sq)*inv2Aa);if(!foundRoot)checkRoot((-bb+sq)*inv2Aa);}
+                }
+            }
+            if(!foundRoot){for(unsigned k=0;k<gkCount;++k)vals[k]=rows[gkRows[k]].full;return;}
+            for(unsigned k=0;k<gkCount;++k) {
+                const auto& info=rows[gkRows[k]];
+                if(yRoot<=info.sourceLow){vals[k]=0.;continue;}
+                if(yRoot>=info.sourceHigh){vals[k]=info.full;continue;}
+                const double d=gaussianPrimitiveFast((info.high-yRoot)*invSigma)-gaussianPrimitiveFast((info.low-yRoot)*invSigma);
+                vals[k]=std::clamp(info.constant-sigma*d,0.,std::min(yRoot-info.sourceLow,pitch));
+            }
+        };
+        std::array<double,128> gkTotal{};
+        bool gkOk=true;
+        auto evalGK=[&](auto& self,double xA,double xB,unsigned depth) noexcept -> void {
+            if(!gkOk||!(xB>xA))return;
+            const double xm=0.5*(xA+xB),xr=0.5*(xB-xA);
+            std::array<double,128> k15{},g7{},vx{};
+            for(unsigned k=0;k<15u;++k) {
+                const double x=xm+xr*kXk[k];
+                const double ker=std::erfc((ci.px0-x)*invSqrt2Sigma)-std::erfc((ci.px1-x)*invSqrt2Sigma);
+                if(ker<=0.0)continue;
+                const double wK=xr*kWk[k]*ker*inv2Pitch2;
+                const bool isG=((k&1u)==1u);
+                const double wG=isG?(xr*kWg[k>>1u]*ker*inv2Pitch2):0.0;
+                evalAtX(x,vx.data());
+                for(unsigned r=0;r<gkCount;++r) {
+                    k15[r]+=wK*vx[r];
+                    if(isG)g7[r]+=wG*vx[r];
+                }
+            }
+            double maxDiff=0.0;
+            for(unsigned r=0;r<gkCount;++r) {
+                const double diff=std::abs(k15[r]-g7[r]);
+                if(diff>maxDiff)maxDiff=diff;
+            }
+            if(maxDiff<=1e-10) {
+                for(unsigned r=0;r<gkCount;++r)gkTotal[r]+=k15[r];
+                return;
+            }
+            if(depth>=6u){gkOk=false;return;}
+            self(self,xA,xm,depth+1u);
+            self(self,xm,xB,depth+1u);
+        };
+        const double b0=ci.sx0,b1=std::clamp(ci.px0,ci.sx0,ci.sx1),b2=std::clamp(ci.px1,ci.sx0,ci.sx1),b3=ci.sx1;
+        if(b1>b0)evalGK(evalGK,b0,b1,0u);
+        if(b2>b1)evalGK(evalGK,b1,b2,0u);
+        if(b3>b2)evalGK(evalGK,b2,b3,0u);
+        if(!gkOk)return false;
+        for(unsigned r=0;r<gkCount;++r)outVals[r]=gkTotal[r];
+        return true;
     }
 
     static UnitGroundPrepV1 build(const ThermalImageConfigV1& cfg,V pointing,V up) {
@@ -1388,12 +1502,34 @@ struct UnitGroundPrepV1 {
              std::nextafter(maxN*maxTy,std::numeric_limits<double>::infinity()));
         g.symmetricX=(std::abs(g.b)<=1e-15);
         const double p2=g.pitch*g.pitch,s2=g.sigma*g.sigma;
+        const double p4=p2*p2,s4=s2*s2,p6=p4*p2,s6=s4*s2,p8=p4*p4,s8=s4*s4;
         const double m2=p2/12.0+s2;
-        const double m4=p2*p2/80.0+0.5*p2*s2+3.0*s2*s2;
+        const double m4=p4/80.0+0.5*p2*s2+3.0*s4;
+        const double m6=p6/448.0+(3.0/16.0)*p4*s2+3.75*p2*s4+15.0*s6;
+        const double m8=p8/2304.0+(1.0/16.0)*p6*s2+2.625*p4*s4+35.0*p2*s6+105.0*s8;
         g.g2Offset=std::sqrt(m2);
         g.g3Offset=std::sqrt(m4/m2);
         g.g3W1=(m2*m2)/(2.0*m4);
         g.g3W0=1.0-2.0*g.g3W1;
+        const double hDet=m2*m6-m4*m4;
+        if(hDet>0.0) {
+            const double s1=(m2*m8-m4*m6)/hDet;
+            const double s2q=(m4*m8-m6*m6)/hDet;
+            const double disc=s1*s1-4.0*s2q;
+            if(disc>0.0&&s2q>0.0) {
+                const double sq=std::sqrt(disc);
+                const double u1=0.5*(s1-sq),u2=0.5*(s1+sq);
+                if(u1>0.0&&u2>u1) {
+                    g.g5Offset1=std::sqrt(u1);
+                    g.g5Offset2=std::sqrt(u2);
+                    g.g5W1=(m2*u2-m4)/(2.0*u1*(u2-u1));
+                    g.g5W2=(m4-m2*u1)/(2.0*u2*(u2-u1));
+                    g.g5W0=1.0-2.0*g.g5W1-2.0*g.g5W2;
+                    g.g5Valid=std::isfinite(g.g5Offset2)&&g.g5W0>0.0&&g.g5W1>0.0&&g.g5W2>0.0&&
+                        (-g.halfX-g.g5Offset2>g.left)&&(g.halfX+g.g5Offset2<g.rightEdge);
+                }
+            }
+        }
         const auto minSquare=[](double low,double high){return low<=0&&high>=0?0.:std::min(low*low,high*high);};
         for(unsigned row=0;row<cfg.height;++row) {
             auto& info=g.rows[row];
@@ -1542,86 +1678,19 @@ struct UnitGroundPrepV1 {
                 }
                 if(needG3) {
                     const Values s3m=at(ci.mid-g3Offset),s3p=at(ci.mid+g3Offset);
-                    bool converged=true;
+                    std::array<unsigned,128> gkRows{};
+                    unsigned gkCount=0;
                     for(unsigned row=activeLo;row<=activeHi;++row) {
                         if(!rowActive[row])continue;
                         const double g2=fine[row];
                         const double g3=(g3W0*s3c[row]+g3W1*(s3m[row]+s3p[row]))*invPitch;
                         fine[row]=g3;
-                        if(std::abs(g3-g2)>1e-9)converged=false;
+                        if(std::abs(g3-g2)>1e-9)gkRows[gkCount++]=row;
                     }
-                    if(!converged) {
-                        // Exact 1D adaptive Gauss-Kronrod (G7/K15) over [ci.sx0, ci.sx1] with exact
-                        // box-convolved Gaussian kernel K(x) = (erfc((px0-x)/(sqrt(2)*sigma)) - erfc((px1-x)/(sqrt(2)*sigma))) / (2*pitch).
-                        // Converges to <= 1e-10 on steep/curved horizons in ~5-15 us instead of falling back to full 2D quadrature.
-                        static constexpr double kXk[15]={
-                            -0.99145537112081263921,-0.94910791234275852453,-0.86486442335976907279,
-                            -0.74153118559939443986,-0.58608723546769113029,-0.40584515137739716691,
-                            -0.20778495500789846760, 0.0,
-                             0.20778495500789846760, 0.40584515137739716691, 0.58608723546769113029,
-                             0.74153118559939443986, 0.86486442335976907279, 0.94910791234275852453,
-                             0.99145537112081263921
-                        };
-                        static constexpr double kWk[15]={
-                            0.02293532201052922496,0.06309209262997855329,0.10479001032225018384,
-                            0.14065325971552591875,0.16900472663926790283,0.19035057806478540991,
-                            0.20443294007529889241,0.20948214108472782801,
-                            0.20443294007529889241,0.19035057806478540991,0.16900472663926790283,
-                            0.14065325971552591875,0.10479001032225018384,0.06309209262997855329,
-                            0.02293532201052922496
-                        };
-                        static constexpr double kWg[7]={
-                            0.12948496616886969327,0.27970539148927666790,0.38183005050511894495,
-                            0.41795918367346938776,0.38183005050511894495,0.27970539148927666790,
-                            0.12948496616886969327
-                        };
-                        const double invSqrt2Sigma=1.0/(std::sqrt(2.0)*sigma);
-                        const double inv2Pitch2=0.5*invPitch*invPitch;
-                        Values gkTotal{};
-                        bool gkOk=true;
-                        auto evalGK=[&](auto& self,double xA,double xB,unsigned depth) -> void {
-                            if(!gkOk||!(xB>xA))return;
-                            const double xm=0.5*(xA+xB),xr=0.5*(xB-xA);
-                            Values k15{},g7{};
-                            for(unsigned k=0;k<15u;++k) {
-                                const double x=xm+xr*kXk[k];
-                                const double ker=std::erfc((ci.px0-x)*invSqrt2Sigma)-std::erfc((ci.px1-x)*invSqrt2Sigma);
-                                if(ker<=0.0)continue;
-                                const double wK=xr*kWk[k]*ker*inv2Pitch2;
-                                const bool isG=((k&1u)==1u);
-                                const double wG=isG?(xr*kWg[k>>1u]*ker*inv2Pitch2):0.0;
-                                const Values vx=at(x);
-                                for(unsigned row=activeLo;row<=activeHi;++row) {
-                                    if(!rowActive[row])continue;
-                                    k15[row]+=wK*vx[row];
-                                    if(isG)g7[row]+=wG*vx[row];
-                                }
-                            }
-                            double maxDiff=0.0;
-                            for(unsigned row=activeLo;row<=activeHi;++row) {
-                                if(!rowActive[row])continue;
-                                const double diff=std::abs(k15[row]-g7[row]);
-                                if(diff>maxDiff)maxDiff=diff;
-                            }
-                            if(maxDiff<=1e-10) {
-                                for(unsigned row=activeLo;row<=activeHi;++row) {
-                                    if(rowActive[row])gkTotal[row]+=k15[row];
-                                }
-                                return;
-                            }
-                            if(depth>=6u){gkOk=false;return;}
-                            self(self,xA,xm,depth+1u);
-                            self(self,xm,xB,depth+1u);
-                        };
-                        // Split at pixel edges [px0, px1] where K(x) has its steepest inflection.
-                        const double b0=ci.sx0,b1=std::clamp(ci.px0,ci.sx0,ci.sx1),b2=std::clamp(ci.px1,ci.sx0,ci.sx1),b3=ci.sx1;
-                        if(b1>b0)evalGK(evalGK,b0,b1,0u);
-                        if(b2>b1)evalGK(evalGK,b1,b2,0u);
-                        if(b3>b2)evalGK(evalGK,b2,b3,0u);
-                        if(!gkOk)return fallback();
-                        for(unsigned row=activeLo;row<=activeHi;++row) {
-                            if(rowActive[row])fine[row]=gkTotal[row];
-                        }
+                    if(gkCount>0u) {
+                        std::array<double,128> gkVals{};
+                        if(!evalColumnRowsGK(col,cutoff,gkRows.data(),gkCount,gkVals.data()))return fallback();
+                        for(unsigned k=0;k<gkCount;++k)fine[gkRows[k]]=gkVals[k];
                     }
                 }
             }
@@ -1676,10 +1745,10 @@ struct UnitGroundPrepV1 {
     // mixed rows into a compact row-major scratch buffer and contracting smooth
     // rows via L2-resident x-moment basis (verified exact to <= 1e-10) with
     // exact row-major prefix-summed fallback for steeply tilted horizons.
-    bool evaluateRawWaveform(double cutoff,const double* wwPtr,const double* swwPtr,
+    bool evaluateRawWaveformInto(double cutoff,const double* wwPtr,const double* swwPtr,
         const double* rwPrefixPtr,const double* rowColPrefixPtr,
         const std::array<std::vector<double>,5>& rowMomentWave,
-        unsigned count,double alpha,std::vector<double>& outRawWave) const {
+        unsigned count,double alpha,std::vector<double>& scratchMixed,std::vector<double>& outRawWave) const {
         if(!valid||!monoOk||!std::isfinite(cutoff)||std::abs(cutoff)>1)return false;
         ensureWaveBounds();
         if(!waveAllUncut)return false;
@@ -1710,8 +1779,8 @@ struct UnitGroundPrepV1 {
             const bool flatHorizon=symmetricX&&cutoff==0.0;
             const unsigned symCols=(p.width+1u)/2u;
             const unsigned colLimit=flatHorizon?1u:(symmetricX?symCols:p.width);
-            scratchMixedVals.assign(static_cast<std::size_t>(mixedCount)*colLimit,0.);
-            double* mixedPtr=scratchMixedVals.data();
+            scratchMixed.assign(static_cast<std::size_t>(mixedCount)*colLimit,0.);
+            double* mixedPtr=scratchMixed.data();
             std::array<std::uint8_t,128> rowActive{};
             std::array<double,128> s3c{},s2m{},s2p{},s3m{},s3p{},fine{};
             std::array<double,129> primHi{};
@@ -1823,12 +1892,36 @@ struct UnitGroundPrepV1 {
                         if(needG3) {
                             evalNode(nodes[3],activeLo,activeHi,s3m.data());
                             evalNode(nodes[4],activeLo,activeHi,s3p.data());
+                            std::array<unsigned,128> gkRows{};
+                            unsigned gkCount=0;
                             for(unsigned row=activeLo;row<=activeHi;++row) {
                                 if(!rowActive[row])continue;
                                 const double g2=fine[row];
                                 const double g3=(g3W0*s3c[row]+g3W1*(s3m[row]+s3p[row]))*invPitch;
-                                if(std::abs(g3-g2)>1e-9)return false;
                                 fine[row]=g3;
+                                if(std::abs(g3-g2)>1e-9)gkRows[gkCount++]=row;
+                            }
+                            if(gkCount>0u&&g5Valid) {
+                                const unsigned g5Lo=gkRows[0],g5Hi=gkRows[gkCount-1u];
+                                std::array<double,128> s5m1{},s5p1{},s5m2{},s5p2{};
+                                evalNode(nodes[5],g5Lo,g5Hi,s5m1.data());
+                                evalNode(nodes[6],g5Lo,g5Hi,s5p1.data());
+                                evalNode(nodes[7],g5Lo,g5Hi,s5m2.data());
+                                evalNode(nodes[8],g5Lo,g5Hi,s5p2.data());
+                                unsigned remCount=0;
+                                for(unsigned k=0;k<gkCount;++k) {
+                                    const unsigned row=gkRows[k];
+                                    const double g3=fine[row];
+                                    const double g5=(g5W0*s3c[row]+g5W1*(s5m1[row]+s5p1[row])+g5W2*(s5m2[row]+s5p2[row]))*invPitch;
+                                    fine[row]=g5;
+                                    if(std::abs(g5-g3)>1e-9)gkRows[remCount++]=row;
+                                }
+                                gkCount=remCount;
+                            }
+                            if(gkCount>0u) {
+                                std::array<double,128> gkVals{};
+                                if(!evalColumnRowsGK(col,cutoff,gkRows.data(),gkCount,gkVals.data()))return false;
+                                for(unsigned k=0;k<gkCount;++k)fine[gkRows[k]]=gkVals[k];
                             }
                         }
                     }
@@ -2002,16 +2095,23 @@ struct UnitGroundPrepV1 {
         return true;
     }
 
+    bool evaluateRawWaveform(double cutoff,const double* wwPtr,const double* swwPtr,
+        const double* rwPrefixPtr,const double* rowColPrefixPtr,
+        const std::array<std::vector<double>,5>& rowMomentWave,
+        unsigned count,double alpha,std::vector<double>& outRawWave) const {
+        return evaluateRawWaveformInto(cutoff,wwPtr,swwPtr,rwPrefixPtr,rowColPrefixPtr,rowMomentWave,count,alpha,scratchMixedVals,outRawWave);
+    }
+
     // Zero-allocation projected-wave + scalar uniform/transient dot evaluation
     // for fitHorizon() null-hypothesis search: uses linearity of filtering and
     // nuisance projection to eliminate heap allocations, sequential IIR filtering,
     // 7-column nuisance projection, and rawWave inner products per cutoff.
-    bool evaluateProjectedNullV1(double cutoff,
+    bool evaluateProjectedNullV1Into(double cutoff,
         const double* projRwPrefixPtr,const std::array<std::vector<double>,5>& projRowMomentWave,
         const double* projSymPtr,const double* symUnifPtr,const double* symTranPtr,
         const double* rwUnifPref,const double* rwTranPref,
         const std::array<std::vector<double>,5>& rmUnif,const std::array<std::vector<double>,5>& rmTran,
-        unsigned count,double* outWave,double& outDotUniform,double& outDotTransient) const {
+        unsigned count,std::vector<double>& scratchMixed,double* outWave,double& outDotUniform,double& outDotTransient) const {
         if(!valid||!monoOk||!std::isfinite(cutoff)||std::abs(cutoff)>1)return false;
         ensureWaveBounds();
         if(!waveAllUncut||!waveAllFullX||!symmetricX)return false;
@@ -2144,12 +2244,37 @@ struct UnitGroundPrepV1 {
                         const int k4=solveYRoot(nodes[4],r4);
                         fillFromRoot(k3,r3,activeLo,activeHi,s3m.data());
                         fillFromRoot(k4,r4,activeLo,activeHi,s3p.data());
+                        std::array<unsigned,128> gkRows{};
+                        unsigned gkCount=0;
                         for(unsigned row=activeLo;row<=activeHi;++row) {
                             if(!rowActive[row])continue;
                             const double g2=fine[row];
                             const double g3=(g3W0*s3c[row]+g3W1*(s3m[row]+s3p[row]))*invPitch;
-                            if(std::abs(g3-g2)>1e-9)return false;
                             fine[row]=g3;
+                            if(std::abs(g3-g2)>1e-9)gkRows[gkCount++]=row;
+                        }
+                        if(gkCount>0u&&g5Valid) {
+                            const unsigned g5Lo=gkRows[0],g5Hi=gkRows[gkCount-1u];
+                            std::array<double,128> s5m1{},s5p1{},s5m2{},s5p2{};
+                            double r5=0.,r6=0.,r7=0.,r8=0.;
+                            fillFromRoot(solveYRoot(nodes[5],r5),r5,g5Lo,g5Hi,s5m1.data());
+                            fillFromRoot(solveYRoot(nodes[6],r6),r6,g5Lo,g5Hi,s5p1.data());
+                            fillFromRoot(solveYRoot(nodes[7],r7),r7,g5Lo,g5Hi,s5m2.data());
+                            fillFromRoot(solveYRoot(nodes[8],r8),r8,g5Lo,g5Hi,s5p2.data());
+                            unsigned remCount=0;
+                            for(unsigned k=0;k<gkCount;++k) {
+                                const unsigned row=gkRows[k];
+                                const double g3=fine[row];
+                                const double g5=(g5W0*s3c[row]+g5W1*(s5m1[row]+s5p1[row])+g5W2*(s5m2[row]+s5p2[row]))*invPitch;
+                                fine[row]=g5;
+                                if(std::abs(g5-g3)>1e-9)gkRows[remCount++]=row;
+                            }
+                            gkCount=remCount;
+                        }
+                        if(gkCount>0u) {
+                            std::array<double,128> gkVals{};
+                            if(!evalColumnRowsGK(col,cutoff,gkRows.data(),gkCount,gkVals.data()))return false;
+                            for(unsigned k=0;k<gkCount;++k)fine[gkRows[k]]=gkVals[k];
                         }
                     }
                 }
@@ -2229,9 +2354,9 @@ struct UnitGroundPrepV1 {
         if(remCount>0) {
             // Buffer remaining rows column-by-column, then contract row-major
             // so projSymPtr is streamed sequentially through L1/L2 prefetch.
-            if(scratchMixedVals.size()<static_cast<std::size_t>(remCount)*colLimit)
-                scratchMixedVals.resize(static_cast<std::size_t>(remCount)*colLimit);
-            double* remMat=scratchMixedVals.data();
+            if(scratchMixed.size()<static_cast<std::size_t>(remCount)*colLimit)
+                scratchMixed.resize(static_cast<std::size_t>(remCount)*colLimit);
+            double* remMat=scratchMixed.data();
             for(unsigned pk=0;pk<5u;++pk) {
                 const unsigned col=probeCols[pk];
                 for(unsigned rIdx=0;rIdx<remCount;++rIdx)
@@ -2258,6 +2383,16 @@ struct UnitGroundPrepV1 {
             }
         }
         return true;
+    }
+
+    bool evaluateProjectedNullV1(double cutoff,
+        const double* projRwPrefixPtr,const std::array<std::vector<double>,5>& projRowMomentWave,
+        const double* projSymPtr,const double* symUnifPtr,const double* symTranPtr,
+        const double* rwUnifPref,const double* rwTranPref,
+        const std::array<std::vector<double>,5>& rmUnif,const std::array<std::vector<double>,5>& rmTran,
+        unsigned count,double* outWave,double& outDotUniform,double& outDotTransient) const {
+        return evaluateProjectedNullV1Into(cutoff,projRwPrefixPtr,projRowMomentWave,projSymPtr,symUnifPtr,symTranPtr,
+            rwUnifPref,rwTranPref,rmUnif,rmTran,count,scratchMixedVals,outWave,outDotUniform,outDotTransient);
     }
 };
 } // namespace
@@ -4312,35 +4447,195 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
         out={item->cutoff,item->cost,item->amplitude};
         return true;
     };
+    groundPrep.ensureWaveBounds();
     std::vector<NullFit> coarse,minima;
     coarse.reserve(static_cast<std::size_t>(p.height)+1u);
-    for(unsigned row=0;row<=p.height;++row) {
-        NullFit item{};
-        if(evalNullOnly(low+(high-low)*row/p.height,item))coarse.push_back(item);
+    const unsigned nullWorkers=std::min(ReticleNestedPoolGuardV1::maxWorkers(16u),static_cast<unsigned>(coarseCount));
+    std::fenv_t nullEnv{};
+    const bool canParallelNull=(groundPrep.valid&&groundPrep.monoOk&&groundPrep.waveAllUncut&&
+        groundPrep.waveAllFullX&&groundPrep.symmetricX&&nullWorkers>=2u&&coarseCount>=8u&&
+        uniqueVisitedCutoffs+coarseCount<=maximumCalibrations&&std::fegetenv(&nullEnv)==0);
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+    const unsigned nullCsr=canParallelNull?_mm_getcsr():0u;
+#endif
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
+    unsigned short nullCw=0;
+    if(canParallelNull)__asm__ __volatile__("fnstcw %0":"=m"(nullCw));
+#endif
+    const auto scoreProjectedNull=[&](double cutoff,const double* wavePtr,double dotUnif,double dotTran) noexcept -> NullFit {
+        double norm2=0.,correlation=0.;
+        reticleNormDot(data.data(),wavePtr,count,norm2,correlation);
+        double cost=std::numeric_limits<double>::infinity(),amplitude=0.;
+        if(norm2>128*std::numeric_limits<double>::epsilon()&&skyBaseFinite) {
+            const double projection=hasTransient?(dotUnif*tt-dotTran*ut)/det:dotUnif/uu;
+            if(std::isfinite(projection)) {
+                if(const auto physical=physicalBackgroundAmplitudeV1(skyBase,projection,correlation/norm2)) {
+                    amplitude=*physical;
+                    cost=reticleResidualNorm2(data.data(),wavePtr,amplitude,count);
+                }
+            }
+        }
+        return {cutoff,cost,amplitude};
+    };
+    const auto commitNullFit=[&](const NullFit& fit)->bool {
+        const auto key=cutoffKey(fit.cutoff);
+        auto* nSlot=nullSlotFind(key);
+        if(nSlot&&nSlot->stamp==curNullEpoch)return true;
+        if(calibrationIndex.find(key)!=calibrationIndex.end())return true;
+        if(uniqueVisitedCutoffs>=maximumCalibrations)return false;
+        ++uniqueVisitedCutoffs;
+        if(fit.cost<nullCost){nullCost=fit.cost;nullExplained=std::max(0.,dataNorm-fit.cost);nullCutoff=fit.cutoff;nullAmplitude=fit.amplitude;}
+        if(nSlot&&nSlot->stamp!=curNullEpoch){nSlot->stamp=curNullEpoch;nSlot->key=key;nSlot->cutoff=fit.cutoff;nSlot->cost=fit.cost;nSlot->amplitude=fit.amplitude;}
+        return true;
+    };
+    if(canParallelNull) {
+        struct ParNullRow {bool ok=false;NullFit fit{};};
+        std::vector<ParNullRow> parCoarse(coarseCount);
+        std::atomic<unsigned> nextRow{0u};
+        const auto coarseWork=[&](unsigned worker) {
+            if(worker!=0u) {
+                (void)std::fesetenv(&nullEnv);
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+                _mm_setcsr(nullCsr);
+#endif
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
+                __asm__ __volatile__("fldcw %0"::"m"(nullCw));
+#endif
+            }
+            std::vector<double> localScratch;
+            std::vector<double> localWave(count,0.);
+            while(true) {
+                const unsigned row=nextRow.fetch_add(1u,std::memory_order_relaxed);
+                if(row>p.height)break;
+                const double cutoff=low+(high-low)*row/p.height;
+                double dotUnif=0.,dotTran=0.;
+                if(groundPrep.evaluateProjectedNullV1Into(cutoff,
+                    pre.projRowFullWavePrefix.data(),pre.projRowMomentWave,
+                    pre.projSymWeightedWeights.data(),pre.symUniformDot.data(),pre.symTransientDot.data(),
+                    pre.rowFullUniformDotPrefix.data(),pre.rowFullTransientDotPrefix.data(),
+                    pre.rowMomentUniformDot,pre.rowMomentTransientDot,
+                    count,localScratch,localWave.data(),dotUnif,dotTran)) {
+                    parCoarse[row].ok=true;
+                    parCoarse[row].fit=scoreProjectedNull(cutoff,localWave.data(),dotUnif,dotTran);
+                }
+            }
+        };
+        runReceiverPoolV5(movingPoolV5_.pool,nullWorkers,coarseWork);
+        for(unsigned row=0;row<=p.height;++row) {
+            if(parCoarse[row].ok) {
+                if(commitNullFit(parCoarse[row].fit)) {
+                    NullFit item{};
+                    if(evalNullOnly(parCoarse[row].fit.cutoff,item))coarse.push_back(item);
+                }
+            } else {
+                NullFit item{};
+                if(evalNullOnly(low+(high-low)*row/p.height,item))coarse.push_back(item);
+            }
+        }
+    } else {
+        for(unsigned row=0;row<=p.height;++row) {
+            NullFit item{};
+            if(evalNullOnly(low+(high-low)*row/p.height,item))coarse.push_back(item);
+        }
     }
     // A lower coarse sample does not identify the basin containing the best
     // continuous null. Refine EVERY strict measured coarse local minimum in
     // its own state. Flat, unmodulated plateaus cannot improve the null.
     bool nullSearchComplete=coarse.size()==static_cast<std::size_t>(p.height)+1;
+    std::vector<std::size_t> nullSeedIndices;
     for(std::size_t index=0;index<coarse.size();++index) {
         const auto seed=coarse[index];
         const double left=index?coarse[index-1].cost:std::numeric_limits<double>::infinity();
         const double rightCost=index+1<coarse.size()?coarse[index+1].cost:std::numeric_limits<double>::infinity();
         if(!std::isfinite(seed.cost)||seed.cost>left||seed.cost>rightCost||
            !(seed.cost<left||seed.cost<rightCost))continue;
-        auto local=seed;double cutStep=initialCutStep;
-        for(std::size_t level=0;level<refinementLevels&&nullSearchComplete;++level) {
-            cutStep*=.5;const double centre=local.cutoff;
-            for(const double sign:{-1.,1.}) {
-                const double cutoff=centre+sign*cutStep;
-                if(cutoff<low||cutoff>high)continue;
-                NullFit item{};
-                if(!evalNullOnly(cutoff,item)){nullSearchComplete=false;break;}
-                if(item.cost<local.cost)local=item;
+        nullSeedIndices.push_back(index);
+    }
+    if(nullSearchComplete&&canParallelNull&&nullSeedIndices.size()>=2u&&
+       uniqueVisitedCutoffs+nullSeedIndices.size()*2u*refinementLevels<=maximumCalibrations) {
+        struct ParBasinResult {bool ok=true;NullFit local{};std::vector<NullFit> visited;};
+        std::vector<ParBasinResult> parBasins(nullSeedIndices.size());
+        std::atomic<std::size_t> nextBasin{0u};
+        const unsigned basinWorkers=std::min(nullWorkers,static_cast<unsigned>(nullSeedIndices.size()));
+        const auto basinWork=[&](unsigned worker) {
+            if(worker!=0u) {
+                (void)std::fesetenv(&nullEnv);
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+                _mm_setcsr(nullCsr);
+#endif
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
+                __asm__ __volatile__("fldcw %0"::"m"(nullCw));
+#endif
+            }
+            std::vector<double> localScratch;
+            std::vector<double> localWave(count,0.);
+            while(true) {
+                const std::size_t bi=nextBasin.fetch_add(1u,std::memory_order_relaxed);
+                if(bi>=nullSeedIndices.size())break;
+                auto& res=parBasins[bi];
+                res.local=coarse[nullSeedIndices[bi]];
+                res.visited.reserve(2u*refinementLevels);
+                double cutStep=initialCutStep;
+                for(std::size_t level=0;level<refinementLevels&&res.ok;++level) {
+                    cutStep*=.5;const double centre=res.local.cutoff;
+                    for(const double sign:{-1.,1.}) {
+                        const double cutoff=centre+sign*cutStep;
+                        if(cutoff<low||cutoff>high)continue;
+                        double dotUnif=0.,dotTran=0.;
+                        if(!groundPrep.evaluateProjectedNullV1Into(cutoff,
+                            pre.projRowFullWavePrefix.data(),pre.projRowMomentWave,
+                            pre.projSymWeightedWeights.data(),pre.symUniformDot.data(),pre.symTransientDot.data(),
+                            pre.rowFullUniformDotPrefix.data(),pre.rowFullTransientDotPrefix.data(),
+                            pre.rowMomentUniformDot,pre.rowMomentTransientDot,
+                            count,localScratch,localWave.data(),dotUnif,dotTran)) {
+                            res.ok=false;break;
+                        }
+                        const NullFit item=scoreProjectedNull(cutoff,localWave.data(),dotUnif,dotTran);
+                        res.visited.push_back(item);
+                        if(item.cost<res.local.cost)res.local=item;
+                    }
+                }
+            }
+        };
+        runReceiverPoolV5(movingPoolV5_.pool,basinWorkers,basinWork);
+        for(std::size_t bi=0;bi<nullSeedIndices.size();++bi) {
+            if(!nullSearchComplete)break;
+            if(parBasins[bi].ok) {
+                for(const auto& item:parBasins[bi].visited) {
+                    if(!commitNullFit(item)){nullSearchComplete=false;break;}
+                }
+                minima.push_back(parBasins[bi].local);
+            } else {
+                auto local=coarse[nullSeedIndices[bi]];double cutStep=initialCutStep;
+                for(std::size_t level=0;level<refinementLevels&&nullSearchComplete;++level) {
+                    cutStep*=.5;const double centre=local.cutoff;
+                    for(const double sign:{-1.,1.}) {
+                        const double cutoff=centre+sign*cutStep;
+                        if(cutoff<low||cutoff>high)continue;
+                        NullFit item{};
+                        if(!evalNullOnly(cutoff,item)){nullSearchComplete=false;break;}
+                        if(item.cost<local.cost)local=item;
+                    }
+                }
+                minima.push_back(local);
             }
         }
-        minima.push_back(local);
-        if(!nullSearchComplete)break;
+    } else {
+        for(const std::size_t index:nullSeedIndices) {
+            auto local=coarse[index];double cutStep=initialCutStep;
+            for(std::size_t level=0;level<refinementLevels&&nullSearchComplete;++level) {
+                cutStep*=.5;const double centre=local.cutoff;
+                for(const double sign:{-1.,1.}) {
+                    const double cutoff=centre+sign*cutStep;
+                    if(cutoff<low||cutoff>high)continue;
+                    NullFit item{};
+                    if(!evalNullOnly(cutoff,item)){nullSearchComplete=false;break;}
+                    if(item.cost<local.cost)local=item;
+                }
+            }
+            minima.push_back(local);
+            if(!nullSearchComplete)break;
+        }
     }
     std::stable_sort(minima.begin(),minima.end(),[](const NullFit& a,const NullFit& b){return a.cost<b.cost;});
     observed.nullCutoff=nullCutoff;observed.nullResidual=nullCost/variance;observed.refusal=4;
@@ -5379,9 +5674,88 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
         unsigned short mvCw=0;__asm__ __volatile__("fnstcw %0":"=m"(mvCw));
 #endif
         const double derivativeStep=p.pixelPitchRad/1024,cutDerivative=initialCutStep/1024;
-        // Pre-populate calibrations for (cutoff, cutoff+cutDerivative, cutoff-cutDerivative)
-        // in exact deterministic order on the main thread so nullCost updates and
-        // calibrationIndex stay 100% identical to serial evaluation.
+        // Pre-populate calibrations for (cutoff, cutoff+cutDerivative, cutoff-cutDerivative):
+        // compute uncached waveforms in parallel with thread-local scratch, then commit into
+        // calibrations / calibrationIndex / nullCost in exact deterministic modeGroups order.
+        for(auto& grp:modeGroups) {
+            grp.cPlus=std::min(high,grp.cutoff+cutDerivative);
+            grp.cMinus=std::max(low,grp.cutoff-cutDerivative);
+        }
+        if(groundPrep.valid&&groundPrep.monoOk&&groundPrep.waveAllUncut) {
+            std::vector<double> pendingCuts;
+            pendingCuts.reserve(modeGroups.size()*2u+4u);
+            std::unordered_set<std::uint64_t> pendingKeys;
+            pendingKeys.reserve(modeGroups.size()*4u+8u);
+            const auto queueUncached=[&](double cut) {
+                const auto key=cutoffKey(cut);
+                if(calibrationIndex.find(key)!=calibrationIndex.end())return;
+                if(pendingKeys.insert(key).second)pendingCuts.push_back(cut);
+            };
+            for(const auto& grp:modeGroups) {
+                queueUncached(grp.cutoff);
+                queueUncached(grp.cPlus);
+                queueUncached(grp.cMinus);
+            }
+            if(pendingCuts.size()>=4u) {
+                struct ParCalEntry {bool ok=false;std::vector<double> rawWave,wave;};
+                std::vector<ParCalEntry> parCals(pendingCuts.size());
+                std::atomic<std::size_t> nextCal{0u};
+                const unsigned calWorkers=std::min(mvWorkers,static_cast<unsigned>(pendingCuts.size()));
+                const auto calWork=[&](unsigned worker) {
+                    if(worker!=0u) {
+                        (void)std::fesetenv(&mvEnv);
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+                        _mm_setcsr(mvCsr);
+#endif
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
+                        __asm__ __volatile__("fldcw %0"::"m"(mvCw));
+#endif
+                    }
+                    std::vector<double> localScratch;
+                    while(true) {
+                        const std::size_t ci=nextCal.fetch_add(1u,std::memory_order_relaxed);
+                        if(ci>=pendingCuts.size())break;
+                        if(groundPrep.evaluateRawWaveformInto(pendingCuts[ci],
+                            pre.weightedWeights.data(),pre.symWeightedWeights.data(),
+                            pre.rowFullWavePrefix.data(),pre.rowColPrefix.empty()?nullptr:pre.rowColPrefix.data(),
+                            pre.rowMomentWave,count,alpha,localScratch,parCals[ci].rawWave)) {
+                            parCals[ci].wave=parCals[ci].rawWave;
+                            project(parCals[ci].wave);
+                            parCals[ci].ok=true;
+                        }
+                    }
+                };
+                runReceiverPoolV5(movingPoolV5_.pool,calWorkers,calWork);
+                for(std::size_t ci=0;ci<pendingCuts.size();++ci) {
+                    const double cut=pendingCuts[ci];
+                    if(!parCals[ci].ok){(void)calibration(cut);continue;}
+                    const auto key=cutoffKey(cut);
+                    if(calibrationIndex.find(key)!=calibrationIndex.end())continue;
+                    auto* nSlot=nullSlotFind(key);
+                    const bool alreadyNullVisited=nSlot&&nSlot->stamp==curNullEpoch;
+                    if(!alreadyNullVisited&&uniqueVisitedCutoffs>=maximumCalibrations)continue;
+                    Calibration item;item.cutoff=cut;
+                    item.rawWave=std::move(parCals[ci].rawWave);
+                    item.wave=std::move(parCals[ci].wave);
+                    calibrationIndex.emplace(key,calibrations.size());
+                    if(!alreadyNullVisited)++uniqueVisitedCutoffs;
+                    calibrations.push_back(std::move(item));auto& added=calibrations.back();
+                    const double norm2=inner(added.wave,added.wave);
+                    if(norm2>128*std::numeric_limits<double>::epsilon()) {
+                        const double correlation=inner(data,added.wave);
+                        if(!skyBaseFinite)continue;
+                        const double projection=hasTransient?(inner(added.rawWave,uniform)*tt-inner(added.rawWave,transient)*ut)/det:inner(added.rawWave,uniform)/uu;
+                        if(!std::isfinite(projection))continue;
+                        const auto physical=physicalBackgroundAmplitudeV1(skyBase,projection,correlation/norm2);
+                        if(!physical)continue;
+                        const double amplitude=*physical;
+                        double cost=0;for(unsigned j=0;j<count;++j){const double resJ=data[j]-amplitude*added.wave[j];cost+=resJ*resJ;}
+                        added.cost=cost;added.amplitude=amplitude;
+                        if(cost<nullCost){nullCost=cost;nullExplained=std::max(0.,dataNorm-cost);nullCutoff=cut;nullAmplitude=amplitude;}
+                    }
+                }
+            }
+        }
         const auto resolveCalIdx=[&](double cut)->std::size_t {
             const auto* cal=calibration(cut);
             if(!cal)return static_cast<std::size_t>(-1);
@@ -5389,8 +5763,6 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
             return it!=calibrationIndex.end()?it->second:static_cast<std::size_t>(-1);
         };
         for(auto& grp:modeGroups) {
-            grp.cPlus=std::min(high,grp.cutoff+cutDerivative);
-            grp.cMinus=std::max(low,grp.cutoff-cutDerivative);
             grp.calCur=resolveCalIdx(grp.cutoff);
             grp.calPlus=resolveCalIdx(grp.cPlus);
             grp.calMinus=resolveCalIdx(grp.cMinus);

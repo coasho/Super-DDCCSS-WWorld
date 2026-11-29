@@ -229,6 +229,9 @@ public:
     int selected() const noexcept { return selected_; }
 
     std::size_t count() const { return transforms_.size(); }
+    vsg::dmat4 modelTransform(std::size_t index) const noexcept {
+        return index < transforms_.size() && transforms_[index] ? transforms_[index]->matrix : vsg::dmat4();
+    }
 
     /// Animations found in the loaded model (e.g. propellers), empty for the placeholder.
     const vsg::Animations& animations() const { return animations_; }

@@ -1426,6 +1426,28 @@ int main(int argc, char** argv) {
 
     // --- Frame loop ------------------------------------------------------------------
     double wallSeconds = 0.0;
+    std::FILE* poseTraceFile = nullptr;
+    std::vector<char> poseTraceBuf;
+    std::int64_t poseTraceStartNs = 0;
+    std::uint64_t poseTraceFrame = 0;
+    if (const char* tracePath = std::getenv("FSIM_VIEWER_POSE_TRACE"); tracePath && tracePath[0]) {
+        poseTraceFile = std::fopen(tracePath, "wb");
+        if (poseTraceFile) {
+            poseTraceBuf.resize(256u * 1024u);
+            std::setvbuf(poseTraceFile, poseTraceBuf.data(), _IOFBF, poseTraceBuf.size());
+            poseTraceStartNs = platform::Clock::nanoseconds();
+            std::fprintf(poseTraceFile,
+                         "frame,wall_s,frame_dt_ms,batch_seq,batch_sim_t,render_sim_t,oldest_sim_t,newest_sim_t,"
+                         "since_pub_ms,pace,ring_n,slot,entity_id,vis,sel,name,type,"
+                         "mx,my,mz,fx,fy,fz,rx,ry,rz,dx,dy,dz,"
+                         "raw_px,raw_py,raw_pz,raw_qw,raw_qx,raw_qy,raw_qz,"
+                         "vx_b,vy_b,vz_b,wx_b,wy_b,wz_b,roll_deg,pitch_deg,yaw_deg,"
+                         "cam_ex,cam_ey,cam_ez,cam_cx,cam_cy,cam_cz\n");
+            LOG_INFO("app") << "viewer pose trace enabled: " << tracePath;
+        } else {
+            LOG_WARN("app") << "could not open FSIM_VIEWER_POSE_TRACE: " << tracePath;
+        }
+    }
     int shots = 0; // frames saved (--screenshot-frames)
     bool screenshotFailed = false;
     const bool shotsOnReplay = replay && opt.screenshotReplayClock && !opt.screenshot.empty();
@@ -1948,6 +1970,7 @@ int main(int argc, char** argv) {
 
         // Sim -> scene
         const bool anyAlive = std::any_of(alive.begin(), alive.end(), [](unsigned char a) { return a != 0; });
+        std::vector<unsigned char> visibleAlive(slots, 0);
         const ipc::DebrisFrameV1* debrisFramePtr = nullptr;
         const ipc::CombatVfxFrameV1* combatVfxFramePtr = nullptr;
         const ipc::TacticalOverlayFrameV1* tacticalFramePtr = nullptr;
@@ -1978,7 +2001,18 @@ int main(int argc, char** argv) {
                 for (const auto& vd : debrisFramePtr->vehicles)
                     if (vd.slot < slots && alive[vd.slot] && vd.hullRetired != 0) retiredNow[vd.slot] = 1;
             }
-            for (std::size_t i = 0; i < slots; ++i) visuals.setHullRetired(i, retiredNow[i] != 0);
+            for (std::size_t i = 0; i < slots; ++i) {
+                visuals.setHullRetired(i, retiredNow[i] != 0);
+                bool poseValid = false;
+                if (alive[i] && i < states.size()) {
+                    const double* p = states[i].positionEcef;
+                    poseValid = std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]) &&
+                                (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) >= 1.0e10;
+                }
+                visibleAlive[i] = (alive[i] && poseValid) ? 1 : 0;
+                visuals.setVisible(i, visibleAlive[i] != 0);
+                trails.setEnabled(i, visibleAlive[i] != 0);
+            }
             visuals.setWeaponControlsTime(interpolator.renderSimTime(),opt.interpolate);
             visuals.setExhaust(true);
             visuals.update(Span<const sim::VehicleState>(states), tacticalFramePtr);
@@ -2561,12 +2595,12 @@ int main(int argc, char** argv) {
                     }
                 airflow.setFuelFlows(fuelFlows);
                 airflow.setClock(drawnTime);
-                airflow.update(drawn, alive, visuals, viewer.camera()->projectionMatrix->transform(), viewer.lookAt()->eye, *ellipsoid, sunDir,
+                airflow.update(drawn, visibleAlive, visuals, viewer.camera()->projectionMatrix->transform(), viewer.lookAt()->eye, *ellipsoid, sunDir,
                                tacticalFramePtr);
                 world::DebrisVisuals::FlowInterleave flowRef;
                 if (flow) {
                     const vsg::dmat4 viewMat = viewer.camera()->viewMatrix->transform();
-                    flow->update(drawnTime, drawn, alive, visuals, viewer.camera()->projectionMatrix->transform(), viewer.lookAt()->eye,
+                    flow->update(drawnTime, drawn, visibleAlive, visuals, viewer.camera()->projectionMatrix->transform(), viewer.lookAt()->eye,
                                  *ellipsoid, sunDir, &viewMat, debrisFramePtr);
                     flowRef.active = flow->activeCenterEcef(flowRef.centerEcef, flowRef.laid, flowRef.scale);
                     if (opt.stats > 0.0) {
@@ -2594,7 +2628,7 @@ int main(int argc, char** argv) {
                 } else {
                     debris.clear();
                 }
-                combatParticles.addRotorEffects(drawn, alive, visuals, tacticalFramePtr, envHumidity, debrisClock);
+                combatParticles.addRotorEffects(drawn, visibleAlive, visuals, tacticalFramePtr, envHumidity, debrisClock);
                 combatParticles.update(combatVfxFramePtr, debrisFramePtr, viewer.camera()->viewMatrix->transform(),
                                        viewer.camera()->projectionMatrix->transform(), ext.width, ext.height,
                                        viewer.lookAt()->eye, camRight, camUp, sunDir, light, debrisClock,
@@ -2609,12 +2643,12 @@ int main(int argc, char** argv) {
                         tactSides[i] = world::TacticalVolumes::inferSide(meta[i].name);
                 }
                 const double wallSec = std::chrono::duration<double>(vsg::clock::now().time_since_epoch()).count();
-                tacticalVolumes.update(tactMask, tacticalFramePtr, drawn, alive, tactSides, selected,
+                tacticalVolumes.update(tactMask, tacticalFramePtr, drawn, visibleAlive, tactSides, selected,
                                        viewer.camera()->projectionMatrix->transform(), viewer.lookAt()->eye,
                                        ext.width, ext.height, light, debrisClock, wallSec, sunDir);
                 viewer.setSceneDepthCopied((flow && flow->active()) || debris.trailQuadCount() > 0 ||
                                            combatParticles.active() || tacticalVolumes.lastVertexCount() > 0);
-                vapour.update(drawn, alive, visuals, viewer.camera()->viewMatrix->transform(), viewer.camera()->projectionMatrix->transform(),
+                vapour.update(drawn, visibleAlive, visuals, viewer.camera()->viewMatrix->transform(), viewer.camera()->projectionMatrix->transform(),
                               viewer.lookAt()->eye, sunDir, light);
 
                 tacticalOverlays->update(tacticalFramePtr, drawn, alive, meta, selected,
@@ -2721,6 +2755,49 @@ int main(int argc, char** argv) {
         }
         controls->fps.store(viewer.fps(), std::memory_order_relaxed);
         controls->frameMs.store(viewer.frameSeconds() * 1e3, std::memory_order_relaxed);
+
+        if (poseTraceFile && batch) {
+            ++poseTraceFrame;
+            const std::int64_t nowNs = platform::Clock::nanoseconds();
+            const double wallS = static_cast<double>(nowNs - poseTraceStartNs) * 1e-9;
+            const double frameDtMs = viewer.frameSeconds() * 1e3;
+            const std::int64_t newestNs = interpolator.newestWallNs();
+            const double sincePubMs = newestNs != 0 ? static_cast<double>(nowNs - newestNs) * 1e-6 : -1.0;
+            const auto& drawnStates = opt.interpolate ? interpolator.states() : batch->states;
+            const vsg::dvec3 camE = viewer.lookAt()->eye;
+            const vsg::dvec3 camC = viewer.lookAt()->center;
+            for (std::size_t i = 0; i < slots && i < drawnStates.size() && i < batch->states.size(); ++i) {
+                if (!alive[i]) continue;
+                const vsg::dmat4 m = visuals.modelTransform(i);
+                const auto& ds = drawnStates[i];
+                const auto& rs = batch->states[i];
+                const char* nm = (i < meta.size() && !meta[i].name.empty()) ? meta[i].name.c_str() : "";
+                const char* tp = (i < meta.size() && !meta[i].type.empty()) ? meta[i].type.c_str() : "";
+                std::fprintf(poseTraceFile,
+                             "%llu,%.6f,%.4f,%llu,%.6f,%.6f,%.6f,%.6f,%.3f,%.5f,%zu,%zu,%u,%d,%d,%s,%s,"
+                             "%.4f,%.4f,%.4f,%.8f,%.8f,%.8f,%.8f,%.8f,%.8f,%.8f,%.8f,%.8f,"
+                             "%.4f,%.4f,%.4f,%.8f,%.8f,%.8f,%.8f,"
+                             "%.4f,%.4f,%.4f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,"
+                             "%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
+                             static_cast<unsigned long long>(poseTraceFrame), wallS, frameDtMs,
+                             static_cast<unsigned long long>(batch->sequence), batch->simTime,
+                             interpolator.renderSimTime(), interpolator.oldestSimTime(), interpolator.newestSimTime(),
+                             sincePubMs, interpolator.pace(), interpolator.ringSize(),
+                             i, visualVehicleSeen[i], visuals.visible(i) ? 1 : 0, (selected == static_cast<int>(i)) ? 1 : 0,
+                             nm, tp,
+                             m(3, 0), m(3, 1), m(3, 2),
+                             m(0, 0), m(0, 1), m(0, 2),
+                             m(1, 0), m(1, 1), m(1, 2),
+                             m(2, 0), m(2, 1), m(2, 2),
+                             rs.positionEcef[0], rs.positionEcef[1], rs.positionEcef[2],
+                             rs.attitudeEcefToBody[0], rs.attitudeEcefToBody[1], rs.attitudeEcefToBody[2], rs.attitudeEcefToBody[3],
+                             ds.velocityBodyMs[0], ds.velocityBodyMs[1], ds.velocityBodyMs[2],
+                             ds.angularRateBodyRadS[0], ds.angularRateBodyRadS[1], ds.angularRateBodyRadS[2],
+                             units::radiansToDegrees(ds.eulerRad[0]), units::radiansToDegrees(ds.eulerRad[1]), units::radiansToDegrees(ds.eulerRad[2]),
+                             camE.x, camE.y, camE.z, camC.x, camC.y, camC.z);
+            }
+            if (poseTraceFrame % 60 == 0) std::fflush(poseTraceFile);
+        }
 
         if (!viewer.frame()) break;
         if (opt.stats > 0.0 && viewer.window())
@@ -2893,6 +2970,11 @@ int main(int argc, char** argv) {
     // for the tile cache writes. The operating system reclaims the memory,
     // the GPU resources and the handles.
     viewer.quiesce();
+    if (poseTraceFile) {
+        std::fflush(poseTraceFile);
+        std::fclose(poseTraceFile);
+        poseTraceFile = nullptr;
+    }
     std::fflush(nullptr); // the log and any --probe/--stats output go to stdio
     std::_Exit(screenshotFailed ? 1 : 0);
 }

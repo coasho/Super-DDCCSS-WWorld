@@ -1591,3 +1591,131 @@ TEST_CASE("High-G rocket plumes bend with crossflow and turn rate, smoke tapers 
     }
     CHECK(maxRadialErr < 0.05);
 }
+
+TEST_CASE("interpolator resists display load spikes, sim stalls, silence and spawn freezes", "[render][visuals]") {
+    using core::attitude::bodyToEcefFromQuaternion;
+    const auto makeMoving = [](double t, double vx) {
+        sim::VehicleState s;
+        s.simTime = t;
+        s.positionEcef[0] = 6378137.0 + vx * t;
+        s.positionEcef[1] = 1000.0;
+        s.positionEcef[2] = 2000.0;
+        s.attitudeEcefToBody[0] = 1.0;
+        bodyToEcefFromQuaternion(s.attitudeEcefToBody, s.rotationBodyToEcef);
+        s.velocityBodyMs[0] = vx;
+        return s;
+    };
+
+    SECTION("load frame spike and alternating GPU jitter do not launch renderTime or oscillate motion") {
+        world::Interpolator interp(1);
+        const double dtSim = 1.0 / 30.0;
+        for (int k = 0; k < 4; ++k) {
+            sim::SnapshotBatch b;
+            b.sequence = static_cast<std::uint64_t>(k + 1);
+            b.simTime = k * dtSim;
+            b.states.resize(1);
+            b.states[0] = makeMoving(b.simTime, 300.0);
+            interp.push(b);
+        }
+        // Simulate a 350 ms first-frame model load followed by alternating 3.5 ms / 11.5 ms GPU jitter.
+        REQUIRE(interp.update(0.350, 1.0, false));
+        CHECK(interp.renderSimTime() <= interp.newestSimTime() + 0.05);
+        double prevT = interp.renderSimTime();
+        const double jitters[6] = {0.0035, 0.0035, 0.0115, 0.0035, 0.0035, 0.0115};
+        for (int i = 0; i < 6; ++i) {
+            REQUIRE(interp.update(jitters[i], 1.0, false));
+            const double dT = interp.renderSimTime() - prevT;
+            CHECK(dT > 0.0);
+            CHECK(dT < 0.020); // never leaps on a single 11.5 ms frame
+            prevT = interp.renderSimTime();
+        }
+    }
+
+    SECTION("prolonged sim stall eases softly without freeze-then-teleport on next snapshot") {
+        world::Interpolator interp(1);
+        const double dtSim = 1.0 / 30.0;
+        for (int k = 0; k < 5; ++k) {
+            sim::SnapshotBatch b;
+            b.sequence = static_cast<std::uint64_t>(k + 1);
+            b.simTime = k * dtSim;
+            b.states.resize(1);
+            b.states[0] = makeMoving(b.simTime, 600.0);
+            interp.push(b);
+        }
+        // Advance 60 frames (375 ms at 160 Hz) with NO new snapshots arriving.
+        double prevX = 0.0;
+        bool hasPrev = false;
+        for (int f = 0; f < 60; ++f) {
+            REQUIRE(interp.update(1.0 / 160.0, 1.0, false));
+            const double x = interp.states()[0].positionEcef[0];
+            if (hasPrev) {
+                CHECK(x >= prevX - 1e-6); // monotonic forward motion
+                CHECK((x - prevX) < 600.0 * (1.0 / 160.0) * 1.5); // no jump during stall
+            }
+            prevX = x;
+            hasPrev = true;
+        }
+        // Next snapshot arrives after the stall: position must NOT teleport!
+        sim::SnapshotBatch next;
+        next.sequence = 6;
+        next.simTime = 5 * dtSim;
+        next.states.resize(1);
+        next.states[0] = makeMoving(next.simTime, 600.0);
+        interp.push(next);
+        REQUIRE(interp.update(1.0 / 160.0, 1.0, false));
+        const double xAfter = interp.states()[0].positionEcef[0];
+        CHECK(xAfter >= prevX - 1e-6);
+        CHECK((xAfter - prevX) < 600.0 * (1.0 / 160.0) * 1.5);
+    }
+
+    SECTION("publisher silence holds cleanly without rewinding renderTime backwards") {
+        world::Interpolator interp(1);
+        interp.setAutoPace(true);
+        const std::int64_t oldWall = platform::Clock::nanoseconds() - 2'000'000'000LL; // 2 s ago (> 0.5 s silence)
+        for (int k = 0; k < 4; ++k) {
+            sim::SnapshotBatch b;
+            b.sequence = static_cast<std::uint64_t>(k + 1);
+            b.simTime = 10.0 + k * (1.0 / 30.0);
+            b.wallNs = oldWall + k * 33'333'333LL;
+            b.states.resize(1);
+            b.states[0] = makeMoving(b.simTime, 250.0);
+            interp.push(b);
+        }
+        // Put renderTime ahead of target via updateAt, then tick update() during silence.
+        REQUIRE(interp.updateAt(10.095));
+        const double before = interp.renderSimTime();
+        for (int f = 0; f < 20; ++f) {
+            REQUIRE(interp.update(1.0 / 160.0, 1.0, false));
+            CHECK(interp.renderSimTime() >= before - 1e-12);
+        }
+    }
+
+    SECTION("newly launched moving missile moves forward smoothly on its first bracket without freezing") {
+        world::Interpolator interp(2);
+        const double dtSim = 1.0 / 30.0;
+        const double t0 = 5.0; // non-zero mission time where empty slot has default a.simTime == 0.0
+        for (int k = 0; k < 5; ++k) {
+            sim::SnapshotBatch b;
+            b.sequence = static_cast<std::uint64_t>(k + 1);
+            b.simTime = t0 + k * dtSim;
+            b.states.resize(2);
+            b.states[0] = makeMoving(b.simTime, 270.0);
+            if (k >= 2) b.states[1] = makeMoving(b.simTime, 300.0);
+            // Leave b.states[1] default-initialized (position 0,0,0 and simTime 0.0) before launch!
+            interp.push(b);
+        }
+        // At t == t0 + dtSim (before spawn), slot 1 is still unpopulated (0,0,0); across the
+        // spawn bracket (t0 + dtSim, t0 + 2*dtSim] where a=(0,0,0) and b=moving missile, it glides smoothly.
+        REQUIRE(interp.updateAt(t0 + dtSim));
+        CHECK(interp.states()[1].positionEcef[0] == 0.0);
+        double prevX = 0.0;
+        for (int s = 1; s <= 5; ++s) {
+            const double t = t0 + dtSim + (dtSim * s) / 5.0;
+            REQUIRE(interp.updateAt(t));
+            const double x = interp.states()[1].positionEcef[0];
+            CHECK(std::abs(x - (6378137.0 + 300.0 * t)) < 0.05);
+            if (s > 1) CHECK((x - prevX) > 1.5); // ~2.0 m per step, never frozen at 0!
+            prevX = x;
+        }
+    }
+}

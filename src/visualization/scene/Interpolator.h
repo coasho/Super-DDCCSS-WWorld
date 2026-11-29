@@ -3,6 +3,7 @@
 #include "contracts/world_stream/SnapshotBatch.h"
 #include "fsim/VehicleState.h"
 
+#include <array>
 #include <deque>
 #include <vector>
 
@@ -36,6 +37,12 @@ public:
 
     const std::vector<sim::VehicleState>& states() const noexcept { return out_; }
     double renderSimTime() const noexcept { return renderTime_; }
+    double pace() const noexcept { return pace_; }
+    double stepSeconds() const noexcept { return stepSeconds_; }
+    double oldestSimTime() const noexcept { return ring_.empty() ? 0.0 : ring_.front().simTime; }
+    double newestSimTime() const noexcept { return ring_.empty() ? 0.0 : ring_.back().simTime; }
+    std::int64_t newestWallNs() const noexcept { return ring_.empty() ? 0 : ring_.back().wallNs; }
+    std::size_t ringSize() const noexcept { return ring_.size(); }
 
     /// Delay behind the newest snapshot, in agent steps (default 2.0).
     void setDelaySteps(double steps) noexcept { delaySteps_ = steps; }
@@ -54,18 +61,21 @@ private:
         std::int64_t wallNs = 0;
         std::vector<sim::VehicleState> states;
     };
-    static void blend(const sim::VehicleState& a, const sim::VehicleState& b, double t, sim::VehicleState& out);
+    static void blend(const sim::VehicleState& a, const sim::VehicleState& b, double span, double t, sim::VehicleState& out);
     static void extrapolate(const sim::VehicleState& b, double dt, sim::VehicleState& out);
     void sample(); // out_ at renderTime_ (ring_ holds two samples or more)
 
     std::size_t vehicles_;
     std::deque<Sample> ring_;          ///< oldest .. newest, at most kRing entries
-    static constexpr std::size_t kRing = 12;
+    static constexpr std::size_t kRing = 32;
     std::vector<sim::VehicleState> out_;
     double stepSeconds_ = 1.0 / 60.0;  ///< measured from snapshot spacing
     double renderTime_ = 0.0;
     double delaySteps_ = 2.0;
     double frameSeconds_ = 0.0;        ///< filtered frame period (the display cadence, without CPU-side jitter)
+    std::array<double, 5> frameWindow_{};
+    std::size_t frameWindowCount_ = 0;
+    std::size_t frameWindowPos_ = 0;
     bool clockStarted_ = false;
     bool spacingInitialized_ = false;
     bool autoPace_ = false;
