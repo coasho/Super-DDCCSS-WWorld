@@ -336,8 +336,13 @@ void MissionGui::record(vsg::CommandBuffer&) const {
 void MissionGui::drawRadarPanel(const DockRect& rect, std::uint32_t activePanels) const {
     ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h), ImGuiCond_Always);
+    const bool isSeekerScope = !(mirrored_ && valid_ && record_->radarCount > 0) &&
+                               !focusedRadars_.empty() &&
+                               (focusedRadars_[0].flags & ipc::kTactRadarSeeker) != 0u;
     char title[128];
-    std::snprintf(title, sizeof title, "机载雷达 - %s###radar0", name_.empty() ? "?" : name_.c_str());
+    std::snprintf(title, sizeof title, "%s - %s###radar0",
+                  isSeekerScope ? "导弹导引头" : "机载雷达",
+                  name_.empty() ? "?" : name_.c_str());
     if (!beginMandatoryPanel(title, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
         ImGui::End();
         return;
@@ -485,14 +490,36 @@ void MissionGui::drawLiveRadarBody(const ipc::MissionRadar& r) const {
 void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) const {
     const float k = uiScale();
     const bool searching = (r.flags & ipc::kTactRadarSearching) != 0u;
-    const bool roto = (r.flags & ipc::kTactRadarRotodome) != 0u;
+    const bool isSeeker = (r.flags & ipc::kTactRadarSeeker) != 0u;
+    const bool roto = !isSeeker && (r.flags & ipc::kTactRadarRotodome) != 0u;
     const bool elec = (r.flags & ipc::kTactRadarElectronic) != 0u;
     const bool stt = (r.flags & ipc::kTactRadarSttLock) != 0u;
     const bool illum = (r.flags & ipc::kTactRadarIlluminating) != 0u;
     const bool jammed = (r.flags & ipc::kTactRadarJammed) != 0u;
     const bool hasTgt = (r.flags & ipc::kTactRadarHasTarget) != 0u;
 
-    if (searching) {
+    if (isSeeker) {
+        const bool isIr = (r.mode == 3u || r.mode == 4u);
+        const char* code = (r.mode == 1u) ? "ARH" : (r.mode == 2u) ? "SARH" : (r.mode == 4u) ? "IIR" : "IR";
+        const char* kind = (r.mode == 1u) ? "主动雷达导引头"
+                         : (r.mode == 2u) ? "半主动雷达导引头"
+                         : (r.mode == 4u) ? "红外成像导引头"
+                                          : "红外导引头";
+        const char* phase = (r.payloadIndex == 1u) ? "中段制导"
+                          : (r.payloadIndex == 2u) ? "搜索截获"
+                          : (r.payloadIndex == 3u) ? "末段锁定"
+                          : (r.payloadIndex == 4u) ? "目标丢失"
+                                                   : (stt ? "锁定" : "导引");
+        ImGui::TextColored(isIr ? tint(1.0f, 0.70f, 0.24f) : tint(0.35f, 0.94f, 0.54f), "%s", code);
+        ImGui::SameLine();
+        ImGui::Text("%s · 截获 %.0f km", kind, static_cast<double>(r.rangeScaleM) * 1e-3);
+        ImGui::SameLine();
+        ImGui::TextColored(stt ? warningText() : cautionText(), "%s", phase);
+        ImGui::TextDisabled("框架角 ±%.0f° · 视场 ±%.1f°%s",
+                            static_cast<double>(r.azimuthHalfWidthRad) / kDeg,
+                            static_cast<double>(r.elevationHalfWidthRad) / kDeg,
+                            (isIr && r.targetRangeM <= 1.0f) ? " · 被动测角" : "");
+    } else if (searching) {
         ImGui::TextColored(tint(0.35f, 0.94f, 0.54f), "%s", modeName(r.mode));
         ImGui::SameLine();
         ImGui::Text("%s · 量程 %.0f km", modeLong(r.mode), static_cast<double>(r.rangeScaleM) * 1e-3);
@@ -526,13 +553,15 @@ void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) co
     const ImU32 labelCol = colour(128, 174, 174, 240);
     char text[48];
 
+    const bool passiveAngleOnly = isSeeker && (r.targetRangeM <= 1.0f);
+    const bool isIrSeeker = isSeeker && (r.mode == 3u || r.mode == 4u);
     double tgtAz = 0.0, tgtEl = 0.0, tgtRange = static_cast<double>(r.targetRangeM);
     bool tgtValid = false;
     if (hasTgt && hasOwnState_) {
         double distM = 0.0;
         bodyAzEl(ownState_, r.targetEcef, tgtAz, tgtEl, distM);
-        if (tgtRange < 1.0) tgtRange = distM;
-        tgtValid = std::isfinite(tgtAz) && tgtRange > 1.0;
+        if (!passiveAngleOnly && tgtRange < 1.0) tgtRange = distM;
+        tgtValid = std::isfinite(tgtAz) && (passiveAngleOnly || tgtRange > 1.0);
     }
 
     if (!roto) {
@@ -543,7 +572,8 @@ void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) co
         if (searching && r.azimuthHalfWidthRad > 0.01f) {
             const float x0 = std::clamp(xOf(static_cast<double>(r.azimuthCentreRad - r.azimuthHalfWidthRad)), p0.x, p1.x);
             const float x1 = std::clamp(xOf(static_cast<double>(r.azimuthCentreRad + r.azimuthHalfWidthRad)), p0.x, p1.x);
-            dl->AddRectFilled(ImVec2(x0, p0.y), ImVec2(x1, p1.y), colour(16, 48, 52, 118));
+            dl->AddRectFilled(ImVec2(x0, p0.y), ImVec2(x1, p1.y),
+                              isIrSeeker ? colour(54, 34, 12, 118) : colour(16, 48, 52, 118));
             if (jammed && r.burnThroughRangeM > 100.0f && r.burnThroughRangeM < scale) {
                 const float yBt = yOf(static_cast<double>(r.burnThroughRangeM));
                 dl->AddRectFilled(ImVec2(x0, p0.y), ImVec2(x1, yBt), colour(145, 36, 115, 62));
@@ -569,21 +599,43 @@ void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) co
         if (searching) {
             const float bx = std::clamp(xOf(static_cast<double>(r.beamAzimuthRad)), p0.x, p1.x);
             dl->AddLine(ImVec2(bx, p0.y), ImVec2(bx, p1.y),
-                        illum ? colour(255, 194, 52, 255) : colour(102, 240, 186, 225), 2.0f * k);
+                        isIrSeeker ? colour(255, 178, 56, 230)
+                                   : (illum ? colour(255, 194, 52, 255) : colour(102, 240, 186, 225)),
+                        2.0f * k);
         }
-        if (tgtValid && std::abs(tgtAz) <= limit && tgtRange <= scale) {
+        if (tgtValid && std::abs(tgtAz) <= limit) {
             const float tx = std::clamp(xOf(tgtAz), p0.x + 5.0f, p1.x - 5.0f);
-            const float ty = yOf(tgtRange);
-            const float hb = 5.0f * k;
-            const ImU32 tCol = colour(112, 224, 255, 255);
-            dl->AddRect(ImVec2(tx - hb, ty - hb), ImVec2(tx + hb, ty + hb), tCol, 0.0f, 0, 1.8f * k);
-            if (stt || illum) {
-                const float d = 1.9f * hb;
+            if (passiveAngleOnly) {
+                // Passive IR/IIR seeker: bearing-only strobe (never fabricate slant range!)
+                const ImU32 irCol = colour(255, 196, 68, 250);
+                constexpr int kDashes = 11;
+                const float spanY = std::max(10.0f, size.y - 10.0f);
+                for (int di = 0; di < kDashes; ++di) {
+                    const float y0 = p0.y + 5.0f + spanY * (static_cast<float>(di) / static_cast<float>(kDashes));
+                    const float y1 = p0.y + 5.0f + spanY * ((static_cast<float>(di) + 0.56f) / static_cast<float>(kDashes));
+                    dl->AddLine(ImVec2(tx, y0), ImVec2(tx, y1), irCol, 1.8f * k);
+                }
+                const float ty = p0.y + size.y * 0.42f;
+                const float d = 7.5f * k;
                 const ImVec2 dia[4] = {{tx, ty - d}, {tx + d, ty}, {tx, ty + d}, {tx - d, ty}};
-                dl->AddPolyline(dia, 4, colour(255, 212, 74, 255), ImDrawFlags_Closed, 1.7f * k);
+                dl->AddPolyline(dia, 4, irCol, ImDrawFlags_Closed, 1.8f * k);
+                const char* tag = "被动测角";
+                const ImVec2 tsz = ImGui::CalcTextSize(tag);
+                const float lx = (tx + d + 4.0f * k + tsz.x < p1.x - 3.0f) ? (tx + d + 4.0f * k) : (tx - d - 4.0f * k - tsz.x);
+                dl->AddText(ImVec2(std::max(p0.x + 3.0f, lx), ty - tsz.y * 0.5f), irCol, tag);
+            } else if (tgtRange <= scale) {
+                const float ty = yOf(tgtRange);
+                const float hb = 5.0f * k;
+                const ImU32 tCol = colour(112, 224, 255, 255);
+                dl->AddRect(ImVec2(tx - hb, ty - hb), ImVec2(tx + hb, ty + hb), tCol, 0.0f, 0, 1.8f * k);
+                if (stt || illum) {
+                    const float d = 1.9f * hb;
+                    const ImVec2 dia[4] = {{tx, ty - d}, {tx + d, ty}, {tx, ty + d}, {tx - d, ty}};
+                    dl->AddPolyline(dia, 4, colour(255, 212, 74, 255), ImDrawFlags_Closed, 1.7f * k);
+                }
+                std::snprintf(text, sizeof text, "%.1f km", tgtRange * 1e-3);
+                dl->AddText(ImVec2(tx + hb + 4.0f * k, ty - ImGui::GetTextLineHeight() * 0.5f), tCol, text);
             }
-            std::snprintf(text, sizeof text, "%.1f km", tgtRange * 1e-3);
-            dl->AddText(ImVec2(tx + hb + 4.0f * k, ty - ImGui::GetTextLineHeight() * 0.5f), tCol, text);
         }
     } else {
         const ImVec2 c(p0.x + size.x * 0.5f, p0.y + size.y * 0.5f);

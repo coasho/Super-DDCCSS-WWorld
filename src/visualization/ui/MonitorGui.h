@@ -8,6 +8,7 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace fsim::ui {
@@ -53,6 +54,33 @@ public:
     /// what to say of it (the gravest), empty for 0.
     static int severity(const ipc::FlightStatus& status, const char** word = nullptr) noexcept;
 
+    /// Distinct tactical icon category for entity and sensor-track labels.
+    enum class LabelGlyph : std::uint8_t {
+        Auto = 0,              ///< Legacy fallback inferred from iconKind (0..4)
+        Fighter = 1,           ///< Swept-wing jet fighter
+        Attack = 2,            ///< Straight-wing close air support / attack aircraft
+        Awacs = 3,             ///< Early warning aircraft with overhead rotodome
+        Bomber = 4,            ///< Heavy multi-engine strategic bomber
+        Transport = 5,         ///< High-wing T-tail airlifter / cargo aircraft
+        Tanker = 6,            ///< Aerial refueling tanker with aft boom
+        Recon = 7,             ///< High-aspect long-wing ISR / reconnaissance aircraft
+        ElectronicWarfare = 8, ///< Electronic warfare aircraft with RF emission waves
+        Helicopter = 9,        ///< Rotorcraft with crossed main rotor & tail boom
+        Multirotor = 10,       ///< Quadrotor / multirotor frame
+        Uav = 11,              ///< Unmanned fixed-wing V-tail drone
+        LightGa = 12,          ///< Light propeller / general aviation aircraft
+        Missile = 13,          ///< Guided air-to-air / cruise missile
+        BombStore = 14,        ///< Unguided bomb or jettisoned store
+        RadarTrack = 15,       ///< Confirmed radar track (sweep wedge + blip)
+        RadarLock = 16,        ///< Designated / STT locked track (lock brackets + reticle)
+        RadarEcho = 17,        ///< Unconfirmed raw radar dwell echo / clutter / chaff
+        LinkTrack = 18,        ///< Datalink / Link 16 peer track
+        FusedTrack = 19,       ///< Multi-sensor fused track
+    };
+
+    /// Classify a vehicle or weapon type/name into a distinct tactical label icon.
+    static LabelGlyph classifyVehicleGlyph(std::string_view type, std::string_view name = {}) noexcept;
+
     /// Screen-space known-entity / radar-track labels for this frame (window pixels).
     /// When `offscreen` is true, MonitorGui pins a sleek directional indicator at the safe viewport edge.
     struct Label {
@@ -60,10 +88,11 @@ public:
         std::string text;
         bool selected = false;
         int severity = 0;          ///< severity() of own vehicle: amber (1) or red (2)
-        std::uint8_t iconKind = 0; ///< 0=neutral, 1=blue solid diamond, 2=red hollow diamond, 3=weapon triangle, 4=radar contact/track
+        std::uint8_t iconKind = 0; ///< Affiliation/palette: 0=neutral, 1=blue, 2=red, 3=weapon, 4=sensor track
         bool offscreen = false;    ///< outside camera frustum or behind eye -> render edge directional badge
         float dirX = 0.0f, dirY = 0.0f; ///< unit screen direction from viewport center toward off-screen entity
         float rangeKm = -1.0f;     ///< slant range in km (shown on edge indicator when >= 0)
+        LabelGlyph glyph = LabelGlyph::Auto; ///< Distinct silhouette/sensor icon
     };
     /// Project a 3-D ECEF position into a Label's on-screen coordinates or off-screen edge direction.
     static void projectLabel(const vsg::dvec3& posEcef, const vsg::dmat4& view, const vsg::dmat4& proj,

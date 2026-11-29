@@ -5223,6 +5223,136 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
         }
     }
 
+    // 1b. Active In-Flight Guided Missile Seeker Volumes (gimbal cone, live IFOV pointing, lock/midcourse cue)
+    for (std::size_t s = 0; s < entries_.size() && s < states.size(); ++s) {
+        if (out.radars.size() >= ipc::kMaxTacticalRadarsV1) break;
+        const Entry* e = entries_[s].get();
+        if (!e || !e->info.alive || e->info.role != ms::Role::Weapon || states[s].crashed || e->origin.jettisoned) continue;
+        if (!e->seekerProvider && !e->guidance) continue;
+
+        const sim::VehicleState& own = states[s];
+        const ms::weapon::SeekerConfigV1 cfg = e->seekerProvider ? e->seekerProvider->config() : e->guidance->spec().seekerModel;
+        ms::weapon::SeekerModeV1 sMode = cfg.mode;
+        if (sMode == ms::weapon::SeekerModeV1::Unknown) {
+            if (e->origin.seeker == "active_radar") sMode = ms::weapon::SeekerModeV1::ActiveRadar;
+            else if (e->origin.seeker == "semi_active_radar") sMode = ms::weapon::SeekerModeV1::SemiActiveRadar;
+            else if (e->origin.seeker == "imaging_infrared") sMode = ms::weapon::SeekerModeV1::ImagingInfrared;
+            else if (e->origin.seeker.find("infrared") != std::string::npos) sMode = ms::weapon::SeekerModeV1::Infrared;
+        }
+        if (sMode == ms::weapon::SeekerModeV1::Unknown) continue;
+
+        const double gimbalRad = (std::isfinite(cfg.gimbalRad) && cfg.gimbalRad > 0.05)
+                                     ? std::clamp(cfg.gimbalRad, 0.08, 1.55)
+                                     : 0.785;
+        const double ifovRaw = (cfg.engineering.version > 0 && std::isfinite(cfg.engineering.fieldHalfAngleRad) &&
+                                cfg.engineering.fieldHalfAngleRad > 0.005)
+                                   ? cfg.engineering.fieldHalfAngleRad
+                                   : (std::isfinite(cfg.launchFovRad) && cfg.launchFovRad > 0.02 ? cfg.launchFovRad * 0.25 : 0.08);
+        const double ifovRad = std::clamp(ifovRaw, 0.025, std::min(gimbalRad, 0.45));
+        const double acqM = (std::isfinite(cfg.acquireM) && cfg.acquireM > 100.0) ? cfg.acquireM : 15000.0;
+
+        ipc::TacticalRadarVolumeWireV1 w{};
+        w.slot = static_cast<std::uint32_t>(s);
+        w.vehicleId = e->info.id;
+        w.payloadIndex = static_cast<std::uint16_t>(e->origin.phase);
+        w.mode = static_cast<std::uint8_t>(sMode);
+        w.azimuthCentreRad = 0.0f;
+        w.elevationCentreRad = 0.0f;
+        w.azimuthHalfWidthRad = static_cast<float>(gimbalRad);
+        w.elevationHalfWidthRad = static_cast<float>(ifovRad);
+        w.rangeScaleM = static_cast<float>(acqM);
+        w.detectionRangeM = static_cast<float>(acqM);
+        w.burnThroughRangeM = static_cast<float>(acqM);
+        w.flags = ipc::kTactRadarSearching | ipc::kTactRadarSeeker;
+
+        const bool tracking = e->seekerResultV2.tracking || e->origin.tracking;
+        const bool activeEmit = e->seekerResultV2.active ||
+                                (sMode == ms::weapon::SeekerModeV1::SemiActiveRadar && (e->seekerResultV2.supported || e->origin.supported));
+        if (tracking) w.flags |= ipc::kTactRadarSttLock;
+        if (activeEmit) w.flags |= ipc::kTactRadarIlluminating;
+
+        // Live seeker head pointing direction converted to missile body axes (+X fwd, +Y right, -Z up)
+        double ptrEcef[3] = {0.0, 0.0, 0.0};
+        bool havePtr = false;
+        if (e->seekerResultV2.tracking && e->seekerResultV2.track) {
+            const auto& d = e->seekerResultV2.track->direction;
+            const double dn = std::hypot(d.x, d.y, d.z);
+            if (std::isfinite(dn) && dn > 1e-6) {
+                ptrEcef[0] = d.x / dn;
+                ptrEcef[1] = d.y / dn;
+                ptrEcef[2] = d.z / dn;
+                havePtr = true;
+            }
+        }
+        if (!havePtr) {
+            const auto& d = e->seekerResultV2.pointingDirection;
+            const double dn = std::hypot(d.x, d.y, d.z);
+            if (std::isfinite(dn) && dn > 1e-6) {
+                ptrEcef[0] = d.x / dn;
+                ptrEcef[1] = d.y / dn;
+                ptrEcef[2] = d.z / dn;
+                havePtr = true;
+            }
+        }
+        if (!havePtr && e->seekerResultV2.midcourseEstimate) {
+            const auto& mp = e->seekerResultV2.midcourseEstimate->position;
+            const double dx = mp.x - own.positionEcef[0];
+            const double dy = mp.y - own.positionEcef[1];
+            const double dz = mp.z - own.positionEcef[2];
+            const double dn = std::hypot(dx, dy, dz);
+            if (std::isfinite(dn) && dn > 1e-3) {
+                ptrEcef[0] = dx / dn;
+                ptrEcef[1] = dy / dn;
+                ptrEcef[2] = dz / dn;
+                havePtr = true;
+            }
+        }
+        if (havePtr) {
+            double bDir[3] = {1.0, 0.0, 0.0};
+            ms::geom::toBody(own, ptrEcef, bDir);
+            w.beamAzimuthRad = static_cast<float>(std::atan2(bDir[1], bDir[0]));
+            w.beamElevationRad = static_cast<float>(std::asin(std::clamp(-bDir[2], -1.0, 1.0)));
+        }
+
+        // Native seeker tracked target or midcourse intercept cue (strictly zero god-view: never reads truth target!)
+        if (e->seekerResultV2.tracking && e->seekerResultV2.track) {
+            const auto& tr = *e->seekerResultV2.track;
+            const double dn = std::hypot(tr.direction.x, tr.direction.y, tr.direction.z);
+            if (std::isfinite(dn) && dn > 1e-6) {
+                const double ux = tr.direction.x / dn, uy = tr.direction.y / dn, uz = tr.direction.z / dn;
+                if (tr.rangeM && std::isfinite(*tr.rangeM) && *tr.rangeM > 1.0) {
+                    w.targetRangeM = static_cast<float>(*tr.rangeM);
+                    w.targetEcef[0] = own.positionEcef[0] + ux * (*tr.rangeM);
+                    w.targetEcef[1] = own.positionEcef[1] + uy * (*tr.rangeM);
+                    w.targetEcef[2] = own.positionEcef[2] + uz * (*tr.rangeM);
+                } else {
+                    // Passive IR / IIR bearing-only tracking: project along true seeker LOS without fabricating slant range
+                    w.targetRangeM = 0.0f;
+                    const double rayLen = std::clamp(acqM * 0.70, 2500.0, 12000.0);
+                    w.targetEcef[0] = own.positionEcef[0] + ux * rayLen;
+                    w.targetEcef[1] = own.positionEcef[1] + uy * rayLen;
+                    w.targetEcef[2] = own.positionEcef[2] + uz * rayLen;
+                }
+                w.targetId = tr.localId;
+                w.flags |= ipc::kTactRadarHasTarget;
+            }
+        } else if (e->seekerResultV2.midcourseEstimate) {
+            const auto& mc = *e->seekerResultV2.midcourseEstimate;
+            const double dist = std::hypot(mc.position.x - own.positionEcef[0],
+                                           mc.position.y - own.positionEcef[1],
+                                           mc.position.z - own.positionEcef[2]);
+            if (std::isfinite(dist) && dist > 10.0) {
+                w.targetEcef[0] = mc.position.x;
+                w.targetEcef[1] = mc.position.y;
+                w.targetEcef[2] = mc.position.z;
+                w.targetRangeM = static_cast<float>(dist);
+                w.flags |= ipc::kTactRadarHasTarget;
+            }
+        }
+
+        if (ipc::validTacticalRadarV1(w)) out.radars.push_back(w);
+    }
+
     // 2. Active EA Jammer Lobes
     for (const ms::Emission& em : emissions_) {
         if (out.jammers.size() >= ipc::kMaxTacticalJammersV1) break;
@@ -5455,6 +5585,31 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
                 }
             }
         }
+    }
+
+    // 4b. Active Launcher-to-Missile Midcourse Datalink / SARH Support Links
+    for (std::size_t s = 0; s < entries_.size() && s < states.size(); ++s) {
+        if (out.links.size() >= ipc::kMaxTacticalLinksV1) break;
+        const Entry* e = entries_[s].get();
+        if (!e || !e->info.alive || e->info.role != ms::Role::Weapon || states[s].crashed || e->origin.jettisoned) continue;
+        if (!(e->origin.supported || e->seekerResultV2.supported)) continue;
+        const std::uint32_t launcherId = (e->info.launcher != 0u) ? e->info.launcher : e->origin.launcher;
+        if (launcherId == 0u) continue;
+        double launcherPos[3] = {};
+        std::uint32_t launcherSlot = 0u;
+        if (!entityEcef(launcherId, launcherPos, launcherSlot)) continue;
+        ipc::TacticalLinkPulseWireV1 lk{};
+        std::copy_n(launcherPos, 3, lk.fromEcef);
+        std::copy_n(states[s].positionEcef, 3, lk.toEcef);
+        lk.fromSlot = launcherSlot;
+        lk.toSlot = static_cast<std::uint32_t>(s);
+        lk.fromVehicleId = launcherId;
+        lk.toVehicleId = e->info.id;
+        lk.ageS = static_cast<float>(std::fmod(std::max(0.0, simTime_), 1.5));
+        lk.durationS = 1.5f;
+        lk.param = (e->origin.seeker == "semi_active_radar") ? 10000.0f : 1090.0f;
+        lk.kind = static_cast<std::uint8_t>(ipc::TacticalLinkKindV1::Link16Dms);
+        if (ipc::validTacticalLinkPulseV1(lk)) out.links.push_back(lk);
     }
 
     // 5. Dynamic 5-D launchZoneV2 DLZ + McCoy/STANAG 4355 Gun LCOS + Wind-Compensated Bomb CCIP

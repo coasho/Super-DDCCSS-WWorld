@@ -2480,6 +2480,18 @@ void WingVapour::setVisible(bool on) {
     }
 }
 
+void WingVapour::clear() {
+    wantsSolid_ = false;
+    if (computeSwitch_) computeSwitch_->setAllChildren(false);
+    if (drawSwitch_) drawSwitch_->setAllChildren(false);
+    for (auto& s : slots_) {
+        if (s.history) s.history->reset();
+        s.lastTime = -1.0;
+        s.rollRate = 0.0;
+        s.keep = 0.0;
+    }
+}
+
 void WingVapour::setAir(double seaLevelK, double humidity) noexcept {
     seaLevelK_ = std::isfinite(seaLevelK) ? seaLevelK : 288.15;
     humidity_ = std::isfinite(humidity) ? clampd(humidity, 0.0, 1.0) : 0.0;

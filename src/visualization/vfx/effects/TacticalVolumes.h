@@ -42,7 +42,11 @@ public:
     bool valid() const noexcept { return valid_; }
 
     /// Build Vulkan overPass pipeline (call before Viewer::setScene, wire node() into overScene).
-    bool build(vsg::ref_ptr<vsg::ImageInfo> sceneDepth);
+    /// `sceneColour` enables bright-cloud contrast adaptation; `vehicleDepth` preserves exact aircraft occlusion
+    /// while keeping volumetric clouds from clipping 3-D tactical zones.
+    bool build(vsg::ref_ptr<vsg::ImageInfo> sceneDepth,
+               vsg::ref_ptr<vsg::ImageInfo> sceneColour = {},
+               vsg::ref_ptr<vsg::ImageInfo> vehicleDepth = {});
 
     /// Park switch disabled after Viewer::setScene() pipeline compilation (0.0 ms when OFF).
     void compiled();
@@ -66,7 +70,8 @@ public:
                 float daylight,
                 double simTime,
                 double wallTime,
-                const vsg::dvec3& sunDirEcef = vsg::dvec3(0.0, 0.0, 0.0));
+                const vsg::dvec3& sunDirEcef = vsg::dvec3(0.0, 0.0, 0.0),
+                double cloudBaseM = 1500.0);
 
     std::uint32_t lastVertexCount() const noexcept { return lastVertexCount_; }
 

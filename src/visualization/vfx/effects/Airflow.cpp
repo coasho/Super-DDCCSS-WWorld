@@ -436,6 +436,14 @@ void Airflow::smokeFrom(std::size_t i, const sim::VehicleState& st, const Vehicl
     const double turnRate = std::hypot(finite(st.angularRateBodyRadS[1]), finite(st.angularRateBodyRadS[2]));
     const bool bent = vsg::length2(src->lastCommitDir) > 0.5 && vsg::dot(curDir, src->lastCommitDir) < 0.99978; // ~1.2 deg
     const double dtSinceCommit = now - src->lastCommit;
+    // Guard against non-physical teleports (e.g. replay seek/loop or reused slot): never bridge a multi-km jump with a ghost streak.
+    const double jumpM = src->samples.empty() ? 0.0 : vsg::length(at - src->samples.back().at);
+    const double maxPlausibleJumpM = std::max(600.0, 4.0 * std::max(V, 120.0) * std::clamp(std::abs(dtSinceCommit), 0.1, 2.0));
+    const bool teleported = !src->samples.empty() && jumpM > maxPlausibleJumpM;
+    if (teleported) {
+        src->forming = false;
+        src->lastCommitDir = vsg::dvec3(0.0, 0.0, 0.0);
+    }
     const bool commitDue = !src->forming || dtSinceCommit >= 0.08 || (dtSinceCommit >= 0.025 && (bent || turnRate > 0.20));
     if (burning && commitDue) {
         if (src->samples.size() >= kSamples - 1) { // full: the oldest half thinned in-place, as a contrail's
@@ -587,6 +595,15 @@ void Airflow::setVisible(bool on) {
         for (auto& s : sources_) s = Source{};
 }
 
+void Airflow::clear() {
+    for (auto& s : sources_) s = Source{};
+    fires_.clear();
+    lastTime_ = -1.0;
+    clock_ = std::numeric_limits<double>::quiet_NaN();
+    prevUsed_ = 0;
+    if (ribbonDraw_) ribbonDraw_->instanceCount = 0u;
+}
+
 void Airflow::setScreen(std::uint32_t width, std::uint32_t height) {
     screen_ = vsg::vec2(static_cast<float>(std::max<std::uint32_t>(width, 1)), static_cast<float>(std::max<std::uint32_t>(height, 1)));
     // a fragment to 2 x 2 pixels from 2 million pixels up (at 1600 x 900 each its own)
@@ -638,6 +655,15 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
             orderScratch_.emplace_back(vsg::length(positionEcef(states[i]) - eye), i);
     std::sort(orderScratch_.begin(), orderScratch_.end());
     for (auto& s : sources_) s.used = false;
+    // Any slot no longer alive/visible stops forming immediately so a despawned or reused slot never stretches a chord.
+    for (auto& s : sources_) {
+        if (s.slot >= 0 && s.slot < kFireKey) {
+            const std::size_t idx = static_cast<std::size_t>(s.slot);
+            if (idx >= n || !alive[idx] || !visuals.visible(idx) || states[idx].diverged) {
+                s.forming = false;
+            }
+        }
+    }
     for (const auto& [distance, i] : orderScratch_) {
         if (distance >= kRange) break;
         const auto& st = states[i];
@@ -712,6 +738,11 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
         src->used = true;
         const vsg::dvec3 at = bodyToEcef(st) * mid;
         const vsg::dvec3 up = -bodyAxisEcef(st, 2);
+        if (!src->samples.empty()) {
+            const double jumpM = vsg::length(at - src->samples.back().at);
+            const double maxJumpM = std::max(800.0, 4.0 * std::max(V, 120.0) * std::clamp(std::abs(now - src->lastCommit), 0.25, 3.0));
+            if (jumpM > maxJumpM) src->forming = false;
+        }
         if (forms && (!src->forming || now - src->lastCommit >= kInterval)) {
             if (src->samples.size() >= kSamples - 1) { // (one left for the head)
                 // full: the oldest half thinned in-place to every other sample (their stretch of trail drawn coarser)

@@ -4,6 +4,7 @@
 // - TacticalOverlays: 0 draw vertices when disabled, strictly focused-vehicle filtered when enabled
 // - MissionGui: force-binds Radar UI to radar-equipped aircraft in replay mode and hides on missiles / non-radar vehicles
 
+#include "visualization/scene/WeaponFollowPolicy.h"
 #include "visualization/ui/KeyHandler.h"
 #include "visualization/ui/MissionGui.h"
 #include "visualization/ui/MonitorGui.h"
@@ -455,4 +456,213 @@ TEST_CASE("VIS-M14 ViewerPrefs persists, reloads, clamps, and handles corrupt fi
     CHECK(untouched.cameraMode == 1);
 
     std::filesystem::remove(tmpPath, ec);
+}
+
+TEST_CASE("VIS-M14 MonitorGui::classifyVehicleGlyph distinguishes every fleet category, weapon, and radar track",
+          "[vis-m14][ui][icons]") {
+    using G = ui::MonitorGui::LabelGlyph;
+
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:f16c", "viper-1") == G::Fighter);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:su27s", "flanker-1") == G::Fighter);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:j20a", "dragon-1") == G::Fighter);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:typhoon", "euro-1") == G::Fighter);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:a10c", "hog-1") == G::Attack);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:su25", "rook-1") == G::Attack);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:e3g", "sentry-1") == G::Awacs);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:e7a", "wedgetail-1") == G::Awacs);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:b52h", "buff-1") == G::Bomber);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:h6k", "badger-1") == G::Bomber);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:c130j", "herc-1") == G::Transport);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:c17a", "moose-1") == G::Transport);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:kc135r", "shell-1") == G::Tanker);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:kc46a", "pegasus-1") == G::Tanker);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:u2s", "dragonlady-1") == G::Recon);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:rq4b", "globalhawk-1") == G::Recon);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:rc135w", "rivet-1") == G::Recon);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:ea18g", "growler-1") == G::ElectronicWarfare);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:ec130h", "compass-1") == G::ElectronicWarfare);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:uh60", "hawk-1") == G::Helicopter);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:uh1h", "huey-1") == G::Helicopter);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:iris", "quad-1") == G::Multirotor);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:cf2", "nano-1") == G::Multirotor);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:skua", "uav-1") == G::Uav);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:c172", "cessna-1") == G::LightGa);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:aim120c", "viper-1:aim-120c#1") == G::Missile);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:r27et", "su27s:r-27et#1") == G::Missile);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:pl15", "j20:pl-15#1") == G::Missile);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:cj10a", "h6k:cj-10a#1") == G::Missile);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:meteor", "typhoon:meteor#1") == G::Missile);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:mk82", "bomb-1") == G::BombStore);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:f22tank600gal", "drop-1") == G::BombStore);
+    CHECK(ui::MonitorGui::classifyVehicleGlyph("jsbsim:a10tank600gal", "drop-2") == G::BombStore);
+
+    // Render all 19 distinct glyphs via MonitorGui (on-screen + off-screen + vehicle list) cleanly
+    initHeadlessImGui(1920.0f, 1080.0f, 1.0f);
+    auto controls = std::make_shared<ui::ViewerControls>();
+    controls->workspacePreset.store(static_cast<int>(ui::WorkspacePreset::AirRadar));
+    auto gui = ui::MonitorGui::create(controls, "icons_test");
+
+    std::vector<ui::MonitorGui::Label> lbls;
+    for (int i = 0; i <= static_cast<int>(G::FusedTrack); ++i) {
+        ui::MonitorGui::Label l;
+        l.x = 120.0f + static_cast<float>(i % 5) * 300.0f;
+        l.y = 140.0f + static_cast<float>(i / 5) * 90.0f;
+        l.text = "glyph-" + std::to_string(i);
+        l.iconKind = (i >= static_cast<int>(G::RadarTrack)) ? 4u : (i >= static_cast<int>(G::Missile) ? 3u : 1u);
+        l.glyph = static_cast<G>(i);
+        l.selected = (i == static_cast<int>(G::Fighter));
+        lbls.push_back(std::move(l));
+    }
+    ui::MonitorGui::Label offEdge;
+    offEdge.offscreen = true;
+    offEdge.dirX = 0.8f;
+    offEdge.dirY = -0.6f;
+    offEdge.rangeKm = 24.5f;
+    offEdge.iconKind = 1u;
+    offEdge.glyph = G::Awacs;
+    offEdge.text = "E-7A";
+    lbls.push_back(std::move(offEdge));
+    gui->setLabels(std::move(lbls));
+
+    sim::SnapshotBatch batch;
+    batch.states.resize(4);
+    std::vector<ui::MonitorGui::VehicleMeta> meta(4);
+    meta[0] = {"viper-1", "jsbsim:f16c", true, "HSA"};
+    meta[1] = {"sentry-1", "jsbsim:e3g", true, "HSA"};
+    meta[2] = {"buff-1", "jsbsim:b52h", true, "HSA"};
+    meta[3] = {"viper-1:aim-120c#1", "jsbsim:aim120c", true, "PN"};
+    gui->setBatch(&batch);
+    gui->setVehicles(std::move(meta));
+
+    vsg::CommandBuffer* dummy = nullptr;
+    ImGui::NewFrame();
+    gui->record(*dummy);
+    ImGui::Render();
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 600);
+    ImGui::DestroyContext();
+}
+
+TEST_CASE("VIS-M14 TacticalOverlays renders missile-view 3-D seeker zone annotations cleanly",
+          "[vis-m14][ui][missile-zones]") {
+    initHeadlessImGui(1920.0f, 1080.0f, 1.0f);
+    auto controls = std::make_shared<ui::ViewerControls>();
+    controls->tacticalOverlayMask.store(ui::kOverlayAll);
+
+    auto overlays = ui::TacticalOverlays::create(controls);
+    std::vector<sim::VehicleState> states(2);
+    // Slot 0 = launcher F-16C, Slot 1 = live AIM-120C ahead
+    states[0].positionEcef[0] = 6380000.0;
+    states[0].rotationBodyToEcef[0] = 0.0;
+    states[0].rotationBodyToEcef[4] = 1.0;
+    states[0].rotationBodyToEcef[8] = 1.0;
+    states[1].positionEcef[0] = 6380000.0;
+    states[1].positionEcef[1] = 4000.0;
+    states[1].rotationBodyToEcef[0] = 0.0;
+    states[1].rotationBodyToEcef[1] = -1.0;
+    states[1].rotationBodyToEcef[3] = 1.0;
+    states[1].rotationBodyToEcef[4] = 0.0;
+    states[1].rotationBodyToEcef[8] = 1.0;
+
+    std::vector<unsigned char> alive = {1u, 1u};
+    std::vector<ui::MonitorGui::VehicleMeta> meta(2);
+    meta[0] = {"viper-1", "jsbsim:f16c", true, "HSA"};
+    meta[1] = {"viper-1:aim-120c#1", "jsbsim:aim120c", true, "PN"};
+
+    ipc::TacticalOverlayFrameV1 frame;
+    frame.simTime = 12.0;
+    ipc::TacticalRadarVolumeWireV1 seeker{};
+    seeker.slot = 1u;
+    seeker.vehicleId = 2u;
+    seeker.payloadIndex = 3u; // Homing
+    seeker.mode = 1u;         // ActiveRadar
+    seeker.azimuthHalfWidthRad = 1.047f;
+    seeker.elevationHalfWidthRad = 0.12f;
+    seeker.rangeScaleM = 17000.0f;
+    seeker.detectionRangeM = 17000.0f;
+    seeker.burnThroughRangeM = 17000.0f;
+    seeker.flags = ipc::kTactRadarSearching | ipc::kTactRadarSeeker | ipc::kTactRadarSttLock |
+                   ipc::kTactRadarIlluminating | ipc::kTactRadarHasTarget;
+    seeker.targetEcef[0] = 6380000.0;
+    seeker.targetEcef[1] = 9000.0;
+    seeker.targetRangeM = 5000.0f;
+    frame.radars.push_back(seeker);
+
+    ipc::TacticalLinkPulseWireV1 lk{};
+    lk.fromSlot = 0u;
+    lk.toSlot = 1u;
+    lk.fromVehicleId = 1u;
+    lk.toVehicleId = 2u;
+    lk.fromEcef[0] = 6380000.0;
+    lk.toEcef[0] = 6380000.0;
+    lk.toEcef[1] = 4000.0;
+    lk.ageS = 0.5f;
+    lk.durationS = 1.5f;
+    lk.kind = static_cast<std::uint8_t>(ipc::TacticalLinkKindV1::Link16Dms);
+    frame.links.push_back(lk);
+
+    const vsg::dvec3 eye(6380000.0, 3850.0, 60.0);
+    const vsg::dvec3 center(6380000.0, 6500.0, 0.0);
+    const vsg::dmat4 view = vsg::lookAt(eye, center, vsg::dvec3(1.0, 0.0, 0.0));
+    const vsg::dmat4 proj = vsg::perspective(vsg::radians(50.0), 16.0 / 9.0, 1.0, 1e6);
+
+    overlays->update(&frame, Span<const sim::VehicleState>(states), alive, meta, 1,
+                     view, proj, eye, 1920u, 1080u, 12.0);
+    vsg::CommandBuffer* dummy = nullptr;
+    ImGui::NewFrame();
+    overlays->record(*dummy);
+    ImGui::Render();
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 60);
+
+    // Passive IR seeker (targetRangeM == 0 -> bearing-only strobe in MissionGui + passive angle label in TacticalOverlays)
+    ipc::TacticalOverlayFrameV1 irFrame;
+    irFrame.simTime = 12.2;
+    ipc::TacticalRadarVolumeWireV1 irSeeker = seeker;
+    irSeeker.mode = 3u; // IR passive
+    irSeeker.targetRangeM = 0.0f;
+    irFrame.radars.push_back(irSeeker);
+
+    auto mission = ui::MissionGui::create(controls);
+    mission->updateReplay(&irFrame, &states[1], 1, "su27s_r-27et-r27et-3", "r27et", 12.2);
+    overlays->update(&irFrame, Span<const sim::VehicleState>(states), alive, meta, 1,
+                     view, proj, eye, 1920u, 1080u, 12.2);
+    for (int f = 0; f < 2; ++f) {
+        ImGui::NewFrame();
+        overlays->record(*dummy);
+        mission->record(*dummy);
+        ImGui::Render();
+    }
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 120);
+    ImGuiWindow* seekerWin = ImGui::FindWindowByName("导弹导引头 - su27s_r-27et-r27et-3###radar0");
+    REQUIRE(seekerWin != nullptr);
+    CHECK(seekerWin->WasActive);
+    ImGui::DestroyContext();
+}
+
+TEST_CASE("VIS-M14 WeaponFollowPolicy matches hyphen and colon launched weapons and respects toggle",
+          "[vis-m14][ui][weapon-follow]") {
+    using world::FocusVehicleInfo;
+    using world::WeaponFocusDecision;
+    using world::decideWeaponFocusSwitch;
+
+    std::vector<FocusVehicleInfo> v(4);
+    v[0] = {true, false, "su27s_r-27et", vsg::dvec3(6380000.0, 0.0, 0.0), true};
+    v[1] = {true, false, "viper-1", vsg::dvec3(6380000.0, 40000.0, 0.0), true};
+    v[2] = {true, true, "su27s_r-27et-r27et-3", vsg::dvec3(6380000.0, 20.0, 0.0), true};
+    v[3] = {true, true, "viper-1:aim-120c#1", vsg::dvec3(6380000.0, 40020.0, 0.0), true};
+
+    // Following carrier switches to its hyphen- or colon-named launched missile
+    CHECK(decideWeaponFocusSwitch(v, 2, 0, true, true) == WeaponFocusDecision::Switch);
+    CHECK(decideWeaponFocusSwitch(v, 3, 1, true, true) == WeaponFocusDecision::Switch);
+    // Does not steal camera when following a different aircraft
+    CHECK(decideWeaponFocusSwitch(v, 2, 1, true, true) == WeaponFocusDecision::Ignore);
+    CHECK(decideWeaponFocusSwitch(v, 3, 0, true, true) == WeaponFocusDecision::Ignore);
+    // Respects user disable toggle
+    CHECK(decideWeaponFocusSwitch(v, 2, 0, true, false) == WeaponFocusDecision::Ignore);
+    // Custom-named weapon falls back to proximity to launching aircraft
+    v[2].name = "custom-ir-missile";
+    CHECK(decideWeaponFocusSwitch(v, 2, 0, true, true) == WeaponFocusDecision::Switch);
+    CHECK(decideWeaponFocusSwitch(v, 2, 1, true, true) == WeaponFocusDecision::Ignore);
+    // Defers when custom-named weapon lacks initial position
+    v[2].hasPos = false;
+    CHECK(decideWeaponFocusSwitch(v, 2, 0, true, true) == WeaponFocusDecision::Defer);
 }

@@ -508,6 +508,100 @@ TEST_CASE("VIS-M14 native World publishes EMSO overlays (Radar, EA Burn-Through,
         CHECK(uh60Prop->rotorRadiusM == Catch::Approx(8.18f).margin(0.05f));
         CHECK(uh60Prop->engineCount >= 1u);
     }
+
+    // --- C. Guided missile in-flight seeker volume (kTactRadarSeeker) + launcher support link ---
+    {
+        session::World world(tacticalOptions("vis-m14-missile-seeker", 20261403u));
+        const double lat0 = 37.65;
+        const double lon0 = -122.42;
+        const double cosLat = std::cos(lat0 * kDeg);
+
+        session::VehicleSpec blueSpec;
+        blueSpec.name = "viper-1";
+        blueSpec.type = "jsbsim:f16c";
+        blueSpec.initial.latitudeDeg = lat0;
+        blueSpec.initial.longitudeDeg = lon0;
+        blueSpec.initial.altitudeMslM = 5500.0;
+        blueSpec.initial.headingDeg = 90.0;
+        blueSpec.initial.airspeedTrueMs = 260.0;
+
+        session::VehicleSpec redSpec = blueSpec;
+        redSpec.name = "bandit-red";
+        redSpec.initial.longitudeDeg = lon0 + 16000.0 / (111320.0 * cosLat);
+        redSpec.initial.headingDeg = 270.0;
+        redSpec.initial.airspeedTrueMs = 240.0;
+
+        const std::uint32_t blue = world.createVehicle(blueSpec);
+        const std::uint32_t red = world.createVehicle(redSpec);
+        REQUIRE(blue != 0u);
+        REQUIRE(red != 0u);
+
+        std::uint16_t radarIdx = 0, storesIdx = 0;
+        REQUIRE(findPayloadByFamily(world, blue, ms::Family::AirRadar, radarIdx));
+        REQUIRE(findPayloadByFamily(world, blue, ms::Family::StoreStation, storesIdx));
+        REQUIRE(world.loadStore(blue, storesIdx, 1, "aim-120c") == ms::Reason::None);
+        REQUIRE(world.submit(blue, ms::StateCommand{radarIdx, ms::PayloadState::Operate}).accepted());
+        REQUIRE(world.submit(blue, ms::StateCommand{storesIdx, ms::PayloadState::Operate}).accepted());
+
+        bool searching = false, launched = false;
+        bool sawSeekerVolume = false;
+        bool sawSupportLink = false;
+        for (int step = 0; step < 360; ++step) {
+            world.step(1);
+            const auto* host = world.missionSystems(blue);
+            if (!searching && host && host->payloads()[radarIdx].state == ms::PayloadState::Operate) {
+                ms::AmtiCommand ac;
+                ac.payload = radarIdx;
+                ac.mode = ms::AmtiMode::TrackWhileScan;
+                ac.task = ms::AmtiTask::Volume;
+                ac.rangeScaleM = 50000.0;
+                ac.azimuthHalfWidthRad = 30.0 * kDeg;
+                ac.bars = 2;
+                if (world.submit(blue, ac).accepted()) searching = true;
+            }
+            if (!launched && searching && step >= 60 && host && host->payloads()[storesIdx].state == ms::PayloadState::Operate) {
+                const auto tracks = world.amtiTracks(blue, radarIdx);
+                if (!tracks.empty()) {
+                    const std::uint32_t desig = world.designate(blue, radarIdx, tracks.front().id);
+                    if (desig != 0u) {
+                        ms::StrikeCommand sc;
+                        sc.payload = storesIdx;
+                        sc.store = "aim-120c";
+                        sc.quantity = 1;
+                        sc.target = desig;
+                        sc.consent = true;
+                        if (world.submit(blue, sc).accepted()) launched = true;
+                    }
+                }
+            }
+            if (launched && (step % 15 == 0)) {
+                const auto frame = world.tacticalOverlayFrame();
+                for (const auto& r : frame.radars) {
+                    if ((r.flags & ipc::kTactRadarSeeker) != 0u) {
+                        CHECK(ipc::validTacticalRadarV1(r));
+                        CHECK(r.vehicleId != blue);
+                        CHECK(r.vehicleId != red);
+                        CHECK(r.mode == 1u); // ActiveRadar
+                        CHECK(r.azimuthHalfWidthRad > 0.3f);
+                        CHECK(r.elevationHalfWidthRad > 0.01f);
+                        CHECK(r.detectionRangeM > 5000.0f);
+                        sawSeekerVolume = true;
+                    }
+                }
+                for (const auto& lk : frame.links) {
+                    if (lk.fromVehicleId == blue && lk.toVehicleId != blue && lk.toVehicleId != red &&
+                        lk.kind == static_cast<std::uint8_t>(ipc::TacticalLinkKindV1::Link16Dms)) {
+                        CHECK(ipc::validTacticalLinkPulseV1(lk));
+                        sawSupportLink = true;
+                    }
+                }
+                if (sawSeekerVolume && sawSupportLink) break;
+            }
+        }
+        CHECK(launched);
+        CHECK(sawSeekerVolume);
+        CHECK(sawSupportLink);
+    }
 }
 
 TEST_CASE("VIS-M14 4K visual acceptance showcase replay generator", "[tactical_overlays][vis-m14][visual-gen]") {
@@ -716,6 +810,209 @@ TEST_CASE("VIS-M14 4K visual acceptance showcase replay generator", "[tactical_o
         hold(cId, 1200.0, 135.0);
 
         for (int step = 0; step < 300; ++step) world.step(1);
+        std::cout << "[VIS-M14 visual-gen] wrote " << opts.recordPath.string() << " (+ .tact)\n";
+    }
+
+    // Showcase 3: High-altitude Su-27S @ 7,600 m (cirrus shell above cumulus deck) + R-27ET IR launch
+    // (direct reproduction of cloud-occlusion bug + thermal IR missile 3-D seeker zone!)
+    {
+        auto opts = tacticalOptions("vis-m14-cloud-su27-r27et", 20261412u);
+        opts.recordPath = outDir / "cloud_su27_r27et_7600m.fsrec";
+        opts.recordIntervalSeconds = 0.02;
+        session::World world(opts);
+
+        const double lat0 = 37.65;
+        const double lon0 = -122.42;
+        const double cosLat = std::cos(lat0 * kDeg);
+
+        session::VehicleSpec su;
+        su.name = "su27s_r-27et";
+        su.type = "jsbsim:su27s";
+        su.initial.latitudeDeg = lat0;
+        su.initial.longitudeDeg = lon0;
+        su.initial.altitudeMslM = 7650.0; // Right inside the 7,500-8,000 m cirrus shell above the 1,500-2,950 m cumulus deck!
+        su.initial.headingDeg = 90.0;
+        su.initial.airspeedTrueMs = 265.0;
+
+        session::VehicleSpec tgt;
+        tgt.name = "viper-target";
+        tgt.type = "jsbsim:f16c";
+        tgt.initial.latitudeDeg = lat0 + 180.0 / 111132.0;
+        tgt.initial.longitudeDeg = lon0 + 6500.0 / (111320.0 * cosLat);
+        tgt.initial.altitudeMslM = 7600.0;
+        tgt.initial.headingDeg = 90.0;
+        tgt.initial.airspeedTrueMs = 235.0;
+
+        const std::uint32_t suId = world.createVehicle(su);
+        const std::uint32_t tgtId = world.createVehicle(tgt);
+        REQUIRE(suId != 0u);
+        REQUIRE(tgtId != 0u);
+
+        control::HsaCommand hSu, hTgt;
+        hSu.headingRad = 90.0 * kDeg; hSu.altitudeM = 7650.0; hSu.speed = 265.0;
+        hTgt.headingRad = 90.0 * kDeg; hTgt.altitudeM = 7600.0; hTgt.speed = 235.0;
+        (void)world.submit(suId, hSu);
+        (void)world.submit(tgtId, hTgt);
+
+        std::uint16_t suRadar = 0, suStores = 0;
+        REQUIRE(findPayloadByFamily(world, suId, ms::Family::AirRadar, suRadar));
+        REQUIRE(findPayloadByFamily(world, suId, ms::Family::StoreStation, suStores));
+        REQUIRE(world.loadStore(suId, suStores, 3, "r-27et") == ms::Reason::None);
+        (void)world.submit(suId, ms::StateCommand{suRadar, ms::PayloadState::Operate});
+        (void)world.submit(suId, ms::StateCommand{suStores, ms::PayloadState::Operate});
+
+        bool searching = false, locked = false, launched = false;
+        for (int step = 0; step < 500; ++step) {
+            world.step(1);
+            const auto* hs = world.missionSystems(suId);
+            if (!searching && hs && hs->payloads()[suRadar].state == ms::PayloadState::Operate) {
+                ms::AmtiCommand ac;
+                ac.payload = suRadar;
+                ac.mode = ms::AmtiMode::TrackWhileScan;
+                ac.task = ms::AmtiTask::Volume;
+                ac.rangeScaleM = 50000.0;
+                ac.azimuthHalfWidthRad = 30.0 * kDeg;
+                ac.bars = 2;
+                if (world.submit(suId, ac).accepted()) searching = true;
+            }
+            if (searching && !locked && step >= 60) {
+                const auto tracks = world.amtiTracks(suId, suRadar);
+                if (!tracks.empty()) {
+                    const std::uint32_t desig = world.designate(suId, suRadar, tracks.front().id);
+                    if (desig != 0u) {
+                        ms::AmtiCommand sttCmd;
+                        sttCmd.payload = suRadar;
+                        sttCmd.mode = ms::AmtiMode::SingleTargetTrack;
+                        sttCmd.task = ms::AmtiTask::Track;
+                        sttCmd.track = tracks.front().id;
+                        (void)world.submit(suId, sttCmd);
+                        locked = true;
+                        if (!launched && hs && hs->payloads()[suStores].state == ms::PayloadState::Operate) {
+                            ms::StrikeCommand sc;
+                            sc.payload = suStores;
+                            sc.store = "r-27et";
+                            sc.quantity = 1;
+                            sc.target = desig;
+                            sc.consent = true;
+                            if (world.submit(suId, sc).accepted()) launched = true;
+                        }
+                    }
+                }
+            }
+        }
+        std::cout << "[VIS-M14 visual-gen] wrote " << opts.recordPath.string() << " (+ .tact)\n";
+    }
+
+    // Showcase 4: Multi-Category Fleet Icons Showcase (all aircraft categories + missile + radar tracks)
+    {
+        auto opts = tacticalOptions("vis-m14-all-icons", 20261413u);
+        opts.recordPath = outDir / "all_icons_fleet_showcase.fsrec";
+        opts.recordIntervalSeconds = 0.02;
+        session::World world(opts);
+
+        const double lat0 = 37.65;
+        const double lon0 = -122.42;
+        const double cosLat = std::cos(lat0 * kDeg);
+
+        struct FleetDef { const char* name; const char* type; double dxM; double dyM; double altM; double spdMs; };
+        const FleetDef fleet[] = {
+            {"blue-f16",     "jsbsim:f16c",   0.0,     0.0, 5000.0, 230.0},
+            {"blue-e3g",     "jsbsim:e3g",   280.0, -240.0, 5050.0, 200.0},
+            {"blue-b52h",    "jsbsim:b52h",  320.0,  220.0, 5060.0, 210.0},
+            {"blue-a10c",    "jsbsim:a10c",  220.0, -110.0, 4960.0, 165.0},
+            {"blue-c130j",   "jsbsim:c130j", 360.0,  -20.0, 4980.0, 165.0},
+            {"blue-kc135r",  "jsbsim:kc135r",440.0, -190.0, 5080.0, 210.0},
+            {"blue-rq4b",    "jsbsim:rq4b",  420.0,  140.0, 5040.0, 155.0},
+            {"blue-ea18g",   "jsbsim:ea18g", 210.0,  120.0, 5010.0, 225.0},
+            {"blue-uh60",    "jsbsim:uh60",  150.0,  -55.0, 4920.0,  60.0},
+            {"blue-skua",    "jsbsim:skua",  170.0,   65.0, 4950.0,  45.0},
+            {"blue-c172",    "jsbsim:c172",  260.0,   45.0, 4940.0,  55.0},
+        };
+        std::vector<std::uint32_t> blueIds;
+        for (const auto& f : fleet) {
+            session::VehicleSpec sp;
+            sp.name = f.name;
+            sp.type = f.type;
+            sp.initial.latitudeDeg = lat0 + f.dyM / 111132.0;
+            sp.initial.longitudeDeg = lon0 + f.dxM / (111320.0 * cosLat);
+            sp.initial.altitudeMslM = f.altM;
+            sp.initial.headingDeg = 90.0;
+            sp.initial.airspeedTrueMs = f.spdMs;
+            const std::uint32_t id = world.createVehicle(sp);
+            REQUIRE(id != 0u);
+            blueIds.push_back(id);
+            control::HsaCommand h;
+            h.headingRad = 90.0 * kDeg; h.altitudeM = f.altM; h.speed = f.spdMs;
+            (void)world.submit(id, h);
+        }
+        // Put all blue platforms on one modeled Link-16 / DMS net so every peer appears legally via datalink
+        comm::NetSpec netSpec;
+        netSpec.name = "blue-link16";
+        const comm::NetId blueNet = world.createNet(netSpec);
+        for (std::size_t idx = 0; idx < blueIds.size(); ++idx) {
+            (void)world.joinNet(blueIds[idx], blueNet);
+            (void)world.assignSystem(blueIds[idx], static_cast<comm::SystemId>(100u + idx), "BLUE");
+        }
+
+        // Add hostile Su-27S ahead so blue-f16's radar tracks + locks it and fires AIM-120C
+        session::VehicleSpec redSu;
+        redSu.name = "red-su27";
+        redSu.type = "jsbsim:su27s";
+        redSu.initial.latitudeDeg = lat0;
+        redSu.initial.longitudeDeg = lon0 + 14000.0 / (111320.0 * cosLat);
+        redSu.initial.altitudeMslM = 5050.0;
+        redSu.initial.headingDeg = 270.0;
+        redSu.initial.airspeedTrueMs = 235.0;
+        const std::uint32_t redId = world.createVehicle(redSu);
+        REQUIRE(redId != 0u);
+
+        std::uint16_t f16Radar = 0, f16Stores = 0;
+        REQUIRE(findPayloadByFamily(world, blueIds[0], ms::Family::AirRadar, f16Radar));
+        REQUIRE(findPayloadByFamily(world, blueIds[0], ms::Family::StoreStation, f16Stores));
+        REQUIRE(world.loadStore(blueIds[0], f16Stores, 1, "aim-120c") == ms::Reason::None);
+        (void)world.submit(blueIds[0], ms::StateCommand{f16Radar, ms::PayloadState::Operate});
+        (void)world.submit(blueIds[0], ms::StateCommand{f16Stores, ms::PayloadState::Operate});
+
+        bool searching = false, launched = false;
+        for (int step = 0; step < 300; ++step) {
+            world.step(1);
+            if (step % 35 == 10) {
+                comm::DmsReason why{};
+                (void)world.publishNative(blueIds[0], comm::topic::kPositionReport, 0u, {}, why);
+            }
+            const auto* h0 = world.missionSystems(blueIds[0]);
+            if (!searching && h0 && h0->payloads()[f16Radar].state == ms::PayloadState::Operate) {
+                ms::AmtiCommand ac;
+                ac.payload = f16Radar;
+                ac.mode = ms::AmtiMode::TrackWhileScan;
+                ac.task = ms::AmtiTask::Volume;
+                ac.rangeScaleM = 50000.0;
+                ac.azimuthHalfWidthRad = 30.0 * kDeg;
+                ac.bars = 2;
+                if (world.submit(blueIds[0], ac).accepted()) searching = true;
+            }
+            if (searching && !launched && step >= 70 && h0 && h0->payloads()[f16Stores].state == ms::PayloadState::Operate) {
+                const auto tracks = world.amtiTracks(blueIds[0], f16Radar);
+                if (!tracks.empty()) {
+                    const std::uint32_t desig = world.designate(blueIds[0], f16Radar, tracks.front().id);
+                    if (desig != 0u) {
+                        ms::AmtiCommand sttCmd;
+                        sttCmd.payload = f16Radar;
+                        sttCmd.mode = ms::AmtiMode::SingleTargetTrack;
+                        sttCmd.task = ms::AmtiTask::Track;
+                        sttCmd.track = tracks.front().id;
+                        (void)world.submit(blueIds[0], sttCmd);
+                        ms::StrikeCommand sc;
+                        sc.payload = f16Stores;
+                        sc.store = "aim-120c";
+                        sc.quantity = 1;
+                        sc.target = desig;
+                        sc.consent = true;
+                        if (world.submit(blueIds[0], sc).accepted()) launched = true;
+                    }
+                }
+            }
+        }
         std::cout << "[VIS-M14 visual-gen] wrote " << opts.recordPath.string() << " (+ .tact)\n";
     }
 }

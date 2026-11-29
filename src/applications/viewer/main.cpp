@@ -1121,7 +1121,8 @@ int main(int argc, char** argv) {
                         "飞行弹药详细焦平面协方差诊断流推力发核心转速加力旋翼桨速副翼升降方向减速板剩余"
                         "时钟场景光照当地太阳高度角清晨正午后黄昏夜晚"
                         "布局紧凑标准宽松隐藏字号调节规划接入虚造威胁环吊舱画面质心迷雾对比绿磷仅测向接收电平相对类型实测噪声抬升峰值凹口矩阵补齐右键拖拽"
-                        "避云遮挡柔和边缘远距视野清除下方云海锁定回波友敌");
+                        "避云遮挡柔和边缘远距视野清除下方云海锁定回波友敌"
+                        "导引头主动半红外成像中段制末跟踪失丢被测角截获载机照线弹框架视场");
         builder.BuildRanges(&glyphRanges);
 
         const float fontPx = std::round(21.0f * uiDpi);
@@ -1174,7 +1175,8 @@ int main(int argc, char** argv) {
         LOG_WARN("viewer") << "VIS-M13 GPU particle pass unavailable";
     }
     // Depth-tested 3-D volumetric tactical & EMSO shells/wavefronts (VIS-M14).
-    if (!tacticalVolumes.build(viewer.sceneDepth())) {
+    // Uses vehicle-only depth + sceneColour so clouds never clip or wash out 3-D tactical zones.
+    if (!tacticalVolumes.build(viewer.sceneDepth(), viewer.sceneColour(), viewer.depthPrepass().first)) {
         LOG_WARN("viewer") << "VIS-M14 3-D tactical volume pass unavailable";
     }
     auto beforePass = vsg::Group::create();
@@ -1565,6 +1567,9 @@ int main(int argc, char** argv) {
     int prevCameraTargetSlot = -1;
     std::uint32_t prevCameraTargetId = 0;
     int focusDeferFrames = 0;
+    std::vector<std::uint32_t> autoFollowSeenVehicleId(slots, 0u);
+    bool autoFollowPrimed = false;
+    int autoFollowDeferFrames = 0;
     std::uint32_t lastFollowedVehicleId = 0;
     vsg::dvec3 lastLiveVelEcef(0.0, 0.0, 0.0);
     double deathClockS = 0.0;
@@ -1612,10 +1617,15 @@ int main(int argc, char** argv) {
                 replayTime = std::clamp(seek, frames.front().simTime, frames.back().simTime);
                 replayFrame = static_cast<std::size_t>(-1);
                 interpolator = world::Interpolator(slots);
+                mirrored.states.assign(slots, sim::VehicleState{});
+                for (auto& st : replayStatus) st = ipc::FlightStatus{};
                 visuals.clearWeaponControls();
                 std::fill(alive.begin(), alive.end(), 0);
                 std::fill(hasLastLivePos.begin(), hasLastLivePos.end(), 0);
                 hadFollowedVehicle = false;
+                std::fill(autoFollowSeenVehicleId.begin(), autoFollowSeenVehicleId.end(), 0u);
+                autoFollowPrimed = false;
+                autoFollowDeferFrames = 0;
                 cameraHeldAfterDeath = false;
                 deathGlideActive = false;
                 deathGlideSawDebris = false;
@@ -1624,6 +1634,11 @@ int main(int argc, char** argv) {
                 prevCameraTargetSlot = -1;
                 prevCameraTargetId = 0;
                 camera->cancelVehicleTransition();
+                airflow.clear();
+                vapour.clear();
+                trails.clear();
+                if (flow) flow->clear();
+                tacticalOverlays->clear();
                 debris.clear();
                 combatParticles.clear();
                 recentDetonations.clear();
@@ -1635,10 +1650,15 @@ int main(int argc, char** argv) {
                 replayTime = frames.front().simTime; // loop
                 replayFrame = static_cast<std::size_t>(-1);
                 interpolator = world::Interpolator(slots);
+                mirrored.states.assign(slots, sim::VehicleState{});
+                for (auto& st : replayStatus) st = ipc::FlightStatus{};
                 visuals.clearWeaponControls();
                 std::fill(alive.begin(), alive.end(), 0);
                 std::fill(hasLastLivePos.begin(), hasLastLivePos.end(), 0);
                 hadFollowedVehicle = false;
+                std::fill(autoFollowSeenVehicleId.begin(), autoFollowSeenVehicleId.end(), 0u);
+                autoFollowPrimed = false;
+                autoFollowDeferFrames = 0;
                 cameraHeldAfterDeath = false;
                 deathGlideActive = false;
                 deathGlideSawDebris = false;
@@ -1647,6 +1667,11 @@ int main(int argc, char** argv) {
                 prevCameraTargetSlot = -1;
                 prevCameraTargetId = 0;
                 camera->cancelVehicleTransition();
+                airflow.clear();
+                vapour.clear();
+                trails.clear();
+                if (flow) flow->clear();
+                tacticalOverlays->clear();
                 debris.clear();
                 combatParticles.clear();
                 recentDetonations.clear();
@@ -1709,7 +1734,10 @@ int main(int argc, char** argv) {
                 replayFrame = target;
                 const auto& frame = frames[target];
                 visuals.setWeaponControlsFrame(frame.simTime,recordedFins(frame));
-                if (mirrored.states.size() != slots) mirrored.states.resize(slots);
+                // Always zero unpopulated slots so newly spawned or loop-reset missiles never
+                // interpolate from stale end-of-loop states left in mirrored.states!
+                mirrored.states.assign(slots, sim::VehicleState{});
+                for (auto& st : replayStatus) st = ipc::FlightStatus{};
                 for (auto& f : fuelFlows) f.fill(0.0);
                 for (const auto& [slot, sample] : frame.samples)
                     if (slot < slots) {
@@ -1726,6 +1754,7 @@ int main(int argc, char** argv) {
                     // shots on the replay's clock draw at its time exactly: the frame after it, pushed ahead, brackets it
                     static sim::SnapshotBatch ahead;
                     ahead = mirrored;
+                    ahead.states.assign(slots, sim::VehicleState{});
                     for (const auto& [slot, sample] : frames[target + 1].samples)
                         if (slot < slots) ahead.states[slot] = drawnState(sample.state, sample.derived);
                     ahead.simTime = frames[target + 1].simTime;
@@ -1749,8 +1778,16 @@ int main(int argc, char** argv) {
                     interpolator.reset();
                     debrisInterpolator.clear();
                     focusDeferFrames = 0;
+                    std::fill(autoFollowSeenVehicleId.begin(), autoFollowSeenVehicleId.end(), 0u);
+                    autoFollowPrimed = false;
+                    autoFollowDeferFrames = 0;
                     visuals.clearWeaponControls();
                     visuals.clearDestruction();
+                    airflow.clear();
+                    vapour.clear();
+                    trails.clear();
+                    if (flow) flow->clear();
+                    tacticalOverlays->clear();
                     debris.clear();
                     combatParticles.clear();
                     recentDetonations.clear();
@@ -1792,6 +1829,9 @@ int main(int argc, char** argv) {
                     LOG_INFO("app") << "attached to world '" << pick << "'";
                     focusSeen = 0; // (its last request that viewers follow a vehicle, if any, is followed on attaching)
                     std::fill(visualVehicleSeen.begin(), visualVehicleSeen.end(), 0);
+                    std::fill(autoFollowSeenVehicleId.begin(), autoFollowSeenVehicleId.end(), 0u);
+                    autoFollowPrimed = false;
+                    autoFollowDeferFrames = 0;
                     generationSeen.assign(slots, ~0ull);
                     forgetEvents(); // (another world's fires are not this one's)
                     for (auto& f : fuelFlows) f.fill(0.0);
@@ -1886,19 +1926,10 @@ int main(int argc, char** argv) {
                 // The world's process asked viewers to follow a vehicle (World::focusViewer): followed once, as a tab
                 // to it would be; the user's own choice stands after it. Evaluated after pollSnapshot so newly launched
                 // weapons already carry a valid spawn position for launcher-proximity fallback.
-                const auto isWeaponSlotRow = [&](std::size_t idx, const std::string& typeStr) -> bool {
+                const auto isWeaponSlotRow = [&](std::size_t idx, const std::string& typeStr, const std::string& nameStr = {}) -> bool {
                     if (idx < slots && !visuals.shape(idx).rockets.empty()) return true;
-                    std::string tLo = typeStr;
-                    for (char& ch : tLo) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-                    return tLo.find("aim") != std::string::npos || tLo.find("pl1") != std::string::npos ||
-                           tLo.find("pl8") != std::string::npos || tLo.find("r77") != std::string::npos ||
-                           tLo.find("r73") != std::string::npos || tLo.find("r60") != std::string::npos ||
-                           tLo.find("r27") != std::string::npos || tLo.find("r37") != std::string::npos ||
-                           tLo.find("mica") != std::string::npos || tLo.find("magic") != std::string::npos ||
-                           tLo.find("meteor") != std::string::npos || tLo.find("irist") != std::string::npos ||
-                           tLo.find("asraam") != std::string::npos || tLo.find("super530") != std::string::npos ||
-                           tLo.find("mk8") != std::string::npos || tLo.find("gbu") != std::string::npos ||
-                           tLo.find("agm") != std::string::npos || tLo.find("missile") != std::string::npos;
+                    const auto g = ui::MonitorGui::classifyVehicleGlyph(typeStr, nameStr);
+                    return g == ui::MonitorGui::LabelGlyph::Missile || g == ui::MonitorGui::LabelGlyph::BombStore;
                 };
                 if (const std::uint32_t seq = mirror.focusSequence(); seq != focusSeen) {
                     const std::uint32_t id = mirror.focusVehicle();
@@ -1915,7 +1946,7 @@ int main(int argc, char** argv) {
                         std::vector<world::FocusVehicleInfo> focusRows(nRows);
                         for (std::size_t i = 0; i < nRows; ++i) {
                             focusRows[i].alive = table[i].alive;
-                            focusRows[i].isWeapon = isWeaponSlotRow(i, table[i].type);
+                            focusRows[i].isWeapon = isWeaponSlotRow(i, table[i].type, table[i].name);
                             focusRows[i].name = table[i].name;
                             if (i < hasLastLivePos.size() && hasLastLivePos[i]) {
                                 focusRows[i].posEcef = lastLivePosEcef[i];
@@ -1968,8 +1999,16 @@ int main(int argc, char** argv) {
                     interpolator.reset();
                     debrisInterpolator.clear();
                     focusDeferFrames = 0;
+                    std::fill(autoFollowSeenVehicleId.begin(), autoFollowSeenVehicleId.end(), 0u);
+                    autoFollowPrimed = false;
+                    autoFollowDeferFrames = 0;
                     visuals.clearWeaponControls();
                     visuals.clearDestruction();
+                    airflow.clear();
+                    vapour.clear();
+                    trails.clear();
+                    if (flow) flow->clear();
+                    tacticalOverlays->clear();
                     debris.clear();
                     combatParticles.clear();
                     recentDetonations.clear();
@@ -1998,6 +2037,72 @@ int main(int argc, char** argv) {
             if (mirror.valid()) src.environment = describe(mirror.environment(), src.simTime);
             gui->setSource(src);
             if (batch) controls->simTime.store(batch->simTime, std::memory_order_relaxed);
+        }
+
+        // Unified Launch Auto-Follow (works identically in BOTH Replay and Live Mirror modes!):
+        // When `followLaunchedWeapon` is enabled and the camera is currently following a launching aircraft,
+        // detect any newly spawned missile launched by that carrier and smoothly transition focus onto it.
+        if (batch && !opt.demo) {
+            const bool anyNowAlive = std::any_of(alive.begin(), alive.end(), [](unsigned char a) { return a != 0u; });
+            if (!autoFollowPrimed) {
+                if (anyNowAlive) {
+                    for (std::size_t i = 0; i < slots; ++i)
+                        autoFollowSeenVehicleId[i] = alive[i] ? visualVehicleSeen[i] : 0u;
+                    autoFollowPrimed = true;
+                    autoFollowDeferFrames = 0;
+                }
+            } else {
+                const bool followWeaponOn = controls->followLaunchedWeapon.load(std::memory_order_relaxed);
+                const int curSel = controls->selectedVehicle.load(std::memory_order_relaxed);
+                bool anyDeferred = false;
+                for (std::size_t i = 0; i < slots; ++i) {
+                    if (!alive[i]) {
+                        autoFollowSeenVehicleId[i] = 0u;
+                        continue;
+                    }
+                    const std::uint32_t vid = visualVehicleSeen[i];
+                    if (vid == 0u || vid == autoFollowSeenVehicleId[i]) continue;
+
+                    const std::string tStr = i < meta.size() ? meta[i].type : std::string{};
+                    const std::string nStr = i < meta.size() ? meta[i].name : std::string{};
+                    const auto g = ui::MonitorGui::classifyVehicleGlyph(tStr, nStr);
+                    const bool isNewWeapon = !visuals.shape(i).rockets.empty() ||
+                                             g == ui::MonitorGui::LabelGlyph::Missile;
+                    if (isNewWeapon && followWeaponOn && hadFollowedVehicle && !followPending) {
+                        std::vector<world::FocusVehicleInfo> focusRows(slots);
+                        for (std::size_t k = 0; k < slots; ++k) {
+                            focusRows[k].alive = alive[k] != 0u;
+                            if (k < meta.size()) {
+                                focusRows[k].name = meta[k].name;
+                                const auto kg = ui::MonitorGui::classifyVehicleGlyph(meta[k].type, meta[k].name);
+                                focusRows[k].isWeapon = !visuals.shape(k).rockets.empty() ||
+                                                        kg == ui::MonitorGui::LabelGlyph::Missile ||
+                                                        kg == ui::MonitorGui::LabelGlyph::BombStore;
+                            } else {
+                                focusRows[k].isWeapon = !visuals.shape(k).rockets.empty();
+                            }
+                            if (k < hasLastLivePos.size() && hasLastLivePos[k]) {
+                                focusRows[k].posEcef = lastLivePosEcef[k];
+                                focusRows[k].hasPos = true;
+                            }
+                        }
+                        const auto decision = world::decideWeaponFocusSwitch(
+                            focusRows, i, curSel, hadFollowedVehicle, followWeaponOn);
+                        if (decision == world::WeaponFocusDecision::Defer && autoFollowDeferFrames < 20) {
+                            ++autoFollowDeferFrames;
+                            anyDeferred = true;
+                            continue;
+                        }
+                        if (decision == world::WeaponFocusDecision::Switch) {
+                            controls->selectedVehicle.store(static_cast<int>(i), std::memory_order_relaxed);
+                            if (controls->cameraMode.load(std::memory_order_relaxed) == 3)
+                                controls->cameraMode.store(0, std::memory_order_relaxed);
+                        }
+                    }
+                    autoFollowSeenVehicleId[i] = vid;
+                }
+                if (!anyDeferred) autoFollowDeferFrames = 0;
+            }
         }
 
         // Selection: only live slots.
@@ -2329,15 +2434,14 @@ int main(int argc, char** argv) {
             const auto extent = viewer.window()->extent2D();
             const vsg::dvec3 eyeEcef = viewer.lookAt()->eye;
 
+            auto glyphForSlot = [&](std::size_t idx) -> ui::MonitorGui::LabelGlyph {
+                if (idx >= meta.size()) return ui::MonitorGui::LabelGlyph::Auto;
+                return ui::MonitorGui::classifyVehicleGlyph(meta[idx].type, meta[idx].name);
+            };
             auto iconForSlot = [&](std::size_t idx) -> std::uint8_t {
                 if (idx >= meta.size()) return 0u;
-                std::string tLo = meta[idx].type;
-                for (char& ch : tLo) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-                const bool isWpn = tLo.find("aim") != std::string::npos || tLo.find("pl1") != std::string::npos ||
-                                   tLo.find("r77") != std::string::npos || tLo.find("r73") != std::string::npos ||
-                                   tLo.find("mk8") != std::string::npos || tLo.find("gbu") != std::string::npos ||
-                                   tLo.find("agm") != std::string::npos || tLo.find("missile") != std::string::npos;
-                if (isWpn) return 3u;
+                const auto g = glyphForSlot(idx);
+                if (g == ui::MonitorGui::LabelGlyph::Missile || g == ui::MonitorGui::LabelGlyph::BombStore) return 3u;
                 const auto side = world::TacticalVolumes::inferSide(meta[idx].name);
                 return side == world::TacticalVolumes::Side::Blue ? 1u
                      : side == world::TacticalVolumes::Side::Red  ? 2u : 0u;
@@ -2382,6 +2486,7 @@ int main(int argc, char** argv) {
                            + (own.diverged ? " !" : "");
                     l.selected = true;
                     l.iconKind = iconForSlot(selIdx);
+                    l.glyph = glyphForSlot(selIdx);
                     l.rangeKm = static_cast<float>(vsg::length(ownPos - eyeEcef) * 1e-3);
                     if (flightStatus && selIdx < flightStatus->size() && !own.onGround) {
                         const char* word = "";
@@ -2404,6 +2509,7 @@ int main(int argc, char** argv) {
                            + (states[i].diverged ? " !" : "");
                     l.selected = false;
                     l.iconKind = iconForSlot(i);
+                    l.glyph = glyphForSlot(i);
                     l.rangeKm = static_cast<float>(vsg::length(pos - ownPos) * 1e-3);
                     labels.push_back(std::move(l));
                     emittedPos.push_back(pos);
@@ -2460,6 +2566,7 @@ int main(int argc, char** argv) {
                                 std::snprintf(buf, sizeof buf, "%s T#%u", desig ? "锁定航迹" : "雷达航迹", tr.id);
                                 l.text = buf;
                                 l.iconKind = 4u;
+                                l.glyph = desig ? ui::MonitorGui::LabelGlyph::RadarLock : ui::MonitorGui::LabelGlyph::RadarTrack;
                                 l.rangeKm = tr.rangeM * 1e-3f;
                                 labels.push_back(std::move(l));
                                 emittedPos.push_back(pos);
@@ -2475,6 +2582,7 @@ int main(int argc, char** argv) {
                                 ui::MonitorGui::projectLabel(pos, viewMat, projMat, extent.width, extent.height, l);
                                 l.text = "雷达回波";
                                 l.iconKind = 4u;
+                                l.glyph = ui::MonitorGui::LabelGlyph::RadarEcho;
                                 l.rangeKm = det.rangeM * 1e-3f;
                                 labels.push_back(std::move(l));
                                 emittedPos.push_back(pos);
@@ -2492,19 +2600,42 @@ int main(int argc, char** argv) {
                             ui::MonitorGui::Label l;
                             ui::MonitorGui::projectLabel(pos, viewMat, projMat, extent.width, extent.height, l);
                             char buf[56];
-                            const char* prefix = (fe.sourceKinds == 2u) ? "链路航迹" : "融合航迹";
+                            const bool linkOnly = (fe.sourceKinds == 2u);
+                            const char* prefix = linkOnly ? "链路航迹" : "融合航迹";
                             if (fe.identityKnown == 1u && fe.standardIdentity == 2u) {
                                 std::snprintf(buf, sizeof buf, "友机 %s #%llu", prefix, static_cast<unsigned long long>(fe.id));
                                 l.iconKind = (selSide == world::TacticalVolumes::Side::Red) ? 2u : 1u;
+                                l.glyph = linkOnly ? ui::MonitorGui::LabelGlyph::LinkTrack : ui::MonitorGui::LabelGlyph::FusedTrack;
                             } else if (fe.identityKnown == 1u && fe.standardIdentity == 3u) {
                                 std::snprintf(buf, sizeof buf, "敌机 %s #%llu", prefix, static_cast<unsigned long long>(fe.id));
                                 l.iconKind = 4u;
+                                l.glyph = linkOnly ? ui::MonitorGui::LabelGlyph::LinkTrack : ui::MonitorGui::LabelGlyph::FusedTrack;
                             } else {
                                 std::snprintf(buf, sizeof buf, "%s #%llu", prefix, static_cast<unsigned long long>(fe.id));
                                 l.iconKind = 4u;
+                                l.glyph = linkOnly ? ui::MonitorGui::LabelGlyph::LinkTrack : ui::MonitorGui::LabelGlyph::FusedTrack;
                             }
                             l.text = buf;
                             l.rangeKm = static_cast<float>(vsg::length(pos - ownPos) * 1e-3);
+                            labels.push_back(std::move(l));
+                            emittedPos.push_back(pos);
+                        }
+                    }
+                    // 5. Guided missile seeker tracked / midcourse target label (strictly from own seekerResultV2)
+                    if (tacticalFramePtr) {
+                        for (const auto& r : tacticalFramePtr->radars) {
+                            if (static_cast<int>(r.slot) != selected) continue;
+                            if ((r.flags & ipc::kTactRadarSeeker) == 0u || (r.flags & ipc::kTactRadarHasTarget) == 0u) continue;
+                            if (r.targetRangeM <= 1.0f) continue; // passive bearing-only IR: never place a fake range dot
+                            const vsg::dvec3 pos(r.targetEcef[0], r.targetEcef[1], r.targetEcef[2]);
+                            if (vsg::length2(pos) < 1e10 || nearEmitted(pos, 400.0)) continue;
+                            ui::MonitorGui::Label l;
+                            ui::MonitorGui::projectLabel(pos, viewMat, projMat, extent.width, extent.height, l);
+                            const bool locked = (r.flags & ipc::kTactRadarSttLock) != 0u;
+                            l.text = locked ? "导引头锁定" : "中段目标";
+                            l.iconKind = 4u;
+                            l.glyph = locked ? ui::MonitorGui::LabelGlyph::RadarLock : ui::MonitorGui::LabelGlyph::RadarTrack;
+                            l.rangeKm = r.targetRangeM * 1e-3f;
                             labels.push_back(std::move(l));
                             emittedPos.push_back(pos);
                         }
@@ -2525,6 +2656,7 @@ int main(int argc, char** argv) {
                         std::snprintf(buf, sizeof buf, "%s T#%u", desig ? "锁定航迹" : "雷达航迹", rt.trackId);
                         l.text = buf;
                         l.iconKind = 4u;
+                        l.glyph = desig ? ui::MonitorGui::LabelGlyph::RadarLock : ui::MonitorGui::LabelGlyph::RadarTrack;
                         l.rangeKm = rt.rangeM > 1.0f ? rt.rangeM * 1e-3f : static_cast<float>(vsg::length(pos - ownPos) * 1e-3);
                         labels.push_back(std::move(l));
                         emittedPos.push_back(pos);
@@ -2540,21 +2672,31 @@ int main(int argc, char** argv) {
                         ui::MonitorGui::projectLabel(pos, viewMat, projMat, extent.width, extent.height, l);
                         l.text = "雷达回波";
                         l.iconKind = 4u;
+                        l.glyph = ui::MonitorGui::LabelGlyph::RadarEcho;
                         l.rangeKm = rt.rangeM > 1.0f ? rt.rangeM * 1e-3f : static_cast<float>(vsg::length(pos - ownPos) * 1e-3);
                         labels.push_back(std::move(l));
                         emittedPos.push_back(pos);
                         emittedTrack = true;
                     }
-                    // Legacy V1 .tact compatibility fallback (recordings generated before additive 'K' chunk)
+                    // Legacy V1 .tact compatibility fallback & guided missile seeker tracked target cue
                     if (!emittedTrack) {
                         for (const auto& r : tacticalFramePtr->radars) {
                             if (static_cast<int>(r.slot) != selected || (r.flags & ipc::kTactRadarHasTarget) == 0u) continue;
+                            const bool isSeeker = (r.flags & ipc::kTactRadarSeeker) != 0u;
+                            if (isSeeker && r.targetRangeM <= 1.0f) continue;
                             const vsg::dvec3 pos(r.targetEcef[0], r.targetEcef[1], r.targetEcef[2]);
-                            if (vsg::length2(pos) < 1e10 || nearEmitted(pos, 650.0)) continue;
+                            if (vsg::length2(pos) < 1e10 || nearEmitted(pos, 400.0)) continue;
                             ui::MonitorGui::Label l;
                             ui::MonitorGui::projectLabel(pos, viewMat, projMat, extent.width, extent.height, l);
                             const bool locked = (r.flags & (ipc::kTactRadarSttLock | ipc::kTactRadarIlluminating)) != 0u;
-                            l.text = locked ? "锁定目标" : "雷达目标";
+                            if (isSeeker) {
+                                const bool trk = (r.flags & ipc::kTactRadarSttLock) != 0u;
+                                l.text = trk ? "导引头锁定" : "中段目标";
+                                l.glyph = trk ? ui::MonitorGui::LabelGlyph::RadarLock : ui::MonitorGui::LabelGlyph::RadarTrack;
+                            } else {
+                                l.text = locked ? "锁定目标" : "雷达目标";
+                                l.glyph = locked ? ui::MonitorGui::LabelGlyph::RadarLock : ui::MonitorGui::LabelGlyph::RadarTrack;
+                            }
                             l.iconKind = 4u;
                             l.rangeKm = r.targetRangeM > 1.0f ? r.targetRangeM * 1e-3f : static_cast<float>(vsg::length(pos - ownPos) * 1e-3);
                             labels.push_back(std::move(l));
@@ -2735,11 +2877,14 @@ int main(int argc, char** argv) {
                         tactSides[i] = world::TacticalVolumes::inferSide(meta[i].name);
                 }
                 const double wallSec = std::chrono::duration<double>(vsg::clock::now().time_since_epoch()).count();
+                const double activeCloudBaseM = clouds.shown() ? clouds.weather().baseM : 1500.0;
                 tacticalVolumes.update(tactMask, tacticalFramePtr, drawn, visibleAlive, tactSides, selected,
                                        viewer.camera()->projectionMatrix->transform(), viewer.lookAt()->eye,
-                                       ext.width, ext.height, light, debrisClock, wallSec, sunDir);
+                                       ext.width, ext.height, light, debrisClock, wallSec, sunDir, activeCloudBaseM);
+                const bool tactActive = tacticalVolumes.lastVertexCount() > 0;
+                if (tactActive) viewer.setSceneCopied(true);
                 viewer.setSceneDepthCopied((flow && flow->active()) || debris.trailQuadCount() > 0 ||
-                                           combatParticles.active() || tacticalVolumes.lastVertexCount() > 0);
+                                           combatParticles.active() || tactActive);
                 vapour.update(drawn, visibleAlive, visuals, viewer.camera()->viewMatrix->transform(), viewer.camera()->projectionMatrix->transform(),
                               viewer.lookAt()->eye, sunDir, light);
 
@@ -2756,8 +2901,8 @@ int main(int argc, char** argv) {
                                          viewer.lookAt()->eye, viewer.window()->extent2D().width, viewer.window()->extent2D().height, 0.0);
             }
         }
-        // the vehicles' depth, drawn while the vapour reads it
-        if (auto pass = viewer.depthPrepass().second) pass->setAllChildren(vapour.wantsSolid());
+        // the vehicles' depth, drawn while the vapour or 3-D tactical zones read it
+        if (auto pass = viewer.depthPrepass().second) pass->setAllChildren(vapour.wantsSolid() || tacticalVolumes.lastVertexCount() > 0);
         {
             const vsg::dvec3 lla = ellipsoid->convertECEFToLatLongAltitude(viewer.lookAt()->eye);
             controls->eyeLatDeg.store(lla.x, std::memory_order_relaxed);

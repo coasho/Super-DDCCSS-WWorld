@@ -57,7 +57,7 @@ inline WeaponFocusDecision decideWeaponFocusSwitch(
         if (!v.alive || v.isWeapon || v.name.empty()) continue;
         if (req.name.size() > v.name.size() &&
             req.name.compare(0, v.name.size(), v.name) == 0 &&
-            req.name[v.name.size()] == '-' &&
+            (req.name[v.name.size()] == '-' || req.name[v.name.size()] == ':') &&
             v.name.size() > bestPrefixLen) {
             bestPrefixLen = v.name.size();
             prefixLauncher = static_cast<int>(i);

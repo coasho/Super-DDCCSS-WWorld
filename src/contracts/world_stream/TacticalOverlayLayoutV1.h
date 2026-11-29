@@ -47,6 +47,7 @@ inline constexpr std::uint8_t kTactRadarSttLock = 1u << 3;
 inline constexpr std::uint8_t kTactRadarIlluminating = 1u << 4;
 inline constexpr std::uint8_t kTactRadarJammed = 1u << 5;
 inline constexpr std::uint8_t kTactRadarHasTarget = 1u << 6;
+inline constexpr std::uint8_t kTactRadarSeeker = 1u << 7; ///< Guided missile seeker gimbal/IFOV cone (mode=SeekerModeV1, payloadIndex=WeaponPhase)
 
 // TacticalJammerLobeWireV1::flags
 inline constexpr std::uint8_t kTactJamAllRound = 1u << 0;

@@ -74,6 +74,8 @@ public:
     /// Off: nothing drawn, and the trails are forgotten.
     void setVisible(bool on);
     bool visible() const noexcept { return visible_; }
+    /// Discard all contrail, smoke, and fire trail history (call on replay loop, seek, or world reset).
+    void clear();
 
     /// The world's air: its sea-level temperature (K) and pressure (Pa), its relative humidity over water (0..1; 0
     /// none given) and its wind (from, deg; m/s).

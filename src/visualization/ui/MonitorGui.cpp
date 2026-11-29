@@ -8,6 +8,7 @@
 #include <vsgImGui/imgui.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
@@ -56,26 +57,471 @@ void drawVerticalHairline(float s) {
     ImGui::SameLine(0.0f, 7.0f * s);
 }
 
-void drawIffBadgeGlyph(ImDrawList* dl, float ix, float iy, float ir, std::uint8_t iconKind, ImU32 fg, float scale) {
-    if (iconKind == 1) {
-        const ImVec2 pts[4] = {{ix, iy - ir}, {ix + ir, iy}, {ix, iy + ir}, {ix - ir, iy}};
-        dl->AddConvexPolyFilled(pts, 4, fg);
-    } else if (iconKind == 2) {
-        const ImVec2 pts[4] = {{ix, iy - ir}, {ix + ir, iy}, {ix, iy + ir}, {ix - ir, iy}};
-        dl->AddPolyline(pts, 4, fg, ImDrawFlags_Closed, 1.4f * scale);
-    } else if (iconKind == 3) {
-        dl->AddTriangleFilled(ImVec2(ix, iy - ir), ImVec2(ix + ir, iy + ir * 0.85f), ImVec2(ix - ir, iy + ir * 0.85f), fg);
-    } else if (iconKind == 4) {
-        // Radar contact / track bracket square (used uniformly for real tracks & electronic false targets)
-        const float r = ir * 0.88f;
-        dl->AddRect(ImVec2(ix - r, iy - r), ImVec2(ix + r, iy + r), fg, 0.0f, 0, 1.35f * scale);
-        dl->AddCircleFilled(ImVec2(ix, iy), std::max(1.2f, ir * 0.30f), fg);
-    } else {
-        dl->AddCircleFilled(ImVec2(ix, iy), ir * 0.65f, fg);
+std::string normalizeToken(std::string_view raw) {
+    if (raw.rfind("jsbsim:", 0) == 0) raw.remove_prefix(7);
+    std::string out;
+    out.reserve(raw.size());
+    for (char ch : raw) {
+        const unsigned char u = static_cast<unsigned char>(ch);
+        if (std::isalnum(u)) out.push_back(static_cast<char>(std::tolower(u)));
+    }
+    return out;
+}
+
+MonitorGui::LabelGlyph classifyNormalized(const std::string& tok) noexcept {
+    using G = MonitorGui::LabelGlyph;
+    if (tok.empty()) return G::Auto;
+    auto has = [&](const char* sub) { return tok.find(sub) != std::string::npos; };
+    auto starts = [&](const char* pfx) { return tok.rfind(pfx, 0) == 0; };
+
+    // 1. Stores / tanks / pods / bombs first (so e.g. f22tank600gal or a10tank600gal never matches Fighter/Attack)
+    if (has("tank600") || has("tank1600") || has("tank800") || has("tank1100") || has("tank1000") ||
+        has("tank300") || has("tank370") || has("tank610") || starts("ptb") || starts("fpu") || starts("rpl") ||
+        has("pallet") || starts("cdsa22") || starts("anaaq") || starts("analq") || starts("anasq") ||
+        has("damocles") || starts("mk8") || starts("gbu") || has("jdam") || has("bomb") || tok == "store") {
+        return G::BombStore;
+    }
+
+    // 2. Missiles (before Fighter so cj10a matches Missile before j10!)
+    if (starts("aim120") || starts("aim9") || starts("aim7") || starts("agm") || starts("sam") ||
+        starts("pl15") || starts("pl12") || starts("pl10") || starts("pl8") ||
+        starts("r77") || starts("r73") || starts("r60") || starts("r37") || starts("r27") ||
+        starts("meteor") || starts("mica") || starts("irist") || starts("asraam") || starts("magic2") ||
+        starts("super530") || starts("cj10") || has("missile") || tok == "aam") {
+        return G::Missile;
+    }
+
+    // 3. Electronic Warfare (before Fighter/Transport so ea18g & ec130h get EW icon)
+    if (starts("ea18") || starts("ea6") || starts("ec130") || has("growler") || has("prowler") ||
+        has("compasscall") || has("electronicwarfare") || tok == "ew") {
+        return G::ElectronicWarfare;
+    }
+
+    // 4. AWACS / Early Warning (before Transport so e3g & e7a get AWACS rotodome icon)
+    if (starts("e3g") || tok == "e3" || starts("e7a") || tok == "e7" || starts("e2d") || starts("e2c") ||
+        starts("kj500") || starts("kj2000") || starts("a50") || has("awacs") || has("aew") ||
+        has("sentry") || has("wedgetail") || has("hawkeye")) {
+        return G::Awacs;
+    }
+
+    // 5. Aerial Refueling Tanker (before Transport so kc135r & kc46a get Tanker boom icon)
+    if (starts("kc135") || starts("kc46") || starts("kc10") || starts("kc30") || starts("il78") ||
+        starts("yy20") || has("tanker")) {
+        return G::Tanker;
+    }
+
+    // 6. Reconnaissance / ISR (before Transport so rc135w, rq4b, u2s get long-wing Recon icon)
+    if (starts("u2s") || tok == "u2" || starts("rq4") || starts("rc135") || starts("sr71") ||
+        has("globalhawk") || has("recon")) {
+        return G::Recon;
+    }
+
+    // 7. Heavy Strategic Bomber
+    if (starts("b52") || starts("h6k") || tok == "h6" || starts("b1b") || starts("b2a") || starts("b21") ||
+        starts("tu95") || starts("tu160") || starts("tu22") || has("bomber")) {
+        return G::Bomber;
+    }
+
+    // 8. Ground Attack / CAS
+    if (starts("a10") || starts("su25") || starts("su34") || starts("av8") || has("warthog") ||
+        has("frogfoot") || has("attack")) {
+        return G::Attack;
+    }
+
+    // 9. Transport / Cargo Airlifter
+    if (starts("c130") || starts("c17a") || tok == "c17" || starts("c5m") || starts("a400") || starts("y20") ||
+        starts("il76") || starts("an124") || has("transport") || has("cargo")) {
+        return G::Transport;
+    }
+
+    // 10. Helicopter / Rotorcraft
+    if (starts("uh60") || starts("uh1") || starts("ah64") || starts("ch47") || starts("mi24") ||
+        starts("mi28") || starts("mi8") || starts("ka52") || starts("z10") || starts("ec135") ||
+        has("heli") || has("blackhawk") || has("huey") || has("apache")) {
+        return G::Helicopter;
+    }
+
+    // 11. Multirotor
+    if (starts("iris") || tok == "cf2" || has("crazyflie") || has("multirotor") || has("quadcopter")) {
+        return G::Multirotor;
+    }
+
+    // 12. Unmanned Fixed-Wing UAV
+    if (starts("skua") || starts("mq9") || starts("mq1") || starts("tb2") || has("uav") || has("drone")) {
+        return G::Uav;
+    }
+
+    // 13. Light GA / Propeller / Trainer
+    if (starts("c172") || has("cessna") || starts("pa28") || starts("sr22") || has("lightga") || has("trainer")) {
+        return G::LightGa;
+    }
+
+    // 14. Fighter / Air Superiority
+    if (starts("f15") || starts("f16") || starts("f22") || starts("f35") || starts("fa18") || starts("f18") ||
+        starts("f14") || starts("su27") || starts("su30") || starts("su35") || starts("su57") ||
+        starts("mig29") || starts("mig31") || starts("mig21") || starts("j10") || starts("j11") ||
+        starts("j15") || starts("j16") || starts("j20") || starts("typhoon") || starts("rafale") ||
+        starts("gripen") || starts("jas39") || starts("mirage") || has("fighter")) {
+        return G::Fighter;
+    }
+
+    return G::Auto;
+}
+
+MonitorGui::LabelGlyph resolveGlyph(MonitorGui::LabelGlyph glyph, std::uint8_t iconKind) noexcept {
+    using G = MonitorGui::LabelGlyph;
+    if (glyph != G::Auto) return glyph;
+    if (iconKind == 3u) return G::Missile;
+    if (iconKind == 4u) return G::RadarTrack;
+    if (iconKind == 1u || iconKind == 2u) return G::Fighter;
+    return G::Auto;
+}
+
+void drawTacticalGlyph(ImDrawList* dl, float cx, float cy, float r,
+                       MonitorGui::LabelGlyph glyph, std::uint8_t iconKind,
+                       ImU32 fg, ImU32 accent, float scale) {
+    using G = MonitorGui::LabelGlyph;
+    const G g = resolveGlyph(glyph, iconKind);
+    const float lw = std::max(1.25f, 1.35f * scale);
+    const float thin = std::max(1.0f, 1.05f * scale);
+    const ImU32 darkCut = colour(12, 18, 28, 235);
+
+    auto P = [&](float u, float v) -> ImVec2 { return ImVec2(cx + u * r, cy + v * r); };
+    auto poly4 = [&](float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, ImU32 col) {
+        const ImVec2 pts[4] = {P(x0, y0), P(x1, y1), P(x2, y2), P(x3, y3)};
+        dl->AddConvexPolyFilled(pts, 4, col);
+    };
+    auto poly3 = [&](float x0, float y0, float x1, float y1, float x2, float y2, ImU32 col) {
+        dl->AddTriangleFilled(P(x0, y0), P(x1, y1), P(x2, y2), col);
+    };
+    auto line = [&](float x0, float y0, float x1, float y1, ImU32 col, float w) {
+        dl->AddLine(P(x0, y0), P(x1, y1), col, w);
+    };
+    auto drawArc = [&](float ax, float ay, float rad, float a0, float a1, ImU32 col, float w, int segs = 10) {
+        dl->PathClear();
+        dl->PathArcTo(P(ax, ay), rad * r, a0, a1, segs);
+        dl->PathStroke(col, 0, w);
+    };
+
+    switch (g) {
+    case G::Fighter: {
+        // Sharp swept-wing air-superiority fighter silhouette (pointing up)
+        poly3(0.0f, -1.00f, 0.16f, -0.30f, -0.16f, -0.30f, fg);
+        poly4(-0.15f, -0.32f, 0.15f, -0.32f, 0.12f, 0.86f, -0.12f, 0.86f, fg);
+        // Left & right swept main wings
+        poly4(-0.12f, -0.16f, -0.96f, 0.34f, -0.88f, 0.50f, -0.12f, 0.28f, fg);
+        poly4(0.12f, -0.16f, 0.96f, 0.34f, 0.88f, 0.50f, 0.12f, 0.28f, fg);
+        // Swept tailplanes
+        poly4(-0.10f, 0.56f, -0.50f, 0.84f, -0.44f, 0.96f, -0.10f, 0.80f, fg);
+        poly4(0.10f, 0.56f, 0.50f, 0.84f, 0.44f, 0.96f, 0.10f, 0.80f, fg);
+        break;
+    }
+    case G::Attack: {
+        // Straight thick unswept wing + wide twin-fin H-tail (A-10C / Su-25 CAS)
+        poly3(0.0f, -0.96f, 0.17f, -0.44f, -0.17f, -0.44f, fg);
+        poly4(-0.16f, -0.46f, 0.16f, -0.46f, 0.12f, 0.84f, -0.12f, 0.84f, fg);
+        // Broad unswept straight wing
+        poly4(-0.98f, -0.16f, 0.98f, -0.16f, 0.94f, 0.16f, -0.94f, 0.16f, fg);
+        // Wide H-tail stabilizer + prominent twin vertical fins
+        poly4(-0.56f, 0.66f, 0.56f, 0.66f, 0.56f, 0.84f, -0.56f, 0.84f, fg);
+        line(-0.56f, 0.52f, -0.56f, 0.96f, accent, lw * 1.15f);
+        line(0.56f, 0.52f, 0.56f, 0.96f, accent, lw * 1.15f);
+        break;
+    }
+    case G::Awacs: {
+        // Swept jet airframe with unmistakable contrasting overhead rotodome radar disc + top emission arc
+        poly3(0.0f, -0.84f, 0.15f, -0.40f, -0.15f, -0.40f, fg);
+        poly4(-0.14f, -0.42f, 0.14f, -0.42f, 0.11f, 0.88f, -0.11f, 0.88f, fg);
+        poly4(-0.12f, -0.12f, -0.96f, 0.24f, -0.90f, 0.38f, -0.12f, 0.18f, fg);
+        poly4(0.12f, -0.12f, 0.96f, 0.24f, 0.90f, 0.38f, 0.12f, 0.18f, fg);
+        poly4(-0.10f, 0.64f, -0.44f, 0.86f, -0.38f, 0.96f, -0.10f, 0.82f, fg);
+        poly4(0.10f, 0.64f, 0.44f, 0.86f, 0.38f, 0.96f, 0.10f, 0.82f, fg);
+        // Prominent rotodome radar disc over mid-fuselage
+        const ImVec2 dome = P(0.0f, 0.10f);
+        dl->AddCircleFilled(dome, 0.44f * r, darkCut, 16);
+        dl->AddCircleFilled(dome, 0.34f * r, accent, 16);
+        line(-0.22f, 0.10f, 0.22f, 0.10f, darkCut, lw);
+        // Overhead radar sweep arc
+        drawArc(0.0f, -0.10f, 0.92f, -2.35f, -0.79f, accent, thin, 10);
+        break;
+    }
+    case G::Bomber: {
+        // Long-body heavy strategic bomber with wide swept wings and 4 distinct wing-mounted engine pods
+        poly3(0.0f, -1.00f, 0.14f, -0.58f, -0.14f, -0.58f, fg);
+        poly4(-0.13f, -0.60f, 0.13f, -0.60f, 0.10f, 0.94f, -0.10f, 0.94f, fg);
+        // Wide-span swept wings
+        poly4(-0.12f, -0.30f, -1.00f, 0.24f, -0.94f, 0.38f, -0.12f, 0.04f, fg);
+        poly4(0.12f, -0.30f, 1.00f, 0.24f, 0.94f, 0.38f, 0.12f, 0.04f, fg);
+        // 4 distinct under-wing engine nacelle pods (2 left, 2 right)
+        for (float px : {-0.68f, -0.38f, 0.38f, 0.68f}) {
+            const float py = -0.18f + std::abs(px) * 0.42f;
+            line(px, py - 0.20f, px, py + 0.12f, accent, lw * 1.25f);
+        }
+        // Heavy swept tailplane
+        poly4(-0.09f, 0.68f, -0.48f, 0.90f, -0.42f, 0.99f, -0.09f, 0.86f, fg);
+        poly4(0.09f, 0.68f, 0.48f, 0.90f, 0.42f, 0.99f, 0.09f, 0.86f, fg);
+        break;
+    }
+    case G::Transport: {
+        // Sturdy wide cargo fuselage + broad high wings + prominent T-tail
+        dl->AddCircleFilled(P(0.0f, -0.74f), 0.21f * r, fg, 12);
+        poly4(-0.21f, -0.74f, 0.21f, -0.74f, 0.16f, 0.78f, -0.16f, 0.78f, fg);
+        // High broad cargo wings (mildly tapered)
+        poly4(-0.98f, -0.18f, 0.98f, -0.18f, 0.92f, 0.14f, -0.92f, 0.14f, fg);
+        // Prominent wide T-tail bar at extreme aft
+        poly4(-0.54f, 0.74f, 0.54f, 0.74f, 0.48f, 0.94f, -0.48f, 0.94f, accent);
+        break;
+    }
+    case G::Tanker: {
+        // Swept airliner-class jet + unmistakable extended aft refueling boom & drogue chevron
+        poly3(0.0f, -0.96f, 0.15f, -0.58f, -0.15f, -0.58f, fg);
+        poly4(-0.15f, -0.60f, 0.15f, -0.60f, 0.12f, 0.48f, -0.12f, 0.48f, fg);
+        poly4(-0.12f, -0.26f, -0.94f, 0.14f, -0.88f, 0.28f, -0.12f, 0.02f, fg);
+        poly4(0.12f, -0.26f, 0.94f, 0.14f, 0.88f, 0.28f, 0.12f, 0.02f, fg);
+        poly4(-0.10f, 0.30f, -0.42f, 0.48f, -0.36f, 0.56f, -0.10f, 0.46f, fg);
+        poly4(0.10f, 0.30f, 0.42f, 0.48f, 0.36f, 0.56f, 0.10f, 0.46f, fg);
+        // Refueling boom + drogue basket extending aft-right
+        line(0.0f, 0.46f, 0.36f, 0.90f, accent, lw * 1.15f);
+        line(0.20f, 0.92f, 0.36f, 0.90f, accent, lw);
+        line(0.46f, 0.76f, 0.36f, 0.90f, accent, lw);
+        break;
+    }
+    case G::Recon: {
+        // Ultra-high-aspect long thin ISR glider wings + optical/ELINT sensor eye
+        poly3(0.0f, -0.94f, 0.11f, -0.50f, -0.11f, -0.50f, fg);
+        poly4(-0.10f, -0.52f, 0.10f, -0.52f, 0.08f, 0.86f, -0.08f, 0.86f, fg);
+        // Full-span razor-thin high-aspect wings
+        poly4(-1.02f, -0.14f, 1.02f, -0.14f, 1.00f, 0.04f, -1.00f, 0.04f, fg);
+        poly4(-0.34f, 0.72f, 0.34f, 0.72f, 0.30f, 0.84f, -0.30f, 0.84f, fg);
+        // Optical/ISR sensor aperture highlight
+        dl->AddCircleFilled(P(0.0f, -0.05f), 0.24f * r, darkCut, 12);
+        dl->AddCircle(P(0.0f, -0.05f), 0.22f * r, accent, 12, thin);
+        dl->AddCircleFilled(P(0.0f, -0.05f), 0.09f * r, accent, 8);
+        break;
+    }
+    case G::ElectronicWarfare: {
+        // Compact jet flanked on left & right by crisp RF jamming emission waves: (( jet ))
+        poly3(0.0f, -0.90f, 0.13f, -0.34f, -0.13f, -0.34f, fg);
+        poly4(-0.12f, -0.36f, 0.12f, -0.36f, 0.10f, 0.82f, -0.10f, 0.82f, fg);
+        poly4(-0.10f, -0.14f, -0.58f, 0.26f, -0.52f, 0.40f, -0.10f, 0.22f, fg);
+        poly4(0.10f, -0.14f, 0.58f, 0.26f, 0.52f, 0.40f, 0.10f, 0.22f, fg);
+        poly4(-0.08f, 0.58f, -0.34f, 0.80f, -0.28f, 0.90f, -0.08f, 0.76f, fg);
+        poly4(0.08f, 0.58f, 0.34f, 0.80f, 0.28f, 0.90f, 0.08f, 0.76f, fg);
+        // Flanking twin RF jamming arcs
+        const ImU32 ewCol = colour(208, 122, 255, 255);
+        drawArc(-0.42f, -0.04f, 0.38f, 2.25f, 4.03f, ewCol, thin, 8);
+        drawArc(-0.42f, -0.04f, 0.62f, 2.35f, 3.93f, ewCol, thin, 8);
+        drawArc(0.42f, -0.04f, 0.38f, -0.89f, 0.89f, ewCol, thin, 8);
+        drawArc(0.42f, -0.04f, 0.62f, -0.79f, 0.79f, ewCol, thin, 8);
+        break;
+    }
+    case G::Helicopter: {
+        // Cabin pod + slender tail boom with tail rotor + bold X-crossed main rotor blades
+        dl->AddCircleFilled(P(0.0f, -0.24f), 0.28f * r, fg, 12);
+        poly4(-0.20f, -0.18f, 0.20f, -0.18f, 0.09f, 0.34f, -0.09f, 0.34f, fg);
+        line(0.0f, 0.26f, 0.0f, 0.92f, fg, lw * 1.25f);
+        line(-0.24f, 0.86f, 0.26f, 0.86f, fg, lw);
+        // Large X-crossed main rotor blades
+        line(-0.86f, -0.82f, 0.86f, 0.42f, accent, lw * 1.25f);
+        line(0.86f, -0.82f, -0.86f, 0.42f, accent, lw * 1.25f);
+        dl->AddCircleFilled(P(0.0f, -0.20f), 0.16f * r, darkCut, 10);
+        dl->AddCircleFilled(P(0.0f, -0.20f), 0.09f * r, accent, 8);
+        break;
+    }
+    case G::Multirotor: {
+        // X-frame arms + 4 distinct corner rotor rings
+        line(-0.56f, -0.56f, 0.56f, 0.56f, fg, lw);
+        line(0.56f, -0.56f, -0.56f, 0.56f, fg, lw);
+        dl->AddCircleFilled(P(0.0f, 0.0f), 0.20f * r, fg, 10);
+        const float o = 0.58f;
+        for (float sx : {-o, o}) {
+            for (float sy : {-o, o}) {
+                dl->AddCircle(P(sx, sy), 0.33f * r, accent, 12, lw * 0.95f);
+            }
+        }
+        break;
+    }
+    case G::Uav: {
+        // Sleek pusher drone: long mid-wing + unmistakable inverted V-tail
+        poly3(0.0f, -0.92f, 0.12f, -0.44f, -0.12f, -0.44f, fg);
+        poly4(-0.11f, -0.46f, 0.11f, -0.46f, 0.09f, 0.52f, -0.09f, 0.52f, fg);
+        poly4(-0.96f, -0.06f, 0.96f, -0.06f, 0.92f, 0.12f, -0.92f, 0.12f, fg);
+        // Inverted V-tail
+        line(0.0f, 0.46f, -0.50f, 0.90f, accent, lw * 1.3f);
+        line(0.0f, 0.46f, 0.50f, 0.90f, accent, lw * 1.3f);
+        break;
+    }
+    case G::LightGa: {
+        // Light single-prop aircraft: straight high-wing + spinning horizontal nose propeller
+        poly4(-0.14f, -0.74f, 0.14f, -0.74f, 0.08f, 0.82f, -0.08f, 0.82f, fg);
+        poly4(-0.88f, -0.24f, 0.88f, -0.24f, 0.84f, 0.04f, -0.84f, 0.04f, fg);
+        poly4(-0.38f, 0.68f, 0.38f, 0.68f, 0.34f, 0.84f, -0.34f, 0.84f, fg);
+        // Spinning nose propeller bar
+        line(-0.44f, -0.90f, 0.44f, -0.90f, accent, lw * 1.25f);
+        dl->AddCircleFilled(P(0.0f, -0.86f), 0.11f * r, fg, 8);
+        break;
+    }
+    case G::Missile: {
+        // 45-deg angled sleek guided missile: ogive nosecone + tube + swept cruciform tail fins + motor spark
+        const ImVec2 nose[3] = {P(0.92f, -0.92f), P(0.60f, -0.28f), P(0.28f, -0.60f)};
+        dl->AddTriangleFilled(nose[0], nose[1], nose[2], fg);
+        const ImVec2 body[4] = {P(0.28f, -0.60f), P(0.60f, -0.28f), P(-0.36f, 0.68f), P(-0.68f, 0.36f)};
+        dl->AddConvexPolyFilled(body, 4, fg);
+        // Swept tail fins
+        poly3(-0.30f, 0.30f, -0.86f, 0.44f, -0.56f, 0.56f, accent);
+        poly3(-0.30f, 0.30f, -0.44f, 0.86f, -0.56f, 0.56f, accent);
+        // Hot motor exhaust chevron
+        line(-0.68f, 0.68f, -0.94f, 0.94f, colour(255, 168, 52, 255), lw * 1.2f);
+        break;
+    }
+    case G::BombStore: {
+        // 45-deg angled munition / bomb body with boxy stabilizer tail shroud
+        const ImVec2 tip[3] = {P(0.76f, -0.76f), P(0.46f, -0.08f), P(0.08f, -0.46f)};
+        dl->AddTriangleFilled(tip[0], tip[1], tip[2], fg);
+        const ImVec2 casing[4] = {P(0.08f, -0.46f), P(0.46f, -0.08f), P(-0.18f, 0.56f), P(-0.56f, 0.18f)};
+        dl->AddConvexPolyFilled(casing, 4, fg);
+        line(-0.66f, 0.24f, -0.24f, 0.66f, accent, lw * 1.2f);
+        line(-0.84f, 0.42f, -0.42f, 0.84f, accent, lw * 1.2f);
+        line(-0.66f, 0.24f, -0.84f, 0.42f, accent, lw);
+        line(-0.24f, 0.66f, -0.42f, 0.84f, accent, lw);
+        break;
+    }
+    case G::RadarTrack: {
+        // Crisp radar scan sector wedge + inner range arc + confirmed target blip
+        const ImVec2 apex = P(0.0f, 0.84f);
+        const ImVec2 leftRim = P(-0.84f, -0.42f);
+        const ImVec2 rightRim = P(0.84f, -0.42f);
+        dl->AddLine(apex, leftRim, accent, lw);
+        dl->AddLine(apex, rightRim, accent, lw);
+        drawArc(0.0f, 0.84f, 1.48f, -2.14f, -1.00f, accent, lw, 12);
+        drawArc(0.0f, 0.84f, 0.90f, -2.12f, -1.02f, colour(255, 210, 96, 150), thin, 10);
+        // Target blip inside scan cone
+        dl->AddCircleFilled(P(0.18f, -0.20f), 0.24f * r, fg, 10);
+        break;
+    }
+    case G::RadarLock: {
+        // Bold 4-corner STT target-designator lock brackets + precision reticle + hot center
+        const float b = 0.88f, arm = 0.44f;
+        // Top-left
+        line(-b, -b, -b + arm, -b, accent, lw * 1.2f);
+        line(-b, -b, -b, -b + arm, accent, lw * 1.2f);
+        // Top-right
+        line(b, -b, b - arm, -b, accent, lw * 1.2f);
+        line(b, -b, b, -b + arm, accent, lw * 1.2f);
+        // Bottom-left
+        line(-b, b, -b + arm, b, accent, lw * 1.2f);
+        line(-b, b, -b, b - arm, accent, lw * 1.2f);
+        // Bottom-right
+        line(b, b, b - arm, b, accent, lw * 1.2f);
+        line(b, b, b, b - arm, accent, lw * 1.2f);
+        // Center diamond + hot lock dot
+        const ImVec2 d[4] = {P(0.0f, -0.42f), P(0.42f, 0.0f), P(0.0f, 0.42f), P(-0.42f, 0.0f)};
+        dl->AddPolyline(d, 4, fg, ImDrawFlags_Closed, thin);
+        dl->AddCircleFilled(P(0.0f, 0.0f), 0.18f * r, accent, 8);
+        break;
+    }
+    case G::RadarEcho: {
+        // Unconfirmed raw radar echo / chaff return: concentric broken pulse waves around hollow dot
+        dl->AddCircle(P(0.0f, 0.0f), 0.28f * r, fg, 12, lw);
+        drawArc(0.0f, 0.0f, 0.62f, -0.75f, 0.75f, accent, thin, 8);
+        drawArc(0.0f, 0.0f, 0.62f, 2.39f, 3.89f, accent, thin, 8);
+        drawArc(0.0f, 0.0f, 0.94f, -0.58f, 0.58f, accent, thin, 8);
+        drawArc(0.0f, 0.0f, 0.94f, 2.56f, 3.72f, accent, thin, 8);
+        break;
+    }
+    case G::LinkTrack: {
+        // Datalink / Link 16 track: clean hollow diamond node flanked by twin network signal arcs
+        const ImVec2 d[4] = {P(0.0f, -0.56f), P(0.50f, 0.0f), P(0.0f, 0.56f), P(-0.50f, 0.0f)};
+        dl->AddPolyline(d, 4, fg, ImDrawFlags_Closed, lw);
+        dl->AddCircleFilled(P(0.0f, 0.0f), 0.16f * r, accent, 8);
+        drawArc(-0.34f, 0.0f, 0.56f, 2.30f, 3.98f, accent, thin, 8);
+        drawArc(0.34f, 0.0f, 0.56f, -0.84f, 0.84f, accent, thin, 8);
+        break;
+    }
+    case G::FusedTrack: {
+        // Multi-sensor fused track: double precision ring + 4 cardinal ticks + core
+        dl->AddCircle(P(0.0f, 0.0f), 0.72f * r, accent, 16, lw);
+        dl->AddCircleFilled(P(0.0f, 0.0f), 0.24f * r, fg, 10);
+        line(0.0f, -1.00f, 0.0f, -0.62f, fg, lw);
+        line(0.0f, 0.62f, 0.0f, 1.00f, fg, lw);
+        line(-1.00f, 0.0f, -0.62f, 0.0f, fg, lw);
+        line(0.62f, 0.0f, 1.00f, 0.0f, fg, lw);
+        break;
+    }
+    case G::Auto:
+    default: {
+        dl->AddCircleFilled(P(0.0f, 0.0f), r * 0.58f, fg, 12);
+        break;
+    }
     }
 }
 
+ImU32 glyphAccentFor(MonitorGui::LabelGlyph glyph, std::uint8_t iconKind, int severity, bool selected) noexcept {
+    using G = MonitorGui::LabelGlyph;
+    if (severity == 1) return colour(26, 20, 0, 255);
+    const G g = resolveGlyph(glyph, iconKind);
+    switch (g) {
+    case G::RadarLock:  return colour(255, 92, 82, 255);
+    case G::RadarTrack: return colour(255, 206, 74, 255);
+    case G::RadarEcho:  return colour(216, 198, 136, 240);
+    case G::LinkTrack:  return colour(76, 242, 186, 255);
+    case G::FusedTrack: return colour(96, 218, 255, 255);
+    case G::Missile:
+    case G::BombStore:  return colour(255, 210, 78, 255);
+    case G::Awacs:      return colour(82, 224, 255, 255);
+    case G::Tanker:     return colour(94, 232, 178, 255);
+    case G::Recon:      return colour(132, 224, 255, 255);
+    case G::ElectronicWarfare: return colour(208, 122, 255, 255);
+    default: break;
+    }
+    if (selected) return colour(255, 236, 168, 255);
+    if (iconKind == 1u) return colour(92, 198, 255, 255);
+    if (iconKind == 2u) return colour(255, 118, 114, 255);
+    return colour(198, 214, 232, 255);
+}
+
+std::uint8_t inferListIconKind(const MonitorGui::VehicleMeta& v, MonitorGui::LabelGlyph g) noexcept {
+    using G = MonitorGui::LabelGlyph;
+    if (g == G::Missile || g == G::BombStore) return 3u;
+    std::string lo;
+    lo.reserve(v.name.size());
+    for (char ch : v.name) lo.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    if (lo.find("red") != std::string::npos || lo.find("bandit") != std::string::npos ||
+        lo.find("hostile") != std::string::npos || lo.find("opfor") != std::string::npos ||
+        lo.find("enemy") != std::string::npos || lo.find("flanker") != std::string::npos ||
+        lo.find("fulcrum") != std::string::npos || lo.find("aggressor") != std::string::npos ||
+        lo.find("su27") != std::string::npos || lo.find("su30") != std::string::npos ||
+        lo.find("su35") != std::string::npos || lo.find("su57") != std::string::npos ||
+        lo.find("su25") != std::string::npos || lo.find("mig29") != std::string::npos ||
+        lo.find("j10") != std::string::npos || lo.find("j11") != std::string::npos ||
+        lo.find("j16") != std::string::npos || lo.find("j20") != std::string::npos ||
+        lo.find("h6k") != std::string::npos) {
+        return 2u;
+    }
+    if (lo.find("blue") != std::string::npos || lo.find("viper") != std::string::npos ||
+        lo.find("eagle") != std::string::npos || lo.find("raptor") != std::string::npos ||
+        lo.find("hornet") != std::string::npos || lo.find("lightning") != std::string::npos ||
+        lo.find("friendly") != std::string::npos || lo.find("allied") != std::string::npos ||
+        lo.find("awacs") != std::string::npos || lo.find("hawk") != std::string::npos ||
+        lo.find("sentry") != std::string::npos || lo.find("wedgetail") != std::string::npos ||
+        lo.find("f15") != std::string::npos || lo.find("f16") != std::string::npos ||
+        lo.find("f18") != std::string::npos || lo.find("f22") != std::string::npos ||
+        lo.find("f35") != std::string::npos || lo.find("a10") != std::string::npos ||
+        lo.find("b52") != std::string::npos || lo.find("e3g") != std::string::npos ||
+        lo.find("e7a") != std::string::npos) {
+        return 1u;
+    }
+    return 0u;
+}
+
 } // namespace
+
+MonitorGui::LabelGlyph MonitorGui::classifyVehicleGlyph(std::string_view type, std::string_view name) noexcept {
+    if (const LabelGlyph byType = classifyNormalized(normalizeToken(type)); byType != LabelGlyph::Auto) {
+        return byType;
+    }
+    return classifyNormalized(normalizeToken(name));
+}
 
 MonitorGui::MonitorGui(std::shared_ptr<ViewerControls> controls, std::string aircraft)
     : controls_(std::move(controls)), aircraft_(std::move(aircraft)) {}
@@ -177,21 +623,38 @@ void MonitorGui::drawLabels() const {
     std::vector<Box> placedEdge = dockBoxes;
     placedEdge.reserve(dockBoxes.size() + labels_.size());
 
-    auto badgeColors = [](const Label& l, ImU32& bg, ImU32& border, ImU32& fg) {
+    auto badgeColors = [](const Label& l, ImU32& bg, ImU32& border, ImU32& fg, ImU32& accent) {
+        const LabelGlyph g = resolveGlyph(l.glyph, l.iconKind);
+        const bool isLock = (g == LabelGlyph::RadarLock);
+        const bool isLink = (g == LabelGlyph::LinkTrack);
+        const bool isFused = (g == LabelGlyph::FusedTrack);
+        const bool isEcho = (g == LabelGlyph::RadarEcho);
+        const bool isWpn = (g == LabelGlyph::Missile || g == LabelGlyph::BombStore || l.iconKind == 3u);
+
         bg = l.severity >= 2 ? colour(196, 40, 36, 240)
            : l.severity == 1 ? colour(228, 166, 28, 240)
-           : l.selected      ? colour(208, 118, 18, 238)
+           : l.selected      ? colour(198, 114, 18, 238)
+           : isLock          ? colour(62, 18, 24, 232)
+           : isLink          ? colour(16, 42, 38, 226)
+           : isFused         ? colour(16, 36, 54, 226)
+           : isEcho          ? colour(24, 28, 38, 212)
            : l.iconKind == 4 ? colour(24, 34, 52, 224)
+           : isWpn           ? colour(46, 34, 14, 230)
            : l.iconKind == 2 ? colour(112, 24, 30, 224)
            : l.iconKind == 1 ? colour(16, 36, 62, 224)
                              : colour(22, 29, 42, 222);
         border = l.selected      ? colour(255, 232, 162, 245)
+               : isLock          ? colour(255, 92, 84, 242)
+               : isLink          ? colour(76, 238, 184, 230)
+               : isFused         ? colour(92, 214, 255, 230)
+               : isEcho          ? colour(216, 194, 128, 195)
                : l.iconKind == 4 ? colour(252, 188, 66, 230)
+               : isWpn           ? colour(250, 198, 72, 232)
                : l.iconKind == 2 ? colour(248, 108, 104, 220)
                : l.iconKind == 1 ? colour(74, 188, 255, 220)
-               : l.iconKind == 3 ? colour(250, 198, 72, 220)
                                  : colour(128, 152, 180, 165);
         fg = (l.severity == 1) ? colour(18, 14, 0, 255) : colour(246, 250, 255, 255);
+        accent = glyphAccentFor(l.glyph, l.iconKind, l.severity, l.selected);
     };
 
     const float padEdge = 16.0f * k;
@@ -201,16 +664,16 @@ void MonitorGui::drawLabels() const {
     const float safeB = std::max(safeT + 60.0f, h - padEdge);
 
     for (const Label& l : labels_) {
-        ImU32 bg = 0, border = 0, fg = 0;
-        badgeColors(l, bg, border, fg);
+        ImU32 bg = 0, border = 0, fg = 0, accent = 0;
+        badgeColors(l, bg, border, fg, accent);
 
         if (!l.offscreen) {
             const ImVec2 size = ImGui::CalcTextSize(l.text.c_str());
-            const float iconSpace = 14.0f * k;
+            const float iconSpace = 20.0f * k;
             const float padX = 6.0f * k;
             const float padY = 2.5f * k;
             const float boxW = iconSpace + size.x + padX * 2.0f;
-            const float boxH = size.y + padY * 2.0f;
+            const float boxH = std::max(size.y + padY * 2.0f, 17.5f * k);
             const ImVec2 lo(l.x + 10.0f * k, l.y - boxH * 0.5f);
             const ImVec2 hi(lo.x + boxW, lo.y + boxH);
 
@@ -218,8 +681,8 @@ void MonitorGui::drawLabels() const {
             dl->AddRect(lo, hi, border, 3.5f * k, 0, (l.selected ? 1.5f : 1.0f) * k);
             dl->AddLine(ImVec2(l.x, l.y), ImVec2(lo.x, l.y), border, 1.3f * k);
 
-            drawIffBadgeGlyph(dl, lo.x + padX + 4.5f * k, l.y, 4.2f * k, l.iconKind, fg, k);
-            dl->AddText(ImVec2(lo.x + padX + iconSpace, lo.y + padY), fg, l.text.c_str());
+            drawTacticalGlyph(dl, lo.x + padX + 7.2f * k, l.y, 6.6f * k, l.glyph, l.iconKind, fg, accent, k);
+            dl->AddText(ImVec2(lo.x + padX + iconSpace, lo.y + (boxH - size.y) * 0.5f), fg, l.text.c_str());
             continue;
         }
 
@@ -233,11 +696,11 @@ void MonitorGui::drawLabels() const {
         }
 
         const ImVec2 size = ImGui::CalcTextSize(edgeText.c_str());
-        const float iconSpace = 13.0f * k;
+        const float iconSpace = 19.0f * k;
         const float padX = 6.0f * k;
         const float padY = 3.0f * k;
         const float boxW = iconSpace + size.x + padX * 2.0f;
-        const float boxH = size.y + padY * 2.0f;
+        const float boxH = std::max(size.y + padY * 2.0f, 17.5f * k);
         const float arrowR = 9.0f * k;
 
         const float dx = (std::hypot(l.dirX, l.dirY) > 1e-4f) ? l.dirX : 0.0f;
@@ -306,8 +769,8 @@ void MonitorGui::drawLabels() const {
         const ImVec2 w1(bcx + dx * baseDist - nx * halfWing, bcy + dy * baseDist - ny * halfWing);
         dl->AddTriangleFilled(tip, w0, w1, border);
 
-        drawIffBadgeGlyph(dl, lo.x + padX + 4.5f * k, bcy, 4.0f * k, l.iconKind, fg, k);
-        dl->AddText(ImVec2(lo.x + padX + iconSpace, lo.y + padY), fg, edgeText.c_str());
+        drawTacticalGlyph(dl, lo.x + padX + 6.8f * k, bcy, 6.2f * k, l.glyph, l.iconKind, fg, accent, k);
+        dl->AddText(ImVec2(lo.x + padX + iconSpace, lo.y + (boxH - size.y) * 0.5f), fg, edgeText.c_str());
     }
 }
 
@@ -381,12 +844,19 @@ void MonitorGui::drawMonitor() const {
         const char* curName = (meta && !meta->name.empty()) ? meta->name.c_str() : "载具";
 
         drawVerticalHairline(s);
-        char focusBtn[96];
-        std::snprintf(focusBtn, sizeof focusBtn, "◆ %s ▼###focus_btn", curName);
+        const LabelGlyph curGlyph = meta ? classifyVehicleGlyph(meta->type, meta->name) : LabelGlyph::Auto;
+        const std::uint8_t curIk = meta ? inferListIconKind(*meta, curGlyph) : 0u;
+        const ImVec2 btnPos = ImGui::GetCursorScreenPos();
+        const float btnFh = ImGui::GetFrameHeight();
+        char focusBtn[112];
+        std::snprintf(focusBtn, sizeof focusBtn, "     %s ▼###focus_btn", curName);
         ImGui::PushStyleColor(ImGuiCol_Button, tint(0.42f, 0.28f, 0.08f, 0.72f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(0.56f, 0.36f, 0.10f, 0.88f));
         if (ImGui::Button(focusBtn)) ImGui::OpenPopup("focus_vehicle_popup");
         ImGui::PopStyleColor(2);
+        drawTacticalGlyph(ImGui::GetWindowDrawList(), btnPos.x + 14.0f * s, btnPos.y + btnFh * 0.5f,
+                          5.6f * s, curGlyph, curIk, colour(255, 250, 238, 255),
+                          glyphAccentFor(curGlyph, curIk, 0, true), s);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("点击直接切换聚焦载具（或按 Tab 轮切）");
 
         if (ImGui::BeginPopup("focus_vehicle_popup")) {
@@ -395,18 +865,28 @@ void MonitorGui::drawMonitor() const {
             for (int i = 0; i < nVeh; ++i) {
                 const bool hasMeta = static_cast<std::size_t>(i) < vehicles_.size();
                 if (hasMeta && !vehicles_[static_cast<std::size_t>(i)].alive) continue;
-                char rowLabel[128];
+                const LabelGlyph g = hasMeta
+                    ? classifyVehicleGlyph(vehicles_[static_cast<std::size_t>(i)].type, vehicles_[static_cast<std::size_t>(i)].name)
+                    : LabelGlyph::Auto;
+                const std::uint8_t ik = hasMeta ? inferListIconKind(vehicles_[static_cast<std::size_t>(i)], g) : 0u;
+                const ImVec2 rowPos = ImGui::GetCursorScreenPos();
+                const float rowH = ImGui::GetTextLineHeight();
+                char rowLabel[144];
                 const char* nm = (hasMeta && !vehicles_[static_cast<std::size_t>(i)].name.empty())
                                      ? vehicles_[static_cast<std::size_t>(i)].name.c_str()
                                      : "载具";
                 const char* tp = (hasMeta && !vehicles_[static_cast<std::size_t>(i)].type.empty())
                                      ? vehicles_[static_cast<std::size_t>(i)].type.c_str()
                                      : "";
-                std::snprintf(rowLabel, sizeof rowLabel, "%s  [%s]###foc_%d", nm, tp, i);
+                std::snprintf(rowLabel, sizeof rowLabel, "     %s  [%s]###foc_%d", nm, tp, i);
                 if (ImGui::Selectable(rowLabel, i == sel)) {
                     controls_->selectedVehicle.store(i, std::memory_order_relaxed);
                     controls_->focusJumpRequested.store(true, std::memory_order_relaxed);
                 }
+                const ImU32 fgCol = colour(242, 247, 255, 255);
+                const ImU32 accCol = glyphAccentFor(g, ik, 0, i == sel);
+                drawTacticalGlyph(ImGui::GetWindowDrawList(), rowPos.x + 8.0f * s, rowPos.y + rowH * 0.5f,
+                                  5.8f * s, g, ik, fgCol, accCol, s);
             }
             ImGui::EndPopup();
         }
@@ -613,7 +1093,7 @@ void MonitorGui::drawMonitor() const {
                 else mask &= ~bit;
             }
         };
-        toggleBit("雷达立体走廊与烧穿", kOverlayRadar, colour(56, 184, 255, 255));
+        toggleBit("雷达走廊 / 导弹导引头与烧穿", kOverlayRadar, colour(56, 184, 255, 255));
         toggleBit("电子干扰锥 (EA)", kOverlayJammer, colour(198, 96, 252, 255));
         toggleBit("电子侦察与误差椭球", kOverlayEsm, colour(252, 206, 56, 255));
         toggleBit("武器射程门 (DLZ/LCOS)", kOverlayWeapons, colour(50, 224, 132, 255));
@@ -927,15 +1407,24 @@ void MonitorGui::drawVehicleList() const {
 
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
+            const ImVec2 cellPos = ImGui::GetCursorScreenPos();
+            const float cellH = ImGui::GetTextLineHeight();
+            const bool hasMeta = i < vehicles_.size();
+            const LabelGlyph rowGlyph = hasMeta ? classifyVehicleGlyph(vehicles_[i].type, vehicles_[i].name) : LabelGlyph::Auto;
+            const std::uint8_t rowIk = hasMeta ? inferListIconKind(vehicles_[i], rowGlyph) : 0u;
             char label[80];
-            if (i < vehicles_.size() && !vehicles_[i].name.empty()) std::snprintf(label, sizeof label, "%s", vehicles_[i].name.c_str());
+            if (hasMeta && !vehicles_[i].name.empty()) std::snprintf(label, sizeof label, "%s", vehicles_[i].name.c_str());
             else std::snprintf(label, sizeof label, "v%zu", i);
-            char selectableId[96];
-            std::snprintf(selectableId, sizeof selectableId, "%s##veh_%zu", label, i);
+            char selectableId[112];
+            std::snprintf(selectableId, sizeof selectableId, "     %s##veh_%zu", label, i);
             if (ImGui::Selectable(selectableId, isSelected, ImGuiSelectableFlags_SpanAllColumns)) {
                 controls_->selectedVehicle.store(static_cast<int>(i), std::memory_order_relaxed);
                 controls_->focusJumpRequested.store(true, std::memory_order_relaxed);
             }
+            const float iconScale = l.scale * l.panelScale;
+            drawTacticalGlyph(ImGui::GetWindowDrawList(), cellPos.x + 7.5f * iconScale, cellPos.y + cellH * 0.5f,
+                              5.5f * iconScale, rowGlyph, rowIk, colour(242, 247, 255, 255),
+                              glyphAccentFor(rowGlyph, rowIk, level, isSelected), iconScale);
             if (level) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1,
                                               level >= 2 ? colour(165, 32, 32, 100) : colour(180, 130, 20, 85));
 

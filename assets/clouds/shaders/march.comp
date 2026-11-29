@@ -364,6 +364,7 @@ vec4 marchClouds(
   const float rayStartTexelsPerPixel,
   out float frontDepth,
   out float lightDepth,
+  out float halfDepth,
   out ivec3 sampleCount
 ) {
   vec3 radianceIntegral = vec3(0.0);
@@ -371,6 +372,7 @@ vec4 marchClouds(
   float weightedDistanceSum = 0.0;
   float transmittanceSum = 0.0;
   float lightDistanceSum = 0.0, lightSum = 0.0; // fsim
+  halfDepth = -1.0; // fsim: distance where cumulative opacity crosses 50% (immune to thin high cirrus over dense cumulus)
 
   // Hoist the 5 multiple-scattering phase octaves once per ray (cosTheta is constant along the ray; VIS-M12b).
   float octavePhase[5];
@@ -530,7 +532,14 @@ vec4 marchClouds(
       float added = transmittanceIntegral * (1.0 - transmittance);
       lightDistanceSum += rayDistance * added;
       lightSum += added;
+      float prevTransmittance = transmittanceIntegral;
       transmittanceIntegral *= transmittance;
+      if (halfDepth < 0.0 && transmittanceIntegral <= 0.5 && (height < shadowTopHeight || media.extinction > 0.0025)) {
+        float frac = (prevTransmittance > transmittanceIntegral)
+          ? clamp((prevTransmittance - 0.5) / (prevTransmittance - transmittanceIntegral), 0.0, 1.0)
+          : 0.0;
+        halfDepth = rayDistance + frac * stepNow;
+      }
 
       // Aerial perspective affecting clouds
       // See 5.9.1 in https://media.contentapi.ea.com/content/dam/eacom/frostbite/files/s2016-pbs-frostbite-sky-clouds-new.pdf
@@ -550,6 +559,7 @@ vec4 marchClouds(
   // The final product of 5.9.1 and we'll evaluate this in aerial perspective.
   frontDepth = transmittanceSum > 0.0 ? weightedDistanceSum / transmittanceSum : -1.0;
   lightDepth = lightSum > 0.0 ? lightDistanceSum / lightSum : frontDepth;
+  if (halfDepth < 0.0) halfDepth = lightDepth;
 
   return vec4(radianceIntegral, remapClamped(transmittanceIntegral, 1.0, minTransmittance));
 }
@@ -703,7 +713,7 @@ void main() {
     float mipLevel = getMipLevel(uvDx * localWeatherRepeat, uvDy * localWeatherRepeat) * mipLevelScale;
     mipLevel = mix(0.0, mipLevel, min(1.0, 0.2 * cameraHeight / maxHeight));
 
-    float marchedFrontDepth = -1.0, marchedLightDepth = -1.0;
+    float marchedFrontDepth = -1.0, marchedLightDepth = -1.0, marchedHalfDepth = -1.0;
     ivec3 sampleCount = ivec3(0);
     if (lowResBlend < 1.0) { // fsim
       color = marchClouds(
@@ -715,6 +725,7 @@ void main() {
         pow(2.0, mipLevel),
         marchedFrontDepth,
         marchedLightDepth,
+        marchedHalfDepth,
         sampleCount
       );
     }
@@ -722,22 +733,26 @@ void main() {
     // Front depth will be -1.0 when no samples are accumulated.
     hitClouds = marchedFrontDepth >= 0.0;
     if (hitClouds) {
-      frontDepth = rayNearFar.x + marchedFrontDepth;
+      // fsim: use optical centroid for aerial perspective and 50%-opacity depth (falling back to optical centroid)
+      // for scene depth sorting so faint high-altitude cirrus never pulls a dense lower cumulus deck in front of
+      // aircraft, contrails, or 3-D tactical overlays flying above the cumulus tops.
+      float opticalDepth = (marchedLightDepth >= 0.0) ? (rayNearFar.x + marchedLightDepth) : (rayNearFar.x + marchedFrontDepth);
+      frontDepth = (marchedHalfDepth >= 0.0) ? (rayNearFar.x + marchedHalfDepth) : opticalDepth;
 
       // Apply aerial perspective.
-      vec3 frontPosition = cameraPosition + frontDepth * rayDirection;
+      vec3 frontPosition = cameraPosition + opticalDepth * rayDirection;
       applyAerialPerspective(cameraPosition, frontPosition, shadowLength, color);
 
       // Velocity for temporal resolution. fsim: of where the light comes from - the cover each step adds - not of
       // takram's front depth (each step weighted by the light left after it): through a thin layer, the cirrus,
       // over a dense one, that sat in the thin one the ray crosses with nearly all its light, and the dense layer -
       // most of what the pixel shows - was carried with the thin one's parallax: as the camera moved it trailed
-      vec3 frontPositionWorld = ecefToWorld(cameraPosition + (rayNearFar.x + marchedLightDepth) * rayDirection);
+      vec3 frontPositionWorld = ecefToWorld(cameraPosition + opticalDepth * rayDirection);
       vec4 prevClip = reprojectionMatrix * vec4(frontPositionWorld, 1.0);
       prevClip /= prevClip.w;
       vec2 prevUv = prevClip.xy * 0.5 + 0.5;
       vec2 velocity = vUv - prevUv;
-      depthVelocity = vec3(rayNearFar.x + marchedLightDepth, velocity); // (fsim: the resolve takes the nearest of these)
+      depthVelocity = vec3(opticalDepth, velocity); // (fsim: the resolve takes the nearest of these)
     }
 
     // fsim: Skybolt's far clouds: the global map's cover where the ray enters the layers, lit as a layer
@@ -758,14 +773,20 @@ void main() {
       vec3 sunIrradiance = GetSunAndSkyScalarIrradiance(rayOrigin * METER_TO_LENGTH_UNIT, sunDirection, skyIrradiance);
       vec3 lowRes = (sunIrradiance + skyIrradiance) * alpha * RECIPROCAL_PI4;
       lowRes = mix(lowRes, vec3(length(lowRes)), 0.15) * 1.3;
-      color = mix(color, vec4(lowRes, alpha * 1.3), min(1.0, lowResBlend));
+      float blendT = min(1.0, lowResBlend);
+      color = mix(color, vec4(lowRes, alpha * 1.3), blendT);
       color.a = min(color.a, 1.0);
+      // Far global clouds sit near the horizon, never at cameraNear (0.01 m) when the camera is inside [minHeight, maxHeight].
+      float farCloudDepth = (cameraHeight < maxHeight) ? max(rayNearFar.x, 120000.0) : rayNearFar.x;
       if (!hitClouds && color.a > 0.0) {
         hitClouds = true;
-        frontDepth = rayNearFar.x;
-        vec4 prevClip = reprojectionMatrix * vec4(ecefToWorld(rayOrigin), 1.0);
+        frontDepth = farCloudDepth;
+        vec3 farPos = cameraPosition + farCloudDepth * rayDirection;
+        vec4 prevClip = reprojectionMatrix * vec4(ecefToWorld(farPos), 1.0);
         prevClip /= prevClip.w;
         depthVelocity = vec3(frontDepth, vUv - (prevClip.xy * 0.5 + 0.5));
+      } else if (hitClouds && blendT > 0.0) {
+        frontDepth = mix(frontDepth, farCloudDepth, blendT);
       }
     }
   }

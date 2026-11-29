@@ -43,6 +43,13 @@ public:
     /// Last frame's overlay CPU annotation time (ms) for --stats reporting (0.0 when OFF).
     double lastDrawMs() const noexcept { return lastDrawMs_; }
 
+    /// Reset label hysteresis and cached overlay state (call on replay loop, seek, or world reset).
+    void clear() noexcept {
+        hasFrame_ = false;
+        hasPrevCam_ = false;
+        labelStates_.clear();
+    }
+
     struct PlacedBox {
         float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
     };

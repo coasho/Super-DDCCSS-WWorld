@@ -22,8 +22,9 @@
 #include "core/raySphereIntersection.glsl"
 
 layout(set = 0, binding = 9) uniform sampler2DArray shadowBuffer;    // the clouds' shadow map, this frame's
-layout(set = 0, binding = 15) uniform sampler2D colorBuffer;        // full size: the resolve's
-layout(set = 0, binding = 16) uniform sampler2D depthVelocityBuffer; // low-res: w where the cloud starts
+layout(set = 0, binding = 14) uniform sampler2D lowColorBuffer;      // low-res: this frame's marched cloud alpha
+layout(set = 0, binding = 15) uniform sampler2D colorBuffer;         // full size: the resolve's
+layout(set = 0, binding = 16) uniform sampler2D depthVelocityBuffer; // low-res: w where the cloud occludes
 layout(location = 0) out vec4 outColor;
 
 const float exposure = 10.0;
@@ -63,17 +64,17 @@ float depthAt(const float distance) {
   return clamp(clip.z / clip.w, 1e-12, 1.0);
 }
 
-// where the cloud starts: the nearest of the four low-res texels round the fragment (a blend with a texel that has
-// no cloud would put the edge behind the terrain)
 // Where the pixel's ray enters the cloud layers from outside them (m; 1e30 if it misses them, or the eye is inside them:
 // then it would be 0, and cloud drawn in front of everything - an aircraft flown among the layers, at 0.65 - 8 km, was
 // stippled with the cloud behind it wherever its pixel's rays missed): no nearer than that is cloud.
-float layersEntry() {
+float layersEntry(const float resolvedAlpha) {
   vec4 h = P_inverseProjection * vec4(screenUv() * 2.0 - 1.0, 1.0, 1.0);
   vec3 direction = normalize(mat3(P_inverseView) * normalize(h.xyz / h.w));
   vec3 origin = P_camera.xyz + altitudeCorrection;
   float r = length(origin), b = dot(origin, direction);
-  float bottom = bottomRadius + minHeight, top = bottomRadius + maxHeight;
+  // Dense clouds (c.a > 0.20) belong to the cumulus/stratus deck below shadowTopHeight rather than the thin high cirrus shell.
+  float topH = (resolvedAlpha > 0.20) ? shadowTopHeight : maxHeight;
+  float bottom = bottomRadius + minHeight, top = bottomRadius + topH;
   if (r >= bottom && r <= top) return 1e30;
   if (r < bottom) { // below: up through the lower sphere
     return -b + sqrt(max(b * b - (r * r - bottom * bottom), 0.0));
@@ -83,25 +84,61 @@ float layersEntry() {
   return -b - sqrt(disc);
 }
 
-float cloudStart() {
+float cloudStart(const float resolvedAlpha, const bool opaqueOnly) {
   vec2 at = screenUv() * P_screen.xy / 4.0 - 0.5;
   ivec2 base = ivec2(floor(at));
-  float front = 1e30;
+  vec2 f = clamp(at - vec2(base), 0.0, 1.0);
+  // Opacity-weighted depth over the low-res footprint: empty sky texels (a == 0) contribute zero weight, and
+  // faint cirrus-only neighbors (a << resolvedAlpha) cannot hijack a dense cumulus cloud's depth via min().
+  float minAlpha = opaqueOnly ? 0.35 : max(1e-4, resolvedAlpha * 0.20);
+  float wSum = 0.0, dSum = 0.0;
   for (int k = 0; k < 4; ++k) {
-    ivec2 texel = clamp(base + ivec2(k & 1, k >> 1), ivec2(0), ivec2(P_screen.zw) - 1);
-    front = min(front, texelFetch(depthVelocityBuffer, texel, 0).w);
-  }
-  // fsim: none of the four rays round it found cloud this frame (one ray a texel, jittered: in thin cloud all four
-  // can miss) while the resolve, drawing on the frames before, has cloud here: the rays round those, then where the
-  // ray enters the layers. Dropping the pixel cut 4 x 4 holes in thin cloud and stepped its edges on the low-res grid,
-  // differently every frame - the edges crawled.
-  if (front > 1e8) {
-    for (int k = 0; k < 16; ++k) {
-      ivec2 texel = clamp(base + ivec2(k & 3, k >> 2) - 1, ivec2(0), ivec2(P_screen.zw) - 1);
-      front = min(front, texelFetch(depthVelocityBuffer, texel, 0).w);
+    ivec2 off = ivec2(k & 1, k >> 1);
+    ivec2 texel = clamp(base + off, ivec2(0), ivec2(P_screen.zw) - 1);
+    float d = texelFetch(depthVelocityBuffer, texel, 0).w;
+    float a = texelFetch(lowColorBuffer, texel, 0).a;
+    if (d < 1e8 && a >= minAlpha) {
+      float bx = (off.x == 0) ? (1.0 - f.x) : f.x;
+      float by = (off.y == 0) ? (1.0 - f.y) : f.y;
+      float w = max(bx * by, 0.02) * a * a;
+      dSum += d * w;
+      wSum += w;
     }
   }
-  if (front > 1e8) front = layersEntry(); // (and with none, the pixel is dropped as before)
+  // fsim: none of the four rays round it found comparable cloud this frame (one ray a texel, jittered: in thin cloud
+  // or fast edges all four can miss) while the resolve, drawing on previous frames, has cloud here: widen to 4 x 4.
+  if (wSum <= 0.0) {
+    for (int k = 0; k < 16; ++k) {
+      ivec2 off = ivec2(k & 3, k >> 2) - 1;
+      ivec2 texel = clamp(base + off, ivec2(0), ivec2(P_screen.zw) - 1);
+      float d = texelFetch(depthVelocityBuffer, texel, 0).w;
+      float a = texelFetch(lowColorBuffer, texel, 0).a;
+      if (d < 1e8 && a >= minAlpha) {
+        vec2 delta = vec2(off) - f;
+        float w = exp(-0.5 * dot(delta, delta)) * a * a;
+        dSum += d * w;
+        wSum += w;
+      }
+    }
+  }
+  if (wSum <= 0.0 && !opaqueOnly && minAlpha > 1e-4) {
+    for (int k = 0; k < 16; ++k) {
+      ivec2 off = ivec2(k & 3, k >> 2) - 1;
+      ivec2 texel = clamp(base + off, ivec2(0), ivec2(P_screen.zw) - 1);
+      float d = texelFetch(depthVelocityBuffer, texel, 0).w;
+      float a = texelFetch(lowColorBuffer, texel, 0).a;
+      if (d < 1e8 && a > 1e-4) {
+        vec2 delta = vec2(off) - f;
+        float w = exp(-0.5 * dot(delta, delta)) * a * a;
+        dSum += d * w;
+        wSum += w;
+      }
+    }
+  }
+  float front = (wSum > 0.0) ? (dSum / wSum) : 1e30;
+  // For opaque depth writes (MODE 2), never fabricate a fallback shell depth when no dense low-res cloud exists.
+  if (front > 1e8 && !opaqueOnly) front = layersEntry(resolvedAlpha);
+  if (front > 1e8) return front;
   // fsim: and, from far off, a step nearer: there everything lies near the far plane, where the depth (reversed) is
   // the difference of two nearly equal small numbers, the terrain's as well as the cloud's - at 13,000 km the test
   // fell either way from frame to frame, and the clouds seen from far off sparkled with holes onto the ground. 1 %
@@ -134,13 +171,13 @@ void main() {
   vec4 c = texelFetch(colorBuffer, ivec2(gl_FragCoord.xy), 0);
 #if MODE == 1
   if (c.a < 0.002) discard;
-  float front = cloudStart();
+  float front = cloudStart(c.a, false);
   if (front > 1e8) discard;
   gl_FragDepth = depthAt(front);
   outColor = vec4((agx(c.rgb / c.a * exposure) + P_night.rgb) * c.a, c.a);
 #else
   if (c.a < 0.98) discard;
-  float front = cloudStart();
+  float front = cloudStart(c.a, true);
   if (front > 1e8) discard;
   gl_FragDepth = depthAt(front);
   outColor = vec4(0.0);

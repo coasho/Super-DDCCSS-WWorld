@@ -88,6 +88,8 @@ public:
     void setScreen(std::uint32_t width, std::uint32_t height);
     /// Off: nothing drawn, the trails forgotten.
     void setVisible(bool on);
+    /// Discard all per-slot wake trail histories and clocks (call on replay loop, seek, or world reset).
+    void clear();
     /// The world's air: its sea-level temperature (K) and humidity (0 .. 1;
     /// 0: none given, defaultHumidity()).
     void setAir(double seaLevelK, double humidity) noexcept;

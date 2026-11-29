@@ -737,8 +737,8 @@ void main() {
     const auto draw = [&](int mode, int k) {
         vsg::ref_ptr<vsg::PipelineLayout> layout;
         auto set = bindSet(VK_PIPELINE_BIND_POINT_GRAPHICS, fs,
-                           {params, sampled(shadowResolved[k], clampLinear, 9), sampled(resolved[k], nearest, 15),
-                            sampled(depthVelocity, nearest, 16)},
+                           {params, sampled(shadowResolved[k], clampLinear, 9), sampled(color, nearest, 14),
+                            sampled(resolved[k], nearest, 15), sampled(depthVelocity, nearest, 16)},
                            true, layout);
         auto raster = vsg::RasterizationState::create();
         raster->cullMode = VK_CULL_MODE_NONE;

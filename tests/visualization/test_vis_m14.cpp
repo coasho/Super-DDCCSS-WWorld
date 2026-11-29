@@ -9,6 +9,7 @@
 #include "foundation/transport/TacticalOverlaySegmentV1.h"
 #include "visualization/scene/CameraController.h"
 #include "visualization/scene/ElevatedTile.h"
+#include "visualization/scene/Interpolator.h"
 #include "visualization/scene/OfflineTiles.h"
 #include "visualization/scene/VehicleVisuals.h"
 #include "visualization/scene/WeaponFollowPolicy.h"
@@ -479,4 +480,37 @@ TEST_CASE("DebrisInterpolatorV1 interpolates 30 Hz live debris smoothly at 160 H
     REQUIRE(bounce.atTime(1.05, out, true));
     REQUIRE(out.bodies.size() == 1u);
     CHECK(out.bodies[0].positionEcef[2] == Catch::Approx(1.75).margin(1e-6));
+}
+
+TEST_CASE("Interpolator snaps across multi-km slot-reuse or replay-loop teleports without ghost chords",
+          "[vis-m14][render][camera]") {
+    world::Interpolator interp(2);
+    sim::SnapshotBatch b0, b1;
+    b0.simTime = 3.50;
+    b0.states.resize(2);
+    b1.simTime = 3.52;
+    b1.states.resize(2);
+
+    // Slot 0: smooth continuous motion
+    b0.states[0].simTime = 3.50;
+    b0.states[0].positionEcef[0] = 6380000.0;
+    b0.states[0].airspeedTrueMs = 265.0;
+    b1.states[0].simTime = 3.52;
+    b1.states[0].positionEcef[0] = 6380005.3;
+    b1.states[0].airspeedTrueMs = 265.0;
+
+    // Slot 1: simulates stale end-of-loop state 4.5 km away jumping to fresh launch point
+    b0.states[1].simTime = 9.98;
+    b0.states[1].positionEcef[0] = 6384500.0;
+    b0.states[1].airspeedTrueMs = 950.0;
+    b1.states[1].simTime = 3.52;
+    b1.states[1].positionEcef[0] = 6380000.0;
+    b1.states[1].airspeedTrueMs = 265.0;
+
+    interp.push(b0);
+    interp.push(b1);
+    REQUIRE(interp.updateAt(3.51));
+    CHECK(interp.states()[0].positionEcef[0] == Catch::Approx(6380002.65).margin(0.05));
+    // Slot 1 must snap cleanly to b1 (never interpolate halfway across a 4.5 km teleport!)
+    CHECK(interp.states()[1].positionEcef[0] == Catch::Approx(6380000.0).margin(1e-6));
 }

@@ -406,7 +406,8 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
         return {145, 208, 235};
     };
 
-    // 1. Focused Vehicle Radar Zones (strictly r.slot == selectedSlot_)
+    // 1. Focused Vehicle Radar & Guided Missile Seeker Zones (strictly r.slot == selectedSlot_)
+    bool selectedIsSeeker = false;
     if (mask & kOverlayRadar) {
         for (const auto& r : frame_.radars) {
             if (static_cast<int>(r.slot) != selectedSlot_) continue;
@@ -416,11 +417,89 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
             const vsg::dvec3 bRight = bodyToEcefVec(st, vsg::dvec3(0.0, 1.0, 0.0));
             const vsg::dvec3 bUp = bodyToEcefVec(st, vsg::dvec3(0.0, 0.0, -1.0));
             const auto side = sideOfSlot(r.slot);
+            const bool isSeeker = (r.flags & ipc::kTactRadarSeeker) != 0u;
             const ZoneColor radarCol = sideZoneColor(side);
             const bool roto = (r.flags & ipc::kTactRadarRotodome) != 0u;
             const bool jammed = (r.flags & ipc::kTactRadarJammed) != 0u;
             const bool stt = (r.flags & ipc::kTactRadarSttLock) != 0u;
             const bool illum = (r.flags & ipc::kTactRadarIlluminating) != 0u;
+
+            if (isSeeker) {
+                selectedIsSeeker = true;
+                const bool isIr = (r.mode == 3u || r.mode == 4u);
+                const bool hasTarget = (r.flags & ipc::kTactRadarHasTarget) != 0u;
+                const bool hasRange = hasTarget && (r.targetRangeM > 50.0f);
+                const double rawRange = std::max(1000.0, static_cast<double>(r.detectionRangeM > 100.0f ? r.detectionRangeM : r.rangeScaleM));
+                const double coneRange = hasRange
+                                             ? std::clamp(std::min(static_cast<double>(r.targetRangeM) * 1.05, rawRange), 900.0, 6200.0)
+                                             : std::clamp(rawRange * 0.25, 1800.0, 4800.0);
+                const double gimbalAng = std::clamp(static_cast<double>(r.azimuthHalfWidthRad), 0.12, 1.32);
+                const double gimbalDeg = gimbalAng * (180.0 / 3.141592653589793);
+                const ZoneColor seekerCol = isIr
+                    ? ZoneColor{255, 172, 54}
+                    : (r.mode == 2u ? ZoneColor{92, 224, 246} : radarCol);
+
+                const char* modeStr = (r.mode == 1u) ? "主动雷达导引头"
+                                    : (r.mode == 2u) ? "半主动雷达导引头"
+                                    : (r.mode == 4u) ? "红外成像导引头"
+                                                     : "红外导引头";
+                const char* phaseStr = (r.payloadIndex == 1u) ? "中段制导"
+                                     : (r.payloadIndex == 2u) ? "搜索截获"
+                                     : (r.payloadIndex == 3u) ? "末段锁定"
+                                     : (r.payloadIndex == 4u) ? "目标丢失"
+                                                              : (stt ? "锁定跟踪" : "导引");
+
+                const vsg::dvec3 noseDir = vsg::normalize(bFwd);
+                const double tanG = std::tan(gimbalAng);
+                const double dNear = std::clamp(26.0 / std::max(tanG, 0.35), 18.0, std::min(coneRange * 0.14, 110.0));
+                const double rNear = dNear * tanG;
+                const double dMid = coneRange * 0.24;
+                const double rMid = dMid * tanG;
+                const double dFar = coneRange * 0.58;
+                const double rFar = dFar * tanG;
+                // Place near-nose gimbal ring candidates first so Chase view always gets a crisp on-screen anchor
+                std::vector<vsg::dvec3> cands{
+                    origin + noseDir * dNear - bRight * (rNear * 0.84) + bUp * (rNear * 0.54),
+                    origin + noseDir * dNear + bRight * (rNear * 0.84) + bUp * (rNear * 0.54),
+                    origin + noseDir * dMid - bRight * (rMid * 0.84) + bUp * (rMid * 0.54),
+                    origin + noseDir * dMid + bRight * (rMid * 0.84) + bUp * (rMid * 0.54),
+                    origin + noseDir * dFar - bRight * rFar,
+                    origin + noseDir * dFar + bRight * rFar};
+                float ax = 0.0f, ay = 0.0f;
+                const std::uint64_t keySeeker = makeLabelKey(r.slot, 1u, 100u);
+                if (pickStableAnchor(keySeeker, cands, panelBoxes, k, ax, ay)) {
+                    char buf[96];
+                    std::snprintf(buf, sizeof buf, "%s · %s (%.0f km · ±%.0f°)",
+                                  modeStr, phaseStr, rawRange * 1e-3, gimbalDeg);
+                    const float sidePush = (ax >= w * 0.5f) ? 24.0f * k : -24.0f * k;
+                    drawZoneTag(dl, keySeeker, ax, ay, sidePush, -14.0f * k, buf, seekerCol,
+                                panelBoxes, zonePlaced, placed, k, nowWallS, dtS, cameraChanged, true);
+                }
+
+                if (hasTarget) {
+                    const vsg::dvec3 tgt(r.targetEcef[0], r.targetEcef[1], r.targetEcef[2]);
+                    float sx = 0.0f, sy = 0.0f;
+                    if (r.targetRangeM > 1.0f && projectPoint(tgt, sx, sy)) {
+                        const float rad = (stt ? 9.0f : 6.5f) * k;
+                        const ImVec2 pts[4] = {{sx, sy - rad}, {sx + rad, sy}, {sx, sy + rad}, {sx - rad, sy}};
+                        dl->AddPolyline(pts, 4, colour(8, 14, 22, 210), ImDrawFlags_Closed, 2.8f * k);
+                        dl->AddPolyline(pts, 4, colour(seekerCol.r, seekerCol.g, seekerCol.b, 255), ImDrawFlags_Closed, 1.4f * k);
+                        char buf[64];
+                        std::snprintf(buf, sizeof buf, "%s %.1f km", stt ? "导引头锁定" : "中段制导点",
+                                      static_cast<double>(r.targetRangeM) * 1e-3);
+                        drawZoneTag(dl, makeLabelKey(r.slot, 4u, 100u), sx, sy, 22.0f * k, -16.0f * k,
+                                    buf, seekerCol, panelBoxes, zonePlaced, placed, k, nowWallS, dtS, cameraChanged, false);
+                    } else if (stt) {
+                        const vsg::dvec3 rayMid = origin + vsg::normalize(tgt - origin) * std::min(coneRange * 0.45, 1800.0);
+                        if (projectPoint(rayMid, sx, sy)) {
+                            drawZoneTag(dl, makeLabelKey(r.slot, 4u, 100u), sx, sy, 20.0f * k, 12.0f * k,
+                                        "红外导引头锁定 (被动测角)", seekerCol,
+                                        panelBoxes, zonePlaced, placed, k, nowWallS, dtS, cameraChanged, true);
+                        }
+                    }
+                }
+                continue;
+            }
 
             const double rawRange = static_cast<double>(r.detectionRangeM > 100.0f ? r.detectionRangeM : r.rangeScaleM);
             const bool hasBurn = jammed && r.burnThroughRangeM > 100.0f && r.burnThroughRangeM < static_cast<float>(rawRange) * 0.96f;
@@ -725,7 +804,10 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
                 float sx = 0.0f, sy = 0.0f;
                 const std::uint64_t keyL = makeLabelKey(static_cast<std::uint32_t>(selectedSlot_), 10u, 0u);
                 if (pickStableAnchor(keyL, cands, panelBoxes, k, sx, sy)) {
-                    drawZoneTag(dl, keyL, sx, sy, 16.0f * k, -14.0f * k, "数据链 Link 16", {56, 232, 170},
+                    const char* linkTxt = (selectedIsSeeker && static_cast<int>(l.toSlot) == selectedSlot_)
+                        ? (l.param > 5000.0f ? "载机照射引导链路" : "载机中段制导链路")
+                        : "数据链 Link 16";
+                    drawZoneTag(dl, keyL, sx, sy, 16.0f * k, -14.0f * k, linkTxt, {56, 232, 170},
                                 panelBoxes, zonePlaced, placed, k, nowWallS, dtS, cameraChanged, true);
                     labeledLink16 = true;
                 }

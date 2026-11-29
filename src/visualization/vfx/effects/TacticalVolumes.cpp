@@ -83,9 +83,11 @@ TacticalVolumes::Side TacticalVolumes::inferSide(const std::string& callsign) no
         lo.find("enemy") != std::string::npos || lo.find("flanker") != std::string::npos ||
         lo.find("fulcrum") != std::string::npos || lo.find("aggressor") != std::string::npos ||
         lo.find("su27") != std::string::npos || lo.find("su30") != std::string::npos ||
-        lo.find("su35") != std::string::npos || lo.find("mig29") != std::string::npos ||
+        lo.find("su35") != std::string::npos || lo.find("su57") != std::string::npos ||
+        lo.find("su25") != std::string::npos || lo.find("mig29") != std::string::npos ||
         lo.find("j10") != std::string::npos || lo.find("j11") != std::string::npos ||
-        lo.find("j16") != std::string::npos || lo.find("j20") != std::string::npos) {
+        lo.find("j16") != std::string::npos || lo.find("j20") != std::string::npos ||
+        lo.find("h6k") != std::string::npos) {
         return Side::Red;
     }
     if (lo.find("blue") != std::string::npos || lo.find("viper") != std::string::npos ||
@@ -93,15 +95,20 @@ TacticalVolumes::Side TacticalVolumes::inferSide(const std::string& callsign) no
         lo.find("hornet") != std::string::npos || lo.find("lightning") != std::string::npos ||
         lo.find("friendly") != std::string::npos || lo.find("allied") != std::string::npos ||
         lo.find("awacs") != std::string::npos || lo.find("hawk") != std::string::npos ||
+        lo.find("sentry") != std::string::npos || lo.find("wedgetail") != std::string::npos ||
         lo.find("f15") != std::string::npos || lo.find("f16") != std::string::npos ||
         lo.find("f18") != std::string::npos || lo.find("f22") != std::string::npos ||
-        lo.find("f35") != std::string::npos) {
+        lo.find("f35") != std::string::npos || lo.find("a10") != std::string::npos ||
+        lo.find("b52") != std::string::npos || lo.find("e3g") != std::string::npos ||
+        lo.find("e7a") != std::string::npos) {
         return Side::Blue;
     }
     return Side::Neutral;
 }
 
-bool TacticalVolumes::build(vsg::ref_ptr<vsg::ImageInfo> sceneDepth) {
+bool TacticalVolumes::build(vsg::ref_ptr<vsg::ImageInfo> sceneDepth,
+                            vsg::ref_ptr<vsg::ImageInfo> sceneColour,
+                            vsg::ref_ptr<vsg::ImageInfo> vehicleDepth) {
     if (!valid_ || built_ || !sceneDepth || shaders_.empty()) return built_;
 
     auto vert = loadCloudShader(shaders_, "tactical_volume.vert", VK_SHADER_STAGE_VERTEX_BIT);
@@ -114,6 +121,17 @@ bool TacticalVolumes::build(vsg::ref_ptr<vsg::ImageInfo> sceneDepth) {
         return false;
     }
 
+    if (!sceneColour) {
+        auto black = vsg::ubvec4Array2D::create(1, 1, vsg::Data::Properties{VK_FORMAT_R8G8B8A8_UNORM});
+        black->set(0, 0, vsg::ubvec4(0, 0, 0, 255));
+        sceneColour = vsg::ImageInfo::create(vsg::Sampler::create(), black, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    if (!vehicleDepth) {
+        auto zero = vsg::floatArray2D::create(1, 1, vsg::Data::Properties{VK_FORMAT_R32_SFLOAT});
+        zero->set(0, 0, 0.0f);
+        vehicleDepth = vsg::ImageInfo::create(vsg::Sampler::create(), zero, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+
     vertexStaging_ = vsg::vec4Array::create(kMaxVertices * 4u, vsg::vec4(0.0f, 0.0f, 0.0f, 0.0f));
     vertexStaging_->properties.dataVariance = vsg::DYNAMIC_DATA;
     frameUbo_ = vsg::vec4Array::create(4u, vsg::vec4(0.0f, 0.0f, 0.0f, 0.0f));
@@ -124,7 +142,9 @@ bool TacticalVolumes::build(vsg::ref_ptr<vsg::ImageInfo> sceneDepth) {
     auto setLayout = vsg::DescriptorSetLayout::create(vsg::DescriptorSetLayoutBindings{
         {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, vs, nullptr},
         {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, fs, nullptr},
-        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, fs, nullptr}});
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, fs, nullptr},
+        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, fs, nullptr},
+        {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, fs, nullptr}});
     auto pipeLayout = vsg::PipelineLayout::create(vsg::DescriptorSetLayouts{setLayout},
                                                   vsg::PushConstantRanges{{vs, 0, 128}});
     auto descSet = vsg::DescriptorSet::create(
@@ -132,7 +152,9 @@ bool TacticalVolumes::build(vsg::ref_ptr<vsg::ImageInfo> sceneDepth) {
         vsg::Descriptors{
             vsg::DescriptorBuffer::create(vertexStaging_, 0, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
             vsg::DescriptorBuffer::create(frameUbo_, 1, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
-            vsg::DescriptorImage::create(sceneDepth, 2, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)});
+            vsg::DescriptorImage::create(sceneDepth, 2, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
+            vsg::DescriptorImage::create(sceneColour, 3, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
+            vsg::DescriptorImage::create(vehicleDepth, 4, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)});
 
     auto assembly = vsg::InputAssemblyState::create();
     assembly->topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -233,23 +255,36 @@ void TacticalVolumes::pushRingRibbon(const vsg::dvec3& center, const vsg::dvec3&
                                      double radiusU, double radiusV, double halfWidthM, int segments,
                                      const vsg::vec4& color, float dashFreq, float dashSpeed) noexcept {
     const int n = std::clamp(segments, 12, 64);
-    const vsg::dvec3 normal = vsg::normalize(vsg::cross(axisU, axisV));
-    const double distEye = std::max(vsg::length(eyeEcef_ - center), 10.0);
-    const double w = std::max(halfWidthM, distEye * 0.0016);
+    const vsg::dvec3 ringNormal = vsg::normalize(vsg::cross(axisU, axisV));
     const vsg::vec4 params(6.0f, dashFreq, dashSpeed, static_cast<float>(radiusU));
     for (int i = 0; i < n; ++i) {
         const float r0 = static_cast<float>(i) / static_cast<float>(n);
         const float r1 = static_cast<float>(i + 1) / static_cast<float>(n);
         const double a0 = 2.0 * kPi * r0;
         const double a1 = 2.0 * kPi * r1;
-        const vsg::dvec3 dir0 = axisU * std::cos(a0) + axisV * std::sin(a0);
-        const vsg::dvec3 dir1 = axisU * std::cos(a1) + axisV * std::sin(a1);
         const vsg::dvec3 p0 = center + axisU * (radiusU * std::cos(a0)) + axisV * (radiusV * std::sin(a0));
         const vsg::dvec3 p1 = center + axisU * (radiusU * std::cos(a1)) + axisV * (radiusV * std::sin(a1));
-        pushQuad(p0 - dir0 * w, r0, normal, -1.0f,
-                 p0 + dir0 * w, r0, normal,  1.0f,
-                 p1 + dir1 * w, r1, normal,  1.0f,
-                 p1 - dir1 * w, r1, normal, -1.0f,
+        const vsg::dvec3 seg = p1 - p0;
+        const double segLen = vsg::length(seg);
+        if (segLen < 1e-4) continue;
+        const vsg::dvec3 tanDir = seg / segLen;
+        const vsg::dvec3 mid = (p0 + p1) * 0.5;
+        const vsg::dvec3 toEye = eyeEcef_ - mid;
+        const double distEye = std::max(vsg::length(toEye), 10.0);
+        // Billboard ring width perpendicular to both ring tangent and view ray so rings stay razor-sharp at oblique angles.
+        vsg::dvec3 side = vsg::cross(toEye, tanDir);
+        const double sn = vsg::length(side);
+        if (sn < 1e-6) {
+            side = axisU * std::cos(0.5 * (a0 + a1)) + axisV * std::sin(0.5 * (a0 + a1));
+        } else {
+            side /= sn;
+        }
+        const double w = std::max(halfWidthM, distEye * 0.0020);
+        const vsg::dvec3 nrm = (distEye > 1e-3) ? (toEye / distEye) : ringNormal;
+        pushQuad(p0 - side * w, r0, nrm, -1.0f,
+                 p0 + side * w, r0, nrm,  1.0f,
+                 p1 + side * w, r1, nrm,  1.0f,
+                 p1 - side * w, r1, nrm, -1.0f,
                  color, params);
     }
 }
@@ -269,10 +304,138 @@ void TacticalVolumes::emitRadars(const ipc::TacticalOverlayFrameV1& frame, Span<
         const vsg::dvec3 bUp = bodyToEcef(st, vsg::dvec3(0.0, 0.0, -1.0));
 
         const Side side = (r.slot < sides.size()) ? sides[r.slot] : Side::Neutral;
+        const bool isSeeker = (r.flags & ipc::kTactRadarSeeker) != 0u;
         const bool stt = (r.flags & ipc::kTactRadarSttLock) != 0u;
         const bool illum = (r.flags & ipc::kTactRadarIlluminating) != 0u;
         const bool roto = (r.flags & ipc::kTactRadarRotodome) != 0u;
         const bool jammed = (r.flags & ipc::kTactRadarJammed) != 0u;
+
+        // Guided Missile Seeker 3-D Gimbal Envelope + Live Slewed IFOV Cone + Tracking / Midcourse Cue
+        if (isSeeker) {
+            const bool isIr = (r.mode == 3u || r.mode == 4u);
+            const bool isSarh = (r.mode == 2u);
+            const bool hasTarget = (r.flags & ipc::kTactRadarHasTarget) != 0u;
+            const bool hasRange = hasTarget && (r.targetRangeM > 50.0f);
+            const double rawRange = std::max(1000.0, static_cast<double>(r.detectionRangeM > 100.0f ? r.detectionRangeM : r.rangeScaleM));
+            // Compact outer 3-D gimbal cone so the full 3-D envelope & rings read cleanly in both Chase and Orbit views
+            // without colliding with distant horizon terrain; active lock rays still reach full native target range.
+            const double coneRange = hasRange
+                                         ? std::clamp(std::min(static_cast<double>(r.targetRangeM) * 1.05, rawRange), 900.0, 6200.0)
+                                         : std::clamp(rawRange * 0.25, 1800.0, 4800.0);
+            const double gimbalAng = std::clamp(static_cast<double>(r.azimuthHalfWidthRad), 0.12, 1.32);
+            const double ifovAng = std::clamp(static_cast<double>(r.elevationHalfWidthRad), 0.035, std::min(gimbalAng * 0.48, 0.28));
+
+            const vsg::vec3 outerRgb = isIr
+                ? (stt ? vsg::vec3(1.00f, 0.56f, 0.08f) : vsg::vec3(0.98f, 0.44f, 0.08f))
+                : isSarh
+                    ? (side == Side::Red ? vsg::vec3(1.00f, 0.34f, 0.14f) : vsg::vec3(0.16f, 0.82f, 1.00f))
+                    : radarSideColor(side, stt, illum);
+            const vsg::vec3 innerRgb = isIr
+                ? vsg::vec3(1.00f, 0.74f, 0.14f)
+                : (side == Side::Red ? vsg::vec3(1.00f, 0.32f, 0.20f) : vsg::vec3(0.24f, 0.90f, 1.00f));
+
+            auto emitConeShell = [&](const vsg::dvec3& axis, double halfAng, double lengthM, const vsg::vec4& shellCol,
+                                     int slices, int rings) {
+                vsg::dvec3 u, v;
+                orthoBasis(axis, u, v);
+                const double sinH = std::sin(halfAng);
+                const double cosH = std::cos(halfAng);
+                const double tanH = std::tan(halfAng);
+                const vsg::vec4 coneParams(1.0f, 0.0f, 0.0f, static_cast<float>(lengthM));
+                for (int ri = 0; ri < rings; ++ri) {
+                    const float rf0 = static_cast<float>(ri) / static_cast<float>(rings);
+                    const float rf1 = static_cast<float>(ri + 1) / static_cast<float>(rings);
+                    const double d0 = lengthM * rf0;
+                    const double d1 = lengthM * rf1;
+                    const double rad0 = d0 * tanH;
+                    const double rad1 = d1 * tanH;
+                    for (int si = 0; si < slices; ++si) {
+                        const double a0 = 2.0 * kPi * si / slices;
+                        const double a1 = 2.0 * kPi * (si + 1) / slices;
+                        const float uc0 = -1.0f + 2.0f * static_cast<float>(si) / static_cast<float>(slices);
+                        const float uc1 = -1.0f + 2.0f * static_cast<float>(si + 1) / static_cast<float>(slices);
+                        const vsg::dvec3 r0 = u * std::cos(a0) + v * std::sin(a0);
+                        const vsg::dvec3 r1 = u * std::cos(a1) + v * std::sin(a1);
+                        const vsg::dvec3 n0 = vsg::normalize(r0 * cosH - axis * sinH);
+                        const vsg::dvec3 n1 = vsg::normalize(r1 * cosH - axis * sinH);
+                        pushQuad(origin + axis * d0 + r0 * rad0, rf0, n0, uc0,
+                                 origin + axis * d0 + r1 * rad0, rf0, n1, uc1,
+                                 origin + axis * d1 + r1 * rad1, rf1, n1, uc1,
+                                 origin + axis * d1 + r0 * rad1, rf1, n0, uc0,
+                                 shellCol, coneParams);
+                    }
+                }
+            };
+
+            // 1. Outer 3-D circular seeker gimbal envelope along missile nose boresight (no flat horizon-cutting deck)
+            const vsg::dvec3 noseDir = vsg::normalize(bFwd);
+            emitConeShell(noseDir, gimbalAng, coneRange, vsg::vec4(outerRgb.x, outerRgb.y, outerRgb.z, stt ? 0.88f : 0.78f), 32, 6);
+            {
+                vsg::dvec3 u, v;
+                orthoBasis(noseDir, u, v);
+                const double tanG = std::tan(gimbalAng);
+                const double farRad = coneRange * tanG;
+                const double ribW = std::clamp(coneRange * 0.0013, 1.0, 5.5);
+                const vsg::vec4 ribCol(outerRgb.x, outerRgb.y, outerRgb.z, 0.76f);
+                for (int i = 0; i < 8; ++i) {
+                    const double ang = i * (0.25 * kPi);
+                    const vsg::dvec3 rimPt = origin + noseDir * coneRange + (u * std::cos(ang) + v * std::sin(ang)) * farRad;
+                    pushBeamRibbon(origin, rimPt, ribW * ((i & 1) ? 0.68 : 1.0), ribCol, 6.0f, 0.0f, 0.0f);
+                }
+                // 4 concentric circular gimbal rings including a near-nose Chase-view framing ring (~26 m radius)
+                const double dNear = std::clamp(26.0 / std::max(tanG, 0.35), 18.0, std::min(coneRange * 0.14, 110.0));
+                const double ringDists[4] = {dNear, coneRange * 0.24, coneRange * 0.58, coneRange};
+                for (int ri = 0; ri < 4; ++ri) {
+                    const double rd = ringDists[ri];
+                    if (rd < 12.0 || (ri > 0 && rd <= ringDists[ri - 1] * 1.25)) continue;
+                    const double rRad = rd * tanG;
+                    const float ringA = (ri == 3) ? 0.90f : (ri == 0 ? 0.84f : 0.64f);
+                    pushRingRibbon(origin + noseDir * rd, u, v, rRad, rRad,
+                                   std::clamp(rd * 0.0024, 0.35, ribW * 1.1), 40,
+                                   vsg::vec4(outerRgb.x, outerRgb.y, outerRgb.z, ringA), 0.0f, 0.0f);
+                }
+            }
+
+            // 2. Inner live-slewed seeker IFOV beam cone (follows actual gimbal pointing off-boresight!)
+            const double bAz = static_cast<double>(r.beamAzimuthRad);
+            const double bEl = static_cast<double>(r.beamElevationRad);
+            const vsg::dvec3 seekerDir = vsg::normalize(
+                bFwd * (std::cos(bEl) * std::cos(bAz)) + bRight * (std::cos(bEl) * std::sin(bAz)) + bUp * std::sin(bEl));
+            const double beamLen = hasRange
+                                       ? std::clamp(static_cast<double>(r.targetRangeM), 60.0, std::min(rawRange, 16000.0))
+                                       : coneRange * 1.15;
+            if (beamLen > 25.0) {
+                emitConeShell(seekerDir, ifovAng, beamLen, vsg::vec4(innerRgb.x, innerRgb.y, innerRgb.z, stt ? 0.96f : 0.78f), 24, 5);
+                vsg::dvec3 iu, iv;
+                orthoBasis(seekerDir, iu, iv);
+                const double ifovRim = beamLen * std::tan(ifovAng);
+                const double ifovRibW = std::clamp(beamLen * 0.0014, 0.85, 4.8);
+                for (int i = 0; i < 4; ++i) {
+                    const double ang = i * (0.5 * kPi);
+                    pushBeamRibbon(origin, origin + seekerDir * beamLen + (iu * std::cos(ang) + iv * std::sin(ang)) * ifovRim,
+                                   ifovRibW * 0.72, vsg::vec4(innerRgb.x, innerRgb.y, innerRgb.z, stt ? 0.86f : 0.62f), 6.0f, 0.0f, 0.0f);
+                }
+                pushRingRibbon(origin + seekerDir * beamLen, iu, iv, ifovRim, ifovRim,
+                               ifovRibW, 28, vsg::vec4(innerRgb.x, innerRgb.y, innerRgb.z, stt ? 0.95f : 0.80f), 0.0f, 0.0f);
+            }
+
+            // 3. Solid tracking lock ray or dashed midcourse guidance line
+            if (hasTarget) {
+                const vsg::dvec3 tgtRaw(r.targetEcef[0], r.targetEcef[1], r.targetEcef[2]);
+                const vsg::dvec3 delta = tgtRaw - origin;
+                const double dLen = vsg::length(delta);
+                if (dLen > 5.0) {
+                    // For passive IR (angle-only), terminate the bearing ray cleanly at the IFOV rim.
+                    const vsg::dvec3 tgt = hasRange ? tgtRaw : (origin + (delta / dLen) * beamLen);
+                    if (stt) {
+                        pushBeamRibbon(origin, tgt, 2.2, vsg::vec4(innerRgb.x, innerRgb.y, innerRgb.z, 0.94f), 6.0f, 0.0f, 0.0f);
+                    } else {
+                        pushBeamRibbon(origin, tgt, 2.0, vsg::vec4(outerRgb.x, outerRgb.y, outerRgb.z, 0.78f), 6.0f, 20.0f, 0.0f);
+                    }
+                }
+            }
+            continue;
+        }
 
         const double rawRange = static_cast<double>(r.detectionRangeM > 100.0f ? r.detectionRangeM : r.rangeScaleM);
         const bool hasBurn = jammed && r.burnThroughRangeM > 100.0f && r.burnThroughRangeM < static_cast<float>(rawRange) * 0.96f;
@@ -948,7 +1111,8 @@ void TacticalVolumes::update(std::uint32_t overlayMask,
                              float daylight,
                              double simTime,
                              double wallTime,
-                             const vsg::dvec3& sunDirEcef) {
+                             const vsg::dvec3& sunDirEcef,
+                             double cloudBaseM) {
     lastVertexCount_ = 0u;
     if (!built_ || !frame || overlayMask == 0u || selectedSlot < 0) {
         if (switch_) switch_->setAllChildren(false);
@@ -979,7 +1143,19 @@ void TacticalVolumes::update(std::uint32_t overlayMask,
     const float invW = 1.0f / static_cast<float>(std::max<std::uint32_t>(screenWidth, 1u));
     const float invH = 1.0f / static_cast<float>(std::max<std::uint32_t>(screenHeight, 1u));
     vsg::dvec3 eyeEast(1.0, 0.0, 0.0), eyeNorth(0.0, 1.0, 0.0), eyeUp(0.0, 0.0, 1.0);
-    if (vsg::length2(eyeEcef) > 1.0) localEnu(eyeEcef, eyeEast, eyeNorth, eyeUp);
+    double camAltM = 0.0;
+    if (vsg::length2(eyeEcef) > 1.0) {
+        localEnu(eyeEcef, eyeEast, eyeNorth, eyeUp);
+        // Fast accurate WGS-84 geodetic altitude above ellipsoid (< 1 m error globally)
+        constexpr double kA = 6378137.0;
+        constexpr double kB = 6356752.314245;
+        const double pxy = std::hypot(eyeEcef.x, eyeEcef.y);
+        const double r = std::hypot(pxy, eyeEcef.z);
+        const double sinLat = (r > 1.0) ? (eyeEcef.z / r) : 0.0;
+        const double cosLat = (r > 1.0) ? (pxy / r) : 1.0;
+        const double rSurf = (kA * kB) / std::hypot(kB * cosLat, kA * sinLat);
+        camAltM = r - rSurf;
+    }
 
     // Sculptural 3/4 directional key light aligned with scene sun azimuth (clamped to ~33 deg elevation
     // so opposite vertical side walls always get unmistakable bright-side vs. dark-side contrast).
@@ -998,8 +1174,10 @@ void TacticalVolumes::update(std::uint32_t overlayMask,
     frameUbo_->set(0, vsg::vec4(p22, p32, invW, invH));
     frameUbo_->set(1, vsg::vec4(static_cast<float>(std::fmod(std::max(simTime, 0.0), 600.0)),
                                 static_cast<float>(std::fmod(std::max(wallTime, 0.0), 600.0)),
-                                std::clamp(daylight, 0.1f, 1.0f), 0.0f));
-    frameUbo_->set(2, vsg::vec4(static_cast<float>(eyeUp.x), static_cast<float>(eyeUp.y), static_cast<float>(eyeUp.z), 0.0f));
+                                std::clamp(daylight, 0.1f, 1.0f),
+                                static_cast<float>(std::clamp(cloudBaseM, 400.0, 8000.0))));
+    frameUbo_->set(2, vsg::vec4(static_cast<float>(eyeUp.x), static_cast<float>(eyeUp.y), static_cast<float>(eyeUp.z),
+                                static_cast<float>(camAltM)));
     frameUbo_->set(3, vsg::vec4(static_cast<float>(keyLight.x), static_cast<float>(keyLight.y), static_cast<float>(keyLight.z), 0.0f));
     frameUbo_->dirty();
     vertexStaging_->dirty();

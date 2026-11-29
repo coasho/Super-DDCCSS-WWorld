@@ -35,6 +35,8 @@ public:
     void setSlotVisible(std::size_t index, bool visible) noexcept;
     /// Disable (and clear) a vehicle's trail, e.g. for slots without a live vehicle.
     void setEnabled(std::size_t index, bool enabled);
+    /// Discard all trail rings and clocks (call on replay loop, seek, or world reset).
+    void clear();
 
     /// Read-only inspection of a trail's current GPU vertices (relative to origin()) for tests.
     std::uint32_t vertexCount(std::size_t index) const noexcept {

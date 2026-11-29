@@ -274,6 +274,22 @@ void Interpolator::blend(const sim::VehicleState& a, const sim::VehicleState& b,
         return;
     }
 
+    // Slot-reuse / replay discontinuity guard: never interpolate a vehicle across a multi-km
+    // non-physical teleport (e.g. a recycled slot or stale pre-spawn state). Snap cleanly to `b`.
+    {
+        const double dx = b.positionEcef[0] - a.positionEcef[0];
+        const double dy = b.positionEcef[1] - a.positionEcef[1];
+        const double dz = b.positionEcef[2] - a.positionEcef[2];
+        const double jumpM = std::hypot(std::hypot(dx, dy), dz);
+        const double maxSpd = std::max({std::isfinite(a.airspeedTrueMs) ? std::abs(a.airspeedTrueMs) : 0.0,
+                                        std::isfinite(b.airspeedTrueMs) ? std::abs(b.airspeedTrueMs) : 0.0,
+                                        500.0});
+        const double effSpan = (std::isfinite(span) && span > 1e-6) ? span : 0.05;
+        if (jumpM > std::max(1500.0, 8.0 * maxSpd * effSpan)) {
+            return;
+        }
+    }
+
     // C1 Cubic Hermite position interpolation using ECEF velocities at both endpoints,
     // eliminating chord corner-cutting during high-G missile/fighter turns while falling
     // back cleanly to linear interpolation across discontinuities or synthetic zero-velocity tests.

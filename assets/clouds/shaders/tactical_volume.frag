@@ -8,12 +8,14 @@
 
 layout(std140, set = 0, binding = 1) uniform TacticalFrame {
     vec4 projDepth; // x = p22, y = p32, z = 1/width, w = 1/height
-    vec4 timeMeta;  // x = simTime, y = wallTime, z = daylight, w = unused
-    vec4 upDir;     // xyz = localUp(eyeEcef), w = unused
+    vec4 timeMeta;  // x = simTime, y = wallTime, z = daylight, w = cloudBaseM
+    vec4 upDir;     // xyz = localUp(eyeEcef), w = camAltM
     vec4 keyLight;  // xyz = sculptural 3/4 directional key light (ECEF), w = unused
 } frame;
 
 layout(set = 0, binding = 2) uniform sampler2D sceneDepthTex;
+layout(set = 0, binding = 3) uniform sampler2D sceneColourTex;
+layout(set = 0, binding = 4) uniform sampler2D vehicleDepthTex;
 
 layout(location = 0) in vec4 v_posR;
 layout(location = 1) in vec4 v_normU;
@@ -31,20 +33,20 @@ float aaLine(float val, float halfWidthPx) {
     return 1.0 - smoothstep(0.0, fw * halfWidthPx, abs(val));
 }
 
-// Dark-haloed precision stroke: subtle charcoal casing around a crisp colored core line
-// guarantees instant contrast over both bright clouds and dark sea without neon bloom.
+// Dark-haloed precision stroke: crisp charcoal casing around a vivid colored core line.
+// Adapts casing strength automatically over bright sunlit clouds so every tactical boundary stays razor-sharp.
 void addFramedStroke(inout vec3 col, inout float alpha, float distField,
-                     float corePx, float haloPx, vec3 lineCol, float lineAlpha) {
-    float halo = aaLine(distField, haloPx);
+                     float corePx, float haloPx, vec3 lineCol, float lineAlpha, float brightBg) {
+    float halo = aaLine(distField, haloPx * mix(1.0, 1.24, brightBg));
     if (halo > 0.005) {
-        float casingA = halo * lineAlpha * 0.62;
-        col = mix(col, vec3(0.02, 0.04, 0.07), clamp(casingA, 0.0, 0.82));
+        float casingA = halo * lineAlpha * mix(0.68, 0.96, brightBg);
+        col = mix(col, vec3(0.015, 0.028, 0.050), clamp(casingA, 0.0, 0.94));
         alpha = max(alpha, casingA);
     }
-    float core = aaLine(distField, corePx);
+    float core = aaLine(distField, corePx * mix(1.0, 1.12, brightBg));
     if (core > 0.005) {
         col = mix(col, lineCol, clamp(core, 0.0, 1.0));
-        alpha = max(alpha, core * lineAlpha);
+        alpha = max(alpha, core * clamp(lineAlpha * mix(1.0, 1.14, brightBg), 0.0, 0.99));
     }
 }
 
@@ -57,13 +59,47 @@ void main() {
     float uCoord = v_normU.w;
 
     vec2 screenUv = gl_FragCoord.xy * frame.projDepth.zw;
-    float sceneZ = texture(sceneDepthTex, screenUv).r;
-    float fragDist = linearDepth(gl_FragCoord.z);
-    float sceneDist = (sceneZ > 1e-7) ? linearDepth(sceneZ) : 1.0e8;
-    float depthDiff = sceneDist - fragDist;
-    if (depthDiff <= 0.0) discard;
+    ivec2 px = ivec2(gl_FragCoord.xy);
+    ivec2 sdSize = textureSize(sceneDepthTex, 0);
+    ivec2 scSize = textureSize(sceneColourTex, 0);
+    ivec2 vdSize = textureSize(vehicleDepthTex, 0);
+    float sceneZ = texelFetch(sceneDepthTex, clamp(px, ivec2(0), sdSize - 1), 0).r;
+    float vehZ = texelFetch(vehicleDepthTex, clamp(ivec2(screenUv * vec2(vdSize)), ivec2(0), vdSize - 1), 0).r;
+    vec3 bgCol = texelFetch(sceneColourTex, clamp(px, ivec2(0), scSize - 1), 0).rgb;
+    float bgLuma = dot(bgCol, vec3(0.299, 0.587, 0.114));
+    float brightBg = smoothstep(0.24, 0.68, bgLuma);
 
-    float softClip = smoothstep(0.0, clamp(fragDist * 0.002, 2.0, 18.0), depthDiff);
+    float fragDist = linearDepth(gl_FragCoord.z);
+    // 1. Exact solid aircraft/missile occlusion (zero clouds in vehicleDepthTex).
+    float vehDist = (vehZ > 1e-7) ? linearDepth(vehZ) : 1.0e8;
+    if (vehDist < fragDist - 0.15) discard;
+
+    // 2. Terrain occlusion ONLY: volumetric clouds (written into sceneDepthTex above cloudBaseM)
+    //    must NEVER cut holes or notches into 3-D tactical radar/seeker/DLZ zones.
+    vec3 upAxis = normalize(frame.upDir.xyz + vec3(0.0, 0.0, 1e-6));
+    float camAltM = frame.upDir.w;
+    float cloudBaseM = max(frame.timeMeta.w, 400.0);
+    vec3 rayDir = normalize(v_posR.xyz);
+    float fragAltM = camAltM + dot(v_posR.xyz, upAxis) + dot(v_posR.xyz, v_posR.xyz) * (0.5 / 6371000.0);
+    if (fragAltM < -80.0) discard;
+
+    float sceneDist = (sceneZ > 1e-7) ? linearDepth(sceneZ) : 1.0e8;
+    float softClip = 1.0;
+    if (sceneDist < fragDist) {
+        float hitAltM = camAltM + dot(rayDir, upAxis) * sceneDist + (sceneDist * sceneDist) * (0.5 / 6371000.0);
+        // Treat a depth hit inside/above the cloud deck with cloud/sky luminance as volumetric cloud (non-occluding),
+        // while keeping solid ground, ocean, and dark rocky mountains cleanly occluding.
+        bool isCloudDepth = (hitAltM > cloudBaseM - 220.0) && (bgLuma > 0.20 || hitAltM > 3800.0);
+        if (!isCloudDepth) {
+            discard;
+        }
+    } else if (sceneDist < 1.0e7) {
+        float hitAltM = camAltM + dot(rayDir, upAxis) * sceneDist + (sceneDist * sceneDist) * (0.5 / 6371000.0);
+        bool isCloudDepth = (hitAltM > cloudBaseM - 220.0) && (bgLuma > 0.20 || hitAltM > 3800.0);
+        if (!isCloudDepth) {
+            softClip = smoothstep(0.0, clamp(fragDist * 0.002, 2.0, 18.0), sceneDist - fragDist);
+        }
+    }
 
     vec3 viewDir = normalize(-v_posR.xyz);
     vec3 nrm = normalize(v_normU.xyz + vec3(1e-7));
@@ -73,25 +109,24 @@ void main() {
     // Boost stroke contrast slightly at grazing Chase angles so shallow planes never wash out.
     float grazingBoost = mix(1.0, 1.38, pow(clamp(1.0 - ndv, 0.0, 1.0), 1.6));
 
-    // Directional 3-value / 5-tone translucent sketch-geometry shading ("亮面 / 灰面 / 明暗交界线 / 暗面 / 微反光")
-    // aligned with scene sun azimuth at a sculptural 3/4 elevation so every 3-D volume exhibits
-    // clean airy light/mid/dark face separation over both bright clouds and dark sea.
-    vec3 upAxis = normalize(frame.upDir.xyz + vec3(0.0, 0.0, 1e-6));
+    // Directional 3-value / 5-tone translucent sketch-geometry shading aligned with scene sun azimuth.
+    // Over bright clouds/haze, preserve vivid tactical color saturation + crisp dark-haloed contrast.
     vec3 keyDir = normalize(frame.keyLight.xyz + vec3(0.0, 0.0, 1e-6));
-    // Unflipped geometric outward normal projections: view-independent light vs. shadow sides.
     float worldUpDot = dot(nrm, upAxis);
     float keyDot = dot(nrm, keyDir);
-    float sideLight = smoothstep(-0.72, 0.72, keyDot);     // 0 = dark face, 0.5 = mid-tone, 1 = bright lit face
+    float sideLight = smoothstep(-0.72, 0.72, keyDot);
     float sideShadow = 1.0 - sideLight;
-    // Subtle plaster-sketch terminator (core shadow ridge around keyDot ~ -0.18) & faint backside bounce light
     float terminator = exp(-pow((keyDot + 0.18) / 0.26, 2.0));
-    float bounceLift = smoothstep(-0.35, -0.98, keyDot) * 0.14;
+    float bounceLift = smoothstep(-0.35, -0.98, keyDot) * 0.12;
 
     vec3 baseCol = v_color.rgb;
     float baseAlpha = v_color.a;
-    vec3 shadowTint = mix(vec3(0.025, 0.04, 0.08), baseCol * 0.18, 0.30); // Cool charcoal dark face (暗面)
-    vec3 midTint    = mix(vec3(0.32, 0.38, 0.48), baseCol, 0.56);         // Clean neutral-tinted mid face (灰面)
-    vec3 litTint    = mix(baseCol, vec3(0.97, 0.99, 1.0), 0.58);          // Crisp pale sunlit face (亮面)
+    // Deepen chroma over bright clouds so translucent red/blue/amber/emerald zones never wash into grey/beige fog.
+    vec3 vividCol = mix(baseCol, clamp(baseCol * 1.18 - vec3(0.05), 0.0, 1.0), brightBg * 0.65);
+    vec3 shadowTint = mix(vec3(0.015, 0.025, 0.055), vividCol * 0.24, 0.36);
+    vec3 midTint    = mix(vec3(0.14, 0.18, 0.24), vividCol, mix(0.76, 0.90, brightBg));
+    vec3 litTint    = mix(vividCol, vec3(0.97, 0.99, 1.0), mix(0.36, 0.12, brightBg));
+    float bgAlphaBoost = mix(1.0, 1.42, brightBg);
 
     // -------------------------------------------------------------------------
     // Style 0: Radar Tactical Sector (Focused Aircraft Only)
@@ -110,79 +145,79 @@ void main() {
         float ringDist = fract(rangeKm / ringStep + 0.5) - 0.5;
         float centerAzDist = abs(uCoord);
 
-        // Subtle 3-D depth shade: slightly deeper smoked tint along edges and underside
-        float topShade = mix(0.56, 0.94, 0.5 + 0.5 * clamp(facing, -1.0, 1.0));
+        // Subtle 3-D depth shade: crisp vivid tint over clouds with deep smoked-glass contrast
+        float topShade = mix(0.54, 0.96, 0.5 + 0.5 * clamp(facing, -1.0, 1.0));
         float edgeShade = mix(1.0, 0.72, pow(abs(uCoord), 2.2));
-        vec3 col = mix(shadowTint, baseCol, topShade * edgeShade);
-        float alpha = (0.092 + 0.036 * pow(abs(uCoord), 2.4)) * apexFade;
+        vec3 col = mix(shadowTint, vividCol, topShade * edgeShade);
+        float alpha = (0.105 + 0.042 * pow(abs(uCoord), 2.2)) * bgAlphaBoost * apexFade;
 
         if (!inBlindZone) {
             // Subtle 10 km range arcs & center boresight tick
             float ringMask = smoothstep(0.06, 0.11, rNorm);
-            addFramedStroke(col, alpha, ringDist, 1.30, 2.6, mix(baseCol, vec3(0.90, 0.97, 1.0), 0.38), clamp(0.54 * grazingBoost, 0.0, 0.90) * ringMask * apexFade);
-            addFramedStroke(col, alpha, centerAzDist, 1.0, 2.0, baseCol, 0.28 * apexFade);
+            addFramedStroke(col, alpha, ringDist, 1.35, 2.8, mix(vividCol, vec3(0.92, 0.98, 1.0), mix(0.32, 0.12, brightBg)), clamp(0.62 * grazingBoost, 0.0, 0.94) * ringMask * apexFade, brightBg);
+            addFramedStroke(col, alpha, centerAzDist, 1.05, 2.2, vividCol, 0.34 * apexFade, brightBg);
 
             // Crisp dark-outlined left/right sector edges & far edge (when unjammed)
-            addFramedStroke(col, alpha, 1.0 - abs(uCoord), 2.0, 4.2, mix(baseCol, vec3(0.94, 0.98, 1.0), 0.30), clamp(0.92 * grazingBoost, 0.0, 0.96) * apexFade);
+            addFramedStroke(col, alpha, 1.0 - abs(uCoord), 2.1, 4.4, mix(vividCol, vec3(0.96, 0.99, 1.0), mix(0.28, 0.10, brightBg)), clamp(0.94 * grazingBoost, 0.0, 0.98) * apexFade, brightBg);
             if (!isJammed) {
-                addFramedStroke(col, alpha, 1.0 - rNorm, 2.1, 4.4, mix(baseCol, vec3(0.94, 0.98, 1.0), 0.34), clamp(0.94 * grazingBoost, 0.0, 0.98) * apexFade);
+                addFramedStroke(col, alpha, 1.0 - rNorm, 2.2, 4.6, mix(vividCol, vec3(0.96, 0.99, 1.0), mix(0.32, 0.12, brightBg)), clamp(0.96 * grazingBoost, 0.0, 0.99) * apexFade, brightBg);
             }
 
             // Crisp thin instantaneous radar beam ray
             float beamDist = abs(uCoord - aux2);
-            addFramedStroke(col, alpha, beamDist, 1.45, 3.0, mix(baseCol, vec3(0.96, 1.0, 1.0), 0.72), 0.86 * apexFade);
+            addFramedStroke(col, alpha, beamDist, 1.55, 3.2, mix(vividCol, vec3(0.98, 1.0, 1.0), mix(0.68, 0.35, brightBg)), 0.90 * apexFade, brightBg);
         } else {
-            // Quiet suppressed outer zone: whisper-subtle cool slate tint + static dashed outer frame
+            // Quiet suppressed outer zone: cool slate tint + static dashed outer frame
             float normOut = clamp((rNorm - burnFrac) / max(1.0 - burnFrac, 0.06), 0.0, 1.0);
             float fadeOut = mix(1.0, 0.35, normOut);
-            col = vec3(0.36, 0.42, 0.52);
-            alpha = 0.034 * fadeOut * apexFade;
+            col = mix(vec3(0.36, 0.42, 0.52), vec3(0.18, 0.24, 0.34), brightBg * 0.5);
+            alpha = 0.044 * bgAlphaBoost * fadeOut * apexFade;
             float dashSide = step(0.42, fract(rNorm * 18.0));
             float dashArc = step(0.42, fract((uCoord * 0.5 + 0.5) * 14.0));
-            addFramedStroke(col, alpha, 1.0 - abs(uCoord), 1.35, 2.7, vec3(0.68, 0.74, 0.84), 0.56 * dashSide * fadeOut * apexFade);
-            addFramedStroke(col, alpha, 1.0 - rNorm, 1.35, 2.7, vec3(0.68, 0.74, 0.84), 0.56 * dashArc * fadeOut * apexFade);
+            addFramedStroke(col, alpha, 1.0 - abs(uCoord), 1.45, 2.9, vec3(0.72, 0.78, 0.88), 0.64 * dashSide * fadeOut * apexFade, brightBg);
+            addFramedStroke(col, alpha, 1.0 - rNorm, 1.45, 2.9, vec3(0.72, 0.78, 0.88), 0.64 * dashArc * fadeOut * apexFade, brightBg);
         }
 
         // Unmistakable dark-outlined warm-gold Burn-Through arc boundary
         if (isJammed) {
-            addFramedStroke(col, alpha, rNorm - burnFrac, 2.2, 4.4, vec3(1.00, 0.80, 0.16), 0.96 * apexFade);
+            addFramedStroke(col, alpha, rNorm - burnFrac, 2.3, 4.6, vec3(1.00, 0.80, 0.16), 0.98 * apexFade, brightBg);
         }
 
-        alpha = clamp(alpha * baseAlpha * softClip, 0.0, 0.92);
+        alpha = clamp(alpha * baseAlpha * softClip, 0.0, 0.94);
         if (alpha < 0.004) discard;
         outColor = vec4(col, alpha);
         return;
     }
 
     // -------------------------------------------------------------------------
-    // Style 1: EA Jamming Cone (Clean Geometric Violet / Amber Envelope)
-    //   Zero flashy strobe waves: softly hemisphere-shaded translucent shell +
-    //   crisp Fresnel rim + 3 clean static dark-outlined range contour rings.
+    // Style 1: Seeker & EA Jamming 3-D Cone (Clean Luminous Translucent Envelope)
+    //   Smooth view-angle weighting + vivid color preservation over bright clouds +
+    //   crisp dark-haloed Fresnel rim & 3 static contour rings.
     // -------------------------------------------------------------------------
     if (style < 1.5) {
-        float faceWeight = gl_FrontFacing ? 1.0 : 0.22;
-        float apexFade = smoothstep(0.0, 0.04, rNorm);
-        float farFade = mix(1.0, 0.55, pow(rNorm, 1.3));
+        // Smooth front/back weighting avoids harsh facet flipping when looking nearly down a missile seeker axis.
+        float faceWeight = mix(0.34, 1.0, smoothstep(-0.18, 0.18, facing));
+        float apexFade = smoothstep(0.0, 0.035, rNorm);
+        float farFade = mix(1.0, 0.62, pow(rNorm, 1.25));
         float env = apexFade * farFade * softClip * faceWeight;
 
-        // Plaster-cone 5-tone translucent shading: bright highlight -> mid-tone -> core shadow terminator -> dark side + subtle bounce
-        vec3 coneLit = mix(baseCol, vec3(0.98, 0.95, 1.0), 0.54);
+        vec3 coneLit = mix(vividCol, vec3(1.0, 0.97, 0.92), mix(0.38, 0.14, brightBg));
         vec3 col = (sideLight >= 0.5)
             ? mix(midTint, coneLit, (sideLight - 0.5) * 2.0)
             : mix(shadowTint, midTint, sideLight * 2.0);
-        col = mix(col, shadowTint * 0.85, terminator * 0.45);
+        col = mix(col, shadowTint * 0.88, terminator * 0.36);
         col = mix(col, midTint, bounceLift);
-        float alpha = (0.055 + sideShadow * 0.115 + terminator * 0.045 - bounceLift * 0.03 + fresnel * mix(0.20, 0.28, sideShadow)) * env;
+        float alpha = (0.048 + sideShadow * 0.095 + terminator * 0.035 + fresnel * mix(0.24, 0.34, sideShadow)) * bgAlphaBoost * env;
 
-        // 3 static clean range rings along the cone (at 0.33, 0.66, 0.98)
+        // 3 crisp static dark-outlined contour rings along the cone (at 0.33, 0.66, 0.99)
         float ring33 = abs(rNorm - 0.333);
         float ring66 = abs(rNorm - 0.666);
         float ringEnd = 1.0 - rNorm;
         float nearestRing = min(min(ring33, ring66), ringEnd);
-        vec3 ringCol = mix(baseCol, vec3(0.98, 0.90, 1.0), 0.38);
-        addFramedStroke(col, alpha, nearestRing, 1.45, 3.0, ringCol, 0.76 * env);
+        vec3 ringCol = mix(vividCol, vec3(1.0, 0.96, 0.90), mix(0.32, 0.12, brightBg));
+        addFramedStroke(col, alpha, nearestRing, 1.55, 3.2, ringCol, 0.84 * env, brightBg);
 
-        alpha = clamp(alpha * baseAlpha, 0.0, 0.78);
+        alpha = clamp(alpha * baseAlpha, 0.0, 0.84);
         if (alpha < 0.004) discard;
         outColor = vec4(col, alpha);
         return;
@@ -193,19 +228,19 @@ void main() {
     //   5-tone translucent sphere/ellipsoid sketch shading + equator/meridians.
     // -------------------------------------------------------------------------
     if (style < 2.5) {
-        float faceWeight = gl_FrontFacing ? 1.0 : 0.24;
-        vec3 ellLit = mix(baseCol, vec3(1.0, 0.99, 0.94), 0.54);
+        float faceWeight = mix(0.30, 1.0, smoothstep(-0.15, 0.15, facing));
+        vec3 ellLit = mix(vividCol, vec3(1.0, 0.99, 0.94), mix(0.42, 0.16, brightBg));
         vec3 col = (sideLight >= 0.5)
             ? mix(midTint, ellLit, (sideLight - 0.5) * 2.0)
             : mix(shadowTint, midTint, sideLight * 2.0);
-        col = mix(col, shadowTint * 0.85, terminator * 0.42);
+        col = mix(col, shadowTint * 0.85, terminator * 0.40);
         col = mix(col, midTint, bounceLift);
-        float alpha = (0.068 + sideShadow * 0.105 + terminator * 0.042 + fresnel * 0.24) * faceWeight;
+        float alpha = (0.072 + sideShadow * 0.110 + terminator * 0.042 + fresnel * 0.26) * bgAlphaBoost * faceWeight;
         float eqDist = abs(rNorm - 0.5);
         float merDist = abs(fract((uCoord * 0.5 + 0.5) * 2.0 + 0.5) - 0.5);
-        addFramedStroke(col, alpha, eqDist, 1.6, 3.2, mix(baseCol, vec3(1.0, 0.96, 0.80), 0.45), 0.78 * faceWeight);
-        addFramedStroke(col, alpha, merDist, 1.15, 2.3, baseCol, 0.46 * faceWeight);
-        alpha = clamp(alpha * softClip * baseAlpha, 0.0, 0.84);
+        addFramedStroke(col, alpha, eqDist, 1.65, 3.3, mix(vividCol, vec3(1.0, 0.96, 0.80), 0.35), 0.84 * faceWeight, brightBg);
+        addFramedStroke(col, alpha, merDist, 1.20, 2.4, vividCol, 0.54 * faceWeight, brightBg);
+        alpha = clamp(alpha * softClip * baseAlpha, 0.0, 0.88);
         if (alpha < 0.004) discard;
         outColor = vec4(col, alpha);
         return;
@@ -216,16 +251,16 @@ void main() {
     //   aux1: 0 = R_max amber, 1 = NEZ emerald, 2 = R_min crimson
     // -------------------------------------------------------------------------
     if (style < 3.5) {
-        float fillBase = (aux1 > 0.5 && aux1 < 1.5) ? 0.175 : (aux1 >= 1.5 ? 0.185 : 0.082);
+        float fillBase = (aux1 > 0.5 && aux1 < 1.5) ? 0.185 : (aux1 >= 1.5 ? 0.195 : 0.095);
         float topShade = mix(0.54, 0.96, 0.5 + 0.5 * clamp(facing, -1.0, 1.0));
         float edgeShade = mix(1.0, 0.72, pow(abs(uCoord), 2.4));
-        vec3 col = mix(shadowTint, baseCol, topShade * edgeShade);
-        float alpha = fillBase + 0.032 * pow(abs(uCoord), 2.6);
+        vec3 col = mix(shadowTint, vividCol, topShade * edgeShade);
+        float alpha = (fillBase + 0.036 * pow(abs(uCoord), 2.4)) * bgAlphaBoost;
         float rimR = min(1.0 - rNorm, rNorm);
         float rimAz = 1.0 - abs(uCoord);
-        vec3 borderCol = mix(baseCol, vec3(0.96, 1.0, 0.96), 0.32);
-        addFramedStroke(col, alpha, min(rimR, rimAz), 1.65, 3.4, borderCol, 0.88);
-        alpha = clamp(alpha * softClip * baseAlpha, 0.0, 0.86);
+        vec3 borderCol = mix(vividCol, vec3(0.96, 1.0, 0.96), mix(0.28, 0.10, brightBg));
+        addFramedStroke(col, alpha, min(rimR, rimAz), 1.75, 3.6, borderCol, 0.92, brightBg);
+        alpha = clamp(alpha * softClip * baseAlpha, 0.0, 0.90);
         if (alpha < 0.004) discard;
         outColor = vec4(col, alpha);
         return;
@@ -236,10 +271,10 @@ void main() {
     // -------------------------------------------------------------------------
     if (style < 4.5) {
         float ends = smoothstep(0.0, 0.03, rNorm) * smoothstep(1.0, 0.97, rNorm);
-        vec3 col = vec3(0.02, 0.04, 0.07);
+        vec3 col = vec3(0.015, 0.03, 0.055);
         float alpha = 0.0;
-        addFramedStroke(col, alpha, abs(uCoord), 1.6, 3.4, mix(baseCol, vec3(0.95, 1.0, 0.98), 0.25), 0.88 * ends);
-        alpha = clamp(alpha * softClip * baseAlpha, 0.0, 0.90);
+        addFramedStroke(col, alpha, abs(uCoord), 1.7, 3.6, mix(vividCol, vec3(0.96, 1.0, 0.98), mix(0.22, 0.08, brightBg)), 0.92 * ends, brightBg);
+        alpha = clamp(alpha * softClip * baseAlpha, 0.0, 0.94);
         if (alpha < 0.004) discard;
         outColor = vec4(col, alpha);
         return;
@@ -253,18 +288,18 @@ void main() {
         if (aux1 > 0.5) {
             float rad = length(vec2(uCoord, (rNorm - 0.5) * 2.0));
             float cell = smoothstep(1.0, 0.20, rad);
-            vec3 col = mix(shadowTint, baseCol, mix(0.55, 0.98, cell));
-            float alpha = 0.24 * cell;
-            addFramedStroke(col, alpha, frameDist, 1.5, 3.0, baseCol, 0.65);
-            alpha = clamp(alpha * softClip * baseAlpha, 0.0, 0.72);
+            vec3 col = mix(shadowTint, vividCol, mix(0.55, 0.98, cell));
+            float alpha = 0.25 * cell * bgAlphaBoost;
+            addFramedStroke(col, alpha, frameDist, 1.55, 3.1, vividCol, 0.72, brightBg);
+            alpha = clamp(alpha * softClip * baseAlpha, 0.0, 0.76);
             if (alpha < 0.004) discard;
             outColor = vec4(col, alpha);
             return;
         }
-        vec3 col = mix(shadowTint, baseCol, mix(0.68, 0.95, 1.0 - 0.5 * abs(uCoord)));
-        float alpha = 0.095;
-        addFramedStroke(col, alpha, frameDist, 1.75, 3.5, mix(baseCol, vec3(0.92, 1.0, 1.0), 0.35), 0.86);
-        alpha = clamp(alpha * softClip * baseAlpha, 0.0, 0.84);
+        vec3 col = mix(shadowTint, vividCol, mix(0.68, 0.95, 1.0 - 0.5 * abs(uCoord)));
+        float alpha = 0.105 * bgAlphaBoost;
+        addFramedStroke(col, alpha, frameDist, 1.80, 3.6, mix(vividCol, vec3(0.92, 1.0, 1.0), 0.25), 0.90, brightBg);
+        alpha = clamp(alpha * softClip * baseAlpha, 0.0, 0.88);
         if (alpha < 0.004) discard;
         outColor = vec4(col, alpha);
         return;
@@ -279,10 +314,10 @@ void main() {
             dash = step(0.38, fract(rNorm * aux1));
         }
         if (dash < 0.5) discard;
-        vec3 col = vec3(0.02, 0.04, 0.07);
+        vec3 col = vec3(0.015, 0.03, 0.055);
         float alpha = 0.0;
-        addFramedStroke(col, alpha, abs(uCoord), 1.55, 3.2, mix(baseCol, vec3(0.96, 0.99, 1.0), 0.25), 0.90);
-        alpha = clamp(alpha * softClip * baseAlpha, 0.0, 0.92);
+        addFramedStroke(col, alpha, abs(uCoord), 1.65, 3.4, mix(vividCol, vec3(0.98, 0.99, 1.0), mix(0.22, 0.08, brightBg)), 0.94, brightBg);
+        alpha = clamp(alpha * softClip * baseAlpha, 0.0, 0.96);
         if (alpha < 0.004) discard;
         outColor = vec4(col, alpha);
         return;
@@ -373,7 +408,7 @@ void main() {
             }
         }
 
-        alpha = clamp(alpha * baseAlpha * softClip, 0.0, 0.34);
+        alpha = clamp(alpha * baseAlpha * bgAlphaBoost * softClip, 0.0, 0.44);
         if (alpha < 0.003) discard;
         outColor = vec4(col, alpha);
         return;
@@ -394,7 +429,7 @@ void main() {
         col = mix(col, shadowTint, baseShadow * 0.28 + hEdge * 0.16);
         float alpha = (mix(0.056, 0.155, sideShadow) + terminator * 0.032 + baseShadow * mix(0.048, 0.105, sideShadow)
                        + hEdge * 0.046 + topRim * 0.024 + fresnel * 0.046) * backDamp;
-        alpha = clamp(alpha * baseAlpha * softClip, 0.0, 0.34);
+        alpha = clamp(alpha * baseAlpha * bgAlphaBoost * softClip, 0.0, 0.44);
         if (alpha < 0.003) discard;
         outColor = vec4(col, alpha);
         return;
@@ -427,7 +462,7 @@ void main() {
                      + deckCrease * mix(0.022, 0.046, sideShadow) + topLip * 0.028
                      + endShadow * 0.036 + fresnel * 0.048) * backDamp;
         }
-        alpha = clamp(alpha * baseAlpha * softClip, 0.0, 0.34);
+        alpha = clamp(alpha * baseAlpha * bgAlphaBoost * softClip, 0.0, 0.44);
         if (alpha < 0.003) discard;
         outColor = vec4(col, alpha);
         return;
@@ -438,7 +473,7 @@ void main() {
     float vFrac = clamp(uCoord * 0.5 + 0.5, 0.0, 1.0);
     float lowerDepth = pow(clamp(1.0 - vFrac, 0.0, 1.0), 1.55);
     float frameProx = max(smoothstep(0.56, 1.0, abs(uCoord)), smoothstep(0.64, 1.0, abs(rNorm * 2.0 - 1.0)));
-    vec3 portalLit = mix(baseCol, vec3(1.0, 0.98, 0.90), 0.54);
+    vec3 portalLit = mix(vividCol, vec3(1.0, 0.98, 0.90), mix(0.46, 0.18, brightBg));
     vec3 faceTone = (sideLight >= 0.5)
         ? mix(midTint, portalLit, (sideLight - 0.5) * 2.0)
         : mix(shadowTint, midTint, sideLight * 2.0);
@@ -446,7 +481,7 @@ void main() {
     col = mix(col, shadowTint, lowerDepth * 0.28 + terminator * 0.22);
     float alpha = (mix(0.032, 0.095, sideShadow) + terminator * 0.024 + lowerDepth * mix(0.038, 0.088, sideShadow)
                    + frameProx * 0.084 + fresnel * 0.044) * backDamp;
-    alpha = clamp(alpha * baseAlpha * softClip, 0.0, 0.32);
+    alpha = clamp(alpha * baseAlpha * bgAlphaBoost * softClip, 0.0, 0.42);
     if (alpha < 0.003) discard;
     outColor = vec4(col, alpha);
 }

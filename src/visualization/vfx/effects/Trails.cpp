@@ -228,4 +228,17 @@ void Trails::setEnabled(std::size_t index, bool enabled) {
     }
 }
 
+void Trails::clear() {
+    lastSample_ = -1.0;
+    for (auto& t : trails_) {
+        t.head = 0;
+        t.count = 0;
+        t.originSet = false;
+        t.hasLiveHead = false;
+        t.lastCommitTime = -1.0;
+        t.lastCommitDir = vsg::dvec3(0.0, 0.0, 0.0);
+        if (t.draw) t.draw->vertexCount = 0;
+    }
+}
+
 } // namespace fsim::world
