@@ -98,6 +98,17 @@ public:
     void update(Span<const sim::VehicleState> states, const std::vector<unsigned char>& alive, const VehicleVisuals& visuals,
                 const vsg::dmat4& view, const vsg::dmat4& projection, const vsg::dvec3& eye, const vsg::dvec3& sun, float daylight);
 
+    struct Telemetry {
+        std::uint32_t vapourShown = 0;
+        std::uint32_t flameCount = 0;
+        std::uint32_t dispatchTx = 0;
+        double coveredSum = 0.0;
+        double scale = 1.0;
+        double laidFrac = 0.0;
+        bool edgePass = false;
+    };
+    Telemetry telemetry() const noexcept { return telemetry_; }
+
     struct Model;   ///< a model's wing, as the field reads it
     struct History; ///< a vehicle's path through the air
 
@@ -123,6 +134,7 @@ private:
     std::vector<Slot> slots_;
     double seaLevelK_ = 288.15, humidity_ = 0.0;
     bool visible_ = true, wantsSolid_ = false;
+    Telemetry telemetry_{};
 };
 
 } // namespace fsim::world

@@ -69,8 +69,11 @@ vsg::ref_ptr<vsg::Command> GpuTimer::mark(const std::string& label) {
     return Mark::create(state_, marks_++);
 }
 
+std::size_t GpuTimer::currentPool() const noexcept { return state_ ? state_->current : 0; }
+
 void GpuTimer::frameDone(vsg::Device& device, float timestampPeriodNs) {
     (void)device;
+    lastFrame_.valid = false;
     if (!state_) return;
     // the pool recorded kRing - 1 frames ago is the next one to record into: read it first
     const std::size_t next = (state_->current + 1) % kRing;
@@ -104,12 +107,17 @@ void GpuTimer::addFrame(const std::vector<std::uint64_t>& stamps, double tickMs)
     }
     if (gap >= 0.0) maxGap_ = std::max(maxGap_, gap);
     lastEnd_ = stamps[marks_ - 1];
+    lastFrame_.valid = true;
+    lastFrame_.totalMs = total;
+    lastFrame_.gapMs = gap;
+    lastFrame_.passMs = frame;
     if (total > worstTotal_) worstTotal_ = total, worstMs_ = std::move(frame), worstGap_ = gap;
     ++frames_;
 }
 
 void GpuTimer::addMissing() {
     lastEnd_ = 0; // (the next frame's gap is not known)
+    lastFrame_.valid = false;
     ++unread_;
 }
 

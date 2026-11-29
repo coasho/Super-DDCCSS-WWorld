@@ -172,6 +172,7 @@ struct ViewerOptions {
     bool probe = false;
     double stats = 0.0;   // --stats <seconds>: print per-second frame statistics, exit after this long
     double statsBudgetMs = 6.875; ///< --stats-budget: a frame over this is counted (a 160 Hz refresh and a tenth)
+    std::string perfTrace;        ///< --perf-trace <file.csv>: per-frame camera/target/FPS/GPU-pass trace (also FSIM_VIEWER_PERF_TRACE)
     std::string screenshot;      // --screenshot <file.png>: save the frame after --screenshot-after seconds, then exit
     std::string strikeEvidence;  // --strike-capture: two event-relative captures during one complete live encounter
     double screenshotAfter = 3.0;
@@ -250,6 +251,7 @@ void usageAll(const char* prog) {
         "  --probe                  print motion smoothness statistics after ~5 s and exit\n"
         "  --stats <seconds>        print per-second frame statistics (fps, frame-time breakdown, CPU; the GPU's time per pass) and exit\n"
         "  --stats-budget <ms>      the frame time --stats counts frames over (6.875: a 160 Hz refresh and a tenth)\n"
+        "  --perf-trace <file.csv>  write per-frame camera distance/orientation, FPS, and GPU pass timings to CSV\n"
         "  --screenshot <file.png>  save the window after --screenshot-after seconds (3) and exit\n"
         "  --screenshot-frames <n>  save n frames instead, <file>_000.png on, --screenshot-every <s> (0.1) apart\n"
         "  --strike-capture <native.engagement.json>  validate one live strike, follow launcher/weapon/hit target;\n"
@@ -503,6 +505,7 @@ bool parse(int argc, char** argv, ViewerOptions& o) {
             } else if (a == "--probe") o.probe = true;
             else if (a == "--stats") o.stats = std::stod(next());
             else if (a == "--stats-budget") o.statsBudgetMs = std::stod(next());
+            else if (a == "--perf-trace") o.perfTrace = next();
             else if (a == "--screenshot") o.screenshot = next();
             else if (a == "--strike-capture") o.strikeEvidence = next();
             else if (a == "--screenshot-after") o.screenshotAfter = std::stod(next());
@@ -1175,20 +1178,25 @@ int main(int argc, char** argv) {
         LOG_WARN("viewer") << "VIS-M14 3-D tactical volume pass unavailable";
     }
     auto beforePass = vsg::Group::create();
-    // --stats: the GPU's time per pass too (timestamps between them)
+    std::string perfTracePath = opt.perfTrace;
+    if (perfTracePath.empty()) {
+        if (const char* envPerf = std::getenv("FSIM_VIEWER_PERF_TRACE"); envPerf && envPerf[0]) perfTracePath = envPerf;
+    }
+    const bool wantGpuTimer = (opt.stats > 0.0) || !perfTracePath.empty();
+    // --stats / --perf-trace: the GPU's time per pass too (timestamps between them)
     render::GpuTimer gpuTimer;
-    if (opt.stats > 0.0) {
+    if (wantGpuTimer) {
         beforePass->addChild(gpuTimer.reset());
         beforePass->addChild(gpuTimer.mark("start"));
     }
     if (flow) {
         beforePass->addChild(flow->lightCompute());
-        if (opt.stats > 0.0) beforePass->addChild(gpuTimer.mark("flow light"));
+        if (wantGpuTimer) beforePass->addChild(gpuTimer.mark("flow light"));
     }
     beforePass->addChild(clouds.compute());
-    if (opt.stats > 0.0) beforePass->addChild(gpuTimer.mark("clouds march"));
+    if (wantGpuTimer) beforePass->addChild(gpuTimer.mark("clouds march"));
     beforePass->addChild(vapour.compute());
-    if (opt.stats > 0.0) {
+    if (wantGpuTimer) {
         beforePass->addChild(gpuTimer.mark("vapour march"));
         const std::vector<std::pair<vsg::ref_ptr<vsg::Node>, std::string>> named{
             {clouds.under(), "clouds under"}, {visuals.node(), "vehicles+exhaust"}, {debris.solidNode(), "debris solid"},
@@ -1209,13 +1217,13 @@ int main(int argc, char** argv) {
     }
     // Between the main render pass (after scene colour & depth copy) and the over pass: half-res Flow compute raymarch.
     auto betweenPass = vsg::Group::create();
-    if (opt.stats > 0.0) betweenPass->addChild(gpuTimer.mark("pass end, scene copy"));
+    if (wantGpuTimer) betweenPass->addChild(gpuTimer.mark("pass end, scene copy"));
     if (flow) {
         betweenPass->addChild(flow->marchCompute());
-        if (opt.stats > 0.0) betweenPass->addChild(gpuTimer.mark("flow march"));
+        if (wantGpuTimer) betweenPass->addChild(gpuTimer.mark("flow march"));
     }
     betweenPass->addChild(combatParticles.computeNode());
-    if (opt.stats > 0.0) betweenPass->addChild(gpuTimer.mark("combat compute"));
+    if (wantGpuTimer) betweenPass->addChild(gpuTimer.mark("combat compute"));
     // Strict overPass compositing order:
     // 0) Aircraft wing vapour & exhaust heat-haze FIRST, immediately after CopySceneColour
     //    (haze refracts sceneColour with alpha = 1.0; running it after Flow/debris/combat VFX
@@ -1226,19 +1234,19 @@ int main(int argc, char** argv) {
     // 4) Unified compute GPU particles & direct HDR combat ribbons/cores (VIS-M13)
     auto overGroup = vsg::Group::create();
     overGroup->addChild(vapour.node());
-    if (opt.stats > 0.0) overGroup->addChild(gpuTimer.mark("gas"));
+    if (wantGpuTimer) overGroup->addChild(gpuTimer.mark("gas"));
     overGroup->addChild(debris.trailNode());
-    if (opt.stats > 0.0) overGroup->addChild(gpuTimer.mark("debris trails back"));
+    if (wantGpuTimer) overGroup->addChild(gpuTimer.mark("debris trails back"));
     if (flow) {
         overGroup->addChild(flow->compositeNode());
-        if (opt.stats > 0.0) overGroup->addChild(gpuTimer.mark("flow composite"));
+        if (wantGpuTimer) overGroup->addChild(gpuTimer.mark("flow composite"));
     }
     overGroup->addChild(debris.frontTrailNode());
-    if (opt.stats > 0.0) overGroup->addChild(gpuTimer.mark("debris trails front"));
+    if (wantGpuTimer) overGroup->addChild(gpuTimer.mark("debris trails front"));
     overGroup->addChild(combatParticles.drawNode());
-    if (opt.stats > 0.0) overGroup->addChild(gpuTimer.mark("combat vfx"));
+    if (wantGpuTimer) overGroup->addChild(gpuTimer.mark("combat vfx"));
     overGroup->addChild(tacticalVolumes.node());
-    if (opt.stats > 0.0) overGroup->addChild(gpuTimer.mark("tactical 3d"));
+    if (wantGpuTimer) overGroup->addChild(gpuTimer.mark("tactical 3d"));
     vsg::ref_ptr<vsg::Node> over = overGroup;
     if (!viewer.setScene(scene, ellipsoid, imgui, beforePass, over, betweenPass)) return 1;
     vapour.compiled();
@@ -1448,6 +1456,47 @@ int main(int argc, char** argv) {
             LOG_INFO("app") << "viewer pose trace enabled: " << tracePath;
         } else {
             LOG_WARN("app") << "could not open FSIM_VIEWER_POSE_TRACE: " << tracePath;
+        }
+    }
+    struct PerfTraceRow {
+        bool populated = false;
+        std::uint64_t frame = 0;
+        double wallS = 0.0, simS = 0.0, dtMs = 0.0, fpsInst = 0.0, fpsSmooth = 0.0;
+        std::string targetName;
+        int isWeapon = 0, aliveCount = 0, debrisCount = 0;
+        double altM = 0.0, mach = 0.0, alphaDeg = 0.0, betaDeg = 0.0, loadG = 0.0, afterburner = 0.0;
+        int camMode = 0, alignNose = 0;
+        double camDistM = 0.0, camAzBodyDeg = 0.0, camElBodyDeg = 0.0;
+        double camAzEnuDeg = 0.0, camElEnuDeg = 0.0, camViewPitchDeg = 0.0, camAltM = 0.0;
+        double camVsExhaustDeg = 0.0, camVsSunDeg = 0.0;
+        world::WingVapour::Telemetry vap{};
+        double cpuAppMs = 0.0, cpuRecordMs = 0.0, cpuPresentMs = 0.0;
+    };
+    std::FILE* perfTraceFile = nullptr;
+    std::vector<char> perfTraceBuf;
+    std::int64_t perfTraceStartNs = 0;
+    std::uint64_t perfTraceFrame = 0;
+    std::array<PerfTraceRow, render::GpuTimer::kRing> perfTraceRing{};
+    if (!perfTracePath.empty()) {
+        perfTraceFile = std::fopen(perfTracePath.c_str(), "wb");
+        if (perfTraceFile) {
+            perfTraceBuf.resize(256u * 1024u);
+            std::setvbuf(perfTraceFile, perfTraceBuf.data(), _IOFBF, perfTraceBuf.size());
+            perfTraceStartNs = platform::Clock::nanoseconds();
+            std::fprintf(perfTraceFile,
+                         "frame,wall_s,sim_s,dt_ms,fps_inst,fps_smooth,"
+                         "target,is_weapon,alt_m,mach,alpha_deg,beta_deg,load_g,afterburner,alive,debris,"
+                         "cam_mode,align_nose,cam_dist_m,cam_az_body_deg,cam_el_body_deg,"
+                         "cam_az_enu_deg,cam_el_enu_deg,cam_view_pitch_deg,cam_alt_m,cam_vs_exhaust_deg,cam_vs_sun_deg,"
+                         "vapour_shown,flame_count,vapour_covered,vapour_scale,vapour_dispatch_tx,gas_laid_frac,vapour_edge,"
+                         "cpu_app_ms,cpu_record_ms,cpu_present_ms,"
+                         "gpu_valid,gpu_total_ms,gpu_clouds_march_ms,gpu_vapour_march_ms,gpu_vehicles_ms,"
+                         "gpu_clouds_over_ms,gpu_clouds_under_ms,gpu_contrails_ms,gpu_flow_march_ms,gpu_gas_ms,"
+                         "gpu_debris_back_ms,gpu_debris_front_ms,gpu_flow_comp_ms,gpu_combat_ms,"
+                         "gpu_sky_earth_ms,gpu_prepass_ms,gpu_scene_copy_ms,gpu_gap_ms\n");
+            LOG_INFO("app") << "viewer perf trace enabled: " << perfTracePath;
+        } else {
+            LOG_WARN("app") << "could not open perf trace file: " << perfTracePath;
         }
     }
     int shots = 0; // frames saved (--screenshot-frames)
@@ -2842,10 +2891,123 @@ int main(int argc, char** argv) {
             if (poseTraceFrame % 60 == 0) std::fflush(poseTraceFile);
         }
 
+        const std::size_t perfWritePool = perfTraceFile ? gpuTimer.currentPool() : 0;
+        if (perfTraceFile) {
+            ++perfTraceFrame;
+            PerfTraceRow row;
+            row.populated = true;
+            row.frame = perfTraceFrame;
+            row.wallS = static_cast<double>(platform::Clock::nanoseconds() - perfTraceStartNs) * 1e-9;
+            row.simS = batch ? batch->simTime : 0.0;
+            row.aliveCount = static_cast<int>(std::count(alive.begin(), alive.end(), 1));
+            row.debrisCount = debrisFramePtr ? static_cast<int>(debrisFramePtr->bodies.size()) : 0;
+            row.camMode = static_cast<int>(camera->mode());
+            row.alignNose = camera->alignWithNose() ? 1 : 0;
+            row.vap = vapour.telemetry();
+            const vsg::dvec3 camEye = viewer.lookAt()->eye;
+            const vsg::dvec3 camCenter = viewer.lookAt()->center;
+            const vsg::dvec3 camLook = vsg::length2(camCenter - camEye) > 1e-12 ? vsg::normalize(camCenter - camEye) : vsg::dvec3(1.0, 0.0, 0.0);
+            const vsg::dvec3 camUp = vsg::length2(camEye) > 1e-12 ? vsg::normalize(camEye) : vsg::dvec3(0.0, 0.0, 1.0);
+            row.camViewPitchDeg = units::radiansToDegrees(std::asin(std::clamp(vsg::dot(camLook, camUp), -1.0, 1.0)));
+            row.camAltM = ellipsoid->convertECEFToLatLongAltitude(camEye).z;
+            if (vsg::length2(sunDir) > 1e-12) {
+                row.camVsSunDeg = units::radiansToDegrees(std::acos(std::clamp(vsg::dot(camLook, vsg::normalize(sunDir)), -1.0, 1.0)));
+            }
+            const std::size_t selIdx = static_cast<std::size_t>(std::max(selected, 0));
+            if (target && selIdx < alive.size() && alive[selIdx]) {
+                row.targetName = (selIdx < meta.size() && !meta[selIdx].name.empty()) ? meta[selIdx].name : ("slot_" + std::to_string(selIdx));
+                row.isWeapon = (selIdx < slots && !visuals.shape(selIdx).rockets.empty()) ? 1 : 0;
+                row.altM = std::isfinite(target->altitudeMslM) ? target->altitudeMslM : 0.0;
+                row.mach = std::isfinite(target->mach) ? target->mach : 0.0;
+                row.alphaDeg = std::isfinite(target->alphaRad) ? units::radiansToDegrees(target->alphaRad) : 0.0;
+                row.betaDeg = std::isfinite(target->betaRad) ? units::radiansToDegrees(target->betaRad) : 0.0;
+                row.loadG = std::isfinite(target->loadFactor) ? target->loadFactor : 0.0;
+                double maxAb = 0.0;
+                for (int e = 0; e < target->engineCount && e < sim::VehicleState::kMaxEngines; ++e) {
+                    if (std::isfinite(target->afterburner[e])) maxAb = std::max(maxAb, target->afterburner[e]);
+                }
+                row.afterburner = maxAb;
+                const vsg::dvec3 tPos(target->positionEcef[0], target->positionEcef[1], target->positionEcef[2]);
+                const vsg::dvec3 rel = camEye - tPos;
+                const double dist = vsg::length(rel);
+                row.camDistM = dist;
+                if (dist > 1e-6) {
+                    const vsg::dvec3 relHat = rel / dist;
+                    const vsg::dvec3 bFwd(target->rotationBodyToEcef[0], target->rotationBodyToEcef[3], target->rotationBodyToEcef[6]);
+                    const vsg::dvec3 bRight(target->rotationBodyToEcef[1], target->rotationBodyToEcef[4], target->rotationBodyToEcef[7]);
+                    const vsg::dvec3 bDown(target->rotationBodyToEcef[2], target->rotationBodyToEcef[5], target->rotationBodyToEcef[8]);
+                    if (vsg::length2(bFwd) > 0.25 && vsg::length2(bRight) > 0.25 && vsg::length2(bDown) > 0.25) {
+                        const vsg::dvec3 fn = vsg::normalize(bFwd), rn = vsg::normalize(bRight), un = -vsg::normalize(bDown);
+                        const double rx = vsg::dot(relHat, fn), ry = vsg::dot(relHat, rn), rz = vsg::dot(relHat, un);
+                        row.camAzBodyDeg = units::radiansToDegrees(std::atan2(ry, rx));
+                        row.camElBodyDeg = units::radiansToDegrees(std::asin(std::clamp(rz, -1.0, 1.0)));
+                        row.camVsExhaustDeg = units::radiansToDegrees(std::acos(std::clamp(vsg::dot(camLook, fn), -1.0, 1.0)));
+                    }
+                    const vsg::dvec3 tUp = vsg::normalize(tPos);
+                    vsg::dvec3 tEast = vsg::cross(vsg::dvec3(0.0, 0.0, 1.0), tUp);
+                    if (vsg::length2(tEast) < 1e-12) tEast = vsg::dvec3(0.0, 1.0, 0.0);
+                    tEast = vsg::normalize(tEast);
+                    const vsg::dvec3 tNorth = vsg::normalize(vsg::cross(tUp, tEast));
+                    row.camAzEnuDeg = units::radiansToDegrees(std::atan2(vsg::dot(relHat, tEast), vsg::dot(relHat, tNorth)));
+                    row.camElEnuDeg = units::radiansToDegrees(std::asin(std::clamp(vsg::dot(relHat, tUp), -1.0, 1.0)));
+                }
+            } else {
+                row.targetName = "detached";
+                row.camDistM = vsg::length(camEye - camCenter);
+            }
+            perfTraceRing[perfWritePool] = std::move(row);
+        }
+
         if (!viewer.frame()) break;
-        if (opt.stats > 0.0 && viewer.window())
+        if (perfTraceFile) {
+            auto& wr = perfTraceRing[perfWritePool];
+            const auto& ft = viewer.timing();
+            wr.dtMs = viewer.frameSeconds() * 1e3;
+            wr.fpsInst = viewer.frameSeconds() > 1e-6 ? 1.0 / viewer.frameSeconds() : 0.0;
+            wr.fpsSmooth = viewer.fps();
+            wr.cpuAppMs = ft.app * 1e3;
+            wr.cpuRecordMs = ft.record * 1e3;
+            wr.cpuPresentMs = ft.present * 1e3;
+        }
+        const std::size_t perfReadPool = wantGpuTimer ? ((gpuTimer.currentPool() + 1) % render::GpuTimer::kRing) : 0;
+        if (wantGpuTimer && viewer.window())
             gpuTimer.frameDone(*viewer.window()->getOrCreateDevice(),
                                viewer.window()->getOrCreatePhysicalDevice()->getProperties().limits.timestampPeriod);
+        if (perfTraceFile && perfTraceRing[perfReadPool].populated) {
+            const auto& r = perfTraceRing[perfReadPool];
+            const auto& g = gpuTimer.lastFrame();
+            const auto gp = [&](const char* k) -> double {
+                if (!g.valid) return 0.0;
+                const auto it = g.passMs.find(k);
+                return it != g.passMs.end() ? it->second : 0.0;
+            };
+            std::fprintf(perfTraceFile,
+                         "%llu,%.4f,%.3f,%.3f,%.1f,%.1f,"
+                         "%s,%d,%.1f,%.3f,%.2f,%.2f,%.2f,%.3f,%d,%d,"
+                         "%d,%d,%.2f,%.2f,%.2f,"
+                         "%.2f,%.2f,%.2f,%.1f,%.2f,%.2f,"
+                         "%u,%u,%.4f,%.3f,%u,%.4f,%d,"
+                         "%.3f,%.3f,%.3f,"
+                         "%d,%.3f,%.3f,%.3f,%.3f,"
+                         "%.3f,%.3f,%.3f,%.3f,%.3f,"
+                         "%.3f,%.3f,%.3f,%.3f,"
+                         "%.3f,%.3f,%.3f,%.3f\n",
+                         static_cast<unsigned long long>(r.frame), r.wallS, r.simS, r.dtMs, r.fpsInst, r.fpsSmooth,
+                         r.targetName.c_str(), r.isWeapon, r.altM, r.mach, r.alphaDeg, r.betaDeg, r.loadG, r.afterburner,
+                         r.aliveCount, r.debrisCount,
+                         r.camMode, r.alignNose, r.camDistM, r.camAzBodyDeg, r.camElBodyDeg,
+                         r.camAzEnuDeg, r.camElEnuDeg, r.camViewPitchDeg, r.camAltM, r.camVsExhaustDeg, r.camVsSunDeg,
+                         r.vap.vapourShown, r.vap.flameCount, r.vap.coveredSum, r.vap.scale, r.vap.dispatchTx,
+                         r.vap.laidFrac, r.vap.edgePass ? 1 : 0,
+                         r.cpuAppMs, r.cpuRecordMs, r.cpuPresentMs,
+                         g.valid ? 1 : 0, g.valid ? g.totalMs : 0.0,
+                         gp("clouds march"), gp("vapour march"), gp("vehicles+exhaust"),
+                         gp("clouds over"), gp("clouds under"), gp("contrails"), gp("flow march"), gp("gas"),
+                         gp("debris trails back"), gp("debris trails front"), gp("flow composite"), gp("combat vfx"),
+                         gp("sky, earth, rest"), gp("prepass, pass begin"), gp("pass end, scene copy"),
+                         g.valid ? g.gapMs : -1.0);
+            if (r.frame % 60 == 0) std::fflush(perfTraceFile);
+        }
         if (!opt.screenshot.empty() && opt.screenshotZoom != 1.0 && wallSeconds >= opt.screenshotAfter - 1.0)
             camera->zoom(std::pow(opt.screenshotZoom, viewer.frameSeconds()));
         if (!opt.screenshot.empty() && opt.screenshotOrbit != 0.0 && wallSeconds >= opt.screenshotAfter - 1.0)
@@ -3017,6 +3179,11 @@ int main(int argc, char** argv) {
         std::fflush(poseTraceFile);
         std::fclose(poseTraceFile);
         poseTraceFile = nullptr;
+    }
+    if (perfTraceFile) {
+        std::fflush(perfTraceFile);
+        std::fclose(perfTraceFile);
+        perfTraceFile = nullptr;
     }
     std::fflush(nullptr); // the log and any --probe/--stats output go to stdio
     std::_Exit(screenshotFailed ? 1 : 0);

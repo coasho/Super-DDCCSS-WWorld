@@ -44,6 +44,18 @@ public:
     std::string report();
     bool empty() const noexcept { return marks_ == 0; }
 
+    struct FrameSample {
+        bool valid = false;
+        double totalMs = 0.0;
+        double gapMs = -1.0;
+        std::map<std::string, double> passMs;
+    };
+
+    /// Most recently completed frame's per-pass GPU timings (from kRing - 1 frames ago).
+    const FrameSample& lastFrame() const noexcept { return lastFrame_; }
+    /// Index of the query pool that the current frame records into (0 .. kRing - 1).
+    std::size_t currentPool() const noexcept;
+
     static constexpr std::size_t kRing = 4;
 
     struct State;
@@ -62,6 +74,7 @@ private:
     double maxGap_ = -1.0;    ///< the largest gap between consecutive frames read (ms; < 0: none measured)
     std::uint64_t unread_ = 0; ///< frames not read since the last report
     std::uint64_t lastEnd_ = 0; ///< the frame read just before: its last mark (GPU ticks; 0: none, or not read)
+    FrameSample lastFrame_;
 };
 
 } // namespace fsim::render

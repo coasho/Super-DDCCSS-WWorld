@@ -363,7 +363,7 @@ const int NEAR_STEPS = 48, MID_STEPS = 20;
 // the jet, as the CPU worked it out (Exhaust::set)
 float radius, coreLength, reach, velocity, temperature, afterburning, shockHeat, shockLength, spacing, firstDisk;
 float spreadNear, spreadFar, soot, sootSurvival, reheat, thinning, lipT, compression, adaptation, band;
-float turbulence, meander, seed, outerFar, glow, exitRadius, glowT, pipeFlame, aspect, squareness, areaScale, outlineReach;
+float turbulence, meander, seed, outerFar, outerNear, glow, exitRadius, glowT, pipeFlame, aspect, squareness, areaScale, outlineReach;
 float ambient, ambientDensity, meanTrain, oxidised, bendY, bendZ;
 void load() {
     vec4 r0 = rows[EXHAUST_ROWS * inst], r1 = rows[EXHAUST_ROWS * inst + 1], r2 = rows[EXHAUST_ROWS * inst + 2], r3 = rows[EXHAUST_ROWS * inst + 3];
@@ -377,7 +377,7 @@ void load() {
     turbulence = r5.x; meander = r5.y; seed = r5.z; outerFar = r5.w;
     glow = r6.x; exitRadius = r6.y; glowT = r6.z; pipeFlame = r6.w;
     aspect = r7.x; squareness = r7.y; areaScale = r7.z; outlineReach = r7.w;
-    ambient = r8.x; bendY = r8.w;
+    ambient = r8.x; outerNear = r8.y; bendY = r8.w;
     ambientDensity = r9.x;
     meanTrain = r9.y;
     oxidised = r9.z;
@@ -598,6 +598,60 @@ void plumeField(Fr f, vec2 footprint, bool turbulent, float time, out float T, o
     emission = thermal + BAND_COLOR * band * dense * mixture * activated;
 }
 
+// Exact conservative ray intersection with the tapered plume cone r(x) = r0 + s * x on x in [0, reach].
+// Because spreadNear <= spreadFar and |curveAt(x)| <= (x/reach)*bendMag, the linear chord from outerNear
+// at x=0 to outerFar at x=reach tightly bounds the entire plume without oversized cylinder dead space.
+bool intersectPlumeCone(vec3 origin, vec3 dir, float rNear, float rFar, float len, float solid, out float t0, out float t1) {
+    float dx = abs(dir.x) > EPS ? dir.x : EPS;
+    float capA = (0.0 - origin.x) / dx, capB = (len - origin.x) / dx;
+    t0 = max(min(capA, capB), 0.0);
+    t1 = min(max(capA, capB), solid);
+    if (t1 <= t0) return false;
+    float r0 = max(rNear, 1e-3);
+    float slope = max(rFar - r0, 0.0) / max(len, 1e-3);
+    float rx0 = r0 + slope * origin.x;
+    float rxd = slope * dir.x;
+    float a = dot(dir.yz, dir.yz) - rxd * rxd;
+    float b = 2.0 * (dot(origin.yz, dir.yz) - rx0 * rxd);
+    float c = dot(origin.yz, origin.yz) - rx0 * rx0;
+    if (a > 1e-6) {
+        float disc = b * b - 4.0 * a * c;
+        if (disc < 0.0) return false;
+        float root = sqrt(disc);
+        t0 = max(t0, (-b - root) / (2.0 * a));
+        t1 = min(t1, (-b + root) / (2.0 * a));
+    } else if (a < -1e-6) {
+        float disc = b * b - 4.0 * a * c;
+        if (disc > 0.0) {
+            float root = sqrt(disc);
+            float r1 = (-b + root) / (2.0 * a); // smaller root (a < 0)
+            float r2 = (-b - root) / (2.0 * a); // larger root
+            float f0 = (a * t0 + b) * t0 + c;
+            float f1 = (a * t1 + b) * t1 + c;
+            if (f0 > 0.0) t0 = max(t0, r2);
+            if (f1 > 0.0) t1 = min(t1, r1);
+        }
+    } else {
+        if (b > 1e-6) t1 = min(t1, -c / b);
+        else if (b < -1e-6) t0 = max(t0, -c / b);
+        else if (c > 0.0) return false;
+    }
+    return t1 > t0;
+}
+
+bool rayHitsFlameCone(int which, vec3 origin, vec3 dir, float pad) {
+    vec4 r0 = rows[EXHAUST_ROWS * which];
+    vec4 r5 = rows[EXHAUST_ROWS * which + 5];
+    vec4 r6 = rows[EXHAUST_ROWS * which + 6];
+    vec4 r8 = rows[EXHAUST_ROWS * which + 8];
+    float len = r0.z;
+    if (len <= 0.0) return false;
+    float rn = max(r8.y, r6.y * 1.05) + pad;
+    float rf = max(r5.w, rn) + pad;
+    float t0, t1;
+    return intersectPlumeCone(origin, dir, rn, rf, len, 1e30, t0, t1);
+}
+
 // One flame along a ray in its frame (from `origin`, `dir` a unit vector), ending at `solid` (in its frame's units), at
 // its detail (`tier`: 0 near, 1, 2 far) and its share of the near steps (`budget`), dithered by `pixel`: its light as
 // aeronautic's material leaves it (premultiplied, tone mapped) and its opacity; `first` where the gas starts (-1 none).
@@ -610,25 +664,14 @@ vec4 marchFlame(int which, vec3 origin, vec3 dir, float tier, float budgetIn, ve
     inst = which;
     load();
     float time = frame.x;
-    // the field's bounding cylinder (plume_span), its far side the only one drawn: the near side has nothing to do
-    float rc = outerFar;
-    float capA = (0.0 - origin.x) / (abs(dir.x) > EPS ? dir.x : EPS), capB = (reach - origin.x) / (abs(dir.x) > EPS ? dir.x : EPS);
-    float nearCaps = max(min(capA, capB), 0.0), farCaps = max(capA, capB);
-    float qa = dot(dir.yz, dir.yz), qb = 2.0 * dot(origin.yz, dir.yz), qc = dot(origin.yz, origin.yz) - rc * rc;
-    float disc = qb * qb - 4.0 * qa * qc;
+    float rNear = max(outerNear, exitRadius * 1.05);
+    float rFar = max(outerFar, rNear);
     float t0, t1;
-    if (qa < EPS) { t0 = nearCaps; t1 = qc > 0.0 ? -1.0 : farCaps; }
-    else if (disc < 0.0) { t0 = 0.0; t1 = -1.0; }
-    else {
-        float root = sqrt(disc);
-        t0 = max(nearCaps, (-qb - root) / (2.0 * qa));
-        t1 = min(farCaps, (-qb + root) / (2.0 * qa));
-    }
-    t1 = min(t1, solid); // (the airframe in the way: the ray ends on it)
-    if (t1 <= t0) return vec4(0.0);
+    if (!intersectPlumeCone(origin, dir, rNear, rFar, reach, solid, t0, t1)) return vec4(0.0);
 
     bool nearTier = tier < 0.5, farTier = tier > 1.5;
     float crossed = t1 - t0;
+    float qa = dot(dir.yz, dir.yz);
     float lateral = max(length(dir.yz), EPS);
     float closest = qa > EPS ? clamp(-dot(origin.yz, dir.yz) / qa, t0, t1) : 0.5 * (t0 + t1);
     float farDepth = min(halfWidth(origin.x + dir.x * closest) * GAUSSIAN_DEPTH / lateral, crossed);
@@ -648,7 +691,7 @@ vec4 marchFlame(int which, vec3 origin, vec3 dir, float tier, float budgetIn, ve
     float segOut = min(min(t1, (-cb + croot) / ca), max(xlo, xhi));
     float segLength = cdisc > 0.0 ? max(segOut - segIn, 0.0) : 0.0;
     float fineSteps = farTier ? 0.0 : min(ceil(max(segLength * axial / sp * SAMPLES_PER_CELL, segLength / cylinder * SAMPLES_ACROSS_CORE * 0.5)),
-                                         float(NEAR_STEPS));
+                                         32.0);
     bool hasFine = fineSteps > 0.0;
     float fineStride = min(stride, segLength / max(fineSteps, 1.0));
     int budget = steps + int(fineSteps) + 2;
@@ -699,12 +742,12 @@ vec4 marchFlame(int which, vec3 origin, vec3 dir, float tier, float budgetIn, ve
             float dTdr = -(T - ambient) * 1.3863 * into / shearWidth;
             vec3 grad = vec3(0.0, outward * (-ambientDensity * ambient / (T * T) * dTdr));
             // the shimmer: reuse the analytical gradient already computed in plumeField, or evaluate one analytical octave
-            // instead of 3 finite-difference turbulenceNoise lookups (cuts heat-haze hashes from 48/step to 0-8/step).
+            // in the shear layer (skipping the laminar potential core where shear turbulence is zero).
             float eddy = f.layer * 0.3 + radius * 0.03;
             float eddyLength = streaked(eddy * EDDY_STRETCH, f.speed);
             float ell = 1.0 / max(length(vec2(dir.x / eddyLength, length(dir.yz) / eddy)), EPS);
             vec2 dN = eddyGrad;
-            if (!hasEddyGrad) {
+            if (!hasEddyGrad && f.radial > coreRadius * 0.9) {
                 float along = (f.station - time * velocity * 0.6) / eddyLength;
                 vec3 q = vec3(along, f.lateral / eddy) + seed;
                 dN = plumeNoiseGrad(q).zw * (0.85 / eddy);
