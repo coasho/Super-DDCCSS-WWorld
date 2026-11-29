@@ -1494,25 +1494,32 @@ void World::advanceDetonationEffects() {
         update.processed=true;
         if(!(duration>0))continue;
         const double endOffset=std::min(nativeDuration,offset+duration);
-        // Conservative swept AABB of the entire fragment cloud over [0, duration].
-        ms::damage::V3 cloudLow{std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity()};
-        ms::damage::V3 cloudHigh{-std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity()};
+        // Conservative per-projectile swept AABBs over [0, duration].
+        // Using individual projectile boxes (rather than one hollow-shell AABB
+        // over the entire expanding sphere) avoids false-positive liquid/skin
+        // rebuilds once fragments have passed outward beyond an aircraft.
+        struct ProjBox {ms::damage::V3 lo,hi;};
+        std::vector<ProjBox> projBoxes;
         bool cloudBoundsValid=!effect.field.projectiles.empty();
         if(cloudBoundsValid) {
+            projBoxes.reserve(effect.field.projectiles.size());
             const double gNorm=ms::damage::length(effect.environment.gravityEcef);
             const double airNorm=ms::damage::length(effect.environment.airVelocity);
             const double gravPad=0.5*gNorm*duration*duration+1.0;
-            const auto expandPoint=[&](ms::damage::V3 pt,ms::damage::V3 vel) {
+            const auto makePointBounds=[&](ms::damage::V3 pt,ms::damage::V3 vel,ms::damage::V3& lo,ms::damage::V3& hi) {
                 const double relV=ms::damage::length(vel-effect.environment.airVelocity);
                 const double reach=(relV+airNorm+gNorm*duration)*duration+gravPad;
                 if(!std::isfinite(pt.x)||!std::isfinite(pt.y)||!std::isfinite(pt.z)||!std::isfinite(reach)){cloudBoundsValid=false;return;}
-                cloudLow.x=std::min(cloudLow.x,pt.x-reach);cloudLow.y=std::min(cloudLow.y,pt.y-reach);cloudLow.z=std::min(cloudLow.z,pt.z-reach);
-                cloudHigh.x=std::max(cloudHigh.x,pt.x+reach);cloudHigh.y=std::max(cloudHigh.y,pt.y+reach);cloudHigh.z=std::max(cloudHigh.z,pt.z+reach);
+                lo.x=std::min(lo.x,pt.x-reach);lo.y=std::min(lo.y,pt.y-reach);lo.z=std::min(lo.z,pt.z-reach);
+                hi.x=std::max(hi.x,pt.x+reach);hi.y=std::max(hi.y,pt.y+reach);hi.z=std::max(hi.z,pt.z+reach);
             };
             for(const auto& p:effect.field.projectiles) {
-                expandPoint(p.at,p.velocity);
-                if(p.segment)expandPoint(p.end,p.endVelocity);
+                ms::damage::V3 lo{std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity()};
+                ms::damage::V3 hi{-std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity()};
+                makePointBounds(p.at,p.velocity,lo,hi);
+                if(p.segment)makePointBounds(p.end,p.endVelocity,lo,hi);
                 if(!cloudBoundsValid)break;
+                projBoxes.push_back({lo,hi});
             }
         }
         std::vector<Snapshot> snapshots;std::vector<ms::damage::SceneVictimV1> victims;
@@ -1553,10 +1560,17 @@ void World::advanceDetonationEffects() {
                 bool canReach=true;
                 if(cloudBoundsValid&&!effect.field.applyBlast&&!liquidMaterialDiagnosticStateV1_&&!traceActive&&!unsectioned) {
                     const double rad=entryMaxRadius(*e,false)+1.0;
-                    if(std::isfinite(rad)&&(vHigh.x+rad<cloudLow.x||vLow.x-rad>cloudHigh.x||
-                       vHigh.y+rad<cloudLow.y||vLow.y-rad>cloudHigh.y||
-                       vHigh.z+rad<cloudLow.z||vLow.z-rad>cloudHigh.z)) {
-                        canReach=false;
+                    if(std::isfinite(rad)) {
+                        const double vxLo=vLow.x-rad,vxHi=vHigh.x+rad;
+                        const double vyLo=vLow.y-rad,vyHi=vHigh.y+rad;
+                        const double vzLo=vLow.z-rad,vzHi=vHigh.z+rad;
+                        bool anyHit=false;
+                        for(const auto& pb:projBoxes) {
+                            if(!(vxHi<pb.lo.x||vxLo>pb.hi.x||vyHi<pb.lo.y||vyLo>pb.hi.y||vzHi<pb.lo.z||vzLo>pb.hi.z)) {
+                                anyHit=true;break;
+                            }
+                        }
+                        if(!anyHit)canReach=false;
                     }
                 }
                 bool material=bool(matter);

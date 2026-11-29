@@ -56,6 +56,14 @@ public:
 private:
     friend class NavigationCaptureV2;
     bool advanceImpl(const NavigationStrapdownInputV2&);
+    bool advanceCapturedEventV2(const NavigationStrapdownInputV2& eventCapture,double intervalDt,
+                                const std::array<double,4>& deltaQ,V3 deltaV);
+    bool advanceCapturedReadV2(const NavigationStrapdownInputV2& readCapture,double intervalDt,
+                               const std::array<double,4>& deltaQ,V3 deltaV);
+    void saveCommittedV2() noexcept;
+    void restoreCommittedV2() noexcept;
+    V3 trueSpecificForceBodyV2(const NavigationStrapdownInputV2&) const;
+    V3 trueInertialGyroBodyV2(const NavigationStrapdownInputV2&) const noexcept;
     bool finiteState() const noexcept;
     static bool valid(const NavigationStrapdownInputV2&) noexcept;
     void imu(const NavigationStrapdownInputV2&,bool first);
@@ -70,10 +78,18 @@ private:
     Rng initialRng_,accelerometerRng_,gyroRng_,accelerometerBiasRng_,gyroBiasRng_,gnssRng_;
     NavigationStrapdownInputV2 previous_;
     NavigationImuSampleV2 sample_;
+    V3 lastTrueGyroRadS_{},lastTrueSpecificForceMs2_{};
     V3 position_,velocity_,accelerometerBias_,gyroBias_,whiteAcceleration_,whiteGyro_;
     V3 actualAccelerometerBias_,actualGyroBias_;
     std::array<double,4> quaternion_{{1,0,0,0}};
     track::Mat<21,21> covariance_;
+    struct CommittedStateV2 {
+        V3 position,velocity,accelerometerBias,gyroBias,whiteAcceleration,whiteGyro;
+        std::array<double,4> quaternion{{1,0,0,0}};
+        track::Mat<21,21> covariance;
+        double timeS=0;
+        bool valid=false;
+    } committed_;
     double epoch_=0,time_=0,lastImu_=0;
     double lastGnss_=std::numeric_limits<double>::quiet_NaN();
     bool initialized_=false,gnssAidingValid_=false;

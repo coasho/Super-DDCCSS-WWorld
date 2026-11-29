@@ -1,8 +1,11 @@
 #pragma once
 #include "ThermalReticleReceiverV1.h"
 #include <functional>
+#include <memory>
 
 namespace fsim::ms::components::moving_radiator_v2 {
+struct WorkerPoolV5;
+struct OpticsCacheV5;
 using V=weapon::V3;
 using Shape=std::array<double,7>; ///< xFirst,yFirst,xLast,yLast,width,height,cutoff.
 struct RayPath {
@@ -27,7 +30,12 @@ struct Optics {
     const std::vector<double>& flat;
     const std::vector<std::vector<double>>& nuisance;
     std::function<std::vector<double>(const std::array<double,4>&)> staticSourceRaw;
+    WorkerPoolV5* workerPool=nullptr;
+    std::shared_ptr<const OpticsCacheV5> opticsCache{};
 };
+/// Reusable per-receiver worker pool and immutable per-optics V5 sparse/row cache.
+std::shared_ptr<WorkerPoolV5> makeWorkerPoolV5();
+std::shared_ptr<const OpticsCacheV5> makeOpticsCacheV5(const Optics&);
 /// Pure numeric calibration of the production fixed-mode certificate. All
 /// error radii and the native-score-derived allowed norm are caller bounds.
 /// False means uncertain/not refused and requires the full native likelihood.

@@ -19,20 +19,64 @@ double reference(const ControlAxis& a, double force, double pathRate, double for
 }
 // Configured measured-load laws know actual axial force. Their demand is a
 // velocity-direction acceleration: F_t-m*D_t=(F_x-m*D_x)*incidence.
-// Keep legacy/optional-feedback and zero-axial operation order unchanged.
+// Split body axial demand D_x = D_v + (D_x - D_v) using the current velocity
+// axis v_hat = (cos(a)*cos(b), sin(b), sin(a)*cos(b)). At trim (angle ==
+// current incidence) this is algebraically identical to using D_x directly,
+// while under high-incidence velocity-normal steering (D_v = D.v_hat ~ 0) it
+// prevents the rotated lateral-steering projection m*D_x from cancelling
+// forceSlope - F_x and inverting the commanded incidence sign.
 bool directionalAxial(const AutopilotInput& in,const FinControlConfigV1& config) {
     return config.version==1&&in.measured&&(in.measured->forceBodyN[0]!=0||
         in.demandBody[0]!=0||in.gravityBody[0]!=0);
 }
-double directionalReference(const ControlAxis& a,const AutopilotInput& in,unsigned forceAxis,double sign,
+double demandAlongVelocity(const AutopilotInput& in) noexcept {
+    const double ca=std::cos(in.alphaRad),sa=std::sin(in.alphaRad);
+    const double cb=std::cos(in.betaRad),sb=std::sin(in.betaRad);
+    return in.demandBody[0]*(ca*cb)+in.demandBody[1]*sb+in.demandBody[2]*(sa*cb);
+}
+struct DirectionalSolve {
+    double angle = std::numeric_limits<double>::quiet_NaN();
+    double splitWeight = 0;
+    double dxNormal = 0;
+};
+DirectionalSolve directionalReference(const ControlAxis& a,const AutopilotInput& in,unsigned forceAxis,double sign,
                             double path,double forceResidual,double momentResidual,bool axial) {
-    if(!axial)return reference(a,in.massKg*in.demandBody[forceAxis],path,forceResidual,momentResidual);
-    const double denominator=forceSlope(a)-in.measured->forceBodyN[0]+in.massKg*in.demandBody[0]-
-        sign*a.forceControl*a.momentRate*(in.demandBody[0]+in.gravityBody[0])/(a.momentControl*in.speedMs);
-    if(!std::isfinite(denominator)||std::abs(denominator)<1e-6*std::max(std::abs(a.forceAngle),1.))
-        return std::numeric_limits<double>::quiet_NaN();
-    return (in.massKg*in.demandBody[forceAxis]-forceResidual+
-        a.forceControl*(a.momentRate*path+momentResidual)/a.momentControl)/denominator;
+    if(!axial)return {reference(a,in.massKg*in.demandBody[forceAxis],path,forceResidual,momentResidual),0.,0.};
+    const double sPhys=forceSlope(a)-in.measured->forceBodyN[0];
+    const double floorTol=1e-6*std::max(std::abs(a.forceAngle),1.);
+    const double dv=demandAlongVelocity(in);
+    const double dxNormal=in.demandBody[0]-dv;
+    // Smooth C1 homotopy weight w in [0, 1] moving the destabilizing velocity-normal
+    // axial projection m*dxNormal from the denominator onto the current-incidence RHS
+    // only when m*dxNormal approaches cancelling sPhys (destab > 0.85), preventing
+    // denominator zero-crossing and sign inversion while preserving exact legacy
+    // arithmetic across all well-conditioned operating points (destab <= 0.85).
+    double w=0.;
+    if(std::isfinite(sPhys)&&std::abs(sPhys)>=floorTol&&std::abs(dxNormal)>1e-9) {
+        const double destab=-(in.massKg*dxNormal)/sPhys;
+        if(destab>=0.98) w=1.;
+        else if(destab>0.85) {
+            const double u=(destab-0.85)/0.13;
+            w=u*u*(3.-2.*u);
+        }
+    }
+    if(w==0.) {
+        const double denomRaw=sPhys+in.massKg*in.demandBody[0]-
+            sign*a.forceControl*a.momentRate*(in.demandBody[0]+in.gravityBody[0])/(a.momentControl*in.speedMs);
+        if(!std::isfinite(denomRaw)||std::abs(denomRaw)<floorTol)return {};
+        const double angle=(in.massKg*in.demandBody[forceAxis]-forceResidual+
+            a.forceControl*(a.momentRate*path+momentResidual)/a.momentControl)/denomRaw;
+        return {angle,0.,0.};
+    }
+    const double angleCur=(forceAxis==2u)?in.alphaRad:in.betaRad;
+    const double dEff=in.demandBody[0]-w*dxNormal;
+    const double pathCur=path+sign*(w*dxNormal)*angleCur/in.speedMs;
+    const double denomSplit=sPhys+in.massKg*dEff-
+        sign*a.forceControl*a.momentRate*(dEff+in.gravityBody[0])/(a.momentControl*in.speedMs);
+    if(!std::isfinite(denomSplit)||std::abs(denomSplit)<floorTol)return {};
+    const double angle=(in.massKg*(in.demandBody[forceAxis]-(w*dxNormal)*angleCur)-forceResidual+
+        a.forceControl*(a.momentRate*pathCur+momentResidual)/a.momentControl)/denomSplit;
+    return {angle,w,dxNormal};
 }
 double feasiblePath(const ControlAxis& a,const AutopilotInput& in,unsigned forceAxis,double sign,
                     double angle,double forceResidual,double momentResidual,bool axial) {
@@ -103,11 +147,15 @@ FinCommands cascade(const AutopilotInput& in,const FinControlConfigV1& config,co
     // Constant-rate trim also needs the coupling torque. Its balancing fin
     // deflection contributes direct force, so compensate before solving trim.
     const bool axial=directionalAxial(in,config);
-    double alpha=directionalReference(in.pitch,in,2,1,qPath,pitchForce,pitchMoment-couplingMoment[1],axial);
-    double beta=directionalReference(in.yaw,in,1,-1,rPath,yawForce,yawMoment-couplingMoment[2],axial);
+    const auto alphaSolve=directionalReference(in.pitch,in,2,1,qPath,pitchForce,pitchMoment-couplingMoment[1],axial);
+    const auto betaSolve=directionalReference(in.yaw,in,1,-1,rPath,yawForce,yawMoment-couplingMoment[2],axial);
+    double alpha=alphaSolve.angle;
+    double beta=betaSolve.angle;
     if(axial) {
-        qPath+=(in.demandBody[0]+in.gravityBody[0])*alpha/in.speedMs;
-        rPath-=(in.demandBody[0]+in.gravityBody[0])*beta/in.speedMs;
+        if(alphaSolve.splitWeight>0.)qPath+=((in.demandBody[0]-alphaSolve.splitWeight*alphaSolve.dxNormal+in.gravityBody[0])*alpha+(alphaSolve.splitWeight*alphaSolve.dxNormal)*in.alphaRad)/in.speedMs;
+        else qPath+=(in.demandBody[0]+in.gravityBody[0])*alpha/in.speedMs;
+        if(betaSolve.splitWeight>0.)rPath-=((in.demandBody[0]-betaSolve.splitWeight*betaSolve.dxNormal+in.gravityBody[0])*beta+(betaSolve.splitWeight*betaSolve.dxNormal)*in.betaRad)/in.speedMs;
+        else rPath-=(in.demandBody[0]+in.gravityBody[0])*beta/in.speedMs;
     }
     if (!std::isfinite(alpha) || !std::isfinite(beta)) return {};
     // Configured reduced-order control envelope (legacy default: 15 degrees).
@@ -178,8 +226,12 @@ FinCommands actuatorAwareCommands(const AutopilotInput& in,const FinControlConfi
         x.forceResidual=m.forceBodyN[forceAxis]-a.forceAngle*x.angle-a.forceControl*x.delta;
         x.momentResidual=m.momentBodyNm[momentAxis]-a.momentAngle*x.angle-a.momentRate*x.rate-a.momentControl*x.delta-gyro[momentAxis];
         x.path=-x.sign*(in.demandBody[forceAxis]+in.gravityBody[forceAxis])/in.speedMs;
-        x.reference=directionalReference(a,in,forceAxis,x.sign,x.path,x.forceResidual,x.momentResidual,axial);
-        if(axial)x.path+=x.sign*(in.demandBody[0]+in.gravityBody[0])*x.reference/in.speedMs;
+        const auto solved=directionalReference(a,in,forceAxis,x.sign,x.path,x.forceResidual,x.momentResidual,axial);
+        x.reference=solved.angle;
+        if(axial) {
+            if(solved.splitWeight>0.)x.path+=x.sign*((in.demandBody[0]-solved.splitWeight*solved.dxNormal+in.gravityBody[0])*x.reference+(solved.splitWeight*solved.dxNormal)*x.angle)/in.speedMs;
+            else x.path+=x.sign*(in.demandBody[0]+in.gravityBody[0])*x.reference/in.speedMs;
+        }
     }
     const double incidence=std::hypot(axes[0].reference,axes[1].reference);
     if(!std::isfinite(incidence))return {};

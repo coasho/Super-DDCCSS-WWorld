@@ -101,11 +101,11 @@ public:
                 const ipc::TacticalOverlayFrameV1* tactical = nullptr);
 
     /// Samples kept per trail (the oldest half thinned when full), trails kept.
-    static constexpr std::size_t kSamples = 256, kSources = 32;
+    static constexpr std::size_t kSamples = 384, kSources = 32;
     /// The ages (s) the young trail is drawn at, between the samples laid (Airflow::update)
     static constexpr double kYoungAges[] = {0.04, 0.09, 0.15, 0.22, 0.30, 0.42, 0.58, 0.80, 1.10, 1.50};
-    /// Samples drawn per trail: those laid, the head, and one at each young age
-    static constexpr std::size_t kDrawn = kSamples + std::size(kYoungAges);
+    /// Samples drawn per trail: those laid, the head, young ages, and curvature-subdivided high-G segments
+    static constexpr std::size_t kDrawn = kSamples + std::size(kYoungAges) + 128;
     /// The secondary wake's share of the young contrail's ice: a B747-400's at 50 s, its optical depth 0.24 against
     /// the primary wake's 1.18 over equal sections (Sussmann and Gierens 1999, in Schumann et al. 2017, 3.2.4).
     static constexpr double kSecondaryShare = 0.24 / (0.24 + 1.18);
@@ -132,6 +132,7 @@ public:
         /// metre (m), kept as it spreads - its particles and droplets neither fall nor evaporate in the model
         bool smoke = false;
         double smokePrimaryE = 0.0, smokeSecondaryE = 0.0;
+        double exitRadius = 0.05; ///< nozzle exit radius (m) for smooth near-nozzle rocket smoke expansion
         /// and its ice contrail (where its exhaust's water froze): CoCiP's plume, stepped as a jet's (alive: there is ice)
         cocip::Plume ice;
         /// A fire's smoke (an engagement's Fire event: layFire), not white: soot of this albedo, and, while young, the
@@ -253,6 +254,7 @@ private:
         int slot = -1;
         std::vector<Sample> samples; ///< oldest first
         double lastCommit = -1e9;
+        vsg::dvec3 lastCommitDir{0.0, 0.0, 0.0}; ///< unit flight direction at last committed sample (adaptive turning density)
         bool forming = false, used = false;
         vsg::dvec3 headAt;          ///< where the jets are now: the trail reaches them, clear until its ice has formed
         vsg::dvec3 headUp;          ///< the aircraft's up now

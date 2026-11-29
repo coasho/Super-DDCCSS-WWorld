@@ -72,11 +72,14 @@ public:
     /// What engine `engine` of `state` shows this frame, for a nozzle this
     /// wide and high (half its width and height, m: a two-dimensional
     /// nozzle's are not the same), of this kind. Optional `propExt` provides
-    /// native engines 4..7 (B-57) and rotorcraft RPM (B-59) without changing VehicleState.
+    /// native engines 4..7 (B-57) and rotorcraft RPM (B-59) without changing
+    /// VehicleState. Optional `nozzleInBody` gives the nozzle's frame in body
+    /// coordinates (+X aft along the jet) for crossflow and turn-rate plume bending.
     bool set(std::size_t slot, std::size_t k, double radiusY, double radiusZ, const sim::VehicleState& state, int engine,
-             const Kind& kind, const ipc::TacticalPropulsionExtWireV1* propExt = nullptr);
+             const Kind& kind, const ipc::TacticalPropulsionExtWireV1* propExt = nullptr,
+             const vsg::dmat4* nozzleInBody = nullptr);
     bool set(std::size_t slot, std::size_t k, double radiusY, double radiusZ, const sim::VehicleState& state, int engine) {
-        return set(slot, k, radiusY, radiusZ, state, engine, Kind{}, nullptr);
+        return set(slot, k, radiusY, radiusZ, state, engine, Kind{}, nullptr, nullptr);
     }
 
     /// The clock the eddies move by (s; the simulation's, so a paused or

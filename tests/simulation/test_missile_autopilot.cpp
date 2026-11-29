@@ -611,6 +611,30 @@ void powered_nozzle_trim_is_continuous_as_aerodynamic_pressure_vanishes() {
         }
 }
 
+void high_incidence_velocity_normal_steering_preserves_sign_without_singularity() {
+    // At high sideslip (beta ~ -26 deg), a velocity-normal 32 G lateral demand
+    // projects a large positive D_x = -D_y * tan(beta) into body X. Without
+    // splitting D_x into along-velocity (D_v ~ 0) and normal-projection terms,
+    // forceSlope - Fx + m*Dx crosses zero and flips beta_ref to +maxIncidence.
+    for(const double fx:{-600.,8000.}) for(const bool aware:{false,true}) {
+        auto in=flight();
+        in.massKg=80;
+        in.alphaRad=0.04;
+        in.betaRad=-0.45;
+        const double dy=320.,dz=-18.;
+        const double ca=std::cos(in.alphaRad),sa=std::sin(in.alphaRad);
+        const double cb=std::cos(in.betaRad),sb=std::sin(in.betaRad);
+        const double dx=-(dy*sb+dz*sa*cb)/(ca*cb);
+        in.demandBody={dx,dy,dz};
+        in.gravityBody={0,0,9.80665};
+        in.measured=AeroFeedback{{fx,4000.,-500.},{0,0,0},{0,0,-0.12}};
+        FinControlConfigV1 config;config.version=1;config.maxIncidenceRad=0.5061454830783556;
+        const auto out=aware?actuatorAwareCommands(in,config,actualActuators()):finCommands(in,config,actualActuators());
+        require(out.available,"High-incidence velocity-normal steering must remain available through large body D_x");
+        require(out.rudder<0,"High-incidence right-turn demand must keep negative rudder without sign inversion");
+    }
+}
+
 }
 int main() {
     unsigned passed = 0;
@@ -618,6 +642,7 @@ int main() {
              powered_nozzle_zero_aero_refusals_preserve_legacy_and_finite_domain,
              powered_nozzle_zero_aero_finite_plant_tracks_directional_force,
              powered_nozzle_trim_is_continuous_as_aerodynamic_pressure_vanishes,
+             high_incidence_velocity_normal_steering_preserves_sign_without_singularity,
              assigned_actuator_poles_control_unstable_native_plants,
              asymmetric_native_stop_normalization_preserves_requested_radians,
              configured_native_actuator_mismatch_is_unavailable, configured_control_response_and_refusals_are_executed,

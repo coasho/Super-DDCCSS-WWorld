@@ -109,6 +109,99 @@ inline void accumulateSparseDiffV5(double& value,const double* fullPtr,const dou
     }
 }
 
+#if FSIM_MOVING_INV_HAS_AVX2
+__attribute__((target("avx2")))
+void waveAddExactAvx2(double* __restrict dst,const double* __restrict src,unsigned count) noexcept {
+    unsigned j=0;
+    for(;j+16u<=count;j+=16u) {
+        _mm256_storeu_pd(dst+j,   _mm256_add_pd(_mm256_loadu_pd(dst+j),   _mm256_loadu_pd(src+j)));
+        _mm256_storeu_pd(dst+j+4, _mm256_add_pd(_mm256_loadu_pd(dst+j+4), _mm256_loadu_pd(src+j+4)));
+        _mm256_storeu_pd(dst+j+8, _mm256_add_pd(_mm256_loadu_pd(dst+j+8), _mm256_loadu_pd(src+j+8)));
+        _mm256_storeu_pd(dst+j+12,_mm256_add_pd(_mm256_loadu_pd(dst+j+12),_mm256_loadu_pd(src+j+12)));
+    }
+    for(;j+4u<=count;j+=4u)
+        _mm256_storeu_pd(dst+j,_mm256_add_pd(_mm256_loadu_pd(dst+j),_mm256_loadu_pd(src+j)));
+    for(;j<count;++j)dst[j]+=src[j];
+}
+__attribute__((target("avx2")))
+void waveScaledAddExactAvx2(double* __restrict dst,const double* __restrict src,double scale,unsigned count) noexcept {
+    const __m256d vs=_mm256_set1_pd(scale);
+    unsigned j=0;
+    for(;j+16u<=count;j+=16u) {
+        _mm256_storeu_pd(dst+j,   _mm256_add_pd(_mm256_loadu_pd(dst+j),   _mm256_mul_pd(vs,_mm256_loadu_pd(src+j))));
+        _mm256_storeu_pd(dst+j+4, _mm256_add_pd(_mm256_loadu_pd(dst+j+4), _mm256_mul_pd(vs,_mm256_loadu_pd(src+j+4))));
+        _mm256_storeu_pd(dst+j+8, _mm256_add_pd(_mm256_loadu_pd(dst+j+8), _mm256_mul_pd(vs,_mm256_loadu_pd(src+j+8))));
+        _mm256_storeu_pd(dst+j+12,_mm256_add_pd(_mm256_loadu_pd(dst+j+12),_mm256_mul_pd(vs,_mm256_loadu_pd(src+j+12))));
+    }
+    for(;j+4u<=count;j+=4u)
+        _mm256_storeu_pd(dst+j,_mm256_add_pd(_mm256_loadu_pd(dst+j),_mm256_mul_pd(vs,_mm256_loadu_pd(src+j))));
+    for(;j<count;++j)dst[j]+=scale*src[j];
+}
+#endif
+
+inline void waveAddExactV5(double* dst,const double* src,unsigned count) noexcept {
+#if FSIM_MOVING_INV_HAS_AVX2
+    if(movingInvHasAvx2()){waveAddExactAvx2(dst,src,count);return;}
+#endif
+    for(unsigned j=0;j<count;++j)dst[j]+=src[j];
+}
+inline void waveScaledAddExactV5(double* dst,const double* src,double scale,unsigned count) noexcept {
+#if FSIM_MOVING_INV_HAS_AVX2
+    if(movingInvHasAvx2()){waveScaledAddExactAvx2(dst,src,scale,count);return;}
+#endif
+    for(unsigned j=0;j<count;++j)dst[j]+=scale*src[j];
+}
+
+// L1-resident quintic Hermite table for P(z) = z * Phi(z) + phi(z) on [-9.5, 9.5]
+// with h = 1/64 (1217 nodes = 29 KB). Using P, P' = Phi, P'' = phi gives
+// max error <= h^6 / 46080 * max|H4*phi| < 5e-16 (~2 ULP in binary64),
+// with exact libm fallback for z in (-38.5, -9.5).
+struct GaussianPrimQuinticTableV5 {
+    static constexpr double kLo=-9.5;
+    static constexpr double kHi=9.5;
+    static constexpr double kInvH=64.0;
+    static constexpr double kH=1.0/kInvH;
+    static constexpr unsigned kNodes=static_cast<unsigned>((kHi-kLo)*kInvH)+1u;
+    struct Node {double p=0.,d=0.,s=0.;};
+    std::array<Node,kNodes> nodes{};
+    GaussianPrimQuinticTableV5() {
+        const double invSqrt2=1.0/std::sqrt(2.0);
+        const double invSqrt2Pi=1.0/std::sqrt(2.0*3.14159265358979323846);
+        for(unsigned i=0;i<kNodes;++i) {
+            const double z=kLo+static_cast<double>(i)*kH;
+            const double phiCdf=0.5*std::erfc(-z*invSqrt2);
+            const double pdf=std::exp(-0.5*z*z)*invSqrt2Pi;
+            nodes[i].p=z*phiCdf+pdf;
+            nodes[i].d=phiCdf*kH;
+            nodes[i].s=pdf*(kH*kH);
+        }
+    }
+    inline double eval(double z) const noexcept {
+        if(z>=kHi)return z;
+        if(z<kLo) {
+            if(z<=-38.5)return 0.0;
+            return z*.5*std::erfc(-z/std::sqrt(2.))+std::exp(-.5*z*z)/std::sqrt(2.*3.14159265358979323846);
+        }
+        const double u=(z-kLo)*kInvH;
+        const unsigned i=static_cast<unsigned>(u);
+        const double t=u-static_cast<double>(i);
+        const auto& n0=nodes[i];
+        const auto& n1=nodes[i+1u];
+        const double c2=0.5*n0.s;
+        const double d0=n1.p-n0.p-n0.d-c2;
+        const double d1=n1.d-n0.d-n0.s;
+        const double d2=n1.s-n0.s;
+        const double c3=10.0*d0-4.0*d1+0.5*d2;
+        const double c4=-15.0*d0+7.0*d1-d2;
+        const double c5=6.0*d0-3.0*d1+0.5*d2;
+        return ((((c5*t+c4)*t+c3)*t+c2)*t+n0.d)*t+n0.p;
+    }
+};
+inline const GaussianPrimQuinticTableV5& gaussianPrimQuinticV5() noexcept {
+    static const GaussianPrimQuinticTableV5 table;
+    return table;
+}
+
 struct LocalProfileV2 {
     using Clock=std::chrono::steady_clock;
     enum Part {FullGround,GroundWave,Lookup,Prepare,BasisWork,Regional,Qp,Trust,Information,ModeWork,SubsetWork,PartCount};
@@ -381,10 +474,9 @@ bool boxStep(const std::array<std::vector<double>,7>& jacobian,const std::vector
             cTop[col]=workB[col];
         }
     }
-    double bestCost=std::numeric_limits<double>::infinity();Shape selected{};
-    for(unsigned face=0;face<faceCount;++face) {
+    const auto solveFace=[&](unsigned face,Shape& step,bool& feasible) -> bool {
         if(profile&&profile->enabled)++profile->faces;
-        unsigned encoded=face,freeCount=0;std::array<unsigned,7> free{};Shape step{};
+        unsigned encoded=face,freeCount=0;std::array<unsigned,7> free{};step={};
         Shape rhs=cTop;
         for(unsigned axis=0;axis<7;++axis) {
             const auto state=encoded%3;encoded/=3;
@@ -440,25 +532,108 @@ bool boxStep(const std::array<std::vector<double>,7>& jacobian,const std::vector
                 matrix[column][column]=diagonal;
             }
         }
-        if(!valid)continue;
+        if(!valid)return false;
         Shape solved{};
         for(unsigned reverse=freeCount;reverse>0;--reverse) {
             const auto row=reverse-1;double value=rhs[row];
             for(unsigned column=row+1;column<freeCount;++column)value-=matrix[row][column]*solved[column];
             solved[row]=value/matrix[row][row];if(!std::isfinite(solved[row])){valid=false;break;}
         }
-        if(!valid)continue;
+        if(!valid)return false;
         for(unsigned column=0;column<freeCount;++column)step[free[column]]=solved[column];
+        feasible=true;
         for(unsigned axis=0;axis<7;++axis) {
             const double tolerance=256*std::numeric_limits<double>::epsilon()*
                 std::max({1.,std::abs(scaledLow[axis]),std::abs(scaledHigh[axis])});
-            if(step[axis]<scaledLow[axis]-tolerance||step[axis]>scaledHigh[axis]+tolerance){valid=false;break;}
-            step[axis]=std::clamp(step[axis],scaledLow[axis],scaledHigh[axis]);
+            if(step[axis]<scaledLow[axis]-tolerance||step[axis]>scaledHigh[axis]+tolerance){feasible=false;break;}
         }
-        if(!valid)continue;
-        // The feasible unconstrained minimizer is also the box minimizer.
-        // This exact quadratic fact avoids enumerating inactive faces.
-        if(face==0){for(unsigned axis=0;axis<7;++axis)result[axis]=step[axis]/norms[axis];return true;}
+        return true;
+    };
+    {
+        Shape step0{};bool feas0=false;
+        if(solveFace(0,step0,feas0)) {
+            if(feas0) {
+                for(unsigned axis=0;axis<7;++axis)result[axis]=std::clamp(step0[axis],scaledLow[axis],scaledHigh[axis])/norms[axis];
+                return true;
+            }
+            // Strictly convex QP KKT-certified active-set fast path: finds the unique
+            // global minimizer in ~2-6 face solves instead of enumerating all 2187 faces,
+            // falling back to exhaustive face enumeration whenever KKT is near-degenerate.
+            std::array<unsigned,7> active{};
+            for(unsigned axis=0;axis<7;++axis) {
+                if(step0[axis]<scaledLow[axis])active[axis]=1u;
+                else if(step0[axis]>scaledHigh[axis])active[axis]=2u;
+                else active[axis]=0u;
+            }
+            static constexpr unsigned pow3[7]={1u,3u,9u,27u,81u,243u,729u};
+            double rScale=1.;
+            for(unsigned r=0;r<7;++r)for(unsigned c=r;c<7;++c)rScale=std::max(rScale,std::abs(R[r][c]));
+            double cScale=1.;
+            for(unsigned r=0;r<7;++r)cScale=std::max(cScale,std::abs(cTop[r]));
+            const double kktTol=1e-9*rScale*std::max(cScale,rScale);
+            for(unsigned iter=0;iter<16;++iter) {
+                unsigned code=0;
+                for(unsigned axis=0;axis<7;++axis)code+=active[axis]*pow3[axis];
+                Shape step{};bool feas=false;
+                if(!solveFace(code,step,feas))break;
+                if(!feas) {
+                    unsigned worstAxis=7;double worstViol=0.;unsigned newState=0;
+                    for(unsigned axis=0;axis<7;++axis) {
+                        if(active[axis]!=0u)continue;
+                        if(step[axis]<scaledLow[axis]&&scaledLow[axis]-step[axis]>worstViol) {
+                            worstViol=scaledLow[axis]-step[axis];worstAxis=axis;newState=1u;
+                        } else if(step[axis]>scaledHigh[axis]&&step[axis]-scaledHigh[axis]>worstViol) {
+                            worstViol=step[axis]-scaledHigh[axis];worstAxis=axis;newState=2u;
+                        }
+                    }
+                    if(worstAxis>=7u)break;
+                    active[worstAxis]=newState;
+                    continue;
+                }
+                for(unsigned axis=0;axis<7;++axis)step[axis]=std::clamp(step[axis],scaledLow[axis],scaledHigh[axis]);
+                Shape res{};
+                for(unsigned row=0;row<7;++row) {
+                    double e=-cTop[row];
+                    for(unsigned col=row;col<7;++col)e+=R[row][col]*step[col];
+                    res[row]=e;
+                }
+                Shape grad{};
+                for(unsigned col=0;col<7;++col) {
+                    double g=0.;
+                    for(unsigned row=0;row<=col;++row)g+=R[row][col]*res[row];
+                    grad[col]=g;
+                }
+                bool kktStrict=true;
+                unsigned releaseAxis=7;double worstDual=0.;
+                for(unsigned axis=0;axis<7;++axis) {
+                    if(active[axis]==0u) {
+                        if(!(std::abs(grad[axis])<=kktTol))kktStrict=false;
+                    } else if(active[axis]==1u) {
+                        if(!(grad[axis]>kktTol)) {
+                            kktStrict=false;
+                            if(-grad[axis]>worstDual){worstDual=-grad[axis];releaseAxis=axis;}
+                        }
+                    } else {
+                        if(!(grad[axis]<-kktTol)) {
+                            kktStrict=false;
+                            if(grad[axis]>worstDual){worstDual=grad[axis];releaseAxis=axis;}
+                        }
+                    }
+                }
+                if(kktStrict) {
+                    for(unsigned axis=0;axis<7;++axis)result[axis]=step[axis]/norms[axis];
+                    return true;
+                }
+                if(releaseAxis>=7u)break;
+                active[releaseAxis]=0u;
+            }
+        }
+    }
+    double bestCost=std::numeric_limits<double>::infinity();Shape selected{};
+    for(unsigned face=1;face<faceCount;++face) {
+        Shape step{};bool feasible=false;
+        if(!solveFace(face,step,feasible)||!feasible)continue;
+        for(unsigned axis=0;axis<7;++axis)step[axis]=std::clamp(step[axis],scaledLow[axis],scaledHigh[axis]);
         double cost=0;
         for(unsigned row=0;row<7;++row) {
             double error=-cTop[row];for(unsigned column=row;column<7;++column)error+=R[row][column]*step[column];
@@ -817,6 +992,80 @@ private:
     std::uint64_t envEpoch_=0u;
 };
 
+struct CachedOpticsDataV5 {
+    const std::vector<double>* solidAnglesPtr=nullptr;
+    const std::vector<double>* timeWeightsPtr=nullptr;
+    bool sparseMaskReadyV5=false,powerOfTwoExposureV5=false;
+    double invExposureV5=0;
+    std::vector<std::size_t> sparseOffsetV5;
+    std::vector<std::uint16_t> sparsePixelV5;
+    std::vector<double> sparseSolidV5,sparseWeightV5;
+    std::vector<double> rowFullWaveV5;
+    std::optional<source_wave_sum_v5::OpticsV5> sourceWaveOpticsV5;
+};
+
+void populateCachedOpticsDataV5(const Optics& optics,CachedOpticsDataV5& out) {
+    out.solidAnglesPtr=&optics.solidAngles;
+    out.timeWeightsPtr=&optics.timeWeights;
+    const auto& c=optics.policy;
+    const auto& p=c.detector;
+    const unsigned count=c.samplesPerScan;
+    const std::size_t pixels=static_cast<std::size_t>(p.width)*p.height;
+    const double pixelArea=p.pixelPitchRad*p.pixelPitchRad;
+    if(!ThermalReticleReceiverV1::validConfig(c)||optics.weights.size()!=pixels*count||
+       optics.timeWeights.size()!=pixels*count*p.exposureSamples||optics.solidAngles.size()!=pixels)return;
+    out.sourceWaveOpticsV5.emplace(optics.solidAngles,optics.timeWeights,p.width,p.height,count,p.exposureSamples,pixelArea);
+    out.powerOfTwoExposureV5=p.exposureSamples>0&&(p.exposureSamples&(p.exposureSamples-1u))==0;
+    out.invExposureV5=out.powerOfTwoExposureV5?(1.0/static_cast<double>(p.exposureSamples)):0.0;
+    out.rowFullWaveV5.assign(static_cast<std::size_t>(p.height)*count,0.0);
+    for(unsigned row=0;row<p.height;++row) {
+        double* dst=out.rowFullWaveV5.data()+static_cast<std::size_t>(row)*count;
+        const std::size_t rowBase=static_cast<std::size_t>(row)*p.width;
+        for(unsigned col=0;col<p.width;++col) {
+            const std::size_t i=rowBase+col;
+            const double s=optics.solidAngles[i]/pixelArea;
+            const double* w=optics.weights.data()+i*count;
+            for(unsigned j=0;j<count;++j)dst[j]+=s*w[j];
+        }
+    }
+    if(pixels<=65535u&&
+       std::all_of(optics.solidAngles.begin(),optics.solidAngles.end(),[](double v){return std::isfinite(v)&&v>=0;})&&
+       std::all_of(optics.timeWeights.begin(),optics.timeWeights.end(),[](double v){return std::isfinite(v)&&v>=0;})) {
+        const std::size_t subexposures=static_cast<std::size_t>(count)*p.exposureSamples;
+        out.sparseOffsetV5.resize(subexposures+1,0);
+        std::size_t totalNonzero=0;
+        for(std::size_t ti=0;ti<subexposures;++ti) {
+            const double* w=optics.timeWeights.data()+ti*pixels;
+            for(std::size_t i=0;i<pixels;++i)if(w[i]!=0.0)++totalNonzero;
+        }
+        out.sparsePixelV5.reserve(totalNonzero);
+        out.sparseSolidV5.reserve(totalNonzero);
+        out.sparseWeightV5.reserve(totalNonzero);
+        for(std::size_t ti=0;ti<subexposures;++ti) {
+            out.sparseOffsetV5[ti]=out.sparsePixelV5.size();
+            const double* w=optics.timeWeights.data()+ti*pixels;
+            for(std::size_t i=0;i<pixels;++i)if(w[i]!=0.0) {
+                out.sparsePixelV5.push_back(static_cast<std::uint16_t>(i));
+                out.sparseSolidV5.push_back(optics.solidAngles[i]);
+                out.sparseWeightV5.push_back(w[i]);
+            }
+        }
+        out.sparseOffsetV5[subexposures]=out.sparsePixelV5.size();
+        out.sparseMaskReadyV5=true;
+    }
+}
+} // anonymous namespace
+
+struct WorkerPoolV5 {
+    PhasePoolV5 pool;
+};
+
+struct OpticsCacheV5 {
+    CachedOpticsDataV5 data;
+};
+
+namespace {
+
 class Inverse {
 public:
     const Optics& optics;const ThermalReticleConfigV1& c;const ThermalImageConfigV1& p;
@@ -862,19 +1111,24 @@ public:
         }
     };
     std::vector<CachedPhaseBankV5> phaseBankCacheV5;
-    PhasePoolV5 phasePoolV5;
+    std::optional<PhasePoolV5> ownedPhasePoolV5;
+    PhasePoolV5& phasePoolV5;
+    CachedOpticsDataV5 ownedOpticsDataV5;
+    const CachedOpticsDataV5* cachedOpticsV5=nullptr;
     std::array<conic_moments_v4::FieldWorkspaceV5,maximumPhaseWorkersV5> phaseWorkspacesV5;
     conic_moments_v4::FieldWorkspaceV5 serialWorkspaceV5;
     bool sparseMaskReadyV5=false,powerOfTwoExposureV5=false;
     double invExposureV5=0;
-    std::vector<std::size_t> sparseOffsetV5;
-    std::vector<std::uint16_t> sparsePixelV5;
-    std::vector<double> sparseSolidV5,sparseWeightV5;
+    const std::vector<std::size_t>* sparseOffsetV5Ptr=nullptr;
+    const std::vector<std::uint16_t>* sparsePixelV5Ptr=nullptr;
+    const std::vector<double>* sparseSolidV5Ptr=nullptr;
+    const std::vector<double>* sparseWeightV5Ptr=nullptr;
+    const std::vector<double>* rowFullWaveV5Ptr=nullptr;
+    const source_wave_sum_v5::OpticsV5* sourceWaveOpticsV5=nullptr;
     std::unique_ptr<conic_moments_v4::GaussianMemoV5> gaussianMemoV5;
     bool subsetPrepared=false;std::vector<SubsetMapV2> subsetMaps;
     double backgroundPhaseBound=infinity,polePhaseBound=infinity,backgroundNormBound=infinity,projectionRoundFactor=infinity;
     bool modeCache=false;std::vector<SourceWave> sources;
-    std::optional<source_wave_sum_v5::OpticsV5> sourceWaveOpticsV5;
     struct Trajectory {
         std::array<double,6> shape{};unsigned branch=0;RayPath path;
         std::vector<double> x,y;
@@ -912,7 +1166,6 @@ public:
         std::vector<double> subexposure;
     };
     std::vector<GroundSubCacheV5> groundSubCacheV5;
-    std::vector<double> rowFullWaveV5;
     struct JacWorkerScratchV5 {
         Trajectory traj;
         std::vector<double> raw0,u,v;
@@ -934,50 +1187,29 @@ public:
         pixelArea(p.pixelPitchRad*p.pixelPitchRad),variance(input.varianceBoundElectrons2),
         halfX(.5*p.width*p.pixelPitchRad),halfY(.5*p.height*p.pixelPitchRad),
         low(0),high(0),cutStep(0),angularLattice(p.pixelPitchRad/std::ldexp(1.,18)),cutLattice(0),first(0),last(0),
-        data(input.measuredElectrons),dataNorm(0),ut(0),tt(0),uu(0),det(0),maximumGrounds(0) {
+        data(input.measuredElectrons),dataNorm(0),ut(0),tt(0),uu(0),det(0),
+        phasePoolV5(o.workerPool?o.workerPool->pool:ownedPhasePoolV5.emplace()),
+        maximumGrounds(0) {
         profile.conicVersion=regionalOperator==RegionalOperator::ConicFastV5?5u:
             regionalOperator==RegionalOperator::ConicV4?4u:2u;
         // Explicit V5 only. LegacyV2 and ConicV4 keep the old dense source operator.
         if(regionalOperator==RegionalOperator::ConicFastV5) {
-            sourceWaveOpticsV5.emplace(optics.solidAngles,optics.timeWeights,p.width,p.height,count,p.exposureSamples,pixelArea);
-            powerOfTwoExposureV5=p.exposureSamples>0&&(p.exposureSamples&(p.exposureSamples-1u))==0;
-            invExposureV5=powerOfTwoExposureV5?(1.0/static_cast<double>(p.exposureSamples)):0.0;
-            rowFullWaveV5.assign(static_cast<std::size_t>(p.height)*count,0.0);
-            for(unsigned row=0;row<p.height;++row) {
-                double* dst=rowFullWaveV5.data()+static_cast<std::size_t>(row)*count;
-                const std::size_t rowBase=static_cast<std::size_t>(row)*p.width;
-                for(unsigned col=0;col<p.width;++col) {
-                    const std::size_t i=rowBase+col;
-                    const double s=optics.solidAngles[i]/pixelArea;
-                    const double* w=optics.weights.data()+i*count;
-                    for(unsigned j=0;j<count;++j)dst[j]+=s*w[j];
-                }
+            if(o.opticsCache&&o.opticsCache->data.solidAnglesPtr==&o.solidAngles&&
+               o.opticsCache->data.timeWeightsPtr==&o.timeWeights) {
+                cachedOpticsV5=&o.opticsCache->data;
+            } else {
+                populateCachedOpticsDataV5(o,ownedOpticsDataV5);
+                cachedOpticsV5=&ownedOpticsDataV5;
             }
-            if(pixels<=65535u&&
-               std::all_of(optics.solidAngles.begin(),optics.solidAngles.end(),[](double v){return std::isfinite(v)&&v>=0;})&&
-               std::all_of(optics.timeWeights.begin(),optics.timeWeights.end(),[](double v){return std::isfinite(v)&&v>=0;})) {
-                const std::size_t subexposures=static_cast<std::size_t>(count)*p.exposureSamples;
-                sparseOffsetV5.resize(subexposures+1,0);
-                std::size_t totalNonzero=0;
-                for(std::size_t ti=0;ti<subexposures;++ti) {
-                    const double* w=optics.timeWeights.data()+ti*pixels;
-                    for(std::size_t i=0;i<pixels;++i)if(w[i]!=0.0)++totalNonzero;
-                }
-                sparsePixelV5.reserve(totalNonzero);
-                sparseSolidV5.reserve(totalNonzero);
-                sparseWeightV5.reserve(totalNonzero);
-                for(std::size_t ti=0;ti<subexposures;++ti) {
-                    sparseOffsetV5[ti]=sparsePixelV5.size();
-                    const double* w=optics.timeWeights.data()+ti*pixels;
-                    for(std::size_t i=0;i<pixels;++i)if(w[i]!=0.0) {
-                        sparsePixelV5.push_back(static_cast<std::uint16_t>(i));
-                        sparseSolidV5.push_back(optics.solidAngles[i]);
-                        sparseWeightV5.push_back(w[i]);
-                    }
-                }
-                sparseOffsetV5[subexposures]=sparsePixelV5.size();
-                sparseMaskReadyV5=true;
-            }
+            sparseMaskReadyV5=cachedOpticsV5->sparseMaskReadyV5;
+            powerOfTwoExposureV5=cachedOpticsV5->powerOfTwoExposureV5;
+            invExposureV5=cachedOpticsV5->invExposureV5;
+            sparseOffsetV5Ptr=&cachedOpticsV5->sparseOffsetV5;
+            sparsePixelV5Ptr=&cachedOpticsV5->sparsePixelV5;
+            sparseSolidV5Ptr=&cachedOpticsV5->sparseSolidV5;
+            sparseWeightV5Ptr=&cachedOpticsV5->sparseWeightV5;
+            rowFullWaveV5Ptr=&cachedOpticsV5->rowFullWaveV5;
+            sourceWaveOpticsV5=cachedOpticsV5->sourceWaveOpticsV5?&*cachedOpticsV5->sourceWaveOpticsV5:nullptr;
         }
         right=unit(cross(forward,up));if(norm(right)<.5)right=unit(cross(forward,std::abs(forward.z)<.9?V{0,0,1}:V{0,1,0}));
         vertical=unit(cross(right,forward));
@@ -1068,10 +1300,14 @@ public:
     }
     std::vector<double> wave(const std::vector<double>& field) const {
         LocalTimerV2 timer(&profile,LocalProfileV2::GroundWave);
+        return waveStateless(field);
+    }
+    std::vector<double> waveStateless(const std::vector<double>& field) const {
         std::vector<double> result(count,0);
-        if(!rowFullWaveV5.empty()&&field.size()==pixels) {
+        double* dst=result.data();
+        if(rowFullWaveV5Ptr&&!rowFullWaveV5Ptr->empty()&&field.size()==pixels) {
             const double* fPtr=field.data();
-            const double* rwPtr=rowFullWaveV5.data();
+            const double* rwPtr=rowFullWaveV5Ptr->data();
             for(unsigned row=0;row<p.height;++row) {
                 const std::size_t rowBase=static_cast<std::size_t>(row)*p.width;
                 const double* fRow=fPtr+rowBase;
@@ -1081,11 +1317,8 @@ public:
                 if(allEqual) {
                     if(f0==0.0)continue;
                     const double* rw=rwPtr+static_cast<std::size_t>(row)*count;
-                    if(f0==1.0) {
-                        for(unsigned j=0;j<count;++j)result[j]+=rw[j];
-                    } else {
-                        for(unsigned j=0;j<count;++j)result[j]+=f0*rw[j];
-                    }
+                    if(f0==1.0)waveAddExactV5(dst,rw,count);
+                    else waveScaledAddExactV5(dst,rw,f0,count);
                     continue;
                 }
                 for(unsigned col=0;col<p.width;++col) {
@@ -1094,7 +1327,7 @@ public:
                     const std::size_t i=rowBase+col;
                     const double s=f*optics.solidAngles[i]/pixelArea;
                     const double* w=optics.weights.data()+i*count;
-                    for(unsigned j=0;j<count;++j)result[j]+=s*w[j];
+                    waveScaledAddExactV5(dst,w,s,count);
                 }
             }
             return filter(std::move(result),alpha);
@@ -1104,7 +1337,7 @@ public:
             if(f==0)continue;
             const double s=f*optics.solidAngles[i]/pixelArea;
             const double* w=optics.weights.data()+i*count;
-            for(unsigned j=0;j<count;++j)result[j]+=s*w[j];
+            waveScaledAddExactV5(dst,w,s,count);
         }
         return filter(std::move(result),alpha);
     }
@@ -1144,29 +1377,160 @@ public:
         }
         return &added;
     }
+    bool evaluateGroundStateless(double cutoff,Ground& out) const {
+        auto field=ThermalReticleReceiverV1::unitGroundFieldV1(p,forward,up,cutoff);
+        if(!field)return false;
+        out.cutoff=cutoff;
+        out.raw=waveStateless(*field);
+        out.wave=out.raw;
+        project(out.wave,optics.nuisance);
+        out.amplitude=0;out.cost=infinity;
+        const double norm2=inner(out.wave,out.wave);
+        if(norm2>128*epsilon)if(const auto sky=rawSky(out.raw)) {
+            const auto physical=ThermalReticleReceiverV1::physicalBackgroundAmplitudeV1((*sky)[0],(*sky)[1],inner(data,out.wave)/norm2);
+            if(physical) {
+                out.amplitude=*physical;out.cost=0;
+                for(unsigned j=0;j<count;++j){const double r=data[j]-out.amplitude*out.wave[j];out.cost+=r*r;}
+            }
+        }
+        return true;
+    }
+    const Ground* commitEvaluatedGround(Ground&& item,bool recordModeCutoff) {
+        const auto key=cutoffBits(item.cutoff);
+        if(const auto found=groundIndex.find(key);found!=groundIndex.end()) {
+            if(recordModeCutoff)grounds[found->second].modeCandidate=true;
+            return &grounds[found->second];
+        }
+        if(grounds.size()>=maximumGrounds){diagnostic.refusal=21;return nullptr;}
+        item.modeCandidate=recordModeCutoff;
+        groundIndex.emplace(key,grounds.size());
+        grounds.push_back(std::move(item));
+        auto& added=grounds.back();
+        diagnostic.calibrations=grounds.size();
+        if(added.cost<nullCost){nullCost=added.cost;nullCutoff=added.cutoff;nullAmplitude=added.amplitude;}
+        return &added;
+    }
     bool nullSearch() {
         profile.checkpoint("null.begin");
         grounds.reserve(maximumGrounds);
         std::vector<Null> coarse;
-        for(unsigned row=0;row<=p.height;++row) {
-            const bool keepCoarse=(row%4u==0u||row==p.height);
-            const auto* item=calibration(low+(high-low)*row/p.height,keepCoarse);if(!item)return false;
-            coarse.push_back({item->cutoff,item->cost,item->amplitude});
-        }
-        for(std::size_t i=0;i<coarse.size();++i) {
-            const auto seed=coarse[i];const double left=i?coarse[i-1].cost:infinity,rightCost=i+1<coarse.size()?coarse[i+1].cost:infinity;
-            if(!std::isfinite(seed.cost)||seed.cost>left||seed.cost>rightCost||!(seed.cost<left||seed.cost<rightCost))continue;
-            auto local=seed;double step=cutStep;
-            for(unsigned level=0;level<18;++level) {
-                step*=.5;const double centre=local.cutoff;
-                for(const double sign:{-1.,1.}) {
-                    const double cutoff=centre+sign*step;if(cutoff<low||cutoff>high)continue;
-                    const auto* item=calibration(cutoff,false);if(!item)return false;
-                    if(item->cost<local.cost)local={item->cutoff,item->cost,item->amplitude};
+        const unsigned nullMaxW=regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()
+            ?ReticleNestedPoolGuardV1::maxWorkers(maximumPhaseWorkersV5):1u;
+        const bool useParallelNull=(nullMaxW>=2u&&phasePoolV5.syncEnvironment());
+        if(useParallelNull) {
+            const unsigned nCoarse=p.height+1u;
+            std::vector<Ground> coarseEval(nCoarse);
+            std::vector<bool> coarseOk(nCoarse,false);
+            std::atomic<unsigned> nextRow{0u};
+            const unsigned coarseWorkers=std::min(nullMaxW,nCoarse);
+            const auto tCoarse0=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+            const auto coarseWork=[&](unsigned) noexcept {
+                while(true) {
+                    const unsigned row=nextRow.fetch_add(1u,std::memory_order_relaxed);
+                    if(row>=nCoarse)break;
+                    const double cut=low+(high-low)*row/p.height;
+                    coarseOk[row]=evaluateGroundStateless(cut,coarseEval[row]);
+                }
+            };
+            phasePoolV5.run(coarseWorkers,coarseWork);
+            if(profile.enabled) {
+                const double us=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-tCoarse0).count();
+                profile.calls[LocalProfileV2::FullGround]+=nCoarse;
+                profile.calls[LocalProfileV2::GroundWave]+=nCoarse;
+                profile.micros[LocalProfileV2::FullGround]+=0.5*us;
+                profile.micros[LocalProfileV2::GroundWave]+=0.5*us;
+            }
+            coarse.reserve(nCoarse);
+            for(unsigned row=0;row<nCoarse;++row) {
+                if(!coarseOk[row]){diagnostic.refusal=22;return false;}
+                const bool keepCoarse=(row%4u==0u||row==p.height);
+                const auto* item=commitEvaluatedGround(std::move(coarseEval[row]),keepCoarse);
+                if(!item)return false;
+                coarse.push_back({item->cutoff,item->cost,item->amplitude});
+            }
+            std::vector<std::size_t> seedIndices;
+            for(std::size_t i=0;i<coarse.size();++i) {
+                const auto seed=coarse[i];
+                const double left=i?coarse[i-1].cost:infinity,rightCost=i+1<coarse.size()?coarse[i+1].cost:infinity;
+                if(!std::isfinite(seed.cost)||seed.cost>left||seed.cost>rightCost||!(seed.cost<left||seed.cost<rightCost))continue;
+                seedIndices.push_back(i);
+            }
+            if(!seedIndices.empty()) {
+                struct SeedRefine {
+                    bool ok=true;
+                    Null local{};
+                    std::vector<Ground> evaluated;
+                };
+                std::vector<SeedRefine> refines(seedIndices.size());
+                std::atomic<std::size_t> nextSeed{0u};
+                const unsigned refineWorkers=std::min(nullMaxW,static_cast<unsigned>(seedIndices.size()));
+                const auto tRef0=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+                const auto refineWork=[&](unsigned) noexcept {
+                    while(true) {
+                        const std::size_t si=nextSeed.fetch_add(1u,std::memory_order_relaxed);
+                        if(si>=seedIndices.size())break;
+                        auto& out=refines[si];
+                        out.local=coarse[seedIndices[si]];
+                        out.evaluated.reserve(36);
+                        double step=cutStep;
+                        for(unsigned level=0;level<18;++level) {
+                            step*=.5;const double centre=out.local.cutoff;
+                            for(const double sign:{-1.,1.}) {
+                                const double cutoff=centre+sign*step;if(cutoff<low||cutoff>high)continue;
+                                const auto key=cutoffBits(cutoff);
+                                if(const auto found=groundIndex.find(key);found!=groundIndex.end()) {
+                                    const auto& g=grounds[found->second];
+                                    if(g.cost<out.local.cost)out.local={g.cutoff,g.cost,g.amplitude};
+                                    continue;
+                                }
+                                Ground g;
+                                if(!evaluateGroundStateless(cutoff,g)){out.ok=false;return;}
+                                if(g.cost<out.local.cost)out.local={g.cutoff,g.cost,g.amplitude};
+                                out.evaluated.push_back(std::move(g));
+                            }
+                        }
+                    }
+                };
+                phasePoolV5.run(refineWorkers,refineWork);
+                if(profile.enabled) {
+                    const double us=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-tRef0).count();
+                    std::size_t totalEv=0;for(const auto& r:refines)totalEv+=r.evaluated.size();
+                    profile.calls[LocalProfileV2::FullGround]+=totalEv;
+                    profile.calls[LocalProfileV2::GroundWave]+=totalEv;
+                    profile.micros[LocalProfileV2::FullGround]+=0.5*us;
+                    profile.micros[LocalProfileV2::GroundWave]+=0.5*us;
+                }
+                for(std::size_t si=0;si<seedIndices.size();++si) {
+                    auto& ref=refines[si];
+                    if(!ref.ok){diagnostic.refusal=22;return false;}
+                    for(auto& g:ref.evaluated) {
+                        if(!commitEvaluatedGround(std::move(g),false))return false;
+                    }
+                    (void)calibration(ref.local.cutoff,true);
+                    nullMinima.push_back(ref.local);
                 }
             }
-            (void)calibration(local.cutoff,true);
-            nullMinima.push_back(local);
+        } else {
+            for(unsigned row=0;row<=p.height;++row) {
+                const bool keepCoarse=(row%4u==0u||row==p.height);
+                const auto* item=calibration(low+(high-low)*row/p.height,keepCoarse);if(!item)return false;
+                coarse.push_back({item->cutoff,item->cost,item->amplitude});
+            }
+            for(std::size_t i=0;i<coarse.size();++i) {
+                const auto seed=coarse[i];const double left=i?coarse[i-1].cost:infinity,rightCost=i+1<coarse.size()?coarse[i+1].cost:infinity;
+                if(!std::isfinite(seed.cost)||seed.cost>left||seed.cost>rightCost||!(seed.cost<left||seed.cost<rightCost))continue;
+                auto local=seed;double step=cutStep;
+                for(unsigned level=0;level<18;++level) {
+                    step*=.5;const double centre=local.cutoff;
+                    for(const double sign:{-1.,1.}) {
+                        const double cutoff=centre+sign*step;if(cutoff<low||cutoff>high)continue;
+                        const auto* item=calibration(cutoff,false);if(!item)return false;
+                        if(item->cost<local.cost)local={item->cutoff,item->cost,item->amplitude};
+                    }
+                }
+                (void)calibration(local.cutoff,true);
+                nullMinima.push_back(local);
+            }
         }
         if(std::isfinite(nullCost))(void)calibration(nullCutoff,true);
         std::stable_sort(nullMinima.begin(),nullMinima.end(),[](const Null& a,const Null& b){return a.cost<b.cost;});
@@ -1294,12 +1658,16 @@ public:
                 localMin=std::min(localMin,levels[0]);localMax=std::max(localMax,levels[1]);
                 if(!needSubSource)continue;
                 const double xMin=x-.5*q[4]-9*sigma,xMax=x+.5*q[4]+9*sigma;
-                const int col0=std::max(0,static_cast<int>(std::floor(xMin/p.pixelPitchRad+.5*p.width))-1);
-                const int col1=std::min(static_cast<int>(p.width)-1,static_cast<int>(std::ceil(xMax/p.pixelPitchRad+.5*p.width)));
-                fillAxisProb(xProb,col0,col1,p.width,x,q[4],xMin,xMax);
+                int col0=std::max(0,static_cast<int>(std::floor(xMin/p.pixelPitchRad+.5*p.width))-1);
+                int col1=std::min(static_cast<int>(p.width)-1,static_cast<int>(std::ceil(xMax/p.pixelPitchRad+.5*p.width)));
                 const double yMin=y-.5*q[5]-9*sigma,yMax=y+.5*q[5]+9*sigma;
-                const int row0=std::max(0,static_cast<int>(std::floor(yMin/p.pixelPitchRad+.5*p.height))-1);
-                const int row1=std::min(static_cast<int>(p.height)-1,static_cast<int>(std::ceil(yMax/p.pixelPitchRad+.5*p.height)));
+                int row0=std::max(0,static_cast<int>(std::floor(yMin/p.pixelPitchRad+.5*p.height))-1);
+                int row1=std::min(static_cast<int>(p.height)-1,static_cast<int>(std::ceil(yMax/p.pixelPitchRad+.5*p.height)));
+                if(sourceWaveOpticsV5&&!sourceWaveOpticsV5->intersectActiveBounds(timeIndex,col0,col1,row0,row1)) {
+                    item.subexposureSource[timeIndex]=0.0;
+                    continue;
+                }
+                fillAxisProb(xProb,col0,col1,p.width,x,q[4],xMin,xMax);
                 fillAxisProb(yProb,row0,row1,p.height,y,q[5],yMin,yMax);
                 double subVal=0.0;
                 const bool sparseV5=col0<=col1&&row0<=row1&&sourceWaveOpticsV5&&
@@ -1351,33 +1719,44 @@ public:
                 }
             }
         };
-        const unsigned prepWorkers=regionalOperator==RegionalOperator::ConicFastV5&&needSubSource&&!ray->stationary&&nearestArith
-            ?std::min(ReticleNestedPoolGuardV1::maxWorkers(maximumPhaseWorkersV5),count):1u;
-        if(prepWorkers>=2&&phasePoolV5.syncEnvironment()) {
-            std::array<double,maximumPhaseWorkersV5> wMin,wMax;
-            wMin.fill(infinity);wMax.fill(-infinity);
-            std::atomic<unsigned> nextJ{0};std::atomic<bool> failed{false};
-            const auto prepWork=[&](unsigned worker) noexcept {
-                double lMin=infinity,lMax=-infinity;
-                runWorkerPhases(
-                    [&]() -> unsigned {
-                        if(failed.load(std::memory_order_relaxed))return count;
-                        return nextJ.fetch_add(1,std::memory_order_relaxed);
-                    },
-                    lMin,lMax,
-                    [&]() {failed.store(true,std::memory_order_relaxed);});
-                wMin[worker]=lMin;wMax[worker]=lMax;
-            };
-            phasePoolV5.run(prepWorkers,prepWork);
-            if(failed.load(std::memory_order_relaxed))return nullptr;
-            for(unsigned w=0;w<prepWorkers;++w){item.minimumLevel=std::min(item.minimumLevel,wMin[w]);item.maximumLevel=std::max(item.maximumLevel,wMax[w]);}
+        if(ray->stationary) {
+            const auto direction=photonAtState(*ray,0.0);if(!(direction.x>0))return nullptr;
+            const double sx=std::atan2(direction.y,direction.x),sy=std::atan2(direction.z,direction.x);
+            const auto levels=levelBounds(sx,sy,q[4],q[5]);
+            std::fill(item.x.begin(),item.x.end(),sx);
+            std::fill(item.y.begin(),item.y.end(),sy);
+            std::fill(item.levelMin.begin(),item.levelMin.end(),levels[0]);
+            std::fill(item.levelMax.begin(),item.levelMax.end(),levels[1]);
+            item.minimumLevel=levels[0];item.maximumLevel=levels[1];
+            item.rawSource=optics.staticSourceRaw({{q[0],q[1],q[4],q[5]}});
         } else {
-            unsigned nextSerial=0;bool serialFailed=false;
-            runWorkerPhases([&](){return nextSerial++;},item.minimumLevel,item.maximumLevel,[&](){serialFailed=true;});
-            if(serialFailed)return nullptr;
+            const unsigned prepWorkers=regionalOperator==RegionalOperator::ConicFastV5&&needSubSource&&nearestArith
+                ?std::min(ReticleNestedPoolGuardV1::maxWorkers(maximumPhaseWorkersV5),count):1u;
+            if(prepWorkers>=2&&phasePoolV5.syncEnvironment()) {
+                std::array<double,maximumPhaseWorkersV5> wMin,wMax;
+                wMin.fill(infinity);wMax.fill(-infinity);
+                std::atomic<unsigned> nextJ{0};std::atomic<bool> failed{false};
+                const auto prepWork=[&](unsigned worker) noexcept {
+                    double lMin=infinity,lMax=-infinity;
+                    runWorkerPhases(
+                        [&]() -> unsigned {
+                            if(failed.load(std::memory_order_relaxed))return count;
+                            return nextJ.fetch_add(1,std::memory_order_relaxed);
+                        },
+                        lMin,lMax,
+                        [&]() {failed.store(true,std::memory_order_relaxed);});
+                    wMin[worker]=lMin;wMax[worker]=lMax;
+                };
+                phasePoolV5.run(prepWorkers,prepWork);
+                if(failed.load(std::memory_order_relaxed))return nullptr;
+                for(unsigned w=0;w<prepWorkers;++w){item.minimumLevel=std::min(item.minimumLevel,wMin[w]);item.maximumLevel=std::max(item.maximumLevel,wMax[w]);}
+            } else {
+                unsigned nextSerial=0;bool serialFailed=false;
+                runWorkerPhases([&](){return nextSerial++;},item.minimumLevel,item.maximumLevel,[&](){serialFailed=true;});
+                if(serialFailed)return nullptr;
+            }
+            if(!cachedSource)item.rawSource=filter(std::move(item.rawSource),alpha);
         }
-        if(!cachedSource)item.rawSource=filter(std::move(item.rawSource),alpha);
-        if(ray->stationary)item.rawSource=optics.staticSourceRaw({{q[0],q[1],q[4],q[5]}});
         item.projectedSource=item.rawSource;
         project(item.projectedSource,optics.nuisance);
         // Bounded transient source/trajectory memo for cutoff scans in modeCache.
@@ -1543,10 +1922,10 @@ public:
             }
             const double* fullPtr=full.data();
             if(regionalOperator==RegionalOperator::ConicFastV5&&sparseMaskReadyV5&&powerOfTwoExposureV5) {
-                const std::size_t beginIdx=sparseOffsetV5[ti],endIdx=sparseOffsetV5[ti+1];
-                const std::uint16_t* pixPtr=sparsePixelV5.data();
-                const double* solPtr=sparseSolidV5.data();
-                const double* wgtPtr=sparseWeightV5.data();
+                const std::size_t beginIdx=(*sparseOffsetV5Ptr)[ti],endIdx=(*sparseOffsetV5Ptr)[ti+1];
+                const std::uint16_t* pixPtr=sparsePixelV5Ptr->data();
+                const double* solPtr=sparseSolidV5Ptr->data();
+                const double* wgtPtr=sparseWeightV5Ptr->data();
                 if(occultedPtr) {
                     accumulateSparseDiffV5(value,fullPtr,occultedPtr,pixPtr,solPtr,wgtPtr,beginIdx,endIdx,pixelArea,invExposureV5);
                 } else {
@@ -1587,12 +1966,12 @@ public:
         std::vector<double> sub(subexposures,0.0);
         const double* fullPtr=full.data();
         if(sparseMaskReadyV5&&powerOfTwoExposureV5) {
-            const std::uint16_t* pixPtr=sparsePixelV5.data();
-            const double* solPtr=sparseSolidV5.data();
-            const double* wgtPtr=sparseWeightV5.data();
+            const std::uint16_t* pixPtr=sparsePixelV5Ptr->data();
+            const double* solPtr=sparseSolidV5Ptr->data();
+            const double* wgtPtr=sparseWeightV5Ptr->data();
             for(std::size_t ti=0;ti<subexposures;++ti) {
                 double acc=0.0;
-                const std::size_t beginIdx=sparseOffsetV5[ti],endIdx=sparseOffsetV5[ti+1];
+                const std::size_t beginIdx=(*sparseOffsetV5Ptr)[ti],endIdx=(*sparseOffsetV5Ptr)[ti+1];
                 for(std::size_t idx=beginIdx;idx<endIdx;++idx) {
                     acc+=fullPtr[pixPtr[idx]]*solPtr[idx]*wgtPtr[idx]/pixelArea*invExposureV5;
                 }
@@ -1804,9 +2183,9 @@ public:
                         // powers of two preserves FE_TONEAREST bits.
                         const double* fullPtr=full.data();
                         if(sparseMaskReadyV5&&powerOfTwoExposureV5) {
-                            const std::size_t beginIdx=sparseOffsetV5[ti],endIdx=sparseOffsetV5[ti+1];
+                            const std::size_t beginIdx=(*sparseOffsetV5Ptr)[ti],endIdx=(*sparseOffsetV5Ptr)[ti+1];
                             accumulateSparseDiffV5(value,fullPtr,occultedPtr,
-                                sparsePixelV5.data(),sparseSolidV5.data(),sparseWeightV5.data(),
+                                sparsePixelV5Ptr->data(),sparseSolidV5Ptr->data(),sparseWeightV5Ptr->data(),
                                 beginIdx,endIdx,pixelArea,invExposureV5);
                         } else {
                             const double* weightsPtr=optics.timeWeights.data()+ti*pixels;
@@ -2158,10 +2537,9 @@ public:
             localTraj.subexposureSource.assign(samples,0.0);
             localTraj.rawSource.assign(count,0.0);
             const bool useFastSum=sourceWaveOpticsV5&&sourceWaveOpticsV5->eligibleOptics();
-            const auto gaussianPrimBitExact=[](double z) noexcept -> double {
-                if(z>=9.5)return z;
-                if(z<=-38.5)return 0.0;
-                return z*.5*std::erfc(-z/std::sqrt(2.))+std::exp(-.5*z*z)/std::sqrt(2.*3.14159265358979323846);
+            const auto& quinticPrimTbl=gaussianPrimQuinticV5();
+            const auto gaussianPrimBitExact=[&](double z) noexcept -> double {
+                return quinticPrimTbl.eval(z);
             };
             const auto fillAxisProb=[&](double* prob,int i0,int i1,unsigned dim,double centre,double extent,double rMin,double rMax) {
                 if(i0>i1)return;
@@ -2219,12 +2597,16 @@ public:
                     localTraj.minimumLevel=std::min(localTraj.minimumLevel,levels[0]);
                     localTraj.maximumLevel=std::max(localTraj.maximumLevel,levels[1]);
                     const double xMin=x-.5*q[4]-9*sigma,xMax=x+.5*q[4]+9*sigma;
-                    const int col0=std::max(0,static_cast<int>(std::floor(xMin/p.pixelPitchRad+.5*p.width))-1);
-                    const int col1=std::min(static_cast<int>(p.width)-1,static_cast<int>(std::ceil(xMax/p.pixelPitchRad+.5*p.width)));
-                    fillAxisProb(xProb,col0,col1,p.width,x,q[4],xMin,xMax);
+                    int col0=std::max(0,static_cast<int>(std::floor(xMin/p.pixelPitchRad+.5*p.width))-1);
+                    int col1=std::min(static_cast<int>(p.width)-1,static_cast<int>(std::ceil(xMax/p.pixelPitchRad+.5*p.width)));
                     const double yMin=y-.5*q[5]-9*sigma,yMax=y+.5*q[5]+9*sigma;
-                    const int row0=std::max(0,static_cast<int>(std::floor(yMin/p.pixelPitchRad+.5*p.height))-1);
-                    const int row1=std::min(static_cast<int>(p.height)-1,static_cast<int>(std::ceil(yMax/p.pixelPitchRad+.5*p.height)));
+                    int row0=std::max(0,static_cast<int>(std::floor(yMin/p.pixelPitchRad+.5*p.height))-1);
+                    int row1=std::min(static_cast<int>(p.height)-1,static_cast<int>(std::ceil(yMax/p.pixelPitchRad+.5*p.height)));
+                    if(sourceWaveOpticsV5&&!sourceWaveOpticsV5->intersectActiveBounds(ti,col0,col1,row0,row1)) {
+                        localTraj.subexposureSource[ti]=0.0;
+                        continue;
+                    }
+                    fillAxisProb(xProb,col0,col1,p.width,x,q[4],xMin,xMax);
                     fillAxisProb(yProb,row0,row1,p.height,y,q[5],yMin,yMax);
                     double subVal=0.0;
                     const bool sparseV5=col0<=col1&&row0<=row1&&sourceWaveOpticsV5&&
@@ -2327,9 +2709,9 @@ public:
                     }
                     if(!occultedPtr){outRefused=true;return false;}
                     if(sparseMaskReadyV5&&powerOfTwoExposureV5) {
-                        const std::size_t beginIdx=sparseOffsetV5[ti],endIdx=sparseOffsetV5[ti+1];
+                        const std::size_t beginIdx=(*sparseOffsetV5Ptr)[ti],endIdx=(*sparseOffsetV5Ptr)[ti+1];
                         accumulateSparseDiffV5(value,fullPtr,occultedPtr,
-                            sparsePixelV5.data(),sparseSolidV5.data(),sparseWeightV5.data(),
+                            sparsePixelV5Ptr->data(),sparseSolidV5Ptr->data(),sparseWeightV5Ptr->data(),
                             beginIdx,endIdx,pixelArea,invExposureV5);
                     } else {
                         const double* weightsPtr=optics.timeWeights.data()+ti*pixels;
@@ -2665,22 +3047,159 @@ public:
                 double best=-infinity;std::optional<Shape> initial;
                 if(!rankBanks[branch]) {
                     rankBanks[branch].emplace();auto& bank=*rankBanks[branch];
-                    bank.reserve(branch==1?104:100);
-                    const auto retain=[&](const Shape& q) {
-                        const auto* source=prepare(q,branch);if(!source)return;
-                        auto values=source->rawSource;project(values,optics.nuisance);
-                        const double norm2=inner(values,values);if(!(norm2>128*epsilon))return;
-                        bank.push_back({q,std::move(values),norm2});
-                    };
+                    std::vector<Shape> proposals;
+                    proposals.reserve(branch==1?104:100);
                     // Exact original source-only proposal order and geometry.
                     for(const bool centred:{false,true})for(const bool compact:{false,true})
                     for(const double span:{0.,1.,2.,4.,8.,16.,32.})for(unsigned axis=0;axis<(span==0?1u:4u);++axis) {
                         const double cx=centred?0:x,cy=centred?0:y;
                         const double dx=axis<2?(axis==0?1:-1)*.5*span*p.pixelPitchRad:0;
                         const double dy=axis>=2?(axis==2?1:-1)*.5*span*p.pixelPitchRad:0;
-                        retain(quantize({{cx-dx,cy-dy,cx+dx,cy+dy,compact?2*p.pixelPitchRad:width,compact?2*p.pixelPitchRad:height,cutoff}}));
+                        proposals.push_back(quantize({{cx-dx,cy-dy,cx+dx,cy+dy,compact?2*p.pixelPitchRad:width,compact?2*p.pixelPitchRad:height,cutoff}}));
                     }
-                    if(branch==1)for(const auto& q:fastProposals(cutoff,width,height))retain(q);
+                    if(branch==1)for(const auto& q:fastProposals(cutoff,width,height))proposals.push_back(q);
+                    // Deduplicate identical (q[0..5], branch) proposals across centred/compact quadrants
+                    // and compute unique source waveforms concurrently in one parallel batch (0-ULP exact).
+                    std::vector<Shape> uniqueShapes;
+                    std::vector<std::size_t> proposalToUnique(proposals.size());
+                    std::unordered_map<TrajKeyV5,std::size_t,TrajKeyHashV5> seenKeys;
+                    seenKeys.reserve(proposals.size()*2);
+                    for(std::size_t idx=0;idx<proposals.size();++idx) {
+                        const auto& q=proposals[idx];
+                        const std::array<double,6> k6{{q[0],q[1],q[2],q[3],q[4],q[5]}};
+                        const auto tk=makeTrajKeyV5(k6,branch);
+                        const auto [it,inserted]=seenKeys.emplace(tk,uniqueShapes.size());
+                        if(inserted)uniqueShapes.push_back(q);
+                        proposalToUnique[idx]=it->second;
+                    }
+                    struct UniqueEval {bool ok=false;std::vector<double> projected;double norm2=0;};
+                    std::vector<UniqueEval> uniqueResults(uniqueShapes.size());
+                    const bool nearestArith=certifiedArithmeticV2();
+                    const bool useFastSum=sourceWaveOpticsV5&&sourceWaveOpticsV5->eligibleOptics()&&nearestArith;
+                    const double sigma=p.psfSigmaRad;
+                    const auto evalUnique=[&](std::size_t uIdx,double* xProb,double* yProb) {
+                        const auto& q=uniqueShapes[uIdx];
+                        const auto ray=path(q,branch);if(!ray)return;
+                        std::vector<double> raw;
+                        if(ray->stationary) {
+                            const auto direction=photonAtState(*ray,0.0);if(!(direction.x>0))return;
+                            raw=optics.staticSourceRaw({{q[0],q[1],q[4],q[5]}});
+                        } else {
+                            raw.assign(count,0.0);
+                            const bool useQuinticRank=regionalOperator==RegionalOperator::ConicFastV5&&nearestArith;
+                            const auto& quinticRankTbl=gaussianPrimQuinticV5();
+                            const auto gaussianPrimBitExact=[&](double z) noexcept -> double {
+                                if(useQuinticRank)return quinticRankTbl.eval(z);
+                                if(nearestArith){if(z>=9.5)return z;if(z<=-38.5)return 0.0;}
+                                return z*.5*std::erfc(-z/std::sqrt(2.))+std::exp(-.5*z*z)/std::sqrt(2.*3.14159265358979323846);
+                            };
+                            const auto fillAxisProb=[&](double* prob,int i0,int i1,unsigned dim,double centre,double extent,double rMin,double rMax) {
+                                if(i0>i1)return;
+                                if(extent==0.0) {
+                                    const double invSqrt2Sigma=1.0/(std::sqrt(2.)*sigma);
+                                    bool hasPrev=false;double prevHi=0.0,prevErfc=0.0;
+                                    for(int i=i0;i<=i1;++i) {
+                                        const unsigned u=static_cast<unsigned>(i);
+                                        const double lo=(u-.5*dim)*p.pixelPitchRad,hi=lo+p.pixelPitchRad;
+                                        if(lo>rMax||hi<rMin){hasPrev=false;continue;}
+                                        const double eLo=(hasPrev&&lo==prevHi)?prevErfc:std::erfc((centre-lo)*invSqrt2Sigma);
+                                        const double eHi=std::erfc((centre-hi)*invSqrt2Sigma);
+                                        hasPrev=true;prevHi=hi;prevErfc=eHi;
+                                        prob[u]=.5*(eHi-eLo);
+                                    }
+                                } else {
+                                    const double a=centre-.5*extent,b=centre+.5*extent;
+                                    const auto integratedCdf=[&](double edge) noexcept -> double {
+                                        const double za=(edge-a)/sigma,zb=(edge-b)/sigma;
+                                        if(nearestArith&&za>=9.5&&zb<=-9.5)return sigma*za;
+                                        return sigma*(gaussianPrimBitExact(za)-gaussianPrimBitExact(zb));
+                                    };
+                                    bool hasPrev=false;double prevHi=0.0,prevInt=0.0;
+                                    for(int i=i0;i<=i1;++i) {
+                                        const unsigned u=static_cast<unsigned>(i);
+                                        const double lo=(u-.5*dim)*p.pixelPitchRad,hi=lo+p.pixelPitchRad;
+                                        if(lo>rMax||hi<rMin){hasPrev=false;continue;}
+                                        const double intLo=(hasPrev&&lo==prevHi)?prevInt:integratedCdf(lo);
+                                        const double intHi=integratedCdf(hi);
+                                        hasPrev=true;prevHi=hi;prevInt=intHi;
+                                        prob[u]=std::clamp(intHi-intLo,0.,std::min(b-a,hi-lo))/extent;
+                                    }
+                                }
+                            };
+                            for(unsigned j=0;j<count;++j) {
+                                double rawAcc=0.0;
+                                for(unsigned k=0;k<p.exposureSamples;++k) {
+                                    const auto ti=static_cast<std::size_t>(j)*p.exposureSamples+k;
+                                    const double time=measured.exposureStartTimeS+(j+.5)/(c.frequencyHz*count)+
+                                        p.integrationTimeS*((k+.5)/p.exposureSamples-.5)+.5*p.integrationTimeS/p.exposureSamples;
+                                    const auto direction=photonAtState(*ray,time-measured.timeS);if(!(direction.x>0))return;
+                                    const double rx=std::atan2(direction.y,direction.x),ry=std::atan2(direction.z,direction.x);
+                                    const double xMin=rx-.5*q[4]-9*sigma,xMax=rx+.5*q[4]+9*sigma;
+                                    int col0=std::max(0,static_cast<int>(std::floor(xMin/p.pixelPitchRad+.5*p.width))-1);
+                                    int col1=std::min(static_cast<int>(p.width)-1,static_cast<int>(std::ceil(xMax/p.pixelPitchRad+.5*p.width)));
+                                    const double yMin=ry-.5*q[5]-9*sigma,yMax=ry+.5*q[5]+9*sigma;
+                                    int row0=std::max(0,static_cast<int>(std::floor(yMin/p.pixelPitchRad+.5*p.height))-1);
+                                    int row1=std::min(static_cast<int>(p.height)-1,static_cast<int>(std::ceil(yMax/p.pixelPitchRad+.5*p.height)));
+                                    if(sourceWaveOpticsV5&&!sourceWaveOpticsV5->intersectActiveBounds(ti,col0,col1,row0,row1))continue;
+                                    fillAxisProb(xProb,col0,col1,p.width,rx,q[4],xMin,xMax);
+                                    fillAxisProb(yProb,row0,row1,p.height,ry,q[5],yMin,yMax);
+                                    const bool sparseV5=col0<=col1&&row0<=row1&&sourceWaveOpticsV5&&
+                                        sourceWaveOpticsV5->addSampleRange(rawAcc,xProb,yProb,
+                                            static_cast<unsigned>(col0),static_cast<unsigned>(col1+1),
+                                            static_cast<unsigned>(row0),static_cast<unsigned>(row1+1),
+                                            ti,nullptr,useFastSum);
+                                    if(!sparseV5) {
+                                        for(int rowI=row0;rowI<=row1;++rowI) {
+                                            const unsigned row=static_cast<unsigned>(rowI);
+                                            const double yv=yProb[row];if(yv==0.0)continue;
+                                            for(int colI=col0;colI<=col1;++colI) {
+                                                const unsigned col=static_cast<unsigned>(colI);
+                                                const double xv=xProb[col];if(xv==0.0)continue;
+                                                const auto index=static_cast<std::size_t>(row)*p.width+col;
+                                                const double tw=optics.timeWeights[ti*pixels+index];if(tw==0.0)continue;
+                                                rawAcc+=(yv*xv*optics.solidAngles[index]/pixelArea)*tw/p.exposureSamples;
+                                            }
+                                        }
+                                    }
+                                    for(int colI=col0;colI<=col1;++colI)xProb[static_cast<unsigned>(colI)]=0.0;
+                                    for(int rowI=row0;rowI<=row1;++rowI)yProb[static_cast<unsigned>(rowI)]=0.0;
+                                }
+                                raw[j]=rawAcc;
+                            }
+                            raw=filter(std::move(raw),alpha);
+                        }
+                        project(raw,optics.nuisance);
+                        const double norm2=inner(raw,raw);if(!(norm2>128*epsilon))return;
+                        uniqueResults[uIdx]={true,std::move(raw),norm2};
+                    };
+                    const auto tRank0=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+                    const unsigned rankWorkers=regionalOperator==RegionalOperator::ConicFastV5&&nearestArith
+                        ?std::min(ReticleNestedPoolGuardV1::maxWorkers(maximumPhaseWorkersV5),static_cast<unsigned>(uniqueShapes.size())):1u;
+                    if(rankWorkers>=2&&phasePoolV5.syncEnvironment()) {
+                        std::atomic<std::size_t> nextU{0};
+                        const auto rankWork=[&](unsigned) noexcept {
+                            if(p.width<=128u&&p.height<=128u) {
+                                std::array<double,128> xP{},yP{};
+                                while(true){const auto u=nextU.fetch_add(1,std::memory_order_relaxed);if(u>=uniqueShapes.size())break;evalUnique(u,xP.data(),yP.data());}
+                            } else {
+                                std::vector<double> xP(p.width,0.0),yP(p.height,0.0);
+                                while(true){const auto u=nextU.fetch_add(1,std::memory_order_relaxed);if(u>=uniqueShapes.size())break;evalUnique(u,xP.data(),yP.data());}
+                            }
+                        };
+                        phasePoolV5.run(rankWorkers,rankWork);
+                    } else {
+                        std::vector<double> xP(p.width,0.0),yP(p.height,0.0);
+                        for(std::size_t u=0;u<uniqueShapes.size();++u)evalUnique(u,xP.data(),yP.data());
+                    }
+                    if(profile.enabled) {
+                        profile.calls[LocalProfileV2::Prepare]+=uniqueShapes.size();
+                        profile.micros[LocalProfileV2::Prepare]+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-tRank0).count();
+                    }
+                    bank.reserve(proposals.size());
+                    for(std::size_t idx=0;idx<proposals.size();++idx) {
+                        const auto& res=uniqueResults[proposalToUnique[idx]];
+                        if(res.ok)bank.push_back({proposals[idx],res.projected,res.norm2});
+                    }
                 }
                 for(const auto& proposal:*rankBanks[branch]) {
                     auto q=proposal.shape;q[6]=cutoff;q=quantize(q);
@@ -2797,9 +3316,9 @@ public:
                     }
                     if(!occultedPtr){outRefused=true;return false;}
                     if(sparseMaskReadyV5&&powerOfTwoExposureV5) {
-                        const std::size_t beginIdx=sparseOffsetV5[ti],endIdx=sparseOffsetV5[ti+1];
+                        const std::size_t beginIdx=(*sparseOffsetV5Ptr)[ti],endIdx=(*sparseOffsetV5Ptr)[ti+1];
                         accumulateSparseDiffV5(value,fullPtr,occultedPtr,
-                            sparsePixelV5.data(),sparseSolidV5.data(),sparseWeightV5.data(),
+                            sparsePixelV5Ptr->data(),sparseSolidV5Ptr->data(),sparseWeightV5Ptr->data(),
                             beginIdx,endIdx,pixelArea,invExposureV5);
                     } else {
                         const double* weightsPtr=optics.timeWeights.data()+ti*pixels;
@@ -3493,6 +4012,14 @@ bool validOptics(const Optics& optics) {
         optics.flat.size()==c.samplesPerScan&&static_cast<bool>(optics.staticSourceRaw)&&
         std::all_of(optics.nuisance.begin(),optics.nuisance.end(),[&](const auto& column){return column.size()==c.samplesPerScan;});
 }
+}
+std::shared_ptr<WorkerPoolV5> makeWorkerPoolV5() {
+    return std::make_shared<WorkerPoolV5>();
+}
+std::shared_ptr<const OpticsCacheV5> makeOpticsCacheV5(const Optics& optics) {
+    auto cache=std::make_shared<OpticsCacheV5>();
+    populateCachedOpticsDataV5(optics,cache->data);
+    return cache;
 }
 bool subsetCertificateArithmeticV2() noexcept {return certifiedArithmeticV2();}
 bool certifiedSubsetRefusalV2(const std::vector<double>& target,

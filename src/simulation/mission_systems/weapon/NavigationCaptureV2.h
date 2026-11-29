@@ -11,10 +11,16 @@ V3 navigationGravityVerticalV2(V3 estimatedPosition) noexcept;
 /// estimator states. No sensor clock or RNG is reset by observation/batching.
 class NavigationCaptureV2 {
 public:
-    void reset(const NavigationStrapdownInputV2& release) noexcept {previous_=release;initialized_=true;}
+    void reset(const NavigationStrapdownInputV2& release) noexcept {
+        previous_=release;initialized_=true;
+        accumDt_=0;accumDeltaQ_={1,0,0,0};accumDeltaV_={};
+    }
     bool observe(NavigationStrapdownV2&,const NavigationStrapdownInputV2&,bool controlRead);
 private:
     NavigationStrapdownInputV2 previous_;
     bool initialized_=false;
+    double accumDt_=0;
+    std::array<double,4> accumDeltaQ_{{1,0,0,0}};
+    V3 accumDeltaV_{};
 };
 }

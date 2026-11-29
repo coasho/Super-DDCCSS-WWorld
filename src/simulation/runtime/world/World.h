@@ -935,7 +935,7 @@ private:
         struct FinTelemetryReads {
             bool bound=false;
             PropertyHandle version, count;
-            std::vector<std::array<PropertyHandle,9>> fins;
+            std::vector<std::array<PropertyHandle,10>> fins;
         };
         mutable FinTelemetryReads finTelemetry;
         bool finControllerAvailable=false;
@@ -1406,6 +1406,9 @@ private:
     std::unique_ptr<sim::FlightModel> popStandbyModel(const std::string& aircraft);
     std::size_t standbyReadyCount(const std::string& aircraft);
     void stopStandbyPreloader() noexcept;
+    struct ClutterPool;
+    std::shared_ptr<ClutterPool> clutterPool_;
+    void stopClutterPool() noexcept;
 };
 
 } // namespace fsim::session

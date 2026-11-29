@@ -364,11 +364,11 @@ const int NEAR_STEPS = 64, MID_STEPS = 24;
 float radius, coreLength, reach, velocity, temperature, afterburning, shockHeat, shockLength, spacing, firstDisk;
 float spreadNear, spreadFar, soot, sootSurvival, reheat, thinning, lipT, compression, adaptation, band;
 float turbulence, meander, seed, outerFar, glow, exitRadius, glowT, pipeFlame, aspect, squareness, areaScale, outlineReach;
-float ambient, ambientDensity, meanTrain, oxidised;
+float ambient, ambientDensity, meanTrain, oxidised, bendY, bendZ;
 void load() {
     vec4 r0 = rows[EXHAUST_ROWS * inst], r1 = rows[EXHAUST_ROWS * inst + 1], r2 = rows[EXHAUST_ROWS * inst + 2], r3 = rows[EXHAUST_ROWS * inst + 3];
     vec4 r4 = rows[EXHAUST_ROWS * inst + 4], r5 = rows[EXHAUST_ROWS * inst + 5], r6 = rows[EXHAUST_ROWS * inst + 6], r7 = rows[EXHAUST_ROWS * inst + 7];
-    vec4 r8 = rows[EXHAUST_ROWS * inst + 8];
+    vec4 r8 = rows[EXHAUST_ROWS * inst + 8], r9 = rows[EXHAUST_ROWS * inst + 9];
     radius = r0.x; coreLength = r0.y; reach = r0.z; velocity = r0.w;
     temperature = r1.x; afterburning = r1.y; shockHeat = r1.z; shockLength = r1.w;
     spacing = r2.x; firstDisk = r2.y; spreadNear = r2.z; spreadFar = r2.w;
@@ -377,10 +377,11 @@ void load() {
     turbulence = r5.x; meander = r5.y; seed = r5.z; outerFar = r5.w;
     glow = r6.x; exitRadius = r6.y; glowT = r6.z; pipeFlame = r6.w;
     aspect = r7.x; squareness = r7.y; areaScale = r7.z; outlineReach = r7.w;
-    ambient = r8.x;
-    ambientDensity = rows[EXHAUST_ROWS * inst + 9].x;
-    meanTrain = rows[EXHAUST_ROWS * inst + 9].y;
-    oxidised = rows[EXHAUST_ROWS * inst + 9].z;
+    ambient = r8.x; bendY = r8.w;
+    ambientDensity = r9.x;
+    meanTrain = r9.y;
+    oxidised = r9.z;
+    bendZ = r9.w;
 }
 
 // fsim: the bend the hot gas gives a ray - heat haze. Air's index of refraction is n = 1 + K rho (Gladstone and Dale;
@@ -452,6 +453,11 @@ float stationOf(float x) {
 }
 float streaked(float size, float speed) { return (size + speed * 0.6 * SHUTTER) * velocity / max(speed, EPS); }
 
+vec2 curveAt(float x) {
+    float u = clamp(x / max(reach, EPS), 0.0, 1.0);
+    return vec2(bendY, bendZ) * pow(u, 1.6);
+}
+
 // what the bound and the field share at a point (plume_frame)
 struct Fr { float x, core, hw, centre, speed, station, layer, radial, spread; vec2 lateral; };
 Fr frameAt(vec3 p, float time) {
@@ -467,7 +473,7 @@ Fr frameAt(vec3 p, float time) {
     float freedom = smoothstep(0.0, coreLength * 2.0, f.x);
     float phase = (f.station - time * velocity * 0.6) / streaked(f.hw * MEANDER_SCALE, f.speed);
     vec2 drift = (wander(phase, seed) - 0.5) * 1.3587 * (meander * f.hw * freedom * 2.0);
-    f.lateral = p.yz - drift;
+    f.lateral = p.yz - curveAt(f.x) - drift;
     float round = length(f.lateral);
     f.radial = round;
     f.spread = 1.0;
@@ -497,7 +503,7 @@ float boundCoarse(vec3 p) {
     float layer = max(hw - radius * (1.0 - core), radius * 0.02);
     float extent = hw * FIELD_EXTENT + layer * max(turbulence, 0.0) * EDDY_REACH;
     float m = meander * hw * smoothstep(0.0, coreLength * 2.0, x) * 2.0 * 0.6793 * 1.4142;
-    return max(capped, length(p.yz) - extent * max(outlineReach, 1.0) - m);
+    return max(capped, length(p.yz - curveAt(x)) - extent * max(outlineReach, 1.0) - m);
 }
 
 // what the plume is at a point (plume_field): its temperature, how much of it is exhaust, its extinction and emission
@@ -601,7 +607,7 @@ vec4 marchFlame(int which, vec3 origin, vec3 dir, float tier, float budgetIn, ve
     float sp = max(spacing, EPS);
     float axial = abs(dir.x);
     float trainEnd = min(reach, (firstDisk + 1.0) * sp + shockLength * SHOCK_TRAIN_LENGTHS);
-    float cylinder = radius * 1.05 * max(outlineReach, 1.0) + meander * halfWidth(trainEnd);
+    float cylinder = radius * 1.05 * max(outlineReach, 1.0) + meander * halfWidth(trainEnd) + length(curveAt(trainEnd));
     float ca = max(dot(dir.yz, dir.yz), EPS), cb = dot(origin.yz, dir.yz), cc = dot(origin.yz, origin.yz) - cylinder * cylinder;
     float cdisc = cb * cb - ca * cc, croot = sqrt(max(cdisc, 0.0));
     float dx = axial > EPS ? dir.x : EPS;
@@ -792,7 +798,7 @@ vsg::ref_ptr<vsg::Node> Exhaust::node(std::size_t slot, std::size_t k) {
 const char* Exhaust::marchSource() { return kMarch; }
 
 bool Exhaust::set(std::size_t slot, std::size_t k, double radiusY, double radiusZ, const sim::VehicleState& s, int engine,
-                  const Kind& kind, const ipc::TacticalPropulsionExtWireV1* propExt) {
+                  const Kind& kind, const ipc::TacticalPropulsionExtWireV1* propExt, const vsg::dmat4* nozzleInBody) {
     const std::size_t i = slot * kPerSlot + k;
     if (!rows_ || k >= kPerSlot || i >= flames_.size()) return false;
     double n2Val = 0.0, abVal = 0.0, thrustVal = 0.0, thrVal = 0.0, rpmVal = 0.0;
@@ -856,6 +862,73 @@ bool Exhaust::set(std::size_t slot, std::size_t k, double radiusY, double radius
         // jet with no burner shows only at full power)
         j.glow = 1.0, j.pipeFlame = 0.0;
     }
+    // Crossflow (high AoA / sideslip) and turn-rate wake curvature in the nozzle's local frame (+X aft along the jet).
+    // Preserves straight zero-AoA flight bit-for-bit while curving high-G rocket and afterburner plumes smoothly into the wake.
+    double bendY = 0.0, bendZ = 0.0;
+    if (shows && !kind.exhaustStack && j.reach > 0.0 && j.velocity > 1.0) {
+        vsg::dvec3 ax(-1.0, 0.0, 0.0), ay(0.0, -1.0, 0.0), az(0.0, 0.0, 1.0);
+        if (nozzleInBody) {
+            const vsg::dvec3 o = (*nozzleInBody) * vsg::dvec3(0.0, 0.0, 0.0);
+            const vsg::dvec3 cx = (*nozzleInBody) * vsg::dvec3(1.0, 0.0, 0.0) - o;
+            const vsg::dvec3 cy = (*nozzleInBody) * vsg::dvec3(0.0, 1.0, 0.0) - o;
+            const vsg::dvec3 cz = (*nozzleInBody) * vsg::dvec3(0.0, 0.0, 1.0) - o;
+            if (vsg::length2(cx) > 1e-12 && vsg::length2(cy) > 1e-12 && vsg::length2(cz) > 1e-12) {
+                ax = cx;
+                ay = cy;
+                az = cz;
+            }
+        }
+        const vsg::dvec3 eX = vsg::normalize(ax);
+        const double vx = std::isfinite(s.velocityBodyMs[0]) ? s.velocityBodyMs[0] : 0.0;
+        const double vy = std::isfinite(s.velocityBodyMs[1]) ? s.velocityBodyMs[1] : 0.0;
+        const double vz = std::isfinite(s.velocityBodyMs[2]) ? s.velocityBodyMs[2] : 0.0;
+        vsg::dvec3 vBody(vx, vy, vz);
+        if (vsg::length2(vBody) <= 1.0 && airspeed > 1.0) {
+            const double alpha = std::isfinite(s.alphaRad) ? s.alphaRad : 0.0;
+            const double beta = std::isfinite(s.betaRad) ? s.betaRad : 0.0;
+            if (std::abs(alpha) > 1e-4 || std::abs(beta) > 1e-4) {
+                const double cb = std::cos(beta);
+                vBody = vsg::dvec3(airspeed * std::cos(alpha) * cb, airspeed * std::sin(beta), airspeed * std::sin(alpha) * cb);
+            } else {
+                vBody = vsg::dvec3(airspeed, 0.0, 0.0);
+            }
+        }
+        const vsg::dvec3 vAirBody = -vBody;
+        const double vAlongJet = vsg::dot(vAirBody, eX);
+        const vsg::dvec3 vCrossBody = vAirBody - eX * vAlongJet;
+        const double vCrossMag = vsg::length(vCrossBody);
+        // High crossflow enhances turbulent shear entrainment and modestly shortens visible luminous reach.
+        const double crossRatio = std::min(vCrossMag / std::max(j.velocity, 100.0), 0.5);
+        if (crossRatio > 1e-4) {
+            j.reach = std::max(j.reach / (1.0 + 0.65 * crossRatio), std::min(j.reach, 6.0 * j.radius));
+        }
+        // Momentum-flux density ratio sqrt(rho_air / rho_jet) from ideal gas state: hot low-density plumes bend more readily.
+        const double invRhoRatio = (std::max(j.temperature, 300.0) / std::max(a.temperatureK, 150.0)) *
+                                   (kAirMolarMass / std::max(e.molarMass, 1.0));
+        const double sqrtDensity = std::clamp(std::sqrt(std::max(invRhoRatio, 0.01)), 0.5, 4.0);
+        const double slenderness = std::clamp(std::pow(j.reach / std::max(2.0 * j.radius, 0.05) / 10.0, 0.25), 0.6, 1.5);
+        const double cfScale = 0.75 * slenderness * sqrtDensity * j.reach / std::max(j.velocity, 100.0);
+        vsg::dvec3 deltaBody = vCrossBody * cfScale;
+        // Rotational wake lag: gas emitted tau = reach / uEff earlier trails behind the rotating nozzle axis.
+        const vsg::dvec3 omegaBody(std::isfinite(s.angularRateBodyRadS[0]) ? s.angularRateBodyRadS[0] : 0.0,
+                                   std::isfinite(s.angularRateBodyRadS[1]) ? s.angularRateBodyRadS[1] : 0.0,
+                                   std::isfinite(s.angularRateBodyRadS[2]) ? s.angularRateBodyRadS[2] : 0.0);
+        if (vsg::length2(omegaBody) > 1e-8) {
+            const double uEff = std::max(0.5 * (j.velocity + std::max(vAlongJet, 0.0)), 0.35 * std::max(j.velocity, 100.0));
+            const double tau = j.reach / uEff;
+            deltaBody += -0.5 * vsg::cross(omegaBody, eX) * (j.reach * tau);
+        }
+        bendY = vsg::dot(deltaBody, ay) / std::max(vsg::length2(ay), 1e-12);
+        bendZ = vsg::dot(deltaBody, az) / std::max(vsg::length2(az), 1e-12);
+        const double maxBend = 0.50 * j.reach;
+        const double bendMagRaw = std::hypot(bendY, bendZ);
+        if (bendMagRaw > maxBend && bendMagRaw > 1e-9) {
+            const double clampScale = maxBend / bendMagRaw;
+            bendY *= clampScale;
+            bendZ *= clampScale;
+        }
+    }
+    const double bendMag = std::hypot(bendY, bendZ);
     const double reachOut = std::max(outlineReach, 1.0);
 
     const auto F = [](double v) { return static_cast<float>(v); };
@@ -867,11 +940,11 @@ bool Exhaust::set(std::size_t slot, std::size_t k, double radiusY, double radius
         {F(j.shockSpacing), F(j.firstDisk), F(j.spreadNear), F(j.spreadFar)},
         {F(e.sootPerM * j.sootFormed), F(j.sootSurvival), F(j.reheat), F(j.thinning)},
         {F(j.lipTemperature), F(j.compression), F(j.adaptation), F(e.bandStrength * (1.0 + (j.burner - 1.0) * j.breathes))},
-        {F(e.turbulence), F(e.meander), F(seed), F(j.outerFar * reachOut)},
+        {F(e.turbulence), F(e.meander), F(seed), F(j.outerFar * reachOut + bendMag)},
         {F(j.glow), F(radius), F(j.glowTemperature), F(j.pipeFlame)},
         {F(aspect), F(squareness), F(areaScale), F(outlineReach)},
-        {F(j.ambientK), F(j.outerNear * reachOut), shows ? 1.0f : 0.0f, 0.0f},
-        {F(1.225 * a.density), F(e.trainMean), F(e.oxidised), 0.0f}}; // (the air's density, kg/m^3: the haze)
+        {F(j.ambientK), F(j.outerNear * reachOut), shows ? 1.0f : 0.0f, F(bendY)},
+        {F(1.225 * a.density), F(e.trainMean), F(e.oxidised), F(bendZ)}}; // (the air's density, kg/m^3: the haze)
     for (std::uint32_t r = 0; r < kRows; ++r) {
         const auto at = static_cast<std::uint32_t>(kRows * i + r);
         if (rows_->at(at) != rows[r]) {

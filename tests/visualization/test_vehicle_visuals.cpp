@@ -7,10 +7,13 @@
 #include "visualization/vfx/effects/WingVapour.h"
 #include "visualization/scene/Clouds.h"
 #include "visualization/vfx/effects/Exhaust.h"
+#include "visualization/vfx/effects/Trails.h"
 #include "visualization/scene/Interpolator.h"
 #include "visualization/scene/Propellants.h"
 #include "visualization/scene/Sky.h"
+#include "foundation/core/Attitude.h"
 #include "foundation/core/Json.h"
+#include "foundation/platform/Clock.h"
 #include "foundation/transport/Recording.h"
 #include "visualization/scene/VehicleVisuals.h"
 
@@ -1353,4 +1356,238 @@ TEST_CASE("a trail is laid from what its engine burns as the simulation says it"
     CHECK(std::abs(Airflow::engineEfficiency(50000.0, 240.0, 0.8) - 50000.0 * 240.0 / (0.8 * 43e6)) < 0.01);
     CHECK(Airflow::engineEfficiency(120000.0, 300.0, 9.0) == 0.1);
     CHECK(Airflow::engineEfficiency(50000.0, 240.0, 0.0) == 0.3); // (not told: pycontrails')
+}
+
+TEST_CASE("Interpolator uses C1 Hermite on curved turns, integrates angular rates in extrapolation, and wraps Euler angles", "[render][visuals][interpolator]") {
+    using core::attitude::bodyToEcefFromQuaternion;
+    constexpr double kPi = 3.14159265358979323846;
+
+    // 1. High-G circular turn (R = 735 m, V = 600 m/s -> ~50 G, omega_z = V/R) over a 30 Hz interval.
+    const double R = 735.0, V = 600.0, omega = V / R, dt = 1.0 / 30.0;
+    const auto stateAt = [&](double t) {
+        sim::VehicleState s;
+        const double th = omega * t;
+        s.simTime = t;
+        s.positionEcef[0] = 6378137.0 + R * std::sin(th);
+        s.positionEcef[1] = R * (1.0 - std::cos(th));
+        s.positionEcef[2] = 0.0;
+        // Body +X aligned with tangent (cos th, sin th, 0) -> yaw by +th about +Z.
+        s.attitudeEcefToBody[0] = std::cos(0.5 * th);
+        s.attitudeEcefToBody[1] = 0.0;
+        s.attitudeEcefToBody[2] = 0.0;
+        s.attitudeEcefToBody[3] = std::sin(0.5 * th);
+        bodyToEcefFromQuaternion(s.attitudeEcefToBody, s.rotationBodyToEcef);
+        s.velocityBodyMs[0] = V;
+        s.velocityBodyMs[1] = 0.0;
+        s.velocityBodyMs[2] = 0.0;
+        s.angularRateBodyRadS[0] = 0.0;
+        s.angularRateBodyRadS[1] = 0.0;
+        s.angularRateBodyRadS[2] = omega;
+        s.alphaRad = 0.1 + 0.2 * t;
+        s.betaRad = -0.3 + 0.1 * t;
+        s.mach = 1.5 + 0.5 * t;
+        s.loadFactor = 50.0;
+        s.engineCount = 1;
+        s.thrustN[0] = 20000.0 * (1.0 - t);
+        // Heading crossing +pi -> -pi seam.
+        s.eulerRad[2] = std::remainder(kPi - 0.01 + 1.0 * t, 2.0 * kPi);
+        return s;
+    };
+
+    world::Interpolator interp(1);
+    sim::SnapshotBatch b0, b1;
+    b0.simTime = 0.0; b0.states.push_back(stateAt(0.0));
+    b1.simTime = dt;  b1.states.push_back(stateAt(dt));
+    interp.push(b0);
+    interp.push(b1);
+    REQUIRE(interp.updateAt(0.5 * dt));
+
+    const auto& mid = interp.states()[0];
+    const auto exact = stateAt(0.5 * dt);
+    const double hermiteErr = std::hypot(mid.positionEcef[0] - exact.positionEcef[0],
+                                         mid.positionEcef[1] - exact.positionEcef[1]);
+    const double lerpY = 0.5 * (b0.states[0].positionEcef[1] + b1.states[0].positionEcef[1]);
+    const double chordErr = std::abs(lerpY - exact.positionEcef[1]);
+    CHECK(chordErr > 0.05);     // linear chord cuts the 50 G corner noticeably
+    CHECK(hermiteErr < 1e-4);   // C1 Hermite matches the circular arc to sub-millimetre accuracy
+    CHECK(std::abs(mid.alphaRad - exact.alphaRad) < 1e-9);
+    CHECK(std::abs(mid.betaRad - exact.betaRad) < 1e-9);
+    CHECK(std::abs(mid.mach - exact.mach) < 1e-9);
+    CHECK(std::abs(mid.thrustN[0] - exact.thrustN[0]) < 1e-6);
+    CHECK(std::abs(std::remainder(mid.eulerRad[2] - exact.eulerRad[2], 2.0 * kPi)) < 1e-9);
+
+    // 2. Angular-rate extrapolation on a yawed vehicle pitching up (+q about body Y):
+    // body +X starts along ECEF +Y (yaw = +90 deg) and must tilt toward ECEF -Z.
+    sim::VehicleState yawed;
+    yawed.simTime = 0.0;
+    yawed.positionEcef[0] = 6378137.0;
+    const double c45 = std::sqrt(0.5);
+    yawed.attitudeEcefToBody[0] = c45;
+    yawed.attitudeEcefToBody[3] = c45;
+    bodyToEcefFromQuaternion(yawed.attitudeEcefToBody, yawed.rotationBodyToEcef);
+    yawed.velocityBodyMs[0] = 300.0;
+    const double qPitch = 2.0; // rad/s nose-up around body +Y
+    yawed.angularRateBodyRadS[1] = qPitch;
+    world::Interpolator extInterp(1);
+    sim::SnapshotBatch e0, e1;
+    e0.simTime = 0.0; e0.states.push_back(yawed);
+    e1.simTime = 0.03; e1.states.push_back(yawed); e1.states[0].simTime = 0.03;
+    extInterp.push(e0);
+    extInterp.push(e1);
+    const double extDt = 0.05;
+    REQUIRE(extInterp.updateAt(0.03 + extDt));
+    const auto& ex = extInterp.states()[0];
+    // Body +X column of rotationBodyToEcef: (0, cos(q*dt), -sin(q*dt)).
+    CHECK(std::abs(ex.rotationBodyToEcef[0]) < 1e-12);
+    CHECK(std::abs(ex.rotationBodyToEcef[3] - std::cos(qPitch * extDt)) < 1e-12);
+    CHECK(std::abs(ex.rotationBodyToEcef[6] - (-std::sin(qPitch * extDt))) < 1e-12);
+    // Position must curve upward (negative ECEF Z) along the pitch-up arc, not stay flat at z=0.
+    CHECK(ex.positionEcef[2] < -0.5);
+
+    // 3. Auto-pace mirror mode absorbs Windows sleep jitter and smoothly catches up without hard snaps.
+    world::Interpolator live(1);
+    live.setAutoPace(true);
+    const double step = 1.0 / 30.0;
+    const std::int64_t baseNs = platform::Clock::nanoseconds() - 333'333'333LL;
+    // Simulate alternating 18 ms / 48 ms wall arrival jitter around true 33.33 ms uniform simTime.
+    std::int64_t wall = baseNs;
+    for (int k = 0; k < 10; ++k) {
+        sim::SnapshotBatch b;
+        b.simTime = k * step;
+        b.wallNs = wall;
+        b.states.push_back(stateAt(b.simTime));
+        live.push(b);
+        wall += (k % 2 == 0) ? 18'000'000LL : 48'666'667LL;
+    }
+    double prevT = live.renderSimTime();
+    for (int f = 0; f < 10; ++f) {
+        REQUIRE(live.update(1.0 / 120.0, 1.0, false));
+        const double curT = live.renderSimTime();
+        // Smooth monotonic advance near 1/120 s per frame without hard jumps.
+        CHECK(curT > prevT);
+        CHECK(curT - prevT < 0.015);
+        prevT = curT;
+    }
+}
+
+TEST_CASE("High-G rocket plumes bend with crossflow and turn rate, smoke tapers near nozzle, and trails anchor smoothly at nozzle",
+          "[render][visuals][plume-bend][trails]") {
+    using core::attitude::bodyToEcefFromQuaternion;
+    using world::Airflow;
+    using world::Exhaust;
+    using world::Trails;
+
+    // 1. D1: Crossflow & turn-rate plume curvature in Exhaust GPU rows.
+    Exhaust exhaust(1, vsg::Options::create());
+    REQUIRE(exhaust.valid());
+    Exhaust::Kind rocket;
+    rocket.rocket = true;
+    rocket.smoke = Exhaust::Kind::Aluminised;
+    rocket.peakThrustN = 25000.0;
+
+    // Standard aft-facing nozzle frame in body coordinates: +X_nozzle = -X_body, +Y_nozzle = -Y_body, +Z_nozzle = +Z_body.
+    const vsg::dmat4 nozzleInBody(-1.0,  0.0, 0.0, 0.0,
+                                   0.0, -1.0, 0.0, 0.0,
+                                   0.0,  0.0, 1.0, 0.0,
+                                  -1.4,  0.0, 0.0, 1.0);
+    sim::VehicleState straight;
+    straight.engineCount = 1;
+    straight.altitudeMslM = 6000.0;
+    straight.airspeedTrueMs = 480.0;
+    straight.velocityBodyMs[0] = 480.0;
+    straight.thrustN[0] = 25000.0;
+    REQUIRE(exhaust.set(0, 0, 0.043, 0.043, straight, 0, rocket, nullptr, &nozzleInBody));
+    const float straightReach = exhaust.rows()->at(0).z;
+    const float straightOuter = exhaust.rows()->at(5).w;
+    CHECK(std::abs(exhaust.rows()->at(8).w) < 1e-6f);
+    CHECK(std::abs(exhaust.rows()->at(9).w) < 1e-6f);
+
+    // High-AoA nose-up pull (+25 deg AoA -> w > 0, airstream sweeps upward along -Z_body -> bendZ < 0).
+    sim::VehicleState highAoA = straight;
+    const double alpha = 25.0 * 3.14159265358979323846 / 180.0;
+    highAoA.alphaRad = alpha;
+    highAoA.velocityBodyMs[0] = 480.0 * std::cos(alpha);
+    highAoA.velocityBodyMs[2] = 480.0 * std::sin(alpha);
+    highAoA.angularRateBodyRadS[1] = 2.5; // nose-up pitch rate
+    REQUIRE(exhaust.set(0, 0, 0.043, 0.043, highAoA, 0, rocket, nullptr, &nozzleInBody));
+    const float highReach = exhaust.rows()->at(0).z;
+    const float highOuter = exhaust.rows()->at(5).w;
+    const float bendY = exhaust.rows()->at(8).w;
+    const float bendZ = exhaust.rows()->at(9).w;
+    CHECK(std::abs(bendY) < 1e-5f);
+    CHECK(bendZ < -0.5f);                         // curves upward into wake
+    CHECK(highOuter > straightOuter + 0.3f);      // bounding cylinder expands to cover bent plume
+    CHECK(highReach < straightReach);             // crossflow entrainment shortens reach slightly
+
+    // Pure angular turn rate with zero AoA also produces wake curvature in the expected sign.
+    sim::VehicleState pureTurn = straight;
+    pureTurn.angularRateBodyRadS[1] = 3.0;
+    REQUIRE(exhaust.set(0, 0, 0.043, 0.043, pureTurn, 0, rocket, nullptr, &nozzleInBody));
+    CHECK(exhaust.rows()->at(9).w < -0.01f);
+
+    // 2. D2: Young rocket smoke cross-section tapers cleanly near nozzle while preserving CoCiP far plume.
+    const Airflow::Air dry;
+    const world::cocip::AirAt typical = [dry](double h) { return Airflow::airAt(dry, h); };
+    const world::cocip::Shear shear{Airflow::kShear, Airflow::kShear * 0.64};
+    const Airflow::Smoke motor{2, 25000.0, 450.0, 0.043};
+    const auto sample = Airflow::laySmoke(motor, 6000.0, shear, typical, vsg::dvec3(0.0, 0.0, 0.0), 10.0);
+    const auto youngDrawn = Airflow::drawn(sample, typical, 10.01);
+    const auto fullDrawn = Airflow::drawn(sample, typical, 11.0);
+    CHECK(youngDrawn.plumeSyy < 0.25 * fullDrawn.plumeSyy);
+    CHECK(youngDrawn.plumeSzz < 0.25 * fullDrawn.plumeSzz);
+    CHECK(fullDrawn.plumeE == sample.smokePrimaryE);
+
+    // 3. D3: Trails anchor at aft nozzle exit, update live tip every frame, and C1-subdivide high-G arcs.
+    Trails trails(1, 64, 0.25, vsg::Options::create());
+    trails.setAttachment(Trails::Attachment::CenterOfGravity);
+    trails.setBodyOffset(0, vsg::dvec3(-1.5, 0.0, 0.0));
+    const double R = 400.0, V = 400.0, omega = V / R; // ~40 G turn
+    const double cx = 6378137.0;
+    const auto curvedState = [&](double t) {
+        sim::VehicleState s;
+        const double th = omega * t;
+        s.simTime = t;
+        s.positionEcef[0] = cx + R * std::sin(th);
+        s.positionEcef[1] = R * (1.0 - std::cos(th));
+        s.positionEcef[2] = 0.0;
+        s.attitudeEcefToBody[0] = std::cos(0.5 * th);
+        s.attitudeEcefToBody[3] = std::sin(0.5 * th);
+        bodyToEcefFromQuaternion(s.attitudeEcefToBody, s.rotationBodyToEcef);
+        s.velocityBodyMs[0] = V;
+        s.angularRateBodyRadS[2] = omega;
+        return s;
+    };
+    // Step at 100 Hz for 0.6 s (well finer than 0.25 s base interval -> exercises live head + adaptive turn sampling).
+    std::vector<sim::VehicleState> frame(1);
+    for (int step = 0; step <= 60; ++step) {
+        const double t = step * 0.01;
+        frame[0] = curvedState(t);
+        trails.update(Span<const sim::VehicleState>(frame), t);
+    }
+    const std::uint32_t vc = trails.vertexCount(0);
+    REQUIRE(vc > 20u); // adaptive turning commits + C1 subdivision produce far more than 3 coarse 0.25 s points
+    const auto verts = trails.vertices(0);
+    REQUIRE(verts);
+    const vsg::dvec3 origin = trails.origin(0);
+    // First vertex must sit at the aft nozzle (-1.5 m behind t=0 CG along -X), NOT at the CG origin!
+    CHECK(std::abs(origin.x - (cx - 1.5)) < 1e-4);
+    CHECK(std::abs(origin.y - 0.0) < 1e-4);
+    // Final live vertex must sit directly at the t=0.60 s rotated nozzle exit with zero tail lag!
+    const double thEnd = omega * 0.60;
+    const vsg::dvec3 expectedNozzleEnd(cx + R * std::sin(thEnd) - 1.5 * std::cos(thEnd),
+                                       R * (1.0 - std::cos(thEnd)) - 1.5 * std::sin(thEnd),
+                                       0.0);
+    const vsg::vec3 lastRel = verts->at(vc - 1);
+    const vsg::dvec3 lastWorld = origin + vsg::dvec3(lastRel.x, lastRel.y, lastRel.z);
+    CHECK(vsg::length(lastWorld - expectedNozzleEnd) < 0.02);
+    // Every vertex along the curved turn must lie smoothly on the true nozzle circle (radius sqrt(R^2 + 1.5^2)).
+    const double rNozzle = std::hypot(R, 1.5);
+    double maxRadialErr = 0.0;
+    for (std::uint32_t k = 0; k < vc; ++k) {
+        const vsg::vec3 rel = verts->at(k);
+        const vsg::dvec3 w = origin + vsg::dvec3(rel.x, rel.y, rel.z);
+        const double r = std::hypot(w.x - cx, w.y - R);
+        maxRadialErr = std::max(maxRadialErr, std::abs(r - rNozzle));
+    }
+    CHECK(maxRadialErr < 0.05);
 }

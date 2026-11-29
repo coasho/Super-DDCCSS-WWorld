@@ -885,6 +885,18 @@ int main(int argc, char** argv) {
     world::TacticalVolumes tacticalVolumes(viewer.options(), cloudFiles ? *cloudFiles / "shaders" : std::filesystem::path{});
     addBackdrop(clouds.over());
     world::Trails trails(slots, 900, 0.25, viewer.options());
+    trails.setAttachment(world::Trails::Attachment::CenterOfGravity);
+    const auto configureTrailOffset = [&](std::size_t slot) {
+        const auto& sh = visuals.shape(slot);
+        vsg::dvec3 offset(0.0, 0.0, 0.0);
+        if (!sh.jets.empty()) {
+            for (const auto& j : sh.jets) offset += j.exit;
+            offset /= static_cast<double>(sh.jets.size());
+        } else if (sh.valid && std::isfinite(sh.lo.x) && sh.lo.x < 0.0) {
+            offset = vsg::dvec3(sh.lo.x, 0.0, 0.0);
+        }
+        trails.setBodyOffset(slot, offset);
+    };
     addBackdrop(trails.node());
     // After the vehicles: vapour and contrails blend over them.
     world::Airflow airflow(slots, viewer.options(), cloudFiles ? *cloudFiles / "shaders" : std::filesystem::path{}, clouds.atmosphere(),
@@ -1244,6 +1256,7 @@ int main(int argc, char** argv) {
     if (opt.demo) // the demo's vehicles are all of one type: draw that type's model if it has one (after the scene compile)
         for (unsigned i = 0; i < opt.vehicles && i < slots; ++i) {
             visuals.setModel(i, {}, "jsbsim:" + opt.aircraft);
+            configureTrailOffset(i);
             describeAircraft(i, opt.aircraft);
         }
     for (auto& anim : visuals.animations()) viewer.viewer()->animationManager->play(anim);
@@ -1305,6 +1318,7 @@ int main(int argc, char** argv) {
 
     // --- Source state shared by both modes -----------------------------------------
     world::Interpolator interpolator(slots);
+    if (!runner && !replay) interpolator.setAutoPace(true);
     // An engagement's event as it is drawn - a replay's from its recording, a live world's from its segment's ring:
     // a detonation's and a spill's fireball, a fire burning on from its component, a section that left hidden on its
     // aircraft (its piece flies in a slot of its own)
@@ -1567,6 +1581,7 @@ int main(int argc, char** argv) {
                                 visuals.restoreSections(slot);
                             }
                             visuals.setModel(slot, std::string(row.model, ::strnlen(row.model, ipc::kPathLength)), meta[slot].type);
+                            configureTrailOffset(slot);
                             describeAircraft(slot, meta[slot].type);
                         }
                         visuals.setVisible(slot, row.alive != 0);
@@ -1631,6 +1646,7 @@ int main(int argc, char** argv) {
                 if (mirror.valid()) {
                     LOG_INFO("app") << "leaving world '" << mirror.name() << "' for '" << opt.worldName << "'";
                     mirror.close();
+                    interpolator.reset();
                     visuals.clearWeaponControls();
                     visuals.clearDestruction();
                     debris.clear();
@@ -1673,6 +1689,7 @@ int main(int argc, char** argv) {
                     for (auto& f : fuelFlows) f.fill(0.0);
                     cameraPreview->attach(pick);
                     interpolator = world::Interpolator(slots);
+                    interpolator.setAutoPace(true);
                     for (std::size_t i = 0; i < slots; ++i) trails.setEnabled(i, false);
                     lastVehicleSteps = mirror.vehicleSteps();
                     lastStepsWall = wallSeconds;
@@ -1696,6 +1713,7 @@ int main(int argc, char** argv) {
                                 visuals.restoreSections(i);
                             }
                             visuals.setModel(i, v.model, v.type);
+                            configureTrailOffset(i);
                             describeAircraft(i, v.type);
                         }
                         // (made, reset or removed since it was last seen: whole again - what broke off it before is back)
@@ -1750,8 +1768,10 @@ int main(int argc, char** argv) {
                     for (const auto& e : liveEvents) showEvent(e);
                     batch = &mirrored;
                     interpBatch = mirrored;
-                    interpBatch.simTime = static_cast<double>(mirrored.wallNs) * 1e-9; // interpolate in wall time: the trainer's pace is arbitrary
-                    visuals.setWeaponControlsFrame(interpBatch.simTime,mirror.weaponControls());
+                    if (!std::isfinite(interpBatch.simTime)) {
+                        interpBatch.simTime = static_cast<double>(mirrored.wallNs) * 1e-9;
+                    }
+                    visuals.setWeaponControlsFrame(interpBatch.simTime, mirror.weaponControls());
                     interpolator.push(interpBatch);
                 }
                 if (wallSeconds - lastStepsWall >= 1.0) {
@@ -1774,6 +1794,7 @@ int main(int argc, char** argv) {
                         LOG_INFO("app") << "world '" << mirror.name() << "' has gone; waiting for another";
                     }
                     mirror.close();
+                    interpolator.reset();
                     visuals.clearWeaponControls();
                     visuals.clearDestruction();
                     debris.clear();
@@ -1893,7 +1914,7 @@ int main(int argc, char** argv) {
             viewer.setSceneCopied(!visuals.flames().empty()); // (the exhausts' heat haze reads it; nothing else does)
             visuals.setSelected(selected);
             trails.setSelected(selected);
-            trails.update(Span<const sim::VehicleState>(batch->states), (runner || replay) ? batch->simTime : static_cast<double>(batch->wallNs) * 1e-9);
+            trails.update(Span<const sim::VehicleState>(states), debrisClock);
 
             controls->snapshotSequence.store(batch->sequence, std::memory_order_relaxed);
         }

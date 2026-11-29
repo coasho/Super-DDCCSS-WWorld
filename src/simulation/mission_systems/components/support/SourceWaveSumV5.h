@@ -37,6 +37,7 @@ class OpticsV5 {
     bool powerOfTwoExposure=false;
     double invExposure=0.0;
     bool domain=false;
+    std::vector<int> activeColMin,activeColMax,activeRowMin,activeRowMax;
 public:
     OpticsV5(const std::vector<double>& solid,const std::vector<double>& transmission,
         unsigned columns,unsigned rows,unsigned phases,unsigned exposures,double area):
@@ -49,9 +50,40 @@ public:
         for(const auto value:timeWeights)if(!std::isfinite(value)||value<0||value>1)return;
         powerOfTwoExposure=(exposureSamples&(exposureSamples-1u))==0u;
         invExposure=powerOfTwoExposure?(1.0/static_cast<double>(exposureSamples)):0.0;
+        activeColMin.assign(samples,static_cast<int>(width));
+        activeColMax.assign(samples,-1);
+        activeRowMin.assign(samples,static_cast<int>(height));
+        activeRowMax.assign(samples,-1);
+        for(std::size_t ti=0;ti<samples;++ti) {
+            const double* twBase=timeWeights.data()+ti*pixels;
+            int c0=static_cast<int>(width),c1=-1,r0=static_cast<int>(height),r1=-1;
+            for(unsigned row=0;row<height;++row) {
+                const double* rowPtr=twBase+static_cast<std::size_t>(row)*width;
+                for(unsigned col=0;col<width;++col) {
+                    if(rowPtr[col]!=0.0) {
+                        const int r=static_cast<int>(row),c=static_cast<int>(col);
+                        if(c<c0)c0=c;
+                        if(c>c1)c1=c;
+                        if(r<r0)r0=r;
+                        if(r>r1)r1=r;
+                    }
+                }
+            }
+            activeColMin[ti]=c0;activeColMax[ti]=c1;
+            activeRowMin[ti]=r0;activeRowMax[ti]=r1;
+        }
         domain=true;
     }
     bool eligibleOptics() const noexcept {return domain;}
+    bool intersectActiveBounds(std::size_t timeIndex,int& col0,int& col1,int& row0,int& row1) const noexcept {
+        if(!domain||timeIndex>=samples)return true;
+        if(activeColMin[timeIndex]>activeColMax[timeIndex])return false;
+        if(col0<activeColMin[timeIndex])col0=activeColMin[timeIndex];
+        if(col1>activeColMax[timeIndex])col1=activeColMax[timeIndex];
+        if(row0<activeRowMin[timeIndex])row0=activeRowMin[timeIndex];
+        if(row1>activeRowMax[timeIndex])row1=activeRowMax[timeIndex];
+        return col0<=col1&&row0<=row1;
+    }
 
     // Stack-buffer overload avoiding per-trajectory 512 KB heap allocations
     // while preserving the exact nonzero row-major arithmetic and checks.

@@ -37,8 +37,16 @@ public:
     const std::vector<sim::VehicleState>& states() const noexcept { return out_; }
     double renderSimTime() const noexcept { return renderTime_; }
 
-    /// Delay behind the newest snapshot, in agent steps (default 1.5).
+    /// Delay behind the newest snapshot, in agent steps (default 2.0).
     void setDelaySteps(double steps) noexcept { delaySteps_ = steps; }
+
+    /// In live mirror mode, automatically track the publisher's simulation-to-wall
+    /// pace from the sliding snapshot window (biasing cleanly to 1.0x near real time)
+    /// while keeping all interpolation on uniform simulation timestamps.
+    void setAutoPace(bool on) noexcept { autoPace_ = on; if (!on) pace_ = 1.0; }
+
+    /// Discard buffered snapshots and restart clock synchronization cleanly.
+    void reset() noexcept;
 
 private:
     struct Sample {
@@ -52,13 +60,16 @@ private:
 
     std::size_t vehicles_;
     std::deque<Sample> ring_;          ///< oldest .. newest, at most kRing entries
-    static constexpr std::size_t kRing = 6;
+    static constexpr std::size_t kRing = 12;
     std::vector<sim::VehicleState> out_;
     double stepSeconds_ = 1.0 / 60.0;  ///< measured from snapshot spacing
     double renderTime_ = 0.0;
-    double delaySteps_ = 1.5;
+    double delaySteps_ = 2.0;
     double frameSeconds_ = 0.0;        ///< filtered frame period (the display cadence, without CPU-side jitter)
     bool clockStarted_ = false;
+    bool spacingInitialized_ = false;
+    bool autoPace_ = false;
+    double pace_ = 1.0;
 };
 
 } // namespace fsim::world

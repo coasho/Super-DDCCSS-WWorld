@@ -36,6 +36,18 @@ public:
     /// Disable (and clear) a vehicle's trail, e.g. for slots without a live vehicle.
     void setEnabled(std::size_t index, bool enabled);
 
+    /// Read-only inspection of a trail's current GPU vertices (relative to origin()) for tests.
+    std::uint32_t vertexCount(std::size_t index) const noexcept {
+        return index < trails_.size() && trails_[index].draw ? trails_[index].draw->vertexCount : 0u;
+    }
+    vsg::ref_ptr<const vsg::vec3Array> vertices(std::size_t index) const noexcept {
+        if (index < trails_.size()) return trails_[index].vertices;
+        return {};
+    }
+    vsg::dvec3 origin(std::size_t index) const noexcept {
+        return index < trails_.size() ? trails_[index].origin : vsg::dvec3(0.0, 0.0, 0.0);
+    }
+
 private:
     struct Trail {
         vsg::ref_ptr<vsg::MatrixTransform> transform;
@@ -46,7 +58,11 @@ private:
         std::size_t head = 0;         ///< index of oldest sample in ring
         std::size_t count = 0;        ///< active samples in ring (0..points_)
         vsg::dvec3 bodyOffset{0.0, 0.0, 0.0};
-        vsg::dvec3 origin;
+        vsg::dvec3 origin{0.0, 0.0, 0.0};
+        vsg::dvec3 liveHead{0.0, 0.0, 0.0};
+        vsg::dvec3 lastCommitDir{0.0, 0.0, 0.0};
+        double lastCommitTime = -1.0;
+        bool hasLiveHead = false;
         bool originSet = false;
         bool enabled = true;
         bool lastSelected = false;
@@ -55,7 +71,9 @@ private:
 
     vsg::ref_ptr<vsg::Switch> root_;
     std::vector<Trail> trails_;
+    std::vector<vsg::dvec3> controlScratch_;
     std::size_t points_;
+    std::size_t maxVertices_ = 0;
     double interval_;
     double lastSample_ = -1.0;
     int selected_ = -1;

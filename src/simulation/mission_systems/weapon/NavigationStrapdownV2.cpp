@@ -33,6 +33,14 @@ Q exponential(V3 rotation){
     const double scale=angle<1e-8?.5-angle*angle/48:std::sin(half)/angle;
     return normalize({std::cos(half),scale*rotation.x,scale*rotation.y,scale*rotation.z});
 }
+V3 logarithm(Q q){
+    q=normalize(q);
+    if(q[0]<0)for(auto& v:q)v=-v;
+    const double vNorm=std::hypot(std::hypot(q[1],q[2]),q[3]);
+    if(vNorm<1e-12)return {2*q[1],2*q[2],2*q[3]};
+    const double scale=2*std::atan2(vNorm,q[0])/vNorm;
+    return {scale*q[1],scale*q[2],scale*q[3]};
+}
 V3 rotate(Q q,V3 v){
     const V3 u{q[1],q[2],q[3]};
     return add(v,mul(add(mul(cross(u,v),q[0]),cross(u,cross(u,v))),2));
@@ -94,12 +102,37 @@ NavigationStrapdownV2::NavigationStrapdownV2(NavigationStrapdownConfigV2 config,
 void NavigationStrapdownV2::reset() noexcept {
     initialized_=gnssAidingValid_=false;nextImu_=nextGnss_=1;epoch_=time_=lastImu_=0;
     lastGnss_=std::numeric_limits<double>::quiet_NaN();previous_={};sample_={};
+    lastTrueGyroRadS_=lastTrueSpecificForceMs2_={};
     position_=velocity_=accelerometerBias_=gyroBias_=whiteAcceleration_=whiteGyro_={};
     actualAccelerometerBias_=actualGyroBias_={};quaternion_={1,0,0,0};covariance_={};
+    committed_={};
     initialRng_=Rng::forVehicle(seed_,0,0x535452494e4954ull);
     accelerometerRng_=Rng::forVehicle(seed_,0,0x535452414343ull);gyroRng_=Rng::forVehicle(seed_,0,0x535452475952ull);
     accelerometerBiasRng_=Rng::forVehicle(seed_,0,0x535452414249ull);gyroBiasRng_=Rng::forVehicle(seed_,0,0x535452474249ull);
     gnssRng_=Rng::forVehicle(seed_,0,0x535452474e5353ull);
+}
+void NavigationStrapdownV2::saveCommittedV2() noexcept {
+    committed_.position=position_;committed_.velocity=velocity_;
+    committed_.accelerometerBias=accelerometerBias_;committed_.gyroBias=gyroBias_;
+    committed_.whiteAcceleration=whiteAcceleration_;committed_.whiteGyro=whiteGyro_;
+    committed_.quaternion=quaternion_;committed_.covariance=covariance_;
+    committed_.timeS=time_;committed_.valid=true;
+}
+void NavigationStrapdownV2::restoreCommittedV2() noexcept {
+    if(!committed_.valid)return;
+    position_=committed_.position;velocity_=committed_.velocity;
+    accelerometerBias_=committed_.accelerometerBias;gyroBias_=committed_.gyroBias;
+    whiteAcceleration_=committed_.whiteAcceleration;whiteGyro_=committed_.whiteGyro;
+    quaternion_=committed_.quaternion;covariance_=committed_.covariance;
+    time_=committed_.timeS;
+}
+V3 NavigationStrapdownV2::trueSpecificForceBodyV2(const NavigationStrapdownInputV2& s) const {
+    const auto truth=fromAxes(s.bodyToEcef);const V3 earth{0,0,config_.earthRateRadS};
+    return unrotate(truth,add(sub(s.acceleration,gravity(s.position)),add(mul(cross(earth,s.velocity),2),cross(earth,cross(earth,s.position)))));
+}
+V3 NavigationStrapdownV2::trueInertialGyroBodyV2(const NavigationStrapdownInputV2& s) const noexcept {
+    const auto truth=fromAxes(s.bodyToEcef);const V3 earth{0,0,config_.earthRateRadS};
+    return add(s.angularRateBodyRelativeEcefRadS,unrotate(truth,earth));
 }
 bool NavigationStrapdownV2::valid(const NavigationStrapdownInputV2& s) noexcept {
     if(!std::isfinite(s.timeS)||s.timeS<0||!finite(s.position)||!finite(s.velocity)||!finite(s.acceleration)||!finite(s.angularRateBodyRelativeEcefRadS))return false;
@@ -141,7 +174,7 @@ bool NavigationStrapdownV2::initialize(const NavigationStrapdownInputV2& s){
         for(unsigned group=0;group<5;++group)for(unsigned i=0;i<3;++i)next.covariance_(3*group+i,3*group+i)=sigma[group]*sigma[group];
         next.actualAccelerometerBias_={config_.accelerometerBiasSigma*next.accelerometerBiasRng_.normal(),config_.accelerometerBiasSigma*next.accelerometerBiasRng_.normal(),config_.accelerometerBiasSigma*next.accelerometerBiasRng_.normal()};
         next.actualGyroBias_={config_.gyroBiasSigma*next.gyroBiasRng_.normal(),config_.gyroBiasSigma*next.gyroBiasRng_.normal(),config_.gyroBiasSigma*next.gyroBiasRng_.normal()};
-        next.epoch_=next.time_=s.timeS;next.previous_=s;next.imu(s,true);next.initialized_=true;
+        next.epoch_=next.time_=s.timeS;next.previous_=s;next.imu(s,true);next.saveCommittedV2();next.initialized_=true;
         if(!next.finiteState())return false;
     }catch(const std::exception&){return false;}
     *this=next;return true;
@@ -151,6 +184,7 @@ void NavigationStrapdownV2::imu(const NavigationStrapdownInputV2& s,bool first){
     // a_ECEF = C f_body + gravitation - 2 Omega x v - Omega x (Omega x r).
     const auto specific=unrotate(truth,add(sub(s.acceleration,gravity(s.position)),add(mul(cross(earth,s.velocity),2),cross(earth,cross(earth,s.position)))));
     const auto omega=add(s.angularRateBodyRelativeEcefRadS,unrotate(truth,earth));
+    lastTrueSpecificForceMs2_=specific;lastTrueGyroRadS_=omega;
     const double rootH=std::sqrt(config_.imuPeriodS);
     const auto biasStep=[&](V3& actual,Rng& rng,double density,unsigned offset){
         if(first)return;
@@ -252,9 +286,96 @@ double NavigationStrapdownV2::nextSensorTimeS() const noexcept {
     const double gnssTime=config_.gnssAiding?epoch_+static_cast<double>(nextGnss_)*config_.gnssPeriodS:std::numeric_limits<double>::infinity();
     return std::min(imuTime,gnssTime);
 }
+bool NavigationStrapdownV2::advanceCapturedEventV2(const NavigationStrapdownInputV2& eventCapture,double intervalDt,
+                                                   const std::array<double,4>& deltaQ,V3 deltaV) {
+    if(!initialized_||!valid(eventCapture))return false;
+    auto next=*this;
+    try {
+        if(next.committed_.valid)next.restoreCommittedV2();
+        if(!eventCapture.gnssAvailable)next.gnssAidingValid_=false;
+        const double ti=next.epoch_+static_cast<double>(next.nextImu_)*next.config_.imuPeriodS;
+        const double tg=next.config_.gnssAiding?next.epoch_+static_cast<double>(next.nextGnss_)*next.config_.gnssPeriodS:std::numeric_limits<double>::infinity();
+        const double event=std::min(ti,tg);
+        if(!std::isfinite(event)||event!=eventCapture.timeS||event<next.time_||
+           !(ti>next.epoch_+static_cast<double>(next.nextImu_-1)*next.config_.imuPeriodS)||
+           (next.config_.gnssAiding&&!(tg>next.epoch_+static_cast<double>(next.nextGnss_-1)*next.config_.gnssPeriodS)))
+            return false;
+        const double dt=event-next.time_;
+        if(dt>0) {
+            if(dt/next.config_.imuPeriodS>100000||dt/next.config_.maximumIntegrationStepS>1000000)return false;
+            const auto savedSample=next.sample_;
+            if(intervalDt>0&&std::isfinite(intervalDt)&&finite(deltaV)) {
+                // Physical delta-angle / delta-velocity integrating IMU over [t_prev, event]:
+                // eliminates the systematic -(h/2)*omega left-endpoint ZOH attitude lag while
+                // preserving the exact same held IMU bias + white noise realization and EKF covariance.
+                const V3 avgOmegaTrue=mul(logarithm(deltaQ),1./intervalDt);
+                const V3 avgSpecificTrue=mul(deltaV,1./intervalDt);
+                if(finite(avgOmegaTrue)&&finite(avgSpecificTrue)) {
+                    const V3 gyroErr=sub(savedSample.gyroRadS,next.lastTrueGyroRadS_);
+                    const V3 accErr=sub(savedSample.specificForceMs2,next.lastTrueSpecificForceMs2_);
+                    next.sample_.gyroRadS=add(avgOmegaTrue,gyroErr);
+                    next.sample_.specificForceMs2=add(avgSpecificTrue,accErr);
+                }
+            }
+            next.propagate(dt);
+            next.sample_=savedSample;
+            next.time_=event;
+        }
+        if(event==ti){next.imu(eventCapture,false);++next.nextImu_;}
+        if(event==tg){next.gnss(eventCapture);++next.nextGnss_;}
+        next.previous_=eventCapture;
+        next.saveCommittedV2();
+        if(!next.finiteState())return false;
+    } catch(const std::exception&) {return false;}
+    *this=next;return true;
+}
+bool NavigationStrapdownV2::advanceCapturedReadV2(const NavigationStrapdownInputV2& readCapture,double intervalDt,
+                                                  const std::array<double,4>& deltaQ,V3 deltaV) {
+    if(!initialized_||!valid(readCapture)||readCapture.timeS<time_)return false;
+    auto next=*this;
+    try {
+        if(!readCapture.gnssAvailable)next.gnssAidingValid_=false;
+        if(next.committed_.valid) {
+            if(readCapture.timeS<next.committed_.timeS)return false;
+            next.restoreCommittedV2();
+        }
+        const double dt=readCapture.timeS-next.time_;
+        if(dt>0) {
+            if(dt/next.config_.imuPeriodS>100000||dt/next.config_.maximumIntegrationStepS>1000000)return false;
+            const auto savedSample=next.sample_;
+            if(intervalDt>0&&std::isfinite(intervalDt)&&finite(deltaV)) {
+                const V3 avgOmegaTrue=mul(logarithm(deltaQ),1./intervalDt);
+                const V3 avgSpecificTrue=mul(deltaV,1./intervalDt);
+                if(finite(avgOmegaTrue)&&finite(avgSpecificTrue)) {
+                    const V3 gyroErr=sub(savedSample.gyroRadS,next.lastTrueGyroRadS_);
+                    const V3 accErr=sub(savedSample.specificForceMs2,next.lastTrueSpecificForceMs2_);
+                    next.sample_.gyroRadS=add(avgOmegaTrue,gyroErr);
+                    next.sample_.specificForceMs2=add(avgSpecificTrue,accErr);
+                }
+            }
+            next.propagate(dt);
+            next.sample_=savedSample;
+            next.time_=readCapture.timeS;
+        }
+        next.previous_=readCapture;
+        if(!next.finiteState())return false;
+    } catch(const std::exception&) {return false;}
+    *this=next;return true;
+}
 bool NavigationCaptureV2::observe(NavigationStrapdownV2& navigation,const NavigationStrapdownInputV2& s,bool controlRead) {
     if(!initialized_||!NavigationStrapdownV2::valid(s)||s.timeS<previous_.timeS)return false;
     const double span=s.timeS-previous_.timeS;
+    const auto accumulateSegment=[&](const NavigationStrapdownInputV2& a,const NavigationStrapdownInputV2& b) {
+        const double segDt=b.timeS-a.timeS;
+        if(!(segDt>0))return;
+        const V3 w0=navigation.trueInertialGyroBodyV2(a),w1=navigation.trueInertialGyroBodyV2(b);
+        const V3 wMid=mul(add(w0,w1),.5);
+        accumDeltaQ_=normalize(product(accumDeltaQ_,exponential(mul(wMid,segDt))));
+        const V3 f0=navigation.trueSpecificForceBodyV2(a),f1=navigation.trueSpecificForceBodyV2(b);
+        accumDeltaV_=add(accumDeltaV_,mul(add(f0,f1),.5*segDt));
+        accumDt_+=segDt;
+    };
+    NavigationStrapdownInputV2 segStart=previous_;
     for(unsigned events=0;navigation.nextSensorTimeS()<=s.timeS;++events) {
         if(events>=200002||!(span>0))return false;
         const double event=navigation.nextSensorTimeS();
@@ -266,9 +387,13 @@ bool NavigationCaptureV2::observe(NavigationStrapdownV2& navigation,const Naviga
         capture.angularRateBodyRelativeEcefRadS=interpolate(previous_.angularRateBodyRelativeEcefRadS,s.angularRateBodyRelativeEcefRadS,w);
         capture.bodyToEcef=axes(slerp(fromAxes(previous_.bodyToEcef),fromAxes(s.bodyToEcef),w));
         capture.gnssAvailable=previous_.gnssAvailable&&s.gnssAvailable;
-        if(!navigation.advance(capture))return false;
+        accumulateSegment(segStart,capture);
+        if(!navigation.advanceCapturedEventV2(capture,accumDt_,accumDeltaQ_,accumDeltaV_))return false;
+        accumDt_=0;accumDeltaQ_={1,0,0,0};accumDeltaV_={};
+        segStart=capture;
     }
-    if(controlRead&&!navigation.advance(s))return false;
+    accumulateSegment(segStart,s);
+    if(controlRead&&!navigation.advanceCapturedReadV2(s,accumDt_,accumDeltaQ_,accumDeltaV_))return false;
     previous_=s;return true;
 }
 bool NavigationStrapdownV2::advance(const NavigationStrapdownInputV2& s){
@@ -282,6 +407,7 @@ bool NavigationStrapdownV2::advance(const NavigationStrapdownInputV2& s){
     *this=next;return true;
 }
 bool NavigationStrapdownV2::advanceImpl(const NavigationStrapdownInputV2& s){
+    committed_.valid=false;
     if(!s.gnssAvailable)gnssAidingValid_=false;
     const double span=s.timeS-previous_.timeS;
     for(unsigned events=0;events<200002;++events){

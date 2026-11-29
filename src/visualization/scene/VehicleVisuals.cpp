@@ -1749,7 +1749,7 @@ void VehicleVisuals::rememberWeaponControls(const ms::WeaponControlSnapshotV1& s
     if(sample.available) for(const auto& fin:sample.fins)
         if(fin.valid && fin.id && std::isfinite(fin.actualRad)) frame.angles[fin.id]=fin.actualRad;
     history.push_back(std::move(frame));
-    while(history.size()>6) history.pop_front(); // same bounded history as body interpolation
+    while(history.size()>12) history.pop_front(); // same bounded history as body interpolation (Interpolator::kRing)
 }
 void VehicleVisuals::setWeaponControlsFrame(double clock,const std::vector<ms::WeaponControlSnapshotV1>& samples) {
     if(!std::isfinite(clock)) { clearWeaponControls(); return; }
@@ -1873,7 +1873,7 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                 }
             }
             const bool shows = visible(i) && !states[i].crashed &&
-                               exhaust_->set(i, static_cast<std::size_t>(flame), ry, rz, states[i], logicalEngine, kind, propExt);
+                               exhaust_->set(i, static_cast<std::size_t>(flame), ry, rz, states[i], logicalEngine, kind, propExt, &joint.inModel);
             // where it runs from: its node at rest in the body, the body in the world
             if (shows) shownFlames_.push_back({static_cast<std::uint32_t>(i * Exhaust::kPerSlot + static_cast<std::size_t>(flame)), m * joint.inModel});
             // (left out of the vehicles' depth pass: gas, and as costly again drawn there)
@@ -1889,7 +1889,7 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                 kind.turbineExitK = pf.turbineExitK;
                 const bool shows = visible(i) && !states[i].crashed &&
                                    exhaust_->set(i, static_cast<std::size_t>(pf.flameSlot), pf.radius, pf.radius,
-                                                 states[i], pf.engine, kind, propExt);
+                                                 states[i], pf.engine, kind, propExt, &pf.inModel);
                 if (shows) {
                     shownFlames_.push_back({static_cast<std::uint32_t>(i * Exhaust::kPerSlot + static_cast<std::size_t>(pf.flameSlot)),
                                             m * pf.inModel});

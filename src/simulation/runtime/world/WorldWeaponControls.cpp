@@ -72,6 +72,7 @@ std::optional<ms::WeaponControlSnapshotV1> World::weaponControlsV1(std::uint32_t
                 row[6]=bind(fcs,"fcs/",fin+"-actuator/malfunction/fail_stuck");
                 row[7]=bind(fcs,"fcs/",fin+"-actuator/malfunction/fail_zero");
                 row[8]=bind(fcs,"fcs/",fin+"-actuator/malfunction/fail_hardover");
+                row[9]=bind(metadata,"fsim/missile-control/",fin+"-actuation-kind-v1");
             }
         }
     }
@@ -88,14 +89,27 @@ std::optional<ms::WeaponControlSnapshotV1> World::weaponControlsV1(std::uint32_t
         }
         fin.id=static_cast<std::uint32_t>(id);
         if(!ids.insert(fin.id).second) { out.fins.clear(); return out; }
-        fin.actualRad=value(row[1]); fin.demandRad=value(row[2]);
+        fin.actualRad=value(row[1]);
         fin.minimumRad=value(row[3]); fin.maximumRad=value(row[4]); fin.rateRadS=value(row[5]);
-        const double stuck=value(row[6]),zero=value(row[7]),hard=value(row[8]);
-        fin.valid=std::isfinite(fin.actualRad) && std::isfinite(fin.demandRad) &&
-            std::isfinite(fin.minimumRad) && std::isfinite(fin.maximumRad) && fin.minimumRad<fin.maximumRad &&
-            std::isfinite(fin.rateRadS) && fin.rateRadS>0 && std::isfinite(stuck) && std::isfinite(zero) && std::isfinite(hard);
-        fin.failedStuck=stuck!=0 && std::isfinite(stuck); fin.failedZero=zero!=0 && std::isfinite(zero);
-        fin.failedHardover=hard!=0 && std::isfinite(hard);
+        const bool passiveRolleron=row[9].valid() && value(row[9])==2.;
+        if(passiveRolleron) {
+            // Passive aerodynamic gyro-stabilised rollerons (e.g. AIM-9M rear fins)
+            // have no commanded servo demand or actuator malfunction leaves; their
+            // physical deflection is driven solely by roll rate and airflow.
+            fin.demandRad=fin.actualRad;
+            fin.valid=std::isfinite(fin.actualRad) &&
+                std::isfinite(fin.minimumRad) && std::isfinite(fin.maximumRad) && fin.minimumRad<fin.maximumRad &&
+                std::isfinite(fin.rateRadS) && fin.rateRadS>0;
+            fin.failedStuck=false; fin.failedZero=false; fin.failedHardover=false;
+        } else {
+            fin.demandRad=value(row[2]);
+            const double stuck=value(row[6]),zero=value(row[7]),hard=value(row[8]);
+            fin.valid=std::isfinite(fin.actualRad) && std::isfinite(fin.demandRad) &&
+                std::isfinite(fin.minimumRad) && std::isfinite(fin.maximumRad) && fin.minimumRad<fin.maximumRad &&
+                std::isfinite(fin.rateRadS) && fin.rateRadS>0 && std::isfinite(stuck) && std::isfinite(zero) && std::isfinite(hard);
+            fin.failedStuck=stuck!=0 && std::isfinite(stuck); fin.failedZero=zero!=0 && std::isfinite(zero);
+            fin.failedHardover=hard!=0 && std::isfinite(hard);
+        }
         out.fins.push_back(fin);
     }
     out.available=true;

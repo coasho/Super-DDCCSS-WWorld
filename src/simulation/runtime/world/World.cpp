@@ -321,6 +321,7 @@ World::World(const WorldOptions& options)
 
 World::~World() {
     stopStandbyPreloader();
+    stopClutterPool();
     tacticalRecorder_.close();
     combatVfxRecorder_.close();
     debrisRecorder_.close();
@@ -359,11 +360,20 @@ void World::requestStandbyModels(const std::string& aircraft, std::size_t desire
         const std::size_t have = standby_.ready[aircraft].size() + standby_.queuedOrLoading[aircraft];
         if (have >= desiredReady) return;
         toQueue = desiredReady - have;
-        for (std::size_t i = 0; i < toQueue; ++i) standby_.queue.push_back({aircraft, files});
+        // Prioritize the very first warm standby instance of any newly loaded store
+        // type ahead of stacked duplicates of earlier types so multi-type loadouts
+        // avoid a launch freeze on the second store type.
+        if (have == 0u && toQueue > 0u) {
+            standby_.queue.push_front({aircraft, files});
+            for (std::size_t i = 1; i < toQueue; ++i) standby_.queue.push_back({aircraft, files});
+        } else {
+            for (std::size_t i = 0; i < toQueue; ++i) standby_.queue.push_back({aircraft, files});
+        }
         standby_.queuedOrLoading[aircraft] += toQueue;
         needSpawn = standby_.threads.empty();
         if (needSpawn) {
-            const unsigned nThreads = options_.publish ? 2u : 1u;
+            const unsigned hw = std::thread::hardware_concurrency();
+            const unsigned nThreads = options_.publish ? std::clamp(hw / 4u, 2u, 4u) : 1u;
             const double dt = options_.dt;
             const auto ground = ground_;
             standby_.threads.reserve(nThreads);

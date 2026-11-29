@@ -1444,12 +1444,15 @@ bool prepareLiquids(const SceneLiquidInputsV1& input,const std::vector<const Mat
             std::sort(xOrder.begin(),xOrder.end(),[&](std::size_t a,std::size_t b){
                 return supplied.cells[a].bodyBounds.low.x<supplied.cells[b].bodyBounds.low.x;
             });
-            for(std::size_t i=0;i<xOrder.size();++i) {
-                const auto a=supplied.cells[xOrder[i]].bodyBounds;
-                for(std::size_t j=i+1;j<xOrder.size();++j) {
-                    const auto b=supplied.cells[xOrder[j]].bodyBounds;
+            std::vector<fluid::Aabb> sortedBoxes(xOrder.size());
+            for(std::size_t i=0;i<xOrder.size();++i)sortedBoxes[i]=supplied.cells[xOrder[i]].bodyBounds;
+            const std::size_t nBoxes=sortedBoxes.size();
+            for(std::size_t i=0;i<nBoxes;++i) {
+                const auto a=sortedBoxes[i];
+                for(std::size_t j=i+1;j<nBoxes;++j) {
+                    const auto b=sortedBoxes[j];
                     if(b.low.x>=a.high.x)break;
-                    if(overlaps(a,b,true))return false;
+                    if(a.low.y<b.high.y&&b.low.y<a.high.y&&a.low.z<b.high.z&&b.low.z<a.high.z&&overlaps(a,b,true))return false;
                 }
             }
         }
@@ -2066,9 +2069,10 @@ static SceneAssessmentV1 assessSceneImpl(const FragmentFieldV1& field,const std:
     const double gNorm=length(environment.gravityEcef);
     const double airNorm=length(environment.airVelocity);
     const double gravPad=0.5*gNorm*totalFlightT*totalFlightT+1.0;
-    V3 cloudLow{std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity()};
-    V3 cloudHigh{-std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity()};
+    struct ProjBoxV3 {V3 lo,hi;};
+    std::vector<ProjBoxV3> projBoxes;
     bool cloudBoundsValid=!field.projectiles.empty();
+    if(cloudBoundsValid)projBoxes.reserve(field.projectiles.size());
     for(const auto& p:field.projectiles) {
         if(!finiteScene(p.at)||!finiteScene(p.velocity)||!std::isfinite(length(p.velocity))||!(p.massKg>0)||!std::isfinite(p.massKg)||
            !(p.areaM2>0)||!std::isfinite(p.areaM2)||!(p.cd>0)||!std::isfinite(p.cd)||
@@ -2076,14 +2080,17 @@ static SceneAssessmentV1 assessSceneImpl(const FragmentFieldV1& field,const std:
              !std::isfinite(p.expansionPerS)||p.expansionPerS<0||!std::isfinite(p.breakupAgeS)||p.breakupAgeS<0)))return {};
         mass+=p.massKg;
         if(cloudBoundsValid) {
+            V3 lo{std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity()};
+            V3 hi{-std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity()};
             const auto expand=[&](V3 pt,V3 vel) {
                 const double reach=(length(vel-environment.airVelocity)+airNorm+gNorm*totalFlightT)*totalFlightT+gravPad;
                 if(!std::isfinite(reach)){cloudBoundsValid=false;return;}
-                cloudLow.x=std::min(cloudLow.x,pt.x-reach);cloudLow.y=std::min(cloudLow.y,pt.y-reach);cloudLow.z=std::min(cloudLow.z,pt.z-reach);
-                cloudHigh.x=std::max(cloudHigh.x,pt.x+reach);cloudHigh.y=std::max(cloudHigh.y,pt.y+reach);cloudHigh.z=std::max(cloudHigh.z,pt.z+reach);
+                lo.x=std::min(lo.x,pt.x-reach);lo.y=std::min(lo.y,pt.y-reach);lo.z=std::min(lo.z,pt.z-reach);
+                hi.x=std::max(hi.x,pt.x+reach);hi.y=std::max(hi.y,pt.y+reach);hi.z=std::max(hi.z,pt.z+reach);
             };
             expand(p.at,p.velocity);
             if(p.segment)expand(p.end,p.endVelocity);
+            if(cloudBoundsValid)projBoxes.push_back({lo,hi});
         }
     }
     if(!std::isfinite(mass)||std::abs(mass-field.caseKg)>1e-9*std::max(1.0,field.caseKg))return {};
@@ -2108,9 +2115,14 @@ static SceneAssessmentV1 assessSceneImpl(const FragmentFieldV1& field,const std:
                 for(const auto& s:v.motion)addPt(s.target.at);
             }
             const double pad=victimRadii[vi]+1.0;
-            reachable=!(vHigh.x+pad<cloudLow.x||vLow.x-pad>cloudHigh.x||
-                        vHigh.y+pad<cloudLow.y||vLow.y-pad>cloudHigh.y||
-                        vHigh.z+pad<cloudLow.z||vLow.z-pad>cloudHigh.z);
+            const double vxLo=vLow.x-pad,vxHi=vHigh.x+pad;
+            const double vyLo=vLow.y-pad,vyHi=vHigh.y+pad;
+            const double vzLo=vLow.z-pad,vzHi=vHigh.z+pad;
+            for(const auto& pb:projBoxes) {
+                if(!(vxHi<pb.lo.x||vxLo>pb.hi.x||vyHi<pb.lo.y||vyLo>pb.hi.y||vzHi<pb.lo.z||vzLo>pb.hi.z)) {
+                    reachable=true;break;
+                }
+            }
         }
         if(reachable) {
             activeVictims.push_back(vi);

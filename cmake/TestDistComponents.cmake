@@ -80,7 +80,7 @@ foreach(_file models/FGLGear.cpp models/FGAccelerations.cpp models/FGPropulsion.
         models/propulsion/FGRocket.h models/propulsion/FGRocket.cpp
         models/propulsion/FGThruster.cpp models/propulsion/FGElectric.cpp models/propulsion/FGPropeller.cpp
         models/propulsion/FGTurbine.cpp models/propulsion/FGTransmission.h models/flight_control/FGActuator.cpp models/FGAerodynamics.cpp
-        models/FGMassBalance.cpp models/FGMassBalance.h FGFDMExec.cpp models/FGAuxiliary.cpp)
+        models/FGMassBalance.cpp models/FGMassBalance.h FGFDMExec.cpp models/FGAuxiliary.cpp math/FGFunction.cpp math/FGTable.cpp)
     file(WRITE "${CMAKE_BINARY_DIR}/third_party/jsbsim-patched/${_file}" "// fixture\n")
 endforeach()
 include(cmake/Install.cmake)

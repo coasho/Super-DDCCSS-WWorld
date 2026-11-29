@@ -267,3 +267,88 @@ TEST_CASE("Estimated guidance vertical and body demand retain rigid longitude ro
     CHECK(bodyY==Catch::Approx(one.acceleration.y).margin(1e-12));
     CHECK(physical.up.x==0);CHECK(physical.up.y==0);CHECK(physical.up.z==1);
 }
+
+TEST_CASE("Captured strapdown integrating IMU eliminates ZOH attitude lag under dynamic pitch rate",
+          "[weapon-navigation-integration]") {
+    NavigationStrapdownConfigV2 cfg;
+    cfg.accelerometerNoiseDensity=cfg.gyroNoiseDensity=0;
+    cfg.accelerometerBiasSigma=cfg.gyroBiasSigma=0;
+    cfg.accelerometerBiasWalkDensity=cfg.gyroBiasWalkDensity=0;
+    cfg.initialPositionSigmaM=cfg.initialVelocitySigmaMs=cfg.initialAttitudeSigmaRad=0;
+    cfg.earthRateRadS=0;cfg.earthMuM3S2=0;
+    const double omegaFreq=2.*3.14159265358979323846*3.75; // 3.75 Hz pitch maneuver
+    const double qAmp=1.5; // ~86 deg/s peak pitch rate
+    const auto sampleAt=[&](double t) {
+        NavigationStrapdownInputV2 in;in.timeS=t;in.position={6378137,0,0};
+        const double theta=(qAmp/omegaFreq)*(1.-std::cos(omegaFreq*t));
+        const double qRate=qAmp*std::sin(omegaFreq*t);
+        const double c=std::cos(theta),s=std::sin(theta);
+        in.bodyToEcef={V3{c,0,-s},V3{0,1,0},V3{s,0,c}};
+        in.angularRateBodyRelativeEcefRadS={0,qRate,0};
+        return in;
+    };
+    NavigationStrapdownV2 nav(cfg,131);
+    NavigationCaptureV2 cap;
+    const auto s0=sampleAt(0.);
+    REQUIRE(nav.initialize(s0));
+    cap.reset(s0);
+    double maxErrAtImuRad=0.,maxErrAtControlRad=0.;
+    constexpr unsigned outerSteps=120,substeps=16;
+    for(unsigned outer=0;outer<outerSteps;++outer) {
+        for(unsigned sub=1;sub<=substeps;++sub) {
+            const double t=(static_cast<double>(outer)+static_cast<double>(sub)/substeps)/120.;
+            const bool isBoundary=(sub==substeps);
+            const auto truth=sampleAt(t);
+            REQUIRE(cap.observe(nav,truth,isBoundary));
+            if(isBoundary) {
+                const auto q=nav.attitudeBodyToEcef();
+                // True active quaternion for pitch rotation Ry(theta): [cos(theta/2), 0, sin(theta/2), 0]
+                const double theta=(qAmp/omegaFreq)*(1.-std::cos(omegaFreq*t));
+                const double dotQ=std::abs(q[0]*std::cos(.5*theta)+q[2]*std::sin(.5*theta));
+                const double errRad=2.*std::acos(std::clamp(dotQ,0.,1.));
+                maxErrAtControlRad=std::max(maxErrAtControlRad,errRad);
+                if(std::abs(t-nav.imuSample().timeS)<1e-9)
+                    maxErrAtImuRad=std::max(maxErrAtImuRad,errRad);
+            }
+        }
+    }
+    // Old left-endpoint ZOH accumulated -(h/2)*qAmp = 7.5 mrad at every rate peak.
+    // Integrating IMU eliminates cumulative lag (<0.1 mrad at IMU epochs) and bounds
+    // causal fractional-interval extrapolation by 0.5 * q_dot_max * h^2 (~1.77 mrad).
+    CHECK(maxErrAtImuRad<1e-4);
+    CHECK(maxErrAtControlRad<2e-3);
+}
+
+TEST_CASE("AIM-9M passive rear rollerons report valid fin telemetry",
+          "[weapon-navigation-integration][world]") {
+    using namespace fsim;
+    const auto name="nav-aim9m-fins-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    auto options=modes::options(name.c_str());options.publish=false;options.frameSkip=4;
+    session::World world(options);const auto own=modes::wing(world,"f16c",6000,250);
+    session::VehicleSpec target;target.type="jsbsim:f16c";target.name="aim9m-target";
+    target.initial=world.info(own)->initial;target.initial.longitudeDeg+=.04;target.initial.headingDeg=270;
+    const auto targetId=world.createVehicle(target);REQUIRE(targetId);
+    std::uint16_t stations=0xffff;
+    for(const auto& payload:world.missionSystems(own)->payloads())if(payload.family==ms::Family::StoreStation)stations=payload.index;
+    REQUIRE(stations!=0xffff);REQUIRE(world.loadStore(own,stations,1,"aim-9m")==ms::Reason::None);
+    REQUIRE(world.submit(own,ms::StateCommand{stations,ms::PayloadState::Operate}).accepted());
+    for(unsigned i=0;i<1500&&world.missionSystems(own)->payloads()[stations].state!=ms::PayloadState::Operate;++i)world.step();
+    ms::StrikeCommand strike;strike.payload=stations;strike.store="aim-9m";strike.target=targetId;strike.consent=true;
+    REQUIRE(world.submit(own,strike).accepted());
+    for(unsigned i=0;i<600&&world.weapons().empty();++i)world.step();
+    REQUIRE(world.weapons().size()==1);
+    const auto weapon=world.weapons().front().id;
+    for(unsigned i=0;i<6;++i)world.step();
+    const auto controls=world.weaponControlsV1(weapon);
+    REQUIRE(controls);
+    REQUIRE(controls->available);
+    REQUIRE(controls->fins.size()==8);
+    for(const auto& fin:controls->fins) {
+        CHECK(fin.valid);
+        CHECK(std::isfinite(fin.actualRad));
+        CHECK(std::isfinite(fin.demandRad));
+        CHECK_FALSE(fin.failedStuck);
+        CHECK_FALSE(fin.failedZero);
+        CHECK_FALSE(fin.failedHardover);
+    }
+}

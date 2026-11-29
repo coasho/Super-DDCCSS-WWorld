@@ -8,6 +8,10 @@
 #include <functional>
 
 namespace fsim::ms::components {
+namespace moving_radiator_v2 {
+struct WorkerPoolV5;
+struct OpticsCacheV5;
+}
 /// Scoped guard used by outer parallel pools (e.g. World VehiclePool) to avoid
 /// nested OS thread-pool oversubscription inside reticle inverse routines while
 /// allowing dynamic spare-core sharing when fast sibling jobs finish first.
@@ -193,9 +197,20 @@ private:
         mutable std::once_flag supportNormOnce;
         mutable std::vector<SupportSizeGroup> supportGroups;
         mutable std::vector<SupportRectEntry> supportRects;
+        mutable std::once_flag movingOpticsOnce;
+        mutable std::shared_ptr<const moving_radiator_v2::OpticsCacheV5> movingOpticsV5;
+    };
+    struct MovingPoolHolder {
+        std::shared_ptr<moving_radiator_v2::WorkerPoolV5> pool;
+        MovingPoolHolder()=default;
+        MovingPoolHolder(const MovingPoolHolder&) noexcept {}
+        MovingPoolHolder& operator=(const MovingPoolHolder&) noexcept {pool.reset();return *this;}
+        MovingPoolHolder(MovingPoolHolder&&) noexcept=default;
+        MovingPoolHolder& operator=(MovingPoolHolder&&) noexcept=default;
     };
     ThermalReticleConfigV1 config_;
     std::shared_ptr<const PrecomputedV1> precomputed_;
+    mutable MovingPoolHolder movingPoolV5_;
     double startedS_=-1,lastTimeS_=-1,lastDetectorSampleTimeS_=-1,detectorCharge_=0,expectedCharge_=0;
     std::mt19937_64 rng_;
     bool seeded_=false;

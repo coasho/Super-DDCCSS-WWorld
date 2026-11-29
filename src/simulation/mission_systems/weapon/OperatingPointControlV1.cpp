@@ -119,6 +119,9 @@ struct SearchContext {
     const OperatingPointSearchOptionsV1& options;
     OperatingPointSearchStatsV1* stats;
     const ChannelCache* channels=nullptr;
+    std::array<A3,32> finBefore{};
+    bool hasFinBefore=false;
+    bool noFailures=false;
     std::array<MemoSlot,1024> memo;
     SearchContext(const OperatingPointSearchOptionsV1& o,OperatingPointSearchStatsV1* s):options(o),stats(s){}
 };
@@ -145,8 +148,8 @@ ChannelCache channelCache(const OperatingPointInputV1& in,const A3& command,unsi
     }
     return result;
 }
-template<class Number> struct Prediction {std::array<Number,3> moment;std::array<double,32> fins{};double right=1;};
-template<bool Differential> auto predict(const OperatingPointInputV1& in,const A3& command,int varied=-1,OperatingPointSearchStatsV1* stats=nullptr,const ChannelCache* channels=nullptr) {
+template<class Number> struct Prediction {std::array<Number,3> moment;std::array<double,32> fins{};double left=-1,right=1;};
+template<bool Differential> auto predict(const OperatingPointInputV1& in,const A3& command,int varied=-1,OperatingPointSearchStatsV1* stats=nullptr,const ChannelCache* channels=nullptr,const std::array<A3,32>* finBefore=nullptr,bool noFailures=false) {
     if(stats){if constexpr(Differential)++stats->differentialPredictions;else ++stats->scalarPredictions;}
     using Number=std::conditional_t<Differential,D,double>;
     Window w;w.at=varied<0?0:command[static_cast<std::size_t>(varied)];
@@ -162,41 +165,103 @@ template<bool Differential> auto predict(const OperatingPointInputV1& in,const A
         input[axis]=u*(negative?-in.stops.lowerRad[axis]:in.stops.upperRad[axis]);
         lag[axis]=Number{in.channelLagRad[axis]};channel[axis]=Number{in.channelActualRad[axis]};previous[axis]=Number{in.channelInputRad[axis]};
     }
+    const std::size_t finCount=in.fins.size();
     std::array<Number,32> fins{};
-    for(std::size_t i=0;i<in.fins.size();++i)fins[i]=Number{in.fins[i].actualRad};
+    for(std::size_t i=0;i<finCount;++i)fins[i]=Number{in.fins[i].actualRad};
     const double dt=in.dtS/in.actuatorSubsteps,k=dt/in.plant.actuatorLagS,ca=k/(2+k),cb=(2-k)/(2+k);
-    for(unsigned step=0;step<in.actuatorSubsteps;++step) {
-        for(unsigned axis=0;axis<3;++axis) {
-            if constexpr(!Differential)if(channels&&axis!=channels->varied) {
-                channel[axis]=channels->actual[step][axis];continue;
+    if constexpr(!Differential) {
+        if(noFailures) {
+            const double chanRateStep=in.stops.channelRateRadS*dt;
+            for(unsigned step=0;step<in.actuatorSubsteps;++step) {
+                for(unsigned axis=0;axis<3;++axis) {
+                    if(channels&&axis!=channels->varied) {
+                        channel[axis]=channels->actual[step][axis];continue;
+                    }
+                    lag[axis]=(input[axis]+previous[axis])*ca+lag[axis]*cb;previous[axis]=input[axis];
+                    double a=lag[axis];
+                    const double rLo=channel[axis]-chanRateStep,rHi=channel[axis]+chanRateStep;
+                    if(a<rLo)a=rLo;else if(a>rHi)a=rHi;
+                    if(a<in.stops.lowerRad[axis])a=in.stops.lowerRad[axis];
+                    else if(a>in.stops.upperRad[axis])a=in.stops.upperRad[axis];
+                    channel[axis]=a;
+                }
+                const double c0=channel[0],c1=channel[1],c2=channel[2];
+                for(std::size_t i=0;i<finCount;++i) {
+                    const auto& f=in.fins[i];
+                    double mix=c0*f.mixer[0]+c1*f.mixer[1]+c2*f.mixer[2];
+                    if(mix<f.minimumRad)mix=f.minimumRad;else if(mix>f.maximumRad)mix=f.maximumRad;
+                    const double fStep=f.rateRadS*dt;
+                    const double fLo=fins[i]-fStep,fHi=fins[i]+fStep;
+                    if(mix<fLo)mix=fLo;else if(mix>fHi)mix=fHi;
+                    if(mix<f.minimumRad)mix=f.minimumRad;else if(mix>f.maximumRad)mix=f.maximumRad;
+                    fins[i]=mix;
+                }
             }
-            lag[axis]=(input[axis]+previous[axis])*ca+lag[axis]*cb;previous[axis]=input[axis];
-            // The separate native lag_filter continues updating even when its
-            // downstream channel actuator is stuck.
-            if(!in.channelFailure[axis].stuck) {
-                const auto demand=malfunction(lag[axis],in.channelFailure[axis],in.stops.lowerRad[axis],in.stops.upperRad[axis],w);
-                channel[axis]=clip(demand,channel[axis]+Number{-in.stops.channelRateRadS*dt},channel[axis]+Number{in.stops.channelRateRadS*dt},w);
-                channel[axis]=clip(channel[axis],Number{in.stops.lowerRad[axis]},Number{in.stops.upperRad[axis]},w);
+        } else {
+            for(unsigned step=0;step<in.actuatorSubsteps;++step) {
+                for(unsigned axis=0;axis<3;++axis) {
+                    if(channels&&axis!=channels->varied) {
+                        channel[axis]=channels->actual[step][axis];continue;
+                    }
+                    lag[axis]=(input[axis]+previous[axis])*ca+lag[axis]*cb;previous[axis]=input[axis];
+                    if(!in.channelFailure[axis].stuck) {
+                        const auto demand=malfunction(lag[axis],in.channelFailure[axis],in.stops.lowerRad[axis],in.stops.upperRad[axis],w);
+                        channel[axis]=clip(demand,channel[axis]-in.stops.channelRateRadS*dt,channel[axis]+in.stops.channelRateRadS*dt,w);
+                        channel[axis]=clip(channel[axis],in.stops.lowerRad[axis],in.stops.upperRad[axis],w);
+                    }
+                }
+                for(std::size_t i=0;i<finCount;++i) {
+                    const auto& f=in.fins[i];
+                    if(f.failure.stuck)continue;
+                    double mix=0;
+                    for(unsigned axis=0;axis<3;++axis)mix=mix+channel[axis]*f.mixer[axis];
+                    mix=clip(mix,f.minimumRad,f.maximumRad,w);
+                    mix=malfunction(mix,f.failure,f.minimumRad,f.maximumRad,w);
+                    fins[i]=clip(mix,fins[i]-f.rateRadS*dt,fins[i]+f.rateRadS*dt,w);
+                    fins[i]=clip(fins[i],f.minimumRad,f.maximumRad,w);
+                }
             }
         }
-        for(std::size_t i=0;i<in.fins.size();++i) {
-            const auto& f=in.fins[i];
-            if(f.failure.stuck)continue;
-            Number mix{};
-            for(unsigned axis=0;axis<3;++axis)mix=mix+channel[axis]*f.mixer[axis];
-            mix=clip(mix,Number{f.minimumRad},Number{f.maximumRad},w);
-            mix=malfunction(mix,f.failure,f.minimumRad,f.maximumRad,w);
-            fins[i]=clip(mix,fins[i]+Number{-f.rateRadS*dt},fins[i]+Number{f.rateRadS*dt},w);
-            fins[i]=clip(fins[i],Number{f.minimumRad},Number{f.maximumRad},w);
+    } else {
+        for(unsigned step=0;step<in.actuatorSubsteps;++step) {
+            for(unsigned axis=0;axis<3;++axis) {
+                if(channels&&static_cast<int>(axis)!=varied&&axis!=channels->varied) {
+                    channel[axis]=D{channels->actual[step][axis],0};continue;
+                }
+                lag[axis]=(input[axis]+previous[axis])*ca+lag[axis]*cb;previous[axis]=input[axis];
+                // The separate native lag_filter continues updating even when its
+                // downstream channel actuator is stuck.
+                if(!in.channelFailure[axis].stuck) {
+                    const auto demand=malfunction(lag[axis],in.channelFailure[axis],in.stops.lowerRad[axis],in.stops.upperRad[axis],w);
+                    channel[axis]=clip(demand,channel[axis]+Number{-in.stops.channelRateRadS*dt},channel[axis]+Number{in.stops.channelRateRadS*dt},w);
+                    channel[axis]=clip(channel[axis],Number{in.stops.lowerRad[axis]},Number{in.stops.upperRad[axis]},w);
+                }
+            }
+            for(std::size_t i=0;i<finCount;++i) {
+                const auto& f=in.fins[i];
+                if(f.failure.stuck)continue;
+                Number mix{};
+                for(unsigned axis=0;axis<3;++axis)mix=mix+channel[axis]*f.mixer[axis];
+                mix=clip(mix,Number{f.minimumRad},Number{f.maximumRad},w);
+                mix=malfunction(mix,f.failure,f.minimumRad,f.maximumRad,w);
+                fins[i]=clip(mix,fins[i]+Number{-f.rateRadS*dt},fins[i]+Number{f.rateRadS*dt},w);
+                fins[i]=clip(fins[i],Number{f.minimumRad},Number{f.maximumRad},w);
+            }
         }
     }
     Prediction<Number> out;for(unsigned axis=0;axis<3;++axis)out.moment[axis]=Number{in.plant.measured->momentBodyNm[axis]};
-    for(std::size_t i=0;i<in.fins.size();++i) {
-        Window unused;const auto before=curve(in.fins[i],Number{in.fins[i].actualRad},unused),after=curve(in.fins[i],fins[i],w);
-        for(unsigned axis=0;axis<3;++axis)out.moment[axis]=out.moment[axis]+after[axis]-before[axis];
+    for(std::size_t i=0;i<finCount;++i) {
+        Window unused;
+        const auto after=curve(in.fins[i],fins[i],w);
+        if(finBefore) {
+            for(unsigned axis=0;axis<3;++axis)out.moment[axis]=out.moment[axis]+after[axis]-Number{(*finBefore)[i][axis]};
+        } else {
+            const auto before=curve(in.fins[i],Number{in.fins[i].actualRad},unused);
+            for(unsigned axis=0;axis<3;++axis)out.moment[axis]=out.moment[axis]+after[axis]-before[axis];
+        }
         if constexpr(Differential)out.fins[i]=w.evaluate(fins[i]);else out.fins[i]=fins[i];
     }
-    out.right=w.high;return out;
+    out.left=w.low;out.right=w.high;return out;
 }
 Choice choice(const OperatingPointInputV1& in,const A3& target,const A3& u,SearchContext& context) {
     const std::array<std::uint64_t,3> key={bits(u[0]),bits(u[1]),bits(u[2])};
@@ -208,7 +273,7 @@ Choice choice(const OperatingPointInputV1& in,const A3& target,const A3& u,Searc
         if(context.stats)++context.stats->memoHits;
         audit(context,slot.result);return slot.result;
     }
-    const auto predicted=predict<false>(in,u,-1,context.stats,context.channels);
+    const auto predicted=predict<false>(in,u,-1,context.stats,context.channels,context.hasFinBefore?&context.finBefore:nullptr,context.noFailures);
     Choice result;result.command=u;result.cost=0;result.effort=0;
     for(unsigned axis=0;axis<3;++axis) {
         const double error=(predicted.moment[axis]-target[axis])/in.plant.inertiaKgM2[axis];result.cost+=error*error;
@@ -537,7 +602,12 @@ A3 boxStep(const Jacobian& positive,const Jacobian& negative,const A3& error,con
         for(unsigned face=0;face<27;++face) {
             if(stats)++stats->qpFaces;
             A3 step{};double cost=0;
-            if(faceStep(jacobian,error,low,high,preferred,scale,face,step,cost)&&cost<minimum){minimum=cost;selected=step;}
+            if(faceStep(jacobian,error,low,high,preferred,scale,face,step,cost)) {
+                if(cost<minimum){minimum=cost;selected=step;}
+                // The feasible unconstrained minimizer is the unique box minimizer
+                // of this strictly convex regularized quadratic on this orthant.
+                if(face==0)break;
+            }
         }
     }
     return selected;
@@ -550,19 +620,53 @@ Choice sequential(const OperatingPointInputV1& in,const A3& target,const A3& wan
     }
     std::array<A3,11> starts{};starts[0]=prior;starts[2]=wanted;
     for(unsigned corner=0;corner<8;++corner)starts[corner+3]={corner&1?1.:-1.,corner&2?1.:-1.,corner&4?1.:-1.};
+    struct VisitedState {std::array<std::uint64_t,3> key{};unsigned minIter=4;};
+    std::array<VisitedState,64> visited{};
+    std::size_t visitedCount=0;
+    const auto* finBeforePtr=context.hasFinBefore?&context.finBefore:nullptr;
     for(const auto& start:starts) {
         if(context.stats)++context.stats->seeds;
         auto current=choice(in,target,start,context);
         for(unsigned iteration=0;iteration<4;++iteration) {
+            if(!context.options.candidateAudit) {
+                const std::array<std::uint64_t,3> key={bits(current.command[0]),bits(current.command[1]),bits(current.command[2])};
+                bool alreadyCovered=false;
+                for(std::size_t v=0;v<visitedCount;++v) {
+                    if(visited[v].key==key) {
+                        if(visited[v].minIter<=iteration){alreadyCovered=true;}
+                        else visited[v].minIter=iteration;
+                        break;
+                    }
+                }
+                if(alreadyCovered)break;
+                bool found=false;
+                for(std::size_t v=0;v<visitedCount;++v)if(visited[v].key==key){found=true;break;}
+                if(!found&&visitedCount<visited.size())visited[visitedCount++]={key,iteration};
+            }
             if(context.stats)++context.stats->sequentialIterations;
-            const auto actual=predict<false>(in,current.command,-1,context.stats);
+            const auto baseChannels=channelCache(in,current.command,3);
+            const auto actual=predict<false>(in,current.command,-1,context.stats,&baseChannels,finBeforePtr,context.noFailures);
             A3 error{};Jacobian positive{},negative{};
             for(unsigned row=0;row<3;++row)error[row]=(actual.moment[row]-target[row])/in.plant.inertiaKgM2[row];
-            for(unsigned axis=0;axis<3;++axis)for(unsigned side=0;side<2;++side) {
-                if((side==0&&current.command[axis]>=1)||(side==1&&current.command[axis]<=-1))continue;
-                A3 probe=current.command;probe[axis]=std::nextafter(probe[axis],side==0?1.:-1.);
-                const auto derivative=predict<true>(in,probe,static_cast<int>(axis),context.stats);
-                for(unsigned row=0;row<3;++row)(side==0?positive:negative)[row][axis]=derivative.moment[row].d/in.plant.inertiaKgM2[row];
+            for(unsigned axis=0;axis<3;++axis) {
+                bool havePositive=false;
+                double posLeft=1.;
+                if(current.command[axis]<1) {
+                    A3 probe=current.command;probe[axis]=std::nextafter(probe[axis],1.);
+                    const auto derivative=predict<true>(in,probe,static_cast<int>(axis),context.stats,&baseChannels,finBeforePtr,context.noFailures);
+                    for(unsigned row=0;row<3;++row)positive[row][axis]=derivative.moment[row].d/in.plant.inertiaKgM2[row];
+                    havePositive=true;posLeft=derivative.left;
+                }
+                if(current.command[axis]>-1) {
+                    const double probeNeg=std::nextafter(current.command[axis],-1.);
+                    if(havePositive&&posLeft<probeNeg) {
+                        for(unsigned row=0;row<3;++row)negative[row][axis]=positive[row][axis];
+                    } else {
+                        A3 probe=current.command;probe[axis]=probeNeg;
+                        const auto derivative=predict<true>(in,probe,static_cast<int>(axis),context.stats,&baseChannels,finBeforePtr,context.noFailures);
+                        for(unsigned row=0;row<3;++row)negative[row][axis]=derivative.moment[row].d/in.plant.inertiaKgM2[row];
+                    }
+                }
             }
             const auto step=boxStep(positive,negative,error,current.command,prior,context.stats);
             bool accepted=false;double fraction=1;
@@ -618,6 +722,17 @@ static OperatingPointResultV1 operatingPointCommandsImpl(const OperatingPointInp
     try {
     SearchContext context(options,stats);
     OperatingPointResultV1 result;if(!valid(in))return result;
+    {
+        Window unused;
+        for(std::size_t i=0;i<in.fins.size();++i)context.finBefore[i]=curve(in.fins[i],in.fins[i].actualRad,unused);
+        context.hasFinBefore=true;
+        bool clean=true;
+        for(unsigned axis=0;axis<3;++axis)
+            if(in.channelFailure[axis].stuck||in.channelFailure[axis].zero||in.channelFailure[axis].hardover)clean=false;
+        for(const auto& f:in.fins)
+            if(f.failure.stuck||f.failure.zero||f.failure.hardover)clean=false;
+        context.noFailures=clean;
+    }
     const auto nominal=finCommands(in.plant,config,in.stops);if(!nominal.available)return result;
     const A3 wanted={nominal.aileron,nominal.elevator,nominal.rudder};
     A3 virtualEndpoint{};
@@ -626,8 +741,44 @@ static OperatingPointResultV1 operatingPointCommandsImpl(const OperatingPointInp
         // exact native predictor, including previous INPUT, finite virtual
         // lag/rate/stops and malfunction order at the existing native clock.
         // valid(in) has already bounded the endpoint index to [0,1023].
-        const auto channels=channelCache(in,wanted,3);
-        virtualEndpoint=channels.actual[in.actuatorSubsteps-1];
+        // When downstream fin stops or rate limits decouple the post-mixer
+        // effective surface measured->controlRad from the upstream virtual
+        // channel channelActualRad, back-calculate the reference lag state into
+        // the measured surface frame (zero-shift identity when unclipped) so
+        // (virtualEndpoint - measured->controlRad) never reverses sign and
+        // excites positive-feedback roll windup.
+        bool aligned=true;
+        for(unsigned axis=0;axis<3;++axis)
+            if(std::abs(in.plant.measured->controlRad[axis]-in.channelActualRad[axis])>1e-4)aligned=false;
+        if(aligned) {
+            const auto channels=channelCache(in,wanted,3);
+            virtualEndpoint=channels.actual[in.actuatorSubsteps-1];
+        } else {
+            A3 input{},previous=in.channelInputRad,lag=in.channelLagRad,actual=in.channelActualRad;
+            for(unsigned axis=0;axis<3;++axis) {
+                input[axis]=wanted[axis]*(wanted[axis]<0?-in.stops.lowerRad[axis]:in.stops.upperRad[axis]);
+                const double shift=in.plant.measured->controlRad[axis]-in.channelActualRad[axis];
+                if(std::abs(shift)>1e-4) {
+                    const double lo=in.stops.lowerRad[axis],hi=in.stops.upperRad[axis];
+                    const double effective=std::clamp(in.plant.measured->controlRad[axis],lo,hi);
+                    const double lagLo=std::min(effective,input[axis]),lagHi=std::max(effective,input[axis]);
+                    actual[axis]=effective;
+                    lag[axis]=std::clamp(std::clamp(in.channelLagRad[axis]+shift,lo,hi),lagLo,lagHi);
+                    previous[axis]=std::clamp(std::clamp(in.channelInputRad[axis]+shift,lo,hi),lagLo,lagHi);
+                }
+            }
+            const double dt=in.dtS/in.actuatorSubsteps,k=dt/in.plant.actuatorLagS,ca=k/(2+k),cb=(2-k)/(2+k);
+            Window unused;
+            for(unsigned step=0;step<in.actuatorSubsteps;++step)for(unsigned axis=0;axis<3;++axis) {
+                lag[axis]=(input[axis]+previous[axis])*ca+lag[axis]*cb;previous[axis]=input[axis];
+                if(!in.channelFailure[axis].stuck) {
+                    const double demand=malfunction(lag[axis],in.channelFailure[axis],in.stops.lowerRad[axis],in.stops.upperRad[axis],unused);
+                    actual[axis]=clip(demand,actual[axis]-in.stops.channelRateRadS*dt,actual[axis]+in.stops.channelRateRadS*dt,unused);
+                    actual[axis]=clip(actual[axis],in.stops.lowerRad[axis],in.stops.upperRad[axis],unused);
+                }
+            }
+            virtualEndpoint=actual;
+        }
     }
     const A3 gain={in.plant.rollMomentPerRad,in.plant.pitch.momentControl,in.plant.yaw.momentControl};
     for(unsigned axis=0;axis<3;++axis) {

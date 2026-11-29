@@ -933,32 +933,49 @@ bool ThermalReticleReceiverV1::configure(const ThermalReticleConfigV1& c,std::st
     const unsigned symCols=(p.width+1u)/2u;
     built->symWeightedWeights.assign(static_cast<std::size_t>(p.height)*symCols*c.samplesPerScan,0);
     built->rowFullWave.assign(static_cast<std::size_t>(p.height)*c.samplesPerScan,0);
-    for(unsigned row=0;row<p.height;++row)for(unsigned col=0;col<p.width;++col) {
-        const auto index=static_cast<std::size_t>(row)*p.width+col;
-        const double x=(col+.5-.5*p.width)*p.pixelPitchRad,y=(row+.5-.5*p.height)*p.pixelPitchRad;
-        built->solidAngles[index]=omega(x,y,p.pixelPitchRad);
-        const double omegaScale=built->solidAngles[index]/pixelArea;
-        for(unsigned j=0;j<c.samplesPerScan;++j)for(unsigned k=0;k<p.exposureSamples;++k) {
-            const double phase=2*pi*((j+.5)/c.samplesPerScan+c.frequencyHz*p.integrationTimeS*((k+.5)/p.exposureSamples-.5));
-            double transmission=0;
-            for(unsigned sy=0;sy<c.spatialSamples;++sy)for(unsigned sx=0;sx<c.spatialSamples;++sx)
-                transmission+=maskV1(c,x+((sx+.5)/c.spatialSamples-.5)*p.pixelPitchRad,
-                    y+((sy+.5)/c.spatialSamples-.5)*p.pixelPitchRad,phase);
-            transmission/=static_cast<double>(c.spatialSamples)*c.spatialSamples;
-            built->timeWeights[(static_cast<std::size_t>(j)*p.exposureSamples+k)*pixels+index]=transmission;
-            built->weights[index*c.samplesPerScan+j]+=transmission/p.exposureSamples;
-        }
-        double* ww=built->weightedWeights.data()+index*c.samplesPerScan;
-        const unsigned symCol=(col<symCols)?col:(p.width-1u-col);
-        double* sww=built->symWeightedWeights.data()+(static_cast<std::size_t>(row)*symCols+symCol)*c.samplesPerScan;
-        double* rw=built->rowFullWave.data()+static_cast<std::size_t>(row)*c.samplesPerScan;
-        for(unsigned j=0;j<c.samplesPerScan;++j) {
-            const double w=built->weights[index*c.samplesPerScan+j];
-            built->flat[j]+=built->solidAngles[index]*w;
-            const double weighted=omegaScale*w;
-            ww[j]=weighted;
-            sww[j]+=weighted;
-            rw[j]+=weighted;
+    const unsigned cfgWorkers=std::min(ReticleNestedPoolGuardV1::maxWorkers(16u),std::max(1u,p.height));
+    {
+        std::atomic<unsigned> nextRow{0u};
+        const auto rowWork=[&](unsigned) {
+            while(true) {
+                const unsigned row=nextRow.fetch_add(1u,std::memory_order_relaxed);
+                if(row>=p.height)break;
+                double* rw=built->rowFullWave.data()+static_cast<std::size_t>(row)*c.samplesPerScan;
+                const double y=(row+.5-.5*p.height)*p.pixelPitchRad;
+                for(unsigned col=0;col<p.width;++col) {
+                    const auto index=static_cast<std::size_t>(row)*p.width+col;
+                    const double x=(col+.5-.5*p.width)*p.pixelPitchRad;
+                    built->solidAngles[index]=omega(x,y,p.pixelPitchRad);
+                    const double omegaScale=built->solidAngles[index]/pixelArea;
+                    for(unsigned j=0;j<c.samplesPerScan;++j)for(unsigned k=0;k<p.exposureSamples;++k) {
+                        const double phase=2*pi*((j+.5)/c.samplesPerScan+c.frequencyHz*p.integrationTimeS*((k+.5)/p.exposureSamples-.5));
+                        double transmission=0;
+                        for(unsigned sy=0;sy<c.spatialSamples;++sy)for(unsigned sx=0;sx<c.spatialSamples;++sx)
+                            transmission+=maskV1(c,x+((sx+.5)/c.spatialSamples-.5)*p.pixelPitchRad,
+                                y+((sy+.5)/c.spatialSamples-.5)*p.pixelPitchRad,phase);
+                        transmission/=static_cast<double>(c.spatialSamples)*c.spatialSamples;
+                        built->timeWeights[(static_cast<std::size_t>(j)*p.exposureSamples+k)*pixels+index]=transmission;
+                        built->weights[index*c.samplesPerScan+j]+=transmission/p.exposureSamples;
+                    }
+                    double* ww=built->weightedWeights.data()+index*c.samplesPerScan;
+                    const unsigned symCol=(col<symCols)?col:(p.width-1u-col);
+                    double* sww=built->symWeightedWeights.data()+(static_cast<std::size_t>(row)*symCols+symCol)*c.samplesPerScan;
+                    for(unsigned j=0;j<c.samplesPerScan;++j) {
+                        const double w=built->weights[index*c.samplesPerScan+j];
+                        const double weighted=omegaScale*w;
+                        ww[j]=weighted;
+                        sww[j]+=weighted;
+                        rw[j]+=weighted;
+                    }
+                }
+            }
+        };
+        threadLocalReticlePool().run(cfgWorkers,rowWork);
+        // Exact original row-major accumulation order for built->flat (0-ULP identical).
+        for(std::size_t index=0;index<pixels;++index) {
+            const double sol=built->solidAngles[index];
+            const double* w=built->weights.data()+index*c.samplesPerScan;
+            for(unsigned j=0;j<c.samplesPerScan;++j)built->flat[j]+=sol*w[j];
         }
     }
     built->rowFullWavePrefix.assign(static_cast<std::size_t>(p.height+1)*c.samplesPerScan,0);
@@ -1022,15 +1039,28 @@ bool ThermalReticleReceiverV1::configure(const ThermalReticleConfigV1& c,std::st
     // only performs a single bounded contraction with zero per-eval filtering.
     built->projWeightedWeights.resize(built->weightedWeights.size());
     std::vector<double> colTmp(c.samplesPerScan);
-    for(std::size_t idx=0;idx<pixels;++idx) {
-        const double* src=built->weightedWeights.data()+idx*c.samplesPerScan;
-        double prev=0;
-        for(unsigned j=0;j<c.samplesPerScan;++j){prev+=alpha*(src[j]-prev);colTmp[j]=prev;}
-        for(const auto& column:built->nuisance) {
-            const double coeff=inner(colTmp,column);
-            for(unsigned j=0;j<c.samplesPerScan;++j)colTmp[j]-=coeff*column[j];
-        }
-        std::copy(colTmp.begin(),colTmp.end(),built->projWeightedWeights.data()+idx*c.samplesPerScan);
+    {
+        std::atomic<unsigned> nextRow{0u};
+        const auto projWork=[&](unsigned) {
+            std::vector<double> localTmp(c.samplesPerScan);
+            while(true) {
+                const unsigned row=nextRow.fetch_add(1u,std::memory_order_relaxed);
+                if(row>=p.height)break;
+                const std::size_t beginIdx=static_cast<std::size_t>(row)*p.width;
+                const std::size_t endIdx=beginIdx+p.width;
+                for(std::size_t idx=beginIdx;idx<endIdx;++idx) {
+                    const double* src=built->weightedWeights.data()+idx*c.samplesPerScan;
+                    double prev=0;
+                    for(unsigned j=0;j<c.samplesPerScan;++j){prev+=alpha*(src[j]-prev);localTmp[j]=prev;}
+                    for(const auto& column:built->nuisance) {
+                        const double coeff=inner(localTmp,column);
+                        for(unsigned j=0;j<c.samplesPerScan;++j)localTmp[j]-=coeff*column[j];
+                    }
+                    std::copy(localTmp.begin(),localTmp.end(),built->projWeightedWeights.data()+idx*c.samplesPerScan);
+                }
+            }
+        };
+        threadLocalReticlePool().run(cfgWorkers,projWork);
     }
     // Pre-apply the linear filter+nuisance-projection operator to rowMomentWave
     // and precompute scalar projections onto uniform/transient so fitHorizon()
@@ -1114,14 +1144,25 @@ bool ThermalReticleReceiverV1::configure(const ThermalReticleConfigV1& c,std::st
     ThermalReticleReceiverV1 next;
     next.config_=c;
     next.precomputed_=built;
-    built->templates.reserve(pixels*c.samplesPerScan);
+    built->templates.resize(pixels*c.samplesPerScan,0.);
     built->templateInvNorm2.resize(pixels,0.);
     const double minTmplNorm2=128*std::numeric_limits<double>::epsilon();
-    for(unsigned row=0;row<p.height;++row)for(unsigned col=0;col<p.width;++col) {
-        const auto values=next.spot((col+.5-.5*p.width)*p.pixelPitchRad,(row+.5-.5*p.height)*p.pixelPitchRad,p.psfSigmaRad);
-        const double n2=inner(values,values);
-        built->templateInvNorm2[static_cast<std::size_t>(row)*p.width+col]=(n2>minTmplNorm2)?(1.0/n2):0.;
-        built->templates.insert(built->templates.end(),values.begin(),values.end());
+    {
+        std::atomic<unsigned> nextRow{0u};
+        const auto tmplWork=[&](unsigned) {
+            while(true) {
+                const unsigned row=nextRow.fetch_add(1u,std::memory_order_relaxed);
+                if(row>=p.height)break;
+                for(unsigned col=0;col<p.width;++col) {
+                    const auto values=next.spot((col+.5-.5*p.width)*p.pixelPitchRad,(row+.5-.5*p.height)*p.pixelPitchRad,p.psfSigmaRad);
+                    const double n2=inner(values,values);
+                    const std::size_t idx=static_cast<std::size_t>(row)*p.width+col;
+                    built->templateInvNorm2[idx]=(n2>minTmplNorm2)?(1.0/n2):0.;
+                    std::copy(values.begin(),values.end(),built->templates.data()+idx*c.samplesPerScan);
+                }
+            }
+        };
+        threadLocalReticlePool().run(cfgWorkers,tmplWork);
     }
     // Linearity of optics, electronics and nuisance projection permits exact
     // unions of disjoint source cells. This bank only proposes inverse-fit
@@ -1134,14 +1175,31 @@ bool ThermalReticleReceiverV1::configure(const ThermalReticleConfigV1& c,std::st
     built->supportRows=static_cast<unsigned>(std::ceil(static_cast<double>(p.height)/spacing))+2*built->supportMargin;
     const auto stride=static_cast<std::size_t>(built->supportColumns+1)*c.samplesPerScan;
     built->supportPrefix.assign(static_cast<std::size_t>(built->supportRows+1)*stride,0.);
-    for(unsigned row=0;row<built->supportRows;++row)for(unsigned col=0;col<built->supportColumns;++col) {
-        const auto values=next.spot((col+.5-built->supportMargin)*built->supportPitch-.5*p.width*p.pixelPitchRad,
-            (row+.5-built->supportMargin)*built->supportPitch-.5*p.height*p.pixelPitchRad,
-            p.psfSigmaRad,built->supportPitch,built->supportPitch);
-        const auto here=static_cast<std::size_t>(row+1)*stride+static_cast<std::size_t>(col+1)*c.samplesPerScan;
-        for(unsigned j=0;j<c.samplesPerScan;++j)
-            built->supportPrefix[here+j]=values[j]+built->supportPrefix[here-stride+j]+
-                built->supportPrefix[here-c.samplesPerScan+j]-built->supportPrefix[here-stride-c.samplesPerScan+j];
+    {
+        const unsigned supWorkers=std::min(ReticleNestedPoolGuardV1::maxWorkers(16u),std::max(1u,built->supportRows));
+        std::vector<double> cellSpots(static_cast<std::size_t>(built->supportRows)*built->supportColumns*c.samplesPerScan,0.);
+        std::atomic<unsigned> nextRow{0u};
+        const auto supWork=[&](unsigned) {
+            while(true) {
+                const unsigned row=nextRow.fetch_add(1u,std::memory_order_relaxed);
+                if(row>=built->supportRows)break;
+                for(unsigned col=0;col<built->supportColumns;++col) {
+                    const auto values=next.spot((col+.5-built->supportMargin)*built->supportPitch-.5*p.width*p.pixelPitchRad,
+                        (row+.5-built->supportMargin)*built->supportPitch-.5*p.height*p.pixelPitchRad,
+                        p.psfSigmaRad,built->supportPitch,built->supportPitch);
+                    const std::size_t dst=(static_cast<std::size_t>(row)*built->supportColumns+col)*c.samplesPerScan;
+                    std::copy(values.begin(),values.end(),cellSpots.data()+dst);
+                }
+            }
+        };
+        threadLocalReticlePool().run(supWorkers,supWork);
+        for(unsigned row=0;row<built->supportRows;++row)for(unsigned col=0;col<built->supportColumns;++col) {
+            const double* values=cellSpots.data()+(static_cast<std::size_t>(row)*built->supportColumns+col)*c.samplesPerScan;
+            const auto here=static_cast<std::size_t>(row+1)*stride+static_cast<std::size_t>(col+1)*c.samplesPerScan;
+            for(unsigned j=0;j<c.samplesPerScan;++j)
+                built->supportPrefix[here+j]=values[j]+built->supportPrefix[here-stride+j]+
+                    built->supportPrefix[here-c.samplesPerScan+j]-built->supportPrefix[here-stride-c.samplesPerScan+j];
+        }
     }
     std::shared_ptr<const PrecomputedV1> frozen=std::move(built);
     {
@@ -2769,8 +2827,12 @@ void ThermalReticleReceiverV1::inferMovingMeasuredWithPriorV2(ThermalReticleResu
     const ThermalReticleMeasuredPriorV2* prior,ThermalReticleMovingDiagnosticV2* diagnostic) const {
     if(!precomputed_)return;
     const auto& pre=*precomputed_;
-    const moving_radiator_v2::Optics optics{config_,pre.weights,pre.timeWeights,pre.solidAngles,pre.flat,pre.nuisance,
-        [this](const std::array<double,4>& q){return spot(q[0],q[1],config_.detector.psfSigmaRad,q[2],q[3],false);}};
+    if(!movingPoolV5_.pool)movingPoolV5_.pool=moving_radiator_v2::makeWorkerPoolV5();
+    moving_radiator_v2::Optics optics{config_,pre.weights,pre.timeWeights,pre.solidAngles,pre.flat,pre.nuisance,
+        [this](const std::array<double,4>& q){return spot(q[0],q[1],config_.detector.psfSigmaRad,q[2],q[3],false);},
+        movingPoolV5_.pool.get(),{}};
+    std::call_once(pre.movingOpticsOnce,[&]{pre.movingOpticsV5=moving_radiator_v2::makeOpticsCacheV5(optics);});
+    optics.opticsCache=pre.movingOpticsV5;
     moving_radiator_v2::infer(optics,result,pointing,up,diagnostic,prior);
 }
 
@@ -3169,56 +3231,77 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
             };
             const auto widths=sizes(p.width),heights=sizes(p.height);
             const double maxAbsX=.5*p.width*p.pixelPitchRad,maxAbsY=.5*p.height*p.pixelPitchRad;
-            std::vector<double> rowSlice(static_cast<std::size_t>(pCols)*count,0.);
-            std::vector<double> rowSliceNorm2(pCols,0.);
+            std::vector<std::pair<unsigned,unsigned>> sizePairs;
             for(const unsigned width:widths)for(const unsigned height:heights) {
                 if(width*pre.supportPitch>p.width*p.pixelPitchRad||height*pre.supportPitch>p.height*p.pixelPitchRad)continue;
-                const double areaCells=static_cast<double>(width)*height;
-                const double minRawNorm2=128*std::numeric_limits<double>::epsilon()*areaCells*areaCells;
-                PrecomputedV1::SupportSizeGroup grp{};
-                grp.width=width;grp.height=height;
-                grp.widthRad=width*pre.supportPitch;grp.heightRad=height*pre.supportPitch;
-                grp.begin=pre.supportRects.size();
-                unsigned cachedR0=pRows,cachedR1=pRows;
-                for(int row=-static_cast<int>(height);row<=static_cast<int>(pre.supportRows);++row) {
-                    const double y=(row+.5*height-pre.supportMargin)*pre.supportPitch-maxAbsY;
-                    if(std::abs(y)>maxAbsY)continue;
-                    const auto row0=static_cast<unsigned>(std::max(0,row));
-                    const auto row1=static_cast<unsigned>(std::min(static_cast<int>(pre.supportRows),row+static_cast<int>(height)));
-                    if(row1<=row0)continue;
-                    if(row0!=cachedR0||row1!=cachedR1) {
-                        const double* pR0=pre.supportPrefix.data()+static_cast<std::size_t>(row0)*stride;
-                        const double* pR1=pre.supportPrefix.data()+static_cast<std::size_t>(row1)*stride;
-                        for(unsigned cIdx=0;cIdx<pCols;++cIdx) {
-                            const double* v0=pR0+static_cast<std::size_t>(cIdx)*count;
-                            const double* v1=pR1+static_cast<std::size_t>(cIdx)*count;
-                            double* dst=rowSlice.data()+static_cast<std::size_t>(cIdx)*count;
-                            double n2=0;
-                            for(unsigned j=0;j<count;++j){const double d=v1[j]-v0[j];dst[j]=d;n2+=d*d;}
-                            rowSliceNorm2[cIdx]=n2;
+                sizePairs.emplace_back(width,height);
+            }
+            std::vector<std::vector<PrecomputedV1::SupportRectEntry>> perGroup(sizePairs.size());
+            const unsigned normWorkers=std::min(ReticleNestedPoolGuardV1::maxWorkers(16u),std::max(1u,static_cast<unsigned>(sizePairs.size())));
+            std::atomic<std::size_t> nextPair{0u};
+            const auto normWork=[&](unsigned) {
+                std::vector<double> rowSlice(static_cast<std::size_t>(pCols)*count,0.);
+                std::vector<double> rowSliceNorm2(pCols,0.);
+                while(true) {
+                    const std::size_t idx=nextPair.fetch_add(1u,std::memory_order_relaxed);
+                    if(idx>=sizePairs.size())break;
+                    const unsigned width=sizePairs[idx].first,height=sizePairs[idx].second;
+                    const double areaCells=static_cast<double>(width)*height;
+                    const double minRawNorm2=128*std::numeric_limits<double>::epsilon()*areaCells*areaCells;
+                    auto& outRects=perGroup[idx];
+                    unsigned cachedR0=pRows,cachedR1=pRows;
+                    for(int row=-static_cast<int>(height);row<=static_cast<int>(pre.supportRows);++row) {
+                        const double y=(row+.5*height-pre.supportMargin)*pre.supportPitch-maxAbsY;
+                        if(std::abs(y)>maxAbsY)continue;
+                        const auto row0=static_cast<unsigned>(std::max(0,row));
+                        const auto row1=static_cast<unsigned>(std::min(static_cast<int>(pre.supportRows),row+static_cast<int>(height)));
+                        if(row1<=row0)continue;
+                        if(row0!=cachedR0||row1!=cachedR1) {
+                            const double* pR0=pre.supportPrefix.data()+static_cast<std::size_t>(row0)*stride;
+                            const double* pR1=pre.supportPrefix.data()+static_cast<std::size_t>(row1)*stride;
+                            for(unsigned cIdx=0;cIdx<pCols;++cIdx) {
+                                const double* v0=pR0+static_cast<std::size_t>(cIdx)*count;
+                                const double* v1=pR1+static_cast<std::size_t>(cIdx)*count;
+                                double* dst=rowSlice.data()+static_cast<std::size_t>(cIdx)*count;
+                                double n2=0;
+                                for(unsigned j=0;j<count;++j){const double d=v1[j]-v0[j];dst[j]=d;n2+=d*d;}
+                                rowSliceNorm2[cIdx]=n2;
+                            }
+                            cachedR0=row0;cachedR1=row1;
                         }
-                        cachedR0=row0;cachedR1=row1;
-                    }
-                    for(int col=-static_cast<int>(width);col<=static_cast<int>(pre.supportColumns);++col) {
-                        const double x=(col+.5*width-pre.supportMargin)*pre.supportPitch-maxAbsX;
-                        if(std::abs(x)>maxAbsX)continue;
-                        const auto col0=static_cast<unsigned>(std::max(0,col));
-                        const auto col1=static_cast<unsigned>(std::min(static_cast<int>(pre.supportColumns),col+static_cast<int>(width)));
-                        if(col1<=col0)continue;
-                        double rawNorm2=0;
-                        if(col0==0) {
-                            rawNorm2=rowSliceNorm2[col1];
-                        } else {
-                            const double* s0=rowSlice.data()+static_cast<std::size_t>(col0)*count;
-                            const double* s1=rowSlice.data()+static_cast<std::size_t>(col1)*count;
-                            for(unsigned j=0;j<count;++j){const double v=s1[j]-s0[j];rawNorm2+=v*v;}
+                        for(int col=-static_cast<int>(width);col<=static_cast<int>(pre.supportColumns);++col) {
+                            const double x=(col+.5*width-pre.supportMargin)*pre.supportPitch-maxAbsX;
+                            if(std::abs(x)>maxAbsX)continue;
+                            const auto col0=static_cast<unsigned>(std::max(0,col));
+                            const auto col1=static_cast<unsigned>(std::min(static_cast<int>(pre.supportColumns),col+static_cast<int>(width)));
+                            if(col1<=col0)continue;
+                            double rawNorm2=0;
+                            if(col0==0) {
+                                rawNorm2=rowSliceNorm2[col1];
+                            } else {
+                                const double* s0=rowSlice.data()+static_cast<std::size_t>(col0)*count;
+                                const double* s1=rowSlice.data()+static_cast<std::size_t>(col1)*count;
+                                for(unsigned j=0;j<count;++j){const double v=s1[j]-s0[j];rawNorm2+=v*v;}
+                            }
+                            if(rawNorm2<=minRawNorm2)continue;
+                            outRects.push_back(PrecomputedV1::SupportRectEntry{row,col,row0,row1,col0,col1,x,y,1.0/rawNorm2});
                         }
-                        if(rawNorm2<=minRawNorm2)continue;
-                        pre.supportRects.push_back(PrecomputedV1::SupportRectEntry{row,col,row0,row1,col0,col1,x,y,1.0/rawNorm2});
                     }
                 }
+            };
+            threadLocalReticlePool().run(normWorkers,normWork);
+            std::size_t totalRects=0;
+            for(const auto& vec:perGroup)totalRects+=vec.size();
+            pre.supportRects.reserve(totalRects);
+            for(std::size_t idx=0;idx<sizePairs.size();++idx) {
+                if(perGroup[idx].empty())continue;
+                PrecomputedV1::SupportSizeGroup grp{};
+                grp.width=sizePairs[idx].first;grp.height=sizePairs[idx].second;
+                grp.widthRad=grp.width*pre.supportPitch;grp.heightRad=grp.height*pre.supportPitch;
+                grp.begin=pre.supportRects.size();
+                pre.supportRects.insert(pre.supportRects.end(),perGroup[idx].begin(),perGroup[idx].end());
                 grp.end=pre.supportRects.size();
-                if(grp.end>grp.begin)pre.supportGroups.push_back(grp);
+                pre.supportGroups.push_back(grp);
             }
         });
         std::vector<double> dataPrefix(static_cast<std::size_t>(pRows)*pCols,0.);

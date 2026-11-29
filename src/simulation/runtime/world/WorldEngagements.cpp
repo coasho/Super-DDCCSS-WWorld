@@ -25,6 +25,98 @@
 #include <thread>
 
 namespace fsim::session {
+
+struct World::ClutterPool {
+    static constexpr unsigned kMaxHelpers = 7u;
+    std::mutex dispatchMutex;
+    std::mutex stateMutex;
+    std::condition_variable wake;
+    std::condition_variable doneCv;
+    std::vector<std::thread> threads;
+    bool stop = false;
+    std::uint64_t generation = 0;
+    unsigned activeHelpers = 0;
+    unsigned remaining = 0;
+    void (*fn)(const void*, unsigned) = nullptr;
+    const void* ctx = nullptr;
+
+    ~ClutterPool() {
+        {
+            std::lock_guard<std::mutex> lk(stateMutex);
+            stop = true;
+        }
+        wake.notify_all();
+        for (auto& t : threads)
+            if (t.joinable()) t.join();
+    }
+
+    template <typename Fn>
+    void run(unsigned workers, Fn& task) {
+        if (workers <= 1u) {
+            task(0u);
+            return;
+        }
+        std::unique_lock<std::mutex> dLock(dispatchMutex, std::try_to_lock);
+        if (!dLock.owns_lock()) {
+            for (unsigned i = 0; i < workers; ++i) task(i);
+            return;
+        }
+        const unsigned helpers = std::min(workers - 1u, kMaxHelpers);
+        while (threads.size() < helpers) {
+            const unsigned idx = static_cast<unsigned>(threads.size());
+            try {
+                threads.emplace_back([this, idx]() {
+                    std::uint64_t seen = 0;
+                    for (;;) {
+                        void (*localFn)(const void*, unsigned) = nullptr;
+                        const void* localCtx = nullptr;
+                        {
+                            std::unique_lock<std::mutex> lk(stateMutex);
+                            wake.wait(lk, [&] { return stop || (generation != seen && idx < activeHelpers); });
+                            if (stop) return;
+                            seen = generation;
+                            localFn = fn;
+                            localCtx = ctx;
+                        }
+                        if (localFn) localFn(localCtx, idx + 1u);
+                        {
+                            std::lock_guard<std::mutex> lk(stateMutex);
+                            if (--remaining == 0u) doneCv.notify_one();
+                        }
+                    }
+                });
+            } catch (const std::system_error&) {
+                break;
+            }
+        }
+        const unsigned useHelpers = std::min(helpers, static_cast<unsigned>(threads.size()));
+        if (useHelpers == 0u) {
+            for (unsigned i = 0; i < workers; ++i) task(i);
+            return;
+        }
+        const auto invoker = [](const void* p, unsigned id) { (*static_cast<const Fn*>(p))(id); };
+        {
+            std::lock_guard<std::mutex> lk(stateMutex);
+            fn = invoker;
+            ctx = &task;
+            activeHelpers = useHelpers;
+            remaining = useHelpers;
+            ++generation;
+        }
+        wake.notify_all();
+        task(0u);
+        for (unsigned extra = useHelpers + 1u; extra < workers; ++extra) task(extra);
+        {
+            std::unique_lock<std::mutex> lk(stateMutex);
+            doneCv.wait(lk, [&] { return remaining == 0u; });
+        }
+    }
+};
+
+void World::stopClutterPool() noexcept {
+    clutterPool_.reset();
+}
+
 namespace {
 using V = ms::weapon::V3;
 V point(const double* p) { return {p[0], p[1], p[2]}; }
@@ -930,17 +1022,30 @@ void World::prepareEngagements() {
                         }
                     };
                     if (allowDualParallel && totalBands >= 2u) {
-                        const unsigned split = totalBands / 2u;
-                        std::vector<ms::components::RadioEchoSceneV1> hiPatches;
-                        std::exception_ptr hiErr;
-                        std::thread hiThread([&]() noexcept {
-                            try { buildBandRange(split, totalBands, hiPatches); }
-                            catch (...) { hiErr = std::current_exception(); }
-                        });
-                        buildBandRange(0u, split, radioScene.groundPatches);
-                        hiThread.join();
-                        if (hiErr) std::rethrow_exception(hiErr);
-                        radioScene.groundPatches.insert(radioScene.groundPatches.end(), hiPatches.begin(), hiPatches.end());
+                        const unsigned hw = std::max(2u, std::min(8u, static_cast<unsigned>(pool_->workers())));
+                        const unsigned chunks = std::min(totalBands, hw);
+                        if (!clutterPool_) {
+                            // Lazy init outside parallel weapon loop if single weapon, or serial fallback if raced
+                            static std::mutex initMu;
+                            std::lock_guard<std::mutex> lk(initMu);
+                            if (!clutterPool_) clutterPool_ = std::make_shared<ClutterPool>();
+                        }
+                        std::vector<std::vector<ms::components::RadioEchoSceneV1>> chunkPatches(chunks);
+                        std::vector<std::exception_ptr> chunkErrs(chunks);
+                        auto runChunk = [&](unsigned cid) noexcept {
+                            const unsigned b0 = (totalBands * cid) / chunks;
+                            const unsigned b1 = (totalBands * (cid + 1u)) / chunks;
+                            if (b0 >= b1) return;
+                            try { buildBandRange(b0, b1, chunkPatches[cid]); }
+                            catch (...) { chunkErrs[cid] = std::current_exception(); }
+                        };
+                        clutterPool_->run(chunks, runChunk);
+                        for (const auto& err : chunkErrs) if (err) std::rethrow_exception(err);
+                        std::size_t totalPatches = 0;
+                        for (const auto& v : chunkPatches) totalPatches += v.size();
+                        radioScene.groundPatches.reserve(radioScene.groundPatches.size() + totalPatches);
+                        for (auto& v : chunkPatches)
+                            radioScene.groundPatches.insert(radioScene.groundPatches.end(), v.begin(), v.end());
                     } else {
                         buildBandRange(0u, totalBands, radioScene.groundPatches);
                     }

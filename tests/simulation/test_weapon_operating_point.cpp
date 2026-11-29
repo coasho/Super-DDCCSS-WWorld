@@ -776,3 +776,34 @@ TEST_CASE("Actual R77M first PRE uses finite virtual response rather than instan
         CHECK(out.predictedFinRad[i]<=in.fins[i].maximumRad);
     }
 }
+TEST_CASE("Input stage anti-windup damps roll when clipped fins decouple virtual and effective aileron", "[weapon-operating-point][operating-input-stage][roll-anti-windup]") {
+    auto in=capturedFirstR77InputStage();
+    auto cfg=configuration();
+    cfg.actuatorLagS=0.024;
+    cfg.actuatorRateRadS=8.8;
+    in.plant.actuatorLagS=cfg.actuatorLagS;
+    in.stops.channelRateRadS=cfg.actuatorRateRadS;
+    for(auto& r:in.stops.finRateRadS)r=cfg.actuatorRateRadS;
+    for(auto& f:in.fins)f.rateRadS=cfg.actuatorRateRadS;
+    // Two fins pinned at the positive stop (fin 0 and fin 3), while the two
+    // remaining fins hold positive differential roll: virtual aileron channel
+    // is +0.045 rad while post-mixer effective aileron is half (+0.0225 rad).
+    const double stop=in.fins[0].maximumRad;
+    in.channelInputRad={0.08,0.22,-0.20};
+    in.channelLagRad={0.055,0.22,-0.20};
+    in.channelActualRad={0.045,0.22,-0.20};
+    in.fins[0].actualRad=stop;
+    in.fins[1].actualRad=0.02+0.045;
+    in.fins[2].actualRad=0.02-0.045;
+    in.fins[3].actualRad=stop;
+    in.plant.ratesRadS={2.7,0.0,0.0};
+    in.plant.measured->controlRad={0.0225,0.5*(stop+0.02),0.5*(0.02-stop)};
+    // Actual roll moment from fin 1 and fin 2 is positive (+0.0225 * L_da).
+    in.plant.measured->momentBodyNm[0]=in.plant.rollMomentPerRad*0.0225;
+    const auto out=operatingPointInputCommandsV1(in,cfg);
+    REQUIRE(out.commands.available);
+    // With positive roll rate and positive current roll moment, the finite-lag
+    // target must reduce roll moment rather than amplifying it into runaway.
+    CHECK(out.requestedMomentNm[0]<in.plant.measured->momentBodyNm[0]);
+    CHECK(out.predictedMomentNm[0]<in.plant.measured->momentBodyNm[0]);
+}

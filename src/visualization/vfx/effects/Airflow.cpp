@@ -90,6 +90,43 @@ double smoothstep(double e0, double e1, double x) {
 // How often a sample's CoCiP state is stepped as it ages (CoCiP's own step is 30 minutes; its formulas hold for any).
 double stepInterval(double age) { return age < 30.0 ? 0.5 : age < 300.0 ? 5.0 : 30.0; }
 
+// Length-normalized C1 cubic Hermite helpers: preserve smooth circular-arc tangents without
+// overshooting across unequal segment lengths (e.g., adaptive turning commits meeting thinned history).
+vsg::dvec3 unitTangent(const vsg::dvec3& prev, bool hasPrev, const vsg::dvec3& cur, const vsg::dvec3& next, bool hasNext) {
+    vsg::dvec3 dPrev(0.0, 0.0, 0.0), dNext(0.0, 0.0, 0.0);
+    bool okPrev = false, okNext = false;
+    if (hasPrev) {
+        const vsg::dvec3 v = cur - prev;
+        const double len = vsg::length(v);
+        if (len > 1e-4) { dPrev = v / len; okPrev = true; }
+    }
+    if (hasNext) {
+        const vsg::dvec3 v = next - cur;
+        const double len = vsg::length(v);
+        if (len > 1e-4) { dNext = v / len; okNext = true; }
+    }
+    if (okPrev && okNext && vsg::dot(dPrev, dNext) > 0.0) {
+        const vsg::dvec3 sum = dPrev + dNext;
+        const double len = vsg::length(sum);
+        if (len > 1e-6) return sum / len;
+    }
+    if (okNext) return dNext;
+    if (okPrev) return dPrev;
+    return vsg::dvec3(0.0, 0.0, 0.0);
+}
+
+vsg::dvec3 hermitePoint(const vsg::dvec3& p0, const vsg::dvec3& p1, const vsg::dvec3& t0, const vsg::dvec3& t1, double u) {
+    const double segLen = vsg::length(p1 - p0);
+    const vsg::dvec3 m0 = t0 * segLen;
+    const vsg::dvec3 m1 = t1 * segLen;
+    const double u2 = u * u, u3 = u2 * u;
+    const double h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+    const double h10 = u3 - 2.0 * u2 + u;
+    const double h01 = -2.0 * u3 + 3.0 * u2;
+    const double h11 = u3 - u2;
+    return p0 * h00 + m0 * h10 + p1 * h01 + m1 * h11;
+}
+
 } // namespace
 
 Airflow::Sample Airflow::lay(const Emitter& e, const cocip::AirAt& air, const vsg::dvec3& at, double now) {
@@ -184,6 +221,7 @@ Airflow::Sample Airflow::laySmoke(const Smoke& m, double altitude, const cocip::
     const SmokeExtinction e = smokeExtinction(m, air(altitude));
     s.smokePrimaryE = e.primary;
     s.smokeSecondaryE = e.secondary;
+    s.exitRadius = std::max(m.exitRadius, 0.01);
     s.plume.altitude = altitude;
     s.plume.width = s.plume.depth = std::max(0.5, kSmokeStartRadii * m.exitRadius);
     s.plume.alive = true;
@@ -233,8 +271,18 @@ Airflow::Drawn Airflow::drawn(const Sample& s, const cocip::AirAt& air, double n
         const double iceE = s.ice.alive ? std::max(cocip::extinctionPerMetre(s.ice), 0.0) * smoothstep(0.0, kCondense, age) : 0.0;
         const double k = smokeE + iceE > 0.0 ? iceE / (smokeE + iceE) : 0.0;
         w.plumeE = smokeE + iceE;
-        w.plumeSyy = 0.125 * ((1.0 - k) * s.plume.width * s.plume.width + k * s.ice.width * s.ice.width);
-        w.plumeSzz = 0.125 * ((1.0 - k) * s.plume.depth * s.plume.depth + k * s.ice.depth * s.ice.depth);
+        // Near the rocket nozzle (age < 0.12 s), expand the visible smoke envelope smoothly from
+        // the narrow plume width up to full CoCiP plume width so smoke streams out of the exhaust
+        // jet rather than ballooning around the rear fuselage.
+        double smokeWidth = s.plume.width, smokeDepth = s.plume.depth;
+        if (!s.fire && !s.mist && age < 0.12) {
+            const double nozzleW = std::min(s.plume.width, std::max(0.18, 5.0 * s.exitRadius));
+            const double grow = smoothstep(0.0, 0.12, age);
+            smokeWidth = nozzleW + (s.plume.width - nozzleW) * grow;
+            smokeDepth = nozzleW + (s.plume.depth - nozzleW) * grow;
+        }
+        w.plumeSyy = 0.125 * ((1.0 - k) * smokeWidth * smokeWidth + k * s.ice.width * s.ice.width);
+        w.plumeSzz = 0.125 * ((1.0 - k) * smokeDepth * smokeDepth + k * s.ice.depth * s.ice.depth);
         w.plumeSyz = (1.0 - k) * s.plume.sigmaYz + k * s.ice.sigmaYz;
         w.plumeDrop = k * (s.flightAltitude - s.ice.altitude);
         if (s.fire) {
@@ -346,15 +394,33 @@ void Airflow::smokeFrom(std::size_t i, const sim::VehicleState& st, const Vehicl
     const auto& rocket = shape.rockets.begin()->second;
     const double thrust = engine < st.engineCount && engine < sim::VehicleState::kMaxEngines ? std::max(finite(st.thrustN[engine]), 0.0) : 0.0;
     const double V = finite(st.airspeedTrueMs), altitude = finite(st.altitudeMslM);
-    vsg::dvec3 exit(0.0, 0.0, 0.0);
-    for (const auto& jet : shape.jets)
-        if (jet.engine == engine) exit = jet.exit;
+    vsg::dvec3 exit(shape.valid && std::isfinite(shape.lo.x) ? shape.lo.x : 0.0, 0.0, 0.0);
+    vsg::dvec3 jetDir(-1.0, 0.0, 0.0);
+    for (const auto& jet : shape.jets) {
+        if (jet.engine == engine) {
+            exit = jet.exit;
+            if (vsg::length2(jet.direction) > 1e-6) jetDir = vsg::normalize(jet.direction);
+            break;
+        }
+    }
     const bool burning = thrust > 0.0 && V > 30.0;
     Source* src = source(static_cast<int>(i), burning);
     if (!src) return;
     src->used = true;
-    const vsg::dvec3 at = bodyToEcef(st) * exit;
-    if (burning && (!src->forming || now - src->lastCommit >= kInterval)) {
+    // Anchor smoke cleanly aft of the nozzle exit lip so it emerges from the exhaust jet rather than mid-fuselage.
+    const double aftOffset = std::max(0.25, 2.5 * rocket.exitDiameterM);
+    const vsg::dvec3 at = bodyToEcef(st) * (exit + jetDir * aftOffset);
+    vsg::dvec3 curDir = bodyAxisEcef(st, 0);
+    if (!src->samples.empty()) {
+        const vsg::dvec3 step = at - src->samples.back().at;
+        const double stepLen = vsg::length(step);
+        if (stepLen > 1.0) curDir = step / stepLen;
+    }
+    const double turnRate = std::hypot(finite(st.angularRateBodyRadS[1]), finite(st.angularRateBodyRadS[2]));
+    const bool bent = vsg::length2(src->lastCommitDir) > 0.5 && vsg::dot(curDir, src->lastCommitDir) < 0.99978; // ~1.2 deg
+    const double dtSinceCommit = now - src->lastCommit;
+    const bool commitDue = !src->forming || dtSinceCommit >= 0.08 || (dtSinceCommit >= 0.025 && (bent || turnRate > 0.20));
+    if (burning && commitDue) {
         if (src->samples.size() >= kSamples - 1) { // full: the oldest half thinned in-place, as a contrail's
             const std::size_t half = src->samples.size() / 2;
             std::size_t write = 0;
@@ -376,6 +442,7 @@ void Airflow::smokeFrom(std::size_t i, const sim::VehicleState& st, const Vehicl
         s.up = -bodyAxisEcef(st, 2);
         src->samples.push_back(s);
         src->lastCommit = now;
+        src->lastCommitDir = curDir;
     }
     src->forming = burning;
     src->headAt = at;
@@ -818,23 +885,67 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
                 h.gapBefore = false;
             }
             const std::size_t laid = src.samples.size() + (head ? 1 : 0);
+            const auto sampleAt = [&](std::size_t idx) -> const Sample& { return idx < src.samples.size() ? src.samples[idx] : h; };
+            std::array<double, 16> subParams{};
             for (std::size_t j = 0; j < laid; ++j) {
-                const Sample& a = j < src.samples.size() ? src.samples[j] : h;
+                const Sample& a = sampleAt(j);
                 drawnScratch_.push_back(a);
                 if (j + 1 >= laid) break;
-                const Sample& b = j + 1 < src.samples.size() ? src.samples[j + 1] : h;
+                const Sample& b = sampleAt(j + 1);
                 const double ta = now - a.birth, tb = now - b.birth;
                 if (b.gapBefore || ta <= tb) continue;
+
+                const bool hasPrev = j > 0 && !a.gapBefore;
+                const bool hasNext = j + 2 < laid && !sampleAt(j + 2).gapBefore;
+                const vsg::dvec3 tA = unitTangent(hasPrev ? sampleAt(j - 1).at : a.at, hasPrev, a.at, b.at, true);
+                const vsg::dvec3 tB = unitTangent(a.at, true, b.at, hasNext ? sampleAt(j + 2).at : b.at, hasNext);
+
+                std::size_t subCount = 0;
+                const auto pushUniqueParam = [&](double w) {
+                    if (!(w > 0.02 && w < 0.98) || subCount >= subParams.size()) return;
+                    for (std::size_t m = 0; m < subCount; ++m)
+                        if (std::abs(subParams[m] - w) < 0.07) return;
+                    subParams[subCount++] = w;
+                };
                 for (std::size_t g = std::size(kYoungAges); g-- > 0;) { // (oldest first)
                     const double age = kYoungAges[g];
-                    if (age <= tb || age >= ta || drawnScratch_.size() + (laid - j) >= kDrawn) continue;
-                    const double w = (ta - age) / (ta - tb);
+                    if (age <= tb || age >= ta) continue;
+                    pushUniqueParam((ta - age) / (ta - tb));
+                }
+                // Subdivide sharply curved rocket smoke segments with C1 cubic Hermite points so
+                // high-G turns remain smooth arcs rather than jagged polylines.
+                if (a.smoke && !a.fire && !a.mist) {
+                    const vsg::dvec3 chord = b.at - a.at;
+                    const double chordLen = vsg::length(chord);
+                    if (chordLen > 0.25) {
+                        const vsg::dvec3 dAB = chord / chordLen;
+                        const double cosMin = std::min(vsg::dot(tA, dAB), vsg::dot(tB, dAB));
+                        if (cosMin < 0.990) { // > ~8 deg bend
+                            pushUniqueParam(0.25);
+                            pushUniqueParam(0.50);
+                            pushUniqueParam(0.75);
+                        } else if (cosMin < 0.9975) { // > ~4 deg bend
+                            pushUniqueParam(1.0 / 3.0);
+                            pushUniqueParam(2.0 / 3.0);
+                        } else if (cosMin < 0.9994) { // > ~2 deg bend
+                            pushUniqueParam(0.50);
+                        }
+                    }
+                }
+                std::sort(subParams.begin(), subParams.begin() + static_cast<std::ptrdiff_t>(subCount));
+                for (std::size_t m = 0; m < subCount; ++m) {
+                    if (drawnScratch_.size() + (laid - j) >= kDrawn) break;
+                    const double w = subParams[m];
                     Sample v = a;
-                    v.at = a.at + (b.at - a.at) * w;
+                    v.at = hermitePoint(a.at, b.at, tA, tB, w);
                     v.flown = a.flown + (b.flown - a.flown) * w;
                     moveAlong(v, a.flightAltitude + (b.flightAltitude - a.flightAltitude) * w);
                     v.up = a.up + (b.up - a.up) * w;
-                    v.birth = now - age;
+                    v.birth = a.birth + (b.birth - a.birth) * w;
+                    v.plume.width = a.plume.width + (b.plume.width - a.plume.width) * w;
+                    v.plume.depth = a.plume.depth + (b.plume.depth - a.plume.depth) * w;
+                    v.smokePrimaryE = a.smokePrimaryE + (b.smokePrimaryE - a.smokePrimaryE) * w;
+                    v.smokeSecondaryE = a.smokeSecondaryE + (b.smokeSecondaryE - a.smokeSecondaryE) * w;
                     v.gapBefore = false;
                     drawnScratch_.push_back(v);
                 }

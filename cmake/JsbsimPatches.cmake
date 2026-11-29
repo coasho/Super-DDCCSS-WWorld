@@ -1321,6 +1321,36 @@ set(_new [=[  alphaclmax = alphaclmax0;
   vDeltaRP.InitMatrix();
 ]=])
 _fsim_jsbsim_edit(_text _old _new FGAerodynamics.cpp "reset")
+set(_old [=[namespace JSBSim {
+
+/*%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+CLASS IMPLEMENTATION
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%*/]=])
+set(_new [=[namespace JSBSim {
+
+// flightsim patch (cmake/JsbsimPatches.cmake): allow internal numerical substeps
+// to evaluate side-effect-free aerodynamics PreFunctions lazily on first demand.
+JSBSIM_API void FsimSetLazyFunctionCacheMode(bool lazy) noexcept;
+static thread_local bool gFsimLazyAeroPreFunctions = false;
+JSBSIM_API void FsimSetLazyAeroPreFunctions(bool lazy) noexcept { gFsimLazyAeroPreFunctions = lazy; }
+
+/*%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+CLASS IMPLEMENTATION
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%*/]=])
+_fsim_jsbsim_edit(_text _old _new FGAerodynamics.cpp "lazy prefunction toggle")
+set(_old [=[  RunPreFunctions();
+]=])
+set(_new [=[  // flightsim patch (cmake/JsbsimPatches.cmake): lazy PreFunction evaluation
+  // during internal substeps when no step observer inspects unused tables.
+  if (gFsimLazyAeroPreFunctions) {
+    FsimSetLazyFunctionCacheMode(true);
+    RunPreFunctions();
+    FsimSetLazyFunctionCacheMode(false);
+  } else {
+    RunPreFunctions();
+  }
+]=])
+_fsim_jsbsim_edit(_text _old _new FGAerodynamics.cpp "lazy prefunction run")
 _fsim_jsbsim_write(models/FGAerodynamics.cpp _text Models)
 
 # ---------------------------------------------------------------------------
@@ -1504,3 +1534,427 @@ set(_new [=[  if (AugMethod == 2) {
   }]=])
 _fsim_jsbsim_edit(_text _old _new FGTurbine.cpp "reheat")
 _fsim_jsbsim_write(models/propulsion/FGTurbine.cpp _text Propulsion)
+
+# ---------------------------------------------------------------------------
+# math/FGFunction.cpp: lazy on-demand per-frame caching for internal substeps.
+#
+# During high-rate internal integration substeps (e.g. 28..104 substeps per
+# 1/120 s tick on guided missiles), FGAerodynamics::RunPreFunctions() eagerly
+# evaluates hundreds of authored control/operating-point lookup tables that are
+# only queried once at the end of the outer tick. Marking side-effect-free
+# PreFunctions with a quiet-NaN sentinel while cached == false defers their
+# evaluation to first GetValue() demand within the substep without altering
+# FGFunction's ABI/layout or any computed bit.
+# ---------------------------------------------------------------------------
+_fsim_jsbsim_read(math/FGFunction.cpp _text)
+set(_old [=[#include <iomanip>
+]=])
+set(_new [=[#include <cstdint>
+#include <cstring>
+#include <iomanip>
+]=])
+_fsim_jsbsim_edit(_text _old _new FGFunction.cpp "includes")
+set(_old [=[namespace JSBSim {
+]=])
+set(_new [=[namespace JSBSim {
+
+// flightsim patch (cmake/JsbsimPatches.cmake): zero-layout-change lazy per-frame
+// caching for side-effect-free aerodynamics PreFunctions during internal substeps.
+static thread_local bool gFsimLazyFunctionCacheMode = false;
+static constexpr std::uint64_t kFsimLazyCacheSentinel = 0x7ff800000000F51Bull;
+JSBSIM_API void FsimSetLazyFunctionCacheMode(bool lazy) noexcept { gFsimLazyFunctionCacheMode = lazy; }
+]=])
+_fsim_jsbsim_edit(_text _old _new FGFunction.cpp "lazy mode state")
+set(_old [=[  double GetValue(void) const override {
+    return cached ? cachedValue : f(Parameters);
+  }
+]=])
+set(_new [=[  double GetValue(void) const override {
+    if (cached) return cachedValue;
+    const double val = f(Parameters);
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &cachedValue, sizeof(double));
+    if (bits == kFsimLazyCacheSentinel) {
+      auto* self = const_cast<aFunc<func_t, Nmin>*>(this);
+      self->cachedValue = val;
+      self->cached = true;
+    }
+    return val;
+  }
+]=])
+_fsim_jsbsim_edit(_text _old _new FGFunction.cpp "aFunc lazy get")
+set(_old [=[void FGFunction::cacheValue(bool cache)
+{
+  cached = false; // Must set cached to false prior to calling GetValue(), else
+                  // it will _never_ calculate the value;
+  if (cache) {
+    cachedValue = GetValue();
+    cached = true;
+  }
+}
+
+//%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+double FGFunction::GetValue(void) const
+{
+  if (cached) return cachedValue;
+
+  double val = Parameters[0]->GetValue();
+
+  if (pCopyTo) pCopyTo->setDoubleValue(val);
+
+  return val;
+}
+]=])
+set(_new [=[void FGFunction::cacheValue(bool cache)
+{
+  cached = false; // Must set cached to false prior to calling GetValue(), else
+                  // it will _never_ calculate the value;
+  if (cache) {
+    // flightsim patch: defer side-effect-free PreFunctions during internal substeps
+    if (gFsimLazyFunctionCacheMode && !pCopyTo && !Parameters.empty()) {
+      std::memcpy(&cachedValue, &kFsimLazyCacheSentinel, sizeof(double));
+    } else {
+      cachedValue = GetValue();
+      cached = true;
+    }
+  } else {
+    cachedValue = -HUGE_VAL;
+  }
+}
+
+//%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+double FGFunction::GetValue(void) const
+{
+  if (cached) return cachedValue;
+
+  double val = Parameters[0]->GetValue();
+
+  if (pCopyTo) pCopyTo->setDoubleValue(val);
+
+  std::uint64_t bits = 0;
+  std::memcpy(&bits, &cachedValue, sizeof(double));
+  if (bits == kFsimLazyCacheSentinel) {
+    auto* self = const_cast<FGFunction*>(this);
+    self->cachedValue = val;
+    self->cached = true;
+  }
+
+  return val;
+}
+]=])
+_fsim_jsbsim_edit(_text _old _new FGFunction.cpp "FGFunction lazy cache")
+_fsim_jsbsim_write(math/FGFunction.cpp _text Math)
+
+# ---------------------------------------------------------------------------
+# math/FGTable.cpp: fast strtod XML table loading + O(1) hinted/binary search.
+#
+# 1. Replace per-number std::stringstream >> extraction during table load with
+#    direct std::strtod scanning and pre-reserved storage (exact IEEE doubles
+#    and identical illegal-character diagnostics).
+# 2. Replace O(n) linear breakpoint scans with a thread-local direct-mapped
+#    last-index hint + +/-1 neighbor check + binary search fallback (0-ULP
+#    identical interval selection with zero FGTable ABI/layout change).
+# ---------------------------------------------------------------------------
+_fsim_jsbsim_read(math/FGTable.cpp _text)
+set(_old [=[#include <assert.h>
+#include <limits>
+#include <optional>
+]=])
+set(_new [=[#include <assert.h>
+#include <cstdint>
+#include <cstdlib>
+#include <limits>
+#include <optional>
+]=])
+_fsim_jsbsim_edit(_text _old _new FGTable.cpp "includes")
+set(_old [=[void AppendNumericData(Element* tableData, stringstream& buf)
+{
+  for (unsigned int i=0; i<tableData->GetNumDataLines(); ++i) {
+    const string line = tableData->GetDataLine(i);
+    if (line.find_first_not_of("0123456789.-+eE \t\n") != string::npos) {
+      XMLLogException err(tableData);
+      err << "   Illegal character found in line "
+          << tableData->GetLineNumber() + i + 1 << ": \n" << line << "\n";
+      throw err;
+    }
+    buf << line << " ";
+  }
+}
+]=])
+set(_new [=[struct TableHintSlot {
+  const void* table = nullptr;
+  unsigned int lastRow = 2u;
+  unsigned int lastCol = 2u;
+};
+
+static TableHintSlot& HintSlotFor(const void* table) noexcept
+{
+  static thread_local TableHintSlot cache[256];
+  const std::uintptr_t h = (reinterpret_cast<std::uintptr_t>(table) >> 6u) ^
+                           (reinterpret_cast<std::uintptr_t>(table) >> 14u);
+  TableHintSlot& slot = cache[h & 255u];
+  if (slot.table != table) {
+    slot.table = table;
+    slot.lastRow = 2u;
+    slot.lastCol = 2u;
+  }
+  return slot;
+}
+
+void ParseNumericData(Element* tableData, std::vector<double>& out, size_t expectedTotal)
+{
+  if (expectedTotal > out.size()) out.reserve(expectedTotal);
+  const unsigned int numLines = tableData->GetNumDataLines();
+  for (unsigned int i = 0; i < numLines; ++i) {
+    const string& line = tableData->GetDataLine(i);
+    if (line.find_first_not_of("0123456789.-+eE \t\n") != string::npos) {
+      XMLLogException err(tableData);
+      err << "   Illegal character found in line "
+          << tableData->GetLineNumber() + i + 1 << ": \n" << line << "\n";
+      throw err;
+    }
+    const char* p = line.c_str();
+    const char* end = p + line.size();
+    while (p < end) {
+      while (p < end && (*p == ' ' || *p == '\t' || *p == '\n')) ++p;
+      if (p >= end) break;
+      char* next = nullptr;
+      const double v = std::strtod(p, &next);
+      if (next == p) break;
+      out.push_back(v);
+      p = next;
+    }
+  }
+}
+]=])
+_fsim_jsbsim_edit(_text _old _new FGTable.cpp "fast numeric parser and hint cache")
+set(_old [=[  if (leafData) {
+    stringstream buf;
+    AppendNumericData(leafData, buf);
+
+    nDims = InferLeafDimension(leafData);
+
+    switch (nDims) {
+    case 1u:
+      nRows = leafData->GetNumDataLines();
+      nCols = 1u;
+      Type = tt1D;
+      // Fill unused elements with NaNs to detect illegal access.
+      Data.push_back(std::numeric_limits<double>::quiet_NaN());
+      Data.push_back(std::numeric_limits<double>::quiet_NaN());
+      *this << buf;
+      break;
+    case 2u:
+      nRows = leafData->GetNumDataLines()-1u;
+      nCols = FindNumColumns(leafData->GetDataLine(0));
+      Type = tt2D;
+      // Fill unused elements with NaNs to detect illegal access.
+      Data.push_back(std::numeric_limits<double>::quiet_NaN());
+      *this << buf;
+      break;
+    default:
+      assert(false); // Should never be called
+      break;
+    }
+  }
+]=])
+set(_new [=[  if (leafData) {
+    nDims = InferLeafDimension(leafData);
+
+    switch (nDims) {
+    case 1u:
+      nRows = leafData->GetNumDataLines();
+      nCols = 1u;
+      Type = tt1D;
+      Data.reserve(static_cast<size_t>(2u * nRows + 2u));
+      // Fill unused elements with NaNs to detect illegal access.
+      Data.push_back(std::numeric_limits<double>::quiet_NaN());
+      Data.push_back(std::numeric_limits<double>::quiet_NaN());
+      ParseNumericData(leafData, Data, static_cast<size_t>(2u * nRows + 2u));
+      break;
+    case 2u:
+      nRows = leafData->GetNumDataLines()-1u;
+      nCols = FindNumColumns(leafData->GetDataLine(0));
+      Type = tt2D;
+      Data.reserve(static_cast<size_t>(nRows + 1u) * (nCols + 1u));
+      // Fill unused elements with NaNs to detect illegal access.
+      Data.push_back(std::numeric_limits<double>::quiet_NaN());
+      ParseNumericData(leafData, Data, static_cast<size_t>(nRows + 1u) * (nCols + 1u));
+      break;
+    default:
+      assert(false); // Should never be called
+      break;
+    }
+  }
+]=])
+_fsim_jsbsim_edit(_text _old _new FGTable.cpp "leaf direct parse")
+set(_old [=[  // Search for the right breakpoint.
+  // This is a linear search, the algorithm is O(n).
+  unsigned int r = 2u;
+  while (Data[r] < outerKey) r++;
+]=])
+set(_new [=[  // flightsim patch: O(1) cached-index hint + binary search (0-ULP identical)
+  unsigned int r = 2u;
+  if (nRows > 2u && outerKey > Data[2]) {
+    TableHintSlot& slot = HintSlotFor(this);
+    const unsigned int hint = slot.lastRow;
+    if (hint >= 3u && hint <= nRows && Data[hint - 1u] < outerKey && outerKey <= Data[hint]) {
+      r = hint;
+    } else if (hint >= 2u && hint < nRows && Data[hint] < outerKey && outerKey <= Data[hint + 1u]) {
+      r = hint + 1u;
+      slot.lastRow = r;
+    } else if (hint > 3u && hint <= nRows && Data[hint - 2u] < outerKey && outerKey <= Data[hint - 1u]) {
+      r = hint - 1u;
+      slot.lastRow = r;
+    } else {
+      unsigned int lo = 3u, hi = nRows;
+      while (lo < hi) {
+        const unsigned int mid = lo + ((hi - lo) >> 1u);
+        if (Data[mid] < outerKey) lo = mid + 1u;
+        else hi = mid;
+      }
+      r = lo;
+      slot.lastRow = r;
+    }
+  }
+]=])
+_fsim_jsbsim_edit(_text _old _new FGTable.cpp "ND lookup search")
+set(_old [=[  // Search for the right breakpoint.
+  // This is a linear search, the algorithm is O(n).
+  unsigned int r = 2;
+  while (Data[2*r] < key) r++;
+]=])
+set(_new [=[  // flightsim patch: O(1) cached-index hint + binary search (0-ULP identical)
+  unsigned int r = 2u;
+  if (nRows > 2u && key > Data[4]) {
+    TableHintSlot& slot = HintSlotFor(this);
+    const unsigned int hint = slot.lastRow;
+    if (hint >= 3u && hint <= nRows && Data[2u * hint - 2u] < key && key <= Data[2u * hint]) {
+      r = hint;
+    } else if (hint >= 2u && hint < nRows && Data[2u * hint] < key && key <= Data[2u * hint + 2u]) {
+      r = hint + 1u;
+      slot.lastRow = r;
+    } else if (hint > 3u && hint <= nRows && Data[2u * hint - 4u] < key && key <= Data[2u * hint - 2u]) {
+      r = hint - 1u;
+      slot.lastRow = r;
+    } else {
+      unsigned int lo = 3u, hi = nRows;
+      while (lo < hi) {
+        const unsigned int mid = lo + ((hi - lo) >> 1u);
+        if (Data[2u * mid] < key) lo = mid + 1u;
+        else hi = mid;
+      }
+      r = lo;
+      slot.lastRow = r;
+    }
+  }
+]=])
+_fsim_jsbsim_edit(_text _old _new FGTable.cpp "1D lookup search")
+set(_old [=[  unsigned int c = 2;
+  while(Data[c] < colKey && c < nCols) c++;
+  double x0 = Data[c-1];
+  double Span = Data[c] - x0;
+  assert(Span > 0.0);
+  double cFactor = Constrain(0.0, (colKey - x0) / Span, 1.0);
+
+  if (nRows == 1) {
+    double y0 = Data[(nCols+1)+c-1];
+    return cFactor*(Data[(nCols+1)+c] - y0) + y0;
+  }
+
+  size_t r = 2;
+  while(Data[r*(nCols+1)] < rowKey && r < nRows) r++;
+  x0 = Data[(r-1)*(nCols+1)];
+  Span = Data[r*(nCols+1)] - x0;
+  assert(Span > 0.0);
+  double rFactor = Constrain(0.0, (rowKey - x0) / Span, 1.0);
+  double col1temp = rFactor*Data[r*(nCols+1)+c-1]+(1.0-rFactor)*Data[(r-1)*(nCols+1)+c-1];
+  double col2temp = rFactor*Data[r*(nCols+1)+c]+(1.0-rFactor)*Data[(r-1)*(nCols+1)+c];
+
+  return cFactor*(col2temp-col1temp)+col1temp;
+]=])
+set(_new [=[  // flightsim patch: O(1) cached-index hint + binary search (0-ULP identical)
+  TableHintSlot& slot = HintSlotFor(this);
+  unsigned int c = 2u;
+  if (nCols > 2u && colKey > Data[2]) {
+    if (colKey >= Data[nCols]) {
+      c = nCols;
+    } else {
+      const unsigned int hint = slot.lastCol;
+      if (hint >= 3u && hint <= nCols && Data[hint - 1u] < colKey && colKey <= Data[hint]) {
+        c = hint;
+      } else if (hint >= 2u && hint < nCols && Data[hint] < colKey && colKey <= Data[hint + 1u]) {
+        c = hint + 1u;
+        slot.lastCol = c;
+      } else if (hint > 3u && hint <= nCols && Data[hint - 2u] < colKey && colKey <= Data[hint - 1u]) {
+        c = hint - 1u;
+        slot.lastCol = c;
+      } else {
+        unsigned int lo = 3u, hi = nCols;
+        while (lo < hi) {
+          const unsigned int mid = lo + ((hi - lo) >> 1u);
+          if (Data[mid] < colKey) lo = mid + 1u;
+          else hi = mid;
+        }
+        c = lo;
+        slot.lastCol = c;
+      }
+    }
+  }
+  double x0 = Data[c-1];
+  double Span = Data[c] - x0;
+  assert(Span > 0.0);
+  double cFactor = Constrain(0.0, (colKey - x0) / Span, 1.0);
+
+  if (nRows == 1) {
+    double y0 = Data[(nCols+1)+c-1];
+    return cFactor*(Data[(nCols+1)+c] - y0) + y0;
+  }
+
+  const size_t stride = static_cast<size_t>(nCols) + 1u;
+  size_t r = 2u;
+  if (nRows > 2u && rowKey > Data[2u * stride]) {
+    if (rowKey >= Data[static_cast<size_t>(nRows) * stride]) {
+      r = nRows;
+    } else {
+      const unsigned int hint = slot.lastRow;
+      if (hint >= 3u && hint <= nRows &&
+          Data[static_cast<size_t>(hint - 1u) * stride] < rowKey &&
+          rowKey <= Data[static_cast<size_t>(hint) * stride]) {
+        r = hint;
+      } else if (hint >= 2u && hint < nRows &&
+                 Data[static_cast<size_t>(hint) * stride] < rowKey &&
+                 rowKey <= Data[static_cast<size_t>(hint + 1u) * stride]) {
+        r = hint + 1u;
+        slot.lastRow = static_cast<unsigned int>(r);
+      } else if (hint > 3u && hint <= nRows &&
+                 Data[static_cast<size_t>(hint - 2u) * stride] < rowKey &&
+                 rowKey <= Data[static_cast<size_t>(hint - 1u) * stride]) {
+        r = hint - 1u;
+        slot.lastRow = static_cast<unsigned int>(r);
+      } else {
+        unsigned int lo = 3u, hi = nRows;
+        while (lo < hi) {
+          const unsigned int mid = lo + ((hi - lo) >> 1u);
+          if (Data[static_cast<size_t>(mid) * stride] < rowKey) lo = mid + 1u;
+          else hi = mid;
+        }
+        r = lo;
+        slot.lastRow = static_cast<unsigned int>(r);
+      }
+    }
+  }
+  x0 = Data[(r-1)*stride];
+  Span = Data[r*stride] - x0;
+  assert(Span > 0.0);
+  double rFactor = Constrain(0.0, (rowKey - x0) / Span, 1.0);
+  double col1temp = rFactor*Data[r*stride+c-1]+(1.0-rFactor)*Data[(r-1)*stride+c-1];
+  double col2temp = rFactor*Data[r*stride+c]+(1.0-rFactor)*Data[(r-1)*stride+c];
+
+  return cFactor*(col2temp-col1temp)+col1temp;
+]=])
+_fsim_jsbsim_edit(_text _old _new FGTable.cpp "2D lookup search")
+_fsim_jsbsim_write(math/FGTable.cpp _text Math)
+target_include_directories(Math PRIVATE ${FSIM_JSBSIM_SOURCE_DIR}/src/math)

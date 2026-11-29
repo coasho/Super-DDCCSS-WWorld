@@ -42,12 +42,18 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <stdexcept>
 #include <limits>
 #include <unordered_map>
 #include <utility>
+
+namespace JSBSim {
+JSBSIM_API void FsimSetLazyAeroPreFunctions(bool lazy) noexcept;
+}
 
 namespace fsim::sim {
 
@@ -79,27 +85,106 @@ int generatedIntegrationSubsteps(const AircraftSpec& aircraft) {
             return it->second.substeps;
         }
     }
-    JSBSim::FGXMLFileRead reader;
-    auto root = reader.LoadXMLDocument(SGPath(key), false);
-    if (!root) return 1; // The ordinary loader reports the missing/invalid file.
-    auto fcs = root->FindElement("flight_control");
     int result = 1;
     bool invalid = false;
-    if (fcs) {
-        double version = 0.0, count = 1.0, rotational = 1.0;
-        for (auto property = fcs->FindElement("property"); property; property = fcs->FindNextElement("property")) {
-            if (!property->GetNumDataLines()) continue;
-            const auto name = property->GetDataLine();
-            if (name == "fsim/integration-v1/version") version = property->GetAttributeValueAsNumber("value");
-            if (name == "fsim/integration-v1/substeps") count = property->GetAttributeValueAsNumber("value");
-            if (name == "fsim/integration-v1/rotational-rate-method") rotational = property->GetAttributeValueAsNumber("value");
+    bool parsedFast = false;
+    // Fast pre-scan before falling back to full DOM parsing: avoids parsing
+    // 1.5-2.8 MB missile XMLs twice on cold load while preserving exact metadata.
+    if (!ec && fSize > 0 && fSize <= 32u * 1024u * 1024u) {
+        std::ifstream in(file, std::ios::binary);
+        if (in) {
+            std::string text(static_cast<std::size_t>(fSize), '\0');
+            if (in.read(text.data(), static_cast<std::streamsize>(fSize))) {
+                const auto marker = text.find("fsim/integration-v1/");
+                if (marker == std::string::npos) {
+                    parsedFast = true;
+                } else {
+                    // Only take the fast path if there are no XML comments around <flight_control>
+                    const auto fcStart = text.find("<flight_control");
+                    const auto fcEnd = fcStart != std::string::npos ? text.find("</flight_control>", fcStart) : std::string::npos;
+                    if (fcStart != std::string::npos && fcEnd != std::string::npos &&
+                        text.find("<!--", fcStart) >= fcEnd) {
+                        double version = 0.0, count = 1.0, rotational = 1.0;
+                        bool ok = true;
+                        std::size_t pos = fcStart;
+                        while (pos < fcEnd) {
+                            const auto p = text.find("fsim/integration-v1/", pos);
+                            if (p == std::string::npos || p >= fcEnd) break;
+                            const auto tagOpen = text.rfind('<', p);
+                            const auto tagClose = text.find('>', tagOpen);
+                            const auto valEnd = text.find("</property>", p);
+                            if (tagOpen == std::string::npos || tagOpen < fcStart || tagClose == std::string::npos ||
+                                tagClose > p || valEnd == std::string::npos || valEnd > fcEnd ||
+                                text.compare(tagOpen, 9, "<property") != 0) {
+                                ok = false;
+                                break;
+                            }
+                            const auto valAttr = text.find("value=", tagOpen);
+                            if (valAttr == std::string::npos || valAttr >= tagClose) {
+                                ok = false;
+                                break;
+                            }
+                            const char quote = text[valAttr + 6];
+                            if (quote != '"' && quote != '\'') {
+                                ok = false;
+                                break;
+                            }
+                            const auto qEnd = text.find(quote, valAttr + 7);
+                            if (qEnd == std::string::npos || qEnd >= tagClose) {
+                                ok = false;
+                                break;
+                            }
+                            const std::string numStr = text.substr(valAttr + 7, qEnd - (valAttr + 7));
+                            char* endPtr = nullptr;
+                            const double val = std::strtod(numStr.c_str(), &endPtr);
+                            if (endPtr == numStr.c_str() || !std::isfinite(val)) {
+                                ok = false;
+                                break;
+                            }
+                            std::string name = text.substr(tagClose + 1, valEnd - (tagClose + 1));
+                            while (!name.empty() && (name.front() == ' ' || name.front() == '\t' || name.front() == '\r' || name.front() == '\n')) name.erase(name.begin());
+                            while (!name.empty() && (name.back() == ' ' || name.back() == '\t' || name.back() == '\r' || name.back() == '\n')) name.pop_back();
+                            if (name == "fsim/integration-v1/version") version = val;
+                            else if (name == "fsim/integration-v1/substeps") count = val;
+                            else if (name == "fsim/integration-v1/rotational-rate-method") rotational = val;
+                            pos = valEnd + 11;
+                        }
+                        if (ok) {
+                            if (version != 0.0 || count != 1.0) {
+                                if ((version != 1.0 && version != 2.0) || !std::isfinite(count) || count < 1.0 || count > 4096.0 || count != std::floor(count) ||
+                                    (version == 2.0 && rotational != 4.0))
+                                    invalid = true;
+                                else
+                                    result = static_cast<int>(count);
+                            }
+                            parsedFast = true;
+                        }
+                    }
+                }
+            }
         }
-        if (version != 0.0 || count != 1.0) {
-            if ((version != 1.0 && version != 2.0) || !std::isfinite(count) || count < 1.0 || count > 4096.0 || count != std::floor(count) ||
-                (version == 2.0 && rotational != 4.0))
-                invalid = true;
-            else
-                result = static_cast<int>(count);
+    }
+    if (!parsedFast) {
+        JSBSim::FGXMLFileRead reader;
+        auto root = reader.LoadXMLDocument(SGPath(key), false);
+        if (!root) return 1; // The ordinary loader reports the missing/invalid file.
+        auto fcs = root->FindElement("flight_control");
+        if (fcs) {
+            double version = 0.0, count = 1.0, rotational = 1.0;
+            for (auto property = fcs->FindElement("property"); property; property = fcs->FindNextElement("property")) {
+                if (!property->GetNumDataLines()) continue;
+                const auto name = property->GetDataLine();
+                if (name == "fsim/integration-v1/version") version = property->GetAttributeValueAsNumber("value");
+                if (name == "fsim/integration-v1/substeps") count = property->GetAttributeValueAsNumber("value");
+                if (name == "fsim/integration-v1/rotational-rate-method") rotational = property->GetAttributeValueAsNumber("value");
+            }
+            if (version != 0.0 || count != 1.0) {
+                if ((version != 1.0 && version != 2.0) || !std::isfinite(count) || count < 1.0 || count > 4096.0 || count != std::floor(count) ||
+                    (version == 2.0 && rotational != 4.0))
+                    invalid = true;
+                else
+                    result = static_cast<int>(count);
+            }
         }
     }
     if (!ec) {
@@ -1235,6 +1320,11 @@ void JsbsimModel::step(const ControlInputs& in) {
     // internal step is constant for the model, including reset and coast.
     const int substeps = std::max(1, static_cast<int>(std::llround(dt_ / fdm_->GetDeltaT())));
     contactLoad_ = {};
+    const auto observer = nativeStepObserverV1;
+    const bool observed = observer.model == this && observer.observe != nullptr;
+    struct LazyAeroGuard {
+        ~LazyAeroGuard() { JSBSim::FsimSetLazyAeroPreFunctions(false); }
+    } lazyGuard;
     for (int substep = 0; substep < substeps; ++substep) {
         const bool wasContact=structuralContact_;
         if(!advancePassivePlantV1()) {
@@ -1242,9 +1332,14 @@ void JsbsimModel::step(const ControlInputs& in) {
             LOG_ERROR("sim") << "invalid native passive-plant state at step " << stepCount_;
             return;
         }
+        // On internal substeps (0 .. substeps-2) when no external step observer
+        // inspects control derivatives mid-tick, evaluate aerodynamics PreFunctions
+        // lazily on first read. Every force/moment dependency is still computed
+        // bit-exact, while unused control/operating-point lookup tables run only
+        // on the final substep before returning to World.
+        JSBSim::FsimSetLazyAeroPreFunctions(substep + 1 < substeps && !observed);
         fdm_->Run();
-        const auto observer=nativeStepObserverV1;
-        if(observer.model==this && observer.observe)
+        if(observed)
             observer.observe(observer.context,static_cast<unsigned>(substep+1),static_cast<unsigned>(substeps));
         if (substep == 0) ++stepCount_;
         const auto ground = fdm_->GetGroundReactions();
