@@ -115,6 +115,23 @@ MissionGui::MissionGui(std::shared_ptr<ViewerControls> controls)
     : controls_(std::move(controls)), record_(std::make_unique<ipc::MissionRecord>()),
       fusion_(std::make_unique<ipc::FusionRecordV1>()) {}
 
+void MissionGui::reset() {
+    valid_ = false;
+    fusionValid_ = false;
+    mirrored_ = false;
+    replayMode_ = false;
+    supportsRadar_ = false;
+    hasOwnState_ = false;
+    ownState_ = sim::VehicleState{};
+    slot_ = -1;
+    name_.clear();
+    type_.clear();
+    simTime_ = 0.0;
+    if (record_) record_ = std::make_unique<ipc::MissionRecord>();
+    if (fusion_) *fusion_ = ipc::FusionRecordV1{};
+    cacheFocusedTactical(nullptr, -1);
+}
+
 void MissionGui::cacheFocusedTactical(const ipc::TacticalOverlayFrameV1* tactical, int slot) {
     focusedRadars_.clear();
     ownJammers_.clear();

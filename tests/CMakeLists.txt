@@ -1343,3 +1343,19 @@ add_dependencies(fsim_tactical_overlays_test fsim_m03_native_runtime)
 fsim_set_warnings(fsim_tactical_overlays_test)
 add_test(NAME tactical_overlays COMMAND fsim_tactical_overlays_test)
 set_tests_properties(tactical_overlays PROPERTIES LABELS "vis-m14;tactical-overlays;emso;native-engagement" TIMEOUT 300 RUN_SERIAL TRUE)
+
+# Viewer modular session sources, single ResetCoordinator, CameraDirector, TacticalHudBuilder, and Live-vs-Replay seeker parity.
+if(TARGET flightsim-viewer)
+    add_executable(fsim_viewer_session_test
+        visualization/test_viewer_session.cpp
+        ${CMAKE_SOURCE_DIR}/src/applications/viewer/ReplaySessionSource.cpp
+        ${CMAKE_SOURCE_DIR}/src/applications/viewer/LiveMirrorSessionSource.cpp
+        ${CMAKE_SOURCE_DIR}/src/applications/viewer/CameraDirector.cpp
+        ${CMAKE_SOURCE_DIR}/src/applications/viewer/TacticalHudBuilder.cpp)
+    target_include_directories(fsim_viewer_session_test PRIVATE $<TARGET_PROPERTY:flightsim-viewer,FSIM_INCLUDE_VIEW>)
+    target_link_libraries(fsim_viewer_session_test PRIVATE fsim::ui fsim::world fsim::render fsim::ipc fsim::io fsim::core fsim::platform Catch2::Catch2WithMain)
+    fsim_set_warnings(fsim_viewer_session_test)
+    fsim_relax_third_party_warnings(fsim_viewer_session_test)
+    add_test(NAME viewer_session COMMAND fsim_viewer_session_test)
+    set_tests_properties(viewer_session PROPERTIES LABELS "render;viewer;parity" TIMEOUT 60 RUN_SERIAL TRUE)
+endif()

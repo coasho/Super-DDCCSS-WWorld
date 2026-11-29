@@ -52,6 +52,9 @@ public:
                       const std::string& type,
                       double simTime);
 
+    /// Clear cached live/replay mission, fusion, and focused-tactical state on session reset.
+    void reset();
+
     /// Whether a vehicle type string represents an aircraft carrying a cockpit radar display.
     static bool supportsAirborneRadar(const std::string& aircraftType) noexcept;
 

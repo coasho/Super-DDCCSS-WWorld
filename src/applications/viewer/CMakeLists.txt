@@ -1,12 +1,26 @@
 # flightsim-viewer.exe: the live/replay viewer (ARCH-06; design 9.1, 9.7, 9.10) - it attaches to a published world or
 # plays a recording and draws read-only frames. Its `--demo` command line launches the demo publisher (flightsim-demo,
 # applications/demo; ARCH-08) beside it and attaches to its world, driving its simulation thread through the demo
-# control block (DemoLink): the viewer links no simulation or demo code. The control levels' names in the vehicle
-# list come from the world stream's contract (WorldLayout.h, controlLevelName), not the control module.
+# control block (DemoLink): the viewer links no simulation or demo code.
 add_executable(flightsim-viewer
     main.cpp
     DemoLink.h
     DemoLink.cpp
+    SessionSnapshot.h
+    SessionSource.h
+    ViewerResetCoordinator.h
+    ReplaySessionSource.h
+    ReplaySessionSource.cpp
+    LiveMirrorSessionSource.h
+    LiveMirrorSessionSource.cpp
+    DemoSessionSource.h
+    DemoSessionSource.cpp
+    CameraDirector.h
+    CameraDirector.cpp
+    TacticalHudBuilder.h
+    TacticalHudBuilder.cpp
+    ViewerTelemetry.h
+    ViewerTelemetry.cpp
     StrikeCapture.h)
 fsim_include_view(flightsim-viewer)
 target_link_libraries(flightsim-viewer PRIVATE fsim::ui fsim::world fsim::render fsim::ipc fsim::io fsim::core
