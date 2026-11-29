@@ -1623,7 +1623,7 @@ int main(int argc, char** argv) {
                 const double activeCloudBaseM = clouds.shown() ? clouds.weather().baseM : 1500.0;
                 tacticalVolumes.update(tactMask, frame.tacticalFrame, frame.drawnStates, visibleAlive, tactSides, selected,
                                        projMat, viewer.lookAt()->eye, ext.width, ext.height, light, frame.renderTime,
-                                       wallSec, sunDir, activeCloudBaseM);
+                                       wallSec, sunDir, activeCloudBaseM, camFwd);
                 const bool tactActive = tacticalVolumes.lastVertexCount() > 0;
                 if (tactActive) viewer.setSceneCopied(true);
                 viewer.setSceneDepthCopied(flow->active() || debris.trailQuadCount() > 0 || combatParticles.active() || tactActive);

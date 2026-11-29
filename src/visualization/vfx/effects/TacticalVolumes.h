@@ -71,11 +71,13 @@ public:
                 double simTime,
                 double wallTime,
                 const vsg::dvec3& sunDirEcef = vsg::dvec3(0.0, 0.0, 0.0),
-                double cloudBaseM = 1500.0);
+                double cloudBaseM = 1500.0,
+                const vsg::dvec3& camFwdEcef = vsg::dvec3(0.0, 0.0, 0.0));
 
     std::uint32_t lastVertexCount() const noexcept { return lastVertexCount_; }
 
 private:
+    bool clipSegmentNearPlane(vsg::dvec3& a, vsg::dvec3& b, float& r0, float& r1) const noexcept;
     void pushVert(const vsg::dvec3& worldEcef, float rNorm,
                   const vsg::dvec3& normalEcef, float uCoord,
                   const vsg::vec4& color, const vsg::vec4& params) noexcept;
@@ -92,7 +94,7 @@ private:
                         const vsg::vec4& color, float style, float aux1, float aux2) noexcept;
     void pushRingRibbon(const vsg::dvec3& center, const vsg::dvec3& axisU, const vsg::dvec3& axisV,
                         double radiusU, double radiusV, double halfWidthM, int segments,
-                        const vsg::vec4& color, float dashFreq, float dashSpeed) noexcept;
+                        const vsg::vec4& color, float dashFreq, float lineRole = 1.0f) noexcept;
 
     void emitRadars(const ipc::TacticalOverlayFrameV1& frame, Span<const sim::VehicleState> states,
                     const std::vector<unsigned char>& alive, const std::vector<Side>& sides, int selectedSlot);
@@ -108,6 +110,8 @@ private:
     bool valid_ = false;
     bool built_ = false;
     vsg::dvec3 eyeEcef_{0.0, 0.0, 0.0};
+    vsg::dvec3 camFwdEcef_{0.0, 0.0, 0.0};
+    bool hasCamFwd_ = false;
 
     vsg::ref_ptr<vsg::Group> root_;
     vsg::ref_ptr<vsg::Switch> switch_;
