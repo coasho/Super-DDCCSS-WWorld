@@ -136,7 +136,10 @@ void main() {
 
     vec2 seedOff = vec2(fract(seed * 19.73) * 31.0, fract(seed * 41.29) * 31.0);
     float r = sqrt(r2);
-    float n = fbm3(v_uv * 2.6 + seedOff);
+    // Soft shock mist / rotor downwash veils use 2-octave noise to avoid 4K close-up fillrate spikes.
+    float n = (kind > 4.5)
+        ? (0.62 * snoise(v_uv * 2.4 + seedOff) + 0.38 * snoise(v_uv * 4.9 + seedOff * 1.7 + vec2(5.71, 11.37)))
+        : fbm3(v_uv * 2.6 + seedOff);
     float puff = smoothstep(0.96, 0.16, r + (n - 0.5) * 0.42);
     if (puff < 1e-3) discard;
 

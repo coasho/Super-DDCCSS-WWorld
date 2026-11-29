@@ -2679,10 +2679,10 @@ ms::Reason World::loadStore(std::uint32_t id, std::uint16_t payload, int station
     if(r==ms::Reason::None)for(const auto& installed:e->ms.stores())
         if(installed.payload==payload&&installed.station==station) {
             e->onRailSeekers.erase(installed.index);
-            if (options_.publish) {
+            if (pool_->workers() > 1u) {
                 if (const auto* card = e->ms.storeCard(installed.index); card && !card->model.empty()) {
                     std::string fam, ac;
-                    if (parseType(card->model, fam, ac) && fam == "jsbsim") requestStandbyModels(ac, 8u);
+                    if (parseType(card->model, fam, ac) && fam == "jsbsim") requestStandbyModels(ac, options_.publish ? 8u : 1u);
                 }
             }
         }
@@ -2696,11 +2696,11 @@ ms::Reason World::loadLoadout(std::uint32_t id, const std::string& loadout) {
     const ms::Reason r = e->ms.loadLoadout(loadout, weightRoomKg(*e));
     if(r==ms::Reason::None) {
         e->onRailSeekers.clear();
-        if (options_.publish) {
+        if (pool_->workers() > 1u) {
             for (const auto& installed : e->ms.stores()) {
                 if (const auto* card = e->ms.storeCard(installed.index); card && !card->model.empty()) {
                     std::string fam, ac;
-                    if (parseType(card->model, fam, ac) && fam == "jsbsim") requestStandbyModels(ac, 8u);
+                    if (parseType(card->model, fam, ac) && fam == "jsbsim") requestStandbyModels(ac, options_.publish ? 8u : 1u);
                 }
             }
         }

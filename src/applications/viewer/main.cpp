@@ -1489,9 +1489,8 @@ int main(int argc, char** argv) {
     bool deathGlideActive = false;
     bool deathGlideSawDebris = false;
     bool lastFollowedWasRocket = false;
-    bool explosionHoldPending = false;
-    int explosionHoldSlot = -1;
-    double explosionHoldClockS = 0.0;
+    int prevCameraTargetSlot = -1;
+    std::uint32_t prevCameraTargetId = 0;
     std::uint32_t lastFollowedVehicleId = 0;
     vsg::dvec3 lastLiveVelEcef(0.0, 0.0, 0.0);
     double deathClockS = 0.0;
@@ -1547,8 +1546,10 @@ int main(int argc, char** argv) {
                 deathGlideActive = false;
                 deathGlideSawDebris = false;
                 lastFollowedWasRocket = false;
-                explosionHoldPending = false;
                 lastFollowedVehicleId = 0;
+                prevCameraTargetSlot = -1;
+                prevCameraTargetId = 0;
+                camera->cancelVehicleTransition();
                 debris.clear();
                 combatParticles.clear();
                 recentDetonations.clear();
@@ -1568,8 +1569,10 @@ int main(int argc, char** argv) {
                 deathGlideActive = false;
                 deathGlideSawDebris = false;
                 lastFollowedWasRocket = false;
-                explosionHoldPending = false;
                 lastFollowedVehicleId = 0;
+                prevCameraTargetSlot = -1;
+                prevCameraTargetId = 0;
+                camera->cancelVehicleTransition();
                 debris.clear();
                 combatParticles.clear();
                 recentDetonations.clear();
@@ -1675,8 +1678,10 @@ int main(int argc, char** argv) {
                     debris.clear();
                     combatParticles.clear();
                     recentDetonations.clear();
-                    explosionHoldPending = false;
                     lastFollowedWasRocket = false;
+                    prevCameraTargetSlot = -1;
+                    prevCameraTargetId = 0;
+                    camera->cancelVehicleTransition();
                     std::fill(hasLastLivePos.begin(), hasLastLivePos.end(), 0);
                     cameraPreview->detach();
                     batch = nullptr;
@@ -1767,11 +1772,37 @@ int main(int argc, char** argv) {
                 }
                 // The world's process asked viewers to follow a vehicle (World::focusViewer): followed once, as a tab
                 // to it would be; the user's own choice stands after it. Not in the table yet: looked for again next frame.
+                const auto isWeaponSlotRow = [&](std::size_t idx, const std::string& typeStr) -> bool {
+                    if (idx < slots && !visuals.shape(idx).rockets.empty()) return true;
+                    std::string tLo = typeStr;
+                    for (char& ch : tLo) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    return tLo.find("aim") != std::string::npos || tLo.find("pl1") != std::string::npos ||
+                           tLo.find("pl8") != std::string::npos || tLo.find("r77") != std::string::npos ||
+                           tLo.find("r73") != std::string::npos || tLo.find("r60") != std::string::npos ||
+                           tLo.find("r27") != std::string::npos || tLo.find("r37") != std::string::npos ||
+                           tLo.find("mica") != std::string::npos || tLo.find("magic") != std::string::npos ||
+                           tLo.find("meteor") != std::string::npos || tLo.find("irist") != std::string::npos ||
+                           tLo.find("asraam") != std::string::npos || tLo.find("super530") != std::string::npos ||
+                           tLo.find("mk8") != std::string::npos || tLo.find("gbu") != std::string::npos ||
+                           tLo.find("agm") != std::string::npos || tLo.find("missile") != std::string::npos;
+                };
                 if (const std::uint32_t seq = mirror.focusSequence(); seq != focusSeen) {
                     const std::uint32_t id = mirror.focusVehicle();
                     const auto& table = mirror.vehicles();
                     for (std::size_t i = 0; i < slots && i < table.size(); ++i) {
                         if (!table[i].alive || table[i].id != id) continue;
+                        const bool reqIsWeapon = isWeaponSlotRow(i, table[i].type);
+                        const bool followWeaponOn = controls->followLaunchedWeapon.load(std::memory_order_relaxed);
+                        const int curSel = controls->selectedVehicle.load(std::memory_order_relaxed);
+                        const bool onLiveAircraft =
+                            hadFollowedVehicle && curSel >= 0 && static_cast<std::size_t>(curSel) < slots &&
+                            static_cast<std::size_t>(curSel) < table.size() && table[static_cast<std::size_t>(curSel)].alive &&
+                            !isWeaponSlotRow(static_cast<std::size_t>(curSel), table[static_cast<std::size_t>(curSel)].type);
+                        if (!followWeaponOn && reqIsWeapon && onLiveAircraft) {
+                            // User opted to stay with the launching aircraft rather than switching to launched missiles.
+                            focusSeen = seq;
+                            break;
+                        }
                         controls->selectedVehicle.store(static_cast<int>(i), std::memory_order_relaxed);
                         if (controls->cameraMode.load(std::memory_order_relaxed) == 3) // (free: follow it)
                             controls->cameraMode.store(0, std::memory_order_relaxed);
@@ -1834,8 +1865,10 @@ int main(int argc, char** argv) {
                     debris.clear();
                     combatParticles.clear();
                     recentDetonations.clear();
-                    explosionHoldPending = false;
                     lastFollowedWasRocket = false;
+                    prevCameraTargetSlot = -1;
+                    prevCameraTargetId = 0;
+                    camera->cancelVehicleTransition();
                     std::fill(hasLastLivePos.begin(), hasLastLivePos.end(), 0);
                     cameraPreview->detach();
                     batch = nullptr;
@@ -1959,6 +1992,7 @@ int main(int argc, char** argv) {
         const auto camMode = static_cast<world::CameraController::Mode>(
             std::clamp(controls->cameraMode.load(std::memory_order_relaxed), 0, world::CameraController::kModeCount - 1));
         camera->setMode(camMode);
+        camera->setAlignWithNose(controls->alignCameraWithNose.load(std::memory_order_relaxed));
         if (const double z = controls->cameraZoom.exchange(1.0); z != 1.0) camera->zoom(z);
         if (controls->cameraReset.exchange(false)) camera->resetView();
         const sim::VehicleState* target = (batch && anyAlive && selected >= 0)
@@ -1996,14 +2030,24 @@ int main(int argc, char** argv) {
             }
             return nullptr;
         };
-        const auto explosionFrameDistanceM = [](double amountKg) {
-            return std::clamp(80.0 + 4.5 * std::sqrt(std::max(amountKg, 1.0)), 90.0, 130.0);
-        };
         if (target) {
+            if (selected >= 0 && static_cast<std::size_t>(selected) < slots) {
+                const std::uint32_t curId = visualVehicleSeen[static_cast<std::size_t>(selected)];
+                const bool switchedVehicle = prevCameraTargetSlot >= 0 &&
+                    (selected != prevCameraTargetSlot || (curId != 0 && prevCameraTargetId != 0 && curId != prevCameraTargetId));
+                if (switchedVehicle && !strikeCapture &&
+                    (camMode == world::CameraController::Mode::Chase || camMode == world::CameraController::Mode::Orbit)) {
+                    const vsg::dvec3 dstPos(target->positionEcef[0], target->positionEcef[1], target->positionEcef[2]);
+                    if (vsg::length(dstPos - viewer.lookAt()->center) < 60000.0) {
+                        camera->beginVehicleTransition(0.65);
+                    }
+                }
+                prevCameraTargetSlot = selected;
+                prevCameraTargetId = curId;
+            }
             cameraHeldAfterDeath = false;
             deathGlideActive = false;
             deathGlideSawDebris = false;
-            explosionHoldPending = false;
             lastFollowedWasRocket = (selected >= 0 && !visuals.shape(static_cast<std::size_t>(selected)).rockets.empty());
             if (selected >= 0 && static_cast<std::size_t>(selected) < slots) {
                 const vsg::dvec3 tp(target->positionEcef[0], target->positionEcef[1], target->positionEcef[2]);
@@ -2021,7 +2065,6 @@ int main(int argc, char** argv) {
         } else if (targetPosePending) {
             // Newly spawned vehicle slot has not published its first valid ECEF pose yet; hold camera cleanly until next frame.
             deathGlideActive = false;
-            explosionHoldPending = false;
         } else if (camera->hasTarget()) {
             cameraHeldAfterDeath = true;
             deathGlideSawDebris = false;
@@ -2033,34 +2076,11 @@ int main(int argc, char** argv) {
                                            : nullptr;
             const RecentDetonation* det = findRecentDetonation(lastSelectedSlot, debrisClock, refPos);
             if (lastFollowedWasRocket || (det != nullptr && lastSelectedSlot >= 0 && det->slot == static_cast<std::uint32_t>(lastSelectedSlot))) {
-                // Missile/ordnance detonation: freeze immediately at the exact explosion point with zero forward overshoot
-                // and smoothly widen chase distance so the entire fireball and struck target stay framed.
+                // Missile/ordnance detonation: freeze strictly in place at the exact impact frame
+                // (no focus teleport/shift toward the blast centre and no forced zoom-out).
                 deathGlideActive = false;
-                if (det != nullptr) {
-                    camera->holdAtExplosion(det->posEcef, explosionFrameDistanceM(det->amountKg));
-                    explosionHoldPending = false;
-                } else {
-                    camera->holdAtExplosion(refPos ? *refPos : camera->focus(), 95.0);
-                    explosionHoldPending = true;
-                    explosionHoldSlot = lastSelectedSlot;
-                    explosionHoldClockS = debrisClock;
-                }
             } else {
                 deathGlideActive = (lastFollowedVehicleId != 0);
-                explosionHoldPending = false;
-            }
-        } else if (explosionHoldPending) {
-            if (std::abs(debrisClock - explosionHoldClockS) > 0.6) {
-                explosionHoldPending = false;
-            } else {
-                const vsg::dvec3* refPos = (explosionHoldSlot >= 0 && static_cast<std::size_t>(explosionHoldSlot) < slots &&
-                                            hasLastLivePos[static_cast<std::size_t>(explosionHoldSlot)])
-                                               ? &lastLivePosEcef[static_cast<std::size_t>(explosionHoldSlot)]
-                                               : nullptr;
-                if (const RecentDetonation* det = findRecentDetonation(explosionHoldSlot, debrisClock, refPos)) {
-                    camera->holdAtExplosion(det->posEcef, explosionFrameDistanceM(det->amountKg));
-                    explosionHoldPending = false;
-                }
             }
         } else if (!cameraHeldAfterDeath) {
             const int holdSlot = (lastSelectedSlot >= 0 && static_cast<std::size_t>(lastSelectedSlot) < slots &&
@@ -2418,9 +2438,9 @@ int main(int argc, char** argv) {
                 }
             }
 
-            // Apply strict Fog-of-War visibility to artificial flight-path trail ribbons (never leak undetected enemies).
+            // Yellow artificial trajectory ribbons disabled in Viewer (deferred for future dedicated path styling).
             for (std::size_t i = 0; i < slots; ++i) {
-                trails.setSlotVisible(i, i < knownTrailSlots.size() && knownTrailSlots[i] != 0u);
+                trails.setSlotVisible(i, false);
             }
             gui->setLabels(std::move(labels));
         }

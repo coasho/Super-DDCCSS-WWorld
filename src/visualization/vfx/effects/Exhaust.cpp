@@ -358,7 +358,7 @@ const float STEP_SAFETY = 0.8, DITHER_SCALE = 37.0, GAUSSIAN_DEPTH = 2.13, PLUME
 const float SAMPLES_PER_CELL = 5.0, SAMPLES_ACROSS_CORE = 4.0, SHOCK_TRAIN_LENGTHS = 3.0;
 const float TURBINE_DEPTH = 2.0, PIPE_GLOW_LIP = 0.55, PIPE_GLOW = 0.8;
 const float PIPE_EMISSIVITY = 0.85; // (oxidised nickel alloy, the turbine's coated blades)
-const int NEAR_STEPS = 64, MID_STEPS = 24;
+const int NEAR_STEPS = 48, MID_STEPS = 20;
 
 // the jet, as the CPU worked it out (Exhaust::set)
 float radius, coreLength, reach, velocity, temperature, afterburning, shockHeat, shockLength, spacing, firstDisk;
@@ -438,7 +438,33 @@ float plumeNoise(vec3 x) {
     return mix(mix(mix(plumeHash(c), plumeHash(c + vec3(1, 0, 0)), e.x), mix(plumeHash(c + vec3(0, 1, 0)), plumeHash(c + vec3(1, 1, 0)), e.x), e.y),
                mix(mix(plumeHash(c + vec3(0, 0, 1)), plumeHash(c + vec3(1, 0, 1)), e.x), mix(plumeHash(c + vec3(0, 1, 1)), plumeHash(c + vec3(1, 1, 1)), e.x), e.y), e.z);
 }
-float turbulenceNoise(vec3 p) { return plumeNoise(p) * 0.65 + plumeNoise(p * 2.17 + vec3(5.3, 1.7, 9.1)) * 0.35; }
+// Exact analytical value + gradient of trilinear cubic-Hermite lattice noise (8 hashes instead of 3x finite differences).
+vec4 plumeNoiseGrad(vec3 x) {
+    vec3 c = floor(x), o = fract(x), e = o * o * (3.0 - 2.0 * o), de = 6.0 * o * (1.0 - o);
+    float h000 = plumeHash(c),                 h100 = plumeHash(c + vec3(1, 0, 0));
+    float h010 = plumeHash(c + vec3(0, 1, 0)), h110 = plumeHash(c + vec3(1, 1, 0));
+    float h001 = plumeHash(c + vec3(0, 0, 1)), h101 = plumeHash(c + vec3(1, 0, 1));
+    float h011 = plumeHash(c + vec3(0, 1, 1)), h111 = plumeHash(c + vec3(1, 1, 1));
+    float k0 = h000;
+    float k1 = h100 - h000;
+    float k2 = h010 - h000;
+    float k3 = h001 - h000;
+    float k4 = h000 - h100 - h010 + h110;
+    float k5 = h000 - h010 - h001 + h011;
+    float k6 = h000 - h100 - h001 + h101;
+    float k7 = -h000 + h100 + h010 - h110 + h001 - h101 - h011 + h111;
+    float val = k0 + k1 * e.x + k2 * e.y + k3 * e.z + k4 * e.x * e.y + k5 * e.y * e.z + k6 * e.z * e.x + k7 * e.x * e.y * e.z;
+    vec3 grad = de * vec3(k1 + k4 * e.y + k6 * e.z + k7 * e.y * e.z,
+                          k2 + k5 * e.z + k4 * e.x + k7 * e.z * e.x,
+                          k3 + k6 * e.x + k5 * e.y + k7 * e.x * e.y);
+    return vec4(val, grad);
+}
+vec4 turbulenceNoiseGrad(vec3 p) {
+    vec4 g0 = plumeNoiseGrad(p);
+    vec4 g1 = plumeNoiseGrad(p * 2.17 + vec3(5.3, 1.7, 9.1));
+    // Weight the second octave's gradient at 1.35 to match the physical eddy-scale shimmer RMS without finite-diff aliasing.
+    return vec4(g0.x * 0.65 + g1.x * 0.35, g0.yzw * 0.65 + g1.yzw * (0.35 * 1.35));
+}
 vec2 wander(float along, float s) {
     float c = floor(along), o = fract(along), e = o * o * (3.0 - 2.0 * o);
     return vec2(mix(plumeHash(vec3(c, s, 0.0)), plumeHash(vec3(c + 1.0, s, 0.0)), e),
@@ -507,7 +533,8 @@ float boundCoarse(vec3 p) {
 }
 
 // what the plume is at a point (plume_field): its temperature, how much of it is exhaust, its extinction and emission
-void plumeField(Fr f, vec2 footprint, bool turbulent, float time, out float T, out float mixture, out vec3 extinction, out vec3 emission) {
+void plumeField(Fr f, vec2 footprint, bool turbulent, float time, out float T, out float mixture, out vec3 extinction, out vec3 emission,
+                out vec2 eddyGrad, out bool hasEddyGrad) {
     float displaced = f.radial;
     float coreRadius = radius * (1.0 - f.core);
     float shearWidth = max(f.hw - coreRadius, radius * 0.04);
@@ -515,11 +542,16 @@ void plumeField(Fr f, vec2 footprint, bool turbulent, float time, out float T, o
     bool reachesLayer = f.radial + push > coreRadius && f.radial - push < coreRadius + shearWidth * 3.0;
     float eddy = f.layer * 0.3 + radius * 0.03;
     float blur = smoothstep(0.35, 1.2, footprint.x / eddy);
+    eddyGrad = vec2(0.0);
+    hasEddyGrad = false;
     if (turbulent && reachesLayer && blur < 1.0) {
         float along = (f.station - time * velocity * 0.6) / streaked(eddy * EDDY_STRETCH, f.speed);
         vec3 flow = vec3(along, f.lateral / eddy) + seed;
-        float eddies = mix(turbulenceNoise(flow), 0.5, blur);
+        vec4 tg = turbulenceNoiseGrad(flow);
+        float eddies = mix(tg.x, 0.5, blur);
         displaced += (eddies - 0.5) * 2.0 * turbulence * f.layer * EDDY_REACH;
+        eddyGrad = tg.zw / eddy;
+        hasEddyGrad = true;
     }
     float intoLayer = max(displaced - coreRadius, 0.0) / shearWidth;
     float shape = exp2(-intoLayer * intoLayer);
@@ -616,7 +648,7 @@ vec4 marchFlame(int which, vec3 origin, vec3 dir, float tier, float budgetIn, ve
     float segOut = min(min(t1, (-cb + croot) / ca), max(xlo, xhi));
     float segLength = cdisc > 0.0 ? max(segOut - segIn, 0.0) : 0.0;
     float fineSteps = farTier ? 0.0 : min(ceil(max(segLength * axial / sp * SAMPLES_PER_CELL, segLength / cylinder * SAMPLES_ACROSS_CORE * 0.5)),
-                                         float(NEAR_STEPS) * 2.0);
+                                         float(NEAR_STEPS));
     bool hasFine = fineSteps > 0.0;
     float fineStride = min(stride, segLength / max(fineSteps, 1.0));
     int budget = steps + int(fineSteps) + 2;
@@ -655,7 +687,9 @@ vec4 marchFlame(int which, vec3 origin, vec3 dir, float tier, float budgetIn, ve
         }
         float T, mixture;
         vec3 ext, em;
-        plumeField(f, footprint, turbulent, time, T, mixture, ext, em);
+        vec2 eddyGrad;
+        bool hasEddyGrad;
+        plumeField(f, footprint, turbulent, time, T, mixture, ext, em, eddyGrad, hasEddyGrad);
         if (mixture > 0.003 && T > ambient + 1.0 && ambientDensity > 0.0) {
             // the lens: grad rho = -rho_a T_a / T^2 grad T, T falling across the mixing layer as the field's profile has it
             float coreRadius = radius * (1.0 - f.core);
@@ -664,21 +698,17 @@ vec4 marchFlame(int which, vec3 origin, vec3 dir, float tier, float budgetIn, ve
             vec2 outward = length(f.lateral) > 1e-4 ? normalize(f.lateral) : vec2(0.0);
             float dTdr = -(T - ambient) * 1.3863 * into / shearWidth;
             vec3 grad = vec3(0.0, outward * (-ambientDensity * ambient / (T * T) * dTdr));
-            // the shimmer: the eddies the flame's turbulence is drawn with, their density's fluctuation, carried down the
-            // jet. A step longer than an eddy - as long, along the ray, as the eddies are drawn: streaked down the jet,
-            // round across it - crosses here / ell of them, their turns adding as a random walk: the turn the step takes
-            // is one eddy's gradient times sqrt(ell here), not times here - and not left out, as it was when the steps
-            // were coarser than the eddies (nearly always: the march takes a few steps across the jet), when the hot gas
-            // only bent the scene behind it, still, and an engine at low power showed nothing. (Seen up the jet from
-            // astern, a ray runs along an eddy's whole streaked length: one eddy, not as many as round ones would be)
+            // the shimmer: reuse the analytical gradient already computed in plumeField, or evaluate one analytical octave
+            // instead of 3 finite-difference turbulenceNoise lookups (cuts heat-haze hashes from 48/step to 0-8/step).
             float eddy = f.layer * 0.3 + radius * 0.03;
             float eddyLength = streaked(eddy * EDDY_STRETCH, f.speed);
             float ell = 1.0 / max(length(vec2(dir.x / eddyLength, length(dir.yz) / eddy)), EPS);
-            float along = (f.station - time * velocity * 0.6) / eddyLength;
-            vec3 q = vec3(along, f.lateral / eddy) + seed;
-            const float h = 0.3;
-            float n0 = turbulenceNoise(q);
-            vec2 dN = vec2(turbulenceNoise(q + vec3(0.0, h, 0.0)) - n0, turbulenceNoise(q + vec3(0.0, 0.0, h)) - n0) / (h * eddy);
+            vec2 dN = eddyGrad;
+            if (!hasEddyGrad) {
+                float along = (f.station - time * velocity * 0.6) / eddyLength;
+                vec3 q = vec3(along, f.lateral / eddy) + seed;
+                dN = plumeNoiseGrad(q).zw * (0.85 / eddy);
+            }
             float deficit = ambientDensity * (1.0 - ambient / T);
             vec3 shimmer = vec3(0.0, dN * (2.0 * SIGMA_T * deficit)) * (GLADSTONE_DALE * HAZE_SHOWN);
             grad *= GLADSTONE_DALE;

@@ -10,6 +10,8 @@ namespace fsim::ui {
 /// Persistent user UI & scene preferences saved across flightsim-viewer sessions.
 struct ViewerPrefs {
     int cameraMode = 1; ///< world::CameraController::Mode (default Orbit)
+    bool alignCameraWithNose = false;
+    bool followLaunchedWeapon = true;
     std::uint32_t tacticalOverlayMask = 0u;
     bool clearCloudsAboveEntities = false;
     int workspacePreset = static_cast<int>(WorkspacePreset::AirRadar);

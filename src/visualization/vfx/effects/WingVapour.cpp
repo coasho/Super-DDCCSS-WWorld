@@ -173,7 +173,7 @@ using Points = Table<vsg::dvec3, kTrailPoints>;
 
 // --- the march (vapor-material.ts) and the look (types.ts) -----------------------------------------------------------
 constexpr double kDropletRadiusM = 1e-6, kAnisotropy = 0.75, kEddyM = 0.6, kShutterS = 1.0 / 60.0;
-constexpr int kMaxSteps = 160;
+constexpr int kMaxSteps = 96;
 // the budget (wing-vapor-core.ts): under DETAIL_HEIGHT of the screen's height the moisture's patches are dropped.
 // (fsim: theirs also coarsened the steps past a share of the screen, up to three times; the pass's budget of rays
 // holds the cost here, and coarse steps across the thin layer over a wing left it speckled)
@@ -184,11 +184,11 @@ constexpr std::size_t kInstances = 8;      ///< vapours drawn at once: the neare
 // round each pixel - the same rays, so the same cost and the same detail for the same view, whatever the window's
 // size. (Where it costs, it fills the screen and its features span many pixels; an airframe's edge is marched pixel
 // by pixel.)
-constexpr double kRayBudget = 150000.0;
+constexpr double kRayBudget = 120000.0;
 constexpr double kMaxScale = 4.0;
 constexpr double kRange = 4000.0;          ///< m from the eye
-// An airframe's edge pixels, marched one by one: so many listed at most (past them, a texel's are marched by itself)
-constexpr std::uint32_t kMaxEdges = 1u << 19;
+// An airframe's edge pixels, marched one by one: so many listed at most (past them, the texel's own march is used)
+constexpr std::uint32_t kMaxEdges = 1u << 17;
 // The engines' exhausts marched in the same pass (Exhaust::marchSource): so many at once, the nearest; per flame its
 // view -> own frame (four rows), then its row in the exhaust's numbers, its detail and its share of the near steps
 constexpr std::uint32_t kMaxFlames = 32, kFlameRows = 5;
@@ -1434,7 +1434,7 @@ vec4 march(int base, vec3 camera, vec3 direction, float solid, float jitter, out
             inside = 0.0;
             continue;
         }
-        float here = min(max(s.z * stepScale, footprint), leave - t + 1e-3);
+        float here = min(max(s.z * stepScale * mix(1.0, 1.75, 1.0 - T), footprint), leave - t + 1e-3);
         if (inside < 0.5) { // in from clear air: a share of a step first, so the steps after are offset by it and an
             // edge leaves noise, not bands - taken where the ray comes in, so a layer thinner than a step (the vapour
             // over a wing) is not stepped over (fsim: aeronautic's skipped the share, and left holes in thin layers)
@@ -1455,12 +1455,13 @@ vec4 march(int base, vec3 camera, vec3 direction, float solid, float jitter, out
             // opaque on the surface where it saturates - round the cone, a hard circle - where those photographed thin
             // out and their edge is see-through
             grams *= smoothstep(f_saturationDeficit, f_saturationDeficit * (1.0 + CONDENSATION_ONSET), s.x);
-            float through = exp(-max(grams, 0.0) * extinction * here);
+            float tauStep = max(grams, 0.0) * extinction * here;
+            float through = exp(-tauStep);
             // how much cloud the sunlight crossed to get here (the tips left out: a thin tube shades nothing)
             float shade = 0.0;
-            if (detail > 0.5) {
-                const vec2 samples[3] = vec2[3](vec2(0.4, 0.8), vec2(1.4, 1.6), vec2(4.0, 4.0));
-                for (int k = 0; k < 3; ++k)
+            if (detail > 0.5 && tauStep > 0.004) {
+                const vec2 samples[2] = vec2[2](vec2(0.5, 1.0), vec2(2.2, 3.6));
+                for (int k = 0; k < 2; ++k)
                     if (s.w < samples[k].x) {
                         vec4 toward = field(point + sunRay * samples[k].x, false);
                         if (toward.y <= 0.0) shade += waterAt(toward.x).y * extinction * samples[k].y;
@@ -1678,21 +1679,20 @@ void main() {
             mMax = max(mMax, m);
         }
     }
-    bool edge = zMax > 0.0 && (zMin <= 0.0 || mMax - mMin > 0.5);
+    bool edge = zMax > 0.0 && (zMin <= 0.0 || mMax - mMin > 1.5);
     if (edge) {
         uint n = uint(span.x * span.y), at = atomicAdd(edges[0], n);
-        for (int k = 0; k < span.x * span.y; ++k) {
-            ivec2 p = lo + ivec2(k % span.x, k / span.x);
-            if (p.x >= int(screen.x) || p.y >= int(screen.y)) {
-                if (at + uint(k) < uint(MAX_EDGES)) edges[1u + at + uint(k)] = 0xffffffffu;
-                continue;
+        if (at + n <= uint(MAX_EDGES)) {
+            for (int k = 0; k < span.x * span.y; ++k) {
+                ivec2 p = lo + ivec2(k % span.x, k / span.x);
+                edges[1u + at + uint(k)] = (p.x >= int(screen.x) || p.y >= int(screen.y))
+                                               ? 0xffffffffu
+                                               : (uint(p.x) | (uint(p.y) << 16));
             }
-            if (at + uint(k) < uint(MAX_EDGES)) edges[1u + at + uint(k)] = uint(p.x) | (uint(p.y) << 16);
-            else marchPixel(p); // (the list full)
+            imageStore(colorOut, c, vec4(0.0));
+            imageStore(frontOut, c, vec4(-1.0));
+            return;
         }
-        imageStore(colorOut, c, vec4(0.0));
-        imageStore(frontOut, c, vec4(-1.0));
-        return;
     }
     float front;
     vec3 haze;

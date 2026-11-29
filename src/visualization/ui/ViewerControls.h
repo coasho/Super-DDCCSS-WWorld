@@ -62,6 +62,8 @@ struct ViewerControls {
     std::atomic<int> attachWorld{-1};    ///< mirror: index into Source::available to attach to (consumed by the loop)
     std::atomic<int> selectStep{0};      ///< +1 / -1: move the selection to the next / previous live vehicle
     std::atomic<int> cameraMode{0};      ///< world::CameraController::Mode
+    std::atomic<bool> alignCameraWithNose{false};  ///< Align Chase/Orbit view with vehicle 3-D nose sightline
+    std::atomic<bool> followLaunchedWeapon{true};  ///< Auto-switch focus from launching aircraft to launched missile
     std::atomic<double> cameraZoom{1.0}; ///< multiplicative request, consumed each frame
     std::atomic<bool> cameraReset{false};
     // VIS-M14 Tactical/EMSO 3-D overlay controls (toggled via MonitorGui or --overlays).

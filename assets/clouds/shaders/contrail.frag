@@ -258,7 +258,10 @@ void main() {
     }
     bool mediumLod = (!isFirePart && projectedPx < 12.0);
     int maxN = mediumLod ? max(STEPS[k] / 2, 3) : STEPS[k];
-    int n = clamp(int(ceil((e1 - e0) / max(0.6 * partRadius, F_eye.w * sc))), 3, maxN);
+    // Reduce per-segment march steps when looking nearly lengthwise along a trail (50-150 segments stack on the same pixels).
+    float axialView = smoothstep(0.70, 0.96, abs(b));
+    int axialCap = isFirePart ? maxN : int(mix(float(maxN), 3.0, axialView));
+    int n = clamp(int(ceil((e1 - e0) / max(0.70 * partRadius, F_eye.w * sc))), 2, min(maxN, axialCap));
     float ds = (e1 - e0) / float(n);
     float transmittance = 1.0;
     for (int j = 0; j < n; ++j) {
@@ -266,7 +269,7 @@ void main() {
       vec3 x = d * s;
       float f = clamp(dot(x - v_a, T) / L, 0.0, 1.0);
       Part q = partAt(k, f);
-      if (q.E <= 0.0) continue;
+      if (q.E <= 1e-5) continue;
       // the pixel's footprint widens a part thinner than it (its extinction kept), and takes its edge's erosion
       float sigmaPixel = 0.5 * F_eye.w * s;
       vec3 sigma = q.sigma + vec3(sigmaPixel * sigmaPixel, sigmaPixel * sigmaPixel, 0.0);
@@ -275,27 +278,48 @@ void main() {
       vec2 rel = p0 + u * s - q.centre;
       float r2Norm = dot(rel, S * rel);
       if (r2Norm >= 10.24) continue;
-      float gaussian = exp(-0.5 * r2Norm) * smoothstep(10.24, 6.25, r2Norm);
+      float gaussian = exp(-0.5 * r2Norm) * smoothstep(10.24, 5.5, r2Norm);
       if (gaussian < 1e-3) continue;
       float thinnest = sqrt(min(q.sigma.x, q.sigma.y));
-      float erosion = q.erosion * (1.0 - smoothstep(0.25, 1.0, sigmaPixel / max(thinnest, 1e-3)));
+      // Increase turbulent edge erosion as optical depth thins toward atmospheric dissipation so dying tails
+      // dissolve into natural wispy tendrils rather than terminating as smooth solid cylinders.
+      float tauLocal = q.E / max(2.506628 * sqrt(sqrt(det)), 0.08);
+      float thinErode = smoothstep(0.22, 0.02, tauLocal);
+      float baseErosion = mix(q.erosion, 1.0, thinErode * 0.75);
+      float erosion = baseErosion * (1.0 - smoothstep(0.25, 1.0, sigmaPixel / max(thinnest, 1e-3)));
       float coverage = gaussian;
       // (a fire's flame: its temperature fluctuating with the same eddies, read however far)
       float flameK = isFirePart ? mix(v_fire.z, v_fire.w, f) : 0.0;
       float shape = 0.80, lodShape = 8.0;
       if (erosion > 0.01 || flameK > 0.0) {
-        // takram's noises, moving with the part, read at the level the step and the pixel take in
+        // Aperiodic multi-octave domain warping along the trail breaks periodic 3-D texture tiling completely
+        // so straight missile smoke and jet contrails never exhibit evenly-spaced repeating blobs/stripes.
         float along = mix(v_moreA.y, v_moreB.y, f);
-        // (the point read drifts across the noise as the trail goes on: read along one axis only, the tiles came
-        // round every few periods, the same eddies again and again down the trail)
-        vec3 at = vec3(along / STRETCH, rel + vec2(0.29, 0.17) * (along / STRETCH)) + vec3(0.0, 31.0 * float(k), 17.0 * float(k));
+        float sAlong = along / STRETCH;
+        float phSeed = v_trail.y * 13.7 + float(k) * 7.31;
+        float warpX = trailNoise(sAlong * 0.079 + phSeed) * 1.9 + trailNoise(sAlong * 0.213 + phSeed * 1.63) * 0.75;
+        float warpY = trailNoise(sAlong * 0.061 + phSeed + 19.4) * 1.7 + trailNoise(sAlong * 0.171 + phSeed * 2.17) * 0.65;
+        float twist = trailNoise(sAlong * 0.043 + phSeed + 41.7) * 3.14159;
+        float ct = cos(twist), st = sin(twist);
+        vec2 relRot = vec2(ct * rel.x - st * rel.y, st * rel.x + ct * rel.y);
+        vec3 at = vec3(sAlong + warpX * 0.42 * q.period.x,
+                       relRot + vec2(warpX, warpY) * 0.34 * q.period.x + vec2(0.29, 0.17) * sAlong)
+                  + vec3(phSeed * 3.17, 31.0 * float(k), 17.0 * float(k));
         // (a step's length in the noises' space: along the trail they are stretched)
         float footprint = max(F_eye.w * s, ds * length(vec3(b / STRETCH, u)));
         // (a flame's flicker read at the pixel's footprint alone: along the ray only its glowing surface counts)
         lodShape = max(log2((flameK > 0.0 ? F_eye.w * s : footprint) * 128.0 / q.period.x), 0.0);
         shape = textureLod(shapeTexture, at / q.period.x, lodShape).r;
         if (erosion > 0.01) {
-          float detail = textureLod(shapeDetailTexture, at / q.period.y, max(log2(footprint * 32.0 / q.period.y), 0.0)).r;
+          float lodDet = max(log2(footprint * 32.0 / q.period.y), 0.0);
+          float detail = 0.5;
+          if (lodDet < 4.5) {
+            // Independently rotated and shifted detail lookup prevents beat-frequency regularity against shapeTexture.
+            vec3 atDet = vec3(sAlong * 1.13 - warpY * 0.31 * q.period.y,
+                              vec2(-relRot.y, relRot.x) + vec2(warpY, -warpX) * 0.28 * q.period.y + vec2(0.19, -0.37) * sAlong)
+                         + vec3(phSeed * 5.23 + 11.1, 19.0 * float(k), 29.0 * float(k));
+            detail = textureLod(shapeDetailTexture, atDet / q.period.y, lodDet).r;
+          }
           coverage = erodedCoverage(gaussian, shape, detail, erosion);
         }
       }

@@ -51,14 +51,67 @@ const char* CameraController::modeName(Mode m) noexcept {
     return "?";
 }
 
+void CameraController::setAlignWithNose(bool on) noexcept {
+    if (on == alignWithNose_) return;
+    const bool followingOrient = hasTarget_ && (mode_ == Mode::Chase || mode_ == Mode::Orbit);
+    if (followingOrient && lookAt_ && vsg::length(lookAt_->eye - lookAt_->center) > 1e-3) {
+        if (!on) {
+            // Turning OFF: convert current world eye direction back into horizontal ENU angles so there is no jump.
+            vsg::dvec3 east, north, up;
+            localFrame(lastTargetPos_, east, north, up);
+            const vsg::dvec3 dir = vsg::normalize(lookAt_->eye - lookAt_->center);
+            elevation_ = std::clamp(std::asin(std::clamp(vsg::dot(dir, up), -1.0, 1.0)), kMinElevation, kMaxElevation);
+            const vsg::dvec3 flat = dir - up * vsg::dot(dir, up);
+            if (vsg::length(flat) > 1e-6) {
+                const double worldAz = std::atan2(vsg::dot(flat, east), vsg::dot(flat, north));
+                const double ref = (mode_ == Mode::Chase && haveHeading_) ? smoothedHeading_ : 0.0;
+                azimuth_ = wrapAngle(worldAz - ref);
+            }
+            beginVehicleTransition(0.28);
+        } else {
+            // Turning ON: smoothly glide to look straight along the aircraft's nose sightline from behind/above.
+            azimuth_ = defaultAzimuth_;
+            elevation_ = defaultElevation_;
+            haveAttitude_ = false;
+            beginVehicleTransition(0.38);
+        }
+    } else if (on) {
+        haveAttitude_ = false;
+    }
+    alignWithNose_ = on;
+}
+
+void CameraController::beginVehicleTransition(double durationS) noexcept {
+    if (!lookAt_ || vsg::length(lookAt_->eye) <= 1.0 || vsg::length(lookAt_->center) <= 1.0) return;
+    transFromEye_ = lookAt_->eye;
+    transFromCenter_ = lookAt_->center;
+    transFromUp_ = vsg::length(lookAt_->up) > 1e-6 ? vsg::normalize(lookAt_->up) : localUp(lookAt_->center);
+    transElapsed_ = 0.0;
+    transDuration_ = std::clamp(durationS, 0.08, 2.5);
+    transActive_ = true;
+    haveHeading_ = false;
+    haveAttitude_ = false;
+}
+
 void CameraController::setMode(Mode mode) {
     if (mode == mode_) return;
     const Mode prev = mode_;
     // Keep the view where it is when switching between chase and orbit: the
     // azimuth reference changes (heading vs north), so convert.
-    if (prev == Mode::Chase && mode != Mode::Chase && haveHeading_) azimuth_ = wrapAngle(azimuth_ + smoothedHeading_);
-    if (prev != Mode::Chase && mode == Mode::Chase && haveHeading_) azimuth_ = wrapAngle(azimuth_ - smoothedHeading_);
+    if (!alignWithNose_) {
+        if (prev == Mode::Chase && mode != Mode::Chase && haveHeading_) azimuth_ = wrapAngle(azimuth_ + smoothedHeading_);
+        if (prev != Mode::Chase && mode == Mode::Chase && haveHeading_) azimuth_ = wrapAngle(azimuth_ - smoothedHeading_);
+    }
     if (mode == Mode::Free) {
+        if (alignWithNose_ && (prev == Mode::Chase || prev == Mode::Orbit) && hasTarget_ && lookAt_ &&
+            vsg::length(lookAt_->eye - lookAt_->center) > 1e-3) {
+            vsg::dvec3 east, north, up;
+            localFrame(lastTargetPos_, east, north, up);
+            const vsg::dvec3 dir = vsg::normalize(lookAt_->eye - lookAt_->center);
+            elevation_ = std::clamp(std::asin(std::clamp(vsg::dot(dir, up), -1.0, 1.0)), kMinElevation, kMaxElevation);
+            const vsg::dvec3 flat = dir - up * vsg::dot(dir, up);
+            if (vsg::length(flat) > 1e-6) azimuth_ = wrapAngle(std::atan2(vsg::dot(flat, east), vsg::dot(flat, north)));
+        }
         if (prev == Mode::Overview && hasTarget_) {
             // Preserve the Overview camera's visual altitude instead of snapping 10x closer on detach.
             distance_ = targetDistance_ = std::clamp(std::max(200.0, distance_ * 10.0), kMinDistance, kMaxDistance);
@@ -70,6 +123,7 @@ void CameraController::setMode(Mode mode) {
             focus_ = lastTargetPos_;
             heldAltitude_ = true;
         }
+        transActive_ = false;
         zoomShare_ = 0.0;
         panRight_ = panUp_ = 0.0;
     }
@@ -78,6 +132,7 @@ void CameraController::setMode(Mode mode) {
 
 void CameraController::setFreeView(double latitudeDeg, double longitudeDeg, double altitudeM, double distanceM, double azimuthDeg, double elevationDeg) {
     mode_ = Mode::Free;
+    transActive_ = false;
     focus_ = ellipsoid_->convertLatLongAltitudeToECEF(vsg::dvec3(latitudeDeg, longitudeDeg, altitudeM));
     lastTargetPos_ = focus_;
     // (a point asked for keeps its height - one in the air, a detonation's, was put on the terrain under it - until
@@ -469,8 +524,23 @@ void CameraController::update(const sim::VehicleState* target, double dtSeconds)
         }
         lastTargetPos_ = positionEcef(*target);
     } else if (hadTarget && vsg::length(lastTargetPos_) > 1.0) {
-        // Followed aircraft was destroyed/retired: hold camera cleanly at its exact final 3-D point & orientation!
-        if (mode_ == Mode::Chase && haveHeading_) {
+        // Followed vehicle was destroyed/retired: hold camera cleanly at its exact final 3-D point & orientation!
+        if ((transActive_ || (alignWithNose_ && (mode_ == Mode::Chase || mode_ == Mode::Orbit))) &&
+            lookAt_ && vsg::length(lookAt_->eye - lastTargetPos_) > 1e-3) {
+            vsg::dvec3 east0, north0, up0;
+            localFrame(lastTargetPos_, east0, north0, up0);
+            const vsg::dvec3 curOffset = lookAt_->eye - lastTargetPos_;
+            const double curDist = std::clamp(vsg::length(curOffset), kMinDistanceSmallest, kMaxDistance);
+            const vsg::dvec3 curDir = curOffset / std::max(vsg::length(curOffset), 1e-9);
+            elevation_ = std::clamp(std::asin(std::clamp(vsg::dot(curDir, up0), -1.0, 1.0)), kMinElevation, kMaxElevation);
+            const vsg::dvec3 flat = curDir - up0 * vsg::dot(curDir, up0);
+            if (vsg::length(flat) > 1e-6) azimuth_ = wrapAngle(std::atan2(vsg::dot(flat, east0), vsg::dot(flat, north0)));
+            distance_ = targetDistance_ = curDist;
+            transActive_ = false;
+            haveHeading_ = false;
+            haveAttitude_ = false;
+            foldedHeadingOnDetach_ = false;
+        } else if (mode_ == Mode::Chase && haveHeading_) {
             azimuth_ = wrapAngle(azimuth_ + smoothedHeading_);
             detachedHeading_ = smoothedHeading_;
             foldedHeadingOnDetach_ = true;
@@ -509,8 +579,48 @@ void CameraController::update(const sim::VehicleState* target, double dtSeconds)
     vsg::dvec3 east, north, up;
     localFrame(pos, east, north, up);
 
-    // Heading of the body x axis projected onto the horizontal plane.
+    // Heading of the body x axis projected onto the horizontal plane, plus smoothed 3-D nose sightline basis.
     if (followVehicle) {
+        vsg::dvec3 bodyFwd = bodyAxisEcef(*target, 0);
+        vsg::dvec3 bodyRight = bodyAxisEcef(*target, 1);
+        vsg::dvec3 bodyUp = -bodyAxisEcef(*target, 2); // FRD -> dorsal up
+        if (vsg::length(bodyFwd) > 1e-6 && vsg::length(bodyUp) > 1e-6) {
+            bodyFwd = vsg::normalize(bodyFwd);
+            bodyUp = vsg::normalize(bodyUp);
+            bodyRight = vsg::cross(bodyFwd, bodyUp);
+            if (vsg::length(bodyRight) > 1e-6) {
+                bodyRight = vsg::normalize(bodyRight);
+                bodyUp = vsg::normalize(vsg::cross(bodyRight, bodyFwd));
+                if (!haveAttitude_) {
+                    attFwd_ = bodyFwd;
+                    attRight_ = bodyRight;
+                    attUp_ = bodyUp;
+                    haveAttitude_ = true;
+                } else {
+                    const double attA = dtSeconds > 0.0 ? 1.0 - std::exp(-dtSeconds / 0.14) : 1.0;
+                    vsg::dvec3 nf = attFwd_ + (bodyFwd - attFwd_) * attA;
+                    vsg::dvec3 nu = attUp_ + (bodyUp - attUp_) * attA;
+                    if (vsg::length(nf) > 1e-4 && vsg::length(nu) > 1e-4) {
+                        nf = vsg::normalize(nf);
+                        vsg::dvec3 nr = vsg::cross(nf, nu);
+                        if (vsg::length(nr) > 1e-4) {
+                            attFwd_ = nf;
+                            attRight_ = vsg::normalize(nr);
+                            attUp_ = vsg::normalize(vsg::cross(attRight_, attFwd_));
+                        } else {
+                            attFwd_ = bodyFwd;
+                            attRight_ = bodyRight;
+                            attUp_ = bodyUp;
+                        }
+                    } else {
+                        attFwd_ = bodyFwd;
+                        attRight_ = bodyRight;
+                        attUp_ = bodyUp;
+                    }
+                }
+            }
+        }
+
         vsg::dvec3 fwd = bodyAxisEcef(*target, 0);
         fwd = fwd - up * vsg::dot(fwd, up);
         double heading = 0.0;
@@ -528,6 +638,7 @@ void CameraController::update(const sim::VehicleState* target, double dtSeconds)
     }
 
     if (mode_ == Mode::Overview && followVehicle) {
+        transActive_ = false;
         const double height = std::max(200.0, distance_ * 10.0);
         lookAt_->eye = pos + up * height;
         lookAt_->center = pos;
@@ -538,122 +649,142 @@ void CameraController::update(const sim::VehicleState* target, double dtSeconds)
         return;
     }
 
-    // Direction from focus to eye: azimuth measured clockwise from the reference
-    // (heading or north), elevation above the horizon.
-    const double reference = (mode_ == Mode::Chase && followVehicle) ? smoothedHeading_ : 0.0;
-    const double az = reference + azimuth_;
-    const vsg::dvec3 horizontal = north * std::cos(az) + east * std::sin(az);
-
-    double elevation = elevation_;
-
-    // The pan offset moves the eye too: probe the terrain from where the eye really orbits.
-    vsg::dvec3 orbitCentre = pos;
-    if (panRight_ != 0.0 || panUp_ != 0.0) {
-        const vsg::dvec3 dir0 = horizontal * std::cos(elevation) + up * std::sin(elevation);
-        vsg::dvec3 right0 = vsg::cross(-dir0, up);
-        if (vsg::length(right0) < 1e-6) right0 = east;
-        right0 = vsg::normalize(right0);
-        const vsg::dvec3 screenUp0 = vsg::normalize(vsg::cross(right0, -dir0));
-        orbitCentre = pos + right0 * panRight_ + screenUp0 * panUp_;
-    }
-
-    // Terrain collision, on osgEarth's rule: keep the *eye* out of the ground
-    // and nothing more. EarthManipulator::collisionDetect drops a vertical
-    // line through the eye, and if the eye is under the terrain by more than
-    // the avoidance distance it lifts it straight out. A hill between the eye
-    // and what it is looking at is not its business - the hill simply hides
-    // the view, as hills do.
-    //
-    // This used to sweep the whole line of sight and raise the elevation until
-    // nothing crossed it. That is a stronger promise than osgEarth makes, and
-    // it is why the camera could not be levelled: 60 km across the Bernese
-    // Alps with the eye at 18 km - above every summit in Europe - the peaks
-    // between focus and eye still forced 14 degrees of tilt. Whatever is in
-    // the way, if the eye is in clear air the angle asked for is the angle
-    // drawn.
-    if (ground_ && distance_ < 2.0e5) {
-        const double focusAltitude = ellipsoid_->convertECEFToLatLongAltitude(orbitCentre).z;
-        // (a vehicle smaller than the close-range clearance is followed that much closer to the ground)
-        const double close = followVehicle && targetRadius_ > 0.0 ? std::clamp(targetRadius_, kMinDistanceSmallest, kEyeClearanceM) : kEyeClearanceM;
-        const double clearance = std::min(kEyeClearanceMaxM, close + kEyeClearanceRatio * distance_);
-        // Detached on the ground, never look up from below; when following or holding a mid-air explosion point, allow looking up freely.
-        double minElevation = (followVehicle || heldAltitude_) ? -kPi / 2.0 : std::asin(std::clamp(clearance / distance_, -1.0, 1.0));
-
-        // Twice: lifting the eye moves it over different ground, which may be
-        // higher than the ground it was over before.
-        for (int pass = 0; pass < 2; ++pass) {
-            const double probeElevation = std::max(elevation, minElevation);
-            const vsg::dvec3 probeDir = horizontal * std::cos(probeElevation) + up * std::sin(probeElevation);
-            const vsg::dvec3 lla = ellipsoid_->convertECEFToLatLongAltitude(orbitCentre + probeDir * distance_);
-            if (auto h = ground_(lla.x * kDeg, lla.y * kDeg)) {
-                const double needed = (*h + clearance) - focusAltitude; // height the eye must gain over the focus
-                minElevation = std::max(minElevation, std::asin(std::clamp(needed / distance_, -1.0, 1.0)));
+    vsg::dvec3 dstEye, dstCenter, dstUp, dstForward, dstRight, dstScreenUp;
+    const bool useSightlineFrame = alignWithNose_ && followVehicle && haveAttitude_ &&
+                                   (mode_ == Mode::Chase || mode_ == Mode::Orbit);
+    if (useSightlineFrame) {
+        // Measure camera azimuth/elevation in the vehicle's smoothed 3-D nose sightline frame:
+        // azimuth = pi sits straight behind the tail looking forward along the nose sightline.
+        const double elevation = std::clamp(elevation_, kMinElevation, kMaxElevation);
+        shownElevation_ = elevation;
+        const vsg::dvec3 horizBody = attFwd_ * std::cos(azimuth_) + attRight_ * std::sin(azimuth_);
+        const vsg::dvec3 dir = vsg::normalize(horizBody * std::cos(elevation) + attUp_ * std::sin(elevation));
+        dstForward = -dir;
+        dstRight = vsg::cross(dstForward, attUp_);
+        if (vsg::length(dstRight) < 1e-6) dstRight = attRight_;
+        dstRight = vsg::normalize(dstRight);
+        dstScreenUp = vsg::normalize(vsg::cross(dstRight, dstForward));
+        dstCenter = pos + dstRight * panRight_ + dstScreenUp * panUp_;
+        dstEye = dstCenter + dir * distance_;
+        // Keep the eye strictly above terrain even during inverted dives or low-altitude rolls.
+        if (ground_ && distance_ < 2.0e5) {
+            const double close = targetRadius_ > 0.0 ? std::clamp(targetRadius_, kMinDistanceSmallest, kEyeClearanceM) : kEyeClearanceM;
+            const double clearance = std::min(kEyeClearanceMaxM, close + kEyeClearanceRatio * distance_);
+            const vsg::dvec3 eyeLla = ellipsoid_->convertECEFToLatLongAltitude(dstEye);
+            if (auto h = ground_(eyeLla.x * kDeg, eyeLla.y * kDeg); h && eyeLla.z < *h + clearance) {
+                dstEye += localUp(dstEye) * ((*h + clearance) - eyeLla.z);
+                dstForward = vsg::normalize(dstCenter - dstEye);
+                dstRight = vsg::cross(dstForward, attUp_);
+                if (vsg::length(dstRight) < 1e-6) dstRight = east;
+                dstRight = vsg::normalize(dstRight);
+                dstScreenUp = vsg::normalize(vsg::cross(dstRight, dstForward));
             }
         }
-        if (elevation < minElevation) elevation = std::min(minElevation, kMaxElevation);
+        dstUp = dstScreenUp;
+    } else {
+        // Direction from focus to eye: azimuth measured clockwise from the reference
+        // (heading or north), elevation above the horizon.
+        const double reference = (mode_ == Mode::Chase && followVehicle) ? smoothedHeading_ : 0.0;
+        const double az = reference + azimuth_;
+        const vsg::dvec3 horizontal = north * std::cos(az) + east * std::sin(az);
+
+        double elevation = elevation_;
+
+        // The pan offset moves the eye too: probe the terrain from where the eye really orbits.
+        vsg::dvec3 orbitCentre = pos;
+        if (panRight_ != 0.0 || panUp_ != 0.0) {
+            const vsg::dvec3 dir0 = horizontal * std::cos(elevation) + up * std::sin(elevation);
+            vsg::dvec3 right0 = vsg::cross(-dir0, up);
+            if (vsg::length(right0) < 1e-6) right0 = east;
+            right0 = vsg::normalize(right0);
+            const vsg::dvec3 screenUp0 = vsg::normalize(vsg::cross(right0, -dir0));
+            orbitCentre = pos + right0 * panRight_ + screenUp0 * panUp_;
+        }
+
+        if (ground_ && distance_ < 2.0e5) {
+            const double focusAltitude = ellipsoid_->convertECEFToLatLongAltitude(orbitCentre).z;
+            const double close = followVehicle && targetRadius_ > 0.0 ? std::clamp(targetRadius_, kMinDistanceSmallest, kEyeClearanceM) : kEyeClearanceM;
+            const double clearance = std::min(kEyeClearanceMaxM, close + kEyeClearanceRatio * distance_);
+            double minElevation = (followVehicle || heldAltitude_) ? -kPi / 2.0 : std::asin(std::clamp(clearance / distance_, -1.0, 1.0));
+
+            for (int pass = 0; pass < 2; ++pass) {
+                const double probeElevation = std::max(elevation, minElevation);
+                const vsg::dvec3 probeDir = horizontal * std::cos(probeElevation) + up * std::sin(probeElevation);
+                const vsg::dvec3 lla = ellipsoid_->convertECEFToLatLongAltitude(orbitCentre + probeDir * distance_);
+                if (auto h = ground_(lla.x * kDeg, lla.y * kDeg)) {
+                    const double needed = (*h + clearance) - focusAltitude;
+                    minElevation = std::max(minElevation, std::asin(std::clamp(needed / distance_, -1.0, 1.0)));
+                }
+            }
+            if (elevation < minElevation) elevation = std::min(minElevation, kMaxElevation);
+        }
+        if (distance_ >= 2.0e5) elevation = std::max(elevation, 0.0);
+
+        if (const double radius = vsg::length(pos); radius > 1.0) {
+            const double s = std::clamp((distance_ / radius - kFrameFromRadii) / (kFrameToRadii - kFrameFromRadii), 0.0, 1.0);
+            if (s > 0.0) elevation = std::max(elevation, s * s * (3.0 - 2.0 * s) * kMaxElevation);
+        }
+
+        shownElevation_ = elevation;
+
+        const vsg::dvec3 dir = horizontal * std::cos(elevation) + up * std::sin(elevation);
+        dstForward = -dir;
+        dstRight = vsg::cross(dstForward, up);
+        if (vsg::length(dstRight) < 1e-6) dstRight = east;
+        dstRight = vsg::normalize(dstRight);
+        dstScreenUp = vsg::normalize(vsg::cross(dstRight, dstForward));
+        dstCenter = pos + dstRight * panRight_ + dstScreenUp * panUp_;
+        dstEye = dstCenter + dir * distance_;
+        dstUp = up;
     }
-    // Nothing here tilts the view as a function of distance. There used to
-    // be a floor that kept the eye near enough overhead to stop the focus
-    // drifting towards the limb, and whatever such a rule does, zooming does:
-    // the tilt was a function of the distance, so every notch of the wheel
-    // turned the view by the difference. That is the complaint it was meant
-    // to fix. The eye is kept out of the globe by the elevation >= 0 rule
-    // below, which is all that was ever needed for safety; where the user
-    // points the camera beyond that is the user's business, as in osgEarth.
-    // Beyond the terrain-collision range the eye must stay above the focus'
-    // horizontal plane, or a negative elevation would put it under the globe.
-    if (distance_ >= 2.0e5) elevation = std::max(elevation, 0.0);
 
-    // Auto-level: the view eases towards straight down as the camera pulls
-    // back, so that by the time the whole planet is in frame the eye is over
-    // its focus and the globe is in the middle of the screen. Orbiting a point
-    // on the *surface* at a shallow tilt leaves the globe hanging below the
-    // middle - measured at 27.5 % of the frame height low, most of it past the
-    // bottom edge - and the only ways to fix that either move the camera or
-    // turn it. Turning it is the one to choose: the horizon stays level, and
-    // what changes is a tilt the user can see and undo.
-    //
-    // This is a floor on what is *drawn*, computed fresh from the distance
-    // every frame and never folded back into elevation_. That distinction is
-    // the whole of it: an earlier version accumulated into the stored angle,
-    // so each frame tilted a fraction further and coming back in could not
-    // undo it - 64 degrees of drift over a trip out and back. As a pure
-    // function of distance it undoes itself exactly, and below a quarter of an
-    // Earth radius it does nothing at all, so no altitude anyone flies at can
-    // see it.
-    if (const double radius = vsg::length(pos); radius > 1.0) {
-        const double s = std::clamp((distance_ / radius - kFrameFromRadii) / (kFrameToRadii - kFrameFromRadii), 0.0, 1.0);
-        // (only out there: as a floor of 0 everywhere else it kept every view above the focus' horizon - nobody could
-        // swing under an aircraft and look up at it)
-        if (s > 0.0) elevation = std::max(elevation, s * s * (3.0 - 2.0 * s) * kMaxElevation);
+    if (transActive_) {
+        transElapsed_ += std::max(dtSeconds, 0.0);
+        const double u = std::clamp(transElapsed_ / std::max(transDuration_, 1e-3), 0.0, 1.0);
+        // C2 quintic smootherstep for silky aircraft -> missile focus transitions.
+        const double w = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+        vsg::dvec3 blendCenter = transFromCenter_ + (dstCenter - transFromCenter_) * w;
+        vsg::dvec3 blendEye = transFromEye_ + (dstEye - transFromEye_) * w;
+        vsg::dvec3 blendUp = transFromUp_ + (dstUp - transFromUp_) * w;
+        if (vsg::length(blendUp) < 1e-6) blendUp = dstUp;
+        blendUp = vsg::normalize(blendUp);
+        if (ground_ && distance_ < 2.0e5) {
+            const vsg::dvec3 eyeLla = ellipsoid_->convertECEFToLatLongAltitude(blendEye);
+            if (auto h = ground_(eyeLla.x * kDeg, eyeLla.y * kDeg); h && eyeLla.z < *h + kEyeClearanceM) {
+                blendEye += localUp(blendEye) * ((*h + kEyeClearanceM) - eyeLla.z);
+            }
+        }
+        vsg::dvec3 bFwd = blendCenter - blendEye;
+        if (vsg::length(bFwd) > 1e-6) {
+            bFwd = vsg::normalize(bFwd);
+            vsg::dvec3 bRight = vsg::cross(bFwd, blendUp);
+            if (vsg::length(bRight) < 1e-6) bRight = dstRight;
+            bRight = vsg::normalize(bRight);
+            const vsg::dvec3 bUp = vsg::normalize(vsg::cross(bRight, bFwd));
+            lookAt_->eye = blendEye;
+            lookAt_->center = blendCenter;
+            lookAt_->up = blendUp;
+            viewRight_ = bRight;
+            viewForward_ = bFwd;
+            viewUp_ = bUp;
+        } else {
+            lookAt_->eye = dstEye;
+            lookAt_->center = dstCenter;
+            lookAt_->up = dstUp;
+            viewRight_ = dstRight;
+            viewForward_ = dstForward;
+            viewUp_ = dstScreenUp;
+        }
+        if (u >= 1.0) transActive_ = false;
+        return;
     }
 
-    // What was drawn is where the next drag starts from, so raising the view
-    // for the terrain or the distance leaves no dead zone at the top of it.
-    shownElevation_ = elevation;
-
-    const vsg::dvec3 dir = horizontal * std::cos(elevation) + up * std::sin(elevation);
-    // Pan offset in the eye's screen plane (right = forward x up, screen up = right x forward).
-    const vsg::dvec3 forward = -dir;
-    vsg::dvec3 right = vsg::cross(forward, up);
-    if (vsg::length(right) < 1e-6) right = east;
-    right = vsg::normalize(right);
-    const vsg::dvec3 screenUp = vsg::normalize(vsg::cross(right, forward));
-    const vsg::dvec3 centre = pos + right * panRight_ + screenUp * panUp_;
-
-    // The camera orbits the ground it was given, at the distance the wheel
-    // set, and nothing here knows how far away that is. Framing the planet by
-    // moving the orbit out to the Earth's centre was tried and is worse than
-    // what it fixed: the eye finishes directly above what it is looking at, so
-    // the apparent pitch slides from straight-down to oblique as you come back
-    // in, and the range the wheel set stops meaning the range to the ground.
-    // The tilt does the framing instead - see the auto-level above.
-    lookAt_->eye = centre + dir * distance_;
-    lookAt_->center = centre;
-    lookAt_->up = up;
-    viewRight_ = right;
-    viewForward_ = forward;
-    viewUp_ = screenUp;
+    lookAt_->eye = dstEye;
+    lookAt_->center = dstCenter;
+    lookAt_->up = dstUp;
+    viewRight_ = dstRight;
+    viewForward_ = dstForward;
+    viewUp_ = dstScreenUp;
 }
 
 } // namespace fsim::world

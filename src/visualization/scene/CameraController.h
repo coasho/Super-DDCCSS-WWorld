@@ -52,6 +52,12 @@ public:
 
     void setMode(Mode mode);
     Mode mode() const noexcept { return mode_; }
+    /// Align Chase/Orbit camera reference frame with the followed vehicle's 3-D nose sightline (pitch, yaw, roll).
+    void setAlignWithNose(bool on) noexcept;
+    bool alignWithNose() const noexcept { return alignWithNose_; }
+    /// Smoothly blend camera eye/focus/up from the current viewpoint onto a newly followed vehicle over `durationS`.
+    void beginVehicleTransition(double durationS = 0.65) noexcept;
+    void cancelVehicleTransition() noexcept { transActive_ = false; }
     void setGroundQuery(GroundQuery query) { ground_ = std::move(query); }
 
     /// Zoom towards whatever the pointer is over (osgEarth's zoomToMouse).
@@ -195,6 +201,14 @@ private:
     double detachedHeading_ = 0.0;
     bool haveHeading_ = false;
     bool foldedHeadingOnDetach_ = false;
+    // 3-D nose sightline basis (forward, right, dorsal up) when alignWithNose_ is enabled.
+    bool alignWithNose_ = false;
+    bool haveAttitude_ = false;
+    vsg::dvec3 attFwd_{1.0, 0.0, 0.0}, attRight_{0.0, 1.0, 0.0}, attUp_{0.0, 0.0, 1.0};
+    // Smooth eased transition when switching focus between live vehicles (e.g. aircraft -> launched missile).
+    bool transActive_ = false;
+    double transElapsed_ = 0.0, transDuration_ = 0.65;
+    vsg::dvec3 transFromEye_{}, transFromCenter_{}, transFromUp_{0.0, 0.0, 1.0};
 
     // Mouse state (window pixels; converted to normalised coordinates per event)
     bool leftDown_ = false, middleDown_ = false, rightDown_ = false;

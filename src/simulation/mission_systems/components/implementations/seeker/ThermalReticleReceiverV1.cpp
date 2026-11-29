@@ -302,6 +302,13 @@ DirectReticleLauncherV1& threadLocalReticlePool() noexcept {
     static DirectReticleLauncherV1 launcher;
     return launcher;
 }
+template<class Fn>
+void runReceiverPoolV5(std::shared_ptr<moving_radiator_v2::WorkerPoolV5>& slot,unsigned workers,const Fn& fn) {
+    if(workers<=1u){fn(0u);return;}
+    if(!slot)slot=moving_radiator_v2::makeWorkerPoolV5();
+    const auto thunk=[](const void* ctx,unsigned id){(*static_cast<const Fn*>(ctx))(id);};
+    moving_radiator_v2::runWorkerPoolV5(*slot,workers,thunk,&fn);
+}
 using namespace measured;
 using V=weapon::V3;
 struct UnitGroundClockV2 {
@@ -498,13 +505,16 @@ bool ReticleNestedPoolGuardV1::blocked() noexcept {
 unsigned ReticleNestedPoolGuardV1::maxWorkers(unsigned cap) noexcept {
     if(cap<=1u)return cap;
     const unsigned hw=std::max(1u,std::thread::hardware_concurrency());
+    // Reserve logical-thread headroom for concurrent Viewer/Vulkan/OS threads so
+    // micro-barriers do not stall on Windows 15.6 ms scheduler preemption convoys.
+    const unsigned softHw=(hw>=12u)?(hw-4u):((hw>=6u)?(hw-2u):hw);
     if(gReticleActiveJobs!=nullptr) {
         const unsigned active=std::max(1u,gReticleActiveJobs->load(std::memory_order_relaxed));
-        const unsigned budget=std::max(hw,gReticleWorkerBudget);
+        const unsigned budget=std::max(softHw,std::min(softHw,gReticleWorkerBudget));
         return std::min(cap,std::max(1u,budget/active));
     }
     if(gReticleNestedPoolBlocked)return 1u;
-    return std::min(cap,hw);
+    return std::min(cap,softHw);
 }
 
 double ThermalReticleReceiverV1::maskV1(const ThermalReticleConfigV1& c,double x,double y,double phase) noexcept {
@@ -2819,7 +2829,7 @@ ThermalReticleResultV1 ThermalReticleReceiverV1::exposeWithMeasuredPriorV2(
                         }
                     } catch(...) {errs[worker]=std::current_exception();failed.store(true,std::memory_order_relaxed);}
                 };
-                threadLocalReticlePool().run(workers,runForward);
+                runReceiverPoolV5(movingPoolV5_.pool,workers,runForward);
                 for(const auto& e:errs)if(e)std::rethrow_exception(e);
                 if(failed.load(std::memory_order_relaxed))return refuse();
             } else {
@@ -3295,6 +3305,10 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
         const P4 lower{{-.5*fullX,-.5*fullY,0,0}},upper{{.5*fullX,.5*fullY,fullX*fullX,fullY*fullY}};
         const double minimumDamping=64*std::numeric_limits<double>::epsilon();
         double damping=1e-3;
+        unsigned tinySteps=0;
+        const double startRes=std::max(0.,dataNorm-st.best);
+        const double effBound=residualBound+
+            (dataNorm/variance>400.0*residualBound?0.005*(dataNorm/variance):0.0);
         for(unsigned iteration=0;iteration<64;++iteration) {
             const P4 current{{st.bestX,st.bestY,st.bestWidth*st.bestWidth,st.bestHeight*st.bestHeight}};
             const auto values=spot(st.bestX,st.bestY,p.psfSigmaRad,st.bestWidth,st.bestHeight);
@@ -3327,6 +3341,11 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
                 const auto proposed=spot(geometry[0],geometry[1],p.psfSigmaRad,geometry[2],geometry[3]);
                 considerSt(st,proposed.data(),geometry[0],geometry[1],geometry[2],geometry[3]);
                 if(st.best>old) {
+                    const double curRes=std::max(0.,dataNorm-st.best);
+                    const double relGain=(st.best-old)/std::max(std::max(0.,dataNorm-old),variance);
+                    const double resNorm=curRes/variance;
+                    const double tol=(resNorm>25.0*residualBound)?5e-3:((resNorm>10.0*residualBound)?1e-3:(resNorm>2.0*residualBound?1e-4:1e-7));
+                    tinySteps=(relGain<tol)?(tinySteps+1u):0u;
                     double predictedCost=0;
                     for(unsigned j=0;j<count;++j) {
                         double predicted=residual[j];for(unsigned coordinate=0;coordinate<4;++coordinate)
@@ -3341,7 +3360,14 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
                 }
                 damping=std::min(1/minimumDamping,damping*10);
             }
-            if(!accepted)break;
+            const double curRes=std::max(0.,dataNorm-st.best);
+            const double curResNorm=curRes/variance;
+            const unsigned maxTiny=(curResNorm>10.0*residualBound)?2u:3u;
+            const bool hopelessStart=
+                (iteration>=6u&&curResNorm>20.0*effBound&&curRes>0.20*startRes)||
+                (iteration>=10u&&curResNorm>4.0*effBound)||
+                (iteration>=15u&&curResNorm>25.0*residualBound);
+            if(!accepted||tinySteps>=maxTiny||hopelessStart)break;
         }
     };
     const auto enforcePhysicalSt=[&](FitScratch& st) {
@@ -3460,7 +3486,7 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
                     }
                 }
             };
-            threadLocalReticlePool().run(normWorkers,normWork);
+            runReceiverPoolV5(movingPoolV5_.pool,normWorkers,normWork);
             std::size_t totalRects=0;
             for(const auto& vec:perGroup)totalRects+=vec.size();
             pre.supportRects.reserve(totalRects);
@@ -3565,7 +3591,7 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
                     }
                 }
             };
-            threadLocalReticlePool().run(seedWorkers,seedWork);
+            runReceiverPoolV5(movingPoolV5_.pool,seedWorkers,seedWork);
             for(std::size_t index=0;index<budget;++index) {
                 if(!seedResults[index].valid)continue;
                 if(seedResults[index].state[0]>selected[0]){selected=seedResults[index].state;selectedInterior=seedResults[index].interior;}
@@ -4486,7 +4512,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
                     bkPtr->ensureColumnV5(coldCols[idx]);
                 }
             };
-            threadLocalReticlePool().run(nW,warmWork);
+            runReceiverPoolV5(movingPoolV5_.pool,nW,warmWork);
         }
         entry->markWarmedRange(cLo,cHi);
     };
@@ -4785,10 +4811,13 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
             return std::isfinite(cost)&&std::isfinite(b)&&std::isfinite(dSky);
         };
         const unsigned maxJacobianWorkers=ReticleNestedPoolGuardV1::maxWorkers(16u);
+        const double effTrustBound=residualBound+
+            (nullCost/variance>400.0*residualBound?0.005*(nullCost/variance):0.0);
         const auto trust=[&](const Parameters& initial) {
             Parameters current=quantize(squared(initial));
             std::vector<double> residual;
             auto local=solve(geometry(current),&residual);if(!local)return;
+            const double startCost=(*local)[0];
             record(geometry(current),*local);
             const double minimumDamping=64*std::numeric_limits<double>::epsilon();
             double damping=1e-3;
@@ -4899,7 +4928,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
                                 }
                             } catch(...) {errAll[worker]=std::current_exception();}
                         };
-                        threadLocalReticlePool().run(nWorkers,runAll);
+                        runReceiverPoolV5(movingPoolV5_.pool,nWorkers,runAll);
                         for(const auto& e:errAll)if(e)std::rethrow_exception(e);
                         bool allOk=true;
                         for(unsigned idx=0;idx<10u;++idx)if(!okAll[idx]){allOk=false;break;}
@@ -4961,27 +4990,37 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
                 }
                 const double curResNorm=(*local)[0]/variance;
                 const unsigned maxTiny=(curResNorm>10.0*residualBound)?2u:3u;
-                if(!accepted||tinySteps>=maxTiny||(iteration>=15u&&curResNorm>25.0*residualBound))break;
+                const bool hopelessStart=
+                    (iteration>=6u&&curResNorm>20.0*effTrustBound&&(*local)[0]>0.20*startCost)||
+                    (iteration>=9u&&curResNorm>4.0*effTrustBound)||
+                    (iteration>=15u&&curResNorm>25.0*residualBound);
+                if(!accepted||tinySteps>=maxTiny||hopelessStart)break;
             }
         };
+        const double effectiveResidualBound=effTrustBound;
+        bool triedPrimaryPrior=false;
+        if(priorStart) {
+            triedPrimaryPrior=true;
+            trust(*priorStart);
+        }
         // Fixed instrument-centred compact proposals at measured null minima;
         // no source location, source size, label, geometry or RNG seed enters.
-        std::vector<double> starts{nullCutoff};
-        for(const auto& minimum:minima) {
-            if(starts.size()>=maximumJointStarts)break;
-            if(std::find(starts.begin(),starts.end(),minimum.cutoff)==starts.end())starts.push_back(minimum.cutoff);
+        if(selected.cost/variance>effectiveResidualBound) {
+            const std::size_t maxStarts=(nullCost/variance>1000.0*residualBound)?std::min<std::size_t>(maximumJointStarts,3u):maximumJointStarts;
+            std::vector<double> starts{nullCutoff};
+            for(const auto& minimum:minima) {
+                if(starts.size()>=maxStarts)break;
+                if(std::find(starts.begin(),starts.end(),minimum.cutoff)==starts.end())starts.push_back(minimum.cutoff);
+            }
+            for(const double cutoff:starts) {
+                const double compact=2*p.pixelPitchRad;
+                trust({{0,0,compact,compact,cutoff}});
+                if(selected.cost/variance<=effectiveResidualBound)break;
+            }
         }
-        const double effectiveResidualBound=residualBound+
-            (nullCost/variance>400.0*residualBound?0.005*(nullCost/variance):0.0);
-        for(const double cutoff:starts) {
-            const double compact=2*p.pixelPitchRad;
-            trust({{0,0,compact,compact,cutoff}});
-            if(selected.cost/variance<=effectiveResidualBound)break;
-        }
-        // Run every original cold-start decision first. Only a remaining failed
-        // residual can request independent measured-history continuations.
-        // These propose shapes; physical budgets, null updates, curvature,
-        // finite mirrors, domain/profile screens and admission remain below.
+        // Only a remaining failed residual requests additional causal measured-history
+        // continuations; physical budgets, null updates, curvature, finite mirrors,
+        // domain/profile screens and admission remain unchanged below.
         if(priorStart&&selected.cost/variance>effectiveResidualBound) {
             std::vector<double> priorCutoffs;priorCutoffs.reserve(2);
             priorCutoffs.push_back((*priorStart)[4]);
@@ -4992,7 +5031,10 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
             // envelope (max, max) using only the causal prior's finite values.
             std::vector<std::array<double,2>> priorExtents;priorExtents.reserve(3);
             priorExtents.push_back({(*priorStart)[2],(*priorStart)[3]});
-            if((*priorStart)[2]!=(*priorStart)[3]) {
+            const bool allowSwapExtents=
+                std::max((*priorStart)[2],(*priorStart)[3])<=0.40*std::min(2*halfX,2*halfY)||
+                (std::isfinite(selected.cost)&&selected.cost/variance<=15.0*effectiveResidualBound);
+            if(allowSwapExtents&&(*priorStart)[2]!=(*priorStart)[3]) {
                 if((*priorStart)[3]<=2*halfX&&(*priorStart)[2]<=2*halfY)
                     priorExtents.push_back({(*priorStart)[3],(*priorStart)[2]});
                 const double side=std::max((*priorStart)[2],(*priorStart)[3]);
@@ -5000,6 +5042,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
             }
             for(const double cutoff:priorCutoffs) {
                 for(const auto& extent:priorExtents) {
+                    if(triedPrimaryPrior&&cutoff==(*priorStart)[4]&&extent[0]==(*priorStart)[2]&&extent[1]==(*priorStart)[3])continue;
                     auto initial=*priorStart;
                     initial[2]=extent[0];initial[3]=extent[1];initial[4]=cutoff;
                     trust(initial);
@@ -5269,7 +5312,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
                     if(anyPassed&&localBank)screenedBanks[ci]=std::move(localBank);
                 }
             };
-            threadLocalReticlePool().run(modeWorkers,screenWork);
+            runReceiverPoolV5(movingPoolV5_.pool,modeWorkers,screenWork);
         }
     }
     struct ModeJobV5 {
@@ -5535,7 +5578,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
                 }
             }
         };
-        threadLocalReticlePool().run(mvWorkers,modeVarWork);
+        runReceiverPoolV5(movingPoolV5_.pool,mvWorkers,modeVarWork);
         for(const auto& job:modeJobs) {
             const auto modeVariance=job.needSerialFallback
                 ?localVariance(job.q,job.b,job.d,false)

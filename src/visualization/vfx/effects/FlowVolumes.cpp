@@ -941,14 +941,7 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
 
     const bool useOffscreen = offscreen_ && view != nullptr;
     double marchScale = static_cast<double>(coarse_);
-    if (useOffscreen) {
-        marchScale = static_cast<double>(screenWidth_) * static_cast<double>(screenHeight_) >= 2.0e6 ? 2.0 : 1.0;
-        const double minScaleX = static_cast<double>(screenWidth_) / std::max<std::uint32_t>(allocHalfW_, 1);
-        const double minScaleY = static_cast<double>(screenHeight_) / std::max<std::uint32_t>(allocHalfH_, 1);
-        marchScale = std::max({marchScale, minScaleX, minScaleY});
-    }
-
-    {
+    const auto updateFrameUbo = [&](double scale) {
         // the frame, as a detonation's: the eye, a pixel's angle, the altitude correction, the sun, the night light
         const vsg::dvec3 lla = ellipsoid.convertECEFToLatLongAltitude(eye);
         const vsg::dvec3 surface = ellipsoid.convertLatLongAltitudeToECEF(vsg::dvec3(lla.x, lla.y, 0.0));
@@ -960,12 +953,19 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
         const double sunUp = vsg::dot(sun, vsg::normalize(eye));
         const double night = (1.0 - std::clamp((sunUp + 0.10) / 0.25, 0.0, 1.0)) * d.ambient;
         const auto F = [](double v) { return static_cast<float>(v); };
-        frame_->set(0, vsg::vec4(F(eye.x), F(eye.y), F(eye.z), F(pixel * marchScale)));
+        frame_->set(0, vsg::vec4(F(eye.x), F(eye.y), F(eye.z), F(pixel * scale)));
         frame_->set(1, vsg::vec4(F(correction.x), F(correction.y), F(correction.z), F(kBottomRadius)));
         frame_->set(2, vsg::vec4(F(sun.x), F(sun.y), F(sun.z), F(std::fmod(std::max(now, 0.0), 3600.0))));
         frame_->set(3, vsg::vec4(F(d.ambientColour.x * night), F(d.ambientColour.y * night), F(d.ambientColour.z * night), F(kExposure)));
         frame_->dirty();
+    };
+    if (useOffscreen) {
+        marchScale = static_cast<double>(screenWidth_) * static_cast<double>(screenHeight_) >= 2.0e6 ? 2.0 : 1.0;
+        const double minScaleX = static_cast<double>(screenWidth_) / std::max<std::uint32_t>(allocHalfW_, 1);
+        const double minScaleY = static_cast<double>(screenHeight_) / std::max<std::uint32_t>(allocHalfH_, 1);
+        marchScale = std::max({marchScale, minScaleX, minScaleY});
     }
+    updateFrameUbo(marchScale);
 
     if (haveOrigin_) {
         // the air's frame where it has drifted to, from the eye; its axes; the index's zero; the soot's constants
@@ -1069,6 +1069,15 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
             const double uRight = behind ? ww : std::clamp((sRight * 0.5 + 0.5) * ww, 0.0, ww);
             const double uBottom = behind ? 0.0 : std::clamp((sBottom * 0.5 + 0.5) * wh, 0.0, wh);
             const double uTop = behind ? wh : std::clamp((sTop * 0.5 + 0.5) * wh, 0.0, wh);
+            // Adaptive close-up ray budget: keep marched compute rays bounded when explosions fill a 4K viewport,
+            // while depth-aware bilateral compositing preserves razor-sharp full-res aircraft/terrain silhouettes.
+            const double areaPx = std::max(0.0, uRight - uLeft) * std::max(0.0, uTop - uBottom);
+            constexpr double kFlowRayBudget = 280000.0;
+            if (areaPx > kFlowRayBudget) {
+                const double budgetScale = std::sqrt(areaPx / kFlowRayBudget);
+                marchScale = std::clamp(std::max(marchScale, budgetScale), 2.0, 4.5);
+                updateFrameUbo(marchScale);
+            }
             const int halfW = static_cast<int>(std::min<std::uint32_t>(allocHalfW_, static_cast<std::uint32_t>(std::ceil(ww / marchScale))));
             const int halfH = static_cast<int>(std::min<std::uint32_t>(allocHalfH_, static_cast<std::uint32_t>(std::ceil(wh / marchScale))));
             const int tx0 = static_cast<int>(std::floor(uLeft / marchScale));

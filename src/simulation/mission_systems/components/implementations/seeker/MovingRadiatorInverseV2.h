@@ -35,6 +35,7 @@ struct Optics {
 };
 /// Reusable per-receiver worker pool and immutable per-optics V5 sparse/row cache.
 std::shared_ptr<WorkerPoolV5> makeWorkerPoolV5();
+void runWorkerPoolV5(WorkerPoolV5& pool,unsigned workers,void (*fn)(const void*,unsigned),const void* context);
 std::shared_ptr<const OpticsCacheV5> makeOpticsCacheV5(const Optics&);
 /// Pure numeric calibration of the production fixed-mode certificate. All
 /// error radii and the native-score-derived allowed norm are caller bounds.

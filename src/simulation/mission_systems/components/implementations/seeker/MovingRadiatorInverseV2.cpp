@@ -956,7 +956,7 @@ public:
             const std::uint64_t target=targets[i];
             unsigned spin=0;
             while(slot.doneGen.load(std::memory_order_acquire)!=target) {
-                if(spin<4096u) {
+                if(spin<256u) {
                     ++spin;
 #if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
                     _mm_pause();
@@ -1192,8 +1192,8 @@ public:
     std::unique_ptr<conic_moments_v4::Bank> conicBank;
     // Private pure-optics concurrency, independent of World stepping/RNG.
     static constexpr unsigned maximumPhaseWorkersV5=16;
-    static constexpr std::size_t maximumPhaseBanksV5=128;
-    static constexpr std::size_t maximumModePhaseBanksV5=128;
+    static constexpr std::size_t maximumPhaseBanksV5=512;
+    static constexpr std::size_t maximumModePhaseBanksV5=512;
     std::size_t activeMaxPhaseBanksV5() const noexcept {return modeCache?maximumModePhaseBanksV5:maximumPhaseBanksV5;}
     struct CachedPhaseBankV5 {
         double cutoff=0;
@@ -1275,6 +1275,7 @@ public:
     std::array<JacWorkerScratchV5,maximumPhaseWorkersV5> jacScratchV5;
     std::array<Trajectory,12> jacTrajsV5;
     std::array<std::vector<double>,14> jacSlotUV5;
+    std::vector<double> jacSubPhaseValsV5;
     static constexpr std::size_t maximumTrajectoryCacheV5=16;
     std::vector<std::unique_ptr<Trajectory>> trajectoryCache;
     static constexpr std::size_t maximumModeTrajectoriesV5=1024;
@@ -1389,7 +1390,7 @@ public:
             }
         }
         auto field=ThermalReticleReceiverV1::unitGroundFieldV1(p,forward,up,cutoff);if(!field)return nullptr;
-        const std::size_t maxFields=modeCache?maximumModePhaseBanksV5:4u;
+        const std::size_t maxFields=modeCache?maximumModePhaseBanksV5:256u;
         if(groundFieldCache.size()>=maxFields)groundFieldCache.pop_back();
         groundFieldCache.insert(groundFieldCache.begin(),GroundFieldEntry{cutoff,std::move(*field)});
         return &groundFieldCache[0].field;
@@ -3513,6 +3514,9 @@ public:
         LocalTimerV2 timer(&profile,LocalProfileV2::Trust);profile.checkpoint("trust.begin",selected.fit.cost/variance);
         Shape current=squared(quantize(initial));std::vector<double> residual;
         auto local=solve(geometry(current),branch,&residual);if(!local)return;
+        const double startCost=local->cost;
+        const double effBound=diagnostic.residualBound+
+            (diagnostic.nullResidual>400.0*diagnostic.residualBound?0.005*diagnostic.nullResidual:0.0);
         record(selected,geometry(current),branch,*local);
         const Shape lower{{-halfX,-halfY,-halfX,-halfY,0,0,low}};
         const Shape upper{{halfX,halfY,halfX,halfY,4*halfX*halfX,4*halfY*halfY,high}};
@@ -3634,7 +3638,8 @@ public:
                             std::array<bool,14> slotFallback{};
                             std::array<JacSlotStatsV5,14> slotStats{};
                             std::array<std::exception_ptr,maximumPhaseWorkersV5> slotErrors{};
-                            const bool useBatchedJac=(colReticleV5Ptr&&colReticleV5Ptr->ready&&!exactCalibration&&bCur!=nullptr);
+                            const bool useBatchedJac=(colReticleV5Ptr&&colReticleV5Ptr->ready&&!exactCalibration&&
+                                (bCur!=nullptr||(!p6Crosses&&!m6Crosses)));
                             const unsigned jacWorkers=useBatchedJac?jacMaxW:std::min(jacMaxW,14u);
                             const auto tJac0=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
                             if(useBatchedJac) {
@@ -3687,7 +3692,7 @@ public:
                                         exactScalar(slotShapes[8][5],slotShapes[9][5]));
                                     const bool shareX1011=(prepActive[10]&&prepActive[11]&&sameRayArr[10]&&sameRayArr[11]&&
                                         exactScalar(slotShapes[10][4],slotShapes[11][4]));
-                                    std::atomic<unsigned> nextPrepPhase{0u};
+                                    std::atomic<std::size_t> nextPrepSample{0u};
                                     const auto runPrep=[&](unsigned worker) noexcept {
                                         try {
                                             while(true) {
@@ -3743,89 +3748,83 @@ public:
                                             auto& lMin=wPrepMin[worker];
                                             auto& lMax=wPrepMax[worker];
                                             while(true) {
-                                                const unsigned j=nextPrepPhase.fetch_add(1u,std::memory_order_relaxed);
-                                                if(j>=count)break;
-                                                double rawAcc[12]{};
-                                                for(unsigned k=0u;k<p.exposureSamples;++k) {
-                                                    const auto ti=static_cast<std::size_t>(j)*p.exposureSamples+k;
-                                                    const double relTime=measured.exposureStartTimeS+(j+.5)/(c.frequencyHz*count)+
-                                                        p.integrationTimeS*((k+.5)/p.exposureSamples-.5)+.5*p.integrationTimeS/p.exposureSamples-measured.timeS;
-                                                    unsigned batchSlotIdx[12];
-                                                    const double* xPtrs[12];
-                                                    const double* yPtrs[12];
-                                                    int sCol0[12],sCol1[12],sRow0[12],sRow1[12];
-                                                    bool xAliased[12],yAliased[12];
-                                                    unsigned nAct=0u;
-                                                    unsigned uCol0=p.width,uCol1=0u,uRow0=p.height,uRow1=0u;
-                                                    bool y8Valid=false;int y8R0=0,y8R1=-1;
-                                                    bool x10Valid=false;int x10C0=0,x10C1=-1;
-                                                    for(unsigned s=0u;s<12u;++s) {
-                                                        if(!prepActive[s]||slotFail[s].load(std::memory_order_relaxed))continue;
-                                                        const auto& q=slotShapes[s];
-                                                        auto& tr=jacTrajsV5[s];
-                                                        double x=0.0,y=0.0;
-                                                        if(sameRayArr[s]) {
-                                                            x=curTraj->x[ti];y=curTraj->y[ti];
-                                                        } else {
-                                                            const auto dir=photonAtState(tr.path,relTime);
-                                                            if(!(dir.x>0)){slotFail[s].store(true,std::memory_order_relaxed);continue;}
-                                                            x=std::atan2(dir.y,dir.x);y=std::atan2(dir.z,dir.x);
-                                                        }
-                                                        tr.x[ti]=x;tr.y[ti]=y;
-                                                        const auto levels=levelBounds(x,y,q[4],q[5]);
-                                                        tr.levelMin[ti]=levels[0];tr.levelMax[ti]=levels[1];
-                                                        if(levels[0]<lMin[s])lMin[s]=levels[0];
-                                                        if(levels[1]>lMax[s])lMax[s]=levels[1];
-                                                        const double xMin=x-.5*q[4]-9*sigmaPrep,xMax=x+.5*q[4]+9*sigmaPrep;
-                                                        int col0=std::max(0,static_cast<int>(std::floor(xMin*invPitchPrep+.5*p.width))-1);
-                                                        int col1=std::min(static_cast<int>(p.width)-1,static_cast<int>(std::ceil(xMax*invPitchPrep+.5*p.width)));
-                                                        const double yMin=y-.5*q[5]-9*sigmaPrep,yMax=y+.5*q[5]+9*sigmaPrep;
-                                                        int row0=std::max(0,static_cast<int>(std::floor(yMin*invPitchPrep+.5*p.height))-1);
-                                                        int row1=std::min(static_cast<int>(p.height)-1,static_cast<int>(std::ceil(yMax*invPitchPrep+.5*p.height)));
-                                                        if(!sourceWaveOpticsV5->intersectActiveBounds(ti,col0,col1,row0,row1)) {
-                                                            tr.subexposureSource[ti]=0.0;
-                                                            continue;
-                                                        }
-                                                        const bool reuseX=(s==11u&&shareX1011&&x10Valid&&col0==x10C0&&col1==x10C1);
-                                                        const bool reuseY=(s==9u&&shareY89&&y8Valid&&row0==y8R0&&row1==y8R1);
-                                                        if(!reuseX)fillAxis(xProbBuf[s],col0,col1,p.width,x,q[4],xMin,xMax);
-                                                        if(!reuseY)fillAxis(yProbBuf[s],row0,row1,p.height,y,q[5],yMin,yMax);
-                                                        if(s==8u){y8Valid=true;y8R0=row0;y8R1=row1;}
-                                                        if(s==10u){x10Valid=true;x10C0=col0;x10C1=col1;}
-                                                        batchSlotIdx[nAct]=s;
-                                                        xPtrs[nAct]=reuseX?xProbBuf[10]:xProbBuf[s];
-                                                        yPtrs[nAct]=reuseY?yProbBuf[8]:yProbBuf[s];
-                                                        sCol0[nAct]=col0;sCol1[nAct]=col1;sRow0[nAct]=row0;sRow1[nAct]=row1;
-                                                        xAliased[nAct]=reuseX;yAliased[nAct]=reuseY;
-                                                        ++nAct;
-                                                        const unsigned uc0=static_cast<unsigned>(col0),uc1=static_cast<unsigned>(col1+1);
-                                                        const unsigned ur0=static_cast<unsigned>(row0),ur1=static_cast<unsigned>(row1+1);
-                                                        if(uc0<uCol0)uCol0=uc0;
-                                                        if(uc1>uCol1)uCol1=uc1;
-                                                        if(ur0<uRow0)uRow0=ur0;
-                                                        if(ur1>uRow1)uRow1=ur1;
+                                                const std::size_t ti=nextPrepSample.fetch_add(1u,std::memory_order_relaxed);
+                                                if(ti>=samplesPrep)break;
+                                                const unsigned j=static_cast<unsigned>(ti/p.exposureSamples);
+                                                const unsigned k=static_cast<unsigned>(ti%p.exposureSamples);
+                                                const double relTime=measured.exposureStartTimeS+(j+.5)/(c.frequencyHz*count)+
+                                                    p.integrationTimeS*((k+.5)/p.exposureSamples-.5)+.5*p.integrationTimeS/p.exposureSamples-measured.timeS;
+                                                unsigned batchSlotIdx[12];
+                                                const double* xPtrs[12];
+                                                const double* yPtrs[12];
+                                                int sCol0[12],sCol1[12],sRow0[12],sRow1[12];
+                                                bool xAliased[12],yAliased[12];
+                                                unsigned nAct=0u;
+                                                unsigned uCol0=p.width,uCol1=0u,uRow0=p.height,uRow1=0u;
+                                                bool y8Valid=false;int y8R0=0,y8R1=-1;
+                                                bool x10Valid=false;int x10C0=0,x10C1=-1;
+                                                for(unsigned s=0u;s<12u;++s) {
+                                                    if(!prepActive[s]||slotFail[s].load(std::memory_order_relaxed))continue;
+                                                    const auto& q=slotShapes[s];
+                                                    auto& tr=jacTrajsV5[s];
+                                                    double x=0.0,y=0.0;
+                                                    if(sameRayArr[s]) {
+                                                        x=curTraj->x[ti];y=curTraj->y[ti];
+                                                    } else {
+                                                        const auto dir=photonAtState(tr.path,relTime);
+                                                        if(!(dir.x>0)){slotFail[s].store(true,std::memory_order_relaxed);continue;}
+                                                        x=std::atan2(dir.y,dir.x);y=std::atan2(dir.z,dir.x);
                                                     }
-                                                    if(nAct>0u) {
-                                                        double subVals[12]{};
-                                                        if(!sourceWaveOpticsV5->addSampleRangeBatchFastV5(
-                                                            xPtrs,yPtrs,nAct,uCol0,uCol1,uRow0,uRow1,ti,subVals)) {
-                                                            for(unsigned ai=0u;ai<nAct;++ai)slotFail[batchSlotIdx[ai]].store(true,std::memory_order_relaxed);
-                                                        } else {
-                                                            for(unsigned ai=0u;ai<nAct;++ai) {
-                                                                const unsigned s=batchSlotIdx[ai];
-                                                                jacTrajsV5[s].subexposureSource[ti]=subVals[ai];
-                                                                rawAcc[s]+=subVals[ai];
-                                                            }
-                                                        }
+                                                    tr.x[ti]=x;tr.y[ti]=y;
+                                                    const auto levels=levelBounds(x,y,q[4],q[5]);
+                                                    tr.levelMin[ti]=levels[0];tr.levelMax[ti]=levels[1];
+                                                    if(levels[0]<lMin[s])lMin[s]=levels[0];
+                                                    if(levels[1]>lMax[s])lMax[s]=levels[1];
+                                                    const double xMin=x-.5*q[4]-9*sigmaPrep,xMax=x+.5*q[4]+9*sigmaPrep;
+                                                    int col0=std::max(0,static_cast<int>(std::floor(xMin*invPitchPrep+.5*p.width))-1);
+                                                    int col1=std::min(static_cast<int>(p.width)-1,static_cast<int>(std::ceil(xMax*invPitchPrep+.5*p.width)));
+                                                    const double yMin=y-.5*q[5]-9*sigmaPrep,yMax=y+.5*q[5]+9*sigmaPrep;
+                                                    int row0=std::max(0,static_cast<int>(std::floor(yMin*invPitchPrep+.5*p.height))-1);
+                                                    int row1=std::min(static_cast<int>(p.height)-1,static_cast<int>(std::ceil(yMax*invPitchPrep+.5*p.height)));
+                                                    if(!sourceWaveOpticsV5->intersectActiveBounds(ti,col0,col1,row0,row1)) {
+                                                        tr.subexposureSource[ti]=0.0;
+                                                        continue;
+                                                    }
+                                                    const bool reuseX=(s==11u&&shareX1011&&x10Valid&&col0==x10C0&&col1==x10C1);
+                                                    const bool reuseY=(s==9u&&shareY89&&y8Valid&&row0==y8R0&&row1==y8R1);
+                                                    if(!reuseX)fillAxis(xProbBuf[s],col0,col1,p.width,x,q[4],xMin,xMax);
+                                                    if(!reuseY)fillAxis(yProbBuf[s],row0,row1,p.height,y,q[5],yMin,yMax);
+                                                    if(s==8u){y8Valid=true;y8R0=row0;y8R1=row1;}
+                                                    if(s==10u){x10Valid=true;x10C0=col0;x10C1=col1;}
+                                                    batchSlotIdx[nAct]=s;
+                                                    xPtrs[nAct]=reuseX?xProbBuf[10]:xProbBuf[s];
+                                                    yPtrs[nAct]=reuseY?yProbBuf[8]:yProbBuf[s];
+                                                    sCol0[nAct]=col0;sCol1[nAct]=col1;sRow0[nAct]=row0;sRow1[nAct]=row1;
+                                                    xAliased[nAct]=reuseX;yAliased[nAct]=reuseY;
+                                                    ++nAct;
+                                                    const unsigned uc0=static_cast<unsigned>(col0),uc1=static_cast<unsigned>(col1+1);
+                                                    const unsigned ur0=static_cast<unsigned>(row0),ur1=static_cast<unsigned>(row1+1);
+                                                    if(uc0<uCol0)uCol0=uc0;
+                                                    if(uc1>uCol1)uCol1=uc1;
+                                                    if(ur0<uRow0)uRow0=ur0;
+                                                    if(ur1>uRow1)uRow1=ur1;
+                                                }
+                                                if(nAct>0u) {
+                                                    double subVals[12]{};
+                                                    if(!sourceWaveOpticsV5->addSampleRangeBatchFastV5(
+                                                        xPtrs,yPtrs,nAct,uCol0,uCol1,uRow0,uRow1,ti,subVals)) {
+                                                        for(unsigned ai=0u;ai<nAct;++ai)slotFail[batchSlotIdx[ai]].store(true,std::memory_order_relaxed);
+                                                    } else {
                                                         for(unsigned ai=0u;ai<nAct;++ai) {
                                                             const unsigned s=batchSlotIdx[ai];
-                                                            if(!xAliased[ai])for(int ci=sCol0[ai];ci<=sCol1[ai];++ci)xProbBuf[s][static_cast<unsigned>(ci)]=0.0;
-                                                            if(!yAliased[ai])for(int ri=sRow0[ai];ri<=sRow1[ai];++ri)yProbBuf[s][static_cast<unsigned>(ri)]=0.0;
+                                                            jacTrajsV5[s].subexposureSource[ti]=subVals[ai];
                                                         }
                                                     }
-                                                }
-                                                for(unsigned s=0u;s<12u;++s) {
-                                                    if(prepActive[s])jacTrajsV5[s].rawSource[j]=rawAcc[s];
+                                                    for(unsigned ai=0u;ai<nAct;++ai) {
+                                                        const unsigned s=batchSlotIdx[ai];
+                                                        if(!xAliased[ai])for(int ci=sCol0[ai];ci<=sCol1[ai];++ci)xProbBuf[s][static_cast<unsigned>(ci)]=0.0;
+                                                        if(!yAliased[ai])for(int ri=sRow0[ai];ri<=sRow1[ai];++ri)yProbBuf[s][static_cast<unsigned>(ri)]=0.0;
+                                                    }
                                                 }
                                             }
                                         } catch(...) {
@@ -3840,6 +3839,12 @@ public:
                                         for(unsigned w=0u;w<jacWorkers;++w) {
                                             if(wPrepMin[w][s]<tr.minimumLevel)tr.minimumLevel=wPrepMin[w][s];
                                             if(wPrepMax[w][s]>tr.maximumLevel)tr.maximumLevel=wPrepMax[w][s];
+                                        }
+                                        for(unsigned j=0u;j<count;++j) {
+                                            double rawAcc=0.0;
+                                            const std::size_t baseTi=static_cast<std::size_t>(j)*p.exposureSamples;
+                                            for(unsigned k=0u;k<p.exposureSamples;++k)rawAcc+=tr.subexposureSource[baseTi+k];
+                                            tr.rawSource[j]=rawAcc;
                                         }
                                         double previous=0.0;
                                         for(auto& val:tr.rawSource){previous+=alpha*(val-previous);val=previous;}
@@ -3927,9 +3932,10 @@ public:
                                     const double* subP6Ptr=subP6?subP6->data():nullptr;
                                     const double* subM6Ptr=subM6?subM6->data():nullptr;
                                     const std::size_t samples=static_cast<std::size_t>(count)*p.exposureSamples;
+                                    if(jacSubPhaseValsV5.size()<14u*samples)jacSubPhaseValsV5.resize(14u*samples);
                                     std::array<std::array<JacSlotStatsV5,14>,maximumPhaseWorkersV5> wStats{};
                                     std::array<bool,maximumPhaseWorkersV5> wRefused{};
-                                    std::atomic<unsigned> nextPhase{0u};
+                                    std::atomic<std::size_t> nextSample{0u};
                                     std::atomic<bool> stopEarly{false};
                                     const auto runPhases=[&](unsigned worker) noexcept {
                                         try {
@@ -3993,128 +3999,124 @@ public:
                                             std::array<double,2> extraDots{},extraErrs{};
                                             std::array<bool,2> extraOk{};
                                             while(!stopEarly.load(std::memory_order_relaxed)) {
-                                                const unsigned j=nextPhase.fetch_add(1u,std::memory_order_relaxed);
-                                                if(j>=count)break;
-                                                std::array<double,14> phaseVals{};
-                                                for(unsigned k=0;k<p.exposureSamples;++k) {
-                                                    if(stopEarly.load(std::memory_order_relaxed))break;
-                                                    const auto ti=static_cast<std::size_t>(j)*p.exposureSamples+k;
-                                                    const auto colW=colReticleV5Ptr->view(ti);
-                                                    unsigned nBatch=0u;
-                                                    for(unsigned s=0;s<12u;++s) {
-                                                        if(slotMode[s]!=2u)continue;
-                                                        const auto* tr=trajPtr[s];
-                                                        const auto& q=slotShapes[s];
-                                                        if(tr->levelMin[ti]>=cutCur){phaseVals[s]+=subCurPtr[ti];continue;}
-                                                        if(tr->subexposureSource.size()==samples&&tr->levelMax[ti]<cutCur) {
-                                                            const double xi=tr->x[ti],yi=tr->y[ti],hw=0.5*q[4],hh=0.5*q[5];
-                                                            if(xi-hw>=fLeft&&xi+hw<=fRight&&yi-hh>=fBottom&&yi+hh<=fTop) {
-                                                                phaseVals[s]+=subCurPtr[ti]-slotAreaScale[s]*tr->subexposureSource[ti];
-                                                                continue;
-                                                            }
-                                                            const std::array<double,4> regClip{{xi-hw,xi+hw,yi-hh,yi+hh}};
-                                                            double occDot=0.0;
-                                                            if(contractPureGroundClippedV5(ti,regClip,fLeft,fRight,fBottom,fTop,occDot)) {
-                                                                phaseVals[s]+=subCurPtr[ti]-occDot;
-                                                                continue;
-                                                            }
+                                                const std::size_t ti=nextSample.fetch_add(1u,std::memory_order_relaxed);
+                                                if(ti>=samples)break;
+                                                std::array<double,14> tiVals{};
+                                                const auto colW=colReticleV5Ptr->view(ti);
+                                                unsigned nBatch=0u;
+                                                for(unsigned s=0;s<12u;++s) {
+                                                    if(slotMode[s]!=2u)continue;
+                                                    const auto* tr=trajPtr[s];
+                                                    const auto& q=slotShapes[s];
+                                                    if(tr->levelMin[ti]>=cutCur){tiVals[s]=subCurPtr[ti];continue;}
+                                                    if(tr->subexposureSource.size()==samples&&tr->levelMax[ti]<cutCur) {
+                                                        const double xi=tr->x[ti],yi=tr->y[ti],hw=0.5*q[4],hh=0.5*q[5];
+                                                        if(xi-hw>=fLeft&&xi+hw<=fRight&&yi-hh>=fBottom&&yi+hh<=fTop) {
+                                                            tiVals[s]=subCurPtr[ti]-slotAreaScale[s]*tr->subexposureSource[ti];
+                                                            continue;
                                                         }
-                                                        ++stArr[s].regions;++stArr[s].requests;
-                                                        const std::array<double,4> region{{tr->x[ti]-0.5*q[4],tr->x[ti]+0.5*q[4],tr->y[ti]-0.5*q[5],tr->y[ti]+0.5*q[5]}};
-                                                        if(eligible(region)) {
-                                                            batchSlots[nBatch]=s;
-                                                            batchRegions[nBatch]=region;
-                                                            ++nBatch;
-                                                        } else {
-                                                            if(!evalSingleSlotFallback(s,ti,region,colW,bCur.get(),fullCur,subCurPtr,phaseVals[s]))break;
+                                                        const std::array<double,4> regClip{{xi-hw,xi+hw,yi-hh,yi+hh}};
+                                                        double occDot=0.0;
+                                                        if(contractPureGroundClippedV5(ti,regClip,fLeft,fRight,fBottom,fTop,occDot)) {
+                                                            tiVals[s]=subCurPtr[ti]-occDot;
+                                                            continue;
                                                         }
                                                     }
-                                                    // Collect slots 12 (+dcut) and 13 (-dcut) on baseRegion to share
-                                                    // lower profiles, cut moments and lw cache with the primary batch.
-                                                    unsigned nExtra=0u;
-                                                    std::array<double,4> baseRegion{};
-                                                    for(unsigned s=12u;s<14u;++s) {
-                                                        if(slotMode[s]!=2u||stopEarly.load(std::memory_order_relaxed))continue;
-                                                        const auto* tr=trajPtr[s];
-                                                        const auto& q=slotShapes[s];
-                                                        const double cutS=q[6];
-                                                        const double* gsPtr=(s==12u)?subP6Ptr:subM6Ptr;
-                                                        if(tr->levelMin[ti]>=cutS){phaseVals[s]+=gsPtr[ti];continue;}
-                                                        if(tr->subexposureSource.size()==samples&&tr->levelMax[ti]<cutS) {
-                                                            const double xi=tr->x[ti],yi=tr->y[ti],hw=0.5*q[4],hh=0.5*q[5];
-                                                            if(xi-hw>=fLeft&&xi+hw<=fRight&&yi-hh>=fBottom&&yi+hh<=fTop) {
-                                                                phaseVals[s]+=gsPtr[ti]-slotAreaScale[s]*tr->subexposureSource[ti];
-                                                                continue;
-                                                            }
-                                                            const std::array<double,4> regClip{{xi-hw,xi+hw,yi-hh,yi+hh}};
-                                                            double occDot=0.0;
-                                                            if(contractPureGroundClippedV5(ti,regClip,fLeft,fRight,fBottom,fTop,occDot)) {
-                                                                phaseVals[s]+=gsPtr[ti]-occDot;
-                                                                continue;
-                                                            }
+                                                    ++stArr[s].regions;++stArr[s].requests;
+                                                    const std::array<double,4> region{{tr->x[ti]-0.5*q[4],tr->x[ti]+0.5*q[4],tr->y[ti]-0.5*q[5],tr->y[ti]+0.5*q[5]}};
+                                                    if(bCur&&eligible(region)) {
+                                                        batchSlots[nBatch]=s;
+                                                        batchRegions[nBatch]=region;
+                                                        ++nBatch;
+                                                    } else {
+                                                        if(!evalSingleSlotFallback(s,ti,region,colW,bCur.get(),fullCur,subCurPtr,tiVals[s]))break;
+                                                    }
+                                                }
+                                                // Collect slots 12 (+dcut) and 13 (-dcut) on baseRegion to share
+                                                // lower profiles, cut moments and lw cache with the primary batch.
+                                                unsigned nExtra=0u;
+                                                std::array<double,4> baseRegion{};
+                                                for(unsigned s=12u;s<14u;++s) {
+                                                    if(slotMode[s]!=2u||stopEarly.load(std::memory_order_relaxed))continue;
+                                                    const auto* tr=trajPtr[s];
+                                                    const auto& q=slotShapes[s];
+                                                    const double cutS=q[6];
+                                                    const double* gsPtr=(s==12u)?subP6Ptr:subM6Ptr;
+                                                    if(tr->levelMin[ti]>=cutS){tiVals[s]=gsPtr[ti];continue;}
+                                                    if(tr->subexposureSource.size()==samples&&tr->levelMax[ti]<cutS) {
+                                                        const double xi=tr->x[ti],yi=tr->y[ti],hw=0.5*q[4],hh=0.5*q[5];
+                                                        if(xi-hw>=fLeft&&xi+hw<=fRight&&yi-hh>=fBottom&&yi+hh<=fTop) {
+                                                            tiVals[s]=gsPtr[ti]-slotAreaScale[s]*tr->subexposureSource[ti];
+                                                            continue;
                                                         }
-                                                        ++stArr[s].regions;++stArr[s].requests;
-                                                        const std::array<double,4> region{{tr->x[ti]-0.5*q[4],tr->x[ti]+0.5*q[4],tr->y[ti]-0.5*q[5],tr->y[ti]+0.5*q[5]}};
-                                                        const conic_moments_v4::Bank* bk=(s==12u)?bP6.get():bM6.get();
-                                                        const std::vector<double>* fl=(s==12u)?fullP6:fullM6;
-                                                        if(bk&&eligible(region)) {
-                                                            baseRegion=region;
-                                                            extraSlots[nExtra]=s;
-                                                            extraBanks[nExtra]=bk;
-                                                            extraFulls[nExtra]=fl;
-                                                            extraSubs[nExtra]=gsPtr;
-                                                            ++nExtra;
-                                                        } else {
-                                                            if(!evalSingleSlotFallback(s,ti,region,colW,bk,fl,gsPtr,phaseVals[s]))break;
+                                                        const std::array<double,4> regClip{{xi-hw,xi+hw,yi-hh,yi+hh}};
+                                                        double occDot=0.0;
+                                                        if(contractPureGroundClippedV5(ti,regClip,fLeft,fRight,fBottom,fTop,occDot)) {
+                                                            tiVals[s]=gsPtr[ti]-occDot;
+                                                            continue;
                                                         }
                                                     }
-                                                    if((nBatch>0u||nExtra>0u)&&!stopEarly.load(std::memory_order_relaxed)) {
-                                                        const auto began=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
-                                                        const bool ok=(nExtra>0u)
-                                                            ?bCur->evaluateFastContractBatchPlusBanksV5(
-                                                                batchRegions.data(),nBatch,baseRegion,
-                                                                extraBanks.data(),nExtra,colW,
-                                                                batchDots.data(),batchErrs.data(),
-                                                                extraDots.data(),extraErrs.data(),extraOk.data())
-                                                            :bCur->evaluateFastContractBatchV5(
-                                                                batchRegions.data(),nBatch,colW,batchDots.data(),batchErrs.data());
-                                                        if(ok) {
-                                                            unsigned okCount=nBatch;
-                                                            for(unsigned ei=0u;ei<nExtra;++ei)if(extraOk[ei])++okCount;
-                                                            const double dtUs=(profile.enabled&&okCount>0u)
-                                                                ?std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-began).count()/static_cast<double>(okCount):0.0;
-                                                            for(unsigned bi=0u;bi<nBatch;++bi) {
-                                                                const unsigned s=batchSlots[bi];
-                                                                phaseVals[s]+=subCurPtr[ti]-batchDots[bi];
+                                                    ++stArr[s].regions;++stArr[s].requests;
+                                                    const std::array<double,4> region{{tr->x[ti]-0.5*q[4],tr->x[ti]+0.5*q[4],tr->y[ti]-0.5*q[5],tr->y[ti]+0.5*q[5]}};
+                                                    const conic_moments_v4::Bank* bk=(s==12u)?bP6.get():bM6.get();
+                                                    const std::vector<double>* fl=(s==12u)?fullP6:fullM6;
+                                                    if(bCur&&bk&&eligible(region)) {
+                                                        baseRegion=region;
+                                                        extraSlots[nExtra]=s;
+                                                        extraBanks[nExtra]=bk;
+                                                        extraFulls[nExtra]=fl;
+                                                        extraSubs[nExtra]=gsPtr;
+                                                        ++nExtra;
+                                                    } else {
+                                                        if(!evalSingleSlotFallback(s,ti,region,colW,bk,fl,gsPtr,tiVals[s]))break;
+                                                    }
+                                                }
+                                                if((nBatch>0u||nExtra>0u)&&!stopEarly.load(std::memory_order_relaxed)) {
+                                                    const auto began=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+                                                    const bool ok=(nExtra>0u)
+                                                        ?bCur->evaluateFastContractBatchPlusBanksV5(
+                                                            batchRegions.data(),nBatch,baseRegion,
+                                                            extraBanks.data(),nExtra,colW,
+                                                            batchDots.data(),batchErrs.data(),
+                                                            extraDots.data(),extraErrs.data(),extraOk.data())
+                                                        :bCur->evaluateFastContractBatchV5(
+                                                            batchRegions.data(),nBatch,colW,batchDots.data(),batchErrs.data());
+                                                    if(ok) {
+                                                        unsigned okCount=nBatch;
+                                                        for(unsigned ei=0u;ei<nExtra;++ei)if(extraOk[ei])++okCount;
+                                                        const double dtUs=(profile.enabled&&okCount>0u)
+                                                            ?std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-began).count()/static_cast<double>(okCount):0.0;
+                                                        for(unsigned bi=0u;bi<nBatch;++bi) {
+                                                            const unsigned s=batchSlots[bi];
+                                                            tiVals[s]=subCurPtr[ti]-batchDots[bi];
+                                                            ++stArr[s].fields;
+                                                            stArr[s].maximumError=std::max(stArr[s].maximumError,batchErrs[bi]);
+                                                            if(profile.enabled)stArr[s].renderUs+=dtUs;
+                                                        }
+                                                        for(unsigned ei=0u;ei<nExtra;++ei) {
+                                                            const unsigned s=extraSlots[ei];
+                                                            if(extraOk[ei]) {
+                                                                tiVals[s]=extraSubs[ei][ti]-extraDots[ei];
                                                                 ++stArr[s].fields;
-                                                                stArr[s].maximumError=std::max(stArr[s].maximumError,batchErrs[bi]);
+                                                                stArr[s].maximumError=std::max(stArr[s].maximumError,extraErrs[ei]);
                                                                 if(profile.enabled)stArr[s].renderUs+=dtUs;
+                                                            } else {
+                                                                if(!evalSingleSlotFallback(s,ti,baseRegion,colW,extraBanks[ei],extraFulls[ei],extraSubs[ei],tiVals[s]))break;
                                                             }
-                                                            for(unsigned ei=0u;ei<nExtra;++ei) {
-                                                                const unsigned s=extraSlots[ei];
-                                                                if(extraOk[ei]) {
-                                                                    phaseVals[s]+=extraSubs[ei][ti]-extraDots[ei];
-                                                                    ++stArr[s].fields;
-                                                                    stArr[s].maximumError=std::max(stArr[s].maximumError,extraErrs[ei]);
-                                                                    if(profile.enabled)stArr[s].renderUs+=dtUs;
-                                                                } else {
-                                                                    if(!evalSingleSlotFallback(s,ti,baseRegion,colW,extraBanks[ei],extraFulls[ei],extraSubs[ei],phaseVals[s]))break;
-                                                                }
-                                                            }
-                                                        } else {
-                                                            for(unsigned bi=0u;bi<nBatch;++bi) {
-                                                                const unsigned s=batchSlots[bi];
-                                                                if(!evalSingleSlotFallback(s,ti,batchRegions[bi],colW,bCur.get(),fullCur,subCurPtr,phaseVals[s]))break;
-                                                            }
-                                                            for(unsigned ei=0u;ei<nExtra;++ei) {
-                                                                if(stopEarly.load(std::memory_order_relaxed))break;
-                                                                const unsigned s=extraSlots[ei];
-                                                                if(!evalSingleSlotFallback(s,ti,baseRegion,colW,extraBanks[ei],extraFulls[ei],extraSubs[ei],phaseVals[s]))break;
-                                                            }
+                                                        }
+                                                    } else {
+                                                        for(unsigned bi=0u;bi<nBatch;++bi) {
+                                                            const unsigned s=batchSlots[bi];
+                                                            if(!evalSingleSlotFallback(s,ti,batchRegions[bi],colW,bCur.get(),fullCur,subCurPtr,tiVals[s]))break;
+                                                        }
+                                                        for(unsigned ei=0u;ei<nExtra;++ei) {
+                                                            if(stopEarly.load(std::memory_order_relaxed))break;
+                                                            const unsigned s=extraSlots[ei];
+                                                            if(!evalSingleSlotFallback(s,ti,baseRegion,colW,extraBanks[ei],extraFulls[ei],extraSubs[ei],tiVals[s]))break;
                                                         }
                                                     }
                                                 }
-                                                for(unsigned s=0;s<14u;++s)if(slotMode[s]==2u)jacSlotUV5[s][j]=phaseVals[s];
+                                                for(unsigned s=0u;s<14u;++s)if(slotMode[s]==2u)jacSubPhaseValsV5[s*samples+ti]=tiVals[s];
                                             }
                                         } catch(...) {
                                             slotErrors[worker]=std::current_exception();
@@ -4122,6 +4124,16 @@ public:
                                     };
                                     phasePoolV5.run(jacWorkers,runPhases);
                                     for(const auto& err:slotErrors)if(err)std::rethrow_exception(err);
+                                    for(unsigned s=0u;s<14u;++s) {
+                                        if(slotMode[s]!=2u)continue;
+                                        const double* subSrc=jacSubPhaseValsV5.data()+s*samples;
+                                        for(unsigned j=0u;j<count;++j) {
+                                            double sum=0.0;
+                                            const std::size_t baseTi=static_cast<std::size_t>(j)*p.exposureSamples;
+                                            for(unsigned k=0u;k<p.exposureSamples;++k)sum+=subSrc[baseTi+k];
+                                            jacSlotUV5[s][j]=sum;
+                                        }
+                                    }
                                     bool anyWRefused=false;
                                     for(unsigned w=0;w<jacWorkers;++w) {
                                         if(wRefused[w])anyWRefused=true;
@@ -4285,13 +4297,24 @@ public:
             }
             const double curResNorm=local->cost/variance;
             const unsigned maxTiny=(curResNorm>10.0*diagnostic.residualBound)?2u:3u;
-            if(!accepted||diagnostic.refusal==21||tinySteps>=maxTiny||(iteration>=15u&&curResNorm>25.0*diagnostic.residualBound))break;
+            const bool hopelessStart=
+                (iteration>=6u&&curResNorm>20.0*effBound&&local->cost>0.20*startCost)||
+                (iteration>=9u&&curResNorm>4.0*effBound)||
+                (iteration>=15u&&curResNorm>25.0*diagnostic.residualBound);
+            if(!accepted||diagnostic.refusal==21||tinySteps>=maxTiny||hopelessStart)break;
         }
     }
     Selected optimize() {
         profile.checkpoint("optimizer.begin");
         Selected selected;
+        std::vector<std::pair<Shape,unsigned>> seenStarts;
+        seenStarts.reserve(24);
         const auto continuation=[&](const Shape& initial,unsigned branch) {
+            const Shape key=squared(quantize(initial));
+            for(const auto& prev:seenStarts) {
+                if(prev.second==branch&&exactCoordinates(prev.first,key))return;
+            }
+            seenStarts.push_back({key,branch});
             Selected local;trust(local,initial,branch);
             if(!std::isfinite(local.fit.cost))return;
             localModes.push_back(local);
@@ -4319,12 +4342,26 @@ public:
             if(diagnostic.refusal==21)return selected;
             if(!alternateBranchPossible()&&explainedWithinBound())return selected;
         }
+        // If a causal measured prior from the previous frame is available and the
+        // static proposal did not already explain the measurement, try the primary
+        // causal prior basin before the 10-start cold sweep so continuous tracking
+        // avoids redundant cold starts while retaining full branch/mode admission.
+        if(priorStart&&!explainedWithinBound()) {
+            continuation(*priorStart,0);
+            if(diagnostic.refusal==21)return selected;
+            if(!alternateBranchPossible()&&explainedWithinBound())return selected;
+        }
         std::vector<double> starts;
-        if(proposalCut>=low&&proposalCut<=high)starts.push_back(proposalCut);
-        if(std::find(starts.begin(),starts.end(),nullCutoff)==starts.end())starts.push_back(nullCutoff);
-        for(const auto& minimum:nullMinima) {
-            if(starts.size()>=5)break;
-            if(std::find(starts.begin(),starts.end(),minimum.cutoff)==starts.end())starts.push_back(minimum.cutoff);
+        if(priorStart&&explainedWithinBound()) {
+            starts.push_back((*priorStart)[6]);
+        } else {
+            const std::size_t maxStarts=(diagnostic.nullResidual>1000.0*diagnostic.residualBound)?3u:5u;
+            if(proposalCut>=low&&proposalCut<=high)starts.push_back(proposalCut);
+            if(std::find(starts.begin(),starts.end(),nullCutoff)==starts.end())starts.push_back(nullCutoff);
+            for(const auto& minimum:nullMinima) {
+                if(starts.size()>=maxStarts)break;
+                if(std::find(starts.begin(),starts.end(),minimum.cutoff)==starts.end())starts.push_back(minimum.cutoff);
+            }
         }
         // Source-only proposal vectors depend on geometry/branch, never on
         // the background cutoff. Retain each exact phase vector once across
@@ -4516,7 +4553,10 @@ public:
             std::vector<double> priorCutoffs{(*priorStart)[6]};
             if(!exactScalar(nullCutoff,(*priorStart)[6]))priorCutoffs.push_back(nullCutoff);
             std::vector<std::array<double,2>> priorExtents{{(*priorStart)[4],(*priorStart)[5]}};
-            if((*priorStart)[4]!=(*priorStart)[5]) {
+            const bool allowSwapExtents=
+                std::max((*priorStart)[4],(*priorStart)[5])<=0.40*std::min(2*halfX,2*halfY)||
+                (std::isfinite(selected.fit.cost)&&selected.fit.cost/variance<=15.0*effectiveResidualBound);
+            if(allowSwapExtents&&(*priorStart)[4]!=(*priorStart)[5]) {
                 if((*priorStart)[5]<=2*halfX&&(*priorStart)[4]<=2*halfY)
                     priorExtents.push_back({(*priorStart)[5],(*priorStart)[4]});
                 const double side=std::max((*priorStart)[4],(*priorStart)[5]);
@@ -5351,6 +5391,16 @@ bool validOptics(const Optics& optics) {
 }
 std::shared_ptr<WorkerPoolV5> makeWorkerPoolV5() {
     return std::make_shared<WorkerPoolV5>();
+}
+void runWorkerPoolV5(WorkerPoolV5& pool,unsigned workers,void (*fn)(const void*,unsigned),const void* context) {
+    if(!fn)return;
+    if(workers<=1u){fn(context,0u);return;}
+    if(pool.pool.syncEnvironment()) {
+        const auto dispatch=[&](unsigned id) noexcept {fn(context,id);};
+        pool.pool.run(workers,dispatch);
+    } else {
+        fn(context,0u);
+    }
 }
 std::shared_ptr<const OpticsCacheV5> makeOpticsCacheV5(const Optics& optics) {
     auto cache=std::make_shared<OpticsCacheV5>();

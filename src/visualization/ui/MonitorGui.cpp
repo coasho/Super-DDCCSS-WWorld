@@ -539,12 +539,19 @@ void MonitorGui::drawMonitor() const {
 
     // Camera Mode Dropdown Pill + Reset
     int camMode = std::clamp(controls_->cameraMode.load(std::memory_order_relaxed), 0, world::CameraController::kModeCount - 1);
+    bool alignNose = controls_->alignCameraWithNose.load(std::memory_order_relaxed);
+    bool followWpn = controls_->followLaunchedWeapon.load(std::memory_order_relaxed);
     const char* camShort[] = {"追踪", "环绕", "总览", "自由"};
     const char* camLong[] = {"追踪视角 (Chase)", "环绕视角 (Orbit)", "正北总览 (Overview)", "自由视角 (右键水平拖拽)"};
-    char camBtn[40];
-    std::snprintf(camBtn, sizeof camBtn, "%s ▼###cam_btn", camShort[camMode]);
+    char camBtn[64];
+    if (alignNose && (camMode == 0 || camMode == 1))
+        std::snprintf(camBtn, sizeof camBtn, "%s·视线 ▼###cam_btn", camShort[camMode]);
+    else
+        std::snprintf(camBtn, sizeof camBtn, "%s ▼###cam_btn", camShort[camMode]);
+    if (alignNose && (camMode == 0 || camMode == 1)) ImGui::PushStyleColor(ImGuiCol_Button, tint(0.12f, 0.44f, 0.68f, 0.92f));
     if (ImGui::Button(camBtn)) ImGui::OpenPopup("cam_mode_popup");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("切换机位视角（快捷键 C 轮切）");
+    if (alignNose && (camMode == 0 || camMode == 1)) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("切换机位视角、视线对齐与发射切弹选项（快捷键 C 轮切模式）");
     if (ImGui::BeginPopup("cam_mode_popup")) {
         ImGui::TextDisabled("视角模式 [C]");
         ImGui::Separator();
@@ -552,6 +559,20 @@ void MonitorGui::drawMonitor() const {
             if (ImGui::Selectable(camLong[i], i == camMode)) {
                 controls_->cameraMode.store(i, std::memory_order_relaxed);
             }
+        }
+        ImGui::Separator();
+        ImGui::TextDisabled("跟随与姿态选项");
+        if (ImGui::Checkbox("视角与机头视线一致", &alignNose)) {
+            controls_->alignCameraWithNose.store(alignNose, std::memory_order_relaxed);
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("开启后相机航向/俯仰/滚转随载具 3-D 机头视线同步（追踪/环绕模式），关闭则保持水平地平线基准");
+        }
+        if (ImGui::Checkbox("导弹发射自动切弹跟随", &followWpn)) {
+            controls_->followLaunchedWeapon.store(followWpn, std::memory_order_relaxed);
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("开启后发射导弹时相机平滑过渡并跟随导弹；关闭则保持跟随发射机");
         }
         ImGui::EndPopup();
     }

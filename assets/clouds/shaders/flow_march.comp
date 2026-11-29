@@ -135,8 +135,12 @@ void main() {
   bool litReady = false;
   vec3 sunLight = vec3(0.0), skyLight = vec3(0.0), inscatter = vec3(0.0), solar = vec3(0.0);
 
-  // Pages are sorted front-to-back on CPU; break out of the entire volume once opaque (through < 0.003).
-  for (int pi = 0; pi < pageCount && through >= 0.003; ++pi) {
+  // Pages are sorted front-to-back on CPU; enforce a unified raymarch step budget across pages
+  // and terminate early once optically opaque so close-up 4K explosions sustain high frame rates.
+  int totalSteps = 0;
+  const int MAX_TOTAL_STEPS = 112;
+  const int PAGE_STEPS = 88;
+  for (int pi = 0; pi < pageCount && through >= 0.015 && totalSteps < MAX_TOTAL_STEPS; ++pi) {
     vec3 pLo = samples[PAGES_AT + 2 * pi].xyz;
     vec3 pSize = samples[PAGES_AT + 2 * pi + 1].xyz;
     vec2 t = slab(o, d, pLo, pSize);
@@ -161,8 +165,8 @@ void main() {
 
     float dsBase = 0.75 * voxel;
     float s = t.x + jitter * dsBase;
-    for (int j = 0; j < STEPS && s < t.y; ++j) {
-      float ds = max(dsBase, 0.45 * F_eye.w * s);
+    for (int j = 0; j < PAGE_STEPS && s < t.y && totalSteps < MAX_TOTAL_STEPS; ++j) {
+      float ds = max(dsBase, 0.45 * F_eye.w * s) * mix(1.0, 1.85, 1.0 - through);
       vec3 p = o + d * s;
       vec3 u = (p - zero) / voxel;
       bool drawn;
@@ -172,15 +176,19 @@ void main() {
         s = max(slab(o, d, lo, vec3(leafM)).y, s) + 0.5 * ds;
         continue;
       }
+      ++totalSteps;
       float smoke = max(v.x, 0.0);
+      float ns0 = 0.80, lodS = 4.5;
       if (smoke > 1e-5) {
         // 3D sub-voxel volumetric billow sculpting using the already-bound Worley-Perlin noise atlas:
-        // 3.2 m macro + 1.4 m fine eddies carve crisp churning soot edges on both small ocean puffs and massive plumes!
+        // 3.2 m macro + 1.4 m fine eddies carve crisp churning soot edges; skip fine octave once deep/distant.
         float cellScale = 3.2;
         vec3 qS = p / cellScale;
-        float lodS = max(log2(F_eye.w * s * 96.0 / cellScale), 0.0);
-        float ns0 = textureLod(flowNoise, qS + vec3(0.0, 0.0, -0.42 * flicker.w / cellScale), lodS).r;
-        float ns1 = textureLod(flowNoise, qS * 2.25 + vec3(0.41, 0.29, -1.05 * flicker.w / cellScale), lodS + 1.0).r;
+        lodS = max(log2(F_eye.w * s * 96.0 / cellScale), 0.0);
+        ns0 = textureLod(flowNoise, qS + vec3(0.0, 0.0, -0.42 * flicker.w / cellScale), lodS).r;
+        float ns1 = (lodS < 2.2 && through > 0.15)
+            ? textureLod(flowNoise, qS * 2.25 + vec3(0.41, 0.29, -1.05 * flicker.w / cellScale), lodS + 1.0).r
+            : 0.80;
         float billow = clamp(0.50 + (ns0 - 0.80) * 5.8 + (ns1 - 0.80) * 4.0, 0.0, 1.0);
         float resolvedS = 1.0 - smoothstep(0.5, 4.5, lodS);
         float edgeMask = 1.0 - smoothstep(0.08, 1.45, smoke);
@@ -197,11 +205,11 @@ void main() {
         float burning = smoothstep(0.45, 0.95, theta);
         float T = airK + unitK * theta;
         if (burning > 0.0) {
+          // Reuse macro billow sample ns0 + one fine flicker octave (halves 3D texture fetches inside fireballs).
           vec3 q0 = p / flicker.z;
           float lod = max(log2(F_eye.w * s * 128.0 / flicker.z), 0.0);
-          float n0 = textureLod(flowNoise, q0 + vec3(0.0, 0.0, -0.8 * flicker.w / flicker.z), lod).r;
           float n1 = textureLod(flowNoise, q0 * 1.7 + vec3(0.37, 0.71, -1.9 * flicker.w / flicker.z), lod + 0.77).r;
-          float n = clamp(((n0 - 0.80) + (n1 - 0.80)) / (0.076 * 1.41421356), -3.0, 3.0);
+          float n = clamp(((ns0 - 0.80) + (n1 - 0.80)) / (0.076 * 1.41421356), -3.0, 3.0);
           float resolved = 1.0 - smoothstep(0.0, 4.0, lod);
           T = mix(T, T * flicker.y * (1.0 + flicker.x * resolved * n), burning);
         }
@@ -210,7 +218,7 @@ void main() {
         float absorbed = 1.0 - exp(-dtau);
         radiance += through * absorbed * source;
         through *= 1.0 - absorbed;
-        if (through < 0.003) break;
+        if (through < 0.015) break;
       }
       s += ds;
     }

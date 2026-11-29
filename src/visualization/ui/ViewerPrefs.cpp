@@ -23,6 +23,8 @@ bool nearlyEqual(double a, double b, double eps) noexcept {
 
 bool ViewerPrefs::operator==(const ViewerPrefs& o) const noexcept {
     return cameraMode == o.cameraMode &&
+           alignCameraWithNose == o.alignCameraWithNose &&
+           followLaunchedWeapon == o.followLaunchedWeapon &&
            tacticalOverlayMask == o.tacticalOverlayMask &&
            clearCloudsAboveEntities == o.clearCloudsAboveEntities &&
            workspacePreset == o.workspacePreset &&
@@ -53,6 +55,8 @@ ViewerPrefs sanitizeViewerPrefs(ViewerPrefs p) noexcept {
 ViewerPrefs captureViewerPrefs(const ViewerControls& controls, double fallbackSolarHours) noexcept {
     ViewerPrefs p;
     p.cameraMode = controls.cameraMode.load(std::memory_order_relaxed);
+    p.alignCameraWithNose = controls.alignCameraWithNose.load(std::memory_order_relaxed);
+    p.followLaunchedWeapon = controls.followLaunchedWeapon.load(std::memory_order_relaxed);
     p.tacticalOverlayMask = controls.tacticalOverlayMask.load(std::memory_order_relaxed);
     p.clearCloudsAboveEntities = controls.clearCloudsAboveEntities.load(std::memory_order_relaxed);
     p.workspacePreset = controls.workspacePreset.load(std::memory_order_relaxed);
@@ -67,6 +71,8 @@ ViewerPrefs captureViewerPrefs(const ViewerControls& controls, double fallbackSo
 void applyViewerPrefs(const ViewerPrefs& prefs, ViewerControls& controls) noexcept {
     const ViewerPrefs s = sanitizeViewerPrefs(prefs);
     controls.cameraMode.store(s.cameraMode, std::memory_order_relaxed);
+    controls.alignCameraWithNose.store(s.alignCameraWithNose, std::memory_order_relaxed);
+    controls.followLaunchedWeapon.store(s.followLaunchedWeapon, std::memory_order_relaxed);
     controls.tacticalOverlayMask.store(s.tacticalOverlayMask, std::memory_order_relaxed);
     controls.clearCloudsAboveEntities.store(s.clearCloudsAboveEntities, std::memory_order_relaxed);
     controls.workspacePreset.store(s.workspacePreset, std::memory_order_relaxed);
@@ -88,6 +94,8 @@ bool loadViewerPrefs(const std::filesystem::path& path, ViewerPrefs& out) noexce
 
         ViewerPrefs p = out;
         if (doc.has("cameraMode")) p.cameraMode = static_cast<int>(std::llround(doc.number("cameraMode", p.cameraMode)));
+        if (doc.has("alignCameraWithNose")) p.alignCameraWithNose = doc.boolean("alignCameraWithNose", p.alignCameraWithNose);
+        if (doc.has("followLaunchedWeapon")) p.followLaunchedWeapon = doc.boolean("followLaunchedWeapon", p.followLaunchedWeapon);
         if (doc.has("tacticalOverlayMask")) {
             const double v = doc.number("tacticalOverlayMask", static_cast<double>(p.tacticalOverlayMask));
             if (std::isfinite(v) && v >= 0.0) p.tacticalOverlayMask = static_cast<std::uint32_t>(std::llround(v));
@@ -125,12 +133,14 @@ bool saveViewerPrefs(const std::filesystem::path& path, const ViewerPrefs& prefs
         std::error_code ec;
         if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
 
-        char buf[512];
+        char buf[640];
         const int n = std::snprintf(
             buf, sizeof buf,
             "{\n"
             "  \"version\": 1,\n"
             "  \"cameraMode\": %d,\n"
+            "  \"alignCameraWithNose\": %s,\n"
+            "  \"followLaunchedWeapon\": %s,\n"
             "  \"tacticalOverlayMask\": %u,\n"
             "  \"clearCloudsAboveEntities\": %s,\n"
             "  \"workspacePreset\": %d,\n"
@@ -140,6 +150,8 @@ bool saveViewerPrefs(const std::filesystem::path& path, const ViewerPrefs& prefs
             "  \"solarLocalHours\": %.3f\n"
             "}\n",
             s.cameraMode,
+            s.alignCameraWithNose ? "true" : "false",
+            s.followLaunchedWeapon ? "true" : "false",
             static_cast<unsigned>(s.tacticalOverlayMask),
             s.clearCloudsAboveEntities ? "true" : "false",
             s.workspacePreset,

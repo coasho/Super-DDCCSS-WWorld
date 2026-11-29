@@ -88,8 +88,9 @@ double smoothstep(double e0, double e1, double x) {
     return t * t * (3.0 - 2.0 * t);
 }
 
-// How often a sample's CoCiP state is stepped as it ages (CoCiP's own step is 30 minutes; its formulas hold for any).
-double stepInterval(double age) { return age < 30.0 ? 0.5 : age < 300.0 ? 5.0 : 30.0; }
+// How often a sample's CoCiP state is stepped as it ages: fine stepping on young/mid trails
+// prevents visible 0.5 s staircase bulges along missile smoke and contrails.
+double stepInterval(double age) { return age < 12.0 ? 0.05 : age < 45.0 ? 0.15 : age < 300.0 ? 1.0 : 10.0; }
 
 // Length-normalized C1 cubic Hermite helpers: preserve smooth circular-arc tangents without
 // overshooting across unequal segment lengths (e.g., adaptive turning commits meeting thinned history).
@@ -841,14 +842,15 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
             const double age = now - s.birth;
             s.at += drift;
             Airflow::age(s, air, now);
-            // gone: its plume died (CoCiP), or thinned past seeing once the wake had dissolved into it; smoke, spread
-            // past seeing, and its ice with it
-            const bool faded = s.plume.alive && age > 2.0 * s.linkTime && age > s.vortexTime && s.plume.tau < kVisibleTau;
+            // Keep samples until well below visible optical depth so tails dissolve smoothly to zero
+            // instead of snapping off at a sharp end-cap plane.
+            constexpr double kDeleteTau = 0.25 * kVisibleTau;
+            const bool faded = s.plume.alive && age > 2.0 * s.linkTime && age > s.vortexTime && s.plume.tau < kDeleteTau;
             const double iceTau = s.ice.alive ? s.ice.tau : 0.0;
-            const bool evaporated = (s.mist && s.smokePrimaryE * std::exp(-age / kMistLifeS) / std::max(s.plume.width, 1e-3) < kVisibleTau) ||
+            const bool evaporated = (s.mist && s.smokePrimaryE * std::exp(-age / kMistLifeS) / std::max(s.plume.width, 1e-3) < kDeleteTau) ||
                                     (s.fire && age > 22.0);
             const bool gone = evaporated ? true : s.smoke ? age > kSecondaryShows &&
-                                            (s.smokePrimaryE + s.smokeSecondaryE) / std::max(s.plume.width, 1e-3) + iceTau < kVisibleTau
+                                            (s.smokePrimaryE + s.smokeSecondaryE) / std::max(s.plume.width, 1e-3) + iceTau < kDeleteTau
                                       : (!s.plume.alive || faded) && age > s.vortexTime + kCondense;
             if (gone) {
                 gap = true;
@@ -947,14 +949,14 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
                     if (chordLen > 0.25) {
                         const vsg::dvec3 dAB = chord / chordLen;
                         const double cosMin = std::min(vsg::dot(tA, dAB), vsg::dot(tB, dAB));
-                        if (cosMin < 0.990) { // > ~8 deg bend
+                        if (cosMin < 0.988) { // > ~8.8 deg bend
                             pushUniqueParam(0.25);
                             pushUniqueParam(0.50);
                             pushUniqueParam(0.75);
-                        } else if (cosMin < 0.9975) { // > ~4 deg bend
+                        } else if (cosMin < 0.9965) { // > ~4.8 deg bend
                             pushUniqueParam(1.0 / 3.0);
                             pushUniqueParam(2.0 / 3.0);
-                        } else if (cosMin < 0.9994) { // > ~2 deg bend
+                        } else if (cosMin < 0.9990) { // > ~2.5 deg bend
                             pushUniqueParam(0.50);
                         }
                     }
@@ -983,11 +985,66 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
         // Separate sources by a sequence jump > 2 so adjacent sources never link or share neighbor planes.
         if (outIdx > 0) sequence += 4.0;
         const auto F = [](double v) { return static_cast<float>(v); };
+        constexpr double kDeleteTau = 0.25 * kVisibleTau;
+        std::size_t chainStart = 0;
+        std::size_t chainEnd = 0;
         for (std::size_t j = 0; j < count && outIdx < maxSamples; ++j) {
             const Sample& s = drawnScratch_[j];
-            if (j > 0 && s.gapBefore) sequence += 2.0;
+            if (j == 0 || s.gapBefore) {
+                if (j > 0 && s.gapBefore) sequence += 2.0;
+                chainStart = j;
+                chainEnd = j;
+                while (chainEnd + 1 < count && !drawnScratch_[chainEnd + 1].gapBefore) ++chainEnd;
+            }
             const auto at = static_cast<std::uint32_t>(kStride * outIdx);
-            const Drawn w = drawn(s, air, now);
+            Drawn w = drawn(s, air, now);
+            // Smooth atmospheric tail dissipation & soft end feathering (GPU packing only; Airflow::drawn stays conserved).
+            const double age = std::max(now - s.birth, 0.0);
+            double tailFade = 1.0;
+            if (s.fire) {
+                tailFade = 1.0 - smoothstep(14.0, 22.0, age);
+            } else if (s.smoke) {
+                const double widthM = std::max(std::sqrt(8.0 * std::max(w.plumeSyy, 1e-4)), 0.15);
+                const double tauVis = w.plumeE / widthM;
+                tailFade = smoothstep(kDeleteTau, 4.0 * kVisibleTau, tauVis);
+            } else if (age > s.vortexTime + kCondense) {
+                const double wakeW = std::max(2.0 * w.halfSpacing + 4.0 * w.tube, 0.5);
+                const double plumeW = std::max(std::sqrt(8.0 * std::max(w.plumeSyy, 1e-4)), 0.5);
+                const double tauVis = (w.primaryE + w.secondaryE) / wakeW + w.plumeE / plumeW;
+                tailFade = smoothstep(kDeleteTau, 3.5 * kVisibleTau, tauVis);
+            }
+            const std::size_t chainLen = chainEnd - chainStart;
+            if (chainLen >= 2) {
+                const double totalChainM = std::max(drawnScratch_[chainEnd].flown - drawnScratch_[chainStart].flown, 1.0);
+                const double oldestAge = std::max(now - drawnScratch_[chainStart].birth, 0.0);
+                if (oldestAge > 0.30) {
+                    const double distFromOldestM = std::max(0.0, s.flown - drawnScratch_[chainStart].flown);
+                    const double featherM = std::clamp(0.20 * totalChainM, 20.0, s.smoke ? 280.0 : 480.0);
+                    const double idxSpan = std::min<double>(3.0, std::max<double>(1.0, static_cast<double>(chainLen) * 0.30));
+                    const double byDist = smoothstep(0.0, featherM, distFromOldestM);
+                    const double byIdx = smoothstep(0.0, idxSpan, static_cast<double>(j - chainStart));
+                    tailFade *= std::min(byDist, byIdx);
+                }
+                // Feather the newest end when a motor has burned out or a contrail stopped forming.
+                if (!src.forming && chainEnd == count - 1) {
+                    const double distFromNewestM = std::max(0.0, drawnScratch_[chainEnd].flown - s.flown);
+                    const double cutFeatherM = std::clamp(0.06 * totalChainM, 4.0, 35.0);
+                    const double byDist = smoothstep(0.0, cutFeatherM, distFromNewestM);
+                    const double byIdx = smoothstep(0.0, std::min<double>(2.0, static_cast<double>(chainLen) * 0.25),
+                                                    static_cast<double>(chainEnd - j));
+                    tailFade *= std::min(byDist, byIdx);
+                }
+            }
+            if (tailFade < 0.999) {
+                w.plumeE *= tailFade;
+                w.primaryE *= tailFade;
+                w.secondaryE *= tailFade;
+                const double spread = 1.0 + 0.35 * (1.0 - tailFade);
+                w.plumeSyy *= spread * spread;
+                w.plumeSzz *= spread * spread;
+                w.plumeSyz *= spread * spread;
+                w.tube *= spread;
+            }
             const vsg::dvec3 rel = s.at - eye;
             samples_->set(at, vsg::vec4(F(rel.x), F(rel.y), F(rel.z), F(sequence)));
             samples_->set(at + 1, vsg::vec4(F(w.plumeSyy), F(w.plumeSzz), F(w.plumeSyz), F(w.plumeE)));
