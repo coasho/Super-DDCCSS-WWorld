@@ -741,6 +741,31 @@ std::vector<double> ThermalReticleReceiverV1::spot(double x,double y,double sigm
                 }
                 row=rEnd;
             }
+        } else if(!pre.rowColPrefix.empty()) {
+            const std::size_t pCols=static_cast<std::size_t>(p.width)+1u;
+            const double* rcp=pre.rowColPrefix.data();
+            for(unsigned row=rowLo;row<rowHi;++row) {
+                const double wy=yProbabilities[row];
+                if(wy==0.)continue;
+                const std::size_t rowOffset=static_cast<std::size_t>(row)*p.width;
+                const std::size_t prefRowOff=static_cast<std::size_t>(row)*pCols;
+                for(unsigned col=colLo;col<colHi;) {
+                    const double wx=xProbabilities[col];
+                    if(wx==0.){++col;continue;}
+                    unsigned cEnd=col+1u;
+                    while(cEnd<colHi&&xProbabilities[cEnd]==wx)++cEnd;
+                    const double weight=wy*wx;
+                    if(cEnd-col>=2u) {
+                        const double* s0=rcp+(prefRowOff+col)*count;
+                        const double* s1=rcp+(prefRowOff+cEnd)*count;
+                        reticleFmaddDiff(resPtr,s1,s0,weight,count);
+                    } else {
+                        const double* wRow=wwBase+(rowOffset+col)*count;
+                        reticleFmadd1(resPtr,wRow,weight,count);
+                    }
+                    col=cEnd;
+                }
+            }
         } else {
             for(unsigned row=rowLo;row<rowHi;++row) {
                 const double wy=yProbabilities[row];
@@ -2298,7 +2323,7 @@ ThermalReticleResultV1 ThermalReticleReceiverV1::exposeWithMeasuredPriorV2(
             const double middle0=start+(.5)/(c.frequencyHz*c.samplesPerScan);
             const double sample0=middle0+p.integrationTimeS*((.5)/p.exposureSamples-.5);
             exposure0.timeS=sample0+.5*optical.integrationTimeS;
-            field=ThermalImageReceiverV1::incidentFieldImplV1(exposure0,pointing,optical,initialBg);
+            field=ThermalImageReceiverV1::incidentFieldImplV1(exposure0,pointing,optical,initialBg,true);
             if(!field)return refuse();
             rad=field->radiance.data();
         }
@@ -2670,7 +2695,7 @@ ThermalReticleResultV1 ThermalReticleReceiverV1::exposeWithMeasuredPriorV2(
                 auto exposure=compactScene;exposure.timeS=sample+.5*optical.integrationTimeS;
                 for(auto& patch:exposure.patches)patch.direction=unit(subtract(patch.direction,scale(patch.directionRate,scene.timeS-exposure.timeS)));
                 const std::vector<double>* useBg=(bg&&!bg->empty())?bg:(outBg&&!outBg->empty()?outBg:nullptr);
-                const auto field=ThermalImageReceiverV1::incidentFieldImplV1(exposure,pointing,optical,useBg);
+                const auto field=ThermalImageReceiverV1::incidentFieldImplV1(exposure,pointing,optical,useBg,true);
                 if(!field)return false;
                 if(!useBg&&outBg)*outBg=field->backgroundRadiance;
                 const auto offset=(static_cast<std::size_t>(j)*p.exposureSamples+k)*pixels;
@@ -2955,13 +2980,6 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
     double best=0,bestX=0,bestY=0,bestWidth=0,bestHeight=0,bestAmplitude=0,bestNorm=0;
     struct Seed {double score;P4 shape;};std::vector<Seed> supportSeeds;
     const double* dataPtr=data.data();
-    const auto consider=[&](const double* values,double x,double y,double width,double height) {
-        double norm2=0,correlation=0;
-        reticleNormDot(dataPtr,values,count,norm2,correlation);
-        if(norm2<=128*std::numeric_limits<double>::epsilon())return;
-        const double explained=correlation*correlation/norm2;
-        if(explained>best){best=explained;bestX=x;bestY=y;bestWidth=width;bestHeight=height;bestAmplitude=correlation/norm2;bestNorm=norm2;}
-    };
     const double* tmplBase=pre.templates.data();
     const double* invN2Base=pre.templateInvNorm2.data();
     for(unsigned row=0;row<p.height;++row) {
@@ -3031,31 +3049,42 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
         if(low>=left+fitInterior&&high<=right-fitInterior)return (high-low)/extent;
         return gaussianIntervalFastV1(left,right,low,high,p.psfSigmaRad)/extent;
     };
-    std::vector<double> rowVec(static_cast<std::size_t>(p.height)*count,0.);
-    std::vector<double> colVec(static_cast<std::size_t>(p.width)*count,0.);
-    bool hasRowVec=false,hasColVec=false;
-    double cachedRowX=0,cachedRowW=0,cachedColY=0,cachedColH=0;
-    unsigned cachedRowLo=0,cachedRowHi=0,cachedColLo=0,cachedColHi=0;
-    std::vector<double> spotBuf(count,0.);
+    struct FitScratch {
+        double best=0,bestX=0,bestY=0,bestWidth=0,bestHeight=0,bestAmplitude=0,bestNorm=0,step=0;
+        std::vector<double> rowVec,colVec,spotBuf;
+        bool hasRowVec=false,hasColVec=false;
+        double cachedRowX=0,cachedRowW=0,cachedColY=0,cachedColH=0;
+        unsigned cachedRowLo=0,cachedRowHi=0,cachedColLo=0,cachedColHi=0;
+        FitScratch(unsigned w,unsigned h,unsigned cnt,double initStep)
+            : step(initStep),rowVec(static_cast<std::size_t>(h)*cnt,0.),
+              colVec(static_cast<std::size_t>(w)*cnt,0.),spotBuf(cnt,0.) {}
+    };
+    const auto considerSt=[&](FitScratch& st,const double* values,double sx,double sy,double sw,double sh) {
+        double norm2=0,correlation=0;
+        reticleNormDot(dataPtr,values,count,norm2,correlation);
+        if(norm2<=128*std::numeric_limits<double>::epsilon())return;
+        const double explained=correlation*correlation/norm2;
+        if(explained>st.best){st.best=explained;st.bestX=sx;st.bestY=sy;st.bestWidth=sw;st.bestHeight=sh;st.bestAmplitude=correlation/norm2;st.bestNorm=norm2;}
+    };
     const double* pwwBase=pre.projWeightedWeights.data();
     const double* prpBase=pre.projRowPrefix.empty()?nullptr:pre.projRowPrefix.data();
     const double* pcpBase=pre.projColPrefix.empty()?nullptr:pre.projColPrefix.data();
     const std::size_t fitPCols=static_cast<std::size_t>(p.width)+1u;
-    const auto prepareRowVec=[&](double x,double width,unsigned reqRowLo,unsigned reqRowHi) {
-        if(hasRowVec&&x==cachedRowX&&width==cachedRowW&&reqRowLo>=cachedRowLo&&reqRowHi<=cachedRowHi)return;
+    const auto prepareRowVecSt=[&](FitScratch& st,double sx,double sw,unsigned reqRowLo,unsigned reqRowHi) {
+        if(st.hasRowVec&&sx==st.cachedRowX&&sw==st.cachedRowW&&reqRowLo>=st.cachedRowLo&&reqRowHi<=st.cachedRowHi)return;
         std::array<double,128> wx{};
         unsigned colLo=p.width,colHi=0;
-        const double xLo=x-.5*width-fitTail,xHi=x+.5*width+fitTail;
+        const double xLo=sx-.5*sw-fitTail,xHi=sx+.5*sw+fitTail;
         for(unsigned col=0;col<p.width;++col) {
             const double lowX=(col-fitHalfW)*fitPitch,highX=lowX+fitPitch;
             if(lowX>xHi||highX<xLo)continue;
-            const double w=axisProb(lowX,highX,x,width);
+            const double w=axisProb(lowX,highX,sx,sw);
             if(w==0.)continue;
             wx[col]=w;if(col<colLo)colLo=col;colHi=col+1u;
         }
         const unsigned rLo=std::min(reqRowLo,p.height),rHi=std::min(reqRowHi,p.height);
         for(unsigned row=rLo;row<rHi;++row) {
-            double* dst=rowVec.data()+static_cast<std::size_t>(row)*count;
+            double* dst=st.rowVec.data()+static_cast<std::size_t>(row)*count;
             std::fill(dst,dst+count,0.);
             if(colLo<colHi) {
                 const std::size_t rowOff=static_cast<std::size_t>(row)*p.width;
@@ -3079,23 +3108,23 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
                 }
             }
         }
-        cachedRowX=x;cachedRowW=width;cachedRowLo=rLo;cachedRowHi=rHi;hasRowVec=true;
+        st.cachedRowX=sx;st.cachedRowW=sw;st.cachedRowLo=rLo;st.cachedRowHi=rHi;st.hasRowVec=true;
     };
-    const auto prepareColVec=[&](double y,double height,unsigned reqColLo,unsigned reqColHi) {
-        if(hasColVec&&y==cachedColY&&height==cachedColH&&reqColLo>=cachedColLo&&reqColHi<=cachedColHi)return;
+    const auto prepareColVecSt=[&](FitScratch& st,double sy,double sh,unsigned reqColLo,unsigned reqColHi) {
+        if(st.hasColVec&&sy==st.cachedColY&&sh==st.cachedColH&&reqColLo>=st.cachedColLo&&reqColHi<=st.cachedColHi)return;
         std::array<double,128> wy{};
         unsigned rowLo=p.height,rowHi=0;
-        const double yLo=y-.5*height-fitTail,yHi=y+.5*height+fitTail;
+        const double yLo=sy-.5*sh-fitTail,yHi=sy+.5*sh+fitTail;
         for(unsigned row=0;row<p.height;++row) {
             const double lowY=(row-fitHalfH)*fitPitch,highY=lowY+fitPitch;
             if(lowY>yHi||highY<yLo)continue;
-            const double w=axisProb(lowY,highY,y,height);
+            const double w=axisProb(lowY,highY,sy,sh);
             if(w==0.)continue;
             wy[row]=w;if(row<rowLo)rowLo=row;rowHi=row+1u;
         }
         const unsigned cLo=std::min(reqColLo,p.width),cHi=std::min(reqColHi,p.width);
         for(unsigned col=cLo;col<cHi;++col) {
-            double* dst=colVec.data()+static_cast<std::size_t>(col)*count;
+            double* dst=st.colVec.data()+static_cast<std::size_t>(col)*count;
             std::fill(dst,dst+count,0.);
         }
         if(rowLo<rowHi&&cLo<cHi) {
@@ -3108,7 +3137,7 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
                     const std::size_t off0=static_cast<std::size_t>(row)*p.width;
                     const std::size_t off1=static_cast<std::size_t>(rEnd)*p.width;
                     for(unsigned col=cLo;col<cHi;++col) {
-                        double* dst=colVec.data()+static_cast<std::size_t>(col)*count;
+                        double* dst=st.colVec.data()+static_cast<std::size_t>(col)*count;
                         const double* s0=pcpBase+(off0+col)*count;
                         const double* s1=pcpBase+(off1+col)*count;
                         reticleFmaddDiff(dst,s1,s0,w,count);
@@ -3117,7 +3146,7 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
                     for(unsigned rIdx=row;rIdx<rEnd;++rIdx) {
                         const std::size_t rowOff=static_cast<std::size_t>(rIdx)*p.width;
                         for(unsigned col=cLo;col<cHi;++col) {
-                            double* dst=colVec.data()+static_cast<std::size_t>(col)*count;
+                            double* dst=st.colVec.data()+static_cast<std::size_t>(col)*count;
                             const double* src=pwwBase+(rowOff+col)*count;
                             reticleFmadd1(dst,src,w,count);
                         }
@@ -3126,96 +3155,166 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
                 row=rEnd;
             }
         }
-        cachedColY=y;cachedColH=height;cachedColLo=cLo;cachedColHi=cHi;hasColVec=true;
+        st.cachedColY=sy;st.cachedColH=sh;st.cachedColLo=cLo;st.cachedColHi=cHi;st.hasColVec=true;
     };
-    const auto evalSpotFromRowVec=[&](double y,double height) {
-        std::fill(spotBuf.begin(),spotBuf.end(),0.);
-        const double yLo=y-.5*height-fitTail,yHi=y+.5*height+fitTail;
-        for(unsigned row=cachedRowLo;row<cachedRowHi;++row) {
+    const auto evalSpotFromRowVecSt=[&](FitScratch& st,double sy,double sh) {
+        std::fill(st.spotBuf.begin(),st.spotBuf.end(),0.);
+        const double yLo=sy-.5*sh-fitTail,yHi=sy+.5*sh+fitTail;
+        for(unsigned row=st.cachedRowLo;row<st.cachedRowHi;++row) {
             const double lowY=(row-fitHalfH)*fitPitch,highY=lowY+fitPitch;
             if(lowY>yHi||highY<yLo)continue;
-            const double w=axisProb(lowY,highY,y,height);
+            const double w=axisProb(lowY,highY,sy,sh);
             if(w==0.)continue;
-            const double* src=rowVec.data()+static_cast<std::size_t>(row)*count;
-            reticleFmadd1(spotBuf.data(),src,w,count);
+            const double* src=st.rowVec.data()+static_cast<std::size_t>(row)*count;
+            reticleFmadd1(st.spotBuf.data(),src,w,count);
         }
     };
-    const auto evalSpotFromColVec=[&](double x,double width) {
-        std::fill(spotBuf.begin(),spotBuf.end(),0.);
-        const double xLo=x-.5*width-fitTail,xHi=x+.5*width+fitTail;
-        for(unsigned col=cachedColLo;col<cachedColHi;++col) {
+    const auto evalSpotFromColVecSt=[&](FitScratch& st,double sx,double sw) {
+        std::fill(st.spotBuf.begin(),st.spotBuf.end(),0.);
+        const double xLo=sx-.5*sw-fitTail,xHi=sx+.5*sw+fitTail;
+        for(unsigned col=st.cachedColLo;col<st.cachedColHi;++col) {
             const double lowX=(col-fitHalfW)*fitPitch,highX=lowX+fitPitch;
             if(lowX>xHi||highX<xLo)continue;
-            const double w=axisProb(lowX,highX,x,width);
+            const double w=axisProb(lowX,highX,sx,sw);
             if(w==0.)continue;
-            const double* src=colVec.data()+static_cast<std::size_t>(col)*count;
-            reticleFmadd1(spotBuf.data(),src,w,count);
+            const double* src=st.colVec.data()+static_cast<std::size_t>(col)*count;
+            reticleFmadd1(st.spotBuf.data(),src,w,count);
         }
     };
-    // A real unresolved compact radiator has finite unknown support. Fit its
-    // rectangle-convolved PSF from the scalar waveform rather than copying
-    // the scene's extent or rejecting every high-SNR non-point radiator.
-    const double initialX=bestX,initialY=bestY;
-    for(const double w:{0.,1.,2.,4.,8.,16.,32.}) {
-        const double width=w*p.pixelPitchRad;
-        prepareRowVec(initialX,width,0u,p.height);
-        for(const double h:{0.,1.,2.,4.,8.,16.,32.}) {
-            const double height=h*p.pixelPitchRad;
-            evalSpotFromRowVec(initialY,height);
-            consider(spotBuf.data(),initialX,initialY,width,height);
-        }
-    }
-    double step=p.pixelPitchRad;
-    const auto refine=[&](double initialStep) {
-        step=initialStep;
+    const auto refineSt=[&](FitScratch& st,double initialStep) {
+        st.step=initialStep;
         for(unsigned level=0;level<18;++level) {
-            step*=.5;
+            st.step*=.5;
             for(unsigned sweep=0;sweep<3;++sweep) {
                 bool moved=false;
                 for(unsigned coordinate=0;coordinate<4;++coordinate) {
-                    const std::array<double,4> centre{bestX,bestY,bestWidth,bestHeight};
-                    const double beforeBest=best;
+                    const std::array<double,4> centre{st.bestX,st.bestY,st.bestWidth,st.bestHeight};
+                    const double beforeBest=st.best;
                     const bool varyX=(coordinate==0||coordinate==2);
                     if(varyX) {
-                        const double reach=.5*(centre[2]+step)+step+fitTail;
+                        const double reach=.5*(centre[2]+st.step)+st.step+fitTail;
                         const unsigned cLo=static_cast<unsigned>(std::max(0,static_cast<int>(std::floor((centre[0]-reach)/fitPitch+fitHalfW))));
                         const unsigned cHi=static_cast<unsigned>(std::min(static_cast<int>(p.width),static_cast<int>(std::floor((centre[0]+reach)/fitPitch+fitHalfW))+1));
-                        prepareColVec(centre[1],centre[3],cLo,cHi);
+                        prepareColVecSt(st,centre[1],centre[3],cLo,cHi);
                     } else {
-                        const double reach=.5*(centre[3]+step)+step+fitTail;
+                        const double reach=.5*(centre[3]+st.step)+st.step+fitTail;
                         const unsigned rLo=static_cast<unsigned>(std::max(0,static_cast<int>(std::floor((centre[1]-reach)/fitPitch+fitHalfH))));
                         const unsigned rHi=static_cast<unsigned>(std::min(static_cast<int>(p.height),static_cast<int>(std::floor((centre[1]+reach)/fitPitch+fitHalfH))+1));
-                        prepareRowVec(centre[0],centre[2],rLo,rHi);
+                        prepareRowVecSt(st,centre[0],centre[2],rLo,rHi);
                     }
                     for(const double sign:{-1.,1.}) {
-                        auto q=centre;q[coordinate]+=sign*step;
+                        auto q=centre;q[coordinate]+=sign*st.step;
                         if(std::abs(q[0])>.5*p.width*p.pixelPitchRad||std::abs(q[1])>.5*p.height*p.pixelPitchRad||
                            q[2]<0||q[3]<0||q[2]>p.width*p.pixelPitchRad||q[3]>p.height*p.pixelPitchRad)continue;
-                        if(varyX)evalSpotFromColVec(q[0],q[2]);
-                        else evalSpotFromRowVec(q[1],q[3]);
-                        consider(spotBuf.data(),q[0],q[1],q[2],q[3]);
+                        if(varyX)evalSpotFromColVecSt(st,q[0],q[2]);
+                        else evalSpotFromRowVecSt(st,q[1],q[3]);
+                        considerSt(st,st.spotBuf.data(),q[0],q[1],q[2],q[3]);
                     }
-                    if(best>beforeBest)moved=true;
+                    if(st.best>beforeBest)moved=true;
                 }
                 if(!moved)break;
             }
         }
     };
-    refine(p.pixelPitchRad);
-    const P4 initialShape{{bestX,bestY,bestWidth,bestHeight}};
-    const auto initialPhysical=physicalSourceAmplitudeV1(result,initialShape,bestAmplitude);
+    const auto trustRefineSt=[&](FitScratch& st) {
+        if(!(st.bestNorm>0))return;
+        const double lattice=p.pixelPitchRad/std::ldexp(1.,18),sigma=std::sqrt(variance);
+        const double fullX=p.width*p.pixelPitchRad,fullY=p.height*p.pixelPitchRad;
+        const P4 lower{{-.5*fullX,-.5*fullY,0,0}},upper{{.5*fullX,.5*fullY,fullX*fullX,fullY*fullY}};
+        const double minimumDamping=64*std::numeric_limits<double>::epsilon();
+        double damping=1e-3;
+        for(unsigned iteration=0;iteration<64;++iteration) {
+            const P4 current{{st.bestX,st.bestY,st.bestWidth*st.bestWidth,st.bestHeight*st.bestHeight}};
+            const auto values=spot(st.bestX,st.bestY,p.psfSigmaRad,st.bestWidth,st.bestHeight);
+            const double norm2=inner(values,values);if(!(norm2>0))break;
+            const double amplitude=inner(values,data)/norm2;
+            const auto derivative=spotJacobianV1(st.bestX,st.bestY,st.bestWidth,st.bestHeight);
+            std::vector<double> residual(count);std::array<std::vector<double>,4> jacobian;
+            for(unsigned j=0;j<count;++j)residual[j]=(data[j]-amplitude*values[j])/sigma;
+            for(unsigned coordinate=0;coordinate<4;++coordinate) {
+                const double amplitudeDerivative=(inner(data,derivative[coordinate])-2*amplitude*inner(values,derivative[coordinate]))/norm2;
+                jacobian[coordinate].resize(count);
+                for(unsigned j=0;j<count;++j)jacobian[coordinate][j]=
+                    (-amplitude*derivative[coordinate][j]-amplitudeDerivative*values[j])/sigma;
+            }
+            P4 low{},high{};for(unsigned coordinate=0;coordinate<4;++coordinate) {
+                low[coordinate]=lower[coordinate]-current[coordinate];high[coordinate]=upper[coordinate]-current[coordinate];
+            }
+            bool accepted=false;
+            for(unsigned trial=0;trial<12;++trial) {
+                P4 delta{};if(!dampedBoxStep(jacobian,residual,low,high,damping,delta))break;
+                P4 candidate{};for(unsigned coordinate=0;coordinate<4;++coordinate)
+                    candidate[coordinate]=std::clamp(current[coordinate]+delta[coordinate],lower[coordinate],upper[coordinate]);
+                P4 geometry{{candidate[0],candidate[1],std::sqrt(candidate[2]),std::sqrt(candidate[3])}};
+                for(auto& value:geometry)value=std::round(value/lattice)*lattice;
+                geometry[0]=std::clamp(geometry[0],lower[0],upper[0]);geometry[1]=std::clamp(geometry[1],lower[1],upper[1]);
+                geometry[2]=std::clamp(geometry[2],0.,fullX);geometry[3]=std::clamp(geometry[3],0.,fullY);
+                candidate={{geometry[0],geometry[1],geometry[2]*geometry[2],geometry[3]*geometry[3]}};
+                if(candidate==current)break;
+                const double old=st.best;
+                const auto proposed=spot(geometry[0],geometry[1],p.psfSigmaRad,geometry[2],geometry[3]);
+                considerSt(st,proposed.data(),geometry[0],geometry[1],geometry[2],geometry[3]);
+                if(st.best>old) {
+                    double predictedCost=0;
+                    for(unsigned j=0;j<count;++j) {
+                        double predicted=residual[j];for(unsigned coordinate=0;coordinate<4;++coordinate)
+                            predicted+=jacobian[coordinate][j]*(candidate[coordinate]-current[coordinate]);
+                        predictedCost+=predicted*predicted;
+                    }
+                    const double reduction=inner(residual,residual)-predictedCost;
+                    const double ratio=reduction>0?(st.best-old)/(variance*reduction):0;
+                    if(ratio>.75)damping=std::max(minimumDamping,damping/3);
+                    else if(ratio<.25)damping=std::min(1/minimumDamping,damping*2);
+                    st.step=lattice;accepted=true;break;
+                }
+                damping=std::min(1/minimumDamping,damping*10);
+            }
+            if(!accepted)break;
+        }
+    };
+    const auto enforcePhysicalSt=[&](FitScratch& st) {
+        if(!(st.bestNorm>0)){st.best=0;return false;}
+        const P4 shape{{st.bestX,st.bestY,st.bestWidth,st.bestHeight}};
+        const auto physical=physicalSourceAmplitudeV1(result,shape,st.bestAmplitude);
+        if(!physical){st.best=0;return false;}
+        const bool interior=*physical==st.bestAmplitude;
+        if(!interior) {
+            const auto wave=spot(st.bestX,st.bestY,p.psfSigmaRad,st.bestWidth,st.bestHeight);
+            st.bestAmplitude=*physical;st.best=2*st.bestAmplitude*inner(data,wave)-st.bestAmplitude*st.bestAmplitude*inner(wave,wave);
+        }
+        return interior;
+    };
+    FitScratch mainSt(p.width,p.height,count,p.pixelPitchRad);
+    mainSt.best=best;mainSt.bestX=bestX;mainSt.bestY=bestY;mainSt.bestWidth=bestWidth;
+    mainSt.bestHeight=bestHeight;mainSt.bestAmplitude=bestAmplitude;mainSt.bestNorm=bestNorm;
+    // A real unresolved compact radiator has finite unknown support. Fit its
+    // rectangle-convolved PSF from the scalar waveform rather than copying
+    // the scene's extent or rejecting every high-SNR non-point radiator.
+    const double initialX=mainSt.bestX,initialY=mainSt.bestY;
+    for(const double w:{0.,1.,2.,4.,8.,16.,32.}) {
+        const double width=w*p.pixelPitchRad;
+        prepareRowVecSt(mainSt,initialX,width,0u,p.height);
+        for(const double h:{0.,1.,2.,4.,8.,16.,32.}) {
+            const double height=h*p.pixelPitchRad;
+            evalSpotFromRowVecSt(mainSt,initialY,height);
+            considerSt(mainSt,mainSt.spotBuf.data(),initialX,initialY,width,height);
+        }
+    }
+    refineSt(mainSt,p.pixelPitchRad);
+    const P4 initialShape{{mainSt.bestX,mainSt.bestY,mainSt.bestWidth,mainSt.bestHeight}};
+    const auto initialPhysical=physicalSourceAmplitudeV1(result,initialShape,mainSt.bestAmplitude);
     const double initialPhysicalScore=initialPhysical?
-        2*(*initialPhysical)*bestAmplitude*bestNorm-(*initialPhysical)*(*initialPhysical)*bestNorm:0;
-    const bool physicalRecovery=std::sqrt(std::max(0.,best)/variance)>=threshold&&
+        2*(*initialPhysical)*mainSt.bestAmplitude*mainSt.bestNorm-(*initialPhysical)*(*initialPhysical)*mainSt.bestNorm:0;
+    const bool physicalRecovery=std::sqrt(std::max(0.,mainSt.best)/variance)>=threshold&&
         (!(initialPhysicalScore>0)||!std::isfinite(initialPhysicalScore)||
          std::max(0.,dataNorm-initialPhysicalScore)/variance>residualBound);
-    if(std::max(0.,dataNorm-best)/variance>residualBound||physicalRecovery) {
+    if(std::max(0.,dataNorm-mainSt.best)/variance>residualBound||physicalRecovery) {
         // A wide source may have its largest point-template correlation at a
         // remote reticle alias. Search finite support AND centre jointly before
         // repeating the unchanged exact local refinement. A large correlation
         // can never substitute for the final waveform goodness-of-fit gate.
-        double proposed=best;
-        std::array<double,4> proposal{bestX,bestY,bestWidth,bestHeight};
+        double proposed=mainSt.best;
+        std::array<double,4> proposal{mainSt.bestX,mainSt.bestY,mainSt.bestWidth,mainSt.bestHeight};
         const auto stride=static_cast<std::size_t>(pre.supportColumns+1)*count;
         const auto pRows=pre.supportRows+1u,pCols=pre.supportColumns+1u;
         // Precompute exact data-independent 1/norm2 for every valid support rectangle
@@ -3335,109 +3434,88 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
             }
             if(scaleBest>0)supportSeeds.push_back({scaleBest,scaleShape});
         }
-        if(proposed>best) {
+        if(proposed>mainSt.best) {
             const auto exact=spot(proposal[0],proposal[1],p.psfSigmaRad,proposal[2],proposal[3]);
-            consider(exact.data(),proposal[0],proposal[1],proposal[2],proposal[3]);refine(pre.supportPitch);
+            considerSt(mainSt,exact.data(),proposal[0],proposal[1],proposal[2],proposal[3]);refineSt(mainSt,pre.supportPitch);
         }
     }
-    const auto trustRefine=[&] {
-        if(!(bestNorm>0))return;
-        // Bounded, scaled damped Gauss-Newton with signed amplitude removed
-        // analytically. Independent SciPy TRF fits of the actual frozen ADC
-        // waveforms verify this forward model and its analytic Jacobian.
-        // Every accepted candidate is projected BACK to the pre-existing
-        // pitch/2^18 lattice, then judged by the original exact spot objective.
-        const double lattice=p.pixelPitchRad/std::ldexp(1.,18),sigma=std::sqrt(variance);
-        const double fullX=p.width*p.pixelPitchRad,fullY=p.height*p.pixelPitchRad;
-        const P4 lower{{-.5*fullX,-.5*fullY,0,0}},upper{{.5*fullX,.5*fullY,fullX*fullX,fullY*fullY}};
-        const double minimumDamping=64*std::numeric_limits<double>::epsilon();
-        double damping=1e-3;
-        for(unsigned iteration=0;iteration<64;++iteration) {
-            const P4 current{{bestX,bestY,bestWidth*bestWidth,bestHeight*bestHeight}};
-            const auto values=spot(bestX,bestY,p.psfSigmaRad,bestWidth,bestHeight);
-            const double norm2=inner(values,values);if(!(norm2>0))break;
-            const double amplitude=inner(values,data)/norm2;
-            const auto derivative=spotJacobianV1(bestX,bestY,bestWidth,bestHeight);
-            std::vector<double> residual(count);std::array<std::vector<double>,4> jacobian;
-            for(unsigned j=0;j<count;++j)residual[j]=(data[j]-amplitude*values[j])/sigma;
-            for(unsigned coordinate=0;coordinate<4;++coordinate) {
-                const double amplitudeDerivative=(inner(data,derivative[coordinate])-2*amplitude*inner(values,derivative[coordinate]))/norm2;
-                jacobian[coordinate].resize(count);
-                for(unsigned j=0;j<count;++j)jacobian[coordinate][j]=
-                    (-amplitude*derivative[coordinate][j]-amplitudeDerivative*values[j])/sigma;
-            }
-            P4 low{},high{};for(unsigned coordinate=0;coordinate<4;++coordinate) {
-                low[coordinate]=lower[coordinate]-current[coordinate];high[coordinate]=upper[coordinate]-current[coordinate];
-            }
-            bool accepted=false;
-            for(unsigned trial=0;trial<12;++trial) {
-                P4 delta{};if(!dampedBoxStep(jacobian,residual,low,high,damping,delta))break;
-                P4 candidate{};for(unsigned coordinate=0;coordinate<4;++coordinate)
-                    candidate[coordinate]=std::clamp(current[coordinate]+delta[coordinate],lower[coordinate],upper[coordinate]);
-                P4 geometry{{candidate[0],candidate[1],std::sqrt(candidate[2]),std::sqrt(candidate[3])}};
-                for(auto& value:geometry)value=std::round(value/lattice)*lattice;
-                geometry[0]=std::clamp(geometry[0],lower[0],upper[0]);geometry[1]=std::clamp(geometry[1],lower[1],upper[1]);
-                geometry[2]=std::clamp(geometry[2],0.,fullX);geometry[3]=std::clamp(geometry[3],0.,fullY);
-                candidate={{geometry[0],geometry[1],geometry[2]*geometry[2],geometry[3]*geometry[3]}};
-                if(candidate==current)break;
-                const double old=best;
-                const auto proposed=spot(geometry[0],geometry[1],p.psfSigmaRad,geometry[2],geometry[3]);
-                consider(proposed.data(),geometry[0],geometry[1],geometry[2],geometry[3]);
-                if(best>old) {
-                    double predictedCost=0;
-                    for(unsigned j=0;j<count;++j) {
-                        double predicted=residual[j];for(unsigned coordinate=0;coordinate<4;++coordinate)
-                            predicted+=jacobian[coordinate][j]*(candidate[coordinate]-current[coordinate]);
-                        predictedCost+=predicted*predicted;
-                    }
-                    const double reduction=inner(residual,residual)-predictedCost;
-                    const double ratio=reduction>0?(best-old)/(variance*reduction):0;
-                    if(ratio>.75)damping=std::max(minimumDamping,damping/3);
-                    else if(ratio<.25)damping=std::min(1/minimumDamping,damping*2);
-                    step=lattice;accepted=true;break;
-                }
-                damping=std::min(1/minimumDamping,damping*10);
-            }
-            if(!accepted)break;
-        }
-    };
-    if(std::max(0.,dataNorm-best)/variance>residualBound)trustRefine();
-    const auto enforcePhysical=[&]() {
-        if(!(bestNorm>0)){best=0;return false;}
-        const P4 shape{{bestX,bestY,bestWidth,bestHeight}};
-        const auto physical=physicalSourceAmplitudeV1(result,shape,bestAmplitude);
-        if(!physical){best=0;return false;}
-        const bool interior=*physical==bestAmplitude;
-        if(!interior) {
-            const auto wave=spot(bestX,bestY,p.psfSigmaRad,bestWidth,bestHeight);
-            bestAmplitude=*physical;best=2*bestAmplitude*inner(data,wave)-bestAmplitude*bestAmplitude*inner(wave,wave);
-        }
-        return interior;
-    };
-    bool sourceInterior=enforcePhysical();
-    if((!(best>0)||std::max(0.,dataNorm-best)/variance>residualBound)&&!supportSeeds.empty()) {
+    if(std::max(0.,dataNorm-mainSt.best)/variance>residualBound)trustRefineSt(mainSt);
+    bool sourceInterior=enforcePhysicalSt(mainSt);
+    using State=std::array<double,8>;
+    const auto saveSt=[](const FitScratch& st){return State{{st.best,st.bestX,st.bestY,st.bestWidth,st.bestHeight,st.bestAmplitude,st.bestNorm,st.step}};};
+    auto selected=saveSt(mainSt);
+    bool selectedInterior=sourceInterior;
+    if((!(mainSt.best>0)||std::max(0.,dataNorm-mainSt.best)/variance>residualBound)&&!supportSeeds.empty()) {
         // Each distinct support-scale minimum descends in LOCAL state. A
         // poorer coarse seed must not be prevented by another basin's score
         // from reaching a better physical solution. Numerical effort is
         // bounded; source geometry/labels never supply a seed.
-        using State=std::array<double,8>;
-        const auto save=[&](){return State{{best,bestX,bestY,bestWidth,bestHeight,bestAmplitude,bestNorm,step}};};
-        const auto load=[&](const State& q){best=q[0];bestX=q[1];bestY=q[2];bestWidth=q[3];bestHeight=q[4];bestAmplitude=q[5];bestNorm=q[6];step=q[7];};
-        auto selected=save();bool selectedInterior=sourceInterior;
         std::stable_sort(supportSeeds.begin(),supportSeeds.end(),[](const Seed& a,const Seed& b){return a.score>b.score;});
         const auto budget=std::min<std::size_t>(16,supportSeeds.size());
-        for(std::size_t index=0;index<budget;++index) {
-            const auto& q=supportSeeds[index].shape;
-            best=0;bestNorm=0;
-            const auto wave=spot(q[0],q[1],p.psfSigmaRad,q[2],q[3]);consider(wave.data(),q[0],q[1],q[2],q[3]);
-            if(!(bestNorm>0))continue;
-            refine(pre.supportPitch);trustRefine();
-            const bool interior=enforcePhysical();
-            if(best>selected[0]){selected=save();selectedInterior=interior;}
-            if(selected[0]>0&&std::max(0.,dataNorm-selected[0])/variance<=residualBound)break;
+        const unsigned seedWorkers=std::min(ReticleNestedPoolGuardV1::maxWorkers(16u),static_cast<unsigned>(budget));
+        std::fenv_t callerEnv{};
+        if(seedWorkers>=2u&&budget>=2u&&std::fegetenv(&callerEnv)==0) {
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+            const unsigned callerCsr=_mm_getcsr();
+#endif
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
+            unsigned short callerCw=0;__asm__ __volatile__("fnstcw %0":"=m"(callerCw));
+#endif
+            struct SeedResult {bool valid=false;bool interior=false;State state{};};
+            std::array<SeedResult,16> seedResults{};
+            std::atomic<std::size_t> nextSeed{0u};
+            std::atomic<std::size_t> stopAt{budget};
+            const auto seedWork=[&](unsigned worker) {
+                if(worker!=0u) {
+                    (void)std::fesetenv(&callerEnv);
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+                    _mm_setcsr(callerCsr);
+#endif
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
+                    __asm__ __volatile__("fldcw %0"::"m"(callerCw));
+#endif
+                }
+                FitScratch localSt(p.width,p.height,count,pre.supportPitch);
+                while(true) {
+                    const std::size_t index=nextSeed.fetch_add(1u,std::memory_order_relaxed);
+                    if(index>=stopAt.load(std::memory_order_acquire))break;
+                    const auto& q=supportSeeds[index].shape;
+                    localSt.best=0;localSt.bestNorm=0;localSt.hasRowVec=false;localSt.hasColVec=false;
+                    const auto wave=spot(q[0],q[1],p.psfSigmaRad,q[2],q[3]);
+                    considerSt(localSt,wave.data(),q[0],q[1],q[2],q[3]);
+                    if(!(localSt.bestNorm>0))continue;
+                    refineSt(localSt,pre.supportPitch);trustRefineSt(localSt);
+                    const bool interior=enforcePhysicalSt(localSt);
+                    seedResults[index]={true,interior,saveSt(localSt)};
+                    if(localSt.best>0&&std::max(0.,dataNorm-localSt.best)/variance<=residualBound) {
+                        std::size_t prev=stopAt.load(std::memory_order_relaxed);
+                        while(index+1u<prev&&!stopAt.compare_exchange_weak(prev,index+1u,std::memory_order_release,std::memory_order_relaxed)){}
+                    }
+                }
+            };
+            threadLocalReticlePool().run(seedWorkers,seedWork);
+            for(std::size_t index=0;index<budget;++index) {
+                if(!seedResults[index].valid)continue;
+                if(seedResults[index].state[0]>selected[0]){selected=seedResults[index].state;selectedInterior=seedResults[index].interior;}
+                if(selected[0]>0&&std::max(0.,dataNorm-selected[0])/variance<=residualBound)break;
+            }
+        } else {
+            for(std::size_t index=0;index<budget;++index) {
+                const auto& q=supportSeeds[index].shape;
+                mainSt.best=0;mainSt.bestNorm=0;
+                const auto wave=spot(q[0],q[1],p.psfSigmaRad,q[2],q[3]);considerSt(mainSt,wave.data(),q[0],q[1],q[2],q[3]);
+                if(!(mainSt.bestNorm>0))continue;
+                refineSt(mainSt,pre.supportPitch);trustRefineSt(mainSt);
+                const bool interior=enforcePhysicalSt(mainSt);
+                if(mainSt.best>selected[0]){selected=saveSt(mainSt);selectedInterior=interior;}
+                if(selected[0]>0&&std::max(0.,dataNorm-selected[0])/variance<=residualBound)break;
+            }
         }
-        load(selected);sourceInterior=selectedInterior;
     }
+    best=selected[0];bestX=selected[1];bestY=selected[2];bestWidth=selected[3];
+    bestHeight=selected[4];bestAmplitude=selected[5];bestNorm=selected[6];
+    const double step=selected[7];
+    sourceInterior=selectedInterior;
     if(!(best>0)||!std::isfinite(best))return;
     result.fittedCentreXRad=bestX;result.fittedCentreYRad=bestY;
     result.fittedWidthRad=bestWidth;result.fittedHeightRad=bestHeight;
@@ -3554,6 +3632,18 @@ std::optional<std::vector<double>> ThermalReticleReceiverV1::unitGroundFieldProf
     const ThermalImageConfigV1& p,V pointing,V up,double cutoff,
     const std::optional<std::array<double,4>>& region,
     const std::function<const std::vector<double>*()>& nativeBackground,ThermalGroundWorkV2* work,bool* accelerated) {
+    return unitGroundFieldImplV2(p,pointing,up,cutoff,region,nativeBackground,work,accelerated,false);
+}
+std::optional<std::vector<double>> ThermalReticleReceiverV1::unitGroundFieldFastV2(
+    const ThermalImageConfigV1& p,V pointing,V up,double cutoff,
+    const std::optional<std::array<double,4>>& region,
+    const std::function<const std::vector<double>*()>& nativeBackground,bool* accelerated) {
+    return unitGroundFieldImplV2(p,pointing,up,cutoff,region,nativeBackground,nullptr,accelerated,true);
+}
+std::optional<std::vector<double>> ThermalReticleReceiverV1::unitGroundFieldImplV2(
+    const ThermalImageConfigV1& p,V pointing,V up,double cutoff,
+    const std::optional<std::array<double,4>>& region,
+    const std::function<const std::vector<double>*()>& nativeBackground,ThermalGroundWorkV2* work,bool* accelerated,bool fastNativeFallback) {
     if(work){*work={};work->fallbackReason=7;}
     UnitGroundClockV2 totalClock(work,false);
     std::unordered_set<std::uint64_t> diagnosticSamples;
@@ -3601,7 +3691,7 @@ std::optional<std::vector<double>> ThermalReticleReceiverV1::unitGroundFieldProf
         std::optional<ThermalIncidentFieldV1> ground;
         const std::vector<double>* native=nullptr;
         if(nativeBackground)native=nativeBackground();
-        else {ground=ThermalImageReceiverV1::incidentFieldProfileV2(hypothesis,forward,optical,nullptr,work?&work->memo:nullptr);if(ground)native=&ground->radiance;}
+        else {ground=ThermalImageReceiverV1::incidentFieldProfileV2(hypothesis,forward,optical,nullptr,work?&work->memo:nullptr,fastNativeFallback);if(ground)native=&ground->radiance;}
         if(!native||native->size()!=static_cast<std::size_t>(p.width)*p.height)return std::nullopt;
         auto answer=*native;
         if(region) {
@@ -3609,7 +3699,7 @@ std::optional<std::vector<double>> ThermalReticleReceiverV1::unitGroundFieldProf
                 scale(vertical,std::tan(.5*((*region)[2]+(*region)[3]))))));
             black.widthRad=(*region)[1]-(*region)[0];black.heightRad=(*region)[3]-(*region)[2];black.rangeM=1;black.transmission=1;
             hypothesis.patches.push_back(black);hypothesis.refereeAttributionIndices.emplace_back(std::nullopt);
-            const auto outside=ThermalImageReceiverV1::incidentFieldProfileV2(hypothesis,forward,optical,native,work?&work->memo:nullptr);
+            const auto outside=ThermalImageReceiverV1::incidentFieldProfileV2(hypothesis,forward,optical,native,work?&work->memo:nullptr,fastNativeFallback);
             if(!outside)return std::nullopt;
             for(std::size_t i=0;i<answer.size();++i)answer[i]-=outside->radiance[i];
         }
@@ -4227,8 +4317,23 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
         return {{std::nextafter(nlo/(nlo>=0?dhi:dlo)-err,-std::numeric_limits<double>::infinity()),
                  std::nextafter(nhi/(nhi>=0?dlo:dhi)+err,std::numeric_limits<double>::infinity())}};
     };
-    struct StaticConicBankEntry {double cutoff=0;std::shared_ptr<conic_moments_v4::Bank> bank;};
-    std::vector<StaticConicBankEntry> staticConicBanks;staticConicBanks.reserve(8);
+    struct StaticConicBankEntry {
+        double cutoff=0;
+        std::shared_ptr<conic_moments_v4::Bank> bank;
+        std::uint64_t warmedLo=0,warmedHi=0;
+        bool colWarmed(unsigned col) const noexcept {
+            if(col<64u)return (warmedLo&(1ull<<col))!=0ull;
+            if(col<128u)return (warmedHi&(1ull<<(col-64u)))!=0ull;
+            return false;
+        }
+        void markWarmedRange(unsigned c0,unsigned c1) noexcept {
+            for(unsigned col=c0;col<c1;++col) {
+                if(col<64u)warmedLo|=(1ull<<col);
+                else if(col<128u)warmedHi|=(1ull<<(col-64u));
+            }
+        }
+    };
+    std::vector<StaticConicBankEntry> staticConicBanks;staticConicBanks.reserve(16);
     conic_moments_v4::FieldWorkspaceV5 staticConicWs;
     conic_moments_v4::ScopedX87ExtendedPrecision x87PrecisionGuard;
     const bool conicArithOk=conic_moments_v4::arithmeticAvailable();
@@ -4244,22 +4349,74 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
         return std::nextafter(horizC,-std::numeric_limits<double>::infinity())>
             std::nextafter(maxN*maxTy,std::numeric_limits<double>::infinity());
     };
-    const auto getStaticConicBank=[&](double cutoff)->std::shared_ptr<conic_moments_v4::Bank> {
+    const auto getStaticConicEntry=[&](double cutoff)->StaticConicBankEntry* {
         if(!conicArithOk)return nullptr;
         for(std::size_t idx=0;idx<staticConicBanks.size();++idx) {
             if(cutoff==staticConicBanks[idx].cutoff&&std::signbit(cutoff)==std::signbit(staticConicBanks[idx].cutoff)) {
                 if(idx!=0)std::rotate(staticConicBanks.begin(),staticConicBanks.begin()+static_cast<std::ptrdiff_t>(idx),
                     staticConicBanks.begin()+static_cast<std::ptrdiff_t>(idx+1));
-                return staticConicBanks.front().bank;
+                return &staticConicBanks.front();
             }
         }
         conic_moments_v4::Request req;req.width=p.width;req.height=p.height;
         req.pixelPitchRad=p.pixelPitchRad;req.psfSigmaRad=p.psfSigmaRad;req.cutoff=cutoff;
         req.pointing={{forward.x,forward.y,forward.z}};req.up={{verticalUp.x,verticalUp.y,verticalUp.z}};
         auto bank=std::shared_ptr<conic_moments_v4::Bank>(conic_moments_v4::Bank::prepareSharedV5(req));
-        if(staticConicBanks.size()>=32)staticConicBanks.pop_back();
-        staticConicBanks.insert(staticConicBanks.begin(),StaticConicBankEntry{cutoff,bank});
-        return bank;
+        if(staticConicBanks.size()>=128)staticConicBanks.pop_back();
+        staticConicBanks.insert(staticConicBanks.begin(),StaticConicBankEntry{cutoff,std::move(bank),0ull,0ull});
+        return &staticConicBanks.front();
+    };
+    const auto getStaticConicBank=[&](double cutoff)->std::shared_ptr<conic_moments_v4::Bank> {
+        auto* entry=getStaticConicEntry(cutoff);
+        return entry?entry->bank:nullptr;
+    };
+    const auto supportColRange=[&](const std::array<double,4>& reg,unsigned& cLo,unsigned& cHi) {
+        const double rL=std::max(fieldLeft,reg[0]),rR=std::min(fieldRight,reg[1]);
+        const int i0=static_cast<int>(std::floor((rL-margin)/p.pixelPitchRad+0.5*p.width))-1;
+        const int i1=static_cast<int>(std::ceil((rR+margin)/p.pixelPitchRad+0.5*p.width))+1;
+        cLo=static_cast<unsigned>(std::clamp(i0,0,static_cast<int>(p.width)));
+        cHi=static_cast<unsigned>(std::clamp(i1,0,static_cast<int>(p.width)));
+    };
+    const auto warmStaticEntry=[&](StaticConicBankEntry* entry,const std::array<double,4>& reg) {
+        if(!entry||!entry->bank)return;
+        unsigned cLo=0,cHi=0;
+        supportColRange(reg,cLo,cHi);
+        if(cHi<=cLo)return;
+        std::array<unsigned,128> coldCols{};
+        unsigned coldCount=0;
+        for(unsigned col=cLo;col<cHi;++col)if(!entry->colWarmed(col))coldCols[coldCount++]=col;
+        if(coldCount==0)return;
+        const unsigned wMax=ReticleNestedPoolGuardV1::maxWorkers(16u);
+        std::fenv_t callerEnv{};
+        if(coldCount>=4u&&wMax>=2u&&std::fegetenv(&callerEnv)==0) {
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+            const unsigned callerCsr=_mm_getcsr();
+#endif
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
+            unsigned short callerCw=0;__asm__ __volatile__("fnstcw %0":"=m"(callerCw));
+#endif
+            std::atomic<unsigned> nextIdx{0u};
+            const auto* bkPtr=entry->bank.get();
+            const unsigned nW=std::min(wMax,coldCount);
+            const auto warmWork=[&](unsigned worker) noexcept {
+                if(worker!=0u) {
+                    (void)std::fesetenv(&callerEnv);
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+                    _mm_setcsr(callerCsr);
+#endif
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
+                    __asm__ __volatile__("fldcw %0"::"m"(callerCw));
+#endif
+                }
+                while(true) {
+                    const unsigned idx=nextIdx.fetch_add(1u,std::memory_order_relaxed);
+                    if(idx>=coldCount)break;
+                    bkPtr->ensureColumnV5(coldCols[idx]);
+                }
+            };
+            threadLocalReticlePool().run(nW,warmWork);
+        }
+        entry->markWarmedRange(cLo,cHi);
     };
     const auto conicSubtractOcculted=[&](const conic_moments_v4::FieldWorkspaceV5& ws,const std::vector<double>& baseRaw,std::vector<double>& outRaw) {
         outRaw=baseRaw;
@@ -4267,15 +4424,28 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
         std::vector<double> occRaw(count,0.);
         const double* fPtr=ws.field.data();
         const double* wwPtr=pre.weightedWeights.data();
+        const double* rcpPtr=pre.rowColPrefix.empty()?nullptr:pre.rowColPrefix.data();
+        const std::size_t pCols=static_cast<std::size_t>(p.width)+1u;
         bool anyNonZero=false;
         for(unsigned r=0;r<ws.activeRowCount;++r) {
             const unsigned row=ws.activeRows[r];
             const std::size_t rowBase=static_cast<std::size_t>(row)*p.width;
-            for(unsigned col=ws.colBegin;col<ws.colEnd;++col) {
+            const std::size_t prefRowOff=static_cast<std::size_t>(row)*pCols;
+            for(unsigned col=ws.colBegin;col<ws.colEnd;) {
                 const double f=fPtr[rowBase+col];
-                if(f==0.)continue;
+                if(f==0.){++col;continue;}
                 anyNonZero=true;
-                reticleFmadd1(occRaw.data(),wwPtr+(rowBase+col)*count,f,count);
+                unsigned cEnd=col+1u;
+                while(cEnd<ws.colEnd&&fPtr[rowBase+cEnd]==f)++cEnd;
+                if(cEnd-col>=2u&&rcpPtr) {
+                    const double* s0=rcpPtr+(prefRowOff+col)*count;
+                    const double* s1=rcpPtr+(prefRowOff+cEnd)*count;
+                    reticleFmaddDiff(occRaw.data(),s1,s0,f,count);
+                } else {
+                    for(unsigned cIdx=col;cIdx<cEnd;++cIdx)
+                        reticleFmadd1(occRaw.data(),wwPtr+(rowBase+cIdx)*count,f,count);
+                }
+                col=cEnd;
             }
         }
         if(!anyNonZero)return;
@@ -4312,17 +4482,27 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
                         // MovingRadiatorInverseV2::basis.
                         outside=ground->rawWave;
                         sourceRelativeGround=true;
+                    } else if(levels[1]<q[4]) {
+                        // Exact separable 1D x 1D contraction for a wholly ground-backed
+                        // rectangle clipped by the optical field boundary.
+                        const double cw=cx1-cx0,ch=cy1-cy0;
+                        const double clipScale=(cw*ch)/pixelArea;
+                        const auto occWave=spot(.5*(cx0+cx1),.5*(cy0+cy1),p.psfSigmaRad,cw,ch,false);
+                        outside=ground->rawWave;
+                        for(unsigned j=0;j<count;++j)outside[j]-=clipScale*occWave[j];
                     } else {
                         const std::array<double,4> support{x0,x1,y0,y1};
                         bool usedConic=false;
                         if(conicEligible(support)) {
-                            if(const auto bank=getStaticConicBank(q[4]);bank&&bank->evaluateFastIntoV5(support,staticConicWs)) {
+                            auto* entry=getStaticConicEntry(q[4]);
+                            warmStaticEntry(entry,support);
+                            if(entry&&entry->bank&&entry->bank->evaluateFastIntoV5(support,staticConicWs)) {
                                 conicSubtractOcculted(staticConicWs,ground->rawWave,outside);
                                 usedConic=true;
                             }
                         }
                         if(!usedConic) {
-                            const auto occulted=unitGroundFieldMemoV2(p,forward,verticalUp,q[4],support,
+                            const auto occulted=unitGroundFieldFastV2(p,forward,verticalUp,q[4],support,
                                 [&]()->const std::vector<double>*{return groundField(q[4]);});
                             if(!occulted)return std::nullopt;
                             if(std::all_of(occulted->begin(),occulted->end(),[](double value){return value==0;}))outside=ground->rawWave;
@@ -4468,7 +4648,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
             if(!(cx1>cx0)||!(cy1>cy0))return false;
             const auto levels=boxLevelBounds(cx0,cx1,cy0,cy1);
             if(levels[0]>=q[4])return false;
-            if(levels[1]<q[4]&&x0>=-halfX-margin&&x1<=halfX+margin&&y0>=-halfY-margin&&y1<=halfY+margin)return false;
+            if(levels[1]<q[4])return false;
             return true;
         };
         const auto solvePure=[&](const Parameters& q,const std::vector<double>& groundRawWave,
@@ -4487,6 +4667,12 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
                     if(levels[0]>=q[4])outside=groundRawWave;
                     else if(levels[1]<q[4]&&x0>=-halfX-margin&&x1<=halfX+margin&&y0>=-halfY-margin&&y1<=halfY+margin) {
                         outside=groundRawWave;sourceRelativeGround=true;
+                    } else if(levels[1]<q[4]) {
+                        const double cw=cx1-cx0,ch=cy1-cy0;
+                        const double clipScale=(cw*ch)/pixelArea;
+                        const auto occWave=spot(.5*(cx0+cx1),.5*(cy0+cy1),p.psfSigmaRad,cw,ch,false);
+                        outside=groundRawWave;
+                        for(unsigned j=0;j<count;++j)outside[j]-=clipScale*occWave[j];
                     } else {
                         const std::array<double,4> support{x0,x1,y0,y1};
                         bool usedConic=false;
@@ -4495,7 +4681,8 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
                             usedConic=true;
                         }
                         if(!usedConic) {
-                            const auto occulted=unitGroundFieldMemoV2(p,forward,verticalUp,q[4],support,
+                            if(!fullGroundField)return false;
+                            const auto occulted=unitGroundFieldFastV2(p,forward,verticalUp,q[4],support,
                                 [&]()->const std::vector<double>*{return fullGroundField;});
                             if(!occulted)return false;
                             if(std::all_of(occulted->begin(),occulted->end(),[](double value){return value==0;}))outside=groundRawWave;
@@ -4525,8 +4712,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
             const double dSky=d+(sourceRelativeGround?q[2]*q[3]/pixelArea*b:0.);
             return std::isfinite(cost)&&std::isfinite(b)&&std::isfinite(dSky);
         };
-        const unsigned maxJacobianWorkers=gReticleNestedPoolBlocked
-            ?1u:std::min(8u,std::max(1u,std::thread::hardware_concurrency()));
+        const unsigned maxJacobianWorkers=ReticleNestedPoolGuardV1::maxWorkers(16u);
         const auto trust=[&](const Parameters& initial) {
             Parameters current=quantize(squared(initial));
             std::vector<double> residual;
@@ -4538,23 +4724,22 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
             for(std::size_t iteration=0;iteration<trustIterations;++iteration) {
                 std::array<std::vector<double>,5> jacobian;
                 bool derivatives=true;
-                bool useParallel=maxJacobianWorkers>=2;
+                bool useParallel=maxJacobianWorkers>=2u;
                 std::array<Parameters,5> plusCoords{},minusCoords{};
-                bool anyRegional03=false;
+                bool anyRegional=false;
                 for(unsigned coordinate=0;coordinate<5;++coordinate) {
                     const double difference=coordinate<2?p.pixelPitchRad/1024:
                         coordinate<4?p.pixelPitchRad*p.pixelPitchRad/1024:initialCutStep/1024;
                     plusCoords[coordinate]=current;minusCoords[coordinate]=current;
                     plusCoords[coordinate][coordinate]=std::min(upper[coordinate],current[coordinate]+difference);
                     minusCoords[coordinate][coordinate]=std::max(lower[coordinate],current[coordinate]-difference);
-                    if(coordinate<4) {
-                        if(!(plusCoords[coordinate][coordinate]>minusCoords[coordinate][coordinate]))useParallel=false;
-                        else if(needsRegional(geometry(plusCoords[coordinate]))||needsRegional(geometry(minusCoords[coordinate])))
-                            anyRegional03=true;
-                    }
+                    if(!(plusCoords[coordinate][coordinate]>minusCoords[coordinate][coordinate]))useParallel=false;
+                    else if(needsRegional(geometry(plusCoords[coordinate]))||needsRegional(geometry(minusCoords[coordinate])))
+                        anyRegional=true;
                 }
                 std::fenv_t callerEnv{};
-                if(useParallel&&anyRegional03&&std::fegetenv(&callerEnv)==0) {
+                bool ranParallel=false;
+                if(useParallel&&anyRegional&&std::fegetenv(&callerEnv)==0) {
 #if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
                     const unsigned callerCsr=_mm_getcsr();
 #endif
@@ -4572,81 +4757,91 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
 #endif
                         return true;
                     };
+                    const Parameters gp4=geometry(plusCoords[4]),gm4=geometry(minusCoords[4]);
                     const auto* gCur=calibration(current[4]);
-                    const auto* gfCur=gCur?groundField(current[4]):nullptr;
-                    if(!gCur||!gfCur) {
-                        derivatives=false;
-                    } else {
-                        const auto bkCur=getStaticConicBank(current[4]);
-                        std::array<std::vector<double>,8> res03;
-                        std::array<bool,8> ok03{};
-                        std::array<std::exception_ptr,8> err03{};
-                        std::array<conic_moments_v4::FieldWorkspaceV5,8> ws03{};
-                        std::atomic<unsigned> nextTask{0};
-                        const auto run03=[&](unsigned worker) noexcept {
+                    const auto* gP=gCur?calibration(gp4[4]):nullptr;
+                    const auto* gM=gP?calibration(gm4[4]):nullptr;
+                    if(gCur&&gP&&gM) {
+                        const std::vector<double> rawCur=gCur->rawWave,rawP=gP->rawWave,rawM=gM->rawWave;
+                        // Pre-create banks and collect cold degree-3 columns across all 3 cutoffs
+                        // so column construction and all 10 Jacobian slots share ONE parallel dispatch.
+                        std::array<Parameters,10> slotQ{};
+                        for(unsigned idx=0;idx<10u;++idx) {
+                            const unsigned coord=idx>>1u;
+                            slotQ[idx]=geometry((idx&1u)?minusCoords[coord]:plusCoords[coord]);
+                        }
+                        const auto* curEntry=getStaticConicEntry(current[4]);
+                        const auto bkCur=curEntry?curEntry->bank:nullptr;
+                        const bool needP=needsRegional(gp4),needM=needsRegional(gm4);
+                        const auto bkP=needP?getStaticConicBank(gp4[4]):nullptr;
+                        const auto bkM=needM?getStaticConicBank(gm4[4]):nullptr;
+                        struct WarmJob {const conic_moments_v4::Bank* bank;unsigned col;};
+                        std::vector<WarmJob> warmJobs;
+                        warmJobs.reserve(192);
+                        const auto addBankWarm=[&](double cut,const conic_moments_v4::Bank* bk,const std::array<double,4>& reg) {
+                            if(!bk)return;
+                            StaticConicBankEntry* ent=nullptr;
+                            for(auto& e:staticConicBanks)if(e.cutoff==cut&&std::signbit(e.cutoff)==std::signbit(cut)){ent=&e;break;}
+                            unsigned cLo=0,cHi=0;supportColRange(reg,cLo,cHi);
+                            for(unsigned col=cLo;col<cHi;++col) {
+                                if(!ent||!ent->colWarmed(col))warmJobs.push_back({bk,col});
+                            }
+                            if(ent&&cLo<cHi)ent->markWarmedRange(cLo,cHi);
+                        };
+                        {
+                            double minX=1e30,maxX=-1e30,minY=1e30,maxY=-1e30;
+                            bool hasCurReg=false;
+                            for(unsigned idx=0;idx<8u;++idx) {
+                                if(!needsRegional(slotQ[idx]))continue;
+                                hasCurReg=true;
+                                minX=std::min(minX,slotQ[idx][0]-.5*slotQ[idx][2]);
+                                maxX=std::max(maxX,slotQ[idx][0]+.5*slotQ[idx][2]);
+                                minY=std::min(minY,slotQ[idx][1]-.5*slotQ[idx][3]);
+                                maxY=std::max(maxY,slotQ[idx][1]+.5*slotQ[idx][3]);
+                            }
+                            if(hasCurReg&&bkCur)addBankWarm(current[4],bkCur.get(),{minX,maxX,minY,maxY});
+                            if(needP&&bkP)addBankWarm(gp4[4],bkP.get(),{gp4[0]-.5*gp4[2],gp4[0]+.5*gp4[2],gp4[1]-.5*gp4[3],gp4[1]+.5*gp4[3]});
+                            if(needM&&bkM)addBankWarm(gm4[4],bkM.get(),{gm4[0]-.5*gm4[2],gm4[0]+.5*gm4[2],gm4[1]-.5*gm4[3],gm4[1]+.5*gm4[3]});
+                        }
+                        std::array<std::vector<double>,10> resAll;
+                        std::array<bool,10> okAll{};
+                        std::array<std::exception_ptr,16> errAll{};
+                        std::array<conic_moments_v4::FieldWorkspaceV5,16> wsAll{};
+                        std::atomic<std::size_t> nextWarm{0u};
+                        std::atomic<unsigned> nextSlot{0u};
+                        const unsigned nWorkers=std::min(maxJacobianWorkers,std::max<unsigned>(10u,static_cast<unsigned>(warmJobs.size())));
+                        const auto runAll=[&](unsigned worker) noexcept {
                             try {
                                 if(!restoreEnv(worker))return;
+                                while(true) {
+                                    const std::size_t wi=nextWarm.fetch_add(1u,std::memory_order_relaxed);
+                                    if(wi>=warmJobs.size())break;
+                                    warmJobs[wi].bank->ensureColumnV5(warmJobs[wi].col);
+                                }
                                 for(;;) {
-                                    const unsigned idx=nextTask.fetch_add(1,std::memory_order_relaxed);
-                                    if(idx>=8u)break;
-                                    const unsigned coord=idx>>1u;
-                                    const Parameters q=geometry((idx&1u)?minusCoords[coord]:plusCoords[coord]);
-                                    ok03[idx]=solvePure(q,gCur->rawWave,gfCur,bkCur.get(),ws03[worker],res03[idx]);
+                                    const unsigned idx=nextSlot.fetch_add(1u,std::memory_order_relaxed);
+                                    if(idx>=10u)break;
+                                    const auto& rawRef=(idx==8u)?rawP:((idx==9u)?rawM:rawCur);
+                                    const auto* bkPtr=(idx==8u)?bkP.get():((idx==9u)?bkM.get():bkCur.get());
+                                    okAll[idx]=solvePure(slotQ[idx],rawRef,nullptr,bkPtr,wsAll[worker],resAll[idx]);
                                 }
-                            } catch(...) {err03[worker]=std::current_exception();}
+                            } catch(...) {errAll[worker]=std::current_exception();}
                         };
-                        threadLocalReticlePool().run(maxJacobianWorkers,run03);
-                        for(const auto& e:err03)if(e)std::rethrow_exception(e);
-                        for(unsigned coord=0;coord<4;++coord) {
-                            if(!ok03[2*coord]||!ok03[2*coord+1]){derivatives=false;break;}
-                            jacobian[coord].resize(count);
-                            const double denom=plusCoords[coord][coord]-minusCoords[coord][coord];
-                            for(unsigned j=0;j<count;++j)jacobian[coord][j]=(res03[2*coord][j]-res03[2*coord+1][j])/denom;
-                        }
-                    }
-                    if(derivatives) {
-                        if(!(plusCoords[4][4]>minusCoords[4][4])) {
-                            derivatives=false;
-                        } else {
-                            const Parameters gp4=geometry(plusCoords[4]),gm4=geometry(minusCoords[4]);
-                            const auto* gP=calibration(gp4[4]);
-                            const auto* gfP=gP?groundField(gp4[4]):nullptr;
-                            if(!gP||!gfP) {
-                                derivatives=false;
-                            } else {
-                                const std::vector<double> rawP=gP->rawWave,fieldP=*gfP;
-                                const auto bkP=getStaticConicBank(gp4[4]);
-                                const auto* gM=calibration(gm4[4]);
-                                const auto* gfM=gM?groundField(gm4[4]):nullptr;
-                                if(!gM||!gfM) {
-                                    derivatives=false;
-                                } else {
-                                    const std::vector<double> rawM=gM->rawWave,fieldM=*gfM;
-                                    const auto bkM=getStaticConicBank(gm4[4]);
-                                    std::array<std::vector<double>,2> res4;
-                                    std::array<bool,2> ok4{};
-                                    std::array<std::exception_ptr,2> err4{};
-                                    std::array<conic_moments_v4::FieldWorkspaceV5,2> ws4{};
-                                    const auto run4=[&](unsigned worker) noexcept {
-                                        try {
-                                            if(!restoreEnv(worker))return;
-                                            if(worker==0)ok4[0]=solvePure(gp4,rawP,&fieldP,bkP.get(),ws4[0],res4[0]);
-                                            else ok4[1]=solvePure(gm4,rawM,&fieldM,bkM.get(),ws4[1],res4[1]);
-                                        } catch(...) {err4[worker]=std::current_exception();}
-                                    };
-                                    threadLocalReticlePool().run(2u,run4);
-                                    for(const auto& e:err4)if(e)std::rethrow_exception(e);
-                                    if(!ok4[0]||!ok4[1])derivatives=false;
-                                    else {
-                                        jacobian[4].resize(count);
-                                        const double denom=plusCoords[4][4]-minusCoords[4][4];
-                                        for(unsigned j=0;j<count;++j)jacobian[4][j]=(res4[0][j]-res4[1][j])/denom;
-                                    }
-                                }
+                        threadLocalReticlePool().run(nWorkers,runAll);
+                        for(const auto& e:errAll)if(e)std::rethrow_exception(e);
+                        bool allOk=true;
+                        for(unsigned idx=0;idx<10u;++idx)if(!okAll[idx]){allOk=false;break;}
+                        if(allOk) {
+                            for(unsigned coord=0;coord<5u;++coord) {
+                                jacobian[coord].resize(count);
+                                const double denom=plusCoords[coord][coord]-minusCoords[coord][coord];
+                                for(unsigned j=0;j<count;++j)jacobian[coord][j]=(resAll[2u*coord][j]-resAll[2u*coord+1u][j])/denom;
                             }
+                            ranParallel=true;
                         }
                     }
-                } else {
+                }
+                if(!ranParallel) {
                     for(unsigned coordinate=0;coordinate<5;++coordinate) {
                         std::vector<double> a,b;
                         if(!(plusCoords[coordinate][coordinate]>minusCoords[coordinate][coordinate])||
@@ -4716,13 +4911,15 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
         // These propose shapes; physical budgets, null updates, curvature,
         // finite mirrors, domain/profile screens and admission remain below.
         if(priorStart&&selected.cost/variance>effectiveResidualBound) {
-            std::vector<double> priorCutoffs{(*priorStart)[4]};
+            std::vector<double> priorCutoffs;priorCutoffs.reserve(2);
+            priorCutoffs.push_back((*priorStart)[4]);
             if(nullCutoff!=(*priorStart)[4])priorCutoffs.push_back(nullCutoff);
             // Ego roll between captures can swap or square the axis-aligned
             // support across the 2f modulation saddle (w == h). Test the prior
             // extent first, then 90-degree swapped (h, w) and equal-side
             // envelope (max, max) using only the causal prior's finite values.
-            std::vector<std::array<double,2>> priorExtents{{(*priorStart)[2],(*priorStart)[3]}};
+            std::vector<std::array<double,2>> priorExtents;priorExtents.reserve(3);
+            priorExtents.push_back({(*priorStart)[2],(*priorStart)[3]});
             if((*priorStart)[2]!=(*priorStart)[3]) {
                 if((*priorStart)[3]<=2*halfX&&(*priorStart)[2]<=2*halfY)
                     priorExtents.push_back({(*priorStart)[3],(*priorStart)[2]});
@@ -4836,23 +5033,450 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
     std::vector<double> cutoffs;cutoffs.reserve(calibrations.size());
     for(const auto& entry:calibrations)cutoffs.push_back(entry.cutoff);
     observed.refusal=18;
-    for(const double cutoff:cutoffs)for(const double sx:{-1.,1.})for(const double sy:{-1.,1.}) {
-        if(sx==1&&sy==1&&cutoff==bestQ[4])continue;
-        auto q=bestQ;q[0]*=sx;q[1]*=sy;q[4]=cutoff;
-        const auto alternative=solve(q);
-        if(!alternative||(*alternative)[0]>bestCost+threshold*threshold*variance)continue;
-        std::array<double,3> budget{};
-        if(!physicalBudget(q,(*alternative)[1],(*alternative)[2],&budget))continue;
-        if(std::any_of(budget.begin(),budget.end(),[](double value){return value<=0;}))invalidMode=true;
-        const auto other=ray(q);
-        const double separation=std::atan2(norm(cross(direction,other)),dot(direction,other));
-        if(!observed.alternativeAvailable) {
-            observed.alternativeAvailable=true;observed.alternativeShape=q;
-            observed.alternativeDelta=((*alternative)[0]-bestCost)/variance;observed.alternativeSeparation=separation;
+    const double modeCostLimit=bestCost+threshold*threshold*variance;
+    std::vector<std::uint8_t> modeCandidateMask(cutoffs.size()*4u,1u);
+    std::vector<std::uint8_t> screenedValid(cutoffs.size()*4u,0u);
+    std::vector<std::uint8_t> screenedBudgetOk(cutoffs.size()*4u,0u);
+    std::vector<std::array<double,3>> screenedFit(cutoffs.size()*4u);
+    std::vector<std::array<double,3>> screenedBudget(cutoffs.size()*4u);
+    std::vector<std::shared_ptr<conic_moments_v4::Bank>> screenedBanks(cutoffs.size());
+    {
+        const unsigned modeWorkers=std::min(ReticleNestedPoolGuardV1::maxWorkers(16u),static_cast<unsigned>(cutoffs.size()));
+        std::fenv_t callerEnv{};
+        if(modeWorkers>=2u&&cutoffs.size()>=4u&&std::fegetenv(&callerEnv)==0) {
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+            const unsigned callerCsr=_mm_getcsr();
+#endif
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
+            unsigned short callerCw=0;__asm__ __volatile__("fnstcw %0":"=m"(callerCw));
+#endif
+            // Snapshot calibration pointers & cached conic banks before parallel screening.
+            // Neither calibrations nor staticConicBanks is modified during the screen.
+            struct ModeCutoffSnap {
+                double cutoff=0;
+                const std::vector<double>* rawWave=nullptr;
+                const std::vector<double>* projWave=nullptr;
+                std::shared_ptr<conic_moments_v4::Bank> cachedBank;
+            };
+            std::vector<ModeCutoffSnap> snaps(cutoffs.size());
+            for(std::size_t ci=0;ci<cutoffs.size();++ci) {
+                snaps[ci].cutoff=calibrations[ci].cutoff;
+                snaps[ci].rawWave=&calibrations[ci].rawWave;
+                snaps[ci].projWave=&calibrations[ci].wave;
+                for(const auto& bEntry:staticConicBanks) {
+                    if(bEntry.cutoff==snaps[ci].cutoff&&std::signbit(bEntry.cutoff)==std::signbit(snaps[ci].cutoff)) {
+                        snaps[ci].cachedBank=bEntry.bank;break;
+                    }
+                }
+            }
+            static constexpr double kReflSigns[4][2]={{-1.,-1.},{-1.,1.},{1.,-1.},{1.,1.}};
+            std::array<std::vector<double>,4> reflSourceV,reflRawSourceV;
+            std::array<double,4> reflVV{};
+            std::array<double,4> reflYV{};
+            std::array<std::array<double,4>,4> reflSupport{};
+            std::array<std::array<double,4>,4> reflClamped{};
+            std::array<std::array<double,2>,4> reflLevels{};
+            std::array<bool,4> reflHasClip{};
+            std::array<bool,4> reflUnclipped{};
+            std::array<bool,4> reflConicOk{};
+            std::array<std::vector<double>,4> reflClipOcc;
+            for(unsigned r=0;r<4u;++r) {
+                auto q=bestQ;q[0]*=kReflSigns[r][0];q[1]*=kReflSigns[r][1];
+                reflSourceV[r]=sourceWave(q,true);
+                reflRawSourceV[r]=sourceWave(q,false);
+                reflVV[r]=inner(reflSourceV[r],reflSourceV[r]);
+                reflYV[r]=inner(data,reflSourceV[r]);
+                const double x0=q[0]-.5*q[2],x1=q[0]+.5*q[2],y0=q[1]-.5*q[3],y1=q[1]+.5*q[3];
+                reflSupport[r]={x0,x1,y0,y1};
+                const double cx0=std::max(fieldLeft,x0),cx1=std::min(fieldRight,x1);
+                const double cy0=std::max(fieldBottom,y0),cy1=std::min(fieldTop,y1);
+                reflClamped[r]={cx0,cx1,cy0,cy1};
+                reflHasClip[r]=(q[2]>0&&q[3]>0&&cx1>cx0&&cy1>cy0);
+                reflUnclipped[r]=(x0>=-halfX-margin&&x1<=halfX+margin&&y0>=-halfY-margin&&y1<=halfY+margin);
+                if(reflHasClip[r]) {
+                    reflLevels[r]=boxLevelBounds(cx0,cx1,cy0,cy1);
+                    reflConicOk[r]=conicArithOk&&conicEligible(reflSupport[r]);
+                    if(!reflUnclipped[r]) {
+                        const double cw=cx1-cx0,ch=cy1-cy0;
+                        const double clipScale=(cw*ch)/pixelArea;
+                        reflClipOcc[r]=spot(.5*(cx0+cx1),.5*(cy0+cy1),p.psfSigmaRad,cw,ch,false);
+                        for(unsigned j=0;j<count;++j)reflClipOcc[r][j]*=clipScale;
+                    }
+                }
+            }
+            std::fill(modeCandidateMask.begin(),modeCandidateMask.end(),0u);
+            std::atomic<std::size_t> nextCi{0u};
+            const auto screenWork=[&](unsigned worker) {
+                if(worker!=0u) {
+                    (void)std::fesetenv(&callerEnv);
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+                    _mm_setcsr(callerCsr);
+#endif
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
+                    __asm__ __volatile__("fldcw %0"::"m"(callerCw));
+#endif
+                }
+                conic_moments_v4::FieldWorkspaceV5 ws;
+                std::vector<double> rawOutside,outside,remaining(count,0.0);
+                while(true) {
+                    const std::size_t ci=nextCi.fetch_add(1u,std::memory_order_relaxed);
+                    if(ci>=snaps.size())break;
+                    const auto& sn=snaps[ci];
+                    std::shared_ptr<conic_moments_v4::Bank> localBank=sn.cachedBank;
+                    bool triedCreateBank=false,anyPassed=false;
+                    for(unsigned r=0;r<4u;++r) {
+                        if(r==3u&&sn.cutoff==bestQ[4])continue;
+                        auto q=bestQ;q[0]*=kReflSigns[r][0];q[1]*=kReflSigns[r][1];q[4]=sn.cutoff;
+                        if(std::abs(q[0])>halfX||std::abs(q[1])>halfY||q[2]<0||q[3]<0||q[2]>2*halfX||q[3]>2*halfY||q[4]<low||q[4]>high)continue;
+                        const std::vector<double>* uPtr=nullptr;
+                        const std::vector<double>* rawUPtr=nullptr;
+                        bool sourceRelativeGround=false;
+                        if(!reflHasClip[r]||reflLevels[r][0]>=sn.cutoff) {
+                            rawUPtr=sn.rawWave;uPtr=sn.projWave;
+                        } else if(reflLevels[r][1]<sn.cutoff&&reflUnclipped[r]) {
+                            rawUPtr=sn.rawWave;uPtr=sn.projWave;sourceRelativeGround=true;
+                        } else if(reflLevels[r][1]<sn.cutoff) {
+                            rawOutside=*sn.rawWave;
+                            const auto& occ=reflClipOcc[r];
+                            for(unsigned j=0;j<count;++j)rawOutside[j]-=occ[j];
+                            outside=rawOutside;
+                            project(outside);
+                            rawUPtr=&rawOutside;uPtr=&outside;
+                        } else {
+                            bool usedConic=false;
+                            if(reflConicOk[r]) {
+                                if(!localBank&&!triedCreateBank) {
+                                    triedCreateBank=true;
+                                    conic_moments_v4::Request req;req.width=p.width;req.height=p.height;
+                                    req.pixelPitchRad=p.pixelPitchRad;req.psfSigmaRad=p.psfSigmaRad;req.cutoff=sn.cutoff;
+                                    req.pointing={{forward.x,forward.y,forward.z}};req.up={{verticalUp.x,verticalUp.y,verticalUp.z}};
+                                    localBank=std::shared_ptr<conic_moments_v4::Bank>(conic_moments_v4::Bank::prepareSharedV5(req));
+                                }
+                                if(localBank&&localBank->evaluateFastIntoV5(reflSupport[r],ws)) {
+                                    conicSubtractOcculted(ws,*sn.rawWave,rawOutside);
+                                    outside=rawOutside;
+                                    project(outside);
+                                    rawUPtr=&rawOutside;uPtr=&outside;
+                                    usedConic=true;
+                                }
+                            }
+                            if(!usedConic) {
+                                // Defer non-conic fallback to exact serial loop.
+                                modeCandidateMask[ci*4u+r]=1u;
+                                continue;
+                            }
+                        }
+                        const auto& u=*uPtr;const auto& v=reflSourceV[r];
+                        const double backgroundNorm=inner(u,u),uv=inner(u,v),vv=reflVV[r];
+                        const double determinant=backgroundNorm*vv-uv*uv;
+                        if(backgroundNorm<=0||vv<=0||determinant<=128*std::numeric_limits<double>::epsilon()*backgroundNorm*vv)continue;
+                        const double yu=inner(data,u),yv=reflYV[r];
+                        const double b=(yu*vv-yv*uv)/determinant,d=(yv*backgroundNorm-yu*uv)/determinant;
+                        double cost=0;for(unsigned j=0;j<count;++j) {
+                            const double resVal=data[j]-b*u[j]-d*v[j];cost+=resVal*resVal;
+                        }
+                        const double dSky=d+(sourceRelativeGround?q[2]*q[3]/pixelArea*b:0.);
+                        if(std::isfinite(cost)&&std::isfinite(b)&&std::isfinite(dSky)&&cost<=modeCostLimit) {
+                            const std::size_t idx=ci*4u+r;
+                            modeCandidateMask[idx]=1u;
+                            screenedValid[idx]=1u;
+                            screenedFit[idx]={cost,b,dSky};
+                            const double dEff=dSky-(sourceRelativeGround?q[2]*q[3]/pixelArea*b:0.);
+                            const auto& rawU=*rawUPtr;
+                            const auto& rawV=reflRawSourceV[r];
+                            for(unsigned j=0;j<count;++j)
+                                remaining[j]=result.measuredElectrons[j]-(b*rawU[j]+dEff*rawV[j]+dark[j]);
+                            const double sky=hasTransient?(inner(remaining,uniform)*tt-inner(remaining,transient)*ut)/det:inner(remaining,uniform)/uu;
+                            const double areaCells=q[2]*q[3]/pixelArea;
+                            const double groundVal=sky+b,radiator=areaCells>0?sky+dSky/areaCells:dSky;
+                            screenedBudget[idx]={sky,groundVal,radiator};
+                            screenedBudgetOk[idx]=(std::isfinite(sky)&&std::isfinite(groundVal)&&std::isfinite(radiator)&&sky>=0&&groundVal>=0&&radiator>=0)?1u:0u;
+                            anyPassed=true;
+                        }
+                    }
+                    if(anyPassed&&localBank)screenedBanks[ci]=std::move(localBank);
+                }
+            };
+            threadLocalReticlePool().run(modeWorkers,screenWork);
         }
-        const auto modeVariance=localVariance(q,(*alternative)[1],(*alternative)[2],false);
-        if(!modeVariance){invalidMode=true;continue;}
-        modes.push_back({{q[0],q[1],q[2],q[3],*modeVariance}});
+    }
+    struct ModeJobV5 {
+        Parameters q;
+        double b=0.0,d=0.0;
+        std::optional<double> variance;
+        bool needSerialFallback=false;
+    };
+    struct ModeGroupV5 {
+        double cutoff=0.0,cPlus=0.0,cMinus=0.0;
+        std::size_t jobBegin=0,jobEnd=0;
+        std::size_t calCur=static_cast<std::size_t>(-1);
+        std::size_t calPlus=static_cast<std::size_t>(-1);
+        std::size_t calMinus=static_cast<std::size_t>(-1);
+    };
+    std::vector<ModeJobV5> modeJobs;
+    std::vector<ModeGroupV5> modeGroups;
+    for(std::size_t ci=0;ci<cutoffs.size();++ci) {
+        const double cutoff=cutoffs[ci];
+        const std::size_t grpBegin=modeJobs.size();
+        unsigned reflIdx=0u;
+        for(const double sx:{-1.,1.})for(const double sy:{-1.,1.}) {
+            const unsigned r=reflIdx++;
+            if(sx==1&&sy==1&&cutoff==bestQ[4])continue;
+            const std::size_t idx=ci*4u+r;
+            if(!modeCandidateMask[idx])continue;
+            auto q=bestQ;q[0]*=sx;q[1]*=sy;q[4]=cutoff;
+            std::array<double,3> altVal{};
+            std::array<double,3> budget{};
+            if(screenedValid[idx]) {
+                altVal=screenedFit[idx];
+                observed.budgetAvailable=true;
+                if(!screenedBudgetOk[idx])continue;
+                budget=screenedBudget[idx];
+            } else {
+                const auto alternative=solve(q);
+                if(!alternative||(*alternative)[0]>modeCostLimit)continue;
+                altVal=*alternative;
+                if(!physicalBudget(q,altVal[1],altVal[2],&budget))continue;
+            }
+            if(std::any_of(budget.begin(),budget.end(),[](double value){return value<=0;}))invalidMode=true;
+            const auto other=ray(q);
+            const double separation=std::atan2(norm(cross(direction,other)),dot(direction,other));
+            if(!observed.alternativeAvailable) {
+                observed.alternativeAvailable=true;observed.alternativeShape=q;
+                observed.alternativeDelta=(altVal[0]-bestCost)/variance;observed.alternativeSeparation=separation;
+            }
+            modeJobs.push_back({q,altVal[1],altVal[2],std::nullopt,false});
+        }
+        if(modeJobs.size()>grpBegin) {
+            modeGroups.push_back({cutoff,0.0,0.0,grpBegin,modeJobs.size(),
+                static_cast<std::size_t>(-1),static_cast<std::size_t>(-1),static_cast<std::size_t>(-1)});
+        }
+    }
+    const unsigned mvWorkers=std::min(ReticleNestedPoolGuardV1::maxWorkers(16u),static_cast<unsigned>(modeGroups.size()));
+    std::fenv_t mvEnv{};
+    const bool canParallelModes=(modeGroups.size()>=4u&&mvWorkers>=2u&&conicArithOk&&
+        uniqueVisitedCutoffs+2u*modeGroups.size()<=maximumCalibrations&&std::fegetenv(&mvEnv)==0);
+    if(canParallelModes) {
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+        const unsigned mvCsr=_mm_getcsr();
+#endif
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
+        unsigned short mvCw=0;__asm__ __volatile__("fnstcw %0":"=m"(mvCw));
+#endif
+        const double derivativeStep=p.pixelPitchRad/1024,cutDerivative=initialCutStep/1024;
+        // Pre-populate calibrations for (cutoff, cutoff+cutDerivative, cutoff-cutDerivative)
+        // in exact deterministic order on the main thread so nullCost updates and
+        // calibrationIndex stay 100% identical to serial evaluation.
+        const auto resolveCalIdx=[&](double cut)->std::size_t {
+            const auto* cal=calibration(cut);
+            if(!cal)return static_cast<std::size_t>(-1);
+            const auto it=calibrationIndex.find(cutoffKey(cut));
+            return it!=calibrationIndex.end()?it->second:static_cast<std::size_t>(-1);
+        };
+        for(auto& grp:modeGroups) {
+            grp.cPlus=std::min(high,grp.cutoff+cutDerivative);
+            grp.cMinus=std::max(low,grp.cutoff-cutDerivative);
+            grp.calCur=resolveCalIdx(grp.cutoff);
+            grp.calPlus=resolveCalIdx(grp.cPlus);
+            grp.calMinus=resolveCalIdx(grp.cMinus);
+        }
+        // Precompute the <= 36 unique 4D projected source waves read-only before launching workers.
+        std::vector<ShapeWave> parSourceWaves;
+        parSourceWaves.reserve(40);
+        const auto ensureParSource=[&](const Parameters& s) {
+            const std::array<double,4> key{{s[0],s[1],s[2],s[3]}};
+            for(const auto& item:parSourceWaves)if(item.shape==key)return;
+            parSourceWaves.push_back({key,true,sourceWave(s,true)});
+        };
+        for(const auto& job:modeJobs) {
+            ensureParSource(job.q);
+            for(const unsigned coord:{0u,1u,2u,3u}) {
+                if((coord==2u||coord==3u)&&job.q[coord]<=derivativeStep)continue;
+                auto qp=job.q,qm=job.q;
+                qp[coord]+=derivativeStep;qm[coord]-=derivativeStep;
+                ensureParSource(qp);ensureParSource(qm);
+            }
+        }
+        std::unordered_map<std::uint64_t,std::shared_ptr<conic_moments_v4::Bank>> bankSnapshot;
+        bankSnapshot.reserve((staticConicBanks.size()+cutoffs.size())*2u+1u);
+        for(const auto& entry:staticConicBanks) {
+            if(entry.bank)bankSnapshot.emplace(cutoffKey(entry.cutoff),entry.bank);
+        }
+        for(std::size_t ci=0;ci<cutoffs.size();++ci) {
+            if(screenedBanks[ci])bankSnapshot.emplace(cutoffKey(cutoffs[ci]),screenedBanks[ci]);
+        }
+        std::atomic<std::size_t> nextGrp{0u};
+        const auto modeVarWork=[&](unsigned worker) noexcept {
+            if(worker!=0u) {
+                (void)std::fesetenv(&mvEnv);
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+                _mm_setcsr(mvCsr);
+#endif
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
+                __asm__ __volatile__("fldcw %0"::"m"(mvCw));
+#endif
+            }
+            conic_moments_v4::FieldWorkspaceV5 ws;
+            const auto findParSource=[&](const Parameters& s)->const std::vector<double>* {
+                const std::array<double,4> key{{s[0],s[1],s[2],s[3]}};
+                for(const auto& item:parSourceWaves)if(item.shape==key)return &item.wave;
+                return nullptr;
+            };
+            const auto lookupOrCreateBank=[&](double cut,std::shared_ptr<conic_moments_v4::Bank>& slot,bool& tried)->conic_moments_v4::Bank* {
+                if(!tried) {
+                    tried=true;
+                    const auto it=bankSnapshot.find(cutoffKey(cut));
+                    if(it!=bankSnapshot.end())slot=it->second;
+                    else {
+                        conic_moments_v4::Request req;req.width=p.width;req.height=p.height;
+                        req.pixelPitchRad=p.pixelPitchRad;req.psfSigmaRad=p.psfSigmaRad;req.cutoff=cut;
+                        req.pointing={{forward.x,forward.y,forward.z}};req.up={{verticalUp.x,verticalUp.y,verticalUp.z}};
+                        slot=std::shared_ptr<conic_moments_v4::Bank>(conic_moments_v4::Bank::prepareSharedV5(req));
+                    }
+                }
+                return slot.get();
+            };
+            while(true) {
+                const std::size_t gi=nextGrp.fetch_add(1u,std::memory_order_relaxed);
+                if(gi>=modeGroups.size())break;
+                const auto& grp=modeGroups[gi];
+                std::shared_ptr<conic_moments_v4::Bank> bkCur,bkPlus,bkMinus;
+                bool triedCur=false,triedPlus=false,triedMinus=false;
+                const auto parBasis=[&](const Parameters& s,std::size_t calIdx,
+                    std::shared_ptr<conic_moments_v4::Bank>& bkSlot,bool& triedBk,
+                    std::vector<double>& outU,const std::vector<double>*& outV,bool& outRelGnd,bool& outFb)->bool {
+                    if(calIdx==static_cast<std::size_t>(-1))return false;
+                    const auto& calRaw=calibrations[calIdx].rawWave;
+                    outV=findParSource(s);
+                    if(!outV){outFb=true;return false;}
+                    outRelGnd=false;
+                    if(s[2]>0&&s[3]>0) {
+                        const double x0=s[0]-.5*s[2],x1=s[0]+.5*s[2],y0=s[1]-.5*s[3],y1=s[1]+.5*s[3];
+                        const double cx0=std::max(fieldLeft,x0),cx1=std::min(fieldRight,x1);
+                        const double cy0=std::max(fieldBottom,y0),cy1=std::min(fieldTop,y1);
+                        if(!(cx1>cx0)||!(cy1>cy0)) {
+                            outU=calRaw;
+                        } else {
+                            const auto levels=boxLevelBounds(cx0,cx1,cy0,cy1);
+                            if(levels[0]>=s[4]) {
+                                outU=calRaw;
+                            } else if(levels[1]<s[4]&&x0>=-halfX-margin&&x1<=halfX+margin&&y0>=-halfY-margin&&y1<=halfY+margin) {
+                                outU=calRaw;
+                                outRelGnd=true;
+                            } else if(levels[1]<s[4]) {
+                                const double cw=cx1-cx0,ch=cy1-cy0;
+                                const double clipScale=(cw*ch)/pixelArea;
+                                const auto occWave=spot(.5*(cx0+cx1),.5*(cy0+cy1),p.psfSigmaRad,cw,ch,false);
+                                outU=calRaw;
+                                for(unsigned j=0;j<count;++j)outU[j]-=clipScale*occWave[j];
+                            } else {
+                                const std::array<double,4> support{x0,x1,y0,y1};
+                                bool usedConic=false;
+                                if(conicEligible(support)) {
+                                    auto* bk=lookupOrCreateBank(s[4],bkSlot,triedBk);
+                                    if(bk&&bk->evaluateFastIntoV5(support,ws)) {
+                                        conicSubtractOcculted(ws,calRaw,outU);
+                                        usedConic=true;
+                                    }
+                                }
+                                if(!usedConic){outFb=true;return false;}
+                            }
+                        }
+                    } else outU=calRaw;
+                    project(outU);
+                    return true;
+                };
+                for(std::size_t ji=grp.jobBegin;ji<grp.jobEnd;++ji) {
+                    auto& job=modeJobs[ji];
+                    const auto& q=job.q;
+                    const double background=job.b,source=job.d;
+                    bool hitFb=false;
+                    std::vector<double> u0;const std::vector<double>* v0=nullptr;bool rel0=false;
+                    if(!parBasis(q,grp.calCur,bkCur,triedCur,u0,v0,rel0,hitFb)) {
+                        if(hitFb)job.needSerialFallback=true;
+                        continue;
+                    }
+                    const auto parPrediction=[&](const Parameters& shape,std::size_t calIdx,
+                        std::shared_ptr<conic_moments_v4::Bank>& bkSlot,bool& triedBk,std::vector<double>& ans)->bool {
+                        std::vector<double> u;const std::vector<double>* v=nullptr;bool rel=false;
+                        if(!parBasis(shape,calIdx,bkSlot,triedBk,u,v,rel,hitFb))return false;
+                        const double dEff=source-(rel?shape[2]*shape[3]/pixelArea*background:0.);
+                        ans=std::move(u);
+                        for(unsigned j=0;j<count;++j)ans[j]=background*ans[j]+dEff*(*v)[j];
+                        return true;
+                    };
+                    std::vector<std::vector<double>> nuisance;
+                    nuisance.reserve(5);
+                    const auto addCol=[&](std::vector<double> column)->bool {
+                        for(const auto& previous:nuisance) {
+                            const double coefficient=inner(column,previous);
+                            for(unsigned j=0;j<count;++j)column[j]-=coefficient*previous[j];
+                        }
+                        const double length=std::sqrt(inner(column,column));
+                        if(length<=128*std::numeric_limits<double>::epsilon())return false;
+                        for(auto& value:column)value/=length;
+                        nuisance.push_back(std::move(column));return true;
+                    };
+                    if(!addCol(std::move(u0))||!addCol(*v0))continue;
+                    const auto parDeriv=[&](unsigned coordinate,std::vector<double>& ans)->bool {
+                        auto plus=q,minus=q;const double h=coordinate==4?cutDerivative:derivativeStep;
+                        plus[coordinate]+=h;minus[coordinate]-=h;
+                        if(coordinate==4){plus[4]=std::min(high,plus[4]);minus[4]=std::max(low,minus[4]);}
+                        if(!(plus[coordinate]>minus[coordinate]))return false;
+                        std::vector<double> a,b;
+                        if(coordinate==4u) {
+                            if(!parPrediction(plus,grp.calPlus,bkPlus,triedPlus,a)||
+                               !parPrediction(minus,grp.calMinus,bkMinus,triedMinus,b))return false;
+                        } else {
+                            if(!parPrediction(plus,grp.calCur,bkCur,triedCur,a)||
+                               !parPrediction(minus,grp.calCur,bkCur,triedCur,b))return false;
+                        }
+                        ans=std::move(a);
+                        const double invSpan=1.0/(plus[coordinate]-minus[coordinate]);
+                        for(unsigned j=0;j<count;++j)ans[j]=(ans[j]-b[j])*invSpan;
+                        return true;
+                    };
+                    bool okCols=true;
+                    for(const unsigned coordinate:{2u,3u,4u}) {
+                        if(coordinate!=4&&q[coordinate]<=derivativeStep)continue;
+                        std::vector<double> col;
+                        if(!parDeriv(coordinate,col)||!addCol(std::move(col))){okCols=false;break;}
+                    }
+                    if(!okCols){if(hitFb)job.needSerialFallback=true;continue;}
+                    std::vector<double> dx,dy;
+                    if(!parDeriv(0u,dx)||!parDeriv(1u,dy)){if(hitFb)job.needSerialFallback=true;continue;}
+                    for(const auto& column:nuisance) {
+                        const double a=inner(dx,column),b=inner(dy,column);
+                        for(unsigned j=0;j<count;++j){dx[j]-=a*column[j];dy[j]-=b*column[j];}
+                    }
+                    const double xx=inner(dx,dx),yy=inner(dy,dy),xy=inner(dx,dy);
+                    const double determinant=xx*yy-xy*xy,trace=xx+yy;
+                    if(!std::isfinite(determinant)||xx<=0||yy<=0||
+                       determinant<=128*std::numeric_limits<double>::epsilon()*trace*trace)continue;
+                    const double tx=std::tan(q[0]),ty=std::tan(q[1]),n2=1+tx*tx+ty*ty;
+                    const double gx=(1+tx*tx)*(1+tx*tx)*(1+ty*ty)/(n2*n2);
+                    const double gy=(1+ty*ty)*(1+ty*ty)*(1+tx*tx)/(n2*n2);
+                    const double gxy=-tx*ty*(1+tx*tx)*(1+ty*ty)/(n2*n2);
+                    const double metric=.5*(gx+gy+std::hypot(gx-gy,2*gxy));
+                    const double val=metric*variance*(trace+std::hypot(xx-yy,2*xy))/(2*determinant)+step*step/12;
+                    if(std::isfinite(val)&&val>0)job.variance=val;
+                }
+            }
+        };
+        threadLocalReticlePool().run(mvWorkers,modeVarWork);
+        for(const auto& job:modeJobs) {
+            const auto modeVariance=job.needSerialFallback
+                ?localVariance(job.q,job.b,job.d,false)
+                :job.variance;
+            if(!modeVariance){invalidMode=true;continue;}
+            modes.push_back({{job.q[0],job.q[1],job.q[2],job.q[3],*modeVariance}});
+        }
+    } else {
+        for(const auto& job:modeJobs) {
+            const auto modeVariance=localVariance(job.q,job.b,job.d,false);
+            if(!modeVariance){invalidMode=true;continue;}
+            modes.push_back({{job.q[0],job.q[1],job.q[2],job.q[3],*modeVariance}});
+        }
     }
     // A finite mirror cluster is different from a continuation that moves an
     // unseen support edge. Such endpoint profiles retain only coarse authority.

@@ -3,6 +3,7 @@
 #include <array>
 #include <cfenv>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <vector>
 #include <memory>
@@ -33,6 +34,15 @@ struct FieldWorkspaceV5 {
     bool dirtyAll=false;
 };
 struct MidPairV5 {double value=0,error=0;};
+/// Column-major reticle weights for direct zero-materialization V5 contraction
+/// of occulted ground radiance against one sub-exposure's optical transmission.
+struct ColumnWeightsViewV5 {
+    const double* weights=nullptr;         ///< Packed column-major values; entry for (col,row) is at colOffsets[col] + (row - rowBegin[col]).
+    const std::uint32_t* colOffsets=nullptr;
+    const std::uint16_t* rowBegin=nullptr;
+    const std::uint16_t* rowEnd=nullptr;
+    unsigned width=0,height=0;
+};
 /// Cutoff-independent vertical/horizontal Gaussian rectangle factors for
 /// 0-ULP bit-identical reuse across multiple horizon cutoffs on the same optics.
 struct RegionMomentsV5 {
@@ -129,6 +139,31 @@ public:
     std::optional<Result> evaluateFastMemoV5(const std::array<double,4>& region,GaussianMemoV5&,Work* = nullptr) const;
     /// Zero-allocation V5 field evaluation into a caller-owned workspace.
     bool evaluateFastIntoV5(const std::array<double,4>& region,FieldWorkspaceV5& workspace,Work* = nullptr) const;
+    /// Direct zero-materialization V5 contraction sum_{col,row} occ[row,col] * weights[col,row],
+    /// retaining every per-pixel certified fieldBudget check on active reticle pixels.
+    bool evaluateFastContractV5(const std::array<double,4>& region,const ColumnWeightsViewV5& weights,
+        double& outDot,double& outMaxError) const;
+    /// Batched column-major contraction of up to 16 regions sharing the same bank
+    /// and non-negative reticle weights, reusing column data, uncut zero-lower
+    /// contractions, pure-ground weight sums and certified degree-3 linear sums.
+    bool evaluateFastContractBatchV5(const std::array<double,4>* regions,unsigned count,
+        const ColumnWeightsViewV5& weights,double* outDots,double* outMaxErrors) const;
+    /// Batched contraction on this bank plus optional cutoff-perturbed banks
+    /// evaluated on baseRegion, reusing lower profiles, cut moments and weight sums.
+    /// Any extra bank hitting an unhandled edge sets outExtraOk[e]=false without
+    /// invalidating the primary batch results.
+    bool evaluateFastContractBatchPlusBanksV5(const std::array<double,4>* regions,unsigned count,
+        const std::array<double,4>& baseRegion,
+        const Bank* const* extraBanks,unsigned extraCount,
+        const ColumnWeightsViewV5& weights,
+        double* outDots,double* outMaxErrors,
+        double* outExtraDots,double* outExtraMaxErrors,bool* outExtraOk) const;
+    /// Batched column-major contraction of up to 4 (region, weights) pairs sharing
+    /// the same bank (e.g. exposure subsamples of one reticle phase), vectorizing
+    /// lower profiles and degree-3 cut moments 4-wide and streaming bank columns once.
+    bool evaluateFastContractMultiWeightsV5(const std::array<double,4>* regions,
+        const ColumnWeightsViewV5* weightsArr,unsigned count,
+        double* outDots,double* outMaxErrors) const;
     /// Precompute cutoff-independent Gaussian row and column moments for a region.
     bool prepareRegionV5(const std::array<double,4>& region,RegionMomentsV5& out) const;
     /// Zero-allocation V5 field evaluation reusing precomputed cutoff-independent moments.

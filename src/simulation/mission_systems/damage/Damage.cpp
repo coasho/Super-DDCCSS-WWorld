@@ -1263,6 +1263,7 @@ struct LiquidTree {
     mutable std::vector<Node> nodes;
     mutable bool built=false;
     std::map<int,const LiquidTankStateV1*> tanks;
+    std::vector<const LiquidTankStateV1*> cellTanks;
     mutable std::unique_ptr<std::mutex> boundaryMutex=std::make_unique<std::mutex>();
     mutable std::map<std::size_t,std::vector<LiquidFacePatch>> boundaryCache;
     mutable std::size_t boundaryPatchCount=0;
@@ -1401,6 +1402,7 @@ bool prepareLiquids(const SceneLiquidInputsV1& input,const std::vector<const Mat
         std::uint64_t prevId=0;
         bool monotonicIds=true;
         tree.order.reserve(supplied.cells.size());
+        tree.cellTanks.resize(supplied.cells.size(),nullptr);
         int lastTankId=-1;
         TankPlanePrep* lastTankPtr=nullptr;
         for(std::size_t i=0;i<supplied.cells.size();++i) {
@@ -1415,6 +1417,7 @@ bool prepareLiquids(const SceneLiquidInputsV1& input,const std::vector<const Mat
                 if(it==tankPrep.end())return false;
                 tp=&it->second;lastTankId=cell.nativeTank;lastTankPtr=tp;
             }
+            tree.cellTanks[i]=tp->tank;
             const auto box=fluid::detail::box(cell.bodyBounds);
             if(!box)return false;
             if(geometry) {
@@ -1467,7 +1470,36 @@ bool prepareLiquids(const SceneLiquidInputsV1& input,const std::vector<const Mat
     return true;
 }
 struct LiquidLoad {V3 impulse,angular;double energy=0;};
-using LiquidLoadMap=std::map<std::pair<std::size_t,std::size_t>,LiquidLoad>;
+struct LiquidLoadMap {
+    using Key=std::pair<std::size_t,std::size_t>;
+    using Entry=std::pair<Key,LiquidLoad>;
+    static constexpr std::size_t kInline=4;
+    std::array<Entry,kInline> inlineData{};
+    std::size_t inlineCount=0;
+    std::vector<Entry> overflow;
+    bool usingOverflow=false;
+    LiquidLoad& operator[](Key key) {
+        if(!usingOverflow) {
+            std::size_t pos=0;
+            while(pos<inlineCount&&inlineData[pos].first<key)++pos;
+            if(pos<inlineCount&&inlineData[pos].first==key)return inlineData[pos].second;
+            if(inlineCount<kInline) {
+                for(std::size_t i=inlineCount;i>pos;--i)inlineData[i]=inlineData[i-1];
+                inlineData[pos]={key,{}};
+                ++inlineCount;
+                return inlineData[pos].second;
+            }
+            overflow.assign(inlineData.begin(),inlineData.begin()+static_cast<std::ptrdiff_t>(inlineCount));
+            usingOverflow=true;
+        }
+        auto it=std::lower_bound(overflow.begin(),overflow.end(),key,
+            [](const Entry& e,const Key& k){return e.first<k;});
+        if(it!=overflow.end()&&it->first==key)return it->second;
+        return overflow.emplace(it,key,LiquidLoad{})->second;
+    }
+    const Entry* begin() const noexcept {return usingOverflow?overflow.data():inlineData.data();}
+    const Entry* end() const noexcept {return usingOverflow?(overflow.data()+overflow.size()):(inlineData.data()+inlineCount);}
+};
 struct LiquidDerivative {
     V3 position0,position1,velocity0,velocity1,airForce;
     LiquidLoadMap loads;
@@ -1519,19 +1551,30 @@ bool directedInside(const LiquidCapacityCellV1& cell,const LiquidTankStateV1& ta
     return height<0||(height==0&&(rate<0||(rate==0&&(!acceleration||dot(tank.freeSurfaceBody.normal,*acceleration)<=0))));
 }
 struct LiquidOwnedInterval {double first=0,last=0;std::size_t cell=0;};
-std::optional<std::vector<LiquidOwnedInterval>> liquidOwnedIntervals(const LiquidTree& tree,
-    const std::vector<std::size_t>& candidates,V3 a,V3 b,V3 direction0,V3 direction1) {
-    struct Span {double first=0,last=0;std::size_t cell=0;std::vector<std::pair<long double,long double>> directions;};
+bool liquidOwnedIntervalsInto(const LiquidTree& tree,
+    const std::vector<std::size_t>& candidates,V3 a,V3 b,V3 direction0,V3 direction1,
+    std::vector<LiquidOwnedInterval>& owned) {
+    owned.clear();
+    if(candidates.empty())return true;
+    struct Span {
+        double first=0,last=0;
+        std::size_t cell=0;
+        std::array<std::pair<long double,long double>,7> directions{};
+        std::uint8_t dirCount=0;
+    };
     struct Event {double at=0;std::size_t span=0;bool opening=false;};
-    std::vector<Span> spans;std::vector<Event> events;
+    thread_local std::vector<Span> spans;
+    thread_local std::vector<Event> events;
+    thread_local std::vector<std::pair<std::uint64_t,std::size_t>> active;
+    spans.clear();events.clear();active.clear();
     const auto noSpan=std::numeric_limits<std::size_t>::max();
     for(const auto ci:candidates) {
-        const auto& cell=tree.source->cells[ci];const auto& tank=*tree.tanks.at(cell.nativeTank);
+        const auto& cell=tree.source->cells[ci];const auto& tank=*tree.cellTanks[ci];
         if(tank.actualContentsKg==0)continue;
         const auto wet=pointWetInterval(cell.bodyBounds,tank.freeSurfaceBody,a,b);
-        if(!wet.valid)return std::nullopt;
+        if(!wet.valid)return false;
         if(!wet.intersects||wet.first==wet.last)continue;
-        Span span{wet.first,wet.last,ci,{}};
+        Span span;span.first=wet.first;span.last=wet.last;span.cell=ci;span.dirCount=0;
         const auto& bounds=cell.bodyBounds;
         const std::array<std::pair<V3,double>,7> planes{{{{1,0,0},bounds.high.x},{{-1,0,0},-bounds.low.x},
             {{0,1,0},bounds.high.y},{{0,-1,0},-bounds.low.y},{{0,0,1},bounds.high.z},{{0,0,-1},-bounds.low.z},
@@ -1541,31 +1584,37 @@ std::optional<std::vector<LiquidOwnedInterval>> liquidOwnedIntervals(const Liqui
                fluid::detail::scalar(plane.first,b)-plane.second!=0)continue;
             const long double start=fluid::detail::scalar(plane.first,direction0),
                 change=fluid::detail::scalar(plane.first,direction1)-start;
-            span.directions.emplace_back(start,change);
+            span.directions[span.dirCount++]={start,change};
             if(change!=0) {
                 const double zero=static_cast<double>(-start/change);
                 if(zero>wet.first&&zero<wet.last)events.push_back({zero,noSpan,false});
             }
         }
-        const auto index=spans.size();spans.push_back(std::move(span));
+        const auto index=spans.size();spans.push_back(span);
         events.push_back({wet.first,index,true});events.push_back({wet.last,index,false});
     }
+    if(events.empty())return true;
     std::sort(events.begin(),events.end(),[](const auto& x,const auto& y){return x.at<y.at;});
-    std::set<std::pair<std::uint64_t,std::size_t>> active;std::vector<LiquidOwnedInterval> owned;
     for(std::size_t cursor=0;cursor<events.size();) {
         const double first=events[cursor].at;
         do {
             const auto& event=events[cursor++];if(event.span==noSpan)continue;
             const auto key=std::make_pair(tree.source->cells[spans[event.span].cell].stableCellId,event.span);
-            if(event.opening)active.insert(key);else active.erase(key);
+            if(event.opening) {
+                auto it=std::lower_bound(active.begin(),active.end(),key);
+                if(it==active.end()||*it!=key)active.insert(it,key);
+            } else {
+                auto it=std::lower_bound(active.begin(),active.end(),key);
+                if(it!=active.end()&&*it==key)active.erase(it);
+            }
         }while(cursor<events.size()&&events[cursor].at==first);
         if(cursor==events.size())break;
         const double last=events[cursor].at;const long double middle=static_cast<long double>(first)+
             (static_cast<long double>(last)-first)/2;
         for(const auto& entry:active) {
             const auto& span=spans[entry.second];bool admitted=true;
-            for(const auto& direction:span.directions)
-                if(direction.first+direction.second*middle>0){admitted=false;break;}
+            for(std::uint8_t di=0;di<span.dirCount;++di)
+                if(span.directions[di].first+span.directions[di].second*middle>0){admitted=false;break;}
             if(!admitted)continue;
             // A material coordinate has one medium. Entering motion selects
             // the occupied side; an exact tangent tie uses stable cell ID,
@@ -1575,6 +1624,12 @@ std::optional<std::vector<LiquidOwnedInterval>> liquidOwnedIntervals(const Liqui
             break;
         }
     }
+    return true;
+}
+std::optional<std::vector<LiquidOwnedInterval>> liquidOwnedIntervals(const LiquidTree& tree,
+    const std::vector<std::size_t>& candidates,V3 a,V3 b,V3 direction0,V3 direction1) {
+    std::vector<LiquidOwnedInterval> owned;
+    if(!liquidOwnedIntervalsInto(tree,candidates,a,b,direction0,direction1,owned))return std::nullopt;
     return owned;
 }
 LiquidDerivative liquidDerivative(const FragmentFieldV1::Projectile& p,const LiquidMotion& state,double time,
@@ -1604,12 +1659,17 @@ LiquidDerivative liquidDerivative(const FragmentFieldV1::Projectile& p,const Liq
         else result.velocity0+=force0*(1/p.massKg);
     };
     bool pointWet=false;
-    std::vector<std::pair<double,double>> wetMaterial;
+    thread_local std::vector<std::pair<double,double>> wetMaterial;
+    thread_local std::vector<std::size_t> candidates;
+    thread_local std::vector<LiquidOwnedInterval> owned;
+    wetMaterial.clear();
     for(std::size_t vi=0;vi<liquids.recipients.size();++vi)if(liquids.recipients[vi]) {
         const auto& tree=*liquids.recipients[vi];const auto& target=targets[vi];const V3 origin=target.at+target.velocity*time;
         const V3 a=toBody(target,state.position0-origin),b=p.segment?toBody(target,state.position1-origin):a;
-        std::vector<std::size_t> candidates;tree.query(unite({a,a},{b,b}),candidates);
-        std::sort(candidates.begin(),candidates.end(),[&](auto x,auto y){return tree.source->cells[x].stableCellId<tree.source->cells[y].stableCellId;});
+        candidates.clear();tree.query(unite({a,a},{b,b}),candidates);
+        if(candidates.empty())continue;
+        if(!p.segment&&candidates.size()>1)
+            std::sort(candidates.begin(),candidates.end(),[&](auto x,auto y){return tree.source->cells[x].stableCellId<tree.source->cells[y].stableCellId;});
         const V3 medium0=target.velocity+cross(target.angularVelocityEcef,state.position0-origin);
         const V3 medium1=target.velocity+cross(target.angularVelocityEcef,state.position1-origin);
         const auto record=[&](const LiquidCapacityCellV1& cell,V3 f0,V3 f1,double relativePower) {
@@ -1617,10 +1677,9 @@ LiquidDerivative liquidDerivative(const FragmentFieldV1::Projectile& p,const Liq
             load.angular+=(cross(state.position0-origin,f0)+cross(state.position1-origin,f1))*(-1);load.energy-=relativePower;
         };
         if(p.segment) {
-            const auto owned=liquidOwnedIntervals(tree,candidates,a,b,toBody(target,state.velocity0-medium0),toBody(target,state.velocity1-medium1));
-            if(!owned){result.valid=false;return result;}
-            for(const auto& wet:*owned) {
-                const auto& cell=tree.source->cells[wet.cell];const auto& tank=*tree.tanks.at(cell.nativeTank);
+            if(!liquidOwnedIntervalsInto(tree,candidates,a,b,toBody(target,state.velocity0-medium0),toBody(target,state.velocity1-medium1),owned)){result.valid=false;return result;}
+            for(const auto& wet:owned) {
+                const auto& cell=tree.source->cells[wet.cell];const auto& tank=*tree.cellTanks[wet.cell];
                 wetMaterial.emplace_back(wet.first,wet.last);
                 const auto load=fluid::rodLoads({state.position0,state.position1,state.velocity0-medium0+target.velocity,
                     state.velocity1-medium1+target.velocity,p.massKg},{target.velocity,tank.densityKgM3,tank.dragCoefficient,p.areaM2},
@@ -1629,7 +1688,7 @@ LiquidDerivative liquidDerivative(const FragmentFieldV1::Projectile& p,const Liq
                 record(cell,load.force0,load.force1,load.relativePowerW);
             }
         } else for(const auto ci:candidates) {
-            const auto& cell=tree.source->cells[ci];const auto& tank=*tree.tanks.at(cell.nativeTank);
+            const auto& cell=tree.source->cells[ci];const auto& tank=*tree.cellTanks[ci];
             if(tank.actualContentsKg==0||!directedInside(cell,tank,a,toBody(target,state.velocity0-medium0)))continue;
             pointWet=true;const V3 v=state.velocity0-medium0;
             const V3 force=v*(-.5*tank.densityKgM3*tank.dragCoefficient*p.areaM2*length(v));record(cell,force,{},dot(v,force));
@@ -1872,11 +1931,12 @@ double liquidHorizon(const FragmentFieldV1::Projectile& p,double duration,const 
             potential=true;
             continue;
         }
+        const V3 d=b-a,change=w-v;const double k=dot(d,change)/dot(d,d);
         for(const auto ci:candidates) {
-            const auto& cell=tree.source->cells[ci];const auto& tank=*tree.tanks.at(cell.nativeTank);if(tank.actualContentsKg==0)continue;
+            const auto& cell=tree.source->cells[ci];const auto& tank=*tree.cellTanks[ci];if(tank.actualContentsKg==0)continue;
             auto planes=boxPlanes((cell.bodyBounds.low+cell.bodyBounds.high)*.5,(cell.bodyBounds.high-cell.bodyBounds.low)*.5);
             planes.data[planes.count++]={tank.freeSurfaceBody.normal,tank.freeSurfaceBody.offset};
-            const V3 d=b-a,change=w-v;const double k=dot(d,change)/dot(d,d);double time=0,along=0;V3 normal;
+            double time=0,along=0;V3 normal;
             if(finiteLineContact(a,v,d,k,original,planes,time,along,normal)) {
                 potential=true;
                 if(time>0)duration=std::min(duration,time);
@@ -2561,8 +2621,11 @@ static SceneAssessmentV1 assessSceneImpl(const FragmentFieldV1& field,const std:
                         actual={fluidStep.motion.position0,fluidStep.motion.velocity0};actualEnd=p.segment?
                             FlightInterval{fluidStep.motion.position1,fluidStep.motion.velocity1}:actual;
                     }
+                    const V3 previousAt=p.at,previousEnd=p.end;
                     if(liquidFlight){p.at=actual.at;if(p.segment)p.end=actualEnd.at;}
                     else {p.at+=chord*elapsed;if(p.segment)p.end+=endChord*elapsed;}
+                    const bool rodPositionUnchanged=detail::materialPointEqualV3(p.at,previousAt)&&
+                        (!p.segment||detail::materialPointEqualV3(p.end,previousEnd));
                     p.velocity=actual.velocity;if(p.segment)p.endVelocity=actualEnd.velocity;
                     const V3 incoming=p.segment?(p.velocity+p.endVelocity)*.5:p.velocity;
                     const V3 gravityImpulse=environment.gravityEcef*(p.massKg*elapsed);
@@ -2598,9 +2661,16 @@ static SceneAssessmentV1 assessSceneImpl(const FragmentFieldV1& field,const std:
                     }),activeMaterialV3.end());
                     for(auto& key:activeMaterialV3) {
                         const auto node=std::find_if(materialNodesV3.begin(),materialNodesV3.end(),[&](const auto& item){return item.key==key;});
+                        const auto previousBoundary=key.boundaryTarget;
                         key.boundaryTarget=node->key.boundaryTarget;
                         if(!canonicalMaterialBoundaryV3(key)){ok=false;break;}
-                        key.freshBoundary=elapsed==0&&key.freshBoundary;
+                        // A sub-ULP step that leaves both rod endpoints and the target boundary
+                        // pose bit-identical remains on the exact same numerical boundary; clearing
+                        // freshBoundary there drops already-processed shared-edge facets and causes
+                        // an infinite sub-ULP ping-pong loop until maxSteps refuses continuation.
+                        const bool sameNumericalBoundary=elapsed==0||
+                            (rodPositionUnchanged&&detail::materialPoseEqualV3(previousBoundary,key.boundaryTarget));
+                        key.freshBoundary=sameNumericalBoundary&&key.freshBoundary;
                     }
                     if(!ok)break;
                     if(!first)continue;
@@ -2761,15 +2831,18 @@ static SceneAssessmentV1 assessSceneImpl(const FragmentFieldV1& field,const std:
     };
     std::atomic<std::size_t> nextParticle{0};
     const unsigned hwThreads=std::thread::hardware_concurrency();
-    const std::size_t workerCount=(!fragmentContactTraceEnabledV1()&&nProj>=64&&hwThreads>1)?
-        std::min<std::size_t>({static_cast<std::size_t>(hwThreads),std::size_t{8},(nProj+15)/16}):std::size_t{1};
+    const bool heavyRodLiquid=(liquidInput!=nullptr&&!activeLiquidVictims.empty()&&nProj>0&&field.projectiles[0].segment);
+    const std::size_t minParallelProj=heavyRodLiquid?std::size_t{4}:std::size_t{64};
+    const std::size_t chunkSize=heavyRodLiquid?std::size_t{1}:std::size_t{16};
+    const std::size_t workerCount=(!fragmentContactTraceEnabledV1()&&nProj>=minParallelProj&&hwThreads>1)?
+        std::min<std::size_t>({static_cast<std::size_t>(hwThreads),std::size_t{8},(nProj+chunkSize-1)/chunkSize}):std::size_t{1};
     if(workerCount<=1) {
         runWorker(nextParticle,nProj+1);
     } else {
         std::vector<std::thread> workers;
         workers.reserve(workerCount-1);
-        for(std::size_t t=1;t<workerCount;++t)workers.emplace_back([&]{runWorker(nextParticle,16);});
-        runWorker(nextParticle,16);
+        for(std::size_t t=1;t<workerCount;++t)workers.emplace_back([&]{runWorker(nextParticle,chunkSize);});
+        runWorker(nextParticle,chunkSize);
         for(auto& w:workers)w.join();
     }
     if(anyInvalid.load(std::memory_order_relaxed))return {};

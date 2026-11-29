@@ -773,11 +773,11 @@ std::optional<ThermalIncidentFieldV1> ThermalImageReceiverV1::incidentFieldV1(
     return incidentFieldImplV1(scene,pointing,c,nullptr);
 }
 std::optional<ThermalIncidentFieldV1> ThermalImageReceiverV1::incidentFieldImplV1(
-    const ThermalSceneFrameV1& scene,V pointing,const ThermalImageConfigV1& c,const std::vector<double>* background) {
-    return incidentFieldProfileV2(scene,pointing,c,background,nullptr);
+    const ThermalSceneFrameV1& scene,V pointing,const ThermalImageConfigV1& c,const std::vector<double>* background,bool fastPatchBackground) {
+    return incidentFieldProfileV2(scene,pointing,c,background,nullptr,fastPatchBackground);
 }
 std::optional<ThermalIncidentFieldV1> ThermalImageReceiverV1::incidentFieldProfileV2(
-    const ThermalSceneFrameV1& scene,V pointing,const ThermalImageConfigV1& c,const std::vector<double>* background,ThermalOpaqueMemoWorkV2* work) {
+    const ThermalSceneFrameV1& scene,V pointing,const ThermalImageConfigV1& c,const std::vector<double>* background,ThermalOpaqueMemoWorkV2* work,bool fastPatchBackground) {
     if(!validConfig(c)||!validScene(scene,c)||!finite(pointing)||!positive(norm(pointing)))return std::nullopt;
     const auto plane=planeFor(pointing,unit(scene.up));
     const double halfWidth=.5*c.width,halfHeight=.5*c.height;
@@ -964,6 +964,241 @@ std::optional<ThermalIncidentFieldV1> ThermalImageReceiverV1::incidentFieldProfi
                         else dst+=contrast;
                     }
                 }
+            } else if(fastPatchBackground&&!work) {
+                // Clamp each pixel's horizon-background integral to the intersection of
+                // `part` with that pixel's 9-sigma Gaussian support (tail < 3e-19/axis,
+                // identical to the full-frame background clamp at lines 810/825).
+                // Evaluate horizon-straddling columns vectorized across all active rows
+                // via exact horizon-edge kink splitting + adaptive 7/15 Gauss-Kronrod
+                // (QUADPACK DQK15) to the same 1e-9 radiance-area tolerance.
+                const double aP=dot(plane.forward,scene.up),bP=dot(plane.right,scene.up),cP=dot(plane.up,scene.up);
+                const double hCos=scene.groundHorizonCosine;
+                const double maxRad=std::max(scene.skyRadianceWm2Sr,scene.groundRadianceWm2Sr);
+                const double invSigma=1./c.psfSigmaRad;
+                const double invRoot2Sigma=1./(std::sqrt(2.)*c.psfSigmaRad);
+                const bool nearestFast=std::fegetround()==FE_TONEAREST
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+                    &&(_mm_getcsr()&0x6000u)==0
+#endif
+                    ;
+                const auto minSq=[](double lo,double hi) noexcept {return lo<=0&&hi>=0?0.:std::min(lo*lo,hi*hi);};
+                std::array<double,128> rowY0{},rowLy0{},rowLy1{},rowMinCy{},rowMaxCy{},rowMinTy2{},rowMaxTy2{},rowIyLocal{};
+                std::array<double,128> rowPHiBot{},rowPLoBot{},rowPHiTop{},rowPLoTop{};
+                for(int y=firstY;y<=lastY;++y) {
+                    const unsigned uy=static_cast<unsigned>(y);
+                    const double y0=(y-halfHeight)*pitch,y1=y0+pitch;
+                    rowY0[uy]=y0;
+                    const double ly0=std::max(part.bottom,y0-margin),ly1=std::min(part.top,y1+margin);
+                    rowLy0[uy]=ly0;rowLy1[uy]=ly1;
+                    if(ly0<ly1) {
+                        rowPHiBot[uy]=gaussianPrimitiveBitExactNearest((y1-ly0)*invSigma,nearestFast);
+                        rowPLoBot[uy]=gaussianPrimitiveBitExactNearest((y0-ly0)*invSigma,nearestFast);
+                        rowPHiTop[uy]=gaussianPrimitiveBitExactNearest((y1-ly1)*invSigma,nearestFast);
+                        rowPLoTop[uy]=gaussianPrimitiveBitExactNearest((y0-ly1)*invSigma,nearestFast);
+                        const double cdfHi=c.psfSigmaRad*(rowPHiBot[uy]-rowPHiTop[uy]);
+                        const double cdfLo=c.psfSigmaRad*(rowPLoBot[uy]-rowPLoTop[uy]);
+                        rowIyLocal[uy]=std::clamp(cdfHi-cdfLo,0.,std::min(ly1-ly0,pitch));
+                        const double ty0=std::tan(ly0),ty1=std::tan(ly1);
+                        rowMinCy[uy]=std::min(cP*ty0,cP*ty1);rowMaxCy[uy]=std::max(cP*ty0,cP*ty1);
+                        rowMinTy2[uy]=minSq(ty0,ty1);rowMaxTy2[uy]=std::max(ty0*ty0,ty1*ty1);
+                    } else {
+                        rowIyLocal[uy]=0.;
+                    }
+                }
+                // Exact horizontal coordinates where the horizon crosses part.bottom or part.top.
+                std::array<double,4> boxKinks{};unsigned boxKinkCount=0;
+                {
+                    const auto addKink=[&](double yEdge) {
+                        const double ty=std::tan(yEdge),ny=aP+cP*ty;
+                        const double aa=bP*bP-hCos*hCos,bb=2.*ny*bP,cc=ny*ny-hCos*hCos*(1.+ty*ty);
+                        const auto push=[&](double tx) {
+                            if(!std::isfinite(tx))return;
+                            const double xv=std::atan(tx);
+                            if(xv>part.left&&xv<part.right&&boxKinkCount<4u)boxKinks[boxKinkCount++]=xv;
+                        };
+                        if(std::abs(aa)<1e-14){if(std::abs(bb)>1e-14)push(-cc/bb);}
+                        else {
+                            const double disc=bb*bb-4.*aa*cc;
+                            if(disc>=0.){const double sq=std::sqrt(disc);push((-bb-sq)/(2.*aa));push((-bb+sq)/(2.*aa));}
+                        }
+                    };
+                    addKink(part.bottom);addKink(part.top);
+                    for(unsigned i=1;i<boxKinkCount;++i)for(unsigned j=i;j>0&&boxKinks[j]<boxKinks[j-1];--j)std::swap(boxKinks[j],boxKinks[j-1]);
+                }
+                // QUADPACK DQK15 7/15 Gauss-Kronrod nodes & weights on [-1, 1].
+                static constexpr double xgk[8]{
+                    0.991455371120812639206854697526329,0.949107912342758524526189684047851,
+                    0.864864423359769072789712788640926,0.741531185599394439863864773280788,
+                    0.586087235467691130294144838258730,0.405845151377397166906606412076961,
+                    0.207784955007898467600689403773245,0.0};
+                static constexpr double wgk[8]{
+                    0.022935322010529224963732008058970,0.063092092629978553290700663189204,
+                    0.104790010322250183839876322541518,0.140653259715525918745189590510238,
+                    0.169004726639267902826583426598550,0.190350578064785409913256402421014,
+                    0.204432940075298892414161999234649,0.209482141084727828012999174891714};
+                static constexpr double wg[4]{
+                    0.129484966168869693270611432679082,0.279705391489276667901467771423780,
+                    0.381830050505118944950369775488975,0.417959183673469387755102040816327};
+                const double colTol=1e-9*maxRad*pitch*pitch;
+                for(int x=firstX;x<=lastX;++x) {
+                    const unsigned ux=static_cast<unsigned>(x);
+                    const double x0=(x-halfWidth)*pitch,x1=x0+pitch;
+                    const double lx0=std::max(part.left,x0-margin),lx1=std::min(part.right,x1+margin);
+                    const double ixLocal=(lx0<lx1)?gaussianRectangle(lx0,lx1,x0,x1,c.psfSigmaRad):0.;
+                    const double wxv=wx[ux];
+                    if(ixLocal==0.) {
+                        for(int y=firstY;y<=lastY;++y) {
+                            const unsigned uy=static_cast<unsigned>(y);
+                            const double contrast=(lightAtSensor*wxv*wy[uy])/denom;
+                            auto& dst=scRow[static_cast<std::size_t>(uy)*c.width+ux];
+                            if(stationaryPatches)for(unsigned rep=0;rep<c.exposureSamples;++rep)dst+=contrast;
+                            else dst+=contrast;
+                        }
+                        continue;
+                    }
+                    const double tx0=std::tan(lx0),tx1=std::tan(lx1);
+                    const double minBx=std::min(bP*tx0,bP*tx1),maxBx=std::max(bP*tx0,bP*tx1);
+                    const double minTx2=minSq(tx0,tx1),maxTx2=std::max(tx0*tx0,tx1*tx1);
+                    std::array<unsigned,128> activeRows{};unsigned activeCount=0;
+                    std::array<std::uint8_t,128> rowState{};
+                    for(int y=firstY;y<=lastY;++y) {
+                        const unsigned uy=static_cast<unsigned>(y);
+                        if(rowIyLocal[uy]==0.){rowState[uy]=3u;continue;}
+                        const double n0=aP+minBx+rowMinCy[uy],n1=aP+maxBx+rowMaxCy[uy];
+                        const double d0=std::sqrt(1.+minTx2+rowMinTy2[uy]),d1=std::sqrt(1.+maxTx2+rowMaxTy2[uy]);
+                        const double minimum=std::min({n0/d0,n0/d1,n1/d0,n1/d1}),maximum=std::max({n0/d0,n0/d1,n1/d0,n1/d1});
+                        if(minimum>=hCos){rowState[uy]=1u;continue;}
+                        if(maximum<hCos){rowState[uy]=2u;continue;}
+                        activeRows[activeCount++]=uy;
+                    }
+                    std::array<double,128> colBg{};
+                    if(activeCount>0) {
+                        const auto evalColAt=[&](double xv,double* out) noexcept -> bool {
+                            const double uHi=(x1-xv)*invRoot2Sigma,uLo=(x0-xv)*invRoot2Sigma;
+                            if(uHi<=-6.0||uLo>=6.0)return false;
+                            const double probX=.5*(std::erf(uHi)-std::erf(uLo));
+                            if(probX==0.)return false;
+                            const double tx=std::tan(xv),n=aP+bP*tx;
+                            const double aa=cP*cP-hCos*hCos,bb=2.*n*cP,cc=n*n-hCos*hCos*(1.+tx*tx);
+                            std::array<double,4> edges{part.bottom,part.top,0.,0.};unsigned edgeCount=2u;
+                            const auto addRoot=[&](double t) {
+                                const double yr=std::atan(t);
+                                if(yr>part.bottom&&yr<part.top&&edgeCount<4u)edges[edgeCount++]=yr;
+                            };
+                            if(std::abs(aa)<1e-14){if(std::abs(bb)>1e-14)addRoot(-cc/bb);}
+                            else {
+                                const double disc=bb*bb-4.*aa*cc;
+                                if(disc>=0.){const double sq=std::sqrt(disc);addRoot((-bb-sq)/(2.*aa));addRoot((-bb+sq)/(2.*aa));}
+                            }
+                            if(edgeCount>2u) {
+                                if(edges[1]<edges[0])std::swap(edges[1],edges[0]);
+                                if(edges[2]<edges[1])std::swap(edges[2],edges[1]);
+                                if(edges[1]<edges[0])std::swap(edges[1],edges[0]);
+                                if(edgeCount==4u) {
+                                    if(edges[3]<edges[2])std::swap(edges[3],edges[2]);
+                                    if(edges[2]<edges[1])std::swap(edges[2],edges[1]);
+                                    if(edges[1]<edges[0])std::swap(edges[1],edges[0]);
+                                }
+                            }
+                            std::array<double,3> segRad{};
+                            for(unsigned s=1;s<edgeCount;++s) {
+                                const double ym=.5*(edges[s-1]+edges[s]);
+                                const auto ray=unit(add(plane.forward,add(scale(plane.right,tx),scale(plane.up,std::tan(ym)))));
+                                segRad[s-1]=dot(ray,scene.up)>=hCos?scene.skyRadianceWm2Sr:scene.groundRadianceWm2Sr;
+                            }
+                            // Cache interior-root Gaussian primitives across contiguous active rows.
+                            const unsigned nInt=edgeCount-2u;
+                            std::array<double,2> prevRootPHi{};
+                            unsigned prevUy=999u;
+                            for(unsigned k=0;k<activeCount;++k) {
+                                const unsigned uy=activeRows[k];
+                                const double ly0=rowLy0[uy],ly1=rowLy1[uy];
+                                const double y0=rowY0[uy],y1=y0+pitch;
+                                const bool contiguous=(k>0&&uy==prevUy+1u&&y0==rowY0[prevUy]+pitch);
+                                std::array<double,2> rootPLo{},rootPHi{};
+                                bool anyInterior=false;
+                                for(unsigned ri=0;ri<nInt;++ri) {
+                                    const double rVal=edges[ri+1u];
+                                    if(rVal>ly0&&rVal<ly1)anyInterior=true;
+                                }
+                                if(!anyInterior) {
+                                    // Whole row support lies inside a single sky/ground segment.
+                                    const double ym=.5*(ly0+ly1);
+                                    unsigned seg=0u;
+                                    while(seg+1u<edgeCount-1u&&ym>edges[seg+1u])++seg;
+                                    out[k]=probX*segRad[seg]*rowIyLocal[uy];
+                                    prevUy=999u;
+                                    continue;
+                                }
+                                for(unsigned ri=0;ri<nInt;++ri) {
+                                    const double rVal=edges[ri+1u];
+                                    rootPLo[ri]=contiguous?prevRootPHi[ri]:gaussianPrimitiveBitExactNearest((y0-rVal)*invSigma,nearestFast);
+                                    rootPHi[ri]=gaussianPrimitiveBitExactNearest((y1-rVal)*invSigma,nearestFast);
+                                    prevRootPHi[ri]=rootPHi[ri];
+                                }
+                                prevUy=uy;
+                                double yInt=0.;
+                                for(unsigned s=1;s<edgeCount;++s) {
+                                    const double lo=std::max(ly0,edges[s-1]),hi=std::min(ly1,edges[s]);
+                                    if(!(hi>lo))continue;
+                                    double pHiL,pLoL,pHiH,pLoH;
+                                    if(lo==ly0){pHiL=rowPHiBot[uy];pLoL=rowPLoBot[uy];}
+                                    else {pHiL=rootPHi[s-2u];pLoL=rootPLo[s-2u];}
+                                    if(hi==ly1){pHiH=rowPHiTop[uy];pLoH=rowPLoTop[uy];}
+                                    else {pHiH=rootPHi[s-1u];pLoH=rootPLo[s-1u];}
+                                    const double rect=std::clamp(c.psfSigmaRad*((pHiL-pHiH)-(pLoL-pLoH)),0.,std::min(hi-lo,pitch));
+                                    yInt+=segRad[s-1]*rect;
+                                }
+                                out[k]=probX*yInt;
+                            }
+                            return true;
+                        };
+                        const auto integrateSeg=[&](auto&& self,double a,double b,double tol,unsigned depth)->void {
+                            const double mid=.5*(a+b),half=.5*(b-a);
+                            std::array<double,128> k15{},g7{},tmp{};
+                            if(evalColAt(mid,tmp.data())) {
+                                for(unsigned k=0;k<activeCount;++k){k15[k]+=wgk[7]*tmp[k];g7[k]+=wg[3]*tmp[k];}
+                            }
+                            for(unsigned i=0;i<7u;++i) {
+                                const double dx=half*xgk[i];
+                                const double wk=wgk[i];
+                                const bool isG=(i&1u)!=0u;
+                                const double wgVal=isG?wg[i>>1]:0.;
+                                if(evalColAt(mid-dx,tmp.data())) {
+                                    for(unsigned k=0;k<activeCount;++k){k15[k]+=wk*tmp[k];if(isG)g7[k]+=wgVal*tmp[k];}
+                                }
+                                if(evalColAt(mid+dx,tmp.data())) {
+                                    for(unsigned k=0;k<activeCount;++k){k15[k]+=wk*tmp[k];if(isG)g7[k]+=wgVal*tmp[k];}
+                                }
+                            }
+                            double maxDiff=0.;
+                            for(unsigned k=0;k<activeCount;++k)maxDiff=std::max(maxDiff,std::abs(k15[k]-g7[k])*half);
+                            if(depth>=6u||maxDiff<=tol) {
+                                for(unsigned k=0;k<activeCount;++k)colBg[activeRows[k]]+=k15[k]*half;
+                                return;
+                            }
+                            self(self,a,mid,.5*tol,depth+1u);
+                            self(self,mid,b,.5*tol,depth+1u);
+                        };
+                        std::array<double,6> knots{};unsigned knotCount=0;
+                        knots[knotCount++]=lx0;
+                        for(unsigned ki=0;ki<boxKinkCount;++ki)if(boxKinks[ki]>lx0&&boxKinks[ki]<lx1)knots[knotCount++]=boxKinks[ki];
+                        knots[knotCount++]=lx1;
+                        const double segTol=colTol/static_cast<double>(knotCount-1u);
+                        for(unsigned si=1;si<knotCount;++si)integrateSeg(integrateSeg,knots[si-1u],knots[si],segTol,0u);
+                    }
+                    for(int y=firstY;y<=lastY;++y) {
+                        const unsigned uy=static_cast<unsigned>(y);
+                        double bgVal=0.;
+                        if(rowState[uy]==1u)bgVal=scene.skyRadianceWm2Sr*ixLocal*rowIyLocal[uy];
+                        else if(rowState[uy]==2u)bgVal=scene.groundRadianceWm2Sr*ixLocal*rowIyLocal[uy];
+                        else if(rowState[uy]==0u)bgVal=std::clamp(colBg[uy],0.,maxRad*ixLocal*rowIyLocal[uy]);
+                        const double contrast=(lightAtSensor*wxv*wy[uy]-bgVal)/denom;
+                        auto& dst=scRow[static_cast<std::size_t>(uy)*c.width+ux];
+                        if(stationaryPatches)for(unsigned rep=0;rep<c.exposureSamples;++rep)dst+=contrast;
+                        else dst+=contrast;
+                    }
+                }
             } else {
                 HorizonQuadratureMemoV2 integralMemo(c.width,c.height,part,work);
                 for(int y=firstY;y<=lastY;++y)for(int x=firstX;x<=lastX;++x) {
@@ -998,7 +1233,7 @@ std::optional<ThermalIncidentFieldV1> ThermalImageReceiverV1::incidentFieldProfi
 }
 ThermalImageResultV1 ThermalImageReceiverV1::expose(const ThermalSceneFrameV1& scene,V pointing,
     std::uint64_t seed,bool imaging) {
-    return exposeImplV1(scene,pointing,seed,imaging,nullptr);
+    return exposeImplV1(scene,pointing,seed,imaging,nullptr,false);
 }
 ThermalImageResultV1 ThermalImageReceiverV1::exposeFastBackgroundV1(const ThermalSceneFrameV1& scene,V pointing,
     std::uint64_t seed,bool imaging) {
@@ -1010,17 +1245,19 @@ ThermalImageResultV1 ThermalImageReceiverV1::exposeFastBackgroundV1(const Therma
         fastBg=ThermalReticleReceiverV1::fastBackgroundRadianceV1(c,pointing,scene.up,
             scene.skyRadianceWm2Sr,scene.groundRadianceWm2Sr,scene.groundHorizonCosine);
     }
-    return exposeImplV1(scene,pointing,seed,imaging,fastBg?&*fastBg:nullptr);
+    return exposeImplV1(scene,pointing,seed,imaging,fastBg?&*fastBg:nullptr,true);
 }
 ThermalImageResultV1 ThermalImageReceiverV1::exposeImplV1(const ThermalSceneFrameV1& scene,V pointing,
-    std::uint64_t seed,bool imaging,const std::vector<double>* precomputedBackground) {
+    std::uint64_t seed,bool imaging,const std::vector<double>* precomputedBackground,bool fastPatchBackground) {
     const auto& c=config_;
     if(!validConfig(c)||!validScene(scene,c)||scene.timeS<lastTimeS_||!finite(pointing)||!positive(norm(pointing)))return {};
     if(scene.timeS==lastTimeS_)return cached_;
     const auto plane=planeFor(pointing,unit(scene.up));
     const double halfWidth=.5*c.width,halfHeight=.5*c.height,pitch=c.pixelPitchRad;
     const auto pixels=static_cast<std::size_t>(c.width)*c.height;
-    auto field=precomputedBackground?incidentFieldImplV1(scene,pointing,c,precomputedBackground):incidentFieldV1(scene,pointing,c);
+    auto field=(precomputedBackground||fastPatchBackground)
+        ?incidentFieldImplV1(scene,pointing,c,precomputedBackground,fastPatchBackground)
+        :incidentFieldV1(scene,pointing,c);
     if(!field)return {};
     auto& radiance=field->radiance;auto& sourceContrast=field->sourceContrast;
     const auto& order=field->sourceOrder;

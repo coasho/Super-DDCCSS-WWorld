@@ -157,7 +157,18 @@ public:
         weapon::V3 pointing,weapon::V3 up,double cutoff,
         const std::optional<std::array<double,4>>& sourceRegion,
         const std::function<const std::vector<double>*()>& nativeBackground,ThermalGroundWorkV2*,bool* accelerated=nullptr);
+    /// Same continuous unit-ground operator as unitGroundFieldMemoV2, using the
+    /// clamped adaptive Gauss-Kronrod horizon quadrature (< 1e-11) on fallback.
+    static std::optional<std::vector<double>> unitGroundFieldFastV2(const ThermalImageConfigV1&,
+        weapon::V3 pointing,weapon::V3 up,double cutoff,
+        const std::optional<std::array<double,4>>& sourceRegion,
+        const std::function<const std::vector<double>*()>& nativeBackground,bool* accelerated=nullptr);
 private:
+    static std::optional<std::vector<double>> unitGroundFieldImplV2(const ThermalImageConfigV1&,
+        weapon::V3 pointing,weapon::V3 up,double cutoff,
+        const std::optional<std::array<double,4>>& sourceRegion,
+        const std::function<const std::vector<double>*()>& nativeBackground,
+        ThermalGroundWorkV2*,bool* accelerated,bool fastNativeFallback);
     struct PrecomputedV1 {
         std::vector<double> weights,timeWeights,solidAngles,flat,templates;
         std::vector<double> templateInvNorm2;    ///< 1/inner(template, template) for valid point templates, else 0

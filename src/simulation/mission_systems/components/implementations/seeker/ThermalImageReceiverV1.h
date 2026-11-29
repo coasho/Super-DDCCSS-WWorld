@@ -73,11 +73,11 @@ private:
     friend class ThermalDualBandReceiverV1;
     friend class ThermalReticleReceiverV1;
     ThermalImageResultV1 exposeImplV1(const ThermalSceneFrameV1&,weapon::V3 pointing,
-        std::uint64_t seed,bool imaging,const std::vector<double>* precomputedBackground);
+        std::uint64_t seed,bool imaging,const std::vector<double>* precomputedBackground,bool fastPatchBackground=false);
     static std::optional<ThermalIncidentFieldV1> incidentFieldImplV1(
-        const ThermalSceneFrameV1&,weapon::V3,const ThermalImageConfigV1&,const std::vector<double>*);
+        const ThermalSceneFrameV1&,weapon::V3,const ThermalImageConfigV1&,const std::vector<double>*,bool fastPatchBackground=false);
     static std::optional<ThermalIncidentFieldV1> incidentFieldProfileV2(
-        const ThermalSceneFrameV1&,weapon::V3,const ThermalImageConfigV1&,const std::vector<double>*,ThermalOpaqueMemoWorkV2*);
+        const ThermalSceneFrameV1&,weapon::V3,const ThermalImageConfigV1&,const std::vector<double>*,ThermalOpaqueMemoWorkV2*,bool fastPatchBackground=false);
     std::optional<std::size_t> apertureAttribution(double,double,double,double) const;
     ThermalImageConfigV1 config_;
     std::vector<double> pixelResponse_;

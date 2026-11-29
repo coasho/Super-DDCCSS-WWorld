@@ -124,25 +124,29 @@ struct I {
     I(L low,L high):lo(low),hi(high){}
     bool valid() const {return std::isfinite(lo)&&std::isfinite(hi)&&lo<=hi;}
 };
-I invalid(){return {infinity,-infinity};}
-bool exactZero(I a){return a.lo==0&&a.hi==0;}
-I operator+(I a,I b){if(!a.valid()||!b.valid())return invalid();if(exactZero(a))return b;if(exactZero(b))return a;return {down(a.lo+b.lo),up(a.hi+b.hi)};}
-I operator-(I a){return {-a.hi,-a.lo};}
-I operator-(I a,I b){return a+-b;}
-I operator*(I a,I b){
+inline I invalid() noexcept {return {infinity,-infinity};}
+inline bool exactZero(I a) noexcept {return a.lo==0&&a.hi==0;}
+inline I operator+(I a,I b) noexcept {if(!a.valid()||!b.valid())return invalid();if(exactZero(a))return b;if(exactZero(b))return a;return {down(a.lo+b.lo),up(a.hi+b.hi)};}
+inline I operator-(I a) noexcept {return {-a.hi,-a.lo};}
+inline I operator-(I a,I b) noexcept {return a+-b;}
+inline I operator*(I a,I b) noexcept {
     if(!a.valid()||!b.valid())return invalid();
     if(exactZero(a)||exactZero(b))return I(0);
-    const std::array<L,4> p{{a.lo*b.lo,a.lo*b.hi,a.hi*b.lo,a.hi*b.hi}};
-    return {down(*std::min_element(p.begin(),p.end())),up(*std::max_element(p.begin(),p.end()))};
+    const L p0=a.lo*b.lo,p1=a.lo*b.hi,p2=a.hi*b.lo,p3=a.hi*b.hi;
+    const L lo=std::min(std::min(p0,p1),std::min(p2,p3));
+    const L hi=std::max(std::max(p0,p1),std::max(p2,p3));
+    return {down(lo),up(hi)};
 }
-I operator/(I a,I b){
+inline I operator/(I a,I b) noexcept {
     if(!a.valid()||!b.valid()||(b.lo<=0&&b.hi>=0))return invalid();
     if(exactZero(a))return I(0);
-    const std::array<L,4> p{{a.lo/b.lo,a.lo/b.hi,a.hi/b.lo,a.hi/b.hi}};
-    return {down(*std::min_element(p.begin(),p.end())),up(*std::max_element(p.begin(),p.end()))};
+    const L p0=a.lo/b.lo,p1=a.lo/b.hi,p2=a.hi/b.lo,p3=a.hi/b.hi;
+    const L lo=std::min(std::min(p0,p1),std::min(p2,p3));
+    const L hi=std::max(std::max(p0,p1),std::max(p2,p3));
+    return {down(lo),up(hi)};
 }
-I intersect(I a,L low,L high){return {std::max(a.lo,low),std::min(a.hi,high)};}
-L magnitude(I a){return std::max(std::abs(a.lo),std::abs(a.hi));}
+inline I intersect(I a,L low,L high) noexcept {return {std::max(a.lo,low),std::min(a.hi,high)};}
+inline L magnitude(I a) noexcept {return std::max(std::abs(a.lo),std::abs(a.hi));}
 I square(I a){
     const L low=a.lo<=0&&a.hi>=0?0:std::min(a.lo*a.lo,a.hi*a.hi);
     return {std::max(0.L,down(low)),up(std::max(a.lo*a.lo,a.hi*a.hi))};
@@ -320,7 +324,7 @@ I atanSmallV5(I x){
     return invalid();
 }
 I atanPointV5(L x);
-I atanIV5(I x){if(!x.valid())return invalid();return {atanPointV5(x.lo).lo,atanPointV5(x.hi).hi};}
+I atanIV5(I x){if(!x.valid())return invalid();if(x.lo==x.hi)return atanPointV5(x.lo);return {atanPointV5(x.lo).lo,atanPointV5(x.hi).hi};}
 I atanPointV5(L x){
     if(!std::isfinite(x))return invalid();
     if(x<0)return -atanPointV5(-x);
@@ -343,7 +347,7 @@ std::pair<I,I> sinCosPointV5(L x){
     return {invalid(),invalid()};
 }
 I tanPointV5(L x){const auto sc=sinCosPointV5(x);return sc.first/sc.second;}
-I tanIV5(I x){if(!x.valid())return invalid();return {tanPointV5(x.lo).lo,tanPointV5(x.hi).hi};}
+I tanIV5(I x){if(!x.valid())return invalid();if(x.lo==x.hi)return tanPointV5(x.lo);return {tanPointV5(x.lo).lo,tanPointV5(x.hi).hi};}
 
 template<std::size_t N>
 I normalPolynomial(const std::array<table::CentreRadius,N>& data,double z,bool tail,L argumentError,Work* work,unsigned cell){
@@ -547,6 +551,13 @@ Ball ball(I x) noexcept {
     const L gap=std::max(std::abs(x.lo-centre),std::abs(x.hi-centre));
     return {centre,nextUpPositiveD(static_cast<double>(padSubnormalV5(gap,8)*(1.L+16.L*lepsilon)))};
 }
+inline Ball ballFromL(L v) noexcept {
+    if(!std::isfinite(v))return badBall();
+    const double d=static_cast<double>(v);
+    if(std::isfinite(d)&&static_cast<L>(d)==v)return {d,0.0};
+    const L gap=std::abs(v-static_cast<L>(d));
+    return {d,nextUpPositiveD(static_cast<double>(padSubnormalV5(gap,8)*(1.L+16.L*lepsilon)))};
+}
 I interval(Ball x) noexcept {
     if(!x.valid())return invalid();
     return {down(static_cast<L>(x.value)-static_cast<L>(x.radius)),
@@ -576,66 +587,381 @@ Ball operator/(Ball a,Ball b) noexcept {
         centreError(centre)*std::abs(b.value));
     return {centre,radiusUpper(numerator/denominator)};
 }
+inline double ballLoD(Ball a) noexcept {
+    const double raw=a.value-a.radius;
+    return raw-(2.0*depsilon*(std::abs(a.value)+a.radius)+4.0*dtiny);
+}
+inline double ballHiD(Ball a) noexcept {
+    const double raw=a.value+a.radius;
+    return raw+(2.0*depsilon*(std::abs(a.value)+a.radius)+4.0*dtiny);
+}
+inline Ball ballFromBoundsD(double lo,double hi) noexcept {
+    if(!std::isfinite(lo)||!std::isfinite(hi)||!(lo<=hi))return badBall();
+    const double c=0.5*lo+0.5*hi;
+    const double r=std::max(std::abs(lo-c),std::abs(hi-c));
+    return {c,radiusUpper(r+2.0*centreError(c))};
+}
+inline Ball ballSquare(Ball a) noexcept {
+    if(!a.valid())return badBall();
+    const double c=a.value*a.value;
+    const double r=radiusUpper(2.0*std::abs(a.value)*a.radius+a.radius*a.radius+centreError(c));
+    return {c,r};
+}
+inline Ball ballSqrt(Ball a) noexcept {
+    if(!a.valid())return badBall();
+    const double lo=ballLoD(a),hi=ballHiD(a);
+    if(!(lo>0.0)||!std::isfinite(hi))return badBall();
+    double sLo=std::sqrt(lo)*(1.0-4.0*depsilon);
+    double sHi=std::sqrt(hi)*(1.0+4.0*depsilon);
+    if(!(sLo>0.0)||!std::isfinite(sLo)||!std::isfinite(sHi))return badBall();
+    for(unsigned k=0u;k<8u;++k) {
+        const double sq=sLo*sLo;
+        if(sq+(2.0*depsilon*sq+4.0*dtiny)<=lo)break;
+        sLo=std::nextafter(sLo,0.0);
+        if(!(sLo>0.0))return badBall();
+    }
+    {const double sq=sLo*sLo;if(sq+(2.0*depsilon*sq+4.0*dtiny)>lo)return badBall();}
+    for(unsigned k=0u;k<8u;++k) {
+        const double sq=sHi*sHi;
+        if(sq-(2.0*depsilon*sq+4.0*dtiny)>=hi)break;
+        sHi=std::nextafter(sHi,std::numeric_limits<double>::infinity());
+        if(!std::isfinite(sHi))return badBall();
+    }
+    {const double sq=sHi*sHi;if(sq-(2.0*depsilon*sq+4.0*dtiny)<hi)return badBall();}
+    return ballFromBoundsD(sLo,sHi);
+}
+inline Ball ballTanPoint(double x) noexcept {
+    if(!std::isfinite(x)||std::abs(x)>1.55)return badBall();
+    const Ball bx(x),xx=ballSquare(bx);
+    const double x2Hi=ballHiD(xx);
+    Ball s=bx,c(1.0),st=bx,ct(1.0);
+    for(unsigned n=1u;n<18u;++n) {
+        const double dS=static_cast<double>((2u*n)*(2u*n+1u));
+        const double dC=static_cast<double>((2u*n-1u)*(2u*n));
+        const Ball nst=-(st*xx),nct=-(ct*xx);
+        st={nst.value/dS,radiusUpper(nst.radius/dS+centreError(nst.value/dS))};
+        ct={nct.value/dC,radiusUpper(nct.radius/dC+centreError(nct.value/dC))};
+        s=s+st;c=c+ct;
+        const double se=radiusUpper(((std::abs(st.value)+st.radius)*x2Hi)/static_cast<double>((2u*n+2u)*(2u*n+3u)));
+        const double ce=radiusUpper(((std::abs(ct.value)+ct.radius)*x2Hi)/static_cast<double>((2u*n+1u)*(2u*n+2u)));
+        if((se<=depsilon&&ce<=depsilon)||n==17u) {
+            s.radius=radiusUpper(s.radius+se);
+            c.radius=radiusUpper(c.radius+ce);
+            return s/c;
+        }
+    }
+    return badBall();
+}
+inline Ball ballTan(Ball a) noexcept {
+    if(!a.valid())return badBall();
+    if(a.radius==0.0)return ballTanPoint(a.value);
+    const double lo=ballLoD(a),hi=ballHiD(a);
+    if(std::abs(lo)>1.55||std::abs(hi)>1.55)return badBall();
+    const Ball tLo=ballTanPoint(lo),tHi=ballTanPoint(hi);
+    if(!tLo.valid()||!tHi.valid())return badBall();
+    return ballFromBoundsD(ballLoD(tLo),ballHiD(tHi));
+}
+inline Ball ballAtanSmall(Ball x) noexcept {
+    if(!x.valid()||std::abs(x.value)+x.radius>0.55)return badBall();
+    const Ball xx=ballSquare(x);
+    Ball value(0.0),p=x;
+    for(unsigned n=0u;n<32u;++n) {
+        const double d=static_cast<double>(2u*n+1u);
+        const Ball term{p.value/d,radiusUpper(p.radius/d+centreError(p.value/d))};
+        value=(n&1u)?(value-term):(value+term);
+        p=p*xx;
+        const double rem=radiusUpper((std::abs(p.value)+p.radius)/static_cast<double>(2u*n+3u));
+        if(rem<=depsilon*std::max(1.0,std::abs(value.value))||n==31u) {
+            value.radius=radiusUpper(value.radius+rem);
+            return value;
+        }
+    }
+    return badBall();
+}
+inline Ball ballAtanPoint(double x) noexcept {
+    if(!std::isfinite(x))return badBall();
+    if(x<0.0)return -ballAtanPoint(-x);
+    static const Ball piB=ball(encoded(table::pi));
+    static const Ball halfPiB={0.5*piB.value,radiusUpper(0.5*piB.radius+centreError(0.5*piB.value))};
+    static const Ball quarterPiB={0.25*piB.value,radiusUpper(0.25*piB.radius+centreError(0.25*piB.value))};
+    if(x>2.0)return halfPiB-ballAtanSmall(Ball(1.0)/Ball(x));
+    if(x>0.5)return quarterPiB+ballAtanSmall((Ball(x)-Ball(1.0))/(Ball(x)+Ball(1.0)));
+    return ballAtanSmall(Ball(x));
+}
+inline Ball ballAtan(Ball a) noexcept {
+    if(!a.valid())return badBall();
+    if(a.radius==0.0)return ballAtanPoint(a.value);
+    const Ball tLo=ballAtanPoint(ballLoD(a)),tHi=ballAtanPoint(ballHiD(a));
+    if(!tLo.valid()||!tHi.valid())return badBall();
+    return ballFromBoundsD(ballLoD(tLo),ballHiD(tHi));
+}
+using BallJet5=std::array<Ball,5>;
+inline BallJet5 bjConst5(Ball v) noexcept {return {{v,Ball(0.0),Ball(0.0),Ball(0.0),Ball(0.0)}};}
+inline BallJet5 bjPlus5(const BallJet5& a,const BallJet5& b) noexcept {
+    return {{a[0]+b[0],a[1]+b[1],a[2]+b[2],a[3]+b[3],a[4]+b[4]}};
+}
+inline BallJet5 bjNeg5(const BallJet5& a) noexcept {
+    return {{-a[0],-a[1],-a[2],-a[3],-a[4]}};
+}
+inline BallJet5 bjScaled5(const BallJet5& a,Ball s) noexcept {
+    return {{a[0]*s,a[1]*s,a[2]*s,a[3]*s,a[4]*s}};
+}
+inline BallJet5 bjTimes5(const BallJet5& a,const BallJet5& b) noexcept {
+    BallJet5 out{};
+    for(unsigned n=0u;n<=4u;++n) {
+        Ball s=a[0]*b[n];
+        for(unsigned k=1u;k<=n;++k)s=s+a[k]*b[n-k];
+        out[n]=s;
+    }
+    return out;
+}
+inline BallJet5 bjRecip5(const BallJet5& a) noexcept {
+    BallJet5 out{};
+    out[0]=Ball(1.0)/a[0];
+    for(unsigned n=1u;n<=4u;++n) {
+        Ball s=a[1]*out[n-1u];
+        for(unsigned k=2u;k<=n;++k)s=s+a[k]*out[n-k];
+        out[n]=(-s)/a[0];
+    }
+    return out;
+}
+inline BallJet5 bjSqrt5(const BallJet5& a) noexcept {
+    BallJet5 out{};
+    out[0]=ballSqrt(a[0]);
+    const Ball two0=Ball(2.0)*out[0];
+    for(unsigned n=1u;n<=4u;++n) {
+        Ball s(0.0);
+        for(unsigned k=1u;k<n;++k)s=s+out[k]*out[n-k];
+        out[n]=(a[n]-s)/two0;
+    }
+    return out;
+}
+inline BallJet5 bjTanVar5(Ball angle) noexcept {
+    BallJet5 out{};
+    out[0]=ballTan(angle);
+    for(unsigned n=0u;n<4u;++n) {
+        Ball s(n==0u?1.0:0.0);
+        for(unsigned k=0u;k<=n;++k)s=s+out[k]*out[n-k];
+        const double d=static_cast<double>(n+1u);
+        out[n+1u]={s.value/d,radiusUpper(s.radius/d+centreError(s.value/d))};
+    }
+    return out;
+}
+inline BallJet5 bjAtan5(const BallJet5& y) noexcept {
+    BallJet5 out{};
+    out[0]=ballAtan(y[0]);
+    BallJet5 denom=bjTimes5(y,y);
+    denom[0]=denom[0]+Ball(1.0);
+    const BallJet5 inv=bjRecip5(denom);
+    for(unsigned n=1u;n<=4u;++n) {
+        Ball s=y[1]*inv[n-1u];
+        for(unsigned k=1u;k<n;++k)s=s+Ball(static_cast<double>(k+1u))*y[k+1u]*inv[n-1u-k];
+        const double d=static_cast<double>(n);
+        out[n]={s.value/d,radiusUpper(s.radius/d+centreError(s.value/d))};
+    }
+    return out;
+}
+inline bool bjValid5(const BallJet5& a) noexcept {
+    return a[0].valid()&&a[1].valid()&&a[2].valid()&&a[3].valid()&&a[4].valid();
+}
+struct GeometryBallV5 {
+    std::array<Ball,3> f{},r{},v{};
+    Ball a,b,c,h,hh,aa,inv2Aa,fourAa,g00,twoG01,g02,g11,g12,g22;
+    bool hZero=false,hPos=false,hNeg=false,aaValid=false;
+    void init(const Geometry& g) noexcept {
+        for(unsigned k=0u;k<3u;++k){f[k]=ball(g.f[k]);r[k]=ball(g.r[k]);v[k]=ball(g.v[k]);}
+        a=ball(g.a);b=ball(g.b);c=ball(g.c);h=ball(g.h);
+        g00=ball(g.g00);twoG01=Ball(2.0)*ball(g.g01);g02=ball(g.g02);
+        g11=ball(g.g11);g12=ball(g.g12);g22=ball(g.g22);
+        hZero=(g.h.lo==0.L&&g.h.hi==0.L);
+        hPos=(g.h.lo>0.L);
+        hNeg=(g.h.hi<0.L);
+        hh=ballSquare(h);
+        aa=ballSquare(c)-hh*g22;
+        const double aaLo=ballLoD(aa),aaHi=ballHiD(aa);
+        aaValid=aa.valid()&&!(aaLo<=0.0&&aaHi>=0.0);
+        if(aaValid) {
+            inv2Aa=Ball(1.0)/(Ball(2.0)*aa);
+            fourAa=Ball(4.0)*aa;
+        }
+    }
+    Ball level(Ball x,Ball y) const noexcept {
+        Ball d(0.0);
+        for(unsigned k=0u;k<3u;++k)d=d+ballSquare(f[k]+r[k]*x+v[k]*y);
+        return (a+b*x+c*y)/ballSqrt(d);
+    }
+    BallJet5 horizonDeg4(Ball angle) const noexcept {
+        const BallJet5 x=bjTanVar5(angle);
+        if(!bjValid5(x))return bjConst5(badBall());
+        const BallJet5 n=bjPlus5(bjConst5(a),bjScaled5(x,b));
+        BallJet5 y{};
+        if(hZero) {
+            y=bjScaled5(n,Ball(-1.0)/c);
+        } else {
+            if(!aaValid)return bjConst5(badBall());
+            const BallJet5 bb=bjScaled5(bjPlus5(bjScaled5(n,c),
+                bjNeg5(bjScaled5(bjPlus5(bjConst5(g02),bjScaled5(x,g12)),hh))),Ball(2.0));
+            const BallJet5 xx=bjTimes5(x,x);
+            BallJet5 dd=bjPlus5(bjConst5(g00),bjScaled5(x,twoG01));
+            dd=bjPlus5(dd,bjScaled5(xx,g11));
+            const BallJet5 cc=bjPlus5(bjTimes5(n,n),bjNeg5(bjScaled5(dd,hh)));
+            const BallJet5 disc=bjPlus5(bjTimes5(bb,bb),bjNeg5(bjScaled5(cc,fourAa)));
+            if(!disc[0].valid()||!(ballLoD(disc[0])>0.0))return bjConst5(badBall());
+            const BallJet5 rad=bjSqrt5(disc);
+            y=bjScaled5(bjPlus5(bjNeg5(bb),hPos?rad:bjNeg5(rad)),inv2Aa);
+            const Ball numer=n[0]+c*y[0];
+            if(!numer.valid()||(hPos&&!(ballLoD(numer)>0.0))||(hNeg&&!(ballHiD(numer)<0.0)))
+                return bjConst5(badBall());
+        }
+        return bjAtan5(y);
+    }
+    Ball horizon0Ball(Ball angle) const noexcept {
+        const Ball x=ballTan(angle);
+        if(!x.valid())return badBall();
+        const Ball n=a+b*x;
+        Ball y;
+        if(hZero) {
+            y=n*(Ball(-1.0)/c);
+        } else {
+            if(!aaValid)return badBall();
+            const Ball bb=Ball(2.0)*(n*c-(g02+g12*x)*hh);
+            const Ball dd=g00+twoG01*x+ballSquare(x)*g11;
+            const Ball cc=ballSquare(n)-dd*hh;
+            const Ball disc=ballSquare(bb)-fourAa*cc;
+            if(!disc.valid()||!(ballLoD(disc)>0.0))return badBall();
+            const Ball rad=ballSqrt(disc);
+            y=(-bb+(hPos?rad:-rad))*inv2Aa;
+            const Ball numer=n+c*y;
+            if(!numer.valid()||(hPos&&!(ballLoD(numer)>0.0))||(hNeg&&!(ballHiD(numer)<0.0)))
+                return badBall();
+        }
+        return ballAtan(y);
+    }
+};
 struct alignas(32) DecodedCellV5 {
     double centre=0;
-    double remHi=0;
-    alignas(32) double qLane[14][4]{};
-    alignas(32) double pLane[13][4]{};
+    double qErrBase=0;
+    double pErrBase=0;
+    double pad_=0;
+    alignas(32) double qpPair[7][4]{};
+    double qC[14]{};
+    double pC[13]{};
 };
 const std::array<DecodedCellV5,48>& decodedCellsV5() noexcept {
     static const std::array<DecodedCellV5,48> cells=[]() {
         std::array<DecodedCellV5,48> out{};
+        constexpr L deltaMax=0.125L*(1.0L+8.0L*static_cast<L>(depsilon));
+        constexpr L qOps=2.0L*14.0L+4.0L;
+        constexpr L qGamma=qOps*static_cast<L>(depsilon)/(1.0L-qOps*static_cast<L>(depsilon));
+        constexpr L qInv=(1.0L/(1.0L-qGamma))*(1.0L+4.0L*static_cast<L>(depsilon));
+        constexpr L pOps=2.0L*13.0L+4.0L;
+        constexpr L pGamma=pOps*static_cast<L>(depsilon)/(1.0L-pOps*static_cast<L>(depsilon));
+        constexpr L pInv=(1.0L/(1.0L-pGamma))*(1.0L+4.0L*static_cast<L>(depsilon));
         for(unsigned idx=0;idx<48u;++idx) {
             const auto& src=table::cells[idx];
             auto& dst=out[idx];
             dst.centre=(static_cast<double>(idx)+0.5)*0.25;
-            dst.remHi=fromBits(src.remainder.high);
-            for(std::size_t n=0;n<14;++n) {
-                const double c=fromBits(src.qFast[n].centre);
-                dst.qLane[n][0]=c;dst.qLane[n][1]=std::abs(c);dst.qLane[n][2]=fromBits(src.qFast[n].radius);dst.qLane[n][3]=0.0;
+            const L remHi=static_cast<L>(fromBits(src.remainder.high));
+            for(std::size_t n=0;n<14;++n)dst.qC[n]=fromBits(src.qFast[n].centre);
+            for(std::size_t n=0;n<13;++n)dst.pC[n]=fromBits(src.pdfFast[n].centre);
+            for(std::size_t k=0;k<7;++k) {
+                dst.qpPair[k][0]=dst.qC[2u*k];
+                dst.qpPair[k][1]=dst.qC[2u*k+1u];
+                dst.qpPair[k][2]=dst.pC[2u*k];
+                dst.qpPair[k][3]=(2u*k+1u<13u)?dst.pC[2u*k+1u]:0.0;
             }
-            for(std::size_t n=0;n<13;++n) {
-                const double c=fromBits(src.pdfFast[n].centre);
-                dst.pLane[n][0]=c;dst.pLane[n][1]=std::abs(c);dst.pLane[n][2]=fromBits(src.pdfFast[n].radius);dst.pLane[n][3]=0.0;
+            L qAbsMax=0.0L,qRadMax=0.0L;
+            for(int n=13;n>=0;--n) {
+                const std::size_t un=static_cast<std::size_t>(n);
+                qAbsMax=qAbsMax*deltaMax+std::abs(static_cast<L>(dst.qC[un]));
+                qRadMax=qRadMax*deltaMax+static_cast<L>(fromBits(src.qFast[un].radius));
             }
+            L pAbsMax=0.0L,pRadMax=0.0L;
+            for(int n=12;n>=0;--n) {
+                const std::size_t un=static_cast<std::size_t>(n);
+                pAbsMax=pAbsMax*deltaMax+std::abs(static_cast<L>(dst.pC[un]));
+                pRadMax=pRadMax*deltaMax+static_cast<L>(fromBits(src.pdfFast[un].radius));
+            }
+            const L qBase=((qRadMax+qOps*static_cast<L>(dtiny))*qInv+
+                qGamma*((qAbsMax+qOps*static_cast<L>(dtiny))*qInv)+
+                qOps*static_cast<L>(dtiny)+remHi*deltaMax)*(1.0L+16.0L*static_cast<L>(depsilon))+16.0L*static_cast<L>(dtiny);
+            const L pBase=((pRadMax+pOps*static_cast<L>(dtiny))*pInv+
+                pGamma*((pAbsMax+pOps*static_cast<L>(dtiny))*pInv)+
+                pOps*static_cast<L>(dtiny)+remHi)*(1.0L+16.0L*static_cast<L>(depsilon))+16.0L*static_cast<L>(dtiny);
+            dst.qErrBase=nextUpPositiveD(static_cast<double>(qBase));
+            dst.pErrBase=nextUpPositiveD(static_cast<double>(pBase));
         }
         return out;
     }();
     return cells;
 }
 #if FSIM_CONIC_HAS_AVX2
-__attribute__((target("avx2")))
+__attribute__((target("avx2,fma")))
 inline void evalNormalPairCellAvx2(const DecodedCellV5& c,double x,double argRadius,Ball& tailOut,Ball& pdfOut) noexcept {
-    const double centre=c.centre,delta=x-centre,absolute=std::abs(delta);
-    const __m256d dVec=_mm256_set_pd(0.0,absolute,absolute,delta);
-    const __m256d d2=_mm256_mul_pd(dVec,dVec);
-    __m256d qEven=_mm256_load_pd(c.qLane[12]);
-    __m256d qOdd=_mm256_load_pd(c.qLane[13]);
-    __m256d pEven=_mm256_load_pd(c.pLane[12]);
-    __m256d pOdd=_mm256_load_pd(c.pLane[11]);
-    qEven=_mm256_add_pd(_mm256_mul_pd(qEven,d2),_mm256_load_pd(c.qLane[10]));
-    qOdd=_mm256_add_pd(_mm256_mul_pd(qOdd,d2),_mm256_load_pd(c.qLane[11]));
-    pEven=_mm256_add_pd(_mm256_mul_pd(pEven,d2),_mm256_load_pd(c.pLane[10]));
+    const double centre=c.centre,delta=x-centre;
+    const __m256d d2=_mm256_set1_pd(delta*delta);
+    __m256d acc=_mm256_load_pd(c.qpPair[6]);
+    acc=_mm256_fmadd_pd(acc,d2,_mm256_load_pd(c.qpPair[5]));
+    acc=_mm256_fmadd_pd(acc,d2,_mm256_load_pd(c.qpPair[4]));
+    acc=_mm256_fmadd_pd(acc,d2,_mm256_load_pd(c.qpPair[3]));
+    acc=_mm256_fmadd_pd(acc,d2,_mm256_load_pd(c.qpPair[2]));
+    acc=_mm256_fmadd_pd(acc,d2,_mm256_load_pd(c.qpPair[1]));
+    acc=_mm256_fmadd_pd(acc,d2,_mm256_load_pd(c.qpPair[0]));
+    alignas(32) double out[4];
+    _mm256_store_pd(out,acc);
+    const double qVal=out[1]*delta+out[0];
+    const double pVal=out[3]*delta+out[2];
+    const double argPlusDelta=argRadius+(depsilon*(x+centre)+dtiny);
+    constexpr double qBGamma=(8.0*14.0+32.0)*depsilon/(1.0-(8.0*14.0+32.0)*depsilon);
+    constexpr double qBScale=(1.0/(1.0-qBGamma))*(1.0+8.0*depsilon);
+    constexpr double pBGamma=(8.0*13.0+32.0)*depsilon/(1.0-(8.0*13.0+32.0)*depsilon);
+    constexpr double pBScale=(1.0/(1.0-pBGamma))*(1.0+8.0*depsilon);
+    const double qErr=0.4*argPlusDelta+c.qErrBase;
+    const double pErr=0.25*argPlusDelta+c.pErrBase;
+    tailOut={qVal,qErr*qBScale+(8.0*14.0+40.0)*dtiny};
+    pdfOut={pVal,pErr*pBScale+(8.0*13.0+40.0)*dtiny};
+}
+// 4-wide AVX2 Estrin polynomial evaluation for 4 non-negative points x4[0..3]
+// sharing the exact same table cell c (0 <= x4[k] < 12.0). Precomputed per-cell
+// certified error envelopes strictly dominate evalNormalPairCellAvx2 on every lane.
+__attribute__((target("avx2,fma")))
+inline void evalNormalPair4SameCellAvx2(const DecodedCellV5& c,
+    const double x4[4],const double rad4[4],
+    double qValOut[4],double qRadOut[4],double pValOut[4],double pRadOut[4]) noexcept {
+    const __m256d vx=_mm256_loadu_pd(x4);
+    const __m256d vRad=_mm256_loadu_pd(rad4);
+    const __m256d vCentre=_mm256_set1_pd(c.centre);
+    const __m256d vDelta=_mm256_sub_pd(vx,vCentre);
+    const __m256d vDelta2=_mm256_mul_pd(vDelta,vDelta);
+    const __m256d vArgPlusDelta=_mm256_add_pd(vRad,_mm256_fmadd_pd(_mm256_set1_pd(depsilon),_mm256_add_pd(vx,vCentre),_mm256_set1_pd(dtiny)));
+
+    // Fused Q + PDF Estrin evaluation (4 live accumulators + vDelta2 -> zero spills).
+    __m256d qEv=_mm256_set1_pd(c.qC[12]),qOd=_mm256_set1_pd(c.qC[13]);
+    __m256d pEv=_mm256_set1_pd(c.pC[12]),pOd=_mm256_set1_pd(c.pC[11]);
+    qEv=_mm256_fmadd_pd(qEv,vDelta2,_mm256_set1_pd(c.qC[10]));
+    qOd=_mm256_fmadd_pd(qOd,vDelta2,_mm256_set1_pd(c.qC[11]));
+    pEv=_mm256_fmadd_pd(pEv,vDelta2,_mm256_set1_pd(c.pC[10]));
     for(int n=8;n>=0;n-=2) {
         const std::size_t idx=static_cast<std::size_t>(n);
-        qEven=_mm256_add_pd(_mm256_mul_pd(qEven,d2),_mm256_load_pd(c.qLane[idx]));
-        qOdd=_mm256_add_pd(_mm256_mul_pd(qOdd,d2),_mm256_load_pd(c.qLane[idx+1u]));
-        pEven=_mm256_add_pd(_mm256_mul_pd(pEven,d2),_mm256_load_pd(c.pLane[idx]));
-        pOdd=_mm256_add_pd(_mm256_mul_pd(pOdd,d2),_mm256_load_pd(c.pLane[idx+1u]));
+        qEv=_mm256_fmadd_pd(qEv,vDelta2,_mm256_set1_pd(c.qC[idx]));
+        qOd=_mm256_fmadd_pd(qOd,vDelta2,_mm256_set1_pd(c.qC[idx+1u]));
+        pEv=_mm256_fmadd_pd(pEv,vDelta2,_mm256_set1_pd(c.pC[idx]));
+        pOd=_mm256_fmadd_pd(pOd,vDelta2,_mm256_set1_pd(c.pC[idx+1u]));
     }
-    const __m256d qAcc=_mm256_add_pd(qEven,_mm256_mul_pd(qOdd,dVec));
-    const __m256d pAcc=_mm256_add_pd(pEven,_mm256_mul_pd(pOdd,dVec));
-    alignas(32) double qOut[4],pOut[4];
-    _mm256_store_pd(qOut,qAcc);
-    _mm256_store_pd(pOut,pAcc);
-    constexpr double qOps=2.0*14.0+4.0,qGamma=qOps*depsilon/(1.0-qOps*depsilon),qInv=(1.0/(1.0-qGamma))*(1.0+4.0*depsilon);
-    constexpr double pOps=2.0*13.0+4.0,pGamma=pOps*depsilon/(1.0-pOps*depsilon),pInv=(1.0/(1.0-pGamma))*(1.0+4.0*depsilon);
-    const double deltaError=depsilon*(x+centre)+dtiny;
-    const double argPlusDelta=argRadius+deltaError;
-    const double qErr=(qOut[2]+qOps*dtiny)*qInv+qGamma*((qOut[1]+qOps*dtiny)*qInv)+qOps*dtiny+0.4*argPlusDelta+c.remHi*absolute;
-    const double pErr=(pOut[2]+pOps*dtiny)*pInv+pGamma*((pOut[1]+pOps*dtiny)*pInv)+pOps*dtiny+0.25*argPlusDelta+c.remHi;
-    tailOut={qOut[0],upperPositiveD<8*14+32>(qErr)};
-    pdfOut={pOut[0],upperPositiveD<8*13+32>(pErr)};
+    const __m256d qVal=_mm256_fmadd_pd(qOd,vDelta,qEv);
+    const __m256d pVal=_mm256_fmadd_pd(pOd,vDelta,pEv);
+    constexpr double qBGamma=(8.0*14.0+32.0)*depsilon/(1.0-(8.0*14.0+32.0)*depsilon);
+    constexpr double qBScale=(1.0/(1.0-qBGamma))*(1.0+8.0*depsilon);
+    constexpr double pBGamma=(8.0*13.0+32.0)*depsilon/(1.0-(8.0*13.0+32.0)*depsilon);
+    constexpr double pBScale=(1.0/(1.0-pBGamma))*(1.0+8.0*depsilon);
+    const __m256d vQErr=_mm256_fmadd_pd(_mm256_set1_pd(0.4),vArgPlusDelta,_mm256_set1_pd(c.qErrBase));
+    const __m256d vPErr=_mm256_fmadd_pd(_mm256_set1_pd(0.25),vArgPlusDelta,_mm256_set1_pd(c.pErrBase));
+    const __m256d vQBound=_mm256_fmadd_pd(vQErr,_mm256_set1_pd(qBScale),_mm256_set1_pd((8.0*14.0+40.0)*dtiny));
+    const __m256d vPBound=_mm256_fmadd_pd(vPErr,_mm256_set1_pd(pBScale),_mm256_set1_pd((8.0*13.0+40.0)*dtiny));
+    _mm256_storeu_pd(qValOut,qVal);
+    _mm256_storeu_pd(qRadOut,vQBound);
+    _mm256_storeu_pd(pValOut,pVal);
+    _mm256_storeu_pd(pRadOut,vPBound);
 }
 #endif
 template<std::size_t N>
@@ -699,29 +1025,14 @@ void fastNormalPair(Ball argument,Ball& tailOut,Ball& pdfOut,Work* work) noexcep
         return;
     }
 #endif
-    const double centre=c.centre,delta=x-centre,absolute=std::abs(delta);
-    double qVal=c.qLane[13][0],qAbs=c.qLane[13][1],qRad=c.qLane[13][2];
-    for(int n=12;n>=0;--n) {
-        const std::size_t idx=static_cast<std::size_t>(n);
-        qVal=qVal*delta+c.qLane[idx][0];
-        qAbs=qAbs*absolute+c.qLane[idx][1];
-        qRad=qRad*absolute+c.qLane[idx][2];
-    }
-    double pVal=c.pLane[12][0],pAbs=c.pLane[12][1],pRad=c.pLane[12][2];
-    for(int n=11;n>=0;--n) {
-        const std::size_t idx=static_cast<std::size_t>(n);
-        pVal=pVal*delta+c.pLane[idx][0];
-        pAbs=pAbs*absolute+c.pLane[idx][1];
-        pRad=pRad*absolute+c.pLane[idx][2];
-    }
-    constexpr double qOps=2.0*14.0+4.0,qGamma=qOps*depsilon/(1.0-qOps*depsilon),qInv=(1.0/(1.0-qGamma))*(1.0+4.0*depsilon);
-    constexpr double pOps=2.0*13.0+4.0,pGamma=pOps*depsilon/(1.0-pOps*depsilon),pInv=(1.0/(1.0-pGamma))*(1.0+4.0*depsilon);
-    const double deltaError=depsilon*(x+centre)+dtiny;
-    const double argPlusDelta=argument.radius+deltaError;
-    const double qErr=(qRad+qOps*dtiny)*qInv+qGamma*((qAbs+qOps*dtiny)*qInv)+qOps*dtiny+0.4*argPlusDelta+c.remHi*absolute;
-    const double pErr=(pRad+pOps*dtiny)*pInv+pGamma*((pAbs+pOps*dtiny)*pInv)+pOps*dtiny+0.25*argPlusDelta+c.remHi;
-    tailOut={qVal,upperPositiveD<8*14+32>(qErr)};
-    pdfOut={pVal,upperPositiveD<8*13+32>(pErr)};
+    const double centre=c.centre,delta=x-centre;
+    double qVal=c.qC[13];
+    for(int n=12;n>=0;--n)qVal=qVal*delta+c.qC[static_cast<std::size_t>(n)];
+    double pVal=c.pC[12];
+    for(int n=11;n>=0;--n)pVal=pVal*delta+c.pC[static_cast<std::size_t>(n)];
+    const double argPlusDelta=argument.radius+(depsilon*(x+centre)+dtiny);
+    tailOut={qVal,upperPositiveD<8*14+32>(0.4*argPlusDelta+c.qErrBase)};
+    pdfOut={pVal,upperPositiveD<8*13+32>(0.25*argPlusDelta+c.pErrBase)};
 }
 inline Ball mulInt(Ball a,unsigned k) noexcept {
     if(k==1)return a;
@@ -763,48 +1074,455 @@ Ball fastGaussianPrimitive(Ball z,Work* work) noexcept {
     fastNormalPair(z,tail,density,work);
     return z.value>=0?z+(-z*tail+density):z*tail+density;
 }
+inline void fastNormalPointPairI(L x,I& qOut,I& pdfOut,Work* work) noexcept {
+    const L ax=std::abs(x);
+    if(!std::isfinite(ax)){qOut=invalid();pdfOut=invalid();return;}
+    if(ax>=12.L) {
+        if(work)work->normalTails+=2;
+        qOut={0.L,encoded(table::q12).hi};
+        pdfOut={0.L,encoded(table::density12).hi};
+        return;
+    }
+    const double xd=static_cast<double>(ax);
+    const double gap=nextUpPositiveD(static_cast<double>(std::abs(ax-static_cast<L>(xd))));
+    Ball qB,pB;
+    fastNormalPair(Ball(xd,gap),qB,pB,work);
+    qOut=intersect(interval(qB),0.L,.5L);
+    pdfOut=intersect(interval(pB),0.L,.4L);
+}
 struct ColumnEdgeCacheV5 {
-    bool valid=false;
-    double x0=0,x1=0;
-    std::uint64_t pixelBits=0;
-    unsigned degree=0;
-    std::array<std::array<Ball,8>,2> primitives{};
+    struct Side {
+        bool valid=false;
+        double bound=0;
+        std::uint64_t pixelBits=0;
+        unsigned degree=0;
+        std::array<Ball,8> prims{};
+    };
+    Side s0{},s1{};
 };
-bool fastMomentsMidUncachedV5(L lowL,L highL,double detectorLow,double detectorHigh,
-    double sigmaD,L anchorL,unsigned degree,ColumnEdgeCacheV5* edgeCache,
-    std::array<Mid,8>& outMid,Work* work) noexcept {
+struct ColumnDomPrimsV5 {
+    bool valid=false;
+    L xDomLo=0,xDomHi=0;
+    Ball loPrim0[2]{};
+    Ball hiPrim0[2]{};
+    Ball loPrims3[2][4]{};
+    Ball hiPrims3[2][4]{};
+};
+inline void evalMomentPrims3V5(double pixelVal,const Ball& bound,double sigmaD,
+    Ball& p0,Ball& p1,Ball& p2,Ball& p3,Ball* prim0Out,Work* work) noexcept {
+    const Ball z=divPosExact(Ball(pixelVal)-bound,sigmaD);
+    Ball tail,density;
+    fastNormalPair(z,tail,density,work);
+    if(prim0Out)*prim0Out=z.value>=0?z+(-z*tail+density):z*tail+density;
+    const Ball cdf=z.value<0?tail:Ball(1.0)-tail;
+    const Ball z2=z*z;
+    const Ball z3=z2*z;
+    const Ball z4=z3*z;
+    const Ball n1=-density;
+    const Ball n2=-z*density+cdf;
+    const Ball n3=-z2*density+mulInt(n1,2u);
+    const Ball n4=-z3*density+mulInt(n2,3u);
+    p0=z*cdf-n1;
+    p1=divInt(z2*cdf-n2,2u);
+    p2=divInt(z3*cdf-n3,3u);
+    p3=divInt(z4*cdf-n4,4u);
+}
+inline void initColumnDomPrimsV5(ColumnDomPrimsV5& dp,L xDomLo,L xDomHi,
+    double detectorLow,double detectorHigh,double sigmaD) noexcept {
 #if FLT_EVAL_METHOD != 0
-    (void)lowL;(void)highL;(void)detectorLow;(void)detectorHigh;(void)sigmaD;(void)anchorL;(void)degree;(void)edgeCache;(void)outMid;(void)work;
+    (void)dp;(void)xDomLo;(void)xDomHi;(void)detectorLow;(void)detectorHigh;(void)sigmaD;
+#else
+    dp.xDomLo=xDomLo;dp.xDomHi=xDomHi;
+    const Ball bLo=ballFromL(xDomLo),bHi=ballFromL(xDomHi);
+    for(unsigned edge=0;edge<2u;++edge) {
+        const double pv=edge?detectorHigh:detectorLow;
+        evalMomentPrims3V5(pv,bLo,sigmaD,
+            dp.loPrims3[edge][0],dp.loPrims3[edge][1],dp.loPrims3[edge][2],dp.loPrims3[edge][3],
+            &dp.loPrim0[edge],nullptr);
+        evalMomentPrims3V5(pv,bHi,sigmaD,
+            dp.hiPrims3[edge][0],dp.hiPrims3[edge][1],dp.hiPrims3[edge][2],dp.hiPrims3[edge][3],
+            &dp.hiPrim0[edge],nullptr);
+    }
+    dp.valid=true;
+#endif
+}
+#if FSIM_CONIC_HAS_AVX2
+__attribute__((target("avx2,fma")))
+inline double nextUpPositiveDAvx2(double x) noexcept {
+    if(!std::isfinite(x))return std::numeric_limits<double>::infinity();
+    if(x==0.0)return dtiny;
+    std::uint64_t bits=0;std::memcpy(&bits,&x,sizeof(bits));
+    ++bits;
+    double out=0.0;std::memcpy(&out,&bits,sizeof(out));
+    return out;
+}
+__attribute__((target("avx2,fma")))
+inline Mid clampBallToMidAvx2(Ball b,double loLim,double hiLim) noexcept {
+    if(!b.valid())return {0.0,std::numeric_limits<double>::infinity()};
+    const double rawLo=b.value-b.radius,rawHi=b.value+b.radius;
+    if(rawLo>=loLim&&rawHi<=hiLim)return {b.value,nextUpPositiveDAvx2(b.radius)};
+    double lo=rawLo-(depsilon*std::abs(rawLo)+dtiny);
+    double hi=rawHi+(depsilon*std::abs(rawHi)+dtiny);
+    if(lo<loLim)lo=loLim;
+    if(hi>hiLim)hi=hiLim;
+    if(!(lo<=hi)||!std::isfinite(lo)||!std::isfinite(hi))
+        return {0.0,std::numeric_limits<double>::infinity()};
+    const double c=0.5*lo+0.5*hi;
+    const double r=std::max(std::abs(lo-c),std::abs(hi-c));
+    constexpr double g16=16.0*depsilon/(1.0-16.0*depsilon);
+    constexpr double sc16=(1.0/(1.0-g16))*(1.0+4.0*depsilon);
+    return {c,nextUpPositiveDAvx2((r+16.0*dtiny)*sc16)};
+}
+__attribute__((target("avx2,fma")))
+inline void fastNormalPairAvx2(Ball argument,Ball& tailOut,Ball& pdfOut) noexcept {
+    if(!argument.valid()){tailOut=badBall();pdfOut=badBall();return;}
+    const double x=std::abs(argument.value);
+    if(x>=12.0) {
+        const double qHi=fromBits(table::q12.high),pHi=fromBits(table::density12.high);
+        tailOut={0.5*qHi,nextUpPositiveDAvx2(0.5*qHi)};
+        pdfOut={0.5*pHi,nextUpPositiveDAvx2(0.5*pHi)};
+        if(x-argument.radius<=12.0+4.0*depsilon*x) {
+            tailOut.radius=radiusUpper(tailOut.radius+0.4*argument.radius);
+            pdfOut.radius=radiusUpper(pdfOut.radius+0.25*argument.radius);
+        }
+        return;
+    }
+    const unsigned cell=std::min(47u,static_cast<unsigned>(x*4.0));
+    evalNormalPairCellAvx2(decodedCellsV5()[cell],x,argument.radius,tailOut,pdfOut);
+}
+__attribute__((target("avx2,fma")))
+inline Ball fastGaussianPrimitiveAvx2(Ball z) noexcept {
+    if(!z.valid())return badBall();
+    Ball tail,density;
+    fastNormalPairAvx2(z,tail,density);
+    return z.value>=0.0?z+(-z*tail+density):z*tail+density;
+}
+__attribute__((target("avx2,fma")))
+inline void prims3FromPairAvx2(const Ball& z,const Ball& tail,const Ball& density,
+    Ball& p0,Ball& p1,Ball& p2,Ball& p3) noexcept {
+    const Ball cdf=z.value<0.0?tail:Ball(1.0)-tail;
+    const Ball z2=z*z;
+    const Ball z3=z2*z;
+    const Ball z4=z3*z;
+    const Ball n1=-density;
+    const Ball n2=-z*density+cdf;
+    const Ball n3=-z2*density+mulInt(n1,2u);
+    const Ball n4=-z3*density+mulInt(n2,3u);
+    p0=z*cdf-n1;
+    p1=divInt(z2*cdf-n2,2u);
+    p2=divInt(z3*cdf-n3,3u);
+    p3=divInt(z4*cdf-n4,4u);
+}
+__attribute__((target("avx2,fma")))
+inline void evalMomentPrims3Avx2(double pixelVal,const Ball& bound,double sigmaD,
+    Ball& p0,Ball& p1,Ball& p2,Ball& p3) noexcept {
+    const Ball z=divPosExact(Ball(pixelVal)-bound,sigmaD);
+    Ball tail,density;
+    fastNormalPairAvx2(z,tail,density);
+    prims3FromPairAvx2(z,tail,density,p0,p1,p2,p3);
+}
+__attribute__((target("avx2,fma")))
+inline bool combineMomentsDeg3Avx2(double detectorLow,double detectorHigh,double sigmaD,
+    const Ball& reference,double spanLim,
+    const Ball loPrims[2][4],const Ball hiPrims[2][4],
+    std::array<Mid,8>& outMid) noexcept {
+    const double negSigma=-sigmaD;
+    const double s1v=negSigma,s1r=radiusUpper(centreError(s1v));
+    const Ball sp1{s1v,s1r};
+    const double s2v=s1v*negSigma,s2r=radiusUpper(s1r*sigmaD+centreError(s2v));
+    const Ball sp2{s2v,s2r};
+    const double s3v=s2v*negSigma,s3r=radiusUpper(s2r*sigmaD+centreError(s3v));
+    const Ball sp3{s3v,s3r};
+    Ball ans0(0.0),ans1(0.0),ans2(0.0),ans3(0.0);
+    for(unsigned edge=0;edge<2;++edge) {
+        const Ball pixel(edge?detectorHigh:detectorLow);
+        const Ball dx=pixel-reference;
+        const Ball off2=dx*dx;
+        const Ball off3=off2*dx;
+        const Ball d0=loPrims[edge][0]-hiPrims[edge][0];
+        const Ball d1=sp1*(loPrims[edge][1]-hiPrims[edge][1]);
+        const Ball d2=sp2*(loPrims[edge][2]-hiPrims[edge][2]);
+        const Ball d3=sp3*(loPrims[edge][3]-hiPrims[edge][3]);
+        const Ball v0=mulPosExact(d0,sigmaD);
+        const Ball v1=mulPosExact(dx*d0+d1,sigmaD);
+        const Ball v2=mulPosExact(off2*d0+mulInt(dx*d1,2u)+d2,sigmaD);
+        const Ball v3=mulPosExact(off3*d0+mulInt(off2*d1,3u)+mulInt(dx*d2,3u)+d3,sigmaD);
+        if(edge) {
+            ans0=ans0+v0;ans1=ans1+v1;ans2=ans2+v2;ans3=ans3+v3;
+        } else {
+            ans0=-v0;ans1=-v1;ans2=-v2;ans3=-v3;
+        }
+    }
+    outMid[0]=clampBallToMidAvx2(ans0,0.0,spanLim);
+    outMid[1]={ans1.value,nextUpPositiveDAvx2(ans1.radius)};
+    outMid[2]=clampBallToMidAvx2(ans2,0.0,std::numeric_limits<double>::infinity());
+    outMid[3]={ans3.value,nextUpPositiveDAvx2(ans3.radius)};
+    return std::isfinite(outMid[0].error)&&ans1.valid()&&std::isfinite(outMid[1].error)&&
+        ans2.valid()&&std::isfinite(outMid[2].error)&&ans3.valid()&&std::isfinite(outMid[3].error);
+}
+struct Ball4Avx2 {
+    __m256d v,r;
+};
+__attribute__((target("avx2,fma")))
+inline __m256d b4RadiusUpper(__m256d x) noexcept {
+    const __m256d vFac=_mm256_set1_pd(1.0+128.0*depsilon);
+    const __m256d vPad=_mm256_set1_pd(256.0*dtiny);
+    return _mm256_fmadd_pd(x,vFac,vPad);
+}
+__attribute__((target("avx2,fma")))
+inline __m256d b4CentreErr(__m256d c) noexcept {
+    const __m256d signMask=_mm256_set1_pd(-0.0);
+    return _mm256_fmadd_pd(_mm256_set1_pd(depsilon),_mm256_andnot_pd(signMask,c),_mm256_set1_pd(dtiny));
+}
+__attribute__((target("avx2,fma")))
+inline Ball4Avx2 b4Neg(Ball4Avx2 a) noexcept {
+    return {_mm256_xor_pd(a.v,_mm256_set1_pd(-0.0)),a.r};
+}
+__attribute__((target("avx2,fma")))
+inline Ball4Avx2 b4Add(Ball4Avx2 a,Ball4Avx2 b) noexcept {
+    const __m256d c=_mm256_add_pd(a.v,b.v);
+    return {c,b4RadiusUpper(_mm256_add_pd(_mm256_add_pd(a.r,b.r),b4CentreErr(c)))};
+}
+__attribute__((target("avx2,fma")))
+inline Ball4Avx2 b4Sub(Ball4Avx2 a,Ball4Avx2 b) noexcept {
+    const __m256d c=_mm256_sub_pd(a.v,b.v);
+    return {c,b4RadiusUpper(_mm256_add_pd(_mm256_add_pd(a.r,b.r),b4CentreErr(c)))};
+}
+__attribute__((target("avx2,fma")))
+inline Ball4Avx2 b4Mul(Ball4Avx2 a,Ball4Avx2 b) noexcept {
+    const __m256d signMask=_mm256_set1_pd(-0.0);
+    const __m256d c=_mm256_mul_pd(a.v,b.v);
+    const __m256d av=_mm256_andnot_pd(signMask,a.v),bv=_mm256_andnot_pd(signMask,b.v);
+    const __m256d r=_mm256_fmadd_pd(av,b.r,_mm256_fmadd_pd(bv,a.r,_mm256_fmadd_pd(a.r,b.r,b4CentreErr(c))));
+    return {c,b4RadiusUpper(r)};
+}
+__attribute__((target("avx2,fma")))
+inline Ball4Avx2 b4MulPos(Ball4Avx2 a,__m256d vS) noexcept {
+    const __m256d c=_mm256_mul_pd(a.v,vS);
+    return {c,b4RadiusUpper(_mm256_fmadd_pd(a.r,vS,b4CentreErr(c)))};
+}
+__attribute__((target("avx2,fma")))
+inline Ball4Avx2 b4DivPos(Ball4Avx2 a,__m256d vS) noexcept {
+    const __m256d c=_mm256_div_pd(a.v,vS);
+    return {c,b4RadiusUpper(_mm256_add_pd(_mm256_div_pd(a.r,vS),b4CentreErr(c)))};
+}
+__attribute__((target("avx2,fma")))
+inline void prims3FromPair4Avx2(Ball4Avx2 z,Ball4Avx2 tail,Ball4Avx2 dens,
+    Ball4Avx2 inv3B4,Ball4Avx2& p0,Ball4Avx2& p1,Ball4Avx2& p2,Ball4Avx2& p3) noexcept {
+    const __m256d vZero=_mm256_setzero_pd(),vOne=_mm256_set1_pd(1.0);
+    const __m256d maskNeg=_mm256_cmp_pd(z.v,vZero,_CMP_LT_OQ);
+    const Ball4Avx2 oneMinusTail=b4Sub({vOne,vZero},tail);
+    const Ball4Avx2 cdf{_mm256_blendv_pd(oneMinusTail.v,tail.v,maskNeg),
+                        _mm256_blendv_pd(oneMinusTail.r,tail.r,maskNeg)};
+    const Ball4Avx2 z2=b4Mul(z,z);
+    const Ball4Avx2 z3=b4Mul(z2,z);
+    const Ball4Avx2 z4=b4Mul(z3,z);
+    const Ball4Avx2 n1=b4Neg(dens);
+    const Ball4Avx2 n2=b4Add(b4Neg(b4Mul(z,dens)),cdf);
+    const Ball4Avx2 n3=b4Add(b4Neg(b4Mul(z2,dens)),b4MulPos(n1,_mm256_set1_pd(2.0)));
+    const Ball4Avx2 n4=b4Add(b4Neg(b4Mul(z3,dens)),b4MulPos(n2,_mm256_set1_pd(3.0)));
+    p0=b4Sub(b4Mul(z,cdf),n1);
+    p1=b4MulPos(b4Sub(b4Mul(z2,cdf),n2),_mm256_set1_pd(0.5));
+    p2=b4Mul(b4Sub(b4Mul(z3,cdf),n3),inv3B4);
+    p3=b4MulPos(b4Sub(b4Mul(z4,cdf),n4),_mm256_set1_pd(0.25));
+}
+__attribute__((target("avx2,fma")))
+inline double fastNextUpPositiveDAvx2(double r) noexcept {
+    // Strictly dominates nextUpPositiveD(r) for every finite r >= 0 without bit casts.
+    return r*(1.0+4.0*depsilon)+4.0*dtiny;
+}
+__attribute__((target("avx2,fma")))
+inline bool combineMomentsDeg3_4Avx2(double sigmaD,
+    const Ball& sp1B,const Ball& sp2B,const Ball& sp3B,
+    const Ball dxEdgeB[2],const Ball off2EdgeB[2],const Ball off3EdgeB[2],
+    double spanLim,unsigned gLen,
+    const Ball4Avx2 loPrims[2][4],const Ball4Avx2 hiPrims[2][4],
+    std::array<Mid,4>* outMids[4]) noexcept {
+    const Ball4Avx2 sp1{_mm256_set1_pd(sp1B.value),_mm256_set1_pd(sp1B.radius)};
+    const Ball4Avx2 sp2{_mm256_set1_pd(sp2B.value),_mm256_set1_pd(sp2B.radius)};
+    const Ball4Avx2 sp3{_mm256_set1_pd(sp3B.value),_mm256_set1_pd(sp3B.radius)};
+    const __m256d vSigma=_mm256_set1_pd(sigmaD);
+    const __m256d vTwo=_mm256_set1_pd(2.0),vThree=_mm256_set1_pd(3.0);
+    Ball4Avx2 ans0,ans1,ans2,ans3;
+    for(unsigned edge=0u;edge<2u;++edge) {
+        const Ball4Avx2 dx{_mm256_set1_pd(dxEdgeB[edge].value),_mm256_set1_pd(dxEdgeB[edge].radius)};
+        const Ball4Avx2 off2{_mm256_set1_pd(off2EdgeB[edge].value),_mm256_set1_pd(off2EdgeB[edge].radius)};
+        const Ball4Avx2 off3{_mm256_set1_pd(off3EdgeB[edge].value),_mm256_set1_pd(off3EdgeB[edge].radius)};
+        const Ball4Avx2 d0=b4Sub(loPrims[edge][0],hiPrims[edge][0]);
+        const Ball4Avx2 d1=b4Mul(sp1,b4Sub(loPrims[edge][1],hiPrims[edge][1]));
+        const Ball4Avx2 d2=b4Mul(sp2,b4Sub(loPrims[edge][2],hiPrims[edge][2]));
+        const Ball4Avx2 d3=b4Mul(sp3,b4Sub(loPrims[edge][3],hiPrims[edge][3]));
+        const Ball4Avx2 v0=b4MulPos(d0,vSigma);
+        const Ball4Avx2 v1=b4MulPos(b4Add(b4Mul(dx,d0),d1),vSigma);
+        const Ball4Avx2 v2=b4MulPos(b4Add(b4Add(b4Mul(off2,d0),b4MulPos(b4Mul(dx,d1),vTwo)),d2),vSigma);
+        const Ball4Avx2 v3=b4MulPos(b4Add(b4Add(b4Add(b4Mul(off3,d0),b4MulPos(b4Mul(off2,d1),vThree)),
+            b4MulPos(b4Mul(dx,d2),vThree)),d3),vSigma);
+        if(edge) {
+            ans0=b4Add(ans0,v0);ans1=b4Add(ans1,v1);ans2=b4Add(ans2,v2);ans3=b4Add(ans3,v3);
+        } else {
+            ans0=b4Neg(v0);ans1=b4Neg(v1);ans2=b4Neg(v2);ans3=b4Neg(v3);
+        }
+    }
+    const __m256d vUpScale=_mm256_set1_pd(1.0+4.0*depsilon),vUpPad=_mm256_set1_pd(4.0*dtiny);
+    const __m256d r0Up=_mm256_fmadd_pd(ans0.r,vUpScale,vUpPad);
+    const __m256d r1Up=_mm256_fmadd_pd(ans1.r,vUpScale,vUpPad);
+    const __m256d r2Up=_mm256_fmadd_pd(ans2.r,vUpScale,vUpPad);
+    const __m256d r3Up=_mm256_fmadd_pd(ans3.r,vUpScale,vUpPad);
+    alignas(32) double a0v[4],a0r[4],a0u[4],a1v[4],a1r[4],a1u[4],a2v[4],a2r[4],a2u[4],a3v[4],a3r[4],a3u[4];
+    _mm256_store_pd(a0v,ans0.v);_mm256_store_pd(a0r,ans0.r);_mm256_store_pd(a0u,r0Up);
+    _mm256_store_pd(a1v,ans1.v);_mm256_store_pd(a1r,ans1.r);_mm256_store_pd(a1u,r1Up);
+    _mm256_store_pd(a2v,ans2.v);_mm256_store_pd(a2r,ans2.r);_mm256_store_pd(a2u,r2Up);
+    _mm256_store_pd(a3v,ans3.v);_mm256_store_pd(a3r,ans3.r);_mm256_store_pd(a3u,r3Up);
+    for(unsigned k=0u;k<gLen;++k) {
+        auto& out=*outMids[k];
+        if(a0r[k]>=0.0&&a0v[k]-a0r[k]>=0.0&&a0v[k]+a0r[k]<=spanLim)out[0]={a0v[k],a0u[k]};
+        else out[0]=clampBallToMidAvx2({a0v[k],a0r[k]},0.0,spanLim);
+        out[1]={a1v[k],a1u[k]};
+        if(a2r[k]>=0.0&&a2v[k]-a2r[k]>=0.0)out[2]={a2v[k],a2u[k]};
+        else out[2]=clampBallToMidAvx2({a2v[k],a2r[k]},0.0,std::numeric_limits<double>::infinity());
+        out[3]={a3v[k],a3u[k]};
+        if(!std::isfinite(out[0].error)||!std::isfinite(a1v[k])||!(a1r[k]>=0.0)||!std::isfinite(out[1].error)||
+           !std::isfinite(out[2].error)||!std::isfinite(a3v[k])||!(a3r[k]>=0.0)||!std::isfinite(out[3].error))
+            return false;
+    }
+    return true;
+}
+__attribute__((target("avx2,fma")))
+inline bool fastMomentsDeg3DAvx2(double lowD,double highD,double detectorLow,double detectorHigh,
+    double sigmaD,const Ball& anchorBall,double spanLim,ColumnEdgeCacheV5* edgeCache,
+    std::array<Mid,8>& outMid,const ColumnDomPrimsV5* domPrims) noexcept {
+#if FLT_EVAL_METHOD != 0
+    (void)lowD;(void)highD;(void)detectorLow;(void)detectorHigh;(void)sigmaD;(void)anchorBall;(void)spanLim;(void)edgeCache;(void)outMid;(void)domPrims;
     return false;
 #else
-    const Ball bottom=ball(I(lowL)),top=ball(I(highL));
-    const double spanLim=static_cast<double>(up(static_cast<L>(detectorHigh)-static_cast<L>(detectorLow)));
-    const bool exactBounds=bottom.radius==0.0&&top.radius==0.0;
-    if(degree==0) {
-        Ball e0,e1;
-        const std::uint64_t lowBits=gaussianBitsV5(detectorLow);
-        if(edgeCache&&edgeCache->valid&&exactBounds&&edgeCache->x0==bottom.value&&edgeCache->x1==top.value&&edgeCache->pixelBits==lowBits) {
-            e0=edgeCache->primitives[0][0]-edgeCache->primitives[1][0];
+    const bool useDomLo=(domPrims&&domPrims->valid&&static_cast<L>(lowD)==domPrims->xDomLo);
+    const bool useDomHi=(domPrims&&domPrims->valid&&static_cast<L>(highD)==domPrims->xDomHi);
+    const Ball bottom(lowD),top(highD);
+    Ball loPrims[2][4],hiPrims[2][4];
+    for(unsigned edge=0u;edge<2u;++edge) {
+        const double pixelVal=edge?detectorHigh:detectorLow;
+        const std::uint64_t pixBits=gaussianBitsV5(pixelVal);
+        if(useDomLo) {
+            for(unsigned k=0u;k<4u;++k)loPrims[edge][k]=domPrims->loPrims3[edge][k];
+        } else if(edge==0u&&edgeCache&&edgeCache->s0.valid&&edgeCache->s0.degree>=3u&&
+           edgeCache->s0.bound==lowD&&edgeCache->s0.pixelBits==pixBits) {
+            for(unsigned k=0u;k<4u;++k)loPrims[edge][k]=edgeCache->s0.prims[k];
         } else {
-            const Ball p0(detectorLow);
-            const Ball a0=fastGaussianPrimitive(divPosExact(p0-bottom,sigmaD),work);
-            const Ball b0=fastGaussianPrimitive(divPosExact(p0-top,sigmaD),work);
-            e0=a0-b0;
+            evalMomentPrims3Avx2(pixelVal,bottom,sigmaD,loPrims[edge][0],loPrims[edge][1],loPrims[edge][2],loPrims[edge][3]);
         }
+        if(useDomHi) {
+            for(unsigned k=0u;k<4u;++k)hiPrims[edge][k]=domPrims->hiPrims3[edge][k];
+        } else if(edge==0u&&edgeCache&&edgeCache->s1.valid&&edgeCache->s1.degree>=3u&&
+           edgeCache->s1.bound==highD&&edgeCache->s1.pixelBits==pixBits) {
+            for(unsigned k=0u;k<4u;++k)hiPrims[edge][k]=edgeCache->s1.prims[k];
+        } else {
+            evalMomentPrims3Avx2(pixelVal,top,sigmaD,hiPrims[edge][0],hiPrims[edge][1],hiPrims[edge][2],hiPrims[edge][3]);
+        }
+        if(edge==1u&&edgeCache) {
+            if(!useDomLo) {
+                edgeCache->s0.valid=true;edgeCache->s0.bound=lowD;
+                edgeCache->s0.pixelBits=pixBits;edgeCache->s0.degree=3u;
+                for(unsigned k=0u;k<4u;++k)edgeCache->s0.prims[k]=loPrims[edge][k];
+            }
+            if(!useDomHi) {
+                edgeCache->s1.valid=true;edgeCache->s1.bound=highD;
+                edgeCache->s1.pixelBits=pixBits;edgeCache->s1.degree=3u;
+                for(unsigned k=0u;k<4u;++k)edgeCache->s1.prims[k]=hiPrims[edge][k];
+            }
+        }
+    }
+    return combineMomentsDeg3Avx2(detectorLow,detectorHigh,sigmaD,anchorBall,spanLim,loPrims,hiPrims,outMid);
+#endif
+}
+__attribute__((target("avx2,fma")))
+inline bool fastMomentsDeg3Avx2(L lowL,L highL,double detectorLow,double detectorHigh,
+    double sigmaD,L anchorL,ColumnEdgeCacheV5* edgeCache,
+    std::array<Mid,8>& outMid,const ColumnDomPrimsV5* domPrims) noexcept {
+#if FLT_EVAL_METHOD != 0
+    (void)lowL;(void)highL;(void)detectorLow;(void)detectorHigh;(void)sigmaD;(void)anchorL;(void)edgeCache;(void)outMid;(void)domPrims;
+    return false;
+#else
+    const bool useDomLo=(domPrims&&domPrims->valid&&lowL==domPrims->xDomLo);
+    const bool useDomHi=(domPrims&&domPrims->valid&&highL==domPrims->xDomHi);
+    const Ball bottom=useDomLo?Ball{}:ballFromL(lowL);
+    const Ball top=useDomHi?Ball{}:ballFromL(highL);
+    const double spanLim=static_cast<double>(up(static_cast<L>(detectorHigh)-static_cast<L>(detectorLow)));
+    const bool exactBot=!useDomLo&&bottom.radius==0.0;
+    const bool exactTop=!useDomHi&&top.radius==0.0;
+    const Ball reference=ballFromL(anchorL);
+    Ball loPrims[2][4],hiPrims[2][4];
+    for(unsigned edge=0;edge<2;++edge) {
+        const double pixelVal=edge?detectorHigh:detectorLow;
+        const std::uint64_t pixBits=gaussianBitsV5(pixelVal);
+        if(useDomLo) {
+            for(unsigned k=0;k<4u;++k)loPrims[edge][k]=domPrims->loPrims3[edge][k];
+        } else if(edge==0&&edgeCache&&exactBot&&edgeCache->s0.valid&&edgeCache->s0.degree>=3u&&
+           edgeCache->s0.bound==bottom.value&&edgeCache->s0.pixelBits==pixBits) {
+            for(unsigned k=0;k<4u;++k)loPrims[edge][k]=edgeCache->s0.prims[k];
+        } else {
+            evalMomentPrims3Avx2(pixelVal,bottom,sigmaD,loPrims[edge][0],loPrims[edge][1],loPrims[edge][2],loPrims[edge][3]);
+        }
+        if(useDomHi) {
+            for(unsigned k=0;k<4u;++k)hiPrims[edge][k]=domPrims->hiPrims3[edge][k];
+        } else if(edge==0&&edgeCache&&exactTop&&edgeCache->s1.valid&&edgeCache->s1.degree>=3u&&
+           edgeCache->s1.bound==top.value&&edgeCache->s1.pixelBits==pixBits) {
+            for(unsigned k=0;k<4u;++k)hiPrims[edge][k]=edgeCache->s1.prims[k];
+        } else {
+            evalMomentPrims3Avx2(pixelVal,top,sigmaD,hiPrims[edge][0],hiPrims[edge][1],hiPrims[edge][2],hiPrims[edge][3]);
+        }
+        if(edge==1&&edgeCache) {
+            if(exactBot) {
+                edgeCache->s0.valid=true;edgeCache->s0.bound=bottom.value;
+                edgeCache->s0.pixelBits=pixBits;edgeCache->s0.degree=3u;
+                for(unsigned k=0;k<4u;++k)edgeCache->s0.prims[k]=loPrims[edge][k];
+            }
+            if(exactTop) {
+                edgeCache->s1.valid=true;edgeCache->s1.bound=top.value;
+                edgeCache->s1.pixelBits=pixBits;edgeCache->s1.degree=3u;
+                for(unsigned k=0;k<4u;++k)edgeCache->s1.prims[k]=hiPrims[edge][k];
+            }
+        }
+    }
+    return combineMomentsDeg3Avx2(detectorLow,detectorHigh,sigmaD,reference,spanLim,loPrims,hiPrims,outMid);
+#endif
+}
+#endif
+bool fastMomentsMidUncachedV5(L lowL,L highL,double detectorLow,double detectorHigh,
+    double sigmaD,L anchorL,unsigned degree,ColumnEdgeCacheV5* edgeCache,
+    std::array<Mid,8>& outMid,Work* work,const ColumnDomPrimsV5* domPrims=nullptr) noexcept {
+#if FLT_EVAL_METHOD != 0
+    (void)lowL;(void)highL;(void)detectorLow;(void)detectorHigh;(void)sigmaD;(void)anchorL;(void)degree;(void)edgeCache;(void)outMid;(void)work;(void)domPrims;
+    return false;
+#else
+    const bool useDomLo=(domPrims&&domPrims->valid&&lowL==domPrims->xDomLo);
+    const bool useDomHi=(domPrims&&domPrims->valid&&highL==domPrims->xDomHi);
+    const Ball bottom=ballFromL(lowL),top=ballFromL(highL);
+    const double spanLim=static_cast<double>(up(static_cast<L>(detectorHigh)-static_cast<L>(detectorLow)));
+    const bool exactBot=bottom.radius==0.0,exactTop=top.radius==0.0;
+    if(degree==0) {
+        const std::uint64_t lowBits=gaussianBitsV5(detectorLow);
+        const std::uint64_t highBits=gaussianBitsV5(detectorHigh);
+        const Ball p0(detectorLow);
+        const Ball a0=useDomLo?domPrims->loPrim0[0]:
+            ((edgeCache&&exactBot&&edgeCache->s0.valid&&edgeCache->s0.bound==bottom.value&&edgeCache->s0.pixelBits==lowBits)
+            ?edgeCache->s0.prims[0]:fastGaussianPrimitive(divPosExact(p0-bottom,sigmaD),work));
+        const Ball b0=useDomHi?domPrims->hiPrim0[0]:
+            ((edgeCache&&exactTop&&edgeCache->s1.valid&&edgeCache->s1.bound==top.value&&edgeCache->s1.pixelBits==lowBits)
+            ?edgeCache->s1.prims[0]:fastGaussianPrimitive(divPosExact(p0-top,sigmaD),work));
+        const Ball e0=a0-b0;
         const Ball p1(detectorHigh);
-        const Ball a1=fastGaussianPrimitive(divPosExact(p1-bottom,sigmaD),work);
-        const Ball b1=fastGaussianPrimitive(divPosExact(p1-top,sigmaD),work);
-        e1=a1-b1;
-        if(edgeCache&&exactBounds) {
-            edgeCache->valid=true;edgeCache->x0=bottom.value;edgeCache->x1=top.value;
-            edgeCache->pixelBits=gaussianBitsV5(detectorHigh);edgeCache->degree=0;
-            edgeCache->primitives[0][0]=a1;edgeCache->primitives[1][0]=b1;
+        const Ball a1=useDomLo?domPrims->loPrim0[1]:fastGaussianPrimitive(divPosExact(p1-bottom,sigmaD),work);
+        const Ball b1=useDomHi?domPrims->hiPrim0[1]:fastGaussianPrimitive(divPosExact(p1-top,sigmaD),work);
+        const Ball e1=a1-b1;
+        if(edgeCache) {
+            if(!useDomLo&&exactBot){edgeCache->s0.valid=true;edgeCache->s0.bound=bottom.value;edgeCache->s0.pixelBits=highBits;edgeCache->s0.degree=0;edgeCache->s0.prims[0]=a1;}
+            if(!useDomHi&&exactTop){edgeCache->s1.valid=true;edgeCache->s1.bound=top.value;edgeCache->s1.pixelBits=highBits;edgeCache->s1.degree=0;edgeCache->s1.prims[0]=b1;}
         }
         outMid[0]=clampBallToMid(mulPosExact(e1-e0,sigmaD),0.0,spanLim);
         return std::isfinite(outMid[0].error);
     }
     if(degree==3u) {
-        const Ball reference=ball(I(anchorL));
+        const Ball reference=ballFromL(anchorL);
         const double negSigma=-sigmaD;
         const double s1v=negSigma,s1r=radiusUpper(centreError(s1v));
         const Ball sp1{s1v,s1r};
@@ -815,44 +1533,41 @@ bool fastMomentsMidUncachedV5(L lowL,L highL,double detectorLow,double detectorH
         Ball ans0(0.0),ans1(0.0),ans2(0.0),ans3(0.0);
         for(unsigned edge=0;edge<2;++edge) {
             const double pixelVal=edge?detectorHigh:detectorLow;
+            const std::uint64_t pixBits=gaussianBitsV5(pixelVal);
             const Ball pixel(pixelVal);
             Ball p00,p01,p02,p03,p10,p11,p12,p13;
-            bool hit=false;
-            if(edge==0&&edgeCache&&edgeCache->valid&&exactBounds&&edgeCache->degree>=3u&&
-               edgeCache->x0==bottom.value&&edgeCache->x1==top.value&&edgeCache->pixelBits==gaussianBitsV5(pixelVal)) {
-                p00=edgeCache->primitives[0][0];p01=edgeCache->primitives[0][1];
-                p02=edgeCache->primitives[0][2];p03=edgeCache->primitives[0][3];
-                p10=edgeCache->primitives[1][0];p11=edgeCache->primitives[1][1];
-                p12=edgeCache->primitives[1][2];p13=edgeCache->primitives[1][3];
-                hit=true;
+            if(useDomLo) {
+                p00=domPrims->loPrims3[edge][0];p01=domPrims->loPrims3[edge][1];
+                p02=domPrims->loPrims3[edge][2];p03=domPrims->loPrims3[edge][3];
+            } else if(edge==0&&edgeCache&&exactBot&&edgeCache->s0.valid&&edgeCache->s0.degree>=3u&&
+               edgeCache->s0.bound==bottom.value&&edgeCache->s0.pixelBits==pixBits) {
+                p00=edgeCache->s0.prims[0];p01=edgeCache->s0.prims[1];
+                p02=edgeCache->s0.prims[2];p03=edgeCache->s0.prims[3];
+            } else {
+                evalMomentPrims3V5(pixelVal,bottom,sigmaD,p00,p01,p02,p03,nullptr,work);
             }
-            if(!hit) {
-                const auto evalSide=[&](const Ball& bound,Ball& o0,Ball& o1,Ball& o2,Ball& o3) noexcept {
-                    const Ball z=divPosExact(pixel-bound,sigmaD);
-                    Ball tail,density;
-                    fastNormalPair(z,tail,density,work);
-                    const Ball cdf=z.value<0?tail:Ball(1.0)-tail;
-                    const Ball z2=z*z;
-                    const Ball z3=z2*z;
-                    const Ball z4=z3*z;
-                    const Ball n1=-density;
-                    const Ball n2=-z*density+cdf;
-                    const Ball n3=-z2*density+mulInt(n1,2u);
-                    const Ball n4=-z3*density+mulInt(n2,3u);
-                    o0=z*cdf-n1;
-                    o1=divInt(z2*cdf-n2,2u);
-                    o2=divInt(z3*cdf-n3,3u);
-                    o3=divInt(z4*cdf-n4,4u);
-                };
-                evalSide(bottom,p00,p01,p02,p03);
-                evalSide(top,p10,p11,p12,p13);
-                if(edge==1&&edgeCache&&exactBounds) {
-                    edgeCache->valid=true;edgeCache->x0=bottom.value;edgeCache->x1=top.value;
-                    edgeCache->pixelBits=gaussianBitsV5(pixelVal);edgeCache->degree=3u;
-                    edgeCache->primitives[0][0]=p00;edgeCache->primitives[0][1]=p01;
-                    edgeCache->primitives[0][2]=p02;edgeCache->primitives[0][3]=p03;
-                    edgeCache->primitives[1][0]=p10;edgeCache->primitives[1][1]=p11;
-                    edgeCache->primitives[1][2]=p12;edgeCache->primitives[1][3]=p13;
+            if(useDomHi) {
+                p10=domPrims->hiPrims3[edge][0];p11=domPrims->hiPrims3[edge][1];
+                p12=domPrims->hiPrims3[edge][2];p13=domPrims->hiPrims3[edge][3];
+            } else if(edge==0&&edgeCache&&exactTop&&edgeCache->s1.valid&&edgeCache->s1.degree>=3u&&
+               edgeCache->s1.bound==top.value&&edgeCache->s1.pixelBits==pixBits) {
+                p10=edgeCache->s1.prims[0];p11=edgeCache->s1.prims[1];
+                p12=edgeCache->s1.prims[2];p13=edgeCache->s1.prims[3];
+            } else {
+                evalMomentPrims3V5(pixelVal,top,sigmaD,p10,p11,p12,p13,nullptr,work);
+            }
+            if(edge==1&&edgeCache) {
+                if(!useDomLo&&exactBot) {
+                    edgeCache->s0.valid=true;edgeCache->s0.bound=bottom.value;
+                    edgeCache->s0.pixelBits=pixBits;edgeCache->s0.degree=3u;
+                    edgeCache->s0.prims[0]=p00;edgeCache->s0.prims[1]=p01;
+                    edgeCache->s0.prims[2]=p02;edgeCache->s0.prims[3]=p03;
+                }
+                if(!useDomHi&&exactTop) {
+                    edgeCache->s1.valid=true;edgeCache->s1.bound=top.value;
+                    edgeCache->s1.pixelBits=pixBits;edgeCache->s1.degree=3u;
+                    edgeCache->s1.prims[0]=p10;edgeCache->s1.prims[1]=p11;
+                    edgeCache->s1.prims[2]=p12;edgeCache->s1.prims[3]=p13;
                 }
             }
             const Ball dx=pixel-reference;
@@ -884,30 +1599,28 @@ bool fastMomentsMidUncachedV5(L lowL,L highL,double detectorLow,double detectorH
     const double negSigma=-sigmaD;
     for(unsigned edge=0;edge<2;++edge){
         const double pixelVal=edge?detectorHigh:detectorLow;
+        const std::uint64_t pixBits=gaussianBitsV5(pixelVal);
         const Ball pixel(pixelVal);
         std::array<std::array<Ball,8>,2> primitives{};
-        bool hit=false;
-        if(edge==0&&edgeCache&&edgeCache->valid&&exactBounds&&edgeCache->degree>=degree&&
-           edgeCache->x0==bottom.value&&edgeCache->x1==top.value&&edgeCache->pixelBits==gaussianBitsV5(pixelVal)) {
-            primitives=edgeCache->primitives;
-            hit=true;
-        }
-        if(!hit) {
-            for(unsigned side=0;side<2;++side){
-                const Ball z=divPosExact(pixel-(side?top:bottom),sigmaD);
-                Ball tail,density;
-                fastNormalPair(z,tail,density,work);
-                const Ball cdf=z.value<0?tail:Ball(1.0)-tail;
-                std::array<Ball,10> zpower{};zpower[0]=Ball(1.0);
-                for(unsigned n=1;n<=degree+1;++n)zpower[n]=zpower[n-1]*z;
-                std::array<Ball,10> normal{};normal[0]=cdf;normal[1]=-density;
-                for(unsigned n=2;n<=degree+1;++n)normal[n]=-zpower[n-1]*density+mulInt(normal[n-2],n-1);
-                for(unsigned n=0;n<=degree;++n)primitives[side][n]=divInt(zpower[n+1]*cdf-normal[n+1],n+1);
+        for(unsigned side=0;side<2;++side){
+            const bool exSide=side?exactTop:exactBot;
+            const Ball& bnd=side?top:bottom;
+            auto* cs=edgeCache?(side?&edgeCache->s1:&edgeCache->s0):nullptr;
+            if(edge==0&&cs&&exSide&&cs->valid&&cs->degree>=degree&&cs->bound==bnd.value&&cs->pixelBits==pixBits) {
+                primitives[side]=cs->prims;
+                continue;
             }
-            if(edge==1&&edgeCache&&exactBounds) {
-                edgeCache->valid=true;edgeCache->x0=bottom.value;edgeCache->x1=top.value;
-                edgeCache->pixelBits=gaussianBitsV5(pixelVal);edgeCache->degree=degree;
-                edgeCache->primitives=primitives;
+            const Ball z=divPosExact(pixel-bnd,sigmaD);
+            Ball tail,density;
+            fastNormalPair(z,tail,density,work);
+            const Ball cdf=z.value<0?tail:Ball(1.0)-tail;
+            std::array<Ball,10> zpower{};zpower[0]=Ball(1.0);
+            for(unsigned n=1;n<=degree+1;++n)zpower[n]=zpower[n-1]*z;
+            std::array<Ball,10> normal{};normal[0]=cdf;normal[1]=-density;
+            for(unsigned n=2;n<=degree+1;++n)normal[n]=-zpower[n-1]*density+mulInt(normal[n-2],n-1);
+            for(unsigned n=0;n<=degree;++n)primitives[side][n]=divInt(zpower[n+1]*cdf-normal[n+1],n+1);
+            if(edge==1&&cs&&exSide) {
+                cs->valid=true;cs->bound=bnd.value;cs->pixelBits=pixBits;cs->degree=degree;cs->prims=primitives[side];
             }
         }
         std::array<Ball,8> offset{},spread{},diff{};offset[0]=Ball(1.0);spread[0]=Ball(1.0);
@@ -949,20 +1662,20 @@ bool fastMomentsMidUncachedV5(L lowL,L highL,double detectorLow,double detectorH
 }
 bool fastMomentsMidV5(L lowL,L highL,double detectorLow,double detectorHigh,
     double sigmaD,L anchorL,unsigned degree,ColumnEdgeCacheV5* edgeCache,
-    std::array<Mid,8>& outMid,Work* work) {
+    std::array<Mid,8>& outMid,Work* work,const ColumnDomPrimsV5* domPrims=nullptr) {
     auto* cache=activeGaussianCacheV5;
-    if(!cache)return fastMomentsMidUncachedV5(lowL,highL,detectorLow,detectorHigh,sigmaD,anchorL,degree,edgeCache,outMid,work);
+    if(!cache)return fastMomentsMidUncachedV5(lowL,highL,detectorLow,detectorHigh,sigmaD,anchorL,degree,edgeCache,outMid,work,domPrims);
     std::array<double,4> values{};
     if(!samePointV5(I(lowL),values[0])||!samePointV5(I(highL),values[1])||
        gaussianBitsV5(sigmaD)!=gaussianBitsV5(cache->policy.psfSigmaRad)||
        anchorL!=.5L*detectorLow+.5L*detectorHigh||
        (anchorL==0&&std::signbit(anchorL)!=std::signbit(.5L*detectorLow+.5L*detectorHigh)))
-        return fastMomentsMidUncachedV5(lowL,highL,detectorLow,detectorHigh,sigmaD,anchorL,degree,nullptr,outMid,work);
+        return fastMomentsMidUncachedV5(lowL,highL,detectorLow,detectorHigh,sigmaD,anchorL,degree,nullptr,outMid,work,domPrims);
     values[2]=detectorLow;values[3]=detectorHigh;
     GaussianKeyV5 key;key.kind=degree;
     for(unsigned i=0;i<4;++i)key.bits[i]=gaussianBitsV5(values[i]);
     if(const auto saved=cache->get(key);saved.fastMid){outMid=*saved.fastMid;return true;}
-    if(!fastMomentsMidUncachedV5(lowL,highL,detectorLow,detectorHigh,sigmaD,anchorL,degree,nullptr,outMid,work))return false;
+    if(!fastMomentsMidUncachedV5(lowL,highL,detectorLow,detectorHigh,sigmaD,anchorL,degree,nullptr,outMid,work,domPrims))return false;
     GaussianCacheV5::Entry entry;
     entry.fastMid=std::make_shared<const std::array<Mid,8>>(outMid);
     entry.charge=sizeof(entry)+sizeof(key)+sizeof(outMid)+256;
@@ -1106,24 +1819,105 @@ std::optional<std::array<Bounds,8>> fastMomentsForCalibration(
 struct Bank::Impl {
     Request signature;
     Geometry geometry;
+    GeometryBallV5 geomBall;
+    Ball tanBottomB,tanTopB;
+    Ball invSigmaPowB[3];
+    Ball invSigmaB,inv3B,sp1B,sp2B,sp3B;
+    double widthHiD=0,mu4HiD=0,farMarginD=0,farErrD=0;
     L left=0,right=0,bottom=0,top=0;
     I pitch,sigma,area;
     double invAreaHiD=0;
     struct Column {
         enum class Mask {Unknown,Sky,Ground,Horizon};
+        struct PreHoriz {double value=0,absSum=0,errSum=0;};
+        struct Deg3Slab {
+            unsigned h=0;
+            std::unique_ptr<double[]> mem; // 13*h doubles; first 5*h are the 5 hot arrays!
+            double* c0v=nullptr;
+            double* c1v=nullptr;
+            double* c2v=nullptr;
+            double* c3v=nullptr;
+            double* uncutVal3=nullptr;
+            double* c0e=nullptr;
+            double* c1e=nullptr;
+            double* c2e=nullptr;
+            double* c3e=nullptr;
+            double* remainder4=nullptr;
+            double* uncutAbs3=nullptr;
+            double* uncutErr3=nullptr;
+            double* uncutZeroField3=nullptr;
+            explicit Deg3Slab(unsigned height) : h(height), mem(new double[13u*height]) {
+                double* p=mem.get();
+                c0v=p; p+=h; c1v=p; p+=h; c2v=p; p+=h; c3v=p; p+=h; uncutVal3=p; p+=h;
+                c0e=p; p+=h; c1e=p; p+=h; c2e=p; p+=h; c3e=p; p+=h; remainder4=p; p+=h;
+                uncutAbs3=p; p+=h; uncutErr3=p; p+=h; uncutZeroField3=p;
+            }
+            inline Mid coeff3(unsigned row,unsigned k) const noexcept {
+                switch(k) {
+                    case 0u: return {c0v[row],c0e[row]};
+                    case 1u: return {c1v[row],c1e[row]};
+                    case 2u: return {c2v[row],c2e[row]};
+                    default: return {c3v[row],c3e[row]};
+                }
+            }
+            inline void setCoeff3(unsigned row,unsigned k,Mid m) noexcept {
+                switch(k) {
+                    case 0u: c0v[row]=m.value;c0e[row]=m.error;break;
+                    case 1u: c1v[row]=m.value;c1e[row]=m.error;break;
+                    case 2u: c2v[row]=m.value;c2e[row]=m.error;break;
+                    default: c3v[row]=m.value;c3e[row]=m.error;break;
+                }
+            }
+        };
         Mask mask=Mask::Unknown;
         unsigned degree=0;
-        double pixelLow=0,pixelHigh=0;
+        double pixelLow=0,pixelHigh=0,spanLim=0;
         L anchor=0;
+        Ball anchorBall{},xDomBall{};
+        Ball dxEdgeB[2]{},off2EdgeB[2]{},off3EdgeB[2]{};
         I xDomain,horizonRange;
-        std::vector<std::array<Mid,8>> coefficients;
-        std::vector<double> c0v,c0e,c1v,c1e,c2v,c2e,c3v,c3e;
-        std::vector<double> remainder4,remainder8;
-        bool uncut0Valid=false,uncut3Valid=false,uncut7Valid=false;
+        double xDomLoD=0.0,xDomHiD=0.0,horLoD=0.0,horHiD=0.0;
+        double hAnchorLo=0.0,hAnchorHi=0.0,hSlopeLo=0.0,hSlopeHi=0.0;
+        bool mvtReady=false;
+        std::unique_ptr<Deg3Slab> slab;
+        std::vector<std::array<Mid,4>> coeffs47;
+        std::vector<double> remainder8;
+        inline Mid coeffAt(unsigned row,unsigned k) const noexcept {
+            return k<4u?slab->coeff3(row,k):coeffs47[row][k-4u];
+        }
+        inline bool mvtHorizonBoundsD(double x0d,double x1d,double& outLo,double& outHi) const noexcept {
+            if(!mvtReady)return false;
+            const double anc=anchorBall.value;
+            const double aErr=anchorBall.radius;
+            const double pad0=4.0*depsilon*(std::abs(x0d)+std::abs(anc))+aErr+8.0*dtiny;
+            const double pad1=4.0*depsilon*(std::abs(x1d)+std::abs(anc))+aErr+8.0*dtiny;
+            const double dxLo=(x0d-anc)-pad0,dxHi=(x1d-anc)+pad1;
+            const double p0=hSlopeLo*dxLo,p1=hSlopeLo*dxHi,p2=hSlopeHi*dxLo,p3=hSlopeHi*dxHi;
+            const double loP=std::min(std::min(p0,p1),std::min(p2,p3));
+            const double hiP=std::max(std::max(p0,p1),std::max(p2,p3));
+            const double maxMag=std::max(std::abs(hAnchorLo),std::abs(hAnchorHi))+std::max(std::abs(loP),std::abs(hiP));
+            const double padH=16.0*depsilon*maxMag+64.0*dtiny;
+            outLo=hAnchorLo+loP-padH;
+            outHi=hAnchorHi+hiP+padH;
+            return std::isfinite(outLo)&&std::isfinite(outHi)&&outLo<=outHi;
+        }
+        inline bool mvtHorizonBounds(L x0,L x1,double& outLo,double& outHi) const noexcept {
+            return mvtHorizonBoundsD(static_cast<double>(x0),static_cast<double>(x1),outLo,outHi);
+        }
+        bool uncut0Valid=false,uncut3Valid=false,uncut7Valid=false,deg3SoaReady=false;
         Mid uncutMass0{};
         std::array<Mid,8> uncutMass3{},uncutMass7{};
-        struct PreHoriz {double value=0,absSum=0,errSum=0;};
-        std::vector<PreHoriz> uncutHoriz3,uncutHoriz7;
+        std::vector<PreHoriz> uncutHoriz7;
+        // Precomputed SoA degree-3 uncut tables & row band bounds (populated once in buildColumn(col, 3)).
+        unsigned groundRowEnd=0,skyRowBegin=0;
+        bool uncutZeroAllOk=false,skyZeroOk=false;
+        double uncutZeroMaxBound=0.0,skyZeroBound=0.0;
+        double groundC0MaxErr=0.0,groundFarErr=0.0;
+        double hMaxC0v=0.0,hMaxC0e=0.0,hMaxC1v=0.0,hMaxC1e=0.0;
+        double hMaxC2v=0.0,hMaxC2e=0.0,hMaxC3v=0.0,hMaxC3e=0.0,hMaxRem4=0.0;
+        double allMaxC0v=0.0,allMaxC0e=0.0,allMaxRem4=0.0;
+        double uMaxAbs3=0.0,uMaxErr3=0.0;
+        ColumnDomPrimsV5 domPrims{};
     };
     mutable std::vector<Column> columns;
 
@@ -1153,12 +1947,232 @@ struct Bank::Impl {
         return state==Publication::Ready;
     }
 
+    bool buildColumnDeg3BallV5(unsigned index) const noexcept {
+#if FLT_EVAL_METHOD != 0
+        (void)index;
+        return false;
+#else
+        auto& column=columns[index];
+        const double sigmaD=signature.psfSigmaRad,pitchD=signature.pixelPitchRad;
+        if(column.mask==Column::Mask::Unknown) {
+            const Ball xx=ballTan(column.xDomBall);
+            const Ball lowB=geomBall.level(xx,tanBottomB);
+            const Ball highB=geomBall.level(xx,tanTopB);
+            if(!lowB.valid()||!highB.valid())return false;
+            const double hLo=ballLoD(geomBall.h),hHi=ballHiD(geomBall.h);
+            if(ballLoD(lowB)>=hHi){column.mask=Column::Mask::Sky;return true;}
+            if(ballHiD(highB)<hLo) {
+                column.mask=Column::Mask::Ground;
+                initColumnDomPrimsV5(column.domPrims,column.xDomain.lo,column.xDomain.hi,
+                    column.pixelLow,column.pixelHigh,sigmaD);
+                std::array<Mid,8> m0{};
+                if(fastMomentsMidUncachedV5(column.xDomain.lo,column.xDomain.hi,column.pixelLow,column.pixelHigh,
+                    sigmaD,column.anchor,0,nullptr,m0,nullptr,&column.domPrims)) {
+                    column.uncutMass0=m0[0];column.uncut0Valid=true;
+                }
+                return true;
+            }
+            if(!(ballHiD(lowB)<hLo&&ballLoD(highB)>hHi))return false;
+            column.mask=Column::Mask::Horizon;
+        }
+        const BallJet5 pointB=geomBall.horizonDeg4(column.anchorBall);
+        const BallJet5 rangeB=geomBall.horizonDeg4(column.xDomBall);
+        if(!bjValid5(pointB)||!bjValid5(rangeB))return false;
+        const double rLo=ballLoD(rangeB[0]),rHi=ballHiD(rangeB[0]);
+        if(rLo<static_cast<double>(bottom)||rHi>static_cast<double>(top))return false;
+
+        BallJet5 pDelta=pointB;pDelta[0]=Ball(0.0);
+        BallJet5 rDelta=rangeB;rDelta[0]=Ball(0.0);
+        BallJet5 pTerm=bjConst5(Ball(1.0)),rTerm=bjConst5(Ball(1.0));
+        BallJet5 pointTermsB[5]{},rangeTermsB[5]{};
+        for(unsigned n=1u;n<=4u;++n) {
+            pTerm=bjTimes5(pTerm,pDelta);
+            rTerm=bjTimes5(rTerm,rDelta);
+            if(!bjValid5(pTerm)||!bjValid5(rTerm))return false;
+            pointTermsB[n]=pTerm;rangeTermsB[n]=rTerm;
+        }
+
+        if(!column.slab)column.slab=std::make_unique<Column::Deg3Slab>(signature.height);
+        auto& slab=*column.slab;
+        static const Ball pdfAtZeroB=[]() noexcept {
+            Ball q0,p0;fastNormalPair(Ball(0.0),q0,p0,nullptr);return p0;
+        }();
+        struct EdgeBall {
+            Ball z,prim,qLo,qHi,cdf;
+            double zLo=0.0,zHi=0.0;
+            Ball dDens[3]{};
+        };
+        const auto computeEdgeB=[&](Ball h0B,double yEdge,bool needPrim,EdgeBall& out) noexcept -> bool {
+            out.z=divPosExact(h0B-Ball(yEdge),sigmaD);
+            if(!out.z.valid())return false;
+            out.zLo=ballLoD(out.z);out.zHi=ballHiD(out.z);
+            Ball pdf;
+            if(out.z.radius<=1e-12&&!(out.zLo<0.0&&out.zHi>0.0)) {
+                Ball qB,pB;
+                fastNormalPair(out.z,qB,pB,nullptr);
+                if(!qB.valid()||!pB.valid())return false;
+                const Ball qCl=ballFromBoundsD(std::max(0.0,ballLoD(qB)),std::min(0.5,ballHiD(qB)));
+                pdf=ballFromBoundsD(std::max(0.0,ballLoD(pB)),std::min(0.4,ballHiD(pB)));
+                if(!qCl.valid()||!pdf.valid())return false;
+                out.qLo=qCl;out.qHi=qCl;
+                out.cdf=(out.zHi<=0.0)?qCl:(Ball(1.0)-qCl);
+                if(needPrim) {
+                    const Ball pPrim=out.z.value>=0.0?(out.z+(-out.z*qB+pB)):(out.z*qB+pB);
+                    if(!pPrim.valid())return false;
+                    const double pLo=std::max(0.0,ballLoD(pPrim)),pHi=ballHiD(pPrim);
+                    out.prim=ballFromBoundsD(pLo,std::max(pLo,pHi));
+                    if(!out.prim.valid())return false;
+                }
+            } else {
+                Ball qLo,pLo,qHi,pHi;
+                fastNormalPair(Ball(out.zLo),qLo,pLo,nullptr);
+                fastNormalPair(Ball(out.zHi),qHi,pHi,nullptr);
+                if(!qLo.valid()||!pLo.valid()||!qHi.valid()||!pHi.valid())return false;
+                out.qLo=ballFromBoundsD(std::max(0.0,ballLoD(qLo)),std::min(0.5,ballHiD(qLo)));
+                out.qHi=ballFromBoundsD(std::max(0.0,ballLoD(qHi)),std::min(0.5,ballHiD(qHi)));
+                const Ball cLo=(out.zLo<0.0)?out.qLo:(Ball(1.0)-out.qLo);
+                const Ball cHi=(out.zHi<0.0)?out.qHi:(Ball(1.0)-out.qHi);
+                out.cdf=ballFromBoundsD(std::max(0.0,ballLoD(cLo)),std::min(1.0,ballHiD(cHi)));
+                const double absLo=std::abs(out.zLo),absHi=std::abs(out.zHi);
+                const Ball pMinB=(absLo>=absHi)?pLo:pHi;
+                const Ball pMaxB=(out.zLo<=0.0&&out.zHi>=0.0)?pdfAtZeroB:((absLo<=absHi)?pLo:pHi);
+                pdf=ballFromBoundsD(std::max(0.0,ballLoD(pMinB)),std::min(0.4,ballHiD(pMaxB)));
+                if(!out.cdf.valid()||!pdf.valid())return false;
+                if(needPrim) {
+                    const auto ptPrim=[](double xv,Ball qv,Ball pv) noexcept -> Ball {
+                        const Ball bx(xv);
+                        const Ball tail=xv>0.0?(-bx*qv+pv):(bx*qv+pv);
+                        const double tLo=std::max(0.0,ballLoD(tail)),tHi=std::max(tLo,ballHiD(tail));
+                        const Ball tc=ballFromBoundsD(tLo,tHi);
+                        return xv>0.0?(bx+tc):tc;
+                    };
+                    const Ball prLo=ptPrim(out.zLo,out.qLo,pLo);
+                    const Ball prHi=ptPrim(out.zHi,out.qHi,pHi);
+                    out.prim=ballFromBoundsD(std::max(0.0,ballLoD(prLo)),ballHiD(prHi));
+                    if(!out.prim.valid())return false;
+                }
+            }
+            out.dDens[0]=pdf;
+            out.dDens[1]=-(out.z*pdf);
+            out.dDens[2]=(ballSquare(out.z)-Ball(1.0))*pdf;
+            return out.dDens[1].valid()&&out.dDens[2].valid();
+        };
+        const auto fastCdfDiffB=[](const EdgeBall& hiE,const EdgeBall& loE) noexcept -> Ball {
+            Ball val;
+            if(loE.zLo>=0.0) {
+                const Ball qLow=ballFromBoundsD(ballLoD(loE.qHi),ballHiD(loE.qLo));
+                const Ball qHigh=ballFromBoundsD(ballLoD(hiE.qHi),ballHiD(hiE.qLo));
+                val=qLow-qHigh;
+            } else if(hiE.zHi<=0.0) {
+                const Ball qNegHigh=ballFromBoundsD(ballLoD(hiE.qLo),ballHiD(hiE.qHi));
+                const Ball qNegLow=ballFromBoundsD(ballLoD(loE.qLo),ballHiD(loE.qHi));
+                val=qNegHigh-qNegLow;
+            } else {
+                val=hiE.cdf-loE.cdf;
+            }
+            if(!val.valid())return badBall();
+            const double lo=std::max(0.0,ballLoD(val)),hi=std::min(1.0,ballHiD(val));
+            if(!(lo<=hi))return badBall();
+            return ballFromBoundsD(lo,hi);
+        };
+
+        const double skySkipY=rHi+farMarginD;
+        const double groundSkipY=rLo-farMarginD;
+        column.groundRowEnd=0u;column.skyRowBegin=signature.height;
+        bool hasPrevEdge=false;double prevEdgeY=0.0;
+        EdgeBall pPrev{},pCurr{},rPrev{},rCurr{};
+        static constexpr unsigned kFact[5]={1u,1u,2u,6u,24u};
+        for(unsigned row=0u;row<signature.height;++row) {
+            const double low=(static_cast<double>(row)-0.5*signature.height)*pitchD,high=low+pitchD;
+            if(low>=skySkipY) {
+                if(column.skyRowBegin==signature.height)column.skyRowBegin=row;
+                slab.c0v[row]=0.0;slab.c0e[row]=0.0;slab.c1v[row]=0.0;slab.c1e[row]=0.0;
+                slab.c2v[row]=0.0;slab.c2e[row]=0.0;slab.c3v[row]=0.0;slab.c3e[row]=0.0;
+                slab.remainder4[row]=farErrD;
+                hasPrevEdge=false;
+                continue;
+            }
+            if(high<=groundSkipY) {
+                column.groundRowEnd=row+1u;
+                const Ball span=Ball(high)-Ball(low);
+                slab.c0v[row]=span.value;slab.c0e[row]=nextUpPositiveD(span.radius);
+                slab.c1v[row]=0.0;slab.c1e[row]=0.0;slab.c2v[row]=0.0;slab.c2e[row]=0.0;
+                slab.c3v[row]=0.0;slab.c3e[row]=0.0;
+                slab.remainder4[row]=farErrD;
+                hasPrevEdge=false;
+                continue;
+            }
+            if(!hasPrevEdge||low!=prevEdgeY) {
+                if(!computeEdgeB(pointB[0],low,true,pPrev)||!computeEdgeB(rangeB[0],low,false,rPrev))return false;
+            }
+            if(!computeEdgeB(pointB[0],high,true,pCurr)||!computeEdgeB(rangeB[0],high,false,rCurr))return false;
+            Ball pDeriv[5]{},rDeriv[5]{};
+            {
+                const Ball raw0=mulPosExact(pPrev.prim-pCurr.prim,sigmaD);
+                if(!raw0.valid())return false;
+                const double spanHi=ballHiD(Ball(high)-Ball(low));
+                const double lo0=std::max(0.0,ballLoD(raw0)),hi0=std::min(spanHi,ballHiD(raw0));
+                if(!(lo0<=hi0))return false;
+                pDeriv[0]=ballFromBoundsD(lo0,hi0);
+            }
+            pDeriv[1]=fastCdfDiffB(pPrev,pCurr);
+            rDeriv[1]=fastCdfDiffB(rPrev,rCurr);
+            if(!pDeriv[1].valid()||!rDeriv[1].valid())return false;
+            for(unsigned n=2u;n<=4u;++n) {
+                pDeriv[n]=(pPrev.dDens[n-2u]-pCurr.dDens[n-2u])*invSigmaPowB[n-2u];
+                rDeriv[n]=(rPrev.dDens[n-2u]-rCurr.dDens[n-2u])*invSigmaPowB[n-2u];
+                if(!pDeriv[n].valid()||!rDeriv[n].valid())return false;
+            }
+            Ball pScaled[5]{},rScaled[5]{};
+            for(unsigned n=1u;n<=4u;++n) {
+                pScaled[n]=divInt(pDeriv[n],kFact[n]);
+                rScaled[n]=divInt(rDeriv[n],kFact[n]);
+                if(!pScaled[n].valid()||!rScaled[n].valid())return false;
+            }
+            const Ball c0=pDeriv[0];
+            const Ball c1=pointTermsB[1][1]*pScaled[1];
+            const Ball c2=pointTermsB[1][2]*pScaled[1]+pointTermsB[2][2]*pScaled[2];
+            const Ball c3=pointTermsB[1][3]*pScaled[1]+pointTermsB[2][3]*pScaled[2]+pointTermsB[3][3]*pScaled[3];
+            if(!c0.valid()||!c1.valid()||!c2.valid()||!c3.valid())return false;
+            slab.c0v[row]=c0.value;slab.c0e[row]=nextUpPositiveD(c0.radius);
+            slab.c1v[row]=c1.value;slab.c1e[row]=nextUpPositiveD(c1.radius);
+            slab.c2v[row]=c2.value;slab.c2e[row]=nextUpPositiveD(c2.radius);
+            slab.c3v[row]=c3.value;slab.c3e[row]=nextUpPositiveD(c3.radius);
+            const Ball pLast=pointTermsB[1][4]*pScaled[1]+pointTermsB[2][4]*pScaled[2]+
+                             pointTermsB[3][4]*pScaled[3]+pointTermsB[4][4]*pScaled[4];
+            const Ball rLast=rangeTermsB[1][4]*rScaled[1]+rangeTermsB[2][4]*rScaled[2]+
+                             rangeTermsB[3][4]*rScaled[3]+rangeTermsB[4][4]*rScaled[4];
+            if(!pLast.valid()||!rLast.valid())return false;
+            const double rem=upperPositiveD<64>((std::abs(rLast.value)+rLast.radius)*widthHiD*mu4HiD*invAreaHiD);
+            if(!std::isfinite(rem)||rem>fieldBudget)return false;
+            slab.remainder4[row]=rem;
+            pPrev=pCurr;rPrev=rCurr;prevEdgeY=high;hasPrevEdge=true;
+        }
+        column.horizonRange=interval(rangeB[0]);
+        column.horLoD=rLo;column.horHiD=rHi;
+        const double aLo=ballLoD(pointB[0]),aHi=ballHiD(pointB[0]);
+        const double sLo=ballLoD(rangeB[1]),sHi=ballHiD(rangeB[1]);
+        if(std::isfinite(aLo)&&std::isfinite(aHi)&&std::isfinite(sLo)&&std::isfinite(sHi)) {
+            column.hAnchorLo=aLo;column.hAnchorHi=aHi;column.hSlopeLo=sLo;column.hSlopeHi=sHi;
+            column.mvtReady=true;
+        }
+        return true;
+#endif
+    }
+
     bool buildColumn(unsigned index,unsigned degree,Work* work) const {
         auto& column=columns[index];
         if(column.mask==Column::Mask::Sky||column.mask==Column::Mask::Ground)return true;
         if(column.degree>=degree)return true;
+        double farErr=farErrD;
+        bool builtViaBall=false;
+        if(degree==3u&&column.degree==0u&&work==nullptr&&buildColumnDeg3BallV5(index)) {
+            if(column.mask==Column::Mask::Sky||column.mask==Column::Mask::Ground)return true;
+            builtViaBall=true;
+        }
         const unsigned jetDegree=degree==3?4u:8u;
         constexpr bool fastV5=true;
+        if(!builtViaBall) {
         if(column.mask==Column::Mask::Unknown){
             const I xx=fastV5?tanIV5(column.xDomain):tanI(column.xDomain);
             const I low=geometry.level(xx,fastV5?tanPointV5(bottom):tanI(I(bottom)));
@@ -1167,9 +2181,11 @@ struct Bank::Impl {
             if(low.lo>=geometry.h.hi){column.mask=Column::Mask::Sky;return true;}
             if(high.hi<geometry.h.lo){
                 column.mask=Column::Mask::Ground;
+                initColumnDomPrimsV5(column.domPrims,column.xDomain.lo,column.xDomain.hi,
+                    column.pixelLow,column.pixelHigh,signature.psfSigmaRad);
                 std::array<Mid,8> m0{};
                 if(fastMomentsMidUncachedV5(column.xDomain.lo,column.xDomain.hi,column.pixelLow,column.pixelHigh,
-                    signature.psfSigmaRad,column.anchor,0,nullptr,m0,nullptr)) {
+                    signature.psfSigmaRad,column.anchor,0,nullptr,m0,nullptr,&column.domPrims)) {
                     column.uncutMass0=m0[0];column.uncut0Valid=true;
                 }
                 return true;
@@ -1183,13 +2199,33 @@ struct Bank::Impl {
         // The constant jet term is independent of degree. In the shared bank
         // degree seven adds coefficients 4..7 and remainder8. Readers of the
         // published degree-three prefix may still be using the horizon range.
-        if(!sharedColumns||degree==3)column.horizonRange=range[0];
-        if(column.coefficients.empty())column.coefficients.resize(signature.height);
+        if(!sharedColumns||degree==3) {
+            column.horizonRange=range[0];
+            column.horLoD=std::nextafter(static_cast<double>(range[0].lo),-std::numeric_limits<double>::infinity());
+            column.horHiD=std::nextafter(static_cast<double>(range[0].hi),std::numeric_limits<double>::infinity());
+            const double aLo=std::nextafter(static_cast<double>(point[0].lo),-std::numeric_limits<double>::infinity());
+            const double aHi=std::nextafter(static_cast<double>(point[0].hi),std::numeric_limits<double>::infinity());
+            const double sLo=std::nextafter(static_cast<double>(range[1].lo),-std::numeric_limits<double>::infinity());
+            const double sHi=std::nextafter(static_cast<double>(range[1].hi),std::numeric_limits<double>::infinity());
+            if(std::isfinite(aLo)&&std::isfinite(aHi)&&std::isfinite(sLo)&&std::isfinite(sHi)) {
+                column.hAnchorLo=aLo;column.hAnchorHi=aHi;column.hSlopeLo=sLo;column.hSlopeHi=sHi;
+                column.mvtReady=true;
+            }
+        }
+        if(!column.slab)column.slab=std::make_unique<Column::Deg3Slab>(signature.height);
+        auto& slab=*column.slab;
         const I width=I(column.pixelHigh)-I(column.pixelLow);
         const I mean=(I(column.pixelLow)+I(column.pixelHigh))/I(2);
         const I offset=mean-I(column.anchor);
         const I mu=weightedEvenMoment(jetDegree,width,sigma,offset);
-        auto& errors=degree==3?column.remainder4:column.remainder8;errors.resize(signature.height);
+        double* errors=nullptr;
+        if(degree==3) {
+            errors=slab.remainder4;
+        } else {
+            column.coeffs47.resize(signature.height);
+            column.remainder8.resize(signature.height);
+            errors=column.remainder8.data();
+        }
         // Hoist row-independent jet power towers (delta^n / n!) once per column
         // and share adjacent row edges (high of row r == low of row r+1).
         std::array<Jet,maximumDegree+1> pointTerms{},rangeTerms{};
@@ -1215,17 +2251,71 @@ struct Bank::Impl {
         struct EdgeCache {
             I z;
             I prim;
+            I qLo,qHi,cdf;
+            bool fastQ=false;
             std::array<I,maximumDegree> dDens{};
         };
+#if FLT_EVAL_METHOD == 0
+        const bool useAvx2Edge=(work==nullptr);
+#else
+        const bool useAvx2Edge=false;
+#endif
+        const I pdfAtZeroI=useAvx2Edge?[&](){I q0,p0;fastNormalPointPairI(0.L,q0,p0,nullptr);return p0;}():I(0);
         const auto computeEdge=[&](I h0,double yEdge,bool needPrim,EdgeCache& out)->bool {
             out.z=(h0-I(yEdge))/sigma;
             if(!out.z.valid())return false;
-            if(needPrim) {
-                out.prim=gaussianPrimitive(out.z,work);
-                if(!out.prim.valid())return false;
+            out.fastQ=false;
+            I pdf;
+            if(useAvx2Edge) {
+                const bool sameEndpoints=(out.z.lo==out.z.hi);
+                const bool tightPoint=!sameEndpoints&&((out.z.hi-out.z.lo)<=1e-12L)&&!(out.z.lo<0.L&&out.z.hi>0.L);
+                if(sameEndpoints||tightPoint) {
+                    const Ball zB=ball(out.z);
+                    if(!zB.valid())return false;
+                    Ball qB,pB;
+                    fastNormalPair(zB,qB,pB,nullptr);
+                    const I qIval=intersect(interval(qB),0.L,.5L);
+                    pdf=intersect(interval(pB),0.L,.4L);
+                    if(!qIval.valid()||!pdf.valid())return false;
+                    out.qLo=qIval;out.qHi=qIval;
+                    out.cdf=(out.z.hi<=0.L)?qIval:(I(1)-qIval);
+                    out.fastQ=true;
+                    if(needPrim) {
+                        const Ball pPrim=zB.value>=0.0?zB+(-zB*qB+pB):zB*qB+pB;
+                        out.prim=intersect(interval(pPrim),0.L,infinity);
+                        if(!out.prim.valid())return false;
+                    }
+                } else {
+                    I qLo,pLo,qHi,pHi;
+                    fastNormalPointPairI(out.z.lo,qLo,pLo,nullptr);
+                    fastNormalPointPairI(out.z.hi,qHi,pHi,nullptr);
+                    if(!qLo.valid()||!pLo.valid()||!qHi.valid()||!pHi.valid())return false;
+                    out.qLo=qLo;out.qHi=qHi;
+                    const I cLo=(out.z.lo<0.L)?qLo:(I(1)-qLo);
+                    const I cHi=(out.z.hi<0.L)?qHi:(I(1)-qHi);
+                    out.cdf={cLo.lo,cHi.hi};
+                    out.fastQ=true;
+                    const L absLo=std::abs(out.z.lo),absHi=std::abs(out.z.hi);
+                    const I pMax=(absLo>=absHi)?pLo:pHi;
+                    const I pMin=(out.z.lo<=0.L&&out.z.hi>=0.L)?pdfAtZeroI:((absLo<=absHi)?pLo:pHi);
+                    pdf={pMax.lo,pMin.hi};
+                    if(needPrim) {
+                        const auto ptPrim=[&](L xv,const I& qv,const I& pv) {
+                            if(xv>0.L)return I(xv)+intersect(I(-xv)*qv+pv,0.L,infinity);
+                            return intersect(I(xv)*qv+pv,0.L,infinity);
+                        };
+                        out.prim={ptPrim(out.z.lo,qLo,pLo).lo,ptPrim(out.z.hi,qHi,pHi).hi};
+                        if(!out.prim.valid())return false;
+                    }
+                }
+            } else {
+                if(needPrim) {
+                    out.prim=gaussianPrimitive(out.z,work);
+                    if(!out.prim.valid())return false;
+                }
+                pdf=pdfI(out.z,work);
+                if(!pdf.valid())return false;
             }
-            const I pdf=pdfI(out.z,work);
-            if(!pdf.valid())return false;
             I hPrev(1),hCurr=out.z;
             for(unsigned k=0;k<=jetDegree-2;++k) {
                 const I hk=(k==0)?I(1):(k==1?out.z:hCurr);
@@ -1239,24 +2329,49 @@ struct Bank::Impl {
             }
             return true;
         };
+        const auto fastCdfDiff=[&](const EdgeCache& hiE,const EdgeCache& loE)->I {
+            if(!hiE.fastQ||!loE.fastQ)return cdfDifference(hiE.z,loE.z,work);
+            I value;
+            if(loE.z.lo>=0.L) {
+                const I qLow={loE.qHi.lo,loE.qLo.hi};
+                const I qHigh={hiE.qHi.lo,hiE.qLo.hi};
+                value=qLow-qHigh;
+            } else if(hiE.z.hi<=0.L) {
+                const I qNegHigh={hiE.qLo.lo,hiE.qHi.hi};
+                const I qNegLow={loE.qLo.lo,loE.qHi.hi};
+                value=qNegHigh-qNegLow;
+            } else {
+                value=hiE.cdf-loE.cdf;
+            }
+            return intersect(value,0.L,1.L);
+        };
         bool hasPrevEdge=false;double prevEdgeY=0;
         EdgeCache pPrev{},pCurr{},rPrev{},rCurr{};
         const unsigned coeffStart=column.degree==0?0u:column.degree+1u;
         const L farMargin=12.0L*sigma.hi*(1.0L+64.0L*lepsilon);
         const L skySkipY=range[0].hi+farMargin;
         const L groundSkipY=range[0].lo-farMargin;
-        const double farErr=upperPositive<true>((I(signature.pixelPitchRad).hi*width.hi*encoded(table::q12).hi)/area.lo+ltiny);
+        farErr=upperPositive<true>((I(signature.pixelPitchRad).hi*width.hi*encoded(table::q12).hi)/area.lo+ltiny);
+        if(degree==3){column.groundRowEnd=0u;column.skyRowBegin=signature.height;}
         for(unsigned row=0;row<signature.height;++row){
             const double low=(row-.5*signature.height)*signature.pixelPitchRad,high=low+signature.pixelPitchRad;
             if(static_cast<L>(low)>=skySkipY) {
-                for(unsigned k=coeffStart;k<=degree;++k)column.coefficients[row][k]={0.0,0.0};
+                if(degree==3&&column.skyRowBegin==signature.height)column.skyRowBegin=row;
+                for(unsigned k=coeffStart;k<=degree;++k) {
+                    if(k<4u)slab.setCoeff3(row,k,{0.0,0.0});
+                    else column.coeffs47[row][k-4u]={0.0,0.0};
+                }
                 errors[row]=farErr;
                 hasPrevEdge=false;
                 continue;
             }
             if(static_cast<L>(high)<=groundSkipY) {
-                if(coeffStart==0u)column.coefficients[row][0]=midpoint<true>(I(high)-I(low));
-                for(unsigned k=std::max(1u,coeffStart);k<=degree;++k)column.coefficients[row][k]={0.0,0.0};
+                if(degree==3)column.groundRowEnd=row+1u;
+                if(coeffStart==0u)slab.setCoeff3(row,0u,midpoint<true>(I(high)-I(low)));
+                for(unsigned k=std::max(1u,coeffStart);k<=degree;++k) {
+                    if(k<4u)slab.setCoeff3(row,k,{0.0,0.0});
+                    else column.coeffs47[row][k-4u]={0.0,0.0};
+                }
                 errors[row]=farErr;
                 hasPrevEdge=false;
                 continue;
@@ -1267,8 +2382,8 @@ struct Bank::Impl {
             if(!computeEdge(point[0],high,true,pCurr)||!computeEdge(range[0],high,false,rCurr))return false;
             std::array<I,maximumDegree+1> pDeriv{},rDeriv{};
             pDeriv[0]=intersect(sigma*(pPrev.prim-pCurr.prim),0,(I(high)-I(low)).hi);
-            pDeriv[1]=cdfDifference(pPrev.z,pCurr.z,work);
-            rDeriv[1]=cdfDifference(rPrev.z,rCurr.z,work);
+            pDeriv[1]=fastCdfDiff(pPrev,pCurr);
+            rDeriv[1]=fastCdfDiff(rPrev,rCurr);
             if(!pDeriv[0].valid()||!pDeriv[1].valid()||!rDeriv[1].valid())return false;
             for(unsigned n=2;n<=jetDegree;++n) {
                 pDeriv[n]=(pPrev.dDens[n-2]-pCurr.dDens[n-2])/sigmaPowers[n-2];
@@ -1288,8 +2403,10 @@ struct Bank::Impl {
                 I coeff=(k==0)?pDeriv[0]:I(0);
                 for(unsigned n=1;n<=k;++n)coeff=coeff+pointTerms[n][k]*pScaled[n];
                 if(!coeff.valid())return false;
-                column.coefficients[row][k]=midpoint<true>(coeff);
-                if(!std::isfinite(column.coefficients[row][k].error))return false;
+                const Mid m=midpoint<true>(coeff);
+                if(!std::isfinite(m.error))return false;
+                if(k<4u)slab.setCoeff3(row,k,m);
+                else column.coeffs47[row][k-4u]=m;
             }
             I pLast(0),rLast(0);
             for(unsigned n=1;n<=jetDegree;++n) {
@@ -1303,52 +2420,120 @@ struct Bank::Impl {
             prevEdgeY=high;
             hasPrevEdge=true;
         }
+        } // !builtViaBall
+        auto& slab=*column.slab;
         // Precompute SoA degree-3 tables and exact uncut-column V5 contractions
         // once per column (safely published under sharedColumns::once).
         if(degree==3) {
-            const std::size_t h=signature.height;
-            column.c0v.resize(h);column.c0e.resize(h);
-            column.c1v.resize(h);column.c1e.resize(h);
-            column.c2v.resize(h);column.c2e.resize(h);
-            column.c3v.resize(h);column.c3e.resize(h);
-            for(std::size_t row=0;row<h;++row) {
-                const auto& cf=column.coefficients[row];
-                column.c0v[row]=cf[0].value;column.c0e[row]=cf[0].error;
-                column.c1v[row]=cf[1].value;column.c1e[row]=cf[1].error;
-                column.c2v[row]=cf[2].value;column.c2e[row]=cf[2].error;
-                column.c3v[row]=cf[3].value;column.c3e[row]=cf[3].error;
+            column.deg3SoaReady=true;
+            {
+                const double pitchD=signature.pixelPitchRad;
+                double gndErr=0.0;
+                const unsigned gEnd=std::min<unsigned>(column.groundRowEnd,signature.height);
+                for(unsigned row=0;row<gEnd;++row) {
+                    const double e=upperPositiveD<16>(std::abs(slab.c0v[row]-pitchD)+slab.c0e[row]);
+                    if(e>gndErr)gndErr=e;
+                }
+                column.groundC0MaxErr=gndErr;
+                column.groundFarErr=farErr;
+                double mc0v=0,mc0e=0,mc1v=0,mc1e=0,mc2v=0,mc2e=0,mc3v=0,mc3e=0,mrem=0;
+                const unsigned sBeg=std::min<unsigned>(column.skyRowBegin,signature.height);
+                for(unsigned row=gEnd;row<sBeg;++row) {
+                    mc0v=std::max(mc0v,std::abs(slab.c0v[row]));mc0e=std::max(mc0e,slab.c0e[row]);
+                    mc1v=std::max(mc1v,std::abs(slab.c1v[row]));mc1e=std::max(mc1e,slab.c1e[row]);
+                    mc2v=std::max(mc2v,std::abs(slab.c2v[row]));mc2e=std::max(mc2e,slab.c2e[row]);
+                    mc3v=std::max(mc3v,std::abs(slab.c3v[row]));mc3e=std::max(mc3e,slab.c3e[row]);
+                    mrem=std::max(mrem,slab.remainder4[row]);
+                }
+                column.hMaxC0v=mc0v;column.hMaxC0e=mc0e;
+                column.hMaxC1v=mc1v;column.hMaxC1e=mc1e;
+                column.hMaxC2v=mc2v;column.hMaxC2e=mc2e;
+                column.hMaxC3v=mc3v;column.hMaxC3e=mc3e;
+                column.hMaxRem4=mrem;
+                double ac0v=mc0v,ac0e=std::max(mc0e,column.groundC0MaxErr),arem=mrem;
+                for(unsigned row=0;row<gEnd;++row) {
+                    ac0v=std::max(ac0v,std::abs(slab.c0v[row]));
+                    ac0e=std::max(ac0e,slab.c0e[row]);
+                    arem=std::max(arem,slab.remainder4[row]);
+                }
+                for(unsigned row=sBeg;row<signature.height;++row) {
+                    arem=std::max(arem,slab.remainder4[row]);
+                }
+                column.allMaxC0v=std::max(ac0v,pitchD);column.allMaxC0e=ac0e;column.allMaxRem4=arem;
             }
-            std::array<Mid,8> m0{};
-            if(fastMomentsMidUncachedV5(column.xDomain.lo,column.xDomain.hi,column.pixelLow,column.pixelHigh,
-                signature.psfSigmaRad,column.anchor,0,nullptr,m0,nullptr)) {
-                column.uncutMass0=m0[0];column.uncut0Valid=true;
-            }
-            if(fastMomentsMidUncachedV5(column.xDomain.lo,column.xDomain.hi,column.pixelLow,column.pixelHigh,
-                signature.psfSigmaRad,column.anchor,3,nullptr,column.uncutMass3,nullptr)) {
-                column.uncutHoriz3.resize(signature.height);
+            initColumnDomPrimsV5(column.domPrims,column.xDomain.lo,column.xDomain.hi,
+                column.pixelLow,column.pixelHigh,signature.psfSigmaRad);
+            bool uncutOk=false;
+#if FSIM_CONIC_HAS_AVX2
+            if(conicHasAvx2Fma())
+                uncutOk=combineMomentsDeg3Avx2(column.pixelLow,column.pixelHigh,signature.psfSigmaRad,
+                    column.anchorBall,column.spanLim,column.domPrims.loPrims3,column.domPrims.hiPrims3,column.uncutMass3);
+            else
+#endif
+                uncutOk=fastMomentsMidUncachedV5(column.xDomain.lo,column.xDomain.hi,column.pixelLow,column.pixelHigh,
+                    signature.psfSigmaRad,column.anchor,3,nullptr,column.uncutMass3,nullptr,&column.domPrims);
+            if(uncutOk) {
+                column.uncutMass0=column.uncutMass3[0];
+                column.uncut0Valid=true;
+                const double normalizer=signature.pixelPitchRad*signature.pixelPitchRad;
+                const double m0v=column.uncutMass3[0].value,m0e=column.uncutMass3[0].error,absM0=std::abs(m0v);
+                constexpr double ops3=14.0;
+                constexpr double gamma3=ops3*depsilon/(1.0-ops3*depsilon);
+                constexpr double maxZeroLowerErr=1e-18;
+                bool allZeroOk=true;
+                double maxZeroB=0.0,uAbsM=0.0,uErrM=0.0;
                 for(unsigned row=0;row<signature.height;++row) {
-                    const auto& coeffs=column.coefficients[row];
+                    const double cVals[4]={slab.c0v[row],slab.c1v[row],slab.c2v[row],slab.c3v[row]};
+                    const double cErrs[4]={slab.c0e[row],slab.c1e[row],slab.c2e[row],slab.c3e[row]};
                     double val=0,absS=0,errS=0;
                     for(unsigned n=0;n<=3;++n) {
-                        const double cv=coeffs[n].value,ce=coeffs[n].error;
+                        const double cv=cVals[n],ce=cErrs[n];
                         const double mv=column.uncutMass3[n].value,me=column.uncutMass3[n].error;
                         const double prod=cv*mv;
                         val+=prod;absS+=std::abs(prod);
                         errS+=std::abs(cv)*me+std::abs(mv)*ce+ce*me;
                     }
-                    column.uncutHoriz3[row]={val,absS,errS};
+                    slab.uncutVal3[row]=val;
+                    slab.uncutAbs3[row]=absS;
+                    slab.uncutErr3[row]=errS;
+                    if(absS>uAbsM)uAbsM=absS;
+                    if(errS>uErrM)uErrM=errS;
+                    // Pre-certify exact field & bound for rows where lower[row] == {0, <= 1e-18}.
+                    const double err0=errS+absM0*maxZeroLowerErr+maxZeroLowerErr*m0e+gamma3*absS+ops3*dtiny;
+                    const double v0=val/normalizer;
+                    const double tot0=err0*invAreaHiD+depsilon*std::abs(v0)+dtiny+slab.remainder4[row]+extraTailD;
+                    const double cl0=std::clamp(v0,0.0,1.0);
+                    const double b0=upperPositiveD<256>(tot0+std::abs(v0-cl0));
+                    slab.uncutZeroField3[row]=cl0;
+                    if(!std::isfinite(v0)||!std::isfinite(b0)||b0>fieldBudget)allZeroOk=false;
+                    else if(b0>maxZeroB)maxZeroB=b0;
                 }
+                column.uncutZeroAllOk=allZeroOk;
+                column.uncutZeroMaxBound=maxZeroB;
+                column.uMaxAbs3=uAbsM;
+                column.uMaxErr3=uErrM;
                 column.uncut3Valid=true;
+            }
+            // Pre-certify zero sky-row skip bound when lower[row] == {0, <= 1e-18}
+            // and |mass[0].value| <= pitch + 1e-6, mass[0].error <= 1e-6.
+            {
+                constexpr double ops3=12.0;
+                const double c0eMax=(1e-18+dtiny)*(1.0+32.0*depsilon);
+                const double errMax=(signature.pixelPitchRad+1e-6)*c0eMax+c0eMax*1e-6+ops3*dtiny;
+                const double totMax=errMax*invAreaHiD+dtiny+farErr+extraTailD;
+                const double skyB=upperPositiveD<256>(totMax);
+                column.skyZeroBound=skyB;
+                column.skyZeroOk=std::isfinite(skyB)&&skyB<=fieldBudget;
             }
         } else if(degree==7) {
             if(fastMomentsMidUncachedV5(column.xDomain.lo,column.xDomain.hi,column.pixelLow,column.pixelHigh,
                 signature.psfSigmaRad,column.anchor,7,nullptr,column.uncutMass7,nullptr)) {
                 column.uncutHoriz7.resize(signature.height);
                 for(unsigned row=0;row<signature.height;++row) {
-                    const auto& coeffs=column.coefficients[row];
                     double val=0,absS=0,errS=0;
                     for(unsigned n=0;n<=7;++n) {
-                        const double cv=coeffs[n].value,ce=coeffs[n].error;
+                        const Mid cf=column.coeffAt(row,n);
+                        const double cv=cf.value,ce=cf.error;
                         const double mv=column.uncutMass7[n].value,me=column.uncutMass7[n].error;
                         const double prod=cv*mv;
                         val+=prod;absS+=std::abs(prod);
@@ -1408,15 +2593,16 @@ struct Bank::Impl {
         const std::array<Mid,8>& mass,const double* lowerV,const double* lowerE,
         double* colField,double* colError) const noexcept {
         const auto& column=columns[col];
-        const double* __restrict c0vP=column.c0v.data()+row0;
-        const double* __restrict c0eP=column.c0e.data()+row0;
-        const double* __restrict c1vP=column.c1v.data()+row0;
-        const double* __restrict c1eP=column.c1e.data()+row0;
-        const double* __restrict c2vP=column.c2v.data()+row0;
-        const double* __restrict c2eP=column.c2e.data()+row0;
-        const double* __restrict c3vP=column.c3v.data()+row0;
-        const double* __restrict c3eP=column.c3e.data()+row0;
-        const double* __restrict remP=column.remainder4.data()+row0;
+        const auto& slab=*column.slab;
+        const double* __restrict c0vP=slab.c0v+row0;
+        const double* __restrict c0eP=slab.c0e+row0;
+        const double* __restrict c1vP=slab.c1v+row0;
+        const double* __restrict c1eP=slab.c1e+row0;
+        const double* __restrict c2vP=slab.c2v+row0;
+        const double* __restrict c2eP=slab.c2e+row0;
+        const double* __restrict c3vP=slab.c3v+row0;
+        const double* __restrict c3eP=slab.c3e+row0;
+        const double* __restrict remP=slab.remainder4+row0;
         const double* __restrict lvP=lowerV+row0;
         const double* __restrict leP=lowerE+row0;
         double* __restrict outFP=colField+row0;
@@ -1496,24 +2682,424 @@ struct Bank::Impl {
         }
         return true;
     }
+
+    __attribute__((target("avx2,fma")))
+    static void fmaddScaledRowAvx2(double* __restrict dst,const double* __restrict src,double scale,unsigned n) noexcept {
+        const __m256d vS=_mm256_set1_pd(scale);
+        unsigned i=0;
+        for(;i+8u<=n;i+=8u) {
+            _mm256_storeu_pd(dst+i,_mm256_fmadd_pd(_mm256_loadu_pd(src+i),vS,_mm256_loadu_pd(dst+i)));
+            _mm256_storeu_pd(dst+i+4u,_mm256_fmadd_pd(_mm256_loadu_pd(src+i+4u),vS,_mm256_loadu_pd(dst+i+4u)));
+        }
+        for(;i+4u<=n;i+=4u)
+            _mm256_storeu_pd(dst+i,_mm256_fmadd_pd(_mm256_loadu_pd(src+i),vS,_mm256_loadu_pd(dst+i)));
+        for(;i<n;++i)dst[i]+=src[i]*scale;
+    }
+
+    __attribute__((target("avx2,fma")))
+    static double dotProductAvx2(const double* __restrict a,const double* __restrict b,unsigned n) noexcept {
+        __m256d acc0=_mm256_setzero_pd(),acc1=_mm256_setzero_pd();
+        unsigned i=0;
+        for(;i+8u<=n;i+=8u) {
+            acc0=_mm256_fmadd_pd(_mm256_loadu_pd(a+i),_mm256_loadu_pd(b+i),acc0);
+            acc1=_mm256_fmadd_pd(_mm256_loadu_pd(a+i+4u),_mm256_loadu_pd(b+i+4u),acc1);
+        }
+        acc0=_mm256_add_pd(acc0,acc1);
+        for(;i+4u<=n;i+=4u)acc0=_mm256_fmadd_pd(_mm256_loadu_pd(a+i),_mm256_loadu_pd(b+i),acc0);
+        alignas(32) double tmp[4];
+        _mm256_store_pd(tmp,acc0);
+        double sum=(tmp[0]+tmp[1])+(tmp[2]+tmp[3]);
+        for(;i<n;++i)sum+=a[i]*b[i];
+        return sum;
+    }
+
+    __attribute__((target("avx2,fma")))
+    static double sumWeightsAvx2(const double* __restrict w,unsigned n) noexcept {
+        __m256d acc0=_mm256_setzero_pd(),acc1=_mm256_setzero_pd();
+        unsigned i=0;
+        for(;i+8u<=n;i+=8u) {
+            acc0=_mm256_add_pd(acc0,_mm256_loadu_pd(w+i));
+            acc1=_mm256_add_pd(acc1,_mm256_loadu_pd(w+i+4u));
+        }
+        acc0=_mm256_add_pd(acc0,acc1);
+        for(;i+4u<=n;i+=4u)acc0=_mm256_add_pd(acc0,_mm256_loadu_pd(w+i));
+        alignas(32) double tmp[4];
+        _mm256_store_pd(tmp,acc0);
+        double sum=(tmp[0]+tmp[1])+(tmp[2]+tmp[3]);
+        for(;i<n;++i)sum+=w[i];
+        return sum;
+    }
+
+    __attribute__((target("avx2,fma")))
+    static void dot4MomentsAvx2(const double* __restrict c0,const double* __restrict c1,
+        const double* __restrict c2,const double* __restrict c3,
+        const double* __restrict w,unsigned n,
+        double& s0,double& s1,double& s2,double& s3) noexcept {
+        __m256d a0=_mm256_setzero_pd(),a1=_mm256_setzero_pd(),a2=_mm256_setzero_pd(),a3=_mm256_setzero_pd();
+        unsigned i=0;
+        for(;i+4u<=n;i+=4u) {
+            const __m256d vw=_mm256_loadu_pd(w+i);
+            a0=_mm256_fmadd_pd(_mm256_loadu_pd(c0+i),vw,a0);
+            a1=_mm256_fmadd_pd(_mm256_loadu_pd(c1+i),vw,a1);
+            a2=_mm256_fmadd_pd(_mm256_loadu_pd(c2+i),vw,a2);
+            a3=_mm256_fmadd_pd(_mm256_loadu_pd(c3+i),vw,a3);
+        }
+        alignas(32) double t0[4],t1[4],t2[4],t3[4];
+        _mm256_store_pd(t0,a0);_mm256_store_pd(t1,a1);_mm256_store_pd(t2,a2);_mm256_store_pd(t3,a3);
+        double r0=(t0[0]+t0[1])+(t0[2]+t0[3]);
+        double r1=(t1[0]+t1[1])+(t1[2]+t1[3]);
+        double r2=(t2[0]+t2[1])+(t2[2]+t2[3]);
+        double r3=(t3[0]+t3[1])+(t3[2]+t3[3]);
+        for(;i<n;++i) {
+            const double wi=w[i];
+            r0+=c0[i]*wi;r1+=c1[i]*wi;r2+=c2[i]*wi;r3+=c3[i]*wi;
+        }
+        s0=r0;s1=r1;s2=r2;s3=r3;
+    }
+
+    bool certifyCut3GroundScalar(const Column& col,const Mid& m0,double lowerZeroErr,
+        double& outClamped,double& outBound) const noexcept {
+        const double pitchD=signature.pixelPitchRad;
+        const double normalizer=pitchD*pitchD;
+        const double c0e=(col.groundC0MaxErr+lowerZeroErr+depsilon*pitchD+dtiny)*(1.0+32.0*depsilon);
+        const double m0v=m0.value,m0e=m0.error,am0=std::abs(m0v);
+        const double num=pitchD*m0v;
+        const double absS=std::abs(num);
+        constexpr double ops=12.0,gammaVal=ops*depsilon/(1.0-ops*depsilon);
+        const double err=pitchD*m0e+am0*c0e+c0e*m0e+gammaVal*absS+ops*dtiny;
+        const double val=num/normalizer;
+        const double totalErr=err*invAreaHiD+depsilon*std::abs(val)+dtiny+col.groundFarErr+extraTailD;
+        const double clamped=std::clamp(val,0.0,1.0);
+        const double bound=upperPositiveD<256>(totalErr+std::abs(val-clamped));
+        if(!std::isfinite(val)||!std::isfinite(bound)||bound>fieldBudget)return false;
+        outClamped=clamped;
+        outBound=bound;
+        return true;
+    }
+
+    bool certifyCut3HorizonScalar(const Column& col,const Mid* mass,
+        double lowerZeroErr,double& outBound) const noexcept {
+        const double c0eMax=(col.hMaxC0e+lowerZeroErr+depsilon*col.hMaxC0v+dtiny)*(1.0+32.0*depsilon);
+        const double am0=std::abs(mass[0].value),am1=std::abs(mass[1].value),am2=std::abs(mass[2].value),am3=std::abs(mass[3].value);
+        const double absSumMax=col.hMaxC0v*am0+col.hMaxC1v*am1+col.hMaxC2v*am2+col.hMaxC3v*am3;
+        constexpr double ops=12.0,gammaVal=ops*depsilon/(1.0-ops*depsilon);
+        const double errMax=
+            (col.hMaxC0v*mass[0].error+am0*c0eMax+c0eMax*mass[0].error)+
+            (col.hMaxC1v*mass[1].error+am1*col.hMaxC1e+col.hMaxC1e*mass[1].error)+
+            (col.hMaxC2v*mass[2].error+am2*col.hMaxC2e+col.hMaxC2e*mass[2].error)+
+            (col.hMaxC3v*mass[3].error+am3*col.hMaxC3e+col.hMaxC3e*mass[3].error)+
+            gammaVal*absSumMax+ops*dtiny;
+        const double valMax=absSumMax*invAreaHiD;
+        // Include 128*eps*valMax for linear weight-sum rearrangement over <=128 non-negative row weights.
+        const double totalErrMax=errMax*invAreaHiD+132.0*depsilon*valMax+dtiny+col.hMaxRem4+extraTailD;
+        const double bound=upperPositiveD<256>(totalErrMax);
+        if(!std::isfinite(bound)||bound>fieldBudget)return false;
+        outBound=bound;
+        return true;
+    }
+    inline bool certifyCut3HorizonScalar(const Column& col,const std::array<Mid,8>& mass,
+        double lowerZeroErr,double& outBound) const noexcept {
+        return certifyCut3HorizonScalar(col,mass.data(),lowerZeroErr,outBound);
+    }
+
+    bool certifyUncut3FullScalar(const Column& col,double maxLowerV,double maxLowerE,
+        double& outBound) const noexcept {
+        const Mid m0=col.uncutMass3[0];
+        const double am0=std::abs(m0.value),m0e=m0.error;
+        const double absSumMax=col.uMaxAbs3+maxLowerV*am0;
+        constexpr double ops=14.0,gammaVal=ops*depsilon/(1.0-ops*depsilon);
+        const double errMax=col.uMaxErr3+maxLowerV*m0e+am0*maxLowerE+maxLowerE*m0e+gammaVal*absSumMax+ops*dtiny;
+        const double valMax=absSumMax*invAreaHiD;
+        const double rearrEps=static_cast<double>(signature.width+signature.height+16u)*depsilon;
+        const double totalErrMax=errMax*invAreaHiD+rearrEps*valMax+dtiny+col.allMaxRem4+extraTailD;
+        const double bound=upperPositiveD<256>(totalErrMax);
+        if(!std::isfinite(bound)||bound>fieldBudget)return false;
+        outBound=bound;
+        return true;
+    }
+
+    bool certifyCut3FullScalar(const Column& col,const Mid* mass,
+        double maxLowerV,double maxLowerE,double& outBound) const noexcept {
+        const double c0vAbsMax=col.allMaxC0v+maxLowerV;
+        const double c0eMax=(col.allMaxC0e+maxLowerE+depsilon*c0vAbsMax+dtiny)*(1.0+32.0*depsilon);
+        const double am0=std::abs(mass[0].value),am1=std::abs(mass[1].value),am2=std::abs(mass[2].value),am3=std::abs(mass[3].value);
+        const double absSumMax=c0vAbsMax*am0+col.hMaxC1v*am1+col.hMaxC2v*am2+col.hMaxC3v*am3;
+        constexpr double ops=12.0,gammaVal=ops*depsilon/(1.0-ops*depsilon);
+        const double errMax=
+            (c0vAbsMax*mass[0].error+am0*c0eMax+c0eMax*mass[0].error)+
+            (col.hMaxC1v*mass[1].error+am1*col.hMaxC1e+col.hMaxC1e*mass[1].error)+
+            (col.hMaxC2v*mass[2].error+am2*col.hMaxC2e+col.hMaxC2e*mass[2].error)+
+            (col.hMaxC3v*mass[3].error+am3*col.hMaxC3e+col.hMaxC3e*mass[3].error)+
+            gammaVal*absSumMax+ops*dtiny;
+        const double valMax=absSumMax*invAreaHiD;
+        const double rearrEps=static_cast<double>(signature.width+signature.height+16u)*depsilon;
+        const double totalErrMax=errMax*invAreaHiD+rearrEps*valMax+dtiny+col.allMaxRem4+extraTailD;
+        const double bound=upperPositiveD<256>(totalErrMax);
+        if(!std::isfinite(bound)||bound>fieldBudget)return false;
+        outBound=bound;
+        return true;
+    }
+    inline bool certifyCut3FullScalar(const Column& col,const std::array<Mid,8>& mass,
+        double maxLowerV,double maxLowerE,double& outBound) const noexcept {
+        return certifyCut3FullScalar(col,mass.data(),maxLowerV,maxLowerE,outBound);
+    }
+    inline bool certifyCut3FullScalar(const Column& col,const std::array<Mid,4>& mass,
+        double maxLowerV,double maxLowerE,double& outBound) const noexcept {
+        return certifyCut3FullScalar(col,mass.data(),maxLowerV,maxLowerE,outBound);
+    }
+
+    __attribute__((target("avx2,fma")))
+    bool uncut3ContractAvx2(unsigned col,unsigned row0,unsigned rowCount,
+        const double* __restrict lowerV,const double* __restrict lowerE,
+        const double* __restrict wPtr,double& dotAcc,double& maxErrorOut) const noexcept {
+        const auto& column=columns[col];
+        const auto& slab=*column.slab;
+        const double* __restrict pVP=slab.uncutVal3+row0;
+        const double* __restrict pAP=slab.uncutAbs3+row0;
+        const double* __restrict pEP=slab.uncutErr3+row0;
+        const double* __restrict remP=slab.remainder4+row0;
+        const double* __restrict lvP=lowerV+row0;
+        const double* __restrict leP=lowerE+row0;
+
+        const Mid m0=column.uncutMass3[0];
+        const double m0vS=m0.value,m0eS=m0.error,absM0S=std::abs(m0vS);
+        const __m256d signMask=_mm256_set1_pd(-0.0);
+        const __m256d vM0v=_mm256_set1_pd(m0vS),vM0e=_mm256_set1_pd(m0eS),vAbsM0=_mm256_set1_pd(absM0S);
+        constexpr double ops=14.0;
+        constexpr double gammaVal=ops*depsilon/(1.0-ops*depsilon);
+        const __m256d vGamma=_mm256_set1_pd(gammaVal),vOpsTiny=_mm256_set1_pd(ops*dtiny);
+        const __m256d vEps=_mm256_set1_pd(depsilon),vTiny=_mm256_set1_pd(dtiny);
+        const __m256d vNorm=_mm256_set1_pd(signature.pixelPitchRad*signature.pixelPitchRad);
+        const __m256d vInvArea=_mm256_set1_pd(invAreaHiD),vExtraTail=_mm256_set1_pd(extraTailD);
+        const __m256d vZero=_mm256_setzero_pd(),vOne=_mm256_set1_pd(1.0);
+        constexpr double bGamma=256.0*depsilon/(1.0-256.0*depsilon);
+        constexpr double bScale=(1.0/(1.0-bGamma))*(1.0+4.0*depsilon);
+        const __m256d vBScale=_mm256_set1_pd(bScale),vBPad=_mm256_set1_pd(512.0*dtiny);
+        const __m256d vBudget=_mm256_set1_pd(fieldBudget);
+        const __m256i vOneI=_mm256_set1_epi64x(1);
+
+        __m256d vAcc=_mm256_setzero_pd(),vMaxErr=_mm256_set1_pd(maxErrorOut);
+        unsigned i=0;
+        for(;i+4u<=rowCount;i+=4u) {
+            const __m256d lv=_mm256_loadu_pd(lvP+i),le=_mm256_loadu_pd(leP+i);
+            const __m256d subProd=_mm256_mul_pd(lv,vM0v);
+            const __m256d num=_mm256_sub_pd(_mm256_loadu_pd(pVP+i),subProd);
+            const __m256d absS=_mm256_add_pd(_mm256_loadu_pd(pAP+i),_mm256_andnot_pd(signMask,subProd));
+            __m256d err=_mm256_add_pd(_mm256_loadu_pd(pEP+i),
+                _mm256_fmadd_pd(_mm256_andnot_pd(signMask,lv),vM0e,_mm256_fmadd_pd(vAbsM0,le,_mm256_mul_pd(le,vM0e))));
+            err=_mm256_add_pd(_mm256_fmadd_pd(vGamma,absS,err),vOpsTiny);
+            const __m256d val=_mm256_div_pd(num,vNorm);
+            const __m256d aVal=_mm256_andnot_pd(signMask,val);
+            const __m256d totalErr=_mm256_add_pd(_mm256_add_pd(_mm256_fmadd_pd(err,vInvArea,_mm256_fmadd_pd(vEps,aVal,vTiny)),_mm256_loadu_pd(remP+i)),vExtraTail);
+            const __m256d clamped=_mm256_min_pd(_mm256_max_pd(val,vZero),vOne);
+            const __m256d clampGap=_mm256_andnot_pd(signMask,_mm256_sub_pd(val,clamped));
+            const __m256d scaled=_mm256_fmadd_pd(_mm256_add_pd(totalErr,clampGap),vBScale,vBPad);
+            const __m256d bound=_mm256_castsi256_pd(_mm256_add_epi64(_mm256_castpd_si256(scaled),vOneI));
+            const __m256d okB=_mm256_cmp_pd(bound,vBudget,_CMP_LE_OQ);
+            const __m256d okV=_mm256_cmp_pd(val,val,_CMP_EQ_OQ);
+            if(_mm256_movemask_pd(_mm256_and_pd(okB,okV))!=0xF)return false;
+            vAcc=_mm256_fmadd_pd(clamped,_mm256_loadu_pd(wPtr+i),vAcc);
+            vMaxErr=_mm256_max_pd(vMaxErr,bound);
+        }
+        alignas(32) double tmpA[4],tmpE[4];
+        _mm256_store_pd(tmpA,vAcc);_mm256_store_pd(tmpE,vMaxErr);
+        double localAcc=(tmpA[0]+tmpA[1])+(tmpA[2]+tmpA[3]);
+        double localErr=std::max({tmpE[0],tmpE[1],tmpE[2],tmpE[3]});
+        const double normalizer=signature.pixelPitchRad*signature.pixelPitchRad;
+        for(;i<rowCount;++i) {
+            const double lv=lvP[i],le=leP[i];
+            const double subProd=lv*m0vS;
+            const double num=pVP[i]-subProd;
+            const double absS=pAP[i]+std::abs(subProd);
+            const double err=pEP[i]+std::abs(lv)*m0eS+absM0S*le+le*m0eS+gammaVal*absS+ops*dtiny;
+            const double val=num/normalizer;
+            const double totalErr=err*invAreaHiD+depsilon*std::abs(val)+dtiny+remP[i]+extraTailD;
+            const double clamped=std::clamp(val,0.0,1.0);
+            const double bound=upperPositiveD<256>(totalErr+std::abs(val-clamped));
+            if(!std::isfinite(val)||!std::isfinite(bound)||bound>fieldBudget)return false;
+            localAcc+=clamped*wPtr[i];
+            if(bound>localErr)localErr=bound;
+        }
+        dotAcc+=localAcc;
+        if(localErr>maxErrorOut)maxErrorOut=localErr;
+        return true;
+    }
+
+    __attribute__((target("avx2,fma")))
+    bool sumV5Contract3Avx2(unsigned col,unsigned row0,unsigned rowCount,
+        const std::array<Mid,8>& mass,const double* __restrict lowerV,const double* __restrict lowerE,
+        const double* __restrict wPtr,double& dotAcc,double& maxErrorOut) const noexcept {
+        const auto& column=columns[col];
+        const auto& slab=*column.slab;
+        const double* __restrict c0vP=slab.c0v+row0;
+        const double* __restrict c0eP=slab.c0e+row0;
+        const double* __restrict c1vP=slab.c1v+row0;
+        const double* __restrict c1eP=slab.c1e+row0;
+        const double* __restrict c2vP=slab.c2v+row0;
+        const double* __restrict c2eP=slab.c2e+row0;
+        const double* __restrict c3vP=slab.c3v+row0;
+        const double* __restrict c3eP=slab.c3e+row0;
+        const double* __restrict remP=slab.remainder4+row0;
+        const double* __restrict lvP=lowerV+row0;
+        const double* __restrict leP=lowerE+row0;
+
+        const __m256d signMask=_mm256_set1_pd(-0.0);
+        const __m256d vEps=_mm256_set1_pd(depsilon),vTiny=_mm256_set1_pd(dtiny);
+        const __m256d vC0Scale=_mm256_set1_pd(1.0+32.0*depsilon);
+        const __m256d m0v=_mm256_set1_pd(mass[0].value),m0e=_mm256_set1_pd(mass[0].error),am0=_mm256_set1_pd(std::abs(mass[0].value));
+        const __m256d m1v=_mm256_set1_pd(mass[1].value),m1e=_mm256_set1_pd(mass[1].error),am1=_mm256_set1_pd(std::abs(mass[1].value));
+        const __m256d m2v=_mm256_set1_pd(mass[2].value),m2e=_mm256_set1_pd(mass[2].error),am2=_mm256_set1_pd(std::abs(mass[2].value));
+        const __m256d m3v=_mm256_set1_pd(mass[3].value),m3e=_mm256_set1_pd(mass[3].error),am3=_mm256_set1_pd(std::abs(mass[3].value));
+        constexpr double ops=12.0;
+        constexpr double gammaVal=ops*depsilon/(1.0-ops*depsilon);
+        const __m256d vGamma=_mm256_set1_pd(gammaVal),vOpsTiny=_mm256_set1_pd(ops*dtiny);
+        const __m256d vNorm=_mm256_set1_pd(signature.pixelPitchRad*signature.pixelPitchRad);
+        const __m256d vInvArea=_mm256_set1_pd(invAreaHiD),vExtraTail=_mm256_set1_pd(extraTailD);
+        const __m256d vZero=_mm256_setzero_pd(),vOne=_mm256_set1_pd(1.0);
+        constexpr double bGamma=256.0*depsilon/(1.0-256.0*depsilon);
+        constexpr double bScale=(1.0/(1.0-bGamma))*(1.0+4.0*depsilon);
+        const __m256d vBScale=_mm256_set1_pd(bScale),vBPad=_mm256_set1_pd(512.0*dtiny);
+        const __m256d vBudget=_mm256_set1_pd(fieldBudget);
+        const __m256i vOneI=_mm256_set1_epi64x(1);
+
+        __m256d vAcc=_mm256_setzero_pd(),vMaxErr=_mm256_set1_pd(maxErrorOut);
+        unsigned i=0;
+        for(;i+4u<=rowCount;i+=4u) {
+            const __m256d rawC0v=_mm256_loadu_pd(c0vP+i),rawC0e=_mm256_loadu_pd(c0eP+i);
+            const __m256d lv=_mm256_loadu_pd(lvP+i),le=_mm256_loadu_pd(leP+i);
+            const __m256d c0v=_mm256_sub_pd(rawC0v,lv);
+            const __m256d c0e=_mm256_mul_pd(_mm256_add_pd(_mm256_add_pd(_mm256_add_pd(rawC0e,le),
+                _mm256_mul_pd(vEps,_mm256_add_pd(_mm256_andnot_pd(signMask,rawC0v),_mm256_andnot_pd(signMask,lv)))),vTiny),vC0Scale);
+            const __m256d c1v=_mm256_loadu_pd(c1vP+i),c1e=_mm256_loadu_pd(c1eP+i);
+            const __m256d c2v=_mm256_loadu_pd(c2vP+i),c2e=_mm256_loadu_pd(c2eP+i);
+            const __m256d c3v=_mm256_loadu_pd(c3vP+i),c3e=_mm256_loadu_pd(c3eP+i);
+
+            const __m256d p0=_mm256_mul_pd(c0v,m0v);
+            const __m256d p1=_mm256_mul_pd(c1v,m1v);
+            const __m256d p2=_mm256_mul_pd(c2v,m2v);
+            const __m256d p3=_mm256_mul_pd(c3v,m3v);
+            const __m256d num=_mm256_add_pd(_mm256_add_pd(_mm256_add_pd(p0,p1),p2),p3);
+            const __m256d absS=_mm256_add_pd(
+                _mm256_add_pd(_mm256_andnot_pd(signMask,p0),_mm256_andnot_pd(signMask,p1)),
+                _mm256_add_pd(_mm256_andnot_pd(signMask,p2),_mm256_andnot_pd(signMask,p3)));
+
+            __m256d err=_mm256_fmadd_pd(_mm256_andnot_pd(signMask,c0v),m0e,_mm256_fmadd_pd(am0,c0e,_mm256_mul_pd(c0e,m0e)));
+            err=_mm256_add_pd(err,_mm256_fmadd_pd(_mm256_andnot_pd(signMask,c1v),m1e,_mm256_fmadd_pd(am1,c1e,_mm256_mul_pd(c1e,m1e))));
+            err=_mm256_add_pd(err,_mm256_fmadd_pd(_mm256_andnot_pd(signMask,c2v),m2e,_mm256_fmadd_pd(am2,c2e,_mm256_mul_pd(c2e,m2e))));
+            err=_mm256_add_pd(err,_mm256_fmadd_pd(_mm256_andnot_pd(signMask,c3v),m3e,_mm256_fmadd_pd(am3,c3e,_mm256_mul_pd(c3e,m3e))));
+            err=_mm256_add_pd(_mm256_fmadd_pd(vGamma,absS,err),vOpsTiny);
+
+            const __m256d val=_mm256_div_pd(num,vNorm);
+            const __m256d aVal=_mm256_andnot_pd(signMask,val);
+            const __m256d totalErr=_mm256_add_pd(_mm256_add_pd(_mm256_fmadd_pd(err,vInvArea,_mm256_fmadd_pd(vEps,aVal,vTiny)),_mm256_loadu_pd(remP+i)),vExtraTail);
+            const __m256d clamped=_mm256_min_pd(_mm256_max_pd(val,vZero),vOne);
+            const __m256d clampGap=_mm256_andnot_pd(signMask,_mm256_sub_pd(val,clamped));
+            const __m256d scaled=_mm256_fmadd_pd(_mm256_add_pd(totalErr,clampGap),vBScale,vBPad);
+            const __m256d bound=_mm256_castsi256_pd(_mm256_add_epi64(_mm256_castpd_si256(scaled),vOneI));
+            const __m256d okB=_mm256_cmp_pd(bound,vBudget,_CMP_LE_OQ);
+            const __m256d okV=_mm256_cmp_pd(val,val,_CMP_EQ_OQ);
+            if(_mm256_movemask_pd(_mm256_and_pd(okB,okV))!=0xF)return false;
+            vAcc=_mm256_fmadd_pd(clamped,_mm256_loadu_pd(wPtr+i),vAcc);
+            vMaxErr=_mm256_max_pd(vMaxErr,bound);
+        }
+        alignas(32) double tmpA[4],tmpE[4];
+        _mm256_store_pd(tmpA,vAcc);_mm256_store_pd(tmpE,vMaxErr);
+        double localAcc=(tmpA[0]+tmpA[1])+(tmpA[2]+tmpA[3]);
+        double localErr=std::max({tmpE[0],tmpE[1],tmpE[2],tmpE[3]});
+        for(;i<rowCount;++i) {
+            const unsigned row=row0+i;
+            double v=0,e=0;
+            if(!sumV5(row,col,3u,mass,{lowerV[row],lowerE[row]},v,e))return false;
+            localAcc+=v*wPtr[i];
+            if(e>localErr)localErr=e;
+        }
+        dotAcc+=localAcc;
+        if(localErr>maxErrorOut)maxErrorOut=localErr;
+        return true;
+    }
+
+    __attribute__((target("avx2,fma")))
+    bool groundContractAvx2(double hv,double he,unsigned row0,unsigned rowCount,
+        const double* __restrict heightV,const double* __restrict heightE,
+        const double* __restrict wPtr,double& dotAcc,double& maxErrorOut) const noexcept {
+        const double* __restrict yvP=heightV+row0;
+        const double* __restrict yeP=heightE+row0;
+        const double absHvS=std::abs(hv);
+        const __m256d signMask=_mm256_set1_pd(-0.0);
+        const __m256d vHv=_mm256_set1_pd(hv),vHe=_mm256_set1_pd(he),vAbsHv=_mm256_set1_pd(absHvS);
+        const __m256d v4Eps=_mm256_set1_pd(4.0*depsilon),v4Tiny=_mm256_set1_pd(4.0*dtiny);
+        const __m256d vEps=_mm256_set1_pd(depsilon);
+        const __m256d vNorm=_mm256_set1_pd(signature.pixelPitchRad*signature.pixelPitchRad);
+        const __m256d vInvArea=_mm256_set1_pd(invAreaHiD),vExtraTail=_mm256_set1_pd(extraTailD);
+        const __m256d vZero=_mm256_setzero_pd(),vOne=_mm256_set1_pd(1.0);
+        constexpr double bGamma=64.0*depsilon/(1.0-64.0*depsilon);
+        constexpr double bScale=(1.0/(1.0-bGamma))*(1.0+4.0*depsilon);
+        const __m256d vBScale=_mm256_set1_pd(bScale),vBPad=_mm256_set1_pd(128.0*dtiny);
+        const __m256d vBudget=_mm256_set1_pd(fieldBudget);
+        const __m256i vOneI=_mm256_set1_epi64x(1);
+
+        __m256d vAcc=_mm256_setzero_pd(),vMaxErr=_mm256_set1_pd(maxErrorOut);
+        unsigned i=0;
+        for(;i+4u<=rowCount;i+=4u) {
+            const __m256d yv=_mm256_loadu_pd(yvP+i),ye=_mm256_loadu_pd(yeP+i);
+            const __m256d prod=_mm256_mul_pd(vHv,yv);
+            const __m256d val=_mm256_div_pd(prod,vNorm);
+            const __m256d aProd=_mm256_andnot_pd(signMask,prod);
+            const __m256d aYv=_mm256_andnot_pd(signMask,yv);
+            const __m256d aVal=_mm256_andnot_pd(signMask,val);
+            const __m256d eNum=_mm256_add_pd(
+                _mm256_fmadd_pd(vAbsHv,ye,_mm256_fmadd_pd(aYv,vHe,_mm256_mul_pd(vHe,ye))),
+                _mm256_fmadd_pd(v4Eps,aProd,v4Tiny));
+            const __m256d err=_mm256_fmadd_pd(eNum,vInvArea,_mm256_fmadd_pd(vEps,aVal,vExtraTail));
+            const __m256d clamped=_mm256_min_pd(_mm256_max_pd(val,vZero),vOne);
+            const __m256d clampGap=_mm256_andnot_pd(signMask,_mm256_sub_pd(val,clamped));
+            const __m256d scaled=_mm256_fmadd_pd(_mm256_add_pd(err,clampGap),vBScale,vBPad);
+            const __m256d bound=_mm256_castsi256_pd(_mm256_add_epi64(_mm256_castpd_si256(scaled),vOneI));
+            const __m256d okB=_mm256_cmp_pd(bound,vBudget,_CMP_LE_OQ);
+            const __m256d okV=_mm256_cmp_pd(val,val,_CMP_EQ_OQ);
+            if(_mm256_movemask_pd(_mm256_and_pd(okB,okV))!=0xF)return false;
+            vAcc=_mm256_fmadd_pd(clamped,_mm256_loadu_pd(wPtr+i),vAcc);
+            vMaxErr=_mm256_max_pd(vMaxErr,bound);
+        }
+        alignas(32) double tmpA[4],tmpE[4];
+        _mm256_store_pd(tmpA,vAcc);_mm256_store_pd(tmpE,vMaxErr);
+        double localAcc=(tmpA[0]+tmpA[1])+(tmpA[2]+tmpA[3]);
+        double localErr=std::max({tmpE[0],tmpE[1],tmpE[2],tmpE[3]});
+        const double normalizer=signature.pixelPitchRad*signature.pixelPitchRad;
+        for(;i<rowCount;++i) {
+            const double yv=yvP[i],ye=yeP[i];
+            const double val=hv*yv/normalizer;
+            const double err=(absHvS*ye+std::abs(yv)*he+he*ye+4.0*depsilon*std::abs(hv*yv)+4.0*dtiny)*invAreaHiD+extraTailD+depsilon*std::abs(val);
+            const double clamped=std::clamp(val,0.0,1.0);
+            const double bound=upperPositiveD<64>(err+std::abs(val-clamped));
+            if(!std::isfinite(val)||!std::isfinite(bound)||bound>fieldBudget)return false;
+            localAcc+=clamped*wPtr[i];
+            if(bound>localErr)localErr=bound;
+        }
+        dotAcc+=localAcc;
+        if(localErr>maxErrorOut)maxErrorOut=localErr;
+        return true;
+    }
 #endif
 
     bool sumV5(unsigned row,unsigned col,unsigned degree,
         const std::array<Mid,8>& mass,Mid lower,double& outField,double& outError) const noexcept {
         const auto& column=columns[col];
-        const auto& coeffs=column.coefficients[row];
+        const auto& slab=*column.slab;
         double numerator=0,absolute=0,error=0;
         {
-            const double c0v=coeffs[0].value-lower.value;
-            const double c0e=(coeffs[0].error+lower.error+
-                depsilon*(std::abs(coeffs[0].value)+std::abs(lower.value))+dtiny)*(1.0+32.0*depsilon);
+            const Mid c0=column.coeffAt(row,0u);
+            const double c0v=c0.value-lower.value;
+            const double c0e=(c0.error+lower.error+
+                depsilon*(std::abs(c0.value)+std::abs(lower.value))+dtiny)*(1.0+32.0*depsilon);
             const double prod=c0v*mass[0].value;
             numerator+=prod;
             absolute+=std::abs(prod);
             error+=std::abs(c0v)*mass[0].error+std::abs(mass[0].value)*c0e+c0e*mass[0].error;
         }
         for(unsigned n=1;n<=degree;++n) {
-            const double cv=coeffs[n].value,ce=coeffs[n].error;
+            const Mid cn=column.coeffAt(row,n);
+            const double cv=cn.value,ce=cn.error;
             const double mv=mass[n].value,me=mass[n].error;
             const double prod=cv*mv;
             numerator+=prod;
@@ -1526,7 +3112,7 @@ struct Bank::Impl {
         const double normalizer=signature.pixelPitchRad*signature.pixelPitchRad;
         const double value=numerator/normalizer;
         const double totalErr=error*invAreaHiD+depsilon*std::abs(value)+dtiny+
-            (degree==3?column.remainder4[row]:column.remainder8[row])+extraTailD;
+            (degree==3?slab.remainder4[row]:column.remainder8[row])+extraTailD;
         const double clamped=std::clamp(value,0.0,1.0);
         const double bound=degree==3?upperPositiveD<256>(totalErr+std::abs(value-clamped)):
             upperPositiveD<384>(totalErr+std::abs(value-clamped));
@@ -1564,7 +3150,7 @@ struct Bank::Impl {
         bool horizon=false;
         for(unsigned idx=0;idx<pieceCount;++idx)if(pieces[idx].ground) {
             std::array<Mid,8> mass{};
-            if(!fastMomentsMidV5(pieces[idx].domain.lo,pieces[idx].domain.hi,column.pixelLow,column.pixelHigh,signature.psfSigmaRad,column.anchor,0,edgeCache,mass,work))
+            if(!fastMomentsMidV5(pieces[idx].domain.lo,pieces[idx].domain.hi,column.pixelLow,column.pixelHigh,signature.psfSigmaRad,column.anchor,0,edgeCache,mass,work,&column.domPrims))
                 return false;
             groundBall=groundBall+Ball(mass[0].value,mass[0].error);
         } else horizon=true;
@@ -1580,20 +3166,31 @@ struct Bank::Impl {
             const I wedge=(I(strip.hi)-I(strip.lo))*distance/area;
             if(!wedge.valid())return false;
             std::array<Mid,8> mass{};
-            if(!fastMomentsMidV5(strip.lo,strip.hi,column.pixelLow,column.pixelHigh,signature.psfSigmaRad,column.anchor,0,nullptr,mass,work))
+            if(!fastMomentsMidV5(strip.lo,strip.hi,column.pixelLow,column.pixelHigh,signature.psfSigmaRad,column.anchor,0,nullptr,mass,work,&column.domPrims))
                 return false;
             const Ball massBall(mass[0].value,mass[0].error);
             const double wedgeHi=nextUpPositiveD(static_cast<double>(wedge.hi));
             const Ball atBall=ball(I(at));
-            const double sigmaD=signature.psfSigmaRad;
+            const double atD=atBall.value;
+            const double sigmaD=signature.psfSigmaRad,pitchD=signature.pixelPitchRad;
+            const double gap12=12.0*sigmaD*(1.0+64.0*depsilon)+atBall.radius;
+            const double q12Hi=fromBits(table::q12.high),d12Hi=fromBits(table::density12.high);
+            const double vertFarErr=upperPositiveD<64>(sigmaD*(2.0*d12Hi+24.0*q12Hi+2.0*pitchD*q12Hi/sigmaD)+pitchD*64.0*depsilon);
             bool hasPrev=false;double prevHigh=0;Ball prevPrim;
             for(unsigned r=0;r<activeRowCount;++r) {
                 const unsigned row=activeRows[r];
-                const double rowLow=(row-.5*signature.height)*signature.pixelPitchRad,rowHigh=rowLow+signature.pixelPitchRad;
-                const Ball pa=(hasPrev&&rowLow==prevHigh)?prevPrim:fastGaussianPrimitive(divPosExact(atBall-Ball(rowLow),sigmaD),work);
-                const Ball pb=fastGaussianPrimitive(divPosExact(atBall-Ball(rowHigh),sigmaD),work);
-                hasPrev=true;prevHigh=rowHigh;prevPrim=pb;
-                const Mid vertMid=clampBallToMid(mulPosExact(pa-pb,sigmaD),0.0,signature.pixelPitchRad);
+                const double rowLow=(row-.5*signature.height)*pitchD,rowHigh=rowLow+pitchD;
+                Mid vertMid{};
+                if(rowHigh<=atD-gap12) {
+                    vertMid={pitchD,vertFarErr};hasPrev=false;
+                } else if(rowLow>=atD+gap12) {
+                    vertMid={0.0,vertFarErr};hasPrev=false;
+                } else {
+                    const Ball pa=(hasPrev&&rowLow==prevHigh)?prevPrim:fastGaussianPrimitive(divPosExact(atBall-Ball(rowLow),sigmaD),work);
+                    const Ball pb=fastGaussianPrimitive(divPosExact(atBall-Ball(rowHigh),sigmaD),work);
+                    hasPrev=true;prevHigh=rowHigh;prevPrim=pb;
+                    vertMid=clampBallToMid(mulPosExact(pa-pb,sigmaD),0.0,pitchD);
+                }
                 if(!std::isfinite(vertMid.error))return false;
                 Ball value=massBall*(Ball(vertMid.value,vertMid.error)-Ball(lower[row].value,lower[row].error))/areaBall;
                 value.radius=radiusUpper(value.radius+wedgeHi);
@@ -1604,7 +3201,7 @@ struct Bank::Impl {
             std::array<Ball,8> accum{};
             if(horizon)for(unsigned idx=0;idx<pieceCount;++idx)if(!pieces[idx].ground) {
                 std::array<Mid,8> mass{};
-                if(!fastMomentsMidV5(pieces[idx].domain.lo,pieces[idx].domain.hi,column.pixelLow,column.pixelHigh,signature.psfSigmaRad,column.anchor,degree,edgeCache,mass,work))
+                if(!fastMomentsMidV5(pieces[idx].domain.lo,pieces[idx].domain.hi,column.pixelLow,column.pixelHigh,signature.psfSigmaRad,column.anchor,degree,edgeCache,mass,work,&column.domPrims))
                     return false;
                 for(unsigned n=0;n<=degree;++n)accum[n]=accum[n]+Ball(mass[n].value,mass[n].error);
             }
@@ -1649,12 +3246,13 @@ struct Bank::Impl {
     std::optional<std::pair<double,double>> sum(unsigned row,unsigned col,unsigned degree,
         const std::array<I,8>& integral,Mid lower,const std::array<Mid,8>* stored=nullptr) const {
         const auto& column=columns[col];
+        const auto& slab=*column.slab;
         std::array<Mid,8> mass{};
         if(stored)mass=*stored;
         else for(unsigned n=0;n<=degree;++n){mass[n]=midpoint<fastPadding>(integral[n]);if(!std::isfinite(mass[n].error))return std::nullopt;}
         double numerator=0;L absolute=0,error=0;
         for(unsigned n=0;n<=degree;++n){
-            auto coefficient=column.coefficients[row][n];
+            auto coefficient=column.coeffAt(row,n);
             if(n==0){
                 const double difference=coefficient.value-lower.value;
                 coefficient.error=upperPositive<fastPadding>(static_cast<L>(coefficient.error)+lower.error+
@@ -1672,7 +3270,7 @@ struct Bank::Impl {
         const double normalizer=signature.pixelPitchRad*signature.pixelPitchRad;
         const double value=numerator/normalizer;
         error=error/area.lo+depsilon*std::abs(static_cast<L>(value))+dtiny+
-            (degree==3?column.remainder4[row]:column.remainder8[row])+extraTail;
+            (degree==3?slab.remainder4[row]:column.remainder8[row])+extraTail;
         return finish<fastPadding>(value,upperPositive<fastPadding>(error,32*(degree+1)+64));
     }
 
@@ -1839,10 +3437,19 @@ struct Bank::Impl {
                 if(regTop<=range.lo)mask=Column::Mask::Ground;
                 else if(regBottom>=range.hi)mask=Column::Mask::Sky;
                 else if(!(regBottom<range.lo&&regTop>range.hi)) {
-                    prepareEdges();
                     bool resolvedTopology=false;
+                    {
+                        double mvtLo=0.0,mvtHi=0.0;
+                        if(column.mvtHorizonBounds(x0,x1,mvtLo,mvtHi)) {
+                            if(regTop<=static_cast<L>(mvtLo)){mask=Column::Mask::Ground;resolvedTopology=true;}
+                            else if(regBottom>=static_cast<L>(mvtHi)){mask=Column::Mask::Sky;resolvedTopology=true;}
+                            else if(regBottom<static_cast<L>(mvtLo)&&regTop>static_cast<L>(mvtHi)){resolvedTopology=true;}
+                        }
+                    }
                     std::array<I,4> colStrips{};unsigned colStripCount=0;
-                    if(edgesValid) {
+                    if(!resolvedTopology) {
+                        prepareEdges();
+                        if(edgesValid) {
                         for(unsigned idx=0;idx<regionStripCount;++idx) {
                             if(regionStrips[idx].hi>x0&&regionStrips[idx].lo<x1)
                                 colStrips[colStripCount++]=intersect(regionStrips[idx],x0,x1);
@@ -1855,6 +3462,7 @@ struct Bank::Impl {
                                 else if(below.lo>geometry.h.hi){mask=Column::Mask::Sky;resolvedTopology=true;}
                                 else if(below.hi<geometry.h.lo&&above.lo>geometry.h.hi){resolvedTopology=true;}
                             }
+                        }
                         }
                     }
                     if(!resolvedTopology&&colStripCount==0) {
@@ -1901,7 +3509,7 @@ struct Bank::Impl {
                     horizontal=column.uncutMass0;
                 } else {
                     std::array<Mid,8> integral{};
-                    if(!fastMomentsMidV5(x0,x1,column.pixelLow,column.pixelHigh,p.psfSigmaRad,column.anchor,0,&edgeCache,integral,work))
+                    if(!fastMomentsMidV5(x0,x1,column.pixelLow,column.pixelHigh,p.psfSigmaRad,column.anchor,0,&edgeCache,integral,work,work?nullptr:&column.domPrims))
                         return refuse(Refusal::Moment);
                     horizontal=integral[0];
                 }
@@ -1928,20 +3536,23 @@ struct Bank::Impl {
             }
             const auto evaluateDegree=[&](unsigned degree)->bool {
                 if(uncutColumn&&(degree==3?column.uncut3Valid:column.uncut7Valid)) {
-                    const auto& preVec=degree==3?column.uncutHoriz3:column.uncutHoriz7;
-                    const auto& remVec=degree==3?column.remainder4:column.remainder8;
+                    const auto& slab=*column.slab;
+                    const Column::PreHoriz* preVec7=degree==3?nullptr:column.uncutHoriz7.data();
+                    const double* remVec=degree==3?slab.remainder4:column.remainder8.data();
                     const Mid m0=degree==3?column.uncutMass3[0]:column.uncutMass7[0];
                     const double m0v=m0.value,m0e=m0.error,absM0=std::abs(m0v);
                     const double operations=2.0*static_cast<double>(degree+2)+4.0;
                     const double gamma=operations*depsilon/(1.0-operations*depsilon);
                     for(unsigned r=0;r<activeRowCount;++r) {
                         const unsigned row=activeRows[r];
-                        const auto& pre=preVec[row];
+                        const double pv=degree==3?slab.uncutVal3[row]:preVec7[row].value;
+                        const double pa=degree==3?slab.uncutAbs3[row]:preVec7[row].absSum;
+                        const double pe=degree==3?slab.uncutErr3[row]:preVec7[row].errSum;
                         const double lv=lower[row].value,le=lower[row].error;
                         const double subProd=lv*m0v;
-                        const double numerator=pre.value-subProd;
-                        const double absolute=pre.absSum+std::abs(subProd);
-                        const double error=pre.errSum+std::abs(lv)*m0e+absM0*le+le*m0e+gamma*absolute+operations*dtiny;
+                        const double numerator=pv-subProd;
+                        const double absolute=pa+std::abs(subProd);
+                        const double error=pe+std::abs(lv)*m0e+absM0*le+le*m0e+gamma*absolute+operations*dtiny;
                         const double value=numerator/normalizer;
                         const double totalErr=error*invAreaHiD+depsilon*std::abs(value)+dtiny+remVec[row]+extraTailD;
                         const double clamped=std::clamp(value,0.0,1.0);
@@ -1952,10 +3563,10 @@ struct Bank::Impl {
                     }
                 } else {
                     std::array<Mid,8> stored{};
-                    if(!fastMomentsMidV5(x0,x1,column.pixelLow,column.pixelHigh,p.psfSigmaRad,column.anchor,degree,&edgeCache,stored,work))
+                    if(!fastMomentsMidV5(x0,x1,column.pixelLow,column.pixelHigh,p.psfSigmaRad,column.anchor,degree,&edgeCache,stored,work,work?nullptr:&column.domPrims))
                         return false;
 #if FSIM_CONIC_HAS_AVX2
-                    if(degree==3u&&useAvx2Sum&&!column.c0v.empty()) {
+                    if(degree==3u&&useAvx2Sum&&column.deg3SoaReady) {
                         if(!sumV5Batch3Avx2(col,activeRow0,activeRowCount,stored,lowerV.data(),lowerE.data(),colField.data(),colError.data()))
                             return false;
                     } else
@@ -2166,10 +3777,19 @@ struct Bank::Impl {
                 if(regTop<=range.lo)mask=Column::Mask::Ground;
                 else if(regBottom>=range.hi)mask=Column::Mask::Sky;
                 else if(!(regBottom<range.lo&&regTop>range.hi)) {
-                    prepareEdges();
                     bool resolvedTopology=false;
+                    {
+                        double mvtLo=0.0,mvtHi=0.0;
+                        if(column.mvtHorizonBounds(x0,x1,mvtLo,mvtHi)) {
+                            if(regTop<=static_cast<L>(mvtLo)){mask=Column::Mask::Ground;resolvedTopology=true;}
+                            else if(regBottom>=static_cast<L>(mvtHi)){mask=Column::Mask::Sky;resolvedTopology=true;}
+                            else if(regBottom<static_cast<L>(mvtLo)&&regTop>static_cast<L>(mvtHi)){resolvedTopology=true;}
+                        }
+                    }
                     std::array<I,4> colStrips{};unsigned colStripCount=0;
-                    if(edgesValid) {
+                    if(!resolvedTopology) {
+                        prepareEdges();
+                        if(edgesValid) {
                         for(unsigned idx=0;idx<regionStripCount;++idx) {
                             if(regionStrips[idx].hi>x0&&regionStrips[idx].lo<x1)
                                 colStrips[colStripCount++]=intersect(regionStrips[idx],x0,x1);
@@ -2182,6 +3802,7 @@ struct Bank::Impl {
                                 else if(below.lo>geometry.h.hi){mask=Column::Mask::Sky;resolvedTopology=true;}
                                 else if(below.hi<geometry.h.lo&&above.lo>geometry.h.hi){resolvedTopology=true;}
                             }
+                        }
                         }
                     }
                     if(!resolvedTopology&&colStripCount==0) {
@@ -2229,7 +3850,7 @@ struct Bank::Impl {
                     horizontal={pre.mass0[cIdx].value,pre.mass0[cIdx].error};
                 } else {
                     std::array<Mid,8> integral{};
-                    if(!fastMomentsMidV5(x0,x1,column.pixelLow,column.pixelHigh,p.psfSigmaRad,column.anchor,0,&edgeCache,integral,nullptr))
+                    if(!fastMomentsMidV5(x0,x1,column.pixelLow,column.pixelHigh,p.psfSigmaRad,column.anchor,0,&edgeCache,integral,nullptr,&column.domPrims))
                         return false;
                     horizontal=integral[0];
                 }
@@ -2253,20 +3874,23 @@ struct Bank::Impl {
             }
             const auto evaluateDegree=[&](unsigned degree)->bool {
                 if(uncutColumn&&(degree==3?column.uncut3Valid:column.uncut7Valid)) {
-                    const auto& preVec=degree==3?column.uncutHoriz3:column.uncutHoriz7;
-                    const auto& remVec=degree==3?column.remainder4:column.remainder8;
+                    const auto& slab=*column.slab;
+                    const Column::PreHoriz* preVec7=degree==3?nullptr:column.uncutHoriz7.data();
+                    const double* remVec=degree==3?slab.remainder4:column.remainder8.data();
                     const Mid m0=degree==3?column.uncutMass3[0]:column.uncutMass7[0];
                     const double m0v=m0.value,m0e=m0.error,absM0=std::abs(m0v);
                     const double operations=2.0*static_cast<double>(degree+2)+4.0;
                     const double gamma=operations*depsilon/(1.0-operations*depsilon);
                     for(unsigned r=0;r<activeRowCount;++r) {
                         const unsigned row=activeRows[r];
-                        const auto& preH=preVec[row];
+                        const double pv=degree==3?slab.uncutVal3[row]:preVec7[row].value;
+                        const double pa=degree==3?slab.uncutAbs3[row]:preVec7[row].absSum;
+                        const double pe=degree==3?slab.uncutErr3[row]:preVec7[row].errSum;
                         const double lv=lowerPtr[row].value,le=lowerPtr[row].error;
                         const double subProd=lv*m0v;
-                        const double numerator=preH.value-subProd;
-                        const double absolute=preH.absSum+std::abs(subProd);
-                        const double error=preH.errSum+std::abs(lv)*m0e+absM0*le+le*m0e+gamma*absolute+operations*dtiny;
+                        const double numerator=pv-subProd;
+                        const double absolute=pa+std::abs(subProd);
+                        const double error=pe+std::abs(lv)*m0e+absM0*le+le*m0e+gamma*absolute+operations*dtiny;
                         const double value=numerator/normalizer;
                         const double totalErr=error*invAreaHiD+depsilon*std::abs(value)+dtiny+remVec[row]+extraTailD;
                         const double clamped=std::clamp(value,0.0,1.0);
@@ -2279,11 +3903,11 @@ struct Bank::Impl {
                     std::array<Mid,8> stored{};
                     if(degree==3u&&pre.mass3Ok[cIdx]) {
                         for(unsigned n=0;n<4u;++n)stored[n]={pre.mass3[cIdx][n].value,pre.mass3[cIdx][n].error};
-                    } else if(!fastMomentsMidV5(x0,x1,column.pixelLow,column.pixelHigh,p.psfSigmaRad,column.anchor,degree,&edgeCache,stored,nullptr)) {
+                    } else if(!fastMomentsMidV5(x0,x1,column.pixelLow,column.pixelHigh,p.psfSigmaRad,column.anchor,degree,&edgeCache,stored,nullptr,&column.domPrims)) {
                         return false;
                     }
 #if FSIM_CONIC_HAS_AVX2
-                    if(degree==3u&&useAvx2Sum&&!column.c0v.empty()) {
+                    if(degree==3u&&useAvx2Sum&&column.deg3SoaReady) {
                         if(!sumV5Batch3Avx2(col,activeRow0,activeRowCount,stored,lowerV,lowerE,colField.data(),colError.data()))
                             return false;
                     } else
@@ -2311,6 +3935,3071 @@ struct Bank::Impl {
         }
         return true;
     }
+
+    bool evaluateFastContractCoreV5(const std::array<double,4>& region,
+        const ColumnWeightsViewV5& weights,double& outDot,double& outMaxError) const {
+        if(!arithmeticAvailable()||activeGaussianCacheV5)return false;
+        const auto& p=signature;
+        if(weights.width!=p.width||weights.height!=p.height||
+           !weights.weights||!weights.colOffsets||!weights.rowBegin||!weights.rowEnd)return false;
+        if(!std::all_of(region.begin(),region.end(),[](double x){return std::isfinite(x)&&std::abs(x)<=1.55;})||
+           !(region[1]>region[0])||!(region[3]>region[2]))return false;
+        const L regLeft=std::max(left,static_cast<L>(region[0])),regRight=std::min(right,static_cast<L>(region[1]));
+        const L regBottom=std::max(bottom,static_cast<L>(region[2])),regTop=std::min(top,static_cast<L>(region[3]));
+        double maxErr=upperPositiveD<32>(extraTailD);
+        outDot=0.0;outMaxError=maxErr;
+        if(!(regRight>regLeft&&regTop>regBottom))return true;
+
+        const double sigmaD=p.psfSigmaRad,pitchD=p.pixelPitchRad;
+        const double q12Hi=fromBits(table::q12.high);
+        const double d12Hi=fromBits(table::density12.high);
+        const double gap12=12.0*sigmaD*(1.0+16.0*depsilon);
+        const double regSpanHi=nextUpPositiveD(static_cast<double>(up(regTop-regBottom)));
+        const double tail12Hi=(regSpanHi*q12Hi/pitchD)*(1.0+32.0*depsilon);
+        const bool omitAt12=std::isfinite(tail12Hi)&&tail12Hi<=5e-19;
+        const double omitted12Err=omitAt12?upperPositiveD<32>(tail12Hi+extraTailD):-1.0;
+        if(omitAt12&&(!std::isfinite(omitted12Err)||omitted12Err>fieldBudget))return false;
+
+        const double regLeftD=static_cast<double>(regLeft),regRightD=static_cast<double>(regRight);
+        const double regBottomD=static_cast<double>(regBottom),regTopD=static_cast<double>(regTop);
+        const double margin9=9.0*sigmaD;
+        const int cLoInt=static_cast<int>(std::floor((regLeftD-margin9)/pitchD+0.5*p.width))-1;
+        const int cHiInt=static_cast<int>(std::ceil((regRightD+margin9)/pitchD+0.5*p.width))+1;
+        unsigned colLo=static_cast<unsigned>(std::clamp(cLoInt,0,static_cast<int>(p.width)));
+        unsigned colHi=static_cast<unsigned>(std::clamp(cHiInt,0,static_cast<int>(p.width)));
+        unsigned wMinRow=p.height,wMaxRow=0u,effColLo=colHi,effColHi=colLo;
+        for(unsigned col=colLo;col<colHi;++col) {
+            const unsigned r0=weights.rowBegin[col],r1=weights.rowEnd[col];
+            if(r0>=r1)continue;
+            if(col<effColLo)effColLo=col;
+            effColHi=col+1u;
+            if(r0<wMinRow)wMinRow=r0;
+            if(r1>wMaxRow)wMaxRow=r1;
+        }
+        if(effColLo>=effColHi||wMinRow>=wMaxRow){outMaxError=maxErr;return true;}
+        colLo=effColLo;colHi=effColHi;
+
+        unsigned activeRow0=0u,activeRowEnd=p.height;
+        if(omitAt12) {
+            const int bRow=static_cast<int>(std::floor((regBottomD-gap12)/pitchD+0.5*p.height))-1;
+            const int eRow=static_cast<int>(std::ceil((regTopD+gap12)/pitchD+0.5*p.height))+1;
+            activeRow0=static_cast<unsigned>(std::clamp(bRow,0,static_cast<int>(p.height)));
+            activeRowEnd=static_cast<unsigned>(std::clamp(eRow,0,static_cast<int>(p.height)));
+            while(activeRow0<activeRowEnd) {
+                const double high=(static_cast<double>(activeRow0)-0.5*p.height+1.0)*pitchD;
+                if(regBottomD-high>=gap12)++activeRow0;else break;
+            }
+            while(activeRowEnd>activeRow0) {
+                const double low=(static_cast<double>(activeRowEnd-1u)-0.5*p.height)*pitchD;
+                if(low-regTopD>=gap12)--activeRowEnd;else break;
+            }
+            if(activeRow0>0u||activeRowEnd<p.height) {
+                if(omitted12Err>maxErr)maxErr=omitted12Err;
+            }
+        }
+        activeRow0=std::max(activeRow0,wMinRow);
+        activeRowEnd=std::min(activeRowEnd,wMaxRow);
+        if(activeRow0>=activeRowEnd){outMaxError=maxErr;return true;}
+
+        const double lowerZeroErr=upperPositiveD<32>(sigmaD*d12Hi+dtiny);
+        const double lowerPitchErr=upperPositiveD<32>(sigmaD*d12Hi+4.0*depsilon*pitchD+dtiny);
+        const bool lowerZeroCertified=std::isfinite(lowerZeroErr)&&lowerZeroErr<=1e-18;
+
+        alignas(32) double lowerV[128],lowerE[128];
+        Mid lowerMid[128];
+        Ball botBallRow[128];
+        const Ball bottomBall=ballFromL(regBottom);
+        unsigned botActiveEnd=activeRow0;
+        bool hasPrevBot=false;double prevBotHigh=0.0;Ball prevBotPrim;
+        for(unsigned row=activeRow0;row<activeRowEnd;++row) {
+            const double low=(static_cast<double>(row)-0.5*p.height)*pitchD,high=low+pitchD;
+            if(high<=regBottomD-gap12) {
+                lowerV[row]=pitchD;lowerE[row]=lowerPitchErr;
+                lowerMid[row]={pitchD,lowerPitchErr};
+                botBallRow[row]={pitchD,lowerPitchErr};
+                botActiveEnd=row+1u;
+                hasPrevBot=false;
+            } else if(low>=regBottomD+gap12) {
+                lowerV[row]=0.0;lowerE[row]=lowerZeroErr;
+                lowerMid[row]={0.0,lowerZeroErr};
+                botBallRow[row]={0.0,lowerZeroErr};
+                hasPrevBot=false;
+            } else {
+                const Ball botA=(hasPrevBot&&low==prevBotHigh)
+                    ?prevBotPrim:fastGaussianPrimitive(divPosExact(bottomBall-Ball(low),sigmaD),nullptr);
+                const Ball botB=fastGaussianPrimitive(divPosExact(bottomBall-Ball(high),sigmaD),nullptr);
+                hasPrevBot=true;prevBotHigh=high;prevBotPrim=botB;
+                const Ball aBall=mulPosExact(botA-botB,sigmaD);
+                botBallRow[row]=aBall;
+                const Mid lm=clampBallToMid(aBall,0.0,pitchD);
+                if(!std::isfinite(lm.error))return false;
+                lowerMid[row]=lm;lowerV[row]=lm.value;lowerE[row]=lm.error;
+                botActiveEnd=row+1u;
+            }
+        }
+
+        // Compute height[row] (regTop) lazily only if a Ground or clipped column occurs.
+        bool heightReady=false;
+        Mid heightMid[128];
+        alignas(32) double heightV[128],heightE[128];
+        const auto ensureHeight=[&]() -> bool {
+            if(heightReady)return true;
+            const Ball topBall=ballFromL(regTop);
+            bool hasPrevTop=false;double prevTopHigh=0.0;Ball prevTopPrim;
+            for(unsigned row=activeRow0;row<activeRowEnd;++row) {
+                const double low=(static_cast<double>(row)-0.5*p.height)*pitchD,high=low+pitchD;
+                Ball bBall;
+                if(high<=regTopD-gap12) {
+                    bBall={pitchD,lowerPitchErr};hasPrevTop=false;
+                } else if(low>=regTopD+gap12) {
+                    bBall={0.0,lowerZeroErr};hasPrevTop=false;
+                } else {
+                    const Ball topA=(hasPrevTop&&low==prevTopHigh)
+                        ?prevTopPrim:fastGaussianPrimitive(divPosExact(topBall-Ball(low),sigmaD),nullptr);
+                    const Ball topB=fastGaussianPrimitive(divPosExact(topBall-Ball(high),sigmaD),nullptr);
+                    hasPrevTop=true;prevTopHigh=high;prevTopPrim=topB;
+                    bBall=mulPosExact(topA-topB,sigmaD);
+                }
+                const Mid hm=clampBallToMid(bBall-botBallRow[row],0.0,pitchD);
+                if(!std::isfinite(hm.error))return false;
+                heightMid[row]=hm;heightV[row]=hm.value;heightE[row]=hm.error;
+            }
+            heightReady=true;
+            return true;
+        };
+
+        bool edgesPrepared=false,edgesValid=false;
+        I tanBottom,tanTop;
+        std::array<I,4> regionStrips{};unsigned regionStripCount=0;
+        const auto prepareEdges=[&]() {
+            if(edgesPrepared)return;
+            edgesPrepared=true;
+            tanBottom=tanPointV5(regBottom);tanTop=tanPointV5(regTop);
+            if(!tanBottom.valid()||!tanTop.valid())return;
+            std::array<I,4> roots{};unsigned rootCount=0;
+            if(!clippedRootsV5(tanBottom,regLeft,regRight,roots,rootCount)||
+               !clippedRootsV5(tanTop,regLeft,regRight,roots,rootCount))return;
+            for(unsigned i=1;i<rootCount;++i)for(unsigned j=i;j>0&&roots[j].lo<roots[j-1].lo;--j)std::swap(roots[j],roots[j-1]);
+            regionStripCount=0;
+            for(unsigned idx=0;idx<rootCount;++idx) {
+                if(regionStripCount>0&&roots[idx].lo<=regionStrips[regionStripCount-1].hi)
+                    regionStrips[regionStripCount-1].hi=std::max(regionStrips[regionStripCount-1].hi,roots[idx].hi);
+                else regionStrips[regionStripCount++]=roots[idx];
+            }
+            edgesValid=true;
+        };
+
+        const bool useAvx2=conicHasAvx2Fma();
+        const double normalizer=pitchD*pitchD;
+        double dotAcc=0.0;
+        double colField[128],colError[128];
+        unsigned clipRowList[128];
+        ColumnEdgeCacheV5 edgeCache;
+
+        for(unsigned col=colLo;col<colHi;++col) {
+            const unsigned wR0=weights.rowBegin[col],wR1=weights.rowEnd[col];
+            if(wR0>=wR1)continue;
+            const unsigned rBegin=std::max(activeRow0,wR0),rEnd=std::min(activeRowEnd,wR1);
+            if(rBegin>=rEnd)continue;
+            auto& column=columns[col];
+            const double x0D=std::max(regLeftD,column.xDomLoD),x1D=std::min(regRightD,column.xDomHiD);
+            if(!(x1D>x0D))continue;
+            const L x0=static_cast<L>(x0D),x1=static_cast<L>(x1D);
+            if(!ensure(col,3,nullptr))return false;
+            auto mask=column.mask;
+            const double* colWBase=weights.weights+weights.colOffsets[col];
+            if(mask==Column::Mask::Horizon) {
+                if(regTopD<=column.horLoD)mask=Column::Mask::Ground;
+                else if(regBottomD>=column.horHiD)mask=Column::Mask::Sky;
+                else if(!(regBottomD<column.horLoD&&regTopD>column.horHiD)) {
+                    bool resolvedTopology=false;
+                    {
+                        double mvtLo=0.0,mvtHi=0.0;
+                        if(column.mvtHorizonBoundsD(x0D,x1D,mvtLo,mvtHi)) {
+                            if(regTopD<=mvtLo){mask=Column::Mask::Ground;resolvedTopology=true;}
+                            else if(regBottomD>=mvtHi){mask=Column::Mask::Sky;resolvedTopology=true;}
+                            else if(regBottomD<mvtLo&&regTopD>mvtHi){resolvedTopology=true;}
+                        }
+                    }
+                    if(!resolvedTopology&&!(x0D==column.xDomLoD&&x1D==column.xDomHiD)) {
+                        const Ball locB=geomBall.horizon0Ball(ballFromBoundsD(x0D,x1D));
+                        if(locB.valid()) {
+                            const double locLo=ballLoD(locB),locHi=ballHiD(locB);
+                            if(regTopD<=locLo){mask=Column::Mask::Ground;resolvedTopology=true;}
+                            else if(regBottomD>=locHi){mask=Column::Mask::Sky;resolvedTopology=true;}
+                            else if(regBottomD<locLo&&regTopD>locHi){resolvedTopology=true;}
+                        }
+                    }
+                    std::array<I,4> colStrips{};unsigned colStripCount=0;
+                    if(!resolvedTopology) {
+                        prepareEdges();
+                        if(edgesValid) {
+                        for(unsigned idx=0;idx<regionStripCount;++idx) {
+                            if(regionStrips[idx].hi>x0&&regionStrips[idx].lo<x1)
+                                colStrips[colStripCount++]=intersect(regionStrips[idx],x0,x1);
+                        }
+                        if(colStripCount==0) {
+                            const I xm=tanPointV5(.5L*x0+.5L*x1);
+                            const I below=geometry.level(xm,tanBottom),above=geometry.level(xm,tanTop);
+                            if(below.valid()&&above.valid()) {
+                                if(above.hi<geometry.h.lo){mask=Column::Mask::Ground;resolvedTopology=true;}
+                                else if(below.lo>geometry.h.hi){mask=Column::Mask::Sky;resolvedTopology=true;}
+                                else if(below.hi<geometry.h.lo&&above.lo>geometry.h.hi){resolvedTopology=true;}
+                            }
+                        }
+                        }
+                    }
+                    if(!resolvedTopology&&colStripCount==0) {
+                        const I local=geometry.horizon0V5(I(x0,x1));
+                        if(!local.valid())return false;
+                        if(regTop<=local.lo){mask=Column::Mask::Ground;resolvedTopology=true;}
+                        else if(regBottom>=local.hi){mask=Column::Mask::Sky;resolvedTopology=true;}
+                        else if(regBottom<local.lo&&regTop>local.hi){resolvedTopology=true;}
+                        else if(!edgesValid) {
+                            if(!tanBottom.valid()||!tanTop.valid())return false;
+                            std::array<I,4> roots{};unsigned rootCount=0;
+                            if(!clippedRootsV5(tanBottom,x0,x1,roots,rootCount)||
+                               !clippedRootsV5(tanTop,x0,x1,roots,rootCount))return false;
+                            for(unsigned i=1;i<rootCount;++i)for(unsigned j=i;j>0&&roots[j].lo<roots[j-1].lo;--j)std::swap(roots[j],roots[j-1]);
+                            for(unsigned idx=0;idx<rootCount;++idx) {
+                                if(colStripCount>0&&roots[idx].lo<=colStrips[colStripCount-1].hi)
+                                    colStrips[colStripCount-1].hi=std::max(colStrips[colStripCount-1].hi,roots[idx].hi);
+                                else colStrips[colStripCount++]=roots[idx];
+                            }
+                        }
+                    }
+                    if(!resolvedTopology) {
+                        if(!ensureHeight())return false;
+                        const unsigned nClip=rEnd-rBegin;
+                        for(unsigned r=0;r<nClip;++r)clipRowList[r]=rBegin+r;
+                        if(!clippedFastColumnV5(col,x0,x1,regBottom,regTop,tanBottom,tanTop,colStrips,colStripCount,
+                            clipRowList,nClip,lowerMid,heightMid,colField,colError,&edgeCache,nullptr))
+                            return false;
+                        const double* wPtr=colWBase+(rBegin-wR0);
+                        for(unsigned r=0;r<nClip;++r) {
+                            const unsigned row=rBegin+r;
+                            dotAcc+=colField[row]*wPtr[r];
+                            if(colError[row]>maxErr)maxErr=colError[row];
+                        }
+                        continue;
+                    }
+                }
+            }
+            if(mask==Column::Mask::Sky)continue;
+            const bool uncutColumn=(x0D==column.xDomLoD&&x1D==column.xDomHiD);
+            if(mask==Column::Mask::Ground) {
+                if(!ensureHeight())return false;
+                Mid horizontal{};
+                if(uncutColumn&&column.uncut0Valid) {
+                    horizontal=column.uncutMass0;
+                } else {
+                    std::array<Mid,8> integral{};
+                    if(!fastMomentsMidUncachedV5(x0,x1,column.pixelLow,column.pixelHigh,sigmaD,column.anchor,0,&edgeCache,integral,nullptr,&column.domPrims))
+                        return false;
+                    horizontal=integral[0];
+                }
+                const double* wPtr=colWBase+(rBegin-wR0);
+                const unsigned rCount=rEnd-rBegin;
+#if FSIM_CONIC_HAS_AVX2
+                if(useAvx2) {
+                    if(!groundContractAvx2(horizontal.value,horizontal.error,rBegin,rCount,heightV,heightE,wPtr,dotAcc,maxErr))
+                        return false;
+                } else
+#endif
+                {
+                    const double hv=horizontal.value,he=horizontal.error,absHv=std::abs(hv);
+                    for(unsigned i=0;i<rCount;++i) {
+                        const unsigned row=rBegin+i;
+                        const double yv=heightV[row],ye=heightE[row];
+                        const double value=hv*yv/normalizer;
+                        const double err=(absHv*ye+std::abs(yv)*he+he*ye+4.0*depsilon*std::abs(hv*yv)+4.0*dtiny)*invAreaHiD+extraTailD+depsilon*std::abs(value);
+                        const double clamped=std::clamp(value,0.0,1.0);
+                        const double bound=upperPositiveD<64>(err+std::abs(value-clamped));
+                        if(!std::isfinite(value)||!std::isfinite(bound)||bound>fieldBudget)return false;
+                        dotAcc+=clamped*wPtr[i];
+                        if(bound>maxErr)maxErr=bound;
+                    }
+                }
+                continue;
+            }
+            const auto evaluateDegree=[&](unsigned degree)->bool {
+                if(degree==3u) {
+                    if(uncutColumn&&column.uncut3Valid) {
+                        unsigned effEnd=rEnd;
+                        const Mid m0=column.uncutMass3[0];
+                        if(column.skyZeroOk&&lowerZeroCertified&&effEnd>column.skyRowBegin&&effEnd>botActiveEnd&&
+                           std::abs(m0.value)<=pitchD+1e-6&&m0.error<=1e-6) {
+                            effEnd=std::min(effEnd,std::max(botActiveEnd,column.skyRowBegin));
+                            if(column.skyZeroBound>maxErr)maxErr=column.skyZeroBound;
+                        }
+                        if(rBegin>=effEnd)return true;
+                        const unsigned split=(column.uncutZeroAllOk&&lowerZeroCertified)?std::clamp(botActiveEnd,rBegin,effEnd):effEnd;
+                        if(split>rBegin) {
+                            const unsigned n1=split-rBegin;
+                            const double* wPtr1=colWBase+(rBegin-wR0);
+#if FSIM_CONIC_HAS_AVX2
+                            if(useAvx2&&column.deg3SoaReady) {
+                                if(!uncut3ContractAvx2(col,rBegin,n1,lowerV,lowerE,wPtr1,dotAcc,maxErr))return false;
+                            } else
+#endif
+                            {
+                                const auto& slab=*column.slab;
+                                const double m0v=m0.value,m0e=m0.error,absM0=std::abs(m0v);
+                                constexpr double ops=14.0,gamma=ops*depsilon/(1.0-ops*depsilon);
+                                for(unsigned i=0;i<n1;++i) {
+                                    const unsigned row=rBegin+i;
+                                    const double lv=lowerV[row],le=lowerE[row];
+                                    const double subProd=lv*m0v;
+                                    const double numerator=slab.uncutVal3[row]-subProd;
+                                    const double absolute=slab.uncutAbs3[row]+std::abs(subProd);
+                                    const double error=slab.uncutErr3[row]+std::abs(lv)*m0e+absM0*le+le*m0e+gamma*absolute+ops*dtiny;
+                                    const double value=numerator/normalizer;
+                                    const double totalErr=error*invAreaHiD+depsilon*std::abs(value)+dtiny+slab.remainder4[row]+extraTailD;
+                                    const double clamped=std::clamp(value,0.0,1.0);
+                                    const double bound=upperPositiveD<256>(totalErr+std::abs(value-clamped));
+                                    if(!std::isfinite(value)||!std::isfinite(bound)||bound>fieldBudget)return false;
+                                    dotAcc+=clamped*wPtr1[i];
+                                    if(bound>maxErr)maxErr=bound;
+                                }
+                            }
+                        }
+                        if(effEnd>split) {
+                            const unsigned n2=effEnd-split;
+                            const double* zField=column.slab->uncutZeroField3+split;
+                            const double* wPtr2=colWBase+(split-wR0);
+#if FSIM_CONIC_HAS_AVX2
+                            if(useAvx2)dotAcc+=dotProductAvx2(zField,wPtr2,n2);
+                            else
+#endif
+                            {
+                                double s=0.0;for(unsigned i=0;i<n2;++i)s+=zField[i]*wPtr2[i];dotAcc+=s;
+                            }
+                            if(column.uncutZeroMaxBound>maxErr)maxErr=column.uncutZeroMaxBound;
+                        }
+                        return true;
+                    }
+                    std::array<Mid,8> stored{};
+                    if(!fastMomentsMidUncachedV5(x0,x1,column.pixelLow,column.pixelHigh,sigmaD,column.anchor,3,&edgeCache,stored,nullptr,&column.domPrims))
+                        return false;
+                    unsigned effEnd=rEnd;
+                    if(column.skyZeroOk&&lowerZeroCertified&&effEnd>column.skyRowBegin&&effEnd>botActiveEnd&&
+                       std::abs(stored[0].value)<=pitchD+1e-6&&stored[0].error<=1e-6) {
+                        effEnd=std::min(effEnd,std::max(botActiveEnd,column.skyRowBegin));
+                        if(column.skyZeroBound>maxErr)maxErr=column.skyZeroBound;
+                    }
+                    if(rBegin>=effEnd)return true;
+                    const unsigned rCount=effEnd-rBegin;
+                    const double* wPtr=colWBase+(rBegin-wR0);
+#if FSIM_CONIC_HAS_AVX2
+                    if(useAvx2&&column.deg3SoaReady) {
+                        return sumV5Contract3Avx2(col,rBegin,rCount,stored,lowerV,lowerE,wPtr,dotAcc,maxErr);
+                    }
+#endif
+                    for(unsigned i=0;i<rCount;++i) {
+                        const unsigned row=rBegin+i;
+                        double val=0,err=0;
+                        if(!sumV5(row,col,3u,stored,lowerMid[row],val,err))return false;
+                        dotAcc+=val*wPtr[i];
+                        if(err>maxErr)maxErr=err;
+                    }
+                    return true;
+                }
+                // Degree 7 fallback
+                const double* wPtr=colWBase+(rBegin-wR0);
+                const unsigned rCount=rEnd-rBegin;
+                if(uncutColumn&&column.uncut7Valid) {
+                    const auto& preVec=column.uncutHoriz7;
+                    const auto& remVec=column.remainder8;
+                    const Mid m0=column.uncutMass7[0];
+                    const double m0v=m0.value,m0e=m0.error,absM0=std::abs(m0v);
+                    constexpr double ops=22.0,gamma=ops*depsilon/(1.0-ops*depsilon);
+                    double localDot=0.0,localErr=maxErr;
+                    for(unsigned i=0;i<rCount;++i) {
+                        const unsigned row=rBegin+i;
+                        const auto& pre=preVec[row];
+                        const double lv=lowerV[row],le=lowerE[row];
+                        const double subProd=lv*m0v;
+                        const double numerator=pre.value-subProd;
+                        const double absolute=pre.absSum+std::abs(subProd);
+                        const double error=pre.errSum+std::abs(lv)*m0e+absM0*le+le*m0e+gamma*absolute+ops*dtiny;
+                        const double value=numerator/normalizer;
+                        const double totalErr=error*invAreaHiD+depsilon*std::abs(value)+dtiny+remVec[row]+extraTailD;
+                        const double clamped=std::clamp(value,0.0,1.0);
+                        const double bound=upperPositiveD<384>(totalErr+std::abs(value-clamped));
+                        if(!std::isfinite(value)||!std::isfinite(bound)||bound>fieldBudget)return false;
+                        localDot+=clamped*wPtr[i];
+                        if(bound>localErr)localErr=bound;
+                    }
+                    dotAcc+=localDot;maxErr=localErr;
+                    return true;
+                }
+                std::array<Mid,8> stored{};
+                if(!fastMomentsMidUncachedV5(x0,x1,column.pixelLow,column.pixelHigh,sigmaD,column.anchor,7,&edgeCache,stored,nullptr))
+                    return false;
+                double localDot=0.0,localErr=maxErr;
+                for(unsigned i=0;i<rCount;++i) {
+                    const unsigned row=rBegin+i;
+                    double val=0,err=0;
+                    if(!sumV5(row,col,7u,stored,lowerMid[row],val,err))return false;
+                    localDot+=val*wPtr[i];
+                    if(err>localErr)localErr=err;
+                }
+                dotAcc+=localDot;maxErr=localErr;
+                return true;
+            };
+            if(evaluateDegree(3))continue;
+            if(!ensure(col,7,nullptr)||!evaluateDegree(7))return false;
+        }
+        outDot=dotAcc;
+        outMaxError=maxErr;
+        return std::isfinite(dotAcc);
+    }
+#if FSIM_CONIC_HAS_AVX2
+    __attribute__((target("avx2,fma")))
+    bool evaluateFastContractCoreV5Avx2(const std::array<double,4>& region,
+        const ColumnWeightsViewV5& weights,double& outDot,double& outMaxError) const {
+        if(!arithmeticAvailable()||activeGaussianCacheV5)return false;
+        const auto& p=signature;
+        if(weights.width!=p.width||weights.height!=p.height||
+           !weights.weights||!weights.colOffsets||!weights.rowBegin||!weights.rowEnd)return false;
+        if(!std::all_of(region.begin(),region.end(),[](double x){return std::isfinite(x)&&std::abs(x)<=1.55;})||
+           !(region[1]>region[0])||!(region[3]>region[2]))return false;
+        const L regLeft=std::max(left,static_cast<L>(region[0])),regRight=std::min(right,static_cast<L>(region[1]));
+        const L regBottom=std::max(bottom,static_cast<L>(region[2])),regTop=std::min(top,static_cast<L>(region[3]));
+        double maxErr=upperPositiveD<32>(extraTailD);
+        outDot=0.0;outMaxError=maxErr;
+        if(!(regRight>regLeft&&regTop>regBottom))return true;
+
+        const double sigmaD=p.psfSigmaRad,pitchD=p.pixelPitchRad;
+        const double q12Hi=fromBits(table::q12.high);
+        const double d12Hi=fromBits(table::density12.high);
+        const double gap12=12.0*sigmaD*(1.0+16.0*depsilon);
+        const double regSpanHi=nextUpPositiveD(static_cast<double>(up(regTop-regBottom)));
+        const double tail12Hi=(regSpanHi*q12Hi/pitchD)*(1.0+32.0*depsilon);
+        const bool omitAt12=std::isfinite(tail12Hi)&&tail12Hi<=5e-19;
+        const double omitted12Err=omitAt12?upperPositiveD<32>(tail12Hi+extraTailD):-1.0;
+        if(omitAt12&&(!std::isfinite(omitted12Err)||omitted12Err>fieldBudget))return false;
+
+        const double regLeftD=static_cast<double>(regLeft),regRightD=static_cast<double>(regRight);
+        const double regBottomD=static_cast<double>(regBottom),regTopD=static_cast<double>(regTop);
+        const double margin9=9.0*sigmaD;
+        const int cLoInt=static_cast<int>(std::floor((regLeftD-margin9)/pitchD+0.5*p.width))-1;
+        const int cHiInt=static_cast<int>(std::ceil((regRightD+margin9)/pitchD+0.5*p.width))+1;
+        unsigned colLo=static_cast<unsigned>(std::clamp(cLoInt,0,static_cast<int>(p.width)));
+        unsigned colHi=static_cast<unsigned>(std::clamp(cHiInt,0,static_cast<int>(p.width)));
+        unsigned wMinRow=p.height,wMaxRow=0u,effColLo=colHi,effColHi=colLo;
+        for(unsigned col=colLo;col<colHi;++col) {
+            const unsigned r0=weights.rowBegin[col],r1=weights.rowEnd[col];
+            if(r0>=r1)continue;
+            if(col<effColLo)effColLo=col;
+            effColHi=col+1u;
+            if(r0<wMinRow)wMinRow=r0;
+            if(r1>wMaxRow)wMaxRow=r1;
+        }
+        if(effColLo>=effColHi||wMinRow>=wMaxRow){outMaxError=maxErr;return true;}
+        colLo=effColLo;colHi=effColHi;
+
+        unsigned activeRow0=0u,activeRowEnd=p.height;
+        if(omitAt12) {
+            const int bRow=static_cast<int>(std::floor((regBottomD-gap12)/pitchD+0.5*p.height))-1;
+            const int eRow=static_cast<int>(std::ceil((regTopD+gap12)/pitchD+0.5*p.height))+1;
+            activeRow0=static_cast<unsigned>(std::clamp(bRow,0,static_cast<int>(p.height)));
+            activeRowEnd=static_cast<unsigned>(std::clamp(eRow,0,static_cast<int>(p.height)));
+            while(activeRow0<activeRowEnd) {
+                const double high=(static_cast<double>(activeRow0)-0.5*p.height+1.0)*pitchD;
+                if(regBottomD-high>=gap12)++activeRow0;else break;
+            }
+            while(activeRowEnd>activeRow0) {
+                const double low=(static_cast<double>(activeRowEnd-1u)-0.5*p.height)*pitchD;
+                if(low-regTopD>=gap12)--activeRowEnd;else break;
+            }
+            if(activeRow0>0u||activeRowEnd<p.height) {
+                if(omitted12Err>maxErr)maxErr=omitted12Err;
+            }
+        }
+        activeRow0=std::max(activeRow0,wMinRow);
+        activeRowEnd=std::min(activeRowEnd,wMaxRow);
+        if(activeRow0>=activeRowEnd){outMaxError=maxErr;return true;}
+
+        const double lowerZeroErr=upperPositiveD<32>(sigmaD*d12Hi+dtiny);
+        const double lowerPitchErr=upperPositiveD<32>(sigmaD*d12Hi+4.0*depsilon*pitchD+dtiny);
+        const bool lowerZeroCertified=std::isfinite(lowerZeroErr)&&lowerZeroErr<=1e-18;
+
+        alignas(32) double lowerV[128],lowerE[128];
+        Mid lowerMid[128];
+        Ball botBallRow[128];
+        const Ball bottomBall=ballFromL(regBottom);
+        unsigned botActiveEnd=activeRow0;
+        double maxLowerV=0.0,maxLowerE=0.0;
+        bool hasPrevBot=false;double prevBotHigh=0.0;Ball prevBotPrim;
+        for(unsigned row=activeRow0;row<activeRowEnd;++row) {
+            const double low=(static_cast<double>(row)-0.5*p.height)*pitchD,high=low+pitchD;
+            if(high<=regBottomD-gap12) {
+                lowerV[row]=pitchD;lowerE[row]=lowerPitchErr;
+                lowerMid[row]={pitchD,lowerPitchErr};
+                botBallRow[row]={pitchD,lowerPitchErr};
+                if(pitchD>maxLowerV)maxLowerV=pitchD;
+                if(lowerPitchErr>maxLowerE)maxLowerE=lowerPitchErr;
+                botActiveEnd=row+1u;
+                hasPrevBot=false;
+            } else if(low>=regBottomD+gap12) {
+                lowerV[row]=0.0;lowerE[row]=lowerZeroErr;
+                lowerMid[row]={0.0,lowerZeroErr};
+                botBallRow[row]={0.0,lowerZeroErr};
+                if(lowerZeroErr>maxLowerE)maxLowerE=lowerZeroErr;
+                hasPrevBot=false;
+            } else {
+                const Ball botA=(hasPrevBot&&low==prevBotHigh)
+                    ?prevBotPrim:fastGaussianPrimitiveAvx2(divPosExact(bottomBall-Ball(low),sigmaD));
+                const Ball botB=fastGaussianPrimitiveAvx2(divPosExact(bottomBall-Ball(high),sigmaD));
+                hasPrevBot=true;prevBotHigh=high;prevBotPrim=botB;
+                const Ball aBall=mulPosExact(botA-botB,sigmaD);
+                botBallRow[row]=aBall;
+                const Mid lm=clampBallToMid(aBall,0.0,pitchD);
+                if(!std::isfinite(lm.error))return false;
+                lowerMid[row]=lm;lowerV[row]=lm.value;lowerE[row]=lm.error;
+                if(lm.value>maxLowerV)maxLowerV=lm.value;
+                if(lm.error>maxLowerE)maxLowerE=lm.error;
+                botActiveEnd=row+1u;
+            }
+        }
+
+        bool heightReady=false;
+        Mid heightMid[128];
+        alignas(32) double heightV[128],heightE[128];
+        const auto ensureHeight=[&]() -> bool {
+            if(heightReady)return true;
+            const Ball topBall=ballFromL(regTop);
+            bool hasPrevTop=false;double prevTopHigh=0.0;Ball prevTopPrim;
+            for(unsigned row=activeRow0;row<activeRowEnd;++row) {
+                const double low=(static_cast<double>(row)-0.5*p.height)*pitchD,high=low+pitchD;
+                Ball bBall;
+                if(high<=regTopD-gap12) {
+                    bBall={pitchD,lowerPitchErr};hasPrevTop=false;
+                } else if(low>=regTopD+gap12) {
+                    bBall={0.0,lowerZeroErr};hasPrevTop=false;
+                } else {
+                    const Ball topA=(hasPrevTop&&low==prevTopHigh)
+                        ?prevTopPrim:fastGaussianPrimitiveAvx2(divPosExact(topBall-Ball(low),sigmaD));
+                    const Ball topB=fastGaussianPrimitiveAvx2(divPosExact(topBall-Ball(high),sigmaD));
+                    hasPrevTop=true;prevTopHigh=high;prevTopPrim=topB;
+                    bBall=mulPosExact(topA-topB,sigmaD);
+                }
+                const Mid hm=clampBallToMid(bBall-botBallRow[row],0.0,pitchD);
+                if(!std::isfinite(hm.error))return false;
+                heightMid[row]=hm;heightV[row]=hm.value;heightE[row]=hm.error;
+            }
+            heightReady=true;
+            return true;
+        };
+
+        bool edgesPrepared=false,edgesValid=false;
+        I tanBottom,tanTop;
+        std::array<I,4> regionStrips{};unsigned regionStripCount=0;
+        const auto prepareEdges=[&]() {
+            if(edgesPrepared)return;
+            edgesPrepared=true;
+            tanBottom=tanPointV5(regBottom);tanTop=tanPointV5(regTop);
+            if(!tanBottom.valid()||!tanTop.valid())return;
+            std::array<I,4> roots{};unsigned rootCount=0;
+            if(!clippedRootsV5(tanBottom,regLeft,regRight,roots,rootCount)||
+               !clippedRootsV5(tanTop,regLeft,regRight,roots,rootCount))return;
+            for(unsigned i=1;i<rootCount;++i)for(unsigned j=i;j>0&&roots[j].lo<roots[j-1].lo;--j)std::swap(roots[j],roots[j-1]);
+            regionStripCount=0;
+            for(unsigned idx=0;idx<rootCount;++idx) {
+                if(regionStripCount>0&&roots[idx].lo<=regionStrips[regionStripCount-1].hi)
+                    regionStrips[regionStripCount-1].hi=std::max(regionStrips[regionStripCount-1].hi,roots[idx].hi);
+                else regionStrips[regionStripCount++]=roots[idx];
+            }
+            edgesValid=true;
+        };
+
+        double dotAcc=0.0;
+        double colField[128],colError[128];
+        unsigned clipRowList[128];
+        ColumnEdgeCacheV5 edgeCache;
+        const double normalizer=pitchD*pitchD;
+
+        for(unsigned col=colLo;col<colHi;++col) {
+            const unsigned wR0=weights.rowBegin[col],wR1=weights.rowEnd[col];
+            if(wR0>=wR1)continue;
+            const unsigned rBegin=std::max(activeRow0,wR0),rEnd=std::min(activeRowEnd,wR1);
+            if(rBegin>=rEnd)continue;
+            auto& column=columns[col];
+            const double x0D=std::max(regLeftD,column.xDomLoD),x1D=std::min(regRightD,column.xDomHiD);
+            if(!(x1D>x0D))continue;
+            const L x0=static_cast<L>(x0D),x1=static_cast<L>(x1D);
+            if(!ensure(col,3,nullptr))return false;
+            auto mask=column.mask;
+            const double* colWBase=weights.weights+weights.colOffsets[col];
+            if(mask==Column::Mask::Horizon) {
+                if(regTopD<=column.horLoD)mask=Column::Mask::Ground;
+                else if(regBottomD>=column.horHiD)mask=Column::Mask::Sky;
+                else if(!(regBottomD<column.horLoD&&regTopD>column.horHiD)) {
+                    bool resolvedTopology=false;
+                    {
+                        double mvtLo=0.0,mvtHi=0.0;
+                        if(column.mvtHorizonBoundsD(x0D,x1D,mvtLo,mvtHi)) {
+                            if(regTopD<=mvtLo){mask=Column::Mask::Ground;resolvedTopology=true;}
+                            else if(regBottomD>=mvtHi){mask=Column::Mask::Sky;resolvedTopology=true;}
+                            else if(regBottomD<mvtLo&&regTopD>mvtHi){resolvedTopology=true;}
+                        }
+                    }
+                    if(!resolvedTopology&&!(x0D==column.xDomLoD&&x1D==column.xDomHiD)) {
+                        const Ball locB=geomBall.horizon0Ball(ballFromBoundsD(x0D,x1D));
+                        if(locB.valid()) {
+                            const double locLo=ballLoD(locB),locHi=ballHiD(locB);
+                            if(regTopD<=locLo){mask=Column::Mask::Ground;resolvedTopology=true;}
+                            else if(regBottomD>=locHi){mask=Column::Mask::Sky;resolvedTopology=true;}
+                            else if(regBottomD<locLo&&regTopD>locHi){resolvedTopology=true;}
+                        }
+                    }
+                    std::array<I,4> colStrips{};unsigned colStripCount=0;
+                    if(!resolvedTopology) {
+                        prepareEdges();
+                        if(edgesValid) {
+                        for(unsigned idx=0;idx<regionStripCount;++idx) {
+                            if(regionStrips[idx].hi>x0&&regionStrips[idx].lo<x1)
+                                colStrips[colStripCount++]=intersect(regionStrips[idx],x0,x1);
+                        }
+                        if(colStripCount==0) {
+                            const I xm=tanPointV5(.5L*x0+.5L*x1);
+                            const I below=geometry.level(xm,tanBottom),above=geometry.level(xm,tanTop);
+                            if(below.valid()&&above.valid()) {
+                                if(above.hi<geometry.h.lo){mask=Column::Mask::Ground;resolvedTopology=true;}
+                                else if(below.lo>geometry.h.hi){mask=Column::Mask::Sky;resolvedTopology=true;}
+                                else if(below.hi<geometry.h.lo&&above.lo>geometry.h.hi){resolvedTopology=true;}
+                            }
+                        }
+                        }
+                    }
+                    if(!resolvedTopology&&colStripCount==0) {
+                        const I local=geometry.horizon0V5(I(x0,x1));
+                        if(!local.valid())return false;
+                        if(regTop<=local.lo){mask=Column::Mask::Ground;resolvedTopology=true;}
+                        else if(regBottom>=local.hi){mask=Column::Mask::Sky;resolvedTopology=true;}
+                        else if(regBottom<local.lo&&regTop>local.hi){resolvedTopology=true;}
+                        else if(!edgesValid) {
+                            if(!tanBottom.valid()||!tanTop.valid())return false;
+                            std::array<I,4> roots{};unsigned rootCount=0;
+                            if(!clippedRootsV5(tanBottom,x0,x1,roots,rootCount)||
+                               !clippedRootsV5(tanTop,x0,x1,roots,rootCount))return false;
+                            for(unsigned i=1;i<rootCount;++i)for(unsigned j=i;j>0&&roots[j].lo<roots[j-1].lo;--j)std::swap(roots[j],roots[j-1]);
+                            for(unsigned idx=0;idx<rootCount;++idx) {
+                                if(colStripCount>0&&roots[idx].lo<=colStrips[colStripCount-1].hi)
+                                    colStrips[colStripCount-1].hi=std::max(colStrips[colStripCount-1].hi,roots[idx].hi);
+                                else colStrips[colStripCount++]=roots[idx];
+                            }
+                        }
+                    }
+                    if(!resolvedTopology) {
+                        if(!ensureHeight())return false;
+                        const unsigned nClip=rEnd-rBegin;
+                        for(unsigned r=0;r<nClip;++r)clipRowList[r]=rBegin+r;
+                        if(!clippedFastColumnV5(col,x0,x1,regBottom,regTop,tanBottom,tanTop,colStrips,colStripCount,
+                            clipRowList,nClip,lowerMid,heightMid,colField,colError,&edgeCache,nullptr))
+                            return false;
+                        const double* wPtr=colWBase+(rBegin-wR0);
+                        for(unsigned r=0;r<nClip;++r) {
+                            const unsigned row=rBegin+r;
+                            dotAcc+=colField[row]*wPtr[r];
+                            if(colError[row]>maxErr)maxErr=colError[row];
+                        }
+                        continue;
+                    }
+                }
+            }
+            if(mask==Column::Mask::Sky)continue;
+            const bool uncutColumn=(x0D==column.xDomLoD&&x1D==column.xDomHiD);
+            if(mask==Column::Mask::Ground) {
+                if(!ensureHeight())return false;
+                Mid horizontal{};
+                if(uncutColumn&&column.uncut0Valid) {
+                    horizontal=column.uncutMass0;
+                } else {
+                    std::array<Mid,8> integral{};
+                    if(!fastMomentsMidUncachedV5(x0,x1,column.pixelLow,column.pixelHigh,sigmaD,column.anchor,0,&edgeCache,integral,nullptr,&column.domPrims))
+                        return false;
+                    horizontal=integral[0];
+                }
+                const double* wPtr=colWBase+(rBegin-wR0);
+                const unsigned rCount=rEnd-rBegin;
+                if(!groundContractAvx2(horizontal.value,horizontal.error,rBegin,rCount,heightV,heightE,wPtr,dotAcc,maxErr))
+                    return false;
+                continue;
+            }
+            const auto evaluateDegree=[&](unsigned degree)->bool {
+                if(degree==3u) {
+                    if(uncutColumn&&column.uncut3Valid) {
+                        unsigned effEnd=rEnd;
+                        const Mid m0=column.uncutMass3[0];
+                        if(column.skyZeroOk&&lowerZeroCertified&&effEnd>column.skyRowBegin&&effEnd>botActiveEnd&&
+                           std::abs(m0.value)<=pitchD+1e-6&&m0.error<=1e-6) {
+                            effEnd=std::min(effEnd,std::max(botActiveEnd,column.skyRowBegin));
+                            if(column.skyZeroBound>maxErr)maxErr=column.skyZeroBound;
+                        }
+                        if(rBegin>=effEnd)return true;
+                        double uBound=0.0;
+                        if(column.deg3SoaReady&&certifyUncut3FullScalar(column,maxLowerV,maxLowerE,uBound)) {
+                            const auto& slab=*column.slab;
+                            const double uValDot=dotProductAvx2(slab.uncutVal3+rBegin,colWBase+(rBegin-wR0),effEnd-rBegin);
+                            const unsigned rBot=lowerZeroCertified?std::clamp(botActiveEnd,rBegin,effEnd):effEnd;
+                            const double lw=(rBot>rBegin)?dotProductAvx2(lowerV+rBegin,colWBase+(rBegin-wR0),rBot-rBegin):0.0;
+                            dotAcc+=(uValDot-m0.value*lw)/normalizer;
+                            if(uBound>maxErr)maxErr=uBound;
+                            return true;
+                        }
+                        const unsigned split=(column.uncutZeroAllOk&&lowerZeroCertified)?std::clamp(botActiveEnd,rBegin,effEnd):effEnd;
+                        if(split>rBegin) {
+                            const unsigned n1=split-rBegin;
+                            const double* wPtr1=colWBase+(rBegin-wR0);
+                            if(!uncut3ContractAvx2(col,rBegin,n1,lowerV,lowerE,wPtr1,dotAcc,maxErr))return false;
+                        }
+                        if(effEnd>split) {
+                            const unsigned n2=effEnd-split;
+                            dotAcc+=dotProductAvx2(column.slab->uncutZeroField3+split,colWBase+(split-wR0),n2);
+                            if(column.uncutZeroMaxBound>maxErr)maxErr=column.uncutZeroMaxBound;
+                        }
+                        return true;
+                    }
+                    std::array<Mid,8> stored;
+                    if(!fastMomentsDeg3DAvx2(x0D,x1D,column.pixelLow,column.pixelHigh,sigmaD,column.anchorBall,column.spanLim,&edgeCache,stored,&column.domPrims))
+                        return false;
+                    unsigned effEnd=rEnd;
+                    if(column.skyZeroOk&&lowerZeroCertified&&effEnd>column.skyRowBegin&&effEnd>botActiveEnd&&
+                       std::abs(stored[0].value)<=pitchD+1e-6&&stored[0].error<=1e-6) {
+                        effEnd=std::min(effEnd,std::max(botActiveEnd,column.skyRowBegin));
+                        if(column.skyZeroBound>maxErr)maxErr=column.skyZeroBound;
+                    }
+                    if(rBegin>=effEnd)return true;
+                    double cFullBound=0.0;
+                    if(column.deg3SoaReady&&certifyCut3FullScalar(column,stored,maxLowerV,maxLowerE,cFullBound)) {
+                        const auto& slab=*column.slab;
+                        double s0=0.0,s1=0.0,s2=0.0,s3=0.0;
+                        const unsigned gEnd=std::min(effEnd,column.groundRowEnd);
+                        if(gEnd>rBegin)s0=pitchD*sumWeightsAvx2(colWBase+(rBegin-wR0),gEnd-rBegin);
+                        const unsigned hStart=std::max(rBegin,column.groundRowEnd);
+                        const unsigned hEnd=std::min(effEnd,column.skyRowBegin);
+                        if(hEnd>hStart) {
+                            double h0=0.0,h1=0.0,h2=0.0,h3=0.0;
+                            dot4MomentsAvx2(slab.c0v+hStart,slab.c1v+hStart,
+                                slab.c2v+hStart,slab.c3v+hStart,
+                                colWBase+(hStart-wR0),hEnd-hStart,h0,h1,h2,h3);
+                            s0+=h0;s1+=h1;s2+=h2;s3+=h3;
+                        }
+                        const unsigned rBot=lowerZeroCertified?std::clamp(botActiveEnd,rBegin,effEnd):effEnd;
+                        const double lw=(rBot>rBegin)?dotProductAvx2(lowerV+rBegin,colWBase+(rBegin-wR0),rBot-rBegin):0.0;
+                        dotAcc+=(stored[0].value*(s0-lw)+stored[1].value*s1+stored[2].value*s2+stored[3].value*s3)/normalizer;
+                        if(cFullBound>maxErr)maxErr=cFullBound;
+                        return true;
+                    }
+                    const unsigned rBotEnd=lowerZeroCertified?std::clamp(botActiveEnd,rBegin,effEnd):effEnd;
+                    double localDot=0.0,localErr=maxErr;
+                    if(rBotEnd>rBegin) {
+                        if(!sumV5Contract3Avx2(col,rBegin,rBotEnd-rBegin,stored,lowerV,lowerE,colWBase+(rBegin-wR0),localDot,localErr))
+                            return false;
+                    }
+                    const unsigned gEnd=std::min(effEnd,column.groundRowEnd);
+                    if(gEnd>rBotEnd) {
+                        double gClamped=0.0,gBound=0.0;
+                        if(certifyCut3GroundScalar(column,stored[0],lowerZeroErr,gClamped,gBound)) {
+                            localDot+=gClamped*sumWeightsAvx2(colWBase+(rBotEnd-wR0),gEnd-rBotEnd);
+                            if(gBound>localErr)localErr=gBound;
+                        } else {
+                            if(!sumV5Contract3Avx2(col,rBotEnd,gEnd-rBotEnd,stored,lowerV,lowerE,colWBase+(rBotEnd-wR0),localDot,localErr))
+                                return false;
+                        }
+                    }
+                    const unsigned hStart=std::max(rBotEnd,column.groundRowEnd);
+                    if(effEnd>hStart) {
+                        double hBound=0.0;
+                        if(column.deg3SoaReady&&certifyCut3HorizonScalar(column,stored,lowerZeroErr,hBound)) {
+                            const auto& slab=*column.slab;
+                            double s0=0.0,s1=0.0,s2=0.0,s3=0.0;
+                            dot4MomentsAvx2(slab.c0v+hStart,slab.c1v+hStart,
+                                slab.c2v+hStart,slab.c3v+hStart,
+                                colWBase+(hStart-wR0),effEnd-hStart,s0,s1,s2,s3);
+                            localDot+=(stored[0].value*s0+stored[1].value*s1+stored[2].value*s2+stored[3].value*s3)/normalizer;
+                            if(hBound>localErr)localErr=hBound;
+                        } else {
+                            if(!sumV5Contract3Avx2(col,hStart,effEnd-hStart,stored,lowerV,lowerE,colWBase+(hStart-wR0),localDot,localErr))
+                                return false;
+                        }
+                    }
+                    dotAcc+=localDot;
+                    if(localErr>maxErr)maxErr=localErr;
+                    return true;
+                }
+                const double* wPtr=colWBase+(rBegin-wR0);
+                const unsigned rCount=rEnd-rBegin;
+                if(uncutColumn&&column.uncut7Valid) {
+                    const auto& preVec=column.uncutHoriz7;
+                    const auto& remVec=column.remainder8;
+                    const Mid m0=column.uncutMass7[0];
+                    const double m0v=m0.value,m0e=m0.error,absM0=std::abs(m0v);
+                    constexpr double ops=22.0,gamma=ops*depsilon/(1.0-ops*depsilon);
+                    double localDot=0.0,localErr=maxErr;
+                    for(unsigned i=0;i<rCount;++i) {
+                        const unsigned row=rBegin+i;
+                        const auto& pre=preVec[row];
+                        const double lv=lowerV[row],le=lowerE[row];
+                        const double subProd=lv*m0v;
+                        const double numerator=pre.value-subProd;
+                        const double absolute=pre.absSum+std::abs(subProd);
+                        const double error=pre.errSum+std::abs(lv)*m0e+absM0*le+le*m0e+gamma*absolute+ops*dtiny;
+                        const double value=numerator/normalizer;
+                        const double totalErr=error*invAreaHiD+depsilon*std::abs(value)+dtiny+remVec[row]+extraTailD;
+                        const double clamped=std::clamp(value,0.0,1.0);
+                        const double bound=upperPositiveD<384>(totalErr+std::abs(value-clamped));
+                        if(!std::isfinite(value)||!std::isfinite(bound)||bound>fieldBudget)return false;
+                        localDot+=clamped*wPtr[i];
+                        if(bound>localErr)localErr=bound;
+                    }
+                    dotAcc+=localDot;maxErr=localErr;
+                    return true;
+                }
+                std::array<Mid,8> stored{};
+                if(!fastMomentsMidUncachedV5(x0,x1,column.pixelLow,column.pixelHigh,sigmaD,column.anchor,7,&edgeCache,stored,nullptr))
+                    return false;
+                double localDot=0.0,localErr=maxErr;
+                for(unsigned i=0;i<rCount;++i) {
+                    const unsigned row=rBegin+i;
+                    double val=0,err=0;
+                    if(!sumV5(row,col,7u,stored,lowerMid[row],val,err))return false;
+                    localDot+=val*wPtr[i];
+                    if(err>localErr)localErr=err;
+                }
+                dotAcc+=localDot;maxErr=localErr;
+                return true;
+            };
+            if(evaluateDegree(3))continue;
+            if(!ensure(col,7,nullptr)||!evaluateDegree(7))return false;
+        }
+        outDot=dotAcc;
+        outMaxError=maxErr;
+        return std::isfinite(dotAcc);
+    }
+
+    __attribute__((target("avx2,fma")))
+    bool evaluateFastContractBatchPlusBanksV5Avx2(const std::array<double,4>* regions,unsigned count,
+        const std::array<double,4>* baseRegion,
+        const Bank* const* extraBanks,unsigned extraCount,
+        const ColumnWeightsViewV5& weights,double* outDots,double* outMaxErrors,
+        double* outExtraDots,double* outExtraMaxErrors,bool* outExtraOk) const {
+        if(count==0u&&extraCount==0u)return true;
+        if(count==1u&&extraCount==0u)return evaluateFastContractCoreV5Avx2(regions[0],weights,outDots[0],outMaxErrors[0]);
+        if(count>16u||(count>0u&&(!regions||!outDots||!outMaxErrors)))return false;
+        if(extraCount>4u||(extraCount>0u&&(!baseRegion||!extraBanks||!outExtraDots||!outExtraMaxErrors||!outExtraOk)))return false;
+        if(!arithmeticAvailable()||activeGaussianCacheV5)return false;
+        const auto& p=signature;
+        if(weights.width!=p.width||weights.height!=p.height||
+           !weights.weights||!weights.colOffsets||!weights.rowBegin||!weights.rowEnd)return false;
+
+        const double sigmaD=p.psfSigmaRad,pitchD=p.pixelPitchRad;
+        const double q12Hi=fromBits(table::q12.high);
+        const double d12Hi=fromBits(table::density12.high);
+        const double gap12=12.0*sigmaD*(1.0+16.0*depsilon);
+        const double margin9=9.0*sigmaD;
+        const double normalizer=pitchD*pitchD;
+        const double baseMaxErr=upperPositiveD<32>(extraTailD);
+        const double lowerZeroErr=upperPositiveD<32>(sigmaD*d12Hi+dtiny);
+        const double lowerPitchErr=upperPositiveD<32>(sigmaD*d12Hi+4.0*depsilon*pitchD+dtiny);
+        const bool lowerZeroCertified=std::isfinite(lowerZeroErr)&&lowerZeroErr<=1e-18;
+        const double leftD=static_cast<double>(left),rightD=static_cast<double>(right);
+        const double bottomD=static_cast<double>(bottom),topD=static_cast<double>(top);
+
+        const Impl* extraImpls[4]{};
+        bool extraActive[4]{};
+        double extraDot[4]{},extraErr[4]{};
+        bool anyExtra=false;
+        if(extraCount>0u) {
+            for(unsigned e=0u;e<extraCount;++e) {
+                outExtraDots[e]=0.0;outExtraMaxErrors[e]=baseMaxErr;outExtraOk[e]=false;
+            }
+            const auto& br=*baseRegion;
+            const bool baseValid=std::all_of(br.begin(),br.end(),[](double x){return std::isfinite(x)&&std::abs(x)<=1.55;})&&
+                (br[1]>br[0])&&(br[3]>br[2]);
+            if(baseValid) {
+                const std::uint64_t pitchBits=gaussianBitsV5(p.pixelPitchRad);
+                const std::uint64_t sigmaBits=gaussianBitsV5(p.psfSigmaRad);
+                for(unsigned e=0u;e<extraCount;++e) {
+                    if(!extraBanks[e]||!extraBanks[e]->implementation_)continue;
+                    const Impl* ei=extraBanks[e]->implementation_.get();
+                    if(ei->signature.width==p.width&&ei->signature.height==p.height&&
+                       gaussianBitsV5(ei->signature.pixelPitchRad)==pitchBits&&
+                       gaussianBitsV5(ei->signature.psfSigmaRad)==sigmaBits&&
+                       ei->left==left&&ei->right==right&&ei->bottom==bottom&&ei->top==top) {
+                        extraImpls[e]=ei;extraActive[e]=true;extraDot[e]=0.0;extraErr[e]=baseMaxErr;anyExtra=true;
+                    }
+                }
+            }
+        }
+        const unsigned totalSlots=count+(anyExtra?1u:0u);
+
+        struct SlotMeta {
+            bool active;
+            L regLeft,regRight,regBottom,regTop;
+            double regLeftD,regRightD,regBottomD,regTopD;
+            unsigned colLo,colHi,activeRow0,activeRowEnd;
+            unsigned lowerIdx,heightIdx;
+            double dotAcc,maxErr;
+            bool edgesPrepared,edgesValid;
+            I tanBottom,tanTop;
+            std::array<I,4> regionStrips;
+            unsigned regionStripCount;
+            ColumnEdgeCacheV5 edgeCache;
+        };
+        struct LowerBuf {
+            double regBottomD;
+            unsigned row0,rowEnd,botActiveEnd;
+            double maxLowerV,maxLowerE;
+            alignas(32) double lowerV[128];
+            alignas(32) double lowerE[128];
+        };
+        struct HeightBuf {
+            unsigned lowerIdx,row0,rowEnd;
+            double regTopD;
+            Mid heightMid[128];
+            alignas(32) double heightV[128],heightE[128];
+        };
+        struct UncutWork {
+            unsigned s;
+            unsigned rBegin,effEnd,split,rBot;
+            bool fullCert;
+            double fullBound;
+        };
+        struct CutWork {
+            unsigned s,uniqIdx;
+            double x0D,x1D;
+            unsigned rBegin,rEnd,effEnd,rBotEnd;
+            bool fullCert,gndCert,horCert;
+            double fullBound,gndClamped,gndBound,horBound;
+        };
+        struct alignas(64) BatchScratchV5 {
+            SlotMeta slots[17];
+            LowerBuf lowerBufs[17];
+            HeightBuf heightBufs[17];
+            UncutWork uncutList[16];
+            CutWork cutList[16];
+            std::array<Mid,4> uniqStored[17];
+            Mid clipLowerMid[128];
+            double colField[128],colError[128];
+            unsigned clipRowList[128];
+        };
+        thread_local BatchScratchV5 scratch;
+        auto* slots=scratch.slots;
+        auto* lowerBufs=scratch.lowerBufs;
+        auto* heightBufs=scratch.heightBufs;
+        auto* uncutList=scratch.uncutList;
+        auto* cutList=scratch.cutList;
+        auto* uniqStored=scratch.uniqStored;
+        auto* colField=scratch.colField;
+        auto* colError=scratch.colError;
+        auto* clipRowList=scratch.clipRowList;
+
+        unsigned unionColLo=p.width,unionColHi=0u;
+        double primMinBotD=1e30,primMaxBotD=-1e30,primMinTopD=1e30,primMaxTopD=-1e30;
+        bool hasCachedWScan=false;
+        unsigned cacheCLo=0u,cacheCHi=0u,cacheEffLo=0u,cacheEffHi=0u,cacheWMinR=0u,cacheWMaxR=0u;
+        for(unsigned s=0u;s<totalSlots;++s) {
+            const auto& reg=(s<count)?regions[s]:*baseRegion;
+            if(s<count&&(!std::all_of(reg.begin(),reg.end(),[](double x){return std::isfinite(x)&&std::abs(x)<=1.55;})||
+               !(reg[1]>reg[0])||!(reg[3]>reg[2])))return false;
+            auto& sm=slots[s];
+            sm.active=false;
+            sm.heightIdx=0xFFFFFFFFu;
+            sm.edgesPrepared=false;sm.edgesValid=false;sm.regionStripCount=0u;
+            sm.edgeCache.s0.valid=false;sm.edgeCache.s1.valid=false;
+            sm.regLeftD=std::max(leftD,reg[0]);
+            sm.regRightD=std::min(rightD,reg[1]);
+            sm.regBottomD=std::max(bottomD,reg[2]);
+            sm.regTopD=std::min(topD,reg[3]);
+            sm.regLeft=static_cast<L>(sm.regLeftD);
+            sm.regRight=static_cast<L>(sm.regRightD);
+            sm.regBottom=static_cast<L>(sm.regBottomD);
+            sm.regTop=static_cast<L>(sm.regTopD);
+            sm.maxErr=baseMaxErr;
+            sm.dotAcc=0.0;
+            if(!(sm.regRightD>sm.regLeftD&&sm.regTopD>sm.regBottomD))continue;
+            const double regSpanHi=nextUpPositiveDAvx2(static_cast<double>(up(sm.regTop-sm.regBottom)));
+            const double tail12Hi=(regSpanHi*q12Hi/pitchD)*(1.0+32.0*depsilon);
+            const bool omitAt12=std::isfinite(tail12Hi)&&tail12Hi<=5e-19;
+            const double omitted12Err=omitAt12?upperPositiveD<32>(tail12Hi+extraTailD):-1.0;
+            if(omitAt12&&(!std::isfinite(omitted12Err)||omitted12Err>fieldBudget))return false;
+            const int cLoInt=static_cast<int>(std::floor((sm.regLeftD-margin9)/pitchD+0.5*p.width))-1;
+            const int cHiInt=static_cast<int>(std::ceil((sm.regRightD+margin9)/pitchD+0.5*p.width))+1;
+            const unsigned cLo=static_cast<unsigned>(std::clamp(cLoInt,0,static_cast<int>(p.width)));
+            const unsigned cHi=static_cast<unsigned>(std::clamp(cHiInt,0,static_cast<int>(p.width)));
+            unsigned wMinRow=p.height,wMaxRow=0u,effColLo=cHi,effColHi=cLo;
+            if(hasCachedWScan&&cLo==cacheCLo&&cHi==cacheCHi) {
+                effColLo=cacheEffLo;effColHi=cacheEffHi;wMinRow=cacheWMinR;wMaxRow=cacheWMaxR;
+            } else {
+                for(unsigned col=cLo;col<cHi;++col) {
+                    const unsigned r0=weights.rowBegin[col],r1=weights.rowEnd[col];
+                    if(r0>=r1)continue;
+                    if(col<effColLo)effColLo=col;
+                    effColHi=col+1u;
+                    if(r0<wMinRow)wMinRow=r0;
+                    if(r1>wMaxRow)wMaxRow=r1;
+                }
+                hasCachedWScan=true;cacheCLo=cLo;cacheCHi=cHi;
+                cacheEffLo=effColLo;cacheEffHi=effColHi;cacheWMinR=wMinRow;cacheWMaxR=wMaxRow;
+            }
+            if(effColLo>=effColHi||wMinRow>=wMaxRow)continue;
+            sm.colLo=effColLo;sm.colHi=effColHi;
+            unsigned r0=0u,r1=p.height;
+            if(omitAt12) {
+                const int bRow=static_cast<int>(std::floor((sm.regBottomD-gap12)/pitchD+0.5*p.height))-1;
+                const int eRow=static_cast<int>(std::ceil((sm.regTopD+gap12)/pitchD+0.5*p.height))+1;
+                r0=static_cast<unsigned>(std::clamp(bRow,0,static_cast<int>(p.height)));
+                r1=static_cast<unsigned>(std::clamp(eRow,0,static_cast<int>(p.height)));
+                while(r0<r1) {
+                    const double high=(static_cast<double>(r0)-0.5*p.height+1.0)*pitchD;
+                    if(sm.regBottomD-high>=gap12)++r0;else break;
+                }
+                while(r1>r0) {
+                    const double low=(static_cast<double>(r1-1u)-0.5*p.height)*pitchD;
+                    if(low-sm.regTopD>=gap12)--r1;else break;
+                }
+                if(r0>0u||r1<p.height) {
+                    if(omitted12Err>sm.maxErr)sm.maxErr=omitted12Err;
+                }
+            }
+            r0=std::max(r0,wMinRow);r1=std::min(r1,wMaxRow);
+            if(r0>=r1)continue;
+            sm.activeRow0=r0;sm.activeRowEnd=r1;
+            sm.active=true;
+            if(sm.colLo<unionColLo)unionColLo=sm.colLo;
+            if(sm.colHi>unionColHi)unionColHi=sm.colHi;
+            if(s<count) {
+                if(sm.regBottomD<primMinBotD)primMinBotD=sm.regBottomD;
+                if(sm.regBottomD>primMaxBotD)primMaxBotD=sm.regBottomD;
+                if(sm.regTopD<primMinTopD)primMinTopD=sm.regTopD;
+                if(sm.regTopD>primMaxTopD)primMaxTopD=sm.regTopD;
+            }
+        }
+        if(anyExtra) {
+            if(!slots[count].active) {
+                for(unsigned e=0u;e<extraCount;++e) {
+                    if(extraActive[e]){outExtraDots[e]=0.0;outExtraMaxErrors[e]=slots[count].maxErr;outExtraOk[e]=true;extraActive[e]=false;}
+                }
+                anyExtra=false;
+            } else {
+                for(unsigned e=0u;e<extraCount;++e)if(extraActive[e])extraErr[e]=slots[count].maxErr;
+            }
+        }
+        if(unionColLo>=unionColHi) {
+            for(unsigned s=0u;s<count;++s){outDots[s]=0.0;outMaxErrors[s]=slots[s].maxErr;}
+            return true;
+        }
+
+        // Deduplicate lower profiles across slots (including baseRegion) sharing identical regBottomD,
+        // then evaluate groups of up to 4 profiles simultaneously via 4-wide Ball4Avx2.
+        unsigned lowerCount=0u;
+        for(unsigned s=0u;s<totalSlots;++s) {
+            auto& sm=slots[s];
+            if(!sm.active)continue;
+            bool reused=false;
+            for(unsigned li=0u;li<lowerCount;++li) {
+                if(lowerBufs[li].regBottomD==sm.regBottomD&&
+                   lowerBufs[li].row0<=sm.activeRow0&&lowerBufs[li].rowEnd>=sm.activeRowEnd) {
+                    sm.lowerIdx=li;reused=true;break;
+                }
+            }
+            if(reused)continue;
+            const unsigned li=lowerCount++;
+            sm.lowerIdx=li;
+            auto& lb=lowerBufs[li];
+            lb.regBottomD=sm.regBottomD;
+            unsigned r0=sm.activeRow0,r1=sm.activeRowEnd;
+            for(unsigned s2=s+1u;s2<totalSlots;++s2) {
+                if(slots[s2].active&&slots[s2].regBottomD==sm.regBottomD) {
+                    if(slots[s2].activeRow0<r0)r0=slots[s2].activeRow0;
+                    if(slots[s2].activeRowEnd>r1)r1=slots[s2].activeRowEnd;
+                }
+            }
+            lb.row0=r0;lb.rowEnd=r1;lb.botActiveEnd=r0;
+            lb.maxLowerV=0.0;lb.maxLowerE=0.0;
+        }
+        const auto& cellsTbl=decodedCellsV5();
+        const __m256d vZero=_mm256_setzero_pd(),vSigma=_mm256_set1_pd(sigmaD);
+        const Ball4Avx2 invSigmaB4{_mm256_set1_pd(invSigmaB.value),_mm256_set1_pd(invSigmaB.radius)};
+        const Ball4Avx2 inv3B4{_mm256_set1_pd(inv3B.value),_mm256_set1_pd(inv3B.radius)};
+        for(unsigned li=0u;li<lowerCount;) {
+            const unsigned gLen=std::min(4u,lowerCount-li);
+            unsigned r0=lowerBufs[li].row0,r1=lowerBufs[li].rowEnd;
+            for(unsigned k=1u;k<gLen;++k) {
+                if(lowerBufs[li+k].row0<r0)r0=lowerBufs[li+k].row0;
+                if(lowerBufs[li+k].rowEnd>r1)r1=lowerBufs[li+k].rowEnd;
+            }
+            if(gLen>=2u) {
+                alignas(32) double botD4[4];
+                for(unsigned k=0u;k<gLen;++k)botD4[k]=lowerBufs[li+k].regBottomD;
+                for(unsigned k=gLen;k<4u;++k)botD4[k]=botD4[0];
+                const Ball4Avx2 botB4{_mm256_load_pd(botD4),vZero};
+                bool allPrev=false;
+                double prevHighShared=0.0;
+                Ball4Avx2 prevPrim4{vZero,vZero};
+                bool hasPrev[4]={false,false,false,false};
+                double prevHigh[4]={0.0,0.0,0.0,0.0};
+                Ball prevPrim[4];
+                for(unsigned row=r0;row<r1;++row) {
+                    const double low=(static_cast<double>(row)-0.5*p.height)*pitchD,high=low+pitchD;
+                    unsigned st[4];
+                    bool allFull=true,allZero=true,allAct=true;
+                    for(unsigned k=0u;k<gLen;++k) {
+                        const double rbD=lowerBufs[li+k].regBottomD;
+                        if(high<=rbD-gap12){st[k]=0u;allZero=false;allAct=false;}
+                        else if(low>=rbD+gap12){st[k]=1u;allFull=false;allAct=false;}
+                        else {st[k]=2u;allFull=false;allZero=false;}
+                    }
+                    if(allFull) {
+                        for(unsigned k=0u;k<gLen;++k) {
+                            auto& lb=lowerBufs[li+k];
+                            hasPrev[k]=false;
+                            if(row>=lb.row0&&row<lb.rowEnd) {
+                                lb.lowerV[row]=pitchD;lb.lowerE[row]=lowerPitchErr;
+                                if(pitchD>lb.maxLowerV)lb.maxLowerV=pitchD;
+                                if(lowerPitchErr>lb.maxLowerE)lb.maxLowerE=lowerPitchErr;
+                                lb.botActiveEnd=row+1u;
+                            }
+                        }
+                        allPrev=false;
+                        continue;
+                    }
+                    if(allZero) {
+                        for(unsigned k=0u;k<gLen;++k) {
+                            auto& lb=lowerBufs[li+k];
+                            hasPrev[k]=false;
+                            if(row>=lb.row0&&row<lb.rowEnd) {
+                                lb.lowerV[row]=0.0;lb.lowerE[row]=lowerZeroErr;
+                                if(lowerZeroErr>lb.maxLowerE)lb.maxLowerE=lowerZeroErr;
+                            }
+                        }
+                        allPrev=false;
+                        continue;
+                    }
+                    if(allAct) {
+                        Ball4Avx2 botA4=prevPrim4,botB4Out{vZero,vZero};
+                        const bool needA=!(allPrev&&low==prevHighShared);
+                        for(unsigned edgeStep=needA?0u:1u;edgeStep<2u;++edgeStep) {
+                            const double yEdge=edgeStep?high:low;
+                            const Ball4Avx2 z4=b4Mul(b4Sub(botB4,{_mm256_set1_pd(yEdge),vZero}),invSigmaB4);
+                            alignas(32) double zv[4],zr[4],x4[4],r4[4],qv[4],qr[4],pv[4],pr[4];
+                            _mm256_store_pd(zv,z4.v);_mm256_store_pd(zr,z4.r);
+                            bool sameCell=true;
+                            unsigned cell0=48u;
+                            for(unsigned k=0u;k<gLen;++k) {
+                                const double ax=std::abs(zv[k]);
+                                if(!std::isfinite(zv[k])||!std::isfinite(zr[k])||!(zr[k]>=0.0)||ax>=12.0){sameCell=false;}
+                                else {
+                                    const unsigned cIdx=std::min(47u,static_cast<unsigned>(ax*4.0));
+                                    if(k==0u)cell0=cIdx;else if(cIdx!=cell0)sameCell=false;
+                                    x4[k]=ax;r4[k]=zr[k];
+                                }
+                            }
+                            if(sameCell) {
+                                for(unsigned k=gLen;k<4u;++k){x4[k]=x4[0];r4[k]=r4[0];}
+                                evalNormalPair4SameCellAvx2(cellsTbl[cell0],x4,r4,qv,qr,pv,pr);
+                            } else {
+                                for(unsigned k=0u;k<gLen;++k) {
+                                    Ball t,d;
+                                    fastNormalPairAvx2({zv[k],zr[k]},t,d);
+                                    qv[k]=t.value;qr[k]=t.radius;pv[k]=d.value;pr[k]=d.radius;
+                                }
+                                for(unsigned k=gLen;k<4u;++k){qv[k]=qv[0];qr[k]=qr[0];pv[k]=pv[0];pr[k]=pr[0];}
+                            }
+                            const Ball4Avx2 tail4{_mm256_load_pd(qv),_mm256_load_pd(qr)};
+                            const Ball4Avx2 dens4{_mm256_load_pd(pv),_mm256_load_pd(pr)};
+                            const Ball4Avx2 zt4=b4Mul(z4,tail4);
+                            const Ball4Avx2 posP=b4Add(z4,b4Add(b4Neg(zt4),dens4));
+                            const Ball4Avx2 negP=b4Add(zt4,dens4);
+                            const __m256d maskGe0=_mm256_cmp_pd(z4.v,vZero,_CMP_GE_OQ);
+                            const Ball4Avx2 prim4{_mm256_blendv_pd(negP.v,posP.v,maskGe0),
+                                                  _mm256_blendv_pd(negP.r,posP.r,maskGe0)};
+                            if(edgeStep)botB4Out=prim4;else botA4=prim4;
+                        }
+                        const Ball4Avx2 a4=b4MulPos(b4Sub(botA4,botB4Out),vSigma);
+                        alignas(32) double av[4],ar[4],bv[4],br[4];
+                        _mm256_store_pd(av,a4.v);_mm256_store_pd(ar,a4.r);
+                        _mm256_store_pd(bv,botB4Out.v);_mm256_store_pd(br,botB4Out.r);
+                        prevPrim4=botB4Out;prevHighShared=high;allPrev=true;
+                        for(unsigned k=0u;k<gLen;++k) {
+                            auto& lb=lowerBufs[li+k];
+                            hasPrev[k]=true;prevHigh[k]=high;prevPrim[k]={bv[k],br[k]};
+                            if(row>=lb.row0&&row<lb.rowEnd) {
+                                const Mid lm=(ar[k]>=0.0&&av[k]-ar[k]>=0.0&&av[k]+ar[k]<=pitchD)
+                                    ?Mid{av[k],fastNextUpPositiveDAvx2(ar[k])}
+                                    :clampBallToMidAvx2({av[k],ar[k]},0.0,pitchD);
+                                if(!std::isfinite(lm.error))return false;
+                                lb.lowerV[row]=lm.value;lb.lowerE[row]=lm.error;
+                                if(lm.value>lb.maxLowerV)lb.maxLowerV=lm.value;
+                                if(lm.error>lb.maxLowerE)lb.maxLowerE=lm.error;
+                                lb.botActiveEnd=row+1u;
+                            }
+                        }
+                        continue;
+                    }
+                    allPrev=false;
+                    for(unsigned k=0u;k<gLen;++k) {
+                        auto& lb=lowerBufs[li+k];
+                        if(row<lb.row0||row>=lb.rowEnd){hasPrev[k]=false;continue;}
+                        if(st[k]==0u) {
+                            lb.lowerV[row]=pitchD;lb.lowerE[row]=lowerPitchErr;
+                            if(pitchD>lb.maxLowerV)lb.maxLowerV=pitchD;
+                            if(lowerPitchErr>lb.maxLowerE)lb.maxLowerE=lowerPitchErr;
+                            lb.botActiveEnd=row+1u;hasPrev[k]=false;
+                        } else if(st[k]==1u) {
+                            lb.lowerV[row]=0.0;lb.lowerE[row]=lowerZeroErr;
+                            if(lowerZeroErr>lb.maxLowerE)lb.maxLowerE=lowerZeroErr;
+                            hasPrev[k]=false;
+                        } else {
+                            const Ball bB(lb.regBottomD);
+                            const Ball botA=(hasPrev[k]&&low==prevHigh[k])
+                                ?prevPrim[k]:fastGaussianPrimitiveAvx2((bB-Ball(low))*invSigmaB);
+                            const Ball botB=fastGaussianPrimitiveAvx2((bB-Ball(high))*invSigmaB);
+                            hasPrev[k]=true;prevHigh[k]=high;prevPrim[k]=botB;
+                            const Ball aBall=mulPosExact(botA-botB,sigmaD);
+                            const Mid lm=clampBallToMidAvx2(aBall,0.0,pitchD);
+                            if(!std::isfinite(lm.error))return false;
+                            lb.lowerV[row]=lm.value;lb.lowerE[row]=lm.error;
+                            if(lm.value>lb.maxLowerV)lb.maxLowerV=lm.value;
+                            if(lm.error>lb.maxLowerE)lb.maxLowerE=lm.error;
+                            lb.botActiveEnd=row+1u;
+                        }
+                    }
+                }
+            } else {
+                auto& lb=lowerBufs[li];
+                const double rbD=lb.regBottomD;
+                const Ball bottomBall(rbD);
+                bool hasPrevBot=false;double prevBotHigh=0.0;Ball prevBotPrim;
+                for(unsigned row=r0;row<r1;++row) {
+                    const double low=(static_cast<double>(row)-0.5*p.height)*pitchD,high=low+pitchD;
+                    if(high<=rbD-gap12) {
+                        lb.lowerV[row]=pitchD;lb.lowerE[row]=lowerPitchErr;
+                        if(pitchD>lb.maxLowerV)lb.maxLowerV=pitchD;
+                        if(lowerPitchErr>lb.maxLowerE)lb.maxLowerE=lowerPitchErr;
+                        lb.botActiveEnd=row+1u;
+                        hasPrevBot=false;
+                    } else if(low>=rbD+gap12) {
+                        lb.lowerV[row]=0.0;lb.lowerE[row]=lowerZeroErr;
+                        if(lowerZeroErr>lb.maxLowerE)lb.maxLowerE=lowerZeroErr;
+                        hasPrevBot=false;
+                    } else {
+                        const Ball botA=(hasPrevBot&&low==prevBotHigh)
+                            ?prevBotPrim:fastGaussianPrimitiveAvx2((bottomBall-Ball(low))*invSigmaB);
+                        const Ball botB=fastGaussianPrimitiveAvx2((bottomBall-Ball(high))*invSigmaB);
+                        hasPrevBot=true;prevBotHigh=high;prevBotPrim=botB;
+                        const Ball aBall=mulPosExact(botA-botB,sigmaD);
+                        const Mid lm=clampBallToMidAvx2(aBall,0.0,pitchD);
+                        if(!std::isfinite(lm.error))return false;
+                        lb.lowerV[row]=lm.value;lb.lowerE[row]=lm.error;
+                        if(lm.value>lb.maxLowerV)lb.maxLowerV=lm.value;
+                        if(lm.error>lb.maxLowerE)lb.maxLowerE=lm.error;
+                        lb.botActiveEnd=row+1u;
+                    }
+                }
+            }
+            li+=gLen;
+        }
+        double maxBatchLowerV=0.0,maxBatchLowerE=0.0;
+        for(unsigned li=0u;li<lowerCount;++li) {
+            if(lowerBufs[li].maxLowerV>maxBatchLowerV)maxBatchLowerV=lowerBufs[li].maxLowerV;
+            if(lowerBufs[li].maxLowerE>maxBatchLowerE)maxBatchLowerE=lowerBufs[li].maxLowerE;
+        }
+
+        // Deduplicated lazy height cache across all slots (built at most once per unique (lowerIdx, regTopD)).
+        unsigned heightCount=0u;
+        const auto ensureHeightFor=[&](unsigned s) -> bool {
+            auto& sm=slots[s];
+            if(sm.heightIdx!=0xFFFFFFFFu)return true;
+            for(unsigned hi=0u;hi<heightCount;++hi) {
+                if(heightBufs[hi].lowerIdx==sm.lowerIdx&&heightBufs[hi].regTopD==sm.regTopD&&
+                   heightBufs[hi].row0<=sm.activeRow0&&heightBufs[hi].rowEnd>=sm.activeRowEnd) {
+                    sm.heightIdx=hi;return true;
+                }
+            }
+            const unsigned hi=heightCount++;
+            auto& hb=heightBufs[hi];
+            hb.lowerIdx=sm.lowerIdx;hb.regTopD=sm.regTopD;
+            unsigned r0=sm.activeRow0,r1=sm.activeRowEnd;
+            for(unsigned s2=0u;s2<totalSlots;++s2) {
+                if(slots[s2].active&&slots[s2].lowerIdx==sm.lowerIdx&&slots[s2].regTopD==sm.regTopD) {
+                    if(slots[s2].activeRow0<r0)r0=slots[s2].activeRow0;
+                    if(slots[s2].activeRowEnd>r1)r1=slots[s2].activeRowEnd;
+                }
+            }
+            hb.row0=r0;hb.rowEnd=r1;
+            const auto& lb=lowerBufs[sm.lowerIdx];
+            const double rtD=sm.regTopD;
+            const Ball topBall(rtD);
+            bool hasPrevTop=false;double prevTopHigh=0.0;Ball prevTopPrim;
+            for(unsigned row=r0;row<r1;++row) {
+                const double low=(static_cast<double>(row)-0.5*p.height)*pitchD,high=low+pitchD;
+                Ball bBall;
+                if(high<=rtD-gap12) {
+                    bBall={pitchD,lowerPitchErr};hasPrevTop=false;
+                } else if(low>=rtD+gap12) {
+                    bBall={0.0,lowerZeroErr};hasPrevTop=false;
+                } else {
+                    const Ball topA=(hasPrevTop&&low==prevTopHigh)
+                        ?prevTopPrim:fastGaussianPrimitiveAvx2(divPosExact(topBall-Ball(low),sigmaD));
+                    const Ball topB=fastGaussianPrimitiveAvx2(divPosExact(topBall-Ball(high),sigmaD));
+                    hasPrevTop=true;prevTopHigh=high;prevTopPrim=topB;
+                    bBall=mulPosExact(topA-topB,sigmaD);
+                }
+                const Ball aBall{lb.lowerV[row],lb.lowerE[row]};
+                const Mid hm=clampBallToMidAvx2(bBall-aBall,0.0,pitchD);
+                if(!std::isfinite(hm.error))return false;
+                hb.heightMid[row]=hm;hb.heightV[row]=hm.value;hb.heightE[row]=hm.error;
+            }
+            sm.heightIdx=hi;
+            return true;
+        };
+
+        const auto prepareEdgesFor=[&](unsigned s) {
+            auto& sm=slots[s];
+            if(sm.edgesPrepared)return;
+            sm.edgesPrepared=true;
+            sm.tanBottom=tanPointV5(sm.regBottom);
+            sm.tanTop=tanPointV5(sm.regTop);
+            if(!sm.tanBottom.valid()||!sm.tanTop.valid())return;
+            std::array<I,4> roots{};unsigned rootCount=0;
+            if(!clippedRootsV5(sm.tanBottom,sm.regLeft,sm.regRight,roots,rootCount)||
+               !clippedRootsV5(sm.tanTop,sm.regLeft,sm.regRight,roots,rootCount))return;
+            for(unsigned i=1;i<rootCount;++i)for(unsigned j=i;j>0&&roots[j].lo<roots[j-1].lo;--j)std::swap(roots[j],roots[j-1]);
+            sm.regionStripCount=0;
+            for(unsigned idx=0;idx<rootCount;++idx) {
+                if(sm.regionStripCount>0&&roots[idx].lo<=sm.regionStrips[sm.regionStripCount-1].hi)
+                    sm.regionStrips[sm.regionStripCount-1].hi=std::max(sm.regionStrips[sm.regionStripCount-1].hi,roots[idx].hi);
+                else sm.regionStrips[sm.regionStripCount++]=roots[idx];
+            }
+            sm.edgesValid=true;
+        };
+
+        for(unsigned col=unionColLo;col<unionColHi;++col) {
+            const unsigned wR0=weights.rowBegin[col],wR1=weights.rowEnd[col];
+            if(wR0>=wR1)continue;
+            auto& column=columns[col];
+            const double* colWBase=weights.weights+weights.colOffsets[col];
+            const double xDomLoD=column.xDomLoD,xDomHiD=column.xDomHiD;
+
+            bool ensuredCol=false;
+            bool colAllHorizon=false,colAllGround=false;
+            unsigned nUncut=0u,nCut=0u;
+            for(unsigned s=0u;s<count;++s) {
+                auto& sm=slots[s];
+                if(!sm.active||col<sm.colLo||col>=sm.colHi)continue;
+                const unsigned rBegin=std::max(sm.activeRow0,wR0),rEnd=std::min(sm.activeRowEnd,wR1);
+                if(rBegin>=rEnd)continue;
+                const double x0D=std::max(sm.regLeftD,xDomLoD),x1D=std::min(sm.regRightD,xDomHiD);
+                if(!(x1D>x0D))continue;
+                if(!ensuredCol) {
+                    if(!ensure(col,3,nullptr))return false;
+                    ensuredCol=true;
+                    if(column.mask==Column::Mask::Sky) {
+                        break;
+                    } else if(column.mask==Column::Mask::Ground) {
+                        colAllGround=true;
+                    } else {
+                        if(primMinBotD>=column.horHiD){break;}
+                        else if(primMaxTopD<=column.horLoD)colAllGround=true;
+                        else if(primMaxBotD<column.horLoD&&primMinTopD>column.horHiD)colAllHorizon=true;
+                    }
+                }
+                if(colAllHorizon) {
+                    if(x0D==xDomLoD&&x1D==xDomHiD&&column.uncut3Valid) {
+                        const auto& lb=lowerBufs[sm.lowerIdx];
+                        unsigned effEnd=rEnd;
+                        const Mid m0=column.uncutMass3[0];
+                        if(column.skyZeroOk&&lowerZeroCertified&&effEnd>column.skyRowBegin&&effEnd>lb.botActiveEnd&&
+                           std::abs(m0.value)<=pitchD+1e-6&&m0.error<=1e-6) {
+                            effEnd=std::min(effEnd,std::max(lb.botActiveEnd,column.skyRowBegin));
+                            if(column.skyZeroBound>sm.maxErr)sm.maxErr=column.skyZeroBound;
+                        }
+                        if(rBegin>=effEnd)continue;
+                        const unsigned rBot=lowerZeroCertified?std::clamp(lb.botActiveEnd,rBegin,effEnd):effEnd;
+                        const unsigned split=(column.uncutZeroAllOk&&lowerZeroCertified)?rBot:effEnd;
+                        uncutList[nUncut++]={s,rBegin,effEnd,split,rBot,false,0.0};
+                    } else {
+                        cutList[nCut++]={s,0u,x0D,x1D,rBegin,rEnd,rEnd,rEnd,false,false,false,0.0,0.0,0.0,0.0};
+                    }
+                    continue;
+                }
+                auto mask=colAllGround?Column::Mask::Ground:column.mask;
+                const bool uncutColumn=(x0D==xDomLoD&&x1D==xDomHiD);
+                if(mask==Column::Mask::Horizon) {
+                    if(sm.regTopD<=column.horLoD)mask=Column::Mask::Ground;
+                    else if(sm.regBottomD>=column.horHiD)mask=Column::Mask::Sky;
+                    else if(!(sm.regBottomD<column.horLoD&&sm.regTopD>column.horHiD)) {
+                        bool resolvedTopology=false;
+                        {
+                            double mvtLo=0.0,mvtHi=0.0;
+                            if(column.mvtHorizonBoundsD(x0D,x1D,mvtLo,mvtHi)) {
+                                if(sm.regTopD<=mvtLo){mask=Column::Mask::Ground;resolvedTopology=true;}
+                                else if(sm.regBottomD>=mvtHi){mask=Column::Mask::Sky;resolvedTopology=true;}
+                                else if(sm.regBottomD<mvtLo&&sm.regTopD>mvtHi){resolvedTopology=true;}
+                            }
+                        }
+                        if(!resolvedTopology&&!uncutColumn) {
+                            const Ball locB=geomBall.horizon0Ball(ballFromBoundsD(x0D,x1D));
+                            if(locB.valid()) {
+                                const double locLo=ballLoD(locB),locHi=ballHiD(locB);
+                                if(sm.regTopD<=locLo){mask=Column::Mask::Ground;resolvedTopology=true;}
+                                else if(sm.regBottomD>=locHi){mask=Column::Mask::Sky;resolvedTopology=true;}
+                                else if(sm.regBottomD<locLo&&sm.regTopD>locHi){resolvedTopology=true;}
+                            }
+                        }
+                        std::array<I,4> colStrips{};unsigned colStripCount=0;
+                        const L x0=static_cast<L>(x0D),x1=static_cast<L>(x1D);
+                        if(!resolvedTopology) {
+                            prepareEdgesFor(s);
+                            if(sm.edgesValid) {
+                            for(unsigned idx=0;idx<sm.regionStripCount;++idx) {
+                                if(sm.regionStrips[idx].hi>x0&&sm.regionStrips[idx].lo<x1)
+                                    colStrips[colStripCount++]=intersect(sm.regionStrips[idx],x0,x1);
+                            }
+                            if(colStripCount==0) {
+                                const I xm=tanPointV5(.5L*x0+.5L*x1);
+                                const I below=geometry.level(xm,sm.tanBottom),above=geometry.level(xm,sm.tanTop);
+                                if(below.valid()&&above.valid()) {
+                                    if(above.hi<geometry.h.lo){mask=Column::Mask::Ground;resolvedTopology=true;}
+                                    else if(below.lo>geometry.h.hi){mask=Column::Mask::Sky;resolvedTopology=true;}
+                                    else if(below.hi<geometry.h.lo&&above.lo>geometry.h.hi){resolvedTopology=true;}
+                                }
+                            }
+                            }
+                        }
+                        if(!resolvedTopology&&colStripCount==0) {
+                            const I local=geometry.horizon0V5(I(x0,x1));
+                            if(!local.valid())return false;
+                            if(sm.regTop<=local.lo){mask=Column::Mask::Ground;resolvedTopology=true;}
+                            else if(sm.regBottom>=local.hi){mask=Column::Mask::Sky;resolvedTopology=true;}
+                            else if(sm.regBottom<local.lo&&sm.regTop>local.hi){resolvedTopology=true;}
+                            else if(!sm.edgesValid) {
+                                if(!sm.tanBottom.valid()||!sm.tanTop.valid())return false;
+                                std::array<I,4> roots{};unsigned rootCount=0;
+                                if(!clippedRootsV5(sm.tanBottom,x0,x1,roots,rootCount)||
+                                   !clippedRootsV5(sm.tanTop,x0,x1,roots,rootCount))return false;
+                                for(unsigned i=1;i<rootCount;++i)for(unsigned j=i;j>0&&roots[j].lo<roots[j-1].lo;--j)std::swap(roots[j],roots[j-1]);
+                                for(unsigned idx=0;idx<rootCount;++idx) {
+                                    if(colStripCount>0&&roots[idx].lo<=colStrips[colStripCount-1].hi)
+                                        colStrips[colStripCount-1].hi=std::max(colStrips[colStripCount-1].hi,roots[idx].hi);
+                                    else colStrips[colStripCount++]=roots[idx];
+                                }
+                            }
+                        }
+                        if(!resolvedTopology) {
+                            if(!ensureHeightFor(s))return false;
+                            const auto& lb=lowerBufs[sm.lowerIdx];
+                            const auto& hb=heightBufs[sm.heightIdx];
+                            const unsigned nClip=rEnd-rBegin;
+                            for(unsigned r=0;r<nClip;++r) {
+                                const unsigned row=rBegin+r;
+                                clipRowList[r]=row;
+                                scratch.clipLowerMid[row]={lb.lowerV[row],lb.lowerE[row]};
+                            }
+                            if(!clippedFastColumnV5(col,x0,x1,sm.regBottom,sm.regTop,sm.tanBottom,sm.tanTop,colStrips,colStripCount,
+                                clipRowList,nClip,scratch.clipLowerMid,hb.heightMid,colField,colError,&sm.edgeCache,nullptr))
+                                return false;
+                            const double* wPtr=colWBase+(rBegin-wR0);
+                            for(unsigned r=0;r<nClip;++r) {
+                                const unsigned row=rBegin+r;
+                                sm.dotAcc+=colField[row]*wPtr[r];
+                                if(colError[row]>sm.maxErr)sm.maxErr=colError[row];
+                            }
+                            continue;
+                        }
+                    }
+                }
+                if(mask==Column::Mask::Sky)continue;
+                if(mask==Column::Mask::Ground) {
+                    if(!ensureHeightFor(s))return false;
+                    const auto& hb=heightBufs[sm.heightIdx];
+                    Mid horizontal{};
+                    if(uncutColumn&&column.uncut0Valid) {
+                        horizontal=column.uncutMass0;
+                    } else {
+                        std::array<Mid,8> integral{};
+                        if(!fastMomentsMidUncachedV5(static_cast<L>(x0D),static_cast<L>(x1D),column.pixelLow,column.pixelHigh,sigmaD,column.anchor,0,&sm.edgeCache,integral,nullptr,&column.domPrims))
+                            return false;
+                        horizontal=integral[0];
+                    }
+                    if(!groundContractAvx2(horizontal.value,horizontal.error,rBegin,rEnd-rBegin,
+                        hb.heightV,hb.heightE,colWBase+(rBegin-wR0),sm.dotAcc,sm.maxErr))
+                        return false;
+                    continue;
+                }
+                if(uncutColumn&&column.uncut3Valid) {
+                    const auto& lb=lowerBufs[sm.lowerIdx];
+                    unsigned effEnd=rEnd;
+                    const Mid m0=column.uncutMass3[0];
+                    if(column.skyZeroOk&&lowerZeroCertified&&effEnd>column.skyRowBegin&&effEnd>lb.botActiveEnd&&
+                       std::abs(m0.value)<=pitchD+1e-6&&m0.error<=1e-6) {
+                        effEnd=std::min(effEnd,std::max(lb.botActiveEnd,column.skyRowBegin));
+                        if(column.skyZeroBound>sm.maxErr)sm.maxErr=column.skyZeroBound;
+                    }
+                    if(rBegin>=effEnd)continue;
+                    const unsigned rBot=lowerZeroCertified?std::clamp(lb.botActiveEnd,rBegin,effEnd):effEnd;
+                    const unsigned split=(column.uncutZeroAllOk&&lowerZeroCertified)?rBot:effEnd;
+                    uncutList[nUncut++]={s,rBegin,effEnd,split,rBot,false,0.0};
+                } else {
+                    cutList[nCut++]={s,0u,x0D,x1D,rBegin,rEnd,rEnd,rEnd,false,false,false,0.0,0.0,0.0,0.0};
+                }
+            }
+
+            // Classify optional extraBanks (cutoff perturbations) on baseRegion for this column.
+            // extraColKind: 0=skip, 1=ground, 2=uncut3, 3=cut3.
+            unsigned char extraColKind[4]{};
+            bool anyExtraOnCol=false,needBaseCutMoments=false;
+            unsigned baseRBegin=0u,baseREnd=0u;
+            double bx0D=0.0,bx1D=0.0;
+            bool baseUncut=false;
+            const ColumnDomPrimsV5* extraDomPrims=nullptr;
+            if(anyExtra&&col>=slots[count].colLo&&col<slots[count].colHi) {
+                const auto& bm=slots[count];
+                baseRBegin=std::max(bm.activeRow0,wR0);
+                baseREnd=std::min(bm.activeRowEnd,wR1);
+                bx0D=std::max(bm.regLeftD,xDomLoD);
+                bx1D=std::min(bm.regRightD,xDomHiD);
+                if(baseRBegin<baseREnd&&bx1D>bx0D) {
+                    baseUncut=(bx0D==xDomLoD&&bx1D==xDomHiD);
+                    for(unsigned e=0u;e<extraCount;++e) {
+                        if(!extraActive[e])continue;
+                        const Impl* ei=extraImpls[e];
+                        if(!ei->ensure(col,3,nullptr)){extraActive[e]=false;continue;}
+                        const auto& eCol=ei->columns[col];
+                        if(!extraDomPrims&&eCol.domPrims.valid)extraDomPrims=&eCol.domPrims;
+                        auto eMask=eCol.mask;
+                        if(eMask==Column::Mask::Horizon) {
+                            if(bm.regTopD<=eCol.horLoD)eMask=Column::Mask::Ground;
+                            else if(bm.regBottomD>=eCol.horHiD)eMask=Column::Mask::Sky;
+                            else if(!(bm.regBottomD<eCol.horLoD&&bm.regTopD>eCol.horHiD)) {
+                                bool res=false;
+                                double mvtLo=0.0,mvtHi=0.0;
+                                if(eCol.mvtHorizonBoundsD(bx0D,bx1D,mvtLo,mvtHi)) {
+                                    if(bm.regTopD<=mvtLo){eMask=Column::Mask::Ground;res=true;}
+                                    else if(bm.regBottomD>=mvtHi){eMask=Column::Mask::Sky;res=true;}
+                                    else if(bm.regBottomD<mvtLo&&bm.regTopD>mvtHi){res=true;}
+                                }
+                                if(!res&&!baseUncut) {
+                                    const Ball locB=ei->geomBall.horizon0Ball(ballFromBoundsD(bx0D,bx1D));
+                                    if(locB.valid()) {
+                                        const double locLo=ballLoD(locB),locHi=ballHiD(locB);
+                                        if(bm.regTopD<=locLo){eMask=Column::Mask::Ground;res=true;}
+                                        else if(bm.regBottomD>=locHi){eMask=Column::Mask::Sky;res=true;}
+                                        else if(bm.regBottomD<locLo&&bm.regTopD>locHi){res=true;}
+                                    }
+                                }
+                                if(!res){extraActive[e]=false;continue;}
+                            }
+                        }
+                        if(eMask==Column::Mask::Sky)continue;
+                        anyExtraOnCol=true;
+                        if(eMask==Column::Mask::Ground) {
+                            extraColKind[e]=1u;
+                        } else if(baseUncut&&eCol.uncut3Valid) {
+                            extraColKind[e]=2u;
+                        } else {
+                            extraColKind[e]=3u;
+                            needBaseCutMoments=true;
+                        }
+                    }
+                }
+            }
+            if(nUncut==0u&&nCut==0u&&!anyExtraOnCol)continue;
+
+            // O(1) per-column dot(lowerV, w) cache shared across uncut3, cut3 and extraBanks.
+            std::uint32_t lwValidMask=0u;
+            unsigned lwR0[17],lwR1[17];
+            double lwVal[17];
+            const auto getLw=[&](unsigned li,unsigned r0,unsigned r1) noexcept -> double {
+                if(r0>=r1)return 0.0;
+                const std::uint32_t bit=1u<<li;
+                if((lwValidMask&bit)&&lwR0[li]==r0&&lwR1[li]==r1)return lwVal[li];
+                const double v=dotProductAvx2(lowerBufs[li].lowerV+r0,colWBase+(r0-wR0),r1-r0);
+                if(!(lwValidMask&bit)){lwValidMask|=bit;lwR0[li]=r0;lwR1[li]=r1;lwVal[li]=v;}
+                return v;
+            };
+
+            // Helper for rare degree-7 fallback on a single primary slot & column.
+            const auto fallbackDeg7=[&](unsigned s,L x0,L x1,unsigned rBegin,unsigned rEnd,bool uncutColumn) -> bool {
+                if(!ensure(col,7,nullptr))return false;
+                auto& sm=slots[s];
+                const auto& lb=lowerBufs[sm.lowerIdx];
+                const double* wPtr=colWBase+(rBegin-wR0);
+                const unsigned rCount=rEnd-rBegin;
+                if(uncutColumn&&column.uncut7Valid) {
+                    const auto& preVec=column.uncutHoriz7;
+                    const auto& remVec=column.remainder8;
+                    const Mid m0=column.uncutMass7[0];
+                    const double m0v=m0.value,m0e=m0.error,absM0=std::abs(m0v);
+                    constexpr double ops=22.0,gamma=ops*depsilon/(1.0-ops*depsilon);
+                    double localDot=0.0,localErr=sm.maxErr;
+                    for(unsigned i=0;i<rCount;++i) {
+                        const unsigned row=rBegin+i;
+                        const auto& pre=preVec[row];
+                        const double lv=lb.lowerV[row],le=lb.lowerE[row];
+                        const double subProd=lv*m0v;
+                        const double numerator=pre.value-subProd;
+                        const double absolute=pre.absSum+std::abs(subProd);
+                        const double error=pre.errSum+std::abs(lv)*m0e+absM0*le+le*m0e+gamma*absolute+ops*dtiny;
+                        const double value=numerator/normalizer;
+                        const double totalErr=error*invAreaHiD+depsilon*std::abs(value)+dtiny+remVec[row]+extraTailD;
+                        const double clamped=std::clamp(value,0.0,1.0);
+                        const double bound=upperPositiveD<384>(totalErr+std::abs(value-clamped));
+                        if(!std::isfinite(value)||!std::isfinite(bound)||bound>fieldBudget)return false;
+                        localDot+=clamped*wPtr[i];
+                        if(bound>localErr)localErr=bound;
+                    }
+                    sm.dotAcc+=localDot;sm.maxErr=localErr;
+                    return true;
+                }
+                std::array<Mid,8> stored7{};
+                if(!fastMomentsMidUncachedV5(x0,x1,column.pixelLow,column.pixelHigh,sigmaD,column.anchor,7,&sm.edgeCache,stored7,nullptr))
+                    return false;
+                double localDot=0.0,localErr=sm.maxErr;
+                for(unsigned i=0;i<rCount;++i) {
+                    const unsigned row=rBegin+i;
+                    double val=0,err=0;
+                    if(!sumV5(row,col,7u,stored7,Mid{lb.lowerV[row],lb.lowerE[row]},val,err))return false;
+                    localDot+=val*wPtr[i];
+                    if(err>localErr)localErr=err;
+                }
+                sm.dotAcc+=localDot;sm.maxErr=localErr;
+                return true;
+            };
+
+            const double invNorm=1.0/normalizer;
+
+            // 1. Batched Uncut3 for primary slots.
+            if(nUncut>0u) {
+                const auto& slab=*column.slab;
+                double colUncutBound=0.0;
+                const bool colAllCert=column.deg3SoaReady&&
+                    certifyUncut3FullScalar(column,maxBatchLowerV,maxBatchLowerE,colUncutBound);
+                unsigned fullSharedR0=wR0,fullSharedR1=wR1;
+                bool anyFullUncut=false,anyNonFullUncut=false;
+                for(unsigned ui=0u;ui<nUncut;++ui) {
+                    auto& uw=uncutList[ui];
+                    if(colAllCert) {
+                        uw.fullCert=true;uw.fullBound=colUncutBound;
+                    } else if(column.deg3SoaReady) {
+                        const auto& lb=lowerBufs[slots[uw.s].lowerIdx];
+                        uw.fullCert=certifyUncut3FullScalar(column,lb.maxLowerV,lb.maxLowerE,uw.fullBound);
+                    }
+                    if(uw.fullCert) {
+                        anyFullUncut=true;
+                        if(uw.rBegin>fullSharedR0)fullSharedR0=uw.rBegin;
+                        if(uw.effEnd<fullSharedR1)fullSharedR1=uw.effEnd;
+                    } else {
+                        anyNonFullUncut=true;
+                    }
+                }
+                if(anyFullUncut) {
+                    const bool hasSharedFull=(fullSharedR1>fullSharedR0);
+                    const double sharedUncutValDot=hasSharedFull
+                        ?dotProductAvx2(slab.uncutVal3+fullSharedR0,colWBase+(fullSharedR0-wR0),fullSharedR1-fullSharedR0)
+                        :0.0;
+                    const double m0v=column.uncutMass3[0].value;
+                    bool hasPrevU=false;
+                    unsigned prevLi=0u,prevR0=0u,prevEff=0u,prevRBot=0u;
+                    double prevContrib=0.0;
+                    for(unsigned ui=0u;ui<nUncut;++ui) {
+                        const auto& uw=uncutList[ui];
+                        if(!uw.fullCert)continue;
+                        auto& sm=slots[uw.s];
+                        if(hasPrevU&&sm.lowerIdx==prevLi&&uw.rBegin==prevR0&&uw.effEnd==prevEff&&uw.rBot==prevRBot) {
+                            sm.dotAcc+=prevContrib;
+                            if(uw.fullBound>sm.maxErr)sm.maxErr=uw.fullBound;
+                            continue;
+                        }
+                        double uValDot=0.0;
+                        if(hasSharedFull) {
+                            uValDot=sharedUncutValDot;
+                            if(fullSharedR0>uw.rBegin)
+                                uValDot+=dotProductAvx2(slab.uncutVal3+uw.rBegin,colWBase+(uw.rBegin-wR0),fullSharedR0-uw.rBegin);
+                            if(uw.effEnd>fullSharedR1)
+                                uValDot+=dotProductAvx2(slab.uncutVal3+fullSharedR1,colWBase+(fullSharedR1-wR0),uw.effEnd-fullSharedR1);
+                        } else {
+                            uValDot=dotProductAvx2(slab.uncutVal3+uw.rBegin,colWBase+(uw.rBegin-wR0),uw.effEnd-uw.rBegin);
+                        }
+                        const double lw=getLw(sm.lowerIdx,uw.rBegin,uw.rBot);
+                        const double contrib=(uValDot-m0v*lw)*invNorm;
+                        hasPrevU=true;prevLi=sm.lowerIdx;prevR0=uw.rBegin;prevEff=uw.effEnd;prevRBot=uw.rBot;prevContrib=contrib;
+                        sm.dotAcc+=contrib;
+                        if(uw.fullBound>sm.maxErr)sm.maxErr=uw.fullBound;
+                    }
+                }
+                if(anyNonFullUncut) {
+                    unsigned sharedSplit=wR0,sharedEffEnd=wR1;
+                    for(unsigned ui=0u;ui<nUncut;++ui) {
+                        if(uncutList[ui].fullCert)continue;
+                        if(uncutList[ui].split>sharedSplit)sharedSplit=uncutList[ui].split;
+                        if(uncutList[ui].effEnd<sharedEffEnd)sharedEffEnd=uncutList[ui].effEnd;
+                    }
+                    const bool hasSharedZero=(sharedEffEnd>sharedSplit);
+                    const double sharedZeroDot=hasSharedZero
+                        ?dotProductAvx2(slab.uncutZeroField3+sharedSplit,colWBase+(sharedSplit-wR0),sharedEffEnd-sharedSplit)
+                        :0.0;
+                    struct UncutBotCache {
+                        bool valid=false;
+                        unsigned lowerIdx=0,rBegin=0,split=0;
+                        double dot=0.0,err=0.0;
+                    };
+                    std::array<UncutBotCache,16> botCache{};
+                    unsigned botCacheCount=0u;
+                    for(unsigned ui=0u;ui<nUncut;++ui) {
+                        const auto& uw=uncutList[ui];
+                        if(uw.fullCert)continue;
+                        auto& sm=slots[uw.s];
+                        double colDot=0.0,colErr=sm.maxErr;
+                        bool ok3=true;
+                        if(uw.split>uw.rBegin) {
+                            bool hit=false;
+                            for(unsigned ci=0u;ci<botCacheCount;++ci) {
+                                if(botCache[ci].lowerIdx==sm.lowerIdx&&botCache[ci].rBegin==uw.rBegin&&botCache[ci].split==uw.split) {
+                                    colDot+=botCache[ci].dot;
+                                    if(botCache[ci].err>colErr)colErr=botCache[ci].err;
+                                    hit=true;break;
+                                }
+                            }
+                            if(!hit) {
+                                const auto& lb=lowerBufs[sm.lowerIdx];
+                                double bDot=0.0,bErr=0.0;
+                                ok3=uncut3ContractAvx2(col,uw.rBegin,uw.split-uw.rBegin,lb.lowerV,lb.lowerE,colWBase+(uw.rBegin-wR0),bDot,bErr);
+                                if(ok3) {
+                                    colDot+=bDot;
+                                    if(bErr>colErr)colErr=bErr;
+                                    botCache[botCacheCount++]={true,sm.lowerIdx,uw.rBegin,uw.split,bDot,bErr};
+                                }
+                            }
+                        }
+                        if(!ok3) {
+                            const unsigned rEndOrig=std::min(sm.activeRowEnd,wR1);
+                            if(!fallbackDeg7(uw.s,column.xDomain.lo,column.xDomain.hi,uw.rBegin,rEndOrig,true))return false;
+                            continue;
+                        }
+                        if(uw.effEnd>uw.split) {
+                            if(hasSharedZero&&uw.split<=sharedSplit&&uw.effEnd>=sharedEffEnd) {
+                                colDot+=sharedZeroDot;
+                                if(sharedSplit>uw.split)
+                                    colDot+=dotProductAvx2(slab.uncutZeroField3+uw.split,colWBase+(uw.split-wR0),sharedSplit-uw.split);
+                                if(uw.effEnd>sharedEffEnd)
+                                    colDot+=dotProductAvx2(slab.uncutZeroField3+sharedEffEnd,colWBase+(sharedEffEnd-wR0),uw.effEnd-sharedEffEnd);
+                            } else {
+                                colDot+=dotProductAvx2(slab.uncutZeroField3+uw.split,colWBase+(uw.split-wR0),uw.effEnd-uw.split);
+                            }
+                            if(column.uncutZeroMaxBound>colErr)colErr=column.uncutZeroMaxBound;
+                        }
+                        sm.dotAcc+=colDot;
+                        if(colErr>sm.maxErr)sm.maxErr=colErr;
+                    }
+                }
+            }
+
+            // 2. Batched Cut3 moments via direct register-resident 4-wide Ball4Avx2
+            //    with precomputed invSigmaB4/inv3B4/sp1..3/dx..off3 (shared with extraBanks baseRegion).
+            unsigned baseCutUniqIdx=0xFFFFFFFFu;
+            if(nCut>0u||needBaseCutMoments) {
+                double uniqX0[17],uniqX1[17];
+                unsigned uniqRepSlot[17];
+                unsigned nUniq=0u;
+                for(unsigned ki=0u;ki<nCut;++ki) {
+                    const double x0d=cutList[ki].x0D,x1d=cutList[ki].x1D;
+                    unsigned found=nUniq;
+                    for(unsigned u=0u;u<nUniq;++u) {
+                        if(uniqX0[u]==x0d&&uniqX1[u]==x1d){found=u;break;}
+                    }
+                    if(found==nUniq) {
+                        uniqX0[nUniq]=x0d;uniqX1[nUniq]=x1d;uniqRepSlot[nUniq]=cutList[ki].s;
+                        ++nUniq;
+                    }
+                    cutList[ki].uniqIdx=found;
+                }
+                if(needBaseCutMoments) {
+                    unsigned found=nUniq;
+                    for(unsigned u=0u;u<nUniq;++u) {
+                        if(uniqX0[u]==bx0D&&uniqX1[u]==bx1D){found=u;break;}
+                    }
+                    if(found==nUniq) {
+                        uniqX0[nUniq]=bx0D;uniqX1[nUniq]=bx1D;uniqRepSlot[nUniq]=count;
+                        ++nUniq;
+                    }
+                    baseCutUniqIdx=found;
+                }
+
+                const std::uint64_t pixBits0=gaussianBitsV5(column.pixelLow);
+                const std::uint64_t pixBits1=gaussianBitsV5(column.pixelHigh);
+                const ColumnDomPrimsV5* domPtr=(ensuredCol&&column.domPrims.valid)?&column.domPrims:extraDomPrims;
+                const bool domValid=(domPtr!=nullptr);
+
+                for(unsigned u0=0u;u0<nUniq;u0+=4u) {
+                    const unsigned gLen=std::min(4u,nUniq-u0);
+                    Ball4Avx2 loP[2][4],hiP[2][4];
+                    for(unsigned side=0u;side<2u;++side) {
+                        const double domEdgeD=side?xDomHiD:xDomLoD;
+                        for(unsigned edge=0u;edge<2u;++edge) {
+                            Ball4Avx2* outP=side?hiP[edge]:loP[edge];
+                            const double pixelVal=edge?column.pixelHigh:column.pixelLow;
+                            const std::uint64_t pBits=edge?pixBits1:pixBits0;
+                            bool allDom=true,allCache=(edge==0u),allEval=true;
+                            bool laneDom[4]{},laneCache[4]{};
+                            alignas(32) double bArr[4];
+                            for(unsigned k=0u;k<gLen;++k) {
+                                const unsigned u=u0+k;
+                                const double bv=side?uniqX1[u]:uniqX0[u];
+                                bArr[k]=bv;
+                                const bool isD=domValid&&(bv==domEdgeD);
+                                laneDom[k]=isD;
+                                if(!isD)allDom=false;
+                                bool isC=false;
+                                if(edge==0u&&!isD) {
+                                    const auto& cs=side?slots[uniqRepSlot[u]].edgeCache.s1:slots[uniqRepSlot[u]].edgeCache.s0;
+                                    isC=cs.valid&&cs.degree>=3u&&cs.bound==bv&&cs.pixelBits==pBits;
+                                }
+                                laneCache[k]=isC;
+                                if(!isC)allCache=false;
+                                if(isD||isC)allEval=false;
+                            }
+                            if(allDom) {
+                                const Ball* dp=side?domPtr->hiPrims3[edge]:domPtr->loPrims3[edge];
+                                for(unsigned m=0u;m<4u;++m)
+                                    outP[m]={_mm256_set1_pd(dp[m].value),_mm256_set1_pd(dp[m].radius)};
+                                continue;
+                            }
+                            if(allCache) {
+                                alignas(32) double pv[4][4],pr[4][4];
+                                for(unsigned k=0u;k<gLen;++k) {
+                                    const auto& cs=side?slots[uniqRepSlot[u0+k]].edgeCache.s1:slots[uniqRepSlot[u0+k]].edgeCache.s0;
+                                    for(unsigned m=0u;m<4u;++m){pv[m][k]=cs.prims[m].value;pr[m][k]=cs.prims[m].radius;}
+                                }
+                                for(unsigned k=gLen;k<4u;++k)
+                                    for(unsigned m=0u;m<4u;++m){pv[m][k]=pv[m][0];pr[m][k]=pr[m][0];}
+                                for(unsigned m=0u;m<4u;++m)
+                                    outP[m]={_mm256_load_pd(pv[m]),_mm256_load_pd(pr[m])};
+                                continue;
+                            }
+                            if(allEval) {
+                                for(unsigned k=gLen;k<4u;++k)bArr[k]=bArr[0];
+                                const Ball4Avx2 z4=b4Mul(b4Sub({_mm256_set1_pd(pixelVal),vZero},{_mm256_load_pd(bArr),vZero}),invSigmaB4);
+                                alignas(32) double zv[4],zr[4],x4[4],r4[4],qv[4],qr[4],pv[4],pr[4];
+                                _mm256_store_pd(zv,z4.v);_mm256_store_pd(zr,z4.r);
+                                bool sameCell=(gLen>=2u);
+                                unsigned cell0=48u;
+                                if(sameCell) {
+                                    for(unsigned k=0u;k<gLen;++k) {
+                                        const double ax=std::abs(zv[k]);
+                                        if(!std::isfinite(zv[k])||!std::isfinite(zr[k])||!(zr[k]>=0.0)||ax>=12.0){sameCell=false;}
+                                        else {
+                                            const unsigned cIdx=std::min(47u,static_cast<unsigned>(ax*4.0));
+                                            if(k==0u)cell0=cIdx;else if(cIdx!=cell0)sameCell=false;
+                                            x4[k]=ax;r4[k]=zr[k];
+                                        }
+                                    }
+                                }
+                                if(sameCell) {
+                                    for(unsigned k=gLen;k<4u;++k){x4[k]=x4[0];r4[k]=r4[0];}
+                                    evalNormalPair4SameCellAvx2(cellsTbl[cell0],x4,r4,qv,qr,pv,pr);
+                                } else {
+                                    for(unsigned k=0u;k<gLen;++k) {
+                                        Ball t,d;
+                                        fastNormalPairAvx2({zv[k],zr[k]},t,d);
+                                        qv[k]=t.value;qr[k]=t.radius;pv[k]=d.value;pr[k]=d.radius;
+                                    }
+                                    for(unsigned k=gLen;k<4u;++k){qv[k]=qv[0];qr[k]=qr[0];pv[k]=pv[0];pr[k]=pr[0];}
+                                }
+                                prims3FromPair4Avx2(z4,{_mm256_load_pd(qv),_mm256_load_pd(qr)},
+                                    {_mm256_load_pd(pv),_mm256_load_pd(pr)},inv3B4,outP[0],outP[1],outP[2],outP[3]);
+                                if(edge==1u) {
+                                    alignas(32) double sv[4][4],sr[4][4];
+                                    for(unsigned m=0u;m<4u;++m){_mm256_store_pd(sv[m],outP[m].v);_mm256_store_pd(sr[m],outP[m].r);}
+                                    for(unsigned k=0u;k<gLen;++k) {
+                                        auto& cs=side?slots[uniqRepSlot[u0+k]].edgeCache.s1:slots[uniqRepSlot[u0+k]].edgeCache.s0;
+                                        cs.valid=true;cs.bound=bArr[k];cs.pixelBits=pBits;cs.degree=3u;
+                                        for(unsigned m=0u;m<4u;++m)cs.prims[m]={sv[m][k],sr[m][k]};
+                                    }
+                                }
+                                continue;
+                            }
+                            alignas(32) double pv[4][4],pr[4][4];
+                            const Ball* dp=domValid?(side?domPtr->hiPrims3[edge]:domPtr->loPrims3[edge]):nullptr;
+                            for(unsigned k=0u;k<gLen;++k) {
+                                if(laneDom[k]) {
+                                    for(unsigned m=0u;m<4u;++m){pv[m][k]=dp[m].value;pr[m][k]=dp[m].radius;}
+                                } else if(laneCache[k]) {
+                                    const auto& cs=side?slots[uniqRepSlot[u0+k]].edgeCache.s1:slots[uniqRepSlot[u0+k]].edgeCache.s0;
+                                    for(unsigned m=0u;m<4u;++m){pv[m][k]=cs.prims[m].value;pr[m][k]=cs.prims[m].radius;}
+                                } else {
+                                    Ball tp[4];
+                                    evalMomentPrims3Avx2(pixelVal,Ball(bArr[k]),sigmaD,tp[0],tp[1],tp[2],tp[3]);
+                                    for(unsigned m=0u;m<4u;++m){pv[m][k]=tp[m].value;pr[m][k]=tp[m].radius;}
+                                    if(edge==1u) {
+                                        auto& cs=side?slots[uniqRepSlot[u0+k]].edgeCache.s1:slots[uniqRepSlot[u0+k]].edgeCache.s0;
+                                        cs.valid=true;cs.bound=bArr[k];cs.pixelBits=pBits;cs.degree=3u;
+                                        for(unsigned m=0u;m<4u;++m)cs.prims[m]=tp[m];
+                                    }
+                                }
+                            }
+                            for(unsigned k=gLen;k<4u;++k)
+                                for(unsigned m=0u;m<4u;++m){pv[m][k]=pv[m][0];pr[m][k]=pr[m][0];}
+                            for(unsigned m=0u;m<4u;++m)
+                                outP[m]={_mm256_load_pd(pv[m]),_mm256_load_pd(pr[m])};
+                        }
+                    }
+                    std::array<Mid,4>* outPtrs[4]{};
+                    for(unsigned k=0u;k<gLen;++k)outPtrs[k]=&uniqStored[u0+k];
+                    if(!combineMomentsDeg3_4Avx2(sigmaD,sp1B,sp2B,sp3B,
+                        column.dxEdgeB,column.off2EdgeB,column.off3EdgeB,
+                        column.spanLim,gLen,loP,hiP,outPtrs))
+                        return false;
+                }
+
+                // 3. Primary Cut3 contraction with column-wide batch certification.
+                if(nCut>0u) {
+                    const auto& slab=*column.slab;
+                    double colCutBound=0.0;
+                    bool colCutAllCert=false;
+                    if(column.deg3SoaReady) {
+                        Mid maxMass[4]{{0.0,0.0},{0.0,0.0},{0.0,0.0},{0.0,0.0}};
+                        for(unsigned u=0u;u<nUniq;++u) {
+                            for(unsigned m=0u;m<4u;++m) {
+                                const double av=std::abs(uniqStored[u][m].value);
+                                if(av>maxMass[m].value)maxMass[m].value=av;
+                                if(uniqStored[u][m].error>maxMass[m].error)maxMass[m].error=uniqStored[u][m].error;
+                            }
+                        }
+                        colCutAllCert=certifyCut3FullScalar(column,maxMass,maxBatchLowerV,maxBatchLowerE,colCutBound);
+                    }
+                    unsigned fullSharedR0=wR0,fullSharedR1=wR1;
+                    bool anyFullCut=false,anyFallbackCut=false;
+                    unsigned sharedBot=wR0,sharedEffEnd=wR1;
+                    bool anyHorCert=false;
+                    for(unsigned ki=0u;ki<nCut;++ki) {
+                        auto& cw=cutList[ki];
+                        auto& sm=slots[cw.s];
+                        const auto& st=uniqStored[cw.uniqIdx];
+                        const auto& lb=lowerBufs[sm.lowerIdx];
+                        unsigned effEnd=cw.rEnd;
+                        if(column.skyZeroOk&&lowerZeroCertified&&effEnd>column.skyRowBegin&&effEnd>lb.botActiveEnd&&
+                           std::abs(st[0].value)<=pitchD+1e-6&&st[0].error<=1e-6) {
+                            effEnd=std::min(effEnd,std::max(lb.botActiveEnd,column.skyRowBegin));
+                            if(column.skyZeroBound>sm.maxErr)sm.maxErr=column.skyZeroBound;
+                        }
+                        cw.effEnd=effEnd;
+                        cw.rBotEnd=lowerZeroCertified?std::clamp(lb.botActiveEnd,cw.rBegin,effEnd):effEnd;
+                        if(cw.rBegin<effEnd) {
+                            if(colCutAllCert) {
+                                cw.fullCert=true;cw.fullBound=colCutBound;
+                            } else {
+                                cw.fullCert=column.deg3SoaReady&&
+                                    certifyCut3FullScalar(column,st,lb.maxLowerV,lb.maxLowerE,cw.fullBound);
+                            }
+                            if(cw.fullCert) {
+                                anyFullCut=true;
+                                if(cw.rBegin>fullSharedR0)fullSharedR0=cw.rBegin;
+                                if(effEnd<fullSharedR1)fullSharedR1=effEnd;
+                            } else {
+                                anyFallbackCut=true;
+                                if(cw.rBotEnd>sharedBot)sharedBot=cw.rBotEnd;
+                                if(effEnd<sharedEffEnd)sharedEffEnd=effEnd;
+                                if(std::min(effEnd,column.groundRowEnd)>cw.rBotEnd) {
+                                    cw.gndCert=certifyCut3GroundScalar(column,st[0],lowerZeroErr,cw.gndClamped,cw.gndBound);
+                                }
+                                if(effEnd>std::max(cw.rBotEnd,column.groundRowEnd)&&column.deg3SoaReady) {
+                                    cw.horCert=certifyCut3HorizonScalar(column,st.data(),lowerZeroErr,cw.horBound);
+                                    if(cw.horCert)anyHorCert=true;
+                                }
+                            }
+                        }
+                    }
+                    if(anyFullCut) {
+                        const unsigned fullSharedGEnd=std::min(fullSharedR1,column.groundRowEnd);
+                        const bool hasFullGnd=(fullSharedGEnd>fullSharedR0);
+                        const double sharedFullGndW=hasFullGnd
+                            ?sumWeightsAvx2(colWBase+(fullSharedR0-wR0),fullSharedGEnd-fullSharedR0):0.0;
+                        const unsigned fullSharedHStart=std::max(fullSharedR0,column.groundRowEnd);
+                        const unsigned fullSharedHEnd=std::min(fullSharedR1,column.skyRowBegin);
+                        const bool hasFullHor=(fullSharedHEnd>fullSharedHStart);
+                        double fullS0=0.0,fullS1=0.0,fullS2=0.0,fullS3=0.0;
+                        if(hasFullHor) {
+                            dot4MomentsAvx2(slab.c0v+fullSharedHStart,slab.c1v+fullSharedHStart,
+                                slab.c2v+fullSharedHStart,slab.c3v+fullSharedHStart,
+                                colWBase+(fullSharedHStart-wR0),fullSharedHEnd-fullSharedHStart,
+                                fullS0,fullS1,fullS2,fullS3);
+                        }
+                        const double sharedFullS0=pitchD*sharedFullGndW+fullS0;
+                        for(unsigned ki=0u;ki<nCut;++ki) {
+                            const auto& cw=cutList[ki];
+                            if(cw.rBegin>=cw.effEnd||!cw.fullCert)continue;
+                            auto& sm=slots[cw.s];
+                            const auto& st=uniqStored[cw.uniqIdx];
+                            if(cw.rBegin==fullSharedR0&&cw.effEnd==fullSharedR1) {
+                                const double lw=getLw(sm.lowerIdx,cw.rBegin,cw.rBotEnd);
+                                sm.dotAcc+=(st[0].value*(sharedFullS0-lw)+st[1].value*fullS1+st[2].value*fullS2+st[3].value*fullS3)*invNorm;
+                                if(cw.fullBound>sm.maxErr)sm.maxErr=cw.fullBound;
+                                continue;
+                            }
+                            double s0=0.0,s1=0.0,s2=0.0,s3=0.0;
+                            const unsigned gEnd=std::min(cw.effEnd,column.groundRowEnd);
+                            if(gEnd>cw.rBegin) {
+                                double gW=0.0;
+                                if(hasFullGnd) {
+                                    gW=sharedFullGndW;
+                                    if(fullSharedR0>cw.rBegin)gW+=sumWeightsAvx2(colWBase+(cw.rBegin-wR0),fullSharedR0-cw.rBegin);
+                                    if(gEnd>fullSharedGEnd)gW+=sumWeightsAvx2(colWBase+(fullSharedGEnd-wR0),gEnd-fullSharedGEnd);
+                                } else {
+                                    gW=sumWeightsAvx2(colWBase+(cw.rBegin-wR0),gEnd-cw.rBegin);
+                                }
+                                s0=pitchD*gW;
+                            }
+                            const unsigned hStart=std::max(cw.rBegin,column.groundRowEnd);
+                            const unsigned hEnd=std::min(cw.effEnd,column.skyRowBegin);
+                            if(hEnd>hStart) {
+                                if(hasFullHor) {
+                                    s0+=fullS0;s1=fullS1;s2=fullS2;s3=fullS3;
+                                    if(fullSharedHStart>hStart) {
+                                        double p0=0,p1=0,p2=0,p3=0;
+                                        dot4MomentsAvx2(slab.c0v+hStart,slab.c1v+hStart,slab.c2v+hStart,slab.c3v+hStart,
+                                            colWBase+(hStart-wR0),fullSharedHStart-hStart,p0,p1,p2,p3);
+                                        s0+=p0;s1+=p1;s2+=p2;s3+=p3;
+                                    }
+                                    if(hEnd>fullSharedHEnd) {
+                                        double p0=0,p1=0,p2=0,p3=0;
+                                        dot4MomentsAvx2(slab.c0v+fullSharedHEnd,slab.c1v+fullSharedHEnd,slab.c2v+fullSharedHEnd,slab.c3v+fullSharedHEnd,
+                                            colWBase+(fullSharedHEnd-wR0),hEnd-fullSharedHEnd,p0,p1,p2,p3);
+                                        s0+=p0;s1+=p1;s2+=p2;s3+=p3;
+                                    }
+                                } else {
+                                    double h0=0,h1=0,h2=0,h3=0;
+                                    dot4MomentsAvx2(slab.c0v+hStart,slab.c1v+hStart,slab.c2v+hStart,slab.c3v+hStart,
+                                        colWBase+(hStart-wR0),hEnd-hStart,h0,h1,h2,h3);
+                                    s0+=h0;s1=h1;s2=h2;s3=h3;
+                                }
+                            }
+                            const double lw=getLw(sm.lowerIdx,cw.rBegin,cw.rBotEnd);
+                            sm.dotAcc+=(st[0].value*(s0-lw)+st[1].value*s1+st[2].value*s2+st[3].value*s3)*invNorm;
+                            if(cw.fullBound>sm.maxErr)sm.maxErr=cw.fullBound;
+                        }
+                    }
+                    if(anyFallbackCut) {
+                        const unsigned sharedGEnd=std::min(sharedEffEnd,column.groundRowEnd);
+                        const bool hasSharedGnd=(sharedGEnd>sharedBot);
+                        const double sharedGroundW=hasSharedGnd
+                            ?sumWeightsAvx2(colWBase+(sharedBot-wR0),sharedGEnd-sharedBot):0.0;
+                        const unsigned sharedHStart=std::max(sharedBot,column.groundRowEnd);
+                        const bool hasSharedHor=(anyHorCert&&sharedEffEnd>sharedHStart);
+                        double sharedS0=0.0,sharedS1=0.0,sharedS2=0.0,sharedS3=0.0;
+                        if(hasSharedHor) {
+                            dot4MomentsAvx2(slab.c0v+sharedHStart,slab.c1v+sharedHStart,
+                                slab.c2v+sharedHStart,slab.c3v+sharedHStart,
+                                colWBase+(sharedHStart-wR0),sharedEffEnd-sharedHStart,
+                                sharedS0,sharedS1,sharedS2,sharedS3);
+                        }
+                        for(unsigned ki=0u;ki<nCut;++ki) {
+                            const auto& cw=cutList[ki];
+                            if(cw.rBegin>=cw.effEnd||cw.fullCert)continue;
+                            auto& sm=slots[cw.s];
+                            const auto& lb=lowerBufs[sm.lowerIdx];
+                            const auto& st4=uniqStored[cw.uniqIdx];
+                            std::array<Mid,8> st8{};
+                            for(unsigned m=0u;m<4u;++m)st8[m]=st4[m];
+                            double colDot=0.0,colErr=sm.maxErr;
+                            bool ok3=true;
+                            if(cw.rBotEnd>cw.rBegin) {
+                                ok3=sumV5Contract3Avx2(col,cw.rBegin,cw.rBotEnd-cw.rBegin,st8,lb.lowerV,lb.lowerE,colWBase+(cw.rBegin-wR0),colDot,colErr);
+                            }
+                            const unsigned gLocalEnd=std::min(cw.effEnd,column.groundRowEnd);
+                            if(ok3&&gLocalEnd>cw.rBotEnd) {
+                                if(cw.gndCert) {
+                                    double wSum=0.0;
+                                    if(hasSharedGnd&&cw.rBotEnd<=sharedBot&&gLocalEnd>=sharedGEnd) {
+                                        wSum=sharedGroundW;
+                                        if(sharedBot>cw.rBotEnd)wSum+=sumWeightsAvx2(colWBase+(cw.rBotEnd-wR0),sharedBot-cw.rBotEnd);
+                                        if(gLocalEnd>sharedGEnd)wSum+=sumWeightsAvx2(colWBase+(sharedGEnd-wR0),gLocalEnd-sharedGEnd);
+                                    } else {
+                                        wSum=sumWeightsAvx2(colWBase+(cw.rBotEnd-wR0),gLocalEnd-cw.rBotEnd);
+                                    }
+                                    colDot+=cw.gndClamped*wSum;
+                                    if(cw.gndBound>colErr)colErr=cw.gndBound;
+                                } else {
+                                    ok3=sumV5Contract3Avx2(col,cw.rBotEnd,gLocalEnd-cw.rBotEnd,st8,lb.lowerV,lb.lowerE,colWBase+(cw.rBotEnd-wR0),colDot,colErr);
+                                }
+                            }
+                            const unsigned hLocalStart=std::max(cw.rBotEnd,column.groundRowEnd);
+                            if(ok3&&cw.effEnd>hLocalStart) {
+                                if(cw.horCert) {
+                                    double s0=0.0,s1=0.0,s2=0.0,s3=0.0;
+                                    if(hasSharedHor&&hLocalStart<=sharedHStart&&cw.effEnd>=sharedEffEnd) {
+                                        s0=sharedS0;s1=sharedS1;s2=sharedS2;s3=sharedS3;
+                                        if(sharedHStart>hLocalStart) {
+                                            double p0=0,p1=0,p2=0,p3=0;
+                                            dot4MomentsAvx2(slab.c0v+hLocalStart,slab.c1v+hLocalStart,
+                                                slab.c2v+hLocalStart,slab.c3v+hLocalStart,
+                                                colWBase+(hLocalStart-wR0),sharedHStart-hLocalStart,p0,p1,p2,p3);
+                                            s0+=p0;s1+=p1;s2+=p2;s3+=p3;
+                                        }
+                                        if(cw.effEnd>sharedEffEnd) {
+                                            double p0=0,p1=0,p2=0,p3=0;
+                                            dot4MomentsAvx2(slab.c0v+sharedEffEnd,slab.c1v+sharedEffEnd,
+                                                slab.c2v+sharedEffEnd,slab.c3v+sharedEffEnd,
+                                                colWBase+(sharedEffEnd-wR0),cw.effEnd-sharedEffEnd,p0,p1,p2,p3);
+                                            s0+=p0;s1+=p1;s2+=p2;s3+=p3;
+                                        }
+                                    } else {
+                                        dot4MomentsAvx2(slab.c0v+hLocalStart,slab.c1v+hLocalStart,
+                                            slab.c2v+hLocalStart,slab.c3v+hLocalStart,
+                                            colWBase+(hLocalStart-wR0),cw.effEnd-hLocalStart,s0,s1,s2,s3);
+                                    }
+                                    colDot+=(st4[0].value*s0+st4[1].value*s1+st4[2].value*s2+st4[3].value*s3)*invNorm;
+                                    if(cw.horBound>colErr)colErr=cw.horBound;
+                                } else {
+                                    ok3=sumV5Contract3Avx2(col,hLocalStart,cw.effEnd-hLocalStart,st8,lb.lowerV,lb.lowerE,colWBase+(hLocalStart-wR0),colDot,colErr);
+                                }
+                            }
+                            if(!ok3) {
+                                if(!fallbackDeg7(cw.s,static_cast<L>(cw.x0D),static_cast<L>(cw.x1D),cw.rBegin,cw.rEnd,false))return false;
+                                continue;
+                            }
+                            sm.dotAcc+=colDot;
+                            if(colErr>sm.maxErr)sm.maxErr=colErr;
+                        }
+                    }
+                }
+            }
+
+            // 4. Extra banks (cutoff perturbations) evaluated on baseRegion reusing
+            //    baseLower, baseStored moments and per-column lw cache.
+            if(anyExtraOnCol) {
+                auto& bm=slots[count];
+                const auto& baseLb=lowerBufs[bm.lowerIdx];
+                bool hasBaseGndH=false;
+                Mid baseGndH{};
+                for(unsigned e=0u;e<extraCount;++e) {
+                    const unsigned char kind=extraColKind[e];
+                    if(kind==0u||!extraActive[e])continue;
+                    const Impl* ei=extraImpls[e];
+                    const auto& eCol=ei->columns[col];
+                    if(kind==1u) {
+                        if(!ensureHeightFor(count)){extraActive[e]=false;continue;}
+                        if(!hasBaseGndH) {
+                            if(baseUncut&&eCol.uncut0Valid) {
+                                baseGndH=eCol.uncutMass0;
+                                hasBaseGndH=true;
+                            } else if(baseCutUniqIdx!=0xFFFFFFFFu) {
+                                baseGndH=uniqStored[baseCutUniqIdx][0];
+                                hasBaseGndH=true;
+                            } else {
+                                std::array<Mid,8> integral{};
+                                const ColumnDomPrimsV5* dp=(ensuredCol&&column.domPrims.valid)?&column.domPrims:(eCol.domPrims.valid?&eCol.domPrims:nullptr);
+                                if(fastMomentsMidUncachedV5(static_cast<L>(bx0D),static_cast<L>(bx1D),
+                                    column.pixelLow,column.pixelHigh,sigmaD,column.anchor,0,&bm.edgeCache,integral,nullptr,dp)) {
+                                    baseGndH=integral[0];
+                                    hasBaseGndH=true;
+                                }
+                            }
+                        }
+                        if(!hasBaseGndH) { extraActive[e]=false; continue; }
+                        const auto& baseHb=heightBufs[bm.heightIdx];
+                        if(!ei->groundContractAvx2(baseGndH.value,baseGndH.error,baseRBegin,baseREnd-baseRBegin,
+                            baseHb.heightV,baseHb.heightE,colWBase+(baseRBegin-wR0),extraDot[e],extraErr[e])) {
+                            extraActive[e]=false;
+                        }
+                    } else if(kind==2u) {
+                        unsigned eEffEnd=baseREnd;
+                        const Mid m0=eCol.uncutMass3[0];
+                        if(eCol.skyZeroOk&&lowerZeroCertified&&eEffEnd>eCol.skyRowBegin&&eEffEnd>baseLb.botActiveEnd&&
+                           std::abs(m0.value)<=pitchD+1e-6&&m0.error<=1e-6) {
+                            eEffEnd=std::min(eEffEnd,std::max(baseLb.botActiveEnd,eCol.skyRowBegin));
+                            if(eCol.skyZeroBound>extraErr[e])extraErr[e]=eCol.skyZeroBound;
+                        }
+                        if(baseRBegin>=eEffEnd)continue;
+                        double eBound=0.0;
+                        if(!eCol.deg3SoaReady||!ei->certifyUncut3FullScalar(eCol,baseLb.maxLowerV,baseLb.maxLowerE,eBound)) {
+                            extraActive[e]=false;continue;
+                        }
+                        const double uValDot=dotProductAvx2(eCol.slab->uncutVal3+baseRBegin,colWBase+(baseRBegin-wR0),eEffEnd-baseRBegin);
+                        const unsigned eRBot=lowerZeroCertified?std::clamp(baseLb.botActiveEnd,baseRBegin,eEffEnd):eEffEnd;
+                        const double lw=getLw(bm.lowerIdx,baseRBegin,eRBot);
+                        extraDot[e]+=(uValDot-m0.value*lw)*invNorm;
+                        if(eBound>extraErr[e])extraErr[e]=eBound;
+                    } else {
+                        const auto& bStored=uniqStored[baseCutUniqIdx];
+                        unsigned eEffEnd=baseREnd;
+                        if(eCol.skyZeroOk&&lowerZeroCertified&&eEffEnd>eCol.skyRowBegin&&eEffEnd>baseLb.botActiveEnd&&
+                           std::abs(bStored[0].value)<=pitchD+1e-6&&bStored[0].error<=1e-6) {
+                            eEffEnd=std::min(eEffEnd,std::max(baseLb.botActiveEnd,eCol.skyRowBegin));
+                            if(eCol.skyZeroBound>extraErr[e])extraErr[e]=eCol.skyZeroBound;
+                        }
+                        if(baseRBegin>=eEffEnd)continue;
+                        double eBound=0.0;
+                        if(!eCol.deg3SoaReady||!ei->certifyCut3FullScalar(eCol,bStored,baseLb.maxLowerV,baseLb.maxLowerE,eBound)) {
+                            extraActive[e]=false;continue;
+                        }
+                        const auto& eSlab=*eCol.slab;
+                        double es0=0.0,es1=0.0,es2=0.0,es3=0.0;
+                        const unsigned gEnd=std::min(eEffEnd,eCol.groundRowEnd);
+                        if(gEnd>baseRBegin)es0=pitchD*sumWeightsAvx2(colWBase+(baseRBegin-wR0),gEnd-baseRBegin);
+                        const unsigned hStart=std::max(baseRBegin,eCol.groundRowEnd);
+                        const unsigned hEnd=std::min(eEffEnd,eCol.skyRowBegin);
+                        if(hEnd>hStart) {
+                            double h0=0.0,h1=0.0,h2=0.0,h3=0.0;
+                            dot4MomentsAvx2(eSlab.c0v+hStart,eSlab.c1v+hStart,eSlab.c2v+hStart,eSlab.c3v+hStart,
+                                colWBase+(hStart-wR0),hEnd-hStart,h0,h1,h2,h3);
+                            es0+=h0;es1=h1;es2=h2;es3=h3;
+                        }
+                        const unsigned eRBot=lowerZeroCertified?std::clamp(baseLb.botActiveEnd,baseRBegin,eEffEnd):eEffEnd;
+                        const double lw=getLw(bm.lowerIdx,baseRBegin,eRBot);
+                        extraDot[e]+=(bStored[0].value*(es0-lw)+bStored[1].value*es1+bStored[2].value*es2+bStored[3].value*es3)*invNorm;
+                        if(eBound>extraErr[e])extraErr[e]=eBound;
+                    }
+                }
+            }
+        }
+
+        for(unsigned s=0u;s<count;++s) {
+            if(!std::isfinite(slots[s].dotAcc))return false;
+            outDots[s]=slots[s].dotAcc;
+            outMaxErrors[s]=slots[s].maxErr;
+        }
+        if(anyExtra) {
+            for(unsigned e=0u;e<extraCount;++e) {
+                if(extraActive[e]&&std::isfinite(extraDot[e])) {
+                    outExtraDots[e]=extraDot[e];
+                    outExtraMaxErrors[e]=extraErr[e];
+                    outExtraOk[e]=true;
+                }
+            }
+        }
+        return true;
+    }
+
+    __attribute__((target("avx2,fma")))
+    bool evaluateFastContractMultiWeightsV5Avx2(const std::array<double,4>* regions,
+        const ColumnWeightsViewV5* weightsArr,unsigned count,
+        double* outDots,double* outMaxErrors) const {
+        if(count==0u)return true;
+        if(count==1u)return evaluateFastContractCoreV5Avx2(regions[0],weightsArr[0],outDots[0],outMaxErrors[0]);
+        if(count>4u||!regions||!weightsArr||!outDots||!outMaxErrors)return false;
+        if(!arithmeticAvailable()||activeGaussianCacheV5)return false;
+        const auto& p=signature;
+        for(unsigned s=0u;s<count;++s) {
+            const auto& w=weightsArr[s];
+            if(w.width!=p.width||w.height!=p.height||!w.weights||!w.colOffsets||!w.rowBegin||!w.rowEnd)return false;
+            const auto& reg=regions[s];
+            if(!std::all_of(reg.begin(),reg.end(),[](double x){return std::isfinite(x)&&std::abs(x)<=1.55;})||
+               !(reg[1]>reg[0])||!(reg[3]>reg[2]))return false;
+        }
+        const double sigmaD=p.psfSigmaRad,pitchD=p.pixelPitchRad;
+        const double q12Hi=fromBits(table::q12.high);
+        const double d12Hi=fromBits(table::density12.high);
+        const double gap12=12.0*sigmaD*(1.0+16.0*depsilon);
+        const double margin9=9.0*sigmaD;
+        const double normalizer=pitchD*pitchD;
+        const double invNorm=1.0/normalizer;
+        const double baseMaxErr=upperPositiveD<32>(extraTailD);
+        const double lowerZeroErr=upperPositiveD<32>(sigmaD*d12Hi+dtiny);
+        const double lowerPitchErr=upperPositiveD<32>(sigmaD*d12Hi+4.0*depsilon*pitchD+dtiny);
+        const bool lowerZeroCertified=std::isfinite(lowerZeroErr)&&lowerZeroErr<=1e-18;
+        const double leftD=static_cast<double>(left),rightD=static_cast<double>(right);
+        const double bottomD=static_cast<double>(bottom),topD=static_cast<double>(top);
+
+        struct MwSlot {
+            bool active;
+            L regLeft,regRight,regBottom,regTop;
+            double regLeftD,regRightD,regBottomD,regTopD;
+            unsigned colLo,colHi,activeRow0,activeRowEnd,botActiveEnd;
+            double dotAcc,maxErr,maxLowerV,maxLowerE;
+            alignas(32) double lowerV[128],lowerE[128];
+            bool heightReady,edgesPrepared,edgesValid;
+            Mid heightMid[128];
+            alignas(32) double heightV[128],heightE[128];
+            I tanBottom,tanTop;
+            std::array<I,4> regionStrips;
+            unsigned regionStripCount;
+            ColumnEdgeCacheV5 edgeCache;
+        };
+        struct alignas(64) MwScratch {
+            MwSlot slots[4];
+            Mid clipLowerMid[128];
+            double colField[128],colError[128];
+            unsigned clipRowList[128];
+        };
+        thread_local MwScratch mw;
+        auto* slots=mw.slots;
+
+        unsigned unionColLo=p.width,unionColHi=0u;
+        unsigned actSlots[4];
+        unsigned nActSlots=0u;
+        double primMinBotD=1e30,primMaxBotD=-1e30,primMinTopD=1e30,primMaxTopD=-1e30;
+        for(unsigned s=0u;s<count;++s) {
+            const auto& reg=regions[s];
+            const auto& w=weightsArr[s];
+            auto& sm=slots[s];
+            sm.active=false;sm.heightReady=false;sm.edgesPrepared=false;sm.edgesValid=false;sm.regionStripCount=0u;
+            sm.edgeCache.s0.valid=false;sm.edgeCache.s1.valid=false;
+            sm.regLeftD=std::max(leftD,reg[0]);sm.regRightD=std::min(rightD,reg[1]);
+            sm.regBottomD=std::max(bottomD,reg[2]);sm.regTopD=std::min(topD,reg[3]);
+            sm.regLeft=static_cast<L>(sm.regLeftD);sm.regRight=static_cast<L>(sm.regRightD);
+            sm.regBottom=static_cast<L>(sm.regBottomD);sm.regTop=static_cast<L>(sm.regTopD);
+            sm.dotAcc=0.0;sm.maxErr=baseMaxErr;sm.maxLowerV=0.0;sm.maxLowerE=0.0;
+            if(!(sm.regRightD>sm.regLeftD&&sm.regTopD>sm.regBottomD))continue;
+            const double regSpanHi=nextUpPositiveDAvx2(static_cast<double>(up(sm.regTop-sm.regBottom)));
+            const double tail12Hi=(regSpanHi*q12Hi/pitchD)*(1.0+32.0*depsilon);
+            const bool omitAt12=std::isfinite(tail12Hi)&&tail12Hi<=5e-19;
+            const double omitted12Err=omitAt12?upperPositiveD<32>(tail12Hi+extraTailD):-1.0;
+            if(omitAt12&&(!std::isfinite(omitted12Err)||omitted12Err>fieldBudget))return false;
+            const int cLoInt=static_cast<int>(std::floor((sm.regLeftD-margin9)/pitchD+0.5*p.width))-1;
+            const int cHiInt=static_cast<int>(std::ceil((sm.regRightD+margin9)/pitchD+0.5*p.width))+1;
+            const unsigned cLo=static_cast<unsigned>(std::clamp(cLoInt,0,static_cast<int>(p.width)));
+            const unsigned cHi=static_cast<unsigned>(std::clamp(cHiInt,0,static_cast<int>(p.width)));
+            unsigned wMinRow=p.height,wMaxRow=0u,effColLo=cHi,effColHi=cLo;
+            for(unsigned col=cLo;col<cHi;++col) {
+                const unsigned r0=w.rowBegin[col],r1=w.rowEnd[col];
+                if(r0>=r1)continue;
+                if(col<effColLo)effColLo=col;
+                effColHi=col+1u;
+                if(r0<wMinRow)wMinRow=r0;
+                if(r1>wMaxRow)wMaxRow=r1;
+            }
+            if(effColLo>=effColHi||wMinRow>=wMaxRow)continue;
+            sm.colLo=effColLo;sm.colHi=effColHi;
+            unsigned r0=0u,r1=p.height;
+            if(omitAt12) {
+                const int bRow=static_cast<int>(std::floor((sm.regBottomD-gap12)/pitchD+0.5*p.height))-1;
+                const int eRow=static_cast<int>(std::ceil((sm.regTopD+gap12)/pitchD+0.5*p.height))+1;
+                r0=static_cast<unsigned>(std::clamp(bRow,0,static_cast<int>(p.height)));
+                r1=static_cast<unsigned>(std::clamp(eRow,0,static_cast<int>(p.height)));
+                while(r0<r1) {
+                    const double high=(static_cast<double>(r0)-0.5*p.height+1.0)*pitchD;
+                    if(sm.regBottomD-high>=gap12)++r0;else break;
+                }
+                while(r1>r0) {
+                    const double low=(static_cast<double>(r1-1u)-0.5*p.height)*pitchD;
+                    if(low-sm.regTopD>=gap12)--r1;else break;
+                }
+                if(r0>0u||r1<p.height)if(omitted12Err>sm.maxErr)sm.maxErr=omitted12Err;
+            }
+            r0=std::max(r0,wMinRow);r1=std::min(r1,wMaxRow);
+            if(r0>=r1)continue;
+            sm.activeRow0=r0;sm.activeRowEnd=r1;sm.botActiveEnd=r0;sm.active=true;
+            actSlots[nActSlots++]=s;
+            if(sm.colLo<unionColLo)unionColLo=sm.colLo;
+            if(sm.colHi>unionColHi)unionColHi=sm.colHi;
+            if(sm.regBottomD<primMinBotD)primMinBotD=sm.regBottomD;
+            if(sm.regBottomD>primMaxBotD)primMaxBotD=sm.regBottomD;
+            if(sm.regTopD<primMinTopD)primMinTopD=sm.regTopD;
+            if(sm.regTopD>primMaxTopD)primMaxTopD=sm.regTopD;
+        }
+        if(nActSlots==0u||unionColLo>=unionColHi) {
+            for(unsigned s=0u;s<count;++s){outDots[s]=0.0;outMaxErrors[s]=slots[s].maxErr;}
+            return true;
+        }
+        const auto& cellsTbl=decodedCellsV5();
+        const __m256d vZero=_mm256_setzero_pd(),vSigma=_mm256_set1_pd(sigmaD);
+        const Ball4Avx2 invSigmaB4{_mm256_set1_pd(invSigmaB.value),_mm256_set1_pd(invSigmaB.radius)};
+        const Ball4Avx2 inv3B4{_mm256_set1_pd(inv3B.value),_mm256_set1_pd(inv3B.radius)};
+
+        // Compute all active slots' lower profiles simultaneously in one 4-wide Ball4Avx2 pass.
+        {
+            unsigned uR0=slots[actSlots[0]].activeRow0,uR1=slots[actSlots[0]].activeRowEnd;
+            alignas(32) double botD4[4];
+            for(unsigned k=0u;k<nActSlots;++k) {
+                const auto& sm=slots[actSlots[k]];
+                if(sm.activeRow0<uR0)uR0=sm.activeRow0;
+                if(sm.activeRowEnd>uR1)uR1=sm.activeRowEnd;
+                botD4[k]=sm.regBottomD;
+            }
+            for(unsigned k=nActSlots;k<4u;++k)botD4[k]=botD4[0];
+            const Ball4Avx2 botB4{_mm256_load_pd(botD4),vZero};
+            bool allPrev=false;double prevHighShared=0.0;Ball4Avx2 prevPrim4{vZero,vZero};
+            bool hasPrev[4]={false,false,false,false};
+            double prevHigh[4]={0.0,0.0,0.0,0.0};
+            Ball prevPrim[4];
+            for(unsigned row=uR0;row<uR1;++row) {
+                const double low=(static_cast<double>(row)-0.5*p.height)*pitchD,high=low+pitchD;
+                unsigned st[4];
+                bool allFull=true,allZero=true,allAct=(nActSlots>=2u);
+                for(unsigned k=0u;k<nActSlots;++k) {
+                    const double rbD=slots[actSlots[k]].regBottomD;
+                    if(high<=rbD-gap12){st[k]=0u;allZero=false;allAct=false;}
+                    else if(low>=rbD+gap12){st[k]=1u;allFull=false;allAct=false;}
+                    else {st[k]=2u;allFull=false;allZero=false;}
+                }
+                if(allFull) {
+                    for(unsigned k=0u;k<nActSlots;++k) {
+                        auto& sm=slots[actSlots[k]];hasPrev[k]=false;
+                        if(row>=sm.activeRow0&&row<sm.activeRowEnd) {
+                            sm.lowerV[row]=pitchD;sm.lowerE[row]=lowerPitchErr;
+                            if(pitchD>sm.maxLowerV)sm.maxLowerV=pitchD;
+                            if(lowerPitchErr>sm.maxLowerE)sm.maxLowerE=lowerPitchErr;
+                            sm.botActiveEnd=row+1u;
+                        }
+                    }
+                    allPrev=false;continue;
+                }
+                if(allZero) {
+                    for(unsigned k=0u;k<nActSlots;++k) {
+                        auto& sm=slots[actSlots[k]];hasPrev[k]=false;
+                        if(row>=sm.activeRow0&&row<sm.activeRowEnd) {
+                            sm.lowerV[row]=0.0;sm.lowerE[row]=lowerZeroErr;
+                            if(lowerZeroErr>sm.maxLowerE)sm.maxLowerE=lowerZeroErr;
+                        }
+                    }
+                    allPrev=false;continue;
+                }
+                if(allAct) {
+                    Ball4Avx2 botA4=prevPrim4,botB4Out{vZero,vZero};
+                    const bool needA=!(allPrev&&low==prevHighShared);
+                    for(unsigned edgeStep=needA?0u:1u;edgeStep<2u;++edgeStep) {
+                        const double yEdge=edgeStep?high:low;
+                        const Ball4Avx2 z4=b4Mul(b4Sub(botB4,{_mm256_set1_pd(yEdge),vZero}),invSigmaB4);
+                        alignas(32) double zv[4],zr[4],x4[4],r4[4],qv[4],qr[4],pv[4],pr[4];
+                        _mm256_store_pd(zv,z4.v);_mm256_store_pd(zr,z4.r);
+                        bool sameCell=true;unsigned cell0=48u;
+                        for(unsigned k=0u;k<nActSlots;++k) {
+                            const double ax=std::abs(zv[k]);
+                            if(!std::isfinite(zv[k])||!std::isfinite(zr[k])||!(zr[k]>=0.0)||ax>=12.0){sameCell=false;}
+                            else {
+                                const unsigned cIdx=std::min(47u,static_cast<unsigned>(ax*4.0));
+                                if(k==0u)cell0=cIdx;else if(cIdx!=cell0)sameCell=false;
+                                x4[k]=ax;r4[k]=zr[k];
+                            }
+                        }
+                        if(sameCell) {
+                            for(unsigned k=nActSlots;k<4u;++k){x4[k]=x4[0];r4[k]=r4[0];}
+                            evalNormalPair4SameCellAvx2(cellsTbl[cell0],x4,r4,qv,qr,pv,pr);
+                        } else {
+                            for(unsigned k=0u;k<nActSlots;++k) {
+                                Ball t,d;fastNormalPairAvx2({zv[k],zr[k]},t,d);
+                                qv[k]=t.value;qr[k]=t.radius;pv[k]=d.value;pr[k]=d.radius;
+                            }
+                            for(unsigned k=nActSlots;k<4u;++k){qv[k]=qv[0];qr[k]=qr[0];pv[k]=pv[0];pr[k]=pr[0];}
+                        }
+                        const Ball4Avx2 tail4{_mm256_load_pd(qv),_mm256_load_pd(qr)};
+                        const Ball4Avx2 dens4{_mm256_load_pd(pv),_mm256_load_pd(pr)};
+                        const Ball4Avx2 zt4=b4Mul(z4,tail4);
+                        const Ball4Avx2 posP=b4Add(z4,b4Add(b4Neg(zt4),dens4));
+                        const Ball4Avx2 negP=b4Add(zt4,dens4);
+                        const __m256d maskGe0=_mm256_cmp_pd(z4.v,vZero,_CMP_GE_OQ);
+                        const Ball4Avx2 prim4{_mm256_blendv_pd(negP.v,posP.v,maskGe0),
+                                              _mm256_blendv_pd(negP.r,posP.r,maskGe0)};
+                        if(edgeStep)botB4Out=prim4;else botA4=prim4;
+                    }
+                    const Ball4Avx2 a4=b4MulPos(b4Sub(botA4,botB4Out),vSigma);
+                    alignas(32) double av[4],ar[4],bv[4],br[4];
+                    _mm256_store_pd(av,a4.v);_mm256_store_pd(ar,a4.r);
+                    _mm256_store_pd(bv,botB4Out.v);_mm256_store_pd(br,botB4Out.r);
+                    prevPrim4=botB4Out;prevHighShared=high;allPrev=true;
+                    for(unsigned k=0u;k<nActSlots;++k) {
+                        auto& sm=slots[actSlots[k]];
+                        hasPrev[k]=true;prevHigh[k]=high;prevPrim[k]={bv[k],br[k]};
+                        if(row>=sm.activeRow0&&row<sm.activeRowEnd) {
+                            const Mid lm=(ar[k]>=0.0&&av[k]-ar[k]>=0.0&&av[k]+ar[k]<=pitchD)
+                                ?Mid{av[k],fastNextUpPositiveDAvx2(ar[k])}
+                                :clampBallToMidAvx2({av[k],ar[k]},0.0,pitchD);
+                            if(!std::isfinite(lm.error))return false;
+                            sm.lowerV[row]=lm.value;sm.lowerE[row]=lm.error;
+                            if(lm.value>sm.maxLowerV)sm.maxLowerV=lm.value;
+                            if(lm.error>sm.maxLowerE)sm.maxLowerE=lm.error;
+                            sm.botActiveEnd=row+1u;
+                        }
+                    }
+                    continue;
+                }
+                allPrev=false;
+                for(unsigned k=0u;k<nActSlots;++k) {
+                    auto& sm=slots[actSlots[k]];
+                    if(row<sm.activeRow0||row>=sm.activeRowEnd){hasPrev[k]=false;continue;}
+                    if(st[k]==0u) {
+                        sm.lowerV[row]=pitchD;sm.lowerE[row]=lowerPitchErr;
+                        if(pitchD>sm.maxLowerV)sm.maxLowerV=pitchD;
+                        if(lowerPitchErr>sm.maxLowerE)sm.maxLowerE=lowerPitchErr;
+                        sm.botActiveEnd=row+1u;hasPrev[k]=false;
+                    } else if(st[k]==1u) {
+                        sm.lowerV[row]=0.0;sm.lowerE[row]=lowerZeroErr;
+                        if(lowerZeroErr>sm.maxLowerE)sm.maxLowerE=lowerZeroErr;
+                        hasPrev[k]=false;
+                    } else {
+                        const Ball bB(sm.regBottomD);
+                        const Ball botA=(hasPrev[k]&&low==prevHigh[k])
+                            ?prevPrim[k]:fastGaussianPrimitiveAvx2((bB-Ball(low))*invSigmaB);
+                        const Ball botB=fastGaussianPrimitiveAvx2((bB-Ball(high))*invSigmaB);
+                        hasPrev[k]=true;prevHigh[k]=high;prevPrim[k]=botB;
+                        const Mid lm=clampBallToMidAvx2(mulPosExact(botA-botB,sigmaD),0.0,pitchD);
+                        if(!std::isfinite(lm.error))return false;
+                        sm.lowerV[row]=lm.value;sm.lowerE[row]=lm.error;
+                        if(lm.value>sm.maxLowerV)sm.maxLowerV=lm.value;
+                        if(lm.error>sm.maxLowerE)sm.maxLowerE=lm.error;
+                        sm.botActiveEnd=row+1u;
+                    }
+                }
+            }
+        }
+        double maxBatchLowerV=0.0,maxBatchLowerE=0.0;
+        for(unsigned k=0u;k<nActSlots;++k) {
+            const auto& sm=slots[actSlots[k]];
+            if(sm.maxLowerV>maxBatchLowerV)maxBatchLowerV=sm.maxLowerV;
+            if(sm.maxLowerE>maxBatchLowerE)maxBatchLowerE=sm.maxLowerE;
+        }
+
+        const auto ensureHeightFor=[&](unsigned s) -> bool {
+            auto& sm=slots[s];
+            if(sm.heightReady)return true;
+            const Ball topBall(sm.regTopD);
+            bool hasPrevTop=false;double prevTopHigh=0.0;Ball prevTopPrim;
+            for(unsigned row=sm.activeRow0;row<sm.activeRowEnd;++row) {
+                const double low=(static_cast<double>(row)-0.5*p.height)*pitchD,high=low+pitchD;
+                Ball bBall;
+                if(high<=sm.regTopD-gap12){bBall={pitchD,lowerPitchErr};hasPrevTop=false;}
+                else if(low>=sm.regTopD+gap12){bBall={0.0,lowerZeroErr};hasPrevTop=false;}
+                else {
+                    const Ball topA=(hasPrevTop&&low==prevTopHigh)
+                        ?prevTopPrim:fastGaussianPrimitiveAvx2((topBall-Ball(low))*invSigmaB);
+                    const Ball topB=fastGaussianPrimitiveAvx2((topBall-Ball(high))*invSigmaB);
+                    hasPrevTop=true;prevTopHigh=high;prevTopPrim=topB;
+                    bBall=mulPosExact(topA-topB,sigmaD);
+                }
+                const Mid hm=clampBallToMidAvx2(bBall-Ball{sm.lowerV[row],sm.lowerE[row]},0.0,pitchD);
+                if(!std::isfinite(hm.error))return false;
+                sm.heightMid[row]=hm;sm.heightV[row]=hm.value;sm.heightE[row]=hm.error;
+            }
+            sm.heightReady=true;
+            return true;
+        };
+        const auto prepareEdgesFor=[&](unsigned s) {
+            auto& sm=slots[s];
+            if(sm.edgesPrepared)return;
+            sm.edgesPrepared=true;
+            sm.tanBottom=tanPointV5(sm.regBottom);sm.tanTop=tanPointV5(sm.regTop);
+            if(!sm.tanBottom.valid()||!sm.tanTop.valid())return;
+            std::array<I,4> roots{};unsigned rootCount=0u;
+            if(!clippedRootsV5(sm.tanBottom,sm.regLeft,sm.regRight,roots,rootCount)||
+               !clippedRootsV5(sm.tanTop,sm.regLeft,sm.regRight,roots,rootCount))return;
+            for(unsigned i=1u;i<rootCount;++i)for(unsigned j=i;j>0u&&roots[j].lo<roots[j-1u].lo;--j)std::swap(roots[j],roots[j-1u]);
+            sm.regionStripCount=0u;
+            for(unsigned idx=0u;idx<rootCount;++idx) {
+                if(sm.regionStripCount>0u&&roots[idx].lo<=sm.regionStrips[sm.regionStripCount-1u].hi)
+                    sm.regionStrips[sm.regionStripCount-1u].hi=std::max(sm.regionStrips[sm.regionStripCount-1u].hi,roots[idx].hi);
+                else sm.regionStrips[sm.regionStripCount++]=roots[idx];
+            }
+            sm.edgesValid=true;
+        };
+
+        struct MwUncut {unsigned s,rBegin,effEnd,wR0;const double* wBase;};
+        struct MwCut {unsigned s,rBegin,rEnd,wR0;double x0D,x1D;const double* wBase;};
+        MwUncut uncutList[4];
+        MwCut cutList[4];
+        std::array<Mid,4> cutStored[4];
+
+        for(unsigned col=unionColLo;col<unionColHi;++col) {
+            auto& column=columns[col];
+            const double xDomLoD=column.xDomLoD,xDomHiD=column.xDomHiD;
+            bool ensuredCol=false,colAllHorizon=false,colAllGround=false;
+            unsigned nUncut=0u,nCut=0u;
+            for(unsigned ai=0u;ai<nActSlots;++ai) {
+                const unsigned s=actSlots[ai];
+                auto& sm=slots[s];
+                if(col<sm.colLo||col>=sm.colHi)continue;
+                const auto& w=weightsArr[s];
+                const unsigned wR0=w.rowBegin[col],wR1=w.rowEnd[col];
+                if(wR0>=wR1)continue;
+                const unsigned rBegin=std::max(sm.activeRow0,wR0),rEnd=std::min(sm.activeRowEnd,wR1);
+                if(rBegin>=rEnd)continue;
+                const double x0D=std::max(sm.regLeftD,xDomLoD),x1D=std::min(sm.regRightD,xDomHiD);
+                if(!(x1D>x0D))continue;
+                if(!ensuredCol) {
+                    if(!ensure(col,3,nullptr))return false;
+                    ensuredCol=true;
+                    if(column.mask==Column::Mask::Sky)break;
+                    else if(column.mask==Column::Mask::Ground)colAllGround=true;
+                    else {
+                        if(primMinBotD>=column.horHiD)break;
+                        else if(primMaxTopD<=column.horLoD)colAllGround=true;
+                        else if(primMaxBotD<column.horLoD&&primMinTopD>column.horHiD)colAllHorizon=true;
+                    }
+                }
+                const double* colWBase=w.weights+w.colOffsets[col];
+                if(colAllHorizon) {
+                    if(x0D==xDomLoD&&x1D==xDomHiD&&column.uncut3Valid) {
+                        unsigned effEnd=rEnd;
+                        const Mid m0=column.uncutMass3[0];
+                        if(column.skyZeroOk&&lowerZeroCertified&&effEnd>column.skyRowBegin&&effEnd>sm.botActiveEnd&&
+                           std::abs(m0.value)<=pitchD+1e-6&&m0.error<=1e-6) {
+                            effEnd=std::min(effEnd,std::max(sm.botActiveEnd,column.skyRowBegin));
+                            if(column.skyZeroBound>sm.maxErr)sm.maxErr=column.skyZeroBound;
+                        }
+                        if(rBegin<effEnd)uncutList[nUncut++]={s,rBegin,effEnd,wR0,colWBase};
+                    } else {
+                        cutList[nCut++]={s,rBegin,rEnd,wR0,x0D,x1D,colWBase};
+                    }
+                    continue;
+                }
+                auto mask=colAllGround?Column::Mask::Ground:column.mask;
+                const bool uncutColumn=(x0D==xDomLoD&&x1D==xDomHiD);
+                if(mask==Column::Mask::Horizon) {
+                    if(sm.regTopD<=column.horLoD)mask=Column::Mask::Ground;
+                    else if(sm.regBottomD>=column.horHiD)mask=Column::Mask::Sky;
+                    else if(!(sm.regBottomD<column.horLoD&&sm.regTopD>column.horHiD)) {
+                        bool resolved=false;
+                        double mvtLo=0.0,mvtHi=0.0;
+                        if(column.mvtHorizonBoundsD(x0D,x1D,mvtLo,mvtHi)) {
+                            if(sm.regTopD<=mvtLo){mask=Column::Mask::Ground;resolved=true;}
+                            else if(sm.regBottomD>=mvtHi){mask=Column::Mask::Sky;resolved=true;}
+                            else if(sm.regBottomD<mvtLo&&sm.regTopD>mvtHi){resolved=true;}
+                        }
+                        if(!resolved&&!uncutColumn) {
+                            const Ball locB=geomBall.horizon0Ball(ballFromBoundsD(x0D,x1D));
+                            if(locB.valid()) {
+                                const double locLo=ballLoD(locB),locHi=ballHiD(locB);
+                                if(sm.regTopD<=locLo){mask=Column::Mask::Ground;resolved=true;}
+                                else if(sm.regBottomD>=locHi){mask=Column::Mask::Sky;resolved=true;}
+                                else if(sm.regBottomD<locLo&&sm.regTopD>locHi){resolved=true;}
+                            }
+                        }
+                        std::array<I,4> colStrips{};unsigned colStripCount=0u;
+                        const L x0=static_cast<L>(x0D),x1=static_cast<L>(x1D);
+                        if(!resolved) {
+                            prepareEdgesFor(s);
+                            if(sm.edgesValid) {
+                                for(unsigned idx=0u;idx<sm.regionStripCount;++idx) {
+                                    if(sm.regionStrips[idx].hi>x0&&sm.regionStrips[idx].lo<x1)
+                                        colStrips[colStripCount++]=intersect(sm.regionStrips[idx],x0,x1);
+                                }
+                                if(colStripCount==0u) {
+                                    const I xm=tanPointV5(.5L*x0+.5L*x1);
+                                    const I below=geometry.level(xm,sm.tanBottom),above=geometry.level(xm,sm.tanTop);
+                                    if(below.valid()&&above.valid()) {
+                                        if(above.hi<geometry.h.lo){mask=Column::Mask::Ground;resolved=true;}
+                                        else if(below.lo>geometry.h.hi){mask=Column::Mask::Sky;resolved=true;}
+                                        else if(below.hi<geometry.h.lo&&above.lo>geometry.h.hi){resolved=true;}
+                                    }
+                                }
+                            }
+                        }
+                        if(!resolved&&colStripCount==0u) {
+                            const I local=geometry.horizon0V5(I(x0,x1));
+                            if(!local.valid())return false;
+                            if(sm.regTop<=local.lo){mask=Column::Mask::Ground;resolved=true;}
+                            else if(sm.regBottom>=local.hi){mask=Column::Mask::Sky;resolved=true;}
+                            else if(sm.regBottom<local.lo&&sm.regTop>local.hi){resolved=true;}
+                            else if(!sm.edgesValid) {
+                                if(!sm.tanBottom.valid()||!sm.tanTop.valid())return false;
+                                std::array<I,4> roots{};unsigned rootCount=0u;
+                                if(!clippedRootsV5(sm.tanBottom,x0,x1,roots,rootCount)||
+                                   !clippedRootsV5(sm.tanTop,x0,x1,roots,rootCount))return false;
+                                for(unsigned i=1u;i<rootCount;++i)for(unsigned j=i;j>0u&&roots[j].lo<roots[j-1u].lo;--j)std::swap(roots[j],roots[j-1u]);
+                                for(unsigned idx=0u;idx<rootCount;++idx) {
+                                    if(colStripCount>0u&&roots[idx].lo<=colStrips[colStripCount-1u].hi)
+                                        colStrips[colStripCount-1u].hi=std::max(colStrips[colStripCount-1u].hi,roots[idx].hi);
+                                    else colStrips[colStripCount++]=roots[idx];
+                                }
+                            }
+                        }
+                        if(!resolved) {
+                            if(!ensureHeightFor(s))return false;
+                            const unsigned nClip=rEnd-rBegin;
+                            for(unsigned r=0u;r<nClip;++r) {
+                                const unsigned row=rBegin+r;
+                                mw.clipRowList[r]=row;
+                                mw.clipLowerMid[row]={sm.lowerV[row],sm.lowerE[row]};
+                            }
+                            if(!clippedFastColumnV5(col,x0,x1,sm.regBottom,sm.regTop,sm.tanBottom,sm.tanTop,colStrips,colStripCount,
+                                mw.clipRowList,nClip,mw.clipLowerMid,sm.heightMid,mw.colField,mw.colError,&sm.edgeCache,nullptr))
+                                return false;
+                            const double* wPtr=colWBase+(rBegin-wR0);
+                            for(unsigned r=0u;r<nClip;++r) {
+                                const unsigned row=rBegin+r;
+                                sm.dotAcc+=mw.colField[row]*wPtr[r];
+                                if(mw.colError[row]>sm.maxErr)sm.maxErr=mw.colError[row];
+                            }
+                            continue;
+                        }
+                    }
+                }
+                if(mask==Column::Mask::Sky)continue;
+                if(mask==Column::Mask::Ground) {
+                    if(!ensureHeightFor(s))return false;
+                    Mid horizontal{};
+                    if(uncutColumn&&column.uncut0Valid) {
+                        horizontal=column.uncutMass0;
+                    } else {
+                        std::array<Mid,8> integral{};
+                        if(!fastMomentsMidUncachedV5(static_cast<L>(x0D),static_cast<L>(x1D),column.pixelLow,column.pixelHigh,sigmaD,column.anchor,0,&sm.edgeCache,integral,nullptr,&column.domPrims))
+                            return false;
+                        horizontal=integral[0];
+                    }
+                    if(!groundContractAvx2(horizontal.value,horizontal.error,rBegin,rEnd-rBegin,
+                        sm.heightV,sm.heightE,colWBase+(rBegin-wR0),sm.dotAcc,sm.maxErr))
+                        return false;
+                    continue;
+                }
+                if(uncutColumn&&column.uncut3Valid) {
+                    unsigned effEnd=rEnd;
+                    const Mid m0=column.uncutMass3[0];
+                    if(column.skyZeroOk&&lowerZeroCertified&&effEnd>column.skyRowBegin&&effEnd>sm.botActiveEnd&&
+                       std::abs(m0.value)<=pitchD+1e-6&&m0.error<=1e-6) {
+                        effEnd=std::min(effEnd,std::max(sm.botActiveEnd,column.skyRowBegin));
+                        if(column.skyZeroBound>sm.maxErr)sm.maxErr=column.skyZeroBound;
+                    }
+                    if(rBegin<effEnd)uncutList[nUncut++]={s,rBegin,effEnd,wR0,colWBase};
+                } else {
+                    cutList[nCut++]={s,rBegin,rEnd,wR0,x0D,x1D,colWBase};
+                }
+            }
+            if(nUncut==0u&&nCut==0u)continue;
+
+            const auto fallbackDeg7=[&](unsigned s,L x0,L x1,unsigned rBegin,unsigned rEnd,unsigned wR0,const double* colWBase,bool uncutColumn) -> bool {
+                if(!ensure(col,7,nullptr))return false;
+                auto& sm=slots[s];
+                const double* wPtr=colWBase+(rBegin-wR0);
+                const unsigned rCount=rEnd-rBegin;
+                if(uncutColumn&&column.uncut7Valid) {
+                    const auto& preVec=column.uncutHoriz7;
+                    const auto& remVec=column.remainder8;
+                    const Mid m0=column.uncutMass7[0];
+                    const double m0v=m0.value,m0e=m0.error,absM0=std::abs(m0v);
+                    constexpr double ops=22.0,gamma=ops*depsilon/(1.0-ops*depsilon);
+                    double localDot=0.0,localErr=sm.maxErr;
+                    for(unsigned i=0u;i<rCount;++i) {
+                        const unsigned row=rBegin+i;
+                        const auto& pre=preVec[row];
+                        const double lv=sm.lowerV[row],le=sm.lowerE[row];
+                        const double subProd=lv*m0v;
+                        const double numerator=pre.value-subProd;
+                        const double absolute=pre.absSum+std::abs(subProd);
+                        const double error=pre.errSum+std::abs(lv)*m0e+absM0*le+le*m0e+gamma*absolute+ops*dtiny;
+                        const double value=numerator/normalizer;
+                        const double totalErr=error*invAreaHiD+depsilon*std::abs(value)+dtiny+remVec[row]+extraTailD;
+                        const double clamped=std::clamp(value,0.0,1.0);
+                        const double bound=upperPositiveD<384>(totalErr+std::abs(value-clamped));
+                        if(!std::isfinite(value)||!std::isfinite(bound)||bound>fieldBudget)return false;
+                        localDot+=clamped*wPtr[i];
+                        if(bound>localErr)localErr=bound;
+                    }
+                    sm.dotAcc+=localDot;sm.maxErr=localErr;
+                    return true;
+                }
+                std::array<Mid,8> stored7{};
+                if(!fastMomentsMidUncachedV5(x0,x1,column.pixelLow,column.pixelHigh,sigmaD,column.anchor,7,&sm.edgeCache,stored7,nullptr))
+                    return false;
+                double localDot=0.0,localErr=sm.maxErr;
+                for(unsigned i=0u;i<rCount;++i) {
+                    const unsigned row=rBegin+i;
+                    double val=0.0,err=0.0;
+                    if(!sumV5(row,col,7u,stored7,Mid{sm.lowerV[row],sm.lowerE[row]},val,err))return false;
+                    localDot+=val*wPtr[i];
+                    if(err>localErr)localErr=err;
+                }
+                sm.dotAcc+=localDot;sm.maxErr=localErr;
+                return true;
+            };
+
+            // 1. Uncut3 slots on this column.
+            if(nUncut>0u) {
+                const auto& slab=*column.slab;
+                const double m0v=column.uncutMass3[0].value;
+                double colUBound=0.0;
+                const bool colUCert=column.deg3SoaReady&&
+                    certifyUncut3FullScalar(column,maxBatchLowerV,maxBatchLowerE,colUBound);
+                for(unsigned ui=0u;ui<nUncut;++ui) {
+                    const auto& uw=uncutList[ui];
+                    auto& sm=slots[uw.s];
+                    double uBound=colUBound;
+                    const bool okCert=colUCert||(column.deg3SoaReady&&certifyUncut3FullScalar(column,sm.maxLowerV,sm.maxLowerE,uBound));
+                    if(okCert) {
+                        const double uValDot=dotProductAvx2(slab.uncutVal3+uw.rBegin,uw.wBase+(uw.rBegin-uw.wR0),uw.effEnd-uw.rBegin);
+                        const unsigned rBot=lowerZeroCertified?std::clamp(sm.botActiveEnd,uw.rBegin,uw.effEnd):uw.effEnd;
+                        const double lw=(rBot>uw.rBegin)?dotProductAvx2(sm.lowerV+uw.rBegin,uw.wBase+(uw.rBegin-uw.wR0),rBot-uw.rBegin):0.0;
+                        sm.dotAcc+=(uValDot-m0v*lw)*invNorm;
+                        if(uBound>sm.maxErr)sm.maxErr=uBound;
+                    } else {
+                        const unsigned split=(column.uncutZeroAllOk&&lowerZeroCertified)?std::clamp(sm.botActiveEnd,uw.rBegin,uw.effEnd):uw.effEnd;
+                        bool ok3=true;
+                        double localDot=0.0,localErr=sm.maxErr;
+                        if(split>uw.rBegin)ok3=uncut3ContractAvx2(col,uw.rBegin,split-uw.rBegin,sm.lowerV,sm.lowerE,uw.wBase+(uw.rBegin-uw.wR0),localDot,localErr);
+                        if(ok3&&uw.effEnd>split) {
+                            localDot+=dotProductAvx2(slab.uncutZeroField3+split,uw.wBase+(split-uw.wR0),uw.effEnd-split);
+                            if(column.uncutZeroMaxBound>localErr)localErr=column.uncutZeroMaxBound;
+                        }
+                        if(!ok3) {
+                            if(!fallbackDeg7(uw.s,column.xDomain.lo,column.xDomain.hi,uw.rBegin,uw.effEnd,uw.wR0,uw.wBase,true))return false;
+                        } else {
+                            sm.dotAcc+=localDot;if(localErr>sm.maxErr)sm.maxErr=localErr;
+                        }
+                    }
+                }
+            }
+
+            // 2. Cut3 slots (<= 4) in one direct register-resident 4-wide Ball4Avx2 pass.
+            if(nCut>0u) {
+                const std::uint64_t pixBits0=gaussianBitsV5(column.pixelLow);
+                const std::uint64_t pixBits1=gaussianBitsV5(column.pixelHigh);
+                const bool domValid=column.domPrims.valid;
+                const ColumnDomPrimsV5* domPtr=domValid?&column.domPrims:nullptr;
+                Ball4Avx2 loP[2][4],hiP[2][4];
+                for(unsigned side=0u;side<2u;++side) {
+                    const double domEdgeD=side?xDomHiD:xDomLoD;
+                    for(unsigned edge=0u;edge<2u;++edge) {
+                        Ball4Avx2* outP=side?hiP[edge]:loP[edge];
+                        const double pixelVal=edge?column.pixelHigh:column.pixelLow;
+                        const std::uint64_t pBits=edge?pixBits1:pixBits0;
+                        bool allDom=true,allCache=(edge==0u),allEval=true;
+                        bool laneDom[4]{},laneCache[4]{};
+                        alignas(32) double bArr[4];
+                        for(unsigned k=0u;k<nCut;++k) {
+                            const double bv=side?cutList[k].x1D:cutList[k].x0D;
+                            bArr[k]=bv;
+                            const bool isD=domValid&&(bv==domEdgeD);
+                            laneDom[k]=isD;
+                            if(!isD)allDom=false;
+                            bool isC=false;
+                            if(edge==0u&&!isD) {
+                                const auto& cs=side?slots[cutList[k].s].edgeCache.s1:slots[cutList[k].s].edgeCache.s0;
+                                isC=cs.valid&&cs.degree>=3u&&cs.bound==bv&&cs.pixelBits==pBits;
+                            }
+                            laneCache[k]=isC;
+                            if(!isC)allCache=false;
+                            if(isD||isC)allEval=false;
+                        }
+                        if(allDom) {
+                            const Ball* dp=side?domPtr->hiPrims3[edge]:domPtr->loPrims3[edge];
+                            for(unsigned m=0u;m<4u;++m)
+                                outP[m]={_mm256_set1_pd(dp[m].value),_mm256_set1_pd(dp[m].radius)};
+                            continue;
+                        }
+                        if(allCache) {
+                            alignas(32) double pv[4][4],pr[4][4];
+                            for(unsigned k=0u;k<nCut;++k) {
+                                const auto& cs=side?slots[cutList[k].s].edgeCache.s1:slots[cutList[k].s].edgeCache.s0;
+                                for(unsigned m=0u;m<4u;++m){pv[m][k]=cs.prims[m].value;pr[m][k]=cs.prims[m].radius;}
+                            }
+                            for(unsigned k=nCut;k<4u;++k)
+                                for(unsigned m=0u;m<4u;++m){pv[m][k]=pv[m][0];pr[m][k]=pr[m][0];}
+                            for(unsigned m=0u;m<4u;++m)
+                                outP[m]={_mm256_load_pd(pv[m]),_mm256_load_pd(pr[m])};
+                            continue;
+                        }
+                        if(allEval) {
+                            for(unsigned k=nCut;k<4u;++k)bArr[k]=bArr[0];
+                            const Ball4Avx2 z4=b4Mul(b4Sub({_mm256_set1_pd(pixelVal),vZero},{_mm256_load_pd(bArr),vZero}),invSigmaB4);
+                            alignas(32) double zv[4],zr[4],x4[4],r4[4],qv[4],qr[4],pv[4],pr[4];
+                            _mm256_store_pd(zv,z4.v);_mm256_store_pd(zr,z4.r);
+                            bool sameCell=(nCut>=2u);unsigned cell0=48u;
+                            if(sameCell) {
+                                for(unsigned k=0u;k<nCut;++k) {
+                                    const double ax=std::abs(zv[k]);
+                                    if(!std::isfinite(zv[k])||!std::isfinite(zr[k])||!(zr[k]>=0.0)||ax>=12.0)sameCell=false;
+                                    else {
+                                        const unsigned cIdx=std::min(47u,static_cast<unsigned>(ax*4.0));
+                                        if(k==0u)cell0=cIdx;else if(cIdx!=cell0)sameCell=false;
+                                        x4[k]=ax;r4[k]=zr[k];
+                                    }
+                                }
+                            }
+                            if(sameCell) {
+                                for(unsigned k=nCut;k<4u;++k){x4[k]=x4[0];r4[k]=r4[0];}
+                                evalNormalPair4SameCellAvx2(cellsTbl[cell0],x4,r4,qv,qr,pv,pr);
+                            } else {
+                                for(unsigned k=0u;k<nCut;++k) {
+                                    Ball t,d;fastNormalPairAvx2({zv[k],zr[k]},t,d);
+                                    qv[k]=t.value;qr[k]=t.radius;pv[k]=d.value;pr[k]=d.radius;
+                                }
+                                for(unsigned k=nCut;k<4u;++k){qv[k]=qv[0];qr[k]=qr[0];pv[k]=pv[0];pr[k]=pr[0];}
+                            }
+                            prims3FromPair4Avx2(z4,{_mm256_load_pd(qv),_mm256_load_pd(qr)},
+                                {_mm256_load_pd(pv),_mm256_load_pd(pr)},inv3B4,outP[0],outP[1],outP[2],outP[3]);
+                            if(edge==1u) {
+                                alignas(32) double sv[4][4],sr[4][4];
+                                for(unsigned m=0u;m<4u;++m){_mm256_store_pd(sv[m],outP[m].v);_mm256_store_pd(sr[m],outP[m].r);}
+                                for(unsigned k=0u;k<nCut;++k) {
+                                    auto& cs=side?slots[cutList[k].s].edgeCache.s1:slots[cutList[k].s].edgeCache.s0;
+                                    cs.valid=true;cs.bound=bArr[k];cs.pixelBits=pBits;cs.degree=3u;
+                                    for(unsigned m=0u;m<4u;++m)cs.prims[m]={sv[m][k],sr[m][k]};
+                                }
+                            }
+                            continue;
+                        }
+                        alignas(32) double pv[4][4],pr[4][4];
+                        const Ball* dp=domValid?(side?domPtr->hiPrims3[edge]:domPtr->loPrims3[edge]):nullptr;
+                        for(unsigned k=0u;k<nCut;++k) {
+                            if(laneDom[k]) {
+                                for(unsigned m=0u;m<4u;++m){pv[m][k]=dp[m].value;pr[m][k]=dp[m].radius;}
+                            } else if(laneCache[k]) {
+                                const auto& cs=side?slots[cutList[k].s].edgeCache.s1:slots[cutList[k].s].edgeCache.s0;
+                                for(unsigned m=0u;m<4u;++m){pv[m][k]=cs.prims[m].value;pr[m][k]=cs.prims[m].radius;}
+                            } else {
+                                Ball tp[4];
+                                evalMomentPrims3Avx2(pixelVal,Ball(bArr[k]),sigmaD,tp[0],tp[1],tp[2],tp[3]);
+                                for(unsigned m=0u;m<4u;++m){pv[m][k]=tp[m].value;pr[m][k]=tp[m].radius;}
+                                if(edge==1u) {
+                                    auto& cs=side?slots[cutList[k].s].edgeCache.s1:slots[cutList[k].s].edgeCache.s0;
+                                    cs.valid=true;cs.bound=bArr[k];cs.pixelBits=pBits;cs.degree=3u;
+                                    for(unsigned m=0u;m<4u;++m)cs.prims[m]=tp[m];
+                                }
+                            }
+                        }
+                        for(unsigned k=nCut;k<4u;++k)
+                            for(unsigned m=0u;m<4u;++m){pv[m][k]=pv[m][0];pr[m][k]=pr[m][0];}
+                        for(unsigned m=0u;m<4u;++m)
+                            outP[m]={_mm256_load_pd(pv[m]),_mm256_load_pd(pr[m])};
+                    }
+                }
+                std::array<Mid,4>* outPtrs[4]{&cutStored[0],&cutStored[1],&cutStored[2],&cutStored[3]};
+                if(!combineMomentsDeg3_4Avx2(sigmaD,sp1B,sp2B,sp3B,
+                    column.dxEdgeB,column.off2EdgeB,column.off3EdgeB,
+                    column.spanLim,nCut,loP,hiP,outPtrs))
+                    return false;
+
+                const auto& slab=*column.slab;
+                double colCBound=0.0;
+                bool colCCert=false;
+                if(column.deg3SoaReady) {
+                    Mid maxMass[4]{{0.0,0.0},{0.0,0.0},{0.0,0.0},{0.0,0.0}};
+                    for(unsigned ki=0u;ki<nCut;++ki) {
+                        for(unsigned m=0u;m<4u;++m) {
+                            const double av=std::abs(cutStored[ki][m].value);
+                            if(av>maxMass[m].value)maxMass[m].value=av;
+                            if(cutStored[ki][m].error>maxMass[m].error)maxMass[m].error=cutStored[ki][m].error;
+                        }
+                    }
+                    colCCert=certifyCut3FullScalar(column,maxMass,maxBatchLowerV,maxBatchLowerE,colCBound);
+                }
+                for(unsigned ki=0u;ki<nCut;++ki) {
+                    const auto& cw=cutList[ki];
+                    auto& sm=slots[cw.s];
+                    const auto& st=cutStored[ki];
+                    unsigned effEnd=cw.rEnd;
+                    if(column.skyZeroOk&&lowerZeroCertified&&effEnd>column.skyRowBegin&&effEnd>sm.botActiveEnd&&
+                       std::abs(st[0].value)<=pitchD+1e-6&&st[0].error<=1e-6) {
+                        effEnd=std::min(effEnd,std::max(sm.botActiveEnd,column.skyRowBegin));
+                        if(column.skyZeroBound>sm.maxErr)sm.maxErr=column.skyZeroBound;
+                    }
+                    if(cw.rBegin>=effEnd)continue;
+                    double cBound=colCBound;
+                    const bool okCert=colCCert||(column.deg3SoaReady&&certifyCut3FullScalar(column,st,sm.maxLowerV,sm.maxLowerE,cBound));
+                    if(okCert) {
+                        double s0=0.0,s1=0.0,s2=0.0,s3=0.0;
+                        const unsigned gEnd=std::min(effEnd,column.groundRowEnd);
+                        if(gEnd>cw.rBegin)s0=pitchD*sumWeightsAvx2(cw.wBase+(cw.rBegin-cw.wR0),gEnd-cw.rBegin);
+                        const unsigned hStart=std::max(cw.rBegin,column.groundRowEnd);
+                        const unsigned hEnd=std::min(effEnd,column.skyRowBegin);
+                        if(hEnd>hStart) {
+                            double h0=0.0,h1=0.0,h2=0.0,h3=0.0;
+                            dot4MomentsAvx2(slab.c0v+hStart,slab.c1v+hStart,slab.c2v+hStart,slab.c3v+hStart,
+                                cw.wBase+(hStart-cw.wR0),hEnd-hStart,h0,h1,h2,h3);
+                            s0+=h0;s1=h1;s2=h2;s3=h3;
+                        }
+                        const unsigned rBot=lowerZeroCertified?std::clamp(sm.botActiveEnd,cw.rBegin,effEnd):effEnd;
+                        const double lw=(rBot>cw.rBegin)?dotProductAvx2(sm.lowerV+cw.rBegin,cw.wBase+(cw.rBegin-cw.wR0),rBot-cw.rBegin):0.0;
+                        sm.dotAcc+=(st[0].value*(s0-lw)+st[1].value*s1+st[2].value*s2+st[3].value*s3)*invNorm;
+                        if(cBound>sm.maxErr)sm.maxErr=cBound;
+                    } else {
+                        std::array<Mid,8> st8{};
+                        for(unsigned m=0u;m<4u;++m)st8[m]=st[m];
+                        double localDot=0.0,localErr=sm.maxErr;
+                        if(!sumV5Contract3Avx2(col,cw.rBegin,effEnd-cw.rBegin,st8,sm.lowerV,sm.lowerE,cw.wBase+(cw.rBegin-cw.wR0),localDot,localErr)) {
+                            if(!fallbackDeg7(cw.s,static_cast<L>(cw.x0D),static_cast<L>(cw.x1D),cw.rBegin,cw.rEnd,cw.wR0,cw.wBase,false))return false;
+                        } else {
+                            sm.dotAcc+=localDot;if(localErr>sm.maxErr)sm.maxErr=localErr;
+                        }
+                    }
+                }
+            }
+        }
+        for(unsigned s=0u;s<count;++s) {
+            if(!std::isfinite(slots[s].dotAcc))return false;
+            outDots[s]=slots[s].dotAcc;
+            outMaxErrors[s]=slots[s].maxErr;
+        }
+        return true;
+    }
+#endif
+    static std::unique_ptr<Impl> createImpl(const Request& request,Work* work,bool fastMonotone) {
+        if(work)*work={};
+        const auto refuse=[&](Refusal reason)->std::unique_ptr<Impl>{if(work)work->refusal=reason;return nullptr;};
+        if(!arithmeticAvailable())return refuse(Refusal::ArithmeticEnvironment);
+        const double pitch=request.pixelPitchRad,sigma=request.psfSigmaRad;
+        if(request.width<8||request.width>128||request.height<8||request.height>128||
+            !std::isfinite(pitch)||pitch<1e-7||pitch*request.width>=1.4||pitch*request.height>=1.4||
+            !std::isfinite(sigma)||sigma/pitch<.125||sigma/pitch>8||
+            !std::isfinite(request.cutoff)||std::abs(request.cutoff)>1||
+            !std::all_of(request.pointing.begin(),request.pointing.end(),[](double x){return std::isfinite(x);})||
+            !std::all_of(request.up.begin(),request.up.end(),[](double x){return std::isfinite(x);}))return refuse(Refusal::Input);
+        using V=weapon::V3;
+        const V input{request.pointing[0],request.pointing[1],request.pointing[2]},inputUp{request.up[0],request.up[1],request.up[2]};
+        if(!(measured::norm(input)>0)||std::abs(measured::norm(inputUp)-1)>1e-6)return refuse(Refusal::Input);
+        const auto forward=measured::unit(input),upVector=measured::unit(inputUp);
+        auto right=measured::unit(measured::cross(forward,upVector));
+        if(measured::norm(right)<.5)right=measured::unit(measured::cross(forward,std::abs(forward.z)<.9?V{0,0,1}:V{0,1,0}));
+        const auto vertical=measured::unit(measured::cross(right,forward));
+        auto implementation=std::make_unique<Impl>();implementation->signature=request;
+        auto& g=implementation->geometry;
+        g.f={{I(forward.x),I(forward.y),I(forward.z)}};g.r={{I(right.x),I(right.y),I(right.z)}};
+        g.v={{I(vertical.x),I(vertical.y),I(vertical.z)}};g.u={{I(upVector.x),I(upVector.y),I(upVector.z)}};
+        const auto inner=[](const auto& a,const auto& b){I sum;for(unsigned n=0;n<3;++n)sum=sum+a[n]*b[n];return sum;};
+        g.a=inner(g.f,g.u);g.b=inner(g.r,g.u);g.c=inner(g.v,g.u);g.h=I(request.cutoff);
+        g.g00=inner(g.f,g.f);g.g01=inner(g.f,g.r);g.g02=inner(g.f,g.v);
+        g.g11=inner(g.r,g.r);g.g12=inner(g.r,g.v);g.g22=inner(g.v,g.v);
+        const double margin=9*sigma;
+        implementation->left=std::max(-1.55,-.5*request.width*pitch-margin);implementation->right=std::min(1.55,.5*request.width*pitch+margin);
+        implementation->bottom=std::max(-1.55,-.5*request.height*pitch-margin);implementation->top=std::min(1.55,.5*request.height*pitch+margin);
+        implementation->pitch=I(pitch);implementation->sigma=I(sigma);implementation->area=I(pitch*pitch);
+        implementation->invAreaHiD=nextUpPositiveD(static_cast<double>(up(1.L/implementation->area.lo)));
+        implementation->geomBall.init(g);
+        implementation->tanBottomB=ballTan(ballFromL(implementation->bottom));
+        implementation->tanTopB=ballTan(ballFromL(implementation->top));
+        {
+            const Ball sigB(sigma);
+            Ball sp=sigB;
+            for(unsigned k=0u;k<3u;++k) {
+                implementation->invSigmaPowB[k]=Ball(1.0)/sp;
+                sp=sp*sigB;
+            }
+            implementation->invSigmaB=implementation->invSigmaPowB[0];
+            implementation->inv3B=Ball(1.0)/Ball(3.0);
+            const double negSigma=-sigma;
+            const double s1v=negSigma,s1r=radiusUpper(centreError(s1v));
+            const double s2v=s1v*negSigma,s2r=radiusUpper(s1r*sigma+centreError(s2v));
+            const double s3v=s2v*negSigma,s3r=radiusUpper(s2r*sigma+centreError(s3v));
+            implementation->sp1B={s1v,s1r};
+            implementation->sp2B={s2v,s2r};
+            implementation->sp3B={s3v,s3r};
+            const double halfSpan=0.5*static_cast<double>(request.width)*pitch;
+            const I wUpper=I(pitch)*I(1.L+64.L*lepsilon)+I(64.L*ltiny);
+            const I offUpper=I(64.L*depsilon*std::max(1.0,halfSpan));
+            const I mu4=weightedEvenMoment(4u,wUpper,implementation->sigma,offUpper);
+            implementation->widthHiD=nextUpPositiveD(static_cast<double>(wUpper.hi));
+            implementation->mu4HiD=nextUpPositiveD(static_cast<double>(mu4.hi));
+            implementation->farMarginD=12.0*sigma*(1.0+64.0*depsilon);
+            implementation->farErrD=upperPositive<true>((I(pitch).hi*wUpper.hi*encoded(table::q12).hi)/implementation->area.lo+ltiny);
+        }
+        const bool monoOk=fastMonotone
+            ?(g.monotone(tanIV5({implementation->left,implementation->right}),tanIV5({implementation->bottom,implementation->top}))||
+              g.monotone(tanI({implementation->left,implementation->right}),tanI({implementation->bottom,implementation->top})))
+            :g.monotone(tanI({implementation->left,implementation->right}),tanI({implementation->bottom,implementation->top}));
+        if(!monoOk)return refuse(Refusal::Cone);
+        implementation->columns.resize(request.width);
+        for(unsigned col=0;col<request.width;++col){auto& column=implementation->columns[col];
+            column.pixelLow=(col-.5*request.width)*pitch;column.pixelHigh=column.pixelLow+pitch;
+            column.spanLim=static_cast<double>(up(static_cast<L>(column.pixelHigh)-static_cast<L>(column.pixelLow)));
+            column.anchor=.5L*column.pixelLow+.5L*column.pixelHigh;
+            column.anchorBall=ballFromL(column.anchor);
+            for(unsigned edge=0u;edge<2u;++edge) {
+                const Ball dxS=Ball(edge?column.pixelHigh:column.pixelLow)-column.anchorBall;
+                const Ball off2S=dxS*dxS;
+                column.dxEdgeB[edge]=dxS;
+                column.off2EdgeB[edge]=off2S;
+                column.off3EdgeB[edge]=off2S*dxS;
+            }
+            column.xDomLoD=std::max(static_cast<double>(implementation->left),column.pixelLow-margin);
+            column.xDomHiD=std::min(static_cast<double>(implementation->right),column.pixelHigh+margin);
+            column.xDomain={static_cast<L>(column.xDomLoD),static_cast<L>(column.xDomHiD)};
+            column.xDomBall=ball(column.xDomain);
+        }
+        return implementation;
+    }
 };
 
 Bank::Bank(std::unique_ptr<Impl> implementation):implementation_(std::move(implementation)){}
@@ -2319,50 +7008,16 @@ Bank::Bank(Bank&&) noexcept=default;
 Bank& Bank::operator=(Bank&&) noexcept=default;
 
 std::unique_ptr<Bank> Bank::prepareSharedV5(const Request& request,Work* work) {
-    auto bank=prepare(request,work);
-    if(bank)bank->implementation_->sharedColumns=std::make_unique<Impl::SharedColumn[]>(request.width);
-    return bank;
+    auto impl=Impl::createImpl(request,work,true);
+    if(!impl)return nullptr;
+    impl->sharedColumns=std::make_unique<Impl::SharedColumn[]>(request.width);
+    return std::unique_ptr<Bank>(new Bank(std::move(impl)));
 }
 
 std::unique_ptr<Bank> Bank::prepare(const Request& request,Work* work){
-    if(work)*work={};
-    const auto refuse=[&](Refusal reason)->std::unique_ptr<Bank>{if(work)work->refusal=reason;return nullptr;};
-    if(!arithmeticAvailable())return refuse(Refusal::ArithmeticEnvironment);
-    const double pitch=request.pixelPitchRad,sigma=request.psfSigmaRad;
-    if(request.width<8||request.width>128||request.height<8||request.height>128||
-        !std::isfinite(pitch)||pitch<1e-7||pitch*request.width>=1.4||pitch*request.height>=1.4||
-        !std::isfinite(sigma)||sigma/pitch<.125||sigma/pitch>8||
-        !std::isfinite(request.cutoff)||std::abs(request.cutoff)>1||
-        !std::all_of(request.pointing.begin(),request.pointing.end(),[](double x){return std::isfinite(x);})||
-        !std::all_of(request.up.begin(),request.up.end(),[](double x){return std::isfinite(x);}))return refuse(Refusal::Input);
-    using V=weapon::V3;
-    const V input{request.pointing[0],request.pointing[1],request.pointing[2]},inputUp{request.up[0],request.up[1],request.up[2]};
-    if(!(measured::norm(input)>0)||std::abs(measured::norm(inputUp)-1)>1e-6)return refuse(Refusal::Input);
-    const auto forward=measured::unit(input),upVector=measured::unit(inputUp);
-    auto right=measured::unit(measured::cross(forward,upVector));
-    if(measured::norm(right)<.5)right=measured::unit(measured::cross(forward,std::abs(forward.z)<.9?V{0,0,1}:V{0,1,0}));
-    const auto vertical=measured::unit(measured::cross(right,forward));
-    auto implementation=std::make_unique<Impl>();implementation->signature=request;
-    auto& g=implementation->geometry;
-    g.f={{I(forward.x),I(forward.y),I(forward.z)}};g.r={{I(right.x),I(right.y),I(right.z)}};
-    g.v={{I(vertical.x),I(vertical.y),I(vertical.z)}};g.u={{I(upVector.x),I(upVector.y),I(upVector.z)}};
-    const auto inner=[](const auto& a,const auto& b){I sum;for(unsigned n=0;n<3;++n)sum=sum+a[n]*b[n];return sum;};
-    g.a=inner(g.f,g.u);g.b=inner(g.r,g.u);g.c=inner(g.v,g.u);g.h=I(request.cutoff);
-    g.g00=inner(g.f,g.f);g.g01=inner(g.f,g.r);g.g02=inner(g.f,g.v);
-    g.g11=inner(g.r,g.r);g.g12=inner(g.r,g.v);g.g22=inner(g.v,g.v);
-    const double margin=9*sigma;
-    implementation->left=std::max(-1.55,-.5*request.width*pitch-margin);implementation->right=std::min(1.55,.5*request.width*pitch+margin);
-    implementation->bottom=std::max(-1.55,-.5*request.height*pitch-margin);implementation->top=std::min(1.55,.5*request.height*pitch+margin);
-    implementation->pitch=I(pitch);implementation->sigma=I(sigma);implementation->area=I(pitch*pitch);
-    implementation->invAreaHiD=nextUpPositiveD(static_cast<double>(up(1.L/implementation->area.lo)));
-    if(!g.monotone(tanI({implementation->left,implementation->right}),tanI({implementation->bottom,implementation->top})))return refuse(Refusal::Cone);
-    implementation->columns.resize(request.width);
-    for(unsigned col=0;col<request.width;++col){auto& column=implementation->columns[col];
-        column.pixelLow=(col-.5*request.width)*pitch;column.pixelHigh=column.pixelLow+pitch;
-        column.anchor=.5L*column.pixelLow+.5L*column.pixelHigh;
-        column.xDomain={std::max(implementation->left,static_cast<L>(column.pixelLow-margin)),std::min(implementation->right,static_cast<L>(column.pixelHigh+margin))};
-    }
-    return std::unique_ptr<Bank>(new Bank(std::move(implementation)));
+    auto impl=Impl::createImpl(request,work,false);
+    if(!impl)return nullptr;
+    return std::unique_ptr<Bank>(new Bank(std::move(impl)));
 }
 
 std::optional<Result> Bank::evaluate(const std::array<double,4>& region,Work* work) const {
@@ -2460,6 +7115,70 @@ bool Bank::evaluateFastIntoV5(const std::array<double,4>& region,FieldWorkspaceV
         workspace.colBegin,workspace.colEnd,work);
     if(ok)workspace.dirtyAll=false;
     return ok;
+}
+
+bool Bank::evaluateFastContractV5(const std::array<double,4>& region,const ColumnWeightsViewV5& weights,
+    double& outDot,double& outMaxError) const {
+    if(!implementation_)return false;
+#if FSIM_CONIC_HAS_AVX2
+    if(conicHasAvx2Fma())return implementation_->evaluateFastContractCoreV5Avx2(region,weights,outDot,outMaxError);
+#endif
+    return implementation_->evaluateFastContractCoreV5(region,weights,outDot,outMaxError);
+}
+
+bool Bank::evaluateFastContractBatchV5(const std::array<double,4>* regions,unsigned count,
+    const ColumnWeightsViewV5& weights,double* outDots,double* outMaxErrors) const {
+    if(!implementation_)return false;
+#if FSIM_CONIC_HAS_AVX2
+    if(conicHasAvx2Fma()) {
+        return implementation_->evaluateFastContractBatchPlusBanksV5Avx2(
+            regions,count,nullptr,nullptr,0u,weights,outDots,outMaxErrors,nullptr,nullptr,nullptr);
+    }
+#endif
+    for(unsigned s=0;s<count;++s) {
+        if(!implementation_->evaluateFastContractCoreV5(regions[s],weights,outDots[s],outMaxErrors[s]))return false;
+    }
+    return true;
+}
+
+bool Bank::evaluateFastContractBatchPlusBanksV5(const std::array<double,4>* regions,unsigned count,
+    const std::array<double,4>& baseRegion,
+    const Bank* const* extraBanks,unsigned extraCount,
+    const ColumnWeightsViewV5& weights,
+    double* outDots,double* outMaxErrors,
+    double* outExtraDots,double* outExtraMaxErrors,bool* outExtraOk) const {
+    if(!implementation_)return false;
+#if FSIM_CONIC_HAS_AVX2
+    if(conicHasAvx2Fma()) {
+        return implementation_->evaluateFastContractBatchPlusBanksV5Avx2(
+            regions,count,&baseRegion,extraBanks,extraCount,weights,
+            outDots,outMaxErrors,outExtraDots,outExtraMaxErrors,outExtraOk);
+    }
+#endif
+    for(unsigned s=0;s<count;++s) {
+        if(!implementation_->evaluateFastContractCoreV5(regions[s],weights,outDots[s],outMaxErrors[s]))return false;
+    }
+    for(unsigned e=0;e<extraCount;++e) {
+        outExtraOk[e]=(extraBanks&&extraBanks[e]&&extraBanks[e]->implementation_&&
+            extraBanks[e]->implementation_->evaluateFastContractCoreV5(baseRegion,weights,outExtraDots[e],outExtraMaxErrors[e]));
+    }
+    return true;
+}
+
+bool Bank::evaluateFastContractMultiWeightsV5(const std::array<double,4>* regions,
+    const ColumnWeightsViewV5* weightsArr,unsigned count,
+    double* outDots,double* outMaxErrors) const {
+    if(!implementation_)return false;
+#if FSIM_CONIC_HAS_AVX2
+    if(conicHasAvx2Fma()) {
+        return implementation_->evaluateFastContractMultiWeightsV5Avx2(
+            regions,weightsArr,count,outDots,outMaxErrors);
+    }
+#endif
+    for(unsigned s=0;s<count;++s) {
+        if(!implementation_->evaluateFastContractCoreV5(regions[s],weightsArr[s],outDots[s],outMaxErrors[s]))return false;
+    }
+    return true;
 }
 
 bool Bank::ensureColumnV5(unsigned col) const {
