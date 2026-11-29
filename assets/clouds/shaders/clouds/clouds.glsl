@@ -164,21 +164,26 @@ MediaSample sampleMedia(
 
   #ifdef SHAPE_DETAIL
   if (mipLevel * 0.5 + (jitter - 0.5) * 0.5 < 0.5) {
-    vec3 detailPosition = (position + turbulence) * shapeDetailRepeat + shapeDetailOffset;
-    float detail = textureLod(shapeDetailTexture, detailPosition, fsimDetailLod).r; // fsim: the footprint's level
-    // Fluffy at the top and whippy at the bottom.
-    float d2 = detail * detail;
-    vec4 modifier = mix(
-      vec4(d2 * d2 * d2),
-      vec4(1.0 - detail),
-      remapClamped(weather.heightFraction, vec4(0.2), vec4(0.4))
-    );
-    modifier = mix(vec4(0.0), modifier, shapeDetailAmounts);
-    density = remapClamped(density * 2.0, vec4(modifier * 0.5), vec4(1.0));
+    if (dot(density, shapeDetailAmounts) > 1e-6) {
+      vec3 detailPosition = (position + turbulence) * shapeDetailRepeat + shapeDetailOffset;
+      float detail = textureLod(shapeDetailTexture, detailPosition, fsimDetailLod).r; // fsim: the footprint's level
+      // Fluffy at the top and whippy at the bottom.
+      float d2 = detail * detail;
+      vec4 modifier = mix(
+        vec4(d2 * d2 * d2),
+        vec4(1.0 - detail),
+        remapClamped(weather.heightFraction, vec4(0.2), vec4(0.4))
+      );
+      modifier = mix(vec4(0.0), modifier, shapeDetailAmounts);
+      density = remapClamped(density * 2.0, vec4(modifier * 0.5), vec4(1.0));
 
-    #ifdef DEBUG_SHOW_SAMPLE_COUNT
-    ++sampleCount.z;
-    #endif // DEBUG_SHOW_SAMPLE_COUNT
+      #ifdef DEBUG_SHOW_SAMPLE_COUNT
+      ++sampleCount.z;
+      #endif // DEBUG_SHOW_SAMPLE_COUNT
+    } else {
+      // Bit-exact equivalent when shapeDetailAmounts == 0 on active layers (e.g. cirrus): skips 3D detail fetch!
+      density = saturate(density * 2.0);
+    }
   }
   #endif // SHAPE_DETAIL
 
@@ -233,6 +238,10 @@ MediaSample sampleMediaCoarse(
     empty.extinction = 0.0;
     return empty;
   }
+  #ifdef SHAPE_DETAIL
+  // Match mean optical depth of sampleMedia's detail remap without fetching 32^3 shapeDetailTexture.
+  density = remapClamped(density * 2.0, vec4(0.13) * shapeDetailAmounts, vec4(1.0));
+  #endif // SHAPE_DETAIL
   density = saturate(density * densityScales * getLayerDensity(weather.heightFraction));
   MediaSample media;
   float densitySum = density.x + density.y + density.z + density.w;

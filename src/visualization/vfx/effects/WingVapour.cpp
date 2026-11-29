@@ -207,14 +207,16 @@ constexpr int kLaidTexels = 3, kRegionTexels = 6;
 
 // --- the wing as a table (wing-shape.ts), from the model's manifest --------------------------------------------------
 struct WingVapour::Model {
+    bool cruciform = false; ///< symmetric +/-45 deg missile X-fins (four fin-tip vortices, no planar wing sheet)
     double semispan = 1.0, rootSpan = 0.0;
     Stations leading{}, chord{}, mid{}, thickness{}, loading{};
-    bool secondary = false; ///< a canard
+    bool secondary = false; ///< a canard, or the lower fin pair when cruciform
     double secondSemispan = 1.0, secondTipLeading = 0.0, secondTipChord = 1.0, secondTipHeight = 0.0, secondArea = 0.0;
     // the planform the lift reads (shape_planform)
     double area = 1.0, span = 2.0, sweep = 0.0, rootChord = 1.0, tipChord = 1.0, sharpness = 1.0;
-    // the body, for the cone
+    // the body, for the cone (bodyStrength/bodyCriticalMach depend only on geometry, cached here)
     double nose = 1.0, bodyLength = 2.0, bodyRadius = 0.2, bodyHeight = 0.0;
+    double bodyStrength = 0.0, bodyCriticalMach = 1.0;
     // the leading-edge vortex's path (edge_path): its span, the surface under it, the local semispan
     double edgeApex = 0.0, edgeLength = 0.0;
     Stations pathSpan{}, pathSurface{}, pathReach{};
@@ -377,7 +379,19 @@ std::unique_ptr<WingVapour::Model> makeModel(const VehicleVisuals::Shape& shape)
     m->bodyRadius = clampd(0.07 * length, 0.15, 3.0);
     m->bodyHeight = 0.0;
     VehicleVisuals::Surface trapezoid;
-    if (!wing) {
+    if (!wing && shape.cruciformFins.valid) {
+        const auto& cf = shape.cruciformFins;
+        m->cruciform = true;
+        m->bodyRadius = cf.bodyRadius > 0.01 ? cf.bodyRadius : clampd(0.03 * length, 0.04, 0.30);
+        const double tipY = std::max(cf.tipY, 0.04);
+        const double tipChord = std::max(cf.tipChord, 0.04);
+        const double rootChord = clampd(tipChord * 2.2, tipChord, 0.30 * length);
+        const double rootLeX = cf.tipLeX + (rootChord - tipChord);
+        trapezoid.kind = "wing";
+        trapezoid.sections = {vsg::dvec4(rootLeX, 0.0, cf.upperTipZ, rootChord),
+                              vsg::dvec4(cf.tipLeX, tipY, cf.upperTipZ, tipChord)};
+        wing = &trapezoid;
+    } else if (!wing) {
         // from the widest point: a moderately swept wing a quarter of the length deep at its root
         const double semispan = std::max(shape.tip.y, 0.5), root = 0.25 * length, tip = 0.1 * length;
         trapezoid.kind = "wing";
@@ -385,8 +399,9 @@ std::unique_ptr<WingVapour::Model> makeModel(const VehicleVisuals::Shape& shape)
                               vsg::dvec4(shape.tip.x + tip, semispan, shape.tip.z, tip)};
         wing = &trapezoid;
     }
-    m->semispan = std::max(wing->sections.back().y, 0.25);
-    m->rootSpan = std::min(m->bodyRadius, 0.4 * m->semispan);
+    m->semispan = std::max(wing->sections.back().y, m->cruciform ? 0.04 : 0.25);
+    m->rootSpan = m->cruciform ? std::min(m->bodyRadius * 0.70710678, 0.55 * m->semispan)
+                               : std::min(m->bodyRadius, 0.4 * m->semispan);
     for (int k = 0; k < kStations; ++k) {
         const double y = m->stationSpan(k);
         double le = 0.0, chord = 0.0, h = 0.0;
@@ -398,7 +413,7 @@ std::unique_ptr<WingVapour::Model> makeModel(const VehicleVisuals::Shape& shape)
             le = std::min(le, sle);
         }
         m->leading[k] = le;
-        m->chord[k] = std::max(te - le, 0.05);
+        m->chord[k] = std::max(te - le, m->cruciform ? 0.04 : 0.05);
         m->mid[k] = h;
     }
     // planform
@@ -411,10 +426,18 @@ std::unique_ptr<WingVapour::Model> makeModel(const VehicleVisuals::Shape& shape)
     m->rootChord = m->chord[0];
     m->tipChord = m->chord[kStations - 1];
     // a fighter's thin wing, a transport's thicker; a strake's or a highly swept edge is sharp
-    const double tc = m->sweep > 30.0 * kDegree ? 0.05 : 0.12;
+    const double tc = m->cruciform ? 0.04 : (m->sweep > 30.0 * kDegree ? 0.05 : 0.12);
     m->thickness.fill(tc);
     m->sharpness = strake ? 1.0 : m->sweep > 45.0 * kDegree ? 0.8 : 0.4;
-    if (canard) {
+    if (m->cruciform) {
+        const auto& cf = shape.cruciformFins;
+        m->secondary = true;
+        m->secondSemispan = m->semispan;
+        m->secondTipLeading = -cf.tipLeX;
+        m->secondTipChord = std::max(cf.tipChord, 0.04);
+        m->secondTipHeight = -cf.lowerTipZ;
+        m->secondArea = m->area;
+    } else if (canard) {
         m->secondary = true;
         const auto& tip = canard->sections.back();
         m->secondSemispan = std::max(tip.y, 0.1);
@@ -428,11 +451,28 @@ std::unique_ptr<WingVapour::Model> makeModel(const VehicleVisuals::Shape& shape)
     }
     latticeLoading(*m);
     edgePath(*m);
+    const double ratio = m->bodyRadius / std::max(m->bodyLength, 1e-3);
+    m->bodyStrength = ratio > 0.0 ? kConeStrength * ratio * ratio * std::log(1.0 / ratio) : 0.0;
+    if (m->bodyStrength > 0.0) {
+        double lo = 0.3, hi = 1.0;
+        for (int i = 0; i < 24; ++i) {
+            const double mid = 0.5 * (lo + hi);
+            const double slender = m->bodyStrength * (1.0 + std::log(1.0 / beta(mid)) / std::max(std::log(1.0 / std::max(ratio, 1e-3)), 1.0));
+            if (-slender > criticalPressure(mid)) lo = mid;
+            else hi = mid;
+        }
+        m->bodyCriticalMach = 0.5 * (lo + hi);
+    } else {
+        m->bodyCriticalMach = 1.0;
+    }
     return m;
 }
 
 std::vector<double> modelKey(const VehicleVisuals::Shape& shape) {
-    std::vector<double> key = {shape.lo.x, shape.lo.y, shape.lo.z, shape.hi.x, shape.hi.y, shape.hi.z, shape.tip.x, shape.tip.y, shape.tip.z};
+    std::vector<double> key = {shape.lo.x, shape.lo.y, shape.lo.z, shape.hi.x, shape.hi.y, shape.hi.z, shape.tip.x, shape.tip.y, shape.tip.z,
+                               shape.cruciformFins.valid ? 1.0 : 0.0, shape.cruciformFins.tipLeX, shape.cruciformFins.tipChord,
+                               shape.cruciformFins.tipY, shape.cruciformFins.upperTipZ, shape.cruciformFins.lowerTipZ,
+                               shape.cruciformFins.bodyRadius};
     for (const auto& s : shape.surfaces) {
         key.push_back(static_cast<double>(std::hash<std::string>{}(s.kind) % 100003u));
         for (const auto& v : s.sections) key.insert(key.end(), {v.x, v.y, v.z, v.w});
@@ -641,6 +681,7 @@ double shockStation(const Field& f, double section, double sonic, double mach) {
 }
 
 double wingDeficit(const Geometry& g, const vsg::dvec3& p) {
+    if (g.m->cruciform) return 0.0;
     const Field& f = g.f;
     const double span = std::abs(p.z), eta = span / f.semispan;
     if (eta >= 1.0) return 0.0;
@@ -705,16 +746,6 @@ double fieldDeficit(const Geometry& g, const vsg::dvec3& p) {
 double slenderSuction(double strength, double ratio, double mach) {
     return strength * (1.0 + std::log(1.0 / beta(mach)) / std::max(std::log(1.0 / std::max(ratio, 1e-3)), 1.0));
 }
-double bodyCriticalMach(double strength, double ratio) {
-    if (strength <= 0.0) return 1.0;
-    double lo = 0.3, hi = 1.0;
-    for (int i = 0; i < 24; ++i) {
-        const double mid = 0.5 * (lo + hi);
-        if (-slenderSuction(strength, ratio, mid) > criticalPressure(mid)) lo = mid;
-        else hi = mid;
-    }
-    return 0.5 * (lo + hi);
-}
 double coneStrengthAt(double strength, double ratio, double mach, double growth) {
     if (strength <= 0.0) return 0.0;
     const double slender = -slenderSuction(strength, ratio, mach), transonic = karmanTsien(-strength, mach);
@@ -739,14 +770,16 @@ State vapourState(const WingVapour::Model& m, const WingVapour::Flight& flight, 
     Field& f = g.f;
     g.m = &m;
     const double speed = std::max(flight.airspeedMs, 1e-3), alpha = flight.alphaRad, sideslip = flight.betaRad;
-    const FlightState fs = flightState(m, flight.airspeedMs, alpha, air);
+    const double aeroAlpha = m.cruciform ? std::hypot(alpha, sideslip) : alpha;
+    const FlightState fs = flightState(m, flight.airspeedMs, aeroAlpha, air);
     const double semispan = m.semispan, span = 2.0 * semispan;
     const double aspect = span * span / std::max(m.area, 1e-6), taper = m.tipChord / std::max(m.rootChord, 1e-6);
     const double halfSweep = std::atan(std::tan(m.sweep) - 4.0 * 0.5 * (1.0 - taper) / (aspect * (1.0 + taper)));
     const double effectiveCos = std::sqrt(std::cos(halfSweep));
     const double vortexK = air.densityKgM3 / (8.0 * kPi * kPi * air.pressurePa);
     const double saturation = condensingDeficit(air, moistest(air, kHumiditySpread));
-    const double share = m.secondary ? std::min(m.secondArea / std::max(m.area, 1e-3) * kCanardLoading, kMaxSecondShare) : 0.0;
+    const double share = m.cruciform ? 0.5
+                                     : (m.secondary ? std::min(m.secondArea / std::max(m.area, 1e-3) * kCanardLoading, kMaxSecondShare) : 0.0);
     const double wingShare = m.secondary ? 1.0 - share : 1.0;
     const double wingCirculation = fs.tipCirculation * wingShare;
     const double secondSpan = m.secondary ? 2.0 * m.secondSemispan : 1.0;
@@ -761,8 +794,10 @@ State vapourState(const WingVapour::Model& m, const WingVapour::Flight& flight, 
     f.cosAlpha = std::cos(alpha) * std::cos(sideslip);
     f.sinAlpha = std::sin(alpha) * std::cos(sideslip);
     f.flowZ = -std::sin(sideslip);
-    f.rollBias = clampd(flight.rollRateRadS * semispan / (speed * std::max(std::abs(alpha), 2.0 * kDegree)), -kMaxBias, kMaxBias);
-    f.slipBias = clampd(2.0 * sideslip * std::tan(m.sweep), -kMaxBias, kMaxBias);
+    f.rollBias = clampd(flight.rollRateRadS * semispan / (speed * std::max(std::abs(aeroAlpha), 2.0 * kDegree)), -kMaxBias, kMaxBias);
+    // Swept-wing sideslip loading bias applies only to planar swept wings; symmetric cruciform X-fins load
+    // port and starboard fin pairs symmetrically under skid-to-turn yaw.
+    f.slipBias = m.cruciform ? 0.0 : clampd(2.0 * sideslip * std::tan(m.sweep), -kMaxBias, kMaxBias);
     f.vortexK = vortexK;
     f.saturationDeficit = saturation;
     f.semispan = semispan;
@@ -770,8 +805,8 @@ State vapourState(const WingVapour::Model& m, const WingVapour::Flight& flight, 
     f.tipLeading = m.leading[tip];
     f.tipChord = std::max(m.chord[tip], 1e-3);
     f.tipHeight = m.mid[tip];
-    f.separation = clampd(m.sharpness, 0.0, 1.0) * smoothstep(3.0 * kDegree, 8.0 * kDegree, std::abs(alpha));
-    f.sectionLift = std::max(fs.potential, 0.0) * (m.area / span);
+    f.separation = clampd(m.sharpness, 0.0, 1.0) * smoothstep(3.0 * kDegree, 8.0 * kDegree, std::abs(aeroAlpha));
+    f.sectionLift = m.cruciform ? 0.0 : std::max(fs.potential, 0.0) * (m.area / span);
     f.reachChord = std::max(m.area / span, 0.05);
     f.cos2Sweep = std::max(effectiveCos, 0.05);
     f.normalMach = fs.mach * std::sqrt(effectiveCos);
@@ -780,7 +815,7 @@ State vapourState(const WingVapour::Model& m, const WingVapour::Flight& flight, 
     f.tipStart2 = std::min(std::pow(kTipStartCore * std::max(m.chord[tip], 1e-3), 2.0), tipCore * tipCore);
     f.tipRollup = rollupSpans * span;
     f.tipGrowth = 4.0 * kEddyViscosity * wingCirculation / speed;
-    f.tipDescent = wingCirculation / (2.0 * kPi * kVortexSpacing * span) / speed;
+    f.tipDescent = m.cruciform ? 0.0 : wingCirculation / (2.0 * kPi * kVortexSpacing * span) / speed;
     f.trailSpacing = 1.0;
     f.secondSemispan = m.secondary ? m.secondSemispan : 1.0;
     f.secondTipLeading = m.secondary ? m.secondTipLeading : 0.0;
@@ -791,10 +826,10 @@ State vapourState(const WingVapour::Model& m, const WingVapour::Flight& flight, 
     f.secondStart2 = std::min(std::pow(kTipStartCore * (m.secondary ? m.secondTipChord : 0.0), 2.0), secondCore * secondCore);
     f.secondRollup = rollupSpans * secondSpan;
     f.secondGrowth = 4.0 * kEddyViscosity * secondCirculation / speed;
-    f.secondDescent = secondCirculation / (2.0 * kPi * kVortexSpacing * secondSpan) / speed;
+    f.secondDescent = m.cruciform ? 0.0 : secondCirculation / (2.0 * kPi * kVortexSpacing * secondSpan) / speed;
     f.secondSpacing = 1.0;
     f.edgeApex = m.edgeApex;
-    f.edgeGradient = alpha > 0.0 && m.edgeLength > 1e-3 ? fs.edgeCirculation / m.edgeLength : 0.0;
+    f.edgeGradient = (!m.cruciform && alpha > 0.0 && m.edgeLength > 1e-3) ? fs.edgeCirculation / m.edgeLength : 0.0;
     f.edgeLength = m.edgeLength;
     f.edgeCore = kEdgeCoreRadius;
     f.edgeHeight = kEdgeVortexHeight * std::max(std::sin(alpha), 0.0);
@@ -836,7 +871,8 @@ State vapourState(const WingVapour::Model& m, const WingVapour::Flight& flight, 
         const double well = vortexK * strongest * strongest;
         const double widest = well / needed - t.core2, first = well * kTipStartShare * kTipStartShare / needed - t.start2;
         if (!(needed < 1.0 && (widest > 0.0 || first > 0.0) && t.circulation > 0.0)) continue;
-        const double bound = std::sqrt(std::max(well / needed - t.start2, 0.0)) * 1.15 + 0.1;
+        const double boundPad = std::min(0.1, 0.35 * t.semispan);
+        const double bound = std::sqrt(std::max(well / needed - t.start2, 0.0)) * 1.15 + boundPad;
         const double reach = std::min(widest > 0.0 ? widest / std::max(t.growth, 1e-9) : t.rollup, kMaxTrailM);
         (which == 0 ? f.tipBound : f.secondBound) = bound;
         (which == 0 ? f.tipReach : f.secondReach) = reach;
@@ -850,8 +886,8 @@ State vapourState(const WingVapour::Model& m, const WingVapour::Flight& flight, 
         (which == 0 ? g.trails : g.second) = trails;
         grow(a, b);
     }
-    // leading-edge vortices: the deepest well along the unburst core
-    {
+    // leading-edge vortices: the deepest well along the unburst core (planar wings/strakes only; omitted for cruciform X-fins)
+    if (!m.cruciform) {
         double steepest = 0.0;
         for (int k = 1; k < kStations; ++k)
             steepest = std::max(steepest, (static_cast<double>(k) / (kStations - 1)) * m.edgeLength / std::max(m.pathReach[k], 1e-3));
@@ -869,8 +905,8 @@ State vapourState(const WingVapour::Model& m, const WingVapour::Flight& flight, 
             grow(vsg::dvec3(m.edgeApex - b, low - b, -semispan - b), vsg::dvec3(m.edgeApex + m.edgeLength + trailing + b, top + b, semispan + b));
         }
     }
-    // the wing's surfaces: over the upper, and under the lower (where it fogs at all - near Mach 1)
-    {
+    // the wing's surfaces: over the upper, and under the lower (where it fogs at all - near Mach 1; omitted for cruciform X-fins)
+    if (!m.cruciform) {
         double strongest = 0.0, strongestBelow = 0.0;
         for (double xi : {0.0, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.7, 0.9})
             for (int j = 0; j <= 6; ++j) {
@@ -895,18 +931,20 @@ State vapourState(const WingVapour::Model& m, const WingVapour::Flight& flight, 
     // the cone
     {
         const double ratio = m.bodyRadius / f.bodyLength;
-        const double strength = ratio > 0.0 ? kConeStrength * ratio * ratio * std::log(1.0 / ratio) : 0.0;
-        const double critical = bodyCriticalMach(strength, ratio);
+        const double strength = m.bodyStrength;
+        const double critical = m.bodyCriticalMach;
         const double growth = smoothstep(critical, critical + kPocketGrowth, fs.mach);
         f.coneStrength = coneStrengthAt(strength, ratio, fs.mach, growth);
         f.coneShockWidth = kConeRecompression + (kConeShockThickness - kConeRecompression) * growth;
         f.coneShock = kConeShockSubsonic + (kConeShockSonic - kConeShockSubsonic) * smoothstep(critical, 1.01, fs.mach) +
                       (kConeShockSupersonic - kConeShockSonic) * smoothstep(1.0, kSupersonicFadeLo + 0.03, fs.mach);
         double strongest = 0.0;
-        for (int i = 1; i < 40; ++i) {
-            const double xi = i / 40.0;
-            if (xi < f.coneShock)
-                strongest = std::max(strongest, coneDeficit(g, vsg::dvec3(xi * f.bodyLength - f.nose, f.bodyHeight + bodyRadiusAt(f, xi), 0.0)));
+        if (f.coneFade > 0.0 && f.coneStrength > 0.0) {
+            for (int i = 1; i < 40; ++i) {
+                const double xi = i / 40.0;
+                if (xi < f.coneShock)
+                    strongest = std::max(strongest, coneDeficit(g, vsg::dvec3(xi * f.bodyLength - f.nose, f.bodyHeight + bodyRadiusAt(f, xi), 0.0)));
+            }
         }
         // (sized at what condenses, not the floor the other parts are sized at: in near-saturated air - 95 % - that
         // floor stood well above it, the cone's vapour reached half as far again as its bound, and was cut off on a
@@ -920,8 +958,8 @@ State vapourState(const WingVapour::Model& m, const WingVapour::Flight& flight, 
             const auto strongestOut = [&](double r) {
                 const double shock = f.coneShock + kConeShockLean * r / f.bodyLength;
                 double most = 0.0;
-                for (int k = 0; k <= 24; ++k) {
-                    const double xi = shock - kConePocketLength + (kConePocketLength + 0.01) * k / 24.0;
+                for (int k = 0; k <= 16; ++k) {
+                    const double xi = shock - kConePocketLength + (kConePocketLength + 0.01) * k / 16.0;
                     if (xi <= 0.0 || xi >= 1.0) continue;
                     most = std::max(most, coneDeficit(g, vsg::dvec3(xi * f.bodyLength - f.nose, f.bodyHeight + r, 0.0)));
                 }
@@ -929,7 +967,7 @@ State vapourState(const WingVapour::Model& m, const WingVapour::Flight& flight, 
             };
             double a = bodyRadiusAt(f, f.coneShock - 0.02), b = 80.0;
             if (strongestOut(b) > fogs) a = b;
-            for (int i = 0; i < 32 && a < b; ++i) {
+            for (int i = 0; i < 18 && a < b; ++i) {
                 const double mid = 0.5 * (a + b);
                 if (strongestOut(mid) > fogs) a = mid;
                 else b = mid;
@@ -1211,9 +1249,11 @@ vec3 tipSide(bool wing, vec3 p, float side) {
     float deficit = vortexDeficit(circulation, radius2, core2);
     float needed = max(f_saturationDeficit, BOUND_FLOOR);
     float wide2 = f_vortexK * circulation * circulation / needed - core2;
-    float wide = min(sqrt(max(wide2, 0.0)) * 1.15 + 0.1, bound);
+    float boundPad = min(0.1, 0.35 * semispan);
+    float wide = min(sqrt(max(wide2, 0.0)) * 1.15 + boundPad, bound);
     float outside = min((sqrt(radius2) - wide + max(along - reach, 0.0)) * TRAIL_SAFETY, bound * 4.0 + 1.0);
-    return vec3(deficit, bound > 0.0 ? outside : FAR, clamp(sqrt(core2) * 0.4, 0.03, 1.5));
+    float minStep = clamp(semispan * 0.03, 0.005, 0.03);
+    return vec3(deficit, bound > 0.0 ? outside : FAR, clamp(sqrt(core2) * 0.4, minStep, 1.5));
 }
 vec3 tipVortex(vec3 p) {
     float deficit = 0.0, outside = FAR, step = FAR;
@@ -1232,28 +1272,34 @@ vec3 tipVortex(vec3 p) {
 
 // a leading-edge vortex; p folded, side which wing
 vec3 edgePart(vec3 p, float side) {
+    if (f_edgeBound <= 0.0) return vec3(0.0, FAR, FAR);
     float along = p.x - f_edgeApex, lengthM = max(f_edgeLength, 1e-3);
-    float onWing = clamp(along, 0.0, f_edgeLength), past = max(along - f_edgeLength, 0.0);
+    float past = max(along - f_edgeLength, 0.0);
+    if (past > lengthM * 2.5 + f_edgeBound) {
+        return vec3(0.0, (past - lengthM * 0.6 - f_edgeBound) * BOUND_SAFETY, 1.0);
+    }
+    float onWing = clamp(along, 0.0, f_edgeLength);
     vec4 path = shapeRow(ROW_PATH, onWing / lengthM);
     float vz = path.x, reach = path.z;
     float vy = path.y + f_edgeHeight * reach + past * (f_sinAlpha / max(f_cosAlpha, 0.1));
     vec2 across = vec2(p.y - vy, p.z - vz);
     float radius2 = dot(across, across);
+    float outside = (sqrt(radius2) - f_edgeBound + max(-along, 0.0) + max(past - lengthM * 0.6, 0.0)) * BOUND_SAFETY;
+    if (along <= 0.0) return vec3(0.0, outside, 0.1);
     float burst = smoothstep(f_edgeBurst, f_edgeBurst + lengthM * BURST_LENGTH, along);
     float core = max(f_edgeCore * reach, 0.02) * (burst * BURST_SWELL + 1.0);
     float leaving = exp(-past / (lengthM * 0.3));
-    float deficit = along > 0.0 ? vortexDeficit(f_edgeGradient * sideLoading(vz * side) * onWing * (1.0 - 0.3 * burst) * leaving, radius2, core * core) : 0.0;
-    float outside = (sqrt(radius2) - f_edgeBound + max(-along, 0.0) + max(past - lengthM * 0.6, 0.0)) * BOUND_SAFETY;
-    return vec3(deficit, f_edgeBound > 0.0 ? outside : FAR, clamp(core * 0.4, 0.03, 1.0));
+    float deficit = vortexDeficit(f_edgeGradient * sideLoading(vz * side) * onWing * (1.0 - 0.3 * burst) * leaving, radius2, core * core);
+    return vec3(deficit, outside, clamp(core * 0.4, 0.03, 1.0));
 }
 
 float liftShape(float at) { return mix(sqrt((1.0 - at) / (at + NOSE_RADIUS)), (1.0 - at) * PI, f_separation); }
 
 // the wing's upper surface; p folded
 vec3 wingPart(vec3 p, float side) {
+    if (f_wingBound <= 0.0 && f_wingBoundBelow <= 0.0) return vec3(0.0, FAR, FAR);
     float span = p.z, eta = span / f_semispan;
     vec4 station = shapeRow(ROW_SHAPE, eta);
-    float loading = shapeRow(ROW_LOADING, eta).x;
     float leading = station.x, chord = max(station.y, 0.05), thickness = station.w;
     float xi = (p.x - leading) / chord, along = clamp(xi, 0.0, 1.0);
     // fsim: over the upper surface, or under the lower - thickness draws suction on both, lift on the upper (and
@@ -1262,7 +1308,15 @@ vec3 wingPart(vec3 p, float side) {
     float bulge = thickness * chord * 2.0 * along * (1.0 - along);
     float surface = station.z + bulge, lower = station.z - bulge;
     float above = p.y - surface, below = lower - p.y;
-    float height = max(above, below), lift = above >= 0.0 ? 1.0 : -1.0;
+    float vertical = max(lower - f_wingBoundBelow - p.y, p.y - surface - f_wingBound);
+    float outside = max(max(vertical, max(-xi, xi - 1.06) * chord), max(f_rootSpan - span, span - f_semispan)) * BOUND_SAFETY;
+    float height = max(above, below);
+    // Bit-exact early-out when outside the wing's mathematical support (skips Karman-Tsien/trig along the 400 m trail).
+    if (height < 0.0 || eta >= 1.0 || xi <= -0.04 || xi >= 1.06 || (below >= 0.0 && f_wingBoundBelow <= 0.0)) {
+        return vec3(0.0, f_wingBound > 0.0 ? outside : FAR, 0.25);
+    }
+    float loading = shapeRow(ROW_LOADING, eta).x;
+    float lift = above >= 0.0 ? 1.0 : -1.0;
     float section = lift * f_sectionLift * loading * sideLoading(span * side) / chord;
     float here = karmanTsien((section / -PI * liftShape(along) - thickness * 1.3 * sin(along * PI)) / f_cos2Sweep, f_wingBeta, f_wingKt);
     float peak = karmanTsien((section / -PI * liftShape(0.1) - thickness * 1.3 * sin(0.1 * PI)) / f_cos2Sweep, f_wingBeta, f_wingKt);
@@ -1281,18 +1335,22 @@ vec3 wingPart(vec3 p, float side) {
                  smoothstep(-0.04, 0.0, xi) * (1.0 - smoothstep(1.0, 1.06, xi));
     float atSurface = capped(-coefficient * f_wingScale, f_wingCap) * fade;
     float top = reach * log(max(atSurface, 1e-6) / max(f_saturationDeficit, 1e-6));
-    float deficit = (height < 0.0 || eta >= 1.0 || (below >= 0.0 && f_wingBoundBelow <= 0.0)) ? 0.0 : atSurface * exp(-height / reach);
-    float vertical = max(lower - f_wingBoundBelow - p.y, p.y - surface - f_wingBound);
-    float outside = max(max(vertical, max(-xi, xi - 1.06) * chord), max(f_rootSpan - span, span - f_semispan)) * BOUND_SAFETY;
+    float deficit = atSurface * exp(-height / reach);
     return vec3(deficit, f_wingBound > 0.0 ? outside : FAR, clamp(max(reach * 0.25, (height - top) * 0.5), 0.04, 1.0));
 }
 
 // the slender body: the vapour cone
 vec3 conePart(vec3 p) {
-    float xi = (p.x + f_nose) / f_bodyLength, along = clamp(xi, 1e-3, 1.0 - 1e-3);
+    if (f_coneBound <= 0.0 || f_coneStrength <= 0.0) return vec3(0.0, FAR, FAR);
+    float xi = (p.x + f_nose) / f_bodyLength;
     float r = length(vec2(p.y - f_bodyHeight, p.z));
-    float radius = f_bodyRadius * pow(max(along * (1.0 - along) * 4.0, 1e-3), 0.75);
     float shock = f_coneShock + r * CONE_SHOCK_LEAN / f_bodyLength;
+    float shockX = (shock + f_coneShockWidth + 0.02) * f_bodyLength - f_nose + f_coneTail;
+    float outside = max(r - f_coneBound, max(-f_nose - p.x, p.x - shockX)) * BOUND_SAFETY;
+    float stepEst = clamp(f_coneBound / 14.0, 0.1, 1.5);
+    if (xi <= 0.0 || r >= f_coneBound) return vec3(0.0, outside, stepEst);
+    float along = clamp(xi, 1e-3, 1.0 - 1e-3);
+    float radius = f_bodyRadius * pow(max(along * (1.0 - along) * 4.0, 1e-3), 0.75);
     float ahead = max(1.0 - smoothstep(shock - CONE_SHOCK_THICKNESS, shock + f_coneShockWidth, xi),
                       exp(-max(xi - shock, 0.0) * f_bodyLength / max(f_evaporation, 1e-3)));
     float pocket = smoothstep(shock - CONE_POCKET_LENGTH, shock, xi);
@@ -1300,10 +1358,8 @@ vec3 conePart(vec3 p) {
     float lateral = log(reach / max(r, radius) + 1.0) / log(reach / max(radius, 1e-3) + 1.0);
     float coefficient = karmanTsien(-f_coneStrength * pocket, f_coneBeta, f_coneKt);
     float edge = 1.0 - smoothstep(0.75 * f_coneBound, f_coneBound, r); // (faded to nothing by its bound: never cut off hard)
-    float deficit = xi > 0.0 ? capped(-coefficient * f_coneScale, f_coneCap) * lateral * lateral * ahead * f_coneFade * edge : 0.0;
-    float shockX = (shock + f_coneShockWidth + 0.02) * f_bodyLength - f_nose + f_coneTail;
-    float outside = max(r - f_coneBound, max(-f_nose - p.x, p.x - shockX)) * BOUND_SAFETY;
-    return vec3(deficit, f_coneBound > 0.0 ? outside : FAR, clamp(f_coneBound / 14.0, 0.1, 1.5));
+    float deficit = capped(-coefficient * f_coneScale, f_coneCap) * lateral * lateral * ahead * f_coneFade * edge;
+    return vec3(deficit, outside, stepEst);
 }
 
 // the whole field: its deficit, how far the point is from anything that can fog, the step there, and how far from
@@ -1424,13 +1480,14 @@ vec4 march(int base, vec3 camera, vec3 direction, float solid, float jitter, out
 
     vec3 light = vec3(0.0);
     float T = 1.0, t = enter, inside = 0.0;
+    float clearStepFloor = clamp(f_semispan * 0.05, 0.008, 0.05);
     for (int i = 0; i < 256; ++i) {
         if (i >= maxSteps || t > leave) break;
         vec3 point = camera + direction * t;
         vec4 s = field(point, true);
         float footprint = t * PIXEL_STEP;
         if (s.y > 0.0) { // clear air: on to the nearest part that could fog
-            t += max(s.y, max(footprint, 0.05));
+            t += max(s.y, max(footprint, clearStepFloor));
             inside = 0.0;
             continue;
         }
@@ -1443,34 +1500,39 @@ vec4 march(int base, vec3 camera, vec3 direction, float solid, float jitter, out
         }
         if (s.x > f_saturationDeficit) {
             vec4 water = waterAt(s.x);
-            vec3 air = point - flow * drift + vec3(37.1, 11.3, 23.7) * seed;
-            float downstream = dot(air, flow);
-            vec3 across = air - flow * downstream;
-            float patchy = detail > 0.5 ? clamp(patchiness(downstream, across.yz, eddy, smear), -1.0, 1.0) : 0.0;
-            float grams = patchy < 0.0 ? mix(water.y, water.x, -patchy) : mix(water.y, water.z, patchy);
-            // fsim: the droplets' onset. The air crosses the pocket in a few tens of milliseconds, and its droplets need
-            // supersaturation past the dew point to nucleate and grow in that time: the cloud thickens over a range of
-            // expansion beyond saturation (CONDENSATION_ONSET of the deficit saturation takes again), its equilibrium
-            // water reached only inside it. Laid down at equilibrium the moment the air saturates, every cloud ended
-            // opaque on the surface where it saturates - round the cone, a hard circle - where those photographed thin
-            // out and their edge is see-through
-            grams *= smoothstep(f_saturationDeficit, f_saturationDeficit * (1.0 + CONDENSATION_ONSET), s.x);
-            float tauStep = max(grams, 0.0) * extinction * here;
-            float through = exp(-tauStep);
-            // how much cloud the sunlight crossed to get here (the tips left out: a thin tube shades nothing)
-            float shade = 0.0;
-            if (detail > 0.5 && tauStep > 0.004) {
-                const vec2 samples[2] = vec2[2](vec2(0.5, 1.0), vec2(2.2, 3.6));
-                for (int k = 0; k < 2; ++k)
-                    if (s.w < samples[k].x) {
-                        vec4 toward = field(point + sunRay * samples[k].x, false);
-                        if (toward.y <= 0.0) shade += waterAt(toward.x).y * extinction * samples[k].y;
+            float onset = smoothstep(f_saturationDeficit, f_saturationDeficit * (1.0 + CONDENSATION_ONSET), s.x);
+            if (water.z * onset > 1e-5) {
+                vec3 air = point - flow * drift + vec3(37.1, 11.3, 23.7) * seed;
+                float downstream = dot(air, flow);
+                vec3 across = air - flow * downstream;
+                float patchy = detail > 0.5 ? clamp(patchiness(downstream, across.yz, eddy, smear), -1.0, 1.0) : 0.0;
+                float grams = patchy < 0.0 ? mix(water.y, water.x, -patchy) : mix(water.y, water.z, patchy);
+                // fsim: the droplets' onset. The air crosses the pocket in a few tens of milliseconds, and its droplets need
+                // supersaturation past the dew point to nucleate and grow in that time: the cloud thickens over a range of
+                // expansion beyond saturation (CONDENSATION_ONSET of the deficit saturation takes again), its equilibrium
+                // water reached only inside it. Laid down at equilibrium the moment the air saturates, every cloud ended
+                // opaque on the surface where it saturates - round the cone, a hard circle - where those photographed thin
+                // out and their edge is see-through
+                grams *= onset;
+                float tauStep = max(grams, 0.0) * extinction * here;
+                if (tauStep > 1e-6) {
+                    float through = exp(-tauStep);
+                    // how much cloud the sunlight crossed to get here (the tips left out: a thin tube shades nothing)
+                    float shade = 0.0;
+                    if (detail > 0.5 && tauStep > 0.004) {
+                        const vec2 samples[2] = vec2[2](vec2(0.5, 1.0), vec2(2.2, 3.6));
+                        for (int k = 0; k < 2; ++k)
+                            if (s.w < samples[k].x) {
+                                vec4 toward = field(point + sunRay * samples[k].x, false);
+                                if (toward.y <= 0.0) shade += waterAt(toward.x).y * extinction * samples[k].y;
+                            }
                     }
+                    vec3 source = sunSingle * exp(-shade) + sunMultiple * exp(-shade * MULTIPLE_SHADE) + sky;
+                    light += source * T * (1.0 - through);
+                    T *= through;
+                    if (first < 0.0) first = t;
+                }
             }
-            vec3 source = sunSingle * exp(-shade) + sunMultiple * exp(-shade * MULTIPLE_SHADE) + sky;
-            light += source * T * (1.0 - through);
-            T *= through;
-            if (first < 0.0) first = t;
         }
         if (T < OPAQUE) break;
         t += here;
@@ -1637,6 +1699,31 @@ bool inAnyRect(vec2 px, float pad) {
     }
     return false;
 }
+bool rayHitsAnyVolume(vec2 px, float padPx) {
+    int fCount = int(screen.z);
+    for (int f = 0; f < fCount; ++f) {
+        vec4 r = rects[VAPOUR_RECTS + f];
+        if (px.x >= r.x - padPx && px.y >= r.y - padPx && px.x <= r.z + padPx && px.y <= r.w + padPx) return true;
+    }
+    vec3 dirView = viewRay(px);
+    int vCount = int(info.y);
+    for (int k = 0; k < vCount; ++k) {
+        vec4 r = rects[k];
+        if (px.x < r.x - padPx || px.y < r.y - padPx || px.x > r.z + padPx || px.y > r.w + padPx) continue;
+        int base = k * ROWS_PER;
+        vec3 boxMin = data[base + ROW_FRAME].xyz - vec3(1.5);
+        vec3 boxMax = data[base + ROW_FRAME + 1].xyz + vec3(1.5);
+        mat4 fromView = mat4(data[base + ROW_FRAME + 7], data[base + ROW_FRAME + 8], data[base + ROW_FRAME + 9], data[base + ROW_FRAME + 10]);
+        vec3 cam = fromView[3].xyz;
+        vec3 d = normalize(mat3(fromView) * dirView);
+        vec3 inv = 1.0 / vec3(abs(d.x) < 1e-6 ? 1e-6 : d.x, abs(d.y) < 1e-6 ? 1e-6 : d.y, abs(d.z) < 1e-6 ? 1e-6 : d.z);
+        vec3 tl = (boxMin - cam) * inv, th = (boxMax - cam) * inv;
+        vec3 tn = min(tl, th), tf = max(tl, th);
+        float enter = max(max(max(tn.x, tn.y), tn.z), 0.0), leave = min(min(tf.x, tf.y), tf.z);
+        if (leave > enter) return true;
+    }
+    return false;
+}
 void main() {
     // (the texels the boxes can reach, and those round them the composite reads: the rest are not marched, not read)
     ivec2 c = ivec2(gl_GlobalInvocationID.xy) + ivec2(region.xy);
@@ -1645,8 +1732,8 @@ void main() {
     vec2 centerPx = (vec2(c) + 0.5) * scale;
     // Skip empty sky between spread-out formation aircraft completely (neither marched nor read by composite, VIS-M12b).
     if (!inAnyRect(centerPx, 6.0 * scale + 2.0)) return;
-    // Halo margin outside every box outline: write zero directly without reading 4K scene depth or marching.
-    if (!inAnyRect(centerPx, 0.5 * scale + 1.0)) {
+    // Halo margin or empty corners outside every 3D vapour box / flame rect: write zero without touching 4K depth or edges[].
+    if (!inAnyRect(centerPx, 0.5 * scale + 1.0) || !rayHitsAnyVolume(centerPx, 0.5 * scale + 1.0)) {
         imageStore(colorOut, c, vec4(0.0));
         imageStore(frontOut, c, vec4(0.0));
         imageStore(hazeOut, c, vec4(0.0));
@@ -1751,22 +1838,22 @@ void main() {
     vec2 pixel = gl_FragCoord.xy;
     // (beyond what the boxes can reach nothing was marched: nothing to lay on)
     if (pixel.x < laid.x || pixel.y < laid.y || pixel.x >= laid.z || pixel.y >= laid.w) discard;
-    // Per-rect discard before touching 4K depth/gas textures (eliminates empty-sky work between formation jets, VIS-M12b).
+    // Per-rect discard before touching 4K depth/gas textures; also track whether any flame rect is nearby so
+    // pure wing-condensation pixels skip all 16 hazeTex fetches cleanly.
     float pad = 3.0 * info.x + 1.0;
-    bool nearAny = false;
+    bool nearVapour = false;
     int vCount = int(info.y);
     for (int k = 0; k < vCount; ++k) {
         vec4 r = rects[k];
-        if (pixel.x >= r.x - pad && pixel.y >= r.y - pad && pixel.x <= r.z + pad && pixel.y <= r.w + pad) { nearAny = true; break; }
+        if (pixel.x >= r.x - pad && pixel.y >= r.y - pad && pixel.x <= r.z + pad && pixel.y <= r.w + pad) { nearVapour = true; break; }
     }
-    if (!nearAny) {
-        int fCount = int(screen.z);
-        for (int f = 0; f < fCount; ++f) {
-            vec4 r = rects[VAPOUR_RECTS + f];
-            if (pixel.x >= r.x - pad && pixel.y >= r.y - pad && pixel.x <= r.z + pad && pixel.y <= r.w + pad) { nearAny = true; break; }
-        }
+    bool nearFlame = false;
+    int fCount = int(screen.z);
+    for (int f = 0; f < fCount; ++f) {
+        vec4 r = rects[VAPOUR_RECTS + f];
+        if (pixel.x >= r.x - pad && pixel.y >= r.y - pad && pixel.x <= r.z + pad && pixel.y <= r.w + pad) { nearFlame = true; break; }
     }
-    if (!nearAny) discard;
+    if (!nearVapour && !nearFlame) discard;
     vec4 h = inverseProjection * vec4(pixel / screen.xy * 2.0 - 1.0, 1.0, 1.0);
     vec3 ray = normalize(h.xyz / h.w);
     float scale = info.x;
@@ -1808,37 +1895,50 @@ void main() {
             front = min(front, start);
         }
         sum /= max(weights, 1e-6);
-        vec4 hz = texelFetch(edgeHazeTex, ivec2(pixel), 0);
-        if (hz.z > 0.0 && hz.z < solidM) {
-            haze = hz.xy;
-            hot = hz.z;
+        if (nearFlame) {
+            vec4 hz = texelFetch(edgeHazeTex, ivec2(pixel), 0);
+            if (hz.z > 0.0 && hz.z < solidM) {
+                haze = hz.xy;
+                hot = hz.z;
+            }
         }
     } else {
-        // the texels round it, weighted by a Gaussian of their distance (sigma GAS_FILTER texels: the march's dither
-        // - a pattern two or three pixels across - filtered out, what is wider kept), over those that stand for one
-        // surface (not edges), those whose cloud starts behind a vehicle covering this pixel left out
-        const float GAS_FILTER = 0.75;
+        // the texels round it, weighted by a separable 4x4 Gaussian of their distance (sigma GAS_FILTER texels:
+        // bit-identical to exp(-0.5*(dx^2+dy^2)/s^2) with 8 exp() calls instead of 16, and skips hazeTex outside flames)
+        const float INV_2S2 = 0.5 / (0.75 * 0.75);
         vec2 q = pixel / scale - 0.5;
         ivec2 b = ivec2(floor(q)) - 1;
+        vec2 d0 = vec2(b) - q;
+        float wx[4], wy[4];
+        for (int j = 0; j < 4; ++j) {
+            float dx = d0.x + float(j), dy = d0.y + float(j);
+            wx[j] = exp(-dx * dx * INV_2S2);
+            wy[j] = exp(-dy * dy * INV_2S2);
+        }
         float weights = 0.0;
-        for (int k = 0; k < 16; ++k) {
-            ivec2 t = clamp(b + ivec2(k & 3, k >> 2), ivec2(0), used - 1);
-            vec2 d = vec2(b + ivec2(k & 3, k >> 2)) - q;
-            float w = exp(-0.5 * dot(d, d) / (GAS_FILTER * GAS_FILTER));
-            float start = texelFetch(frontTex, t, 0).r;
-            if (start < 0.0) continue; // an edge texel: nothing for its neighbours
-            weights += w;
-            vec4 hz = texelFetch(hazeTex, t, 0);
-            if (hz.z > 0.0 && hz.z < solidM) {
-                haze += w * hz.xy;
-                hot = min(hot, hz.z);
+        for (int ky = 0; ky < 4; ++ky) {
+            float wyv = wy[ky];
+            int ty = clamp(b.y + ky, 0, used.y - 1);
+            for (int kx = 0; kx < 4; ++kx) {
+                ivec2 t = ivec2(clamp(b.x + kx, 0, used.x - 1), ty);
+                float start = texelFetch(frontTex, t, 0).r;
+                if (start < 0.0) continue; // an edge texel: nothing for its neighbours
+                float w = wx[kx] * wyv;
+                weights += w;
+                if (nearFlame) {
+                    vec4 hz = texelFetch(hazeTex, t, 0);
+                    if (hz.z > 0.0 && hz.z < solidM) {
+                        haze += w * hz.xy;
+                        hot = min(hot, hz.z);
+                    }
+                }
+                if (start == 0.0 || start >= solidM) continue; // no cloud, or it starts behind the vehicle here
+                sum += w * texelFetch(colorTex, t, 0);
+                front = min(front, start);
             }
-            if (start == 0.0 || start >= solidM) continue; // no cloud, or it starts behind the vehicle here
-            sum += w * texelFetch(colorTex, t, 0);
-            front = min(front, start);
         }
         sum /= max(weights, 1e-6);
-        haze /= max(weights, 1e-6);
+        if (nearFlame) haze /= max(weights, 1e-6);
     }
     // (light without cover counts: up a dry nozzle the clear gas hides nothing, the turbine and the pipe glow through it)
     bool gas = (sum.a >= 1e-4 || max(max(sum.r, sum.g), sum.b) >= 1.0 / 1024.0) && front < 1e29;
@@ -2163,6 +2263,52 @@ void WingVapour::update(Span<const sim::VehicleState> states, const std::vector<
     const double day = clampd(daylight, 0.0, 1.0);
     std::size_t shown = 0;
     double coveredSum = 0.0;
+    // Project a local axis-aligned box [lo, hi] into a tight clamped NDC rect (left, bottom, right, top) using
+    // exact 12-edge near-plane clipping. Boxes completely behind the camera or outside the frustum return false
+    // instead of expanding to the entire 4K screen!
+    const auto projectBoxToClip = [](const vsg::dmat4& toClip, const vsg::dvec3& lo, const vsg::dvec3& hi,
+                                     const vsg::dvec3& eyeLocal, vsg::dvec4& outRect) -> bool {
+        if (eyeLocal.x >= lo.x && eyeLocal.x <= hi.x && eyeLocal.y >= lo.y && eyeLocal.y <= hi.y &&
+            eyeLocal.z >= lo.z && eyeLocal.z <= hi.z) {
+            outRect = vsg::dvec4(-1.0, -1.0, 1.0, 1.0);
+            return true;
+        }
+        std::array<vsg::dvec4, 8> q{};
+        bool anyFront = false;
+        for (int k = 0; k < 8; ++k) {
+            q[static_cast<std::size_t>(k)] =
+                toClip * vsg::dvec4((k & 1) ? hi.x : lo.x, (k & 2) ? hi.y : lo.y, (k & 4) ? hi.z : lo.z, 1.0);
+            if (q[static_cast<std::size_t>(k)].w > 1e-3) anyFront = true;
+        }
+        if (!anyFront) return false;
+        double sLeft = 1e30, sRight = -1e30, sBottom = 1e30, sTop = -1e30;
+        const auto addNdc = [&](const vsg::dvec4& p) {
+            const double invW = 1.0 / p.w;
+            sLeft = std::min(sLeft, p.x * invW);
+            sRight = std::max(sRight, p.x * invW);
+            sBottom = std::min(sBottom, p.y * invW);
+            sTop = std::max(sTop, p.y * invW);
+        };
+        for (int k = 0; k < 8; ++k)
+            if (q[static_cast<std::size_t>(k)].w > 1e-3) addNdc(q[static_cast<std::size_t>(k)]);
+        static constexpr int kBoxEdges[12][2] = {
+            {0, 1}, {2, 3}, {4, 5}, {6, 7},
+            {0, 2}, {1, 3}, {4, 6}, {5, 7},
+            {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+        for (const auto& e : kBoxEdges) {
+            const auto& a = q[static_cast<std::size_t>(e[0])];
+            const auto& b = q[static_cast<std::size_t>(e[1])];
+            const bool aIn = a.w > 1e-3, bIn = b.w > 1e-3;
+            if (aIn != bIn) {
+                const double t = (1e-3 - a.w) / (b.w - a.w);
+                addNdc(a + (b - a) * t);
+            }
+        }
+        if (sRight <= -1.0 || sLeft >= 1.0 || sTop <= -1.0 || sBottom >= 1.0) return false;
+        outRect = vsg::dvec4(std::clamp(sLeft, -1.0, 1.0), std::clamp(sBottom, -1.0, 1.0),
+                             std::clamp(sRight, -1.0, 1.0), std::clamp(sTop, -1.0, 1.0));
+        return (outRect.z > outRect.x) && (outRect.w > outRect.y);
+    };
     // where on the window each vapour's box and each exhaust's can be (clip space: left, bottom, right, top): a ray
     // meets a box only inside the box's own outline, so the march looks for each only there - and not at all where no
     // outline is
@@ -2224,27 +2370,17 @@ void WingVapour::update(Span<const sim::VehicleState> states, const std::vector<
         const vsg::dvec3 at = positionEcef(st);
         c(3, 0) = at.x; c(3, 1) = at.y; c(3, 2) = at.z; c(3, 3) = 1.0;
 
-        // the budget (wing-vapor-core.ts budget()): the box's eight corners on screen and the rectangle round them,
-        // clipped to it - all of it when the camera is in or beside the box
+        // view -> the box's frame (canonical), for the rays and exact near-plane frustum projection
+        const vsg::dmat4 fromView = vsg::inverse(view * c);
+        const vsg::dvec3 eyeCanonical(fromView[3][0], fromView[3][1], fromView[3][2]);
         const vsg::dmat4 toClip = projection * view * c;
-        double sLeft = 1e30, sRight = -1e30, sBottom = 1e30, sTop = -1e30;
-        bool behind = false;
-        for (int k = 0; k < 8 && !behind; ++k) {
-            const vsg::dvec4 q = toClip * vsg::dvec4((k & 1) ? s.hi.x : s.lo.x, (k & 2) ? s.hi.y : s.lo.y, (k & 4) ? s.hi.z : s.lo.z, 1.0);
-            if (q.w <= 0.0) {
-                behind = true;
-                break;
-            }
-            sLeft = std::min(sLeft, q.x / q.w);
-            sRight = std::max(sRight, q.x / q.w);
-            sBottom = std::min(sBottom, q.y / q.w);
-            sTop = std::max(sTop, q.y / q.w);
-        }
-        const double width = behind ? 2.0 : std::max(std::min(sRight, 1.0) - std::max(sLeft, -1.0), 0.0);
-        const double height = behind ? 2.0 : std::max(std::min(sTop, 1.0) - std::max(sBottom, -1.0), 0.0);
+        vsg::dvec4 clipRect;
+        if (!projectBoxToClip(toClip, s.lo, s.hi, eyeCanonical, clipRect)) continue;
+        const double width = clipRect.z - clipRect.x;
+        const double height = clipRect.w - clipRect.y;
         const double covered = width * height / 4.0;
         const double stepScale = 1.0;
-        outlines[shown] = behind ? vsg::dvec4(-1.0, -1.0, 1.0, 1.0) : vsg::dvec4(sLeft, sBottom, sRight, sTop);
+        outlines[shown] = clipRect;
         const double detail = height / 2.0 > kDetailHeight ? 1.0 : 0.0;
 
         // the light (types.ts default_vapor_look by day; apps/docs stage.tsx's NIGHT look by night): the sun's colour
@@ -2290,8 +2426,6 @@ void WingVapour::update(Span<const sim::VehicleState> states, const std::vector<
             }
         }
         for (int k = 0; k < kTexels; ++k) data_->set(row(kRowTable, k), slot.table[static_cast<std::size_t>(k)]);
-        // view -> the box's frame (canonical), for the rays
-        const vsg::dmat4 fromView = vsg::inverse(view * c);
         for (std::size_t col = 0; col < 4; ++col)
             data_->set(row(kRowFrame, 7 + static_cast<int>(col)), vsg::vec4(F(fromView[col][0]), F(fromView[col][1]), F(fromView[col][2]), F(fromView[col][3])));
         coveredSum += covered;
@@ -2316,46 +2450,16 @@ void WingVapour::update(Span<const sim::VehicleState> states, const std::vector<
             const double reach = rows.at(at).z, outerNear = rows.at(at + 8).y, outerFar = rows.at(at + 5).w;
             if (!(reach > 0.0) || reach < distance * screenScale * kMinScreenFraction) continue; // too small to read
             const vsg::dmat4 modelView = view * f->world;
-            // on the screen at all: its box's corners, and the rectangle round them clipped to the screen
-            const vsg::dmat4 toClip = projection * modelView;
-            double sLeft = 1e30, sRight = -1e30, sBottom = 1e30, sTop = -1e30;
-            bool behind = false;
-            for (int k = 0; k < 8 && !behind; ++k) {
-                const double r = (k & 1) ? outerFar : outerNear;
-                const vsg::dvec4 q = toClip * vsg::dvec4((k & 1) ? reach : 0.0, (k & 2) ? r : -r, (k & 4) ? r : -r, 1.0);
-                if (q.w <= 0.0) {
-                    behind = true;
-                    break;
-                }
-                sLeft = std::min(sLeft, q.x / q.w);
-                sRight = std::max(sRight, q.x / q.w);
-                sBottom = std::min(sBottom, q.y / q.w);
-                sTop = std::max(sTop, q.y / q.w);
-            }
-            const double width = behind ? 2.0 : std::max(std::min(sRight, 1.0) - std::max(sLeft, -1.0), 0.0);
-            const double height = behind ? 2.0 : std::max(std::min(sTop, 1.0) - std::max(sBottom, -1.0), 0.0);
-            if (width <= 0.0 || height <= 0.0) continue;
-            coveredSum += width * height / 4.0;
-            // its outline for the march: round the cylinder it is marched in (marchFlame: its far radius all along)
-            vsg::dvec4 outline(-1.0, -1.0, 1.0, 1.0);
-            if (!behind) {
-                const double rc = std::max(outerFar, outerNear);
-                bool back = false;
-                double oLeft = 1e30, oRight = -1e30, oBottom = 1e30, oTop = -1e30;
-                for (int k = 0; k < 8 && !back; ++k) {
-                    const vsg::dvec4 q = toClip * vsg::dvec4((k & 1) ? reach : 0.0, (k & 2) ? rc : -rc, (k & 4) ? rc : -rc, 1.0);
-                    if (q.w <= 0.0) {
-                        back = true;
-                        break;
-                    }
-                    oLeft = std::min(oLeft, q.x / q.w), oRight = std::max(oRight, q.x / q.w);
-                    oBottom = std::min(oBottom, q.y / q.w), oTop = std::max(oTop, q.y / q.w);
-                }
-                if (!back) outline = vsg::dvec4(oLeft, oBottom, oRight, oTop);
-            }
-            outlines[kInstances + flameCount] = outline;
             const vsg::dmat4 fromView = vsg::inverse(modelView);
             const vsg::dvec3 eyeLocal(fromView[3][0], fromView[3][1], fromView[3][2]);
+            // Exact near-plane frustum projection of the marched flame cylinder: eliminates behind-camera
+            // flames from ever expanding to a fullscreen 4K rect and triggering 16x hazeTex reads everywhere!
+            const vsg::dmat4 toClip = projection * modelView;
+            const double rc = std::max(outerFar, outerNear);
+            vsg::dvec4 outline;
+            if (!projectBoxToClip(toClip, vsg::dvec3(0.0, -rc, -rc), vsg::dvec3(reach, rc, rc), eyeLocal, outline)) continue;
+            coveredSum += (outline.z - outline.x) * (outline.w - outline.y) / 4.0;
+            outlines[kInstances + flameCount] = outline;
             const double tier = distance > kCheapDistance ? 2.0 : distance > kDetailDistance ? 1.0 : 0.0;
             const double along = std::clamp(eyeLocal.x, 0.0, reach);
             const double viewHeight = std::max(vsg::length(eyeLocal - vsg::dvec3(along, 0.0, 0.0)), 1e-3) * screenScale;

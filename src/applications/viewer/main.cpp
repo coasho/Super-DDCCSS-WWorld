@@ -59,6 +59,7 @@
 #include "visualization/scene/Sky.h"
 #include "visualization/scene/SkyDome.h"
 #include "visualization/scene/Terrain.h"
+#include "visualization/scene/WeaponFollowPolicy.h"
 #include "visualization/vfx/effects/DebrisVisuals.h"
 #include "visualization/vfx/effects/GpuParticles.h"
 #include "visualization/vfx/effects/TacticalVolumes.h"
@@ -1318,6 +1319,7 @@ int main(int argc, char** argv) {
 
     // --- Source state shared by both modes -----------------------------------------
     world::Interpolator interpolator(slots);
+    ipc::DebrisInterpolatorV1 debrisInterpolator;
     if (!runner && !replay) interpolator.setAutoPace(true);
     struct RecentDetonation {
         std::uint32_t slot = 0;
@@ -1513,6 +1515,7 @@ int main(int argc, char** argv) {
     bool lastFollowedWasRocket = false;
     int prevCameraTargetSlot = -1;
     std::uint32_t prevCameraTargetId = 0;
+    int focusDeferFrames = 0;
     std::uint32_t lastFollowedVehicleId = 0;
     vsg::dvec3 lastLiveVelEcef(0.0, 0.0, 0.0);
     double deathClockS = 0.0;
@@ -1695,6 +1698,8 @@ int main(int argc, char** argv) {
                     LOG_INFO("app") << "leaving world '" << mirror.name() << "' for '" << opt.worldName << "'";
                     mirror.close();
                     interpolator.reset();
+                    debrisInterpolator.clear();
+                    focusDeferFrames = 0;
                     visuals.clearWeaponControls();
                     visuals.clearDestruction();
                     debris.clear();
@@ -1744,6 +1749,8 @@ int main(int argc, char** argv) {
                     cameraPreview->attach(pick);
                     interpolator = world::Interpolator(slots);
                     interpolator.setAutoPace(true);
+                    debrisInterpolator.clear();
+                    focusDeferFrames = 0;
                     for (std::size_t i = 0; i < slots; ++i) trails.setEnabled(i, false);
                     lastVehicleSteps = mirror.vehicleSteps();
                     lastStepsWall = wallSeconds;
@@ -1792,8 +1799,44 @@ int main(int argc, char** argv) {
                     visuals.setStores(i, carriedOf(storeRecord->stores, count));
                     visuals.setBayDoors(i, doorsOf(storeRecord->stores, count));
                 }
+                if (mirror.pollSnapshot(mirrored)) {
+                    if (mirrored.states.size() != slots) mirrored.states.resize(slots);
+                    // each picture hung from its model's origin, where the simulation has its airframe (drawnState)
+                    for (std::size_t i = 0; i < mirrored.states.size() && i < mirror.status().size(); ++i) {
+                        mirrored.states[i] = drawnState(mirrored.states[i], mirror.status()[i].derived);
+                        fuelFlowOf(i, mirror.status()[i].derived);
+                        if (i < alive.size() && alive[i]) {
+                            const auto& p = mirrored.states[i].positionEcef;
+                            if (std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]) &&
+                                (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) >= 1.0e10) {
+                                lastLivePosEcef[i] = vsg::dvec3(p[0], p[1], p[2]);
+                                hasLastLivePos[i] = 1;
+                            }
+                        }
+                    }
+                    // the engagement's events since the last look: its detonations, its fires, what broke off
+                    liveEvents.clear();
+                    mirror.pollEvents(liveEvents);
+                    for (const auto& e : liveEvents) showEvent(e);
+                    batch = &mirrored;
+                    interpBatch = mirrored;
+                    if (!std::isfinite(interpBatch.simTime)) {
+                        interpBatch.simTime = static_cast<double>(mirrored.wallNs) * 1e-9;
+                    }
+                    visuals.setWeaponControlsFrame(interpBatch.simTime, mirror.weaponControls());
+                    interpolator.push(interpBatch);
+                    {
+                        ipc::DebrisFrameV1 liveDebris = mirror.debris();
+                        if (!std::isfinite(liveDebris.simTime) || liveDebris.simTime <= 0.0 ||
+                            std::abs(liveDebris.simTime - interpBatch.simTime) > 0.25) {
+                            liveDebris.simTime = interpBatch.simTime;
+                        }
+                        debrisInterpolator.push(std::move(liveDebris));
+                    }
+                }
                 // The world's process asked viewers to follow a vehicle (World::focusViewer): followed once, as a tab
-                // to it would be; the user's own choice stands after it. Not in the table yet: looked for again next frame.
+                // to it would be; the user's own choice stands after it. Evaluated after pollSnapshot so newly launched
+                // weapons already carry a valid spawn position for launcher-proximity fallback.
                 const auto isWeaponSlotRow = [&](std::size_t idx, const std::string& typeStr) -> bool {
                     if (idx < slots && !visuals.shape(idx).rockets.empty()) return true;
                     std::string tLo = typeStr;
@@ -1811,55 +1854,47 @@ int main(int argc, char** argv) {
                 if (const std::uint32_t seq = mirror.focusSequence(); seq != focusSeen) {
                     const std::uint32_t id = mirror.focusVehicle();
                     const auto& table = mirror.vehicles();
-                    for (std::size_t i = 0; i < slots && i < table.size(); ++i) {
-                        if (!table[i].alive || table[i].id != id) continue;
-                        const bool reqIsWeapon = isWeaponSlotRow(i, table[i].type);
-                        const bool followWeaponOn = controls->followLaunchedWeapon.load(std::memory_order_relaxed);
-                        const int curSel = controls->selectedVehicle.load(std::memory_order_relaxed);
-                        const bool onLiveAircraft =
-                            hadFollowedVehicle && curSel >= 0 && static_cast<std::size_t>(curSel) < slots &&
-                            static_cast<std::size_t>(curSel) < table.size() && table[static_cast<std::size_t>(curSel)].alive &&
-                            !isWeaponSlotRow(static_cast<std::size_t>(curSel), table[static_cast<std::size_t>(curSel)].type);
-                        if (!followWeaponOn && reqIsWeapon && onLiveAircraft) {
-                            // User opted to stay with the launching aircraft rather than switching to launched missiles.
-                            focusSeen = seq;
+                    const std::size_t nRows = std::min(slots, table.size());
+                    int requestedSlot = -1;
+                    for (std::size_t i = 0; i < nRows; ++i) {
+                        if (table[i].alive && table[i].id == id) {
+                            requestedSlot = static_cast<int>(i);
                             break;
                         }
-                        controls->selectedVehicle.store(static_cast<int>(i), std::memory_order_relaxed);
-                        if (controls->cameraMode.load(std::memory_order_relaxed) == 3) // (free: follow it)
-                            controls->cameraMode.store(0, std::memory_order_relaxed);
-                        // from the regional view a viewer starts in (or anything as far out), the aircraft would be a
-                        // speck: the camera comes in to its chase view; nearer, the user's distance stands
-                        closeIn = std::max(camera->distance(), camera->targetDistance()) > 20.0 * opt.chaseDistance;
-                        focusSeen = seq;
-                        break;
                     }
-                }
-                if (mirror.pollSnapshot(mirrored)) {
-                    if (mirrored.states.size() != slots) mirrored.states.resize(slots);
-                    // each picture hung from its model's origin, where the simulation has its airframe (drawnState)
-                    for (std::size_t i = 0; i < mirrored.states.size() && i < mirror.status().size(); ++i) {
-                        mirrored.states[i] = drawnState(mirrored.states[i], mirror.status()[i].derived);
-                        fuelFlowOf(i, mirror.status()[i].derived);
-                        if (i < alive.size() && alive[i]) {
-                            const auto& p = mirrored.states[i].positionEcef;
-                            if (std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2])) {
-                                lastLivePosEcef[i] = vsg::dvec3(p[0], p[1], p[2]);
-                                hasLastLivePos[i] = 1;
+                    if (requestedSlot >= 0) {
+                        std::vector<world::FocusVehicleInfo> focusRows(nRows);
+                        for (std::size_t i = 0; i < nRows; ++i) {
+                            focusRows[i].alive = table[i].alive;
+                            focusRows[i].isWeapon = isWeaponSlotRow(i, table[i].type);
+                            focusRows[i].name = table[i].name;
+                            if (i < hasLastLivePos.size() && hasLastLivePos[i]) {
+                                focusRows[i].posEcef = lastLivePosEcef[i];
+                                focusRows[i].hasPos = true;
                             }
                         }
+                        const bool followWeaponOn = controls->followLaunchedWeapon.load(std::memory_order_relaxed);
+                        const int curSel = controls->selectedVehicle.load(std::memory_order_relaxed);
+                        const auto decision = world::decideWeaponFocusSwitch(
+                            focusRows, static_cast<std::size_t>(requestedSlot), curSel, hadFollowedVehicle, followWeaponOn);
+                        if (decision == world::WeaponFocusDecision::Defer && focusDeferFrames < 20) {
+                            ++focusDeferFrames;
+                        } else {
+                            focusDeferFrames = 0;
+                            if (decision == world::WeaponFocusDecision::Switch) {
+                                controls->selectedVehicle.store(requestedSlot, std::memory_order_relaxed);
+                                if (controls->cameraMode.load(std::memory_order_relaxed) == 3) // (free: follow it)
+                                    controls->cameraMode.store(0, std::memory_order_relaxed);
+                                // Only pull in from the regional globe view on non-weapon focus requests; aircraft -> missile
+                                // switches always preserve the exact camera distance, orientation, and mode.
+                                closeIn = !focusRows[static_cast<std::size_t>(requestedSlot)].isWeapon &&
+                                          std::max(camera->distance(), camera->targetDistance()) > 20.0 * opt.chaseDistance;
+                            }
+                            focusSeen = seq;
+                        }
                     }
-                    // the engagement's events since the last look: its detonations, its fires, what broke off
-                    liveEvents.clear();
-                    mirror.pollEvents(liveEvents);
-                    for (const auto& e : liveEvents) showEvent(e);
-                    batch = &mirrored;
-                    interpBatch = mirrored;
-                    if (!std::isfinite(interpBatch.simTime)) {
-                        interpBatch.simTime = static_cast<double>(mirrored.wallNs) * 1e-9;
-                    }
-                    visuals.setWeaponControlsFrame(interpBatch.simTime, mirror.weaponControls());
-                    interpolator.push(interpBatch);
+                } else {
+                    focusDeferFrames = 0;
                 }
                 if (wallSeconds - lastStepsWall >= 1.0) {
                     const std::uint64_t steps = mirror.vehicleSteps();
@@ -1882,6 +1917,8 @@ int main(int argc, char** argv) {
                     }
                     mirror.close();
                     interpolator.reset();
+                    debrisInterpolator.clear();
+                    focusDeferFrames = 0;
                     visuals.clearWeaponControls();
                     visuals.clearDestruction();
                     debris.clear();
@@ -1984,7 +2021,11 @@ int main(int argc, char** argv) {
             if (replay && !debrisReplay.empty()) {
                 if (debrisReplay.atTime(debrisClock, activeDebrisFrame, opt.interpolate)) debrisFramePtr = &activeDebrisFrame;
             } else if (mirror.valid()) {
-                debrisFramePtr = &mirror.debris();
+                if (!debrisInterpolator.empty() && debrisInterpolator.atTime(debrisClock, activeDebrisFrame, opt.interpolate)) {
+                    debrisFramePtr = &activeDebrisFrame;
+                } else {
+                    debrisFramePtr = &mirror.debris();
+                }
             }
             if (replay && !combatVfxReplay.empty()) {
                 if (combatVfxReplay.atTime(debrisClock, activeCombatVfxFrame, opt.interpolate)) combatVfxFramePtr = &activeCombatVfxFrame;
@@ -2069,11 +2110,11 @@ int main(int argc, char** argv) {
                 const std::uint32_t curId = visualVehicleSeen[static_cast<std::size_t>(selected)];
                 const bool switchedVehicle = prevCameraTargetSlot >= 0 &&
                     (selected != prevCameraTargetSlot || (curId != 0 && prevCameraTargetId != 0 && curId != prevCameraTargetId));
-                if (switchedVehicle && !strikeCapture &&
+                if (switchedVehicle && camera->hasTarget() && !strikeCapture &&
                     (camMode == world::CameraController::Mode::Chase || camMode == world::CameraController::Mode::Orbit)) {
                     const vsg::dvec3 dstPos(target->positionEcef[0], target->positionEcef[1], target->positionEcef[2]);
                     if (vsg::length(dstPos - viewer.lookAt()->center) < 60000.0) {
-                        camera->beginVehicleTransition(0.65);
+                        camera->beginVehicleTransition(0.55, lastLiveVelEcef);
                     }
                 }
                 prevCameraTargetSlot = selected;
@@ -2130,8 +2171,10 @@ int main(int argc, char** argv) {
                 cameraHeldAfterDeath = true;
             }
         }
-        camera->setTargetRadius(target && selected >= 0 ? visuals.shape(static_cast<std::size_t>(selected)).reach() : 0.0);
-        camera->update(target, viewer.frameSeconds());
+        if (!targetPosePending) {
+            camera->setTargetRadius(target && selected >= 0 ? visuals.shape(static_cast<std::size_t>(selected)).reach() : 0.0);
+            camera->update(target, viewer.frameSeconds());
+        }
         // After an aircraft explodes and its simulation instance is destroyed, smoothly track the major breaking-apart
         // airframe sections (nose/centre/wings/tail) until the airframe thoroughly disperses, then ease smoothly to a stop!
         if (!target && deathGlideActive && debrisFramePtr && lastFollowedVehicleId != 0) {
@@ -2578,7 +2621,7 @@ int main(int argc, char** argv) {
                 flow->setVisible(true);
                 flow->setScreen(viewer.window()->extent2D().width, viewer.window()->extent2D().height);
             }
-            vapour.setVisible(true);
+            vapour.setVisible(batch != nullptr);
             vapour.setScreen(viewer.window()->extent2D().width, viewer.window()->extent2D().height);
             if (batch) {
                 const Span<const sim::VehicleState> drawn(opt.interpolate ? interpolator.states() : batch->states);

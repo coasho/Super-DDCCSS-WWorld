@@ -81,11 +81,14 @@ void CameraController::setAlignWithNose(bool on) noexcept {
     alignWithNose_ = on;
 }
 
-void CameraController::beginVehicleTransition(double durationS) noexcept {
+void CameraController::beginVehicleTransition(double durationS, const vsg::dvec3& carryVelocityEcef) noexcept {
     if (!lookAt_ || vsg::length(lookAt_->eye) <= 1.0 || vsg::length(lookAt_->center) <= 1.0) return;
     transFromEye_ = lookAt_->eye;
     transFromCenter_ = lookAt_->center;
     transFromUp_ = vsg::length(lookAt_->up) > 1e-6 ? vsg::normalize(lookAt_->up) : localUp(lookAt_->center);
+    transCarryVel_ = (std::isfinite(carryVelocityEcef.x) && std::isfinite(carryVelocityEcef.y) && std::isfinite(carryVelocityEcef.z))
+                         ? carryVelocityEcef
+                         : vsg::dvec3(0.0, 0.0, 0.0);
     transElapsed_ = 0.0;
     transDuration_ = std::clamp(durationS, 0.08, 2.5);
     transActive_ = true;
@@ -124,6 +127,8 @@ void CameraController::setMode(Mode mode) {
             heldAltitude_ = true;
         }
         transActive_ = false;
+        savedBodyViewValid_ = false;
+        resetWhileDetached_ = false;
         zoomShare_ = 0.0;
         panRight_ = panUp_ = 0.0;
     }
@@ -133,6 +138,9 @@ void CameraController::setMode(Mode mode) {
 void CameraController::setFreeView(double latitudeDeg, double longitudeDeg, double altitudeM, double distanceM, double azimuthDeg, double elevationDeg) {
     mode_ = Mode::Free;
     transActive_ = false;
+    foldedHeadingOnDetach_ = false;
+    savedBodyViewValid_ = false;
+    resetWhileDetached_ = false;
     focus_ = ellipsoid_->convertLatLongAltitudeToECEF(vsg::dvec3(latitudeDeg, longitudeDeg, altitudeM));
     lastTargetPos_ = focus_;
     // (a point asked for keeps its height - one in the air, a detonation's, was put on the terrain under it - until
@@ -150,10 +158,14 @@ void CameraController::setChaseOffset(double distanceM, double elevationDeg, dou
     defaultDistance_ = distance_ = targetDistance_ = std::clamp(distanceM, kMinDistanceSmallest, kMaxDistance);
     defaultElevation_ = elevation_ = std::clamp(elevationDeg * kDeg, kMinElevation, kMaxElevation);
     defaultAzimuth_ = azimuth_ = wrapAngle(azimuthDeg * kDeg);
+    foldedHeadingOnDetach_ = false;
+    savedBodyViewValid_ = false;
+    resetWhileDetached_ = false;
 }
 
 void CameraController::zoom(double factor) noexcept {
     hasPreHoldDistance_ = false;
+    if (detached()) savedBodyViewValid_ = false;
     targetDistance_ = std::clamp(targetDistance_ * factor, minDistance(), kMaxDistance);
 }
 
@@ -171,7 +183,11 @@ void CameraController::holdAtExplosion(const vsg::dvec3& ecef, double minDistanc
     }
 }
 
-void CameraController::turn(double radians) noexcept { azimuth_ = wrapAngle(azimuth_ + radians); }
+void CameraController::turn(double radians) noexcept {
+    savedBodyViewValid_ = false;
+    resetWhileDetached_ = false;
+    azimuth_ = wrapAngle(azimuth_ + radians);
+}
 
 double CameraController::minDistance() const noexcept {
     if (detached() && !heldAltitude_) return kMinDistanceDetached;
@@ -188,6 +204,10 @@ void CameraController::resetView() noexcept {
     elevation_ = detached() ? detachedElevation_ : defaultElevation_;
     distance_ = targetDistance_ = defaultDistance_;
     hasPreHoldDistance_ = false;
+    transActive_ = false;
+    foldedHeadingOnDetach_ = false;
+    savedBodyViewValid_ = false;
+    resetWhileDetached_ = detached();
     panRight_ = panUp_ = 0.0;
 }
 
@@ -210,6 +230,8 @@ void CameraController::rotate(double dxNdc, double dyNdc) {
     // Starting from what was drawn rather than from elevation_ keeps the first
     // part of a drag from doing nothing whenever the distance tilt or the
     // terrain has raised the view above what was last asked for.
+    savedBodyViewValid_ = false;
+    resetWhileDetached_ = false;
     azimuth_ = wrapAngle(azimuth_ + dxNdc * kRotateRadPerNdc);
     elevation_ = std::clamp(shownElevation_ - dyNdc * kRotateRadPerNdc, kMinElevation, kMaxElevation);
 }
@@ -501,6 +523,7 @@ void CameraController::followZoomTarget(double fromDistance, double toDistance) 
 void CameraController::apply(vsg::ScrollWheelEvent& e) {
     if (e.handled) return;
     hasPreHoldDistance_ = false;
+    if (detached()) savedBodyViewValid_ = false;
     const double from = targetDistance_;
     targetDistance_ = std::clamp(targetDistance_ * std::pow(kZoomPerNotch, static_cast<double>(e.delta.y)), minDistance(), kMaxDistance);
     zoomTowardsCursor(from, targetDistance_);
@@ -513,6 +536,18 @@ void CameraController::update(const sim::VehicleState* target, double dtSeconds)
     if (target) {
         if (!hadTarget) {
             heldAltitude_ = false;
+            if (resetWhileDetached_) {
+                elevation_ = defaultElevation_;
+                resetWhileDetached_ = false;
+            }
+            if (savedBodyViewValid_) {
+                azimuth_ = savedBodyAzimuth_;
+                elevation_ = savedBodyElevation_;
+                if (!hasPreHoldDistance_) {
+                    distance_ = targetDistance_ = std::clamp(savedBodyDistance_, minDistance(), kMaxDistance);
+                }
+                savedBodyViewValid_ = false;
+            }
             if (hasPreHoldDistance_) {
                 targetDistance_ = std::clamp(preHoldDistance_, minDistance(), kMaxDistance);
                 hasPreHoldDistance_ = false;
@@ -524,9 +559,14 @@ void CameraController::update(const sim::VehicleState* target, double dtSeconds)
         }
         lastTargetPos_ = positionEcef(*target);
     } else if (hadTarget && vsg::length(lastTargetPos_) > 1.0) {
-        // Followed vehicle was destroyed/retired: hold camera cleanly at its exact final 3-D point & orientation!
+        // Followed vehicle was destroyed/retired: hold camera cleanly at its exact final 3-D point & orientation,
+        // while remembering the user's pre-detach body-frame view so the next live vehicle inherits it verbatim!
         if ((transActive_ || (alignWithNose_ && (mode_ == Mode::Chase || mode_ == Mode::Orbit))) &&
             lookAt_ && vsg::length(lookAt_->eye - lastTargetPos_) > 1e-3) {
+            savedBodyAzimuth_ = azimuth_;
+            savedBodyElevation_ = elevation_;
+            savedBodyDistance_ = targetDistance_;
+            savedBodyViewValid_ = true;
             vsg::dvec3 east0, north0, up0;
             localFrame(lastTargetPos_, east0, north0, up0);
             const vsg::dvec3 curOffset = lookAt_->eye - lastTargetPos_;
@@ -739,7 +779,10 @@ void CameraController::update(const sim::VehicleState* target, double dtSeconds)
     }
 
     if (transActive_) {
-        transElapsed_ += std::max(dtSeconds, 0.0);
+        const double stepDt = std::max(dtSeconds, 0.0);
+        transElapsed_ += stepDt;
+        transFromCenter_ += transCarryVel_ * stepDt;
+        transFromEye_ += transCarryVel_ * stepDt;
         const double u = std::clamp(transElapsed_ / std::max(transDuration_, 1e-3), 0.0, 1.0);
         // C2 quintic smootherstep for silky aircraft -> missile focus transitions.
         const double w = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);

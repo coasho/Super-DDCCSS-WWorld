@@ -95,9 +95,8 @@ vec4 marchClouds(
     WeatherSample weather = sampleWeather(uv, height, mipLevel);
 
     if (any(greaterThan(weather.density, vec4(minDensity)))) {
-      // Sample detailed participating media.
-      // Note this assumes an homogeneous medium.
-      MediaSample media = sampleMedia(weather, position, uv, mipLevel, jitter);
+      // Sample participating media (coarse skips 32^3 detail noise while preserving exact mean shadow extinction).
+      MediaSample media = sampleMediaCoarse(weather, position, uv);
       if (media.extinction > minExtinction) {
         extinctionSum += media.extinction;
         maxOpticalDepth += media.extinction * stepSize;

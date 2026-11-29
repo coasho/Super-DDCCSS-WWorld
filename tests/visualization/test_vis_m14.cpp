@@ -5,13 +5,16 @@
 // - CameraController 4-mode contract & TacticalVolumes Blue/Red affiliation
 
 #include "contracts/world_stream/TacticalOverlayLayoutV1.h"
+#include "foundation/transport/DebrisSegmentV1.h"
 #include "foundation/transport/TacticalOverlaySegmentV1.h"
 #include "visualization/scene/CameraController.h"
 #include "visualization/scene/ElevatedTile.h"
 #include "visualization/scene/OfflineTiles.h"
 #include "visualization/scene/VehicleVisuals.h"
+#include "visualization/scene/WeaponFollowPolicy.h"
 #include "visualization/vfx/effects/Exhaust.h"
 #include "visualization/vfx/effects/TacticalVolumes.h"
+#include "visualization/vfx/effects/WingVapour.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -229,4 +232,251 @@ TEST_CASE("VIS-M14 TacticalVolumes Blue/Red affiliation and clean 4-mode CameraC
     CHECK(world::TacticalVolumes::inferSide("bandit-red") == world::TacticalVolumes::Side::Red);
     CHECK(world::TacticalVolumes::inferSide("Su27-1") == world::TacticalVolumes::Side::Red);
     CHECK(world::TacticalVolumes::inferSide("civil-01") == world::TacticalVolumes::Side::Neutral);
+}
+
+TEST_CASE("Cruciform X-fin missiles attach condensation vortices to all four actual fin tips", "[render][vapour]") {
+    world::VehicleVisuals::Settings settings;
+    settings.modelDirs.push_back(FSIM_TEST_AIRCRAFT_DIR);
+    world::VehicleVisuals visuals(4, settings, vsg::Options::create(vsgXchange::all::create()));
+    visuals.setModel(0, {}, "jsbsim:aim9x");
+    visuals.setModel(1, {}, "jsbsim:pl15");
+    visuals.setModel(2, {}, "jsbsim:aim120c");
+    visuals.setModel(3, {}, "jsbsim:r73");
+
+    const auto air = world::WingVapour::moistAir(2000.0, 0.90, 0.0);
+    const double sat = world::WingVapour::saturationDeficit(air);
+    REQUIRE(sat > 0.0);
+
+    for (std::size_t idx = 0; idx < 4; ++idx) {
+        const auto& shape = visuals.shape(idx);
+        REQUIRE(shape.valid);
+        REQUIRE(shape.cruciformFins.valid);
+        const auto& cf = shape.cruciformFins;
+        CHECK(cf.tipY > 0.10);
+        CHECK(cf.tipY < 0.35);
+        CHECK(std::abs(cf.tipY - shape.hi.y) < 0.02);
+        CHECK(cf.upperTipZ < -0.10);
+        CHECK(cf.lowerTipZ > 0.10);
+        CHECK(std::abs(cf.upperTipZ + cf.lowerTipZ) < 0.03);
+        CHECK(cf.bodyRadius > 0.04);
+        CHECK(cf.bodyRadius < 0.15);
+
+        world::WingVapour::Flight flight;
+        flight.airspeedMs = 620.0;
+        flight.alphaRad = 0.18;
+        flight.betaRad = 0.0;
+        const double tipTeX = cf.tipLeX - cf.tipChord;
+        const double ur = world::WingVapour::deficit(shape, flight, air, vsg::dvec3(tipTeX, cf.tipY, cf.upperTipZ));
+        const double ul = world::WingVapour::deficit(shape, flight, air, vsg::dvec3(tipTeX, -cf.tipY, cf.upperTipZ));
+        const double lr = world::WingVapour::deficit(shape, flight, air, vsg::dvec3(tipTeX, cf.tipY, cf.lowerTipZ));
+        const double ll = world::WingVapour::deficit(shape, flight, air, vsg::dvec3(tipTeX, -cf.tipY, cf.lowerTipZ));
+        CHECK(ur > sat);
+        CHECK(ul == Catch::Approx(ur).margin(1e-4));
+        CHECK(lr == Catch::Approx(ur).margin(1e-4));
+        CHECK(ll == Catch::Approx(ur).margin(1e-4));
+
+        // Old buggy 0.50 m synthetic semispan must NOT condense.
+        const double oldBogus = world::WingVapour::deficit(shape, flight, air, vsg::dvec3(tipTeX, 0.50, cf.upperTipZ));
+        CHECK(oldBogus < 0.05 * ur);
+
+        // No synthetic horizontal wing-sheet slab spanning empty air between the upper X-fins.
+        const double midGap = world::WingVapour::deficit(shape, flight, air, vsg::dvec3(cf.tipLeX - 0.5 * cf.tipChord, 0.0, cf.upperTipZ));
+        CHECK(midGap < 0.25 * ur);
+
+        // Pure skid-to-turn yaw pull (alpha = 0, beta = +/-0.35) must shed symmetric vortices on ALL 4 X-fins
+        // (no swept-wing slipBias erasing the starboard or port fin pair).
+        for (double betaSign : {1.0, -1.0}) {
+            world::WingVapour::Flight yawFlight;
+            yawFlight.airspeedMs = 620.0;
+            yawFlight.alphaRad = 0.0;
+            yawFlight.betaRad = betaSign * 0.35;
+            const double yawUr = world::WingVapour::deficit(shape, yawFlight, air, vsg::dvec3(tipTeX, cf.tipY, cf.upperTipZ));
+            const double yawUl = world::WingVapour::deficit(shape, yawFlight, air, vsg::dvec3(tipTeX, -cf.tipY, cf.upperTipZ));
+            const double yawLr = world::WingVapour::deficit(shape, yawFlight, air, vsg::dvec3(tipTeX, cf.tipY, cf.lowerTipZ));
+            const double yawLl = world::WingVapour::deficit(shape, yawFlight, air, vsg::dvec3(tipTeX, -cf.tipY, cf.lowerTipZ));
+            CHECK(yawUr > sat);
+            CHECK(yawUl > sat);
+            CHECK(yawLr > sat);
+            CHECK(yawLl > sat);
+            CHECK(yawUl == Catch::Approx(yawUr).epsilon(0.02));
+            CHECK(yawLr == Catch::Approx(yawUr).epsilon(0.02));
+            CHECK(yawLl == Catch::Approx(yawUr).epsilon(0.02));
+        }
+    }
+}
+
+TEST_CASE("Weapon-follow auto-switch activates only when following the launching aircraft", "[render][camera]") {
+    using world::FocusVehicleInfo;
+    using world::WeaponFocusDecision;
+    using world::decideWeaponFocusSwitch;
+
+    std::vector<FocusVehicleInfo> rows(4);
+    rows[0] = {true, false, "shooter_j20a", vsg::dvec3(6378137.0, 0.0, 8000.0), true};
+    rows[1] = {true, false, "bandit_f16c", vsg::dvec3(6378137.0, 25000.0, 8000.0), true};
+    rows[2] = {true, true, "shooter_j20a-pl-15-1", vsg::dvec3(6378139.0, 2.0, 7998.0), true};
+    rows[3] = {true, true, "shooter_j20a-pl-15-2", vsg::dvec3(6378141.0, 4.0, 7998.0), true};
+
+    // Following launching aircraft with toggle ON -> Switch!
+    CHECK(decideWeaponFocusSwitch(rows, 2, 0, true, true) == WeaponFocusDecision::Switch);
+    // Following bandit (different aircraft) with toggle ON -> Ignore!
+    CHECK(decideWeaponFocusSwitch(rows, 2, 1, true, true) == WeaponFocusDecision::Ignore);
+    // Following launching aircraft with toggle OFF -> Ignore!
+    CHECK(decideWeaponFocusSwitch(rows, 2, 0, true, false) == WeaponFocusDecision::Ignore);
+    // Already following another missile -> Ignore!
+    CHECK(decideWeaponFocusSwitch(rows, 3, 2, true, true) == WeaponFocusDecision::Ignore);
+    // Non-weapon focus request always switches regardless of toggle!
+    CHECK(decideWeaponFocusSwitch(rows, 1, 0, true, false) == WeaponFocusDecision::Switch);
+    // Initial startup before any vehicle was followed -> Switch!
+    CHECK(decideWeaponFocusSwitch(rows, 2, -1, false, true) == WeaponFocusDecision::Switch);
+
+    // Longest-prefix disambiguation ("f16" vs "f16-lead"):
+    std::vector<FocusVehicleInfo> prefixRows(3);
+    prefixRows[0] = {true, false, "f16", vsg::dvec3(6378137.0, 0.0, 5000.0), true};
+    prefixRows[1] = {true, false, "f16-lead", vsg::dvec3(6378137.0, 500.0, 5000.0), true};
+    prefixRows[2] = {true, true, "f16-lead-aim-120c-1", vsg::dvec3(6378137.0, 502.0, 4999.0), true};
+    CHECK(decideWeaponFocusSwitch(prefixRows, 2, 1, true, true) == WeaponFocusDecision::Switch);
+    CHECK(decideWeaponFocusSwitch(prefixRows, 2, 0, true, true) == WeaponFocusDecision::Ignore);
+
+    // Custom-named weapon fallback by proximity (< 200 m) + defer when pose not yet arrived:
+    std::vector<FocusVehicleInfo> customRows = rows;
+    customRows[2].name = "salvo_round_1";
+    customRows[2].hasPos = false;
+    CHECK(decideWeaponFocusSwitch(customRows, 2, 0, true, true) == WeaponFocusDecision::Defer);
+    customRows[2].hasPos = true;
+    CHECK(decideWeaponFocusSwitch(customRows, 2, 0, true, true) == WeaponFocusDecision::Switch);
+    CHECK(decideWeaponFocusSwitch(customRows, 2, 1, true, true) == WeaponFocusDecision::Ignore);
+}
+
+TEST_CASE("CameraController preserves view parity across aircraft-to-missile switch and detach/reset", "[render][camera]") {
+    auto ellipsoid = vsg::EllipsoidModel::create();
+    auto lookAt = vsg::LookAt::create();
+    auto camera = vsg::Camera::create();
+    camera->viewMatrix = lookAt;
+    auto ctrl = world::CameraController::create(camera, lookAt, ellipsoid);
+    ctrl->setChaseOffset(40.0, 14.0, 180.0);
+    ctrl->setMode(world::CameraController::Mode::Chase);
+
+    sim::VehicleState aircraft = sampleAirborneState(37.62, -122.38, 8000.0, 260.0);
+    // Rotate aircraft heading 90 deg east so world ENU azimuth differs strongly from body azimuth (180 deg).
+    const vsg::dvec3 pos(aircraft.positionEcef[0], aircraft.positionEcef[1], aircraft.positionEcef[2]);
+    const vsg::dvec3 up = vsg::normalize(pos);
+    const vsg::dvec3 east = vsg::normalize(vsg::cross(vsg::dvec3(0.0, 0.0, 1.0), up));
+    const vsg::dvec3 north = vsg::normalize(vsg::cross(up, east));
+    const vsg::dvec3 down = -up;
+    // Eastbound: body X = east, body Y = -north, body Z = down.
+    aircraft.rotationBodyToEcef[0] = east.x;   aircraft.rotationBodyToEcef[1] = -north.x; aircraft.rotationBodyToEcef[2] = down.x;
+    aircraft.rotationBodyToEcef[3] = east.y;   aircraft.rotationBodyToEcef[4] = -north.y; aircraft.rotationBodyToEcef[5] = down.y;
+    aircraft.rotationBodyToEcef[6] = east.z;   aircraft.rotationBodyToEcef[7] = -north.z; aircraft.rotationBodyToEcef[8] = down.z;
+
+    ctrl->update(&aircraft, 0.016);
+    CHECK(ctrl->azimuthDeg() == Catch::Approx(180.0).margin(1e-3));
+    CHECK(ctrl->elevationDeg() == Catch::Approx(14.0).margin(1e-3));
+    CHECK(ctrl->distance() == Catch::Approx(40.0).margin(1e-3));
+
+    // Switch live aircraft -> launched missile with smooth velocity-carried transition: view must end in identical reset view!
+    sim::VehicleState missile = aircraft;
+    missile.positionEcef[0] += east.x * 5.0;
+    missile.positionEcef[1] += east.y * 5.0;
+    missile.positionEcef[2] += east.z * 5.0;
+    ctrl->beginVehicleTransition(0.55, east * 260.0);
+    for (int f = 0; f < 45; ++f) {
+        missile.positionEcef[0] += east.x * 12.0;
+        missile.positionEcef[1] += east.y * 12.0;
+        missile.positionEcef[2] += east.z * 12.0;
+        ctrl->update(&missile, 0.016);
+    }
+    CHECK(ctrl->azimuthDeg() == Catch::Approx(180.0).margin(1e-3));
+    CHECK(ctrl->elevationDeg() == Catch::Approx(14.0).margin(1e-3));
+    CHECK(ctrl->distance() == Catch::Approx(40.0).margin(1e-3));
+
+    // With alignWithNose ON: death detach freezes in world ENU, then next live vehicle restores exact body view!
+    ctrl->setAlignWithNose(true);
+    for (int f = 0; f < 30; ++f) ctrl->update(&missile, 0.016);
+    CHECK(ctrl->azimuthDeg() == Catch::Approx(180.0).margin(1e-3));
+    CHECK(ctrl->elevationDeg() == Catch::Approx(14.0).margin(1e-3));
+    ctrl->update(nullptr, 0.016); // genuine death detach
+    ctrl->update(&aircraft, 0.016); // next round attaches
+    CHECK(ctrl->azimuthDeg() == Catch::Approx(180.0).margin(1e-3));
+    CHECK(ctrl->elevationDeg() == Catch::Approx(14.0).margin(1e-3));
+    CHECK(ctrl->distance() == Catch::Approx(40.0).margin(1e-3));
+
+    // resetView() while detached must clear foldedHeadingOnDetach and restore defaultElevation (14 deg) on re-attach!
+    ctrl->setAlignWithNose(false);
+    ctrl->update(&aircraft, 0.016);
+    ctrl->update(nullptr, 0.016);
+    ctrl->resetView();
+    CHECK(ctrl->elevationDeg() == Catch::Approx(45.0).margin(0.05));
+    ctrl->update(&aircraft, 0.016);
+    CHECK(ctrl->azimuthDeg() == Catch::Approx(180.0).margin(1e-3));
+    CHECK(ctrl->elevationDeg() == Catch::Approx(14.0).margin(1e-3));
+}
+
+TEST_CASE("DebrisInterpolatorV1 interpolates 30 Hz live debris smoothly at 160 Hz with bounce safety", "[render][debris]") {
+    ipc::DebrisInterpolatorV1 interp;
+    constexpr double kDt = 1.0 / 30.0;
+    constexpr double kV0 = 250.0;
+    constexpr double kA = -9.81;
+
+    for (int step = 0; step < 6; ++step) {
+        const double t = 10.0 + step * kDt;
+        const double dt = t - 10.0;
+        ipc::DebrisFrameV1 f;
+        f.simTime = t;
+        ipc::DebrisBodyWireV1 b{};
+        b.id = 7;
+        b.ownerVehicleId = 42;
+        b.positionEcef[0] = 6378137.0 + kV0 * dt;
+        b.positionEcef[1] = 100.0 + 0.5 * kA * dt * dt;
+        b.positionEcef[2] = 5000.0;
+        b.velocityEcef[0] = kV0;
+        b.velocityEcef[1] = kA * dt;
+        b.velocityEcef[2] = 0.0;
+        const float halfAngle = static_cast<float>(dt * 2.0);
+        b.quatBodyToEcef[0] = 0.0f;
+        b.quatBodyToEcef[1] = 0.0f;
+        b.quatBodyToEcef[2] = std::sin(halfAngle);
+        b.quatBodyToEcef[3] = std::cos(halfAngle);
+        b.ageS = static_cast<float>(dt);
+        b.maxAgeS = 10.0f;
+        f.bodies.push_back(b);
+        interp.push(std::move(f));
+    }
+
+    // Sample at 160 Hz across all 5 intervals + a small 12 ms lead past newest frame: strictly monotonic & accurate!
+    double prevX = -1e30;
+    ipc::DebrisFrameV1 out;
+    for (int k = 0; k <= 28; ++k) {
+        const double t = 10.0 + k * (1.0 / 160.0);
+        REQUIRE(interp.atTime(t, out, true));
+        REQUIRE(out.bodies.size() == 1u);
+        const auto& b = out.bodies[0];
+        const double dt = t - 10.0;
+        const double expectedX = 6378137.0 + kV0 * dt;
+        const double expectedY = 100.0 + 0.5 * kA * dt * dt;
+        CHECK(b.positionEcef[0] > prevX); // strictly monotonic: zero 30 Hz stall or backwards jump!
+        CHECK(b.positionEcef[0] == Catch::Approx(expectedX).margin(0.05));
+        CHECK(b.positionEcef[1] == Catch::Approx(expectedY).margin(0.02));
+        const float qLen = std::sqrt(b.quatBodyToEcef[0] * b.quatBodyToEcef[0] + b.quatBodyToEcef[1] * b.quatBodyToEcef[1] +
+                                     b.quatBodyToEcef[2] * b.quatBodyToEcef[2] + b.quatBodyToEcef[3] * b.quatBodyToEcef[3]);
+        CHECK(qLen == Catch::Approx(1.0f).margin(1e-4f));
+        prevX = b.positionEcef[0];
+    }
+
+    // Sharp ground-bounce discontinuity must fall back to linear position without subterranean overshoot!
+    ipc::DebrisInterpolatorV1 bounce;
+    ipc::DebrisFrameV1 f0, f1;
+    f0.simTime = 1.0;
+    f1.simTime = 1.1;
+    ipc::DebrisBodyWireV1 b0{}, b1{};
+    b0.id = b1.id = 9;
+    b0.positionEcef[2] = 2.0;  b0.velocityEcef[2] = -60.0;
+    b1.positionEcef[2] = 1.5;  b1.velocityEcef[2] = +40.0;
+    b0.quatBodyToEcef[3] = b1.quatBodyToEcef[3] = 1.0f;
+    f0.bodies.push_back(b0);
+    f1.bodies.push_back(b1);
+    bounce.push(f0);
+    bounce.push(f1);
+    REQUIRE(bounce.atTime(1.05, out, true));
+    REQUIRE(out.bodies.size() == 1u);
+    CHECK(out.bodies[0].positionEcef[2] == Catch::Approx(1.75).margin(1e-6));
 }

@@ -254,7 +254,7 @@ float marchOpticalDepth(
     float height = length(position) - bottomRadius;
     fsimCoverage = fsimCoverageAt(position); // fsim
     WeatherSample weather = sampleWeather(uv, height, mipLevel);
-    MediaSample media = sampleMedia(weather, position, uv, mipLevel, jitter);
+    MediaSample media = sampleMediaCoarse(weather, position, uv);
     opticalDepth += media.extinction * stepSize;
     nextDistance += stepSize;
     stepSize *= secondaryStepScale;
@@ -405,15 +405,30 @@ vec4 marchClouds(
     float mu = abs(dot(position, rayDirection)) / max(length(position), 1.0);
     float layerCap = FSIM_LAYER_STEP / max(mu, 1e-3);
     if (insideLayerIntervals(height)) {
-      stepSize *= perspectiveStepScale;
-      float edge = 1e9;
+      float edge = maxStepSize;
+      float r = bottomRadius + height;
+      float b = dot(position, rayDirection);
       for (int k = 0; k < 3; ++k) {
         if (height > minIntervalHeights[k] && height < maxIntervalHeights[k]) {
-          bool up = dot(position, rayDirection) > 0.0;
-          edge = (up ? maxIntervalHeights[k] - height : height - minIntervalHeights[k]) / max(mu, 1e-3) + jitter * min(stepSize, layerCap);
+          // Cancellation-free spherical ray-shell intersection: (R^2 - r^2) = (R - r) * (R + r).
+          float c0 = (minIntervalHeights[k] - height) * (r + bottomRadius + minIntervalHeights[k]);
+          float c1 = (maxIntervalHeights[k] - height) * (r + bottomRadius + maxIntervalHeights[k]);
+          float tHit = maxStepSize;
+          if (b < 0.0) {
+            float disc0 = b * b + c0;
+            if (disc0 >= 0.0) {
+              tHit = (-c0) / max(-b + sqrt(disc0), 1e-3);
+            } else {
+              tHit = -b + sqrt(max(b * b + c1, 0.0));
+            }
+          } else {
+            tHit = c1 / max(b + sqrt(max(b * b + c1, 0.0)), 1e-3);
+          }
+          edge = max(tHit, min(stepSize, layerCap)) + jitter * min(stepSize, layerCap);
         }
       }
-      rayDistance += min(mix(stepSize, maxStepSize, min(1.0, mipLevel)), edge);
+      rayDistance += edge;
+      stepSize = min(minStepSize + (perspectiveStepScale - 1.0) * (rayNearFar.x + rayDistance), maxStepSize);
       continue;
     }
 
@@ -422,15 +437,16 @@ vec4 marchClouds(
     fsimCoverage = fsimCoverageAt(position); // fsim
     WeatherSample weather = sampleWeather(uv, height, mipLevel);
 
+    float effStep = height > shadowTopHeight ? max(stepSize, 220.0) : stepSize;
     if (!any(greaterThan(weather.density, vec4(minDensity)))) {
       // Step longer in empty space.
       // TODO: This produces banding artifacts.
       // Possible improvement: Binary search refinement
       stepSize *= perspectiveStepScale;
-      rayDistance += min(mix(stepSize, maxStepSize, min(1.0, mipLevel)), layerCap);
+      rayDistance += min(mix(effStep, maxStepSize, min(1.0, mipLevel)), layerCap);
       continue;
     }
-    float stepNow = min(stepSize, layerCap); // fsim
+    float stepNow = min(effStep, layerCap); // fsim
 
     // Sample detailed participating media.
     MediaSample media = sampleMedia(weather, position, uv, mipLevel, jitter, sampleCount);
@@ -528,7 +544,7 @@ vec4 marchClouds(
 
     // Take a shorter step because we've already hit the clouds.
     stepSize *= perspectiveStepScale;
-    rayDistance += min(stepSize, layerCap); // fsim
+    rayDistance += stepNow; // fsim (matches exact integration step used in Beer-Lambert transmittance above)
   }
 
   // The final product of 5.9.1 and we'll evaluate this in aerial perspective.

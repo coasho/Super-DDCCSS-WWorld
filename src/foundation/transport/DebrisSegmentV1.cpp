@@ -71,6 +71,100 @@ void slerpQuat(const float a[4], const float b[4], float t, float out[4]) noexce
     }
 }
 
+void interpolatePair(const DebrisFrameV1& a, const DebrisFrameV1& b, double simTimeS, bool interpolate, DebrisFrameV1& out) {
+    out.bodies.clear();
+    out.vehicles.clear();
+    const double span = b.simTime - a.simTime;
+    if (!interpolate || !(span > 1e-9)) {
+        out = a;
+        return;
+    }
+    const double alpha = std::clamp((simTimeS - a.simTime) / span, 0.0, 1.0);
+    const float fa = static_cast<float>(alpha);
+    const double u2 = alpha * alpha;
+    const double u3 = u2 * alpha;
+    const double h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+    const double h10 = u3 - 2.0 * u2 + alpha;
+    const double h01 = -2.0 * u3 + 3.0 * u2;
+    const double h11 = u3 - u2;
+
+    out.simTime = simTimeS;
+    // Never retire an intact hull or switch destruction tier before reaching frame `b` where breakup actually starts.
+    out.vehicles = a.vehicles;
+    if (alpha >= 0.999) {
+        out.vehicles = b.vehicles;
+    } else if (out.vehicles.size() == b.vehicles.size()) {
+        for (std::size_t i = 0; i < out.vehicles.size(); ++i) {
+            if (out.vehicles[i].vehicleId == b.vehicles[i].vehicleId &&
+                out.vehicles[i].hullRetired == b.vehicles[i].hullRetired &&
+                out.vehicles[i].tier == b.vehicles[i].tier) {
+                out.vehicles[i].overallDamage = out.vehicles[i].overallDamage + (b.vehicles[i].overallDamage - out.vehicles[i].overallDamage) * fa;
+                out.vehicles[i].scorchIntensity = out.vehicles[i].scorchIntensity + (b.vehicles[i].scorchIntensity - out.vehicles[i].scorchIntensity) * fa;
+                out.vehicles[i].fuelRemainingKg = out.vehicles[i].fuelRemainingKg + (b.vehicles[i].fuelRemainingKg - out.vehicles[i].fuelRemainingKg) * fa;
+            }
+        }
+    }
+
+    std::unordered_map<std::uint32_t, const DebrisBodyWireV1*> nextById;
+    nextById.reserve(b.bodies.size());
+    for (const auto& body : b.bodies) nextById[body.id] = &body;
+
+    out.bodies.reserve(a.bodies.size());
+    for (const auto& ba : a.bodies) {
+        const auto found = nextById.find(ba.id);
+        if (found == nextById.end()) {
+            // Extrapolate smoothly until the chunk retires at the next boundary.
+            DebrisBodyWireV1 e = ba;
+            const double dt = simTimeS - a.simTime;
+            for (int k = 0; k < 3; ++k) e.positionEcef[k] += ba.velocityEcef[k] * dt;
+            e.ageS += static_cast<float>(dt);
+            out.bodies.push_back(e);
+            continue;
+        }
+        const auto& bb = *found->second;
+        DebrisBodyWireV1 m = ba;
+        // Use C1 cubic Hermite when endpoint velocities are consistent with the chord (smooth ballistic/aero flight),
+        // falling back to linear position across sharp ground/water bounce discontinuities so chunks never overshoot.
+        bool useHermite = true;
+        for (int k = 0; k < 3; ++k) {
+            const double vChord = (bb.positionEcef[k] - ba.positionEcef[k]) / span;
+            if (!std::isfinite(ba.velocityEcef[k]) || !std::isfinite(bb.velocityEcef[k]) ||
+                std::abs(ba.velocityEcef[k] - vChord) > 35.0 || std::abs(bb.velocityEcef[k] - vChord) > 35.0) {
+                useHermite = false;
+                break;
+            }
+        }
+        for (int k = 0; k < 3; ++k) {
+            if (useHermite) {
+                m.positionEcef[k] = h00 * ba.positionEcef[k] + h10 * span * ba.velocityEcef[k] +
+                                    h01 * bb.positionEcef[k] + h11 * span * bb.velocityEcef[k];
+            } else {
+                m.positionEcef[k] = ba.positionEcef[k] + alpha * (bb.positionEcef[k] - ba.positionEcef[k]);
+            }
+            m.velocityEcef[k] = ba.velocityEcef[k] + alpha * (bb.velocityEcef[k] - ba.velocityEcef[k]);
+        }
+        m.temperatureK = ba.temperatureK + fa * (bb.temperatureK - ba.temperatureK);
+        m.smokeIntensity = ba.smokeIntensity + fa * (bb.smokeIntensity - ba.smokeIntensity);
+        m.ageS = ba.ageS + fa * (bb.ageS - ba.ageS);
+        slerpQuat(ba.quatBodyToEcef, bb.quatBodyToEcef, fa, m.quatBodyToEcef);
+        if (alpha >= 0.5) m.flags = bb.flags;
+        out.bodies.push_back(m);
+    }
+}
+
+void extrapolateFrame(const DebrisFrameV1& latest, double dt, DebrisFrameV1& out) {
+    out = latest;
+    out.simTime = latest.simTime + dt;
+    if (!(dt > 1e-9)) return;
+    for (auto& b : out.bodies) {
+        if ((b.flags & kDebrisFlagGrounded) != 0u) continue;
+        for (int k = 0; k < 3; ++k) {
+            if (std::isfinite(b.velocityEcef[k])) b.positionEcef[k] += b.velocityEcef[k] * dt;
+        }
+        b.ageS += static_cast<float>(dt);
+    }
+}
+
 struct DebrisFrameFileHeadV1 {
     double simTime = 0.0;
     std::uint32_t debrisCount = 0;
@@ -299,59 +393,44 @@ bool DebrisReplayV1::atTime(double simTimeS, DebrisFrameV1& out, bool interpolat
                                      [](double t, const DebrisFrameV1& f) { return t < f.simTime; });
     const DebrisFrameV1& b = *it;
     const DebrisFrameV1& a = *(it - 1);
-    const double span = b.simTime - a.simTime;
-    if (!interpolate || !(span > 1e-9)) {
-        out = a;
+    interpolatePair(a, b, simTimeS, interpolate, out);
+    return true;
+}
+
+void DebrisInterpolatorV1::push(DebrisFrameV1 frame) {
+    if (!std::isfinite(frame.simTime)) return;
+    if (!frames_.empty()) {
+        if (frame.simTime < frames_.back().simTime - 1e-4) {
+            // World reset or seek backwards: discard prior timeline.
+            frames_.clear();
+        } else if (std::abs(frame.simTime - frames_.back().simTime) <= 1e-6) {
+            frames_.back() = std::move(frame);
+            return;
+        }
+    }
+    frames_.push_back(std::move(frame));
+    while (frames_.size() > kMaxBufferedFrames) frames_.pop_front();
+}
+
+bool DebrisInterpolatorV1::atTime(double simTimeS, DebrisFrameV1& out, bool interpolate) const {
+    out.bodies.clear();
+    out.vehicles.clear();
+    out.simTime = simTimeS;
+    if (frames_.empty() || !std::isfinite(simTimeS)) return false;
+    if (simTimeS <= frames_.front().simTime) {
+        out = frames_.front();
         return true;
     }
-    const double alpha = std::clamp((simTimeS - a.simTime) / span, 0.0, 1.0);
-    const float fa = static_cast<float>(alpha);
-    out.simTime = simTimeS;
-    // Never retire an intact hull or switch destruction tier before reaching frame `b` where breakup actually starts.
-    out.vehicles = a.vehicles;
-    if (alpha >= 0.999) {
-        out.vehicles = b.vehicles;
-    } else if (out.vehicles.size() == b.vehicles.size()) {
-        for (std::size_t i = 0; i < out.vehicles.size(); ++i) {
-            if (out.vehicles[i].vehicleId == b.vehicles[i].vehicleId &&
-                out.vehicles[i].hullRetired == b.vehicles[i].hullRetired &&
-                out.vehicles[i].tier == b.vehicles[i].tier) {
-                out.vehicles[i].overallDamage = out.vehicles[i].overallDamage + (b.vehicles[i].overallDamage - out.vehicles[i].overallDamage) * fa;
-                out.vehicles[i].scorchIntensity = out.vehicles[i].scorchIntensity + (b.vehicles[i].scorchIntensity - out.vehicles[i].scorchIntensity) * fa;
-                out.vehicles[i].fuelRemainingKg = out.vehicles[i].fuelRemainingKg + (b.vehicles[i].fuelRemainingKg - out.vehicles[i].fuelRemainingKg) * fa;
-            }
-        }
+    if (simTimeS >= frames_.back().simTime) {
+        const double lead = interpolate ? std::clamp(simTimeS - frames_.back().simTime, 0.0, 0.12) : 0.0;
+        extrapolateFrame(frames_.back(), lead, out);
+        return true;
     }
-
-    std::unordered_map<std::uint32_t, const DebrisBodyWireV1*> nextById;
-    nextById.reserve(b.bodies.size());
-    for (const auto& body : b.bodies) nextById[body.id] = &body;
-
-    out.bodies.reserve(a.bodies.size());
-    for (const auto& ba : a.bodies) {
-        const auto found = nextById.find(ba.id);
-        if (found == nextById.end()) {
-            // Extrapolate smoothly until the chunk retires at the next boundary.
-            DebrisBodyWireV1 e = ba;
-            const double dt = simTimeS - a.simTime;
-            for (int k = 0; k < 3; ++k) e.positionEcef[k] += ba.velocityEcef[k] * dt;
-            e.ageS += static_cast<float>(dt);
-            out.bodies.push_back(e);
-            continue;
-        }
-        const auto& bb = *found->second;
-        DebrisBodyWireV1 m = ba;
-        for (int k = 0; k < 3; ++k) {
-            m.positionEcef[k] = ba.positionEcef[k] + alpha * (bb.positionEcef[k] - ba.positionEcef[k]);
-            m.velocityEcef[k] = ba.velocityEcef[k] + alpha * (bb.velocityEcef[k] - ba.velocityEcef[k]);
-        }
-        m.temperatureK = ba.temperatureK + fa * (bb.temperatureK - ba.temperatureK);
-        m.smokeIntensity = ba.smokeIntensity + fa * (bb.smokeIntensity - ba.smokeIntensity);
-        m.ageS = ba.ageS + fa * (bb.ageS - ba.ageS);
-        slerpQuat(ba.quatBodyToEcef, bb.quatBodyToEcef, fa, m.quatBodyToEcef);
-        if (alpha >= 0.5) m.flags = bb.flags;
-        out.bodies.push_back(m);
-    }
+    const auto it = std::upper_bound(frames_.begin(), frames_.end(), simTimeS,
+                                     [](double t, const DebrisFrameV1& f) { return t < f.simTime; });
+    const DebrisFrameV1& b = *it;
+    const DebrisFrameV1& a = *(it - 1);
+    interpolatePair(a, b, simTimeS, interpolate, out);
     return true;
 }
 

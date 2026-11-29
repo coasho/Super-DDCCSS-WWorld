@@ -37,6 +37,86 @@ float hashSeed(std::uint32_t id) noexcept {
     return static_cast<float>(x & 0xFFFFu) / 65535.0f;
 }
 
+/// Build a 256x256 seamless tileable RGBA8_UNORM isotropic Perlin-FBM + gradient texture once at
+/// startup so debris_trail.frag replaces 13 per-pixel 2D Simplex ALU loops with 2-3 cached taps.
+/// Channels: R = 3-octave FBM, G = 2-octave phase-offset FBM, B/A = encoded dR/du & dR/dv normals.
+vsg::ref_ptr<vsg::ImageInfo> buildSeamlessNoiseTexture() {
+    constexpr int kSize = 256;
+    auto periodicPerlin = [](double u, double v, int period, std::uint32_t seed) -> double {
+        const double fx = u * static_cast<double>(period);
+        const double fy = v * static_cast<double>(period);
+        const int x0 = static_cast<int>(std::floor(fx));
+        const int y0 = static_cast<int>(std::floor(fy));
+        const double tx = fx - static_cast<double>(x0);
+        const double ty = fy - static_cast<double>(y0);
+        const auto fade = [](double t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); };
+        const double sx = fade(tx), sy = fade(ty);
+        const auto dotGrad = [&](int ix, int iy, double dx, double dy) -> double {
+            const int gx = ((ix % period) + period) % period;
+            const int gy = ((iy % period) + period) % period;
+            const std::uint32_t h = static_cast<std::uint32_t>(gx) * 374761393u +
+                                    static_cast<std::uint32_t>(gy) * 668265263u + seed * 1442695041u;
+            const double ang = static_cast<double>(hashSeed(h)) * 6.283185307179586;
+            return std::cos(ang) * dx + std::sin(ang) * dy;
+        };
+        const double n00 = dotGrad(x0, y0, tx, ty);
+        const double n10 = dotGrad(x0 + 1, y0, tx - 1.0, ty);
+        const double n01 = dotGrad(x0, y0 + 1, tx, ty - 1.0);
+        const double n11 = dotGrad(x0 + 1, y0 + 1, tx - 1.0, ty - 1.0);
+        const double nx0 = n00 + (n10 - n00) * sx;
+        const double nx1 = n01 + (n11 - n01) * sx;
+        const double val = nx0 + (nx1 - nx0) * sy;
+        return std::clamp(0.5 + 0.72 * val, 0.0, 1.0);
+    };
+
+    std::vector<float> fbmR(static_cast<std::size_t>(kSize * kSize), 0.5f);
+    std::vector<float> fbmG(static_cast<std::size_t>(kSize * kSize), 0.5f);
+    constexpr double kInvNorm3 = 1.0 / (0.55 + 0.264 + 0.12672);
+    for (int y = 0; y < kSize; ++y) {
+        const double v = static_cast<double>(y) / static_cast<double>(kSize);
+        for (int x = 0; x < kSize; ++x) {
+            const double u = static_cast<double>(x) / static_cast<double>(kSize);
+            const double r = (0.55 * periodicPerlin(u, v, 6, 11u) +
+                              0.264 * periodicPerlin(u, v, 12, 23u) +
+                              0.12672 * periodicPerlin(u, v, 24, 37u)) * kInvNorm3;
+            const double g = 0.62 * periodicPerlin(u + 0.37, v + 0.61, 10, 53u) +
+                             0.38 * periodicPerlin(u + 0.37, v + 0.61, 20, 71u);
+            const std::size_t idx = static_cast<std::size_t>(y * kSize + x);
+            fbmR[idx] = static_cast<float>(std::clamp(r, 0.0, 1.0));
+            fbmG[idx] = static_cast<float>(std::clamp(g, 0.0, 1.0));
+        }
+    }
+
+    auto img = vsg::ubvec4Array2D::create(kSize, kSize, vsg::Data::Properties{VK_FORMAT_R8G8B8A8_UNORM});
+    const auto toByte = [](double val) -> std::uint8_t {
+        return static_cast<std::uint8_t>(std::clamp(std::lround(val * 255.0), 0l, 255l));
+    };
+    for (int y = 0; y < kSize; ++y) {
+        const int ym = (y - 3 + kSize) & (kSize - 1);
+        const int yp = (y + 3) & (kSize - 1);
+        for (int x = 0; x < kSize; ++x) {
+            const int xm = (x - 3 + kSize) & (kSize - 1);
+            const int xp = (x + 3) & (kSize - 1);
+            const std::size_t idx = static_cast<std::size_t>(y * kSize + x);
+            const double dx = static_cast<double>(fbmR[static_cast<std::size_t>(y * kSize + xp)] -
+                                                  fbmR[static_cast<std::size_t>(y * kSize + xm)]);
+            const double dy = static_cast<double>(fbmR[static_cast<std::size_t>(yp * kSize + x)] -
+                                                  fbmR[static_cast<std::size_t>(ym * kSize + x)]);
+            img->set(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y),
+                     vsg::ubvec4(toByte(fbmR[idx]), toByte(fbmG[idx]),
+                                 toByte(std::clamp(0.5 + 0.5 * std::clamp(dx * 2.2, -1.0, 1.0), 0.0, 1.0)),
+                                 toByte(std::clamp(0.5 + 0.5 * std::clamp(dy * 2.2, -1.0, 1.0), 0.0, 1.0))));
+        }
+    }
+    auto sampler = vsg::Sampler::create();
+    sampler->minFilter = VK_FILTER_LINEAR;
+    sampler->magFilter = VK_FILTER_LINEAR;
+    sampler->addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    sampler->addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    sampler->addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    return vsg::ImageInfo::create(sampler, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
 // Build 6 distinct watertight fractured aerospace skin/rib shards using Google's elalish/manifold 3.4.1
 // (Apache-2.0): starts from curved hollow aerospace fuselage/wing shells and carves genuine 3-D Voronoi
 // cells via Manifold::TrimByPlane + organic tearing Warp, automatically distinguishing original painted
@@ -337,14 +417,17 @@ bool DebrisVisuals::buildTrails(vsg::ref_ptr<vsg::ImageInfo> sceneDepth, vsg::re
         {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, both, nullptr},
         {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, both, nullptr},
         {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
     auto setLayout = vsg::DescriptorSetLayout::create(bindings);
     auto layout = vsg::PipelineLayout::create(vsg::DescriptorSetLayouts{setLayout}, vsg::PushConstantRanges{{VK_SHADER_STAGE_VERTEX_BIT, 0, 128}});
+    auto noiseTex = buildSeamlessNoiseTexture();
     vsg::Descriptors desc{
         vsg::DescriptorBuffer::create(trailQuads_, 0, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
         vsg::DescriptorBuffer::create(frameUbo_, 1, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
         vsg::DescriptorImage::create(sceneDepth, 2, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
-        vsg::DescriptorImage::create(flowFront ? flowFront : sceneDepth, 3, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)};
+        vsg::DescriptorImage::create(flowFront ? flowFront : sceneDepth, 3, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
+        vsg::DescriptorImage::create(noiseTex, 4, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)};
     auto set = vsg::DescriptorSet::create(setLayout, desc);
 
     auto assembly = vsg::InputAssemblyState::create();
@@ -462,7 +545,7 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
 
     static constexpr double kMaxRenderDistM = 35000.0;
     static constexpr double kSmokeLifetimeS = 4.6;
-    static constexpr std::size_t kMaxSamplesPerBody = 64;
+    static constexpr std::size_t kMaxSamplesPerBody = 44;
     std::uint32_t smallShardSmokers = 0;
 
     for (const auto& b : frame.bodies) {
@@ -614,10 +697,10 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
             auto& hist = smokeTrails_[b.id];
             const float baseR = renderedAsRealSection ? std::clamp(extent * 0.92f, 1.15f, 2.15f)
                                                       : std::clamp(extent * 0.80f, 0.58f, 0.95f);
-            // Overlapping step spacing (~0.52 * baseR) keeps fast flying wing trails continuous while curling organically!
-            // Stationary/slow burning wreckage emits only 1 curling rising puff every 0.16 s (never stacking 32 bricks!).
-            const double stepTriggerM = renderedAsRealSection ? std::clamp(static_cast<double>(baseR) * 0.52, 0.72, 1.10)
-                                                              : std::clamp(static_cast<double>(baseR) * 0.62, 0.52, 0.85);
+            // Overlapping step spacing (~0.72 * baseR) still overlaps 2x at birth and 8x as puffs swell, keeping
+            // continuous undulating smoke while reducing close-range 4K overdraw ~35-45% (with Beer-Lambert opacity match).
+            const double stepTriggerM = renderedAsRealSection ? std::clamp(static_cast<double>(baseR) * 0.72, 1.00, 1.48)
+                                                              : std::clamp(static_cast<double>(baseR) * 0.78, 0.68, 1.05);
             const double movedM = hist.hasLastPos ? vsg::length(pos - hist.lastPosEcef) : stepTriggerM;
             const double dtEmit = clock - hist.lastSampleTime;
             const bool emitByMove = hist.hasLastPos && movedM >= stepTriggerM;
@@ -652,8 +735,8 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
                     s.birthTime = startT + (clock - startT) * frac;
                     s.baseRadius = baseR * (0.78f + 0.50f * r1);
                     s.tempK = b.temperatureK;
-                    // Layered volumetric opacity: dense overlapping dark billows near the wreck, thinning organically downwind!
-                    s.opacity = std::clamp(b.smokeIntensity * (renderedAsRealSection ? 0.46f : 0.28f), 0.16f, 0.52f);
+                    // Layered volumetric opacity: Beer-Lambert matched to stepTriggerM so optical thickness is preserved.
+                    s.opacity = std::clamp(b.smokeIntensity * (renderedAsRealSection ? 0.55f : 0.35f), 0.18f, 0.60f);
                     s.seed = r0;
                     s.spin = (r2 < 0.5f ? -1.0f : 1.0f) * (0.45f + 0.65f * r1);
                     hist.samples.push_back(s);

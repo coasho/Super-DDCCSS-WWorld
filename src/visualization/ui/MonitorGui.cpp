@@ -572,7 +572,7 @@ void MonitorGui::drawMonitor() const {
             controls_->followLaunchedWeapon.store(followWpn, std::memory_order_relaxed);
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("开启后发射导弹时相机平滑过渡并跟随导弹；关闭则保持跟随发射机");
+            ImGui::SetTooltip("开启后，仅当当前正在跟随发射机时才平滑过渡并切至其发射的导弹；跟随其他飞机时保持不动；关闭则始终保持跟随发射机");
         }
         ImGui::EndPopup();
     }

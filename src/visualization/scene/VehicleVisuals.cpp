@@ -471,6 +471,68 @@ public:
         return best;
     }
 
+    /// Detect symmetric X-configured (+/-45 deg) missile fins from outer-span vertices so condensation trails attach
+    /// to all four actual fin tips rather than a synthetic single horizontal wing.
+    VehicleVisuals::Shape::CruciformFins cruciformFins() const {
+        VehicleVisuals::Shape::CruciformFins out;
+        if (!box.valid() || right_.empty()) return out;
+        const double maxY = box.max.y;
+        if (!(maxY > 0.04 && maxY < 2.0)) return out;
+        const double tolY = std::min(0.015, 0.08 * maxY);
+        std::vector<vsg::dvec3> upper, lower;
+        for (const auto& p : right_) {
+            if (p.y < maxY - tolY) continue;
+            if (p.z < -0.02) upper.push_back(p);
+            else if (p.z > 0.02) lower.push_back(p);
+        }
+        if (upper.size() < 2 || lower.size() < 2) return out;
+        auto forwardCluster = [](std::vector<vsg::dvec3>& pts, double& leX, double& teX, double& tipY, double& tipZ) -> bool {
+            std::sort(pts.begin(), pts.end(), [](const vsg::dvec3& a, const vsg::dvec3& b) { return a.x > b.x; });
+            std::size_t end = 1;
+            while (end < pts.size() && (pts[end - 1].x - pts[end].x) <= 0.75) ++end;
+            if (end < 2) return false;
+            leX = pts[0].x;
+            teX = pts[end - 1].x;
+            double maxLocalY = 0.0;
+            for (std::size_t i = 0; i < end; ++i) maxLocalY = std::max(maxLocalY, pts[i].y);
+            double sumY = 0.0, sumZ = 0.0;
+            int cnt = 0;
+            for (std::size_t i = 0; i < end; ++i) {
+                if (pts[i].y >= maxLocalY - 0.006) {
+                    sumY += pts[i].y;
+                    sumZ += pts[i].z;
+                    ++cnt;
+                }
+            }
+            if (cnt == 0) return false;
+            tipY = sumY / cnt;
+            tipZ = sumZ / cnt;
+            return true;
+        };
+        double uLe = 0.0, uTe = 0.0, uY = 0.0, uZ = 0.0;
+        double lLe = 0.0, lTe = 0.0, lY = 0.0, lZ = 0.0;
+        if (!forwardCluster(upper, uLe, uTe, uY, uZ) || !forwardCluster(lower, lLe, lTe, lY, lZ)) return out;
+        if (std::abs(uZ + lZ) > 0.06 || std::abs(uLe - lLe) > 0.15) return out;
+        if (std::abs(uZ) < 0.35 * maxY || std::abs(uZ) > 1.65 * maxY) return out;
+        // Measure cylindrical fuselage radius on the horizontal midplane (away from the +/-45 deg fins).
+        const double xSpan = box.max.x - box.min.x;
+        const double midXLo = box.min.x + 0.2 * xSpan, midXHi = box.max.x - 0.2 * xSpan;
+        const double zBand = std::max(0.012, 0.06 * maxY);
+        double bodyR = 0.0;
+        for (const auto& p : right_) {
+            if (p.x >= midXLo && p.x <= midXHi && std::abs(p.z) <= zBand) bodyR = std::max(bodyR, p.y);
+        }
+        if (!(bodyR > 0.015 && bodyR < 0.85 * maxY)) bodyR = std::clamp(0.03 * std::max(xSpan, 1.0), 0.04, 0.45 * maxY);
+        out.valid = true;
+        out.tipLeX = 0.5 * (uLe + lLe);
+        out.tipChord = std::max(0.5 * ((uLe - uTe) + (lLe - lTe)), 0.04);
+        out.tipY = 0.5 * (uY + lY);
+        out.upperTipZ = uZ;
+        out.lowerTipZ = lZ;
+        out.bodyRadius = bodyR;
+        return out;
+    }
+
     void apply(const vsg::Object& o) override { o.traverse(*this); }
     void apply(const vsg::Transform& t) override {
         const vsg::dmat4 outer = matrix_;
@@ -1338,12 +1400,15 @@ VehicleVisuals::Shape VehicleVisuals::measure(const vsg::ref_ptr<vsg::Node>& mod
         }
         shape.surfaces.push_back(std::move(surface));
     }
+    bool hasWing = false;
     for (const auto& surface : shape.surfaces)
         if (surface.kind == "wing") { // its tip's trailing edge
             const auto& t = surface.sections.back();
             shape.tip = vsg::dvec3(t.x - t.w, t.y, t.z);
+            hasWing = true;
             break;
         }
+    if (!hasWing) shape.cruciformFins = extent.cruciformFins();
     return shape;
 }
 
@@ -1535,6 +1600,7 @@ void VehicleVisuals::setModel(std::size_t index, const std::string& modelPath, c
         piece.jets.clear(), piece.surfaces.clear(), piece.engines.clear(), piece.engineRatings.clear(), piece.engineExhaustK.clear();
         piece.rotors.clear(), piece.rockets.clear();
         piece.stations.clear(), piece.components.clear(), piece.dispensers.clear();
+        piece.cruciformFins = Shape::CruciformFins{};
         piece.valid = false; // (no effect hangs on it: not its aircraft's wing tips' vortices either)
         pieceShapes_[index] = piece;
     }

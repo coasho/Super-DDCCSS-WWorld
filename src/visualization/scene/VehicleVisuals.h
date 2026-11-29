@@ -267,6 +267,17 @@ public:
         std::vector<Dispenser> dispensers;              ///< from the manifest: its chaff and flare dispensers (moved and scaled as the model is)
         vsg::dvec3 lo, hi;              ///< its bounding box (the exhaust flames' meshes left out)
         vsg::dvec3 tip;                 ///< the right wing tip's trailing edge (the widest point, lacking a wing)
+        /// Symmetric X-configured (+/-45 deg) missile fins measured from the loaded mesh when no manifest wing exists.
+        struct CruciformFins {
+            bool valid = false;
+            double tipLeX = 0.0;     ///< fin tip leading edge x in body frame (m, forward)
+            double tipChord = 0.0;   ///< fin tip chord (m)
+            double tipY = 0.0;       ///< fin tip lateral half-span along body +y (m)
+            double upperTipZ = 0.0;  ///< upper fin tip body z (m, negative = up)
+            double lowerTipZ = 0.0;  ///< lower fin tip body z (m, positive = down)
+            double bodyRadius = 0.0; ///< measured cylindrical fuselage radius (m)
+        };
+        CruciformFins cruciformFins;
         bool valid = false;             ///< false for the placeholder and a model that did not load
         /// The furthest the bounding box reaches from the reference point (m; 0 when not valid).
         double reach() const noexcept;

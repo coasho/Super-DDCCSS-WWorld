@@ -56,7 +56,10 @@ public:
     void setAlignWithNose(bool on) noexcept;
     bool alignWithNose() const noexcept { return alignWithNose_; }
     /// Smoothly blend camera eye/focus/up from the current viewpoint onto a newly followed vehicle over `durationS`.
-    void beginVehicleTransition(double durationS = 0.65) noexcept;
+    /// `carryVelocityEcef` advances the starting viewpoint during the blend so fast aircraft -> missile switches
+    /// glide off the moving launcher instead of lagging behind a static world point.
+    void beginVehicleTransition(double durationS = 0.65,
+                                const vsg::dvec3& carryVelocityEcef = vsg::dvec3(0.0, 0.0, 0.0)) noexcept;
     void cancelVehicleTransition() noexcept { transActive_ = false; }
     void setGroundQuery(GroundQuery query) { ground_ = std::move(query); }
 
@@ -209,6 +212,11 @@ private:
     bool transActive_ = false;
     double transElapsed_ = 0.0, transDuration_ = 0.65;
     vsg::dvec3 transFromEye_{}, transFromCenter_{}, transFromUp_{0.0, 0.0, 1.0};
+    vsg::dvec3 transCarryVel_{0.0, 0.0, 0.0};
+    // Saved body-relative view before a death-detach converts azimuth/elevation to frozen world ENU.
+    bool savedBodyViewValid_ = false;
+    double savedBodyAzimuth_ = 3.14159265358979323846, savedBodyElevation_ = 0.244, savedBodyDistance_ = 40.0;
+    bool resetWhileDetached_ = false;
 
     // Mouse state (window pixels; converted to normalised coordinates per event)
     bool leftDown_ = false, middleDown_ = false, rightDown_ = false;
