@@ -972,10 +972,12 @@ void main() {
 void Clouds::update(const vsg::dmat4& view, const vsg::dmat4& projection, const vsg::dvec3& eyeEcef, const vsg::EllipsoidModel& ellipsoid,
                     const vsg::dvec3& toSunEcef, double groundM, double timeS) {
     if (!built_) return;
+    if (!std::isfinite(eyeEcef.x) || !std::isfinite(eyeEcef.y) || !std::isfinite(eyeEcef.z) || vsg::length2(eyeEcef) < 1.0e10) return;
+    const vsg::dvec3 lla = ellipsoid.convertECEFToLatLongAltitude(eyeEcef);
+    if (!std::isfinite(lla.x) || !std::isfinite(lla.y) || !std::isfinite(lla.z)) return;
     seaShown_ = seaBuilt_ && seaVisible_;
     ++frame_;
     const bool wasShown = shown_;
-    const vsg::dvec3 lla = ellipsoid.convertECEFToLatLongAltitude(eyeEcef);
     // the global map's mean cover round the eye (fsim/coverage.glsl lays the world's cover out as the map's clouds lie)
     if (earthMap_ && (std::abs(lla.x - mapAroundAt_.x) * 111000.0 > kAroundMoved ||
                       std::abs(lla.y - mapAroundAt_.y) * 111000.0 * std::cos(vsg::radians(lla.x)) > kAroundMoved)) {
@@ -1110,22 +1112,26 @@ void Clouds::update(const vsg::dmat4& view, const vsg::dmat4& projection, const 
     // the wind carries the weather and the shapes (their velocities, applied to the offsets as CloudsEffect does)
     {
         const double lat = vsg::radians(lla.x), lon = vsg::radians(lla.y);
-        const vsg::dvec3 E(-std::sin(lon), std::cos(lon), 0.0);
-        const vsg::dvec3 N(-std::sin(lat) * std::cos(lon), -std::sin(lat) * std::sin(lon), std::cos(lat));
         const double from = vsg::radians(weather_.windFromDeg), speed = std::max(weather_.windMs, 0.0);
-        const vsg::dvec3 wind = (E * -std::sin(from) + N * -std::cos(from)) * speed; // (towards)
-        const vsg::dvec3 at = eyeEcef + correction;
-        const vsg::dvec2 uv0 = cubeSphereUv(at), uvE = cubeSphereUv(at + E * 1000.0), uvN = cubeSphereUv(at + N * 1000.0);
-        const double we = vsg::dot(wind, E), wn = vsg::dot(wind, N);
-        if (vsg::length(uvE - uv0) < 0.01 && vsg::length(uvN - uv0) < 0.01) // (not across a face's edge)
-            weatherOffset_ -= ((uvE - uv0) * we + (uvN - uv0) * wn) / 1000.0 * kWeatherRepeat * dt;
-        shapeOffset_ -= wind * (kShapeRepeat * dt);
-        detailOffset_ -= wind * (kDetailRepeat * dt);
-        const auto wrap = [](vsg::dvec3& v) { // (whole periods of the textures: invisible)
-            v.x = std::fmod(v.x, 1000.0);
-            v.y = std::fmod(v.y, 1000.0);
-            v.z = std::fmod(v.z, 1000.0);
+        if (speed > 0.0 && dt > 0.0 && std::isfinite(lat) && std::isfinite(lon) && std::isfinite(from) && std::isfinite(speed)) {
+            const vsg::dvec3 E(-std::sin(lon), std::cos(lon), 0.0);
+            const vsg::dvec3 N(-std::sin(lat) * std::cos(lon), -std::sin(lat) * std::sin(lon), std::cos(lat));
+            const vsg::dvec3 wind = (E * -std::sin(from) + N * -std::cos(from)) * speed; // (towards)
+            const vsg::dvec3 at = eyeEcef + correction;
+            const vsg::dvec2 uv0 = cubeSphereUv(at), uvE = cubeSphereUv(at + E * 1000.0), uvN = cubeSphereUv(at + N * 1000.0);
+            const double we = vsg::dot(wind, E), wn = vsg::dot(wind, N);
+            if (vsg::length(uvE - uv0) < 0.01 && vsg::length(uvN - uv0) < 0.01) // (not across a face's edge)
+                weatherOffset_ -= ((uvE - uv0) * we + (uvN - uv0) * wn) / 1000.0 * kWeatherRepeat * dt;
+            shapeOffset_ -= wind * (kShapeRepeat * dt);
+            detailOffset_ -= wind * (kDetailRepeat * dt);
+        }
+        const auto wrap = [](vsg::dvec3& v) { // (whole periods of the textures: invisible; heal any non-finite component)
+            v.x = std::isfinite(v.x) ? std::fmod(v.x, 1000.0) : 0.0;
+            v.y = std::isfinite(v.y) ? std::fmod(v.y, 1000.0) : 0.0;
+            v.z = std::isfinite(v.z) ? std::fmod(v.z, 1000.0) : 0.0;
         };
+        if (!std::isfinite(weatherOffset_.x)) weatherOffset_.x = 0.0;
+        if (!std::isfinite(weatherOffset_.y)) weatherOffset_.y = 0.0;
         wrap(shapeOffset_);
         wrap(detailOffset_);
     }

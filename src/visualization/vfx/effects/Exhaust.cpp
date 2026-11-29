@@ -931,6 +931,23 @@ bool Exhaust::set(std::size_t slot, std::size_t k, double radiusY, double radius
     const double bendMag = std::hypot(bendY, bendZ);
     const double reachOut = std::max(outlineReach, 1.0);
 
+    // Record exact curved downstream flame-tail anchor in body coordinates so Airflow smoke / contrails
+    // hand off smoothly from the fading curved flame tip instead of splitting at the nozzle lip.
+    flames_[i].anchor = SmokeAnchor{};
+    if (shows && !kind.exhaustStack && j.reach > 0.0) {
+        const double sTail = kind.rocket ? 0.72 : (ab > 0.0 ? 0.85 : 0.0);
+        if (sTail > 0.0) {
+            const double xTail = sTail * j.reach;
+            const double bendPow = std::pow(sTail, 1.6);
+            const vsg::dvec3 localTail(xTail, bendY * bendPow, bendZ * bendPow);
+            const vsg::dvec3 bodyTail =
+                nozzleInBody ? ((*nozzleInBody) * localTail) : vsg::dvec3(-xTail, -bendY * bendPow, bendZ * bendPow);
+            const double tailR =
+                j.radius + j.spreadNear * std::min(xTail, j.coreLength) + j.spreadFar * std::max(xTail - j.coreLength, 0.0);
+            flames_[i].anchor = SmokeAnchor{bodyTail, tailR, engine, kind.rocket, true};
+        }
+    }
+
     const auto F = [](double v) { return static_cast<float>(v); };
     // a seed per engine, so two nozzles side by side do not move in step
     const double seed = std::fmod(static_cast<double>(i) * 0.618033988749895, 1.0) * 97.0;
@@ -968,6 +985,22 @@ void Exhaust::setFrame(double seconds, float daylight) {
         frame_->value() = v;
         frame_->dirty();
     }
+}
+
+bool Exhaust::smokeAnchorBody(std::size_t slot, int engine, vsg::dvec3& outBodyPos, double& outTailRadiusM) const noexcept {
+    const std::size_t base = slot * kPerSlot;
+    if (base >= flames_.size()) return false;
+    const std::size_t end = std::min(base + kPerSlot, flames_.size());
+    for (std::size_t idx = base; idx < end; ++idx) {
+        const auto& a = flames_[idx].anchor;
+        if (!a.active) continue;
+        if (engine < 0 || a.engine == engine) {
+            outBodyPos = a.bodyPos;
+            outTailRadiusM = a.tailRadiusM;
+            return true;
+        }
+    }
+    return false;
 }
 
 void Exhaust::commit() {

@@ -254,7 +254,7 @@ float marchOpticalDepth(
     float height = length(position) - bottomRadius;
     fsimCoverage = fsimCoverageAt(position); // fsim
     WeatherSample weather = sampleWeather(uv, height, mipLevel);
-    MediaSample media = sampleMediaCoarse(weather, position, uv);
+    MediaSample media = sampleMedia(weather, position, uv, mipLevel, jitter);
     opticalDepth += media.extinction * stepSize;
     nextDistance += stepSize;
     stepSize *= secondaryStepScale;
@@ -478,27 +478,18 @@ vec4 marchClouds(
       vec3 radiance = sunIrradiance * scattering;
 
       #ifdef GROUND_BOUNCE
-      // Fudge factor for the irradiance from ground. Use cheap analytic bounce when viewing cloud tops from above
-      // or beyond 35 km, reserving the 3-step downward march for close-up cloud undersides (VIS-M12b).
-      if (height < shadowTopHeight && mipLevel < 0.5 && transmittanceIntegral > 0.2) {
-        if (cameraHeight > shadowTopHeight || totalDist > 35000.0) {
-          vec3 gSky;
-          vec3 gSun = getGroundSunSkyIrradiance(position, surfaceNormal, height, fastLight, gSky);
-          vec3 gIrr = gSky + (1.0 - coverage) * gSun;
-          float hFrac = dot(weather.heightFraction, media.weight);
-          radiance += (0.3 * RECIPROCAL_PI * gIrr * exp(-1.5 * hFrac)) * RECIPROCAL_PI4 * groundBounceScale;
-        } else {
-          fsimCoverage = fsimCoverageAt(position); // fsim (the ground march above set its own)
-          vec3 groundRadiance = approximateRadianceFromGround(
-            position,
-            surfaceNormal,
-            height,
-            mipLevel,
-            jitter,
-            fastLight
-          );
-          radiance += groundRadiance * RECIPROCAL_PI4 * groundBounceScale;
-        }
+      // Fudge factor for the irradiance from ground (full volumetric bounce for both top-down and underside views).
+      if (height < shadowTopHeight && mipLevel < 0.5) {
+        fsimCoverage = fsimCoverageAt(position); // fsim (the ground march above set its own)
+        vec3 groundRadiance = approximateRadianceFromGround(
+          position,
+          surfaceNormal,
+          height,
+          mipLevel,
+          jitter,
+          fastLight
+        );
+        radiance += groundRadiance * RECIPROCAL_PI4 * groundBounceScale;
       }
       #endif // GROUND_BOUNCE
 

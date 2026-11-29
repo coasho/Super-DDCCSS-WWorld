@@ -83,6 +83,7 @@ void CameraController::setFreeView(double latitudeDeg, double longitudeDeg, doub
     // (a point asked for keeps its height - one in the air, a detonation's, was put on the terrain under it - until
     // the view is dragged)
     heldAltitude_ = true;
+    hasPreHoldDistance_ = false;
     distance_ = targetDistance_ = std::clamp(distanceM, kMinDistance, kMaxDistance);
     azimuth_ = wrapAngle(azimuthDeg * kDeg);
     elevation_ = std::clamp(elevationDeg * kDeg, kMinElevation, kMaxElevation);
@@ -96,7 +97,24 @@ void CameraController::setChaseOffset(double distanceM, double elevationDeg, dou
     defaultAzimuth_ = azimuth_ = wrapAngle(azimuthDeg * kDeg);
 }
 
-void CameraController::zoom(double factor) noexcept { targetDistance_ = std::clamp(targetDistance_ * factor, minDistance(), kMaxDistance); }
+void CameraController::zoom(double factor) noexcept {
+    hasPreHoldDistance_ = false;
+    targetDistance_ = std::clamp(targetDistance_ * factor, minDistance(), kMaxDistance);
+}
+
+void CameraController::holdAtExplosion(const vsg::dvec3& ecef, double minDistanceM) noexcept {
+    focus_ = ecef;
+    lastTargetPos_ = ecef;
+    heldAltitude_ = true;
+    zoomShare_ = 0.0;
+    if (minDistanceM > 0.0 && targetDistance_ < minDistanceM) {
+        if (!hasPreHoldDistance_) {
+            preHoldDistance_ = targetDistance_;
+            hasPreHoldDistance_ = true;
+        }
+        targetDistance_ = std::clamp(minDistanceM, kMinDistance, kMaxDistance);
+    }
+}
 
 void CameraController::turn(double radians) noexcept { azimuth_ = wrapAngle(azimuth_ + radians); }
 
@@ -114,6 +132,7 @@ void CameraController::resetView() noexcept {
     azimuth_ = defaultAzimuth_;
     elevation_ = detached() ? detachedElevation_ : defaultElevation_;
     distance_ = targetDistance_ = defaultDistance_;
+    hasPreHoldDistance_ = false;
     panRight_ = panUp_ = 0.0;
 }
 
@@ -426,6 +445,7 @@ void CameraController::followZoomTarget(double fromDistance, double toDistance) 
 
 void CameraController::apply(vsg::ScrollWheelEvent& e) {
     if (e.handled) return;
+    hasPreHoldDistance_ = false;
     const double from = targetDistance_;
     targetDistance_ = std::clamp(targetDistance_ * std::pow(kZoomPerNotch, static_cast<double>(e.delta.y)), minDistance(), kMaxDistance);
     zoomTowardsCursor(from, targetDistance_);
@@ -438,6 +458,10 @@ void CameraController::update(const sim::VehicleState* target, double dtSeconds)
     if (target) {
         if (!hadTarget) {
             heldAltitude_ = false;
+            if (hasPreHoldDistance_) {
+                targetDistance_ = std::clamp(preHoldDistance_, minDistance(), kMaxDistance);
+                hasPreHoldDistance_ = false;
+            }
             if (foldedHeadingOnDetach_) {
                 if (mode_ == Mode::Chase) azimuth_ = wrapAngle(azimuth_ - detachedHeading_);
                 foldedHeadingOnDetach_ = false;

@@ -95,6 +95,9 @@ public:
     void setFocus(const vsg::dvec3& ecef) noexcept { focus_ = ecef; }
     /// Hold the detached camera at an exact 3-D ECEF point (preserving altitude, e.g. final moment of a destroyed aircraft).
     void holdAt(const vsg::dvec3& ecef) noexcept { focus_ = ecef; lastTargetPos_ = ecef; heldAltitude_ = true; }
+    /// Freeze the camera at an exact 3-D detonation point and smoothly widen framing distance so the explosion stays visible.
+    /// Restores the prior chase distance automatically once a live vehicle is followed again (unless the user zooms manually).
+    void holdAtExplosion(const vsg::dvec3& ecef, double minDistanceM = 0.0) noexcept;
     /// Smoothly carry a held focus along with dispersing wreckage before coming to rest.
     void driftFocus(const vsg::dvec3& deltaEcef) noexcept {
         if (heldAltitude_) {
@@ -178,6 +181,8 @@ private:
     double shownElevation_ = 0.0;
     double elevation_ = 0.244;                ///< radians above the horizontal (14 deg)
     double distance_ = 40.0, targetDistance_ = 40.0;
+    double preHoldDistance_ = 40.0;
+    bool hasPreHoldDistance_ = false;
     double defaultAzimuth_ = 3.14159265358979323846, defaultElevation_ = 0.244, defaultDistance_ = 40.0;
     double detachedElevation_ = 0.785; ///< 45 deg: looking down at the ground, not across it
     double panRight_ = 0.0, panUp_ = 0.0;     ///< look-at offset in the eye's screen plane, metres

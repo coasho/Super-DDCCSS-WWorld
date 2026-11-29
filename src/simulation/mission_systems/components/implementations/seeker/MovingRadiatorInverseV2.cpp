@@ -2381,39 +2381,50 @@ public:
             const bool useAvx2=movingInvHasAvx2();
             const double* wBase=cr.weights.data();
             const double* pBase=cr.colPrefix.data();
-            for(std::size_t ti=0u;ti<subexposures;++ti) {
-                const std::size_t base=ti*w;
-                double acc=0.0;
-                for(unsigned ci=0u;ci<nActCols;++ci) {
-                    const unsigned col=activeCols[ci];
-                    const unsigned r0=cr.rowBegin[base+col],r1=cr.rowEnd[base+col];
-                    if(r0>=r1)continue;
-                    const unsigned s0=colS0[col],g0=colG0[col],g1=colG1[col],s1=colS1[col];
-                    if(r1<=s0||r0>=s1)continue;
-                    const std::uint32_t off=cr.colOffsets[base+col];
-                    const double* pCol=pBase+off;
-                    // Leading pure-ground [s0, g0) == 1.0 -> O(1) prefix lookup.
-                    const unsigned a0=r0>s0?r0:s0,b0=r1<g0?r1:g0;
-                    if(b0>a0)acc+=pCol[(b0-r0)-1u]-(a0>r0?pCol[(a0-r0)-1u]:0.0);
-                    // Transition band [g0, g1) -> AVX2 dot product.
-                    const unsigned t0=r0>g0?r0:g0,t1=r1<g1?r1:g1;
-                    if(t1>t0) {
-                        const unsigned n=t1-t0;
-                        const double* fCol=fullT+static_cast<std::size_t>(col)*h+t0;
-                        const double* wCol=wBase+off+(t0-r0);
+            const auto runSubRange=[&](std::size_t tiBegin,std::size_t tiEnd) noexcept {
+                for(std::size_t ti=tiBegin;ti<tiEnd;++ti) {
+                    const std::size_t base=ti*w;
+                    double acc=0.0;
+                    for(unsigned ci=0u;ci<nActCols;++ci) {
+                        const unsigned col=activeCols[ci];
+                        const unsigned r0=cr.rowBegin[base+col],r1=cr.rowEnd[base+col];
+                        if(r0>=r1)continue;
+                        const unsigned s0=colS0[col],g0=colG0[col],g1=colG1[col],s1=colS1[col];
+                        if(r1<=s0||r0>=s1)continue;
+                        const std::uint32_t off=cr.colOffsets[base+col];
+                        const double* pCol=pBase+off;
+                        const unsigned a0=r0>s0?r0:s0,b0=r1<g0?r1:g0;
+                        if(b0>a0)acc+=pCol[(b0-r0)-1u]-(a0>r0?pCol[(a0-r0)-1u]:0.0);
+                        const unsigned t0=r0>g0?r0:g0,t1=r1<g1?r1:g1;
+                        if(t1>t0) {
+                            const unsigned n=t1-t0;
+                            const double* fCol=fullT+static_cast<std::size_t>(col)*h+t0;
+                            const double* wCol=wBase+off+(t0-r0);
 #if FSIM_MOVING_INV_HAS_AVX2
-                        if(useAvx2)acc+=dotAvx2FmaV5(fCol,wCol,n);
-                        else
+                            if(useAvx2)acc+=dotAvx2FmaV5(fCol,wCol,n);
+                            else
 #endif
-                        {
-                            for(unsigned i=0u;i<n;++i)acc+=fCol[i]*wCol[i];
+                            {
+                                for(unsigned i=0u;i<n;++i)acc+=fCol[i]*wCol[i];
+                            }
                         }
+                        const unsigned a1=r0>g1?r0:g1,b1=r1<s1?r1:s1;
+                        if(b1>a1)acc+=pCol[(b1-r0)-1u]-(a1>r0?pCol[(a1-r0)-1u]:0.0);
                     }
-                    // Trailing pure-ground [g1, s1) == 1.0 (for rolled/inverted horizon) -> O(1) prefix lookup.
-                    const unsigned a1=r0>g1?r0:g1,b1=r1<s1?r1:s1;
-                    if(b1>a1)acc+=pCol[(b1-r0)-1u]-(a1>r0?pCol[(a1-r0)-1u]:0.0);
+                    sub[ti]=acc;
                 }
-                sub[ti]=acc;
+            };
+            const unsigned gsWorkers=regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()
+                ?std::min<unsigned>(ReticleNestedPoolGuardV1::maxWorkers(maximumPhaseWorkersV5),static_cast<unsigned>(subexposures/32u)):1u;
+            if(gsWorkers>=2u&&phasePoolV5.syncEnvironment()) {
+                const auto gsWork=[&](unsigned worker) noexcept {
+                    const std::size_t ti0=(subexposures*worker)/gsWorkers;
+                    const std::size_t ti1=(subexposures*(worker+1u))/gsWorkers;
+                    runSubRange(ti0,ti1);
+                };
+                phasePoolV5.run(gsWorkers,gsWork);
+            } else {
+                runSubRange(0u,subexposures);
             }
         } else if(sparseMaskReadyV5&&powerOfTwoExposureV5) {
             const std::uint16_t* pixPtr=sparsePixelV5Ptr->data();

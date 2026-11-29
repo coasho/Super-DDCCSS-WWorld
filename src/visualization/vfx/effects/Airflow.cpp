@@ -2,6 +2,7 @@
 
 #include "visualization/scene/Blackbody.h"
 #include "visualization/scene/ShadingRate.h"
+#include "visualization/vfx/effects/Exhaust.h"
 
 #include "foundation/core/Log.h"
 #include "visualization/scene/Frames.h"
@@ -267,16 +268,21 @@ Airflow::Drawn Airflow::drawn(const Sample& s, const cocip::AirAt& air, double n
         // is, its section the ice's own (fallen, spread with it) as far as it outweighs the smoke
         Drawn w;
         double smokeE = s.smokePrimaryE * smoothstep(0.0, kPrimaryShows, age) + s.smokeSecondaryE * smoothstep(0.0, kSecondaryShows, age);
-        if (s.mist) smokeE = s.smokePrimaryE * std::exp(-age / kMistLifeS); // (a fuel mist evaporating)
+        if (s.mist) smokeE = s.smokePrimaryE * smoothstep(0.0, 0.055, age) * std::exp(-age / kMistLifeS); // (a fuel mist streaming & evaporating)
         const double iceE = s.ice.alive ? std::max(cocip::extinctionPerMetre(s.ice), 0.0) * smoothstep(0.0, kCondense, age) : 0.0;
         const double k = smokeE + iceE > 0.0 ? iceE / (smokeE + iceE) : 0.0;
         w.plumeE = smokeE + iceE;
-        // Near the rocket nozzle (age < 0.12 s), expand the visible smoke envelope smoothly from
-        // the narrow plume width up to full CoCiP plume width so smoke streams out of the exhaust
-        // jet rather than ballooning around the rear fuselage.
+        // Expand near-source envelopes smoothly from the physical handoff radius (damaged tank leak
+        // orifice or glowing rocket flame tail) up to full CoCiP plume width so plumes never pop in
+        // as flat-cut cylinders inside the airframe or split away from the curved flame.
         double smokeWidth = s.plume.width, smokeDepth = s.plume.depth;
-        if (!s.fire && !s.mist && age < 0.12) {
-            const double nozzleW = std::min(s.plume.width, std::max(0.18, 5.0 * s.exitRadius));
+        if (s.mist && age < 0.16) {
+            const double leakW = std::min(s.plume.width, 0.14);
+            const double grow = smoothstep(0.0, 0.16, age);
+            smokeWidth = leakW + (s.plume.width - leakW) * grow;
+            smokeDepth = leakW + (s.plume.depth - leakW) * grow;
+        } else if (!s.fire && !s.mist && age < 0.12) {
+            const double nozzleW = std::min(s.plume.width, std::max(0.22, 2.2 * s.exitRadius));
             const double grow = smoothstep(0.0, 0.12, age);
             smokeWidth = nozzleW + (s.plume.width - nozzleW) * grow;
             smokeDepth = nozzleW + (s.plume.depth - nozzleW) * grow;
@@ -388,7 +394,8 @@ void Airflow::ignite(std::size_t slot, const std::string& component, double rate
     if (rateKgS > 0.0 || mistKgS > 0.0) fires_.push_back(Fire{slot, component, rateKgS, now, std::max(mistKgS, 0.0)});
 }
 
-void Airflow::smokeFrom(std::size_t i, const sim::VehicleState& st, const VehicleVisuals::Shape& shape, const cocip::AirAt& air, double now) {
+void Airflow::smokeFrom(std::size_t i, const sim::VehicleState& st, const VehicleVisuals::Shape& shape, const Exhaust* exhaust,
+                        const cocip::AirAt& air, double now) {
     // the motor (the first the manifest names): its thrust, its nozzle's exit where the model's node has it
     const int engine = shape.rockets.begin()->first;
     const auto& rocket = shape.rockets.begin()->second;
@@ -407,9 +414,18 @@ void Airflow::smokeFrom(std::size_t i, const sim::VehicleState& st, const Vehicl
     Source* src = source(static_cast<int>(i), burning);
     if (!src) return;
     src->used = true;
-    // Anchor smoke cleanly aft of the nozzle exit lip so it emerges from the exhaust jet rather than mid-fuselage.
+    // Anchor missile white smoke right at the curved downstream tail of the glowing rocket flame so the flame
+    // transitions seamlessly into cooling exhaust smoke along the same curved centerline (no nozzle-lip V-split).
     const double aftOffset = std::max(0.25, 2.5 * rocket.exitDiameterM);
-    const vsg::dvec3 at = bodyToEcef(st) * (exit + jetDir * aftOffset);
+    vsg::dvec3 bodyAt = exit + jetDir * aftOffset;
+    double handoffRadius = 0.5 * rocket.exitDiameterM;
+    vsg::dvec3 anchorBody(0.0, 0.0, 0.0);
+    double anchorRadius = 0.0;
+    if (burning && exhaust && exhaust->smokeAnchorBody(i, engine, anchorBody, anchorRadius)) {
+        bodyAt = anchorBody;
+        handoffRadius = std::max(handoffRadius, anchorRadius);
+    }
+    const vsg::dvec3 at = bodyToEcef(st) * bodyAt;
     vsg::dvec3 curDir = bodyAxisEcef(st, 0);
     if (!src->samples.empty()) {
         const vsg::dvec3 step = at - src->samples.back().at;
@@ -436,6 +452,7 @@ void Airflow::smokeFrom(std::size_t i, const sim::VehicleState& st, const Vehicl
         const Smoke m{rocket.smoke, thrust, V, 0.5 * rocket.exitDiameterM, std::isfinite(burnt) ? std::max(burnt, 0.0) : 0.0};
         const cocip::Shear shear{kShear, kShear * 2.0 / 3.14159265358979323846};
         Sample s = laySmoke(m, altitude, shear, air, at, now);
+        s.exitRadius = std::max(s.exitRadius, handoffRadius);
         s.flown = src->samples.empty() ? 0.0 : src->samples.back().flown + vsg::length(at - src->samples.back().at);
         if (src->samples.empty()) src->phase = static_cast<double>(i % 7) * 0.9;
         s.gapBefore = !src->forming;
@@ -625,7 +642,7 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
         const auto& st = states[i];
         const auto& shape = visuals.shape(i);
         if (!shape.rockets.empty()) {
-            smokeFrom(i, st, shape, air, now);
+            smokeFrom(i, st, shape, visuals.exhaustData(), air, now);
             continue;
         }
         if (shape.jets.empty()) continue;
@@ -637,10 +654,17 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
             for (const auto& pe : tactical->propulsion)
                 if (pe.slot == static_cast<std::uint32_t>(i)) { propExt = &pe; break; }
         }
+        const Exhaust* exhaustPtr = visuals.exhaustData();
         vsg::dvec3 mid(0.0, 0.0, 0.0);
         double lo = 1e9, hi = -1e9, radius = 0.0, thrust = 0.0;
         for (const auto& jet : shape.jets) {
-            mid += jet.exit + jet.direction * 0.5;
+            vsg::dvec3 anchorBody(0.0, 0.0, 0.0);
+            double anchorR = 0.0;
+            if (exhaustPtr && exhaustPtr->smokeAnchorBody(i, jet.engine, anchorBody, anchorR)) {
+                mid += anchorBody;
+            } else {
+                mid += jet.exit + jet.direction * 0.5;
+            }
             lo = std::min(lo, jet.exit.y);
             hi = std::max(hi, jet.exit.y);
             radius = std::max(radius, jet.radius);
@@ -733,7 +757,10 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
             if (!misting) mist->forming = false;
             else {
                 const auto& st = states[i];
-                const vsg::dvec3 at = bodyToEcef(st) * part->at;
+                // Release leaking fuel mist from the aft-ventral boundary of the punctured component
+                // rather than from inside the mid-fuselage spine so it trails cleanly past the airframe.
+                const vsg::dvec3 leakBody = part->at + vsg::dvec3(-part->half.x, 0.0, part->half.z);
+                const vsg::dvec3 at = bodyToEcef(st) * leakBody;
                 const double V = airspeed, altitude = finite(st.altitudeMslM);
                 const double movedM = mist->samples.empty() ? 1e9 : vsg::length(at - mist->samples.back().at);
                 if (!mist->forming || (now - mist->lastCommit >= kInterval && movedM >= 1.5)) {

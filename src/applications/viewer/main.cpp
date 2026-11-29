@@ -1319,6 +1319,13 @@ int main(int argc, char** argv) {
     // --- Source state shared by both modes -----------------------------------------
     world::Interpolator interpolator(slots);
     if (!runner && !replay) interpolator.setAutoPace(true);
+    struct RecentDetonation {
+        std::uint32_t slot = 0;
+        double simTime = 0.0;
+        vsg::dvec3 posEcef{0.0, 0.0, 0.0};
+        double amountKg = 0.0;
+    };
+    std::vector<RecentDetonation> recentDetonations;
     // An engagement's event as it is drawn - a replay's from its recording, a live world's from its segment's ring:
     // a detonation's and a spill's fireball, a fire burning on from its component, a section that left hidden on its
     // aircraft (its piece flies in a slot of its own)
@@ -1337,10 +1344,15 @@ int main(int argc, char** argv) {
         }
         if (flow) flow->add(e, *ellipsoid);
         if (e.kind == static_cast<std::uint8_t>(ipc::EngagementKind::Detonation) && e.amountKg > 0.0) {
+            const vsg::dvec3 detPos(e.positionEcef[0], e.positionEcef[1], e.positionEcef[2]);
             combatParticles.addDetonationShockwave(
-                vsg::dvec3(e.positionEcef[0], e.positionEcef[1], e.positionEcef[2]),
+                detPos,
                 vsg::dvec3(e.velocityEcef[0], e.velocityEcef[1], e.velocityEcef[2]),
                 e.amountKg, e.simTime);
+            if (std::isfinite(detPos.x) && std::isfinite(detPos.y) && std::isfinite(detPos.z) && vsg::length2(detPos) > 1e10) {
+                recentDetonations.push_back(RecentDetonation{e.slot, e.simTime, detPos, e.amountKg});
+                if (recentDetonations.size() > 16) recentDetonations.erase(recentDetonations.begin());
+            }
         }
         // (Flow's flame and near smoke burn there; the trail is the far smoke)
         if (e.kind == static_cast<std::uint8_t>(ipc::EngagementKind::Fire))
@@ -1350,6 +1362,7 @@ int main(int argc, char** argv) {
     };
     const auto forgetEvents = [&] {
         airflow.clearFires(), visuals.clearSections(), visuals.clearDestruction(), debris.clear(), combatParticles.clear();
+        recentDetonations.clear();
         if (flow) flow->clear();
     };
     std::vector<ipc::EngagementEvent> liveEvents;
@@ -1475,6 +1488,10 @@ int main(int argc, char** argv) {
     bool cameraHeldAfterDeath = false;
     bool deathGlideActive = false;
     bool deathGlideSawDebris = false;
+    bool lastFollowedWasRocket = false;
+    bool explosionHoldPending = false;
+    int explosionHoldSlot = -1;
+    double explosionHoldClockS = 0.0;
     std::uint32_t lastFollowedVehicleId = 0;
     vsg::dvec3 lastLiveVelEcef(0.0, 0.0, 0.0);
     double deathClockS = 0.0;
@@ -1529,9 +1546,12 @@ int main(int argc, char** argv) {
                 cameraHeldAfterDeath = false;
                 deathGlideActive = false;
                 deathGlideSawDebris = false;
+                lastFollowedWasRocket = false;
+                explosionHoldPending = false;
                 lastFollowedVehicleId = 0;
                 debris.clear();
                 combatParticles.clear();
+                recentDetonations.clear();
                 meta.assign(slots, ui::MonitorGui::VehicleMeta{});
                 for (auto& m : meta) m.alive = false;
                 for (std::size_t i = 0; i < slots; ++i) { visuals.setVisible(i, false); trails.setEnabled(i, false); }
@@ -1547,9 +1567,12 @@ int main(int argc, char** argv) {
                 cameraHeldAfterDeath = false;
                 deathGlideActive = false;
                 deathGlideSawDebris = false;
+                lastFollowedWasRocket = false;
+                explosionHoldPending = false;
                 lastFollowedVehicleId = 0;
                 debris.clear();
                 combatParticles.clear();
+                recentDetonations.clear();
                 meta.assign(slots, ui::MonitorGui::VehicleMeta{});
                 for (auto& m : meta) m.alive = false;
                 for (std::size_t i = 0; i < slots; ++i) { visuals.setVisible(i, false); trails.setEnabled(i, false); }
@@ -1651,6 +1674,10 @@ int main(int argc, char** argv) {
                     visuals.clearDestruction();
                     debris.clear();
                     combatParticles.clear();
+                    recentDetonations.clear();
+                    explosionHoldPending = false;
+                    lastFollowedWasRocket = false;
+                    std::fill(hasLastLivePos.begin(), hasLastLivePos.end(), 0);
                     cameraPreview->detach();
                     batch = nullptr;
                     std::fill(alive.begin(), alive.end(), 0);
@@ -1761,6 +1788,13 @@ int main(int argc, char** argv) {
                     for (std::size_t i = 0; i < mirrored.states.size() && i < mirror.status().size(); ++i) {
                         mirrored.states[i] = drawnState(mirrored.states[i], mirror.status()[i].derived);
                         fuelFlowOf(i, mirror.status()[i].derived);
+                        if (i < alive.size() && alive[i]) {
+                            const auto& p = mirrored.states[i].positionEcef;
+                            if (std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2])) {
+                                lastLivePosEcef[i] = vsg::dvec3(p[0], p[1], p[2]);
+                                hasLastLivePos[i] = 1;
+                            }
+                        }
                     }
                     // the engagement's events since the last look: its detonations, its fires, what broke off
                     liveEvents.clear();
@@ -1799,6 +1833,10 @@ int main(int argc, char** argv) {
                     visuals.clearDestruction();
                     debris.clear();
                     combatParticles.clear();
+                    recentDetonations.clear();
+                    explosionHoldPending = false;
+                    lastFollowedWasRocket = false;
+                    std::fill(hasLastLivePos.begin(), hasLastLivePos.end(), 0);
                     cameraPreview->detach();
                     batch = nullptr;
                     std::fill(alive.begin(), alive.end(), 0);
@@ -1925,26 +1963,105 @@ int main(int argc, char** argv) {
         if (controls->cameraReset.exchange(false)) camera->resetView();
         const sim::VehicleState* target = (batch && anyAlive && selected >= 0)
             ? &(opt.interpolate ? interpolator.states() : batch->states)[static_cast<std::size_t>(selected)] : nullptr;
+        bool targetPosePending = false;
+        if (target) {
+            const double* p = target->positionEcef;
+            if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) ||
+                (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) < 1.0e10) {
+                target = nullptr;
+                targetPosePending = true;
+            }
+        }
         if (controls->focusJumpRequested.exchange(false, std::memory_order_relaxed) && target &&
             camMode == world::CameraController::Mode::Free) {
             camera->holdAt(vsg::dvec3(target->positionEcef[0], target->positionEcef[1], target->positionEcef[2]));
         }
+        const auto findRecentDetonation = [&](int slot, double clockS, const vsg::dvec3* refPos) -> const RecentDetonation* {
+            for (auto it = recentDetonations.rbegin(); it != recentDetonations.rend(); ++it) {
+                if (slot >= 0 && it->slot == static_cast<std::uint32_t>(slot) && std::abs(it->simTime - clockS) <= 2.5)
+                    return &(*it);
+            }
+            if (refPos) {
+                const RecentDetonation* best = nullptr;
+                double bestD2 = 800.0 * 800.0;
+                for (auto it = recentDetonations.rbegin(); it != recentDetonations.rend(); ++it) {
+                    if (std::abs(it->simTime - clockS) > 2.5) continue;
+                    const double d2 = vsg::length2(it->posEcef - *refPos);
+                    if (d2 <= bestD2) {
+                        bestD2 = d2;
+                        best = &(*it);
+                    }
+                }
+                return best;
+            }
+            return nullptr;
+        };
+        const auto explosionFrameDistanceM = [](double amountKg) {
+            return std::clamp(80.0 + 4.5 * std::sqrt(std::max(amountKg, 1.0)), 90.0, 130.0);
+        };
         if (target) {
             cameraHeldAfterDeath = false;
             deathGlideActive = false;
             deathGlideSawDebris = false;
+            explosionHoldPending = false;
+            lastFollowedWasRocket = (selected >= 0 && !visuals.shape(static_cast<std::size_t>(selected)).rockets.empty());
+            if (selected >= 0 && static_cast<std::size_t>(selected) < slots) {
+                const vsg::dvec3 tp(target->positionEcef[0], target->positionEcef[1], target->positionEcef[2]);
+                if (std::isfinite(tp.x) && std::isfinite(tp.y) && std::isfinite(tp.z)) {
+                    lastLivePosEcef[static_cast<std::size_t>(selected)] = tp;
+                    hasLastLivePos[static_cast<std::size_t>(selected)] = 1;
+                }
+            }
             const double* R = target->rotationBodyToEcef;
             const double* vb = target->velocityBodyMs;
             lastLiveVelEcef = vsg::dvec3(
                 R[0] * vb[0] + R[1] * vb[1] + R[2] * vb[2],
                 R[3] * vb[0] + R[4] * vb[1] + R[5] * vb[2],
                 R[6] * vb[0] + R[7] * vb[1] + R[8] * vb[2]);
+        } else if (targetPosePending) {
+            // Newly spawned vehicle slot has not published its first valid ECEF pose yet; hold camera cleanly until next frame.
+            deathGlideActive = false;
+            explosionHoldPending = false;
         } else if (camera->hasTarget()) {
             cameraHeldAfterDeath = true;
-            deathGlideActive = (lastFollowedVehicleId != 0);
             deathGlideSawDebris = false;
             deathClockS = debrisClock;
             lastGlideClockS = debrisClock;
+            const vsg::dvec3* refPos = (lastSelectedSlot >= 0 && static_cast<std::size_t>(lastSelectedSlot) < slots &&
+                                        hasLastLivePos[static_cast<std::size_t>(lastSelectedSlot)])
+                                           ? &lastLivePosEcef[static_cast<std::size_t>(lastSelectedSlot)]
+                                           : nullptr;
+            const RecentDetonation* det = findRecentDetonation(lastSelectedSlot, debrisClock, refPos);
+            if (lastFollowedWasRocket || (det != nullptr && lastSelectedSlot >= 0 && det->slot == static_cast<std::uint32_t>(lastSelectedSlot))) {
+                // Missile/ordnance detonation: freeze immediately at the exact explosion point with zero forward overshoot
+                // and smoothly widen chase distance so the entire fireball and struck target stay framed.
+                deathGlideActive = false;
+                if (det != nullptr) {
+                    camera->holdAtExplosion(det->posEcef, explosionFrameDistanceM(det->amountKg));
+                    explosionHoldPending = false;
+                } else {
+                    camera->holdAtExplosion(refPos ? *refPos : camera->focus(), 95.0);
+                    explosionHoldPending = true;
+                    explosionHoldSlot = lastSelectedSlot;
+                    explosionHoldClockS = debrisClock;
+                }
+            } else {
+                deathGlideActive = (lastFollowedVehicleId != 0);
+                explosionHoldPending = false;
+            }
+        } else if (explosionHoldPending) {
+            if (std::abs(debrisClock - explosionHoldClockS) > 0.6) {
+                explosionHoldPending = false;
+            } else {
+                const vsg::dvec3* refPos = (explosionHoldSlot >= 0 && static_cast<std::size_t>(explosionHoldSlot) < slots &&
+                                            hasLastLivePos[static_cast<std::size_t>(explosionHoldSlot)])
+                                               ? &lastLivePosEcef[static_cast<std::size_t>(explosionHoldSlot)]
+                                               : nullptr;
+                if (const RecentDetonation* det = findRecentDetonation(explosionHoldSlot, debrisClock, refPos)) {
+                    camera->holdAtExplosion(det->posEcef, explosionFrameDistanceM(det->amountKg));
+                    explosionHoldPending = false;
+                }
+            }
         } else if (!cameraHeldAfterDeath) {
             const int holdSlot = (lastSelectedSlot >= 0 && static_cast<std::size_t>(lastSelectedSlot) < slots &&
                                   hasLastLivePos[static_cast<std::size_t>(lastSelectedSlot)])

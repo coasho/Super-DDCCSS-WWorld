@@ -99,6 +99,11 @@ public:
     static double running(double n2Percent);
 
 
+    /// Latest computed curved flame-tail handoff anchor for slot `slot`, logical engine `engine`
+    /// in body coordinates (+X forward, +Y right, +Z down). Returns false when the engine is unlit
+    /// or has no glowing plume reach.
+    bool smokeAnchorBody(std::size_t slot, int engine, vsg::dvec3& outBodyPos, double& outTailRadiusM) const noexcept;
+
     /// Its numbers for the GPU: kRows vec4s per engine (slot * kPerSlot + k), the blackbody table, the frame
     /// (time, daylight, exposure); and the march that reads them (GLSL, at bindings 11, 12 and 13): marchFlame().
     static constexpr std::uint32_t kRows = 10;
@@ -108,8 +113,16 @@ public:
     static const char* marchSource();
 
 private:
+    struct SmokeAnchor {
+        vsg::dvec3 bodyPos{0.0, 0.0, 0.0};
+        double tailRadiusM = 0.0;
+        int engine = -1;
+        bool rocket = false;
+        bool active = false;
+    };
     struct Flame {
         vsg::ref_ptr<vsg::Group> node;
+        SmokeAnchor anchor;
     };
     std::vector<Flame> flames_; ///< slot * kPerSlot + k
     vsg::ref_ptr<vsg::vec4Array> rows_;   ///< ten per flame: its jet

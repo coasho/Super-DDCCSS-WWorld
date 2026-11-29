@@ -271,7 +271,8 @@ private:
     double fireHandOver_ = 0.0;              ///< the components on fire, each its own trail (source kFireKey + index)
     static constexpr int kFireKey = 1 << 20;
     /// A missile's slot: its motor's smoke laid while it burns (update's, for a vehicle whose model names a rocket).
-    void smokeFrom(std::size_t slot, const sim::VehicleState& state, const VehicleVisuals::Shape& shape, const cocip::AirAt& air, double now);
+    void smokeFrom(std::size_t slot, const sim::VehicleState& state, const VehicleVisuals::Shape& shape, const Exhaust* exhaust,
+                   const cocip::AirAt& air, double now);
 
     vsg::ref_ptr<vsg::Group> root_;
     vsg::ref_ptr<vsg::Switch> switch_;
