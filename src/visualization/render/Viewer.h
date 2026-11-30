@@ -68,8 +68,14 @@ public:
     bool coarseShading() const { return coarseShading_; }
     /// The render pass over the scene (one sample, nothing cleared): what is drawn there is made for it.
     vsg::ref_ptr<vsg::RenderPass> overPass();
-    /// An ImGui overlay made for that pass (setScene's imguiOverlay when there is an overScene).
+    /// The final native-resolution colour-only pass for crisp ImGui overlays after optional 3-D scene upscaling.
+    vsg::ref_ptr<vsg::RenderPass> uiPass();
+    /// An ImGui overlay made for the native-resolution UI pass.
     vsg::ref_ptr<vsgImGui::RenderImGui> createImGui();
+    /// Set dynamic internal 3-D render extent (clamped to swapchain extent; {0,0} or >= swapchain uses native fullscreen).
+    void setRenderExtent(VkExtent2D extent) noexcept;
+    /// Currently active 3-D render extent (equals swapchain extent at native 4K or when blitting is unavailable).
+    VkExtent2D renderExtent() const noexcept;
 
     /// Also draw `subgraph` (the vehicles) with the scene's camera before the
     /// frame's render pass, into a depth image of its own at the window's size
@@ -135,6 +141,7 @@ public:
 
 private:
     vsg::ref_ptr<vsg::Node> depthPrepass(vsg::ref_ptr<vsg::ProjectionMatrix> projection);
+    VkExtent2D resolveActiveRenderExtent(VkExtent2D swapExtent) const noexcept;
     void selectOverFramebuffer();
 
     ViewerSettings settings_;
@@ -158,9 +165,16 @@ private:
     vsg::ref_ptr<vsg::ImageInfo> sceneDepth_;
     bool sceneDepthCopied_ = false;
     bool coarseShading_ = false;
+    bool blitSupported_ = false;
+    VkExtent2D requestedRenderExtent_{0u, 0u};
+    VkExtent2D activeRenderExtent_{0u, 0u};
+    vsg::ref_ptr<vsg::RenderGraph> renderGraph_;
     vsg::ref_ptr<vsg::RenderPass> overPass_;
     vsg::ref_ptr<vsg::RenderGraph> overGraph_;
     std::vector<vsg::ref_ptr<vsg::Framebuffer>> overFramebuffers_;
+    vsg::ref_ptr<vsg::RenderPass> uiPass_;
+    vsg::ref_ptr<vsg::RenderGraph> uiGraph_;
+    std::vector<vsg::ref_ptr<vsg::Framebuffer>> uiFramebuffers_;
     std::vector<vsg::ref_ptr<vsg::ImageView>> overViews_; ///< what they were made for: the swapchain's views, then the depth's
     VkExtent2D overExtent_{};
 

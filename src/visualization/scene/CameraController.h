@@ -119,6 +119,12 @@ public:
     bool hasTarget() const noexcept { return hasTarget_; }
     const vsg::dvec3& focus() const noexcept { return focus_; }
 
+    /// Set the physical window input extent (pixels) used to normalise mouse events when 3-D render resolution differs from swapchain extent.
+    void setInputViewport(std::uint32_t width, std::uint32_t height) noexcept {
+        inputWidth_ = width;
+        inputHeight_ = height;
+    }
+
     /// Per-frame update. `target` is the followed vehicle's latest state, or
     /// null when there is none (the camera then orbits its focus point).
     void update(const sim::VehicleState* target, double dtSeconds);
@@ -231,6 +237,7 @@ private:
     double zoomShare_ = 0.0; ///< 0 = no target
 
     int lastX_ = 0, lastY_ = 0;
+    std::uint32_t inputWidth_ = 0, inputHeight_ = 0;
     // Last frame's view vectors, for screen-plane operations.
     vsg::dvec3 viewRight_{1.0, 0.0, 0.0}, viewForward_{0.0, 1.0, 0.0}, viewUp_{0.0, 0.0, 1.0};
 };

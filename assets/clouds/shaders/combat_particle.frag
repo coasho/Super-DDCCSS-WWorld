@@ -97,8 +97,8 @@ void main() {
     float r2 = dot(v_uv, v_uv);
     if (r2 >= 1.0) discard;
 
-    vec2 screenUv = gl_FragCoord.xy * frame.projDepth.zw;
-    float sceneZ = texture(sceneDepthTex, screenUv).r;
+    ivec2 sdSize = max(textureSize(sceneDepthTex, 0) - 1, ivec2(0));
+    float sceneZ = texelFetch(sceneDepthTex, clamp(ivec2(gl_FragCoord.xy), ivec2(0), sdSize), 0).r;
     float fragDist = linearDepth(gl_FragCoord.z);
     float sceneDist = (sceneZ > 1e-7) ? linearDepth(sceneZ) : 1.0e8;
     float depthDiff = sceneDist - fragDist;

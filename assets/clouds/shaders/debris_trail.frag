@@ -73,8 +73,8 @@ float flowInterleaveFactor(bool isFrontPass, float fragDist) {
 }
 
 float sceneSoftFade(bool isFoamWake, bool isScorch, float softRangeM, out float fragDist) {
-    vec2 screenUv = gl_FragCoord.xy * frame.projDepth.zw;
-    float sceneZ = texture(sceneDepthTex, screenUv).r;
+    ivec2 sdSize = max(textureSize(sceneDepthTex, 0) - 1, ivec2(0));
+    float sceneZ = texelFetch(sceneDepthTex, clamp(ivec2(gl_FragCoord.xy), ivec2(0), sdSize), 0).r;
     fragDist = linearDepth(gl_FragCoord.z);
     float sceneDist = (sceneZ > 1e-7) ? linearDepth(sceneZ) : 1.0e8;
     float depthDiff = sceneDist - fragDist;

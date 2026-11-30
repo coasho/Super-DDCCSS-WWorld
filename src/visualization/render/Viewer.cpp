@@ -67,8 +67,8 @@ bool Viewer::create(const ViewerSettings& settings) {
     // scene (setScene's overScene) to test against
     traits->vulkanVersion = VK_API_VERSION_1_2;
     traits->depthImageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    // and the swapchain's images copied from (the scene's colour for that pass; screenshots)
-    traits->swapchainPreferences.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    // and the swapchain's images copied from (the scene's colour for that pass; screenshots) and blitted to (dynamic 3-D render resolution upscale)
+    traits->swapchainPreferences.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     // Vsync (FIFO) paces the loop for free; a frame cap needs a non-blocking present.
     if (settings_.maxFps > 0.0) traits->swapchainPreferences.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
 
@@ -107,11 +107,12 @@ namespace {
 // handed on to that pass and the copy keeps what it had (made once, so it is always a texture to bind).
 class CopySceneColour : public vsg::Inherit<vsg::Command, CopySceneColour> {
 public:
-    CopySceneColour(vsg::ref_ptr<vsg::Window> w, vsg::ref_ptr<vsg::Image> t, const bool* w2) :
-        window(w), target(std::move(t)), wanted(w2) {}
+    CopySceneColour(vsg::ref_ptr<vsg::Window> w, vsg::ref_ptr<vsg::Image> t, const bool* w2, const VkExtent2D* activeExt) :
+        window(w), target(std::move(t)), wanted(w2), activeExtent(activeExt) {}
     vsg::observer_ptr<vsg::Window> window;
     vsg::ref_ptr<vsg::Image> target;
     const bool* wanted;
+    const VkExtent2D* activeExtent;
     mutable bool made = false;
 
     void compile(vsg::Context& context) override { target->compile(context); }
@@ -143,7 +144,10 @@ public:
             barrier(copy, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)};
         vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, before);
-        const VkExtent2D extent = w->extent2D();
+        const VkExtent2D swap = w->extent2D();
+        const VkExtent2D extent = (activeExtent && activeExtent->width > 0 && activeExtent->height > 0)
+                                      ? VkExtent2D{std::min(activeExtent->width, swap.width), std::min(activeExtent->height, swap.height)}
+                                      : swap;
         VkImageCopy region{};
         region.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.dstSubresource = region.srcSubresource;
@@ -163,11 +167,12 @@ public:
 // betweenPass/overPass (for offscreen volumetric raymarching and depth-aware bilateral upsampling).
 class CopySceneDepth : public vsg::Inherit<vsg::Command, CopySceneDepth> {
 public:
-    CopySceneDepth(vsg::ref_ptr<vsg::Window> w, vsg::ref_ptr<vsg::Image> t, const bool* w2) :
-        window(w), target(std::move(t)), wanted(w2) {}
+    CopySceneDepth(vsg::ref_ptr<vsg::Window> w, vsg::ref_ptr<vsg::Image> t, const bool* w2, const VkExtent2D* activeExt) :
+        window(w), target(std::move(t)), wanted(w2), activeExtent(activeExt) {}
     vsg::observer_ptr<vsg::Window> window;
     vsg::ref_ptr<vsg::Image> target;
     const bool* wanted;
+    const VkExtent2D* activeExtent;
     mutable bool made = false;
 
     void compile(vsg::Context& context) override { target->compile(context); }
@@ -193,7 +198,10 @@ public:
         vkCmdPipelineBarrier(commandBuffer,
                              VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, before);
-        const VkExtent2D extent = w->extent2D();
+        const VkExtent2D swap = w->extent2D();
+        const VkExtent2D extent = (activeExtent && activeExtent->width > 0 && activeExtent->height > 0)
+                                      ? VkExtent2D{std::min(activeExtent->width, swap.width), std::min(activeExtent->height, swap.height)}
+                                      : swap;
         VkImageCopy region{};
         region.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
         region.dstSubresource = region.srcSubresource;
@@ -212,6 +220,94 @@ public:
     }
 };
 
+// Smoothly bilinear-upscale the rendered 3-D top-left subregion [0..activeExtent] to full swapchain [0..swapExtent]
+// via `staging` (sceneCopy_, distinct VkImage so there is zero self-blit overlap) right before native-res ImGui draws.
+// Strictly a 0.000 ms no-op when activeExtent == swapExtent (native 4K).
+class UpscaleSceneToSwapchain : public vsg::Inherit<vsg::Command, UpscaleSceneToSwapchain> {
+public:
+    UpscaleSceneToSwapchain(vsg::ref_ptr<vsg::Window> w, vsg::ref_ptr<vsg::Image> stagingImg,
+                            const VkExtent2D* activeExt, const bool* blitOk, bool hasUi) :
+        window(w), staging(std::move(stagingImg)), activeExtent(activeExt), blitSupported(blitOk), hasUiPass(hasUi) {}
+    vsg::observer_ptr<vsg::Window> window;
+    vsg::ref_ptr<vsg::Image> staging;
+    const VkExtent2D* activeExtent;
+    const bool* blitSupported;
+    bool hasUiPass = true;
+
+    void record(vsg::CommandBuffer& commandBuffer) const override {
+        auto w = window.ref_ptr();
+        if (!w) return;
+        const std::size_t index = w->imageIndex();
+        if (index >= w->numFrames()) return;
+        const VkImage swapImg = w->imageView(index)->image->vk(commandBuffer.deviceID);
+        const VkExtent2D swap = w->extent2D();
+        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        const auto barrier = [&](VkImage image, VkAccessFlags from, VkAccessFlags to, VkImageLayout a, VkImageLayout b) {
+            return VkImageMemoryBarrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, from, to, a, b,
+                                        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, image, range};
+        };
+
+        const std::uint32_t srcW = (activeExtent && activeExtent->width > 0) ? std::min(activeExtent->width, swap.width) : swap.width;
+        const std::uint32_t srcH = (activeExtent && activeExtent->height > 0) ? std::min(activeExtent->height, swap.height) : swap.height;
+        const bool needUpscale = blitSupported && *blitSupported && staging && srcW > 0 && srcH > 0 &&
+                                 (srcW < swap.width || srcH < swap.height) &&
+                                 srcW <= staging->extent.width && srcH <= staging->extent.height;
+
+        if (!needUpscale) {
+            if (!hasUiPass) {
+                const VkImageMemoryBarrier toPresent = barrier(swapImg, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0,
+                                                               VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+                vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                     VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &toPresent);
+            }
+            return;
+        }
+
+        const VkImage stageImg = staging->vk(commandBuffer.deviceID);
+        const VkImageMemoryBarrier step1[2] = {
+            barrier(swapImg, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
+            barrier(stageImg, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)};
+        vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, step1);
+
+        VkImageCopy copyReg{};
+        copyReg.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copyReg.dstSubresource = copyReg.srcSubresource;
+        copyReg.extent = VkExtent3D{srcW, srcH, 1};
+        vkCmdCopyImage(commandBuffer, swapImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, stageImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copyReg);
+
+        const VkImageMemoryBarrier step2[2] = {
+            barrier(stageImg, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
+            barrier(swapImg, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)};
+        vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, step2);
+
+        VkImageBlit blit{};
+        blit.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.srcOffsets[0] = VkOffset3D{0, 0, 0};
+        blit.srcOffsets[1] = VkOffset3D{static_cast<std::int32_t>(srcW), static_cast<std::int32_t>(srcH), 1};
+        blit.dstSubresource = blit.srcSubresource;
+        blit.dstOffsets[0] = VkOffset3D{0, 0, 0};
+        blit.dstOffsets[1] = VkOffset3D{static_cast<std::int32_t>(swap.width), static_cast<std::int32_t>(swap.height), 1};
+        vkCmdBlitImage(commandBuffer, stageImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       1, &blit, VK_FILTER_LINEAR);
+
+        const VkImageLayout dstLayout = hasUiPass ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        const VkAccessFlags dstAccess = hasUiPass ? (VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT) : 0;
+        const VkPipelineStageFlags dstStage = hasUiPass
+            ? (VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT)
+            : (VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        const VkImageMemoryBarrier step3[2] = {
+            barrier(swapImg, VK_ACCESS_TRANSFER_WRITE_BIT, dstAccess, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dstLayout),
+            barrier(stageImg, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)};
+        vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, dstStage, 0, 0, nullptr, 0, nullptr, 2, step3);
+    }
+};
+
 } // namespace
 
 vsg::ref_ptr<vsg::ImageInfo> Viewer::sceneColour() {
@@ -227,7 +323,7 @@ vsg::ref_ptr<vsg::ImageInfo> Viewer::sceneColour() {
     sceneCopy_->arrayLayers = 1;
     sceneCopy_->samples = VK_SAMPLE_COUNT_1_BIT;
     sceneCopy_->tiling = VK_IMAGE_TILING_OPTIMAL;
-    sceneCopy_->usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    sceneCopy_->usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     auto sampler = vsg::Sampler::create();
     sampler->minFilter = sampler->magFilter = VK_FILTER_LINEAR;
     sampler->addressModeU = sampler->addressModeV = sampler->addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -262,11 +358,12 @@ vsg::ref_ptr<vsg::RenderPass> Viewer::overPass() {
     if (overPass_ || !window_) return overPass_;
     // the swapchain image and the resolved depth as the frame's pass left them, nothing cleared (the depth stored
     // too, though nothing reads it after: NVIDIA's driver lost the device on a frame that loaded it, drew nothing in
-    // the pass and let it go - a frame with no gas and no panels)
+    // the pass and let it go - a frame with no gas and no panels).
+    // Final colour layout stays COLOR_ATTACHMENT_OPTIMAL so UpscaleSceneToSwapchain + uiPass() can run cleanly after.
     auto device = window_->getOrCreateDevice();
     const vsg::AttachmentDescription colour{0, window_->surfaceFormat().format, VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_LOAD,
                                             VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE,
-                                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR};
+                                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     const vsg::AttachmentDescription depth{0, window_->depthFormat(), VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_LOAD,
                                            VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE,
                                            VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
@@ -287,10 +384,30 @@ vsg::ref_ptr<vsg::RenderPass> Viewer::overPass() {
     return overPass_;
 }
 
+vsg::ref_ptr<vsg::RenderPass> Viewer::uiPass() {
+    if (uiPass_ || !window_) return uiPass_;
+    auto device = window_->getOrCreateDevice();
+    const vsg::AttachmentDescription colour{0, window_->surfaceFormat().format, VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_LOAD,
+                                            VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR};
+    vsg::SubpassDescription subpass;
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachments.push_back(vsg::AttachmentReference{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL});
+    vsg::SubpassDependency in{};
+    in.srcSubpass = VK_SUBPASS_EXTERNAL;
+    in.dstSubpass = 0;
+    in.srcStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    in.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    in.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    in.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    uiPass_ = vsg::RenderPass::create(device, vsg::RenderPass::Attachments{colour}, vsg::RenderPass::Subpasses{subpass},
+                                      vsg::RenderPass::Dependencies{in});
+    return uiPass_;
+}
+
 vsg::ref_ptr<vsgImGui::RenderImGui> Viewer::createImGui() {
     if (!window_) return {};
-    // as vsgImGui's own window constructor sets it up, for the pass over the scene (its pipeline is made for the
-    // render pass it is given: the frame's is multisampled, this one not)
+    // Rendered in its own native-resolution single-sample colour pass after optional 3-D scene upscaling so all text/MFDs stay razor-sharp.
     auto device = window_->getOrCreateDevice();
     auto physical = device->getPhysicalDevice();
     uint32_t queueFamily = 0;
@@ -299,30 +416,81 @@ vsg::ref_ptr<vsgImGui::RenderImGui> Viewer::createImGui() {
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(*physical, *(window_->getSurface()), &capabilities);
     uint32_t imageCount = std::max(3u, capabilities.minImageCount);
     if (capabilities.maxImageCount > 0) imageCount = std::min(imageCount, capabilities.maxImageCount);
-    return vsgImGui::RenderImGui::create(device, queueFamily, overPass(), capabilities.minImageCount, imageCount, window_->extent2D());
+    return vsgImGui::RenderImGui::create(device, queueFamily, uiPass(), capabilities.minImageCount, imageCount, window_->extent2D());
+}
+
+VkExtent2D Viewer::resolveActiveRenderExtent(VkExtent2D swapExtent) const noexcept {
+    if (swapExtent.width == 0u || swapExtent.height == 0u) return swapExtent;
+    if (!blitSupported_ || !overGraph_ || requestedRenderExtent_.width == 0u || requestedRenderExtent_.height == 0u) {
+        return swapExtent;
+    }
+    const std::uint32_t w = std::clamp(requestedRenderExtent_.width, std::min(320u, swapExtent.width), swapExtent.width);
+    const std::uint32_t h = std::clamp(requestedRenderExtent_.height, std::min(180u, swapExtent.height), swapExtent.height);
+    return VkExtent2D{w, h};
+}
+
+void Viewer::setRenderExtent(VkExtent2D extent) noexcept {
+    requestedRenderExtent_ = extent;
+    if (window_) {
+        activeRenderExtent_ = resolveActiveRenderExtent(window_->extent2D());
+    }
+}
+
+VkExtent2D Viewer::renderExtent() const noexcept {
+    if (activeRenderExtent_.width > 0u && activeRenderExtent_.height > 0u) return activeRenderExtent_;
+    return window_ ? window_->extent2D() : VkExtent2D{0u, 0u};
 }
 
 void Viewer::selectOverFramebuffer() {
-    if (!overGraph_ || !window_) return;
+    if (!window_) return;
+    const VkExtent2D extent2D = window_->extent2D();
+    activeRenderExtent_ = resolveActiveRenderExtent(extent2D);
+
+    if (renderGraph_) {
+        renderGraph_->renderArea = VkRect2D{VkOffset2D{0, 0}, activeRenderExtent_};
+        renderGraph_->previous_extent = extent2D;
+    }
+    if (camera_ && camera_->viewportState && activeRenderExtent_.width > 0u && activeRenderExtent_.height > 0u) {
+        camera_->viewportState->set(0, 0, activeRenderExtent_.width, activeRenderExtent_.height);
+    }
+
+    if (!overGraph_ && !uiGraph_) return;
     const std::size_t frames = window_->numFrames();
     // (held, not just their addresses: a swapchain made anew could put its views where the old ones were)
     std::vector<vsg::ref_ptr<vsg::ImageView>> views;
     for (std::size_t i = 0; i < frames; ++i) views.push_back(window_->imageView(i));
     auto depth = window_->getDepthImageView();
     views.push_back(depth);
-    const VkExtent2D extent2D = window_->extent2D();
     if (views != overViews_ || extent2D.width != overExtent_.width || extent2D.height != overExtent_.height) {
         // (made anew with the swapchain: at the start and when the window is resized)
+        if (overExtent_.width > 0u && overExtent_.height > 0u && camera_ && camera_->projectionMatrix &&
+            (extent2D.width != overExtent_.width || extent2D.height != overExtent_.height)) {
+            camera_->projectionMatrix->changeExtent(overExtent_, extent2D);
+        }
         overExtent_ = extent2D;
         overFramebuffers_.clear();
-        const VkExtent2D extent = window_->extent2D();
-        for (std::size_t i = 0; i < frames; ++i)
-            overFramebuffers_.push_back(vsg::Framebuffer::create(overPass(), vsg::ImageViews{window_->imageView(i), depth}, extent.width, extent.height, 1));
+        uiFramebuffers_.clear();
+        for (std::size_t i = 0; i < frames; ++i) {
+            if (overGraph_) {
+                overFramebuffers_.push_back(
+                    vsg::Framebuffer::create(overPass(), vsg::ImageViews{window_->imageView(i), depth}, extent2D.width, extent2D.height, 1));
+            }
+            if (uiGraph_) {
+                uiFramebuffers_.push_back(
+                    vsg::Framebuffer::create(uiPass(), vsg::ImageViews{window_->imageView(i)}, extent2D.width, extent2D.height, 1));
+            }
+        }
         overViews_ = views;
     }
     const std::size_t index = window_->imageIndex();
-    if (index < overFramebuffers_.size()) overGraph_->framebuffer = overFramebuffers_[index];
-    overGraph_->renderArea = VkRect2D{VkOffset2D{0, 0}, window_->extent2D()};
+    if (overGraph_) {
+        if (index < overFramebuffers_.size()) overGraph_->framebuffer = overFramebuffers_[index];
+        overGraph_->renderArea = VkRect2D{VkOffset2D{0, 0}, activeRenderExtent_};
+    }
+    if (uiGraph_) {
+        if (index < uiFramebuffers_.size()) uiGraph_->framebuffer = uiFramebuffers_[index];
+        uiGraph_->renderArea = VkRect2D{VkOffset2D{0, 0}, extent2D};
+    }
 }
 
 bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::EllipsoidModel> ellipsoid,
@@ -353,10 +521,11 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
     camera_ = vsg::Camera::create(projection, lookAt_, vsg::ViewportState::create(window_->extent2D()));
 
     auto commandGraph = vsg::CommandGraph::create(window_);
-    auto renderGraph = vsg::RenderGraph::create(window_);
+    renderGraph_ = vsg::RenderGraph::create(window_);
+    renderGraph_->previous_extent = window_->extent2D();
     if (prepassScene_ && prepassDepth_) commandGraph->addChild(depthPrepass(projection));
     if (beforePass) commandGraph->addChild(beforePass); // (compute work the scene draws from)
-    commandGraph->addChild(renderGraph);
+    commandGraph->addChild(renderGraph_);
 
     auto view = vsg::View::create(camera_, root_);
     view->viewDependentState->maxShadowDistance = 20000.0;
@@ -365,22 +534,49 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
     // depth bias, which avoids self-shadow acne on thin wings.
     view->viewDependentState->lambda = 1.0;
     if (settings_.headlight) view->addChild(vsg::createHeadlight());
-    renderGraph->addChild(view);
+    renderGraph_->addChild(view);
+
+    // Probe hardware linear-blit & transfer-dst capability for dynamic 3-D render resolution scaling.
+    {
+        auto physical = window_->getOrCreatePhysicalDevice();
+        VkFormatProperties fp{};
+        vkGetPhysicalDeviceFormatProperties(*physical, window_->surfaceFormat().format, &fp);
+        constexpr VkFormatFeatureFlags kBlitFeatures =
+            VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        VkSurfaceCapabilitiesKHR caps{};
+        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(*physical, *(window_->getSurface()), &caps);
+        constexpr VkImageUsageFlags kSwapTransfer = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        blitSupported_ = ((fp.optimalTilingFeatures & kBlitFeatures) == kBlitFeatures) &&
+                         ((caps.supportedUsageFlags & kSwapTransfer) == kSwapTransfer);
+    }
+
     if (overScene) {
-        // the scene's colour copied (and optional resolved depth + betweenPass compute), then the pass over it
+        // the scene's colour copied (and optional resolved depth + betweenPass compute), then the 3-D over-scene pass,
+        // optional hardware linear upscale to full swapchain extent, and finally the crisp native-res ImGui pass.
         sceneColour();
-        commandGraph->addChild(CopySceneColour::create(window_, sceneCopy_, &sceneCopied_));
-        if (sceneDepthCopy_) commandGraph->addChild(CopySceneDepth::create(window_, sceneDepthCopy_, &sceneDepthCopied_));
+        commandGraph->addChild(CopySceneColour::create(window_, sceneCopy_, &sceneCopied_, &activeRenderExtent_));
+        if (sceneDepthCopy_) commandGraph->addChild(CopySceneDepth::create(window_, sceneDepthCopy_, &sceneDepthCopied_, &activeRenderExtent_));
         if (betweenPass) commandGraph->addChild(betweenPass);
         overGraph_ = vsg::RenderGraph::create();
         overGraph_->renderPass = overPass();
+        if (imguiOverlay) {
+            uiGraph_ = vsg::RenderGraph::create();
+            uiGraph_->renderPass = uiPass();
+        }
         window_->getOrCreateSwapchain(); // (its images now: the compile below makes the pass's pipelines for its framebuffers)
         selectOverFramebuffer();
         overGraph_->addChild(vsg::View::create(camera_, overScene));
-        if (imguiOverlay) overGraph_->addChild(imguiOverlay); // drawn last
         commandGraph->addChild(overGraph_);
+        commandGraph->addChild(UpscaleSceneToSwapchain::create(window_, sceneCopy_, &activeRenderExtent_, &blitSupported_, imguiOverlay != nullptr));
+        if (uiGraph_) {
+            uiGraph_->addChild(imguiOverlay);
+            commandGraph->addChild(uiGraph_);
+        }
     } else if (imguiOverlay) {
-        renderGraph->addChild(imguiOverlay); // same render pass, drawn last
+        activeRenderExtent_ = window_->extent2D();
+        renderGraph_->addChild(imguiOverlay); // same render pass, drawn last
+    } else {
+        activeRenderExtent_ = window_->extent2D();
     }
 
     viewer_->assignRecordAndSubmitTaskAndPresentation({commandGraph});

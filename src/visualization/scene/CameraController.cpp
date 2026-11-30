@@ -230,8 +230,15 @@ void CameraController::resetView() noexcept {
 /// Vulkan's NDC, whose y points down; anything unprojecting through the
 /// projection matrix has to negate ny first.
 void CameraController::normalised(int x, int y, double& nx, double& ny) const {
-    const VkViewport vp = camera_ ? camera_->getViewport() : VkViewport{};
-    const double w = vp.width > 1.0f ? vp.width : 1.0, h = vp.height > 1.0f ? vp.height : 1.0;
+    double w = 1.0, h = 1.0;
+    if (inputWidth_ > 1u && inputHeight_ > 1u) {
+        w = static_cast<double>(inputWidth_);
+        h = static_cast<double>(inputHeight_);
+    } else if (camera_) {
+        const VkViewport vp = camera_->getViewport();
+        if (vp.width > 1.0f) w = vp.width;
+        if (vp.height > 1.0f) h = vp.height;
+    }
     nx = (2.0 * x - w) / w;
     ny = (h - 2.0 * y) / h;
 }

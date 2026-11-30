@@ -34,7 +34,8 @@ bool ViewerPrefs::operator==(const ViewerPrefs& o) const noexcept {
            nearlyEqual(solarLocalHours, o.solarLocalHours, 1e-3) &&
            fogOfWarMode == o.fogOfWarMode &&
            eoirBlackHot == o.eoirBlackHot &&
-           engineeringOverlayMask == o.engineeringOverlayMask;
+           engineeringOverlayMask == o.engineeringOverlayMask &&
+           renderResolution == o.renderResolution;
 }
 
 ViewerPrefs sanitizeViewerPrefs(ViewerPrefs p) noexcept {
@@ -46,6 +47,7 @@ ViewerPrefs sanitizeViewerPrefs(ViewerPrefs p) noexcept {
     p.rightDockWidthPx = std::isfinite(p.rightDockWidthPx) ? std::clamp(p.rightDockWidthPx, 280.0f, 520.0f) : 370.0f;
     p.fogOfWarMode = std::clamp(p.fogOfWarMode, 0, kFogOfWarModeCount - 1);
     p.engineeringOverlayMask &= kEngAll;
+    p.renderResolution = std::clamp(p.renderResolution, 0, kRenderResolutionPresetCount - 1);
     if (!std::isfinite(p.solarLocalHours)) {
         p.solarLocalHours = 13.5;
     } else if (p.solarLocalHours < 0.0) {
@@ -71,6 +73,7 @@ ViewerPrefs captureViewerPrefs(const ViewerControls& controls, double fallbackSo
     p.fogOfWarMode = controls.fogOfWarMode.load(std::memory_order_relaxed);
     p.eoirBlackHot = controls.eoirBlackHot.load(std::memory_order_relaxed);
     p.engineeringOverlayMask = controls.engineeringOverlayMask.load(std::memory_order_relaxed);
+    p.renderResolution = controls.renderResolution.load(std::memory_order_relaxed);
     const double rawSolar = controls.solarLocalHours.load(std::memory_order_relaxed);
     p.solarLocalHours = (rawSolar <= -1.5) ? fallbackSolarHours : rawSolar;
     return sanitizeViewerPrefs(p);
@@ -90,6 +93,7 @@ void applyViewerPrefs(const ViewerPrefs& prefs, ViewerControls& controls) noexce
     controls.fogOfWarMode.store(s.fogOfWarMode, std::memory_order_relaxed);
     controls.eoirBlackHot.store(s.eoirBlackHot, std::memory_order_relaxed);
     controls.engineeringOverlayMask.store(s.engineeringOverlayMask, std::memory_order_relaxed);
+    controls.renderResolution.store(s.renderResolution, std::memory_order_relaxed);
     controls.solarLocalHours.store(s.solarLocalHours, std::memory_order_relaxed);
 }
 
@@ -132,6 +136,9 @@ bool loadViewerPrefs(const std::filesystem::path& path, ViewerPrefs& out) noexce
             const double v = doc.number("engineeringOverlayMask", static_cast<double>(p.engineeringOverlayMask));
             if (std::isfinite(v) && v >= 0.0) p.engineeringOverlayMask = static_cast<std::uint32_t>(std::llround(v));
         }
+        if (doc.has("renderResolution")) {
+            p.renderResolution = static_cast<int>(std::llround(doc.number("renderResolution", p.renderResolution)));
+        }
 
         out = sanitizeViewerPrefs(p);
         return true;
@@ -167,7 +174,8 @@ bool saveViewerPrefs(const std::filesystem::path& path, const ViewerPrefs& prefs
             "  \"solarLocalHours\": %.3f,\n"
             "  \"fogOfWarMode\": %d,\n"
             "  \"eoirBlackHot\": %s,\n"
-            "  \"engineeringOverlayMask\": %u\n"
+            "  \"engineeringOverlayMask\": %u,\n"
+            "  \"renderResolution\": %d\n"
             "}\n",
             s.cameraMode,
             s.alignCameraWithNose ? "true" : "false",
@@ -181,7 +189,8 @@ bool saveViewerPrefs(const std::filesystem::path& path, const ViewerPrefs& prefs
             s.solarLocalHours,
             s.fogOfWarMode,
             s.eoirBlackHot ? "true" : "false",
-            static_cast<unsigned>(s.engineeringOverlayMask));
+            static_cast<unsigned>(s.engineeringOverlayMask),
+            s.renderResolution);
         if (n <= 0 || static_cast<std::size_t>(n) >= sizeof buf) return false;
 
         std::filesystem::path tmp = path;

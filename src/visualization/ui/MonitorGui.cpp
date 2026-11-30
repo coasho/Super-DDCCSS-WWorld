@@ -1216,14 +1216,54 @@ void MonitorGui::drawMonitor() const {
         ImGui::EndPopup();
     }
 
-    // Panel Size & Layout Settings Popover (Point 6!)
+    // Display Resolution & Layout Settings Popover
+    const int curResPreset = std::clamp(controls_->renderResolution.load(std::memory_order_relaxed),
+                                        0, kRenderResolutionPresetCount - 1);
+    const char* resShortLabels[3] = {"1K", "2K", "4K"};
+    char settingsBtn[40];
+    if (compact) std::snprintf(settingsBtn, sizeof settingsBtn, "设置 ▼###layout_btn");
+    else std::snprintf(settingsBtn, sizeof settingsBtn, "设置 %s ▼###layout_btn", resShortLabels[curResPreset]);
     ImGui::SameLine(0.0f, 5.0f * s);
-    if (ImGui::Button("布局 ▼###layout_btn")) ImGui::OpenPopup("layout_settings_popup");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("调节小面板大小、字号缩放与右侧停靠宽度");
+    if (curResPreset != static_cast<int>(RenderResolutionPreset::Res4K)) {
+        ImGui::PushStyleColor(ImGuiCol_Button, tint(0.14f, 0.34f, 0.56f, 0.90f));
+    }
+    if (ImGui::Button(settingsBtn)) ImGui::OpenPopup("layout_settings_popup");
+    if (curResPreset != static_cast<int>(RenderResolutionPreset::Res4K)) {
+        ImGui::PopStyleColor();
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("切换 1K / 2K / 4K 渲染分辨率（始终全屏，UI 原生清晰）及面板布局缩放");
 
     if (ImGui::BeginPopup("layout_settings_popup")) {
-        ImGui::Text("小面板大小与布局设置");
+        ImGui::Text("渲染分辨率（始终全屏 · UI 原生清晰）");
+        struct ResOption { const char* label; int preset; };
+        static constexpr ResOption kResOpts[] = {
+            {"1K (1080p)", static_cast<int>(RenderResolutionPreset::Res1K)},
+            {"2K (1440p)", static_cast<int>(RenderResolutionPreset::Res2K)},
+            {"4K (2160p)", static_cast<int>(RenderResolutionPreset::Res4K)},
+        };
+        int resPreset = curResPreset;
+        for (int i = 0; i < 3; ++i) {
+            if (i > 0) ImGui::SameLine(0.0f, 5.0f * s);
+            const bool act = (resPreset == kResOpts[i].preset);
+            if (act) ImGui::PushStyleColor(ImGuiCol_Button, tint(0.18f, 0.46f, 0.76f, 0.96f));
+            if (ImGui::SmallButton(kResOpts[i].label)) {
+                resPreset = kResOpts[i].preset;
+                controls_->renderResolution.store(resPreset, std::memory_order_relaxed);
+            }
+            if (act) ImGui::PopStyleColor();
+        }
+        const std::uint32_t actW = controls_->activeRenderWidth.load(std::memory_order_relaxed);
+        const std::uint32_t actH = controls_->activeRenderHeight.load(std::memory_order_relaxed);
+        const std::uint32_t dispW = controls_->displayWidth.load(std::memory_order_relaxed);
+        const std::uint32_t dispH = controls_->displayHeight.load(std::memory_order_relaxed);
+        if (actW > 0u && actH > 0u && dispW > 0u && dispH > 0u) {
+            ImGui::TextDisabled("当前 3-D 渲染: %ux%u · 全屏输出: %ux%u",
+                                static_cast<unsigned>(actW), static_cast<unsigned>(actH),
+                                static_cast<unsigned>(dispW), static_cast<unsigned>(dispH));
+        }
+
         ImGui::Separator();
+        ImGui::Text("小面板大小与布局设置");
         float pScale = std::clamp(controls_->panelScale.load(std::memory_order_relaxed), 0.75f, 1.35f);
         float dockW = std::clamp(controls_->rightDockWidthPx.load(std::memory_order_relaxed), 280.0f, 520.0f);
 

@@ -38,8 +38,8 @@ void main() {
     float screenH = max(1.0 / max(frame.projDepth.w, 1e-6), 720.0);
     float dpiScale = clamp(screenH / 1440.0, 0.90, 2.00);
 
-    vec2 uv = gl_FragCoord.xy * frame.projDepth.zw;
-    float sceneZ = texture(sceneDepthTex, uv).r;
+    ivec2 sdSize = max(textureSize(sceneDepthTex, 0) - 1, ivec2(0));
+    float sceneZ = texelFetch(sceneDepthTex, clamp(ivec2(gl_FragCoord.xy), ivec2(0), sdSize), 0).r;
     float fragDepth = linearDepth(gl_FragCoord.z);
     float sceneDepth = (sceneZ > 1e-7) ? linearDepth(sceneZ) : 1e9;
     float depthDelta = sceneDepth - fragDepth;

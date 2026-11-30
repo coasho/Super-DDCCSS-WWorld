@@ -149,6 +149,8 @@ struct ViewerOptions {
     bool replaySpeedSet = false;
     float panelScale = 1.0f;
     bool panelScaleSet = false;
+    int renderResolution = static_cast<int>(ui::RenderResolutionPreset::Res4K);
+    bool renderResolutionSet = false;
     bool sunLocalSet = false;
     std::filesystem::path prefsPath;
     bool noPrefs = false;
@@ -275,6 +277,7 @@ void usageAll(const char* prog) {
         "  --fog-of-war truth|agent|split       initial Referee Truth vs. strict Agent Fog-of-War mode (truth)\n"
         "  --engineering all|none|rcs,rcs-clean,rcs-delta,xray,killcam initial 3-D engineering showcase layers (none)\n"
         "  --replay-speed <0.05..2.0>           replay-only playback speed multiplier (ignored in live runs; live is 1x)\n"
+        "  --render-res 1k|2k|4k                3-D render resolution preset while keeping native fullscreen output (4k)\n"
         "  --chase-distance <m>     start this far from the vehicle (40; attached to a world the view\n"
         "                           starts regional unless this is given)\n"
         "  --chase-azimuth <deg>  --chase-elevation <deg>   where the camera sits (180 = behind, 14 up)\n"
@@ -511,6 +514,12 @@ bool parse(int argc, char** argv, ViewerOptions& o) {
             } else if (a == "--panel-scale") {
                 o.panelScale = std::clamp(std::stof(next()), 0.75f, 1.35f);
                 o.panelScaleSet = true;
+            } else if (a == "--render-res") {
+                const std::string v = next();
+                if (v == "1k" || v == "1K" || v == "1080p") o.renderResolution = static_cast<int>(ui::RenderResolutionPreset::Res1K);
+                else if (v == "2k" || v == "2K" || v == "1440p") o.renderResolution = static_cast<int>(ui::RenderResolutionPreset::Res2K);
+                else o.renderResolution = static_cast<int>(ui::RenderResolutionPreset::Res4K);
+                o.renderResolutionSet = true;
             } else if (a == "--probe") o.probe = true;
             else if (a == "--stats") o.stats = std::stod(next());
             else if (a == "--stats-budget") o.statsBudgetMs = std::stod(next());
@@ -642,7 +651,8 @@ void configureImGuiStyleAndFonts(std::uint32_t windowHeight) {
                     "布局紧凑标准宽松隐藏字号调节规划接入虚造威胁环吊舱画面质心迷雾对比绿磷仅测向接收电平相对类型实测噪声抬升峰值凹口矩阵补齐右键拖拽"
                     "避云遮挡柔和边缘远距视野清除下方云海锁定回波友敌"
                     "导引头主动半红外成像中段制末跟踪失丢被测角截获载机照线弹框架视场"
-                    "航电热白黑极瓣洁净挂复盘透视油箱引擎破片超压脱靶命中事件轴倍速极慢近炸快进留空副舱炮净空剖面聚束抗铁团块斜真值分屏比例尺隐身遮蔽待授同构干扰条预设毁伤解体起爆诱饵");
+                    "航电热白黑极瓣洁净挂复盘透视油箱引擎破片超压脱靶命中事件轴倍速极慢近炸快进留空副舱炮净空剖面聚束抗铁团块斜真值分屏比例尺隐身遮蔽待授同构干扰条预设毁伤解体起爆诱饵"
+                    "设置分辨率渲染输出原生清晰显示当前");
     builder.BuildRanges(&glyphRanges);
 
     const float fontPx = std::round(21.0f * uiDpi);
@@ -1093,6 +1103,7 @@ int main(int argc, char** argv) {
     if (opt.engineeringOverlayMaskSet) controls->engineeringOverlayMask.store(opt.engineeringOverlayMask, std::memory_order_relaxed);
     if (isReplay && opt.replaySpeedSet) controls->replaySpeed.store(opt.replaySpeed, std::memory_order_relaxed);
     if (opt.panelScaleSet) controls->panelScale.store(opt.panelScale, std::memory_order_relaxed);
+    if (opt.renderResolutionSet) controls->renderResolution.store(opt.renderResolution, std::memory_order_relaxed);
     if (opt.sunUtcHours >= 0.0) controls->solarLocalHours.store(-2.0, std::memory_order_relaxed);
     else if (opt.sunLocalSet) controls->solarLocalHours.store(opt.sunLocalHours, std::memory_order_relaxed);
 
@@ -1251,6 +1262,7 @@ int main(int argc, char** argv) {
     if (opt.chaseAzimuthSet || opt.chaseElevationSet) {
         camera->setInitialAngles(opt.chaseElevation, opt.chaseAzimuth);
     }
+    camera->setInputViewport(winExt.width, winExt.height);
     camera->setZoomToCursor(opt.zoomToCursor);
 
     std::shared_ptr<io::TerrainTiles> cameraGround;
@@ -1615,8 +1627,21 @@ int main(int argc, char** argv) {
 
         sky.update(viewer.lookAt()->eye);
         const auto ext = viewer.window()->extent2D();
+        camera->setInputViewport(ext.width, ext.height);
+        {
+            const int resPreset = controls->renderResolution.load(std::memory_order_relaxed);
+            std::uint32_t reqW = ext.width, reqH = ext.height;
+            ui::resolveRenderExtent(resPreset, ext.width, ext.height, reqW, reqH);
+            viewer.setRenderExtent(VkExtent2D{reqW, reqH});
+        }
+        const auto renderExt = viewer.renderExtent();
+        controls->activeRenderWidth.store(renderExt.width, std::memory_order_relaxed);
+        controls->activeRenderHeight.store(renderExt.height, std::memory_order_relaxed);
+        controls->displayWidth.store(ext.width, std::memory_order_relaxed);
+        controls->displayHeight.store(ext.height, std::memory_order_relaxed);
+
         clouds.setVisible(true);
-        clouds.setScreen(ext.width, ext.height);
+        clouds.setScreen(renderExt.width, renderExt.height);
         clouds.setEntityCloudClearance(computeEntityCloudClearance(
             frame, controls->clearCloudsAboveEntities.load(std::memory_order_relaxed), *ellipsoid));
 
@@ -1641,11 +1666,11 @@ int main(int argc, char** argv) {
             const float light = static_cast<float>(std::clamp((sunUp + 0.10) / 0.25, 0.0, 1.0));
             visuals.setDaylight(light);
             airflow.setVisible(true);
-            airflow.setScreen(ext.width, ext.height);
+            airflow.setScreen(renderExt.width, renderExt.height);
             flow->setVisible(true);
-            flow->setScreen(ext.width, ext.height);
+            flow->setScreen(renderExt.width, renderExt.height);
             vapour.setVisible(frame.hasBatch);
-            vapour.setScreen(ext.width, ext.height);
+            vapour.setScreen(renderExt.width, renderExt.height);
 
             if (frame.hasBatch && frame.rawBatch) {
                 double drawnTime = frame.simTime;
@@ -1678,7 +1703,7 @@ int main(int argc, char** argv) {
                     for (std::size_t i = 0; i < slots && i < slotDescs.size(); ++i) {
                         if (slotDescs[i].id != 0u) slotByVehicleId[slotDescs[i].id] = i;
                     }
-                    debris.update(*frame.debrisFrame, visuals, slotByVehicleId, projMat, ext.width, ext.height,
+                    debris.update(*frame.debrisFrame, visuals, slotByVehicleId, projMat, renderExt.width, renderExt.height,
                                   viewer.lookAt()->eye, camRight, camUp, sunDir, light, frame.renderTime,
                                   flowRef.active ? &flowRef : nullptr);
                 } else {
@@ -1686,7 +1711,7 @@ int main(int argc, char** argv) {
                 }
 
                 combatParticles.addRotorEffects(frame.drawnStates, visibleAlive, visuals, frame.tacticalFrame, envHumidity, frame.renderTime);
-                combatParticles.update(frame.combatVfxFrame, frame.debrisFrame, viewMat, projMat, ext.width, ext.height,
+                combatParticles.update(frame.combatVfxFrame, frame.debrisFrame, viewMat, projMat, renderExt.width, renderExt.height,
                                        viewer.lookAt()->eye, camRight, camUp, sunDir, light, frame.renderTime,
                                        flowRef.active ? &flowRef : nullptr);
 
@@ -1700,11 +1725,11 @@ int main(int argc, char** argv) {
                 const double wallSec = std::chrono::duration<double>(vsg::clock::now().time_since_epoch()).count();
                 const double activeCloudBaseM = clouds.shown() ? clouds.weather().baseM : 1500.0;
                 tacticalVolumes.update(tactMask, frame.tacticalFrame, frame.drawnStates, visibleAlive, tactSides, selected,
-                                       projMat, viewer.lookAt()->eye, ext.width, ext.height, light, frame.renderTime,
+                                       projMat, viewer.lookAt()->eye, renderExt.width, renderExt.height, light, frame.renderTime,
                                        wallSec, sunDir, activeCloudBaseM, camFwd);
                 const std::uint32_t engMask = controls->engineeringOverlayMask.load(std::memory_order_relaxed);
                 engineeringOverlay.update(engMask, frame.avionicsFrame, frame.drawnStates, visibleAlive, &visuals, selected,
-                                          projMat, viewer.lookAt()->eye, ext.width, ext.height, light, frame.renderTime,
+                                          projMat, viewer.lookAt()->eye, renderExt.width, renderExt.height, light, frame.renderTime,
                                           wallSec, sunDir);
                 const bool tactActive = tacticalVolumes.lastVertexCount() > 0;
                 const bool engActive = engineeringOverlay.lastVertexCount() > 0;
@@ -1718,10 +1743,10 @@ int main(int argc, char** argv) {
             } else {
                 tacticalVolumes.update(0u, nullptr, {}, alive, {}, selected,
                                        viewer.camera()->projectionMatrix->transform(), viewer.lookAt()->eye,
-                                       ext.width, ext.height, 1.0f, 0.0, 0.0);
+                                       renderExt.width, renderExt.height, 1.0f, 0.0, 0.0);
                 engineeringOverlay.update(0u, nullptr, {}, alive, &visuals, selected,
                                           viewer.camera()->projectionMatrix->transform(), viewer.lookAt()->eye,
-                                          ext.width, ext.height, 1.0f, 0.0, 0.0);
+                                          renderExt.width, renderExt.height, 1.0f, 0.0, 0.0);
                 tacticalOverlays->update(nullptr, {}, alive, meta, selected,
                                          viewer.camera()->viewMatrix->transform(), viewer.camera()->projectionMatrix->transform(),
                                          viewer.lookAt()->eye, ext.width, ext.height, 0.0);

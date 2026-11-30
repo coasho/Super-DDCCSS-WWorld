@@ -22,6 +22,7 @@ struct ViewerPrefs {
     int fogOfWarMode = static_cast<int>(FogOfWarMode::RefereeTruth);
     bool eoirBlackHot = false;
     std::uint32_t engineeringOverlayMask = 0u;
+    int renderResolution = static_cast<int>(RenderResolutionPreset::Res4K);
 
     bool operator==(const ViewerPrefs& other) const noexcept;
     bool operator!=(const ViewerPrefs& other) const noexcept { return !(*this == other); }

@@ -309,6 +309,7 @@ TEST_CASE("VIS-M15 KeyHandler [F], ViewerPrefs persistence & DebriefTimeline ext
     controls->fogOfWarMode.store(2);
     controls->eoirBlackHot.store(true);
     controls->engineeringOverlayMask.store(ui::kEngRcsLoaded | ui::kEngRcsClean | ui::kEngXRay);
+    controls->renderResolution.store(static_cast<int>(ui::RenderResolutionPreset::Res2K));
     const ui::ViewerPrefs cap = ui::captureViewerPrefs(*controls);
     REQUIRE(ui::saveViewerPrefs(pPath, cap));
     ui::ViewerPrefs loaded;
@@ -316,7 +317,30 @@ TEST_CASE("VIS-M15 KeyHandler [F], ViewerPrefs persistence & DebriefTimeline ext
     CHECK(loaded.fogOfWarMode == 2);
     CHECK(loaded.eoirBlackHot);
     CHECK(loaded.engineeringOverlayMask == (ui::kEngRcsLoaded | ui::kEngRcsClean | ui::kEngXRay));
+    CHECK(loaded.renderResolution == static_cast<int>(ui::RenderResolutionPreset::Res2K));
     std::filesystem::remove(pPath, ec);
+
+    // 2b. Dynamic 1K / 2K / 4K render extent resolution & aspect preservation
+    std::uint32_t rw = 0, rh = 0;
+    ui::resolveRenderExtent(static_cast<int>(ui::RenderResolutionPreset::Res1K), 3840u, 2160u, rw, rh);
+    CHECK(rw == 1920u);
+    CHECK(rh == 1080u);
+    ui::resolveRenderExtent(static_cast<int>(ui::RenderResolutionPreset::Res2K), 3840u, 2160u, rw, rh);
+    CHECK(rw == 2560u);
+    CHECK(rh == 1440u);
+    ui::resolveRenderExtent(static_cast<int>(ui::RenderResolutionPreset::Res4K), 3840u, 2160u, rw, rh);
+    CHECK(rw == 3840u);
+    CHECK(rh == 2160u);
+    // Clamps cleanly to physical monitor cap on 1440p displays
+    ui::resolveRenderExtent(static_cast<int>(ui::RenderResolutionPreset::Res4K), 2560u, 1440u, rw, rh);
+    CHECK(rw == 2560u);
+    CHECK(rh == 1440u);
+    // Ultrawide 21:9 aspect preserved & even pixel dimensions
+    ui::resolveRenderExtent(static_cast<int>(ui::RenderResolutionPreset::Res1K), 5120u, 2160u, rw, rh);
+    CHECK(rw == 2560u);
+    CHECK(rh == 1080u);
+    CHECK((rw % 2u) == 0u);
+    CHECK((rh % 2u) == 0u);
 
     // 3. Replay-only slow-motion speed bounds
     CHECK(ui::clampReplaySpeed(0.01f) == Catch::Approx(0.05f));

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 
 namespace fsim::ui {
@@ -28,6 +30,41 @@ enum class FogOfWarMode : int {
     SplitComparison = 2, ///< Synchronized side-by-side Truth | Strict Agent tactical comparison overlay
 };
 inline constexpr int kFogOfWarModeCount = 3;
+
+/// Dynamic 3-D internal render resolution preset while keeping native fullscreen swapchain and razor-sharp UI.
+enum class RenderResolutionPreset : int {
+    Res1K = 0, ///< 1920 x 1080 (1080p)
+    Res2K = 1, ///< 2560 x 1440 (1440p)
+    Res4K = 2, ///< 3840 x 2160 (2160p / native primary display cap)
+};
+inline constexpr int kRenderResolutionPresetCount = 3;
+
+/// Resolve aspect-preserving 3-D render extent strictly bounded by the physical swapchain extent.
+inline void resolveRenderExtent(int preset, std::uint32_t swapW, std::uint32_t swapH,
+                                std::uint32_t& outW, std::uint32_t& outH) noexcept {
+    if (swapW == 0u || swapH == 0u) {
+        outW = swapW;
+        outH = swapH;
+        return;
+    }
+    std::uint32_t targetH = 2160u;
+    switch (static_cast<RenderResolutionPreset>(std::clamp(preset, 0, kRenderResolutionPresetCount - 1))) {
+    case RenderResolutionPreset::Res1K: targetH = 1080u; break;
+    case RenderResolutionPreset::Res2K: targetH = 1440u; break;
+    case RenderResolutionPreset::Res4K: targetH = 2160u; break;
+    }
+    if (targetH >= swapH) {
+        outW = swapW;
+        outH = swapH;
+        return;
+    }
+    std::uint32_t w = static_cast<std::uint32_t>(
+        std::llround(static_cast<double>(swapW) * static_cast<double>(targetH) / static_cast<double>(swapH)));
+    w = std::clamp((w + 1u) & ~1u, std::min(320u, swapW), swapW);
+    std::uint32_t h = std::clamp((targetH + 1u) & ~1u, std::min(180u, swapH), swapH);
+    outW = w;
+    outH = h;
+}
 
 // Scheme 3 Role-Based Workspace Presets & Extensible Plugin Panel Masks.
 enum class WorkspacePreset : int {
@@ -101,6 +138,11 @@ struct ViewerControls {
     std::atomic<std::uint32_t> customPanelMask{kPanelRadar | kPanelSignal | kPanelFleet};
     std::atomic<float> panelScale{1.0f};       ///< User UI small-panel scale [0.75..1.35] (0.85 compact, 1.0 std, 1.18 large)
     std::atomic<float> rightDockWidthPx{370.0f}; ///< Right MFD dock base logical width [280..520]
+    std::atomic<int> renderResolution{static_cast<int>(RenderResolutionPreset::Res4K)}; ///< 0=1K, 1=2K, 2=4K (native default)
+    std::atomic<std::uint32_t> activeRenderWidth{0u};  ///< Live 3-D render width written by viewer loop
+    std::atomic<std::uint32_t> activeRenderHeight{0u}; ///< Live 3-D render height written by viewer loop
+    std::atomic<std::uint32_t> displayWidth{0u};       ///< Physical fullscreen swapchain width
+    std::atomic<std::uint32_t> displayHeight{0u};      ///< Physical fullscreen swapchain height
     // Live UI dock extents written by MonitorGui / MissionGui so 3-D zone annotations avoid active panels exactly.
     std::atomic<float> topBarBottomPx{0.0f};
     std::atomic<float> topBarRightPx{0.0f};

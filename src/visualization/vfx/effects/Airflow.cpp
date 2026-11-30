@@ -571,7 +571,8 @@ Airflow::Airflow(std::size_t slots, vsg::ref_ptr<const vsg::Options> options, co
     // the march is the costliest thing the frame draws, each pixel through every stretch of trail in front of it -
     // fullscreen at 3840 x 2160, inside a fighter's trail, 7.2 ms of an 11.4 ms frame - and the ice is soft
     if (coarseShading) {
-        states.push_back(vsg::DynamicState::create(VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR));
+        states.push_back(vsg::DynamicState::create(
+            VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR));
         shadingRate_ = ShadingRate::create();
     }
     auto trails = vsg::StateGroup::create();

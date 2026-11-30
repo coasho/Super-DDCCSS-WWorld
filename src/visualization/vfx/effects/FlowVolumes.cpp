@@ -370,7 +370,8 @@ FlowVolumes::FlowVolumes(vsg::ref_ptr<const vsg::Options> options, const std::fi
         VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT}};
     vsg::GraphicsPipelineStates states{vsg::VertexInputState::create(), assembly, raster, vsg::MultisampleState::create(), blend, depth};
     if (coarseShading) {
-        states.push_back(vsg::DynamicState::create(VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR));
+        states.push_back(vsg::DynamicState::create(
+            VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR));
         shadingRate_ = ShadingRate::create();
     }
     auto group = vsg::StateGroup::create();
