@@ -410,6 +410,23 @@ TEST_CASE("CameraController preserves view parity across aircraft-to-missile swi
     ctrl->update(&aircraft, 0.016);
     CHECK(ctrl->azimuthDeg() == Catch::Approx(180.0).margin(1e-3));
     CHECK(ctrl->elevationDeg() == Catch::Approx(14.0).margin(1e-3));
+
+    // Initial oblique startup angles must NOT poison resetView(); reset always returns straight behind tail (180 deg, 14 deg)!
+    ctrl->setInitialAngles(18.0, 142.0);
+    CHECK(ctrl->azimuthDeg() == Catch::Approx(142.0).margin(1e-3));
+    CHECK(ctrl->elevationDeg() == Catch::Approx(18.0).margin(1e-3));
+    ctrl->resetView();
+    CHECK(ctrl->azimuthDeg() == Catch::Approx(180.0).margin(1e-3));
+    CHECK(ctrl->elevationDeg() == Catch::Approx(14.0).margin(1e-3));
+
+    // In Orbit mode (world-north reference) following an eastbound aircraft (heading = +90 deg), resetView()
+    // still places the camera straight behind the tail (-90 deg = due west of the aircraft).
+    ctrl->setMode(world::CameraController::Mode::Orbit);
+    ctrl->setAlignWithNose(false);
+    ctrl->update(&aircraft, 0.016);
+    ctrl->resetView();
+    CHECK(ctrl->azimuthDeg() == Catch::Approx(-90.0).margin(1e-2));
+    CHECK(ctrl->elevationDeg() == Catch::Approx(14.0).margin(1e-3));
 }
 
 TEST_CASE("DebrisInterpolatorV1 interpolates 30 Hz live debris smoothly at 160 Hz with bounce safety", "[render][debris]") {

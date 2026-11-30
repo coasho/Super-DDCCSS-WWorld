@@ -73,6 +73,8 @@ public:
 
     /// Initial/default distance behind and above; also the "reset" state.
     void setChaseOffset(double distanceM, double elevationDeg = 14.0, double azimuthDeg = 180.0);
+    /// Override only the initial viewing angles without altering resetView()'s canonical tail-chase defaults.
+    void setInitialAngles(double elevationDeg, double azimuthDeg) noexcept;
 
     /// How big the followed vehicle is drawn: the furthest its model reaches
     /// from its reference point (m; 0 = not known). The closest the camera

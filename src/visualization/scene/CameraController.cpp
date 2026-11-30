@@ -163,6 +163,14 @@ void CameraController::setChaseOffset(double distanceM, double elevationDeg, dou
     resetWhileDetached_ = false;
 }
 
+void CameraController::setInitialAngles(double elevationDeg, double azimuthDeg) noexcept {
+    elevation_ = std::clamp(elevationDeg * kDeg, kMinElevation, kMaxElevation);
+    azimuth_ = wrapAngle(azimuthDeg * kDeg);
+    foldedHeadingOnDetach_ = false;
+    savedBodyViewValid_ = false;
+    resetWhileDetached_ = false;
+}
+
 void CameraController::zoom(double factor) noexcept {
     hasPreHoldDistance_ = false;
     if (detached()) savedBodyViewValid_ = false;
@@ -200,7 +208,11 @@ void CameraController::setDetachedElevation(double elevationDeg) noexcept {
 }
 
 void CameraController::resetView() noexcept {
-    azimuth_ = defaultAzimuth_;
+    if (hasTarget_ && mode_ == Mode::Orbit && !alignWithNose_ && haveHeading_) {
+        azimuth_ = wrapAngle(smoothedHeading_ + defaultAzimuth_);
+    } else {
+        azimuth_ = defaultAzimuth_;
+    }
     elevation_ = detached() ? detachedElevation_ : defaultElevation_;
     distance_ = targetDistance_ = defaultDistance_;
     hasPreHoldDistance_ = false;

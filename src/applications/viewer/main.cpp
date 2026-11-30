@@ -157,6 +157,7 @@ struct ViewerOptions {
     bool chaseDistanceSet = false;
     double chaseAzimuth = 180.0, chaseElevation = 14.0;
     int follow = 0;
+    bool chaseAzimuthSet = false;
     bool chaseElevationSet = false;
     bool probe = false;
     double stats = 0.0;
@@ -438,7 +439,7 @@ bool parse(int argc, char** argv, ViewerOptions& o) {
                 o.window.samples = s >= 8 ? VK_SAMPLE_COUNT_8_BIT : s >= 4 ? VK_SAMPLE_COUNT_4_BIT : s >= 2 ? VK_SAMPLE_COUNT_2_BIT : VK_SAMPLE_COUNT_1_BIT;
             } else if (a == "--debug-layer") o.window.debugLayer = true;
             else if (a == "--chase-distance") { o.chaseDistance = std::stod(next()); o.chaseDistanceSet = true; }
-            else if (a == "--chase-azimuth") o.chaseAzimuth = std::stod(next());
+            else if (a == "--chase-azimuth") { o.chaseAzimuth = std::stod(next()); o.chaseAzimuthSet = true; }
             else if (a == "--follow") o.follow = std::max(0, std::stoi(next()));
             else if (a == "--chase-elevation") { o.chaseElevation = std::stod(next()); o.chaseElevationSet = true; }
             else if (a == "--view") { o.view = next(); o.cameraMode = 3; o.cameraModeSet = true; }
@@ -1246,7 +1247,10 @@ int main(int argc, char** argv) {
 
     // --- Camera Controller & Ground Queries ------------------------------------------
     auto camera = world::CameraController::create(viewer.camera(), viewer.lookAt(), ellipsoid);
-    camera->setChaseOffset(opt.chaseDistance, opt.chaseElevation, opt.chaseAzimuth);
+    camera->setChaseOffset(opt.chaseDistance, 14.0, 180.0);
+    if (opt.chaseAzimuthSet || opt.chaseElevationSet) {
+        camera->setInitialAngles(opt.chaseElevation, opt.chaseAzimuth);
+    }
     camera->setZoomToCursor(opt.zoomToCursor);
 
     std::shared_ptr<io::TerrainTiles> cameraGround;
