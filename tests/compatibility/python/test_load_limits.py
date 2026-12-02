@@ -180,6 +180,32 @@ class LoadLimits(unittest.TestCase):
         self.assertFalse(v.state.crashed)
         self.assertLess(max(alts) - min(alts), 5.0)
 
+    def test_uh60_esss_erfs_tanks_and_mtow_limit(self):
+        # B-32: UH-60 carries 2x230 gal ERFS tanks at full internal fuel, rejects a 4th tank past 9,979 kg MTOW,
+        # and carries the full 4x230 gal ferry loadout at reduced internal fuel with clean emergency jettison
+        w = make_world()
+        v = w.create_vehicle("hawk-aux", "jsbsim:uh60", latitude_deg=40.0, longitude_deg=0.0, altitude_msl_m=500.0, airspeed_ms=40.0, heading_deg=90.0)
+        w.step()
+        m0 = v.mass_kg
+        v.load_loadout("auxiliary fuel")
+        w.step(2)
+        self.assertAlmostEqual(v.mass_kg - m0, 2.0 * (87.0645 + 696.5158), delta=2.0)
+        v.load_store(1, "uh60-tank-230gal")
+        with self.assertRaisesRegex(Exception, "over_max_weight|weight"):
+            v.load_store(4, "uh60-tank-230gal")
+        v2 = w.create_vehicle("hawk-ferry", "jsbsim:uh60", latitude_deg=40.0, longitude_deg=0.05, altitude_msl_m=1500.0, airspeed_ms=50.0,
+                              heading_deg=90.0, fuel_fraction=0.30)
+        w.step()
+        m20 = v2.mass_kg
+        v2.load_loadout("ferry")
+        w.step(2)
+        self.assertAlmostEqual(v2.mass_kg - m20, 4.0 * (87.0645 + 696.5158), delta=3.0)
+        self.assertLessEqual(v2.mass_kg, 9980.0)
+        v2.jettison(emergency=True)
+        seconds(w, 1.0)
+        self.assertEqual(len([x for x in w.weapons if x.store == "uh60-tank-230gal"]), 4)
+        self.assertFalse(v2.state.diverged)
+
 
 if __name__ == "__main__":
     unittest.main()

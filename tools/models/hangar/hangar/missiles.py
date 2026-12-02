@@ -157,6 +157,36 @@ MISSILES = {
 }
 
 
+# Per-design visual mesh budgets (B-48): body triangle target and decimation tolerance (m) in [model].
+# Keeps every missile crisp on its fins, seeker dome and intakes while cutting redundant 32k-89k tessellation.
+MODEL_BUDGETS = {
+    "aim120c":   (10000, 0.0014),
+    "aim120d":   (10000, 0.0014),
+    "aim7m":     (10000, 0.0014),
+    "aim9m":     (10000, 0.0014),
+    "aim9x":     (8000,  0.0012),
+    "asraam":    (8000,  0.0012),
+    "irist":     (8000,  0.0012),
+    "magic2":    (10000, 0.0014),
+    "meteor":    (12000, 0.0016),
+    "micaem":    (8000,  0.0012),
+    "micair":    (8000,  0.0012),
+    "pl10":      (8000,  0.0012),
+    "pl12":      (10000, 0.0014),
+    "pl15":      (8000,  0.0012),
+    "pl8":       (12000, 0.0018),
+    "r27er":     (12000, 0.0016),
+    "r27et":     (12000, 0.0016),
+    "r27r":      (12000, 0.0016),
+    "r27t":      (12000, 0.0016),
+    "r37m":      (8000,  0.0012),
+    "r60m":      (8000,  0.0012),
+    "r73":       (12000, 0.0016),
+    "r77m":      (8000,  0.0012),
+    "super530d": (10000, 0.0014),
+}
+
+
 def _card(card_id):
     with open(os.path.join(pipeline.repo_root(), "assets", "stores", card_id + ".json"), encoding="utf-8") as f:
         return json.load(f)
@@ -240,8 +270,13 @@ def design(name):
              "max_mach = 5.0 # Retains the former store table Mach domain.",
              "speed = 900.0                # m/s: the Reynolds numbers (Mach 3 at altitude) - assumed",
              ""]
+    model_lines = ["[model]"]
     if row.get("cell"):
-        lines += ["[model]", "cell_m = %s               # the mesher's cell: its lattice fins' walls a few of them thick" % _f(row["cell"]), ""]
+        model_lines.append("cell_m = %s               # the mesher's cell: its lattice fins' walls a few of them thick" % _f(row["cell"]))
+    budget_tris, budget_err = MODEL_BUDGETS[name]
+    model_lines.append("triangles = %d             # per-design body triangle budget (B-48)" % budget_tris)
+    model_lines.append("error_m = %s               # decimation tolerance (m) preserving fin and dome profiles" % _f(budget_err))
+    lines += model_lines + [""]
     if row["nose"] == "dome":
         R = 0.5 * (row.get("front_d") or D)
         rd = row["dome"] * R

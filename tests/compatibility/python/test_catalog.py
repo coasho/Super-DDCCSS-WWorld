@@ -12,7 +12,7 @@ import fsim.catalog
 class CatalogTest(unittest.TestCase):
     def test_equipment_models_match_the_installed_cards(self):
         models = fsim.catalog.equipment_models()
-        self.assertEqual(len(models), 53)
+        self.assertEqual(len(models), 54)
         self.assertEqual({m['store_id'] for m in models}, set(fsim.catalog.stores()))
         selections = set()
         for model in models:
@@ -27,7 +27,7 @@ class CatalogTest(unittest.TestCase):
                     self.assertEqual(selected['implementation_id'], component['selector'])
                     self.assertNotIn(component['selector'], selections)
                     selections.add(component['selector'])
-        self.assertEqual(len(selections), 254)
+        self.assertEqual(len(selections), 255)
         self.assertEqual(fsim.catalog.equipment_model('aim-120c')['designation'], 'AIM-120C-7')
         self.assertEqual(fsim.catalog.equipment_model('aim-9x')['model_id'], 'aim-9x-block-i')
         models[0]['components'].clear()

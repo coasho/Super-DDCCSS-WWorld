@@ -249,7 +249,7 @@ def _size(card):
     return par["length_m"]["value"], d, par["span_m"]["value"] if "span_m" in par else 2.7 * d
 
 
-def stations(aircraft):
+def stations(aircraft, origin=None):
     """The aircraft's stations, each: number, name, place (design frame, m), carriage, whether in a bay, what it is
     sized for (`rail` or `ejector`, the store's length and diameter). [] without a store-station card."""
     fit = os.path.join(aircraft.dir, "payloads.json")
@@ -274,8 +274,14 @@ def stations(aircraft):
             store = _store_card(s.get("store", ""))
             if store is not None:
                 on.setdefault(s["station"], []).append(store)
-    from .mass import MassModel
-    cg = np.asarray(MassModel(aircraft).empty()["cg"], float)
+    if origin is not None:
+        cg = np.asarray(origin, float)
+    elif aircraft.spec.get("aircraft", {}).get("kind") in ("helicopter", "multirotor"):
+        from .rotorcraft import model as rmodel
+        cg = np.asarray(rmodel.origin_of(aircraft.spec), float)
+    else:
+        from .mass import MassModel
+        cg = np.asarray(MassModel(aircraft).empty()["cg"], float)
     out = []
     for s in card["stations"]:
         b = np.asarray(s["position_m"], float)
@@ -369,12 +375,53 @@ def _rack(group, positions, triangles):
     return pieces
 
 
-def parts(aircraft, positions, triangles):
+def _skin_inboard(positions, triangles, x, y, z):
+    """Where the fuselage side skin meets a horizontal ray inward from (x, y, z) toward y = 0 (design frame, m).
+    Returns signed y on the same side as y, or None if no hit."""
+    if abs(y) < 0.2:
+        return None
+    sgn = 1.0 if y > 0.0 else -1.0
+    v = positions[triangles]  # (n, 3, 3)
+    a, b, c = v[:, 0, [0, 2]], v[:, 1, [0, 2]], v[:, 2, [0, 2]]
+    p = np.array([x, z])
+    d = (b[:, 1] - c[:, 1]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 1] - c[:, 1])
+    ok = np.abs(d) > 1e-12
+    d = np.where(ok, d, 1.0)
+    w0 = ((b[:, 1] - c[:, 1]) * (p[0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (p[1] - c[:, 1])) / d
+    w1 = ((c[:, 1] - a[:, 1]) * (p[0] - c[:, 0]) + (a[:, 0] - c[:, 0]) * (p[1] - c[:, 1])) / d
+    w2 = 1.0 - w0 - w1
+    inside = ok & (w0 >= 0) & (w1 >= 0) & (w2 >= 0)
+    hy = (w0 * v[:, 0, 1] + w1 * v[:, 1, 1] + w2 * v[:, 2, 1]) * sgn
+    hy = hy[inside & (hy > 0.1) & (hy < abs(y))]
+    return sgn * float(hy.max()) if hy.size else None
+
+
+def _stub_wing(x0, x1, y_in, y_out, z, thick=0.14, n=12):
+    """A horizontal streamlined stub-wing beam from y_in to y_out (design frame, m), chord x0..x1, thickness thick."""
+    y0, y1 = (y_in, y_out) if y_in < y_out else (y_out, y_in)
+    u = np.linspace(0.0, 1.0, n)
+    xs = x0 + (x1 - x0) * u
+    half = 0.5 * thick * np.sqrt(np.clip(1.0 - (2.0 * u - 1.0) ** 2, 0.0, 1.0)) ** 0.8
+    # Counter-clockwise in (x, z) looking from -y: lower x0->x1, upper x1->x0
+    outline = [(xs[k], z - half[k]) for k in range(n)] + [(xs[k], z + half[k]) for k in range(n - 2, 0, -1)]
+    m = len(outline)
+    v = np.array([[px, y0, pz] for px, pz in outline] + [[px, y1, pz] for px, pz in outline])
+    t = []
+    for k in range(m):
+        j = (k + 1) % m
+        t += [(k, m + j, j), (k, m + k, m + j)]
+    for k in range(1, m - 1):
+        t += [(0, k, k + 1), (m, m + k + 1, m + k)]
+    return v, np.array(t)
+
+
+def parts(aircraft, positions, triangles, origin=None):
     """Each station's carriage: (number, [(vertices design frame, triangles), ...]) - its launcher or rack, and its
-    pylon where the skin is further above than the launcher's depth."""
+    pylon where the skin is further above than the launcher's depth (or an outboard stub-wing boom and brace where no
+    wing lies overhead, e.g. helicopter ESSS stations)."""
     from .model3d import _box
     out = []
-    every = stations(aircraft)
+    every = stations(aircraft, origin=origin)
     racks = {}
     for s in every:
         if s["rack"] and not (s["bay"] or s["hold"]):
@@ -399,7 +446,29 @@ def parts(aircraft, positions, triangles):
             length, width, depth = RACK["length"], RACK["width"], RACK["depth"]
         skin = _skin_above(positions, triangles, P[0], P[1], top)
         if skin is None:
-            continue  # nothing to hang from
+            # Outboard rotorcraft stub-wing station (no main wing directly above): attach to cabin side via stub wing
+            z_wing = top + depth + 0.24
+            wall = _skin_inboard(positions, triangles, P[0], P[1], z_wing)
+            if wall is None:
+                continue  # nothing to hang from
+            sgn = 1.0 if P[1] > 0.0 else -1.0
+            y_in = wall - sgn * EMBED
+            y_out = P[1] + sgn * 0.14
+            wing_chord = 0.72
+            pieces = [
+                _box([P[0] - 0.5 * length, P[1], top + 0.5 * depth],
+                     [P[0] + 0.5 * length, P[1], top + 0.5 * depth], width, depth),
+                _blade(P[0] - 0.45 * length, P[0] + 0.45 * length, P[1], top + depth - 0.01, z_wing, PYLON_THICK),
+                _stub_wing(P[0] - 0.52 * wing_chord, P[0] + 0.48 * wing_chord, y_in, y_out, z_wing, thick=0.14),
+            ]
+            # Diagonal ESSS bracing strut from lower fuselage/sponson wall up to stub wing
+            brace_wall = _skin_inboard(positions, triangles, P[0], P[1], z_wing - 0.90)
+            if brace_wall is not None:
+                y_mid = wall + sgn * min(0.65, 0.75 * abs(P[1] - wall))
+                pieces.append(_box([P[0], brace_wall - sgn * EMBED, z_wing - 0.90],
+                                   [P[0], y_mid, z_wing - 0.02], 0.12, 0.06))
+            out.append((s["number"], pieces))
+            continue
         if skin - top < depth + 0.02:
             if s["kind"] == "rail":
                 continue  # held by the airframe's own launcher (a wingtip's)
@@ -428,7 +497,7 @@ def station_lines(aircraft, origin):
     """The manifest's lines for the stations: `station <n> <x> <y> <z> <bay 0|1>`, a store's CG in body axes from the
     model's origin (x forward, y right, z down; m)."""
     out = []
-    for s in stations(aircraft):
+    for s in stations(aircraft, origin=origin):
         if not out:
             out.append("# store stations: <number> <x> <y> <z> (a store's CG, body axes from the origin, m) <its bay: 0 none>")
         q = s["at"] - np.asarray(origin, float)

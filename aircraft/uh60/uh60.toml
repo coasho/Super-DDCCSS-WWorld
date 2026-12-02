@@ -20,6 +20,7 @@ category = "helicopter"
 description = "Sikorsky UH-60A Black Hawk - four blades, articulated, canted tail rotor, stabilator (NASA TM-85890)"
 
 [mass]
+max_takeoff = 9979.0               # kg, UH-60A maximum take-off weight: 22,000 lb (TM 1-1520-237-10; Wikipedia)
 weight_lb = 16400.0                # TM table 1
 cg_in = [360.4, 0.0, 247.2]
 ixx = 5629.0                       # slug ft2
@@ -71,6 +72,10 @@ power_shp = 2828.0                 # the main transmission's dual-engine rating 
 # 1.5470 and 0.3094; the engine's lag 1.25 s, on the governor's correction (the rotors' load is fed forward)
 governor = { kp = 1.2376, ki = 1.5470, kd = 0.3094, lag_s = 1.25 }
 sfc_lb_per_shp_h = 0.5714          # 1 / K_E (TM table 3): the fuel the engines burn per shaft horsepower-hour
+exhausts = [
+  { position = [10.604, -0.820, 6.959], diameter = 0.35, exhaust_k = 840 },
+  { position = [10.604,  0.820, 6.959], diameter = 0.35, exhaust_k = 840 },
+]
 
 [fuel]
 # the two crashworthy tanks' 360 US gal (OM), JP-4 at 6.5 lb/gal: full as it spawns, their fuel part of

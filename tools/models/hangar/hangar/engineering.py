@@ -83,7 +83,7 @@ def roster():
                         'rotorcraft' if identity.get('kind') in ('helicopter', 'multirotor') else 'fixed-wing')
             result.append(dict(name=folder.name, path=str(path), category=category))
     counts = {key: sum(r['category'] == key for r in result) for key in ('fixed-wing', 'rotorcraft', 'store')}
-    if counts != {'fixed-wing': 31, 'rotorcraft': 4, 'store': 53}:
+    if counts != {'fixed-wing': 31, 'rotorcraft': 4, 'store': 54}:
         raise ValueError('Incomplete declared roster: ' + str(counts))
     return result
 

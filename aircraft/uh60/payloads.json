@@ -51,5 +51,43 @@
         "CH-47 and UH-60 among others"
       ]
     }
+  ],
+  "loadouts": [
+    {
+      "name": "auxiliary fuel",
+      "note": "two 230 US gal ERFS crashworthy external tanks on the inboard ESSS pylons (stations 2 and 3), within the UH-60A 22,000 lb (9,979 kg) MTOW at full internal fuel",
+      "stations": [
+        {
+          "station": 2,
+          "store": "uh60-tank-230gal"
+        },
+        {
+          "station": 3,
+          "store": "uh60-tank-230gal"
+        }
+      ]
+    },
+    {
+      "name": "ferry",
+      "note": "four 230 US gal ERFS crashworthy external tanks on all four ESSS pylons (stations 1 to 4); requires reduced cabin/internal fuel to remain within the 22,000 lb (9,979 kg) UH-60A MTOW",
+      "stations": [
+        {
+          "station": 1,
+          "store": "uh60-tank-230gal"
+        },
+        {
+          "station": 2,
+          "store": "uh60-tank-230gal"
+        },
+        {
+          "station": 3,
+          "store": "uh60-tank-230gal"
+        },
+        {
+          "station": 4,
+          "store": "uh60-tank-230gal"
+        }
+      ]
+    }
   ]
 }

@@ -1,0 +1,55 @@
+# 230 US gal ERFS external tank (UH-60), a store built by hangar from its card (docs/hangar.md, Stores) - written by `python -m hangar storedesigns uh60tank230gal`
+# (tools/hangar/hangar/storedesigns.py), one rule for every tank: edit stores.py's shape and write it again.
+#
+# Frame: metres, x aft from its nose, y right, z up from its axis. The card (assets/stores/uh60-tank-230gal.json) holds its
+# figures: 3.45 m long, 0.686 m across, 87.0645 kg empty (its fuel is what its station holds). Its shape is its class's, the same for every tank (assumed from
+# photographs: stores.py) - geometry for the shared airframe solver and the rendered model.
+
+[aircraft]
+name = "uh60tank230gal"
+description = "230 US gal ERFS external tank (UH-60) (hangar build)"
+category = "store"
+card = "uh60-tank-230gal"             # its store card: the published figures this design holds
+
+[analysis]
+max_mach = 5.0 # Retains the former store table Mach domain.
+speed = 250.0                # m/s: the Reynolds numbers of its carriage - assumed
+
+[reference]                  # a store's: its frontal area and its diameter (its width), as its flight model's
+area = 0.369605
+span = 0.686
+chord = 0.686
+aero_point = [1.725, 0.0, 0.0]
+
+[model]
+triangles = 6000             # its model's at most: a store's, drawn on every station that carries one
+
+# Its body: subsonic rounded-nose crashworthy/high-capacity external tank profile (assumed from photographs)
+[[body]]
+name = "body"
+kind = "fuselage"
+stations = [
+  { x = 0, w = 0, top = 0, bottom = 0, n = 2 },
+  { x = 0.08625, w = 0.32928, top = 0.16464, bottom = -0.16464, n = 2 },
+  { x = 0.2415, w = 0.53508, top = 0.26754, bottom = -0.26754, n = 2 },
+  { x = 0.4485, w = 0.6517, top = 0.32585, bottom = -0.32585, n = 2 },
+  { x = 0.69, w = 0.686, top = 0.343, bottom = -0.343, n = 2 },
+  { x = 2.622, w = 0.686, top = 0.343, bottom = -0.343, n = 2 },
+  { x = 2.967, w = 0.63112, top = 0.31556, bottom = -0.31556, n = 2 },
+  { x = 3.243, w = 0.46648, top = 0.23324, bottom = -0.23324, n = 2 },
+  { x = 3.39825, w = 0.24696, top = 0.12348, bottom = -0.12348, n = 2 },
+  { x = 3.45, w = 0, top = 0, bottom = 0, n = 2 },
+]
+
+[mass]
+empty = 87.0645                 # kg, the card: its structure, dry
+empty_cg = [1.725, 0.0, 0.0]  # assumed: half way along
+gyration = [1, 0.594224, 0.991331]  # a thin shell's, as its flight model's (assumed)
+
+[dimensions]                  # the card
+length = 3.45
+
+# Shared source-derived fixed resolution; no equipment-specific timestep.
+[integration]
+version = 2
+mode = "derived"

@@ -96,6 +96,9 @@ class Rotorcraft:
         wind = s.get("operations", {}).get("wind_kt")
         if wind is not None and 0.0 < float(wind) < 200.0:
             clean["crosswind_max_ms"] = round(float(wind) * KT, 2)
+        mass = s.get("mass", {})
+        if mass.get("max_takeoff", mass.get("mtow")):
+            clean["max_takeoff_kg"] = float(mass.get("max_takeoff", mass.get("mtow")))
         if clean:
             out["envelope"] = (1, clean)
         if heli:

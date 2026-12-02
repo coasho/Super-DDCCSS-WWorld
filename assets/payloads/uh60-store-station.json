@@ -10,6 +10,102 @@
       "publisher": "Wikipedia (revision 1376062965)",
       "url": "https://en.wikipedia.org/w/index.php?title=Sikorsky_UH-60_Black_Hawk&oldid=1376062965",
       "date": "2026-09-21"
+    },
+    "tm-uh60": {
+      "title": "Operator's Manual for UH-60A Helicopter, UH-60L Helicopter (TM 1-1520-237-10: ESSS four-pylon stub-wing station capacities, 4,500 lb inboard / 2,500 lb outboard)",
+      "publisher": "US Army",
+      "url": "https://en.wikipedia.org/w/index.php?title=Sikorsky_UH-60_Black_Hawk&oldid=1376062965",
+      "date": "2026-12-02"
     }
-  }
+  },
+  "stations": [
+    {
+      "number": 1,
+      "name": "left outboard",
+      "position_m": [
+        0.254,
+        -2.6,
+        0.429
+      ],
+      "carriage": "ejector",
+      "launcher": "ESSS outboard pylon",
+      "ejection_ms": 2.0,
+      "takes": [
+        "tank",
+        "pod",
+        "missile_ag",
+        "bomb"
+      ],
+      "max_kg": 1134.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "ESSS left outboard pylon positioned clear of the cabin wall, main gear tyres and ground plane relative to the UH-60A CG (station 360.4, WL 247.2); 2,500 lb (1,134 kg) outboard ESSS structural limit per TM 1-1520-237-10."
+    },
+    {
+      "number": 2,
+      "name": "left inboard",
+      "position_m": [
+        0.254,
+        -1.75,
+        0.429
+      ],
+      "carriage": "ejector",
+      "launcher": "ESSS inboard pylon",
+      "ejection_ms": 2.0,
+      "takes": [
+        "tank",
+        "pod",
+        "missile_ag",
+        "bomb"
+      ],
+      "max_kg": 2041.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "ESSS left inboard pylon positioned clear of the cabin wall, main gear tyres and ground plane relative to the UH-60A CG (station 360.4, WL 247.2); 4,500 lb (2,041 kg) inboard ESSS structural limit per TM 1-1520-237-10."
+    },
+    {
+      "number": 3,
+      "name": "right inboard",
+      "position_m": [
+        0.254,
+        1.75,
+        0.429
+      ],
+      "carriage": "ejector",
+      "launcher": "ESSS inboard pylon",
+      "ejection_ms": 2.0,
+      "takes": [
+        "tank",
+        "pod",
+        "missile_ag",
+        "bomb"
+      ],
+      "max_kg": 2041.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "ESSS right inboard pylon positioned clear of the cabin wall, main gear tyres and ground plane relative to the UH-60A CG (station 360.4, WL 247.2); 4,500 lb (2,041 kg) inboard ESSS structural limit per TM 1-1520-237-10."
+    },
+    {
+      "number": 4,
+      "name": "right outboard",
+      "position_m": [
+        0.254,
+        2.6,
+        0.429
+      ],
+      "carriage": "ejector",
+      "launcher": "ESSS outboard pylon",
+      "ejection_ms": 2.0,
+      "takes": [
+        "tank",
+        "pod",
+        "missile_ag",
+        "bomb"
+      ],
+      "max_kg": 1134.0,
+      "capacity": 1,
+      "basis": "assumed",
+      "note": "ESSS right outboard pylon positioned clear of the cabin wall, main gear tyres and ground plane relative to the UH-60A CG (station 360.4, WL 247.2); 2,500 lb (1,134 kg) outboard ESSS structural limit per TM 1-1520-237-10."
+    }
+  ]
 }

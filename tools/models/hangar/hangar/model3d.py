@@ -730,7 +730,7 @@ def _carriage_parts(aircraft, B, top, origin, report, positions, triangles):
     """Each store station's launcher or rack and its pylon (hangar/carriage.py), a node fsim:station:<n> the viewer
     shows once a store has been there; painted the airframe's base colour, flat."""
     from . import carriage
-    pieces = carriage.parts(aircraft, positions, triangles)
+    pieces = carriage.parts(aircraft, positions, triangles, origin=origin)
     report["carriage"] = [n for n, _ in pieces]
     if not pieces:
         return

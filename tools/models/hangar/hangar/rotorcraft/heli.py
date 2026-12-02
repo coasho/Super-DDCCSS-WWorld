@@ -319,6 +319,17 @@ def write(spec, out_dir, profile_xml=""):
       <damping_coeff unit="N/M/SEC"> %.0f </damping_coeff>
       <damping_coeff_rebound unit="N/M/SEC"> %.0f </damping_coeff_rebound>
     </contact>""" % (name_s, _f(p[0] / IN), _f(p[1] / IN), _f(p[2] / IN), k, c, c))
+    from .. import jsbsim
+    station_pms = []
+    for num, pos in jsbsim.store_stations(out_dir):
+        sx = cg[0] - float(pos[0]) / IN
+        sy = cg[1] + float(pos[1]) / IN
+        sz = cg[2] - float(pos[2]) / IN
+        station_pms.append("""    <pointmass name="station %d">
+      <weight unit="LBS"> 0 </weight>
+      <location unit="IN"> <x> %s </x> <y> %s </y> <z> %s </z> </location>
+    </pointmass>""" % (num, _f(sx), _f(sy), _f(sz)))
+    station_xml = ("\n" + "\n".join(station_pms)) if station_pms else ""
     tr_yaw = 90 if tr.get("thrust", "right") == "right" else -90
     xml = """<?xml version="1.0"?>
 <fdm_config name="%(n)s" version="2.0" release="BETA">
@@ -343,7 +354,7 @@ def write(spec, out_dir, profile_xml=""):
     <izz unit="SLUG*FT2"> %(izz)s </izz>
     <ixz unit="SLUG*FT2"> %(ixz)s </ixz>
     <emptywt unit="LBS"> %(empty)s </emptywt>
-    <location name="CG" unit="IN"> <x> %(cgx)s </x> <y> %(cgy)s </y> <z> %(cgz)s </z> </location>
+    <location name="CG" unit="IN"> <x> %(cgx)s </x> <y> %(cgy)s </y> <z> %(cgz)s </z> </location>%(stations)s
   </mass_balance>
   <ground_reactions>
 %(gear)s
@@ -387,6 +398,7 @@ def write(spec, out_dir, profile_xml=""):
 """ % dict(n=name, desc=spec["aircraft"]["description"], refs=references_xml(spec, "    "), area=_f(math.pi * mr["radius_ft"] ** 2), span=_f(2 * mr["radius_ft"]),
            chord=_f(mr["chord_ft"]), cgx=_f(cg[0]), cgy=_f(cg[1]), cgz=_f(cg[2]), ixx=_f(m["ixx"]), iyy=_f(m["iyy"]),
            izz=_f(m["izz"]), ixz=_f(m.get("ixz", 0.0)), empty=_f(m["weight_lb"] - (fuel["capacity_lb"] if fuel else 0.0)),
+           stations=station_xml,
            feed="        <feed>0</feed>\n" if fuel else "",
            tank=("""    <tank type="FUEL">
       <location unit="IN"> <x> %s </x> <y> %s </y> <z> %s </z> </location>

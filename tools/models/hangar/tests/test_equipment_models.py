@@ -15,7 +15,7 @@ class EquipmentModelIdentity(unittest.TestCase):
         rows = equipment.catalogue()
         cards = {p.stem: json.loads(p.read_text(encoding='utf-8'))
                  for p in (ROOT/'assets/stores').glob('*.json')}
-        self.assertEqual(len(rows), 53)
+        self.assertEqual(len(rows), 54)
         self.assertEqual({row['store_id'] for row in rows}, set(cards))
         self.assertEqual(equipment.definition('aim-120c')['model_id'], 'aim-120c-7')
         self.assertEqual(equipment.definition('aim-9x')['designation'], 'AIM-9X Block I')

@@ -46,11 +46,11 @@
       "note": "its size: 8 diameters long, its fuel 0.68 of the cylinder (the four published tanks' means; one rule for every tank without one)"
     },
     "drag_area_m2": {
-      "value": 0.03316117353229995,
+      "value": 0.03581292511650633,
       "unit": "m2",
       "source": "hangar-vlm",
       "basis": "assumed",
-      "uncertainty": 0.03316117353229995,
+      "uncertainty": 0.03581292511650633,
       "note": "Engineering estimate A_D = CD_simulated*S_geometry at neutral Mach .3. Inputs, dated model-specific searches and method limits are in hangar-vlm.simulation and the evidence catalog. Assumed one-sigma screening uncertainty is |A_D| in m2; its coverage probability is not established. Equipment drag error remains unknown; the table evidence basis is simulated."
     },
     "airframe_aerodynamics_version": {
@@ -83,22 +83,22 @@
     },
     "hangar-vlm": {
       "title": "Shared Hangar aircraft VLM tables",
-      "url": "aero/vlm-carriage-1e61a36d75cd8e0050c74c7e493ade5f7a678eeba390b5199d0eac2e99c56340.json",
+      "url": "aero/vlm-carriage-16dfddd8b85d610787b65b82524a910233fd110b7127f270358e4ea5fc67a179.json",
       "evidence_kind": "game_reference",
       "note": "Same base, rate and Mach data as the released JSBSim model; no equipment calibration claim.",
       "simulation": {
         "basis": "simulated",
         "tool": "Hangar shared aircraft VLM",
         "version": "0.1.0",
-        "design_sha256": "398b89f77ed12a34138c8dc5abb28813f8756b978de140721c5c6acfe13643d3",
+        "design_sha256": "2fbd95b3abfcca20533a93f645135f81caee71c7b89c6668718607386fff94fc",
         "card_inputs": {
           "length_m": 6.4806,
           "diameter_m": 0.8101,
           "mass_kg": 227.1247,
           "fuel_kg": 1816.9977
         },
-        "table_inputs_hash": "8fbcc28a03c7d790",
-        "table_sha256": "1e61a36d75cd8e0050c74c7e493ade5f7a678eeba390b5199d0eac2e99c56340",
+        "table_inputs_hash": "e6fdd04b92765b7d",
+        "table_sha256": "16dfddd8b85d610787b65b82524a910233fd110b7127f270358e4ea5fc67a179",
         "input_geometry": "aircraft/a10tank600gal/a10tank600gal.toml",
         "domain": {
           "mach": [

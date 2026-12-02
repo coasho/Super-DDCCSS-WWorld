@@ -34,11 +34,11 @@
       "note": "the circle of its section's area: 29.5 x 63 cm, as a search result quotes its source (the page not opened)"
     },
     "drag_area_m2": {
-      "value": 0.013294272185943768,
+      "value": 0.009007680565869286,
       "unit": "m2",
       "source": "hangar-vlm",
       "basis": "assumed",
-      "uncertainty": 0.013294272185943768,
+      "uncertainty": 0.009007680565869286,
       "note": "Engineering estimate A_D = CD_simulated*S_geometry at neutral Mach .3. Inputs, dated model-specific searches and method limits are in hangar-vlm.simulation and the evidence catalog. Assumed one-sigma screening uncertainty is |A_D| in m2; its coverage probability is not established. Equipment drag error remains unknown; the table evidence basis is simulated."
     },
     "airframe_aerodynamics_version": {
@@ -59,21 +59,21 @@
     },
     "hangar-vlm": {
       "title": "Shared Hangar aircraft VLM tables",
-      "url": "aero/vlm-carriage-c1b2d3e0dbd41efd1cc979ce09d38eb41a03f45a2c5b57027e0472e04db82141.json",
+      "url": "aero/vlm-carriage-deae6d2378cb0fed0a3f4a176b7c450512f5e468be89abb3eea478a525138052.json",
       "evidence_kind": "game_reference",
       "note": "Same base, rate and Mach data as the released JSBSim model; no equipment calibration claim.",
       "simulation": {
         "basis": "simulated",
         "tool": "Hangar shared aircraft VLM",
         "version": "0.1.0",
-        "design_sha256": "b569a557088075b7d533b90236f42163c67e734008791f57b0b554ec43a24fc5",
+        "design_sha256": "b46744372fadffb0f9d947c2c45446cb565900ae39fb67a6513d6cb4128dd7f9",
         "card_inputs": {
           "length_m": 2.798,
           "diameter_m": 0.4864,
           "mass_kg": 299.2
         },
-        "table_inputs_hash": "66cbfbfc7884d8cc",
-        "table_sha256": "c1b2d3e0dbd41efd1cc979ce09d38eb41a03f45a2c5b57027e0472e04db82141",
+        "table_inputs_hash": "ff1509aedfd0313e",
+        "table_sha256": "deae6d2378cb0fed0a3f4a176b7c450512f5e468be89abb3eea478a525138052",
         "input_geometry": "aircraft/analq131/analq131.toml",
         "domain": {
           "mach": [

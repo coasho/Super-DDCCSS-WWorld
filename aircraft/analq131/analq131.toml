@@ -24,22 +24,38 @@ aero_point = [1.399, 0.0, 0.0]
 [model]
 triangles = 6000             # its model's at most: a store's, drawn on every station that carries one
 
-# Its body: a body of revolution, its radius along it its class's profile
+# Its body: AN/ALQ-131(V) beveled modular ECM body with wedge forward/aft radomes (assumed from photographs)
 [[body]]
 name = "body"
 kind = "fuselage"
 stations = [
   { x = 0, w = 0, top = 0, bottom = 0, n = 2 },
-  { x = 0.018512, w = 0.186137, top = 0.093069, bottom = -0.093069, n = 2 },
-  { x = 0.071232, w = 0.343937, top = 0.171968, bottom = -0.171968, n = 2 },
-  { x = 0.150131, w = 0.449375, top = 0.224688, bottom = -0.224688, n = 2 },
-  { x = 0.2432, w = 0.4864, top = 0.2432, bottom = -0.2432, n = 2 },
-  { x = 2.5548, w = 0.4864, top = 0.2432, bottom = -0.2432, n = 2 },
-  { x = 2.647869, w = 0.449375, top = 0.224688, bottom = -0.224688, n = 2 },
-  { x = 2.726768, w = 0.343937, top = 0.171968, bottom = -0.171968, n = 2 },
-  { x = 2.779488, w = 0.186137, top = 0.093069, bottom = -0.093069, n = 2 },
+  { x = 0.09849, w = 0.233472, top = 0.065372, bottom = -0.065372, n = 2.4 },
+  { x = 0.259654, w = 0.408576, top = 0.114401, bottom = -0.114401, n = 2.8 },
+  { x = 0.44768, w = 0.4864, top = 0.136192, bottom = -0.136192, n = 2.8 },
+  { x = 2.35032, w = 0.4864, top = 0.136192, bottom = -0.136192, n = 2.8 },
+  { x = 2.538346, w = 0.408576, top = 0.114401, bottom = -0.114401, n = 2.8 },
+  { x = 2.69951, w = 0.233472, top = 0.065372, bottom = -0.065372, n = 2.4 },
   { x = 2.798, w = 0, top = 0, bottom = 0, n = 2 },
 ]
+
+[[part]]
+name = "forward radome panel"
+prim = "box"
+material = "dark"
+fillet = 0.005
+centre = [0.246224, 0, -0.092611]
+half = [0.09849, 0.136192, 0.027238]
+round = 0.01
+
+[[part]]
+name = "aft radome panel"
+prim = "box"
+material = "dark"
+fillet = 0.005
+centre = [2.551776, 0, -0.092611]
+half = [0.09849, 0.136192, 0.027238]
+round = 0.01
 
 [mass]
 empty = 299.2                 # kg, the card

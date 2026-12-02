@@ -3817,6 +3817,61 @@
           "hardware_identity": "Specific component designation is not established by the admitted sources; this simulator model is scoped to the named equipment and function."
         }
       }
+    },
+    {
+      "store_id": "uh60-tank-230gal",
+      "model_id": "uh60-tank-230gal",
+      "designation": "230 US gal ERFS external tank (UH-60)",
+      "card_designation": "230 US gal ERFS external tank (UH-60)",
+      "native_model": "jsbsim:uh60tank230gal",
+      "card_path": "assets/stores/uh60-tank-230gal.json",
+      "source_ids": [
+        "hangar-vlm",
+        "tm-uh60",
+        "wp-jetfuel"
+      ],
+      "components": {
+        "seeker": {
+          "availability": "not_applicable",
+          "reason": "This card declares no executing guided-store function."
+        },
+        "guidance": {
+          "availability": "not_applicable",
+          "reason": "This card declares no executing guided-store function."
+        },
+        "autopilot": {
+          "availability": "not_applicable",
+          "reason": "No authored native control surfaces on this released store."
+        },
+        "allocator": {
+          "availability": "not_applicable",
+          "reason": "No authored native control surfaces on this released store."
+        },
+        "actuator": {
+          "availability": "not_applicable",
+          "reason": "No authored native control surfaces on this released store."
+        },
+        "fuze": {
+          "availability": "not_applicable",
+          "reason": "This non-weapon card has no armed effects."
+        },
+        "warhead": {
+          "availability": "not_applicable",
+          "reason": "This non-weapon card has no armed effects."
+        },
+        "propulsion": {
+          "availability": "not_applicable",
+          "reason": "Released store has no executing motor phases."
+        },
+        "aerodynamics": {
+          "availability": "available",
+          "selector": "equipment.uh60-tank-230gal.aerodynamics",
+          "mechanism_id": "fsim.aerodynamics.jsbsim_generated_store",
+          "name": "230 US gal ERFS external tank (UH-60) aerodynamic model",
+          "hardware_model_name": null,
+          "hardware_identity": "Specific component designation is not established by the admitted sources; this simulator model is scoped to the named equipment and function."
+        }
+      }
     }
   ]
 }

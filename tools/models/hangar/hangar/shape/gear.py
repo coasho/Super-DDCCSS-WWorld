@@ -67,6 +67,8 @@ from .airframe import GAP, METAL, SKIN, STRUT, TYRE, union
 
 DOORS = 0.2  # the doors move while the gear position runs 0..0.2, the legs 0.2..1
 DOOR = 0.02  # a door's thickness (m)
+DOOR_GAP = 0.002  # m: closed gear door panel seam (tight enough to seal the well, still separate solids)
+DOOR_ROUND = 0.005  # m: door/opening corner rounding (avoids clipped corners exposing the bay interior)
 CLEAR = 0.04  # the open doors' clearance from the moving leg, and the stowed leg's from the closed doors (m)
 GROUND_CLEAR = 0.15  # how far an open door stays above the ground under its leg's wheels (m)
 SETTLE = 0.9  # a door that closes back once its leg is down does so while the gear position runs 0.9..1
@@ -640,7 +642,7 @@ def _cache_dependencies():
                 numpy=np.__version__, errors=np.geterr(), thread=threading.get_ident(),
                 environment={key: os.environ.get(key) for key in
                              ('FSIM_HANGAR_THREADS', 'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS')},
-                constants=[DOORS, DOOR, CLEAR, GROUND_CLEAR, SETTLE, DOOR_REACH,
+                constants=[DOORS, DOOR, DOOR_GAP, DOOR_ROUND, CLEAR, GROUND_CLEAR, SETTLE, DOOR_REACH,
                            GAP, METAL, SKIN, STRUT, TYRE])
 
 
@@ -883,8 +885,8 @@ def _bay_with(leg, best, X, Y, H, inside, through, solid, foils, protrusion):
     opening = union([{"prim": "box", "material": SKIN,
                       "centre": [0.5 * (d["rect"][0] + d["rect"][2]), 0.5 * (d["rect"][1] + d["rect"][3]),
                                  0.5 * (z_lo - 0.1 + zt + 0.03)],
-                      "half": [0.5 * (d["rect"][2] - d["rect"][0]) + 0.5 * GAP, 0.5 * (d["rect"][3] - d["rect"][1]) + 0.5 * GAP,
-                               0.5 * (zt + 0.03 - z_lo + 0.1)], "round": 0.02} for d, zt in panes])
+                      "half": [0.5 * (d["rect"][2] - d["rect"][0]) + 0.5 * DOOR_GAP, 0.5 * (d["rect"][3] - d["rect"][1]) + 0.5 * DOOR_GAP,
+                               0.5 * (zt + 0.03 - z_lo + 0.1)], "round": DOOR_ROUND} for d, zt in panes])
     space = {"op": "intersect", "k": 0.0, "children": [
         {"prim": "box", "material": SKIN, "centre": [0.5 * (ilo[0] + ihi[0]), 0.5 * (ilo[1] + ihi[1]), 0.5 * (z_lo - 0.1 + top)],
          "half": [0.5 * (ihi[0] - ilo[0]) + 0.5 * GAP, 0.5 * (ihi[1] - ilo[1]) + 0.5 * GAP, 0.5 * (top - z_lo + 0.1)],
@@ -1048,10 +1050,10 @@ def _door_buried(probe, door):
 
 def _door(solid, foils, lo, hi, z_lo, z_hi, hinge, axis, deg, label):
     """A door: the skin inside the box (lo..hi in x-y, z_lo..z_hi), shrunk by
-    half the gap, as a shell DOOR thick."""
+    half the door seam gap, as a shell DOOR thick."""
     c = np.array([0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (z_lo + z_hi)])
-    half = np.array([0.5 * (hi[0] - lo[0]) - 0.5 * GAP, 0.5 * (hi[1] - lo[1]) - 0.5 * GAP, 0.5 * (z_hi - z_lo)])
-    box = {"prim": "box", "material": SKIN, "centre": c, "half": half, "round": 0.02}
+    half = np.array([0.5 * (hi[0] - lo[0]) - 0.5 * DOOR_GAP, 0.5 * (hi[1] - lo[1]) - 0.5 * DOOR_GAP, 0.5 * (z_hi - z_lo)])
+    box = {"prim": "box", "material": SKIN, "centre": c, "half": half, "round": DOOR_ROUND}
     shell = {"op": "subtract", "k": 0.0, "cut_material": SKIN,
              "a": {"op": "intersect", "k": 0.0, "children": [solid, box]},
              "b": {"op": "offset", "r": -DOOR, "child": solid}}

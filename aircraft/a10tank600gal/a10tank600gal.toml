@@ -24,20 +24,21 @@ aero_point = [3.2403, 0.0, 0.0]
 [model]
 triangles = 6000             # its model's at most: a store's, drawn on every station that carries one
 
-# Its body: a body of revolution, its radius along it its class's profile
+# Its body: subsonic rounded-nose crashworthy/high-capacity external tank profile (assumed from photographs)
 [[body]]
 name = "body"
 kind = "fuselage"
 stations = [
-  { x = 0, w = 0.064808, top = 0.032404, bottom = -0.032404, n = 2 },
-  { x = 0.259224, w = 0.364545, top = 0.182273, bottom = -0.182273, n = 2 },
-  { x = 0.64806, w = 0.607575, top = 0.303787, bottom = -0.303787, n = 2 },
-  { x = 1.101702, w = 0.753393, top = 0.376697, bottom = -0.376697, n = 2 },
-  { x = 1.62015, w = 0.8101, top = 0.40505, bottom = -0.40505, n = 2 },
-  { x = 4.21239, w = 0.8101, top = 0.40505, bottom = -0.40505, n = 2 },
-  { x = 5.18448, w = 0.688585, top = 0.344293, bottom = -0.344293, n = 2 },
-  { x = 5.962152, w = 0.445555, top = 0.222778, bottom = -0.222778, n = 2 },
-  { x = 6.4806, w = 0.16202, top = 0.08101, bottom = -0.08101, n = 2 },
+  { x = 0, w = 0, top = 0, bottom = 0, n = 2 },
+  { x = 0.162015, w = 0.388848, top = 0.194424, bottom = -0.194424, n = 2 },
+  { x = 0.453642, w = 0.631878, top = 0.315939, bottom = -0.315939, n = 2 },
+  { x = 0.842478, w = 0.769595, top = 0.384798, bottom = -0.384798, n = 2 },
+  { x = 1.29612, w = 0.8101, top = 0.40505, bottom = -0.40505, n = 2 },
+  { x = 4.925256, w = 0.8101, top = 0.40505, bottom = -0.40505, n = 2 },
+  { x = 5.573316, w = 0.745292, top = 0.372646, bottom = -0.372646, n = 2 },
+  { x = 6.091764, w = 0.550868, top = 0.275434, bottom = -0.275434, n = 2 },
+  { x = 6.383391, w = 0.291636, top = 0.145818, bottom = -0.145818, n = 2 },
+  { x = 6.4806, w = 0, top = 0, bottom = 0, n = 2 },
 ]
 
 [mass]

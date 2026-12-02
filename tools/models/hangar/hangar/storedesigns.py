@@ -53,14 +53,38 @@ def cards():
 
 
 def _spec(name, card):
-    """Its shape as stores.py has it: {length, diameter, cg, profile [(x m, r m)], fins, wake, colour, band}."""
+    """Its shape as stores.py has it: {length, diameter, cg, profile [(x m, r m)] or stations [(x,w,top,bottom,n)], parts, fins, wake, colour, band}."""
     if card["class"] == "bomb":
         s = dict(stores.STORES[name])
         s["profile"] = [(x, r * s["diameter"] / 2.0) for x, r in s["profile"]]
         return s
     s = dict(stores.tank_spec(card))
-    s["profile"] = [(x, r * s["diameter"] / 2.0) for x, r in s["profile"]]
+    if "profile" in s:
+        s["profile"] = [(x, r * s["diameter"] / 2.0) for x, r in s["profile"]]
     return s
+
+
+def _parts_toml(parts):
+    """Emit [[part]] blocks for store-specific visual geometry (B-39: RAT blades, apertures, radome panels)."""
+    lines = []
+    for pt in parts:
+        lines += ["[[part]]", 'name = "%s"' % pt["name"], 'prim = "%s"' % pt["prim"]]
+        if pt.get("mirror"):
+            lines.append("mirror = true")
+        if "material" in pt:
+            lines.append('material = "%s"' % pt["material"])
+        if "fillet" in pt:
+            lines.append("fillet = %s" % _f(pt["fillet"]))
+        for k in ("centre", "radii", "half", "a", "b", "origin"):
+            if k in pt:
+                lines.append("%s = [%s]" % (k, ", ".join(_f(v) for v in pt[k])))
+        if "axes" in pt:
+            lines.append("axes = [%s]" % ", ".join("[" + ", ".join(_f(v) for v in ax) + "]" for ax in pt["axes"]))
+        for k in ("r", "round", "thickness"):
+            if k in pt:
+                lines.append("%s = %s" % (k, _f(pt[k])))
+        lines.append("")
+    return lines
 
 
 def _fins(f, profile):
@@ -149,10 +173,17 @@ def design(name):
         else:
             inertia = (M * r * r, M * (0.5 * r * r + L * L / 12.0), M * (0.5 * r * r + L * L / 12.0))
             note = "a thin shell's, as its flight model's (assumed)"
-        body = ["# Its body: a body of revolution, its radius along it its class's profile",
+        body = ["# Its body: a body of revolution, its radius along it its class's profile" if not s.get("shape_note")
+                else "# Its body: %s" % s["shape_note"],
                 "[[body]]", 'name = "body"', 'kind = "fuselage"', "stations = ["]
-        body += ["  { x = %s, w = %s, top = %s, bottom = %s, n = 2 }," % (_f(x), _f(2.0 * rr), _f(rr), _f(-rr)) for x, rr in s["profile"]]
+        if "stations" in s:
+            body += ["  { x = %s, w = %s, top = %s, bottom = %s, n = %s }," % (_f(x), _f(w), _f(t), _f(b), _f(n))
+                     for x, w, t, b, n in s["stations"]]
+        else:
+            body += ["  { x = %s, w = %s, top = %s, bottom = %s, n = 2 }," % (_f(x), _f(2.0 * rr), _f(rr), _f(-rr))
+                     for x, rr in s["profile"]]
         body += ["]", ""]
+        parts = _parts_toml(s["parts"]) if s.get("parts") else []
         fins, span = [], ref
         f = s.get("fins")
         if f and f["count"]:
@@ -169,8 +200,11 @@ def design(name):
         "[reference]                  # a store's: its frontal area and its diameter (its width), as its flight model's",
         "area = %s" % _f(area), "span = %s" % _f(ref), "chord = %s" % _f(ref), "aero_point = [%s, 0.0, 0.0]" % _f(cg), ""]
     if card["class"] in TRIANGLES:
-        lines += ["[model]", "triangles = %d             # its model's at most: a store's, drawn on every station that carries one" % TRIANGLES[card["class"]], ""]
-    lines += store + body + fins
+        lines += ["[model]", "triangles = %d             # its model's at most: a store's, drawn on every station that carries one" % TRIANGLES[card["class"]]]
+        if card["class"] != "cargo" and s.get("error_m"):
+            lines.append("error_m = %s" % _f(s["error_m"]))
+        lines.append("")
+    lines += store + body + (parts if card["class"] != "cargo" else []) + fins
     lines += ["[mass]",
               "empty = %s                 # kg, the card%s" % (_f(M), ": its structure, dry" if card["class"] == "tank" else ""),
               "empty_cg = [%s, 0.0, 0.0]  # %s" % (_f(cg), "JSBSim's mk82.xml, the flight model it is drawn for" if name == "mk82" else "its shape's (stores.py: estimated)" if card["class"] == "bomb" else "assumed: half way along"),

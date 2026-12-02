@@ -1,7 +1,7 @@
 {
  "aircraft": "uh60",
  "load": "spawn",
- "date": "2026-12-01",
+ "date": "2026-12-02",
  "phases": {
   "takeoff": {
    "mass_spawned_kg": 7438.888,
@@ -27,12 +27,12 @@
   },
   "start": {
    "settled": true,
-   "alpha_max_deg": 89.2,
-   "sideslip_max_deg": 82.6,
-   "bank_max_deg": 16.1,
+   "alpha_max_deg": 89.4,
+   "sideslip_max_deg": 86.4,
+   "bank_max_deg": 15.2,
    "cas_min_ms": 0.1,
-   "altitude_min_m": 291.0,
-   "throttle_mean": 0.65,
+   "altitude_min_m": 288.0,
+   "throttle_mean": 0.66,
    "flags": [
     "SATURATED"
    ]
@@ -42,10 +42,10 @@
    "pitch_swing_deg": 0.0,
    "roll_swing_deg": 0.0,
    "altitude_error_m": 0.0,
-   "alpha_deg": 13.1,
-   "drift_m": 0.9,
-   "alpha_max_deg": 180.0,
-   "sideslip_max_deg": 87.1,
+   "alpha_deg": 14.7,
+   "drift_m": 0.6,
+   "alpha_max_deg": 179.9,
+   "sideslip_max_deg": 87.6,
    "bank_max_deg": 2.4,
    "cas_min_ms": 0.0,
    "altitude_min_m": 300.0,
@@ -241,11 +241,11 @@
    "crosswind_ms": 6.0,
    "gust_ms": 4.0,
    "altitude_error_m": 0.1,
-   "roll_swing_deg": 4.3,
-   "sideslip_deg": 89.2,
-   "drift_m": 4.4,
+   "roll_swing_deg": 4.4,
+   "sideslip_deg": 89.7,
+   "drift_m": 4.0,
    "alpha_max_deg": 179.6,
-   "sideslip_max_deg": 89.2,
+   "sideslip_max_deg": 89.7,
    "bank_max_deg": 4.7,
    "cas_min_ms": 0.0,
    "altitude_min_m": 300.0,
@@ -488,7 +488,7 @@
  "flown_at": {
   "altitude_m": 300.0,
   "tas_ms": 0.0,
-  "mass_kg": 7438.889
+  "mass_kg": 7438.885
  },
  "performance": {
   "min_cas_ms": null,
@@ -498,5 +498,5 @@
  },
  "passed": 37,
  "failed": 0,
- "simulated_s": 1128.0
+ "simulated_s": 2272.0
 }

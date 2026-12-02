@@ -24,7 +24,7 @@ aero_point = [1.1, 0.0, 0.0]
 [model]
 triangles = 6000             # its model's at most: a store's, drawn on every station that carries one
 
-# Its body: a body of revolution, its radius along it its class's profile
+# Its body: AN/AAQ-28 LITENING profile with gimbal turret, azimuth neck, glass aperture and cooling scoop (assumed from photographs)
 [[body]]
 name = "body"
 kind = "fuselage"
@@ -34,12 +34,32 @@ stations = [
   { x = 0.059457, w = 0.287085, top = 0.143543, bottom = -0.143543, n = 2 },
   { x = 0.125315, w = 0.375095, top = 0.187548, bottom = -0.187548, n = 2 },
   { x = 0.203, w = 0.406, top = 0.203, bottom = -0.203, n = 2 },
-  { x = 1.997, w = 0.406, top = 0.203, bottom = -0.203, n = 2 },
-  { x = 2.074685, w = 0.375095, top = 0.187548, bottom = -0.187548, n = 2 },
-  { x = 2.140543, w = 0.287085, top = 0.143543, bottom = -0.143543, n = 2 },
-  { x = 2.184548, w = 0.155369, top = 0.077685, bottom = -0.077685, n = 2 },
+  { x = 0.30856, w = 0.38976, top = 0.19488, bottom = -0.19488, n = 2 },
+  { x = 0.3857, w = 0.35322, top = 0.17661, bottom = -0.17661, n = 2 },
+  { x = 0.45472, w = 0.35322, top = 0.17661, bottom = -0.17661, n = 2 },
+  { x = 0.53592, w = 0.406, top = 0.203, bottom = -0.203, n = 2 },
+  { x = 1.8346, w = 0.406, top = 0.203, bottom = -0.203, n = 2 },
+  { x = 2.02948, w = 0.29232, top = 0.14616, bottom = -0.14616, n = 2 },
+  { x = 2.14316, w = 0.14616, top = 0.07308, bottom = -0.07308, n = 2 },
   { x = 2.2, w = 0, top = 0, bottom = 0, n = 2 },
 ]
+
+[[part]]
+name = "EO/IR optical aperture"
+prim = "ellipsoid"
+material = "glass"
+fillet = 0.003
+centre = [0.11368, 0, -0.05278]
+radii = [0.07308, 0.09338, 0.07714]
+
+[[part]]
+name = "ECS cooling scoop"
+prim = "box"
+material = "dark"
+fillet = 0.005
+centre = [1.452, 0, 0.15428]
+half = [0.22, 0.06699, 0.02639]
+round = 0.00812
 
 [mass]
 empty = 208                 # kg, the card

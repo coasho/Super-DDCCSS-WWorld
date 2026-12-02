@@ -24,22 +24,42 @@ aero_point = [1.25, 0.0, 0.0]
 [model]
 triangles = 6000             # its model's at most: a store's, drawn on every station that carries one
 
-# Its body: a body of revolution, its radius along it its class's profile
+# Its body: Damocles profile with gimbal turret, azimuth neck, glass aperture and cooling scoop (assumed from photographs)
 [[body]]
 name = "body"
 kind = "fuselage"
 stations = [
   { x = 0, w = 0, top = 0, bottom = 0, n = 2 },
-  { x = 0.014082, w = 0.141593, top = 0.070796, bottom = -0.070796, n = 2 },
-  { x = 0.054185, w = 0.26163, top = 0.130815, bottom = -0.130815, n = 2 },
-  { x = 0.114204, w = 0.341835, top = 0.170918, bottom = -0.170918, n = 2 },
-  { x = 0.185, w = 0.37, top = 0.185, bottom = -0.185, n = 2 },
-  { x = 2.315, w = 0.37, top = 0.185, bottom = -0.185, n = 2 },
-  { x = 2.385796, w = 0.341835, top = 0.170918, bottom = -0.170918, n = 2 },
-  { x = 2.445815, w = 0.26163, top = 0.130815, bottom = -0.130815, n = 2 },
-  { x = 2.485918, w = 0.141593, top = 0.070796, bottom = -0.070796, n = 2 },
+  { x = 0.016617, w = 0.141593, top = 0.070796, bottom = -0.070796, n = 2 },
+  { x = 0.063939, w = 0.26163, top = 0.130815, bottom = -0.130815, n = 2 },
+  { x = 0.13476, w = 0.341835, top = 0.170918, bottom = -0.170918, n = 2 },
+  { x = 0.2183, w = 0.37, top = 0.185, bottom = -0.185, n = 2 },
+  { x = 0.331816, w = 0.3552, top = 0.1776, bottom = -0.1776, n = 2 },
+  { x = 0.41477, w = 0.3219, top = 0.16095, bottom = -0.16095, n = 2 },
+  { x = 0.488992, w = 0.3219, top = 0.16095, bottom = -0.16095, n = 2 },
+  { x = 0.576312, w = 0.37, top = 0.185, bottom = -0.185, n = 2 },
+  { x = 2.167, w = 0.37, top = 0.185, bottom = -0.185, n = 2 },
+  { x = 2.3446, w = 0.2664, top = 0.1332, bottom = -0.1332, n = 2 },
+  { x = 2.4482, w = 0.1332, top = 0.0666, bottom = -0.0666, n = 2 },
   { x = 2.5, w = 0, top = 0, bottom = 0, n = 2 },
 ]
+
+[[part]]
+name = "EO/IR optical aperture"
+prim = "ellipsoid"
+material = "glass"
+fillet = 0.003
+centre = [0.122248, 0, -0.0481]
+radii = [0.078588, 0.0851, 0.0703]
+
+[[part]]
+name = "ECS cooling scoop"
+prim = "box"
+material = "dark"
+fillet = 0.005
+centre = [1.65, 0, 0.1406]
+half = [0.25, 0.06105, 0.02405]
+round = 0.0074
 
 [mass]
 empty = 265                 # kg, the card

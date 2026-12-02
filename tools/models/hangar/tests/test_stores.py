@@ -96,7 +96,7 @@ class StoresTest(unittest.TestCase):
     def test_generated_store_mass_preserves_authored_material(self):
         """Serialization cannot create mass when a real store leaves its station."""
         population = cards()
-        self.assertEqual(len(population), 53)
+        self.assertEqual(len(population), 54)
         for cid, card in population.items():
             with self.subTest(model=cid):
                 generated = storemodels.files(card)
@@ -698,6 +698,12 @@ class StoresTest(unittest.TestCase):
                     # drawn on every station that carries one: no aircraft's budget
                     self.assertLessEqual(triangles, most)
                     self.assertEqual(d.aircraft.triangles, most)
+                elif card["class"] == "aam":
+                    # B-48: every AAM declares a per-design [model] body triangle budget
+                    from hangar.missiles import MODEL_BUDGETS
+                    budget_tris, _ = MODEL_BUDGETS[name]
+                    self.assertEqual(d.aircraft.triangles, budget_tris)
+                    self.assertLessEqual(triangles, 38000, "%s exceeded missile visual budget (%d)" % (name, triangles))
                 # its picture is its flight model's: its origin its CG, its length and its width its card's - on the
                 # file's own vertices (the viewer hangs its origin where the simulation has the store)
                 failed = [c["name"] + ": " + c["note"] for c in storestages.picture_checks(d, card, glb) if c["status"] == "fail"]

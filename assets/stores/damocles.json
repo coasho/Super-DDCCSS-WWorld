@@ -31,11 +31,11 @@
       "source": "ac-damocles"
     },
     "drag_area_m2": {
-      "value": 0.008371116905928932,
+      "value": 0.00799452795757681,
       "unit": "m2",
       "source": "hangar-vlm",
       "basis": "assumed",
-      "uncertainty": 0.008371116905928932,
+      "uncertainty": 0.00799452795757681,
       "note": "Engineering estimate A_D = CD_simulated*S_geometry at neutral Mach .3. Inputs, dated model-specific searches and method limits are in hangar-vlm.simulation and the evidence catalog. Assumed one-sigma screening uncertainty is |A_D| in m2; its coverage probability is not established. Equipment drag error remains unknown; the table evidence basis is simulated."
     },
     "airframe_aerodynamics_version": {
@@ -56,21 +56,21 @@
     },
     "hangar-vlm": {
       "title": "Shared Hangar aircraft VLM tables",
-      "url": "aero/vlm-carriage-d99e2a6912dc2ef0dac876f489d9b6cd2b75c1ac69ea465410562f10825f7269.json",
+      "url": "aero/vlm-carriage-20649b27a60bfff85518612d7f862ee1fb402a7e9488052f7a719e8a3cedd468.json",
       "evidence_kind": "game_reference",
       "note": "Same base, rate and Mach data as the released JSBSim model; no equipment calibration claim.",
       "simulation": {
         "basis": "simulated",
         "tool": "Hangar shared aircraft VLM",
         "version": "0.1.0",
-        "design_sha256": "ed4da867db27d3f2ad5b4c43bdf81092fe3b2aabe1e5653853969a94611c14f7",
+        "design_sha256": "118857e8bd9a9a1cc8d2b2c6055f7af4922268f19119fe41c6116ac30e9da3c7",
         "card_inputs": {
           "length_m": 2.5,
           "diameter_m": 0.37,
           "mass_kg": 265.0
         },
-        "table_inputs_hash": "1bf6b5420e93e073",
-        "table_sha256": "d99e2a6912dc2ef0dac876f489d9b6cd2b75c1ac69ea465410562f10825f7269",
+        "table_inputs_hash": "42a094d046445895",
+        "table_sha256": "20649b27a60bfff85518612d7f862ee1fb402a7e9488052f7a719e8a3cedd468",
         "input_geometry": "aircraft/damocles/damocles.toml",
         "domain": {
           "mach": [

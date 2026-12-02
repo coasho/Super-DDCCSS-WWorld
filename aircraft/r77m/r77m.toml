@@ -17,6 +17,10 @@ card = "r-77m"             # its store card: the published figures this design h
 max_mach = 5.0 # Retains the former store table Mach domain.
 speed = 900.0                # m/s: the Reynolds numbers (Mach 3 at altitude) - assumed
 
+[model]
+triangles = 8000             # per-design body triangle budget (B-48)
+error_m = 0.0012               # decimation tolerance (m) preserving fin and dome profiles
+
 # The body: an ogive radome 2.6 calibres long, the cylinder, a boattail over the nozzle (assumed)
 [[body]]
 name = "body"

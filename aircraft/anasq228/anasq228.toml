@@ -24,22 +24,42 @@ aero_point = [0.9144, 0.0, 0.0]
 [model]
 triangles = 6000             # its model's at most: a store's, drawn on every station that carries one
 
-# Its body: a body of revolution, its radius along it its class's profile
+# Its body: AN/ASQ-228 ATFLIR profile with gimbal turret, azimuth neck, glass aperture and cooling scoop (assumed from photographs)
 [[body]]
 name = "body"
 kind = "fuselage"
 stations = [
   { x = 0, w = 0, top = 0, bottom = 0, n = 2 },
-  { x = 0.012567, w = 0.126362, top = 0.063181, bottom = -0.063181, n = 2 },
-  { x = 0.048357, w = 0.233487, top = 0.116743, bottom = -0.116743, n = 2 },
-  { x = 0.101919, w = 0.305065, top = 0.152533, bottom = -0.152533, n = 2 },
-  { x = 0.1651, w = 0.3302, top = 0.1651, bottom = -0.1651, n = 2 },
-  { x = 1.6637, w = 0.3302, top = 0.1651, bottom = -0.1651, n = 2 },
-  { x = 1.726881, w = 0.305065, top = 0.152533, bottom = -0.152533, n = 2 },
-  { x = 1.780443, w = 0.233487, top = 0.116743, bottom = -0.116743, n = 2 },
-  { x = 1.816233, w = 0.126362, top = 0.063181, bottom = -0.063181, n = 2 },
+  { x = 0.012316, w = 0.126362, top = 0.063181, bottom = -0.063181, n = 2 },
+  { x = 0.04739, w = 0.233487, top = 0.116743, bottom = -0.116743, n = 2 },
+  { x = 0.099881, w = 0.305065, top = 0.152533, bottom = -0.152533, n = 2 },
+  { x = 0.161798, w = 0.3302, top = 0.1651, bottom = -0.1651, n = 2 },
+  { x = 0.245933, w = 0.316992, top = 0.158496, bottom = -0.158496, n = 2 },
+  { x = 0.307416, w = 0.287274, top = 0.143637, bottom = -0.143637, n = 2 },
+  { x = 0.362428, w = 0.287274, top = 0.143637, bottom = -0.143637, n = 2 },
+  { x = 0.427147, w = 0.3302, top = 0.1651, bottom = -0.1651, n = 2 },
+  { x = 1.53162, w = 0.3302, top = 0.1651, bottom = -0.1651, n = 2 },
+  { x = 1.690116, w = 0.237744, top = 0.118872, bottom = -0.118872, n = 2 },
+  { x = 1.782572, w = 0.118872, top = 0.059436, bottom = -0.059436, n = 2 },
   { x = 1.8288, w = 0, top = 0, bottom = 0, n = 2 },
 ]
+
+[[part]]
+name = "EO/IR optical aperture"
+prim = "ellipsoid"
+material = "glass"
+fillet = 0.003
+centre = [0.090607, 0, -0.042926]
+radii = [0.058247, 0.075946, 0.062738]
+
+[[part]]
+name = "ECS cooling scoop"
+prim = "box"
+material = "dark"
+fillet = 0.005
+centre = [1.207008, 0, 0.125476]
+half = [0.18288, 0.054483, 0.021463]
+round = 0.006604
 
 [mass]
 empty = 190.5088                 # kg, the card

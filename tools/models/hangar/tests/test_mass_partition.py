@@ -106,7 +106,7 @@ class AuthoredQuadrature(unittest.TestCase):
                 length=max(float(b.x[-1]) for b in model.aircraft.bodies)-min(float(b.x[0]) for b in model.aircraft.bodies)
                 expected=value['mass']*(np.asarray(model.spec['gyration'])*length)**2
                 np.testing.assert_allclose([value[k] for k in ('ixx','iyy','izz')],expected,rtol=1e-14)
-        self.assertEqual(count,53)
+        self.assertEqual(count,54)
 
     def test_unknown_or_nonfinite_store_basis_is_refused(self):
         for bad in ('unknown',float('nan')):

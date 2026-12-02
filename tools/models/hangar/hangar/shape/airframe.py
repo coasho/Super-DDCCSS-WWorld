@@ -613,9 +613,12 @@ def airframe(aircraft, cell=None, error=None, gear=None, flaps=None, skin=None, 
                           if b.x[0] <= 0.5 * (x0 + x1) <= b.x[-1]), default=0.05)
             ring = {"prim": "revolve", "material": SKIN, "mirror": False, "origin": [x0, 0.0, 0.0], "axis": [1.0, 0.0, 0.0],
                     "s": [0.0, x1 - x0], "r": [radius + 0.006, radius + 0.006]}
-            free.append(([s for s, _ in items], {"cell": h, "error": error or (0.04 * h if is_missile else 0.25 * h),
+            spec_err = (getattr(aircraft, "spec", None) or {}).get("model", {}).get("error_m")
+            free_err = error or (max(float(spec_err or 0.0), 0.35 * h) if is_missile else 0.25 * h)
+            free_tris = 4000 if (is_missile and getattr(aircraft, "triangles", None)) else (12000 if is_missile else 20000)
+            free.append(([s for s, _ in items], {"cell": h, "error": free_err,
                                                  "safety": 3.0, "sharp_deg": 48.0,
-                                                 "max_triangles": 12000 if is_missile else 20000, "foils": foils.entries,
+                                                 "max_triangles": free_tris, "foils": foils.entries,
                                                  "root": union([ring] + [nd for _, nd in items], 0.004)}))
     for st in aircraft.struts:
         solid = union([solid, strut(st)], 0.03)
@@ -709,7 +712,9 @@ def airframe(aircraft, cell=None, error=None, gear=None, flaps=None, skin=None, 
                  "cut_material": METAL}
     default_err = (0.04 * h) if is_missile else (0.25 * h)
     default_tris = 24000 if is_missile else 75000
-    return {"cell": h, "error": error or default_err, "safety": 3.0, "sharp_deg": 48.0,
+    spec_err = (getattr(aircraft, "spec", None) or {}).get("model", {}).get("error_m")
+    err = error or (float(spec_err) if spec_err is not None else default_err)
+    return {"cell": h, "error": err, "safety": 3.0, "sharp_deg": 48.0,
             "max_triangles": int(getattr(aircraft, "triangles", None) or default_tris), "foils": foils.entries, "root": solid}
 
 
@@ -729,10 +734,18 @@ def control_pieces(aircraft, cell=None, error=None):
             piece = {"op": "intersect", "k": 0.0,
                      "children": [wing, control_regions(s, c, mirror=False, grow=-0.5 * GAP)]}
             sides = (1, -1) if s.mirror else (0,)
+            is_missile = getattr(aircraft, "category", "") == "missile"
+            has_budget = is_missile and bool(getattr(aircraft, "triangles", None))
+            spec_err = (getattr(aircraft, "spec", None) or {}).get("model", {}).get("error_m")
             for side in sides:
                 root = piece if side >= 0 else {"op": "reflect", "child": piece}
-                ctrl_tris = 2000 if getattr(aircraft, "category", "") == "missile" else 4000
-                out.append((s, c, side, {"cell": h * 0.8, "error": error or 0.12 * h, "safety": 3.0,
+                if is_missile:
+                    ctrl_tris = 2400 if getattr(s, "lattice", None) else (1000 if has_budget else 2000)
+                    ctrl_err = error or (max(float(spec_err or 0.0), 0.45 * h) if has_budget else 0.12 * h)
+                else:
+                    ctrl_tris = 4000
+                    ctrl_err = error or 0.12 * h
+                out.append((s, c, side, {"cell": h * 0.8, "error": ctrl_err, "safety": 3.0,
                                          "sharp_deg": 48.0, "max_triangles": ctrl_tris, "foils": foils.entries,
                                          "root": root}))
     return out

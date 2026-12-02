@@ -59,7 +59,7 @@ TEST_CASE("Composition preserves absent legacy execution without upgrading any c
 
 TEST_CASE("Composition resolves every maintained guided card without changing its retained execution values", "[payload-composition-contract]") {
     std::vector<std::string> errors;const std::filesystem::path library=FSIM_TEST_STORE_DIR;
-    const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());REQUIRE(cards.size()==53);
+    const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());REQUIRE(cards.size()==54);
     unsigned guided=0;
     for(const auto& [id,card]:cards) if(!card->seeker.empty()) {
         ++guided;INFO(id);cmp::ProfileV1 profile;std::string error;

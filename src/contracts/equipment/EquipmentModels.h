@@ -11,7 +11,7 @@ struct Model {
 struct ComponentModel {
     std::string_view storeId,modelId,kind,selectionId,mechanismId,name;
 };
-inline constexpr std::array<Model,53> models{{
+inline constexpr std::array<Model,54> models{{
     {"463l-pallet","463l-pallet","463L pallet, loaded","463L pallet, loaded","jsbsim:463lpallet",},
     {"a10-tank-600gal","a10-tank-600gal","600 US gal external tank (A-10)","600 US gal external tank (A-10)","jsbsim:a10tank600gal",},
     {"aim-120c","aim-120c-7","AIM-120C-7","AIM-120C-7 AMRAAM","jsbsim:aim120c",},
@@ -65,8 +65,9 @@ inline constexpr std::array<Model,53> models{{
     {"tank-370gal","tank-370gal","370 US gal external tank (F-16)","370 US gal external tank (F-16)","jsbsim:tank370gal",},
     {"tank-610gal","tank-610gal","610 US gal external tank (F-15)","610 US gal external tank (F-15)","jsbsim:tank610gal",},
     {"typhoon-tank-1000l","typhoon-tank-1000l","1,000 L supersonic tank (Typhoon)","1,000 L supersonic tank (Typhoon)","jsbsim:typhoontank1000l",},
+    {"uh60-tank-230gal","uh60-tank-230gal","230 US gal ERFS external tank (UH-60)","230 US gal ERFS external tank (UH-60)","jsbsim:uh60tank230gal",},
 }};
-inline constexpr std::array<ComponentModel,254> components{{
+inline constexpr std::array<ComponentModel,255> components{{
     {"463l-pallet","463l-pallet","aerodynamics","equipment.463l-pallet.aerodynamics","fsim.aerodynamics.jsbsim_generated_store","463L pallet, loaded aerodynamic model",},
     {"a10-tank-600gal","a10-tank-600gal","aerodynamics","equipment.a10-tank-600gal.aerodynamics","fsim.aerodynamics.jsbsim_generated_store","600 US gal external tank (A-10) aerodynamic model",},
     {"aim-120c","aim-120c-7","seeker","equipment.aim-120c-7.seeker","fsim.seeker.active_radar.v3","AIM-120C-7 seeker",},
@@ -321,6 +322,7 @@ inline constexpr std::array<ComponentModel,254> components{{
     {"tank-370gal","tank-370gal","aerodynamics","equipment.tank-370gal.aerodynamics","fsim.aerodynamics.jsbsim_generated_store","370 US gal external tank (F-16) aerodynamic model",},
     {"tank-610gal","tank-610gal","aerodynamics","equipment.tank-610gal.aerodynamics","fsim.aerodynamics.jsbsim_generated_store","610 US gal external tank (F-15) aerodynamic model",},
     {"typhoon-tank-1000l","typhoon-tank-1000l","aerodynamics","equipment.typhoon-tank-1000l.aerodynamics","fsim.aerodynamics.jsbsim_generated_store","1,000 L supersonic tank (Typhoon) aerodynamic model",},
+    {"uh60-tank-230gal","uh60-tank-230gal","aerodynamics","equipment.uh60-tank-230gal.aerodynamics","fsim.aerodynamics.jsbsim_generated_store","230 US gal ERFS external tank (UH-60) aerodynamic model",},
 }};
 inline const Model* model(std::string_view store) noexcept {
     for(const auto& entry:models)if(entry.storeId==store)return &entry;

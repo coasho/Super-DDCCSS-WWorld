@@ -313,8 +313,8 @@ def origin_of(spec):
     return np.zeros(3)
 
 
-def manifest_lines(spec, origin):
-    """Manifest lines for rotorcraft exhaust stacks and rotor disks (B-59)."""
+def manifest_lines(spec, origin, shape=None):
+    """Manifest lines for rotorcraft exhaust stacks, rotor disks (B-59) and store stations (B-32)."""
     lines = []
     origin = np.asarray(origin, float)
     rots = rotors(spec)
@@ -337,6 +337,9 @@ def manifest_lines(spec, origin):
             t = _unit(rot["thrust"])
             lines.append("rotor %d %.3f %.3f %.3f %.3f %.4f %.4f %.4f" % (
                 rot["engine"], -q[0], q[1], -q[2], float(rot["radius"]), -t[0], t[1], -t[2]))
+    if shape is not None:
+        from ..carriage import station_lines
+        lines += station_lines(shape, origin)
     return lines
 
 
@@ -355,7 +358,7 @@ def write(spec, path, design_path=None):
         node, info = _rotor_node(B, rot, origin, mats)
         top.append(node)
         report["rotors"].append(info)
-    m3.finish(B, top, spec["aircraft"]["name"], path, manifest=manifest_lines(spec, origin))
+    m3.finish(B, top, spec["aircraft"]["name"], path, manifest=manifest_lines(spec, origin, shape=shape))
     return report
 
 

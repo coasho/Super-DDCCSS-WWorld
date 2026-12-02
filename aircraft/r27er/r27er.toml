@@ -17,6 +17,10 @@ card = "r-27er"             # its store card: the published figures this design 
 max_mach = 5.0 # Retains the former store table Mach domain.
 speed = 900.0                # m/s: the Reynolds numbers (Mach 3 at altitude) - assumed
 
+[model]
+triangles = 12000             # per-design body triangle budget (B-48)
+error_m = 0.0016               # decimation tolerance (m) preserving fin and dome profiles
+
 # The body: an ogive radome 2.4 calibres long, the cylinder, a wider motor section from x 1.95 m (the card's diameter is the motor's), a boattail over the nozzle (assumed)
 [[body]]
 name = "body"

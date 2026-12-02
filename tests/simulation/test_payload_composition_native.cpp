@@ -221,7 +221,7 @@ TEST_CASE("All maintained native store assets load and match their selected comp
     options.pinWorkers=false;options.workers=1;options.jsbsimRoot=FSIM_TEST_JSBSIM_ROOT;
     session::World world(options);std::vector<std::string> errors;
     const std::filesystem::path library=FSIM_TEST_STORE_DIR;
-    const auto cards=ms::readStoreLibrary(library,errors);REQUIRE(errors.empty());REQUIRE(cards.size()==53);
+    const auto cards=ms::readStoreLibrary(library,errors);REQUIRE(errors.empty());REQUIRE(cards.size()==54);
     unsigned full=0,ballistic=0;
     for (const auto& [name,card]:cards) {
         INFO(name); ms::components::ProfileV1 profile;std::string error;

@@ -116,7 +116,7 @@ TEST_CASE("Every authored explosive executes its selected finite scene and nativ
     runtimeReceipt();
     auto out=receipt("population.csv","card,selection,mechanism,version,segments,connected,emitted,case_kg,emitted_kg,mass_tolerance_kg,reference_energy_j,absorbed_energy_j,energy_tolerance_j,momentum_error_ns,momentum_tolerance_ns,absorbed_kg,native_scene_calls,native_emitted,native_emitted_kg,native_fragment_hits,native_fuel_hole_m2,native_finite,blast_tnt_kg");
     std::vector<std::string> errors;const std::filesystem::path library=FSIM_TEST_STORE_DIR;
-    const auto cards=ms::readStoreLibrary(library,errors);REQUIRE(errors.empty());REQUIRE(cards.size()==53);
+    const auto cards=ms::readStoreLibrary(library,errors);REQUIRE(errors.empty());REQUIRE(cards.size()==54);
     const auto registry=cmp::builtInProvidersV1();unsigned tested=0;
     for(const auto& [name,card]:cards) {
         cmp::ProfileV1 profile;std::string error;
@@ -158,7 +158,7 @@ TEST_CASE("Every authored explosive executes its selected finite scene and nativ
         REQUIRE(std::abs(mass-model.caseKg)<=massTolerance);
         const bool rods=model.kind==dmg::Warhead::Kind::Rod;
         REQUIRE(segments==(rods?static_cast<unsigned>(field.projectiles.size()):0u));
-        REQUIRE((connected>0)==(mechanism=="native.warhead.connected_ring.v1"));
+        REQUIRE((connected>0)==(mechanism=="native.warhead.connected_ring.v1"||mechanism=="native.warhead.authored_ring.v4"));
         dmg::Airframe absorber;dmg::Airframe::Component component;
         component.kind="fuel";component.tank=0;component.half={extent+1,extent+1,extent+1};absorber.components.push_back(component);
         dmg::Target target;target.velocity=targetVelocity;target.airDensity=0;

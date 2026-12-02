@@ -46,19 +46,21 @@ STORES = {
 
 
 # An external fuel tank's shape from its card (its length and diameter): an ogive nose over its first quarter, the
-# cylinder to 0.65 of its length, a cone to a small tail - the same for every tank (assumed from photographs), its CG
-# at its middle; fins when its card says so.
+# cylinder to 0.65 of its length, a cone to a small tail - supersonic drop tank default (assumed from photographs);
+# subsonic crashworthy / high-capacity tanks (UH-60 230 gal ERFS, A-10 600 gal) use a fuller elliptical nose and aft dome.
 TANK_PROFILE = [(0.00, 0.08), (0.04, 0.45), (0.10, 0.75), (0.17, 0.93), (0.25, 1.00), (0.65, 1.00), (0.80, 0.85),
                 (0.92, 0.55), (1.00, 0.20)]
+SUBSONIC_TANK_PROFILE = [(0.00, 0.00), (0.025, 0.48), (0.07, 0.78), (0.13, 0.95), (0.20, 1.00), (0.76, 1.00),
+                         (0.86, 0.92), (0.94, 0.68), (0.985, 0.36), (1.00, 0.00)]
+SUBSONIC_TANKS = {"uh60-tank-230gal", "a10-tank-600gal"}
 TANK_FINS = {"count": 3, "roll_deg": 90.0, "root_le": 0.80, "root_chord": 0.16, "tip_chord": 0.08, "span": 0.35,
              "sweep_deg": 40.0, "thickness": 0.01}  # (of its length, its span of its diameter: a finned tank's - assumed)
 
 
-# A pod's shape from its card (its length and diameter - a boxy pod's the circle of its section's area): a half-sphere
-# nose, the cylinder, a half-sphere tail - the same for every pod (assumed: targeting pods end in a turret and a blunt
-# tail, jamming pods in two radomes). Its rounded tail is too steep for the air to follow at the end of a long body's
-# thick boundary layer (an afterbody steeper than some 15 - 20 deg separates at its shoulder: Hoerner ch. 3, 20): a wake
-# POD_WAKE of its diameter across, a blunt base's to its drag (an estimate; a sphere's 120 deg would make it 0.85).
+# A pod's shape from its card (its length and diameter - a boxy pod's width equals its card diameter):
+# store-specific profiles and parts (B-39) replace the generic capsule wherever photographs distinguish a pod
+# (ALQ-99 nose ram-air turbine + ventral antenna keel; LITENING / ATFLIR / Damocles spherical EO/IR gimbal turret,
+# azimuth neck and glass optical aperture; ALQ-131 / ALQ-184 beveled modular ECM bodies and radomes).
 POD_WAKE = 1.0
 
 
@@ -67,6 +69,149 @@ def pod_profile(L, D):
     arc = [math.radians(a) for a in (0.0, 22.5, 45.0, 67.5, 90.0)]
     nose = [(R * (1.0 - math.cos(a)), math.sin(a)) for a in arc]
     return nose + [(L - x, r) for x, r in reversed(nose)]
+
+
+def _alq99_spec(L, D):
+    """AN/ALQ-99 tactical jamming pod: nose ram-air turbine (4 pitched blades + metallic hub collar),
+    tapered generator/radome ramp, long transmitter barrel with ventral antenna keel, and tapered aft radome."""
+    R = 0.5 * D
+    # Stations: (x_m, w_m, top_m, bottom_m, n) - max radial extent stays <= R (diag at n=2.05 with h=0.968*D is 0.997*D)
+    stations = [
+        (0.00, 0.000, 0.000, 0.000, 2.0),
+        (0.04, 0.120, 0.060, -0.060, 2.0),
+        (0.10, 0.190, 0.095, -0.095, 2.0),
+        (0.16, 0.210, 0.105, -0.105, 2.0),
+        (0.24, 0.196, 0.098, -0.098, 2.0),
+        (0.50, 0.440, 0.220, -0.220, 2.0),
+        (1.00, D, 0.484 * D, -0.484 * D, 2.05),
+        (L - 1.10, D, 0.484 * D, -0.484 * D, 2.05),
+        (L - 0.52, 0.460, 0.230, -0.230, 2.0),
+        (L - 0.18, 0.220, 0.110, -0.110, 2.0),
+        (L, 0.000, 0.000, 0.000, 2.0),
+    ]
+    parts = [
+        {"name": "RAT hub collar", "prim": "cylinder", "material": "metal", "fillet": 0.004,
+         "a": [0.110, 0.0, 0.0], "b": [0.190, 0.0, 0.0], "r": 0.108, "round": 0.006},
+    ]
+    # Four-blade ram-air turbine (RAT) propeller at x = 0.145 m, tip radius 0.283 m < R = 0.310 m
+    pitch = math.radians(26.0)
+    axis = (-1.0, 0.0, 0.0)
+    for k in range(4):
+        th = math.radians(45.0 + 90.0 * k)
+        sy, sz = math.cos(th), math.sin(th)
+        span = (0.0, sy, sz)
+        # tangent = axis x span = (0, sz, -sy)
+        ty, tz = sz, -sy
+        chord = (-math.sin(pitch), math.cos(pitch) * ty, math.cos(pitch) * tz)
+        # normal = span x chord
+        nx = span[1] * chord[2] - span[2] * chord[1]
+        ny = span[2] * chord[0] - span[0] * chord[2]
+        nz = span[0] * chord[1] - span[1] * chord[0]
+        parts.append({
+            "name": "RAT blade %d" % (k + 1), "prim": "ellipsoid", "material": "tyre", "fillet": 0.004,
+            "centre": [0.145, 0.175 * sy, 0.175 * sz],
+            "axes": [[span[0], span[1], span[2]], [chord[0], chord[1], chord[2]], [nx, ny, nz]],
+            "radii": [0.108, 0.036, 0.011],
+        })
+    parts.append({
+        "name": "ventral antenna radome keel", "prim": "box", "material": "dark", "fillet": 0.008,
+        "centre": [0.49 * L, 0.0, -(R - 0.058)],
+        "half": [0.24 * L, 0.088, 0.044],
+        "round": 0.018,
+    })
+    return {
+        "length": L, "diameter": D, "cg": 0.5 * L,
+        "stations": stations, "parts": parts, "base": POD_WAKE,
+        "colour": (0.50, 0.52, 0.54),
+        "error_m": 0.006,
+        "shape_note": "AN/ALQ-99 profile with 4-blade nose ram-air turbine and ventral antenna keel (assumed from photographs)",
+    }
+
+
+def _targeting_pod_spec(L, D, nose_scale=1.0, colour=(0.43, 0.45, 0.47), label="targeting pod"):
+    """Electro-optical / infrared targeting pod (LITENING, ATFLIR, Damocles): spherical nose gimbal turret,
+    recessed azimuth collar, cylindrical avionics barrel, tapered tailcone, glass optical window and ECS intake."""
+    R = 0.5 * D
+    ln = nose_scale * D
+    arc = [math.radians(a) for a in (0.0, 22.5, 45.0, 67.5, 90.0)]
+    stations = []
+    for a in arc:
+        r = R * math.sin(a)
+        stations.append((0.5 * ln * (1.0 - math.cos(a)), 2.0 * r, r, -r, 2.0))
+    stations += [
+        (0.76 * ln, 2.0 * 0.96 * R, 0.96 * R, -0.96 * R, 2.0),
+        (0.95 * ln, 2.0 * 0.87 * R, 0.87 * R, -0.87 * R, 2.0),
+        (1.12 * ln, 2.0 * 0.87 * R, 0.87 * R, -0.87 * R, 2.0),
+        (1.32 * ln, D, R, -R, 2.0),
+        (L - 0.90 * D, D, R, -R, 2.0),
+        (L - 0.42 * D, 0.72 * D, 0.36 * D, -0.36 * D, 2.0),
+        (L - 0.14 * D, 0.36 * D, 0.18 * D, -0.18 * D, 2.0),
+        (L, 0.0, 0.0, 0.0, 2.0),
+    ]
+    parts = [
+        {"name": "EO/IR optical aperture", "prim": "ellipsoid", "material": "glass", "fillet": 0.003,
+         "centre": [0.28 * ln, 0.0, -0.26 * R],
+         "radii": [0.18 * ln, 0.46 * R, 0.38 * R]},
+        {"name": "ECS cooling scoop", "prim": "box", "material": "dark", "fillet": 0.005,
+         "centre": [0.66 * L, 0.0, 0.76 * R],
+         "half": [0.10 * L, 0.33 * R, 0.13 * R],
+         "round": 0.04 * R},
+    ]
+    return {
+        "length": L, "diameter": D, "cg": 0.5 * L,
+        "stations": stations, "parts": parts, "base": POD_WAKE,
+        "colour": colour,
+        "shape_note": "%s profile with gimbal turret, azimuth neck, glass aperture and cooling scoop (assumed from photographs)" % label,
+    }
+
+
+def _ecm_box_pod_spec(L, D, h_frac, n_exp, nose_frac, colour, label):
+    """Beveled modular rectangular ECM jamming pod (AN/ALQ-131, AN/ALQ-184): superellipse section whose width
+    equals the card diameter and diagonal stays inside D, with wedge forward and aft radomes."""
+    R = 0.5 * D
+    H = h_frac * D
+    ln = nose_frac * L
+    stations = [
+        (0.0, 0.0, 0.0, 0.0, 2.0),
+        (0.22 * ln, 0.48 * D, 0.24 * H, -0.24 * H, 2.4),
+        (0.58 * ln, 0.84 * D, 0.42 * H, -0.42 * H, n_exp),
+        (ln, D, 0.5 * H, -0.5 * H, n_exp),
+        (L - ln, D, 0.5 * H, -0.5 * H, n_exp),
+        (L - 0.58 * ln, 0.84 * D, 0.42 * H, -0.42 * H, n_exp),
+        (L - 0.22 * ln, 0.48 * D, 0.24 * H, -0.24 * H, 2.4),
+        (L, 0.0, 0.0, 0.0, 2.0),
+    ]
+    parts = [
+        {"name": "forward radome panel", "prim": "box", "material": "dark", "fillet": 0.005,
+         "centre": [0.55 * ln, 0.0, -0.34 * H],
+         "half": [0.22 * ln, 0.28 * D, 0.10 * H], "round": 0.010},
+        {"name": "aft radome panel", "prim": "box", "material": "dark", "fillet": 0.005,
+         "centre": [L - 0.55 * ln, 0.0, -0.34 * H],
+         "half": [0.22 * ln, 0.28 * D, 0.10 * H], "round": 0.010},
+    ]
+    return {
+        "length": L, "diameter": D, "cg": 0.5 * L,
+        "stations": stations, "parts": parts, "base": POD_WAKE,
+        "colour": colour,
+        "shape_note": "%s beveled modular ECM body with wedge forward/aft radomes (assumed from photographs)" % label,
+    }
+
+
+def _pod_spec(card, L, D):
+    cid = card["id"]
+    if cid == "an-alq-99":
+        return _alq99_spec(L, D)
+    if cid == "an-aaq-28":
+        return _targeting_pod_spec(L, D, nose_scale=1.0, colour=(0.42, 0.44, 0.46), label="AN/AAQ-28 LITENING")
+    if cid == "an-asq-228":
+        return _targeting_pod_spec(L, D, nose_scale=0.98, colour=(0.45, 0.47, 0.50), label="AN/ASQ-228 ATFLIR")
+    if cid == "damocles":
+        return _targeting_pod_spec(L, D, nose_scale=1.18, colour=(0.44, 0.46, 0.48), label="Damocles")
+    if cid == "an-alq-131":
+        return _ecm_box_pod_spec(L, D, h_frac=0.56, n_exp=2.8, nose_frac=0.16, colour=(0.40, 0.42, 0.44), label="AN/ALQ-131(V)")
+    if cid == "an-alq-184":
+        return _ecm_box_pod_spec(L, D, h_frac=0.58, n_exp=2.6, nose_frac=0.18, colour=(0.43, 0.45, 0.47), label="AN/ALQ-184")
+    return {"length": L, "diameter": D, "cg": 0.5 * L, "profile": pod_profile(L, D), "base": POD_WAKE, "colour": (0.42, 0.44, 0.46)}
 
 
 def tank_cards():
@@ -87,9 +232,12 @@ def tank_spec(card):
     """A tank's or a pod's shape from its card."""
     L, D = card["parameters"]["length_m"]["value"], card["parameters"]["diameter_m"]["value"]
     if card.get("class") == "pod":
-        return {"length": L, "diameter": D, "cg": 0.5 * L, "profile": pod_profile(L, D), "base": POD_WAKE, "colour": (0.42, 0.44, 0.46)}
-    s = {"length": L, "diameter": D, "cg": 0.5 * L, "profile": [(x * L, r) for x, r in TANK_PROFILE],
-         "colour": (0.62, 0.64, 0.65)}
+        return _pod_spec(card, L, D)
+    prof = SUBSONIC_TANK_PROFILE if card["id"] in SUBSONIC_TANKS else TANK_PROFILE
+    s = {"length": L, "diameter": D, "cg": 0.5 * L, "profile": [(x * L, r) for x, r in prof],
+         "colour": (0.34, 0.36, 0.30) if card["id"] == "uh60-tank-230gal" else (0.62, 0.64, 0.65)}
+    if card["id"] in SUBSONIC_TANKS:
+        s["shape_note"] = "subsonic rounded-nose crashworthy/high-capacity external tank profile (assumed from photographs)"
     if card.get("fins"):
         f = dict(TANK_FINS)
         for k in ("root_le", "root_chord", "tip_chord"):

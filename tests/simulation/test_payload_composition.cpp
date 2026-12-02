@@ -23,7 +23,7 @@ TEST_CASE("Every maintained payload declares all component roles and resolves ac
     const std::filesystem::path library=FSIM_TEST_STORE_DIR;
     const auto cards=readStoreLibrary(library,errors);
     for (const auto& error:errors) INFO(error);
-    REQUIRE(errors.empty()); REQUIRE(cards.size()==53);
+    REQUIRE(errors.empty()); REQUIRE(cards.size()==54);
     unsigned guided=0, inert=0;
     for (const auto& [id,card]:cards) {
         INFO(id); cmp::ProfileV1 profile; std::string error;

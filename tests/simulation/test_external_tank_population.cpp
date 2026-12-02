@@ -194,7 +194,7 @@ Run run(const ms::StoreCard& card,const Mount& mount,bool empty){
 TEST_CASE("All authored external tanks transfer remaining fuel and preserve native release mass CG and ground fire", "[external-tank-population][stores][world]"){
     std::vector<std::string> errors;const auto library=ms::readStoreLibrary(source/"assets/stores",errors);REQUIRE(errors.empty());
     std::vector<std::shared_ptr<const ms::StoreCard>> tanks;for(const auto& [id,card]:library)if(card->storeClass=="tank")tanks.push_back(card);
-    REQUIRE(tanks.size()==19);const auto authored=mounts();std::ofstream output;
+    REQUIRE(tanks.size()==20);const auto authored=mounts();std::ofstream output;
     if(const auto* directory=std::getenv("FSIM_EXTERNAL_TANK_POPULATION_DIR")){
         const auto path=fs::path(directory)/"external-tanks.ndjson";fs::create_directories(path.parent_path());
         output.open(path,std::ios::binary|std::ios::trunc);REQUIRE(output.good());output<<runtime().dump()<<'\n';output.flush();REQUIRE(output.good());
@@ -215,5 +215,5 @@ TEST_CASE("All authored external tanks transfer remaining fuel and preserve nati
             {"wet_empty_mass_budget_kg",budget},{"wet_empty_moment_error_kg_m",error},{"wet_empty_moment_budget_kg_m",momentBudget}};
             output<<row.dump()<<'\n';output.flush();REQUIRE(output.good());}
     }
-    if(output.is_open()){output<<Json(Json::Object{{"kind","complete"},{"cards",19}}).dump()<<'\n';output.flush();REQUIRE(output.good());}
+    if(output.is_open()){output<<Json(Json::Object{{"kind","complete"},{"cards",20}}).dump()<<'\n';output.flush();REQUIRE(output.good());}
 }
