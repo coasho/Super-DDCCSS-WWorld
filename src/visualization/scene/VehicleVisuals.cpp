@@ -1493,6 +1493,32 @@ std::string VehicleVisuals::resolveModel(const std::string& modelPath, const std
             if (fs::exists(dir / (name + ext))) return (dir / (name + ext)).string();
             if (fs::exists(dir / name / (name + ext))) return (dir / name / (name + ext)).string(); // an aircraft folder
         }
+    // Frozen WorldLayout v9 MissionStore::store[16] truncates >=16-char store IDs at 15 chars before hyphen stripping
+    // (e.g. "uh60-tank-230gal" -> "uh60tank230ga", "gripen-tank-1100l" -> "gripentank110", "typhoon-tank-1000l" -> "typhoontank10").
+    // Resolve a unique prefix-matched store/aircraft folder without breaking ABI.
+    if (name.size() >= 12) {
+        std::string uniqueMatch;
+        int matchCount = 0;
+        std::error_code ec;
+        for (const auto& dir : settings_.modelDirs) {
+            if (!fs::is_directory(dir, ec)) continue;
+            for (const auto& entry : fs::directory_iterator(dir, ec)) {
+                if (!entry.is_directory(ec)) continue;
+                const std::string stem = entry.path().filename().string();
+                if (stem.size() <= name.size() || stem.compare(0, name.size(), name) != 0) continue;
+                for (const char* ext : {".glb", ".gltf"}) {
+                    const auto candidate = entry.path() / (stem + ext);
+                    if (fs::exists(candidate, ec)) {
+                        uniqueMatch = candidate.string();
+                        ++matchCount;
+                        break;
+                    }
+                }
+            }
+            if (matchCount > 0) break;
+        }
+        if (matchCount == 1) return uniqueMatch;
+    }
     return {};
 }
 

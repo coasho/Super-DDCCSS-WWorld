@@ -598,12 +598,17 @@ A midcourse(const SeekerFrameV2& f,const LauncherEstimateV2& e,const Spec& s,boo
         const A relativeVelocity=plus(value(e.velocity),times(value(f.velocity),-1));
         const double range=length(relative);const A l=direction(relative);
         const double closing=-inner(relativeVelocity,l);
+        const double timeToGoS=(range>0&&closing>0)?range/closing:std::numeric_limits<double>::quiet_NaN();
         if(range>0&&closing>0)
             steering=turn(l,relativeVelocity,direction(value(f.velocity)),s.navigationGain*closing/range);
         if(loft) {
             const A h=direction(value(f.velocity)),u=direction(value(f.up));
-            const double a=std::sin(std::clamp(s.loftRad,0.,.7))*s.loftAccelerationG*9.80665;
-            steering=plus(steering,times(plus(u,times(h,-inner(u,h))),a));
+            const double targetLoft=std::clamp(s.loftRad,0.,.7);
+            const double flightPitch=std::asin(std::clamp(inner(h,u),-1.,1.));
+            const double pitchFactor=std::clamp((targetLoft-flightPitch)/std::max(targetLoft,0.05),0.,1.);
+            const double tgoFactor=std::isfinite(timeToGoS)?std::clamp((timeToGoS-6.)/8.,0.,1.):1.;
+            const double a=std::sin(targetLoft)*s.loftAccelerationG*9.80665*pitchFactor*tgoFactor;
+            if(a>0)steering=plus(steering,times(plus(u,times(h,-inner(u,h))),a));
         }
     }
     return finish(steering,f,s);

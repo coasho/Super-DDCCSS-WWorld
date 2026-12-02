@@ -92,8 +92,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\fsim.cmd python tools/models/hangar/rebuild_all.py --jobs 1 --only c172
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git status --short -- aircraft assets/stores ':(exclude)aircraft/*/out'
-          git diff --exit-code -- aircraft assets/stores ':(exclude)aircraft/*/out'
+          git status --short -- aircraft assets/stores ':(exclude)aircraft/*/out/*'
+          git diff --exit-code -- aircraft assets/stores ':(exclude)aircraft/*/out/*'
 
       - name: The test log, when a step failed
         if: failure()

@@ -663,7 +663,7 @@ note = "A vehicle's setup: its stores, FA's plans and airfields (mission plannin
 names = [
     "fsim::Vehicle::addEffect", "fsim::Vehicle::loadStore", "fsim::Vehicle::loadLoadout", "fsim::Vehicle::loadPlan",
     "fsim::Vehicle::loadAirfield", "fsim::Vehicle::reset", "fsim::Vehicle::remove", "fsim::Vehicle::model",
-    "fsim_vehicle_add_effect", "fsim_vehicle_clear_effects", "fsim_vehicle_load_store", "fsim_vehicle_load_loadout",
+    "fsim_vehicle_add_effect", "fsim_vehicle_clear_effects", "fsim_vehicle_load_store", "fsim_vehicle_load_store_mass", "fsim_vehicle_load_loadout",
     "fsim_vehicle_load_plan", "fsim_vehicle_load_airfield",
     "fsim.world.Vehicle.add_effect", "fsim.world.Vehicle.clear_effects", "fsim.world.Vehicle.load_store",
     "fsim.world.Vehicle.load_loadout", "fsim.world.Vehicle.load_plan", "fsim.world.Vehicle.load_airfield",

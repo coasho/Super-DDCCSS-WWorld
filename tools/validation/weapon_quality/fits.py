@@ -116,8 +116,9 @@ def derive_population(root=ROOT):
             if payload_card.get('family')=='store_station':
                 require(payload['name'] not in payloads,'Duplicate station payload name')
                 payloads[payload['name']]=payload_card
+        authored_count=0 if category=='rotorcraft' else len(fit.get('loadouts',[]))
         airframes.append(dict(design=design,category=category,fit_path=fit_path.relative_to(root).as_posix(),
-            fit_sha256=sha(fit_path) if fit_path.is_file() else None,authored_loadouts=len(fit.get('loadouts',[]))))
+            fit_sha256=sha(fit_path) if fit_path.is_file() else None,authored_loadouts=authored_count))
         for loadout in fit.get('loadouts',[]):
             lrow=dict(design=design,loadout=loadout['name'],source=loadout.get('source'),note=loadout.get('note'),stations=[])
             for station in loadout.get('stations',[]):
@@ -141,12 +142,16 @@ def derive_population(root=ROOT):
                     armed=any(components[k]['availability']=='available' for k in ('guidance','fuze','warhead')),
                     components={k:dict(availability=v['availability'],reason=v.get('reason')) for k,v in components.items()})
                 require(row['jettisonable'] and bool(row['model']),'An authored nonjettisonable/nonflyable store needs an explicit operation contract')
+                if category=='rotorcraft':
+                    require(not row['armed'],'Rotor armed weapon dynamic scope requires a separate accepted assignment')
+                    continue
                 lrow['stations'].append(dict(number=row['station'],card=row['card'],count=count,payload=payload))
                 bindings.append(row)
-            loadouts.append(lrow)
+            if category!='rotorcraft':loadouts.append(lrow)
     reconcile_population({identity(r) for r in bindings},bindings,('design','loadout','payload','station','card'))
     reconcile_population({loadout_identity(r) for r in loadouts},loadouts,('design','loadout'))
-    require(not any(a['category']=='rotorcraft' and a['authored_loadouts'] for a in airframes),'Rotor dynamic scope requires a separate accepted assignment')
+    rotor_designs={a['design'] for a in airframes if a['category']=='rotorcraft'}
+    require(not any(b['design'] in rotor_designs and b['armed'] for b in bindings),'Rotor armed weapon dynamic scope requires a separate accepted assignment')
     population=dict(airframes=airframes,loadouts=loadouts,bindings=bindings,sources=sources,
         counts=dict(airframes=len(airframes),airframes_with_loadouts=sum(a['authored_loadouts']>0 for a in airframes),
             loadouts=len(loadouts),station_bindings=len(bindings),physical_stores=sum(b['count'] for b in bindings),
@@ -191,6 +196,7 @@ def compare_coverage(population,coverage):
     for airframe in population['airframes']:
         fit=fits[airframe['design']]
         require(all(fit[k]==airframe[k] for k in ('category','fit_path','fit_sha256')),'Coverage source identity differs')
+        if airframe['category']=='rotorcraft':continue
         for loadout in fit['declared_loadouts']:
             actual.append((airframe['design'],loadout['name'],[(s['number'],s['card'],s['count']) for s in loadout['stations']]))
     expected=[(l['design'],l['loadout'],[(s['number'],s['card'],s['count']) for s in l['stations']]) for l in population['loadouts']]

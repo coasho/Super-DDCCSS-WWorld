@@ -826,7 +826,12 @@ private:
             double pressurePa=0, temperatureK=0, densityKgM3=0;
             std::vector<std::optional<double>> tankFuelKg; ///< Actual native contents at this capture; null is unavailable.
         };
-        std::vector<std::optional<Matter>> engagementMatter; ///< native mass/inertia/atmosphere at the same epochs
+        struct EngagementMatterSlot {
+            bool valid = false;
+            Matter value;
+        };
+        std::vector<EngagementMatterSlot> engagementMatter; ///< reusable native mass/inertia/atmosphere buffers (0 allocs/step)
+        std::size_t engagementMatterCount = 0;
         // Worker-owned property bindings; native values are still sampled at each boundary.
         mutable std::array<sim::PropertyHandle, 3> matterAtmosphere;
         mutable bool matterFuelBound=false;
@@ -1119,6 +1124,8 @@ private:
     std::optional<ms::damage::V3> engagementCgAt(const Entry& e, double offsetS) const;
     std::optional<ms::weapon::MaterialPointSample> weaponPointAt(const Entry& e, double offsetS,
         const std::optional<ms::damage::V3>& pointFromOrigin) const;
+    static bool captureMatterInto(const Entry& e, sim::FlightModel& model, Entry::Matter& out);
+    static void pushEngagementMatter(Entry& e, sim::FlightModel& model);
     static std::optional<Entry::Matter> captureMatter(const Entry& e, sim::FlightModel& model);
     std::optional<Entry::Matter> engagementMatterAt(const Entry& e, double offsetS) const;
     bool appendLiquidMaterialV1(const Entry&,const sim::VehicleState&,const Entry::Matter&,

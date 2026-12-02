@@ -61,7 +61,7 @@ class AutonomousAgentPilot:
         payloads = {p.index: p for p in a.payloads}
         if not self.searching and self.radar is not None and payloads[self.radar].state == fsim.PayloadState.OPERATE:
             a.amti_search(self.radar, mode="track_while_scan", azimuth_half_width_rad=math.radians(15.0),
-                          bars=1, range_scale_m=100e3)
+                          bars=2, range_scale_m=100e3)
             self.searching = True
 
         tracks = a.amti_tracks(self.radar) if self.radar is not None else []

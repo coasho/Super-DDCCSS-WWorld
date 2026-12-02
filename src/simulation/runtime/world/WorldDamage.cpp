@@ -357,18 +357,20 @@ PreparedDamageBoundaryV1 prepareDamageBoundaryV1(
 
 } // namespace
 
-std::optional<World::Entry::Matter> World::captureMatter(const Entry& e, sim::FlightModel& model) {
+bool World::captureMatterInto(const Entry& e, sim::FlightModel& model, Entry::Matter& out) {
     const auto* source=dynamic_cast<const sim::RigidMassSourceV1*>(&model);
-    Entry::Matter out;
-    if (!source || !source->rigidMassPropertiesV1(out.rigid)) return std::nullopt;
+    out.rigid={};
+    out.pressurePa=0; out.temperatureK=0; out.densityKgM3=0;
+    out.tankFuelKg.clear();
+    if (!source || !source->rigidMassPropertiesV1(out.rigid)) return false;
     static constexpr const char* paths[]={"atmosphere/P-psf","atmosphere/T-R","atmosphere/rho-slugs_ft3"};
     auto& reads=e.matterAtmosphere;
     for (std::size_t k=0;k<reads.size();++k)
         if (!reads[k].valid()) reads[k]=model.property(paths[k]);
-    if (!reads[0].valid() || !reads[1].valid() || !reads[2].valid()) return std::nullopt;
+    if (!reads[0].valid() || !reads[1].valid() || !reads[2].valid()) return false;
     out.pressurePa=reads[0].get()*kPsfToPa; out.temperatureK=reads[1].get()/1.8; out.densityKgM3=reads[2].get()*kSlugFt3ToKgM3;
     if (!(out.pressurePa>0) || !(out.temperatureK>0) || !(out.densityKgM3>=0) ||
-        !std::isfinite(out.pressurePa) || !std::isfinite(out.temperatureK) || !std::isfinite(out.densityKgM3)) return std::nullopt;
+        !std::isfinite(out.pressurePa) || !std::isfinite(out.temperatureK) || !std::isfinite(out.densityKgM3)) return false;
     if(!e.matterFuelBound) {
         std::map<std::size_t,sim::PropertyHandle> tanks;
         for(const auto& property:model.properties("propulsion")) {
@@ -420,23 +422,36 @@ std::optional<World::Entry::Matter> World::captureMatter(const Entry& e, sim::Fl
                 out.tankFuelKg[index]=0;
             }
     }
+    return true;
+}
+
+void World::pushEngagementMatter(Entry& e, sim::FlightModel& model) {
+    if (e.engagementMatterCount >= e.engagementMatter.size())
+        e.engagementMatter.resize(e.engagementMatterCount + 1);
+    auto& slot = e.engagementMatter[e.engagementMatterCount++];
+    slot.valid = captureMatterInto(e, model, slot.value);
+}
+
+std::optional<World::Entry::Matter> World::captureMatter(const Entry& e, sim::FlightModel& model) {
+    Entry::Matter out;
+    if (!captureMatterInto(e, model, out)) return std::nullopt;
     return out;
 }
 
 std::optional<World::Entry::Matter> World::engagementMatterAt(const Entry& e, double offsetS) const {
     const auto& path=e.engagementPath; const auto& values=e.engagementMatter;
-    if (!std::isfinite(offsetS) || offsetS<0 || values.size()!=path.size() ||
+    if (!std::isfinite(offsetS) || offsetS<0 || e.engagementMatterCount!=path.size() ||
         e.engagementStates.size()!=path.size() || !ms::weapon::validMotionPath(path)) return std::nullopt;
     for (std::size_t i=0;i<path.size();++i) {
         if (i && offsetS>path[i-1].offsetS && !e.engagementStates.front().crashed &&
             (e.engagementStates[i].crashed || e.engagementStates[i].diverged)) return std::nullopt;
-        if (offsetS==path[i].offsetS) return values[i];
+        if (offsetS==path[i].offsetS) return values[i].valid ? std::optional<Entry::Matter>{values[i].value} : std::nullopt;
         if (offsetS<path[i].offsetS) {
-            if (!i || !values[i-1] || !values[i]) return std::nullopt;
+            if (!i || !values[i-1].valid || !values[i].valid) return std::nullopt;
             const double span=path[i].offsetS-path[i-1].offsetS;
             if (!(span>0)) return std::nullopt;
             const double f=(offsetS-path[i-1].offsetS)/span;
-            const auto& a=*values[i-1]; const auto& b=*values[i]; auto out=a;
+            const auto& a=values[i-1].value; const auto& b=values[i].value; auto out=a;
             const auto mix=[&](double x,double y){return std::fma(f,y-x,x);};
             out.rigid.massKg=mix(a.rigid.massKg,b.rigid.massKg);
             for (int k=0;k<9;++k) out.rigid.inertiaBodyKgM2[k]=mix(a.rigid.inertiaBodyKgM2[k],b.rigid.inertiaBodyKgM2[k]);
@@ -448,7 +463,8 @@ std::optional<World::Entry::Matter> World::engagementMatterAt(const Entry& e, do
             return out;
         }
     }
-    if (e.engagementStates.front().crashed && e.engagementStates.back().crashed) return values.back();
+    if (e.engagementStates.front().crashed && e.engagementStates.back().crashed && e.engagementMatterCount > 0)
+        return values[e.engagementMatterCount - 1].valid ? std::optional<Entry::Matter>{values[e.engagementMatterCount - 1].value} : std::nullopt;
     return std::nullopt;
 }
 

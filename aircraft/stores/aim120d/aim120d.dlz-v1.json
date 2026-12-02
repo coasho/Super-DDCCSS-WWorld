@@ -6,7 +6,7 @@
   "basis": "simulated",
   "equipment_calibrated": false,
   "model_xml_sha256": "f3a5b1161aa490efa08b3c084e4da6aead64151a93747a897ea889bbf7f29c37",
-  "card_sha256": "051db8b63bbf29cf87fcac8799ce3c123de24edfdb79eb24a6e0cb707dcb224b",
+  "card_sha256": "3f3a7f541553b65c6537edaa3c1b032452e32fba551ed1ce34d1e907890ac0d5",
   "arming_s": 1.000,
   "life_s": 180.00,
   "active_range_m": 24000.0,

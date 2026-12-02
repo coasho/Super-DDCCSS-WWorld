@@ -157,7 +157,7 @@ struct AutonomousFighter {
             cmd.task = ms::AmtiTask::Volume;
             cmd.rangeScaleM = 100e3;
             cmd.azimuthHalfWidthRad = 15.0 * kDeg;
-            cmd.bars = 1;
+            cmd.bars = 2;
             if (agent.submit(cmd).accepted()) searching = true;
         }
 

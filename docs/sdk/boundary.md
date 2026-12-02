@@ -18,7 +18,7 @@ Use the [SDK access terminology](agents.md#sdk-access-terminology) for service b
 | --- | ---: | ---: | ---: |
 | agent | 170 | 238 | 230 |
 | ma_core | 2 | 2 | 2 |
-| range | 219 | 106 | 292 |
+| range | 219 | 107 | 292 |
 | referee | 51 | 46 | 50 |
 | platform | 264 | 13 | 12 |
 | value | 88 | 164 | 113 |
@@ -127,7 +127,7 @@ Use the [SDK access terminology](agents.md#sdk-access-terminology) for service b
   - Python: `fsim.mission.MissionEpisode.remove_platform`
 - **A vehicle's setup: its stores, FA's plans and airfields (mission planning), effects, reset, removal, its drawn model**
   - C++: `fsim::Vehicle::addEffect`, `fsim::Vehicle::loadAirfield`, `fsim::Vehicle::loadLoadout`, `fsim::Vehicle::loadPlan`, `fsim::Vehicle::loadStore`, `fsim::Vehicle::model`, `fsim::Vehicle::remove`, `fsim::Vehicle::reset`
-  - C: `fsim_vehicle_add_effect`, `fsim_vehicle_clear_effects`, `fsim_vehicle_load_airfield`, `fsim_vehicle_load_loadout`, `fsim_vehicle_load_plan`, `fsim_vehicle_load_store`
+  - C: `fsim_vehicle_add_effect`, `fsim_vehicle_clear_effects`, `fsim_vehicle_load_airfield`, `fsim_vehicle_load_loadout`, `fsim_vehicle_load_plan`, `fsim_vehicle_load_store`, `fsim_vehicle_load_store_mass`
   - Python: `fsim.world.Vehicle.add_effect`, `fsim.world.Vehicle.clear_effects`, `fsim.world.Vehicle.load_airfield`, `fsim.world.Vehicle.load_loadout`, `fsim.world.Vehicle.load_plan`, `fsim.world.Vehicle.load_store`, `fsim.world.Vehicle.remove`, `fsim.world.Vehicle.reset`
 - **Agents made, and the referee's view handed out**
   - C++: `fsim::World::createAgent`

@@ -1148,6 +1148,38 @@ TEST_CASE("a store station's carriage shows once a store has been there, and the
     for (std::size_t j : stations) CHECK(scaledAway(j) == (pose.joints[j].station != 7));
 }
 
+TEST_CASE("WorldLayout v9 truncated 15-char store IDs resolve unique store meshes on UH-60 ESSS stations", "[render][visuals]") {
+    const std::filesystem::path dir = FSIM_TEST_AIRCRAFT_DIR;
+    REQUIRE(std::filesystem::exists(dir / "uh60" / "uh60.glb"));
+    REQUIRE(std::filesystem::exists(dir / "uh60tank230gal" / "uh60tank230gal.glb"));
+    world::VehicleVisuals::Settings settings;
+    settings.modelDirs.push_back(dir);
+    world::VehicleVisuals visuals(1, settings, vsg::Options::create(vsgXchange::all::create()));
+    visuals.setModel(0, {}, "jsbsim:uh60");
+    REQUIRE(visuals.shape(0).stations.size() == 4);
+    // MissionStore::store[16] truncates "uh60-tank-230gal" to "uh60-tank-230ga" -> storeType "jsbsim:uh60tank230ga"
+    const std::string truncated = world::VehicleVisuals::storeType("uh60-tank-230ga");
+    REQUIRE(truncated == "jsbsim:uh60tank230ga");
+    visuals.setStores(0, {{1, truncated}, {2, truncated}, {3, truncated}, {4, truncated}});
+    // All 4 stations must produce child store transforms in the scene graph (not silently skipped)
+    std::size_t attachedTransforms = 0;
+    auto countStores = [&](auto& self, const vsg::Node* n) -> void {
+        if (!n) return;
+        if (const auto* g = dynamic_cast<const vsg::Group*>(n)) {
+            for (const auto& c : g->children) self(self, c.get());
+        } else if (const auto* sw = dynamic_cast<const vsg::Switch*>(n)) {
+            if (sw->children.size() == 1) {
+                if (const auto* inner = dynamic_cast<const vsg::Group*>(sw->children[0].node.get())) {
+                    if (inner->children.size() == 4) attachedTransforms = inner->children.size();
+                }
+            }
+            for (const auto& c : sw->children) self(self, c.node.get());
+        }
+    };
+    countStores(countStores, visuals.node().get());
+    CHECK(attachedTransforms == 4);
+}
+
 TEST_CASE("a weapon bay's doors turn as the store management opens them, and its store hangs inside", "[render][visuals]") {
     const std::filesystem::path dir = FSIM_TEST_AIRCRAFT_DIR;
     REQUIRE(std::filesystem::exists(dir / "f22a" / "f22a.glb"));

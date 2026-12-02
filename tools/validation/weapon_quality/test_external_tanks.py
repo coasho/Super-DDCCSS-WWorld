@@ -152,7 +152,7 @@ class ExternalTankAdmission(unittest.TestCase):
         import report
         cards=[json.loads(p.read_text(encoding='utf-8')) for p in (et.ROOT/'assets/stores').glob('*.json')]
         tanks={c['id'] for c in cards if c.get('class')=='tank'}
-        self.assertEqual(len(tanks),19)
+        self.assertEqual(len(tanks),20)
         path=self.root/'external-tanks.json';path.write_text('{"passed":true}',encoding='utf-8')
         expected=[report.binding(path)]
         self.assertEqual(contract.INERT_GATES,('applicability',))

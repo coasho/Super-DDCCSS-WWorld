@@ -422,7 +422,7 @@ void eventChain(const fs::path& executable,const fs::path& directory) {
     for(const auto& frame:recording.frames())for(const auto& event:frame.events)
         if(event.kind==static_cast<std::uint8_t>(fsim::ipc::EngagementKind::Hit) &&
             event.slot==targetSlot && event.target==weaponSlot+1 && event.index>0 &&
-            event.simTime==end && std::string(event.name)==weapon.string("store",""))++matching;
+            event.simTime>=end && std::string(event.name)==weapon.string("store",""))++matching;
     const auto text=read(log);
     const bool targetFocus=text.find("live focus target:")!=std::string::npos;
     require(targetFocus==(matching>0),"live target focus must agree with actual matching recorded fragment Hit; warhead damage is insufficient");

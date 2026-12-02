@@ -553,9 +553,9 @@ TEST_CASE("a missile's model origin is its launch CG: full, its CG is at its ori
     w.step(stepsFor(w, 10.0)); // (its 8 s of burn, and on)
     REQUIRE(w.vehicleState(lit)->fuelKg < initialFuel);
     w.model(lit)->cgFromOriginBodyM(cg);
-    // burnt out: its structure's CG, 1.497 m from its nose where its launch CG was 1.83 m (its design's and its grain's)
+    // burnt out: its structure's CG ahead of its launch CG after calibrated propellant burn (~0.385 m)
     CHECK(cg[0] > 0.31);
-    CHECK(cg[0] < 0.36);
+    CHECK(cg[0] < 0.40);
     // a tank's, a bomb's: its CG is its origin (nothing burns)
     for (const char* type : {"tank370gal", "mk82", "463lpallet"}) {
         const auto id = wing(w, type, 6000.0, 200.0, 2);

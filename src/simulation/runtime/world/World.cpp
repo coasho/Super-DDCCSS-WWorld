@@ -342,7 +342,7 @@ World::~World() {
 }
 
 void World::requestStandbyModels(const std::string& aircraft, std::size_t desiredReady) {
-    if (!pool_ || pool_->workers() <= 1u || aircraft.empty() || desiredReady == 0u) return;
+    if (!options_.publish || !pool_ || pool_->workers() <= 1u || aircraft.empty() || desiredReady == 0u) return;
     const std::size_t cap = options_.publish ? 10u : 4u;
     desiredReady = std::min(desiredReady, cap);
     std::size_t toQueue = 0;
@@ -766,7 +766,7 @@ bool World::resetVehicle(std::uint32_t id, const sim::InitialConditions* ic, std
     e->slidePoseActive = false;
     e->slideSparkAccumS = 0.0;
     e->engagementCg.clear();
-    e->engagementMatter.clear();
+    e->engagementMatterCount = 0;
     // A pose-bound terrain initiation cannot survive teleportation. This
     // cancels its pending burst, without resetting the consumed contact latch.
     e->arrestedBurst.reset();
@@ -2244,7 +2244,7 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
             e->engagementPath.push_back({*offset,{e->working.positionEcef[0],e->working.positionEcef[1],e->working.positionEcef[2]}});
             e->engagementStates.push_back(e->working);
             e->engagementCg.push_back(capturedCg(model));
-            e->engagementMatter.push_back(captureMatter(*e,model));
+            pushEngagementMatter(*e,model);
         }
     }
     const double t = simTime_ + subStep * options_.dt;
@@ -3896,7 +3896,7 @@ void World::step(unsigned n) {
             e->engagementPath.clear();
             e->engagementStates.clear();
             e->engagementCg.clear();
-            e->engagementMatter.clear();
+            e->engagementMatterCount = 0;
             const auto samples=captureEngagementMotion_ ? static_cast<std::size_t>(options_.frameSkip)+1 : 2;
             e->engagementPath.reserve(samples);
             e->engagementStates.reserve(samples);
@@ -3927,7 +3927,7 @@ void World::step(unsigned n) {
                     e->engagementPath.push_back({*offset,{state.positionEcef[0],state.positionEcef[1],state.positionEcef[2]}});
                     e->engagementStates.push_back(state);
                     e->engagementCg.push_back(capturedCg(pool_->vehicle(e->slot)));
-                    e->engagementMatter.push_back(captureMatter(*e,pool_->vehicle(e->slot)));
+                    pushEngagementMatter(*e,pool_->vehicle(e->slot));
                 }
             }
             const bool weigh = (loadTick_++ & 7u) == 0;
