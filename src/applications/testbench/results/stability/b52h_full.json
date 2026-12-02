@@ -1,7 +1,7 @@
 {
  "aircraft": "b52h",
  "load": "full",
- "date": "2026-12-01",
+ "date": "2026-12-02",
  "phases": {
   "takeoff": {
    "mass_spawned_kg": 140390.134,
@@ -165,7 +165,7 @@
      0.45,
      0.45
     ],
-    "cas_ms": 98.0
+    "cas_ms": 97.9
    }
   },
   "start": {
@@ -547,20 +547,20 @@
   "turn at its floor": {
    "cas_ms": 79.9,
    "at_speed": true,
-   "cas_flown_ms": 85.1,
-   "altitude_start_m": 3019.0,
+   "cas_flown_ms": 87.9,
+   "altitude_start_m": 3011.0,
    "settled": true,
    "altitude_lost_m": 4.0,
-   "bank_deg": 18.5,
+   "bank_deg": 18.1,
    "bank_margin_deg": 30.0,
    "bank_over_s": 0.0,
-   "stall_bank_deg": 43.2,
-   "alpha_max_deg": 8.2,
-   "sideslip_max_deg": 3.1,
-   "bank_max_deg": 18.5,
-   "cas_min_ms": 81.0,
-   "altitude_min_m": 2975.0,
-   "throttle_mean": 0.41,
+   "stall_bank_deg": 46.9,
+   "alpha_max_deg": 8.1,
+   "sideslip_max_deg": 2.9,
+   "bank_max_deg": 18.1,
+   "cas_min_ms": 81.3,
+   "altitude_min_m": 2964.0,
+   "throttle_mean": 0.42,
    "flags": [
     "SATURATED",
     "DEMAND_LIMITED",
@@ -1058,5 +1058,5 @@
  },
  "passed": 54,
  "failed": 0,
- "simulated_s": 3200.0
+ "simulated_s": 3219.0
 }

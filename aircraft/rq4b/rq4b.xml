@@ -2,7 +2,7 @@
 <fdm_config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="rq4b" version="2.0" release="ALPHA" xsi:noNamespaceSchemaLocation="http://jsbsim.sourceforge.net/JSBSim.xsd">
     <!-- Written by hangar; shared geometry/card aerodynamic pipeline; integration metadata v2. --><fileheader>
         <author>hangar</author>
-        <filecreationdate>2026-11-01</filecreationdate>
+        <filecreationdate>2026-12-01</filecreationdate>
         <version>0.1.0</version>
         <description>Northrop Grumman RQ-4B Global Hawk (hangar build)</description>
         <note>Aerodynamics: vortex lattice with viscous section polars, full-envelope
@@ -265,7 +265,7 @@
         <property value="0.0">fsim/effectors/yaw</property>
         <property value="1">fsim/envelope/version</property>
         <property value="1">fsim/envelope/provenance</property>
-        <property value="19.5015">fsim/envelope/clean/alpha_max_deg</property>
+        <property value="10.27">fsim/envelope/clean/alpha_max_deg</property>
         <property value="39.0223">fsim/envelope/clean/cas_min_ms</property>
         <property value="15.43">fsim/envelope/crosswind_max_ms</property>
         <property value="16.16">fsim/envelope/ground_pitch_max_deg</property>

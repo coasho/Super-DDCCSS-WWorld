@@ -1,7 +1,7 @@
 {
  "aircraft": "e7a",
  "load": "full",
- "date": "2026-12-01",
+ "date": "2026-12-02",
  "phases": {
   "takeoff": {
    "mass_spawned_kg": 60341.177,
@@ -323,21 +323,21 @@
       "DEMAND_LIMITED"
      ],
      "cas_end_ms": 71.6,
-     "altitude_lost_m": 5.0,
-     "alpha_max_deg": 15.3,
-     "throttle_end": 0.67,
-     "sink_end_ms": -0.3,
+     "altitude_lost_m": 8.0,
+     "alpha_max_deg": 15.5,
+     "throttle_end": 0.68,
+     "sink_end_ms": -0.5,
      "held": true
     }
    ],
    "slowest_held_k": 1.0,
    "slowest_level_k": 1.0,
    "recovered": true,
-   "alpha_max_deg": 15.3,
+   "alpha_max_deg": 15.5,
    "sideslip_max_deg": 0.0,
    "bank_max_deg": 0.2,
    "cas_min_ms": 71.6,
-   "altitude_min_m": 2995.0,
+   "altitude_min_m": 2992.0,
    "throttle_mean": 0.39,
    "flags": [
     "SATURATED",
@@ -392,20 +392,22 @@
    "cas_flown_ms": 71.6,
    "altitude_start_m": 2999.0,
    "settled": true,
-   "altitude_lost_m": 2.0,
-   "bank_deg": 18.1,
+   "altitude_lost_m": 9.0,
+   "bank_deg": 18.0,
    "bank_margin_deg": 15.0,
    "bank_over_s": 0.0,
    "stall_bank_deg": 33.2,
-   "alpha_max_deg": 15.8,
+   "alpha_max_deg": 15.6,
    "sideslip_max_deg": 3.9,
-   "bank_max_deg": 18.1,
+   "bank_max_deg": 18.0,
    "cas_min_ms": 71.6,
-   "altitude_min_m": 2995.0,
-   "throttle_mean": 0.41,
+   "altitude_min_m": 2989.0,
+   "throttle_mean": 0.42,
    "flags": [
     "SATURATED",
-    "DEMAND_LIMITED"
+    "DEMAND_LIMITED",
+    "EXCEEDED",
+    "LOW_ENERGY"
    ]
   }
  },
@@ -648,7 +650,7 @@
    "phase": "slow flight",
    "check": "level at the least speed the VI accepts",
    "passed": true,
-   "detail": "level down to 1.0 times its floor of 72.4 m/s (the speed itself held down to 1.0 times); 5 m lost at the most"
+   "detail": "level down to 1.0 times its floor of 72.4 m/s (the speed itself held down to 1.0 times); 8 m lost at the most"
   },
   {
    "phase": "slow flight",
@@ -714,7 +716,7 @@
    "phase": "turn at its floor",
    "check": "turned, its height kept",
    "passed": true,
-   "detail": "2 m lost, 18 deg of bank"
+   "detail": "9 m lost, 18 deg of bank"
   },
   {
    "phase": "turn at its floor",
@@ -756,5 +758,5 @@
  },
  "passed": 54,
  "failed": 0,
- "simulated_s": 2920.0
+ "simulated_s": 2921.0
 }

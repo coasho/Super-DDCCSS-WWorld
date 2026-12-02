@@ -2,7 +2,7 @@
 <fdm_config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="b52h" version="2.0" release="ALPHA" xsi:noNamespaceSchemaLocation="http://jsbsim.sourceforge.net/JSBSim.xsd">
     <!-- Written by hangar; shared geometry/card aerodynamic pipeline; integration metadata v2. --><fileheader>
         <author>hangar</author>
-        <filecreationdate>2026-11-01</filecreationdate>
+        <filecreationdate>2026-12-01</filecreationdate>
         <version>0.1.0</version>
         <description>Boeing B-52H Stratofortress (hangar build)</description>
         <note>Aerodynamics: vortex lattice with viscous section polars, full-envelope
@@ -795,7 +795,7 @@
         <property value="0.0">fsim/effectors/yaw</property>
         <property value="1">fsim/envelope/version</property>
         <property value="1">fsim/envelope/provenance</property>
-        <property value="16.4542">fsim/envelope/clean/alpha_max_deg</property>
+        <property value="9.34">fsim/envelope/clean/alpha_max_deg</property>
         <property value="58.5904">fsim/envelope/clean/cas_min_ms</property>
         <property value="21.09">fsim/envelope/crosswind_max_ms</property>
         <property value="9.83">fsim/envelope/ground_pitch_max_deg</property>

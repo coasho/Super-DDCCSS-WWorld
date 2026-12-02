@@ -1,7 +1,7 @@
 {
  "aircraft": "rq4b",
  "load": "spawn",
- "date": "2026-12-01",
+ "date": "2026-12-02",
  "phases": {
   "takeoff": {
    "mass_spawned_kg": 10496.288,
@@ -14,7 +14,7 @@
    "mass_kg": 10496.039,
    "roll_m": 697.0,
    "liftoff_cas_ms": 59.7,
-   "alpha_max_deg": 1.1,
+   "alpha_max_deg": 1.4,
    "after": {
     "height_swing_m": 0.3,
     "pitch_swing_deg": 0.0,
@@ -340,7 +340,7 @@
    "sideslip_max_deg": 0.0,
    "bank_max_deg": 0.1,
    "cas_min_ms": 42.5,
-   "altitude_min_m": 2892.0,
+   "altitude_min_m": 2863.0,
    "throttle_mean": 0.27,
    "flags": [
     "SATURATED",
@@ -352,9 +352,9 @@
    "cas_ms": 64.4,
    "at_speed": true,
    "cas_flown_ms": 64.2,
-   "altitude_start_m": 2995.0,
+   "altitude_start_m": 2994.0,
    "settled": true,
-   "altitude_lost_m": 10.0,
+   "altitude_lost_m": 9.0,
    "bank_deg": 30.7,
    "bank_margin_deg": 30.0,
    "bank_over_s": 0.0,
@@ -363,7 +363,7 @@
    "sideslip_max_deg": 9.6,
    "bank_max_deg": 30.7,
    "cas_min_ms": 63.8,
-   "altitude_min_m": 2986.0,
+   "altitude_min_m": 2985.0,
    "throttle_mean": 0.16,
    "flags": [
     "SATURATED"
@@ -396,20 +396,21 @@
    "cas_flown_ms": 42.7,
    "altitude_start_m": 2995.0,
    "settled": true,
-   "altitude_lost_m": 15.0,
-   "bank_deg": 16.5,
-   "bank_margin_deg": 15.0,
+   "altitude_lost_m": 33.0,
+   "bank_deg": 16.6,
+   "bank_margin_deg": 28.4,
    "bank_over_s": 0.0,
-   "stall_bank_deg": 32.4,
-   "alpha_max_deg": 12.4,
+   "stall_bank_deg": 31.8,
+   "alpha_max_deg": 12.6,
    "sideslip_max_deg": 13.1,
-   "bank_max_deg": 16.5,
-   "cas_min_ms": 42.5,
-   "altitude_min_m": 2980.0,
-   "throttle_mean": 0.22,
+   "bank_max_deg": 16.6,
+   "cas_min_ms": 42.3,
+   "altitude_min_m": 2963.0,
+   "throttle_mean": 0.26,
    "flags": [
     "SATURATED",
     "DEMAND_LIMITED",
+    "EXCEEDED",
     "LOW_ENERGY"
    ]
   }
@@ -671,7 +672,7 @@
    "phase": "turn at 1.5 x its floor",
    "check": "turned, its height kept",
    "passed": true,
-   "detail": "10 m lost, 31 deg of bank"
+   "detail": "9 m lost, 31 deg of bank"
   },
   {
    "phase": "turn at 1.5 x its floor",
@@ -719,13 +720,13 @@
    "phase": "turn at its floor",
    "check": "turned, its height kept",
    "passed": true,
-   "detail": "15 m lost, 16 deg of bank"
+   "detail": "33 m lost, 17 deg of bank"
   },
   {
    "phase": "turn at its floor",
    "check": "within the bank its speed leaves",
    "passed": true,
-   "detail": "16 deg at the most; its speed leaves 15 (its limit 30), past that for 0.0 s"
+   "detail": "17 deg at the most; its speed leaves 28 (its limit 30), past that for 0.0 s"
   },
   {
    "phase": "turn at its floor",
@@ -761,5 +762,5 @@
  },
  "passed": 54,
  "failed": 0,
- "simulated_s": 2369.0
+ "simulated_s": 2355.0
 }

@@ -206,3 +206,38 @@ TEST_CASE("tables: what an aircraft file writes wrongly is warned of and left ou
     CHECK(repeated.empty());
     CHECK(warnings.size() == 1);
 }
+
+TEST_CASE("tables: beyond the heaviest row each column scales by weight-ratio physics (B-26)", "[performance]") {
+    session::World w(options("tables-loaded-physics"));
+    std::uint32_t id = 0;
+    const VehicleProfile& p = profileOf(w, "f16c", id);
+    const TablesSection& t = p.tables;
+    REQUIRE_FALSE(t.empty());
+    const double wMax = t.weightKg.back();
+    const double wHeavy = 1.38 * wMax; // fully loaded F-16C (~16.7 t)
+    const double alt = 3000.0;
+    const TablesAt base = tablesAt(t, alt, wMax);
+    const TablesAt heavy = tablesAt(t, alt, wHeavy);
+    const double r = wHeavy / wMax;
+    const double sqr = std::sqrt(r);
+    // Lift-limited speeds scale monotonically as sqrt(W / W_max) (never falling with weight)
+    CHECK(std::abs(heavy.minTasMs - base.minTasMs * sqr) < 1e-9 * base.minTasMs);
+    CHECK(heavy.minTasMs > base.minTasMs);
+    CHECK(std::abs(heavy.stallCasMs - base.stallCasMs * sqr) < 1e-9 * base.stallCasMs);
+    CHECK(heavy.stallCasMs > base.stallCasMs);
+    CHECK(std::abs(heavy.bestEnduranceTasMs - base.bestEnduranceTasMs * sqr) < 1e-9 * base.bestEnduranceTasMs);
+    CHECK(std::abs(heavy.bestRangeTasMs - base.bestRangeTasMs * sqr) < 1e-9 * base.bestRangeTasMs);
+    // Top speed slightly decreases; fuel burn increases as W / W_max; climb & ceiling decrease monotonically
+    CHECK(heavy.maxTasMs < base.maxTasMs);
+    CHECK(heavy.maxTasMs > heavy.minTasMs);
+    CHECK(std::abs(heavy.bestRangeFuelKgS - base.bestRangeFuelKgS * r) < 1e-9 * base.bestRangeFuelKgS);
+    CHECK(heavy.maxClimbMs < base.maxClimbMs);
+    CHECK(tablesCeilingM(t, wHeavy) < tablesCeilingM(t, wMax));
+    // Speed-point lookup at the corresponding scaled speed stays consistent and positive
+    const double vMid = 0.5 * (heavy.minTasMs + 0.97 * heavy.maxTasMs);
+    const TablesAtSpeed sHeavy = tablesAt(t, alt, wHeavy, vMid);
+    CHECK(sHeavy.fuelKgS > 0.0);
+    CHECK(sHeavy.psFullMs > sHeavy.psIdleMs);
+    // Beyond kBeyondHeaviest (1.6x) still returns NaN
+    CHECK(std::isnan(tablesAt(t, alt, 1.75 * wMax).minTasMs));
+}

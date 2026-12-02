@@ -1,7 +1,7 @@
 {
  "aircraft": "e7a",
  "load": "spawn",
- "date": "2026-12-01",
+ "date": "2026-12-02",
  "phases": {
   "takeoff": {
    "mass_spawned_kg": 60341.177,
@@ -392,7 +392,7 @@
    "cas_flown_ms": 67.9,
    "altitude_start_m": 3000.0,
    "settled": true,
-   "altitude_lost_m": 3.0,
+   "altitude_lost_m": 4.0,
    "bank_deg": 17.8,
    "bank_margin_deg": 15.0,
    "bank_over_s": 0.0,
@@ -714,7 +714,7 @@
    "phase": "turn at its floor",
    "check": "turned, its height kept",
    "passed": true,
-   "detail": "3 m lost, 18 deg of bank"
+   "detail": "4 m lost, 18 deg of bank"
   },
   {
    "phase": "turn at its floor",

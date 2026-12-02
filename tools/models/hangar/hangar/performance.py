@@ -48,7 +48,7 @@ FT = 0.3048
 G0 = 9.80665
 RHO0 = 1.225
 
-ALTITUDE_FRACTIONS = (0.0, 0.2, 0.4, 0.6, 0.75, 0.85, 0.95)  # of the service ceiling (closer near it); the lowest at LOWEST_M
+ALTITUDE_FRACTIONS = (0.0, 0.2, 0.4, 0.6, 0.75, 0.85, 0.95, 1.0, 1.05)  # of the service ceiling (reaches past it, B-29); lowest at LOWEST_M
 FUEL_FRACTIONS = (0.1, 0.55, 1.0)                              # of the tanks' capacity: the weights...
 SPAWN_APART = 0.05                                             # ...and as it spawns, unless within this of one
 SPEED_FRACTIONS = tuple(k / 15.0 for k in range(16))           # between the slowest level speed and 97 % of the top
@@ -76,7 +76,7 @@ HOLD_GAIN = 0.1        # 1/s: the vertical speed asked per metre off the height.
 HOLD_MAX_MS = 3.0      # ...at most
 GROUND_CLEARANCE_M = 10.0  # a run whose centre of gravity came this near the ground touched it (gear up, on its belly)
 SPOT_FACTORS = (1.2, 1.35, 1.5, 1.65, 1.8, 2.0, 2.2, 2.4, 2.6)  # times the stall: short runs below where a run began
-SPOT_MACHS = (1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.4)          # past a drag rise: the flight tests' ceiling runs' supersonic ones
+SPOT_MACHS = (0.8, 0.9, 0.95, 1.0, 1.1, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.4) # past a drag rise & near ceiling: matches flight.py's ceiling runs (B-29)
 SPOT_SETTLE_S = 10.0   # a short run: level at its speed...
 SPOT_RUN_S = 20.0      # ...then at full power, the excess power over its last half
 
@@ -472,11 +472,16 @@ def _spots(fleet, kind, hs, conds, full, stall_tas, every, fractions):
         return {}, 0
     world, dt = fleet.w, fleet.w.step_seconds
     live = list(runs.values())
-    for s in range(int(round(SPOT_SETTLE_S / dt))):
-        world.step()
-        if s % every == 0:
-            for r in live:
-                fleet.hold(r["act"], r["h0"], r["veh"].state.altitude_msl_m, airspeed_ms=r["v0"])
+    # FBW aircraft (fsim/effectors/pitch == 1) fly spot runs directly on FighterPilot at full power
+    # from t=0 without a velocity-loop pre-settle that can stall/lose altitude near the ceiling,
+    # matching flight.py::service_ceiling identically (B-29).
+    fbw_spots = bool(live) and fleet.prop(live[0]["veh"], "fsim/effectors/pitch", 0.0) == 1.0
+    if not fbw_spots:
+        for s in range(int(round(SPOT_SETTLE_S / dt))):
+            world.step()
+            if s % every == 0:
+                for r in live:
+                    fleet.hold(r["act"], r["h0"], r["veh"].state.altitude_msl_m, airspeed_ms=r["v0"])
     for r in live:
         r["act"] = fleet.power(r["veh"], 1.0)
     for s in range(int(round(SPOT_RUN_S / dt))):
@@ -587,12 +592,12 @@ def run_group(fleet, runs, settle_s, seconds, every, throttle, stop):
 
 
 def _full_done(r):
-    """A full-power run has settled: its speed has changed less than 0.2 % over 20 s, twice running."""
+    """A full-power run has settled: its speed has changed less than 0.05 % over 20 s, twice running."""
     t, v = r["t"], r["v"]
     if len(t) < 90:
         return False
     k = int(20.0 / (t[1] - t[0]))
-    return abs(v[-1] - v[-1 - k]) < 0.002 * v[-1] and abs(v[-1 - k] - v[-1 - 2 * k]) < 0.004 * v[-1]
+    return abs(v[-1] - v[-1 - k]) < 0.0005 * v[-1] and abs(v[-1 - k] - v[-1 - 2 * k]) < 0.001 * v[-1]
 
 
 def _idle_done(r, alpha_max_deg):
@@ -638,13 +643,21 @@ def _tables(hs, weights, area, capacity, alpha_max_deg, curves, idle, steady, se
     for i in range(nh):
         for j in range(nw):
             c = (i, j)
-            if c not in idle:
+            cu = curves.get(c)
+            if cu is None:
                 continue
-            cu = curves[c]
+            vf, pf = cu["v"], cu["ps"]
+            if c not in idle:
+                # Near/at the service ceiling the level-speed band may be narrower than BAND_MIN,
+                # yet spot runs still measure true peak excess power (unifying tables & flight-test ceiling, B-29).
+                if len(vf) > 0:
+                    i_best = int(np.argmax(pf))
+                    if np.isfinite(pf[i_best]):
+                        t2["max_climb_ms"][c], t2["climb_tas_ms"][c] = float(pf[i_best]), float(vf[i_best])
+                continue
             t2["min_tas_ms"][c] = cu["lo"]
             t2["max_tas_ms"][c] = cu["top"]
             t2["reach_tas_ms"][c] = cu["reach"]
-            vf, pf = cu["v"], cu["ps"]
             band = (vf >= cu["lo"]) & (vf <= cu["top"])
             if np.any(band):
                 i_best = int(np.argmax(np.where(band, pf, -np.inf)))

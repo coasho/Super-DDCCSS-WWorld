@@ -229,11 +229,12 @@ doors = "leg"                 # a door on the leg closes the well (the real ones
 static_deflection = 0.12
 attach = [6.850, 0.950, -0.800]
 
-# Direct controls: the Su-25 flies through hydraulic boosters, the elevator
-# and rudder with a mechanical backup. Its limit load factor, 6.5 g
-# (published), sizes the structure (Raymer's weights).
+# Direct controls: the Su-25 flies through hydraulic boosters with a SAU pitch
+# stability damper (and mechanical elevator/rudder backup, B-64). Its limit load
+# factor, 6.5 g (published), sizes the structure (Raymer's weights).
 [flight_control]
 type = "direct"
+pitch_damper = true
 n_max = 6.5
 
 [mass]

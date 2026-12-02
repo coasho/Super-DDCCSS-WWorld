@@ -323,8 +323,8 @@
         <property value="0.0">fsim/effectors/yaw</property>
         <property value="1">fsim/envelope/version</property>
         <property value="1">fsim/envelope/provenance</property>
-        <property value="7.98747">fsim/envelope/clean/alpha_max_deg</property>
-        <property value="43.7198">fsim/envelope/clean/cas_min_ms</property>
+        <property value="7.37">fsim/envelope/clean/alpha_max_deg</property>
+        <property value="44.0519">fsim/envelope/clean/cas_min_ms</property>
         <property value="7.72">fsim/envelope/crosswind_max_ms</property>
         <property value="8.85">fsim/envelope/ground_pitch_max_deg</property>
         <property value="29.95">fsim/envelope/ground_turn_radius_m</property>
@@ -355,10 +355,10 @@
         <property value="0.288713">fsim/plant/yaw/gain</property>
         <property value="1">fsim/performance/version</property>
         <property value="1">fsim/performance/provenance</property>
-        <property value="19751.8">fsim/performance/ceiling_m</property>
-        <property value="275.518">fsim/performance/max_tas_ms</property>
-        <property value="43.7198">fsim/performance/stall_cas_ms</property>
-        <property value="38.4406">fsim/performance/stall_flaps_cas_ms</property>
+        <property value="19767.5">fsim/performance/ceiling_m</property>
+        <property value="274.37">fsim/performance/max_tas_ms</property>
+        <property value="44.0519">fsim/performance/stall_cas_ms</property>
+        <property value="38.446">fsim/performance/stall_flaps_cas_ms</property>
         <property value="1">fsim/applicability/version</property>
         <property value="1">fsim/applicability/provenance</property>
         <property value="0.0">fsim/applicability/aerobatic</property>

@@ -1,7 +1,7 @@
 {
  "aircraft": "rq4b",
  "load": "full",
- "date": "2026-12-01",
+ "date": "2026-12-02",
  "phases": {
   "takeoff": {
    "mass_spawned_kg": 10496.288,
@@ -14,9 +14,9 @@
     "stores_kg": 0.0
    },
    "mass_kg": 14627.75,
-   "roll_m": 1066.0,
-   "liftoff_cas_ms": 61.6,
-   "alpha_max_deg": 3.9,
+   "roll_m": 1072.0,
+   "liftoff_cas_ms": 61.8,
+   "alpha_max_deg": 3.8,
    "after": {
     "height_swing_m": 1.2,
     "pitch_swing_deg": 0.1,
@@ -344,7 +344,7 @@
    "sideslip_max_deg": 0.1,
    "bank_max_deg": 0.2,
    "cas_min_ms": 50.1,
-   "altitude_min_m": 2957.0,
+   "altitude_min_m": 2903.0,
    "throttle_mean": 0.33,
    "flags": [
     "SATURATED",
@@ -356,7 +356,7 @@
    "cas_ms": 75.7,
    "at_speed": true,
    "cas_flown_ms": 75.4,
-   "altitude_start_m": 2992.0,
+   "altitude_start_m": 2988.0,
    "settled": true,
    "altitude_lost_m": 11.0,
    "bank_deg": 30.5,
@@ -367,7 +367,7 @@
    "sideslip_max_deg": 7.7,
    "bank_max_deg": 30.5,
    "cas_min_ms": 75.2,
-   "altitude_min_m": 2980.0,
+   "altitude_min_m": 2977.0,
    "throttle_mean": 0.26,
    "flags": [
     "SATURATED"
@@ -377,7 +377,7 @@
    "cas_ms": 65.6,
    "at_speed": true,
    "cas_flown_ms": 65.4,
-   "altitude_start_m": 2995.0,
+   "altitude_start_m": 2994.0,
    "settled": true,
    "altitude_lost_m": 16.0,
    "bank_deg": 31.1,
@@ -388,7 +388,7 @@
    "sideslip_max_deg": 11.4,
    "bank_max_deg": 31.1,
    "cas_min_ms": 64.9,
-   "altitude_min_m": 2979.0,
+   "altitude_min_m": 2978.0,
    "throttle_mean": 0.28,
    "flags": [
     "SATURATED"
@@ -398,19 +398,19 @@
    "cas_ms": 50.4,
    "at_speed": true,
    "cas_flown_ms": 50.2,
-   "altitude_start_m": 2995.0,
+   "altitude_start_m": 2994.0,
    "settled": true,
-   "altitude_lost_m": 11.0,
+   "altitude_lost_m": 14.0,
    "bank_deg": 16.3,
    "bank_margin_deg": 15.0,
    "bank_over_s": 0.0,
-   "stall_bank_deg": 33.3,
+   "stall_bank_deg": 33.5,
    "alpha_max_deg": 9.5,
-   "sideslip_max_deg": 11.2,
+   "sideslip_max_deg": 11.3,
    "bank_max_deg": 16.3,
-   "cas_min_ms": 50.1,
-   "altitude_min_m": 2984.0,
-   "throttle_mean": 0.32,
+   "cas_min_ms": 50.2,
+   "altitude_min_m": 2980.0,
+   "throttle_mean": 0.33,
    "flags": [
     "SATURATED",
     "DEMAND_LIMITED",
@@ -723,7 +723,7 @@
    "phase": "turn at its floor",
    "check": "turned, its height kept",
    "passed": true,
-   "detail": "11 m lost, 16 deg of bank"
+   "detail": "14 m lost, 16 deg of bank"
   },
   {
    "phase": "turn at its floor",
@@ -767,5 +767,5 @@
  },
  "passed": 54,
  "failed": 0,
- "simulated_s": 2501.0
+ "simulated_s": 2497.0
 }

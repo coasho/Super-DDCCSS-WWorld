@@ -16,7 +16,7 @@ import numpy as np
 
 from . import __version__
 from .applicability import references_xml
-from .fcs import SIDESLIP_FEEDBACK_CNB, YAW_DAMPER_WASHOUT_S
+from .fcs import PITCH_DAMPER_WASHOUT_S, SIDESLIP_FEEDBACK_CNB, YAW_DAMPER_WASHOUT_S
 from .mass import G0
 
 CHANNEL_PROPERTY = {"elevator": "fcs/elevator-pos-deg", "aileron": "fcs/left-aileron-pos-deg",
@@ -658,6 +658,39 @@ def _sideslip_feedback_xml(yd, half):
         </fcs_function>""" % (SIDESLIP_FEEDBACK_CNB, rows, -half, half)
 
 
+def _pitch_damper_xml(pd, lo, hi):
+    """The pitch damper's part of the Pitch channel: washed-out pitch rate times gain over
+    dynamic pressure, opposing short-period oscillation (B-64)."""
+    rows = "\n".join("              %8.1f  %9.5f" % (q, k) for q, k in zip(pd["qbar_psf"], pd["k"]))
+    half = 0.5 * max(abs(lo), abs(hi)) * 0.0174533
+    return """        <!-- the pitch damper (hangar/fcs.py pitch_damper): the pitch rate, washed out so
+             steady turns/trim are left alone, damping the short period to %.2f across speed -->
+        <washout_filter name="fcs/pitch-damper-washout">
+          <input>velocities/q-rad_sec</input>
+          <c1>%.3f</c1>
+        </washout_filter>
+        <fcs_function name="fcs/pitch-damper">
+          <function>
+            <product>
+              <value>-1</value>
+              <table>
+                <independentVar lookup="row">aero/qbar-psf</independentVar>
+                <tableData>
+%s
+                </tableData>
+              </table>
+              <property>fcs/pitch-damper-washout</property>
+            </product>
+          </function>
+          <clipto> <min>%.5f</min> <max>%.5f</max> </clipto>
+        </fcs_function>
+        <summer name="fcs/elevator-sum">
+          <input>fcs/elevator-control</input>
+          <input>fcs/pitch-damper</input>
+          <clipto> <min>%.5f</min> <max>%.5f</max> </clipto>
+        </summer>""" % (pd["zeta"], 1.0 / PITCH_DAMPER_WASHOUT_S, rows, -half, half, lo * 0.0174533, hi * 0.0174533)
+
+
 def _yaw_damper_xml(yd, lo, hi):
     """The yaw damper's part of the Yaw channel: the yaw rate washed out,
     times the gain over dynamic pressure, against it; half the rudder's
@@ -716,7 +749,7 @@ def _centre_brake_xml():
       </channel>"""
 
 
-def flight_control_xml(aircraft, fbw=None, yaw_damper=None, autopilot=None, profile=None):
+def flight_control_xml(aircraft, fbw=None, yaw_damper=None, autopilot=None, profile=None, pitch_damper=None):
     ch = set(aircraft.channels())
     lim = {k: aircraft.channel_limits(k) for k in ch}
     parts = ["    <flight_control name=\"%s\">" % aircraft.name]
@@ -744,15 +777,16 @@ def flight_control_xml(aircraft, fbw=None, yaw_damper=None, autopilot=None, prof
           <input>fcs/pitch-trim-sum</input>
           <range> <min>%.2f</min> <max>%.2f</max> </range>
           <gain>0.0174533</gain>
-        </aerosurface_scale>
+        </aerosurface_scale>%s
         <actuator name="fcs/elevator-actuator">
-          <input>fcs/elevator-control</input>
+          <input>%s</input>
           <lag>40</lag>
           <rate_limit>2.0</rate_limit>
           <clipto><min>%.17g</min><max>%.17g</max></clipto>
           <output>fcs/elevator-pos-rad</output>
         </actuator>
-      </channel>""" % (lo, hi, math.radians(lo), math.radians(hi)))
+      </channel>""" % (lo, hi, "\n" + _pitch_damper_xml(pitch_damper, lo, hi) if pitch_damper is not None else "",
+                       "fcs/elevator-sum" if pitch_damper is not None else "fcs/elevator-control", math.radians(lo), math.radians(hi)))
     if "aileron" in ch:
         lo, hi = lim["aileron"]
         parts.append("""      <channel name="Roll">
@@ -1360,7 +1394,7 @@ def store_stations(design_dir):
     return sorted(out)
 
 
-def aircraft_xml(aircraft, tables, mass_model, engine_files, notes="", fbw=None, yaw_damper=None, autopilot=None, profile=None, stations=()):
+def aircraft_xml(aircraft, tables, mass_model, engine_files, notes="", fbw=None, yaw_damper=None, autopilot=None, profile=None, stations=(), pitch_damper=None):
     e = mass_model.empty()
     a = aircraft
     htail = [s for s in a.surfaces if s.kind == "htail"]
@@ -1431,7 +1465,7 @@ def aircraft_xml(aircraft, tables, mass_model, engine_files, notes="", fbw=None,
     </mass_balance>
 """ % (e["ixx"], e["iyy"], e["izz"], e["ixy"], e["ixz"], e["iyz"], e["mass"], _loc(e["cg"], 8), points)
     xml = "".join([header, metrics, mass, ground_reactions_xml(a, mass_model), "\n",
-                    propulsion_xml(a, mass_model, engine_files), "\n", flight_control_xml(a, fbw, yaw_damper, autopilot, profile), "\n",
+                    propulsion_xml(a, mass_model, engine_files), "\n", flight_control_xml(a, fbw, yaw_damper, autopilot, profile, pitch_damper=pitch_damper), "\n",
                     aerodynamics_xml(tables, a), "\n</fdm_config>\n"])
     from . import integration
     return integration.install(xml,a,tables)

@@ -2,7 +2,7 @@
 <fdm_config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="su25" version="2.0" release="ALPHA" xsi:noNamespaceSchemaLocation="http://jsbsim.sourceforge.net/JSBSim.xsd">
     <!-- Written by hangar; shared geometry/card aerodynamic pipeline; integration metadata v2. --><fileheader>
         <author>hangar</author>
-        <filecreationdate>2026-11-01</filecreationdate>
+        <filecreationdate>2026-12-01</filecreationdate>
         <version>0.1.0</version>
         <description>Sukhoi Su-25 Frogfoot, late production (hangar build)</description>
         <note>Aerodynamics: vortex lattice with viscous section polars, full-envelope
@@ -444,8 +444,8 @@
         <property value="0.0">fsim/effectors/yaw</property>
         <property value="1">fsim/envelope/version</property>
         <property value="1">fsim/envelope/provenance</property>
-        <property value="14.7856">fsim/envelope/clean/alpha_max_deg</property>
-        <property value="72.4232">fsim/envelope/clean/cas_min_ms</property>
+        <property value="14.71">fsim/envelope/clean/alpha_max_deg</property>
+        <property value="72.6378">fsim/envelope/clean/cas_min_ms</property>
         <property value="6.5">fsim/envelope/clean/n_max</property>
         <property value="15.43">fsim/envelope/crosswind_max_ms</property>
         <property value="18.71">fsim/envelope/ground_pitch_max_deg</property>
@@ -460,25 +460,25 @@
         <property value="2">fsim/propulsion/type</property>
         <property value="1">fsim/plant/version</property>
         <property value="1">fsim/plant/provenance</property>
-        <property value="-1.31316">fsim/plant/alpha_zero_lift_deg</property>
+        <property value="-1.31561">fsim/plant/alpha_zero_lift_deg</property>
         <property value="3000">fsim/plant/altitude_m</property>
         <property value="142.833">fsim/plant/eas_ms</property>
-        <property value="-0.148324">fsim/plant/elevator_trim</property>
-        <property value="-0.161426">fsim/plant/elevator_trim_lift</property>
-        <property value="7.43295">fsim/plant/pitch/gain</property>
-        <property value="0.448615">fsim/plant/pitch/tau_s</property>
-        <property value="3.49206">fsim/plant/roll/gain</property>
-        <property value="0.172886">fsim/plant/roll/tau_s</property>
-        <property value="4.60746">fsim/plant/speed/gain</property>
+        <property value="-0.149198">fsim/plant/elevator_trim</property>
+        <property value="-0.163231">fsim/plant/elevator_trim_lift</property>
+        <property value="6.57202">fsim/plant/pitch/gain</property>
+        <property value="0.495785">fsim/plant/pitch/tau_s</property>
+        <property value="3.5161">fsim/plant/roll/gain</property>
+        <property value="0.189688">fsim/plant/roll/tau_s</property>
+        <property value="4.60088">fsim/plant/speed/gain</property>
         <property value="0.125206">fsim/plant/speed/tau_s</property>
         <property value="164.283">fsim/plant/tas_ms</property>
-        <property value="0.365129">fsim/plant/throttle_trim</property>
-        <property value="1.26944">fsim/plant/yaw/gain</property>
+        <property value="0.364457">fsim/plant/throttle_trim</property>
+        <property value="1.24697">fsim/plant/yaw/gain</property>
         <property value="1">fsim/performance/version</property>
         <property value="1">fsim/performance/provenance</property>
-        <property value="15780.8">fsim/performance/ceiling_m</property>
-        <property value="278.008">fsim/performance/max_tas_ms</property>
-        <property value="72.4232">fsim/performance/stall_cas_ms</property>
+        <property value="15893.1">fsim/performance/ceiling_m</property>
+        <property value="277.937">fsim/performance/max_tas_ms</property>
+        <property value="72.6378">fsim/performance/stall_cas_ms</property>
         <property value="1">fsim/applicability/version</property>
         <property value="1">fsim/applicability/provenance</property>
         <property value="1">fsim/applicability/aerobatic</property>
@@ -1753,8 +1753,46 @@
                 </range>
                 <gain>0.0174533</gain>
             </aerosurface_scale>
-            <actuator name="fcs/elevator-actuator">
+            <washout_filter name="fcs/pitch-damper-washout">
+                <input>velocities/q-rad_sec</input>
+                <c1>0.500</c1>
+            </washout_filter>
+            <fcs_function name="fcs/pitch-damper">
+                <function>
+                    <product>
+                        <value>-1</value>
+                        <table>
+                            <independentVar lookup="row">aero/qbar-psf</independentVar>
+                            <tableData>
+                  10.0   -2.11927
+                  20.0   -0.62849
+                  40.0   -0.35566
+                  80.0   -0.27213
+                 150.0   -0.19807
+                 300.0   -0.14140
+                 600.0   -0.08820
+                1200.0   -0.04968
+                2400.0   -0.03571
+                </tableData>
+                        </table>
+                        <property>fcs/pitch-damper-washout</property>
+                    </product>
+                </function>
+                <clipto>
+                    <min>-0.21817</min>
+                    <max>0.21817</max>
+                </clipto>
+            </fcs_function>
+            <summer name="fcs/elevator-sum">
                 <input>fcs/elevator-control</input>
+                <input>fcs/pitch-damper</input>
+                <clipto>
+                    <min>-0.43633</min>
+                    <max>0.26180</max>
+                </clipto>
+            </summer>
+            <actuator name="fcs/elevator-actuator">
+                <input>fcs/elevator-sum</input>
                 <lag>40</lag>
                 <rate_limit>2.0</rate_limit>
                 <clipto>

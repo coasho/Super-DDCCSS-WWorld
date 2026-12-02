@@ -271,6 +271,101 @@ def yaw_damper(tabs, aircraft, mass_model):
     return {"qbar_psf": np.array(QBAR_PSF), "k": np.array(gains), "kb": np.array(sideslip), "zeta": zeta}
 
 
+PITCH_DAMPER_ZETA = 0.5       # the short-period damping a direct-control aircraft's pitch damper aims for (B-64)
+PITCH_DAMPER_WASHOUT_S = 2.0  # its washout: steady pull/trim pitch rate left alone
+
+
+def pitch_plant(tabs, aircraft, inertia, Q, V, mach, alpha_deg):
+    """The short-period small-perturbation model (alpha, q) about the CG at a trimmed condition
+    and the elevator's column (per rad): (A, B)."""
+    m, cg, _, Iyy, _, _ = inertia
+    S, c = aircraft.S, aircraft.c
+    d = derivatives_at(tabs, alpha_deg, mach)
+    j0 = int(np.argmin(np.abs(tabs["beta"])))
+    CD0 = float(np.interp(alpha_deg, tabs["alpha"], tabs["base"]["CD"][:, j0]))
+    dx = cg[0] - aircraft.aero_point[0]
+    Cma = d["Cma"] + d["CLa"] * dx / c
+    Cmq = d["Cmq"] + d["CLq"] * dx / c
+    Cmad = d.get("Cmad", 0.0)
+    CLad = d.get("CLad", 0.0)
+    Za = -(d["CLa"] + CD0) * Q * S / m
+    Zq = -d["CLq"] * Q * S * c / (2.0 * m * V)
+    Zad = -CLad * Q * S * c / (2.0 * m * V)
+    Ma = Cma * Q * S * c / Iyy
+    Mq = Cmq * Q * S * c * c / (2.0 * Iyy * V)
+    Mad = Cmad * Q * S * c * c / (2.0 * Iyy * V)
+    k = 1.0 / (1.0 - Zad / V)
+    ad_a, ad_q = k * Za / V, k * (1.0 + Zq / V)
+    A = np.array([[ad_a, ad_q], [Ma + Mad * ad_a, Mq + Mad * ad_q]])
+    cl_de = d.get("CL_elevator", 0.0)
+    cm_de = d.get("Cm_elevator", 0.0) + cl_de * dx / c
+    z_de = -cl_de * Q * S / m
+    m_de = cm_de * Q * S * c / Iyy
+    B = np.array([k * z_de / V, m_de + Mad * (k * z_de / V)])
+    return A, B
+
+
+def pitch_damper_loop(A, B, k, tau=PITCH_DAMPER_WASHOUT_S):
+    """The short-period model with the pitch damper on: elevator at -k times washed-out pitch rate."""
+    n = len(A)
+    M = np.zeros((n + 1, n + 1))
+    M[:n, :n] = A - k * np.outer(B, np.eye(n)[1])
+    M[:n, n] = k * B
+    M[n, 1], M[n, n] = 1.0 / tau, -1.0 / tau
+    return M
+
+
+def short_period_zeta(M):
+    """The damping ratio of the short-period complex pair (highest frequency oscillatory mode; inf without one)."""
+    osc = [e for e in np.linalg.eigvals(M) if e.imag > 1e-6]
+    if not osc:
+        return float("inf")
+    e = max(osc, key=abs)
+    return float(-e.real / abs(e))
+
+
+def _pitch_damper_gain(A, B, zeta, limit):
+    s = 1.0 if B[1] > 0.0 else -1.0
+    z = lambda k: short_period_zeta(pitch_damper_loop(A, B, s * k))  # noqa: E731
+    if abs(B[1]) < 1e-9 or z(0.0) >= zeta:
+        return 0.0
+    ks = np.linspace(0.0, limit, 61)
+    zs = [z(k) for k in ks]
+    i = next((i for i, v in enumerate(zs) if v >= zeta), None)
+    if i is None:
+        return s * float(ks[int(np.argmax(zs))]) or 0.0
+    lo, hi = float(ks[i - 1]), float(ks[i])
+    for _ in range(40):
+        mid = 0.5 * (lo + hi)
+        lo, hi = (lo, mid) if z(mid) >= zeta else (mid, hi)
+    return s * hi
+
+
+def pitch_damper(tabs, aircraft, mass_model):
+    """A direct-control aircraft's pitch stability damper ([flight_control] type =
+    'direct', pitch_damper = true), or None: washed-out pitch-rate feedback gain over
+    dynamic pressure bringing short-period damping to PITCH_DAMPER_ZETA (B-64)."""
+    spec = aircraft.spec.get("flight_control", {})
+    if spec.get("type", "direct") != "direct" or not spec.get("pitch_damper", False):
+        return None
+    if "elevator" not in aircraft.channels():
+        return None
+    inertia = loaded_inertia(mass_model)
+    m, S = inertia[0], aircraft.S
+    zeta = float(spec.get("pitch_damper_zeta", PITCH_DAMPER_ZETA))
+    rho = 1.225 * (1.0 - 2.25577e-5 * YAW_DAMPER_ALTITUDE) ** 4.2559
+    top = float(tabs["mach"]["mach"][-1]) if tabs.get("mach") is not None else 0.9
+    gains = []
+    for q_psf in QBAR_PSF:
+        Q = q_psf * PSF
+        V = math.sqrt(2.0 * Q / rho)
+        mach = min(V / (A_SOUND + 8.6), top)
+        alpha = min(_trim_alpha(tabs, m * G0 / (Q * S), mach), 15.0)
+        A, B = pitch_plant(tabs, aircraft, inertia, Q, V, mach, alpha)
+        gains.append(_pitch_damper_gain(A, B, zeta, LIMITS["k_q"]))
+    return {"qbar_psf": np.array(QBAR_PSF), "k": np.array(gains), "zeta": zeta}
+
+
 def _mach_factor(mt, key, mach):
     if mt is None:
         return 1.0 if key.startswith("K") else 0.0

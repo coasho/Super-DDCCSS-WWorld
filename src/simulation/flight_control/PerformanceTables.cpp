@@ -104,11 +104,12 @@ constexpr double kBeyondHeaviest = 0.6;
 
 /// The four conditions a lookup lies between, and their weights: altitude clamped below the lowest, NaN above
 /// the highest; weight on down to the tanks empty (the zero-fuel weight: the heaviest less the capacity), and on up
-/// beyond the heaviest flown by kBeyondHeaviest of it - linear from the last two rows: an estimate, the stores' weight
-/// in it and their drag not (docs/vehicle-interface.md, 7.3).
+/// beyond the heaviest flown by kBeyondHeaviest of it via per-column weight-ratio physics scaling (B-26) rather than
+/// linear extrapolation from the last two rows.
 struct Corners {
     std::size_t h = 0, w = 0;
     double fh = 0.0, fw = 0.0;
+    double overRatio = 1.0; ///< weightKg / weightKg.back() when weightKg > weightKg.back(), else 1.0
 };
 
 bool corners(const TablesSection& t, double altitudeM, double weightKg, Corners& c) noexcept {
@@ -118,7 +119,26 @@ bool corners(const TablesSection& t, double altitudeM, double weightKg, Corners&
     const double lightest = std::min(t.weightKg.front(), empty);
     if (!bracket(t.weightKg, weightKg, t.weightKg.front() - lightest, std::max(1.0, kBeyondHeaviest * t.weightKg.back()), c.w, c.fw)) return false;
     c.fh = std::clamp(c.fh, 0.0, 1.0); // (in altitude: never beyond the rows flown)
+    c.overRatio = 1.0;
+    if (weightKg > t.weightKg.back() && t.weightKg.back() > 0.0) {
+        c.w = t.weightKg.size() - 1;
+        c.fw = 0.0;
+        c.overRatio = weightKg / t.weightKg.back();
+    }
     return true;
+}
+
+/// Scale a positive/signed table value beyond the heaviest flown row by its physical weight-ratio exponent (B-26).
+inline double scalePower(double val, double ratio, double exp) noexcept {
+    return (ratio > 1.0 && std::isfinite(val)) ? val * std::pow(ratio, exp) : val;
+}
+inline double scaleExcessFull(double val, double ratio) noexcept {
+    if (!(ratio > 1.0) || !std::isfinite(val)) return val;
+    return val >= 0.0 ? val / ratio : val * ratio;
+}
+inline double scaleExcessIdle(double val, double ratio) noexcept {
+    if (!(ratio > 1.0) || !std::isfinite(val)) return val;
+    return val <= 0.0 ? val * std::sqrt(ratio) : val / ratio;
 }
 
 /// A 2D table at the corners: bilinear (linear in weight beyond the lightest flown); NaN if a corner it needs is.
@@ -232,12 +252,19 @@ TablesAt tablesAt(const TablesSection& t, double altitudeM, double weightKg) noe
     TablesAt out;
     Corners c;
     if (t.empty() || !corners(t, altitudeM, weightKg, c)) return out;
-    out.minTasMs = blend2(t, t.minTasMs, c), out.maxTasMs = blend2(t, t.maxTasMs, c), out.reachTasMs = blend2(t, t.reachTasMs, c);
-    out.stallCasMs = blend2(t, t.stallCasMs, c);
-    out.bestEnduranceTasMs = blend2(t, t.bestEnduranceTasMs, c), out.bestEnduranceFuelKgS = blend2(t, t.bestEnduranceFuelKgS, c);
-    out.bestRangeTasMs = blend2(t, t.bestRangeTasMs, c), out.bestRangeFuelKgS = blend2(t, t.bestRangeFuelKgS, c);
-    out.bestEndurancePowerW = blend2(t, t.bestEndurancePowerW, c), out.bestRangePowerW = blend2(t, t.bestRangePowerW, c);
-    out.maxClimbMs = blend2(t, t.maxClimbMs, c), out.climbTasMs = blend2(t, t.climbTasMs, c);
+    const double r = c.overRatio;
+    out.minTasMs = scalePower(blend2(t, t.minTasMs, c), r, 0.5);
+    out.maxTasMs = scalePower(blend2(t, t.maxTasMs, c), r, -0.08);
+    out.reachTasMs = scalePower(blend2(t, t.reachTasMs, c), r, -0.08);
+    out.stallCasMs = scalePower(blend2(t, t.stallCasMs, c), r, 0.5);
+    out.bestEnduranceTasMs = scalePower(blend2(t, t.bestEnduranceTasMs, c), r, 0.5);
+    out.bestEnduranceFuelKgS = scalePower(blend2(t, t.bestEnduranceFuelKgS, c), r, 1.0);
+    out.bestRangeTasMs = scalePower(blend2(t, t.bestRangeTasMs, c), r, 0.5);
+    out.bestRangeFuelKgS = scalePower(blend2(t, t.bestRangeFuelKgS, c), r, 1.0);
+    out.bestEndurancePowerW = scalePower(blend2(t, t.bestEndurancePowerW, c), r, 1.5);
+    out.bestRangePowerW = scalePower(blend2(t, t.bestRangePowerW, c), r, 1.5);
+    out.maxClimbMs = scaleExcessFull(blend2(t, t.maxClimbMs, c), r);
+    out.climbTasMs = scalePower(blend2(t, t.climbTasMs, c), r, 0.5);
     return out;
 }
 
@@ -252,22 +279,27 @@ TablesAtSpeed tablesAt(const TablesSection& t, double altitudeM, double weightKg
     // rows at 100 m and 4,000 m, had read its burn 12 % high). Within a row, the speed is the fraction of its level
     // speeds it lies at, between its weights; then linear in altitude. At a row it is the true airspeed asked, and
     // below the lowest that row's.
+    const double r = c.overRatio;
     const double sigma = isa::densityRatio(std::max(altitudeM, t.altitudeM.front()));
     auto row = [&](std::size_t h, const std::vector<double>& v) {
         const std::size_t a = h * nw + c.w, b = h * nw + w1;
-        const double lo = mix(t.minTasMs[a], t.minTasMs[b], c.fw), hi = 0.97 * mix(t.maxTasMs[a], t.maxTasMs[b], c.fw);
+        const double lo = scalePower(mix(t.minTasMs[a], t.minTasMs[b], c.fw), r, 0.5);
+        const double hi = 0.97 * scalePower(mix(t.maxTasMs[a], t.maxTasMs[b], c.fw), r, -0.08);
         if (!(hi > lo)) return kUnknown;
         const double x = (tasMs * std::sqrt(sigma / isa::densityRatio(t.altitudeM[h])) - lo) / (hi - lo);
         return mix(along(t, v, a, x), along(t, v, b, x), c.fw);
     };
     auto blend = [&](const std::vector<double>& v) { return mix(row(c.h, v), row(h1, v), c.fh); };
-    out.fuelKgS = blend(t.fuelKgS), out.powerW = blend(t.powerW), out.psFullMs = blend(t.psFullMs), out.psIdleMs = blend(t.psIdleMs);
+    out.fuelKgS = scalePower(blend(t.fuelKgS), r, 1.0);
+    out.powerW = scalePower(blend(t.powerW), r, 1.5);
+    out.psFullMs = scaleExcessFull(blend(t.psFullMs), r);
+    out.psIdleMs = scaleExcessIdle(blend(t.psIdleMs), r);
     return out;
 }
 
 double tablesCeilingM(const TablesSection& t, double weightKg) noexcept {
     if (t.empty() || t.altitudeM.size() < 2) return kUnknown;
-    // each weight's ceiling, then linear in weight
+    // each weight's ceiling, then linear in weight (and density scale-height drop beyond heaviest row, B-26)
     const std::size_t nh = t.altitudeM.size(), nw = t.weightKg.size();
     auto ceilingAt = [&](std::size_t w) {
         constexpr double kServiceMs = 0.508; // 100 ft/min
@@ -294,7 +326,12 @@ double tablesCeilingM(const TablesSection& t, double weightKg) noexcept {
     };
     Corners c;
     if (!corners(t, t.altitudeM.front(), weightKg, c)) return kUnknown;
-    return mix(ceilingAt(c.w), ceilingAt(std::min(c.w + 1, nw - 1)), c.fw);
+    const double base = mix(ceilingAt(c.w), ceilingAt(std::min(c.w + 1, nw - 1)), c.fw);
+    if (c.overRatio > 1.0 && std::isfinite(base)) {
+        // Isothermal density scale height (6341.6 m): same rho/W gives delta_h = -H * ln(W / W_max)
+        return std::max(0.0, base - 6341.6 * std::log(c.overRatio));
+    }
+    return base;
 }
 
 double topTasMs(const TablesSection* tables, double altitudeMslM, double fuelKg) noexcept {

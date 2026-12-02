@@ -1,7 +1,7 @@
 {
  "aircraft": "c172",
  "load": "full",
- "date": "2026-12-01",
+ "date": "2026-12-02",
  "phases": {
   "takeoff": {
    "mass_spawned_kg": 1088.694,
@@ -12,8 +12,8 @@
     "stores_kg": 0.0
    },
    "mass_kg": 1088.697,
-   "roll_m": 375.0,
-   "liftoff_cas_ms": 33.5,
+   "roll_m": 378.0,
+   "liftoff_cas_ms": 33.6,
    "alpha_max_deg": 8.6,
    "after": {
     "height_swing_m": 0.0,
@@ -368,15 +368,16 @@
    "bank_deg": 38.4,
    "bank_margin_deg": 45.0,
    "bank_over_s": 0.0,
-   "stall_bank_deg": 56.5,
-   "alpha_max_deg": 12.6,
+   "stall_bank_deg": 56.6,
+   "alpha_max_deg": 12.5,
    "sideslip_max_deg": 12.9,
    "bank_max_deg": 38.4,
    "cas_min_ms": 34.3,
    "altitude_min_m": 2092.0,
    "throttle_mean": 0.73,
    "flags": [
-    "SATURATED"
+    "SATURATED",
+    "DEMAND_LIMITED"
    ]
   },
   "turn at its floor": {
@@ -385,16 +386,16 @@
    "cas_flown_ms": 27.0,
    "altitude_start_m": 2096.0,
    "settled": true,
-   "altitude_lost_m": 3.0,
+   "altitude_lost_m": 4.0,
    "bank_deg": 17.9,
    "bank_margin_deg": 15.0,
    "bank_over_s": 0.0,
-   "stall_bank_deg": 25.8,
-   "alpha_max_deg": 16.8,
+   "stall_bank_deg": 26.9,
+   "alpha_max_deg": 16.4,
    "sideslip_max_deg": 12.5,
    "bank_max_deg": 17.9,
    "cas_min_ms": 26.5,
-   "altitude_min_m": 2093.0,
+   "altitude_min_m": 2092.0,
    "throttle_mean": 0.74,
    "flags": [
     "SATURATED",
@@ -707,7 +708,7 @@
    "phase": "turn at its floor",
    "check": "turned, its height kept",
    "passed": true,
-   "detail": "3 m lost, 18 deg of bank"
+   "detail": "4 m lost, 18 deg of bank"
   },
   {
    "phase": "turn at its floor",

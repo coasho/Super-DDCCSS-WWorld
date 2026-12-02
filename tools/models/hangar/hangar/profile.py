@@ -99,9 +99,39 @@ def table_fields(tables):
 #: the room an approach leaves under its tail's touching for its flare (the recovery's: docs/flight-autonomy.md, 4.53)
 APPROACH_ROOM_DEG = 6.0
 
+#: margin (deg) below the wing's roll-damping reversal (Clp = 0, autorotation / wing-drop departure)
+#: used to cap a direct-control aircraft's clean alpha_max_deg (B-27)
+DEPARTURE_ALPHA_MARGIN_DEG = 1.0
+
+
+def departure_alpha_deg(aero_tables):
+    """First positive angle of attack (deg) where clean roll damping Clp(alpha) turns non-negative
+    (autorotation / wing-drop onset), or None if Clp stays damped across the positive envelope."""
+    if not aero_tables:
+        return None
+    alpha = aero_tables.get("alpha")
+    rates = aero_tables.get("rates") or {}
+    clp = (rates.get("p") or {}).get("Cl")
+    if clp is None:
+        clp = (aero_tables.get("base") or {}).get("Clp")
+    if alpha is None or clp is None or len(alpha) < 2:
+        return None
+    if getattr(clp, "ndim", 1) == 2:
+        beta = aero_tables.get("beta")
+        j0 = int(min(range(len(beta)), key=lambda j: abs(float(beta[j])))) if beta is not None else 0
+        vals = [float(clp[i][j0]) for i in range(len(alpha))]
+    else:
+        vals = [float(x) for x in clp]
+    for i in range(len(alpha) - 1):
+        a0, a1 = float(alpha[i]), float(alpha[i + 1])
+        c0, c1 = vals[i], vals[i + 1]
+        if a0 >= 0.0 and c0 < 0.0 and c1 >= 0.0:
+            return a0 + (-c0) / (c1 - c0) * (a1 - a0)
+    return None
+
 
 def sections(aircraft, fbw, reference, identified, flown, tables=None, tail_down=None, turn_radius=None, yaw_accel=None,
-             tail_wheel=None):
+             tail_wheel=None, aero_tables=None):
     """{section: {field: value}} for the JSBSim file.
 
     aircraft   the design (geometry.aircraft.Aircraft)
@@ -163,7 +193,11 @@ def sections(aircraft, fbw, reference, identified, flown, tables=None, tail_down
     if "stall_kcas" in stall:
         clean["cas_min_ms"] = float(stall["stall_kcas"]) * KT
         if "alpha_max_deg" not in clean and "alpha_at_stall" in stall:
-            clean["alpha_max_deg"] = float(stall["alpha_at_stall"])
+            amax = float(stall["alpha_at_stall"])
+            dep = departure_alpha_deg(aero_tables)
+            if dep is not None and dep > DEPARTURE_ALPHA_MARGIN_DEG + 4.0:
+                amax = min(amax, round(dep - DEPARTURE_ALPHA_MARGIN_DEG, 2))
+            clean["alpha_max_deg"] = amax
     elif spawn_stall(tables) is not None:
         # no stall flown (a fly-by-wire law will not let one be): the performance tables' - idle, the height held, to
         # the law's angle of attack - at the lowest altitude, as the aircraft spawns (ADR-29 FA-3d: the least it is

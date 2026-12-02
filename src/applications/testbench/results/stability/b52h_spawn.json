@@ -1,7 +1,7 @@
 {
  "aircraft": "b52h",
  "load": "spawn",
- "date": "2026-12-01",
+ "date": "2026-12-02",
  "phases": {
   "takeoff": {
    "mass_spawned_kg": 140390.134,
@@ -14,7 +14,7 @@
    "mass_kg": 140387.206,
    "roll_m": 0.0,
    "liftoff_cas_ms": 0.1,
-   "alpha_max_deg": 4.4,
+   "alpha_max_deg": 4.3,
    "after": {
     "height_swing_m": 1.0,
     "pitch_swing_deg": 0.0,
@@ -22,7 +22,7 @@
      0.32,
      0.32
     ],
-    "cas_ms": 99.3
+    "cas_ms": 99.7
    }
   },
   "start": {
@@ -400,17 +400,17 @@
    "cas_flown_ms": 64.2,
    "altitude_start_m": 3003.0,
    "settled": true,
-   "altitude_lost_m": 2.0,
-   "bank_deg": 21.0,
-   "bank_margin_deg": 15.0,
-   "bank_over_s": 2.5,
+   "altitude_lost_m": 10.0,
+   "bank_deg": 20.8,
+   "bank_margin_deg": 22.6,
+   "bank_over_s": 2.4,
    "stall_bank_deg": 33.6,
-   "alpha_max_deg": 9.4,
+   "alpha_max_deg": 9.0,
    "sideslip_max_deg": 4.4,
-   "bank_max_deg": 21.0,
+   "bank_max_deg": 20.8,
    "cas_min_ms": 64.2,
-   "altitude_min_m": 2997.0,
-   "throttle_mean": 0.31,
+   "altitude_min_m": 2990.0,
+   "throttle_mean": 0.3,
    "flags": [
     "SATURATED",
     "DEMAND_LIMITED",
@@ -723,13 +723,13 @@
    "phase": "turn at its floor",
    "check": "turned, its height kept",
    "passed": true,
-   "detail": "2 m lost, 21 deg of bank"
+   "detail": "10 m lost, 21 deg of bank"
   },
   {
    "phase": "turn at its floor",
    "check": "within the bank its speed leaves",
    "passed": true,
-   "detail": "21 deg at the most; its speed leaves 15 (its limit 30), past that for 2.5 s"
+   "detail": "21 deg at the most; its speed leaves 23 (its limit 30), past that for 2.4 s"
   },
   {
    "phase": "turn at its floor",
@@ -765,5 +765,5 @@
  },
  "passed": 54,
  "failed": 0,
- "simulated_s": 3060.0
+ "simulated_s": 3043.0
 }

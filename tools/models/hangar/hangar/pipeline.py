@@ -740,6 +740,7 @@ class Design:
         from . import fcs
         fbw = fcs.design(tabs, a, mm)
         yd = fcs.yaw_damper(tabs, a, mm)
+        pd = fcs.pitch_damper(tabs, a, mm)
         xml_path = os.path.join(self.dir, a.name + ".xml")
         # what the platform should know of it: its profile (docs/control-architecture.md, 7), with the
         # plant hangar autopilot identified - the platform designs its loops from that. Gains written by
@@ -750,9 +751,9 @@ class Design:
         reference, identified = load_identification(os.path.join(self.dir, "autopilot.toml"))
         profile = sections(a, fbw, reference, identified, fly_results(self.dir), performance_tables(self.dir),
                            tail_down=jsbsim.tail_down_deg(a), tail_wheel=jsbsim.tail_wheel_deg(a), turn_radius=(self.load("ground") or {}).get("turn_radius_m", jsbsim.turn_radius_m(a)),
-                           yaw_accel=(self.load("ground") or {}).get("yaw_accel_rad_s2"))
+                           yaw_accel=(self.load("ground") or {}).get("yaw_accel_rad_s2"), aero_tables=tabs)
         text = keep_date(xml_path, jsbsim.aircraft_xml(a, tabs, mm, files, fbw=fbw, yaw_damper=yd, autopilot=autopilot, profile=profile,
-                                                       stations=jsbsim.store_stations(self.dir)))
+                                                       stations=jsbsim.store_stations(self.dir), pitch_damper=pd))
         with atomic_write_stream(xml_path, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
         # the platform finds it where it is (io::AssetResolver: the source tree's
@@ -1402,6 +1403,9 @@ class Design:
             damped = self._damped_dutch_roll(lin)
             if damped is not None:
                 r["modes_linear"]["dutch_roll_damped"] = damped
+            sp_damped = self._damped_short_period(lin)
+            if sp_damped is not None:
+                r["modes_linear"]["short_period_damped"] = sp_damped
             r["linear_trim"] = {k: lin[k] for k in ("alpha_trim_deg", "CL", "speed_ms", "altitude_m", "Cma_cg", "Cnb_cg", "Clb_cg")}
         r["robustness"] = F.robustness(f, n=12 if self.quick else 40)
         r["crashes"] = F.crash_tests(f, vs, F.contact_points(self._aircraft_file(f.type)))
@@ -1429,6 +1433,24 @@ class Design:
         k = float(np.interp(Q / fcs.PSF, yd["qbar_psf"], yd["k"]))
         kb = float(np.interp(Q / fcs.PSF, yd["qbar_psf"], yd["kb"])) if "kb" in yd else 0.0
         return {"zeta": fcs.dutch_roll_zeta(fcs.yaw_damper_loop(A, B, k, kb=kb)), "gain": k, "target": yd["zeta"]}
+
+    def _damped_short_period(self, lin):
+        """The short period with a direct-control design's pitch damper on, at the linear model's condition (B-64)."""
+        from . import fcs
+        from .linear import loaded_inertia
+        from .mass import MassModel
+        tabs = self.calibrated(self.tables())
+        mm = MassModel(self.aircraft)
+        pd = fcs.pitch_damper(tabs, self.aircraft, mm)
+        if pd is None:
+            return None
+        V, h = lin["speed_ms"], lin["altitude_m"]
+        rho = 1.225 * (1.0 - 2.25577e-5 * h) ** 4.2559
+        Q = 0.5 * rho * V * V
+        mach = V / math.sqrt(1.4 * 287.05 * (288.15 - 0.0065 * h))
+        A, B = fcs.pitch_plant(tabs, self.aircraft, loaded_inertia(mm), Q, V, mach, lin["alpha_trim_deg"])
+        k = float(np.interp(Q / fcs.PSF, pd["qbar_psf"], pd["k"]))
+        return {"zeta": fcs.short_period_zeta(fcs.pitch_damper_loop(A, B, k)), "gain": k, "target": pd["zeta"]}
 
     def _max_speed_altitude(self):
         """Where the top speed is flown (m): the height it is published for
@@ -1488,7 +1510,13 @@ class Design:
             v = idm[key].get(field)
             return ("JSBSim response: " + fmt % v) if v is not None and np.isfinite(v) else "JSBSim response: no oscillation to fit"
         # MIL-F-8785C level 1, class I, category B; predicted by the linear model
-        checks += [check("short period damping", sp["zeta"], 0.3, 2.0, note="MIL-F-8785C level 1: 0.3-2.0; " + seen("short_period", "zeta")),
+        checks += [(check("short period damping", sp["zeta"], 0.3, 2.0, note="MIL-F-8785C level 1: 0.3-2.0; " + seen("short_period", "zeta"))
+                    if "short_period_damped" not in m else
+                    info("short period damping, airframe alone", sp["zeta"], note=seen("short_period", "zeta"))),
+                   *([check("short period damping, pitch damper on", m["short_period_damped"]["zeta"], 0.3, 2.0,
+                            note="MIL-F-8785C level 1: 0.3-2.0; the linear model with the damper (gain %.3f), "
+                            "which aims for %.2f" % (m["short_period_damped"]["gain"], m["short_period_damped"]["target"]))]
+                     if "short_period_damped" in m else []),
                    info("short period frequency", sp["omega_n"], "rad/s", note=seen("short_period", "omega_n")),
                    check("phugoid damping", ph["zeta"], 0.04, None, level="warn", note="MIL-F-8785C level 1: > 0.04; " + seen("phugoid", "zeta")),
                    info("phugoid period", ph["period_s"], "s", note=seen("phugoid", "period_s")),
