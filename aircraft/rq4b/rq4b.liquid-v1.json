@@ -795664,7 +795664,7 @@
     {
       "path": "airframe.py",
       "role": "inferred_vessel_geometry",
-      "sha256": "1c56d6ef7e859a9ebac1c904844102c160747ff5fe09b816e348e5bc34726556"
+      "sha256": "d0f3b61f394c74b865f47f7c3275f95119768d5fd0bed0fba9a85bab5ff9984d"
     },
     {
       "path": "meshkit.py",
@@ -795694,7 +795694,7 @@
     {
       "path": "rq4b.glb",
       "role": "glb",
-      "sha256": "130f9d0556541bf4913f61fcaa541e4c78071105fbff2733b586250b286b7159"
+      "sha256": "23cae1fcb8a06c677df502b7a16504a62b7646f879e8b905aa6422d796d6b971"
     },
     {
       "path": "vulnerability.py",

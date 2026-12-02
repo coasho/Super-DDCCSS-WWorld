@@ -3407,7 +3407,7 @@
     {
       "path": "c172.glb",
       "role": "glb",
-      "sha256": "74689d64023486671aed32e3e563359278d9f63c74ef9d9eff0d5656ab6cd21e"
+      "sha256": "2b3567e65e96b6f728002a743f4d31b6ef930766a3812cf0bcd231f9340737f9"
     },
     {
       "path": "vulnerability.py",

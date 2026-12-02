@@ -5621,7 +5621,7 @@
     {
       "path": "su25.glb",
       "role": "glb",
-      "sha256": "a488136b7e141808cae0fe8b273aabbb8e3135eeaa35cd2a7802fd373390d80e"
+      "sha256": "32c521e1906871f7f33aa00c8a5baa1a61e0d1b8a6cfeb058430b31a321b96bf"
     },
     {
       "path": "vulnerability.py",

@@ -730085,7 +730085,7 @@
     {
       "path": "rafale.glb",
       "role": "glb",
-      "sha256": "2cc27a20aeb15bf90e247360b913c6ae1bfecaccca1394b0795943ab8bc70d69"
+      "sha256": "fb94d64388097e0768adff45c63c190f953c6e67fdae5c6c258095f788daf339"
     },
     {
       "path": "vulnerability.py",

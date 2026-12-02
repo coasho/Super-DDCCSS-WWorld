@@ -1387,7 +1387,7 @@
     {
       "path": "uh60.glb",
       "role": "glb",
-      "sha256": "a1b4c7c05f063d156f2b85e7067e6ed042ec021e59254aeadf62fe853006f204"
+      "sha256": "63bd9543acdc31243f7d543a22d6f250bbb8ae7a23981a2a050cecd3865a82c2"
     },
     {
       "path": "vulnerability.py",
