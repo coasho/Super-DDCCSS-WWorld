@@ -182,6 +182,35 @@ stations = [
   { x = 7.800, w = 0.00, top = 0.690, bottom = 0.640 },
 ]
 
+# Drawn only: fuller Raptor teardrop canopy arch and aft engine-deck-to-boom shoulder fairings
+[[fairing]]
+name = "canopy arch"
+kind = "pod"
+material = "glass"
+fillet = 0.0
+after_cavities = true
+stations = [
+  { x = 3.900, w = 0.82, top = 1.180, bottom = 0.620, n = 2.0 },
+  { x = 4.700, w = 0.94, top = 1.275, bottom = 0.620, n = 2.0 },
+  { x = 5.500, w = 0.90, top = 1.175, bottom = 0.620, n = 2.0 },
+  { x = 6.300, w = 0.76, top = 0.985, bottom = 0.640, n = 2.0 },
+  { x = 7.100, w = 0.42, top = 0.780, bottom = 0.650, n = 2.0 },
+  { x = 7.550, w = 0.00, top = 0.710, bottom = 0.660 },
+]
+
+[[fairing]]
+name = "aft boom blend"
+kind = "pod"
+mirror = true
+fillet = 0.14
+stations = [
+  { x = 13.60, y = 1.380, w = 0.420, top = 0.480, bottom = -0.620, n = 2.8 },
+  { x = 15.20, y = 1.360, w = 0.640, top = 0.440, bottom = -0.580, n = 3.0 },
+  { x = 16.40, y = 1.380, w = 0.620, top = 0.300, bottom = -0.460, n = 3.0 },
+  { x = 17.15, y = 1.480, w = 0.420, top = 0.160, bottom = -0.320, n = 2.6 },
+  { x = 17.55, y = 1.560, w = 0.000, top = 0.040, bottom = -0.180 },
+]
+
 [[engine]]
 name = "F119-PW-100"
 type = "turbofan"

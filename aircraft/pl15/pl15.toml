@@ -62,6 +62,29 @@ controls = [
   { name = "tail fin lower", channel = "elevator", mix = { rudder = 1.0, aileron = 1.0 }, span = [0.0, 1.0], chord_fraction = 1.0, pivot = 0.45, limits = [-28, 28] },
 ]
 
+# cropped cruciform mid-body wings (photographs; visual plate only)
+[[part]]
+name = "mid-body wing upper"
+prim = "plate"
+mirror = true
+fillet = 0.008
+origin = [1.66, 0.0, 0.0]
+axes = [[1, 0.0, 0.0], [0.0, 0.7071, 0.7071]]
+outline = [[0.0, 0.045], [0.32, 0.218], [0.7, 0.218], [0.7, 0.045]]
+thickness = 0.012
+round = 0.003
+
+[[part]]
+name = "mid-body wing lower"
+prim = "plate"
+mirror = true
+fillet = 0.008
+origin = [1.66, 0.0, 0.0]
+axes = [[1, 0.0, 0.0], [0.0, 0.7071, -0.7071]]
+outline = [[0.0, 0.045], [0.32, 0.218], [0.7, 0.218], [0.7, 0.045]]
+thickness = 0.012
+round = 0.003
+
 # The rocket motor: dual pulse (the card): a coast between. Its nozzle in the boattail, its exit 65 % of the base and its burn's phases assumed
 # (none published): only what a replay shows the plume with until a flight model burns it.
 [motor]

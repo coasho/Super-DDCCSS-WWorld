@@ -69,27 +69,36 @@ inline void resolveRenderExtent(int preset, std::uint32_t swapW, std::uint32_t s
 // Scheme 3 Role-Based Workspace Presets & Extensible Plugin Panel Masks.
 enum class WorkspacePreset : int {
     Clean = 0,    ///< Pure spectator: frameless top bar only (ZERO right/left panels, radar NOT forced)
-    AirRadar = 1, ///< Air combat: Airborne Radar + Native Signal-Level R-D (when available) + Fleet
-    Emso = 2,     ///< EMSO / EW: Airborne Radar + Native R-D + Own-Platform EW/ESM + Fleet
-    Weapon = 3,   ///< Weapons & guidance: Airborne Radar + Own DLZ/Stores + 6-DOF Aero + Fleet
-    Flight = 4,   ///< Flight dynamics: 6-DOF Aero/Propulsion + Own Links/Fusion + Fleet (no forced radar)
+    AirRadar = 1, ///< Air combat: Airborne Radar/Seeker + Native Signal-Level R-D (when available) + Fleet
+    Emso = 2,     ///< EMSO / EW: Airborne Radar + Native R-D + 360° Polar RWR/EW + Fleet
+    Weapon = 3,   ///< Weapons & guidance: Airborne Radar + HSD/Fire-Control/SMS + PFD/FCS/Engines + Fleet
+    Flight = 4,   ///< Flight dynamics: Cockpit PFD/FCS/Propulsion + Fleet (no forced radar)
     Custom = 5,   ///< User-selected custom plugin combination (radar freely toggleable)
-    Avionics = 6, ///< VIS-M15 Full Avionics Showcase: Radar + R-D + 360 RWR + EO/IR + HSD/SMS + Fleet
+    Avionics = 6, ///< Full Avionics Suite: Radar + Native R-D + 360° RWR + HSD/Fire-Control/SMS + Fleet
 };
 inline constexpr int kWorkspacePresetCount = 7;
 
-inline constexpr std::uint32_t kPanelRadar     = 1u << 0;  ///< Airborne Radar B-Scope / PPI (optional, radar aircraft only)
+inline constexpr std::uint32_t kPanelRadar     = 1u << 0;  ///< Airborne Radar B-Scope/PPI or Focused Missile Seeker MFD
 inline constexpr std::uint32_t kPanelSignal    = 1u << 1;  ///< Native Signal-Level Range-Doppler (strictly real MissionRangeDoppler / .m15)
 inline constexpr std::uint32_t kPanelEw        = 1u << 2;  ///< Own-Platform EA Transmitter & 360° Polar RWR/ESM Threat Ring
-inline constexpr std::uint32_t kPanelWeapon    = 1u << 3;  ///< Own Fire-Control 5-D DLZ / LCOS / CCIP & Mounted Stores
-inline constexpr std::uint32_t kPanelAero      = 1u << 4;  ///< Own 6-DOF Aerodynamics, Flight Controls & up to 8-Engine / Rotor Propulsion
-inline constexpr std::uint32_t kPanelComms     = 1u << 5;  ///< Own Link 16 / C2 / Mode 5 IFF / PNT & Native Multi-Sensor Fusion
+inline constexpr std::uint32_t kPanelWeapon    = 1u << 3;  ///< Legacy bit (merged into kPanelHsdSms)
+inline constexpr std::uint32_t kPanelAero      = 1u << 4;  ///< Cockpit PFD (Attitude/Airdata) + FCS Surface Schematic + Multi-Engine/Rotor MFD
+inline constexpr std::uint32_t kPanelComms     = 1u << 5;  ///< Legacy bit (merged into kPanelHsdSms)
 inline constexpr std::uint32_t kPanelFleet     = 1u << 6;  ///< Bottom-left Fleet roster & focus selector
-inline constexpr std::uint32_t kPanelEoir      = 1u << 7;  ///< VIS-M15 EO/IR / EOTS / IRST Targeting Pod FLIR MFD (White-Hot / Black-Hot + LRF)
-inline constexpr std::uint32_t kPanelSeekerPip = 1u << 8;  ///< VIS-M15 Live Missile Seeker-Head Terminal PiP (thermal focal plane / RF R-D)
-inline constexpr std::uint32_t kPanelSarWx     = 1u << 9;  ///< VIS-M15 SAR Spotlight, Weather dBZ Sweep & Terrain Clearance Profile MFD
-inline constexpr std::uint32_t kPanelHsdSms    = 1u << 10; ///< VIS-M15 HSD Situation Display & SMS Stores / Gun Magazine / Live Mass & CG (B-33)
+inline constexpr std::uint32_t kPanelEoir      = 1u << 7;  ///< Legacy bit (removed fake FLIR panel; passive IRST bearings shown on HSD & 3-D)
+inline constexpr std::uint32_t kPanelSeekerPip = 1u << 8;  ///< Legacy bit (integrated into kPanelRadar when focused on a missile)
+inline constexpr std::uint32_t kPanelSarWx     = 1u << 9;  ///< Legacy bit (removed low-res block panel; use 3-D kOverlaySwaths instead)
+inline constexpr std::uint32_t kPanelHsdSms    = 1u << 10; ///< HSD Tactical Map (Link 16/C2/Fused/IRST/RWR/PNT) + 5-D DLZ/LCOS/CCIP + SMS/Gun/CG
+inline constexpr std::uint32_t kPanelActiveMask =
+    kPanelRadar | kPanelSignal | kPanelEw | kPanelAero | kPanelHsdSms | kPanelFleet;
 inline constexpr std::uint32_t kPanelAll       = 0x7FFu;
+
+/// Normalize a custom panel mask by folding legacy removed/merged bits onto active panels.
+inline constexpr std::uint32_t normalizePanelMask(std::uint32_t mask) noexcept {
+    if ((mask & (kPanelWeapon | kPanelComms | kPanelEoir)) != 0u) mask |= kPanelHsdSms;
+    if ((mask & kPanelSeekerPip) != 0u) mask |= kPanelRadar;
+    return mask & kPanelActiveMask;
+}
 
 /// Resolve the active plugin panel bitmask for a workspace preset.
 /// Note: Airborne Radar is a normal toggleable plugin (never forced in Clean, Flight, or Custom).
@@ -98,10 +107,10 @@ inline constexpr std::uint32_t panelsForWorkspace(WorkspacePreset preset, std::u
     case WorkspacePreset::Clean:    return 0u;
     case WorkspacePreset::AirRadar: return kPanelRadar | kPanelSignal | kPanelFleet;
     case WorkspacePreset::Emso:     return kPanelRadar | kPanelSignal | kPanelEw | kPanelFleet;
-    case WorkspacePreset::Weapon:   return kPanelRadar | kPanelWeapon | kPanelAero | kPanelFleet;
-    case WorkspacePreset::Flight:   return kPanelAero | kPanelComms | kPanelFleet;
-    case WorkspacePreset::Custom:   return customMask;
-    case WorkspacePreset::Avionics: return kPanelRadar | kPanelSignal | kPanelEw | kPanelEoir | kPanelHsdSms | kPanelFleet;
+    case WorkspacePreset::Weapon:   return kPanelRadar | kPanelHsdSms | kPanelAero | kPanelFleet;
+    case WorkspacePreset::Flight:   return kPanelAero | kPanelFleet;
+    case WorkspacePreset::Custom:   return normalizePanelMask(customMask);
+    case WorkspacePreset::Avionics: return kPanelRadar | kPanelSignal | kPanelEw | kPanelHsdSms | kPanelFleet;
     }
     return kPanelRadar | kPanelSignal | kPanelFleet;
 }

@@ -15,7 +15,6 @@ add_library(fsim_ui STATIC
     MissionGui.h
     MissionGui.cpp)
 add_library(fsim::ui ALIAS fsim_ui)
-target_sources(fsim_ui PRIVATE FusionGui.h FusionGui.cpp)
 target_sources(fsim_ui PRIVATE WeaponDiagnosticsGui.h WeaponDiagnosticsGui.cpp)
 target_sources(fsim_ui PRIVATE TacticalOverlays.h TacticalOverlays.cpp)
 target_sources(fsim_ui PRIVATE AvionicsMfdGui.h AvionicsMfdGui.cpp)

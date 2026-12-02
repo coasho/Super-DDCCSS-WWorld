@@ -91,6 +91,19 @@ MISSILES = {
                  motor=dict(smoke="reduced", phases=[(3.0, 29.0), (8.0, 7.8)], note="dual thrust (the card); its smoke assumed")),
     "pl15": dict(card="pl-15", paint=OTHER, nose="radome", cal=2.8, span_m=0.45, cg_frac=0.48, fin_limit_deg=28,
                  surfaces=[dict(role="tail", x=3.58, root=0.38, tip=0.18, span=True, control="moving")],
+                 parts=[
+                     dict(name="mid-body wing upper", prim="plate", mirror=True, fillet=0.008,
+                          note="cropped cruciform mid-body wings (photographs; visual plate only)",
+                          origin=[1.66, 0.0, 0.0],
+                          axes=[[1.0, 0.0, 0.0], [0.0, R45, R45]],
+                          outline=[[0.0, 0.045], [0.32, 0.218], [0.70, 0.218], [0.70, 0.045]],
+                          thickness=0.012, round=0.003),
+                     dict(name="mid-body wing lower", prim="plate", mirror=True, fillet=0.008,
+                          origin=[1.66, 0.0, 0.0],
+                          axes=[[1.0, 0.0, 0.0], [0.0, R45, -R45]],
+                          outline=[[0.0, 0.045], [0.32, 0.218], [0.70, 0.218], [0.70, 0.045]],
+                          thickness=0.012, round=0.003),
+                 ],
                  motor=dict(smoke="reduced", phases=[(4.5, 32.0), (14.0, 0.0), (6.0, 14.5)], note="dual pulse (the card): a coast between")),
     "pl8": dict(card="pl-8", paint=OTHER, nose="dome", dome=0.36, cg_frac=0.55, fin_limit_deg=28,
                 surfaces=[dict(role="canard", x=0.30, root=0.12, tip=0.04, s=0.06, control="fixed"),
@@ -295,6 +308,51 @@ def design(name):
                           '  { name = "aileron %s", channel = "aileron", span = [0.05, 0.95], chord_fraction = 0.3, limits = [-20, 20] },' % side,
                           "]"]
             lines.append("")
+    for fl in row.get("fairings", ()):
+        if fl.get("note"):
+            lines.append("# " + fl["note"])
+        lines += ["[[fairing]]", 'name = "%s"' % fl["name"], 'kind = "%s"' % fl.get("kind", "pod")]
+        if fl.get("mirror"):
+            lines.append("mirror = true")
+        if "fillet" in fl:
+            lines.append("fillet = %s" % _f(fl["fillet"]))
+        if fl.get("material"):
+            lines.append('material = "%s"' % fl["material"])
+        if fl.get("after_cavities"):
+            lines.append("after_cavities = true")
+        lines.append("stations = [")
+        for st in fl["stations"]:
+            parts = ["x = %s" % _f(st["x"])]
+            if "y" in st:
+                parts.append("y = %s" % _f(st["y"]))
+            parts += ["w = %s" % _f(st["w"]), "top = %s" % _f(st["top"]), "bottom = %s" % _f(st["bottom"])]
+            if "n" in st:
+                parts.append("n = %s" % _f(st["n"]))
+            if "lean" in st:
+                parts.append("lean = %s" % _f(st["lean"]))
+            lines.append("  { %s }," % ", ".join(parts))
+        lines += ["]", ""]
+    for pt in row.get("parts", ()):
+        if pt.get("note"):
+            lines.append("# " + pt["note"])
+        lines += ["[[part]]", 'name = "%s"' % pt["name"], 'prim = "%s"' % pt["prim"]]
+        if pt.get("mirror"):
+            lines.append("mirror = true")
+        if "fillet" in pt:
+            lines.append("fillet = %s" % _f(pt["fillet"]))
+        if pt.get("material"):
+            lines.append('material = "%s"' % pt["material"])
+        if "origin" in pt:
+            lines.append("origin = [%s]" % ", ".join(_f(v) for v in pt["origin"]))
+        if "axes" in pt:
+            lines.append("axes = [%s]" % ", ".join("[" + ", ".join(_f(v) for v in ax) + "]" for ax in pt["axes"]))
+        if "outline" in pt:
+            lines.append("outline = [%s]" % ", ".join("[" + ", ".join(_f(v) for v in q) + "]" for q in pt["outline"]))
+        if "thickness" in pt:
+            lines.append("thickness = %s" % _f(pt["thickness"]))
+        if "round" in pt:
+            lines.append("round = %s" % _f(pt["round"]))
+        lines.append("")
     m = row["motor"]
     re = 0.5 * m.get("exit", 0.65) * 0.80 * D
     from . import components

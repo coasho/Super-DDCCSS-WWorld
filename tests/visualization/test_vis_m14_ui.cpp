@@ -141,10 +141,15 @@ TEST_CASE("VIS-M14 WorkspacePresets map panels cleanly without forcing airborne 
     CHECK(ui::panelsForWorkspace(WorkspacePreset::Clean, 0u) == 0u);
     CHECK(ui::panelsForWorkspace(WorkspacePreset::AirRadar, 0u) == (ui::kPanelRadar | ui::kPanelSignal | ui::kPanelFleet));
     CHECK(ui::panelsForWorkspace(WorkspacePreset::Emso, 0u) == (ui::kPanelRadar | ui::kPanelSignal | ui::kPanelEw | ui::kPanelFleet));
-    CHECK(ui::panelsForWorkspace(WorkspacePreset::Weapon, 0u) == (ui::kPanelRadar | ui::kPanelWeapon | ui::kPanelAero | ui::kPanelFleet));
-    CHECK(ui::panelsForWorkspace(WorkspacePreset::Flight, 0u) == (ui::kPanelAero | ui::kPanelComms | ui::kPanelFleet));
-    // Custom respects user choices strictly (never forces kPanelRadar).
+    CHECK(ui::panelsForWorkspace(WorkspacePreset::Weapon, 0u) == (ui::kPanelRadar | ui::kPanelHsdSms | ui::kPanelAero | ui::kPanelFleet));
+    CHECK(ui::panelsForWorkspace(WorkspacePreset::Flight, 0u) == (ui::kPanelAero | ui::kPanelFleet));
+    CHECK(ui::panelsForWorkspace(WorkspacePreset::Avionics, 0u) ==
+          (ui::kPanelRadar | ui::kPanelSignal | ui::kPanelEw | ui::kPanelHsdSms | ui::kPanelFleet));
+    // Custom respects user choices strictly (never forces kPanelRadar) and migrates legacy panel bits cleanly.
     CHECK(ui::panelsForWorkspace(WorkspacePreset::Custom, ui::kPanelEw) == ui::kPanelEw);
+    CHECK(ui::panelsForWorkspace(WorkspacePreset::Custom, ui::kPanelWeapon | ui::kPanelComms) == ui::kPanelHsdSms);
+    CHECK(ui::panelsForWorkspace(WorkspacePreset::Custom, ui::kPanelSeekerPip) == ui::kPanelRadar);
+    CHECK(ui::panelsForWorkspace(WorkspacePreset::Custom, ui::kPanelSarWx) == 0u);
     CHECK(ui::panelsForWorkspace(WorkspacePreset::Custom, 0u) == 0u);
 }
 
@@ -311,7 +316,7 @@ TEST_CASE("VIS-M14 MissionGui force-binds Radar UI to supported aircraft and hid
     CHECK(ImGui::GetDrawData()->TotalVtxCount == 0);
     CHECK(controls->rightDockLeftPx.load() == 0.0f);
 
-    // 3. Focused on UH-60 helicopter in Flight preset -> renders 6-DOF Aero/Propulsion panel, still NO Radar!
+    // 3. Focused on UH-60 helicopter in Flight preset -> renders Cockpit PFD/FCS/Propulsion panel, still NO Radar!
     controls->workspacePreset.store(static_cast<int>(ui::WorkspacePreset::Flight));
     missionGui->updateReplay(&frame, &st0, 1, "uh60-hover", "uh60", 6.0);
     for (int f = 0; f < 2; ++f) {
@@ -319,8 +324,8 @@ TEST_CASE("VIS-M14 MissionGui force-binds Radar UI to supported aircraft and hid
         missionGui->record(*dummy);
         ImGui::Render();
     }
-    CHECK(ImGui::GetDrawData()->TotalVtxCount > 40);
-    ImGuiWindow* aeroWin = ImGui::FindWindowByName("气动舵面与推进###aero_panel");
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 120);
+    ImGuiWindow* aeroWin = ImGui::FindWindowByName("飞行仪表与飞控推进###aero_panel");
     ImGuiWindow* radarWinAfter = ImGui::FindWindowByName("机载雷达 - uh60-hover###radar0");
     REQUIRE(aeroWin != nullptr);
     CHECK(aeroWin->WasActive);
@@ -405,7 +410,7 @@ TEST_CASE("VIS-M14 ViewerPrefs persists, reloads, clamps, and handles corrupt fi
     controls->tacticalOverlayMask.store(ui::kOverlayRadar | ui::kOverlayWeapons | ui::kOverlayLinks);
     controls->clearCloudsAboveEntities.store(true);
     controls->workspacePreset.store(static_cast<int>(ui::WorkspacePreset::Custom));
-    controls->customPanelMask.store(ui::kPanelEw | ui::kPanelComms | ui::kPanelFleet);
+    controls->customPanelMask.store(ui::kPanelEw | ui::kPanelHsdSms | ui::kPanelFleet);
     controls->panelScale.store(1.18f);
     controls->rightDockWidthPx.store(445.0f);
     controls->solarLocalHours.store(17.25);
@@ -420,7 +425,7 @@ TEST_CASE("VIS-M14 ViewerPrefs persists, reloads, clamps, and handles corrupt fi
     CHECK(loaded.tacticalOverlayMask == (ui::kOverlayRadar | ui::kOverlayWeapons | ui::kOverlayLinks));
     CHECK(loaded.clearCloudsAboveEntities);
     CHECK(loaded.workspacePreset == static_cast<int>(ui::WorkspacePreset::Custom));
-    CHECK(loaded.customPanelMask == (ui::kPanelEw | ui::kPanelComms | ui::kPanelFleet));
+    CHECK(loaded.customPanelMask == (ui::kPanelEw | ui::kPanelHsdSms | ui::kPanelFleet));
     CHECK(std::abs(loaded.panelScale - 1.18f) < 1e-3f);
     CHECK(std::abs(loaded.rightDockWidthPx - 445.0f) < 0.5f);
     CHECK(std::abs(loaded.solarLocalHours - 17.25) < 1e-3);

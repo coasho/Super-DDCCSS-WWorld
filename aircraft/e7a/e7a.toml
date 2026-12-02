@@ -197,6 +197,29 @@ stations = [
   { x = 22.500, w = 0.300, top = 5.420, bottom = 5.180, n = 2.0 },
 ]
 
+# Drawn only: wider Wedgetail MESA horizontal top-hat T-bar cap and dorsal pylon root fairings
+[[fairing]]
+name = "mesa top hat cap"
+kind = "pod"
+fillet = 0.06
+stations = [
+  { x = 12.000, w = 0.400, top = 5.460, bottom = 5.160, n = 2.2 },
+  { x = 12.900, w = 2.650, top = 5.620, bottom = 5.040, n = 2.6 },
+  { x = 21.700, w = 2.650, top = 5.620, bottom = 5.040, n = 2.6 },
+  { x = 22.600, w = 0.400, top = 5.460, bottom = 5.160, n = 2.2 },
+]
+
+[[fairing]]
+name = "mesa dorsal root"
+kind = "pod"
+fillet = 0.18
+stations = [
+  { x = 11.100, w = 0.240, top = 2.240, bottom = 1.960, n = 2.0 },
+  { x = 12.400, w = 0.960, top = 2.550, bottom = 1.900, n = 2.2 },
+  { x = 22.400, w = 0.960, top = 2.680, bottom = 2.050, n = 2.2 },
+  { x = 23.700, w = 0.240, top = 2.560, bottom = 2.280, n = 2.0 },
+]
+
 # The electronic support measures pods in place of the winglets
 [[body]]
 name = "ESM pod"

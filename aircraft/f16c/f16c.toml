@@ -217,6 +217,34 @@ stations = [
   { x = 6.30, w = 0.24, top = 0.720, bottom = 0.600, n = 2.0 },
 ]
 
+# Drawn only: fuller Viper bubble canopy ahead of the aft bow frame and chin boundary-layer diverter
+[[fairing]]
+name = "canopy bubble"
+kind = "pod"
+material = "glass"
+fillet = 0.0
+after_cavities = true
+stations = [
+  { x = 2.42, w = 0.02, top = 0.450, bottom = 0.420, n = 2.0 },
+  { x = 2.85, w = 0.58, top = 0.880, bottom = 0.400, n = 2.0 },
+  { x = 3.45, w = 0.76, top = 1.080, bottom = 0.440, n = 2.0 },
+  { x = 4.10, w = 0.78, top = 1.125, bottom = 0.480, n = 2.0 },
+  { x = 4.80, w = 0.72, top = 1.040, bottom = 0.520, n = 2.0 },
+  { x = 5.36, w = 0.46, top = 0.855, bottom = 0.550, n = 2.0 },
+]
+
+[[fairing]]
+name = "intake diverter"
+kind = "pod"
+fillet = 0.012
+after_cavities = true
+stations = [
+  { x = 4.05, w = 0.06, top = -0.440, bottom = -0.520, n = 2.0 },
+  { x = 4.42, w = 0.42, top = -0.440, bottom = -0.570, n = 3.0 },
+  { x = 4.95, w = 0.52, top = -0.460, bottom = -0.590, n = 3.0 },
+  { x = 5.30, w = 0.20, top = -0.500, bottom = -0.560, n = 2.4 },
+]
+
 [[engine]]
 name = "F100-PW-229"
 type = "turbofan"

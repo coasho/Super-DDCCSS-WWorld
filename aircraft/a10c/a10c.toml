@@ -140,6 +140,34 @@ stations = [
   { x = 1.40, y = -0.040, w = 0.400, top = -0.100, bottom = -0.520, n = 2.2 },
 ]
 
+# Drawn only: metallic GAU-8/A muzzle shroud collar and starboard AN/AAS-35 Pave Penny chin pod
+[[fairing]]
+name = "gau8 muzzle"
+kind = "pod"
+material = "nozzle"
+fillet = 0.004
+after_cavities = true
+stations = [
+  { x = 0.000, y = -0.080, w = 0.295, top = -0.142, bottom = -0.438, n = 2.0 },
+  { x = 0.020, y = -0.080, w = 0.312, top = -0.134, bottom = -0.446, n = 2.0 },
+  { x = 0.310, y = -0.080, w = 0.312, top = -0.134, bottom = -0.446, n = 2.0 },
+  { x = 0.360, y = -0.080, w = 0.260, top = -0.160, bottom = -0.420, n = 2.0 },
+]
+
+[[fairing]]
+name = "pave penny"
+kind = "pod"
+mirror = false
+material = "dark"
+fillet = 0.015
+after_cavities = true
+stations = [
+  { x = 0.900, y = 0.440, w = 0.040, top = -0.420, bottom = -0.480, n = 2.0 },
+  { x = 1.080, y = 0.440, w = 0.180, top = -0.360, bottom = -0.560, n = 2.0 },
+  { x = 1.850, y = 0.440, w = 0.180, top = -0.360, bottom = -0.560, n = 2.0 },
+  { x = 2.100, y = 0.400, w = 0.060, top = -0.380, bottom = -0.500, n = 2.0 },
+]
+
 # The canopy: a bubble on a bulletproof windscreen, its frame the arch at the
 # windscreen's back (three-view)
 [[body]]

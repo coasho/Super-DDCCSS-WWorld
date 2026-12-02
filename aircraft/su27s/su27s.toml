@@ -205,6 +205,32 @@ stations = [
   { x = 8.800, w = 0.00, top = 1.120, bottom = 0.900 },
 ]
 
+# Drawn only: OEPS-27 IRST sensor dome ahead of windscreen and aft nacelle-to-boom shoulder fairings
+[[fairing]]
+name = "irst ball"
+kind = "pod"
+material = "glass"
+fillet = 0.004
+after_cavities = true
+stations = [
+  { x = 2.950, w = 0.040, top = 0.580, bottom = 0.510, n = 2.0 },
+  { x = 3.100, w = 0.220, top = 0.740, bottom = 0.490, n = 2.0 },
+  { x = 3.320, w = 0.220, top = 0.740, bottom = 0.510, n = 2.0 },
+  { x = 3.480, w = 0.040, top = 0.640, bottom = 0.560, n = 2.0 },
+]
+
+[[fairing]]
+name = "aft nacelle boom deck"
+kind = "pod"
+mirror = true
+fillet = 0.14
+stations = [
+  { x = 13.800, y = 1.760, w = 0.720, top = 0.240, bottom = -0.620, n = 2.6 },
+  { x = 16.000, y = 1.780, w = 0.760, top = 0.280, bottom = -0.680, n = 2.6 },
+  { x = 18.200, y = 1.800, w = 0.720, top = 0.240, bottom = -0.640, n = 2.6 },
+  { x = 19.200, y = 1.980, w = 0.360, top = 0.140, bottom = -0.520, n = 2.4 },
+]
+
 [[engine]]
 name = "AL-31F"
 type = "turbofan"

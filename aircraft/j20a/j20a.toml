@@ -174,6 +174,74 @@ stations = [
   { x = 6.600, w = 0.00, top = 0.570, bottom = 0.550 },
 ]
 
+# Drawn only: proud J-20A frameless bubble canopy crown, dorsal spine fairing,
+# DSI compression bumps, chin EOTS prism, and aft deck closing fuselage-to-boom gaps
+[[fairing]]
+name = "canopy crown"
+kind = "pod"
+material = "glass"
+fillet = 0.0
+after_cavities = true
+stations = [
+  { x = 2.650, w = 0.04, top = 0.490, bottom = 0.450, n = 2.0 },
+  { x = 3.250, w = 0.74, top = 0.860, bottom = 0.420, n = 2.0 },
+  { x = 3.900, w = 0.94, top = 1.170, bottom = 0.440, n = 2.0 },
+  { x = 4.550, w = 0.98, top = 1.240, bottom = 0.480, n = 2.0 },
+  { x = 5.350, w = 0.90, top = 1.110, bottom = 0.520, n = 2.0 },
+  { x = 6.150, w = 0.66, top = 0.860, bottom = 0.550, n = 2.0 },
+  { x = 6.750, w = 0.06, top = 0.680, bottom = 0.570, n = 2.0 },
+]
+
+[[fairing]]
+name = "dorsal spine"
+kind = "pod"
+fillet = 0.14
+stations = [
+  { x = 5.800, w = 0.64, top = 0.800, bottom = 0.480, n = 2.0 },
+  { x = 7.400, w = 0.90, top = 0.780, bottom = 0.420, n = 2.2 },
+  { x = 10.500, w = 0.92, top = 0.680, bottom = 0.360, n = 2.2 },
+  { x = 14.500, w = 0.72, top = 0.540, bottom = 0.280, n = 2.2 },
+  { x = 17.400, w = 0.26, top = 0.340, bottom = 0.200, n = 2.0 },
+]
+
+[[fairing]]
+name = "dsi bump"
+kind = "pod"
+mirror = true
+fillet = 0.08
+stations = [
+  { x = 4.550, y = 0.820, w = 0.080, top = -0.120, bottom = -0.680, n = 2.0 },
+  { x = 5.000, y = 0.880, w = 0.420, top = 0.040, bottom = -0.920, n = 2.0 },
+  { x = 5.380, y = 0.900, w = 0.440, top = 0.040, bottom = -0.940, n = 2.0 },
+  { x = 5.750, y = 0.840, w = 0.200, top = -0.100, bottom = -0.800, n = 2.0 },
+]
+
+[[fairing]]
+name = "eots prism"
+kind = "pod"
+material = "glass"
+fillet = 0.02
+after_cavities = true
+stations = [
+  { x = 2.050, w = 0.080, top = -0.740, bottom = -0.900, n = 1.8 },
+  { x = 2.250, w = 0.280, top = -0.740, bottom = -1.080, n = 1.8 },
+  { x = 2.550, w = 0.280, top = -0.760, bottom = -1.100, n = 1.8 },
+  { x = 2.800, w = 0.080, top = -0.800, bottom = -0.980, n = 1.8 },
+]
+
+[[fairing]]
+name = "aft boom deck"
+kind = "pod"
+mirror = true
+fillet = 0.16
+stations = [
+  { x = 13.800, y = 1.540, w = 1.140, top = 0.280, bottom = -0.680, chine = -0.150, n_top = 2.4, n_bottom = 2.8 },
+  { x = 15.800, y = 1.560, w = 1.240, top = 0.300, bottom = -0.620, chine = -0.150, n_top = 2.4, n_bottom = 2.8 },
+  { x = 17.400, y = 1.580, w = 1.200, top = 0.260, bottom = -0.520, chine = -0.150, n_top = 2.4, n_bottom = 2.8 },
+  { x = 18.400, y = 1.760, w = 0.840, top = 0.220, bottom = -0.400, n = 2.4 },
+  { x = 19.000, y = 1.980, w = 0.360, top = 0.180, bottom = -0.260, n = 2.2 },
+]
+
 [[engine]]
 name = "WS-10C"
 type = "turbofan"

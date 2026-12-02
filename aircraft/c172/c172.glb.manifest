@@ -7,7 +7,7 @@ wing 0.3310 0.0000 -0.5730 1.6460 0.3310 2.5530 -0.6500 1.6460 0.1730 5.4860 -0.
 # exhausts of engines without a nozzle on the model, by engine index: <x> <y> <z> <radius> (body axes from the origin, m)
 exhaust 0 0.891 0.000 0.601 0.030
 # vulnerable components (MS-7g's presented areas, MS-7h's fires): <kind> <box | cylinder along x> <breakup section> <centre x y z> <half extents x y z> (body axes from the origin, m) <name>
-component engine box nose 1.4910 0.0000 0.2510 0.2456 0.2727 0.2096 O-320
+component engine box nose 1.4910 0.0000 0.2510 0.2457 0.2727 0.2096 O-320
 component fuel box left-wing -0.3181 -2.8450 -0.6588 0.2763 0.2564 0.0531 left tank
 component fuel box right-wing -0.3181 2.8450 -0.6588 0.2763 0.2564 0.0531 right tank
 component crew box centre 0.1270 -0.3560 0.3170 0.1789 0.1491 0.2684 PILOT

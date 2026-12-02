@@ -166,6 +166,34 @@ stations = [
   { x = 7.400, w = 0.00, top = 0.970, bottom = 0.920 },
 ]
 
+# Drawn only: offset starboard 101KS-V IRST sensor ball and blended aft nacelle-to-boom decks
+[[fairing]]
+name = "irst ball"
+kind = "pod"
+mirror = false
+material = "glass"
+fillet = 0.004
+after_cavities = true
+stations = [
+  { x = 2.280, y = 0.240, w = 0.040, top = 0.640, bottom = 0.580, n = 2.0 },
+  { x = 2.420, y = 0.240, w = 0.210, top = 0.760, bottom = 0.520, n = 2.0 },
+  { x = 2.660, y = 0.240, w = 0.210, top = 0.760, bottom = 0.520, n = 2.0 },
+  { x = 2.840, y = 0.240, w = 0.040, top = 0.680, bottom = 0.580, n = 2.0 },
+]
+
+[[fairing]]
+name = "aft nacelle boom deck"
+kind = "pod"
+mirror = true
+fillet = 0.16
+stations = [
+  { x = 12.800, y = 1.800, w = 0.840, top = 0.440, bottom = -0.340, n = 2.6 },
+  { x = 15.000, y = 1.840, w = 0.900, top = 0.520, bottom = -0.380, n = 2.6 },
+  { x = 17.000, y = 1.880, w = 0.820, top = 0.440, bottom = -0.320, n = 2.6 },
+  { x = 17.750, y = 2.020, w = 0.480, top = 0.280, bottom = -0.220, n = 2.4 },
+  { x = 18.050, y = 2.180, w = 0.120, top = 0.160, bottom = -0.140, n = 2.2 },
+]
+
 [[engine]]
 name = "AL-41F1"
 type = "turbofan"

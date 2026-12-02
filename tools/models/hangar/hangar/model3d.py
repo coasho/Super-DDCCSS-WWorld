@@ -93,20 +93,28 @@ class _Builder:
         self._mat = {}
         self.livery = None  # the paint (livery.Livery) a skin part's texture coordinates refer to
 
-    def texture(self, jpeg):
-        """An image (JPEG bytes) for materials to use; its index."""
-        self.images.append({"bufferView": self._view(jpeg), "mimeType": "image/jpeg"})
+    def texture(self, data, mime="image/jpeg"):
+        """An image (JPEG or PNG bytes) for materials to use; its index."""
+        self.images.append({"bufferView": self._view(data), "mimeType": mime})
         self.textures.append({"sampler": 0, "source": len(self.images) - 1})
         return len(self.textures) - 1
 
-    def painted(self, name, texture, metallic=0.2, rough=0.6):
-        """A material coloured by a texture."""
+    def painted(self, name, texture, metallic=0.2, rough=0.6, orm_tex=None, normal_tex=None, normal_scale=0.65):
+        """A material coloured by a texture, with optional paired ORM and normal maps."""
         if name not in self._mat:
             self._mat[name] = len(self.materials)
-            self.materials.append({"name": name, "doubleSided": True,
-                                   "pbrMetallicRoughness": {"baseColorTexture": {"index": texture},
-                                                            "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
-                                                            "metallicFactor": metallic, "roughnessFactor": rough}})
+            pbr = {"baseColorTexture": {"index": texture},
+                   "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                   "metallicFactor": 1.0 if orm_tex is not None else metallic,
+                   "roughnessFactor": 1.0 if orm_tex is not None else rough}
+            if orm_tex is not None:
+                pbr["metallicRoughnessTexture"] = {"index": orm_tex}
+            mat = {"name": name, "doubleSided": True, "pbrMetallicRoughness": pbr}
+            if orm_tex is not None:
+                mat["occlusionTexture"] = {"index": orm_tex, "strength": 1.0}
+            if normal_tex is not None:
+                mat["normalTexture"] = {"index": normal_tex, "scale": float(normal_scale)}
+            self.materials.append(mat)
         return self._mat[name]
 
     def material(self, name, rgb, metallic=0.1, rough=0.6, emissive=None, alpha=1.0):
@@ -479,28 +487,27 @@ def node_name(aircraft, surface, ctrl, piece):
     return name
 
 
-# the solid model's paint: air-superiority greys, a dark glossy canopy, a
-# jet nozzle's heat-darkened metal (dull: bright metal there read as chrome),
-# and inside it the hot section's oxidised liner (diffuse: lit by the sky
-# without an environment to reflect, a metallic one rendered near black)
-PAINT = {"skin": ((0.60, 0.62, 0.65), 0.25, 0.55), "control": ((0.55, 0.57, 0.60), 0.25, 0.55),
-         "glass": ((0.07, 0.08, 0.10), 0.9, 0.08), "dark": ((0.04, 0.04, 0.05), 0.0, 0.9),
-         "metal": ((0.38, 0.37, 0.36), 0.8, 0.35), "tyre": ((0.08, 0.08, 0.09), 0.0, 0.9),
-         "strut": ((0.55, 0.56, 0.60), 0.6, 0.4), "nozzle": ((0.26, 0.245, 0.23), 0.6, 0.62),
-         "liner": ((0.24, 0.225, 0.21), 0.25, 0.8), "turbine": ((0.15, 0.115, 0.085), 0.3, 0.7)}
+# The solid model's physical PBR materials (tuned for analytical outdoor sky/horizon IBL):
+# heat-tempered titanium nozzles, oxidized augmentor liners, machined oleo metal, glossy
+# enamel struts, matte rubber tyres, and deep dark intake/bay interiors.
+PAINT = {"skin": ((0.60, 0.62, 0.65), 0.14, 0.54), "control": ((0.55, 0.57, 0.60), 0.14, 0.54),
+         "glass": ((0.14, 0.17, 0.21), 0.88, 0.06), "dark": ((0.035, 0.038, 0.045), 0.04, 0.86),
+         "metal": ((0.56, 0.57, 0.59), 0.88, 0.24), "tyre": ((0.065, 0.065, 0.072), 0.02, 0.88),
+         "strut": ((0.76, 0.77, 0.79), 0.16, 0.36), "nozzle": ((0.34, 0.315, 0.295), 0.84, 0.30),
+         "liner": ((0.26, 0.235, 0.21), 0.42, 0.56), "turbine": ((0.24, 0.19, 0.145), 0.72, 0.38)}
 
 
 def _paints(aircraft, B):
     """The paints by hangar's material index - the nozzle's only for an
-    aircraft with a round nozzle, the liner for one with any jet, so a model
-    carries no paint it never uses (a two-dimensional nozzle is the airframe's
-    metal)."""
+    aircraft with a round nozzle (or an explicit fairing material), the liner
+    for one with any jet, so a model carries no paint it never uses."""
     from .shape import airframe as sh
     rounds = any(e.type == "turbofan" and (e.prop_spec or {}).get("shape", "round") == "round" for e in aircraft.engines)
     jets = any(e.type == "turbofan" for e in aircraft.engines)
     motor = getattr(aircraft, "motor", None) is not None  # a missile's nozzle: the liner, no turbine
+    fairing_mats = {str(f.get("material", "")) for f in (getattr(aircraft, "spec", None) or {}).get("fairing", [])}
     out = {i: B.material(n, *PAINT[n]) for i, n in enumerate(sh.MATERIALS)
-           if (rounds or n != "nozzle") and (jets or n not in ("liner", "turbine") or (motor and n == "liner"))}
+           if (n in fairing_mats) or ((rounds or n != "nozzle") and (jets or n not in ("liner", "turbine") or (motor and n == "liner")))}
     for i, c in enumerate(getattr(aircraft, "part_colours", [])):  # [[part]] colour: plastic, painted flat
         rgb = tuple(int(c.lstrip("#")[k:k + 2], 16) / 255.0 for k in (0, 2, 4))
         out[len(sh.MATERIALS) + i] = B.material("colour %s" % c, rgb, 0.0, 0.45)
@@ -736,7 +743,7 @@ def _carriage_parts(aircraft, B, top, origin, report, positions, triangles):
         if colours:
             c = colours[0].lstrip("#")
             rgb = tuple(int(c[k:k + 2], 16) / 255.0 for k in (0, 2, 4))
-    mat = B.material("carriage", rgb, 0.15, 0.6)
+    mat = B.material("carriage", rgb, 0.22, 0.48)
     for number, parts in pieces:
         # on a node of its own placed at its launcher's middle (a transform the viewer turns into a joint; hidden, it
         # shrinks to there)
@@ -780,10 +787,13 @@ def _materials(aircraft, B, bounds):
     except ImportError:
         return mats
     B.livery = livery.Livery(aircraft, bounds)
-    tex = B.texture(B.livery.image())
+    base_jpg, orm_png, normal_png = B.livery.textures()
+    tex = B.texture(base_jpg, "image/jpeg")
+    orm_tex = B.texture(orm_png, "image/png") if orm_png else None
+    normal_tex = B.texture(normal_png, "image/png") if normal_png else None
     rough = 1.0 - 0.6 * B.livery.gloss
-    mats[sh.SKIN] = B.painted("paint", tex, 0.15, rough)
-    mats[sh.CONTROL] = B.painted("paint", tex, 0.15, rough)
+    mats[sh.SKIN] = B.painted("paint", tex, 0.15, rough, orm_tex=orm_tex, normal_tex=normal_tex, normal_scale=0.65)
+    mats[sh.CONTROL] = mats[sh.SKIN]
     mats[sh.GLASS] = B.material("canopy", *B.livery.canopy())
     return mats
 

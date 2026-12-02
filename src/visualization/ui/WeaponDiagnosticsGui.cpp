@@ -389,7 +389,11 @@ void WeaponDiagnosticsGui::drawHistory() const {
     }
 }
 void WeaponDiagnosticsGui::draw() const {
-    ImGui::SetNextWindowSize({900,850},ImGuiCond_FirstUseEver);
+    const auto disp = ImGui::GetIO().DisplaySize;
+    const float topClear = std::max(84.0f, ImGui::GetFrameHeight() * 2.6f);
+    const float defaultH = disp.y > 400.0f ? std::min(850.0f, std::max(360.0f, disp.y - topClear - 360.0f)) : 850.0f;
+    ImGui::SetNextWindowPos({16.0f, topClear}, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize({900.0f, defaultH}, ImGuiCond_FirstUseEver);
     if(!beginMandatoryPanel("Weapon diagnostics###weapon-diagnostics-v1")){ImGui::End();return;}
     ImGui::TextUnformatted("REFEREE / Viewer diagnostic stream - never actor knowledge");
     ImGui::Text("%s | frame %llu | t %.6f s%s",source_.world.c_str(),static_cast<unsigned long long>(source_.worldFrame),source_.simTimeS,replay_?" | recorded companion":"");

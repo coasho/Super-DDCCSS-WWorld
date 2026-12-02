@@ -215,6 +215,57 @@ stations = [
   { x = 4.750, w = 0.00, top = 0.980, bottom = 0.840 },
 ]
 
+# Drawn only: DSI compression bumps, AN/AAQ-40 EOTS sapphire chin prism,
+# port-shoulder GAU-22/A cannon fairing, and aft engine-to-boom shoulder blends
+[[fairing]]
+name = "dsi bump"
+kind = "pod"
+mirror = true
+fillet = 0.08
+stations = [
+  { x = 4.150, y = 0.780, w = 0.080, top = -0.100, bottom = -0.520, n = 2.0 },
+  { x = 4.600, y = 0.840, w = 0.420, top = 0.060, bottom = -0.720, n = 2.0 },
+  { x = 4.950, y = 0.860, w = 0.460, top = 0.060, bottom = -0.740, n = 2.0 },
+  { x = 5.300, y = 0.780, w = 0.200, top = -0.060, bottom = -0.600, n = 2.0 },
+]
+
+[[fairing]]
+name = "eots prism"
+kind = "pod"
+material = "glass"
+fillet = 0.02
+after_cavities = true
+stations = [
+  { x = 1.280, w = 0.080, top = -0.700, bottom = -0.840, n = 1.8 },
+  { x = 1.480, w = 0.260, top = -0.680, bottom = -0.990, n = 1.8 },
+  { x = 1.800, w = 0.260, top = -0.680, bottom = -1.010, n = 1.8 },
+  { x = 2.020, w = 0.080, top = -0.700, bottom = -0.840, n = 1.8 },
+]
+
+[[fairing]]
+name = "gau22 fairing"
+kind = "pod"
+mirror = false
+fillet = 0.08
+stations = [
+  { x = 5.200, y = -0.780, w = 0.060, top = 0.620, bottom = 0.480, n = 2.0 },
+  { x = 6.000, y = -0.820, w = 0.320, top = 0.720, bottom = 0.420, n = 2.0 },
+  { x = 7.800, y = -0.820, w = 0.300, top = 0.690, bottom = 0.400, n = 2.0 },
+  { x = 8.900, y = -0.780, w = 0.060, top = 0.580, bottom = 0.440, n = 2.0 },
+]
+
+[[fairing]]
+name = "aft shoulder blend"
+kind = "pod"
+mirror = true
+fillet = 0.14
+stations = [
+  { x = 12.100, y = 0.940, w = 0.760, top = 0.460, bottom = -0.600, n = 2.6 },
+  { x = 13.100, y = 0.960, w = 0.720, top = 0.400, bottom = -0.480, n = 2.6 },
+  { x = 13.700, y = 0.980, w = 0.620, top = 0.300, bottom = -0.340, n = 2.5 },
+  { x = 14.150, y = 1.020, w = 0.360, top = 0.180, bottom = -0.220, n = 2.4 },
+]
+
 [[engine]]
 name = "F135-PW-100"
 type = "turbofan"

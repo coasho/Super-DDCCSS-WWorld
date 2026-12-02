@@ -1,21 +1,19 @@
 #pragma once
 
-// Extensible Right-Edge Plugin Dock & Mission Systems Visualizers (ADR-30, MS-4, VIS-M14):
+// Extensible Right-Edge Plugin Dock & Mission Systems Visualizers (ADR-30, MS-4, VIS-M14/M15):
 // Strictly real native SDK / IPC data only — ZERO fabricated plots and ZERO omniscient truth peeking.
 // Hosts optional, capability-gated own-platform panels governed by ViewerControls::workspacePreset:
-//   - kPanelRadar  : Airborne Radar B-Scope / PPI (toggleable; hidden automatically on missiles/helis/GA)
+//   - kPanelRadar  : Airborne Radar B-Scope / PPI or Focused Missile Seeker Head (with .wdiag FPA/RF when available)
 //   - kPanelSignal : Authentic Native Signal-Level Range-Doppler (black CRT + green/yellow/white phosphor)
-//   - kPanelEw     : Own-Platform EA Transmitter & Own RWR/ESM Intercepts (strictly own receiver data)
-//   - kPanelWeapon : Own Fire-Control 5-D DLZ / LCOS / CCIP & Mounted Stores
-//   - kPanelAero   : Own 6-DOF Aerodynamics, Flight Controls & up to 8-Engine / Rotor Propulsion
-//   - kPanelComms  : Own Link 16 / C2 / Mode 5 IFF / PNT & Native Multi-Sensor Fusion
+//   - kPanelEw     : Own-Platform EA Transmitter & 360° Polar RWR/ESM Threat Ring (strictly own receiver data)
+//   - kPanelAero   : Cockpit PFD (Attitude/Pitch/Bank/Airdata) + 2-D FCS Surface Schematic + Multi-Engine / Rotor MFD
 
 #include "contracts/world_stream/AvionicsShowcaseLayoutV1.h"
-#include "contracts/world_stream/FusionFrameV1.h"
 #include "contracts/world_stream/TacticalOverlayLayoutV1.h"
 #include "contracts/world_stream/WorldLayout.h"
 #include "foundation/transport/AvionicsShowcaseSegmentV1.h"
 #include "foundation/transport/TacticalOverlaySegmentV1.h"
+#include "foundation/transport/WeaponDiagnosticsV1.h"
 #include "fsim/VehicleState.h"
 #include "visualization/ui/ViewerControls.h"
 
@@ -57,7 +55,12 @@ public:
                       double simTime,
                       const ipc::AvionicsShowcaseFrameV1* avionics = nullptr);
 
-    /// Clear cached live/replay mission, fusion, and focused-tactical state on session reset.
+    /// Attach optional native weapon diagnostics snapshot for focused missile seeker rendering inside kPanelRadar.
+    void setWeaponDiagnostics(std::shared_ptr<const ipc::WeaponDiagnosticFrameV1> weaponDiag) {
+        weaponDiag_ = std::move(weaponDiag);
+    }
+
+    /// Clear cached live/replay mission and focused-tactical state on session reset.
     void reset();
 
     /// Whether a vehicle type string represents an aircraft carrying a cockpit radar display.
@@ -75,12 +78,11 @@ private:
     void drawRadarPanel(const DockRect& rect, std::uint32_t activePanels) const;
     void drawRangeDopplerPanel(const DockRect& rect, std::uint32_t activePanels) const;
     void drawEwPanel(const DockRect& rect, std::uint32_t activePanels) const;
-    void drawWeaponPanel(const DockRect& rect, std::uint32_t activePanels) const;
     void drawAeroPanel(const DockRect& rect, std::uint32_t activePanels) const;
-    void drawCommsPanel(const DockRect& rect, std::uint32_t activePanels) const;
 
     void drawLiveRadarBody(const ipc::MissionRadar& radar) const;
     void drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& radar) const;
+    void drawMissileSeekerBody(const ipc::TacticalRadarVolumeWireV1* seeker) const;
     void drawStandbyRadarBody() const;
     void drawNativeRangeDoppler(const ipc::MissionRangeDoppler& map) const;
     void drawNativeRangeDopplerWire(const ipc::AvionicsRangeDopplerWireV1& map) const;
@@ -90,8 +92,6 @@ private:
 
     std::shared_ptr<ViewerControls> controls_;
     std::unique_ptr<ipc::MissionRecord> record_;
-    std::unique_ptr<ipc::FusionRecordV1> fusion_;
-    bool fusionValid_ = false;
     bool valid_ = false;
     bool mirrored_ = false;
     bool replayMode_ = false;
@@ -104,11 +104,11 @@ private:
     std::vector<ipc::TacticalRadarVolumeWireV1> focusedRadars_;
     std::vector<ipc::TacticalJammerLobeWireV1> ownJammers_; ///< ONLY j.slot == slot_ (own EA transmitter)
     std::vector<ipc::TacticalEsmRayWireV1> focusedEsm_;      ///< ONLY e.observerSlot == slot_ (own RWR/ESM receiver)
-    std::vector<ipc::TacticalWeaponCueWireV1> focusedWeapons_;
-    std::vector<ipc::TacticalLinkPulseWireV1> focusedLinks_;
     std::vector<ipc::TacticalPropulsionExtWireV1> focusedProp_;
     std::optional<ipc::AvionicsRadarContextWireV1> focusedRadarCtx_;
     std::optional<ipc::AvionicsRangeDopplerWireV1> focusedRdMap_;
+    std::shared_ptr<const ipc::WeaponDiagnosticFrameV1> weaponDiag_;
+    mutable bool seekerIronbow_ = false;
 
     int slot_ = -1;
     std::string name_;

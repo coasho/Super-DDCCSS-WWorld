@@ -82,6 +82,19 @@ ImU32 phosphorGreenHeat(int q) {
     return colour(static_cast<int>(255.0f * r), static_cast<int>(255.0f * g), static_cast<int>(255.0f * b), 255);
 }
 
+ImU32 seekerGreyHeat(float v01) noexcept {
+    const int g = static_cast<int>(std::clamp(v01, 0.0f, 1.0f) * 255.0f);
+    return colour(g, g, g, 255);
+}
+
+ImU32 seekerIronbowHeat(float v01) noexcept {
+    const float t = std::clamp(v01, 0.0f, 1.0f);
+    const float r = std::clamp(2.2f * t - 0.15f, 0.0f, 1.0f);
+    const float g = std::clamp(2.4f * t - 0.95f, 0.0f, 1.0f);
+    const float b = std::clamp(t < 0.45f ? (t * 1.9f) : (1.5f - t * 1.8f), 0.0f, 1.0f);
+    return colour(static_cast<int>(r * 255.0f), static_cast<int>(g * 255.0f), static_cast<int>(b * 255.0f), 255);
+}
+
 } // namespace
 
 bool MissionGui::supportsAirborneRadar(const std::string& aircraftType) noexcept {
@@ -112,12 +125,10 @@ bool MissionGui::supportsAirborneRadar(const std::string& aircraftType) noexcept
 }
 
 MissionGui::MissionGui(std::shared_ptr<ViewerControls> controls)
-    : controls_(std::move(controls)), record_(std::make_unique<ipc::MissionRecord>()),
-      fusion_(std::make_unique<ipc::FusionRecordV1>()) {}
+    : controls_(std::move(controls)), record_(std::make_unique<ipc::MissionRecord>()) {}
 
 void MissionGui::reset() {
     valid_ = false;
-    fusionValid_ = false;
     mirrored_ = false;
     replayMode_ = false;
     supportsRadar_ = false;
@@ -128,7 +139,7 @@ void MissionGui::reset() {
     type_.clear();
     simTime_ = 0.0;
     if (record_) record_ = std::make_unique<ipc::MissionRecord>();
-    if (fusion_) *fusion_ = ipc::FusionRecordV1{};
+    weaponDiag_.reset();
     cacheFocusedTactical(nullptr, -1);
     cacheFocusedAvionics(nullptr, -1);
 }
@@ -155,8 +166,6 @@ void MissionGui::cacheFocusedTactical(const ipc::TacticalOverlayFrameV1* tactica
     focusedRadars_.clear();
     ownJammers_.clear();
     focusedEsm_.clear();
-    focusedWeapons_.clear();
-    focusedLinks_.clear();
     focusedProp_.clear();
     if (!tactical || slot < 0) return;
 
@@ -170,17 +179,6 @@ void MissionGui::cacheFocusedTactical(const ipc::TacticalOverlayFrameV1* tactica
     // STRICTLY own-platform RWR/ESM receiver intercepts only
     for (const auto& e : tactical->esmRays) {
         if (static_cast<int>(e.observerSlot) == slot) focusedEsm_.push_back(e);
-    }
-    for (const auto& w : tactical->weapons) {
-        if (static_cast<int>(w.slot) == slot) focusedWeapons_.push_back(w);
-    }
-    for (const auto& l : tactical->links) {
-        const auto kind = static_cast<ipc::TacticalLinkKindV1>(l.kind);
-        // Only own outgoing links or modeled incoming Link16/C2 to own slot (avoid unverified cross-side replies)
-        const bool match = (static_cast<int>(l.fromSlot) == slot) ||
-                           ((kind == ipc::TacticalLinkKindV1::Link16Dms || kind == ipc::TacticalLinkKindV1::C2Consent) &&
-                            static_cast<int>(l.toSlot) == slot);
-        if (match) focusedLinks_.push_back(l);
     }
     for (const auto& p : tactical->propulsion) {
         if (static_cast<int>(p.slot) == slot) focusedProp_.push_back(p);
@@ -196,7 +194,6 @@ void MissionGui::update(const ipc::WorldMirror* mirror,
                         const std::string& type,
                         const ipc::AvionicsShowcaseFrameV1* avionics) {
     replayMode_ = false;
-    fusionValid_ = false;
     mirrored_ = mirror && mirror->valid();
     simTime_ = simTime;
     name_ = name;
@@ -217,7 +214,6 @@ void MissionGui::update(const ipc::WorldMirror* mirror,
         slot_ = slot;
     }
     if (mirror->mission(static_cast<std::uint32_t>(slot), *record_, valid_ ? record_->revision : ~0ull)) valid_ = true;
-    fusionValid_ = mirror->fusion(static_cast<std::uint32_t>(slot), *fusion_);
     cacheFocusedTactical(tactical, slot);
     cacheFocusedAvionics(avionics, slot);
     supportsRadar_ = (valid_ && record_->radarCount > 0) || !focusedRadars_.empty() || focusedRdMap_.has_value();
@@ -232,7 +228,6 @@ void MissionGui::updateReplay(const ipc::TacticalOverlayFrameV1* tactical,
                               const ipc::AvionicsShowcaseFrameV1* avionics) {
     mirrored_ = false;
     valid_ = false;
-    fusionValid_ = false;
     slot_ = slot;
     name_ = name;
     type_ = type;
@@ -264,7 +259,7 @@ void MissionGui::drawDismissButton(std::uint32_t panelBit, std::uint32_t activeP
     ImGui::PushStyleColor(ImGuiCol_Button, tint(0.14f, 0.19f, 0.27f, 0.70f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(0.42f, 0.16f, 0.18f, 0.90f));
     if (ImGui::SmallButton("隐藏")) {
-        controls_->customPanelMask.store(activePanels & ~panelBit, std::memory_order_relaxed);
+        controls_->customPanelMask.store(normalizePanelMask(activePanels & ~panelBit), std::memory_order_relaxed);
         controls_->workspacePreset.store(static_cast<int>(WorkspacePreset::Custom), std::memory_order_relaxed);
     }
     ImGui::PopStyleColor(2);
@@ -292,20 +287,24 @@ void MissionGui::record(vsg::CommandBuffer&) const {
                            record_->rangeDoppler.rows > 0 && record_->rangeDoppler.columns > 0;
     const bool hasStreamRd = focusedRdMap_.has_value() && focusedRdMap_->rows > 0 && focusedRdMap_->columns > 0;
     const bool hasNativeRd = hasLiveRd || hasStreamRd;
+    const bool hasSeekerDiag = weaponDiag_ &&
+                               ((weaponDiag_->thermal.stamp.status == ipc::WeaponDiagnosticStatusV1::Available &&
+                                 weaponDiag_->thermal.width > 0 && weaponDiag_->thermal.height > 0) ||
+                                (weaponDiag_->rf.stamp.status == ipc::WeaponDiagnosticStatusV1::Available &&
+                                 weaponDiag_->rf.rows > 0 && weaponDiag_->rf.columns > 0));
 
     struct DockSlot {
         std::uint32_t bit = 0u;
         float weight = 1.0f;
     };
     std::vector<DockSlot> docked;
-    docked.reserve(6);
+    docked.reserve(4);
 
-    // 1. Airborne Radar: normal toggleable plugin (capability-gated to radar aircraft; NEVER forced!)
-    if ((activePanels & kPanelRadar) != 0u && supportsRadar_) {
+    // 1. Airborne Radar / Focused Missile Seeker: capability-gated to radar aircraft or active seeker missiles
+    if ((activePanels & kPanelRadar) != 0u && (supportsRadar_ || hasSeekerDiag)) {
         docked.push_back({kPanelRadar, 1.20f});
     }
     // 2. Authentic Native Signal-Level Range-Doppler: strictly real MissionRangeDoppler / .m15 ONLY!
-    //    (Hidden automatically in preset modes when no signal-level matrix is present; never fabricated!)
     if ((activePanels & kPanelSignal) != 0u && supportsRadar_ &&
         (hasNativeRd || preset == WorkspacePreset::Custom)) {
         docked.push_back({kPanelSignal, hasNativeRd ? 1.15f : 0.45f});
@@ -316,17 +315,9 @@ void MissionGui::record(vsg::CommandBuffer&) const {
          preset == WorkspacePreset::Avionics || preset == WorkspacePreset::Emso || preset == WorkspacePreset::Custom)) {
         docked.push_back({kPanelEw, 1.05f});
     }
-    // 4. Own Fire-Control DLZ / LCOS / CCIP & Mounted Stores
-    if ((activePanels & kPanelWeapon) != 0u && (!focusedWeapons_.empty() || (valid_ && record_->storeCount > 0) || !supportsRadar_)) {
-        docked.push_back({kPanelWeapon, 0.90f});
-    }
-    // 5. Own 6-DOF Aerodynamics & Propulsion (up to 8 engines / rotor)
+    // 4. Cockpit Primary Flight Display (PFD) + 2-D FCS Surface Schematic + Multi-Engine / Rotor MFD
     if ((activePanels & kPanelAero) != 0u && hasOwnState_) {
-        docked.push_back({kPanelAero, 0.95f});
-    }
-    // 6. Own Link 16 / C2 / IFF / PNT & Native Multi-Sensor Fusion
-    if ((activePanels & kPanelComms) != 0u && (!focusedLinks_.empty() || fusionValid_ || mirrored_)) {
-        docked.push_back({kPanelComms, 0.90f});
+        docked.push_back({kPanelAero, 1.35f});
     }
 
     if (docked.empty()) {
@@ -353,8 +344,11 @@ void MissionGui::record(vsg::CommandBuffer&) const {
         float totalW = 0.0f;
         for (std::size_t i = 0; i < count; ++i) totalW += docked[beginIdx + i].weight;
         const float usableH = std::max(120.0f * k, availH - gap * static_cast<float>(count - 1u));
-        const bool isScope = (count == 1u) && (docked[beginIdx].bit == kPanelRadar || docked[beginIdx].bit == kPanelSignal);
-        const float maxSingleH = (count == 1u) ? std::min(usableH, (isScope ? 460.0f : 235.0f) * k * pScale) : usableH;
+        const bool isTallSingle = (count == 1u) &&
+                                  (docked[beginIdx].bit == kPanelRadar ||
+                                   docked[beginIdx].bit == kPanelSignal ||
+                                   docked[beginIdx].bit == kPanelAero);
+        const float maxSingleH = (count == 1u) ? std::min(usableH, (isTallSingle ? 470.0f : 320.0f) * k * pScale) : usableH;
         float curY = startY;
         for (std::size_t i = 0; i < count; ++i) {
             const float share = (count == 1u) ? maxSingleH : (usableH * (docked[beginIdx + i].weight / totalW));
@@ -364,9 +358,7 @@ void MissionGui::record(vsg::CommandBuffer&) const {
             case kPanelRadar:  drawRadarPanel(r, activePanels); break;
             case kPanelSignal: drawRangeDopplerPanel(r, activePanels); break;
             case kPanelEw:     drawEwPanel(r, activePanels); break;
-            case kPanelWeapon: drawWeaponPanel(r, activePanels); break;
             case kPanelAero:   drawAeroPanel(r, activePanels); break;
-            case kPanelComms:  drawCommsPanel(r, activePanels); break;
             default: break;
             }
         }
@@ -377,14 +369,15 @@ void MissionGui::record(vsg::CommandBuffer&) const {
 }
 
 // ============================================================================
-// Plugin 1: Airborne Radar B-Scope / PPI (Optional, Strictly Own-Radar Data)
+// Plugin 1: Airborne Radar B-Scope / PPI or Focused Missile Seeker Head
 // ============================================================================
 void MissionGui::drawRadarPanel(const DockRect& rect, std::uint32_t activePanels) const {
     ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h), ImGuiCond_Always);
-    const bool isSeekerScope = !(mirrored_ && valid_ && record_->radarCount > 0) &&
-                               !focusedRadars_.empty() &&
-                               (focusedRadars_[0].flags & ipc::kTactRadarSeeker) != 0u;
+    const bool hasLiveRadar = mirrored_ && valid_ && record_->radarCount > 0;
+    const bool isSeekerScope = !hasLiveRadar &&
+                               ((!focusedRadars_.empty() && (focusedRadars_[0].flags & ipc::kTactRadarSeeker) != 0u) ||
+                                (weaponDiag_ && !supportsAirborneRadar(type_)));
     char title[128];
     std::snprintf(title, sizeof title, "%s - %s###radar0",
                   isSeekerScope ? "导弹导引头" : "机载雷达",
@@ -395,8 +388,10 @@ void MissionGui::drawRadarPanel(const DockRect& rect, std::uint32_t activePanels
     }
     ImGui::SetWindowFontScale(rect.fontScale);
 
-    if (mirrored_ && valid_ && record_->radarCount > 0) {
+    if (hasLiveRadar) {
         drawLiveRadarBody(record_->radars[0]);
+    } else if (isSeekerScope) {
+        drawMissileSeekerBody(focusedRadars_.empty() ? nullptr : &focusedRadars_[0]);
     } else if (!focusedRadars_.empty()) {
         drawReplayRadarBody(focusedRadars_[0]);
     } else {
@@ -786,6 +781,198 @@ void MissionGui::drawStandbyRadarBody() const {
     const char* msg = "雷达静默 / 待机";
     const ImVec2 msz = ImGui::CalcTextSize(msg);
     dl->AddText(ImVec2(p0.x + (size.x - msz.x) * 0.5f, p0.y + (size.y - msz.y) * 0.5f), colour(124, 154, 168, 220), msg);
+}
+
+void MissionGui::drawMissileSeekerBody(const ipc::TacticalRadarVolumeWireV1* sk) const {
+    const float k = uiScale();
+    const bool hasThermalDiag = weaponDiag_ &&
+                                weaponDiag_->thermal.stamp.status == ipc::WeaponDiagnosticStatusV1::Available &&
+                                weaponDiag_->thermal.width > 0 && weaponDiag_->thermal.height > 0;
+    const bool hasRfDiag = weaponDiag_ &&
+                           weaponDiag_->rf.stamp.status == ipc::WeaponDiagnosticStatusV1::Available &&
+                           weaponDiag_->rf.rows > 0 && weaponDiag_->rf.columns > 0;
+
+    if (hasThermalDiag) {
+        const auto& t = weaponDiag_->thermal;
+        if (ImGui::SmallButton(seekerIronbow_ ? "铁红 IRON" : "白热 WHOT")) seekerIronbow_ = !seekerIronbow_;
+        ImGui::SameLine();
+        ImGui::TextColored(tint(0.35f, 0.94f, 0.56f), "原生焦平面 %u×%u · FOV ±%.1f°",
+                           t.width, t.height, t.horizontalHalfAngleRad / kDeg);
+
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const float footerH = 1.6f * ImGui::GetTextLineHeightWithSpacing();
+        const float side = std::max(84.0f * k, std::min(avail.x, avail.y - footerH));
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        ImGui::InvisibleButton("seeker_thermal_fpa", ImVec2(avail.x, side));
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 sq0(p0.x + (avail.x - side) * 0.5f, p0.y);
+        const ImVec2 sq1(sq0.x + side, sq0.y + side);
+
+        const std::uint32_t strideX = std::max(1u, t.width / 48u);
+        const std::uint32_t strideY = std::max(1u, t.height / 48u);
+        const std::uint32_t cellsX = std::max(1u, (t.width + strideX - 1u) / strideX);
+        const std::uint32_t cellsY = std::max(1u, (t.height + strideY - 1u) / strideY);
+        const std::size_t count = static_cast<std::size_t>(t.width) * t.height;
+        const auto limits = std::minmax_element(t.measuredElectrons, t.measuredElectrons + count);
+        const double low = (t.flags & ipc::WeaponDiagnosticNativeDisplayScaleV1) ? t.displayMinimumElectrons : *limits.first;
+        const double high = (t.flags & ipc::WeaponDiagnosticNativeDisplayScaleV1) ? t.displayMaximumElectrons : *limits.second;
+        const double span = std::max(1e-6, high - low);
+        const float cw = side / static_cast<float>(cellsX);
+        const float ch = side / static_cast<float>(cellsY);
+
+        for (std::uint32_t cy = 0; cy < cellsY; ++cy) {
+            for (std::uint32_t cx = 0; cx < cellsX; ++cx) {
+                double peak = low;
+                for (std::uint32_t dy = 0; dy < strideY && cy * strideY + dy < t.height; ++dy) {
+                    for (std::uint32_t dx = 0; dx < strideX && cx * strideX + dx < t.width; ++dx) {
+                        const auto idx = static_cast<std::size_t>(cy * strideY + dy) * t.width + (cx * strideX + dx);
+                        peak = std::max(peak, static_cast<double>(t.measuredElectrons[idx]));
+                    }
+                }
+                const float v = static_cast<float>(std::clamp((peak - low) / span, 0.0, 1.0));
+                const float x = sq0.x + static_cast<float>(cx) * cw;
+                const float y = sq0.y + static_cast<float>(cy) * ch;
+                dl->AddRectFilled(ImVec2(x, y), ImVec2(x + cw + 0.5f, y + ch + 0.5f),
+                                  seekerIronbow_ ? seekerIronbowHeat(v) : seekerGreyHeat(v));
+            }
+        }
+        if ((t.flags & ipc::WeaponDiagnosticCentroidV1) != 0u) {
+            const float x = sq0.x + static_cast<float>((t.centroidColumn + 0.5) / static_cast<double>(t.width)) * side;
+            const float y = sq0.y + static_cast<float>((t.centroidRow + 0.5) / static_cast<double>(t.height)) * side;
+            const float g = 8.0f * k;
+            dl->AddRect(ImVec2(x - g, y - g), ImVec2(x + g, y + g), colour(52, 255, 212, 255), 0.0f, 0, 1.8f * k);
+            dl->AddLine(ImVec2(x - g * 1.5f, y), ImVec2(x + g * 1.5f, y), colour(52, 255, 212, 220), 1.2f * k);
+            dl->AddLine(ImVec2(x, y - g * 1.5f), ImVec2(x, y + g * 1.5f), colour(52, 255, 212, 220), 1.2f * k);
+        }
+        dl->AddRect(sq0, sq1, colour(92, 168, 146, 220), 3.0f * k, 0, 1.4f);
+        ImGui::TextDisabled("质心 SNR %.1f · 选中团块 #%u", t.centroidSnrAmplitude, static_cast<unsigned>(t.selectedBlob));
+        return;
+    }
+
+    if (hasRfDiag) {
+        const auto& rf = weaponDiag_->rf;
+        ImGui::TextColored(tint(0.35f, 0.94f, 0.56f), "RF 导引头 %.2f GHz · CFAR 峰值 %u",
+                           rf.frequencyHz * 1e-9, static_cast<unsigned>(rf.peakCount));
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const float h = std::max(84.0f * k, avail.y - 1.6f * ImGui::GetTextLineHeightWithSpacing());
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        const ImVec2 sz(avail.x, h);
+        ImGui::InvisibleButton("seeker_rf_rd", sz);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 p1(p0.x + sz.x, p0.y + sz.y);
+        dl->AddRectFilled(p0, p1, colour(0, 0, 0, 255));
+        const std::uint32_t sR = std::max(1u, rf.rows / 32u);
+        const std::uint32_t sC = std::max(1u, rf.columns / 32u);
+        const std::uint32_t cR = std::max(1u, (rf.rows + sR - 1u) / sR);
+        const std::uint32_t cC = std::max(1u, (rf.columns + sC - 1u) / sC);
+        const float cw = sz.x / static_cast<float>(cC);
+        const float ch = sz.y / static_cast<float>(cR);
+        for (std::uint32_t r = 0; r < cR; ++r) {
+            for (std::uint32_t c = 0; c < cC; ++c) {
+                const auto srcR = std::min(rf.rows - 1u, r * sR);
+                const auto srcC = std::min(rf.columns - 1u, c * sC);
+                const double pwr = rf.powerNoiseRelative[static_cast<std::size_t>(srcR) * rf.columns + srcC];
+                const float lvl = static_cast<float>(std::clamp(10.0 * std::log10(std::max(pwr, 1e-30)) / 40.0, 0.0, 1.0));
+                if (lvl < 0.08f) continue;
+                const float x = p0.x + static_cast<float>(c) * cw;
+                const float y = p1.y - static_cast<float>(r + 1u) * ch;
+                dl->AddRectFilled(ImVec2(x, y), ImVec2(x + cw, y + ch), seekerIronbowHeat(lvl));
+            }
+        }
+        dl->AddRect(p0, p1, colour(74, 118, 128, 200), 3.0f * k);
+        ImGui::TextDisabled("PRF %.1f kHz · CFAR 截获 %u", rf.prfHz * 1e-3, static_cast<unsigned>(rf.peakCount));
+        return;
+    }
+
+    if (!sk) {
+        drawStandbyRadarBody();
+        return;
+    }
+
+    // Native gimbal Az/El seeker boresight display directly from TacticalRadarVolumeWireV1 (kTactRadarSeeker)
+    const bool isIr = (sk->mode == 3u || sk->mode == 4u);
+    const bool stt = (sk->flags & ipc::kTactRadarSttLock) != 0u;
+    const bool hasTgt = (sk->flags & ipc::kTactRadarHasTarget) != 0u;
+    const char* code = (sk->mode == 1u) ? "ARH" : (sk->mode == 2u) ? "SARH" : (sk->mode == 4u) ? "IIR" : "IR";
+    const char* kind = (sk->mode == 1u) ? "主动雷达导引头"
+                     : (sk->mode == 2u) ? "半主动雷达导引头"
+                     : (sk->mode == 4u) ? "红外成像导引头"
+                                        : "红外导引头";
+    const char* phase = (sk->payloadIndex == 1u) ? "中段制导"
+                      : (sk->payloadIndex == 2u) ? "搜索截获"
+                      : (sk->payloadIndex == 3u) ? "末段锁定"
+                      : (sk->payloadIndex == 4u) ? "目标丢失"
+                                                 : (stt ? "末段锁定" : "导引中");
+    ImGui::TextColored(isIr ? tint(1.0f, 0.72f, 0.28f) : tint(0.36f, 0.94f, 0.62f), "%s", code);
+    ImGui::SameLine();
+    ImGui::Text("%s", kind);
+    ImGui::SameLine();
+    ImGui::TextColored(stt ? warningText() : cautionText(), "[%s]", phase);
+    ImGui::TextDisabled("框架极限 ±%.0f° · 瞬时视场 ±%.1f° · Ma %.2f",
+                        static_cast<double>(sk->azimuthHalfWidthRad) / kDeg,
+                        static_cast<double>(sk->elevationHalfWidthRad) / kDeg,
+                        hasOwnState_ ? ownState_.mach : 0.0);
+
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float h = std::max(90.0f * k, avail.y - 1.6f * ImGui::GetTextLineHeightWithSpacing());
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 sz(avail.x, h);
+    ImGui::InvisibleButton("seeker_gimbal_scope", sz);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 p1(p0.x + sz.x, p0.y + sz.y);
+    const ImVec2 ctr(p0.x + sz.x * 0.5f, p0.y + sz.y * 0.5f);
+    const float rad = std::min(sz.x, sz.y) * 0.44f;
+
+    dl->AddRectFilled(p0, p1, isIr ? colour(15, 11, 8, 252) : colour(5, 14, 19, 252), 4.0f * k);
+    const ImU32 ringCol = isIr ? colour(255, 178, 66, 210) : colour(72, 232, 166, 210);
+    const ImU32 gridCol = (ringCol & 0x00FFFFFFu) | 0x55000000u;
+    dl->AddCircle(ctr, rad, ringCol, 56, 1.5f * k);
+    dl->AddCircle(ctr, rad * 0.55f, gridCol, 40, 1.0f);
+    dl->AddCircle(ctr, rad * 0.22f, gridCol, 32, 1.0f);
+    dl->AddLine(ImVec2(ctr.x - rad, ctr.y), ImVec2(ctr.x + rad, ctr.y), gridCol, 1.0f);
+    dl->AddLine(ImVec2(ctr.x, ctr.y - rad), ImVec2(ctr.x, ctr.y + rad), gridCol, 1.0f);
+    // Missile body boresight cross
+    const float bc = 5.0f * k;
+    dl->AddLine(ImVec2(ctr.x - bc, ctr.y), ImVec2(ctr.x + bc, ctr.y), colour(220, 236, 246, 210), 1.3f * k);
+    dl->AddLine(ImVec2(ctr.x, ctr.y - bc), ImVec2(ctr.x, ctr.y + bc), colour(220, 236, 246, 210), 1.3f * k);
+
+    const double maxGim = std::max(0.20, static_cast<double>(sk->azimuthHalfWidthRad));
+    const float gx = ctr.x + static_cast<float>(std::clamp(static_cast<double>(sk->beamAzimuthRad) / maxGim, -0.92, 0.92)) * rad;
+    const float gy = ctr.y - static_cast<float>(std::clamp(static_cast<double>(sk->beamElevationRad) / maxGim, -0.92, 0.92)) * rad;
+
+    // Seeker instantaneous FOV circle + lock gate
+    const float fovR = std::clamp(static_cast<float>(static_cast<double>(sk->elevationHalfWidthRad) / maxGim) * rad, 8.0f * k, rad * 0.42f);
+    dl->AddCircle(ImVec2(gx, gy), fovR, stt ? colour(255, 88, 74, 240) : ringCol, 32, 1.6f * k);
+    const float box = 7.5f * k;
+    dl->AddRect(ImVec2(gx - box, gy - box), ImVec2(gx + box, gy + box),
+                stt ? colour(255, 88, 74, 255) : ringCol, 0.0f, 0, 1.8f * k);
+    dl->AddLine(ctr, ImVec2(gx, gy), (ringCol & 0x00FFFFFFu) | 0x80000000u, 1.1f * k);
+
+    if (hasTgt && hasOwnState_) {
+        double tAz = 0.0, tEl = 0.0, distM = 0.0;
+        bodyAzEl(ownState_, sk->targetEcef, tAz, tEl, distM);
+        if (std::isfinite(tAz) && std::isfinite(tEl)) {
+            const float tx = ctr.x + static_cast<float>(std::clamp(tAz / maxGim, -0.92, 0.92)) * rad;
+            const float ty = ctr.y - static_cast<float>(std::clamp(tEl / maxGim, -0.92, 0.92)) * rad;
+            const float d = 5.5f * k;
+            const ImVec2 dia[4] = {{tx, ty - d}, {tx + d, ty}, {tx, ty + d}, {tx - d, ty}};
+            dl->AddPolyline(dia, 4, colour(255, 224, 86, 255), ImDrawFlags_Closed, 1.8f * k);
+        }
+    }
+    dl->AddRect(p0, p1, colour(72, 112, 126, 175), 4.0f * k);
+
+    if (sk->targetRangeM > 1.0f) {
+        ImGui::TextDisabled("框架角 %+.1f°/%+.1f° · 斜距 %.1f km · 过载 %.1fG",
+                            static_cast<double>(sk->beamAzimuthRad) / kDeg,
+                            static_cast<double>(sk->beamElevationRad) / kDeg,
+                            static_cast<double>(sk->targetRangeM) * 1e-3,
+                            hasOwnState_ ? ownState_.loadFactor : 0.0);
+    } else {
+        ImGui::TextDisabled("框架角 %+.1f°/%+.1f° · 被动测角 · 过载 %.1fG",
+                            static_cast<double>(sk->beamAzimuthRad) / kDeg,
+                            static_cast<double>(sk->beamElevationRad) / kDeg,
+                            hasOwnState_ ? ownState_.loadFactor : 0.0);
+    }
 }
 
 // ============================================================================
@@ -1188,87 +1375,14 @@ void MissionGui::drawEwPanel(const DockRect& rect, std::uint32_t activePanels) c
 }
 
 // ============================================================================
-// Plugin 4: Own Fire-Control 5-D Weapon DLZ / LCOS / CCIP & Mounted Stores
-// ============================================================================
-void MissionGui::drawWeaponPanel(const DockRect& rect, std::uint32_t activePanels) const {
-    const float k = uiScale() * rect.fontScale;
-    ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h), ImGuiCond_Always);
-    if (!beginMandatoryPanel("武器包线与挂载###weapon_panel", ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
-        ImGui::End();
-        return;
-    }
-    ImGui::SetWindowFontScale(rect.fontScale);
-
-    if (!focusedWeapons_.empty()) {
-        const auto& w = focusedWeapons_[0];
-        if ((w.flags & ipc::kTactWeaponHasDlz) != 0u && w.rMaxM > 100.0f) {
-            const bool inNez = (w.flags & ipc::kTactWeaponInNez) != 0u;
-            ImGui::Text("%s", w.storeName[0] ? w.storeName : "空空导弹");
-            ImGui::SameLine();
-            ImGui::TextColored(inNez ? tint(0.32f, 0.94f, 0.56f) : cautionText(),
-                               inNez ? "[不可逃逸区 · 可发射]" : "[射程包线解算中]");
-
-            const float barW = ImGui::GetContentRegionAvail().x;
-            const float barH = 20.0f * k;
-            const ImVec2 p0 = ImGui::GetCursorScreenPos();
-            ImGui::InvisibleButton("dlz_bar", ImVec2(barW, barH));
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            const double span = std::max({static_cast<double>(w.rAeroM), static_cast<double>(w.rMaxM), 1000.0});
-            auto xOf = [&](double m) { return p0.x + static_cast<float>(std::clamp(m / span, 0.0, 1.0)) * barW; };
-            dl->AddRectFilled(p0, ImVec2(p0.x + barW, p0.y + barH), colour(16, 24, 36, 240), 3.0f * k);
-            dl->AddRectFilled(p0, ImVec2(xOf(w.rMinM), p0.y + barH), colour(224, 58, 62, 195), 3.0f * k);
-            dl->AddRectFilled(ImVec2(xOf(w.rMinM), p0.y), ImVec2(xOf(w.rNeM), p0.y + barH), colour(36, 208, 118, 210));
-            dl->AddRectFilled(ImVec2(xOf(w.rNeM), p0.y), ImVec2(xOf(w.rMaxM), p0.y + barH), colour(232, 176, 46, 170));
-            if (!focusedRadars_.empty() && (focusedRadars_[0].flags & ipc::kTactRadarHasTarget) != 0u) {
-                const float tx = xOf(focusedRadars_[0].targetRangeM);
-                dl->AddLine(ImVec2(tx, p0.y - 2.0f), ImVec2(tx, p0.y + barH + 2.0f), colour(255, 255, 255, 255), 2.0f * k);
-            }
-            dl->AddRect(p0, ImVec2(p0.x + barW, p0.y + barH), colour(82, 112, 146, 150), 3.0f * k);
-
-            ImGui::TextDisabled("Rmin %.1f · NEZ %.1f · Rmax %.1f · Raero %.1f km",
-                                static_cast<double>(w.rMinM) * 1e-3, static_cast<double>(w.rNeM) * 1e-3,
-                                static_cast<double>(w.rMaxM) * 1e-3, static_cast<double>(w.rAeroM) * 1e-3);
-        }
-        if ((w.flags & ipc::kTactWeaponHasLcos) != 0u) {
-            ImGui::Text("机炮 LCOS: 初速 %.0f m/s · 阻力系数 %.4f",
-                        static_cast<double>(w.gunMuzzleSpeedMs), static_cast<double>(w.gunDragK));
-        }
-        if ((w.flags & ipc::kTactWeaponHasCcip) != 0u) {
-            ImGui::Text("炸弹 CCIP 落点预测: 已激活");
-        }
-    } else if (!supportsRadar_ && hasOwnState_) {
-        ImGui::TextColored(cautionText(), "在飞弹药 / 非火控载具: %s", name_.c_str());
-        ImGui::Text("速度 %.0f m/s (Ma %.2f) · 过载 %.1f G", ownState_.airspeedTrueMs, ownState_.mach, ownState_.loadFactor);
-    } else {
-        ImGui::TextDisabled("当前无激活武器火控解算");
-    }
-
-    if (mirrored_ && valid_ && record_->storeCount > 0) {
-        ImGui::Separator();
-        ImGui::TextDisabled("本机外挂 (%u 挂点):", static_cast<unsigned>(record_->storeCount));
-        for (std::uint32_t i = 0; i < record_->storeCount && i < ipc::kMissionStores; ++i) {
-            const auto& s = record_->stores[i];
-            const bool gone = (s.status == 4 || s.status == 5 || s.status == 7);
-            if (i > 0) ImGui::SameLine(0.0f, 10.0f * k);
-            if (ImGui::GetContentRegionAvail().x < 92.0f * k) ImGui::NewLine();
-            if (gone) ImGui::TextDisabled("%u %s", static_cast<unsigned>(s.station), s.mnemonic);
-            else ImGui::TextColored(s.status == 2 ? tint(0.35f, 0.94f, 0.54f) : tint(0.86f, 0.90f, 0.96f),
-                                    "%u %s", static_cast<unsigned>(s.station), s.mnemonic);
-        }
-    }
-    drawDismissButton(kPanelWeapon, activePanels);
-    ImGui::End();
-}
-
-// ============================================================================
-// Plugin 5: Own 6-DOF Aerodynamics, Flight Controls & up to 8-Engine / Rotor
+// Plugin 4: Cockpit Primary Flight Display (PFD) + Live 2-D FCS Schematic
+//           + Multi-Engine (1..8) / Rotor Propulsion Instrument MFD
 // ============================================================================
 void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels) const {
     const float k = uiScale() * rect.fontScale;
     ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h), ImGuiCond_Always);
-    if (!beginMandatoryPanel("气动舵面与推进###aero_panel", ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+    if (!beginMandatoryPanel("飞行仪表与飞控推进###aero_panel", ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
         ImGui::End();
         return;
     }
@@ -1281,129 +1395,348 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
         return;
     }
     const auto& s = ownState_;
-    ImGui::Text("Ma %.2f · 表速 %.0f m/s · 过载 %.2f G", s.mach, s.airspeedCalibratedMs, s.loadFactor);
-    ImGui::TextDisabled("迎角 %+.1f° · 侧滑 %+.1f° · 角速率 %+.0f/%+.0f/%+.0f °/s",
-                        units::radiansToDegrees(s.alphaRad), units::radiansToDegrees(s.betaRad),
+    const double rollRad = s.eulerRad[0];
+    const double pitchRad = s.eulerRad[1];
+    const double hdgDeg = std::fmod(units::radiansToDegrees(s.eulerRad[2]) + 360.0, 360.0);
+    const double alphaDeg = units::radiansToDegrees(s.alphaRad);
+    const double betaDeg = units::radiansToDegrees(s.betaRad);
+    const double vsiMs = -s.velocityNedMs[2];
+
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float footerH = 1.6f * ImGui::GetTextLineHeightWithSpacing();
+    const float bodyH = std::max(150.0f * k, avail.y - footerH);
+    const float pfdH = std::max(92.0f * k, bodyH * 0.53f);
+    const float lowerH = std::max(54.0f * k, bodyH - pfdH - 6.0f * k);
+
+    // ------------------------------------------------------------------------
+    // 1. Primary Flight Display (Artificial Horizon + Pitch Ladder + Bank Arc + Airdata)
+    // ------------------------------------------------------------------------
+    {
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        const ImVec2 sz(avail.x, pfdH);
+        ImGui::InvisibleButton("pfd_horizon", sz);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 p1(p0.x + sz.x, p0.y + sz.y);
+
+        const float tapeW = std::clamp(sz.x * 0.19f, 52.0f * k, 72.0f * k);
+        const ImVec2 h0(p0.x + tapeW, p0.y);
+        const ImVec2 h1(p1.x - tapeW, p1.y);
+        const ImVec2 ctr((h0.x + h1.x) * 0.5f, (h0.y + h1.y) * 0.54f);
+        const float adiW = std::max(40.0f * k, h1.x - h0.x);
+        const float adiH = std::max(40.0f * k, h1.y - h0.y);
+
+        // Background frame
+        dl->AddRectFilled(p0, p1, colour(7, 12, 18, 250), 4.0f * k);
+
+        // Clipped rotating attitude horizon
+        dl->PushClipRect(h0, h1, true);
+        const float cr = static_cast<float>(std::cos(rollRad));
+        const float sr = static_cast<float>(std::sin(rollRad));
+        // Screen horizon right vector (+cos, -sin) and sky-up vector (-sin, -cos)
+        const ImVec2 hVec(cr, -sr);
+        const ImVec2 uVec(-sr, -cr);
+        const float pxPerDeg = adiH / 54.0f;
+        const float pitchDeg = static_cast<float>(std::clamp(units::radiansToDegrees(pitchRad), -85.0, 85.0));
+        const ImVec2 hc(ctr.x - uVec.x * pitchDeg * pxPerDeg, ctr.y - uVec.y * pitchDeg * pxPerDeg);
+        const float span = std::hypot(adiW, adiH) * 1.5f;
+
+        const ImVec2 skyQ[4] = {
+            {hc.x - hVec.x * span + uVec.x * span, hc.y - hVec.y * span + uVec.y * span},
+            {hc.x + hVec.x * span + uVec.x * span, hc.y + hVec.y * span + uVec.y * span},
+            {hc.x + hVec.x * span,                 hc.y + hVec.y * span},
+            {hc.x - hVec.x * span,                 hc.y - hVec.y * span},
+        };
+        const ImVec2 gndQ[4] = {
+            {hc.x - hVec.x * span,                 hc.y - hVec.y * span},
+            {hc.x + hVec.x * span,                 hc.y + hVec.y * span},
+            {hc.x + hVec.x * span - uVec.x * span, hc.y + hVec.y * span - uVec.y * span},
+            {hc.x - hVec.x * span - uVec.x * span, hc.y - hVec.y * span - uVec.y * span},
+        };
+        dl->AddConvexPolyFilled(skyQ, 4, colour(28, 78, 128, 235));
+        dl->AddConvexPolyFilled(gndQ, 4, colour(86, 56, 34, 235));
+        dl->AddLine(ImVec2(hc.x - hVec.x * span, hc.y - hVec.y * span),
+                    ImVec2(hc.x + hVec.x * span, hc.y + hVec.y * span),
+                    colour(236, 246, 255, 240), 1.5f * k);
+
+        // Pitch ladder (-30..+30 deg in 10 deg steps)
+        const ImU32 ladCol = colour(224, 244, 255, 215);
+        for (int deg = -30; deg <= 30; deg += 10) {
+            if (deg == 0) continue;
+            const float off = static_cast<float>(deg) * pxPerDeg;
+            const ImVec2 pc(hc.x + uVec.x * off, hc.y + uVec.y * off);
+            const float halfL = (std::abs(deg) % 20 == 0 ? 22.0f : 14.0f) * k;
+            const float gapL = 5.5f * k;
+            const float tickDir = (deg > 0) ? -3.5f * k : 3.5f * k;
+            const ImVec2 lOut(pc.x - hVec.x * halfL, pc.y - hVec.y * halfL);
+            const ImVec2 lIn(pc.x - hVec.x * gapL, pc.y - hVec.y * gapL);
+            const ImVec2 rIn(pc.x + hVec.x * gapL, pc.y + hVec.y * gapL);
+            const ImVec2 rOut(pc.x + hVec.x * halfL, pc.y + hVec.y * halfL);
+            dl->AddLine(lOut, lIn, ladCol, 1.2f * k);
+            dl->AddLine(rIn, rOut, ladCol, 1.2f * k);
+            dl->AddLine(lOut, ImVec2(lOut.x + uVec.x * tickDir, lOut.y + uVec.y * tickDir), ladCol, 1.2f * k);
+            dl->AddLine(rOut, ImVec2(rOut.x + uVec.x * tickDir, rOut.y + uVec.y * tickDir), ladCol, 1.2f * k);
+        }
+
+        // Top bank scale arc & roll triangle pointer
+        const float bankR = std::min(adiW * 0.44f, adiH * 0.44f);
+        const ImU32 bankCol = colour(216, 236, 248, 200);
+        for (int bdeg : {-60, -45, -30, -15, 0, 15, 30, 45, 60}) {
+            const float br = static_cast<float>(bdeg * kDeg);
+            const float sn = std::sin(br), cs = std::cos(br);
+            const float rIn = (bdeg == 0 || std::abs(bdeg) == 30 || std::abs(bdeg) == 60) ? (bankR - 5.5f * k) : (bankR - 3.5f * k);
+            dl->AddLine(ImVec2(ctr.x + sn * rIn, ctr.y - cs * rIn),
+                        ImVec2(ctr.x + sn * bankR, ctr.y - cs * bankR), bankCol, 1.1f * k);
+        }
+        const float clampRoll = static_cast<float>(std::clamp(rollRad, -65.0 * kDeg, 65.0 * kDeg));
+        const float rSn = std::sin(-clampRoll), rCs = std::cos(-clampRoll);
+        const ImVec2 tip(ctr.x + rSn * (bankR - 5.0f * k), ctr.y - rCs * (bankR - 5.0f * k));
+        const ImVec2 bL(tip.x - rSn * 6.0f * k - rCs * 4.0f * k, tip.y + rCs * 6.0f * k - rSn * 4.0f * k);
+        const ImVec2 bR(tip.x - rSn * 6.0f * k + rCs * 4.0f * k, tip.y + rCs * 6.0f * k + rSn * 4.0f * k);
+        dl->AddTriangleFilled(tip, bL, bR, colour(255, 214, 68, 250));
+
+        // Fixed center aircraft waterline (-v-) & slip/skid indicator
+        const ImU32 wlCol = colour(255, 224, 72, 255);
+        dl->AddLine(ImVec2(ctr.x - 20.0f * k, ctr.y), ImVec2(ctr.x - 6.0f * k, ctr.y), wlCol, 2.0f * k);
+        dl->AddLine(ImVec2(ctr.x - 6.0f * k, ctr.y), ImVec2(ctr.x - 6.0f * k, ctr.y + 4.5f * k), wlCol, 2.0f * k);
+        dl->AddLine(ImVec2(ctr.x + 20.0f * k, ctr.y), ImVec2(ctr.x + 6.0f * k, ctr.y), wlCol, 2.0f * k);
+        dl->AddLine(ImVec2(ctr.x + 6.0f * k, ctr.y), ImVec2(ctr.x + 6.0f * k, ctr.y + 4.5f * k), wlCol, 2.0f * k);
+        dl->AddCircleFilled(ctr, 2.2f * k, wlCol);
+
+        // Bottom slip/skid ball
+        const float slipW = 24.0f * k;
+        const float slipY = h1.y - 8.0f * k;
+        dl->AddLine(ImVec2(ctr.x - slipW, slipY), ImVec2(ctr.x + slipW, slipY), colour(190, 212, 228, 160), 1.0f);
+        const float slipOff = static_cast<float>(std::clamp(betaDeg / 15.0, -1.0, 1.0)) * (slipW - 3.0f * k);
+        dl->AddCircleFilled(ImVec2(ctr.x + slipOff, slipY), 3.0f * k, colour(242, 248, 255, 240));
+
+        // Heading pill top-center
+        char hdgTxt[24];
+        std::snprintf(hdgTxt, sizeof hdgTxt, "HDG %03.0f°", hdgDeg);
+        const ImVec2 hsz = ImGui::CalcTextSize(hdgTxt);
+        dl->AddRectFilled(ImVec2(ctr.x - hsz.x * 0.5f - 4.0f * k, h0.y + 2.0f * k),
+                          ImVec2(ctr.x + hsz.x * 0.5f + 4.0f * k, h0.y + hsz.y + 4.0f * k),
+                          colour(6, 12, 18, 215), 2.0f * k);
+        dl->AddText(ImVec2(ctr.x - hsz.x * 0.5f, h0.y + 3.0f * k), colour(136, 236, 198, 255), hdgTxt);
+        dl->PopClipRect();
+
+        // Left Airspeed / Mach / AoA / G tape column
+        dl->AddLine(ImVec2(h0.x, p0.y), ImVec2(h0.x, p1.y), colour(52, 86, 114, 165), 1.0f);
+        char buf[32];
+        const float lineH = ImGui::GetTextLineHeight();
+        dl->AddText(ImVec2(p0.x + 4.0f * k, p0.y + 4.0f * k), colour(136, 174, 204, 220), "CAS");
+        std::snprintf(buf, sizeof buf, "%.0f", s.airspeedCalibratedMs);
+        dl->AddText(ImVec2(p0.x + 4.0f * k, p0.y + 4.0f * k + lineH), colour(235, 246, 255, 255), buf);
+        std::snprintf(buf, sizeof buf, "M%.2f", s.mach);
+        dl->AddText(ImVec2(p0.x + 4.0f * k, ctr.y - lineH * 0.4f), colour(104, 232, 186, 250), buf);
+        std::snprintf(buf, sizeof buf, "α%+.1f°", alphaDeg);
+        dl->AddText(ImVec2(p0.x + 4.0f * k, p1.y - 2.15f * lineH),
+                    std::abs(alphaDeg) > 18.0 ? colour(255, 194, 62, 255) : colour(188, 214, 236, 235), buf);
+        std::snprintf(buf, sizeof buf, "%.1fG", s.loadFactor);
+        dl->AddText(ImVec2(p0.x + 4.0f * k, p1.y - 1.15f * lineH),
+                    std::abs(s.loadFactor) > 6.5 ? colour(255, 92, 82, 255) : colour(232, 242, 252, 245), buf);
+
+        // Right Altitude / AGL / VSI tape column
+        dl->AddLine(ImVec2(h1.x, p0.y), ImVec2(h1.x, p1.y), colour(52, 86, 114, 165), 1.0f);
+        const float rx = h1.x + 4.0f * k;
+        dl->AddText(ImVec2(rx, p0.y + 4.0f * k), colour(136, 174, 204, 220), "MSL");
+        std::snprintf(buf, sizeof buf, "%.0fm", s.altitudeMslM);
+        dl->AddText(ImVec2(rx, p0.y + 4.0f * k + lineH), colour(235, 246, 255, 255), buf);
+        std::snprintf(buf, sizeof buf, "%+.0f", vsiMs);
+        dl->AddText(ImVec2(rx, ctr.y - lineH * 0.4f),
+                    vsiMs < -25.0 ? colour(255, 112, 88, 250) : colour(114, 220, 255, 245), buf);
+        dl->AddText(ImVec2(rx, p1.y - 2.15f * lineH), colour(136, 174, 204, 210), "AGL");
+        std::snprintf(buf, sizeof buf, "%.0fm", std::max(0.0, s.altitudeAglM));
+        dl->AddText(ImVec2(rx, p1.y - 1.15f * lineH),
+                    s.altitudeAglM < 150.0 ? colour(255, 198, 66, 255) : colour(198, 220, 238, 235), buf);
+
+        dl->AddRect(p0, p1, colour(58, 102, 138, 180), 4.0f * k);
+    }
+
+    ImGui::Dummy(ImVec2(0.0f, 3.0f * k));
+
+    // ------------------------------------------------------------------------
+    // 2. Lower Split: Live 2-D Airframe FCS Schematic (left) + Per-Engine / Rotor Gauges (right)
+    // ------------------------------------------------------------------------
+    {
+        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+        const ImVec2 sz(avail.x, lowerH);
+        ImGui::InvisibleButton("fcs_eng_deck", sz);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float splitGap = 6.0f * k;
+        const float fcsW = sz.x * 0.48f;
+        const ImVec2 f0 = p0;
+        const ImVec2 f1(p0.x + fcsW, p0.y + sz.y);
+        const ImVec2 e0(f1.x + splitGap, p0.y);
+        const ImVec2 e1(p0.x + sz.x, p0.y + sz.y);
+
+        // --- 2A. Live 2-D Airframe Control Surface Schematic ---
+        dl->AddRectFilled(f0, f1, colour(7, 13, 21, 248), 4.0f * k);
+        dl->AddRect(f0, f1, colour(54, 96, 128, 165), 4.0f * k);
+        const ImVec2 fc((f0.x + f1.x) * 0.5f, (f0.y + f1.y) * 0.52f);
+        const float sc = std::min((f1.x - f0.x) * 0.42f, (f1.y - f0.y) * 0.40f);
+        const ImU32 frameCol = colour(104, 152, 188, 210);
+        // Symmetric fighter planform outline
+        const ImVec2 plan[13] = {
+            {fc.x,              fc.y - sc * 1.02f}, // nose
+            {fc.x + sc * 0.16f, fc.y - sc * 0.34f}, // fuselage right fwd
+            {fc.x + sc * 0.96f, fc.y + sc * 0.14f}, // wingtip right
+            {fc.x + sc * 0.96f, fc.y + sc * 0.30f}, // wingtip TE right
+            {fc.x + sc * 0.22f, fc.y + sc * 0.34f}, // wing root right
+            {fc.x + sc * 0.54f, fc.y + sc * 0.72f}, // htail right
+            {fc.x + sc * 0.18f, fc.y + sc * 0.86f}, // nozzle right
+            {fc.x - sc * 0.18f, fc.y + sc * 0.86f}, // nozzle left
+            {fc.x - sc * 0.54f, fc.y + sc * 0.72f}, // htail left
+            {fc.x - sc * 0.22f, fc.y + sc * 0.34f}, // wing root left
+            {fc.x - sc * 0.96f, fc.y + sc * 0.30f}, // wingtip TE left
+            {fc.x - sc * 0.96f, fc.y + sc * 0.14f}, // wingtip left
+            {fc.x - sc * 0.16f, fc.y - sc * 0.34f}, // fuselage left fwd
+        };
+        dl->AddPolyline(plan, 13, frameCol, ImDrawFlags_Closed, 1.3f * k);
+
+        auto drawDeflectBar = [&](ImVec2 anchor, float width, float norm, ImU32 posCol, ImU32 negCol) {
+            const float hBar = std::clamp(norm, -1.0f, 1.0f) * (sc * 0.32f);
+            const ImU32 col = (norm >= 0.0f) ? posCol : negCol;
+            const float yA = anchor.y;
+            const float yB = anchor.y + hBar;
+            dl->AddRectFilled(ImVec2(anchor.x - width * 0.5f, std::min(yA, yB)),
+                              ImVec2(anchor.x + width * 0.5f, std::max(yA, yB) + (std::abs(hBar) < 1.5f ? 1.5f : 0.0f)),
+                              col, 1.5f * k);
+        };
+        const float ailNorm = static_cast<float>(std::clamp(units::radiansToDegrees(s.aileronRad) / 25.0, -1.0, 1.0));
+        const float elvNorm = static_cast<float>(std::clamp(units::radiansToDegrees(s.elevatorRad) / 25.0, -1.0, 1.0));
+        const float rudNorm = static_cast<float>(std::clamp(units::radiansToDegrees(s.rudderRad) / 30.0, -1.0, 1.0));
+        const float flpNorm = static_cast<float>(std::clamp(units::radiansToDegrees(s.flapsRad) / 35.0, 0.0, 1.0));
+
+        // Left & Right Ailerons (antisymmetric)
+        drawDeflectBar(ImVec2(fc.x - sc * 0.68f, fc.y + sc * 0.28f), sc * 0.34f, -ailNorm, colour(64, 218, 255, 240), colour(255, 178, 56, 240));
+        drawDeflectBar(ImVec2(fc.x + sc * 0.68f, fc.y + sc * 0.28f), sc * 0.34f, +ailNorm, colour(64, 218, 255, 240), colour(255, 178, 56, 240));
+        // Flaps (inboard wing trailing edge)
+        if (flpNorm > 0.02f) {
+            drawDeflectBar(ImVec2(fc.x - sc * 0.36f, fc.y + sc * 0.32f), sc * 0.22f, flpNorm, colour(86, 232, 146, 230), colour(86, 232, 146, 230));
+            drawDeflectBar(ImVec2(fc.x + sc * 0.36f, fc.y + sc * 0.32f), sc * 0.22f, flpNorm, colour(86, 232, 146, 230), colour(86, 232, 146, 230));
+        }
+        // Stabilators / Elevator
+        drawDeflectBar(ImVec2(fc.x - sc * 0.36f, fc.y + sc * 0.72f), sc * 0.26f, elvNorm, colour(178, 134, 255, 240), colour(255, 128, 176, 240));
+        drawDeflectBar(ImVec2(fc.x + sc * 0.36f, fc.y + sc * 0.72f), sc * 0.26f, elvNorm, colour(178, 134, 255, 240), colour(255, 128, 176, 240));
+        // Rudder horizontal deflection bar at tail center
+        dl->AddLine(ImVec2(fc.x, fc.y + sc * 0.56f), ImVec2(fc.x + rudNorm * sc * 0.34f, fc.y + sc * 0.88f),
+                    colour(72, 242, 178, 250), 2.2f * k);
+        // Dorsal speedbrake indicator
+        if (s.speedbrakePosition > 0.05f) {
+            const float sbW = sc * 0.26f * std::clamp(s.speedbrakePosition, 0.0f, 1.0f);
+            dl->AddRectFilled(ImVec2(fc.x - sbW, fc.y - sc * 0.08f), ImVec2(fc.x + sbW, fc.y + sc * 0.14f),
+                              colour(255, 168, 48, 235), 2.0f * k);
+        }
+        // Landing gear status lamps (top-left of FCS box)
+        const ImU32 gearCol = (s.gearPosition > 0.95) ? colour(62, 236, 128, 250)
+                            : (s.gearPosition > 0.05) ? colour(255, 198, 56, 250)
+                                                      : colour(88, 110, 130, 180);
+        dl->AddText(ImVec2(f0.x + 5.0f * k, f0.y + 3.0f * k), gearCol,
+                    s.gearPosition > 0.95 ? "起落架 下" : (s.gearPosition > 0.05 ? "起落架 收放" : "起落架 收"));
+        if (s.speedbrakePosition > 0.05f) {
+            dl->AddText(ImVec2(f0.x + 5.0f * k, f1.y - ImGui::GetTextLineHeight() - 2.0f * k),
+                        colour(255, 184, 68, 245), "减速板开");
+        }
+
+        // --- 2B. Multi-Engine (1..8) / Rotor Propulsion Vertical Gauges ---
+        dl->AddRectFilled(e0, e1, colour(7, 13, 21, 248), 4.0f * k);
+        dl->AddRect(e0, e1, colour(54, 96, 128, 165), 4.0f * k);
+
+        int engCount = 0;
+        double n2Arr[8] = {}, abArr[8] = {}, nozArr[8] = {}, thrustTotalKn = 0.0;
+        double rotorRpm = 0.0;
+        if (!focusedProp_.empty() && focusedProp_[0].engineCount > 0) {
+            const auto& pr = focusedProp_[0];
+            engCount = std::min<int>(pr.engineCount, ipc::kTacticalMaxEnginesV1);
+            rotorRpm = static_cast<double>(pr.rotorRpm);
+            for (int i = 0; i < engCount; ++i) {
+                n2Arr[i] = static_cast<double>(pr.engineN2[i]);
+                abArr[i] = static_cast<double>(pr.afterburner[i]);
+                nozArr[i] = (i < sim::VehicleState::kMaxEngines) ? s.nozzlePosition[i] : 0.0;
+                thrustTotalKn += static_cast<double>(pr.thrustN[i]) * 1e-3;
+            }
+        } else {
+            engCount = std::clamp(s.engineCount, 0, sim::VehicleState::kMaxEngines);
+            for (int i = 0; i < engCount; ++i) {
+                n2Arr[i] = s.engineN2[i];
+                abArr[i] = s.afterburner[i];
+                nozArr[i] = s.nozzlePosition[i];
+                thrustTotalKn += s.thrustN[i] * 1e-3;
+                rotorRpm = std::max(rotorRpm, s.engineRpm[i]);
+            }
+        }
+
+        const float pad = 6.0f * k;
+        const float txtH = ImGui::GetTextLineHeight();
+        char hdr[48];
+        if (rotorRpm > 10.0 && (engCount == 0 || n2Arr[0] < 1.0)) {
+            std::snprintf(hdr, sizeof hdr, "旋翼 %.0f RPM", rotorRpm);
+            dl->AddText(ImVec2(e0.x + pad, e0.y + 3.0f * k), colour(84, 232, 162, 250), hdr);
+            const float gY0 = e0.y + txtH + 6.0f * k;
+            const float gY1 = e1.y - txtH - 6.0f * k;
+            const float frac = static_cast<float>(std::clamp(rotorRpm / 420.0, 0.0, 1.0));
+            dl->AddRectFilled(ImVec2(e0.x + pad, gY0), ImVec2(e1.x - pad, gY1), colour(18, 28, 40, 235), 3.0f * k);
+            dl->AddRectFilled(ImVec2(e0.x + pad, gY0),
+                              ImVec2(e0.x + pad + (e1.x - e0.x - 2.0f * pad) * frac, gY1),
+                              colour(66, 224, 152, 235), 3.0f * k);
+        } else if (engCount > 0) {
+            std::snprintf(hdr, sizeof hdr, "推力 %.1f kN", thrustTotalKn);
+            dl->AddText(ImVec2(e0.x + pad, e0.y + 3.0f * k), colour(248, 184, 68, 250), hdr);
+
+            const float topY = e0.y + txtH + 5.0f * k;
+            const float botY = e1.y - txtH - 4.0f * k;
+            const float barAreaH = std::max(18.0f * k, botY - topY);
+            const float totalBarW = (e1.x - e0.x) - 2.0f * pad;
+            const float colGap = std::max(3.0f * k, 5.0f * k / static_cast<float>(std::max(1, engCount - 1)));
+            const float colW = std::max(6.0f * k, (totalBarW - colGap * static_cast<float>(engCount - 1)) / static_cast<float>(engCount));
+
+            for (int i = 0; i < engCount; ++i) {
+                const float x0 = e0.x + pad + static_cast<float>(i) * (colW + colGap);
+                const float x1 = x0 + colW;
+                dl->AddRectFilled(ImVec2(x0, topY), ImVec2(x1, botY), colour(18, 28, 42, 235), 2.0f * k);
+
+                const float n2Frac = static_cast<float>(std::clamp(n2Arr[i] / 105.0, 0.0, 1.0));
+                const float abFrac = static_cast<float>(std::clamp(abArr[i], 0.0, 1.0));
+                // Core N2 occupies bottom 72% of bar, AB occupies top 28%
+                const float n2H = barAreaH * 0.72f * n2Frac;
+                dl->AddRectFilled(ImVec2(x0 + 1.0f, botY - n2H), ImVec2(x1 - 1.0f, botY),
+                                  colour(60, 184, 252, 240), 1.5f * k);
+                if (abFrac > 0.01f) {
+                    const float abBase = botY - barAreaH * 0.72f;
+                    const float abH = barAreaH * 0.28f * abFrac;
+                    dl->AddRectFilled(ImVec2(x0 + 1.0f, abBase - abH), ImVec2(x1 - 1.0f, abBase),
+                                      colour(255, 128, 42, 250), 1.5f * k);
+                }
+                if (nozArr[i] > 0.01) {
+                    const float ny = botY - barAreaH * static_cast<float>(std::clamp(nozArr[i], 0.0, 1.0));
+                    dl->AddLine(ImVec2(x0, ny), ImVec2(x1, ny), colour(242, 248, 255, 220), 1.3f * k);
+                }
+                dl->AddRect(ImVec2(x0, topY), ImVec2(x1, botY), colour(68, 102, 134, 155), 2.0f * k);
+                char elbl[8];
+                std::snprintf(elbl, sizeof elbl, "E%d", i + 1);
+                const ImVec2 lsz = ImGui::CalcTextSize(elbl);
+                dl->AddText(ImVec2((x0 + x1 - lsz.x) * 0.5f, botY + 1.0f * k), colour(168, 196, 220, 230), elbl);
+            }
+        } else {
+            dl->AddText(ImVec2(e0.x + pad, e0.y + 4.0f * k), colour(168, 196, 220, 220), "无动力 / 滑翔");
+        }
+
+        if (std::isfinite(s.fuelKg) && s.fuelKg > 0.0) {
+            char ftxt[32];
+            std::snprintf(ftxt, sizeof ftxt, "油 %.0f kg", s.fuelKg);
+            const ImVec2 fsz = ImGui::CalcTextSize(ftxt);
+            dl->AddText(ImVec2(e1.x - pad - fsz.x, e0.y + 3.0f * k), colour(82, 224, 194, 240), ftxt);
+        }
+    }
+
+    ImGui::TextDisabled("副翼 %+.1f° · 升降 %+.1f° · 方向 %+.1f° · 角速 %+.0f/%+.0f/%+.0f",
+                        units::radiansToDegrees(s.aileronRad),
+                        units::radiansToDegrees(s.elevatorRad),
+                        units::radiansToDegrees(s.rudderRad),
                         units::radiansToDegrees(s.angularRateBodyRadS[0]),
                         units::radiansToDegrees(s.angularRateBodyRadS[1]),
                         units::radiansToDegrees(s.angularRateBodyRadS[2]));
-
-    auto barRow = [&](const char* label, float frac01, const char* valTxt, ImU32 col) {
-        const float lblW = 68.0f * k;
-        const float valW = 86.0f * k;
-        const float barW = std::max(36.0f * k, ImGui::GetContentRegionAvail().x - lblW - valW - 10.0f * k);
-        const float rowH = ImGui::GetTextLineHeight();
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddText(p, colour(175, 194, 212, 245), label);
-        const ImVec2 b0(p.x + lblW, p.y + rowH * 0.22f);
-        const ImVec2 b1(b0.x + barW, p.y + rowH * 0.82f);
-        dl->AddRectFilled(b0, b1, colour(22, 32, 46, 235), 2.5f * k);
-        dl->AddRectFilled(b0, ImVec2(b0.x + barW * std::clamp(frac01, 0.0f, 1.0f), b1.y), col, 2.5f * k);
-        dl->AddText(ImVec2(b1.x + 8.0f * k, p.y), colour(232, 240, 248, 250), valTxt);
-        ImGui::Dummy(ImVec2(ImGui::GetContentRegionAvail().x, rowH + 2.0f * k));
-    };
-
-    double totalThrustKn = 0.0;
-    double maxN2 = 0.0;
-    double maxAb = 0.0;
-    int engCount = 0;
-    if (!focusedProp_.empty() && focusedProp_[0].engineCount > 0) {
-        const auto& pr = focusedProp_[0];
-        engCount = std::min<int>(pr.engineCount, ipc::kTacticalMaxEnginesV1);
-        for (int i = 0; i < engCount; ++i) {
-            totalThrustKn += static_cast<double>(pr.thrustN[i]) * 1e-3;
-            maxN2 = std::max(maxN2, static_cast<double>(pr.engineN2[i]));
-            maxAb = std::max(maxAb, static_cast<double>(pr.afterburner[i]));
-        }
-    } else {
-        engCount = std::clamp(s.engineCount, 0, sim::VehicleState::kMaxEngines);
-        for (int i = 0; i < engCount; ++i) {
-            totalThrustKn += s.thrustN[i] * 1e-3;
-            maxN2 = std::max(maxN2, s.engineN2[i]);
-            maxAb = std::max(maxAb, s.afterburner[i]);
-        }
-    }
-
-    char vbuf[48];
-    if (engCount > 0) {
-        std::snprintf(vbuf, sizeof vbuf, "%.1f kN (%d发)", totalThrustKn, engCount);
-        barRow("总推力", static_cast<float>(totalThrustKn / std::max(80.0, 110.0 * engCount)), vbuf, colour(245, 168, 48, 240));
-        std::snprintf(vbuf, sizeof vbuf, "%.0f%% / AB %.0f%%", maxN2, maxAb * 100.0);
-        barRow("核心转速", static_cast<float>(maxN2 / 105.0), vbuf, colour(62, 188, 255, 240));
-    }
-    if (!focusedProp_.empty() && focusedProp_[0].rotorRpm > 1.0f) {
-        std::snprintf(vbuf, sizeof vbuf, "%.0f RPM", static_cast<double>(focusedProp_[0].rotorRpm));
-        barRow("旋翼/桨速", static_cast<float>(focusedProp_[0].rotorRpm / 400.0f), vbuf, colour(68, 224, 152, 240));
-    }
-    std::snprintf(vbuf, sizeof vbuf, "%+.1f° / %+.1f°", units::radiansToDegrees(s.aileronRad), units::radiansToDegrees(s.elevatorRad));
-    barRow("副翼/升降", static_cast<float>(0.5 + units::radiansToDegrees(s.elevatorRad) / 40.0), vbuf, colour(168, 134, 252, 240));
-    if (std::isfinite(s.fuelKg) && s.fuelKg > 0.0) {
-        std::snprintf(vbuf, sizeof vbuf, "%.0f kg", s.fuelKg);
-        barRow("剩余燃油", static_cast<float>(std::clamp(s.fuelKg / 4500.0, 0.02, 1.0)), vbuf, colour(48, 214, 186, 240));
-    }
     drawDismissButton(kPanelAero, activePanels);
-    ImGui::End();
-}
-
-// ============================================================================
-// Plugin 6: Own Link 16 / C2 / Mode 5 IFF / PNT & Native Multi-Sensor Fusion
-// ============================================================================
-void MissionGui::drawCommsPanel(const DockRect& rect, std::uint32_t activePanels) const {
-    ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h), ImGuiCond_Always);
-    if (!beginMandatoryPanel("数据链与融合航迹###comms_panel", ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
-        ImGui::End();
-        return;
-    }
-    ImGui::SetWindowFontScale(rect.fontScale);
-
-    int link16Count = 0, c2Count = 0, iffCount = 0;
-    bool hasPnt = false, pntJammed = false, pntLocked = false;
-    double pntErrM = 0.0;
-    for (const auto& l : focusedLinks_) {
-        const auto kind = static_cast<ipc::TacticalLinkKindV1>(l.kind);
-        if (kind == ipc::TacticalLinkKindV1::Link16Dms) ++link16Count;
-        else if (kind == ipc::TacticalLinkKindV1::C2Consent) ++c2Count;
-        else if (kind == ipc::TacticalLinkKindV1::Mode5IffInterrogate || kind == ipc::TacticalLinkKindV1::Mode5IffReply) ++iffCount;
-        else if (kind == ipc::TacticalLinkKindV1::PntGnssDrift) {
-            hasPnt = true;
-            pntJammed = (l.flags & ipc::kTactLinkJammed) != 0u;
-            pntLocked = (l.flags & ipc::kTactLinkGnssLocked) != 0u;
-            pntErrM = static_cast<double>(l.param);
-        }
-    }
-    ImGui::Text("Link 16: %d · C2 授权: %d · IFF: %d", link16Count, c2Count, iffCount);
-    if (hasPnt) {
-        ImGui::TextColored(pntJammed ? warningText() : tint(0.35f, 0.94f, 0.54f),
-                           "PNT 导航: %s · 水平误差 %.1f m",
-                           pntJammed ? "GNSS 受干扰" : (pntLocked ? "GNSS 锁定" : "惯导保持"), pntErrM);
-    }
-
-    if (fusionValid_) {
-        ImGui::Separator();
-        ImGui::Text("多源融合航迹: %u / %u", fusion_->count, fusion_->total);
-        if (ImGui::BeginTable("fused_dock", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("编号");
-            ImGui::TableSetupColumn("来源");
-            ImGui::TableSetupColumn("误差 m");
-            ImGui::TableSetupColumn("状态");
-            ImGui::TableHeadersRow();
-            static const char* stNames[] = {"跟踪", "外推", "丢失"};
-            for (std::uint32_t i = 0; i < fusion_->count; ++i) {
-                const auto& e = fusion_->entities[i];
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0); ImGui::Text("%llu", static_cast<unsigned long long>(e.id));
-                ImGui::TableSetColumnIndex(1); ImGui::TextUnformatted(e.sourceKinds == 3 ? "雷达+链" : e.sourceKinds == 1 ? "雷达" : "链路");
-                ImGui::TableSetColumnIndex(2); ImGui::Text("%.0f", std::sqrt(std::max(0.0, (e.covarianceEcef[0] + e.covarianceEcef[14] + e.covarianceEcef[28]) / 3.0)));
-                ImGui::TableSetColumnIndex(3); ImGui::TextUnformatted(e.state < 3 ? stNames[e.state] : "?");
-            }
-            ImGui::EndTable();
-        }
-    } else {
-        ImGui::TextDisabled("多源融合航迹表仅在实时镜像开启融合时提供");
-    }
-    drawDismissButton(kPanelComms, activePanels);
     ImGui::End();
 }
 

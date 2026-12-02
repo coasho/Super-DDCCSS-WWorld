@@ -944,10 +944,12 @@ void MonitorGui::drawMonitor() const {
         const char* tip;
     } presets[] = {
         {WorkspacePreset::Clean,    "纯净", "纯观战模式（关闭全部侧边与底栏面板，零遮挡）"},
-        {WorkspacePreset::AirRadar, "空战", "机载雷达 + 原生信号级多普勒（可用时）+ 载具列表"},
-        {WorkspacePreset::Flight,   "飞控", "本机 6-DOF 气动推进 + 数据链/融合航迹 + 载具列表"},
+        {WorkspacePreset::AirRadar, "空战", "机载雷达 / 导引头 + 原生信号级多普勒（可用时）+ 载具列表"},
+        {WorkspacePreset::Avionics, "航电", "完整座舱航电组：雷达 + 信号级 R-D + 360° RWR + HSD/火控挂载 + 载具列表"},
+        {WorkspacePreset::Flight,   "飞控", "主飞行仪表 (PFD) + 舵面示意 + 多发推进仪表 + 载具列表"},
     };
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
+        if (compact && presets[i].id == WorkspacePreset::Avionics) continue;
         if (i > 0) ImGui::SameLine(0.0f, 3.0f * s);
         const bool isAct = (activePreset == static_cast<int>(presets[i].id));
         if (isAct) {
@@ -970,14 +972,14 @@ void MonitorGui::drawMonitor() const {
     const bool isCustomOrExt = (activePreset == static_cast<int>(WorkspacePreset::Custom) ||
                                 activePreset == static_cast<int>(WorkspacePreset::Emso) ||
                                 activePreset == static_cast<int>(WorkspacePreset::Weapon) ||
-                                activePreset == static_cast<int>(WorkspacePreset::Avionics));
+                                (compact && activePreset == static_cast<int>(WorkspacePreset::Avionics)));
     if (isCustomOrExt) ImGui::PushStyleColor(ImGuiCol_Button, tint(0.14f, 0.46f, 0.78f, 0.92f));
     if (ImGui::Button("+ 面板 ▼")) ImGui::OpenPopup("workspace_plugins_popup");
     if (isCustomOrExt) ImGui::PopStyleColor();
 
     if (ImGui::BeginPopup("workspace_plugins_popup")) {
-        ImGui::TextDisabled("自由勾选面板（100%% 真实原生数据，不再强制显示雷达）");
-        if (ImGui::SmallButton("航电全开预设 (VIS-M15)")) {
+        ImGui::TextDisabled("座舱多功能面板（100%% 真实原生数据，关闭即零开销）");
+        if (ImGui::SmallButton("全航电预设")) {
             controls_->workspacePreset.store(static_cast<int>(WorkspacePreset::Avionics), std::memory_order_relaxed);
             controls_->customPanelMask.store(panelsForWorkspace(WorkspacePreset::Avionics, 0u), std::memory_order_relaxed);
         }
@@ -998,20 +1000,15 @@ void MonitorGui::drawMonitor() const {
                 changed = true;
             }
         };
-        modCheck("机载雷达 B-Scope / PPI（含干扰条与凹口）", kPanelRadar);
+        modCheck("机载雷达 / 导弹导引头（B-Scope / PPI / 框架视线）", kPanelRadar);
         modCheck("原生距离-多普勒（绿磷信号级 R-D · 实时/回放同构）", kPanelSignal);
         modCheck("360° 极坐标 RWR 威胁环与本机电子战", kPanelEw);
-        modCheck("EO/IR 热成像吊舱 FLIR（白热/黑热 + LRF）", kPanelEoir);
-        modCheck("导弹导引头实时画面 PiP（焦平面 / RF R-D）", kPanelSeekerPip);
-        modCheck("SAR 聚束 / 气象 dBZ / 地形净空雷达", kPanelSarWx);
-        modCheck("HSD 战术态势与 SMS 弹药 / 机炮 / 质心", kPanelHsdSms);
+        modCheck("HSD 战术态势与火控挂载（数据链 / 融合 / DLZ / 弹药质心）", kPanelHsdSms);
+        modCheck("主飞行仪表 PFD 与飞控推进（姿态地平仪 / 舵面 / 多发）", kPanelAero);
         ImGui::Separator();
-        modCheck("本机武器包线与外挂状态", kPanelWeapon);
-        modCheck("本机 6-DOF 气动舵面与推进", kPanelAero);
-        modCheck("本机数据链 / PNT / 融合航迹", kPanelComms);
         modCheck("左下角载具列表", kPanelFleet);
         if (changed) {
-            controls_->customPanelMask.store(curMask, std::memory_order_relaxed);
+            controls_->customPanelMask.store(normalizePanelMask(curMask), std::memory_order_relaxed);
             controls_->workspacePreset.store(static_cast<int>(WorkspacePreset::Custom), std::memory_order_relaxed);
         }
         ImGui::EndPopup();

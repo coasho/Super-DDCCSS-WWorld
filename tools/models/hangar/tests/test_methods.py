@@ -1953,12 +1953,17 @@ class Model3D(unittest.TestCase):
                     self.assertEqual((af["boundary_edges"], af["nonmanifold_edges"], af["components"]), (0, 0, 1))
                     for p in report["pieces"] + report["gear"]:
                         self.assertEqual((p["boundary_edges"], p["components"]), (0, 1), p["label"])
-                    # the skin painted: one JPEG texture, the airframe's skin and
-                    # the control surfaces coloured by it through their own coordinates
-                    self.assertEqual([i["mimeType"] for i in doc["images"]], ["image/jpeg"])
+                    # the skin painted: baseColor JPEG + packed linear ORM PNG + tangent-space normal PNG
+                    self.assertEqual([i["mimeType"] for i in doc["images"]], ["image/jpeg", "image/png", "image/png"])
                     paint = [k for k, m in enumerate(doc["materials"])
                              if "baseColorTexture" in m["pbrMetallicRoughness"]]
                     self.assertEqual(len(paint), 1)
+                    paint_mat = doc["materials"][paint[0]]
+                    self.assertIn("metallicRoughnessTexture", paint_mat["pbrMetallicRoughness"])
+                    self.assertIn("occlusionTexture", paint_mat)
+                    self.assertIn("normalTexture", paint_mat)
+                    self.assertEqual(paint_mat["occlusionTexture"]["index"],
+                                     paint_mat["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"])
                     airframe = [m for m in doc["meshes"] if m["name"].startswith("airframe")]
                     skin = [q for m in airframe for q in m["primitives"] if q["material"] == paint[0]]
                     self.assertTrue(skin)

@@ -220,10 +220,11 @@ TEST_CASE("VIS-M15 MissionGui renders Replay signal-level R-D, EA jammer strobes
     ImGui::DestroyContext();
 }
 
-TEST_CASE("VIS-M15 AvionicsMfdGui renders EO/IR, Seeker PiP, SAR/Wx & HSD/SMS with zero cost when off", "[vis-m15][ui][mfd]") {
+TEST_CASE("VIS-M15 AvionicsMfdGui renders unified HSD/DLZ/SMS/CG & MissionGui renders integrated Missile Seeker with zero cost when off", "[vis-m15][ui][mfd]") {
     initHeadlessImGui(3840.0f, 2160.0f, 1.5f);
     auto controls = std::make_shared<ui::ViewerControls>();
     auto mfd = ui::AvionicsMfdGui::create(controls);
+    auto mission = ui::MissionGui::create(controls);
 
     std::vector<sim::VehicleState> states{makeJet(37.65, -122.42, 5200.0, 90.0)};
     std::vector<unsigned char> alive{1u};
@@ -234,16 +235,11 @@ TEST_CASE("VIS-M15 AvionicsMfdGui renders EO/IR, Seeker PiP, SAR/Wx & HSD/SMS wi
     ipc::AvionicsOpticalContactWireV1 opt{};
     opt.observerSlot = 0u; opt.observerVehicleId = 1u; opt.localContactId = 1u;
     opt.flags = ipc::kAvOptLrfActive | ipc::kAvOptTracking | ipc::kAvOptPlume;
+    opt.targetDirEcef[0] = 0.6; opt.targetDirEcef[1] = 0.8;
     opt.lrfRangeM = 14200.0f; opt.lrfClosureMs = 420.0f; opt.skinTempK = 345.0f; opt.radiantIntensityWSr = 2100.0f;
     opt.fovHalfRad = 0.12f;
     std::snprintf(opt.designation, sizeof opt.designation, "AN/AAQ-40");
     av.opticalContacts.push_back(opt);
-
-    ipc::AvionicsSwathDetailWireV1 wx{};
-    wx.slot = 0u; wx.vehicleId = 1u; wx.kind = static_cast<std::uint32_t>(ipc::AvionicsSwathKindV1::WeatherSweep);
-    wx.rangeMaxM = 80000.0f; wx.azHalfRad = 0.85f; wx.peakDbz = 48.0f;
-    for (std::uint32_t i = 0; i < ipc::kAvionicsSwathGridCellsV1; ++i) wx.grid[i] = 120u;
-    av.swathDetails.push_back(wx);
 
     ipc::AvionicsSmsCgWireV1 sms{};
     sms.slot = 0u; sms.vehicleId = 1u; sms.gunRoundsRemaining = 420u; sms.gunRoundsCapacity = 511u;
@@ -255,8 +251,14 @@ TEST_CASE("VIS-M15 AvionicsMfdGui renders EO/IR, Seeker PiP, SAR/Wx & HSD/SMS wi
 
     ipc::TacticalOverlayFrameV1 tact;
     tact.simTime = 14.0;
+    ipc::TacticalWeaponCueWireV1 wpn{};
+    wpn.slot = 0u; wpn.vehicleId = 1u; wpn.rMinM = 1200.0f; wpn.rNeM = 18000.0f; wpn.rMaxM = 48000.0f; wpn.rAeroM = 62000.0f;
+    wpn.flags = ipc::kTactWeaponHasDlz | ipc::kTactWeaponInNez;
+    std::snprintf(wpn.storeName, sizeof wpn.storeName, "AIM-120C");
+    tact.weapons.push_back(wpn);
+
     ipc::TacticalRadarVolumeWireV1 sk{};
-    sk.slot = 0u; sk.vehicleId = 1u; sk.mode = 1u; sk.azimuthHalfWidthRad = 1.0f;
+    sk.slot = 0u; sk.vehicleId = 1u; sk.mode = 1u; sk.azimuthHalfWidthRad = 1.0f; sk.elevationHalfWidthRad = 0.25f;
     sk.flags = ipc::kTactRadarSeeker | ipc::kTactRadarSttLock | ipc::kTactRadarHasTarget;
     sk.targetRangeM = 6200.0f;
     tact.radars.push_back(sk);
@@ -271,20 +273,32 @@ TEST_CASE("VIS-M15 AvionicsMfdGui renders EO/IR, Seeker PiP, SAR/Wx & HSD/SMS wi
     ImGui::Render();
     CHECK(ImGui::GetDrawData()->TotalVtxCount == 0);
 
-    // 2. Enable all 4 VIS-M15 MFD panels + test Black-Hot FLIR polarity
+    // 2. Enable unified HSD/Fire-Control/SMS panel (no hollow EOIR/SAR/PiP windows!)
     controls->workspacePreset.store(static_cast<int>(ui::WorkspacePreset::Custom));
-    controls->customPanelMask.store(ui::kPanelEoir | ui::kPanelSeekerPip | ui::kPanelSarWx | ui::kPanelHsdSms);
-    controls->eoirBlackHot.store(true);
+    controls->customPanelMask.store(ui::kPanelHsdSms);
     for (int f = 0; f < 2; ++f) {
         ImGui::NewFrame();
         mfd->record(*dummy);
         ImGui::Render();
     }
-    CHECK(ImGui::FindWindowByName("EO/IR 热成像吊舱 AN/AAQ-40###eoir_mfd") != nullptr);
-    CHECK(ImGui::FindWindowByName("导弹导引头实时画面 PiP###seeker_pip_mfd") != nullptr);
-    CHECK(ImGui::FindWindowByName("SAR / 气象 / 地形雷达 MFD###sar_wx_mfd") != nullptr);
-    CHECK(ImGui::FindWindowByName("HSD 态势与 SMS 弹药/质心###hsd_sms_mfd") != nullptr);
-    CHECK(ImGui::GetDrawData()->TotalVtxCount > 400);
+    CHECK(ImGui::FindWindowByName("HSD 战术态势与火控挂载###hsd_sms_mfd") != nullptr);
+    CHECK(ImGui::FindWindowByName("EO/IR 热成像吊舱 AN/AAQ-40###eoir_mfd") == nullptr);
+    CHECK(ImGui::FindWindowByName("SAR / 气象 / 地形雷达 MFD###sar_wx_mfd") == nullptr);
+    CHECK(ImGui::FindWindowByName("导弹导引头实时画面 PiP###seeker_pip_mfd") == nullptr);
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 200);
+
+    // 3. Focused missile renders integrated Seeker Head directly inside kPanelRadar
+    controls->customPanelMask.store(ui::kPanelRadar);
+    mission->updateReplay(&tact, &states[0], 0, "viper-aim120c-1", "aim120c", 14.0, &av);
+    for (int f = 0; f < 2; ++f) {
+        ImGui::NewFrame();
+        mission->record(*dummy);
+        ImGui::Render();
+    }
+    ImGuiWindow* seekerWin = ImGui::FindWindowByName("导弹导引头 - viper-aim120c-1###radar0");
+    REQUIRE(seekerWin != nullptr);
+    CHECK(seekerWin->WasActive);
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 120);
 
     ImGui::DestroyContext();
 }

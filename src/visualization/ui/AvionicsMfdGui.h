@@ -1,10 +1,10 @@
 #pragma once
 
-// VIS-M15 Fighter Avionics MFD Suite (Strictly Native SDK / IPC Data Only):
-//   - kPanelEoir      : EO/IR / EOTS / IRST Targeting Pod FLIR MFD (White-Hot / Black-Hot + LRF vs PASSIVE - NO RNG)
-//   - kPanelSeekerPip : Live Missile Seeker-Head Terminal PiP (128x128 thermal focal plane / RF R-D / seeker reticle)
-//   - kPanelSarWx     : SAR Spotlight (NESZ + jamming), Weather dBZ Sweep & Terrain Clearance Elevation Profile MFD
-//   - kPanelHsdSms    : HSD (Link 16 peers, fused tracks + covariance rings, playtime ring, C2 ROLE_QB) & SMS / Gun / Live CG (B-33)
+// Fighter Avionics Tactical Situation & Fire-Control / Stores MFD (Strictly Native SDK / IPC Data Only):
+//   - kPanelHsdSms : Heading-up HSD (Link 16 / C2 peers, fused tracks + 1σ covariance rings, passive RWR/IRST
+//                    bearing strobes, fuel playtime ring, PNT GNSS status, C2 ROLE_QB consent alert)
+//                  + 5-D Fire-Control DLZ / Gun LCOS / Bomb CCIP
+//                  + SMS Mounted Stores / Gun Magazine / Fuel / Live CG Balance (B-33)
 //
 // Zero-cost when unchecked (returns immediately before ImGui draw calls).
 // Strictly Agent-scoped: never reads or displays unperceived enemy truth state.
@@ -12,6 +12,7 @@
 #include "contracts/world_stream/AvionicsShowcaseLayoutV1.h"
 #include "contracts/world_stream/FusionFrameV1.h"
 #include "contracts/world_stream/TacticalOverlayLayoutV1.h"
+#include "contracts/world_stream/WorldLayout.h"
 #include "foundation/transport/AvionicsShowcaseSegmentV1.h"
 #include "foundation/transport/TacticalOverlaySegmentV1.h"
 #include "foundation/transport/WeaponDiagnosticsV1.h"
@@ -45,7 +46,7 @@ public:
         bool isC2 = false;
     };
 
-    /// Update focused-platform native avionics, optical, swath, SMS/CG, fusion, and missile seeker snapshots.
+    /// Update focused-platform native HSD, Link-16/C2/PNT, fire-control DLZ, SMS/CG, and passive IRST/RWR snapshots.
     /// Identical path for Live Mirror (mirror != nullptr) and Replay (mirror == nullptr).
     void update(const ipc::WorldMirror* mirror,
                 const ipc::AvionicsShowcaseFrameV1* avionics,
@@ -72,9 +73,6 @@ private:
     };
 
     void drawDismissButton(std::uint32_t panelBit, std::uint32_t activePanels) const;
-    void drawEoirPanel(const DockRect& rect, std::uint32_t activePanels) const;
-    void drawSeekerPipPanel(const DockRect& rect, std::uint32_t activePanels) const;
-    void drawSarWxPanel(const DockRect& rect, std::uint32_t activePanels) const;
     void drawHsdSmsPanel(const DockRect& rect, std::uint32_t activePanels) const;
 
     std::shared_ptr<ViewerControls> controls_;
@@ -87,17 +85,20 @@ private:
     sim::VehicleState ownState_{};
 
     // Strictly own-platform filtered slices (zero truth leakage)
-    std::vector<ipc::AvionicsOpticalContactWireV1> ownOptical_;
+    std::vector<ipc::AvionicsOpticalContactWireV1> ownOptical_; ///< Bearing-only IRST/EOTS contacts on HSD
     std::optional<ipc::AvionicsSmsCgWireV1> ownSmsCg_;
-    std::vector<ipc::AvionicsSwathDetailWireV1> ownSwaths_;
-    std::vector<ipc::TacticalRadarVolumeWireV1> activeSeekers_;
+    std::vector<ipc::TacticalRadarVolumeWireV1> ownRadars_;
     std::vector<ipc::TacticalRadarTrackWireV1> ownRadarTracks_;
+    std::vector<ipc::TacticalEsmRayWireV1> ownEsmRays_;
+    std::vector<ipc::TacticalWeaponCueWireV1> ownWeapons_;
+    std::vector<ipc::TacticalLinkPulseWireV1> ownLinks_;
     std::vector<PeerSummary> ownPeers_;
     std::unique_ptr<ipc::FusionRecordV1> ownFusion_;
+    std::unique_ptr<ipc::MissionRecord> ownMission_;
     bool fusionValid_ = false;
-    std::shared_ptr<const ipc::WeaponDiagnosticFrameV1> weaponDiag_;
+    bool missionValid_ = false;
 
-    mutable bool seekerIronbow_ = false;
+    mutable int hsdRangeIdx_ = 1; ///< 0 = 40 km, 1 = 80 km, 2 = 160 km
 };
 
 } // namespace fsim::ui

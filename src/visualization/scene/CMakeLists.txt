@@ -30,6 +30,8 @@ add_library(fsim_world STATIC
     CameraController.h
     Atmosphere.h
     Atmosphere.cpp
+    AviationPbr.h
+    AviationPbr.cpp
     CameraController.cpp
     Scattering.h
     Scattering.cpp

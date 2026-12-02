@@ -167,6 +167,33 @@ stations = [
   { x = 6.800, w = 0.00, top = 0.870, bottom = 0.720 },
 ]
 
+# Drawn only: offset starboard OEPS-29 IRST ball and aft nacelle-to-boom shoulder blend
+[[fairing]]
+name = "irst ball"
+kind = "pod"
+mirror = false
+material = "glass"
+fillet = 0.004
+after_cavities = true
+stations = [
+  { x = 2.740, y = 0.180, w = 0.040, top = 0.620, bottom = 0.560, n = 2.0 },
+  { x = 2.880, y = 0.180, w = 0.200, top = 0.760, bottom = 0.540, n = 2.0 },
+  { x = 3.080, y = 0.180, w = 0.200, top = 0.760, bottom = 0.560, n = 2.0 },
+  { x = 3.220, y = 0.180, w = 0.040, top = 0.680, bottom = 0.600, n = 2.0 },
+]
+
+[[fairing]]
+name = "aft nacelle boom blend"
+kind = "pod"
+mirror = true
+fillet = 0.12
+stations = [
+  { x = 10.800, y = 1.380, w = 0.560, top = 0.260, bottom = -0.440, n = 2.6 },
+  { x = 12.600, y = 1.400, w = 0.600, top = 0.320, bottom = -0.440, n = 2.6 },
+  { x = 14.000, y = 1.420, w = 0.520, top = 0.300, bottom = -0.400, n = 2.5 },
+  { x = 14.480, y = 1.560, w = 0.240, top = 0.200, bottom = -0.240, n = 2.3 },
+]
+
 # The pitot probe on the radome: 17.32 m overall with it
 [[body]]
 name = "probe"

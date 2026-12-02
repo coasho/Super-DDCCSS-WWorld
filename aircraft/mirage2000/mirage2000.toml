@@ -121,6 +121,34 @@ stations = [
   { x = 5.900, w = 0.00, top = 1.300, bottom = 1.200 },
 ]
 
+# Drawn only: twin intake shock half-cones (souris) and starboard fixed refueling probe
+[[fairing]]
+name = "intake souris"
+kind = "pod"
+mirror = true
+fillet = 0.008
+after_cavities = true
+stations = [
+  { x = 4.220, y = 0.480, w = 0.020, top = 0.400, bottom = 0.360, n = 2.0 },
+  { x = 4.550, y = 0.480, w = 0.320, top = 0.620, bottom = 0.140, n = 2.0 },
+  { x = 4.880, y = 0.500, w = 0.460, top = 0.700, bottom = 0.060, n = 2.0 },
+  { x = 5.200, y = 0.500, w = 0.200, top = 0.540, bottom = 0.220, n = 2.0 },
+]
+
+[[fairing]]
+name = "refueling probe"
+kind = "pod"
+mirror = false
+material = "metal"
+fillet = 0.008
+after_cavities = true
+stations = [
+  { x = 2.480, y = 0.520, w = 0.045, top = 0.855, bottom = 0.810, n = 2.0 },
+  { x = 2.850, y = 0.500, w = 0.060, top = 0.840, bottom = 0.780, n = 2.0 },
+  { x = 3.450, y = 0.420, w = 0.100, top = 0.820, bottom = 0.720, n = 2.0 },
+  { x = 3.750, y = 0.340, w = 0.140, top = 0.780, bottom = 0.660, n = 2.0 },
+]
+
 [[engine]]
 name = "M53-P2"
 type = "turbofan"

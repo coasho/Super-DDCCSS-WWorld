@@ -158,6 +158,19 @@ stations = [
   { x = 13.00, y = 1.460, w = 0.300, top = 0.270, bottom = -0.130, n = 2.6 },
 ]
 
+# Drawn only: aft tail-boom EW stinger fairings extending to the nozzle plane
+[[fairing]]
+name = "boom stinger"
+kind = "pod"
+mirror = true
+fillet = 0.03
+stations = [
+  { x = 18.00, y = 1.550, w = 0.360, top = 0.560, bottom = -0.220, n = 2.4 },
+  { x = 18.70, y = 1.550, w = 0.240, top = 0.380, bottom = -0.060, n = 2.2 },
+  { x = 19.22, y = 1.550, w = 0.140, top = 0.260, bottom = 0.040, n = 2.0 },
+  { x = 19.43, y = 1.550, w = 0.020, top = 0.180, bottom = 0.120, n = 2.0 },
+]
+
 # The frameless bubble behind a one-piece windscreen: one frame between them
 [[body]]
 name = "canopy"

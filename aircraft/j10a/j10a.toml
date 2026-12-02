@@ -184,6 +184,19 @@ stations = [
   { x = 6.200, w = 0.00, top = 1.590, bottom = 1.500 },
 ]
 
+# Drawn only: chin boundary-layer diverter and splitter vane ahead of rectangular intake
+[[fairing]]
+name = "intake diverter"
+kind = "pod"
+fillet = 0.015
+after_cavities = true
+stations = [
+  { x = 3.050, w = 0.080, top = 0.340, bottom = 0.240, n = 2.4 },
+  { x = 3.450, w = 0.340, top = 0.360, bottom = 0.180, n = 3.2 },
+  { x = 4.050, w = 0.440, top = 0.340, bottom = 0.140, n = 3.2 },
+  { x = 4.550, w = 0.180, top = 0.300, bottom = 0.200, n = 2.4 },
+]
+
 [[engine]]
 name = "AL-31FN"
 type = "turbofan"

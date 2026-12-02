@@ -42,7 +42,7 @@ ViewerPrefs sanitizeViewerPrefs(ViewerPrefs p) noexcept {
     p.cameraMode = std::clamp(p.cameraMode, 0, world::CameraController::kModeCount - 1);
     p.tacticalOverlayMask &= kOverlayAll;
     p.workspacePreset = std::clamp(p.workspacePreset, 0, kWorkspacePresetCount - 1);
-    p.customPanelMask &= kPanelAll;
+    p.customPanelMask = normalizePanelMask(p.customPanelMask);
     p.panelScale = std::isfinite(p.panelScale) ? std::clamp(p.panelScale, 0.75f, 1.35f) : 1.0f;
     p.rightDockWidthPx = std::isfinite(p.rightDockWidthPx) ? std::clamp(p.rightDockWidthPx, 280.0f, 520.0f) : 370.0f;
     p.fogOfWarMode = std::clamp(p.fogOfWarMode, 0, kFogOfWarModeCount - 1);

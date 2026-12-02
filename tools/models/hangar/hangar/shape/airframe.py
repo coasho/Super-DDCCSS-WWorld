@@ -15,6 +15,7 @@ from ..geometry import airfoil as af
 # materials: what the glTF writer paints each triangle with
 MATERIALS = ("skin", "control", "glass", "dark", "metal", "tyre", "strut", "nozzle", "liner", "turbine")
 SKIN, CONTROL, GLASS, DARK, METAL, TYRE, STRUT, NOZZLE, LINER, TURBINE = range(len(MATERIALS))
+_MATERIAL_INDEX = {name: i for i, name in enumerate(MATERIALS)}
 
 GAP = 0.012  # m: between a control surface and what it is cut from
 DUCT_WALL = 0.05  # m: the skin an intake duct leaves round it, behind its mouth (2.5 mesh cells at least)
@@ -486,14 +487,14 @@ def is_canopy(body):
     return body.kind == "pod" and "canopy" in body.name.lower()
 
 
-def frames(body):
+def frames(body, samples_per_m=60):
     """A canopy's frames: bands 12 mm proud of the glass round it at each of
     its frames' stations."""
     out = []
     for x in body.frames:
         w, top, bot, yc, _ = body.section(x)
         out.append({"op": "intersect", "k": 0.0, "children": [
-            {"op": "offset", "r": 0.012, "child": loft(body, SKIN)},
+            {"op": "offset", "r": 0.012, "child": loft(body, SKIN, samples_per_m=samples_per_m)},
             {"prim": "box", "material": SKIN, "mirror": bool(body.mirror), "round": 0.004,
              "centre": [x, float(yc), 0.5 * float(top + bot)],
              "half": [0.5 * body.frame_width, 0.5 * float(w) + 0.05, 0.5 * float(top - bot) + 0.05]}]})
@@ -523,7 +524,7 @@ def _behind(point, normal, length, mirror):
             "axes": [a, u, v], "half": [0.5 * length, across, across]}
 
 
-def intake(body):
+def intake(body, samples_per_m=60):
     """An intake's cowl, cut off at its lip plane, and its duct: (cowl, duct)."""
     p, n = body.lip_plane()
     # how far ahead of its centre the lip plane reaches, at the opening's edge
@@ -531,7 +532,8 @@ def intake(body):
     ahead = (0.05 + abs(np.tan(np.radians(body.rake))) * height
              + abs(np.tan(np.radians(body.sweep))) * (body.w[0] + abs(float(body.slant(body.x[0]))) * height))
     cowl = {"op": "intersect", "k": 0.0,
-            "children": [_extended(loft(body), ahead + 0.05), _behind(p, n, body.length + ahead + 0.1, bool(body.mirror))]}
+            "children": [_extended(loft(body, samples_per_m=samples_per_m), ahead + 0.05),
+                         _behind(p, n, body.length + ahead + 0.1, bool(body.mirror))]}
     # the duct: the opening less the lip, open ahead of the lip plane, then
     # climbing and narrowing towards the engine - along the cowl, as the cowl
     # moves sideways or leans
@@ -562,18 +564,24 @@ def airframe(aircraft, cell=None, error=None, gear=None, flaps=None, skin=None, 
     rate with the bearing ring they turn on, as (surfaces, scene), left out
     of the airframe."""
     h = cell or cell_size(aircraft)
+    cat = getattr(aircraft, "category", "")
+    is_missile = cat == "missile"
+    is_small = cat in ("missile", "store")
+    spm = 160 if is_small else 80
     foils = Foils()
     structure = [b for b in aircraft.bodies if not is_canopy(b) and b.kind != "intake"]
     canopies = [b for b in aircraft.bodies if is_canopy(b)]
     intake_bodies = [b for b in aircraft.bodies if b.kind == "intake"]
-    intakes = [intake(b) for b in intake_bodies]
+    intakes = [intake(b, samples_per_m=spm) for b in intake_bodies]
     solid = None
     for b in structure:
-        node = loft(b)
+        node = loft(b, samples_per_m=spm)
         solid = node if solid is None else union([solid, node], 0.25 * min(b.max_width, b.max_height))
-    # the intake cowls (a nacelle may be one) before the surfaces that stand on them
-    for cowl, _ in intakes:
-        solid = cowl if solid is None else union([solid, cowl], 0.12)
+    # the intake cowls (a nacelle may be one) before the surfaces that stand on them;
+    # scale the fillet to the cowl so slender ramjet intakes (Meteor) are not melted by a fighter's 12 cm radius
+    for (cowl, _), b in zip(intakes, intake_bodies):
+        r_cowl = min(0.12, 0.28 * min(b.max_width, b.max_height))
+        solid = cowl if solid is None else union([solid, cowl], r_cowl)
     structure = structure + [b for b in aircraft.bodies if b.kind == "intake"]
     body_solid = solid
     inflate = 0.35 * h
@@ -605,16 +613,36 @@ def airframe(aircraft, cell=None, error=None, gear=None, flaps=None, skin=None, 
                           if b.x[0] <= 0.5 * (x0 + x1) <= b.x[-1]), default=0.05)
             ring = {"prim": "revolve", "material": SKIN, "mirror": False, "origin": [x0, 0.0, 0.0], "axis": [1.0, 0.0, 0.0],
                     "s": [0.0, x1 - x0], "r": [radius + 0.006, radius + 0.006]}
-            free.append(([s for s, _ in items], {"cell": h, "error": error or 0.25 * h, "safety": 3.0, "sharp_deg": 48.0,
-                                                 "max_triangles": 20000, "foils": foils.entries,
+            free.append(([s for s, _ in items], {"cell": h, "error": error or (0.04 * h if is_missile else 0.25 * h),
+                                                 "safety": 3.0, "sharp_deg": 48.0,
+                                                 "max_triangles": 12000 if is_missile else 20000, "foils": foils.entries,
                                                  "root": union([ring] + [nd for _, nd in items], 0.004)}))
     for st in aircraft.struts:
         solid = union([solid, strut(st)], 0.03)
-    for f in getattr(aircraft, "fairings", []):  # drawn only: a blunt end faired into the skin
-        solid = union([solid, loft(f)], 0.25 * min(f.max_width, f.max_height))
+    fairing_objs = list(getattr(aircraft, "fairings", []))
+    fairing_specs = list((getattr(aircraft, "spec", None) or {}).get("fairing", []))
+    post_fairings = []
+    for idx, f in enumerate(fairing_objs):  # drawn only: a blunt end, bump, sensor or detail faired into the skin
+        fspec = fairing_specs[idx] if idx < len(fairing_specs) else {}
+        mat = _MATERIAL_INDEX.get(str(fspec.get("material", "skin")), SKIN)
+        fil = float(fspec["fillet"]) if "fillet" in fspec else 0.25 * min(f.max_width, f.max_height)
+        if fspec.get("after_cavities", False):
+            post_fairings.append((f, mat, fil))
+        else:
+            node = loft(f, mat, samples_per_m=spm)
+            solid = union([solid, node], fil)
+            # Structural body fairings are fixed airframe body, not cut through by adjacent control-surface gaps
+            if body_solid is not None:
+                body_solid = union([body_solid, node], fil)
     for p in getattr(aircraft, "parts", []):  # a shape's own primitives (Aircraft.shape: a rotorcraft's mast)
         q = dict(p)
         solid = union([solid, q], q.pop("fillet", 0.02))
+    if not hasattr(aircraft, "parts"):
+        for ps in (getattr(aircraft, "spec", None) or {}).get("part", []):
+            q = dict(ps)
+            q.pop("name", None)
+            q["material"] = _MATERIAL_INDEX.get(str(q.get("material", "skin")), SKIN)
+            solid = union([solid, q], float(q.pop("fillet", 0.02)))
     jets, linings = nozzles(aircraft)
     linings = linings + (motor_cavity(aircraft) or [])
     cavities = []
@@ -627,7 +655,8 @@ def airframe(aircraft, cell=None, error=None, gear=None, flaps=None, skin=None, 
     if paint:
         solid = painted(solid, paint)
     if canopies:
-        solid = union([solid] + [loft(b, GLASS) for b in canopies] + [f for b in canopies for f in frames(b)], 0.0)
+        solid = union([solid] + [loft(b, GLASS, samples_per_m=spm) for b in canopies]
+                      + [f for b in canopies for f in frames(b, samples_per_m=spm)], 0.0)
     from .gear import bays
     plan = bays(aircraft, solid, foils.entries)  # the skin before the ducts are cut: the doors
     if skin is not None:
@@ -635,11 +664,13 @@ def airframe(aircraft, cell=None, error=None, gear=None, flaps=None, skin=None, 
     if intakes:
         # each duct inside the airframe by a wall at least, but through its mouth: a duct that climbs or swells
         # towards the engine faster than its cowl (the F-15C's rises 0.15 m) would otherwise break out through the
-        # skin above it - a ragged dark hole, the mesh still closed
-        inner = {"op": "offset", "r": -max(DUCT_WALL, 2.5 * h), "child": solid}  # (a few cells: a thinner wall meshes ragged)
+        # skin above it - a ragged dark hole, the mesh still closed; scale wall & mouth to slender intakes (Meteor)
         for (_, duct), b in zip(intakes, intake_bodies):
+            wall = max(min(DUCT_WALL, 1.6 * b.lip), 2.5 * h)
+            mouth_d = min(DUCT_MOUTH, 0.35 * b.duct)
+            inner = {"op": "offset", "r": -wall, "child": solid}
             p, n = b.lip_plane()
-            mouth = _behind(p + 1.0 * n, n, 1.0 + DUCT_MOUTH, bool(b.mirror))
+            mouth = _behind(p + 1.0 * n, n, 1.0 + mouth_d, bool(b.mirror))
             cavities.append({"op": "intersect", "k": 0.0, "children": [duct, union([inner, mouth])]})
     if cavities:
         solid = {"op": "subtract", "k": 0.01, "a": solid, "b": union(cavities), "cut_material": DARK}
@@ -655,6 +686,9 @@ def airframe(aircraft, cell=None, error=None, gear=None, flaps=None, skin=None, 
     weapon = weapon_bays(aircraft, DARK)
     if weapon:
         solid = {"op": "subtract", "k": 0.0, "a": solid, "b": union(weapon), "cut_material": DARK}
+    # visual details placed inside or across intake mouths / canopies / nose sensors (DSI bumps, shock cones, EOTS, IRST)
+    for f, mat, fil in post_fairings:
+        solid = union([solid, loft(f, mat, samples_per_m=spm)], fil)
     # each control's cut: its region of its own surface - near the surface
     # only (and its fillets), and never through a body (a boom through a flap)
     cuts = [{"op": "intersect", "k": 0.0, "children": [control_regions(s, c, grow=0.5 * GAP),
@@ -673,8 +707,10 @@ def airframe(aircraft, cell=None, error=None, gear=None, flaps=None, skin=None, 
                                      "root": {"op": "intersect", "k": 0.0, "children": [solid, region]}}))
         solid = {"op": "subtract", "k": 0.0, "a": solid, "b": union([region for _, region, _ in bays]),
                  "cut_material": METAL}
-    return {"cell": h, "error": error or 0.25 * h, "safety": 3.0, "sharp_deg": 48.0,
-            "max_triangles": int(getattr(aircraft, "triangles", None) or 75000), "foils": foils.entries, "root": solid}
+    default_err = (0.04 * h) if is_missile else (0.25 * h)
+    default_tris = 24000 if is_missile else 75000
+    return {"cell": h, "error": error or default_err, "safety": 3.0, "sharp_deg": 48.0,
+            "max_triangles": int(getattr(aircraft, "triangles", None) or default_tris), "foils": foils.entries, "root": solid}
 
 
 def control_pieces(aircraft, cell=None, error=None):
@@ -695,8 +731,9 @@ def control_pieces(aircraft, cell=None, error=None):
             sides = (1, -1) if s.mirror else (0,)
             for side in sides:
                 root = piece if side >= 0 else {"op": "reflect", "child": piece}
+                ctrl_tris = 2000 if getattr(aircraft, "category", "") == "missile" else 4000
                 out.append((s, c, side, {"cell": h * 0.8, "error": error or 0.12 * h, "safety": 3.0,
-                                         "sharp_deg": 48.0, "max_triangles": 4000, "foils": foils.entries,
+                                         "sharp_deg": 48.0, "max_triangles": ctrl_tris, "foils": foils.entries,
                                          "root": root}))
     return out
 

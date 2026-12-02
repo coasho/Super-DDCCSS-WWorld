@@ -159,6 +159,33 @@ stations = [
   { x = 6.400, w = 0.00, top = 1.560, bottom = 1.480 },
 ]
 
+# Drawn only: port-side PIRATE IRST sensor fairing and lower belly-to-intake cheek blend
+[[fairing]]
+name = "pirate irst"
+kind = "pod"
+mirror = false
+material = "dark"
+fillet = 0.006
+after_cavities = true
+stations = [
+  { x = 1.820, y = -0.260, w = 0.040, top = 1.120, bottom = 1.060, n = 2.0 },
+  { x = 1.980, y = -0.260, w = 0.160, top = 1.240, bottom = 1.030, n = 2.0 },
+  { x = 2.380, y = -0.260, w = 0.160, top = 1.240, bottom = 1.040, n = 2.0 },
+  { x = 2.650, y = -0.240, w = 0.040, top = 1.180, bottom = 1.100, n = 2.0 },
+]
+
+[[fairing]]
+name = "belly cheek blend"
+kind = "pod"
+mirror = true
+fillet = 0.12
+stations = [
+  { x = 4.750, y = 0.780, w = 0.360, top = 0.240, bottom = -0.440, n = 2.6 },
+  { x = 6.200, y = 0.960, w = 0.560, top = 0.280, bottom = -0.480, n = 2.6 },
+  { x = 9.000, y = 1.040, w = 0.620, top = 0.240, bottom = -0.440, n = 2.6 },
+  { x = 12.200, y = 0.960, w = 0.440, top = 0.200, bottom = -0.340, n = 2.4 },
+]
+
 [[engine]]
 name = "EJ200"
 type = "turbofan"

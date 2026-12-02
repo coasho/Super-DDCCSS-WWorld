@@ -29,6 +29,7 @@
 #include "visualization/render/GpuTimer.h"
 #include "visualization/render/Viewer.h"
 #include "visualization/scene/Atmosphere.h"
+#include "visualization/scene/AviationPbr.h"
 #include "visualization/scene/CameraController.h"
 #include "visualization/scene/Clouds.h"
 #include "visualization/scene/Earth.h"
@@ -652,7 +653,7 @@ void configureImGuiStyleAndFonts(std::uint32_t windowHeight) {
                     "避云遮挡柔和边缘远距视野清除下方云海锁定回波友敌"
                     "导引头主动半红外成像中段制末跟踪失丢被测角截获载机照线弹框架视场"
                     "航电热白黑极瓣洁净挂复盘透视油箱引擎破片超压脱靶命中事件轴倍速极慢近炸快进留空副舱炮净空剖面聚束抗铁团块斜真值分屏比例尺隐身遮蔽待授同构干扰条预设毁伤解体起爆诱饵"
-                    "设置分辨率渲染输出原生清晰显示当前");
+                    "设置分辨率渲染输出原生清晰显示当前座舱仪表姿态地平仪示意火控起落架收放滑翔无动力瞬极限开销α");
     builder.BuildRanges(&glyphRanges);
 
     const float fontPx = std::round(21.0f * uiDpi);
@@ -999,6 +1000,11 @@ int main(int argc, char** argv) {
     for (const auto& dir : assets.searchPaths())
         if (std::filesystem::is_directory(dir / "models")) visualSettings.modelDirs.push_back(dir / "models");
     for (const auto& dir : assets.aircraftDirs()) visualSettings.modelDirs.push_back(dir);
+
+    if (auto pbr = vsg::createPhysicsBasedRenderingShaderSet(viewer.options())) {
+        world::addAviationPbrEnvironment(*pbr);
+        viewer.options()->shaderSets["pbr"] = pbr;
+    }
 
     world::VehicleVisuals visuals(slots, visualSettings, viewer.options());
     visuals.setCompiler([&viewer](vsg::ref_ptr<vsg::Node> node) { return viewer.compile(node); });
@@ -1779,6 +1785,7 @@ int main(int argc, char** argv) {
             const std::string followType = at < meta.size() ? meta[at].type : std::string();
             const int activeSlot = anyAlive ? selected : -1;
             const double uiSimTime = frame.hasBatch ? frame.simTime : 0.0;
+            missionGui->setWeaponDiagnostics(weaponDiagnosticsGui->snapshot());
             session->syncMissionGui(*missionGui, activeSlot, followName, followType,
                                     target, frame.tacticalFrame, uiSimTime, frame.avionicsFrame);
             avionicsMfdGui->update(session->liveMirror(), frame.avionicsFrame, frame.tacticalFrame,
