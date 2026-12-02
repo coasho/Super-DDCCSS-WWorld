@@ -95,6 +95,27 @@ class CatalogTest(unittest.TestCase):
         for s in v.stores:
             self.assertEqual(s.mnemonic, fsim.catalog.store(s.store)["designation"])
 
+    def test_air_radar_engagement_parameters_explicit(self):
+        # B-67: every air_radar card explicitly labels its engagement-mode assumptions on the card
+        radars = [pid for pid in fsim.catalog.payloads() if fsim.catalog.payload(pid).get("family") == "air_radar"]
+        self.assertEqual(len(radars), 17)
+        for pid in radars:
+            card = fsim.catalog.payload(pid)
+            p = card["parameters"]
+            is_aew = p.get("rotation_rpm", {}).get("value", 0.0) > 0.0
+            is_esa = p.get("electronic", {}).get("value", 0.0) != 0.0
+            for key in ("track_memory_s", "acquire_dwells"):
+                self.assertIn(key, p, f"{pid} missing {key}")
+                self.assertEqual(p[key]["basis"], "assumed", f"{pid}.{key}")
+                self.assertTrue(p[key].get("note"), f"{pid}.{key} note")
+            if is_esa:
+                self.assertIn("track_update_s", p, f"{pid} ESA missing track_update_s")
+                self.assertEqual(p["track_update_s"]["basis"], "assumed")
+            if not is_aew:
+                for key in ("acm_range_m", "acm_vs_az_deg", "acm_vs_el_min_deg", "acm_vs_el_max_deg", "illumination_duty"):
+                    self.assertIn(key, p, f"{pid} fighter radar missing {key}")
+                    self.assertEqual(p[key]["basis"], "assumed", f"{pid}.{key}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -166,6 +166,20 @@
       "basis": "assumed",
       "source": "wp-r-ps05",
       "note": "an airborne early-warning radar's transmitter (assumed, as for every one)"
+    },
+    "track_memory_s": {
+      "value": 12.0,
+      "unit": "s",
+      "uncertainty": 6.0,
+      "basis": "assumed",
+      "note": "AEW&C 6 RPM rotodome track coast time (>1 full 10 s sweep) before drop; engineering assumption, not an OEM measurement (B-67)"
+    },
+    "acquire_dwells": {
+      "value": 8,
+      "unit": "1",
+      "uncertainty": 4,
+      "basis": "assumed",
+      "note": "Cued-acquisition confirmation look budget before returning to volume scan; engineering assumption, not OEM firmware data (B-67)"
     }
   },
   "sources": {

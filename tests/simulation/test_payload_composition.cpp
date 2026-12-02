@@ -61,7 +61,7 @@ TEST_CASE("Every maintained payload declares all component roles and resolves ac
         auto unchanged=spec; REQUIRE_FALSE(weapon::configureSeeker(wrong,spec,error));
         REQUIRE(spec.acquireM==unchanged.acquireM); REQUIRE(spec.seeker==unchanged.seeker);
     }
-    REQUIRE(guided==24); REQUIRE(inert==29);
+    REQUIRE(guided==24); REQUIRE(inert==30);
 }
 
 TEST_CASE("Configured release field of view consumes the selected seeker rather than a card fallback", "[payload-components]") {

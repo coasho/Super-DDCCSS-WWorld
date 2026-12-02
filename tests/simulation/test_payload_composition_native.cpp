@@ -248,7 +248,7 @@ TEST_CASE("All maintained native store assets load and match their selected comp
         REQUIRE(std::isfinite(model->energy().massKg));REQUIRE(model->energy().massKg>0);
         REQUIRE(world.removeVehicle(id));
     }
-    REQUIRE(full==25);REQUIRE(ballistic==28);REQUIRE(world.weapons().empty());
+    REQUIRE(full==25);REQUIRE(ballistic==29);REQUIRE(world.weapons().empty());
 }
 
 TEST_CASE("Inertial waypoint guidance freezes authorized input and cannot consume target truth", "[payload-components]") {

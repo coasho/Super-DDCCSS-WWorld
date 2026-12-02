@@ -160,6 +160,62 @@
       "basis": "assumed",
       "source": "wp-r-ps05",
       "note": "1514 modules x 8 W peak (gaas, a commercial rating) x 0.1 duty, as for every AESA"
+    },
+    "track_memory_s": {
+      "value": 3.0,
+      "unit": "s",
+      "uncertainty": 1.5,
+      "basis": "assumed",
+      "note": "Fighter STT and acquisition track coast (memory) time before drop; engineering assumption matching public fighter radar class descriptions, not an OEM measurement (B-67)"
+    },
+    "track_update_s": {
+      "value": 1.0,
+      "unit": "s",
+      "uncertainty": 0.5,
+      "basis": "assumed",
+      "note": "Electronic-array interleaved TWS designated-track revisit interval; engineering assumption, not OEM schedule data (B-67)"
+    },
+    "acquire_dwells": {
+      "value": 8,
+      "unit": "1",
+      "uncertainty": 4,
+      "basis": "assumed",
+      "note": "Cued-acquisition confirmation look budget before returning to volume scan; engineering assumption, not OEM firmware data (B-67)"
+    },
+    "acm_range_m": {
+      "value": 18520.0,
+      "unit": "m",
+      "uncertainty": 3704.0,
+      "basis": "assumed",
+      "note": "10 nmi air-combat manoeuvring (ACM) auto-acquisition range gate; representative fighter convention (e.g. F-16/F/A-18), not a primary-source variant measurement (B-67)"
+    },
+    "acm_vs_az_deg": {
+      "value": 10.0,
+      "unit": "deg",
+      "uncertainty": 3.0,
+      "basis": "assumed",
+      "note": "Vertical-scan ACM azimuth width (+/-5 deg); representative fighter convention, not a primary-source variant measurement (B-67)"
+    },
+    "acm_vs_el_min_deg": {
+      "value": -10.0,
+      "unit": "deg",
+      "uncertainty": 5.0,
+      "basis": "assumed",
+      "note": "Vertical-scan ACM lower elevation limit; representative fighter convention, not a primary-source variant measurement (B-67)"
+    },
+    "acm_vs_el_max_deg": {
+      "value": 50.0,
+      "unit": "deg",
+      "uncertainty": 5.0,
+      "basis": "assumed",
+      "note": "Vertical-scan ACM upper elevation limit; representative fighter convention, not a primary-source variant measurement (B-67)"
+    },
+    "illumination_duty": {
+      "value": 1.0,
+      "unit": "1",
+      "uncertainty": 0.0,
+      "basis": "assumed",
+      "note": "Semi-active illumination modeled using the radar own average-power waveform (no separate continuous-wave transmitter modeled; B-67)"
     }
   },
   "sources": {

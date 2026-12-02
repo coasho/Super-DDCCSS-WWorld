@@ -14,14 +14,29 @@ struct Fixture {
 weapon::Spec baselineFor(const StoreCard& card) {
     weapon::Spec spec;spec.seeker=card.seeker;
     const bool heat=card.seeker.find("infrared")!=std::string::npos;
-    spec.acquireM=card.value("seeker_acquire_m",heat?13000:card.seeker=="semi_active_radar"?60000:17000);
-    spec.gimbalRad=card.value("seeker_gimbal_deg",heat?45:60)*3.14159265358979323846/180;
-    spec.maxG=card.value("guidance_max_g",heat?40:35);spec.lifeS=card.value("guidance_life_s",heat?45:110);
-    spec.loftRad=heat?0:20*3.14159265358979323846/180;
-    spec.fuzeM=card.value("fuze_radius_m",7+std::sqrt(card.value("warhead_kg",12)));
+    constexpr double kDeg = 3.14159265358979323846 / 180.0;
+    spec.acquireM=card.value("component_seeker_acquire_m",card.value("seeker_acquire_m",heat?13000:card.seeker=="semi_active_radar"?60000:17000));
+    spec.gimbalRad=card.value("component_seeker_gimbal_deg",card.value("seeker_gimbal_deg",heat?45:60))*kDeg;
+    spec.maxG=card.value("component_guidance_max_g",card.value("guidance_max_g",heat?40:35));
+    spec.lifeS=card.value("component_guidance_life_s",card.value("guidance_life_s",heat?45:110));
+    spec.loftRad=card.value("component_guidance_loft_deg",heat?0.0:20.0)*kDeg;
+    spec.fuzeM=card.value("component_fuze_radius_m",card.value("fuze_radius_m",7+std::sqrt(card.value("warhead_kg",12))));
     spec.capabilityVersion=card.guidanceCapabilities.version;
     spec.inertialMidcourse=card.guidanceCapabilities.inertialMidcourse;spec.launcherUpdates=card.guidanceCapabilities.launcherUpdates;
     std::string error;REQUIRE(weapon::configureGuidance(card,spec,error));
+    spec.navigationGain=card.value("component_guidance_navigation_gain",spec.navigationGain);
+    spec.cueRad=card.value("component_guidance_cue_deg",spec.cueRad/kDeg)*kDeg;
+    spec.activationRatio=card.value("component_guidance_activation_ratio",spec.activationRatio);
+    spec.loftAccelerationG=card.value("component_guidance_loft_acceleration_g",spec.loftAccelerationG);
+    spec.control.maxIncidenceRad=card.value("component_control_max_incidence_deg",spec.control.maxIncidenceRad/kDeg)*kDeg;
+    spec.control.rateTimeMinS=card.value("component_control_rate_time_min_s",spec.control.rateTimeMinS);
+    spec.control.rateLagMultiplier=card.value("component_control_rate_lag_multiplier",spec.control.rateLagMultiplier);
+    spec.control.incidenceTimeMinS=card.value("component_control_incidence_time_min_s",spec.control.incidenceTimeMinS);
+    spec.control.incidenceRateMultiplier=card.value("component_control_incidence_rate_multiplier",spec.control.incidenceRateMultiplier);
+    spec.control.actuatorLagS=card.value("plant_actuator_lag_s",spec.control.actuatorLagS);
+    spec.control.actuatorRateRadS=card.value("plant_actuator_rate_rad_s",spec.control.actuatorRateRadS);
+    spec.armingS=card.value("component_fuze_arming_s",spec.armingS);
+    spec.fuzeDelayS=card.value("component_fuze_delay_s",spec.fuzeDelayS);
     return spec;
 }
 Fixture fixture(const char* name="aim-120c") {
