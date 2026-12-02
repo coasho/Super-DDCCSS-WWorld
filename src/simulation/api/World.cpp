@@ -362,6 +362,9 @@ std::vector<ms::StoreInfo> Vehicle::stores() const { return world_ ? world_->imp
 ms::Reason Vehicle::loadStore(std::uint16_t payload, int station, const std::string& store, int count) {
     return world_ ? world_->impl_->loadStore(id_, payload, station, store, count) : ms::Reason::UnknownVehicle;
 }
+ms::Reason Vehicle::loadStore(std::uint16_t payload, int station, const std::string& store, int count, double massKg) {
+    return world_ ? world_->impl_->loadStore(id_, payload, station, store, count, massKg) : ms::Reason::UnknownVehicle;
+}
 
 ms::Reason Vehicle::loadLoadout(const std::string& loadout) {
     return world_ ? world_->impl_->loadLoadout(id_, loadout) : ms::Reason::UnknownVehicle;

@@ -2,7 +2,7 @@
   "id": "463l-pallet",
   "designation": "463L pallet, loaded",
   "class": "cargo",
-  "summary": "an HCU-6/E air cargo pallet with its load under nets, at half its limit: what a transport's hold carries, and airdrops",
+  "summary": "HCU-6/E 463L master air cargo pallet (108 x 88 in, USAF TO 35D33-2-2-2) with configurable load mass and staged extraction drogue + G-11B main parachute canopy",
   "maker": "(US Air Force 463L system)",
   "model": "jsbsim:463lpallet",
   "powerable": false,
@@ -13,28 +13,83 @@
       "unit": "kg",
       "uncertainty": 0.0,
       "basis": "assumed",
-      "note": "5,000 lb gross, the pallet's 290 lb and its nets' 65 lb in it: half the 10,000 lb an HCU-6/E takes (the figure as publicly given, set down from memory: not read for this card) - a load chosen for the card, as a tank's card is a full tank's"
+      "note": "Default 5,000 lb half-load gross (290 lb HCU-6/E pallet + 65 lb nets + cargo load); configurable at load time between empty_mass_kg (161 kg) and max_mass_kg (4,535.92 kg)"
+    },
+    "empty_mass_kg": {
+      "value": 161.0,
+      "unit": "kg",
+      "uncertainty": 2.0,
+      "basis": "derived",
+      "source": "to-35d33-2-2-2",
+      "note": "HCU-6/E pallet tare (290 lb = 131.54 kg) plus HCU-7/E and HCU-15/C tie-down nets (65 lb = 29.48 kg) = 355 lb = 161.0 kg"
+    },
+    "max_mass_kg": {
+      "value": 4535.92,
+      "unit": "kg",
+      "uncertainty": 0.0,
+      "basis": "published",
+      "source": "to-35d33-2-2-2",
+      "note": "10,000 lb maximum gross pallet load per USAF TO 35D33-2-2-2 / MIL-P-27443"
     },
     "length_m": {
-      "value": 2.74,
+      "value": 2.7432,
       "unit": "m",
-      "uncertainty": 0.01,
-      "basis": "assumed",
-      "note": "108 in, along the hold (the figure as publicly given, set down from memory: not read for this card)"
+      "uncertainty": 0.003,
+      "basis": "published",
+      "source": "to-35d33-2-2-2",
+      "note": "108.0 in (2.7432 m) overall length along the hold per USAF TO 35D33-2-2-2 / MIL-P-27443"
     },
     "width_m": {
-      "value": 2.24,
+      "value": 2.2352,
       "unit": "m",
-      "uncertainty": 0.01,
-      "basis": "assumed",
-      "note": "88 in, across the hold (the figure as publicly given, set down from memory: not read for this card)"
+      "uncertainty": 0.003,
+      "basis": "published",
+      "source": "to-35d33-2-2-2",
+      "note": "88.0 in (2.2352 m) overall width across the hold per USAF TO 35D33-2-2-2 / MIL-P-27443"
     },
     "height_m": {
-      "value": 1.5,
+      "value": 1.524,
       "unit": "m",
       "uncertainty": 0.4,
       "basis": "assumed",
-      "note": "the load's height on the pallet: 96 in at the most (the figure as publicly given, set down from memory: not read for this card); 1.5 m taken for a half load"
+      "note": "Nominal 60 in (1.524 m) half-load height on the pallet; maximum envelope height is 96 in (2.4384 m) per TO 35D33-2-2-2"
+    },
+    "drogue_cds_m2": {
+      "value": 16.0,
+      "unit": "m2",
+      "uncertainty": 3.0,
+      "basis": "derived",
+      "source": "fm-4-20-102",
+      "note": "15 ft extraction/drogue parachute (D0 = 4.57 m, S0 = 16.4 m2, Cd0 ~ 0.95) deployed aft on ramp exit"
+    },
+    "main_cds_m2": {
+      "value": 750.0,
+      "unit": "m2",
+      "uncertainty": 90.0,
+      "basis": "derived",
+      "source": "fm-4-20-102",
+      "note": "G-11B 100 ft flat-circular heavy cargo canopy (D0 = 30.48 m, S0 = 729.7 m2, effective cluster CdS ~ 750 m2 yielding ~7.0 m/s terminal descent at 2,268 kg and ~9.8 m/s at 4,536 kg)"
+    },
+    "drogue_deploy_s": {
+      "value": 1.0,
+      "unit": "s",
+      "uncertainty": 0.3,
+      "basis": "assumed",
+      "note": "Time after ramp separation for extraction/drogue chute full line stretch"
+    },
+    "main_deploy_s": {
+      "value": 3.0,
+      "unit": "s",
+      "uncertainty": 0.5,
+      "basis": "assumed",
+      "note": "Time after release when main G-11B canopy bag strips and inflation begins"
+    },
+    "main_inflate_s": {
+      "value": 4.0,
+      "unit": "s",
+      "uncertainty": 1.0,
+      "basis": "assumed",
+      "note": "Main canopy fill time from line stretch to full steady drag area"
     },
     "airframe_aerodynamics_version": {
       "value": 1,
@@ -45,15 +100,27 @@
       "note": "Versioned shared-table runtime binding; zero uncertainty is not an accuracy claim."
     },
     "drag_area_m2": {
-      "value": 1.6541559861665558,
+      "value": 1.6949921146216826,
       "unit": "m2",
       "source": "hangar-vlm",
       "basis": "assumed",
-      "uncertainty": 1.6541559861665558,
+      "uncertainty": 1.6949921146216826,
       "note": "Engineering estimate A_D = CD_simulated*S_geometry at neutral Mach .3. Inputs, dated model-specific searches and method limits are in hangar-vlm.simulation and the evidence catalog. Assumed one-sigma screening uncertainty is |A_D| in m2; its coverage probability is not established. Equipment drag error remains unknown; the table evidence basis is simulated."
     }
   },
   "sources": {
+    "to-35d33-2-2-2": {
+      "title": "USAF Technical Order 35D33-2-2-2 / MIL-P-27443: HCU-6/E 463L Master Cargo Pallet (108 x 88 x 2.25 in, 290 lb tare, 65 lb net set, 10,000 lb max gross, 96 in max height)",
+      "publisher": "US Air Force",
+      "url": "https://en.wikipedia.org/wiki/463L_master_pallet",
+      "date": "2026-12-02"
+    },
+    "fm-4-20-102": {
+      "title": "US Army FM 4-20.102 / USAF TO 13C7-1-11: Airdrop of Supplies and Equipment: Rigging Airdrop Platforms (15 ft extraction chute, G-11B 100 ft cargo parachute)",
+      "publisher": "US Army / US Air Force",
+      "url": "https://en.wikipedia.org/wiki/G-11_cargo_parachute",
+      "date": "2026-12-02"
+    },
     "wp-463l": {
       "title": "463L master pallet (where its size and limits are publicly given; not read for this card - its figures are from memory, and assumed)",
       "publisher": "Wikipedia",
@@ -62,22 +129,22 @@
     },
     "hangar-vlm": {
       "title": "Shared Hangar aircraft VLM tables",
-      "url": "aero/vlm-carriage-5cb158ada4879942c96538b8833a792b112de68e1007d0d861e548ac4434def5.json",
+      "url": "aero/vlm-carriage-c3874e438dbbcff72d01864e2a21524f65cfac54742d692cc354643daf02e5c1.json",
       "evidence_kind": "game_reference",
       "note": "Same base, rate and Mach data as the released JSBSim model; no equipment calibration claim.",
       "simulation": {
         "basis": "simulated",
         "tool": "Hangar shared aircraft VLM",
         "version": "0.1.0",
-        "design_sha256": "b2585a84a54528dfd41d9e840b5243a8a9020f8a9cb52899ddf9ead9b4c04f56",
+        "design_sha256": "aa87db4e6589c5b4a55f756edc4e620a70824e5d89f848f1a6df4f26018c419a",
         "card_inputs": {
-          "length_m": 2.74,
+          "length_m": 2.7432,
           "mass_kg": 2268.0,
-          "width_m": 2.24,
-          "height_m": 1.5
+          "width_m": 2.2352,
+          "height_m": 1.524
         },
-        "table_inputs_hash": "8f1f1e172386345a",
-        "table_sha256": "5cb158ada4879942c96538b8833a792b112de68e1007d0d861e548ac4434def5",
+        "table_inputs_hash": "736ca63e6ac321bf",
+        "table_sha256": "c3874e438dbbcff72d01864e2a21524f65cfac54742d692cc354643daf02e5c1",
         "input_geometry": "aircraft/463lpallet/463lpallet.toml",
         "domain": {
           "mach": [

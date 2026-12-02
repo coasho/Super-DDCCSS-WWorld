@@ -65,7 +65,7 @@ sections = [
 [mass]
 empty = 226.8                 # kg, the card
 empty_cg = [0.7874, 0.0, 0.0]  # JSBSim's mk82.xml, the flight model it is drawn for
-gyration = [0.595458, 0.580645, 1.01273]  # a solid cylinder's (assumed)
+gyration = [0.559372, 0.593107, 1.034467]  # geometry-integrated solid body (B-49)
 
 [dimensions]                  # the card
 length = 2.21

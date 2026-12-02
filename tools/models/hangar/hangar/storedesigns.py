@@ -167,12 +167,10 @@ def design(name):
                  "# photographs: stores.py) - geometry for the shared airframe solver and the rendered model.", ""]
         r = 0.5 * D
         area, ref, cg = math.pi * r * r, D, s["cg"]
-        if card["class"] == "bomb":
-            inertia = (0.5 * M * r * r, M * (0.25 * r * r + L * L / 12.0), M * (0.25 * r * r + L * L / 12.0))
-            note = "a solid cylinder's (assumed)"
-        else:
-            inertia = (M * r * r, M * (0.5 * r * r + L * L / 12.0), M * (0.5 * r * r + L * L / 12.0))
-            note = "a thin shell's, as its flight model's (assumed)"
+        raw_spec = dict(stores.STORES[name]) if card["class"] == "bomb" else dict(stores.tank_spec(card))
+        inertia = stores.body_inertia(raw_spec, M, solid=(card["class"] == "bomb"))
+        note = ("geometry-integrated solid body (B-49)" if card["class"] == "bomb"
+                else "geometry-integrated thin shell, as its flight model's (B-49)")
         body = ["# Its body: a body of revolution, its radius along it its class's profile" if not s.get("shape_note")
                 else "# Its body: %s" % s["shape_note"],
                 "[[body]]", 'name = "body"', 'kind = "fuselage"', "stations = ["]

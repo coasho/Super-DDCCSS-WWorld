@@ -2676,10 +2676,10 @@ double World::weightRoomKg(Entry& e) {
     return e.storeFlight.weightRoomKg(most, weighed, carried, loadTick_);
 }
 
-ms::Reason World::loadStore(std::uint32_t id, std::uint16_t payload, int station, const std::string& store, int count) {
+ms::Reason World::loadStore(std::uint32_t id, std::uint16_t payload, int station, const std::string& store, int count, double massKg) {
     Entry* e = entry(id);
     if (!e) return ms::Reason::UnknownVehicle;
-    const ms::Reason r = e->ms.load(payload, station, store, count, weightRoomKg(*e));
+    const ms::Reason r = e->ms.load(payload, station, store, count, weightRoomKg(*e), massKg);
     if(r==ms::Reason::None)for(const auto& installed:e->ms.stores())
         if(installed.payload==payload&&installed.station==station) {
             e->onRailSeekers.erase(installed.index);
@@ -3278,13 +3278,37 @@ void World::flyReleases() {
                 }
                 if(releasedCard)bindWeaponLinkV1(*w,*e,*releasedCard,guided?*releaseGuidance:ms::weapon::Spec{});
                 recordEngagement("launch", *w, r.target);
-                // a tank leaves with the fuel left in it (its model's "fuel" point mass; its own CG moved to it)
+                // a tank leaves with the fuel left in it distributed across its axial compartments (B-49);
+                // a configurable-mass cargo store leaves with its configured load mass (B-34)
+                constexpr double kLbPerKg = 2.2046226218487757;
                 const double fuel = entry(launcher)->ms.storeFuelKg(r.store);
+                auto& wm = pool_->vehicle(w->slot);
                 if (fuel > 0.0) {
-                    auto& wm = pool_->vehicle(w->slot);
+                    const auto nComp = wm.property("fsim/store/fuel-compartments");
                     wm.beginMassChange();
-                    wm.property("inertia/pointmass-weight-lbs").set(fuel * 2.2046226218487757);
+                    if (nComp.valid() && static_cast<int>(std::lround(nComp.get())) == 3) {
+                        // 3 axial fuel bays (fwd 30%, mid 40%, aft 30%): aft drains first, then fwd, then mid
+                        const double cap = releasedCard ? std::max(releasedCard->value("fuel_kg", fuel), fuel) : fuel;
+                        const double capMid = 0.40 * cap;
+                        const double capFwd = 0.30 * cap;
+                        const double mMid = std::min(fuel, capMid);
+                        const double mFwd = std::clamp(fuel - capMid, 0.0, capFwd);
+                        const double mAft = std::max(0.0, fuel - mMid - mFwd);
+                        wm.property("inertia/pointmass-weight-lbs").set(mFwd * kLbPerKg);
+                        wm.property("inertia/pointmass-weight-lbs[1]").set(mMid * kLbPerKg);
+                        wm.property("inertia/pointmass-weight-lbs[2]").set(mAft * kLbPerKg);
+                    } else {
+                        wm.property("inertia/pointmass-weight-lbs").set(fuel * kLbPerKg);
+                    }
                     wm.endMassChange(nullptr, nullptr);
+                } else if (r.customMassKg >= 0.0) {
+                    const auto tare = wm.property("fsim/store/cargo-tare-kg");
+                    if (tare.valid()) {
+                        const double loadKg = std::max(0.0, r.customMassKg - tare.get());
+                        wm.beginMassChange();
+                        wm.property("inertia/pointmass-weight-lbs").set(loadKg * kLbPerKg);
+                        wm.endMassChange(nullptr, nullptr);
+                    }
                 }
             }
             if (Entry* l = entry(launcher)) {

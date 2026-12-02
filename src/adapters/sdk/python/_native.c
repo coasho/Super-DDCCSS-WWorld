@@ -451,6 +451,7 @@ static PyMethodDef world_methods[] = {
     FAST("stores", world_stores, "stores(id) -> [(index, payload, station, station_name, store, mnemonic, class, carriage, powerable, "
                                  "jettisonable, flyable, status, mass_kg, weapon)]"),
     FAST("load_store", world_load_store, "load_store(id, payload, station, store, count) -> reason"),
+    FAST("load_store_mass", world_load_store_mass, "load_store_mass(id, payload, station, store, count, mass_kg) -> reason"),
     FAST("load_loadout", world_load_loadout, "load_loadout(id, name) -> reason"),
     FAST("strike", world_strike, "strike(id, payload, store, quantity, stores, target, consent, ripple_s, source=0, controller=0, "
                                  "command_id=0) -> result"),

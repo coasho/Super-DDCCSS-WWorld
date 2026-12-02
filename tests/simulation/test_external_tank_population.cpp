@@ -137,7 +137,14 @@ Run run(const ms::StoreCard& card,const Mount& mount,bool empty){
     const auto stores=world.stores(carrier);REQUIRE(stores.size()==1);REQUIRE(stores[0].status==ms::StoreStatus::Jettisoned);
     const auto weapon=stores[0].weapon;REQUIRE(weapon);REQUIRE(world.weapons().size()==1);REQUIRE(world.weapons()[0].jettisoned);
     const auto after=mass(*native);auto* tank=dynamic_cast<sim::JsbsimModel*>(world.model(weapon));REQUIRE(tank);
-    const double actualFuel=property(*tank,"inertia/pointmass-weight-lbs")*kgPerLb;
+    const auto nCompProp=tank->property("fsim/store/fuel-compartments");
+    const unsigned nComp=nCompProp.valid()?static_cast<unsigned>(std::max(1l,std::lround(nCompProp.get()))):1u;
+    REQUIRE(nComp==3u);
+    double actualFuel=0;V fuelMoment{};
+    for(unsigned c=0;c<nComp;++c){
+        const double wKg=property(*tank,indexed("inertia/pointmass-weight-lbs",c))*kgPerLb;
+        actualFuel+=wKg;fuelMoment=add(fuelMoment,location(*tank,c),wKg);
+    }
     close(actualFuel,stores[0].fuelKg,1e-7*std::max(1.,capacity));
     REQUIRE(actualFuel<=remainingBefore+1e-8);if(empty)close(actualFuel,0,1e-8);else REQUIRE(actualFuel>0);
     const double massError=(before.kg-after.kg)-(before.fuel-after.fuel)-storeBefore;
@@ -148,7 +155,7 @@ Run run(const ms::StoreCard& card,const Mount& mount,bool empty){
     const double massBudget=1e-6*std::max({1.,before.kg,after.kg});
     const double momentBudget=2e-6*std::max({1.,before.kg*norm(before.cg),after.kg*norm(after.cg)});
     close(massError,0,massBudget);CHECK(momentError<=momentBudget);
-    const auto tankMass=mass(*tank);const auto fuelAt=location(*tank,0);
+    const auto tankMass=mass(*tank);const auto fuelAt=actualFuel>0?times(fuelMoment,1./actualFuel):location(*tank,1);
     const auto* releasedState=world.vehicleState(weapon);REQUIRE(releasedState);
     const double releaseDown=releasedState->velocityNedMs[2];REQUIRE(releaseDown>100);
     const auto xml=fs::path(tank->exec().GetFullAircraftPath().str())/(tank->exec().GetModelName()+".xml");REQUIRE(fs::is_regular_file(xml));

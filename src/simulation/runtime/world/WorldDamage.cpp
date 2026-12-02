@@ -2376,11 +2376,24 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
     // Fuel describes what remains when this native strike is applied. Fuel
     // already consumed/leaked during contact cannot burn a second time.
     strike.fuelKg = std::isfinite(aboard.fuelKg) ? std::max(aboard.fuelKg, 0.0) : 0.0;
-    // a store that was released ends where it strikes (World removes it): nothing of it burns on. A tank's fuel is the
-    // point mass its flight model names "fuel" (hangar's storemodels.py), set as it left its station
+    // a store that was released ends where it strikes (World removes it): nothing of it burns on. A tank's fuel is
+    // stored in its axial fuel pointmasses (hangar's storemodels.py: 3 compartments for tanks, 0 for cargo/pods).
     const bool stays = e.info.role != ms::Role::Weapon;
-    if (!stays)
-        if (const auto fuel = model.property("inertia/pointmass-weight-lbs"); fuel.valid()) strike.fuelKg = std::max(fuel.get() * kLbsToKg, 0.0);
+    if (!stays) {
+        const auto nComp = model.property("fsim/store/fuel-compartments");
+        if (nComp.valid()) {
+            const int count = std::max(0, static_cast<int>(std::lround(nComp.get())));
+            double fuelKg = 0.0;
+            for (int c = 0; c < count; ++c) {
+                const std::string prop = c == 0 ? "inertia/pointmass-weight-lbs"
+                                                : ("inertia/pointmass-weight-lbs[" + std::to_string(c) + "]");
+                if (const auto p = model.property(prop); p.valid()) fuelKg += std::max(p.get() * kLbsToKg, 0.0);
+            }
+            strike.fuelKg = fuelKg;
+        } else if (const auto fuel = model.property("inertia/pointmass-weight-lbs"); fuel.valid()) {
+            strike.fuelKg = std::max(fuel.get() * kLbsToKg, 0.0);
+        }
+    }
     if (destructionMode_ == DestructionModeV1::LightweightDebris)
         strike.surface = detectImpactSurface(after);
     const dmg::StrikeOutcome o = dmg::groundStrike(strike);

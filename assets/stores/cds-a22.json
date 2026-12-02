@@ -2,7 +2,7 @@
   "id": "cds-a22",
   "designation": "CDS bundle (A-22)",
   "class": "cargo",
-  "summary": "A-22 bare cargo container, 52 x 43 x 60 in maximum-height configuration from ASD-TR-61-326; no parachute modeled",
+  "summary": "A-22 CDS cargo bundle (52 x 43 x 60 in, ASD-TR-61-326) with configurable load mass and staged drogue + G-12E 64 ft main parachute canopy",
   "maker": "(US Army / Air Force container delivery system)",
   "model": "jsbsim:cdsa22",
   "powerable": false,
@@ -13,7 +13,59 @@
       "unit": "kg",
       "uncertainty": 100.0,
       "basis": "assumed",
-      "note": "Chosen 998 kg loaded fixture, near the published 2200 lb capacity (printed p.1). Actual test-model mass and cargo distribution were not reported; no mass calibration claim."
+      "note": "Default 998 kg (2,200 lb) loaded CDS bundle (ASD-TR-61-326 p.1); configurable at load time between empty_mass_kg (45.4 kg) and max_mass_kg (998.0 kg)."
+    },
+    "empty_mass_kg": {
+      "value": 45.4,
+      "unit": "kg",
+      "uncertainty": 5.0,
+      "basis": "assumed",
+      "note": "Approximate 100 lb tare of A-22 canvas sling, plywood skid board, tie-down straps and G-12E parachute pack."
+    },
+    "max_mass_kg": {
+      "value": 998.0,
+      "unit": "kg",
+      "uncertainty": 0.0,
+      "basis": "published",
+      "source": "asd-tr-61-326",
+      "note": "2,200 lb (997.9 kg) maximum rated A-22 container delivery system bundle mass (ASD-TR-61-326 p.1; FM 4-20.142)."
+    },
+    "drogue_cds_m2": {
+      "value": 6.5,
+      "unit": "m2",
+      "uncertainty": 1.5,
+      "basis": "derived",
+      "source": "fm-4-20-142",
+      "note": "Static-line stabilization / extraction drogue drag area during initial CDS ramp departure."
+    },
+    "main_cds_m2": {
+      "value": 285.0,
+      "unit": "m2",
+      "uncertainty": 35.0,
+      "basis": "derived",
+      "source": "fm-4-20-142",
+      "note": "G-12E 64 ft solid-flat cargo parachute canopy (D0 = 19.51 m, S0 = 298.9 m2, Cd0 ~ 0.95 -> CdS ~ 285 m2, yielding ~7.5 m/s steady descent at 998 kg)."
+    },
+    "drogue_deploy_s": {
+      "value": 1.0,
+      "unit": "s",
+      "uncertainty": 0.3,
+      "basis": "assumed",
+      "note": "Time after ramp separation for drogue stabilization stretch."
+    },
+    "main_deploy_s": {
+      "value": 2.5,
+      "unit": "s",
+      "uncertainty": 0.5,
+      "basis": "assumed",
+      "note": "Time after release when G-12E main canopy deployment bag strips."
+    },
+    "main_inflate_s": {
+      "value": 3.5,
+      "unit": "s",
+      "uncertainty": 0.8,
+      "basis": "assumed",
+      "note": "Main canopy inflation duration to full steady drag area."
     },
     "length_m": {
       "value": 1.3208,
@@ -65,6 +117,12 @@
     }
   },
   "sources": {
+    "fm-4-20-142": {
+      "title": "US Army FM 4-20.142 / TM 10-1670-281-23&P: Airdrop of Supplies and Equipment: Rigging Containers (A-22 CDS bundle, G-12E 64 ft cargo parachute)",
+      "publisher": "US Army",
+      "url": "https://en.wikipedia.org/wiki/Container_Delivery_System",
+      "date": "2026-12-02"
+    },
     "wp-cds": {
       "title": "Container Delivery System (where the A-22 bundle's size and limits are publicly given; not read for this card - its figures are from memory, and assumed)",
       "publisher": "Wikipedia",

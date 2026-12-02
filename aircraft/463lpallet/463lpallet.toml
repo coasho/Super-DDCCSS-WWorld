@@ -2,7 +2,7 @@
 # (tools/hangar/hangar/storedesigns.py), one rule for every cargo: edit stores.py's shape and write it again.
 #
 # Frame: metres, x aft from its nose, y right, z up from its axis. The card (assets/stores/463l-pallet.json) holds its
-# figures: 2.74 m long, 2.24 m wide, 1.5 m high, 2268 kg as loaded. A box of that size, its mass throughout (assumed).
+# figures: 2.7432 m long, 2.2352 m wide, 1.524 m high, 2268 kg as loaded. A box of that size, its mass throughout (assumed).
 
 [aircraft]
 name = "463lpallet"
@@ -15,15 +15,15 @@ max_mach = 5.0 # Retains the former store table Mach domain.
 speed = 250.0                # m/s: the Reynolds numbers of its carriage - assumed
 
 [reference]                  # a store's: its frontal area and its diameter (its width), as its flight model's
-area = 3.36
-span = 2.24
-chord = 2.24
-aero_point = [1.37, 0.0, 0.0]
+area = 3.406445
+span = 2.2352
+chord = 2.2352
+aero_point = [1.3716, 0.0, 0.0]
 
 [store]
 shape = "box"            # physical mass/contact geometry; aerodynamics use the shared solver
-width = 2.24
-height = 1.5
+width = 2.2352
+height = 1.524
 
 # Its box: a rectangle the whole way (a superellipse of a high power: its edges sharp)
 [[body]]
@@ -31,19 +31,19 @@ name = "load"
 kind = "fuselage"
 stations = [
   { x = 0, w = 0, top = 0, bottom = 0, n = 16 },
-  { x = 0.002, w = 2.24, top = 0.75, bottom = -0.75, n = 16 },
-  { x = 2.738, w = 2.24, top = 0.75, bottom = -0.75, n = 16 },
-  { x = 2.74, w = 0, top = 0, bottom = 0, n = 16 },
+  { x = 0.002, w = 2.2352, top = 0.762, bottom = -0.762, n = 16 },
+  { x = 2.7412, w = 2.2352, top = 0.762, bottom = -0.762, n = 16 },
+  { x = 2.7432, w = 0, top = 0, bottom = 0, n = 16 },
 ]
 
 [mass]
 empty = 2268                 # kg, the card
-empty_cg = [1.37, 0.0, 0.0]  # assumed: half way along
-gyration = [0.694843, 0.658204, 0.820602]  # a uniform block's (assumed)
+empty_cg = [1.3716, 0.0, 0.0]  # assumed: half way along
+gyration = [0.698779, 0.660465, 0.820736]  # a uniform block's (assumed)
 
 [dimensions]                  # the card
-length = 2.74
-span = 2.24
+length = 2.7432
+span = 2.2352
 
 # Shared source-derived fixed resolution; no equipment-specific timestep.
 [integration]

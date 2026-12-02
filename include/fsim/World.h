@@ -417,6 +417,8 @@ public:
     std::vector<ms::StoreInfo> stores() const;
     /// Load a station (a scenario's, not a Mission Systems command): `count` stores of a type, or none (empty `store`).
     ms::Reason loadStore(std::uint16_t payload, int station, const std::string& store, int count = 1);
+    /// Additive overload (B-34): load configurable-mass cargo within its card's [empty_mass_kg, max_mass_kg] bounds.
+    ms::Reason loadStore(std::uint16_t payload, int station, const std::string& store, int count, double massKg);
     /// Its fit's loadout of that name.
     ms::Reason loadLoadout(const std::string& loadout);
     /// Strike: the stores powered, release consent asked for (strikeConsent) unless given, then released a ripple apart.

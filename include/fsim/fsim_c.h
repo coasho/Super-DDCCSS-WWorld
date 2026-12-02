@@ -3201,6 +3201,10 @@ FSIM_API int fsim_vehicle_store(const fsim_world* world, uint32_t id, uint32_t i
  * unloads it); `*reason` 0 or why not (station_cannot_take, store_busy, invalid_parameter). */
 FSIM_API int fsim_vehicle_load_store(fsim_world* world, uint32_t id, uint32_t payload, int32_t station, const char* store, int32_t count,
                                      int32_t* reason);
+/* Additive (B-34): load configurable-mass store (mass_kg < 0 uses card default; otherwise validated against card
+ * [empty_mass_kg, max_mass_kg], station max_kg and aircraft MTOW). */
+FSIM_API int fsim_vehicle_load_store_mass(fsim_world* world, uint32_t id, uint32_t payload, int32_t station, const char* store, int32_t count,
+                                          double mass_kg, int32_t* reason);
 /* The fit's loadout of that name (its stations loaded as it says). */
 FSIM_API int fsim_vehicle_load_loadout(fsim_world* world, uint32_t id, const char* loadout, int32_t* reason);
 /* Strike: its activity powers the stores, asks for consent unless given, releases them a ripple apart as weapons. */

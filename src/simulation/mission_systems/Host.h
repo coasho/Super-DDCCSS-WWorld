@@ -132,7 +132,7 @@ public:
     /// `roomKg`: what the aircraft may still take on before its maximum take-off weight (infinite: none held) - a
     /// load heavier than what it replaces by more is refused OverMaxWeight, nothing changed.
     Reason load(std::uint16_t payload, int station, const std::string& store, int count = 1,
-                double roomKg = std::numeric_limits<double>::infinity());
+                double roomKg = std::numeric_limits<double>::infinity(), double massKg = -1.0);
     /// The fit's loadout of that name: each station it names loaded as it says (the others left as they are). Held to
     /// `roomKg` as a whole: all of it, or none.
     Reason loadLoadout(const std::string& name, double roomKg = std::numeric_limits<double>::infinity());
@@ -158,6 +158,7 @@ public:
         ActivityId activity = 0;
         std::uint32_t target = 0;
         bool jettisoned = false;
+        double customMassKg = -1.0;
     };
     /// This step's releases (taken: the queue empties).
     std::vector<Release> takeReleases();
@@ -231,6 +232,7 @@ private:
         ActivityId activity = 0;   ///< the strike or jettison holding it
         std::uint32_t weapon = 0;
         double fuelKg = 0.0;       ///< a tank's fuel left (its card's fuel_kg as loaded)
+        double customMassKg = -1.0; ///< B-34 configurable cargo gross mass (< 0 uses card mass_kg)
     };
     /// A store's mass now: its card's, and a tank's fuel left.
     static double massOf(const StoreSlot& s) noexcept;

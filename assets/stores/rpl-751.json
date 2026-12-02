@@ -91,7 +91,7 @@
         "basis": "simulated",
         "tool": "Hangar shared aircraft VLM",
         "version": "0.1.0",
-        "design_sha256": "d4cabb4b0aea0482c781764dda92f9354e47b5613011ffeeeace0b2d8d26f87c",
+        "design_sha256": "58175ff6b0807f608dd3bd449ed1ca9b77ebaf37b19c4e6c366abbd554d20aa6",
         "card_inputs": {
           "length_m": 6.2116,
           "diameter_m": 0.7765,

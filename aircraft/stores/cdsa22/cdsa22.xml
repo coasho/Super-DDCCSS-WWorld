@@ -1,6 +1,5 @@
-<?xml version="1.0"?>
 <fdm_config name="cdsa22" version="2.0" release="ALPHA">
-    <!-- Written by hangar; shared geometry/card aerodynamic pipeline; integration metadata v2. --><fileheader>
+    <fileheader>
         <author> hangar </author>
         <description> CDS bundle (A-22), released </description>
     </fileheader>
@@ -32,12 +31,20 @@
         <ixx unit="SLUG*FT2"> 215.6414 </ixx>
         <iyy unit="SLUG*FT2"> 249.4776 </iyy>
         <izz unit="SLUG*FT2"> 180.1827 </izz>
-        <emptywt unit="LBS"> 2200.2133766050783 </emptywt>
+        <emptywt unit="LBS"> 100.08986703193442 </emptywt>
         <location name="CG" unit="IN">
             <x> 26.000 </x>
             <y> 0 </y>
             <z> 0 </z>
         </location>
+        <pointmass name="cargo_load">
+            <weight unit="LBS"> 2100.1235095731436 </weight>
+            <location unit="IN">
+                <x> 26.000 </x>
+                <y> 0 </y>
+                <z> 0 </z>
+            </location>
+        </pointmass>
     </mass_balance>
     <ground_reactions>
         <contact type="STRUCTURE" name="load left rear">
@@ -48,9 +55,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 83093 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 2770 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 2770 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 17020 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 567 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 567 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="load left bottom">
             <location unit="M">
@@ -60,9 +67,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 158523 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 5284 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 5284 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 33706 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 1124 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 1124 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="load left top">
             <location unit="M">
@@ -72,9 +79,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 158523 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 5284 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 5284 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 33706 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 1124 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 1124 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="load left bottom 2">
             <location unit="M">
@@ -84,9 +91,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 158523 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 5284 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 5284 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 33706 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 1124 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 1124 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="load left top 2">
             <location unit="M">
@@ -96,9 +103,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 79262 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 2642 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 2642 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 16853 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 562 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 562 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="load right bottom">
             <location unit="M">
@@ -108,9 +115,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 158523 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 5284 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 5284 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 33706 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 1124 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 1124 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="load right top">
             <location unit="M">
@@ -120,9 +127,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 158523 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 5284 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 5284 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 33706 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 1124 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 1124 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="load right bottom 2">
             <location unit="M">
@@ -132,9 +139,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 158523 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 5284 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 5284 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 33706 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 1124 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 1124 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="load right top 2">
             <location unit="M">
@@ -144,9 +151,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 79262 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 2642 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 2642 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 16853 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 562 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 562 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="load right rear">
             <location unit="M">
@@ -156,19 +163,76 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 83093 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 2770 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 2770 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 17020 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 567 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 567 </damping_coeff_rebound>
         </contact>
     </ground_reactions>
     <propulsion />
-    <flight_control name="none">
+    <flight_control name="cargo">
+        <property value="0"> fsim/store/fuel-compartments </property>
+        <property value="45.399999999999999"> fsim/store/cargo-tare-kg </property>
         <property value="1">fsim/components/aerodynamics/schema-version</property>
         <property value="1">fsim/components/aerodynamics/implementation-code</property>
         <property value="1880227914">fsim/components/aerodynamics/profile-fingerprint</property>
         <property value="2">fsim/integration-v1/version</property>
         <property value="7">fsim/integration-v1/substeps</property>
         <property value="4">fsim/integration-v1/rotational-rate-method</property>
+        <channel name="Cargo Parachute (B-34)">
+            <fcs_function name="fsim/parachute/drogue-norm">
+                <function>
+                    <table>
+                        <independentVar lookup="row">simulation/sim-time-sec</independentVar>
+                        <tableData>
+      0.0 0.0
+      1.0000 0.0
+      1.5000 1.0
+    </tableData>
+                    </table>
+                </function>
+            </fcs_function>
+            <fcs_function name="fsim/parachute/main-norm">
+                <function>
+                    <table>
+                        <independentVar lookup="row">simulation/sim-time-sec</independentVar>
+                        <tableData>
+      0.0 0.0
+      2.5000 0.0
+      6.0000 1.0
+    </tableData>
+                    </table>
+                </function>
+            </fcs_function>
+            <fcs_function name="fsim/parachute/airborne-norm">
+                <function>
+                    <table>
+                        <independentVar lookup="row">position/h-agl-ft</independentVar>
+                        <tableData>
+      0.0 0.0
+      4.0 0.0
+      10.0 1.0
+    </tableData>
+                    </table>
+                </function>
+            </fcs_function>
+            <fcs_function name="fsim/parachute/cds-sqft">
+                <function>
+                    <product>
+                        <property>fsim/parachute/airborne-norm</property>
+                        <sum>
+                            <product>
+                                <property>fsim/parachute/drogue-norm</property>
+                                <value>69.965418</value>
+                            </product>
+                            <product>
+                                <property>fsim/parachute/main-norm</property>
+                                <value>3067.714469</value>
+                            </product>
+                        </sum>
+                    </product>
+                </function>
+            </fcs_function>
+        </channel>
     </flight_control>
     <aerodynamics>
         <function name="fsim/aerodynamics/vlm-version" type="pre">
@@ -1324,6 +1388,13 @@
               1.1000000000000001 0
             </tableData>
                     </table>
+                </product>
+            </function>
+            <function name="aero/force/Drag_parachute">
+                <description>Staged drogue and main canopy parachute drag (B-34)</description>
+                <product>
+                    <property>aero/qbar-psf</property>
+                    <property>fsim/parachute/cds-sqft</property>
                 </product>
             </function>
         </axis>
@@ -2541,6 +2612,21 @@
                     <property>aero/function/mach-lift</property>
                 </product>
             </function>
+            <function name="aero/moment/Roll_parachute_damping">
+                <description>Parachute riser rotational damping (B-34)</description>
+                <quotient>
+                    <product>
+                        <value>-2.816667</value>
+                        <property>aero/qbar-psf</property>
+                        <property>fsim/parachute/cds-sqft</property>
+                        <property>velocities/p-rad_sec</property>
+                    </product>
+                    <max>
+                        <property>velocities/vt-fps</property>
+                        <value>15.0</value>
+                    </max>
+                </quotient>
+            </function>
         </axis>
         <axis name="PITCH">
             <function name="aero/coefficient/Cm_base">
@@ -2984,6 +3070,21 @@
                     <property>aero/function/mach-lift</property>
                 </product>
             </function>
+            <function name="aero/moment/Pitch_parachute_damping">
+                <description>Parachute riser rotational damping (B-34)</description>
+                <quotient>
+                    <product>
+                        <value>-2.816667</value>
+                        <property>aero/qbar-psf</property>
+                        <property>fsim/parachute/cds-sqft</property>
+                        <property>velocities/q-rad_sec</property>
+                    </product>
+                    <max>
+                        <property>velocities/vt-fps</property>
+                        <value>15.0</value>
+                    </max>
+                </quotient>
+            </function>
         </axis>
         <axis name="YAW">
             <function name="aero/coefficient/Cn_base">
@@ -3417,6 +3518,21 @@
                     <value>0</value>
                     <property>aero/function/mach-lift</property>
                 </product>
+            </function>
+            <function name="aero/moment/Yaw_parachute_damping">
+                <description>Parachute riser rotational damping (B-34)</description>
+                <quotient>
+                    <product>
+                        <value>-2.816667</value>
+                        <property>aero/qbar-psf</property>
+                        <property>fsim/parachute/cds-sqft</property>
+                        <property>velocities/r-rad_sec</property>
+                    </product>
+                    <max>
+                        <property>velocities/vt-fps</property>
+                        <value>15.0</value>
+                    </max>
+                </quotient>
             </function>
         </axis>
     </aerodynamics>

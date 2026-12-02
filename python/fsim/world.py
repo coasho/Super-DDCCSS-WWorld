@@ -3090,10 +3090,14 @@ class Vehicle:
         """[StoreInfo]: its installed stores, station by station (it starts with its stations empty)."""
         return [StoreInfo(*t[:11], _native.store_status_name(t[11]), *t[12:]) for t in self._h.stores(self.id)]
 
-    def load_store(self, station, store, count=1, *, payload=None):
+    def load_store(self, station, store, count=1, *, payload=None, mass_kg=None):
         """Load a station (a scenario's, not a Mission Systems command): ``count`` stores of a type (a store card's id),
-        or none (``store`` None or "": unloaded). Raises fsim.MissionRejected (station_cannot_take, store_busy ...)."""
-        reason = self._h.load_store(self.id, self._stations(payload), int(station), store or "", int(count))
+        or none (``store`` None or "": unloaded). Optional ``mass_kg`` sets configurable cargo gross mass within its
+        card's [empty_mass_kg, max_mass_kg] bounds (B-34). Raises fsim.MissionRejected."""
+        if mass_kg is not None:
+            reason = self._h.load_store_mass(self.id, self._stations(payload), int(station), store or "", int(count), float(mass_kg))
+        else:
+            reason = self._h.load_store(self.id, self._stations(payload), int(station), store or "", int(count))
         if reason:
             raise MissionRejected(_native.ms_reason_name(reason))
 

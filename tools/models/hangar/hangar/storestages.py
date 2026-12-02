@@ -201,6 +201,7 @@ def _xml_mass(text):
         if not math.isfinite(number):raise ValueError('Nonfinite generated mass property')
         return number
     empty=value(balance.find('emptywt'),{'LBS':LB,'KG':1.})
+    empty+=sum(value(p,{'LBS':LB,'KG':1.}) for p in balance.findall('pointmass/weight'))
     held=sum(value(t,{'LBS':LB,'KG':1.}) for t in root.findall('propulsion/tank/contents'))
     cg=balance.find("location[@name='CG']")
     location=float(cg.findtext('x'))*{'IN':IN,'M':1.}[cg.get('unit')]
@@ -491,7 +492,8 @@ def fly(d):
         checks.append(check("its aircraft lighter by it", loaded - v.mass_kg, carried - 1.5, carried + 1.5, "kg"))
         n = int(round(0.1 / w.step_seconds))
         lightest, heaviest, fastest, bound, landed, lost = body.mass_kg, body.mass_kg, 0.0, 0.0, None, None
-        for i in range(900):  # followed for 90 s, or to the ground and 6 s on
+        horizon = 3200 if _box(d) else 900  # parachute-retarded cargo descends at ~7-10 m/s from 1,500 m
+        for i in range(horizon):  # followed to the ground and 6 s on
             w.step(n)
             st = body.state
             t = 0.1 * (i + 1)
@@ -507,7 +509,7 @@ def fly(d):
                 if speed_now > allowed and speed_now - allowed > bound:
                     bound = speed_now - allowed
                 fastest = max(fastest, speed_now)
-                if st.on_ground or st.crashed or st.altitude_agl_m < 0.5:
+                if st.on_ground or st.crashed or st.altitude_agl_m < (1.2 if _box(d) else 0.5):
                     landed = t
             elif t - landed > 6.0:
                 break

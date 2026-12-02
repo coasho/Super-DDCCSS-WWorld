@@ -43,7 +43,7 @@ stations = [
 [mass]
 empty = 260                 # kg, the card: its structure, dry
 empty_cg = [3.15, 0.0, 0.0]  # assumed: half way along
-gyration = [1, 0.584291, 1.036911]  # a thin shell's, as its flight model's (assumed)
+gyration = [0.911029, 0.517242, 0.917922]  # geometry-integrated thin shell, as its flight model's (B-49)
 
 [dimensions]                  # the card
 length = 6.3

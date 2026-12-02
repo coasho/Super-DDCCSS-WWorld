@@ -556,6 +556,22 @@ PyObject* world_load_store(PyObject* o, PyObject* const* args, Py_ssize_t n) {
     return PyLong_FromLong(reason);
 }
 
+/* load_store_mass(id, payload, station, store, count, mass_kg) -> reason */
+PyObject* world_load_store_mass(PyObject* o, PyObject* const* args, Py_ssize_t n) {
+    WorldObject* self = (WorldObject*)o;
+    uint32_t id, payload;
+    int station, count;
+    double mass_kg = -1.0;
+    int32_t reason = 0;
+    if (!check_args(n, 6, 6, "load_store_mass") || !as_u32(args[0], &id) || !as_u32(args[1], &payload) || !as_int(args[2], &station) ||
+        !as_int(args[4], &count) || !as_doubles(args, 5, 1, &mass_kg))
+        return NULL;
+    const char* store = as_str(args[3], "store");
+    if (!store) return NULL;
+    if (fsim_vehicle_load_store_mass(self->world, id, payload, station, store, count, mass_kg, &reason) != FSIM_OK) return fail();
+    return PyLong_FromLong(reason);
+}
+
 /* load_loadout(id, name) -> reason */
 PyObject* world_load_loadout(PyObject* o, PyObject* const* args, Py_ssize_t n) {
     WorldObject* self = (WorldObject*)o;

@@ -206,6 +206,48 @@ class LoadLimits(unittest.TestCase):
         self.assertEqual(len([x for x in w.weapons if x.store == "uh60-tank-230gal"]), 4)
         self.assertFalse(v2.state.diverged)
 
+    def test_cargo_configurable_mass_and_staged_parachute(self):
+        # B-34: cargo load mass is configurable within [empty_mass_kg, max_mass_kg], rejected outside bounds,
+        # and drops under staged drogue + main parachute canopies to steady terminal descent with zero fire
+        w = make_world()
+        v = w.create_vehicle("herc", "jsbsim:c130j", latitude_deg=37.6, longitude_deg=-122.4, altitude_msl_m=600.0, airspeed_ms=75.0, heading_deg=90.0)
+        w.step()
+        clean = v.mass_kg
+        for bad in (50.0, 5000.0):
+            with self.assertRaises(fsim.MissionRejected):
+                v.load_store(1, "463l-pallet", mass_kg=bad)
+        with self.assertRaises(fsim.MissionRejected):
+            v.load_store(1, "cds-a22", mass_kg=1200.0)
+        v.load_store(1, "463l-pallet", mass_kg=3500.0)
+        v.load_store(2, "cds-a22", mass_kg=600.0)
+        w.step(2)
+        self.assertAlmostEqual(v.mass_kg - clean, 4100.0, delta=2.0)
+        v.jettison(emergency=True)
+        released = {}
+        for _ in range(int(4.0 / w.step_seconds)):
+            w.step()
+            for s in v.stores:
+                if s.weapon and s.station not in released:
+                    released[s.station] = w.vehicle(s.weapon)
+            if len(released) == 2:
+                break
+        self.assertEqual(len(released), 2)
+        p463, pcds = released[1], released[2]
+        self.assertAlmostEqual(p463.mass_kg, 3500.0, delta=0.5)
+        self.assertAlmostEqual(pcds.mass_kg, 600.0, delta=0.5)
+        seconds(w, 2.0)
+        # Drogue deployed, main not yet inflated
+        self.assertGreater(p463.get_property("fsim/parachute/cds-sqft") * 0.092903, 12.0)
+        self.assertLess(p463.get_property("fsim/parachute/cds-sqft") * 0.092903, 40.0)
+        seconds(w, 18.0)
+        sp463 = math.sqrt(sum(c * c for c in p463.state.velocity_ned_ms))
+        spcds = math.sqrt(sum(c * c for c in pcds.state.velocity_ned_ms))
+        self.assertGreater(sp463, 6.0)
+        self.assertLess(sp463, 11.0)
+        self.assertGreater(spcds, 4.0)
+        self.assertLess(spcds, 8.5)
+        self.assertEqual([e for e in w.engagement_events() if e.kind == "fire"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -78,24 +78,34 @@ double Host::storesMassKg() const noexcept {
     return kg;
 }
 
-Reason Host::load(std::uint16_t payload, int station, const std::string& store, int count, double roomKg) {
+Reason Host::load(std::uint16_t payload, int station, const std::string& store, int count, double roomKg, double massKg) {
     if (payload >= payloads_.size()) return Reason::UnknownPayload;
     const Card& card = *cards_[payload];
     const Station* st = card.station(station);
     if (payloads_[payload].family != Family::StoreStation || !st) return Reason::InvalidParameter;
     std::shared_ptr<const StoreCard> type;
+    double unitMass = 0.0;
     if (!store.empty()) {
         const auto it = fit_->stores.find(store);
         if (it == fit_->stores.end()) return Reason::InvalidParameter;
         type = it->second;
+        unitMass = type->value("mass_kg", 0.0);
+        if (massKg >= 0.0 || !std::isfinite(massKg)) {
+            if (!std::isfinite(massKg)) return Reason::InvalidParameter;
+            const double minKg = type->value("empty_mass_kg", -1.0);
+            const double maxKg = type->value("max_mass_kg", -1.0);
+            if (minKg < 0.0 || maxKg < minKg) return Reason::NotSupported;
+            if (massKg < minKg - 1e-6 || massKg > maxKg + 1e-6) return Reason::InvalidParameter;
+            unitMass = massKg;
+        }
         if (count < 1 || count > st->capacity || std::find(st->takes.begin(), st->takes.end(), type->storeClass) == st->takes.end() ||
-            count * (type->value("mass_kg", 0.0) + type->value("fuel_kg", 0.0)) > st->maxKg)
+            count * (unitMass + type->value("fuel_kg", 0.0)) > st->maxKg)
             return Reason::StationCannotTake;
     }
     for (const auto& s : stores_)
         if (s.payload == payload && s.station == st && s.activity) return Reason::StoreBusy;
     // the aircraft's weight: what the load adds over what it replaces, within what it may still take on (a kilogram's grace)
-    if (type && count * (type->value("mass_kg", 0.0) + type->value("fuel_kg", 0.0)) - stationMassKg(payload, station) > roomKg + 1.0)
+    if (type && count * (unitMass + type->value("fuel_kg", 0.0)) - stationMassKg(payload, station) > roomKg + 1.0)
         return Reason::OverMaxWeight;
     // the station's stores replaced (those gone - released, jettisoned - forgotten with them), the order kept: payload,
     // then station number, then place on the rack
@@ -119,6 +129,7 @@ Reason Host::load(std::uint16_t payload, int station, const std::string& store, 
         s.station = st;
         s.card = type;
         s.fuelKg = type->value("fuel_kg", 0.0); // (a tank loaded full)
+        s.customMassKg = massKg >= 0.0 ? massKg : -1.0;
         at = stores_.insert(at, s) + 1;
     }
     ++storeRevision_;
@@ -394,6 +405,7 @@ void Host::advanceStrikes(double simTime) {
             out.activity = s.id;
             out.target = s.target;
             out.jettisoned = s.jettison;
+            out.customMassKg = slot.customMassKg;
             out.launch.type = slot.card->model;
             out.launch.inert = s.jettison;
             for (int k = 0; k < 3; ++k) out.launch.offsetBodyM[k] = slot.station->positionM[k];
@@ -585,7 +597,10 @@ void Host::carriedAirframesV1(std::vector<CarriedAirframeV1>& out) const {
 }
 
 
-double Host::massOf(const StoreSlot& s) noexcept { return s.card->value("mass_kg", 0.0) + s.fuelKg; }
+double Host::massOf(const StoreSlot& s) noexcept {
+    const double dry = s.customMassKg >= 0.0 ? s.customMassKg : s.card->value("mass_kg", 0.0);
+    return dry + s.fuelKg;
+}
 
 double Host::externalFuelKg() const noexcept {
     double kg = 0.0;

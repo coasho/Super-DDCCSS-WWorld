@@ -84,7 +84,7 @@
         "basis": "simulated",
         "tool": "Hangar shared aircraft VLM",
         "version": "0.1.0",
-        "design_sha256": "1c65bb250c8e0f5dcdda524bba530474100431955297b0d2b996e4c0ad1b5f48",
+        "design_sha256": "5b963f8fe0b99ea4f141907b141598305cc30fe31b236f4ca77fe9c1f97e1b02",
         "card_inputs": {
           "length_m": 3.45,
           "diameter_m": 0.686,
@@ -166,8 +166,29 @@
           "observations_and_geometry": "docs/data/hangar-generic-validation.json"
         },
         "uncertainty": {
-          "status": "not-quantified",
-          "scope": "No matched equipment error bound is established"
+          "basis": "simulated",
+          "tool": "Hangar shared aircraft VLM",
+          "version": "0.1.0",
+          "geometry_source": "aircraft/uh60tank230gal/uh60tank230gal.toml",
+          "geometry_sha256": "24b30ac68995b4da623bf39cfff5c99d5847645a089b115a4704a53023d391ab",
+          "analysis_inputs": {
+            "max_mach": 5.0,
+            "speed": 250.0
+          },
+          "method": "Coupled vortex-lattice/body/section/rate solution, common Mach extensions and common JSBSim tables; retained overrides are listed separately.",
+          "table_domain": "Actual Mach/alpha/beta bounds are read from the generated product in hangar-vlm.simulation; no narrowing of the authored envelope.",
+          "assumed_relative_half_width": 1.64105471232662,
+          "uncertainty_basis": "assumed engineering screening range, not measured equipment error or a probabilistic confidence interval",
+          "uncertainty_formula": "Inside the generic comparison conditions: max(1,2*generic_NRMSE/100); outside them no finite equipment-error bound is established.",
+          "boundaries": "Generic validation cannot identify equipment-specific separated flow, powered flow, Reynolds effects or extreme-angle errors; those remain unknown.",
+          "coverage_probability": null,
+          "uncertainty_components": {
+            "CZ_assumed_relative_half_width": 1.0,
+            "Cm_assumed_relative_half_width": 1.64105471232662
+          },
+          "uncertainty_application": "Assumed screening envelope only, not a measured model error or statistical bound. Applies to generic CZ/Cm comparison conditions; no finite equipment-error bound outside those conditions and no calibrated CD/CY/Cl/Cn uncertainty.",
+          "input_assumptions": "Author-declared geometry and shared section/body correlations. Surface sections, sweep, twist, controls, body stations, mass/CG, analysis speed and all retained overrides are readable in aircraft/uh60tank230gal/uh60tank230gal.toml. Product extrema are generation coverage, not a validated physical domain.",
+          "generic_validation_ref": "generic_validation and docs/data/hangar-generic-validation.json"
         }
       }
     }

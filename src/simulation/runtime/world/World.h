@@ -545,7 +545,8 @@ public:
     ms::Reason failPayload(std::uint32_t id, std::uint16_t payload, bool failed);
     // stores (MS-7): the inventory, loads (a scenario's), strike, consent, jettison
     std::vector<ms::StoreInfo> stores(std::uint32_t id) const;
-    ms::Reason loadStore(std::uint32_t id, std::uint16_t payload, int station, const std::string& store, int count = 1);
+    ms::Reason loadStore(std::uint32_t id, std::uint16_t payload, int station, const std::string& store, int count = 1,
+                         double massKg = -1.0);
     ms::Reason loadLoadout(std::uint32_t id, const std::string& loadout);
     ms::CommandResult submit(std::uint32_t id, const ms::StrikeCommand& command, const ms::CommandOptions& options = {});
     ms::CommandResult submit(std::uint32_t id, const ms::JettisonCommand& command, const ms::CommandOptions& options = {});

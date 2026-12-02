@@ -29,23 +29,47 @@
         </location>
     </metrics>
     <mass_balance negated_crossproduct_inertia="false">
-        <ixx unit="SLUG*FT2"> 8.2095 </ixx>
-        <iyy unit="SLUG*FT2"> 179.2209 </iyy>
-        <izz unit="SLUG*FT2"> 179.2209 </izz>
+        <ixx unit="SLUG*FT2"> 6.8146 </ixx>
+        <iyy unit="SLUG*FT2"> 140.3866 </iyy>
+        <izz unit="SLUG*FT2"> 140.3866 </izz>
         <emptywt unit="LBS"> 242.50848840336533 </emptywt>
         <location name="CG" unit="IN">
             <x>100.18307086614173</x>
             <y>0</y>
             <z>0</z>
         </location>
-        <pointmass name="fuel">
+        <pointmass name="fuel_fwd">
+            <form shape="cylinder">
+                <radius unit="IN"> 11.021 </radius>
+                <length unit="IN"> 48.088 </length>
+            </form>
+            <weight unit="LBS"> 0 </weight>
+            <location unit="IN">
+                <x> 56.103 </x>
+                <y> 0 </y>
+                <z> 0 </z>
+            </location>
+        </pointmass>
+        <pointmass name="fuel_mid">
             <form shape="cylinder">
                 <radius unit="IN"> 11.897 </radius>
-                <length unit="IN"> 160.293 </length>
+                <length unit="IN"> 56.103 </length>
             </form>
             <weight unit="LBS"> 0 </weight>
             <location unit="IN">
                 <x> 100.183 </x>
+                <y> 0 </y>
+                <z> 0 </z>
+            </location>
+        </pointmass>
+        <pointmass name="fuel_aft">
+            <form shape="cylinder">
+                <radius unit="IN"> 10.520 </radius>
+                <length unit="IN"> 48.088 </length>
+            </form>
+            <weight unit="LBS"> 0 </weight>
+            <location unit="IN">
+                <x> 144.264 </x>
                 <y> 0 </y>
                 <z> 0 </z>
             </location>
@@ -60,9 +84,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 10147 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 338 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 338 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 8642 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 288 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 288 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="body left rear">
             <location unit="M">
@@ -72,9 +96,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 13763 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 459 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 459 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 12156 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 405 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 405 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="body left rear 2">
             <location unit="M">
@@ -84,9 +108,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 17338 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 578 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 578 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 14911 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 497 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 497 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="body front">
             <location unit="M">
@@ -96,9 +120,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 12578 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 419 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 419 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 10427 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 348 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 348 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="body front 2">
             <location unit="M">
@@ -108,9 +132,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 7160 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 239 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 239 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 6028 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 201 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 201 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="body front 3">
             <location unit="M">
@@ -120,9 +144,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 10387 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 346 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 346 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 8851 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 295 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 295 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="body rear">
             <location unit="M">
@@ -132,9 +156,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 42946 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 1432 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 1432 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 38029 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 1268 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 1268 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="body rear 2">
             <location unit="M">
@@ -144,9 +168,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 13022 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 434 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 434 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 11399 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 380 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 380 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="body rear 3">
             <location unit="M">
@@ -156,9 +180,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 12476 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 416 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 416 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 10343 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 345 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 345 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="body rear 4">
             <location unit="M">
@@ -168,9 +192,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 12476 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 416 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 416 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 10343 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 345 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 345 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="body right rear">
             <location unit="M">
@@ -180,9 +204,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 17338 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 578 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 578 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 14911 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 497 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 497 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="body right rear 2">
             <location unit="M">
@@ -192,9 +216,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 13763 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 459 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 459 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 12156 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 405 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 405 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="body right front">
             <location unit="M">
@@ -204,18 +228,19 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 10147 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 338 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 338 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 8642 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 288 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 288 </damping_coeff_rebound>
         </contact>
     </ground_reactions>
     <propulsion />
     <flight_control name="none">
+        <property value="3"> fsim/store/fuel-compartments </property>
         <property value="1">fsim/components/aerodynamics/schema-version</property>
         <property value="1">fsim/components/aerodynamics/implementation-code</property>
         <property value="2974184913">fsim/components/aerodynamics/profile-fingerprint</property>
         <property value="2">fsim/integration-v1/version</property>
-        <property value="16">fsim/integration-v1/substeps</property>
+        <property value="17">fsim/integration-v1/substeps</property>
         <property value="4">fsim/integration-v1/rotational-rate-method</property>
     </flight_control>
     <aerodynamics>

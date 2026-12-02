@@ -214,6 +214,75 @@ def _pod_spec(card, L, D):
     return {"length": L, "diameter": D, "cg": 0.5 * L, "profile": pod_profile(L, D), "base": POD_WAKE, "colour": (0.42, 0.44, 0.46)}
 
 
+def body_inertia(spec, mass_kg, *, solid=False, slices=200):
+    """Integrate (Ixx, Iyy, Izz) kg m^2 about spec['cg'] from the lofted body profile (B-49).
+
+    solid=False models a uniform-thickness thin shell (external fuel tanks and equipment pods, weighted
+    by lateral surface area per axial frustum); solid=True models a uniform-density solid body (bombs).
+    Handles both circular profiles [(x_m, r_frac)] and superellipse stations [(x_m, w_m, top_m, bottom_m, n)].
+    """
+    cg = float(spec["cg"])
+    D = float(spec["diameter"])
+    if "stations" in spec:
+        pts = [(float(x), 0.5 * float(w), 0.5 * float(t - b)) for x, w, t, b, _ in spec["stations"]]
+    else:
+        pts = [(float(x), 0.5 * D * float(r), 0.5 * D * float(r)) for x, r in spec["profile"]]
+    xs = [p[0] for p in pts]
+    a_vals = [p[1] for p in pts]
+    b_vals = [p[2] for p in pts]
+    x0, x1 = xs[0], xs[-1]
+    dx = (x1 - x0) / float(slices)
+
+    def _interp_ab(x):
+        if x <= xs[0]:
+            return a_vals[0], b_vals[0]
+        for i in range(1, len(xs)):
+            if x <= xs[i]:
+                span = xs[i] - xs[i - 1]
+                t = (x - xs[i - 1]) / span if span > 0.0 else 0.0
+                return a_vals[i - 1] + t * (a_vals[i] - a_vals[i - 1]), b_vals[i - 1] + t * (b_vals[i] - b_vals[i - 1])
+        return a_vals[-1], b_vals[-1]
+
+    weights, rows = [], []
+    for i in range(slices):
+        xa = x0 + i * dx
+        xb = xa + dx
+        xm = 0.5 * (xa + xb)
+        a0, b0 = _interp_ab(xa)
+        a1, b1 = _interp_ab(xb)
+        a, b = 0.5 * (a0 + a1), 0.5 * (b0 + b1)
+        if solid:
+            w = math.pi * a * b * dx
+        else:
+            # Ramanujan ellipse perimeter (exact 2*pi*r when a == b) times frustum slant length
+            ab = a + b
+            if ab > 1e-12:
+                perim = math.pi * (3.0 * ab - math.sqrt(max(0.0, (3.0 * a + b) * (a + 3.0 * b))))
+            else:
+                perim = 0.0
+            dr = 0.5 * ((a1 - a0) + (b1 - b0))
+            w = perim * math.hypot(dx, dr)
+        weights.append(w)
+        rows.append((xm, a, b))
+    total = sum(weights)
+    if total <= 0.0:
+        r = 0.5 * D
+        L = x1 - x0
+        if solid:
+            return 0.5 * mass_kg * r * r, mass_kg * (0.25 * r * r + L * L / 12.0), mass_kg * (0.25 * r * r + L * L / 12.0)
+        return mass_kg * r * r, mass_kg * (0.5 * r * r + L * L / 12.0), mass_kg * (0.5 * r * r + L * L / 12.0)
+    scale = float(mass_kg) / total
+    ixx = iyy = izz = 0.0
+    c_rad = 0.25 if solid else 0.5
+    for w, (xm, a, b) in zip(weights, rows):
+        dm = w * scale
+        d2 = (xm - cg) ** 2 + dx * dx / 12.0
+        ixx += dm * c_rad * (a * a + b * b)
+        iyy += dm * (c_rad * b * b + d2)
+        izz += dm * (c_rad * a * a + d2)
+    return ixx, iyy, izz
+
+
 def tank_cards():
     """Each tank's and pod's card (assets/stores), by the name it is drawn by (its id without hyphens)."""
     import json

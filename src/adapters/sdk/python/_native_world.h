@@ -246,6 +246,7 @@ PyObject* world_engagement_events(PyObject* o, PyObject* const* args, Py_ssize_t
 PyObject* world_decoys(PyObject* o, PyObject* const* args, Py_ssize_t n);
 PyObject* world_stores(PyObject* o, PyObject* const* args, Py_ssize_t n);
 PyObject* world_load_store(PyObject* o, PyObject* const* args, Py_ssize_t n);
+PyObject* world_load_store_mass(PyObject* o, PyObject* const* args, Py_ssize_t n);
 PyObject* world_load_loadout(PyObject* o, PyObject* const* args, Py_ssize_t n);
 PyObject* world_strike(PyObject* o, PyObject* const* args, Py_ssize_t n);
 PyObject* world_jettison(PyObject* o, PyObject* const* args, Py_ssize_t n);

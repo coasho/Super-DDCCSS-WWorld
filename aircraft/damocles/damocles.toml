@@ -64,7 +64,7 @@ round = 0.0074
 [mass]
 empty = 265                 # kg, the card
 empty_cg = [1.25, 0.0, 0.0]  # assumed: half way along
-gyration = [1, 0.586758, 1.022227]  # a thin shell's, as its flight model's (assumed)
+gyration = [0.954953, 0.563653, 0.981975]  # geometry-integrated thin shell, as its flight model's (B-49)
 
 [dimensions]                  # the card
 length = 2.5

@@ -989,6 +989,15 @@ FSIM_API int fsim_vehicle_load_store(fsim_world* world, uint32_t id, uint32_t pa
     return FSIM_OK;
 }
 
+FSIM_API int fsim_vehicle_load_store_mass(fsim_world* world, uint32_t id, uint32_t payload, int32_t station, const char* store, int32_t count,
+                                          double mass_kg, int32_t* reason) {
+    FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
+    if (!world || payload > 0xFFFFu) return fail(FSIM_INVALID_ARGUMENT, "fsim_vehicle_load_store_mass: bad arguments");
+    const auto r = world->world.loadStore(id, static_cast<std::uint16_t>(payload), station, store ? store : "", count, mass_kg);
+    if (reason) *reason = static_cast<int32_t>(r);
+    return FSIM_OK;
+}
+
 FSIM_API int fsim_vehicle_load_loadout(fsim_world* world, uint32_t id, const char* loadout, int32_t* reason) {
     FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
     if (!world || !loadout) return fail(FSIM_INVALID_ARGUMENT, "fsim_vehicle_load_loadout: bad arguments");
