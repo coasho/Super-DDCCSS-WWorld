@@ -150,7 +150,8 @@ class Flight:
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             json.dump(self.out, f, indent=1)
             f.write("\n")
-        write_summary()
+        if os.environ.get("FSIM_STABILITY_NO_SUMMARY") != "1":
+            write_summary()
         self.t.log("results kept: %s" % path)
 
     # --- the aircraft and its load -----------------------------------------------------------------------------------
@@ -779,19 +780,30 @@ class _Place:
 
 
 def write_summary():
-    """SUMMARY.md: every kept result, a row an aircraft and load."""
-    rows = []
+    """SUMMARY.md: every kept result, a row an aircraft and load (both full and spawn kept side by side, B-45)."""
+    records = []
     for path in sorted(glob.glob(os.path.join(RESULTS, "*.json"))):
         with open(path, encoding="utf-8") as f:
-            r = json.load(f)
+            records.append(json.load(f))
+    records.sort(key=lambda r: (r["aircraft"], 0 if r.get("load") == "full" else 1, r.get("load", "")))
+    by_load = {}
+    rows = []
+    for r in records:
+        load = r.get("load", "")
+        ok = (r.get("failed") or 0) == 0
+        by_load.setdefault(load, [0, 0])
+        by_load[load][0] += int(ok)
+        by_load[load][1] += 1
         failed = ["%s: %s%s" % (c["phase"], c["check"], " (%s)" % c["detail"] if c["detail"] else "") for c in r.get("checks", []) if not c["passed"]]
         rows.append("| %s | %s | %s | %s | %s | %s of %s | %s |" % (
-            r["aircraft"], r["load"], r.get("date", ""), "%.0f" % r["mass_kg"] if r.get("mass_kg") and r["mass_kg"] >= 100 else r.get("mass_kg"),
+            r["aircraft"], load, r.get("date", ""), "%.0f" % r["mass_kg"] if r.get("mass_kg") and r["mass_kg"] >= 100 else r.get("mass_kg"),
             "%.0f" % r["mass_spawned_kg"] if r.get("mass_spawned_kg") and r["mass_spawned_kg"] >= 100 else r.get("mass_spawned_kg"),
             r.get("passed"), (r.get("passed") or 0) + (r.get("failed") or 0), "<br>".join(failed) or "-"))
+    totals = ", ".join("%s: %d of %d aircraft passed" % (k, v[0], v[1]) for k, v in sorted(by_load.items()))
     text = ("# Flight stability through the Vehicle Interface\n\n"
             "What `fsim testbench --headless stability.` last found, a row an aircraft and load (the suite:\n"
             "`src/applications/testbench/fsim_testbench/suites/stability.py`; each row's numbers: `<aircraft>_<load>.json` beside this file).\n\n"
+            + ("Summary: %s.\n\n" % totals if totals else "") +
             "| aircraft | load | flown | kg | kg as spawned | checks passed | failed |\n|---|---|---|---|---|---|---|\n" + "\n".join(rows) + "\n")
     with open(os.path.join(RESULTS, "SUMMARY.md"), "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
@@ -802,9 +814,13 @@ def _register(kind, group):
               summary="A takeoff, then in the air: a level hold, heading, altitude and speed steps, an orbit each way, a route, a curve, "
                       "gusts and slow flight - every command through the Vehicle Interface, the aircraft at full load (or as it spawns). "
                       "Its numbers and checks are kept in src/applications/testbench/results/stability.",
-              options=[choice("load", "Load", "full", ("full", "spawn"), help="full: every tank full and every station its loadouts load; spawn: as its design spawns it")])
+              options=[choice("load", "Load", "full", ("full", "spawn", "both"),
+                              help="full: every tank full and every station its loadouts load; spawn: as its design spawns it; both: full then spawn")])
     def run(t):
-        yield from Flight(t, kind, t.opt("load")).run()
+        opt = t.opt("load")
+        loads = ("full", "spawn") if opt == "both" else (opt,)
+        for load in loads:
+            yield from Flight(t, kind, load).run()
     return run
 
 

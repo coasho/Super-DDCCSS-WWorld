@@ -80,15 +80,27 @@ class LoadLimits(unittest.TestCase):
         w.step(2)
         asked = v.performance.least_cas_ms
         a = v.submit_hsa(heading_rad=math.pi / 2, altitude_m=3000.0, speed=asked, speed_reference="calibrated_airspeed")
-        lowest, seen = 3000.0, 0
-        for _ in range(300):
+        lowest, peak, seen, dev_up, over15 = 3000.0, 3000.0, 0, False, []
+        for sec in range(1, 301):
             seconds(w, 1.0)
-            lowest = min(lowest, v.state.altitude_msl_m)
-            seen |= int(a.info.constraints)
+            alt = v.state.altitude_msl_m
+            lowest = min(lowest, alt)
+            peak = max(peak, alt)
+            if alt > 3015.0:
+                over15.append(sec)
+            flags = int(a.info.constraints)
+            seen |= flags
+            if alt > 3005.0 and (flags & int(fsim.ActivityFlag.DEVIATING)):
+                dev_up = True
         s = v.state
         self.assertFalse(s.crashed)
         self.assertGreater(lowest, 2940.0)
         self.assertLess(abs(s.altitude_msl_m - 3000.0), 60.0)
+        # B-24 / B-44: speed-floor recovery does not wind up vertical-speed integral into a sustained climb or DEVIATING
+        self.assertLess(peak, 3035.0)
+        if over15:
+            self.assertLessEqual(over15[-1] - over15[0] + 1, 30)
+        self.assertFalse(dev_up)
         self.assertEqual(a.info.state, fsim.ActivityState.ACTIVE)
         if s.airspeed_calibrated_ms > asked + 2.0:  # (faster than asked: on its speed floor, and said)
             self.assertTrue(a.info.constraints & fsim.ActivityFlag.LOW_ENERGY)
@@ -114,34 +126,59 @@ class LoadLimits(unittest.TestCase):
             bank = max(bank, abs(v.state.euler_rad[0]))
             over += abs(v.state.euler_rad[0]) > math.radians(45.0)
             lowest = min(lowest, v.state.altitude_msl_m)
-        # (loaded, its roll overshoots the bank it is held to, for a second or two; it would stall there at 53.7 deg)
-        self.assertLess(math.degrees(bank), 53.0)
-        self.assertLess(over, 30)
+        # B-22: roll loop scheduled with store inertia stays within 5 deg of the bank limit (39.7 deg)
+        self.assertLess(math.degrees(bank), 45.0)
+        self.assertEqual(over, 0)
         self.assertGreater(lowest, 2940.0)
         self.assertLess(abs(math.degrees(v.state.euler_rad[2]) - 150.0), 3.0)
         self.assertFalse(a.info.constraints_seen & fsim.ActivityFlag.UPSET)
 
     def test_its_engine_out_it_says_that_it_deviates_and_is_low_on_energy(self):
-        # its tanks run dry, slow: its hsa sinks from the altitude it commands, its speed floor asking for a speed it cannot make
+        # its tanks run dry, slow: its hsa sinks from the altitude it commands, trading altitude for speed to hold the floor (B-25)
         w = make_world()
         v = w.create_vehicle("skyhawk", "jsbsim:c172", latitude_deg=40.0, longitude_deg=0.0, altitude_msl_m=2000.0, airspeed_ms=45.0, heading_deg=90.0)
         w.step()
+        stall = v.performance.min_cas_ms
         asked = v.performance.least_cas_ms
         a = v.submit_hsa(heading_rad=math.pi / 2, altitude_m=2000.0, speed=asked, speed_reference="calibrated_airspeed")
         seconds(w, 60.0)
         self.assertFalse(a.info.constraints_seen & (fsim.ActivityFlag.DEVIATING | fsim.ActivityFlag.UPSET))
         for tank in range(2):
             v.set_property("propulsion/tank[%d]/contents-lbs" % tank, 0.0)
-        seen = 0
+        seen, min_cas = 0, float("inf")
         for _ in range(120):
             seconds(w, 1.0)
             seen |= int(a.info.constraints)
+            min_cas = min(min_cas, v.state.airspeed_calibrated_ms)
         self.assertLess(v.state.altitude_msl_m, 1950.0)
         self.assertFalse(v.state.crashed)
+        self.assertGreater(min_cas, stall)
+        self.assertGreaterEqual(v.state.airspeed_calibrated_ms, asked)
         self.assertTrue(seen & fsim.ActivityFlag.DEVIATING)
         self.assertTrue(seen & fsim.ActivityFlag.LOW_ENERGY)  # (asked for more speed than its command: it has no thrust to make it)
         self.assertEqual(a.info.state, fsim.ActivityState.ACTIVE)
         self.assertEqual(agra.activity_state(a.info), "ACTIVE_FULLY_CONSTRAINED")
+
+    def test_heavy_direct_control_low_speed_hold_stays_steady(self):
+        # B-20: B-52H at 221 t MTOW holds altitude steadily at low post-launch airspeed without undamped pitch-altitude swings
+        w = make_world()
+        v = w.create_vehicle("buff", "jsbsim:b52h", latitude_deg=37.6, longitude_deg=-122.4, altitude_msl_m=600.0, airspeed_ms=105.0, heading_deg=270.0)
+        w.step()
+        v.load_loadout("mk82 x20")
+        for i, cap_kg in enumerate((4530.0, 29000.0, 29000.0, 18500.0, 18500.0, 14500.0, 14500.0, 14500.0)):
+            try:
+                v.set_property("propulsion/tank[%d]/contents-lbs" % i, 0.90 * cap_kg / 0.45359237)
+            except Exception:
+                break
+        w.step(2)
+        v.submit_hsa(heading_rad=math.radians(270.0), altitude_m=600.0, speed=105.0, speed_reference="true_airspeed")
+        alts = []
+        for k in range(0, 241, 2):
+            if k >= 120:
+                alts.append(v.state.altitude_msl_m)
+            seconds(w, 2.0)
+        self.assertFalse(v.state.crashed)
+        self.assertLess(max(alts) - min(alts), 5.0)
 
 
 if __name__ == "__main__":

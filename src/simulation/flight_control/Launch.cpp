@@ -2,6 +2,7 @@
 // the runway at the NEW, and the "launch" behaviour flies the departure - a wing's line-up, takeoff roll, rotation, climb-out
 // and clean-up; a rotorcraft's lift to a hover.
 #include "simulation/flight_control/CapabilityHost.h"
+#include "simulation/flight_control/Route.h"
 #include "foundation/core/Geodesy.h"
 #include "fsim/ControlStack.h"
 #include "fsim/BuiltinControllers.h"
@@ -398,7 +399,8 @@ Command LaunchBehavior::climb(const ControlContext& ctx) {
     if (phase_ == Phase::Done) { // climbed out, cleaned up: that height held on the runway's course, as the loops fly
         VelocityCommand v;
         v.airspeedMs = std::max(s.airspeedTrueMs, 1.0);
-        v.verticalSpeedMs = std::clamp(0.2 * (hoverMslM_ - s.altitudeMslM), -5.0, 5.0);
+        v.verticalSpeedMs = ctx.performance ? route::verticalSpeedTo(hoverMslM_, 0.0, s, *ctx.performance, hovers_)
+                                            : std::clamp(0.2 * (hoverMslM_ - s.altitudeMslM), -5.0, 5.0);
         v.headingRad = courseRad_;
         return v;
     }

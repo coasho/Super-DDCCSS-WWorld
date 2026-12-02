@@ -206,6 +206,7 @@ struct RuntimeReport {
     std::array<LimitReport, kLimitCount> limits{};
     std::uint32_t updates = 0;                         ///< control updates run
     std::uint32_t errors = 0;                          ///< cascade errors: a controller's invalid output, a missing controller
+    double floorDescentMs = 0.0;                       ///< B-25 energy-rule altitude-for-speed trade rate (m/s, <= 0; kept across steps, cleared on reset)
 
     /// What the host does after reading: everything but unprocessed events.
     void clearAccumulators() noexcept {

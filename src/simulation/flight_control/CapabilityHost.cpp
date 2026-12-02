@@ -2,6 +2,7 @@
 
 #include "simulation/flight_control/Atmosphere.h"
 #include "simulation/flight_control/Features.h"
+#include "simulation/flight_control/Laws.h"
 #include "simulation/flight_control/Protection.h"
 #include "simulation/flight_control/Registry.h"
 #include "simulation/flight_control/Route.h"
@@ -89,7 +90,8 @@ void CapabilityHost::bind(std::uint32_t vehicle, ControlStack& runtime, const Ca
     controlPeriodS_ = controlPeriodS;
     config_->protection = protectionFor(profile, adapter.features()); // Limit with an envelope section, else Off
     cleanCasMinMs_ = config_->protection.clean.casMinMs, flapsCasMinMs_ = config_->protection.flaps.casMinMs; // (as flown: setLoad scales them)
-    massKg_ = referenceMassKg_ = kUnknown, loadSpeedRatio_ = 1.0, loadKg_ = 0.0, upset_ = false, lastStepS_ = kUnknown;
+    massKg_ = referenceMassKg_ = referenceIxx_ = kUnknown, loadSpeedRatio_ = 1.0, loadKg_ = 0.0, rollInertiaRatio_ = 1.0, pitchMassRatio_ = 1.0, upset_ = false,
+    lastStepS_ = kUnknown;
     constraints_ = 0;
     config_->tables = profile.tables.empty() ? nullptr : &profile.tables; // (what a speed optimisation flies)
     // what the aircraft can do, from its profile and the loops it flies with (docs/vehicle-interface.md, 7.1)
@@ -139,7 +141,7 @@ Performance CapabilityHost::loaded(Performance p) const noexcept {
     return p;
 }
 
-void CapabilityHost::setLoad(double massKg, double fuelKg) noexcept {
+void CapabilityHost::setLoad(double massKg, double fuelKg, double rollInertia) noexcept {
     if (!runtime_ || !(massKg > 0.0)) return;
     massKg_ = massKg;
     // what its performance tables weigh it at with this fuel on board: their heaviest, flown with the tanks full, less the
@@ -157,11 +159,47 @@ void CapabilityHost::setLoad(double massKg, double fuelKg) noexcept {
     // profile's own, in steps of half a percent (a revision as it burns its fuel or drops a store, not every step);
     // what it weighs beyond its tables' figure, in steps of 25 kg (a tank's fuel is drawn at 10 kg/s at most)
     double ratio = 1.0, beyond = 0.0;
+    bool loopsChanged = false;
     if (!performance_.hovers) {
         ratio = std::round(std::sqrt(std::max(massKg / referenceMassKg_, 1.0)) * 200.0) / 200.0;
         if (std::isfinite(tablesKg)) beyond = std::round((massKg - tablesKg) / 25.0) * 25.0;
+        const bool derivedLaws = profile_ && profile_->control.header.provenance == Provenance::Derived && canDesignLaws(*profile_);
+        // B-22: schedule the derived roll attitude loop with live store roll inertia (Ixx / Ixx_ref),
+        // restoring exact clean gains when stores are released/unloaded.
+        if (std::isfinite(rollInertia) && rollInertia > 0.0) {
+            if (std::isnan(referenceIxx_)) referenceIxx_ = rollInertia;
+            const double ixxRatio = std::round(std::clamp(rollInertia / referenceIxx_, 1.0, 6.0) * 50.0) / 50.0;
+            if (ixxRatio != rollInertiaRatio_ && derivedLaws) {
+                rollInertiaRatio_ = ixxRatio;
+                if (const Controller* att = runtime_->controller(Level::Attitude)) {
+                    const std::string_view attId = att->id();
+                    for (const auto& setting : designRollLawsForInertia(*profile_, ixxRatio))
+                        if (setting.controller == attId) runtime_->setParameter(Level::Attitude, setting.parameter, setting.value);
+                    loopsSeen_ = runtime_->loopsRevision();
+                    loopsChanged = true;
+                }
+            }
+        }
+        // B-20: schedule direct-control longitudinal loops with live heavy mass ratio
+        // (wing lift lag tau_alpha ~ m, load-factor gain ~ 1/m, trim lift ~ m).
+        if (derivedLaws && profile_->identity.family != ControlFamily::FlyByWire) {
+            const double massRatio = std::round(std::clamp(massKg / referenceMassKg_, 1.0, 3.0) * 50.0) / 50.0;
+            if (massRatio != pitchMassRatio_) {
+                pitchMassRatio_ = massRatio;
+                const auto settings = designPitchLawsForMass(*profile_, massRatio);
+                for (Level lvl : {Level::Attitude, Level::Acceleration, Level::Velocity, Level::Position}) {
+                    const Controller* ctrl = runtime_->controller(lvl);
+                    if (!ctrl) continue;
+                    const std::string_view id = ctrl->id();
+                    for (const auto& setting : settings)
+                        if (setting.controller == id) runtime_->setParameter(lvl, setting.parameter, setting.value);
+                }
+                loopsSeen_ = runtime_->loopsRevision();
+                loopsChanged = true;
+            }
+        }
     }
-    if (ratio == loadSpeedRatio_ && beyond == loadKg_) return;
+    if (ratio == loadSpeedRatio_ && beyond == loadKg_ && !loopsChanged) return;
     loadSpeedRatio_ = ratio, loadKg_ = beyond;
     config_->protection.clean.casMinMs = cleanCasMinMs_ * ratio, config_->protection.flaps.casMinMs = flapsCasMinMs_ * ratio;
     Performance next = loaded(adapter_->performance(*profile_, *runtime_));

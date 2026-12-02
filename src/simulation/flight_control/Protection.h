@@ -43,11 +43,12 @@ double turnBankRadFor(double casMs, double casMinMs) noexcept;
 /// within kFloorSlightMs of the airspeed asked - a turn's sink, a gust's: the airspeed asked is one it holds - is let go
 /// once it has flown level at it, wings level, for kFloorSteadyS.
 struct SpeedFloor {
-    double casMs = 0.0;    ///< the floor, calibrated; 0: none
-    double sinkingS = 0.0; ///< how long it has sunk when asked not to
-    bool active = false;   ///< this update, it raised the airspeed asked
-    bool seen = false;     ///< this update, a velocity setpoint was limited (else the floor is forgotten)
-    double steadyS = 0.0;  ///< how long a slight floor has been flown level
+    double casMs = 0.0;     ///< the floor, calibrated; 0: none
+    double sinkingS = 0.0;  ///< how long it has sunk when asked not to
+    bool active = false;    ///< this update, it raised the airspeed asked
+    bool seen = false;      ///< this update, a velocity setpoint was limited (else the floor is forgotten)
+    double steadyS = 0.0;   ///< how long a slight floor has been flown level
+    double descentMs = 0.0; ///< B-25 throttle-at-stop descent rate trading height for airspeed (<= 0)
 };
 inline constexpr double kFloorSlightMs = 2.0;  ///< a floor no more than this above the airspeed asked is slight
 inline constexpr double kFloorSteadyS = 15.0;  ///< and let go after this long level at it
@@ -68,6 +69,7 @@ struct LimitState {
     SpeedFloor* floor = nullptr; ///< the vehicle's speed floor, kept across updates; null: none kept (a setpoint limited on its own)
     double dt = 0.0;             ///< the control update's, for the floor
     bool clean = true;           ///< its flaps in and its gear up: the floor is armed
+    bool throttleAtStop = false; ///< thrust command or throttle position is at full stop (B-25 energy trade)
 };
 /// Only what `e` asks for is worked out (a division is a division).
 LimitState limitState(const sim::VehicleState& s, const EnvelopeLimits& e, const Protection& p) noexcept;

@@ -354,16 +354,22 @@ Command VelocityLoop::update(const ControlContext& ctx, const Command& in) {
     double path = 0.0;
     if (flightPathFeedforward != 0.0) {
         // pitch = the flight path the vertical speed needs + the angle of attack
-        // the wing would fly at 1 g: alpha scaled back by the load factor about
-        // the zero-lift angle, so a pull does not feed itself (and a steady
-        // turn gives the level value). Smoothed over a second; the integrator
-        // trims what is left.
-        const double alpha1g = alphaZeroLift + (s.alphaRad - alphaZeroLift) / std::clamp(s.loadFactor, 0.5, 3.0);
+        // the wing would fly at 1 g: normalize body-normal load factor by cos(pitch)
+        // so steady high-pitch/high-alpha flight (where Nlf = cos(theta) < 1) does
+        // not bias alpha1g upward (B-24), while genuine push-overs (Nlf < cos(theta))
+        // still cancel transient alpha drops cleanly (B-20).
+        const double loadRel = s.loadFactor / std::max(std::cos(s.eulerRad[1]), 0.5);
+        const double alpha1g = alphaZeroLift + (s.alphaRad - alphaZeroLift) / std::clamp(loadRel, 0.5, 3.0);
         alpha_ = started_ ? lag(alpha_, alpha1g, 1.0) : alpha1g;
         path = flightPathFeedforward * (std::asin(std::clamp(vzTarget / tas, -0.5, 0.5)) + alpha_);
     }
     started_ = true;
-    out.pitchRad = std::clamp(path + verticalSpeed.update(vzTarget - vz, 0.0, ctx.dt, scale), verticalSpeed.outMin, verticalSpeed.outMax);
+    const double vzErr = vzTarget - vz;
+    const double prevIntegral = verticalSpeed.integral;
+    const double rawPitch = path + verticalSpeed.update(vzErr, 0.0, ctx.dt, scale);
+    if ((rawPitch > verticalSpeed.outMax && vzErr > 0.0) || (rawPitch < verticalSpeed.outMin && vzErr < 0.0))
+        verticalSpeed.integral = prevIntegral;
+    out.pitchRad = std::clamp(rawPitch, verticalSpeed.outMin, verticalSpeed.outMax);
     return lateralAndSpeed(ctx, c, out);
 }
 

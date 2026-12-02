@@ -130,6 +130,73 @@ std::vector<ControllerSetting> designLaws(const VehicleProfile& p) {
     return out;
 }
 
+std::vector<ControllerSetting> designRollLawsForInertia(const VehicleProfile& p, double ixxRatio) {
+    if (!canDesignLaws(p)) return {};
+    const PlantSection& pl = p.plant;
+    const bool fbw = p.identity.family == ControlFamily::FlyByWire;
+    const double r = std::max(ixxRatio, 1.0);
+    const double gp = pl.roll.gain;
+    const double tp = pl.roll.tauS * r;
+    const double wPhi = r > 1.02 ? std::clamp((fbw ? 0.7 : 0.6) / tp, 0.35, 2.5)
+                                 : std::clamp((fbw ? 0.7 : 0.6) / tp, 0.5, 2.5);
+    const double zeta = r > 1.02 ? 0.95 : 0.8;
+    auto [rollKp, rollKd] = place(gp, tp, wPhi, zeta);
+    if (!fbw) rollKd = std::max(rollKd, 0.25 * rollKp);
+    auto [kPhi, dPhi] = place(1.0, tp, wPhi, zeta);
+    if (!fbw) dPhi = std::max(dPhi, 0.25 * kPhi);
+    const double maxRate = std::clamp(0.5 * gp / std::sqrt(r), 0.05, 2.0);
+    std::vector<ControllerSetting> out;
+    auto set = [&out](const char* controller, const char* parameter, double value) { out.push_back({controller, parameter, value}); };
+    set("pid_attitude", "roll.kp", rollKp);
+    set("pid_attitude", "roll.kd", rollKd);
+    set("pid_attitude", "roll.max_rate", maxRate);
+    set("pseudo_attitude", "roll.gain", kPhi);
+    set("pseudo_attitude", "roll.kd", dPhi);
+    set("pseudo_attitude", "roll.lag_s", tp);
+    set("pseudo_attitude", "roll.max_rate", maxRate);
+    return out;
+}
+
+std::vector<ControllerSetting> designPitchLawsForMass(const VehicleProfile& p, double massRatio) {
+    if (!canDesignLaws(p) || p.identity.family == ControlFamily::FlyByWire) return {};
+    const PlantSection& pl = p.plant;
+    const double r = std::max(massRatio, 1.0);
+    const double v = pl.tasMs;
+    const double gn = pl.pitch.gain / r;
+    const double tn = pl.pitch.tauS * r;
+    const double lift = orZero(pl.elevatorTrimLift) * r;
+    const double wTheta = r > 1.02 ? std::clamp(0.6 / tn, 0.30, 2.5) : std::clamp(0.6 / tn, 0.5, 2.5);
+    const double zeta = r > 1.02 ? 0.9 : 0.8;
+    auto [pitchKp, pitchKd] = place(kG * gn / v, tn, wTheta, zeta);
+    pitchKd = std::max(pitchKd, 0.25 * pitchKp);
+    const double pitchKi = pitchKp * wTheta / 4.0;
+    auto [kTheta, dTheta] = place(1.0, tn, wTheta, zeta);
+    dTheta = std::max(dTheta, 0.25 * kTheta);
+    const double wVz = std::min(0.35, wTheta / 4.0);
+    const double wN = r > 1.02 ? std::clamp(0.3 / tn, 0.2, 2.0) : std::clamp(0.3 / tn, 0.3, 2.0);
+
+    std::vector<ControllerSetting> out;
+    auto set = [&out](const char* controller, const char* parameter, double value) { out.push_back({controller, parameter, value}); };
+    set("pid_attitude", "pitch.kp", pitchKp);
+    set("pid_attitude", "pitch.kd", pitchKd);
+    set("pid_attitude", "pitch.ki", pitchKi);
+    set("pid_attitude", "pitch.trim_lift", lift);
+    set("pseudo_attitude", "pitch.kp", kTheta);
+    set("pseudo_attitude", "pitch.kd", dTheta);
+    set("pseudo_attitude", "pitch.ki", kTheta * wTheta / 8.0);
+    set("pseudo_attitude", "pitch.lag_s", tn);
+    set("pid_acceleration", "load_factor.feedforward", lift == 0.0 ? 1.0 / gn : 0.0);
+    set("pid_acceleration", "load_factor.kp", 0.1 / gn);
+    set("pid_acceleration", "load_factor.ki", wN / gn);
+    set("pid_acceleration", "load_factor.kd", pitchKd);
+    set("pid_acceleration", "pitch.trim_lift", lift);
+    set("pid_velocity", "vertical_speed.kp", wVz / v);
+    set("pid_velocity", "vertical_speed.ki", wVz * wVz / (3.0 * v));
+    set("pid_velocity", "vertical_speed.command_lag", 1.0 / wTheta);
+    set("pid_position", "altitude.gain", wVz / 3.0);
+    return out;
+}
+
 std::vector<ControllerSetting> designRotorLaws(const VehicleProfile& p) {
     std::vector<ControllerSetting> out;
     const HoverSection& h = p.hover;

@@ -407,7 +407,7 @@ public:
     /// least airspeeds - its performance's and protection's - follow the square root of its weight over the weight its
     /// profile's speeds were flown at (never below the profile's own; in steps of half a percent), and its tables are
     /// read at what it weighs: a new performance revision, counted by the control revision, when either changes.
-    void setLoad(double massKg, double fuelKg) noexcept;
+    void setLoad(double massKg, double fuelKg, double rollInertia = kUnknown) noexcept;
     /// What it weighs as last told (setLoad), kg; NaN before.
     double massKg() const noexcept { return massKg_; }
     /// The constraint flags (ActivityFlag) of every activity live after the last step, together: what a display says of
@@ -1148,6 +1148,9 @@ private:
     double referenceMassKg_ = kUnknown; ///< the weight its profile's speeds were flown at: its tables' at the fuel it was made with, else what it weighed then
     double loadSpeedRatio_ = 1.0;       ///< Performance::loadSpeedRatio
     double loadKg_ = 0.0;               ///< Performance::loadKg
+    double referenceIxx_ = kUnknown;    ///< as-spawned roll inertia (slug*ft^2) for roll-loop scheduling (B-22)
+    double rollInertiaRatio_ = 1.0;     ///< current Ixx / referenceIxx_ (>= 1.0, quantized)
+    double pitchMassRatio_ = 1.0;       ///< current mass / referenceMassKg_ for direct-control pitch scheduling (B-20)
     double cleanCasMinMs_ = kUnknown, flapsCasMinMs_ = kUnknown; ///< protection's least airspeeds as the profile gives them
     bool upset_ = false;                ///< departed controlled flight (afterStep): kActivityUpset on what flies
     std::uint16_t constraints_ = 0;     ///< its live activities' flags after the last step, together (constraints())

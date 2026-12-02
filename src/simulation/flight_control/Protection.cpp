@@ -71,7 +71,7 @@ void speedFloor(Clamp& k, VelocityCommand& v, double wantedVs, const EnvelopeLim
     const sim::VehicleState& s = *here.s;
     f.seen = true;
     if (!(e.casMinMs > 0.0) || s.onGround || !here.clean || isHold(v.airspeedMs) || isHold(wantedVs)) {
-        f.casMs = f.sinkingS = f.steadyS = 0.0; // (no least airspeed to judge by, on its wheels, being landed, or its speed not this loop's)
+        f.casMs = f.sinkingS = f.steadyS = f.descentMs = 0.0; // (no least airspeed to judge by, on its wheels, being landed, or its speed not this loop's)
         return;
     }
     const double cas = s.airspeedCalibratedMs, asked = v.airspeedMs / here.tasPerCas;
@@ -226,12 +226,32 @@ LimitMask limitSetpoint(Command& c, const EnvelopeLimits& e, const Protection& p
             k.within(v->turnRateRadS, kG * std::tan(std::min(e.bankMaxRad, 1.45)) / tas, Limit::Bank);
         // ... and no faster than the bank its airspeed leaves it turns it (7.3)
         if (here.bankCapRad < 1.45 && !isHold(v->turnRateRadS)) k.within(v->turnRateRadS, kG * std::tan(here.bankCapRad) / tas, Limit::Bank);
+        // the speed floor: the airspeed it holds its height at, where the one asked sinks it (7.3)
+        if (here.floor) speedFloor(k, *v, wantedVs, e, here);
         // energy: the climb the airspeed's margin over the least affords (HSA-10; none above the margin, a descent below
-        // the least), as the cas_min limit's
+        // the least), as the cas_min limit's. When throttle is at its stop without surplus acceleration below the floor
+        // (B-25), trade altitude for airspeed so a powerless or thrust-limited wing holds its speed floor cleanly.
         if (known(e.casMinMs) && !isHold(v->verticalSpeedMs)) {
             const double cas = s.airspeedCalibratedMs;
-            k.atMost(v->verticalSpeedMs, kEnergyGain * (std::max(cas - kEnergyMargin * e.casMinMs, 0.0) + std::min(cas - e.casMinMs, 0.0)),
-                     Limit::CasMin);
+            double cap = kEnergyGain * (std::max(cas - kEnergyMargin * e.casMinMs, 0.0) + std::min(cas - e.casMinMs, 0.0));
+            if (here.floor && !s.onGround && here.clean) {
+                const double floorRef = here.floor->active ? std::min(here.floor->casMs, kFloorReach * e.casMinMs) : kEnergyMargin * e.casMinMs;
+                const bool starved = here.throttleAtStop && cas < floorRef && s.accelerationBodyMs2[0] < 0.05 &&
+                                     (-s.velocityNedMs[2] < -0.2 || s.accelerationBodyMs2[0] < -0.25);
+                if (starved && here.dt > 0.0) {
+                    here.floor->descentMs = std::clamp(here.floor->descentMs + 0.5 * (cas - floorRef) * here.dt, -15.0, 0.0);
+                } else if (here.floor->descentMs < 0.0 && here.dt > 0.0) {
+                    const double relax = (!here.throttleAtStop || s.accelerationBodyMs2[0] >= 0.1 || -s.velocityNedMs[2] >= 0.0)
+                                             ? 2.0
+                                             : (cas > floorRef ? 0.5 * (cas - floorRef) : 0.0);
+                    here.floor->descentMs = std::min(0.0, here.floor->descentMs + relax * here.dt);
+                }
+                if (starved || here.floor->descentMs < 0.0) {
+                    const double trade = std::min(0.0, 1.2 * (cas - floorRef)) + here.floor->descentMs;
+                    cap = std::min(cap, trade);
+                }
+            }
+            k.atMost(v->verticalSpeedMs, cap, Limit::CasMin);
         }
         // the vertical speed of the flight paths the pitch limits allow at this angle of attack
         if ((known(e.pitchMaxRad) || known(e.pitchMinRad)) && !isHold(v->verticalSpeedMs)) {
@@ -239,8 +259,6 @@ LimitMask limitSetpoint(Command& c, const EnvelopeLimits& e, const Protection& p
             if (known(e.pitchMaxRad)) k.atMost(v->verticalSpeedMs, tas * std::sin(std::clamp(e.pitchMaxRad - onPath, -1.5, 1.5)), Limit::PitchMax);
             if (known(e.pitchMinRad)) k.atLeast(v->verticalSpeedMs, tas * std::sin(std::clamp(e.pitchMinRad - onPath, -1.5, 1.5)), Limit::PitchMin);
         }
-        // the speed floor: the airspeed it holds its height at, where the one asked sinks it (7.3)
-        if (here.floor) speedFloor(k, *v, wantedVs, e, here);
         break;
     }
     case 4: airspeed(k, std::get_if<PositionCommand>(&c)->airspeedMs, e, here); break;

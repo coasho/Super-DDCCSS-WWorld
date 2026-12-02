@@ -1,0 +1,502 @@
+{
+ "aircraft": "uh60",
+ "load": "spawn",
+ "date": "2026-12-01",
+ "phases": {
+  "takeoff": {
+   "mass_spawned_kg": 7438.888,
+   "loading": {
+    "stores": [],
+    "notes": [
+     "as it spawns: its fixed load, its tanks as its design fills them, no stores"
+    ]
+   },
+   "mass_kg": 7438.804,
+   "roll_m": 2.0,
+   "liftoff_cas_ms": 4.2,
+   "alpha_max_deg": 21.0,
+   "after": {
+    "height_swing_m": 0.0,
+    "pitch_swing_deg": 1.3,
+    "throttle": [
+     0.35,
+     0.5
+    ],
+    "cas_ms": 24.9
+   }
+  },
+  "start": {
+   "settled": true,
+   "alpha_max_deg": 89.2,
+   "sideslip_max_deg": 82.6,
+   "bank_max_deg": 16.1,
+   "cas_min_ms": 0.1,
+   "altitude_min_m": 291.0,
+   "throttle_mean": 0.65,
+   "flags": [
+    "SATURATED"
+   ]
+  },
+  "hold": {
+   "altitude_swing_m": 0.0,
+   "pitch_swing_deg": 0.0,
+   "roll_swing_deg": 0.0,
+   "altitude_error_m": 0.0,
+   "alpha_deg": 13.1,
+   "drift_m": 0.9,
+   "alpha_max_deg": 180.0,
+   "sideslip_max_deg": 87.1,
+   "bank_max_deg": 2.4,
+   "cas_min_ms": 0.0,
+   "altitude_min_m": 300.0,
+   "throttle_mean": 0.59,
+   "flags": []
+  },
+  "heading +90": {
+   "settled": true,
+   "heading": {
+    "step": 90.0,
+    "overshoot": 0.0,
+    "settle_s": 3.0,
+    "final_error": 0.0
+   },
+   "altitude_lost_m": 0.0,
+   "bank_deg": 8.8,
+   "alpha_max_deg": 179.8,
+   "sideslip_max_deg": 87.7,
+   "bank_max_deg": 8.8,
+   "cas_min_ms": 0.0,
+   "altitude_min_m": 300.0,
+   "throttle_mean": 0.59,
+   "flags": [
+    "SATURATED"
+   ]
+  },
+  "heading -90": {
+   "settled": true,
+   "heading": {
+    "step": -90.0,
+    "overshoot": 0.0,
+    "settle_s": 2.9,
+    "final_error": -0.0
+   },
+   "altitude_lost_m": 0.0,
+   "bank_deg": 9.1,
+   "alpha_max_deg": 179.9,
+   "sideslip_max_deg": 89.1,
+   "bank_max_deg": 9.1,
+   "cas_min_ms": 0.1,
+   "altitude_min_m": 300.0,
+   "throttle_mean": 0.59,
+   "flags": [
+    "SATURATED"
+   ]
+  },
+  "climb": {
+   "settled": true,
+   "altitude": {
+    "step": 60.0,
+    "overshoot": 0.0,
+    "settle_s": 11.9,
+    "final_error": -0.0
+   },
+   "alpha_max_deg": 3.0,
+   "sideslip_max_deg": 63.4,
+   "bank_max_deg": 7.7,
+   "cas_min_ms": 0.1,
+   "altitude_min_m": 300.0,
+   "throttle_mean": 0.63,
+   "flags": [
+    "SATURATED"
+   ]
+  },
+  "descent": {
+   "settled": true,
+   "altitude": {
+    "step": -60.0,
+    "overshoot": 0.0,
+    "settle_s": 11.7,
+    "final_error": 0.0
+   },
+   "alpha_max_deg": 180.0,
+   "sideslip_max_deg": 63.4,
+   "bank_max_deg": 3.2,
+   "cas_min_ms": 0.1,
+   "altitude_min_m": 300.0,
+   "throttle_mean": 0.55,
+   "flags": []
+  },
+  "to its cruise": {
+   "settled": true,
+   "speed": {
+    "step": 14.94,
+    "overshoot": 0.46,
+    "settle_s": 7.7,
+    "final_error": 0.08
+   },
+   "altitude_error_m": 0.2,
+   "alpha_max_deg": 5.0,
+   "sideslip_max_deg": 50.1,
+   "bank_max_deg": 3.1,
+   "cas_min_ms": 0.1,
+   "altitude_min_m": 300.0,
+   "throttle_mean": 0.49,
+   "flags": []
+  },
+  "orbit right": {
+   "radius_m": 197.0,
+   "completed": true,
+   "off_path_m": 0.8,
+   "altitude_error_m": 0.0,
+   "sideslip_deg": 6.1,
+   "alpha_max_deg": 6.0,
+   "sideslip_max_deg": 14.2,
+   "bank_max_deg": 9.9,
+   "cas_min_ms": 14.4,
+   "altitude_min_m": 300.0,
+   "throttle_mean": 0.45,
+   "flags": [
+    "SATURATED"
+   ]
+  },
+  "orbit left": {
+   "radius_m": 197.0,
+   "completed": true,
+   "off_path_m": 2.6,
+   "altitude_error_m": 0.0,
+   "sideslip_deg": 9.8,
+   "alpha_max_deg": 8.8,
+   "sideslip_max_deg": 18.3,
+   "bank_max_deg": 14.9,
+   "cas_min_ms": 14.0,
+   "altitude_min_m": 300.0,
+   "throttle_mean": 0.45,
+   "flags": [
+    "SATURATED"
+   ]
+  },
+  "route": {
+   "leg_m": 654.0,
+   "completed": true,
+   "off_path_m": 9.7,
+   "altitude_error_m": 0.1,
+   "alpha_max_deg": 9.3,
+   "sideslip_max_deg": 16.8,
+   "bank_max_deg": 17.2,
+   "cas_min_ms": 14.2,
+   "altitude_min_m": 300.0,
+   "throttle_mean": 0.45,
+   "flags": [
+    "SATURATED"
+   ]
+  },
+  "curve": {
+   "completed": true,
+   "off_path_m": 0.6,
+   "alpha_max_deg": 4.8,
+   "sideslip_max_deg": 1.8,
+   "bank_max_deg": 3.6,
+   "cas_min_ms": 14.8,
+   "altitude_min_m": 300.0,
+   "throttle_mean": 0.44,
+   "flags": []
+  },
+  "to 90 % of its top speed": {
+   "settled": true,
+   "speed": {
+    "step": 12.0,
+    "overshoot": 0.0,
+    "settle_s": 9.4,
+    "final_error": -0.09
+   },
+   "altitude_error_m": 0.3,
+   "alpha_max_deg": 4.8,
+   "sideslip_max_deg": 1.2,
+   "bank_max_deg": 2.6,
+   "cas_min_ms": 14.8,
+   "altitude_min_m": 300.0,
+   "throttle_mean": 0.39,
+   "flags": []
+  },
+  "to the hover": {
+   "settled": true,
+   "speed": {
+    "step": -26.91,
+    "overshoot": 0.0,
+    "settle_s": 14.1,
+    "final_error": 0.19
+   },
+   "altitude_error_m": 0.6,
+   "alpha_max_deg": 25.5,
+   "sideslip_max_deg": 61.6,
+   "bank_max_deg": 3.1,
+   "cas_min_ms": 0.2,
+   "altitude_min_m": 299.0,
+   "throttle_mean": 0.51,
+   "flags": [
+    "SATURATED"
+   ]
+  },
+  "gusts": {
+   "crosswind_ms": 6.0,
+   "gust_ms": 4.0,
+   "altitude_error_m": 0.1,
+   "roll_swing_deg": 4.3,
+   "sideslip_deg": 89.2,
+   "drift_m": 4.4,
+   "alpha_max_deg": 179.6,
+   "sideslip_max_deg": 89.2,
+   "bank_max_deg": 4.7,
+   "cas_min_ms": 0.0,
+   "altitude_min_m": 300.0,
+   "throttle_mean": 0.56,
+   "flags": []
+  }
+ },
+ "checks": [
+  {
+   "phase": "takeoff",
+   "check": "its launch completes",
+   "passed": true,
+   "detail": "COMPLETED goal_reached"
+  },
+  {
+   "phase": "takeoff",
+   "check": "steady after its launch",
+   "passed": true,
+   "detail": "its height swings 0 m, from two minutes after it"
+  },
+  {
+   "phase": "takeoff",
+   "check": "kept after its launch",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "phase": "start",
+   "check": "settles on its height, heading and speed",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "phase": "start",
+   "check": "the aircraft kept",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "phase": "hold",
+   "check": "level and steady",
+   "passed": true,
+   "detail": "height 0.0 m, pitch 0.00 deg, bank 0.00 deg, peak to peak"
+  },
+  {
+   "phase": "hold",
+   "check": "the aircraft kept",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "phase": "heading +90",
+   "check": "turned onto its heading",
+   "passed": true,
+   "detail": "settled in 3.0 s, 0.0 deg past it"
+  },
+  {
+   "phase": "heading +90",
+   "check": "its height kept",
+   "passed": true,
+   "detail": "0 m lost"
+  },
+  {
+   "phase": "heading +90",
+   "check": "the aircraft kept",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "phase": "heading -90",
+   "check": "turned onto its heading",
+   "passed": true,
+   "detail": "settled in 2.9 s, 0.0 deg past it"
+  },
+  {
+   "phase": "heading -90",
+   "check": "its height kept",
+   "passed": true,
+   "detail": "0 m lost"
+  },
+  {
+   "phase": "heading -90",
+   "check": "the aircraft kept",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "phase": "climb",
+   "check": "reaches and holds its height",
+   "passed": true,
+   "detail": "settled in 11.9 s, 0.0 m past it"
+  },
+  {
+   "phase": "climb",
+   "check": "the aircraft kept",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "phase": "descent",
+   "check": "reaches and holds its height",
+   "passed": true,
+   "detail": "settled in 11.7 s, 0.0 m past it"
+  },
+  {
+   "phase": "descent",
+   "check": "the aircraft kept",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "phase": "to its cruise",
+   "check": "reaches and holds its speed",
+   "passed": true,
+   "detail": "settled in 7.7 s, 0.5 m/s past it"
+  },
+  {
+   "phase": "to its cruise",
+   "check": "the aircraft kept",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "phase": "orbit right",
+   "check": "flown round",
+   "passed": true,
+   "detail": "COMPLETED"
+  },
+  {
+   "phase": "orbit right",
+   "check": "on its circle",
+   "passed": true,
+   "detail": "1 m off, of 197 m radius"
+  },
+  {
+   "phase": "orbit right",
+   "check": "the aircraft kept",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "phase": "orbit left",
+   "check": "flown round",
+   "passed": true,
+   "detail": "COMPLETED"
+  },
+  {
+   "phase": "orbit left",
+   "check": "on its circle",
+   "passed": true,
+   "detail": "3 m off, of 197 m radius"
+  },
+  {
+   "phase": "orbit left",
+   "check": "the aircraft kept",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "phase": "route",
+   "check": "flown to its last point",
+   "passed": true,
+   "detail": "COMPLETED"
+  },
+  {
+   "phase": "route",
+   "check": "on its legs and turns",
+   "passed": true,
+   "detail": "10 m off at the most"
+  },
+  {
+   "phase": "route",
+   "check": "the aircraft kept",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "phase": "curve",
+   "check": "flown to its end",
+   "passed": true,
+   "detail": "COMPLETED"
+  },
+  {
+   "phase": "curve",
+   "check": "on its curve",
+   "passed": true,
+   "detail": "1 m off at the most"
+  },
+  {
+   "phase": "curve",
+   "check": "the aircraft kept",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "phase": "to 90 % of its top speed",
+   "check": "reaches and holds its speed",
+   "passed": true,
+   "detail": "settled in 9.4 s, 0.0 m/s past it"
+  },
+  {
+   "phase": "to 90 % of its top speed",
+   "check": "the aircraft kept",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "phase": "to the hover",
+   "check": "reaches and holds its speed",
+   "passed": true,
+   "detail": "settled in 14.1 s, 0.0 m/s past it"
+  },
+  {
+   "phase": "to the hover",
+   "check": "the aircraft kept",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "phase": "gusts",
+   "check": "its height kept in the gusts",
+   "passed": true,
+   "detail": "0.1 m off at the most"
+  },
+  {
+   "phase": "gusts",
+   "check": "the aircraft kept",
+   "passed": true,
+   "detail": ""
+  }
+ ],
+ "mass_spawned_kg": 7438.888,
+ "mass_kg": 7438.804,
+ "loading": {
+  "stores": [],
+  "notes": [
+   "as it spawns: its fixed load, its tanks as its design fills them, no stores"
+  ]
+ },
+ "flown_at": {
+  "altitude_m": 300.0,
+  "tas_ms": 0.0,
+  "mass_kg": 7438.889
+ },
+ "performance": {
+  "min_cas_ms": null,
+  "least_cas_ms": null,
+  "max_bank_deg": 45.0,
+  "cruise_tas_ms": 15.0
+ },
+ "passed": 37,
+ "failed": 0,
+ "simulated_s": 1128.0
+}

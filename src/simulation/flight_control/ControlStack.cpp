@@ -5,6 +5,7 @@
 #include "simulation/flight_control/Registry.h"
 #include "simulation/flight_control/Route.h"
 #include "simulation/flight_control/Runtime.h"
+#include "fsim/BuiltinControllers.h"
 #include "foundation/core/Log.h"
 
 #include <algorithm>
@@ -330,7 +331,7 @@ FSIM_ALWAYS_INLINE void ControlStack::cascade(const ControlContext& ctx, std::si
     [[maybe_unused]] const Protection& protection = config_->protection;
     [[maybe_unused]] const bool limiting = Protected && protection.mode == ProtectionMode::Limit;
     [[maybe_unused]] LimitMask limited = 0;
-    [[maybe_unused]] SpeedFloor floor{floorCasMs_, floorSinkingS_, false, false, floorSteadyS_};
+    [[maybe_unused]] SpeedFloor floor{floorCasMs_, floorSinkingS_, false, false, floorSteadyS_, report_->floorDescentMs};
     [[maybe_unused]] LimitState here{&ctx.sensed, tasPerCas_, tasPerMach_, bankCos_};
     if constexpr (Protected) {
         // the turn margin and the speed floor (docs/vehicle-interface.md, 7.3) are a flight mode's and a behaviour's: a
@@ -339,10 +340,17 @@ FSIM_ALWAYS_INLINE void ControlStack::cascade(const ControlContext& ctx, std::si
         if (slot.level == Level::Behavior) here.bankCapRad = bankCapRad_, here.floor = &floor;
         here.dt = ctx.dt;
         here.clean = !(last_.flaps > protection.flapsThreshold) && !(last_.gearDown >= 0.5);
+        here.throttleAtStop = last_.throttle[0] >= 0.99 || ctx.sensed.throttlePosition[0] >= 0.99;
     }
-    auto limit = [&](Command& setpoint) {
+    [[maybe_unused]] LimitMask velLimited = 0;
+    auto limit = [&](Command& setpoint) -> LimitMask {
         if constexpr (Protected)
-            if (limiting) limited = static_cast<LimitMask>(limited | limitSetpoint(setpoint, *active_, protection, here));
+            if (limiting) {
+                const LimitMask hit = limitSetpoint(setpoint, *active_, protection, here);
+                limited = static_cast<LimitMask>(limited | hit);
+                return hit;
+            }
+        return 0;
     };
 
     // The engaged command is read where the host keeps it, never copied -
@@ -354,7 +362,8 @@ FSIM_ALWAYS_INLINE void ControlStack::cascade(const ControlContext& ctx, std::si
             Command& entry = merged_[static_cast<std::size_t>(level)];
             if (entry.index() == current->index()) assignSetpoint(entry, *current); // a struct copy, no variant machinery
             else entry = *current;
-            limit(entry);
+            const LimitMask hit = limit(entry);
+            if (level == Level::Velocity) velLimited = hit;
             current = &entry;
         }
     }
@@ -391,7 +400,10 @@ FSIM_ALWAYS_INLINE void ControlStack::cascade(const ControlContext& ctx, std::si
         const auto n = static_cast<std::size_t>(nextLevel);
         auto& produced = outputs_[static_cast<std::size_t>(level)];
         produced = std::move(next);
-        if (nextLevel != Level::Actuator) limit(produced);
+        if (nextLevel != Level::Actuator) {
+            const LimitMask hit = limit(produced);
+            if (nextLevel == Level::Velocity) velLimited = hit;
+        }
         derived_[n] = &produced;
         level = nextLevel;
         current = derived_[n];
@@ -403,6 +415,8 @@ FSIM_ALWAYS_INLINE void ControlStack::cascade(const ControlContext& ctx, std::si
             LOG_ERROR("control") << "no controller at level " << levelName(level);
             return fail(out);
         }
+        VelocityLoop* velLoop = level == Level::Velocity ? dynamic_cast<VelocityLoop*>(c) : nullptr;
+        const double prevVzIntegral = velLoop ? velLoop->verticalSpeed.integral : 0.0;
         Command next = c->update(ctx, *current);
         const Level nextLevel = levelOf(next);
         if (levelRank(nextLevel) >= levelRank(level)) {
@@ -413,7 +427,21 @@ FSIM_ALWAYS_INLINE void ControlStack::cascade(const ControlContext& ctx, std::si
         const auto n = static_cast<std::size_t>(nextLevel);
         auto& produced = outputs_[static_cast<std::size_t>(level)];
         produced = std::move(next);
-        if (nextLevel != Level::Actuator) limit(produced);
+        LimitMask hit = 0;
+        if (nextLevel != Level::Actuator) hit = limit(produced);
+        if (nextLevel == Level::Velocity) velLimited = hit;
+        if constexpr (Protected) {
+            if (velLoop && limiting) {
+                // B-24: hold the vertical-speed integral from winding up while the energy rule, speed floor,
+                // or pitch/alpha protection limits climb.
+                const bool climbHeld = (velLimited & limitBit(Limit::CasMin)) != 0 || floor.active ||
+                                       (hit & (limitBit(Limit::AlphaMax) | limitBit(Limit::PitchMax))) != 0;
+                if (climbHeld && velLoop->verticalSpeed.integral > prevVzIntegral)
+                    velLoop->verticalSpeed.integral = prevVzIntegral;
+                if ((hit & limitBit(Limit::PitchMin)) != 0 && velLoop->verticalSpeed.integral < prevVzIntegral)
+                    velLoop->verticalSpeed.integral = prevVzIntegral;
+            }
+        }
         derived_[n] = &produced;
         level = nextLevel;
         current = derived_[n];
@@ -526,7 +554,7 @@ void ControlStack::flyMerged(const ControlContext& ctx, sim::ControlInputs& out)
     // the envelope before its loop flies it, as the loops see the state.
     const Protection& protection = c.protection;
     const bool limiting = protection.mode == ProtectionMode::Limit;
-    SpeedFloor floor{floorCasMs_, floorSinkingS_, false, false, floorSteadyS_};
+    SpeedFloor floor{floorCasMs_, floorSinkingS_, false, false, floorSteadyS_, report_->floorDescentMs};
     LimitState here{&ctx.sensed, tasPerCas_, tasPerMach_, bankCos_};
     // (the turn margin and the speed floor: where every axis flown is a behaviour's - as cascade())
     bool behaviours = true;
@@ -535,6 +563,7 @@ void ControlStack::flyMerged(const ControlContext& ctx, sim::ControlInputs& out)
     if (behaviours) here.bankCapRad = bankCapRad_, here.floor = &floor;
     here.dt = ctx.dt;
     here.clean = !(last_.flaps > protection.flapsThreshold) && !(last_.gearDown >= 0.5);
+    here.throttleAtStop = last_.throttle[0] >= 0.99 || ctx.sensed.throttlePosition[0] >= 0.99;
     LimitMask limited = 0;
 
     // The vehicle default's hold (VehicleDefault::Hold) enters at the velocity
@@ -558,7 +587,9 @@ void ControlStack::flyMerged(const ControlContext& ctx, sim::ControlInputs& out)
         auto& hold = std::get<VelocityCommand>(hold_);
         hold.headingRad = holdHeadingRad_;
         hold.airspeedMs = holdAirspeedBit_ ? holdAirspeedMs_ : kHold;
-        hold.verticalSpeedMs = std::clamp(0.25 * (holdAltitudeM_ - s.altitudeMslM), -6.0, 6.0);
+        // B-20 / B-21: hold altitude at this aircraft's own position-loop gain and vertical-speed limits
+        // (matching HoldBehavior) rather than a fixed 0.25/s gain that destabilizes heavy/delta aircraft after launch.
+        hold.verticalSpeedMs = route::verticalSpeedTo(holdAltitudeM_, 0.0, s, c.performance, (features_ & kFeatureHover) != 0);
         hold.turnRateRadS = kHold;
         hold.northMs = holdGroundBit_ ? holdNorthMs_ : kHold;
         hold.eastMs = holdGroundBit_ ? holdEastMs_ : kHold;
@@ -612,6 +643,9 @@ void ControlStack::flyMerged(const ControlContext& ctx, sim::ControlInputs& out)
         break;
     }
 
+    VelocityLoop* ranVelLoop = nullptr;
+    double prevMergedVzIntegral = 0.0;
+    LimitMask mergedVelLimited = 0;
     for (const Level level : kCascadeOrder) { // from the top of the cascade down: a demand reaches each level before it runs
         const auto l = static_cast<std::size_t>(level);
         AxisMask engaged = 0;
@@ -623,15 +657,36 @@ void ControlStack::flyMerged(const ControlContext& ctx, sim::ControlInputs& out)
         merged = blankCommand(level);
         for (std::size_t a = 0; a < kPrimary; ++a)
             if (engaged & (1u << a)) adapter_->copyAxisFields(merged, *from[a], static_cast<Axis>(a)); // the family's fields per axis
-        if (limiting) limited = static_cast<LimitMask>(limited | limitSetpoint(merged, *active_, protection, here));
+        LimitMask hit = 0;
+        if (limiting) {
+            hit = limitSetpoint(merged, *active_, protection, here);
+            limited = static_cast<LimitMask>(limited | hit);
+        }
+        if (level == Level::Velocity) mergedVelLimited = hit;
+        if (level == Level::Attitude && ranVelLoop && limiting) {
+            const bool climbHeld = (mergedVelLimited & limitBit(Limit::CasMin)) != 0 || floor.active ||
+                                   (hit & (limitBit(Limit::AlphaMax) | limitBit(Limit::PitchMax))) != 0;
+            if (climbHeld && ranVelLoop->verticalSpeed.integral > prevMergedVzIntegral)
+                ranVelLoop->verticalSpeed.integral = prevMergedVzIntegral;
+            if ((hit & limitBit(Limit::PitchMin)) != 0 && ranVelLoop->verticalSpeed.integral < prevMergedVzIntegral)
+                ranVelLoop->verticalSpeed.integral = prevMergedVzIntegral;
+        }
         derived_[static_cast<std::size_t>(l)] = &merged;
         Controller* controller = controllers_[static_cast<std::size_t>(l)].get();
         if (!controller) {
             LOG_ERROR("control") << "no controller at level " << levelName(level);
             return fail(out);
         }
+        if (level == Level::Velocity) {
+            ranVelLoop = dynamic_cast<VelocityLoop*>(controller);
+            prevMergedVzIntegral = ranVelLoop ? ranVelLoop->verticalSpeed.integral : 0.0;
+        }
         const ControlContext levelCtx{ctx.vehicleId, ctx.state, ctx.sensed, ctx.dt, ctx.world, ctx.rng, engaged};
         Command next = controller->update(levelCtx, merged);
+        if (level == Level::Velocity && ranVelLoop && limiting && ((mergedVelLimited & limitBit(Limit::CasMin)) != 0 || floor.active) &&
+            ranVelLoop->verticalSpeed.integral > prevMergedVzIntegral) {
+            ranVelLoop->verticalSpeed.integral = prevMergedVzIntegral;
+        }
         const Level nextLevel = levelOf(next);
         if (levelRank(nextLevel) >= levelRank(level)) {
             LOG_ERROR("control") << "controller '" << controller->id() << "' returned a command at level " << levelName(nextLevel)
@@ -692,6 +747,7 @@ void ControlStack::keepFloor(const SpeedFloor& floor) noexcept {
     floorCasMs_ = floor.seen ? floor.casMs : 0.0;
     floorSinkingS_ = floor.seen ? floor.sinkingS : 0.0;
     floorSteadyS_ = floor.seen ? floor.steadyS : 0.0;
+    report_->floorDescentMs = floor.seen ? floor.descentMs : 0.0;
     floorActive_ = floor.active;
 }
 
@@ -747,6 +803,7 @@ void ControlStack::reset() {
     holdValid_ = 0; // the default's hold captures afresh
     last_ = initial_;
     floorCasMs_ = floorSinkingS_ = floorSteadyS_ = 0.0, floorActive_ = false;
+    report_->floorDescentMs = 0.0;
 }
 
 } // namespace fsim::control

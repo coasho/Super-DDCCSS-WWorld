@@ -654,10 +654,12 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
     if (!e->profile->control.settings.empty()) e->stack.setControllerSettings(e->profile->control.settings);
     for (const auto& [level, controller] : e->profile->control.controllers) e->stack.use(level, controller); // with the settings above
     e->host.bind(id, e->stack, *e->catalog, adapter, *e->profile, options_.dt * e->controlDivider);
+    e->rollInertia = pool_->vehicle(slot).property("inertia/ixx-slugs_ft2");
     {
         // what it weighs as it is made: the weight its least airspeeds are its profile's at (docs/vehicle-interface.md, 7.3)
         const sim::EnergyOnBoard energy = pool_->vehicle(slot).energy();
-        e->host.setLoad(energy.massKg, energy.fuelKg);
+        const double ixx = e->rollInertia.valid() ? e->rollInertia.get() : std::numeric_limits<double>::quiet_NaN();
+        e->host.setLoad(energy.massKg, energy.fuelKg, ixx);
     }
     e->host.setSupport(e->support.get());
     // (its endurance and terrain checks: docs/flight-autonomy.md, 4.18, 4.19; the mission data it sees, its own: AB-2c)
@@ -792,7 +794,8 @@ bool World::resetVehicle(std::uint32_t id, const sim::InitialConditions* ic, std
     e->wreckFireName.clear();
     e->pntCoupling = {};
     const auto restoredEnergy=model.energy();
-    e->host.setLoad(restoredEnergy.massKg,restoredEnergy.fuelKg);
+    const double restoredIxx = e->rollInertia.valid() ? e->rollInertia.get() : std::numeric_limits<double>::quiet_NaN();
+    e->host.setLoad(restoredEnergy.massKg,restoredEnergy.fuelKg,restoredIxx);
     e->storeFlight.loadPublished();
     poolInputs_[e->slot] = e->inputs;
     model.state(e->working);
@@ -3910,7 +3913,8 @@ void World::step(unsigned n) {
                     // point masses were set before this step: the flight model's weight has them now) - 7.3
                     if (weigh || e->storeFlight.loadChanged()) {
                         const sim::EnergyOnBoard energy = pool_->vehicle(s).energy();
-                        e->host.setLoad(energy.massKg, energy.fuelKg);
+                        const double ixx = e->rollInertia.valid() ? e->rollInertia.get() : std::numeric_limits<double>::quiet_NaN();
+                        e->host.setLoad(energy.massKg, energy.fuelKg, ixx);
                         e->storeFlight.loadPublished();
                     }
                     control::EffectorPositions positions;

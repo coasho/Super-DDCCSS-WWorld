@@ -25,6 +25,18 @@ bool canDesignLaws(const VehicleProfile& profile) noexcept;
 /// the plant does not give enough.
 std::vector<ControllerSetting> designLaws(const VehicleProfile& profile);
 
+/// Roll-loop settings (pid_attitude and pseudo_attitude) re-placed for a loaded
+/// roll inertia ratio `ixxRatio` (>= 1.0, current Ixx / reference Ixx; B-22).
+/// At ixxRatio == 1.0 returns the exact clean roll settings from designLaws().
+std::vector<ControllerSetting> designRollLawsForInertia(const VehicleProfile& profile, double ixxRatio);
+
+/// Direct-control longitudinal loop settings (pid_attitude, pseudo_attitude,
+/// pid_acceleration, pid_velocity, pid_position) re-placed for a loaded mass
+/// ratio `massRatio` (>= 1.0, current mass / reference mass; B-20).
+/// Returns empty for FBW profiles; at massRatio == 1.0 returns the exact clean
+/// settings from designLaws().
+std::vector<ControllerSetting> designPitchLawsForMass(const VehicleProfile& profile, double massRatio);
+
 /// The settings of the rotorcraft's loops (rotor_allocation, rotor_attitude,
 /// rotor_velocity, rotor_position; docs/rotorcraft.md, 3.6) from its hover
 /// section: each rate loop as fast as its actuator's lag allows, the

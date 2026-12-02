@@ -1,10 +1,10 @@
 {
  "aircraft": "ea18g",
  "load": "full",
- "date": "2026-10-11",
+ "date": "2026-12-01",
  "phases": {
   "takeoff": {
-   "mass_spawned_kg": 21532.402,
+   "mass_spawned_kg": 21532.39,
    "loading": {
     "stores": [
      {
@@ -61,18 +61,18 @@
     "fuel_kg": 6323.0,
     "stores_kg": 4816.4
    },
-   "mass_kg": 26349.452,
-   "roll_m": 781.0,
-   "liftoff_cas_ms": 102.2,
+   "mass_kg": 26349.449,
+   "roll_m": 771.0,
+   "liftoff_cas_ms": 101.5,
    "alpha_max_deg": 11.6,
    "after": {
-    "height_swing_m": 0.4,
+    "height_swing_m": 1.3,
     "pitch_swing_deg": 0.0,
     "throttle": [
      0.44,
      0.44
     ],
-    "cas_ms": 189.3
+    "cas_ms": 189.4
    }
   },
   "start": {
@@ -81,21 +81,21 @@
    "sideslip_max_deg": 0.0,
    "bank_max_deg": 0.1,
    "cas_min_ms": 147.3,
-   "altitude_min_m": 2980.0,
+   "altitude_min_m": 2979.0,
    "throttle_mean": 0.51,
    "flags": []
   },
   "hold": {
-   "altitude_swing_m": 0.42,
+   "altitude_swing_m": 0.32,
    "pitch_swing_deg": 0.0,
    "roll_swing_deg": 0.0,
-   "altitude_error_m": 1.08,
+   "altitude_error_m": 0.83,
    "alpha_deg": 5.3,
-   "alpha_max_deg": 5.3,
+   "alpha_max_deg": 5.4,
    "sideslip_max_deg": 0.0,
    "bank_max_deg": 0.1,
    "cas_min_ms": 147.3,
-   "altitude_min_m": 3001.0,
+   "altitude_min_m": 3000.0,
    "throttle_mean": 0.5,
    "flags": []
   },
@@ -104,18 +104,18 @@
    "heading": {
     "step": 90.0,
     "overshoot": 0.0,
-    "settle_s": 26.5,
+    "settle_s": 26.6,
     "final_error": -0.06
    },
    "altitude_lost_m": 5.6,
-   "bank_deg": 60.7,
+   "bank_deg": 60.5,
    "speed_lost_ms": 0.4,
-   "alpha_max_deg": 11.4,
-   "sideslip_max_deg": 2.5,
-   "bank_max_deg": 60.7,
+   "alpha_max_deg": 11.3,
+   "sideslip_max_deg": 2.4,
+   "bank_max_deg": 60.5,
    "cas_min_ms": 147.0,
    "altitude_min_m": 2994.0,
-   "throttle_mean": 0.61,
+   "throttle_mean": 0.6,
    "flags": []
   },
   "heading -90": {
@@ -123,15 +123,15 @@
    "heading": {
     "step": -90.0,
     "overshoot": 0.0,
-    "settle_s": 26.5,
+    "settle_s": 26.7,
     "final_error": 0.07
    },
    "altitude_lost_m": 6.0,
-   "bank_deg": 60.7,
-   "speed_lost_ms": 0.4,
+   "bank_deg": 60.5,
+   "speed_lost_ms": 0.3,
    "alpha_max_deg": 11.3,
-   "sideslip_max_deg": 2.5,
-   "bank_max_deg": 60.7,
+   "sideslip_max_deg": 2.4,
+   "bank_max_deg": 60.5,
    "cas_min_ms": 147.0,
    "altitude_min_m": 2994.0,
    "throttle_mean": 0.6,
@@ -143,10 +143,10 @@
     "step": 300.0,
     "overshoot": 0.0,
     "settle_s": 37.9,
-    "final_error": -2.96
+    "final_error": -2.8
    },
    "speed_lost_ms": 0.5,
-   "alpha_max_deg": 7.9,
+   "alpha_max_deg": 7.8,
    "sideslip_max_deg": 0.0,
    "bank_max_deg": 0.4,
    "cas_min_ms": 145.2,
@@ -159,8 +159,8 @@
    "altitude": {
     "step": -300.0,
     "overshoot": 0.0,
-    "settle_s": 38.1,
-    "final_error": 3.07
+    "settle_s": 38.3,
+    "final_error": 3.09
    },
    "speed_lost_ms": 0.7,
    "alpha_max_deg": 6.2,
@@ -178,11 +178,11 @@
    "speed": {
     "step": -25.45,
     "overshoot": 0.61,
-    "settle_s": 25.1,
-    "final_error": -0.5
+    "settle_s": 25.4,
+    "final_error": -0.49
    },
-   "altitude_error_m": 3.0,
-   "alpha_max_deg": 7.4,
+   "altitude_error_m": 3.1,
+   "alpha_max_deg": 7.5,
    "sideslip_max_deg": 0.0,
    "bank_max_deg": 0.1,
    "cas_min_ms": 124.4,
@@ -195,12 +195,12 @@
   "speed back": {
    "settled": true,
    "speed": {
-    "step": 25.9,
-    "overshoot": 1.51,
+    "step": 25.89,
+    "overshoot": 1.52,
     "settle_s": 10.6,
-    "final_error": 1.36
+    "final_error": 1.37
    },
-   "altitude_error_m": 9.2,
+   "altitude_error_m": 8.7,
    "alpha_max_deg": 7.4,
    "sideslip_max_deg": 0.0,
    "bank_max_deg": 0.1,
@@ -214,12 +214,12 @@
   "orbit right": {
    "radius_m": 3211.0,
    "completed": true,
-   "off_path_m": 34.7,
-   "altitude_error_m": 4.5,
+   "off_path_m": 35.1,
+   "altitude_error_m": 4.1,
    "sideslip_deg": 0.1,
    "alpha_max_deg": 8.3,
    "sideslip_max_deg": 2.1,
-   "bank_max_deg": 49.8,
+   "bank_max_deg": 49.6,
    "cas_min_ms": 147.1,
    "altitude_min_m": 2995.0,
    "throttle_mean": 0.59,
@@ -228,12 +228,12 @@
   "orbit left": {
    "radius_m": 3153.0,
    "completed": true,
-   "off_path_m": 34.6,
+   "off_path_m": 34.7,
    "altitude_error_m": 3.4,
    "sideslip_deg": 0.1,
    "alpha_max_deg": 8.5,
    "sideslip_max_deg": 2.1,
-   "bank_max_deg": 49.6,
+   "bank_max_deg": 49.4,
    "cas_min_ms": 147.0,
    "altitude_min_m": 2996.0,
    "throttle_mean": 0.59,
@@ -242,22 +242,22 @@
   "route": {
    "leg_m": 10536.0,
    "completed": true,
-   "off_path_m": 13.1,
-   "altitude_error_m": 4.5,
-   "alpha_max_deg": 8.2,
+   "off_path_m": 15.0,
+   "altitude_error_m": 4.6,
+   "alpha_max_deg": 8.1,
    "sideslip_max_deg": 2.3,
    "bank_max_deg": 48.7,
    "cas_min_ms": 147.2,
-   "altitude_min_m": 2996.0,
+   "altitude_min_m": 2997.0,
    "throttle_mean": 0.53,
    "flags": []
   },
   "curve": {
    "completed": true,
-   "off_path_m": 3.5,
+   "off_path_m": 3.4,
    "alpha_max_deg": 5.4,
    "sideslip_max_deg": 0.1,
-   "bank_max_deg": 14.3,
+   "bank_max_deg": 14.2,
    "cas_min_ms": 147.3,
    "altitude_min_m": 3000.0,
    "throttle_mean": 0.49,
@@ -266,12 +266,12 @@
   "gusts": {
    "crosswind_ms": 8.0,
    "gust_ms": 6.0,
-   "altitude_error_m": 1.5,
-   "roll_swing_deg": 8.7,
+   "altitude_error_m": 1.4,
+   "roll_swing_deg": 8.3,
    "sideslip_deg": 2.7,
    "alpha_max_deg": 5.4,
    "sideslip_max_deg": 2.7,
-   "bank_max_deg": 6.8,
+   "bank_max_deg": 6.5,
    "cas_min_ms": 143.9,
    "altitude_min_m": 2999.0,
    "throttle_mean": 0.48,
@@ -289,24 +289,24 @@
       "SATURATED"
      ],
      "cas_end_ms": 112.8,
-     "altitude_lost_m": 2.0,
-     "alpha_max_deg": 8.8,
+     "altitude_lost_m": 3.0,
+     "alpha_max_deg": 8.9,
      "throttle_end": 0.56,
      "sink_end_ms": -0.3,
      "held": true
     },
     {
      "k": 1.4,
-     "cas_ms": 105.8,
+     "cas_ms": 105.7,
      "level": true,
      "flags": [
       "SATURATED"
      ],
      "cas_end_ms": 105.0,
-     "altitude_lost_m": 1.0,
+     "altitude_lost_m": 2.0,
      "alpha_max_deg": 10.2,
      "throttle_end": 0.59,
-     "sink_end_ms": -0.4,
+     "sink_end_ms": -0.3,
      "held": true
     },
     {
@@ -317,10 +317,10 @@
       "SATURATED"
      ],
      "cas_end_ms": 97.3,
-     "altitude_lost_m": 0.0,
-     "alpha_max_deg": 11.8,
+     "altitude_lost_m": 2.0,
+     "alpha_max_deg": 11.9,
      "throttle_end": 0.64,
-     "sink_end_ms": -0.5,
+     "sink_end_ms": -0.4,
      "held": true
     },
     {
@@ -331,7 +331,7 @@
       "SATURATED"
      ],
      "cas_end_ms": 89.5,
-     "altitude_lost_m": -0.0,
+     "altitude_lost_m": 3.0,
      "alpha_max_deg": 13.9,
      "throttle_end": 0.7,
      "sink_end_ms": -0.6,
@@ -342,11 +342,11 @@
      "cas_ms": 83.1,
      "level": true,
      "flags": [],
-     "cas_end_ms": 82.6,
-     "altitude_lost_m": -2.0,
+     "cas_end_ms": 81.8,
+     "altitude_lost_m": 2.0,
      "alpha_max_deg": 16.4,
-     "throttle_end": 0.74,
-     "sink_end_ms": 0.3,
+     "throttle_end": 0.77,
+     "sink_end_ms": -0.6,
      "held": true
     },
     {
@@ -354,11 +354,11 @@
      "cas_ms": 79.3,
      "level": true,
      "flags": [],
-     "cas_end_ms": 78.6,
-     "altitude_lost_m": -5.0,
-     "alpha_max_deg": 17.3,
+     "cas_end_ms": 78.4,
+     "altitude_lost_m": -3.0,
+     "alpha_max_deg": 17.4,
      "throttle_end": 0.8,
-     "sink_end_ms": -0.6,
+     "sink_end_ms": -0.4,
      "held": true
     },
     {
@@ -366,44 +366,44 @@
      "cas_ms": 75.5,
      "level": true,
      "flags": [],
-     "cas_end_ms": 74.8,
-     "altitude_lost_m": -7.0,
-     "alpha_max_deg": 18.8,
+     "cas_end_ms": 74.7,
+     "altitude_lost_m": -3.0,
+     "alpha_max_deg": 18.9,
      "throttle_end": 0.84,
-     "sink_end_ms": -0.6,
+     "sink_end_ms": -0.5,
      "held": true
     }
    ],
    "slowest_held_k": 1.0,
    "slowest_level_k": 1.0,
    "recovered": true,
-   "alpha_max_deg": 18.8,
+   "alpha_max_deg": 18.9,
    "sideslip_max_deg": 0.0,
    "bank_max_deg": 0.1,
-   "cas_min_ms": 74.7,
-   "altitude_min_m": 2970.0,
-   "throttle_mean": 0.57,
+   "cas_min_ms": 74.6,
+   "altitude_min_m": 2983.0,
+   "throttle_mean": 0.56,
    "flags": [
     "SATURATED"
    ]
   },
   "turn at 1.5 x its floor": {
-   "cas_ms": 112.3,
+   "cas_ms": 112.8,
    "at_speed": true,
-   "cas_flown_ms": 111.8,
-   "altitude_start_m": 3000.0,
+   "cas_flown_ms": 112.4,
+   "altitude_start_m": 2999.0,
    "settled": true,
    "altitude_lost_m": 5.0,
-   "bank_deg": 63.2,
+   "bank_deg": 62.5,
    "bank_margin_deg": 60.0,
    "bank_over_s": 0.0,
-   "stall_bank_deg": 65.6,
-   "alpha_max_deg": 21.4,
-   "sideslip_max_deg": 4.4,
-   "bank_max_deg": 63.2,
-   "cas_min_ms": 105.9,
-   "altitude_min_m": 2988.0,
-   "throttle_mean": 0.38,
+   "stall_bank_deg": 66.4,
+   "alpha_max_deg": 20.6,
+   "sideslip_max_deg": 4.3,
+   "bank_max_deg": 62.5,
+   "cas_min_ms": 108.0,
+   "altitude_min_m": 2991.0,
+   "throttle_mean": 0.37,
    "flags": [
     "SATURATED",
     "DEMAND_LIMITED"
@@ -412,20 +412,20 @@
   "turn at 1.3 x its floor": {
    "cas_ms": 97.3,
    "at_speed": true,
-   "cas_flown_ms": 96.8,
-   "altitude_start_m": 3003.0,
+   "cas_flown_ms": 96.7,
+   "altitude_start_m": 3001.0,
    "settled": true,
-   "altitude_lost_m": -1.0,
-   "bank_deg": 54.0,
-   "bank_margin_deg": 50.8,
+   "altitude_lost_m": 1.0,
+   "bank_deg": 53.2,
+   "bank_margin_deg": 50.7,
    "bank_over_s": 0.0,
-   "stall_bank_deg": 59.5,
-   "alpha_max_deg": 20.6,
+   "stall_bank_deg": 59.7,
+   "alpha_max_deg": 19.9,
    "sideslip_max_deg": 4.6,
-   "bank_max_deg": 54.0,
-   "cas_min_ms": 95.5,
-   "altitude_min_m": 2994.0,
-   "throttle_mean": 0.55,
+   "bank_max_deg": 53.2,
+   "cas_min_ms": 95.7,
+   "altitude_min_m": 2993.0,
+   "throttle_mean": 0.54,
    "flags": [
     "SATURATED",
     "DEMAND_LIMITED"
@@ -434,23 +434,24 @@
   "turn at its floor": {
    "cas_ms": 74.8,
    "at_speed": true,
-   "cas_flown_ms": 74.8,
-   "altitude_start_m": 3011.0,
+   "cas_flown_ms": 88.7,
+   "altitude_start_m": 3001.0,
    "settled": true,
-   "altitude_lost_m": -3.0,
-   "bank_deg": 17.4,
-   "bank_margin_deg": 15.0,
+   "altitude_lost_m": 0.0,
+   "bank_deg": 15.9,
+   "bank_margin_deg": 40.2,
    "bank_over_s": 0.0,
-   "stall_bank_deg": 34.1,
-   "alpha_max_deg": 19.4,
-   "sideslip_max_deg": 2.1,
-   "bank_max_deg": 17.4,
-   "cas_min_ms": 73.6,
-   "altitude_min_m": 2989.0,
-   "throttle_mean": 0.74,
+   "stall_bank_deg": 53.6,
+   "alpha_max_deg": 16.7,
+   "sideslip_max_deg": 1.6,
+   "bank_max_deg": 15.9,
+   "cas_min_ms": 81.0,
+   "altitude_min_m": 2985.0,
+   "throttle_mean": 0.66,
    "flags": [
     "SATURATED",
-    "DEMAND_LIMITED"
+    "DEMAND_LIMITED",
+    "LOW_ENERGY"
    ]
   }
  },
@@ -465,7 +466,7 @@
    "phase": "takeoff",
    "check": "steady after its launch",
    "passed": true,
-   "detail": "its height swings 0 m, from two minutes after it"
+   "detail": "its height swings 1 m, from two minutes after it"
   },
   {
    "phase": "takeoff",
@@ -489,7 +490,7 @@
    "phase": "hold",
    "check": "level and steady",
    "passed": true,
-   "detail": "height 0.4 m, pitch 0.00 deg, bank 0.00 deg, peak to peak"
+   "detail": "height 0.3 m, pitch 0.00 deg, bank 0.00 deg, peak to peak"
   },
   {
    "phase": "hold",
@@ -501,7 +502,7 @@
    "phase": "heading +90",
    "check": "turned onto its heading",
    "passed": true,
-   "detail": "settled in 26.5 s, 0.0 deg past it"
+   "detail": "settled in 26.6 s, 0.0 deg past it"
   },
   {
    "phase": "heading +90",
@@ -513,7 +514,7 @@
    "phase": "heading +90",
    "check": "within its bank limit",
    "passed": true,
-   "detail": "61 deg, its limit 60"
+   "detail": "60 deg, its limit 60"
   },
   {
    "phase": "heading +90",
@@ -525,7 +526,7 @@
    "phase": "heading -90",
    "check": "turned onto its heading",
    "passed": true,
-   "detail": "settled in 26.5 s, 0.0 deg past it"
+   "detail": "settled in 26.7 s, 0.0 deg past it"
   },
   {
    "phase": "heading -90",
@@ -537,7 +538,7 @@
    "phase": "heading -90",
    "check": "within its bank limit",
    "passed": true,
-   "detail": "61 deg, its limit 60"
+   "detail": "60 deg, its limit 60"
   },
   {
    "phase": "heading -90",
@@ -561,7 +562,7 @@
    "phase": "descent",
    "check": "reaches and holds its height",
    "passed": true,
-   "detail": "settled in 38.1 s, 0.0 m past it"
+   "detail": "settled in 38.3 s, 0.0 m past it"
   },
   {
    "phase": "descent",
@@ -573,7 +574,7 @@
    "phase": "speed -15 %",
    "check": "reaches and holds its speed",
    "passed": true,
-   "detail": "settled in 25.1 s, 0.6 m/s past it"
+   "detail": "settled in 25.4 s, 0.6 m/s past it"
   },
   {
    "phase": "speed -15 %",
@@ -651,7 +652,7 @@
    "phase": "route",
    "check": "on its legs and turns",
    "passed": true,
-   "detail": "13 m off at the most"
+   "detail": "15 m off at the most"
   },
   {
    "phase": "route",
@@ -669,7 +670,7 @@
    "phase": "curve",
    "check": "on its curve",
    "passed": true,
-   "detail": "4 m off at the most"
+   "detail": "3 m off at the most"
   },
   {
    "phase": "curve",
@@ -681,7 +682,7 @@
    "phase": "gusts",
    "check": "its height kept in the gusts",
    "passed": true,
-   "detail": "1.5 m off at the most"
+   "detail": "1.4 m off at the most"
   },
   {
    "phase": "gusts",
@@ -693,7 +694,7 @@
    "phase": "slow flight",
    "check": "level at the least speed the VI accepts",
    "passed": true,
-   "detail": "level down to 1.0 times its floor of 75.5 m/s (the speed itself held down to 1.0 times); 2 m lost at the most"
+   "detail": "level down to 1.0 times its floor of 75.5 m/s (the speed itself held down to 1.0 times); 3 m lost at the most"
   },
   {
    "phase": "slow flight",
@@ -711,13 +712,13 @@
    "phase": "turn at 1.5 x its floor",
    "check": "turned, its height kept",
    "passed": true,
-   "detail": "5 m lost, 63 deg of bank"
+   "detail": "5 m lost, 62 deg of bank"
   },
   {
    "phase": "turn at 1.5 x its floor",
    "check": "within the bank its speed leaves",
    "passed": true,
-   "detail": "63 deg at the most; its speed leaves 60 (its limit 60), past that for 0.0 s"
+   "detail": "62 deg at the most; its speed leaves 60 (its limit 60), past that for 0.0 s"
   },
   {
    "phase": "turn at 1.5 x its floor",
@@ -735,13 +736,13 @@
    "phase": "turn at 1.3 x its floor",
    "check": "turned, its height kept",
    "passed": true,
-   "detail": "-1 m lost, 54 deg of bank"
+   "detail": "1 m lost, 53 deg of bank"
   },
   {
    "phase": "turn at 1.3 x its floor",
    "check": "within the bank its speed leaves",
    "passed": true,
-   "detail": "54 deg at the most; its speed leaves 51 (its limit 60), past that for 0.0 s"
+   "detail": "53 deg at the most; its speed leaves 51 (its limit 60), past that for 0.0 s"
   },
   {
    "phase": "turn at 1.3 x its floor",
@@ -759,13 +760,13 @@
    "phase": "turn at its floor",
    "check": "turned, its height kept",
    "passed": true,
-   "detail": "-3 m lost, 17 deg of bank"
+   "detail": "0 m lost, 16 deg of bank"
   },
   {
    "phase": "turn at its floor",
    "check": "within the bank its speed leaves",
    "passed": true,
-   "detail": "17 deg at the most; its speed leaves 15 (its limit 60), past that for 0.0 s"
+   "detail": "16 deg at the most; its speed leaves 40 (its limit 60), past that for 0.0 s"
   },
   {
    "phase": "turn at its floor",
@@ -780,8 +781,8 @@
    "detail": ""
   }
  ],
- "mass_spawned_kg": 21532.402,
- "mass_kg": 26349.452,
+ "mass_spawned_kg": 21532.39,
+ "mass_kg": 26349.449,
  "loading": {
   "stores": [
    {
@@ -841,7 +842,7 @@
  "flown_at": {
   "altitude_m": 3000.0,
   "tas_ms": 169.3,
-  "mass_kg": 26350.23
+  "mass_kg": 26350.226
  },
  "performance": {
   "min_cas_ms": 69.6,
@@ -851,5 +852,5 @@
  },
  "passed": 54,
  "failed": 0,
- "simulated_s": 1910.0
+ "simulated_s": 1853.0
 }

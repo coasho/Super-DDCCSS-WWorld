@@ -9,6 +9,7 @@ module of them (suites/)."""
 import collections
 import gc
 import math
+import os
 import queue
 import sys
 import threading
@@ -18,7 +19,7 @@ import traceback
 import fsim
 
 R = 6371008.8  # the platform's mean radius (core/Geodesy.h)
-WORLD_NAME = "testbench"
+WORLD_NAME = os.environ.get("FSIM_TESTBENCH_WORLD") or "testbench"
 SPEEDS = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 0.0)  # 0: as fast as it goes
 LANE_SPACING_M = 4500.0  # between the lanes' starts in the air, north and south of the first
 # The session world's clock: the hour at SFO (local solar time) the viewer lights it for - the testbench's runs are

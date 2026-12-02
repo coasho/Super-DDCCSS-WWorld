@@ -215,6 +215,14 @@ retractable = true
 retract = "forward"
 attach = [15.000, 0.0, -0.500]
 
+# High-aspect-ratio (10.6) stability augmentation: the U-2R/S flies direct
+# controls with a yaw damper to damp its Dutch roll at low airspeeds and high
+# altitude (B-23).
+[flight_control]
+type = "direct"
+yaw_damper = true
+yaw_damper_zeta = 0.45
+
 [mass]
 max_takeoff = 18144           # kg, its maximum take-off weight: 40,000 lb (the figures above). A load beyond it is refused
 empty = 7257                  # 16,000 lb (Jane's; USAF)
