@@ -535,43 +535,84 @@ def _burn(d, card):
     """A missile's motor, burnt: made on its own (not released from a station) the platform lights it - an unguided
     body that flies off on its fins. Its flight model's motor is its design's if it burns its propellant in its burn's
     time, its mass ends at its structure's, it gains the speed its impulse gives it, and it holds together."""
-    from . import storebodies
+    from . import components, ductedrocket, storebodies
     a = d.aircraft
     body = next(b for b in a.bodies if getattr(b, "kind", "") == "fuselage")
     launch = float(a.spec["mass"]["empty"])
-    m = storebodies.card_motor_of(card_of(d), a.spec, launch, float(a.spec["mass"]["empty_cg"][0]), 0.5 * float(max(body.w)))
+    resolved_card = card_of(d)
+    _, motor_settings = components.motor(resolved_card, a.spec)
+    m = storebodies.card_motor_of(resolved_card, a.spec, launch, float(a.spec["mass"]["empty_cg"][0]), 0.5 * float(max(body.w)))
+    ramjet = ductedrocket.inputs(resolved_card)
+    dual_pulse = bool((motor_settings or {}).get("pulse_control_v1"))
     fsim, w = _world("hangar-store-burn")
     checks, track = [], []
     try:
         v0 = 250.0
         v = w.create_vehicle(d.name, card["model"], latitude_deg=37.6, longitude_deg=-122.4, altitude_msl_m=8000.0, airspeed_ms=v0, heading_deg=270.0)
         v.command_actuator(throttle=1)
+        if dual_pulse:
+            v.set_property("fsim/motor-pulse/second-command", 1.0)
         n = max(1, int(round(0.05 / w.step_seconds)))
         burnt_at, fastest, lost, t = None, v0, None, 0.0
         end = launch - m["propellant_kg"]
-        while t < m["burn_s"] + 3.0:
-            w.step(n)
-            t += n * w.step_seconds
-            st = v.state
-            speed = math.sqrt(sum(c * c for c in st.velocity_ned_ms))
-            if st.diverged or not math.isfinite(speed):
-                lost = t
-                break
-            fastest = max(fastest, speed)
-            track.append((t, v.mass_kg, speed))
-            if burnt_at is None and v.mass_kg <= end + 0.01 * m["propellant_kg"]:
-                burnt_at = t
-        final = track[-1][1] if track else float("nan")
-        impulse = m["isp"] * G * m["propellant_kg"]
-        ideal = m["isp"] * G * math.log(launch / end)  # (Tsiolkovsky: what its impulse gives it with no drag and no weight)
-        checks.append(check("its motor lit: its flight model holds", 0.0 if lost is None else 1.0, None, 0.0, "", fmt="%.0f",
-                            note="made on its own at 8,000 m and %.0f m/s, followed %.0f s" % (v0, t) if lost is None else "diverged after %.1f s" % lost))
-        checks.append(check("its propellant burnt", launch - final, 0.98 * m["propellant_kg"], 1.02 * m["propellant_kg"], "kg",
-                            note="its design's %.2f kg (%.0f kN s at %.0f s)" % (m["propellant_kg"], impulse / 1000.0, m["isp"])))
-        checks.append(check("burnt out at", burnt_at, 0.9 * m["burn_s"] - 0.2, 1.1 * m["burn_s"] + 0.3, "s", note="its design's phases: %.1f s" % m["burn_s"]))
-        checks.append(check("the speed it gained", fastest - v0, 0.45 * ideal, 1.02 * ideal, "m/s",
-                            note="its impulse on its mass would give %.0f m/s with no drag: its fastest %.0f m/s (Mach %.1f at that height)" % (
-                                ideal, fastest, fastest / 308.0)))
+        if ramjet is not None:
+            lb = 0.45359237
+            boost_s = m["phases"][0]["duration_s"]
+            boost_kg = 1000.0 * m["phases"][0]["thrust_kn"] * boost_s / (m["isp"] * G)
+            fuel_kg = m["propellant_kg"] - boost_kg
+            tank0_0 = float(v.get_property("propulsion/tank[0]/contents-lbs")) * lb
+            tank1_0 = float(v.get_property("propulsion/tank[1]/contents-lbs")) * lb
+            boost_at = None
+            sim_end = max(boost_s + 15.0, min(m["burn_s"], 30.0))
+            while t < sim_end:
+                w.step(n)
+                t += n * w.step_seconds
+                st = v.state
+                speed = math.sqrt(sum(c * c for c in st.velocity_ned_ms))
+                if st.diverged or not math.isfinite(speed):
+                    lost = t
+                    break
+                fastest = max(fastest, speed)
+                track.append((t, v.mass_kg, speed))
+                if boost_at is None and float(v.get_property("propulsion/tank[0]/contents-lbs")) * lb <= 0.01 * boost_kg:
+                    boost_at = t
+            tank0_1 = float(v.get_property("propulsion/tank[0]/contents-lbs")) * lb if lost is None else float("nan")
+            tank1_1 = float(v.get_property("propulsion/tank[1]/contents-lbs")) * lb if lost is None else float("nan")
+            checks.append(check("its motor lit: its flight model holds", 0.0 if lost is None else 1.0, None, 0.0, "", fmt="%.0f",
+                                note="made on its own at 8,000 m and %.0f m/s, followed %.0f s" % (v0, t) if lost is None else "diverged after %.1f s" % lost))
+            checks.append(check("its booster propellant burnt", tank0_0 - tank0_1, 0.98 * boost_kg, 1.02 * boost_kg, "kg",
+                                note="ducted-rocket booster: %.2f kg over %.1f s" % (boost_kg, boost_s)))
+            checks.append(check("booster burnt out at", boost_at, 0.9 * boost_s - 0.2, 1.1 * boost_s + 0.5, "s",
+                                note="booster phase: %.1f s" % boost_s))
+            checks.append(check("its ramjet sustainer burnt fuel", tank1_0 - tank1_1, 1.0, 1.02 * fuel_kg, "kg",
+                                note="throttleable ducted-rocket fuel tank: %.2f kg capacity" % fuel_kg))
+            checks.append(check("reached ramjet sustain speed", fastest, ramjet["lightoff_mach"] * 308.0, 1.35 * ramjet["target_mach"] * 308.0, "m/s",
+                                note="lightoff Mach %.2f, target Mach %.2f; fastest %.0f m/s (Mach %.1f)" % (
+                                    ramjet["lightoff_mach"], ramjet["target_mach"], fastest, fastest / 308.0)))
+        else:
+            while t < m["burn_s"] + 3.0:
+                w.step(n)
+                t += n * w.step_seconds
+                st = v.state
+                speed = math.sqrt(sum(c * c for c in st.velocity_ned_ms))
+                if st.diverged or not math.isfinite(speed):
+                    lost = t
+                    break
+                fastest = max(fastest, speed)
+                track.append((t, v.mass_kg, speed))
+                if burnt_at is None and v.mass_kg <= end + 0.01 * m["propellant_kg"]:
+                    burnt_at = t
+            final = track[-1][1] if track else float("nan")
+            impulse = m["isp"] * G * m["propellant_kg"]
+            ideal = m["isp"] * G * math.log(launch / end)  # (Tsiolkovsky: what its impulse gives it with no drag and no weight)
+            checks.append(check("its motor lit: its flight model holds", 0.0 if lost is None else 1.0, None, 0.0, "", fmt="%.0f",
+                                note="made on its own at 8,000 m and %.0f m/s, followed %.0f s" % (v0, t) if lost is None else "diverged after %.1f s" % lost))
+            checks.append(check("its propellant burnt", launch - final, 0.98 * m["propellant_kg"], 1.02 * m["propellant_kg"], "kg",
+                                note="its design's %.2f kg (%.0f kN s at %.0f s)" % (m["propellant_kg"], impulse / 1000.0, m["isp"])))
+            checks.append(check("burnt out at", burnt_at, 0.9 * m["burn_s"] - 0.2, 1.1 * m["burn_s"] + 0.3, "s", note="its design's phases: %.1f s" % m["burn_s"]))
+            checks.append(check("the speed it gained", fastest - v0, 0.45 * ideal, 1.02 * ideal, "m/s",
+                                note="its impulse on its mass would give %.0f m/s with no drag: its fastest %.0f m/s (Mach %.1f at that height)" % (
+                                    ideal, fastest, fastest / 308.0)))
     except Exception as ex:  # noqa: BLE001 - what the platform said
         checks.append(check("its motor lit", None, note="%s: %s" % (type(ex).__name__, ex)))
         checks[-1]["status"] = "fail"

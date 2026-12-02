@@ -40,7 +40,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Python packages (hangar, the tests)
-        run: python -m pip install numpy scipy matplotlib pillow
+        run: python -m pip install numpy scipy matplotlib pillow manifold3d
 
       # Keep the UCRT64 installation under D:/ENV and pass its actual prefix to the launcher.
       - uses: msys2/setup-msys2@v2
@@ -55,6 +55,7 @@ jobs:
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-jolt-physics
 
       - name: Select toolchain
         shell: pwsh
@@ -91,8 +92,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\fsim.cmd python tools/models/hangar/rebuild_all.py --jobs 1 --only c172
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git status --short -- aircraft assets/stores
-          git diff --exit-code -- aircraft assets/stores
+          git status --short -- aircraft assets/stores ':(exclude)aircraft/*/out'
+          git diff --exit-code -- aircraft assets/stores ':(exclude)aircraft/*/out'
 
       - name: The test log, when a step failed
         if: failure()

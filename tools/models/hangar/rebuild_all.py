@@ -43,8 +43,13 @@ def changed(name):
 def run(name, stages, out):
     t0 = time.time()
     log = os.path.join(out, name + ".log")
+    env = os.environ.copy()
+    hangar_root = os.path.join(ROOT, "tools", "models", "hangar")
+    prev_py = env.get("PYTHONPATH", "")
+    if hangar_root not in prev_py.split(os.pathsep):
+        env["PYTHONPATH"] = hangar_root + (os.pathsep + prev_py if prev_py else "")
     with open(log, "w", encoding="utf-8") as f:
-        code = subprocess.run([sys.executable, "-m", "hangar", name] + stages, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT).returncode
+        code = subprocess.run([sys.executable, "-m", "hangar", name] + stages, cwd=ROOT, env=env, stdout=f, stderr=subprocess.STDOUT).returncode
     text = open(log, encoding="utf-8", errors="replace").read()
     failed = [re.sub(r"\s+", " ", line.strip())[:110] for line in text.splitlines() if re.match(r"\s*FAIL\b", line)]
     crashed = "Traceback (most recent call last)" in text

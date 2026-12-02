@@ -28,9 +28,11 @@ class EffectsTest(unittest.TestCase):
                     if line.startswith("engine "):
                         fields = line.split()
                         seen += 1
-                        self.assertEqual(len(fields), 8, "%s: %s" % (r["name"], line.strip()))
+                        self.assertIn(len(fields), (8, 9), "%s: %s" % (r["name"], line.strip()))
                         self.assertGreater(float(fields[4]), 0.0)                      # (its dry thrust)
                         self.assertEqual(float(fields[5]) > 0.0, fields[3] == "1")     # (reheat thrust where it has one)
+                        if len(fields) == 9:
+                            self.assertGreater(float(fields[8]), 300.0)                # (optional turbine exit K)
         self.assertGreater(seen, 30)
 
 
