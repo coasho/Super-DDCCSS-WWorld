@@ -9,7 +9,19 @@
 namespace fsim::sim {
 namespace {
 void observedStep(FlightModel& model,const ControlInputs& input,NativeStepObserverV1 observer) {
-    if(!observer.model||!observer.observe){model.step(input);return;}
+    const auto previous=nativeStepObserverV1;
+    const bool hasPrimary=observer.model&&observer.observe;
+    if(!hasPrimary) {
+        if(auto* direct=dynamic_cast<ObservedStepSourceV1*>(&model);direct&&previous.model&&previous.observe) {
+            ScopedNativeStepObserverV1 suppress({});
+            direct->stepObservedV1(input,previous);
+            return;
+        }
+        model.step(input);
+        return;
+    }
+    const bool hasPrevious=previous.model==observer.model&&previous.observe&&
+                           (previous.context!=observer.context||previous.observe!=observer.observe);
     struct Fanout {
         NativeStepObserverV1 primary,previous;
         static void observe(void* context,unsigned step,unsigned steps) noexcept {
@@ -19,8 +31,14 @@ void observedStep(FlightModel& model,const ControlInputs& input,NativeStepObserv
             if(old.model==self.primary.model&&old.observe&&
                (old.context!=self.primary.context||old.observe!=self.primary.observe))old.observe(old.context,step,steps);
         }
-    } fanout{observer,nativeStepObserverV1};
-    ScopedNativeStepObserverV1 scope({observer.model,&fanout,&Fanout::observe});
+    } fanout{observer,previous};
+    const NativeStepObserverV1 combined=hasPrevious?NativeStepObserverV1{observer.model,&fanout,&Fanout::observe}:observer;
+    if(auto* direct=dynamic_cast<ObservedStepSourceV1*>(&model)) {
+        ScopedNativeStepObserverV1 suppress({});
+        direct->stepObservedV1(input,combined);
+        return;
+    }
+    ScopedNativeStepObserverV1 scope(combined);
     model.step(input);
 }
 }

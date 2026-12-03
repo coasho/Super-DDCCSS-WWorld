@@ -1,6 +1,7 @@
 #pragma once
 
 #include "simulation/flight/FlightModel.h"
+#include "simulation/flight/NativeStepObservationV1.h"
 #include "simulation/flight/NativeThermalSourceV1.h"
 
 #include <memory>
@@ -21,7 +22,7 @@ class PassiveRolleronV1;
 /// JSBSim adapter: one FGFDMExec per vehicle, JSBSim used as-is (design 7,
 /// ADR-3). Construct and load on one thread; step() may run on any thread as
 /// long as no two threads touch the same instance concurrently.
-class JsbsimModel final : public FlightModel, public TerrainStrikeSourceV1, public TerrainContactSourceV1, public TerrainContactLoadSourceV1, public RigidMassSourceV1, public NativePositionSourceV1, public NativeThermalSourceV1, public PropulsionExtendedSourceV1 {
+class JsbsimModel final : public FlightModel, public ObservedStepSourceV1, public TerrainStrikeSourceV1, public TerrainContactSourceV1, public TerrainContactLoadSourceV1, public RigidMassSourceV1, public NativePositionSourceV1, public NativeThermalSourceV1, public PropulsionExtendedSourceV1 {
 public:
     /// @param dt fixed step in seconds (design 6.4)
     /// @param ground terrain source for gear contact and AGL; shared by all vehicles
@@ -34,6 +35,7 @@ public:
     bool load(const AircraftSpec& aircraft, const InitialConditions& ic) override;
     bool reset(const InitialConditions& ic) override;
     void step(const ControlInputs& inputs) override;
+    void stepObservedV1(const ControlInputs& inputs, NativeStepObserverV1 observer) override;
     void setEffectors(const EffectorInputs& effectors) override;
     void state(VehicleState& out) const override;
     struct NavigationReadV2 {

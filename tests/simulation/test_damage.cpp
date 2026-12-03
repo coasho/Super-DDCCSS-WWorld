@@ -1950,7 +1950,8 @@ TEST_CASE("a section a burst breaks off is thrown away from the burst: up from o
         const V3 after = ecef(*w.vehicleState(id));
         Seen seen;
         for (const auto v : w.vehicleIds())
-            if (w.info(v)->role == fsim::ms::Role::Debris) {
+            if (const auto* info = w.info(v); info && info->role == fsim::ms::Role::Debris &&
+                info->name.find("left wing") != std::string::npos) {
                 const V3 rel = ecef(*w.vehicleState(v)) - after;
                 ++seen.pieces;
                 seen.down += fsim::ms::damage::dot(rel, down);

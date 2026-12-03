@@ -193,7 +193,7 @@ endforeach()
 
 add_executable(fsim_weapon_sensor_engineering_test simulation/test_weapon_sensor_engineering.cpp)
 add_executable(fsim_thermal_reticle_receiver_test simulation/test_thermal_reticle_receiver.cpp
-    reference/frozen_thermal_image_receiver_v1.cpp)
+    simulation/reference/frozen_thermal_image_receiver_v1.cpp)
 target_link_libraries(fsim_thermal_reticle_receiver_test PRIVATE fsim::ms Catch2::Catch2WithMain)
 target_compile_definitions(fsim_thermal_reticle_receiver_test PRIVATE FSIM_TEST_STORE_DIR="${CMAKE_SOURCE_DIR}/assets/stores")
 fsim_set_warnings(fsim_thermal_reticle_receiver_test)

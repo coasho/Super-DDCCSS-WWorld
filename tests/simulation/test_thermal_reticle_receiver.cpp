@@ -17,7 +17,7 @@
 #endif
 #if __has_include("simulation/mission_systems/components/implementations/seeker/ThermalReticleReceiverV1.h")
 #include "simulation/mission_systems/components/implementations/seeker/ThermalReticleReceiverV1.h"
-#include "../reference/frozen_thermal_image_receiver_v1.h"
+#include "reference/frozen_thermal_image_receiver_v1.h"
 #include "simulation/mission_systems/components/Providers.h"
 #include "simulation/mission_systems/weapon/Composition.h"
 #include "simulation/mission_systems/components/implementations/seeker/EngineeringSeekerV3.h"

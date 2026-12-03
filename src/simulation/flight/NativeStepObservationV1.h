@@ -5,6 +5,7 @@
 // Trusted synchronous tooling only: read-only use is a callback contract, not
 // an access-control boundary. Cross-thread observation is not supported.
 namespace fsim::sim {
+struct ControlInputs;
 class JsbsimModel;
 struct NativeStepObserverV1 {
     const JsbsimModel* model = nullptr;
@@ -12,6 +13,15 @@ struct NativeStepObserverV1 {
     void (*observe)(void*, unsigned substep, unsigned substeps) noexcept = nullptr;
 };
 inline thread_local NativeStepObserverV1 nativeStepObserverV1;
+
+/// Optional direct observed-step seam, independent of FlightModel's primary vtable.
+/// Avoids cross-DLL thread-local duplication when callers and JsbsimModel live in
+/// different binaries (e.g. static fsim::env + shared fsim::sdk).
+class ObservedStepSourceV1 {
+public:
+    virtual ~ObservedStepSourceV1() = default;
+    virtual void stepObservedV1(const ControlInputs& inputs, NativeStepObserverV1 observer) = 0;
+};
 
 class ScopedNativeStepObserverV1 {
 public:

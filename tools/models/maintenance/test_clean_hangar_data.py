@@ -115,8 +115,8 @@ class CleanupTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse((root / 'r.json').exists())
 
-    def test_normal_runtime_commands_clean_before_solving_but_not_listing(self):
-        path = SCRIPT.parents[1] / 'bootstrap/project.py'
+    def test_normal_runtime_commands_refresh_meshkit_without_implicit_cleanup(self):
+        path = SCRIPT.parents[2] / 'bootstrap/project.py'
         spec = importlib.util.spec_from_file_location('project_storage_test', path)
         project = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(project)
@@ -125,8 +125,9 @@ class CleanupTests(unittest.TestCase):
             manifest = {'tools': {'python': {'path': sys.executable}, 'cmake': {'path': 'cmake'}}}
             args = SimpleNamespace(mode='hangar', preset='ucrt64-release', arguments=['sample', '--force'])
             commands = project.run_commands(root, manifest, args)
-            self.assertIn('clean_hangar_data.py', commands[0][2])
+            self.assertIn('hangar_meshkit', commands[0])
             self.assertEqual(commands[-1][-2:], ['sample', '--force'])
+            self.assertFalse(any('clean_hangar_data.py' in item for command in commands for item in command))
             args.arguments = ['list']
             commands = project.run_commands(root, manifest, args)
             self.assertFalse(any('clean_hangar_data.py' in item for command in commands for item in command))

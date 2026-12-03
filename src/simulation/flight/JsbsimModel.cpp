@@ -1295,6 +1295,10 @@ bool JsbsimModel::advancePassivePlantV1() {
 }
 
 void JsbsimModel::step(const ControlInputs& in) {
+    stepObservedV1(in, NativeStepObserverV1{});
+}
+
+void JsbsimModel::stepObservedV1(const ControlInputs& in, NativeStepObserverV1 directObserver) {
     if (!loaded_ || diverged_ || crashed_) return;
 
     // Preserve TerrainStrikeSourceV1's fixed-tick incoming observation and
@@ -1320,8 +1324,12 @@ void JsbsimModel::step(const ControlInputs& in) {
     // internal step is constant for the model, including reset and coast.
     const int substeps = std::max(1, static_cast<int>(std::llround(dt_ / fdm_->GetDeltaT())));
     contactLoad_ = {};
-    const auto observer = nativeStepObserverV1;
-    const bool observed = observer.model == this && observer.observe != nullptr;
+    const bool hasDirect = directObserver.model == this && directObserver.observe != nullptr;
+    const auto tlsObserver = nativeStepObserverV1;
+    const bool hasTls = tlsObserver.model == this && tlsObserver.observe != nullptr &&
+                        (!hasDirect || tlsObserver.context != directObserver.context ||
+                         tlsObserver.observe != directObserver.observe);
+    const bool observed = hasDirect || hasTls;
     struct LazyAeroGuard {
         ~LazyAeroGuard() { JSBSim::FsimSetLazyAeroPreFunctions(false); }
     } lazyGuard;
@@ -1339,8 +1347,10 @@ void JsbsimModel::step(const ControlInputs& in) {
         // on the final substep before returning to World.
         JSBSim::FsimSetLazyAeroPreFunctions(substep + 1 < substeps && !observed);
         fdm_->Run();
-        if(observed)
-            observer.observe(observer.context,static_cast<unsigned>(substep+1),static_cast<unsigned>(substeps));
+        if (hasDirect)
+            directObserver.observe(directObserver.context, static_cast<unsigned>(substep + 1), static_cast<unsigned>(substeps));
+        if (hasTls)
+            tlsObserver.observe(tlsObserver.context, static_cast<unsigned>(substep + 1), static_cast<unsigned>(substeps));
         if (substep == 0) ++stepCount_;
         const auto ground = fdm_->GetGroundReactions();
         const int numGears = ground->GetNumGearUnits();

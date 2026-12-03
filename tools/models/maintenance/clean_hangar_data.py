@@ -88,11 +88,14 @@ def main():
             return
         # Lexical exclusion happens before filesystem resolution.
         path = Path(os.path.abspath(path))
-        if not path.is_relative_to(root):
+        if '.codex' in [s.lower() for s in path.parts]:
             return
-        protected.add(path)
-        if path.name == 'plan.json':
-            plans.add(path)
+        resolved = path.resolve()
+        if '.codex' in [s.lower() for s in resolved.parts] or not resolved.is_relative_to(root):
+            return
+        protected.add(resolved)
+        if resolved.name == 'plan.json':
+            plans.add(resolved)
 
     def references(value):
         if isinstance(value, dict):

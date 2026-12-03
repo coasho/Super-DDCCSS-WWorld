@@ -70,20 +70,44 @@ CdfVolume referenceVolume(damage::fluid::Aabb box,V3 normal,double offset) {
         else active[count++]=width;
     }
     REQUIRE(count>0);
-    long double extent=0,denominator=1;
-    for(unsigned i=0;i<count;++i){extent+=active[i];denominator*=active[i]*static_cast<long double>(i+1);}
+    if(count>=2&&active[0]>active[1])std::swap(active[0],active[1]);
+    if(count==3) {
+        if(active[1]>active[2])std::swap(active[1],active[2]);
+        if(active[0]>active[1])std::swap(active[0],active[1]);
+    }
+    long double extent=0;
+    for(unsigned i=0;i<count;++i)extent+=active[i];
     const double full=size.x*size.y*size.z;
     if(t<=0)return {0,uncertainty};
     if(t>=extent)return {full,uncertainty};
-    long double numerator=0;
-    for(unsigned mask=0;mask<(1u<<count);++mask) {
-        long double x=t;unsigned bits=0;
-        for(unsigned i=0;i<count;++i)if(mask&(1u<<i)){x-=active[i];++bits;}
-        if(x<=0)continue;
-        long double power=1;for(unsigned i=0;i<count;++i)power*=x;
-        numerator+=(bits%2?-power:power);
+    long double frac=0;
+    if(count==1) {
+        frac=t/active[0];
+    } else if(count==2) {
+        const long double a=active[0],b=active[1];
+        const auto g=[&](long double x){return std::clamp((t-x)/b,0.0L,1.0L);};
+        std::array<long double,4> pts{0.0L,a,std::clamp(t-b,0.0L,a),std::clamp(t,0.0L,a)};
+        std::sort(pts.begin(),pts.end());
+        for(std::size_t i=0;i+1<pts.size();++i)
+            if(pts[i+1]>pts[i])frac+=(pts[i+1]-pts[i])*0.5L*(g(pts[i])+g(pts[i+1]))/a;
+    } else {
+        // Exact nonnegative piecewise integral of trapezoidal sum-PDF(a,b) * clamp((t-s)/c, 0, 1).
+        const long double a=active[0],b=active[1],c=active[2],ab=a+b;
+        const auto pdf=[&](long double s)->long double {
+            if(s<=0||s>=ab)return 0.0L;
+            if(s<a)return s/(a*b);
+            if(s<=b)return 1.0L/b;
+            return (ab-s)/(a*b);
+        };
+        const auto g=[&](long double s){return std::clamp((t-s)/c,0.0L,1.0L);};
+        std::array<long double,6> pts{0.0L,a,b,ab,std::clamp(t-c,0.0L,ab),std::clamp(t,0.0L,ab)};
+        std::sort(pts.begin(),pts.end());
+        for(std::size_t i=0;i+1<pts.size();++i)if(pts[i+1]>pts[i]) {
+            const long double s0=pts[i],s1=pts[i+1],sm=(s0+s1)*0.5L;
+            frac+=(s1-s0)/6.0L*(pdf(s0)*g(s0)+4.0L*pdf(sm)*g(sm)+pdf(s1)*g(s1));
+        }
     }
-    const double fraction=static_cast<double>(numerator/denominator);
+    const double fraction=static_cast<double>(frac);
     REQUIRE(std::isfinite(fraction));REQUIRE(fraction>=-1e-8);REQUIRE(fraction<=1+1e-8);
     return {std::clamp(fraction,0.,1.)*full,uncertainty};
 }
@@ -415,6 +439,7 @@ TEST_CASE("All maintained native liquid recipients conserve actual contents tran
     const auto chosen=select(restored,restored.data->tanks.front().index,*oldKg.at(static_cast<std::size_t>(restored.data->tanks.front().index)),*restored.world.vehicleState(restored.parent),true);
     burst(restored,source,chosen,false);REQUIRE(restored.world.resetVehicle(restored.parent));CHECK_FALSE(restored.world.liquidMaterialDiagnosticV1());
     restored.world.enableLiquidMaterialDiagnosticV1(false);restored.world.enableLiquidMaterialDiagnosticV1(true);
+    restored.world.step(); // Match Native()'s initial post-create step on fresh so spinning rotors compare at identical elapsed time.
     const auto resetSource=restored.release();const auto a=restored.contents(),b=fresh.contents();
     const auto resetChoice=select(restored,restored.data->tanks.front().index,*a.at(static_cast<std::size_t>(restored.data->tanks.front().index)),*restored.world.vehicleState(restored.parent),true);
     const auto resetCapture=burst(restored,resetSource,resetChoice,false);REQUIRE(resetCapture);checkFreeze(restored,*resetCapture,a);

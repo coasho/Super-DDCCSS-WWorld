@@ -194,8 +194,22 @@ void FGRotor::ResetToIC(void)
 {
   FGThruster::ResetToIC();
   FreshStart = true;
+  RPM = 0.0;
+  Omega = 0.0;
+  EngineRPM = 0.0;
+  beta_orient = 0.0;
+  a0 = a_1 = b_1 = a_dw = 0.0;
+  a1s = b1s = 0.0;
+  H_drag = J_side = Torque = C_T = 0.0;
+  lambda = -0.001;
+  mu = 0.0;
+  nu = 0.001;
+  v_induced = 0.0;
+  theta_downwash = phi_downwash = 0.0;
+  GroundEffectScaleNorm = 1.0;
+  CollectiveCtrl = LateralCtrl = LongitudinalCtrl = 0.0;
+  p_w = q_w = 0.0;
   if (!ExternalRPM) {
-    RPM = 0.0;
     Transmission->SetEngineRPM(0.0);
     Transmission->SetThrusterRPM(0.0);
     Transmission->ResetFreeWheel(dt);

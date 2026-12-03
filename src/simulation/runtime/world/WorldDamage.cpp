@@ -802,6 +802,7 @@ std::vector<ipc::EngagementEvent> World::applyDamagePreparedV1(Entry& e, const D
         const auto angular=inCurrentBody(impact.angularImpulseBody-ms::damage::cross(v3(cg),impact.impulseBody));
         const double linear[3]={impulse.x,impulse.y,impulse.z},torque[3]={angular.x,angular.y,angular.z};
         model.applyImpulse(linear,torque);
+        pool_->refreshState(e.slot);
         return out;
     }
     const auto* R=s.rotationBodyToEcef;

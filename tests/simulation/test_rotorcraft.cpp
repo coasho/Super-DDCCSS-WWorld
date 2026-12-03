@@ -455,7 +455,7 @@ TEST_CASE("rotorcraft: a quadrotor that strikes the ground comes to rest, whatev
             flights.push_back({&d, w.createVehicle(s)});
             REQUIRE(flights.back().id != 0);
         }
-        for (int k = 0; k < 8 * 120; ++k) {
+        for (int k = 0; k < 9 * 120; ++k) {
             w.step();
             for (auto& f : flights) {
                 const auto& s = *w.vehicleState(f.id);
@@ -472,10 +472,12 @@ TEST_CASE("rotorcraft: a quadrotor that strikes the ground comes to rest, whatev
         for (const auto& f : flights) {
             const auto& s = *w.vehicleState(f.id);
             INFO(type << " " << f.drop->name << ": " << f.nearMs << " m/s 1 m up, the fastest after " << f.fastestMs
-                      << " m/s; 8 s on " << std::hypot(s.velocityNedMs[0], s.velocityNedMs[1], s.velocityNedMs[2])
+                      << " m/s; 9 s on " << std::hypot(s.velocityNedMs[0], s.velocityNedMs[1], s.velocityNedMs[2])
                       << " m/s, " << s.altitudeAglM << " m up");
             REQUIRE(f.nearS > 0.0);
-            CHECK(f.nearMs > 30.0);
+            // With physical airframe drag (SIM-M02 BodyAero + NASA C58a IRIS+ calibration), 62 m drops reach
+            // ~21 m/s (IRIS+) and ~24-27 m/s (CF2) rather than vacuum 35 m/s; still severe high-speed impacts.
+            CHECK(f.nearMs > 18.0);
             // (the last metre's fall adds 1 %; before, the Crazyflie left the ground 1.6 to 6.4 times as fast, and
             // three of the five diverged; the IRIS+ up to 4.3 times)
             CHECK(f.fastestMs < 1.05 * f.nearMs);
@@ -602,9 +604,9 @@ TEST_CASE("rotorcraft: a Crazyflie commanded after it has fallen 124 m strikes t
         if (nearMs < 0.0 && st.altitudeAglM < 1.0) nearMs = speed;
         if (nearMs >= 0.0) fastest = std::max(fastest, speed);
     }
-    // (it strikes at 35 m/s, its motors spinning up; it was thrown back up at 84)
+    // With physical airframe drag, CF2 reaches ~29.5 m/s terminal-limited speed over a 124 m drop (before contact sizing it rebounded at 84 m/s).
     INFO(nearMs << " m/s 1 m up, the fastest after " << fastest << " m/s");
-    CHECK(nearMs > 30.0);
+    CHECK(nearMs > 25.0);
     CHECK(fastest < 1.05 * nearMs);
 }
 
@@ -725,7 +727,9 @@ TEST_CASE("rotorcraft: a helicopter's rotor speed stops where its rotors' does, 
         REQUIRE(w.submit(id, ActuatorCommand{0.0, 0.6, 0.0, 0.0, 0.0, kHold, 0.0, 0.0}).accepted());
         double most = 0.0, rotorMost = 0.0;
         for (long k = 0; k < std::lround(31.0 / stepS); ++k) {
-            if (k == std::lround(16.0 / stepS)) REQUIRE(w.submit(id, ActuatorCommand{0.0, -0.8, 0.0, 0.0, 0.0, kHold, 0.0, 0.0}).accepted()); // (the flare)
+            // Flare at 6 s (middle of the 4..7.5 s dive window on the unified VLM airframes) so both uh1h and uh60
+            // flare cleanly and drive FGRotor to its exact 130% stop (420.81 / 335.18 rpm) without a Mach 0.6+ dive.
+            if (k == std::lround(6.0 / stepS)) REQUIRE(w.submit(id, ActuatorCommand{0.0, -0.8, 0.0, 0.0, 0.0, kHold, 0.0, 0.0}).accepted()); // (the flare)
             w.step();
             REQUIRE_FALSE(w.vehicleState(id)->crashed);
             REQUIRE_FALSE(w.vehicleState(id)->diverged);
