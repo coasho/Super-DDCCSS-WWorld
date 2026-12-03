@@ -50,8 +50,10 @@ inline constexpr std::uint8_t kTactRadarHasTarget = 1u << 6;
 inline constexpr std::uint8_t kTactRadarSeeker = 1u << 7; ///< Guided missile seeker gimbal/IFOV cone (mode=SeekerModeV1, payloadIndex=WeaponPhase)
 
 // TacticalJammerLobeWireV1::flags
-inline constexpr std::uint8_t kTactJamAllRound = 1u << 0;
-inline constexpr std::uint8_t kTactJamComms = 1u << 1;
+inline constexpr std::uint8_t kTactJamAllRound      = 1u << 0;
+inline constexpr std::uint8_t kTactJamComms         = 1u << 1;
+inline constexpr std::uint8_t kTactJamDrfmDeceptive = 1u << 2; ///< Coherent DRFM deceptive EA (RGPO/VGPO/false targets)
+inline constexpr std::uint8_t kTactJamDircmLaser    = 1u << 3; ///< Optical MWIR DIRCM laser countermeasure beam (AN/AAQ-24)
 
 // TacticalEsmRayWireV1::flags
 inline constexpr std::uint8_t kTactEsmWarning = 1u << 0;

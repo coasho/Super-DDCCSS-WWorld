@@ -985,10 +985,12 @@ void Host::emissions(const sim::VehicleState& own, double now, std::vector<Emiss
 }
 
 void Host::dircmBeams(std::vector<DircmBeam>& out) const {
+    std::vector<DircmBeam> local;
     for (std::size_t i = 0; i < models_.size(); ++i) {
         if (!models_[i] || state_[i].state != PayloadState::Operate) continue;
-        DircmBeam beam;
-        if (models_[i]->dircmBeam(beam)) {
+        local.clear();
+        models_[i]->dircmBeams(local);
+        for (DircmBeam& beam : local) {
             beam.entity = vehicle_;
             beam.payload = static_cast<std::uint16_t>(i);
             out.push_back(beam);

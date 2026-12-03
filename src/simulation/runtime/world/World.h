@@ -866,6 +866,7 @@ private:
         double engineFireElapsedS = 0.0;   ///< elapsed seconds of in-flight engine-bay burn
         double fireEmberAccumS = 0.0;      ///< throttle accumulator for in-flight burning sparks/embers
         bool crewLost = false;             ///< its controls held where they were
+        bool crewEjected = false;          ///< VIS-M11: pilot ejection already triggered once for this life
         ms::damage::VehicleDestructionState destruction;
         Rng destructionRng;
         bool slidePoseActive = false;

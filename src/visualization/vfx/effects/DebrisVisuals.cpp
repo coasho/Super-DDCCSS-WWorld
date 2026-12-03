@@ -246,6 +246,134 @@ vsg::ref_ptr<vsg::VertexDraw> buildManifoldVoronoiShard(int variant) {
     return draw;
 }
 
+vsg::ref_ptr<vsg::VertexDraw> buildMeshDraw(const std::vector<vsg::vec3>& positions,
+                                            const std::vector<vsg::vec3>& normals,
+                                            const std::vector<vsg::vec2>& meta) {
+    const std::uint32_t count = static_cast<std::uint32_t>(positions.size());
+    auto posArr = vsg::vec3Array::create(count);
+    auto normArr = vsg::vec3Array::create(count);
+    auto metaArr = vsg::vec2Array::create(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        posArr->set(i, positions[i]);
+        normArr->set(i, normals[i]);
+        metaArr->set(i, meta[i]);
+    }
+    auto draw = vsg::VertexDraw::create();
+    draw->assignArrays({posArr, normArr, metaArr});
+    draw->vertexCount = count;
+    draw->instanceCount = 0;
+    draw->firstVertex = 0;
+    draw->firstInstance = 0;
+    return draw;
+}
+
+void pushTriMesh(std::vector<vsg::vec3>& pos, std::vector<vsg::vec3>& norm, std::vector<vsg::vec2>& meta,
+                 const vsg::vec3& a, const vsg::vec3& b, const vsg::vec3& c, float glow, float tone) {
+    vsg::vec3 n = vsg::cross(b - a, c - a);
+    const float len = vsg::length(n);
+    if (len < 1e-6f) return;
+    n /= len;
+    pos.push_back(a); pos.push_back(b); pos.push_back(c);
+    norm.push_back(n); norm.push_back(n); norm.push_back(n);
+    meta.emplace_back(glow, tone); meta.emplace_back(glow, tone); meta.emplace_back(glow, tone);
+}
+
+void pushBoxMesh(std::vector<vsg::vec3>& pos, std::vector<vsg::vec3>& norm, std::vector<vsg::vec2>& meta,
+                 const vsg::vec3& ctr, const vsg::vec3& half, float glow, float tone) {
+    const vsg::vec3 v[8] = {
+        {ctr.x - half.x, ctr.y - half.y, ctr.z - half.z}, {ctr.x + half.x, ctr.y - half.y, ctr.z - half.z},
+        {ctr.x + half.x, ctr.y + half.y, ctr.z - half.z}, {ctr.x - half.x, ctr.y + half.y, ctr.z - half.z},
+        {ctr.x - half.x, ctr.y - half.y, ctr.z + half.z}, {ctr.x + half.x, ctr.y - half.y, ctr.z + half.z},
+        {ctr.x + half.x, ctr.y + half.y, ctr.z + half.z}, {ctr.x - half.x, ctr.y + half.y, ctr.z + half.z},
+    };
+    static constexpr int f[6][4] = {{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4}, {2, 3, 7, 6}, {1, 2, 6, 5}, {3, 0, 4, 7}};
+    for (const auto& q : f) {
+        pushTriMesh(pos, norm, meta, v[q[0]], v[q[1]], v[q[2]], glow, tone);
+        pushTriMesh(pos, norm, meta, v[q[0]], v[q[2]], v[q[3]], glow, tone);
+    }
+}
+
+/// Procedural curved fighter bubble canopy (normalized [-1, 1] unit half-extents).
+vsg::ref_ptr<vsg::VertexDraw> buildCanopyMesh() {
+    std::vector<vsg::vec3> pos, norm;
+    std::vector<vsg::vec2> meta;
+    constexpr int kSegX = 10;
+    constexpr int kSegA = 10;
+    auto pt = [](int ix, int ia) -> vsg::vec3 {
+        const float u = -1.0f + 2.0f * static_cast<float>(ix) / static_cast<float>(kSegX);
+        const float profile = std::sqrt(std::max(0.0f, 1.0f - u * u * 0.96f)) * (0.85f + 0.15f * std::cos(u * 1.1f));
+        const float ang = 3.14159265f * static_cast<float>(ia) / static_cast<float>(kSegA);
+        const float y = std::cos(ang) * profile;
+        const float z = -std::sin(ang) * profile; // -Z is up in aircraft body frame
+        return {u, y, z};
+    };
+    for (int ix = 0; ix < kSegX; ++ix) {
+        for (int ia = 0; ia < kSegA; ++ia) {
+            const vsg::vec3 p00 = pt(ix, ia), p10 = pt(ix + 1, ia), p11 = pt(ix + 1, ia + 1), p01 = pt(ix, ia + 1);
+            const bool bow = (ix == 0 || ix == kSegX - 1 || ia == 0 || ia == kSegA - 1);
+            const float tone = bow ? 0.35f : 0.95f;
+            pushTriMesh(pos, norm, meta, p00, p10, p11, 0.05f, tone);
+            pushTriMesh(pos, norm, meta, p00, p11, p01, 0.05f, tone);
+        }
+    }
+    return buildMeshDraw(pos, norm, meta);
+}
+
+/// Procedural ACES-II style ejection seat bucket, backrest rails, headrest & catapult tubes.
+vsg::ref_ptr<vsg::VertexDraw> buildEjectionSeatMesh() {
+    std::vector<vsg::vec3> pos, norm;
+    std::vector<vsg::vec2> meta;
+    pushBoxMesh(pos, norm, meta, {0.10f, 0.0f,  0.55f}, {0.72f, 0.72f, 0.24f}, 0.05f, 0.55f); // seat pan
+    pushBoxMesh(pos, norm, meta, {-0.45f, 0.0f, -0.05f}, {0.26f, 0.68f, 0.80f}, 0.05f, 0.62f); // backrest
+    pushBoxMesh(pos, norm, meta, {-0.42f, 0.0f, -0.82f}, {0.34f, 0.44f, 0.20f}, 0.08f, 0.92f); // headrest / drogue box
+    pushBoxMesh(pos, norm, meta, {-0.62f, -0.45f, 0.0f}, {0.10f, 0.10f, 0.95f}, 0.05f, 0.85f); // left catapult rail
+    pushBoxMesh(pos, norm, meta, {-0.62f,  0.45f, 0.0f}, {0.10f, 0.10f, 0.95f}, 0.05f, 0.85f); // right catapult rail
+    return buildMeshDraw(pos, norm, meta);
+}
+
+/// Procedural inflated hemispherical ribbed parachute canopy (+Z up in surfaceFrameQuat!), shroud lines & pilot figure.
+vsg::ref_ptr<vsg::VertexDraw> buildParachutePilotMesh() {
+    std::vector<vsg::vec3> pos, norm;
+    std::vector<vsg::vec2> meta;
+    constexpr int kGores = 16;
+    constexpr int kRings = 6;
+    constexpr float kTwoPi = 6.2831853f;
+    // Hemispherical parachute canopy at top (+Z from +0.28 to +1.00)
+    auto domePt = [](int ir, int ig) -> vsg::vec3 {
+        const float phi = (static_cast<float>(ir) / static_cast<float>(kRings)) * (0.50f * 3.14159265f);
+        const float th = (static_cast<float>(ig) / static_cast<float>(kGores)) * kTwoPi;
+        const float r = std::sin(phi) * 1.00f;
+        const float z = 0.28f + 0.72f * std::cos(phi);
+        return {r * std::cos(th), r * std::sin(th), z};
+    };
+    for (int ir = 0; ir < kRings; ++ir) {
+        for (int ig = 0; ig < kGores; ++ig) {
+            const vsg::vec3 p00 = domePt(ir, ig), p10 = domePt(ir + 1, ig);
+            const vsg::vec3 p11 = domePt(ir + 1, ig + 1), p01 = domePt(ir, ig + 1);
+            // High-visibility alternating orange/white parachute canopy gores
+            const float tone = ((ig % 2) == 0) ? 1.00f : 0.62f;
+            pushTriMesh(pos, norm, meta, p00, p10, p11, 0.0f, tone);
+            pushTriMesh(pos, norm, meta, p00, p11, p01, 0.0f, tone);
+        }
+    }
+    // 8 crisp taut shroud risers converging from canopy skirt (z = +0.28) to pilot harness (z = -0.58)
+    for (int s = 0; s < 8; ++s) {
+        const float th = (static_cast<float>(s) / 8.0f) * kTwoPi;
+        const float c = std::cos(th), sn = std::sin(th);
+        const vsg::vec3 top(c * 0.96f, sn * 0.96f, 0.28f);
+        const vsg::vec3 bot(c * 0.09f, sn * 0.09f, -0.58f);
+        const vsg::vec3 side(-sn * 0.018f, c * 0.018f, 0.0f);
+        pushTriMesh(pos, norm, meta, top - side, top + side, bot + side, 0.0f, 0.40f);
+        pushTriMesh(pos, norm, meta, top - side, bot + side, bot - side, 0.0f, 0.40f);
+    }
+    // Suspended pilot figure (flight suit torso, helmet, legs) at bottom (z = -0.52..-0.98)
+    pushBoxMesh(pos, norm, meta, {0.0f, 0.0f, -0.55f}, {0.07f, 0.07f, 0.06f}, 0.0f, 0.95f); // white helmet
+    pushBoxMesh(pos, norm, meta, {0.0f, 0.0f, -0.71f}, {0.08f, 0.11f, 0.11f}, 0.0f, 0.28f); // flight suit torso
+    pushBoxMesh(pos, norm, meta, {0.0f, -0.05f, -0.90f}, {0.045f, 0.04f, 0.10f}, 0.0f, 0.24f); // left leg
+    pushBoxMesh(pos, norm, meta, {0.0f,  0.05f, -0.90f}, {0.045f, 0.04f, 0.10f}, 0.0f, 0.24f); // right leg
+    return buildMeshDraw(pos, norm, meta);
+}
+
 vsg::vec3 archetypeColor(ipc::DebrisArchetypeV1 arch, std::uint32_t id, const vsg::vec3& hullTint) noexcept {
     const float h = hashSeed(id);
     const auto clampCol = [](const vsg::vec3& c) noexcept {
@@ -380,6 +508,12 @@ DebrisVisuals::DebrisVisuals(vsg::ref_ptr<const vsg::Options> options, const std
             solidDraws_[k] = buildManifoldVoronoiShard(static_cast<int>(k));
             sg->addChild(solidDraws_[k]);
         }
+        solidDraws_[kBucketCanopy] = buildCanopyMesh();
+        solidDraws_[kBucketSeat] = buildEjectionSeatMesh();
+        solidDraws_[kBucketParachute] = buildParachutePilotMesh();
+        sg->addChild(solidDraws_[kBucketCanopy]);
+        sg->addChild(solidDraws_[kBucketSeat]);
+        sg->addChild(solidDraws_[kBucketParachute]);
 
         solidTransform_ = vsg::MatrixTransform::create();
         solidTransform_->addChild(sg);
@@ -541,7 +675,7 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
     frameUbo_->set(6, vsg::vec4(flowActive ? std::max(flowRef->scale, 1.0f) : 2.0f, 0.0f, 0.0f, 0.0f));
     frameUbo_->dirty();
 
-    std::array<std::vector<const ipc::DebrisBodyWireV1*>, kVoronoiBuckets> buckets;
+    std::array<std::vector<const ipc::DebrisBodyWireV1*>, kTotalSolidBuckets> buckets;
     std::vector<PendingQuad> quads;
     quads.reserve(1024);
     std::uint32_t sectionsActive = 0;
@@ -682,40 +816,58 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
         }
         if (!renderedAsRealSection) {
             std::size_t bucketIdx = 0;
-            const std::uint8_t tagNum = static_cast<std::uint8_t>(partTag);
-            if (tagNum >= static_cast<std::uint8_t>(ipc::DebrisPartTagV1::VoronoiShard0) &&
-                tagNum <= static_cast<std::uint8_t>(ipc::DebrisPartTagV1::VoronoiShard5)) {
-                bucketIdx = static_cast<std::size_t>(tagNum - static_cast<std::uint8_t>(ipc::DebrisPartTagV1::VoronoiShard0));
+            if (partTag == ipc::DebrisPartTagV1::EjectionElement) {
+                if (arch == ipc::DebrisArchetypeV1::AirframeHull) bucketIdx = kBucketParachute;
+                else if (arch == ipc::DebrisArchetypeV1::BurningChunk) bucketIdx = kBucketSeat;
+                else bucketIdx = kBucketCanopy;
             } else {
-                bucketIdx = static_cast<std::size_t>(b.id % kVoronoiBuckets);
+                const std::uint8_t tagNum = static_cast<std::uint8_t>(partTag);
+                if (tagNum >= static_cast<std::uint8_t>(ipc::DebrisPartTagV1::VoronoiShard0) &&
+                    tagNum <= static_cast<std::uint8_t>(ipc::DebrisPartTagV1::VoronoiShard5)) {
+                    bucketIdx = static_cast<std::size_t>(tagNum - static_cast<std::uint8_t>(ipc::DebrisPartTagV1::VoronoiShard0));
+                } else {
+                    bucketIdx = static_cast<std::size_t>(b.id % kVoronoiBuckets);
+                }
             }
             buckets[bucketIdx].push_back(&b);
         }
 
-        // --- 4. Tight Flame Core + Continuous Pitch-Black Volumetric Smoke Ribbon ---
+        // --- 4. Tight Flame Core + Continuous Volumetric Smoke Ribbon ---
+        const bool isEjectionSeatRocket = (partTag == ipc::DebrisPartTagV1::EjectionElement &&
+                                           arch == ipc::DebrisArchetypeV1::BurningChunk);
         const float extent = std::max({b.halfExtentsM[0], b.halfExtentsM[1], b.halfExtentsM[2], 0.04f});
         const bool burning = (b.flags & ipc::kDebrisFlagBurning) != 0u || b.temperatureK > 1150.0f;
         const bool smoking = (b.flags & ipc::kDebrisFlagSmoking) != 0u || b.smokeIntensity > 0.12f || burning;
         const bool waterChunk = (b.flags & ipc::kDebrisFlagWater) != 0u;
 
-        // Tight blazing flame tongues ONLY on burning major airframe sections (zero boxy orange stickers on small shards!).
-        if (renderedAsRealSection && burning && !waterChunk && b.temperatureK > 1150.0f && b.ageS < 1.8f) {
+        // Tight blazing flame tongues on burning major airframe sections, grounded crater cores, AND ejection seat rocket.
+        const bool groundedCraterBurn = !renderedAsRealSection && !isEjectionSeatRocket && burning && !waterChunk &&
+                                        (b.flags & ipc::kDebrisFlagGrounded) != 0u &&
+                                        arch == ipc::DebrisArchetypeV1::BurningChunk &&
+                                        b.temperatureK > 1150.0f && ageNorm < 0.85f;
+        if ((renderedAsRealSection && burning && !waterChunk && b.temperatureK > 1150.0f && b.ageS < 1.8f) ||
+            groundedCraterBurn || (isEjectionSeatRocket && burning)) {
             const float flicker = 0.85f + 0.25f * std::sin(timeWrap * 28.0f + seed * 41.0f);
-            const float flameR = std::clamp(extent * 0.55f * flicker, 0.10f, 4.5f);
-            const float intensity = std::clamp((b.temperatureK - 1100.0f) / 900.0f, 0.20f, 1.0f) * (1.0f - b.ageS / 2.2f);
+            const float flameR = isEjectionSeatRocket ? std::clamp(1.15f * flicker, 0.55f, 1.8f)
+                               : groundedCraterBurn   ? std::clamp(extent * 1.05f * flicker, 0.22f, 2.6f)
+                                                      : std::clamp(extent * 0.55f * flicker, 0.10f, 4.5f);
+            const float intensity = isEjectionSeatRocket ? 0.95f
+                                  : groundedCraterBurn   ? (std::clamp((b.temperatureK - 1100.0f) / 900.0f, 0.25f, 0.85f) * (1.0f - ageNorm))
+                                                         : (std::clamp((b.temperatureK - 1100.0f) / 900.0f, 0.20f, 1.0f) * (1.0f - b.ageS / 2.2f));
             PendingQuad q;
             q.posAndRadius = vsg::vec4(relF.x, relF.y, relF.z, flameR);
             q.velAndTemp = vsg::vec4(0.0f, 0.0f, 0.0f, b.temperatureK);
-            q.colorAlpha = vsg::vec4(1.0f, 0.44f, 0.06f, intensity * 0.65f);
+            q.colorAlpha = isEjectionSeatRocket ? vsg::vec4(1.0f, 0.82f, 0.38f, intensity)
+                                                : vsg::vec4(1.0f, 0.44f, 0.06f, intensity * 0.65f);
             q.params = vsg::vec4(3.0f, ageNorm, seed + timeWrap * 0.7f, 1.0f);
             q.distSq = static_cast<float>(distSq);
             q.sortOrder = 2;
             quads.push_back(q);
         }
 
-        // Billowing turbulent volumetric black smoke plumes behind burning major sections + top 4 largest burning chunks
-        // (densely overlapping soft cloud puffs with 3D vortex curl drift -> continuous undulating smoke, ZERO polka dots, pipes, or bricks!).
-        const bool allowSmoke = renderedAsRealSection || (burning && extent > 0.35f && smallShardSmokers < 4u);
+        // Billowing turbulent volumetric smoke plumes behind burning major sections, crater cores, and ejection seat rocket.
+        const bool allowSmoke = renderedAsRealSection || isEjectionSeatRocket ||
+                                (burning && extent > 0.35f && smallShardSmokers < 4u);
         if (smoking && !waterChunk && b.smokeIntensity > 0.22f && allowSmoke) {
             if (!renderedAsRealSection) ++smallShardSmokers;
             auto& hist = smokeTrails_[b.id];
@@ -763,6 +915,7 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
                     s.opacity = std::clamp(b.smokeIntensity * (renderedAsRealSection ? 0.55f : 0.35f), 0.18f, 0.60f);
                     s.seed = r0;
                     s.spin = (r2 < 0.5f ? -1.0f : 1.0f) * (0.45f + 0.65f * r1);
+                    s.whiteSmoke = isEjectionSeatRocket;
                     hist.samples.push_back(s);
                     while (hist.samples.size() > kMaxSamplesPerBody) hist.samples.pop_front();
                 }
@@ -778,9 +931,9 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
         if (sectionSlots_[i].sw) sectionSlots_[i].sw->setAllChildren(false);
     sectionPoolSwitch_->setAllChildren(sectionsActive > 0);
 
-    // Upload manifold3d Voronoi shard instances.
+    // Upload manifold3d Voronoi shard + procedural ejection element instances.
     std::uint32_t solidWritten = 0;
-    for (std::size_t k = 0; k < kVoronoiBuckets; ++k) {
+    for (std::size_t k = 0; k < kTotalSolidBuckets; ++k) {
         const std::uint32_t first = solidWritten;
         for (const ipc::DebrisBodyWireV1* bp : buckets[k]) {
             if (solidWritten >= kMaxSolidInstances) break;
@@ -790,11 +943,21 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
             const auto slotIt = slotByVehicleId.find(b.ownerVehicleId);
             const vsg::vec3 hullTint = (slotIt != slotByVehicleId.end()) ? visuals.debrisTintOf(slotIt->second)
                                                                          : vsg::vec3(0.44f, 0.47f, 0.51f);
-            const vsg::vec3 col = archetypeColor(arch, b.id, hullTint);
-            const float scorch = std::clamp((b.temperatureK - 360.0f) / 900.0f + ((b.flags & ipc::kDebrisFlagBurning) ? 0.55f : 0.25f), 0.18f, 1.0f);
+            vsg::vec3 col = archetypeColor(arch, b.id, hullTint);
+            float scorch = std::clamp((b.temperatureK - 360.0f) / 900.0f + ((b.flags & ipc::kDebrisFlagBurning) ? 0.55f : 0.25f), 0.18f, 1.0f);
+            if (k == kBucketCanopy) {
+                col = vsg::vec3(0.42f, 0.36f, 0.24f); // gold-tinted fighter canopy glass
+                scorch = 0.04f;
+            } else if (k == kBucketSeat) {
+                col = vsg::vec3(0.24f, 0.26f, 0.23f); // olive/charcoal ejection seat
+                scorch = 0.12f;
+            } else if (k == kBucketParachute) {
+                col = vsg::vec3(0.95f, 0.42f, 0.12f); // high-visibility international orange/white parachute canopy
+                scorch = 0.0f;
+            }
 
             const std::uint32_t base = solidWritten * 4u;
-            solidInstances_->set(base + 0u, vsg::vec4(static_cast<float>(rel.x), static_cast<float>(rel.y), static_cast<float>(rel.z), b.temperatureK));
+            solidInstances_->set(base + 0u, vsg::vec4(static_cast<float>(rel.x), static_cast<float>(rel.y), static_cast<float>(rel.z), (k >= kBucketCanopy) ? 300.0f : b.temperatureK));
             solidInstances_->set(base + 1u, vsg::vec4(b.quatBodyToEcef[0], b.quatBodyToEcef[1], b.quatBodyToEcef[2], b.quatBodyToEcef[3]));
             solidInstances_->set(base + 2u, vsg::vec4(b.halfExtentsM[0], b.halfExtentsM[1], b.halfExtentsM[2], scorch));
             solidInstances_->set(base + 3u, vsg::vec4(col.x, col.y, col.z, static_cast<float>(k)));
@@ -828,8 +991,9 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
             if (!std::isfinite(distSq) || distSq > kMaxRenderDistM * kMaxRenderDistM) continue;
             // Tight overlapping root right behind torn metal (0.70x), swelling organically into billowing clouds (2.95x)!
             const float radius = s.baseRadius * (0.70f + 2.25f * std::pow(ageNorm, 0.62f));
-            // True deep charcoal/pitch-black hydrocarbon soot (gently lightening with atmospheric mixing as it ages).
-            const float soot = std::clamp(0.014f + 0.045f * ageNorm, 0.014f, 0.068f);
+            // True deep charcoal/pitch-black hydrocarbon soot for fires vs bright white solid-rocket exhaust for ejection seat.
+            const float soot = s.whiteSmoke ? std::clamp(0.76f + 0.14f * ageNorm, 0.72f, 0.92f)
+                                            : std::clamp(0.014f + 0.045f * ageNorm, 0.014f, 0.068f);
             PendingQuad pq;
             pq.posAndRadius = vsg::vec4(static_cast<float>(rel.x), static_cast<float>(rel.y), static_cast<float>(rel.z), radius);
             pq.velAndTemp = vsg::vec4(s.velEcef.x, s.velEcef.y, s.velEcef.z, s.tempK);

@@ -182,6 +182,11 @@ public:
     virtual bool emission(Emission& out) const { (void)out; return false; }
     /// Active directed-infrared laser countermeasure beam now (false: not lasing).
     virtual bool dircmBeam(DircmBeam& out) const { (void)out; return false; }
+    /// All active directed-infrared laser beams on multi-turret DIRCM payloads (default delegates to dircmBeam).
+    virtual void dircmBeams(std::vector<DircmBeam>& out) const {
+        DircmBeam b;
+        if (dircmBeam(b)) out.push_back(b);
+    }
     /// Operating communications terminal RF parameters (false: not an operating comm terminal).
     virtual bool commLinkParams(CommLinkParams& out) const { (void)out; return false; }
     /// Whether this model's hardware includes a cooperative IFF transponder/interrogator, regardless of power state.

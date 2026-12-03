@@ -1563,8 +1563,62 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
                 LOG_INFO("session") << "  its " << frame->sections[k].name << ": strength left " << e->damage->sections()[k].strength
                                     << ", the blast's and the fragments' kick " << e->damage->sections()[k].kick << " of it";
     }
-    if (destructionMode_ == DestructionModeV1::LightweightDebris)
+    if (destructionMode_ == DestructionModeV1::LightweightDebris) {
         evaluateUnsectionedDetonationTargets(d, *warhead, b.at, states, weapon, out);
+        // B-59 follow-up: surface / near-ground munition detonation spawns a persistent scorched blast crater,
+        // ballistic ejecta, grounded burning embers, and Flow ground-colliding residual crater fire/smoke
+        // (or hydrodynamic ocean geyser + foam collar over water).
+        if (warhead->tntKg >= 0.5) {
+            double lat = 0.0, lon = 0.0, altM = 0.0;
+            ms::damage::geodetic(b.at, lat, lon, altM);
+            const double groundH = ground_ ? ground_->heightAboveEllipsoidM(lat, lon) : 0.0;
+            const double aglM = altM - groundH;
+            const double blastReachM = std::max(18.0, 9.0 * std::cbrt(warhead->tntKg));
+            if (std::isfinite(aglM) && aglM <= blastReachM) {
+                const ms::damage::V3 up{std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)};
+                const ms::damage::V3 surfPos = b.at - up * aglM;
+                const ms::damage::V3 normal = terrainNormalAt(lat, lon);
+                ms::damage::SurfaceKind surface = ms::damage::SurfaceKind::Soil;
+                if (impactSurfaceOverride_) {
+                    surface = *impactSurfaceOverride_;
+                } else if (terrain_ && ground_ && std::isfinite(groundH) && groundH <= 0.25) {
+                    surface = ms::damage::SurfaceKind::Water;
+                } else {
+                    const double cosSlope = std::clamp(ms::damage::dot(normal, up), 0.0, 1.0);
+                    if (cosSlope <= 0.92718385 || (ground_ && groundH >= 1800.0 && cosSlope <= 0.9781476)) {
+                        surface = ms::damage::SurfaceKind::Rock;
+                    }
+                }
+                MunitionCraterSpawn crater;
+                crater.ownerVehicleId = d.weapon;
+                crater.positionEcef[0] = surfPos.x; crater.positionEcef[1] = surfPos.y; crater.positionEcef[2] = surfPos.z;
+                crater.normalEcef[0] = normal.x; crater.normalEcef[1] = normal.y; crater.normalEcef[2] = normal.z;
+                crater.incomingVelocityEcef[0] = d.velocityEcef[0];
+                crater.incomingVelocityEcef[1] = d.velocityEcef[1];
+                crater.incomingVelocityEcef[2] = d.velocityEcef[2];
+                crater.tntKg = warhead->tntKg;
+                crater.surface = surface;
+                debrisField_.spawnMunitionCrater(crater, debrisRng_);
+
+                if (surface != ms::damage::SurfaceKind::Water) {
+                    ipc::EngagementEvent craterFire{};
+                    craterFire.kind = static_cast<std::uint8_t>(ipc::EngagementKind::Fire);
+                    craterFire.slot = weapon ? static_cast<std::uint32_t>(weapon->slot) : 0u;
+                    craterFire.simTime = simTime_;
+                    craterFire.positionEcef[0] = surfPos.x;
+                    craterFire.positionEcef[1] = surfPos.y;
+                    craterFire.positionEcef[2] = surfPos.z;
+                    craterFire.normalEcef[0] = normal.x;
+                    craterFire.normalEcef[1] = normal.y;
+                    craterFire.normalEcef[2] = normal.z;
+                    craterFire.amountKg = std::clamp(warhead->tntKg * 1.15, 8.0, 160.0);
+                    craterFire.rateKgS = std::clamp(warhead->tntKg * 0.032, 0.45, 2.8);
+                    std::snprintf(craterFire.name, sizeof craterFire.name, "crater");
+                    out.push_back(craterFire);
+                }
+            }
+        }
+    }
     for (const auto& ev : out) engage(ev);
     retireDestroyedVehicles();
     return out;
@@ -3006,6 +3060,22 @@ void World::evaluateUnsectionedDetonationTargets(const Detonation& d, const ms::
             spawn.availableSectionsMask = 0;
             debrisField_.spawnCatastrophicKill(spawn, debrisRng_);
 
+            // VIS-M11 Pilot Ejection Sequence: manned aircraft suffering midair destruction above 25 m AGL
+            // with surviving crew triggers canopy jettison + rocket seat + inflated main parachute.
+            const bool isUav = (e->info.aircraft == "rq4b" || e->info.aircraft == "skua" ||
+                                e->info.aircraft == "cf2" || e->info.aircraft == "iris");
+            const double aglM = s.altitudeAglM;
+            if (!microDrone && !isUav && !e->crewLost && !e->crewEjected && massKg >= 400.0 &&
+                std::isfinite(aglM) && aglM >= 25.0) {
+                PilotEjectionSpawn ej;
+                ej.ownerVehicleId = e->info.id;
+                std::copy_n(s.positionEcef, 3, ej.positionEcef);
+                ej.velocityEcef[0] = velEcef.x; ej.velocityEcef[1] = velEcef.y; ej.velocityEcef[2] = velEcef.z;
+                std::copy_n(s.rotationBodyToEcef, 9, ej.rotationBodyToEcef);
+                debrisField_.spawnPilotEjection(ej, debrisRng_);
+                e->crewEjected = true;
+            }
+
             for (int eng = 0; eng < std::max(s.engineCount, 1); ++eng) model.seizeEngine(eng);
             if (!microDrone && !e->crewLost) {
                 e->crewLost = true;
@@ -3373,6 +3443,32 @@ void World::evaluateEntryDestruction(Entry& e, const ms::damage::Impact* impact,
         }
     }
     debrisField_.spawnCatastrophicKill(spawn, debrisRng_);
+
+    // VIS-M11 Pilot Ejection Sequence: manned aircraft suffering catastrophic midair breakup above 25 m AGL
+    // with surviving crew (!e.crewLost) triggers canopy jettison + rocket seat + drogue/main parachute descent.
+    const bool isUav = (e.info.aircraft == "rq4b" || e.info.aircraft == "skua" ||
+                        e.info.aircraft == "cf2" || e.info.aircraft == "iris");
+    if (!isUav && e.info.role == ms::Role::Aircraft && !e.crewLost && !e.crewEjected &&
+        massKg >= 400.0 && std::isfinite(st.altitudeAglM) && st.altitudeAglM >= 25.0) {
+        PilotEjectionSpawn ej;
+        ej.ownerVehicleId = e.info.id;
+        std::copy_n(st.positionEcef, 3, ej.positionEcef);
+        ej.velocityEcef[0] = velEcef.x; ej.velocityEcef[1] = velEcef.y; ej.velocityEcef[2] = velEcef.z;
+        std::copy_n(st.rotationBodyToEcef, 9, ej.rotationBodyToEcef);
+        if (e.damage) {
+            for (const auto& comp : e.damage->airframe().components) {
+                if (comp.name.find("crew") != std::string::npos || comp.name.find("pilot") != std::string::npos ||
+                    comp.name.find("cockpit") != std::string::npos) {
+                    ej.cockpitOffsetBodyM[0] = comp.centre.x;
+                    ej.cockpitOffsetBodyM[1] = comp.centre.y;
+                    ej.cockpitOffsetBodyM[2] = comp.centre.z;
+                    break;
+                }
+            }
+        }
+        debrisField_.spawnPilotEjection(ej, debrisRng_);
+        e.crewEjected = true;
+    }
 
     // Drain remaining fuel tanks, seize engines, mark crew lost, and record native kill event.
     // The destroyed simulation instance is then retired cleanly via retireDestroyedVehicles() once all events publish.

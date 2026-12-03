@@ -409,8 +409,15 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
             double eM = 0.0, nM = 0.0;
             ecefDeltaToLocalEn(ownState_, tr.positionEcef, eM, nM);
             const ImVec2 pt = projectRel(eM, nM);
-            const ImU32 col = (tr.flags & ipc::kTactTrackDesignated) ? colour(255, 208, 66, 250) : colour(112, 224, 255, 230);
-            dl->AddRect(ImVec2(pt.x - 3.8f * k, pt.y - 3.8f * k), ImVec2(pt.x + 3.8f * k, pt.y + 3.8f * k), col, 0.0f, 0, 1.4f * k);
+            const bool falseTgt = (tr.flags & ipc::kTactTrackFalseTarget) != 0u;
+            if (falseTgt) {
+                const float d = 4.2f * k;
+                const ImVec2 dia[4] = {{pt.x, pt.y - d}, {pt.x + d, pt.y}, {pt.x, pt.y + d}, {pt.x - d, pt.y}};
+                dl->AddPolyline(dia, 4, colour(255, 112, 232, 240), ImDrawFlags_Closed, 1.5f * k);
+            } else {
+                const ImU32 col = (tr.flags & ipc::kTactTrackDesignated) ? colour(255, 208, 66, 250) : colour(112, 224, 255, 230);
+                dl->AddRect(ImVec2(pt.x - 3.8f * k, pt.y - 3.8f * k), ImVec2(pt.x + 3.8f * k, pt.y + 3.8f * k), col, 0.0f, 0, 1.4f * k);
+            }
         }
     }
 

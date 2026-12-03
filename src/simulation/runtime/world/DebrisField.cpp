@@ -199,6 +199,10 @@ bool isSolidRigidBody(ipc::DebrisArchetypeV1 a) noexcept {
            a == ipc::DebrisArchetypeV1::PanelShard || a == ipc::DebrisArchetypeV1::BurningChunk;
 }
 
+bool usesJoltRigidBody(const DebrisBody& b) noexcept {
+    return isSolidRigidBody(b.archetype) && b.partTag != ipc::DebrisPartTagV1::EjectionElement;
+}
+
 int archetypePriority(ipc::DebrisArchetypeV1 a) noexcept {
     switch (a) {
     case ipc::DebrisArchetypeV1::AirframeHull: return 5;
@@ -1150,6 +1154,281 @@ void DebrisField::spawnImpactCloud(const ImpactCloudSpawn& in, Rng& rng) {
     (void)afterSpeed;
 }
 
+void DebrisField::spawnMunitionCrater(const MunitionCraterSpawn& in, Rng& rng) {
+    const V3 pos = v3(in.positionEcef);
+    const V3 normal = length(v3(in.normalEcef)) > 0.5 ? normalized(v3(in.normalEcef)) : V3{0.0, 0.0, 1.0};
+    V3 t1, t2;
+    orthonormalBasis(normal, t1, t2);
+    const double tntKg = std::max(in.tntKg, 0.5);
+    // Normalize scale to a 500-lb Mk 82 (~89 kg TNT eq -> scale = 1.0).
+    const double craterScale = std::clamp(std::cbrt(tntKg / 89.0), 0.28, 2.8);
+    const bool water = (in.surface == ms::damage::SurfaceKind::Water);
+    const bool rock = (in.surface == ms::damage::SurfaceKind::Rock);
+    const double dustTempK = rock ? 345.0 : 300.0;
+
+    if (water) {
+        // Towering central ocean geyser + ring curtains + expanding seafoam collar (zero fire/scorch over water).
+        auto& core = allocate(ipc::DebrisArchetypeV1::SplashPlume);
+        core.ownerVehicleId = in.ownerVehicleId;
+        core.partTag = ipc::DebrisPartTagV1::Generic;
+        store(core.positionEcef, pos + normal * 1.2);
+        store(core.velocityEcef, {0.0, 0.0, 0.0});
+        randomUnitQuat(rng, core.quatBodyToEcef);
+        core.massKg = 120.0;
+        core.areaM2 = 16.0;
+        core.halfExtentsM[0] = std::clamp(4.2 * craterScale, 1.0, 16.0);
+        core.halfExtentsM[1] = std::clamp(34.0 * craterScale, 8.0, 72.0);
+        core.halfExtentsM[2] = 2.0 * craterScale;
+        core.inWater = true;
+        core.grounded = true;
+        core.temperatureK = 288.0;
+        core.smokeIntensity = 0.92;
+        core.maxAgeS = (3.4 + 1.1 * rng.uniform()) * std::clamp(std::sqrt(craterScale), 0.65, 1.5);
+
+        for (int i = 0; i < 5; ++i) {
+            auto& jet = allocate(ipc::DebrisArchetypeV1::SplashPlume);
+            jet.ownerVehicleId = in.ownerVehicleId;
+            jet.partTag = ipc::DebrisPartTagV1::Generic;
+            const double ang = (static_cast<double>(i) / 5.0) * 2.0 * kPi + (rng.uniform() - 0.5) * 0.3;
+            const V3 radial = t1 * std::cos(ang) + t2 * std::sin(ang);
+            store(jet.positionEcef, pos + radial * (2.6 * craterScale) + normal * 0.8);
+            store(jet.velocityEcef, radial * ((5.0 + 4.0 * rng.uniform()) * craterScale));
+            randomUnitQuat(rng, jet.quatBodyToEcef);
+            jet.massKg = 80.0;
+            jet.areaM2 = 10.0;
+            jet.halfExtentsM[0] = std::clamp((2.8 + 1.0 * rng.uniform()) * craterScale, 0.8, 12.0);
+            jet.halfExtentsM[1] = std::clamp((18.0 + 9.0 * rng.uniform()) * craterScale, 5.0, 48.0);
+            jet.halfExtentsM[2] = 1.4 * craterScale;
+            jet.inWater = true;
+            jet.grounded = true;
+            jet.temperatureK = 288.0;
+            jet.smokeIntensity = 0.82;
+            jet.maxAgeS = (2.6 + 0.9 * rng.uniform()) * std::clamp(std::sqrt(craterScale), 0.60, 1.4);
+        }
+        for (int i = 0; i < 6; ++i) {
+            auto& fw = allocate(ipc::DebrisArchetypeV1::SplashPlume);
+            fw.ownerVehicleId = in.ownerVehicleId;
+            fw.partTag = ipc::DebrisPartTagV1::FoamWake;
+            const double ang = (static_cast<double>(i) / 6.0) * 2.0 * kPi + (rng.uniform() - 0.5) * 0.35;
+            const V3 radial = t1 * std::cos(ang) + t2 * std::sin(ang);
+            store(fw.positionEcef, pos + radial * (1.8 * craterScale) + normal * 0.35);
+            store(fw.velocityEcef, radial * ((4.0 + 4.5 * rng.uniform()) * craterScale));
+            randomUnitQuat(rng, fw.quatBodyToEcef);
+            fw.massKg = 90.0;
+            fw.areaM2 = 12.0;
+            const double r = std::clamp((4.5 + 2.2 * rng.uniform()) * craterScale, 1.2, 22.0);
+            fw.halfExtentsM[0] = r; fw.halfExtentsM[1] = r; fw.halfExtentsM[2] = 0.5;
+            fw.inWater = true;
+            fw.grounded = true;
+            fw.temperatureK = 288.0;
+            fw.smokeIntensity = 0.48;
+            fw.maxAgeS = 9.5 + 4.0 * rng.uniform();
+        }
+        return;
+    }
+
+    // 1. Persistent terrain-slope-aligned scorched blast crater floor + radiating scorch petals (90 s persistence).
+    for (int i = 0; i < 6; ++i) {
+        auto& sc = allocate(ipc::DebrisArchetypeV1::SplashPlume);
+        sc.ownerVehicleId = in.ownerVehicleId;
+        sc.partTag = ipc::DebrisPartTagV1::ScorchMark;
+        const double ang = (static_cast<double>(i) / 5.0) * 2.0 * kPi + (rng.uniform() - 0.5) * 0.45;
+        const V3 radial = t1 * std::cos(ang) + t2 * std::sin(ang);
+        const double off = (i == 0) ? 0.0 : ((2.2 + 3.0 * rng.uniform()) * craterScale);
+        store(sc.positionEcef, pos + radial * off + normal * 0.16);
+        store(sc.velocityEcef, radial);
+        surfaceFrameQuat(radial, normal, sc.quatBodyToEcef);
+        sc.massKg = 100.0;
+        sc.areaM2 = 16.0;
+        const double r = std::clamp(((i == 0) ? 6.8 : (3.8 + 2.4 * rng.uniform())) * craterScale, 1.2, 24.0);
+        sc.halfExtentsM[0] = (i == 0) ? r : (r * 1.35);
+        sc.halfExtentsM[1] = r;
+        sc.halfExtentsM[2] = 0.20;
+        sc.grounded = true;
+        sc.temperatureK = 360.0;
+        sc.smokeIntensity = 0.92;
+        sc.maxAgeS = 90.0;
+    }
+
+    // 2. Inverted-cone soil/rock dust ejecta curtain + shockwave ground skirt.
+    const int dustCount = 12;
+    for (int i = 0; i < dustCount; ++i) {
+        auto& d = allocate(ipc::DebrisArchetypeV1::SplashPlume);
+        d.ownerVehicleId = in.ownerVehicleId;
+        d.partTag = ipc::DebrisPartTagV1::DustPlume;
+        const double ang = (static_cast<double>(i) / static_cast<double>(dustCount)) * 2.0 * kPi + (rng.uniform() - 0.5) * 0.25;
+        const V3 radial = t1 * std::cos(ang) + t2 * std::sin(ang);
+        const bool upperPlume = (i % 3 == 0);
+        store(d.positionEcef, pos + radial * ((1.5 + 3.2 * rng.uniform()) * craterScale) + normal * ((0.8 + 1.8 * rng.uniform()) * craterScale));
+        store(d.velocityEcef, radial * ((upperPlume ? 4.0 : 8.5) + 6.0 * rng.uniform()) * craterScale +
+                                  normal * ((upperPlume ? 11.0 : 2.8) + 6.5 * rng.uniform()) * craterScale);
+        randomUnitQuat(rng, d.quatBodyToEcef);
+        d.massKg = 25.0;
+        d.areaM2 = 5.0;
+        const double r = std::clamp((3.2 + 2.2 * rng.uniform()) * craterScale, 0.7, 15.0);
+        d.halfExtentsM[0] = r; d.halfExtentsM[1] = r; d.halfExtentsM[2] = r;
+        d.temperatureK = dustTempK;
+        d.smokeIntensity = rock ? 0.78 : 0.72;
+        d.maxAgeS = (5.0 + 3.0 * rng.uniform()) * std::clamp(std::sqrt(craterScale), 0.60, 1.5);
+    }
+
+    // 3. Ballistic soil clods / rock fragments / munition casing shards arcing out along the crater rim cone.
+    const int ejectaCount = 8;
+    for (int i = 0; i < ejectaCount; ++i) {
+        auto& sh = allocate(ipc::DebrisArchetypeV1::PanelShard);
+        sh.ownerVehicleId = in.ownerVehicleId;
+        sh.partTag = static_cast<ipc::DebrisPartTagV1>(static_cast<std::uint8_t>(ipc::DebrisPartTagV1::VoronoiShard0) + (i % 6));
+        const double ang = (static_cast<double>(i) / static_cast<double>(ejectaCount)) * 2.0 * kPi + (rng.uniform() - 0.5) * 0.4;
+        const V3 radial = t1 * std::cos(ang) + t2 * std::sin(ang);
+        const double elevRad = (0.72 + 0.55 * rng.uniform()); // ~41..73 deg ballistic crater cone
+        const V3 launchDir = normalized(radial * std::cos(elevRad) + normal * std::sin(elevRad));
+        const double spd = (18.0 + 26.0 * rng.uniform()) * std::clamp(std::sqrt(craterScale), 0.55, 1.6);
+        store(sh.positionEcef, pos + radial * (0.8 * craterScale) + normal * (0.65 * craterScale));
+        store(sh.velocityEcef, launchDir * spd);
+        randomUnitQuat(rng, sh.quatBodyToEcef);
+        sh.omegaBodyRadS[0] = (rng.uniform() - 0.5) * 14.0;
+        sh.omegaBodyRadS[1] = (rng.uniform() - 0.5) * 14.0;
+        sh.omegaBodyRadS[2] = (rng.uniform() - 0.5) * 14.0;
+        sh.massKg = (4.0 + 10.0 * rng.uniform()) * craterScale;
+        sh.halfExtentsM[0] = std::clamp((0.26 + 0.22 * rng.uniform()) * craterScale, 0.08, 0.95);
+        sh.halfExtentsM[1] = sh.halfExtentsM[0] * (0.55 + 0.35 * rng.uniform());
+        sh.halfExtentsM[2] = sh.halfExtentsM[0] * 0.35;
+        sh.areaM2 = 2.0 * sh.halfExtentsM[0] * sh.halfExtentsM[1];
+        sh.temperatureK = 650.0;
+        sh.smokeIntensity = 0.0;
+        sh.maxAgeS = 28.0 + 12.0 * rng.uniform();
+        if (jolt_ && jolt_->initialized) registerJoltBody(sh);
+    }
+
+    // 4. Incandescent crater detonation sparks.
+    const int sparkCount = 28;
+    for (int i = 0; i < sparkCount; ++i) {
+        auto& sp = allocate(ipc::DebrisArchetypeV1::SparkEmber);
+        sp.ownerVehicleId = in.ownerVehicleId;
+        const double ang = 2.0 * kPi * rng.uniform();
+        const V3 radial = t1 * std::cos(ang) + t2 * std::sin(ang);
+        store(sp.positionEcef, pos + radial * (0.6 + 2.2 * rng.uniform()) * craterScale + normal * (0.5 + 1.4 * rng.uniform()) * craterScale);
+        store(sp.velocityEcef, normal * ((20.0 + 34.0 * rng.uniform()) * std::sqrt(craterScale)) +
+                                  radial * ((14.0 + 28.0 * rng.uniform()) * std::sqrt(craterScale)));
+        randomUnitQuat(rng, sp.quatBodyToEcef);
+        sp.massKg = 0.07;
+        sp.areaM2 = 0.01;
+        sp.halfExtentsM[0] = 0.42 * std::clamp(craterScale, 0.5, 1.8);
+        sp.halfExtentsM[1] = 0.07 * std::clamp(craterScale, 0.5, 1.8);
+        sp.halfExtentsM[2] = 0.07 * std::clamp(craterScale, 0.5, 1.8);
+        sp.burning = true;
+        sp.temperatureK = 2600.0;
+        sp.smokeIntensity = 0.0;
+        sp.maxAgeS = 1.4 + 2.0 * rng.uniform();
+    }
+
+    // 5. Grounded residual burning crater core (smoldering charred embers + rising dark smoke for 45..65 s).
+    const int burnCores = (tntKg >= 30.0) ? 3 : 2;
+    for (int i = 0; i < burnCores; ++i) {
+        auto& bc = allocate(ipc::DebrisArchetypeV1::BurningChunk);
+        bc.ownerVehicleId = in.ownerVehicleId;
+        bc.partTag = static_cast<ipc::DebrisPartTagV1>(static_cast<std::uint8_t>(ipc::DebrisPartTagV1::VoronoiShard0) + (i % 3));
+        const double ang = (static_cast<double>(i) / static_cast<double>(burnCores)) * 2.0 * kPi + 0.5;
+        const V3 radial = t1 * std::cos(ang) + t2 * std::sin(ang);
+        const double rOff = (i == 0) ? 0.0 : (1.15 * craterScale);
+        store(bc.positionEcef, pos + radial * rOff + normal * (0.24 * craterScale));
+        store(bc.velocityEcef, {0.0, 0.0, 0.0});
+        surfaceFrameQuat(radial, normal, bc.quatBodyToEcef);
+        bc.massKg = 45.0 * craterScale;
+        bc.halfExtentsM[0] = std::clamp((0.85 - 0.12 * i) * craterScale, 0.38, 2.2);
+        bc.halfExtentsM[1] = std::clamp((0.62 - 0.08 * i) * craterScale, 0.30, 1.6);
+        bc.halfExtentsM[2] = std::clamp(0.22 * craterScale, 0.10, 0.65);
+        bc.areaM2 = 2.0 * bc.halfExtentsM[0] * bc.halfExtentsM[1];
+        bc.grounded = true;
+        bc.burning = true;
+        bc.fuelRemainingKg = std::clamp(tntKg * 0.30, 8.0, 120.0);
+        bc.burnRateKgS = bc.fuelRemainingKg / (48.0 + 12.0 * rng.uniform());
+        bc.temperatureK = 1480.0;
+        bc.smokeIntensity = 0.88;
+        bc.maxAgeS = 50.0 + 15.0 * rng.uniform();
+        if (jolt_ && jolt_->initialized) registerJoltBody(bc);
+    }
+}
+
+void DebrisField::spawnPilotEjection(const PilotEjectionSpawn& in, Rng& rng) {
+    const V3 origin = v3(in.positionEcef);
+    const V3 parentVel = v3(in.velocityEcef);
+    const V3 fwdBody = normalized(mulMat3(in.rotationBodyToEcef, {1.0, 0.0, 0.0}));
+    const V3 upBody = normalized(mulMat3(in.rotationBodyToEcef, {0.0, 0.0, -1.0}));
+    const V3 cockpitPos = origin + mulMat3(in.rotationBodyToEcef, v3(in.cockpitOffsetBodyM));
+
+    // Bias ejection vector upward if aircraft was rolled/inverted so pilot clears cleanly above wreck.
+    double lat = 0.0, lon = 0.0, altM = 0.0;
+    ms::damage::geodetic(cockpitPos, lat, lon, altM);
+    const V3 zenith{std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)};
+    const V3 ejectUp = (dot(upBody, zenith) > -0.15) ? normalized(upBody * 0.80 + zenith * 0.20)
+                                                     : normalized(upBody * 0.35 + zenith * 0.85);
+
+    // 1. Jettisoned cockpit canopy (PanelShard + EjectionElement): blasts up and aft, tumbling clear.
+    {
+        auto& can = allocate(ipc::DebrisArchetypeV1::PanelShard);
+        can.ownerVehicleId = in.ownerVehicleId;
+        can.partTag = ipc::DebrisPartTagV1::EjectionElement;
+        store(can.positionEcef, cockpitPos + ejectUp * 0.55);
+        store(can.velocityEcef, parentVel + ejectUp * 11.5 - fwdBody * 6.5);
+        mat3ToQuat(in.rotationBodyToEcef, can.quatBodyToEcef);
+        can.omegaBodyRadS[0] = 0.7 + 0.6 * (rng.uniform() - 0.5);
+        can.omegaBodyRadS[1] = 3.8 + 0.9 * rng.uniform();
+        can.omegaBodyRadS[2] = 0.4 * (rng.uniform() - 0.5);
+        can.massKg = 45.0;
+        can.areaM2 = 1.6;
+        can.halfExtentsM[0] = 1.15;
+        can.halfExtentsM[1] = 0.48;
+        can.halfExtentsM[2] = 0.28;
+        can.temperatureK = 300.0;
+        can.smokeIntensity = 0.0;
+        can.maxAgeS = 38.0;
+    }
+
+    // 2. Rocket-propelled ejection seat (BurningChunk + EjectionElement): 0.65 s solid-rocket boost + white smoke trail.
+    {
+        auto& seat = allocate(ipc::DebrisArchetypeV1::BurningChunk);
+        seat.ownerVehicleId = in.ownerVehicleId;
+        seat.partTag = ipc::DebrisPartTagV1::EjectionElement;
+        store(seat.positionEcef, cockpitPos + ejectUp * 0.25);
+        store(seat.velocityEcef, parentVel + ejectUp * 16.0);
+        mat3ToQuat(in.rotationBodyToEcef, seat.quatBodyToEcef);
+        seat.omegaBodyRadS[0] = 0.3 * (rng.uniform() - 0.5);
+        seat.omegaBodyRadS[1] = 1.4;
+        seat.omegaBodyRadS[2] = 0.2 * (rng.uniform() - 0.5);
+        seat.massKg = 95.0;
+        seat.areaM2 = 0.90;
+        seat.halfExtentsM[0] = 0.36;
+        seat.halfExtentsM[1] = 0.34;
+        seat.halfExtentsM[2] = 0.62;
+        seat.burning = true;
+        seat.fuelRemainingKg = 2.6;
+        seat.burnRateKgS = 4.0; // 0.65 s rocket burn
+        seat.temperatureK = 2250.0;
+        seat.smokeIntensity = 0.95;
+        seat.maxAgeS = 48.0;
+    }
+
+    // 3. Pilot + drogue -> full inflated main parachute (AirframeHull + EjectionElement): steady ~5.5 m/s descent.
+    {
+        auto& chute = allocate(ipc::DebrisArchetypeV1::AirframeHull);
+        chute.ownerVehicleId = in.ownerVehicleId;
+        chute.partTag = ipc::DebrisPartTagV1::EjectionElement;
+        store(chute.positionEcef, cockpitPos + ejectUp * 0.45);
+        store(chute.velocityEcef, parentVel + ejectUp * 17.0);
+        surfaceFrameQuat(fwdBody, zenith, chute.quatBodyToEcef);
+        chute.massKg = 92.0;
+        chute.areaM2 = 28.0; // inflated parachute canopy area
+        chute.halfExtentsM[0] = 0.45;
+        chute.halfExtentsM[1] = 0.45;
+        chute.halfExtentsM[2] = 0.85;
+        chute.burning = false;
+        chute.temperatureK = 305.0;
+        chute.smokeIntensity = 0.0;
+        chute.maxAgeS = 180.0;
+    }
+}
+
 void DebrisField::spawnSlideSparks(const SlideSparkSpawn& in, Rng& rng) {
     const V3 pos = v3(in.positionEcef);
     const V3 vel = v3(in.velocityEcef);
@@ -1497,7 +1776,7 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
     if (jolt_ && jolt_->initialized) {
         // Register any solid debris bodies spawned prior to first step (when ground_ wasn't available yet).
         for (auto& b : bodies_) {
-            if (b.alive && isSolidRigidBody(b.archetype) && b.joltBodyId == 0xFFFFFFFFu) registerJoltBody(b);
+            if (b.alive && usesJoltRigidBody(b) && b.joltBodyId == 0xFFFFFFFFu) registerJoltBody(b);
         }
         // Keep terrain heightfield centered near active low-altitude wreckage if it slides > 450 m.
         for (const auto& [h, w] : jolt_->wrecks) {
@@ -1522,7 +1801,7 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
     if (jolt_ && jolt_->initialized) {
         auto& bi = jolt_->physics.GetBodyInterfaceNoLock();
         for (auto& b : bodies_) {
-            if (!b.alive || !isSolidRigidBody(b.archetype) || b.joltBodyId == 0xFFFFFFFFu) continue;
+            if (!b.alive || !usesJoltRigidBody(b) || b.joltBodyId == 0xFFFFFFFFu) continue;
             const JPH::BodyID bid(b.joltBodyId);
             const JPH::RVec3 pEun = bi.GetCenterOfMassPosition(bid);
             const JPH::Vec3 vEun = bi.GetLinearVelocity(bid);
@@ -1592,7 +1871,7 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
             continue;
         }
 
-        if (isSolidRigidBody(b.archetype) && jolt_ && b.joltBodyId != 0xFFFFFFFFu) {
+        if (usesJoltRigidBody(b) && jolt_ && b.joltBodyId != 0xFFFFFFFFu) {
             auto& bi = jolt_->physics.GetBodyInterfaceNoLock();
             const JPH::BodyID bid(b.joltBodyId);
             const JPH::RVec3 pEun = bi.GetCenterOfMassPosition(bid);
@@ -1659,6 +1938,139 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
             const V3 windEcef = north * windNorth + east * windEast;
             const double gh = ground ? ground->heightAboveEllipsoidM(lat, lon) : 0.0;
 
+            if (b.partTag == ipc::DebrisPartTagV1::EjectionElement) {
+                if (b.archetype == ipc::DebrisArchetypeV1::AirframeHull) {
+                    // Pilot + drogue -> inflated main parachute (~5.5 m/s steady descent + gentle pendulum sway).
+                    if (b.grounded) {
+                        pos += up * (gh + 1.05 - h);
+                        store(b.positionEcef, pos);
+                        store(b.velocityEcef, {0.0, 0.0, 0.0});
+                        continue;
+                    }
+                    const double vVert = dot(vel, up);
+                    V3 vHoriz = vel - up * vVert;
+                    if (b.ageS < 0.65) {
+                        // Catapult / rocket seat climb phase before seat-man separation.
+                        V3 acc = up * (120.0 - kG);
+                        const V3 vRel = vel - windEcef;
+                        const double spd = length(vRel);
+                        if (spd > 1.0) acc += vRel * (-0.015 * spd);
+                        vel += acc * dt;
+                        b.halfExtentsM[0] = 0.45;
+                        b.halfExtentsM[1] = 0.45;
+                        b.halfExtentsM[2] = 0.85;
+                    } else if (b.ageS < 1.50) {
+                        // Drogue deceleration & main canopy inflation.
+                        const double f = std::clamp((b.ageS - 0.65) / 0.85, 0.0, 1.0);
+                        vHoriz = windEcef + (vHoriz - windEcef) * std::exp(-2.8 * dt);
+                        const double targetVert = -5.5;
+                        const double newVert = vVert + (targetVert - vVert) * std::min(1.0, (1.5 + 3.0 * f) * dt);
+                        vel = vHoriz + up * newVert;
+                        b.halfExtentsM[0] = 0.45 + 2.65 * f;
+                        b.halfExtentsM[1] = 0.45 + 2.65 * f;
+                        b.halfExtentsM[2] = 0.85 + 3.35 * f;
+                    } else {
+                        // Full inflated main parachute: steady 5.5 m/s descent with wind drift & pendulum sway.
+                        vHoriz = windEcef + (vHoriz - windEcef) * std::exp(-2.4 * dt);
+                        const double newVert = vVert + (-5.5 - vVert) * std::min(1.0, 4.5 * dt);
+                        vel = vHoriz + up * newVert;
+                        b.halfExtentsM[0] = 3.10;
+                        b.halfExtentsM[1] = 3.10;
+                        b.halfExtentsM[2] = 4.20;
+                    }
+                    pos += vel * dt;
+                    // Upright canopy orientation aligned with zenith + gentle sinusoidal pendulum sway.
+                    const double swayPhase = 1.65 * b.ageS + static_cast<double>(b.id) * 0.7;
+                    const double swayAmp = (b.ageS >= 1.50) ? (0.12 * std::exp(-0.025 * (b.ageS - 1.50))) : 0.04;
+                    const V3 swayUp = normalized(up + east * (swayAmp * std::sin(swayPhase)) +
+                                                 north * (0.55 * swayAmp * std::cos(swayPhase * 0.83)));
+                    const V3 fwdRef = length(vHoriz) > 0.5 ? normalized(vHoriz) : north;
+                    surfaceFrameQuat(fwdRef, swayUp, b.quatBodyToEcef);
+                    ms::damage::geodetic(pos, lat, lon, h);
+                    const double gh2 = ground ? ground->heightAboveEllipsoidM(lat, lon) : 0.0;
+                    if (h <= gh2 + 1.15) {
+                        pos += up * (gh2 + 1.05 - h);
+                        vel = {0.0, 0.0, 0.0};
+                        b.grounded = true;
+                        b.halfExtentsM[2] = 1.25;
+                    }
+                    store(b.positionEcef, pos);
+                    store(b.velocityEcef, vel);
+                    continue;
+                }
+                if (b.archetype == ipc::DebrisArchetypeV1::BurningChunk) {
+                    // Rocket ejection seat: 0.65 s rocket burn + white smoke trail, then ballistic descent to terrain.
+                    if (b.grounded) {
+                        pos += up * (gh + 0.45 - h);
+                        b.burning = false;
+                        b.smokeIntensity *= std::exp(-1.2 * dt);
+                        store(b.positionEcef, pos);
+                        store(b.velocityEcef, {0.0, 0.0, 0.0});
+                        continue;
+                    }
+                    V3 acc = up * (-kG);
+                    if (b.ageS < 0.65 && b.burning) {
+                        acc += up * 120.0;
+                        b.smokeIntensity = 0.95;
+                        b.temperatureK = 2250.0;
+                    } else {
+                        b.burning = false;
+                        b.fuelRemainingKg = 0.0;
+                        b.burnRateKgS = 0.0;
+                        b.smokeIntensity *= std::exp(-2.2 * dt);
+                        b.temperatureK = 288.0 + (b.temperatureK - 288.0) * std::exp(-1.5 * dt);
+                    }
+                    const double rho = ms::damage::standardDensity(h);
+                    const V3 vRel = vel - windEcef;
+                    const double spd = length(vRel);
+                    if (spd > 0.2) {
+                        const double dragAcc = std::min(0.5 * rho * spd * spd * 1.15 * b.areaM2 / b.massKg, spd / std::max(dt, 1e-3) * 0.8);
+                        acc += vRel * (-dragAcc / spd);
+                    }
+                    vel += acc * dt;
+                    pos += vel * dt;
+                    integrateQuat(b.quatBodyToEcef, v3(b.omegaBodyRadS), dt);
+                    ms::damage::geodetic(pos, lat, lon, h);
+                    const double gh2 = ground ? ground->heightAboveEllipsoidM(lat, lon) : 0.0;
+                    if (h <= gh2 + 0.50) {
+                        pos += up * (gh2 + 0.45 - h);
+                        vel = {0.0, 0.0, 0.0};
+                        b.grounded = true;
+                        b.burning = false;
+                    }
+                    store(b.positionEcef, pos);
+                    store(b.velocityEcef, vel);
+                    continue;
+                }
+                // Jettisoned cockpit canopy (PanelShard): tumbling aerodynamic flutter to terrain.
+                if (b.grounded) {
+                    pos += up * (gh + 0.30 - h);
+                    store(b.positionEcef, pos);
+                    store(b.velocityEcef, {0.0, 0.0, 0.0});
+                    continue;
+                }
+                const double rho = ms::damage::standardDensity(h);
+                const V3 vRel = vel - windEcef;
+                const double spd = length(vRel);
+                V3 acc = up * (-kG);
+                if (spd > 0.2) {
+                    const double dragAcc = std::min(0.5 * rho * spd * spd * 1.25 * b.areaM2 / b.massKg, spd / std::max(dt, 1e-3) * 0.8);
+                    acc += vRel * (-dragAcc / spd);
+                }
+                vel += acc * dt;
+                pos += vel * dt;
+                integrateQuat(b.quatBodyToEcef, v3(b.omegaBodyRadS), dt);
+                ms::damage::geodetic(pos, lat, lon, h);
+                const double gh2 = ground ? ground->heightAboveEllipsoidM(lat, lon) : 0.0;
+                if (h <= gh2 + 0.35) {
+                    pos += up * (gh2 + 0.30 - h);
+                    vel = {0.0, 0.0, 0.0};
+                    b.grounded = true;
+                }
+                store(b.positionEcef, pos);
+                store(b.velocityEcef, vel);
+                continue;
+            }
             if (b.partTag == ipc::DebrisPartTagV1::ScorchMark) {
                 // Static dark scorched crater/furrow resting cleanly at fixed normal offset above flat or sloped terrain!
                 const V3 slopeN = quatRotate(b.quatBodyToEcef, {0.0, 0.0, 1.0});
@@ -1863,7 +2275,7 @@ double DebrisField::totalMassKg(std::uint32_t ownerVehicleId) const noexcept {
     for (const auto& b : bodies_) {
         if (!b.alive) continue;
         if (ownerVehicleId && b.ownerVehicleId != ownerVehicleId) continue;
-        if (!isSolidRigidBody(b.archetype)) continue;
+        if (!usesJoltRigidBody(b)) continue;
         sum += b.massKg;
     }
     return sum;
@@ -1874,7 +2286,7 @@ ms::damage::V3 DebrisField::totalMomentumEcef(std::uint32_t ownerVehicleId) cons
     for (const auto& b : bodies_) {
         if (!b.alive) continue;
         if (ownerVehicleId && b.ownerVehicleId != ownerVehicleId) continue;
-        if (!isSolidRigidBody(b.archetype)) continue;
+        if (!usesJoltRigidBody(b)) continue;
         sum += v3(b.velocityEcef) * b.massKg;
     }
     return sum;

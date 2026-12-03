@@ -160,6 +160,23 @@ struct SlideSparkSpawn {
     bool burning = false;
 };
 
+struct MunitionCraterSpawn {
+    std::uint32_t ownerVehicleId = 0;
+    double positionEcef[3] = {};
+    double normalEcef[3] = {0.0, 0.0, 1.0};
+    double incomingVelocityEcef[3] = {};
+    double tntKg = 89.0;
+    ms::damage::SurfaceKind surface = ms::damage::SurfaceKind::Soil;
+};
+
+struct PilotEjectionSpawn {
+    std::uint32_t ownerVehicleId = 0;
+    double positionEcef[3] = {};
+    double velocityEcef[3] = {};
+    double rotationBodyToEcef[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    double cockpitOffsetBodyM[3] = {2.5, 0.0, -0.5};
+};
+
 class DebrisField {
 public:
     static constexpr std::size_t kMaxBodies = ipc::kMaxDebrisV1;
@@ -190,6 +207,14 @@ public:
 
     /// Spawn periodic glowing embers trailing behind an in-flight burning engine or fuel bay (Grade 2-3).
     void spawnDamageEmbers(const DamageEmberSpawn& in, Rng& rng);
+
+    /// Spawn a persistent terrain blast crater, ballistic soil/rock/casing ejecta & residual burning crater core
+    /// (or hydrodynamic water geyser + expanding seafoam collar over water) for a surface-detonating munition (B-59).
+    void spawnMunitionCrater(const MunitionCraterSpawn& in, Rng& rng);
+
+    /// Spawn a 3-body pilot ejection sequence (jettisoned canopy, rocket-boosted ejection seat, and drogue->main
+    /// parachute + pilot descending at ~5.5 m/s) for a manned aircraft suffering midair destruction (VIS-M11).
+    void spawnPilotEjection(const PilotEjectionSpawn& in, Rng& rng);
 
     /// Register a real JoltPhysics 6-DOF dynamic rigid body for a surviving ground-wreck fuselage resting on terrain.
     /// Returns an opaque handle (0 on failure) queried each step via queryGroundWreck().

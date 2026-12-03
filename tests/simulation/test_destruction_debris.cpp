@@ -1723,3 +1723,229 @@ TEST_CASE("VIS-M11 deformation and clean-section visual showcase recorder", "[.v
         }
     }
 }
+
+TEST_CASE("Track 2B: Mk 82 ground detonation spawns scorched crater, ejecta, residual burning core & fire event; water spawns geyser",
+          "[vis-m11][debris][crater]") {
+    namespace dmg = ms::damage;
+
+    // 1. Land (Soil) Mk 82 surface detonation -> scorched crater + ballistic ejecta + grounded burning crater core + Flow crater Fire
+    {
+        auto opt = lightweightOptions("track2b_mk82_soil", 2101);
+        opt.terrain = false;
+        session::World w(opt);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+        w.setImpactSurfaceV1(dmg::SurfaceKind::Soil);
+
+        double ecef[3] = {};
+        const double lat = 37.62 * 3.14159265358979323846 / 180.0;
+        const double lon = -122.38 * 3.14159265358979323846 / 180.0;
+        constexpr double a = 6378137.0, e2 = 0.00669437999014;
+        const double sl = std::sin(lat), cl = std::cos(lat);
+        const double N = a / std::sqrt(1.0 - e2 * sl * sl);
+        ecef[0] = (N + 2.0) * cl * std::cos(lon);
+        ecef[1] = (N + 2.0) * cl * std::sin(lon);
+        ecef[2] = (N * (1.0 - e2) + 2.0) * sl;
+
+        session::Detonation det;
+        det.store = "mk82";
+        std::copy_n(ecef, 3, det.positionEcef);
+        det.velocityEcef[2] = -180.0;
+        det.axisEcef[2] = -1.0;
+        const auto events = w.detonate(det);
+
+        bool sawDet = false, sawCraterFire = false;
+        for (const auto& ev : events) {
+            if (ev.kind == static_cast<std::uint8_t>(ipc::EngagementKind::Detonation)) sawDet = true;
+            if (ev.kind == static_cast<std::uint8_t>(ipc::EngagementKind::Fire) && std::string(ev.name) == "crater") {
+                sawCraterFire = true;
+                CHECK(ev.amountKg > 5.0);
+                CHECK(ev.rateKgS > 0.3);
+                const double nLen = std::hypot(std::hypot(ev.normalEcef[0], ev.normalEcef[1]), ev.normalEcef[2]);
+                CHECK(nLen > 0.9);
+            }
+        }
+        CHECK(sawDet);
+        CHECK(sawCraterFire);
+
+        w.step(stepsFor(w, 0.5));
+        std::vector<ipc::DebrisBodyWireV1> wire;
+        w.debrisField().fillWire(wire);
+        int scorch = 0, dust = 0, ejecta = 0, burningCores = 0;
+        for (const auto& b : wire) {
+            REQUIRE(ipc::validDebrisBodyV1(b));
+            const auto tag = ipc::debrisPartTagV1(b.flags);
+            const auto arch = static_cast<ipc::DebrisArchetypeV1>(b.archetype);
+            if (tag == ipc::DebrisPartTagV1::ScorchMark) {
+                ++scorch;
+                CHECK(b.maxAgeS >= 80.0f);
+            } else if (tag == ipc::DebrisPartTagV1::DustPlume) {
+                ++dust;
+            } else if (arch == ipc::DebrisArchetypeV1::PanelShard) {
+                ++ejecta;
+            } else if (arch == ipc::DebrisArchetypeV1::BurningChunk && (b.flags & ipc::kDebrisFlagBurning) != 0u) {
+                ++burningCores;
+                CHECK((b.flags & ipc::kDebrisFlagSmoking) != 0u);
+            }
+        }
+        CHECK(scorch >= 4);
+        CHECK(dust >= 8);
+        CHECK(ejecta >= 4);
+        CHECK(burningCores >= 2);
+    }
+
+    // 2. Water Mk 82 surface detonation -> hydrodynamic geyser + seafoam collar, ZERO scorch/fire
+    {
+        auto opt = lightweightOptions("track2b_mk82_water", 2102);
+        opt.terrain = false;
+        session::World w(opt);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+        w.setImpactSurfaceV1(dmg::SurfaceKind::Water);
+
+        double ecef[3] = {6378139.0, 0.0, 0.0};
+        session::Detonation det;
+        det.store = "mk82";
+        std::copy_n(ecef, 3, det.positionEcef);
+        det.velocityEcef[0] = -180.0;
+        det.axisEcef[0] = -1.0;
+        const auto events = w.detonate(det);
+        for (const auto& ev : events) {
+            CHECK(ev.kind != static_cast<std::uint8_t>(ipc::EngagementKind::Fire));
+        }
+        std::vector<ipc::DebrisBodyWireV1> wire;
+        w.debrisField().fillWire(wire);
+        int geysers = 0, foams = 0, scorches = 0;
+        for (const auto& b : wire) {
+            REQUIRE(ipc::validDebrisBodyV1(b));
+            const auto tag = ipc::debrisPartTagV1(b.flags);
+            if (tag == ipc::DebrisPartTagV1::ScorchMark) ++scorches;
+            else if (tag == ipc::DebrisPartTagV1::FoamWake) ++foams;
+            else if (static_cast<ipc::DebrisArchetypeV1>(b.archetype) == ipc::DebrisArchetypeV1::SplashPlume) ++geysers;
+        }
+        CHECK(scorches == 0);
+        CHECK(geysers >= 4);
+        CHECK(foams >= 4);
+    }
+}
+
+TEST_CASE("Track 2C: Pilot ejection spawns canopy, rocket seat & 5.5 m/s parachute for manned aircraft; suppressed for UAV",
+          "[vis-m11][debris][ejection]") {
+    namespace dmg = ms::damage;
+
+    // 1. Manned F-16C midair catastrophic kill at 2500 m AGL -> spawns canopy, rocket seat, and main parachute
+    {
+        auto opt = lightweightOptions("track2c_eject_f16c", 2201);
+        opt.terrain = false;
+        session::World w(opt);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+
+        session::VehicleSpec s;
+        s.name = "viper-eject";
+        s.type = "jsbsim:f16c";
+        s.initial.latitudeDeg = 37.65;
+        s.initial.longitudeDeg = -122.42;
+        s.initial.altitudeMslM = 2500.0;
+        s.initial.headingDeg = 90.0;
+        s.initial.airspeedTrueMs = 210.0;
+        s.initial.fuelFraction = 0.65;
+        const auto id = w.createVehicle(s);
+        REQUIRE(id != 0);
+        w.step(stepsFor(w, 0.4));
+
+        // Detonate aft near engine/centre tank so pilot survives initial hit (!crewLost) as hull catastrophically fails.
+        const sim::VehicleState st = *w.vehicleState(id);
+        const dmg::V3 v = stateVelEcef(st);
+        const dmg::V3 velDir = dmg::normalized(v);
+        const dmg::V3 off = rotBodyOffset(st, {-3.5, 0.6, 0.2});
+        session::Detonation det;
+        det.store = "aim-120c";
+        for (int k = 0; k < 3; ++k) {
+            det.positionEcef[k] = st.positionEcef[k] + (&off.x)[k];
+            det.velocityEcef[k] = (&v.x)[k];
+        }
+        det.axisEcef[0] = velDir.x; det.axisEcef[1] = velDir.y; det.axisEcef[2] = velDir.z;
+        w.detonate(det);
+        w.step(stepsFor(w, 0.25));
+
+        std::vector<ipc::DebrisBodyWireV1> earlyWire;
+        w.debrisField().fillWire(earlyWire);
+        bool sawCanopy = false, sawBurningSeat = false, sawChute = false;
+        for (const auto& b : earlyWire) {
+            REQUIRE(ipc::validDebrisBodyV1(b));
+            if (ipc::debrisPartTagV1(b.flags) != ipc::DebrisPartTagV1::EjectionElement) continue;
+            const auto arch = static_cast<ipc::DebrisArchetypeV1>(b.archetype);
+            if (arch == ipc::DebrisArchetypeV1::PanelShard) sawCanopy = true;
+            if (arch == ipc::DebrisArchetypeV1::BurningChunk && (b.flags & ipc::kDebrisFlagBurning) != 0u) sawBurningSeat = true;
+            if (arch == ipc::DebrisArchetypeV1::AirframeHull) sawChute = true;
+        }
+        REQUIRE(sawCanopy);
+        REQUIRE(sawBurningSeat);
+        REQUIRE(sawChute);
+
+        // Advance to t = 3.5 s: seat rocket burned out, main parachute fully inflated descending steadily at ~5.5 m/s!
+        w.step(stepsFor(w, 3.25));
+        std::vector<ipc::DebrisBodyWireV1> lateWire;
+        w.debrisField().fillWire(lateWire);
+        bool seatBurnedOut = false, chuteSteady = false;
+        for (const auto& b : lateWire) {
+            REQUIRE(ipc::validDebrisBodyV1(b));
+            if (ipc::debrisPartTagV1(b.flags) != ipc::DebrisPartTagV1::EjectionElement) continue;
+            const auto arch = static_cast<ipc::DebrisArchetypeV1>(b.archetype);
+            if (arch == ipc::DebrisArchetypeV1::BurningChunk) {
+                CHECK((b.flags & ipc::kDebrisFlagBurning) == 0u);
+                seatBurnedOut = true;
+            }
+            if (arch == ipc::DebrisArchetypeV1::AirframeHull) {
+                CHECK(b.halfExtentsM[0] >= 3.0f);
+                double lat = 0.0, lon = 0.0, alt = 0.0;
+                dmg::geodetic({b.positionEcef[0], b.positionEcef[1], b.positionEcef[2]}, lat, lon, alt);
+                const dmg::V3 up{std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)};
+                const double descentMs = -dmg::dot({b.velocityEcef[0], b.velocityEcef[1], b.velocityEcef[2]}, up);
+                CHECK(descentMs >= 4.8);
+                CHECK(descentMs <= 6.2);
+                chuteSteady = true;
+            }
+        }
+        CHECK(seatBurnedOut);
+        CHECK(chuteSteady);
+    }
+
+    // 2. Unmanned RQ-4B Global Hawk UAV midair catastrophic kill -> ZERO ejection elements!
+    {
+        auto opt = lightweightOptions("track2c_no_eject_rq4b", 2202);
+        opt.terrain = false;
+        session::World w(opt);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+
+        session::VehicleSpec s;
+        s.name = "uav-rq4b";
+        s.type = "jsbsim:rq4b";
+        s.initial.latitudeDeg = 37.65;
+        s.initial.longitudeDeg = -122.42;
+        s.initial.altitudeMslM = 3000.0;
+        s.initial.headingDeg = 90.0;
+        s.initial.airspeedTrueMs = 150.0;
+        s.initial.fuelFraction = 0.60;
+        const auto id = w.createVehicle(s);
+        REQUIRE(id != 0);
+        w.step(stepsFor(w, 0.4));
+
+        const sim::VehicleState st = *w.vehicleState(id);
+        const dmg::V3 v = stateVelEcef(st);
+        const dmg::V3 velDir = dmg::normalized(v);
+        session::Detonation det;
+        det.store = "aim-120c";
+        std::copy_n(st.positionEcef, 3, det.positionEcef);
+        det.velocityEcef[0] = v.x; det.velocityEcef[1] = v.y; det.velocityEcef[2] = v.z;
+        det.axisEcef[0] = velDir.x; det.axisEcef[1] = velDir.y; det.axisEcef[2] = velDir.z;
+        w.detonate(det);
+        w.step(stepsFor(w, 0.5));
+
+        std::vector<ipc::DebrisBodyWireV1> wire;
+        w.debrisField().fillWire(wire);
+        int ejectCount = 0;
+        for (const auto& b : wire) {
+            if (ipc::debrisPartTagV1(b.flags) == ipc::DebrisPartTagV1::EjectionElement) ++ejectCount;
+        }
+        CHECK(ejectCount == 0);
+    }
+}

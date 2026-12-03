@@ -472,6 +472,11 @@ static PyMethodDef world_methods[] = {
     FAST("payload_task", world_payload_task,
          "payload_task(id, payload, kind, contact, chaff, flares, salvos, interval_s, az_centre, el_centre, az_half, el_half, "
          "frequency_hz, bandwidth_hz, duration_s, source=0, controller=0, command_id=0) -> result"),
+    FAST("ea_deception", world_ea_deception,
+         "ea_deception(id, payload, mode, contact, false_target_count, az_centre, el_centre, az_half, el_half, "
+         "frequency_hz, bandwidth_hz, duration_s, range_offset_m, range_pull_rate_ms, range_pull_max_m, "
+         "velocity_offset_ms, velocity_pull_rate_ms2, velocity_pull_max_ms, false_target_rcs_m2, "
+         "source=0, controller=0, command_id=0) -> result"),
     FAST("payload_report", world_payload_report, "payload_report(id, payload) -> [(name, value, unit)]"),
     FAST("amti_detections", world_amti_detections, "amti_detections(id, payload, since) -> [(serial, payload, time, truth, range, az, el, rate, snr, lat, lon, h)]"),
     FAST("radar_cross_section", world_radar_cross_section,

@@ -840,6 +840,64 @@ FSIM_API int fsim_vehicle_payload_task(fsim_world* world, uint32_t id, const fsi
     return msResult(world->world.submit(id, t, msOptions(world, options)), result);
 }
 
+FSIM_API void fsim_ea_deception_command_init(fsim_ea_deception_command* command) {
+    if (!command) return;
+    *command = fsim_ea_deception_command{};
+    command->struct_size = sizeof *command;
+    command->version = 1u;
+    command->mode = FSIM_EA_DECEPTION_FALSE_TARGETS;
+    command->false_target_count = 3;
+    const double qnan = std::numeric_limits<double>::quiet_NaN();
+    command->azimuth_half_width_rad = qnan;
+    command->elevation_half_width_rad = qnan;
+    command->frequency_hz = qnan;
+    command->bandwidth_hz = qnan;
+    command->duration_s = qnan;
+    command->range_pull_rate_ms = 180.0;
+    command->range_pull_max_m = 4500.0;
+    command->velocity_pull_rate_ms2 = 35.0;
+    command->velocity_pull_max_ms = 260.0;
+    command->false_target_rcs_m2 = qnan;
+}
+
+FSIM_API const char* fsim_ea_deception_mode_name(int mode) {
+    return mode >= 0 && mode < static_cast<int>(fsim::ms::EaDeceptionModeV1::Count)
+               ? fsim::ms::eaDeceptionModeName(static_cast<fsim::ms::EaDeceptionModeV1>(mode))
+               : "";
+}
+
+FSIM_API int fsim_vehicle_ea_deception(fsim_world* world, uint32_t id, const fsim_ea_deception_command* command,
+                                       const fsim_ms_options* options, fsim_ms_result* result) {
+    FSIM_AGENT_VEHICLE(world, id, FSIM_NOT_ALLOWED);
+    FSIM_AGENT_AS(world, options, FSIM_NOT_ALLOWED);
+    if (!world || !command || command->struct_size < sizeof(fsim_ea_deception_command) || command->version != 1u ||
+        command->reserved != 0 || command->payload > 0xFFFFu)
+        return fail(FSIM_INVALID_ARGUMENT, "fsim_vehicle_ea_deception: bad arguments");
+    if (command->mode < 0 || command->mode >= static_cast<int32_t>(fsim::ms::EaDeceptionModeV1::Count))
+        return fail(FSIM_INVALID_ARGUMENT, "fsim_vehicle_ea_deception: unknown deception mode");
+    fsim::ms::EaDeceptionCommandV1 c;
+    c.version = command->version;
+    c.payload = static_cast<std::uint16_t>(command->payload);
+    c.mode = static_cast<fsim::ms::EaDeceptionModeV1>(command->mode);
+    c.contact = command->contact;
+    c.azimuthCentreRad = command->azimuth_centre_rad;
+    c.elevationCentreRad = command->elevation_centre_rad;
+    c.azimuthHalfWidthRad = command->azimuth_half_width_rad;
+    c.elevationHalfWidthRad = command->elevation_half_width_rad;
+    c.frequencyHz = command->frequency_hz;
+    c.bandwidthHz = command->bandwidth_hz;
+    c.durationS = command->duration_s;
+    c.falseTargetCount = command->false_target_count;
+    c.rangeOffsetM = command->range_offset_m;
+    c.rangePullRateMs = command->range_pull_rate_ms;
+    c.rangePullMaxM = command->range_pull_max_m;
+    c.velocityOffsetMs = command->velocity_offset_ms;
+    c.velocityPullRateMs2 = command->velocity_pull_rate_ms2;
+    c.velocityPullMaxMs = command->velocity_pull_max_ms;
+    c.falseTargetRcsM2 = command->false_target_rcs_m2;
+    return msResult(world->world.submit(id, c, msOptions(world, options)), result);
+}
+
 FSIM_API int fsim_vehicle_payload_report(const fsim_world* world, uint32_t id, uint32_t payload,
                                          fsim_payload_value* out, uint32_t max, uint32_t* count) {
     FSIM_AGENT_VEHICLE(world, id, FSIM_NOT_ALLOWED);

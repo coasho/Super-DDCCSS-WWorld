@@ -1,8 +1,10 @@
 #include "simulation/mission_systems/ea/Dircm.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
+#include <vector>
 
 namespace fsim::ms::ea {
 
@@ -10,6 +12,7 @@ namespace {
 
 constexpr double kPi = geom::kPi;
 constexpr double kDeg = kPi / 180.0;
+constexpr std::size_t kMaxTurrets = 4u;
 
 bool isDircmCard(const Card& card) noexcept {
     return card.value("is_dircm", 0.0) > 0.5;
@@ -18,7 +21,7 @@ bool isDircmCard(const Card& card) noexcept {
 class Dircm final : public Model {
 public:
     Dircm(const Card& card, std::uint16_t count)
-        : turrets_(std::max<std::uint16_t>(1, count)),
+        : turrets_(std::clamp<std::uint16_t>(count, 1, static_cast<std::uint16_t>(kMaxTurrets))),
           laserPowerW_(card.value("laser_power_w", 8.0)),
           lowUm_(card.value("wavelength_low_um", 3.7)),
           highUm_(card.value("wavelength_high_um", 4.6)),
@@ -100,24 +103,21 @@ public:
             finished_ = Reason::GoalReached;
         }
 
-        bool haveGoal = false;
-        double goalAz = turretAzRad_;
-        double goalEl = turretElRad_;
-        std::uint32_t goalTarget = 0;
-
-        if (taskActive_ && contactAcquired_) {
-            haveGoal = true;
-            goalAz = cmdAzRad_;
-            goalEl = cmdElRad_;
-            goalTarget = cuedTarget_;
-        } else {
-            // Autonomous LAIRCM self-defense: fine-track closest closing or burning
-            // incoming missile inside turret field of regard and optical line of sight.
+        // Gather all closing or burning incoming missiles within field of regard and optical LOS,
+        // sorted nearest-first so multi-turret LAIRCM fits (e.g. KC-46A/C-17A/E-7A) engage up to
+        // `turrets_` distinct threats simultaneously.
+        struct Threat {
+            std::uint32_t id = 0;
+            double rangeM = 0.0;
+            double azRad = 0.0;
+            double elRad = 0.0;
+        };
+        std::vector<Threat> threats;
+        {
             constexpr std::size_t kMax = 512;
             std::uint32_t ids[kMax];
             const sim::VehicleState* states[kMax];
             const std::size_t n = scene.targets(ids, states, kMax);
-            double bestRange = maxRangeM_;
             double vOwn[3];
             geom::velocityEcef(own, vOwn);
             for (std::size_t k = 0; k < n; ++k) {
@@ -127,7 +127,7 @@ public:
                 if (t.crashed || t.diverged) continue;
                 double los[3];
                 const double range = geom::lineOfSight(own, t.positionEcef, los);
-                if (!(range > 20.0) || range > bestRange) continue;
+                if (!(range > 20.0) || range > maxRangeM_) continue;
                 double vTgt[3];
                 geom::velocityEcef(t, vTgt);
                 const double closingMs = -((vTgt[0] - vOwn[0]) * los[0] +
@@ -141,98 +141,190 @@ public:
                 double az = 0.0, el = 0.0;
                 geom::angles(body, az, el);
                 if (el < elMinRad_ || el > elMaxRad_) continue;
-                bestRange = range;
-                goalAz = az;
-                goalEl = el;
-                goalTarget = id;
-                haveGoal = true;
+                threats.push_back({id, range, az, el});
+            }
+            std::sort(threats.begin(), threats.end(), [](const Threat& a, const Threat& b) {
+                if (a.rangeM != b.rangeM) return a.rangeM < b.rangeM;
+                return a.id < b.id;
+            });
+        }
+
+        // Assign distinct goals to each turret head (preserve existing turret-to-threat stickiness to avoid thrashing).
+        std::array<bool, kMaxTurrets> hasGoal{};
+        std::array<double, kMaxTurrets> goalAz{};
+        std::array<double, kMaxTurrets> goalEl{};
+        std::array<std::uint32_t, kMaxTurrets> goalTarget{};
+        std::array<bool, kMaxTurrets> reservedTurret{};
+        std::vector<std::uint32_t> claimedTargets;
+        claimedTargets.reserve(kMaxTurrets);
+
+        // Turret 0 serves any explicit cued or sector task first.
+        if (taskActive_ && contactAcquired_) {
+            hasGoal[0] = true;
+            goalAz[0] = cmdAzRad_;
+            goalEl[0] = cmdElRad_;
+            goalTarget[0] = cuedTarget_;
+            reservedTurret[0] = true;
+            if (cuedTarget_ != 0) claimedTargets.push_back(cuedTarget_);
+        }
+
+        // Keep existing tracked threats bound to the same turret head while still valid.
+        for (std::size_t ti = 0; ti < turrets_; ++ti) {
+            if (reservedTurret[ti] || heads_[ti].trackedTarget == 0) continue;
+            const auto it = std::find_if(threats.begin(), threats.end(), [&](const Threat& th) {
+                return th.id == heads_[ti].trackedTarget;
+            });
+            if (it != threats.end() &&
+                std::find(claimedTargets.begin(), claimedTargets.end(), it->id) == claimedTargets.end()) {
+                hasGoal[ti] = true;
+                goalAz[ti] = it->azRad;
+                goalEl[ti] = it->elRad;
+                goalTarget[ti] = it->id;
+                reservedTurret[ti] = true;
+                claimedTargets.push_back(it->id);
             }
         }
 
-        if (!haveGoal) {
-            lasing_ = false;
-            trackedTarget_ = 0;
-            lockAccumS_ = 0.0;
-            return;
+        // Assign remaining nearest unclaimed threats to any free turrets.
+        for (const Threat& th : threats) {
+            if (std::find(claimedTargets.begin(), claimedTargets.end(), th.id) != claimedTargets.end()) continue;
+            for (std::size_t ti = 0; ti < turrets_; ++ti) {
+                if (reservedTurret[ti]) continue;
+                hasGoal[ti] = true;
+                goalAz[ti] = th.azRad;
+                goalEl[ti] = th.elRad;
+                goalTarget[ti] = th.id;
+                reservedTurret[ti] = true;
+                claimedTargets.push_back(th.id);
+                break;
+            }
         }
 
-        if (goalTarget != trackedTarget_ && goalTarget != 0) {
-            // New threat handover requires fresh fine-track acquisition lock.
-            lockAccumS_ = 0.0;
-            trackedTarget_ = goalTarget;
-        } else if (goalTarget == 0) {
-            trackedTarget_ = 0;
-        }
+        // Step finite-rate servo slew, acquisition lock latency, and MWIR jam-code modulation per turret.
+        for (std::size_t ti = 0; ti < turrets_; ++ti) {
+            TurretHead& h = heads_[ti];
+            if (!hasGoal[ti]) {
+                h.lasing = false;
+                h.trackedTarget = 0;
+                h.lockAccumS = 0.0;
+                h.instantaneousPowerW = 0.0;
+                continue;
+            }
+            if (goalTarget[ti] != h.trackedTarget && goalTarget[ti] != 0) {
+                // New threat handover requires fresh fine-track acquisition lock.
+                h.lockAccumS = 0.0;
+                h.trackedTarget = goalTarget[ti];
+            } else if (goalTarget[ti] == 0) {
+                h.trackedTarget = 0;
+            }
 
-        // Finite turret servo slew toward commanded bearing.
-        const double maxStep = (dt > 0.0) ? (slewRateRadS_ * dt) : 0.0;
-        const double dAz = std::remainder(goalAz - turretAzRad_, 2.0 * kPi);
-        const double dEl = goalEl - turretElRad_;
-        const double err = std::hypot(dAz, dEl);
-        if (err <= maxStep || err <= 1e-9) {
-            turretAzRad_ = std::remainder(goalAz, 2.0 * kPi);
-            turretElRad_ = std::clamp(goalEl, elMinRad_, elMaxRad_);
-        } else if (maxStep > 0.0) {
-            const double scale = maxStep / err;
-            turretAzRad_ = std::remainder(turretAzRad_ + dAz * scale, 2.0 * kPi);
-            turretElRad_ = std::clamp(turretElRad_ + dEl * scale, elMinRad_, elMaxRad_);
-        }
+            const double maxStep = (dt > 0.0) ? (slewRateRadS_ * dt) : 0.0;
+            const double dAz = std::remainder(goalAz[ti] - h.azRad, 2.0 * kPi);
+            const double dEl = goalEl[ti] - h.elRad;
+            const double err = std::hypot(dAz, dEl);
+            if (err <= maxStep || err <= 1e-9) {
+                h.azRad = std::remainder(goalAz[ti], 2.0 * kPi);
+                h.elRad = std::clamp(goalEl[ti], elMinRad_, elMaxRad_);
+            } else if (maxStep > 0.0) {
+                const double scale = maxStep / err;
+                h.azRad = std::remainder(h.azRad + dAz * scale, 2.0 * kPi);
+                h.elRad = std::clamp(h.elRad + dEl * scale, elMinRad_, elMaxRad_);
+            }
 
-        const double postErr = std::hypot(std::remainder(goalAz - turretAzRad_, 2.0 * kPi), goalEl - turretElRad_);
-        if (postErr <= fineTrackFovRad_) {
-            lockAccumS_ = std::min(lockTimeS_ + 1.0, lockAccumS_ + dt);
-            lasing_ = (lockAccumS_ + 1e-9 >= lockTimeS_);
-        } else {
-            lockAccumS_ = 0.0;
-            lasing_ = false;
-        }
+            const double postErr = std::hypot(std::remainder(goalAz[ti] - h.azRad, 2.0 * kPi), goalEl[ti] - h.elRad);
+            if (postErr <= fineTrackFovRad_) {
+                h.lockAccumS = std::min(lockTimeS_ + 1.0, h.lockAccumS + dt);
+                h.lasing = (h.lockAccumS + 1e-9 >= lockTimeS_);
+            } else {
+                h.lockAccumS = 0.0;
+                h.lasing = false;
+            }
 
-        // Modulated MWIR jam-code waveform (average power = laserPowerW_).
-        const double mod = 0.25 + 0.75 * (1.0 + std::sin(2.0 * kPi * modulationHz_ * now));
-        instantaneousPowerW_ = lasing_ ? (laserPowerW_ * mod) : 0.0;
+            // Modulated MWIR jam-code waveform (average power = laserPowerW_, slightly phase-offset per turret).
+            const double mod = 0.25 + 0.75 * (1.0 + std::sin(2.0 * kPi * modulationHz_ * now + static_cast<double>(ti) * 1.1));
+            h.instantaneousPowerW = h.lasing ? (laserPowerW_ * mod) : 0.0;
+        }
     }
 
     void idle(double now) override {
         stop(now);
-        lasing_ = false;
-        trackedTarget_ = 0;
-        lockAccumS_ = 0.0;
-        instantaneousPowerW_ = 0.0;
+        for (TurretHead& h : heads_) {
+            h.lasing = false;
+            h.trackedTarget = 0;
+            h.lockAccumS = 0.0;
+            h.instantaneousPowerW = 0.0;
+        }
         haveOwn_ = false;
     }
 
     bool dircmBeam(DircmBeam& out) const override {
-        if (!lasing_ || !haveOwn_ || !(instantaneousPowerW_ > 0.0)) return false;
+        for (std::size_t ti = 0; ti < turrets_; ++ti) {
+            if (fillBeam(heads_[ti], out)) return true;
+        }
+        return false;
+    }
+
+    void dircmBeams(std::vector<DircmBeam>& out) const override {
+        for (std::size_t ti = 0; ti < turrets_; ++ti) {
+            DircmBeam b;
+            if (fillBeam(heads_[ti], b)) out.push_back(b);
+        }
+    }
+
+    void report(std::vector<PayloadValue>& out) const override {
+        std::size_t primary = 0;
+        int activeTurrets = 0;
+        double totalPowerW = 0.0;
+        for (std::size_t ti = 0; ti < turrets_; ++ti) {
+            if (heads_[ti].lasing) {
+                if (activeTurrets == 0) primary = ti;
+                ++activeTurrets;
+                totalPowerW += heads_[ti].instantaneousPowerW;
+            }
+        }
+        const TurretHead& h = heads_[primary];
+        out.push_back({"active", haveOwn_ ? 1.0 : 0.0, ""});
+        out.push_back({"lasing", activeTurrets > 0 ? 1.0 : 0.0, ""});
+        out.push_back({"active_turrets", static_cast<double>(activeTurrets), ""});
+        out.push_back({"turrets", static_cast<double>(turrets_), ""});
+        out.push_back({"power", totalPowerW, "W"});
+        out.push_back({"wavelength_low", lowUm_, "um"});
+        out.push_back({"wavelength_high", highUm_, "um"});
+        out.push_back({"beam_divergence", 2.0 * halfDivRad_ * 1e3, "mrad"});
+        out.push_back({"azimuth", h.azRad / kDeg, "deg"});
+        out.push_back({"elevation", h.elRad / kDeg, "deg"});
+        out.push_back({"tracked_threat", static_cast<double>(h.trackedTarget), ""});
+    }
+
+private:
+    struct TurretHead {
+        bool lasing = false;
+        std::uint32_t trackedTarget = 0;
+        double azRad = 0.0;
+        double elRad = 0.0;
+        double lockAccumS = 0.0;
+        double instantaneousPowerW = 0.0;
+    };
+
+    bool fillBeam(const TurretHead& h, DircmBeam& out) const noexcept {
+        if (!h.lasing || !haveOwn_ || !(h.instantaneousPowerW > 0.0)) return false;
         std::copy_n(lastOwn_.positionEcef, 3, out.originEcef);
         geom::velocityEcef(lastOwn_, out.velocityEcef);
-        const double cb = std::cos(turretElRad_);
-        const double bodyDir[3] = {cb * std::cos(turretAzRad_), cb * std::sin(turretAzRad_), -std::sin(turretElRad_)};
+        const double cb = std::cos(h.elRad);
+        const double bodyDir[3] = {cb * std::cos(h.azRad), cb * std::sin(h.azRad), -std::sin(h.elRad)};
         geom::toEcef(lastOwn_, bodyDir, out.aimDirEcef);
         const double n = geom::norm3(out.aimDirEcef);
         if (!(n > 1e-9)) return false;
         for (double& c : out.aimDirEcef) c /= n;
-        out.powerW = instantaneousPowerW_;
+        out.powerW = h.instantaneousPowerW;
         out.halfDivergenceRad = halfDivRad_;
         out.lowUm = lowUm_;
         out.highUm = highUm_;
         out.maxRangeM = maxRangeM_;
-        out.target = trackedTarget_;
+        out.target = h.trackedTarget;
         return true;
     }
 
-    void report(std::vector<PayloadValue>& out) const override {
-        out.push_back({"active", haveOwn_ ? 1.0 : 0.0, ""});
-        out.push_back({"lasing", lasing_ ? 1.0 : 0.0, ""});
-        out.push_back({"power", lasing_ ? instantaneousPowerW_ : 0.0, "W"});
-        out.push_back({"wavelength_low", lowUm_, "um"});
-        out.push_back({"wavelength_high", highUm_, "um"});
-        out.push_back({"beam_divergence", 2.0 * halfDivRad_ * 1e3, "mrad"});
-        out.push_back({"azimuth", turretAzRad_ / kDeg, "deg"});
-        out.push_back({"elevation", turretElRad_ / kDeg, "deg"});
-        out.push_back({"tracked_threat", static_cast<double>(trackedTarget_), ""});
-    }
-
-private:
     std::uint16_t turrets_ = 1;
     double laserPowerW_ = 8.0;
     double lowUm_ = 3.7;
@@ -250,20 +342,15 @@ private:
     bool contactAcquired_ = false;
     bool hasStepped_ = false;
     bool haveOwn_ = false;
-    bool lasing_ = false;
     Reason finished_ = Reason::None;
     double startS_ = 0.0;
     double lastS_ = 0.0;
     double durationS_ = std::numeric_limits<double>::quiet_NaN();
     std::uint64_t followContact_ = 0;
     std::uint32_t cuedTarget_ = 0;
-    std::uint32_t trackedTarget_ = 0;
     double cmdAzRad_ = 0.0;
     double cmdElRad_ = 0.0;
-    double turretAzRad_ = 0.0;
-    double turretElRad_ = 0.0;
-    double lockAccumS_ = 0.0;
-    double instantaneousPowerW_ = 0.0;
+    std::array<TurretHead, kMaxTurrets> heads_{};
     sim::VehicleState lastOwn_{};
 };
 

@@ -946,6 +946,44 @@ PyObject* world_payload_task(PyObject* o, PyObject* const* args, Py_ssize_t n) {
     return ms_result_tuple(&r);
 }
 
+/* ea_deception(id, payload, mode, contact, false_target_count, 14 doubles, [source, controller, command_id]) -> result */
+PyObject* world_ea_deception(PyObject* o, PyObject* const* args, Py_ssize_t n) {
+    WorldObject* self = (WorldObject*)o;
+    uint32_t id, payload;
+    int32_t mode, false_target_count;
+    uint64_t contact;
+    double d[14];
+    fsim_ms_options opts;
+    if (!check_args(n, 19, 22, "ea_deception") || !as_u32(args[0], &id) || !as_u32(args[1], &payload) ||
+        !as_int(args[2], &mode) || !as_u64(args[3], &contact) || !as_int(args[4], &false_target_count) ||
+        !as_doubles(args, 5, 14, d) || !ms_options_from(args, 19, n, &opts))
+        return NULL;
+    fsim_ea_deception_command c;
+    fsim_ea_deception_command_init(&c);
+    c.payload = payload;
+    c.mode = mode;
+    c.contact = contact;
+    c.false_target_count = false_target_count;
+    c.azimuth_centre_rad = d[0];
+    c.elevation_centre_rad = d[1];
+    c.azimuth_half_width_rad = d[2];
+    c.elevation_half_width_rad = d[3];
+    c.frequency_hz = d[4];
+    c.bandwidth_hz = d[5];
+    c.duration_s = d[6];
+    c.range_offset_m = d[7];
+    c.range_pull_rate_ms = d[8];
+    c.range_pull_max_m = d[9];
+    c.velocity_offset_ms = d[10];
+    c.velocity_pull_rate_ms2 = d[11];
+    c.velocity_pull_max_ms = d[12];
+    c.false_target_rcs_m2 = d[13];
+    fsim_ms_result r;
+    fsim_ms_result_init(&r);
+    if (fsim_vehicle_ea_deception(self->world, id, &c, &opts, &r) != FSIM_OK) return fail();
+    return ms_result_tuple(&r);
+}
+
 /* payload_report(id, payload) -> [(name, value, unit)] */
 PyObject* world_payload_report(PyObject* o, PyObject* const* args, Py_ssize_t n) {
     WorldObject* self = (WorldObject*)o;

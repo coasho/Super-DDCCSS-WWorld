@@ -2058,6 +2058,15 @@ class TaskKind(enum.IntEnum):
     IMAGE = 5
 
 
+class EaDeceptionMode(enum.IntEnum):
+    """Electronic-attack DRFM deception technique (additive V1)."""
+    NOISE = 0
+    RGPO = 1
+    VGPO = 2
+    RGPO_VGPO = 3
+    FALSE_TARGETS = 4
+
+
 PayloadValue = collections.namedtuple("PayloadValue", "name value unit")
 PayloadValue.__doc__ = """One numeric figure reported by a payload model (e.g. active, power, frequency, bandwidth, erp)."""
 
@@ -3016,6 +3025,21 @@ class Vehicle:
             elevation_centre_rad=elevation_centre_rad, azimuth_half_width_rad=azimuth_half_width_rad,
             elevation_half_width_rad=elevation_half_width_rad, frequency_hz=frequency_hz,
             bandwidth_hz=bandwidth_hz, duration_s=duration_s, source=source, controller=controller, command_id=command_id)
+
+    def jam_deception(self, payload, mode=EaDeceptionMode.FALSE_TARGETS, *, contact=0, false_target_count=3,
+                      azimuth_centre_rad=0.0, elevation_centre_rad=0.0, azimuth_half_width_rad=float("nan"),
+                      elevation_half_width_rad=float("nan"), frequency_hz=float("nan"), bandwidth_hz=float("nan"),
+                      duration_s=float("nan"), range_offset_m=0.0, range_pull_rate_ms=180.0, range_pull_max_m=4500.0,
+                      velocity_offset_ms=0.0, velocity_pull_rate_ms2=35.0, velocity_pull_max_ms=260.0,
+                      false_target_rcs_m2=float("nan"), source=Source.POLICY, controller=0, command_id=0):
+        """Command an operating RF electronic-attack payload in coherent DRFM deception mode (RGPO/VGPO/FalseTargets)."""
+        return _ms_checked(self._h.ea_deception(
+            self.id, self._payload_index(payload), int(mode), int(contact), int(false_target_count),
+            float(azimuth_centre_rad), float(elevation_centre_rad), float(azimuth_half_width_rad),
+            float(elevation_half_width_rad), float(frequency_hz), float(bandwidth_hz), float(duration_s),
+            float(range_offset_m), float(range_pull_rate_ms), float(range_pull_max_m),
+            float(velocity_offset_ms), float(velocity_pull_rate_ms2), float(velocity_pull_max_ms),
+            float(false_target_rcs_m2), int(source), int(controller), int(command_id)))
 
     def dispense_salvo(self, payload, *, chaff=0, flares=0, salvos=1, interval_s=0.5, duration_s=float("nan"),
                        source=Source.POLICY, controller=0, command_id=0):

@@ -3058,6 +3058,45 @@ FSIM_API int fsim_vehicle_payload_task(fsim_world* world, uint32_t id, const fsi
 FSIM_API int fsim_vehicle_payload_report(const fsim_world* world, uint32_t id, uint32_t payload,
                                          fsim_payload_value* out, uint32_t max, uint32_t* count);
 
+/* Additive DRFM deceptive electronic-attack interface (V1, preserves fsim_payload_task ABI). */
+enum fsim_ea_deception_mode {
+    FSIM_EA_DECEPTION_NOISE = 0,
+    FSIM_EA_DECEPTION_RGPO = 1,
+    FSIM_EA_DECEPTION_VGPO = 2,
+    FSIM_EA_DECEPTION_RGPO_VGPO = 3,
+    FSIM_EA_DECEPTION_FALSE_TARGETS = 4
+};
+
+typedef struct fsim_ea_deception_command {
+    uint32_t struct_size;              /* fsim_ea_deception_command_init */
+    uint32_t version;                  /* 1 */
+    uint32_t payload;                  /* payload index */
+    int32_t mode;                      /* fsim_ea_deception_mode */
+    uint64_t contact;                  /* optional own-platform ESM contact id (0: explicit frequency/sector) */
+    int32_t false_target_count;        /* FalseTargets: 1..card max false targets */
+    int32_t reserved;                  /* must be 0 */
+    double azimuth_centre_rad;         /* body axes, right positive */
+    double elevation_centre_rad;       /* above body x-y plane */
+    double azimuth_half_width_rad;     /* NaN: card beamwidth */
+    double elevation_half_width_rad;   /* NaN: card beamwidth */
+    double frequency_hz;               /* NaN: follow contact or band centre */
+    double bandwidth_hz;               /* NaN: spot bandwidth */
+    double duration_s;                 /* NaN: until canceled */
+    double range_offset_m;             /* initial range delay (>= 0) or false-target spacing (m) */
+    double range_pull_rate_ms;         /* RGPO range walk rate (m/s, >= 0) */
+    double range_pull_max_m;           /* RGPO max pull-off before recycle blanking (m) */
+    double velocity_offset_ms;         /* initial radial velocity shift (m/s) */
+    double velocity_pull_rate_ms2;     /* VGPO radial acceleration walk (m/s^2) */
+    double velocity_pull_max_ms;       /* VGPO max velocity pull-off before recycle blanking (m/s) */
+    double false_target_rcs_m2;        /* NaN: physical ERP-capped repeater RCS */
+} fsim_ea_deception_command;
+
+FSIM_API void fsim_ea_deception_command_init(fsim_ea_deception_command* command);
+FSIM_API const char* fsim_ea_deception_mode_name(int mode); /* "noise", "rgpo", "vgpo", "rgpo_vgpo", "false_targets" */
+/* Submit a DRFM deceptive electronic-attack task on an operating RF jammer (World or permission-scoped Agent). */
+FSIM_API int fsim_vehicle_ea_deception(fsim_world* world, uint32_t id, const fsim_ea_deception_command* command,
+                                       const fsim_ms_options* options, fsim_ms_result* result);
+
 /* ---------------------------------------------------------------------------
  * Legal reports with their provenance (ABI 1.73; docs/sdk/mission-training.md, section 10; fsim/MAReports.h). An agent
  * already reads its platform's reports - its own ship, its radars' tracks, its payloads' contacts, the tracks and peers

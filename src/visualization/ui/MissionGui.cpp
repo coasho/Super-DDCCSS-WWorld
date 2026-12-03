@@ -164,6 +164,7 @@ void MissionGui::cacheFocusedAvionics(const ipc::AvionicsShowcaseFrameV1* avioni
 
 void MissionGui::cacheFocusedTactical(const ipc::TacticalOverlayFrameV1* tactical, int slot) {
     focusedRadars_.clear();
+    ownRadarTracks_.clear();
     ownJammers_.clear();
     focusedEsm_.clear();
     focusedProp_.clear();
@@ -171,6 +172,9 @@ void MissionGui::cacheFocusedTactical(const ipc::TacticalOverlayFrameV1* tactica
 
     for (const auto& r : tactical->radars) {
         if (static_cast<int>(r.slot) == slot) focusedRadars_.push_back(r);
+    }
+    for (const auto& tr : tactical->radarTracks) {
+        if (static_cast<int>(tr.slot) == slot) ownRadarTracks_.push_back(tr);
     }
     // STRICTLY own-platform EA transmitter only (never peek enemy jammer truth!)
     for (const auto& j : tactical->jammers) {
@@ -732,6 +736,35 @@ void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) co
                 dl->AddText(ImVec2(tx + hb + 4.0f * k, ty - ImGui::GetTextLineHeight() * 0.5f), tCol, text);
             }
         }
+        // Plot own-radar tracks & DRFM/chaff false targets on B-Scope (strictly own sensor tracks, truth == 0!).
+        if (!isSeeker && hasOwnState_ && !ownRadarTracks_.empty()) {
+            std::uint32_t falseCount = 0u;
+            for (const auto& tr : ownRadarTracks_) {
+                double trAz = 0.0, trEl = 0.0, trDist = 0.0;
+                bodyAzEl(ownState_, tr.positionEcef, trAz, trEl, trDist);
+                const double trRng = (tr.rangeM > 1.0f) ? static_cast<double>(tr.rangeM) : trDist;
+                if (!std::isfinite(trAz) || std::abs(trAz) > limit || trRng > scale) continue;
+                const float px = std::clamp(xOf(trAz), p0.x + 4.0f, p1.x - 4.0f);
+                const float py = yOf(trRng);
+                const bool isFalse = (tr.flags & ipc::kTactTrackFalseTarget) != 0u;
+                if (isFalse) {
+                    ++falseCount;
+                    const float d = 5.2f * k;
+                    const ImVec2 dia[4] = {{px, py - d}, {px + d, py}, {px, py + d}, {px - d, py}};
+                    dl->AddPolyline(dia, 4, colour(255, 114, 238, 245), ImDrawFlags_Closed, 1.6f * k);
+                } else if ((tr.flags & ipc::kTactTrackConfirmed) != 0u) {
+                    const float hb = 3.8f * k;
+                    const ImU32 c = (tr.flags & ipc::kTactTrackDesignated) ? colour(255, 212, 74, 250) : colour(104, 232, 198, 235);
+                    dl->AddRect(ImVec2(px - hb, py - hb), ImVec2(px + hb, py + hb), c, 0.0f, 0, 1.4f * k);
+                }
+            }
+            if (falseCount > 0u) {
+                char ftBuf[48];
+                std::snprintf(ftBuf, sizeof ftBuf, "DRFM 假目标 ×%u", static_cast<unsigned>(falseCount));
+                const ImVec2 fsz = ImGui::CalcTextSize(ftBuf);
+                dl->AddText(ImVec2(p1.x - fsz.x - 5.0f * k, p1.y - fsz.y - 3.0f * k), colour(255, 134, 245, 255), ftBuf);
+            }
+        }
     } else {
         const ImVec2 c(p0.x + size.x * 0.5f, p0.y + size.y * 0.5f);
         const float radius = std::min(size.x, size.y) * 0.46f;
@@ -749,6 +782,23 @@ void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) co
             const ImVec2 q = at(tgtAz, tgtRange);
             dl->AddRect(ImVec2(q.x - 5.0f * k, q.y - 5.0f * k), ImVec2(q.x + 5.0f * k, q.y + 5.0f * k),
                         colour(112, 224, 255, 255), 0.0f, 0, 1.7f * k);
+        }
+        if (!isSeeker && hasOwnState_ && !ownRadarTracks_.empty()) {
+            for (const auto& tr : ownRadarTracks_) {
+                double trAz = 0.0, trEl = 0.0, trDist = 0.0;
+                bodyAzEl(ownState_, tr.positionEcef, trAz, trEl, trDist);
+                const double trRng = (tr.rangeM > 1.0f) ? static_cast<double>(tr.rangeM) : trDist;
+                if (!std::isfinite(trAz) || trRng > scale) continue;
+                const ImVec2 q = at(trAz, trRng);
+                if ((tr.flags & ipc::kTactTrackFalseTarget) != 0u) {
+                    const float d = 4.8f * k;
+                    const ImVec2 dia[4] = {{q.x, q.y - d}, {q.x + d, q.y}, {q.x, q.y + d}, {q.x - d, q.y}};
+                    dl->AddPolyline(dia, 4, colour(255, 114, 238, 245), ImDrawFlags_Closed, 1.5f * k);
+                } else if ((tr.flags & ipc::kTactTrackConfirmed) != 0u) {
+                    dl->AddRect(ImVec2(q.x - 3.6f * k, q.y - 3.6f * k), ImVec2(q.x + 3.6f * k, q.y + 3.6f * k),
+                                colour(104, 232, 198, 230), 0.0f, 0, 1.4f * k);
+                }
+            }
         }
     }
 
@@ -1227,12 +1277,23 @@ void MissionGui::drawEwPanel(const DockRect& rect, std::uint32_t activePanels) c
     }
     ImGui::SetWindowFontScale(rect.fontScale);
 
-    // 1. Own platform's OWN active EA transmitter (if focused on an EA aircraft like EA-18G)
+    // 1. Own platform's OWN active EA / DIRCM transmitter (if focused on an EA or DIRCM-equipped aircraft)
     if (!ownJammers_.empty()) {
         for (const auto& j : ownJammers_) {
-            ImGui::TextColored(tint(0.84f, 0.56f, 1.0f), "本机干扰 · %.1f GHz · %.0f dBW · %.0f MHz",
-                               static_cast<double>(j.frequencyGhz), static_cast<double>(j.erpDbw),
-                               static_cast<double>(j.bandwidthMhz));
+            if ((j.flags & ipc::kTactJamDircmLaser) != 0u) {
+                const double lambdaUm = (j.frequencyGhz > 100.0f) ? (299792.458 / static_cast<double>(j.frequencyGhz)) : 4.15;
+                const double powerW = std::pow(10.0, static_cast<double>(j.erpDbw) * 0.1);
+                ImGui::TextColored(tint(0.30f, 1.0f, 0.78f), "本机 DIRCM 激光 · %.1f µm · %.1f W · %.1f km",
+                                   lambdaUm, powerW, static_cast<double>(j.rangeM) * 1e-3);
+            } else if ((j.flags & ipc::kTactJamDrfmDeceptive) != 0u) {
+                ImGui::TextColored(tint(0.98f, 0.48f, 1.0f), "本机 DRFM 欺骗 · %.1f GHz · %.0f dBW · %.0f MHz",
+                                   static_cast<double>(j.frequencyGhz), static_cast<double>(j.erpDbw),
+                                   static_cast<double>(j.bandwidthMhz));
+            } else {
+                ImGui::TextColored(tint(0.84f, 0.56f, 1.0f), "本机干扰 · %.1f GHz · %.0f dBW · %.0f MHz",
+                                   static_cast<double>(j.frequencyGhz), static_cast<double>(j.erpDbw),
+                                   static_cast<double>(j.bandwidthMhz));
+            }
         }
     }
     if (!focusedRadars_.empty() && (focusedRadars_[0].flags & ipc::kTactRadarJammed) != 0u) {

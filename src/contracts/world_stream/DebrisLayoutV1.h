@@ -45,6 +45,7 @@ enum class DebrisPartTagV1 : std::uint8_t {
     DustPlume = 12,
     FoamWake = 13,
     ScorchMark = 14,
+    EjectionElement = 15, ///< Pilot ejection body (PanelShard=canopy, BurningChunk=rocket seat, AirframeHull=pilot+parachute)
 };
 
 inline constexpr std::uint8_t packDebrisPartTagV1(DebrisPartTagV1 tag) noexcept {

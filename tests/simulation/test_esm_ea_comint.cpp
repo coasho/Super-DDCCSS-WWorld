@@ -3,6 +3,8 @@
 
 #include "fsim/Agent.h"
 #include "fsim/World.h"
+#include "fsim/fsim_c.h"
+#include "contracts/world_stream/TacticalOverlayLayoutV1.h"
 #include "simulation/mission_systems/Cards.h"
 #include "simulation/mission_systems/ea/Dircm.h"
 #include "simulation/mission_systems/ea/Jammer.h"
@@ -879,4 +881,172 @@ TEST_CASE("Phase 1 EW: AN/AAQ-24 DIRCM laser turret physics and E-7A countermeas
     world.step(30); // 1.0 s > 0.35 s lock time
     CHECK(reportValue(tanker.payloadReport(dircmIdx), "lasing") == 1.0);
     CHECK(reportValue(tanker.payloadReport(dircmIdx), "power") > 1.0);
+    CHECK(reportValue(tanker.payloadReport(dircmIdx), "active_turrets") >= 1.0);
+}
+
+TEST_CASE("Track 2A: multi-turret DIRCM simultaneous threat tracking and C ABI DRFM deception", "[sim-m05][ea][dircm][drfm]") {
+    using namespace fsim;
+    using namespace fsim::ms;
+
+    // 1. Multi-turret DIRCM (2 turrets) tracks and lases two simultaneous closing missiles independently.
+    std::vector<std::string> dircmErrs;
+    const auto dircmPath = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR).parent_path() / "assets" / "payloads" / "an-aaq-24.json";
+    const auto dircm = readCard(dircmPath, dircmErrs);
+    REQUIRE(dircmErrs.empty());
+    REQUIRE(dircm != nullptr);
+    auto dualTurret = makeModel(*dircm, 2);
+    REQUIRE(dualTurret != nullptr);
+
+    struct TwoMissileScene final : public Scene {
+        sim::VehicleState m1{}, m2{};
+        std::vector<Emission> ems;
+        sim::EnvironmentState env{};
+        std::size_t targets(std::uint32_t* ids, const sim::VehicleState** states, std::size_t max) const override {
+            if (max < 2) return 0;
+            ids[0] = 501; states[0] = &m1;
+            ids[1] = 502; states[1] = &m2;
+            return 2;
+        }
+        double sigma(std::uint32_t, double, double, double& fluctuation) const override { fluctuation = 0.0; return 0.1; }
+        double pathLossDb(std::uint32_t, double) const override { return 100.0; }
+        const std::vector<Emission>& emissions() const override { return ems; }
+        Role role(std::uint32_t) const override { return Role::Weapon; }
+        bool weaponBurning(std::uint32_t) const override { return true; }
+        bool masked(std::uint32_t, double) const override { return false; }
+        const sim::EnvironmentState& environment() const override { return env; }
+    };
+
+    sim::VehicleState own{};
+    own.positionEcef[0] = 6378000.0;
+    own.rotationBodyToEcef[0] = 1.0; own.rotationBodyToEcef[4] = 1.0; own.rotationBodyToEcef[8] = 1.0;
+    TwoMissileScene scene;
+    // Two incoming missiles 3 km ahead at +/-12 deg azimuth closing at 600 m/s
+    scene.m1.positionEcef[0] = own.positionEcef[0] + 2900.0;
+    scene.m1.positionEcef[1] = 600.0;
+    scene.m1.positionEcef[2] = 120.0;
+    scene.m1.rotationBodyToEcef[0] = -1.0; scene.m1.rotationBodyToEcef[4] = -1.0; scene.m1.rotationBodyToEcef[8] = 1.0;
+    scene.m1.velocityBodyMs[0] = 600.0;
+
+    scene.m2.positionEcef[0] = own.positionEcef[0] + 3200.0;
+    scene.m2.positionEcef[1] = -700.0;
+    scene.m2.positionEcef[2] = 150.0;
+    scene.m2.rotationBodyToEcef[0] = -1.0; scene.m2.rotationBodyToEcef[4] = -1.0; scene.m2.rotationBodyToEcef[8] = 1.0;
+    scene.m2.velocityBodyMs[0] = 600.0;
+
+    Rng rng(12345);
+    for (int i = 0; i <= 40; ++i) {
+        dualTurret->step(i * 0.05, own, scene, rng); // 2.0 s > slew + 0.35 s lock latency
+    }
+    std::vector<DircmBeam> beams;
+    dualTurret->dircmBeams(beams);
+    REQUIRE(beams.size() == 2u);
+    CHECK(beams[0].target != beams[1].target);
+    CHECK(((beams[0].target == 501u && beams[1].target == 502u) || (beams[0].target == 502u && beams[1].target == 501u)));
+    DircmBeam single{};
+    CHECK(dualTurret->dircmBeam(single));
+    std::vector<PayloadValue> rep;
+    dualTurret->report(rep);
+    CHECK(reportValue(rep, "active_turrets") == 2.0);
+    CHECK(reportValue(rep, "turrets") == 2.0);
+
+    // 2. C ABI fsim_vehicle_ea_deception (World + permission-scoped Agent) and wire flag contract
+    CHECK(std::string(fsim_ea_deception_mode_name(FSIM_EA_DECEPTION_NOISE)) == "noise");
+    CHECK(std::string(fsim_ea_deception_mode_name(FSIM_EA_DECEPTION_RGPO)) == "rgpo");
+    CHECK(std::string(fsim_ea_deception_mode_name(FSIM_EA_DECEPTION_VGPO)) == "vgpo");
+    CHECK(std::string(fsim_ea_deception_mode_name(FSIM_EA_DECEPTION_RGPO_VGPO)) == "rgpo_vgpo");
+    CHECK(std::string(fsim_ea_deception_mode_name(FSIM_EA_DECEPTION_FALSE_TARGETS)) == "false_targets");
+
+    fsim_world_options copt;
+    fsim_world_options_init(&copt);
+    copt.name = "track2a_c_drfm";
+    copt.jsbsim_root = FSIM_TEST_JSBSIM_ROOT;
+    copt.publish = 0;
+    copt.terrain = 0;
+    copt.dt = 1.0 / 120.0;
+    copt.frame_skip = 4;
+    copt.workers = 1;
+    copt.seed = 202;
+    fsim_world* cw = nullptr;
+    REQUIRE(fsim_world_create(&copt, &cw) == FSIM_OK);
+    REQUIRE(cw != nullptr);
+    auto createC = [&](const char* name, const char* type, double eastKm) -> uint32_t {
+        fsim_vehicle_spec sp;
+        fsim_vehicle_spec_init(&sp);
+        sp.name = name;
+        sp.type = type;
+        sp.latitude_deg = 37.6;
+        sp.longitude_deg = -122.4 + (eastKm * 1000.0) / (kEarthM * std::cos(37.6 * kDeg) * kDeg);
+        sp.altitude_msl_m = 7000.0;
+        sp.heading_deg = (eastKm > 0.0) ? 270.0 : 90.0;
+        sp.airspeed_ms = 220.0;
+        uint32_t id = 0u;
+        REQUIRE(fsim_world_create_vehicle(cw, &sp, &id) == FSIM_OK);
+        return id;
+    };
+    const uint32_t growerId = createC("ea18g", "jsbsim:ea18g", 0.0);
+    const uint32_t fighterId = createC("f16c", "jsbsim:f16c", 30.0);
+    REQUIRE(growerId != 0u);
+    REQUIRE(fighterId != 0u);
+
+    // Find EA jammer payload on EA-18G
+    const uint32_t pCount = fsim_vehicle_payload_count(cw, growerId);
+    uint32_t eaPayload = UINT32_MAX;
+    for (uint32_t pi = 0; pi < pCount; ++pi) {
+        fsim_payload_info piInfo;
+        fsim_payload_info_init(&piInfo);
+        REQUIRE(fsim_vehicle_payload(cw, growerId, pi, &piInfo) == FSIM_OK);
+        if (piInfo.family == FSIM_PAYLOAD_ELECTRONIC_ATTACK) {
+            eaPayload = pi;
+            break;
+        }
+    }
+    REQUIRE(eaPayload != UINT32_MAX);
+    // Power EA payload up to Operate
+    fsim_ms_result res;
+    fsim_ms_result_init(&res);
+    REQUIRE(fsim_vehicle_payload_state(cw, growerId, eaPayload, FSIM_PAYLOAD_OPERATE, nullptr, &res) == FSIM_OK);
+    REQUIRE(res.status == FSIM_COMMAND_ACCEPTED);
+    REQUIRE(fsim_world_step(cw, 200) == FSIM_OK);
+
+    // Permission-scoped Agent on fighterId must be refused on growerId (FSIM_NOT_ALLOWED),
+    // while Agent on growerId can submit DRFM FalseTargets cleanly!
+    fsim_world* fighterAgent = nullptr;
+    fsim_world* growerAgent = nullptr;
+    REQUIRE(fsim_agent_create(cw, fighterId, "fighter-agent", &fighterAgent) == FSIM_OK);
+    REQUIRE(fsim_agent_create(cw, growerId, "grower-agent", &growerAgent) == FSIM_OK);
+    REQUIRE(fighterAgent != nullptr);
+    REQUIRE(growerAgent != nullptr);
+
+    fsim_ea_deception_command dec;
+    fsim_ea_deception_command_init(&dec);
+    dec.payload = eaPayload;
+    dec.mode = FSIM_EA_DECEPTION_FALSE_TARGETS;
+    dec.frequency_hz = 9.5e9;
+    dec.bandwidth_hz = 25e6;
+    dec.false_target_count = 4;
+    dec.range_offset_m = 600.0;
+    dec.duration_s = 10.0;
+
+    CHECK(fsim_vehicle_ea_deception(fighterAgent, growerId, &dec, nullptr, &res) == FSIM_NOT_ALLOWED);
+    REQUIRE(fsim_vehicle_ea_deception(growerAgent, growerId, &dec, nullptr, &res) == FSIM_OK);
+    CHECK(res.status == FSIM_COMMAND_ACCEPTED);
+    REQUIRE(fsim_world_step(cw, 5) == FSIM_OK);
+
+    // Validate additive TacticalJammerLobeWireV1 flag bits pass validTacticalJammerV1
+    fsim::ipc::TacticalJammerLobeWireV1 wire{};
+    wire.vehicleId = growerId;
+    wire.boresightEcef[0] = 1.0;
+    wire.halfAngleRad = 0.002f;
+    wire.rangeM = 4000.0f;
+    wire.erpDbw = 10.0f;
+    wire.frequencyGhz = 72239.0f;
+    wire.bandwidthMhz = 900.0f;
+    wire.flags = fsim::ipc::kTactJamDircmLaser;
+    CHECK(fsim::ipc::validTacticalJammerV1(wire));
+    wire.flags = fsim::ipc::kTactJamDrfmDeceptive;
+    CHECK(fsim::ipc::validTacticalJammerV1(wire));
+
+    fsim_world_destroy(growerAgent);
+    fsim_world_destroy(fighterAgent);
+    fsim_world_destroy(cw);
 }

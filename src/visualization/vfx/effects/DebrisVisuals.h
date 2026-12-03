@@ -27,6 +27,10 @@ public:
     static constexpr std::uint32_t kMaxTrailQuads = 6144;
     static constexpr std::uint32_t kMaxSectionPool = 32;
     static constexpr std::uint32_t kVoronoiBuckets = 6;
+    static constexpr std::uint32_t kBucketCanopy = 6;
+    static constexpr std::uint32_t kBucketSeat = 7;
+    static constexpr std::uint32_t kBucketParachute = 8;
+    static constexpr std::uint32_t kTotalSolidBuckets = 9;
 
     DebrisVisuals(vsg::ref_ptr<const vsg::Options> options, const std::filesystem::path& shaders);
     ~DebrisVisuals() = default;
@@ -81,6 +85,7 @@ private:
         float opacity = 0.45f;
         float seed = 0.0f;
         float spin = 1.0f;
+        bool whiteSmoke = false;
     };
     struct TrailHistory {
         std::deque<SmokeSample> samples;
@@ -113,7 +118,7 @@ private:
     vsg::ref_ptr<vsg::vec4Array> frameUbo_;
     vsg::ref_ptr<vsg::vec4Array> solidInstances_;
     vsg::ref_ptr<vsg::vec4Array> trailQuads_;
-    std::array<vsg::ref_ptr<vsg::VertexDraw>, kVoronoiBuckets> solidDraws_;
+    std::array<vsg::ref_ptr<vsg::VertexDraw>, kTotalSolidBuckets> solidDraws_;
     vsg::ref_ptr<vsg::Draw> trailDraw_;
     vsg::ref_ptr<vsg::Draw> frontTrailDraw_;
 

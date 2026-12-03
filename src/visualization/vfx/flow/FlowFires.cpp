@@ -96,48 +96,53 @@ FlowSolver::Combustion combustion() {
 bool detonation(double tntKg, const double at[3], const double drift[3], double pressurePa, double age, double dt, std::uint64_t luid,
                 std::vector<FlowSolver::Sphere>& out) {
     const double burn = kDetonationBurnS * std::cbrt(tntKg);
-    const double growS = std::max(burn * 1.45, 0.16);
+    const double growS = std::max(burn * 1.35, 0.14);
     if (!(tntKg > 0.0) || age > growS || age < -dt) return age <= growS;
     const double R = 0.5 * detonationDiameter(tntKg, pressurePa);
     const double baseSmoke = soot(kTntSoot * tntKg, sphereVolume(R));
-    const bool hotFlash = age <= burn;
+    const double expWindow = std::max(burn, kDetonationGrowSteps * kStepS);
+    const bool hotFlash = age <= expWindow;
     auto hashUnit = [](std::uint64_t s) noexcept -> double {
         s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ull;
         s = (s ^ (s >> 27)) * 0x94d049bb133111ebull;
         s ^= (s >> 31);
         return static_cast<double>(s >> 11) / 9007199254740992.0;
     };
-    // Spread total calibrated detonation expansion smoothly over growS (~10 frames) across a jittered core and
-    // 6 asymmetric swirling lobes so Flow allocates sparse neighbor blocks organically without radial CFL wall-slam
-    // into cubic Cartesian block faces (especially visible on electric/small targets with no large fuel fireball).
-    const double totalExpRate =
-        0.95 * std::pow(tntKg / 8.0, kDetonationVolumeByMass) * std::pow(thinner(pressurePa), kDetonationVolumeByAir) *
-        sphereVolume(R) / growS;
-    const double jetSpdBase = std::clamp(0.65 * R / growS, 4.5, 24.0);
+    // Spread total calibrated detonation expansion over expWindow across a jittered core and 6 asymmetric swirling
+    // lobes so Flow matches photographed fireball diameters/durations while allocating sparse blocks organically
+    // without radial CFL wall-slam into cubic Cartesian block faces.
+    const double coreAirScale = std::pow(thinner(pressurePa), kDetonationCoreByAir);
+    const double growDivS = std::min(expWindow, 0.09);
+    const bool injectDiv = age <= growDivS;
+    const double totalExpRate = injectDiv
+        ? (1.42 * kDetonationVolume * std::pow(tntKg / 8.0, kDetonationVolumeByMass) *
+           std::pow(thinner(pressurePa), kDetonationVolumeByAir) * sphereVolume(R) / growDivS)
+        : 0.0;
+    const double jetSpdBase = std::clamp(0.85 * R / growDivS, 8.0, 32.0);
     const double ageClamped = std::max(age, 0.0);
 
     // 1) Jittered hot core pocket
     {
         FlowSolver::Sphere core;
-        core.radius = std::max(0.42 * R, 0.75);
+        core.radius = std::max(0.54 * coreAirScale * R, 1.05);
         for (int a = 0; a < 3; ++a) {
-            const double jitter = (hashUnit(luid * 131u + static_cast<std::uint64_t>(a)) - 0.5) * 0.24 * R;
+            const double jitter = (hashUnit(luid * 131u + static_cast<std::uint64_t>(a)) - 0.5) * 0.22 * R;
             core.at[a] = at[a] + drift[a] * ageClamped + jitter;
             core.velocity[a] = drift[a];
         }
         turbulence(core, 0.45 * jetSpdBase, luid * 73u + 1u);
-        core.temperature = hotFlash ? 1.0 : 0.08;
+        core.temperature = hotFlash ? 1.0 : 0.04;
         core.temperatureRate = kRate;
-        core.smoke = baseSmoke * 1.15;
+        core.smoke = baseSmoke * 1.05;
         core.smokeRate = kRate;
-        core.divergence = std::min((totalExpRate * 0.22) / sphereVolume(core.radius), 32.0);
+        core.divergence = injectDiv ? std::min((totalExpRate * 0.28) / sphereVolume(core.radius), 140.0) : 0.0;
         core.divergenceRate = kRate;
         core.luid = luid;
         out.push_back(core);
     }
 
     // 2) 6 asymmetric jagged HE smoke & flash lobes with radial-plus-swirl shear
-    static constexpr double kLobeW[6] = {0.16, 0.14, 0.13, 0.13, 0.12, 0.10};
+    static constexpr double kLobeW[6] = {0.14, 0.13, 0.12, 0.12, 0.11, 0.10};
     for (int lobe = 0; lobe < 6; ++lobe) {
         const std::uint64_t sBase = luid * 911u + static_cast<std::uint64_t>(lobe) * 47u;
         const double az = (2.0 * kPi * lobe / 6.0) + (hashUnit(sBase + 1u) - 0.5) * 0.75;
@@ -145,9 +150,9 @@ bool detonation(double tntKg, const double at[3], const double drift[3], double 
         const double dx = std::cos(az) * std::cos(el);
         const double dy = std::sin(az) * std::cos(el);
         const double dz = std::sin(el);
-        const double off = R * (0.24 + 0.28 * hashUnit(sBase + 3u));
-        const double rad = std::max(R * (0.28 + 0.16 * hashUnit(sBase + 4u)), 0.65);
-        const double spd = jetSpdBase * (0.65 + 0.70 * hashUnit(sBase + 5u));
+        const double off = R * (0.34 + 0.28 * hashUnit(sBase + 3u));
+        const double rad = std::max(R * coreAirScale * (0.36 + 0.16 * hashUnit(sBase + 4u)), 0.85);
+        const double spd = jetSpdBase * (0.65 + 0.65 * hashUnit(sBase + 5u));
         const double swirl = (lobe % 2 == 0 ? 0.38 : -0.38);
         FlowSolver::Sphere s;
         s.radius = rad;
@@ -158,11 +163,11 @@ bool detonation(double tntKg, const double at[3], const double drift[3], double 
         s.velocity[1] = drift[1] + (dy + swirl * dx) * spd;
         s.velocity[2] = drift[2] + (dz + 0.15) * spd;
         s.velocityRate = kRate;
-        s.temperature = hotFlash ? (0.78 + 0.22 * hashUnit(sBase + 6u)) : 0.04;
+        s.temperature = hotFlash ? (0.86 + 0.14 * hashUnit(sBase + 6u)) : 0.03;
         s.temperatureRate = kRate;
-        s.smoke = baseSmoke * (0.95 + 0.90 * hashUnit(sBase + 7u));
+        s.smoke = baseSmoke * (0.90 + 0.75 * hashUnit(sBase + 7u));
         s.smokeRate = kRate;
-        s.divergence = std::min((totalExpRate * kLobeW[lobe]) / sphereVolume(rad), 32.0);
+        s.divergence = injectDiv ? std::min((totalExpRate * kLobeW[lobe]) / sphereVolume(rad), 140.0) : 0.0;
         s.divergenceRate = kRate;
         s.luid = luid + 1u + static_cast<std::uint64_t>(lobe);
         out.push_back(s);

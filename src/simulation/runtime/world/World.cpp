@@ -788,6 +788,7 @@ bool World::resetVehicle(std::uint32_t id, const sim::InitialConditions* ic, std
     // (its flight model's reset put its mass and its inertia back)
     e->damage.reset();
     e->crewLost = false;
+    e->crewEjected = false;
     e->damageReads = {};
     e->fireRates.clear();
     e->wreckFireUntilS = 0.0;
@@ -5415,8 +5416,44 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
         j.rangeM = static_cast<float>(std::clamp(25000.0 * std::pow(10.0, (erpDbw - 40.0) / 40.0), 25000.0, 220000.0));
         j.frequencyGhz = static_cast<float>(em.frequencyHz * 1e-9);
         j.bandwidthMhz = static_cast<float>(em.bandwidthHz * 1e-6);
-        j.flags = (em.allRound ? ipc::kTactJamAllRound : 0u) | (em.frequencyHz < 2.0e9 ? ipc::kTactJamComms : 0u);
+        j.flags = (em.allRound ? ipc::kTactJamAllRound : 0u) |
+                  (em.frequencyHz < 2.0e9 ? ipc::kTactJamComms : 0u) |
+                  (em.deceptionMode != ms::EaDeceptionModeV1::Noise ? ipc::kTactJamDrfmDeceptive : 0u);
         if (ipc::validTacticalJammerV1(j)) out.jammers.push_back(j);
+    }
+
+    // 2b. Active Optical MWIR DIRCM Laser Countermeasure Beams (AN/AAQ-24 LAIRCM)
+    {
+        std::vector<ms::DircmBeam> dircmBeams;
+        gatherActiveDircmBeams(dircmBeams);
+        for (const ms::DircmBeam& beam : dircmBeams) {
+            if (out.jammers.size() >= ipc::kMaxTacticalJammersV1) break;
+            if (!(beam.powerW > 0.0)) continue;
+            ipc::TacticalJammerLobeWireV1 j{};
+            j.vehicleId = beam.entity;
+            if (const Entry* de = entry(beam.entity)) j.slot = static_cast<std::uint32_t>(de->slot);
+            std::copy_n(beam.originEcef, 3, j.originEcef);
+            std::copy_n(beam.aimDirEcef, 3, j.boresightEcef);
+            double beamRangeM = beam.maxRangeM;
+            if (beam.target != 0u) {
+                if (const Entry* te = entry(beam.target); te && te->info.alive && te->slot < states.size()) {
+                    const sim::VehicleState& ts = states[te->slot];
+                    const double dx = ts.positionEcef[0] - beam.originEcef[0];
+                    const double dy = ts.positionEcef[1] - beam.originEcef[1];
+                    const double dz = ts.positionEcef[2] - beam.originEcef[2];
+                    const double dist = std::hypot(std::hypot(dx, dy), dz);
+                    if (std::isfinite(dist) && dist > 10.0) beamRangeM = std::min(dist, beam.maxRangeM);
+                }
+            }
+            j.halfAngleRad = static_cast<float>(std::clamp(beam.halfDivergenceRad, 0.0005, 0.05));
+            j.rangeM = static_cast<float>(std::clamp(beamRangeM, 20.0, 20000.0));
+            j.erpDbw = static_cast<float>(10.0 * std::log10(std::max(beam.powerW, 1e-3)));
+            const double midUm = std::clamp(0.5 * (beam.lowUm + beam.highUm), 1.0, 14.0);
+            j.frequencyGhz = static_cast<float>(299792.458 / midUm); // true optical carrier frequency (GHz)
+            j.bandwidthMhz = static_cast<float>(std::max(beam.highUm - beam.lowUm, 0.1) * 1000.0); // passband nm
+            j.flags = ipc::kTactJamDircmLaser;
+            if (ipc::validTacticalJammerV1(j)) out.jammers.push_back(j);
+        }
     }
 
     // 3. ESM / RWR Bearing-Only DF Rays & 3-D Gauss-Newton FIM CRLB Geolocation Ellipsoids
