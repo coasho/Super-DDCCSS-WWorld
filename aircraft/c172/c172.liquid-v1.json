@@ -3407,7 +3407,7 @@
     {
       "path": "c172.glb",
       "role": "glb",
-      "sha256": "6f0acd61a2a1a64e428bfedb5d79909d6d2ed6f927dd1905a36db8d0e3bd81c1"
+      "sha256": "fdaea44a4c76a92329a769b18fe8f7642ebd6423139e631325a9c934812a23d0"
     },
     {
       "path": "vulnerability.py",
@@ -3417,7 +3417,7 @@
     {
       "path": "breakup.py",
       "role": "native_partition_method",
-      "sha256": "d2f196f3216fa7fccf5efb26bf6e97cacb93358e4707824634d45d5a28ca0bc3"
+      "sha256": "5b72561e17b23cd0302872fd7cfb04c17f423b36e4502706e31a757eff1ee09a"
     },
     {
       "path": "manifold3d.cp313-win_amd64.pyd",

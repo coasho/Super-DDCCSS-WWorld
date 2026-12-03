@@ -33,7 +33,7 @@ set(_work "${_fixture_root}/fsim-dist-components-${_suffix}")
 set(_source "${_work}/source")
 set(_build "${_work}/build")
 file(MAKE_DIRECTORY "${_source}/cmake" "${_source}/include/fsim" "${_source}/docs/sdk"
-    "${_source}/assets/payloads" "${_source}/assets/stores" "${_source}/aircraft"
+    "${_source}/assets/config" "${_source}/assets/payloads" "${_source}/assets/stores" "${_source}/aircraft"
     "${_source}/tools/models/hangar/hangar/data"
     "${_source}/examples/simulation/scenarios" "${_source}/third_party/jsbsim")
 foreach(_module Install.cmake StageDesigns.cmake CleanDist.cmake fsimConfig.cmake.in)
@@ -48,6 +48,7 @@ file(WRITE "${_source}/cmake/RuntimeDeps.cmake" "function(fsim_copy_runtime_deps
 file(WRITE "${_source}/cmake/JsbsimPatches.cmake" "# fixture\n")
 file(WRITE "${_source}/include/fsim/fixture.h" "#pragma once\n")
 file(WRITE "${_source}/docs/sdk/fixture.md" "Fixture SDK.\n")
+file(WRITE "${_source}/assets/config/runways.bin" "FSIMRWY1\n")
 file(WRITE "${_source}/assets/payloads/fixture.json" "{}\n")
 file(WRITE "${_source}/assets/stores/fixture.json" "{}\n")
 file(WRITE "${_source}/tools/models/hangar/hangar/data/equipment_models.json" "{}\n")
@@ -107,6 +108,9 @@ foreach(_patched FGPropulsion.cpp FGRocket.h FGRocket.cpp FGThruster.cpp
         message(FATAL_ERROR "SDK package omitted its built JSBSim patch source: ${_patched}")
     endif()
 endforeach()
+if(NOT EXISTS "${_build}/dist/sdk/share/flightsim/config/runways.bin")
+    message(FATAL_ERROR "SDK package omitted its runway catalog: share/flightsim/config/runways.bin")
+endif()
 if(NOT EXISTS "${_build}/dist/examples/bin/minimal_trainer.exe")
     message(FATAL_ERROR "enabled example was not built and installed by dist")
 endif()

@@ -1,5 +1,9 @@
 # Simulation module plan
 
+<!-- SIM-M02 rotorcraft closure addendum 2026-12-03 begin -->
+**2026-12-03 Rotorcraft Functional Closure Addendum (`d6b54d75` → `v1.0.0`):** All 4 formerly deferred rotorcraft functional populations (`cf2`, `iris`, `uh1h`, `uh60`) are now closed and passing across both `ucrt64-headless` and `ucrt64-release` without modifying the immutable 2026-11-01 historical deferral ledger (`docs/data/sim-m02-deferred-rotor-issues-20261101.json`, whose SHA-256 remains pinned by `tools/validation/aerodynamics/sim_m02_closure.py`). Current `v1.0.0` dual-preset evidence passes all **28/28** formerly deferred native rotorcraft CTest cases (`20.02 s` Headless / `20.33 s` Release), all **4/4** deferred Python rotorcraft methods (within `python_sdk` 100% PASS on both presets), `fsim_tests "[damage],[rotorcraft]"` (`117/117` cases, `60,800` assertions on both presets), `liquid_population_native.{cf2,iris,uh1h,uh60}`, and 4K fullscreen `UH-60A` runway touchdown & `UH-1H` hover visual acceptance (`158.5–160.1 fps`, GPU `4.24–4.54 ms`). The 2026-11-01 closure block below is retained verbatim as historical audit provenance.
+<!-- SIM-M02 rotorcraft closure addendum 2026-12-03 end -->
+
 <!-- SIM-M02 final closure begin -->
 SIM-M02 is **closed for the user-authorized 31 fixed-wing and 53 store functional scope** on 2026-11-01. All 4 rotor functional populations are explicitly deferred at lowest priority, not passed. The common engineering matrix still covers all 88 designs: **88 engineering-complete-uncalibrated, 0 blocked**. Missing equipment measurements are optional calibration limits, not missing components. Required but unavailable components remain required, absent, failed and blocked; the native armed-store implementations do not use an inert-release waiver.
 
