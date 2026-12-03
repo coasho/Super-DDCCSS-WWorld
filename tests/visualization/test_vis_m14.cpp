@@ -233,6 +233,27 @@ TEST_CASE("VIS-M14 TacticalVolumes Blue/Red affiliation and clean 4-mode CameraC
     CHECK(world::TacticalVolumes::inferSide("bandit-red") == world::TacticalVolumes::Side::Red);
     CHECK(world::TacticalVolumes::inferSide("Su27-1") == world::TacticalVolumes::Side::Red);
     CHECK(world::TacticalVolumes::inferSide("civil-01") == world::TacticalVolumes::Side::Neutral);
+
+    // Detached Free / --view camera must keep its configured focus & held altitude when a vehicle appears and later dies.
+    auto ellipsoid = vsg::EllipsoidModel::create();
+    auto lookAt = vsg::LookAt::create();
+    auto camera = vsg::Camera::create(vsg::Perspective::create(45.0, 16.0 / 9.0, 1.0, 1e6), lookAt,
+                                      vsg::ViewportState::create(VkExtent2D{1920, 1080}));
+    auto ctrl = world::CameraController::create(camera, lookAt, ellipsoid);
+    ctrl->setFreeView(37.640044, -122.312063, 1814.8, 24.0, 135.0, 10.0);
+    ctrl->update(nullptr, 0.016);
+    const vsg::dvec3 expectedCenter = lookAt->center;
+
+    sim::VehicleState target{};
+    const vsg::dvec3 targetEcef = ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(37.640037, -122.313274, 1754.9));
+    target.positionEcef[0] = targetEcef.x;
+    target.positionEcef[1] = targetEcef.y;
+    target.positionEcef[2] = targetEcef.z;
+    ctrl->update(&target, 0.016);
+    CHECK(vsg::length(lookAt->center - expectedCenter) < 1e-3);
+    // Simulate vehicle death (target -> nullptr): Free camera must NOT snap to dead vehicle coordinates!
+    ctrl->update(nullptr, 0.016);
+    CHECK(vsg::length(lookAt->center - expectedCenter) < 1e-3);
 }
 
 TEST_CASE("Cruciform X-fin missiles attach condensation vortices to all four actual fin tips", "[render][vapour]") {

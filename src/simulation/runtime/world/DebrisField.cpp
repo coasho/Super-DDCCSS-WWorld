@@ -1950,11 +1950,11 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
                     const double vVert = dot(vel, up);
                     V3 vHoriz = vel - up * vVert;
                     if (b.ageS < 0.65) {
-                        // Catapult / rocket seat climb phase before seat-man separation.
-                        V3 acc = up * (120.0 - kG);
-                        const V3 vRel = vel - windEcef;
-                        const double spd = length(vRel);
-                        if (spd > 1.0) acc += vRel * (-0.015 * spd);
+                        // Catapult / rocket seat climb phase: pilot stays strapped in seat and clears the fireball cleanly.
+                        V3 acc = up * (135.0 - kG);
+                        const V3 vRelH = vHoriz - windEcef;
+                        const double spdH = length(vRelH);
+                        if (spdH > 1.0) acc += vRelH * (-0.012 * spdH);
                         vel += acc * dt;
                         b.halfExtentsM[0] = 0.45;
                         b.halfExtentsM[1] = 0.45;

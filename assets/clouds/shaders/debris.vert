@@ -36,6 +36,7 @@ layout(location = 0) out vec3 v_posRelEye;
 layout(location = 1) out vec3 v_normalEcef;
 layout(location = 2) out vec3 v_baseColor;
 layout(location = 3) out vec4 v_params; // x = tempK, y = scorch, z = edgeGlow, w = tone
+layout(location = 4) flat out float v_bucketId;
 
 vec3 quatRotate(vec4 q, vec3 v) {
     vec3 t = 2.0 * cross(q.xyz, v);
@@ -56,5 +57,6 @@ void main() {
     v_normalEcef = nWorld;
     v_baseColor = inst.colorAndArch.rgb;
     v_params = vec4(inst.posAndTemp.w, inst.scaleAndScorch.w, inMeta.x, inMeta.y);
+    v_bucketId = inst.colorAndArch.w;
     gl_Position = pc.projection * pc.modelView * vec4(posRel, 1.0);
 }

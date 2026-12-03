@@ -335,10 +335,10 @@ vsg::ref_ptr<vsg::VertexDraw> buildEjectionSeatMesh() {
 vsg::ref_ptr<vsg::VertexDraw> buildParachutePilotMesh() {
     std::vector<vsg::vec3> pos, norm;
     std::vector<vsg::vec2> meta;
-    constexpr int kGores = 16;
-    constexpr int kRings = 6;
+    constexpr int kGores = 24;
+    constexpr int kRings = 8;
     constexpr float kTwoPi = 6.2831853f;
-    // Hemispherical parachute canopy at top (+Z from +0.28 to +1.00)
+    // Hemispherical parachute canopy at top (+Z from +0.28 to +1.00) with smooth outward normals
     auto domePt = [](int ir, int ig) -> vsg::vec3 {
         const float phi = (static_cast<float>(ir) / static_cast<float>(kRings)) * (0.50f * 3.14159265f);
         const float th = (static_cast<float>(ig) / static_cast<float>(kGores)) * kTwoPi;
@@ -346,31 +346,46 @@ vsg::ref_ptr<vsg::VertexDraw> buildParachutePilotMesh() {
         const float z = 0.28f + 0.72f * std::cos(phi);
         return {r * std::cos(th), r * std::sin(th), z};
     };
+    auto domeNorm = [](int ir, int ig) -> vsg::vec3 {
+        const float phi = (static_cast<float>(ir) / static_cast<float>(kRings)) * (0.50f * 3.14159265f);
+        const float th = (static_cast<float>(ig) / static_cast<float>(kGores)) * kTwoPi;
+        return vsg::normalize(vsg::vec3(std::sin(phi) * std::cos(th), std::sin(phi) * std::sin(th), std::cos(phi) / 0.72f));
+    };
+    auto pushSmoothTri = [&](const vsg::vec3& p0, const vsg::vec3& p1, const vsg::vec3& p2,
+                             const vsg::vec3& n0, const vsg::vec3& n1, const vsg::vec3& n2, float tone) {
+        pos.push_back(p0); pos.push_back(p1); pos.push_back(p2);
+        norm.push_back(n0); norm.push_back(n1); norm.push_back(n2);
+        meta.emplace_back(0.0f, tone); meta.emplace_back(0.0f, tone); meta.emplace_back(0.0f, tone);
+    };
     for (int ir = 0; ir < kRings; ++ir) {
         for (int ig = 0; ig < kGores; ++ig) {
             const vsg::vec3 p00 = domePt(ir, ig), p10 = domePt(ir + 1, ig);
             const vsg::vec3 p11 = domePt(ir + 1, ig + 1), p01 = domePt(ir, ig + 1);
-            // High-visibility alternating orange/white parachute canopy gores
-            const float tone = ((ig % 2) == 0) ? 1.00f : 0.62f;
-            pushTriMesh(pos, norm, meta, p00, p10, p11, 0.0f, tone);
-            pushTriMesh(pos, norm, meta, p00, p11, p01, 0.0f, tone);
+            const vsg::vec3 n00 = domeNorm(ir, ig), n10 = domeNorm(ir + 1, ig);
+            const vsg::vec3 n11 = domeNorm(ir + 1, ig + 1), n01 = domeNorm(ir, ig + 1);
+            // Military C-9 alternating international-orange (0.72) and ripstop-white (0.96) gores
+            const float tone = ((ig % 2) == 0) ? 0.96f : 0.72f;
+            pushSmoothTri(p00, p10, p11, n00, n10, n11, tone);
+            pushSmoothTri(p00, p11, p01, n00, n11, n01, tone);
         }
     }
-    // 8 crisp taut shroud risers converging from canopy skirt (z = +0.28) to pilot harness (z = -0.58)
-    for (int s = 0; s < 8; ++s) {
-        const float th = (static_cast<float>(s) / 8.0f) * kTwoPi;
+    // 12 taut slender suspension shroud lines converging from canopy skirt (z = +0.28) to pilot risers (z = -0.56)
+    for (int s = 0; s < 12; ++s) {
+        const float th = (static_cast<float>(s) / 12.0f) * kTwoPi;
         const float c = std::cos(th), sn = std::sin(th);
-        const vsg::vec3 top(c * 0.96f, sn * 0.96f, 0.28f);
-        const vsg::vec3 bot(c * 0.09f, sn * 0.09f, -0.58f);
-        const vsg::vec3 side(-sn * 0.018f, c * 0.018f, 0.0f);
-        pushTriMesh(pos, norm, meta, top - side, top + side, bot + side, 0.0f, 0.40f);
-        pushTriMesh(pos, norm, meta, top - side, bot + side, bot - side, 0.0f, 0.40f);
+        const vsg::vec3 top(c * 0.97f, sn * 0.97f, 0.28f);
+        const vsg::vec3 bot(c * 0.08f, sn * 0.08f, -0.56f);
+        const vsg::vec3 side(-sn * 0.0085f, c * 0.0085f, 0.0f);
+        pushTriMesh(pos, norm, meta, top - side, top + side, bot + side, 0.0f, 0.46f);
+        pushTriMesh(pos, norm, meta, top - side, bot + side, bot - side, 0.0f, 0.46f);
     }
-    // Suspended pilot figure (flight suit torso, helmet, legs) at bottom (z = -0.52..-0.98)
-    pushBoxMesh(pos, norm, meta, {0.0f, 0.0f, -0.55f}, {0.07f, 0.07f, 0.06f}, 0.0f, 0.95f); // white helmet
-    pushBoxMesh(pos, norm, meta, {0.0f, 0.0f, -0.71f}, {0.08f, 0.11f, 0.11f}, 0.0f, 0.28f); // flight suit torso
-    pushBoxMesh(pos, norm, meta, {0.0f, -0.05f, -0.90f}, {0.045f, 0.04f, 0.10f}, 0.0f, 0.24f); // left leg
-    pushBoxMesh(pos, norm, meta, {0.0f,  0.05f, -0.90f}, {0.045f, 0.04f, 0.10f}, 0.0f, 0.24f); // right leg
+    // Suspended pilot figure (white HGU-55 helmet + dark visor, sage-olive flight suit torso, arms, harness & boots)
+    pushBoxMesh(pos, norm, meta, {0.0f, 0.0f, -0.54f}, {0.068f, 0.065f, 0.058f}, 0.0f, 0.12f);  // matte white flight helmet
+    pushBoxMesh(pos, norm, meta, {0.0f, 0.0f, -0.70f}, {0.075f, 0.105f, 0.105f}, 0.0f, 0.28f);  // sage-olive flight suit torso
+    pushBoxMesh(pos, norm, meta, {0.0f, -0.115f, -0.64f}, {0.036f, 0.032f, 0.075f}, 0.0f, 0.28f); // left arm gripping riser
+    pushBoxMesh(pos, norm, meta, {0.0f,  0.115f, -0.64f}, {0.036f, 0.032f, 0.075f}, 0.0f, 0.28f); // right arm gripping riser
+    pushBoxMesh(pos, norm, meta, {0.0f, -0.048f, -0.89f}, {0.042f, 0.038f, 0.095f}, 0.0f, 0.26f); // left leg
+    pushBoxMesh(pos, norm, meta, {0.0f,  0.048f, -0.89f}, {0.042f, 0.038f, 0.095f}, 0.0f, 0.26f); // right leg
     return buildMeshDraw(pos, norm, meta);
 }
 

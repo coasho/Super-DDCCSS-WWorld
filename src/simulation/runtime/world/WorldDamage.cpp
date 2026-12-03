@@ -1355,6 +1355,59 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
         capturedVictims.push_back({e,s,{cg[0],cg[1],cg[2]},t});
         if (miss < nearest) nearest = miss, out[burstAt].target = static_cast<std::uint32_t>(slot) + 1;
     }
+    const auto emitMunitionCrater = [&]() {
+        // B-59 follow-up: surface / near-ground munition detonation spawns a persistent scorched blast crater,
+        // ballistic ejecta, grounded burning embers, and Flow ground-colliding residual crater fire/smoke
+        // (or hydrodynamic ocean geyser + foam collar over water).
+        if (destructionMode_ != DestructionModeV1::LightweightDebris || !(warhead->tntKg >= 0.5)) return;
+        double lat = 0.0, lon = 0.0, altM = 0.0;
+        ms::damage::geodetic(b.at, lat, lon, altM);
+        const double groundH = ground_ ? ground_->heightAboveEllipsoidM(lat, lon) : 0.0;
+        const double aglM = altM - groundH;
+        const double blastReachM = std::max(18.0, 9.0 * std::cbrt(warhead->tntKg));
+        if (!std::isfinite(aglM) || aglM > blastReachM) return;
+        const ms::damage::V3 up{std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)};
+        const ms::damage::V3 surfPos = b.at - up * aglM;
+        const ms::damage::V3 normal = terrainNormalAt(lat, lon);
+        ms::damage::SurfaceKind surface = ms::damage::SurfaceKind::Soil;
+        if (impactSurfaceOverride_) {
+            surface = *impactSurfaceOverride_;
+        } else if (terrain_ && ground_ && std::isfinite(groundH) && groundH <= 0.25) {
+            surface = ms::damage::SurfaceKind::Water;
+        } else {
+            const double cosSlope = std::clamp(ms::damage::dot(normal, up), 0.0, 1.0);
+            if (cosSlope <= 0.92718385 || (ground_ && groundH >= 1800.0 && cosSlope <= 0.9781476)) {
+                surface = ms::damage::SurfaceKind::Rock;
+            }
+        }
+        MunitionCraterSpawn crater;
+        crater.ownerVehicleId = d.weapon;
+        crater.positionEcef[0] = surfPos.x; crater.positionEcef[1] = surfPos.y; crater.positionEcef[2] = surfPos.z;
+        crater.normalEcef[0] = normal.x; crater.normalEcef[1] = normal.y; crater.normalEcef[2] = normal.z;
+        crater.incomingVelocityEcef[0] = d.velocityEcef[0];
+        crater.incomingVelocityEcef[1] = d.velocityEcef[1];
+        crater.incomingVelocityEcef[2] = d.velocityEcef[2];
+        crater.tntKg = warhead->tntKg;
+        crater.surface = surface;
+        debrisField_.spawnMunitionCrater(crater, debrisRng_);
+
+        if (surface != ms::damage::SurfaceKind::Water) {
+            ipc::EngagementEvent craterFire{};
+            craterFire.kind = static_cast<std::uint8_t>(ipc::EngagementKind::Fire);
+            craterFire.slot = weapon ? static_cast<std::uint32_t>(weapon->slot) : 0u;
+            craterFire.simTime = simTime_;
+            craterFire.positionEcef[0] = surfPos.x;
+            craterFire.positionEcef[1] = surfPos.y;
+            craterFire.positionEcef[2] = surfPos.z;
+            craterFire.normalEcef[0] = normal.x;
+            craterFire.normalEcef[1] = normal.y;
+            craterFire.normalEcef[2] = normal.z;
+            craterFire.amountKg = std::clamp(warhead->tntKg * 1.15, 8.0, 160.0);
+            craterFire.rateKgS = std::clamp(warhead->tntKg * 0.032, 0.45, 2.8);
+            std::snprintf(craterFire.name, sizeof craterFire.name, "crater");
+            out.push_back(craterFire);
+        }
+    };
     if(causalRequested&&!sharedScene) {LOG_WARN("session") << "selected warhead provider has no causal scene capability";return {};}
     ms::damage::SceneAssessmentV1 assessment;
     if(sharedScene&&(!capturedVictims.empty()||causal)) {
@@ -1445,8 +1498,10 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
             const double carrierSampleTimeS=pending.sampleTimeS;
             const double carrierLifetimeS=pending.lifetimeS;
             damageContinuation_->pending.push_back(std::move(pending));
-            if (destructionMode_ == DestructionModeV1::LightweightDebris)
+            if (destructionMode_ == DestructionModeV1::LightweightDebris) {
                 evaluateUnsectionedDetonationTargets(d, *warhead, b.at, states, weapon, out);
+                emitMunitionCrater();
+            }
             for(const auto& event:out)engage(event); // The burst is published once; future hits are not.
             if(contact) {
                 // Direct armed body-contact: if the residual non-warhead carrier
@@ -1565,59 +1620,7 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
     }
     if (destructionMode_ == DestructionModeV1::LightweightDebris) {
         evaluateUnsectionedDetonationTargets(d, *warhead, b.at, states, weapon, out);
-        // B-59 follow-up: surface / near-ground munition detonation spawns a persistent scorched blast crater,
-        // ballistic ejecta, grounded burning embers, and Flow ground-colliding residual crater fire/smoke
-        // (or hydrodynamic ocean geyser + foam collar over water).
-        if (warhead->tntKg >= 0.5) {
-            double lat = 0.0, lon = 0.0, altM = 0.0;
-            ms::damage::geodetic(b.at, lat, lon, altM);
-            const double groundH = ground_ ? ground_->heightAboveEllipsoidM(lat, lon) : 0.0;
-            const double aglM = altM - groundH;
-            const double blastReachM = std::max(18.0, 9.0 * std::cbrt(warhead->tntKg));
-            if (std::isfinite(aglM) && aglM <= blastReachM) {
-                const ms::damage::V3 up{std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)};
-                const ms::damage::V3 surfPos = b.at - up * aglM;
-                const ms::damage::V3 normal = terrainNormalAt(lat, lon);
-                ms::damage::SurfaceKind surface = ms::damage::SurfaceKind::Soil;
-                if (impactSurfaceOverride_) {
-                    surface = *impactSurfaceOverride_;
-                } else if (terrain_ && ground_ && std::isfinite(groundH) && groundH <= 0.25) {
-                    surface = ms::damage::SurfaceKind::Water;
-                } else {
-                    const double cosSlope = std::clamp(ms::damage::dot(normal, up), 0.0, 1.0);
-                    if (cosSlope <= 0.92718385 || (ground_ && groundH >= 1800.0 && cosSlope <= 0.9781476)) {
-                        surface = ms::damage::SurfaceKind::Rock;
-                    }
-                }
-                MunitionCraterSpawn crater;
-                crater.ownerVehicleId = d.weapon;
-                crater.positionEcef[0] = surfPos.x; crater.positionEcef[1] = surfPos.y; crater.positionEcef[2] = surfPos.z;
-                crater.normalEcef[0] = normal.x; crater.normalEcef[1] = normal.y; crater.normalEcef[2] = normal.z;
-                crater.incomingVelocityEcef[0] = d.velocityEcef[0];
-                crater.incomingVelocityEcef[1] = d.velocityEcef[1];
-                crater.incomingVelocityEcef[2] = d.velocityEcef[2];
-                crater.tntKg = warhead->tntKg;
-                crater.surface = surface;
-                debrisField_.spawnMunitionCrater(crater, debrisRng_);
-
-                if (surface != ms::damage::SurfaceKind::Water) {
-                    ipc::EngagementEvent craterFire{};
-                    craterFire.kind = static_cast<std::uint8_t>(ipc::EngagementKind::Fire);
-                    craterFire.slot = weapon ? static_cast<std::uint32_t>(weapon->slot) : 0u;
-                    craterFire.simTime = simTime_;
-                    craterFire.positionEcef[0] = surfPos.x;
-                    craterFire.positionEcef[1] = surfPos.y;
-                    craterFire.positionEcef[2] = surfPos.z;
-                    craterFire.normalEcef[0] = normal.x;
-                    craterFire.normalEcef[1] = normal.y;
-                    craterFire.normalEcef[2] = normal.z;
-                    craterFire.amountKg = std::clamp(warhead->tntKg * 1.15, 8.0, 160.0);
-                    craterFire.rateKgS = std::clamp(warhead->tntKg * 0.032, 0.45, 2.8);
-                    std::snprintf(craterFire.name, sizeof craterFire.name, "crater");
-                    out.push_back(craterFire);
-                }
-            }
-        }
+        emitMunitionCrater();
     }
     for (const auto& ev : out) engage(ev);
     retireDestroyedVehicles();

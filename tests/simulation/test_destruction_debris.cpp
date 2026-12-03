@@ -1825,6 +1825,68 @@ TEST_CASE("Track 2B: Mk 82 ground detonation spawns scorched crater, ejecta, res
         CHECK(geysers >= 4);
         CHECK(foams >= 4);
     }
+
+    // 3. Causal live-released Mk 82 bomb impacting flat Soil -> emits full crater debris layers & PoolFire
+    {
+        auto opt = lightweightOptions("track2b_mk82_causal_release", 2103);
+        opt.terrain = false;
+        session::World w(opt);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+        w.setImpactSurfaceV1(dmg::SurfaceKind::Soil);
+
+        session::VehicleSpec s;
+        s.name = "viper-bomber";
+        s.type = "jsbsim:f16c";
+        s.initial.latitudeDeg = 37.626;
+        s.initial.longitudeDeg = -122.392;
+        s.initial.altitudeMslM = 180.0;
+        s.initial.headingDeg = 90.0;
+        s.initial.airspeedTrueMs = 195.0;
+        const auto id = w.createVehicle(s);
+        REQUIRE(id != 0);
+
+        const auto* host = w.missionSystems(id);
+        REQUIRE(host != nullptr);
+        std::uint16_t storesIdx = static_cast<std::uint16_t>(host->payloads().size());
+        for (const auto& p : host->payloads()) {
+            if (p.family == ms::Family::StoreStation) {
+                storesIdx = p.index;
+                break;
+            }
+        }
+        REQUIRE(storesIdx < host->payloads().size());
+        REQUIRE(w.loadStore(id, storesIdx, 3, "mk82") == ms::Reason::None);
+        REQUIRE(w.submit(id, ms::StateCommand{storesIdx, ms::PayloadState::Operate}).accepted());
+        for (int k = 0; k < 240; ++k) {
+            w.step(1);
+            if (w.missionSystems(id)->payloads()[storesIdx].state == ms::PayloadState::Operate) break;
+        }
+        ms::StrikeCommand sc;
+        sc.payload = storesIdx;
+        sc.store = "mk82";
+        sc.quantity = 1;
+        sc.consent = true;
+        REQUIRE(w.submit(id, sc).accepted());
+        // Step 8.5 s so released Mk 82 falls from 180 m AGL (~6.1 s), detonates causally on Soil, and spawns crater.
+        w.step(stepsFor(w, 8.5));
+
+        std::vector<ipc::DebrisBodyWireV1> wire;
+        w.debrisField().fillWire(wire);
+        int scorch = 0, dust = 0, ejecta = 0, burningCores = 0;
+        for (const auto& b : wire) {
+            REQUIRE(ipc::validDebrisBodyV1(b));
+            const auto tag = ipc::debrisPartTagV1(b.flags);
+            if (tag == ipc::DebrisPartTagV1::ScorchMark) ++scorch;
+            else if (tag == ipc::DebrisPartTagV1::DustPlume) ++dust;
+            else if (static_cast<ipc::DebrisArchetypeV1>(b.archetype) == ipc::DebrisArchetypeV1::BurningChunk &&
+                     (b.flags & ipc::kDebrisFlagBurning) != 0u) ++burningCores;
+            else if (tag >= ipc::DebrisPartTagV1::VoronoiShard0 && tag <= ipc::DebrisPartTagV1::VoronoiShard5) ++ejecta;
+        }
+        CHECK(scorch >= 4);
+        CHECK(dust >= 8);
+        CHECK(ejecta >= 4);
+        CHECK(burningCores >= 2);
+    }
 }
 
 TEST_CASE("Track 2C: Pilot ejection spawns canopy, rocket seat & 5.5 m/s parachute for manned aircraft; suppressed for UAV",

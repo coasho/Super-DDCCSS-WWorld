@@ -363,6 +363,10 @@ CameraFramePlan CameraDirector::evaluateFrame(const CameraFrameContext& ctx) {
             R[6] * vb[0] + R[7] * vb[1] + R[8] * vb[2]);
     } else if (targetPosePending) {
         deathGlideActive_ = false;
+    } else if (ctx.cameraMode == world::CameraController::Mode::Free) {
+        // Detached Free / --view camera stays strictly where the user positioned it.
+        deathGlideActive_ = false;
+        cameraHeldAfterDeath_ = true;
     } else if (ctx.cameraHasTarget) {
         cameraHeldAfterDeath_ = true;
         deathGlideSawDebris_ = false;
@@ -412,6 +416,7 @@ CameraFramePlan CameraDirector::evaluateFrame(const CameraFrameContext& ctx) {
             bool hasMajor = false;
             for (const auto& b : frame.debrisFrame->bodies) {
                 if (b.ownerVehicleId != lastFollowedVehicleId_) continue;
+                if (ipc::debrisPartTagV1(b.flags) == ipc::DebrisPartTagV1::EjectionElement) continue;
                 const auto arch = static_cast<ipc::DebrisArchetypeV1>(b.archetype);
                 if (arch == ipc::DebrisArchetypeV1::AirframeHull || arch == ipc::DebrisArchetypeV1::WingFragment) {
                     hasMajor = true;
@@ -420,6 +425,7 @@ CameraFramePlan CameraDirector::evaluateFrame(const CameraFrameContext& ctx) {
             }
             for (const auto& b : frame.debrisFrame->bodies) {
                 if (b.ownerVehicleId != lastFollowedVehicleId_) continue;
+                if (ipc::debrisPartTagV1(b.flags) == ipc::DebrisPartTagV1::EjectionElement) continue;
                 const auto arch = static_cast<ipc::DebrisArchetypeV1>(b.archetype);
                 if (arch == ipc::DebrisArchetypeV1::SparkEmber || arch == ipc::DebrisArchetypeV1::SplashPlume) continue;
                 if (hasMajor && arch != ipc::DebrisArchetypeV1::AirframeHull && arch != ipc::DebrisArchetypeV1::WingFragment) continue;
@@ -438,6 +444,7 @@ CameraFramePlan CameraDirector::evaluateFrame(const CameraFrameContext& ctx) {
                 double varSum = 0.0;
                 for (const auto& b : frame.debrisFrame->bodies) {
                     if (b.ownerVehicleId != lastFollowedVehicleId_) continue;
+                    if (ipc::debrisPartTagV1(b.flags) == ipc::DebrisPartTagV1::EjectionElement) continue;
                     const auto arch = static_cast<ipc::DebrisArchetypeV1>(b.archetype);
                     if (arch == ipc::DebrisArchetypeV1::SparkEmber || arch == ipc::DebrisArchetypeV1::SplashPlume) continue;
                     if (hasMajor && arch != ipc::DebrisArchetypeV1::AirframeHull && arch != ipc::DebrisArchetypeV1::WingFragment) continue;

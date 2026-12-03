@@ -552,7 +552,11 @@ void CameraController::apply(vsg::ScrollWheelEvent& e) {
 void CameraController::update(const sim::VehicleState* target, double dtSeconds) {
     const bool hadTarget = hasTarget_;
     hasTarget_ = target != nullptr;
-    if (target) {
+    if (mode_ == Mode::Free) {
+        // Detached Free / --view camera stays strictly at its configured focus & held altitude
+        // even as vehicles appear or are destroyed in the scene.
+        if (target) lastTargetPos_ = positionEcef(*target);
+    } else if (target) {
         if (!hadTarget) {
             heldAltitude_ = false;
             if (resetWhileDetached_) {
