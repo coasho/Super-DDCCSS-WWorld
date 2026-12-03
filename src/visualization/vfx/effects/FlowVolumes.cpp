@@ -633,26 +633,35 @@ void FlowVolumes::add(const ipc::EngagementEvent& event, const vsg::EllipsoidMod
     // bounded below by the solid ground collider (B-53), and leaves a burning surface pool slick.
     const vsg::dvec3 normal(event.normalEcef[0], event.normalEcef[1], event.normalEcef[2]);
     const bool groundStrike = fire && event.amountKg > 0.0 && vsg::length(normal) > 0.5;
+    // Preserve exact physical EngagementEvent::amountKg while capping Flow's volumetric spill mass so 100+ ton bomber
+    // crashes form towering ~71 m multi-lobe fireballs with black soot billows inside Flow's 4096-leaf sparse atlas!
+    const double visualSpillKg = fire ? std::min(event.amountKg, 1800.0) : event.amountKg;
+    const double visualPoolKg = std::min(event.amountKg, 2500.0);
     if (groundStrike)
-        // Hug the terrain/sea surface so the lower expansion collides with groundPlane_ and rolls radially outward
-        // as a true hemispherical ground-hugging explosion rather than inflating in mid-air like a round ball!
-        at += vsg::normalize(normal) * (0.38 * std::cbrt(event.amountKg));
+        // Hug the terrain/sea/mountain surface so the lower expansion collides with groundPlane_ and rolls radially
+        // along the true terrain slope rather than inflating in mid-air or burrowing into rock!
+        at += vsg::normalize(normal) * (0.38 * std::cbrt(visualSpillKg));
     origin(at, event.simTime, ellipsoid);
     const double altitude = ellipsoid.convertECEFToLatLongAltitude(at).z;
     const double pressure = flowfires::pressureAt(air_, altitude);
     const vsg::dvec3 p = toAir(at, event.simTime), v = velocityToAir(velocity);
     if (groundStrike) {
         const vsg::dvec3 surf = toAir(surfaceEcef, event.simTime);
+        const vsg::dvec3 nUnit = vsg::normalize(normal);
+        const vsg::dvec3 nLocal = vsg::normalize(vsg::dvec3(vsg::dot(nUnit, east_), vsg::dot(nUnit, north_), vsg::dot(nUnit, up_)));
         groundPlane_.enabled = true;
         groundPlane_.z = surf.z;
         groundPlane_.centerX = surf.x;
         groundPlane_.centerY = surf.y;
+        groundPlane_.normal[0] = nLocal.x;
+        groundPlane_.normal[1] = nLocal.y;
+        groundPlane_.normal[2] = nLocal.z;
         groundPlane_.halfExtent = 250.0;
         if (event.rateKgS > 0.0) {
             PoolFire pool;
-            pool.spilledKg = event.amountKg;
+            pool.spilledKg = visualPoolKg;
             // SFPE JP-8 surface pool burning rate (~0.055 kg/(m^2*s) over slick area, capped at 4 kg/s).
-            const double poolR = ff::poolRadius(event.amountKg);
+            const double poolR = ff::poolRadius(visualPoolKg);
             const double sfpeRate = 0.055 * 3.141592653589793 * poolR * poolR;
             pool.rateKgS = std::clamp(event.rateKgS, 0.4, std::max(4.0, sfpeRate));
             pool.since = event.simTime;
@@ -679,11 +688,11 @@ void FlowVolumes::add(const ipc::EngagementEvent& event, const vsg::EllipsoidMod
             LOG_INFO("world") << "Flow: " << component << " on slot " << event.slot << " leaks " << leak->rateKgS << " kg/s from t=" << event.simTime;
         }
     }
-    if (!(event.amountKg > 0.0)) return;
+    if (!(visualSpillKg > 0.0)) return;
     Burst b;
     b.detonation = !fire;
     b.time = event.simTime;
-    b.amountKg = event.amountKg;
+    b.amountKg = visualSpillKg;
     b.pressurePa = pressure;
     b.at[0] = p.x, b.at[1] = p.y, b.at[2] = p.z;
     vsg::dvec3 motion = v; // a spill: the hole's path
@@ -749,7 +758,8 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
             // explosive fireball cooling into pitch-black soot rather than a 100 m continuous fiery torch!
             const double decay = std::clamp(1.0 - static_cast<double>(b.ageS) / 1.5, 0.0, 1.0);
             const bool isCentre = ipc::debrisPartTagV1(b.flags) == ipc::DebrisPartTagV1::SectionCentre;
-            const double rate = (isCentre ? 3.2 : 1.4) * decay * decay;
+            const double chunkScale = std::clamp(static_cast<double>(b.halfExtentsM[0]) / 2.6, 0.22, 2.2);
+            const double rate = (isCentre ? 3.2 : 1.4) * chunkScale * decay * decay;
             if (rate < 0.12) continue;
             const double alt = ellipsoid.convertECEFToLatLongAltitude(p).z;
             debrisBurners.push_back({p, v, rate, alt, (1ull << 24) + static_cast<std::uint64_t>(b.id)});

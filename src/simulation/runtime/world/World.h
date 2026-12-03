@@ -876,6 +876,9 @@ private:
         double slideVelocityEcef[3] = {};
         double slideNormalEcef[3] = {};
         double slideSparkAccumS = 0.0;
+        double slideMinBellyCgM = 1.55;
+        double slideSizeScale = 1.0;
+        double slideMassKg = 8500.0;
         ms::WeaponRecord origin;           ///< a weapon's: the store it was (MS-7; store, station, activity, target, jettisoned)
         std::uint32_t launchSeekerCue = 0; ///< actual on-rail observation, never a designation ID
         std::unique_ptr<ms::components::GuidanceProviderV1> guidance;
@@ -1373,7 +1376,12 @@ private:
     ipc::DebrisFrameV1 collectDebrisFrame() const;
     void retireDestroyedVehicles();
     void applySlidePose(std::size_t slot, sim::VehicleState& state) const noexcept;
-    ms::damage::SurfaceKind detectImpactSurface(const sim::VehicleState& state) const noexcept;
+    ms::damage::V3 terrainNormalAt(double latRad, double lonRad) const noexcept;
+    ms::damage::SurfaceKind detectImpactSurface(const sim::VehicleState& state,
+                                                const ms::damage::V3* normalEcef = nullptr) const noexcept;
+    void evaluateUnsectionedDetonationTargets(const Detonation& d, const ms::damage::Warhead& warhead,
+                                              const ms::damage::V3& burstAt, const std::vector<sim::VehicleState>& states,
+                                              const Entry* weapon, std::vector<ipc::EngagementEvent>& out);
     void evaluateEntryDestruction(Entry& e, const ms::damage::Impact* impact, double pressurePa, int newlySeparated,
                                   double dtS, std::vector<ipc::EngagementEvent>* events);
     void stepWreckSlidesAndFuel(double dt);

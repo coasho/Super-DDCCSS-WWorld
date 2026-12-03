@@ -355,6 +355,136 @@ PreparedDamageBoundaryV1 prepareDamageBoundaryV1(
     return result;
 }
 
+struct AirframeScale {
+    double lengthM = 15.0;
+    double spanM = 10.0;
+    double heightM = 4.5;
+    double sizeScale = 1.0;
+    double massScale = 1.0;
+    double wreckHalfM[3] = {5.4, 1.35, 1.48};
+    double minBellyCgM = 1.55;
+    double hitRadiusM = 5.5;
+    double sectionOffsets[5][3] = {};
+    double sectionHalfExtents[5][3] = {};
+    bool hasSectionOffsets = false;
+    bool hasSectionHalfExtents = false;
+    std::uint8_t availableSectionsMask = 0x1Fu;
+};
+
+AirframeScale computeAirframeScale(const ms::damage::Airframe* frame, sim::FlightModel& model, double massKg) {
+    AirframeScale out;
+    const double safeMass = (std::isfinite(massKg) && massKg > 0.005) ? massKg : 8000.0;
+    out.massScale = std::clamp(std::cbrt(safeMass / 10000.0), 0.015, 3.5);
+
+    double cgBody[3] = {0.0, 0.0, 0.0};
+    model.cgFromOriginBodyM(cgBody);
+
+    if (frame && !frame->panels.empty()) {
+        static constexpr const char* kNames[5] = {"nose", "centre", "left wing", "right wing", "tail"};
+        int slotOfSection[32];
+        std::fill(std::begin(slotOfSection), std::end(slotOfSection), -1);
+        out.availableSectionsMask = 0;
+        for (int si = 0; si < 5; ++si) {
+            const int idx = frame->section(kNames[si]);
+            if (idx >= 0 && static_cast<std::size_t>(idx) < frame->sections.size()) {
+                out.availableSectionsMask |= static_cast<std::uint8_t>(1u << si);
+                if (idx < 32) slotOfSection[idx] = si;
+                const auto& sec = frame->sections[static_cast<std::size_t>(idx)];
+                out.sectionOffsets[si][0] = sec.cg.x - cgBody[0];
+                out.sectionOffsets[si][1] = sec.cg.y - cgBody[1];
+                out.sectionOffsets[si][2] = sec.cg.z - cgBody[2];
+                out.hasSectionOffsets = true;
+            }
+        }
+        constexpr double kInf = 1e30;
+        ms::damage::V3 allMin{kInf, kInf, kInf}, allMax{-kInf, -kInf, -kInf};
+        ms::damage::V3 secMin[5], secMax[5];
+        bool secHas[5] = {};
+        for (int i = 0; i < 5; ++i) {
+            secMin[i] = {kInf, kInf, kInf};
+            secMax[i] = {-kInf, -kInf, -kInf};
+        }
+        const auto includePt = [&](const ms::damage::V3& p, int slot) {
+            allMin.x = std::min(allMin.x, p.x); allMax.x = std::max(allMax.x, p.x);
+            allMin.y = std::min(allMin.y, p.y); allMax.y = std::max(allMax.y, p.y);
+            allMin.z = std::min(allMin.z, p.z); allMax.z = std::max(allMax.z, p.z);
+            if (slot >= 0 && slot < 5) {
+                secHas[slot] = true;
+                secMin[slot].x = std::min(secMin[slot].x, p.x); secMax[slot].x = std::max(secMax[slot].x, p.x);
+                secMin[slot].y = std::min(secMin[slot].y, p.y); secMax[slot].y = std::max(secMax[slot].y, p.y);
+                secMin[slot].z = std::min(secMin[slot].z, p.z); secMax[slot].z = std::max(secMax[slot].z, p.z);
+            }
+        };
+        for (const auto& p : frame->panels) {
+            const int slot = (p.section >= 0 && p.section < 32) ? slotOfSection[p.section] : -1;
+            if (p.surface) {
+                for (const auto& c : p.corners) includePt(c, slot);
+            } else {
+                includePt(p.centre - p.half, slot);
+                includePt(p.centre + p.half, slot);
+            }
+        }
+        if (allMax.x > allMin.x) {
+            out.lengthM = std::max(allMax.x - allMin.x, 0.1);
+            out.spanM = std::max(allMax.y - allMin.y, 0.1);
+            out.heightM = std::max(allMax.z - allMin.z, 0.08);
+            const double charLen = std::cbrt(out.lengthM * out.spanM * out.heightM);
+            out.sizeScale = std::clamp(charLen / 8.8, 0.04, 3.8);
+            for (int si = 0; si < 5; ++si) {
+                if (!secHas[si]) continue;
+                out.sectionHalfExtents[si][0] = std::clamp(0.5 * (secMax[si].x - secMin[si].x), 0.04, 28.0);
+                out.sectionHalfExtents[si][1] = std::clamp(0.5 * (secMax[si].y - secMin[si].y), 0.04, 28.0);
+                out.sectionHalfExtents[si][2] = std::clamp(0.5 * (secMax[si].z - secMin[si].z), 0.03, 10.0);
+                out.hasSectionHalfExtents = true;
+            }
+            out.wreckHalfM[0] = std::clamp(0.36 * out.lengthM, 0.04, 24.0);
+            out.wreckHalfM[1] = secHas[1]
+                                    ? std::clamp(0.5 * (secMax[1].y - secMin[1].y), 0.04, 6.0)
+                                    : std::clamp(0.14 * out.spanM, 0.04, 5.0);
+            // Body +Z points DOWN: allMax.z - cgBody[2] is the exact physical ventral belly depth below CG
+            // (includes ventral intakes/chin scoops/fuselage belly without being inflated by tall vertical tails!).
+            const double ventralDepth = allMax.z - cgBody[2];
+            const double centreHalfZ = secHas[1] ? (0.5 * (secMax[1].z - secMin[1].z)) : (0.30 * out.heightM);
+            const double bellyDepth = std::max({ventralDepth, centreHalfZ, 0.25 * out.heightM * (out.heightM < 6.0 ? 1.0 : 0.0)});
+            out.wreckHalfM[2] = std::clamp(bellyDepth, 0.03, 4.5);
+            out.minBellyCgM = std::clamp(out.wreckHalfM[2] + std::clamp(0.08 * out.wreckHalfM[2], 0.02, 0.25), 0.04, 5.0);
+            out.hitRadiusM = std::clamp(0.5 * std::hypot(out.lengthM, out.spanM), 0.15, 38.0);
+        }
+        return out;
+    }
+
+    // Unsectioned rotorcraft / multirotor: derive exact dimensions from JSBSim wingspan/rotor diameter and mass.
+    out.availableSectionsMask = 0;
+    const auto bwProp = model.property("metrics/bw-ft");
+    const double bwFt = bwProp.valid() ? bwProp.get() : 0.0;
+    const double bwM = (std::isfinite(bwFt) && bwFt > 0.05)
+                           ? (bwFt * 0.3048)
+                           : std::clamp(std::cbrt(safeMass / 8.0), 0.08, 20.0);
+    if (safeMass < 50.0) {
+        out.lengthM = bwM;
+        out.spanM = bwM;
+        out.heightM = std::max(0.28 * bwM, 0.035);
+        out.sizeScale = std::clamp(bwM / 8.8, 0.04, 0.65);
+        out.wreckHalfM[0] = std::clamp(0.50 * bwM, 0.04, 1.2);
+        out.wreckHalfM[1] = std::clamp(0.50 * bwM, 0.04, 1.2);
+        out.wreckHalfM[2] = std::clamp(0.50 * out.heightM, 0.03, 0.45);
+        out.minBellyCgM = std::clamp(out.wreckHalfM[2] + 0.02, 0.04, 0.55);
+        out.hitRadiusM = std::clamp(0.75 * bwM, 0.15, 2.0);
+    } else {
+        out.lengthM = 0.92 * bwM;
+        out.spanM = bwM;
+        out.heightM = 0.25 * bwM;
+        const double charLen = std::cbrt(out.lengthM * out.spanM * out.heightM);
+        out.sizeScale = std::clamp(charLen / 8.8, 0.45, 2.8);
+        out.wreckHalfM[0] = std::clamp(0.35 * out.lengthM, 1.2, 12.0);
+        out.wreckHalfM[1] = std::clamp(0.085 * bwM, 0.7, 3.5);
+        out.wreckHalfM[2] = std::clamp(0.10 * bwM, 0.7, 3.5);
+        out.minBellyCgM = std::clamp(out.wreckHalfM[2] + 0.10, 0.8, 3.8);
+        out.hitRadiusM = std::clamp(0.45 * bwM, 2.5, 16.0);
+    }
+    return out;
+}
+
 } // namespace
 
 bool World::captureMatterInto(const Entry& e, sim::FlightModel& model, Entry::Matter& out) {
@@ -976,11 +1106,13 @@ std::vector<ipc::EngagementEvent> World::applyDamagePreparedV1(Entry& e, const D
         const auto hitPt = ms::weapon::materialPoint(s, v3(cg), hitBody);
         if (hitPt.valid) {
             const ms::damage::V3 exitEcef = rotate(s, ms::damage::normalized(hitBody - burstBody));
+            const AirframeScale hbScale = computeAirframeScale(&a, model, hitKg);
             HitBurstSpawn hb;
             hb.ownerVehicleId = e.info.id;
             hb.positionEcef[0] = hitPt.position.x; hb.positionEcef[1] = hitPt.position.y; hb.positionEcef[2] = hitPt.position.z;
             hb.velocityEcef[0] = hitPt.velocity.x; hb.velocityEcef[1] = hitPt.velocity.y; hb.velocityEcef[2] = hitPt.velocity.z;
             hb.exitDirEcef[0] = exitEcef.x; hb.exitDirEcef[1] = exitEcef.y; hb.exitDirEcef[2] = exitEcef.z;
+            hb.sizeScale = hbScale.sizeScale;
             hb.fragmentsStriking = impact.fragmentsStriking;
             hb.panelsTorn = panelsTorn;
             hb.grade = e.destruction.grade;
@@ -1312,6 +1444,8 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
             const double carrierSampleTimeS=pending.sampleTimeS;
             const double carrierLifetimeS=pending.lifetimeS;
             damageContinuation_->pending.push_back(std::move(pending));
+            if (destructionMode_ == DestructionModeV1::LightweightDebris)
+                evaluateUnsectionedDetonationTargets(d, *warhead, b.at, states, weapon, out);
             for(const auto& event:out)engage(event); // The burst is published once; future hits are not.
             if(contact) {
                 // Direct armed body-contact: if the residual non-warhead carrier
@@ -1428,6 +1562,8 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
                 LOG_INFO("session") << "  its " << frame->sections[k].name << ": strength left " << e->damage->sections()[k].strength
                                     << ", the blast's and the fragments' kick " << e->damage->sections()[k].kick << " of it";
     }
+    if (destructionMode_ == DestructionModeV1::LightweightDebris)
+        evaluateUnsectionedDetonationTargets(d, *warhead, b.at, states, weapon, out);
     for (const auto& ev : out) engage(ev);
     retireDestroyedVehicles();
     return out;
@@ -1998,11 +2134,13 @@ void World::stepDamage() {
                 if (model.cgFromOriginBodyM(cg)) {
                     const auto pt = ms::weapon::materialPoint(e->working, v3(cg), emberBodyPos);
                     if (pt.valid) {
+                        const AirframeScale emScale = computeAirframeScale(&e->damage->airframe(), model, model.energy().massKg);
                         DamageEmberSpawn es;
                         es.ownerVehicleId = e->info.id;
                         es.positionEcef[0] = pt.position.x; es.positionEcef[1] = pt.position.y; es.positionEcef[2] = pt.position.z;
                         es.velocityEcef[0] = pt.velocity.x; es.velocityEcef[1] = pt.velocity.y; es.velocityEcef[2] = pt.velocity.z;
                         es.intensity = std::clamp(activeFireRateKgS / 4.0, 0.3, 1.0);
+                        es.sizeScale = emScale.sizeScale;
                         debrisField_.spawnDamageEmbers(es, debrisRng_);
                     }
                 }
@@ -2133,9 +2271,12 @@ void World::separatedAt(Entry& e, int section, const sim::VehicleState* as, cons
     debrisSpawn.sectionVelocityEcef[0] = secVelEcef.x; debrisSpawn.sectionVelocityEcef[1] = secVelEcef.y; debrisSpawn.sectionVelocityEcef[2] = secVelEcef.z;
     std::copy_n(part.before.rotationBodyToEcef, 9, debrisSpawn.rotationBodyToEcef);
     std::copy_n(part.before.angularRateBodyRadS, 3, debrisSpawn.angularRateBodyRadS);
+    const AirframeScale sepScale = computeAirframeScale(&a, model, model.energy().massKg);
     debrisSpawn.sectionMassKg = partTotalKg;
     debrisSpawn.fuelKg = part.fuelKg;
-    debrisSpawn.spanM = std::max(ms::damage::length(sec.cg - sec.root) * 2.0, 1.5);
+    debrisSpawn.spanM = std::max(ms::damage::length(sec.cg - sec.root) * 2.0, 0.35 * sepScale.sizeScale);
+    debrisSpawn.sizeScale = sepScale.sizeScale;
+    debrisSpawn.surface = e.destruction.surface;
     debrisSpawn.isWing = sec.name.find("wing") != std::string::npos || sec.name.find("tail") != std::string::npos;
     debrisSpawn.burning = sectionBurning;
 
@@ -2370,14 +2511,7 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
     const double lat = after.latitudeRad, lon = after.longitudeRad;
     const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
     const dmg::V3 north{-sl * co, -sl * so, cl}, east{-so, co, 0.0}, down{-cl * co, -cl * so, -sl};
-    dmg::V3 normal = down * -1.0;
-    if (ground_ && std::isfinite(ground_->resolutionM())) {
-        const double h = std::clamp(ground_->resolutionM(), 5.0, 60.0);
-        const double dn = h / 6371000.0, de = h / (6371000.0 * std::max(cl, 1e-6));
-        const double slopeN = (ground_->heightAboveEllipsoidM(lat + dn, lon) - ground_->heightAboveEllipsoidM(lat - dn, lon)) / (2.0 * h);
-        const double slopeE = (ground_->heightAboveEllipsoidM(lat, lon + de) - ground_->heightAboveEllipsoidM(lat, lon - de)) / (2.0 * h);
-        if (std::isfinite(slopeN) && std::isfinite(slopeE)) normal = dmg::normalized(north * -slopeN + east * -slopeE + down * -1.0);
-    }
+    const dmg::V3 normal = terrainNormalAt(lat, lon);
     // Incoming NED axes belong to that sample's position, not the stopped CG.
     const double bs = std::sin(before.latitudeRad), bc = std::cos(before.latitudeRad);
     const double bo = std::sin(before.longitudeRad), bco = std::cos(before.longitudeRad);
@@ -2411,8 +2545,12 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
         }
     }
     if (destructionMode_ == DestructionModeV1::LightweightDebris)
-        strike.surface = detectImpactSurface(after);
+        strike.surface = detectImpactSurface(after, &normal);
     const dmg::StrikeOutcome o = dmg::groundStrike(strike);
+    const auto afScaleIt = airframes_.find(e.info.aircraft);
+    const AirframeScale impactScale = computeAirframeScale(
+        e.damage ? &e.damage->airframe() : (afScaleIt != airframes_.end() ? afScaleIt->second.get() : nullptr),
+        model, strike.massKg);
 
     // its sections against the strike's load, as against a flight's: what an accelerometer read through the crush, in
     // its body axes as it struck - a root that cannot hold its section against that fails, and the section goes on
@@ -2505,6 +2643,9 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
                 const dmg::V3 tangVel = o.after - normal * dmg::dot(o.after, normal);
                 e.slidePoseActive = true;
                 e.slideState = after;
+                e.slideMinBellyCgM = impactScale.minBellyCgM;
+                e.slideSizeScale = impactScale.sizeScale;
+                e.slideMassKg = std::max(strike.massKg, 0.02);
                 for (int k = 0; k < 3; ++k) {
                     e.slidePositionEcef[k] = after.positionEcef[k];
                     e.slideVelocityEcef[k] = (&tangVel.x)[k];
@@ -2514,14 +2655,16 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
                 gws.ownerVehicleId = e.info.id;
                 std::copy_n(after.positionEcef, 3, gws.positionEcef);
                 gws.velocityEcef[0] = tangVel.x; gws.velocityEcef[1] = tangVel.y; gws.velocityEcef[2] = tangVel.z;
+                gws.normalEcef[0] = normal.x; gws.normalEcef[1] = normal.y; gws.normalEcef[2] = normal.z;
                 std::copy_n(after.rotationBodyToEcef, 9, gws.rotationBodyToEcef);
-                gws.halfExtentsM[0] = 5.4;
-                gws.halfExtentsM[1] = 1.35;
-                gws.halfExtentsM[2] = 1.48; // keeps ventral intake/belly cleanly ON TOP OF terrain heightfield!
-                gws.massKg = std::max(strike.massKg, 2000.0);
+                gws.halfExtentsM[0] = impactScale.wreckHalfM[0];
+                gws.halfExtentsM[1] = impactScale.wreckHalfM[1];
+                gws.halfExtentsM[2] = impactScale.wreckHalfM[2];
+                gws.massKg = std::max(strike.massKg, 0.02);
                 gws.bankKickDeg = 19.0;
                 gws.surface = o.surface;
                 e.slideWreckBodyId = debrisField_.spawnGroundWreck(gws, ground_.get(), debrisRng_);
+                dmg::V3 liveVel = tangVel;
                 if (e.slideWreckBodyId != 0) {
                     double wp[3], wv[3], wr[9], we[3];
                     if (debrisField_.queryGroundWreck(e.slideWreckBodyId, wp, wv, wr, we)) {
@@ -2530,12 +2673,17 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
                         std::copy_n(wv, 3, e.slideVelocityEcef);
                         std::copy_n(wr, 9, e.slideState.rotationBodyToEcef);
                         std::copy_n(we, 3, e.slideState.eulerRad);
+                        liveVel = v3(wv);
                     }
                 }
-                e.slideState.velocityNedMs[0] = dmg::dot(tangVel, north);
-                e.slideState.velocityNedMs[1] = dmg::dot(tangVel, east);
-                e.slideState.velocityNedMs[2] = dmg::dot(tangVel, down);
-                e.slideState.airspeedTrueMs = dmg::length(tangVel);
+                e.slideState.velocityNedMs[0] = dmg::dot(liveVel, north);
+                e.slideState.velocityNedMs[1] = dmg::dot(liveVel, east);
+                e.slideState.velocityNedMs[2] = dmg::dot(liveVel, down);
+                const dmg::V3 bodyVel = unrotate(e.slideState, liveVel);
+                e.slideState.velocityBodyMs[0] = bodyVel.x;
+                e.slideState.velocityBodyMs[1] = bodyVel.y;
+                e.slideState.velocityBodyMs[2] = bodyVel.z;
+                e.slideState.airspeedTrueMs = dmg::length(liveVel);
                 e.slideState.fuelKg = std::max(0.0, strike.fuelKg - o.fireballKg);
                 e.slideSparkAccumS = 0.0;
             }
@@ -2554,6 +2702,17 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
             cloud.massKg = strike.massKg;
             cloud.fireballKg = o.fireballKg;
             cloud.poolKg = o.poolKg;
+            cloud.sizeScale = impactScale.sizeScale;
+            cloud.massScale = impactScale.massScale;
+            cloud.availableSectionsMask = impactScale.availableSectionsMask;
+            cloud.hasSectionOffsets = impactScale.hasSectionOffsets;
+            cloud.hasSectionHalfExtents = impactScale.hasSectionHalfExtents;
+            for (int si = 0; si < 5; ++si) {
+                for (int k = 0; k < 3; ++k) {
+                    cloud.sectionOffsetsBodyM[si][k] = impactScale.sectionOffsets[si][k];
+                    cloud.sectionHalfExtentsM[si][k] = impactScale.sectionHalfExtents[si][k];
+                }
+            }
             cloud.surface = o.surface;
             cloud.hullDisintegrated = e.destruction.hullRetired;
             if (e.damage) {
@@ -2606,9 +2765,10 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
                                                   : (steepLandDisintegrated ? ((&o.after.x)[k] * 0.40) : (&o.after.x)[k]);
             fire.normalEcef[k] = (&normal.x)[k]; // (on the ground: the viewer's fireball a hemisphere, rolling on along it)
         }
-        // High-speed ocean crash produces a brief, water-quenched localized fuel flash (~5.5 kg -> ~10 m) & dark oil smoke
-        // rising inside the towering white water spire — unmistakably much calmer than a 900+ kg terrestrial crash fireball!
-        fire.amountKg = waterShattered ? std::min(o.fireballKg * 0.015, 5.5) : o.fireballKg;
+        // High-speed ocean crash produces a brief, water-quenched localized fuel flash scaled to aircraft mass
+        // rising inside the towering white water spire — unmistakably calmer than a terrestrial crash fireball!
+        const double maxWaterFlashKg = std::clamp(5.5 * impactScale.massScale, 0.4, 22.0);
+        fire.amountKg = waterShattered ? std::min(o.fireballKg * 0.015, maxWaterFlashKg) : o.fireballKg;
         fire.rateKgS = waterShattered ? 0.0 : ev.rateKgS;
         fire.massKg = fire.rateKgS;
         engage(fire);
@@ -2661,13 +2821,183 @@ const ms::damage::VehicleDestructionState* World::destructionState(std::uint32_t
     return it != retiredDestruction_.end() ? &it->second.state : nullptr;
 }
 
-ms::damage::SurfaceKind World::detectImpactSurface(const sim::VehicleState& state) const noexcept {
+ms::damage::V3 World::terrainNormalAt(double latRad, double lonRad) const noexcept {
+    const double sl = std::sin(latRad), cl = std::cos(latRad), so = std::sin(lonRad), co = std::cos(lonRad);
+    const ms::damage::V3 north{-sl * co, -sl * so, cl};
+    const ms::damage::V3 east{-so, co, 0.0};
+    const ms::damage::V3 up{cl * co, cl * so, sl};
+    if (ground_ && std::isfinite(ground_->resolutionM())) {
+        const double h = std::clamp(ground_->resolutionM(), 5.0, 60.0);
+        const double dn = h / 6371000.0;
+        const double de = h / (6371000.0 * std::max(cl, 1e-6));
+        const double slopeN = (ground_->heightAboveEllipsoidM(latRad + dn, lonRad) -
+                               ground_->heightAboveEllipsoidM(latRad - dn, lonRad)) /
+                              (2.0 * h);
+        const double slopeE = (ground_->heightAboveEllipsoidM(latRad, lonRad + de) -
+                               ground_->heightAboveEllipsoidM(latRad, lonRad - de)) /
+                              (2.0 * h);
+        if (std::isfinite(slopeN) && std::isfinite(slopeE)) {
+            const ms::damage::V3 n = ms::damage::normalized(north * (-slopeN) + east * (-slopeE) + up);
+            if (ms::damage::length(n) > 0.5) return n;
+        }
+    }
+    return up;
+}
+
+ms::damage::SurfaceKind World::detectImpactSurface(const sim::VehicleState& state,
+                                                   const ms::damage::V3* normalEcef) const noexcept {
     if (impactSurfaceOverride_) return *impactSurfaceOverride_;
-    if (terrain_ && ground_) {
-        const double h = ground_->heightAboveEllipsoidM(state.latitudeRad, state.longitudeRad);
-        if (std::isfinite(h) && h <= 0.25) return ms::damage::SurfaceKind::Water;
+    double groundH = 0.0;
+    bool haveGround = false;
+    if (ground_) {
+        groundH = ground_->heightAboveEllipsoidM(state.latitudeRad, state.longitudeRad);
+        haveGround = std::isfinite(groundH);
+        if (terrain_ && haveGround && groundH <= 0.25) return ms::damage::SurfaceKind::Water;
+    }
+    const double sl = std::sin(state.latitudeRad), cl = std::cos(state.latitudeRad);
+    const double so = std::sin(state.longitudeRad), co = std::cos(state.longitudeRad);
+    const ms::damage::V3 up{cl * co, cl * so, sl};
+    const ms::damage::V3 n = (normalEcef && ms::damage::length(*normalEcef) > 0.5)
+                                 ? ms::damage::normalized(*normalEcef)
+                                 : terrainNormalAt(state.latitudeRad, state.longitudeRad);
+    const double cosSlope = std::clamp(ms::damage::dot(n, up), 0.0, 1.0);
+    // Steep mountain faces (>= 22 deg) and alpine ridges (>= 1800 m MSL and >= 12 deg) are exposed rock.
+    if (cosSlope <= 0.92718385 || (haveGround && groundH >= 1800.0 && cosSlope <= 0.9781476)) {
+        return ms::damage::SurfaceKind::Rock;
     }
     return ms::damage::SurfaceKind::Soil;
+}
+
+void World::evaluateUnsectionedDetonationTargets(const Detonation& d, const ms::damage::Warhead& warhead,
+                                                 const ms::damage::V3& burstAt,
+                                                 const std::vector<sim::VehicleState>& states,
+                                                 const Entry* weapon, std::vector<ipc::EngagementEvent>& out) {
+    if (destructionMode_ != DestructionModeV1::LightweightDebris) return;
+    for (std::size_t slot = 0; slot < states.size() && slot < entries_.size(); ++slot) {
+        Entry* e = entries_[slot].get();
+        if (!e || !e->info.alive || e == weapon || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
+        if (airframes_.find(e->info.aircraft) != airframes_.end()) continue;
+
+        const sim::VehicleState& s = states[slot];
+        const ms::damage::V3 pos = v3(s.positionEcef);
+        const double miss = ms::damage::length(burstAt - pos);
+        if (!std::isfinite(miss) || miss > kDamageReachM) continue;
+
+        auto& model = pool_->vehicle(slot);
+        const sim::EnergyOnBoard aboard = model.energy();
+        const double massKg = (std::isfinite(aboard.massKg) && aboard.massKg > 0.005) ? aboard.massKg : 1.0;
+        const double fuelKg = std::isfinite(aboard.fuelKg) ? std::max(aboard.fuelKg, 0.0) : 0.0;
+        const AirframeScale scale = computeAirframeScale(nullptr, model, massKg);
+
+        double ambientPa = 101325.0;
+        double ambientK = 288.15;
+        if (const auto matter = captureMatter(*e, model)) {
+            ambientPa = matter->pressurePa;
+            ambientK = matter->temperatureK;
+        } else {
+            const double alt = std::max(s.altitudeMslM, 0.0);
+            ambientK = std::max(216.65, 288.15 - 0.0065 * alt);
+            ambientPa = 101325.0 * std::pow(ambientK / 288.15, 5.25588);
+        }
+
+        const double effRange = std::max(miss - 0.45 * scale.hitRadiusM, 0.25);
+        const auto blast = ms::damage::blastAt(std::max(warhead.tntKg, 0.0), effRange, ambientPa, ambientK);
+        const double solidAngleShare =
+            std::clamp((scale.hitRadiusM * scale.hitRadiusM) / (4.0 * std::max(miss, 0.35) * std::max(miss, 0.35)), 0.0, 1.0);
+        const double expectedFrags = static_cast<double>(std::max(warhead.fragments, 0)) * solidAngleShare;
+        const int struckFrags = static_cast<int>(std::round(expectedFrags));
+
+        const bool microDrone = (massKg < 50.0);
+        const bool killed = microDrone
+                                ? (blast.overpressurePa >= 18000.0 || expectedFrags >= 1.0 ||
+                                   (warhead.tntKg >= 0.5 && miss <= std::max(scale.hitRadiusM * 3.5, 3.0)))
+                                : (blast.overpressurePa >= 85000.0 || expectedFrags >= 5.0 ||
+                                   (blast.overpressurePa >= 40000.0 && expectedFrags >= 2.0));
+        const bool damaged = !killed && (blast.overpressurePa >= (microDrone ? 8000.0 : 25000.0) || expectedFrags >= 1.0);
+        if (!killed && !damaged) continue;
+
+        auto hitEv = engagementEvent(*e, ipc::EngagementKind::Hit, d.store);
+        hitEv.target = weapon ? static_cast<std::uint32_t>(weapon->slot) + 1u : 0u;
+        hitEv.index = static_cast<std::uint32_t>(std::max(struckFrags, 1));
+        out.push_back(hitEv);
+
+        const ms::damage::V3 velEcef = rotate(s, v3(s.velocityBodyMs));
+        if (killed) {
+            e->destruction.tier = ms::damage::DestructionTier::CatastrophicKill;
+            e->destruction.grade = ms::damage::DamageGrade::CatastrophicKill;
+            e->destruction.cause = (fuelKg > 10.0) ? ms::damage::CatastrophicCause::UllageOverpressure
+                                                   : ms::damage::CatastrophicCause::StructuralCollapse;
+            e->destruction.hullRetired = true;
+            e->destruction.overallDamage = 1.0;
+            e->destruction.scorchIntensity = 1.0;
+
+            if (fuelKg > 0.5) {
+                auto fire = engagementEvent(*e, ipc::EngagementKind::Fire, "fuel");
+                fire.amountKg = std::min(fuelKg * 0.45, std::clamp(220.0 * scale.massScale, 15.0, 350.0));
+                fire.rateKgS = 0.0;
+                fire.massKg = 0.0;
+                for (int k = 0; k < 3; ++k) {
+                    fire.positionEcef[k] = s.positionEcef[k];
+                    fire.velocityEcef[k] = (&velEcef.x)[k];
+                }
+                out.push_back(fire);
+            }
+
+            CatastrophicSpawn spawn;
+            spawn.ownerVehicleId = e->info.id;
+            std::copy_n(s.positionEcef, 3, spawn.positionEcef);
+            spawn.velocityEcef[0] = velEcef.x; spawn.velocityEcef[1] = velEcef.y; spawn.velocityEcef[2] = velEcef.z;
+            std::copy_n(s.rotationBodyToEcef, 9, spawn.rotationBodyToEcef);
+            std::copy_n(s.angularRateBodyRadS, 3, spawn.angularRateBodyRadS);
+            spawn.airframeMassKg = massKg;
+            spawn.remainingFuelKg = fuelKg;
+            spawn.explosionTntKg = microDrone ? std::clamp(warhead.tntKg * 0.12, 0.05, 1.5)
+                                              : std::clamp(warhead.tntKg * 0.6 + fuelKg * 0.004, 2.0, 18.0);
+            spawn.radiusM = std::clamp(scale.hitRadiusM, 0.12, 24.0);
+            spawn.sizeScale = scale.sizeScale;
+            spawn.massScale = scale.massScale;
+            spawn.availableSectionsMask = 0;
+            debrisField_.spawnCatastrophicKill(spawn, debrisRng_);
+
+            for (int eng = 0; eng < std::max(s.engineCount, 1); ++eng) model.seizeEngine(eng);
+            if (!microDrone && !e->crewLost) {
+                e->crewLost = true;
+                out.push_back(engagementEvent(*e, ipc::EngagementKind::CrewLost, "crew"));
+            }
+            recordEngagement("damage", *e, e->info.id, microDrone ? "catastrophic_breakup" : "ullage_explosion", true);
+            LOG_INFO("session") << e->info.name << " (unsectioned, " << massKg << " kg, " << fuelKg
+                                << " kg fuel): catastrophic mid-air kill at " << miss << " m ("
+                                << blast.overpressurePa * 1e-3 << " kPa, ~" << struckFrags << " frags)";
+        } else {
+            if (e->destruction.tier < ms::damage::DestructionTier::Damaged)
+                e->destruction.tier = ms::damage::DestructionTier::Damaged;
+            e->destruction.grade = std::max(e->destruction.grade, ms::damage::DamageGrade::FireAndStall);
+            e->destruction.overallDamage = std::max(e->destruction.overallDamage, 0.65);
+            e->destruction.scorchIntensity = std::max(e->destruction.scorchIntensity, 0.70);
+
+            HitBurstSpawn hb;
+            hb.ownerVehicleId = e->info.id;
+            std::copy_n(s.positionEcef, 3, hb.positionEcef);
+            hb.velocityEcef[0] = velEcef.x; hb.velocityEcef[1] = velEcef.y; hb.velocityEcef[2] = velEcef.z;
+            const ms::damage::V3 exitDir = ms::damage::normalized(pos - burstAt);
+            hb.exitDirEcef[0] = exitDir.x; hb.exitDirEcef[1] = exitDir.y; hb.exitDirEcef[2] = exitDir.z;
+            hb.sizeScale = scale.sizeScale;
+            hb.fragmentsStriking = std::max(struckFrags, 2);
+            hb.panelsTorn = 1;
+            hb.grade = ms::damage::DamageGrade::FireAndStall;
+            hb.fiery = (fuelKg > 5.0);
+            debrisField_.spawnHitBurst(hb, debrisRng_);
+
+            if (s.engineCount > 0) model.seizeEngine(0);
+            if (fuelKg > 5.0) {
+                auto fire = engagementEvent(*e, ipc::EngagementKind::Fire, "fuel");
+                fire.amountKg = 0.0;
+                fire.rateKgS = 0.65;
+                fire.massKg = 0.65;
+                out.push_back(fire);
+            }
+        }
+    }
 }
 
 void World::applySlidePose(std::size_t slot, sim::VehicleState& state) const noexcept {
@@ -2931,7 +3261,8 @@ void World::evaluateEntryDestruction(Entry& e, const ms::damage::Impact* impact,
     // --- Catastrophic mid-air disintegration (Tier 3 / Grade 4, B-58) ---
     sim::VehicleState st;
     model.state(st);
-    const double massKg = std::isfinite(model.energy().massKg) && model.energy().massKg > 100.0 ? model.energy().massKg : 8000.0;
+    const double massKg = std::isfinite(model.energy().massKg) && model.energy().massKg > 0.01 ? model.energy().massKg : 8000.0;
+    const AirframeScale catScale = computeAirframeScale(&a, model, massKg);
     const ms::damage::V3 velEcef = rotate(st, v3(st.velocityBodyMs));
 
     const auto emit = [&](const ipc::EngagementEvent& ev) {
@@ -2951,8 +3282,9 @@ void World::evaluateEntryDestruction(Entry& e, const ms::damage::Impact* impact,
     }
     if (outcome.fireballFuelKg > 0.5) {
         auto fire = engagementEvent(e, ipc::EngagementKind::Fire, "fuel");
-        // Immediate aerosolised vapour fireball mass; the remainder burns on the tumbling chunks in DebrisField.
-        fire.amountKg = std::min(outcome.fireballFuelKg, 220.0);
+        // Immediate aerosolised vapour fireball mass scaled to aircraft size; the remainder burns on tumbling chunks in DebrisField.
+        const double maxMidairFbKg = std::clamp(220.0 * catScale.massScale, 15.0, 950.0);
+        fire.amountKg = std::min(outcome.fireballFuelKg, maxMidairFbKg);
         fire.rateKgS = 0.0;
         fire.massKg = 0.0;
         for (int k = 0; k < 3; ++k) {
@@ -2970,28 +3302,28 @@ void World::evaluateEntryDestruction(Entry& e, const ms::damage::Impact* impact,
     std::copy_n(st.angularRateBodyRadS, 3, spawn.angularRateBodyRadS);
     spawn.airframeMassKg = massKg;
     spawn.remainingFuelKg = totalFuelKg;
-    spawn.explosionTntKg = std::max(outcome.explosionTntKg, 3.0);
-    spawn.radiusM = 5.0;
+    spawn.explosionTntKg = std::max(outcome.explosionTntKg, 3.0 * std::clamp(catScale.massScale, 0.15, 2.5));
+    spawn.radiusM = std::clamp(0.5 * std::max(catScale.lengthM, catScale.spanM), 0.15, 28.0);
+    spawn.sizeScale = catScale.sizeScale;
+    spawn.massScale = catScale.massScale;
+    spawn.availableSectionsMask = catScale.availableSectionsMask;
+    spawn.hasSectionOffsets = catScale.hasSectionOffsets;
+    spawn.hasSectionHalfExtents = catScale.hasSectionHalfExtents;
+    for (int si = 0; si < 5; ++si) {
+        for (int k = 0; k < 3; ++k) {
+            spawn.sectionOffsetsBodyM[si][k] = catScale.sectionOffsets[si][k];
+            spawn.sectionHalfExtentsM[si][k] = catScale.sectionHalfExtents[si][k];
+        }
+    }
     if (e.damage) {
-        double cgBody[3] = {0.0, 0.0, 0.0};
-        model.cgFromOriginBodyM(cgBody);
         static constexpr const char* kNames[5] = {"nose", "centre", "left wing", "right wing", "tail"};
-        bool any = false;
         for (int si = 0; si < 5; ++si) {
             const int idx = e.damage->airframe().section(kNames[si]);
-            if (idx >= 0 && static_cast<std::size_t>(idx) < e.damage->airframe().sections.size()) {
-                if (static_cast<std::size_t>(idx) < e.damage->sections().size() &&
-                    e.damage->sections()[static_cast<std::size_t>(idx)].separated) {
-                    spawn.alreadySeparatedMask |= static_cast<std::uint8_t>(1u << si);
-                }
-                const auto& sec = e.damage->airframe().sections[static_cast<std::size_t>(idx)];
-                spawn.sectionOffsetsBodyM[si][0] = sec.cg.x - cgBody[0];
-                spawn.sectionOffsetsBodyM[si][1] = sec.cg.y - cgBody[1];
-                spawn.sectionOffsetsBodyM[si][2] = sec.cg.z - cgBody[2];
-                any = true;
+            if (idx >= 0 && static_cast<std::size_t>(idx) < e.damage->sections().size() &&
+                e.damage->sections()[static_cast<std::size_t>(idx)].separated) {
+                spawn.alreadySeparatedMask |= static_cast<std::uint8_t>(1u << si);
             }
         }
-        spawn.hasSectionOffsets = any;
     }
     debrisField_.spawnCatastrophicKill(spawn, debrisRng_);
 
@@ -3050,7 +3382,7 @@ void World::stepWreckSlidesAndFuel(double dt) {
         if (!e->slidePoseActive || !dst.groundSliding) continue;
         ms::damage::V3 pos = v3(e->slidePositionEcef);
         ms::damage::V3 vel = v3(e->slideVelocityEcef);
-        const ms::damage::V3 normal = ms::damage::normalized(v3(e->slideNormalEcef));
+        ms::damage::V3 normal = ms::damage::normalized(v3(e->slideNormalEcef));
         double nextSpeed = 0.0;
         if (e->slideWreckBodyId != 0) {
             double wp[3], wv[3], wr[9], we[3];
@@ -3064,17 +3396,20 @@ void World::stepWreckSlidesAndFuel(double dt) {
                 const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
                 const ms::damage::V3 up{cl * co, cl * so, sl};
                 const ms::damage::V3 north{-sl * co, -sl * so, cl}, east{-so, co, 0.0}, down = up * (-1.0);
-                // Hard safety clamp against sub-terrain clipping regardless of terrain mesh coarseness.
-                constexpr double kMinBellyCgM = 1.55;
-                if (h < groundH + kMinBellyCgM) {
-                    pos += up * (groundH + kMinBellyCgM - h);
-                    h = groundH + kMinBellyCgM;
+                normal = terrainNormalAt(lat, lon);
+                const double cosSlope = std::clamp(ms::damage::dot(normal, up), 0.35, 1.0);
+                // Per-aircraft belly clearance projected along the local mountain/ground slope normal!
+                const double minBellyCgM = std::max(e->slideMinBellyCgM, 0.04) / cosSlope;
+                if (h < groundH + minBellyCgM) {
+                    pos += up * (groundH + minBellyCgM - h);
+                    h = groundH + minBellyCgM;
                 }
                 std::copy_n(wr, 9, e->slideState.rotationBodyToEcef);
                 std::copy_n(we, 3, e->slideState.eulerRad);
                 for (int k = 0; k < 3; ++k) {
                     e->slidePositionEcef[k] = (&pos.x)[k];
                     e->slideVelocityEcef[k] = (&vel.x)[k];
+                    e->slideNormalEcef[k] = (&normal.x)[k];
                     e->slideState.positionEcef[k] = (&pos.x)[k];
                 }
                 e->slideState.latitudeRad = lat;
@@ -3084,6 +3419,11 @@ void World::stepWreckSlidesAndFuel(double dt) {
                 e->slideState.velocityNedMs[0] = ms::damage::dot(vel, north);
                 e->slideState.velocityNedMs[1] = ms::damage::dot(vel, east);
                 e->slideState.velocityNedMs[2] = ms::damage::dot(vel, down);
+                // Keep velocityBodyMs strictly synchronized so Flow fire-sweep reads real sliding motion (no polka-dot beads!).
+                const ms::damage::V3 bodyVel = unrotate(e->slideState, vel);
+                e->slideState.velocityBodyMs[0] = bodyVel.x;
+                e->slideState.velocityBodyMs[1] = bodyVel.y;
+                e->slideState.velocityBodyMs[2] = bodyVel.z;
                 e->slideState.airspeedTrueMs = nextSpeed;
                 e->slideState.simTime = simTime_;
                 dst.slideSpeedMs = nextSpeed;
@@ -3098,6 +3438,8 @@ void World::stepWreckSlidesAndFuel(double dt) {
                 std::copy_n(e->slidePositionEcef, 3, sp.positionEcef);
                 std::copy_n(e->slideVelocityEcef, 3, sp.velocityEcef);
                 sp.normalEcef[0] = normal.x; sp.normalEcef[1] = normal.y; sp.normalEcef[2] = normal.z;
+                sp.sizeScale = e->slideSizeScale;
+                sp.massKg = e->slideMassKg;
                 sp.surface = dst.surface;
                 debrisField_.spawnSlideSparks(sp, debrisRng_);
             }
@@ -3105,6 +3447,7 @@ void World::stepWreckSlidesAndFuel(double dt) {
             for (int k = 0; k < 3; ++k) {
                 e->slideVelocityEcef[k] = 0.0;
                 e->slideState.velocityNedMs[k] = 0.0;
+                e->slideState.velocityBodyMs[k] = 0.0;
             }
             e->slideState.airspeedTrueMs = 0.0;
             dst.groundSliding = false;

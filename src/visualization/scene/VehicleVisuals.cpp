@@ -1790,6 +1790,28 @@ vsg::ref_ptr<vsg::Node> VehicleVisuals::modelNodeOf(std::size_t slot) const {
     return slotModels_[slot]->normal;
 }
 
+vsg::vec3 VehicleVisuals::debrisTintOf(std::size_t slot) const noexcept {
+    if (slot >= slotModel_.size() || slotModel_[slot].empty()) return vsg::vec3(0.45f, 0.48f, 0.52f);
+    std::string key = slotModel_[slot];
+    if (const auto pipe = key.find('|'); pipe != std::string::npos) key.resize(pipe);
+    std::string stem = std::filesystem::path(key).stem().string();
+    for (char& c : stem) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (stem == "uh60" || stem == "uh1h" || stem == "ah64" || stem == "ch47")
+        return vsg::vec3(0.14f, 0.17f, 0.11f); // Army olive drab
+    if (stem == "cf2" || stem == "iris")
+        return vsg::vec3(0.11f, 0.12f, 0.13f); // matte carbon composite
+    if (stem == "b52h" || stem == "f35a" || stem == "u2s" || stem == "b2a" || stem == "b1b" || stem == "f117")
+        return vsg::vec3(0.16f, 0.17f, 0.19f); // dark charcoal / stealth grey
+    if (stem == "c172")
+        return vsg::vec3(0.62f, 0.63f, 0.65f); // civilian white aluminum
+    if (stem == "su27s" || stem == "su30sm" || stem == "su35s" || stem == "j11b" || stem == "j16" || stem == "j20a")
+        return vsg::vec3(0.35f, 0.41f, 0.47f); // air-superiority blue-grey
+    if (stem == "skua" || stem == "rq4b" || stem == "mq9a" || stem == "e3g" || stem == "e7a" || stem == "kc46a" || stem == "kc135r" ||
+        stem == "rc135w")
+        return vsg::vec3(0.50f, 0.52f, 0.55f); // light grey composite / transport
+    return vsg::vec3(0.44f, 0.47f, 0.51f);     // tactical fighter grey
+}
+
 std::vector<VehicleVisuals::SectionVisual> VehicleVisuals::sectionVisualsOf(std::size_t slot) const {
     if (slot >= slotModels_.size() || !slotModels_[slot]) return {};
     const Model& m = *slotModels_[slot];

@@ -59,6 +59,8 @@ struct SectionBreakupSpawn {
     double sectionMassKg = 200.0;
     double fuelKg = 0.0;
     double spanM = 3.0;
+    double sizeScale = 1.0;
+    ms::damage::SurfaceKind surface = ms::damage::SurfaceKind::Soil;
     bool isWing = false;
     bool burning = false;
     bool spawnPrimaryChunk = true; ///< true in LightweightDebris mode (replaces jsbsim:<piece>); false spawns fracture shards only
@@ -74,10 +76,16 @@ struct CatastrophicSpawn {
     double remainingFuelKg = 1000.0;
     double explosionTntKg = 15.0;
     double radiusM = 7.0;
+    double sizeScale = 1.0;
+    double massScale = 1.0;
     /// Actual aircraft section offsets in body axes [nose, centre, left-wing, right-wing, tail] (m).
     /// Zero-initialized falls back to representative fighter proportions.
     double sectionOffsetsBodyM[5][3] = {};
+    double sectionHalfExtentsM[5][3] = {};
     bool hasSectionOffsets = false;
+    bool hasSectionHalfExtents = false;
+    /// Bitmask of sections actually present in the aircraft GLB (0 for unsectioned rotorcraft/multirotors).
+    std::uint8_t availableSectionsMask = 0x1Fu;
     /// Bitmask of sections already detached earlier in Grade 3 StructuralBreakup (never duplicated!):
     /// bit 0=nose, 1=centre, 2=left wing, 3=right wing, 4=tail.
     std::uint8_t alreadySeparatedMask = 0;
@@ -88,6 +96,7 @@ struct HitBurstSpawn {
     double positionEcef[3] = {};
     double velocityEcef[3] = {};
     double exitDirEcef[3] = {0.0, 0.0, 1.0};
+    double sizeScale = 1.0;
     int fragmentsStriking = 1;
     int panelsTorn = 0;
     ms::damage::DamageGrade grade = ms::damage::DamageGrade::LightPerforation;
@@ -100,6 +109,7 @@ struct DamageEmberSpawn {
     double positionEcef[3] = {};
     double velocityEcef[3] = {};
     double intensity = 1.0; ///< 0..1 scaled by active fire rate
+    double sizeScale = 1.0;
 };
 
 struct ImpactCloudSpawn {
@@ -110,10 +120,15 @@ struct ImpactCloudSpawn {
     double normalEcef[3] = {0.0, 0.0, 1.0};
     double rotationBodyToEcef[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     double sectionOffsetsBodyM[5][3] = {};
+    double sectionHalfExtentsM[5][3] = {};
     bool hasSectionOffsets = false;
+    bool hasSectionHalfExtents = false;
+    std::uint8_t availableSectionsMask = 0x1Fu;
     double massKg = 8000.0;
     double fireballKg = 0.0;
     double poolKg = 0.0;
+    double sizeScale = 1.0;
+    double massScale = 1.0;
     ms::damage::SurfaceKind surface = ms::damage::SurfaceKind::Soil;
     bool hullDisintegrated = false;
     /// Bitmask of sections already spawned via separated(): bit 0=nose, 1=centre, 2=left-wing, 3=right-wing, 4=tail.
@@ -124,6 +139,7 @@ struct GroundWreckSpawn {
     std::uint32_t ownerVehicleId = 0;
     double positionEcef[3] = {};
     double velocityEcef[3] = {};
+    double normalEcef[3] = {0.0, 0.0, 0.0}; ///< terrain surface normal in ECEF (zero falls back to local zenith)
     double rotationBodyToEcef[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     double halfExtentsM[3] = {5.5, 1.35, 1.35}; ///< fuselage collider box resting ON TOP OF terrain
     double massKg = 8500.0;
@@ -136,6 +152,8 @@ struct SlideSparkSpawn {
     double positionEcef[3] = {};
     double velocityEcef[3] = {};
     double normalEcef[3] = {0.0, 0.0, 1.0};
+    double sizeScale = 1.0;
+    double massKg = 8500.0;
     ms::damage::SurfaceKind surface = ms::damage::SurfaceKind::Soil;
 };
 

@@ -246,19 +246,22 @@ vsg::ref_ptr<vsg::VertexDraw> buildManifoldVoronoiShard(int variant) {
     return draw;
 }
 
-vsg::vec3 archetypeColor(ipc::DebrisArchetypeV1 arch, std::uint32_t id) noexcept {
+vsg::vec3 archetypeColor(ipc::DebrisArchetypeV1 arch, std::uint32_t id, const vsg::vec3& hullTint) noexcept {
     const float h = hashSeed(id);
+    const auto clampCol = [](const vsg::vec3& c) noexcept {
+        return vsg::vec3(std::clamp(c.x, 0.04f, 0.92f), std::clamp(c.y, 0.04f, 0.92f), std::clamp(c.z, 0.04f, 0.92f));
+    };
     switch (arch) {
     case ipc::DebrisArchetypeV1::AirframeHull:
-        return vsg::vec3(0.42f + 0.10f * h, 0.45f + 0.10f * h, 0.49f + 0.08f * h); // tactical fighter grey
+        return clampCol(hullTint * (0.90f + 0.18f * h));
     case ipc::DebrisArchetypeV1::WingFragment:
-        return vsg::vec3(0.46f + 0.10f * h, 0.49f + 0.10f * h, 0.53f + 0.08f * h);
+        return clampCol(hullTint * (0.96f + 0.18f * h));
     case ipc::DebrisArchetypeV1::PanelShard:
-        return vsg::vec3(0.50f + 0.16f * h, 0.53f + 0.14f * h, 0.57f + 0.14f * h); // painted aluminum skin
+        return clampCol(hullTint * (1.02f + 0.24f * h));
     case ipc::DebrisArchetypeV1::BurningChunk:
-        return vsg::vec3(0.20f + 0.07f * h, 0.19f + 0.07f * h, 0.21f + 0.07f * h); // dark charred frame
+        return clampCol(hullTint * (0.38f + 0.14f * h) + vsg::vec3(0.05f, 0.045f, 0.048f)); // charred hull material
     default:
-        return vsg::vec3(0.44f, 0.46f, 0.49f);
+        return clampCol(hullTint);
     }
 }
 
@@ -564,7 +567,7 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
         // --- 1. Incandescent Sparks ---
         if (arch == ipc::DebrisArchetypeV1::SparkEmber) {
             const float speed = vsg::length(velF);
-            const float radius = std::clamp(std::min(b.halfExtentsM[1], 0.11f), 0.045f, 0.12f);
+            const float radius = std::clamp(b.halfExtentsM[1], 0.015f, 0.18f);
             const float stretch = std::clamp(5.0f + speed * 0.09f, 5.0f, 20.0f);
             PendingQuad q;
             q.posAndRadius = vsg::vec4(relF.x, relF.y, relF.z, radius);
@@ -579,13 +582,31 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
 
         // --- 2. Splash / Dust / Ocean Foam Wake / Charred Skid Furrow ---
         if (arch == ipc::DebrisArchetypeV1::SplashPlume) {
-            const float baseR = std::max({b.halfExtentsM[0], b.halfExtentsM[1], 1.6f});
+            const float baseR = std::max({b.halfExtentsM[0], b.halfExtentsM[1], 0.12f});
             if (partTag == ipc::DebrisPartTagV1::ScorchMark) {
+                // Extract true terrain slope normal & forward skid axis encoded in quatBodyToEcef!
+                const vsg::dmat4 fm = quatToMat4(b.quatBodyToEcef);
+                vsg::dvec3 slopeN(fm[2][0], fm[2][1], fm[2][2]);
+                vsg::dvec3 fwdDir(fm[0][0], fm[0][1], fm[0][2]);
+                if (vsg::length(slopeN) < 0.5 || vsg::dot(slopeN, upLocal) < 0.05) {
+                    slopeN = upLocal;
+                    const vsg::dvec3 velD(b.velocityEcef[0], b.velocityEcef[1], b.velocityEcef[2]);
+                    const vsg::dvec3 proj = velD - slopeN * vsg::dot(velD, slopeN);
+                    fwdDir = vsg::length(proj) > 1e-4 ? vsg::normalize(proj) : vsg::dvec3(1.0, 0.0, 0.0);
+                } else {
+                    slopeN = vsg::normalize(slopeN);
+                    fwdDir = vsg::normalize(fwdDir - slopeN * vsg::dot(fwdDir, slopeN));
+                }
+                const vsg::dvec3 refAxis = std::abs(slopeN.z) < 0.9 ? vsg::dvec3(0.0, 0.0, 1.0) : vsg::dvec3(1.0, 0.0, 0.0);
+                const vsg::dvec3 t0 = vsg::normalize(vsg::cross(slopeN, refAxis));
+                const vsg::dvec3 t1 = vsg::normalize(vsg::cross(slopeN, t0));
+                const float yaw = static_cast<float>(std::atan2(vsg::dot(fwdDir, t1), vsg::dot(fwdDir, t0)));
+                const float scR = std::max(b.halfExtentsM[1], 0.08f);
                 PendingQuad q;
-                q.posAndRadius = vsg::vec4(relF.x, relF.y, relF.z, b.halfExtentsM[1]);
-                q.velAndTemp = vsg::vec4(velF.x, velF.y, velF.z, 300.0f);
+                q.posAndRadius = vsg::vec4(relF.x, relF.y, relF.z, scR);
+                q.velAndTemp = vsg::vec4(static_cast<float>(slopeN.x), static_cast<float>(slopeN.y), static_cast<float>(slopeN.z), yaw);
                 q.colorAlpha = vsg::vec4(0.055f, 0.048f, 0.042f, 0.80f * (1.0f - 0.45f * ageNorm));
-                q.params = vsg::vec4(6.0f, ageNorm, seed, std::max(b.halfExtentsM[0] / std::max(b.halfExtentsM[1], 0.5f), 1.0f));
+                q.params = vsg::vec4(6.0f, ageNorm, seed, std::max(b.halfExtentsM[0] / scR, 1.0f));
                 q.distSq = static_cast<float>(distSq);
                 q.sortOrder = 0;
                 quads.push_back(q);
@@ -593,7 +614,7 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
             }
             if (partTag == ipc::DebrisPartTagV1::FoamWake) {
                 // Expanding subtle circular ocean splash ring / lacy seafoam collar (never a bright opaque paint stripe!).
-                const float widthBase = std::max(b.halfExtentsM[1], 1.5f);
+                const float widthBase = std::max(b.halfExtentsM[1], 0.20f);
                 const float bloom = std::pow(std::min(ageNorm * 5.0f, 1.0f), 0.55f);
                 const float radius = widthBase * (0.40f + 1.25f * bloom + 0.55f * std::sqrt(ageNorm));
                 const float foamStrength = std::clamp(b.smokeIntensity, 0.18f, 0.65f);
@@ -609,10 +630,13 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
             }
             if (partTag == ipc::DebrisPartTagV1::DustPlume) {
                 const float radius = baseR * (0.95f + 1.35f * std::sqrt(ageNorm));
+                const bool isRock = b.temperatureK > 325.0f;
                 PendingQuad q;
                 q.posAndRadius = vsg::vec4(relF.x, relF.y, relF.z, radius);
                 q.velAndTemp = vsg::vec4(velF.x, velF.y, velF.z, 300.0f);
-                q.colorAlpha = vsg::vec4(0.36f, 0.31f, 0.24f, 0.36f); // soft seamless earth-dust apron around crater base
+                // Crushed alpine granite grey-slate on steep mountain faces vs warm tan earth on soil/flats.
+                q.colorAlpha = isRock ? vsg::vec4(0.39f, 0.38f, 0.37f, 0.40f)
+                                      : vsg::vec4(0.36f, 0.31f, 0.24f, 0.36f);
                 q.params = vsg::vec4(5.0f, ageNorm, seed, 1.0f);
                 q.distSq = static_cast<float>(distSq);
                 q.sortOrder = 1;
@@ -621,9 +645,9 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
             }
             // Grounded hydrodynamic ocean water curtain (locked upright to zenith, NEVER flips at apex!):
             // halfExtentsM[0] = horizontal width radius (m), halfExtentsM[2] = current vertical half-height (m).
-            const float widthR = std::clamp(b.halfExtentsM[0] * (1.0f + 0.50f * ageNorm), 2.2f, 9.2f);
-            const float halfH = std::clamp(b.halfExtentsM[2], 1.4f, 22.0f);
-            const float aspect = std::clamp(halfH / std::max(widthR, 0.5f), 0.90f, 4.4f);
+            const float widthR = std::clamp(b.halfExtentsM[0] * (1.0f + 0.50f * ageNorm), 0.25f, 26.0f);
+            const float halfH = std::clamp(b.halfExtentsM[2], 0.20f, 52.0f);
+            const float aspect = std::clamp(halfH / std::max(widthR, 0.15f), 0.85f, 4.6f);
             PendingQuad q;
             q.posAndRadius = vsg::vec4(relF.x, relF.y, relF.z, widthR);
             q.velAndTemp = vsg::vec4(velF.x, velF.y, velF.z, 288.0f);
@@ -669,7 +693,7 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
         }
 
         // --- 4. Tight Flame Core + Continuous Pitch-Black Volumetric Smoke Ribbon ---
-        const float extent = std::max({b.halfExtentsM[0], b.halfExtentsM[1], b.halfExtentsM[2], 0.25f});
+        const float extent = std::max({b.halfExtentsM[0], b.halfExtentsM[1], b.halfExtentsM[2], 0.04f});
         const bool burning = (b.flags & ipc::kDebrisFlagBurning) != 0u || b.temperatureK > 1150.0f;
         const bool smoking = (b.flags & ipc::kDebrisFlagSmoking) != 0u || b.smokeIntensity > 0.12f || burning;
         const bool waterChunk = (b.flags & ipc::kDebrisFlagWater) != 0u;
@@ -677,7 +701,7 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
         // Tight blazing flame tongues ONLY on burning major airframe sections (zero boxy orange stickers on small shards!).
         if (renderedAsRealSection && burning && !waterChunk && b.temperatureK > 1150.0f && b.ageS < 1.8f) {
             const float flicker = 0.85f + 0.25f * std::sin(timeWrap * 28.0f + seed * 41.0f);
-            const float flameR = std::clamp(extent * 0.55f * flicker, 0.45f, 1.45f);
+            const float flameR = std::clamp(extent * 0.55f * flicker, 0.10f, 4.5f);
             const float intensity = std::clamp((b.temperatureK - 1100.0f) / 900.0f, 0.20f, 1.0f) * (1.0f - b.ageS / 2.2f);
             PendingQuad q;
             q.posAndRadius = vsg::vec4(relF.x, relF.y, relF.z, flameR);
@@ -689,18 +713,18 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
             quads.push_back(q);
         }
 
-        // Billowing turbulent volumetric black smoke plumes behind burning major sections + top 2 largest burning shards
+        // Billowing turbulent volumetric black smoke plumes behind burning major sections + top 4 largest burning chunks
         // (densely overlapping soft cloud puffs with 3D vortex curl drift -> continuous undulating smoke, ZERO polka dots, pipes, or bricks!).
-        const bool allowSmoke = renderedAsRealSection || (burning && extent > 0.48f && smallShardSmokers < 2u);
+        const bool allowSmoke = renderedAsRealSection || (burning && extent > 0.35f && smallShardSmokers < 4u);
         if (smoking && !waterChunk && b.smokeIntensity > 0.22f && allowSmoke) {
             if (!renderedAsRealSection) ++smallShardSmokers;
             auto& hist = smokeTrails_[b.id];
-            const float baseR = renderedAsRealSection ? std::clamp(extent * 0.92f, 1.15f, 2.15f)
-                                                      : std::clamp(extent * 0.80f, 0.58f, 0.95f);
+            const float baseR = renderedAsRealSection ? std::clamp(extent * 0.92f, 0.30f, 6.0f)
+                                                      : std::clamp(extent * 0.80f, 0.25f, 3.2f);
             // Overlapping step spacing (~0.72 * baseR) still overlaps 2x at birth and 8x as puffs swell, keeping
             // continuous undulating smoke while reducing close-range 4K overdraw ~35-45% (with Beer-Lambert opacity match).
-            const double stepTriggerM = renderedAsRealSection ? std::clamp(static_cast<double>(baseR) * 0.72, 1.00, 1.48)
-                                                              : std::clamp(static_cast<double>(baseR) * 0.78, 0.68, 1.05);
+            const double stepTriggerM = renderedAsRealSection ? std::clamp(static_cast<double>(baseR) * 0.72, 0.35, 3.8)
+                                                              : std::clamp(static_cast<double>(baseR) * 0.78, 0.30, 2.4);
             const double movedM = hist.hasLastPos ? vsg::length(pos - hist.lastPosEcef) : stepTriggerM;
             const double dtEmit = clock - hist.lastSampleTime;
             const bool emitByMove = hist.hasLastPos && movedM >= stepTriggerM;
@@ -763,7 +787,10 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
             const auto& b = *bp;
             const vsg::dvec3 rel(b.positionEcef[0] - eyeEcef.x, b.positionEcef[1] - eyeEcef.y, b.positionEcef[2] - eyeEcef.z);
             const auto arch = static_cast<ipc::DebrisArchetypeV1>(b.archetype);
-            const vsg::vec3 col = archetypeColor(arch, b.id);
+            const auto slotIt = slotByVehicleId.find(b.ownerVehicleId);
+            const vsg::vec3 hullTint = (slotIt != slotByVehicleId.end()) ? visuals.debrisTintOf(slotIt->second)
+                                                                         : vsg::vec3(0.44f, 0.47f, 0.51f);
+            const vsg::vec3 col = archetypeColor(arch, b.id, hullTint);
             const float scorch = std::clamp((b.temperatureK - 360.0f) / 900.0f + ((b.flags & ipc::kDebrisFlagBurning) ? 0.55f : 0.25f), 0.18f, 1.0f);
 
             const std::uint32_t base = solidWritten * 4u;

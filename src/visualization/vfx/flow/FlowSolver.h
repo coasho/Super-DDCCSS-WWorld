@@ -70,11 +70,12 @@ public:
     bool running() const noexcept;
     const Settings& settings() const noexcept { return settings_; }
     /// Optional solid ground plane (B-53): a zero-allocation Flow box collider below `z` (local frame, m)
-    /// stopping gas penetration into terrain/sea and forcing radial outflow across the surface.
+    /// aligned to the local terrain slope normal, stopping gas penetration into flat terrain, sea, or steep mountain faces.
     struct GroundPlane {
         bool enabled = false;
         double z = 0.0;
         double centerX = 0.0, centerY = 0.0;
+        double normal[3] = {0.0, 0.0, 1.0}; ///< outward terrain normal in Flow local ENU frame
         double halfExtent = 250.0;
     };
     /// One call of the solver: `dt` s (it steps at stepsPerSecond) with these sources;

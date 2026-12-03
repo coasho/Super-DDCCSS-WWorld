@@ -96,21 +96,77 @@ FlowSolver::Combustion combustion() {
 bool detonation(double tntKg, const double at[3], const double drift[3], double pressurePa, double age, double dt, std::uint64_t luid,
                 std::vector<FlowSolver::Sphere>& out) {
     const double burn = kDetonationBurnS * std::cbrt(tntKg);
-    if (!(tntKg > 0.0) || age > burn || age < -dt) return age <= burn;
+    const double growS = std::max(burn * 1.45, 0.16);
+    if (!(tntKg > 0.0) || age > growS || age < -dt) return age <= growS;
     const double R = 0.5 * detonationDiameter(tntKg, pressurePa);
-    FlowSolver::Sphere s;
-    s.radius = std::max(kDetonationCore * std::pow(thinner(pressurePa), kDetonationCoreByAir) * R, 1.0);
-    for (int a = 0; a < 3; ++a) s.at[a] = at[a] + drift[a] * std::max(age, 0.0), s.velocity[a] = drift[a];
-    s.velocityRate = kRate;
-    s.temperature = 1.0, s.temperatureRate = kRate;
-    s.smoke = soot(kTntSoot * tntKg, sphereVolume(R)), s.smokeRate = kRate;
-    if (age < kDetonationGrowSteps * kStepS) {
-        s.divergence = kDetonationVolume * std::pow(tntKg / 8.0, kDetonationVolumeByMass) * std::pow(thinner(pressurePa), kDetonationVolumeByAir) *
-                       sphereVolume(R) / (kDetonationGrowSteps * kStepS) / sphereVolume(s.radius);
-        s.divergenceRate = kRate;
+    const double baseSmoke = soot(kTntSoot * tntKg, sphereVolume(R));
+    const bool hotFlash = age <= burn;
+    auto hashUnit = [](std::uint64_t s) noexcept -> double {
+        s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ull;
+        s = (s ^ (s >> 27)) * 0x94d049bb133111ebull;
+        s ^= (s >> 31);
+        return static_cast<double>(s >> 11) / 9007199254740992.0;
+    };
+    // Spread total calibrated detonation expansion smoothly over growS (~10 frames) across a jittered core and
+    // 6 asymmetric swirling lobes so Flow allocates sparse neighbor blocks organically without radial CFL wall-slam
+    // into cubic Cartesian block faces (especially visible on electric/small targets with no large fuel fireball).
+    const double totalExpRate =
+        0.95 * std::pow(tntKg / 8.0, kDetonationVolumeByMass) * std::pow(thinner(pressurePa), kDetonationVolumeByAir) *
+        sphereVolume(R) / growS;
+    const double jetSpdBase = std::clamp(0.65 * R / growS, 4.5, 24.0);
+    const double ageClamped = std::max(age, 0.0);
+
+    // 1) Jittered hot core pocket
+    {
+        FlowSolver::Sphere core;
+        core.radius = std::max(0.42 * R, 0.75);
+        for (int a = 0; a < 3; ++a) {
+            const double jitter = (hashUnit(luid * 131u + static_cast<std::uint64_t>(a)) - 0.5) * 0.24 * R;
+            core.at[a] = at[a] + drift[a] * ageClamped + jitter;
+            core.velocity[a] = drift[a];
+        }
+        turbulence(core, 0.45 * jetSpdBase, luid * 73u + 1u);
+        core.temperature = hotFlash ? 1.0 : 0.08;
+        core.temperatureRate = kRate;
+        core.smoke = baseSmoke * 1.15;
+        core.smokeRate = kRate;
+        core.divergence = std::min((totalExpRate * 0.22) / sphereVolume(core.radius), 32.0);
+        core.divergenceRate = kRate;
+        core.luid = luid;
+        out.push_back(core);
     }
-    s.luid = luid;
-    out.push_back(s);
+
+    // 2) 6 asymmetric jagged HE smoke & flash lobes with radial-plus-swirl shear
+    static constexpr double kLobeW[6] = {0.16, 0.14, 0.13, 0.13, 0.12, 0.10};
+    for (int lobe = 0; lobe < 6; ++lobe) {
+        const std::uint64_t sBase = luid * 911u + static_cast<std::uint64_t>(lobe) * 47u;
+        const double az = (2.0 * kPi * lobe / 6.0) + (hashUnit(sBase + 1u) - 0.5) * 0.75;
+        const double el = ((lobe % 2 == 0) ? 0.38 : -0.32) + (hashUnit(sBase + 2u) - 0.5) * 0.65;
+        const double dx = std::cos(az) * std::cos(el);
+        const double dy = std::sin(az) * std::cos(el);
+        const double dz = std::sin(el);
+        const double off = R * (0.24 + 0.28 * hashUnit(sBase + 3u));
+        const double rad = std::max(R * (0.28 + 0.16 * hashUnit(sBase + 4u)), 0.65);
+        const double spd = jetSpdBase * (0.65 + 0.70 * hashUnit(sBase + 5u));
+        const double swirl = (lobe % 2 == 0 ? 0.38 : -0.38);
+        FlowSolver::Sphere s;
+        s.radius = rad;
+        s.at[0] = at[0] + drift[0] * ageClamped + dx * off;
+        s.at[1] = at[1] + drift[1] * ageClamped + dy * off;
+        s.at[2] = at[2] + drift[2] * ageClamped + dz * off;
+        s.velocity[0] = drift[0] + (dx - swirl * dy) * spd;
+        s.velocity[1] = drift[1] + (dy + swirl * dx) * spd;
+        s.velocity[2] = drift[2] + (dz + 0.15) * spd;
+        s.velocityRate = kRate;
+        s.temperature = hotFlash ? (0.78 + 0.22 * hashUnit(sBase + 6u)) : 0.04;
+        s.temperatureRate = kRate;
+        s.smoke = baseSmoke * (0.95 + 0.90 * hashUnit(sBase + 7u));
+        s.smokeRate = kRate;
+        s.divergence = std::min((totalExpRate * kLobeW[lobe]) / sphereVolume(rad), 32.0);
+        s.divergenceRate = kRate;
+        s.luid = luid + 1u + static_cast<std::uint64_t>(lobe);
+        out.push_back(s);
+    }
     return true;
 }
 
@@ -128,9 +184,11 @@ bool spill(double fuelKg, const double at[3], const double path[3], double press
         s ^= (s >> 31);
         return static_cast<double>(s >> 11) / 9007199254740992.0;
     };
-    const double baseFuel = kSpillFuel * std::cbrt(fuelKg);
+    // Cap normalized fuel intensity on huge bomber spills (> 1200 kg) so billowing black soot folds stay visible
+    // instead of clipping the entire volume to flat saturated white.
+    const double baseFuel = kSpillFuel * std::min(std::cbrt(fuelKg), 10.8);
     const double baseSmoke = soot(kSootYield * fuelKg, sphereVolume(fireball));
-    const double jetScale = std::clamp(2.5 + 2.0 * cloud, 3.5, 26.0);
+    const double jetScale = std::clamp(2.0 + 2.0 * cloud, 1.8, 26.0);
 
     if (age < kSpillReleaseS) {
         const double since = std::min(dt, std::max(age, 0.0));
@@ -138,7 +196,7 @@ bool spill(double fuelKg, const double at[3], const double path[3], double press
         // 1) Compact ruptured core pocket
         {
             FlowSolver::Sphere core;
-            core.radius = std::max(0.42 * cloud, 0.45);
+            core.radius = std::max(0.42 * cloud, 0.32);
             for (int a = 0; a < 3; ++a) {
                 const double jitter = (hashUnit(luid * 131u + static_cast<std::uint64_t>(a)) - 0.5) * 0.28 * cloud;
                 core.at[a] = at[a] + path[a] * std::max(age, 0.0) + jitter;

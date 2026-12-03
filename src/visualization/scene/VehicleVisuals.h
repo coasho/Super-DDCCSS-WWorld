@@ -295,6 +295,8 @@ public:
     std::vector<SectionVisual> sectionVisualsOf(std::size_t slot) const;
     /// Root model node (body frame) currently bound to `slot`, for manifold3d Voronoi shard slicing.
     vsg::ref_ptr<vsg::Node> modelNodeOf(std::size_t slot) const;
+    /// Linear-space hull paint tint for Voronoi debris shards matching the aircraft bound to `slot`.
+    vsg::vec3 debrisTintOf(std::size_t slot) const noexcept;
 
     /// A store on one of a vehicle's stations (the store management's: MS-7), drawn with its type's model
     /// (`jsbsim:<card id, its hyphens dropped>`: aircraft/aim120c's for the card aim-120c) at the station's place -

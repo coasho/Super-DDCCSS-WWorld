@@ -90,17 +90,24 @@ void main() {
         offset = axisSide * (corner.x * radius) + axisUp * (corner.y * halfH);
         softRange = max(radius * 0.75, 1.8);
     } else if ((kind > 3.5 && kind < 4.5) || kind > 5.5) {
-        // Kind 4 (Ocean FoamWake) or Kind 6 (Terrain ScorchMark): flat surface-aligned quad perpendicular to zenith!
-        vec3 align = q.velAndTemp.xyz;
-        vec3 horiz = align - zenith * dot(align, zenith);
-        vec3 fwd = length(horiz) > 1e-3 ? normalize(horiz) : normalize(cross(zenith, abs(zenith.z) < 0.9 ? vec3(0, 0, 1) : vec3(1, 0, 0)));
-        vec3 side = normalize(cross(zenith, fwd));
         if (kind > 5.5) {
-            // ScorchMark: elongated skid furrow or irregular blast crater floor
+            // Kind 6 (Terrain/Mountain ScorchMark): surface-aligned quad tilted flush to the REAL terrain slope normal!
+            // velAndTemp.xyz = unit slope normal (ECEF), velAndTemp.w = yaw angle (rad) of forward skid axis in slope plane.
+            vec3 surfN = length(q.velAndTemp.xyz) > 0.5 ? normalize(q.velAndTemp.xyz) : zenith;
+            vec3 refAxis = abs(surfN.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+            vec3 t0 = normalize(cross(surfN, refAxis));
+            vec3 t1 = normalize(cross(surfN, t0));
+            float yaw = q.velAndTemp.w;
+            vec3 fwd = t0 * cos(yaw) + t1 * sin(yaw);
+            vec3 side = normalize(cross(surfN, fwd));
             offset = fwd * (corner.x * radius * max(q.params.w, 1.0)) + side * (corner.y * radius);
-            softRange = 1.6;
+            softRange = 1.8;
         } else {
-            // FoamWake: randomly rotated circular/irregular seafoam splash ring (NEVER a straight arrow ribbon!)
+            // Kind 4 (Ocean FoamWake): horizontal randomly rotated circular/irregular seafoam splash ring
+            vec3 align = q.velAndTemp.xyz;
+            vec3 horiz = align - zenith * dot(align, zenith);
+            vec3 fwd = length(horiz) > 1e-3 ? normalize(horiz) : normalize(cross(zenith, abs(zenith.z) < 0.9 ? vec3(0, 0, 1) : vec3(1, 0, 0)));
+            vec3 side = normalize(cross(zenith, fwd));
             float ang = q.params.z * 6.2831853;
             float ca = cos(ang), sa = sin(ang);
             vec2 rot = vec2(corner.x * ca - corner.y * sa, corner.x * sa + corner.y * ca);

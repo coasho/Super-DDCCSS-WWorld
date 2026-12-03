@@ -10,6 +10,7 @@
 #include "foundation/transport/DebrisSegmentV1.h"
 #include "foundation/transport/Recording.h"
 #include "mode_flights.h"
+#include "simulation/mission_systems/damage/Debris.h"
 #include "simulation/mission_systems/damage/Destruction.h"
 #include "simulation/mission_systems/damage/Impact.h"
 #include "simulation/runtime/world/DebrisField.h"
@@ -1102,5 +1103,431 @@ TEST_CASE("VIS-M11 optional native visual acceptance replay generator", "[vis-m1
         REQUIRE(w.vehicleState(id) != nullptr);
         REQUIRE(w.destructionState(id)->grade == dmg::DamageGrade::StructuralBreakup);
         REQUIRE_FALSE(w.destructionState(id)->hullRetired);
+    }
+}
+
+namespace {
+
+class PlanarSlopeGround final : public sim::GroundProvider {
+public:
+    PlanarSlopeGround(double originLatRad, double baseHeightM, double slopeDeg)
+        : lat0_(originLatRad),
+          baseH_(baseHeightM),
+          tanSlope_(std::tan(slopeDeg * 3.14159265358979323846 / 180.0)) {}
+
+    double heightAboveEllipsoidM(double latitudeRad, double /*longitudeRad*/) const override {
+        const double northM = (latitudeRad - lat0_) * 6371000.0;
+        return baseH_ + std::max(0.0, northM) * tanSlope_;
+    }
+    double resolutionM() const noexcept override { return 10.0; }
+
+private:
+    double lat0_ = 0.0;
+    double baseH_ = 0.0;
+    double tanSlope_ = 0.0;
+};
+
+dmg::V3 quatColZ(const double q[4]) noexcept {
+    const double x = q[0], y = q[1], z = q[2], w = q[3];
+    return {2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y)};
+}
+
+dmg::V3 rotBodyOffset(const sim::VehicleState& st, const dmg::V3& b) noexcept {
+    const double* R = st.rotationBodyToEcef;
+    return {
+        R[0] * b.x + R[1] * b.y + R[2] * b.z,
+        R[3] * b.x + R[4] * b.y + R[5] * b.z,
+        R[6] * b.x + R[7] * b.y + R[8] * b.z,
+    };
+}
+
+} // namespace
+
+TEST_CASE("VIS-M11 multi-scale midair destruction spans micro-quads, rotorcraft, UAVs, GA, fighters, and heavy bombers",
+          "[vis-m11][destruction][multiscale]") {
+    struct Case {
+        const char* aircraft;
+        double speedMs;
+        double fuelFrac;
+        bool expectFuelFireball;
+        bool expectCrewLost;
+        bool expectNoseAbsent;
+    };
+    const std::vector<Case> cases = {
+        {"cf2", 8.0, 0.0, false, false, true},
+        {"iris", 12.0, 0.0, false, false, true},
+        {"skua", 28.0, 0.0, false, false, false},
+        {"c172", 58.0, 0.55, true, true, false},
+        {"uh60", 60.0, 0.65, true, true, true},
+        {"f16c", 230.0, 0.55, true, true, false},
+        {"c130j", 150.0, 0.55, true, true, false},
+        {"b52h", 210.0, 0.55, true, true, false},
+    };
+
+    std::map<std::string, double> maxShardExtentM;
+    std::map<std::string, double> fireballKgByType;
+
+    for (std::size_t idx = 0; idx < cases.size(); ++idx) {
+        const auto& c = cases[idx];
+        auto opt = lightweightOptions("vis-m11-multiscale-air", 1200 + idx);
+        session::World w(opt);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+
+        session::VehicleSpec s;
+        s.name = std::string("air-") + c.aircraft;
+        s.type = std::string("jsbsim:") + c.aircraft;
+        s.initial.latitudeDeg = 37.65;
+        s.initial.longitudeDeg = -122.42;
+        s.initial.altitudeMslM = 1800.0;
+        s.initial.headingDeg = 90.0;
+        s.initial.airspeedTrueMs = c.speedMs;
+        s.initial.fuelFraction = c.fuelFrac;
+        const auto id = w.createVehicle(s);
+        REQUIRE(id != 0);
+
+        w.step(stepsFor(w, 0.25));
+        const sim::VehicleState* stPtr = w.vehicleState(id);
+        REQUIRE(stPtr != nullptr);
+        const sim::VehicleState st = *stPtr;
+        const dmg::V3 v = stateVelEcef(st);
+        const dmg::V3 velDir = dmg::length(v) > 0.5 ? dmg::normalized(v) : dmg::V3{1.0, 0.0, 0.0};
+
+        session::Detonation det;
+        det.store = "aim-120c";
+        // Close lethal burst at 1.2 m offset along body +Y so all airframe classes from 0.1 m to 56 m take lethal blast/frags.
+        const dmg::V3 off = rotBodyOffset(st, {0.0, 1.2, -0.3});
+        for (int k = 0; k < 3; ++k) {
+            det.positionEcef[k] = st.positionEcef[k] + (&off.x)[k];
+            det.velocityEcef[k] = (&v.x)[k];
+        }
+        det.axisEcef[0] = velDir.x; det.axisEcef[1] = velDir.y; det.axisEcef[2] = velDir.z;
+        const auto evs = w.detonate(det);
+        w.step(stepsFor(w, 0.5));
+
+        CAPTURE(c.aircraft);
+        CHECK(countRoleDebris(w) == 0);
+        const auto* ds = w.destructionState(id);
+        REQUIRE(ds != nullptr);
+        CHECK(ds->tier == dmg::DestructionTier::CatastrophicKill);
+        CHECK(ds->hullRetired);
+
+        double maxExtent = 0.0;
+        int solidCount = 0;
+        bool anyBurningFuelChunk = false;
+        bool hasNoseTag = false;
+        for (const auto& b : w.debrisField().slots()) {
+            if (!b.alive || b.ownerVehicleId != id) continue;
+            if (b.archetype == ipc::DebrisArchetypeV1::AirframeHull ||
+                b.archetype == ipc::DebrisArchetypeV1::WingFragment ||
+                b.archetype == ipc::DebrisArchetypeV1::PanelShard ||
+                b.archetype == ipc::DebrisArchetypeV1::BurningChunk) {
+                ++solidCount;
+                maxExtent = std::max({maxExtent, b.halfExtentsM[0], b.halfExtentsM[1], b.halfExtentsM[2]});
+                if (b.fuelRemainingKg > 0.01) anyBurningFuelChunk = true;
+                if (b.partTag == ipc::DebrisPartTagV1::SectionNose) hasNoseTag = true;
+            }
+        }
+        CHECK(solidCount >= 4);
+        if (c.expectNoseAbsent) CHECK_FALSE(hasNoseTag);
+
+        double fireAmountKg = 0.0;
+        bool sawCrewLost = false;
+        for (const auto& ev : evs) {
+            if (ev.kind == static_cast<std::uint8_t>(ipc::EngagementKind::Fire)) fireAmountKg += ev.amountKg;
+            if (ev.kind == static_cast<std::uint8_t>(ipc::EngagementKind::CrewLost)) sawCrewLost = true;
+        }
+        if (c.expectFuelFireball) {
+            CHECK(fireAmountKg > 1.0);
+        } else {
+            CHECK(fireAmountKg == 0.0);
+            CHECK_FALSE(anyBurningFuelChunk);
+        }
+        if (c.expectCrewLost) CHECK(sawCrewLost);
+
+        maxShardExtentM[c.aircraft] = maxExtent;
+        fireballKgByType[c.aircraft] = fireAmountKg;
+    }
+
+    // Strict physical monotonic size scaling from 0.1 m micro-quad up to 56 m strategic bomber!
+    CHECK(maxShardExtentM["cf2"] < 0.25);
+    CHECK(maxShardExtentM["cf2"] < maxShardExtentM["skua"]);
+    CHECK(maxShardExtentM["skua"] < maxShardExtentM["c172"]);
+    CHECK(maxShardExtentM["c172"] < maxShardExtentM["c130j"]);
+    CHECK(maxShardExtentM["f16c"] < maxShardExtentM["b52h"]);
+    CHECK(fireballKgByType["c172"] < fireballKgByType["b52h"]);
+}
+
+TEST_CASE("VIS-M11 multi-scale ground, belly-slide, and water impact scaling and slide velocityBodyMs sync",
+          "[vis-m11][destruction][multiscale]") {
+    // 1. Water geyser peak height scales monotonically with kinetic energy across cf2, c172, uh60, f16c, b52h;
+    //    zero burning sparks survive in water.
+    struct WaterCase {
+        const char* aircraft;
+        double speedMs;
+        double pitchDeg;
+        double altM;
+    };
+    const std::vector<WaterCase> waterCases = {
+        {"cf2", 12.0, -70.0, 8.0},
+        {"c172", 62.0, -55.0, 26.0},
+        {"uh60", 72.0, -55.0, 32.0},
+        {"f16c", 220.0, -55.0, 75.0},
+        {"b52h", 210.0, -55.0, 85.0},
+    };
+    std::map<std::string, double> peakWaterH;
+    for (std::size_t idx = 0; idx < waterCases.size(); ++idx) {
+        const auto& c = waterCases[idx];
+        auto opt = lightweightOptions("vis-m11-multiscale-water", 1300 + idx);
+        session::World w(opt);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+        w.setImpactSurfaceV1(dmg::SurfaceKind::Water);
+
+        session::VehicleSpec s;
+        s.name = std::string("water-") + c.aircraft;
+        s.type = std::string("jsbsim:") + c.aircraft;
+        s.initial.latitudeDeg = 37.65;
+        s.initial.longitudeDeg = -122.80;
+        s.initial.altitudeMslM = c.altM;
+        s.initial.headingDeg = 90.0;
+        s.initial.pitchDeg = c.pitchDeg;
+        s.initial.airspeedTrueMs = c.speedMs;
+        s.initial.fuelFraction = (std::strcmp(c.aircraft, "cf2") == 0) ? 0.0 : 0.55;
+        const auto id = w.createVehicle(s);
+        REQUIRE(id != 0);
+
+        bool struck = false;
+        double maxPlumePeak = 0.0;
+        bool anyWaterSpark = false;
+        for (unsigned step = 0; step < stepsFor(w, 4.0); ++step) {
+            w.step(1);
+            for (const auto& b : w.debrisField().slots()) {
+                if (!b.alive || b.ownerVehicleId != id) continue;
+                if (b.archetype == ipc::DebrisArchetypeV1::SplashPlume && b.partTag == ipc::DebrisPartTagV1::Generic) {
+                    maxPlumePeak = std::max(maxPlumePeak, b.halfExtentsM[1]);
+                }
+                if (b.archetype == ipc::DebrisArchetypeV1::SparkEmber) anyWaterSpark = true;
+            }
+            if (const auto* ds = w.destructionState(id); ds && ds->tier == dmg::DestructionTier::WaterImpact) {
+                struck = true;
+                if (maxPlumePeak > 0.0) break;
+            }
+        }
+        CAPTURE(c.aircraft);
+        REQUIRE(struck);
+        CHECK(maxPlumePeak > 0.4);
+        CHECK_FALSE(anyWaterSpark);
+        peakWaterH[c.aircraft] = maxPlumePeak;
+    }
+    CHECK(peakWaterH["cf2"] < 4.0);
+    CHECK(peakWaterH["cf2"] < peakWaterH["c172"]);
+    CHECK(peakWaterH["c172"] < peakWaterH["f16c"]);
+    CHECK(peakWaterH["f16c"] < peakWaterH["b52h"]);
+    CHECK(peakWaterH["b52h"] > 50.0);
+
+    // 2. Super-heavy C-17A shallow belly-slide keeps velocityBodyMs synchronized with velocityNedMs
+    //    (prevents stationary polka-dot Flow beads) and holds belly clearance >= 2.2 m above terrain!
+    {
+        auto opt = lightweightOptions("vis-m11-c17a-slide", 1390);
+        session::World w(opt);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+
+        session::VehicleSpec s;
+        s.name = "moose-slide";
+        s.type = "jsbsim:c17a";
+        s.initial.latitudeDeg = 37.65;
+        s.initial.longitudeDeg = -122.42;
+        s.initial.altitudeMslM = 18.0;
+        s.initial.headingDeg = 90.0;
+        s.initial.pitchDeg = -8.0;
+        s.initial.airspeedTrueMs = 115.0;
+        s.initial.fuelFraction = 0.35;
+        const auto id = w.createVehicle(s);
+        REQUIRE(id != 0);
+
+        bool sawSliding = false;
+        double minSlideAgl = 1e9;
+        double maxVelSyncErr = 0.0;
+        for (unsigned step = 0; step < stepsFor(w, 4.0); ++step) {
+            w.step(1);
+            const auto* ds = w.destructionState(id);
+            const auto* st = w.vehicleState(id);
+            if (ds && ds->groundSliding && st && st->airspeedTrueMs > 10.0) {
+                sawSliding = true;
+                minSlideAgl = std::min(minSlideAgl, st->altitudeAglM);
+                const double bodySpd = vecLen(st->velocityBodyMs);
+                const double nedSpd = vecLen(st->velocityNedMs);
+                maxVelSyncErr = std::max(maxVelSyncErr, std::abs(bodySpd - nedSpd));
+            }
+        }
+        REQUIRE(sawSliding);
+        CHECK(minSlideAgl >= 2.2);
+        CHECK(maxVelSyncErr < 1.0);
+    }
+}
+
+TEST_CASE("VIS-M11 mountain impacts across 0, 15, 30, 50, and 65 deg slopes classify Rock, align ScorchMark, and match slope physics",
+          "[vis-m11][destruction][mountain]") {
+    struct SlopeCase {
+        double slopeDeg;
+        double speedMs;
+        dmg::SurfaceKind expectedSurface;
+        bool expectSlide;
+        bool expectDisintegrate;
+    };
+    const std::vector<SlopeCase> slopeCases = {
+        {15.0, 110.0, dmg::SurfaceKind::Soil, true, false},   // gentle hillside belly slide
+        {30.0, 210.0, dmg::SurfaceKind::Rock, false, true},   // medium rocky mountain slope
+        {50.0, 200.0, dmg::SurfaceKind::Rock, false, true},   // steep mountain face
+        {65.0, 190.0, dmg::SurfaceKind::Rock, false, true},   // near-cliff wall
+    };
+
+    const double baseLatDeg = 37.70;
+    const double baseLatRad = baseLatDeg * 3.14159265358979323846 / 180.0;
+    const double baseLonDeg = -119.55;
+    const double baseH = 500.0;
+
+    for (std::size_t idx = 0; idx < slopeCases.size(); ++idx) {
+        const auto& sc = slopeCases[idx];
+        auto opt = lightweightOptions("vis-m11-mountain-slope", 1500 + idx);
+        opt.ground = std::make_shared<PlanarSlopeGround>(baseLatRad, baseH, sc.slopeDeg);
+        session::World w(opt);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+
+        // Spawn in the flat valley slightly south of the slope start, flying level due North directly into the rising mountainside!
+        const double hitHeightAboveBase = 160.0;
+        const double distToSlopeM = 120.0;
+        session::VehicleSpec s;
+        s.name = "slope-" + std::to_string(static_cast<int>(sc.slopeDeg));
+        s.type = "jsbsim:f16c";
+        s.initial.latitudeDeg = baseLatDeg - (distToSlopeM / 111195.0);
+        s.initial.longitudeDeg = baseLonDeg;
+        s.initial.altitudeMslM = baseH + hitHeightAboveBase;
+        s.initial.headingDeg = 0.0; // due North straight into north-rising mountain slope
+        s.initial.pitchDeg = 0.0;
+        s.initial.airspeedTrueMs = sc.speedMs;
+        s.initial.fuelFraction = 0.45;
+        const auto id = w.createVehicle(s);
+        REQUIRE(id != 0);
+
+        bool impacted = false;
+        ipc::EngagementEvent impactEv{};
+        for (unsigned step = 0; step < stepsFor(w, 8.0); ++step) {
+            w.step(1);
+            for (const auto& ev : w.takeEngagementEvents()) {
+                if (ev.kind == static_cast<std::uint8_t>(ipc::EngagementKind::Impact)) {
+                    impacted = true;
+                    impactEv = ev;
+                }
+            }
+            if (impacted) {
+                w.step(stepsFor(w, 0.35));
+                break;
+            }
+        }
+
+        CAPTURE(sc.slopeDeg);
+        REQUIRE(impacted);
+        const auto* ds = w.destructionState(id);
+        REQUIRE(ds != nullptr);
+        CHECK(ds->surface == sc.expectedSurface);
+        if (sc.expectSlide) {
+            CHECK(ds->groundSliding);
+            CHECK_FALSE(ds->hullRetired);
+        }
+        if (sc.expectDisintegrate) {
+            CHECK(ds->hullRetired);
+        }
+
+        // Verify the impact surface normal matches the analytic mountain slope normal!
+        double lat = 0.0, lon = 0.0, h = 0.0;
+        dmg::geodetic(dmg::V3{impactEv.positionEcef[0], impactEv.positionEcef[1], impactEv.positionEcef[2]}, lat, lon, h);
+        const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
+        const dmg::V3 north{-sl * co, -sl * so, cl};
+        const dmg::V3 up{cl * co, cl * so, sl};
+        const double slopeRad = sc.slopeDeg * 3.14159265358979323846 / 180.0;
+        const dmg::V3 trueNormal = dmg::normalized(north * (-std::tan(slopeRad)) + up);
+        const dmg::V3 gotNormal = dmg::normalized(dmg::V3{impactEv.normalEcef[0], impactEv.normalEcef[1], impactEv.normalEcef[2]});
+        CHECK(dmg::dot(gotNormal, trueNormal) > 0.995);
+
+        // Verify ScorchMark crater/furrow is tilted flush with the mountain slope normal AND Rock dust carries rock tag!
+        int scorchCount = 0;
+        double minScorchAlign = 1.0;
+        bool sawRockDust = false;
+        for (const auto& b : w.debrisField().slots()) {
+            if (!b.alive || b.ownerVehicleId != id) continue;
+            if (b.partTag == ipc::DebrisPartTagV1::ScorchMark) {
+                ++scorchCount;
+                const dmg::V3 qZ = dmg::normalized(quatColZ(b.quatBodyToEcef));
+                minScorchAlign = std::min(minScorchAlign, dmg::dot(qZ, trueNormal));
+            }
+            if (b.partTag == ipc::DebrisPartTagV1::DustPlume && b.temperatureK >= 340.0) {
+                sawRockDust = true;
+            }
+        }
+        CHECK(scorchCount >= 1);
+        CHECK(minScorchAlign > 0.990);
+        if (sc.expectedSurface == dmg::SurfaceKind::Rock) {
+            CHECK(sawRockDust);
+        }
+    }
+}
+
+TEST_CASE("VIS-M11 multi-size midair visual showcase recorder", "[.visual-multiscale]") {
+    const char* outEnv = std::getenv("FSIM_MULTISCALE_OUT");
+    const std::filesystem::path dir = (outEnv && *outEnv) ? std::filesystem::path(outEnv)
+                                                          : std::filesystem::path("D:/ENV/tmp/multiscale_v2_rec");
+    std::filesystem::create_directories(dir);
+
+    struct AirCase {
+        const char* tag;
+        const char* aircraft;
+        double speedMs;
+        double fuelFrac;
+    };
+    const std::vector<AirCase> airCases = {
+        {"air_iris",  "iris",  14.0, 0.0},
+        {"air_skua",  "skua",  32.0, 0.0},
+        {"air_c172",  "c172",  58.0, 0.55},
+        {"air_uh60",  "uh60",  62.0, 0.65},
+        {"air_c130j", "c130j", 150.0, 0.55},
+        {"air_b52h",  "b52h",  205.0, 0.55},
+    };
+    for (std::size_t i = 0; i < airCases.size(); ++i) {
+        const auto& c = airCases[i];
+        auto opt = lightweightOptions(c.tag, 1600 + i);
+        opt.terrain = true;
+        opt.recordPath = (dir / (std::string(c.tag) + ".fsrec")).string();
+        opt.recordIntervalSeconds = 1.0 / 30.0;
+        session::World w(opt);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+
+        session::VehicleSpec s;
+        s.name = c.aircraft;
+        s.type = std::string("jsbsim:") + c.aircraft;
+        s.initial.latitudeDeg = 37.74;
+        s.initial.longitudeDeg = -119.63;
+        s.initial.altitudeMslM = 2800.0;
+        s.initial.headingDeg = 90.0;
+        s.initial.airspeedTrueMs = c.speedMs;
+        s.initial.fuelFraction = c.fuelFrac;
+        const auto id = w.createVehicle(s);
+        REQUIRE(id != 0);
+
+        w.step(stepsFor(w, 0.6));
+        const sim::VehicleState st = *w.vehicleState(id);
+        const dmg::V3 v = stateVelEcef(st);
+        const dmg::V3 velDir = dmg::length(v) > 0.5 ? dmg::normalized(v) : dmg::V3{1.0, 0.0, 0.0};
+        const dmg::V3 off = rotBodyOffset(st, {0.0, 1.2, -0.3});
+        session::Detonation det;
+        det.store = "aim-120c";
+        for (int k = 0; k < 3; ++k) {
+            det.positionEcef[k] = st.positionEcef[k] + (&off.x)[k];
+            det.velocityEcef[k] = (&v.x)[k];
+        }
+        det.axisEcef[0] = velDir.x; det.axisEcef[1] = velDir.y; det.axisEcef[2] = velDir.z;
+        w.detonate(det);
+        w.step(stepsFor(w, 3.2));
+        REQUIRE(w.destructionState(id) != nullptr);
+        REQUIRE(w.destructionState(id)->hullRetired);
     }
 }

@@ -271,8 +271,10 @@ void main() {
         float erodeLo = mix(0.06, 0.28, ageNorm);
         density = smoothstep(erodeLo, erodeLo + 0.56, softBillow * billowTex) * strictCircle;
     } else {
-        float radial = smoothstep(0.92, 0.10, r + (n - 0.5) * 0.36);
-        density = smoothstep(0.16, 0.80, radial * radial * (0.45 + 1.05 * n)) * strictCircle;
+        // Turbulent ragged dust billow: strong multi-octave FBM edge breakup so dust wakes never look like round bokeh discs.
+        float edgeDist = r + (n - 0.5) * 0.54 + (fineN - 0.5) * 0.24;
+        float radial = smoothstep(0.92, 0.08, edgeDist);
+        density = smoothstep(0.14, 0.78, radial * radial * (0.38 + 1.15 * n + 0.25 * fineN)) * strictCircle;
     }
     if (density < 1e-3) discard;
 

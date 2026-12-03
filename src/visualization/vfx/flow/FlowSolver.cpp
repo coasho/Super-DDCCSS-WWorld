@@ -3,6 +3,7 @@
 #include "foundation/core/Log.h"
 
 #include <algorithm>
+#include <cmath>
 
 #if FSIM_HAS_FLOW
 // (Flow's headers as MSVC reads them: its loader converts GetProcAddress's FARPROC to void* implicitly, and PNanoVDB
@@ -247,14 +248,48 @@ void FlowSolver::step(double dt, const std::vector<Sphere>& sources, bool clear,
     if (ground && ground->enabled) {
         // Zero-allocation solid box collider below ground->z (B-53): clamps downward flow at the surface so fire/smoke
         // spreads radially over the ground/sea rather than passing through it.
-        const float halfH = 12.0f;
         const float ext = F(std::max(ground->halfExtent, 20.0));
+        double nx = ground->normal[0], ny = ground->normal[1], nz = ground->normal[2];
+        const double nLen = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (nLen > 0.5 && std::isfinite(nLen)) {
+            nx /= nLen; ny /= nLen; nz /= nLen;
+        } else {
+            nx = 0.0; ny = 0.0; nz = 1.0;
+        }
         NvFlowEmitterBoxParams& g = h.groundBox;
         g = NvFlowEmitterBoxParams_default;
         g.luid = 0xfffffffe00000001ull;
         g.enabled = NV_FLOW_TRUE;
-        g.position = NvFlowFloat3{F(ground->centerX), F(ground->centerY), F(ground->z) - halfH};
-        g.halfSize = NvFlowFloat3{ext, ext, halfH};
+        if (nz > 0.9995) {
+            const float halfH = 12.0f;
+            g.position = NvFlowFloat3{F(ground->centerX), F(ground->centerY), F(ground->z) - halfH};
+            g.halfSize = NvFlowFloat3{ext, ext, halfH};
+        } else {
+            // Sloped mountain face collider: orient localToWorld (row-vector convention) so local +Z is the outward
+            // slope normal and the top face (local z = +halfH) lies flush on the mountainside at (centerX, centerY, z).
+            const double halfH = 36.0;
+            const double rx = std::abs(ny) < 0.9 ? 0.0 : 1.0;
+            const double ry = std::abs(ny) < 0.9 ? 1.0 : 0.0;
+            const double rz = 0.0;
+            double t1x = ry * nz - rz * ny;
+            double t1y = rz * nx - rx * nz;
+            double t1z = rx * ny - ry * nx;
+            const double t1Len = std::sqrt(t1x * t1x + t1y * t1y + t1z * t1z);
+            if (t1Len > 1e-6) { t1x /= t1Len; t1y /= t1Len; t1z /= t1Len; }
+            const double t2x = ny * t1z - nz * t1y;
+            const double t2y = nz * t1x - nx * t1z;
+            const double t2z = nx * t1y - ny * t1x;
+            const double cx = ground->centerX - nx * halfH;
+            const double cy = ground->centerY - ny * halfH;
+            const double cz = ground->z - nz * halfH;
+            g.localToWorld = NvFlowFloat4x4{
+                NvFlowFloat4{F(t1x), F(t1y), F(t1z), 0.0f},
+                NvFlowFloat4{F(t2x), F(t2y), F(t2z), 0.0f},
+                NvFlowFloat4{F(nx),  F(ny),  F(nz),  0.0f},
+                NvFlowFloat4{F(cx),  F(cy),  F(cz),  1.0f}};
+            g.position = NvFlowFloat3{0.0f, 0.0f, 0.0f};
+            g.halfSize = NvFlowFloat3{ext, ext, F(halfH)};
+        }
         g.allocationScale = 0.0f; // never allocates empty blocks on its own
         g.velocity = NvFlowFloat3{0.0f, 0.0f, 0.0f};
         g.divergence = 0.0f;
