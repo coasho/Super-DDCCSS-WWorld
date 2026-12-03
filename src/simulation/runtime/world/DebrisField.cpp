@@ -919,9 +919,12 @@ void DebrisField::spawnImpactCloud(const ImpactCloudSpawn& in, Rng& rng) {
     }
 
     // Real manifold Voronoi painted aircraft shards bouncing/skipping away from impact!
-    const int shardCount = isMicro ? 6 : (steepLandDive ? 24 : (in.hullDisintegrated ? 16 : 14));
+    // Low-speed / low-momentum deform-only impacts bend the airframe without blowing it into flying shards.
+    const int shardCount = in.deformOnly
+                               ? (normalIn >= 12.0 && !isMicro ? 3 : 0)
+                               : (isMicro ? 6 : (steepLandDive ? 24 : (in.hullDisintegrated ? 16 : 14)));
     for (int i = 0; i < shardCount; ++i) {
-        const bool hotChunk = !water && hasFuel && (steepLandDive ? (i < 8) : (i < 4));
+        const bool hotChunk = !in.deformOnly && !water && hasFuel && (steepLandDive ? (i < 8) : (i < 4));
         auto& b = allocate(hotChunk ? ipc::DebrisArchetypeV1::BurningChunk : ipc::DebrisArchetypeV1::PanelShard);
         b.ownerVehicleId = in.ownerVehicleId;
         b.partTag = static_cast<ipc::DebrisPartTagV1>(static_cast<std::uint8_t>(ipc::DebrisPartTagV1::VoronoiShard0) + (i % 6));
@@ -1104,9 +1107,9 @@ void DebrisField::spawnImpactCloud(const ImpactCloudSpawn& in, Rng& rng) {
         }
     } else {
         // Shallow ground / hillside belly-slide crash: scaled soil/rock dust ejecta + scraping sparks!
-        const double dustScale = std::clamp(0.45 * sScale + 0.55 * mScale, 0.04, 2.8);
-        const double velScale = std::clamp(dustScale, 0.04, 2.0);
-        const int dustCount = isMicro ? 3 : 16;
+        const double dustScale = std::clamp(0.45 * sScale + 0.55 * mScale, 0.04, 2.8) * (in.deformOnly ? 0.65 : 1.0);
+        const double velScale = std::clamp(dustScale, 0.04, 2.0) * (in.deformOnly ? std::clamp(inSpeed / 40.0, 0.25, 0.70) : 1.0);
+        const int dustCount = in.deformOnly ? (isMicro ? 2 : 7) : (isMicro ? 3 : 16);
         for (int i = 0; i < dustCount; ++i) {
             auto& d = allocate(ipc::DebrisArchetypeV1::SplashPlume);
             d.ownerVehicleId = in.ownerVehicleId;
@@ -1123,10 +1126,10 @@ void DebrisField::spawnImpactCloud(const ImpactCloudSpawn& in, Rng& rng) {
             const double r = std::clamp((2.6 + 2.6 * rng.uniform()) * dustScale, 0.10, 14.0);
             d.halfExtentsM[0] = r; d.halfExtentsM[1] = r; d.halfExtentsM[2] = r;
             d.temperatureK = dustTempK;
-            d.smokeIntensity = 0.75;
+            d.smokeIntensity = in.deformOnly ? 0.50 : 0.75;
             d.maxAgeS = (3.8 + 2.6 * rng.uniform()) * std::clamp(std::sqrt(dustScale), 0.28, 1.4);
         }
-        const int sparkCount = isMicro ? 0 : (in.massKg < 50.0 ? 6 : 24);
+        const int sparkCount = (in.deformOnly || isMicro) ? 0 : (in.massKg < 50.0 ? 6 : 24);
         for (int i = 0; i < sparkCount; ++i) {
             auto& sp = allocate(ipc::DebrisArchetypeV1::SparkEmber);
             sp.ownerVehicleId = in.ownerVehicleId;
@@ -1185,8 +1188,8 @@ void DebrisField::spawnSlideSparks(const SlideSparkSpawn& in, Rng& rng) {
     }
 
     // Ground / rocky slope belly-slide:
-    // 1) Incandescent belly-friction sparks spraying aft & sideways
-    const int nSparks = rock ? 8 : 6;
+    // 1) Incandescent belly-friction sparks spraying aft & sideways (only at high scraping speeds!)
+    const int nSparks = (in.suppressSparks || speed < 24.0) ? 0 : (rock ? 8 : 6);
     for (int i = 0; i < nSparks; ++i) {
         auto& sp = allocate(ipc::DebrisArchetypeV1::SparkEmber);
         sp.ownerVehicleId = in.ownerVehicleId;
@@ -1223,8 +1226,8 @@ void DebrisField::spawnSlideSparks(const SlideSparkSpawn& in, Rng& rng) {
         d.smokeIntensity = 0.68;
         d.maxAgeS = 3.2 + 2.0 * rng.uniform();
     }
-    // 3) Dark scorched skid furrow aligned strictly to terrain/slope normal behind the fuselage!
-    {
+    // 3) Skid furrow aligned strictly to terrain/slope normal behind the fuselage (dark charred only when burning)
+    if (in.burning || speed >= 22.0) {
         auto& sc = allocate(ipc::DebrisArchetypeV1::SplashPlume);
         sc.ownerVehicleId = in.ownerVehicleId;
         sc.partTag = ipc::DebrisPartTagV1::ScorchMark;
@@ -1237,7 +1240,7 @@ void DebrisField::spawnSlideSparks(const SlideSparkSpawn& in, Rng& rng) {
         sc.halfExtentsM[0] = 4.2 * scScale; sc.halfExtentsM[1] = 2.2 * scScale; sc.halfExtentsM[2] = 0.25;
         sc.grounded = true;
         sc.temperatureK = 320.0;
-        sc.smokeIntensity = 0.82;
+        sc.smokeIntensity = in.burning ? 0.82 : 0.42;
         sc.maxAgeS = 25.0;
     }
 }

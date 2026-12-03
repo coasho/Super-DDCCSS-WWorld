@@ -131,6 +131,7 @@ struct ImpactCloudSpawn {
     double massScale = 1.0;
     ms::damage::SurfaceKind surface = ms::damage::SurfaceKind::Soil;
     bool hullDisintegrated = false;
+    bool deformOnly = false;
     /// Bitmask of sections already spawned via separated(): bit 0=nose, 1=centre, 2=left-wing, 3=right-wing, 4=tail.
     std::uint8_t alreadySeparatedMask = 0;
 };
@@ -155,6 +156,8 @@ struct SlideSparkSpawn {
     double sizeScale = 1.0;
     double massKg = 8500.0;
     ms::damage::SurfaceKind surface = ms::damage::SurfaceKind::Soil;
+    bool suppressSparks = false;
+    bool burning = false;
 };
 
 class DebrisField {

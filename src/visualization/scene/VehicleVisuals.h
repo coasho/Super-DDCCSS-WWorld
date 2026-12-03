@@ -1,6 +1,7 @@
 #pragma once
 #include "fsim/WeaponControls.h"
 
+#include "contracts/world_stream/DebrisLayoutV1.h"
 #include "contracts/world_stream/TacticalOverlayLayoutV1.h"
 #include "foundation/core/Span.h"
 #include "foundation/transport/TacticalOverlaySegmentV1.h"
@@ -218,6 +219,9 @@ public:
     /// Retire or restore a vehicle's intact hull mesh (VIS-M11 catastrophic kill: DebrisVisuals draws its breakup cloud).
     void setHullRetired(std::size_t index, bool retired);
     bool hullRetired(std::size_t index) const noexcept { return index < hullRetired_.size() && hullRetired_[index] != 0; }
+    /// Apply native per-vehicle destruction & plastic airframe deformation state (zero wire ABI change).
+    void setDestructionState(std::size_t index, const ipc::VehicleDestructionWireV1& state);
+    float deformationOf(std::size_t index) const noexcept { return index < deform_.size() ? deform_[index].overallDamage : 0.0f; }
     void clearDestruction();
 
     /// Traversal mask of a visible vehicle (default MASK_ALL): a vsg::View whose
@@ -491,6 +495,16 @@ private:
     int selected_ = -1;
     std::vector<unsigned char> visible_;
     std::vector<unsigned char> hullRetired_;
+    struct DeformState {
+        float overallDamage = 0.0f;
+        float scorchIntensity = 0.0f;
+        std::array<float, 5> sectionDamage{}; ///< 0=nose, 1=centre, 2=left-wing, 3=right-wing, 4=tail
+        std::uint32_t seed = 0;
+        bool meshDeformed = false;
+        float appliedDeform = 0.0f;
+    };
+    std::vector<DeformState> deform_;
+    void applyPlasticMeshDeformation(std::size_t index);
     std::vector<std::map<std::uint32_t,double>> finAngles_;
     struct FinFrame {
         double clock=0;

@@ -1531,3 +1531,195 @@ TEST_CASE("VIS-M11 multi-size midair visual showcase recorder", "[.visual-multis
         REQUIRE(w.destructionState(id)->hullRetired);
     }
 }
+
+TEST_CASE("VIS-M11 speed and momentum impact regimes separate deformation-only, local fire, and explosive breakup",
+          "[vis-m11][destruction][regimes]") {
+    auto strike = [](dmg::SurfaceKind surf, double speedMs, double angleDeg, double massKg, double fuelKg) {
+        dmg::GroundStrike gs;
+        const double rad = angleDeg * 3.14159265358979323846 / 180.0;
+        gs.velocity = {speedMs * std::cos(rad), 0.0, -speedMs * std::sin(rad)};
+        gs.normal = {0.0, 0.0, 1.0};
+        gs.massKg = massKg;
+        gs.fuelKg = fuelKg;
+        gs.surface = surf;
+        return dmg::groundStrike(gs);
+    };
+
+    // 1. Low-speed / low-momentum impacts -> DeformOnly (zero fire, zero explosion, zero scorch)
+    {
+        const auto c172Low = strike(dmg::SurfaceKind::Soil, 28.0, 12.0, 1100.0, 150.0);
+        CHECK(dmg::classifyImpactRegime(c172Low, 1100.0) == dmg::ImpactRegime::DeformOnly);
+        CHECK(c172Low.fireballKg == 0.0);
+
+        const auto c172LowMomentum = strike(dmg::SurfaceKind::Soil, 38.0, 28.0, 1100.0, 150.0);
+        CHECK(dmg::classifyImpactRegime(c172LowMomentum, 1100.0) == dmg::ImpactRegime::DeformOnly);
+        CHECK(c172LowMomentum.fireballKg == 0.0);
+
+        const auto uh60Drop = strike(dmg::SurfaceKind::Soil, 13.5, 85.0, 7800.0, 900.0);
+        CHECK(dmg::classifyImpactRegime(uh60Drop, 7800.0) == dmg::ImpactRegime::DeformOnly);
+        CHECK(uh60Drop.fireballKg == 0.0);
+
+        const auto f16Belly = strike(dmg::SurfaceKind::Soil, 70.0, 6.0, 12000.0, 2500.0);
+        CHECK(dmg::classifyImpactRegime(f16Belly, 12000.0) == dmg::ImpactRegime::DeformOnly);
+        CHECK(f16Belly.fireballKg == 0.0);
+
+        const auto c17Ditch = strike(dmg::SurfaceKind::Water, 42.0, 10.0, 120000.0, 20000.0);
+        CHECK(dmg::classifyImpactRegime(c17Ditch, 120000.0) == dmg::ImpactRegime::DeformOnly);
+        CHECK(c17Ditch.fireballKg == 0.0);
+    }
+
+    // 2. Medium-speed crash -> HeavyDeformOrLocalFire (localized fire possible, ZERO shock fireball)
+    {
+        const auto c17Med = strike(dmg::SurfaceKind::Soil, 117.0, 9.0, 220000.0, 35000.0);
+        CHECK(dmg::classifyImpactRegime(c17Med, 220000.0) == dmg::ImpactRegime::HeavyDeformOrLocalFire);
+    }
+
+    // 3. High-speed dive -> CatastrophicDisintegrate (shock fireball + full breakup)
+    {
+        const auto f16Dive = strike(dmg::SurfaceKind::Soil, 210.0, 55.0, 12000.0, 2500.0);
+        CHECK(dmg::classifyImpactRegime(f16Dive, 12000.0) == dmg::ImpactRegime::CatastrophicDisintegrate);
+        CHECK(f16Dive.fireballKg > 100.0);
+    }
+
+    // 4. End-to-end World simulation: low-speed C172 & F-16C impacts deform without fire/explosion/charring!
+    struct LowCase {
+        const char* tag;
+        const char* aircraft;
+        double altM;
+        double speedMs;
+        double pitchDeg;
+        double fuelFrac;
+    };
+    const std::vector<LowCase> lowCases = {
+        {"low-c172", "c172", 26.0, 34.0, -14.0, 0.70},
+        {"low-f16c", "f16c", 22.0, 72.0,  -6.5, 0.65},
+    };
+    for (std::size_t i = 0; i < lowCases.size(); ++i) {
+        const auto& c = lowCases[i];
+        session::World w(lightweightOptions(c.tag, 1700 + i));
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+        w.setImpactSurfaceV1(dmg::SurfaceKind::Soil);
+
+        session::VehicleSpec s;
+        s.name = c.tag;
+        s.type = std::string("jsbsim:") + c.aircraft;
+        s.initial.altitudeMslM = c.altM;
+        s.initial.headingDeg = 90.0;
+        s.initial.pitchDeg = c.pitchDeg;
+        s.initial.airspeedTrueMs = c.speedMs;
+        s.initial.fuelFraction = c.fuelFrac;
+        const auto id = w.createVehicle(s);
+        REQUIRE(id != 0);
+
+        bool down = false;
+        int fireEvents = 0;
+        double impactFireballKg = 0.0;
+        for (unsigned k = 0; k < stepsFor(w, 8.0) && !down; ++k) {
+            w.step(1);
+            for (const auto& ev : w.takeEngagementEvents()) {
+                const auto kind = static_cast<ipc::EngagementKind>(ev.kind);
+                if (kind == ipc::EngagementKind::Fire) ++fireEvents;
+                if (kind == ipc::EngagementKind::Impact) impactFireballKg += ev.amountKg;
+            }
+            if (w.vehicleState(id)->crashed) down = true;
+        }
+        REQUIRE(down);
+        w.step(stepsFor(w, 1.5));
+        for (const auto& ev : w.takeEngagementEvents()) {
+            if (static_cast<ipc::EngagementKind>(ev.kind) == ipc::EngagementKind::Fire) ++fireEvents;
+        }
+        const auto* ds = w.destructionState(id);
+        REQUIRE(ds != nullptr);
+        INFO(c.tag << ": overallDamage=" << ds->overallDamage << " scorch=" << ds->scorchIntensity
+                   << " fireEvents=" << fireEvents << " fireballKg=" << impactFireballKg);
+        CHECK_FALSE(ds->hullRetired);
+        CHECK(ds->overallDamage >= 0.20);
+        CHECK(ds->scorchIntensity == 0.0);
+        CHECK(fireEvents == 0);
+        CHECK(impactFireballKg == 0.0);
+        CHECK(ds->wreckFuelKg == 0.0);
+        CHECK(ds->wreckBurnRateKgS == 0.0);
+        std::vector<ipc::DebrisBodyWireV1> wire;
+        w.debrisField().fillWire(wire);
+        int burningChunks = 0;
+        for (const auto& b : wire)
+            if ((b.flags & ipc::kDebrisFlagBurning) != 0u) ++burningChunks;
+        CHECK(burningChunks == 0);
+    }
+}
+
+TEST_CASE("VIS-M11 deformation and clean-section visual showcase recorder", "[.visual-deform]") {
+    const std::filesystem::path dir = "D:/ENV/tmp/multiscale_v4_rec";
+    std::filesystem::create_directories(dir);
+
+    struct RecCase {
+        const char* tag;
+        const char* aircraft;
+        dmg::SurfaceKind surf;
+        double altM;
+        double speedMs;
+        double pitchDeg;
+        double rollDeg;
+        double fuelFrac;
+        double followS;
+    };
+    const std::vector<RecCase> cases = {
+        {"low_c172",        "c172", dmg::SurfaceKind::Soil,  24.0,  34.0, -14.0,  6.0, 0.70, 5.0},
+        {"low_uh60",        "uh60", dmg::SurfaceKind::Soil,  20.0,  15.0, -45.0,  8.0, 0.70, 5.0},
+        {"low_f16c",        "f16c", dmg::SurfaceKind::Soil,  20.0,  72.0,  -6.5,  4.0, 0.65, 5.5},
+        {"med_c17a",        "c17a", dmg::SurfaceKind::Soil,  36.0, 118.0,  -8.0,  2.0, 0.60, 6.0},
+        {"water_b52h_clean","b52h", dmg::SurfaceKind::Water,190.0, 200.0, -48.0,  0.0, 0.55, 5.0},
+        {"air_c130j_clean", "c130j",dmg::SurfaceKind::Soil,2800.0, 150.0,   0.0,  0.0, 0.55, 3.2},
+    };
+    for (std::size_t i = 0; i < cases.size(); ++i) {
+        const auto& c = cases[i];
+        auto opt = lightweightOptions(c.tag, 1800 + i);
+        // Use real cached terrain on flat SFO bay-fill runway (h ~ 4 m) for land cases so viewer terrain matches 1:1.
+        const bool isLand = (c.surf != dmg::SurfaceKind::Water && std::string(c.tag) != "air_c130j_clean");
+        opt.terrain = isLand;
+        opt.recordPath = (dir / (std::string(c.tag) + ".fsrec")).string();
+        opt.recordIntervalSeconds = 1.0 / 30.0;
+        session::World w(opt);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+        w.setImpactSurfaceV1(c.surf);
+
+        session::VehicleSpec s;
+        s.name = c.aircraft;
+        s.type = std::string("jsbsim:") + c.aircraft;
+        s.initial.latitudeDeg = isLand ? 37.6188 : 37.65;
+        s.initial.longitudeDeg = (c.surf == dmg::SurfaceKind::Water) ? -122.80 : (isLand ? -122.375 : -122.42);
+        s.initial.altitudeMslM = isLand ? (c.altM + 4.0) : c.altM;
+        s.initial.headingDeg = isLand ? 115.0 : 90.0;
+        s.initial.pitchDeg = c.pitchDeg;
+        s.initial.rollDeg = c.rollDeg;
+        s.initial.airspeedTrueMs = c.speedMs;
+        s.initial.fuelFraction = c.fuelFrac;
+        const auto id = w.createVehicle(s);
+        REQUIRE(id != 0);
+
+        if (std::string(c.tag) == "air_c130j_clean") {
+            w.step(stepsFor(w, 0.6));
+            const sim::VehicleState st = *w.vehicleState(id);
+            const dmg::V3 v = stateVelEcef(st);
+            const dmg::V3 velDir = dmg::normalized(v);
+            const dmg::V3 off = rotBodyOffset(st, {0.0, 1.2, -0.3});
+            session::Detonation det;
+            det.store = "aim-120c";
+            for (int k = 0; k < 3; ++k) {
+                det.positionEcef[k] = st.positionEcef[k] + (&off.x)[k];
+                det.velocityEcef[k] = (&v.x)[k];
+            }
+            det.axisEcef[0] = velDir.x; det.axisEcef[1] = velDir.y; det.axisEcef[2] = velDir.z;
+            w.detonate(det);
+            w.step(stepsFor(w, c.followS));
+        } else {
+            bool down = false;
+            for (unsigned k = 0; k < stepsFor(w, 8.0) && !down; ++k) {
+                w.step(1);
+                if (w.vehicleState(id) == nullptr || w.vehicleState(id)->crashed) down = true;
+            }
+            REQUIRE(down);
+            w.step(stepsFor(w, c.followS));
+        }
+    }
+}

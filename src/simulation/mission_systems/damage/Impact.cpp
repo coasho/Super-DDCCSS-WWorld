@@ -168,7 +168,9 @@ StrikeOutcome groundStrike(const GroundStrike& in) noexcept {
     o.severityMs = std::hypot(o.normalMs, kSlideShare * o.tangentMs);
     o.spiltShare = smooth(kTankSafeMs, kTankBurstMs, o.severityMs);
     const double spilt = std::max(in.fuelKg, 0.0) * o.spiltShare;
-    o.fireballKg = spilt * kMistMost * smooth(kTankSafeMs, kMistFullMs, o.severityMs);
+    // Shock-aerosolized explosive fireball requires impact severity above kMistMinMs (~24 m/s); lower-energy
+    // tank ruptures stay liquid or burn locally as a pool fire rather than instantly flashing into a fireball.
+    o.fireballKg = spilt * kMistMost * smooth(kMistMinMs, kMistFullMs, o.severityMs);
     o.poolKg = (spilt - o.fireballKg) * poolScale;
     o.poolKgS = o.poolKg / kPoolBurnS;
     if (in.surface == SurfaceKind::Water) {
@@ -177,6 +179,24 @@ StrikeOutcome groundStrike(const GroundStrike& in) noexcept {
         o.splashKg = 0.25 * m * std::clamp(o.normalMs / 45.0, 0.05, 1.5);
     }
     return o;
+}
+
+ImpactRegime classifyImpactRegime(const StrikeOutcome& o, double massKg) noexcept {
+    const double m = std::max(massKg, 0.0);
+    const double loadG = o.decelMs2 / 9.80665;
+    const double normalMomentumNs = m * o.normalMs;
+    const bool water = (o.surface == SurfaceKind::Water);
+    if (water && (o.normalMs >= 22.0 || o.speedMs >= 95.0)) return ImpactRegime::CatastrophicDisintegrate;
+    if (!water && ((o.angleRad >= 0.78539816339 && o.normalMs >= 32.0) || o.normalMs >= 55.0))
+        return ImpactRegime::CatastrophicDisintegrate;
+    // Low speed, gentle belly/stall touchdown, or low normal momentum (light GA/UAV/heli < 30 kN*s below 26 m/s normal):
+    // airframe crumples plastically without igniting fuel or exploding.
+    const bool lowSeverity = (o.severityMs < 23.0 && loadG < 20.0);
+    const bool gentleBellyOrStall = (o.normalMs < 18.0 && o.tangentMs < 95.0 && loadG < 22.0);
+    const bool lowMomentum = (normalMomentumNs < 30000.0 && o.normalMs < 26.0 && o.speedMs < 95.0);
+    if (lowSeverity || gentleBellyOrStall || lowMomentum) return ImpactRegime::DeformOnly;
+    if (o.severityMs < 32.0 && o.normalMs < 28.0) return ImpactRegime::HeavyDeformOrLocalFire;
+    return ImpactRegime::HighEnergyBreakup;
 }
 
 bool exceedsGearOrBellyContact(double verticalSinkMs, double bellyDepthM, double tangentMs) noexcept {

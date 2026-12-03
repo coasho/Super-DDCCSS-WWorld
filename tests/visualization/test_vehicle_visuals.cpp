@@ -1355,6 +1355,193 @@ TEST_CASE("hiding a detached wing removes its wingtip rail from the parent airfr
     CHECK((it->centroidBodyM.y + detachedWing.box.min.y) < -4.65);
 }
 
+TEST_CASE("multi-engine bombers, airlifters, and turboprops leave zero floating nacelles, spoiler recesses, or propellers when wings detach",
+          "[render][visuals][vis-m11b]") {
+    const std::filesystem::path dir = FSIM_TEST_AIRCRAFT_DIR;
+
+    struct VisibleBounds : public vsg::ConstVisitor {
+        vsg::dmat4 matrix;
+        vsg::dbox box;
+        void apply(const vsg::Object& o) override { o.traverse(*this); }
+        void apply(const vsg::Transform& t) override {
+            const vsg::dmat4 outer = matrix;
+            matrix = t.transform(matrix);
+            t.traverse(*this);
+            matrix = outer;
+        }
+        void apply(const vsg::MatrixTransform& t) override {
+            const vsg::dvec3 sx(t.matrix[0][0], t.matrix[0][1], t.matrix[0][2]);
+            const vsg::dvec3 sy(t.matrix[1][0], t.matrix[1][1], t.matrix[1][2]);
+            const vsg::dvec3 sz(t.matrix[2][0], t.matrix[2][1], t.matrix[2][2]);
+            if (vsg::length(sx) < 1e-3 || vsg::length(sy) < 1e-3 || vsg::length(sz) < 1e-3) return;
+            std::string name;
+            if (t.getValue("name", name) && (name.rfind("fsim:afterburner", 0) == 0 || name.rfind("fsim:cover:", 0) == 0)) return;
+            apply(static_cast<const vsg::Transform&>(t));
+        }
+        void apply(const vsg::VertexIndexDraw& d) override {
+            if (d.arrays.empty() || !d.arrays[0] || !d.arrays[0]->data || !d.indices || !d.indices->data) return;
+            auto verts = d.arrays[0]->data.cast<vsg::vec3Array>();
+            if (!verts) return;
+            auto scan = [&](const auto& idxArr) {
+                for (std::size_t i = 0; i < d.indexCount && d.firstIndex + i < idxArr.size(); ++i) {
+                    const std::int64_t vi = static_cast<std::int64_t>(idxArr[d.firstIndex + i]) + d.vertexOffset;
+                    if (vi >= 0 && static_cast<std::size_t>(vi) < verts->size()) {
+                        const auto& v = verts->at(static_cast<std::size_t>(vi));
+                        box.add(matrix * vsg::dvec3(v.x, v.y, v.z));
+                    }
+                }
+            };
+            if (auto u16 = d.indices->data.cast<vsg::ushortArray>()) scan(*u16);
+            else if (auto u32 = d.indices->data.cast<vsg::uintArray>()) scan(*u32);
+        }
+    };
+
+    // 1. B-52H: detaching wings & tail must remove all 8 underwing TF33 pods (+/-11 m, +/-19 m),
+    //    48 engine petals, and both wing spoiler recess bars from centre (leaving only fuselage + root <= 7.8 m).
+    {
+        REQUIRE(std::filesystem::exists(dir / "b52h" / "b52h.glb"));
+        world::VehicleVisuals::Settings settings;
+        settings.modelDirs.push_back(dir);
+        world::VehicleVisuals visuals(1, settings, vsg::Options::create(vsgXchange::all::create()));
+        visuals.setModel(0, {}, "jsbsim:b52h");
+        std::vector<sim::VehicleState> states(1);
+        visuals.hideSection(0, "left wing");
+        visuals.hideSection(0, "right wing");
+        visuals.hideSection(0, "tail");
+        visuals.update(Span<const sim::VehicleState>(states));
+
+        VisibleBounds centreRem;
+        visuals.pose(0).normal->accept(centreRem);
+        REQUIRE(centreRem.box.valid());
+        INFO("b52h centre+nose span: [" << centreRem.box.min.y << ", " << centreRem.box.max.y << "]");
+        CHECK(centreRem.box.min.y > -7.8);
+        CHECK(centreRem.box.max.y < 7.8);
+
+        // Detached centre section visual must also contain zero floating engine pods or spoiler bars.
+        const auto secs = visuals.sectionVisualsOf(0);
+        auto cit = std::find_if(secs.begin(), secs.end(), [](const auto& s) { return s.section == "centre"; });
+        REQUIRE(cit != secs.end());
+        VisibleBounds detCentre;
+        cit->node->accept(detCentre);
+        REQUIRE(detCentre.box.valid());
+        CHECK((cit->centroidBodyM.y + detCentre.box.min.y) > -7.8);
+        CHECK((cit->centroidBodyM.y + detCentre.box.max.y) < 7.8);
+    }
+
+    // 2. C-130J: detaching wings & tail must remove all 4 wing engine nacelles and all 4 propellers (never floating on nose!).
+    {
+        REQUIRE(std::filesystem::exists(dir / "c130j" / "c130j.glb"));
+        world::VehicleVisuals::Settings settings;
+        settings.modelDirs.push_back(dir);
+        world::VehicleVisuals visuals(1, settings, vsg::Options::create(vsgXchange::all::create()));
+        visuals.setModel(0, {}, "jsbsim:c130j");
+        std::vector<sim::VehicleState> states(1);
+        visuals.hideSection(0, "left wing");
+        visuals.hideSection(0, "right wing");
+        visuals.hideSection(0, "tail");
+        visuals.update(Span<const sim::VehicleState>(states));
+
+        VisibleBounds fuselageOnly;
+        visuals.pose(0).normal->accept(fuselageOnly);
+        REQUIRE(fuselageOnly.box.valid());
+        INFO("c130j centre+nose span: [" << fuselageOnly.box.min.y << ", " << fuselageOnly.box.max.y << "]");
+        CHECK(fuselageOnly.box.min.y > -3.5);
+        CHECK(fuselageOnly.box.max.y < 3.5);
+    }
+
+    // 3. C-17A: detaching wings & tail must remove all 4 underwing engine nacelles and wing spoiler recesses.
+    {
+        REQUIRE(std::filesystem::exists(dir / "c17a" / "c17a.glb"));
+        world::VehicleVisuals::Settings settings;
+        settings.modelDirs.push_back(dir);
+        world::VehicleVisuals visuals(1, settings, vsg::Options::create(vsgXchange::all::create()));
+        visuals.setModel(0, {}, "jsbsim:c17a");
+        std::vector<sim::VehicleState> states(1);
+        visuals.hideSection(0, "left wing");
+        visuals.hideSection(0, "right wing");
+        visuals.hideSection(0, "tail");
+        visuals.update(Span<const sim::VehicleState>(states));
+
+        VisibleBounds fuselageOnly;
+        visuals.pose(0).normal->accept(fuselageOnly);
+        REQUIRE(fuselageOnly.box.valid());
+        INFO("c17a centre+nose span: [" << fuselageOnly.box.min.y << ", " << fuselageOnly.box.max.y << "]");
+        CHECK(fuselageOnly.box.min.y > -6.0);
+        CHECK(fuselageOnly.box.max.y < 6.0);
+    }
+}
+
+TEST_CASE("low-momentum crash applies visible 3-D plastic deformation per slot without altering shared intact aircraft",
+          "[render][visuals][vis-m11b]") {
+    const std::filesystem::path dir = FSIM_TEST_AIRCRAFT_DIR;
+    REQUIRE(std::filesystem::exists(dir / "c172" / "c172.glb"));
+    world::VehicleVisuals::Settings settings;
+    settings.modelDirs.push_back(dir);
+    world::VehicleVisuals visuals(2, settings, vsg::Options::create(vsgXchange::all::create()));
+    visuals.setModel(0, {}, "jsbsim:c172");
+    visuals.setModel(1, {}, "jsbsim:c172");
+
+    auto measureMaxZ = [](const vsg::ref_ptr<vsg::Node>& node) {
+        struct Walk : public vsg::ConstVisitor {
+            vsg::dmat4 m;
+            double maxX = -1e9, maxZ = -1e9;
+            void apply(const vsg::Object& o) override { o.traverse(*this); }
+            void apply(const vsg::Transform& t) override {
+                const auto prev = m;
+                m = t.transform(m);
+                t.traverse(*this);
+                m = prev;
+            }
+            void apply(const vsg::VertexIndexDraw& d) override {
+                if (d.arrays.empty() || !d.arrays[0] || !d.arrays[0]->data) return;
+                if (auto v = d.arrays[0]->data.cast<vsg::vec3Array>()) {
+                    for (const auto& p : *v) {
+                        const vsg::dvec3 wp = m * vsg::dvec3(p.x, p.y, p.z);
+                        maxX = std::max(maxX, wp.x);
+                        maxZ = std::max(maxZ, wp.z);
+                    }
+                }
+            }
+        } w;
+        if (node) node->accept(w);
+        return std::pair<double, double>{w.maxX, w.maxZ};
+    };
+
+    std::vector<sim::VehicleState> states(2);
+    visuals.update(Span<const sim::VehicleState>(states));
+    const auto [pristineNoseX, pristineBellyZ] = measureMaxZ(visuals.pose(0).normal);
+    const auto [slot1BeforeX, slot1BeforeZ] = measureMaxZ(visuals.pose(1).normal);
+
+    ipc::VehicleDestructionWireV1 wd{};
+    wd.slot = 0;
+    wd.vehicleId = 7;
+    wd.overallDamage = 0.55f;
+    wd.scorchIntensity = 0.0f;
+    wd.hullRetired = 0;
+    wd.sectionCount = 5;
+    for (int k = 0; k < 5; ++k) wd.sectionDamage[k] = 0.55f;
+    visuals.setDestructionState(0, wd);
+    visuals.update(Span<const sim::VehicleState>(states));
+
+    CHECK(std::abs(visuals.deformationOf(0) - 0.55f) < 1e-5f);
+    CHECK(visuals.deformationOf(1) == 0.0f);
+    const auto [deformedNoseX, deformedBellyZ] = measureMaxZ(visuals.pose(0).normal);
+    const auto [slot1AfterX, slot1AfterZ] = measureMaxZ(visuals.pose(1).normal);
+    // Crashed slot 0 nose compresses aft and ventral belly flattens upward, while slot 1 stays untouched.
+    CHECK(deformedNoseX < pristineNoseX - 0.15);
+    CHECK(deformedBellyZ < pristineBellyZ - 0.05);
+    CHECK(std::abs(slot1AfterX - slot1BeforeX) < 1e-6);
+    CHECK(std::abs(slot1AfterZ - slot1BeforeZ) < 1e-6);
+
+    // Clearing destruction restores pristine airframe geometry cleanly (replay seek-back safety).
+    visuals.setDestructionState(0, ipc::VehicleDestructionWireV1{});
+    visuals.update(Span<const sim::VehicleState>(states));
+    CHECK(visuals.deformationOf(0) == 0.0f);
+    const auto [restoredX, restoredZ] = measureMaxZ(visuals.pose(0).normal);
+    CHECK(std::abs(restoredX - pristineNoseX) < 1e-6);
+    CHECK(std::abs(restoredZ - pristineBellyZ) < 1e-6);
+}
+
 TEST_CASE("a reheat's temperature is its engine's own: from the thrust its ratings say it adds", "[render][visuals][exhaust]") {
     using world::Exhaust;
     // lit, the burner heats the same flow at the same pressure: the thrust goes as the square root of the temperature.

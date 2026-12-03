@@ -84,10 +84,23 @@ constexpr double kTankBurstMs = 45.0;      ///< every tank burst (an estimate: s
 constexpr double kSlideShare = 0.15;       ///< what a metre a second along the ground counts against one into it (an
                                            ///< estimate: a wheels-up landing at 70 m/s holds its fuel, a strike at 200 does not)
 constexpr double kMistMost = 0.4;          ///< of the spilt fuel, at most, that burns at once as the fireball (an estimate)
+constexpr double kMistMinMs = 24.0;        ///< minimum impact severity for shock-atomized explosive fuel vapour fireball
 constexpr double kMistFullMs = 100.0;      ///< the severity at which that much does
 constexpr double kPoolBurnS = 90.0;        ///< what is left burns on this long at least (an estimate: a pool fire's minutes)
 
 enum class SurfaceKind : std::uint8_t { Soil = 0, Water = 1, Rock = 2 };
+
+/// Physical impact-energy & momentum damage regime (FAA / MIL-STD-1290A / NACA TN-2929):
+///   DeformOnly               — low speed or low momentum: plastic airframe crumpling & dust/spray ONLY, zero fire/explosion.
+///   HeavyDeformOrLocalFire   — medium impact: heavy crumpling, localized leak/pool fire on dry land, no explosive fireball.
+///   HighEnergyBreakup        — high energy: major section breakup, aerosolized fireball, crater scorch & pool fire.
+///   CatastrophicDisintegrate — extreme dive/cliff or high-speed water entry: full disintegration into tumbling sections.
+enum class ImpactRegime : std::uint8_t {
+    DeformOnly = 0,
+    HeavyDeformOrLocalFire = 1,
+    HighEnergyBreakup = 2,
+    CatastrophicDisintegrate = 3,
+};
 
 /// How it came in: its velocity as it struck and the ground's unit normal (any one frame), its mass and its fuel.
 struct GroundStrike {
@@ -116,6 +129,9 @@ struct StrikeOutcome {
 
 /// What the strike does. A velocity leaving the ground (a touch, a bounce) is no strike: all zero but its speeds.
 StrikeOutcome groundStrike(const GroundStrike& in) noexcept;
+
+/// Classify a ground/water strike into its physical speed & momentum damage regime.
+ImpactRegime classifyImpactRegime(const StrikeOutcome& outcome, double massKg) noexcept;
 
 /// B-54 early gear-overload / belly-scrape contact trigger (fires before 1.0 m terrain penetration).
 bool exceedsGearOrBellyContact(double verticalSinkMs, double bellyDepthM, double tangentMs) noexcept;

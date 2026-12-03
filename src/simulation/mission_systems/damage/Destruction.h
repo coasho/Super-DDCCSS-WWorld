@@ -177,7 +177,7 @@ DestructionOutcome evaluateDestruction(VehicleDestructionState& state, const Des
 
 /// Record a ground or water impact transition (Tier 4 GroundWreck or Tier 5 WaterImpact).
 void applyGroundOrWaterDestruction(VehicleDestructionState& state, const StrikeOutcome& outcome, double remainingFuelKg,
-                                   bool enableSlide) noexcept;
+                                   bool enableSlide, double massKg = 12000.0) noexcept;
 
 /// Encode per-vehicle destruction state to the additive VIS-M11 wire record.
 ipc::VehicleDestructionWireV1 toWire(const VehicleDestructionState& state, std::uint32_t slot, std::uint32_t vehicleId,

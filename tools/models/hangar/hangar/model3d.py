@@ -789,12 +789,13 @@ def _brake_parts(aircraft, B, top, origin, report, skin, mats):
         report["brakes"].append({"label": p["label"], "triangles": int(len(m["triangles"])), "area": p.get("area")})
         patches.append(p["patch"])
     if patches:
-        offs = np.cumsum([0] + [len(q["positions"]) for q in patches[:-1]])
-        v = _to_gltf(np.concatenate([q["positions"] for q in patches]), origin)
-        n = _to_gltf(np.concatenate([q["normals"] for q in patches]), np.zeros(3))
-        t = np.concatenate([q["triangles"] + o for q, o in zip(patches, offs)])
         from .shape import airframe as sh
-        top.append(B.node("drag device recesses", B.mesh("drag device recesses", [(v, t, mats[sh.DARK], n, None)])))
+        for idx, (p, q) in enumerate(zip(found, patches), 1):
+            v = _to_gltf(q["positions"], origin)
+            n = _to_gltf(q["normals"], np.zeros(3))
+            t = q["triangles"]
+            rname = "%s recess" % p.get("label", "drag device %d" % idx)
+            top.append(B.node(rname, B.mesh(rname, [(v, t, mats[sh.DARK], n, None)])))
 
 
 def _materials(aircraft, B, bounds):
@@ -1353,6 +1354,7 @@ def _breakup(aircraft, B, top, origin, report):
         if "mesh" not in B.nodes[airframe]:
             B.nodes[airframe]["mesh"] = B.mesh("airframe", whole)
         return top
+    label = bk.reassign_islands(p, t, label)
     origin = np.asarray(origin, float)
 
     def design(g):  # a glTF point back in the design frame (the inverse of _to_gltf)
@@ -1373,6 +1375,26 @@ def _breakup(aircraft, B, top, origin, report):
 
     others = [i for i in top if i != airframe]
     where = bk.classify(aircraft, np.array([design(place(i)) for i in others]), mounted=True) if others else np.zeros(0, int)
+    if others:
+        sec_pts = {}
+        for k in range(len(bk.SECTIONS)):
+            sel = label == k
+            if sel.any():
+                u = np.unique(t[sel])
+                step = max(1, len(u) // 1500)
+                sec_pts[k] = p[u[::step]]
+        for idx_o, node_i in enumerate(others):
+            pt = design(place(node_i))
+            cur = int(where[idx_o])
+            best_k, best_d, own_d = cur, np.inf, np.inf
+            for k, pts_k in sec_pts.items():
+                d = float(np.sqrt(np.min(np.sum((pts_k - pt) ** 2, axis=1))))
+                if k == cur:
+                    own_d = d
+                if d < best_d:
+                    best_d, best_k = d, k
+            if best_k != cur and best_d < 0.65 and own_d > max(0.55, 2.0 * best_d):
+                where[idx_o] = best_k
     g_positions, g_normals = _to_gltf(p, origin), _to_gltf(m["normals"], np.zeros(3))
     out, report["sections"] = [], {}
     for k, name in enumerate(bk.SECTIONS):

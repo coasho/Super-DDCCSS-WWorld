@@ -1556,10 +1556,14 @@ int main(int argc, char** argv) {
         const auto& meta = *frame.vehicleMeta;
         const bool anyAlive = std::any_of(alive.begin(), alive.end(), [](unsigned char a) { return a != 0u; });
         if (frame.hasBatch) {
-            std::vector<unsigned char> retiredNow(slots, 0u);
+            std::vector<unsigned char> hasDestruction(slots, 0u);
+            std::vector<ipc::VehicleDestructionWireV1> destructionNow(slots);
             if (frame.debrisFrame) {
                 for (const auto& vd : frame.debrisFrame->vehicles) {
-                    if (vd.slot < slots && alive[vd.slot] && vd.hullRetired != 0) retiredNow[vd.slot] = 1u;
+                    if (vd.slot < slots && alive[vd.slot]) {
+                        hasDestruction[vd.slot] = 1u;
+                        destructionNow[vd.slot] = vd;
+                    }
                 }
             }
             const bool strictAgentFog = controls->fogOfWarMode.load(std::memory_order_relaxed) ==
@@ -1569,7 +1573,8 @@ int main(int argc, char** argv) {
                 : std::vector<unsigned char>{};
             gui->setAgentVisibleMask(agentMask);
             for (std::size_t i = 0; i < slots; ++i) {
-                visuals.setHullRetired(i, retiredNow[i] != 0u);
+                if (hasDestruction[i]) visuals.setDestructionState(i, destructionNow[i]);
+                else visuals.setDestructionState(i, ipc::VehicleDestructionWireV1{});
                 const bool poseValid = alive[i] && i < frame.drawnStates.size() &&
                                        app::isValidEcefPosition(frame.drawnStates[i].positionEcef);
                 const bool agentLegal = !strictAgentFog || (i < agentMask.size() && agentMask[i] != 0u);

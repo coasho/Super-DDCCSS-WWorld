@@ -2149,15 +2149,22 @@ void World::stepDamage() {
         if(e->info.role==ms::Role::Debris) {
             synchronizeDetachedFuel(model,*e->damage);
         }
-        // each section's root against its strength left: one that fails leaves, with its mass and its tanks' fuel
+        // each section's root against its strength left: one that fails leaves, with its mass and its tanks' fuel.
+        // In LightweightDebris mode, already-crashed surface wrecks are owned by JoltPhysics / stepWreckSlidesAndFuel
+        // rather than frozen JSBSim ground-contact spring spikes.
+        const bool postSurfaceImpact = (destructionMode_ == DestructionModeV1::LightweightDebris &&
+                                        (e->destruction.tier == ms::damage::DestructionTier::GroundWreck ||
+                                         e->destruction.tier == ms::damage::DestructionTier::WaterImpact));
         int stepSeparated = 0;
-        for (const auto& c : e->damage->loads(f)) {
-            separated(*e, c.section);
-            ++stepSeparated;
-        }
-        if (destructionMode_ == DestructionModeV1::LightweightDebris && e->info.role == ms::Role::Aircraft &&
-            (hasBurningTank || e->destruction.engineFireActive || stepSeparated > 0)) {
-            evaluateEntryDestruction(*e, nullptr, f.airPressurePa, stepSeparated, dt, nullptr);
+        if (!postSurfaceImpact) {
+            for (const auto& c : e->damage->loads(f)) {
+                separated(*e, c.section);
+                ++stepSeparated;
+            }
+            if (destructionMode_ == DestructionModeV1::LightweightDebris && e->info.role == ms::Role::Aircraft &&
+                (hasBurningTank || e->destruction.engineFireActive || stepSeparated > 0)) {
+                evaluateEntryDestruction(*e, nullptr, f.airPressurePa, stepSeparated, dt, nullptr);
+            }
         }
     }
     stepWreckSlidesAndFuel(dt);
@@ -2546,7 +2553,31 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
     }
     if (destructionMode_ == DestructionModeV1::LightweightDebris)
         strike.surface = detectImpactSurface(after, &normal);
-    const dmg::StrikeOutcome o = dmg::groundStrike(strike);
+    dmg::StrikeOutcome o = dmg::groundStrike(strike);
+    const dmg::ImpactRegime impactRegime =
+        (stays && e.info.role == ms::Role::Aircraft && destructionMode_ == DestructionModeV1::LightweightDebris)
+            ? dmg::classifyImpactRegime(o, strike.massKg)
+            : dmg::ImpactRegime::HighEnergyBreakup;
+    if (stays && e.info.role == ms::Role::Aircraft && destructionMode_ == DestructionModeV1::LightweightDebris) {
+        if (impactRegime == dmg::ImpactRegime::DeformOnly) {
+            // Low-speed / low-momentum crash: airframe crumples plastically without igniting fuel or exploding.
+            o.fireballKg = 0.0;
+            o.poolKg = 0.0;
+            o.poolKgS = 0.0;
+        } else if (impactRegime == dmg::ImpactRegime::HeavyDeformOrLocalFire) {
+            // Medium-energy impact: heavy deformation + localized post-crash fire on dry ground, no shock fireball.
+            o.fireballKg = 0.0;
+            if (o.surface == dmg::SurfaceKind::Water) {
+                o.poolKg = 0.0;
+                o.poolKgS = 0.0;
+            } else {
+                const double tLocal = std::clamp((o.severityMs - 20.0) / 12.0, 0.0, 1.0);
+                const double localShare = tLocal * tLocal * (3.0 - 2.0 * tLocal);
+                o.poolKg *= localShare;
+                o.poolKgS *= localShare;
+            }
+        }
+    }
     const auto afScaleIt = airframes_.find(e.info.aircraft);
     const AirframeScale impactScale = computeAirframeScale(
         e.damage ? &e.damage->airframe() : (afScaleIt != airframes_.end() ? afScaleIt->second.get() : nullptr),
@@ -2604,8 +2635,21 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
 
     if (stays && e.info.role == ms::Role::Aircraft) {
         const bool lw = (destructionMode_ == DestructionModeV1::LightweightDebris);
-        dmg::applyGroundOrWaterDestruction(e.destruction, o, strike.fuelKg, lw);
+        dmg::applyGroundOrWaterDestruction(e.destruction, o, strike.fuelKg, lw, strike.massKg);
         if (lw) {
+            // Populate directional per-section plastic deformation weighting from impact attitude (pitch/bank)
+            // so nose-down strikes crush the nose heavily and banked strikes bend the low wing.
+            if (!e.destruction.hullRetired) {
+                const double pitchDown = std::clamp(-before.eulerRad[1] / 0.55, 0.0, 1.0);
+                const double bank = std::clamp(before.eulerRad[0] / 0.65, -1.0, 1.0);
+                const double baseD = std::clamp(e.destruction.overallDamage, 0.15, 0.95);
+                if (e.destruction.sectionCount < 5) e.destruction.sectionCount = 5;
+                e.destruction.sectionDamage[0] = std::clamp(baseD * (0.85 + 0.45 * pitchDown), 0.15, 1.0); // nose
+                e.destruction.sectionDamage[1] = std::clamp(baseD * 0.95, 0.15, 1.0);                      // centre
+                e.destruction.sectionDamage[2] = std::clamp(baseD * (0.72 + 0.45 * std::max(-bank, 0.0)), 0.12, 1.0); // left wing
+                e.destruction.sectionDamage[3] = std::clamp(baseD * (0.72 + 0.45 * std::max(bank, 0.0)), 0.12, 1.0);  // right wing
+                e.destruction.sectionDamage[4] = std::clamp(baseD * (0.60 + 0.30 * (1.0 - pitchDown)), 0.10, 1.0);    // tail
+            }
             // B-54 fuel conservation: deduct immediate fireball fuel from actual JSBSim tanks now;
             // residual pool fuel burns down step-by-step in stepWreckSlidesAndFuel().
             if (o.fireballKg > 0.0 && ensureDamage(e)) {
@@ -2619,7 +2663,8 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
                 }
             }
             // High-energy shallow ground crash: shear off one wing cleanly if no other airframe section already separated!
-            if (e.destruction.groundSliding && o.surface != dmg::SurfaceKind::Water && o.speedMs > 85.0 && ensureDamage(e)) {
+            if (impactRegime >= dmg::ImpactRegime::HeavyDeformOrLocalFire &&
+                e.destruction.groundSliding && o.surface != dmg::SurfaceKind::Water && o.speedMs > 95.0 && ensureDamage(e)) {
                 bool anySeparated = false;
                 for (const auto& s : e.damage->sections())
                     if (s.separated) { anySeparated = true; break; }
@@ -2715,6 +2760,7 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
             }
             cloud.surface = o.surface;
             cloud.hullDisintegrated = e.destruction.hullRetired;
+            cloud.deformOnly = (impactRegime == dmg::ImpactRegime::DeformOnly);
             if (e.damage) {
                 const auto& secs = e.damage->airframe().sections;
                 const auto& stSecs = e.damage->sections();
@@ -3438,9 +3484,13 @@ void World::stepWreckSlidesAndFuel(double dt) {
                 std::copy_n(e->slidePositionEcef, 3, sp.positionEcef);
                 std::copy_n(e->slideVelocityEcef, 3, sp.velocityEcef);
                 sp.normalEcef[0] = normal.x; sp.normalEcef[1] = normal.y; sp.normalEcef[2] = normal.z;
+                const bool isBurningWreck = (dst.wreckBurnRateKgS > 0.0 && dst.wreckFuelKg > 0.0);
                 sp.sizeScale = e->slideSizeScale;
                 sp.massKg = e->slideMassKg;
                 sp.surface = dst.surface;
+                // Low-energy non-burning belly slide on soil kicks up dirt dust without incandescent fireworks.
+                sp.suppressSparks = (nextSpeed < 24.0) || (!isBurningWreck && dst.surface == ms::damage::SurfaceKind::Soil && nextSpeed < 85.0);
+                sp.burning = isBurningWreck;
                 debrisField_.spawnSlideSparks(sp, debrisRng_);
             }
         } else {

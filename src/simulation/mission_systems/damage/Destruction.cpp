@@ -312,31 +312,53 @@ DestructionOutcome evaluateDestruction(VehicleDestructionState& state, const Des
 }
 
 void applyGroundOrWaterDestruction(VehicleDestructionState& state, const StrikeOutcome& outcome, double remainingFuelKg,
-                                   bool enableSlide) noexcept {
+                                   bool enableSlide, double massKg) noexcept {
     state.surface = outcome.surface;
     state.tier = outcome.surface == SurfaceKind::Water ? DestructionTier::WaterImpact : DestructionTier::GroundWreck;
     state.grade = DamageGrade::SurfaceImpact;
-    state.overallDamage = std::max(state.overallDamage, std::clamp(outcome.severityMs / 45.0, 0.35, 1.0));
-    state.scorchIntensity = std::max(state.scorchIntensity, outcome.fireballKg > 0.0 || outcome.poolKg > 0.0 ? 0.95 : 0.45);
+    const ImpactRegime regime = enableSlide ? classifyImpactRegime(outcome, massKg) : ImpactRegime::HighEnergyBreakup;
     const double postSpeed = length(outcome.after);
-    // High-speed water impact (stagnation pressure 0.5 * rho_w * v^2 >= ~4.6 MPa at >= 95 m/s, or steep normal entry >= 20 m/s)
-    // violently shatters the airframe on entry into hydrodynamic wreckage & geyser plumes rather than skimming intact.
-    const bool highSpeedWaterShatter =
-        enableSlide && outcome.surface == SurfaceKind::Water && (outcome.normalMs >= 20.0 || outcome.speedMs >= 95.0);
-    // Steep or high-vertical-energy land impact (>= 45 deg at >= 32 m/s normal, or >= 55 m/s normal at any angle)
-    // disintegrates the airframe into tumbling JoltPhysics sections/shards & crater fireball rather than freezing intact.
-    const bool steepLandDisintegrate =
-        enableSlide && outcome.surface != SurfaceKind::Water &&
-        ((outcome.angleRad >= 0.78539816339 && outcome.normalMs >= 32.0) || outcome.normalMs >= 55.0);
-    if (highSpeedWaterShatter || steepLandDisintegrate) {
+    const bool hasFire = (outcome.fireballKg > 0.0 || outcome.poolKg > 0.0);
+
+    if (enableSlide && regime == ImpactRegime::CatastrophicDisintegrate) {
         state.hullRetired = true;
         state.groundSliding = false;
         state.slideSpeedMs = 0.0;
         state.overallDamage = 1.0;
+        state.scorchIntensity = std::max(state.scorchIntensity, hasFire ? 0.95 : 0.0);
         for (std::uint8_t s = 0; s < state.sectionCount; ++s) state.sectionDamage[s] = 1.0;
+    } else if (enableSlide && regime == ImpactRegime::DeformOnly) {
+        // Low speed / low momentum: plastic airframe deformation ONLY — zero fire, zero charring, intact crumpled hull.
+        const double deform = std::clamp(std::max(outcome.severityMs / 26.0, outcome.normalMs / 22.0), 0.22, 0.68);
+        state.hullRetired = false;
+        state.overallDamage = std::max(state.overallDamage, deform);
+        state.scorchIntensity = 0.0;
+        state.groundSliding = postSpeed > 2.5 && outcome.angleRad < 0.78539816339;
+        state.slideSpeedMs = state.groundSliding ? postSpeed : 0.0;
+        const std::uint8_t sc = state.sectionCount > 0 ? state.sectionCount : static_cast<std::uint8_t>(5);
+        state.sectionCount = sc;
+        for (std::uint8_t s = 0; s < sc && s < state.sectionDamage.size(); ++s)
+            state.sectionDamage[s] = std::max(state.sectionDamage[s], deform * (s <= 1 ? 1.0 : 0.78));
+    } else if (enableSlide && regime == ImpactRegime::HeavyDeformOrLocalFire) {
+        const double deform = std::clamp(outcome.severityMs / 34.0, 0.52, 0.90);
+        state.hullRetired = false;
+        state.overallDamage = std::max(state.overallDamage, deform);
+        state.scorchIntensity = std::max(state.scorchIntensity, hasFire ? 0.62 : 0.0);
+        state.groundSliding = postSpeed > 2.5 && outcome.angleRad < 0.78539816339;
+        state.slideSpeedMs = state.groundSliding ? postSpeed : 0.0;
+        const std::uint8_t sc = state.sectionCount > 0 ? state.sectionCount : static_cast<std::uint8_t>(5);
+        state.sectionCount = sc;
+        for (std::uint8_t s = 0; s < sc && s < state.sectionDamage.size(); ++s)
+            state.sectionDamage[s] = std::max(state.sectionDamage[s], deform * (s <= 1 ? 1.0 : 0.85));
     } else {
+        state.overallDamage = std::max(state.overallDamage, std::clamp(outcome.severityMs / 45.0, 0.35, 1.0));
+        state.scorchIntensity = std::max(state.scorchIntensity, hasFire ? 0.95 : 0.25);
         state.groundSliding = enableSlide && postSpeed > 2.5 && outcome.angleRad < 0.78539816339; // < 45 deg slides along surface
         state.slideSpeedMs = state.groundSliding ? postSpeed : 0.0;
+        const std::uint8_t sc = state.sectionCount > 0 ? state.sectionCount : static_cast<std::uint8_t>(5);
+        state.sectionCount = sc;
+        for (std::uint8_t s = 0; s < sc && s < state.sectionDamage.size(); ++s)
+            state.sectionDamage[s] = std::max(state.sectionDamage[s], state.overallDamage * 0.90);
     }
     state.wreckFuelKg = std::max(0.0, std::min(remainingFuelKg, outcome.poolKg));
     state.wreckBurnRateKgS = outcome.poolKgS > 0.0 ? std::min(outcome.poolKgS, kBurnMostKgS) : 0.0;

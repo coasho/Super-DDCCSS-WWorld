@@ -87,6 +87,73 @@ def classify(aircraft, points, mounted=False):
     return out
 
 
+def reassign_islands(positions, triangles, label):
+    """Eliminate floating disconnected islands (e.g. underwing engine nacelles, wingtip rails/pods)
+    from every section by reassigning any non-primary welded-vertex connected component to the
+    adjacent section it physically touches."""
+    if label is None or len(triangles) == 0:
+        return label
+    out = np.asarray(label, int).copy()
+    q = np.round(np.asarray(positions, float) * 500.0).astype(np.int64)
+    _, inv = np.unique(q, axis=0, return_inverse=True)
+    wt = inv[triangles]
+    centerline = {SECTIONS.index("centre"), SECTIONS.index("nose"), SECTIONS.index("tail")}
+    centers = positions[triangles].mean(axis=1)
+    for _ in range(5):
+        changed = False
+        v_secs = {}
+        for ti in range(len(wt)):
+            s = int(out[ti])
+            for v in wt[ti]:
+                v_secs.setdefault(int(v), set()).add(s)
+        for si in range(len(SECTIONS)):
+            idx = np.where(out == si)[0]
+            if len(idx) == 0:
+                continue
+            uverts = np.unique(wt[idx])
+            v2l = {int(v): i for i, v in enumerate(uverts)}
+            parent = list(range(len(uverts)))
+
+            def find(x):
+                while parent[x] != x:
+                    parent[x] = parent[parent[x]]
+                    x = parent[x]
+                return x
+
+            for ti in idx:
+                a, b, c = v2l[int(wt[ti, 0])], v2l[int(wt[ti, 1])], v2l[int(wt[ti, 2])]
+                ra, rb, rc = find(a), find(b), find(c)
+                if ra != rb:
+                    parent[rb] = ra
+                if ra != rc:
+                    parent[rc] = ra
+            comps = {}
+            for ti in idx:
+                comps.setdefault(find(v2l[int(wt[ti, 0])]), []).append(ti)
+            if len(comps) <= 1:
+                continue
+
+            def main_key(tis):
+                cy = abs(float(centers[tis, 1].mean()))
+                return (0 if (si not in centerline or cy < 1.5) else 1, -len(tis))
+
+            ordered = sorted(comps.values(), key=main_key)
+            for tis in ordered[1:]:
+                counts = {}
+                for ti in tis:
+                    for v in wt[ti]:
+                        for os_i in v_secs[int(v)]:
+                            if os_i != si:
+                                counts[os_i] = counts.get(os_i, 0) + 1
+                if counts:
+                    best = max(counts.items(), key=lambda kv: kv[1])[0]
+                    out[tis] = best
+                    changed = True
+        if not changed:
+            break
+    return out
+
+
 def caps(positions, triangles):
     """Close every oriented boundary halfedge, including touching fans/rings.
 

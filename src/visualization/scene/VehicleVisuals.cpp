@@ -7,13 +7,18 @@
 #include "visualization/scene/Frames.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <limits>
+#include <numeric>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 
 namespace fsim::world {
 
@@ -127,16 +132,23 @@ public:
     }
 };
 
-/// Move outboard wingtip appendage triangles (e.g. LAU-129 wingtip missile rails, wingtip EW pods,
-/// winglets) that Hangar's 2-D wing-planform slicer left inside `fsim:section:centre` / `tail` / `nose`
-/// onto `fsim:section:left-wing` or `fsim:section:right-wing` at load time, without modifying on-disk GLBs.
-/// Artificial cut-cap triangles generated across those rails are dropped so detached wings keep intact
-/// wingtip hardware and the parent fuselage leaves zero floating fragments behind.
-void reparentOutboardWingtipIslands(vsg::Node& root) {
+/// Repair all topologically disconnected section islands and mis-parented child parts across
+/// `fsim:section:*` nodes once at model load time, without modifying on-disk GLBs:
+///   Pass 1 — Welded-vertex connected-component island reassignment across all sections (moves
+///            underwing engine nacelles/struts, wingtip launch rails, and EW pods off `centre`/`nose`
+///            onto the wing section they physically connect to, and drops orphaned internal break caps).
+///   Pass 2 — Connected-component splitting of multi-wing static child meshes (`drag device recesses`)
+///            so left/right spoiler recesses follow their own wing instead of floating on `centre`.
+///   Pass 3 — 3-D nearest-section reparenting for mis-parented mounted children (e.g., B-52H engine
+///            petals/afterburners on `centre`, C-130J/EC-130H wing propellers on `nose`).
+void repairDisconnectedSectionIslands(vsg::Node& root) {
     struct SectionRef {
         std::string name;
         vsg::MatrixTransform* node = nullptr;
         vsg::dmat4 inModel;
+        bool centerlineSection = false;
+        std::vector<vsg::dvec3> skinSamples;
+        vsg::dbox skinBox;
     };
     struct CollectSections : public vsg::Visitor {
         std::vector<SectionRef> sections;
@@ -146,82 +158,44 @@ void reparentOutboardWingtipIslands(vsg::Node& root) {
             const vsg::dmat4 outer = matrix;
             matrix = matrix * t.matrix;
             std::string name;
-            if (t.getValue("name", name) && name.rfind("fsim:section:", 0) == 0)
-                sections.push_back({name.substr(13), &t, matrix});
+            if (t.getValue("name", name) && name.rfind("fsim:section:", 0) == 0) {
+                const std::string secName = name.substr(13);
+                const bool center = (secName == "centre" || secName == "nose" || secName == "tail");
+                sections.push_back({secName, &t, matrix, center, {}, {}});
+            }
             t.traverse(*this);
             matrix = outer;
         }
     };
     CollectSections collect;
     root.accept(collect);
+    auto& sections = collect.sections;
+    const std::size_t numSec = sections.size();
+    if (numSec < 2 || numSec > 16) return;
 
-    const SectionRef* leftWing = nullptr;
-    const SectionRef* rightWing = nullptr;
-    for (const auto& s : collect.sections) {
-        if (s.name == "left-wing") leftWing = &s;
-        else if (s.name == "right-wing") rightWing = &s;
-    }
-    if (!leftWing || !rightWing) return;
-
-    auto measureSectionBox = [](const SectionRef& sec) {
-        vsg::dbox box;
-        struct BoxWalk : public vsg::ConstVisitor {
-            vsg::dbox& box;
-            vsg::dmat4 matrix;
-            explicit BoxWalk(vsg::dbox& b, const vsg::dmat4& m) : box(b), matrix(m) {}
-            void apply(const vsg::Object& o) override { o.traverse(*this); }
-            void apply(const vsg::Transform& t) override {
-                const vsg::dmat4 outer = matrix;
-                matrix = t.transform(matrix);
-                t.traverse(*this);
-                matrix = outer;
-            }
-            void apply(const vsg::MatrixTransform& t) override {
-                std::string name;
-                if (t.getValue("name", name) &&
-                    (name.rfind("fsim:cover:", 0) == 0 || name.rfind("fsim:gear:", 0) == 0 ||
-                     name.rfind("fsim:station:", 0) == 0 || isExhaustNode(t)))
-                    return;
-                apply(static_cast<const vsg::Transform&>(t));
-            }
-            void addArrays(const vsg::BufferInfoList& arrays) {
-                if (arrays.empty() || !arrays[0] || !arrays[0]->data) return;
-                auto verts = arrays[0]->data.cast<vsg::vec3Array>();
-                if (!verts) return;
-                for (const auto& v : *verts) box.add(matrix * vsg::dvec3(v.x, v.y, v.z));
-            }
-            void apply(const vsg::VertexIndexDraw& d) override { addArrays(d.arrays); }
-            void apply(const vsg::VertexDraw& d) override { addArrays(d.arrays); }
-            void apply(const vsg::Geometry& g) override { addArrays(g.arrays); }
-        };
-        BoxWalk walk(box, sec.inModel);
-        for (const auto& ch : sec.node->children)
-            if (ch) ch->accept(walk);
-        return box;
+    struct QuantKey {
+        std::int64_t x = 0, y = 0, z = 0;
+        bool operator==(const QuantKey& o) const noexcept { return x == o.x && y == o.y && z == o.z; }
+    };
+    struct QuantHash {
+        std::size_t operator()(const QuantKey& k) const noexcept {
+            std::uint64_t h = static_cast<std::uint64_t>(k.x) * 73856093ull ^
+                              static_cast<std::uint64_t>(k.y) * 19349663ull ^
+                              static_cast<std::uint64_t>(k.z) * 83492791ull;
+            h ^= h >> 33;
+            h *= 0xff51afd7ed558ccdull;
+            h ^= h >> 33;
+            return static_cast<std::size_t>(h);
+        }
+    };
+    auto quantize = [](const vsg::dvec3& p) noexcept -> QuantKey {
+        // 2 mm weld grid matches hangar's vertex precision across split section seams.
+        return {static_cast<std::int64_t>(std::llround(p.x * 500.0)),
+                static_cast<std::int64_t>(std::llround(p.y * 500.0)),
+                static_cast<std::int64_t>(std::llround(p.z * 500.0))};
     };
 
-    const vsg::dbox leftBox = measureSectionBox(*leftWing);
-    const vsg::dbox rightBox = measureSectionBox(*rightWing);
-    if (!leftBox.valid() || !rightBox.valid()) return;
-
-    const double halfSpan = 0.5 * (rightBox.max.y - leftBox.min.y);
-    if (halfSpan < 2.0) return;
-    const double centerY = 0.5 * (leftBox.min.y + rightBox.max.y);
-    const double yCut = 0.88 * halfSpan;
-    const double xMin = std::min(leftBox.min.x, rightBox.min.x) - 1.2;
-    const double xMax = std::max(leftBox.max.x, rightBox.max.x) + 1.2;
-    const double zMin = std::min(leftBox.min.z, rightBox.min.z) - 0.8;
-    const double zMax = std::max(leftBox.max.z, rightBox.max.z) + 0.8;
-
-    auto classifyPoint = [&](const vsg::dvec3& p) -> int {
-        if (p.x < xMin || p.x > xMax || p.z < zMin || p.z > zMax) return 0;
-        const double dy = p.y - centerY;
-        if (dy < -yCut) return -1;
-        if (dy > yCut) return 1;
-        return 0;
-    };
-
-    auto attachMovedDraw = [](const SectionRef& wing, const vsg::dmat4& curMat,
+    auto attachMovedDraw = [](const SectionRef& dst, const vsg::dmat4& curMat,
                               const std::vector<const vsg::StateGroup*>& sgStack,
                               const vsg::ref_ptr<vsg::VertexIndexDraw>& movedDraw) {
         vsg::ref_ptr<vsg::Node> payload = movedDraw;
@@ -232,157 +206,673 @@ void reparentOutboardWingtipIslands(vsg::Node& root) {
             movedSg->addChild(movedDraw);
             payload = movedSg;
         }
-        auto relXf = vsg::MatrixTransform::create(vsg::inverse(wing.inModel) * curMat);
+        auto relXf = vsg::MatrixTransform::create(vsg::inverse(dst.inModel) * curMat);
         relXf->addChild(payload);
-        wing.node->addChild(relXf);
+        dst.node->addChild(relXf);
     };
 
-    auto splitDraw = [&](vsg::VertexIndexDraw& draw, const vsg::dmat4& curMat,
-                         const std::vector<const vsg::StateGroup*>& sgStack) -> bool {
-        if (draw.arrays.empty() || !draw.arrays[0] || !draw.arrays[0]->data) return false;
-        if (!draw.indices || !draw.indices->data || draw.indexCount < 3) return false;
-        auto verts = draw.arrays[0]->data.cast<vsg::vec3Array>();
-        if (!verts || verts->empty()) return false;
+    // Snapshot original direct child transforms of each section BEFORE Pass 1/2 append moved draws.
+    std::vector<std::vector<vsg::ref_ptr<vsg::MatrixTransform>>> origChildren(numSec);
+    for (std::size_t si = 0; si < numSec; ++si) {
+        for (const auto& ch : sections[si].node->children) {
+            if (auto mt = ch.cast<vsg::MatrixTransform>()) origChildren[si].push_back(mt);
+        }
+    }
 
+    // --- Pass 1: Collect section-owned skin and break-cap VertexIndexDraw primitives ---
+    struct DrawEntry {
+        std::size_t secIdx = 0;
+        vsg::VertexIndexDraw* draw = nullptr;
+        vsg::dmat4 curMat;
+        std::vector<const vsg::StateGroup*> sgStack;
+        bool isCap = false;
+        std::size_t triBegin = 0;
+        std::size_t triCount = 0;
+    };
+    struct TriRec {
+        std::uint32_t wv[3] = {};
+        vsg::dvec3 center;
+        std::size_t drawIdx = 0;
+        std::size_t localTri = 0;
+        std::uint8_t sec = 0;
+    };
+
+    std::vector<DrawEntry> draws;
+    std::unordered_map<QuantKey, std::uint32_t, QuantHash> weldMap;
+    std::vector<TriRec> skinTris;
+    std::vector<TriRec> capTris;
+
+    auto getWeldId = [&](const vsg::dvec3& p) -> std::uint32_t {
+        const QuantKey k = quantize(p);
+        const auto [it, ins] = weldMap.emplace(k, static_cast<std::uint32_t>(weldMap.size()));
+        return it->second;
+    };
+
+    auto registerDraw = [&](std::size_t si, vsg::VertexIndexDraw& d, const vsg::dmat4& curMat,
+                            const std::vector<const vsg::StateGroup*>& sgStack) {
+        if (d.arrays.empty() || !d.arrays[0] || !d.arrays[0]->data) return;
+        if (!d.indices || !d.indices->data || d.indexCount < 3) return;
+        auto verts = d.arrays[0]->data.cast<vsg::vec3Array>();
+        if (!verts || verts->empty()) return;
         bool isCap = false;
         for (const auto* s : sgStack)
             if (isBreakCapStateGroup(*s)) isCap = true;
 
-        auto runTyped = [&](const auto& arr) -> bool {
-            using ArrayT = typename std::decay_t<decltype(arr)>::element_type;
-            using IndexT = typename ArrayT::value_type;
-            const std::size_t first = static_cast<std::size_t>(draw.firstIndex);
-            const std::size_t count = static_cast<std::size_t>(draw.indexCount);
-            if (first + count > arr->size()) return false;
+        const std::size_t dIdx = draws.size();
+        DrawEntry de;
+        de.secIdx = si;
+        de.draw = &d;
+        de.curMat = curMat;
+        de.sgStack = sgStack;
+        de.isCap = isCap;
+        auto& targetVec = isCap ? capTris : skinTris;
+        de.triBegin = targetVec.size();
 
-            std::vector<IndexT> keepIdx, leftIdx, rightIdx;
-            keepIdx.reserve(count);
-            for (std::size_t i = 0; i + 2 < count; i += 3) {
-                const IndexT ia = arr->at(first + i);
-                const IndexT ib = arr->at(first + i + 1);
-                const IndexT ic = arr->at(first + i + 2);
-                const std::int64_t va = static_cast<std::int64_t>(ia) + draw.vertexOffset;
-                const std::int64_t vb = static_cast<std::int64_t>(ib) + draw.vertexOffset;
-                const std::int64_t vc = static_cast<std::int64_t>(ic) + draw.vertexOffset;
+        auto scan = [&](const auto& idxArr) {
+            const std::size_t first = static_cast<std::size_t>(d.firstIndex);
+            const std::size_t count = static_cast<std::size_t>(d.indexCount);
+            if (first + count > idxArr->size()) return;
+            for (std::size_t i = 0, lt = 0; i + 2 < count; i += 3, ++lt) {
+                const std::int64_t va = static_cast<std::int64_t>(idxArr->at(first + i)) + d.vertexOffset;
+                const std::int64_t vb = static_cast<std::int64_t>(idxArr->at(first + i + 1)) + d.vertexOffset;
+                const std::int64_t vc = static_cast<std::int64_t>(idxArr->at(first + i + 2)) + d.vertexOffset;
                 if (va < 0 || vb < 0 || vc < 0 || static_cast<std::size_t>(va) >= verts->size() ||
-                    static_cast<std::size_t>(vb) >= verts->size() || static_cast<std::size_t>(vc) >= verts->size()) {
-                    keepIdx.push_back(ia);
-                    keepIdx.push_back(ib);
-                    keepIdx.push_back(ic);
+                    static_cast<std::size_t>(vb) >= verts->size() || static_cast<std::size_t>(vc) >= verts->size())
                     continue;
-                }
-                const auto& a = verts->at(static_cast<std::size_t>(va));
-                const auto& b = verts->at(static_cast<std::size_t>(vb));
-                const auto& c = verts->at(static_cast<std::size_t>(vc));
-                const int ca = classifyPoint(curMat * vsg::dvec3(a.x, a.y, a.z));
-                const int cb = classifyPoint(curMat * vsg::dvec3(b.x, b.y, b.z));
-                const int cc = classifyPoint(curMat * vsg::dvec3(c.x, c.y, c.z));
-                if (ca < 0 && cb < 0 && cc < 0) {
-                    leftIdx.push_back(ia);
-                    leftIdx.push_back(ib);
-                    leftIdx.push_back(ic);
-                } else if (ca > 0 && cb > 0 && cc > 0) {
-                    rightIdx.push_back(ia);
-                    rightIdx.push_back(ib);
-                    rightIdx.push_back(ic);
-                } else {
-                    keepIdx.push_back(ia);
-                    keepIdx.push_back(ib);
-                    keepIdx.push_back(ic);
-                }
+                const auto& pa = verts->at(static_cast<std::size_t>(va));
+                const auto& pb = verts->at(static_cast<std::size_t>(vb));
+                const auto& pc = verts->at(static_cast<std::size_t>(vc));
+                const vsg::dvec3 wa = curMat * vsg::dvec3(pa.x, pa.y, pa.z);
+                const vsg::dvec3 wb = curMat * vsg::dvec3(pb.x, pb.y, pb.z);
+                const vsg::dvec3 wc = curMat * vsg::dvec3(pc.x, pc.y, pc.z);
+                TriRec tr;
+                tr.wv[0] = getWeldId(wa);
+                tr.wv[1] = getWeldId(wb);
+                tr.wv[2] = getWeldId(wc);
+                tr.center = (wa + wb + wc) * (1.0 / 3.0);
+                tr.drawIdx = dIdx;
+                tr.localTri = lt;
+                tr.sec = static_cast<std::uint8_t>(si);
+                targetVec.push_back(tr);
             }
-            if (leftIdx.empty() && rightIdx.empty()) return false;
-
-            if (!isCap) {
-                auto emit = [&](const SectionRef& wing, const std::vector<IndexT>& moved) {
-                    if (moved.empty()) return;
-                    auto movedArr = ArrayT::create(moved.size());
-                    std::copy(moved.begin(), moved.end(), movedArr->begin());
-                    auto movedDraw = vsg::VertexIndexDraw::create();
-                    movedDraw->arrays = draw.arrays;
-                    movedDraw->assignIndices(movedArr);
-                    movedDraw->indexCount = static_cast<std::uint32_t>(moved.size());
-                    movedDraw->instanceCount = draw.instanceCount;
-                    movedDraw->firstIndex = 0;
-                    movedDraw->vertexOffset = draw.vertexOffset;
-                    movedDraw->firstInstance = draw.firstInstance;
-                    attachMovedDraw(wing, curMat, sgStack, movedDraw);
-                };
-                emit(*leftWing, leftIdx);
-                emit(*rightWing, rightIdx);
-            }
-
-            if (keepIdx.empty()) return true; // remove emptied draw from parent
-            auto keepArr = ArrayT::create(keepIdx.size());
-            std::copy(keepIdx.begin(), keepIdx.end(), keepArr->begin());
-            draw.assignIndices(keepArr);
-            draw.indexCount = static_cast<std::uint32_t>(keepIdx.size());
-            draw.firstIndex = 0;
-            return false;
         };
-
-        if (auto u16 = draw.indices->data.cast<vsg::ushortArray>()) return runTyped(u16);
-        if (auto u32 = draw.indices->data.cast<vsg::uintArray>()) return runTyped(u32);
-        return false;
+        if (auto u16 = d.indices->data.cast<vsg::ushortArray>()) scan(u16);
+        else if (auto u32 = d.indices->data.cast<vsg::uintArray>()) scan(u32);
+        de.triCount = targetVec.size() - de.triBegin;
+        if (de.triCount > 0) draws.push_back(std::move(de));
     };
 
-    std::function<bool(const vsg::ref_ptr<vsg::Node>&, const vsg::dmat4&, std::vector<const vsg::StateGroup*>&)> walk;
-    walk = [&](const vsg::ref_ptr<vsg::Node>& node, const vsg::dmat4& curMat, std::vector<const vsg::StateGroup*>& sgStack) -> bool {
-        if (!node) return false;
+    std::function<void(std::size_t, const vsg::ref_ptr<vsg::Node>&, const vsg::dmat4&, std::vector<const vsg::StateGroup*>&)> collectDraws;
+    collectDraws = [&](std::size_t si, const vsg::ref_ptr<vsg::Node>& node, const vsg::dmat4& curMat,
+                       std::vector<const vsg::StateGroup*>& sgStack) {
+        if (!node) return;
         if (auto mt = node.cast<vsg::MatrixTransform>()) {
+            // Stop at ANY named child MatrixTransform (joints, engine petals, drag device recesses, etc.)
+            // so Pass 1 operates strictly on the section's own airframe skin and break caps.
             std::string name;
-            if (mt->getValue("name", name) && isJointName(name)) return false; // never descend into mounted joints
+            if (mt->getValue("name", name) && !name.empty()) return;
             const vsg::dmat4 nextMat = curMat * mt->matrix;
-            for (auto it = mt->children.begin(); it != mt->children.end();) {
-                if (walk(*it, nextMat, sgStack)) it = mt->children.erase(it);
-                else ++it;
-            }
-            return false;
+            for (const auto& ch : mt->children) collectDraws(si, ch, nextMat, sgStack);
+            return;
         }
         if (auto sg = node.cast<vsg::StateGroup>()) {
             sgStack.push_back(sg.get());
-            for (auto it = sg->children.begin(); it != sg->children.end();) {
-                if (walk(*it, curMat, sgStack)) it = sg->children.erase(it);
-                else ++it;
-            }
+            for (const auto& ch : sg->children) collectDraws(si, ch, curMat, sgStack);
             sgStack.pop_back();
-            return false;
+            return;
         }
-        if (auto cn = node.cast<vsg::CullNode>()) {
-            if (walk(cn->child, curMat, sgStack)) cn->child.reset();
-            return !cn->child;
-        }
+        if (auto cn = node.cast<vsg::CullNode>()) { collectDraws(si, cn->child, curMat, sgStack); return; }
         if (auto cg = node.cast<vsg::CullGroup>()) {
-            for (auto it = cg->children.begin(); it != cg->children.end();) {
-                if (walk(*it, curMat, sgStack)) it = cg->children.erase(it);
-                else ++it;
-            }
-            return false;
+            for (const auto& ch : cg->children) collectDraws(si, ch, curMat, sgStack);
+            return;
         }
         if (auto grp = node.cast<vsg::Group>()) {
-            for (auto it = grp->children.begin(); it != grp->children.end();) {
-                if (walk(*it, curMat, sgStack)) it = grp->children.erase(it);
-                else ++it;
-            }
-            return false;
+            for (const auto& ch : grp->children) collectDraws(si, ch, curMat, sgStack);
+            return;
         }
-        if (auto vid = node.cast<vsg::VertexIndexDraw>()) return splitDraw(*vid, curMat, sgStack);
-        return false;
+        if (auto vid = node.cast<vsg::VertexIndexDraw>()) registerDraw(si, *vid, curMat, sgStack);
     };
 
     std::vector<const vsg::StateGroup*> sgStack;
-    for (const auto& src : collect.sections) {
-        if (src.name == "left-wing" || src.name == "right-wing") continue;
+    for (std::size_t si = 0; si < numSec; ++si) {
         sgStack.clear();
-        for (auto it = src.node->children.begin(); it != src.node->children.end();) {
-            if (walk(*it, src.inModel, sgStack)) it = src.node->children.erase(it);
-            else ++it;
+        for (const auto& ch : sections[si].node->children) collectDraws(si, ch, sections[si].inModel, sgStack);
+    }
+
+    const std::size_t numWeld = weldMap.size();
+    bool anySkinMoved = false;
+    if (!skinTris.empty() && numWeld > 0) {
+        std::vector<std::uint32_t> parent(numWeld);
+        std::vector<std::uint32_t> vertMask(numWeld, 0u);
+        auto ufFind = [&](std::uint32_t x) {
+            while (parent[x] != x) {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        };
+
+        for (int iter = 0; iter < 5; ++iter) {
+            bool changed = false;
+            std::fill(vertMask.begin(), vertMask.end(), 0u);
+            for (const auto& tr : skinTris) {
+                const std::uint32_t bit = 1u << tr.sec;
+                vertMask[tr.wv[0]] |= bit;
+                vertMask[tr.wv[1]] |= bit;
+                vertMask[tr.wv[2]] |= bit;
+            }
+
+            // Compute main-body bounding boxes per section for fallback proximity on un-welded islands.
+            std::vector<vsg::dbox> secBoxes(numSec);
+            for (const auto& tr : skinTris) secBoxes[tr.sec].add(tr.center);
+
+            for (std::size_t si = 0; si < numSec; ++si) {
+                std::vector<std::size_t> idx;
+                for (std::size_t ti = 0; ti < skinTris.size(); ++ti)
+                    if (skinTris[ti].sec == si) idx.push_back(ti);
+                if (idx.empty()) continue;
+
+                for (const std::size_t ti : idx) {
+                    const auto& tr = skinTris[ti];
+                    parent[tr.wv[0]] = tr.wv[0];
+                    parent[tr.wv[1]] = tr.wv[1];
+                    parent[tr.wv[2]] = tr.wv[2];
+                }
+                for (const std::size_t ti : idx) {
+                    const auto& tr = skinTris[ti];
+                    const std::uint32_t ra = ufFind(tr.wv[0]);
+                    const std::uint32_t rb = ufFind(tr.wv[1]);
+                    const std::uint32_t rc = ufFind(tr.wv[2]);
+                    if (ra != rb) parent[rb] = ra;
+                    if (ra != rc) parent[rc] = ra;
+                }
+
+                struct Comp {
+                    std::vector<std::size_t> tris;
+                    double sumY = 0.0;
+                    vsg::dvec3 sumPos{0.0, 0.0, 0.0};
+                };
+                std::unordered_map<std::uint32_t, Comp> comps;
+                for (const std::size_t ti : idx) {
+                    auto& c = comps[ufFind(skinTris[ti].wv[0])];
+                    c.tris.push_back(ti);
+                    c.sumY += skinTris[ti].center.y;
+                    c.sumPos += skinTris[ti].center;
+                }
+                if (comps.size() <= 1) continue;
+
+                // Identify the primary connected body of section si.
+                std::uint32_t mainRoot = 0;
+                bool haveMain = false;
+                bool mainNearCenter = false;
+                std::size_t mainSize = 0;
+                for (const auto& [r, c] : comps) {
+                    const double meanAbsY = std::abs(c.sumY / static_cast<double>(c.tris.size()));
+                    const bool nearCenter = sections[si].centerlineSection ? (meanAbsY < 1.5) : true;
+                    const bool better = !haveMain ||
+                                        (nearCenter && !mainNearCenter) ||
+                                        (nearCenter == mainNearCenter && c.tris.size() > mainSize);
+                    if (better) {
+                        haveMain = true;
+                        mainRoot = r;
+                        mainNearCenter = nearCenter;
+                        mainSize = c.tris.size();
+                    }
+                }
+
+                for (const auto& [r, c] : comps) {
+                    if (r == mainRoot) continue;
+                    std::array<std::size_t, 16> shared{};
+                    for (const std::size_t ti : c.tris) {
+                        const auto& tr = skinTris[ti];
+                        for (int k = 0; k < 3; ++k) {
+                            std::uint32_t m = vertMask[tr.wv[k]] & ~(1u << si);
+                            while (m != 0u) {
+                                const std::size_t bit = static_cast<std::size_t>(__builtin_ctz(m));
+                                if (bit < numSec) ++shared[bit];
+                                m &= (m - 1u);
+                            }
+                        }
+                    }
+                    std::size_t bestSec = si;
+                    std::size_t bestCount = 0;
+                    for (std::size_t os = 0; os < numSec; ++os) {
+                        if (os != si && shared[os] > bestCount) {
+                            bestCount = shared[os];
+                            bestSec = os;
+                        }
+                    }
+                    // Fallback for un-welded outboard islands (e.g. non-booleaned wingtip rails / pods).
+                    if (bestSec == si && sections[si].centerlineSection) {
+                        const vsg::dvec3 ctr = c.sumPos / static_cast<double>(c.tris.size());
+                        if (std::abs(ctr.y) > 1.8) {
+                            const char* wingName = ctr.y < 0.0 ? "left-wing" : "right-wing";
+                            for (std::size_t os = 0; os < numSec; ++os) {
+                                if (sections[os].name != wingName || !secBoxes[os].valid()) continue;
+                                const auto& b = secBoxes[os];
+                                const double dx = std::max({0.0, b.min.x - ctr.x, ctr.x - b.max.x});
+                                const double dy = std::max({0.0, b.min.y - ctr.y, ctr.y - b.max.y});
+                                const double dz = std::max({0.0, b.min.z - ctr.z, ctr.z - b.max.z});
+                                if (std::sqrt(dx * dx + dy * dy + dz * dz) < 1.5) {
+                                    bestSec = os;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (bestSec != si) {
+                        for (const std::size_t ti : c.tris) skinTris[ti].sec = static_cast<std::uint8_t>(bestSec);
+                        changed = true;
+                        anySkinMoved = true;
+                    }
+                }
+            }
+            if (!changed) break;
+        }
+
+        // Recompute final vertex-section occupancy bitmask after skin reassignment.
+        std::fill(vertMask.begin(), vertMask.end(), 0u);
+        for (const auto& tr : skinTris) {
+            const std::uint32_t bit = 1u << tr.sec;
+            vertMask[tr.wv[0]] |= bit;
+            vertMask[tr.wv[1]] |= bit;
+            vertMask[tr.wv[2]] |= bit;
+        }
+
+        // Apply moved skin triangles and drop orphaned/internal break-cap disks.
+        std::set<const vsg::VertexIndexDraw*> emptyDraws;
+        for (std::size_t di = 0; di < draws.size(); ++di) {
+            const auto& de = draws[di];
+            if (!de.draw || de.triCount == 0) continue;
+
+            if (!de.isCap) {
+                bool drawChanged = false;
+                for (std::size_t k = 0; k < de.triCount; ++k) {
+                    if (skinTris[de.triBegin + k].sec != de.secIdx) { drawChanged = true; break; }
+                }
+                if (!drawChanged) continue;
+
+                auto rewriteSkin = [&](const auto& arr) {
+                    using ArrayT = typename std::decay_t<decltype(arr)>::element_type;
+                    using IndexT = typename ArrayT::value_type;
+                    const std::size_t first = static_cast<std::size_t>(de.draw->firstIndex);
+                    const std::size_t count = static_cast<std::size_t>(de.draw->indexCount);
+                    if (first + count > arr->size()) return;
+                    std::vector<std::uint8_t> triDest(count / 3, static_cast<std::uint8_t>(de.secIdx));
+                    for (std::size_t k = 0; k < de.triCount; ++k) {
+                        const auto& tr = skinTris[de.triBegin + k];
+                        if (tr.localTri < triDest.size()) triDest[tr.localTri] = tr.sec;
+                    }
+                    std::vector<IndexT> keepIdx;
+                    std::vector<std::vector<IndexT>> movedIdx(numSec);
+                    keepIdx.reserve(count);
+                    for (std::size_t lt = 0; lt < triDest.size(); ++lt) {
+                        const IndexT ia = arr->at(first + lt * 3 + 0);
+                        const IndexT ib = arr->at(first + lt * 3 + 1);
+                        const IndexT ic = arr->at(first + lt * 3 + 2);
+                        const std::size_t dst = triDest[lt];
+                        if (dst == de.secIdx) {
+                            keepIdx.push_back(ia); keepIdx.push_back(ib); keepIdx.push_back(ic);
+                        } else if (dst < numSec) {
+                            movedIdx[dst].push_back(ia); movedIdx[dst].push_back(ib); movedIdx[dst].push_back(ic);
+                        }
+                    }
+                    for (std::size_t dst = 0; dst < numSec; ++dst) {
+                        if (movedIdx[dst].empty()) continue;
+                        auto movedArr = ArrayT::create(movedIdx[dst].size());
+                        std::copy(movedIdx[dst].begin(), movedIdx[dst].end(), movedArr->begin());
+                        auto movedDraw = vsg::VertexIndexDraw::create();
+                        movedDraw->arrays = de.draw->arrays;
+                        movedDraw->assignIndices(movedArr);
+                        movedDraw->indexCount = static_cast<std::uint32_t>(movedIdx[dst].size());
+                        movedDraw->instanceCount = de.draw->instanceCount;
+                        movedDraw->firstIndex = 0;
+                        movedDraw->vertexOffset = de.draw->vertexOffset;
+                        movedDraw->firstInstance = de.draw->firstInstance;
+                        attachMovedDraw(sections[dst], de.curMat, de.sgStack, movedDraw);
+                    }
+                    if (keepIdx.empty()) {
+                        emptyDraws.insert(de.draw);
+                    } else {
+                        auto keepArr = ArrayT::create(keepIdx.size());
+                        std::copy(keepIdx.begin(), keepIdx.end(), keepArr->begin());
+                        de.draw->assignIndices(keepArr);
+                        de.draw->indexCount = static_cast<std::uint32_t>(keepIdx.size());
+                        de.draw->firstIndex = 0;
+                    }
+                };
+                if (auto u16 = de.draw->indices->data.cast<vsg::ushortArray>()) rewriteSkin(u16);
+                else if (auto u32 = de.draw->indices->data.cast<vsg::uintArray>()) rewriteSkin(u32);
+            } else if (anySkinMoved) {
+                // Group break-cap triangles into connected disks; drop any cap disk that is now
+                // strictly interior to a single section or no longer touches de.secIdx.
+                for (std::size_t k = 0; k < de.triCount; ++k) {
+                    const auto& tr = capTris[de.triBegin + k];
+                    parent[tr.wv[0]] = tr.wv[0];
+                    parent[tr.wv[1]] = tr.wv[1];
+                    parent[tr.wv[2]] = tr.wv[2];
+                }
+                for (std::size_t k = 0; k < de.triCount; ++k) {
+                    const auto& tr = capTris[de.triBegin + k];
+                    const std::uint32_t ra = ufFind(tr.wv[0]);
+                    const std::uint32_t rb = ufFind(tr.wv[1]);
+                    const std::uint32_t rc = ufFind(tr.wv[2]);
+                    if (ra != rb) parent[rb] = ra;
+                    if (ra != rc) parent[rc] = ra;
+                }
+                std::unordered_map<std::uint32_t, std::uint32_t> compTouch;
+                for (std::size_t k = 0; k < de.triCount; ++k) {
+                    const auto& tr = capTris[de.triBegin + k];
+                    const std::uint32_t r = ufFind(tr.wv[0]);
+                    compTouch[r] |= vertMask[tr.wv[0]] | vertMask[tr.wv[1]] | vertMask[tr.wv[2]];
+                }
+                bool capChanged = false;
+                auto rewriteCap = [&](const auto& arr) {
+                    using ArrayT = typename std::decay_t<decltype(arr)>::element_type;
+                    using IndexT = typename ArrayT::value_type;
+                    const std::size_t first = static_cast<std::size_t>(de.draw->firstIndex);
+                    const std::size_t count = static_cast<std::size_t>(de.draw->indexCount);
+                    if (first + count > arr->size()) return;
+                    std::vector<unsigned char> keepTri(count / 3, 1u);
+                    for (std::size_t k = 0; k < de.triCount; ++k) {
+                        const auto& tr = capTris[de.triBegin + k];
+                        const std::uint32_t m = compTouch[ufFind(tr.wv[0])];
+                        const int touchedSecs = __builtin_popcount(m);
+                        const bool touchesOwn = (m & (1u << de.secIdx)) != 0u;
+                        if (touchedSecs <= 1 || !touchesOwn) {
+                            if (tr.localTri < keepTri.size()) keepTri[tr.localTri] = 0u;
+                            capChanged = true;
+                        }
+                    }
+                    if (!capChanged) return;
+                    std::vector<IndexT> keepIdx;
+                    keepIdx.reserve(count);
+                    for (std::size_t lt = 0; lt < keepTri.size(); ++lt) {
+                        if (!keepTri[lt]) continue;
+                        keepIdx.push_back(arr->at(first + lt * 3 + 0));
+                        keepIdx.push_back(arr->at(first + lt * 3 + 1));
+                        keepIdx.push_back(arr->at(first + lt * 3 + 2));
+                    }
+                    if (keepIdx.empty()) {
+                        emptyDraws.insert(de.draw);
+                    } else {
+                        auto keepArr = ArrayT::create(keepIdx.size());
+                        std::copy(keepIdx.begin(), keepIdx.end(), keepArr->begin());
+                        de.draw->assignIndices(keepArr);
+                        de.draw->indexCount = static_cast<std::uint32_t>(keepIdx.size());
+                        de.draw->firstIndex = 0;
+                    }
+                };
+                if (auto u16 = de.draw->indices->data.cast<vsg::ushortArray>()) rewriteCap(u16);
+                else if (auto u32 = de.draw->indices->data.cast<vsg::uintArray>()) rewriteCap(u32);
+            }
+        }
+
+        if (!emptyDraws.empty()) {
+            std::function<bool(const vsg::ref_ptr<vsg::Node>&)> pruneEmpty;
+            pruneEmpty = [&](const vsg::ref_ptr<vsg::Node>& node) -> bool {
+                if (!node) return false;
+                if (auto vid = node.cast<vsg::VertexIndexDraw>()) return emptyDraws.count(vid.get()) > 0;
+                if (auto cn = node.cast<vsg::CullNode>()) {
+                    if (pruneEmpty(cn->child)) cn->child.reset();
+                    return !cn->child;
+                }
+                if (auto grp = node.cast<vsg::Group>()) {
+                    for (auto it = grp->children.begin(); it != grp->children.end();) {
+                        if (pruneEmpty(*it)) it = grp->children.erase(it);
+                        else ++it;
+                    }
+                    return false;
+                }
+                return false;
+            };
+            for (auto& sec : sections) {
+                for (auto it = sec.node->children.begin(); it != sec.node->children.end();) {
+                    if (pruneEmpty(*it)) it = sec.node->children.erase(it);
+                    else ++it;
+                }
+            }
+        }
+
+        // Build per-section repaired skin sample point clouds (strided <= 2000 pts/section) for fast Pass 2 & Pass 3 distance queries.
+        std::vector<std::size_t> secTriCounts(numSec, 0);
+        for (const auto& tr : skinTris) ++secTriCounts[tr.sec];
+        std::vector<std::size_t> secStride(numSec, 1);
+        for (std::size_t si = 0; si < numSec; ++si) {
+            secStride[si] = std::max<std::size_t>(1, secTriCounts[si] / 2000);
+            sections[si].skinSamples.reserve(std::min<std::size_t>(secTriCounts[si], 2048));
+        }
+        std::vector<std::size_t> secSeen(numSec, 0);
+        for (const auto& tr : skinTris) {
+            sections[tr.sec].skinBox.add(tr.center);
+            if ((secSeen[tr.sec]++ % secStride[tr.sec]) == 0) sections[tr.sec].skinSamples.push_back(tr.center);
+        }
+    }
+
+    auto minDistToSection = [&](const std::vector<vsg::dvec3>& pts, std::size_t si) -> double {
+        const auto& samples = sections[si].skinSamples;
+        if (pts.empty() || samples.empty()) return std::numeric_limits<double>::infinity();
+        double bestSq = std::numeric_limits<double>::infinity();
+        for (const auto& p : pts) {
+            for (const auto& q : samples) {
+                const vsg::dvec3 d = p - q;
+                const double d2 = d.x * d.x + d.y * d.y + d.z * d.z;
+                if (d2 < bestSq) bestSq = d2;
+            }
+        }
+        return std::sqrt(bestSq);
+    };
+
+    // --- Pass 2: Split multi-island static recess meshes ("drag device recesses") per connected island ---
+    for (std::size_t si = 0; si < numSec; ++si) {
+        for (const auto& mt : origChildren[si]) {
+            std::string cname;
+            if (!mt->getValue("name", cname) || cname.find("recess") == std::string::npos) continue;
+            const vsg::dmat4 childWorld = sections[si].inModel * mt->matrix;
+            std::function<bool(const vsg::ref_ptr<vsg::Node>&, const vsg::dmat4&, std::vector<const vsg::StateGroup*>&)> splitRecess;
+            splitRecess = [&](const vsg::ref_ptr<vsg::Node>& node, const vsg::dmat4& curMat,
+                              std::vector<const vsg::StateGroup*>& stack) -> bool {
+                if (!node) return false;
+                if (auto sg = node.cast<vsg::StateGroup>()) {
+                    stack.push_back(sg.get());
+                    for (auto it = sg->children.begin(); it != sg->children.end();) {
+                        if (splitRecess(*it, curMat, stack)) it = sg->children.erase(it);
+                        else ++it;
+                    }
+                    stack.pop_back();
+                    return sg->children.empty();
+                }
+                if (auto cn = node.cast<vsg::CullNode>()) {
+                    if (splitRecess(cn->child, curMat, stack)) cn->child.reset();
+                    return !cn->child;
+                }
+                if (auto grp = node.cast<vsg::Group>()) {
+                    for (auto it = grp->children.begin(); it != grp->children.end();) {
+                        if (splitRecess(*it, curMat, stack)) it = grp->children.erase(it);
+                        else ++it;
+                    }
+                    return grp->children.empty();
+                }
+                auto vid = node.cast<vsg::VertexIndexDraw>();
+                if (!vid || vid->arrays.empty() || !vid->arrays[0] || !vid->arrays[0]->data ||
+                    !vid->indices || !vid->indices->data || vid->indexCount < 3)
+                    return false;
+                auto verts = vid->arrays[0]->data.cast<vsg::vec3Array>();
+                if (!verts || verts->empty()) return false;
+
+                auto runSplit = [&](const auto& arr) -> bool {
+                    using ArrayT = typename std::decay_t<decltype(arr)>::element_type;
+                    using IndexT = typename ArrayT::value_type;
+                    const std::size_t first = static_cast<std::size_t>(vid->firstIndex);
+                    const std::size_t count = static_cast<std::size_t>(vid->indexCount);
+                    if (first + count > arr->size()) return false;
+                    const std::size_t nTri = count / 3;
+                    std::unordered_map<QuantKey, std::uint32_t, QuantHash> localWeld;
+                    std::vector<std::array<std::uint32_t, 3>> wtris(nTri);
+                    std::vector<vsg::dvec3> tCenters(nTri);
+                    for (std::size_t lt = 0; lt < nTri; ++lt) {
+                        vsg::dvec3 csum(0.0, 0.0, 0.0);
+                        for (std::size_t k = 0; k < 3; ++k) {
+                            const std::int64_t vi = static_cast<std::int64_t>(arr->at(first + lt * 3 + k)) + vid->vertexOffset;
+                            const auto& vp = (vi >= 0 && static_cast<std::size_t>(vi) < verts->size())
+                                                 ? verts->at(static_cast<std::size_t>(vi))
+                                                 : vsg::vec3(0.0f, 0.0f, 0.0f);
+                            const vsg::dvec3 wp = curMat * vsg::dvec3(vp.x, vp.y, vp.z);
+                            csum += wp;
+                            const auto [it, ins] = localWeld.emplace(quantize(wp), static_cast<std::uint32_t>(localWeld.size()));
+                            wtris[lt][k] = it->second;
+                        }
+                        tCenters[lt] = csum * (1.0 / 3.0);
+                    }
+                    std::vector<std::uint32_t> lpar(localWeld.size());
+                    std::iota(lpar.begin(), lpar.end(), 0u);
+                    auto lfind = [&](std::uint32_t x) {
+                        while (lpar[x] != x) { lpar[x] = lpar[lpar[x]]; x = lpar[x]; }
+                        return x;
+                    };
+                    for (const auto& wt : wtris) {
+                        const std::uint32_t ra = lfind(wt[0]), rb = lfind(wt[1]), rc = lfind(wt[2]);
+                        if (ra != rb) lpar[rb] = ra;
+                        if (ra != rc) lpar[rc] = ra;
+                    }
+                    std::unordered_map<std::uint32_t, std::vector<std::size_t>> comps;
+                    for (std::size_t lt = 0; lt < nTri; ++lt) comps[lfind(wtris[lt][0])].push_back(lt);
+
+                    std::vector<std::uint8_t> triDest(nTri, static_cast<std::uint8_t>(si));
+                    bool anyMoved = false;
+                    for (const auto& [r, tris] : comps) {
+                        (void)r;
+                        std::vector<vsg::dvec3> pts;
+                        const std::size_t step = std::max<std::size_t>(1, tris.size() / 24);
+                        for (std::size_t j = 0; j < tris.size(); j += step) pts.push_back(tCenters[tris[j]]);
+                        std::size_t bestS = si;
+                        double bestD = std::numeric_limits<double>::infinity();
+                        for (std::size_t s = 0; s < numSec; ++s) {
+                            const double d = minDistToSection(pts, s);
+                            if (d < bestD) { bestD = d; bestS = s; }
+                        }
+                        if (bestS != si && bestD < 0.75) {
+                            for (const std::size_t lt : tris) triDest[lt] = static_cast<std::uint8_t>(bestS);
+                            anyMoved = true;
+                        }
+                    }
+                    if (!anyMoved) return false;
+                    std::vector<IndexT> keepIdx;
+                    std::vector<std::vector<IndexT>> movedIdx(numSec);
+                    for (std::size_t lt = 0; lt < nTri; ++lt) {
+                        const IndexT ia = arr->at(first + lt * 3 + 0);
+                        const IndexT ib = arr->at(first + lt * 3 + 1);
+                        const IndexT ic = arr->at(first + lt * 3 + 2);
+                        const std::size_t dst = triDest[lt];
+                        if (dst == si) {
+                            keepIdx.push_back(ia); keepIdx.push_back(ib); keepIdx.push_back(ic);
+                        } else {
+                            movedIdx[dst].push_back(ia); movedIdx[dst].push_back(ib); movedIdx[dst].push_back(ic);
+                        }
+                    }
+                    for (std::size_t dst = 0; dst < numSec; ++dst) {
+                        if (movedIdx[dst].empty()) continue;
+                        auto movedArr = ArrayT::create(movedIdx[dst].size());
+                        std::copy(movedIdx[dst].begin(), movedIdx[dst].end(), movedArr->begin());
+                        auto movedDraw = vsg::VertexIndexDraw::create();
+                        movedDraw->arrays = vid->arrays;
+                        movedDraw->assignIndices(movedArr);
+                        movedDraw->indexCount = static_cast<std::uint32_t>(movedIdx[dst].size());
+                        movedDraw->instanceCount = vid->instanceCount;
+                        movedDraw->firstIndex = 0;
+                        movedDraw->vertexOffset = vid->vertexOffset;
+                        movedDraw->firstInstance = vid->firstInstance;
+                        attachMovedDraw(sections[dst], curMat, stack, movedDraw);
+                    }
+                    if (keepIdx.empty()) return true;
+                    auto keepArr = ArrayT::create(keepIdx.size());
+                    std::copy(keepIdx.begin(), keepIdx.end(), keepArr->begin());
+                    vid->assignIndices(keepArr);
+                    vid->indexCount = static_cast<std::uint32_t>(keepIdx.size());
+                    vid->firstIndex = 0;
+                    return false;
+                };
+                if (auto u16 = vid->indices->data.cast<vsg::ushortArray>()) return runSplit(u16);
+                if (auto u32 = vid->indices->data.cast<vsg::uintArray>()) return runSplit(u32);
+                return false;
+            };
+            std::vector<const vsg::StateGroup*> rstack;
+            for (auto it = mt->children.begin(); it != mt->children.end();) {
+                if (splitRecess(*it, childWorld, rstack)) it = mt->children.erase(it);
+                else ++it;
+            }
+            if (mt->children.empty()) {
+                auto& sc = sections[si].node->children;
+                sc.erase(std::remove(sc.begin(), sc.end(), vsg::ref_ptr<vsg::Node>(mt)), sc.end());
+            }
+        }
+    }
+
+    // --- Pass 3: Reparent mis-parented mounted child transforms (engine petals, propellers, afterburners, etc.) ---
+    struct SampleChildVerts : public vsg::ConstVisitor {
+        vsg::dmat4 matrix;
+        std::vector<vsg::dvec3> pts;
+        explicit SampleChildVerts(const vsg::dmat4& m) : matrix(m) {}
+        void apply(const vsg::Object& o) override { o.traverse(*this); }
+        void apply(const vsg::Transform& t) override {
+            const vsg::dmat4 outer = matrix;
+            matrix = t.transform(matrix);
+            t.traverse(*this);
+            matrix = outer;
+        }
+        void addArrays(const vsg::BufferInfoList& arrays) {
+            if (arrays.empty() || !arrays[0] || !arrays[0]->data) return;
+            auto verts = arrays[0]->data.cast<vsg::vec3Array>();
+            if (!verts || verts->empty()) return;
+            const std::size_t step = std::max<std::size_t>(1, verts->size() / 24);
+            for (std::size_t i = 0; i < verts->size() && pts.size() < 64; i += step) {
+                const auto& v = verts->at(i);
+                pts.push_back(matrix * vsg::dvec3(v.x, v.y, v.z));
+            }
+        }
+        void apply(const vsg::VertexIndexDraw& d) override { addArrays(d.arrays); }
+        void apply(const vsg::VertexDraw& d) override { addArrays(d.arrays); }
+        void apply(const vsg::Geometry& g) override { addArrays(g.arrays); }
+    };
+
+    for (std::size_t si = 0; si < numSec; ++si) {
+        for (const auto& mt : origChildren[si]) {
+            // Skip nodes already removed in Pass 2.
+            auto& srcChildren = sections[si].node->children;
+            if (std::find(srcChildren.begin(), srcChildren.end(), vsg::ref_ptr<vsg::Node>(mt)) == srcChildren.end()) continue;
+            std::string cname;
+            if (!mt->getValue("name", cname) || cname.empty()) continue;
+            if (cname.rfind("fsim:cover:", 0) == 0 || cname.rfind("fsim:bay:", 0) == 0 ||
+                cname.rfind("fsim:breakcap", 0) == 0 || cname.find("recess") != std::string::npos)
+                continue;
+
+            const vsg::dmat4 childWorld = sections[si].inModel * mt->matrix;
+            SampleChildVerts sampler(childWorld);
+            for (const auto& ch : mt->children)
+                if (ch) ch->accept(sampler);
+            if (sampler.pts.empty()) {
+                sampler.pts.push_back(childWorld * vsg::dvec3(0.0, 0.0, 0.0));
+            }
+
+            const double ownDist = minDistToSection(sampler.pts, si);
+            std::size_t bestS = si;
+            double bestD = ownDist;
+            for (std::size_t s = 0; s < numSec; ++s) {
+                if (s == si) continue;
+                const double d = minDistToSection(sampler.pts, s);
+                if (d < bestD) { bestD = d; bestS = s; }
+            }
+            if (bestS != si && bestD < 0.65 && ownDist > std::max(0.55, 2.0 * bestD)) {
+                mt->matrix = vsg::inverse(sections[bestS].inModel) * childWorld;
+                srcChildren.erase(std::remove(srcChildren.begin(), srcChildren.end(), vsg::ref_ptr<vsg::Node>(mt)), srcChildren.end());
+                sections[bestS].node->addChild(mt);
+            }
         }
     }
 }
 
 void prepareLoadedModel(vsg::Node& model) {
-    reparentOutboardWingtipIslands(model);
+    repairDisconnectedSectionIslands(model);
     TagSectionBreakCaps tagCaps;
     model.accept(tagCaps);
 }
@@ -723,6 +1213,7 @@ VehicleVisuals::VehicleVisuals(std::size_t count, const Settings& settings, vsg:
     poses_.resize(count);
     visible_.assign(count, 1);
     hullRetired_.assign(count, 0);
+    deform_.assign(count, {});
     onMask_.assign(count, vsg::MASK_ALL);
     slotModel_.assign(count, std::string());
     sectionsGone_.assign(count, {});
@@ -1578,6 +2069,11 @@ void VehicleVisuals::clearSections() {
 
 void VehicleVisuals::restoreSections(std::size_t index) {
     if (index < sectionsGone_.size()) sectionsGone_[index].clear();
+    if (index < deform_.size()) {
+        const bool wasDeformed = deform_[index].meshDeformed;
+        deform_[index] = DeformState{};
+        if (wasDeformed && index < slotModels_.size() && slotModels_[index]) assign(index, *slotModels_[index]);
+    }
     if (index < hullRetired_.size() && hullRetired_[index] != 0) {
         hullRetired_[index] = 0;
         applySwitch(index);
@@ -1591,8 +2087,281 @@ void VehicleVisuals::setHullRetired(std::size_t index, bool retired) {
     applySwitch(index);
 }
 
+void VehicleVisuals::applyPlasticMeshDeformation(std::size_t index) {
+    if (index >= deform_.size() || index >= highlight_.size() || index >= slotModels_.size() || !slotModels_[index]) return;
+    if (!sectionOnly_[index].empty()) return;
+    const DeformState& df = deform_[index];
+    if (df.overallDamage < 0.08f) return;
+
+    // Always start from a fresh per-slot copy of the pristine shared model so deformation never compounds.
+    const DeformState saved = df;
+    assign(index, *slotModels_[index]);
+    deform_[index] = saved;
+
+    vsg::ref_ptr<vsg::Node> srcRoot = highlight_[index]->children[0].node;
+    if (!srcRoot) return;
+
+    // Compute model-space bounding box of this aircraft.
+    vsg::dbox box;
+    if (slotModels_[index]->shape.valid) {
+        box.add(slotModels_[index]->shape.lo);
+        box.add(slotModels_[index]->shape.hi);
+    }
+    if (!box.valid()) {
+        Extent ext;
+        srcRoot->accept(ext);
+        box = ext.box;
+    }
+    if (!box.valid()) return;
+
+    const vsg::dvec3 mid = 0.5 * (box.min + box.max);
+    const double halfL = std::max(0.5 * (box.max.x - box.min.x), 0.12);
+    const double halfSpan = std::max(0.5 * (box.max.y - box.min.y), 0.12);
+    const double halfH = std::max(0.5 * (box.max.z - box.min.z), 0.06);
+    const double dAll = std::clamp(static_cast<double>(saved.overallDamage), 0.0, 1.0);
+    const double dNose = std::clamp(static_cast<double>(std::max(saved.sectionDamage[0], saved.overallDamage)), 0.0, 1.0);
+    const double dLeft = std::clamp(static_cast<double>(std::max(saved.sectionDamage[2], saved.overallDamage)), 0.0, 1.0);
+    const double dRight = std::clamp(static_cast<double>(std::max(saved.sectionDamage[3], saved.overallDamage)), 0.0, 1.0);
+    const double s1 = (saved.seed & 1u) ? 1.0 : -1.0;
+    const double s2 = (saved.seed & 2u) ? 1.0 : -1.0;
+    const double phase = static_cast<double>(saved.seed % 97u) * 0.37;
+
+    auto deformPoint = [&](const vsg::dvec3& pIn) noexcept -> vsg::dvec3 {
+        vsg::dvec3 p = pIn;
+        const double rx = (p.x - mid.x) / halfL;
+        const double ry = (p.y - mid.y) / halfSpan;
+        const double rz = (p.z - mid.z) / halfH;
+
+        // 1) Ventral belly plastic crush & sheet-metal buckling wrinkles (+Z is down in body frame)
+        const double vFrac = std::clamp(rz, 0.0, 1.0);
+        if (vFrac > 0.0) {
+            p.z -= 0.30 * dAll * halfH * vFrac * vFrac;
+            const double sideSign = p.y >= mid.y ? 1.0 : -1.0;
+            p.y += sideSign * 0.065 * dAll * halfH * vFrac;
+        }
+        const double wAmp = 0.036 * dAll * std::min(halfH, 0.95);
+        const double wrinkle =
+            std::sin(rx * 5.8 + phase) * std::cos(ry * 7.2 - phase * 0.7) +
+            0.42 * std::sin(rx * 12.4 - rz * 8.5 + phase * 1.3);
+        p.z += wAmp * wrinkle * (0.25 + 0.75 * vFrac);
+        p.y += 0.50 * wAmp * wrinkle * (0.20 + 0.80 * vFrac);
+
+        // 2) Forward nose accordion crush & upward/sideways plastic buckle (+X is forward nose, continuous across seams!)
+        if (rx > 0.25) {
+            const double nf = std::clamp((rx - 0.25) / 0.75, 0.0, 1.0);
+            const double nf2 = nf * nf;
+            p.x -= 0.22 * dNose * halfL * nf2;
+            p.z -= 0.11 * dNose * halfL * nf2;
+            p.y += s1 * 0.065 * dNose * halfL * nf2 + 0.028 * dNose * std::min(halfH, 0.75) * nf * std::sin(nf * 14.0 + phase);
+        }
+
+        // 3) Nonlinear cantilever wing / rotor-blade / quadcopter-arm plastic bend (|ry| > 0.24, zero seam cracks!)
+        const double absRy = std::abs(ry);
+        if (absRy > 0.24) {
+            const double wf = std::clamp((absRy - 0.24) / 0.76, 0.0, 1.0);
+            const double wf2 = wf * wf;
+            const double dW = (ry < 0.0) ? dLeft : dRight;
+            const double droopSign = (ry < 0.0) ? s1 : -s2;
+            p.z += droopSign * 0.18 * dW * halfSpan * wf2;
+            p.x -= 0.075 * dW * halfSpan * wf2;
+        }
+        // 4) Aft tailboom/fin slight plastic twist & upward bend (rx < -0.45)
+        if (rx < -0.45) {
+            const double tf = std::clamp((-0.45 - rx) / 0.55, 0.0, 1.0);
+            const double tf2 = tf * tf;
+            p.z -= 0.065 * dAll * halfL * tf2;
+            p.y += s2 * 0.055 * dAll * halfL * tf2;
+        }
+        return p;
+    };
+
+    Pose& pose = poses_[index];
+    std::unordered_map<const vsg::MatrixTransform*, std::vector<std::size_t>> xfSlots;
+    for (std::size_t j = 0; j < pose.transforms.size(); ++j)
+        if (pose.transforms[j]) xfSlots[pose.transforms[j].get()].push_back(j);
+    std::unordered_map<const vsg::Switch*, std::vector<std::size_t>> swSlots;
+    for (std::size_t j = 0; j < pose.flameSwitches.size(); ++j)
+        if (pose.flameSwitches[j]) swSlots[pose.flameSwitches[j].get()].push_back(j);
+
+    auto cloneDeformedDraw = [&](const vsg::VertexIndexDraw& orig, const vsg::dmat4& curMat) -> vsg::ref_ptr<vsg::Node> {
+        if (orig.arrays.empty() || !orig.arrays[0] || !orig.arrays[0]->data || !orig.indices || !orig.indices->data)
+            return vsg::ref_ptr<vsg::Node>(const_cast<vsg::VertexIndexDraw*>(&orig));
+        auto srcPos = orig.arrays[0]->data.cast<vsg::vec3Array>();
+        if (!srcPos || srcPos->empty())
+            return vsg::ref_ptr<vsg::Node>(const_cast<vsg::VertexIndexDraw*>(&orig));
+
+        const vsg::dmat4 invMat = vsg::inverse(curMat);
+        auto newPos = vsg::vec3Array::create(srcPos->size());
+        for (std::size_t vi = 0; vi < srcPos->size(); ++vi) {
+            const auto& v = srcPos->at(vi);
+            const vsg::dvec3 wp = deformPoint(curMat * vsg::dvec3(v.x, v.y, v.z));
+            const vsg::dvec3 lp = invMat * wp;
+            newPos->set(vi, vsg::vec3(static_cast<float>(lp.x), static_cast<float>(lp.y), static_cast<float>(lp.z)));
+        }
+
+        vsg::DataList dataList;
+        dataList.reserve(orig.arrays.size());
+        dataList.push_back(newPos);
+        for (std::size_t ai = 1; ai < orig.arrays.size(); ++ai) {
+            dataList.push_back(orig.arrays[ai] ? orig.arrays[ai]->data : vsg::ref_ptr<vsg::Data>{});
+        }
+        // Recompute smooth area-weighted vertex normals from deformed geometry when per-vertex normals exist.
+        if (dataList.size() >= 2 && dataList[1]) {
+            if (auto srcNorm = dataList[1].cast<vsg::vec3Array>(); srcNorm && srcNorm->size() == newPos->size()) {
+                auto newNorm = vsg::vec3Array::create(newPos->size(), vsg::vec3(0.0f, 0.0f, 0.0f));
+                auto accumNormals = [&](const auto& idxArr) {
+                    const std::size_t first = static_cast<std::size_t>(orig.firstIndex);
+                    const std::size_t count = static_cast<std::size_t>(orig.indexCount);
+                    if (first + count > idxArr->size()) return;
+                    for (std::size_t k = 0; k + 2 < count; k += 3) {
+                        const std::int64_t ia = static_cast<std::int64_t>(idxArr->at(first + k + 0)) + orig.vertexOffset;
+                        const std::int64_t ib = static_cast<std::int64_t>(idxArr->at(first + k + 1)) + orig.vertexOffset;
+                        const std::int64_t ic = static_cast<std::int64_t>(idxArr->at(first + k + 2)) + orig.vertexOffset;
+                        if (ia < 0 || ib < 0 || ic < 0 || static_cast<std::size_t>(ia) >= newPos->size() ||
+                            static_cast<std::size_t>(ib) >= newPos->size() || static_cast<std::size_t>(ic) >= newPos->size())
+                            continue;
+                        const auto& a = newPos->at(static_cast<std::size_t>(ia));
+                        const auto& b = newPos->at(static_cast<std::size_t>(ib));
+                        const auto& c = newPos->at(static_cast<std::size_t>(ic));
+                        const vsg::vec3 fn = vsg::cross(b - a, c - a);
+                        newNorm->at(static_cast<std::size_t>(ia)) += fn;
+                        newNorm->at(static_cast<std::size_t>(ib)) += fn;
+                        newNorm->at(static_cast<std::size_t>(ic)) += fn;
+                    }
+                };
+                if (auto u16 = orig.indices->data.cast<vsg::ushortArray>()) accumNormals(u16);
+                else if (auto u32 = orig.indices->data.cast<vsg::uintArray>()) accumNormals(u32);
+                for (std::size_t vi = 0; vi < newNorm->size(); ++vi) {
+                    const float len = vsg::length(newNorm->at(vi));
+                    newNorm->at(vi) = (len > 1e-6f) ? (newNorm->at(vi) / len) : srcNorm->at(vi);
+                }
+                dataList[1] = newNorm;
+            }
+        }
+
+        auto draw = vsg::VertexIndexDraw::create();
+        draw->assignArrays(dataList);
+        draw->assignIndices(orig.indices->data);
+        draw->indexCount = orig.indexCount;
+        draw->instanceCount = orig.instanceCount;
+        draw->firstIndex = orig.firstIndex;
+        draw->vertexOffset = orig.vertexOffset;
+        draw->firstInstance = orig.firstInstance;
+        return draw;
+    };
+
+    auto copyMeta = [](const vsg::Object& src, vsg::Object& dst) {
+        std::string nm;
+        if (src.getValue("name", nm)) dst.setValue("name", nm);
+    };
+
+    std::function<vsg::ref_ptr<vsg::Node>(const vsg::ref_ptr<vsg::Node>&, const vsg::dmat4&, bool)> cloneTree;
+    cloneTree = [&](const vsg::ref_ptr<vsg::Node>& node, const vsg::dmat4& curMat, bool skipDeform) -> vsg::ref_ptr<vsg::Node> {
+        if (!node) return {};
+        if (auto vid = node.cast<vsg::VertexIndexDraw>()) {
+            return skipDeform ? node : cloneDeformedDraw(*vid, curMat);
+        }
+        if (auto mt = node.cast<vsg::MatrixTransform>()) {
+            std::string name;
+            const bool isCoverOrBurn = mt->getValue("name", name) &&
+                                       (name.rfind("fsim:cover:", 0) == 0 || name.rfind("fsim:afterburner", 0) == 0);
+            auto copy = vsg::MatrixTransform::create(mt->matrix);
+            copyMeta(*mt, *copy);
+            const vsg::dmat4 nextMat = curMat * mt->matrix;
+            for (const auto& ch : mt->children) copy->addChild(cloneTree(ch, nextMat, skipDeform || isCoverOrBurn));
+            if (const auto it = xfSlots.find(mt.get()); it != xfSlots.end()) {
+                for (const std::size_t j : it->second) pose.transforms[j] = copy;
+            }
+            return copy;
+        }
+        if (auto sg = node.cast<vsg::StateGroup>()) {
+            auto copy = vsg::StateGroup::create();
+            copyMeta(*sg, *copy);
+            copy->stateCommands = sg->stateCommands;
+            for (const auto& ch : sg->children) copy->addChild(cloneTree(ch, curMat, skipDeform));
+            return copy;
+        }
+        if (auto sw = node.cast<vsg::Switch>()) {
+            auto copy = vsg::Switch::create();
+            copyMeta(*sw, *copy);
+            const auto swIt = swSlots.find(sw.get());
+            const bool isFlameSw = (swIt != swSlots.end());
+            for (std::size_t ci = 0; ci < sw->children.size(); ++ci) {
+                const auto& ch = sw->children[ci];
+                // Keep compiled live exhaust flame child intact; clone solid meshes only.
+                vsg::ref_ptr<vsg::Node> childNode = (isFlameSw && ci == 1) ? ch.node : cloneTree(ch.node, curMat, skipDeform);
+                copy->addChild(ch.mask, childNode);
+            }
+            if (isFlameSw) {
+                for (const std::size_t j : swIt->second) pose.flameSwitches[j] = copy;
+            }
+            return copy;
+        }
+        if (auto cn = node.cast<vsg::CullNode>()) {
+            auto copy = vsg::CullNode::create(cn->bound, cloneTree(cn->child, curMat, skipDeform));
+            copyMeta(*cn, *copy);
+            return copy;
+        }
+        if (auto cg = node.cast<vsg::CullGroup>()) {
+            auto copy = vsg::CullGroup::create(cg->bound);
+            copyMeta(*cg, *copy);
+            for (const auto& ch : cg->children) copy->addChild(cloneTree(ch, curMat, skipDeform));
+            return copy;
+        }
+        if (auto grp = node.cast<vsg::Group>()) {
+            auto copy = vsg::Group::create();
+            copyMeta(*grp, *copy);
+            for (const auto& ch : grp->children) copy->addChild(cloneTree(ch, curMat, skipDeform));
+            return copy;
+        }
+        return node;
+    };
+
+    auto deformed = cloneTree(srcRoot, vsg::dmat4(), false);
+    if (!deformed) return;
+    if (compiler_ && !compiler_(deformed)) LOG_WARN("world") << "could not compile deformed airframe for slot " << index;
+    pose.normal = deformed;
+    auto& hChildren = highlight_[index]->children;
+    const bool sharedHighlight = (hChildren.size() >= 2 && hChildren[1].node == hChildren[0].node);
+    hChildren[0].node = deformed;
+    if (sharedHighlight) hChildren[1].node = deformed;
+    deform_[index].meshDeformed = true;
+    deform_[index].appliedDeform = saved.overallDamage;
+}
+
+void VehicleVisuals::setDestructionState(std::size_t index, const ipc::VehicleDestructionWireV1& state) {
+    if (index >= deform_.size()) return;
+    setHullRetired(index, state.hullRetired != 0u);
+    if (state.hullRetired != 0u) return;
+    const float dmg = std::clamp(state.overallDamage, 0.0f, 1.0f);
+    if (dmg < 0.05f) {
+        if (deform_[index].meshDeformed || deform_[index].overallDamage >= 0.05f) {
+            const bool needRestore = deform_[index].meshDeformed;
+            deform_[index] = DeformState{};
+            if (needRestore && index < slotModels_.size() && slotModels_[index]) assign(index, *slotModels_[index]);
+        }
+        return;
+    }
+    deform_[index].overallDamage = dmg;
+    deform_[index].scorchIntensity = std::clamp(state.scorchIntensity, 0.0f, 1.0f);
+    deform_[index].seed = state.vehicleId != 0u ? state.vehicleId : static_cast<std::uint32_t>(index + 1u);
+    for (std::size_t k = 0; k < 5; ++k) {
+        deform_[index].sectionDamage[k] = (k < state.sectionCount && k < ipc::kMaxSectionScorchV1)
+                                              ? std::clamp(state.sectionDamage[k], 0.0f, 1.0f)
+                                              : dmg;
+    }
+    if (!deform_[index].meshDeformed || std::abs(dmg - deform_[index].appliedDeform) > 0.30f) {
+        applyPlasticMeshDeformation(index);
+    }
+}
+
 void VehicleVisuals::clearDestruction() {
     for (std::size_t i = 0; i < hullRetired_.size(); ++i) {
+        if (i < deform_.size()) {
+            const bool wasDeformed = deform_[i].meshDeformed;
+            deform_[i] = DeformState{};
+            if (wasDeformed && i < slotModels_.size() && slotModels_[i]) assign(i, *slotModels_[i]);
+        }
         if (hullRetired_[i] != 0) {
             hullRetired_[i] = 0;
             applySwitch(i);
@@ -1686,6 +2455,7 @@ void VehicleVisuals::setBayDoors(std::size_t index, const std::vector<std::pair<
 void VehicleVisuals::assign(std::size_t index, const Model& m) {
     Pose& pose = poses_[index];
     pose = Pose{};
+    if (index < deform_.size()) deform_[index] = DeformState{};
     slotModels_[index] = &m;
     resetCarriage(index); // another model: its stations bare, nothing on them
     vsg::ref_ptr<vsg::Node> normal = m.normal;
@@ -1826,9 +2596,13 @@ std::vector<VehicleVisuals::SectionVisual> VehicleVisuals::sectionVisualsOf(std:
                 if (!ch) continue;
                 if (isExhaustNode(*ch)) continue;
                 std::string cname;
-                if (ch->getValue("name", cname) &&
-                    (cname.rfind("fsim:cover:", 0) == 0 || cname.rfind("fsim:gear:", 0) == 0 || cname.rfind("fsim:station:", 0) == 0))
-                    continue;
+                if (ch->getValue("name", cname)) {
+                    if (cname.rfind("fsim:cover:", 0) == 0 || cname.rfind("fsim:station:", 0) == 0) continue;
+                    // Skip extended landing-gear struts (g0 > 0.5 in rest pose) while keeping flush closed gear doors (g0 < 0.5)
+                    // so detached fuselage sections do not show gaping rectangular belly holes.
+                    Joint gj;
+                    if (Joint::parse(cname, gj) && gj.kind == Joint::Gear && gj.g0 > 0.5) continue;
+                }
                 group->addChild(ch);
             }
             if (group->children.empty()) continue;
@@ -1945,7 +2719,8 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                     joint.opening = at == bayOpen_[i].end() ? 0.0 : at->second;
                 } else if (joint.kind == Joint::Section) {
                     // a section gone from it (or, for a piece, every section but its own): drawn at no size, and all
-                    // that is mounted on it with it
+                    // that is mounted on it with it. Plastic crumpling is applied continuously across section seams
+                    // in applyPlasticMeshDeformation so surviving attached sections stay watertight with zero cracks.
                     const auto& gone = sectionsGone_[i];
                     const bool hidden = !sectionOnly_[i].empty() ? joint.section != sectionOnly_[i]
                                                                  : std::find(gone.begin(), gone.end(), joint.section) != gone.end();
@@ -1954,7 +2729,17 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                         continue;
                     }
                 }
-                pose.transforms[j]->matrix = joint.matrix(states[i]);
+                vsg::dmat4 jm = joint.matrix(states[i]);
+                if (sectionOnly_[i].empty() && i < deform_.size() && deform_[i].overallDamage >= 0.08f) {
+                    const double d = deform_[i].overallDamage;
+                    const double sgn = ((j + deform_[i].seed) & 1u) ? 1.0 : -1.0;
+                    if (joint.kind == Joint::Surface || joint.kind == Joint::LeadingEdge) {
+                        jm = jm * vsg::rotate(sgn * 0.32 * d, 1.0, 0.0, 0.0);
+                    } else if (joint.kind == Joint::Propeller || joint.kind == Joint::Blades) {
+                        jm = jm * vsg::rotate(0.26 * d, 1.0, 0.0, 0.0) * vsg::scale(0.88, 0.88, 1.0 - 0.35 * d);
+                    }
+                }
+                pose.transforms[j]->matrix = jm;
                 continue;
             }
             // the exhaust sizes itself: its node stays as the model placed it
