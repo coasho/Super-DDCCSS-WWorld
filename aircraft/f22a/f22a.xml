@@ -2,7 +2,7 @@
 <fdm_config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="f22a" version="2.0" release="ALPHA" xsi:noNamespaceSchemaLocation="http://jsbsim.sourceforge.net/JSBSim.xsd">
     <!-- Written by hangar; shared geometry/card aerodynamic pipeline; integration metadata v2. --><fileheader>
         <author>hangar</author>
-        <filecreationdate>2026-12-01</filecreationdate>
+        <filecreationdate>2026-12-02</filecreationdate>
         <version>0.1.0</version>
         <description>Lockheed Martin F-22A Raptor (hangar build)</description>
         <note>Aerodynamics: vortex lattice with viscous section polars, full-envelope
@@ -81,9 +81,9 @@
         <pointmass name="station 2">
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
-                <x> 11.108000000000001 </x>
-                <y> -1.6950000000000001 </y>
-                <z> -0.65199999999999991 </z>
+                <x> 11.516 </x>
+                <y> -2.5499999999999998 </y>
+                <z> -1.0699999999999998 </z>
             </location>
         </pointmass>
         <pointmass name="station 3">
@@ -153,9 +153,9 @@
         <pointmass name="station 11">
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
-                <x> 11.108000000000001 </x>
-                <y> 1.6950000000000001 </y>
-                <z> -0.65199999999999991 </z>
+                <x> 11.516 </x>
+                <y> 2.5499999999999998 </y>
+                <z> -1.0699999999999998 </z>
             </location>
         </pointmass>
         <pointmass name="station 12">
@@ -2978,12 +2978,12 @@
               10.0   3.00000   3.00000   3.00000   3.00000   3.00000   3.00000   3.00000
               20.0   3.00000   3.00000   3.00000   3.00000   3.00000   3.00000   3.00000
               40.0   3.00000   3.00000   3.00000   3.00000   3.00000   3.00000   3.00000
-              80.0   0.41619   0.50430   0.74501   1.02877   0.06129   2.12107   0.76321
-             150.0   1.03339   1.03642   1.04006   1.03732   1.08168   2.38077   3.00000
-             300.0   0.75238   0.74436   0.71984   0.68461   0.82486   1.60138   2.53824
-             600.0   0.48352   0.47568   0.45317   0.42292   0.52090   1.00088   1.73386
-            1200.0   0.32338   0.31706   0.29957   0.27613   0.33637   0.66063   1.22200
-            2400.0   0.24139   0.23619   0.22121   0.20133   0.24205   0.48720   0.94653
+              80.0   0.40267   0.49129   0.73340   1.01894   0.04564   2.09698   0.70314
+             150.0   1.02608   1.02936   1.03370   1.03185   1.07314   2.36751   3.00000
+             300.0   0.74814   0.74024   0.71606   0.68126   0.81983   1.59345   2.52218
+             600.0   0.48029   0.47253   0.45020   0.42019   0.51699   0.99457   1.72313
+            1200.0   0.32031   0.31405   0.29670   0.27347   0.33260   0.65451   1.21245
+            2400.0   0.23824   0.23309   0.21827   0.19860   0.23818   0.48093   0.93695
               </tableData>
                     </table>
                 </function>

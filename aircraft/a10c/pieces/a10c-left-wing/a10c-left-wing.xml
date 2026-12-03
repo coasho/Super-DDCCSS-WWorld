@@ -45,7 +45,7 @@
         </pointmass>
         <pointmass name="station 4">
             <weight unit="LBS"> 0 </weight>
-            <location unit="IN"> <x> 322.55905511811022 </x> <y> -84.842519685039363 </y> <z> -23.622047244094489 </z> </location>
+            <location unit="IN"> <x> 322.55905511811022 </x> <y> -69.29133858267717 </y> <z> -25.590551181102363 </z> </location>
         </pointmass>
     </mass_balance>
     <ground_reactions>

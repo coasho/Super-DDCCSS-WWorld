@@ -2,7 +2,7 @@
 <fdm_config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="mig29a" version="2.0" release="ALPHA" xsi:noNamespaceSchemaLocation="http://jsbsim.sourceforge.net/JSBSim.xsd">
     <!-- Written by hangar; shared geometry/card aerodynamic pipeline; integration metadata v2. --><fileheader>
         <author>hangar</author>
-        <filecreationdate>2026-12-01</filecreationdate>
+        <filecreationdate>2026-12-02</filecreationdate>
         <version>0.1.0</version>
         <description>Mikoyan MiG-29A Fulcrum-A (hangar build)</description>
         <note>Aerodynamics: vortex lattice with viscous section polars, full-envelope
@@ -90,8 +90,8 @@
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
                 <x> 9.3209999999999997 </x>
-                <y> -1.4200000211461259 </y>
-                <z> -0.6319999999999999 </z>
+                <y> -1.6600000211461259 </y>
+                <z> -0.82999999999999985 </z>
             </location>
         </pointmass>
         <pointmass name="station 4">
@@ -106,8 +106,8 @@
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
                 <x> 9.3209999999999997 </x>
-                <y> 1.419999978853874 </y>
-                <z> -0.6319999999999999 </z>
+                <y> 1.659999978853874 </y>
+                <z> -0.82999999999999985 </z>
             </location>
         </pointmass>
         <pointmass name="station 6">

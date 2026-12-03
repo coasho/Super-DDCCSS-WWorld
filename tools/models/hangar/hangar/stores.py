@@ -304,7 +304,10 @@ def tank_spec(card):
         return _pod_spec(card, L, D)
     prof = SUBSONIC_TANK_PROFILE if card["id"] in SUBSONIC_TANKS else TANK_PROFILE
     s = {"length": L, "diameter": D, "cg": 0.5 * L, "profile": [(x * L, r) for x, r in prof],
-         "colour": (0.34, 0.36, 0.30) if card["id"] == "uh60-tank-230gal" else (0.62, 0.64, 0.65)}
+         "colour": (0.235, 0.259, 0.212) if card["id"] == "uh60-tank-230gal" else (0.62, 0.64, 0.65)}
+    if card["id"] == "uh60-tank-230gal":
+        s["gloss"] = 0.10
+        s["wear"] = 0.05
     if card["id"] in SUBSONIC_TANKS:
         s["shape_note"] = "subsonic rounded-nose crashworthy/high-capacity external tank profile (assumed from photographs)"
     if card.get("fins"):

@@ -2,7 +2,7 @@
 <fdm_config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="ea18g" version="2.0" release="ALPHA" xsi:noNamespaceSchemaLocation="http://jsbsim.sourceforge.net/JSBSim.xsd">
     <!-- Written by hangar; shared geometry/card aerodynamic pipeline; integration metadata v2. --><fileheader>
         <author>hangar</author>
-        <filecreationdate>2026-12-01</filecreationdate>
+        <filecreationdate>2026-12-02</filecreationdate>
         <version>0.1.0</version>
         <description>Boeing EA-18G Growler, three jamming pods (hangar build)</description>
         <note>Aerodynamics: vortex lattice with viscous section polars, full-envelope
@@ -89,17 +89,17 @@
         <pointmass name="station 4">
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
-                <x> 10.859999999999999 </x>
-                <y> -1.5670010027774195 </y>
-                <z> -0.63 </z>
+                <x> 11.029999999999999 </x>
+                <y> -2.1800010027774195 </y>
+                <z> -0.91999999999999993 </z>
             </location>
         </pointmass>
         <pointmass name="station 5">
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
                 <x> 11.050000000000001 </x>
-                <y> -0.90000100277741957 </y>
-                <z> -1 </z>
+                <y> -1.2800010027774196 </y>
+                <z> -1.48 </z>
             </location>
         </pointmass>
         <pointmass name="station 6">
@@ -107,23 +107,23 @@
             <location unit="M">
                 <x> 10.75 </x>
                 <y> -1.0027774195267889e-06 </y>
-                <z> -1.2 </z>
+                <z> -1.46 </z>
             </location>
         </pointmass>
         <pointmass name="station 7">
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
                 <x> 11.050000000000001 </x>
-                <y> 0.89999899722258048 </y>
-                <z> -1 </z>
+                <y> 1.2799989972225805 </y>
+                <z> -1.48 </z>
             </location>
         </pointmass>
         <pointmass name="station 8">
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
-                <x> 10.859999999999999 </x>
-                <y> 1.5669989972225804 </y>
-                <z> -0.63 </z>
+                <x> 11.029999999999999 </x>
+                <y> 2.1799989972225808 </y>
+                <z> -0.91999999999999993 </z>
             </location>
         </pointmass>
         <pointmass name="station 9">
@@ -2758,13 +2758,13 @@
                        0.150     0.400     0.700     0.900     1.100     1.400     2.000
               10.0   3.00000   3.00000   3.00000   3.00000   3.00000   3.00000   3.00000
               20.0   3.00000   3.00000   3.00000   3.00000   3.00000   3.00000   3.00000
-              40.0   3.00000   3.00000   3.00000   1.85294   3.00000   3.00000   3.00000
-              80.0   1.09668   1.17296   1.36036   1.50225   3.00000   1.53290  -0.00000
-             150.0   1.08608   1.08625   1.07817   1.04610   2.16645   1.83291   2.60241
-             300.0   0.63382   0.62485   0.59704   0.55474   1.16551   1.07436   1.98486
-             600.0   0.29850   0.29128   0.27046   0.24351   0.56886   0.47961   1.19452
-            1200.0   0.10671   0.10180   0.08843   0.07348   0.24742   0.13585   0.68583
-            2400.0   0.00655   0.00312  -0.00000   0.00000   0.08317  -0.00000   0.40519
+              40.0   3.00000   3.00000   3.00000   1.82248   3.00000   3.00000   3.00000
+              80.0   1.05649   1.13395   1.32422   1.47026   3.00000   1.45895  -0.00000
+             150.0   1.04985   1.05071   1.04466   1.01558   2.11129   1.76643   2.49346
+             300.0   0.59708   0.58881   0.56307   0.52383   1.10967   1.00693   1.87959
+             600.0   0.26122   0.25470   0.23598   0.21220   0.51236   0.41120   1.08800
+            1200.0   0.06937   0.06518   0.05395   0.04217   0.19090   0.06732   0.57822
+            2400.0   0.00000  -0.00000  -0.00000   0.00000   0.02661  -0.00000   0.29754
               </tableData>
                     </table>
                 </function>

@@ -9,7 +9,7 @@ engine 0 0.300 1 116.00 156.00 17.279 50.986 1280
 engine 1 0.300 1 116.00 156.00 17.279 50.986 1280
 # store stations: <number> <x> <y> <z> (a store's CG, body axes from the origin, m) <its bay: 0 none>
 station 1 -2.1010 -5.4240 0.4160 0
-station 2 -0.5420 -1.6950 0.3020 0
+station 2 -0.9500 -2.5500 0.7200 0
 station 3 2.5000 -1.3000 0.3000 1
 station 4 0.6000 -0.7500 0.4000 2
 station 5 -0.6000 -0.4500 0.4000 2
@@ -18,7 +18,7 @@ station 7 -0.6000 0.1500 0.4000 2
 station 8 0.6000 0.4500 0.4000 2
 station 9 -0.6000 0.7500 0.4000 2
 station 10 2.5000 1.3000 0.3000 3
-station 11 -0.5420 1.6950 0.3020 0
+station 11 -0.9500 2.5500 0.7200 0
 station 12 -2.1010 5.4240 0.4160 0
 # vulnerable components (MS-7g's presented areas, MS-7h's fires): <kind> <box | cylinder along x> <breakup section> <centre x y z> <half extents x y z> (body axes from the origin, m) <name>
 component engine cylinder tail -3.6448 -0.7000 -0.1000 1.5925 0.3900 0.3900 F119-PW-100 L
@@ -42,5 +42,5 @@ component control box tail -5.6254 1.6113 -0.3528 0.2380 0.0595 0.0595 right hta
 component control box tail -5.0742 -1.7349 -0.9335 0.1735 0.0434 0.0434 left fin rudder
 component control box tail -5.0742 1.7349 -0.9335 0.1735 0.0434 0.0434 right fin rudder
 # chaff and flare dispensers (MS-9a, MS-7h), placed from public sources (hangar/dispensers.py TYPES): <section> <place x y z> <direction x y z> (body axes from the origin, m) <name>
-dispenser tail -4.5980 -1.0938 0.3033 0.0000 -0.8660 0.5000 left aft fuselage sides
-dispenser tail -4.5980 1.0938 0.3033 0.0000 0.8660 0.5000 right aft fuselage sides
+dispenser tail -4.5980 -1.0940 0.3034 0.0000 -0.8660 0.5000 left aft fuselage sides
+dispenser tail -4.5980 1.0940 0.3034 0.0000 0.8660 0.5000 right aft fuselage sides

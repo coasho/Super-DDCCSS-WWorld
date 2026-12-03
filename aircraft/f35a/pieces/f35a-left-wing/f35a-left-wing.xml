@@ -39,6 +39,10 @@
             <weight unit="LBS"> 0 </weight>
             <location unit="IN"> <x> 389.96062992125985 </x> <y> -110.59024000062666 </y> <z> -23.622047244094489 </z> </location>
         </pointmass>
+        <pointmass name="station 3">
+            <weight unit="LBS"> 0 </weight>
+            <location unit="IN"> <x> 372.36220472440948 </x> <y> -77.952444725036116 </y> <z> -37.401574803149607 </z> </location>
+        </pointmass>
     </mass_balance>
     <ground_reactions>
         <contact type="STRUCTURE" name="end 1">

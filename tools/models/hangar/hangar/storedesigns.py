@@ -216,7 +216,9 @@ def design(name):
              "[paint]", 'scheme = "single"', 'colours = ["%s"]' % _hex(colour)]
     if band and band[0]:
         paint += ["bands = [", '  { x = [%s, %s], colour = "%s" },' % (_f(band[1][0]), _f(band[1][1]), _hex(band[0])), "]"]
-    paint += ["panel_lines = 0.0", "wear = 0.03", "gloss = 0.3"]
+    paint_wear = s.get("wear", 0.03) if card["class"] != "cargo" else 0.03
+    paint_gloss = s.get("gloss", 0.3) if card["class"] != "cargo" else 0.3
+    paint += ["panel_lines = 0.0", "wear = %s" % _f(paint_wear), "gloss = %s" % _f(paint_gloss)]
     # Source reconstruction must retain the same shared numerical contract as
     # every authored aircraft/store, rather than dropping it on regeneration.
     lines += ["", "# Shared source-derived fixed resolution; no equipment-specific timestep.",

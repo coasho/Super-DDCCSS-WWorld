@@ -1,7 +1,7 @@
 # 230 US gal ERFS external tank (UH-60)'s paint, by one rule for every tank (tools/hangar/hangar/storedesigns.py): one colour overall
 [paint]
 scheme = "single"
-colours = ["#575c4c"]
+colours = ["#3c4236"]
 panel_lines = 0.0
-wear = 0.03
-gloss = 0.3
+wear = 0.05
+gloss = 0.1

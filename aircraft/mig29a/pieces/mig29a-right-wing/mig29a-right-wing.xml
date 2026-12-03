@@ -33,7 +33,7 @@
         </pointmass>
         <pointmass name="station 5">
             <weight unit="LBS"> 0 </weight>
-            <location unit="IN"> <x> 366.96850393700788 </x> <y> 55.905510978498974 </y> <z> -24.881889763779522 </z> </location>
+            <location unit="IN"> <x> 366.96850393700788 </x> <y> 65.354329876136774 </y> <z> -32.677165354330704 </z> </location>
         </pointmass>
         <pointmass name="station 6">
             <weight unit="LBS"> 0 </weight>

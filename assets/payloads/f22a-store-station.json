@@ -37,9 +37,9 @@
       "number": 2,
       "name": "left inboard",
       "position_m": [
-        -0.542,
-        -1.695,
-        0.302
+        -0.95,
+        -2.55,
+        0.72
       ],
       "carriage": "rail+ejector",
       "launcher": "missile rail or ejector rack",
@@ -207,9 +207,9 @@
       "number": 11,
       "name": "right inboard",
       "position_m": [
-        -0.542,
-        1.695,
-        0.302
+        -0.95,
+        2.55,
+        0.72
       ],
       "carriage": "rail+ejector",
       "launcher": "missile rail or ejector rack",

@@ -497,6 +497,23 @@ PAINT = {"skin": ((0.60, 0.62, 0.65), 0.14, 0.54), "control": ((0.55, 0.57, 0.60
          "liner": ((0.26, 0.235, 0.21), 0.42, 0.56), "turbine": ((0.24, 0.19, 0.145), 0.72, 0.38)}
 
 
+def _srgb_to_linear(hex_colour):
+    c = hex_colour.lstrip("#")
+    return tuple((int(c[k:k + 2], 16) / 255.0) ** 2.2 for k in (0, 2, 4))
+
+
+def _paint_spec(aircraft):
+    d = getattr(aircraft, "dir", None)
+    if not d:
+        return {}
+    path = os.path.join(d, "paint.toml")
+    if not os.path.isfile(path):
+        return {}
+    import tomllib
+    with open(path, "rb") as f:
+        return tomllib.load(f).get("paint", {})
+
+
 def _paints(aircraft, B):
     """The paints by hangar's material index - the nozzle's only for an
     aircraft with a round nozzle (or an explicit fairing material), the liner
@@ -506,7 +523,13 @@ def _paints(aircraft, B):
     jets = any(e.type == "turbofan" for e in aircraft.engines)
     motor = getattr(aircraft, "motor", None) is not None  # a missile's nozzle: the liner, no turbine
     fairing_mats = {str(f.get("material", "")) for f in (getattr(aircraft, "spec", None) or {}).get("fairing", [])}
-    out = {i: B.material(n, *PAINT[n]) for i, n in enumerate(sh.MATERIALS)
+    pspec = _paint_spec(aircraft)
+    overrides = {}
+    if "metal_colour" in pspec:
+        overrides["metal"] = (_srgb_to_linear(pspec["metal_colour"]), 0.45, 0.50)
+    if "strut_colour" in pspec:
+        overrides["strut"] = (_srgb_to_linear(pspec["strut_colour"]), 0.10, 0.68)
+    out = {i: B.material(n, *overrides.get(n, PAINT[n])) for i, n in enumerate(sh.MATERIALS)
            if (n in fairing_mats) or ((rounds or n != "nozzle") and (jets or n not in ("liner", "turbine") or (motor and n == "liner")))}
     for i, c in enumerate(getattr(aircraft, "part_colours", [])):  # [[part]] colour: plastic, painted flat
         rgb = tuple(int(c.lstrip("#")[k:k + 2], 16) / 255.0 for k in (0, 2, 4))
@@ -734,16 +757,15 @@ def _carriage_parts(aircraft, B, top, origin, report, positions, triangles):
     report["carriage"] = [n for n, _ in pieces]
     if not pieces:
         return
-    rgb = (0.62, 0.65, 0.68)
-    paint = os.path.join(aircraft.dir, "paint.toml")
-    if os.path.isfile(paint):
-        import tomllib
-        with open(paint, "rb") as f:
-            colours = tomllib.load(f).get("paint", {}).get("colours", [])
-        if colours:
-            c = colours[0].lstrip("#")
-            rgb = tuple(int(c[k:k + 2], 16) / 255.0 for k in (0, 2, 4))
-    mat = B.material("carriage", rgb, 0.22, 0.48)
+    rgb = (0.35, 0.38, 0.42)
+    rough = 0.62
+    pspec = _paint_spec(aircraft)
+    colours = pspec.get("colours", [])
+    if colours:
+        rgb = _srgb_to_linear(colours[0])
+    if "gloss" in pspec:
+        rough = float(np.clip(0.86 - 0.50 * float(pspec["gloss"]), 0.44, 0.86))
+    mat = B.material("carriage", rgb, 0.12, rough)
     for number, parts in pieces:
         # on a node of its own placed at its launcher's middle (a transform the viewer turns into a joint; hidden, it
         # shrinks to there)

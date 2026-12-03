@@ -2,7 +2,7 @@
 <fdm_config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="f15c" version="2.0" release="ALPHA" xsi:noNamespaceSchemaLocation="http://jsbsim.sourceforge.net/JSBSim.xsd">
     <!-- Written by hangar; shared geometry/card aerodynamic pipeline; integration metadata v2. --><fileheader>
         <author>hangar</author>
-        <filecreationdate>2026-12-01</filecreationdate>
+        <filecreationdate>2026-12-02</filecreationdate>
         <version>0.1.0</version>
         <description>McDonnell Douglas F-15C Eagle (hangar build)</description>
         <note>Aerodynamics: vortex lattice with viscous section polars, full-envelope
@@ -98,16 +98,16 @@
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
                 <x> 9.4000000000000004 </x>
-                <y> -1.1000000000000001 </y>
-                <z> -1.0499999999999998 </z>
+                <y> -1.4199999999999999 </y>
+                <z> -1.29 </z>
             </location>
         </pointmass>
         <pointmass name="station 5">
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
                 <x> 12.6 </x>
-                <y> -1.1000000000000001 </y>
-                <z> -1.0499999999999998 </z>
+                <y> -1.4199999999999999 </y>
+                <z> -1.3500000000000001 </z>
             </location>
         </pointmass>
         <pointmass name="station 6">
@@ -115,23 +115,23 @@
             <location unit="M">
                 <x> 11 </x>
                 <y> 0 </y>
-                <z> -1.3500000000000001 </z>
+                <z> -1.73 </z>
             </location>
         </pointmass>
         <pointmass name="station 7">
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
                 <x> 12.6 </x>
-                <y> 1.1000000000000001 </y>
-                <z> -1.0499999999999998 </z>
+                <y> 1.4199999999999999 </y>
+                <z> -1.3500000000000001 </z>
             </location>
         </pointmass>
         <pointmass name="station 8">
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
                 <x> 9.4000000000000004 </x>
-                <y> 1.1000000000000001 </y>
-                <z> -1.0499999999999998 </z>
+                <y> 1.4199999999999999 </y>
+                <z> -1.29 </z>
             </location>
         </pointmass>
         <pointmass name="station 9">

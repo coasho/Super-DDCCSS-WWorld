@@ -14,7 +14,7 @@
     "boundary": "delivered_original_neutral_polygonal_exterior",
     "structural_nodes": 1,
     "triangles": 149936,
-    "vertices": 80210,
+    "vertices": 80020,
     "volume_m3": 22.749531933157193
   },
   "cells": [
@@ -1958,12 +1958,12 @@
     {
       "path": "jsbsim.py",
       "role": "native_engine_order",
-      "sha256": "b8734ecc6d996128335b4bfd2db564fdeb49749a351a397e9bd057aff6492dac"
+      "sha256": "778cabb2daeae390c5fee467cf4cd15dc375ea81237d106bc69d04fe7307d7ad"
     },
     {
       "path": "__init__.py",
       "role": "normal_model_stage",
-      "sha256": "baefc52e50add096874b695b505ea1afe86f0a1a89142f18e713b5c4602ed218"
+      "sha256": "1a80c33ed181ea3177d1e487a252028d8b8155a79bb80d782f3d2739d2be2033"
     },
     {
       "path": "canonical-design-spec",
@@ -1983,7 +1983,7 @@
     {
       "path": "uh1h.glb",
       "role": "glb",
-      "sha256": "a4c5f5c8dda601372832d702b01a5d13c1bb64773494ce5fe1b1fa4a5181c4d5"
+      "sha256": "1a331444d0664577b3cf4a889652ae5b8d4ee3cbb9969c30ab0d5b1ac0a45298"
     },
     {
       "path": "vulnerability.py",

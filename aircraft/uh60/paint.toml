@@ -5,14 +5,37 @@
 [paint]
 scheme = "single"
 colours = ["#3c4236"]
+metal_colour = "#34383a"
+strut_colour = "#3c4236"
 windows = "#1c2227"
-windows_x = [4.97, 5.57]           # the windscreen, seen from the side
+windows_from_boxes_only = true
+windows_x = [4.97, 5.57]           # kept for reference; boxes below govern each face cleanly
 windows_z = [5.98, 6.72]
-windscreen_x = [4.97, 5.57]        # ... from above
+windscreen_x = [4.97, 5.57]
 windscreen_y = 0.80
-window_boxes = [[5.28, 6.10, 5.86, 6.54], [6.74, 7.03, 5.90, 6.54], [7.37, 7.90, 5.98, 6.54], [7.97, 8.59, 5.90, 6.54],
-                [8.76, 9.42, 5.90, 6.54], [4.31, 5.09, 5.26, 5.98]]
-front_boxes = [[0.04, 0.80, 5.99, 6.72], [0.70, 1.00, 5.27, 5.95], [0.74, 1.17, 6.91, 7.40]]
+window_boxes = [
+  [5.42, 6.10, 5.86, 6.44],        # cockpit door window
+  [6.74, 7.03, 5.90, 6.50],        # gunner window
+  [7.37, 7.90, 5.98, 6.50],        # cabin sliding door forward window
+  [7.97, 8.59, 5.90, 6.50],        # cabin sliding door aft window
+  [8.76, 9.42, 5.90, 6.50],        # aft cabin window
+  [4.42, 5.08, 5.32, 5.82],        # lower chin bubble window (cleanly on nose cheek)
+]
+front_boxes = [
+  [0.04, 0.80, 6.14, 6.68],        # twin pilot/copilot windscreens with center pillar
+  [0.78, 1.10, 6.94, 7.28],        # T700 engine nacelle inlets
+]
+# Route each curved nose/cabin window plus border margin onto one continuous UV chart so
+# no region seam cuts across glass, and keep roof fairing / aft tail pylon out of FRONT.
+region_overrides = [
+  { box = [4.55, 5.64, 0.00, 0.85, 6.04, 6.74], nx_max = -0.05, region = "front" },
+  { box = [5.38, 6.30, 0.00, 1.00, 6.71, 7.15], nx_max = -0.10, region = "top" },
+  { box = [5.25, 9.55, 0.85, 1.35, 5.76, 6.60], ny_min = 0.15, region = "side" },
+  { box = [4.32, 5.18, 0.62, 1.30, 5.24, 5.90], ny_min = 0.22, region = "side" },
+  { box = [7.84, 8.20, 0.68, 1.28, 6.84, 7.40], nx_max = -0.15, region = "front" },
+  { box = [8.25, 11.60, 0.70, 1.28, 6.85, 7.42], nx_max = -0.35, region = "side" },
+  { box = [5.70, 19.60, 0.00, 0.72, 5.80, 6.88], nx_max = -0.35, region = "side" },
+]
 panel_lines = 0.08
 wear = 0.05
 gloss = 0.12

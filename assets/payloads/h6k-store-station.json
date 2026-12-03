@@ -60,8 +60,8 @@
       "name": "left inboard",
       "position_m": [
         1.38,
-        -4.5,
-        1.09
+        -3.78,
+        1.25
       ],
       "carriage": "ejector",
       "launcher": "pylon ejector rack",
@@ -81,8 +81,8 @@
       "name": "right inboard",
       "position_m": [
         1.38,
-        4.5,
-        1.09
+        3.78,
+        1.25
       ],
       "carriage": "ejector",
       "launcher": "pylon ejector rack",

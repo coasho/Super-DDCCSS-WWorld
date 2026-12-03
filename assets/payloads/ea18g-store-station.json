@@ -55,9 +55,9 @@
       "number": 4,
       "name": "left inboard",
       "position_m": [
-        -0.11,
-        -1.567,
-        0.43
+        -0.28,
+        -2.18,
+        0.72
       ],
       "carriage": "ejector",
       "launcher": "ejector rack",
@@ -75,8 +75,8 @@
       "name": "left fuselage",
       "position_m": [
         -0.3,
-        -0.9,
-        0.8
+        -1.28,
+        1.28
       ],
       "carriage": "ejector",
       "launcher": "conformal launcher",
@@ -95,7 +95,7 @@
       "position_m": [
         0.0,
         0.0,
-        1.0
+        1.26
       ],
       "carriage": "ejector",
       "launcher": "ejector rack",
@@ -114,8 +114,8 @@
       "name": "right fuselage",
       "position_m": [
         -0.3,
-        0.9,
-        0.8
+        1.28,
+        1.28
       ],
       "carriage": "ejector",
       "launcher": "conformal launcher",
@@ -132,9 +132,9 @@
       "number": 8,
       "name": "right inboard",
       "position_m": [
-        -0.11,
-        1.567,
-        0.43
+        -0.28,
+        2.18,
+        0.72
       ],
       "carriage": "ejector",
       "launcher": "ejector rack",

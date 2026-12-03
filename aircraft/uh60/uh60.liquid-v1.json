@@ -14,7 +14,7 @@
     "boundary": "delivered_original_neutral_polygonal_exterior",
     "structural_nodes": 1,
     "triangles": 149948,
-    "vertices": 84006,
+    "vertices": 83981,
     "volume_m3": 37.465940663764414
   },
   "cells": [
@@ -1387,7 +1387,7 @@
     {
       "path": "uh60.glb",
       "role": "glb",
-      "sha256": "37da922d12d5b943121648af446e4f67838b3cbe3936693b308ee5bcacb4726c"
+      "sha256": "6e053bbb942292ec10f70d4486cc80c8fdbddab7e45197bc4c7c7d7655685434"
     },
     {
       "path": "vulnerability.py",

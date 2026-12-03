@@ -10,8 +10,8 @@ engine 1 2.240 0 117.68 0.00 13.879 56.651
 # store stations: <number> <x> <y> <z> (a store's CG, body axes from the origin, m) <its bay: 0 none>
 station 1 -2.0520 -9.5000 1.2500 0
 station 2 -0.4120 -7.0000 1.1500 0
-station 3 1.3800 -4.5000 1.0900 0
-station 4 1.3800 4.5000 1.0900 0
+station 3 1.3800 -3.7800 1.2500 0
+station 4 1.3800 3.7800 1.2500 0
 station 5 -0.4120 7.0000 1.1500 0
 station 6 -2.0520 9.5000 1.2500 0
 # vulnerable components (MS-7g's presented areas, MS-7h's fires): <kind> <box | cylinder along x> <breakup section> <centre x y z> <half extents x y z> (body axes from the origin, m) <name>

@@ -97,8 +97,8 @@
       "name": "left fuselage, forward",
       "position_m": [
         1.6,
-        -0.9,
-        0.7
+        -0.88,
+        1.05
       ],
       "carriage": "ejector",
       "launcher": "semi-recessed ejector",
@@ -116,8 +116,8 @@
       "name": "left fuselage, aft",
       "position_m": [
         -1.6,
-        -0.9,
-        0.7
+        -0.88,
+        0.99
       ],
       "carriage": "ejector",
       "launcher": "semi-recessed ejector",
@@ -136,7 +136,7 @@
       "position_m": [
         0.0,
         0.0,
-        1.0
+        1.26
       ],
       "carriage": "ejector",
       "launcher": "ejector rack",
@@ -155,8 +155,8 @@
       "name": "right fuselage, aft",
       "position_m": [
         -1.6,
-        0.9,
-        0.7
+        0.88,
+        0.99
       ],
       "carriage": "ejector",
       "launcher": "semi-recessed ejector",
@@ -174,8 +174,8 @@
       "name": "right fuselage, forward",
       "position_m": [
         1.6,
-        0.9,
-        0.7
+        0.88,
+        1.05
       ],
       "carriage": "ejector",
       "launcher": "semi-recessed ejector",

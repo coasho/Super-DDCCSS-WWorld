@@ -127,7 +127,7 @@ class Livery:
         self.L, self.S, self.H = L, S, H
 
     # -- where a point of the skin is in the atlas ---------------------------------------------
-    def regions(self, normals):
+    def regions(self, normals, centroids=None):
         """Which way each face (its normal, design frame) looks: TOP, BOTTOM, SIDE or FRONT."""
         a = np.abs(normals)
         r = np.full(len(normals), SIDE)
@@ -143,6 +143,22 @@ class Livery:
         if self.spec.get("front", "both") == "forward":
             ahead &= normals[:, 0] < 0.0  # the design frame's x is aft
         r[ahead] = FRONT
+        overrides = self.spec.get("region_overrides", [])
+        if centroids is not None and overrides:
+            reg_map = {"top": TOP, "bottom": BOTTOM, "side": SIDE, "front": FRONT}
+            cx, cy, cz = centroids[:, 0], centroids[:, 1], centroids[:, 2]
+            for ov in overrides:
+                box = ov["box"]
+                x0, x1, y0, y1, z0, z1 = (float(v) for v in box)
+                yy = np.abs(cy) if ov.get("mirror_y", True) else cy
+                m = (cx >= x0) & (cx <= x1) & (yy >= y0) & (yy <= y1) & (cz >= z0) & (cz <= z1)
+                if "nx_max" in ov:
+                    m &= normals[:, 0] <= float(ov["nx_max"])
+                if "ny_min" in ov:
+                    m &= np.abs(normals[:, 1]) >= float(ov["ny_min"])
+                if "nz_min" in ov:
+                    m &= normals[:, 2] >= float(ov["nz_min"])
+                r[m] = reg_map[str(ov["region"]).lower()]
         return r
 
     def uv(self, p, region):
@@ -169,7 +185,8 @@ class Livery:
             e1, e2 = v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]]
             face_normals = np.cross(e1, e2)
             face_normals /= np.maximum(np.linalg.norm(face_normals, axis=1), 1e-12)[:, None]
-        reg = self.regions(face_normals)
+        centroids = v[t].mean(axis=1)
+        reg = self.regions(face_normals, centroids=centroids)
         key = (t.astype(np.int64) * 4 + reg[:, None]).ravel()
         uniq, inv = np.unique(key, return_inverse=True)
         vi, ri = uniq // 4, uniq % 4
@@ -397,8 +414,12 @@ class Livery:
             base_rough = float(np.clip(base_rough * 0.78, 0.36, 0.56))
             base_metal = 0.28
         elif is_ordnance:
-            base_rough = 0.36
-            base_metal = 0.12
+            if self.gloss < 0.25:
+                base_rough = float(np.clip(1.0 - 0.62 * self.gloss, 0.36, 0.88))
+                base_metal = 0.08
+            else:
+                base_rough = 0.36
+                base_metal = 0.12
         else:
             base_metal = 0.14 if self.gloss >= 0.45 else 0.10
 
@@ -525,6 +546,10 @@ class Livery:
             # -- Subtle hairline panel joints, RAM edge bands, and structural root AO -----------
             if is_ordnance and reg != FRONT:
                 groove, raceway, metal_band = self._ordnance_details(reg, X, Y, Z, px_m)
+                if getattr(self.aircraft, "category", "") == "store" and self.gloss < 0.25:
+                    # Matte tactical external fuel tanks have no missile nozzle collar or umbilical raceway
+                    raceway = np.zeros_like(raceway)
+                    metal_band = np.zeros_like(metal_band)
                 no_rad = 1.0 - radome_mask
                 cell *= (1.0 - 0.07 * groove * no_rad)[:, :, None]
                 c_ao *= (1.0 - 0.12 * groove * no_rad)
@@ -599,14 +624,18 @@ class Livery:
                     win_mask = np.maximum(win_mask, inner)
                     frame_mask = np.maximum(frame_mask, np.clip(outer - inner, 0.0, 1.0))
 
+                boxes_only = bool(spec.get("windows_from_boxes_only", False))
                 if reg == SIDE:
-                    add_window(X, Z, win_x[0], win_x[1], win_z[0], win_z[1], corner=0.05)
+                    if not boxes_only:
+                        add_window(X, Z, win_x[0], win_x[1], win_z[0], win_z[1], corner=0.05)
                     for x0, x1, z0, z1 in spec.get("window_boxes", []):
                         add_window(X, Z, x0, x1, z0, z1, corner=0.05)
                 elif reg == TOP:
-                    add_window(X, Y, screen_x[0], screen_x[1], -screen_y, screen_y, corner=0.04)
+                    if not boxes_only:
+                        add_window(X, Y, screen_x[0], screen_x[1], -screen_y, screen_y, corner=0.04)
                 elif reg == FRONT:
-                    add_window(Y, Z, -screen_y, screen_y, win_z[0], win_z[1], corner=0.05)
+                    if not boxes_only:
+                        add_window(Y, Z, -screen_y, screen_y, win_z[0], win_z[1], corner=0.05)
                     for box in spec.get("front_boxes", []):
                         y0, y1, z0, z1 = box if len(box) == 4 else (0.0, *box)
                         add_window(np.abs(Y), Z, y0, y1, z0, z1, corner=0.04)

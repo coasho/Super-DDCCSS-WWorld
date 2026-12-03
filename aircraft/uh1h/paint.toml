@@ -4,14 +4,30 @@
 [paint]
 scheme = "single"
 colours = ["#515638"]
+metal_colour = "#363a3c"
+strut_colour = "#4c5136"
 windows = "#1c2227"
-windows_x = [0.09, 0.96]           # the windscreen, seen from the side
+windows_from_boxes_only = true
+windows_x = [0.09, 0.96]           # kept for reference; boxes below govern each face cleanly
 windows_z = [1.32, 2.01]
-windscreen_x = [0.09, 0.96]        # ... from above
+windscreen_x = [0.09, 0.96]
 windscreen_y = 0.85
-window_boxes = [[1.03, 1.94, 1.46, 2.00], [1.03, 1.62, 1.17, 1.40], [-0.22, 0.44, 0.52, 1.12], [2.47, 2.95, 0.99, 1.54],
-                [3.17, 3.67, 0.99, 1.54]]
-front_boxes = [[0.85, 1.32, 2.01], [0.62, 0.55, 1.10]]
+window_boxes = [
+  [1.06, 1.94, 1.44, 1.84],        # cockpit door upper window
+  [1.03, 1.62, 1.17, 1.40],        # cockpit door lower pane
+  [2.47, 2.95, 0.99, 1.54],        # cabin sliding door forward window
+  [3.17, 3.67, 0.99, 1.54],        # cabin sliding door aft window
+]
+front_boxes = [
+  [0.04, 0.82, 1.32, 1.94],        # twin Huey windscreens with center post
+  [0.05, 0.60, 0.56, 1.08],        # twin lower chin panes
+]
+region_overrides = [
+  { box = [-0.08, 1.02, 0.00, 0.86, 1.24, 2.02], nx_max = -0.15, region = "front" },
+  { box = [-0.36, 0.45, 0.00, 0.70, 0.48, 1.16], nx_max = -0.15, region = "front" },
+  { box = [1.02, 3.80, 0.80, 1.40, 0.90, 1.92], ny_min = 0.20, region = "side" },
+  { box = [1.05, 13.00, 0.00, 1.40, 0.00, 3.50], nx_max = -0.35, region = "side" },
+]
 panel_lines = 0.08
 wear = 0.06
 gloss = 0.12

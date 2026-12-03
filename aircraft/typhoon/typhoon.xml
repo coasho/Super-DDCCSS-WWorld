@@ -2,7 +2,7 @@
 <fdm_config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="typhoon" version="2.0" release="ALPHA" xsi:noNamespaceSchemaLocation="http://jsbsim.sourceforge.net/JSBSim.xsd">
     <!-- Written by hangar; shared geometry/card aerodynamic pipeline; integration metadata v2. --><fileheader>
         <author>hangar</author>
-        <filecreationdate>2026-11-01</filecreationdate>
+        <filecreationdate>2026-12-02</filecreationdate>
         <version>0.1.0</version>
         <description>Eurofighter Typhoon (hangar build)</description>
         <note>Aerodynamics: vortex lattice with viscous section polars, full-envelope
@@ -105,16 +105,16 @@
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
                 <x> 7.245000000000001 </x>
-                <y> -0.89999847899030805 </y>
-                <z> -0.39999999999999991 </z>
+                <y> -0.87999847899030803 </y>
+                <z> -0.75 </z>
             </location>
         </pointmass>
         <pointmass name="station 6">
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
                 <x> 10.445 </x>
-                <y> -0.89999847899030805 </y>
-                <z> -0.39999999999999991 </z>
+                <y> -0.87999847899030803 </y>
+                <z> -0.68999999999999995 </z>
             </location>
         </pointmass>
         <pointmass name="station 7">
@@ -122,23 +122,23 @@
             <location unit="M">
                 <x> 8.8450000000000006 </x>
                 <y> 1.5210096919573021e-06 </y>
-                <z> -0.69999999999999996 </z>
+                <z> -0.95999999999999996 </z>
             </location>
         </pointmass>
         <pointmass name="station 8">
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
                 <x> 10.445 </x>
-                <y> 0.900001521009692 </y>
-                <z> -0.39999999999999991 </z>
+                <y> 0.88000152100969198 </y>
+                <z> -0.68999999999999995 </z>
             </location>
         </pointmass>
         <pointmass name="station 9">
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
                 <x> 7.245000000000001 </x>
-                <y> 0.900001521009692 </y>
-                <z> -0.39999999999999991 </z>
+                <y> 0.88000152100969198 </y>
+                <z> -0.75 </z>
             </location>
         </pointmass>
         <pointmass name="station 10">

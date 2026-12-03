@@ -43,7 +43,7 @@ def _rgb(c, default):
         return default
     if isinstance(c, str):
         c = c.lstrip("#")
-        return tuple(int(c[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+        return tuple((int(c[i:i + 2], 16) / 255.0) ** 2.2 for i in (0, 2, 4))
     return tuple(float(x) for x in c)
 
 
@@ -189,12 +189,15 @@ def rotor_mesh(rot):
         V0 = V0 * [-1.0, 1.0, 1.0]
         T0 = T0[:, ::-1]
     F = _frame(rot)
+    t = F[:, 2]
+    crossbeam_stagger = 0.036 if (rot["look"].get("hub") == "crossbeam" and rot["blades"] == 4) else 0.0
     Vs, Ts, tip = [], [], []
     n = 0
     for k in range(rot["blades"]):
         a = 2.0 * math.pi * k / rot["blades"]
         Rz = np.array([[math.cos(a), -math.sin(a), 0.0], [math.sin(a), math.cos(a), 0.0], [0.0, 0.0, 1.0]])
-        Vs.append(rot["hub"] + (V0 @ Rz.T) @ F.T)
+        axial = t * (crossbeam_stagger * (1.0 if (k % 2) else -1.0)) if crossbeam_stagger else 0.0
+        Vs.append(rot["hub"] + axial + (V0 @ Rz.T) @ F.T)
         Ts.append(T0 + n)
         tip.append(tips)
         n += len(V0)
@@ -240,11 +243,14 @@ def hub_scene(rot):
                           "r": 0.35 * size})
     else:
         grip = look.get("grip_radius", 0.09 * rot["chord"])
+        crossbeam_stagger = 0.036 if (style == "crossbeam" and rot["blades"] == 4) else 0.0
         for k in range(rot["blades"]):
-            nodes.append({"prim": "capsule", "material": sh.METAL, "a": hub.tolist(), "b": (hub + along(k, root * 1.03)).tolist(),
+            h_k = hub + (t * (crossbeam_stagger * (1.0 if (k % 2) else -1.0)) if crossbeam_stagger else 0.0)
+            nodes.append({"prim": "capsule", "material": sh.METAL, "a": h_k.tolist(), "b": (h_k + along(k, root * 1.03)).tolist(),
                           "r": grip})
-        nodes.append({"prim": "cylinder", "material": sh.METAL, "a": (hub - t * 0.7 * size).tolist(),
-                      "b": (hub + t * 0.7 * size).tolist(), "r": size, "round": 0.2 * size})
+        half_hub = max(0.7 * size, crossbeam_stagger + 1.3 * grip)
+        nodes.append({"prim": "cylinder", "material": sh.METAL, "a": (hub - t * half_hub).tolist(),
+                      "b": (hub + t * half_hub).tolist(), "r": size, "round": 0.2 * size})
         if "bar" in look:  # a stabilizer bar across the blades, weights at its tips (Bell's)
             b = look["bar"]
             half, below = 0.5 * b["span_m"], b.get("below_m", 0.25)
@@ -289,9 +295,9 @@ def _rotor_node(B, rot, origin, mats):
     hub_parts = [(local(hub["positions"]), hub["triangles"][hub["materials"] == k], mats[int(k)],
                   m3._to_gltf(hub["normals"], np.zeros(3)) @ Rm) for k in np.unique(hub["materials"])]
     V, T, tips = rotor_mesh(rot)
-    colour = _rgb(look.get("colour"), (0.12, 0.12, 0.13))
-    blade_m = B.material(rot["label"] + " blades", colour, 0.25, 0.55)
-    tip_m = B.material(rot["label"] + " tips", _rgb(look.get("tip_colour"), colour), 0.25, 0.55)
+    colour = _rgb(look.get("colour"), (0.04, 0.04, 0.042))
+    blade_m = B.material(rot["label"] + " blades", colour, 0.08, 0.64)
+    tip_m = B.material(rot["label"] + " tips", _rgb(look.get("tip_colour"), colour), 0.08, 0.58)
     blades = B.mesh(rot["label"] + " blades", [(local(V), T[~tips], blade_m), (local(V), T[tips], tip_m)])
     DV, DT = disc_mesh(rot)
     disc_m = B.material(rot["label"] + " disc", _rgb(look.get("disc_colour"), (0.16, 0.16, 0.17)), 0.0, 0.9,

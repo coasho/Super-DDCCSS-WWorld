@@ -2,7 +2,7 @@
 <fdm_config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="a10c" version="2.0" release="ALPHA" xsi:noNamespaceSchemaLocation="http://jsbsim.sourceforge.net/JSBSim.xsd">
     <!-- Written by hangar; shared geometry/card aerodynamic pipeline; integration metadata v2. --><fileheader>
         <author>hangar</author>
-        <filecreationdate>2026-12-01</filecreationdate>
+        <filecreationdate>2026-12-02</filecreationdate>
         <version>0.1.0</version>
         <description>Fairchild Republic A-10C Thunderbolt II (hangar build)</description>
         <note>Aerodynamics: vortex lattice with viscous section polars, full-envelope
@@ -98,8 +98,8 @@
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
                 <x> 8.1929999999999996 </x>
-                <y> -2.1549999999999998 </y>
-                <z> -0.59999999999999998 </z>
+                <y> -1.76 </y>
+                <z> -0.65000000000000002 </z>
             </location>
         </pointmass>
         <pointmass name="station 5">
@@ -115,7 +115,7 @@
             <location unit="M">
                 <x> 8.0899999999999999 </x>
                 <y> 0 </y>
-                <z> -0.75 </z>
+                <z> -1.0700000000000001 </z>
             </location>
         </pointmass>
         <pointmass name="station 7">
@@ -130,8 +130,8 @@
             <weight unit="KG"> 0.00 </weight>
             <location unit="M">
                 <x> 8.1929999999999996 </x>
-                <y> 2.1549999999999998 </y>
-                <z> -0.59999999999999998 </z>
+                <y> 1.76 </y>
+                <z> -0.65000000000000002 </z>
             </location>
         </pointmass>
         <pointmass name="station 9">

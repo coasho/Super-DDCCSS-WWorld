@@ -78,8 +78,8 @@
       "name": "left inboard",
       "position_m": [
         -0.103,
-        -2.155,
-        0.85
+        -1.76,
+        0.9
       ],
       "carriage": "ejector",
       "launcher": "ejector rack",
@@ -119,7 +119,7 @@
       "position_m": [
         0.0,
         0.0,
-        1.0
+        1.32
       ],
       "carriage": "ejector",
       "launcher": "ejector rack",
@@ -158,8 +158,8 @@
       "name": "right inboard",
       "position_m": [
         -0.103,
-        2.155,
-        0.85
+        1.76,
+        0.9
       ],
       "carriage": "ejector",
       "launcher": "ejector rack",

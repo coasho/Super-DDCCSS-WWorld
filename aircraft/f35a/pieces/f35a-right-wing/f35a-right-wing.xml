@@ -31,6 +31,10 @@
             <weight unit="LBS"> 0 </weight>
             <location unit="IN"> <x> 394.02322834645673 </x> <y> 124.01566551118437 </y> <z> 0 </z> </location>
         </pointmass>
+        <pointmass name="station 9">
+            <weight unit="LBS"> 0 </weight>
+            <location unit="IN"> <x> 372.36220472440948 </x> <y> 77.953067085987513 </y> <z> -37.401574803149607 </z> </location>
+        </pointmass>
         <pointmass name="station 10">
             <weight unit="LBS"> 0 </weight>
             <location unit="IN"> <x> 389.96062992125985 </x> <y> 110.59086236157808 </y> <z> -23.622047244094489 </z> </location>
