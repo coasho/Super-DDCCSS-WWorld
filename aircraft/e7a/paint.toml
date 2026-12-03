@@ -6,10 +6,19 @@ colours = ["#8a9296"]
 radome = "#6f777b"
 radome_x = 1.7
 windows = "#1b2127"
-windows_x = [2.35, 3.35]
-windows_z = [0.55, 1.25]
-windscreen_x = [1.65, 2.40]
-windscreen_y = 0.95
+windows_from_boxes_only = true
+windows_x = [2.58, 3.65]
+windows_z = [0.52, 0.94]
+windscreen_x = [1.80, 2.55]
+windscreen_y = 0.72
+window_boxes = [[2.58, 3.65, 0.52, 0.94]]
+front_boxes = [[0.04, 0.72, 0.52, 0.94]]
+region_overrides = [
+  { box = [1.50, 2.85, 0.00, 0.78, 0.40, 1.06], nx_max = -0.10, region = "front" },
+  { box = [2.46, 3.80, 0.79, 1.50, 0.40, 1.06], ny_min = 0.15, region = "side" },
+  { box = [3.90, 34.00, 0.00, 1.00, 0.30, 1.20], nx_max = -0.20, region = "side" },
+]
 panel_lines = 0.07
 wear = 0.05
 gloss = 0.3
+front = "forward"

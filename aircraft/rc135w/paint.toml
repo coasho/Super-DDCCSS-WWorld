@@ -8,10 +8,19 @@ boundary = 1.95
 radome = "#1d2023"
 radome_x = 1.35
 windows = "#1b2127"
-windows_x = [2.45, 4.40]
-windows_z = [1.98, 2.36]
-windscreen_x = [2.20, 2.75]
-windscreen_y = 0.95
+windows_from_boxes_only = true
+windows_x = [2.62, 4.25]
+windows_z = [1.96, 2.34]
+windscreen_x = [1.75, 2.55]
+windscreen_y = 0.76
+window_boxes = [[2.62, 4.25, 1.96, 2.34]]
+front_boxes = [[0.04, 0.76, 1.96, 2.34]]
+region_overrides = [
+  { box = [1.45, 2.80, 0.00, 0.82, 1.84, 2.46], nx_max = -0.10, region = "front" },
+  { box = [2.50, 4.45, 0.83, 1.70, 1.84, 2.46], ny_min = 0.15, region = "side" },
+  { box = [4.50, 43.00, 0.00, 1.05, 1.75, 2.60], nx_max = -0.20, region = "side" },
+]
 panel_lines = 0.06
 wear = 0.04
 gloss = 0.35
+front = "forward"

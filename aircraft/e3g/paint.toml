@@ -3,10 +3,19 @@
 scheme = "single"
 colours = ["#b9bfc3"]
 windows = "#1b2127"
-windows_x = [3.50, 5.30]
-windows_z = [0.50, 0.98]
-windscreen_x = [3.30, 3.90]
-windscreen_y = 1.10
+windows_from_boxes_only = true
+windows_x = [2.92, 4.65]
+windows_z = [0.56, 0.96]
+windscreen_x = [1.85, 2.88]
+windscreen_y = 0.98
+window_boxes = [[2.92, 4.65, 0.56, 0.96]]
+front_boxes = [[0.04, 0.98, 0.56, 0.96]]
+region_overrides = [
+  { box = [1.40, 3.15, 0.00, 1.05, 0.44, 1.08], nx_max = -0.10, region = "front" },
+  { box = [2.78, 4.85, 1.06, 1.95, 0.44, 1.08], ny_min = 0.15, region = "side" },
+  { box = [4.90, 48.00, 0.00, 1.25, 0.35, 1.25], nx_max = -0.20, region = "side" },
+]
 panel_lines = 0.06
 wear = 0.04
 gloss = 0.35
+front = "forward"

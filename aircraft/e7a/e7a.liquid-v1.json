@@ -2,20 +2,20 @@
   "boundary_receipt": {
     "authoritative_accessors": {
       "indices": 1,
-      "indices_sha256": "364f21436c6fa14bdbfb3a0371d4e0931ba2e6e48768c69a9afd03723987b787",
+      "indices_sha256": "c56223385767fcf4b5881b6b7dd36147d5a390ed9ef9badee7ce4cc19a1dc57b",
       "node": 91,
       "positions": 0,
-      "positions_sha256": "f2998e34c6c73ce7ec6ea0dc9257d0873cd8b2212867fc256d202e458aba600c",
+      "positions_sha256": "d6160789a5efa3243d48506f17e2c04426caa9a1d6462ae6135870ea6de8aa61",
       "status": "Error.NoError",
       "triangles": 74998,
-      "vertices": 62236
+      "vertices": 61731
     },
     "authority": "original_unsplit_airframe_accessors_v1",
     "boundary": "delivered_original_neutral_polygonal_exterior",
     "structural_nodes": 5,
-    "triangles": 152558,
-    "vertices": 138245,
-    "volume_m3": 423.48955975698607
+    "triangles": 152408,
+    "vertices": 135186,
+    "volume_m3": 423.0260786682023
   },
   "cells": [
     {
@@ -11958,18 +11958,18 @@
     "global_aabb_nonoverlap_verified": true,
     "global_aabb_pair_candidates": 4557,
     "native_owner_interval_certified": true,
-    "screened_cells": 39273,
+    "screened_cells": 39245,
     "sections": [
       {
         "assignment_edges": 323,
-        "available_interior_m3": 21.84218042313645,
+        "available_interior_m3": 21.622756634574607,
         "capacity_conserved": true,
         "certified_pool_cells": 323,
         "containment_certified": true,
         "disjoint_basis": "recursive box partition and consumed clipped slabs",
         "disjoint_certified": true,
         "exclusions_certified": true,
-        "screened_cells": 14487,
+        "screened_cells": 14483,
         "section": "left wing",
         "tanks": [
           {
@@ -11983,14 +11983,14 @@
       },
       {
         "assignment_edges": 321,
-        "available_interior_m3": 21.84797427715099,
+        "available_interior_m3": 21.62623240925527,
         "capacity_conserved": true,
         "certified_pool_cells": 321,
         "containment_certified": true,
         "disjoint_basis": "recursive box partition and consumed clipped slabs",
         "disjoint_certified": true,
         "exclusions_certified": true,
-        "screened_cells": 14292,
+        "screened_cells": 14288,
         "section": "right wing",
         "tanks": [
           {
@@ -12004,14 +12004,14 @@
       },
       {
         "assignment_edges": 87,
-        "available_interior_m3": 306.7910165537527,
+        "available_interior_m3": 306.27648154355734,
         "capacity_conserved": true,
         "certified_pool_cells": 87,
         "containment_certified": true,
         "disjoint_basis": "recursive box partition and consumed clipped slabs",
         "disjoint_certified": true,
         "exclusions_certified": true,
-        "screened_cells": 10494,
+        "screened_cells": 10474,
         "section": "tail",
         "tanks": [
           {
@@ -12075,7 +12075,7 @@
     {
       "path": "e7a.toml",
       "role": "design",
-      "sha256": "d4eb1fc1ad15d7bc9dcf8b39c7f447e12606020221e8c4d4650ceb32fc6a2286"
+      "sha256": "a1501583efb06735f76459c5ab209959e8048494217d70503024a57ffedc4620"
     },
     {
       "path": "liquid.py",
@@ -12095,17 +12095,17 @@
     {
       "path": "jsbsim.py",
       "role": "native_engine_order",
-      "sha256": "b8734ecc6d996128335b4bfd2db564fdeb49749a351a397e9bd057aff6492dac"
+      "sha256": "778cabb2daeae390c5fee467cf4cd15dc375ea81237d106bc69d04fe7307d7ad"
     },
     {
       "path": "pipeline.py",
       "role": "normal_model_stage",
-      "sha256": "71bff21268e53ac61dd770295b80e6c451d37a070c2847083358092b2645fdef"
+      "sha256": "8569d12582b9b90c688ea7a299d66c91fd726f0bafadf61e2821174779d4672c"
     },
     {
       "path": "canonical-design-spec",
       "role": "effective_design_spec",
-      "sha256": "01dad1c0990251947a6fc12a811132af1c37cc6e1642255301e8bca9a066f102"
+      "sha256": "9b02f3f4eec492172254711ee06bc170786291386cc34d7812fe64c31a72d953"
     },
     {
       "path": "resources.py",
@@ -12120,7 +12120,7 @@
     {
       "path": "e7a.glb",
       "role": "glb",
-      "sha256": "a65f5f0c1e3ef9945ca2f1927d255f29c36962f04686dec275683ce0390de05c"
+      "sha256": "020d0f376eeebf082ef218451f77d71a6bb150234863e661abae5adfc574b194"
     },
     {
       "path": "vulnerability.py",

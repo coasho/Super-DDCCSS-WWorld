@@ -2,7 +2,7 @@
 <fdm_config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="c17a" version="2.0" release="ALPHA" xsi:noNamespaceSchemaLocation="http://jsbsim.sourceforge.net/JSBSim.xsd">
     <!-- Written by hangar; shared geometry/card aerodynamic pipeline; integration metadata v2. --><fileheader>
         <author>hangar</author>
-        <filecreationdate>2026-12-01</filecreationdate>
+        <filecreationdate>2026-12-02</filecreationdate>
         <version>0.1.0</version>
         <description>Boeing C-17A Globemaster III (hangar build)</description>
         <note>Aerodynamics: vortex lattice with viscous section polars, full-envelope
@@ -75,7 +75,7 @@
             <location unit="M">
                 <x> 11 </x>
                 <y> -1.2 </y>
-                <z> 1.8499999999999996 </z>
+                <z> 2.1499999999999999 </z>
             </location>
         </pointmass>
         <pointmass name="station 2">
@@ -83,7 +83,7 @@
             <location unit="M">
                 <x> 11 </x>
                 <y> 1.2 </y>
-                <z> 1.8499999999999996 </z>
+                <z> 2.1499999999999999 </z>
             </location>
         </pointmass>
         <pointmass name="station 3">
@@ -91,7 +91,7 @@
             <location unit="M">
                 <x> 13.9 </x>
                 <y> -1.2 </y>
-                <z> 1.8499999999999996 </z>
+                <z> 2.1499999999999999 </z>
             </location>
         </pointmass>
         <pointmass name="station 4">
@@ -99,7 +99,7 @@
             <location unit="M">
                 <x> 13.9 </x>
                 <y> 1.2 </y>
-                <z> 1.8499999999999996 </z>
+                <z> 2.1499999999999999 </z>
             </location>
         </pointmass>
         <pointmass name="station 5">
@@ -107,7 +107,7 @@
             <location unit="M">
                 <x> 16.800000000000001 </x>
                 <y> -1.2 </y>
-                <z> 1.8499999999999996 </z>
+                <z> 2.1499999999999999 </z>
             </location>
         </pointmass>
         <pointmass name="station 6">
@@ -115,7 +115,7 @@
             <location unit="M">
                 <x> 16.800000000000001 </x>
                 <y> 1.2 </y>
-                <z> 1.8499999999999996 </z>
+                <z> 2.1499999999999999 </z>
             </location>
         </pointmass>
         <pointmass name="station 7">
@@ -123,7 +123,7 @@
             <location unit="M">
                 <x> 19.699999999999999 </x>
                 <y> -1.2 </y>
-                <z> 1.8499999999999996 </z>
+                <z> 2.1499999999999999 </z>
             </location>
         </pointmass>
         <pointmass name="station 8">
@@ -131,7 +131,7 @@
             <location unit="M">
                 <x> 19.699999999999999 </x>
                 <y> 1.2 </y>
-                <z> 1.8499999999999996 </z>
+                <z> 2.1499999999999999 </z>
             </location>
         </pointmass>
         <pointmass name="station 9">
@@ -139,7 +139,7 @@
             <location unit="M">
                 <x> 22.600000000000001 </x>
                 <y> -1.2 </y>
-                <z> 1.8499999999999996 </z>
+                <z> 2.1499999999999999 </z>
             </location>
         </pointmass>
         <pointmass name="station 10">
@@ -147,7 +147,7 @@
             <location unit="M">
                 <x> 22.600000000000001 </x>
                 <y> 1.2 </y>
-                <z> 1.8499999999999996 </z>
+                <z> 2.1499999999999999 </z>
             </location>
         </pointmass>
         <pointmass name="station 11">
@@ -155,7 +155,7 @@
             <location unit="M">
                 <x> 25.5 </x>
                 <y> -1.2 </y>
-                <z> 1.8499999999999996 </z>
+                <z> 2.2999999999999998 </z>
             </location>
         </pointmass>
         <pointmass name="station 12">
@@ -163,7 +163,7 @@
             <location unit="M">
                 <x> 25.5 </x>
                 <y> 1.2 </y>
-                <z> 1.8499999999999996 </z>
+                <z> 2.2999999999999998 </z>
             </location>
         </pointmass>
         <pointmass name="station 13">
@@ -171,7 +171,7 @@
             <location unit="M">
                 <x> 28.399999999999999 </x>
                 <y> -1.2 </y>
-                <z> 1.8499999999999996 </z>
+                <z> 2.6999999999999997 </z>
             </location>
         </pointmass>
         <pointmass name="station 14">
@@ -179,7 +179,7 @@
             <location unit="M">
                 <x> 28.399999999999999 </x>
                 <y> 1.2 </y>
-                <z> 1.8499999999999996 </z>
+                <z> 2.6999999999999997 </z>
             </location>
         </pointmass>
         <pointmass name="station 15">
@@ -187,7 +187,7 @@
             <location unit="M">
                 <x> 31.300000000000001 </x>
                 <y> -1.2 </y>
-                <z> 2.3499999999999996 </z>
+                <z> 3.25 </z>
             </location>
         </pointmass>
         <pointmass name="station 16">
@@ -195,7 +195,7 @@
             <location unit="M">
                 <x> 31.300000000000001 </x>
                 <y> 1.2 </y>
-                <z> 2.3499999999999996 </z>
+                <z> 3.25 </z>
             </location>
         </pointmass>
         <pointmass name="station 17">
@@ -203,7 +203,7 @@
             <location unit="M">
                 <x> 34.200000000000003 </x>
                 <y> -1.2 </y>
-                <z> 2.3499999999999996 </z>
+                <z> 3.8999999999999999 </z>
             </location>
         </pointmass>
         <pointmass name="station 18">
@@ -211,7 +211,7 @@
             <location unit="M">
                 <x> 34.200000000000003 </x>
                 <y> 1.2 </y>
-                <z> 2.3499999999999996 </z>
+                <z> 3.8999999999999999 </z>
             </location>
         </pointmass>
     </mass_balance>

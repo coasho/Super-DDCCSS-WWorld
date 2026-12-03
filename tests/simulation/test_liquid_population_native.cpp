@@ -168,11 +168,19 @@ bool clearOfMaterial(const damage::AttachedGeometryView& geometry,V3 start,V3 en
         if(const auto* mesh=frame.contactGeometry->panel(index)) {if(!clear(mesh))return false;}
         else {
             // Authored lifting surfaces use the native analytic quad, not a
-            // closed body mesh. Retain its actual two triangle boundaries.
+            // closed body mesh. Retain each actual shifted surface face's two
+            // triangle boundaries (matching Damage.cpp's surfaceFace).
             const auto& panel=frame.panels[index];REQUIRE(panel.surface);
             const auto& p=panel.corners;
-            if(triangleClearance(start,end,p[0],p[1],p[2])<=margin||
-               triangleClearance(start,end,p[0],p[2],p[3])<=margin)return false;
+            const V3 rawNormal=damage::cross(p[2]-p[0],p[3]-p[1]);
+            const double normalLen=norm(rawNormal);
+            const V3 normal=normalLen>0?rawNormal*(1.0/normalLen):V3{};
+            const int faces=panel.thicknessM>0?2:1;
+            for(int side=0;side<faces;++side) {
+                const V3 shift=panel.thicknessM>0?normal*(.5*panel.thicknessM*(side==0?-1.0:1.0)):V3{};
+                if(triangleClearance(start,end,p[0]+shift,p[1]+shift,p[2]+shift)<=margin||
+                   triangleClearance(start,end,p[0]+shift,p[2]+shift,p[3]+shift)<=margin)return false;
+            }
         }
     }
     for(const auto index:geometry.componentIndices())if(frame.components[index].kind!="fuel") {

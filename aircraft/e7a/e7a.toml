@@ -253,13 +253,13 @@ stations = [
   { x = 15.700, y = 4.850, w = 0.800, top = -1.480, bottom = -2.080, n = 2.0 },
 ]
 
-# The pylons: blades from the nacelles' crowns up into the wing
+# The pylons: vertical streamlined blades from the nacelles' crowns up into the wing underside
 [[strut]]
 name = "pylon"
-from = [14.300, 4.850, -0.950]
-to = [14.900, 4.850, -0.380]
-chord = 3.200
-thickness = 0.350
+from = [14.900, 4.850, -1.350]
+to = [14.900, 4.850, -0.680]
+chord = 2.400
+thickness = 0.340
 
 # Two CFM56-7B27A: 121.4 kN (27,300 lbf), bypass ratio 5.1
 [[engine]]
