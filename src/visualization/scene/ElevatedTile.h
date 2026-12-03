@@ -32,6 +32,11 @@ public:
     /// Correct the bounds of every PagedLOD / CullGroup under `node` in place.
     static void fixBounds(vsg::Object* node);
 
+    /// Flatten elevation texture (binding 7) of a single tile subgraph `(x, y, lod)`
+    /// over any catalogued runways (runs on background DatabasePager thread; O(1) no-op
+    /// for tiles without runways).
+    static bool flattenTileRunways(vsg::Object* tileNode, unsigned x, unsigned y, unsigned lod);
+
     /// Replace leaf PagedLODs whose children are absent from `offline` with plain CullGroups.
     static std::size_t pruneOfflineLeaves(vsg::Object* node, const OfflineTiles& offline);
 

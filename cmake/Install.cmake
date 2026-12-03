@@ -92,6 +92,8 @@ endfunction()
 function(fsim_install_simulation_data component)
     install(DIRECTORY ${FSIM_JSBSIM_DATA_DIR}/aircraft ${FSIM_JSBSIM_DATA_DIR}/engine ${FSIM_JSBSIM_DATA_DIR}/systems
             DESTINATION share/flightsim/jsbsim COMPONENT ${component})
+    install(FILES ${CMAKE_SOURCE_DIR}/assets/config/runways.bin
+            DESTINATION share/flightsim/config COMPONENT ${component})
     fsim_install_designs(${component})
 endfunction()
 fsim_install_simulation_data(sdk)
@@ -166,6 +168,7 @@ if(TARGET flightsim-viewer)
                                    \"\${CMAKE_INSTALL_PREFIX}/config/viewer.json\")"
         COMPONENT viewer)
     install(FILES ${CMAKE_SOURCE_DIR}/assets/config/offline-map-plan.json DESTINATION config COMPONENT viewer)
+    install(FILES ${CMAKE_SOURCE_DIR}/assets/config/runways.bin DESTINATION config COMPONENT viewer)
     install(FILES ${CMAKE_SOURCE_DIR}/assets/config/maps.README.md DESTINATION maps RENAME README.md COMPONENT viewer)
     install(FILES ${CMAKE_SOURCE_DIR}/assets/config/run-viewer.cmd DESTINATION . COMPONENT viewer)
 

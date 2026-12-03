@@ -914,15 +914,25 @@ public:
                 joint.node = &t;
                 joint.rest = t.matrix;
                 joint.inModel = matrix_;
+                joint.parentJoint = jointStack_.empty() ? -1 : jointStack_.back();
+                joint.preJoint = jointStack_.empty()
+                                     ? outer
+                                     : (vsg::inverse(joints[static_cast<std::size_t>(joint.parentJoint)].inModel) * outer);
                 if (joint.kind == VehicleVisuals::Joint::Afterburner) {
                     const vsg::dvec2 across = radiusAcrossX(t);
                     joint.radius = std::max(across.x, across.y);
                     joint.radiusY = across.x;
                     joint.radiusZ = across.y;
                 }
+                const int thisIdx = static_cast<int>(joints.size());
                 joints.push_back(joint);
                 spine.insert(path_.begin(), path_.end());
                 spine.insert(&t);
+                jointStack_.push_back(thisIdx);
+                descend(t);
+                jointStack_.pop_back();
+                matrix_ = outer;
+                return;
             } else {
                 malformed.push_back(name);
             }
@@ -938,6 +948,7 @@ private:
         path_.pop_back();
     }
     std::vector<const vsg::Object*> path_;
+    std::vector<int> jointStack_;
     vsg::dmat4 matrix_;
 };
 
@@ -1176,7 +1187,7 @@ private:
 } // namespace
 
 VehicleVisuals::VehicleVisuals(std::size_t count, const Settings& settings, vsg::ref_ptr<vsg::Options> options)
-    : settings_(settings), options_(options) {
+    : settings_(settings), options_(options), ellipsoid_(vsg::EllipsoidModel::create()) {
     root_ = vsg::Group::create();
     for (const auto& dir : settings.modelDirs) readStandIns(dir / "models.txt", standIns_); // the first directory wins
     if (settings.exhaust) {
@@ -1184,6 +1195,7 @@ VehicleVisuals::VehicleVisuals(std::size_t count, const Settings& settings, vsg:
         exhaustOn_ = exhaust_->valid();
         flameCompiled_.assign(count * Exhaust::kPerSlot, 0);
     }
+    tireShaders_ = std::make_unique<TireShaderLibrary>();
 
     bool loaded = false;
     if (!settings.modelPath.empty()) default_.normal = loadModel(settings, options);
@@ -1197,6 +1209,24 @@ VehicleVisuals::VehicleVisuals(std::size_t count, const Settings& settings, vsg:
     }
 
     default_.rig = Rig::find(default_.normal);
+    default_.aircraftStem = extractAircraftStem(settings.modelPath);
+    default_.maxOleoTravelM.fill(0.45);
+    default_.wheelMeshes.resize(default_.rig.joints.size());
+    default_.wheelProfiles.resize(default_.rig.joints.size());
+    for (std::size_t j = 0; j < default_.rig.joints.size(); ++j) {
+        const auto& jt = default_.rig.joints[j];
+        if (jt.kind != Joint::Wheel || !jt.node) continue;
+        const bool isNose = (jt.wheel == 0 && default_.aircraftStem != "u2s" &&
+                             default_.aircraftStem != "b52h" && default_.aircraftStem != "uh60");
+        const TireProfile prof = resolveTireProfile(default_.aircraftStem, jt.wheel, jt.wheelRadius);
+        const MeasuredWheelAxle measured = measureWheelAxle(*jt.node, jt.wheelRadius);
+        default_.wheelMeshes[j] = buildDetailedWheelMesh(measured, prof, isNose);
+        default_.wheelProfiles[j] = prof;
+        if (jt.wheel >= 0 && jt.wheel < sim::VehicleState::kMaxWheels) {
+            default_.maxOleoTravelM[static_cast<std::size_t>(jt.wheel)] =
+                std::clamp(std::max(0.28, 0.95 * jt.wheelRadius), 0.12, 0.85);
+        }
+    }
     default_.shape = measure(default_.normal, default_.rig, settings);
     default_.shape.valid = loaded;
     if (settings.segmentation) {
@@ -1214,6 +1244,8 @@ VehicleVisuals::VehicleVisuals(std::size_t count, const Settings& settings, vsg:
     visible_.assign(count, 1);
     hullRetired_.assign(count, 0);
     deform_.assign(count, {});
+    cgGroundOffsetM_.assign(count, 0.0);
+    cgGroundHasOffset_.assign(count, 0u);
     onMask_.assign(count, vsg::MASK_ALL);
     slotModel_.assign(count, std::string());
     sectionsGone_.assign(count, {});
@@ -2032,6 +2064,24 @@ const VehicleVisuals::Model& VehicleVisuals::modelFor(const std::string& key) {
             prepareLoadedModel(*m.normal);
             m.highlighted = m.normal;
             m.rig = Rig::find(m.normal);
+            m.aircraftStem = extractAircraftStem(key);
+            m.maxOleoTravelM.fill(0.45);
+            m.wheelMeshes.resize(m.rig.joints.size());
+            m.wheelProfiles.resize(m.rig.joints.size());
+            for (std::size_t j = 0; j < m.rig.joints.size(); ++j) {
+                const auto& jt = m.rig.joints[j];
+                if (jt.kind != Joint::Wheel || !jt.node) continue;
+                const bool isNose = (jt.wheel == 0 && m.aircraftStem != "u2s" &&
+                                     m.aircraftStem != "b52h" && m.aircraftStem != "uh60");
+                const TireProfile prof = resolveTireProfile(m.aircraftStem, jt.wheel, jt.wheelRadius);
+                const MeasuredWheelAxle measured = measureWheelAxle(*jt.node, jt.wheelRadius);
+                m.wheelMeshes[j] = buildDetailedWheelMesh(measured, prof, isNose);
+                m.wheelProfiles[j] = prof;
+                if (jt.wheel >= 0 && jt.wheel < sim::VehicleState::kMaxWheels) {
+                    m.maxOleoTravelM[static_cast<std::size_t>(jt.wheel)] =
+                        std::clamp(std::max(0.28, 0.95 * jt.wheelRadius), 0.12, 0.85);
+                }
+            }
             m.shape = measure(m.normal, m.rig, s);
             m.shape.valid = true;
             if (!m.rig.joints.empty()) LOG_INFO("world") << "vehicle model: " << key << ": " << m.rig.joints.size() << " moving part(s)";
@@ -2456,6 +2506,8 @@ void VehicleVisuals::assign(std::size_t index, const Model& m) {
     Pose& pose = poses_[index];
     pose = Pose{};
     if (index < deform_.size()) deform_[index] = DeformState{};
+    if (index < cgGroundOffsetM_.size()) cgGroundOffsetM_[index] = 0.0;
+    if (index < cgGroundHasOffset_.size()) cgGroundHasOffset_[index] = 0u;
     slotModels_[index] = &m;
     resetCarriage(index); // another model: its stations bare, nothing on them
     vsg::ref_ptr<vsg::Node> normal = m.normal;
@@ -2473,6 +2525,26 @@ void VehicleVisuals::assign(std::size_t index, const Model& m) {
     pose.flameEngines.assign(pose.transforms.size(), -1);
     pose.flameSwitches.assign(pose.transforms.size(), {});
     pose.placedFlames.clear();
+    pose.wheelUbos.assign(pose.transforms.size(), {});
+    pose.wheelProfiles.resize(pose.transforms.size());
+    pose.lastTireDeflectionM.fill(0.0);
+
+    // Replace each wheeled axle's plain GLB cylinder with its per-model detailed 3D tire+rim+brake
+    // mesh bound to a per-slot 64-byte dynamic deformation UBO (shared GPU geometry & pipeline).
+    if (tireShaders_ && tireShaders_->valid()) {
+        for (std::size_t j = 0; j < pose.joints.size() && j < m.wheelMeshes.size(); ++j) {
+            if (pose.joints[j].kind != Joint::Wheel || !m.wheelMeshes[j] || !pose.transforms[j]) continue;
+            vsg::ref_ptr<vsg::vec4Array> ubo;
+            auto wheelSg = tireShaders_->createWheelInstance(m.wheelMeshes[j], ubo);
+            if (!wheelSg) continue;
+            pose.transforms[j]->children = {wheelSg};
+            pose.wheelUbos[j] = std::move(ubo);
+            pose.wheelProfiles[j] = m.wheelProfiles[j];
+            if (compiler_ && !compiler_(wheelSg)) {
+                LOG_WARN("world") << "could not compile detailed tire shader instance";
+            }
+        }
+    }
     if (exhaust_ && exhaust_->valid()) {
         std::size_t k = 0;
         std::array<int, ipc::kTacticalMaxEnginesV1> seenEngine{};
@@ -2548,6 +2620,8 @@ void VehicleVisuals::assign(std::size_t index, const Model& m) {
     pose.flames.resize(pose.transforms.size(), -1); // the segmentation copy's joints carry none
     pose.flameEngines.resize(pose.transforms.size(), -1);
     pose.flameSwitches.resize(pose.transforms.size());
+    pose.wheelUbos.resize(pose.transforms.size());
+    pose.wheelProfiles.resize(pose.transforms.size());
 }
 
 const std::string& VehicleVisuals::modelOf(std::size_t index) const {
@@ -2689,11 +2763,147 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                 }
             }
         }
-        const vsg::dmat4 m = bodyToEcef(states[i]);
-        transforms_[i]->matrix = m;
-        if (i < segTransforms_.size()) segTransforms_[i]->matrix = m;
+        vsg::dmat4 m = bodyToEcef(states[i]);
         Pose& pose = poses_[i];
         sampleWeaponControls(i,std::isfinite(finRenderClock_)?finRenderClock_:states[i].simTime);
+        pose.lastTireDeflectionM.fill(0.0);
+
+        // Pre-pass for wheeled landing gear:
+        //  (1) Compensate vertical live-CG vs empty-CG (model-origin) fuel/store shifts (e.g. high-wing
+        //      transports C-17A/C-130J +0.6 m or low-wing tankers KC-46A/E-3G -0.5 m) and enforce an instant
+        //      anti-penetration floor so NO tire ever sinks into or hovers above runways or terrain.
+        //  (2) Split JSBSim compression into oleo stroke vs elastic tire deflection per wheel leg.
+        const Model* slotModel = (i < slotModels_.size() && slotModels_[i]) ? slotModels_[i] : &default_;
+        const bool gearNearGround =
+            states[i].wheelCount > 0 && !states[i].crashed &&
+            std::isfinite(states[i].gearPosition) && states[i].gearPosition >= 0.80 &&
+            std::isfinite(states[i].altitudeAglM) && states[i].altitudeAglM <= 30.0;
+
+        if (i < cgGroundOffsetM_.size()) {
+            double targetCgOffset = 0.0;
+            bool hasGroundMeasure = false;
+            if (gearNearGround && !pose.joints.empty() && groundQuery_ && ellipsoid_) {
+                double minAnyBottomAgl = 1e9;
+                double minGroundedBottomAgl = 1e9;
+                bool anyMeasured = false;
+                bool groundedMeasured = false;
+                for (std::size_t j = 0; j < pose.joints.size(); ++j) {
+                    const Joint& jt = pose.joints[j];
+                    if (jt.kind != Joint::Wheel || jt.wheel < 0 || jt.wheel >= states[i].wheelCount ||
+                        jt.wheel >= sim::VehicleState::kMaxWheels) continue;
+                    const std::size_t wi = static_cast<std::size_t>(jt.wheel);
+                    const double R = std::max(jt.wheelRadius, 0.02);
+                    const TireProfile& prof = (j < pose.wheelProfiles.size()) ? pose.wheelProfiles[j] : TireProfile{};
+                    const double rimR = std::clamp(static_cast<double>(prof.rimRatio) * R, 0.32 * R, 0.66 * R);
+                    const double sideH = std::max(R - rimR, 0.01);
+                    const double maxDefl = std::clamp(static_cast<double>(prof.maxDeflSidewallFrac) * sideH, 0.004, 0.45 * sideH);
+                    const double maxOleo = std::max(slotModel->maxOleoTravelM[wi], 0.05);
+                    const double comp = std::isfinite(states[i].wheelCompressionM[wi]) ? std::max(0.0, states[i].wheelCompressionM[wi]) : 0.0;
+                    double nomDefl = std::min(comp * static_cast<double>(prof.staticDeflShare), maxDefl);
+                    if (comp > 0.002) nomDefl = std::max(nomDefl, std::min(comp * 0.5, 0.045 * sideH));
+                    const double nomOleo = std::clamp(comp - nomDefl, 0.0, maxOleo);
+
+                    const vsg::dvec3 axleBody(jt.inModel[3][0], jt.inModel[3][1], jt.inModel[3][2]);
+                    const vsg::dvec3 axleEcef = m * axleBody;
+                    const vsg::dvec3 lla = ellipsoid_->convertECEFToLatLongAltitude(axleEcef);
+                    if (const auto gh = groundQuery_(vsg::radians(lla.x), vsg::radians(lla.y))) {
+                        const double contactBottomAgl = (lla.z - *gh) + nomOleo - (R - nomDefl);
+                        anyMeasured = true;
+                        minAnyBottomAgl = std::min(minAnyBottomAgl, contactBottomAgl);
+                        if (comp > 0.005) {
+                            groundedMeasured = true;
+                            minGroundedBottomAgl = std::min(minGroundedBottomAgl, contactBottomAgl);
+                        }
+                    }
+                }
+                if (anyMeasured) {
+                    hasGroundMeasure = true;
+                    if (minAnyBottomAgl < 0.0) {
+                        // Strict anti-penetration lift (e.g. low-wing CG shift KC-46A/E-3G or heavy touchdown)
+                        targetCgOffset = std::min(-minAnyBottomAgl, 1.25);
+                    } else if (states[i].onGround && groundedMeasured &&
+                               minGroundedBottomAgl > 0.004 && minGroundedBottomAgl < 0.95) {
+                        // Plant grounded wheels flush on runway (eliminates high-wing CG float on C-17A/C-130J)
+                        targetCgOffset = -minGroundedBottomAgl;
+                    } else if (states[i].onGround && minAnyBottomAgl > 0.004 && minAnyBottomAgl < 0.95) {
+                        targetCgOffset = -minAnyBottomAgl;
+                    }
+                }
+            }
+            if (hasGroundMeasure) {
+                if (!cgGroundHasOffset_[i]) {
+                    cgGroundOffsetM_[i] = targetCgOffset;
+                    cgGroundHasOffset_[i] = 1u;
+                } else if (targetCgOffset > cgGroundOffsetM_[i]) {
+                    // Instant upward lift: zero frames of ground penetration allowed
+                    cgGroundOffsetM_[i] = targetCgOffset;
+                } else {
+                    const double blend = states[i].onGround ? 0.30 : 0.05;
+                    cgGroundOffsetM_[i] += (targetCgOffset - cgGroundOffsetM_[i]) * blend;
+                }
+            } else {
+                // Smoothly decay visual offset back to zero once climbing away from the runway
+                cgGroundOffsetM_[i] *= 0.92;
+                if (std::abs(cgGroundOffsetM_[i]) < 1e-4) {
+                    cgGroundOffsetM_[i] = 0.0;
+                    cgGroundHasOffset_[i] = 0u;
+                }
+            }
+            if (std::abs(cgGroundOffsetM_[i]) > 1e-5) {
+                const vsg::dvec3 posEcef(m[3][0], m[3][1], m[3][2]);
+                const double rLen = vsg::length(posEcef);
+                if (rLen > 1.0) {
+                    const vsg::dvec3 up = posEcef / rLen;
+                    m[3][0] += up.x * cgGroundOffsetM_[i];
+                    m[3][1] += up.y * cgGroundOffsetM_[i];
+                    m[3][2] += up.z * cgGroundOffsetM_[i];
+                }
+            }
+        }
+
+        transforms_[i]->matrix = m;
+        if (i < segTransforms_.size()) segTransforms_[i]->matrix = m;
+
+        std::array<double, sim::VehicleState::kMaxWheels> legOleoLiftM{};
+        std::array<WheelContactSolution, sim::VehicleState::kMaxWheels> legContact{};
+        std::array<bool, sim::VehicleState::kMaxWheels> legHasMeasured{};
+        std::array<double, sim::VehicleState::kMaxWheels> legMinAxleAglM{};
+        std::array<double, sim::VehicleState::kMaxWheels> legRadiusM{};
+        std::array<TireProfile, sim::VehicleState::kMaxWheels> legProfile{};
+        legMinAxleAglM.fill(1e9);
+        for (int k = 0; k < states[i].wheelCount && k < sim::VehicleState::kMaxWheels; ++k) {
+            const double c = std::isfinite(states[i].wheelCompressionM[k]) ? std::max(0.0, states[i].wheelCompressionM[k]) : 0.0;
+            legOleoLiftM[static_cast<std::size_t>(k)] = c;
+        }
+        if (gearNearGround && !pose.joints.empty()) {
+            for (std::size_t j = 0; j < pose.joints.size(); ++j) {
+                const Joint& jt = pose.joints[j];
+                if (jt.kind != Joint::Wheel || jt.wheel < 0 || jt.wheel >= sim::VehicleState::kMaxWheels) continue;
+                const std::size_t wi = static_cast<std::size_t>(jt.wheel);
+                legRadiusM[wi] = std::max(legRadiusM[wi], jt.wheelRadius);
+                if (j < pose.wheelProfiles.size()) legProfile[wi] = pose.wheelProfiles[j];
+                if (groundQuery_ && ellipsoid_) {
+                    const vsg::dvec3 axleBody(jt.inModel[3][0], jt.inModel[3][1], jt.inModel[3][2]);
+                    const vsg::dvec3 axleEcef = m * axleBody;
+                    const vsg::dvec3 lla = ellipsoid_->convertECEFToLatLongAltitude(axleEcef);
+                    if (const auto gh = groundQuery_(vsg::radians(lla.x), vsg::radians(lla.y))) {
+                        legHasMeasured[wi] = true;
+                        legMinAxleAglM[wi] = std::min(legMinAxleAglM[wi], lla.z - *gh);
+                    }
+                }
+            }
+            for (int k = 0; k < states[i].wheelCount && k < sim::VehicleState::kMaxWheels; ++k) {
+                const std::size_t wi = static_cast<std::size_t>(k);
+                if (!(legRadiusM[wi] > 0.0)) continue;
+                const double comp = std::isfinite(states[i].wheelCompressionM[k]) ? std::max(0.0, states[i].wheelCompressionM[k]) : 0.0;
+                const double maxOleo = slotModel->maxOleoTravelM[wi];
+                legContact[wi] = solveWheelContact(comp, legRadiusM[wi], legProfile[wi], maxOleo,
+                                                   legHasMeasured[wi], legMinAxleAglM[wi], states[i].onGround);
+                legOleoLiftM[wi] = legContact[wi].oleoVerticalLiftM;
+            }
+        }
+
+        std::vector<vsg::dmat4> liveInModel(pose.transforms.size());
         for (std::size_t j = 0; j < pose.transforms.size(); ++j) {
             const int flame = j < pose.flames.size() ? pose.flames[j] : -1;
             if (flame < 0 || !exhaustOn_) {
@@ -2703,6 +2913,9 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                                              ? (joint.section == sectionOnly_[i] || joint.section.empty())
                                              : (!sectionsGone_[i].empty() && (joint.section == "centre" || joint.section.empty()));
                     pose.transforms[j]->matrix = showCap ? joint.rest : vsg::scale(0.0, 0.0, 0.0);
+                    liveInModel[j] = (joint.parentJoint >= 0 && static_cast<std::size_t>(joint.parentJoint) < j)
+                                         ? (liveInModel[static_cast<std::size_t>(joint.parentJoint)] * joint.preJoint * pose.transforms[j]->matrix)
+                                         : (joint.preJoint * pose.transforms[j]->matrix);
                     continue;
                 }
                 if(joint.kind==Joint::Fin) {
@@ -2726,10 +2939,17 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                                                                  : std::find(gone.begin(), gone.end(), joint.section) != gone.end();
                     if (hidden) {
                         pose.transforms[j]->matrix = vsg::scale(0.0, 0.0, 0.0);
+                        liveInModel[j] = joint.inModel;
                         continue;
                     }
                 }
-                vsg::dmat4 jm = joint.matrix(states[i]);
+                vsg::dmat4 jm;
+                if (joint.kind == Joint::Oleo && gearNearGround && joint.wheel >= 0 &&
+                    joint.wheel < states[i].wheelCount && joint.wheel < sim::VehicleState::kMaxWheels) {
+                    jm = joint.rest * vsg::translate(joint.gain * legOleoLiftM[static_cast<std::size_t>(joint.wheel)], 0.0, 0.0);
+                } else {
+                    jm = joint.matrix(states[i]);
+                }
                 if (sectionOnly_[i].empty() && i < deform_.size() && deform_[i].overallDamage >= 0.08f) {
                     const double d = deform_[i].overallDamage;
                     const double sgn = ((j + deform_[i].seed) & 1u) ? 1.0 : -1.0;
@@ -2740,8 +2960,71 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                     }
                 }
                 pose.transforms[j]->matrix = jm;
+                const vsg::dmat4 parentLive = (joint.parentJoint >= 0 && static_cast<std::size_t>(joint.parentJoint) < j)
+                                                  ? (liveInModel[static_cast<std::size_t>(joint.parentJoint)] * joint.preJoint)
+                                                  : joint.preJoint;
+                liveInModel[j] = parentLive * jm;
+
+                // Update per-wheel GPU tire contact-patch flattening & aviation PBR lighting UBO
+                if (joint.kind == Joint::Wheel && j < pose.wheelUbos.size() && pose.wheelUbos[j]) {
+                    const vsg::dmat4 wheelToEcef = m * liveInModel[j];
+                    const vsg::dvec3 c0(wheelToEcef[0][0], wheelToEcef[0][1], wheelToEcef[0][2]);
+                    const vsg::dvec3 c1(wheelToEcef[1][0], wheelToEcef[1][1], wheelToEcef[1][2]);
+                    const vsg::dvec3 c2(wheelToEcef[2][0], wheelToEcef[2][1], wheelToEcef[2][2]);
+                    const vsg::dvec3 axleEcef(wheelToEcef[3][0], wheelToEcef[3][1], wheelToEcef[3][2]);
+                    const vsg::dvec3 upEcef = vsg::length2(axleEcef) > 1.0 ? vsg::normalize(axleEcef) : vsg::dvec3(0.0, 0.0, 1.0);
+                    const vsg::dvec3 sunEcef = vsg::length2(sunDirEcef_) > 1e-6 ? vsg::normalize(sunDirEcef_) : upEcef;
+                    auto toLocal = [&](const vsg::dvec3& v) noexcept {
+                        const vsg::vec3 out(static_cast<float>(vsg::dot(c0, v)),
+                                            static_cast<float>(vsg::dot(c1, v)),
+                                            static_cast<float>(vsg::dot(c2, v)));
+                        const float l = vsg::length(out);
+                        return l > 1e-5f ? (out / l) : vsg::vec3(0.0f, 0.0f, 1.0f);
+                    };
+
+                    const TireProfile& prof = pose.wheelProfiles[j];
+                    const double R = std::max(joint.wheelRadius, 0.02);
+                    const double rimR = std::clamp(static_cast<double>(prof.rimRatio) * R, 0.32 * R, 0.66 * R);
+                    const double sideH = std::max(R - rimR, 0.01);
+                    const double maxDefl = std::clamp(static_cast<double>(prof.maxDeflSidewallFrac) * sideH, 0.004, 0.45 * sideH);
+
+                    double deflM = 0.0;
+                    double gOffsetM = 100.0;
+                    if (gearNearGround && joint.wheel >= 0 && joint.wheel < sim::VehicleState::kMaxWheels) {
+                        const std::size_t wi = static_cast<std::size_t>(joint.wheel);
+                        if (groundQuery_ && ellipsoid_) {
+                            const vsg::dvec3 lla = ellipsoid_->convertECEFToLatLongAltitude(axleEcef);
+                            if (const auto gh = groundQuery_(vsg::radians(lla.x), vsg::radians(lla.y))) {
+                                const double liveAxleAgl = lla.z - *gh;
+                                if (liveAxleAgl < R) {
+                                    deflM = std::clamp(R - liveAxleAgl, 0.0, maxDefl);
+                                    gOffsetM = liveAxleAgl;
+                                }
+                            } else {
+                                deflM = legContact[wi].tireDeflectionM;
+                                gOffsetM = legContact[wi].groundOffsetAlongNormalM;
+                            }
+                        } else {
+                            deflM = legContact[wi].tireDeflectionM;
+                            gOffsetM = legContact[wi].groundOffsetAlongNormalM;
+                        }
+                        pose.lastTireDeflectionM[wi] = std::max(pose.lastTireDeflectionM[wi], deflM);
+                    }
+
+                    const vsg::vec3 gN = toLocal(upEcef);
+                    const vsg::vec3 sL = toLocal(sunEcef);
+                    const vsg::vec3 uL = toLocal(upEcef);
+                    auto& ubo = pose.wheelUbos[j];
+                    ubo->set(0, vsg::vec4(gN.x, gN.y, gN.z, static_cast<float>(gOffsetM)));
+                    ubo->set(1, vsg::vec4(static_cast<float>(R), static_cast<float>(rimR),
+                                          static_cast<float>(deflM), prof.bulgeFactor));
+                    ubo->set(2, vsg::vec4(sL.x, sL.y, sL.z, daylight_));
+                    ubo->set(3, vsg::vec4(uL.x, uL.y, uL.z, 1.0f));
+                    ubo->dirty();
+                }
                 continue;
             }
+            liveInModel[j] = pose.joints[j].inModel;
             // the exhaust sizes itself: its node stays as the model placed it
             // (or as whatever turns it)
             const Joint& joint = pose.joints[j];

@@ -1,4 +1,5 @@
 #include "foundation/core/HeightGrid.h"
+#include "foundation/core/RunwayCatalog.h"
 #include "foundation/io/TerrainTiles.h"
 
 #include "foundation/core/Log.h"
@@ -357,8 +358,15 @@ double TerrainTiles::pointHeightAboveEllipsoidM(double latitudeRad, double longi
     mercatorTile(latitudeRad, longitudeRad, options_.zoom, tx, ty);
     const double tiles = static_cast<double>(1u << options_.zoom);
     const auto x = static_cast<unsigned>(std::floor(tx)), y = static_cast<unsigned>(std::clamp(std::floor(ty), 0.0, tiles - 1.0));
+    auto finish = [&](double rawH) noexcept {
+        return options_.flattenRunways
+                   ? core::RunwayCatalog::global().flattenHeightM(latitudeRad, longitudeRad, rawH, false)
+                   : rawH;
+    };
     // Sharded source lookup (64 independent shards, 2048-tile LRU): avoids global cache_ lock contention!
-    if (const Tile own = source(options_.zoom, x, y)) return own->valid() ? sample(*own, tx, ty, centres) : heightAboveEllipsoidM(latitudeRad, longitudeRad);
+    if (const Tile own = source(options_.zoom, x, y)) {
+        return own->valid() ? finish(sample(*own, tx, ty, centres)) : heightAboveEllipsoidM(latitudeRad, longitudeRad);
+    }
     // missing: the tile fromAncestor() would make here - the nearest ancestor on disk - read at the four texels the point
     // takes (none: no ground, sea level, as heightAboveEllipsoidM reads a tile it cannot load)
     for (unsigned d = 1; d <= options_.zoom; ++d) {
@@ -367,9 +375,10 @@ double TerrainTiles::pointHeightAboveEllipsoidM(double latitudeRad, double longi
         if (!src->valid()) return 0.0;
         const unsigned mask = (1u << d) - 1u, qx = x & mask, qy = y & mask;
         const double share = 1.0 / static_cast<double>(1u << d);
-        return bilinear(src->size, tx, ty, centres, [&](std::uint32_t i, std::uint32_t j) {
+        const double rawH = bilinear(src->size, tx, ty, centres, [&](std::uint32_t i, std::uint32_t j) {
             return static_cast<double>(ancestorTexel(*src, qx, qy, share, i, j));
         });
+        return finish(rawH);
     }
     return 0.0;
 }
@@ -380,7 +389,10 @@ double TerrainTiles::heightAboveEllipsoidM(double latitudeRad, double longitudeR
     const double n = static_cast<double>(1u << options_.zoom);
     const Tile t = tile(static_cast<unsigned>(std::floor(tx)), static_cast<unsigned>(std::clamp(std::floor(ty), 0.0, n - 1.0)));
     if (!t || !t->valid()) return 0.0;
-    return sample(*t, tx, ty, options_.meshDimension == 0);
+    const double rawH = sample(*t, tx, ty, options_.meshDimension == 0);
+    return options_.flattenRunways
+               ? core::RunwayCatalog::global().flattenHeightM(latitudeRad, longitudeRad, rawH, false)
+               : rawH;
 }
 
 std::optional<double> TerrainTiles::knownHeightAboveEllipsoidM(double latitudeRad, double longitudeRad) const {
@@ -389,7 +401,10 @@ std::optional<double> TerrainTiles::knownHeightAboveEllipsoidM(double latitudeRa
     const double n = static_cast<double>(1u << options_.zoom);
     const Tile t = tile(static_cast<unsigned>(std::floor(tx)), static_cast<unsigned>(std::clamp(std::floor(ty), 0.0, n - 1.0)));
     if (!t || !t->valid()) return std::nullopt;
-    return sample(*t, tx, ty, options_.meshDimension == 0);
+    const double rawH = sample(*t, tx, ty, options_.meshDimension == 0);
+    return options_.flattenRunways
+               ? core::RunwayCatalog::global().flattenHeightM(latitudeRad, longitudeRad, rawH, false)
+               : rawH;
 }
 
 namespace {
@@ -490,24 +505,43 @@ void TerrainTiles::profile(double lat0, double lon0, double lat1, double lon1, i
     const unsigned z = options_.zoom;
     const double tiles = static_cast<double>(1u << z);
     const bool centres = options_.meshDimension == 0;
+    const auto& catalog = core::RunwayCatalog::global();
+    const bool checkRunways = options_.flattenRunways && !catalog.empty();
+    auto flattenIfNeeded = [&](double tx, double ty, double rawH, bool tileHasRunway) noexcept {
+        if (!tileHasRunway) return rawH;
+        const double lonRad = (tx / tiles * 2.0 - 1.0) * kPi;
+        const double latRad = std::atan(std::sinh(kPi * (1.0 - 2.0 * ty / tiles)));
+        return catalog.flattenHeightM(latRad, lonRad, rawH, false);
+    };
     if (!options_.offline || fetch_) { // (this level's own tiles, fetched where missing: a tile at a time)
         unsigned cx = ~0u, cy = ~0u;
+        bool tileHasRunway = false;
         Tile t;
         mercatorAlong(lat0, lon0, lat1, lon1, n, tiles, [&](int i, double tx, double ty) {
             ty = std::clamp(ty, 0.0, tiles - 1e-9);
             const auto x = static_cast<unsigned>(std::floor(tx)), y = static_cast<unsigned>(std::floor(ty));
-            if (x != cx || y != cy) t = tile(x, y), cx = x, cy = y;
-            out[i] = t && t->valid() ? sample(*t, tx, ty, centres) : 0.0;
+            if (x != cx || y != cy) {
+                t = tile(x, y);
+                cx = x, cy = y;
+                tileHasRunway = checkRunways && catalog.tileIntersects(z, x, y);
+            }
+            out[i] = t && t->valid() ? flattenIfNeeded(tx, ty, sample(*t, tx, ty, centres), tileHasRunway) : 0.0;
         });
         return;
     }
     // Offline: the deepest level on disk at each point - the source this level's tile there is made from (load(),
     // fromAncestor()) - read directly, a source tile at a time
     unsigned sd = ~0u, sx = ~0u, sy = ~0u; // (the source tile in use: d levels up, at sx, sy)
+    unsigned rx = ~0u, ry = ~0u;
+    bool tileHasRunway = false;
     Tile t;
     mercatorAlong(lat0, lon0, lat1, lon1, n, tiles, [&](int i, double tx, double ty) {
         ty = std::clamp(ty, 0.0, tiles - 1e-9);
         const auto x = static_cast<unsigned>(std::floor(tx)), y = static_cast<unsigned>(std::floor(ty));
+        if (x != rx || y != ry) {
+            rx = x, ry = y;
+            tileHasRunway = checkRunways && catalog.tileIntersects(z, x, y);
+        }
         if (!(t && (x >> sd) == sx && (y >> sd) == sy)) { // (left the source tile: the deepest one holding this point)
             t = nullptr;
             for (unsigned d = 0; d <= z && !t; ++d) {
@@ -521,7 +555,7 @@ void TerrainTiles::profile(double lat0, double lon0, double lat1, double lon1, i
         }
         const double scale = 1.0 / static_cast<double>(1u << sd); // (the point at the source's level)
         if (sd == 0) {
-            out[i] = sample(*t, tx, ty, centres); // (this level on disk: as heightAboveEllipsoidM reads it)
+            out[i] = flattenIfNeeded(tx, ty, sample(*t, tx, ty, centres), tileHasRunway); // (this level on disk: as heightAboveEllipsoidM reads it)
             return;
         }
         // an ancestor: at its texel centres, held to its edge texels as fromAncestor() holds a tile made from it - the
@@ -533,7 +567,8 @@ void TerrainTiles::profile(double lat0, double lon0, double lat1, double lon1, i
         const auto y0 = static_cast<std::uint32_t>(std::min(std::floor(fy), hi - 1.0));
         const double ax = fx - x0, ay = fy - y0;
         auto at = [&](std::uint32_t a, std::uint32_t b) { return static_cast<double>(t->heights[static_cast<std::size_t>(b) * t->size + a]); };
-        out[i] = (at(x0, y0) * (1 - ax) + at(x0 + 1, y0) * ax) * (1 - ay) + (at(x0, y0 + 1) * (1 - ax) + at(x0 + 1, y0 + 1) * ax) * ay;
+        const double rawH = (at(x0, y0) * (1 - ax) + at(x0 + 1, y0) * ax) * (1 - ay) + (at(x0, y0 + 1) * (1 - ax) + at(x0 + 1, y0 + 1) * ax) * ay;
+        out[i] = flattenIfNeeded(tx, ty, rawH, tileHasRunway);
     });
 }
 
@@ -560,7 +595,10 @@ std::optional<double> TerrainTiles::cachedHeightAboveEllipsoidM(double latitudeR
         return std::nullopt;
     }
     if (!t->valid()) return 0.0;
-    return sample(*t, tx, ty, options_.meshDimension == 0);
+    const double rawH = sample(*t, tx, ty, options_.meshDimension == 0);
+    return options_.flattenRunways
+               ? core::RunwayCatalog::global().flattenHeightM(latitudeRad, longitudeRad, rawH, false)
+               : rawH;
 }
 
 void TerrainTiles::prefetch(double latitudeRad, double longitudeRad, double radiusM, unsigned threads) {

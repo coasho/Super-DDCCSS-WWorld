@@ -36,6 +36,9 @@ add_dependencies(flightsim-viewer fsim_cloud_assets)
 # The build tree mirrors a package: bin/ beside config/, so <exe>/../config
 # finds the same file either way and there is nothing to keep in step.
 configure_file(${CMAKE_SOURCE_DIR}/assets/config/viewer.json ${CMAKE_BINARY_DIR}/config/viewer.json COPYONLY)
+if(EXISTS ${CMAKE_SOURCE_DIR}/assets/config/runways.bin)
+    configure_file(${CMAKE_SOURCE_DIR}/assets/config/runways.bin ${CMAKE_BINARY_DIR}/config/runways.bin COPYONLY)
+endif()
 # The build tree's own maps/ (bin/../maps, where the viewer, the physics and
 # the cameras read tiles): a junction to the source tree's assets/maps, so
 # the gigabytes fetch-maps.cmd put there are not copied.

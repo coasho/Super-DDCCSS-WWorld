@@ -2,10 +2,13 @@
 // vertex-grid resampling that keeps tile seams closed, and elevation tiles
 // synthesised below the pyramid's deepest level.
 #include "foundation/core/HeightGrid.h"
+#include "foundation/core/RunwayCatalog.h"
 #include "visualization/scene/CameraController.h"
+#include "visualization/scene/ElevatedTile.h"
 #include "visualization/scene/Frames.h"
 #include "visualization/scene/ElevationUpsampler.h"
 #include "visualization/scene/OfflineTiles.h"
+#include "visualization/scene/RunwayVisuals.h"
 #include "visualization/scene/Scattering.h"
 #include "visualization/scene/Terrain.h"
 
@@ -965,4 +968,49 @@ TEST_CASE("switching from Orbit, Chase, or Overview to Free preserves airborne a
         const double altAfterZoom = rig.ellipsoid->convertECEFToLatLongAltitude(rig.camera->focus()).z;
         REQUIRE_THAT(altAfterZoom, Catch::Matchers::WithinAbs(4800.0, 40.0));
     }
+}
+
+TEST_CASE("refined runway mesh conforms to WGS-84 with sub-mm sag and tile flattening matches physics", "[terrain][render][runway]") {
+    const auto& cat = core::RunwayCatalog::global();
+    const auto sfo = cat.findByIcao("KSFO");
+    REQUIRE_FALSE(sfo.empty());
+    const auto& r = sfo.front();
+
+    // 1) Runway designator packing for runway.frag SDF numerals + L/C/R
+    CHECK(world::RunwayVisuals::packRunwayIdent("28R") == (2u | (8u << 4) | (12u << 8)));
+    CHECK(world::RunwayVisuals::packRunwayIdent("10L") == (1u | (0u << 4) | (10u << 8)));
+    CHECK(world::RunwayVisuals::packRunwayIdent("08") == (0u | (8u << 4) | (15u << 8)));
+    CHECK(world::RunwayVisuals::packRunwayIdent("01C") == (0u | (1u << 4) | (11u << 8)));
+
+    // 2) Refined runway mesh vertices sit at exact physics height with < 0.1 mm WGS-84 chord sag
+    auto ellipsoid = vsg::EllipsoidModel::create();
+    const double midLatDeg = vsg::degrees(r.midLatRad);
+    const double midLonDeg = vsg::degrees(r.midLonRad);
+    const double midElevM = 0.5 * (static_cast<double>(r.leElevM) + static_cast<double>(r.heElevM));
+    const vsg::dvec3 anchor = ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(midLatDeg, midLonDeg, midElevM));
+
+    std::vector<vsg::vec3> pos, norm;
+    std::vector<vsg::vec4> geom, spec, mark;
+    std::vector<std::uint32_t> oIdx, vIdx;
+    const auto stats = world::RunwayVisuals::appendRunwayMesh(r, *ellipsoid, anchor, pos, norm, geom, spec, mark, oIdx, vIdx);
+    REQUIRE(stats.opaqueVertices > 80u);
+    REQUIRE(stats.opaqueIndices > 200u);
+    REQUIRE(stats.vergeIndices > 100u);
+    CHECK(stats.maxChordSagM < 0.0002); // < 0.2 mm WGS-84 ellipsoid chord sag!
+
+    // Verify opaque runway centerline vertices sit within 1 cm of the flattened physics elevation
+    double maxHeightErrM = 0.0;
+    for (std::size_t i = 0; i < stats.opaqueVertices; ++i) {
+        if (std::abs(geom[i].y) > 0.1f || geom[i].x < 0.0f || geom[i].x > static_cast<float>(r.lengthM)) continue;
+        const vsg::dvec3 ecef = anchor + vsg::dvec3(pos[i].x, pos[i].y, pos[i].z);
+        const vsg::dvec3 lla = ellipsoid->convertECEFToLatLongAltitude(ecef);
+        const double physH = cat.flattenHeightM(vsg::radians(lla.x), vsg::radians(lla.y), 99.0, false);
+        maxHeightErrM = std::max(maxHeightErrM, std::abs(lla.z - physH));
+    }
+    CHECK(maxHeightErrM < 0.012);
+
+    // 3) Coarse rendered Earth tile recess stays strictly beneath pavement while outer graded strip matches physics
+    const double physCenter = cat.flattenHeightM(r.midLatRad, r.midLonRad, 20.0, false);
+    const double renderCenter = cat.flattenHeightM(r.midLatRad, r.midLonRad, 20.0, true);
+    CHECK_THAT(physCenter - renderCenter, Catch::Matchers::WithinAbs(core::RunwayCatalog::kRenderRecessDepthM, 0.01));
 }

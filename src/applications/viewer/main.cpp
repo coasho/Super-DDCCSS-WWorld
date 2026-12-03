@@ -19,6 +19,7 @@
 
 #include "foundation/core/Json.h"
 #include "foundation/core/Log.h"
+#include "foundation/core/RunwayCatalog.h"
 #include "foundation/io/AircraftFile.h"
 #include "foundation/io/AssetResolver.h"
 #include "foundation/io/TerrainTiles.h"
@@ -33,6 +34,7 @@
 #include "visualization/scene/CameraController.h"
 #include "visualization/scene/Clouds.h"
 #include "visualization/scene/Earth.h"
+#include "visualization/scene/RunwayVisuals.h"
 #include "visualization/scene/Sky.h"
 #include "visualization/scene/SkyDome.h"
 #include "visualization/scene/Terrain.h"
@@ -958,6 +960,9 @@ int main(int argc, char** argv) {
     }
     const std::filesystem::path shaderDir = *cloudFiles / "shaders";
 
+    world::RunwayVisuals runways(viewer.options(), shaderDir, ellipsoid);
+    addBackdrop(runways.node());
+
     world::Clouds clouds(viewer.options(), *cloudFiles, earthClouds, seaMap);
     std::optional<world::Clouds::Weather> ownSky;
     {
@@ -1198,9 +1203,9 @@ int main(int argc, char** argv) {
     if (wantGpuTimer) {
         beforePass->addChild(gpuTimer.mark("vapour march"));
         const std::vector<std::pair<vsg::ref_ptr<vsg::Node>, std::string>> named{
-            {clouds.under(), "clouds under"}, {visuals.node(), "vehicles+exhaust"}, {debris.solidNode(), "debris solid"},
-            {clouds.over(), "clouds over"}, {trails.node(), "trails"}, {airflow.node(), "contrails"},
-            {flow->node(), "flow"}};
+            {runways.node(), "runways"}, {clouds.under(), "clouds under"}, {visuals.node(), "vehicles+exhaust"},
+            {debris.solidNode(), "debris solid"}, {clouds.over(), "clouds over"}, {trails.node(), "trails"},
+            {airflow.node(), "contrails"}, {flow->node(), "flow"}};
         auto marked = vsg::Group::create();
         marked->addChild(gpuTimer.mark("prepass, pass begin"));
         for (const auto& child : scene->children) {
@@ -1283,6 +1288,15 @@ int main(int argc, char** argv) {
         cameraGround = std::make_shared<io::TerrainTiles>(to);
         camera->setGroundQuery([cameraGround](double lat, double lon) {
             return cameraGround->cachedHeightAboveEllipsoidM(lat, lon);
+        });
+        visuals.setGroundQuery([cameraGround](double lat, double lon) -> std::optional<double> {
+            if (const auto h = cameraGround->cachedHeightAboveEllipsoidM(lat, lon)) return h;
+            // On frame 0 before tiles page in, still report exact catalogued runway surface elevation!
+            core::RunwayFlattenSample rwy;
+            if (core::RunwayCatalog::global().evaluate(lat, lon, rwy) && rwy.blendWeight >= 0.98) {
+                return rwy.targetElevM;
+            }
+            return std::nullopt;
         });
         io::TerrainTiles::Options so = to;
         so.meshDimension = 0;
@@ -1586,6 +1600,7 @@ int main(int argc, char** argv) {
             }
             visuals.setWeaponControlsTime(frame.interpMetrics.renderSimTime, opt.interpolate);
             visuals.setExhaust(true);
+            visuals.setSunDirection(sunDir);
             visuals.update(frame.drawnStates, frame.tacticalFrame);
             viewer.setSceneCopied(!visuals.flames().empty());
             visuals.setSelected(selected);
@@ -1675,6 +1690,8 @@ int main(int argc, char** argv) {
         {
             const double sunUp = vsg::dot(vsg::normalize(sunDir), vsg::normalize(viewer.lookAt()->eye));
             const float light = static_cast<float>(std::clamp((sunUp + 0.10) / 0.25, 0.0, 1.0));
+            runways.update(viewer.lookAt()->center, viewer.lookAt()->eye, sunDir, light,
+                           static_cast<float>(overcast), frame.hasBatch ? frame.simTime : wallSeconds);
             visuals.setDaylight(light);
             airflow.setVisible(true);
             airflow.setScreen(renderExt.width, renderExt.height);

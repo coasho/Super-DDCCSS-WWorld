@@ -331,11 +331,15 @@ class Leg:
             return self._bogie_groups()
         centres, span = self.wheel_centres()
         wheel, oleo = [], []
+        rim_ratio = float(np.clip(self.spec.get("rim_ratio", 0.54 if r < 0.45 and w / max(2.0 * r, 1e-3) < 0.34 else 0.46), 0.38, 0.62))
         for c in centres:
+            # Contoured aircraft tire carcass with rounded shoulder & recessed forged rim + hub boss
             wheel.append({"prim": "cylinder", "material": TYRE, "a": c - 0.5 * w * y, "b": c + 0.5 * w * y, "r": r,
-                          "round": min(0.45 * w, 0.3 * r)})
-            wheel.append({"prim": "cylinder", "material": METAL, "a": c - (0.5 * w + 0.01) * y,
-                          "b": c + (0.5 * w + 0.01) * y, "r": 0.55 * r, "round": 0.008})
+                          "round": min(0.46 * w, 0.34 * r)})
+            wheel.append({"prim": "cylinder", "material": METAL, "a": c - (0.44 * w + 0.004) * y,
+                          "b": c + (0.44 * w + 0.004) * y, "r": rim_ratio * r, "round": 0.006})
+            wheel.append({"prim": "cylinder", "material": METAL, "a": c - (0.48 * w + 0.006) * y,
+                          "b": c + (0.48 * w + 0.006) * y, "r": 0.36 * rim_ratio * r, "round": 0.005})
         foot = self.foot()
         if self.side == 0 or self.wheels > 1:
             half = 0.5 * span + 0.7 * rs
@@ -366,14 +370,17 @@ class Leg:
         axles = self.axle_points()
         lift = foot - self.axle
         groups = {}
+        rim_ratio = float(np.clip(self.spec.get("rim_ratio", 0.48), 0.38, 0.62))
         for name, (k, a) in zip(self.wheel_parts(), enumerate(axles)):
             centres, span = self.wheel_centres(k)
             parts = []
             for c in centres:
                 parts.append({"prim": "cylinder", "material": TYRE, "a": c - 0.5 * w * y, "b": c + 0.5 * w * y, "r": r,
-                              "round": min(0.45 * w, 0.3 * r)})
-                parts.append({"prim": "cylinder", "material": METAL, "a": c - (0.5 * w + 0.01) * y,
-                              "b": c + (0.5 * w + 0.01) * y, "r": 0.55 * r, "round": 0.008})
+                              "round": min(0.46 * w, 0.34 * r)})
+                parts.append({"prim": "cylinder", "material": METAL, "a": c - (0.44 * w + 0.004) * y,
+                              "b": c + (0.44 * w + 0.004) * y, "r": rim_ratio * r, "round": 0.006})
+                parts.append({"prim": "cylinder", "material": METAL, "a": c - (0.48 * w + 0.006) * y,
+                              "b": c + (0.48 * w + 0.006) * y, "r": 0.36 * rim_ratio * r, "round": 0.005})
             parts.append({"prim": "cylinder", "material": METAL, "a": a - 0.5 * span * y, "b": a + 0.5 * span * y,
                           "r": 0.3 * rs, "round": 0.004})
             groups[name] = union(parts)

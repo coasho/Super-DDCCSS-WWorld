@@ -11,6 +11,7 @@
 #include "visualization/scene/Interpolator.h"
 #include "visualization/scene/Propellants.h"
 #include "visualization/scene/Sky.h"
+#include "visualization/scene/TireVisuals.h"
 #include "foundation/core/Attitude.h"
 #include "foundation/core/Json.h"
 #include "foundation/platform/Clock.h"
@@ -474,6 +475,17 @@ TEST_CASE("control surfaces turn with each vehicle's own deflections", "[render]
             else if (holds(ka[k].get(), a.transforms)) {
                 REQUIRE(ka[k] != kb[k]);
                 REQUIRE(holds(kb[k].get(), b.transforms));
+            } else if (a.joints[j].kind == Joint::Wheel) {
+                // Detailed wheel joints wrap the shared sculpted tire mesh in a thin per-vehicle StateGroup
+                // carrying that vehicle's 64-byte tire deformation UBO; the underlying mesh stays shared.
+                const auto* sga = dynamic_cast<const vsg::StateGroup*>(ka[k].get());
+                const auto* sgb = dynamic_cast<const vsg::StateGroup*>(kb[k].get());
+                if (sga && sgb) {
+                    REQUIRE(sga->children.size() == sgb->children.size());
+                    for (std::size_t m = 0; m < sga->children.size(); ++m) REQUIRE(sga->children[m] == sgb->children[m]);
+                } else {
+                    REQUIRE(ka[k] == kb[k]);
+                }
             } else REQUIRE(ka[k] == kb[k]);
         }
     }
@@ -1935,6 +1947,121 @@ TEST_CASE("interpolator resists display load spikes, sim stalls, silence and spa
             CHECK(std::abs(x - (6378137.0 + 300.0 * t)) < 0.05);
             if (s > 1) CHECK((x - prevX) > 1.5); // ~2.0 m per step, never frozen at 0!
             prevX = x;
+        }
+    }
+}
+
+TEST_CASE("per-model realistic tire modeling, contact deformation, and strict anti-ground-clipping", "[render][visuals][tires]") {
+    // 1) Distinct authentic per-aircraft tire specifications across fleet classes
+    const auto f16Nose = world::resolveTireProfile("f16c", 0, 0.23);
+    const auto c17Main = world::resolveTireProfile("c17a", 1, 0.635);
+    const auto uh60Main = world::resolveTireProfile("uh60", 0, 0.30);
+    const auto su27Main = world::resolveTireProfile("su27s", 1, 0.515);
+    const auto c172Main = world::resolveTireProfile("c172", 1, 0.215);
+
+    CHECK(f16Nose.chinedNose);
+    CHECK(f16Nose.rimRatio > c17Main.rimRatio);           // high-pressure fighter rim > low-pressure balloon rim
+    CHECK(uh60Main.sidewallRoundness > f16Nose.sidewallRoundness);
+    CHECK(uh60Main.bulgeFactor > f16Nose.bulgeFactor);    // balloon tires bulge more than 300-psi fighter tires
+    CHECK(su27Main.rimColor.g > su27Main.rimColor.r);     // authentic Russian aviation wheel green
+    CHECK(c172Main.grooveCount >= 3);
+
+    // 2) Wheel contact solver strictly prevents ground penetration across static 1G, heavy 3G touchdown, and CG shift
+    const double R = 0.35;
+    const double rimR = static_cast<double>(f16Nose.rimRatio) * R;
+    const double sideH = R - rimR;
+    // Static 1G load on flat runway (uncompressed axle at 0.28 m -> 7 cm compression)
+    const auto statSol = world::solveWheelContact(0.07, R, f16Nose, 0.40, true, 0.28, true);
+    CHECK(statSol.tireDeflectionM > 0.008);
+    CHECK(statSol.tireDeflectionM <= static_cast<double>(f16Nose.maxDeflSidewallFrac) * sideH + 1e-6);
+    CHECK(statSol.oleoVerticalLiftM > 0.02);
+    CHECK(statSol.groundOffsetAlongNormalM >= rimR + 0.50 * sideH); // rigid rim strictly above ground!
+
+    // Hard 3G touchdown with 25 cm total penetration -> oleo absorbs excess so tire never bottoms past rim!
+    const auto hardSol = world::solveWheelContact(0.25, R, f16Nose, 0.45, true, 0.10, true);
+    CHECK(hardSol.tireDeflectionM <= static_cast<double>(f16Nose.maxDeflSidewallFrac) * sideH + 1e-6);
+    CHECK(hardSol.oleoVerticalLiftM > 0.18);
+    CHECK(hardSol.groundOffsetAlongNormalM >= rimR + 0.50 * sideH);
+
+    // Airborne wheel clearly above ground -> zero tire flattening (crisp round inflated tire!)
+    const auto airSol = world::solveWheelContact(0.0, R, f16Nose, 0.40, true, 5.0, false);
+    CHECK(airSol.tireDeflectionM == 0.0);
+    CHECK(airSol.oleoVerticalLiftM == 0.0);
+
+    // 3) Real GLB fleet wheel mesh upgrade preserves exact multi-wheel axle counts & 4-array StripState layout
+    const std::filesystem::path aircraft = FSIM_TEST_AIRCRAFT_DIR;
+    world::VehicleVisuals::Settings settings;
+    settings.modelDirs.push_back(aircraft);
+    auto opts = vsg::Options::create(vsgXchange::all::create());
+    for (const auto& [type, expectedMaxTiresPerAxle] : std::vector<std::pair<std::string, std::size_t>>{
+             {"f16c", 1}, {"c172", 1}, {"b52h", 2}, {"c17a", 3}, {"uh60", 1}}) {
+        world::VehicleVisuals visuals(1, settings, opts);
+        visuals.setModel(0, {}, "jsbsim:" + type);
+        const auto& pose = visuals.pose(0);
+        std::size_t wheelJointCount = 0;
+        std::size_t maxTiresFound = 0;
+        for (std::size_t j = 0; j < pose.joints.size(); ++j) {
+            if (pose.joints[j].kind != Joint::Wheel) continue;
+            ++wheelJointCount;
+            REQUIRE(pose.joints[j].node != nullptr);
+            const auto measured = world::measureWheelAxle(*pose.joints[j].node, pose.joints[j].wheelRadius);
+            maxTiresFound = std::max(maxTiresFound, measured.tires.size());
+            const auto prof = world::resolveTireProfile(type, pose.joints[j].wheel, pose.joints[j].wheelRadius);
+            auto mesh = world::buildDetailedWheelMesh(measured, prof, pose.joints[j].wheel == 0);
+            REQUIRE(mesh != nullptr);
+            CHECK(mesh->arrays.size() == 4); // exact StripState segmentation compatibility
+            CHECK(mesh->indexCount >= 600u);
+        }
+        INFO("aircraft " << type);
+        CHECK(wheelJointCount >= 3u);
+        CHECK(maxTiresFound == expectedMaxTiresPerAxle);
+    }
+
+    // 4) Live-CG vs empty-CG ground alignment removes both high-wing float (C-17A +0.65 m)
+    //    and low-wing ground penetration (KC-46A -0.52 m) strictly at VehicleVisuals::update
+    auto ellipsoid = vsg::EllipsoidModel::create();
+    constexpr double kGndElevM = 4.0;
+    for (const auto& [type, aglM, wcMain] : std::vector<std::tuple<std::string, double, double>>{
+             {"c17a", 5.05, 0.25},  // high-wing fuel CG shift (+0.65 m float uncorrected)
+             {"kc46a", 3.53, 0.30}, // low-wing fuel CG shift (-0.52 m sink uncorrected)
+         }) {
+        world::VehicleVisuals visuals(1, settings, opts);
+        visuals.setGroundQuery([kGndElevM](double, double) -> std::optional<double> { return kGndElevM; });
+        visuals.setModel(0, {}, "jsbsim:" + type);
+
+        sim::VehicleState st{};
+        st.latitudeRad = 37.621140 * (3.14159265358979323846 / 180.0);
+        st.longitudeRad = -122.375285 * (3.14159265358979323846 / 180.0);
+        st.altitudeMslM = kGndElevM + aglM;
+        st.altitudeAglM = aglM;
+        st.onGround = true;
+        st.gearPosition = 1.0;
+        st.wheelCount = 5;
+        for (int w = 0; w < 5; ++w) st.wheelCompressionM[w] = (w == 0) ? 0.12 : wcMain;
+        const vsg::dvec3 ecef = ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(37.621140, -122.375285, st.altitudeMslM));
+        st.positionEcef[0] = ecef.x;
+        st.positionEcef[1] = ecef.y;
+        st.positionEcef[2] = ecef.z;
+        const double lat = st.latitudeRad, lon = st.longitudeRad;
+        const vsg::dvec3 north(-std::sin(lat) * std::cos(lon), -std::sin(lat) * std::sin(lon), std::cos(lat));
+        const vsg::dvec3 east(-std::sin(lon), std::cos(lon), 0.0);
+        const vsg::dvec3 down(-std::cos(lat) * std::cos(lon), -std::cos(lat) * std::sin(lon), -std::sin(lat));
+        for (std::size_t r = 0; r < 3; ++r) {
+            st.rotationBodyToEcef[r * 3 + 0] = north[r];
+            st.rotationBodyToEcef[r * 3 + 1] = east[r];
+            st.rotationBodyToEcef[r * 3 + 2] = down[r];
+        }
+        visuals.update(Span<const sim::VehicleState>(&st, 1));
+        const vsg::dmat4 mAdj = visuals.modelTransform(0);
+        const vsg::dvec3 llaAdj = ellipsoid->convertECEFToLatLongAltitude(vsg::dvec3(mAdj[3][0], mAdj[3][1], mAdj[3][2]));
+        const double adjAgl = llaAdj.z - kGndElevM;
+        INFO("aircraft " << type << " rawAgl=" << aglM << " adjAgl=" << adjAgl);
+        if (type == "c17a") {
+            CHECK(adjAgl < 4.50);
+            CHECK(adjAgl > 4.10);
+        } else {
+            CHECK(adjAgl > 3.90);
+            CHECK(adjAgl < 4.30);
         }
     }
 }

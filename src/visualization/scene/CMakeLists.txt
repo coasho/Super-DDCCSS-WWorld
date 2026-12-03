@@ -11,6 +11,10 @@ add_library(fsim_world STATIC
     ElevationUpsampler.cpp
     OfflineTiles.h
     OfflineTiles.cpp
+    RunwayVisuals.h
+    RunwayVisuals.cpp
+    TireVisuals.h
+    TireVisuals.cpp
     VehicleVisuals.h
     VehicleVisuals.cpp
     ../vfx/effects/Exhaust.h

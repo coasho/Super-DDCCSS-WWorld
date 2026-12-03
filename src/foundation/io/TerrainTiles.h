@@ -71,6 +71,9 @@ public:
         /// ancestor there. False lets it download what is missing.
         bool offline = true;
         unsigned loaderThreads = 2;
+        /// Apply real-time C2 flattening over catalogued airport runways (RunwayCatalog),
+        /// matching rendered Earth tiles (`ElevatedTile`) and `RunwayVisuals` identically.
+        bool flattenRunways = true;
     };
     /// Test hook: replaces the HTTP fetch (bytes of the tile at z/x/y).
     using Fetch = std::function<bool(unsigned z, unsigned x, unsigned y, std::vector<std::uint8_t>& png)>;

@@ -55,6 +55,9 @@ them locally; using them is subject to the providers' terms:
 - **OpenStreetMap land polygons** (`osmdata.openstreetmap.de`, `land-polygons-split-4326`, burnt into the map set's
   Terrarium elevation tiles by `tools/data/ocean_map/sea_mask_tiles.py`: which texels at or below sea level are land and
   which are sea): (c) OpenStreetMap contributors, ODbL. The sea's coastline.
+- **OurAirports global runway dataset** (`davidmegginson.github.io/ourairports-data`, `runways.csv` and `airports.csv`,
+  compiled into `assets/config/runways.bin` by `tools/data/runways/build_runways.py`): Public Domain (CC0). Real-world
+  airport runway coordinates, dimensions, and surface classifications used for real-time runway flattening and rendering.
 
 ## Changes to JSBSim
 

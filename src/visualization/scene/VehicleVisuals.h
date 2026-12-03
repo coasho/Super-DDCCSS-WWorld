@@ -6,6 +6,7 @@
 #include "foundation/core/Span.h"
 #include "foundation/transport/TacticalOverlaySegmentV1.h"
 #include "fsim/VehicleState.h"
+#include "visualization/scene/TireVisuals.h"
 
 #include <vsg/all.h>
 
@@ -16,6 +17,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -247,6 +249,13 @@ public:
     /// How bright the day is where the camera looks (0 night .. 1 day); the
     /// exhaust's flame reads differently against a dark and a bright sky.
     void setDaylight(float daylight) noexcept { daylight_ = daylight; }
+    /// Unit direction toward the sun in ECEF (used for realistic tire/rim PBR shading).
+    void setSunDirection(const vsg::dvec3& sunDirEcef) noexcept { sunDirEcef_ = sunDirEcef; }
+    /// Optional ground elevation query `(latRad, lonRad) -> heightAboveEllipsoidM` matching
+    /// the rendered terrain/runway surface, enabling exact per-wheel anti-penetration clamping
+    /// and load-dependent tire contact-patch deformation across all aircraft types.
+    using GroundQuery = std::function<std::optional<double>(double latRad, double lonRad)>;
+    void setGroundQuery(GroundQuery query) { groundQuery_ = std::move(query); }
 
     /// Where a model's exhausts and lifting surfaces are, and how big it is:
     /// what the viewer's airflow effects hang on (body axes from the vehicle's
@@ -362,6 +371,8 @@ public:
         /// nozzle's flat jet)
         double radius = 0.0, radiusY = 0.0, radiusZ = 0.0;
         vsg::dmat4 inModel;                        ///< its rest matrix in the model's (body) frame, all above it at rest
+        int parentJoint = -1;                      ///< index of nearest ancestor Joint in Rig::joints (-1 if top-level)
+        vsg::dmat4 preJoint;                       ///< static transform from parent Joint (or model root) to this joint's pre-rest frame
         /// propeller: the turn it has made (0..1) and the sim time of that, so it
         /// turns on at the engine's rpm; a positive turn is about the node's x axis
         double phase = 0.0;
@@ -423,6 +434,10 @@ public:
             vsg::dmat4 inModel;
         };
         std::vector<PlacedFlame> placedFlames;
+        /// Per-joint dynamic 64-byte tire deformation UBO & resolved aircraft tire profile (non-null for Joint::Wheel).
+        std::vector<vsg::ref_ptr<vsg::vec4Array>> wheelUbos;
+        std::vector<TireProfile> wheelProfiles;
+        std::array<double, sim::VehicleState::kMaxWheels> lastTireDeflectionM{};
     };
     const Pose& pose(std::size_t index) const { return poses_.at(index); }
 
@@ -443,6 +458,10 @@ private:
         vsg::ref_ptr<vsg::Node> geometry; ///< state-free, white-vertex-colour copy for the segmentation pass
         Rig rig, geometryRig;
         Shape shape;
+        std::string aircraftStem;
+        std::vector<vsg::ref_ptr<vsg::VertexIndexDraw>> wheelMeshes; ///< parallel to rig.joints (non-null for Joint::Wheel)
+        std::vector<TireProfile> wheelProfiles;                      ///< parallel to rig.joints
+        std::array<double, sim::VehicleState::kMaxWheels> maxOleoTravelM{};
         mutable bool sectionsBuilt = false;
         mutable std::vector<SectionVisual> sections;
     };
@@ -478,9 +497,13 @@ private:
     std::vector<Shape> pieceShapes_;                     ///< per slot: a piece's shape - its size, no engine or wing of its own
 
     std::unique_ptr<Exhaust> exhaust_;
+    std::unique_ptr<TireShaderLibrary> tireShaders_;
     bool exhaustOn_ = false;
     std::vector<ShownFlame> shownFlames_;
     float daylight_ = 1.0f;
+    vsg::dvec3 sunDirEcef_{0.0, 0.0, 1.0};
+    GroundQuery groundQuery_;
+    vsg::ref_ptr<vsg::EllipsoidModel> ellipsoid_;
     std::vector<unsigned char> flameCompiled_; ///< per slot and engine: compiled by compiler_
     /// per slot: the stores drawn on its stations (a switch over them, masked as the vehicle is), what they are, and
     /// the stations whose carriage shows
@@ -504,6 +527,8 @@ private:
         float appliedDeform = 0.0f;
     };
     std::vector<DeformState> deform_;
+    std::vector<double> cgGroundOffsetM_;
+    std::vector<unsigned char> cgGroundHasOffset_;
     void applyPlasticMeshDeformation(std::size_t index);
     std::vector<std::map<std::uint32_t,double>> finAngles_;
     struct FinFrame {

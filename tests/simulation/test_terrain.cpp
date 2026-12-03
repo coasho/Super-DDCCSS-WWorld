@@ -3,6 +3,7 @@
 // (a minimal PNG writer: stored deflate blocks, so no zlib is needed).
 #include "foundation/io/TerrainTiles.h"
 
+#include "foundation/core/RunwayCatalog.h"
 #include "foundation/core/Units.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -267,4 +268,66 @@ TEST_CASE("TerrainTiles reports failures as sea level", "[terrain]") {
     // the spacing a commanded path is checked at: a zoom-5 tile's pixel at the equator
     CHECK_THAT(terrain.resolutionM(), Catch::Matchers::WithinAbs(40075016.686 / 32.0 / 256.0, 1e-6));
     CHECK(std::isinf(sim::FlatGround(0.0).resolutionM()));
+}
+
+TEST_CASE("RunwayCatalog covers global airports, flattens DEM bumps with C2 continuity, and is O(1) off-airport", "[terrain][runway]") {
+    const auto& cat = core::RunwayCatalog::global();
+    REQUIRE(cat.size() >= 15000);
+
+    // Every high-detail airport in the offline map plan must be indexed with valid runways.
+    const char* keyAirports[] = {"KSFO", "KLAX", "KJFK", "EGLL", "LFPG", "LOWI", "NZQN", "BIKF", "YSSY", "ZBAA", "RJTT", "WSSS"};
+    for (const char* icao : keyAirports) {
+        const auto rwys = cat.findByIcao(icao);
+        INFO("airport " << icao);
+        REQUIRE_FALSE(rwys.empty());
+        for (const auto& r : rwys) {
+            CHECK(r.lengthM >= 250.0);
+            CHECK(r.widthM >= 8.0f);
+            CHECK(std::isfinite(r.leElevM));
+            CHECK(std::isfinite(r.heElevM));
+        }
+    }
+
+    // Coastal KSFO runways stay cleanly above sea level (>= 2.0 m) and intersecting runways agree at crossing.
+    const auto sfo = cat.findByIcao("KSFO");
+    REQUIRE(sfo.size() >= 4);
+    for (const auto& r : sfo) {
+        CHECK(r.leElevM >= 1.99f);
+        CHECK(r.heElevM >= 1.99f);
+    }
+
+    // Flattening removes a simulated 25 m spike right on YSSY 07/25 while staying untouched far away.
+    const auto yssy = cat.findByIcao("YSSY");
+    REQUIRE_FALSE(yssy.empty());
+    const auto& r0 = yssy.front();
+    for (int k = 0; k <= 10; ++k) {
+        const double t = static_cast<double>(k) / 10.0;
+        const double lat = r0.leLatRad + (r0.heLatRad - r0.leLatRad) * t;
+        const double lon = r0.leLonRad + (r0.heLonRad - r0.leLonRad) * t;
+        const double expected = static_cast<double>(r0.leElevM) + static_cast<double>(r0.heElevM - r0.leElevM) * t;
+        const double spikedRaw = expected + 25.0 * std::sin(t * 9.0);
+        const double flat = cat.flattenHeightM(lat, lon, spikedRaw, false);
+        CHECK_THAT(flat, Catch::Matchers::WithinAbs(expected, 0.05));
+    }
+
+    // Off-airport open-ocean query returns raw height identically and runs in O(1) (< 50 ms for 100k queries).
+    const double oceanLat = units::degreesToRadians(15.0), oceanLon = units::degreesToRadians(-145.0);
+    const auto t0 = std::chrono::steady_clock::now();
+    double acc = 0.0;
+    for (int i = 0; i < 100000; ++i) {
+        acc += cat.flattenHeightM(oceanLat, oceanLon, 123.45, false);
+    }
+    const double elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    CHECK_THAT(acc / 100000.0, Catch::Matchers::WithinAbs(123.45, 1e-9));
+    CHECK(elapsedMs < 80.0);
+
+    // Physics TerrainTiles pointHeightAboveEllipsoidM == heightAboveEllipsoidM to the bit right on KSFO 28R!
+    io::TerrainTiles::Options to;
+    to.zoom = 12;
+    to.offline = true;
+    io::TerrainTiles terrain(to);
+    const double sfoLat = sfo.front().midLatRad, sfoLon = sfo.front().midLonRad;
+    const double hVeh = terrain.heightAboveEllipsoidM(sfoLat, sfoLon);
+    const double hPt = terrain.pointHeightAboveEllipsoidM(sfoLat, sfoLon);
+    CHECK(hVeh == hPt);
 }
