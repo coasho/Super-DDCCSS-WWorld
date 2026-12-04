@@ -442,167 +442,198 @@ TEST_CASE("SIM-M09 Mission Systems M1: autonomous 1v1 Agent + C2 DMS consent loo
     CHECK(run1.sawDetonation == run2.sawDetonation);
 }
 
-TEST_CASE("SIM-M09 MS-7f: measured 4v4 real-time air-to-air scenario with Mode 5 IFF, DMS tracks, and determinism",
-          "[sim-m09][ms7f][4v4][performance]") {
-    auto run4v4 = [](std::uint64_t seed, unsigned sensorSteps, unsigned missileSteps,
-                     double& outSensorsWallS, double& outMissileWallS,
-                     std::size_t& outTracks, std::size_t& outLinkTracks,
-                     std::size_t& outContacts, std::size_t& outWeapons,
-                     bool& outIffObserved) -> std::uint64_t {
-        World world(makeWorldOptions(seed, 4));
+namespace {
 
-        // 4 Blue (2x F-35A with Mode 5 IFF AN/ASQ-242 + 2x F-16C) vs 4 Red (4x Su-27S with N001 + OEPS-27 + SPO-15).
-        // Load BVR radar missiles (AIM-120C / R-27R) for the real-time BVR benchmark; on-rail IR thermal-reticle
-        // rasterization cost is recorded separately in docs/sdk/sim-m09-encounters.md.
-        std::vector<Vehicle> blueVehs;
-        std::vector<Vehicle> redVehs;
-        for (int i = 0; i < 4; ++i) {
-            const char* bType = (i < 2) ? "f35a" : "f16c";
-            const std::string bName = "blue_" + std::to_string(i + 1);
-            auto bv = world.createVehicle(makeAircraft(bType, bName.c_str(), 35.0, -118.12 + 0.08 * i, 7500.0 + 200.0 * i, 0.0, 240.0));
-            const auto bSt = *findPayload(world.createAgent(bv, "tmp_b_" + std::to_string(i)), ms::Family::StoreStation);
-            REQUIRE(bv.loadStore(bSt, i < 2 ? 4 : 1, "aim-120c") == ms::Reason::None);
-            REQUIRE(bv.loadStore(bSt, i < 2 ? 8 : 9, "aim-120c") == ms::Reason::None);
-            setHsa(bv, 0.0, 7500.0 + 200.0 * i, 240.0);
-            blueVehs.push_back(bv);
+std::uint64_t runSimM09Scenario4v4(std::uint64_t seed, unsigned sensorSteps, unsigned missileSteps,
+                                   double& outSensorsWallS, double& outMissileWallS,
+                                   std::size_t& outTracks, std::size_t& outLinkTracks,
+                                   std::size_t& outContacts, std::size_t& outWeapons,
+                                   bool& outIffObserved) {
+    World world(makeWorldOptions(seed, 4));
 
-            const std::string rName = "red_" + std::to_string(i + 1);
-            auto rv = world.createVehicle(makeAircraft("su27s", rName.c_str(), 35.42, -118.12 + 0.08 * i, 7500.0 + 200.0 * i, 180.0, 240.0));
-            const auto rSt = *findPayload(world.createAgent(rv, "tmp_r_" + std::to_string(i)), ms::Family::StoreStation);
-            REQUIRE(rv.loadStore(rSt, 4, "r-27r") == ms::Reason::None);
-            REQUIRE(rv.loadStore(rSt, 7, "r-27r") == ms::Reason::None);
-            setHsa(rv, 180.0, 7500.0 + 200.0 * i, 240.0);
-            redVehs.push_back(rv);
+    // 4 Blue (2x F-35A with Mode 5 IFF AN/ASQ-242 + 2x F-16C) vs 4 Red (4x Su-27S with N001 + OEPS-27 + SPO-15).
+    // Load BVR radar missiles (AIM-120C / R-27R) for the real-time BVR benchmark; on-rail IR thermal-reticle
+    // rasterization cost is recorded separately in docs/sdk/sim-m09-encounters.md.
+    std::vector<Vehicle> blueVehs;
+    std::vector<Vehicle> redVehs;
+    for (int i = 0; i < 4; ++i) {
+        const char* bType = (i < 2) ? "f35a" : "f16c";
+        const std::string bName = "blue_" + std::to_string(i + 1);
+        auto bv = world.createVehicle(makeAircraft(bType, bName.c_str(), 35.0, -118.12 + 0.08 * i, 7500.0 + 200.0 * i, 0.0, 240.0));
+        const auto bSt = *findPayload(world.createAgent(bv, "tmp_b_" + std::to_string(i)), ms::Family::StoreStation);
+        REQUIRE(bv.loadStore(bSt, i < 2 ? 4 : 1, "aim-120c") == ms::Reason::None);
+        REQUIRE(bv.loadStore(bSt, i < 2 ? 8 : 9, "aim-120c") == ms::Reason::None);
+        setHsa(bv, 0.0, 7500.0 + 200.0 * i, 240.0);
+        blueVehs.push_back(bv);
+
+        const std::string rName = "red_" + std::to_string(i + 1);
+        auto rv = world.createVehicle(makeAircraft("su27s", rName.c_str(), 35.42, -118.12 + 0.08 * i, 7500.0 + 200.0 * i, 180.0, 240.0));
+        const auto rSt = *findPayload(world.createAgent(rv, "tmp_r_" + std::to_string(i)), ms::Family::StoreStation);
+        REQUIRE(rv.loadStore(rSt, 4, "r-27r") == ms::Reason::None);
+        REQUIRE(rv.loadStore(rSt, 7, "r-27r") == ms::Reason::None);
+        setHsa(rv, 180.0, 7500.0 + 200.0 * i, 240.0);
+        redVehs.push_back(rv);
+    }
+
+    // Blue tactical DMS net for P2P track sharing.
+    comm::NetSpec netSpec;
+    netSpec.name = "blue_4ship_link16";
+    const auto net = world.createNet(netSpec);
+    for (auto& bv : blueVehs) REQUIRE(world.joinNet(bv.id(), net));
+
+    std::vector<Agent> blueAgents, redAgents;
+    for (std::size_t i = 0; i < 4; ++i) {
+        blueAgents.push_back(world.createAgent(blueVehs[i], "blue_ma_" + std::to_string(i + 1)));
+        redAgents.push_back(world.createAgent(redVehs[i], "red_ma_" + std::to_string(i + 1)));
+    }
+
+    // Power on radars, RWRs, IRSTs, comm terminals, and stores across all 8 fighters.
+    for (auto& a : blueAgents) {
+        for (const auto& p : a.payloads()) {
+            if (p.family == ms::Family::AirRadar || p.family == ms::Family::Esm ||
+                p.family == ms::Family::CommTerminal || p.family == ms::Family::StoreStation ||
+                p.family == ms::Family::Countermeasures) {
+                (void)a.submit(ms::StateCommand{p.index, ms::PayloadState::Operate});
+            }
         }
-
-        // Blue tactical DMS net for P2P track sharing.
-        comm::NetSpec netSpec;
-        netSpec.name = "blue_4ship_link16";
-        const auto net = world.createNet(netSpec);
-        for (auto& bv : blueVehs) REQUIRE(world.joinNet(bv.id(), net));
-
-        std::vector<Agent> blueAgents, redAgents;
-        for (std::size_t i = 0; i < 4; ++i) {
-            blueAgents.push_back(world.createAgent(blueVehs[i], "blue_ma_" + std::to_string(i + 1)));
-            redAgents.push_back(world.createAgent(redVehs[i], "red_ma_" + std::to_string(i + 1)));
+    }
+    for (auto& a : redAgents) {
+        for (const auto& p : a.payloads()) {
+            if (p.family == ms::Family::AirRadar || p.family == ms::Family::Esm ||
+                p.family == ms::Family::PassiveOptical || p.family == ms::Family::StoreStation) {
+                (void)a.submit(ms::StateCommand{p.index, ms::PayloadState::Operate});
+            }
         }
+    }
 
-        // Power on radars, RWRs, IRSTs, comm terminals, and stores across all 8 fighters.
-        for (auto& a : blueAgents) {
-            for (const auto& p : a.payloads()) {
-                if (p.family == ms::Family::AirRadar || p.family == ms::Family::Esm ||
-                    p.family == ms::Family::CommTerminal || p.family == ms::Family::StoreStation ||
-                    p.family == ms::Family::Countermeasures) {
-                    (void)a.submit(ms::StateCommand{p.index, ms::PayloadState::Operate});
+    world.step(950u);
+
+    // Engage radars and Red IRSTs across all 8 fighters.
+    for (auto& a : blueAgents) {
+        if (auto r = findPayload(a, ms::Family::AirRadar)) {
+            ms::AmtiCommand cmd;
+            cmd.payload = *r;
+            cmd.mode = ms::AmtiMode::TrackWhileScan;
+            cmd.rangeScaleM = 120e3;
+            (void)a.submit(cmd);
+        }
+    }
+    for (auto& a : redAgents) {
+        if (auto r = findPayload(a, ms::Family::AirRadar)) {
+            ms::AmtiCommand cmd;
+            cmd.payload = *r;
+            cmd.mode = ms::AmtiMode::TrackWhileScan;
+            cmd.rangeScaleM = 120e3;
+            (void)a.submit(cmd);
+        }
+        if (auto opt = findPayload(a, ms::Family::PassiveOptical)) {
+            ms::PayloadTask task;
+            task.payload = *opt;
+            task.kind = ms::TaskKind::Search;
+            (void)a.submit(task);
+        }
+    }
+
+    // Phase A: Measure 4v4 all-sensors + Mode 5 IFF + Link 16 DMS track sharing real-time performance.
+    const auto ts0 = std::chrono::steady_clock::now();
+    const unsigned chunk = 15u;
+    for (unsigned done = 0; done < sensorSteps; done += chunk) {
+        const unsigned n = std::min(chunk, sensorSteps - done);
+        world.step(n);
+        for (auto& a : blueAgents) (void)a.publishTracks();
+    }
+    const auto ts1 = std::chrono::steady_clock::now();
+    outSensorsWallS = std::chrono::duration<double>(ts1 - ts0).count();
+
+    // Phase B: Release 1 Blue AIM-120C + F-16C chaff and measure live 4v4 + active-missile real-time performance.
+    if (auto r = findPayload(blueAgents[0], ms::Family::AirRadar)) {
+        if (auto st = findPayload(blueAgents[0], ms::Family::StoreStation)) {
+            const auto tr = blueAgents[0].amtiTracks(*r);
+            if (!tr.empty()) {
+                const auto desig = blueAgents[0].designate(*r, tr[0].id);
+                if (desig != 0) {
+                    ms::StrikeCommand sc;
+                    sc.payload = *st;
+                    sc.store = "aim-120c";
+                    sc.quantity = 1;
+                    sc.target = desig;
+                    sc.consent = true;
+                    (void)blueVehs[0].submit(sc);
                 }
             }
         }
-        for (auto& a : redAgents) {
-            for (const auto& p : a.payloads()) {
-                if (p.family == ms::Family::AirRadar || p.family == ms::Family::Esm ||
-                    p.family == ms::Family::PassiveOptical || p.family == ms::Family::StoreStation) {
-                    (void)a.submit(ms::StateCommand{p.index, ms::PayloadState::Operate});
-                }
+    }
+    (void)blueAgents[2].dispense(false);
+    (void)blueAgents[3].dispense(false);
+
+    const auto tm0 = std::chrono::steady_clock::now();
+    for (unsigned done = 0; done < missileSteps; done += chunk) {
+        const unsigned n = std::min(chunk, missileSteps - done);
+        world.step(n);
+        for (auto& a : blueAgents) (void)a.publishTracks();
+    }
+    const auto tm1 = std::chrono::steady_clock::now();
+    outMissileWallS = std::chrono::duration<double>(tm1 - tm0).count();
+
+    outTracks = 0;
+    outLinkTracks = 0;
+    outContacts = 0;
+    outIffObserved = false;
+    for (const auto& a : blueAgents) {
+        if (auto r = findPayload(a, ms::Family::AirRadar)) outTracks += a.amtiTracks(*r).size();
+        outLinkTracks += a.linkTracks().size();
+        if (auto e = findPayload(a, ms::Family::Esm)) outContacts += a.contacts(*e).size();
+        if (auto comm = findPayload(a, ms::Family::CommTerminal)) {
+            for (const auto& kv : a.payloadReport(*comm)) {
+                if (std::string_view(kv.name) == "iff_mode5" && kv.value > 0.5) outIffObserved = true;
             }
         }
+    }
+    for (const auto& a : redAgents) {
+        if (auto r = findPayload(a, ms::Family::AirRadar)) outTracks += a.amtiTracks(*r).size();
+        if (auto e = findPayload(a, ms::Family::Esm)) outContacts += a.contacts(*e).size();
+    }
+    auto ref = world.referee();
+    outWeapons = ref.weapons().size();
+    return digestWorld(ref);
+}
 
-        world.step(950u);
+} // namespace
 
-        // Engage radars and Red IRSTs across all 8 fighters.
-        for (auto& a : blueAgents) {
-            if (auto r = findPayload(a, ms::Family::AirRadar)) {
-                ms::AmtiCommand cmd;
-                cmd.payload = *r;
-                cmd.mode = ms::AmtiMode::TrackWhileScan;
-                cmd.rangeScaleM = 120e3;
-                (void)a.submit(cmd);
-            }
-        }
-        for (auto& a : redAgents) {
-            if (auto r = findPayload(a, ms::Family::AirRadar)) {
-                ms::AmtiCommand cmd;
-                cmd.payload = *r;
-                cmd.mode = ms::AmtiMode::TrackWhileScan;
-                cmd.rangeScaleM = 120e3;
-                (void)a.submit(cmd);
-            }
-            if (auto opt = findPayload(a, ms::Family::PassiveOptical)) {
-                ms::PayloadTask task;
-                task.payload = *opt;
-                task.kind = ms::TaskKind::Search;
-                (void)a.submit(task);
-            }
-        }
-
-        // Phase A: Measure 4v4 all-sensors + Mode 5 IFF + Link 16 DMS track sharing real-time performance.
-        const auto ts0 = std::chrono::steady_clock::now();
-        const unsigned chunk = 15u;
-        for (unsigned done = 0; done < sensorSteps; done += chunk) {
-            const unsigned n = std::min(chunk, sensorSteps - done);
-            world.step(n);
-            for (auto& a : blueAgents) (void)a.publishTracks();
-        }
-        const auto ts1 = std::chrono::steady_clock::now();
-        outSensorsWallS = std::chrono::duration<double>(ts1 - ts0).count();
-
-        // Phase B: Release 1 Blue AIM-120C + F-16C chaff and measure live 4v4 + active-missile real-time performance.
-        if (auto r = findPayload(blueAgents[0], ms::Family::AirRadar)) {
-            if (auto st = findPayload(blueAgents[0], ms::Family::StoreStation)) {
-                const auto tr = blueAgents[0].amtiTracks(*r);
-                if (!tr.empty()) {
-                    const auto desig = blueAgents[0].designate(*r, tr[0].id);
-                    if (desig != 0) {
-                        ms::StrikeCommand sc;
-                        sc.payload = *st;
-                        sc.store = "aim-120c";
-                        sc.quantity = 1;
-                        sc.target = desig;
-                        sc.consent = true;
-                        (void)blueVehs[0].submit(sc);
-                    }
-                }
-            }
-        }
-        (void)blueAgents[2].dispense(false);
-        (void)blueAgents[3].dispense(false);
-
-        const auto tm0 = std::chrono::steady_clock::now();
-        for (unsigned done = 0; done < missileSteps; done += chunk) {
-            const unsigned n = std::min(chunk, missileSteps - done);
-            world.step(n);
-            for (auto& a : blueAgents) (void)a.publishTracks();
-        }
-        const auto tm1 = std::chrono::steady_clock::now();
-        outMissileWallS = std::chrono::duration<double>(tm1 - tm0).count();
-
-        outTracks = 0;
-        outLinkTracks = 0;
-        outContacts = 0;
-        outIffObserved = false;
-        for (const auto& a : blueAgents) {
-            if (auto r = findPayload(a, ms::Family::AirRadar)) outTracks += a.amtiTracks(*r).size();
-            outLinkTracks += a.linkTracks().size();
-            if (auto e = findPayload(a, ms::Family::Esm)) outContacts += a.contacts(*e).size();
-            if (auto comm = findPayload(a, ms::Family::CommTerminal)) {
-                for (const auto& kv : a.payloadReport(*comm)) {
-                    if (std::string_view(kv.name) == "iff_mode5" && kv.value > 0.5) outIffObserved = true;
-                }
-            }
-        }
-        for (const auto& a : redAgents) {
-            if (auto r = findPayload(a, ms::Family::AirRadar)) outTracks += a.amtiTracks(*r).size();
-            if (auto e = findPayload(a, ms::Family::Esm)) outContacts += a.contacts(*e).size();
-        }
-        auto ref = world.referee();
-        outWeapons = ref.weapons().size();
-        return digestWorld(ref);
-    };
-
-    // 1. Measured 4v4 real-time run: 10 s sensors-only + 10 s live AIM-120C + chaff.
+TEST_CASE("SIM-M09 MS-7f: 4v4 air-to-air scenario with Mode 5 IFF, DMS tracks, and determinism",
+          "[sim-m09][ms7f][4v4]") {
+    // 1. Functional 4v4 verification: tracks, Link 16 DMS sharing, ESM contacts, live AIM-120C, and Mode 5 IFF.
     double sensorsWallS = 0.0, missileWallS = 0.0;
     std::size_t tracks = 0, linkTracks = 0, contacts = 0, weapons = 0;
     bool iffObserved = false;
-    (void)run4v4(9001ull, 300u, 300u, sensorsWallS, missileWallS, tracks, linkTracks, contacts, weapons, iffObserved);
+    (void)runSimM09Scenario4v4(9001ull, 300u, 300u, sensorsWallS, missileWallS, tracks, linkTracks, contacts, weapons, iffObserved);
+
+    CHECK(tracks >= 4u);
+    CHECK(linkTracks >= 1u);
+    CHECK(contacts >= 2u);
+    CHECK(weapons >= 1u);
+    CHECK(iffObserved);
+
+    // 2. Bit-identical determinism across two independent seeded 4v4 + live-missile runs.
+    double sA = 0.0, mA = 0.0, sB = 0.0, mB = 0.0;
+    std::size_t tA = 0, lA = 0, cA = 0, wA = 0;
+    std::size_t tB = 0, lB = 0, cB = 0, wB = 0;
+    bool iffA = false, iffB = false;
+    const auto d1 = runSimM09Scenario4v4(7777ull, 90u, 90u, sA, mA, tA, lA, cA, wA, iffA);
+    const auto d2 = runSimM09Scenario4v4(7777ull, 90u, 90u, sB, mB, tB, lB, cB, wB, iffB);
+    CHECK(d1 == d2);
+    CHECK(tA == tB);
+    CHECK(lA == lB);
+    CHECK(cA == cB);
+    CHECK(wA == wB);
+}
+
+TEST_CASE("SIM-M09 MS-7f: measured 4v4 real-time RTF benchmark",
+          "[sim-m09][ms7f][4v4][perf]") {
+    double sensorsWallS = 0.0, missileWallS = 0.0;
+    std::size_t tracks = 0, linkTracks = 0, contacts = 0, weapons = 0;
+    bool iffObserved = false;
+    (void)runSimM09Scenario4v4(9001ull, 300u, 300u, sensorsWallS, missileWallS, tracks, linkTracks, contacts, weapons, iffObserved);
 
     const double sim10S = 300.0 * (4.0 / 120.0); // 10.0 s each
     const double sensorsRtf = (sensorsWallS > 0.0) ? (sim10S / sensorsWallS) : 0.0;
@@ -615,22 +646,4 @@ TEST_CASE("SIM-M09 MS-7f: measured 4v4 real-time air-to-air scenario with Mode 5
 
     CHECK(sensorsRtf >= 5.0);
     CHECK(missileRtf >= 1.0);
-    CHECK(tracks >= 4u);
-    CHECK(linkTracks >= 1u);
-    CHECK(contacts >= 2u);
-    CHECK(weapons >= 1u);
-    CHECK(iffObserved);
-
-    // 2. Bit-identical determinism across two independent seeded 4v4 + live-missile runs.
-    double sA = 0.0, mA = 0.0, sB = 0.0, mB = 0.0;
-    std::size_t tA = 0, lA = 0, cA = 0, wA = 0;
-    std::size_t tB = 0, lB = 0, cB = 0, wB = 0;
-    bool iffA = false, iffB = false;
-    const auto d1 = run4v4(7777ull, 90u, 90u, sA, mA, tA, lA, cA, wA, iffA);
-    const auto d2 = run4v4(7777ull, 90u, 90u, sB, mB, tB, lB, cB, wB, iffB);
-    CHECK(d1 == d2);
-    CHECK(tA == tB);
-    CHECK(lA == lB);
-    CHECK(cA == cB);
-    CHECK(wA == wB);
 }

@@ -702,7 +702,8 @@ fsim_set_warnings(fsim_tests)
 add_custom_command(TARGET fsim_tests POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:libJSBSim> $<TARGET_FILE_DIR:fsim_tests>)
 
-catch_discover_tests(fsim_tests ${FSIM_CATCH_DISCOVERY} TEST_SPEC "~[conformance]~[fleet]")
+catch_discover_tests(fsim_tests ${FSIM_CATCH_DISCOVERY} TEST_SPEC "~[conformance]~[fleet]~[perf]")
+catch_discover_tests(fsim_tests ${FSIM_CATCH_DISCOVERY} TEST_SPEC "[perf]" PROPERTIES LABELS perf RUN_SERIAL TRUE)
 # The fleet acceptance test (docs/flight-autonomy.md, 9.3): every capability every
 # aircraft advertises, flown within its class's thresholds - labelled, so it runs
 # on its own too (ctest -L fleet); CI runs it with the rest.
@@ -1289,8 +1290,10 @@ target_link_libraries(fsim_sim_m09_encounters_test PRIVATE fsim::sdk Catch2::Cat
 target_compile_definitions(fsim_sim_m09_encounters_test PRIVATE FSIM_TEST_JSBSIM_ROOT="${FSIM_JSBSIM_DATA_DIR}")
 add_dependencies(fsim_sim_m09_encounters_test fsim_payload_cards)
 fsim_set_warnings(fsim_sim_m09_encounters_test)
-add_test(NAME sim_m09_encounters COMMAND fsim_sim_m09_encounters_test)
-set_tests_properties(sim_m09_encounters PROPERTIES LABELS "sim-m09;native-engagement;performance" TIMEOUT 300 RUN_SERIAL TRUE)
+add_test(NAME sim_m09_encounters COMMAND fsim_sim_m09_encounters_test "~[perf]")
+set_tests_properties(sim_m09_encounters PROPERTIES LABELS "sim-m09;native-engagement" TIMEOUT 300 RUN_SERIAL TRUE)
+add_test(NAME sim_m09_encounters_perf COMMAND fsim_sim_m09_encounters_test "[perf]")
+set_tests_properties(sim_m09_encounters_perf PROPERTIES LABELS "sim-m09;native-engagement;perf" TIMEOUT 300 RUN_SERIAL TRUE)
 
 # SIM-M10: Aircraft guns, B-33 ammunition mass conservation, air-to-air ballistic damage, B-37 loaded-store RCS, and B-50 Mk 82 validation.
 add_executable(fsim_sim_m10_guns_rcs_ballistics_test simulation/test_sim_m10_guns_rcs_ballistics.cpp)
@@ -1313,8 +1316,10 @@ target_compile_definitions(fsim_destruction_debris_test PRIVATE
     FSIM_TEST_AIRCRAFT_DIR="${CMAKE_SOURCE_DIR}/aircraft")
 add_dependencies(fsim_destruction_debris_test fsim_m03_native_runtime)
 fsim_set_warnings(fsim_destruction_debris_test)
-add_test(NAME destruction_debris COMMAND fsim_destruction_debris_test)
+add_test(NAME destruction_debris COMMAND fsim_destruction_debris_test "~[perf]")
 set_tests_properties(destruction_debris PROPERTIES LABELS "vis-m11;damage;debris;native-engagement" TIMEOUT 300 RUN_SERIAL TRUE)
+add_test(NAME destruction_debris_perf COMMAND fsim_destruction_debris_test "[perf]")
+set_tests_properties(destruction_debris_perf PROPERTIES LABELS "vis-m11;damage;debris;perf" TIMEOUT 300 RUN_SERIAL TRUE)
 
 # VIS-M13: Unified compute GPU particle engine & combat VFX transport (gun tracers, muzzle flash, hits, flares, chaff, shockwaves).
 add_executable(fsim_combat_vfx_test simulation/test_combat_vfx.cpp)
@@ -1334,8 +1339,10 @@ target_link_libraries(fsim_sim_m11_weapon_perf_test PRIVATE fsim::sdk fsim::ms C
 target_compile_definitions(fsim_sim_m11_weapon_perf_test PRIVATE FSIM_TEST_JSBSIM_ROOT="${FSIM_JSBSIM_DATA_DIR}")
 add_dependencies(fsim_sim_m11_weapon_perf_test fsim_m03_native_runtime)
 fsim_set_warnings(fsim_sim_m11_weapon_perf_test)
-add_test(NAME sim_m11_weapon_perf COMMAND fsim_sim_m11_weapon_perf_test)
-set_tests_properties(sim_m11_weapon_perf PROPERTIES LABELS "sim-m11;native-engagement;performance" TIMEOUT 300 RUN_SERIAL TRUE)
+add_test(NAME sim_m11_weapon_perf COMMAND fsim_sim_m11_weapon_perf_test "~[perf]")
+set_tests_properties(sim_m11_weapon_perf PROPERTIES LABELS "sim-m11;native-engagement" TIMEOUT 300 RUN_SERIAL TRUE)
+add_test(NAME sim_m11_weapon_perf_rtf COMMAND fsim_sim_m11_weapon_perf_test "[perf]")
+set_tests_properties(sim_m11_weapon_perf_rtf PROPERTIES LABELS "sim-m11;native-engagement;perf" TIMEOUT 300 RUN_SERIAL TRUE)
 
 # VIS-M14: Tactical & EMSO 3-D Overlays, Fleet Propulsion Extension (B-57/B-59), and TacticalOverlaySegmentV1 transport.
 add_executable(fsim_tactical_overlays_test simulation/test_tactical_overlays.cpp)

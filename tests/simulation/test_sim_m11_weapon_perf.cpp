@@ -500,7 +500,7 @@ TEST_CASE("SIM-M11 micro-profile: RF computePath, RadioReceiverV1, and ThermalRe
     }
 }
 
-TEST_CASE("SIM-M11 HC-45: 4v4 multi-missile + on-rail IR determinism and >= 2.0x RTF", "[sim-m11][hc45][performance]") {
+TEST_CASE("SIM-M11 HC-45: 4v4 multi-missile + on-rail IR cross-worker determinism", "[sim-m11][hc45]") {
     // 1. Cross-worker bit-identical determinism on 4v4 + 2 live AIM-120C + on-rail AIM-9X/R-73 (2.0 s = 60 steps).
     const auto d1 = run4v4MultiMissileWithOnRailIr(20261111ull, 1u, 60u, false);
     const auto d8 = run4v4MultiMissileWithOnRailIr(20261111ull, 8u, 60u, false);
@@ -510,20 +510,28 @@ TEST_CASE("SIM-M11 HC-45: 4v4 multi-missile + on-rail IR determinism and >= 2.0x
     CHECK(d1.weaponsReleased == d8.weaponsReleased);
     CHECK(d1.digest == d8.digest);
 
-    // 2. Sustained 4v4 + 2 concurrent live AIM-120C + on-rail AIM-9X/R-73 (10.0 s = 300 steps, 8 workers).
+    // 2. 4v4 + 4 concurrent live missiles (2x AIM-120C + 2x AIM-9X) cross-worker determinism (w1 vs w8).
+    const auto f1 = run4v4MultiMissileWithOnRailIr(20261113ull, 1u, 60u, true);
+    const auto f8 = run4v4MultiMissileWithOnRailIr(20261113ull, 8u, 60u, true);
+    std::cout << "[SIM-M11 det-4live(2x120c+2x9x)] 2s sim w1=" << f1.wallS << "s (" << f1.rtf
+              << "x) w8=" << f8.wallS << "s (" << f8.rtf << "x) wpns=" << f8.weaponsReleased << "\n";
+    REQUIRE(f1.weaponsReleased >= 4u);
+    CHECK(f1.weaponsReleased == f8.weaponsReleased);
+    CHECK(f1.digest == f8.digest);
+}
+
+TEST_CASE("SIM-M11 HC-45: 4v4 multi-missile + on-rail IR >= 2.0x RTF benchmark", "[sim-m11][hc45][perf]") {
+    // 1. Sustained 4v4 + 2 concurrent live AIM-120C + on-rail AIM-9X/R-73 (10.0 s = 300 steps, 8 workers).
     const auto b2 = run4v4MultiMissileWithOnRailIr(20261112ull, 8u, 300u, false);
     std::cout << "[SIM-M11 bench-4v4+2x120c+onrailIR] 10s sim: wall=" << b2.wallS << "s RTF=" << b2.rtf
               << "x wpns=" << b2.weaponsReleased << "\n";
     CHECK(b2.weaponsReleased >= 2u);
     CHECK(b2.rtf >= 2.0);
 
-    // 3. 4v4 + 4 concurrent live missiles (2x AIM-120C + 2x AIM-9X) determinism (w1 vs w8) & RTF.
-    const auto f1 = run4v4MultiMissileWithOnRailIr(20261113ull, 1u, 60u, true);
+    // 2. 4v4 + 4 concurrent live missiles (2x AIM-120C + 2x AIM-9X) sustained RTF (8 workers).
     const auto f8 = run4v4MultiMissileWithOnRailIr(20261113ull, 8u, 60u, true);
-    std::cout << "[SIM-M11 bench-4v4+4live(2x120c+2x9x)] 2s sim w1=" << f1.wallS << "s (" << f1.rtf
-              << "x) w8=" << f8.wallS << "s (" << f8.rtf << "x) wpns=" << f8.weaponsReleased << "\n";
-    REQUIRE(f1.weaponsReleased >= 4u);
-    CHECK(f1.weaponsReleased == f8.weaponsReleased);
-    CHECK(f1.digest == f8.digest);
+    std::cout << "[SIM-M11 bench-4v4+4live(2x120c+2x9x)] 2s sim w8=" << f8.wallS << "s (" << f8.rtf
+              << "x) wpns=" << f8.weaponsReleased << "\n";
+    REQUIRE(f8.weaponsReleased >= 4u);
     CHECK(f8.rtf >= 2.0);
 }

@@ -130,7 +130,6 @@ TEST_CASE("terrain profile: read from the map set's own data, as faithful as the
     CHECK(obstructed >= 60); // (the comparison means something: relief in the way)
     CHECK(percentile(change, 0.5) <= percentile(noise, 0.5) + 0.1);
     CHECK(percentile(change, 0.95) <= percentile(noise, 0.95) + 0.5);
-    CHECK(newS < 0.25 * oldS);
 
     // warm: what a path costs once its tiles are decoded, and the profile's part of it
     std::mt19937_64 again(11);
@@ -157,4 +156,37 @@ TEST_CASE("terrain profile: read from the map set's own data, as faithful as the
         CHECK(std::isfinite(r.totalDb));
     }
     std::printf("terrain profile, warm: a path %.1f us, of which the profile %.1f us\n", pathS / paths * 1e6, profileS / paths * 1e6);
+}
+
+TEST_CASE("terrain profile: map set profile read meets wall-clock speedup over point-by-point", "[rf][terrain][mapset][perf]") {
+    const auto maps = platform::mapsDir();
+    if (!std::filesystem::is_directory(maps / "s3.amazonaws.com" / "elevation-tiles-prod" / "terrarium")) SKIP("no map set");
+    io::TerrainTiles::Options o;
+    o.zoom = 15;
+    o.offline = true;
+    io::TerrainTiles physics(o), separate(o);
+    const PointByPoint old(separate);
+    std::mt19937_64 rng(11);
+    std::uniform_real_distribution<double> lat(35.0, 39.5), lon(-123.0, -117.0), up(100.0, 3000.0), len(20e3, 350e3), dir(0.0, 6.283185307);
+    double oldS = 0.0, newS = 0.0;
+    const int paths = 400;
+    for (int k = 0; k < paths; ++k) {
+        const double la = lat(rng) * kDeg, lo = lon(rng) * kDeg;
+        double lb, lob;
+        geo::destination(la, lo, dir(rng), len(rng), lb, lob);
+        const ms::rf::Terminal a{la, lo, physics.heightAboveEllipsoidM(la, lo) + up(rng)};
+        const ms::rf::Terminal b{lb, lob, physics.heightAboveEllipsoidM(lb, lob) + up(rng)};
+        ms::rf::PathOptions p;
+        p.frequencyHz = 9.5e9;
+        p.ground = &old;
+        auto t0 = std::chrono::steady_clock::now();
+        (void)ms::rf::computePath(a, b, p);
+        auto t1 = std::chrono::steady_clock::now();
+        p.ground = &physics;
+        (void)ms::rf::computePath(a, b, p);
+        auto t2 = std::chrono::steady_clock::now();
+        oldS += std::chrono::duration<double>(t1 - t0).count(), newS += std::chrono::duration<double>(t2 - t1).count();
+    }
+    std::printf("terrain profile perf: cost %.2f ms a path, was %.2f ms\n", newS / paths * 1e3, oldS / paths * 1e3);
+    CHECK(newS < 0.25 * oldS);
 }

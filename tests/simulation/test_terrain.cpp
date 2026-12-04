@@ -310,16 +310,13 @@ TEST_CASE("RunwayCatalog covers global airports, flattens DEM bumps with C2 cont
         CHECK_THAT(flat, Catch::Matchers::WithinAbs(expected, 0.05));
     }
 
-    // Off-airport open-ocean query returns raw height identically and runs in O(1) (< 50 ms for 100k queries).
+    // Off-airport open-ocean query returns raw height identically.
     const double oceanLat = units::degreesToRadians(15.0), oceanLon = units::degreesToRadians(-145.0);
-    const auto t0 = std::chrono::steady_clock::now();
     double acc = 0.0;
     for (int i = 0; i < 100000; ++i) {
         acc += cat.flattenHeightM(oceanLat, oceanLon, 123.45, false);
     }
-    const double elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     CHECK_THAT(acc / 100000.0, Catch::Matchers::WithinAbs(123.45, 1e-9));
-    CHECK(elapsedMs < 80.0);
 
     // Physics TerrainTiles pointHeightAboveEllipsoidM == heightAboveEllipsoidM to the bit right on KSFO 28R!
     io::TerrainTiles::Options to;
@@ -330,4 +327,18 @@ TEST_CASE("RunwayCatalog covers global airports, flattens DEM bumps with C2 cont
     const double hVeh = terrain.heightAboveEllipsoidM(sfoLat, sfoLon);
     const double hPt = terrain.pointHeightAboveEllipsoidM(sfoLat, sfoLon);
     CHECK(hVeh == hPt);
+}
+
+TEST_CASE("RunwayCatalog open-ocean query meets O(1) wall-clock budget", "[terrain][runway][perf]") {
+    const auto& cat = core::RunwayCatalog::global();
+    REQUIRE(cat.size() >= 15000);
+    const double oceanLat = units::degreesToRadians(15.0), oceanLon = units::degreesToRadians(-145.0);
+    const auto t0 = std::chrono::steady_clock::now();
+    double acc = 0.0;
+    for (int i = 0; i < 100000; ++i) {
+        acc += cat.flattenHeightM(oceanLat, oceanLon, 123.45, false);
+    }
+    const double elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    CHECK_THAT(acc / 100000.0, Catch::Matchers::WithinAbs(123.45, 1e-9));
+    CHECK(elapsedMs < 80.0);
 }

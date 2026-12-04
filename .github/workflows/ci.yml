@@ -71,9 +71,12 @@ jobs:
         shell: pwsh
         run: .\fsim.cmd build
 
+      # Exclude wall-clock/RTF performance benchmarks (`-LE perf`) on shared GitHub runners to avoid
+      # false timing failures under noisy host contention; functional and determinism assertions stay enabled.
+      # Dedicated workstations run `.\fsim.cmd test -L perf` directly.
       - name: Test
         shell: pwsh
-        run: .\fsim.cmd test --no-tests=error -j 4 --timeout 3600
+        run: .\fsim.cmd test --no-tests=error -LE perf -j 4 --timeout 3600
 
       - name: Stage enabled distributions
         shell: pwsh

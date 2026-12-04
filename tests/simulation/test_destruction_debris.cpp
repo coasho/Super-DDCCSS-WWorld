@@ -320,12 +320,7 @@ TEST_CASE("VIS-M11 Catastrophic kill via ullage overpressure, sympathetic cook-o
         const double velDiff = dmg::length(meanVel - preVel);
         CHECK(velDiff < 25.0);
 
-        // Benchmark DebrisField step performance (acceptance target: < 0.05 ms/step on modern CPU, check < 0.5 ms generously for CI jitter)
-        const auto t0 = std::chrono::steady_clock::now();
         w.step(stepsFor(w, 2.5));
-        const auto t1 = std::chrono::steady_clock::now();
-        const double totalMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        CHECK(totalMs < 5000.0);
 
         std::vector<ipc::DebrisBodyWireV1> wire;
         w.debrisField().fillWire(wire);
@@ -2105,4 +2100,34 @@ TEST_CASE("Track 2C: Pilot ejection uses dedicated archetypes for ejection-seat 
         w.debrisField().fillWire(wire);
         CHECK(countEjectionBodies(wire) == 0);
     }
+}
+
+TEST_CASE("VIS-M11 DebrisField stepping meets wall-clock performance budget", "[vis-m11][debris][perf]") {
+    session::World w(lightweightOptions("vis-m11-debris-perf", 202));
+    w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+    const auto target = wing(w, "f16c", 3500.0, 235.0, 0, 0.50);
+    w.step(15);
+
+    const sim::VehicleState before = *w.vehicleState(target);
+    const dmg::V3 preVel = stateVelEcef(before);
+    const double preSpeed = std::max(dmg::length(preVel), 1.0);
+    session::Detonation det;
+    det.store = "aim-120c";
+    det.positionEcef[0] = before.positionEcef[0] + 2.5;
+    det.positionEcef[1] = before.positionEcef[1] + 2.0;
+    det.positionEcef[2] = before.positionEcef[2] + 1.0;
+    det.velocityEcef[0] = -preVel.x * 2.5;
+    det.velocityEcef[1] = -preVel.y * 2.5;
+    det.velocityEcef[2] = -preVel.z * 2.5;
+    det.axisEcef[0] = -preVel.x / preSpeed;
+    det.axisEcef[1] = -preVel.y / preSpeed;
+    det.axisEcef[2] = -preVel.z / preSpeed;
+    REQUIRE_FALSE(w.detonate(det).empty());
+    REQUIRE(w.debrisField().activeCount() >= 25);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    w.step(stepsFor(w, 2.5));
+    const auto t1 = std::chrono::steady_clock::now();
+    const double totalMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    CHECK(totalMs < 5000.0);
 }
