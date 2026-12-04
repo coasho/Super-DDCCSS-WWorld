@@ -2,7 +2,7 @@
 
 Repository: Super-DDCCSS-WWorld.
 Branch: main only.
-Implementation baseline: baf476f841970f1f3c90b8de0bf630e8a5478738.
+Release baseline: v1.0.0 (d05de371) + post-release hardening on main; see docs/status.md for current receipts.
 
 ## Context and filesystem boundaries
 
@@ -26,7 +26,7 @@ For those features, Claude owns native C++, C++/C/Python interfaces, examples, t
 
 Implement only explicitly assigned feature packages during the active write window. The documented assignments do not expand an implementation window's scope. Project documentation records public contracts, assigned tasks and acceptance evidence rather than personal execution notes.
 
-The reviewed Viewer baseline was delivered as a separate verified main commit and push: baf476f841970f1f3c90b8de0bf630e8a5478738. Generic M0, M1 and noncombat M2 have been delivered on main; the latest M1 follow-up is 2bad550. Progress reviewed on 2026-10-15 at main 6e8b4aa: M4 independently accepted at 54b7fb9; simulation/interface compatibility prerequisite accepted at 08e3afe; M5 core implemented in 6e8b4aa and awaiting independent acceptance. Full M5 extension handlers, first-package acceptance, M6-M8 and joint/Viewer acceptance remain pending. See docs/status.md for current status and dated evidence. Preserve the frozen generic M0 schemas, native mappings, lifetime/error and ownership contracts when adding downstream interfaces.
+The non-MA simulation, mission-systems, weapon-physics, destruction/VFX, visualization, 35-aircraft Hangar/RCS parity and dual-preset packaging baseline is delivered at `v1.0.0` on `main` (see `docs/status.md` and `docs/sdk/v1-release-acceptance.md`). On the MA training track, generic M0, M1, noncombat M2, M4, M5 core, M6 noncombat, M7 core and M8 generic foundations exist on `main` while full M5 combat extension handlers, full M6-M8 combat cases (J5, J9, combat J3/J8/J10) and complete joint Viewer acceptance remain pending. Equipment OEM calibration (`SIM-M03` / `B-36`, `B-50`, `B-66`), owner fixed-equipment disposition (`B-38`), upstream NVIDIA Flow single-device interop (`B-61`) and formal upper-layer MA/DRL work remain explicitly open. Preserve frozen generic M0 schemas, native mappings, lifetime/error and ownership contracts when extending downstream interfaces.
 
 The first complete Claude package is the noncombat mission episode gateway: M1 + M4 + noncombat reports + minimal M5 core through installed public C++, C99 and Python. Only an interim gateway smoke check may precede full M4 fixture acceptance; complete M5 core and first-package acceptance require full M4. The supplied native-state reset fixture uses already accepted SDK behavior and need not wait for new policy implementation. M5 core is independent of M3; full M5 requires both core and combat gates. M6 noncombat composition consumes M5 core; full composition scenarios consume M5 full. M7 core consumes M6 noncombat and remains separate from combat outcome/reward gates; full M7 also requires full M6.
 

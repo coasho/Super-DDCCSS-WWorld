@@ -60,5 +60,6 @@ Evidence applies to the date, build, scenario and scope it records. Source inspe
 | [Hangar construction and evidence](hangar-system.md) | Shared VLM workflow and current machine-readable fleet/native/runtime report locations |
 | [Model effects inventory](hangar-effects.md) | Generated visual nodes and effect metadata available to consumers |
 | [Flight-stability results](../src/applications/testbench/results/stability/SUMMARY.md) | Per-aircraft recorded checks, with raw JSON beside the summary |
+| [Status and verification archive](status-archive.md) | Dated delivery receipts, architecture migration logs and historical verification records moved from [status](status.md) |
 
 For new results, preserve the configuration and limitations with the evidence and update [status](status.md) to link it. The [development guide](development.md) defines validation expectations; the [resource guide](resources.md) defines when generated inventories need refreshing.

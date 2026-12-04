@@ -1,8 +1,8 @@
 # C ABI
 
-`#include <fsim/fsim_c.h>` - the binding surface for any language with a C
-FFI (Rust `bindgen`, C#, Julia, Go, ...). The platform's own Python SDK
-([python.md](python.md)) is built on it.
+`#include <fsim/fsim_c.h>` - the cross-toolchain binary-stable binding surface for C, MSVC C++, and any language with a C
+FFI (Rust `bindgen`, C#, Julia, Go, ...). The platform's own Python `abi3` SDK
+([python.md](python.md)) is built on it. By contrast, the C++ `FSIM_API` headers (`include/fsim/*.h`) expose STL types across DLL boundaries and are supported only with the same toolchain (`UCRT64` GCC/libstdc++) that built `libfsim.dll`.
 
 Rules: opaque handles, plain structs with a leading `struct_size` (call the
 `*_init` function, then override fields), buffers and strings owned by the
