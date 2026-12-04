@@ -347,8 +347,8 @@ private:
         if(!reticleConfigured_) {
             if(!reticlePolicy_) {
                 const auto* eng=dynamic_cast<const EngineeringSeekerV3*>(inner_.get());
-                REQUIRE(eng);REQUIRE(eng->reticleReceiverConfigurationV1());
-                reticlePolicy_=eng->reticleReceiverConfigurationV1()->policy;
+                REQUIRE(eng);REQUIRE(eng->receiverConfiguration());REQUIRE(eng->receiverConfiguration()->reticle);
+                reticlePolicy_=eng->receiverConfiguration()->reticle->policy;
             }
             REQUIRE(reticleProbe_.configure(*reticlePolicy_,error));reticleConfigured_=true;
         }

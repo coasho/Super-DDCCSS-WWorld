@@ -268,8 +268,8 @@ TEST_CASE("Actual Sidewinder reticle cannot acquire an empty curved Earth horizo
     ProfileV1 profile;std::string error;
     REQUIRE(readProfileV1(library/"aim-9m.json",*cards.at("aim-9m"),profile,error));
     const auto* descriptor=profile.find("seeker");REQUIRE(descriptor);
-    DescriptorV1 scalar;ReceiverConfigurationV3 configuration;
-    REQUIRE(receiverConfigurationV3(*descriptor,scalar,configuration,error));REQUIRE(configuration.reticle);
+    DescriptorV1 scalar;ReceiverConfiguration configuration;
+    REQUIRE(parseReceiverConfiguration(*descriptor,scalar,configuration,error));REQUIRE(configuration.reticle);
     const auto& policy=configuration.reticle->policy;
     const auto& background=configuration.reticle->scene;
     // Independently derive the same physical 6 km Earth limb used by World.
@@ -564,14 +564,14 @@ TEST_CASE("All seven actual nonimaging cards select and execute the scalar retic
         INFO(id);std::string error;const auto card=cards.at(id);ProfileV1 profile;
         REQUIRE(readProfileV1(library/(std::string(id)+".json"),*card,profile,error));
         const auto descriptor=*profile.find("seeker");REQUIRE(descriptor.bindings.at("receiver_model")=="thermal_conscan_reticle.v1");
-        DescriptorV1 scalar;ReceiverConfigurationV3 receiver;
-        REQUIRE(receiverConfigurationV3(descriptor,scalar,receiver,error));REQUIRE(receiver.reticle);
-        CHECK_FALSE(receiver.inherited.dual);CHECK(receiver.inherited.single.kind==PhysicalReceiverKindV1::Scalar);
+        DescriptorV1 scalar;ReceiverConfiguration receiver;
+        REQUIRE(parseReceiverConfiguration(descriptor,scalar,receiver,error));REQUIRE(receiver.reticle);
+        CHECK_FALSE(receiver.dual);CHECK(receiver.kind==PhysicalReceiverKind::Scalar);
         CHECK(receiver.reticle->policy.periods==12);CHECK(receiver.reticle->policy.frequencyHz==Catch::Approx(132.62911924324612));
         auto malformed=descriptor;malformed.bindings["reticle_pattern"]="unknown";
-        CHECK_FALSE(receiverConfigurationV3(malformed,scalar,receiver,error));
+        CHECK_FALSE(parseReceiverConfiguration(malformed,scalar,receiver,error));
         malformed=descriptor;malformed.parameters.erase("receiver_reticle_frequency_hz");
-        CHECK_FALSE(receiverConfigurationV3(malformed,scalar,receiver,error));
+        CHECK_FALSE(parseReceiverConfiguration(malformed,scalar,receiver,error));
         weapon::Spec spec;REQUIRE(weapon::configureCompositionV1(*card,profile,spec,spec,error));
         ProviderContextV1 context{*card,profile,spec,std::nullopt};
         auto provider=builtInProvidersV1().seeker.create(descriptor,context,error);INFO(error);REQUIRE(provider);
@@ -692,7 +692,7 @@ TEST_CASE("Actual thermal association predicts at the measured capture epoch", "
     const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());const auto card=cards.at("aim-9m");
     ProfileV1 profile;REQUIRE(readProfileV1(library/"aim-9m.json",*card,profile,error));
     weapon::Spec spec;REQUIRE(weapon::configureCompositionV1(*card,profile,spec,spec,error));
-    DescriptorV1 scalar;ReceiverConfigurationV3 receiver;REQUIRE(receiverConfigurationV3(*profile.find("seeker"),scalar,receiver,error));REQUIRE(receiver.reticle);
+    DescriptorV1 scalar;ReceiverConfiguration receiver;REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),scalar,receiver,error));REQUIRE(receiver.reticle);
     ProviderContextV1 context{*card,profile,spec,std::nullopt};auto provider=builtInProvidersV1().seeker.create(*profile.find("seeker"),context,error);REQUIRE(provider);
     auto* sensor=dynamic_cast<ThermalReticleSeekerExecutionV1*>(provider.get());REQUIRE(sensor);
     std::optional<SeekerTrackV2> captured;
@@ -824,8 +824,8 @@ TEST_CASE("Captured centered Sidewinder evidence retains an honest bearing acros
     const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());
     ProfileV1 profile;std::string error;
     REQUIRE(readProfileV1(library/"aim-9m.json",*cards.at("aim-9m"),profile,error));
-    DescriptorV1 scalar;ReceiverConfigurationV3 configuration;
-    REQUIRE(receiverConfigurationV3(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
+    DescriptorV1 scalar;ReceiverConfiguration configuration;
+    REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
     ThermalReticleReceiverV1 receiver;REQUIRE(receiver.configure(configuration.reticle->policy,error));
     // Exact read14.700/capture14.691343 actual ADC charges from the frozen
     // current AIM-9M chain. No expected photons, source geometry or identity
@@ -884,8 +884,8 @@ TEST_CASE("Captured source-free Magic horizon cannot become a false strip bearin
     const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());
     ProfileV1 profile;std::string error;
     REQUIRE(readProfileV1(library/"magic-2.json",*cards.at("magic-2"),profile,error));
-    DescriptorV1 scalar;ReceiverConfigurationV3 configuration;
-    REQUIRE(receiverConfigurationV3(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
+    DescriptorV1 scalar;ReceiverConfiguration configuration;
+    REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
     ThermalReticleReceiverV1 receiver;REQUIRE(receiver.configure(configuration.reticle->policy,error));
     // Frozen actual raw capture46.924084511: the only opponent is145deg
     // outside the optical field; launcher is excluded by the production
@@ -929,8 +929,8 @@ TEST_CASE("Captured Magic source and unknown horizon must meet the original join
     const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());
     ProfileV1 profile;std::string error;
     REQUIRE(readProfileV1(library/"magic-2.json",*cards.at("magic-2"),profile,error));
-    DescriptorV1 scalar;ReceiverConfigurationV3 configuration;
-    REQUIRE(receiverConfigurationV3(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
+    DescriptorV1 scalar;ReceiverConfiguration configuration;
+    REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
     const auto& policy=configuration.reticle->policy;
     ThermalReticleReceiverV1 receiver;REQUIRE(receiver.configure(policy,error));
     // Original current native residual4691.930328 at capture14.857219 is
@@ -982,8 +982,8 @@ TEST_CASE("Captured PL-8 second centered loss retains measured source evidence",
     const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());
     ProfileV1 profile;std::string error;
     REQUIRE(readProfileV1(library/"pl-8.json",*cards.at("pl-8"),profile,error));
-    DescriptorV1 scalar;ReceiverConfigurationV3 configuration;
-    REQUIRE(receiverConfigurationV3(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
+    DescriptorV1 scalar;ReceiverConfiguration configuration;
+    REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
     const auto& policy=configuration.reticle->policy;
     ThermalReticleReceiverV1 receiver;REQUIRE(receiver.configure(policy,error));
     // Actual current native ADC capture; pose is the native inference pose.
@@ -1038,8 +1038,8 @@ TEST_CASE("Captured PL-8 third centered loss retains measured source evidence", 
     const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());
     ProfileV1 profile;std::string error;
     REQUIRE(readProfileV1(library/"pl-8.json",*cards.at("pl-8"),profile,error));
-    DescriptorV1 scalar;ReceiverConfigurationV3 configuration;
-    REQUIRE(receiverConfigurationV3(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
+    DescriptorV1 scalar;ReceiverConfiguration configuration;
+    REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
     const auto& policy=configuration.reticle->policy;
     ThermalReticleReceiverV1 receiver;REQUIRE(receiver.configure(policy,error));
     // Actual current native ADC capture; pose is the native inference pose.
@@ -1094,8 +1094,8 @@ TEST_CASE("Captured R-60M first centered loss retains measured source evidence",
     const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());
     ProfileV1 profile;std::string error;
     REQUIRE(readProfileV1(library/"r-60m.json",*cards.at("r-60m"),profile,error));
-    DescriptorV1 scalar;ReceiverConfigurationV3 configuration;
-    REQUIRE(receiverConfigurationV3(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
+    DescriptorV1 scalar;ReceiverConfiguration configuration;
+    REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
     const auto& policy=configuration.reticle->policy;
     ThermalReticleReceiverV1 receiver;REQUIRE(receiver.configure(policy,error));
     // Actual current native ADC capture; pose is the native inference pose.
@@ -1150,8 +1150,8 @@ TEST_CASE("Captured R-60M second centered loss retains measured source evidence"
     const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());
     ProfileV1 profile;std::string error;
     REQUIRE(readProfileV1(library/"r-60m.json",*cards.at("r-60m"),profile,error));
-    DescriptorV1 scalar;ReceiverConfigurationV3 configuration;
-    REQUIRE(receiverConfigurationV3(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
+    DescriptorV1 scalar;ReceiverConfiguration configuration;
+    REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
     const auto& policy=configuration.reticle->policy;
     ThermalReticleReceiverV1 receiver;REQUIRE(receiver.configure(policy,error));
     // Actual current native ADC capture; pose is the native inference pose.
@@ -1206,8 +1206,8 @@ TEST_CASE("Captured PL-8 first moving exposure requires time-resolved source inf
     const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());
     ProfileV1 profile;std::string error;
     REQUIRE(readProfileV1(library/"pl-8.json",*cards.at("pl-8"),profile,error));
-    DescriptorV1 scalar;ReceiverConfigurationV3 configuration;
-    REQUIRE(receiverConfigurationV3(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
+    DescriptorV1 scalar;ReceiverConfiguration configuration;
+    REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
     const auto& policy=configuration.reticle->policy;
     ThermalReticleReceiverV1 receiver;REQUIRE(receiver.configure(policy,error));
     // Actual current native ADC capture; pose is the native inference pose.
@@ -1262,8 +1262,8 @@ TEST_CASE("Captured PL-8 second moving exposure requires time-resolved source in
     const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());
     ProfileV1 profile;std::string error;
     REQUIRE(readProfileV1(library/"pl-8.json",*cards.at("pl-8"),profile,error));
-    DescriptorV1 scalar;ReceiverConfigurationV3 configuration;
-    REQUIRE(receiverConfigurationV3(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
+    DescriptorV1 scalar;ReceiverConfiguration configuration;
+    REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
     const auto& policy=configuration.reticle->policy;
     ThermalReticleReceiverV1 receiver;REQUIRE(receiver.configure(policy,error));
     // Actual current native ADC capture; pose is the native inference pose.
@@ -1318,8 +1318,8 @@ TEST_CASE("Captured PL-8 moving exposure preserves time-varying ground occultati
     const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());
     ProfileV1 profile;std::string error;
     REQUIRE(readProfileV1(library/"pl-8.json",*cards.at("pl-8"),profile,error));
-    DescriptorV1 scalar;ReceiverConfigurationV3 configuration;
-    REQUIRE(receiverConfigurationV3(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
+    DescriptorV1 scalar;ReceiverConfiguration configuration;
+    REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
     const auto& policy=configuration.reticle->policy;
     ThermalReticleReceiverV1 receiver;REQUIRE(receiver.configure(policy,error));
     // Actual current native ADC capture; pose is the native inference pose.
@@ -1741,8 +1741,8 @@ TEST_CASE("Archived R60 measured packet retains its original static source-evide
     std::vector<std::string> errors;const auto library=std::filesystem::path(FSIM_TEST_STORE_DIR);
     const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());ProfileV1 profile;std::string error;
     REQUIRE(readProfileV1(library/"r-60m.json",*cards.at("r-60m"),profile,error));
-    DescriptorV1 scalar;ReceiverConfigurationV3 configuration;
-    REQUIRE(receiverConfigurationV3(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
+    DescriptorV1 scalar;ReceiverConfiguration configuration;
+    REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
     const auto& policy=configuration.reticle->policy;
     ThermalReticleReceiverV1 receiver;REQUIRE(receiver.configure(policy,error));
     auto measured=r60MissedStaticMeasuredPacket();
@@ -1781,8 +1781,8 @@ TEST_CASE("Invalid measured prior retains the complete captured no-prior result"
     std::vector<std::string> errors;const auto library=std::filesystem::path(FSIM_TEST_STORE_DIR);
     const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());ProfileV1 profile;std::string error;
     REQUIRE(readProfileV1(library/"r-60m.json",*cards.at("r-60m"),profile,error));
-    DescriptorV1 scalar;ReceiverConfigurationV3 configuration;
-    REQUIRE(receiverConfigurationV3(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
+    DescriptorV1 scalar;ReceiverConfiguration configuration;
+    REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
     const auto& policy=configuration.reticle->policy;
     ThermalReticleReceiverV1 receiver;REQUIRE(receiver.configure(policy,error));
     auto measured=r60MissedStaticMeasuredPacket();
@@ -1814,8 +1814,8 @@ TEST_CASE("Captured R60 moving exposures recover measured bearings from causal p
     std::vector<std::string> errors;const auto library=std::filesystem::path(FSIM_TEST_STORE_DIR);
     const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());ProfileV1 profile;std::string error;
     REQUIRE(readProfileV1(library/"r-60m.json",*cards.at("r-60m"),profile,error));
-    DescriptorV1 scalar;ReceiverConfigurationV3 configuration;
-    REQUIRE(receiverConfigurationV3(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
+    DescriptorV1 scalar;ReceiverConfiguration configuration;
+    REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),scalar,configuration,error));REQUIRE(configuration.reticle);
     const auto& policy=configuration.reticle->policy;
     ThermalReticleReceiverV1 receiver;REQUIRE(receiver.configure(policy,error));
 

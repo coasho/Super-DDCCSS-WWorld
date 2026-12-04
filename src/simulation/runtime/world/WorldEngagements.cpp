@@ -6,7 +6,7 @@
 #include "simulation/mission_systems/components/implementations/seeker/EngineeringSeekerV3.h"
 #include "simulation/mission_systems/components/implementations/seeker/ThermalDualBandReceiverV1.h"
 #include "simulation/mission_systems/components/implementations/seeker/ThermalReticleReceiverV1.h"
-#include "simulation/mission_systems/components/support/ReceiverConfigurationV1.h"
+#include "simulation/mission_systems/components/support/ReceiverConfiguration.h"
 #include "simulation/flight/NativeThermalSourceV1.h"
 #include "simulation/flight/GroundProvider.h"
 #include "foundation/io/AssetResolver.h"
@@ -178,25 +178,15 @@ bool opticalClear(V from,V to,const sim::GroundProvider* ground) {
     }
     return true;
 }
-const ms::components::ReceiverConfigurationV2* physicalReceiver(const ms::components::SeekerProviderV1* provider,
-    const ms::components::DescriptorV1* descriptor,ms::components::ReceiverConfigurationV2& scratch) {
+const ms::components::ReceiverConfiguration* resolvedReceiver(const ms::components::SeekerProviderV1* provider,
+    const ms::components::DescriptorV1* descriptor,ms::components::ReceiverConfiguration& scratch) {
     if(const auto* native=dynamic_cast<const ms::components::EngineeringSeekerV3*>(provider))
-        if(const auto* configured=native->receiverConfigurationV2())return configured;
+        if(const auto* configured=native->receiverConfiguration())return configured;
     if(!descriptor||!descriptor->bindings.count("receiver_model"))return nullptr;
     ms::components::DescriptorV1 normalized;std::string error;
-    return ms::components::receiverConfigurationV2(*descriptor,normalized,scratch,error)?&scratch:nullptr;
+    return ms::components::parseReceiverConfiguration(*descriptor,normalized,scratch,error)?&scratch:nullptr;
 }
-const ms::components::ReticleReceiverConfigurationV1* reticleReceiver(const ms::components::SeekerProviderV1* provider,
-    const ms::components::DescriptorV1* descriptor,ms::components::ReceiverConfigurationV3& scratch) {
-    if(const auto* native=dynamic_cast<const ms::components::EngineeringSeekerV3*>(provider))
-        if(const auto* configured=native->reticleReceiverConfigurationV1())return configured;
-    if(!descriptor)return nullptr;
-    const auto selection=descriptor->bindings.find("receiver_model");
-    if(selection==descriptor->bindings.end()||selection->second!="thermal_conscan_reticle.v1")return nullptr;
-    ms::components::DescriptorV1 scalar;std::string error;
-    return ms::components::receiverConfigurationV3(*descriptor,scalar,scratch,error)&&scratch.reticle?&*scratch.reticle:nullptr;
-}
-ms::components::ThermalSceneFrameV1 thermalBackground(const ms::components::ReceiverScenePolicyV1& policy,
+ms::components::ThermalSceneFrameV1 thermalBackground(const ms::components::ReceiverScenePolicy& policy,
     const sim::VehicleState& own,double time) {
     ms::components::ThermalSceneFrameV1 frame;frame.timeS=time;
     frame.up={std::cos(own.latitudeRad)*std::cos(own.longitudeRad),std::cos(own.latitudeRad)*std::sin(own.longitudeRad),std::sin(own.latitudeRad)};
@@ -207,7 +197,7 @@ ms::components::ThermalSceneFrameV1 thermalBackground(const ms::components::Rece
     frame.groundRadianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(policy.groundTemperatureK,1,policy.lowUm,policy.highUm);
     return frame;
 }
-void appendThermalFlare(ms::components::ThermalSceneFrameV1& frame,const ms::components::ReceiverScenePolicyV1& policy,
+void appendThermalFlare(ms::components::ThermalSceneFrameV1& frame,const ms::components::ReceiverScenePolicy& policy,
     const ms::countermeasure::Decoy& decoy,V direction,V rate,double range,double age,std::size_t source) {
     ms::components::ThermalRadiancePatchV1 flare;flare.direction=direction;flare.rangeM=range;flare.directionRate=rate;
     // Equal-area square half-width sqrt(pi)/2 * R_core so (2*radius)^2 == pi * R_core^2 preserves exact Stefan-Boltzmann W/sr.
@@ -218,7 +208,7 @@ void appendThermalFlare(ms::components::ThermalSceneFrameV1& frame,const ms::com
     flare.transmission=std::exp(-policy.extinctionPerM*range);flare.pathRadianceWm2Sr=frame.skyRadianceWm2Sr;
     frame.patches.push_back(flare);frame.refereeAttributionIndices.push_back(source);
 }
-void appendThermalDircmBeam(ms::components::ThermalSceneFrameV1& frame,const ms::components::ReceiverScenePolicyV1& policy,
+void appendThermalDircmBeam(ms::components::ThermalSceneFrameV1& frame,const ms::components::ReceiverScenePolicy& policy,
     const ms::DircmBeam& beam,const sim::VehicleState& missileState,V missilePos,V missileVel,
     const sim::EnvironmentState& env,const sim::GroundProvider* ground,std::optional<std::size_t> source) {
     using namespace ms::components::measured;
@@ -358,7 +348,7 @@ V directionRate(V relative,V relativeVelocity) {
     const double range=norm(relative);const auto ray=unit(relative);
     return range>0?scale(subtract(relativeVelocity,scale(ray,ms::components::measured::dot(relativeVelocity,ray))),1/range):V{};
 }
-void appendThermalAircraftFromSnapshot(ms::components::ThermalSceneFrameV1& frame,const ms::components::ReceiverScenePolicyV1& policy,
+void appendThermalAircraftFromSnapshot(ms::components::ThermalSceneFrameV1& frame,const ms::components::ReceiverScenePolicy& policy,
     const sim::VehicleState& own,const sim::VehicleState& target,
     const sim::NativeThermalSnapshotV1& temperatures,bool hasCg,const double cg[3],
     const ms::damage::AttachedGeometryView& geometry,const ms::components::ImageExtentV2& extent,std::size_t source) {
@@ -614,17 +604,15 @@ void World::prepareEngagements() {
         }
         const auto& seeker=e->seekerProvider->config();
         const bool finiteSensor=seeker.engineering.version==3;
-        ms::components::ReceiverConfigurationV2 receiverScratch;
+        ms::components::ReceiverConfiguration receiverScratch;
         const auto* seekerDescriptor=e->payloadProfile?e->payloadProfile->find("seeker"):nullptr;
         const bool physicalDeclared=seekerDescriptor&&seekerDescriptor->bindings.count("receiver_model");
-        const auto* receiverEnvelope=physicalReceiver(e->seekerProvider.get(),seekerDescriptor,receiverScratch);
-        const auto* receiver=receiverEnvelope?&receiverEnvelope->single:nullptr;
-        ms::components::ReceiverConfigurationV3 reticleScratch;
-        const auto* reticle=reticleReceiver(e->seekerProvider.get(),seekerDescriptor,reticleScratch);
-        const auto* thermalScenePolicy=reticle?&reticle->scene:receiver?&receiver->scene:nullptr;
-        const bool dualThermal=receiverEnvelope&&receiverEnvelope->dual&&receiverEnvelope->secondBandScene;
-        const bool thermalReceiver=reticle||(receiver&&(receiver->kind==ms::components::PhysicalReceiverKindV1::Image||receiver->kind==ms::components::PhysicalReceiverKindV1::Quadrant));
-        const bool radioReceiver=receiver&&receiver->kind==ms::components::PhysicalReceiverKindV1::Radio;
+        const auto* receiver=resolvedReceiver(e->seekerProvider.get(),seekerDescriptor,receiverScratch);
+        const auto* reticle=receiver&&receiver->reticle?&*receiver->reticle:nullptr;
+        const auto* thermalScenePolicy=receiver?&receiver->primaryScene():nullptr;
+        const bool dualThermal=receiver&&receiver->isDualThermal();
+        const bool thermalReceiver=receiver&&receiver->isThermal();
+        const bool radioReceiver=receiver&&receiver->isRadio();
         const auto* sceneClock=dynamic_cast<const ms::components::SeekerSceneClockV1*>(e->seekerProvider.get());
         bool captureGroundScene=!sceneClock||sceneClock->sceneCaptureDueV1(simTime_);
         std::vector<ms::components::SeekerSceneV3> sensorScenes;
@@ -660,7 +648,7 @@ void World::prepareEngagements() {
         }
         const bool semi=spec.seeker=="semi_active_radar";
         auto thermalScene=thermalReceiver?thermalBackground(*thermalScenePolicy,s,simTime_):ms::components::ThermalSceneFrameV1{};
-        auto secondThermalScene=dualThermal?thermalBackground(*receiverEnvelope->secondBandScene,s,simTime_):ms::components::ThermalSceneFrameV1{};
+        auto secondThermalScene=dualThermal?thermalBackground(*receiver->secondBandScene,s,simTime_):ms::components::ThermalSceneFrameV1{};
         ms::components::RadioSceneFrameV1 radioScene;radioScene.timeS=simTime_;radioScene.up=in.up;
         if(radioReceiver){radioScene.frequencyHz=semi&&illuminator?illuminator->spec().frequencyHz:receiver->radio.frequencyHz;
             radioScene.illuminationAvailable=semi&&in.illuminated&&illuminator&&launcher;
@@ -825,7 +813,7 @@ void World::prepareEngagements() {
                             if(snap.hasThermal)if(const auto geometry=seekerGeometryV1(*targetEntry)) {
                                 appendThermalAircraftFromSnapshot(thermalScene,*thermalScenePolicy,s,
                                     pool_->states()[targetEntry->slot],snap.thermal,snap.hasCg,snap.cg,*geometry,*cachedExtent,index);
-                                if(dualThermal)appendThermalAircraftFromSnapshot(secondThermalScene,*receiverEnvelope->secondBandScene,s,
+                                if(dualThermal)appendThermalAircraftFromSnapshot(secondThermalScene,*receiver->secondBandScene,s,
                                     pool_->states()[targetEntry->slot],snap.thermal,snap.hasCg,snap.cg,*geometry,*cachedExtent,index);
                             }
                         }
@@ -833,7 +821,7 @@ void World::prepareEngagements() {
                         const double age=std::max(0.,simTime_-decoy.launchTimeS);
                         const auto rate=directionRate(relative,delta(observation.velocity,physicalVelocity));
                         appendThermalFlare(thermalScene,*thermalScenePolicy,decoy,sample.direction,rate,range,age,index);
-                        if(dualThermal)appendThermalFlare(secondThermalScene,*receiverEnvelope->secondBandScene,decoy,sample.direction,rate,range,age,index);
+                        if(dualThermal)appendThermalFlare(secondThermalScene,*receiver->secondBandScene,decoy,sample.direction,rate,range,age,index);
                     }
                 }
                 if(radioReceiver&&sample.scene) {
@@ -942,7 +930,7 @@ void World::prepareEngagements() {
                     for(std::size_t k=0;k<attributions.size();++k)if(attributions[k]==beam.entity){attr=k;break;}
                     if(!attr){attributions.push_back(beam.entity);attr=attributions.size()-1u;}
                     appendThermalDircmBeam(thermalScene,*thermalScenePolicy,beam,s,physicalPosition,physicalVelocity,environment_,ground_.get(),attr);
-                    if(dualThermal)appendThermalDircmBeam(secondThermalScene,*receiverEnvelope->secondBandScene,beam,s,physicalPosition,physicalVelocity,environment_,ground_.get(),attr);
+                    if(dualThermal)appendThermalDircmBeam(secondThermalScene,*receiver->secondBandScene,beam,s,physicalPosition,physicalVelocity,environment_,ground_.get(),attr);
                 }
             }
             e->seekerAttributionsV3[simTime_]=std::move(attributions);
@@ -1883,16 +1871,14 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
     const auto& configured=*cached.configuredSpec;
     const auto& own=pool_->states()[launcher.slot];
     const auto& config=cached.provider->config();ms::components::SeekerFrameV2 frame;
-    ms::components::ReceiverConfigurationV2 receiverScratch;
-    const auto* receiverEnvelope=physicalReceiver(cached.provider.get(),descriptor,receiverScratch);
-    const auto* receiver=receiverEnvelope?&receiverEnvelope->single:nullptr;
-    ms::components::ReceiverConfigurationV3 reticleScratch;
-    const auto* reticle=reticleReceiver(cached.provider.get(),descriptor,reticleScratch);
-    const auto* thermalScenePolicy=reticle?&reticle->scene:receiver?&receiver->scene:nullptr;
-    const bool dualThermal=receiverEnvelope&&receiverEnvelope->dual&&receiverEnvelope->secondBandScene;
-    const bool physicalThermal=reticle||(receiver&&(receiver->kind==ms::components::PhysicalReceiverKindV1::Image||receiver->kind==ms::components::PhysicalReceiverKindV1::Quadrant));
+    ms::components::ReceiverConfiguration receiverScratch;
+    const auto* receiver=resolvedReceiver(cached.provider.get(),descriptor,receiverScratch);
+    const auto* reticle=receiver&&receiver->reticle?&*receiver->reticle:nullptr;
+    const auto* thermalScenePolicy=receiver?&receiver->primaryScene():nullptr;
+    const bool dualThermal=receiver&&receiver->isDualThermal();
+    const bool physicalThermal=receiver&&receiver->isThermal();
     auto thermalScene=physicalThermal?thermalBackground(*thermalScenePolicy,own,simTime_):ms::components::ThermalSceneFrameV1{};
-    auto secondThermalScene=dualThermal?thermalBackground(*receiverEnvelope->secondBandScene,own,simTime_):ms::components::ThermalSceneFrameV1{};
+    auto secondThermalScene=dualThermal?thermalBackground(*receiver->secondBandScene,own,simTime_):ms::components::ThermalSceneFrameV1{};
     const bool finiteSensor=config.engineering.version==3;
     frame.receiverSeed=Rng::forVehicle(options_.seed,0x4F4E5241494Cull,(static_cast<std::uint64_t>(launcher.info.id)<<16)|store).next();
     frame.bodyAxes=std::array<V,3>{{{own.rotationBodyToEcef[0],own.rotationBodyToEcef[3],own.rotationBodyToEcef[6]},
@@ -1931,7 +1917,7 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
             if(snap.hasThermal)if(const auto geometry=seekerGeometryV1(*candidate)) {
                 appendThermalAircraftFromSnapshot(thermalScene,*thermalScenePolicy,own,target,
                     snap.thermal,snap.hasCg,snap.cg,*geometry,*cachedExtent,frame.samples.size());
-                if(dualThermal)appendThermalAircraftFromSnapshot(secondThermalScene,*receiverEnvelope->secondBandScene,own,target,
+                if(dualThermal)appendThermalAircraftFromSnapshot(secondThermalScene,*receiver->secondBandScene,own,target,
                     snap.thermal,snap.hasCg,snap.cg,*geometry,*cachedExtent,frame.samples.size());
             }
         }
@@ -1954,7 +1940,7 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
             const double age=std::max(0.,simTime_-decoy.launchTimeS);
             const auto rate=directionRate(relative,delta(V{decoy.velocity.x,decoy.velocity.y,decoy.velocity.z},frame.velocity));
             appendThermalFlare(thermalScene,*thermalScenePolicy,decoy,ray,rate,range,age,frame.samples.size());
-            if(dualThermal)appendThermalFlare(secondThermalScene,*receiverEnvelope->secondBandScene,decoy,ray,rate,range,age,frame.samples.size());
+            if(dualThermal)appendThermalFlare(secondThermalScene,*receiver->secondBandScene,decoy,ray,rate,range,age,frame.samples.size());
         }
         // Cartridge flame geometry/signatures are not invented. An absent
         // extent is unavailable imagery, never a semantic flare discriminator.

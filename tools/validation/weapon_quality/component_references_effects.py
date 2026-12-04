@@ -131,8 +131,7 @@ def source_epoch(root=ROOT):
         'src/simulation/mission_systems/weapon/FuzeDelay.h',
         'src/simulation/mission_systems/components/implementations/seeker/ThermalImageReceiverV1.cpp',
         'src/simulation/mission_systems/components/implementations/seeker/RadioReceiverV1.cpp',
-        'src/simulation/mission_systems/components/support/ReceiverConfigurationV1.cpp',
-        'src/simulation/mission_systems/components/support/ReceiverConfigurationV3.cpp',
+        'src/simulation/mission_systems/components/support/ReceiverConfiguration.cpp',
         'src/simulation/mission_systems/components/implementations/seeker/ThermalReticleReceiverV1.cpp',
         'src/simulation/mission_systems/components/support/WarheadSnapshotV1.h',
         'include/fsim/Rng.h', 'src/simulation/mission_systems/rf/Antenna.cpp'}

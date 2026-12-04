@@ -5,7 +5,7 @@
 #include "simulation/mission_systems/components/implementations/seeker/SemiActiveRadarSeekerV2.h"
 #include "simulation/mission_systems/components/implementations/seeker/ActiveRadarSeekerV2.h"
 #include "simulation/mission_systems/components/implementations/seeker/EngineeringSeekerV3.h"
-#include "simulation/mission_systems/components/support/ReceiverConfigurationV1.h"
+#include "simulation/mission_systems/components/support/ReceiverConfiguration.h"
 
 namespace fsim::ms::components {
 
@@ -35,9 +35,9 @@ void registerNativeSeekerV1(ProviderRegistryV1& registry) {
                 if(sensor) {
                     if(spec.seekerModel.engineering.version==3) {
                         auto finite=std::make_unique<EngineeringSeekerV3>(spec,std::move(sensor));
-                        DescriptorV1 normalized;ReceiverConfigurationV3 receiver;
-                        if(!receiverConfigurationV3(d,normalized,receiver,e))return {};
-                        if((receiver.reticle||receiver.inherited.dual||receiver.inherited.single.kind!=PhysicalReceiverKindV1::Scalar)&&!finite->configureReceiverV3(receiver,e))return {};
+                        DescriptorV1 normalized;ReceiverConfiguration receiver;
+                        if(!parseReceiverConfiguration(d,normalized,receiver,e))return {};
+                        if(receiver.hasPhysicalModel()&&!finite->configureReceiver(receiver,e))return {};
                         // Physical receiver configuration resets tracking/navigation.
                         // Apply the authorized launch estimate after that boundary.
                         if(ctx.initialEstimate)finite->seedLaunchNavigationV1(*ctx.initialEstimate);

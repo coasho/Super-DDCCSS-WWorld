@@ -4,8 +4,7 @@
 #include "ThermalDualBandReceiverV1.h"
 #include "RadioReceiverV1.h"
 #include "ThermalReticleReceiverV1.h"
-#include "simulation/mission_systems/components/support/ReceiverConfigurationV3.h"
-#include "simulation/mission_systems/components/support/ReceiverConfigurationV1.h"
+#include "simulation/mission_systems/components/support/ReceiverConfiguration.h"
 #include "simulation/mission_systems/components/interfaces/SeekerSceneClockV1.h"
 #include "simulation/mission_systems/components/interfaces/SeekerLaunchNavigationV1.h"
 #include <deque>
@@ -33,19 +32,15 @@ public:
     SeekerResultV2 sampleRadioV1(const SeekerFrameV2&,const RadioSceneFrameV1&) override;
     const RadioReceiverResultV1* radioSpectrumV1() const noexcept override {return radio_.latest();}
     const RadioReceiverConfigV1* radioPolicyV1() const noexcept override {return radioConfig_?&*radioConfig_:nullptr;}
-    bool configureReceiverV1(const ReceiverConfigurationV1&,std::string&);
-    bool configureReceiverV2(const ReceiverConfigurationV2&,std::string&);
-    bool configureReceiverV3(const ReceiverConfigurationV3&,std::string&);
+    bool configureReceiver(const ReceiverConfiguration&,std::string&);
     bool configureThermalReticleV1(const ThermalReticleConfigV1&,std::string&) override;
     SeekerResultV2 sampleThermalReticleV1(const SeekerFrameV2&,const ThermalSceneFrameV1&) override;
     const ThermalReticleResultV1* thermalReticleV1() const noexcept override {return reticle_.latest();}
-    const ReticleReceiverConfigurationV1* reticleReceiverConfigurationV1() const noexcept {return reticleReceiverConfig_?&*reticleReceiverConfig_:nullptr;}
     bool configureThermalDualBandV1(const ThermalDualBandConfigV1&,std::string&) override;
     SeekerResultV2 sampleThermalDualBandV1(const SeekerFrameV2&,const ThermalDualBandSceneFrameV1&) override;
     const ThermalDualBandResultV1* thermalDualBandV1() const noexcept override {return thermalDual_.latest();}
     const ThermalDualBandConfigV1* thermalDualBandPolicyV1() const noexcept override {return dualConfig_?&*dualConfig_:nullptr;}
-    const ReceiverConfigurationV1* receiverConfigurationV1() const noexcept {return physicalConfig_?&*physicalConfig_:nullptr;}
-    const ReceiverConfigurationV2* receiverConfigurationV2() const noexcept {return receiverConfigV2_?&*receiverConfigV2_:nullptr;}
+    const ReceiverConfiguration* receiverConfiguration() const noexcept {return receiverConfig_?&*receiverConfig_:nullptr;}
     void seedTrack(const SeekerTrackV2&) override;
     bool seedLaunchNavigationV1(const weapon::Observation&) override;
     void resetTracking() noexcept override;
@@ -106,16 +101,14 @@ private:
     };
     std::optional<LastPreciseReticleV2> lastPreciseReticle_;
     std::optional<ThermalReticleConfigV1> reticleConfig_;
-    std::optional<ReticleReceiverConfigurationV1> reticleReceiverConfig_;
     struct OpticalPose {double timeS;SeekerNavigationPoseV1 navigation;std::array<weapon::V3,3> physicalAxes;weapon::V3 pointing,up;};
     std::deque<OpticalPose> opticalPoseHistory_;
     std::optional<OpticalPose> opticalPoseAt(double) const;
     RadioReceiverV1 radio_;
     std::optional<ThermalImageConfigV1> thermalConfig_;
     std::optional<RadioReceiverConfigV1> radioConfig_;
-    std::optional<ReceiverConfigurationV1> physicalConfig_;
     std::optional<ThermalDualBandConfigV1> dualConfig_;
-    std::optional<ReceiverConfigurationV2> receiverConfigV2_;
+    std::optional<ReceiverConfiguration> receiverConfig_;
     std::optional<double> radioActiveSinceS_;
     SeekerResultV2 sampleImpl(const SeekerFrameV2&,const ThermalSceneFrameV1*,const RadioSceneFrameV1* =nullptr,const ThermalDualBandSceneFrameV1* =nullptr);
     double normal();

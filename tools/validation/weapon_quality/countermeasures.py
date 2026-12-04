@@ -63,8 +63,8 @@ SOURCE_PATHS.update({
     'src/simulation/mission_systems/components/implementations/seeker/RadioReceiverV1.h',
     'src/simulation/mission_systems/components/implementations/seeker/RadioTemporalCoincidenceV1.cpp',
     'src/simulation/mission_systems/components/implementations/seeker/RadioTemporalCoincidenceV1.h',
-    'src/simulation/mission_systems/components/support/ReceiverConfigurationV1.cpp',
-    'src/simulation/mission_systems/components/support/ReceiverConfigurationV1.h',
+    'src/simulation/mission_systems/components/support/ReceiverConfiguration.cpp',
+    'src/simulation/mission_systems/components/support/ReceiverConfiguration.h',
     'src/simulation/mission_systems/radar/Signal.h',
     'src/simulation/mission_systems/radar/SignalDiagnosticsV1.h'})
 

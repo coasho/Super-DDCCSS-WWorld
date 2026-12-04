@@ -40,8 +40,8 @@ struct Receiver {
                 d.parameters.erase(role);d.parameterRefs.erase(role);
             }
         }
-        DescriptorV1 scalar;ReceiverConfigurationV3 receiver;
-        REQUIRE(receiverConfigurationV3(*profile.find("seeker"),scalar,receiver,error));
+        DescriptorV1 scalar;ReceiverConfiguration receiver;
+        REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),scalar,receiver,error));
         if(scalarMode)profile.components.at("seeker")=std::move(scalar);
         REQUIRE(weapon::configureCompositionV1(*card,profile,spec,spec,error));
         ProviderContextV1 context{*card,profile,spec,std::nullopt};
@@ -88,19 +88,19 @@ TEST_CASE("Current physical receiver descriptors normalize atomically and requir
     unsigned count=0;
     for(const auto& [id,card]:cards)if(card->storeClass=="aam") {
         INFO(id);ProfileV1 profile;REQUIRE(readProfileV1(library/(id+".json"),*card,profile,error));
-        const auto original=*profile.find("seeker");DescriptorV1 normalized;ReceiverConfigurationV3 physical;
-        REQUIRE(receiverConfigurationV3(original,normalized,physical,error));
-        CHECK((physical.reticle||physical.inherited.single.kind!=PhysicalReceiverKindV1::Scalar));CHECK(normalized.bindings.count("receiver_model")==0);
-        CHECK(physical.inherited.dual.has_value()==(id=="mica-ir"));CHECK(physical.inherited.secondBandScene.has_value()==physical.inherited.dual.has_value());
+        const auto original=*profile.find("seeker");DescriptorV1 normalized;ReceiverConfiguration physical;
+        REQUIRE(parseReceiverConfiguration(original,normalized,physical,error));
+        CHECK(physical.hasPhysicalModel());CHECK(normalized.bindings.count("receiver_model")==0);
+        CHECK(physical.dual.has_value()==(id=="mica-ir"));CHECK(physical.secondBandScene.has_value()==physical.dual.has_value());
         weapon::SeekerConfigV1 retained,current;REQUIRE(weapon::configureSeeker(normalized,retained,error));
         REQUIRE(weapon::configureSeeker(original,current,error));CHECK(current.acquireM==retained.acquireM);
         CHECK(current.engineering.samplePeriodS==retained.engineering.samplePeriodS);
-        const auto beforeKind=physical.inherited.single.kind;const auto beforeId=normalized.implementationId;
-        auto broken=original;const auto missing=physical.inherited.single.kind==PhysicalReceiverKindV1::Radio?"receiver_rf_gate_m":"receiver_psf_sigma_rad";
-        broken.parameters.erase(missing);CHECK_FALSE(receiverConfigurationV3(broken,normalized,physical,error));
-        CHECK(physical.inherited.single.kind==beforeKind);CHECK(normalized.implementationId==beforeId);
+        const auto beforeKind=physical.kind;const auto beforeId=normalized.implementationId;
+        auto broken=original;const auto missing=physical.kind==PhysicalReceiverKind::Radio?"receiver_rf_gate_m":"receiver_psf_sigma_rad";
+        broken.parameters.erase(missing);CHECK_FALSE(parseReceiverConfiguration(broken,normalized,physical,error));
+        CHECK(physical.kind==beforeKind);CHECK(normalized.implementationId==beforeId);
         broken=original;broken.parameters.at(missing).uncertainty=0;
-        CHECK_FALSE(receiverConfigurationV3(broken,normalized,physical,error));
+        CHECK_FALSE(parseReceiverConfiguration(broken,normalized,physical,error));
         ++count;
     }
     REQUIRE(count==24);
@@ -111,12 +111,12 @@ TEST_CASE("Actual MICA dual-band detector retains dynamic range on a settled 300
     const auto library=std::filesystem::path(FSIM_TEST_STORE_DIR);const auto cards=readStoreLibrary(library,errors);REQUIRE(errors.empty());
     const auto card=cards.at("mica-ir");ProfileV1 profile;
     REQUIRE(readProfileV1(library/"mica-ir.json",*card,profile,error));
-    DescriptorV1 scalar;ReceiverConfigurationV2 physical;
-    REQUIRE(receiverConfigurationV2(*profile.find("seeker"),scalar,physical,error));REQUIRE(physical.dual);REQUIRE(physical.secondBandScene);
+    DescriptorV1 scalar;ReceiverConfiguration physical;
+    REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),scalar,physical,error));REQUIRE(physical.dual);REQUIRE(physical.secondBandScene);
     ThermalDualBandReceiverV1 receiver;REQUIRE(receiver.configure(*physical.dual,error));
     ThermalDualBandSceneFrameV1 scene;
     for(unsigned band=0;band<2;++band) {
-        auto& channel=scene.channels[band];const auto& policy=band?*physical.secondBandScene:physical.single.scene;
+        auto& channel=scene.channels[band];const auto& policy=band?*physical.secondBandScene:physical.scene;
         channel.up={0,0,1};channel.groundHorizonCosine=1;
         channel.skyRadianceWm2Sr=channel.groundRadianceWm2Sr=ThermalImageReceiverV1::bandRadiance(300,1,policy.lowUm,policy.highUm);
     }

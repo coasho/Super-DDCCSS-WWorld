@@ -1,6 +1,6 @@
 #include "simulation/mission_systems/components/Providers.h"
 #include "simulation/mission_systems/weapon/Composition.h"
-#include "simulation/mission_systems/components/support/ReceiverConfigurationV3.h"
+#include "simulation/mission_systems/components/support/ReceiverConfiguration.h"
 #include "simulation/mission_systems/components/implementations/seeker/ThermalImageReceiverV1.h"
 #include "simulation/mission_systems/components/implementations/seeker/ThermalReticleReceiverV1.h"
 #include "simulation/mission_systems/components/implementations/seeker/RadioReceiverV1.h"
@@ -145,20 +145,17 @@ TEST_CASE("Actual selected AAM effects methods expose primary-reference observat
         auto fuze=builtInProvidersV1().fuze.create(*profile.find("fuze"),context,error);
         auto warhead=builtInProvidersV1().warhead.create(*profile.find("warhead"),context,error);
         INFO(error);REQUIRE(seeker);REQUIRE(fuze);REQUIRE(warhead);
-        DescriptorV1 normalized;ReceiverConfigurationV3 selected;
-        REQUIRE(receiverConfigurationV3(*profile.find("seeker"),normalized,selected,error));
-        const auto& receiver=selected.inherited;
-        // The V3 scalar selection is explicit; retained V2 paths keep their
-        // non-scalar admission predicate and all original numerical checks.
-        if(!selected.reticle)REQUIRE(receiver.single.kind!=PhysicalReceiverKindV1::Scalar);
+        DescriptorV1 normalized;ReceiverConfiguration receiver;
+        REQUIRE(parseReceiverConfiguration(*profile.find("seeker"),normalized,receiver,error));
+        if(!receiver.reticle)REQUIRE(receiver.kind!=PhysicalReceiverKind::Scalar);
         else REQUIRE(dynamic_cast<ThermalReticleSeekerExecutionV1*>(seeker.get())!=nullptr);
         J row;row.set("model",id).set("card_sha256",hashFile(library/(id+".json")))
             .set("seeker_implementation",profile.find("seeker")->implementationId)
             .set("fuze_implementation",std::string(fuze->implementationId()))
             .set("warhead_implementation",std::string(warhead->implementationId()));
         J::Array measurements;
-        if(receiver.single.kind==PhysicalReceiverKindV1::Radio) {
-            const auto& c=receiver.single.radio;
+        if(receiver.kind==PhysicalReceiverKind::Radio) {
+            const auto& c=receiver.radio;
             const rf::Pattern pattern(c.aperture,c.frequencyHz);
             const double direction[3]{1,0,0};const double gain=pattern.gain(direction);
             const double dwell=c.observationWindowS;
@@ -184,7 +181,7 @@ TEST_CASE("Actual selected AAM effects methods expose primary-reference observat
                     .set("actual",actual);measurements.emplace_back(std::move(m));
             }
         } else {
-            std::vector<ReceiverScenePolicyV1> bands{selected.reticle?selected.reticle->scene:receiver.single.scene};
+            std::vector<ReceiverScenePolicy> bands{receiver.primaryScene()};
             if(receiver.secondBandScene)bands.push_back(*receiver.secondBandScene);
             for(const auto& band:bands)for(const double temperature:{300.,600.,1000.,2000.}) {
                 const double actual=ThermalImageReceiverV1::bandRadiance(temperature,.8,band.lowUm,band.highUm);
@@ -193,8 +190,8 @@ TEST_CASE("Actual selected AAM effects methods expose primary-reference observat
                     .set("emissivity",.8).set("low_um",band.lowUm).set("high_um",band.highUm)
                     .set("actual",actual);measurements.emplace_back(std::move(m));
             }
-            if(selected.reticle) {
-                const auto& policy=selected.reticle->policy;const auto& c=policy.detector;
+            if(receiver.reticle) {
+                const auto& policy=receiver.reticle->policy;const auto& c=policy.detector;
                 ThermalReticleReceiverV1 optical;REQUIRE(optical.configure(policy,error));
                 ThermalSceneFrameV1 scene;scene.timeS=0;scene.up={0,0,1};
                 scene.skyRadianceWm2Sr=1;scene.groundRadianceWm2Sr=1;
@@ -239,11 +236,11 @@ TEST_CASE("Actual selected AAM effects methods expose primary-reference observat
             // Constant radiance has an independent photon-budget/solid-angle
             // solution for either the quadrant or imaging detector. Observe
             // expected charge before random shot/read noise and ADC clipping.
-            const auto& c=receiver.single.thermal;
+            const auto& c=receiver.thermal;
             ThermalImageReceiverV1 optical;REQUIRE(optical.configure(c,error));
             ThermalSceneFrameV1 scene;scene.timeS=1;scene.up={0,0,1};
             scene.skyRadianceWm2Sr=1;scene.groundRadianceWm2Sr=1;
-            const bool imaging=receiver.single.kind==PhysicalReceiverKindV1::Image;
+            const bool imaging=receiver.kind==PhysicalReceiverKind::Image;
             const auto image=optical.expose(scene,{1,0,0},2005,imaging);REQUIRE(image.valid);
             const unsigned x=c.width/2,y=c.height/2;
             const auto index=static_cast<std::size_t>(y)*c.width+x;

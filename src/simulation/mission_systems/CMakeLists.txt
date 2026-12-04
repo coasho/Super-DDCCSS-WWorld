@@ -6,8 +6,7 @@ add_library(fsim_ms STATIC
     components/Profile.cpp
     components/Bindings.cpp
     components/support/MeasuredSeekerV2.cpp
-    components/support/ReceiverConfigurationV1.cpp
-    components/support/ReceiverConfigurationV3.cpp
+    components/support/ReceiverConfiguration.cpp
     components/implementations/seeker/NonImagingIrSeekerV2.cpp
     components/implementations/seeker/ImagingIrSeekerV2.cpp
     components/implementations/seeker/SemiActiveRadarSeekerV2.cpp

@@ -228,7 +228,7 @@ void EngineeringSeekerV3::resetTracking() noexcept {
     radarNavigationSupportPrior_.reset();radarSupportEpochS_=-1;
 }
 SeekerResultV2 EngineeringSeekerV3::sample(const SeekerFrameV2& f) {
-    if(physicalConfig_||dualConfig_||reticleConfig_)return {}; // Explicit new binding requires its actual scene/navigation input.
+    if(receiverConfig_||dualConfig_||reticleConfig_)return {}; // Explicit new binding requires its actual scene/navigation input.
     return sampleImpl(f,nullptr);
 }
 std::optional<EngineeringSeekerV3::OpticalPose> EngineeringSeekerV3::opticalPoseAt(double time) const {
@@ -260,10 +260,22 @@ std::optional<EngineeringSeekerV3::OpticalPose> EngineeringSeekerV3::opticalPose
     if(norm(result.pointing)<.5||norm(result.up)<.5)return std::nullopt;
     return result;
 }
-bool EngineeringSeekerV3::configureReceiverV3(const ReceiverConfigurationV3& receiver,std::string& error) {
-    if(!receiver.reticle)return configureReceiverV2(receiver.inherited,error);
-    if(!configureThermalReticleV1(receiver.reticle->policy,error))return false;
-    reticleReceiverConfig_=receiver.reticle;return true;
+bool EngineeringSeekerV3::configureReceiver(const ReceiverConfiguration& receiver,std::string& error) {
+    if(receiver.reticle) {
+        if(!configureThermalReticleV1(receiver.reticle->policy,error))return false;
+    } else if(receiver.dual) {
+        if(!receiver.secondBandScene||receiver.kind!=PhysicalReceiverKind::Image) {
+            error="dual receiver needs both physical band scenes";return false;
+        }
+        if(!configureThermalDualBandV1(*receiver.dual,error))return false;
+    } else if(receiver.kind==PhysicalReceiverKind::Image||receiver.kind==PhysicalReceiverKind::Quadrant) {
+        if(!configureThermalV1(receiver.thermal,error))return false;
+    } else if(receiver.kind==PhysicalReceiverKind::Radio) {
+        if(!configureRadioV1(receiver.radio,error))return false;
+    } else {
+        return false;
+    }
+    receiverConfig_=receiver;return true;
 }
 bool EngineeringSeekerV3::configureThermalReticleV1(const ThermalReticleConfigV1& policy,std::string& error) {
     if(spec_.seeker!="infrared"||!ThermalReticleReceiverV1::validConfig(policy)||
@@ -273,32 +285,12 @@ bool EngineeringSeekerV3::configureThermalReticleV1(const ThermalReticleConfigV1
     }
     if(!reticle_.configure(policy,error))return false;
     resetTracking();reticleConfig_=policy;thermalConfig_=policy.detector;radioConfig_.reset();dualConfig_.reset();
-    physicalConfig_.reset();receiverConfigV2_.reset();reticleReceiverConfig_.reset();return true;
+    receiverConfig_.reset();return true;
 }
 SeekerResultV2 EngineeringSeekerV3::sampleThermalReticleV1(const SeekerFrameV2& frame,const ThermalSceneFrameV1& scene) {
     if(!reticleConfig_||scene.timeS!=frame.timeS||!validNavigation(scene.navigation,frame.timeS)||
         !ThermalImageReceiverV1::validScene(scene,reticleConfig_->detector))return {};
     return sampleImpl(frame,&scene);
-}
-bool EngineeringSeekerV3::configureReceiverV1(const ReceiverConfigurationV1& receiver,std::string& error) {
-    bool accepted=false;
-    if(receiver.kind==PhysicalReceiverKindV1::Image||receiver.kind==PhysicalReceiverKindV1::Quadrant)
-        accepted=configureThermalV1(receiver.thermal,error);
-    if(receiver.kind==PhysicalReceiverKindV1::Radio)accepted=configureRadioV1(receiver.radio,error);
-    if(!accepted)return false;
-    physicalConfig_=receiver;return true;
-}
-bool EngineeringSeekerV3::configureReceiverV2(const ReceiverConfigurationV2& receiver,std::string& error) {
-    if(!receiver.dual) {
-        if(!configureReceiverV1(receiver.single,error))return false;
-    } else {
-        if(!receiver.secondBandScene||receiver.single.kind!=PhysicalReceiverKindV1::Image) {
-            error="dual receiver needs both physical band scenes";return false;
-        }
-        if(!configureThermalDualBandV1(*receiver.dual,error))return false;
-        physicalConfig_=receiver.single;
-    }
-    receiverConfigV2_=receiver;return true;
 }
 bool EngineeringSeekerV3::configureThermalDualBandV1(const ThermalDualBandConfigV1& policy,std::string& error) {
     if(spec_.seeker!="imaging_infrared"||!ThermalDualBandReceiverV1::validConfig(policy)) {
@@ -309,7 +301,7 @@ bool EngineeringSeekerV3::configureThermalDualBandV1(const ThermalDualBandConfig
         error="dual thermal policy does not fit selected exposure/field";return false;
     }
     if(!thermalDual_.configure(policy,error))return false;
-    resetTracking();reticleConfig_.reset();reticleReceiverConfig_.reset();thermalConfig_=policy.channels[0];dualConfig_=policy;radioConfig_.reset();return true;
+    resetTracking();reticleConfig_.reset();receiverConfig_.reset();thermalConfig_=policy.channels[0];dualConfig_=policy;radioConfig_.reset();return true;
 }
 SeekerResultV2 EngineeringSeekerV3::sampleThermalDualBandV1(const SeekerFrameV2& frame,const ThermalDualBandSceneFrameV1& scene) {
     if(!dualConfig_||!ThermalDualBandReceiverV1::validScene(scene,*dualConfig_))return {};
@@ -330,7 +322,7 @@ bool EngineeringSeekerV3::configureThermalV1(const ThermalImageConfigV1& policy,
     }
     const bool reconfigure=thermalConfig_.has_value()||radioConfig_.has_value()||lastTimeS_>=0;
     if(!thermal_.configure(policy,error))return false;
-    thermalConfig_=policy;dualConfig_.reset();reticleConfig_.reset();reticleReceiverConfig_.reset();receiverConfigV2_.reset();if(reconfigure)resetTracking();return true;
+    thermalConfig_=policy;dualConfig_.reset();reticleConfig_.reset();receiverConfig_.reset();if(reconfigure)resetTracking();return true;
 }
 SeekerResultV2 EngineeringSeekerV3::sampleThermalV1(const SeekerFrameV2& frame,const ThermalSceneFrameV1& scene) {
     if(dualConfig_||reticleConfig_||!thermalConfig_||scene.timeS!=frame.timeS||!validNavigation(scene.navigation,frame.timeS)||
@@ -346,7 +338,7 @@ bool EngineeringSeekerV3::configureRadioV1(const RadioReceiverConfigV1& policy,s
     auto selected=policy;selected.temporalMemoryS=config().engineering.memoryS;
     const bool reconfigure=thermalConfig_.has_value()||radioConfig_.has_value()||lastTimeS_>=0;
     if(!radio_.configure(selected,error))return false;
-    radioConfig_=selected;dualConfig_.reset();reticleConfig_.reset();reticleReceiverConfig_.reset();receiverConfigV2_.reset();if(reconfigure)resetTracking();return true;
+    radioConfig_=selected;dualConfig_.reset();reticleConfig_.reset();receiverConfig_.reset();if(reconfigure)resetTracking();return true;
 }
 SeekerResultV2 EngineeringSeekerV3::sampleRadioV1(const SeekerFrameV2& frame,const RadioSceneFrameV1& scene) {
     const bool semi=spec_.seeker=="semi_active_radar";

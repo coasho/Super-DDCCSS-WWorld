@@ -1,8 +1,7 @@
 #include "Seeker.h"
 #include "simulation/mission_systems/components/support/EquipmentSelectionV1.h"
 #include "simulation/mission_systems/components/Profile.h"
-#include "simulation/mission_systems/components/support/ReceiverConfigurationV1.h"
-#include "simulation/mission_systems/components/support/ReceiverConfigurationV3.h"
+#include "simulation/mission_systems/components/support/ReceiverConfiguration.h"
 #include <array>
 #include <iterator>
 
@@ -63,8 +62,8 @@ bool configureSeeker(const components::DescriptorV1& descriptor, SeekerConfigV1&
         error="unsupported or unavailable seeker component configuration"; return false;
     }
     components::DescriptorV1 legacySlots;
-    components::ReceiverConfigurationV3 receiver;
-    if(!components::receiverConfigurationV3(descriptor,legacySlots,receiver,error))return false;
+    components::ReceiverConfiguration receiver;
+    if(!components::parseReceiverConfiguration(descriptor,legacySlots,receiver,error))return false;
     const struct {const char* role;const char* unit;double SensorEngineeringV3::*member;} dynamics[]={
         {"sample_period_s","s",&SensorEngineeringV3::samplePeriodS},{"processing_delay_s","s",&SensorEngineeringV3::processingDelayS},
         {"gimbal_rate_rad_s","rad/s",&SensorEngineeringV3::gimbalRateRadS},{"gimbal_lag_s","s",&SensorEngineeringV3::gimbalLagS},
