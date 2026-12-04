@@ -18,6 +18,7 @@
 
 #ifdef _WIN32
 #include <vsg/platform/win32/Win32_Window.h>
+#include <vulkan/vulkan_win32.h>
 #endif
 
 namespace fsim::render {
@@ -99,8 +100,27 @@ bool Viewer::create(const ViewerSettings& settings) {
             coarseShading_ = true;
         }
     }
+    {
+        VkPhysicalDeviceIDProperties idProps{};
+        idProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+        VkPhysicalDeviceProperties2 props2{};
+        props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        props2.pNext = &idProps;
+        vkGetPhysicalDeviceProperties2(*physical, &props2);
+        std::memcpy(deviceUuid_, idProps.deviceUUID, sizeof(deviceUuid_));
+        hasDeviceUuid_ = true;
+    }
+#ifdef _WIN32
+    if (physical->supportsDeviceExtension(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME) &&
+        physical->supportsDeviceExtension(VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME)) {
+        traits->deviceExtensionNames.push_back(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
+        traits->deviceExtensionNames.push_back(VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME);
+        externalMemoryWin32_ = true;
+    }
+#endif
     LOG_INFO("render") << "Vulkan device: " << physical->getProperties().deviceName << ", " << window_->extent2D().width << "x"
-                       << window_->extent2D().height << (settings.debugLayer ? ", validation on" : "");
+                       << window_->extent2D().height << (settings.debugLayer ? ", validation on" : "")
+                       << (externalMemoryWin32_ ? ", external_memory_win32" : "");
     return true;
 }
 

@@ -16,6 +16,7 @@
 #include "visualization/vfx/effects/Exhaust.h"
 #include "visualization/vfx/effects/TacticalVolumes.h"
 #include "visualization/vfx/effects/WingVapour.h"
+#include "visualization/vfx/flow/FlowSolver.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -557,4 +558,59 @@ TEST_CASE("Interpolator snaps across multi-km slot-reuse or replay-loop teleport
     CHECK(interp.states()[0].positionEcef[0] == Catch::Approx(6380002.65).margin(0.05));
     // Slot 1 must snap cleanly to b1 (never interpolate halfway across a 4.5 km teleport!)
     CHECK(interp.states()[1].positionEcef[0] == Catch::Approx(6380000.0).margin(1e-6));
+}
+
+
+TEST_CASE("B-61 NVIDIA Flow zero-copy Vulkan external-memory interop exports double-buffered handles with 0 B PCIe readback",
+          "[vis-m14][gpu][b61]") {
+    world::FlowSolver::Settings cfg;
+    cfg.cellM = 0.5;
+    cfg.stepsPerSecond = 60.0;
+    cfg.enableInterop = true;
+
+    world::FlowSolver solver;
+    if (!solver.start(cfg)) {
+        SUCCEED("NVIDIA Flow DLLs or Vulkan GPU unavailable in this test environment; skipping live B-61 GPU interop check");
+        return;
+    }
+
+    const auto& info = solver.interopInfo();
+    REQUIRE(info.enabled);
+    CHECK(info.win32Handles[0] != 0u);
+    CHECK(info.win32Handles[1] != 0u);
+    CHECK(info.win32Handles[0] != info.win32Handles[1]);
+    CHECK(info.bufferBytes > 0u);
+    CHECK(info.blockDim[0] == 16u);
+    CHECK(info.blockDim[1] == 8u);
+    CHECK(info.blockDim[2] == 8u);
+    CHECK(info.blockStride[0] == 18u);
+    CHECK(info.blockStride[1] == 10u);
+    CHECK(info.blockStride[2] == 10u);
+    CHECK(info.blocksPerDim[0] * info.blockStride[0] == info.dim[0]);
+    CHECK(info.blocksPerDim[1] * info.blockStride[1] == info.dim[1]);
+    CHECK(info.blocksPerDim[2] * info.blockStride[2] == info.dim[2]);
+
+    world::FlowSolver::Sphere sph;
+    sph.at[0] = 2.0; sph.at[1] = 1.0; sph.at[2] = 3.0;
+    sph.radius = 2.5;
+    sph.temperature = 0.9;
+    sph.smoke = 0.8;
+    sph.temperatureRate = 60.0;
+    sph.smokeRate = 60.0;
+    sph.luid = 42u;
+
+    solver.step(1.0 / 60.0, {}, /*clear=*/true, /*wait=*/true, nullptr, /*exportFields=*/true);
+    solver.step(1.0 / 60.0, {sph}, /*clear=*/false, /*wait=*/true, nullptr, /*exportFields=*/true);
+    const auto f1 = solver.interopFrame();
+    CHECK(f1.frame > 0u);
+    CHECK(f1.slot == 0u);
+    CHECK_FALSE(f1.blocks.empty());
+    CHECK(solver.fields().bytes == 0u); // Zero CPU PCIe readback!
+
+    solver.step(1.0 / 60.0, {sph}, /*clear=*/false, /*wait=*/true, nullptr, /*exportFields=*/true);
+    const auto f2 = solver.interopFrame();
+    CHECK(f2.frame > f1.frame);
+    CHECK(f2.slot == 1u); // Double-buffer ping-pong!
+    CHECK_FALSE(f2.blocks.empty());
+    CHECK(solver.fields().bytes == 0u);
 }

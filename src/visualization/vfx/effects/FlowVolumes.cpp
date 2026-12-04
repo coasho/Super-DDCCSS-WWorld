@@ -14,6 +14,14 @@
 #include <functional>
 #include <future>
 #include <thread>
+#ifdef _WIN32
+#    ifndef NOMINMAX
+#        define NOMINMAX
+#    endif
+#    include <windows.h>
+#    include <vulkan/vulkan_win32.h>
+#    undef MemoryBarrier
+#endif
 
 namespace fsim::world {
 
@@ -117,6 +125,274 @@ private:
     bool quit_ = false;
 };
 
+/// B-61 zero-copy Vulkan external-memory unpack command: imports Flow's double-buffered Win32
+/// GPU density buffers directly on VSG's VkDevice and dispatches flow_interop_unpack.comp into
+/// FlowVolumes' 3-D RG16F flowAtlas image right before flow_light.comp.
+class FlowVolumes::InteropUnpack : public vsg::Inherit<vsg::Command, FlowVolumes::InteropUnpack> {
+public:
+    InteropUnpack(FlowSolver::InteropInfo info,
+                  vsg::ref_ptr<vsg::ShaderStage> shader,
+                  vsg::ref_ptr<vsg::DescriptorBuffer> brickMetaDesc,
+                  vsg::ref_ptr<vsg::DescriptorBuffer> hashDesc,
+                  vsg::ref_ptr<vsg::DescriptorBuffer> paramsDesc,
+                  vsg::ref_ptr<vsg::Image> atlasImage,
+                  vsg::ref_ptr<vsg::ImageView> atlasView)
+        : info_(info),
+          shader_(std::move(shader)),
+          brickMetaDesc_(std::move(brickMetaDesc)),
+          hashDesc_(std::move(hashDesc)),
+          paramsDesc_(std::move(paramsDesc)),
+          atlasImage_(std::move(atlasImage)),
+          atlasView_(std::move(atlasView)) {}
+
+    ~InteropUnpack() override {
+        if (!device_) return;
+        const VkDevice vkDev = *device_;
+        if (pipeline_) vkDestroyPipeline(vkDev, pipeline_, nullptr);
+        if (pipelineLayout_) vkDestroyPipelineLayout(vkDev, pipelineLayout_, nullptr);
+        if (descPool_) vkDestroyDescriptorPool(vkDev, descPool_, nullptr);
+        if (descLayout_) vkDestroyDescriptorSetLayout(vkDev, descLayout_, nullptr);
+        if (shaderModule_) vkDestroyShaderModule(vkDev, shaderModule_, nullptr);
+        for (int i = 0; i < 2; ++i) {
+            if (extBuf_[i]) vkDestroyBuffer(vkDev, extBuf_[i], nullptr);
+            if (extMem_[i]) vkFreeMemory(vkDev, extMem_[i], nullptr);
+        }
+    }
+
+    void schedule(std::uint32_t slot, std::uint32_t leafCount) noexcept {
+        pendingSlot_ = slot & 1u;
+        pendingLeaves_ = leafCount;
+        pendingDispatch_ = leafCount > 0u;
+    }
+
+    bool ready() const noexcept { return ready_; }
+
+    void compile(vsg::Context& context) override {
+        if (compiled_) return;
+        compiled_ = true;
+        device_ = context.device;
+        if (brickMetaDesc_) brickMetaDesc_->compile(context);
+        if (hashDesc_) hashDesc_->compile(context);
+        if (paramsDesc_) paramsDesc_->compile(context);
+        if (atlasView_) atlasView_->compile(context);
+#ifdef _WIN32
+        if (!device_ || !info_.enabled || info_.bufferBytes == 0 ||
+            info_.win32Handles[0] == 0 || info_.win32Handles[1] == 0 ||
+            !shader_ || !shader_->module || shader_->module->code.empty() ||
+            !brickMetaDesc_ || brickMetaDesc_->bufferInfoList.empty() ||
+            !hashDesc_ || hashDesc_->bufferInfoList.empty() ||
+            !paramsDesc_ || paramsDesc_->bufferInfoList.empty() || !atlasView_) {
+            return;
+        }
+        auto physical = device_->getPhysicalDevice();
+        if (!physical) return;
+        VkPhysicalDeviceIDProperties idProps{};
+        idProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+        VkPhysicalDeviceProperties2 props2{};
+        props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        props2.pNext = &idProps;
+        vkGetPhysicalDeviceProperties2(*physical, &props2);
+        if (std::memcmp(idProps.deviceUUID, info_.deviceUuid, sizeof(info_.deviceUuid)) != 0) {
+            LOG_WARN("world") << "Flow B-61 GPU UUID mismatch between VSG and Flow devices; interop unpack inactive";
+            return;
+        }
+        const VkDevice vkDev = *device_;
+        VkPhysicalDeviceMemoryProperties mprops{};
+        vkGetPhysicalDeviceMemoryProperties(*physical, &mprops);
+
+        for (int i = 0; i < 2; ++i) {
+            VkExternalMemoryBufferCreateInfo embci{};
+            embci.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
+            embci.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+            VkBufferCreateInfo bci{};
+            bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            bci.pNext = &embci;
+            bci.size = info_.bufferBytes;
+            bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            if (vkCreateBuffer(vkDev, &bci, nullptr, &extBuf_[i]) != VK_SUCCESS) {
+                LOG_WARN("world") << "Flow B-61 vkCreateBuffer failed for slot " << i;
+                return;
+            }
+            VkMemoryRequirements req{};
+            vkGetBufferMemoryRequirements(vkDev, extBuf_[i], &req);
+            std::uint32_t memIdx = UINT32_MAX;
+            for (std::uint32_t m = 0; m < mprops.memoryTypeCount; ++m) {
+                if ((req.memoryTypeBits & (1u << m)) &&
+                    (mprops.memoryTypes[m].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+                    memIdx = m;
+                    break;
+                }
+            }
+            if (memIdx == UINT32_MAX) return;
+            VkImportMemoryWin32HandleInfoKHR imp{};
+            imp.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR;
+            imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+            imp.handle = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(info_.win32Handles[i]));
+            VkMemoryDedicatedAllocateInfo ded{};
+            ded.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+            ded.pNext = &imp;
+            ded.buffer = extBuf_[i];
+            VkMemoryAllocateInfo mai{};
+            mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            mai.pNext = &ded;
+            mai.allocationSize = std::max(info_.bufferBytes, req.size);
+            mai.memoryTypeIndex = memIdx;
+            VkResult vr = vkAllocateMemory(vkDev, &mai, nullptr, &extMem_[i]);
+            if (vr != VK_SUCCESS) {
+                mai.pNext = &imp;
+                vr = vkAllocateMemory(vkDev, &mai, nullptr, &extMem_[i]);
+            }
+            if (vr != VK_SUCCESS || vkBindBufferMemory(vkDev, extBuf_[i], extMem_[i], 0) != VK_SUCCESS) {
+                LOG_WARN("world") << "Flow B-61 Win32 external memory import failed for slot " << i << " (VkResult=" << vr << ")";
+                return;
+            }
+        }
+
+        VkShaderModuleCreateInfo smci{};
+        smci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        smci.codeSize = shader_->module->code.size() * sizeof(std::uint32_t);
+        smci.pCode = shader_->module->code.data();
+        if (vkCreateShaderModule(vkDev, &smci, nullptr, &shaderModule_) != VK_SUCCESS) return;
+
+        const VkDescriptorSetLayoutBinding bindings[5] = {
+            {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        };
+        VkDescriptorSetLayoutCreateInfo dslci{};
+        dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        dslci.bindingCount = 5;
+        dslci.pBindings = bindings;
+        if (vkCreateDescriptorSetLayout(vkDev, &dslci, nullptr, &descLayout_) != VK_SUCCESS) return;
+
+        VkPipelineLayoutCreateInfo plci{};
+        plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        plci.setLayoutCount = 1;
+        plci.pSetLayouts = &descLayout_;
+        if (vkCreatePipelineLayout(vkDev, &plci, nullptr, &pipelineLayout_) != VK_SUCCESS) return;
+
+        VkComputePipelineCreateInfo cpci{};
+        cpci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        cpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        cpci.stage.module = shaderModule_;
+        cpci.stage.pName = "main";
+        cpci.layout = pipelineLayout_;
+        if (vkCreateComputePipelines(vkDev, VK_NULL_HANDLE, 1, &cpci, nullptr, &pipeline_) != VK_SUCCESS) return;
+
+        const VkDescriptorPoolSize poolSizes[3] = {
+            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6},
+            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2},
+            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2},
+        };
+        VkDescriptorPoolCreateInfo dpci{};
+        dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        dpci.maxSets = 2;
+        dpci.poolSizeCount = 3;
+        dpci.pPoolSizes = poolSizes;
+        if (vkCreateDescriptorPool(vkDev, &dpci, nullptr, &descPool_) != VK_SUCCESS) return;
+
+        VkDescriptorSetLayout layouts[2] = {descLayout_, descLayout_};
+        VkDescriptorSetAllocateInfo dsai{};
+        dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        dsai.descriptorPool = descPool_;
+        dsai.descriptorSetCount = 2;
+        dsai.pSetLayouts = layouts;
+        if (vkAllocateDescriptorSets(vkDev, &dsai, sets_) != VK_SUCCESS) return;
+
+        const auto& bmInfo = brickMetaDesc_->bufferInfoList[0];
+        const auto& hashInfo = hashDesc_->bufferInfoList[0];
+        const auto& paramInfo = paramsDesc_->bufferInfoList[0];
+        const VkDescriptorBufferInfo bmDb{bmInfo->buffer->vk(context.deviceID), bmInfo->offset, bmInfo->range};
+        const VkDescriptorBufferInfo hashDb{hashInfo->buffer->vk(context.deviceID), hashInfo->offset, hashInfo->range};
+        const VkDescriptorBufferInfo paramDb{paramInfo->buffer->vk(context.deviceID), paramInfo->offset, paramInfo->range};
+        const VkDescriptorImageInfo atlasDi{VK_NULL_HANDLE, atlasView_->vk(context.deviceID), VK_IMAGE_LAYOUT_GENERAL};
+
+        for (int i = 0; i < 2; ++i) {
+            const VkDescriptorBufferInfo extDb{extBuf_[i], 0, info_.bufferBytes};
+            VkWriteDescriptorSet writes[5]{};
+            writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets_[i], 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &extDb, nullptr};
+            writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets_[i], 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bmDb, nullptr};
+            writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets_[i], 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &hashDb, nullptr};
+            writes[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets_[i], 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &atlasDi, nullptr, nullptr};
+            writes[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sets_[i], 4, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &paramDb, nullptr};
+            vkUpdateDescriptorSets(vkDev, 5, writes, 0, nullptr);
+        }
+        ready_ = true;
+        LOG_INFO("world") << "NVIDIA Flow B-61 zero-copy Vulkan external-memory unpack pipeline ready (0 B PCIe readback)";
+#endif
+    }
+
+    void record(vsg::CommandBuffer& cb) const override {
+        if (!atlasImage_) return;
+        const VkImage img = atlasImage_->vk(cb.deviceID);
+        if (img == VK_NULL_HANDLE) return;
+        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (ready_ && pendingDispatch_ && pendingLeaves_ > 0u) {
+            VkImageMemoryBarrier toGen{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr,
+                                       VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                                       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                                       VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, img, range};
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toGen);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout_, 0, 1, &sets_[pendingSlot_ & 1u], 0, nullptr);
+            vkCmdDispatch(cb, pendingLeaves_, 1u, kBrick);
+            VkImageMemoryBarrier toRead{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr,
+                                        VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                                        VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, img, range};
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                 0, 0, nullptr, 0, nullptr, 1, &toRead);
+            pendingDispatch_ = false;
+            clearedOnce_ = true;
+        } else if (!clearedOnce_) {
+            VkImageMemoryBarrier toDst{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr,
+                                       0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                                       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                       VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, img, range};
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0, 0, nullptr, 0, nullptr, 1, &toDst);
+            const VkClearColorValue zero{{0.0f, 0.0f, 0.0f, 0.0f}};
+            vkCmdClearColorImage(cb, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+            VkImageMemoryBarrier toRead{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr,
+                                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, img, range};
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                 0, 0, nullptr, 0, nullptr, 1, &toRead);
+            clearedOnce_ = true;
+        }
+    }
+
+private:
+    FlowSolver::InteropInfo info_{};
+    vsg::ref_ptr<vsg::ShaderStage> shader_;
+    vsg::ref_ptr<vsg::DescriptorBuffer> brickMetaDesc_, hashDesc_, paramsDesc_;
+    vsg::ref_ptr<vsg::Image> atlasImage_;
+    vsg::ref_ptr<vsg::ImageView> atlasView_;
+    vsg::ref_ptr<vsg::Device> device_;
+    VkBuffer extBuf_[2]{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkDeviceMemory extMem_[2]{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    VkShaderModule shaderModule_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout descLayout_ = VK_NULL_HANDLE;
+    VkPipelineLayout pipelineLayout_ = VK_NULL_HANDLE;
+    VkPipeline pipeline_ = VK_NULL_HANDLE;
+    VkDescriptorPool descPool_ = VK_NULL_HANDLE;
+    VkDescriptorSet sets_[2]{VK_NULL_HANDLE, VK_NULL_HANDLE};
+    bool compiled_ = false;
+    bool ready_ = false;
+    mutable bool clearedOnce_ = false;
+    mutable bool pendingDispatch_ = false;
+    std::uint32_t pendingSlot_ = 0;
+    std::uint32_t pendingLeaves_ = 0;
+};
+
 FlowVolumes::~FlowVolumes() {
     if (worker_.joinable()) {
         {
@@ -139,8 +415,9 @@ void FlowVolumes::work(std::shared_ptr<void> started, FlowSolver::Settings setti
     // the solver is this thread's from its making to its end: Flow's device and context are used from here alone
     FlowSolver solver;
     const bool ok = solver.start(settings);
-    static_cast<std::promise<bool>*>(started.get())->set_value(ok);
+    static_cast<std::promise<std::pair<bool, FlowSolver::InteropInfo>>*>(started.get())->set_value({ok, solver.interopInfo()});
     if (!ok) return;
+    const bool useInterop = solver.interopInfo().enabled;
     std::uint64_t stepsSinceExport = 1;
     std::uint64_t lastPackedFrame = 0;
     std::unique_lock<std::mutex> lock(mutex_);
@@ -162,20 +439,22 @@ void FlowVolumes::work(std::shared_ptr<void> started, FlowSolver::Settings setti
                 stepsSinceExport = 1;
                 lastPackedFrame = 0;
             }
-            // Decouple 60 Hz fluid simulation from 30 Hz NanoVDB export, PCIe readback, CPU packing, and 12 MB atlas
-            // upload when running asynchronously; keep synchronous mode exact on every step (VIS-M12b).
-            // Count steps since the previous export rather than parity so even-sized batches (e.g. 30 Hz = 2 steps)
-            // never phase-lock on odd steps and starve readback.
+            // Decouple 60 Hz fluid simulation from 30 Hz volume export when running asynchronously;
+            // keep synchronous mode exact on every step (VIS-M12b).
             ++stepsSinceExport;
             const bool doExport = wait || job.clear || (last && stepsSinceExport >= 2u);
             if (doExport) stepsSinceExport = 0;
             const auto t0 = std::chrono::steady_clock::now();
             solver.step(job.dt, job.sources, job.clear, wait, job.ground.enabled ? &job.ground : nullptr, doExport);
-            const std::uint64_t gotFrame = solver.fields().frame;
+            const std::uint64_t gotFrame = useInterop ? solver.interopFrame().frame : solver.fields().frame;
             const bool shouldPack = last && (wait || job.clear || (gotFrame != 0 && gotFrame != lastPackedFrame));
             if (shouldPack) {
                 const auto p0 = std::chrono::steady_clock::now();
-                pack(solver.fields(), vsg::dvec3(job.eye[0], job.eye[1], job.eye[2]), *back_);
+                if (useInterop) {
+                    packInterop(solver.interopFrame(), vsg::dvec3(job.eye[0], job.eye[1], job.eye[2]), *back_);
+                } else {
+                    pack(solver.fields(), vsg::dvec3(job.eye[0], job.eye[1], job.eye[2]), *back_);
+                }
                 back_->epoch = job.epoch;
                 back_->solverGpuMs = solver.gpuMs();
                 back_->packMs = msSince(p0);
@@ -195,7 +474,7 @@ void FlowVolumes::work(std::shared_ptr<void> started, FlowSolver::Settings setti
 }
 
 FlowVolumes::FlowVolumes(vsg::ref_ptr<const vsg::Options> options, const std::filesystem::path& shaders, const AtmosphereTables& tables,
-                         bool coarseShading) {
+                         bool coarseShading, bool externalMemory, const std::uint8_t* deviceUuid) {
     (void)options;
     root_ = vsg::Group::create();
     switch_ = vsg::Switch::create();
@@ -213,24 +492,34 @@ FlowVolumes::FlowVolumes(vsg::ref_ptr<const vsg::Options> options, const std::fi
     noiseShape_ = noise.shape;
     settings_.cellM = kCellM;
     settings_.combustion = ff::combustion();
-    for (Packed& b : buffers_) {
-        b.atlas.assign(static_cast<std::size_t>(kAtlas) * kAtlas * kAtlas, vsg::usvec2(0, 0));
-        b.hash.assign(kHash, vsg::uivec4(0, 0, 0, 0));
-        b.brickCoords.reserve(kMaxBricks);
+    settings_.enableInterop = externalMemory;
+    if (deviceUuid) {
+        settings_.hasPreferredUuid = true;
+        std::memcpy(settings_.preferredDeviceUuid, deviceUuid, sizeof(settings_.preferredDeviceUuid));
     }
-    front_ = &buffers_[0], ready_ = &buffers_[1], back_ = &buffers_[2];
     {
         // the solver's thread, and Flow made in it; its answer waited for here, once
-        auto started = std::make_shared<std::promise<bool>>();
-        std::future<bool> answer = started->get_future();
+        auto started = std::make_shared<std::promise<std::pair<bool, FlowSolver::InteropInfo>>>();
+        auto answer = started->get_future();
         worker_ = std::thread(&FlowVolumes::work, this, std::static_pointer_cast<void>(started), settings_);
-        running_ = answer.get();
+        auto res = answer.get();
+        running_ = res.first;
+        interopInfo_ = res.second;
     }
     if (!running_) {
         worker_.join();
         LOG_INFO("world") << "NVIDIA Flow not running (nvflow.dll, nvflowext.dll not beside the viewer, or no device for it)";
         return;
     }
+    interopEnabled_ = externalMemory && interopInfo_.enabled;
+    cost_.gpuInterop = interopEnabled_;
+    for (Packed& b : buffers_) {
+        if (!interopEnabled_) b.atlas.assign(static_cast<std::size_t>(kAtlas) * kAtlas * kAtlas, vsg::usvec2(0, 0));
+        b.hash.assign(kHash, vsg::uivec4(0, 0, 0, 0));
+        b.brickCoords.reserve(kMaxBricks);
+        b.brickMeta.reserve(kMaxBricks);
+    }
+    front_ = &buffers_[0], ready_ = &buffers_[1], back_ = &buffers_[2];
     pool_ = std::make_unique<Pool>(std::clamp<unsigned>(std::thread::hardware_concurrency() / 2, 1, 8) - 1);
     const std::string cap = "#define BLACKBODY_AT " + std::to_string(kRows) + "\n#define BLACKBODY_ROWS " + std::to_string(SunlitBlackbody::kRows) +
                             "\n#define PAGES_AT " + std::to_string(kPagesAt) + "\n#define FLOW_BRICKS " + std::to_string(kBricks) +
@@ -246,6 +535,17 @@ FlowVolumes::FlowVolumes(vsg::ref_ptr<const vsg::Options> options, const std::fi
         LOG_WARN("world") << "the Flow volume's shaders did not build; none drawn";
         return;
     }
+    vsg::ref_ptr<vsg::ShaderStage> unpackShader;
+    if (interopEnabled_) {
+        unpackShader = loadCloudShader(shaders, "flow_interop_unpack.comp", VK_SHADER_STAGE_COMPUTE_BIT, cap);
+        vsg::ShaderStages unpackStages{unpackShader};
+        if (!unpackShader || !compiler->compile(unpackStages)) {
+            LOG_WARN("world") << "Flow B-61 interop unpack shader failed to compile; interop unpack disabled";
+            interopEnabled_ = false;
+            cost_.gpuInterop = false;
+            for (Packed& b : buffers_) b.atlas.assign(static_cast<std::size_t>(kAtlas) * kAtlas * kAtlas, vsg::usvec2(0, 0));
+        }
+    }
     rows_ = vsg::vec4Array::create(kPagesAt + 2 * kPages, vsg::vec4(0.0f, 0.0f, 0.0f, 0.0f));
     // Valid orthonormal default axes & voxel for frame-0 pipeline warmup before any fire occurs.
     rows_->set(0, vsg::vec4(0.0f, 0.0f, 0.0f, static_cast<float>(kCellM)));
@@ -258,21 +558,49 @@ FlowVolumes::FlowVolumes(vsg::ref_ptr<const vsg::Options> options, const std::fi
     frame_->set(2, vsg::vec4(0.0f, 0.0f, 1.0f, 0.0f));
     hash_ = vsg::uivec4Array::create(kHash, vsg::uivec4(0, 0, 0, 0));
     brickCoords_ = vsg::ivec4Array::create(kMaxBricks, vsg::ivec4(0, 0, 0, 0));
-    {
-        // the texture's data is the front buffer's own memory (not a copy: 12 MB a step is then copied once, to the GPU)
-        vsg::Data::Properties properties{VK_FORMAT_R16G16_SFLOAT};
-        properties.dataVariance = vsg::DYNAMIC_DATA;
-        properties.allocatorType = vsg::ALLOCATOR_TYPE_NO_DELETE;
-        atlas_ = vsg::usvec2Array3D::create(kAtlas, kAtlas, kAtlas, front_->atlas.data(), properties);
-    }
+    brickMeta_ = vsg::ivec4Array::create(kMaxBricks, vsg::ivec4(0, 0, 0, 0));
+    unpackParams_ = vsg::uivec4Array::create(2, vsg::uivec4(0, 0, 0, 0));
     for (vsg::Data* d : {static_cast<vsg::Data*>(rows_.get()), static_cast<vsg::Data*>(frame_.get()),
-                         static_cast<vsg::Data*>(hash_.get()), static_cast<vsg::Data*>(brickCoords_.get())})
+                         static_cast<vsg::Data*>(hash_.get()), static_cast<vsg::Data*>(brickCoords_.get()),
+                         static_cast<vsg::Data*>(brickMeta_.get()), static_cast<vsg::Data*>(unpackParams_.get())})
         d->properties.dataVariance = vsg::DYNAMIC_DATA;
     atlasSampler_ = vsg::Sampler::create();
     atlasSampler_->minFilter = atlasSampler_->magFilter = VK_FILTER_LINEAR;
     atlasSampler_->mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     atlasSampler_->addressModeU = atlasSampler_->addressModeV = atlasSampler_->addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     atlasSampler_->maxLod = 0.0f;
+
+    vsg::ref_ptr<vsg::DescriptorBuffer> sharedHashDesc = vsg::DescriptorBuffer::create(hash_, 5, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+    if (interopEnabled_) {
+        atlasImage_ = vsg::Image::create();
+        atlasImage_->imageType = VK_IMAGE_TYPE_3D;
+        atlasImage_->format = VK_FORMAT_R16G16_SFLOAT;
+        atlasImage_->extent = VkExtent3D{kAtlas, kAtlas, kAtlas};
+        atlasImage_->mipLevels = 1;
+        atlasImage_->arrayLayers = 1;
+        atlasImage_->samples = VK_SAMPLE_COUNT_1_BIT;
+        atlasImage_->tiling = VK_IMAGE_TILING_OPTIMAL;
+        atlasImage_->usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        auto atlasView = vsg::ImageView::create(atlasImage_, VK_IMAGE_ASPECT_COLOR_BIT);
+        atlasView->viewType = VK_IMAGE_VIEW_TYPE_3D;
+        atlasSampleInfo_ = vsg::ImageInfo::create(atlasSampler_, atlasView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        auto brickMetaDesc = vsg::DescriptorBuffer::create(brickMeta_, 1, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+        auto unpackParamsDesc = vsg::DescriptorBuffer::create(unpackParams_, 4, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+        unpackParams_->set(0, vsg::uivec4(interopInfo_.dim[0], interopInfo_.dim[1], interopInfo_.blockStride[0], interopInfo_.blockStride[1]));
+        unpackParams_->set(1, vsg::uivec4(interopInfo_.blocksPerDim[0], interopInfo_.blocksPerDim[1], interopInfo_.blockStride[2], 0u));
+        interopUnpack_ = InteropUnpack::create(interopInfo_, unpackShader, brickMetaDesc, sharedHashDesc, unpackParamsDesc, atlasImage_, atlasView);
+        lightRoot_->addChild(interopUnpack_);
+    } else {
+        // the texture's data is the front buffer's own memory (not a copy: 12 MB a step is then copied once, to the GPU)
+        vsg::Data::Properties properties{VK_FORMAT_R16G16_SFLOAT};
+        properties.dataVariance = vsg::DYNAMIC_DATA;
+        properties.allocatorType = vsg::ALLOCATOR_TYPE_NO_DELETE;
+        atlas_ = vsg::usvec2Array3D::create(kAtlas, kAtlas, kAtlas, front_->atlas.data(), properties);
+    }
+    auto makeAtlasDescriptor = [&](std::uint32_t binding) -> vsg::ref_ptr<vsg::DescriptorImage> {
+        if (interopEnabled_) return vsg::DescriptorImage::create(atlasSampleInfo_, binding, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+        return vsg::DescriptorImage::create(atlasSampler_, atlas_, binding, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
+    };
 
     // Precomputed 3D sun & sky transmittance grid (80^3 RG16F, one 5x5x5 brick per active Flow leaf; VIS-M12).
     {
@@ -309,10 +637,10 @@ FlowVolumes::FlowVolumes(vsg::ref_ptr<const vsg::Options> options, const std::fi
             lightSetLayout,
             vsg::Descriptors{vsg::DescriptorBuffer::create(rows_, 0, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
                              vsg::DescriptorBuffer::create(frame_, 1, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
-                             vsg::DescriptorImage::create(atlasSampler_, atlas_, 2, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
+                             makeAtlasDescriptor(2),
                              vsg::DescriptorImage::create(noiseShape_, 3, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
                              vsg::DescriptorBuffer::create(brickCoords_, 4, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
-                             vsg::DescriptorBuffer::create(hash_, 5, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+                             sharedHashDesc,
                              vsg::DescriptorImage::create(lightStorageInfo, 10, 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)});
         auto pass = vsg::Group::create();
         auto begin = vsg::PipelineBarrier::create(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -348,10 +676,10 @@ FlowVolumes::FlowVolumes(vsg::ref_ptr<const vsg::Options> options, const std::fi
     auto layout = vsg::PipelineLayout::create(vsg::DescriptorSetLayouts{setLayout}, vsg::PushConstantRanges{{VK_SHADER_STAGE_VERTEX_BIT, 0, 128}});
     vsg::Descriptors descriptors{vsg::DescriptorBuffer::create(rows_, 0, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
                                  vsg::DescriptorBuffer::create(frame_, 1, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
-                                 vsg::DescriptorImage::create(atlasSampler_, atlas_, 2, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
+                                 makeAtlasDescriptor(2),
                                  vsg::DescriptorImage::create(noiseShape_, 3, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
                                  vsg::DescriptorImage::create(lightSampleInfo_, 4, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
-                                 vsg::DescriptorBuffer::create(hash_, 5, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)};
+                                 sharedHashDesc};
     for (const auto& d : tables.descriptors()) descriptors.push_back(d);
     auto set = vsg::DescriptorSet::create(setLayout, descriptors);
 
@@ -458,7 +786,8 @@ bool FlowVolumes::buildOffscreen(vsg::ref_ptr<vsg::ImageInfo> sceneDepth, std::u
         vsg::Descriptors desc{
             vsg::DescriptorBuffer::create(rows_, 0, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
             vsg::DescriptorBuffer::create(frame_, 1, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
-            vsg::DescriptorImage::create(atlasSampler_, atlas_, 2, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
+            interopEnabled_ ? vsg::DescriptorImage::create(atlasSampleInfo_, 2, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                            : vsg::DescriptorImage::create(atlasSampler_, atlas_, 2, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
             vsg::DescriptorImage::create(noiseShape_, 3, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
             vsg::DescriptorImage::create(lightSampleInfo_, 4, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
             vsg::DescriptorBuffer::create(hash_, 5, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
@@ -982,8 +1311,24 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
     const bool drawn = haveOrigin_ && front_->epoch == epoch_;
     bool lightDirty = false;
     if (taken && drawn) {
-        vsg::Data::Properties properties = atlas_->properties;
-        atlas_->assign(kAtlas, kAtlas, kAtlas, front_->atlas.data(), properties); // (and dirty: uploaded this frame)
+        if (interopEnabled_) {
+            if (brickMeta_ && !front_->brickMeta.empty()) {
+                const std::size_t nb = std::min<std::size_t>(front_->brickMeta.size(), brickMeta_->size());
+                std::copy(front_->brickMeta.begin(), front_->brickMeta.begin() + static_cast<std::ptrdiff_t>(nb), brickMeta_->begin());
+                brickMeta_->dirty();
+            }
+            if (unpackParams_) {
+                unpackParams_->set(1, vsg::uivec4(interopInfo_.blocksPerDim[0], interopInfo_.blocksPerDim[1],
+                                                  interopInfo_.blockStride[2], static_cast<std::uint32_t>(front_->leaves)));
+                unpackParams_->dirty();
+            }
+            if (interopUnpack_) {
+                interopUnpack_->schedule(front_->interopSlot, static_cast<std::uint32_t>(front_->leaves));
+            }
+        } else if (atlas_) {
+            vsg::Data::Properties properties = atlas_->properties;
+            atlas_->assign(kAtlas, kAtlas, kAtlas, front_->atlas.data(), properties); // (and dirty: uploaded this frame)
+        }
         std::copy(front_->hash.begin(), front_->hash.end(), hash_->begin());
         hash_->dirty();
         if (brickCoords_ && !front_->brickCoords.empty()) {
@@ -994,6 +1339,7 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
         lightDirty = true;
         cost_.solverGpuMs = front_->solverGpuMs, cost_.workerMs = front_->workerMs, cost_.packMs = front_->packMs;
         cost_.leaves = front_->leaves, cost_.leavesRead = front_->leavesRead, cost_.readbackBytes = front_->bytes;
+        cost_.gpuInterop = interopEnabled_ && interopUnpack_ && interopUnpack_->ready();
     }
 
     const vsg::dvec3 sun = vsg::normalize(sunEcef);
@@ -1370,6 +1716,74 @@ void FlowVolumes::pack(const FlowSolver::Fields& f, const vsg::dvec3& eyeLocal, 
         out.pages.push_back(page);
     }
     // (in an order of their own, whatever the map's: equal distances then sort alike every run)
+    std::sort(out.pages.begin(), out.pages.end(), [](const Page& a, const Page& b) {
+        return std::lexicographical_compare(a.lo, a.lo + 3, b.lo, b.lo + 3);
+    });
+}
+
+void FlowVolumes::packInterop(const FlowSolver::InteropFrame& f, const vsg::dvec3& eyeLocal, Packed& out) {
+    out.leavesRead = f.blocks.size() * 2u;
+    out.bytes = 0; // B-61 zero-copy GPU external memory: 0 B PCIe CPU readback
+    out.interopSlot = f.slot;
+    out.voxel = f.voxel;
+    std::copy(f.zero, f.zero + 3, out.zero);
+    out.pages.clear();
+    out.brickCoords.clear();
+    out.brickMeta.clear();
+    out.leaves = 0;
+    if (f.blocks.empty() || !(f.voxel > 0.0)) return;
+
+    struct LeafRef {
+        int L[3];
+        std::uint32_t meta;
+    };
+    std::vector<LeafRef> drawn;
+    drawn.reserve(f.blocks.size() * 2u);
+    for (const FlowSolver::InteropBlock& blk : f.blocks) {
+        drawn.push_back(LeafRef{{blk.loc[0] * 2, blk.loc[1], blk.loc[2]}, (blk.index << 1u) | 0u});
+        drawn.push_back(LeafRef{{blk.loc[0] * 2 + 1, blk.loc[1], blk.loc[2]}, (blk.index << 1u) | 1u});
+    }
+    const std::size_t most = static_cast<std::size_t>(kBricks) * kBricks * kBricks;
+    const auto middle = [&](const LeafRef& r) {
+        return vsg::dvec3(f.zero[0] + (r.L[0] * 8 + 4) * f.voxel,
+                          f.zero[1] + (r.L[1] * 8 + 4) * f.voxel,
+                          f.zero[2] + (r.L[2] * 8 + 4) * f.voxel);
+    };
+    if (drawn.size() > most) {
+        std::nth_element(drawn.begin(), drawn.begin() + static_cast<std::ptrdiff_t>(most), drawn.end(),
+                         [&](const LeafRef& a, const LeafRef& b) {
+                             return vsg::length2(middle(a) - eyeLocal) < vsg::length2(middle(b) - eyeLocal);
+                         });
+        drawn.resize(most);
+    }
+
+    out.leaves = drawn.size();
+    out.brickCoords.resize(drawn.size());
+    out.brickMeta.resize(drawn.size());
+    std::fill(out.hash.begin(), out.hash.end(), vsg::uivec4(0, 0, 0, 0));
+    std::unordered_map<std::uint64_t, Page> pages;
+    for (std::uint32_t s = 0; s < drawn.size(); ++s) {
+        const int* L = drawn[s].L;
+        out.brickCoords[s] = vsg::ivec4(L[0], L[1], L[2], 0);
+        out.brickMeta[s] = vsg::ivec4(L[0], L[1], L[2], static_cast<std::int32_t>(drawn[s].meta));
+        std::uint32_t h = leafHash(L[0], L[1], L[2]) & (kHash - 1);
+        while (out.hash[h].w != 0) h = (h + 1) & (kHash - 1);
+        out.hash[h] = vsg::uivec4(static_cast<std::uint32_t>(L[0]), static_cast<std::uint32_t>(L[1]),
+                                  static_cast<std::uint32_t>(L[2]), s + 1u);
+        auto [it, fresh] = pages.try_emplace(leafKey(L[0] >> 3, L[1] >> 3, L[2] >> 3),
+                                             Page{{L[0], L[1], L[2]}, {L[0], L[1], L[2]}});
+        if (!fresh) {
+            for (int a = 0; a < 3; ++a) {
+                it->second.lo[a] = std::min(it->second.lo[a], L[a]);
+                it->second.hi[a] = std::max(it->second.hi[a], L[a]);
+            }
+        }
+    }
+    out.pages.reserve(pages.size());
+    for (const auto& [key, page] : pages) {
+        (void)key;
+        out.pages.push_back(page);
+    }
     std::sort(out.pages.begin(), out.pages.end(), [](const Page& a, const Page& b) {
         return std::lexicographical_compare(a.lo, a.lo + 3, b.lo, b.lo + 3);
     });

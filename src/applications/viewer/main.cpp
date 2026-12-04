@@ -1048,7 +1048,8 @@ int main(int argc, char** argv) {
     }
     addBackdrop(airflow.node());
 
-    auto flow = std::make_unique<world::FlowVolumes>(viewer.options(), shaderDir, clouds.atmosphere(), viewer.coarseShading());
+    auto flow = std::make_unique<world::FlowVolumes>(viewer.options(), shaderDir, clouds.atmosphere(), viewer.coarseShading(),
+                                                     viewer.externalMemoryWin32(), viewer.deviceUuid());
     if (!flow->available()) {
         LOG_ERROR("viewer") << "required fire/explosion renderer unavailable (NVIDIA Flow: cmake/Flow.cmake)";
         return 1;

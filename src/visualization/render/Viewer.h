@@ -66,6 +66,10 @@ public:
     /// Whether draws may be shaded at a coarser rate than their pixels (VK_KHR_fragment_shading_rate, the
     /// pipeline's own rate: what the contrails use at large window sizes); known once open() has made the window.
     bool coarseShading() const { return coarseShading_; }
+    /// Whether VK_KHR_external_memory_win32 is enabled on the Vulkan device (B-61 Flow zero-copy GPU interop).
+    bool externalMemoryWin32() const noexcept { return externalMemoryWin32_; }
+    /// 16-byte Vulkan physical device UUID (for matching Flow's Vulkan device on multi-GPU systems), or nullptr if unavailable.
+    const std::uint8_t* deviceUuid() const noexcept { return hasDeviceUuid_ ? deviceUuid_ : nullptr; }
     /// The render pass over the scene (one sample, nothing cleared): what is drawn there is made for it.
     vsg::ref_ptr<vsg::RenderPass> overPass();
     /// The final native-resolution colour-only pass for crisp ImGui overlays after optional 3-D scene upscaling.
@@ -171,6 +175,9 @@ private:
     vsg::ref_ptr<vsg::ImageInfo> sceneDepth_;
     bool sceneDepthCopied_ = false;
     bool coarseShading_ = false;
+    bool externalMemoryWin32_ = false;
+    bool hasDeviceUuid_ = false;
+    std::uint8_t deviceUuid_[16]{};
     bool blitSupported_ = false;
     VkExtent2D requestedRenderExtent_{0u, 0u};
     VkExtent2D activeRenderExtent_{0u, 0u};

@@ -51,8 +51,9 @@ namespace fsim::world {
 class FlowVolumes {
 public:
     /// `coarseShading`: the device can shade a draw at a coarser rate than its pixels (render::Viewer::coarseShading).
+    /// `externalMemory` / `deviceUuid`: enable B-61 zero-copy Vulkan external-memory GPU interop on matching Win32 GPU.
     FlowVolumes(vsg::ref_ptr<const vsg::Options> options, const std::filesystem::path& shaders, const AtmosphereTables& tables,
-                bool coarseShading = false);
+                bool coarseShading = false, bool externalMemory = false, const std::uint8_t* deviceUuid = nullptr);
     ~FlowVolumes();
     FlowVolumes(const FlowVolumes&) = delete;
     FlowVolumes& operator=(const FlowVolumes&) = delete;
@@ -114,8 +115,11 @@ public:
     struct Cost {
         double solverGpuMs = 0.0, cpuMs = 0.0, workerMs = 0.0, packMs = 0.0;
         std::uint64_t leaves = 0, leavesRead = 0, pages = 0, readbackBytes = 0, waiting = 0;
+        bool gpuInterop = false;
     };
     const Cost& cost() const noexcept { return cost_; }
+    /// True when B-61 zero-copy Vulkan external-memory GPU interop is active (0 B PCIe readback).
+    bool gpuInteropActive() const noexcept { return interopEnabled_; }
 
     static constexpr double kCellM = 0.5;               ///< the solver's voxel (its calibration's: world/FlowFires.h)
     static constexpr std::uint32_t kBricks = 16;        ///< the atlas's bricks a side: 4,096 leaves drawn at most
@@ -173,17 +177,21 @@ private:
     };
     /// The solver's fields as they are drawn: the bricks, the hash that finds them, the pages.
     struct Packed {
-        std::vector<vsg::usvec2> atlas; ///< kAtlas^3: smoke, temperature (half floats; the solver's units)
+        std::vector<vsg::usvec2> atlas; ///< kAtlas^3: smoke, temperature (CPU path only; empty when interopEnabled_)
         std::vector<vsg::uivec4> hash;  ///< (x, y, z, brick + 1) of each leaf drawn; 0 in w: none
         std::vector<vsg::ivec4> brickCoords; ///< (Lx, Ly, Lz, 0) per active brick for flow_light.comp
+        std::vector<vsg::ivec4> brickMeta;   ///< (Lx, Ly, Lz, (blockIdx << 1) | xHalf) per active brick (B-61 interop)
         std::vector<Page> pages;
         double voxel = 0.0, zero[3] = {0.0, 0.0, 0.0};
         std::uint64_t leaves = 0, leavesRead = 0, bytes = 0, epoch = 0;
+        std::uint32_t interopSlot = 0;
         double solverGpuMs = 0.0, workerMs = 0.0, packMs = 0.0;
     };
     class Pool;
+    class InteropUnpack;
     void work(std::shared_ptr<void> started, FlowSolver::Settings settings); ///< the solver's thread
     void pack(const FlowSolver::Fields& fields, const vsg::dvec3& eyeLocal, Packed& out);
+    void packInterop(const FlowSolver::InteropFrame& frame, const vsg::dvec3& eyeLocal, Packed& out);
 
     FlowSolver::Settings settings_;
     std::thread worker_;
@@ -226,9 +234,16 @@ private:
     vsg::ref_ptr<vsg::vec4Array> rows_, frame_;
     vsg::ref_ptr<vsg::uivec4Array> hash_;       ///< front_'s hash
     vsg::ref_ptr<vsg::ivec4Array> brickCoords_; ///< front_'s active brick coords for flow_light.comp
-    vsg::ref_ptr<vsg::usvec2Array3D> atlas_;    ///< front_'s bricks (its memory, not a copy)
+    vsg::ref_ptr<vsg::ivec4Array> brickMeta_;   ///< front_'s active brick -> Flow block metadata (B-61 interop)
+    vsg::ref_ptr<vsg::uivec4Array> unpackParams_;///< (dimX, dimY, strideX, strideY), (blocksX, blocksY, strideZ, leafCount)
+    vsg::ref_ptr<vsg::usvec2Array3D> atlas_;    ///< front_'s bricks (CPU readback path only)
+    vsg::ref_ptr<vsg::Image> atlasImage_;       ///< pure GPU 3-D RG16F atlas (B-61 interop path)
+    vsg::ref_ptr<vsg::ImageInfo> atlasSampleInfo_;
     vsg::ref_ptr<vsg::Sampler> atlasSampler_;
     vsg::ref_ptr<vsg::Command> shadingRate_;
+    vsg::ref_ptr<InteropUnpack> interopUnpack_;
+    FlowSolver::InteropInfo interopInfo_{};
+    bool interopEnabled_ = false;
 
     // Precomputed 3D sun & sky transmittance light grid (flow_light.comp)
     vsg::ref_ptr<vsg::Group> lightRoot_;

@@ -33,6 +33,9 @@ public:
         double gravity = 9.81;       ///< m/s^2, down the local frame's z
         Combustion combustion;
         bool exportFuel = false;     ///< read the fuel back too (the calibration's)
+        bool enableInterop = false;  ///< B-61: export GPU density buffer via Win32 Vulkan external memory (zero CPU readback)
+        bool hasPreferredUuid = false;
+        std::uint8_t preferredDeviceUuid[16]{};
     };
     /// A sphere source, for one step (the local frame: m, m/s). Each value the cells inside are drawn towards at
     /// `rate` a second (Flow's couple rates; 0: that value left alone).
@@ -85,8 +88,35 @@ public:
     /// decouple 60 Hz physics from 30 Hz volume readback/upload).
     void step(double dt, const std::vector<Sphere>& sources, bool clear = false, bool wait = false,
               const GroundPlane* ground = nullptr, bool exportFields = true);
-    /// The newest finished fields (valid until the next step).
+    /// B-61 GPU external-memory interop descriptors (pure integer/byte ABI; no OS/Vulkan headers exposed here).
+    struct InteropInfo {
+        bool enabled = false;
+        std::uint8_t deviceUuid[16]{};
+        std::uint64_t win32Handles[2] = {0, 0}; ///< double-buffered OPAQUE_WIN32 handles to Flow RGBA16F density buffer
+        std::uint64_t bufferBytes = 0;
+        std::uint32_t dim[3] = {0, 0, 0};
+        std::uint32_t blockDim[3] = {16, 8, 8};
+        std::uint32_t blockStride[3] = {18, 10, 10};
+        std::uint32_t blocksPerDim[3] = {0, 0, 0};
+    };
+    struct InteropBlock {
+        int loc[3];          ///< Flow block coord (bx, by, bz) -> leaves (2*bx, by, bz) and (2*bx+1, by, bz)
+        std::uint32_t index; ///< block slot index in densityTexture
+    };
+    struct InteropFrame {
+        std::uint64_t frame = 0;
+        std::uint32_t slot = 0; ///< 0 or 1: which win32Handles[slot] buffer holds this completed frame
+        double voxel = 0.0;
+        double zero[3] = {0.0, 0.0, 0.0};
+        std::vector<InteropBlock> blocks;
+    };
+
+    /// The newest finished fields (valid until the next step; CPU NanoVDB readback path).
     const Fields& fields() const noexcept { return fields_; }
+    /// B-61 zero-copy GPU external-memory interop handles (enabled == false when unavailable or disabled).
+    const InteropInfo& interopInfo() const noexcept { return interopInfo_; }
+    /// Latest completed GPU interop frame metadata (active block coordinates + double-buffer slot).
+    const InteropFrame& interopFrame() const noexcept { return interopFrame_; }
     /// The solver's GPU time in its last finished frame (ms; its profiler's).
     double gpuMs() const noexcept;
 
@@ -95,6 +125,8 @@ private:
     std::unique_ptr<Host> host_;
     Settings settings_;
     Fields fields_;
+    InteropInfo interopInfo_;
+    InteropFrame interopFrame_;
 };
 
 } // namespace fsim::world

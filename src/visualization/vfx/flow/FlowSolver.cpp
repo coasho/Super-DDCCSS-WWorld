@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #if FSIM_HAS_FLOW
 // (Flow's headers as MSVC reads them: its loader converts GetProcAddress's FARPROC to void* implicitly, and PNanoVDB
@@ -97,11 +98,37 @@ struct FlowSolver::Host {
     NvFlowUint64 version = 1;
     double clock = 0.0;      ///< the solver's own time (s): only forwards
     double gpuSeconds = 0.0; ///< the profiler's last report
+    bool interopRequested = false;
+    bool interopReady = false;
+    std::uint8_t deviceUuid[16]{};
+    NvFlowBuffer* extBuffers[2] = {nullptr, nullptr};
+    NvFlowInteropHandle extHandles[2] = {NvFlowInteropHandle_default, NvFlowInteropHandle_default};
+    std::uint32_t extDim[3] = {0, 0, 0};
+    std::uint32_t extBlockDim[3] = {16, 8, 8};
+    std::uint32_t extBlockStride[3] = {18, 10, 10};
+    std::uint32_t extBlocksPerDim[3] = {0, 0, 0};
+    std::uint64_t extBufferBytes = 0;
+    std::uint32_t nextInteropSlot = 0;
+
+    void releaseInterop(NvFlowContext* c) noexcept {
+        for (int i = 0; i < 2; ++i) {
+            if (extBuffers[i] && extHandles[i].value != 0 && context.closeBufferExternalHandle) {
+                context.closeBufferExternalHandle(c, extBuffers[i], &extHandles[i]);
+            }
+            extHandles[i] = NvFlowInteropHandle_default;
+            if (extBuffers[i] && context.destroyBuffer) {
+                context.destroyBuffer(c, extBuffers[i]);
+            }
+            extBuffers[i] = nullptr;
+        }
+        interopReady = false;
+    }
 
     ~Host() {
         if (queue) {
             NvFlowContext* c = loader.deviceInterface.getContext(queue);
             loader.deviceInterface.waitIdle(queue);
+            releaseInterop(c);
             if (grid) loader.gridInterface.destroyGrid(c, grid);
             if (params) loader.gridParamsInterface.destroyGridParams(params);
             NvFlowUint64 flushed = 0;
@@ -124,13 +151,42 @@ struct FlowSolver::Host {
         if (!manager) return false;
         NvFlowDeviceDesc desc{};
         desc.deviceIndex = 0u;
-        desc.enableExternalUsage = NV_FLOW_FALSE; // (the readback first; interop later)
+        NvFlowPhysicalDeviceDesc chosenDesc{};
+        bool foundDevice = false;
+        if (loader.deviceInterface.enumerateDevices) {
+            for (NvFlowUint idx = 0u; idx < 16u; ++idx) {
+                NvFlowPhysicalDeviceDesc pd{};
+                if (!loader.deviceInterface.enumerateDevices(manager, idx, &pd)) break;
+                if (!foundDevice) {
+                    chosenDesc = pd;
+                    desc.deviceIndex = idx;
+                    foundDevice = true;
+                }
+                if (settings.hasPreferredUuid &&
+                    std::memcmp(pd.deviceUUID, settings.preferredDeviceUuid, sizeof(pd.deviceUUID)) == 0) {
+                    chosenDesc = pd;
+                    desc.deviceIndex = idx;
+                    foundDevice = true;
+                    break;
+                }
+            }
+        }
+        if (foundDevice) std::memcpy(deviceUuid, chosenDesc.deviceUUID, sizeof(deviceUuid));
+        desc.enableExternalUsage = settings.enableInterop ? NV_FLOW_TRUE : NV_FLOW_FALSE;
         desc.logPrint = flowLog;
         device = loader.deviceInterface.createDevice(manager, &desc);
+        if (!device && settings.enableInterop) {
+            desc.enableExternalUsage = NV_FLOW_FALSE;
+            device = loader.deviceInterface.createDevice(manager, &desc);
+        }
         if (!device) return false;
         queue = loader.deviceInterface.getDeviceQueue(device);
         NvFlowContextInterface_duplicate(&context, loader.deviceInterface.getContextInterface(queue));
         NvFlowContext* c = loader.deviceInterface.getContext(queue);
+        interopRequested = settings.enableInterop && desc.enableExternalUsage == NV_FLOW_TRUE &&
+                           context.isFeatureSupported != nullptr &&
+                           context.isFeatureSupported(c, eNvFlowContextFeature_bufferExternalHandle) == NV_FLOW_TRUE &&
+                           context.getBufferExternalHandle != nullptr;
         NvFlowGridDesc gridDesc = NvFlowGridDesc_default;
         // Double maxLocations when using 16^3 small blocks so 1000+ kg fireballs never hit the block cap.
         gridDesc.maxLocations = 8192u;
@@ -148,8 +204,8 @@ struct FlowSolver::Host {
         p.enableSmallBlocks = NV_FLOW_TRUE;
         p.blockMinLifetime = 2u;
         // Note: Flow's default (low=FALSE, high=FALSE) is already FP16; low-precision uses 8-bit UNORM and clips fuel/smoke > 1.
-        p.nanoVdbExport.enabled = NV_FLOW_TRUE;
-        p.nanoVdbExport.readbackEnabled = NV_FLOW_TRUE;
+        p.nanoVdbExport.enabled = interopRequested ? NV_FLOW_FALSE : NV_FLOW_TRUE;
+        p.nanoVdbExport.readbackEnabled = interopRequested ? NV_FLOW_FALSE : NV_FLOW_TRUE;
         p.nanoVdbExport.temperatureEnabled = NV_FLOW_TRUE;
         p.nanoVdbExport.smokeEnabled = NV_FLOW_TRUE;
         p.nanoVdbExport.fuelEnabled = settings.exportFuel ? NV_FLOW_TRUE : NV_FLOW_FALSE;
@@ -198,6 +254,25 @@ bool FlowSolver::start(const Settings& settings) {
     host_->gpuSeconds = 0.0;
     fields_.leaves.clear();
     fields_.bytes = 0;
+    interopFrame_.blocks.clear();
+    interopFrame_.frame = 0;
+    interopInfo_ = InteropInfo{};
+    if (host_->interopReady) {
+        interopInfo_.enabled = true;
+        std::memcpy(interopInfo_.deviceUuid, host_->deviceUuid, sizeof(interopInfo_.deviceUuid));
+        interopInfo_.win32Handles[0] = host_->extHandles[0].value;
+        interopInfo_.win32Handles[1] = host_->extHandles[1].value;
+        interopInfo_.bufferBytes = host_->extBufferBytes;
+        for (int a = 0; a < 3; ++a) {
+            interopInfo_.dim[a] = host_->extDim[a];
+            interopInfo_.blockDim[a] = host_->extBlockDim[a];
+            interopInfo_.blockStride[a] = host_->extBlockStride[a];
+            interopInfo_.blocksPerDim[a] = host_->extBlocksPerDim[a];
+        }
+        LOG_INFO("world") << "NVIDIA Flow B-61 GPU external-memory interop armed: "
+                          << interopInfo_.dim[0] << "x" << interopInfo_.dim[1] << "x" << interopInfo_.dim[2]
+                          << " RGBA16F (" << (interopInfo_.bufferBytes / (1024u * 1024u)) << " MB x2 VRAM, 0 B PCIe readback)";
+    }
     return true;
 }
 
@@ -238,8 +313,9 @@ void FlowSolver::step(double dt, const std::vector<Sphere>& sources, bool clear,
     const NvFlowBool32 forceClear = clear ? NV_FLOW_TRUE : NV_FLOW_FALSE;
     h.simulate.forceClear = forceClear;
     const NvFlowBool32 doExport = (exportFields || clear || wait) ? NV_FLOW_TRUE : NV_FLOW_FALSE;
-    h.simulate.nanoVdbExport.enabled = doExport;
-    h.simulate.nanoVdbExport.readbackEnabled = doExport;
+    const bool useInterop = h.interopRequested || h.interopReady;
+    h.simulate.nanoVdbExport.enabled = useInterop ? NV_FLOW_FALSE : doExport;
+    h.simulate.nanoVdbExport.readbackEnabled = useInterop ? NV_FLOW_FALSE : doExport;
     h.types[0] = NvFlowDatabaseTypeSnapshot{h.version, &NvFlowGridSimulateLayerParams_NvFlowReflectDataType,
                                             reinterpret_cast<NvFlowUint8**>(&h.simulatePtr), 1u};
     h.types[1] = NvFlowDatabaseTypeSnapshot{h.version, &NvFlowGridEmitterSphereParams_NvFlowReflectDataType,
@@ -317,6 +393,109 @@ void FlowSolver::step(double dt, const std::vector<Sphere>& sources, bool clear,
         h.loader.gridInterface.simulate(c, h.grid, &desc, NV_FLOW_FALSE);
         h.loader.gridInterface.getRenderData(c, h.grid, &render);
         h.loader.gridParamsInterface.unmapParamsDesc(h.params, taken);
+    }
+    // B-61 zero-copy GPU external-memory export path (no NanoVDB export, no PCIe readback).
+    if (h.interopRequested && !h.interopReady && render.densityTexture && render.sparseParams.levelCount > 0) {
+        const NvFlowSparseLevelParams& lv = render.sparseParams.levels[0];
+        const std::uint32_t bdx = lv.blockDimLessOne.x + 1u;
+        const std::uint32_t bdy = lv.blockDimLessOne.y + 1u;
+        const std::uint32_t bdz = lv.blockDimLessOne.z + 1u;
+        const std::uint32_t sx = bdx + 2u, sy = bdy + 2u, sz = bdz + 2u;
+        if (bdx == 16u && bdy == 8u && bdz == 8u &&
+            lv.dim.x > 0u && lv.dim.y > 0u && lv.dim.z > 0u &&
+            (lv.dim.x % sx) == 0u && (lv.dim.y % sy) == 0u && (lv.dim.z % sz) == 0u) {
+            const std::uint64_t totalBytes = static_cast<std::uint64_t>(lv.dim.x) * lv.dim.y * lv.dim.z * 8ull;
+            NvFlowBufferDesc bdesc{};
+            bdesc.usageFlags = eNvFlowBufferUsage_bufferCopyDst | eNvFlowBufferUsage_bufferCopySrc | eNvFlowBufferUsage_structuredBuffer;
+            bdesc.format = eNvFlowFormat_unknown;
+            bdesc.structureStride = 4u;
+            bdesc.sizeInBytes = totalBytes;
+            bool ok = true;
+            for (int i = 0; i < 2; ++i) {
+                h.extBuffers[i] = h.context.createBuffer(c, eNvFlowMemoryType_device, &bdesc);
+                if (!h.extBuffers[i]) { ok = false; break; }
+                h.context.getBufferExternalHandle(c, h.extBuffers[i], &h.extHandles[i]);
+                if (h.extHandles[i].type != eNvFlowInteropHandleType_opaqueWin32 ||
+                    h.extHandles[i].value == 0u || h.extHandles[i].resourceSizeInBytes < totalBytes) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) {
+                h.extDim[0] = lv.dim.x; h.extDim[1] = lv.dim.y; h.extDim[2] = lv.dim.z;
+                h.extBlockDim[0] = bdx; h.extBlockDim[1] = bdy; h.extBlockDim[2] = bdz;
+                h.extBlockStride[0] = sx; h.extBlockStride[1] = sy; h.extBlockStride[2] = sz;
+                h.extBlocksPerDim[0] = lv.dim.x / sx;
+                h.extBlocksPerDim[1] = lv.dim.y / sy;
+                h.extBlocksPerDim[2] = lv.dim.z / sz;
+                h.extBufferBytes = totalBytes;
+                h.interopReady = true;
+            } else {
+                h.releaseInterop(c);
+                h.interopRequested = false;
+                h.simulate.nanoVdbExport.enabled = NV_FLOW_TRUE;
+                h.simulate.nanoVdbExport.readbackEnabled = NV_FLOW_TRUE;
+                LOG_WARN("world") << "NVIDIA Flow B-61 external handle export failed; falling back to CPU NanoVDB readback";
+            }
+        } else {
+            h.interopRequested = false;
+            h.simulate.nanoVdbExport.enabled = NV_FLOW_TRUE;
+            h.simulate.nanoVdbExport.readbackEnabled = NV_FLOW_TRUE;
+        }
+    }
+    if (h.interopReady) {
+        if (clear) {
+            interopFrame_.frame = 0;
+            interopFrame_.blocks.clear();
+        }
+        bool copied = false;
+        std::uint32_t usedSlot = 0;
+        if (doExport && render.densityTexture && render.sparseParams.levelCount > 0) {
+            const NvFlowSparseLevelParams& lv = render.sparseParams.levels[0];
+            if (lv.numLocations > 0u &&
+                lv.dim.x == h.extDim[0] && lv.dim.y == h.extDim[1] && lv.dim.z == h.extDim[2]) {
+                const std::uint32_t blocksPerSlice = std::max(1u, h.extBlocksPerDim[0] * h.extBlocksPerDim[1]);
+                const std::uint32_t sliceRows = (lv.numLocations + blocksPerSlice - 1u) / blocksPerSlice;
+                const std::uint32_t activeZ = std::min(h.extDim[2], sliceRows * h.extBlockStride[2]);
+                usedSlot = h.nextInteropSlot;
+                h.nextInteropSlot = 1u - h.nextInteropSlot;
+                const std::uint64_t rowPitch = static_cast<std::uint64_t>(h.extDim[0]) * 8ull;
+                const std::uint64_t depthPitch = rowPitch * h.extDim[1];
+                NvFlowPassCopyTextureToBufferParams ctb{};
+                ctb.bufferOffset = 0u;
+                ctb.bufferRowPitch = static_cast<NvFlowUint>(rowPitch);
+                ctb.bufferDepthPitch = static_cast<NvFlowUint>(depthPitch);
+                ctb.textureMipLevel = 0u;
+                ctb.textureOffset = NvFlowUint3{0u, 0u, 0u};
+                ctb.textureExtent = NvFlowUint3{h.extDim[0], h.extDim[1], activeZ};
+                ctb.src = render.densityTexture;
+                ctb.dst = h.context.registerBufferAsTransient(c, h.extBuffers[usedSlot]);
+                ctb.debugLabel = "FlowInteropCopyDensity";
+                h.context.addPassCopyTextureToBuffer(c, &ctb);
+                copied = true;
+            }
+        }
+        NvFlowUint64 flushed = 0;
+        h.loader.deviceInterface.flush(h.queue, &flushed, nullptr, nullptr);
+        // Wait on the Flow worker thread only when an export copy was recorded or wait was requested so
+        // VRAM writes into extBuffers[usedSlot] are 100% globally visible before FlowVolumes consumes them.
+        if (copied || wait) h.loader.deviceInterface.waitForFrame(h.queue, flushed);
+        if (doExport) {
+            interopFrame_.frame = flushed;
+            interopFrame_.slot = usedSlot;
+            interopFrame_.voxel = settings_.cellM;
+            interopFrame_.zero[0] = interopFrame_.zero[1] = interopFrame_.zero[2] = 0.0;
+            interopFrame_.blocks.clear();
+            if (copied && render.sparseParams.locations && render.sparseParams.levelCount > 0) {
+                const NvFlowUint n = render.sparseParams.levels[0].numLocations;
+                interopFrame_.blocks.reserve(n);
+                for (NvFlowUint i = 0u; i < n; ++i) {
+                    const NvFlowInt4& loc = render.sparseParams.locations[i];
+                    interopFrame_.blocks.push_back(InteropBlock{{loc.x, loc.y, loc.z}, i});
+                }
+            }
+        }
+        return;
     }
     NvFlowUint64 flushed = 0;
     h.loader.deviceInterface.flush(h.queue, &flushed, nullptr, nullptr);

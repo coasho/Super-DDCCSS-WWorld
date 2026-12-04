@@ -1,0 +1,79 @@
+#version 450
+
+// B-61 zero-copy NVIDIA Flow GPU external-memory unpack compute shader.
+// Reads Flow's native RGBA16F sparse density blocks (T, F, B, S) directly from the imported
+// VK_KHR_external_memory_win32 buffer and writes the 9x9x9 trilinear-padded RG16F bricks
+// (R = smoke, G = temperature) into FlowVolumes' 144^3 3-D flowAtlas image — zero PCIe readback,
+// zero CPU voxel packing, zero CPU-to-GPU atlas upload.
+
+layout(local_size_x = 9, local_size_y = 9, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ExtDensity { uvec2 texels[]; };
+layout(std430, set = 0, binding = 1) readonly buffer BrickMeta  { ivec4 brickMeta[]; }; // (Lx, Ly, Lz, (blockIdx << 1) | xHalf)
+layout(std430, set = 0, binding = 2) readonly buffer Leaves     { uvec4 leaves[]; };    // open-addressed hash (Lx, Ly, Lz, brick + 1)
+layout(set = 0, binding = 3, rg16f) writeonly uniform image3D flowAtlasOut;
+layout(set = 0, binding = 4) uniform UnpackParams {
+    uvec4 dimAndStride;   // (dimX, dimY, strideX, strideY)
+    uvec4 blocksAndCount; // (blocksX, blocksY, strideZ, leafCount)
+};
+
+uint flowHash(ivec3 L) {
+    return (uint(L.x) * 73856093u) ^ (uint(L.y) * 19349663u) ^ (uint(L.z) * 83492791u);
+}
+
+int flowBrick(ivec3 L) {
+    uint h = flowHash(L) & uint(FLOW_HASH - 1);
+    for (int probe = 0; probe < 32; ++probe) {
+        uvec4 e = leaves[h];
+        if (e.w == 0u) return -1;
+        if (ivec3(e.xyz) == L) return int(e.w) - 1;
+        h = (h + 1u) & uint(FLOW_HASH - 1);
+    }
+    return -1;
+}
+
+vec2 sampleBlockVoxel(uint meta, uint ix, uint iy, uint iz) {
+    uint blockIdx = meta >> 1u;
+    uint xSub = (meta & 1u) << 3u;
+    uint blocksX = blocksAndCount.x;
+    uint blocksY = blocksAndCount.y;
+    uint bx = blockIdx % blocksX;
+    uint by = (blockIdx / blocksX) % blocksY;
+    uint bz = blockIdx / (blocksX * blocksY);
+    uint tx = bx * dimAndStride.z + 1u + xSub + ix;
+    uint ty = by * dimAndStride.w + 1u + iy;
+    uint tz = bz * blocksAndCount.z + 1u + iz;
+    uint idx = (tz * dimAndStride.y + ty) * dimAndStride.x + tx;
+    uvec2 raw = texels[idx];
+    vec2 rg = unpackHalf2x16(raw.x); // (temperature, fuel)
+    vec2 ba = unpackHalf2x16(raw.y); // (burn, smoke)
+    float smoke = ba.y > 6.1035156e-5 ? ba.y : 0.0;
+    float temp = rg.x > 6.1035156e-5 ? rg.x : 0.0;
+    return vec2(smoke, temp);
+}
+
+void main() {
+    uint s = gl_WorkGroupID.x;
+    if (s >= blocksAndCount.w) return;
+    uint ix = gl_LocalInvocationID.x;
+    uint iy = gl_LocalInvocationID.y;
+    uint iz = gl_WorkGroupID.z;
+    if (ix >= uint(FLOW_BRICK) || iy >= uint(FLOW_BRICK) || iz >= uint(FLOW_BRICK)) return;
+
+    ivec4 m = brickMeta[s];
+    vec2 val = vec2(0.0);
+    if (ix < 8u && iy < 8u && iz < 8u) {
+        val = sampleBlockVoxel(uint(m.w), ix, iy, iz);
+    } else {
+        ivec3 nbLeaf = m.xyz + ivec3(int(ix >> 3u), int(iy >> 3u), int(iz >> 3u));
+        int nb = flowBrick(nbLeaf);
+        if (nb >= 0) {
+            val = sampleBlockVoxel(uint(brickMeta[nb].w), ix & 7u, iy & 7u, iz & 7u);
+        }
+    }
+
+    uint bX = (s % uint(FLOW_BRICKS)) * uint(FLOW_BRICK);
+    uint bY = ((s / uint(FLOW_BRICKS)) % uint(FLOW_BRICKS)) * uint(FLOW_BRICK);
+    uint bZ = (s / uint(FLOW_BRICKS * FLOW_BRICKS)) * uint(FLOW_BRICK);
+    imageStore(flowAtlasOut, ivec3(bX + ix, bY + iy, bZ + iz), vec4(val, 0.0, 0.0));
+}
