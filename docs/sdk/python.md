@@ -40,8 +40,8 @@ fsim python examples\simulation\python\speed.py         what the SDK costs, meas
 `fsim dist` writes `dist/python/fsim-<version>-cp311-abi3-win_amd64.whl`:
 
 ```
-pip install build\ucrt64-release\dist\python\fsim-0.1.0-cp311-abi3-win_amd64.whl
-pip install "build\ucrt64-release\dist\python\fsim-0.1.0-cp311-abi3-win_amd64.whl[gym,sb3]"   # with Gymnasium and SB3
+pip install build\ucrt64-release\dist\python\fsim-1.0.0-cp311-abi3-win_amd64.whl
+pip install "build\ucrt64-release\dist\python\fsim-1.0.0-cp311-abi3-win_amd64.whl[gym,sb3]"   # with Gymnasium and SB3
 ```
 
 It installs on any 64-bit CPython from 3.11 on - python.org or conda, the

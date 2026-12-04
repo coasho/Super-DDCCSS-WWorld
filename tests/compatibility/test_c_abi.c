@@ -31,6 +31,7 @@ int main(int argc, char** argv) {
 
     CHECK(fsim_abi_version() == FSIM_ABI_VERSION);
     CHECK(strlen(fsim_version()) > 0);
+    CHECK(strncmp(fsim_version(), "1.", 2) == 0);
 
     fsim_options_init(&opt);
     CHECK(opt.struct_size == sizeof(fsim_options));
