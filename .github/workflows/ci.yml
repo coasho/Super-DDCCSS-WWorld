@@ -39,7 +39,9 @@ jobs:
         with:
           python-version: "3.13"
       - name: Python packages (hangar, the tests)
-        run: python -m pip install --only-binary=:all: numpy==2.4.6 scipy==1.18.1 matplotlib==3.10.9 pillow==12.2.0 manifold3d==3.5.4
+        shell: pwsh
+        run: |
+          python -m pip install --only-binary=:all: numpy==2.4.6 scipy==1.18.1 matplotlib==3.10.9 pillow==12.2.0 manifold3d==3.5.4
 
       # Keep the UCRT64 installation under D:/ENV and pass its actual prefix to the launcher.
       - uses: msys2/setup-msys2@v2
@@ -71,12 +73,14 @@ jobs:
         shell: pwsh
         run: .\fsim.cmd build
 
-      # Exclude wall-clock/RTF performance benchmarks (`-LE perf`) on shared GitHub runners to avoid
-      # false timing failures under noisy host contention; functional and determinism assertions stay enabled.
+      # Exclude wall-clock/RTF performance benchmarks (`perf`) on shared GitHub runners to avoid
+      # false timing failures under noisy host contention, and run the 16-shard `fleet` capability
+      # matrix in parallel in the dedicated `fleet` job below so CI finishes well inside the timeout.
       # Dedicated workstations run `.\fsim.cmd test -L perf` directly.
       - name: Test
         shell: pwsh
-        run: .\fsim.cmd test --no-tests=error -LE perf -j 4 --timeout 3600
+        run: |
+          powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\tools\launch\fsim.ps1 test --no-tests=error -LE 'perf|fleet' -j 4 --timeout 1800
 
       - name: Stage enabled distributions
         shell: pwsh
@@ -102,7 +106,77 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: test-log
+          name: test-log-headless
           path: |
             build/ucrt64-headless/Testing/Temporary/LastTest.log
             build/hangar-rebuild/*.log
+
+  fleet:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: 0
+            regex: "fleet: (discovery|the command interface)|shard (0|1|2|3) of 16"
+          - group: 1
+            regex: "shard (4|5|6|7) of 16"
+          - group: 2
+            regex: "shard (8|9|10|11) of 16"
+          - group: 3
+            regex: "shard (12|13|14|15) of 16"
+    env:
+      FSIM_PRESET: ucrt64-headless
+      RUNNER_TOOL_CACHE: D:/ENV/tool-cache
+      AGENT_TOOLSDIRECTORY: D:/ENV/tool-cache
+      TMP: D:/ENV/tmp
+      TEMP: D:/ENV/tmp
+      TORCH_EXTENSIONS_DIR: D:/ENV/tmp
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare environment directories
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force D:/ENV/tmp, D:/ENV/tool-cache | Out-Null
+
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          location: D:/ENV/msys2
+          msystem: UCRT64
+          update: true
+          path-type: inherit
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-jolt-physics
+
+      - name: Select toolchain
+        shell: pwsh
+        run: |
+          $ucrtPrefix = '${{ steps.msys2.outputs.msys2-location }}/ucrt64'
+          "FSIM_UCRT64_ROOT=$ucrtPrefix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$ucrtPrefix/bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Configure
+        shell: pwsh
+        run: .\fsim.cmd configure -DFSIM_BUILD_PYTHON=OFF
+
+      - name: Build fleet test binary
+        shell: pwsh
+        run: .\fsim.cmd build --target fsim_tests
+
+      - name: Run fleet capability shard group ${{ matrix.group }}
+        shell: pwsh
+        run: |
+          powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\tools\launch\fsim.ps1 test --no-tests=error -L fleet -R '${{ matrix.regex }}' -j 4 --timeout 3600
+
+      - name: The fleet test log, when a step failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-log-fleet-${{ matrix.group }}
+          path: build/ucrt64-headless/Testing/Temporary/LastTest.log
