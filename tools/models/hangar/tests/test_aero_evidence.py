@@ -38,7 +38,7 @@ class AeroEvidence(unittest.TestCase):
     def test_new_card_dimensions_cannot_be_rebound_to_old_source_geometry(self):
         from hangar import aero_evidence as E
         d=pipeline.Design(str(ROOT/'aircraft/asraam/asraam.toml'),log=lambda message:None)
-        card=json.loads((ROOT/'assets/stores/asraam.json').read_text())
+        card=json.loads((ROOT/'assets/stores/asraam.json').read_text(encoding='utf-8'))
         card['parameters']['length_m']['value']+=.01
         with self.assertRaisesRegex(ValueError,'geometry'):
             E.validate_card_geometry(d,card)
@@ -125,7 +125,7 @@ class AeroEvidence(unittest.TestCase):
 
     def test_all_88_models_have_individual_evidence_audits(self):
         from hangar import aero_evidence as E
-        catalog=json.loads((ROOT/'tools/models/hangar/hangar/public_data.json').read_text())
+        catalog=json.loads((ROOT/'tools/models/hangar/hangar/public_data.json').read_text(encoding='utf-8'))
         self.assertEqual(set(catalog['models']),set(catalog.get('model_audits',{})))
         for name,audit in catalog['model_audits'].items():
             with self.subTest(model=name):E.validate_audit(audit)
@@ -138,7 +138,7 @@ class AeroEvidence(unittest.TestCase):
 
     def test_current_card_requires_input_bound_simulation_provenance(self):
         from hangar import aero_evidence as E
-        card=json.loads((ROOT/'assets/stores/asraam.json').read_text())
+        card=json.loads((ROOT/'assets/stores/asraam.json').read_text(encoding='utf-8'))
         record=E.card_inputs(card)
         changed=copy.deepcopy(card);changed['parameters']['length_m']['value']+=.01
         self.assertNotEqual(record,E.card_inputs(changed))

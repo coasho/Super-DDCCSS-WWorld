@@ -25,7 +25,8 @@ class RadarCalibrationLedgerTest(unittest.TestCase):
         for path in sorted(PAYLOADS_DIR.glob("*.json")):
             doc = json.loads(path.read_text(encoding="utf-8"))
             if doc.get("family") == "air_radar":
-                live_cards[doc["id"]] = (path, hashlib.sha256(path.read_bytes()).hexdigest())
+                canonical = path.read_bytes().replace(b"\r\n", b"\n")
+                live_cards[doc["id"]] = (path, hashlib.sha256(canonical).hexdigest())
 
         self.assertEqual(len(live_cards), 17, "expected 17 maintained air_radar payload cards")
         self.assertEqual(ledger.get("total_air_radar_cards"), 17)

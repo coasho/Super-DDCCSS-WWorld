@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 180
     env:
       FSIM_PRESET: ucrt64-headless
+      PYTHONUTF8: "1"
       RUNNER_TOOL_CACHE: D:/ENV/tool-cache
       AGENT_TOOLSDIRECTORY: D:/ENV/tool-cache
       PIP_CACHE_DIR: D:/ENV/cache/pip
@@ -41,7 +42,7 @@ jobs:
       - name: Python packages (hangar, the tests)
         shell: pwsh
         run: |
-          python -m pip install --only-binary=:all: numpy==2.4.6 scipy==1.18.1 matplotlib==3.10.9 pillow==12.2.0 manifold3d==3.5.4
+          python -m pip install --only-binary=:all: numpy==2.4.6 scipy==1.18.1 matplotlib==3.10.9 pillow==12.2.0 manifold3d==3.5.4 zstandard==0.25.0 gymnasium==1.2.3
 
       # Keep the UCRT64 installation under D:/ENV and pass its actual prefix to the launcher.
       - uses: msys2/setup-msys2@v2
@@ -61,7 +62,7 @@ jobs:
       - name: Select toolchain
         shell: pwsh
         run: |
-          $ucrtPrefix = '${{ steps.msys2.outputs.msys2-location }}/ucrt64'
+          $ucrtPrefix = ('${{ steps.msys2.outputs.msys2-location }}/ucrt64') -replace '\\', '/'
           "FSIM_UCRT64_ROOT=$ucrtPrefix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "$ucrtPrefix/bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
@@ -74,17 +75,87 @@ jobs:
         run: .\fsim.cmd build
 
       # Exclude wall-clock/RTF performance benchmarks (`perf`) on shared GitHub runners to avoid
-      # false timing failures under noisy host contention, and run the 16-shard `fleet` capability
-      # matrix in parallel in the dedicated `fleet` job below so CI finishes well inside the timeout.
-      # Dedicated workstations run `.\fsim.cmd test -L perf` directly.
+      # false timing failures under noisy host contention; run the 16-shard `fleet` capability matrix
+      # and the `hangar` design/VLM test suite in parallel jobs below so every job finishes well
+      # inside its timeout. Dedicated workstations run `.\fsim.cmd test -L perf` directly.
       - name: Test
         shell: pwsh
         run: |
-          powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\tools\launch\fsim.ps1 test --no-tests=error -LE 'perf|fleet' -j 4 --timeout 1800
+          powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\tools\launch\fsim.ps1 test --no-tests=error -LE 'perf|fleet|hangar' -j 4 --timeout 1800
 
       - name: Stage enabled distributions
         shell: pwsh
         run: .\fsim.cmd dist
+
+      - name: The test log, when a step failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-log-headless
+          path: |
+            build/ucrt64-headless/Testing/Temporary/LastTest.log
+
+  hangar:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      FSIM_PRESET: ucrt64-headless
+      PYTHONUTF8: "1"
+      RUNNER_TOOL_CACHE: D:/ENV/tool-cache
+      AGENT_TOOLSDIRECTORY: D:/ENV/tool-cache
+      PIP_CACHE_DIR: D:/ENV/cache/pip
+      TMP: D:/ENV/tmp
+      TEMP: D:/ENV/tmp
+      TORCH_EXTENSIONS_DIR: D:/ENV/tmp
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare environment directories
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force D:/ENV/tmp, D:/ENV/tool-cache, D:/ENV/cache/pip | Out-Null
+
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: "3.13"
+      - name: Python packages (hangar)
+        shell: pwsh
+        run: |
+          python -m pip install --only-binary=:all: numpy==2.4.6 scipy==1.18.1 matplotlib==3.10.9 pillow==12.2.0 manifold3d==3.5.4 zstandard==0.25.0 gymnasium==1.2.3
+
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          location: D:/ENV/msys2
+          msystem: UCRT64
+          update: true
+          path-type: inherit
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-jolt-physics
+
+      - name: Select toolchain
+        shell: pwsh
+        run: |
+          $ucrtPrefix = ('${{ steps.msys2.outputs.msys2-location }}/ucrt64') -replace '\\', '/'
+          "FSIM_UCRT64_ROOT=$ucrtPrefix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$ucrtPrefix/bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Configure
+        shell: pwsh
+        run: .\fsim.cmd configure "-DFSIM_PYTHON_EXECUTABLE=${{ steps.python.outputs.python-path }}"
+
+      - name: Build hangar dependencies
+        shell: pwsh
+        run: .\fsim.cmd build --target python_package hangar_meshkit hangar_meshkit_parallel_test
+
+      - name: Run hangar unit tests
+        shell: pwsh
+        run: |
+          powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\tools\launch\fsim.ps1 test --no-tests=error -L hangar -j 2 --timeout 3600
 
       # Verify checked-in aircraft/store artifacts match current generators:
       # all 35 aircraft producer-epoch hashes + stores + effects + full c172 rebuild parity.
@@ -102,11 +173,11 @@ jobs:
           git status --short -- aircraft assets/stores ':(exclude)aircraft/*/out/*'
           git diff --exit-code -- aircraft assets/stores ':(exclude)aircraft/*/out/*'
 
-      - name: The test log, when a step failed
+      - name: The hangar test log, when a step failed
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: test-log-headless
+          name: test-log-hangar
           path: |
             build/ucrt64-headless/Testing/Temporary/LastTest.log
             build/hangar-rebuild/*.log
@@ -128,6 +199,7 @@ jobs:
             regex: "shard (12|13|14|15) of 16"
     env:
       FSIM_PRESET: ucrt64-headless
+      PYTHONUTF8: "1"
       RUNNER_TOOL_CACHE: D:/ENV/tool-cache
       AGENT_TOOLSDIRECTORY: D:/ENV/tool-cache
       TMP: D:/ENV/tmp
@@ -157,7 +229,7 @@ jobs:
       - name: Select toolchain
         shell: pwsh
         run: |
-          $ucrtPrefix = '${{ steps.msys2.outputs.msys2-location }}/ucrt64'
+          $ucrtPrefix = ('${{ steps.msys2.outputs.msys2-location }}/ucrt64') -replace '\\', '/'
           "FSIM_UCRT64_ROOT=$ucrtPrefix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "$ucrtPrefix/bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 

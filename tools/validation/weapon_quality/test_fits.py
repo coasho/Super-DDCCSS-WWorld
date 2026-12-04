@@ -176,11 +176,20 @@ class AuthoredFits(unittest.TestCase):
         self.assertEqual(len(mass['rows']),46)
         known=[r for r in mass['rows'] if r['limit_availability']=='available']
         unknown=[r for r in mass['rows'] if r['limit_availability']=='unavailable']
-        self.assertEqual(len(known),44);self.assertTrue(all(r['passed'] and r['margin_kg']>0 for r in known))
-        self.assertEqual({r['design'] for r in unknown},{'j10a'})
-        self.assertEqual(len(unknown),2);self.assertTrue(all(r['passed'] is None and r['mtow_kg'] is None and r['reason'] for r in unknown))
+        # B-35 added sourced J-10A MTOW (19,277 kg), so all 46 authored loadouts now have an available MTOW limit.
+        self.assertEqual(len(known),46);self.assertTrue(all(r['passed'] and r['margin_kg']>0 for r in known))
+        self.assertEqual(len(unknown),0)
         a10=next(r for r in known if (r['design'],r['loadout'])==('a10c','external tanks'))
         self.assertAlmostEqual(a10['margin_kg'],2264.6328,places=4)
+        # Synthetic airframe without [mass] max_takeoff must still be preserved as limit_availability == 'unavailable'.
+        root=self.prefix/'missing-mtow';(root/'aircraft/carrier').mkdir(parents=True);(root/'assets/stores').mkdir(parents=True)
+        (root/'aircraft/carrier/carrier.toml').write_text('[mass]\nempty=10\n',encoding='utf-8')
+        (root/'aircraft/carrier/carrier.xml').write_text('<fdm_config><mass_balance><emptywt unit="KG">10</emptywt></mass_balance><propulsion><tank type="FUEL"><capacity unit="KG">20</capacity><contents unit="KG">1</contents></tank></propulsion></fdm_config>',encoding='utf-8')
+        fits.write(root/'assets/stores/missile.json',dict(parameters=dict(mass_kg=dict(value=5),fuel_kg=dict(value=0))))
+        syn=fits.derive_mass_preflight(self.population,root=root)
+        self.assertEqual(len(syn['rows']),1)
+        self.assertEqual(syn['rows'][0]['limit_availability'],'unavailable')
+        self.assertIsNone(syn['rows'][0]['passed']);self.assertIsNone(syn['rows'][0]['mtow_kg']);self.assertTrue(syn['rows'][0]['reason'])
 
     def test_mass_preflight_uses_capacity_and_complete_store_fuel(self):
         root=self.prefix/'mass-source';(root/'aircraft/carrier').mkdir(parents=True);(root/'assets/stores').mkdir(parents=True)

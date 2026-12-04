@@ -15,23 +15,23 @@ Date: 2026-12-03. Scope: all **17 maintained `air_radar` payload cards** under `
 
 | Card | Designation | Fitted | Band / Freq (GHz) | Aperture (m) | Scan | Est. 3 dB BW (°) | Thermal Monopulse @13 dB (°) | Authored Floor (°) | Card SHA-256 (12) | Calibrated |
 | --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | --- | --- |
-| `an-apg-63v3` | AN/APG-63(V)3 | `f15c` | 9.50 | 0.900 | AESA/ESA | 2.451 | 0.2425 | 0.1225 | `920a12adfdcc` | `false` |
-| `an-apg-68v9` | AN/APG-68(V)9 | `f16c` | 9.86 | 0.740 | Mech | 2.872 | 0.2842 | 0.1436 | `f8c7abcf7b14` | `false` |
-| `an-apg-73` | AN/APG-73 | `fa18c` | 10.00 | 0.700 | Mech | 2.994 | 0.2962 | 0.1497 | `7efec238921d` | `false` |
-| `an-apg-77` | AN/APG-77 | `f22a` | 9.50 | 0.787 | AESA/ESA | 2.803 | 0.2773 | 0.1401 | `bb3536a61a2d` | `false` |
-| `an-apg-79` | AN/APG-79 | `ea18g` | 9.50 | 0.700 | AESA/ESA | 3.151 | 0.3118 | 0.1576 | `f4f85b9ab9a4` | `false` |
-| `an-apg-81` | AN/APG-81 | `f35a` | 9.50 | 0.700 | AESA/ESA | 3.151 | 0.3118 | 0.1576 | `af88de84c31d` | `false` |
-| `an-apy-2` | AN/APY-2 | `e3g` | 3.10 | 7.300 | Mech | 0.926 | 0.0916 | 0.0463 | `edb9f7a06bc1` | `false` |
-| `captor-m` | Euroradar Captor-M | `typhoon` | 10.00 | 0.700 | Mech | 2.994 | 0.2962 | 0.1497 | `8e0865f8596c` | `false` |
+| `an-apg-63v3` | AN/APG-63(V)3 | `f15c` | 9.50 | 0.900 | AESA/ESA | 2.451 | 0.2425 | 0.1225 | `ecc33d06d528` | `false` |
+| `an-apg-68v9` | AN/APG-68(V)9 | `f16c` | 9.86 | 0.740 | Mech | 2.872 | 0.2842 | 0.1436 | `d260d658335e` | `false` |
+| `an-apg-73` | AN/APG-73 | `fa18c` | 10.00 | 0.700 | Mech | 2.994 | 0.2962 | 0.1497 | `05cf88a3dd96` | `false` |
+| `an-apg-77` | AN/APG-77 | `f22a` | 9.50 | 0.787 | AESA/ESA | 2.803 | 0.2773 | 0.1401 | `ba036da5528a` | `false` |
+| `an-apg-79` | AN/APG-79 | `ea18g` | 9.50 | 0.700 | AESA/ESA | 3.151 | 0.3118 | 0.1576 | `909a89c7a88d` | `false` |
+| `an-apg-81` | AN/APG-81 | `f35a` | 9.50 | 0.700 | AESA/ESA | 3.151 | 0.3118 | 0.1576 | `ace9e9e623d6` | `false` |
+| `an-apy-2` | AN/APY-2 | `e3g` | 3.10 | 7.300 | Mech | 0.926 | 0.0916 | 0.0463 | `46bdc6b945d8` | `false` |
+| `captor-m` | Euroradar Captor-M | `typhoon` | 10.00 | 0.700 | Mech | 2.994 | 0.2962 | 0.1497 | `87377114ff80` | `false` |
 | `mesa` | MESA | `e7a` | 1.30 | 10.800 | AESA/ESA | 1.493 | 0.1477 | 0.0746 | `e6d47b63c130` | `false` |
-| `n001` | N001 Myech | `su27s` | 10.00 | 1.075 | Mech | 1.949 | 0.1929 | 0.0975 | `a471a3e6dd33` | `false` |
-| `n019` | N019 Sapfir-29 | `mig29a` | 10.00 | 0.800 | Mech | 2.619 | 0.2592 | 0.1310 | `458f7d556c4b` | `false` |
-| `n036-byelka` | N036 Byelka | `su57` | 9.50 | 0.693 | AESA/ESA | 3.183 | 0.3149 | 0.1592 | `041e45f7c620` | `false` |
-| `ps-05a` | PS-05/A | `gripen` | 9.00 | 0.600 | Mech | 3.881 | 0.3839 | 0.3881 | `68ac1e7037f6` | `false` |
-| `rbe2-aa` | RBE2 AA | `rafale` | 9.50 | 0.515 | AESA/ESA | 4.283 | 0.4238 | 0.2142 | `eff206ddf0fd` | `false` |
-| `thomson-csf-rdi` | Thomson-CSF RDI | `mirage2000` | 9.50 | 0.600 | Mech | 3.676 | 0.3637 | 0.1838 | `667426d6c741` | `false` |
-| `type-1473` | Type 1473 | `j10a` | 9.50 | 0.700 | Mech | 3.151 | 0.3118 | 0.1576 | `4c7b4d145b51` | `false` |
-| `type-1475` | Type 1475 (KLJ-5) | `j20a` | 9.50 | 0.767 | AESA/ESA | 2.876 | 0.2845 | 0.1438 | `1da598590d83` | `false` |
+| `n001` | N001 Myech | `su27s` | 10.00 | 1.075 | Mech | 1.949 | 0.1929 | 0.0975 | `0cb433293ab3` | `false` |
+| `n019` | N019 Sapfir-29 | `mig29a` | 10.00 | 0.800 | Mech | 2.619 | 0.2592 | 0.1310 | `43f7e4e7e421` | `false` |
+| `n036-byelka` | N036 Byelka | `su57` | 9.50 | 0.693 | AESA/ESA | 3.183 | 0.3149 | 0.1592 | `6f51c171c7c2` | `false` |
+| `ps-05a` | PS-05/A | `gripen` | 9.00 | 0.600 | Mech | 3.881 | 0.3839 | 0.3881 | `252f7f771774` | `false` |
+| `rbe2-aa` | RBE2 AA | `rafale` | 9.50 | 0.515 | AESA/ESA | 4.283 | 0.4238 | 0.2142 | `5adb030e8ed0` | `false` |
+| `thomson-csf-rdi` | Thomson-CSF RDI | `mirage2000` | 9.50 | 0.600 | Mech | 3.676 | 0.3637 | 0.1838 | `715f107bf446` | `false` |
+| `type-1473` | Type 1473 | `j10a` | 9.50 | 0.700 | Mech | 3.151 | 0.3118 | 0.1576 | `088104ec20dc` | `false` |
+| `type-1475` | Type 1475 (KLJ-5) | `j20a` | 9.50 | 0.767 | AESA/ESA | 2.876 | 0.2845 | 0.1438 | `edc2015334e0` | `false` |
 
 ## Per-Card Public Provenance & Classification Notes
 

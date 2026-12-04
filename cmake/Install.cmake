@@ -27,8 +27,9 @@
 
 # Resolving "which DLLs does this need" is the same walk the deploy target
 # makes; both call the one function so the two can never disagree.
-set(_fsim_dep_dirs "${FSIM_UCRT64_ROOT}/bin" "${CMAKE_BINARY_DIR}/bin")
-set(_fsim_objdump "${FSIM_UCRT64_ROOT}/bin/objdump.exe")
+file(TO_CMAKE_PATH "${FSIM_UCRT64_ROOT}" _fsim_ucrt64_root_cmake)
+set(_fsim_dep_dirs "${_fsim_ucrt64_root_cmake}/bin" "${CMAKE_BINARY_DIR}/bin")
+set(_fsim_objdump "${_fsim_ucrt64_root_cmake}/bin/objdump.exe")
 set(_fsim_runtime_deps_module "${CMAKE_SOURCE_DIR}/cmake/RuntimeDeps.cmake")
 
 # fsim_install_runtime_deps(<component> <exe-name>...)
