@@ -358,13 +358,11 @@
       ],
       "dependencies": [
         "sdk",
-        "vision",
-        "contracts"
+        "vision"
       ],
       "target": "fsim_training_vision",
-      "status": "planned-VIS-F",
-      "optional": "render",
-      "follow_up": "HC-23: the native training-image provider waits for the visualization plan's VIS-F (policy planned module training_vision, phase VIS-F); not built by ARCH-07"
+      "status": "implemented",
+      "optional": "render"
     },
     "modeled_dms": {
       "domain": "simulation",

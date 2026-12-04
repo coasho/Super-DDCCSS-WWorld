@@ -38,11 +38,10 @@
     "vision_native": {"target": "fsim_python_vision", "aliases": [], "domain": "adapters", "kind": "assembly", "directories": [], "destinations": ["src/adapters/vision/python"], "files": [], "headless": false, "allowed_dependencies": ["vision", "python_abi"]},
     "app": {"target": "flightsim", "aliases": [], "domain": "applications", "kind": "application", "directories": [], "destinations": ["src/applications/headless"], "files": [], "headless": true, "allowed_dependencies": ["sim", "io", "core", "platform"]},
     "viewer": {"target": "flightsim-viewer", "aliases": [], "domain": "applications", "kind": "application", "directories": [], "destinations": ["src/applications/viewer"], "files": [], "headless": false, "allowed_dependencies": ["ui", "scene", "render", "ipc", "io", "core", "platform"]},
+    "training_vision": {"target": "fsim_training_vision", "aliases": ["fsim::training_vision"], "domain": "applications", "kind": "application", "directories": [], "destinations": ["src/applications/training_visualization"], "files": [], "headless": false, "allowed_dependencies": ["sdk", "vision"]},
     "demo": {"target": "flightsim-demo", "aliases": [], "domain": "applications", "kind": "application", "directories": [], "destinations": ["src/applications/demo"], "files": [], "headless": true, "allowed_dependencies": ["contracts", "ipc", "sim", "io", "core", "platform"]}
   },
-  "planned_modules": {
-    "training_vision": {"domain": "applications", "kind": "application", "destinations": ["src/applications/training_visualization"], "phase": "VIS-F"}
-  },
+  "planned_modules": {},
   "exceptions": [],
   "public_headers": {
     "include/fsim/Export.h": {"domain": "contracts", "kind": "value"},

@@ -228,9 +228,11 @@ release = true
 [[scope]]
 name = "render-only roots"
 paths = ["src/visualization/**", "src/adapters/vision/**", "src/applications/viewer/**",
+         "src/applications/training_visualization/**",
          "tools/models/rcs/**", "tools/validation/flow_calibrate/**", "examples/visualization/vision_capture/**", "tests/visualization/test_terrain_render.cpp",
          "tests/visualization/test_vehicle_visuals.cpp", "tests/visualization/test_cocip.cpp", "tests/visualization/test_contrail_observed.cpp", "tests/visualization/test_gpu_timer.cpp",
          "tests/visualization/test_mandatory_presentation.cpp",
+         "tests/visualization/test_training_vision.cpp",
          "tests/visualization/test_viewer_screenshot.cpp", "tests/visualization/test_viewer_session.cpp",
          "tests/visualization/test_vis_m14.cpp", "tests/visualization/test_vis_m14_ui.cpp",
          "tests/visualization/test_vis_m15_ui.cpp", "tests/visualization/test_weapon_diagnostics_ui.cpp",
@@ -253,7 +255,7 @@ paths = ["CMakeLists.txt", "CMakePresets.json", "**/*.cmake", "cmake/**", "deps/
          "examples/**/CMakeLists.txt", "tools/**/CMakeLists.txt", "tests/CMakeLists.txt", "python/CMakeLists.txt"]
 except = ["cmake/RunMissionPackageConsumer.cmake", "cmake/ArchitectureChecks.cmake", "cmake/RunPackageConsumer.cmake",
           "cmake/RunEquipmentPackageConsumer.cmake", "cmake/PackageConfig.cmake", "cmake/CleanDist.cmake", "cmake/TestDistComponents.cmake",
-          "src/visualization/**", "src/adapters/vision/**", "src/applications/viewer/**", "examples/visualization/vision_capture/**",
+          "src/visualization/**", "src/adapters/vision/**", "src/applications/viewer/**", "src/applications/training_visualization/**", "examples/visualization/vision_capture/**",
           "tools/models/rcs/**", "tools/validation/flow_calibrate/**"]
 full = true
 release = true

@@ -1034,8 +1034,12 @@ if(TARGET fsim_world)
                   visualization/scene/Frames.h visualization/ui/Colour.h
         FORBIDDEN applications/demo/DemoSimulation.h simulation/flight_control/ControlStack.h simulation/flight/SimRunner.h
                   simulation/runtime/world/World.h)
+    fsim_include_view_check(training_vision fsim_training_vision
+        ALLOWED   applications/training_visualization/TrainingVisionProvider.h fsim/Vision.h fsim/World.h
+        FORBIDDEN simulation/runtime/world/World.h simulation/flight/VehicleState.h visualization/scene/Interpolator.h
+                  adapters/sdk/c/Handles.h applications/viewer/DemoLink.h)
     set_tests_properties(include_view_render include_view_flow include_view_scene include_view_ui include_view_vision_core
-        include_view_viewer PROPERTIES LABELS "architecture;render")
+        include_view_viewer include_view_training_vision PROPERTIES LABELS "architecture;render")
 endif()
 # The check itself, on mutated copies of ms's check: the unmutated and a permitted root pass; src and its ancestors in
 # each spelling (src/., the repository root, src/..), copied src trees, a provider's view removed, a stale probe and an
@@ -1234,6 +1238,16 @@ if(FSIM_WITH_RENDER)
     set_target_properties(fsim_vision_c_abi_test PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
     add_test(NAME vision_c_abi COMMAND fsim_vision_c_abi_test "${FSIM_JSBSIM_DATA_DIR}")
     set_tests_properties(vision_c_abi PROPERTIES SKIP_RETURN_CODE 77 LABELS render)
+    # VIS-F optional native training-image provider: permitted views, metadata, generation safety, read-only render.
+    add_executable(fsim_training_vision_test visualization/test_training_vision.cpp)
+    target_link_libraries(fsim_training_vision_test PRIVATE fsim::training_vision)
+    add_custom_command(TARGET fsim_training_vision_test POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:fsim> $<TARGET_FILE_DIR:fsim_training_vision_test>
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:fsim_vision> $<TARGET_FILE_DIR:fsim_training_vision_test>
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:libJSBSim> $<TARGET_FILE_DIR:fsim_training_vision_test>)
+    fsim_set_warnings(fsim_training_vision_test)
+    add_test(NAME training_vision COMMAND fsim_training_vision_test "${FSIM_JSBSIM_DATA_DIR}")
+    set_tests_properties(training_vision PROPERTIES SKIP_RETURN_CODE 77 LABELS "render;vision" TIMEOUT 120 RUN_SERIAL TRUE)
 endif()
 
 # NVIDIA Flow's fires against the observed ones (tools/validation/flow_calibrate check: its 12 cases), where Flow is built - it
