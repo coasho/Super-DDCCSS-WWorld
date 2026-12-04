@@ -8,8 +8,8 @@
 # its own private headers (c/) and the include views of the modules it links, never the src root.
 add_library(fsim SHARED cpp/VecEnv.cpp cpp/Scenario.cpp
     c/fsim_c.cpp c/fsim_vecenv_c.cpp c/fsim_recording_c.cpp c/fsim_world_c.cpp c/fsim_scenario_c.cpp
-    c/fsim_environment_c.cpp c/fsim_control_c.cpp c/fsim_mission_c.cpp c/fsim_links_c.cpp c/fsim_mission_env_c.cpp
-    c/VecEnvHandles.h c/LastError.h c/CAbiSupport.h)
+    c/fsim_environment_c.cpp c/fsim_control_c.cpp c/fsim_control_plans_reports_c.cpp c/fsim_mission_c.cpp c/fsim_links_c.cpp c/fsim_mission_env_c.cpp
+    c/VecEnvHandles.h c/LastError.h c/CAbiSupport.h c/ControlCAbiInternal.h)
 add_library(fsim::sdk ALIAS fsim)
 
 target_include_directories(fsim
