@@ -1,0 +1,2029 @@
+// Mission Systems (ADR-30), sensing, weapon release, RF/RCS queries, and ballistic gun projectiles.
+#include "simulation/runtime/world/World.h"
+#include "simulation/runtime/world/WorldInternal.h"
+#include "simulation/runtime/world/WorldLiquidMaterials.h"
+#include "simulation/runtime/services/AgentRules.h"
+#include "simulation/mission_systems/components/interfaces/GuidanceStateResetV1.h"
+#include "simulation/mission_systems/components/interfaces/SeekerLaunchNavigationV1.h"
+#include "simulation/mission_systems/ea/Jammer.h"
+#include "simulation/mission_systems/gun/Gun.h"
+#include "simulation/mission_systems/radar/Radar.h"
+#include "simulation/mission_systems/rcs/StoreRcs.h"
+#include "simulation/mission_systems/rf/Path.h"
+#include "simulation/mission_systems/weapon/Autopilot.h"
+#include "simulation/mission_systems/weapon/Composition.h"
+#include "simulation/mission_systems/weapon/ControlObservationV1.h"
+#include "simulation/mission_systems/weapon/LaunchEligibility.h"
+#include "simulation/mission_systems/weapon/OperatingPointControlV1.h"
+#include "simulation/mission_systems/weapon/TrackKinematics.h"
+#include "simulation/flight/Attitude.h"
+#include "simulation/flight/JsbsimModel.h"
+#include "foundation/core/Geodesy.h"
+#include "foundation/core/Log.h"
+#include "foundation/core/Units.h"
+#include "foundation/io/AssetResolver.h"
+#include "foundation/transport/WeaponDiagnosticCaptureBindingV1.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <set>
+
+namespace fsim::session {
+
+using detail::estimateOf;
+
+namespace {
+
+void ecefToGeodeticWgs84(const double p[3], double& lat, double& lon, double& altM, double* upOut = nullptr) noexcept {
+    constexpr double a = 6378137.0;
+    constexpr double f = 1.0 / 298.257223563;
+    constexpr double e2 = f * (2.0 - f);
+    constexpr double b = a * (1.0 - f);
+    constexpr double ep2 = (a * a - b * b) / (b * b);
+    const double x = p[0], y = p[1], z = p[2];
+    const double r = std::hypot(x, y);
+    lon = std::atan2(y, x);
+    if (r < 1e-6) {
+        lat = z >= 0.0 ? 1.5707963267948966 : -1.5707963267948966;
+        altM = std::abs(z) - b;
+    } else {
+        const double th = std::atan2(z * a, r * b);
+        const double st = std::sin(th), ct = std::cos(th);
+        lat = std::atan2(z + ep2 * b * st * st * st, r - e2 * a * ct * ct * ct);
+        const double slat = std::sin(lat), clat = std::cos(lat);
+        const double N = a / std::sqrt(1.0 - e2 * slat * slat);
+        altM = (std::abs(clat) > 1e-6) ? (r / clat - N) : (std::abs(z) / std::abs(slat) - N * (1.0 - e2));
+    }
+    if (upOut) {
+        const double cl = std::cos(lat);
+        upOut[0] = cl * std::cos(lon);
+        upOut[1] = cl * std::sin(lon);
+        upOut[2] = std::sin(lat);
+    }
+}
+
+
+std::optional<ms::damage::V3> authoredContactNose(sim::FlightModel& model) {
+    const auto version=model.property("fsim/model/nose-version");
+    if (!version.valid() || version.get()!=1) return std::nullopt;
+    const char* axes[]={"x","y","z"};
+    double nose[3],origin[3];
+    for (int k=0;k<3;++k) {
+        const auto n=model.property(std::string("fsim/model/nose-")+axes[k]+"-in");
+        const auto o=model.property(std::string("fsim/model/origin-")+axes[k]+"-in");
+        if (!n.valid() || !o.valid() || !std::isfinite(n.get()) || !std::isfinite(o.get())) return std::nullopt;
+        nose[k]=n.get(); origin[k]=o.get();
+    }
+    const ms::damage::V3 body{(origin[0]-nose[0])*.0254,(nose[1]-origin[1])*.0254,(origin[2]-nose[2])*.0254};
+    if (!std::isfinite(body.x) || !std::isfinite(body.y) || !std::isfinite(body.z)) return std::nullopt;
+    return body;
+}
+
+} // namespace
+
+// --- Mission Systems (ADR-30) -------------------------------------------------
+
+const ms::Host* World::missionSystems(std::uint32_t id) const noexcept {
+    const Entry* e = entry(id);
+    return e ? &e->ms : nullptr;
+}
+
+ms::CapabilityStatus World::missionCapabilityStatus(std::uint32_t id, std::string_view capability) const {
+    ms::CapabilityStatus out;
+    const Entry* e = entry(id);
+    if (!e) {
+        out.availability = control::Availability::Unavailable, out.reason = ms::Reason::UnknownVehicle;
+        return out;
+    }
+    const int index = e->ms.find(capability);
+    if (index < 0) {
+        out.availability = control::Availability::Unavailable, out.reason = ms::Host::refusal(capability);
+        return out;
+    }
+    return e->ms.status(static_cast<std::size_t>(index));
+}
+
+ms::CommandResult World::submit(std::uint32_t id, const ms::StateCommand& command, const ms::CommandOptions& options) {
+    Entry* e = entry(id);
+    if (!e) return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::UnknownVehicle, 0, options.commandId};
+    return e->ms.submit(command, options, simTime_);
+}
+
+ms::CommandResult World::submit(std::uint32_t id, const ms::BitCommand& command, const ms::CommandOptions& options) {
+    Entry* e = entry(id);
+    if (!e) return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::UnknownVehicle, 0, options.commandId};
+    return e->ms.submit(command, options, simTime_);
+}
+
+ms::CommandResult World::submit(std::uint32_t id, const ms::AmtiCommand& command, const ms::CommandOptions& options) {
+    Entry* e = entry(id);
+    if (!e) return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::UnknownVehicle, 0, options.commandId};
+    return e->ms.submit(command, options, simTime_);
+}
+
+ms::CommandResult World::submit(std::uint32_t id, const ms::PayloadTask& command, const ms::CommandOptions& options) {
+    Entry* e = entry(id);
+    if (!e) return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::UnknownVehicle, 0, options.commandId};
+    return e->ms.submit(command, options, simTime_);
+}
+
+ms::CommandResult World::submit(std::uint32_t id, const ms::EaDeceptionCommandV1& command, const ms::CommandOptions& options) {
+    Entry* e = entry(id);
+    if (!e) return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::UnknownVehicle, 0, options.commandId};
+    return e->ms.submit(command, options, simTime_);
+}
+
+void World::gatherActiveEaEmissions(Span<const sim::VehicleState> states, std::vector<ms::Emission>& out) const {
+    out.clear();
+    std::vector<ms::Emission> scratch;
+    for (std::size_t s = 0; s < entries_.size() && s < states.size(); ++s) {
+        const Entry* e = entries_[s].get();
+        if (!e || states[s].crashed || states[s].diverged) continue;
+        bool hasEa = false;
+        for (const auto& p : e->ms.payloads()) {
+            if (p.family == ms::Family::ElectronicAttack && p.state == ms::PayloadState::Operate) {
+                hasEa = true;
+                break;
+            }
+        }
+        if (!hasEa) continue;
+        scratch.clear();
+        e->ms.emissions(states[s], simTime_, scratch);
+        for (const auto& em : scratch) {
+            if (em.mode == ms::EmitterMode::Jammer && em.state && em.powerW > 0.0) out.push_back(em);
+        }
+    }
+}
+
+void World::gatherActiveDircmBeams(std::vector<ms::DircmBeam>& out) const {
+    out.clear();
+    for (std::size_t s = 0; s < entries_.size(); ++s) {
+        const Entry* e = entries_[s].get();
+        if (!e) continue;
+        e->ms.dircmBeams(out);
+    }
+}
+
+void World::applyPntCouplingToSensed(Entry& e, double nowS) const noexcept {
+    if (!e.pntCoupling.active) return;
+    if (e.pntCoupling.gnssDenied) e.sensed.gnssValid = false;
+    const double totalErrM = std::hypot(e.pntCoupling.horizErrorM, e.pntCoupling.vertErrorM);
+    if (std::isfinite(totalErrM) && totalErrM > 0.0) {
+        e.sensed.positionErrorM = std::max(e.sensed.positionErrorM, totalErrM);
+    }
+    if (e.pntCoupling.horizErrorM > 0.0 || e.pntCoupling.vertErrorM > 0.0 || e.pntCoupling.velErrorMs > 0.0) {
+        // Deterministic Schuler-period (84.4 min) drift direction on sensed navigation only; truth pool_->states() untouched.
+        constexpr double kSchulerPeriodS = 5063.5;
+        const double phase = e.pntCoupling.driftAzRad + (2.0 * ms::geom::kPi / kSchulerPeriodS) * nowS;
+        const double cPh = std::cos(phase);
+        const double sPh = std::sin(phase);
+        const double dNorth = e.pntCoupling.horizErrorM * cPh;
+        const double dEast = e.pntCoupling.horizErrorM * sPh;
+        const double dAlt = e.pntCoupling.vertErrorM * std::cos(0.7 * phase + 0.5);
+        double lat = e.sensed.state.latitudeRad;
+        double lon = e.sensed.state.longitudeRad;
+        geo::offsetLatLon(lat, lon, dNorth, dEast, lat, lon);
+        e.sensed.state.latitudeRad = lat;
+        e.sensed.state.longitudeRad = lon;
+        e.sensed.state.altitudeMslM += dAlt;
+        ms::rf::geodeticToEcef(lat, lon, e.sensed.state.altitudeMslM, e.sensed.state.positionEcef);
+        e.sensed.state.velocityNedMs[0] += e.pntCoupling.velErrorMs * cPh;
+        e.sensed.state.velocityNedMs[1] += e.pntCoupling.velErrorMs * sPh;
+    }
+}
+
+std::vector<ms::PayloadValue> World::payloadReport(std::uint32_t id, std::uint16_t payload) const {
+    const Entry* e = entry(id);
+    return e ? e->ms.report(payload) : std::vector<ms::PayloadValue>{};
+}
+
+std::vector<ms::StoreInfo> World::stores(std::uint32_t id) const {
+    const Entry* e = entry(id);
+    return e ? e->ms.stores() : std::vector<ms::StoreInfo>{};
+}
+
+double World::weightRoomKg(Entry& e) {
+    const double most = e.profile ? e.profile->envelope.maxTakeoffKg : std::numeric_limits<double>::quiet_NaN();
+    const double weighed = pool_->vehicle(e.slot).energy().massKg; // (as of its last step: loads since are not in it)
+    if (!std::isfinite(most) || !std::isfinite(weighed)) return std::numeric_limits<double>::infinity();
+    const double carried = e.ms.storesMassKg();
+    return e.storeFlight.weightRoomKg(most, weighed, carried, loadTick_);
+}
+
+ms::Reason World::loadStore(std::uint32_t id, std::uint16_t payload, int station, const std::string& store, int count, double massKg) {
+    Entry* e = entry(id);
+    if (!e) return ms::Reason::UnknownVehicle;
+    const ms::Reason r = e->ms.load(payload, station, store, count, weightRoomKg(*e), massKg);
+    if(r==ms::Reason::None)for(const auto& installed:e->ms.stores())
+        if(installed.payload==payload&&installed.station==station) {
+            e->onRailSeekers.erase(installed.index);
+            if (pool_->workers() > 1u) {
+                if (const auto* card = e->ms.storeCard(installed.index); card && !card->model.empty()) {
+                    std::string fam, ac;
+                    if (parseType(card->model, fam, ac) && fam == "jsbsim") requestStandbyModels(ac, options_.publish ? 8u : 1u);
+                }
+            }
+        }
+    applyStoreMasses(); // (the flight model's masses at once: a load is between steps)
+    return r;
+}
+
+ms::Reason World::loadLoadout(std::uint32_t id, const std::string& loadout) {
+    Entry* e = entry(id);
+    if (!e) return ms::Reason::UnknownVehicle;
+    const ms::Reason r = e->ms.loadLoadout(loadout, weightRoomKg(*e));
+    if(r==ms::Reason::None) {
+        e->onRailSeekers.clear();
+        if (pool_->workers() > 1u) {
+            for (const auto& installed : e->ms.stores()) {
+                if (const auto* card = e->ms.storeCard(installed.index); card && !card->model.empty()) {
+                    std::string fam, ac;
+                    if (parseType(card->model, fam, ac) && fam == "jsbsim") requestStandbyModels(ac, options_.publish ? 8u : 1u);
+                }
+            }
+        }
+    }
+    applyStoreMasses();
+    return r;
+}
+
+ms::CommandResult World::submit(std::uint32_t id, const ms::StrikeCommand& command, const ms::CommandOptions& options) {
+    if (options.controller > kAgentControllers) [[unlikely]] // (ADR-31: an agent's strike names no entity, and asks for consent)
+        for (const AgentRecord& a : agents_)
+            if (a.controller == options.controller &&
+                (a.vehicle != id || agentStrike(AgentIdentity{a.vehicle, a.controller, {}}, command, this) != ms::Reason::None))
+                return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::NotAllowed, 0, options.commandId};
+    Entry* e = entry(id);
+    if (!e) return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::UnknownVehicle, 0, options.commandId};
+    std::vector<std::uint16_t> selected;
+    const bool previewOk = e->ms.previewStrike(command, selected) == ms::Reason::None;
+    if (command.target && previewOk) {
+        for (const auto index : selected)
+            if (const auto reason = weaponLaunchEligibility(*e, index, command.target); reason != ms::Reason::None)
+                return ms::CommandResult{control::CommandStatus::Rejected, reason, 0, options.commandId};
+    }
+    const auto res = e->ms.submit(command, options, simTime_);
+    if (res.status == control::CommandStatus::Accepted && previewOk && pool_->workers() > 1u) {
+        for (const auto index : selected) {
+            if (const auto* card = e->ms.storeCard(index); card && !card->model.empty()) {
+                std::string fam, ac;
+                if (parseType(card->model, fam, ac) && fam == "jsbsim")
+                    requestStandbyModels(ac, options_.publish ? 6u : 2u);
+            }
+        }
+    }
+    return res;
+}
+
+bool World::resolveWeaponTarget(std::uint32_t launcher, std::uint32_t target, sim::VehicleState& out) const {
+    if (target < kDesignations) {
+        const auto* state = vehicleState(target);
+        if (!state) return false;
+        out = *state;
+        return true;
+    }
+    const auto* d = designation(target);
+    if (!d || d->owner != launcher || !entry(launcher)) return false;
+    if(d->fusedEntityV1)return resolveFusedWeaponTargetV1(launcher,target,out);
+    if(!d->valid)return false;
+    // Resolve from current measured/delivered reports at this boundary. The
+    // step-start designation cache can precede this tick's flight and sensing.
+    if (d->source != comm::kNoSystem) {
+        const auto* track = dms_.linkTrack(d->owner, d->source, d->payload, d->track);
+        if (!track) return false;
+        const auto estimate = estimateOf(*track, simTime_);
+        if (!estimate) return false;
+        out = *estimate;
+        return true;
+    }
+    for (const auto& track : amtiTracks(d->owner, d->payload)) if (track.id == d->track) {
+        const auto estimate = estimateOf(track);
+        if (!estimate) return false;
+        out = *estimate;
+        return true;
+    }
+    return false;
+}
+
+ms::Reason World::weaponLaunchEligibility(const Entry& launcher, std::uint16_t store, std::uint32_t target) const {
+    const auto* card = launcher.ms.storeCard(store);
+    if (!card || card->storeClass != "aam") return ms::Reason::None;
+    std::string configurationError;
+    const auto spec=configuredWeaponSpec(*card,configurationError);
+    if (!spec) {
+        LOG_WARN("session") << card->id << ": " << configurationError;
+        return ms::Reason::InvalidParameter;
+    }
+    if (!target) return ms::Reason::None;
+    sim::VehicleState estimate{};
+    const bool resolved = resolveWeaponTarget(launcher.info.id, target, estimate);
+    const auto eligibility = ms::weapon::checkLaunchEligibility(*card, pool_->states()[launcher.slot], resolved ? &estimate : nullptr,spec->seekerModel);
+    if (eligibility.reason != ms::Reason::None) return eligibility.reason;
+    if (!eligibility.illuminationRequired) return ms::Reason::None;
+    const auto* d = designation(target);
+    const auto radar = d ? launcher.ms.radarStatus(d->payload) : ms::RadarStatus{};
+    return ms::weapon::checkLaunchIllumination(launcher.info.id,
+        {d != nullptr, d ? d->owner : 0, d ? d->track : 0, radar.illuminating,
+         radar.designatedTrack, d && d->source == comm::kNoSystem});
+}
+
+ms::CommandResult World::submit(std::uint32_t id, const ms::JettisonCommand& command, const ms::CommandOptions& options) {
+    Entry* e = entry(id);
+    if (!e) return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::UnknownVehicle, 0, options.commandId};
+    return e->ms.submit(command, options, simTime_);
+}
+
+double World::massKg(std::uint32_t id) const {
+    const Entry* e = entry(id);
+    return e ? pool_->vehicle(e->slot).energy().massKg : std::numeric_limits<double>::quiet_NaN();
+}
+
+bool World::cgFromOriginBodyM(std::uint32_t id, double out[3]) const {
+    const Entry* e = entry(id);
+    if (!e) return false;
+    pool_->vehicle(e->slot).cgFromOriginBodyM(out);
+    return true;
+}
+
+ms::Reason World::strikeConsent(ms::ActivityId activity, bool granted) {
+    Entry* e = entry(static_cast<std::uint32_t>(activity >> 32));
+    return e ? e->ms.strikeConsent(activity, granted, simTime_) : ms::Reason::UnknownActivity;
+}
+
+std::optional<ms::StrikeStatus> World::strikeStatus(ms::ActivityId activity) const {
+    const Entry* e = entry(static_cast<std::uint32_t>(activity >> 32));
+    return e ? e->ms.strikeStatus(activity) : std::nullopt;
+}
+
+void World::transferFuel() {
+    for (auto& e : entries_) {
+        if (!e || !e->storeFlight.hasStations() || !(e->ms.externalFuelKg() > 0.0)) continue;
+        auto& model = pool_->vehicle(e->slot);
+        e->storeFlight.transferFuel(e->ms, model, options_.dt);
+    }
+}
+
+void World::applyStoreMasses() {
+    for (auto& e : entries_)
+        if (e) applyStoreMasses(*e);
+}
+
+void World::applyStoreMasses(Entry& e) {
+    e.storeFlight.applyMasses(e.ms, pool_->vehicle(e.slot));
+}
+
+void World::flyReleases() {
+    bool any = false; // (most steps release nothing: nothing allocated then)
+    for (const auto& e : entries_) any = any || (e && e->ms.releasing());
+    if (!any) return;
+    // (launching makes entities: the launchers' ids first, each looked up again after)
+    std::vector<std::uint32_t> launchers;
+    for (const auto& e : entries_)
+        if (e && e->ms.releasing()) launchers.push_back(e->info.id);
+    struct PendingLauncherReleases {
+        std::uint32_t launcher = 0;
+        std::vector<ms::Host::Release> releases;
+        std::map<ms::ActivityId, ms::Reason> refusals;
+    };
+    std::vector<PendingLauncherReleases> pending;
+    pending.reserve(launchers.size());
+    for (const std::uint32_t launcher : launchers) {
+        Entry* e = entry(launcher);
+        if (!e) continue;
+        PendingLauncherReleases batch;
+        batch.launcher = launcher;
+        batch.releases = e->ms.takeReleases();
+        // Validate every due member of an activity before spawning any. A
+        // native execution refusal preserves its actual reason and earlier
+        // released weapons. Generic cancellation keeps its queued semantics.
+        for (const auto& release : batch.releases) if (!release.jettisoned && !batch.refusals.count(release.activity)) {
+            const auto reason = weaponLaunchEligibility(*e, release.store, release.target);
+            if (reason != ms::Reason::None) batch.refusals.emplace(release.activity, reason);
+        }
+        for (auto it = batch.refusals.begin(); it != batch.refusals.end();) {
+            if (!e->ms.releaseRefused(it->first, it->second, simTime_)) it = batch.refusals.erase(it);
+            else ++it;
+        }
+        pending.push_back(std::move(batch));
+    }
+    // Preload fresh JSBSim weapon flight models concurrently on pool workers when
+    // >= 2 due releases require new XML loads (no matching free slot). Serial
+    // entity/ID/RNG/event creation and launcher mass updates remain in exact order.
+    struct PreloadJob {
+        std::size_t batchIdx = 0;
+        std::size_t relIdx = 0;
+        sim::AircraftSpec files;
+        sim::InitialConditions ic;
+        std::unique_ptr<sim::FlightModel> model;
+        bool loaded = false;
+    };
+    std::vector<PreloadJob> preloadJobs;
+    if (pool_->workers() > 1u) {
+        std::unordered_map<std::string, std::size_t> freeCount;
+        for (std::size_t s : freeSlots_) ++freeCount[slotAircraft_[s]];
+        {
+            std::lock_guard<std::mutex> lk(standby_.mutex);
+            for (const auto& [ac, vec] : standby_.ready) freeCount[ac] += vec.size();
+        }
+        io::AssetResolver resolver;
+        for (std::size_t bi = 0; bi < pending.size(); ++bi) {
+            const auto& batch = pending[bi];
+            const Entry* le = entry(batch.launcher);
+            if (!le) continue;
+            double cg[3];
+            pool_->vehicle(le->slot).cgFromOriginBodyM(cg);
+            for (std::size_t ri = 0; ri < batch.releases.size(); ++ri) {
+                const auto& r = batch.releases[ri];
+                if (batch.refusals.count(r.activity)) continue;
+                std::string family, aircraft;
+                if (!parseType(r.launch.type, family, aircraft) || family != "jsbsim") continue;
+                if (auto fcIt = freeCount.find(aircraft); fcIt != freeCount.end() && fcIt->second > 0u) {
+                    --fcIt->second;
+                    continue;
+                }
+                ms::WeaponLaunch launch = r.launch;
+                for (int k = 0; k < 3; ++k) launch.offsetBodyM[k] -= cg[k];
+                VehicleSpec spec;
+                if (!buildWeaponLaunchSpec(*le, launch, spec)) continue;
+                if (terrain_)
+                    terrain_->prefetch(units::degreesToRadians(spec.initial.latitudeDeg),
+                                       units::degreesToRadians(spec.initial.longitudeDeg),
+                                       options_.terrainPrefetchRadiusM);
+                PreloadJob job;
+                job.batchIdx = bi;
+                job.relIdx = ri;
+                job.files = sim::AircraftSpec{aircraft, jsbsimRoot_, resolver.findAircraft(aircraft, jsbsimRoot_)};
+                job.ic = spec.initial;
+                preloadJobs.push_back(std::move(job));
+            }
+        }
+        if (preloadJobs.size() >= 2u) {
+            pool_->forEach(preloadJobs.size(), [&](std::size_t j) {
+                auto& job = preloadJobs[j];
+                auto jsb = std::make_unique<sim::JsbsimModel>(options_.dt, ground_);
+                if (jsb->load(job.files, job.ic)) {
+                    job.model = std::move(jsb);
+                    job.loaded = true;
+                }
+            });
+        } else {
+            preloadJobs.clear();
+        }
+    }
+    std::size_t nextPreload = 0;
+    for (std::size_t bi = 0; bi < pending.size(); ++bi) {
+        const std::uint32_t launcher = pending[bi].launcher;
+        Entry* e = entry(launcher);
+        if (!e) continue;
+        auto& releases = pending[bi].releases;
+        auto& refusals = pending[bi].refusals;
+        for (std::size_t ri = 0; ri < releases.size(); ++ri) {
+            auto& r = releases[ri];
+            std::unique_ptr<sim::FlightModel> preloadedModel;
+            sim::InitialConditions preloadedIc{};
+            bool hasPreloaded = false;
+            if (nextPreload < preloadJobs.size() &&
+                preloadJobs[nextPreload].batchIdx == bi &&
+                preloadJobs[nextPreload].relIdx == ri) {
+                if (preloadJobs[nextPreload].loaded) {
+                    preloadedModel = std::move(preloadJobs[nextPreload].model);
+                    preloadedIc = preloadJobs[nextPreload].ic;
+                    hasPreloaded = true;
+                }
+                ++nextPreload;
+            }
+            if (refusals.count(r.activity)) continue;
+            // the station's place is from the carrier's model origin (its empty CG); the state is at its CG now
+            double cg[3];
+            pool_->vehicle(e->slot).cgFromOriginBodyM(cg);
+            for (int k = 0; k < 3; ++k) r.launch.offsetBodyM[k] -= cg[k];
+            const ms::StoreCard* releasedCard = e->ms.storeCard(r.store);
+            std::shared_ptr<const ms::components::ProfileV1> releaseProfile;
+            ms::weapon::PlantAdapterV1 releasePlant;
+            std::optional<ms::weapon::Spec> releaseGuidance;
+            std::unique_ptr<ms::weapon::FuzeAdapter> releaseFuze;
+            std::unique_ptr<ms::damage::WarheadAdapter> releaseWarhead;
+            std::unique_ptr<ms::components::SeekerProviderV1> releaseSeeker;
+            std::optional<ms::weapon::Observation> releaseSeekerEstimate;
+            std::unique_ptr<ms::components::GuidanceProviderV1> releaseGuidanceProvider;
+            ms::components::PlantProvidersV1 releasePlantProviders;
+            std::string configurationError;
+            bool configured=true;
+            bool armedEffects=false;
+            bool releaseTerrainContact=false;
+            bool guided=!r.launch.inert && releasedCard && releasedCard->storeClass=="aam" && !releasedCard->seeker.empty();
+            if (releasedCard) {
+                releaseProfile=payloadProfile(*releasedCard,configurationError);
+                configured=static_cast<bool>(releaseProfile);
+                if(configured && !r.launch.inert && releaseProfile->explicitProfile())
+                    guided=releaseProfile->find("guidance") && releaseProfile->find("guidance")->availability!=ms::components::AvailabilityV1::NotApplicable;
+                if (configured && guided) {
+                    releaseGuidance=configuredWeaponSpec(*releasedCard,configurationError);
+                    configured=releaseGuidance.has_value();
+                    if(configured && !releaseProfile->explicitProfile()) {
+                        std::optional<ms::weapon::Observation> initialEstimate;
+                        sim::VehicleState targetEstimate{};
+                        if(designation(r.target) && resolveWeaponTarget(launcher,r.target,targetEstimate)) {
+                            double v[3];ms::geom::velocityEcef(targetEstimate,v);
+                            initialEstimate=ms::weapon::Observation{r.target,
+                                {targetEstimate.positionEcef[0],targetEstimate.positionEcef[1],targetEstimate.positionEcef[2]},
+                                {v[0],v[1],v[2]},false};
+                        }
+                        releaseSeeker=ms::components::nativeSeekerProviderV1(releaseGuidance->seekerModel);
+                        releaseGuidanceProvider=ms::components::nativeGuidanceProviderV1(*releaseGuidance,initialEstimate);
+                    }
+                }
+                if (configured && releaseProfile->explicitProfile()) {
+                    const auto& profile=*releaseProfile;
+                    const auto* fuze=profile.find("fuze");
+                    const auto* warhead=profile.find("warhead");
+                    armedEffects=!r.launch.inert &&
+                        ((fuze && fuze->availability!=ms::components::AvailabilityV1::NotApplicable) ||
+                         (warhead && warhead->availability!=ms::components::AvailabilityV1::NotApplicable));
+                    ms::components::ProfileV1 validation=profile;
+                    if(guided || armedEffects)configured=payloadProviders_.validationProfile(profile,validation,configurationError);
+                    else {
+                        const auto select=[&](const char* kind,const auto& table) {
+                            const auto* d=profile.find(kind);
+                            if(!d){configurationError="required native phase descriptor missing";return false;}
+                            if(d->availability!=ms::components::AvailabilityV1::Available)return true;
+                            return table.descriptor(*d,validation.components.at(kind),configurationError);
+                        };
+                        configured=select("aerodynamics",payloadProviders_.aerodynamics);
+                        if(configured && !r.launch.inert)configured=select("propulsion",payloadProviders_.propulsion);
+                    }
+                    if (configured && guided) {
+                        configured=ms::weapon::configurePlantV1(*validation.find("autopilot"),*validation.find("allocator"),
+                            *validation.find("actuator"),*validation.find("propulsion"),*validation.find("aerodynamics"),
+                            *releasedCard,releasePlant,configurationError);
+                        if (configured) {
+                            std::optional<ms::weapon::Observation> initialEstimate;
+                            sim::VehicleState targetEstimate{};
+                            if(designation(r.target) && resolveWeaponTarget(launcher,r.target,targetEstimate)) {
+                                double v[3];ms::geom::velocityEcef(targetEstimate,v);
+                                initialEstimate=ms::weapon::Observation{r.target,
+                                    {targetEstimate.positionEcef[0],targetEstimate.positionEcef[1],targetEstimate.positionEcef[2]},
+                                    {v[0],v[1],v[2]},false};
+                            }
+                            releaseSeekerEstimate=initialEstimate;
+                            ms::components::ProviderContextV1 context{*releasedCard,profile,*releaseGuidance,initialEstimate};
+                            const bool needsSeeker=profile.find("seeker")->availability!=ms::components::AvailabilityV1::NotApplicable;
+                            if(needsSeeker)releaseSeeker=payloadProviders_.seeker.create(*profile.find("seeker"),context,configurationError);
+                            if(!needsSeeker || releaseSeeker)releaseGuidanceProvider=payloadProviders_.guidance.create(*profile.find("guidance"),context,configurationError);
+                            if(releaseGuidanceProvider)releaseFuze=payloadProviders_.fuze.create(*profile.find("fuze"),context,configurationError);
+                            if(releaseFuze)releaseWarhead=payloadProviders_.warhead.create(*profile.find("warhead"),context,configurationError);
+                            configured=(!needsSeeker || releaseSeeker) && releaseGuidanceProvider && releaseFuze && releaseWarhead;
+                            if(configured&&profile.find("seeker")->bindings.count("measurement_model")&&
+                               (!dynamic_cast<ms::components::SeekerExecutionV2*>(releaseSeeker.get())||
+                                !dynamic_cast<ms::components::MeasuredGuidanceV2*>(releaseGuidanceProvider.get()))) {
+                                configurationError="selected measured model lacks its execution interface";configured=false;
+                            }
+                        }
+                    } else if (configured && r.launch.inert) configured=ms::weapon::configureBallisticPlantV1(*validation.find("aerodynamics"),*releasedCard,releasePlant,configurationError);
+                    else if (configured) configured=ms::weapon::configureUnguidedPlantV1(*validation.find("propulsion"),*validation.find("aerodynamics"),*releasedCard,releasePlant,configurationError);
+                    if(configured && armedEffects && !guided) {
+                        releaseGuidance=configuredWeaponSpec(*releasedCard,configurationError);
+                        configured=releaseGuidance.has_value();
+                        if(configured) {
+                            ms::components::ProviderContextV1 context{*releasedCard,profile,*releaseGuidance,std::nullopt};
+                            releaseFuze=payloadProviders_.fuze.create(*profile.find("fuze"),context,configurationError);
+                            if(releaseFuze)releaseWarhead=payloadProviders_.warhead.create(*profile.find("warhead"),context,configurationError);
+                            configured=releaseFuze && releaseWarhead;
+                        }
+                    }
+                    if(configured && releaseFuze) {
+                        const auto* selected=validation.find("fuze");
+                        releaseTerrainContact=selected && selected->bindings.count("terrain_contact") &&
+                            selected->bindings.at("terrain_contact")=="native.structure_contact.v1";
+                    }
+                    if(configured) {
+                        const char* kinds[]={"autopilot","allocator","actuator","propulsion","aerodynamics"};
+                        for(std::size_t k=0;k<5;++k)if(releasePlant.required[k] && releasePlant.availability[k]==ms::components::AvailabilityV1::Available)
+                            releasePlant.expected[k].fingerprint=ms::weapon::plantFingerprintV1(*profile.find(kinds[k]));
+                        ms::components::ProviderContextV1 context{*releasedCard,profile,releaseGuidance.value_or(ms::weapon::Spec{}),std::nullopt};
+                        configured=payloadProviders_.createPlant(profile,context,releasePlant,releasePlantProviders,configurationError);
+                    }
+                }
+            }
+            const auto refuse=[&] {
+                LOG_WARN("session") << (releasedCard ? releasedCard->id : r.launch.type) << ": native component execution refused: " << configurationError;
+                e->ms.releaseExecutionRefused(r.activity,ms::Reason::InvalidParameter,simTime_);
+                refusals.emplace(r.activity,ms::Reason::InvalidParameter);
+            };
+            if (!configured) {refuse();continue;}
+            bool nativeBindingRefused=false;
+            std::function<bool(sim::FlightModel&)> validate;
+            if (releasePlant.configured) validate=[&](sim::FlightModel& model) {
+                bool engineMatches=true;
+                if (releasePlant.required[3]) {
+                    sim::VehicleState state;model.state(state);
+                    engineMatches=releasePlant.availability[3]==ms::components::AvailabilityV1::Available
+                        ? state.engineCount>=0 && releasePlantProviders.propulsion &&
+                            releasePlantProviders.propulsion->acceptsEngineCount(static_cast<unsigned>(state.engineCount))
+                        : state.engineCount==0;
+                }
+                if (engineMatches && releasePlantProviders.available(releasePlant,nativePlantIdentity(model,releasePlant))) return true;
+                configurationError="loaded native component identity differs from the selected card profile";
+                nativeBindingRefused=true;return false;
+            };
+            if (hasPreloaded && preloadedModel) {
+                // If an earlier release from the same launcher shifted its CG/state,
+                // apply the exact updated initial conditions via O(0.1ms) reset().
+                VehicleSpec actualSpec;
+                const auto sameIc = [](const sim::InitialConditions& a, const sim::InitialConditions& b) noexcept {
+                    return a.latitudeDeg == b.latitudeDeg && a.longitudeDeg == b.longitudeDeg &&
+                           a.altitudeMslM == b.altitudeMslM && a.headingDeg == b.headingDeg &&
+                           a.pitchDeg == b.pitchDeg && a.rollDeg == b.rollDeg &&
+                           a.airspeedTrueMs == b.airspeedTrueMs && a.onGround == b.onGround &&
+                           a.enginesRunning == b.enginesRunning &&
+                           a.velocityNedMs[0] == b.velocityNedMs[0] && a.velocityNedMs[1] == b.velocityNedMs[1] &&
+                           a.velocityNedMs[2] == b.velocityNedMs[2] &&
+                           a.bodyRatesRadS[0] == b.bodyRatesRadS[0] && a.bodyRatesRadS[1] == b.bodyRatesRadS[1] &&
+                           a.bodyRatesRadS[2] == b.bodyRatesRadS[2];
+                };
+                if (buildWeaponLaunchSpec(*e, r.launch, actualSpec) && !sameIc(preloadedIc, actualSpec.initial)) {
+                    if (!preloadedModel->reset(actualSpec.initial)) preloadedModel.reset();
+                }
+            }
+            const std::uint32_t weapon = launchWeaponChecked(launcher,r.launch,validate,std::move(preloadedModel));
+            if (nativeBindingRefused) {refuse();continue;}
+            if (Entry* w = weapon ? entry(weapon) : nullptr) {
+                const auto& info = entry(launcher)->ms.stores();
+                w->origin.store = r.store < info.size() ? info[r.store].store : "";
+                w->origin.station = r.store < info.size() ? info[r.store].station : 0;
+                w->origin.activity = r.activity;
+                w->origin.target = r.target;
+                w->origin.jettisoned = r.jettisoned;
+                w->payloadProfile=std::move(releaseProfile);
+                w->plantAdapter=std::move(releasePlant);
+                w->plantProviders=std::move(releasePlantProviders);
+                w->seekerProvider=std::move(releaseSeeker);
+                w->fuzeAdapter=std::move(releaseFuze);
+                w->terrainContactEnabled=releaseTerrainContact;
+                w->warheadAdapter=std::move(releaseWarhead);
+                if (w->plantAdapter.configured) {
+                    const char* kinds[]={"autopilot","allocator","actuator","propulsion","aerodynamics"};
+                    const char* fields[]={"schema-version","implementation-code","profile-fingerprint"};
+                    auto& model=pool_->vehicle(w->slot);
+                    for (std::size_t k=0;k<5;++k) if (w->plantAdapter.required[k] &&
+                        w->plantAdapter.availability[k]==ms::components::AvailabilityV1::Available) for (std::size_t j=0;j<3;++j)
+                        w->plantMetadata[k][j]=model.property(std::string("fsim/components/")+kinds[k]+"/"+fields[j]);
+                }
+                if (releasedCard) w->contactNoseFromOriginBodyM=authoredContactNose(pool_->vehicle(w->slot));
+                if (releasedCard && (guided || armedEffects)) {
+                    const auto warhead=w->warheadAdapter ? std::optional<ms::damage::Warhead>{w->warheadAdapter->model()}
+                                                        : ms::damage::warheadOf(*releasedCard);
+                    if (warhead && (warhead->modelVersion==1 || warhead->modelVersion==2 || warhead->modelVersion==3 || warhead->modelVersion==4)) {
+                        w->fixedBurstRequired=true;
+                        if (w->contactNoseFromOriginBodyM && warhead->stationStructuralM) {
+                            const auto station=*warhead->stationStructuralM;
+                            w->burstFromOriginBodyM=*w->contactNoseFromOriginBodyM+ms::damage::V3{-station.x,station.y,-station.z};
+                        }
+                    }
+                    const auto& spec=*releaseGuidance;
+                    if (spec.fuzeModelVersion==1 && w->contactNoseFromOriginBodyM && spec.fuzeStationStructuralM) {
+                        const auto station=*spec.fuzeStationStructuralM;
+                        w->fuzeFromOriginBodyM=*w->contactNoseFromOriginBodyM+ms::damage::V3{-station.x,station.y,-station.z};
+                    }
+                }
+                if (guided) {
+                    const auto guidance=*releaseGuidance;
+                    const bool infrared=guidance.seeker.find("infrared")!=std::string::npos;
+                    w->launchSeekerCue = infrared ? onRailSeekerObservation(*e, *releasedCard,r.store) : 0;
+                    if(infrared)if(auto* sensor=dynamic_cast<ms::components::SeekerExecutionV2*>(w->seekerProvider.get())) {
+                        const auto cached=e->onRailSeekers.find(r.store);
+                        if(cached!=e->onRailSeekers.end()) {
+                            const auto* descriptor=w->payloadProfile?w->payloadProfile->find("seeker"):nullptr;
+                            if(cached->second.card==releasedCard&&cached->second.provider&&descriptor&&
+                               descriptor->bindings.count("receiver_model")&&cached->second.provider->config().engineering.version==3) {
+                                // This is the same powered physical receiver, now
+                                // separated from its rail. Retain its gimbal,
+                                // exposure/processing queue, optical response,
+                                // tracker and RNG state. A noisy bearing estimate
+                                // is not the receiver's actual pointing state.
+                                bool navigationReady=true;
+                                if(releaseSeekerEstimate&&(guidance.inertialMidcourse||guidance.launcherUpdates)) {
+                                    auto* initialization=dynamic_cast<ms::components::SeekerLaunchNavigationV1*>(cached->second.provider.get());
+                                    navigationReady=initialization&&initialization->seedLaunchNavigationV1(*releaseSeekerEstimate);
+                                }
+                                if(navigationReady) {
+                                    w->seekerProvider=std::move(cached->second.provider);
+                                    // Pending measurements retain their actual
+                                    // capture epochs and attribution indices.
+                                    // Their separate referee join must follow
+                                    // the receiver across this ownership seam.
+                                    w->seekerAttributionsV3=std::move(cached->second.sceneAttributionsV3);
+                                }
+                                else if(cached->second.result.tracking&&cached->second.result.track)
+                                    sensor->seedTrack(*cached->second.result.track);
+                            } else if(cached->second.result.tracking&&cached->second.result.track)
+                                sensor->seedTrack(*cached->second.result.track);
+                        }
+                        e->onRailSeekers.erase(r.store);
+                    }
+                    w->guidance=std::move(releaseGuidanceProvider);
+                    auto& wm = pool_->vehicle(w->slot);
+                    auto& f = w->finControl;
+                    f.version = wm.property("fsim/missile-control/version");
+                    f.qbar = wm.property("aero/qbar-psf"); f.area = wm.property("metrics/Sw-sqft");
+                    f.diameter = wm.property("metrics/cbarw-ft");
+                    f.span = wm.property("metrics/bw-ft");
+                    f.referenceVersion=wm.property("fsim/missile-control/reference-version");
+                    f.aeroReferenceX=wm.property("fsim/missile-control/aero-reference-x-m");
+                    const char* forceAxes[]={"forces/fbx-aero-lbs","forces/fby-aero-lbs","forces/fbz-aero-lbs"};
+                    const char* momentAxes[]={"moments/l-aero-lbsft","moments/m-aero-lbsft","moments/n-aero-lbsft"};
+                    for (std::size_t k=0;k<3;++k) {
+                        f.aeroForce[k]=wm.property(forceAxes[k]); f.aeroMoment[k]=wm.property(momentAxes[k]);
+                    }
+                    f.totalAxialForce=wm.property("forces/fbx-total-lbs");
+                    if(!wm.properties("fsim/thrust-vector-control").empty()) {
+                        const std::string prefix="fsim/thrust-vector-control/";
+                        f.vectorVersion=wm.property(prefix+"version");f.vectorLimit=wm.property(prefix+"limit_rad");
+                        f.vectorRate=wm.property(prefix+"rate_rad_s");f.vectorPitchGain=wm.property(prefix+"pitch_gain");
+                        f.vectorYawGain=wm.property(prefix+"yaw_gain");f.vectorExitX=wm.property(prefix+"exit_x_body_m");
+                        f.vectorPitch=wm.property("propulsion/engine/pitch-angle-rad");
+                        f.vectorYaw=wm.property("propulsion/engine/yaw-angle-rad");
+                        const char* force[]={"forces/fbx-prop-lbs","forces/fby-prop-lbs","forces/fbz-prop-lbs"};
+                        const char* moment[]={"moments/l-prop-lbsft","moments/m-prop-lbsft","moments/n-prop-lbsft"};
+                        for(std::size_t k=0;k<3;++k) {
+                            f.propulsionForce[k]=wm.property(force[k]);f.propulsionMoment[k]=wm.property(moment[k]);
+                        }
+                    }
+                    f.lag = wm.property("fsim/missile-control/lag-coefficient-s-1");
+                    f.normalizationVersion=wm.property("fsim/missile-control/normalization-version");
+                    f.actuatorVersion=wm.property("fsim/missile-control/actuator-version");
+                    f.channelRate=wm.property("fsim/missile-control/channel-rate-rad_s");
+                    f.finCount=wm.property("fsim/missile-control/fin-count");
+                    const double finCount=f.finCount.get();
+                    std::set<std::size_t> passiveFins;
+                    for(const auto& property:wm.properties("fsim/passive-rolleron-v1")) {
+                        const auto& key=property.first;
+                        if(key.size()>10&&key.compare(key.size()-10,10,"/fin-index")==0&&
+                           std::isfinite(property.second)&&property.second>=0&&property.second<finCount&&property.second==std::floor(property.second))
+                            passiveFins.insert(static_cast<std::size_t>(property.second));
+                    }
+                    f.passiveFinCountV1=passiveFins.size();
+                    if (std::isfinite(finCount) && finCount>=1 && finCount<=ipc::kWeaponControlMaxFins && std::floor(finCount)==finCount)
+                        for (std::size_t k=0;k<static_cast<std::size_t>(finCount);++k)
+                            if(!passiveFins.count(k))f.finRates.push_back(wm.property("fsim/missile-control/fin-"+std::to_string(k)+"-rate-rad_s"));
+                    const char* axes[3] = {"aileron", "elevator", "rudder"};
+                    const char* inertia[3] = {"ixx", "iyy", "izz"};
+                    for (std::size_t k=0; k<3; ++k) {
+                        f.inertia[k] = wm.property(std::string("inertia/")+inertia[k]+"-slugs_ft2");
+                        f.limits[k] = wm.property(std::string("fsim/missile-control/")+axes[k]+"-limit-rad");
+                        f.lowerStops[k]=wm.property(std::string("fsim/missile-control/")+axes[k]+"-min-rad");
+                        f.upperStops[k]=wm.property(std::string("fsim/missile-control/")+axes[k]+"-max-rad");
+                    }
+                    const char* coefficients[12] = {"cz-alpha", "cy-beta", "cm-alpha", "cn-beta", "cm-q", "cn-r",
+                        "cl-p", "cz-elevator", "cy-rudder", "cm-elevator", "cn-rudder", "cl-aileron"};
+                    for (std::size_t k=0; k<12; ++k)
+                        f.derivatives[k] = wm.property(std::string("fsim/control/")+coefficients[k]);
+                    if(w->plantAdapter.implementations[0]==3) {
+                        const std::string prefix="fsim/control-operating-point-v1/";
+                        f.operatingVersion=wm.property(prefix+"version");f.operatingSubsteps=wm.property("fsim/integration-v1/substeps");
+                        const char* failures[]={"fail_stuck","fail_zero","fail_hardover"};
+                        for(std::size_t k=0;k<3;++k) {
+                            for(std::size_t state=0;state<3;++state)
+                                f.operatingFailure[k][state]=wm.property(std::string("fcs/")+axes[k]+"-actuator/malfunction/"+failures[state]);
+                            f.operatingInput[k]=wm.property(std::string("fcs/")+axes[k]+"-control");
+                            f.operatingLag[k]=wm.property(std::string("fcs/")+axes[k]+"-lag-state");
+                            f.operatingChannel[k]=wm.property(std::string("fcs/")+axes[k]+"-response-rad");
+                        }
+                        const char* loads[]={"CD","CY","CL","Cl","Cm","Cn"};
+                        for(std::size_t i=0;i<f.finRates.size();++i) {
+                            Entry::FinControlReads::OperatingFin fin;const auto name="fin-"+std::to_string(i);
+                            fin.actual=wm.property("fcs/"+name+"-delta-rad");fin.minimum=wm.property("fsim/missile-control/"+name+"-min-rad");
+                            fin.maximum=wm.property("fsim/missile-control/"+name+"-max-rad");fin.rate=f.finRates[i];
+                            for(std::size_t state=0;state<3;++state)fin.failure[state]=wm.property("fcs/"+name+"-actuator/malfunction/"+failures[state]);
+                            for(std::size_t k=0;k<3;++k)fin.mixer[k]=wm.property(prefix+name+"/mix-"+axes[k]);
+                            const auto countHandle=wm.property(prefix+name+"/knot-count");const double knots=countHandle.get();
+                            if(countHandle.valid()&&std::isfinite(knots)&&knots>=2&&knots<=65&&knots==std::floor(knots))
+                                for(std::size_t j=0;j<static_cast<std::size_t>(knots);++j) {
+                                    const auto knot=prefix+name+"/knot-"+std::to_string(j);
+                                    fin.angles.push_back(wm.property(knot+"-rad"));std::array<PropertyHandle,6> row;
+                                    for(std::size_t k=0;k<6;++k)row[k]=wm.property(knot+"/"+loads[k]);
+                                    fin.loads.push_back(std::move(row));
+                                }
+                            f.operatingFins.push_back(std::move(fin));
+                        }
+                    }
+                    w->origin.seeker = guidance.seeker;
+                    w->origin.phase = infrared ? ms::WeaponPhase::Seeking : ms::WeaponPhase::Midcourse;
+                }
+                if(releasedCard)bindWeaponLinkV1(*w,*e,*releasedCard,guided?*releaseGuidance:ms::weapon::Spec{});
+                recordEngagement("launch", *w, r.target);
+                // a tank leaves with the fuel left in it distributed across its axial compartments (B-49);
+                // a configurable-mass cargo store leaves with its configured load mass (B-34)
+                constexpr double kLbPerKg = 2.2046226218487757;
+                const double fuel = entry(launcher)->ms.storeFuelKg(r.store);
+                auto& wm = pool_->vehicle(w->slot);
+                if (fuel > 0.0) {
+                    const auto nComp = wm.property("fsim/store/fuel-compartments");
+                    wm.beginMassChange();
+                    if (nComp.valid() && static_cast<int>(std::lround(nComp.get())) == 3) {
+                        // 3 axial fuel bays (fwd 30%, mid 40%, aft 30%): aft drains first, then fwd, then mid
+                        const double cap = releasedCard ? std::max(releasedCard->value("fuel_kg", fuel), fuel) : fuel;
+                        const double capMid = 0.40 * cap;
+                        const double capFwd = 0.30 * cap;
+                        const double mMid = std::min(fuel, capMid);
+                        const double mFwd = std::clamp(fuel - capMid, 0.0, capFwd);
+                        const double mAft = std::max(0.0, fuel - mMid - mFwd);
+                        wm.property("inertia/pointmass-weight-lbs").set(mFwd * kLbPerKg);
+                        wm.property("inertia/pointmass-weight-lbs[1]").set(mMid * kLbPerKg);
+                        wm.property("inertia/pointmass-weight-lbs[2]").set(mAft * kLbPerKg);
+                    } else {
+                        wm.property("inertia/pointmass-weight-lbs").set(fuel * kLbPerKg);
+                    }
+                    wm.endMassChange(nullptr, nullptr);
+                } else if (r.customMassKg >= 0.0) {
+                    const auto tare = wm.property("fsim/store/cargo-tare-kg");
+                    if (tare.valid()) {
+                        const double loadKg = std::max(0.0, r.customMassKg - tare.get());
+                        wm.beginMassChange();
+                        wm.property("inertia/pointmass-weight-lbs").set(loadKg * kLbPerKg);
+                        wm.endMassChange(nullptr, nullptr);
+                    }
+                }
+            }
+            if (Entry* l = entry(launcher)) {
+                // off the carrier at once: its station's mass, its CG and state moved to what is left, and the
+                // ejector's push the other way on it (a rail's missile leaves under its own power: none)
+                const auto& info = l->ms.stores();
+                const double kg = weapon && r.store < info.size() ? info[r.store].massKg : 0.0;
+                auto& model = pool_->vehicle(l->slot);
+                model.beginMassChange();
+                l->ms.released(r.store, weapon, simTime_);
+                applyStoreMasses(*l);
+                const double reaction[3] = {-kg * r.launch.ejectionBodyMs[0], -kg * r.launch.ejectionBodyMs[1], -kg * r.launch.ejectionBodyMs[2]};
+                model.endMassChange(nullptr, reaction);
+                // Later releases use their own current CG and the matching
+                // native pose/velocity; the model origin remains fixed.
+                pool_->refreshState(l->slot);
+            }
+        }
+    }
+}
+
+ms::RadarStatus World::radarStatus(std::uint32_t id, std::uint16_t payload) const noexcept {
+    const Entry* e = entry(id);
+    return e ? e->ms.radarStatus(payload) : ms::RadarStatus{};
+}
+
+std::vector<ms::AmtiDetection> World::amtiDetections(std::uint32_t id, std::uint16_t payload, std::uint64_t since) const {
+    std::vector<ms::AmtiDetection> out;
+    const Entry* e = entry(id);
+    const ms::radar::Radar* r = e ? e->ms.radar(payload) : nullptr;
+    if (!r) return out;
+    const auto& kept = r->detections();
+    // (serials are consecutive: the first wanted is at its distance from the oldest kept)
+    std::size_t first = 0;
+    if (!kept.empty() && since > kept.front().serial) first = static_cast<std::size_t>(std::min<std::uint64_t>(since - kept.front().serial, kept.size()));
+    out.reserve(kept.size() - first);
+    for (std::size_t i = first; i < kept.size(); ++i) {
+        const ms::radar::Detection& d = kept[i];
+        ms::AmtiDetection a;
+        a.serial = d.serial;
+        a.payload = payload;
+        a.timeS = d.timeS;
+        a.truth = d.truth;
+        a.rangeM = d.rangeM;
+        a.azimuthRad = d.azimuthRad;
+        a.elevationRad = d.elevationRad;
+        a.rangeRateMs = d.rangeRateMs;
+        a.snrDb = d.snrDb;
+        a.latitudeRad = d.latitudeRad;
+        a.longitudeRad = d.longitudeRad;
+        a.heightM = d.heightM;
+        out.push_back(a);
+    }
+    return out;
+}
+
+std::vector<ms::AmtiTrack> World::amtiTracks(std::uint32_t id, std::uint16_t payload) const {
+    const Entry* e = entry(id);
+    if (!e) return {};
+    return e->ms.amtiTracks(payload, simTime_, pool_->states()[e->slot]);
+}
+
+std::vector<ms::FusedEntityV1> World::fusedTracksV1(std::uint32_t id) const {
+    const Entry* e=entry(id);return e?e->fusion.snapshot():std::vector<ms::FusedEntityV1>{};
+}
+
+ms::FusionStatusV1 World::fusionStatusV1(std::uint32_t id) const {
+    ms::FusionStatusV1 status;status.timeS=simTime_;
+    if(const auto* e=entry(id))status.rejectedInputs=e->fusion.rejected(),status.capacityRefusals=e->fusion.capacityRefusals();
+    return status;
+}
+
+void World::fuseTracksV1() {
+    const auto states=pool_->states();
+    for(auto& pointer:entries_) {
+        if(!pointer)continue;
+        auto& e=*pointer;std::vector<ms::track::Fusion::Observation> observations;
+        const auto system=dms_.systemOf(e.info.id);
+        for(const auto& payload:e.ms.payloads()) {
+            if(payload.family!=ms::Family::AirRadar)continue;
+            for(const auto& track:e.ms.amtiTracks(payload.index,simTime_,states[e.slot])) {
+                ms::track::Fusion::Observation o;
+                o.source.system=system;o.source.payload=track.payload;o.source.track=track.id;
+                o.source.sampleTimeS=o.source.receivedTimeS=track.lastUpdateS;
+                o.estimate.t=track.timeS;
+                std::copy(std::begin(track.stateEcef),std::end(track.stateEcef),o.estimate.x.a.begin());
+                std::copy(std::begin(track.covarianceEcef),std::end(track.covarianceEcef),o.estimate.p.a.begin());
+                observations.push_back(std::move(o));
+            }
+        }
+        // Read the modeled DMS picture, never the consuming public inbox.
+        if(const auto* links=dms_.linkTracksOf(e.info.id))for(const auto& link:*links) {
+            ms::track::Fusion::Observation o;
+            o.source.kind=ms::FusionSourceKindV1::DeliveredLink;o.source.system=link.source;
+            o.source.payload=link.report.payload;o.source.track=link.report.track;
+            o.source.sampleTimeS=link.report.timeS;o.source.receivedTimeS=link.receivedS;
+            o.source.diagonalLinkCovariance=true;o.estimate.t=link.report.timeS;
+            if(const auto state=estimateOf(link,link.report.timeS)) {
+                double velocity[3];ms::geom::velocityEcef(*state,velocity);
+                for(std::size_t i=0;i<3;++i) {
+                    o.estimate.x.a[2*i]=state->positionEcef[i];o.estimate.x.a[2*i+1]=velocity[i];
+                    const double p=link.report.positionSigmaM,v=link.report.velocitySigmaMs;
+                    // The wire supplies three-axis RMS values, not isotropic
+                    // covariances. With arbitrary anisotropy/cross-correlation,
+                    // normalized trace(P)=6 gives P <= 6*diag(p^2,v^2,...).
+                    // Fusion then propagates this bound from the sample epoch.
+                    o.estimate.p(2*i,2*i)=p>0&&std::isfinite(p)?6*p*p:0;
+                    o.estimate.p(2*i+1,2*i+1)=v>0&&std::isfinite(v)?6*v*v:0;
+                }
+            }
+            observations.push_back(std::move(o)); // missing/invalid covariance is explicitly rejected by fusion
+        }
+        e.fusion.advance(simTime_,std::move(observations));
+    }
+}
+
+std::vector<ms::Contact> World::contacts(std::uint32_t id, std::uint16_t payload) const {
+    const Entry* e = entry(id);
+    return e ? e->ms.contacts(payload) : std::vector<ms::Contact>{};
+}
+
+void World::sense() {
+    // the world each radar looks into, and each of the other payloads' models listens to: the other entities as the
+    // step left them, and what they radiate
+    struct Scene final : ms::Scene {
+        const World& world;
+        std::uint32_t own = 0;
+        Span<const sim::VehicleState> states;
+        Scene(const World& w, Span<const sim::VehicleState> s) : world(w), states(s) {}
+        std::size_t targets(std::uint32_t* ids, const sim::VehicleState** out, std::size_t max) const override {
+            std::size_t n = 0;
+            for (std::size_t s = 0; s < world.entries_.size() && n < max; ++s)
+                if (const Entry* e = world.entries_[s].get(); e && e->info.id != own) ids[n] = e->info.id, out[n++] = &states[s];
+            for (const auto& c : world.activeChaff_) {
+                if (n >= max) break;
+                ids[n] = c.id;
+                out[n++] = &c.state;
+            }
+            return n;
+        }
+        double sigma(std::uint32_t target, double frequencyHz, double polarizationRad, double& fluctuation) const override {
+            if (target >= ms::kDecoyIds) {
+                for (const auto& c : world.activeChaff_) {
+                    if (c.id == target) {
+                        fluctuation = 1.0; // Swerling-2 Rayleigh independent dipole cloud scattering
+                        const double rcs = ms::countermeasure::chaffRcsM2(c.decoy, c.ageS, frequencyHz);
+                        return rcs > 1e-4 ? rcs : std::numeric_limits<double>::quiet_NaN();
+                    }
+                }
+                return std::numeric_limits<double>::quiet_NaN();
+            }
+            ms::RcsQuery q;
+            q.frequencyHz = frequencyHz;
+            q.transmitPolarizationRad = polarizationRad;
+            const auto rcs = world.radarCrossSection(own, target, q);
+            if (!rcs || !rcs->modelled) return std::numeric_limits<double>::quiet_NaN();
+            fluctuation = rcs->fluctuation;
+            return rcs->sigmaM2;
+        }
+        double targetExtentRmsM(std::uint32_t target)const override {
+            if (target >= ms::kDecoyIds) {
+                for (const auto& c : world.activeChaff_)
+                    if (c.id == target) return c.extentRmsM;
+                return 0.0;
+            }
+            const auto* e=world.entry(target);
+            if(!e||!e->damage)return 0.;
+            const auto view=e->damage->attachedGeometry();const auto& frame=view.airframe();
+            if(!frame.contactGeometry)return 0.;
+            double lo[3]={INFINITY,INFINITY,INFINITY},hi[3]={-INFINITY,-INFINITY,-INFINITY};
+            bool any=false;
+            auto include=[&](const ms::damage::ContactMesh* mesh){
+                if(!mesh)return;
+                any=true;const double low[3]={mesh->low.x,mesh->low.y,mesh->low.z},high[3]={mesh->high.x,mesh->high.y,mesh->high.z};
+                for(int k=0;k<3;++k){lo[k]=std::min(lo[k],low[k]);hi[k]=std::max(hi[k],high[k]);}
+            };
+            for(auto i:view.panelIndices())include(frame.contactGeometry->panel(i));
+            for(auto i:view.componentIndices())include(frame.contactGeometry->component(i));
+            if(!any)return 0.;
+            double squared=0;for(int k=0;k<3;++k)squared+=(hi[k]-lo[k])*(hi[k]-lo[k]);
+            return std::sqrt(squared/12.); // uniform bounding-volume RMS, explicitly an engineering geometry scale
+        }
+        double pathLossDb(std::uint32_t target, double frequencyHz) const override {
+            const Entry* a = world.entry(own);
+            if (!a) return 200.0;
+            const sim::VehicleState& sa = states[a->slot];
+            double bEcef[3] = {0.0, 0.0, 0.0};
+            double bLat = 0.0, bLon = 0.0, bAlt = 0.0;
+            if (const Entry* b = world.entry(target)) {
+                const sim::VehicleState& sb = states[b->slot];
+                bEcef[0] = sb.positionEcef[0], bEcef[1] = sb.positionEcef[1], bEcef[2] = sb.positionEcef[2];
+                bLat = sb.latitudeRad, bLon = sb.longitudeRad, bAlt = sb.altitudeMslM;
+            } else if (target >= ms::kDecoyIds) {
+                bool foundChaff = false;
+                for (const auto& c : world.activeChaff_) {
+                    if (c.id == target) {
+                        bEcef[0] = c.state.positionEcef[0], bEcef[1] = c.state.positionEcef[1], bEcef[2] = c.state.positionEcef[2];
+                        bLat = c.state.latitudeRad, bLon = c.state.longitudeRad, bAlt = c.state.altitudeMslM;
+                        foundChaff = true;
+                        break;
+                    }
+                }
+                if (!foundChaff) return 200.0;
+            } else if (const comm::C2NodeSpec* c2 = world.c2Node(target)) {
+                bLat = c2->latitudeRad, bLon = c2->longitudeRad, bAlt = c2->altitudeMslM;
+                ms::rf::geodeticToEcef(bLat, bLon, bAlt, bEcef);
+            } else {
+                return 200.0;
+            }
+            const double d[3] = {bEcef[0] - sa.positionEcef[0], bEcef[1] - sa.positionEcef[1], bEcef[2] - sa.positionEcef[2]};
+            const double range = std::max(1.0, std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+            const double freeSpace = 20.0 * std::log10(4.0 * 3.14159265358979323846 * range * frequencyHz / 299792458.0);
+            const bool forward = own < target;
+            const PathKey key{forward ? own : target, forward ? target : own, frequencyHz};
+            {
+                std::lock_guard<std::mutex> lock(world.pathExcessMutex_);
+                const PathExcess& x = world.pathExcess_[key];
+                if (world.simTime_ - x.timeS < 1.0) return freeSpace + x.excessDb;
+            }
+            // (worked out outside the lock: another radar of this step that finds it stale too works out the same - the
+            // same two states, the same order - so whoever writes last, the answer is the one)
+            ms::rf::PathOptions o;
+            o.frequencyHz = frequencyHz;
+            o.ground = world.ground_.get();
+            const ms::rf::Terminal tA{sa.latitudeRad, sa.longitudeRad, sa.altitudeMslM};
+            const ms::rf::Terminal tB{bLat, bLon, bAlt};
+            const auto p = forward ? ms::rf::computePath(tA, tB, o) : ms::rf::computePath(tB, tA, o);
+            const double excess = std::max(0.0, p.totalDb - p.freeSpaceDb);
+            {
+                std::lock_guard<std::mutex> lock(world.pathExcessMutex_);
+                PathExcess& x = world.pathExcess_[key];
+                x.timeS = world.simTime_, x.excessDb = excess;
+            }
+            return freeSpace + excess;
+        }
+        double jammingDensityWHz(double frequencyHz, double bandwidthHz,
+                                 double beamAzimuthRad, double beamElevationRad,
+                                 const ms::rf::Pattern& pattern, unsigned azimuthFaces,
+                                 bool electronic, const sim::VehicleState& ownState) const override {
+            if (world.emissions_.empty()) return 0.0;
+            constexpr double kPi = 3.14159265358979323846;
+            const double cb = std::cos(beamElevationRad);
+            const double beamBody[3] = {cb * std::cos(beamAzimuthRad), cb * std::sin(beamAzimuthRad), -std::sin(beamElevationRad)};
+            const double sy = beamBody[1], sz = beamBody[2];
+            double totalJ0 = 0.0;
+            for (const ms::Emission& e : world.emissions_) {
+                if (e.mode != ms::EmitterMode::Jammer || !e.state || e.entity == own ||
+                    e.deceptionMode != ms::EaDeceptionModeV1::Noise) continue;
+                const double overlap = ms::ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, frequencyHz, bandwidthHz);
+                if (overlap <= 0.0) continue;
+                double los[3];
+                const double rangeM = ms::geom::lineOfSight(ownState, e.state->positionEcef, los);
+                if (!(rangeM > 1.0)) continue;
+                double db[3];
+                ms::geom::toBody(ownState, los, db);
+                double rxGainDbi = 0.0;
+                if (electronic) {
+                    if (azimuthFaces <= 1) {
+                        rxGainDbi = pattern.gainDbi(db, sy, sz);
+                    } else {
+                        const double spacing = 2.0 * kPi / static_cast<double>(azimuthFaces);
+                        const double centre = std::round(std::atan2(beamBody[1], beamBody[0]) / spacing) * spacing;
+                        const double c = std::cos(centre), s = std::sin(centre);
+                        const double local[3] = {c * db[0] + s * db[1], -s * db[0] + c * db[1], db[2]};
+                        rxGainDbi = 10.0 * std::log10(std::max(1e-12, pattern.gain(local, -s * beamBody[0] + c * beamBody[1], beamBody[2])));
+                    }
+                } else {
+                    double y[3] = {-beamBody[1], beamBody[0], 0.0};
+                    const double yl = std::hypot(y[0], y[1]);
+                    if (yl < 1e-9) y[0] = 0.0, y[1] = 1.0, y[2] = 0.0;
+                    else y[0] /= yl, y[1] /= yl;
+                    const double z[3] = {
+                        beamBody[1] * y[2] - beamBody[2] * y[1],
+                        beamBody[2] * y[0] - beamBody[0] * y[2],
+                        beamBody[0] * y[1] - beamBody[1] * y[0]
+                    };
+                    const double face[3] = {ms::geom::dot3(db, beamBody), ms::geom::dot3(db, y), ms::geom::dot3(db, z)};
+                    rxGainDbi = pattern.gainDbi(face);
+                }
+                const double txGainDbi = e.gainTowardsDbi(ownState.positionEcef);
+                const double lossDb = pathLossDb(e.entity, frequencyHz);
+                totalJ0 += ms::ea::receivedJammerDensityWHz(e.powerW, txGainDbi, rxGainDbi, lossDb, e.bandwidthHz, overlap);
+            }
+            return totalJ0;
+        }
+        void deceptionEchoes(double frequencyHz, double bandwidthHz, double averagePowerW,
+                             double dwellS, double noiseFigureDb, double systemLossDb,
+                             double classCalibrationDb, double beamAzimuthRad, double beamElevationRad,
+                             const ms::rf::Pattern& pattern, unsigned azimuthFaces, bool electronic,
+                             const sim::VehicleState& ownState, const double rBodyToEcef[9],
+                             const double vOwnEcef[3], std::vector<ms::radar::FalseEcho>& out) const override {
+            if (world.emissions_.empty() || !(frequencyHz > 0.0) || !(averagePowerW > 0.0) || !(dwellS > 0.0)) return;
+            constexpr double kPi = 3.14159265358979323846;
+            constexpr double kLight = 299792458.0;
+            constexpr double kKT0DbW = -203.9772348283416; // 10*log10(1.380649e-23 * 290)
+            const double lambda = kLight / frequencyHz;
+            const double bwAz = pattern.beamwidthRad(false), bwEl = pattern.beamwidthRad(true);
+            const double cb = std::cos(beamElevationRad);
+            const double beamBody[3] = {cb * std::cos(beamAzimuthRad), cb * std::sin(beamAzimuthRad), -std::sin(beamElevationRad)};
+            const double sy = beamBody[1], sz = beamBody[2];
+            std::vector<ms::ea::DrfmGhost> ghosts;
+            for (const ms::Emission& e : world.emissions_) {
+                if (e.mode != ms::EmitterMode::Jammer || !e.state || e.entity == own ||
+                    e.deceptionMode == ms::EaDeceptionModeV1::Noise) continue;
+                const double overlap = ms::ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, frequencyHz, bandwidthHz);
+                if (!(overlap > 0.0)) continue;
+                double los[3];
+                const double rangeM = ms::geom::lineOfSight(ownState, e.state->positionEcef, los);
+                if (!(rangeM > 1.0)) continue;
+                const double db[3] = {
+                    rBodyToEcef[0] * los[0] + rBodyToEcef[3] * los[1] + rBodyToEcef[6] * los[2],
+                    rBodyToEcef[1] * los[0] + rBodyToEcef[4] * los[1] + rBodyToEcef[7] * los[2],
+                    rBodyToEcef[2] * los[0] + rBodyToEcef[5] * los[1] + rBodyToEcef[8] * los[2]};
+                const double off = std::acos(std::clamp(ms::geom::dot3(db, beamBody), -1.0, 1.0));
+                if (off > 3.0 * std::max(bwAz, bwEl)) continue;
+                double rxGainDbi = 0.0;
+                if (electronic) {
+                    if (azimuthFaces <= 1) {
+                        rxGainDbi = pattern.gainDbi(db, sy, sz);
+                    } else {
+                        const double spacing = 2.0 * kPi / static_cast<double>(azimuthFaces);
+                        const double centre = std::round(std::atan2(beamBody[1], beamBody[0]) / spacing) * spacing;
+                        const double c = std::cos(centre), sn = std::sin(centre);
+                        const double local[3] = {c * db[0] + sn * db[1], -sn * db[0] + c * db[1], db[2]};
+                        rxGainDbi = 10.0 * std::log10(std::max(1e-12, pattern.gain(local, -sn * beamBody[0] + c * beamBody[1], beamBody[2])));
+                    }
+                } else {
+                    double y[3] = {-beamBody[1], beamBody[0], 0.0};
+                    const double yl = std::hypot(y[0], y[1]);
+                    if (yl < 1e-9) y[0] = 0.0, y[1] = 1.0, y[2] = 0.0;
+                    else y[0] /= yl, y[1] /= yl;
+                    const double z[3] = {
+                        beamBody[1] * y[2] - beamBody[2] * y[1],
+                        beamBody[2] * y[0] - beamBody[0] * y[2],
+                        beamBody[0] * y[1] - beamBody[1] * y[0]};
+                    const double face[3] = {ms::geom::dot3(db, beamBody), ms::geom::dot3(db, y), ms::geom::dot3(db, z)};
+                    rxGainDbi = pattern.gainDbi(face);
+                }
+                const double lossDb = pathLossDb(e.entity, frequencyHz);
+                const double freeSpaceDb = 20.0 * std::log10(4.0 * kPi * rangeM / lambda);
+                const double excessDb = std::max(0.0, lossDb - freeSpaceDb);
+                if (excessDb > 25.0) continue; // Terrain-masked DRFM repeater cannot receive/retransmit radar pulse
+                const double txGainDbi = e.gainTowardsDbi(ownState.positionEcef);
+                const double rxGainLin = std::pow(10.0, rxGainDbi / 10.0);
+                const double excessLin = std::pow(10.0, excessDb / 10.0);
+                ghosts.clear();
+                ms::ea::evaluateDrfmGhosts(e, rangeM, averagePowerW, rxGainLin, excessLin, txGainDbi, overlap, ghosts);
+                if (ghosts.empty()) continue;
+                double vJam[3];
+                ms::geom::velocityEcef(*e.state, vJam);
+                const double trueRate = (vJam[0] - vOwnEcef[0]) * los[0] +
+                                        (vJam[1] - vOwnEcef[1]) * los[1] +
+                                        (vJam[2] - vOwnEcef[2]) * los[2];
+                const double jamAz = std::atan2(db[1], db[0]);
+                const double jamEl = std::atan2(-db[2], std::hypot(db[0], db[1]));
+                for (const ms::ea::DrfmGhost& g : ghosts) {
+                    const double snrDb = 10.0 * std::log10(averagePowerW) + 2.0 * rxGainDbi +
+                                         10.0 * std::log10(4.0 * kPi * g.equivalentRcsM2 / (lambda * lambda)) -
+                                         2.0 * lossDb + 10.0 * std::log10(dwellS) - kKT0DbW -
+                                         noiseFigureDb - systemLossDb + classCalibrationDb;
+                    ms::radar::FalseEcho fe;
+                    fe.id = ms::ea::drfmGhostId(e.entity, e.payload, g.slot);
+                    fe.rangeM = rangeM + g.rangeOffsetM;
+                    fe.azimuthRad = jamAz;
+                    fe.elevationRad = jamEl;
+                    fe.rangeRateMs = trueRate + g.rangeRateOffsetMs;
+                    fe.snrDb = snrDb;
+                    fe.fluctuation = 1.0; // Coherent DRFM steady pulse train
+                    out.push_back(fe);
+                }
+            }
+        }
+        double surfaceHeightM(double latitudeRad, double longitudeRad) const override {
+            // (the clutter's ground, out to the radar's horizon: read apart from the tiles the vehicles stand on - a
+            // missing level's tile made from its ancestor for each point, and kept, cost 37 us a point and evicted theirs)
+            return world.ground_ ? world.ground_->pointHeightAboveEllipsoidM(latitudeRad, longitudeRad) : std::numeric_limits<double>::quiet_NaN();
+        }
+        const std::vector<ms::Emission>& emissions() const override { return world.emissions_; }
+        const sim::EnvironmentState& environment() const override { return world.environment_; }
+        ms::Role role(std::uint32_t id) const override {
+            if (id >= ms::kDecoyIds) return ms::Role::Debris;
+            const Entry* e = world.entry(id);
+            return e ? e->info.role : ms::Role::Aircraft;
+        }
+        std::uint32_t launcher(std::uint32_t id) const override {
+            const Entry* e = world.entry(id);
+            return e ? e->info.launcher : 0;
+        }
+        bool weaponBurning(std::uint32_t id) const override {
+            const Entry* e = world.entry(id);
+            return e ? e->origin.burning : false;
+        }
+        bool iffTransponderActive(std::uint32_t id) const override {
+            const Entry* e = world.entry(id);
+            if (!e || e->slot >= states.size()) return false;
+            return e->ms.iffResponderActive(e->crewLost, states[e->slot].crashed || states[e->slot].diverged);
+        }
+        const std::vector<ms::Decoy>& flares() const override { return world.activeFlares_; }
+    };
+    const auto states = pool_->states();
+    sensing_.clear();
+    for (std::size_t s = 0; s < entries_.size(); ++s)
+        if (Entry* e = entries_[s].get(); e && e->ms.sensing()) sensing_.push_back(s);
+    if (sensing_.empty()) return;
+    // what radiates, gathered before the workers start: a receiver reads this, never a radar another worker steps
+    // (so what it hears is the scan the step before left - the same for any number of workers)
+    emissions_.clear();
+    c2EmissionStates_.clear();
+    for (std::size_t s = 0; s < entries_.size(); ++s)
+        if (const Entry* e = entries_[s].get()) e->ms.emissions(states[s], simTime_, emissions_);
+    if (dms_.active()) {
+        std::vector<Dms::CarrierEmission> carriers;
+        dms_.activeCarriers(simTime_, 1.0, carriers);
+        c2EmissionStates_.reserve(carriers.size());
+        for (const auto& c : carriers) {
+            ms::Emission em;
+            em.entity = c.entity;
+            em.payload = 0;
+            em.mode = ms::EmitterMode::Datalink;
+            em.frequencyHz = c.frequencyHz;
+            em.bandwidthHz = c.bandwidthHz;
+            em.powerW = c.powerW;
+            em.peakPowerW = 0.0;
+            em.peakGainDbi = 0.0;
+            em.sidelobeDbi = 0.0;
+            em.allRound = true;
+            if (const Entry* e = entry(c.entity)) {
+                ms::CommLinkParams cp{};
+                if (e->ms.commLinkForFrequency(c.frequencyHz, cp)) {
+                    em.powerW = cp.txPowerW;
+                    em.bandwidthHz = std::max(1.0e3, cp.channelBwHz);
+                    em.peakGainDbi = cp.rxGainDbi;
+                }
+                em.state = &states[e->slot];
+                emissions_.push_back(em);
+            } else if (const comm::C2NodeSpec* c2 = c2Node(c.entity)) {
+                sim::VehicleState st{};
+                st.latitudeRad = c2->latitudeRad;
+                st.longitudeRad = c2->longitudeRad;
+                st.altitudeMslM = c2->altitudeMslM;
+                ms::rf::geodeticToEcef(st.latitudeRad, st.longitudeRad, st.altitudeMslM, st.positionEcef);
+                c2EmissionStates_.push_back(st);
+                em.state = &c2EmissionStates_.back();
+                emissions_.push_back(em);
+            }
+        }
+    }
+    for (const auto& e : entries_) if (e && e->guidance &&
+            e->origin.phase != ms::WeaponPhase::Midcourse && e->origin.phase != ms::WeaponPhase::Unguided &&
+            e->origin.seeker == "active_radar") {
+        ms::Emission emission;
+        emission.entity=e->info.id; emission.mode=ms::EmitterMode::Seeker;
+        emission.state=&states[e->slot]; emission.target=e->origin.holding;
+        // basis: assumed. Low-power seeker transmitter; the receiver measures its own bearing and strength.
+        const auto seeker=e->seekerProvider ? e->seekerProvider->config() : e->guidance->spec().seekerModel;
+        if (seeker.engineering.frequencyHz > 0.0 && std::isfinite(seeker.engineering.frequencyHz))
+            emission.frequencyHz = seeker.engineering.frequencyHz;
+        emission.powerW=seeker.emitterPowerW; emission.peakGainDbi=seeker.emitterPeakGainDbi; emission.sidelobeDbi=seeker.emitterSidelobeDbi;
+        emission.azimuthHalfWidthRad=emission.elevationHalfWidthRad=seeker.emitterHalfWidthRad;
+        emissions_.push_back(emission);
+    }
+    // Collect active pyrotechnic flare decoys (optical/IR) and chaff dipole clouds (airborne AMTI radar)
+    // once before parallel worker sensing using physically calibrated cartridge models.
+    activeFlares_.clear();
+    activeChaff_.clear();
+    for (const auto* dispenser : dispensers()) {
+        if (!dispenser) continue;
+        for (const auto& d : dispenser->decoys()) {
+            const double ageS = std::max(0.0, simTime_ - d.launchTimeS);
+            if (ageS >= d.lifeS) continue;
+            if (d.kind == ms::countermeasure::Kind::Flare) {
+                const double intensity = ms::countermeasure::flareIntensityWSr(d, ageS);
+                if (!(intensity > 0.0)) continue;
+                ms::Decoy flare;
+                flare.id = d.id;
+                flare.kind = ms::Decoy::Kind::Flare;
+                flare.owner = d.owner;
+                flare.bornS = d.launchTimeS;
+                flare.state.positionEcef[0] = d.position.x;
+                flare.state.positionEcef[1] = d.position.y;
+                flare.state.positionEcef[2] = d.position.z;
+                double lat = 0.0, lon = 0.0, alt = 0.0;
+                ecefToGeodeticWgs84(flare.state.positionEcef, lat, lon, alt);
+                flare.state.latitudeRad = lat;
+                flare.state.longitudeRad = lon;
+                flare.state.altitudeMslM = std::max(0.0, alt);
+                flare.intensityWSr = intensity;
+                activeFlares_.push_back(flare);
+            } else {
+                ActiveChaff ch;
+                ch.id = d.id;
+                ch.decoy = d;
+                ch.ageS = ageS;
+                ch.extentRmsM = ms::countermeasure::chaffBloomRadiusM(d, ageS) * 0.57735;
+                ch.state.positionEcef[0] = d.position.x;
+                ch.state.positionEcef[1] = d.position.y;
+                ch.state.positionEcef[2] = d.position.z;
+                // Identity body-to-ECEF frame so ms::geom::velocityEcef(st, v) yields exact cloud ECEF velocity.
+                ch.state.rotationBodyToEcef[0] = 1.0;
+                ch.state.rotationBodyToEcef[4] = 1.0;
+                ch.state.rotationBodyToEcef[8] = 1.0;
+                ch.state.velocityBodyMs[0] = d.velocity.x;
+                ch.state.velocityBodyMs[1] = d.velocity.y;
+                ch.state.velocityBodyMs[2] = d.velocity.z;
+                double lat = 0.0, lon = 0.0, alt = 0.0;
+                ecefToGeodeticWgs84(ch.state.positionEcef, lat, lon, alt);
+                ch.state.latitudeRad = lat;
+                ch.state.longitudeRad = lon;
+                ch.state.altitudeMslM = std::max(0.0, alt);
+                const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
+                ch.state.velocityNedMs[0] = -sl * co * d.velocity.x - sl * so * d.velocity.y + cl * d.velocity.z;
+                ch.state.velocityNedMs[1] = -so * d.velocity.x + co * d.velocity.y;
+                ch.state.velocityNedMs[2] = -cl * co * d.velocity.x - cl * so * d.velocity.y - sl * d.velocity.z;
+                ch.state.airspeedTrueMs = std::hypot(d.velocity.x, d.velocity.y, d.velocity.z);
+                ch.state.altitudeAglM = ch.state.altitudeMslM;
+                activeChaff_.push_back(ch);
+            }
+        }
+    }
+    // each radar looks on its own (its stream, its detections), on the workers - a contiguous share of them each, in
+    // order: the answers are the same for any number of workers
+    pool_->forEach(sensing_.size(), [&](std::size_t k) {
+        const std::size_t s = sensing_[k];
+        Entry& e = *entries_[s];
+        Scene scene(*this, states);
+        scene.own = e.info.id;
+        e.ms.sense(simTime_, states[s], scene);
+    });
+    // Couple operating aircraft PNT solutions (GNSS lock/denial + Schuler INS drift) into sensed state.
+    for (std::size_t s = 0; s < entries_.size() && s < states.size(); ++s) {
+        Entry* e = entries_[s].get();
+        if (!e || e->info.role != ms::Role::Aircraft) continue;
+        ms::PntSolution pnt{};
+        if (e->ms.pntSolution(pnt) && pnt.active) {
+            e->pntCoupling.active = true;
+            e->pntCoupling.gnssDenied = pnt.gnssCapable && !pnt.gnssLocked;
+            e->pntCoupling.horizErrorM = pnt.horizErrorM;
+            e->pntCoupling.vertErrorM = pnt.vertErrorM;
+            e->pntCoupling.velErrorMs = pnt.velErrorMs;
+            if (e->pntCoupling.driftAzRad == 0.0) {
+                e->pntCoupling.driftAzRad = Rng::forVehicle(options_.seed, 0x504E5444ull, e->info.id).uniform(0.0, 2.0 * ms::geom::kPi);
+            }
+            e->sensed.state = states[s];
+            e->sensed.gnssValid = true;
+            e->sensed.positionErrorM = 0.0;
+            applyPntCouplingToSensed(*e, simTime_);
+        } else if (e->pntCoupling.active) {
+            e->pntCoupling = {};
+        }
+    }
+    if (pathExcess_.size() > 65536) pathExcess_.clear(); // (pairs that ended: worked out again where still wanted)
+}
+
+ms::CommandResult World::cancelMission(std::uint32_t id, control::Caller caller, ms::ActivityId activity) {
+    Entry* e = entry(id);
+    if (!e) return ms::CommandResult{control::CommandStatus::Rejected, ms::Reason::UnknownVehicle, activity, 0};
+    return e->ms.cancel(caller, activity, simTime_);
+}
+
+ms::Reason World::failPayload(std::uint32_t id, std::uint16_t payload, bool failed) {
+    Entry* e = entry(id);
+    if (!e) return ms::Reason::UnknownVehicle;
+    return e->ms.setFailed(payload, failed, simTime_);
+}
+
+
+bool World::buildWeaponLaunchSpec(const Entry& from, const ms::WeaponLaunch& launch, VehicleSpec& spec) const {
+    const sim::VehicleState& ls = pool_->states()[from.slot];
+    // the launcher's body axes in NED (3-2-1: yaw, pitch, roll)
+    const double cr = std::cos(ls.eulerRad[0]), sr = std::sin(ls.eulerRad[0]);
+    const double cp = std::cos(ls.eulerRad[1]), sp = std::sin(ls.eulerRad[1]);
+    const double cy = std::cos(ls.eulerRad[2]), sy = std::sin(ls.eulerRad[2]);
+    const double r[3][3] = {{cp * cy, sr * sp * cy - cr * sy, cr * sp * cy + sr * sy},
+                            {cp * sy, sr * sp * sy + cr * cy, cr * sp * sy - sr * cy},
+                            {-sp, sr * cp, cr * cp}};
+    auto toNed = [&](const double b[3], double n[3]) {
+        for (int i = 0; i < 3; ++i) n[i] = r[i][0] * b[0] + r[i][1] * b[1] + r[i][2] * b[2];
+    };
+    double offset[3], push[3];
+    toNed(launch.offsetBodyM, offset);
+    toNed(launch.ejectionBodyMs, push);
+    double lat, lon;
+    geo::offsetLatLon(ls.latitudeRad, ls.longitudeRad, offset[0], offset[1], lat, lon);
+    spec = VehicleSpec{};
+    spec.type = launch.type;
+    spec.initial.latitudeDeg = units::radiansToDegrees(lat);
+    spec.initial.longitudeDeg = units::radiansToDegrees(lon);
+    spec.initial.altitudeMslM = ls.altitudeMslM - offset[2];
+    spec.initial.rollDeg = units::radiansToDegrees(ls.eulerRad[0]);
+    spec.initial.pitchDeg = units::radiansToDegrees(ls.eulerRad[1]);
+    spec.initial.headingDeg = units::radiansToDegrees(ls.eulerRad[2]);
+    // as its point of the launcher moved (its velocity and its rotation's: omega x r), pushed clear, turning with it
+    const double* w = ls.angularRateBodyRadS;
+    const double* o = launch.offsetBodyM;
+    const double spin[3] = {w[1] * o[2] - w[2] * o[1], w[2] * o[0] - w[0] * o[2], w[0] * o[1] - w[1] * o[0]};
+    double spinNed[3];
+    toNed(spin, spinNed);
+    for (int i = 0; i < 3; ++i) spec.initial.velocityNedMs[i] = ls.velocityNedMs[i] + spinNed[i] + push[i];
+    for (int i = 0; i < 3; ++i) spec.initial.bodyRatesRadS[i] = w[i];
+    spec.initial.airspeedTrueMs = ls.airspeedTrueMs;
+    spec.initial.enginesRunning = !launch.inert;
+    std::string family, model;
+    parseType(launch.type, family, model);
+    spec.name = launch.name.empty() ? from.info.name + "-" + model + "-" + std::to_string(nextId_) : launch.name;
+    return true;
+}
+
+std::uint32_t World::launchWeapon(std::uint32_t launcher, const ms::WeaponLaunch& launch) {
+    return launchWeaponChecked(launcher,launch,{});
+}
+
+std::uint32_t World::launchWeaponChecked(std::uint32_t launcher,const ms::WeaponLaunch& launch,
+    const std::function<bool(sim::FlightModel&)>& validate,std::unique_ptr<sim::FlightModel> preloaded) {
+    const Entry* from = entry(launcher);
+    if (!from) {
+        LOG_ERROR("session") << "launchWeapon: no vehicle " << launcher;
+        return 0;
+    }
+    VehicleSpec spec;
+    buildWeaponLaunchSpec(*from, launch, spec);
+    const std::uint32_t id = createVehicleChecked(spec,validate,std::move(preloaded));
+    Entry* e = entry(id);
+    if (!e) return 0;
+    e->info.role = ms::Role::Weapon;
+    e->info.launcher = launcher;
+    e->info.launchTimeS = simTime_;
+    // flown by its own model: no flight capability takes it (MS-7 gives it its seeker and guidance)
+    for (std::size_t c = 0; c < e->catalog->size(); ++c)
+        e->host.setAvailability(c, control::Availability::Unavailable, control::Reason::Restricted);
+    e->inputs = sim::ControlInputs{};
+    e->inputs.gearDown=0;
+    if (!launch.inert) e->inputs.setThrottleAll(1.0);
+    poolInputs_[e->slot] = e->inputs;
+    LOG_INFO("session") << "weapon " << id << " '" << e->info.name << "' (" << e->info.type << ") released by vehicle " << launcher;
+    return id;
+}
+
+void World::endWeapon(Entry& e, ms::WeaponEnd end, const sim::VehicleState& state) {
+    if (e.weaponEnded) return;
+    if (end==ms::WeaponEnd::Impact) recordEngagement("impact",e,0,"ground_impact");
+    if (end==ms::WeaponEnd::Removed) recordEngagement("removal",e,0,"removed");
+    // A forced Range removal has no onboard shutdown transmitter event.
+    if(end!=ms::WeaponEnd::Removed)sampleWeaponLinkV1(e,true);
+    e.weaponEnded = true;e.pulseManagerV1.reset();e.proximityTurnsV1.clear();
+    ms::WeaponRecord w = e.origin;
+    w.id = e.info.id;
+    w.launcher = e.info.launcher;
+    w.name = e.info.name;
+    w.type = e.info.type;
+    w.launchTimeS = e.info.launchTimeS;
+    w.store = e.origin.store, w.station = e.origin.station, w.activity = e.origin.activity;
+    w.target = e.origin.target, w.jettisoned = e.origin.jettisoned;
+    w.endTimeS = simTime_;
+    w.end = end;
+    w.endLatitudeRad = state.latitudeRad;
+    w.endLongitudeRad = state.longitudeRad;
+    w.endHeightM = state.altitudeMslM;
+    w.endSpeedMs = std::sqrt(state.velocityNedMs[0] * state.velocityNedMs[0] + state.velocityNedMs[1] * state.velocityNedMs[1] +
+                             state.velocityNedMs[2] * state.velocityNedMs[2]);
+    endedWeapons_.push_front(std::move(w));
+    if (endedWeapons_.size() > 256) endedWeapons_.pop_back();
+    LOG_INFO("session") << "weapon " << e.info.id << " '" << e.info.name << "': " << ms::weaponEndName(end) << " at t = " << simTime_;
+}
+
+std::vector<ms::WeaponRecord> World::weapons() const {
+    std::vector<ms::WeaponRecord> out;
+    std::vector<const Entry*> live;
+    for (const auto& e : entries_)
+        if (e && e->info.role == ms::Role::Weapon) live.push_back(e.get());
+    std::sort(live.begin(), live.end(), [](const Entry* a, const Entry* b) { return a->info.id < b->info.id; });
+    for (const Entry* e : live) {
+        ms::WeaponRecord w = e->origin;
+        w.id = e->info.id;
+        w.launcher = e->info.launcher;
+        w.name = e->info.name;
+        w.type = e->info.type;
+        w.launchTimeS = e->info.launchTimeS;
+        w.store = e->origin.store, w.station = e->origin.station, w.activity = e->origin.activity;
+        w.target = e->origin.target, w.jettisoned = e->origin.jettisoned;
+        out.push_back(std::move(w));
+    }
+    out.insert(out.end(), endedWeapons_.begin(), endedWeapons_.end());
+    return out;
+}
+
+std::optional<ms::RadioPath> World::radioPath(std::uint32_t from, std::uint32_t to, const ms::RadioPathOptions& options) const {
+    const Entry* a = entry(from);
+    const Entry* b = entry(to);
+    if (!a || !b) return std::nullopt;
+    const sim::VehicleState& sa = pool_->states()[a->slot];
+    const sim::VehicleState& sb = pool_->states()[b->slot];
+    ms::rf::PathOptions o;
+    o.frequencyHz = options.frequencyHz;
+    o.polarization = options.polarization;
+    o.timePercent = options.timePercent;
+    o.rainRateMmH = options.rainRateMmH;
+    o.rainHeightM = options.rainHeightM;
+    o.model = options.itm ? ms::rf::PathModel::Itm : ms::rf::PathModel::Auto;
+    o.ground = ground_.get();
+    const auto p = ms::rf::computePath({sa.latitudeRad, sa.longitudeRad, sa.altitudeMslM}, {sb.latitudeRad, sb.longitudeRad, sb.altitudeMslM}, o);
+    ms::RadioPath r;
+    r.code = p.code;
+    r.viaItm = p.viaItm;
+    r.mode = static_cast<int>(p.mode);
+    r.groundRangeM = p.groundRangeM;
+    r.slantRangeM = p.slantRangeM;
+    for (int i = 0; i < 2; ++i) r.elevationRad[i] = p.elevationRad[i], r.azimuthRad[i] = p.azimuthRad[i];
+    r.clearanceM = p.clearanceM;
+    r.terrainMasked = p.terrainMasked;
+    r.freeSpaceDb = p.freeSpaceDb;
+    r.basicDb = p.basicDb;
+    r.gasDb = p.gasDb;
+    r.terrainDb = p.terrainDb;
+    r.rainDb = p.rainDb;
+    r.totalDb = p.totalDb;
+    return r;
+}
+
+std::shared_ptr<const ms::rcs::Table> World::rcsTable(const std::string& aircraft) const {
+    {
+        std::lock_guard<std::mutex> lock(rcsTablesMutex_);
+        if (const auto it = rcsTables_.find(aircraft); it != rcsTables_.end()) return it->second;
+    }
+    std::shared_ptr<const ms::rcs::Table> table;
+    std::vector<std::filesystem::path> candidates;
+    const io::AssetResolver assets;
+    if (const auto dir = assets.findAircraft(aircraft, jsbsimRoot_); !dir.empty()) candidates.push_back(dir / aircraft / "rcs.bin");
+    for (const auto& root : assets.aircraftDirs()) {
+        candidates.push_back(root / aircraft / "rcs.bin");
+        // a stock aircraft drawn by a design of ours (aircraft/models.txt): that design's table
+        std::ifstream in(root / "models.txt");
+        std::string line;
+        while (std::getline(in, line)) {
+            std::istringstream fields(line);
+            std::string stock, design;
+            if (line.empty() || line[0] == '#' || !(fields >> stock >> design) || stock != aircraft) continue;
+            candidates.push_back(root / design / "rcs.bin");
+        }
+    }
+    if (const auto store = assets.find("models/" + aircraft + ".rcs.bin")) candidates.push_back(*store);
+    for (const auto& file : candidates) {
+        std::error_code ec;
+        if (!std::filesystem::exists(file, ec)) continue;
+        std::string error;
+        table = ms::rcs::readTable(file, &error);
+        if (!table) LOG_WARN("session") << "rcs: " << error;
+        else break;
+    }
+    std::lock_guard<std::mutex> lock(rcsTablesMutex_);
+    auto& slot = rcsTables_[aircraft];
+    if (!slot) slot = table;
+    return slot;
+}
+
+std::optional<ms::RadarCrossSection> World::radarCrossSection(std::uint32_t observer, std::uint32_t target, const ms::RcsQuery& q) const {
+    const Entry* o = entry(observer);
+    const Entry* t = entry(target);
+    if (!o || !t) return std::nullopt;
+    const sim::VehicleState& so = pool_->states()[o->slot];
+    const sim::VehicleState& st = pool_->states()[t->slot];
+    // the line of sight from the target to the radar, and the radar's polarisation, in the target's body axes
+    double los[3] = {so.positionEcef[0] - st.positionEcef[0], so.positionEcef[1] - st.positionEcef[1], so.positionEcef[2] - st.positionEcef[2]};
+    const double range = std::sqrt(los[0] * los[0] + los[1] * los[1] + los[2] * los[2]);
+    if (!(range > 0.0)) return std::nullopt;
+    for (double& c : los) c /= range;
+    const double cl = std::cos(st.latitudeRad);
+    const double up[3] = {cl * std::cos(st.longitudeRad), cl * std::sin(st.longitudeRad), std::sin(st.latitudeRad)};
+    double h[3] = {los[1] * up[2] - los[2] * up[1], los[2] * up[0] - los[0] * up[2], los[0] * up[1] - los[1] * up[0]};
+    double hn = std::sqrt(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]);
+    if (hn < 1e-9) { // (straight up or down: any horizontal)
+        const double east[3] = {-std::sin(st.longitudeRad), std::cos(st.longitudeRad), 0.0};
+        std::copy(std::begin(east), std::end(east), std::begin(h)), hn = 1.0;
+    }
+    for (double& c : h) c /= hn;
+    const double v[3] = {h[1] * los[2] - h[2] * los[1], h[2] * los[0] - h[0] * los[2], h[0] * los[1] - h[1] * los[0]};
+    double r[9];
+    sim::attitude::bodyToEcefFromQuaternion(st.attitudeEcefToBody, r); // ecef = r body: body = r^T ecef
+    auto toBody = [&](const double e[3], double b[3]) {
+        for (int i = 0; i < 3; ++i) b[i] = r[i] * e[0] + r[3 + i] * e[1] + r[6 + i] * e[2];
+    };
+    double d[3], vb[3], hb[3];
+    toBody(los, d), toBody(v, vb), toBody(h, hb);
+    ms::RadarCrossSection out;
+    out.aspectAzimuthRad = std::atan2(d[1], d[0]);
+    out.aspectElevationRad = std::atan2(-d[2], std::hypot(d[0], d[1]));
+    const auto table = rcsTable(t->info.aircraft);
+    if (!table) return out;
+    // the polarisation angles in the table's theta-phi basis there
+    const double ca = std::cos(out.aspectAzimuthRad), sa = std::sin(out.aspectAzimuthRad);
+    const double ce = std::cos(out.aspectElevationRad), se = std::sin(out.aspectElevationRad);
+    const double theta[3] = {se * ca, se * sa, ce}, phi[3] = {-sa, ca, 0.0};
+    auto angle = [&](double psi) {
+        double p[3];
+        for (int i = 0; i < 3; ++i) p[i] = std::cos(psi) * vb[i] + std::sin(psi) * hb[i];
+        return std::atan2(p[0] * phi[0] + p[1] * phi[1] + p[2] * phi[2], p[0] * theta[0] + p[1] * theta[1] + p[2] * theta[2]);
+    };
+    const double tx = angle(q.transmitPolarizationRad);
+    const double rx = angle(std::isfinite(q.receivePolarizationRad) ? q.receivePolarizationRad : q.transmitPolarizationRad);
+    out.modelled = true;
+    out.sigmaM2 = table->sigma(d, q.frequencyHz, tx, rx);
+    // B-37 (SIM-M10): add radar cross section of externally carried stores; skip closed stealth weapon bays.
+    for (const ms::StoreInfo& si : t->ms.stores()) {
+        if (si.status != ms::StoreStatus::Loaded && si.status != ms::StoreStatus::PoweringUp &&
+            si.status != ms::StoreStatus::Ready && si.status != ms::StoreStatus::PoweringDown) {
+            continue;
+        }
+        const ms::Card* stCard = t->ms.card(si.payload);
+        const ms::Station* stInfo = stCard ? stCard->station(si.station) : nullptr;
+        if (stInfo && !stInfo->bay.empty() && si.bayDoors <= 0.1) continue;
+        const ms::StoreCard* sc = t->ms.storeCard(si.index);
+        if (!sc) continue;
+        double storeSigma = 0.0;
+        if (sc->model.rfind("jsbsim:", 0) == 0) {
+            if (const auto storeTable = rcsTable(sc->model.substr(7))) {
+                storeSigma = storeTable->sigma(d, q.frequencyHz, tx, rx);
+            }
+        }
+        if (!(storeSigma > 0.0)) {
+            storeSigma = ms::rcs::externalStoreSigmaM2(*sc, d, q.frequencyHz);
+        }
+        if (std::isfinite(storeSigma) && storeSigma > 0.0) out.sigmaM2 += storeSigma;
+    }
+    out.fluctuation = table->fluctuation(d, q.frequencyHz);
+    return out;
+}
+
+void World::stepGunProjectiles(double dt) {
+    if (!(dt > 0.0) || !std::isfinite(dt)) return;
+    const auto states = pool_->states();
+
+    // 1. Collect newly shed gun ammunition mass (B-33) and newly fired bursts from all alive aircraft.
+    std::vector<ms::GunBurst> bursts;
+    std::vector<std::pair<GunProjectile, double>> spawned;
+    for (std::size_t s = 0; s < entries_.size(); ++s) {
+        Entry* e = entries_[s].get();
+        if (!e || e->info.role != ms::Role::Aircraft || s >= states.size()) continue;
+        const std::uint64_t prevRev = e->ms.massRevision();
+        e->ms.collectShedMass();
+        if (e->ms.massRevision() != prevRev) applyStoreMasses(*e);
+        bursts.clear();
+        e->ms.takeBursts(bursts);
+        if (bursts.empty()) continue;
+
+        const sim::VehicleState& st = states[s];
+        double carrierVel[3];
+        ms::geom::velocityEcef(st, carrierVel);
+        constexpr double kMuzzleOffsetM = 2.5;
+        const double noseBody[3] = {kMuzzleOffsetM, 0.0, 0.0};
+        double noseEcef[3];
+        ms::geom::toEcef(st, noseBody, noseEcef);
+        constexpr double kPi = 3.14159265358979323846;
+
+        for (const ms::GunBurst& b : bursts) {
+            if (b.rounds <= 0 || !(b.muzzleMs > 0.0) || !(b.projectileKg > 0.0)) continue;
+            const double areaM2 = 0.25 * kPi * b.calibreM * b.calibreM;
+            {
+                const double fwdBody[3] = {1.0, 0.0, 0.0};
+                double fwdEcef[3];
+                ms::geom::toEcef(st, fwdBody, fwdEcef);
+                ipc::CombatVfxEventWireV1 muzzle{};
+                muzzle.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::MuzzleFlash);
+                muzzle.sourceVehicleId = e->info.id;
+                for (int k = 0; k < 3; ++k) {
+                    muzzle.positionEcef[k] = st.positionEcef[k] + noseEcef[k];
+                    muzzle.velocityEcef[k] = carrierVel[k];
+                    muzzle.dirEcef[k] = static_cast<float>(fwdEcef[k]);
+                }
+                muzzle.magnitude = static_cast<float>(b.calibreM);
+                muzzle.param = static_cast<float>(b.rounds);
+                pushCombatVfxEvent(muzzle);
+            }
+            for (int r = 0; r < b.rounds; ++r) {
+                const double dAz = gunRng_.normal() * b.dispersionRad;
+                const double dEl = gunRng_.normal() * b.dispersionRad;
+                const double el = b.elevationRad + dEl;
+                const double ce = std::cos(el);
+                const double muzzleBody[3] = {
+                    b.muzzleMs * ce * std::cos(dAz),
+                    b.muzzleMs * ce * std::sin(dAz),
+                    -b.muzzleMs * std::sin(el)
+                };
+                double muzzleEcef[3];
+                ms::geom::toEcef(st, muzzleBody, muzzleEcef);
+                GunProjectile proj;
+                proj.id = nextGunProjectileId_++;
+                if (proj.id == 0u) proj.id = nextGunProjectileId_++;
+                proj.shooter = e->info.id;
+                proj.shooterGeneration = e->info.generation;
+                for (int k = 0; k < 3; ++k) {
+                    proj.positionEcef[k] = st.positionEcef[k] + noseEcef[k];
+                    proj.velocityEcef[k] = carrierVel[k] + muzzleEcef[k];
+                }
+                proj.massKg = b.projectileKg;
+                proj.areaM2 = areaM2;
+                proj.calibreM = b.calibreM;
+                proj.explosiveKg = b.explosiveKg;
+                proj.dragK = b.dragK;
+                proj.ageS = 0.0;
+                proj.maxAgeS = (std::isfinite(b.maxFlightTimeS) && b.maxFlightTimeS > 0.0) ? b.maxFlightTimeS : 6.0;
+                proj.tracer = ((gunRoundsFiredCount_++ % 3ull) == 0ull);
+                const double subDt = dt * (1.0 - (static_cast<double>(r) + 0.5) / static_cast<double>(b.rounds));
+                spawned.emplace_back(proj, std::max(subDt, 1e-4));
+            }
+        }
+    }
+
+    if (gunProjectiles_.empty() && spawned.empty()) return;
+
+    // Helper: exact WGS-84 ECEF -> geodetic (lat, lon, altM) and local up unit vector.
+    auto ecefToGeodetic = [](const double p[3], double& lat, double& lon, double& altM, double up[3]) noexcept {
+        constexpr double a = 6378137.0;
+        constexpr double f = 1.0 / 298.257223563;
+        constexpr double e2 = f * (2.0 - f);
+        constexpr double b = a * (1.0 - f);
+        constexpr double ep2 = (a * a - b * b) / (b * b);
+        const double x = p[0], y = p[1], z = p[2];
+        const double r = std::hypot(x, y);
+        lon = std::atan2(y, x);
+        if (r < 1e-6) {
+            lat = z >= 0.0 ? 1.5707963267948966 : -1.5707963267948966;
+            altM = std::abs(z) - b;
+        } else {
+            const double th = std::atan2(z * a, r * b);
+            const double st = std::sin(th), ct = std::cos(th);
+            lat = std::atan2(z + ep2 * b * st * st * st, r - e2 * a * ct * ct * ct);
+            const double slat = std::sin(lat), clat = std::cos(lat);
+            const double N = a / std::sqrt(1.0 - e2 * slat * slat);
+            altM = (std::abs(clat) > 1e-6) ? (r / clat - N) : (std::abs(z) / std::abs(slat) - N * (1.0 - e2));
+        }
+        const double cl = std::cos(lat);
+        up[0] = cl * std::cos(lon);
+        up[1] = cl * std::sin(lon);
+        up[2] = std::sin(lat);
+    };
+
+    // Integrate and test one projectile over `stepDt` using sub-stepped RK4,
+    // air-relative wind velocity, ICAO ISA speed of sound/density, and published
+    // BRL/McCoy G7 Mach-dependent drag Cd(M) (NATO STANAG 4355).
+    const double windFromRad = units::degreesToRadians(environment_.windDirectionDeg);
+    const double windNorthMs = -environment_.windSpeedMs * std::cos(windFromRad);
+    const double windEastMs = -environment_.windSpeedMs * std::sin(windFromRad);
+    const double tSeaLevelK = (std::isfinite(environment_.temperatureSeaLevelK) && environment_.temperatureSeaLevelK > 150.0)
+                                  ? environment_.temperatureSeaLevelK
+                                  : 288.15;
+
+    auto advanceOne = [&](GunProjectile& proj, double stepDt) -> bool {
+        if (proj.ageS >= proj.maxAgeS) return false;
+        double lat = 0.0, lon = 0.0, altM = 0.0, up[3] = {0.0, 0.0, 1.0};
+        ecefToGeodetic(proj.positionEcef, lat, lon, altM, up);
+
+        // Local NED -> ECEF wind velocity at projectile position
+        const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
+        const double windEcef[3] = {
+            -sl * co * windNorthMs - so * windEastMs,
+            -sl * so * windNorthMs + co * windEastMs,
+            cl * windNorthMs};
+
+        constexpr double kG0 = 9.80665;
+        constexpr double kGammaR = 1.4 * 287.05287; // Dry air gamma * R (m^2 / (s^2 K))
+        auto accelAt = [&](const double p[3], const double v[3], double aOut[3]) noexcept {
+            // Altitude perturbation along local up vector for accurate ISA density/Mach across sub-steps
+            const double dh = (p[0] - proj.positionEcef[0]) * up[0] +
+                              (p[1] - proj.positionEcef[1]) * up[1] +
+                              (p[2] - proj.positionEcef[2]) * up[2];
+            const double h = std::max(0.0, altM + dh);
+            const double rhoRatio = ms::geom::densityRatio(h);
+            const double tempK = (h < 11000.0) ? std::max(216.65, tSeaLevelK - 0.0065 * h) : 216.65;
+            const double soundMs = std::sqrt(kGammaR * tempK);
+            const double vr[3] = {v[0] - windEcef[0], v[1] - windEcef[1], v[2] - windEcef[2]};
+            const double vRel = ms::geom::norm3(vr);
+            const double mach = vRel / std::max(soundMs, 100.0);
+            // Scale card's calibrated supersonic dragK by BRL/McCoy G7 Cd(M) / 0.30
+            const double kMach = proj.dragK * (ms::gun::g7DragCoefficient(mach) / 0.30);
+            for (int k = 0; k < 3; ++k) {
+                aOut[k] = -kMach * rhoRatio * vRel * vr[k] - kG0 * up[k];
+            }
+        };
+
+        double p0[3], p1[3], v1[3];
+        for (int k = 0; k < 3; ++k) {
+            p0[k] = proj.positionEcef[k];
+            p1[k] = p0[k];
+            v1[k] = proj.velocityEcef[k];
+        }
+        const int subSteps = std::max(1, static_cast<int>(std::ceil(stepDt / 0.01)));
+        const double hStep = stepDt / static_cast<double>(subSteps);
+        for (int ss = 0; ss < subSteps; ++ss) {
+            double a1[3], a2[3], a3[3], a4[3];
+            double pTmp[3], vTmp[3];
+            accelAt(p1, v1, a1);
+            for (int k = 0; k < 3; ++k) {
+                pTmp[k] = p1[k] + 0.5 * hStep * v1[k];
+                vTmp[k] = v1[k] + 0.5 * hStep * a1[k];
+            }
+            accelAt(pTmp, vTmp, a2);
+            double v2[3] = {vTmp[0], vTmp[1], vTmp[2]};
+            for (int k = 0; k < 3; ++k) {
+                pTmp[k] = p1[k] + 0.5 * hStep * v2[k];
+                vTmp[k] = v1[k] + 0.5 * hStep * a2[k];
+            }
+            accelAt(pTmp, vTmp, a3);
+            double v3[3] = {vTmp[0], vTmp[1], vTmp[2]};
+            for (int k = 0; k < 3; ++k) {
+                pTmp[k] = p1[k] + hStep * v3[k];
+                vTmp[k] = v1[k] + hStep * a3[k];
+            }
+            accelAt(pTmp, vTmp, a4);
+            double v4[3] = {vTmp[0], vTmp[1], vTmp[2]};
+            for (int k = 0; k < 3; ++k) {
+                p1[k] += (hStep / 6.0) * (v1[k] + 2.0 * v2[k] + 2.0 * v3[k] + v4[k]);
+                v1[k] += (hStep / 6.0) * (a1[k] + 2.0 * a2[k] + 2.0 * a3[k] + a4[k]);
+            }
+        }
+        proj.ageS += stepDt;
+
+        // Check swept intersection against alive aircraft (excluding the shooter).
+        const double fracStart = std::clamp(1.0 - stepDt / dt, 0.0, 1.0);
+        for (std::size_t s = 0; s < entries_.size(); ++s) {
+            Entry* v = entries_[s].get();
+            if (!v || v->info.id == proj.shooter || v->info.role != ms::Role::Aircraft || s >= states.size()) continue;
+            const sim::VehicleState& stNow = states[s];
+            const sim::VehicleState& stPrev = (s < stepStates_.size()) ? stepStates_[s] : stNow;
+
+            // Broad-phase distance from target centre to segment p0 -> p1.
+            double dSeg[3], toTgt[3];
+            for (int k = 0; k < 3; ++k) {
+                dSeg[k] = p1[k] - p0[k];
+                toTgt[k] = stNow.positionEcef[k] - p0[k];
+            }
+            const double segLen2 = ms::geom::dot3(dSeg, dSeg);
+            const double tProj = segLen2 > 1e-9 ? std::clamp(ms::geom::dot3(toTgt, dSeg) / segLen2, 0.0, 1.0) : 0.0;
+            double closest[3];
+            for (int k = 0; k < 3; ++k) closest[k] = (p0[k] + dSeg[k] * tProj) - stNow.positionEcef[k];
+            if (ms::geom::dot3(closest, closest) > 40.0 * 40.0) continue;
+
+            if (!ensureDamage(*v) || !v->damage) continue;
+            double cg[3] = {0.0, 0.0, 0.0};
+            auto& vModel = pool_->vehicle(v->slot);
+            if (!vModel.cgFromOriginBodyM(cg)) continue;
+
+            const double* R = stNow.rotationBodyToEcef;
+            double cgEcef[3];
+            ms::geom::toEcef(stNow, cg, cgEcef);
+            double vStartPos[3], vEndPos[3];
+            for (int k = 0; k < 3; ++k) {
+                vStartPos[k] = stPrev.positionEcef[k] + fracStart * (stNow.positionEcef[k] - stPrev.positionEcef[k]) - cgEcef[k];
+                vEndPos[k] = stNow.positionEcef[k] - cgEcef[k];
+            }
+            double vVel[3];
+            ms::geom::velocityEcef(stNow, vVel);
+
+            ms::damage::Target target;
+            for (std::size_t k = 0; k < 3; ++k) target.bodyToEcef[k] = {R[k], R[3 + k], R[6 + k]};
+            target.at = {vEndPos[0], vEndPos[1], vEndPos[2]};
+            target.velocity = {vVel[0], vVel[1], vVel[2]};
+            const double rhoTgt = 1.225 * ms::geom::densityRatio(stNow.altitudeMslM);
+            const double tempTgt = std::max(216.65, 288.15 - 0.0065 * std::max(0.0, stNow.altitudeMslM));
+            target.airDensity = rhoTgt;
+            target.airTemperatureK = tempTgt;
+            target.airPressurePa = rhoTgt * 287.05 * tempTgt;
+
+            const ms::damage::V3 startRel = {p0[0] - vStartPos[0], p0[1] - vStartPos[1], p0[2] - vStartPos[2]};
+            const ms::damage::V3 endRel = {p1[0] - vEndPos[0], p1[1] - vEndPos[1], p1[2] - vEndPos[2]};
+            const ms::damage::V3 relVel = {proj.velocityEcef[0] - vVel[0], proj.velocityEcef[1] - vVel[1], proj.velocityEcef[2] - vVel[2]};
+
+            const ms::damage::Impact impact = ms::damage::assessProjectileSegment(
+                v->damage->attachedGeometry(), target, startRel, endRel, relVel,
+                proj.massKg, proj.areaM2, proj.explosiveKg);
+            if (impact.fragmentsStriking > 0) {
+                Detonation det;
+                det.store = "gun";
+                det.weapon = proj.shooter;
+                for (int k = 0; k < 3; ++k) {
+                    det.positionEcef[k] = p1[k];
+                    det.velocityEcef[k] = proj.velocityEcef[k];
+                }
+                const Entry* shooterEntry = entry(proj.shooter);
+                const std::optional<std::uint32_t> sourceSlot =
+                    shooterEntry ? std::optional<std::uint32_t>{static_cast<std::uint32_t>(shooterEntry->slot)} : std::nullopt;
+                auto events = applyDamagePreparedV1(*v, det, impact, stNow, cg, target.airPressurePa, {},
+                                                    sourceSlot, proj.shooterGeneration, false, false, nullptr);
+                for (const auto& ev : events) engage(ev);
+                if (shooterEntry) {
+                    recordEngagement("damage", *shooterEntry, v->info.id, "gun", v->crewLost);
+                } else {
+                    recordEngagement("damage", *v, v->info.id, "gun", v->crewLost);
+                }
+                {
+                    // Place BulletAirframeHit at the exact struck airframe skin/component coordinate rather than
+                    // segment endpoint p1 (which can overshoot 10-25 m past the nose during a 0.02 s step!).
+                    ms::damage::V3 hitPosSum{};
+                    double hitWeight = 0.0;
+                    const auto& af = v->damage->airframe();
+                    for (const auto& ph : impact.panels) {
+                        if (ph.hits > 0 && ph.panel >= 0 && static_cast<std::size_t>(ph.panel) < af.panels.size()) {
+                            const double w = static_cast<double>(ph.hits) * 2.0;
+                            hitPosSum += af.panels[static_cast<std::size_t>(ph.panel)].middle() * w;
+                            hitWeight += w;
+                        }
+                    }
+                    for (const auto& ch : impact.components) {
+                        if (ch.hits > 0 && ch.component >= 0 && static_cast<std::size_t>(ch.component) < af.components.size()) {
+                            const double w = static_cast<double>(ch.hits);
+                            hitPosSum += af.components[static_cast<std::size_t>(ch.component)].centre * w;
+                            hitWeight += w;
+                        }
+                    }
+                    double impactEcef[3] = {p0[0] + dSeg[0] * tProj, p0[1] + dSeg[1] * tProj, p0[2] + dSeg[2] * tProj};
+                    if (hitWeight > 0.0) {
+                        const ms::damage::V3 hitBody = hitPosSum * (1.0 / hitWeight);
+                        const double relBody[3] = {hitBody.x - cg[0], hitBody.y - cg[1], hitBody.z - cg[2]};
+                        double relEcef[3] = {};
+                        ms::geom::toEcef(stNow, relBody, relEcef);
+                        for (int k = 0; k < 3; ++k) impactEcef[k] = stNow.positionEcef[k] + relEcef[k];
+                    }
+                    ipc::CombatVfxEventWireV1 hitEv{};
+                    hitEv.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::BulletAirframeHit);
+                    hitEv.sourceVehicleId = v->info.id;
+                    const double spd = std::max(ms::geom::norm3(proj.velocityEcef), 1e-3);
+                    const double relSpd2 = relVel.x * relVel.x + relVel.y * relVel.y + relVel.z * relVel.z;
+                    for (int k = 0; k < 3; ++k) {
+                        hitEv.positionEcef[k] = impactEcef[k];
+                        hitEv.velocityEcef[k] = vVel[k];
+                        hitEv.dirEcef[k] = static_cast<float>(proj.velocityEcef[k] / spd);
+                    }
+                    hitEv.magnitude = static_cast<float>(0.5 * proj.massKg * relSpd2);
+                    hitEv.param = static_cast<float>(proj.explosiveKg);
+                    pushCombatVfxEvent(hitEv);
+                }
+                return false; // projectile consumed on impact
+            }
+        }
+
+        // Commit updated projectile state and check ground/range expiry.
+        for (int k = 0; k < 3; ++k) {
+            proj.positionEcef[k] = p1[k];
+            proj.velocityEcef[k] = v1[k];
+        }
+        ecefToGeodetic(proj.positionEcef, lat, lon, altM, up);
+        const double groundM = ground_ ? ground_->heightAboveEllipsoidM(lat, lon) : 0.0;
+        if (altM <= groundM) {
+            ipc::CombatVfxEventWireV1 surfEv{};
+            surfEv.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::BulletSurfaceImpact);
+            surfEv.sourceVehicleId = proj.shooter;
+            const double spd = ms::geom::norm3(proj.velocityEcef);
+            for (int k = 0; k < 3; ++k) {
+                surfEv.positionEcef[k] = proj.positionEcef[k] + up[k] * std::max(0.0, groundM - altM);
+                surfEv.velocityEcef[k] = 0.0;
+                surfEv.dirEcef[k] = static_cast<float>(up[k]);
+            }
+            surfEv.magnitude = static_cast<float>(0.5 * proj.massKg * spd * spd);
+            surfEv.param = static_cast<float>(proj.explosiveKg);
+            const auto sk = detectImpactSurfaceAt(lat, lon);
+            surfEv.flags = static_cast<std::uint8_t>(sk);
+            pushCombatVfxEvent(surfEv);
+            return false;
+        }
+        if (proj.ageS >= proj.maxAgeS || ms::geom::norm3(proj.velocityEcef) < 50.0) {
+            return false;
+        }
+        return true;
+    };
+
+    // Advance existing projectiles by full `dt`.
+    std::size_t writeIdx = 0;
+    for (std::size_t i = 0; i < gunProjectiles_.size(); ++i) {
+        if (advanceOne(gunProjectiles_[i], dt)) {
+            if (writeIdx != i) gunProjectiles_[writeIdx] = gunProjectiles_[i];
+            ++writeIdx;
+        }
+    }
+    gunProjectiles_.resize(writeIdx);
+
+    // Advance newly spawned projectiles by their staggered sub-step and retain surviving ones.
+    for (auto& [proj, subDt] : spawned) {
+        if (advanceOne(proj, subDt)) {
+            gunProjectiles_.push_back(proj);
+        }
+    }
+}
+
+
+} // namespace fsim::session

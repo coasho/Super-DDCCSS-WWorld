@@ -8,7 +8,10 @@
 # (simulation/api); target name and alias are unchanged.
 add_library(fsim_session STATIC
     world/World.h
+    world/WorldInternal.h
     world/World.cpp
+    world/WorldMissionSystems.cpp
+    world/WorldTacticalOverlays.cpp
     world/DebrisField.h
     world/DebrisField.cpp
     world/WorldDamage.cpp
