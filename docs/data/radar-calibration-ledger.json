@@ -1,0 +1,827 @@
+{
+  "schema": "fsim.sim-m01.radar-calibration-ledger.v1",
+  "as_of": "2026-12-03",
+  "backlog_item": "B-66",
+  "total_air_radar_cards": 17,
+  "calibrated_count": 0,
+  "uncalibrated_count": 17,
+  "policy": "All 17 air_radar cards execute full native pulse-Doppler/AESA physics and pass SIM-M01 functional gates, but remain explicitly uncalibrated (equipment_calibrated=false) because classified/OEM flight-test range, ECCM, and monopulse tracking-jitter curves are unavailable in public sources.",
+  "records": [
+    {
+      "card_id": "an-apg-63v3",
+      "designation": "AN/APG-63(V)3",
+      "card_path": "assets/payloads/an-apg-63v3.json",
+      "card_sha256": "920a12adfdccc38886d222692863db5ce470446d9a35823ccca35bed448d02de",
+      "fitted_designs": "f15c",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 9500000000.0,
+          "basis": "assumed"
+        },
+        "aperture_m": {
+          "value": 0.9,
+          "diameter_m": 0.9,
+          "width_m": null,
+          "height_m": null,
+          "basis": "assumed"
+        },
+        "average_power_w": {
+          "value": 2044.0,
+          "basis": "assumed"
+        },
+        "noise_figure_db": {
+          "value": 3.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": true,
+        "angle_floor_beamwidths": {
+          "value": 0.05,
+          "basis": "default"
+        },
+        "class_calibration_db": {
+          "value": 8.9,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 2.451,
+        "thermal_monopulse_sigma_deg_at_13db": 0.2425,
+        "authored_angle_floor_deg": 0.1225,
+        "floor_ratio_to_thermal_13db": 0.505
+      },
+      "public_provenance_boundary": "Raytheon/USAF public fact sheets document X-band AESA upgrade for F-15C and 2.6 m (8.5 ft) SAR mapping heritage; tactical detection-range curves, ECCM waveforms, and monopulse tracking-jitter measurements are classified."
+    },
+    {
+      "card_id": "an-apg-68v9",
+      "designation": "AN/APG-68(V)9",
+      "card_path": "assets/payloads/an-apg-68v9.json",
+      "card_sha256": "f8c7abcf7b143584797870acfae4693ce78778af4d06e6847b0930360fcbffbc",
+      "fitted_designs": "f16c",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 9860000000.0,
+          "basis": "published"
+        },
+        "aperture_m": {
+          "value": 0.74,
+          "diameter_m": null,
+          "width_m": 0.74,
+          "height_m": 0.48,
+          "basis": "assumed"
+        },
+        "average_power_w": {
+          "value": 1000.0,
+          "basis": "assumed"
+        },
+        "noise_figure_db": {
+          "value": 3.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": false,
+        "angle_floor_beamwidths": {
+          "value": 0.05,
+          "basis": "default"
+        },
+        "class_calibration_db": {
+          "value": -3.5,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 2.8721,
+        "thermal_monopulse_sigma_deg_at_13db": 0.2842,
+        "authored_angle_floor_deg": 0.1436,
+        "floor_ratio_to_thermal_13db": 0.505
+      },
+      "public_provenance_boundary": "Northrop Grumman/USAF public fact sheets document X-band mechanically scanned F-16C/D radar with ~30% range increase over (V)5/7 and SAR mode; hardware monopulse/CFAR curves remain restricted."
+    },
+    {
+      "card_id": "an-apg-73",
+      "designation": "AN/APG-73",
+      "card_path": "assets/payloads/an-apg-73.json",
+      "card_sha256": "7efec238921d2d7e5ac35ea586b1e2e4b3a97d75efb07d7b778aa86d2e2aeac1",
+      "fitted_designs": "fa18c",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 10000000000.0,
+          "basis": "published"
+        },
+        "aperture_m": {
+          "value": 0.7,
+          "diameter_m": null,
+          "width_m": 0.7,
+          "height_m": 0.5,
+          "basis": "assumed"
+        },
+        "average_power_w": {
+          "value": 1000.0,
+          "basis": "assumed"
+        },
+        "noise_figure_db": {
+          "value": 4.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": false,
+        "angle_floor_beamwidths": {
+          "value": 0.05,
+          "basis": "default"
+        },
+        "class_calibration_db": {
+          "value": -3.5,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 2.9937,
+        "thermal_monopulse_sigma_deg_at_13db": 0.2962,
+        "authored_angle_floor_deg": 0.1497,
+        "floor_ratio_to_thermal_13db": 0.505
+      },
+      "public_provenance_boundary": "Raytheon/USN public releases document X-band F/A-18C/D mechanically scanned multimode radar; actual transmit/receive noise and tracking accuracy curves remain restricted."
+    },
+    {
+      "card_id": "an-apg-77",
+      "designation": "AN/APG-77",
+      "card_path": "assets/payloads/an-apg-77.json",
+      "card_sha256": "bb3536a61a2db7a130353a2b637fe58dc216a6c9177e47b93ab57826867b39bd",
+      "fitted_designs": "f22a",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 9500000000.0,
+          "basis": "published"
+        },
+        "aperture_m": {
+          "value": 0.787,
+          "diameter_m": 0.787,
+          "width_m": null,
+          "height_m": null,
+          "basis": "derived"
+        },
+        "average_power_w": {
+          "value": 1564.8,
+          "basis": "assumed"
+        },
+        "noise_figure_db": {
+          "value": 3.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": true,
+        "angle_floor_beamwidths": {
+          "value": 0.05,
+          "basis": "default"
+        },
+        "class_calibration_db": {
+          "value": 8.9,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 2.8029,
+        "thermal_monopulse_sigma_deg_at_13db": 0.2773,
+        "authored_angle_floor_deg": 0.1401,
+        "floor_ratio_to_thermal_13db": 0.505
+      },
+      "public_provenance_boundary": "Northrop Grumman/USAF public fact sheets document X-band LPI AESA (~1,500-2,000 T/R modules reported in open literature); exact ERP, beamwidth, and track-error budgets are classified."
+    },
+    {
+      "card_id": "an-apg-79",
+      "designation": "AN/APG-79",
+      "card_path": "assets/payloads/an-apg-79.json",
+      "card_sha256": "f4f85b9ab9a421d409802494cf282a4153419c2517fc4c8e52d70798f1e04b09",
+      "fitted_designs": "ea18g",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 9500000000.0,
+          "basis": "assumed"
+        },
+        "aperture_m": {
+          "value": 0.7,
+          "diameter_m": 0.7,
+          "width_m": null,
+          "height_m": null,
+          "basis": "assumed"
+        },
+        "average_power_w": {
+          "value": 1236.0,
+          "basis": "assumed"
+        },
+        "noise_figure_db": {
+          "value": 3.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": true,
+        "angle_floor_beamwidths": {
+          "value": 0.05,
+          "basis": "default"
+        },
+        "class_calibration_db": {
+          "value": 8.9,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 3.1512,
+        "thermal_monopulse_sigma_deg_at_13db": 0.3118,
+        "authored_angle_floor_deg": 0.1576,
+        "floor_ratio_to_thermal_13db": 0.505
+      },
+      "public_provenance_boundary": "Raytheon/USN public releases document X-band AESA for F/A-18E/F and EA-18G; actual T/R count, noise figure, and range/angle accuracy tables are classified."
+    },
+    {
+      "card_id": "an-apg-81",
+      "designation": "AN/APG-81",
+      "card_path": "assets/payloads/an-apg-81.json",
+      "card_sha256": "af88de84c31d6102e02e4a31d79bc992632fd934ee584adf7bfcd0659a8a7369",
+      "fitted_designs": "f35a",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 9500000000.0,
+          "basis": "assumed"
+        },
+        "aperture_m": {
+          "value": 0.7,
+          "diameter_m": 0.7,
+          "width_m": null,
+          "height_m": null,
+          "basis": "assumed"
+        },
+        "average_power_w": {
+          "value": 1236.0,
+          "basis": "assumed"
+        },
+        "noise_figure_db": {
+          "value": 3.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": true,
+        "angle_floor_beamwidths": {
+          "value": 0.05,
+          "basis": "default"
+        },
+        "class_calibration_db": {
+          "value": 8.9,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 3.1512,
+        "thermal_monopulse_sigma_deg_at_13db": 0.3118,
+        "authored_angle_floor_deg": 0.1576,
+        "floor_ratio_to_thermal_13db": 0.505
+      },
+      "public_provenance_boundary": "Northrop Grumman/JPO public releases document X-band AESA for F-35 with air-to-air, SAR, GMTI, and EW modes; hardware accuracy and LPI waveform specs are classified."
+    },
+    {
+      "card_id": "an-apy-2",
+      "designation": "AN/APY-2",
+      "card_path": "assets/payloads/an-apy-2.json",
+      "card_sha256": "edb9f7a06bc11390da9037ec543d837616236e1c5ede3849ca2717ad945973ca",
+      "fitted_designs": "e3g",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 3100000000.0,
+          "basis": "assumed"
+        },
+        "aperture_m": {
+          "value": 7.3,
+          "diameter_m": null,
+          "width_m": 7.3,
+          "height_m": 1.5,
+          "basis": "assumed"
+        },
+        "average_power_w": {
+          "value": 10000.0,
+          "basis": "assumed"
+        },
+        "noise_figure_db": {
+          "value": 3.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": false,
+        "angle_floor_beamwidths": {
+          "value": 0.05,
+          "basis": "default"
+        },
+        "class_calibration_db": {
+          "value": -4.1,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 0.926,
+        "thermal_monopulse_sigma_deg_at_13db": 0.0916,
+        "authored_angle_floor_deg": 0.0463,
+        "floor_ratio_to_thermal_13db": 0.505
+      },
+      "public_provenance_boundary": "Northrop Grumman/USAF public fact sheets document S-band (2-4 GHz) 9.1 m rotodome AEW&C radar rotating at 6 rpm (10 s revisit); exact pulse-Doppler subclutter visibility and angle accuracy curves are classified."
+    },
+    {
+      "card_id": "captor-m",
+      "designation": "Euroradar Captor-M",
+      "card_path": "assets/payloads/captor-m.json",
+      "card_sha256": "8e0865f8596c5da0bf51f54292ad91cef787363ea1f54d843f660cb9ca408da2",
+      "fitted_designs": "typhoon",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 10000000000.0,
+          "basis": "published"
+        },
+        "aperture_m": {
+          "value": 0.7,
+          "diameter_m": 0.7,
+          "width_m": null,
+          "height_m": null,
+          "basis": "published"
+        },
+        "average_power_w": {
+          "value": 2000.0,
+          "basis": "derived"
+        },
+        "noise_figure_db": {
+          "value": 3.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": false,
+        "angle_floor_beamwidths": {
+          "value": 0.05,
+          "basis": "default"
+        },
+        "class_calibration_db": {
+          "value": -3.5,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 2.9937,
+        "thermal_monopulse_sigma_deg_at_13db": 0.2962,
+        "authored_angle_floor_deg": 0.1497,
+        "floor_ratio_to_thermal_13db": 0.505
+      },
+      "public_provenance_boundary": "Euroradar/Eurofighter public releases document X-band mechanically scanned pulse-Doppler radar; hardware track-noise and detection curves are restricted."
+    },
+    {
+      "card_id": "mesa",
+      "designation": "MESA",
+      "card_path": "assets/payloads/mesa.json",
+      "card_sha256": "e6d47b63c130c7950866bcd00e2b1d55891773c89cc0cb6fd905e437ac989569",
+      "fitted_designs": "e7a",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 1300000000.0,
+          "basis": "published"
+        },
+        "aperture_m": {
+          "value": 10.8,
+          "diameter_m": null,
+          "width_m": 10.8,
+          "height_m": 1.8,
+          "basis": "assumed"
+        },
+        "average_power_w": {
+          "value": 10000.0,
+          "basis": "assumed"
+        },
+        "noise_figure_db": {
+          "value": 3.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": true,
+        "angle_floor_beamwidths": {
+          "value": 0.05,
+          "basis": "default"
+        },
+        "class_calibration_db": {
+          "value": -4.1,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 1.4926,
+        "thermal_monopulse_sigma_deg_at_13db": 0.1477,
+        "authored_angle_floor_deg": 0.0746,
+        "floor_ratio_to_thermal_13db": 0.505
+      },
+      "public_provenance_boundary": "Northrop Grumman/RAAF public releases document L-band (1-2 GHz) multi-role electronically scanned array ('top-hat') for E-7A Wedgetail with 360 deg electronic coverage; hardware accuracy curves are classified."
+    },
+    {
+      "card_id": "n001",
+      "designation": "N001 Myech",
+      "card_path": "assets/payloads/n001.json",
+      "card_sha256": "a471a3e6dd3312d4b7beb7823d0f0dd3a1c8c076edc2ed96fc926792b434179a",
+      "fitted_designs": "su27s",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 10000000000.0,
+          "basis": "derived"
+        },
+        "aperture_m": {
+          "value": 1.075,
+          "diameter_m": 1.075,
+          "width_m": null,
+          "height_m": null,
+          "basis": "published"
+        },
+        "average_power_w": {
+          "value": 1000.0,
+          "basis": "assumed"
+        },
+        "noise_figure_db": {
+          "value": 4.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": false,
+        "angle_floor_beamwidths": {
+          "value": 0.05,
+          "basis": "default"
+        },
+        "class_calibration_db": {
+          "value": -3.5,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 1.9494,
+        "thermal_monopulse_sigma_deg_at_13db": 0.1929,
+        "authored_angle_floor_deg": 0.0975,
+        "floor_ratio_to_thermal_13db": 0.505
+      },
+      "public_provenance_boundary": "Open defense references (Tikhomirov NIIP) document X-band 1.075 m Cassegrain dish for Su-27S; no primary flight-test accuracy dataset is publicly available."
+    },
+    {
+      "card_id": "n019",
+      "designation": "N019 Sapfir-29",
+      "card_path": "assets/payloads/n019.json",
+      "card_sha256": "458f7d556c4b9eab9312df7a4d73720d61ea028dbe283c98e6d44976d80882ef",
+      "fitted_designs": "mig29a",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 10000000000.0,
+          "basis": "assumed"
+        },
+        "aperture_m": {
+          "value": 0.8,
+          "diameter_m": 0.8,
+          "width_m": null,
+          "height_m": null,
+          "basis": "assumed"
+        },
+        "average_power_w": {
+          "value": 1000.0,
+          "basis": "assumed"
+        },
+        "noise_figure_db": {
+          "value": 4.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": false,
+        "angle_floor_beamwidths": {
+          "value": 0.05,
+          "basis": "default"
+        },
+        "class_calibration_db": {
+          "value": -3.5,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 2.6195,
+        "thermal_monopulse_sigma_deg_at_13db": 0.2592,
+        "authored_angle_floor_deg": 0.131,
+        "floor_ratio_to_thermal_13db": 0.505
+      },
+      "public_provenance_boundary": "Open defense references (Phazotron NIIR) document X-band ~0.7 m Cassegrain dish for MiG-29A; no primary flight-test accuracy dataset is publicly available."
+    },
+    {
+      "card_id": "n036-byelka",
+      "designation": "N036 Byelka",
+      "card_path": "assets/payloads/n036-byelka.json",
+      "card_sha256": "041e45f7c620e955dc44e5168c087b13dbecb9a0e5b133277d59dda91b356ff4",
+      "fitted_designs": "su57",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 9500000000.0,
+          "basis": "published"
+        },
+        "aperture_m": {
+          "value": 0.693,
+          "diameter_m": 0.693,
+          "width_m": null,
+          "height_m": null,
+          "basis": "derived"
+        },
+        "average_power_w": {
+          "value": 1211.2,
+          "basis": "assumed"
+        },
+        "noise_figure_db": {
+          "value": 3.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": true,
+        "angle_floor_beamwidths": {
+          "value": 0.05,
+          "basis": "default"
+        },
+        "class_calibration_db": {
+          "value": 8.9,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 3.1831,
+        "thermal_monopulse_sigma_deg_at_13db": 0.3149,
+        "authored_angle_floor_deg": 0.1592,
+        "floor_ratio_to_thermal_13db": 0.505
+      },
+      "public_provenance_boundary": "Open defense references (Tikhomirov NIIP) document X-band nose AESA plus cheek/L-band arrays for Su-57; hardware performance and tracking accuracy are classified."
+    },
+    {
+      "card_id": "ps-05a",
+      "designation": "PS-05/A",
+      "card_path": "assets/payloads/ps-05a.json",
+      "card_sha256": "68ac1e7037f62c854dcca311262052c42acac688606b0004d5602bd320c450fc",
+      "fitted_designs": "gripen",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 9000000000.0,
+          "basis": "published"
+        },
+        "aperture_m": {
+          "value": 0.6,
+          "diameter_m": 0.6,
+          "width_m": null,
+          "height_m": null,
+          "basis": "published"
+        },
+        "average_power_w": {
+          "value": 1000.0,
+          "basis": "published"
+        },
+        "noise_figure_db": {
+          "value": 3.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": false,
+        "angle_floor_beamwidths": {
+          "value": 0.1,
+          "basis": "assumed"
+        },
+        "class_calibration_db": {
+          "value": -3.5,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 3.8807,
+        "thermal_monopulse_sigma_deg_at_13db": 0.3839,
+        "authored_angle_floor_deg": 0.3881,
+        "floor_ratio_to_thermal_13db": 1.011
+      },
+      "public_provenance_boundary": "Saab/Ericsson public releases document X-band mechanically scanned pulse-Doppler radar for JAS 39 Gripen; hardware tracking-jitter and detection curves are restricted."
+    },
+    {
+      "card_id": "rbe2-aa",
+      "designation": "RBE2 AA",
+      "card_path": "assets/payloads/rbe2-aa.json",
+      "card_sha256": "eff206ddf0fdd4d4fe49ed1ad64ccca53e24a485f5aad2aa43609776013f9634",
+      "fitted_designs": "rafale",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 9500000000.0,
+          "basis": "assumed"
+        },
+        "aperture_m": {
+          "value": 0.515,
+          "diameter_m": 0.515,
+          "width_m": null,
+          "height_m": null,
+          "basis": "derived"
+        },
+        "average_power_w": {
+          "value": 670.4,
+          "basis": "assumed"
+        },
+        "noise_figure_db": {
+          "value": 3.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": true,
+        "angle_floor_beamwidths": {
+          "value": 0.05,
+          "basis": "default"
+        },
+        "class_calibration_db": {
+          "value": 8.9,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 4.2832,
+        "thermal_monopulse_sigma_deg_at_13db": 0.4238,
+        "authored_angle_floor_deg": 0.2142,
+        "floor_ratio_to_thermal_13db": 0.505
+      },
+      "public_provenance_boundary": "Thales/Dassault public releases document X-band AESA for Rafale; exact T/R power, noise figure, and angle/range accuracy curves are classified."
+    },
+    {
+      "card_id": "thomson-csf-rdi",
+      "designation": "Thomson-CSF RDI",
+      "card_path": "assets/payloads/thomson-csf-rdi.json",
+      "card_sha256": "667426d6c741adb1c43ccad5032bd9457e09d9acb6d40e32351cbb9436b46a4a",
+      "fitted_designs": "mirage2000",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 9500000000.0,
+          "basis": "assumed"
+        },
+        "aperture_m": {
+          "value": 0.6,
+          "diameter_m": 0.6,
+          "width_m": null,
+          "height_m": null,
+          "basis": "assumed"
+        },
+        "average_power_w": {
+          "value": 1000.0,
+          "basis": "assumed"
+        },
+        "noise_figure_db": {
+          "value": 4.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": false,
+        "angle_floor_beamwidths": {
+          "value": 0.05,
+          "basis": "default"
+        },
+        "class_calibration_db": {
+          "value": -3.5,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 3.6764,
+        "thermal_monopulse_sigma_deg_at_13db": 0.3637,
+        "authored_angle_floor_deg": 0.1838,
+        "floor_ratio_to_thermal_13db": 0.505
+      },
+      "public_provenance_boundary": "Open defense references (Thomson-CSF / Thales) document X-band high-PRF pulse-Doppler radar for Mirage 2000C; primary range/angle calibration datasets are restricted."
+    },
+    {
+      "card_id": "type-1473",
+      "designation": "Type 1473",
+      "card_path": "assets/payloads/type-1473.json",
+      "card_sha256": "4c7b4d145b514015309af8eb6dbaee677b9d2573a2e2c54f765588183fb132fb",
+      "fitted_designs": "j10a",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 9500000000.0,
+          "basis": "assumed"
+        },
+        "aperture_m": {
+          "value": 0.7,
+          "diameter_m": 0.7,
+          "width_m": null,
+          "height_m": null,
+          "basis": "assumed"
+        },
+        "average_power_w": {
+          "value": 1000.0,
+          "basis": "assumed"
+        },
+        "noise_figure_db": {
+          "value": 4.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": false,
+        "angle_floor_beamwidths": {
+          "value": 0.05,
+          "basis": "default"
+        },
+        "class_calibration_db": {
+          "value": -3.5,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 3.1512,
+        "thermal_monopulse_sigma_deg_at_13db": 0.3118,
+        "authored_angle_floor_deg": 0.1576,
+        "floor_ratio_to_thermal_13db": 0.505
+      },
+      "public_provenance_boundary": "Open defense references (NRIET) document X-band pulse-Doppler radar for J-10A; no primary hardware calibration dataset is publicly available."
+    },
+    {
+      "card_id": "type-1475",
+      "designation": "Type 1475 (KLJ-5)",
+      "card_path": "assets/payloads/type-1475.json",
+      "card_sha256": "1da598590d836a828d0b03efedae40a329a191ae549277346dd6f28c708072b8",
+      "fitted_designs": "j20a",
+      "status": "engineering-complete-uncalibrated",
+      "equipment_calibrated": false,
+      "equipment_calibration_receipt": null,
+      "authored_parameters": {
+        "frequency_hz": {
+          "value": 9500000000.0,
+          "basis": "assumed"
+        },
+        "aperture_m": {
+          "value": 0.767,
+          "diameter_m": 0.767,
+          "width_m": null,
+          "height_m": null,
+          "basis": "derived"
+        },
+        "average_power_w": {
+          "value": 1484.8,
+          "basis": "assumed"
+        },
+        "noise_figure_db": {
+          "value": 3.0,
+          "basis": "assumed"
+        },
+        "electronic_scan": true,
+        "angle_floor_beamwidths": {
+          "value": 0.05,
+          "basis": "default"
+        },
+        "class_calibration_db": {
+          "value": 8.9,
+          "basis": "derived"
+        }
+      },
+      "theoretical_cross_check": {
+        "method": "Stimson/Skolnik thermal monopulse sigma_theta = theta_3dB / (k_m * sqrt(2 * SNR)) at SNR=13 dB, k_m=1.6",
+        "estimated_beamwidth_3db_deg": 2.876,
+        "thermal_monopulse_sigma_deg_at_13db": 0.2845,
+        "authored_angle_floor_deg": 0.1438,
+        "floor_ratio_to_thermal_13db": 0.505
+      },
+      "public_provenance_boundary": "Open defense references (NRIET) document X-band AESA (KLJ-5) for J-20A; hardware aperture, power, and accuracy measurements are classified."
+    }
+  ]
+}

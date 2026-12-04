@@ -160,6 +160,9 @@ set_tests_properties(testing_scope_checker PROPERTIES LABELS testing TIMEOUT 120
 add_test(NAME evidence_helpers_checker
     COMMAND "${_fsim_checks_python}" -B "${CMAKE_SOURCE_DIR}/tools/validation/evidence/test_evidence_helpers.py")
 set_tests_properties(evidence_helpers_checker PROPERTIES LABELS "testing;architecture" TIMEOUT 60)
+add_test(NAME radar_calibration_ledger
+    COMMAND "${_fsim_checks_python}" -B "${CMAKE_SOURCE_DIR}/tools/validation/radar/test_radar_calibration_ledger.py")
+set_tests_properties(radar_calibration_ledger PROPERTIES LABELS "sim-m01;resources;testing" TIMEOUT 60)
 add_test(NAME project_bootstrap_checker
     COMMAND "${_fsim_checks_python}" -B "${CMAKE_SOURCE_DIR}/tools/tests/test_project_bootstrap.py")
 set_tests_properties(project_bootstrap_checker PROPERTIES LABELS bootstrap TIMEOUT 120)

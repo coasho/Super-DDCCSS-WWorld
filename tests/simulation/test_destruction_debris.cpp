@@ -2322,3 +2322,68 @@ TEST_CASE("B-36 decoy gust and turbulence coupling perturbs chaff drift determin
                                   (gusty1[2] - calm1[2]) * (gusty1[2] - calm1[2]));
     CHECK(sepM > 0.5);
 }
+
+
+TEST_CASE("B-55 empirical crash-envelope validation across impact angles and Soil/Rock/Water surfaces",
+          "[vis-m11][b55][crash-envelope]") {
+    constexpr double kPi = 3.14159265358979323846;
+    const double massKg = 12000.0; // tactical fighter class (~F-16C combat weight)
+    const double fuelKg = 2200.0;
+
+    auto evalImpact = [&](double speedMs, double angleDeg, dmg::SurfaceKind surface) {
+        const double rad = angleDeg * kPi / 180.0;
+        dmg::GroundStrike in;
+        in.normal = {0.0, 0.0, 1.0};
+        in.velocity = {speedMs * std::cos(rad), 0.0, -speedMs * std::sin(rad)};
+        in.massKg = massKg;
+        in.fuelKg = fuelKg;
+        in.surface = surface;
+        return dmg::groundStrike(in);
+    };
+
+    // 1. Shallow approach speed (75 m/s) across 5..70 deg on Soil:
+    //    - 5 deg (v_n = 6.5 m/s < MIL-STD-1290A 12.8 m/s): crushworthy tank envelope -> minimal/zero fireball.
+    //    - Steep 50-70 deg (v_n > 57 m/s): full fuel tank rupture + high-energy fireball/pool fire.
+    const auto shallow5 = evalImpact(75.0, 5.0, dmg::SurfaceKind::Soil);
+    const auto shallow10 = evalImpact(75.0, 10.0, dmg::SurfaceKind::Soil);
+    const auto mid35 = evalImpact(75.0, 35.0, dmg::SurfaceKind::Soil);
+    const auto steep70 = evalImpact(75.0, 70.0, dmg::SurfaceKind::Soil);
+
+    CHECK(shallow5.fireballKg == 0.0);
+    CHECK(shallow5.spiltShare < 0.25);
+    CHECK(shallow5.decelMs2 < shallow10.decelMs2);
+    CHECK(shallow10.decelMs2 < mid35.decelMs2);
+    CHECK(mid35.decelMs2 < steep70.decelMs2);
+    CHECK(std::abs(steep70.spiltShare - 1.0) < 1e-6);
+    CHECK(steep70.fireballKg > 0.0);
+    CHECK(dmg::classifyImpactRegime(shallow5, massKg) < dmg::classifyImpactRegime(steep70, massKg));
+
+    // 2. Tactical high-speed (180 m/s) envelope across Soil, Rock, and Water at 35 deg dive:
+    //    - Rock (lowest give 0.05 m, highest friction 0.75) yields highest peak deceleration and steepest braking.
+    //    - Water (highest give 1.6 m, hydrodynamic ditching NACA TN-2929) yields lower peak decel, positive splash
+    //      plume mass, and strongly quenched fuel-fire output vs dry land (FAA/NTSB post-crash fire statistics).
+    const auto soil35 = evalImpact(180.0, 35.0, dmg::SurfaceKind::Soil);
+    const auto rock35 = evalImpact(180.0, 35.0, dmg::SurfaceKind::Rock);
+    const auto water35 = evalImpact(180.0, 35.0, dmg::SurfaceKind::Water);
+
+    CHECK(rock35.decelMs2 > soil35.decelMs2);
+    CHECK(soil35.decelMs2 > water35.decelMs2);
+    CHECK(rock35.slideDecelMs2 > soil35.slideDecelMs2);
+    CHECK(soil35.slideDecelMs2 > water35.slideDecelMs2);
+    CHECK(water35.splashKg > soil35.splashKg);
+    CHECK(water35.poolKg < soil35.poolKg);
+    CHECK(water35.poolKgS < soil35.poolKgS);
+    CHECK(dmg::classifyImpactRegime(rock35, massKg) >= dmg::ImpactRegime::HighEnergyBreakup);
+
+    // 3. Monotonic post-crash fire severity across impact angles 10..70 deg at 140 m/s on dry soil:
+    double prevSeverity = -1.0;
+    double prevFireball = -1.0;
+    for (double deg : {10.0, 20.0, 35.0, 50.0, 70.0}) {
+        const auto out = evalImpact(140.0, deg, dmg::SurfaceKind::Soil);
+        CHECK(out.severityMs >= prevSeverity);
+        CHECK(out.fireballKg >= prevFireball);
+        prevSeverity = out.severityMs;
+        prevFireball = out.fireballKg;
+    }
+    CHECK(prevFireball > 100.0);
+}

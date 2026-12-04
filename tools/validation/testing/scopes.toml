@@ -72,6 +72,12 @@ tests = ["^evidence_helpers_checker$"]
 build = false
 
 [[scope]]
+name = "radar calibration ledger"
+paths = ["tools/validation/radar/**", "docs/data/radar-calibration-ledger.json"]
+tests = ["^radar_calibration_ledger$"]
+build = false
+
+[[scope]]
 name = "project-contained bootstrap"
 paths = ["setup.ps1", "build.ps1", "run.ps1", "stop.ps1", "tools/bootstrap/**", "tools/tests/**",
          "cmake/ArchitectureChecks.cmake"]

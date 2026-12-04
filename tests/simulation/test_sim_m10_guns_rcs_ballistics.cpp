@@ -705,3 +705,163 @@ TEST_CASE("Phase 3 Gun Ballistics: BRL/McCoy G7 Mach drag curve, per-round self-
     CHECK(driftM > 25.0);
     CHECK(driftM < 90.0);
 }
+
+
+TEST_CASE("SIM-M10 (B-50): Mk 82 multi-profile level, dive, headwind and tailwind ballistic matrix", "[sim-m10][ms][b50][matrix]") {
+    struct ReleaseProfile {
+        const char* label;
+        double altitudeM;
+        double airspeedMs;
+        double pitchDeg;   // negative = dive
+        double windEastMs; // positive = tailwind (blowing eastward), negative = headwind
+    };
+    const std::vector<ReleaseProfile> profiles = {
+        {"Level 1500m 220m/s calm", 1500.0, 220.0, 0.0, 0.0},
+        {"Level 3000m 250m/s calm", 3000.0, 250.0, 0.0, 0.0},
+        {"Level 4500m 240m/s calm", 4500.0, 240.0, 0.0, 0.0},
+        {"Dive30 3000m 230m/s calm", 3000.0, 230.0, -30.0, 0.0},
+        {"Dive45 3500m 220m/s calm", 3500.0, 220.0, -45.0, 0.0},
+        {"Level 3000m 250m/s headwind -20", 3000.0, 250.0, 0.0, -20.0},
+        {"Level 3000m 250m/s tailwind +20", 3000.0, 250.0, 0.0, +20.0},
+    };
+
+    std::vector<std::string> errs;
+    const auto mk82Card = ms::readStoreCard(std::filesystem::path(FSIM_TEST_STORE_DIR) / "mk82.json", errs);
+    REQUIRE(mk82Card != nullptr);
+    const double massKg = mk82Card->value("mass_kg", 226.8);
+    const double dragAreaM2 = mk82Card->value("drag_area_m2", 0.00952846);
+
+    struct RowOut {
+        double h0 = 0.0;
+        double tofSim = 0.0, tofRk4 = 0.0, tofErrPct = 0.0;
+        double rngSim = 0.0, rngRk4 = 0.0, rngErrPct = 0.0;
+        double vSim = 0.0, vRk4 = 0.0, vErrPct = 0.0;
+        double impactAngleDeg = 0.0;
+    };
+    std::vector<RowOut> rows;
+
+    for (std::size_t idx = 0; idx < profiles.size(); ++idx) {
+        const auto& p = profiles[idx];
+        session::World world(baseOptions(500 + idx));
+        if (std::abs(p.windEastMs) > 0.0) {
+            sim::EnvironmentState env = world.environment();
+            // Meteorological direction FROM: 270 deg blows eastward (+E tailwind), 90 deg blows westward (-E headwind).
+            env.windDirectionDeg = p.windEastMs > 0.0 ? 270.0 : 90.0;
+            env.windSpeedMs = std::abs(p.windEastMs);
+            world.setEnvironment(env);
+        }
+
+        session::VehicleSpec f16;
+        f16.name = "bomber-m";
+        f16.type = "jsbsim:f16c";
+        f16.initial.latitudeDeg = 35.0;
+        f16.initial.longitudeDeg = -117.0;
+        f16.initial.altitudeMslM = p.altitudeM;
+        f16.initial.headingDeg = 90.0; // east
+        f16.initial.pitchDeg = p.pitchDeg;
+        f16.initial.airspeedTrueMs = p.airspeedMs;
+        const std::uint32_t bomber = world.createVehicle(f16);
+        REQUIRE(bomber != 0);
+        REQUIRE(world.loadLoadout(bomber, "mk82 x4") == ms::Reason::None);
+
+        const std::uint16_t stationsIdx = findPayloadByName(world, bomber, "stations");
+        powerPayloadToOperate(world, bomber, stationsIdx);
+
+        // Short settle (0.20 s) so dive profiles preserve their initial dive angle cleanly at release.
+        world.step(10);
+
+        ms::StrikeCommand strike;
+        strike.payload = stationsIdx;
+        strike.store = "mk82";
+        strike.quantity = 1;
+        const auto res = world.submit(bomber, strike);
+        REQUIRE(res.accepted());
+
+        std::uint32_t bombId = 0;
+        double releaseTimeS = 0.0;
+        sim::VehicleState relState{};
+        bool consentGiven = false;
+        for (int i = 0; i < 400 && bombId == 0; ++i) {
+            world.step(1);
+            if (!consentGiven) {
+                if (const auto st = world.strikeStatus(res.activity); st && st->phase == ms::StrikePhase::AwaitingConsent) {
+                    REQUIRE(world.strikeConsent(res.activity, true) == ms::Reason::None);
+                    consentGiven = true;
+                }
+            }
+            for (const std::uint32_t id : world.vehicleIds()) {
+                if (const auto* info = world.info(id); info && info->role == ms::Role::Weapon) {
+                    bombId = id;
+                    releaseTimeS = world.simTime();
+                    relState = *world.vehicleState(id);
+                    break;
+                }
+            }
+        }
+        REQUIRE(bombId != 0);
+
+        sim::VehicleState lastBombState = relState;
+        bool impacted = false;
+        double impactTimeS = 0.0;
+        for (int i = 0; i < 5000; ++i) {
+            world.step(1);
+            if (const auto* st = world.vehicleState(bombId)) {
+                lastBombState = *st;
+            } else {
+                for (const auto& rec : world.weapons()) {
+                    if (rec.id == bombId) {
+                        impacted = (rec.end == ms::WeaponEnd::Impact || rec.end == ms::WeaponEnd::Detonated);
+                        impactTimeS = rec.endTimeS;
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        REQUIRE(impacted);
+
+        double northM = 0.0, eastM = 0.0;
+        geo::localNorthEastM(relState.latitudeRad, relState.longitudeRad,
+                             lastBombState.latitudeRad, lastBombState.longitudeRad,
+                             northM, eastM);
+        const double vHoriz = std::hypot(lastBombState.velocityNedMs[0], lastBombState.velocityNedMs[1]);
+        const double vDown = lastBombState.velocityNedMs[2];
+        const double vImp = std::hypot(vHoriz, vDown);
+        const double impactAngleDeg = std::atan2(vDown, std::max(vHoriz, 1e-3)) * 180.0 / 3.14159265358979323846;
+
+        const BallisticResult rk4 = integratePointMassRk4(
+            relState.altitudeMslM,
+            relState.velocityNedMs[0], relState.velocityNedMs[1], relState.velocityNedMs[2],
+            massKg, dragAreaM2, 0.0, p.windEastMs);
+
+        const double tofSim = impactTimeS - releaseTimeS;
+        const double tofErr = 100.0 * std::abs(tofSim - rk4.timeS) / std::max(rk4.timeS, 1e-6);
+        const double rngErr = 100.0 * std::abs(eastM - rk4.rangeEastM) / std::max(rk4.rangeEastM, 1.0);
+        const double vErr = 100.0 * std::abs(vImp - rk4.impactSpeedMs) / std::max(rk4.impactSpeedMs, 1.0);
+
+        std::cout << "[B-50 Matrix] " << p.label
+                  << " | h0=" << relState.altitudeMslM
+                  << " m | TOF=" << tofSim << "s (RK4=" << rk4.timeS << "s, err=" << tofErr << "%)"
+                  << " | RangeE=" << eastM << "m (RK4=" << rk4.rangeEastM << "m, err=" << rngErr << "%)"
+                  << " | Vimp=" << vImp << "m/s (RK4=" << rk4.impactSpeedMs << "m/s, err=" << vErr << "%)"
+                  << " | ImpAng=" << impactAngleDeg << "deg\n";
+
+        CAPTURE(p.label);
+        CHECK(tofErr < 7.0);
+        CHECK(rngErr < 12.0);
+        CHECK(vErr < 12.0);
+        CHECK(impactAngleDeg > 25.0);
+        CHECK(impactAngleDeg < 89.0);
+        rows.push_back({relState.altitudeMslM, tofSim, rk4.timeS, tofErr, eastM, rk4.rangeEastM, rngErr, vImp, rk4.impactSpeedMs, vErr, impactAngleDeg});
+    }
+
+    // Physical monotonicity across altitude, dive angle, and headwind/tailwind:
+    CHECK(rows[0].tofSim < rows[1].tofSim); // 1500m < 3000m TOF
+    CHECK(rows[1].tofSim < rows[2].tofSim); // 3000m < 4500m TOF
+    CHECK(rows[0].rngSim < rows[1].rngSim); // 1500m < 3000m range
+    CHECK(rows[1].rngSim < rows[2].rngSim); // 3000m < 4500m range
+    CHECK(rows[3].tofSim < rows[1].tofSim); // 30 deg dive reaches ground faster than 3000m level
+    CHECK(rows[4].impactAngleDeg > rows[1].impactAngleDeg); // 45 deg dive impacts steeper than level
+    CHECK(rows[5].rngSim < rows[1].rngSim); // headwind shortens range vs calm
+    CHECK(rows[6].rngSim > rows[1].rngSim); // tailwind extends range vs calm
+}

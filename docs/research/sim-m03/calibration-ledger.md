@@ -441,3 +441,7 @@ Geometry/propulsion: [`super530d.toml`](../../../aircraft/super530d/super530d.to
 - warhead: `equipment.super-530d.warhead` -> `native.warhead.zoned_case.v1`; parameter SHA-256 `681f440b146a1e430c164b425b0e946a686f046c4fcc80a8f7a877a6cadb4290`.
 
 Source/uncertainty lineage: `wp-super530`, `wt-datamine`. The JSON ledger retains the full referenced source records and bulk parameter uncertainties; unassigned source IDs remain explicitly unresolved.
+
+## 2026-12-03 Public Primary-Source Audit Addendum (`B-36`)
+
+See [public-calibration-audit-2026-12-03.md](public-calibration-audit-2026-12-03.md) for the live 2026-12-03 24-card SHA-256 sync (including the R-27 family `turning_cpa.v1` proximity fuze update in `d5ddf9ca` that closed 24/24 `aam_full_chain.*` engineering tests) and primary-source boundary audit (`DREV-TM-1999-050` AIM-7M, NAVAIR/Mk 36, USAF/USN/MBDA/Saab/Rosoboronexport bulk identity anchors). Calibration count remains **0 calibrated / 24 uncalibrated** until external OEM held-out test datasets are supplied.
