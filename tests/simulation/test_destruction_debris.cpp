@@ -2131,3 +2131,194 @@ TEST_CASE("VIS-M11 DebrisField stepping meets wall-clock performance budget", "[
     const double totalMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
     CHECK(totalMs < 5000.0);
 }
+
+TEST_CASE("HC-55 detached-body secondary damage applies blast impulse, THOR fragment hits, fuel ignition, and conservation-preserving shatter",
+          "[vis-m11][debris][hc55]") {
+    auto spawnDetachedWing = [](session::DebrisField& field, Rng& rng, double fuelKg) {
+        session::SectionBreakupSpawn sp;
+        sp.ownerVehicleId = 42;
+        sp.partTag = ipc::DebrisPartTagV1::SectionLeftWing;
+        sp.rootPositionEcef[0] = 6374000.0;
+        sp.sectionPositionEcef[0] = 6374000.0;
+        sp.sectionPositionEcef[1] = 2.0;
+        sp.sectionVelocityEcef[1] = 200.0;
+        sp.sectionMassKg = 450.0;
+        sp.fuelKg = fuelKg;
+        sp.spanM = 4.0;
+        sp.sizeScale = 1.0;
+        sp.isWing = true;
+        sp.burning = false;
+        sp.spawnPrimaryChunk = true;
+        field.spawnSectionBreakup(sp, rng);
+    };
+
+    // 1. Direct contract test: blast + fragments -> impulse, THOR hits, fuel ignition, secondary shatter, exact mass & momentum conservation.
+    {
+        session::DebrisField fieldA, fieldB;
+        Rng rngA(9001), rngB(9001);
+        spawnDetachedWing(fieldA, rngA, 180.0);
+        spawnDetachedWing(fieldB, rngB, 180.0);
+
+        const double massBefore = fieldA.totalMassKg(42);
+        const dmg::V3 momBefore = fieldA.totalMomentumEcef(42);
+        REQUIRE(massBefore > 400.0);
+
+        // Locate primary WingFragment chunk to detonate 2.5 m off its side.
+        double targetPos[3] = {};
+        bool foundWing = false;
+        for (const auto& b : fieldA.slots()) {
+            if (b.alive && b.archetype == ipc::DebrisArchetypeV1::WingFragment) {
+                for (int k = 0; k < 3; ++k) targetPos[k] = b.positionEcef[k];
+                foundWing = true;
+                break;
+            }
+        }
+        REQUIRE(foundWing);
+
+        session::DebrisSecondaryDetonationInput sec;
+        sec.positionEcef[0] = targetPos[0];
+        sec.positionEcef[1] = targetPos[1] - 2.5;
+        sec.positionEcef[2] = targetPos[2];
+        sec.tntKg = 10.0;
+        sec.explosiveKg = 8.0;
+        sec.fragmentCount = 1400;
+        sec.fragmentMassKg = 0.008;
+        sec.fragmentSpeedMs = 1900.0;
+        sec.ambientPa = 70121.0;
+        sec.ambientK = 268.65;
+
+        const auto resA = fieldA.applySecondaryDetonation(sec, rngA);
+        const auto resB = fieldB.applySecondaryDetonation(sec, rngB);
+
+        // Determinism: identical seed + identical input -> identical secondary damage result & state.
+        CHECK(resA.bodiesAffected == resB.bodiesAffected);
+        CHECK(resA.bodiesIgnited == resB.bodiesIgnited);
+        CHECK(resA.bodiesShattered == resB.bodiesShattered);
+        CHECK(resA.totalFragmentHits == resB.totalFragmentHits);
+        CHECK(resA.totalImpulseNs == resB.totalImpulseNs);
+        CHECK(resA.totalEnergyDepositedJ == resB.totalEnergyDepositedJ);
+
+        CHECK(resA.bodiesAffected >= 1);
+        CHECK(resA.totalFragmentHits >= 5);
+        CHECK(resA.bodiesIgnited >= 1);
+        CHECK(resA.bodiesShattered >= 1);
+        CHECK(resA.totalImpulseNs > 100.0);
+        CHECK(resA.totalEnergyDepositedJ > 5000.0);
+
+        // Exact mass conservation across secondary shatter.
+        const double massAfter = fieldA.totalMassKg(42);
+        CHECK(std::abs(massAfter - massBefore) <= 1e-6 * massBefore);
+
+        // Linear momentum changed strictly by physical blast/fragment impulse (nonzero and finite).
+        const dmg::V3 momAfter = fieldA.totalMomentumEcef(42);
+        const double deltaMom = dmg::length(momAfter - momBefore);
+        CHECK(deltaMom > 50.0);
+        CHECK(deltaMom <= resA.totalImpulseNs * 1.05 + 1.0);
+    }
+
+    // 2. World integration: parent aircraft loses left wing; a second detonation next to the detached wing
+    // affects the detached debris while keeping parent attachedGeometry exclusion intact (no double-damage on parent).
+    {
+        session::World w(lightweightOptions("hc55-world-detached", 9002));
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+        const auto id = wing(w, "f16c", 3000.0, 220.0, 0, 0.55);
+        w.step(10);
+        REQUIRE(w.separateSection(id, "left wing"));
+        w.step(stepsFor(w, 2.5)); // Let detached wing separate >100 m behind the parent aircraft.
+
+        const double parentMassBefore = w.massKg(id);
+        double wingPos[3] = {};
+        double wingVelBefore[3] = {};
+        std::uint32_t wingId = 0;
+        for (const auto& b : w.debrisField().slots()) {
+            if (b.alive && b.archetype == ipc::DebrisArchetypeV1::WingFragment) {
+                wingId = b.id;
+                for (int k = 0; k < 3; ++k) {
+                    wingPos[k] = b.positionEcef[k];
+                    wingVelBefore[k] = b.velocityEcef[k];
+                }
+                break;
+            }
+        }
+        REQUIRE(wingId != 0);
+
+        session::Detonation det;
+        det.store = "aim-120c";
+        det.positionEcef[0] = wingPos[0] + 1.5;
+        det.positionEcef[1] = wingPos[1] + 1.5;
+        det.positionEcef[2] = wingPos[2];
+        det.axisEcef[0] = 1.0;
+        const auto evs = w.detonate(det);
+        CHECK_FALSE(evs.empty());
+
+        // Detached wing either received secondary damage/velocity kick or shattered into conserving shards.
+        bool wingStillAlive = false;
+        double speedDelta = 0.0;
+        std::uint32_t secondaryHits = 0;
+        for (const auto& b : w.debrisField().slots()) {
+            if (b.alive && b.id == wingId) {
+                wingStillAlive = true;
+                speedDelta = vecDist(b.velocityEcef, wingVelBefore);
+                secondaryHits = b.secondaryHits;
+                break;
+            }
+        }
+        CHECK((!wingStillAlive || speedDelta > 0.5 || secondaryHits > 0));
+        // Parent aircraft remains intact and was not double-hit by its already-detached wing.
+        CHECK(std::abs(w.massKg(id) - parentMassBefore) < 5.0);
+    }
+}
+
+TEST_CASE("B-36 decoy gust and turbulence coupling perturbs chaff drift deterministically while calm stays bit-identical",
+          "[vis-m11][b36-ccm][decoy-wind]") {
+    auto runChaff = [](double gustMs, double turb) {
+        session::World w(lightweightOptions("b36-decoy-wind", 4242));
+        auto env = w.environment();
+        env.windSpeedMs = 10.0;
+        env.windDirectionDeg = 90.0;
+        env.windGustMs = gustMs;
+        env.turbulence = turb;
+        w.setEnvironment(env);
+        const auto id = wing(w, "f16c", 3000.0, 220.0, 0, 0.5);
+        const auto* host = w.missionSystems(id);
+        REQUIRE(host != nullptr);
+        std::uint16_t cmPayload = 0;
+        bool foundCm = false;
+        for (const auto& p : host->payloads()) {
+            if (p.family == ms::Family::Countermeasures) {
+                cmPayload = p.index;
+                foundCm = true;
+                break;
+            }
+        }
+        REQUIRE(foundCm);
+        ms::StateCommand cmOn;
+        cmOn.payload = cmPayload;
+        cmOn.state = ms::PayloadState::Operate;
+        REQUIRE(w.submit(id, cmOn).accepted());
+        for (int i = 0; i < 200; ++i) {
+            if (w.missionSystems(id)->payloads()[cmPayload].state == ms::PayloadState::Operate) break;
+            w.step(1);
+        }
+        REQUIRE(w.dispense(id, false) == ms::Reason::None);
+        w.step(stepsFor(w, 1.2));
+        const auto decoys = w.decoys();
+        REQUIRE_FALSE(decoys.empty());
+        return std::array<double, 3>{decoys.front().positionEcef[0], decoys.front().positionEcef[1], decoys.front().positionEcef[2]};
+    };
+    const auto calm1 = runChaff(0.0, 0.0);
+    const auto calm2 = runChaff(0.0, 0.0);
+    const auto gusty1 = runChaff(12.0, 0.7);
+    const auto gusty2 = runChaff(12.0, 0.7);
+
+    // Deterministic bit-identical repeatability.
+    for (std::size_t k = 0; k < 3; ++k) {
+        CHECK(calm1[k] == calm2[k]);
+        CHECK(gusty1[k] == gusty2[k]);
+    }
+    // Gust + turbulence produces measurable 3-D drift separation relative to steady wind.
+    const double sepM = std::sqrt((gusty1[0] - calm1[0]) * (gusty1[0] - calm1[0]) +
+                                  (gusty1[1] - calm1[1]) * (gusty1[1] - calm1[1]) +
+                                  (gusty1[2] - calm1[2]) * (gusty1[2] - calm1[2]));
+    CHECK(sepM > 0.5);
+}

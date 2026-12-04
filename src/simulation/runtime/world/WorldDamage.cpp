@@ -1135,6 +1135,27 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
         capturedVictims.push_back({e,s,{cg[0],cg[1],cg[2]},t});
         if (miss < nearest) nearest = miss, out[burstAt].target = static_cast<std::uint32_t>(slot) + 1;
     }
+    const std::uint32_t preDetonationDebrisId = debrisField_.lastAllocatedId();
+    const auto applyDebrisSecondary = [&]() {
+        if (destructionMode_ != DestructionModeV1::LightweightDebris || preDetonationDebrisId == 0 ||
+            debrisField_.activeCount() == 0) return;
+        double bLat = 0.0, bLon = 0.0, bAltM = 0.0;
+        ms::damage::geodetic(b.at, bLat, bLon, bAltM);
+        const double ambK = std::max(216.65, environment_.temperatureSeaLevelK - 0.0065 * std::max(bAltM, 0.0));
+        const double ambPa = environment_.pressureSeaLevelPa * std::pow(ambK / environment_.temperatureSeaLevelK, 5.25588);
+        DebrisSecondaryDetonationInput sec;
+        sec.positionEcef[0] = b.at.x; sec.positionEcef[1] = b.at.y; sec.positionEcef[2] = b.at.z;
+        sec.tntKg = warhead->tntKg;
+        sec.explosiveKg = warhead->explosiveKg;
+        sec.fragmentCount = warhead->fragments;
+        sec.fragmentMassKg = warhead->fragmentKg;
+        sec.fragmentAreaM2 = warhead->fragmentAreaM2;
+        sec.fragmentSpeedMs = warhead->speedMs;
+        sec.ambientPa = ambPa;
+        sec.ambientK = ambK;
+        sec.maxBodyId = preDetonationDebrisId;
+        debrisField_.applySecondaryDetonation(sec, debrisRng_);
+    };
     const auto emitMunitionCrater = [&]() {
         // B-59 follow-up: surface / near-ground munition detonation spawns a persistent scorched blast crater,
         // ballistic ejecta, and grounded burning embers in DebrisField (or hydrodynamic ocean geyser + foam collar
@@ -1253,6 +1274,7 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
             const double carrierLifetimeS=pending.lifetimeS;
             damageContinuation_->pending.push_back(std::move(pending));
             if (destructionMode_ == DestructionModeV1::LightweightDebris) {
+                applyDebrisSecondary();
                 evaluateUnsectionedDetonationTargets(d, *warhead, b.at, states, weapon, out);
                 emitMunitionCrater();
             }
@@ -1373,6 +1395,7 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
                                     << ", the blast's and the fragments' kick " << e->damage->sections()[k].kick << " of it";
     }
     if (destructionMode_ == DestructionModeV1::LightweightDebris) {
+        applyDebrisSecondary();
         evaluateUnsectionedDetonationTargets(d, *warhead, b.at, states, weapon, out);
         emitMunitionCrater();
     }

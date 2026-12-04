@@ -1089,8 +1089,11 @@ void World::prepareEngagements() {
     // The owned trajectories retain t0 and the final partial live interval even
     // after expiry or removal of the dispensing aircraft.
     const double direction=environment_.windDirectionDeg*ms::geom::kPi/180;
-    const double north=-environment_.windSpeedMs*std::cos(direction);
-    const double east=-environment_.windSpeedMs*std::sin(direction);
+    const double baseNorth=-environment_.windSpeedMs*std::cos(direction);
+    const double baseEast=-environment_.windSpeedMs*std::sin(direction);
+    const double gustAmp=std::isfinite(environment_.windGustMs)&&environment_.windGustMs>0.0?environment_.windGustMs:0.0;
+    const double turbSeverity=std::isfinite(environment_.turbulence)?std::clamp(environment_.turbulence,0.0,1.0):0.0;
+    const bool hasGustOrTurb=(gustAmp>0.0||turbSeverity>0.0);
     for (auto* dispenser : activeDispensers) {
         auto trajectories=dispenser->advance(dt,[&](const auto& d) {
             const auto geo=terminal({d.position.x,d.position.y,d.position.z});
@@ -1098,8 +1101,31 @@ void World::prepareEngagements() {
             const double so=std::sin(geo.longitudeRad),co=std::cos(geo.longitudeRad);
             const double rho=ms::countermeasure::isaAirDensityKgM3(
                 geo.heightM,environment_.temperatureSeaLevelK,environment_.pressureSeaLevelPa);
+            double north=baseNorth, east=baseEast, down=0.0;
+            if (hasGustOrTurb) {
+                // Deterministic spatially-coherent gust + MIL-F-8785C turbulence eddy field
+                // keyed to simulation time, decoy identity, and local spatial phase (exact 0-ULP
+                // no-op when windGustMs == 0 and turbulence == 0).
+                const double idPhase=static_cast<double>(d.id%97u)*0.61803398875;
+                const double spatialPhase=(d.position.x*0.0023+d.position.y*0.0031+d.position.z*0.0019);
+                const double tPhase=simTime_+idPhase;
+                if (gustAmp>0.0) {
+                    const double gustWave=0.5*(1.0+std::sin(0.85*tPhase+0.35*spatialPhase))*
+                                          std::cos(0.42*tPhase-0.25*spatialPhase);
+                    const double gN=-gustAmp*gustWave*std::cos(direction);
+                    const double gE=-gustAmp*gustWave*std::sin(direction);
+                    north+=gN; east+=gE;
+                }
+                if (turbSeverity>0.0) {
+                    // MIL-F-8785C severe turbulence ~7.0 m/s RMS -> multi-harmonic 3-D eddy velocity.
+                    const double rms=7.0*turbSeverity;
+                    north+=rms*(0.60*std::sin(1.73*tPhase+spatialPhase)+0.40*std::cos(3.11*tPhase-0.7*spatialPhase));
+                    east+=rms*(0.60*std::cos(1.91*tPhase-0.8*spatialPhase)+0.40*std::sin(2.87*tPhase+0.9*spatialPhase));
+                    down+=0.55*rms*(0.65*std::sin(2.29*tPhase+0.5*spatialPhase)+0.35*std::cos(3.67*tPhase-1.1*spatialPhase));
+                }
+            }
             return ms::countermeasure::Motion{{-cl*co,-cl*so,-sl},
-                {-north*sl*co-east*so,-north*sl*so+east*co,north*cl},rho};
+                {-north*sl*co-east*so-down*cl*co,-north*sl*so+east*co-down*cl*so,north*cl-down*sl},rho};
         });
         decoyTrajectories_.insert(decoyTrajectories_.end(),trajectories.begin(),trajectories.end());
     }

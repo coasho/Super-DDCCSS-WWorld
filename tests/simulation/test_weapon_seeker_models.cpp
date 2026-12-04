@@ -341,3 +341,71 @@ TEST_CASE("Spatial tracker association is invariant to input ordering including 
     const auto nextA=a.sample(f),nextB=b.sample(f);REQUIRE(nextA.track);REQUIRE(nextB.track);
     CHECK(nextA.track->direction.y==Catch::Approx(nextB.track->direction.y).margin(1e-12));
 }
+
+TEST_CASE("Imaging IR rejects compact high-brightness square flare matching aircraft aspect ratio", "[representative-weapons][b36-ccm]") {
+    ImagingIrSeekerV2 imaging(syntheticSpec(weapon::SeekerModeV1::ImagingInfrared));
+    auto f=sensorFrame(0);
+    auto aircraft=point(0,1.0);
+    aircraft.imageExtent=ImageExtentV2{.04,.04}; // 1:1 nose-on airframe extent
+    f.samples={aircraft};
+    REQUIRE(imaging.sample(f).tracking);
+
+    f=sensorFrame(.1);
+    auto flare=point(0,80.0);
+    flare.imageExtent=ImageExtentV2{.008,.008}; // Same 1:1 aspect ratio, 25x smaller area, intense pyrotechnic radiance
+    aircraft.direction=measured::unit({1,.012,0});
+    f.samples={flare,aircraft};
+    const auto result=imaging.sample(f);
+    REQUIRE(result.tracking);
+    CHECK(result.spatialFeaturesAvailable);
+    REQUIRE(result.attributionIndex);
+    CHECK(*result.attributionIndex==1);
+    CHECK(result.track->direction.y>.011);
+}
+
+TEST_CASE("Active radar Doppler and range-gate CCM rejects decelerating chaff inside angular gate", "[representative-weapons][b36-ccm]") {
+    auto spec=syntheticSpec(weapon::SeekerModeV1::ActiveRadar);
+    spec.seekerModel.decoyResistance=2.4;
+    ActiveRadarSeekerV2 radar(spec,std::nullopt);
+    auto f=sensorFrame(0);
+    auto aircraft=point(0,2.0);
+    aircraft.rangeM=2000.0;
+    aircraft.rangeRateMs=-520.0;
+    f.samples={aircraft};
+    REQUIRE(radar.sample(f).tracking);
+
+    // Chaff cloud blooms right on predicted boresight with stronger RCS but rapidly decelerated Doppler (-250 vs -520 m/s).
+    f=sensorFrame(.1);
+    auto chaff=point(0,8.0);
+    chaff.rangeM=1975.0;
+    chaff.rangeRateMs=-250.0;
+    aircraft.direction=measured::unit({1,.015,0});
+    aircraft.rangeM=1948.0;
+    aircraft.rangeRateMs=-518.0;
+    f.samples={chaff,aircraft};
+    const auto res=radar.sample(f);
+    REQUIRE(res.tracking);
+    REQUIRE(res.attributionIndex);
+    CHECK(*res.attributionIndex==1);
+    CHECK(res.track->direction.y>.014);
+}
+
+TEST_CASE("Non-imaging IR rise-rate surge CCM attenuates flare centroid pull monotonically with decoyResistance", "[representative-weapons][b36-ccm]") {
+    auto lowSpec=syntheticSpec(weapon::SeekerModeV1::Infrared);
+    lowSpec.seekerModel.decoyResistance=1.0;
+    auto midSpec=lowSpec;
+    midSpec.seekerModel.decoyResistance=1.6;
+    auto highSpec=lowSpec;
+    highSpec.seekerModel.decoyResistance=4.0;
+
+    NonImagingIrSeekerV2 low(lowSpec),mid(midSpec),high(highSpec);
+    auto f=sensorFrame(0);f.samples={point(0,1.0)};
+    REQUIRE(low.sample(f).tracking);REQUIRE(mid.sample(f).tracking);REQUIRE(high.sample(f).tracking);
+
+    f=sensorFrame(.1);f.samples={point(0,1.0),point(.02,8.0)};
+    const auto rLow=low.sample(f),rMid=mid.sample(f),rHigh=high.sample(f);
+    REQUIRE(rLow.tracking);REQUIRE(rMid.tracking);REQUIRE(rHigh.tracking);
+    CHECK(rLow.track->direction.y>rMid.track->direction.y);
+    CHECK(rMid.track->direction.y>rHigh.track->direction.y);
+    CHECK(rHigh.track->direction.y>0.0);
+}

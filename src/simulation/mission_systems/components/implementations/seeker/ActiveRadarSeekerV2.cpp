@@ -1,4 +1,7 @@
 #include "ActiveRadarSeekerV2.h"
+#include <algorithm>
+#include <cmath>
+#include <limits>
 namespace fsim::ms::components {
 using namespace measured;
 ActiveRadarSeekerV2::ActiveRadarSeekerV2(weapon::Spec s,std::optional<weapon::Observation> initial)
@@ -40,6 +43,43 @@ SeekerResultV2 ActiveRadarSeekerV2::sample(const SeekerFrameV2& f) {
     const auto range=phase.rangeM,activationRange=phase.activationRangeM;const bool active=phase.active;
     auto candidates=active?eligible(f):std::vector<std::size_t>{};
     auto selected=nearest(f,candidates);
+    if(selected&&track_&&cached_.tracking&&(track_->rangeRateMs||track_->rangeM)) {
+        const auto cue=reference(f);
+        const double dt=std::max(0.0,f.timeS-track_->sampleTimeS);
+        const double ccmScale=std::max(0.5,config().decoyResistance/1.6);
+        const double angGate=std::max(1e-4,std::acos(std::clamp(config().associationCosine,-1.0,1.0)));
+        const double velScale=std::max(15.0,6.0*config().engineering.rangeRateNoiseMs+100.0*dt)/ccmScale;
+        const double rangeScale=std::max(30.0,6.0*config().engineering.rangeNoiseM+80.0*dt)/ccmScale;
+        std::vector<std::size_t> gated;
+        bool hasKinematic=false;
+        for(auto i:candidates) {
+            if(dot(cue,unit(f.samples[i].direction))>=config().associationCosine) {
+                gated.push_back(i);
+                if((track_->rangeRateMs&&f.samples[i].rangeRateMs)||(track_->rangeM&&f.samples[i].rangeM))
+                    hasKinematic=true;
+            }
+        }
+        if(hasKinematic&&gated.size()>1) {
+            double bestCost=std::numeric_limits<double>::infinity();
+            double bestAlign=-2.0;
+            for(auto i:gated) {
+                const auto& s=f.samples[i];
+                const double alignment=dot(cue,unit(s.direction));
+                const double angErr=std::acos(std::clamp(alignment,-1.0,1.0))/angGate;
+                double dopplerErr=0.0,rangeErr=0.0;
+                if(track_->rangeRateMs&&s.rangeRateMs)
+                    dopplerErr=std::abs(*s.rangeRateMs-*track_->rangeRateMs)/velScale;
+                if(track_->rangeM&&s.rangeM) {
+                    const double predR=*track_->rangeM+track_->rangeRateMs.value_or(0.0)*dt;
+                    rangeErr=std::abs(*s.rangeM-predR)/rangeScale;
+                }
+                const double cost=angErr+2.5*dopplerErr+1.5*rangeErr;
+                if(cost<bestCost||(cost==bestCost&&alignment>bestAlign)) {
+                    selected=i;bestCost=cost;bestAlign=alignment;
+                }
+            }
+        }
+    }
     if(prediction&&(!track_||!cached_.tracking)&&active) {
         selected.reset();double best=std::cos(spec_.cueRad);
         const auto cue=unit(subtract(prediction->position,f.position));

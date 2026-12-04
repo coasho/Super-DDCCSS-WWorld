@@ -502,33 +502,69 @@
       "basis": "assumed",
       "note": "Transcribed existing simulator assumption unchanged. Uncertainty is unquantified; zero does not claim measurement accuracy."
     },
-    "component_fuze_model_version": {
-      "value": 0,
-      "unit": "1",
-      "uncertainty": 0,
-      "basis": "assumed",
-      "note": "Transcribed existing simulator assumption unchanged. Uncertainty is unquantified; zero does not claim measurement accuracy."
-    },
-    "component_fuze_algorithm": {
-      "value": 0,
-      "unit": "1",
-      "uncertainty": 0,
-      "basis": "assumed",
-      "note": "Transcribed existing simulator assumption unchanged. Uncertainty is unquantified; zero does not claim measurement accuracy."
-    },
-    "component_fuze_arming_s": {
+    "fuze_model_version": {
       "value": 1,
+      "unit": "1",
+      "uncertainty": 0,
+      "basis": "assumed",
+      "note": "Explicit ideal simulator initiation schema 1, distinct from hardware safe/arm/TDD identity.",
+      "source": "mil-hdbk-1211"
+    },
+    "fuze_proximity_algorithm": {
+      "value": 1,
+      "unit": "1",
+      "uncertainty": 0,
+      "basis": "assumed",
+      "note": "Actual captured turning-point CPA inside the admitted radius, not an approaching endpoint clamped to a decision boundary.",
+      "source": "mil-hdbk-1211"
+    },
+    "fuze_arming_s": {
+      "value": 1,
+      "unit": "s",
+      "uncertainty": 1,
+      "basis": "assumed",
+      "note": "Retained generic one-second arming assumption; no published R-27R fuze timing is asserted.",
+      "source": "mil-hdbk-1211"
+    },
+    "fuze_radius_m": {
+      "value": 13.244997998398398,
+      "unit": "m",
+      "uncertainty": 6,
+      "basis": "assumed",
+      "note": "Retained generic point-reference detection radius from the prior 7+sqrt(warhead_kg) rule, now explicit. It is not a published radar proximity sensitivity or lethality radius.",
+      "source": "mil-hdbk-1211"
+    },
+    "fuze_delay_s": {
+      "value": 0,
       "unit": "s",
       "uncertainty": 0,
       "basis": "assumed",
-      "note": "Transcribed existing simulator assumption unchanged. Uncertainty is unquantified; zero does not claim measurement accuracy."
+      "note": "Selected zero-delay ideal simulator model. Hardware detection-to-burst latency is uncalibrated; no delay was fitted to these scenes.",
+      "source": "mil-hdbk-1211"
     },
-    "component_fuze_radius_m": {
-      "value": 13.244997998398398,
+    "fuze_station_x_m": {
+      "value": 1.7677,
       "unit": "m",
-      "uncertainty": 0,
+      "uncertainty": 0.15,
       "basis": "assumed",
-      "note": "Transcribed existing simulator assumption unchanged. Uncertainty is unquantified; zero does not claim measurement accuracy."
+      "note": "Assumed axisymmetric body sensor station co-located at the authored R-27R continuous-rod warhead station from the nose; no published internal station drawing is asserted.",
+      "source": "mil-hdbk-1211"
+    },
+    "fuze_station_y_m": {
+      "value": 0,
+      "unit": "m",
+      "uncertainty": 0.02,
+      "basis": "assumed",
+      "note": "Axisymmetric ideal sensor reference, structural metres right from authored nose.",
+      "source": "mil-hdbk-1211"
+    },
+    "fuze_station_z_m": {
+      "value": 0,
+      "unit": "m",
+      "uncertainty": 0.02,
+      "basis": "assumed",
+      "note": "Axisymmetric ideal sensor reference, structural metres up from authored nose.",
+      "source": "mil-hdbk-1211"
     },
     "component_control_max_incidence_deg": {
       "value": 22.0,
@@ -1359,6 +1395,15 @@
       "url": "https://www.jhuapl.edu/sites/default/files/2024-09/29-01-Palumbo_Principles_Rev2018.pdf",
       "accessed": "2026-11-02",
       "note": "Homing-loop methods only; no exact equipment constants taken from this source."
+    },
+    "mil-hdbk-1211": {
+      "evidence_kind": "government_publication",
+      "title": "MIL-HDBK-1211(MI), Missile Flight Simulation Part One: Surface-to-Air Missiles, section 2-2.4 / Figures 2-19 and 2-20",
+      "publisher": "U.S. Department of Defense",
+      "url": "https://quicksearch.dla.mil/qsDocDetails.aspx?ident_number=116871",
+      "date": "1995-07-17",
+      "accessed": "2026-10-20",
+      "note": "Generic sensor/initiation/fragment/target methodology, not modern missile equipment data."
     }
   },
   "component_models": {
@@ -1546,20 +1591,25 @@
         "implementation_id": "equipment.r-27r.fuze",
         "configuration_version": 1,
         "parameter_refs": {
-          "model_version": "component_fuze_model_version",
-          "algorithm": "component_fuze_algorithm",
-          "arming_s": "component_fuze_arming_s",
+          "model_version": "fuze_model_version",
+          "algorithm": "fuze_proximity_algorithm",
+          "arming_s": "fuze_arming_s",
           "life_s": "component_guidance_life_s",
-          "radius_m": "component_fuze_radius_m"
+          "radius_m": "fuze_radius_m",
+          "delay_s": "fuze_delay_s",
+          "station_x_m": "fuze_station_x_m",
+          "station_y_m": "fuze_station_y_m",
+          "station_z_m": "fuze_station_z_m",
+          "body_length_m": "length_m",
+          "body_diameter_m": "diameter_m"
         },
         "bindings": {
-          "target_detection_v1": "native.time_armed_geometric_scene.v1",
-          "sensor_reference": "captured_weapon_cg",
+          "sensor_reference": "captured_authored_station_from_nose",
           "target_reference": "captured_target_cg",
           "contact_reference": "captured_authored_nose",
           "contact": "native.authored_point_contact.v1",
           "history": "native.captured_piecewise_linear.v1",
-          "delay": "none"
+          "delay": "native.captured_fixed_delay.v1"
         },
         "basis": "assumed",
         "note": "Existing simulator implementation; no equipment calibration.",
@@ -1652,6 +1702,6 @@
     }
   },
   "simulation_model": {
-    "calibration": "R-27R is uncalibrated. R-27R uses SARH on the 253 kg standard 230 mm body with a single six-second authored motor phase and connected-ring warhead. Its native geometry/inertia differs from the extended ER while the connected topology remains distinct from discrete rod fragments. Retained card anchors: mass 253.0 kg (published; source wp-r27; uncertainty 3.0), length 4.08 m (published; source wp-r27; uncertainty 0.02), diameter 0.23 m (published; source wp-r27; uncertainty 0.002), warhead 39.0 kg (published; source wp-r27; uncertainty 1.0), explosive 15.0 kg (published; source wt-datamine; uncertainty 2.25). Current receiver rf_signal.v1; control fsim.control.load_feedback_cascade; propulsion fsim.propulsion.jsbsim_generated_solid_rocket; fuze native.fuze.swept_path.v1; warhead native.warhead.authored_ring.v4. Source-classified bulk figures do not establish this R receiver/illuminator response, native control coefficients, grain burn law or ring deployment errors. Source classes and uncertainty records remain unchanged; assumed, derived and game-reference values are not promoted to equipment measurements. Per-model theory, parameter deltas and numerical method routes are in docs/research/sim-m03/component-methods/per-model-effects-components.json and per-model-six-components.json; the separate docs/research/sim-m03/calibration-ledger.json identifies the remaining equipment comparisons. Arithmetic or native scenario verification does not establish held-out accuracy. No admitted same-model independent baseline-to-new held-out calibration receipt is claimed; engineering completion continues through its own gates."
+    "calibration": "R-27R is uncalibrated. R-27R uses SARH on the 253 kg standard 230 mm body with a single six-second authored motor phase and connected-ring warhead. Its native geometry/inertia differs from the extended ER while the connected topology remains distinct from discrete rod fragments. Retained card anchors: mass 253.0 kg (published; source wp-r27; uncertainty 3.0), length 4.08 m (published; source wp-r27; uncertainty 0.02), diameter 0.23 m (published; source wp-r27; uncertainty 0.002), warhead 39.0 kg (published; source wp-r27; uncertainty 1.0), explosive 15.0 kg (published; source wt-datamine; uncertainty 2.25). Current receiver rf_signal.v1; control fsim.control.load_feedback_cascade; propulsion fsim.propulsion.jsbsim_generated_solid_rocket; fuze native.fuze.turning_cpa.v1; warhead native.warhead.authored_ring.v4. Source-classified bulk figures do not establish this R receiver/illuminator response, native control coefficients, grain burn law or ring deployment errors. Source classes and uncertainty records remain unchanged; assumed, derived and game-reference values are not promoted to equipment measurements. Per-model theory, parameter deltas and numerical method routes are in docs/research/sim-m03/component-methods/per-model-effects-components.json and per-model-six-components.json; the separate docs/research/sim-m03/calibration-ledger.json identifies the remaining equipment comparisons. Arithmetic or native scenario verification does not establish held-out accuracy. No admitted same-model independent baseline-to-new held-out calibration receipt is claimed; engineering completion continues through its own gates."
   }
 }

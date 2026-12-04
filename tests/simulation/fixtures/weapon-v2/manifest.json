@@ -38,7 +38,7 @@
   "dependencies": {
     "catalogue": {
       "path": "tools/models/hangar/hangar/data/equipment_models.json",
-      "sha256": "f9d019b0bfb31d332f4a732fff8a37dd072a357274bc27493dbffb219a0df7f0"
+      "sha256": "d1a647e4ae37b302d0b9b42f553955ab096666808cf5ad69a33b444194b192fb"
     },
     "normalizer": {
       "path": "tools/models/hangar/hangar/equipment_models.py",

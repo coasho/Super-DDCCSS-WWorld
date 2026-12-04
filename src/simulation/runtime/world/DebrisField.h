@@ -41,10 +41,14 @@ struct DebrisBody {
     double ageS = 0.0;
     double maxAgeS = 35.0;
     double waveWakeTimerS = 0.0;
+    double structuralIntegrity = 1.0;    ///< HC-55 detached-body remaining structural integrity [0, 1]
+    double secondaryDamageEnergyJ = 0.0; ///< HC-55 cumulative secondary blast/fragment energy absorbed (J)
+    std::uint32_t secondaryHits = 0;     ///< HC-55 cumulative secondary warhead fragment strikes
     std::uint32_t joltBodyId = 0xFFFFFFFFu;
     bool burning = false;
     bool grounded = false;
     bool inWater = false;
+    bool shattered = false;              ///< HC-55 true once structural chunk underwent secondary shatter
     bool alive = false;
 };
 
@@ -177,6 +181,31 @@ struct PilotEjectionSpawn {
     double cockpitOffsetBodyM[3] = {2.5, 0.0, -0.5};
 };
 
+/// HC-55 Detached-Body Secondary Damage Contract input:
+/// deterministic secondary blast wave + fragment interception on live solid
+/// structural bodies in DebrisField, without touching attached parent airframes.
+struct DebrisSecondaryDetonationInput {
+    double positionEcef[3] = {};
+    double tntKg = 0.0;
+    double explosiveKg = 0.0;
+    int fragmentCount = 0;
+    double fragmentMassKg = 0.0;
+    double fragmentAreaM2 = 0.0;
+    double fragmentSpeedMs = 0.0;
+    double ambientPa = 101325.0;
+    double ambientK = 288.15;
+    std::uint32_t maxBodyId = 0; ///< If nonzero, only bodies with id <= maxBodyId (pre-existing) are eligible.
+};
+
+struct DebrisSecondaryDetonationResult {
+    std::uint32_t bodiesAffected = 0;
+    std::uint32_t bodiesIgnited = 0;
+    std::uint32_t bodiesShattered = 0;
+    std::uint32_t totalFragmentHits = 0;
+    double totalImpulseNs = 0.0;
+    double totalEnergyDepositedJ = 0.0;
+};
+
 class DebrisField {
 public:
     static constexpr std::size_t kMaxBodies = ipc::kMaxDebrisV1;
@@ -188,6 +217,7 @@ public:
 
     void clear() noexcept;
     std::size_t activeCount() const noexcept { return activeCount_; }
+    std::uint32_t lastAllocatedId() const noexcept { return nextId_ > 1 ? nextId_ - 1 : 0; }
     const std::array<DebrisBody, kMaxBodies>& slots() const noexcept { return bodies_; }
 
     /// Spawn a departing structural assembly + ragged fracture shards at a section break.
@@ -215,6 +245,10 @@ public:
     /// Spawn a 3-body pilot ejection sequence (jettisoned canopy, rocket-boosted ejection seat, and drogue->main
     /// parachute + pilot descending at ~5.5 m/s) for a manned aircraft suffering midair destruction (VIS-M11).
     void spawnPilotEjection(const PilotEjectionSpawn& in, Rng& rng);
+
+    /// Apply secondary warhead blast impulse, THOR fragment interception, fuel ignition, and
+    /// mass/momentum-conserving secondary shatter to live detached rigid-body debris (HC-55).
+    DebrisSecondaryDetonationResult applySecondaryDetonation(const DebrisSecondaryDetonationInput& in, Rng& rng);
 
     /// Register a real JoltPhysics 6-DOF dynamic rigid body for a surviving ground-wreck fuselage resting on terrain.
     /// Returns an opaque handle (0 on failure) queried each step via queryGroundWreck().

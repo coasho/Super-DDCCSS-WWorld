@@ -2289,6 +2289,226 @@ double DebrisField::totalMassKg(std::uint32_t ownerVehicleId) const noexcept {
     return sum;
 }
 
+DebrisSecondaryDetonationResult DebrisField::applySecondaryDetonation(const DebrisSecondaryDetonationInput& in, Rng& rng) {
+    DebrisSecondaryDetonationResult out{};
+    const double tntKg = std::isfinite(in.tntKg) && in.tntKg > 0.0
+                             ? in.tntKg
+                             : (std::isfinite(in.explosiveKg) && in.explosiveKg > 0.0 ? in.explosiveKg : 0.0);
+    const bool hasFrags = in.fragmentCount > 0 && std::isfinite(in.fragmentMassKg) && in.fragmentMassKg > 0.0 &&
+                          std::isfinite(in.fragmentSpeedMs) && in.fragmentSpeedMs > 0.0;
+    if (!(tntKg > 0.0) && !hasFrags) return out;
+    const V3 burstPos = v3(in.positionEcef);
+    if (!std::isfinite(burstPos.x) || !std::isfinite(burstPos.y) || !std::isfinite(burstPos.z)) return out;
+    const double ambientPa = std::isfinite(in.ambientPa) && in.ambientPa > 100.0 ? in.ambientPa : 101325.0;
+    const double ambientK = std::isfinite(in.ambientK) && in.ambientK > 100.0 ? in.ambientK : 288.15;
+    const double airDensity = ambientPa / (287.05 * ambientK);
+    const double fragAreaM2 = (std::isfinite(in.fragmentAreaM2) && in.fragmentAreaM2 > 0.0)
+                                  ? in.fragmentAreaM2
+                                  : (hasFrags ? 0.5 * std::pow(in.fragmentMassKg / 7850.0, 2.0 / 3.0) : 0.0);
+
+    // Freeze live solid structural body indices before any secondary shatter allocates new shards,
+    // guaranteeing each detonation evaluates pre-existing detached bodies once in deterministic order.
+    std::vector<std::size_t> targets;
+    targets.reserve(activeCount_);
+    for (std::size_t i = 0; i < bodies_.size(); ++i) {
+        const auto& b = bodies_[i];
+        if (!b.alive || !isSolidRigidBody(b.archetype)) continue;
+        if (in.maxBodyId != 0 && b.id > in.maxBodyId) continue;
+        targets.push_back(i);
+    }
+
+    struct ShatterSpec {
+        std::uint32_t ownerVehicleId = 0;
+        V3 pos{};
+        V3 vel{};
+        double massKg = 0.0;
+        double fuelKg = 0.0;
+        double burnRateKgS = 0.0;
+        double halfExtentsM[3] = {};
+        double temperatureK = 350.0;
+        double smokeIntensity = 0.0;
+        double maxAgeS = 50.0;
+        double burstKickMs = 12.0;
+        bool burning = false;
+        bool inWater = false;
+    };
+    std::vector<ShatterSpec> toShatter;
+
+    for (const std::size_t idx : targets) {
+        DebrisBody& b = bodies_[idx];
+        if (!b.alive) continue;
+        const V3 pos = v3(b.positionEcef);
+        const V3 delta = pos - burstPos;
+        const double rawDist = length(delta);
+        if (!std::isfinite(rawDist) || rawDist > 250.0) continue;
+        const double distM = std::max(0.5, rawDist);
+        const V3 rad = rawDist > 1e-4 ? delta * (1.0 / rawDist) : V3{0.0, 0.0, 1.0};
+        const double projArea = std::clamp(b.areaM2, 0.05, 120.0);
+
+        double blastReflectedPa = 0.0;
+        double blastImpulseNs = 0.0;
+        if (tntKg > 0.0) {
+            const auto blast = ms::damage::blastAt(tntKg, distM, ambientPa, ambientK);
+            if (std::isfinite(blast.overpressurePa) && blast.overpressurePa > 0.0) {
+                blastReflectedPa = ms::damage::reflected(blast.overpressurePa, ambientPa);
+            }
+            if (std::isfinite(blast.impulsePas) && blast.impulsePas > 0.0) {
+                blastImpulseNs = blast.impulsePas * projArea;
+            }
+        }
+
+        std::uint32_t hits = 0;
+        double fragImpulseNs = 0.0;
+        double fragEnergyJ = 0.0;
+        if (hasFrags) {
+            const double solidFrac = std::clamp(projArea / (4.0 * kPi * distM * distM), 0.0, 0.45);
+            const double expectedHits = static_cast<double>(in.fragmentCount) * solidFrac;
+            if (expectedHits > 0.05) {
+                const double dragDecay = std::exp(-0.5 * airDensity * 1.3 * fragAreaM2 / std::max(in.fragmentMassKg, 1e-6) * distM);
+                const double vImpact = in.fragmentSpeedMs * dragDecay;
+                if (vImpact > 25.0) {
+                    const double draw = rng.uniform();
+                    hits = static_cast<std::uint32_t>(std::floor(expectedHits + draw));
+                    if (hits > 0) {
+                        // Representative 3 mm 2024-T3 airframe skin perforation energy & momentum deposition via Project THOR.
+                        const double vRes = ms::damage::thorResidual(0.003, fragAreaM2, in.fragmentMassKg, vImpact, 0.35);
+                        const double dv = std::max(0.0, vImpact - vRes);
+                        fragImpulseNs = static_cast<double>(hits) * in.fragmentMassKg * dv;
+                        fragEnergyJ = static_cast<double>(hits) * 0.5 * in.fragmentMassKg * (vImpact * vImpact - vRes * vRes);
+                    }
+                }
+            }
+        }
+
+        if (blastReflectedPa < 500.0 && hits == 0) continue;
+
+        const double massKg = std::max(b.massKg, 0.05);
+        const double totalImpulseMag = blastImpulseNs + fragImpulseNs;
+        const V3 deltaV = rad * (totalImpulseMag / massKg);
+        const V3 newVel = v3(b.velocityEcef) + deltaV;
+        store(b.velocityEcef, newVel);
+
+        // Deterministic asymmetric blast/fragment torque impulse about the chunk's centre of mass.
+        const double charLen = std::max({b.halfExtentsM[0], b.halfExtentsM[1], b.halfExtentsM[2], 0.1});
+        const double inertiaProxy = std::max(0.15 * massKg * charLen * charLen, 0.05);
+        const double torqueScale = std::clamp(totalImpulseMag * 0.28 * charLen / inertiaProxy, 0.0, 18.0);
+        const V3 spinAxis = randomUnitSphere(rng);
+        b.omegaBodyRadS[0] = std::clamp(b.omegaBodyRadS[0] + spinAxis.x * torqueScale, -35.0, 35.0);
+        b.omegaBodyRadS[1] = std::clamp(b.omegaBodyRadS[1] + spinAxis.y * torqueScale, -35.0, 35.0);
+        b.omegaBodyRadS[2] = std::clamp(b.omegaBodyRadS[2] + spinAxis.z * torqueScale, -35.0, 35.0);
+
+        if (jolt_ && jolt_->initialized && b.joltBodyId != 0xFFFFFFFFu) {
+            auto& bi = jolt_->physics.GetBodyInterfaceNoLock();
+            const JPH::BodyID bid(b.joltBodyId);
+            if (bi.IsAdded(bid)) {
+                bi.SetLinearVelocity(bid, jolt_->vecToEun(newVel));
+                const V3 omegaEcef = quatRotate(b.quatBodyToEcef, v3(b.omegaBodyRadS));
+                bi.SetAngularVelocity(bid, jolt_->vecToEun(omegaEcef));
+                bi.ActivateBody(bid);
+            }
+        }
+
+        const double blastEnergyJ = 0.5 * blastImpulseNs * blastImpulseNs / massKg;
+        const double depositedJ = fragEnergyJ + blastEnergyJ;
+        b.secondaryDamageEnergyJ += depositedJ;
+        b.secondaryHits += hits;
+
+        ++out.bodiesAffected;
+        out.totalFragmentHits += hits;
+        out.totalImpulseNs += totalImpulseMag;
+        out.totalEnergyDepositedJ += depositedJ;
+
+        // Secondary fuel ignition on surviving fuel-bearing chunks outside water.
+        if (!b.burning && !b.inWater && b.fuelRemainingKg > 0.1 && (blastReflectedPa >= 35000.0 || fragEnergyJ >= 1500.0)) {
+            b.burning = true;
+            b.burnRateKgS = std::max(b.burnRateKgS, 0.85);
+            b.temperatureK = std::max(b.temperatureK, 1650.0);
+            b.smokeIntensity = std::max(b.smokeIntensity, 0.90);
+            ++out.bodiesIgnited;
+        }
+
+        const double damageFrac = blastReflectedPa / 180000.0 + fragEnergyJ / (14000.0 * std::cbrt(std::max(massKg, 1.0)));
+        b.structuralIntegrity = std::max(0.0, b.structuralIntegrity - damageFrac);
+
+        // Major structural chunk secondary shatter (exact mass, momentum, and fuel conservation).
+        if (b.structuralIntegrity <= 0.0 && !b.shattered &&
+            (b.archetype == ipc::DebrisArchetypeV1::AirframeHull || b.archetype == ipc::DebrisArchetypeV1::WingFragment) &&
+            b.massKg >= 15.0) {
+            ShatterSpec spec;
+            spec.ownerVehicleId = b.ownerVehicleId;
+            spec.pos = pos;
+            spec.vel = newVel;
+            spec.massKg = b.massKg;
+            spec.fuelKg = b.fuelRemainingKg;
+            spec.burnRateKgS = b.burnRateKgS;
+            for (int k = 0; k < 3; ++k) spec.halfExtentsM[k] = b.halfExtentsM[k];
+            spec.temperatureK = std::max(b.temperatureK, 680.0);
+            spec.smokeIntensity = b.smokeIntensity;
+            spec.maxAgeS = std::max(12.0, b.maxAgeS - b.ageS);
+            spec.burstKickMs = std::clamp(8.0 + 0.35 * length(deltaV), 8.0, 45.0);
+            spec.burning = b.burning;
+            spec.inWater = b.inWater;
+            b.shattered = true;
+            retire(b);
+            toShatter.push_back(spec);
+            ++out.bodiesShattered;
+        }
+    }
+
+    // Emit mass-, momentum-, and fuel-conserving secondary shards for shattered structural sections.
+    for (const auto& s : toShatter) {
+        constexpr int kShards = 4;
+        std::array<double, kShards> weights{};
+        double weightSum = 0.0;
+        std::array<V3, kShards> dv{};
+        V3 pSum{};
+        for (int i = 0; i < kShards; ++i) {
+            weights[static_cast<std::size_t>(i)] = 0.65 + 0.70 * rng.uniform();
+            weightSum += weights[static_cast<std::size_t>(i)];
+        }
+        std::array<double, kShards> masses{};
+        for (int i = 0; i < kShards; ++i) {
+            const double frac = weights[static_cast<std::size_t>(i)] / weightSum;
+            masses[static_cast<std::size_t>(i)] = s.massKg * frac;
+            dv[static_cast<std::size_t>(i)] = randomUnitSphere(rng) * (s.burstKickMs * (0.5 + 0.8 * rng.uniform()));
+            pSum += dv[static_cast<std::size_t>(i)] * masses[static_cast<std::size_t>(i)];
+        }
+        const V3 dvBias = pSum * (1.0 / std::max(s.massKg, 1e-6));
+        for (int i = 0; i < kShards; ++i) {
+            const double frac = weights[static_cast<std::size_t>(i)] / weightSum;
+            const bool isBurn = s.burning && !s.inWater && (i < 2);
+            auto& child = allocate(isBurn ? ipc::DebrisArchetypeV1::BurningChunk : ipc::DebrisArchetypeV1::PanelShard);
+            child.ownerVehicleId = s.ownerVehicleId;
+            child.partTag = static_cast<ipc::DebrisPartTagV1>(static_cast<std::uint8_t>(ipc::DebrisPartTagV1::VoronoiShard0) + (i % 6));
+            const V3 offsetDir = randomUnitSphere(rng);
+            const double spread = std::clamp(0.45 * std::max({s.halfExtentsM[0], s.halfExtentsM[1], 0.5}), 0.25, 2.5);
+            store(child.positionEcef, s.pos + offsetDir * spread);
+            store(child.velocityEcef, s.vel + dv[static_cast<std::size_t>(i)] - dvBias);
+            randomUnitQuat(rng, child.quatBodyToEcef);
+            child.omegaBodyRadS[0] = (rng.uniform() - 0.5) * 14.0;
+            child.omegaBodyRadS[1] = (rng.uniform() - 0.5) * 14.0;
+            child.omegaBodyRadS[2] = (rng.uniform() - 0.5) * 14.0;
+            child.massKg = masses[static_cast<std::size_t>(i)];
+            child.halfExtentsM[0] = std::max(0.06, s.halfExtentsM[0] * 0.48);
+            child.halfExtentsM[1] = std::max(0.05, s.halfExtentsM[1] * 0.48);
+            child.halfExtentsM[2] = std::max(0.02, s.halfExtentsM[2] * 0.55);
+            child.areaM2 = 2.4 * child.halfExtentsM[0] * child.halfExtentsM[1];
+            child.fuelRemainingKg = s.fuelKg * frac;
+            child.burning = isBurn;
+            child.burnRateKgS = isBurn ? std::max(0.25, s.burnRateKgS * frac) : 0.0;
+            child.temperatureK = isBurn ? 1650.0 : s.temperatureK;
+            child.smokeIntensity = isBurn ? 0.88 : (s.smokeIntensity * 0.4);
+            child.inWater = s.inWater;
+            child.maxAgeS = s.maxAgeS;
+            child.structuralIntegrity = 0.5;
+            child.shattered = true;
+            if (jolt_ && jolt_->initialized) registerJoltBody(child);
+        }
+    }
+
+    return out;
+}
+
 ms::damage::V3 DebrisField::totalMomentumEcef(std::uint32_t ownerVehicleId) const noexcept {
     V3 sum{};
     for (const auto& b : bodies_) {
