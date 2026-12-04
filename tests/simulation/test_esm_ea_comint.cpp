@@ -949,6 +949,24 @@ TEST_CASE("Track 2A: multi-turret DIRCM simultaneous threat tracking and C ABI D
     CHECK(reportValue(rep, "active_turrets") == 2.0);
     CHECK(reportValue(rep, "turrets") == 2.0);
 
+    // 1b. Single-turret DIRCM must still switch immediately when a closer threat overtakes the tracked threat.
+    {
+        auto singleTurret = makeModel(*dircm, 1);
+        REQUIRE(singleTurret != nullptr);
+        for (int i = 0; i <= 40; ++i) singleTurret->step(i * 0.05, own, scene, rng);
+        DircmBeam b0{};
+        REQUIRE(singleTurret->dircmBeam(b0));
+        CHECK(b0.target == 501u); // m1 is closer initially (2900 m vs 3200 m)
+
+        // Move m2 closer than m1 (1600 m vs 2900 m): single turret must switch to nearest threat 502.
+        scene.m2.positionEcef[0] = own.positionEcef[0] + 1600.0;
+        scene.m2.positionEcef[1] = -200.0;
+        for (int i = 41; i <= 85; ++i) singleTurret->step(i * 0.05, own, scene, rng);
+        DircmBeam b1{};
+        REQUIRE(singleTurret->dircmBeam(b1));
+        CHECK(b1.target == 502u);
+    }
+
     // 2. C ABI fsim_vehicle_ea_deception (World + permission-scoped Agent) and wire flag contract
     CHECK(std::string(fsim_ea_deception_mode_name(FSIM_EA_DECEPTION_NOISE)) == "noise");
     CHECK(std::string(fsim_ea_deception_mode_name(FSIM_EA_DECEPTION_RGPO)) == "rgpo");
@@ -1032,19 +1050,29 @@ TEST_CASE("Track 2A: multi-turret DIRCM simultaneous threat tracking and C ABI D
     CHECK(res.status == FSIM_COMMAND_ACCEPTED);
     REQUIRE(fsim_world_step(cw, 5) == FSIM_OK);
 
-    // Validate additive TacticalJammerLobeWireV1 flag bits pass validTacticalJammerV1
+    // Validate RF DRFM flag on TacticalJammerLobeWireV1 and dedicated optical TacticalDircmBeamWireV1
     fsim::ipc::TacticalJammerLobeWireV1 wire{};
     wire.vehicleId = growerId;
     wire.boresightEcef[0] = 1.0;
-    wire.halfAngleRad = 0.002f;
-    wire.rangeM = 4000.0f;
-    wire.erpDbw = 10.0f;
-    wire.frequencyGhz = 72239.0f;
-    wire.bandwidthMhz = 900.0f;
-    wire.flags = fsim::ipc::kTactJamDircmLaser;
-    CHECK(fsim::ipc::validTacticalJammerV1(wire));
+    wire.halfAngleRad = 0.25f;
+    wire.rangeM = 90000.0f;
+    wire.erpDbw = 45.0f;
+    wire.frequencyGhz = 9.5f;
+    wire.bandwidthMhz = 25.0f;
     wire.flags = fsim::ipc::kTactJamDrfmDeceptive;
     CHECK(fsim::ipc::validTacticalJammerV1(wire));
+
+    fsim::ipc::TacticalDircmBeamWireV1 dircmWire{};
+    dircmWire.vehicleId = growerId;
+    dircmWire.aimDirEcef[0] = 1.0;
+    dircmWire.halfDivergenceRad = 0.002f;
+    dircmWire.rangeM = 4000.0f;
+    dircmWire.powerW = 10.0f;
+    dircmWire.wavelengthUm = 4.15f;
+    dircmWire.passbandNm = 900.0f;
+    CHECK(fsim::ipc::validTacticalDircmBeamV1(dircmWire));
+    dircmWire.flags = 1u;
+    CHECK_FALSE(fsim::ipc::validTacticalDircmBeamV1(dircmWire));
 
     fsim_world_destroy(growerAgent);
     fsim_world_destroy(fighterAgent);

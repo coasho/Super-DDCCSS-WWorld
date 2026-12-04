@@ -40,15 +40,15 @@ The Viewer remains strictly a read-only presentation client: zero RF link-budget
   - **Live Missile Seeker-Head Terminal PiP (`kPanelSeekerPip`):** Compact MFD view consuming native `WeaponDiagnosticsV1` thermal focal-plane / RF range-Doppler gate data with clean native `TacticalRadarVolumeWireV1` seeker-cone fallback.
   - **SAR Spotlight & Weather / Terrain Clearance (`kPanelSarWx`):** 16×8 SAR spotlight backscatter map (showing NESZ and RF jamming noise-floor degradation), 16×8 green/yellow/red/magenta `dBZ` weather fan sweep, and 16-bin AGL terrain-clearance elevation profile.
   - **HSD & SMS / Gun / Live Mass & CG (`kPanelHsdSms`):** Top-down HSD (Link 16 peers, `FusionRecordV1` fused tracks + covariance ellipses, playtime ring, pending C2 `ROLE_QB` consent banner) paired with SMS store/bay inventory, live gun magazine counter, and real-time `B-33` CG shift gauge.
-- **Workspace & Controls:** Accessible via `--workspace avionics` (`WorkspacePreset::Avionics`) or individual toggles in `+ 面板 ▼` (`kPanelAll = 0x7FFu`, persisted in `ViewerPrefs`).
+- **Workspace & Controls:** Accessible via `--workspace avionics` (`WorkspacePreset::Avionics`) or individual toggles in the panel dropdown (`kPanelAll = 0x7FFu`, persisted in `ViewerPrefs`; Viewer UI labels are rendered in Simplified Chinese per project UI policy).
 
 ---
 
 ## 3. Dual-Reality Referee Truth vs. Strict Agent Fog-of-War (`FogOfWarView`)
 
-- Implemented in `src/visualization/ui/FogOfWarView.{h,cpp}`, cycled via `[F]`, top-bar `真值/迷雾/分屏 ▼`, `3-D 图层 ▼`, or `--fog-of-war truth|agent|split`:
+- Implemented in `src/visualization/ui/FogOfWarView.{h,cpp}`, cycled via `[F]`, top-bar Fog-of-War selector, 3-D Layers menu, or `--fog-of-war truth|agent|split`:
   - **`RefereeTruth` (Mode 0):** Standard omniscient referee view (`0.000 ms` overhead).
-  - **`AgentFogOfWar` (Mode 1, strict `truth == 0`):** `computeAgentVisibleSlots()` hides hostile/unperceived truth vehicles across the 3-D scene (`VehicleVisuals` + trails), 3-D HUD callsigns, **and** the bottom-left `载具列表` (`MonitorGui::setAgentVisibleMask`). Renders the Agent-scoped HUD ribbon, pending C2 `ROLE_QB` consent banner, fused-track covariance rings, and bearing-only RWR/EO-IR strobes — guaranteeing zero truth target IDs or unperceived enemies leak into Agent views.
+  - **`AgentFogOfWar` (Mode 1, strict `truth == 0`):** `computeAgentVisibleSlots()` hides hostile/unperceived truth vehicles across the 3-D scene (`VehicleVisuals` + trails), 3-D HUD callsigns, **and** the bottom-left vehicle list (`MonitorGui::setAgentVisibleMask`). Renders the Agent-scoped HUD ribbon, pending C2 `ROLE_QB` consent banner, fused-track covariance rings, and bearing-only RWR/EO-IR strobes — guaranteeing zero truth target IDs or unperceived enemies leak into Agent views.
   - **`SplitComparison` (Mode 2):** Synchronized side-by-side `REFEREE TRUTH | AGENT FOG-OF-WAR (truth=0)` tactical comparison canvas with adaptive range scaling (`>= 10 km`) and vertical label de-overlap, adding zero duplicate cloud or scene raymarch passes.
 
 ---
@@ -67,7 +67,7 @@ The Viewer remains strictly a read-only presentation client: zero RF link-budget
 
 - Implemented in `src/visualization/ui/DebriefTimeline.{h,cpp}`, `ReplaySessionSource.{h,cpp}`, and `MonitorGui::drawReplayBar()`:
   - Scans `.fsrec` and companion `.vfx` / `.tact` / `.m15` / `.debris` sidecars into a chronological `DebriefEvent` index (Detect, Lock, Jam, C2 Consent, Launch, Chaff/Flare, Gun Burst, Proximity Fuze, Component Kill, Catastrophic Breakup).
-  - Plots color-coded event pins directly along the replay scrubber with hover tooltips, click-to-jump-and-focus onto the involved vehicle, and an expandable `事件(N) ▼` chronological event popover.
+  - Plots color-coded event pins directly along the replay scrubber with hover tooltips, click-to-jump-and-focus onto the involved vehicle, and an expandable chronological event popover.
   - Exposes replay-only playback speed selection (`0.05×`, `0.1×`, `0.2×`, `0.5×`, `1.0×`, `2.0×`, `--replay-speed`) clamped via `clampReplaySpeed()`. Live runs unconditionally lock `timeFactor = 1.0` (1× real time).
 
 ---
@@ -87,7 +87,7 @@ All visual runs executed fullscreen at primary display resolution `3840×2160` w
 
 | Verified View | Configuration | Steady 4K FPS | Visual Checks Verified |
 | --- | --- | --- | --- |
-| Avionics MFD + Strict Agent Fog-of-War | `--workspace avionics --fog-of-war agent` | **159–160 FPS** | Full MFD suite (FCR vertical `JAM` strobe + `烧穿 18.5 km`, native `128×64` green-phosphor `AN/APG-68(V)9` R-D in Replay, 360° Polar RWR with `T`/`M` threat glyphs & bearing-only strobes, EO/IR FLIR, HSD/SMS/gun `500/500`/CG gauge); strict `truth == 0` hides enemy slots in 3-D scene, HUD tags, and bottom-left `载具列表` |
+| Avionics MFD + Strict Agent Fog-of-War | `--workspace avionics --fog-of-war agent` | **159–160 FPS** | Full MFD suite (FCR vertical `JAM` strobe + `18.5 km` burn-through readout, native `128×64` green-phosphor `AN/APG-68(V)9` R-D in Replay, 360° Polar RWR with `T`/`M` threat glyphs & bearing-only strobes, EO/IR FLIR, HSD/SMS/gun `500/500`/CG gauge); strict `truth == 0` hides enemy slots in 3-D scene, HUD tags, and bottom-left vehicle list |
 | Dual-Reality Split Comparison | `--workspace avionics --fog-of-war split` | **160 FPS** | Synchronized `REFEREE TRUTH \| AGENT FOG-OF-WAR (truth=0)` side-by-side canvas with adaptive 12 km scaling, de-overlapped labels, and zero duplicate cloud raymarch cost |
 | 3-D RCS Polar Shell (`B-37`) + Airframe X-Ray | `--engineering rcs-delta,xray` | **160 FPS** | Sculpted translucent Loaded-Stores 3-D RCS lobe shell + cyan Clean-airframe reference wireframe cage (`+7.2 dB` delta for `4 ext AIM-120C-7 AMRAAM`) + F-16C internal fuel tanks, engine core, crew, and golden live 3-D CG (`B-33`) |
-| Replay-Only `0.1×` Slow-Mo + Terminal Kill-Cam & Debrief Timeline | `--engineering killcam,xray --replay-speed 0.1` | **160 FPS** | 15-event Tacview debrief bar with color-coded scrubber pins, hover tooltips, click-to-jump-and-focus, native R-D CFAR lock peak, and `red-flanker-1` forensic overlay (`脱靶 1.0m · 50kPa=8.8m/20kPa=15.1m · 破片 1425/1688 · THOR=7`: 7 crimson THOR hit markers + dashed `FragmentFieldV1` rays + destroyed twin AL-31F engines + volumetric Flow fireball) |
+| Replay-Only `0.1×` Slow-Mo + Terminal Kill-Cam & Debrief Timeline | `--engineering killcam,xray --replay-speed 0.1` | **160 FPS** | 15-event Tacview debrief bar with color-coded scrubber pins, hover tooltips, click-to-jump-and-focus, native R-D CFAR lock peak, and `red-flanker-1` forensic overlay (`miss 1.0 m`, `50 kPa = 8.8 m / 20 kPa = 15.1 m`, `1425/1688` fragments, `THOR = 7`: 7 crimson THOR hit markers + dashed `FragmentFieldV1` rays + destroyed twin AL-31F engines + volumetric Flow fireball) |

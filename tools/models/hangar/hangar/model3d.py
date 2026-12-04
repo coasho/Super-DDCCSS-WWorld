@@ -1334,7 +1334,7 @@ def write_glb(aircraft, path, origin, report=None, solid=None):
         top = _breakup(aircraft, B, top, origin, report if report is not None else {})
     from .carriage import station_lines
     return finish(B, top, aircraft.name, path,
-                  surface_lines(aircraft, origin) + engine_lines(aircraft) + exhaust_lines(aircraft, origin) + station_lines(aircraft, origin), anims)
+                  surface_lines(aircraft, origin) + engine_lines(aircraft) + exhaust_lines(aircraft, origin) + propeller_lines(aircraft, origin) + station_lines(aircraft, origin), anims)
 
 
 def _breakup(aircraft, B, top, origin, report):
@@ -1464,13 +1464,29 @@ def finish(B, top, name, path, manifest=(), anims=None):
 EXHAUST = {"turboprop": (1.2, 0.3, 0.12), "turboshaft": (0.8, -0.2, 0.12), "piston": (0.6, 0.35, 0.03)}
 
 
+def _engine_spec_map(aircraft):
+    """Map each Engine instance to its raw TOML dict from aircraft.spec['engine']."""
+    raw = (getattr(aircraft, "spec", None) or {}).get("engine", [])
+    out = {}
+    for idx, e in enumerate(aircraft.engines):
+        spec = getattr(e, "spec", None)
+        if spec is None and idx < len(raw) and isinstance(raw[idx], dict):
+            spec = raw[idx]
+        out[id(e)] = spec or {}
+    return out
+
+
 def exhaust_lines(aircraft, origin):
     """The manifest's lines for the engines without a nozzle on the model (a turboprop's, a turboshaft's, a piston
-    engine's): `exhaust <engine index> <x> <y> <z> <radius>`, where its exhaust leaves it (body axes from the origin,
+    engine's): `exhaust <engine index> <x> <y> <z> <radius> [<exhaust_k>]`, where its exhaust leaves it (body axes from the origin,
     m) and how wide - the design's `[engine.exhaust]`, else EXHAUST's estimate from its place. The viewer lays its
     contrail from there, as from a jet's nozzle (world::Airflow), from what the simulation says it burns."""
+    specs = _engine_spec_map(aircraft)
     lines, seen, i = [], set(), 0
     for e in aircraft.engines:
+        spec = specs.get(id(e), {})
+        given = spec.get("exhaust", {})
+        exhaust_k = given.get("exhaust_k", spec.get("exhaust_k"))
         for _, position, _, _ in e.copies():
             k = _engine_joint(i)
             i += 1
@@ -1478,7 +1494,6 @@ def exhaust_lines(aircraft, origin):
                 continue
             seen.add((k, round(float(position[1]), 3)))
             behind, below, wide = EXHAUST[e.type]
-            given = e.spec.get("exhaust", {}) if hasattr(e, "spec") else {}
             at = np.asarray(position, float) + np.array([behind, 0.0, -below])
             if "position" in given:
                 at = np.asarray(given["position"], float)
@@ -1488,7 +1503,31 @@ def exhaust_lines(aircraft, origin):
             q = at - np.asarray(origin, float)
             if not lines:
                 lines.append("# exhausts of engines without a nozzle on the model, by engine index: <x> <y> <z> <radius> (body axes from the origin, m)")
-            lines.append("exhaust %d %.3f %.3f %.3f %.3f" % (k, -q[0], q[1], -q[2], radius))
+            row = "exhaust %d %.3f %.3f %.3f %.3f" % (k, -q[0], q[1], -q[2], radius)
+            if exhaust_k is not None:
+                row += " %.0f" % float(exhaust_k)
+            lines.append(row)
+    return lines
+
+
+def propeller_lines(aircraft, origin):
+    """The manifest's lines for turboprop propeller disks (B-59):
+    `rotor <engine index> <x> <y> <z> <radius> <nx> <ny> <nz>` (body axes from the origin, m)."""
+    lines, seen, i = [], set(), 0
+    for e in aircraft.engines:
+        for _, _, prop, _ in e.copies():
+            k = _engine_joint(i)
+            i += 1
+            if e.type != "turboprop" or (k, round(float(prop[1]), 3)) in seen:
+                continue
+            seen.add((k, round(float(prop[1]), 3)))
+            radius = 0.5 * float(getattr(e, "prop_diameter", 0.0) or 0.0)
+            if radius <= 0.0:
+                continue
+            q = np.asarray(prop, float) - np.asarray(origin, float)
+            if not lines:
+                lines.append("# propellers: <engine> <x> <y> <z> <radius> <nx> <ny> <nz> (body axes from the origin, m)")
+            lines.append("rotor %d %.3f %.3f %.3f %.3f 1.0000 0.0000 0.0000" % (k, -q[0], q[1], -q[2], radius))
     return lines
 
 
@@ -1497,10 +1536,11 @@ def refresh_engine_lines(aircraft, manifest, origin=None):
     places are not its model's shape: an edit to them re-meshes nothing). True when the file changed."""
     with open(manifest, encoding="utf-8") as f:
         old = f.read()
-    mine = ("engine ", "# jet engines", "exhaust ", "# exhausts of engines")
+    mine = ("engine ", "# jet engines", "exhaust ", "# exhausts of engines", "rotor ", "# propellers")
     jets = [line for line in engine_lines(aircraft) if line.startswith(mine)]
     if origin is not None:
         jets += exhaust_lines(aircraft, origin)
+        jets += propeller_lines(aircraft, origin)
     out, placed = [], False
     for line in old.splitlines():
         if line.startswith(mine):
@@ -1526,6 +1566,7 @@ def engine_lines(aircraft):
     supporting up to 8 engines (B-57) plus optional per-engine turbine exit
     temperature."""
     from .jsbsim import _engine_units
+    specs = _engine_spec_map(aircraft)
     lines, seen = [], set()
     for i, (e, _) in enumerate(_engine_units(aircraft)):
         k = i if i < 8 else _engine_joint(i)
@@ -1538,7 +1579,7 @@ def engine_lines(aircraft):
         # (its ratings, the design's: what its plume is drawn from - a reheat's temperature from the thrust it adds;
         # its specific fuel consumption lb/(lbf h) in SI)
         tsfc = lambda v: float(v or 0.0) * 0.45359237 / (4.4482216152605 * 3600.0) * 1e6  # noqa: E731
-        spec = getattr(e, "spec", None) or {}
+        spec = specs.get(id(e), {})
         exhaust_k = spec.get("exhaust_k")
         row = "engine %d %.3f %d %.2f %.2f %.3f %.3f" % (
             k, float(getattr(e, "bypass_ratio", 0.0) or 0.0), 1 if e.thrust_wet_kn else 0, float(e.thrust_dry_kn or 0.0),

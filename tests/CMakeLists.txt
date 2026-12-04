@@ -1094,30 +1094,35 @@ add_executable(fsim_adapter_compatibility_test compatibility/test_adapter_compat
 target_link_libraries(fsim_adapter_compatibility_test PRIVATE fsim::sdk)
 fsim_set_warnings(fsim_adapter_compatibility_test)
 add_test(NAME adapter_compatibility COMMAND fsim_adapter_compatibility_test)
+set_tests_properties(adapter_compatibility PROPERTIES LABELS "sdk;compatibility" TIMEOUT 180)
 
 # Public World, Scenario and Environment adapter behavior across the SDK boundary.
 add_executable(fsim_world_adapter_compatibility_test compatibility/test_world_adapter_compatibility.cpp)
 target_link_libraries(fsim_world_adapter_compatibility_test PRIVATE fsim::sdk)
 fsim_set_warnings(fsim_world_adapter_compatibility_test)
 add_test(NAME world_adapter_compatibility COMMAND fsim_world_adapter_compatibility_test)
+set_tests_properties(world_adapter_compatibility PROPERTIES LABELS "sdk;compatibility" TIMEOUT 180)
 
 # Public VecEnv and Recording adapter lifetimes and error behavior.
 add_executable(fsim_batch_recording_adapter_compatibility_test compatibility/test_batch_recording_adapter_compatibility.cpp)
 target_link_libraries(fsim_batch_recording_adapter_compatibility_test PRIVATE fsim::sdk)
 fsim_set_warnings(fsim_batch_recording_adapter_compatibility_test)
 add_test(NAME batch_recording_adapter_compatibility COMMAND fsim_batch_recording_adapter_compatibility_test "${FSIM_JSBSIM_DATA_DIR}")
+set_tests_properties(batch_recording_adapter_compatibility PROPERTIES LABELS "sdk;compatibility" TIMEOUT 180)
 
 # The public C ABI, consumed from a plain C translation unit against fsim.dll.
 add_executable(fsim_c_abi_test compatibility/test_c_abi.c)
 target_link_libraries(fsim_c_abi_test PRIVATE fsim::sdk)
 set_target_properties(fsim_c_abi_test PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
 add_test(NAME c_abi COMMAND fsim_c_abi_test "${FSIM_JSBSIM_DATA_DIR}")
+set_tests_properties(c_abi PROPERTIES LABELS "sdk;compatibility" TIMEOUT 300)
 
 # The crash handler writes a minidump (the crasher is expected to die).
 add_executable(fsim_crash_test simulation/test_crash.cpp)
 target_link_libraries(fsim_crash_test PRIVATE fsim::platform)
 fsim_set_warnings(fsim_crash_test)
 add_test(NAME crash_handler COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:fsim_crash_test> -DDIR=${CMAKE_BINARY_DIR}/crash-test -P ${CMAKE_SOURCE_DIR}/tests/simulation/crash_check.cmake)
+set_tests_properties(crash_handler PROPERTIES LABELS "platform;compatibility" TIMEOUT 60)
 
 # The Rust example against the C ABI (when cargo is installed): builds and steps a batch.
 find_program(FSIM_CARGO cargo)
@@ -1210,7 +1215,7 @@ target_include_directories(fsim_demo_steps_test PRIVATE $<TARGET_PROPERTY:flight
 target_link_libraries(fsim_demo_steps_test PRIVATE fsim::contracts fsim::ipc fsim::sim fsim::io fsim::core fsim::platform)
 fsim_set_warnings(fsim_demo_steps_test)
 add_test(NAME demo_publisher_schedules COMMAND fsim_demo_steps_test "${FSIM_JSBSIM_DATA_DIR}")
-set_tests_properties(demo_publisher_schedules PROPERTIES TIMEOUT 300)
+set_tests_properties(demo_publisher_schedules PROPERTIES LABELS "simulation;demo" TIMEOUT 300)
 
 # Offscreen cameras through fsim_vision.dll (needs a Vulkan device).
 if(FSIM_WITH_RENDER)

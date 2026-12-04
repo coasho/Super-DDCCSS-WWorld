@@ -61,12 +61,12 @@
     {
       "path": "jsbsim.py",
       "role": "native_engine_order",
-      "sha256": "b8734ecc6d996128335b4bfd2db564fdeb49749a351a397e9bd057aff6492dac"
+      "sha256": "778cabb2daeae390c5fee467cf4cd15dc375ea81237d106bc69d04fe7307d7ad"
     },
     {
       "path": "__init__.py",
       "role": "normal_model_stage",
-      "sha256": "baefc52e50add096874b695b505ea1afe86f0a1a89142f18e713b5c4602ed218"
+      "sha256": "1a80c33ed181ea3177d1e487a252028d8b8155a79bb80d782f3d2739d2be2033"
     },
     {
       "path": "canonical-design-spec",

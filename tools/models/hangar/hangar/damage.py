@@ -539,6 +539,10 @@ def damage_data(aircraft, model=None, mass_model=None, origin=None):
                 arm = np.asarray(shares[s]["side_cp"], float) - np.asarray(roots[s]["at"], float)
                 entry["strength_nm"][1] = max(entry["strength_nm"][1], abs(float(np.cross(arm, side)[2])))
         sections.append(entry)
+    has_crew = any(c["kind"] == "crew" for c in components)
+    category = (getattr(aircraft, "category", "") or "").strip().lower()
+    raw_ej = aircraft.spec.get("aircraft", {}).get("ejection_seat") if hasattr(aircraft, "spec") else None
+    ejection_seat = bool(raw_ej) if isinstance(raw_ej, bool) else bool(has_crew and category in ("fighter", "attack", "bomber", "reconnaissance"))
     return {
         "aircraft": aircraft.name,
         "frame": "body axes from the model's origin (the empty CG): x forward, y right, z down; m, kg",
@@ -546,6 +550,7 @@ def damage_data(aircraft, model=None, mass_model=None, origin=None):
         "design_mass_kg": design_kg,
         "n_limit": [n_min, n_max],
         "n_ultimate": [1.5 * n_min, 1.5 * n_max],
+        "ejection_seat": ejection_seat,
         "basis": {"limits": limits_basis, "strength": "the design's ultimate load (1.5 x the flight control's n limits) at its design mass, flown "
                               "symmetrically; tails and nose by the same rule (estimate)",
                   "skin_share": SKIN_SHARE,

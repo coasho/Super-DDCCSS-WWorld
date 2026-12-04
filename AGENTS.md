@@ -14,7 +14,7 @@ Do not inspect or modify other worktrees. Scope searches to explicit allowed pro
 
 Work on main. Do not create branches or worktrees. Verify the current branch before changing files and preserve unrelated working-tree changes. Stage only reviewed feature-owned files and inspect the staged diff.
 
-Maintained code, documentation, tests, UI text, metadata and commit messages are English. All communication with Claude, including prompts and handoffs, is English.
+Maintained code, documentation, tests, metadata and commit messages are English. Viewer UI text is Simplified Chinese (zh-CN). All communication with Claude, including prompts and handoffs, is English.
 
 ## Feature ownership
 

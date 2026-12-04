@@ -1357,29 +1357,20 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
     }
     const auto emitMunitionCrater = [&]() {
         // B-59 follow-up: surface / near-ground munition detonation spawns a persistent scorched blast crater,
-        // ballistic ejecta, grounded burning embers, and Flow ground-colliding residual crater fire/smoke
-        // (or hydrodynamic ocean geyser + foam collar over water).
+        // ballistic ejecta, and grounded burning embers in DebrisField (or hydrodynamic ocean geyser + foam collar
+        // over water). Residual crater flames are derived purely in the visualization layer (FlowVolumes) from
+        // grounded burning crater debris cores rather than emitting synthetic EngagementKind::Fire events.
         if (destructionMode_ != DestructionModeV1::LightweightDebris || !(warhead->tntKg >= 0.5)) return;
         double lat = 0.0, lon = 0.0, altM = 0.0;
         ms::damage::geodetic(b.at, lat, lon, altM);
         const double groundH = ground_ ? ground_->heightAboveEllipsoidM(lat, lon) : 0.0;
         const double aglM = altM - groundH;
-        const double blastReachM = std::max(18.0, 9.0 * std::cbrt(warhead->tntKg));
-        if (!std::isfinite(aglM) || aglM > blastReachM) return;
+        const double craterReachM = std::max(5.0, 2.5 * std::cbrt(warhead->tntKg));
+        if (!std::isfinite(aglM) || aglM > craterReachM) return;
         const ms::damage::V3 up{std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)};
         const ms::damage::V3 surfPos = b.at - up * aglM;
         const ms::damage::V3 normal = terrainNormalAt(lat, lon);
-        ms::damage::SurfaceKind surface = ms::damage::SurfaceKind::Soil;
-        if (impactSurfaceOverride_) {
-            surface = *impactSurfaceOverride_;
-        } else if (terrain_ && ground_ && std::isfinite(groundH) && groundH <= 0.25) {
-            surface = ms::damage::SurfaceKind::Water;
-        } else {
-            const double cosSlope = std::clamp(ms::damage::dot(normal, up), 0.0, 1.0);
-            if (cosSlope <= 0.92718385 || (ground_ && groundH >= 1800.0 && cosSlope <= 0.9781476)) {
-                surface = ms::damage::SurfaceKind::Rock;
-            }
-        }
+        const ms::damage::SurfaceKind surface = detectImpactSurfaceAt(lat, lon, &normal);
         MunitionCraterSpawn crater;
         crater.ownerVehicleId = d.weapon;
         crater.positionEcef[0] = surfPos.x; crater.positionEcef[1] = surfPos.y; crater.positionEcef[2] = surfPos.z;
@@ -1390,23 +1381,6 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
         crater.tntKg = warhead->tntKg;
         crater.surface = surface;
         debrisField_.spawnMunitionCrater(crater, debrisRng_);
-
-        if (surface != ms::damage::SurfaceKind::Water) {
-            ipc::EngagementEvent craterFire{};
-            craterFire.kind = static_cast<std::uint8_t>(ipc::EngagementKind::Fire);
-            craterFire.slot = weapon ? static_cast<std::uint32_t>(weapon->slot) : 0u;
-            craterFire.simTime = simTime_;
-            craterFire.positionEcef[0] = surfPos.x;
-            craterFire.positionEcef[1] = surfPos.y;
-            craterFire.positionEcef[2] = surfPos.z;
-            craterFire.normalEcef[0] = normal.x;
-            craterFire.normalEcef[1] = normal.y;
-            craterFire.normalEcef[2] = normal.z;
-            craterFire.amountKg = std::clamp(warhead->tntKg * 1.15, 8.0, 160.0);
-            craterFire.rateKgS = std::clamp(warhead->tntKg * 0.032, 0.45, 2.8);
-            std::snprintf(craterFire.name, sizeof craterFire.name, "crater");
-            out.push_back(craterFire);
-        }
     };
     if(causalRequested&&!sharedScene) {LOG_WARN("session") << "selected warhead provider has no causal scene capability";return {};}
     ms::damage::SceneAssessmentV1 assessment;
@@ -2948,28 +2922,34 @@ ms::damage::V3 World::terrainNormalAt(double latRad, double lonRad) const noexce
     return up;
 }
 
-ms::damage::SurfaceKind World::detectImpactSurface(const sim::VehicleState& state,
-                                                   const ms::damage::V3* normalEcef) const noexcept {
+ms::damage::SurfaceKind World::detectImpactSurfaceAt(double latRad, double lonRad,
+                                                     const ms::damage::V3* normalEcef) const noexcept {
     if (impactSurfaceOverride_) return *impactSurfaceOverride_;
     double groundH = 0.0;
     bool haveGround = false;
     if (ground_) {
-        groundH = ground_->heightAboveEllipsoidM(state.latitudeRad, state.longitudeRad);
+        // Terrain DEM stores WGS-84 ellipsoidal height (not EGM96 MSL); open-ocean tiles sit at <= 0.25 m.
+        groundH = ground_->heightAboveEllipsoidM(latRad, lonRad);
         haveGround = std::isfinite(groundH);
         if (terrain_ && haveGround && groundH <= 0.25) return ms::damage::SurfaceKind::Water;
     }
-    const double sl = std::sin(state.latitudeRad), cl = std::cos(state.latitudeRad);
-    const double so = std::sin(state.longitudeRad), co = std::cos(state.longitudeRad);
+    const double sl = std::sin(latRad), cl = std::cos(latRad);
+    const double so = std::sin(lonRad), co = std::cos(lonRad);
     const ms::damage::V3 up{cl * co, cl * so, sl};
     const ms::damage::V3 n = (normalEcef && ms::damage::length(*normalEcef) > 0.5)
                                  ? ms::damage::normalized(*normalEcef)
-                                 : terrainNormalAt(state.latitudeRad, state.longitudeRad);
+                                 : terrainNormalAt(latRad, lonRad);
     const double cosSlope = std::clamp(ms::damage::dot(n, up), 0.0, 1.0);
-    // Steep mountain faces (>= 22 deg) and alpine ridges (>= 1800 m MSL and >= 12 deg) are exposed rock.
+    // Steep mountain faces (>= 22 deg) and alpine ridges (>= 1800 m ellipsoid and >= 12 deg) are exposed rock.
     if (cosSlope <= 0.92718385 || (haveGround && groundH >= 1800.0 && cosSlope <= 0.9781476)) {
         return ms::damage::SurfaceKind::Rock;
     }
     return ms::damage::SurfaceKind::Soil;
+}
+
+ms::damage::SurfaceKind World::detectImpactSurface(const sim::VehicleState& state,
+                                                   const ms::damage::V3* normalEcef) const noexcept {
+    return detectImpactSurfaceAt(state.latitudeRad, state.longitudeRad, normalEcef);
 }
 
 void World::evaluateUnsectionedDetonationTargets(const Detonation& d, const ms::damage::Warhead& warhead,
@@ -3063,21 +3043,8 @@ void World::evaluateUnsectionedDetonationTargets(const Detonation& d, const ms::
             spawn.availableSectionsMask = 0;
             debrisField_.spawnCatastrophicKill(spawn, debrisRng_);
 
-            // VIS-M11 Pilot Ejection Sequence: manned aircraft suffering midair destruction above 25 m AGL
-            // with surviving crew triggers canopy jettison + rocket seat + inflated main parachute.
-            const bool isUav = (e->info.aircraft == "rq4b" || e->info.aircraft == "skua" ||
-                                e->info.aircraft == "cf2" || e->info.aircraft == "iris");
-            const double aglM = s.altitudeAglM;
-            if (!microDrone && !isUav && !e->crewLost && !e->crewEjected && massKg >= 400.0 &&
-                std::isfinite(aglM) && aglM >= 25.0) {
-                PilotEjectionSpawn ej;
-                ej.ownerVehicleId = e->info.id;
-                std::copy_n(s.positionEcef, 3, ej.positionEcef);
-                ej.velocityEcef[0] = velEcef.x; ej.velocityEcef[1] = velEcef.y; ej.velocityEcef[2] = velEcef.z;
-                std::copy_n(s.rotationBodyToEcef, 9, ej.rotationBodyToEcef);
-                debrisField_.spawnPilotEjection(ej, debrisRng_);
-                e->crewEjected = true;
-            }
+            // Unsectioned aircraft (rotorcraft, multirotors, stock stand-ins) have no authored ejection-seat
+            // metadata in damage.json, so no fighter ejection sequence is fabricated here.
 
             for (int eng = 0; eng < std::max(s.engineCount, 1); ++eng) model.seizeEngine(eng);
             if (!microDrone && !e->crewLost) {
@@ -3445,29 +3412,41 @@ void World::evaluateEntryDestruction(Entry& e, const ms::damage::Impact* impact,
             }
         }
     }
+    // Data-driven pilot ejection eligibility (zero hard-coded aircraft names):
+    // requires an authored "crew" component in damage.json AND ejection-seat fit (explicit damage.json
+    // "ejection_seat" flag when present, or tactical load-factor fallback nLimit[1] >= 6.0 for legacy files).
+    const ms::damage::Airframe::Component* crewComp = nullptr;
+    bool hasEjectionSeat = false;
+    if (e.damage) {
+        const auto& af = e.damage->airframe();
+        for (const auto& comp : af.components) {
+            if (comp.kind == "crew") {
+                crewComp = &comp;
+                break;
+            }
+        }
+        if (crewComp != nullptr) {
+            hasEjectionSeat = af.ejectionSeat.has_value() ? *af.ejectionSeat : (af.nLimit[1] >= 6.0);
+        }
+    }
+    const bool willEject = hasEjectionSeat && e.info.role == ms::Role::Aircraft && !e.crewLost && !e.crewEjected &&
+                           std::isfinite(st.altitudeAglM) && st.altitudeAglM >= 25.0;
+    constexpr double kEjectedSystemMassKg = 45.0 + 95.0 + 92.0; // canopy + rocket seat + pilot/chute
+    if (willEject) {
+        spawn.airframeMassKg = std::max(spawn.airframeMassKg - kEjectedSystemMassKg, 100.0);
+    }
     debrisField_.spawnCatastrophicKill(spawn, debrisRng_);
 
-    // VIS-M11 Pilot Ejection Sequence: manned aircraft suffering catastrophic midair breakup above 25 m AGL
-    // with surviving crew (!e.crewLost) triggers canopy jettison + rocket seat + drogue/main parachute descent.
-    const bool isUav = (e.info.aircraft == "rq4b" || e.info.aircraft == "skua" ||
-                        e.info.aircraft == "cf2" || e.info.aircraft == "iris");
-    if (!isUav && e.info.role == ms::Role::Aircraft && !e.crewLost && !e.crewEjected &&
-        massKg >= 400.0 && std::isfinite(st.altitudeAglM) && st.altitudeAglM >= 25.0) {
+    if (willEject) {
         PilotEjectionSpawn ej;
         ej.ownerVehicleId = e.info.id;
         std::copy_n(st.positionEcef, 3, ej.positionEcef);
         ej.velocityEcef[0] = velEcef.x; ej.velocityEcef[1] = velEcef.y; ej.velocityEcef[2] = velEcef.z;
         std::copy_n(st.rotationBodyToEcef, 9, ej.rotationBodyToEcef);
-        if (e.damage) {
-            for (const auto& comp : e.damage->airframe().components) {
-                if (comp.name.find("crew") != std::string::npos || comp.name.find("pilot") != std::string::npos ||
-                    comp.name.find("cockpit") != std::string::npos) {
-                    ej.cockpitOffsetBodyM[0] = comp.centre.x;
-                    ej.cockpitOffsetBodyM[1] = comp.centre.y;
-                    ej.cockpitOffsetBodyM[2] = comp.centre.z;
-                    break;
-                }
-            }
+        if (crewComp != nullptr) {
+            ej.cockpitOffsetBodyM[0] = crewComp->centre.x;
+            ej.cockpitOffsetBodyM[1] = crewComp->centre.y;
+            ej.cockpitOffsetBodyM[2] = crewComp->centre.z;
         }
         debrisField_.spawnPilotEjection(ej, debrisRng_);
         e.crewEjected = true;

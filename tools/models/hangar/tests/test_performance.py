@@ -123,10 +123,10 @@ class PerformanceTest(unittest.TestCase):
         self.assertTrue(math.isnan(P.ceiling(t, 0)))
 
     def test_the_altitudes_flown(self):
-        # the ceiling's fractions, to 10 m, the lowest a little above the ground...
-        self.assertEqual(P.altitudes(10000.0), [100.0, 2000.0, 4000.0, 6000.0, 7500.0, 8500.0, 9500.0])
+        # the ceiling's fractions, to 10 m, the lowest a little above the ground (reaches past ceiling, B-29)...
+        self.assertEqual(P.altitudes(10000.0), [100.0, 2000.0, 4000.0, 6000.0, 7500.0, 8500.0, 9500.0, 10000.0, 10500.0])
         # ...and the height a top speed is published at among them, unless near a row or outside them
-        self.assertEqual(P.altitudes(10000.0, (9144.0,)), [100.0, 2000.0, 4000.0, 6000.0, 7500.0, 8500.0, 9144.0, 9500.0])
+        self.assertEqual(P.altitudes(10000.0, (9144.0,)), [100.0, 2000.0, 4000.0, 6000.0, 7500.0, 8500.0, 9144.0, 9500.0, 10000.0, 10500.0])
         self.assertEqual(P.altitudes(10000.0, (7600.0, 100.0, 12000.0, float("nan"))), P.altitudes(10000.0))
 
     def test_lookups(self):

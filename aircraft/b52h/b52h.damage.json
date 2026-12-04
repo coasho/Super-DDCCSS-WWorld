@@ -15,6 +15,7 @@
   -1.5,
   3.0
  ],
+ "ejection_seat": true,
  "basis": {
   "limits": "estimate: no published figure (a heavy bomber's, below FAR 25.337's 2.5 transport minimum)",
   "strength": "the design's ultimate load (1.5 x the flight control's n limits) at its design mass, flown symmetrically; tails and nose by the same rule (estimate)",

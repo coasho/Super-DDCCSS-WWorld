@@ -237,19 +237,23 @@ double lateralAcceleration(const Performance& f) noexcept { return 0.8 * known(f
 double braking(const Performance& f) noexcept { return 0.8 * known(f.maxDecelerationMs2, known(f.maxAccelerationMs2, kG * std::tan(0.35))); }
 
 double courseResponse(const Performance& performance) noexcept {
-    const auto& context=ownRotorPlantContextV1;
-    const auto& response=context.snapshot;
-    return context.owner && context.vehicle && response.coursePerformance==&performance &&
-        std::isfinite(response.courseBandwidthRadS) && response.courseBandwidthRadS>0
-        ? response.courseBandwidthRadS : performance.courseBandwidthRadS(0.0);
+    const auto& context = ownRotorPlantContextV1;
+    const auto& response = context.snapshot;
+    return context.owner && context.vehicle && response.coursePerformance == &performance &&
+                   std::isfinite(response.courseBandwidthRadS) && response.courseBandwidthRadS > 0.0
+               ? response.courseBandwidthRadS
+               : performance.courseBandwidthRadS(0.0);
 }
 
 } // namespace
 
 double lateralLimit(const Performance& performance, double radiusM) noexcept {
-    // Live built-in rotor cascade: estimated achieved response, not its PI Kp.
-    // Outside that same-vehicle callback, retain the public planning fallback.
-    const double bandwidth=courseResponse(performance);
+    // Live built-in rotor cascade: cap by achieved cascade response (protecting
+    // degraded cascades), while bounding above by 1.15*nominal so the PI zero's
+    // ~1.64*Kv -3 dB magnitude lift does not over-drive fly-by corner entry speeds
+    // without clipping nominal tight-orbit speeds.
+    const double nominal = performance.courseBandwidthRadS(0.0);
+    const double bandwidth = std::min(courseResponse(performance), 1.15 * nominal);
     return std::min(std::sqrt(lateralAcceleration(performance) * radiusM), radiusM * bandwidth / 3.0);
 }
 
@@ -305,9 +309,14 @@ VelocityCommand follow(const ControlContext& ctx, const sim::VehicleState& s, co
         // turn ends it reverses. An integral on the course error (its zero at
         // a quarter of the bandwidth) takes out the rest.
         const double bandwidth = perf.courseBandwidthRadS(0.0);
-        // The same achieved response and one-third margin as the curvature
-        // limit; the PI Kp below still determines the acceleration inverse.
-        const double lookahead = std::max(3.0 * v / courseResponse(perf), 3.0);
+        // Calm tracking caps lookahead bandwidth at nominal Kv so the PI zero's
+        // ~1.64*Kv -3 dB lift does not cause corner-exit overshoot; in strong wind
+        // (|V_wind|/V_ground), smoothly release toward the achieved cascade response
+        // to reject crosswind disturbance without ever exceeding achieved response.
+        const double achieved = courseResponse(perf);
+        const double windRatio = std::clamp(2.0 * std::hypot(wind.northMs, wind.eastMs) / std::max(v, 1.0), 0.0, 1.0);
+        const double lookaheadBw = std::min(achieved, bandwidth + windRatio * std::max(achieved - bandwidth, 0.0));
+        const double lookahead = std::max(3.0 * v / lookaheadBw, 3.0);
         const double wanted = fix.courseRad - std::atan(e / lookahead); // the track that closes on the path
         const double most = known(perf.maxAccelerationMs2, kG * std::tan(0.35));
         const double band = 0.25 * most / bandwidth, lag = (v * v * curvatureAhead(v / bandwidth) - trims.taken) / bandwidth;

@@ -199,12 +199,20 @@ bool isSolidRigidBody(ipc::DebrisArchetypeV1 a) noexcept {
            a == ipc::DebrisArchetypeV1::PanelShard || a == ipc::DebrisArchetypeV1::BurningChunk;
 }
 
+bool isEjectionArchetype(ipc::DebrisArchetypeV1 a) noexcept {
+    return a == ipc::DebrisArchetypeV1::EjectionCanopy || a == ipc::DebrisArchetypeV1::EjectionSeat ||
+           a == ipc::DebrisArchetypeV1::EjectionParachute;
+}
+
 bool usesJoltRigidBody(const DebrisBody& b) noexcept {
-    return isSolidRigidBody(b.archetype) && b.partTag != ipc::DebrisPartTagV1::EjectionElement;
+    return isSolidRigidBody(b.archetype);
 }
 
 int archetypePriority(ipc::DebrisArchetypeV1 a) noexcept {
     switch (a) {
+    case ipc::DebrisArchetypeV1::EjectionParachute: return 6;
+    case ipc::DebrisArchetypeV1::EjectionSeat: return 6;
+    case ipc::DebrisArchetypeV1::EjectionCanopy: return 5;
     case ipc::DebrisArchetypeV1::AirframeHull: return 5;
     case ipc::DebrisArchetypeV1::WingFragment: return 4;
     case ipc::DebrisArchetypeV1::BurningChunk: return 3;
@@ -1364,11 +1372,11 @@ void DebrisField::spawnPilotEjection(const PilotEjectionSpawn& in, Rng& rng) {
     const V3 ejectUp = (dot(upBody, zenith) > -0.15) ? normalized(upBody * 0.80 + zenith * 0.20)
                                                      : normalized(upBody * 0.35 + zenith * 0.85);
 
-    // 1. Jettisoned cockpit canopy (PanelShard + EjectionElement): blasts up and aft, tumbling clear.
+    // 1. Jettisoned cockpit canopy (EjectionCanopy): blasts up and aft, tumbling clear.
     {
-        auto& can = allocate(ipc::DebrisArchetypeV1::PanelShard);
+        auto& can = allocate(ipc::DebrisArchetypeV1::EjectionCanopy);
         can.ownerVehicleId = in.ownerVehicleId;
-        can.partTag = ipc::DebrisPartTagV1::EjectionElement;
+        can.partTag = ipc::DebrisPartTagV1::Generic;
         store(can.positionEcef, cockpitPos + ejectUp * 0.55);
         store(can.velocityEcef, parentVel + ejectUp * 11.5 - fwdBody * 6.5);
         mat3ToQuat(in.rotationBodyToEcef, can.quatBodyToEcef);
@@ -1385,11 +1393,11 @@ void DebrisField::spawnPilotEjection(const PilotEjectionSpawn& in, Rng& rng) {
         can.maxAgeS = 38.0;
     }
 
-    // 2. Rocket-propelled ejection seat (BurningChunk + EjectionElement): 0.65 s solid-rocket boost + white smoke trail.
+    // 2. Rocket-propelled ejection seat (EjectionSeat): 0.65 s solid-rocket boost + white smoke trail.
     {
-        auto& seat = allocate(ipc::DebrisArchetypeV1::BurningChunk);
+        auto& seat = allocate(ipc::DebrisArchetypeV1::EjectionSeat);
         seat.ownerVehicleId = in.ownerVehicleId;
-        seat.partTag = ipc::DebrisPartTagV1::EjectionElement;
+        seat.partTag = ipc::DebrisPartTagV1::Generic;
         store(seat.positionEcef, cockpitPos + ejectUp * 0.25);
         store(seat.velocityEcef, parentVel + ejectUp * 16.0);
         mat3ToQuat(in.rotationBodyToEcef, seat.quatBodyToEcef);
@@ -1409,11 +1417,11 @@ void DebrisField::spawnPilotEjection(const PilotEjectionSpawn& in, Rng& rng) {
         seat.maxAgeS = 48.0;
     }
 
-    // 3. Pilot + drogue -> full inflated main parachute (AirframeHull + EjectionElement): steady ~5.5 m/s descent.
+    // 3. Pilot + drogue -> full inflated main parachute (EjectionParachute): steady ~5.5 m/s descent.
     {
-        auto& chute = allocate(ipc::DebrisArchetypeV1::AirframeHull);
+        auto& chute = allocate(ipc::DebrisArchetypeV1::EjectionParachute);
         chute.ownerVehicleId = in.ownerVehicleId;
-        chute.partTag = ipc::DebrisPartTagV1::EjectionElement;
+        chute.partTag = ipc::DebrisPartTagV1::Generic;
         store(chute.positionEcef, cockpitPos + ejectUp * 0.45);
         store(chute.velocityEcef, parentVel + ejectUp * 17.0);
         surfaceFrameQuat(fwdBody, zenith, chute.quatBodyToEcef);
@@ -1938,8 +1946,8 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
             const V3 windEcef = north * windNorth + east * windEast;
             const double gh = ground ? ground->heightAboveEllipsoidM(lat, lon) : 0.0;
 
-            if (b.partTag == ipc::DebrisPartTagV1::EjectionElement) {
-                if (b.archetype == ipc::DebrisArchetypeV1::AirframeHull) {
+            if (isEjectionArchetype(b.archetype)) {
+                if (b.archetype == ipc::DebrisArchetypeV1::EjectionParachute) {
                     // Pilot + drogue -> inflated main parachute (~5.5 m/s steady descent + gentle pendulum sway).
                     if (b.grounded) {
                         pos += up * (gh + 1.05 - h);
@@ -1998,7 +2006,7 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
                     store(b.velocityEcef, vel);
                     continue;
                 }
-                if (b.archetype == ipc::DebrisArchetypeV1::BurningChunk) {
+                if (b.archetype == ipc::DebrisArchetypeV1::EjectionSeat) {
                     // Rocket ejection seat: 0.65 s rocket burn + white smoke trail, then ballistic descent to terrain.
                     if (b.grounded) {
                         pos += up * (gh + 0.45 - h);

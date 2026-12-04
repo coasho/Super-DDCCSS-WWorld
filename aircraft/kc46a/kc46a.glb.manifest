@@ -29,8 +29,8 @@ component fuel box nose 11.2500 0.0000 -0.5100 0.5500 1.7530 1.8820 forward body
 component fuel box centre -6.7500 0.0000 -0.5100 0.5500 1.7530 1.8820 aft body
 component crew box nose 19.3000 0.0000 -1.9000 0.3000 0.5000 0.4500 pilots
 component crew box nose 16.3000 0.8000 -1.2000 0.3000 0.2500 0.4500 boom operator
-component control box left-wing 0.3349 -3.0944 0.5549 0.0038 0.0010 0.0010 left wing inboard flap
-component control box right-wing 0.3349 3.0944 0.5549 0.0038 0.0010 0.0010 right wing inboard flap
+component control box left-wing 0.3349 -3.0944 0.5549 0.0438 0.0109 0.0109 left wing inboard flap
+component control box right-wing 0.3349 3.0944 0.5549 0.0438 0.0109 0.0109 right wing inboard flap
 component control box left-wing -2.2831 -10.6557 -0.0197 0.4772 0.1193 0.1193 left wing outboard flap
 component control box right-wing -2.2831 10.6557 -0.0197 0.4772 0.1193 0.1193 right wing outboard flap
 component control box left-wing -1.2327 -8.0679 0.2523 0.4314 0.1078 0.1078 left wing inboard aileron

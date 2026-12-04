@@ -2,20 +2,20 @@
   "boundary_receipt": {
     "authoritative_accessors": {
       "indices": 1,
-      "indices_sha256": "4d689b629ce523a2de16e5bcf213a369cddb7ca993015ec7954df1d36fd67d48",
-      "node": 62,
+      "indices_sha256": "48dec2169d5fddb32e92620d2e1dfadacff00746ee35cd6959318016351ad3af",
+      "node": 71,
       "positions": 0,
-      "positions_sha256": "65d9fd49b3e62f247eafc16dc7392ad6cece0a61146e0b690a53f46aed2ff684",
+      "positions_sha256": "5f0732fbf74690530650634fc23dc31b002f36bb21f2e7007f37cc7294fb024e",
       "status": "Error.NoError",
-      "triangles": 74828,
-      "vertices": 47802
+      "triangles": 74844,
+      "vertices": 48040
     },
     "authority": "original_unsplit_airframe_accessors_v1",
     "boundary": "delivered_original_neutral_polygonal_exterior",
     "structural_nodes": 5,
-    "triangles": 150852,
-    "vertices": 101223,
-    "volume_m3": 44.244102555535385
+    "triangles": 150630,
+    "vertices": 101363,
+    "volume_m3": 44.247685498987174
   },
   "cells": [
     {
@@ -1000432,7 +1000432,7 @@
     "sections": [
       {
         "assignment_edges": 101,
-        "available_interior_m3": 30.796132745505997,
+        "available_interior_m3": 30.79971537265521,
         "capacity_conserved": true,
         "certified_pool_cells": 101,
         "containment_certified": true,
@@ -1000453,7 +1000453,7 @@
       },
       {
         "assignment_edges": 62760,
-        "available_interior_m3": 6.6387776711264195,
+        "available_interior_m3": 6.638777671403296,
         "capacity_conserved": true,
         "certified_pool_cells": 31380,
         "containment_certified": true,
@@ -1000481,7 +1000481,7 @@
       },
       {
         "assignment_edges": 62062,
-        "available_interior_m3": 6.634913347794202,
+        "available_interior_m3": 6.634913348290747,
         "capacity_conserved": true,
         "certified_pool_cells": 31031,
         "containment_certified": true,
@@ -1000573,7 +1000573,7 @@
     {
       "path": "u2s.toml",
       "role": "design",
-      "sha256": "3bb819b57fb37700d3021b339be3a226364acaccd2582f04a708b4b82ad004f0"
+      "sha256": "15f26865be4182c10a30085ea22a99c396ba41ceacd4cf583d8af0eacf040ff7"
     },
     {
       "path": "liquid.py",
@@ -1000593,17 +1000593,17 @@
     {
       "path": "jsbsim.py",
       "role": "native_engine_order",
-      "sha256": "b8734ecc6d996128335b4bfd2db564fdeb49749a351a397e9bd057aff6492dac"
+      "sha256": "778cabb2daeae390c5fee467cf4cd15dc375ea81237d106bc69d04fe7307d7ad"
     },
     {
       "path": "pipeline.py",
       "role": "normal_model_stage",
-      "sha256": "71bff21268e53ac61dd770295b80e6c451d37a070c2847083358092b2645fdef"
+      "sha256": "34260e16c91ea34b4327383d3d69fcb11d814a69c41d7988b1419a03b497a313"
     },
     {
       "path": "canonical-design-spec",
       "role": "effective_design_spec",
-      "sha256": "88a48b601f2211a17099e623f1ce65634757e76f64c1af58f399a2b0f19e4488"
+      "sha256": "87ebee8e69dff40bfdaf4e529b500834137edcfd3d61d5bb6b0016a57c7176bf"
     },
     {
       "path": "resources.py",
@@ -1000618,7 +1000618,7 @@
     {
       "path": "u2s.glb",
       "role": "glb",
-      "sha256": "75ae106c325052b0207ee86929a812b299184fb03b7bcabe5843c84ec4c45ba0"
+      "sha256": "fc1c795eb6f2771d30c3e27b2ef5c3545ded2ddfd0a2528877cd4b2ff97a15f5"
     },
     {
       "path": "vulnerability.py",
@@ -1000628,7 +1000628,7 @@
     {
       "path": "breakup.py",
       "role": "native_partition_method",
-      "sha256": "d2f196f3216fa7fccf5efb26bf6e97cacb93358e4707824634d45d5a28ca0bc3"
+      "sha256": "5b72561e17b23cd0302872fd7cfb04c17f423b36e4502706e31a757eff1ee09a"
     },
     {
       "path": "manifold3d.cp313-win_amd64.pyd",

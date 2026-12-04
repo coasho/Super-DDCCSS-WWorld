@@ -21,11 +21,14 @@ struct SlotOffsets {
     std::size_t weapons = 0;
     std::size_t swaths = 0;
     std::size_t props = 0;
+    std::size_t dircm = 0;
+    std::size_t radarTracks = 0;
     std::size_t stride = 0;
 };
 
 SlotOffsets offsetsFor(std::uint32_t rCap, std::uint32_t jCap, std::uint32_t eCap, std::uint32_t lCap,
-                       std::uint32_t wCap, std::uint32_t sCap, std::uint32_t pCap) noexcept {
+                       std::uint32_t wCap, std::uint32_t sCap, std::uint32_t pCap,
+                       std::uint32_t dCap, std::uint32_t kCap) noexcept {
     SlotOffsets o;
     o.radars = align64(sizeof(TacticalOverlaySlotV1));
     o.jammers = o.radars + align64(sizeof(TacticalRadarVolumeWireV1) * rCap);
@@ -34,13 +37,17 @@ SlotOffsets offsetsFor(std::uint32_t rCap, std::uint32_t jCap, std::uint32_t eCa
     o.weapons = o.links + align64(sizeof(TacticalLinkPulseWireV1) * lCap);
     o.swaths = o.weapons + align64(sizeof(TacticalWeaponCueWireV1) * wCap);
     o.props = o.swaths + align64(sizeof(TacticalSwathWireV1) * sCap);
-    o.stride = o.props + align64(sizeof(TacticalPropulsionExtWireV1) * pCap);
+    o.dircm = o.props + align64(sizeof(TacticalPropulsionExtWireV1) * pCap);
+    o.radarTracks = o.dircm + align64(sizeof(TacticalDircmBeamWireV1) * dCap);
+    o.stride = o.radarTracks + align64(sizeof(TacticalRadarTrackWireV1) * kCap);
     return o;
 }
 
 std::size_t segmentBytes(std::uint32_t rCap, std::uint32_t jCap, std::uint32_t eCap, std::uint32_t lCap,
-                         std::uint32_t wCap, std::uint32_t sCap, std::uint32_t pCap) noexcept {
-    return align64(sizeof(TacticalOverlayHeaderV1)) + 3u * offsetsFor(rCap, jCap, eCap, lCap, wCap, sCap, pCap).stride;
+                         std::uint32_t wCap, std::uint32_t sCap, std::uint32_t pCap,
+                         std::uint32_t dCap, std::uint32_t kCap) noexcept {
+    return align64(sizeof(TacticalOverlayHeaderV1)) +
+           3u * offsetsFor(rCap, jCap, eCap, lCap, wCap, sCap, pCap, dCap, kCap).stride;
 }
 
 struct TacticalFileHeadV1 {
@@ -64,12 +71,13 @@ void TacticalOverlaySegmentV1::close() noexcept {
     if (owner_ && header_) header_->alive.store(0, std::memory_order_release);
     header_ = nullptr;
     owner_ = false;
-    radarCap_ = jammerCap_ = esmCap_ = linkCap_ = weaponCap_ = swathCap_ = propCap_ = 0;
+    radarCap_ = jammerCap_ = esmCap_ = linkCap_ = weaponCap_ = swathCap_ = propCap_ = dircmCap_ = radarTrackCap_ = 0;
     memory_.close();
 }
 
 TacticalOverlaySlotV1* TacticalOverlaySegmentV1::slot(std::uint64_t sequence) const noexcept {
-    const auto o = offsetsFor(radarCap_, jammerCap_, esmCap_, linkCap_, weaponCap_, swathCap_, propCap_);
+    const auto o = offsetsFor(radarCap_, jammerCap_, esmCap_, linkCap_, weaponCap_, swathCap_, propCap_,
+                              dircmCap_, radarTrackCap_);
     return reinterpret_cast<TacticalOverlaySlotV1*>(
         static_cast<unsigned char*>(const_cast<void*>(memory_.data())) +
         align64(sizeof(TacticalOverlayHeaderV1)) + (sequence % 3u) * o.stride);
@@ -80,7 +88,8 @@ bool TacticalOverlaySegmentV1::create(const std::string& world, std::uint64_t pi
     if (!pid || !incarnation) return false;
     const std::size_t bytes = segmentBytes(kMaxTacticalRadarsV1, kMaxTacticalJammersV1, kMaxTacticalEsmRaysV1,
                                            kMaxTacticalLinksV1, kMaxTacticalWeaponsV1, kMaxTacticalSwathsV1,
-                                           kMaxTacticalPropulsionV1);
+                                           kMaxTacticalPropulsionV1, kMaxTacticalDircmBeamsV1,
+                                           kMaxTacticalRadarTracksV1);
     if (!memory_.create(segmentName(world), bytes)) return false;
     header_ = static_cast<TacticalOverlayHeaderV1*>(memory_.data());
     header_->magic = 0;
@@ -92,6 +101,8 @@ bool TacticalOverlaySegmentV1::create(const std::string& world, std::uint64_t pi
     header_->weaponCapacity = weaponCap_ = kMaxTacticalWeaponsV1;
     header_->swathCapacity = swathCap_ = kMaxTacticalSwathsV1;
     header_->propulsionCapacity = propCap_ = kMaxTacticalPropulsionV1;
+    header_->dircmCapacity = dircmCap_ = kMaxTacticalDircmBeamsV1;
+    header_->radarTrackCapacity = radarTrackCap_ = kMaxTacticalRadarTracksV1;
     header_->publisherPid = pid_ = pid;
     header_->incarnation = incarnation_ = incarnation;
     owner_ = true;
@@ -109,13 +120,15 @@ bool TacticalOverlaySegmentV1::open(const std::string& world, std::uint64_t pid,
         h->incarnation != incarnation || h->radarCapacity > kMaxTacticalRadarsV1 ||
         h->jammerCapacity > kMaxTacticalJammersV1 || h->esmCapacity > kMaxTacticalEsmRaysV1 ||
         h->linkCapacity > kMaxTacticalLinksV1 || h->weaponCapacity > kMaxTacticalWeaponsV1 ||
-        h->swathCapacity > kMaxTacticalSwathsV1 || h->propulsionCapacity > kMaxTacticalPropulsionV1) {
+        h->swathCapacity > kMaxTacticalSwathsV1 || h->propulsionCapacity > kMaxTacticalPropulsionV1 ||
+        h->dircmCapacity > kMaxTacticalDircmBeamsV1 || h->radarTrackCapacity > kMaxTacticalRadarTracksV1) {
         close();
         return false;
     }
     const std::uint32_t rCap = h->radarCapacity, jCap = h->jammerCapacity, eCap = h->esmCapacity;
     const std::uint32_t lCap = h->linkCapacity, wCap = h->weaponCapacity, sCap = h->swathCapacity, pCap = h->propulsionCapacity;
-    const std::size_t bytes = segmentBytes(rCap, jCap, eCap, lCap, wCap, sCap, pCap);
+    const std::uint32_t dCap = h->dircmCapacity, kCap = h->radarTrackCapacity;
+    const std::size_t bytes = segmentBytes(rCap, jCap, eCap, lCap, wCap, sCap, pCap, dCap, kCap);
     memory_.close();
     if (!memory_.open(segmentName(world), bytes)) return false;
     header_ = static_cast<TacticalOverlayHeaderV1*>(memory_.data());
@@ -131,6 +144,8 @@ bool TacticalOverlaySegmentV1::open(const std::string& world, std::uint64_t pid,
     weaponCap_ = wCap;
     swathCap_ = sCap;
     propCap_ = pCap;
+    dircmCap_ = dCap;
+    radarTrackCap_ = kCap;
     pid_ = pid;
     incarnation_ = incarnation;
     owner_ = false;
@@ -140,7 +155,8 @@ bool TacticalOverlaySegmentV1::open(const std::string& world, std::uint64_t pid,
 bool TacticalOverlaySegmentV1::publish(std::uint64_t sequence, const TacticalOverlayFrameV1& frame) noexcept {
     if (!owner_ || !header_) return false;
     auto* s = slot(sequence);
-    const auto o = offsetsFor(radarCap_, jammerCap_, esmCap_, linkCap_, weaponCap_, swathCap_, propCap_);
+    const auto o = offsetsFor(radarCap_, jammerCap_, esmCap_, linkCap_, weaponCap_, swathCap_, propCap_,
+                              dircmCap_, radarTrackCap_);
     auto* base = reinterpret_cast<unsigned char*>(s);
     const std::uint32_t seq0 = s->seq.load(std::memory_order_relaxed);
     s->seq.store(seq0 + 1u, std::memory_order_release);
@@ -161,6 +177,8 @@ bool TacticalOverlaySegmentV1::publish(std::uint64_t sequence, const TacticalOve
     s->weaponCount = copyArray(reinterpret_cast<TacticalWeaponCueWireV1*>(base + o.weapons), frame.weapons, weaponCap_, validTacticalWeaponCueV1);
     s->swathCount = copyArray(reinterpret_cast<TacticalSwathWireV1*>(base + o.swaths), frame.swaths, swathCap_, validTacticalSwathV1);
     s->propulsionCount = copyArray(reinterpret_cast<TacticalPropulsionExtWireV1*>(base + o.props), frame.propulsion, propCap_, validTacticalPropulsionExtV1);
+    s->dircmCount = copyArray(reinterpret_cast<TacticalDircmBeamWireV1*>(base + o.dircm), frame.dircmBeams, dircmCap_, validTacticalDircmBeamV1);
+    s->radarTrackCount = copyArray(reinterpret_cast<TacticalRadarTrackWireV1*>(base + o.radarTracks), frame.radarTracks, radarTrackCap_, validTacticalRadarTrackV1);
     s->sequence = sequence;
     s->simTime = std::isfinite(frame.simTime) ? frame.simTime : 0.0;
 
@@ -175,7 +193,8 @@ bool TacticalOverlaySegmentV1::read(std::uint64_t sequence, TacticalOverlayFrame
         header_->publisherPid != pid_ || header_->incarnation != incarnation_)
         return false;
     const auto* s = slot(sequence);
-    const auto o = offsetsFor(radarCap_, jammerCap_, esmCap_, linkCap_, weaponCap_, swathCap_, propCap_);
+    const auto o = offsetsFor(radarCap_, jammerCap_, esmCap_, linkCap_, weaponCap_, swathCap_, propCap_,
+                              dircmCap_, radarTrackCap_);
     const auto* base = reinterpret_cast<const unsigned char*>(s);
     for (int attempt = 0; attempt < 8; ++attempt) {
         const std::uint32_t seq0 = s->seq.load(std::memory_order_acquire);
@@ -188,6 +207,8 @@ bool TacticalOverlaySegmentV1::read(std::uint64_t sequence, TacticalOverlayFrame
         const std::uint32_t wN = std::min(s->weaponCount, weaponCap_);
         const std::uint32_t sN = std::min(s->swathCount, swathCap_);
         const std::uint32_t pN = std::min(s->propulsionCount, propCap_);
+        const std::uint32_t dN = std::min(s->dircmCount, dircmCap_);
+        const std::uint32_t kN = std::min(s->radarTrackCount, radarTrackCap_);
         TacticalOverlayFrameV1 tmp;
         tmp.simTime = s->simTime;
         const auto* rPtr = reinterpret_cast<const TacticalRadarVolumeWireV1*>(base + o.radars);
@@ -197,6 +218,8 @@ bool TacticalOverlaySegmentV1::read(std::uint64_t sequence, TacticalOverlayFrame
         const auto* wPtr = reinterpret_cast<const TacticalWeaponCueWireV1*>(base + o.weapons);
         const auto* sPtr = reinterpret_cast<const TacticalSwathWireV1*>(base + o.swaths);
         const auto* pPtr = reinterpret_cast<const TacticalPropulsionExtWireV1*>(base + o.props);
+        const auto* dPtr = reinterpret_cast<const TacticalDircmBeamWireV1*>(base + o.dircm);
+        const auto* kPtr = reinterpret_cast<const TacticalRadarTrackWireV1*>(base + o.radarTracks);
         tmp.radars.assign(rPtr, rPtr + rN);
         tmp.jammers.assign(jPtr, jPtr + jN);
         tmp.esmRays.assign(ePtr, ePtr + eN);
@@ -204,6 +227,8 @@ bool TacticalOverlaySegmentV1::read(std::uint64_t sequence, TacticalOverlayFrame
         tmp.weapons.assign(wPtr, wPtr + wN);
         tmp.swaths.assign(sPtr, sPtr + sN);
         tmp.propulsion.assign(pPtr, pPtr + pN);
+        tmp.dircmBeams.assign(dPtr, dPtr + dN);
+        tmp.radarTracks.assign(kPtr, kPtr + kN);
         std::atomic_thread_fence(std::memory_order_acquire);
         if (s->seq.load(std::memory_order_acquire) != seq0) continue;
         out = std::move(tmp);
@@ -258,6 +283,14 @@ bool TacticalOverlayRecorderV1::write(const TacticalOverlayFrameV1& frame) {
             return false;
         }
     }
+    if (!frame.dircmBeams.empty()) {
+        const std::uint32_t dCount = static_cast<std::uint32_t>(std::min<std::size_t>(frame.dircmBeams.size(), kMaxTacticalDircmBeamsV1));
+        const char dTag = 'D';
+        if (std::fwrite(&dTag, 1, 1, file_) != 1 || std::fwrite(&dCount, sizeof dCount, 1, file_) != 1 ||
+            !writeVec(frame.dircmBeams, dCount)) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -293,6 +326,14 @@ bool TacticalOverlayReplayV1::load(const std::filesystem::path& path, std::strin
             auto& dst = frames_.back().radarTracks;
             dst.resize(kCount);
             if (kCount > 0 && std::fread(dst.data(), sizeof(dst[0]), kCount, f) != kCount) break;
+            continue;
+        }
+        if (tag == 'D') {
+            std::uint32_t dCount = 0;
+            if (frames_.empty() || std::fread(&dCount, sizeof dCount, 1, f) != 1 || dCount > kMaxTacticalDircmBeamsV1) break;
+            auto& dst = frames_.back().dircmBeams;
+            dst.resize(dCount);
+            if (dCount > 0 && std::fread(dst.data(), sizeof(dst[0]), dCount, f) != dCount) break;
             continue;
         }
         if (tag != 'T') break;

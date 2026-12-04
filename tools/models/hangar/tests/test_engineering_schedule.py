@@ -18,7 +18,8 @@ class GenerationScheduling(unittest.TestCase):
         records=engineering.roster()
         profile=dict(schema='fsim.sim-m02.scheduling-profile.v1',generation_wall_seconds={r['name']:i+1 for i,r in enumerate(records)})
         result=engineering.generation_order(records,profile)
-        self.assertEqual(len(result),88)
+        self.assertGreaterEqual(len(result),89)
+        self.assertEqual(len(result),len(records))
         self.assertEqual({r['name'] for r in result},{r['name'] for r in records})
         order={'aam':0,'fixed-wing':1,'stores':2,'rotorcraft':3}
         priority=[order[engineering.cohort(r)] for r in result]

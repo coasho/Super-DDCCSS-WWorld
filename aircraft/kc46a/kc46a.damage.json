@@ -15,6 +15,7 @@
   -1.5,
   3.75
  ],
+ "ejection_seat": false,
  "basis": {
   "limits": "FAR 25.337 at its weight",
   "strength": "the design's ultimate load (1.5 x the flight control's n limits) at its design mass, flown symmetrically; tails and nose by the same rule (estimate)",
@@ -5457,9 +5458,9 @@
     0.55489
    ],
    "half": [
-    0.00381,
-    0.00095,
-    0.00095
+    0.0438,
+    0.01095,
+    0.01095
    ],
    "channel": "flap"
   },
@@ -5474,9 +5475,9 @@
     0.55489
    ],
    "half": [
-    0.00381,
-    0.00095,
-    0.00095
+    0.0438,
+    0.01095,
+    0.01095
    ],
    "channel": "flap"
   },

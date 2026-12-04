@@ -358,15 +358,16 @@ Command RotorPosition::update(const ControlContext& ctx, const Command& in) {
         const double stopping = a * (std::sqrt(tau * tau + 2.0 * distance / a) - tau);
         constexpr double beta = 11.0 / 16.0;
         // Damping must not reduce the declared steady transit speed by
-        // 1/(1+beta). Normalize its speed reference to unit DC gain, while
-        // retaining the exact near-capture position coefficient and poles.
-        const double speed = std::min({orHold(c.airspeedMs, maxSpeedMs), horizontalGain * distance / (1.0+beta), stopping});
-        // The velocity PI integrates the complete setpoint error too.
-        // Ki=Kv^2/4, Kx=27Kv/64 and beta=11/16 give the ideal polynomial
-        // (s+3Kv/16)(s+3Kv/4)^2, a fourfold-separated critically damped pair.
-        // This ground-velocity damping also opposes capture momentum.
-        const double vn = (distance > 1e-6 ? (1.0+beta) * speed * north / distance : 0.0) - beta * s.velocityNedMs[0];
-        const double ve = (distance > 1e-6 ? (1.0+beta) * speed * east / distance : 0.0) - beta * s.velocityNedMs[1];
+        // 1/(1+beta). Normalize its speed reference to unit DC gain, retaining
+        // the exact near-capture linear coefficient and poles (-3Kv/16, -3Kv/4,
+        // -3Kv/4) as distance -> 0, while releasing the linear cap smoothly above
+        // the velocity-loop stopping length scale a*tau^2 so long transits use
+        // the stopping envelope instead of crawling at 0.25*Kv*d.
+        const double dScale = std::max(a * tau * tau, 1.0);
+        const double linear = (horizontalGain * distance / (1.0 + beta)) * (1.0 + distance / dScale);
+        const double speed = std::min({orHold(c.airspeedMs, maxSpeedMs), linear, stopping});
+        const double vn = (distance > 1e-6 ? (1.0 + beta) * speed * north / distance : 0.0) - beta * s.velocityNedMs[0];
+        const double ve = (distance > 1e-6 ? (1.0 + beta) * speed * east / distance : 0.0) - beta * s.velocityNedMs[1];
         const double demand = std::hypot(vn, ve), limit = orHold(c.airspeedMs, maxSpeedMs);
         const double scale = demand > limit && demand > 0.0 ? limit / demand : 1.0;
         out.northMs = scale * vn;

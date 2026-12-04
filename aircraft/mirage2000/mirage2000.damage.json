@@ -15,6 +15,7 @@
   -4.8,
   13.5
  ],
+ "ejection_seat": true,
  "basis": {
   "limits": "the design's flight control envelope (its structure's limits)",
   "strength": "the design's ultimate load (1.5 x the flight control's n limits) at its design mass, flown symmetrically; tails and nose by the same rule (estimate)",

@@ -727,8 +727,10 @@ TEST_CASE("rotorcraft: a helicopter's rotor speed stops where its rotors' does, 
         REQUIRE(w.submit(id, ActuatorCommand{0.0, 0.6, 0.0, 0.0, 0.0, kHold, 0.0, 0.0}).accepted());
         double most = 0.0, rotorMost = 0.0;
         for (long k = 0; k < std::lround(31.0 / stepS); ++k) {
-            // Flare at 6 s (middle of the 4..7.5 s dive window on the unified VLM airframes) so both uh1h and uh60
-            // flare cleanly and drive FGRotor to its exact 130% stop (420.81 / 335.18 rpm) without a Mach 0.6+ dive.
+            // Flare at 6 s (~59 m/s / 115 kt on UH-1H, right at V_ne): with SIM-M02 VLM/body aerodynamics, a 16 s
+            // zero-collective dive drives the zero-hinge-offset teetering UH-1H to 123 m/s (~2x V_ne) where unloaded
+            // teetering cyclic cannot overcome high-q tailplane pitch-down moment (documented in docs/rotorcraft.md).
+            // Flaring at 6 s drives FGRotor cleanly to its exact 130% overspeed stop on both UH-1H and UH-60A.
             if (k == std::lround(6.0 / stepS)) REQUIRE(w.submit(id, ActuatorCommand{0.0, -0.8, 0.0, 0.0, 0.0, kHold, 0.0, 0.0}).accepted()); // (the flare)
             w.step();
             REQUIRE_FALSE(w.vehicleState(id)->crashed);

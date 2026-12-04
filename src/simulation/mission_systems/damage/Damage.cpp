@@ -416,6 +416,7 @@ std::optional<Airframe> readAirframe(const std::filesystem::path& file, std::str
         Airframe a;
         a.aircraft = doc.string("aircraft", "");
         a.designMassKg = doc.number("design_mass_kg", 0.0);
+        if (doc.has("ejection_seat")) a.ejectionSeat = doc.boolean("ejection_seat", false);
         if (doc.child("origin_design_m").isArray()) a.originDesign = readV3(doc.child("origin_design_m"));
         const auto& nl = doc.child("n_limit").asArray();
         const auto& nu = doc.child("n_ultimate").asArray();

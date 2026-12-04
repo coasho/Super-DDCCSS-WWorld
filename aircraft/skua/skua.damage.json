@@ -15,6 +15,7 @@
   -2.28,
   5.7
  ],
+ "ejection_seat": false,
  "basis": {
   "limits": "estimate: FAR 23.337's normal category",
   "strength": "the design's ultimate load (1.5 x the flight control's n limits) at its design mass, flown symmetrically; tails and nose by the same rule (estimate)",

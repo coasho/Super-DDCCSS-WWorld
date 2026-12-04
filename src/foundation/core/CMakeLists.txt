@@ -26,6 +26,5 @@ fsim_include_view(fsim_core)
 target_include_directories(fsim_core PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(fsim_core PUBLIC fsim::platform)
 # Internal modules are linked into fsim.dll: public classes they define are exported.
-target_compile_definitions(fsim_core PUBLIC FSIM_BUILDING
-    PRIVATE FSIM_RUNWAYS_SOURCE_FILE="${CMAKE_SOURCE_DIR}/assets/config/runways.bin")
+target_compile_definitions(fsim_core PUBLIC FSIM_BUILDING)
 fsim_set_warnings(fsim_core)

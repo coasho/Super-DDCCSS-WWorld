@@ -32,13 +32,18 @@ def main(args):
     out.mkdir(parents=True,exist_ok=True)
     policy_path=root/'docs/data/sim-m02-deferred-rotor-issues-20261101.json'
     policy=json.loads(policy_path.read_text(encoding='utf-8'))
-    excluded=policy['excluded_tests']
+    all_families=not getattr(args,'legacy_nonrotor_scope',False)
+    excluded=[] if all_families else policy['excluded_tests']
     if sha(policy_path)!=APPROVED_POLICY_SHA256 or policy.get('scope_id')!='sim-m02-nonrotor-v1':
         raise ValueError('The reviewed user-authorized policy differs')
-    if len(excluded)!=28 or len(set(excluded))!=28:
+    if not all_families and (len(excluded)!=28 or len(set(excluded))!=28):
         raise ValueError('The approved rotor-only exclusion set is incomplete')
     environment=os.environ.copy()
-    environment.update(TMP='D:/ENV/tmp',TEMP='D:/ENV/tmp',TORCH_EXTENSIONS_DIR='D:/ENV/tmp',FSIM_TEST_FUNCTIONAL_SCOPE=policy['scope_id'])
+    environment.update(TMP='D:/ENV/tmp',TEMP='D:/ENV/tmp',TORCH_EXTENSIONS_DIR='D:/ENV/tmp')
+    if all_families:
+        environment.pop('FSIM_TEST_FUNCTIONAL_SCOPE',None)
+    else:
+        environment['FSIM_TEST_FUNCTIONAL_SCOPE']=policy['scope_id']
     shell=args.powershell or environment.get('FSIM_BUILD_POWERSHELL')
     if not shell or not Path(shell).is_file():
         raise ValueError('Pass the existing PowerShell launcher host with --powershell')
@@ -65,8 +70,9 @@ def main(args):
                     '--test-output-size-passed','8388608','--test-output-size-failed','8388608',
                     '--tests-from-file',str(selection),'--output-junit',str(junit)]
     record=dict(schema='fsim.sim-m02.closure-regression.v1',preset=args.preset,
-        source_root=str(root),policy_sha256=sha(policy_path),runner_sha256=sha(Path(__file__)),functional_scope=policy['scope_id'],discovered=len(names),selected=len(selected),
-        excluded=len(excluded),excluded_names=excluded,excluded_status='deferred, not passed',
+        source_root=str(root),policy_sha256=sha(policy_path),runner_sha256=sha(Path(__file__)),
+        functional_scope='all-families' if all_families else policy['scope_id'],discovered=len(names),selected=len(selected),
+        excluded=len(excluded),excluded_names=excluded,excluded_status='none (all families executed)' if all_families else 'deferred, not passed',
         command=command,inventory_command=inventory_command,inventory_only=args.inventory_only)
     report=out/'regression.json'
     def write():
@@ -107,7 +113,7 @@ def main(args):
         record.update(executed=len(cases),inventory_reconciled=len(actual)==len(selected) and set(actual)==set(selected),
             failed=[c.get('name') for c in cases if c.find('failure') is not None or c.find('error') is not None],
             skipped=[c.get('name') for c in cases if c.find('skipped') is not None],junit_sha256=sha(junit))
-        record['nested_methods']=nested_accounting(cases,policy,args.preset,bridge)
+        record['nested_methods']=nested_accounting(cases,policy,args.preset,bridge,all_families=all_families)
         record['fleet_coverage']=fleet_coverage(root,cases)
     current=fingerprint(root,args.preset,data,protected)
     record['derived_output_changes']=[dict(path=p,before=binding['derived_output_files'].get(p),after=current['derived_output_files'].get(p))
@@ -136,4 +142,6 @@ if __name__=='__main__':
     parser.add_argument('--maps-dir',help='Existing project map set, shared as runtime reference data only')
     parser.add_argument('--jobs',type=int,choices=range(1,17),default=16)
     parser.add_argument('--inventory-only',action='store_true')
+    parser.add_argument('--all-families',action='store_true',default=True,help='Run complete all-family inventory including all 28 rotorcraft cases (default after 2026-12-03 rotorcraft closure)')
+    parser.add_argument('--legacy-nonrotor-scope',action='store_true',help='Reproduce historical 2026-11-01 sim-m02-nonrotor-v1 scope excluding the 28 deferred rotorcraft cases')
     raise SystemExit(main(parser.parse_args()))

@@ -1938,7 +1938,7 @@
     {
       "path": "uh1h.toml",
       "role": "design",
-      "sha256": "2408c4fcec781e22d03e834b723f5c903a8d279f58ef8d78028fb3352beac38c"
+      "sha256": "58e10a092fbacda6741f15bbbdefb03df4e590422d20cdab43ca4f2075cad473"
     },
     {
       "path": "liquid.py",
@@ -1968,7 +1968,7 @@
     {
       "path": "canonical-design-spec",
       "role": "effective_design_spec",
-      "sha256": "6fe629291555e66d998eaf9442115d16d62bcede36100b46a90f3c7e695b727e"
+      "sha256": "330b7fc5e56f45c4876177247336a21c9b9243c712c654cbff174d9c9e76b361"
     },
     {
       "path": "resources.py",
@@ -1993,7 +1993,7 @@
     {
       "path": "breakup.py",
       "role": "native_partition_method",
-      "sha256": "d2f196f3216fa7fccf5efb26bf6e97cacb93358e4707824634d45d5a28ca0bc3"
+      "sha256": "5b72561e17b23cd0302872fd7cfb04c17f423b36e4502706e31a757eff1ee09a"
     },
     {
       "path": "manifold3d.cp313-win_amd64.pyd",

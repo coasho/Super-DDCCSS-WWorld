@@ -168,7 +168,6 @@ if(TARGET flightsim-viewer)
                                    \"\${CMAKE_INSTALL_PREFIX}/config/viewer.json\")"
         COMPONENT viewer)
     install(FILES ${CMAKE_SOURCE_DIR}/assets/config/offline-map-plan.json DESTINATION config COMPONENT viewer)
-    install(FILES ${CMAKE_SOURCE_DIR}/assets/config/runways.bin DESTINATION config COMPONENT viewer)
     install(FILES ${CMAKE_SOURCE_DIR}/assets/config/maps.README.md DESTINATION maps RENAME README.md COMPONENT viewer)
     install(FILES ${CMAKE_SOURCE_DIR}/assets/config/run-viewer.cmd DESTINATION . COMPONENT viewer)
 

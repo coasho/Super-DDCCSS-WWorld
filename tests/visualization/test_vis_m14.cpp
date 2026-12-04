@@ -148,7 +148,7 @@ TEST_CASE("VIS-M14 B-59 rotorcraft and turboprop manifests drive placed exhaust 
 
     REQUIRE(visuals.shape(1).valid);
     CHECK(visuals.shape(1).rotors.size() == 2u);
-    CHECK(visuals.shape(1).rotors[0].radiusM == Catch::Approx(7.315).margin(0.01));
+    CHECK(visuals.shape(1).rotors[0].radiusM == Catch::Approx(7.355).margin(0.01));
     CHECK(visuals.shape(1).jets.size() == 1u);
     CHECK(visuals.shape(1).jets[0].exhaustStack);
 
@@ -254,6 +254,12 @@ TEST_CASE("VIS-M14 TacticalVolumes Blue/Red affiliation and clean 4-mode CameraC
     // Simulate vehicle death (target -> nullptr): Free camera must NOT snap to dead vehicle coordinates!
     ctrl->update(nullptr, 0.016);
     CHECK(vsg::length(lookAt->center - expectedCenter) < 1e-3);
+
+    // Switching Free -> Chase while a live target is present must clear heldAltitude_ and re-attach cleanly.
+    ctrl->update(&target, 0.016);
+    ctrl->setMode(world::CameraController::Mode::Chase);
+    ctrl->update(&target, 0.016);
+    CHECK(vsg::length(lookAt->center - targetEcef) < 25.0);
 }
 
 TEST_CASE("Cruciform X-fin missiles attach condensation vortices to all four actual fin tips", "[render][vapour]") {

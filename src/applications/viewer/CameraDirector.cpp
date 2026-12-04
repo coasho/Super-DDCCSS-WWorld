@@ -416,7 +416,6 @@ CameraFramePlan CameraDirector::evaluateFrame(const CameraFrameContext& ctx) {
             bool hasMajor = false;
             for (const auto& b : frame.debrisFrame->bodies) {
                 if (b.ownerVehicleId != lastFollowedVehicleId_) continue;
-                if (ipc::debrisPartTagV1(b.flags) == ipc::DebrisPartTagV1::EjectionElement) continue;
                 const auto arch = static_cast<ipc::DebrisArchetypeV1>(b.archetype);
                 if (arch == ipc::DebrisArchetypeV1::AirframeHull || arch == ipc::DebrisArchetypeV1::WingFragment) {
                     hasMajor = true;
@@ -425,9 +424,11 @@ CameraFramePlan CameraDirector::evaluateFrame(const CameraFrameContext& ctx) {
             }
             for (const auto& b : frame.debrisFrame->bodies) {
                 if (b.ownerVehicleId != lastFollowedVehicleId_) continue;
-                if (ipc::debrisPartTagV1(b.flags) == ipc::DebrisPartTagV1::EjectionElement) continue;
                 const auto arch = static_cast<ipc::DebrisArchetypeV1>(b.archetype);
-                if (arch == ipc::DebrisArchetypeV1::SparkEmber || arch == ipc::DebrisArchetypeV1::SplashPlume) continue;
+                if (arch == ipc::DebrisArchetypeV1::SparkEmber || arch == ipc::DebrisArchetypeV1::SplashPlume ||
+                    arch == ipc::DebrisArchetypeV1::EjectionCanopy || arch == ipc::DebrisArchetypeV1::EjectionSeat ||
+                    arch == ipc::DebrisArchetypeV1::EjectionParachute)
+                    continue;
                 if (hasMajor && arch != ipc::DebrisArchetypeV1::AirframeHull && arch != ipc::DebrisArchetypeV1::WingFragment) continue;
                 const double w = (arch == ipc::DebrisArchetypeV1::AirframeHull) ? 2.0 : 1.0;
                 posSum += vsg::dvec3(b.positionEcef[0], b.positionEcef[1], b.positionEcef[2]) * w;
@@ -444,9 +445,11 @@ CameraFramePlan CameraDirector::evaluateFrame(const CameraFrameContext& ctx) {
                 double varSum = 0.0;
                 for (const auto& b : frame.debrisFrame->bodies) {
                     if (b.ownerVehicleId != lastFollowedVehicleId_) continue;
-                    if (ipc::debrisPartTagV1(b.flags) == ipc::DebrisPartTagV1::EjectionElement) continue;
                     const auto arch = static_cast<ipc::DebrisArchetypeV1>(b.archetype);
-                    if (arch == ipc::DebrisArchetypeV1::SparkEmber || arch == ipc::DebrisArchetypeV1::SplashPlume) continue;
+                    if (arch == ipc::DebrisArchetypeV1::SparkEmber || arch == ipc::DebrisArchetypeV1::SplashPlume ||
+                        arch == ipc::DebrisArchetypeV1::EjectionCanopy || arch == ipc::DebrisArchetypeV1::EjectionSeat ||
+                        arch == ipc::DebrisArchetypeV1::EjectionParachute)
+                        continue;
                     if (hasMajor && arch != ipc::DebrisArchetypeV1::AirframeHull && arch != ipc::DebrisArchetypeV1::WingFragment) continue;
                     const double w = (arch == ipc::DebrisArchetypeV1::AirframeHull) ? 2.0 : 1.0;
                     const vsg::dvec3 d = vsg::dvec3(b.positionEcef[0], b.positionEcef[1], b.positionEcef[2]) - cPos;

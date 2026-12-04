@@ -157,6 +157,7 @@ thrust_wet_kn = 95.1          # 21,380 lbf afterburner
 bypass_ratio = 0.36
 tsfc_dry = 0.90
 tsfc_wet = 2.10
+exhaust_k = 1180
 design_mach = 2.2
 position = [11.200, 0.0, 0.620]
 mass = 1500

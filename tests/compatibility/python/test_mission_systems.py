@@ -80,6 +80,66 @@ class MissionSystemsTest(unittest.TestCase):
             v.request_control("fsim.ms.sar:radar", controller=5)
         self.assertIn("not_supported", str(later.exception))
 
+    def test_drfm_deception_and_agent_isolation(self):
+        w = fsim.World("py-drfm-test", publish=False, workers=1, pin_workers=False, seed=77, terrain=False)
+        viper_v = w.create_vehicle("viper-1", "jsbsim:f16c", latitude_deg=37.64, longitude_deg=-122.40,
+                                   altitude_msl_m=6000.0, heading_deg=90.0, airspeed_ms=220.0)
+        growler_v = w.create_vehicle("growler-red", "jsbsim:ea18g", latitude_deg=37.64, longitude_deg=-122.12,
+                                     altitude_msl_m=6000.0, heading_deg=270.0, airspeed_ms=220.0)
+        jammer = next(p.index for p in growler_v.payloads if p.family == "electronic_attack")
+        radar = next(p.index for p in viper_v.payloads if p.family == "air_radar")
+
+        self.assertEqual(int(fsim.EaDeceptionMode.NOISE), 0)
+        self.assertEqual(int(fsim.EaDeceptionMode.RGPO), 1)
+        self.assertEqual(int(fsim.EaDeceptionMode.VGPO), 2)
+        self.assertEqual(int(fsim.EaDeceptionMode.RGPO_VGPO), 3)
+        self.assertEqual(int(fsim.EaDeceptionMode.FALSE_TARGETS), 4)
+
+        growler_agent = w.create_agent(growler_v, "growler-agent")
+        viper_agent = w.create_agent(viper_v, "viper-agent")
+
+        # Agent permission isolation: viper_agent's native handle cannot drive growler's jammer
+        with self.assertRaises(fsim.Error) as ctx:
+            fsim.Vehicle(viper_agent._world, growler_v.id).jam_deception(jammer, fsim.EaDeceptionMode.FALSE_TARGETS)
+        self.assertIn("not", str(ctx.exception).lower())
+        # Invalid mode must be rejected cleanly
+        with self.assertRaises((fsim.Error, ValueError)):
+            growler_v.jam_deception(jammer, 99)
+
+        growler_v.set_payload_state(jammer, fsim.PayloadState.OPERATE)
+        viper_v.set_payload_state(radar, fsim.PayloadState.OPERATE)
+        w.step(200)
+
+        act = growler_agent.jam_deception(
+            jammer,
+            fsim.EaDeceptionMode.FALSE_TARGETS,
+            false_target_count=4,
+            frequency_hz=9.86e9,
+            bandwidth_hz=40.0e6,
+            range_offset_m=1800.0,
+        )
+        self.assertGreater(act, 0)
+
+        viper_v.amti_search(radar, mode=fsim.AmtiMode.TRACK_WHILE_SCAN, range_scale_m=60000.0, azimuth_half_width_rad=0.5)
+        w.step(90)
+
+        agent_tracks = viper_agent.amti_tracks(radar)
+        self.assertGreaterEqual(len(agent_tracks), 2)  # real EA-18G + DRFM false targets
+        for t in agent_tracks:
+            self.assertEqual(t.truth, 0)
+
+        # Also verify Vehicle.jam_deception directly with RGPO_VGPO mode
+        act2 = growler_v.jam_deception(
+            jammer,
+            fsim.EaDeceptionMode.RGPO_VGPO,
+            frequency_hz=9.86e9,
+            bandwidth_hz=40.0e6,
+            range_pull_rate_ms=200.0,
+            velocity_pull_rate_ms2=40.0,
+        )
+        self.assertGreater(act2, 0)
+        w.close()
+
 
 if __name__ == "__main__":
     unittest.main()

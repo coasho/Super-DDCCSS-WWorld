@@ -11029,7 +11029,7 @@
     {
       "path": "f22a.toml",
       "role": "design",
-      "sha256": "e9eb3d9772d99fb0bebb234f4b523d3667c1632cc56119ced0ecbd7f8906809b"
+      "sha256": "76bb7b5a9650a9ab0db19a3a896dcf9fbbcbab20a3cbd0c3f4783dbb7db2baf9"
     },
     {
       "path": "liquid.py",
@@ -11054,12 +11054,12 @@
     {
       "path": "pipeline.py",
       "role": "normal_model_stage",
-      "sha256": "8569d12582b9b90c688ea7a299d66c91fd726f0bafadf61e2821174779d4672c"
+      "sha256": "34260e16c91ea34b4327383d3d69fcb11d814a69c41d7988b1419a03b497a313"
     },
     {
       "path": "canonical-design-spec",
       "role": "effective_design_spec",
-      "sha256": "d7d3c5ea021094d49d32dbebb7fa80165ddce522a4311decab11deab2f396581"
+      "sha256": "49622044e51cee88f301cd7223742e3ef68f1e33e51f9c243f540b7611750e96"
     },
     {
       "path": "resources.py",
@@ -11074,7 +11074,7 @@
     {
       "path": "f22a.glb",
       "role": "glb",
-      "sha256": "81e8ec03720998b3ec5cc5a0ca632b6f2647d710904b2e45332bc0655004ef35"
+      "sha256": "67f45a89a635741656481779c4263c8d964cc4678ed19e06575e720b86699c8d"
     },
     {
       "path": "vulnerability.py",
@@ -11084,7 +11084,7 @@
     {
       "path": "breakup.py",
       "role": "native_partition_method",
-      "sha256": "d2f196f3216fa7fccf5efb26bf6e97cacb93358e4707824634d45d5a28ca0bc3"
+      "sha256": "5b72561e17b23cd0302872fd7cfb04c17f423b36e4502706e31a757eff1ee09a"
     },
     {
       "path": "manifold3d.cp313-win_amd64.pyd",

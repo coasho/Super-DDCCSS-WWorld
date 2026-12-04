@@ -6,6 +6,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 #define CHECK(cond)                                                                                  \
     do {                                                                                             \
@@ -353,13 +358,23 @@ int main(int argc, char** argv) {
         fsim_recording* rec = NULL;
         const fsim_recorded_sample* samples;
         const fsim_recorded_event* events;
+        char rec_path[512];
+        char sidecar[544];
+        const char* tmp_dir = getenv("TMP");
+        if (!tmp_dir || !*tmp_dir) tmp_dir = getenv("TEMP");
+        if (!tmp_dir || !*tmp_dir) tmp_dir = ".";
+#ifdef _WIN32
+        snprintf(rec_path, sizeof rec_path, "%s/fsim-c-abi-test-%d.fsrec", tmp_dir, _getpid());
+#else
+        snprintf(rec_path, sizeof rec_path, "%s/fsim-c-abi-test-%d.fsrec", tmp_dir, (int)getpid());
+#endif
         fsim_world_options_init(&wo);
         wo.name = "c-record";
         wo.publish = 0;
         wo.workers = 1;
         wo.pin_workers = 0;
         wo.jsbsim_root = argc > 1 ? argv[1] : NULL;
-        wo.record_path = "c-abi-test.fsrec";
+        wo.record_path = rec_path;
         CHECK(fsim_world_create(&wo, &world) == FSIM_OK);
         fsim_vehicle_spec_init(&spec);
         spec.name = "rec";
@@ -369,7 +384,7 @@ int main(int argc, char** argv) {
         CHECK(fsim_world_step(world, 12) == FSIM_OK);
         fsim_world_destroy(world);
         CHECK(fsim_recording_load("no-such.fsrec", &rec) != FSIM_OK);
-        CHECK(fsim_recording_load("c-abi-test.fsrec", &rec) == FSIM_OK);
+        CHECK(fsim_recording_load(rec_path, &rec) == FSIM_OK);
         CHECK(fsim_recording_frame_count(rec) == 12);
         CHECK(strcmp(fsim_recording_world_name(rec), "c-record") == 0);
         CHECK(fsim_recording_frame_skip(rec) == 4);
@@ -383,7 +398,11 @@ int main(int argc, char** argv) {
         CHECK(fsim_recording_samples(rec, 99, &n) == NULL && n == 0);
         fsim_recording_destroy(rec);
         fsim_recording_destroy(NULL);
-        remove("c-abi-test.fsrec");
+        remove(rec_path);
+        snprintf(sidecar, sizeof sidecar, "%s.m15", rec_path); remove(sidecar);
+        snprintf(sidecar, sizeof sidecar, "%s.tact", rec_path); remove(sidecar);
+        snprintf(sidecar, sizeof sidecar, "%s.debris", rec_path); remove(sidecar);
+        snprintf(sidecar, sizeof sidecar, "%s.vfx", rec_path); remove(sidecar);
     }
     /* A start's fuel (ABI 1.69): each tank the fraction of what it holds the spec gives - its design's own fill where it
        gives none, or where the caller's struct is from before the field; one shorter than the first there was is refused */
@@ -3444,6 +3463,160 @@ int main(int argc, char** argv) {
             CHECK(fsim_world_seal(world, &range) == FSIM_NOT_ALLOWED);
             fsim_world_destroy(range);
         }
+        fsim_world_destroy(world);
+    }
+    /* ABI 1.78: DRFM deceptive electronic-attack struct layout, all refusal paths, Agent scope & radar false targets */
+    {
+        typedef char fsim_drfm_size_ok[(sizeof(fsim_ea_deception_command) == 144) ? 1 : -1];
+        typedef char fsim_drfm_off_ver[(offsetof(fsim_ea_deception_command, version) == 4) ? 1 : -1];
+        typedef char fsim_drfm_off_pay[(offsetof(fsim_ea_deception_command, payload) == 8) ? 1 : -1];
+        typedef char fsim_drfm_off_mod[(offsetof(fsim_ea_deception_command, mode) == 12) ? 1 : -1];
+        typedef char fsim_drfm_off_cnt[(offsetof(fsim_ea_deception_command, contact) == 16) ? 1 : -1];
+        typedef char fsim_drfm_off_ftc[(offsetof(fsim_ea_deception_command, false_target_count) == 24) ? 1 : -1];
+        typedef char fsim_drfm_off_res[(offsetof(fsim_ea_deception_command, reserved) == 28) ? 1 : -1];
+        typedef char fsim_drfm_off_az[(offsetof(fsim_ea_deception_command, azimuth_centre_rad) == 32) ? 1 : -1];
+        typedef char fsim_drfm_off_rcs[(offsetof(fsim_ea_deception_command, false_target_rcs_m2) == 136) ? 1 : -1];
+        (void)sizeof(fsim_drfm_size_ok);
+        (void)sizeof(fsim_drfm_off_ver);
+        (void)sizeof(fsim_drfm_off_pay);
+        (void)sizeof(fsim_drfm_off_mod);
+        (void)sizeof(fsim_drfm_off_cnt);
+        (void)sizeof(fsim_drfm_off_ftc);
+        (void)sizeof(fsim_drfm_off_res);
+        (void)sizeof(fsim_drfm_off_az);
+        (void)sizeof(fsim_drfm_off_rcs);
+
+        fsim_world_options wo;
+        fsim_world* world = NULL;
+        fsim_world* growler_agent = NULL;
+        fsim_world* viper_agent = NULL;
+        fsim_vehicle_spec spec;
+        uint32_t growler = 0, viper = 0, jammer_idx = 0, radar_idx = 0, pcount = 0, pi = 0;
+        fsim_payload_info pinfo;
+        fsim_ea_deception_command dc, bad;
+        fsim_amti_command ac;
+        fsim_amti_track trks[16];
+        fsim_ms_result mr;
+        uint32_t tcount = 0, ti = 0;
+
+        CHECK(strcmp(fsim_ea_deception_mode_name(FSIM_EA_DECEPTION_NOISE), "noise") == 0);
+        CHECK(strcmp(fsim_ea_deception_mode_name(FSIM_EA_DECEPTION_RGPO), "rgpo") == 0);
+        CHECK(strcmp(fsim_ea_deception_mode_name(FSIM_EA_DECEPTION_VGPO), "vgpo") == 0);
+        CHECK(strcmp(fsim_ea_deception_mode_name(FSIM_EA_DECEPTION_RGPO_VGPO), "rgpo_vgpo") == 0);
+        CHECK(strcmp(fsim_ea_deception_mode_name(FSIM_EA_DECEPTION_FALSE_TARGETS), "false_targets") == 0);
+        CHECK(strcmp(fsim_ea_deception_mode_name(-1), "") == 0);
+        CHECK(strcmp(fsim_ea_deception_mode_name(5), "") == 0);
+        CHECK(strcmp(fsim_ea_deception_mode_name(99), "") == 0);
+
+        fsim_ea_deception_command_init(&dc);
+        CHECK(dc.struct_size == sizeof(fsim_ea_deception_command) && dc.version == 1u && dc.reserved == 0);
+        CHECK(dc.mode == FSIM_EA_DECEPTION_FALSE_TARGETS && dc.false_target_count == 3);
+        CHECK(isnan(dc.azimuth_half_width_rad) && isnan(dc.elevation_half_width_rad));
+        CHECK(isnan(dc.frequency_hz) && isnan(dc.bandwidth_hz) && isnan(dc.duration_s) && isnan(dc.false_target_rcs_m2));
+
+        fsim_world_options_init(&wo);
+        wo.name = "c-abi-drfm";
+        wo.publish = 0;
+        wo.workers = 1;
+        wo.pin_workers = 0;
+        wo.terrain = 0;
+        wo.seed = 77;
+        wo.jsbsim_root = argc > 1 ? argv[1] : NULL;
+        CHECK(fsim_world_create(&wo, &world) == FSIM_OK);
+
+        fsim_vehicle_spec_init(&spec);
+        spec.name = "viper-1";
+        spec.type = "jsbsim:f16c";
+        spec.latitude_deg = 37.64;
+        spec.longitude_deg = -122.40;
+        spec.altitude_msl_m = 6000.0;
+        spec.heading_deg = 90.0;
+        spec.airspeed_ms = 220.0;
+        CHECK(fsim_world_create_vehicle(world, &spec, &viper) == FSIM_OK);
+
+        fsim_vehicle_spec_init(&spec);
+        spec.name = "growler-red";
+        spec.type = "jsbsim:ea18g";
+        spec.latitude_deg = 37.64;
+        spec.longitude_deg = -122.12; /* ~25 km east of viper */
+        spec.altitude_msl_m = 6000.0;
+        spec.heading_deg = 270.0;
+        spec.airspeed_ms = 220.0;
+        CHECK(fsim_world_create_vehicle(world, &spec, &growler) == FSIM_OK);
+
+        pcount = fsim_vehicle_payload_count(world, growler);
+        jammer_idx = pcount;
+        for (pi = 0; pi < pcount; ++pi) {
+            fsim_payload_info_init(&pinfo);
+            if (fsim_vehicle_payload(world, growler, pi, &pinfo) == FSIM_OK &&
+                strcmp(fsim_payload_family_name(pinfo.family), "electronic_attack") == 0) {
+                jammer_idx = pi;
+                break;
+            }
+        }
+        CHECK(jammer_idx < pcount);
+
+        pcount = fsim_vehicle_payload_count(world, viper);
+        radar_idx = pcount;
+        for (pi = 0; pi < pcount; ++pi) {
+            fsim_payload_info_init(&pinfo);
+            if (fsim_vehicle_payload(world, viper, pi, &pinfo) == FSIM_OK &&
+                strcmp(fsim_payload_family_name(pinfo.family), "air_radar") == 0) {
+                radar_idx = pi;
+                break;
+            }
+        }
+        CHECK(radar_idx < pcount);
+
+        CHECK(fsim_agent_create(world, growler, "growler-agent", &growler_agent) == FSIM_OK);
+        CHECK(fsim_agent_create(world, viper, "viper-agent", &viper_agent) == FSIM_OK);
+
+        /* All C adapter argument & Agent-scope refusal paths */
+        CHECK(fsim_vehicle_ea_deception(NULL, growler, &dc, NULL, &mr) == FSIM_INVALID_ARGUMENT);
+        CHECK(fsim_vehicle_ea_deception(world, growler, NULL, NULL, &mr) == FSIM_INVALID_ARGUMENT);
+        bad = dc; bad.struct_size = (uint32_t)(sizeof(fsim_ea_deception_command) - 4);
+        CHECK(fsim_vehicle_ea_deception(world, growler, &bad, NULL, &mr) == FSIM_INVALID_ARGUMENT);
+        bad = dc; bad.version = 2u;
+        CHECK(fsim_vehicle_ea_deception(world, growler, &bad, NULL, &mr) == FSIM_INVALID_ARGUMENT);
+        bad = dc; bad.reserved = 1;
+        CHECK(fsim_vehicle_ea_deception(world, growler, &bad, NULL, &mr) == FSIM_INVALID_ARGUMENT);
+        bad = dc; bad.payload = 0x10000u;
+        CHECK(fsim_vehicle_ea_deception(world, growler, &bad, NULL, &mr) == FSIM_INVALID_ARGUMENT);
+        bad = dc; bad.mode = -1;
+        CHECK(fsim_vehicle_ea_deception(world, growler, &bad, NULL, &mr) == FSIM_INVALID_ARGUMENT);
+        bad = dc; bad.mode = 5;
+        CHECK(fsim_vehicle_ea_deception(world, growler, &bad, NULL, &mr) == FSIM_INVALID_ARGUMENT);
+        dc.payload = jammer_idx;
+        dc.mode = FSIM_EA_DECEPTION_FALSE_TARGETS;
+        CHECK(fsim_vehicle_ea_deception(viper_agent, growler, &dc, NULL, &mr) == FSIM_NOT_ALLOWED);
+
+        /* Power up jammer & victim radar, inject 4 DRFM false targets, verify victim radar & Agent truth==0 */
+        CHECK(fsim_vehicle_payload_state(world, growler, jammer_idx, FSIM_PAYLOAD_OPERATE, NULL, &mr) == FSIM_OK);
+        CHECK(fsim_vehicle_payload_state(world, viper, radar_idx, FSIM_PAYLOAD_OPERATE, NULL, &mr) == FSIM_OK);
+        CHECK(fsim_world_step(world, 200) == FSIM_OK);
+
+        dc.false_target_count = 4;
+        dc.frequency_hz = 9.86e9;
+        dc.bandwidth_hz = 40.0e6;
+        dc.range_offset_m = 1800.0;
+        CHECK(fsim_vehicle_ea_deception(growler_agent, growler, &dc, NULL, &mr) == FSIM_OK &&
+              mr.status == FSIM_COMMAND_ACCEPTED && mr.activity != 0);
+
+        fsim_amti_command_init(&ac);
+        ac.payload = radar_idx;
+        ac.mode = FSIM_AMTI_TRACK_WHILE_SCAN;
+        ac.range_scale_m = 60000.0;
+        ac.azimuth_half_width_rad = 0.5;
+        CHECK(fsim_vehicle_amti_search(world, viper, &ac, NULL, &mr) == FSIM_OK && mr.status == FSIM_COMMAND_ACCEPTED);
+        CHECK(fsim_world_step(world, 90) == FSIM_OK);
+
+        for (ti = 0; ti < 16; ++ti) fsim_amti_track_init(&trks[ti]);
+        CHECK(fsim_vehicle_amti_tracks(viper_agent, viper, radar_idx, trks, 16, &tcount) == FSIM_OK);
+        CHECK(tcount >= 2u); /* real growler + DRFM false targets */
+        for (ti = 0; ti < tcount && ti < 16u; ++ti) CHECK(trks[ti].truth == 0u);
+
+        fsim_world_destroy(viper_agent);
+        fsim_world_destroy(growler_agent);
         fsim_world_destroy(world);
     }
     printf("c abi ok\n");

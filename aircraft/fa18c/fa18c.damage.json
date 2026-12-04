@@ -15,6 +15,7 @@
   -4.5,
   11.25
  ],
+ "ejection_seat": true,
  "basis": {
   "limits": "the design's flight control envelope (its structure's limits)",
   "strength": "the design's ultimate load (1.5 x the flight control's n limits) at its design mass, flown symmetrically; tails and nose by the same rule (estimate)",
@@ -2786,9 +2787,9 @@
     -0.21953
    ],
    "half": [
-    0.49786,
-    0.31127,
-    0.0366
+    0.53784,
+    0.33626,
+    0.03954
    ],
    "tank": 3,
    "fuel_kg": 183.33333
@@ -2840,9 +2841,9 @@
     -0.21953
    ],
    "half": [
-    0.49786,
-    0.31127,
-    0.0366
+    0.53784,
+    0.33626,
+    0.03954
    ],
    "tank": 4,
    "fuel_kg": 183.33333

@@ -194,9 +194,6 @@ void FGRotor::ResetToIC(void)
 {
   FGThruster::ResetToIC();
   FreshStart = true;
-  RPM = 0.0;
-  Omega = 0.0;
-  EngineRPM = 0.0;
   beta_orient = 0.0;
   a0 = a_1 = b_1 = a_dw = 0.0;
   a1s = b1s = 0.0;
@@ -210,6 +207,9 @@ void FGRotor::ResetToIC(void)
   CollectiveCtrl = LateralCtrl = LongitudinalCtrl = 0.0;
   p_w = q_w = 0.0;
   if (!ExternalRPM) {
+    RPM = 0.0;
+    Omega = 0.0;
+    EngineRPM = 0.0;
     Transmission->SetEngineRPM(0.0);
     Transmission->SetThrusterRPM(0.0);
     Transmission->ResetFreeWheel(dt);

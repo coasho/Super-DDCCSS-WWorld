@@ -15,6 +15,7 @@
   -1.5,
   3.75
  ],
+ "ejection_seat": true,
  "basis": {
   "limits": "estimate: no published figure (FAR 25.337's minimum for its weight)",
   "strength": "the design's ultimate load (1.5 x the flight control's n limits) at its design mass, flown symmetrically; tails and nose by the same rule (estimate)",
@@ -4235,9 +4236,9 @@
     0.07704
    ],
    "half": [
-    0.22105,
-    0.11808,
-    0.04946
+    0.23975,
+    0.12807,
+    0.05364
    ],
    "tank": 2,
    "fuel_kg": 2750.0
@@ -4271,9 +4272,9 @@
     0.07704
    ],
    "half": [
-    0.22105,
-    0.11808,
-    0.04946
+    0.23975,
+    0.12807,
+    0.05364
    ],
    "tank": 3,
    "fuel_kg": 2750.0

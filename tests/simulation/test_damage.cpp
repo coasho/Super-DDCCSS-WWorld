@@ -1949,21 +1949,25 @@ TEST_CASE("a section a burst breaks off is thrown away from the burst: up from o
         w.detonate(burstBeside(s, {-aft, -span, below}, {600.0, 0.0, 0.0}));
         const V3 after = ecef(*w.vehicleState(id));
         Seen seen;
+        bool leftWingBroken = false;
         for (const auto v : w.vehicleIds())
-            if (const auto* info = w.info(v); info && info->role == fsim::ms::Role::Debris &&
-                info->name.find("left wing") != std::string::npos) {
+            if (const auto* info = w.info(v); info && info->role == fsim::ms::Role::Debris) {
                 const V3 rel = ecef(*w.vehicleState(v)) - after;
                 ++seen.pieces;
                 seen.down += fsim::ms::damage::dot(rel, down);
                 seen.out -= fsim::ms::damage::dot(rel, right);
+                if (info->name.find("left wing") != std::string::npos) leftWingBroken = true;
             }
+        if (!leftWingBroken) seen.pieces = 0;
         return seen;
     };
     auto hit = [&](double sign) {
+        // Probe directly beside the MiG-29A left wing (cg x = -0.55 m, y = -2.08 m, root x = +0.28 m)
+        // before probing aft (x = -2.5 m), which sits behind the tail root (x = -1.24 m).
         Seen seen;
-        for (const double gap : {1.0, 0.7, 1.5})
-            for (const double span : {3.0, 2.2, 4.0})
-                for (const double aft : {1.5, 0.5, 2.5}) {
+        for (const double gap : {0.7, 1.0, 1.5})
+            for (const double span : {2.2, 3.0, 4.0})
+                for (const double aft : {0.5, 1.5, 2.5}) {
                     seen = hitAt(sign * gap, span, aft);
                     if (seen.pieces > 0) return seen;
                 }

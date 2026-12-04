@@ -153,6 +153,24 @@ TEST_CASE("VIS-M14 TacticalOverlayLayoutV1 wire contracts and validators", "[tac
     CHECK(validTacticalRadarTrackV1(rt));
     rt.reserved[0] = 1;
     CHECK_FALSE(validTacticalRadarTrackV1(rt));
+
+    static_assert(sizeof(TacticalDircmBeamWireV1) == 80 && alignof(TacticalDircmBeamWireV1) == 8);
+    TacticalDircmBeamWireV1 db{};
+    CHECK_FALSE(validTacticalDircmBeamV1(db));
+    db.vehicleId = 7;
+    db.slot = 2;
+    db.aimDirEcef[0] = 1.0;
+    db.halfDivergenceRad = 0.0018f;
+    db.rangeM = 3500.0f;
+    db.powerW = 12.0f;
+    db.wavelengthUm = 4.15f;
+    db.passbandNm = 900.0f;
+    CHECK(validTacticalDircmBeamV1(db));
+    db.wavelengthUm = 0.0f;
+    CHECK_FALSE(validTacticalDircmBeamV1(db));
+    db.wavelengthUm = 4.15f;
+    db.reserved[0] = 1;
+    CHECK_FALSE(validTacticalDircmBeamV1(db));
 }
 
 TEST_CASE("VIS-M14 TacticalOverlaySegmentV1 live seqlock IPC and .tact replay roundtrip", "[tactical_overlays][vis-m14]") {
@@ -252,6 +270,20 @@ TEST_CASE("VIS-M14 TacticalOverlaySegmentV1 live seqlock IPC and .tact replay ro
         rtFalse.snrDb = 16.5f;
         rtFalse.flags = kTactTrackRawPlot | kTactTrackFalseTarget;
         f0.radarTracks.push_back(rtFalse);
+
+        TacticalDircmBeamWireV1 dircm{};
+        dircm.vehicleId = 5;
+        dircm.slot = 4;
+        dircm.originEcef[0] = -2700000.0;
+        dircm.originEcef[1] = -4260000.0;
+        dircm.originEcef[2] = 3890000.0;
+        dircm.aimDirEcef[0] = 1.0;
+        dircm.halfDivergenceRad = 0.002f;
+        dircm.rangeM = 4200.0f;
+        dircm.powerW = 14.0f;
+        dircm.wavelengthUm = 4.15f;
+        dircm.passbandNm = 900.0f;
+        f0.dircmBeams.push_back(dircm);
     }
 
     TacticalOverlayFrameV1 f1 = f0;
@@ -277,6 +309,11 @@ TEST_CASE("VIS-M14 TacticalOverlaySegmentV1 live seqlock IPC and .tact replay ro
     REQUIRE(got.propulsion.size() == 1u);
     CHECK(got.propulsion[0].engineCount == 8u);
     CHECK(got.propulsion[0].engineN2[7] == Catch::Approx(97.0f));
+    REQUIRE(got.dircmBeams.size() == 1u);
+    CHECK(got.dircmBeams[0].wavelengthUm == Catch::Approx(4.15f));
+    CHECK(got.dircmBeams[0].powerW == Catch::Approx(14.0f));
+    REQUIRE(got.radarTracks.size() == 2u);
+    CHECK((got.radarTracks[1].flags & kTactTrackFalseTarget) != 0u);
     reader.close();
     writer.close();
 
@@ -302,6 +339,9 @@ TEST_CASE("VIS-M14 TacticalOverlaySegmentV1 live seqlock IPC and .tact replay ro
     CHECK((sampled.radarTracks[0].flags & kTactTrackDesignated) != 0u);
     CHECK((sampled.radarTracks[1].flags & kTactTrackFalseTarget) != 0u);
     CHECK(sampled.radarTracks[1].snrDb == Catch::Approx(16.5f));
+    REQUIRE(sampled.dircmBeams.size() == 1u);
+    CHECK(sampled.dircmBeams[0].wavelengthUm == Catch::Approx(4.15f));
+    CHECK(sampled.dircmBeams[0].powerW == Catch::Approx(14.0f));
     REQUIRE(rep.atTime(1.55, sampled));
     CHECK(sampled.simTime == Catch::Approx(1.5));
     CHECK(sampled.radars[0].burnThroughRangeM == Catch::Approx(28000.0f));

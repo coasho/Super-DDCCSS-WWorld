@@ -48,19 +48,26 @@ void main() {
     vec3 skyAmb = mix(vec3(0.05, 0.06, 0.08), vec3(0.18, 0.24, 0.32), hemi) * daylight;
     vec3 sunCol = vec3(1.50, 1.42, 1.30) * daylight;
 
+    // Bucket / material tone thresholds (matched with DebrisVisuals::kBucketParachute & kParachuteMat*)
+    const float kBucketParachuteThreshold = 7.5; // bucket index 8 (kBucketParachute)
+    const float kMatWhiteMin  = 0.84;
+    const float kMatOrangeMin = 0.58;
+    const float kMatShroudMin = 0.36;
+    const float kMatSuitMin   = 0.18;
+
     vec3 color;
-    if (v_bucketId > 7.5) {
+    if (v_bucketId > kBucketParachuteThreshold) {
         // Matte ripstop nylon C-9 parachute canopy (alternating white & international orange gores),
         // charcoal nylon suspension cords, sage-olive flight suit, and matte white pilot helmet.
         vec3 clothAlbedo;
-        bool isCanopy = (tone > 0.58);
-        if (tone > 0.84) {
+        bool isCanopy = (tone > kMatOrangeMin);
+        if (tone > kMatWhiteMin) {
             clothAlbedo = vec3(0.90, 0.89, 0.85); // ripstop white gore
-        } else if (tone > 0.58) {
+        } else if (tone > kMatOrangeMin) {
             clothAlbedo = vec3(0.86, 0.25, 0.045); // international orange gore
-        } else if (tone > 0.36) {
+        } else if (tone > kMatShroudMin) {
             clothAlbedo = vec3(0.16, 0.17, 0.18); // suspension shroud lines
-        } else if (tone > 0.18) {
+        } else if (tone > kMatSuitMin) {
             clothAlbedo = vec3(0.20, 0.25, 0.17); // sage-olive Nomex flight suit
         } else {
             clothAlbedo = vec3(0.86, 0.86, 0.84); // matte white flight helmet
@@ -68,7 +75,7 @@ void main() {
         // Soft sunlit cloth translucency on thin ripstop canopy fabric; no metallic glare.
         float wrap = isCanopy ? (0.28 * max(dot(-N, L), 0.0)) : 0.0;
         vec3 H = normalize(L + V);
-        float clothSpec = pow(max(dot(N, H), 0.0), 10.0) * (tone <= 0.18 ? 0.18 : 0.03) * ndl;
+        float clothSpec = pow(max(dot(N, H), 0.0), 10.0) * (tone <= kMatSuitMin ? 0.18 : 0.03) * ndl;
         color = clothAlbedo * (skyAmb * 1.15 + sunCol * (ndl * 0.88 + wrap)) + sunCol * clothSpec;
     } else {
         // Blend painted aircraft aluminum toward matte soot/carbon charring on scorched & fractured zones.

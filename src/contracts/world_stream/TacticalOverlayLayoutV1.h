@@ -31,6 +31,7 @@ inline constexpr std::uint32_t kMaxTacticalWeaponsV1 = 32u;
 inline constexpr std::uint32_t kMaxTacticalSwathsV1 = 32u;
 inline constexpr std::uint32_t kMaxTacticalPropulsionV1 = 32u;
 inline constexpr std::uint32_t kMaxTacticalRadarTracksV1 = 256u;
+inline constexpr std::uint32_t kMaxTacticalDircmBeamsV1 = 64u;
 inline constexpr std::uint32_t kTacticalMaxEnginesV1 = 8u;
 
 // TacticalRadarTrackWireV1::flags (additive chunk for own-radar tracks & electronic false targets)
@@ -49,11 +50,10 @@ inline constexpr std::uint8_t kTactRadarJammed = 1u << 5;
 inline constexpr std::uint8_t kTactRadarHasTarget = 1u << 6;
 inline constexpr std::uint8_t kTactRadarSeeker = 1u << 7; ///< Guided missile seeker gimbal/IFOV cone (mode=SeekerModeV1, payloadIndex=WeaponPhase)
 
-// TacticalJammerLobeWireV1::flags
+// TacticalJammerLobeWireV1::flags (strictly RF EA jammers; optical DIRCM beams use TacticalDircmBeamWireV1)
 inline constexpr std::uint8_t kTactJamAllRound      = 1u << 0;
 inline constexpr std::uint8_t kTactJamComms         = 1u << 1;
 inline constexpr std::uint8_t kTactJamDrfmDeceptive = 1u << 2; ///< Coherent DRFM deceptive EA (RGPO/VGPO/false targets)
-inline constexpr std::uint8_t kTactJamDircmLaser    = 1u << 3; ///< Optical MWIR DIRCM laser countermeasure beam (AN/AAQ-24)
 
 // TacticalEsmRayWireV1::flags
 inline constexpr std::uint8_t kTactEsmWarning = 1u << 0;
@@ -227,6 +227,8 @@ struct alignas(64) TacticalOverlayHeaderV1 {
     std::uint32_t incarnation = 0;
     std::uint64_t publisherPid = 0;
     std::atomic<std::uint32_t> alive{0};
+    std::uint32_t dircmCapacity = 0;
+    std::uint32_t radarTrackCapacity = 0;
 };
 
 struct alignas(64) TacticalOverlaySlotV1 {
@@ -240,7 +242,11 @@ struct alignas(64) TacticalOverlaySlotV1 {
     std::uint32_t propulsionCount = 0;
     std::uint64_t sequence = 0;
     double simTime = 0.0;
+    std::uint32_t dircmCount = 0;
+    std::uint32_t radarTrackCount = 0;
 };
+static_assert(sizeof(TacticalOverlayHeaderV1) == 64 && alignof(TacticalOverlayHeaderV1) == 64, "TacticalOverlayHeaderV1 cacheline size");
+static_assert(sizeof(TacticalOverlaySlotV1) == 64 && alignof(TacticalOverlaySlotV1) == 64, "TacticalOverlaySlotV1 cacheline size");
 
 static_assert(std::is_trivially_copyable_v<TacticalRadarVolumeWireV1>, "radar wire must be trivially copyable");
 static_assert(std::is_trivially_copyable_v<TacticalJammerLobeWireV1>, "jammer wire must be trivially copyable");
@@ -357,6 +363,35 @@ inline bool validTacticalRadarTrackV1(const TacticalRadarTrackWireV1& t) noexcep
     for (std::uint8_t b : t.reserved) if (b != 0u) return false;
     for (double v : t.positionEcef) if (!std::isfinite(v)) return false;
     return std::isfinite(t.rangeM) && t.rangeM >= 0.0f && std::isfinite(t.rangeRateMs) && std::isfinite(t.snrDb);
+}
+
+/// Native optical MWIR/LWIR DIRCM directed laser countermeasure beam (80 B, align 8).
+struct alignas(8) TacticalDircmBeamWireV1 {
+    double originEcef[3] = {};       ///< Turret / platform origin ECEF (m)
+    double aimDirEcef[3] = {};       ///< Unit laser beam direction in ECEF
+    std::uint32_t slot = 0;          ///< Carrier vehicle slot
+    std::uint32_t vehicleId = 0;     ///< Carrier vehicle id
+    float halfDivergenceRad = 0.0f;  ///< Half-angle beam divergence (rad)
+    float rangeM = 0.0f;             ///< Rendered beam reach to threat or max range (m)
+    float powerW = 0.0f;             ///< Optical in-band laser power (W)
+    float wavelengthUm = 0.0f;       ///< Center optical wavelength (micrometres)
+    float passbandNm = 0.0f;         ///< Optical passband width (nm)
+    std::uint8_t flags = 0;          ///< Reserved beam flags (0)
+    std::uint8_t reserved[3] = {};
+};
+static_assert(std::is_trivially_copyable_v<TacticalDircmBeamWireV1>, "dircm beam wire must be trivially copyable");
+static_assert(sizeof(TacticalDircmBeamWireV1) == 80 && alignof(TacticalDircmBeamWireV1) == 8, "TacticalDircmBeamWireV1 stride frozen");
+
+inline bool validTacticalDircmBeamV1(const TacticalDircmBeamWireV1& b) noexcept {
+    if (!b.vehicleId || b.flags != 0u) return false;
+    for (std::uint8_t r : b.reserved) if (r != 0u) return false;
+    for (double v : b.originEcef) if (!std::isfinite(v)) return false;
+    for (double v : b.aimDirEcef) if (!std::isfinite(v)) return false;
+    return std::isfinite(b.halfDivergenceRad) && b.halfDivergenceRad >= 0.0f &&
+           std::isfinite(b.rangeM) && b.rangeM > 0.0f &&
+           std::isfinite(b.powerW) && b.powerW > 0.0f &&
+           std::isfinite(b.wavelengthUm) && b.wavelengthUm > 0.0f &&
+           std::isfinite(b.passbandNm) && b.passbandNm > 0.0f;
 }
 
 } // namespace fsim::ipc

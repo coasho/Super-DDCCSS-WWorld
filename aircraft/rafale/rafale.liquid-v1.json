@@ -13,8 +13,8 @@
     "authority": "original_unsplit_airframe_accessors_v1",
     "boundary": "delivered_original_neutral_polygonal_exterior",
     "structural_nodes": 5,
-    "triangles": 151662,
-    "vertices": 161449,
+    "triangles": 151024,
+    "vertices": 160618,
     "volume_m3": 34.3790036554767
   },
   "cells": [
@@ -729713,7 +729713,7 @@
     {
       "path": "pipeline.py",
       "role": "normal_model_stage",
-      "sha256": "8569d12582b9b90c688ea7a299d66c91fd726f0bafadf61e2821174779d4672c"
+      "sha256": "34260e16c91ea34b4327383d3d69fcb11d814a69c41d7988b1419a03b497a313"
     },
     {
       "path": "canonical-design-spec",
@@ -729733,7 +729733,7 @@
     {
       "path": "rafale.glb",
       "role": "glb",
-      "sha256": "7411ea8ad03c6355599517aba62c5f5cbd6a68715a8f111a6309abf5eb1b1ba4"
+      "sha256": "0143b8766308064265deb58a942f2b65b6339e958c730f99bdb6872891a2c3b1"
     },
     {
       "path": "vulnerability.py",
@@ -729743,7 +729743,7 @@
     {
       "path": "breakup.py",
       "role": "native_partition_method",
-      "sha256": "d2f196f3216fa7fccf5efb26bf6e97cacb93358e4707824634d45d5a28ca0bc3"
+      "sha256": "5b72561e17b23cd0302872fd7cfb04c17f423b36e4502706e31a757eff1ee09a"
     },
     {
       "path": "manifold3d.cp313-win_amd64.pyd",

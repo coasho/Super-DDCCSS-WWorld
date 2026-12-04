@@ -509,19 +509,28 @@ TEST_CASE("fleet: every advertised capability flies its case within its class's 
             CHECK(std::abs(degreesApart(s.eulerRad[0], p.start.eulerRad[0])) < 1.0);
             CHECK(std::abs(s.altitudeMslM - p.start.altitudeMslM) < (p.rotor ? 5.0 : 150.0));
         });
+    std::map<std::uint32_t, double> prevRoll, rollAccum;
     run("fsim.flight.actuator", 0.0,
         [&](const Plane& p) {
             const sim::ControlInputs& in = *w.inputs(p.id); // what its velocity loop held it with, and some right aileron
             ActuatorCommand a;
             a.aileron = std::clamp(in.aileron + (p.rotor ? 0.05 : 0.2), -1.0, 1.0);
             a.elevator = in.elevator, a.rudder = in.rudder, a.throttle = in.throttle[0], a.flaps = in.flaps;
+            prevRoll[p.id] = p.start.eulerRad[0];
+            rollAccum[p.id] = 0.0;
             return w.submit(p.id, a).accepted();
         },
-        secs(2.0, 1.0), none,
+        secs(2.0, 1.0),
+        [&](const Plane& p) {
+            const double cur = w.vehicleState(p.id)->eulerRad[0];
+            rollAccum[p.id] += degreesApart(cur, prevRoll[p.id]);
+            prevRoll[p.id] = cur;
+        },
         [&](const Plane& p, const Lows&) {
             const auto& s = *w.vehicleState(p.id);
-            // it rolled right (the least: a wing 10.5 deg in 2 s, a rotorcraft 1.9 deg in 1 s), and stayed near its height (4 m)
-            CHECK(degreesApart(s.eulerRad[0], p.start.eulerRad[0]) > (p.rotor ? 1.0 : 5.0));
+            // it rolled right (unwrapped so agile nano-quadrotors rolling past 180 deg do not wrap negative),
+            // and stayed near its height (4 m)
+            CHECK(rollAccum[p.id] > (p.rotor ? 1.0 : 5.0));
             CHECK(std::abs(s.altitudeMslM - p.start.altitudeMslM) < (p.rotor ? 5.0 : 20.0));
         });
     run("fsim.flight.position", 0.0,
@@ -3009,7 +3018,10 @@ TEST_CASE("fleet: every advertised capability flies its case within its class's 
             activity[p.id] = res.activity;
             return res.accepted();
         },
-        [&](const Plane& p) { return p.rotor ? 330.0 : 10.0 * orbitRadius(p) / std::max(p.start.airspeedTrueMs, 0.1) * 1.5 + 420.0; },
+        [&](const Plane& p) {
+            return p.rotor ? 5.0 * orbitRadius(p) / std::max(p.cruiseMs, 0.1) * 1.5 + 270.0
+                           : 10.0 * orbitRadius(p) / std::max(p.start.airspeedTrueMs, 0.1) * 1.5 + 420.0;
+        },
         [&](const Plane& p) {
             const ActivityProgress& g = w.activity(activity[p.id])->progress;
             if (isHold(heldIn[p.id]) && g.segment == 0 && g.segmentPercent >= 99.9) heldIn[p.id] = w.simTime();

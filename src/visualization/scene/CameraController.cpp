@@ -551,12 +551,14 @@ void CameraController::apply(vsg::ScrollWheelEvent& e) {
 
 void CameraController::update(const sim::VehicleState* target, double dtSeconds) {
     const bool hadTarget = hasTarget_;
-    hasTarget_ = target != nullptr;
     if (mode_ == Mode::Free) {
         // Detached Free / --view camera stays strictly at its configured focus & held altitude
-        // even as vehicles appear or are destroyed in the scene.
+        // even as vehicles appear or are destroyed in the scene. Keep hasTarget_ = false so a
+        // subsequent Free -> Chase/Orbit switch triggers the !hadTarget re-attach sequence cleanly.
+        hasTarget_ = false;
         if (target) lastTargetPos_ = positionEcef(*target);
     } else if (target) {
+        hasTarget_ = true;
         if (!hadTarget) {
             heldAltitude_ = false;
             if (resetWhileDetached_) {
@@ -581,7 +583,9 @@ void CameraController::update(const sim::VehicleState* target, double dtSeconds)
             }
         }
         lastTargetPos_ = positionEcef(*target);
-    } else if (hadTarget && vsg::length(lastTargetPos_) > 1.0) {
+    } else {
+        hasTarget_ = false;
+        if (hadTarget && vsg::length(lastTargetPos_) > 1.0) {
         // Followed vehicle was destroyed/retired: hold camera cleanly at its exact final 3-D point & orientation,
         // while remembering the user's pre-detach body-frame view so the next live vehicle inherits it verbatim!
         if ((transActive_ || (alignWithNose_ && (mode_ == Mode::Chase || mode_ == Mode::Orbit))) &&
@@ -611,6 +615,7 @@ void CameraController::update(const sim::VehicleState* target, double dtSeconds)
         }
         focus_ = lastTargetPos_;
         heldAltitude_ = true;
+        }
     }
     const bool followVehicle = target && mode_ != Mode::Free;
     if (!followVehicle && ground_ && !heldAltitude_) {

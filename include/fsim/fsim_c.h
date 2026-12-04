@@ -3058,7 +3058,7 @@ FSIM_API int fsim_vehicle_payload_task(fsim_world* world, uint32_t id, const fsi
 FSIM_API int fsim_vehicle_payload_report(const fsim_world* world, uint32_t id, uint32_t payload,
                                          fsim_payload_value* out, uint32_t max, uint32_t* count);
 
-/* Additive DRFM deceptive electronic-attack interface (V1, preserves fsim_payload_task ABI). */
+/* Additive DRFM deceptive electronic-attack interface (ABI 1.78, V1, preserves fsim_payload_task ABI). */
 enum fsim_ea_deception_mode {
     FSIM_EA_DECEPTION_NOISE = 0,
     FSIM_EA_DECEPTION_RGPO = 1,

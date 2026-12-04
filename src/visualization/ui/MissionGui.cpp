@@ -166,6 +166,7 @@ void MissionGui::cacheFocusedTactical(const ipc::TacticalOverlayFrameV1* tactica
     focusedRadars_.clear();
     ownRadarTracks_.clear();
     ownJammers_.clear();
+    ownDircmBeams_.clear();
     focusedEsm_.clear();
     focusedProp_.clear();
     if (!tactical || slot < 0) return;
@@ -176,9 +177,12 @@ void MissionGui::cacheFocusedTactical(const ipc::TacticalOverlayFrameV1* tactica
     for (const auto& tr : tactical->radarTracks) {
         if (static_cast<int>(tr.slot) == slot) ownRadarTracks_.push_back(tr);
     }
-    // STRICTLY own-platform EA transmitter only (never peek enemy jammer truth!)
+    // STRICTLY own-platform RF EA transmitter & optical DIRCM turrets only (never peek enemy truth!)
     for (const auto& j : tactical->jammers) {
         if (static_cast<int>(j.slot) == slot) ownJammers_.push_back(j);
+    }
+    for (const auto& b : tactical->dircmBeams) {
+        if (static_cast<int>(b.slot) == slot) ownDircmBeams_.push_back(b);
     }
     // STRICTLY own-platform RWR/ESM receiver intercepts only
     for (const auto& e : tactical->esmRays) {
@@ -313,9 +317,9 @@ void MissionGui::record(vsg::CommandBuffer&) const {
         (hasNativeRd || preset == WorkspacePreset::Custom)) {
         docked.push_back({kPanelSignal, hasNativeRd ? 1.15f : 0.45f});
     }
-    // 3. Own-Platform EA Transmitter & 360° Polar RWR/ESM Threat Ring (zero enemy truth peeking!)
+    // 3. Own-Platform EA Transmitter / DIRCM & 360° Polar RWR/ESM Threat Ring (zero enemy truth peeking!)
     if ((activePanels & kPanelEw) != 0u &&
-        (!ownJammers_.empty() || !focusedEsm_.empty() || !focusedRadars_.empty() ||
+        (!ownJammers_.empty() || !ownDircmBeams_.empty() || !focusedEsm_.empty() || !focusedRadars_.empty() ||
          preset == WorkspacePreset::Avionics || preset == WorkspacePreset::Emso || preset == WorkspacePreset::Custom)) {
         docked.push_back({kPanelEw, 1.05f});
     }
@@ -736,8 +740,13 @@ void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) co
                 dl->AddText(ImVec2(tx + hb + 4.0f * k, ty - ImGui::GetTextLineHeight() * 0.5f), tCol, text);
             }
         }
-        // Plot own-radar tracks & DRFM/chaff false targets on B-Scope (strictly own sensor tracks, truth == 0!).
+        // Plot own-radar tracks & DRFM/chaff false targets on B-Scope.
+        // Referee/Split diagnostic views highlight false-target plots (kTactTrackFalseTarget, truth == 0);
+        // Agent Fog-of-War hides that ground-truth classification and renders them identically to real tracks.
         if (!isSeeker && hasOwnState_ && !ownRadarTracks_.empty()) {
+            const bool revealFalseTargets =
+                !controls_ ||
+                controls_->fogOfWarMode.load(std::memory_order_relaxed) != static_cast<int>(FogOfWarMode::AgentFogOfWar);
             std::uint32_t falseCount = 0u;
             for (const auto& tr : ownRadarTracks_) {
                 double trAz = 0.0, trEl = 0.0, trDist = 0.0;
@@ -747,18 +756,18 @@ void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) co
                 const float px = std::clamp(xOf(trAz), p0.x + 4.0f, p1.x - 4.0f);
                 const float py = yOf(trRng);
                 const bool isFalse = (tr.flags & ipc::kTactTrackFalseTarget) != 0u;
-                if (isFalse) {
+                if (isFalse && revealFalseTargets) {
                     ++falseCount;
                     const float d = 5.2f * k;
                     const ImVec2 dia[4] = {{px, py - d}, {px + d, py}, {px, py + d}, {px - d, py}};
                     dl->AddPolyline(dia, 4, colour(255, 114, 238, 245), ImDrawFlags_Closed, 1.6f * k);
-                } else if ((tr.flags & ipc::kTactTrackConfirmed) != 0u) {
+                } else if (isFalse || (tr.flags & ipc::kTactTrackConfirmed) != 0u) {
                     const float hb = 3.8f * k;
                     const ImU32 c = (tr.flags & ipc::kTactTrackDesignated) ? colour(255, 212, 74, 250) : colour(104, 232, 198, 235);
                     dl->AddRect(ImVec2(px - hb, py - hb), ImVec2(px + hb, py + hb), c, 0.0f, 0, 1.4f * k);
                 }
             }
-            if (falseCount > 0u) {
+            if (revealFalseTargets && falseCount > 0u) {
                 char ftBuf[48];
                 std::snprintf(ftBuf, sizeof ftBuf, "DRFM 假目标 ×%u", static_cast<unsigned>(falseCount));
                 const ImVec2 fsz = ImGui::CalcTextSize(ftBuf);
@@ -1277,23 +1286,21 @@ void MissionGui::drawEwPanel(const DockRect& rect, std::uint32_t activePanels) c
     }
     ImGui::SetWindowFontScale(rect.fontScale);
 
-    // 1. Own platform's OWN active EA / DIRCM transmitter (if focused on an EA or DIRCM-equipped aircraft)
-    if (!ownJammers_.empty()) {
-        for (const auto& j : ownJammers_) {
-            if ((j.flags & ipc::kTactJamDircmLaser) != 0u) {
-                const double lambdaUm = (j.frequencyGhz > 100.0f) ? (299792.458 / static_cast<double>(j.frequencyGhz)) : 4.15;
-                const double powerW = std::pow(10.0, static_cast<double>(j.erpDbw) * 0.1);
-                ImGui::TextColored(tint(0.30f, 1.0f, 0.78f), "本机 DIRCM 激光 · %.1f µm · %.1f W · %.1f km",
-                                   lambdaUm, powerW, static_cast<double>(j.rangeM) * 1e-3);
-            } else if ((j.flags & ipc::kTactJamDrfmDeceptive) != 0u) {
-                ImGui::TextColored(tint(0.98f, 0.48f, 1.0f), "本机 DRFM 欺骗 · %.1f GHz · %.0f dBW · %.0f MHz",
-                                   static_cast<double>(j.frequencyGhz), static_cast<double>(j.erpDbw),
-                                   static_cast<double>(j.bandwidthMhz));
-            } else {
-                ImGui::TextColored(tint(0.84f, 0.56f, 1.0f), "本机干扰 · %.1f GHz · %.0f dBW · %.0f MHz",
-                                   static_cast<double>(j.frequencyGhz), static_cast<double>(j.erpDbw),
-                                   static_cast<double>(j.bandwidthMhz));
-            }
+    // 1. Own platform's OWN active optical DIRCM turrets & RF EA transmitters
+    for (const auto& b : ownDircmBeams_) {
+        ImGui::TextColored(tint(0.30f, 1.0f, 0.78f), "本机 DIRCM 激光 · %.1f µm · %.1f W · %.1f km",
+                           static_cast<double>(b.wavelengthUm), static_cast<double>(b.powerW),
+                           static_cast<double>(b.rangeM) * 1e-3);
+    }
+    for (const auto& j : ownJammers_) {
+        if ((j.flags & ipc::kTactJamDrfmDeceptive) != 0u) {
+            ImGui::TextColored(tint(0.98f, 0.48f, 1.0f), "本机 DRFM 欺骗 · %.1f GHz · %.0f dBW · %.0f MHz",
+                               static_cast<double>(j.frequencyGhz), static_cast<double>(j.erpDbw),
+                               static_cast<double>(j.bandwidthMhz));
+        } else {
+            ImGui::TextColored(tint(0.84f, 0.56f, 1.0f), "本机干扰 · %.1f GHz · %.0f dBW · %.0f MHz",
+                               static_cast<double>(j.frequencyGhz), static_cast<double>(j.erpDbw),
+                               static_cast<double>(j.bandwidthMhz));
         }
     }
     if (!focusedRadars_.empty() && (focusedRadars_[0].flags & ipc::kTactRadarJammed) != 0u) {

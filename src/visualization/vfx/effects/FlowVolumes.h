@@ -204,6 +204,7 @@ private:
     std::vector<Burst> bursts_;
     std::vector<Leak> leaks_;
     std::vector<PoolFire> pools_;
+    std::vector<vsg::dvec3> craterPoolCenters_; ///< Deduplication centres (ECEF) for presentation-side crater PoolFires
     FlowSolver::GroundPlane groundPlane_;
     std::vector<vsg::dvec2> aircraft_; ///< by slot: span (m), mass (kg)
     std::vector<FlowSolver::Sphere> sources_;

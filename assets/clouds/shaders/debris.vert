@@ -11,10 +11,10 @@ layout(push_constant) uniform PushConstants {
 } pc;
 
 struct DebrisInstance {
-    vec4 posAndTemp;     // xyz = eye-relative ECEF (m), w = temperature (K)
-    vec4 quat;           // unit quaternion body->ECEF (x, y, z, w)
-    vec4 scaleAndScorch; // xyz = half-extents (m), w = scorch (0..1)
-    vec4 colorAndArch;   // rgb = base metal albedo, w = archetype id
+    vec4 posAndTemp;      // xyz = eye-relative ECEF (m), w = temperature (K)
+    vec4 quat;            // unit quaternion body->ECEF (x, y, z, w)
+    vec4 scaleAndScorch;  // xyz = half-extents (m), w = scorch (0..1)
+    vec4 colorAndBucket;  // rgb = base albedo, w = DebrisVisuals solid bucket index (0..8; 8 = kBucketParachute)
 };
 
 layout(std430, set = 0, binding = 0) readonly buffer Instances {
@@ -55,8 +55,8 @@ void main() {
 
     v_posRelEye = posRel;
     v_normalEcef = nWorld;
-    v_baseColor = inst.colorAndArch.rgb;
+    v_baseColor = inst.colorAndBucket.rgb;
     v_params = vec4(inst.posAndTemp.w, inst.scaleAndScorch.w, inMeta.x, inMeta.y);
-    v_bucketId = inst.colorAndArch.w;
+    v_bucketId = inst.colorAndBucket.w;
     gl_Position = pc.projection * pc.modelView * vec4(posRel, 1.0);
 }

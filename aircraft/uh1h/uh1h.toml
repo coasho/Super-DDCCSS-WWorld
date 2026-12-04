@@ -89,6 +89,7 @@ power_shp = 1100.0                 # T53
 # constant rpm); the rotors' load is fed forward, so the rpm holds unless the power runs out
 governor = { kp = 0.295, ki = 0.295, kd = 0.0, lag_s = 0.0 }
 sfc_lb_per_shp_h = 0.623           # FUEL: 514 lb/h at 825 shp, the nearest a T53 has published on a Huey
+exhaust = { position = [5.906, 0.0, 2.177], diameter = 0.38, exhaust_k = 820 }
 
 [fuel]
 # the cells full, 1,400 lb (FUEL): full as it spawns, their fuel part of the weight above (the airframe

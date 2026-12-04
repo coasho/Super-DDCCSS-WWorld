@@ -184,6 +184,12 @@ labels = ["hangar"]
 build = false
 
 [[scope]]
+name = "resource asset provenance"
+paths = ["tools/validation/resources/**"]
+labels = ["resources"]
+build = false
+
+[[scope]]
 name = "launchers"
 paths = ["fsim.cmd", "tools/launch/**", "tests/compatibility/test_launchers.ps1"]
 labels = ["launcher"]

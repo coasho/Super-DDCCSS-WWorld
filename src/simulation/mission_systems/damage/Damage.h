@@ -157,6 +157,7 @@ struct Airframe {
     V3 originDesign;               ///< the origin in its design's (and JSBSim's structural) frame: x aft, y right, z up
     double designMassKg = 0.0;
     double nLimit[2] = {0.0, 0.0}, nUltimate[2] = {0.0, 0.0};
+    std::optional<bool> ejectionSeat; ///< Authored ejection-seat fit from damage.json (fallback: crew + nLimit[1] >= 6.0)
     std::vector<Section> sections;
     std::vector<Panel> panels;
     std::vector<Component> components;

@@ -100,6 +100,7 @@ private:
     void rangeFor(unsigned worker, std::size_t n, std::size_t& begin, std::size_t& end) const noexcept;
 
     std::vector<std::unique_ptr<FlightModel>> models_;
+    std::vector<ObservedStepSourceV1*> observedSources_;
     // Never moves: the SDK hands out pointers into it (fsim_vehicle_state_ptr,
     // Vehicle::state(), the Python SDK's zero-copy views) and promises they
     // hold until the vehicle is removed. A vector would reallocate as

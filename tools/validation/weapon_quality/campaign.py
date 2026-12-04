@@ -37,6 +37,7 @@ def main():
         p.add_argument('--'+key,type=Path,required=True)
     p.add_argument('--powershell',type=Path,required=True)
     p.add_argument('--jobs',type=int,choices=range(1,17),default=8)
+    p.add_argument('--legacy-nonrotor-scope',action='store_true',help='Reproduce historical 2026-11-01 28-case rotor exclusion instead of running all families')
     a=p.parse_args()
     for path in (ROOT,a.output,a.prefix,a.git_source_root,a.deps_prefix,a.catch2_source,a.maps_dir,a.powershell,a.python_test_path):allowed(path)
     if not a.python_test_path.is_dir():raise ValueError('Existing complete Python test dependencies required')
@@ -154,14 +155,16 @@ def main():
         chain_runs_path.write_text(json.dumps(chain_runs,indent=2,allow_nan=False)+'\n',encoding='utf-8')
         record['native_full_chain']=dict(source_epoch=dict(path=str(chain_epoch_path),sha256=sha(chain_epoch_path)),
             runs=dict(path=str(chain_runs_path),sha256=sha(chain_runs_path)));save()
+        expected_excluded=28 if a.legacy_nonrotor_scope else 0
+        scope_args=['--legacy-nonrotor-scope'] if a.legacy_nonrotor_scope else ['--all-families']
         for preset in ('ucrt64-headless','ucrt64-release'):
             folder=out/preset
             run(preset+'-full',[sys.executable,ROOT/'tools/validation/aerodynamics/sim_m02_closure.py','--source-root',ROOT,
                 '--preset',preset,'--output',folder,'--production',production,'--git-source-root',a.git_source_root,
-                '--maps-dir',maps_root,'--powershell',a.powershell,'--jobs',a.jobs],11000,
+                '--maps-dir',maps_root,'--powershell',a.powershell,'--jobs',a.jobs,*scope_args],11000,
                 extra_env=dict(FSIM_AAM_CHAIN_EPOCH=str(chain_epoch_path)))
             result=read(folder/'regression.json')
-            if not result.get('passed') or result.get('excluded')!=28 or result.get('policy_sha256')!=APPROVED_ROTOR_POLICY:
+            if not result.get('passed') or result.get('excluded')!=expected_excluded or result.get('policy_sha256')!=APPROVED_ROTOR_POLICY:
                 raise ValueError('Incomplete full regression or changed approved scope')
             record['full_regression'][preset]=dict(path=str(folder/'regression.json'),sha256=sha(folder/'regression.json'),
                 discovered=result['discovered'],executed=result['executed'],deferred=result['excluded'],

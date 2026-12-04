@@ -331,6 +331,14 @@ vsg::ref_ptr<vsg::VertexDraw> buildEjectionSeatMesh() {
     return buildMeshDraw(pos, norm, meta);
 }
 
+// Shared material tone constants for kBucketParachute (must match assets/clouds/shaders/debris.frag)
+constexpr float kParachuteMatHelmet    = 0.12f; // <= 0.18 in debris.frag
+constexpr float kParachuteMatSuit      = 0.28f; // (0.18, 0.36] in debris.frag
+constexpr float kParachuteMatSuitBoots = 0.26f; // (0.18, 0.36] in debris.frag
+constexpr float kParachuteMatShroud    = 0.46f; // (0.36, 0.58] in debris.frag
+constexpr float kParachuteMatOrange    = 0.72f; // (0.58, 0.84] in debris.frag
+constexpr float kParachuteMatWhite     = 0.96f; // >  0.84 in debris.frag
+
 /// Procedural inflated hemispherical ribbed parachute canopy (+Z up in surfaceFrameQuat!), shroud lines & pilot figure.
 vsg::ref_ptr<vsg::VertexDraw> buildParachutePilotMesh() {
     std::vector<vsg::vec3> pos, norm;
@@ -363,8 +371,8 @@ vsg::ref_ptr<vsg::VertexDraw> buildParachutePilotMesh() {
             const vsg::vec3 p11 = domePt(ir + 1, ig + 1), p01 = domePt(ir, ig + 1);
             const vsg::vec3 n00 = domeNorm(ir, ig), n10 = domeNorm(ir + 1, ig);
             const vsg::vec3 n11 = domeNorm(ir + 1, ig + 1), n01 = domeNorm(ir, ig + 1);
-            // Military C-9 alternating international-orange (0.72) and ripstop-white (0.96) gores
-            const float tone = ((ig % 2) == 0) ? 0.96f : 0.72f;
+            // Military C-9 alternating international-orange and ripstop-white gores
+            const float tone = ((ig % 2) == 0) ? kParachuteMatWhite : kParachuteMatOrange;
             pushSmoothTri(p00, p10, p11, n00, n10, n11, tone);
             pushSmoothTri(p00, p11, p01, n00, n11, n01, tone);
         }
@@ -376,16 +384,16 @@ vsg::ref_ptr<vsg::VertexDraw> buildParachutePilotMesh() {
         const vsg::vec3 top(c * 0.97f, sn * 0.97f, 0.28f);
         const vsg::vec3 bot(c * 0.08f, sn * 0.08f, -0.56f);
         const vsg::vec3 side(-sn * 0.0085f, c * 0.0085f, 0.0f);
-        pushTriMesh(pos, norm, meta, top - side, top + side, bot + side, 0.0f, 0.46f);
-        pushTriMesh(pos, norm, meta, top - side, bot + side, bot - side, 0.0f, 0.46f);
+        pushTriMesh(pos, norm, meta, top - side, top + side, bot + side, 0.0f, kParachuteMatShroud);
+        pushTriMesh(pos, norm, meta, top - side, bot + side, bot - side, 0.0f, kParachuteMatShroud);
     }
     // Suspended pilot figure (white HGU-55 helmet + dark visor, sage-olive flight suit torso, arms, harness & boots)
-    pushBoxMesh(pos, norm, meta, {0.0f, 0.0f, -0.54f}, {0.068f, 0.065f, 0.058f}, 0.0f, 0.12f);  // matte white flight helmet
-    pushBoxMesh(pos, norm, meta, {0.0f, 0.0f, -0.70f}, {0.075f, 0.105f, 0.105f}, 0.0f, 0.28f);  // sage-olive flight suit torso
-    pushBoxMesh(pos, norm, meta, {0.0f, -0.115f, -0.64f}, {0.036f, 0.032f, 0.075f}, 0.0f, 0.28f); // left arm gripping riser
-    pushBoxMesh(pos, norm, meta, {0.0f,  0.115f, -0.64f}, {0.036f, 0.032f, 0.075f}, 0.0f, 0.28f); // right arm gripping riser
-    pushBoxMesh(pos, norm, meta, {0.0f, -0.048f, -0.89f}, {0.042f, 0.038f, 0.095f}, 0.0f, 0.26f); // left leg
-    pushBoxMesh(pos, norm, meta, {0.0f,  0.048f, -0.89f}, {0.042f, 0.038f, 0.095f}, 0.0f, 0.26f); // right leg
+    pushBoxMesh(pos, norm, meta, {0.0f, 0.0f, -0.54f}, {0.068f, 0.065f, 0.058f}, 0.0f, kParachuteMatHelmet);
+    pushBoxMesh(pos, norm, meta, {0.0f, 0.0f, -0.70f}, {0.075f, 0.105f, 0.105f}, 0.0f, kParachuteMatSuit);
+    pushBoxMesh(pos, norm, meta, {0.0f, -0.115f, -0.64f}, {0.036f, 0.032f, 0.075f}, 0.0f, kParachuteMatSuit);
+    pushBoxMesh(pos, norm, meta, {0.0f,  0.115f, -0.64f}, {0.036f, 0.032f, 0.075f}, 0.0f, kParachuteMatSuit);
+    pushBoxMesh(pos, norm, meta, {0.0f, -0.048f, -0.89f}, {0.042f, 0.038f, 0.095f}, 0.0f, kParachuteMatSuitBoots);
+    pushBoxMesh(pos, norm, meta, {0.0f,  0.048f, -0.89f}, {0.042f, 0.038f, 0.095f}, 0.0f, kParachuteMatSuitBoots);
     return buildMeshDraw(pos, norm, meta);
 }
 
@@ -831,10 +839,12 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
         }
         if (!renderedAsRealSection) {
             std::size_t bucketIdx = 0;
-            if (partTag == ipc::DebrisPartTagV1::EjectionElement) {
-                if (arch == ipc::DebrisArchetypeV1::AirframeHull) bucketIdx = kBucketParachute;
-                else if (arch == ipc::DebrisArchetypeV1::BurningChunk) bucketIdx = kBucketSeat;
-                else bucketIdx = kBucketCanopy;
+            if (arch == ipc::DebrisArchetypeV1::EjectionParachute) {
+                bucketIdx = kBucketParachute;
+            } else if (arch == ipc::DebrisArchetypeV1::EjectionSeat) {
+                bucketIdx = kBucketSeat;
+            } else if (arch == ipc::DebrisArchetypeV1::EjectionCanopy) {
+                bucketIdx = kBucketCanopy;
             } else {
                 const std::uint8_t tagNum = static_cast<std::uint8_t>(partTag);
                 if (tagNum >= static_cast<std::uint8_t>(ipc::DebrisPartTagV1::VoronoiShard0) &&
@@ -848,8 +858,7 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
         }
 
         // --- 4. Tight Flame Core + Continuous Volumetric Smoke Ribbon ---
-        const bool isEjectionSeatRocket = (partTag == ipc::DebrisPartTagV1::EjectionElement &&
-                                           arch == ipc::DebrisArchetypeV1::BurningChunk);
+        const bool isEjectionSeatRocket = (arch == ipc::DebrisArchetypeV1::EjectionSeat);
         const float extent = std::max({b.halfExtentsM[0], b.halfExtentsM[1], b.halfExtentsM[2], 0.04f});
         const bool burning = (b.flags & ipc::kDebrisFlagBurning) != 0u || b.temperatureK > 1150.0f;
         const bool smoking = (b.flags & ipc::kDebrisFlagSmoking) != 0u || b.smokeIntensity > 0.12f || burning;

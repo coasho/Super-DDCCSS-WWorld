@@ -8,11 +8,11 @@
 
 namespace fsim::sim {
 namespace {
-void observedStep(FlightModel& model,const ControlInputs& input,NativeStepObserverV1 observer) {
+void observedStep(FlightModel& model,ObservedStepSourceV1* direct,const ControlInputs& input,NativeStepObserverV1 observer) {
     const auto previous=nativeStepObserverV1;
     const bool hasPrimary=observer.model&&observer.observe;
     if(!hasPrimary) {
-        if(auto* direct=dynamic_cast<ObservedStepSourceV1*>(&model);direct&&previous.model&&previous.observe) {
+        if(direct&&previous.model&&previous.observe) {
             ScopedNativeStepObserverV1 suppress({});
             direct->stepObservedV1(input,previous);
             return;
@@ -33,7 +33,7 @@ void observedStep(FlightModel& model,const ControlInputs& input,NativeStepObserv
         }
     } fanout{observer,previous};
     const NativeStepObserverV1 combined=hasPrevious?NativeStepObserverV1{observer.model,&fanout,&Fanout::observe}:observer;
-    if(auto* direct=dynamic_cast<ObservedStepSourceV1*>(&model)) {
+    if(direct) {
         ScopedNativeStepObserverV1 suppress({});
         direct->stepObservedV1(input,combined);
         return;
@@ -61,6 +61,7 @@ VehiclePool::~VehiclePool() {
 
 std::size_t VehiclePool::add(std::unique_ptr<FlightModel> model) {
     assert(model);
+    observedSources_.push_back(dynamic_cast<ObservedStepSourceV1*>(model.get()));
     models_.push_back(std::move(model));
     states_.emplace_back();
     active_.push_back(1);
@@ -80,17 +81,18 @@ void VehiclePool::runItem(std::size_t i, const Job& job) {
         return;
     }
     FlightModel& m = *models_[i];
+    ObservedStepSourceV1* direct = observedSources_[i];
     if (!job.refreshOnly && active_[i]) {
         if (preStep_) {
             ControlInputs in = job.inputs[i];
             for (int k = 0; k < job.frameSkip; ++k) {
                 preStep_(i, k, m, in);
-                observedStep(m,in,nativeObserverFactoryV1_?nativeObserverFactoryV1_(i,k,m):NativeStepObserverV1{});
+                observedStep(m,direct,in,nativeObserverFactoryV1_?nativeObserverFactoryV1_(i,k,m):NativeStepObserverV1{});
             }
         } else {
             const ControlInputs& in = job.inputs[i];
             for (int k = 0; k < job.frameSkip; ++k)
-                observedStep(m,in,nativeObserverFactoryV1_?nativeObserverFactoryV1_(i,k,m):NativeStepObserverV1{});
+                observedStep(m,direct,in,nativeObserverFactoryV1_?nativeObserverFactoryV1_(i,k,m):NativeStepObserverV1{});
         }
     }
     m.state(states_[i]);

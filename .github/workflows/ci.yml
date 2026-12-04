@@ -1,8 +1,7 @@
-# Builds the headless platform (the simulation, the SDK, the Python package, hangar) with the project's toolchain and
-# runs every test, including launcher and installed SDK acceptance. The viewer is not built here: it needs a GPU, and its frame rate is held on a machine with one
+# Builds the headless platform (simulation, SDK, Python package, hangar) with the project's toolchain and
+# runs every registered test with --no-tests=error, plus installed distribution staging and Hangar producer-epoch
+# parity checks. The viewer is not built here: it requires a GPU and is validated on a Vulkan workstation
 # (tools/validation/viewer_perf/viewer_perf.py).
-#
-# Written 2026-10-11; local headless entry points are verified, but this workflow has not run on GitHub.
 name: ci
 
 on:
@@ -40,7 +39,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Python packages (hangar, the tests)
-        run: python -m pip install numpy scipy matplotlib pillow manifold3d
+        run: python -m pip install --only-binary=:all: numpy==2.4.6 scipy==1.18.1 matplotlib==3.10.9 pillow==12.2.0 manifold3d==3.5.4
 
       # Keep the UCRT64 installation under D:/ENV and pass its actual prefix to the launcher.
       - uses: msys2/setup-msys2@v2
@@ -66,7 +65,7 @@ jobs:
 
       - name: Configure
         shell: pwsh
-        run: .\fsim.cmd configure "-DFSIM_PYTHON_EXECUTABLE=${{ steps.python.outputs.python-path }}"
+        run: .\fsim.cmd configure "-DFSIM_PYTHON_EXECUTABLE=${{ steps.python.outputs.python-path }}" -DFSIM_REQUIRE_ARCHITECTURE_CHECKS=ON
 
       - name: Build
         shell: pwsh
@@ -74,18 +73,19 @@ jobs:
 
       - name: Test
         shell: pwsh
-        run: .\fsim.cmd test -j 4 --timeout 3600
+        run: .\fsim.cmd test --no-tests=error -j 4 --timeout 3600
 
       - name: Stage enabled distributions
         shell: pwsh
         run: .\fsim.cmd dist
 
-      # The generated files in the repository are what the tool makes (docs/hangar.md, "Built again"): every store
-      # through hangar's pipeline, what each design gives the viewer's effects, and one aircraft through every stage
-      # (all 35 take hours: tools/models/hangar/rebuild_all.py, on a developer's machine before a release)
+      # Verify checked-in aircraft/store artifacts match current generators:
+      # all 35 aircraft producer-epoch hashes + stores + effects + full c172 rebuild parity.
       - name: hangar - built again
         shell: pwsh
         run: |
+          python -B tools/validation/resources/check_hangar_epoch.py --repo .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\fsim.cmd hangar stores
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\fsim.cmd hangar effects
@@ -100,4 +100,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-log
-          path: build/ucrt64-headless/Testing/Temporary/LastTest.log
+          path: |
+            build/ucrt64-headless/Testing/Temporary/LastTest.log
+            build/hangar-rebuild/*.log

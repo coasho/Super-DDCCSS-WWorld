@@ -1378,6 +1378,8 @@ private:
     void retireDestroyedVehicles();
     void applySlidePose(std::size_t slot, sim::VehicleState& state) const noexcept;
     ms::damage::V3 terrainNormalAt(double latRad, double lonRad) const noexcept;
+    ms::damage::SurfaceKind detectImpactSurfaceAt(double latRad, double lonRad,
+                                                  const ms::damage::V3* normalEcef = nullptr) const noexcept;
     ms::damage::SurfaceKind detectImpactSurface(const sim::VehicleState& state,
                                                 const ms::damage::V3* normalEcef = nullptr) const noexcept;
     void evaluateUnsectionedDetonationTargets(const Detonation& d, const ms::damage::Warhead& warhead,

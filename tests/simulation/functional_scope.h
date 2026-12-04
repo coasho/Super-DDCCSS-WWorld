@@ -1,8 +1,9 @@
 #pragma once
 
-// Test population policy only. The ordinary suite retains every family.
-// The explicitly authorized SIM-M02 closure scope defers rotor flight cases;
-// no command, physical parameter, assertion or numerical threshold is changed.
+// Test population policy only. The ordinary suite retains every family
+// (including all 28 rotorcraft cases). The historical 2026-11-01 SIM-M02
+// non-rotor closure scope (`sim-m02-nonrotor-v1`) is opt-in via environment
+// variable and retains unchanged fixed-wing assertions when enabled.
 #include <cstdlib>
 #include <cstring>
 #include <iostream>

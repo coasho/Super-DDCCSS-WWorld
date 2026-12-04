@@ -574,6 +574,7 @@ void FlowVolumes::clear() {
     bursts_.clear();
     leaks_.clear();
     pools_.clear();
+    craterPoolCenters_.clear();
     groundPlane_ = {};
     haveOrigin_ = false;
     lastTime_ = -1.0;
@@ -719,6 +720,54 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
     // (a replay's seek back: start over)
     if (lastTime_ >= 0.0 && now < lastTime_ - 0.25) clear();
     lastTime_ = now;
+
+    // Presentation-only ground crater residual fire/smoke: derived directly from grounded burning
+    // munition crater debris cores in DebrisFrameV1 so World::detonate() never emits synthetic Fire events.
+    if (debris && !debris->bodies.empty()) {
+        for (const auto& b : debris->bodies) {
+            if (b.archetype != static_cast<std::uint8_t>(ipc::DebrisArchetypeV1::BurningChunk)) continue;
+            if ((b.flags & ipc::kDebrisFlagBurning) == 0u || (b.flags & ipc::kDebrisFlagGrounded) == 0u ||
+                (b.flags & ipc::kDebrisFlagWater) != 0u)
+                continue;
+            if (ipc::debrisPartTagV1(b.flags) != ipc::DebrisPartTagV1::Generic) continue;
+            if (b.ageS > 3.0f) continue;
+
+            const vsg::dvec3 pEcef(b.positionEcef[0], b.positionEcef[1], b.positionEcef[2]);
+            bool alreadyTracked = false;
+            for (const vsg::dvec3& c : craterPoolCenters_) {
+                if (vsg::length2(pEcef - c) < 144.0) { // within 12 m belongs to the same crater cluster
+                    alreadyTracked = true;
+                    break;
+                }
+            }
+            if (alreadyTracked) continue;
+            craterPoolCenters_.push_back(pEcef);
+            origin(pEcef, now, ellipsoid);
+            const double alt = ellipsoid.convertECEFToLatLongAltitude(pEcef).z;
+            const double pressure = flowfires::pressureAt(air_, alt);
+            const vsg::dvec3 surf = toAir(pEcef, now);
+            if (!groundPlane_.enabled) {
+                groundPlane_.enabled = true;
+                groundPlane_.z = surf.z;
+                groundPlane_.centerX = surf.x;
+                groundPlane_.centerY = surf.y;
+                groundPlane_.normal[0] = 0.0;
+                groundPlane_.normal[1] = 0.0;
+                groundPlane_.normal[2] = 1.0;
+                groundPlane_.halfExtent = 250.0;
+            }
+            const double ext = std::clamp(static_cast<double>(b.halfExtentsM[0]), 0.3, 3.0);
+            PoolFire pool;
+            pool.spilledKg = std::clamp(45.0 * ext * ext, 18.0, 140.0);
+            pool.rateKgS = std::clamp(0.65 * ext, 0.55, 2.6);
+            pool.since = std::max(0.0, now - static_cast<double>(b.ageS));
+            pool.pressurePa = pressure;
+            pool.at[0] = surf.x; pool.at[1] = surf.y; pool.at[2] = surf.z;
+            pool.luid = nextLuid_;
+            nextLuid_ += 24;
+            pools_.push_back(pool);
+        }
+    }
 
     // Collect top burning structural debris chunks (mid-air ruptured fuselage/wings) so real NVIDIA Flow
     // volumetric flames and pitch-black hydrocarbon smoke stream directly out of the breaking aircraft!

@@ -805,67 +805,64 @@ void TacticalVolumes::emitJammers(const ipc::TacticalOverlayFrameV1& frame, Span
         return;
     }
 
-    const vsg::dvec3 selectedPos(states[static_cast<std::size_t>(selectedSlot)].positionEcef[0],
-                                 states[static_cast<std::size_t>(selectedSlot)].positionEcef[1],
-                                 states[static_cast<std::size_t>(selectedSlot)].positionEcef[2]);
+    // 1. Focused-vehicle own optical MWIR/LWIR DIRCM laser beams ONLY (strictly b.slot == selectedSlot;
+    //    never renders another platform's laser emitter geometry into a different focused platform's view).
+    for (const auto& b : frame.dircmBeams) {
+        if (static_cast<int>(b.slot) != selectedSlot) continue;
 
+        const vsg::dvec3 origin(b.originEcef[0], b.originEcef[1], b.originEcef[2]);
+        vsg::dvec3 dir(b.aimDirEcef[0], b.aimDirEcef[1], b.aimDirEcef[2]);
+        const double dn = vsg::length(dir);
+        if (dn < 1e-6) continue;
+        dir /= dn;
+
+        const double beamRng = std::clamp(static_cast<double>(b.rangeM), 25.0, 14000.0);
+        vsg::dvec3 u, v;
+        orthoBasis(dir, u, v);
+        const double r0 = 0.14;
+        const double r1 = std::clamp(beamRng * std::max<double>(b.halfDivergenceRad, 0.0012), 0.45, 3.2);
+        const vsg::vec4 beamCol(0.18f, 1.00f, 0.72f, 1.0f);
+        const vsg::vec4 beamParams(2.0f, 1.0f, 1.0f, static_cast<float>(beamRng));
+        constexpr int kBeamSides = 6;
+        for (int si = 0; si < kBeamSides; ++si) {
+            const double a0 = 2.0 * kPi * si / kBeamSides;
+            const double a1 = 2.0 * kPi * (si + 1) / kBeamSides;
+            const vsg::dvec3 rd0 = u * std::cos(a0) + v * std::sin(a0);
+            const vsg::dvec3 rd1 = u * std::cos(a1) + v * std::sin(a1);
+            pushQuad(origin + rd0 * r0, 0.0f, rd0, -1.0f,
+                     origin + rd1 * r0, 0.0f, rd1,  1.0f,
+                     origin + dir * beamRng + rd1 * r1, 1.0f, rd1,  1.0f,
+                     origin + dir * beamRng + rd0 * r1, 1.0f, rd0, -1.0f,
+                     beamCol, beamParams);
+        }
+        // Bright seeker-aperture glint starburst at laser endpoint.
+        const vsg::dvec3 tip = origin + dir * beamRng;
+        const double gR = std::clamp(beamRng * 0.0035, 1.8, 12.0);
+        const vsg::vec4 glintCol(0.76f, 1.00f, 0.92f, 1.0f);
+        const vsg::vec4 glintParams(2.0f, 2.0f, 1.0f, static_cast<float>(gR));
+        const vsg::dvec3 axes[3][2] = {{u, v}, {dir, u}, {dir, v}};
+        for (const auto& pair : axes) {
+            const vsg::dvec3 a = pair[0] * gR;
+            const vsg::dvec3 c = pair[1] * gR;
+            const vsg::dvec3 n = vsg::normalize(vsg::cross(pair[0], pair[1]));
+            pushQuad(tip - a - c, 0.0f, n, -1.0f,
+                     tip + a - c, 0.0f, n,  1.0f,
+                     tip + a + c, 1.0f, n,  1.0f,
+                     tip - a + c, 0.0f, n, -1.0f,
+                     glintCol, glintParams);
+        }
+    }
+
+    // 2. Focused-vehicle own RF EA jamming lobes ONLY (strictly j.slot == selectedSlot).
     for (const auto& j : frame.jammers) {
-        const bool dircm = (j.flags & ipc::kTactJamDircmLaser) != 0u;
-        const bool drfm = (j.flags & ipc::kTactJamDrfmDeceptive) != 0u;
+        if (static_cast<int>(j.slot) != selectedSlot) continue;
 
+        const bool drfm = (j.flags & ipc::kTactJamDrfmDeceptive) != 0u;
         const vsg::dvec3 origin(j.originEcef[0], j.originEcef[1], j.originEcef[2]);
         vsg::dvec3 dir(j.boresightEcef[0], j.boresightEcef[1], j.boresightEcef[2]);
         const double dn = vsg::length(dir);
         if (dn < 1e-6) continue;
         dir /= dn;
-
-        // Strictly focused-vehicle own jammer only (never leak an enemy jammer cone when focused on another side!).
-        // Exception: an active DIRCM laser physically illuminating the focused missile's own IR aperture is visible to that missile.
-        if (static_cast<int>(j.slot) != selectedSlot) {
-            if (!dircm) continue;
-            const vsg::dvec3 tip = origin + dir * std::clamp(static_cast<double>(j.rangeM), 20.0, 20000.0);
-            if (vsg::length(selectedPos - tip) > 350.0) continue;
-        }
-
-        if (dircm) {
-            // Optical MWIR DIRCM directed laser beam + bright seeker-aperture starburst glint.
-            const double beamRng = std::clamp(static_cast<double>(j.rangeM), 25.0, 14000.0);
-            vsg::dvec3 u, v;
-            orthoBasis(dir, u, v);
-            const double r0 = 0.14;
-            const double r1 = std::clamp(beamRng * std::max<double>(j.halfAngleRad, 0.0012), 0.45, 3.2);
-            const vsg::vec4 beamCol(0.18f, 1.00f, 0.72f, 1.0f);
-            const vsg::vec4 beamParams(2.0f, 1.0f, 1.0f, static_cast<float>(beamRng));
-            constexpr int kBeamSides = 6;
-            for (int si = 0; si < kBeamSides; ++si) {
-                const double a0 = 2.0 * kPi * si / kBeamSides;
-                const double a1 = 2.0 * kPi * (si + 1) / kBeamSides;
-                const vsg::dvec3 rd0 = u * std::cos(a0) + v * std::sin(a0);
-                const vsg::dvec3 rd1 = u * std::cos(a1) + v * std::sin(a1);
-                pushQuad(origin + rd0 * r0, 0.0f, rd0, -1.0f,
-                         origin + rd1 * r0, 0.0f, rd1,  1.0f,
-                         origin + dir * beamRng + rd1 * r1, 1.0f, rd1,  1.0f,
-                         origin + dir * beamRng + rd0 * r1, 1.0f, rd0, -1.0f,
-                         beamCol, beamParams);
-            }
-            // Bright seeker-aperture glint starburst at laser endpoint.
-            const vsg::dvec3 tip = origin + dir * beamRng;
-            const double gR = std::clamp(beamRng * 0.0035, 1.8, 12.0);
-            const vsg::vec4 glintCol(0.76f, 1.00f, 0.92f, 1.0f);
-            const vsg::vec4 glintParams(2.0f, 2.0f, 1.0f, static_cast<float>(gR));
-            const vsg::dvec3 axes[3][2] = {{u, v}, {dir, u}, {dir, v}};
-            for (const auto& pair : axes) {
-                const vsg::dvec3 a = pair[0] * gR;
-                const vsg::dvec3 b = pair[1] * gR;
-                const vsg::dvec3 n = vsg::normalize(vsg::cross(pair[0], pair[1]));
-                pushQuad(tip - a - b, 0.0f, n, -1.0f,
-                         tip + a - b, 0.0f, n,  1.0f,
-                         tip + a + b, 1.0f, n,  1.0f,
-                         tip - a + b, 1.0f, n, -1.0f,
-                         glintCol, glintParams);
-            }
-            continue;
-        }
 
         const bool allRound = (j.flags & ipc::kTactJamAllRound) != 0u;
         const bool comms = (j.flags & ipc::kTactJamComms) != 0u;

@@ -606,9 +606,31 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
         }
     }
 
-    // 2. Focused Vehicle OWN EA Jammer Zone Label ONLY (strictly j.slot == selectedSlot_ — zero cross-side leaks!)
+    // 2. Focused Vehicle OWN EA Jammer & Optical DIRCM Zone Labels ONLY (strictly slot == selectedSlot_)
     if (mask & kOverlayJammer) {
         std::uint32_t jIdx = 0;
+        for (const auto& b : frame_.dircmBeams) {
+            if (static_cast<int>(b.slot) != selectedSlot_) continue;
+            const vsg::dvec3 origin(b.originEcef[0], b.originEcef[1], b.originEcef[2]);
+            vsg::dvec3 dir(b.aimDirEcef[0], b.aimDirEcef[1], b.aimDirEcef[2]);
+            if (vsg::length(dir) < 1e-6) continue;
+            dir = vsg::normalize(dir);
+            const double rng = std::clamp(static_cast<double>(b.rangeM), 25.0, 14000.0);
+            const std::vector<vsg::dvec3> cands = {
+                origin + dir * (rng * 0.45),
+                origin + dir * (rng * 0.72),
+                origin + dir * (rng * 0.25)};
+            float sx = 0.0f, sy = 0.0f;
+            const std::uint64_t keyD = makeLabelKey(b.slot, 5u, jIdx++);
+            if (pickStableAnchor(keyD, cands, panelBoxes, k, sx, sy)) {
+                char buf[80];
+                std::snprintf(buf, sizeof buf, "DIRCM 定向红外干扰 · %.1f µm · %.1f W",
+                              static_cast<double>(b.wavelengthUm), static_cast<double>(b.powerW));
+                const float sidePush = (sx <= w * 0.5f) ? -22.0f * k : 22.0f * k;
+                drawZoneTag(dl, keyD, sx, sy, sidePush, 0.0f, buf, ZoneColor{76, 255, 198},
+                            panelBoxes, zonePlaced, placed, k, nowWallS, dtS, cameraChanged, true);
+            }
+        }
         for (const auto& j : frame_.jammers) {
             if (static_cast<int>(j.slot) != selectedSlot_) continue;
 
@@ -616,19 +638,15 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
             vsg::dvec3 dir(j.boresightEcef[0], j.boresightEcef[1], j.boresightEcef[2]);
             if (vsg::length(dir) < 1e-6) continue;
             dir = vsg::normalize(dir);
-            const bool dircm = (j.flags & ipc::kTactJamDircmLaser) != 0u;
             const bool drfm = (j.flags & ipc::kTactJamDrfmDeceptive) != 0u;
             const bool comms = (j.flags & ipc::kTactJamComms) != 0u;
-            const double rng = dircm ? std::clamp(static_cast<double>(j.rangeM), 25.0, 14000.0)
-                                     : std::clamp(static_cast<double>(j.rangeM), 14000.0, 32000.0);
+            const double rng = std::clamp(static_cast<double>(j.rangeM), 14000.0, 32000.0);
             const vsg::dvec3 ref = std::abs(dir.z) < 0.9 ? vsg::dvec3(0.0, 0.0, 1.0) : vsg::dvec3(1.0, 0.0, 0.0);
             const vsg::dvec3 sideVec = vsg::normalize(vsg::cross(ref, dir));
             const double halfAng = std::clamp(static_cast<double>(j.halfAngleRad), 0.08, 0.85);
 
             std::vector<vsg::dvec3> cands;
-            if (dircm) {
-                cands = {origin + dir * (rng * 0.45), origin + dir * (rng * 0.72), origin + dir * (rng * 0.25)};
-            } else if ((j.flags & ipc::kTactJamAllRound) != 0u) {
+            if ((j.flags & ipc::kTactJamAllRound) != 0u) {
                 vsg::dvec3 e, n, u;
                 localEnuVec(origin, e, n, u);
                 const double rad = rng * 0.35;
@@ -647,12 +665,7 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
             if (pickStableAnchor(keyJ, cands, panelBoxes, k, sx, sy)) {
                 char buf[80];
                 ZoneColor jCol{206, 114, 255};
-                if (dircm) {
-                    const double lambdaUm = (j.frequencyGhz > 100.0f) ? (299792.458 / static_cast<double>(j.frequencyGhz)) : 4.15;
-                    const double powerW = std::pow(10.0, static_cast<double>(j.erpDbw) * 0.1);
-                    std::snprintf(buf, sizeof buf, "DIRCM 定向红外干扰 · %.1f µm · %.1f W", lambdaUm, powerW);
-                    jCol = ZoneColor{76, 255, 198};
-                } else if (drfm) {
+                if (drfm) {
                     std::snprintf(buf, sizeof buf, "本机 DRFM 欺骗干扰 %.0f dBW · %.1f GHz",
                                   static_cast<double>(j.erpDbw), static_cast<double>(j.frequencyGhz));
                     jCol = ZoneColor{246, 118, 255};

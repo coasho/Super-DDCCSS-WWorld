@@ -4832,9 +4832,7 @@ void World::stepGunProjectiles(double dt) {
             }
             surfEv.magnitude = static_cast<float>(0.5 * proj.massKg * spd * spd);
             surfEv.param = static_cast<float>(proj.explosiveKg);
-            const auto sk = impactSurfaceOverride_.has_value()
-                                ? *impactSurfaceOverride_
-                                : (groundM <= 1.5 ? ms::damage::SurfaceKind::Water : ms::damage::SurfaceKind::Soil);
+            const auto sk = detectImpactSurfaceAt(lat, lon);
             surfEv.flags = static_cast<std::uint8_t>(sk);
             pushCombatVfxEvent(surfEv);
             return false;
@@ -5422,18 +5420,19 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
         if (ipc::validTacticalJammerV1(j)) out.jammers.push_back(j);
     }
 
-    // 2b. Active Optical MWIR DIRCM Laser Countermeasure Beams (AN/AAQ-24 LAIRCM)
+    // 2b. Active Optical MWIR/LWIR DIRCM Laser Countermeasure Beams (AN/AAQ-24 LAIRCM)
+    //     Published on dedicated TacticalDircmBeamWireV1 (separate from RF TacticalJammerLobeWireV1).
     {
         std::vector<ms::DircmBeam> dircmBeams;
         gatherActiveDircmBeams(dircmBeams);
         for (const ms::DircmBeam& beam : dircmBeams) {
-            if (out.jammers.size() >= ipc::kMaxTacticalJammersV1) break;
+            if (out.dircmBeams.size() >= ipc::kMaxTacticalDircmBeamsV1) break;
             if (!(beam.powerW > 0.0)) continue;
-            ipc::TacticalJammerLobeWireV1 j{};
-            j.vehicleId = beam.entity;
-            if (const Entry* de = entry(beam.entity)) j.slot = static_cast<std::uint32_t>(de->slot);
-            std::copy_n(beam.originEcef, 3, j.originEcef);
-            std::copy_n(beam.aimDirEcef, 3, j.boresightEcef);
+            ipc::TacticalDircmBeamWireV1 b{};
+            b.vehicleId = beam.entity;
+            if (const Entry* de = entry(beam.entity)) b.slot = static_cast<std::uint32_t>(de->slot);
+            std::copy_n(beam.originEcef, 3, b.originEcef);
+            std::copy_n(beam.aimDirEcef, 3, b.aimDirEcef);
             double beamRangeM = beam.maxRangeM;
             if (beam.target != 0u) {
                 if (const Entry* te = entry(beam.target); te && te->info.alive && te->slot < states.size()) {
@@ -5445,14 +5444,12 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
                     if (std::isfinite(dist) && dist > 10.0) beamRangeM = std::min(dist, beam.maxRangeM);
                 }
             }
-            j.halfAngleRad = static_cast<float>(std::clamp(beam.halfDivergenceRad, 0.0005, 0.05));
-            j.rangeM = static_cast<float>(std::clamp(beamRangeM, 20.0, 20000.0));
-            j.erpDbw = static_cast<float>(10.0 * std::log10(std::max(beam.powerW, 1e-3)));
-            const double midUm = std::clamp(0.5 * (beam.lowUm + beam.highUm), 1.0, 14.0);
-            j.frequencyGhz = static_cast<float>(299792.458 / midUm); // true optical carrier frequency (GHz)
-            j.bandwidthMhz = static_cast<float>(std::max(beam.highUm - beam.lowUm, 0.1) * 1000.0); // passband nm
-            j.flags = ipc::kTactJamDircmLaser;
-            if (ipc::validTacticalJammerV1(j)) out.jammers.push_back(j);
+            b.halfDivergenceRad = static_cast<float>(std::clamp(beam.halfDivergenceRad, 0.0005, 0.05));
+            b.rangeM = static_cast<float>(std::clamp(beamRangeM, 20.0, 20000.0));
+            b.powerW = static_cast<float>(beam.powerW);
+            b.wavelengthUm = static_cast<float>(std::clamp(0.5 * (beam.lowUm + beam.highUm), 1.0, 14.0));
+            b.passbandNm = static_cast<float>(std::max(beam.highUm - beam.lowUm, 0.1) * 1000.0);
+            if (ipc::validTacticalDircmBeamV1(b)) out.dircmBeams.push_back(b);
         }
     }
 

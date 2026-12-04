@@ -156,8 +156,10 @@ platform.
   applies as though the airframe held their speed: an external moment gives
   back the difference (section 7).
 - **The rotor patch** (`cmake/JsbsimPatches.cmake`, shipped, noted in
-  THIRD_PARTY_NOTICES): a reset restarts a rotor as a load does instead of
-  from what the previous run left, the first calculation converges the inflow
+  THIRD_PARTY_NOTICES): `FGRotor::ResetToIC` clears all blade-flapping,
+  induced-flow, downwash and control states on reset (clearing `RPM`, `Omega`
+  and `EngineRPM` strictly under `if (!ExternalRPM)` so external-RPM models keep
+  their contract), the first calculation converges the inflow
   (a start at lambda = -0.001 had divided the thrust by 0.002), and
   `<model> classical </model>` computes the in-plane forces and the torque from
   the blade-element expressions TM-73254 flies. Upstream's minimum-complexity
@@ -165,6 +167,17 @@ platform.
   ones, and its flight records, are stable; the UH-60A, with 18 deg of twist
   and a 4.7 % hinge offset that TM-73254's forms leave out, flies upstream's,
   which match GENHEL's trims more closely.
+- **SIM-M02 aerodynamic envelope notes for rotorcraft regression preconditions**
+  (`tests/simulation/test_rotorcraft.cpp`): adding physical body/fuselage drag
+  (`BodyAero` + NASA C58a IRIS+ calibration) caps 62 m / 124 m free-fall
+  quadrotor drop speeds at aerodynamic terminal velocity (~21 m/s IRIS+, ~29.5
+  m/s CF2) rather than vacuum 35 m/s while preserving the contact rebound
+  invariant (`fastestMs < 1.05 * nearMs`). On the unified VLM airframes, a 16 s
+  zero-collective dive from 3,000 m accelerates the teetering-rotor UH-1H
+  (`hinge_offset_ft = 0`) to ~123 m/s (~2x `V_ne`), where zero-thrust cyclic
+  loses pitch-up authority against the high-`q` synchronized tailplane; the
+  overspeed-stop test therefore initiates the flare at 6 s (~115 kt, near
+  `V_ne`) to drive `FGRotor` cleanly to its 130 % stop on both UH-1H and UH-60A.
 - **Quadrotors**: each motor's speed is a state of the flight control system,
   w' = (w_cmd - w)/tau with the design's lags up and down; its thrust k_T w^2
   is a JSBSim direct thruster's; the reaction torques k_Q w^2, the rotor drag

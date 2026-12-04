@@ -147,8 +147,13 @@ class Stages(unittest.TestCase):
             self.assertEqual(v.profile_section("plant"), (1, 1))  # version 1, from hangar
             self.assertAlmostEqual(v.profile_value("plant/roll/tau_s"), identified["roll"]["lag_s"], places=5)
             self.assertEqual(v.profile_value("identity/family"), 1)
-            # the stall the fly stage flew is the envelope now: protected, the elevator eases near it
-            self.assertAlmostEqual(v.profile_value("envelope/clean/alpha_max_deg"), fly["stall"]["alpha_at_stall"], places=3)
+            # the stall the fly stage flew (departure-capped by Clp=0 roll-damping reversal, B-27) is the envelope now
+            from hangar import profile as prof
+            expected_amax = float(fly["stall"]["alpha_at_stall"])
+            dep = prof.departure_alpha_deg(d.calibrated(d.tables()))
+            if dep is not None and dep > prof.DEPARTURE_ALPHA_MARGIN_DEG + 4.0:
+                expected_amax = min(expected_amax, round(dep - prof.DEPARTURE_ALPHA_MARGIN_DEG, 2))
+            self.assertAlmostEqual(v.profile_value("envelope/clean/alpha_max_deg"), expected_amax, places=3)
             self.assertEqual(v.protection, fsim.ProtectionMode.LIMIT)
         finally:
             w.close()

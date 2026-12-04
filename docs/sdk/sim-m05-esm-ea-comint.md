@@ -32,14 +32,19 @@ SIM-M05 delivers native electronic attack (RF noise jamming against radars and d
 
 ## Public Interfaces
 
-| Layer | Submit Payload Task | Payload Report | ESM Contacts |
-| --- | --- | --- | --- |
-| C++ `Vehicle` | `Vehicle::submit(const ms::PayloadTask&, opts)` | `Vehicle::payloadReport(payload)` | `Vehicle::contacts(payload)` |
-| C++ `Agent` | `Agent::submit(const ms::PayloadTask&, opts)` | `Agent::payloadReport(payload)` | `Agent::contacts(payload)` (`truth == 0`) |
-| C99 ABI | `fsim_vehicle_payload_task` (`fsim_payload_task_init`, `fsim_task_kind_name`) | `fsim_vehicle_payload_report` (`fsim_payload_value_init`) | `fsim_vehicle_contacts` |
-| Python `Vehicle` / `Agent` | `submit_task(...)`, `jam(...)`, `dispense_salvo(...)` (`fsim.TaskKind`) | `payload_report(payload)` (`fsim.PayloadValue`) | `contacts(payload)` (`fsim.EmitterMode`) |
+| Layer | Submit Payload Task | DRFM Deception (ABI 1.78) | Payload Report | ESM Contacts |
+| --- | --- | --- | --- | --- |
+| C++ `Vehicle` | `Vehicle::submit(const ms::PayloadTask&, opts)` | `Vehicle::submit(const ms::EaDeceptionCommandV1&, opts)` | `Vehicle::payloadReport(payload)` | `Vehicle::contacts(payload)` |
+| C++ `Agent` | `Agent::submit(const ms::PayloadTask&, opts)` | `Agent::submit(const ms::EaDeceptionCommandV1&, opts)` | `Agent::payloadReport(payload)` | `Agent::contacts(payload)` (`truth == 0`) |
+| C99 ABI | `fsim_vehicle_payload_task` (`fsim_payload_task_init`, `fsim_task_kind_name`) | `fsim_vehicle_ea_deception` (`fsim_ea_deception_command_init`, `fsim_ea_deception_mode_name`) | `fsim_vehicle_payload_report` (`fsim_payload_value_init`) | `fsim_vehicle_contacts` |
+| Python `Vehicle` / `Agent` | `submit_task(...)`, `jam(...)`, `dispense_salvo(...)` (`fsim.TaskKind`) | `jam_deception(...)` (`fsim.EaDeceptionMode`) | `payload_report(payload)` (`fsim.PayloadValue`) | `contacts(payload)` (`fsim.EmitterMode`) |
 
-All Agent entry points enforce own-platform scope (`FSIM_NOT_ALLOWED` on foreign vehicles) and redact `Contact::truth` to `0`. All 2,045 exported C++, C, and Python entry points are classified in [boundary.toml](boundary.toml) and verified by `sdk_boundary` ([boundary.md](boundary.md)).
+### DRFM Deceptive Electronic Attack & Multi-Turret DIRCM (`ABI 1.78`)
+
+- **DRFM Deception (`fsim_ea_deception_command` / `fsim_vehicle_ea_deception` / `jam_deception`)**: Additive `144 B` versioned command (`struct_size`, `version == 1`, `reserved == 0`, NaN defaults via `fsim_ea_deception_command_init`) supporting `NOISE`, `RGPO`, `VGPO`, `RGPO_VGPO`, and `FALSE_TARGETS` on operating `Family::ElectronicAttack` RF jammers. Rejects malformed struct sizes/versions/reserved bytes, out-of-range payloads (`> 0xFFFF`) or modes with `FSIM_INVALID_ARGUMENT`, enforces `Agent` own-platform scope (`FSIM_NOT_ALLOWED` on foreign vehicles), and keeps victim `Agent::amtiTracks` `truth == 0`.
+- **Multi-Turret DIRCM (`DircmModel`, `kMaxTurrets = 4`)**: Supports 1 to 4 independent gimballed optical laser turrets per `an-aaq-24` / DIRCM fit (values above 4 are clamped to 4). For single-turret fits (`turretCount == 1`), nearest-threat selection switches immediately when a closer incoming IR missile enters the turret field of regard; multi-turret fits (`turretCount >= 2`) retain existing threat assignments while in view and assign remaining threats to idle turrets. `payloadReport` reports summed active turret laser power (`power`, W) and `active_turrets`.
+
+All Agent entry points enforce own-platform scope (`FSIM_NOT_ALLOWED` on foreign vehicles) and redact `Contact::truth` to `0`. All 2,068 exported C++, C, and Python entry points are classified in [boundary.toml](boundary.toml) and verified by `sdk_boundary` ([boundary.md](boundary.md)).
 
 ## Verification
 

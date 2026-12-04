@@ -45,7 +45,6 @@ enum class DebrisPartTagV1 : std::uint8_t {
     DustPlume = 12,
     FoamWake = 13,
     ScorchMark = 14,
-    EjectionElement = 15, ///< Pilot ejection body (PanelShard=canopy, BurningChunk=rocket seat, AirframeHull=pilot+parachute)
 };
 
 inline constexpr std::uint8_t packDebrisPartTagV1(DebrisPartTagV1 tag) noexcept {
@@ -72,6 +71,9 @@ enum class DebrisArchetypeV1 : std::uint8_t {
     BurningChunk = 3,
     SparkEmber = 4,
     SplashPlume = 5,
+    EjectionCanopy = 6,    ///< Jettisoned cockpit canopy
+    EjectionSeat = 7,      ///< Rocket-propelled ejection seat
+    EjectionParachute = 8, ///< Ejected pilot + drogue/main parachute assembly
 };
 
 enum class SurfaceKindV1 : std::uint8_t {
@@ -138,7 +140,7 @@ static_assert(sizeof(DebrisBodyWireV1) == 104 && alignof(DebrisBodyWireV1) == 8,
 static_assert(sizeof(VehicleDestructionWireV1) == 64 && alignof(VehicleDestructionWireV1) == 8, "vehicle destruction V1 stride is frozen");
 
 inline bool validDebrisBodyV1(const DebrisBodyWireV1& b) noexcept {
-    if (!b.id || b.archetype > static_cast<std::uint8_t>(DebrisArchetypeV1::SplashPlume) || b.reserved[0] || b.reserved[1])
+    if (!b.id || b.archetype > static_cast<std::uint8_t>(DebrisArchetypeV1::EjectionParachute) || b.reserved[0] || b.reserved[1])
         return false;
     for (double v : b.positionEcef) if (!std::isfinite(v)) return false;
     for (double v : b.velocityEcef) if (!std::isfinite(v)) return false;

@@ -20,9 +20,9 @@ component engine cylinder centre -1.2760 1.8700 0.1000 2.7240 0.5675 0.5675 D-30
 component fuel box centre -4.7750 0.0000 0.1000 12.5614 0.1490 0.1651 forward fuselage
 component fuel box centre -3.7250 0.0000 0.1000 2.0750 0.7846 0.8727 aft fuselage
 component fuel box left-wing 1.5984 -4.1375 -0.0069 0.6543 0.3186 0.1472 left inboard wing
-component fuel box left-wing 0.6328 -5.5125 0.0770 0.2211 0.1181 0.0495 left inboard wing
+component fuel box left-wing 0.6328 -5.5125 0.0770 0.2397 0.1281 0.0536 left inboard wing
 component fuel box right-wing 1.5984 4.1375 -0.0069 0.6543 0.3186 0.1472 right inboard wing
-component fuel box right-wing 0.6328 5.5125 0.0770 0.2211 0.1181 0.0495 right inboard wing
+component fuel box right-wing 0.6328 5.5125 0.0770 0.2397 0.1281 0.0536 right inboard wing
 component fuel box left-wing -1.6603 -8.8750 0.2831 0.9318 0.4434 0.2005 left outboard wing
 component fuel box left-wing -2.3326 -9.9250 0.3470 0.8577 0.4285 0.1815 left outboard wing
 component fuel box right-wing -1.6603 8.8750 0.2831 0.9318 0.4434 0.2005 right outboard wing

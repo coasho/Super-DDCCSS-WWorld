@@ -33,11 +33,11 @@
         </pointmass>
         <pointmass name="station 1">
             <weight unit="LBS"> 0 </weight>
-            <location unit="IN"> <x> 433.07086614173227 </x> <y> -47.244094488188978 </y> <z> 72.834645669291334 </z> </location>
+            <location unit="IN"> <x> 433.07086614173227 </x> <y> -47.244094488188978 </y> <z> 84.645669291338578 </z> </location>
         </pointmass>
         <pointmass name="station 2">
             <weight unit="LBS"> 0 </weight>
-            <location unit="IN"> <x> 433.07086614173227 </x> <y> 47.244094488188978 </y> <z> 72.834645669291334 </z> </location>
+            <location unit="IN"> <x> 433.07086614173227 </x> <y> 47.244094488188978 </y> <z> 84.645669291338578 </z> </location>
         </pointmass>
     </mass_balance>
     <ground_reactions>

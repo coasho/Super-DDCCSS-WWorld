@@ -168,20 +168,23 @@ public:
             if (cuedTarget_ != 0) claimedTargets.push_back(cuedTarget_);
         }
 
-        // Keep existing tracked threats bound to the same turret head while still valid.
-        for (std::size_t ti = 0; ti < turrets_; ++ti) {
-            if (reservedTurret[ti] || heads_[ti].trackedTarget == 0) continue;
-            const auto it = std::find_if(threats.begin(), threats.end(), [&](const Threat& th) {
-                return th.id == heads_[ti].trackedTarget;
-            });
-            if (it != threats.end() &&
-                std::find(claimedTargets.begin(), claimedTargets.end(), it->id) == claimedTargets.end()) {
-                hasGoal[ti] = true;
-                goalAz[ti] = it->azRad;
-                goalEl[ti] = it->elRad;
-                goalTarget[ti] = it->id;
-                reservedTurret[ti] = true;
-                claimedTargets.push_back(it->id);
+        // Multi-turret fits preserve existing turret-to-threat stickiness to avoid thrashing between simultaneous threats;
+        // single-turret fits always track the nearest valid threat so closer pop-up missiles take immediate priority.
+        if (turrets_ > 1u) {
+            for (std::size_t ti = 0; ti < turrets_; ++ti) {
+                if (reservedTurret[ti] || heads_[ti].trackedTarget == 0) continue;
+                const auto it = std::find_if(threats.begin(), threats.end(), [&](const Threat& th) {
+                    return th.id == heads_[ti].trackedTarget;
+                });
+                if (it != threats.end() &&
+                    std::find(claimedTargets.begin(), claimedTargets.end(), it->id) == claimedTargets.end()) {
+                    hasGoal[ti] = true;
+                    goalAz[ti] = it->azRad;
+                    goalEl[ti] = it->elRad;
+                    goalTarget[ti] = it->id;
+                    reservedTurret[ti] = true;
+                    claimedTargets.push_back(it->id);
+                }
             }
         }
 

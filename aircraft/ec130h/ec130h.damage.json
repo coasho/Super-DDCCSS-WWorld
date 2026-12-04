@@ -15,6 +15,7 @@
   -1.5,
   4.5
  ],
+ "ejection_seat": false,
  "basis": {
   "limits": "C-130 manoeuvre load criteria, flaps up (DTIC AD0255752, the C-130A's)",
   "strength": "the design's ultimate load (1.5 x the flight control's n limits) at its design mass, flown symmetrically; tails and nose by the same rule (estimate)",

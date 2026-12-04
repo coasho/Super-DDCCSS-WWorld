@@ -120,6 +120,23 @@ class Binding(unittest.TestCase):
         self.assertFalse(json.loads(run.stdout)["passed"])
         self.assertFalse(json.loads(output.read_text())["passed"])
 
+    def test_require_all_aircraft_rejects_missing_rcs_bin(self):
+        self.write()
+        (self.root / "fixture" / "fixture.toml").write_text('[aircraft]\nname = "fixture"\ncategory = "fighter"\n',
+                                                            encoding="utf-8")
+        missing = self.root / "missing_jet"
+        missing.mkdir()
+        (missing / "missing_jet.toml").write_text('[aircraft]\nname = "missing_jet"\ncategory = "fighter"\n',
+                                                  encoding="utf-8")
+        (missing / "missing_jet.glb").write_bytes(b"glb")
+        # Store without rcs.bin is allowed; aircraft without rcs.bin must fail.
+        store = self.root / "dummy_store"
+        store.mkdir()
+        (store / "dummy_store.toml").write_text('[aircraft]\nname = "dummy_store"\ncategory = "store"\ncard = "x"\n',
+                                                encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "missing_jet"):
+            checker.audit_root(self.root, require_all_aircraft=True)
+
 
 if __name__ == "__main__":
     unittest.main()

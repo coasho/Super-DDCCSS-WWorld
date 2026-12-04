@@ -88,8 +88,13 @@ class EngineeringGate(unittest.TestCase):
 
     def test_roster_is_complete_and_disjoint(self):
         rows=engineering.roster()
-        self.assertEqual(len(rows),88)
-        self.assertEqual(len({r['name'] for r in rows}),88)
+        expected=sum(1 for folder in (engineering.ROOT/'aircraft').iterdir()
+                     if folder.is_dir() and (folder/(folder.name+'.toml')).is_file())
+        self.assertEqual(len(rows),expected)
+        self.assertGreaterEqual(len(rows),89)
+        self.assertEqual(len({r['name'] for r in rows}),len(rows))
+        self.assertEqual(sum(r['category']=='fixed-wing' for r in rows),31)
+        self.assertEqual(sum(r['category']=='rotorcraft' for r in rows),4)
 
     def test_all_control_channels_have_six_coefficients(self):
         self.assertTrue(all(set(v)==set(COEFFS) for v in CHANNEL_COEFFS.values()))

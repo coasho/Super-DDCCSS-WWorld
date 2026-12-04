@@ -1387,7 +1387,7 @@
     {
       "path": "uh60.glb",
       "role": "glb",
-      "sha256": "6e053bbb942292ec10f70d4486cc80c8fdbddab7e45197bc4c7c7d7655685434"
+      "sha256": "0c90ac9410057fd930eb83f1f820e16ea1588ad29ea33c6e9304a9d86ad224ca"
     },
     {
       "path": "vulnerability.py",
@@ -1397,7 +1397,7 @@
     {
       "path": "breakup.py",
       "role": "native_partition_method",
-      "sha256": "d2f196f3216fa7fccf5efb26bf6e97cacb93358e4707824634d45d5a28ca0bc3"
+      "sha256": "5b72561e17b23cd0302872fd7cfb04c17f423b36e4502706e31a757eff1ee09a"
     },
     {
       "path": "manifold3d.cp313-win_amd64.pyd",

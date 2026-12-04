@@ -1,5 +1,6 @@
 # Repository checks use only the Python standard library. Their registration
 # is independent of whether a compatible CPython SDK module can be built.
+option(FSIM_REQUIRE_ARCHITECTURE_CHECKS "Fail configure if Python 3.11+ is unavailable for repository architecture checks" OFF)
 set(FSIM_CHECK_PYTHON "" CACHE FILEPATH "Python 3.11+ interpreter for repository architecture checks")
 set(_fsim_check_candidates "${FSIM_CHECK_PYTHON}" "${FSIM_PYTHON}" "${FSIM_PYTHON_EXECUTABLE}")
 find_package(Python3 3.11 COMPONENTS Interpreter QUIET)
@@ -17,6 +18,9 @@ foreach(_candidate IN LISTS _fsim_check_candidates)
     endif()
 endforeach()
 if(NOT _fsim_checks_python)
+    if(FSIM_REQUIRE_ARCHITECTURE_CHECKS)
+        message(FATAL_ERROR "FSIM_REQUIRE_ARCHITECTURE_CHECKS=ON requires Python 3.11+ (set FSIM_CHECK_PYTHON).")
+    endif()
     message(WARNING "Architecture checks unavailable: set FSIM_CHECK_PYTHON to Python 3.11+ (standard library only). Native builds remain available.")
     return()
 endif()
@@ -163,11 +167,19 @@ set_tests_properties(missile_flight_reference_checker
     PROPERTIES LABELS "simulation;model-reference" TIMEOUT 30)
 add_test(NAME resource_rcs_binding
     COMMAND "${_fsim_checks_python}" -B "${CMAKE_SOURCE_DIR}/tools/validation/resources/check_rcs.py"
-            --aircraft-root "${CMAKE_SOURCE_DIR}/aircraft" --output "${CMAKE_BINARY_DIR}/rcs-asset-binding.json")
+            --aircraft-root "${CMAKE_SOURCE_DIR}/aircraft" --require-all-aircraft
+            --output "${CMAKE_BINARY_DIR}/rcs-asset-binding.json")
 add_test(NAME resource_rcs_binding_checker
     COMMAND "${_fsim_checks_python}" -B "${CMAKE_SOURCE_DIR}/tools/validation/resources/test_rcs_binding.py")
 set_tests_properties(resource_rcs_binding PROPERTIES LABELS "simulation;resources;model-reference" TIMEOUT 300)
 set_tests_properties(resource_rcs_binding_checker PROPERTIES LABELS "simulation;resources;model-reference" TIMEOUT 30)
+add_test(NAME hangar_producer_epoch
+    COMMAND "${_fsim_checks_python}" -B "${CMAKE_SOURCE_DIR}/tools/validation/resources/check_hangar_epoch.py"
+            --repo "${CMAKE_SOURCE_DIR}" --output "${CMAKE_BINARY_DIR}/hangar-producer-epoch.json")
+add_test(NAME hangar_producer_epoch_checker
+    COMMAND "${_fsim_checks_python}" -B "${CMAKE_SOURCE_DIR}/tools/validation/resources/test_hangar_epoch.py")
+set_tests_properties(hangar_producer_epoch PROPERTIES LABELS "hangar;resources;model-reference" TIMEOUT 60)
+set_tests_properties(hangar_producer_epoch_checker PROPERTIES LABELS "hangar;resources;model-reference" TIMEOUT 30)
 # Separate versioned extension contracts; these checks do not execute SDK handlers.
 add_test(NAME ma_engagement_contract
     COMMAND "${_fsim_checks_python}" -B "${CMAKE_SOURCE_DIR}/tools/validation/ma_engagement/check.py" --repo "${CMAKE_SOURCE_DIR}")

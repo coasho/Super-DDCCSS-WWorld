@@ -157,13 +157,12 @@ std::filesystem::path RunwayCatalog::defaultCatalogPath() {
         if (std::filesystem::is_regular_file(p, ec)) return p;
     }
     const std::filesystem::path candidates[] = {
-        platform::executableDir() / ".." / "config" / "runways.bin",
+        platform::moduleDir() / ".." / "share" / "flightsim" / "config" / "runways.bin",
+        platform::moduleDir() / "share" / "config" / "runways.bin",
         platform::moduleDir() / ".." / "config" / "runways.bin",
         platform::executableDir() / ".." / "share" / "flightsim" / "config" / "runways.bin",
-        platform::moduleDir() / ".." / "share" / "flightsim" / "config" / "runways.bin",
-#ifdef FSIM_RUNWAYS_SOURCE_FILE
-        std::filesystem::path(FSIM_RUNWAYS_SOURCE_FILE),
-#endif
+        platform::executableDir() / "share" / "config" / "runways.bin",
+        platform::executableDir() / ".." / "config" / "runways.bin",
     };
     for (const auto& c : candidates) {
         if (!c.empty() && std::filesystem::is_regular_file(c, ec)) {

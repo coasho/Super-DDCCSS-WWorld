@@ -103,7 +103,8 @@ private:
     // Strictly own-platform slices cached from TacticalOverlayFrameV1 & AvionicsShowcaseFrameV1 (zero omniscient peeking!)
     std::vector<ipc::TacticalRadarVolumeWireV1> focusedRadars_;
     std::vector<ipc::TacticalRadarTrackWireV1> ownRadarTracks_; ///< ONLY tr.slot == slot_ (own radar tracks & DRFM false targets)
-    std::vector<ipc::TacticalJammerLobeWireV1> ownJammers_; ///< ONLY j.slot == slot_ (own EA transmitter)
+    std::vector<ipc::TacticalJammerLobeWireV1> ownJammers_; ///< ONLY j.slot == slot_ (own RF EA transmitter)
+    std::vector<ipc::TacticalDircmBeamWireV1> ownDircmBeams_; ///< ONLY b.slot == slot_ (own optical DIRCM turret)
     std::vector<ipc::TacticalEsmRayWireV1> focusedEsm_;      ///< ONLY e.observerSlot == slot_ (own RWR/ESM receiver)
     std::vector<ipc::TacticalPropulsionExtWireV1> focusedProp_;
     std::optional<ipc::AvionicsRadarContextWireV1> focusedRadarCtx_;

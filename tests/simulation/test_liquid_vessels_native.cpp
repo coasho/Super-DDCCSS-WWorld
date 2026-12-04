@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -632,8 +633,12 @@ TEST_CASE("Native RQ4B inferred markers refuse unsupported methods restricted ta
     const auto actual=vesselDocument();const auto ids=leftRootIds(actual);REQUIRE_FALSE(ids.empty());
     std::string error;const auto sourceDirectory=std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR)/"rq4b";
     const auto frame=damage::readAirframe(sourceDirectory/"rq4b.damage.json",error);INFO(error);REQUIRE(frame);
-    static std::atomic<unsigned> counter{0};const auto temporary=std::filesystem::temp_directory_path()/
-        ("fsim-rq4-vessel-policy-"+std::to_string(counter.fetch_add(1)));
+    static std::atomic<unsigned> counter{0};
+    const auto stamp = static_cast<unsigned long long>(std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto temporary = std::filesystem::temp_directory_path() /
+        ("fsim-rq4-vessel-policy-" + std::to_string(stamp) + "-" + std::to_string(counter.fetch_add(1)));
+    std::error_code preCleanEc;
+    std::filesystem::remove_all(temporary, preCleanEc);
     REQUIRE(std::filesystem::create_directory(temporary));
     struct Cleanup {
         std::filesystem::path folder;

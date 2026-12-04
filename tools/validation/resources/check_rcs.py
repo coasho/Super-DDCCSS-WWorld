@@ -9,7 +9,18 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import struct
+
+
+def _is_aircraft_design(folder):
+    toml = folder / (folder.name + ".toml")
+    if not toml.is_file():
+        return False
+    text = toml.read_text(encoding="utf-8", errors="replace")
+    if re.search(r"^\s*card\s*=", text, re.M) or re.search(r'^\s*category\s*=\s*"(missile|store)"', text, re.M):
+        return False
+    return True
 
 
 def _allowed(path):
@@ -73,9 +84,10 @@ def check_binding(table, model):
             "table_sha256": hashlib.sha256(raw).hexdigest()}
 
 
-def audit_root(root):
+def audit_root(root, *, require_all_aircraft=False):
     root = _allowed(root)
     rows = []
+    missing_aircraft = []
     # Only immediate design folders. Excluded names are discarded before any
     # inspection of their contents; no repository-wide traversal is performed.
     for folder in sorted(root.iterdir()):
@@ -84,6 +96,10 @@ def audit_root(root):
         table = folder / "rcs.bin"
         if table.is_file():
             rows.append(check_binding(table, folder / (folder.name + ".glb")))
+        elif require_all_aircraft and _is_aircraft_design(folder):
+            missing_aircraft.append(folder.name)
+    if missing_aircraft:
+        raise ValueError("missing rcs.bin for aircraft design(s): " + ", ".join(missing_aircraft))
     if not rows:
         raise ValueError("empty RCS asset inventory")
     return {"passed": True, "scope": "resource binding only; physical accuracy not assessed", "files": rows}
@@ -93,12 +109,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--aircraft-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--require-all-aircraft", action="store_true",
+                        help="Fail if any non-store aircraft design folder lacks rcs.bin.")
     args = parser.parse_args()
     target = _allowed(args.output)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text('{"passed":false,"status":"running"}\n', encoding="utf-8")
     try:
-        result = audit_root(args.aircraft_root)
+        result = audit_root(args.aircraft_root, require_all_aircraft=args.require_all_aircraft)
     except (ValueError, OSError) as error:
         result = {"passed": False, "reason": str(error)}
     target.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")

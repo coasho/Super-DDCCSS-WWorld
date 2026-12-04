@@ -1753,19 +1753,14 @@ TEST_CASE("Track 2B: Mk 82 ground detonation spawns scorched crater, ejecta, res
         det.axisEcef[2] = -1.0;
         const auto events = w.detonate(det);
 
-        bool sawDet = false, sawCraterFire = false;
+        bool sawDet = false, sawSyntheticFire = false;
         for (const auto& ev : events) {
             if (ev.kind == static_cast<std::uint8_t>(ipc::EngagementKind::Detonation)) sawDet = true;
-            if (ev.kind == static_cast<std::uint8_t>(ipc::EngagementKind::Fire) && std::string(ev.name) == "crater") {
-                sawCraterFire = true;
-                CHECK(ev.amountKg > 5.0);
-                CHECK(ev.rateKgS > 0.3);
-                const double nLen = std::hypot(std::hypot(ev.normalEcef[0], ev.normalEcef[1]), ev.normalEcef[2]);
-                CHECK(nLen > 0.9);
-            }
+            if (ev.kind == static_cast<std::uint8_t>(ipc::EngagementKind::Fire)) sawSyntheticFire = true;
         }
         CHECK(sawDet);
-        CHECK(sawCraterFire);
+        // Native detonation must NOT inject synthetic EngagementKind::Fire events for cosmetic crater smoke.
+        CHECK_FALSE(sawSyntheticFire);
 
         w.step(stepsFor(w, 0.5));
         std::vector<ipc::DebrisBodyWireV1> wire;
@@ -1887,9 +1882,45 @@ TEST_CASE("Track 2B: Mk 82 ground detonation spawns scorched crater, ejecta, res
         CHECK(ejecta >= 4);
         CHECK(burningCores >= 2);
     }
+
+    // 4. Real surface classifier (NO setImpactSurfaceV1 override): high-altitude airburst produces ZERO crater,
+    //    while surface detonation without override resolves Soil cleanly on flat non-terrain ground.
+    {
+        auto opt = lightweightOptions("track2b_mk82_classifier", 2104);
+        opt.terrain = false;
+        session::World w(opt);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+
+        // Airburst at 25 m AGL (> craterReachM ~ 11.2 m for Mk 82) -> no ground crater
+        double highEcef[3] = {6378137.0 + 25.0, 0.0, 0.0};
+        session::Detonation airburst;
+        airburst.store = "mk82";
+        std::copy_n(highEcef, 3, airburst.positionEcef);
+        airburst.velocityEcef[0] = -180.0;
+        airburst.axisEcef[0] = -1.0;
+        w.detonate(airburst);
+        std::vector<ipc::DebrisBodyWireV1> wireAir;
+        w.debrisField().fillWire(wireAir);
+        CHECK(wireAir.empty());
+
+        // Contact burst at 2 m AGL without surface override -> Soil crater (not Water when terrain==false)
+        double lowEcef[3] = {6378137.0 + 2.0, 0.0, 0.0};
+        session::Detonation surfDet = airburst;
+        std::copy_n(lowEcef, 3, surfDet.positionEcef);
+        const auto evs = w.detonate(surfDet);
+        for (const auto& ev : evs) CHECK(ev.kind != static_cast<std::uint8_t>(ipc::EngagementKind::Fire));
+        std::vector<ipc::DebrisBodyWireV1> wireLow;
+        w.debrisField().fillWire(wireLow);
+        int scorch = 0;
+        for (const auto& b : wireLow) {
+            REQUIRE(ipc::validDebrisBodyV1(b));
+            if (ipc::debrisPartTagV1(b.flags) == ipc::DebrisPartTagV1::ScorchMark) ++scorch;
+        }
+        CHECK(scorch >= 4);
+    }
 }
 
-TEST_CASE("Track 2C: Pilot ejection spawns canopy, rocket seat & 5.5 m/s parachute for manned aircraft; suppressed for UAV",
+TEST_CASE("Track 2C: Pilot ejection uses dedicated archetypes for ejection-seat aircraft and suppresses non-seat / UAV / crewLost",
           "[vis-m11][debris][ejection]") {
     namespace dmg = ms::damage;
 
@@ -1933,11 +1964,10 @@ TEST_CASE("Track 2C: Pilot ejection spawns canopy, rocket seat & 5.5 m/s parachu
         bool sawCanopy = false, sawBurningSeat = false, sawChute = false;
         for (const auto& b : earlyWire) {
             REQUIRE(ipc::validDebrisBodyV1(b));
-            if (ipc::debrisPartTagV1(b.flags) != ipc::DebrisPartTagV1::EjectionElement) continue;
             const auto arch = static_cast<ipc::DebrisArchetypeV1>(b.archetype);
-            if (arch == ipc::DebrisArchetypeV1::PanelShard) sawCanopy = true;
-            if (arch == ipc::DebrisArchetypeV1::BurningChunk && (b.flags & ipc::kDebrisFlagBurning) != 0u) sawBurningSeat = true;
-            if (arch == ipc::DebrisArchetypeV1::AirframeHull) sawChute = true;
+            if (arch == ipc::DebrisArchetypeV1::EjectionCanopy) sawCanopy = true;
+            if (arch == ipc::DebrisArchetypeV1::EjectionSeat && (b.flags & ipc::kDebrisFlagBurning) != 0u) sawBurningSeat = true;
+            if (arch == ipc::DebrisArchetypeV1::EjectionParachute) sawChute = true;
         }
         REQUIRE(sawCanopy);
         REQUIRE(sawBurningSeat);
@@ -1950,13 +1980,12 @@ TEST_CASE("Track 2C: Pilot ejection spawns canopy, rocket seat & 5.5 m/s parachu
         bool seatBurnedOut = false, chuteSteady = false;
         for (const auto& b : lateWire) {
             REQUIRE(ipc::validDebrisBodyV1(b));
-            if (ipc::debrisPartTagV1(b.flags) != ipc::DebrisPartTagV1::EjectionElement) continue;
             const auto arch = static_cast<ipc::DebrisArchetypeV1>(b.archetype);
-            if (arch == ipc::DebrisArchetypeV1::BurningChunk) {
+            if (arch == ipc::DebrisArchetypeV1::EjectionSeat) {
                 CHECK((b.flags & ipc::kDebrisFlagBurning) == 0u);
                 seatBurnedOut = true;
             }
-            if (arch == ipc::DebrisArchetypeV1::AirframeHull) {
+            if (arch == ipc::DebrisArchetypeV1::EjectionParachute) {
                 CHECK(b.halfExtentsM[0] >= 3.0f);
                 double lat = 0.0, lon = 0.0, alt = 0.0;
                 dmg::geodetic({b.positionEcef[0], b.positionEcef[1], b.positionEcef[2]}, lat, lon, alt);
@@ -1971,21 +2000,46 @@ TEST_CASE("Track 2C: Pilot ejection spawns canopy, rocket seat & 5.5 m/s parachu
         CHECK(chuteSteady);
     }
 
-    // 2. Unmanned RQ-4B Global Hawk UAV midair catastrophic kill -> ZERO ejection elements!
-    {
-        auto opt = lightweightOptions("track2c_no_eject_rq4b", 2202);
+    // 2. Non-ejection-seat & unmanned aircraft (RQ-4B UAV, C-172 light GA, C-17A transport, UH-60 helicopter) -> ZERO ejection!
+    const auto countEjectionBodies = [](const std::vector<ipc::DebrisBodyWireV1>& wire) {
+        int n = 0;
+        for (const auto& b : wire) {
+            const auto arch = static_cast<ipc::DebrisArchetypeV1>(b.archetype);
+            if (arch == ipc::DebrisArchetypeV1::EjectionCanopy ||
+                arch == ipc::DebrisArchetypeV1::EjectionSeat ||
+                arch == ipc::DebrisArchetypeV1::EjectionParachute) {
+                ++n;
+            }
+        }
+        return n;
+    };
+    struct NoEjectCase {
+        const char* label;
+        const char* type;
+        double speedMs;
+        std::uint64_t seed;
+    };
+    for (const auto& tc : {
+             NoEjectCase{"rq4b", "jsbsim:rq4b", 150.0, 2202u},
+             NoEjectCase{"c172", "jsbsim:c172", 52.0, 2203u},
+             NoEjectCase{"c17a", "jsbsim:c17a", 185.0, 2204u},
+             NoEjectCase{"uh60", "jsbsim:uh60", 45.0, 2205u},
+         }) {
+        INFO("non-ejection-seat aircraft: " << tc.label);
+        const std::string optName = std::string("track2c_no_eject_") + tc.label;
+        auto opt = lightweightOptions(optName.c_str(), tc.seed);
         opt.terrain = false;
         session::World w(opt);
         w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
 
         session::VehicleSpec s;
-        s.name = "uav-rq4b";
-        s.type = "jsbsim:rq4b";
+        s.name = std::string("target-") + tc.label;
+        s.type = tc.type;
         s.initial.latitudeDeg = 37.65;
         s.initial.longitudeDeg = -122.42;
         s.initial.altitudeMslM = 3000.0;
         s.initial.headingDeg = 90.0;
-        s.initial.airspeedTrueMs = 150.0;
+        s.initial.airspeedTrueMs = tc.speedMs;
         s.initial.fuelFraction = 0.60;
         const auto id = w.createVehicle(s);
         REQUIRE(id != 0);
@@ -2004,10 +2058,51 @@ TEST_CASE("Track 2C: Pilot ejection spawns canopy, rocket seat & 5.5 m/s parachu
 
         std::vector<ipc::DebrisBodyWireV1> wire;
         w.debrisField().fillWire(wire);
-        int ejectCount = 0;
-        for (const auto& b : wire) {
-            if (ipc::debrisPartTagV1(b.flags) == ipc::DebrisPartTagV1::EjectionElement) ++ejectCount;
+        CHECK(countEjectionBodies(wire) == 0);
+    }
+
+    // 3. Direct cockpit hit killing crew on F-16C -> crewLost suppresses ejection!
+    {
+        auto opt = lightweightOptions("track2c_crew_lost_f16c", 2206u);
+        opt.terrain = false;
+        session::World w(opt);
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+
+        session::VehicleSpec s;
+        s.name = "viper-cockpit-hit";
+        s.type = "jsbsim:f16c";
+        s.initial.latitudeDeg = 37.65;
+        s.initial.longitudeDeg = -122.42;
+        s.initial.altitudeMslM = 3000.0;
+        s.initial.headingDeg = 90.0;
+        s.initial.airspeedTrueMs = 210.0;
+        s.initial.fuelFraction = 0.65;
+        const auto id = w.createVehicle(s);
+        REQUIRE(id != 0);
+        w.step(stepsFor(w, 0.4));
+
+        // First burst right on the F-16C cockpit (+4.2 m forward) to kill crew, followed by hull kill if still alive.
+        const sim::VehicleState st = *w.vehicleState(id);
+        const dmg::V3 v = stateVelEcef(st);
+        const dmg::V3 velDir = dmg::normalized(v);
+        const dmg::V3 cockpitOff = rotBodyOffset(st, {4.2, 0.0, -0.4});
+        session::Detonation det;
+        det.store = "aim-120c";
+        for (int k = 0; k < 3; ++k) {
+            det.positionEcef[k] = st.positionEcef[k] + (&cockpitOff.x)[k];
+            det.velocityEcef[k] = (&v.x)[k];
         }
-        CHECK(ejectCount == 0);
+        det.axisEcef[0] = velDir.x; det.axisEcef[1] = velDir.y; det.axisEcef[2] = velDir.z;
+        const auto evs = w.detonate(det);
+        bool sawCrewLost = false;
+        for (const auto& ev : evs) {
+            if (ev.kind == static_cast<std::uint8_t>(ipc::EngagementKind::CrewLost)) sawCrewLost = true;
+        }
+        REQUIRE(sawCrewLost);
+        w.step(stepsFor(w, 0.5));
+
+        std::vector<ipc::DebrisBodyWireV1> wire;
+        w.debrisField().fillWire(wire);
+        CHECK(countEjectionBodies(wire) == 0);
     }
 }

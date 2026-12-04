@@ -15,6 +15,7 @@
   -3.9,
   9.75
  ],
+ "ejection_seat": true,
  "basis": {
   "limits": "+6.5 (milavia); -0.4 of it an estimate (FAR 23.337's proportion)",
   "strength": "the design's ultimate load (1.5 x the flight control's n limits) at its design mass, flown symmetrically; tails and nose by the same rule (estimate)",

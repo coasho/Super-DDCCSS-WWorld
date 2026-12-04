@@ -2,20 +2,20 @@
   "boundary_receipt": {
     "authoritative_accessors": {
       "indices": 1,
-      "indices_sha256": "ce19d5dbdfaaca37c13b503d3ab38004b9229dd062be71523a81223e17eaacaa",
+      "indices_sha256": "b8603d8d3b67ec4641334eceee1d05799fb6eadcd6d1d2e40898d1524bd84b8f",
       "node": 92,
       "positions": 0,
-      "positions_sha256": "6d2485d13b6176a4db957e40665d58cccc5dc0a05cbdb990365298815b7b879d",
+      "positions_sha256": "a9414bd55685eaf328633328e3197e16d16d272811cdea47458c9bf590aeba56",
       "status": "Error.NoError",
       "triangles": 74988,
-      "vertices": 77435
+      "vertices": 77149
     },
     "authority": "original_unsplit_airframe_accessors_v1",
     "boundary": "delivered_original_neutral_polygonal_exterior",
     "structural_nodes": 5,
-    "triangles": 152070,
-    "vertices": 167759,
-    "volume_m3": 244.6399388462993
+    "triangles": 150786,
+    "vertices": 165748,
+    "volume_m3": 244.79426841283237
   },
   "cells": [
     {
@@ -7144,7 +7144,7 @@
     "sections": [
       {
         "assignment_edges": 196,
-        "available_interior_m3": 165.4944970789858,
+        "available_interior_m3": 165.64857352789087,
         "capacity_conserved": true,
         "certified_pool_cells": 98,
         "containment_certified": true,
@@ -7172,7 +7172,7 @@
       },
       {
         "assignment_edges": 326,
-        "available_interior_m3": 43.220677442044945,
+        "available_interior_m3": 43.29499299285945,
         "capacity_conserved": true,
         "certified_pool_cells": 163,
         "containment_certified": true,
@@ -7200,7 +7200,7 @@
       },
       {
         "assignment_edges": 328,
-        "available_interior_m3": 43.24351042629931,
+        "available_interior_m3": 43.321369456367215,
         "capacity_conserved": true,
         "certified_pool_cells": 164,
         "containment_certified": true,
@@ -7324,7 +7324,7 @@
     {
       "path": "pipeline.py",
       "role": "normal_model_stage",
-      "sha256": "8569d12582b9b90c688ea7a299d66c91fd726f0bafadf61e2821174779d4672c"
+      "sha256": "34260e16c91ea34b4327383d3d69fcb11d814a69c41d7988b1419a03b497a313"
     },
     {
       "path": "canonical-design-spec",
@@ -7344,7 +7344,7 @@
     {
       "path": "h6k.glb",
       "role": "glb",
-      "sha256": "c6982ffe19bf3e41993b59f44079cf8a0212becd312c504424d76867e158e41b"
+      "sha256": "deac53427b82e5b0b9ce71c415003e7427d2a8a9f4abce03865bd6c14163ea41"
     },
     {
       "path": "vulnerability.py",
@@ -7354,7 +7354,7 @@
     {
       "path": "breakup.py",
       "role": "native_partition_method",
-      "sha256": "d2f196f3216fa7fccf5efb26bf6e97cacb93358e4707824634d45d5a28ca0bc3"
+      "sha256": "5b72561e17b23cd0302872fd7cfb04c17f423b36e4502706e31a757eff1ee09a"
     },
     {
       "path": "manifold3d.cp313-win_amd64.pyd",
