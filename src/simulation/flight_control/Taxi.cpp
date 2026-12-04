@@ -1,4 +1,4 @@
-// A-GRA's taxi route (docs/flight-autonomy.md, 4.51; ADR-29 FA-9c: WPT-26): the host checks the route at the NEW against the
+// A-GRA's taxi route (docs/architecture/modules/simulation/flight-autonomy.md, 4.51; ADR-29 FA-9c: WPT-26): the host checks the route at the NEW against the
 // aircraft's tightest turn on its wheels and its taxi speed; the "taxi" behaviour steers its nose wheel along the route's legs
 // and the arcs drawn at its corners, slows for them and for its end, and stops short of another vehicle in its way.
 #include "simulation/flight_control/CapabilityHost.h"

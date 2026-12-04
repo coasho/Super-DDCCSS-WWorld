@@ -34,7 +34,7 @@ std::uint16_t flagsOn(const RuntimeReport& report, AxisMask axes) noexcept {
     return f;
 }
 
-// An activity's abnormal states (docs/vehicle-interface.md, 7.3). Deviating: farther than this from the altitude it commands
+// An activity's abnormal states (docs/architecture/modules/simulation/vehicle-interface.md, 7.3). Deviating: farther than this from the altitude it commands
 // and still moving away at more than kDeviationMs, for kDeviationS - a turn's dip or a step's overshoot is neither that
 // far nor that long. Upset: a wing's angle of attack this far past its limit (where its profile gives none: past
 // kUpsetAlphaRad), until it is back within the limit.
@@ -52,7 +52,7 @@ CommandResult accepted(ActivityId activity, std::uint16_t flags = 0, bool made =
     return r;
 }
 
-/// `r` with what the check said the answer is about (docs/vehicle-interface.md, 5.1).
+/// `r` with what the check said the answer is about (docs/architecture/modules/simulation/vehicle-interface.md, 5.1).
 CommandResult about(CommandResult r, const CommandResult& detail) noexcept {
     r.index = detail.index;
     r.constraint = detail.constraint;
@@ -94,7 +94,7 @@ void CapabilityHost::bind(std::uint32_t vehicle, ControlStack& runtime, const Ca
     lastStepS_ = kUnknown;
     constraints_ = 0;
     config_->tables = profile.tables.empty() ? nullptr : &profile.tables; // (what a speed optimisation flies)
-    // what the aircraft can do, from its profile and the loops it flies with (docs/vehicle-interface.md, 7.1)
+    // what the aircraft can do, from its profile and the loops it flies with (docs/architecture/modules/simulation/vehicle-interface.md, 7.1)
     performance_ = adapter.performance(profile, runtime);
     performance_.revision = config_->performance.revision + 1;
     config_->performance = performance_;
@@ -416,7 +416,7 @@ Reason CapabilityHost::resolveHsa(HsaCommand& c, const sim::VehicleState& state,
 
 Reason CapabilityHost::optimisable(double optimization, std::int16_t field, CommandResult& detail) const noexcept {
     if (isHold(optimization) || config_->tables) return Reason::None;
-    detail.index = field; // (no performance tables to fly it from: a stock aircraft's, docs/flight-autonomy.md, 4.17)
+    detail.index = field; // (no performance tables to fly it from: a stock aircraft's, docs/architecture/modules/simulation/flight-autonomy.md, 4.17)
     return Reason::NotImplemented;
 }
 
@@ -455,7 +455,7 @@ void CapabilityHost::limitFlight(double& speed, double speedReference, double& a
         return;
     }
     // the fastest through the air: a wing's profile's; a rotorcraft's, its tables' top level speed there at its weight now
-    // (along its nose, as it flies an airspeed: docs/flight-autonomy.md, 4.48); fmin passes over the NaN of one not known
+    // (along its nose, as it flies an airspeed: docs/architecture/modules/simulation/flight-autonomy.md, 4.48); fmin passes over the NaN of one not known
     const double most = f.hovers ? std::fmin(f.maxTasMs, topTasMs(config_->tables, h, state.fuelKg + loadKg_)) : f.maxTasMs;
     switch (reference) {
     case SpeedReference::CalibratedAirspeed:
@@ -859,7 +859,7 @@ Reason CapabilityHost::checkShape(const PatternCommand& c, const PatternShape& s
 
 void CapabilityHost::limitPattern(PatternCommand& c, PatternShape& shape, const sim::VehicleState& state, CheckLog& log, std::int16_t radiusFrom,
                                   std::int16_t point) const noexcept {
-    // (a route's loiter's: named by its point, its field after the point's - docs/flight-autonomy.md, 4.31)
+    // (a route's loiter's: named by its point, its field after the point's - docs/architecture/modules/simulation/flight-autonomy.md, 4.31)
     auto at = [point](std::int16_t field) { return point < 0 ? field : point; };
     auto of = [point](std::int16_t field) { return point < 0 ? std::int16_t{-1} : static_cast<std::int16_t>(kLoiterField + field); };
     limitFlight(c.speed, c.speedReference, c.altitudeM, c.altitudeReference, state, log, at(9), at(3), of(9), of(3));
@@ -874,7 +874,7 @@ void CapabilityHost::limitPattern(PatternCommand& c, PatternShape& shape, const 
         v = route::plannedSpeed(c.speed, c.speedReference, h);
         least = v * v / (9.80665 * std::tan(f.maxBankRad));
     }
-    if (radiusFrom == 16 && banks) { // a bank it can fly, and the radius it gives at it (docs/flight-autonomy.md, 4.23)
+    if (radiusFrom == 16 && banks) { // a bank it can fly, and the radius it gives at it (docs/architecture/modules/simulation/flight-autonomy.md, 4.23)
         const double given = shape.bankRad;
         bound(shape.bankRad, f.maxBankRad, true, at(16), Constraint::MaxOrientation, log, of(16));
         if (shape.bankRad != given) c.radiusM *= std::tan(given) / std::tan(shape.bankRad);
@@ -1422,14 +1422,14 @@ Reason CapabilityHost::prepare(std::size_t index, Command& setpoint, Span<const 
         }
     if (hsa && checked) limitHsa(*hsa, state, log);
     if (pattern && checked) limitPattern(*pattern, patternShape_, state, log, radiusFrom);
-    if (checked && performance_.hovers) // a rotorcraft's airspeed at the velocity level too (docs/flight-autonomy.md, 4.48)
+    if (checked && performance_.hovers) // a rotorcraft's airspeed at the velocity level too (docs/architecture/modules/simulation/flight-autonomy.md, 4.48)
         if (auto* velocity = std::get_if<VelocityCommand>(&setpoint)) limitVelocity(*velocity, state, log);
-    if (pattern) // two circles that fit, their radii as limited (docs/flight-autonomy.md, 4.23)
+    if (pattern) // two circles that fit, their radii as limited (docs/architecture/modules/simulation/flight-autonomy.md, 4.23)
         if (const int field = route::shapeFault(*pattern, patternShape_); field >= 0) {
             detail.index = static_cast<std::int16_t>(field);
             return Reason::InvalidParameter;
         }
-    checkTerrain(setpoint, state, log); // (docs/flight-autonomy.md, 4.19: where it is checked)
+    checkTerrain(setpoint, state, log); // (docs/architecture/modules/simulation/flight-autonomy.md, 4.19: where it is checked)
     return Reason::None;
 }
 
@@ -1671,7 +1671,7 @@ CommandResult CapabilityHost::submitWith(const Command& command, Span<const Wayp
         return rejected(Reason::WrongCommandType);
     // a policy's authority (a grant, under Granted) and the platform's restrictions, whatever the range policy
     if (const Reason why = admits(index, options.source, options.controller); why != Reason::None) return rejected(why);
-    // how it is arbitrated and scheduled (docs/flight-autonomy.md, 4.9): a capability's precedence is the platform's
+    // how it is arbitrated and scheduled (docs/architecture/modules/simulation/flight-autonomy.md, 4.9): a capability's precedence is the platform's
     if (options.precedenceOverride != kNoPrecedenceOverride && options.source == Source::Policy) return rejected(Reason::NotAllowed);
     if (const Reason why = checkWindow(options.window, now); why != Reason::None) return rejected(why);
     refreshPerformance(); // (what the checks below plan with)
@@ -1679,7 +1679,7 @@ CommandResult CapabilityHost::submitWith(const Command& command, Span<const Wayp
     if (checked) { // (the vehicle's own availability: the platform's restrictions stop a policy only, above)
         if (const CapabilityStatus own = vehicleStatus(index, state); own.availability != Availability::Available) return rejected(own.reason);
         if (d.version < options.minVersion) return rejected(Reason::VersionUnsupported);
-        // the flight phase, as the status tells a policy (docs/flight-autonomy.md, 4.5): never FA's own sources
+        // the flight phase, as the status tells a policy (docs/architecture/modules/simulation/flight-autonomy.md, 4.5): never FA's own sources
         // (on the ground, a route that starts there flies: 4.52 - asked only then, out of line)
         if (options.source == Source::Policy)
             if (const Reason why = phase(d, state);
@@ -1693,7 +1693,7 @@ CommandResult CapabilityHost::submitWith(const Command& command, Span<const Wayp
     CheckLog log{detail, options.range, &details_};
     if (const Reason why = prepare(index, setpoint, waypoints, segments, state, log, shape, curveShape, extras); why != Reason::None)
         return about(rejected(why), detail);
-    // every finding named: refused with the first (docs/flight-autonomy.md, 4.8) - and, where Clamp
+    // every finding named: refused with the first (docs/architecture/modules/simulation/flight-autonomy.md, 4.8) - and, where Clamp
     // would fly what the checks left, a task with it suggested in its place (4.11)
     if (log.refused != Reason::None) {
         if (options.range == RangePolicy::Reject && log.clampable && !options.validateOnly && d.kind != CapabilityKind::Support)
@@ -1987,7 +1987,7 @@ CommandResult CapabilityHost::update(ActivityId activity, const Command& setpoin
     result.commandId = record.commandId;
     CheckLog log{result, slots_[s].range, &details_};
     if (const auto* next = std::get_if<HsaCommand>(&setpoint)) {
-        // a partial hsa (docs/vehicle-interface.md, 4.4): the fields given replace the commanded
+        // a partial hsa (docs/architecture/modules/simulation/vehicle-interface.md, 4.4): the fields given replace the commanded
         // ones; a reference needs its value (an UPDATE has no state to take one from)
         auto bad = [&](std::int16_t field) {
             result.index = field;
@@ -2327,7 +2327,7 @@ CommandResult CapabilityHost::updateWaiting(Waiting& w, const Command& setpoint,
         }
         kept.append = kHold; // (it starts as one curve)
     } else if (const auto* hsa = std::get_if<HsaCommand>(&setpoint)) {
-        // a partial hsa (docs/vehicle-interface.md, 4.4): the fields given replace the commanded ones
+        // a partial hsa (docs/architecture/modules/simulation/vehicle-interface.md, 4.4): the fields given replace the commanded ones
         auto bad = [&](std::int16_t field) {
             result.index = field;
             return about(rejected(Reason::InvalidParameter, activity), result);
@@ -2493,7 +2493,7 @@ bool CapabilityHost::afterStep(const sim::VehicleState& state, const EffectorPos
     RuntimeReport& report = runtime_->report();
     const RuntimeConfig& config = *config_;
     // Whether the state went past the envelope this step by more than its limiters overshoot: what a
-    // manoeuvre is judged by (docs/flight-autonomy.md, 6). Per limit: 0.5 g; 3 deg of angle of attack (a
+    // manoeuvre is judged by (docs/architecture/modules/simulation/flight-autonomy.md, 6). Per limit: 0.5 g; 3 deg of angle of attack (a
     // fly-by-wire limiter holds within a degree or two); none for bank and pitch, which a loop and a roll
     // pass by design; 0.35 rad/s of roll rate; 3 m/s below the least airspeed, 5 m/s above the most; Mach 0.02.
     static constexpr float kTolerance[kLimitCount] = {0.5f, 0.5f, 0.0524f, 1e30f, 1e30f, 1e30f, 0.35f, 3.0f, 5.0f, 0.02f};
@@ -2522,7 +2522,7 @@ bool CapabilityHost::afterStep(const sim::VehicleState& state, const EffectorPos
             if (record.state == ActivityState::Pending && flown) record.state = ActivityState::Active;
             const std::uint16_t behaviorFlags = isCascade(s) ? report.slots[s].flags : std::uint16_t{0}; // what its behaviour held back
             std::uint16_t flags = static_cast<std::uint16_t>(slot.flags | flagsOn(report, record.axes) | behaviorFlags);
-            // how far a behaviour has got, before it may complete (docs/vehicle-interface.md, 5.3)
+            // how far a behaviour has got, before it may complete (docs/architecture/modules/simulation/vehicle-interface.md, 5.3)
             if (isCascade(s) && config.slots[s].level == Level::Behavior) runtime_->progress(s, record.progress);
             // its abnormal states (7.3): the aircraft departed; a flight mode moving away from the altitude it commands
             if (isCascade(s) && upset_) flags |= kActivityUpset;
@@ -2546,7 +2546,7 @@ bool CapabilityHost::afterStep(const sim::VehicleState& state, const EffectorPos
                 const SlotReport& events = report.slots[s];
                 if (events.events & kFailed) end(s, ActivityState::Failed, events.failure, 0, now);
                 else if (events.events & kFinished) {
-                    // a manoeuvre flown past the envelope is not one completed (docs/flight-autonomy.md, 6)
+                    // a manoeuvre flown past the envelope is not one completed (docs/architecture/modules/simulation/flight-autonomy.md, 6)
                     if (slot.outside && catalog_->withinEnvelope(record.capability))
                         end(s, ActivityState::Failed, Reason::BehaviorFailed, 0, now);
                     else if (record.run < record.runs) { // a task's run done, runs to come (4.11): the next, its interval later
@@ -2587,7 +2587,7 @@ bool CapabilityHost::afterStep(const sim::VehicleState& state, const EffectorPos
         status.worstExcess = std::max(status.worstExcess, static_cast<double>(r.worstExcess));
     }
     report.clearAccumulators();
-    keepWindows(now);           // the time windows (docs/flight-autonomy.md, 4.9)...
+    keepWindows(now);           // the time windows (docs/architecture/modules/simulation/flight-autonomy.md, 4.9)...
     return schedule(state, now); // ...and what waits, started when it may
 }
 

@@ -1,4 +1,4 @@
-"""A route's civil path terminators as A-GRA's schema gives them, through Python (docs/flight-autonomy.md, 4.38): a radius to
+"""A route's civil path terminators as A-GRA's schema gives them, through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.38): a radius to
 fix's arc round its centre, by name, read back and flown within 20 m; a leg its segment does not define refused, naming its
 point; a course to fix without its course refused; FA-6f2's legs not implemented."""
 import math

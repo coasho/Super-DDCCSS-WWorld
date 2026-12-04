@@ -1,4 +1,4 @@
-// The state data beyond the vehicle's state (docs/flight-autonomy.md, 4.21; A-GRA's OrientationRate and
+// The state data beyond the vehicle's state (docs/architecture/modules/simulation/flight-autonomy.md, 4.21; A-GRA's OrientationRate and
 // OrientationAcceleration, WanderAngle and wind data, VI 1.2.6.8) and reference frames (A-GRA's ReferenceFrame and its
 // relative points): the wind a vehicle measures against the world's, its Euler angles' rates and accelerations
 // against their changes step by step, and points in fixed, moving and vehicle frames against the sphere's geometry,

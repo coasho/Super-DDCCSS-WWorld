@@ -1,4 +1,4 @@
-// A must fly into a volume (docs/flight-autonomy.md, 4.45; ADR-29 FA-8b3): A-GRA's VolumeTarget and OpVolume - a sphere, a dome,
+// A must fly into a volume (docs/architecture/modules/simulation/flight-autonomy.md, 4.45; ADR-29 FA-8b3): A-GRA's VolumeTarget and OpVolume - a sphere, a dome,
 // an ellipsoid, a cylinder, a cone, a rectangular cone at a point (on the Earth or in a frame, turned, moving), or a geocentric
 // box - entered: at a height inside it, toward a point well inside, and completed once the aircraft is in it.
 #include "mode_flights.h"

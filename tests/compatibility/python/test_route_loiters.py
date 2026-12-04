@@ -1,4 +1,4 @@
-"""A route's loiter points as A-GRA's schema gives them, through Python (docs/flight-autonomy.md, 4.31): an orbit of two
+"""A route's loiter points as A-GRA's schema gives them, through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.31): an orbit of two
 laps inside a route by name, read back complete and flown, then on; its time to go while it loiters; an UPDATE with new
 waypoints and theirs; a batch's and a task's route with its loiters; a loiter point with none refused, naming it; a
 radius tighter than it flies held to it, named by its point and its field from 100."""

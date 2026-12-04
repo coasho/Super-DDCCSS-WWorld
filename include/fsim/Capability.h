@@ -127,7 +127,7 @@ enum class Reason : std::uint8_t {
     BehaviorFailed,  ///< Failed: the behaviour gave up
     CapabilityLost,  ///< Failed: the capability became unavailable
     Diverged,        ///< Failed: the flight model diverged
-    // the Vehicle Interface (docs/vehicle-interface.md, 5.1 and 6)
+    // the Vehicle Interface (docs/architecture/modules/simulation/vehicle-interface.md, 5.1 and 6)
     InvalidWaypoint,    ///< NEW or UPDATE rejected: a route point it cannot fly (CommandResult::index)
     InvalidCurve,       ///< NEW or UPDATE rejected: a curve segment it cannot fly (index, from, to)
     PerformanceLimit,   ///< NEW or UPDATE rejected: beyond what the aircraft can do (CommandResult::constraint)
@@ -137,41 +137,41 @@ enum class Reason : std::uint8_t {
     Released,           ///< Canceled: the policy released its grant
     CollisionAvoidance, ///< unavailable while the platform avoids a collision
     Restricted,         ///< unavailable: the platform restricts it
-    // what the vehicle can do at all, and in which flight phase (docs/flight-autonomy.md, 4.3)
+    // what the vehicle can do at all, and in which flight phase (docs/architecture/modules/simulation/flight-autonomy.md, 4.3)
     NotSupported,   ///< a physical exception on this aircraft: its support table names the rule and the evidence
     NotImplemented, ///< applicable to this aircraft, not built yet: its support table names the stage that builds it
     OnGround,       ///< unavailable to a policy on the ground (the airborne guidance)
     Airborne,       ///< unavailable to a policy in the air (the ground modes)
-    // ranks, queues and time windows (docs/flight-autonomy.md, 4.9)
+    // ranks, queues and time windows (docs/architecture/modules/simulation/flight-autonomy.md, 4.9)
     TimeConstraint, ///< NEW rejected, or Failed: a time window it must meet cannot be met, or was missed
     QueueFull,      ///< NEW rejected: it would wait, and as many activities as can wait already do
-    // activity commands (docs/flight-autonomy.md, 4.10)
+    // activity commands (docs/architecture/modules/simulation/flight-autonomy.md, 4.10)
     NotInteractive, ///< an activity command refused: its command said it takes none (CommandOptions::interactive)
-    // flight tasks (docs/flight-autonomy.md, 4.11)
+    // flight tasks (docs/architecture/modules/simulation/flight-autonomy.md, 4.11)
     UnknownTask,    ///< a task command refused: the vehicle keeps no task by that id
     TaskActive,     ///< a task command or store refused: the task's activity is live
-    // endurance (docs/flight-autonomy.md, 4.18)
+    // endurance (docs/architecture/modules/simulation/flight-autonomy.md, 4.18)
     InsufficientEndurance, ///< NEW refused - a soft rejection, which CommandOptions::overrideRejection overrides: its flight needs more fuel or charge than the vehicle has above its reserve
-    // the terrain (docs/flight-autonomy.md, 4.19)
+    // the terrain (docs/architecture/modules/simulation/flight-autonomy.md, 4.19)
     TerrainConflict, ///< NEW or UPDATE refused, never overridden: its path goes below the terrain (CommandDetails::terrain)
-    // route plans (docs/flight-autonomy.md, 4.39)
+    // route plans (docs/architecture/modules/simulation/flight-autonomy.md, 4.39)
     UnknownPlan,     ///< a plan command refused: the vehicle keeps no plan by that id
     WrongPlanState,  ///< a plan command, or a plan published, refused: the plan is not in a state that takes it (VI 1.2.5's preconditions)
     PlanExecuting,   ///< a deactivation failed: the plan executes (VI 1.2.5.4)
     PlanNotReceived, ///< an upload failed: no plan by its id was published since FA was prepared for its upload
     PlanningOnly,    ///< a plan for planning use only (A-GRA's ForPlanningUseOnly): never prepared for activation, or activated
     PlanStoreFull,   ///< a preparation for upload, or a load, failed: the vehicle keeps as many plans, or airfields, as it can
-    // FA's own plans and the airfields (docs/flight-autonomy.md, 4.40)
+    // FA's own plans and the airfields (docs/architecture/modules/simulation/flight-autonomy.md, 4.40)
     ReadOnlyPlan,       ///< a plan command or a removal refused: the plan is FA's own, which MA activates but never replaces or removes
     SafetyCriticalPlan, ///< a plan published refused: a takeoff's, a departure's, an approach's or a landing's, which are FA's own alone (VI 1.2.5.2)
     UnknownAirfield,    ///< a plan loaded refused: a takeoff's or a landing's path names an airfield or a runway the vehicle does not keep
-    // operational geometry (docs/flight-autonomy.md, 4.42)
+    // operational geometry (docs/architecture/modules/simulation/flight-autonomy.md, 4.42)
     UnknownGeometry,    ///< a command refused: it names an operational point the world does not keep
-    // the altitude stacked marshall (docs/flight-autonomy.md, 4.46)
+    // the altitude stacked marshall (docs/architecture/modules/simulation/flight-autonomy.md, 4.46)
     StackFull,          ///< a marshall refused: no altitude of its stack is free of the other aircraft marshalling round its point
-    // a launch (docs/flight-autonomy.md, 4.50)
+    // a launch (docs/architecture/modules/simulation/flight-autonomy.md, 4.50)
     TakeoffRejected,    ///< a launch Failed: FA rejected the takeoff below its decision speed - it could not reach its rotation speed in the runway left, or lost its line - and stopped on the runway
-    // go-arounds and crosswinds (docs/flight-autonomy.md, 4.54)
+    // go-arounds and crosswinds (docs/architecture/modules/simulation/flight-autonomy.md, 4.54)
     CrosswindLimit,     ///< a launch or a taxi refused, or a recovery Failed (waved off on its last approach): the wind across the runway is beyond the aircraft's limit
     LandingAbandoned,   ///< a recovery Failed: it went around from its last approach - not stable, bounced, or not down in the touchdown zone - and flew its missed approach
     Crashed,            ///< Failed: the vehicle struck the terrain (VehicleState::crashed)
@@ -187,7 +187,7 @@ constexpr std::uint64_t reasonBit(Reason reason) noexcept { return std::uint64_t
 static_assert(static_cast<unsigned>(Reason::Count) <= 64, "a reason set is 64 bits");
 
 /// The performance limit a command's value breaks (CommandResult::constraint;
-/// A-GRA's MA_PerformanceConstraintEnum, docs/vehicle-interface.md 5.1).
+/// A-GRA's MA_PerformanceConstraintEnum, docs/architecture/modules/simulation/vehicle-interface.md 5.1).
 enum class Constraint : std::uint8_t {
     None,
     MinAirspeed,
@@ -223,7 +223,7 @@ enum class Source : std::uint8_t {
 };
 
 /// Which of a vehicle's policies commands (A-GRA's SystemServiceType: the
-/// mission autonomy service that holds control; docs/flight-autonomy.md,
+/// mission autonomy service that holds control; docs/architecture/modules/simulation/flight-autonomy.md,
 /// 4.12): each a name the caller gives, 0 the default policy. Under
 /// ControlMode::Granted a grant is one controller's.
 using ControllerId = std::uint32_t;
@@ -249,7 +249,7 @@ enum class RequirementKind : std::uint8_t { None, Effect, Action, Task, Command,
 FSIM_API const char* requirementKindName(RequirementKind kind) noexcept;
 
 /// A requirement a command comes from (A-GRA's Traceability.Requirement;
-/// docs/flight-autonomy.md, 4.8): the caller's ids, kept with the activity.
+/// docs/architecture/modules/simulation/flight-autonomy.md, 4.8): the caller's ids, kept with the activity.
 struct Requirement {
     RequirementKind kind = RequirementKind::None;
     std::uint64_t id = 0;
@@ -258,7 +258,7 @@ struct Requirement {
 inline constexpr std::size_t kMaxRequirements = 4;
 
 /// A command's rank among the others (A-GRA's ComparableRankingType;
-/// docs/flight-autonomy.md, 4.9): lower first - its priority, then its
+/// docs/architecture/modules/simulation/flight-autonomy.md, 4.9): lower first - its priority, then its
 /// precedence within that priority. {0, 0}, every command's without one, ranks first.
 struct Rank {
     std::uint16_t priority = 0;
@@ -277,7 +277,7 @@ enum class TimeCriticality : std::uint8_t { None, Start, End, StartAndEnd, Count
 FSIM_API const char* timeCriticalityName(TimeCriticality criticality) noexcept;
 
 /// When a command may start and should end (A-GRA's TemporalConstraints;
-/// docs/flight-autonomy.md, 4.9), in simulation seconds; NaN: no bound. It
+/// docs/architecture/modules/simulation/flight-autonomy.md, 4.9), in simulation seconds; NaN: no bound. It
 /// starts no earlier than startNotBefore; the rest, and what missing them
 /// does, `criticality` says - checked after each world step.
 struct TimeWindow {
@@ -296,7 +296,7 @@ struct CommandOptions {
     AxisMask axes = 0;                      ///< 0 = the capability's default axes
     RangePolicy range = RangePolicy::Clamp;
     std::uint16_t minVersion = 0;           ///< reject a capability older than this
-    // The command envelope (docs/flight-autonomy.md, 4.8):
+    // The command envelope (docs/architecture/modules/simulation/flight-autonomy.md, 4.8):
     /// The caller's id for this command (A-GRA's CommandID): echoed in its
     /// answers and kept with its activity. 0: none.
     std::uint64_t commandId = 0;
@@ -307,7 +307,7 @@ struct CommandOptions {
     /// Check it as a NEW is checked and answer as a NEW would, flying nothing:
     /// Valid, or Rejected with every finding (A-GRA's validation; FLIGHT_COMMAND_VALID).
     bool validateOnly = false;
-    // How it is arbitrated and scheduled (docs/flight-autonomy.md, 4.9):
+    // How it is arbitrated and scheduled (docs/architecture/modules/simulation/flight-autonomy.md, 4.9):
     /// Whether it interrupts what flies on its axes (A-GRA's
     /// InterruptOtherActivities). A policy's that does takes them from what it
     /// ranks at or ahead of and waits for the rest; one that does not waits
@@ -324,7 +324,7 @@ struct CommandOptions {
     /// CapabilityPrecedenceOverride; lower first); kNoPrecedenceOverride: the
     /// capability's own. The platform's own sources only: a policy's is refused NotAllowed.
     std::uint32_t precedenceOverride = kNoPrecedenceOverride;
-    /// A policy's controller (docs/flight-autonomy.md, 4.12): under
+    /// A policy's controller (docs/architecture/modules/simulation/flight-autonomy.md, 4.12): under
     /// ControlMode::Granted its capability's grant must be this controller's.
     ControllerId controller = 0;
     /// When it may start and should end (A-GRA's TemporalConstraints).
@@ -352,26 +352,26 @@ struct CommandResult {
     /// An id the reason is about (A-GRA's AssociatedID): the activity that
     /// holds the authority (AuthorityHeld), or that a deferred NEW waits for;
     /// a CANCEL's: FA's own that flies the rest of a takeoff canceled on the
-    /// runway (docs/flight-autonomy.md, 4.50); 0 none.
+    /// runway (docs/architecture/modules/simulation/flight-autonomy.md, 4.50); 0 none.
     ActivityId other = 0;
     std::uint16_t flags = 0; ///< CommandFlag bits
-    // What a rejection or a clamp was about (docs/vehicle-interface.md, 5.1):
+    // What a rejection or a clamp was about (docs/architecture/modules/simulation/vehicle-interface.md, 5.1):
     /// the field (in the command struct's order, or a behaviour's named
     /// parameter's place in its descriptor), route point or curve segment; -1: none
     std::int16_t index = -1;
     Constraint constraint = Constraint::None; ///< the performance limit its value broke
-    /// A NEW that made an activity (A-GRA's NewActivity; docs/flight-autonomy.md,
+    /// A NEW that made an activity (A-GRA's NewActivity; docs/architecture/modules/simulation/flight-autonomy.md,
     /// 4.8); false for an UPDATE, a CANCEL, a command the live activity takes
     /// (the existing entry points), a validation.
     bool newActivity = false;
     float from = std::numeric_limits<float>::quiet_NaN(); ///< a curve segment's section that breaks it: its parameter, 0..1
     float to = std::numeric_limits<float>::quiet_NaN();
-    std::uint64_t commandId = 0; ///< the command's id (docs/flight-autonomy.md, 4.8): a NEW's, or the addressed activity's
+    std::uint64_t commandId = 0; ///< the command's id (docs/architecture/modules/simulation/flight-autonomy.md, 4.8): a NEW's, or the addressed activity's
     bool accepted() const noexcept { return status == CommandStatus::Accepted; }
 };
 
 /// One reason a command cannot be flown as asked (A-GRA's ValidationResult and
-/// its reason's detail; docs/flight-autonomy.md, 4.8), as CommandResult's first.
+/// its reason's detail; docs/architecture/modules/simulation/flight-autonomy.md, 4.8), as CommandResult's first.
 struct Finding {
     Reason reason = Reason::None;
     std::int16_t index = -1;                  ///< the field, route point or curve segment
@@ -392,20 +392,20 @@ struct Adjustment {
     double adjusted = std::numeric_limits<double>::quiet_NaN();
 };
 
-/// Everything the checks of a command's answer found (docs/flight-autonomy.md,
+/// Everything the checks of a command's answer found (docs/architecture/modules/simulation/flight-autonomy.md,
 /// 4.8): every reason it cannot be flown as asked, the first of them the
 /// answer's reason, and every value it is flown with other than it asked.
 struct CommandDetails {
     static constexpr std::size_t kMax = 16;
     std::uint8_t findingCount = 0, adjustmentCount = 0; ///< (beyond kMax: counted, not kept)
-    /// A refused command's suggestion (docs/flight-autonomy.md, 4.11): the
+    /// A refused command's suggestion (docs/architecture/modules/simulation/flight-autonomy.md, 4.11): the
     /// task the platform keeps with what it can fly in its place - every value
     /// held to the aircraft's limits (A-GRA's best-effort MA_TaskMT); 0 none.
     std::uint64_t suggestion = 0;
     std::array<Finding, kMax> findings{};
     std::array<Adjustment, kMax> adjustments{};
     /// What a flight with an end needs against what the vehicle has
-    /// (docs/flight-autonomy.md, 4.18; A-GRA's MA_InsufficientEnduranceType):
+    /// (docs/architecture/modules/simulation/flight-autonomy.md, 4.18; A-GRA's MA_InsufficientEnduranceType):
     /// set when it needs more - refused InsufficientEndurance, or accepted
     /// over it (kOverridden); `energy` 0 otherwise.
     struct Endurance {
@@ -415,7 +415,7 @@ struct CommandDetails {
         double remainingS = std::numeric_limits<double>::quiet_NaN(); ///< how long `remaining` lasts at what it consumes now
         double requiredS = std::numeric_limits<double>::quiet_NaN();  ///< how long the flight takes
     } endurance{};
-    /// Where its path meets the ground (docs/flight-autonomy.md, 4.19; A-GRA's
+    /// Where its path meets the ground (docs/architecture/modules/simulation/flight-autonomy.md, 4.19; A-GRA's
     /// TerrainConstraint, a Point4D): set when refused TerrainConflict, the
     /// first place along it below the terrain; `hit` 0 otherwise.
     struct Terrain {
@@ -430,7 +430,7 @@ struct CommandDetails {
     void clear() noexcept { findingCount = adjustmentCount = 0, suggestion = 0, endurance.energy = 0, terrain.hit = 0; } // (the rest means nothing without them)
 };
 
-// --- Flight tasks (docs/flight-autonomy.md, 4.11) --------------------------------------
+// --- Flight tasks (docs/architecture/modules/simulation/flight-autonomy.md, 4.11) --------------------------------------
 
 /// A flight task's id (A-GRA's TaskID): the caller's own, or - kSuggestedTask
 /// set - a suggestion the platform made.
@@ -478,7 +478,7 @@ struct TaskStatus {
     std::uint64_t commandId = 0;           ///< its task command's id
 };
 
-// --- Route plans (docs/flight-autonomy.md, 4.39) -------------------------------------
+// --- Route plans (docs/architecture/modules/simulation/flight-autonomy.md, 4.39) -------------------------------------
 
 /// A route plan's id (A-GRA's RoutePlanID): the caller's own, not 0.
 using PlanId = std::uint64_t;
@@ -559,7 +559,7 @@ struct PlanCommandResult {
     CommandResult check{};
 };
 
-/// What a route plan is validated in, and against (A-GRA's RoutePlanValidationCommand's inputs; docs/flight-autonomy.md,
+/// What a route plan is validated in, and against (A-GRA's RoutePlanValidationCommand's inputs; docs/architecture/modules/simulation/flight-autonomy.md,
 /// 4.41). Each left out (NaN), as the vehicle is now.
 struct PlanValidation {
     /// A-GRA's WeatherAreaData.WindData (ENV-10): the wind - where it blows to - and its gusts. The route's turns are
@@ -587,14 +587,14 @@ struct PlanValidationResult {
 
 // --- Activities ---------------------------------------------------------------------
 
-/// An activity's state. Disabled (docs/flight-autonomy.md, 4.10) is live - it
+/// An activity's state. Disabled (docs/architecture/modules/simulation/flight-autonomy.md, 4.10) is live - it
 /// can be enabled - and flies nothing; Deleted is a sticky disable, ended.
 enum class ActivityState : std::uint8_t { Pending, Active, Completed, Failed, Canceled, Disabled, Deleted };
 /// "pending", "active", ..., "disabled", "deleted"
 FSIM_API const char* activityStateName(ActivityState state) noexcept;
 
 /// What an activity command asks of a live activity (A-GRA's
-/// ActivityCommandBaseType; docs/flight-autonomy.md, 4.10).
+/// ActivityCommandBaseType; docs/architecture/modules/simulation/flight-autonomy.md, 4.10).
 enum class ActivityCommand : std::uint8_t {
     Disable,    ///< it stops flying and is kept (Disabled); its axes are free
     Enable,     ///< a disabled one waits to start again (from where it was: a route, the point it flew to)
@@ -607,7 +607,7 @@ enum class ActivityCommand : std::uint8_t {
 /// "disable", "enable", "reset", "delete", "change_rank", "unassign".
 FSIM_API const char* activityCommandName(ActivityCommand command) noexcept;
 
-/// Why a pending activity has not started (docs/flight-autonomy.md, 4.9).
+/// Why a pending activity has not started (docs/architecture/modules/simulation/flight-autonomy.md, 4.9).
 enum class ActivityWait : std::uint8_t {
     None,      ///< it starts at the next world step, or has started
     Scheduled, ///< its start window has not opened
@@ -630,13 +630,13 @@ enum ActivityFlag : std::uint16_t {
     kActivityClamped = 1u << 3,       ///< a setpoint was clamped to the advertised range
     kActivityAxesReduced = 1u << 4,   ///< another activity took one of its support axes
     kActivityNavigationPerformance = 1u << 5, ///< its route was farther off its path than its segment's required navigation performance
-    // What the aircraft cannot do, or has stopped doing (docs/vehicle-interface.md, 7.3): its abnormal states.
+    // What the aircraft cannot do, or has stopped doing (docs/architecture/modules/simulation/vehicle-interface.md, 7.3): its abnormal states.
     kActivityLowEnergy = 1u << 6, ///< flown faster than commanded: at the speed it asked the aircraft sank, and the speed floor took over
     kActivityDeviating = 1u << 7, ///< moving away from the altitude it commands, and more than a manoeuvre's excursion off it
     kActivityUpset = 1u << 8,     ///< the aircraft has departed controlled flight: its angle of attack far past its limit
 };
 
-/// How far an activity has got and what it commands (docs/vehicle-interface.md,
+/// How far an activity has got and what it commands (docs/architecture/modules/simulation/vehicle-interface.md,
 /// 5.3): a route's, a pattern's or a curve's, from its behaviour
 /// (Behavior::progress). NaN, or 0 counts, where it says nothing.
 struct ActivityProgress {
@@ -657,14 +657,14 @@ struct ActivityProgress {
     double speedReference = kNone; ///< SpeedReference (fsim/Control.h)
 };
 
-/// A route's next point with a required time of arrival (docs/flight-autonomy.md, 4.33), as its behaviour estimates it:
+/// A route's next point with a required time of arrival (docs/architecture/modules/simulation/flight-autonomy.md, 4.33), as its behaviour estimates it:
 /// asked of it apart from the progress, which every activity record carries (a record's size is each NEW's).
 struct ArrivalEstimate {
     double arrivalS = std::numeric_limits<double>::quiet_NaN(); ///< when it is estimated to arrive there, simulation seconds
     double deltaS = std::numeric_limits<double>::quiet_NaN();   ///< that against its window: + late, - early, 0 within
 };
 
-/// Where a route's behaviour is along its segments (docs/flight-autonomy.md, 4.47), as of its last update: asked of it apart
+/// Where a route's behaviour is along its segments (docs/architecture/modules/simulation/flight-autonomy.md, 4.47), as of its last update: asked of it apart
 /// from the progress, as ArrivalEstimate is. A segment is the leg into its end point; points are named by their index as given.
 struct SegmentEstimate {
     static constexpr double kNone = std::numeric_limits<double>::quiet_NaN();
@@ -679,7 +679,7 @@ struct SegmentEstimate {
     double loiterEndS = kNone;      ///< when it will be left, where known
 };
 
-/// A segment of a plan an intercept flies (A-GRA's SegmentEstimateType; docs/flight-autonomy.md, 4.47): the leg into its end
+/// A segment of a plan an intercept flies (A-GRA's SegmentEstimateType; docs/architecture/modules/simulation/flight-autonomy.md, 4.47): the leg into its end
 /// point, as the intercept's activity estimates it.
 struct SegmentStatus {
     static constexpr double kNone = std::numeric_limits<double>::quiet_NaN();
@@ -696,7 +696,7 @@ struct SegmentStatus {
     double acrossMs = kNone;         ///< ...and across it, + right
 };
 
-/// A route intercept's status (A-GRA's MA_RoutePlanInterceptStatusType; docs/flight-autonomy.md, 4.47).
+/// A route intercept's status (A-GRA's MA_RoutePlanInterceptStatusType; docs/architecture/modules/simulation/flight-autonomy.md, 4.47).
 struct InterceptStatus {
     static constexpr double kNone = std::numeric_limits<double>::quiet_NaN();
     PlanId plan = 0;
@@ -713,11 +713,11 @@ struct ActivityRecord {
     std::uint32_t vehicle = 0;
     std::uint16_t capability = 0;      ///< index into the vehicle's capabilities
     Source source = Source::Policy;
-    // the command it came from (docs/flight-autonomy.md, 4.8)
+    // the command it came from (docs/architecture/modules/simulation/flight-autonomy.md, 4.8)
     std::uint64_t commandId = 0;       ///< the caller's id for it
     std::array<Requirement, kMaxRequirements> trace{}; ///< the requirements it comes from
     bool interactive = true;           ///< it takes activity commands
-    // how it is arbitrated and scheduled (docs/flight-autonomy.md, 4.9)
+    // how it is arbitrated and scheduled (docs/architecture/modules/simulation/flight-autonomy.md, 4.9)
     bool interrupt = true;             ///< its command's CommandOptions::interrupt
     ActivityWait waiting = ActivityWait::None; ///< why it has not started, while pending
     std::uint16_t run = 0, runs = 0;   ///< a task's repetition (4.11): the run flying, of how many; 0, 0 none
@@ -728,7 +728,7 @@ struct ActivityRecord {
     AxisMask axes = 0;                 ///< the axes it owns (or owned, once ended; will own, while it waits)
     ActivityState state = ActivityState::Pending;
     Reason reason = Reason::None;      ///< why it ended, else None
-    ControllerId controller = 0;       ///< its command's (a policy's controller; docs/flight-autonomy.md, 4.12)
+    ControllerId controller = 0;       ///< its command's (a policy's controller; docs/architecture/modules/simulation/flight-autonomy.md, 4.12)
     ActivityId by = 0;                 ///< the preempting activity, with Preempted
     std::uint64_t suggestion = 0;      ///< Failed as it would start: the task the platform suggests in its place (4.11), else 0
     std::uint16_t constraints = 0;     ///< ActivityFlag bits of the last world step
@@ -790,7 +790,7 @@ struct EnvelopeStatus {
 // --- Capabilities -------------------------------------------------------------------
 
 /// Whether a capability can be commanded now (A-GRA's CapabilityAvailabilityEnum;
-/// docs/flight-autonomy.md, 4.1). Whether the aircraft can do it at all is
+/// docs/architecture/modules/simulation/flight-autonomy.md, 4.1). Whether the aircraft can do it at all is
 /// its support (Support), which never shows here as Disabled.
 enum class Availability : std::uint8_t {
     Available,
@@ -804,7 +804,7 @@ enum class Availability : std::uint8_t {
 FSIM_API const char* availabilityName(Availability availability) noexcept;
 
 /// A command field whose range is narrower now than the capability
-/// advertises (a placard: docs/flight-autonomy.md, 4.6). A NEW outside it is
+/// advertises (a placard: docs/architecture/modules/simulation/flight-autonomy.md, 4.6). A NEW outside it is
 /// refused with the reason the status gives for it.
 struct CurrentRange {
     std::int16_t parameter = -1; ///< its place in the descriptor's parameters
@@ -827,7 +827,7 @@ struct CapabilityStatus {
 };
 
 /// Who may command a vehicle's capabilities as Source::Policy
-/// (docs/vehicle-interface.md, 6.1). The platform's own sources (Autopilot,
+/// (docs/architecture/modules/simulation/vehicle-interface.md, 6.1). The platform's own sources (Autopilot,
 /// Override) never need a grant.
 enum class ControlMode : std::uint8_t {
     Open,    ///< as ADR-26: any capability, arbitrated by source and axes (the default)
@@ -839,7 +839,7 @@ enum class ControlMode : std::uint8_t {
 struct ControlStatus {
     bool allowed = true;  ///< the policy may request it (all may, by default)
     bool granted = false; ///< the policy holds a grant for it
-    ControllerId holder = 0; ///< the controller whose grant it is, while granted (docs/flight-autonomy.md, 4.12)
+    ControllerId holder = 0; ///< the controller whose grant it is, while granted (docs/architecture/modules/simulation/flight-autonomy.md, 4.12)
 };
 
 enum class CapabilityKind : std::uint8_t { Flight, Guidance, Support, Status };
@@ -854,12 +854,12 @@ enum Interaction : std::uint8_t { kCommand = 1u << 0, kUpdate = 1u << 1, kCancel
 enum AcceptedInterface : std::uint8_t {
     kAcceptsCapabilityCommand = 1u << 0, ///< a command starts an activity (NEW)
     kAcceptsActivityCommand = 1u << 1,   ///< its activities change or end on command (UPDATE, CANCEL)
-    kAcceptsTaskCommand = 1u << 2,       ///< a flight task starts it (docs/flight-autonomy.md, FA-2)
+    kAcceptsTaskCommand = 1u << 2,       ///< a flight task starts it (docs/architecture/modules/simulation/flight-autonomy.md, FA-2)
     kAcceptsAutoMdf = 1u << 3,           ///< it acts on its own, as it is built to (envelope protection)
 };
 
 /// Which of A-GRA's flight capability types (MA_FlightCapabilityEnum) a
-/// capability is (CapabilityDescriptor::mode; docs/vehicle-interface.md 4.1).
+/// capability is (CapabilityDescriptor::mode; docs/architecture/modules/simulation/vehicle-interface.md 4.1).
 enum class FlightMode : std::uint8_t {
     None,
     HsaCsa,
@@ -878,7 +878,7 @@ enum class FlightMode : std::uint8_t {
 FSIM_API const char* flightModeName(FlightMode mode) noexcept;
 
 /// What a capability's command is (CapabilityDescriptor::setpoint;
-/// docs/vehicle-interface.md 4.2): a level's struct, a behaviour's parameters
+/// docs/architecture/modules/simulation/vehicle-interface.md 4.2): a level's struct, a behaviour's parameters
 /// (heap data: no UPDATE), or a guidance mode's fixed-size setpoint (UPDATE
 /// writes it in place).
 enum class SetpointKind : std::uint8_t {
@@ -896,7 +896,7 @@ enum class SetpointKind : std::uint8_t {
 
 /// What an aircraft can do, as its guidance plans with it and a consumer
 /// reads it (A-GRA's flight capability performance profile;
-/// docs/vehicle-interface.md 7.1). Its family's adapter works it out from
+/// docs/architecture/modules/simulation/vehicle-interface.md 7.1). Its family's adapter works it out from
 /// the profile and the loops the vehicle flies with; NaN where it is not known.
 struct Performance {
     static constexpr double kNone = std::numeric_limits<double>::quiet_NaN();
@@ -924,7 +924,7 @@ struct Performance {
     double headingReferenceTasMs = kNone; ///< ...at this true airspeed (it grows with speed); NaN: the same at every speed
     double bankRateRadS = kNone;         ///< a wing's attitude loop: the fastest it changes the bank (a turn is anticipated by it)
     double velocityBandwidthRadS = kNone; ///< a rotorcraft's velocity loop: how fast its ground velocity follows a demand
-    // its load now (docs/vehicle-interface.md, 7.3): the host works it out from what the aircraft weighs, as it changes
+    // its load now (docs/architecture/modules/simulation/vehicle-interface.md, 7.3): the host works it out from what the aircraft weighs, as it changes
     /// What its least airspeeds are multiplied by for the weight it carries now: the square root of its weight over the
     /// weight its profile's speeds were flown at, 1 at least (in steps of half a percent). minCasMs has it already;
     /// a speed read from the profile itself - its stall, its approach speed - is multiplied by it where it is flown.
@@ -974,7 +974,7 @@ struct ParameterInfo {
     /// it - to anything but kHold or its default - is refused (InvalidParameter).
     bool supported = true;
     /// A behaviour's parameter an UPDATE of its live activity may change, without starting it again: the
-    /// recovery's configuration (docs/flight-autonomy.md, 4.58). A behaviour with one takes UPDATE.
+    /// recovery's configuration (docs/architecture/modules/simulation/flight-autonomy.md, 4.58). A behaviour with one takes UPDATE.
     bool updatable = false;
 };
 
@@ -1021,7 +1021,7 @@ struct BehaviorTraits {
     /// where the aircraft is: None, or the refusal with its detail (the
     /// point, the limit a value breaks) - an aerobatic manoeuvre's entry
     /// speed, a route point the aircraft cannot capture
-    /// (docs/flight-autonomy.md, section 6). Null: nothing beyond the ranges.
+    /// (docs/architecture/modules/simulation/flight-autonomy.md, section 6). Null: nothing beyond the ranges.
     using Admission = Reason (*)(const BehaviorCommand& command, const sim::VehicleState& state, const Performance& performance,
                                  CommandResult& detail);
     Admission admit = nullptr;
@@ -1031,7 +1031,7 @@ struct BehaviorTraits {
     bool withinEnvelope = false;
 };
 
-// --- Support (docs/flight-autonomy.md, 4.1, 4.2 and 5) --------------------------------
+// --- Support (docs/architecture/modules/simulation/flight-autonomy.md, 4.1, 4.2 and 5) --------------------------------
 
 /// Whether an aircraft, in this build, can do something at all. It does not
 /// change while the vehicle flies; whether it can be commanded now is its
@@ -1045,7 +1045,7 @@ enum class Support : std::uint8_t {
 /// "supported", "partial", "not_implemented", "not_supported".
 FSIM_API const char* supportName(Support support) noexcept;
 
-/// The applicability rules (docs/flight-autonomy.md, 5.1): what a physical
+/// The applicability rules (docs/architecture/modules/simulation/flight-autonomy.md, 5.1): what a physical
 /// exception rests on. SupportInfo::rules holds them as bits (ruleBit).
 enum class Rule : std::uint8_t {
     None = 0,

@@ -1,4 +1,4 @@
-// A route's later laps where their legs differ from its first's (docs/flight-autonomy.md, 4.36; ADR-29 FA-6g1): the arcs from
+// A route's later laps where their legs differ from its first's (docs/architecture/modules/simulation/flight-autonomy.md, 4.36; ADR-29 FA-6g1): the arcs from
 // a start turn at the point its links loop back to, its course left out, which its laps begin on the course they come back
 // on - checked by the host as its first lap's are. Its own translation unit, last in the library: what is added before the
 // runtime's code moves it (the A/B's lesson).

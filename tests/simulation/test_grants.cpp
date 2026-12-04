@@ -1,4 +1,4 @@
-// The Vehicle Interface's authority and availability (docs/vehicle-interface.md,
+// The Vehicle Interface's authority and availability (docs/architecture/modules/simulation/vehicle-interface.md,
 // 6 and 7): grants over the priorities - a vehicle whose policy commands only
 // what it holds a grant for, requests, releases, revocations and what is
 // allowed, each checked against the rules as conformance checks the

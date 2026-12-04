@@ -1,4 +1,4 @@
-"""A curve's segments as A-GRA's schema gives them, through Python (docs/flight-autonomy.md, 4.26): clamped rational
+"""A curve's segments as A-GRA's schema gives them, through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.26): clamped rational
 B-splines (fsim.NurbsSegment) submitted, read back, updated, in a batch and a task, a malformed one refused naming it."""
 import math
 import unittest

@@ -54,7 +54,7 @@ public:
         std::string urlTemplate = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
         /// 15: the deepest level of the pyramid, ~3.8 m/px at mid latitudes - the raster the viewer draws close up
         /// (world::EarthSettings::elevationMaxLevel; deeper levels are upsampled from it). Physics stands on what is
-        /// drawn: at level 12 the ground stood up to 20 m off the drawn hillsides (docs/flight-autonomy.md, 4.68).
+        /// drawn: at level 12 the ground stood up to 20 m off the drawn hillsides (docs/architecture/modules/simulation/flight-autonomy.md, 4.68).
         unsigned zoom = 15;
         std::filesystem::path cacheDir;         ///< empty = the local map set (platform::mapsDir())
         std::size_t cacheTiles = 512;           ///< decoded tiles kept in memory (~260 KB each)

@@ -48,7 +48,7 @@ public:
     const std::vector<VehicleMeta>& vehicles() const noexcept { return vehicles_; }
 
     /// Each slot's flight status as the world's Vehicle Interface has it (mirror mode: the mirror's, read with the
-    /// batch; null: none known - the demo, a replay). docs/vehicle-interface.md, 7.3.
+    /// batch; null: none known - the demo, a replay). docs/architecture/modules/simulation/vehicle-interface.md, 7.3.
     void setStatus(const std::vector<ipc::FlightStatus>* status) { status_ = status; }
     /// What a status calls for: 0 nothing, 1 a caution (low on energy: flown on its speed floor), 2 a warning (it
     /// deviates from the altitude it commands; a wing upset, far past its angle-of-attack limit). `word`, where given:

@@ -2179,7 +2179,7 @@ int main(int argc, char** argv) {
             CHECK(fsim_vehicle_profile_value(world, 999, "identity/class", &value) != FSIM_OK);
         }
         {
-            /* ABI 1.7: support and availability (docs/flight-autonomy.md, 4) */
+            /* ABI 1.7: support and availability (docs/architecture/modules/simulation/flight-autonomy.md, 4) */
             fsim_support_info si;
             fsim_capability_status cs;
             fsim_parameter_limit limits[4];
@@ -2240,7 +2240,7 @@ int main(int argc, char** argv) {
             CHECK(strstr(fsim_last_error(), "not_supported") != NULL);
         }
         {
-            /* ABI 1.8: the command envelope (docs/flight-autonomy.md, 4.8) */
+            /* ABI 1.8: the command envelope (docs/architecture/modules/simulation/flight-autonomy.md, 4.8) */
             fsim_command_options o, reject;
             fsim_command_result cr, results[3];
             fsim_command_detail d, details[3];
@@ -2313,7 +2313,7 @@ int main(int argc, char** argv) {
             CHECK(fsim_vehicle_submit_batch(world, eagle, batch, 3, results, NULL) != FSIM_OK);
         }
         {
-            /* ABI 1.9: ranks, queues and time windows (docs/flight-autonomy.md, 4.9) */
+            /* ABI 1.9: ranks, queues and time windows (docs/architecture/modules/simulation/flight-autonomy.md, 4.9) */
             fsim_command_options o;
             fsim_command_result held, waits, later, cr;
             fsim_activity_envelope ae;
@@ -2366,7 +2366,7 @@ int main(int argc, char** argv) {
             CHECK(fsim_vehicle_submit(world, falcon, FSIM_LEVEL_VELOCITY, velocity, 4, &o, &cr) == FSIM_OK && strcmp(fsim_reason_name(cr.reason), "time_constraint") == 0);
         }
         {
-            /* ABI 1.10: activity commands (docs/flight-autonomy.md, 4.10) */
+            /* ABI 1.10: activity commands (docs/architecture/modules/simulation/flight-autonomy.md, 4.10) */
             fsim_command_options o;
             fsim_command_result flying, cr;
             fsim_activity_info ai;
@@ -2401,7 +2401,7 @@ int main(int argc, char** argv) {
             CHECK(strcmp(fsim_activity_command_name(FSIM_ACTIVITY_UNASSIGN), "unassign") == 0);
         }
         {
-            /* ABI 1.11: flight tasks and suggestions (docs/flight-autonomy.md, 4.11) */
+            /* ABI 1.11: flight tasks and suggestions (docs/architecture/modules/simulation/flight-autonomy.md, 4.11) */
             fsim_batch_command task;
             fsim_command_options o;
             fsim_command_result cr;
@@ -2451,7 +2451,7 @@ int main(int argc, char** argv) {
         }
         {
             /* ABI 1.12: reports - an activity's setpoint read back, its end points, the commanded state grown
-             * (docs/flight-autonomy.md, 4.12) */
+             * (docs/architecture/modules/simulation/flight-autonomy.md, 4.12) */
             fsim_batch_command sp;
             fsim_command_result cr;
             fsim_end_point points[4];
@@ -2543,7 +2543,7 @@ int main(int argc, char** argv) {
                 }
                 CHECK(fsim_vehicle_set_control_mode(world, merlin, FSIM_CONTROL_OPEN) == FSIM_OK);
             }
-            /* a support command (the flaps: its gear above its placard, docs/flight-autonomy.md 4.57); one not live */
+            /* a support command (the flaps: its gear above its placard, docs/architecture/modules/simulation/flight-autonomy.md 4.57); one not live */
             {
                 const double up[1] = {0.0};
                 fsim_activity_id gone = cr.activity;
@@ -2556,7 +2556,7 @@ int main(int argc, char** argv) {
         }
         {
             /* ABI 1.13: the navigation report - its fuel, endurance, playtime to a recovery point, contingency
-             * (docs/flight-autonomy.md, 4.14) */
+             * (docs/architecture/modules/simulation/flight-autonomy.md, 4.14) */
             fsim_navigation_report nr;
             fsim_navigation_settings ns, got;
             uint32_t navigator = 0;
@@ -2612,7 +2612,7 @@ int main(int argc, char** argv) {
         }
         {
             /* ABI 1.14: the performance profile - a flight mode's guard rails at the condition now
-             * (docs/flight-autonomy.md, 4.15) */
+             * (docs/architecture/modules/simulation/flight-autonomy.md, 4.15) */
             fsim_performance_profile pp;
             int32_t why = -1;
             uint32_t viper = 0, k;
@@ -2647,7 +2647,7 @@ int main(int argc, char** argv) {
         }
         {
             /* ABI 1.15: speed optimisation - an hsa's seventh field and a pattern's thirteenth: the performance
-             * tables' best speed, flown at the altitude and weight now (docs/flight-autonomy.md, 4.17) */
+             * tables' best speed, flown at the altitude and weight now (docs/architecture/modules/simulation/flight-autonomy.md, 4.17) */
             fsim_activity_progress progress;
             fsim_batch_command sp;
             fsim_command_result cr;
@@ -2694,7 +2694,7 @@ int main(int argc, char** argv) {
         }
         {
             /* ABI 1.16: endurance - a flight with an end needs no more than the vehicle has above its reserve, a soft
-             * rejection override_rejection overrides (docs/flight-autonomy.md, 4.18) */
+             * rejection override_rejection overrides (docs/architecture/modules/simulation/flight-autonomy.md, 4.18) */
             fsim_command_endurance e;
             fsim_command_options oo;
             fsim_command_result cr;
@@ -2733,7 +2733,7 @@ int main(int argc, char** argv) {
             CHECK(fsim_last_command_endurance(world, &e) == FSIM_OK && e.energy == FSIM_ENERGY_FUEL && e.remaining == 77.0);
             {
                 /* ABI 1.17: the terrain - a path into the ground is refused terrain_conflict, with the place it would meet
-                 * it and when (docs/flight-autonomy.md, 4.19); the ground is asked for */
+                 * it and when (docs/architecture/modules/simulation/flight-autonomy.md, 4.19); the ground is asked for */
                 fsim_command_terrain t;
                 double hsa[6], lat[2], lon[2], h[2];
                 hsa[0] = hsa[1] = hsa[2] = hsa[3] = fsim_hold();
@@ -2757,7 +2757,7 @@ int main(int argc, char** argv) {
             }
             {
                 /* ABI 1.18: the barometric altimeter - its QNH set, what it reads, a barometric altitude flown
-                 * (docs/flight-autonomy.md, 4.20) */
+                 * (docs/architecture/modules/simulation/flight-autonomy.md, 4.20) */
                 fsim_state_data sd;
                 double qnh = 0.0, standard = 0.0, hsa[6];
                 fsim_state_data_init(&sd);
@@ -2781,7 +2781,7 @@ int main(int argc, char** argv) {
             }
             {
                 /* ABI 1.19: the state data's orientation rates, wander angle and wind; reference frames
-                 * (docs/flight-autonomy.md, 4.21) */
+                 * (docs/architecture/modules/simulation/flight-autonomy.md, 4.21) */
                 fsim_state_data sd;
                 fsim_frame_spec fs;
                 fsim_frame_offset fo;
@@ -2820,7 +2820,7 @@ int main(int argc, char** argv) {
                 CHECK(fsim_world_create_frame(world, &fs, &frame) == FSIM_INVALID_ARGUMENT);
             }
             {
-                /* ABI 1.20: the magnetic model, and a heading from magnetic north (docs/flight-autonomy.md, 4.22) */
+                /* ABI 1.20: the magnetic model, and a heading from magnetic north (docs/architecture/modules/simulation/flight-autonomy.md, 4.22) */
                 const double pi = 3.14159265358979323846;
                 fsim_magnetic_field mf;
                 fsim_state_data sd;
@@ -2846,7 +2846,7 @@ int main(int argc, char** argv) {
                 CHECK(fabs(remainder(sd.magnetic_heading_rad - (st->euler_rad[2] - sd.declination_rad), 2.0 * pi)) < 1e-9);
             }
             {
-                /* ABI 1.21: A-GRA's orbit as its schema gives it (docs/flight-autonomy.md, 4.23) - a racetrack by two
+                /* ABI 1.21: A-GRA's orbit as its schema gives it (docs/architecture/modules/simulation/flight-autonomy.md, 4.23) - a racetrack by two
                    circles, read back complete; one refused naming its field; laps that complete it */
                 double pattern[36];
                 fsim_batch_command sp2;

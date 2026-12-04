@@ -1,4 +1,4 @@
-// A route's waypoints as A-GRA's schema gives them (docs/flight-autonomy.md, 4.29; ADR-29 FA-6a): an altitude block
+// A route's waypoints as A-GRA's schema gives them (docs/architecture/modules/simulation/flight-autonomy.md, 4.29; ADR-29 FA-6a): an altitude block
 // holding a point's altitude, a barometric altitude flown on its isobar; a waypoint flown over, and what each type
 // asks; points in frames - a fixed one's placed, a ship's route flown over the ship, a leg to a moving point pursued, a
 // rotorcraft over a moving point, a vehicle's gone - and what does not make a point refused, naming it.

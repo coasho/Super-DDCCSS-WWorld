@@ -181,7 +181,7 @@ public:
     /// docs/sdk/control.md, "Routes"): at most PathStore::kWaypoints waypoints,
     /// each checked (InvalidWaypoint, PerformanceLimit: CommandResult::index
     /// names the point), then flown from where the aircraft is. Its loiter
-    /// points' loiters beside them (docs/flight-autonomy.md, 4.31), its
+    /// points' loiters beside them (docs/architecture/modules/simulation/flight-autonomy.md, 4.31), its
     /// planned states (4.34): the segments fly through them, its paths
     /// (4.36): flown along its points' links, each point named as given, its
     /// conditional branches (4.37): taken as their conditions say, and its
@@ -196,7 +196,7 @@ public:
     /// starting where the one before ends, checked (InvalidCurve names the
     /// segment, and a section too tight in CommandResult::from and to). Or its
     /// segments as A-GRA's schema gives them: clamped rational B-splines
-    /// (docs/flight-autonomy.md, 4.26).
+    /// (docs/architecture/modules/simulation/flight-autonomy.md, 4.26).
     control::CommandResult submit(const control::CurveCommand& curve, Span<const control::BezierSegment> segments,
                                   const control::CommandOptions& options = {}, const control::CurveShape* shape = nullptr);
     control::CommandResult submit(const control::CurveCommand& curve, Span<const control::NurbsSegment> segments,
@@ -204,21 +204,21 @@ public:
     /// NEW of a pattern (fsim.guidance.pattern) with its shape - A-GRA's orbit as
     /// its schema gives it: two circles, an inbound heading, legs by time, turns
     /// by bank, laps, entry and exit points (docs/sdk/control.md, "Patterns";
-    /// docs/flight-autonomy.md, 4.23). A shape's field at fault is named by its
+    /// docs/architecture/modules/simulation/flight-autonomy.md, 4.23). A shape's field at fault is named by its
     /// index after the pattern's 13.
     control::CommandResult submit(const control::PatternCommand& pattern, const control::PatternShape& shape,
                                   const control::CommandOptions& options = {});
-    /// NEW of an altitude stacked marshall with its pattern's shape (docs/flight-autonomy.md, 4.46): its slot chosen by the
+    /// NEW of an altitude stacked marshall with its pattern's shape (docs/architecture/modules/simulation/flight-autonomy.md, 4.46): its slot chosen by the
     /// world - the lowest of its stack clear of every other aircraft marshalling round the same point, or the one asked for -
     /// and read back in its altitude; StackFull where none is. A racetrack's or a figure-eight's second circle, and laps, in
     /// the shape. Flown as its pattern, its stack beside it: its setpoint's `marshall` reads it back.
     control::CommandResult submit(const control::MarshallCommand& marshall, const control::PatternShape& shape,
                                   const control::CommandOptions& options = {});
-    /// NEW of a route intercept (docs/flight-autonomy.md, 4.47): a plan the vehicle keeps, joined where its method chooses from
+    /// NEW of a route intercept (docs/architecture/modules/simulation/flight-autonomy.md, 4.47): a plan the vehicle keeps, joined where its method chooses from
     /// where the aircraft is - its beginning, the nearest point, the nearest place on its way, or the soonest - between its
     /// earliest and latest segments, and flown from there, the plan activated by it; its status: World::interceptStatus.
     control::CommandResult submit(const control::InterceptCommand& intercept, const control::CommandOptions& options = {});
-    /// NEW of a must fly with its zone given (docs/flight-autonomy.md, 4.43): the zone checked (a field at fault named from
+    /// NEW of a must fly with its zone given (docs/architecture/modules/simulation/flight-autonomy.md, 4.43): the zone checked (a field at fault named from
     /// 10, after the must fly's own) and laid out as it is given, then entered.
     control::CommandResult submit(const control::MustFlyCommand& mustFly, const control::OpZone& zone, const control::CommandOptions& options = {});
     /// NEW of a must fly with its corridor given (4.44): the line checked (a field at fault named from 10) and laid out as it
@@ -236,15 +236,15 @@ public:
     /// reason the first - and every value flown other than asked.
     control::CommandDetails commandDetails() const;
     /// The live activities, then the ended ones the vehicle remembers, newest first.
-    /// A guidance mode's record carries its progress (docs/vehicle-interface.md, 5.3).
+    /// A guidance mode's record carries its progress (docs/architecture/modules/simulation/vehicle-interface.md, 5.3).
     std::vector<control::ActivityRecord> activities() const;
     /// What the vehicle is commanded (A-GRA's VehicleCommandState): what the
     /// cascade asked for in its last control update, level by level - an
     /// altitude, a heading, an airspeed, an attitude... - with the acceleration
     /// it commands in north, east and down, and the altitude as its mode
-    /// commanded it, in its reference (docs/flight-autonomy.md, 4.12).
+    /// commanded it, in its reference (docs/architecture/modules/simulation/flight-autonomy.md, 4.12).
     control::VehicleCommandState commanded() const;
-    /// A-GRA's navigation report (docs/flight-autonomy.md, 4.14): what the
+    /// A-GRA's navigation report (docs/architecture/modules/simulation/flight-autonomy.md, 4.14): what the
     /// vehicle flies on - fuel or a battery - how much is left (and its percent
     /// of capacity), its endurance at its consumption now, its playtime to its
     /// recovery point (setNavigation) and its contingency level.
@@ -253,7 +253,7 @@ public:
     /// Reason::OutOfRange for a point off the Earth or a reserve outside [0, 1).
     control::Reason setNavigation(const control::NavigationSettings& settings);
     control::NavigationSettings navigation() const;
-    /// The QNH its barometric altimeter is set to (A-GRA's QNH setting; docs/flight-autonomy.md,
+    /// The QNH its barometric altimeter is set to (A-GRA's QNH setting; docs/architecture/modules/simulation/flight-autonomy.md,
     /// 4.20), Pa: what its barometric altitudes are read and flown at. Reason::None applied,
     /// OutOfRange outside 850 to 1,100 hPa (nothing changes). Until set, 1013.25 hPa.
     control::Reason setQnh(double qnhPa);
@@ -263,7 +263,7 @@ public:
     control::StateData stateData() const;
     /// Its own ship as its navigation and air data report it (what an agent reads in place of its state: ADR-31).
     OwnShip ownship() const;
-    /// A flight mode's performance profile (docs/flight-autonomy.md, 4.15; A-GRA's
+    /// A flight mode's performance profile (docs/architecture/modules/simulation/flight-autonomy.md, 4.15; A-GRA's
     /// MA_FlightControlModesPerformanceProfileType) at the vehicle's condition now: HSA/CSA,
     /// waypoint or curve following, into `out` (its vectors reused). Reason::InvalidParameter
     /// for another mode; NotSupported or NotImplemented for one the vehicle does not offer.
@@ -275,14 +275,14 @@ public:
     /// and the ranges a placard narrows. One the vehicle does not offer is
     /// Unavailable, with not_supported, not_implemented or unknown_capability.
     control::CapabilityStatus capabilityStatus(std::string_view capability) const;
-    /// Whether the aircraft can do a public feature at all (docs/flight-autonomy.md,
+    /// Whether the aircraft can do a public feature at all (docs/architecture/modules/simulation/flight-autonomy.md,
     /// 4.2): "fsim.guidance.hover", "fsim.guidance.hsa/direction/magnetic_north",
     /// or a behaviour's id. Null for an unknown feature; valid while the vehicle is.
     const control::SupportInfo* support(std::string_view feature) const;
     /// Every public feature's support, in control::supportFeature()'s order.
     std::vector<control::SupportInfo> supportTable() const;
     /// What the vehicle can do, as its guidance plans with it: speeds, ceiling,
-    /// bank, climb, the loops' gains (docs/vehicle-interface.md, 7.1; A-GRA's
+    /// bank, climb, the loops' gains (docs/architecture/modules/simulation/vehicle-interface.md, 7.1; A-GRA's
     /// performance profile). Computed afresh when its loops change.
     control::Performance performance() const;
     /// Counts every change to the grants, what is allowed, the control mode,
@@ -491,7 +491,7 @@ public:
 
     /// Load a vehicle. Throws fsim::Error on failure.
     Vehicle createVehicle(const VehicleSpec& spec);
-    /// An agent for a live aircraft (ADR-31, docs/agent-boundary.md): a mission autonomy's view of it and its commands,
+    /// An agent for a live aircraft (ADR-31, docs/architecture/design/agent-boundary.md): a mission autonomy's view of it and its commands,
     /// as a controller of its own - what its code may hold instead of this World. Throws fsim::Error for a vehicle that
     /// is not a live aircraft.
     Agent createAgent(const Vehicle& platform, std::string_view name = {});
@@ -627,7 +627,7 @@ public:
     /// UPDATE's; refused not_interactive where its command said it takes none.
     control::CommandResult activityCommand(control::ActivityId activity, control::ActivityCommand command, control::Rank rank = {},
                                            control::Caller caller = {});
-    /// The operator's input to a route's conditional branch (docs/sdk/control.md; docs/flight-autonomy.md, 4.37): branch
+    /// The operator's input to a route's conditional branch (docs/sdk/control.md; docs/architecture/modules/simulation/flight-autonomy.md, 4.37): branch
     /// `branch`, one that takes it, commanded - or, `commanded` false, no longer. Held while the route flies on; flown
     /// afresh (an UPDATE, a Reset), it goes. The caller's source as UPDATE's; invalid_parameter (index: the branch) for a
     /// branch it has not, or one that takes no operator input.
@@ -639,7 +639,7 @@ public:
     /// route's waypoints, a curve's segments - appended ones too, its flyout
     /// curve. Empty for an activity not live.
     std::optional<control::Setpoint> activitySetpoint(control::ActivityId activity) const;
-    /// A route intercept's status (docs/flight-autonomy.md, 4.47; A-GRA's MA_RoutePlanInterceptStatusType): its plan and its
+    /// A route intercept's status (docs/architecture/modules/simulation/flight-autonomy.md, 4.47; A-GRA's MA_RoutePlanInterceptStatusType): its plan and its
     /// execution, where it joined, its previous, current and next segments. Empty for any other activity.
     std::optional<control::InterceptStatus> interceptStatus(control::ActivityId activity) const;
     /// Where a live activity flies to (A-GRA's ActualEndPoint): the point it
@@ -657,10 +657,10 @@ public:
     comm::Network& network();
     /// The ground's height above the WGS-84 ellipsoid at a place - the
     /// physics' own ground, which commanded paths are checked against
-    /// (docs/flight-autonomy.md, 4.19; VI 1.2.6.9, A-GRA's elevation request).
+    /// (docs/architecture/modules/simulation/flight-autonomy.md, 4.19; VI 1.2.6.9, A-GRA's elevation request).
     /// Empty where it has no data (a terrain tile it cannot load).
     std::optional<double> terrainHeightM(double latitudeRad, double longitudeRad) const;
-    /// Reference frames (docs/flight-autonomy.md, 4.21; A-GRA's ReferenceFrame): a frame by id -
+    /// Reference frames (docs/architecture/modules/simulation/flight-autonomy.md, 4.21; A-GRA's ReferenceFrame): a frame by id -
     /// fixed, moving at a constant velocity from a time, or following a vehicle; 0 refused (a
     /// value not finite, a latitude off the Earth, an unknown vehicle).
     control::FrameId createFrame(const control::FrameSpec& spec);
@@ -671,28 +671,28 @@ public:
     std::optional<control::FramePose> framePose(control::FrameId id, double timeS = std::numeric_limits<double>::quiet_NaN()) const;
     std::optional<control::GeoPoint> framePoint(control::FrameId id, const control::FrameOffset& offset,
                                                 double timeS = std::numeric_limits<double>::quiet_NaN()) const;
-    /// Operational points (docs/flight-autonomy.md, 4.42; A-GRA's OpPoint): kept by id in place of any by it, its revision one
+    /// Operational points (docs/architecture/modules/simulation/flight-autonomy.md, 4.42; A-GRA's OpPoint): kept by id in place of any by it, its revision one
     /// more - a place on the Earth or in a frame, and the window of bearings it is approached from - for a must fly to name.
     /// InvalidParameter for a malformed one (id 0, neither a place nor a frame or both, a frame the world does not have, ...).
     control::Reason setOpPoint(const control::OpPoint& point);
     bool removeOpPoint(control::OpPointId id);
     std::vector<control::OpPointId> opPoints() const;
     std::optional<control::OpPoint> opPoint(control::OpPointId id) const;
-    /// Operational zones (docs/flight-autonomy.md, 4.43; A-GRA's OpZone): kept by id in place of any by it, its revision one
+    /// Operational zones (docs/architecture/modules/simulation/flight-autonomy.md, 4.43; A-GRA's OpZone): kept by id in place of any by it, its revision one
     /// more - a polygon with holes, an ellipse, a rectangle or a slant range area, on the Earth or in a frame, its band of
     /// altitudes, a velocity - for a must fly to name. InvalidParameter for one A-GRA's schema would not take.
     control::Reason setOpZone(const control::OpZone& zone);
     bool removeOpZone(control::OpZoneId id);
     std::vector<control::OpZoneId> opZones() const;
     std::optional<control::OpZone> opZone(control::OpZoneId id) const;
-    /// Operational lines (docs/flight-autonomy.md, 4.44; A-GRA's OpLine): kept as zones are - 2 to 32 vertices on the Earth or
+    /// Operational lines (docs/architecture/modules/simulation/flight-autonomy.md, 4.44; A-GRA's OpLine): kept as zones are - 2 to 32 vertices on the Earth or
     /// in a frame, each with its altitude, range and widths, the line's projection, widths and band, a velocity - for a must
     /// fly to fly through. InvalidParameter for one A-GRA's schema would not take.
     control::Reason setOpLine(const control::OpLine& line);
     bool removeOpLine(control::OpLineId id);
     std::vector<control::OpLineId> opLines() const;
     std::optional<control::OpLine> opLine(control::OpLineId id) const;
-    /// Operational volumes (docs/flight-autonomy.md, 4.45; A-GRA's OpVolume): kept as zones are - a sphere, a dome, an ellipsoid,
+    /// Operational volumes (docs/architecture/modules/simulation/flight-autonomy.md, 4.45; A-GRA's OpVolume): kept as zones are - a sphere, a dome, an ellipsoid,
     /// a cylinder, a cone or a rectangular cone at its point (on the Earth or in a frame, turned, maybe moving), or a geocentric
     /// box - for a must fly to enter. InvalidParameter for one A-GRA's schema would not take.
     control::Reason setOpVolume(const control::OpVolume& volume);

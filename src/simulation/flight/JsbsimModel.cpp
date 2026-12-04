@@ -1139,7 +1139,7 @@ void JsbsimModel::applyInitialConditions(const InitialConditions& ic) {
     } else {
         IC->SetAltitudeASLFtIC(units::metresToFeet(ic.altitudeMslM));
         // flying: its gear up, where its command puts it (a load's model has it down, and it took 5 s to come up - with its
-        // drag, the first seconds of every start in the air: docs/flight-autonomy.md, 4.62)
+        // drag, the first seconds of every start in the air: docs/architecture/modules/simulation/flight-autonomy.md, 4.62)
         auto pm = fdm_->GetPropertyManager();
         for (const char* path : {"gear/gear-cmd-norm", "gear/gear-pos-norm"})
             if (auto* n = pm->GetNode(path)) n->setDoubleValue(0.0);
@@ -1420,7 +1420,7 @@ void JsbsimModel::checkTerrainStrike() {
     // under it, deeper than any gear's or structure's give. JSBSim's ground pushes up only, under each point: flown into
     // a hillside the C172 went 330 m into the rock and flew on inside it, the F-16C through the ridge and out of its far
     // side. Stopped where it struck instead, lifted back onto the surface by that depth, its activities ended, until it
-    // is reset (docs/flight-autonomy.md, 4.68)
+    // is reset (docs/architecture/modules/simulation/flight-autonomy.md, 4.68)
     const auto* ground = static_cast<const ProviderGroundCallback*>(groundCallback_);
     const double depthM = -units::feetToMetres(ground->deepestFt());
     if (!(depthM > kStrikeDepthM)) return;

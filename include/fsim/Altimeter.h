@@ -1,6 +1,6 @@
 #pragma once
 
-// The barometric altimeter (docs/flight-autonomy.md, 4.20; A-GRA's MA_AirDataType and its QNH setting, VI 1.2.6.5).
+// The barometric altimeter (docs/architecture/modules/simulation/flight-autonomy.md, 4.20; A-GRA's MA_AirDataType and its QNH setting, VI 1.2.6.5).
 // The air a vehicle flies in is the 1976 standard atmosphere's layers with a uniform temperature bias and a
 // sea-level pressure - the world's (EnvironmentState), as the flight models have it (JSBSim's standard atmosphere).
 // The altimeter is calibrated to the ICAO standard atmosphere and set to a pressure: its QNH, A-GRA's Kollsman.

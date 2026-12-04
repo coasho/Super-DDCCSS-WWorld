@@ -1,4 +1,4 @@
-// A route's planned states beside points in moving frames (docs/flight-autonomy.md, 4.34; ADR-29 FA-6g3b): each checked on
+// A route's planned states beside points in moving frames (docs/architecture/modules/simulation/flight-autonomy.md, 4.34; ADR-29 FA-6g3b): each checked on
 // its leg where the leg will be at its time, its ends where their frames carry them. Its own translation unit, last in the
 // library: what is added before the runtime's code moves it (the A/B's lesson).
 #include "simulation/flight_control/CapabilityHost.h"

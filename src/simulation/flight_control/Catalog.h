@@ -26,7 +26,7 @@ inline constexpr std::size_t kMaxCommandFields = 40;
 /// mode's setpoint, in declaration order (the C ABI's order too): pointers
 /// into `c`. Returns how many (0 for a BehaviorCommand).
 std::size_t commandFields(Command& c, double* fields[kMaxCommandFields]) noexcept;
-/// A marshall's 13 fields (docs/flight-autonomy.md, 4.46), as commandFields gives a mode's: not one of the command variant's.
+/// A marshall's 13 fields (docs/architecture/modules/simulation/flight-autonomy.md, 4.46), as commandFields gives a mode's: not one of the command variant's.
 std::size_t marshallFields(MarshallCommand& m, double* fields[kMaxCommandFields]) noexcept;
 /// A route intercept's 5 fields (4.47), likewise.
 std::size_t interceptFields(InterceptCommand& c, double* fields[kMaxCommandFields]) noexcept;
@@ -116,9 +116,9 @@ public:
     /// a required field held (kHold) or not finite is InvalidParameter, and a
     /// field the aircraft has nothing for NotSupported - returned at once, with
     /// the field in the log's result. One outside its range is held to it and
-    /// logged (docs/flight-autonomy.md, 4.8): clamped (kClamped) or, with
+    /// logged (docs/architecture/modules/simulation/flight-autonomy.md, 4.8): clamped (kClamped) or, with
     /// Reject, an OutOfRange finding, with the field and the performance limit
-    /// its value broke (docs/vehicle-interface.md, 5.1).
+    /// its value broke (docs/architecture/modules/simulation/vehicle-interface.md, 5.1).
     Reason check(std::size_t index, Command& command, CheckLog& log) const noexcept;
     Reason check(std::size_t index, SupportCommand& command, CheckLog& log) const noexcept;
 
@@ -131,7 +131,7 @@ private:
     ParameterInfo* parameterOf(std::string_view capability, std::string_view parameter) noexcept;
 
     std::uint32_t features_ = ~0u; ///< the aircraft's; without one, every behaviour is offered
-    std::uint16_t excludedRules_ = 0; ///< its physical exceptions (docs/flight-autonomy.md, 5)
+    std::uint16_t excludedRules_ = 0; ///< its physical exceptions (docs/architecture/modules/simulation/flight-autonomy.md, 5)
     std::vector<std::pair<std::size_t, BehaviorTraits::Admission>> admissions_; ///< the behaviours' that have one, by index
     std::vector<std::size_t> withinEnvelope_; ///< the behaviours whose activities complete only within the envelope
     std::vector<CapabilityDescriptor> descriptors_;

@@ -122,7 +122,7 @@ struct PositionCommand {
     double headingRad = kHold; ///< (a rotorcraft)
 };
 
-// --- Guidance modes (docs/vehicle-interface.md, ADR-28): fixed-size setpoints,
+// --- Guidance modes (docs/architecture/modules/simulation/vehicle-interface.md, ADR-28): fixed-size setpoints,
 // flown by a behaviour per activity, that take UPDATE ----------------------------------
 
 /// What a mode's speed is measured against (A-GRA's SpeedReferenceEnum and MachType).
@@ -131,21 +131,21 @@ enum class SpeedReference : std::uint8_t { TrueAirspeed = 0, CalibratedAirspeed 
 /// simulation's sea level is the WGS-84 ellipsoid (JSBSim's), so Msl and
 /// Ellipsoid are one; AboveGround follows the terrain under the aircraft;
 /// Barometric is what the vehicle's altimeter reads, set to its QNH
-/// (fsim/Altimeter.h; docs/flight-autonomy.md, 4.20): an isobar, flown as the
+/// (fsim/Altimeter.h; docs/architecture/modules/simulation/flight-autonomy.md, 4.20): an isobar, flown as the
 /// air and the setting move it. A route's is FA-6's.
 enum class AltitudeReference : std::uint8_t { Msl = 0, AboveGround = 1, Ellipsoid = 2, Barometric = 3, Count };
 /// What a heading or a course is measured from (A-GRA's MA_HeadingReferenceEnum;
-/// docs/flight-autonomy.md, 4.22): true north, or magnetic north - the World
+/// docs/architecture/modules/simulation/flight-autonomy.md, 4.22): true north, or magnetic north - the World
 /// Magnetic Model's declination where the aircraft is, at the world's date
 /// (fsim/Magnetic.h), turns it to true.
 enum class DirectionReference : std::uint8_t { TrueNorth = 0, MagneticNorth = 1, Count };
 /// The speed a mode varies by itself (A-GRA's SpeedOptimizationEnum;
-/// docs/flight-autonomy.md, 4.17): the performance tables' best-range speed
+/// docs/architecture/modules/simulation/flight-autonomy.md, 4.17): the performance tables' best-range speed
 /// (the most distance for the fuel) or best-endurance speed (the most time),
 /// at the altitude and the weight now, flown as a true airspeed.
 enum class SpeedOptimization : std::uint8_t { LongRangeCruise = 0, MaxEndurance = 1, Count };
 /// How a route's segment climbs or descends, its rate chosen by the aircraft (A-GRA's ClimbOptimizationEnum;
-/// docs/flight-autonomy.md, 4.32): at the best rate it achieves, or as efficiently as it can.
+/// docs/architecture/modules/simulation/flight-autonomy.md, 4.32): at the best rate it achieves, or as efficiently as it can.
 enum class ClimbOptimization : std::uint8_t { BestRate = 0, ExtendedRange = 1, Count };
 
 /// fsim.guidance.hsa (A-GRA's HSA/CSA): hold a heading or a course, a speed
@@ -176,7 +176,7 @@ struct HsaCommand {
 enum class TurnType : std::uint8_t {
     FlyBy = 0,   ///< the turn begins before the point, on a circle tangent to both legs (A-GRA's TURN_SHORT)
     FlyOver = 1, ///< over the point, then the next leg is intercepted
-    // A-GRA's other turn points (docs/flight-autonomy.md, 4.30)
+    // A-GRA's other turn points (docs/architecture/modules/simulation/flight-autonomy.md, 4.30)
     CaptureOutboundCourse = 2, ///< over the point, then its course captured: the next point along it
     StartTurn = 3,             ///< an arc begins at the point: to the next, tangent to its course here (ARINC 424's RF)
     EndTurn = 4,               ///< the arc from the point before ends here; on straight
@@ -192,7 +192,7 @@ enum class EndBehavior : std::uint8_t {
     Count
 };
 
-/// What a waypoint is for (A-GRA's WaypointTypeEnum; docs/flight-autonomy.md, 4.29): navigation alone, or the
+/// What a waypoint is for (A-GRA's WaypointTypeEnum; docs/architecture/modules/simulation/flight-autonomy.md, 4.29): navigation alone, or the
 /// action it marks - a taxi, a runway's points, an approach's, a takeoff's, a touchdown, a ditch, the end of its path.
 enum class WaypointType : std::uint8_t {
     NavOnly = 0,
@@ -229,32 +229,32 @@ struct Waypoint {
     double maxBankRad = kHold;         ///< the bank its fly-by turn is planned with; kHold: 80 % of the aircraft's
     double climbRateMs = kHold;        ///< climb or descend at this rate, then level; kHold: along the segment's gradient
     std::uint64_t id = 0;              ///< the caller's, reported back in the progress
-    // A-GRA's end point as its schema gives it (docs/flight-autonomy.md, 4.29)
+    // A-GRA's end point as its schema gives it (docs/architecture/modules/simulation/flight-autonomy.md, 4.29)
     double altitudeMinM = kHold, altitudeMaxM = kHold; ///< its altitude block, in its reference: left out, the altitude held within it
     double kind = kHold;               ///< EndPointKind: left out, a turn point as `turn` says; a waypoint (no turn) is flown over;
-                                       ///< a loiter point flies its RouteLoiter there (docs/flight-autonomy.md, 4.31)
+                                       ///< a loiter point flies its RouteLoiter there (docs/architecture/modules/simulation/flight-autonomy.md, 4.31)
     double waypointType = kHold;       ///< a waypoint's WaypointType (left out: NavOnly)
     double frame = kHold;              ///< a point in this frame (World::createFrame's id): its latitude and longitude where the frame puts it
     double frameRotation = kHold, frameOffsets = kHold; ///< its offsets' FrameRotation and FrameOffsets, as a pattern's point's
     double frameXM = kHold, frameYM = kHold, frameZM = kHold; ///< its offsets (z down: given, its altitude the frame's there)
     double courseRad = kHold;          ///< the course at the point (4.30): a start's arc's, an end's, the course a capture captures
     double turnRadiusM = kHold;        ///< its turn's radius: a fly-by's, a start's arc's (TurnGeometry)
-    // A-GRA's segment performance (docs/flight-autonomy.md, 4.32)
+    // A-GRA's segment performance (docs/architecture/modules/simulation/flight-autonomy.md, 4.32)
     double speedOptimization = kHold;  ///< SpeedOptimization: the segment at the tables' best now, its speed replaced; left out with
                                        ///< the speed, the point before's
     double climbOptimization = kHold;  ///< ClimbOptimization: its climb or descent at a rate the aircraft chooses
     double accelerationMs2 = kHold;    ///< the speed change into the segment at this acceleration; kHold: as the loops change it
-    // A-GRA's required time of arrival (docs/flight-autonomy.md, 4.33): the window it is to arrive at the point in, in the
+    // A-GRA's required time of arrival (docs/architecture/modules/simulation/flight-autonomy.md, 4.33): the window it is to arrive at the point in, in the
     // world's simulation seconds - either side left out, open (a begin alone: no earlier; an end alone: no later)
     double arrivalBeginS = kHold;
     double arrivalEndS = kHold;
-    // A-GRA's required navigation performance (docs/flight-autonomy.md, 4.35): how far off its path the segment may be flown,
+    // A-GRA's required navigation performance (docs/architecture/modules/simulation/flight-autonomy.md, 4.35): how far off its path the segment may be flown,
     // m; left out, none. Farther, its activity says so (kActivityNavigationPerformance)
     double rnpM = kHold;
-    // A-GRA's NextPathSegment (docs/flight-autonomy.md, 4.36): the waypoint flown after it, its index; -1, the route's end
+    // A-GRA's NextPathSegment (docs/architecture/modules/simulation/flight-autonomy.md, 4.36): the waypoint flown after it, its index; -1, the route's end
     // there; left out, the next in its path (after its path's last, the route's end) - no paths given, the next as they are
     double next = kHold;
-    // A-GRA's CivilPathTerminator (docs/flight-autonomy.md, 4.38): the ARINC 424 leg type of the leg into it
+    // A-GRA's CivilPathTerminator (docs/architecture/modules/simulation/flight-autonomy.md, 4.38): the ARINC 424 leg type of the leg into it
     // (PathTerminator), its data - a course to fix's, a radius to fix's - in a RouteTerminator beside it; left out, the
     // route's own leg, as before
     double terminator = kHold;
@@ -288,7 +288,7 @@ struct BezierSegment {
 };
 
 /// One piece of a curve as A-GRA's schema gives it (MA_NURBS_PointType;
-/// docs/flight-autonomy.md, 4.26): a clamped rational B-spline - its 4 to 10
+/// docs/architecture/modules/simulation/flight-autonomy.md, 4.26): a clamped rational B-spline - its 4 to 10
 /// control points, metres north, east and down from the curve's reference,
 /// each with its weight, and its 4 to 14 knots. Its degree is their counts'
 /// difference less one (knots - points - 1, from 1). Clamped, it starts at its
@@ -346,7 +346,7 @@ struct CurveCommand {
     double durationS = kHold;          ///< or the time to fly all of it, from the NEW
     double end = kHold;                ///< EndBehavior after its end; kHold: continue
     double append = kHold;             ///< in an UPDATE, 1: its segments after the curve's end, from the same reference
-    // A-GRA's reference and control points as its schema gives them (docs/flight-autonomy.md, 4.27)
+    // A-GRA's reference and control points as its schema gives them (docs/architecture/modules/simulation/flight-autonomy.md, 4.27)
     double altitudeReference = kHold;  ///< AltitudeReference of altitudeM and its range; kHold: above sea level
     double altitudeMinM = kHold, altitudeMaxM = kHold; ///< the reference's altitude range (A-GRA's AltitudeRange), in that reference
     double pointRotation = kHold;      ///< FrameRotation of its control points' axes; kHold: north, east, down - turned as its frame is
@@ -354,7 +354,7 @@ struct CurveCommand {
     double pointZ = kHold;             ///< CurveZ of their third; kHold: down from the reference
 };
 
-/// How a curve's control points' third value reads (A-GRA's Z_ChoiceType; docs/flight-autonomy.md, 4.27).
+/// How a curve's control points' third value reads (A-GRA's Z_ChoiceType; docs/architecture/modules/simulation/flight-autonomy.md, 4.27).
 enum class CurveZ : std::uint8_t {
     Down = 0,             ///< metres down from its reference (A-GRA's Z)
     AltitudeOffset = 1,   ///< metres up from it (AltitudeOffset)
@@ -362,7 +362,7 @@ enum class CurveZ : std::uint8_t {
     Count
 };
 
-/// A curve's reference as a point in a reference frame (A-GRA's RelativePoint; docs/flight-autonomy.md, 4.27): the
+/// A curve's reference as a point in a reference frame (A-GRA's RelativePoint; docs/architecture/modules/simulation/flight-autonomy.md, 4.27): the
 /// frame's id (World::createFrame) and the point's offsets from its origin - turned as `frameRotation` says
 /// (FrameRotation), laid out as `frameOffsets` says (FrameOffsets), x and y, and z down (kHold: the curve's own
 /// altitude). Beside the CurveCommand, as a pattern's shape is: the curve's reference is the frame's point, carried
@@ -428,7 +428,7 @@ struct PatternCommand {
     double speedOptimization = kHold;  ///< SpeedOptimization, as an hsa's: a speed replaces it, it a speed
 };
 
-/// A hold's turns by type (A-GRA's MA_HoldTurnTypeEnum; docs/flight-autonomy.md, 4.24): the radius they give
+/// A hold's turns by type (A-GRA's MA_HoldTurnTypeEnum; docs/architecture/modules/simulation/flight-autonomy.md, 4.24): the radius they give
 /// at the pattern's speed plus the wind.
 enum class HoldTurn : std::uint8_t {
     Standard = 0, ///< rate one, 3 degrees a second, at most 25 degrees of bank (a hold's default)
@@ -451,7 +451,7 @@ enum class HoldEntry : std::uint8_t {
 enum class HoldContext : std::uint8_t { Admin = 0, Tactical = 1, Atc = 2, Count };
 
 /// A pattern as A-GRA's schema gives it beyond its PatternCommand
-/// (docs/flight-autonomy.md, 4.23): beside it, as a route's waypoints are
+/// (docs/architecture/modules/simulation/flight-autonomy.md, 4.23): beside it, as a route's waypoints are
 /// (World::submit and update take it; the path store keeps the shape of the
 /// pattern that flies), so that the setpoint every command is kept in stays
 /// the size it was. Its fields follow the PatternCommand's in the C ABI's and
@@ -543,7 +543,7 @@ struct PatternShape {
     bool twoCircles() const noexcept { return !isHold(latitude2Rad) || !isHold(longitude2Rad); }
 };
 
-/// What a route's path is for (A-GRA's MA_PathTypeEnum; docs/flight-autonomy.md, 4.36): a label, reported back.
+/// What a route's path is for (A-GRA's MA_PathTypeEnum; docs/architecture/modules/simulation/flight-autonomy.md, 4.36): a label, reported back.
 enum class PathType : std::uint8_t {
     Primary,
     Alternate,
@@ -568,7 +568,7 @@ enum class PathType : std::uint8_t {
     Count
 };
 
-/// One of a route's paths (A-GRA's MA_RoutePathType; docs/flight-autonomy.md, 4.36): `count` of its waypoints from
+/// One of a route's paths (A-GRA's MA_RoutePathType; docs/architecture/modules/simulation/flight-autonomy.md, 4.36): `count` of its waypoints from
 /// `first`, flown in order unless a point's `next` says otherwise - its last the route's end unless its `next` goes on -
 /// with its id and type. Beside the waypoints, as the loiters are: 16 a route at most, tiling them in order; the route
 /// begins at its first path's first point (RouteCommand::start picks another).
@@ -579,11 +579,11 @@ struct RoutePath {
     std::uint32_t count = 0;  ///< how many
 };
 
-/// How a value is compared with the one given (A-GRA's EqualityExpressionEnum; docs/flight-autonomy.md, 4.37): the value
+/// How a value is compared with the one given (A-GRA's EqualityExpressionEnum; docs/architecture/modules/simulation/flight-autonomy.md, 4.37): the value
 /// under test on the left.
 enum class Comparison : std::uint8_t { Greater, GreaterEqual, Less, LessEqual, Equal, NotEqual, Count };
 
-/// A route's conditional branch (A-GRA's ConditionalPathSegment, its PathSegmentConditionType; docs/flight-autonomy.md,
+/// A route's conditional branch (A-GRA's ConditionalPathSegment, its PathSegmentConditionType; docs/architecture/modules/simulation/flight-autonomy.md,
 /// 4.37): as the aircraft comes to waypoint `point`, the point flown after it is `next` when every condition given holds -
 /// its altitude within a range, the time within a window, the point come to so many times, what it has left of its
 /// endurance, its contingency - and, where it takes the operator's input, once the operator has commanded it
@@ -612,7 +612,7 @@ struct RouteBranch {
     }
 };
 
-/// A-GRA's civil path terminators (CivilPathTerminatorType; docs/flight-autonomy.md, 4.38): the ARINC 424 leg type of the
+/// A-GRA's civil path terminators (CivilPathTerminatorType; docs/architecture/modules/simulation/flight-autonomy.md, 4.38): the ARINC 424 leg type of the
 /// leg into a waypoint (Waypoint::terminator), in its schema's order - ARINC 424's codes beside them. A-GRA gives data for a
 /// course to fix and a radius to fix (RouteTerminator) and leaves the others empty: a leg is flown where its segment carries
 /// what defines it.
@@ -643,7 +643,7 @@ enum class PathTerminator : std::uint8_t {
     Count
 };
 
-/// A civil path terminator's data (A-GRA's CF_CourseToFixType and RF_RadiusToFixType; docs/flight-autonomy.md, 4.38): the
+/// A civil path terminator's data (A-GRA's CF_CourseToFixType and RF_RadiusToFixType; docs/architecture/modules/simulation/flight-autonomy.md, 4.38): the
 /// leg into waypoint `point`, whose `terminator` names its type - a course to fix's course, or a radius to fix's arc. Beside
 /// the waypoints, as the loiters are: 64 a route at most, one a point. A field left out is not checked; a course to fix
 /// needs its course, a radius to fix its centre and its way round, and what else it gives must be its arc's.
@@ -669,7 +669,7 @@ struct RouteTerminator {
     }
 };
 
-/// The loiter a route's loiter point flies (A-GRA's LoiterPoint, MA_LoiterPointType; docs/flight-autonomy.md, 4.31):
+/// The loiter a route's loiter point flies (A-GRA's LoiterPoint, MA_LoiterPointType; docs/architecture/modules/simulation/flight-autonomy.md, 4.31):
 /// a pattern - an orbit, a racetrack, a figure-eight, a hold or a hover, with its shape - and the time it ends. Beside
 /// the route's waypoints, as they go beside its RouteCommand (World::submit and update take a Span): 16 a route at most.
 /// Its place is its point's - where the point is, in its frame if it has one, at its altitude - so the pattern's
@@ -694,7 +694,7 @@ struct RouteLoiter {
 };
 
 /// A planned inertial state inside a route's segment (A-GRA's InertialState, InertialStateRelativeType;
-/// docs/flight-autonomy.md, 4.34): where and when the aircraft is to be - a place on the segment's leg, at its altitude and
+/// docs/architecture/modules/simulation/flight-autonomy.md, 4.34): where and when the aircraft is to be - a place on the segment's leg, at its altitude and
 /// time - and what else the plan gives there, kept for analysis and read back. Beside the route's waypoints, as its
 /// loiters are (World::submit and update take a Span): 64 a route at most. Its place in a frame is where the frame is at
 /// its time. The segment flies through the states' altitudes and arrives at each at its time.
@@ -735,7 +735,7 @@ struct RouteState {
     }
 };
 
-/// Where a must fly goes (A-GRA's MustFlyLocationType; docs/flight-autonomy.md, 4.42).
+/// Where a must fly goes (A-GRA's MustFlyLocationType; docs/architecture/modules/simulation/flight-autonomy.md, 4.42).
 enum class MustFlyLocation : std::uint8_t {
     Point = 0,   ///< a place (A-GRA's Point): flown over at its altitude
     Entity = 1,  ///< another vehicle in the world (EntityID): flown over as it moves
@@ -749,7 +749,7 @@ enum class MustFlyLocation : std::uint8_t {
     Count
 };
 
-/// fsim.guidance.must_fly (A-GRA's MUST_FLY; docs/flight-autonomy.md, 4.42):
+/// fsim.guidance.must_fly (A-GRA's MUST_FLY; docs/architecture/modules/simulation/flight-autonomy.md, 4.42):
 /// a location the aircraft must fly over - a point at its altitude, another
 /// vehicle as it moves, an operational point - approached from within a
 /// window of bearings where one is given (A-GRA's IngressConstraint: the
@@ -769,7 +769,7 @@ struct MustFlyCommand {
     double speedReference = kHold;     ///< SpeedReference
 };
 
-/// fsim.guidance.marshall (A-GRA's ALTITUDE_STACKED_MARSHALL, its MA_AltitudeStackedMarshallType; docs/flight-autonomy.md,
+/// fsim.guidance.marshall (A-GRA's ALTITUDE_STACKED_MARSHALL, its MA_AltitudeStackedMarshallType; docs/architecture/modules/simulation/flight-autonomy.md,
 /// 4.46): a loiter - an orbit, a racetrack or a figure-eight (A-GRA's orbit: a racetrack's or a figure-eight's second circle,
 /// and its laps, in the pattern's shape beside it) or a rotorcraft's hover - flown by each aircraft of a stack at an altitude
 /// of its own: the lowest from `altitudeMinM`, in steps of `separationM`, at least that apart from every other aircraft
@@ -791,16 +791,16 @@ struct MarshallCommand {
     double altitudeMaxM = kHold;       ///< MaximumAltitude: its highest (left out: none)
     double separationM = kHold;        ///< MinimumAltitudeSeparation (left out: 1,000 ft)
 };
-/// A marshall's separation left out: 1,000 ft (docs/flight-autonomy.md, 4.46).
+/// A marshall's separation left out: 1,000 ft (docs/architecture/modules/simulation/flight-autonomy.md, 4.46).
 inline constexpr double kMarshallSeparationM = 304.8;
 
-/// A marshall's stack (docs/flight-autonomy.md, 4.46), kept beside the pattern its activity flies - its slot that pattern's
+/// A marshall's stack (docs/architecture/modules/simulation/flight-autonomy.md, 4.46), kept beside the pattern its activity flies - its slot that pattern's
 /// altitude - as its MarshallCommand gave it: a field left out, its default.
 struct MarshallStack {
     double altitudeMinM = kHold, altitudeMaxM = kHold, separationM = kHold;
 };
 
-/// How a route intercept chooses where it joins its plan's route (A-GRA's MA_RouteInterceptEnum; docs/flight-autonomy.md, 4.47).
+/// How a route intercept chooses where it joins its plan's route (A-GRA's MA_RouteInterceptEnum; docs/architecture/modules/simulation/flight-autonomy.md, 4.47).
 /// Left out: at the plan's beginning.
 enum class InterceptMethod : std::uint8_t {
     Discrete,         ///< DISCRETE: at an end point alone - the one nearest the aircraft
@@ -809,7 +809,7 @@ enum class InterceptMethod : std::uint8_t {
     Count
 };
 
-/// fsim.guidance.intercept (A-GRA's ROUTE_INTERCEPT, its MA_RoutePlanInterceptType; docs/flight-autonomy.md, 4.47): a route plan
+/// fsim.guidance.intercept (A-GRA's ROUTE_INTERCEPT, its MA_RoutePlanInterceptType; docs/architecture/modules/simulation/flight-autonomy.md, 4.47): a route plan
 /// the vehicle keeps (4.39), joined where `method` chooses - between its `earliest` and `latest` segments, on `path` - and flown
 /// from there as the plan's activation flies it, the plan activated by it. Not one of the command variant's (4.46): its activity
 /// flies the plan's route, a RouteCommand, and keeps the intercept beside it. A segment is the leg into its end point, named by
@@ -830,7 +830,7 @@ struct InterceptJoin {
     double latitudeRad = kHold, longitudeRad = kHold;
 };
 
-/// An operational zone's shape (A-GRA's AreaChoiceType; docs/flight-autonomy.md, 4.43).
+/// An operational zone's shape (A-GRA's AreaChoiceType; docs/architecture/modules/simulation/flight-autonomy.md, 4.43).
 enum class ZoneShape : std::uint8_t {
     Polygon = 0,    ///< its vertices, and holes inside it (A-GRA's PolygonType)
     Ellipse = 1,    ///< round its centre: its semi-axes, the major's bearing (LocatedEllipseType)
@@ -848,7 +848,7 @@ struct ZoneVertex {
     double xM = kHold, yM = kHold;
 };
 
-/// An operational zone (A-GRA's OpZone, its ZoneType; docs/flight-autonomy.md, 4.43), kept by the world by its id for a
+/// An operational zone (A-GRA's OpZone, its ZoneType; docs/architecture/modules/simulation/flight-autonomy.md, 4.43), kept by the world by its id for a
 /// must fly to name (World::setOpZone), or given with one: its shape - on the Earth, or in a reference frame - the band of
 /// altitudes it spans, and the velocity it moves at from a time. A field left out is kHold.
 struct OpZone {
@@ -876,7 +876,7 @@ struct OpZone {
 /// An operational line's id (A-GRA's OpLineID): not 0.
 using OpLineId = std::uint64_t;
 
-/// A vertex of a line (A-GRA's LinePoint2D_Type; docs/flight-autonomy.md, 4.44): on the Earth, or - the line in a frame -
+/// A vertex of a line (A-GRA's LinePoint2D_Type; docs/architecture/modules/simulation/flight-autonomy.md, 4.44): on the Earth, or - the line in a frame -
 /// along the frame's x and y; the altitude to fly it at and the band there, in their reference; the widths of the
 /// segment from it to the next, in place of the line's.
 struct LineVertex {
@@ -888,7 +888,7 @@ struct LineVertex {
     double leftWidthM = kHold, rightWidthM = kHold;    ///< the segment from it: left and right of it as it is flown
 };
 
-/// An operational line (A-GRA's OpLine, its LineType; docs/flight-autonomy.md, 4.44), kept by the world by its id for a must
+/// An operational line (A-GRA's OpLine, its LineType; docs/architecture/modules/simulation/flight-autonomy.md, 4.44), kept by the world by its id for a must
 /// fly to name (World::setOpLine), or given with one as a corridor to fly through: its vertices in order - on the Earth, or
 /// in a reference frame - the projection its segments are drawn on, the widths either side of it, the band of altitudes
 /// it spans, and the velocity it moves at from a time. A field left out is kHold.
@@ -906,7 +906,7 @@ struct OpLine {
     std::uint32_t revision = 0;                  ///< read back: one more each time it is set
 };
 
-/// An operational volume's shape (A-GRA's Shape3D_ChoiceType and GeocentricVolumeType; docs/flight-autonomy.md, 4.45): those of
+/// An operational volume's shape (A-GRA's Shape3D_ChoiceType and GeocentricVolumeType; docs/architecture/modules/simulation/flight-autonomy.md, 4.45): those of
 /// the atmosphere. A-GRA's orbital volumes - its ArcVolume and IncRaPeriodVolume, orbital kinematics, orbit regimes - are none of
 /// an aircraft's.
 enum class VolumeShape : std::uint8_t {
@@ -923,7 +923,7 @@ enum class VolumeShape : std::uint8_t {
 /// An operational volume's id (A-GRA's OpVolumeID): not 0.
 using OpVolumeId = std::uint64_t;
 
-/// An operational volume (A-GRA's OpVolume, its OpVolumeType; docs/flight-autonomy.md, 4.45), kept by the world by its id for a
+/// An operational volume (A-GRA's OpVolume, its OpVolumeType; docs/architecture/modules/simulation/flight-autonomy.md, 4.45), kept by the world by its id for a
 /// must fly to name (World::setOpVolume), or given with one: its shape at its point - on the Earth, or in a reference frame -
 /// turned by its attitude, and the velocity it moves at from a time; or, geocentric, its bounds. A field left out is kHold.
 struct OpVolume {
@@ -951,7 +951,7 @@ struct OpVolume {
     std::uint32_t revision = 0;                        ///< read back: one more each time it is set
 };
 
-/// A must fly's zone or corridor as the host laid it out (docs/flight-autonomy.md, 4.43 and 4.44), for the behaviour to find
+/// A must fly's zone or corridor as the host laid it out (docs/architecture/modules/simulation/flight-autonomy.md, 4.43 and 4.44), for the behaviour to find
 /// the aircraft in at every update and for an UPDATE, a waiting start or a task to fly again: its shape in the plane at its
 /// reference point - north and east metres, or x and y along its frame's axes - the band of altitudes a zone spans, a
 /// corridor's altitudes, bands and widths at each vertex, and how its reference moves.
@@ -999,7 +999,7 @@ struct MustFlyArea {
     bool laidOut() const noexcept { return shape != ZoneShape::Count || lineCount != 0 || volume != VolumeShape::Count; }
 };
 
-/// A route's start on the ground (docs/flight-autonomy.md, 4.52), as the host resolved it at its NEW
+/// A route's start on the ground (docs/architecture/modules/simulation/flight-autonomy.md, 4.52), as the host resolved it at its NEW
 /// (CapabilityHost::prepareGroundRoute): its taxi to the runway (4.51) and its takeoff (4.49), flown before its first point in
 /// the air - and the taxi off the runway its takeoff's branch leads to, should it reject its takeoff (4.50).
 struct RouteGround {
@@ -1021,7 +1021,7 @@ struct RouteGround {
 struct RouteLanding; // below: a route's landing at its end (4.59)
 
 /// Where a vehicle's route, curve or pattern shape lives while it is flown
-/// (docs/vehicle-interface.md, 4.2): allocated at its first and kept, written
+/// (docs/architecture/modules/simulation/vehicle-interface.md, 4.2): allocated at its first and kept, written
 /// by the host between steps, read by the mode's behaviour during them
 /// (ControlContext::path).
 struct PathStore {
@@ -1035,9 +1035,9 @@ struct PathStore {
     NurbsSegment segments[kSegments]; ///< a curve's: a Bezier's as NurbsSegment::of makes it
     PatternShape pattern;       ///< the shape of the pattern that flies (empty: its PatternCommand alone)
     FrameSpec patternFrame;     ///< its frame, where its point is one's (PatternShape::frame)
-    CurveShape curveShape;      ///< the curve's reference in a frame (empty: its CurveCommand's; docs/flight-autonomy.md, 4.27)
+    CurveShape curveShape;      ///< the curve's reference in a frame (empty: its CurveCommand's; docs/architecture/modules/simulation/flight-autonomy.md, 4.27)
     FrameSpec curveFrame;       ///< its frame, where its reference is one's
-    /// The frames a route's waypoints are in (docs/flight-autonomy.md, 4.29), as they were at its NEW: 16 a route at most.
+    /// The frames a route's waypoints are in (docs/architecture/modules/simulation/flight-autonomy.md, 4.29), as they were at its NEW: 16 a route at most.
     static constexpr std::size_t kRouteFrames = 16;
     std::uint32_t routeFrameCount = 0;
     FrameId routeFrameIds[kRouteFrames] = {};
@@ -1069,7 +1069,7 @@ struct PathStore {
     static constexpr std::size_t kRouteTerminators = 64;
     std::uint32_t routeTerminatorCount = 0;
     RouteTerminator routeTerminators[kRouteTerminators];
-    /// A must fly's area (docs/flight-autonomy.md, 4.43): entered, it completes. Its shape Count: none.
+    /// A must fly's area (docs/architecture/modules/simulation/flight-autonomy.md, 4.43): entered, it completes. Its shape Count: none.
     MustFlyArea mustFlyArea;
     /// The marshall that flies (4.46): its stack, beside the pattern it flies at its slot.
     MarshallStack marshall;
@@ -1100,7 +1100,7 @@ struct BehaviorCommand {
 /// the variant's index is a level's only up to it.
 using Command = std::variant<ActuatorCommand, AttitudeCommand, AccelerationCommand, VelocityCommand, PositionCommand, BehaviorCommand, HsaCommand,
                              RouteCommand, PatternCommand, CurveCommand, MustFlyCommand>;
-static_assert(sizeof(Command) == 120, "a mode joins the command variant no larger than its largest (docs/flight-autonomy.md, 4.23)");
+static_assert(sizeof(Command) == 120, "a mode joins the command variant no larger than its largest (docs/architecture/modules/simulation/flight-autonomy.md, 4.23)");
 static_assert(std::variant_size_v<Command> <= 11,
               "libstdc++ visits a variant of eleven alternatives or fewer through a switch, and one of more through a table of calls - "
               "every copy of a command then slower: a mode past them flies as one of them, its own fields beside it (4.46)");
@@ -1140,7 +1140,7 @@ struct EnginesCommand {
 using SupportCommand = std::variant<GearCommand, FlapsCommand, WheelBrakesCommand, SpeedbrakeCommand, PitchTrimCommand, EnginesCommand>;
 
 /// One command of a batch NEW (World::submitBatch; A-GRA's several command
-/// instances in one message, each answered on its own; docs/flight-autonomy.md, 4.8):
+/// instances in one message, each answered on its own; docs/architecture/modules/simulation/flight-autonomy.md, 4.8):
 /// a flight or guidance command - a route's waypoints or a curve's segments
 /// beside it - or a support effector's, with its options.
 struct BatchCommand {
@@ -1151,7 +1151,7 @@ struct BatchCommand {
     Span<const NurbsSegment> nurbs;     ///< a CurveCommand's as A-GRA's schema gives them (instead of `segments`)
     const PatternShape* shape = nullptr; ///< a PatternCommand's or `marshall`'s (null: none)
     const CurveShape* curveShape = nullptr; ///< a CurveCommand's reference in a frame (null: none)
-    Span<const RouteLoiter> loiters;     ///< a RouteCommand's: the loiters its loiter points fly (docs/flight-autonomy.md, 4.31)
+    Span<const RouteLoiter> loiters;     ///< a RouteCommand's: the loiters its loiter points fly (docs/architecture/modules/simulation/flight-autonomy.md, 4.31)
     Span<const RouteState> states;       ///< a RouteCommand's: its planned inertial states (4.34)
     Span<const RoutePath> paths;         ///< a RouteCommand's: its paths (4.36)
     Span<const RouteBranch> branches;    ///< a RouteCommand's: its conditional branches (4.37)
@@ -1164,7 +1164,7 @@ struct BatchCommand {
 };
 
 /// What a live activity flies now, or waits to fly (A-GRA's last flight
-/// command, in the activity report; docs/flight-autonomy.md, 4.12): its
+/// command, in the activity report; docs/architecture/modules/simulation/flight-autonomy.md, 4.12): its
 /// setpoint as updated - a mode's merged, a level's, a support effector's -
 /// and a route's waypoints or a curve's segments, appended ones too (a
 /// curve's: A-GRA's FlyoutCurve, from the CurveCommand's reference).
@@ -1172,8 +1172,8 @@ struct Setpoint {
     std::variant<Command, SupportCommand> command;
     std::vector<Waypoint> waypoints;
     std::vector<BezierSegment> segments; ///< a curve's, where each is a Bezier segment's form
-    PatternShape shape; ///< a pattern's, as it flies (docs/flight-autonomy.md, 4.23)
-    std::vector<NurbsSegment> nurbs;     ///< a curve's, every segment, as it flies (docs/flight-autonomy.md, 4.26)
+    PatternShape shape; ///< a pattern's, as it flies (docs/architecture/modules/simulation/flight-autonomy.md, 4.23)
+    std::vector<NurbsSegment> nurbs;     ///< a curve's, every segment, as it flies (docs/architecture/modules/simulation/flight-autonomy.md, 4.26)
     CurveShape curveShape;               ///< a curve's reference in a frame, as it flies (4.27)
     std::vector<RouteLoiter> loiters;    ///< a route's loiters, as they fly (4.31)
     std::vector<RouteState> states;      ///< a route's planned inertial states, as placed (4.34)
@@ -1190,7 +1190,7 @@ struct Setpoint {
 };
 
 /// Where an activity flies to (A-GRA's ActualEndPoint, MA_EndPointType;
-/// docs/flight-autonomy.md, 4.12): a point, a turn flown by or over it
+/// docs/architecture/modules/simulation/flight-autonomy.md, 4.12): a point, a turn flown by or over it
 /// (TurnType), or a loiter.
 enum class EndPointKind : std::uint8_t { Waypoint, TurnPoint, LoiterPoint, Count };
 struct EndPoint {
@@ -1221,7 +1221,7 @@ inline const char* modeBehavior(const Command& c) noexcept {
 using AirfieldId = std::uint64_t;
 using RunwayId = std::uint64_t;
 
-/// A place on a runway (A-GRA's Point3D_Type; docs/flight-autonomy.md, 4.40): above the WGS-84 ellipsoid unless its
+/// A place on a runway (A-GRA's Point3D_Type; docs/architecture/modules/simulation/flight-autonomy.md, 4.40): above the WGS-84 ellipsoid unless its
 /// reference says otherwise. Its latitude left out, none.
 struct RunwayPoint {
     double latitudeRad = kHold, longitudeRad = kHold;
@@ -1243,7 +1243,7 @@ struct Runway {
     RunwayCoordinates takeoff, landing; ///< (A-GRA's TakeoffCoordinates, LandingCoordinates)
 };
 
-/// An airfield (A-GRA's AirfieldReportMDT; docs/flight-autonomy.md, 4.40): FA's, loaded by the platform before a mission and
+/// An airfield (A-GRA's AirfieldReportMDT; docs/architecture/modules/simulation/flight-autonomy.md, 4.40): FA's, loaded by the platform before a mission and
 /// read only to MA - its runways, their takeoff and landing coordinates and limits, and its QNH.
 struct Airfield {
     static constexpr std::size_t kRunways = 16;
@@ -1260,7 +1260,7 @@ enum class PointSource : std::uint8_t { AutoRouted, OperatorDefined, Count };
 FSIM_API const char* pointSourceName(PointSource source) noexcept;
 
 /// A route plan's point's planning metadata (A-GRA's MA_PathSegmentType's Source, Locked, Modified, Remarks and
-/// Fix_Identifier; docs/flight-autonomy.md, 4.39): kept with its plan and read back; nothing flies by it. Its texts are
+/// Fix_Identifier; docs/architecture/modules/simulation/flight-autonomy.md, 4.39): kept with its plan and read back; nothing flies by it. Its texts are
 /// printable ASCII (A-GRA's VisibleString), no longer than A-GRA's.
 struct PointMetadata {
     std::uint32_t point = 0;       ///< the waypoint's index
@@ -1273,7 +1273,7 @@ struct PointMetadata {
 };
 
 /// A route plan's path's planning metadata (A-GRA's MA_RoutePathType.InitialConditions, a PlanningLocationType;
-/// docs/flight-autonomy.md, 4.39): the aircraft's state as planned or assessed where the path begins - kept with its
+/// docs/architecture/modules/simulation/flight-autonomy.md, 4.39): the aircraft's state as planned or assessed where the path begins - kept with its
 /// plan and read back; nothing flies by it.
 struct PathMetadata {
     std::uint32_t path = 0;       ///< the path's index among the route's paths (4.36); 0 without paths: the route's one
@@ -1288,7 +1288,7 @@ struct PathMetadata {
     RunwayId runway = 0;
 };
 
-/// A route plan (A-GRA's MA_RoutePlanMT; docs/flight-autonomy.md, 4.39): a route FA keeps by its id and version,
+/// A route plan (A-GRA's MA_RoutePlanMT; docs/architecture/modules/simulation/flight-autonomy.md, 4.39): a route FA keeps by its id and version,
 /// taken through the plan activation states before it flies, and its planning metadata (A-GRA's MA_RouteType's and its
 /// segments' and paths'), which nothing flies by. World::publishPlan takes one; World::plan reads one back.
 struct RoutePlan {
@@ -1313,7 +1313,7 @@ struct RoutePlan {
 /// An operational point's id (A-GRA's OpPointID): not 0.
 using OpPointId = std::uint64_t;
 
-/// An operational point (A-GRA's OpPoint; docs/flight-autonomy.md, 4.42), kept by the world by its id (World::setOpPoint)
+/// An operational point (A-GRA's OpPoint; docs/architecture/modules/simulation/flight-autonomy.md, 4.42), kept by the world by its id (World::setOpPoint)
 /// for the commands that name it (a must fly): a place on the Earth (A-GRA's Point), or in a reference frame (its
 /// RelativePoint: `frame` and its offsets, as a route point's), and the window of bearings it is approached from (its
 /// IngressConstraint). A field left out is kHold.
@@ -1341,7 +1341,7 @@ public:
     virtual const sim::VehicleState* vehicleState(std::uint32_t id) const noexcept = 0;
     virtual double simTime() const noexcept = 0;
     virtual const sim::EnvironmentState& environment() const noexcept = 0;
-    /// A vehicle's navigation report now (docs/flight-autonomy.md, 4.14): what it has left, its endurance, its contingency.
+    /// A vehicle's navigation report now (docs/architecture/modules/simulation/flight-autonomy.md, 4.14): what it has left, its endurance, its contingency.
     /// During a step only the vehicle whose control update asks may ask for its own - its flight model idle while its
     /// cascade runs (a route's branch on them: 4.37). False for none (a vehicle it has not; a stack on its own).
     virtual bool navigation(std::uint32_t id, NavigationReport& out) const noexcept {
@@ -1349,14 +1349,14 @@ public:
         return false;
     }
     /// The vehicles in the world: as many of their ids as fit into `ids` (`max`), and how many there are; 0 where it tells
-    /// none. A taxi looks along its path for what stands in its way (docs/flight-autonomy.md, 4.51).
+    /// none. A taxi looks along its path for what stands in its way (docs/architecture/modules/simulation/flight-autonomy.md, 4.51).
     virtual std::uint32_t vehicles(std::uint32_t* ids, std::uint32_t max) const noexcept {
         (void)ids, (void)max;
         return 0;
     }
 };
 
-/// A route's landing at its end (docs/flight-autonomy.md, 4.59; LandingRoute.cpp), as the host prepared it at its NEW: the
+/// A route's landing at its end (docs/architecture/modules/simulation/flight-autonomy.md, 4.59; LandingRoute.cpp), as the host prepared it at its NEW: the
 /// recovery it lands by, its approach laid in its own path store, and its taxi after it.
 struct RouteLanding {
     bool active = false;             ///< the route ends in a landing
@@ -1379,10 +1379,10 @@ struct ControlContext {
     /// others alone - no integrating, no output (kHold).
     AxisMask engaged = kPrimaryAxes;
     /// What the vehicle can do (Feature bits), for a behaviour whose guidance
-    /// differs by it: a rotorcraft hovers (docs/vehicle-interface.md, 4.9).
+    /// differs by it: a rotorcraft hovers (docs/architecture/modules/simulation/vehicle-interface.md, 4.9).
     std::uint32_t features = kFeatureWingborne;
     /// What it can do in numbers, for a behaviour: its guidance plans with it
-    /// (docs/vehicle-interface.md, 7.1). Null outside a vehicle's runtime.
+    /// (docs/architecture/modules/simulation/vehicle-interface.md, 7.1). Null outside a vehicle's runtime.
     const Performance* performance = nullptr;
     /// Its clean configuration's limits (the profile's envelope; NaN where it
     /// has none), for a behaviour that flies to them: a manoeuvre that gives
@@ -1390,10 +1390,10 @@ struct ControlContext {
     const EnvelopeLimits* envelope = nullptr;
     /// The vehicle's route, for the behaviour that flies it; null until one was given.
     const PathStore* path = nullptr;
-    /// Its performance tables (the profile's; docs/flight-autonomy.md, 4.13),
+    /// Its performance tables (the profile's; docs/architecture/modules/simulation/flight-autonomy.md, 4.13),
     /// for a mode that flies their best speeds: null without them.
     const TablesSection* tables = nullptr;
-    /// Its barometric altimeter (docs/flight-autonomy.md, 4.20): the world's air
+    /// Its barometric altimeter (docs/architecture/modules/simulation/flight-autonomy.md, 4.20): the world's air
     /// and the QNH it is set to, for a mode flying a barometric altitude. Null
     /// outside a vehicle's runtime: the standard atmosphere, at 1013.25 hPa.
     const Altimeter* altimeter = nullptr;
@@ -1432,7 +1432,7 @@ public:
     /// Called once with the command that selected this behaviour, before the first update().
     virtual void start(const ControlContext& ctx, const BehaviorCommand& command) { (void)ctx; (void)command; }
     /// What the runtime calls first: with a BehaviorCommand, start() above; a
-    /// guidance mode (docs/vehicle-interface.md) takes its setpoint here.
+    /// guidance mode (docs/architecture/modules/simulation/vehicle-interface.md) takes its setpoint here.
     virtual void begin(const ControlContext& ctx, const Command& command) {
         if (const auto* b = std::get_if<BehaviorCommand>(&command)) start(ctx, *b);
     }
@@ -1447,20 +1447,20 @@ public:
     /// (kActivityClamped: an evade's descent stopped at its floor).
     virtual std::uint16_t constraints() const noexcept { return 0; }
     /// How far it has got and what it commands, as of its last update
-    /// (docs/vehicle-interface.md, 5.3): the fields it knows into `out`, and
+    /// (docs/architecture/modules/simulation/vehicle-interface.md, 5.3): the fields it knows into `out`, and
     /// true; false if it reports nothing. Asked between world steps (the
     /// activity's record carries it), never during one.
     virtual bool progress(ActivityProgress& out) const noexcept {
         (void)out;
         return false;
     }
-    /// Its next point with a required time of arrival's estimate (docs/flight-autonomy.md, 4.33), as of its last update:
+    /// Its next point with a required time of arrival's estimate (docs/architecture/modules/simulation/flight-autonomy.md, 4.33), as of its last update:
     /// true where it has one. Asked between world steps.
     virtual bool arrival(ArrivalEstimate& out) const noexcept {
         (void)out;
         return false;
     }
-    /// The points a route flies from here, as of its last update (docs/flight-autonomy.md, 4.37): their indices as given
+    /// The points a route flies from here, as of its last update (docs/architecture/modules/simulation/flight-autonomy.md, 4.37): their indices as given
     /// into `points` - the one flown to first, at most `max` - their count returned (0: it flies no route); `ends` where
     /// the last is the route's end. Asked between world steps.
     virtual std::uint32_t ahead(std::uint32_t* points, std::uint32_t max, bool& ends) const noexcept {
@@ -1468,14 +1468,14 @@ public:
         ends = false;
         return 0;
     }
-    /// Where a route is along its segments, as of its last update (docs/flight-autonomy.md, 4.47): the point flown from and
+    /// Where a route is along its segments, as of its last update (docs/architecture/modules/simulation/flight-autonomy.md, 4.47): the point flown from and
     /// when it was captured, the point flown to and how far it is, the one after it. True where it flies a route. Asked
     /// between world steps.
     virtual bool segments(SegmentEstimate& out) const noexcept {
         (void)out;
         return false;
     }
-    /// What FA flies in its place when a policy cancels its activity (docs/flight-autonomy.md, 4.50): a takeoff on the
+    /// What FA flies in its place when a policy cancels its activity (docs/architecture/modules/simulation/flight-autonomy.md, 4.50): a takeoff on the
     /// runway, which must not be let go, hands on its rejection below its decision speed or its continuation above - into
     /// `out`, and true; false where its axes may simply go. Asked between world steps, as the CANCEL is answered.
     virtual bool handOver(BehaviorCommand& out) const {
@@ -1483,7 +1483,7 @@ public:
         return false;
     }
     /// Whether it sets the support effectors its activity owns - the flaps, the gear, the brakes - while it flies above the
-    /// actuators (configure; docs/flight-autonomy.md, 4.53): asked once, as it begins. A behaviour that does not is flown as before.
+    /// actuators (configure; docs/architecture/modules/simulation/flight-autonomy.md, 4.53): asked once, as it begins. A behaviour that does not is flown as before.
     virtual bool configures() const noexcept { return false; }
     /// Those it sets, as of its last update, into the actuator command the levels below it made: a field left as it is, not set.
     /// Only the axes its activity owns are taken from it.
@@ -1491,7 +1491,7 @@ public:
     /// The speedbrake it sets, 0..1, as of its last update, where its activity owns that axis (4.55); kHold leaves it as it is.
     virtual double speedbrake() const noexcept { return kHold; }
     /// An UPDATE of its live activity, its updatable parameters (ParameterInfo::updatable) checked: None to take it,
-    /// else why not - flown from its next update, the behaviour not started again (docs/flight-autonomy.md, 4.58).
+    /// else why not - flown from its next update, the behaviour not started again (docs/architecture/modules/simulation/flight-autonomy.md, 4.58).
     virtual Reason amend(const BehaviorCommand& update) noexcept {
         (void)update;
         return Reason::NotUpdatable;
@@ -1499,7 +1499,7 @@ public:
 };
 
 /// What the cascade asked for in its last control update, level by level
-/// (docs/vehicle-interface.md, 5.3; A-GRA's VehicleCommandState): each field
+/// (docs/architecture/modules/simulation/vehicle-interface.md, 5.3; A-GRA's VehicleCommandState): each field
 /// from the level that sets it where that level ran, NaN where none did.
 struct CommandedState {
     static constexpr double kNone = std::numeric_limits<double>::quiet_NaN();
@@ -1516,7 +1516,7 @@ struct CommandedState {
 };
 
 /// What a vehicle is commanded (A-GRA's VehicleCommandState;
-/// docs/flight-autonomy.md, 4.12): the cascade's levels, the acceleration
+/// docs/architecture/modules/simulation/flight-autonomy.md, 4.12): the cascade's levels, the acceleration
 /// they ask of the aircraft in north, east and down, and the altitude as its
 /// mode commanded it, in the reference it was commanded in.
 struct VehicleCommandState : CommandedState {
@@ -1535,7 +1535,7 @@ struct VehicleCommandState : CommandedState {
     double altitudeReference = kNone; ///< AltitudeReference
 };
 
-// --- The navigation report (docs/flight-autonomy.md, 4.14; A-GRA's MA_NavigationReport) ---
+// --- The navigation report (docs/architecture/modules/simulation/flight-autonomy.md, 4.14; A-GRA's MA_NavigationReport) ---
 
 /// What a vehicle flies on.
 enum class Energy : std::uint8_t {
@@ -1592,7 +1592,7 @@ struct NavigationReport {
 };
 
 /// What A-GRA's detailed position report carries beyond the vehicle's state
-/// (VehicleState; docs/flight-autonomy.md, 4.20; MA_PositionReportDetailed's
+/// (VehicleState; docs/architecture/modules/simulation/flight-autonomy.md, 4.20; MA_PositionReportDetailed's
 /// AirData, VI 1.2.6.8): what its barometric altimeter reads, set to its QNH,
 /// and the air it reads it in.
 struct StateData {
@@ -1602,7 +1602,7 @@ struct StateData {
     double kollsmanHpa = kNone;             ///< A-GRA's Kollsman: the QNH the altimeter is set to, hPa
     double staticPressurePa = kNone;        ///< the air's pressure where the vehicle is
     double staticTemperatureK = kNone;      ///< and its temperature
-    /// A-GRA's OrientationRate and OrientationAcceleration (docs/flight-autonomy.md,
+    /// A-GRA's OrientationRate and OrientationAcceleration (docs/architecture/modules/simulation/flight-autonomy.md,
     /// 4.21): how fast its Euler angles - yaw, pitch and roll, over the local
     /// north, east and down - change, and how that changes. NaN pitched within
     /// 0.06 degrees of straight up or down, where yaw and roll are one.
@@ -1611,7 +1611,7 @@ struct StateData {
     /// A-GRA's WanderAngle: its navigation frame's x axis from north. The
     /// platform's is north's: 0.
     double wanderAngleRad = kNone;
-    /// A-GRA's MagneticHeading (docs/flight-autonomy.md, 4.22): its heading
+    /// A-GRA's MagneticHeading (docs/architecture/modules/simulation/flight-autonomy.md, 4.22): its heading
     /// from magnetic north, and the declination that turns it true - the World
     /// Magnetic Model's where it is, at the world's date.
     double magneticHeadingRad = kNone, declinationRad = kNone;

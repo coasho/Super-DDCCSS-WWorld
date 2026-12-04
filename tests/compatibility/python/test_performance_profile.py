@@ -1,4 +1,4 @@
-"""A flight mode's performance profile through Python (docs/flight-autonomy.md, 4.15; A-GRA's
+"""A flight mode's performance profile through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.15; A-GRA's
 MA_FlightControlModesPerformanceProfileType): the airspeeds against altitude, the altitude limits, the accelerations,
 excess power, descents, decelerations and burn, the attitudes, rates, turn and climb, at the vehicle's condition now."""
 import math
@@ -74,7 +74,7 @@ class PerformanceProfileTest(unittest.TestCase):
             self.assertEqual(caught.exception.reason, "invalid_parameter")
 
     def test_a_speed_optimisation_flies_the_best_speed(self):
-        """HSA-05 (docs/flight-autonomy.md, 4.17): the tables' best speed - the profile's - flown at the altitude and weight
+        """HSA-05 (docs/architecture/modules/simulation/flight-autonomy.md, 4.17): the tables' best speed - the profile's - flown at the altitude and weight
         now; a speed replaces it; a stock aircraft has no tables to fly one from."""
         w = make_world()
         v = w.create_vehicle("cessna", "jsbsim:c172", latitude_deg=40.0, longitude_deg=0.0, altitude_msl_m=1500.0, airspeed_ms=50.0,

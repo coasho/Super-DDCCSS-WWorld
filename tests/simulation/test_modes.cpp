@@ -1,4 +1,4 @@
-// The Vehicle Interface's modes, flown (docs/vehicle-interface.md, section 4):
+// The Vehicle Interface's modes, flown (docs/architecture/modules/simulation/vehicle-interface.md, section 4):
 // HSA/CSA on a stock wing, a direct and a fly-by-wire design, a helicopter
 // and a multirotor, in wind - and the semantics a mission autonomy relies on:
 // partial commands, references, validation against the aircraft's performance.
@@ -390,7 +390,7 @@ TEST_CASE("hsa: what the aircraft cannot do is refused, or clamped and said so",
 
 TEST_CASE("a rotorcraft's airspeed is held to its tables' top level speed at the altitude and weight: clamped, or refused under Reject",
           "[modes]") {
-    // (docs/flight-autonomy.md, 4.48: an hsa's, a pattern's, a route point's and the velocity level's, along the nose as
+    // (docs/architecture/modules/simulation/flight-autonomy.md, 4.48: an hsa's, a pattern's, a route point's and the velocity level's, along the nose as
     // it flies them. Before, a multirotor's airspeed was held to nothing and a helicopter's to its never-exceed speed)
     session::World w(options("modes-rotor-top"));
     CommandOptions reject, unchecked;

@@ -1,4 +1,4 @@
-"""A route's conditional branches as A-GRA's schema gives them, through Python (docs/flight-autonomy.md, 4.37): branches read
+"""A route's conditional branches as A-GRA's schema gives them, through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.37): branches read
 back, one taken once its point has been come to twice, one the operator commands; a malformed one refused, naming its
 point; the operator's input to one that takes none refused, naming it."""
 import math

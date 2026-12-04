@@ -1,4 +1,4 @@
-// The command envelope (docs/flight-autonomy.md, 4.8; ADR-29 FA-2): a
+// The command envelope (docs/architecture/modules/simulation/flight-autonomy.md, 4.8; ADR-29 FA-2): a
 // command's id and the requirements it comes from go with its activity and
 // come back in its answers; a validation is answered as a NEW would be and
 // nothing flies; every finding is named, the answer's reason the first, and

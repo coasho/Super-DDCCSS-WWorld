@@ -1,4 +1,4 @@
-// A curve's segments as A-GRA's schema gives them (docs/flight-autonomy.md, 4.26; ADR-29 FA-5d): clamped rational
+// A curve's segments as A-GRA's schema gives them (docs/architecture/modules/simulation/flight-autonomy.md, 4.26; ADR-29 FA-5d): clamped rational
 // B-splines, measured against the Cox-de Boor recursion evaluated here, apart from the platform's triangle of knot
 // differences - a Bezier's form as the Bernstein basis flies it, an exact circle as a rational quadratic, the
 // derivatives against finite differences; what is not a clamped curve refused, naming the segment, and a curve that

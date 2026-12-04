@@ -1,6 +1,6 @@
 #pragma once
 
-// ADR-31 (docs/agent-boundary.md): what an agent's handle may do, in one place - the C ABI's agent handles and the C++
+// ADR-31 (docs/architecture/design/agent-boundary.md): what an agent's handle may do, in one place - the C ABI's agent handles and the C++
 // fsim::Agent apply the same rules. An agent is bound to one vehicle and commands as a controller of its own: it may not
 // claim another source or controller (L2), address another vehicle's activities, name another aircraft by its entity id
 // (L4: a target by track comes with AB-2b), or read the truth labels in its reports (L3).

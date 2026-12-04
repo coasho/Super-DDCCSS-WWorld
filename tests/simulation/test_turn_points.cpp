@@ -1,4 +1,4 @@
-// A route's turn points as A-GRA's schema gives them (docs/flight-autonomy.md, 4.30; ADR-29 FA-6b): an arc from a start
+// A route's turn points as A-GRA's schema gives them (docs/architecture/modules/simulation/flight-autonomy.md, 4.30; ADR-29 FA-6b): an arc from a start
 // turn point to the point after it - ARINC 424's radius to fix - flown by a wing and a rotorcraft; a capture's course; a
 // fly-by's radius given, and one too tight clamped or refused; and what does not make a turn point refused, naming it.
 #include "mode_flights.h"

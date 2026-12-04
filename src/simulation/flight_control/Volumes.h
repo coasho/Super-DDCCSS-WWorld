@@ -1,6 +1,6 @@
 #pragma once
 
-// Operational volumes' geometry (docs/flight-autonomy.md, 4.45; A-GRA's OpVolumeType): checked as A-GRA's schema restricts them,
+// Operational volumes' geometry (docs/architecture/modules/simulation/flight-autonomy.md, 4.45; A-GRA's OpVolumeType): checked as A-GRA's schema restricts them,
 // laid out at their point - north and east metres from it in the plane zones use (x and y along the axes of a frame the
 // volume is in), and metres below it - and the questions a must fly asks of them: is the aircraft inside, and where is a point
 // well inside. Every shape is convex, so the host finds where to go in by these alone. Nothing here allocates.

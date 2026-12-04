@@ -1,4 +1,4 @@
-"""A route's planned inertial states as A-GRA's schema gives them, through Python (docs/flight-autonomy.md, 4.34): a
+"""A route's planned inertial states as A-GRA's schema gives them, through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.34): a
 segment flown through a state's altitude at its time, what else the plan gives kept and read back (its altitude reference
 completed, by name); in a batch, and gone with an UPDATE's new waypoints; refused as a point is, naming it: one off its
 leg, a time on the stock C172x without performance tables."""

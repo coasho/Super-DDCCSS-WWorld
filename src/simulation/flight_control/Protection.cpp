@@ -16,7 +16,7 @@ constexpr double kBand = 0.2;
 /// ...and inside the band moves the elevator this many times what changes the
 /// load factor by as much as the state is inside it, here.
 constexpr double kStiffness = 2.0;
-/// Energy management (docs/flight-autonomy.md, 4.16): a wing climbs no faster
+/// Energy management (docs/architecture/modules/simulation/flight-autonomy.md, 4.16): a wing climbs no faster
 /// than kEnergyGain m/s per m/s of calibrated airspeed above kEnergyMargin
 /// times the least, holds its height between that and the least, and
 /// descends below the least - the speed is not traded below it for height.

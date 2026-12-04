@@ -1,4 +1,4 @@
-// A route that starts on the ground (docs/flight-autonomy.md, 4.52; ADR-29 FA-9d: WPT-26, LCH-01, LCH-02, CAP-02): its taxi
+// A route that starts on the ground (docs/architecture/modules/simulation/flight-autonomy.md, 4.52; ADR-29 FA-9d: WPT-26, LCH-01, LCH-02, CAP-02): its taxi
 // points flown as a taxi to the runway, its runway points - or the airfield and runway its takeoff's path names, on FA's own
 // plan - as a takeoff, then its points in the air; a rejected takeoff taxies off the runway on the path its takeoff branches
 // to, and the route fails. The NEW's refusals name their points.

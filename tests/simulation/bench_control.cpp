@@ -170,7 +170,7 @@ Waypoint waypointAt(const sim::VehicleState& s, double north, double east) {
 
 /// An S of Bezier segments from where the aircraft is, flying east: 3 km on, then
 /// arcs of 2.5 km right and left, `pairs` times - each a quintic Hermite of its
-/// arc's ends (docs/vehicle-interface.md, 4.7).
+/// arc's ends (docs/architecture/modules/simulation/vehicle-interface.md, 4.7).
 std::vector<BezierSegment> sCurve(int pairs) {
     std::vector<BezierSegment> out;
     double n = 0.0, e = 0.0, chi = 0.5 * 3.14159265358979323846;
@@ -995,7 +995,7 @@ int alloc() {
         }
     }
     {
-        // a route that starts on the ground (docs/flight-autonomy.md, 4.52): its taxi begun inside a step, then its takeoff,
+        // a route that starts on the ground (docs/architecture/modules/simulation/flight-autonomy.md, 4.52): its taxi begun inside a step, then its takeoff,
         // then its points in the air planned afresh - counted from its first step to its climb-out
         session::World gw(benchWorld("bench-alloc-ground", 1));
         session::VehicleSpec parked;
@@ -1038,7 +1038,7 @@ int alloc() {
         }
     }
     {
-        // a recovery (docs/flight-autonomy.md, 4.53): its approach begun inside a step, its flare, its rollout - counted from its
+        // a recovery (docs/architecture/modules/simulation/flight-autonomy.md, 4.53): its approach begun inside a step, its flare, its rollout - counted from its
         // first step until it stops on the runway
         session::World rw(benchWorld("bench-alloc-recovery", 1));
         session::VehicleSpec flying = flights::spec("c172-recovery", "jsbsim:c172", 0, 300.0, 45.0);
@@ -1078,7 +1078,7 @@ int alloc() {
         }
     }
     {
-        // a route that ends in a landing (docs/flight-autonomy.md, 4.59): its point in the air, its landing begun inside a step - its
+        // a route that ends in a landing (docs/architecture/modules/simulation/flight-autonomy.md, 4.59): its point in the air, its landing begun inside a step - its
         // recovery's approach, flare and rollout - and its taxi off the runway, counted from its first step to its end
         session::World rw(benchWorld("bench-alloc-landing-route", 1));
         session::VehicleSpec flying = flights::spec("c172-landing-route", "jsbsim:c172", 0, 300.0, 45.0);
@@ -1116,7 +1116,7 @@ int alloc() {
         }
     }
     {
-        // a recovery waved off (docs/flight-autonomy.md, 4.54): the F-16C across 15 m/s, beyond its 25 kt - its go-arounds, its
+        // a recovery waved off (docs/architecture/modules/simulation/flight-autonomy.md, 4.54): the F-16C across 15 m/s, beyond its 25 kt - its go-arounds, its
         // circuit and second approach begun inside steps, its failure - counted from its first step until it ends
         session::World rw(benchWorld("bench-alloc-goaround", 1));
         sim::EnvironmentState e = rw.environment();

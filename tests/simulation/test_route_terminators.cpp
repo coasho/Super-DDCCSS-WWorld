@@ -1,4 +1,4 @@
-// A route's civil path terminators as A-GRA's schema gives them (docs/flight-autonomy.md, 4.38; ADR-29 FA-6f): the ARINC
+// A route's civil path terminators as A-GRA's schema gives them (docs/architecture/modules/simulation/flight-autonomy.md, 4.38; ADR-29 FA-6f): the ARINC
 // 424 leg type of the leg into each point - a track to fix's great circle, a direct to fix's leg from where the aircraft is,
 // a course to fix's course, a radius to fix's arc round its centre - flown; what does not make one refused, naming its point;
 // the legs FA-6f2 builds not implemented.

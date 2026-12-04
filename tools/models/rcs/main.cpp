@@ -514,7 +514,7 @@ int main(int argc, char** argv) {
         }
         char provenance[2048];
         std::snprintf(provenance, sizeof provenance,
-                      "{\"method\":\"shooting and bouncing rays, physical optics at every bounce, perfect conductor (tools/rcs)\","
+                      "{\"method\":\"shooting and bouncing rays, physical optics at every bounce, perfect conductor (tools/models/rcs)\","
                       "\"model\":\"%s\",\"model_fnv1a\":\"%016llx\",\"rays_per_wavelength\":%g,\"max_bounces\":%d,\"phong_alpha\":%g,"
                       "\"sub_aspects\":%d,\"features\":\"%s\",\"treatments\":{\"ram_full_db\":%g,\"ram_partial_db\":%g,\"ram_low_hz\":%g,\"intake_concealed_db\":%g},\"cavity\":\"diffuse, 4 rho A\",\"device\":\"%s\"}",
                       file.filename().string().c_str(), static_cast<unsigned long long>(fnv(file)), settings.raysPerWavelength, settings.maxBounces,

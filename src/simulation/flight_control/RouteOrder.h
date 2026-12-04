@@ -1,4 +1,4 @@
-// A route's points in the order they are flown, and what each is on the ground (docs/flight-autonomy.md, 4.52 and 4.59): its
+// A route's points in the order they are flown, and what each is on the ground (docs/architecture/modules/simulation/flight-autonomy.md, 4.52 and 4.59): its
 // start on the ground (GroundRoute.cpp) and its end there (LandingRoute.cpp) read it alike.
 #pragma once
 

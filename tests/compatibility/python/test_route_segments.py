@@ -1,4 +1,4 @@
-"""A route's segment performance as A-GRA's schema gives it, through Python (docs/flight-autonomy.md, 4.32): a segment at
+"""A route's segment performance as A-GRA's schema gives it, through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.32): a segment at
 the performance tables' best range speed now, its speed replaced, by name - read back and flown - reached at its
 acceleration; refused as a point is, naming it: a speed or a climb optimisation without performance tables, an
 acceleration of 0; an acceleration beyond the aircraft's held to it, named by its point and field 24; a climb at the most
@@ -84,7 +84,7 @@ class RouteSegmentsTest(unittest.TestCase):
         self.assertTrue(all(1.0 < r < 2.5 for r in rates), rates)  # (its tables' excess power at 50 m/s: 1.5 to 1.9 m/s here)
 
     def test_required_time_of_arrival(self):
-        """A point's arrival window by name (docs/flight-autonomy.md, 4.33): read back, the speed slowed over the ground to
+        """A point's arrival window by name (docs/architecture/modules/simulation/flight-autonomy.md, 4.33): read back, the speed slowed over the ground to
         arrive in it, the estimate and its delta in the progress; the stock C172x's refused, naming the point."""
         w = make_world("py-route-arrivals")
         v = w.create_vehicle("hangar-cessna", "jsbsim:c172", latitude_deg=37.6188, longitude_deg=-122.375, altitude_msl_m=1500.0,

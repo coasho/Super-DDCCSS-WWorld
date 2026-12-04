@@ -1,6 +1,6 @@
 #pragma once
 
-// Operational zones' geometry (docs/flight-autonomy.md, 4.43; A-GRA's ZoneType): checked as A-GRA's schema restricts them,
+// Operational zones' geometry (docs/architecture/modules/simulation/flight-autonomy.md, 4.43; A-GRA's ZoneType): checked as A-GRA's schema restricts them,
 // laid out in the plane at their reference point, and the questions a must fly asks of them - is the aircraft inside, where
 // is their nearest point, where does a bearing from their centre leave them. Plane coordinates are north and east metres
 // from the reference (x and y along the axes of a frame the zone is in); nothing here allocates.

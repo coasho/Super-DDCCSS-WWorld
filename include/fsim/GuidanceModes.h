@@ -1,6 +1,6 @@
 #pragma once
 
-// The Vehicle Interface's guidance modes (docs/vehicle-interface.md, ADR-28):
+// The Vehicle Interface's guidance modes (docs/architecture/modules/simulation/vehicle-interface.md, ADR-28):
 // behaviours that fly a mode's fixed-size setpoint - an HSA/CSA - the way the
 // vehicle flies: a wing banks to turn and holds an airspeed, a rotorcraft flies
 // its velocity over the ground. Plain classes, as the built-in loops are, so a
@@ -36,13 +36,13 @@ FSIM_API double trueAirspeedOf(double speed, SpeedReference reference, const sim
 FSIM_API double speedNow(SpeedReference reference, const sim::VehicleState& s) noexcept;
 /// An altitude in `reference` as the height above sea level to fly now: above
 /// the ground, over the terrain under the aircraft; barometric, on the isobar
-/// the altimeter reads it on (docs/flight-autonomy.md, 4.20; null: the
+/// the altimeter reads it on (docs/architecture/modules/simulation/flight-autonomy.md, 4.20; null: the
 /// standard atmosphere's, at 1013.25 hPa).
 FSIM_API double altitudeMslOf(double altitudeM, AltitudeReference reference, const sim::VehicleState& s,
                               const Altimeter* altimeter = nullptr) noexcept;
 /// The aircraft's own altitude now in `reference` (barometric: what its altimeter reads).
 FSIM_API double altitudeNow(AltitudeReference reference, const sim::VehicleState& s, const Altimeter* altimeter = nullptr) noexcept;
-/// A speed optimisation's true airspeed (docs/flight-autonomy.md, 4.17): the
+/// A speed optimisation's true airspeed (docs/architecture/modules/simulation/flight-autonomy.md, 4.17): the
 /// performance tables' best-range or best-endurance speed at an altitude and
 /// at the weight `fuelKg` on board makes - the tables' weight with the tanks
 /// empty (the heaviest they fly is with them full) and the fuel; one weight
@@ -52,12 +52,12 @@ FSIM_API double optimalTasMs(const TablesSection* tables, double optimization, d
 /// The top level speed the performance tables give at an altitude, at the
 /// weight `fuelKg` on board makes, as optimalTasMs weighs it: the fastest
 /// full power holds level there - a rotorcraft's along its nose, within the
-/// tilt its velocity loop flies (docs/flight-autonomy.md, 4.13). What bounds
+/// tilt its velocity loop flies (docs/architecture/modules/simulation/flight-autonomy.md, 4.13). What bounds
 /// a rotorcraft's airspeed commands (4.48). NaN without tables, or where they
 /// give none (above the altitudes flown).
 FSIM_API double topTasMs(const TablesSection* tables, double altitudeMslM, double fuelKg) noexcept;
 
-/// "hsa": fsim.guidance.hsa, A-GRA's HSA/CSA (docs/vehicle-interface.md, 4.4).
+/// "hsa": fsim.guidance.hsa, A-GRA's HSA/CSA (docs/architecture/modules/simulation/vehicle-interface.md, 4.4).
 /// Flies a complete HsaCommand (the host resolves what a command leaves out):
 /// - a wing: the heading plus a slow trim on what its loops leave (the turn
 ///   its heading law asks less the turn made, while the bank holds), or the
@@ -93,7 +93,7 @@ private:
     HsaCommand flown_{};       ///< the setpoint as last flown
     double altitudeMsl_ = kHold, headingFlown_ = kHold;
     double speedFlown_ = kHold; ///< the speed flown at the last update (a speed optimisation's, now)
-    /// A magnetic direction's declination where the aircraft was, and when (every 10 s: docs/flight-autonomy.md, 4.22).
+    /// A magnetic direction's declination where the aircraft was, and when (every 10 s: docs/architecture/modules/simulation/flight-autonomy.md, 4.22).
     double declination_ = 0.0, declinationAt_ = kHold;
 };
 
@@ -111,7 +111,7 @@ struct Steer;
 class PatternBehavior;
 
 /// "route": fsim.guidance.route, A-GRA's waypoint following
-/// (docs/vehicle-interface.md, 4.5 and 4.8). Flies the waypoints of the
+/// (docs/architecture/modules/simulation/vehicle-interface.md, 4.5 and 4.8). Flies the waypoints of the
 /// vehicle's path store (ControlContext::path) as legs - great circles or
 /// rhumb lines, the first from where the aircraft is - with fly-by turns on
 /// circles tangent to both legs, sized for the speeds, the wind and the bank,
@@ -129,13 +129,13 @@ class PatternBehavior;
 /// rate; the speed is each segment's, in its reference - or the tables' best
 /// at the altitude and weight now where it optimises it, reached at its
 /// acceleration where it has one; a climb optimisation climbs or descends at
-/// the most it can holding that speed (docs/flight-autonomy.md, 4.32); and
+/// the most it can holding that speed (docs/architecture/modules/simulation/flight-autonomy.md, 4.32); and
 /// where a point has an arrival window, the ground speed that arrives in it
 /// (4.33). It completes after
 /// the last point unless the route repeats, and flies on: along the last
 /// leg's course, or orbiting (a wing) or hovering over (a rotorcraft) the
 /// last point. A new path store revision or new options fly it afresh.
-/// A loiter point's loiter (docs/flight-autonomy.md, 4.31) is flown where the
+/// A loiter point's loiter (docs/architecture/modules/simulation/flight-autonomy.md, 4.31) is flown where the
 /// leg meets it by a pattern's behaviour, from where the aircraft is; at its
 /// end the route goes on to the next point from where it left it - or, its
 /// last point's, completes.
@@ -152,18 +152,18 @@ public:
     bool finished() const noexcept override { return finished_; }
     Reason failure() const noexcept override { return failure_; }
     /// kActivityNavigationPerformance where, in its last update, it was farther off its path than the required navigation
-    /// performance of the segment it flew (docs/flight-autonomy.md, 4.35).
+    /// performance of the segment it flew (docs/architecture/modules/simulation/flight-autonomy.md, 4.35).
     std::uint16_t constraints() const noexcept override { return constraints_; }
     /// The waypoint flown to and its id, the laps, how far along the segment
     /// and the route, the distance and time to go, the cross-track, and what
     /// it commands: the course, the altitude, the segment's speed.
     bool progress(ActivityProgress& out) const noexcept override;
-    /// The points it flies from here (docs/flight-autonomy.md, 4.37): as planned, a branch taken included.
+    /// The points it flies from here (docs/architecture/modules/simulation/flight-autonomy.md, 4.37): as planned, a branch taken included.
     std::uint32_t ahead(std::uint32_t* points, std::uint32_t max, bool& ends) const noexcept override;
     /// Where it is along its segments (4.47; Intercept.cpp): the point flown from and when it was captured (its state's clock),
     /// the point flown to and how far along the path it is, the one after it and the leg on; its loiter's orbits there.
     bool segments(SegmentEstimate& out) const noexcept override;
-    /// Its takeoff on the runway, a route's that starts on the ground (docs/flight-autonomy.md, 4.52): FA's own rest of it
+    /// Its takeoff on the runway, a route's that starts on the ground (docs/architecture/modules/simulation/flight-autonomy.md, 4.52): FA's own rest of it
     /// (4.50); its landing's rollout, a route's that ends in one (4.59), likewise.
     bool handOver(BehaviorCommand& out) const override;
     /// A route that ends in a landing (4.59; LandingRoute.cpp) sets its gear, flaps, brakes and speedbrake as its recovery does.
@@ -186,7 +186,7 @@ private:
     void advance(const sim::VehicleState& s, const Performance& performance);
     /// A rotorcraft that loiters at the end stops at the last point.
     bool stops() const noexcept;
-    /// Point i where its moving frame is now, as the step began (docs/flight-autonomy.md, 4.29): the frame's pose into
+    /// Point i where its moving frame is now, as the step began (docs/architecture/modules/simulation/flight-autonomy.md, 4.29): the frame's pose into
     /// `pose`; false if the frame's vehicle is gone. A point in no frame, or a fixed one, stays where the host put it.
     bool place(const ControlContext& ctx, std::uint32_t i, FramePose& pose);
     /// Fly to point k: its loiter, if it has one, and how far before it it is reached.
@@ -216,7 +216,7 @@ private:
     void loiterBegun(const ControlContext& ctx, const PatternCommand& c, const PatternShape& shape);
     /// Its planned states from the path store (4.34; States.cpp): false for one without a place, or past the route.
     bool takeStates(const ControlContext& ctx) noexcept;
-    /// A linked route's points from the path store in its flight order (docs/flight-autonomy.md, 4.36; Paths.cpp): true
+    /// A linked route's points from the path store in its flight order (docs/architecture/modules/simulation/flight-autonomy.md, 4.36; Paths.cpp): true
     /// for one, its plan's count, repeat and loop the host's.
     bool takeOrder(const ControlContext& ctx) noexcept;
     /// The plan's points in the flight order from `start` (its next `startNext`, where given) along the path store's links
@@ -289,7 +289,7 @@ private:
     double crossTrack_ = kHold, course_ = kHold, heading_ = kHold, altitudeMsl_ = kHold, groundSpeed_ = 0.0;
     double lastCross_ = kHold; ///< off the leg flown last: what it reports past its end
     std::uint16_t constraints_ = 0; ///< its last update's ActivityFlag bits (4.35)
-    // the segment's speed as it chooses it (docs/flight-autonomy.md, 4.32)
+    // the segment's speed as it chooses it (docs/architecture/modules/simulation/flight-autonomy.md, 4.32)
     double rampFromMs_ = kHold, rampStartS_ = 0.0; ///< its acceleration's ramp: from this speed (true air, or a rotorcraft's ground), then
     double speedFlown_ = kHold, referenceFlown_ = kHold; ///< the speed it flies now, where it optimises or ramps it
     // its climb optimisation's profile (4.32), in the segment's reference
@@ -352,12 +352,12 @@ private:
     std::unique_ptr<RecoveryBehavior> landing_; ///< allocated as the host installs one that lands (carryLanding)
 };
 
-/// "pattern": fsim.guidance.pattern, A-GRA's loiter (docs/vehicle-interface.md,
+/// "pattern": fsim.guidance.pattern, A-GRA's loiter (docs/architecture/modules/simulation/vehicle-interface.md,
 /// 4.6). Flies a complete PatternCommand (the host fills in what it leaves
 /// out): an orbit round its centre, a racetrack or a hold - two half circles
 /// joined by legs, the inbound one ending at the fix, entered direct to the fix -
 /// or a figure-eight, two circles meeting at the centre - or one of A-GRA's
-/// shapes (docs/flight-autonomy.md, 4.23 to 4.25): two circles, an entry
+/// shapes (docs/architecture/modules/simulation/flight-autonomy.md, 4.23 to 4.25): two circles, an entry
 /// point flown to, an exit point left from, a hold's ways in, a point in a
 /// frame carried as the frame moves; or a rotorcraft's hover over its point,
 /// its duration from its arrival. The route's path follower flies it
@@ -375,7 +375,7 @@ public:
     Command update(const ControlContext& ctx, const Command& in) override;
     void reset() override;
     bool finished() const noexcept override { return finished_; }
-    /// TargetLost: the vehicle its frame follows is gone (docs/flight-autonomy.md, 4.25).
+    /// TargetLost: the vehicle its frame follows is gone (docs/architecture/modules/simulation/flight-autonomy.md, 4.25).
     Reason failure() const noexcept override { return failure_; }
     /// The piece flown (of the lap's), the laps, how far round the lap (or,
     /// timed, through the duration) and the time to go, the cross-track, and
@@ -403,7 +403,7 @@ private:
     /// A hover over a point a moving frame carries: the frame's origin's velocity, and a closing on the point it could
     /// stop closing (a formation's), no faster than `transit`.
     VelocityCommand hoverInFrame(const ControlContext& ctx, const Performance& perf, double transit) const noexcept;
-    /// Flown inside a route, as a loiter point's loiter (docs/flight-autonomy.md, 4.31): its shape and its frame given,
+    /// Flown inside a route, as a loiter point's loiter (docs/architecture/modules/simulation/flight-autonomy.md, 4.31): its shape and its frame given,
     /// not the path store's, and ended at `endTimeS` too (the world's time; kHold: none); a hover with its nose held on
     /// `headingRad`, the course the leg into it arrives on (kHold: as the position loop turns it).
     friend class RouteBehavior;
@@ -439,7 +439,7 @@ private:
     double hoverHeadingRad_ = kHold; ///< a hover's heading as the route gives it (kHold: the position loop's)
 };
 
-/// "curve": fsim.guidance.curve, A-GRA's curve following (docs/vehicle-interface.md,
+/// "curve": fsim.guidance.curve, A-GRA's curve following (docs/architecture/modules/simulation/vehicle-interface.md,
 /// 4.7). Flies the Bezier segments of the vehicle's path store: the nearest
 /// point by Newton steps from where it was, over tables of their length; the
 /// altitude along them; its speed - a wing's airspeed, a rotorcraft's ground
@@ -477,7 +477,7 @@ private:
     /// Past its end: on along its last course, or loitering.
     void end(const Performance& performance);
     /// Its reference where its frame is now, as the step began (a vehicle's as the world read it then), its axes turned
-    /// with the frame as its points' rotation says, and the frame's velocity (docs/flight-autonomy.md, 4.27); false if
+    /// with the frame as its points' rotation says, and the frame's velocity (docs/architecture/modules/simulation/flight-autonomy.md, 4.27); false if
     /// the frame's vehicle is gone.
     bool placeInFrame(const ControlContext& ctx, const sim::VehicleState& s);
     /// Its points turned afresh from the store's in three dimensions by its frame's attitude (4.27: ROTATION_3D).
@@ -511,7 +511,7 @@ private:
     double endNorth_ = 0.0, endEast_ = 0.0; ///< its end in its plane, past it
 };
 
-/// "must_fly": fsim.guidance.must_fly, A-GRA's must fly (docs/flight-autonomy.md,
+/// "must_fly": fsim.guidance.must_fly, A-GRA's must fly (docs/architecture/modules/simulation/flight-autonomy.md,
 /// 4.42). The host lays the location out as a route in the path store - the
 /// points it approaches through where it has a window of bearings to come
 /// from, then the location, flown over - and the route's follower flies it
@@ -552,7 +552,7 @@ private:
     std::uint32_t areaRevision_ = 0;       ///< the path store's revision its zone was looked for in
 };
 
-/// "recovery": A-GRA's RECOVERY to an airfield's runway (docs/flight-autonomy.md, 4.53; ADR-29 FA-10a). params: airfield and
+/// "recovery": A-GRA's RECOVERY to an airfield's runway (docs/architecture/modules/simulation/flight-autonomy.md, 4.53; ADR-29 FA-10a). params: airfield and
 /// runway (their ids: the vehicle's, 4.40). The host resolves the runway's landing line at the NEW and lays out the approach as
 /// a route in the path store. A wing flies it at its approach speed onto the extended centre line and down a 3 deg glide slope,
 /// its gear and flaps out from the intermediate fix on; flares - its sink eased to its height over 3 s, its speed bled off -
@@ -636,7 +636,7 @@ void registerRecovery(ControllerRegistry& registry);
 void registerGuidanceModes(ControllerRegistry& registry);
 /// Registers "must_fly" (MustFly.cpp); registerGuidanceModes calls it.
 void registerMustFly(ControllerRegistry& registry);
-/// Registers "marshall" (Marshall.cpp; docs/flight-autonomy.md, 4.46), its parameters its own and then its pattern's shape's:
+/// Registers "marshall" (Marshall.cpp; docs/architecture/modules/simulation/flight-autonomy.md, 4.46), its parameters its own and then its pattern's shape's:
 /// flown by a PatternBehavior, its activity's command its pattern at its slot. registerGuidanceModes calls it.
 void registerMarshall(ControllerRegistry& registry, const std::vector<ParameterInfo>& shape);
 /// Registers "intercept" (Intercept.cpp; 4.47): flown by a RouteBehavior, its activity's command its plan's route, joined where

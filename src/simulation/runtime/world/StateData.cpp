@@ -1,4 +1,4 @@
-// The barometric altimeter's setting and what it reads (docs/flight-autonomy.md, 4.20; A-GRA's QNH setting, VI 1.2.6.5,
+// The barometric altimeter's setting and what it reads (docs/architecture/modules/simulation/flight-autonomy.md, 4.20; A-GRA's QNH setting, VI 1.2.6.5,
 // and MA_AirDataType, VI 1.2.6.8): set and asked for between steps, never stepped.
 #include "simulation/runtime/world/World.h"
 
@@ -44,7 +44,7 @@ control::StateData World::stateData(std::uint32_t id) const {
     out.staticPressurePa = control::staticPressurePa(a.air, s.altitudeMslM);
     out.staticTemperatureK = control::staticTemperatureK(a.air, s.altitudeMslM);
 
-    // its Euler angles' rates and accelerations (docs/flight-autonomy.md, 4.21), from its body's rates and their
+    // its Euler angles' rates and accelerations (docs/architecture/modules/simulation/flight-autonomy.md, 4.21), from its body's rates and their
     // accelerations through the kinematic equations: none where yaw and roll are one, pitched straight up or down
     const double phi = s.eulerRad[0], theta = s.eulerRad[1], psi = s.eulerRad[2];
     const double p = s.angularRateBodyRadS[0], q = s.angularRateBodyRadS[1], r = s.angularRateBodyRadS[2];

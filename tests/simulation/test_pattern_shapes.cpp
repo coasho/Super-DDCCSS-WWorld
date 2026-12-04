@@ -1,4 +1,4 @@
-// A-GRA's orbit and hold as its schema gives them, flown (docs/flight-autonomy.md,
+// A-GRA's orbit and hold as its schema gives them, flown (docs/architecture/modules/simulation/flight-autonomy.md,
 // 4.23 to 4.25; ADR-29 FA-5): a racetrack and a figure-eight by two circles for
 // each class, measured against their geometry computed here; a fix-point orbit
 // by its inbound heading, its legs' time and its turns' bank, and by a magnetic

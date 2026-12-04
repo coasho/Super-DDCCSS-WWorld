@@ -1,4 +1,4 @@
-"""A curve's reference as A-GRA's schema gives it, through Python (docs/flight-autonomy.md, 4.27): within its altitude
+"""A curve's reference as A-GRA's schema gives it, through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.27): within its altitude
 range, its points laid out along great circles and read as offsets up - by name, read back, flown - in a moving frame
 turned with it, turned in three dimensions by a frame's attitude, in a batch; where it is, given with its options alone,
 refused naming the field, and what does not make a reference likewise; segments appended read as its."""

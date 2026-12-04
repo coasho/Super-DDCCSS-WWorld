@@ -244,7 +244,7 @@ FSIM_API void fsim_environment_init(fsim_environment* environment);
 FSIM_API int fsim_world_create(const fsim_world_options* options, fsim_world** out);
 FSIM_API void fsim_world_destroy(fsim_world* world);
 
-/* Agents (ABI 1.57; ADR-31, docs/agent-boundary.md, docs/sdk/boundary.md). The range makes an agent - a mission
+/* Agents (ABI 1.57; ADR-31, docs/architecture/design/agent-boundary.md, docs/sdk/boundary.md). The range makes an agent - a mission
  * autonomy's decisions - for one live aircraft: its handle is an fsim_world* that answers an agent's calls alone
  * (docs/sdk/boundary.md lists them), on its own vehicle alone, as itself. Its commands are the policy's, from a
  * controller of its own (fsim_agent_identity): an options' or caller's other source or controller is refused, 0 means
@@ -415,13 +415,13 @@ enum fsim_command_status { FSIM_COMMAND_ACCEPTED = 0, FSIM_COMMAND_REJECTED = 1,
 /* ABI 1.10 appends DISABLED (live: kept, flying nothing, until enabled) and DELETED (a sticky disable: ended). */
 enum fsim_activity_state { FSIM_ACTIVITY_PENDING = 0, FSIM_ACTIVITY_ACTIVE, FSIM_ACTIVITY_COMPLETED, FSIM_ACTIVITY_FAILED, FSIM_ACTIVITY_CANCELED,
                            FSIM_ACTIVITY_DISABLED, FSIM_ACTIVITY_DELETED };
-/* An activity command (ABI 1.10; docs/flight-autonomy.md, 4.10): fsim_activity_command. */
+/* An activity command (ABI 1.10; docs/architecture/modules/simulation/flight-autonomy.md, 4.10): fsim_activity_command. */
 enum fsim_activity_command_kind { FSIM_ACTIVITY_DISABLE = 0, FSIM_ACTIVITY_ENABLE, FSIM_ACTIVITY_RESET, FSIM_ACTIVITY_DELETE, FSIM_ACTIVITY_CHANGE_RANK,
                                   FSIM_ACTIVITY_UNASSIGN };
 /* fsim_command_result.flags (ABI 1.9 adds DEFERRED: accepted to wait - its start window, or axes held by what it may not interrupt). */
 enum fsim_command_flag { FSIM_COMMAND_CLAMPED = 1, FSIM_COMMAND_DEFERRED = 2,
                          FSIM_COMMAND_OVERRIDDEN = 4 /* ABI 1.16: accepted over a soft rejection (override_rejection): fsim_last_command_endurance */ };
-/* Ranks, queues and time windows (ABI 1.9; docs/flight-autonomy.md, 4.9). Why a pending activity has not started: */
+/* Ranks, queues and time windows (ABI 1.9; docs/architecture/modules/simulation/flight-autonomy.md, 4.9). Why a pending activity has not started: */
 enum fsim_activity_wait { FSIM_WAIT_NONE = 0, FSIM_WAIT_SCHEDULED, FSIM_WAIT_QUEUED };
 /* What its record rests on (A-GRA's ActivityBasisEnum): flown (actual), or waiting to start (planned). */
 enum fsim_activity_basis { FSIM_BASIS_ACTUAL = 0, FSIM_BASIS_SENSED, FSIM_BASIS_PREDICTED, FSIM_BASIS_PLANNED };
@@ -450,13 +450,13 @@ typedef struct fsim_command_options {
     uint32_t axes;        /* 0 = the capability's default (bits: roll, pitch, yaw, thrust, flaps, gear, brakes, speedbrake, trim) */
     int32_t range;        /* fsim_range_policy */
     uint32_t min_version; /* refuse a capability older than this */
-    /* ABI 1.8, the command envelope (docs/flight-autonomy.md, 4.8): */
+    /* ABI 1.8, the command envelope (docs/architecture/modules/simulation/flight-autonomy.md, 4.8): */
     uint32_t reserved;
     uint64_t command_id;  /* the caller's id for it, echoed in its answers (fsim_last_command_detail) and kept with its activity; 0 none */
     fsim_requirement trace[FSIM_MAX_REQUIREMENTS]; /* the requirements it comes from */
     int32_t interactive;  /* 1 (fsim_command_options_init): its activity takes activity commands */
     int32_t validate_only; /* 1: checked and answered as a NEW would be - FSIM_COMMAND_VALID, or rejected with every finding - flying nothing */
-    /* ABI 1.9, how it is arbitrated and scheduled (docs/flight-autonomy.md, 4.9): */
+    /* ABI 1.9, how it is arbitrated and scheduled (docs/architecture/modules/simulation/flight-autonomy.md, 4.9): */
     int32_t interrupt;     /* 1 (fsim_command_options_init): takes contested axes from what it may interrupt; 0: waits until they are free
                               (a policy's), or defers to rank (the platform's). A-GRA's omission is 0 */
     int32_t override_rejection; /* fly it where a soft rejection would refuse it; none exists yet */
@@ -465,7 +465,7 @@ typedef struct fsim_command_options {
                                      The platform's sources only: a policy's is refused not_allowed */
     double start_not_before, start_not_after, end_not_before, end_not_after; /* simulation seconds; NaN (the default): no bound */
     int32_t criticality;   /* fsim_time_criticality: which windows must be met (a start missed, an end missed: failed, time_constraint) */
-    uint32_t controller;   /* ABI 1.12: a policy's controller (docs/flight-autonomy.md, 4.12), 0 (the default) the default policy; under
+    uint32_t controller;   /* ABI 1.12: a policy's controller (docs/architecture/modules/simulation/flight-autonomy.md, 4.12), 0 (the default) the default policy; under
                               FSIM_CONTROL_GRANTED its capability's grant must be this controller's */
 } fsim_command_options;
 FSIM_API void fsim_command_options_init(fsim_command_options* options);
@@ -491,7 +491,7 @@ typedef struct fsim_activity_info {
     fsim_activity_id by;       /* the activity that preempted it */
     uint32_t constraints;      /* last step: 1 saturated, 2 demand limited, 4 limit exceeded, 8 clamped, 16 axes reduced, 32 (ABI 1.32)
                                   a route off its path by more than its segment's required navigation performance; its
-                                  abnormal states (docs/vehicle-interface.md, 7.3): 64 low energy (flown faster than asked,
+                                  abnormal states (docs/architecture/modules/simulation/vehicle-interface.md, 7.3): 64 low energy (flown faster than asked,
                                   on the speed floor), 128 deviating (moving away from the altitude it commands), 256 upset
                                   (a wing far past its angle-of-attack limit) */
     uint32_t constraints_seen; /* every flag since it started */
@@ -559,20 +559,20 @@ FSIM_API int fsim_activity_update_batch_n(fsim_world* world, const fsim_activity
 /* CANCEL: the activity ends and its axes fly the vehicle default. */
 FSIM_API int fsim_activity_cancel(fsim_world* world, fsim_activity_id activity, fsim_command_result* result);
 /* UPDATE and CANCEL declaring the caller's source (fsim_source), as a NEW's options
- * do (ABI 1.6; docs/vehicle-interface.md, 6.1). Under FSIM_CONTROL_GRANTED a source
+ * do (ABI 1.6; docs/architecture/modules/simulation/vehicle-interface.md, 6.1). Under FSIM_CONTROL_GRANTED a source
  * below the activity's may not address it: rejected "authority_held", `other` the
  * activity - a policy cannot change or end what the platform's own sources fly.
  * The calls without _as are the policy's; in Open mode the source changes nothing. */
 FSIM_API int fsim_activity_update_as(fsim_world* world, fsim_activity_id activity, int source, const double* fields, uint32_t count,
                                      fsim_command_result* result);
 FSIM_API int fsim_activity_cancel_as(fsim_world* world, fsim_activity_id activity, int source, fsim_command_result* result);
-/* As the *_as calls, declaring a policy's controller too (ABI 1.12; docs/flight-autonomy.md, 4.12): under
+/* As the *_as calls, declaring a policy's controller too (ABI 1.12; docs/architecture/modules/simulation/flight-autonomy.md, 4.12): under
  * FSIM_CONTROL_GRANTED a controller may not address another's activity either - rejected "authority_held", `other` the
  * activity. The *_as calls are controller 0's. */
 FSIM_API int fsim_activity_update_by(fsim_world* world, fsim_activity_id activity, int source, uint32_t controller, const double* fields,
                                      uint32_t count, fsim_command_result* result);
 FSIM_API int fsim_activity_cancel_by(fsim_world* world, fsim_activity_id activity, int source, uint32_t controller, fsim_command_result* result);
-/* UPDATE of a behaviour's live activity (ABI 1.45; docs/flight-autonomy.md, 4.58): its parameters alone, each one its
+/* UPDATE of a behaviour's live activity (ABI 1.45; docs/architecture/modules/simulation/flight-autonomy.md, 4.58): its parameters alone, each one its
  * behaviour declares updatable - the recovery's "configuration", A-GRA's CleanUp and DirtyUp: 1 gear and flaps in, 2 out
  * at once, 0 its own - flown from its next update, the behaviour not started again. `command->id` NULL, empty or the
  * behaviour's; no target, no points. Refused "not_updatable" by a behaviour that takes none, "invalid_parameter" for
@@ -591,7 +591,7 @@ FSIM_API int fsim_activity_update_behavior_by(fsim_world* world, fsim_activity_i
 FSIM_API int fsim_activity_command(fsim_world* world, fsim_activity_id activity, int command, uint32_t rank_priority, uint32_t rank_precedence,
                                    int source, uint32_t controller, fsim_command_result* result);
 FSIM_API const char* fsim_activity_command_name(int command); /* "disable", "enable", "reset", "delete", "change_rank", "unassign" */
-/* The operator's input to a route's conditional branch (ABI 1.34; docs/flight-autonomy.md, 4.37): branch `branch` of the
+/* The operator's input to a route's conditional branch (ABI 1.34; docs/architecture/modules/simulation/flight-autonomy.md, 4.37): branch `branch` of the
  * route `activity` flies or waits to fly - one that takes it - `commanded` (1), or no longer (0), declaring the caller's
  * source and controller as fsim_activity_update_by. Held until the route is flown afresh (an UPDATE, a Reset). Refused
  * "invalid_parameter", `reserved` the branch + 1, for one it has not or one that takes no operator input;
@@ -644,7 +644,7 @@ FSIM_API int fsim_vehicle_profile_section(const fsim_world* world, uint32_t id, 
 FSIM_API const char* fsim_activity_state_name(int state);      /* "pending", "active", ... */
 
 /* ---------------------------------------------------------------------------
- * The Vehicle Interface (ABI 1.6; docs/vehicle-interface.md): what a command's
+ * The Vehicle Interface (ABI 1.6; docs/architecture/modules/simulation/vehicle-interface.md): what a command's
  * answer was about, how far an activity has got, what the cascade commands,
  * and which of A-GRA's flight capability types a capability is. Structs with a
  * struct_size are filled up to the size the caller gives (its _init() sets it),
@@ -660,7 +660,7 @@ typedef struct fsim_command_detail {
                            curve segment; -1: none */
     int32_t constraint; /* the performance limit the value broke: fsim_constraint_name(); 0 none */
     double from, to;    /* a curve segment's section that breaks it, its parameter 0..1; NaN otherwise */
-    /* ABI 1.8 (docs/flight-autonomy.md, 4.8): */
+    /* ABI 1.8 (docs/architecture/modules/simulation/flight-autonomy.md, 4.8): */
     int32_t new_activity;      /* 1: a NEW that made an activity (A-GRA's NewActivity) */
     uint32_t finding_count;    /* every reason it cannot be flown as asked, the first the answer's: fsim_last_command_finding */
     uint32_t adjustment_count; /* every value it is flown with other than asked: fsim_last_command_adjustment */
@@ -674,7 +674,7 @@ typedef struct fsim_command_detail {
 FSIM_API void fsim_command_detail_init(fsim_command_detail* detail);
 FSIM_API int fsim_last_command_detail(const fsim_world* world, fsim_command_detail* out);
 
-/* ABI 1.16 (docs/flight-autonomy.md, 4.18; A-GRA's MA_InsufficientEnduranceType): what the last command's flight needs -
+/* ABI 1.16 (docs/architecture/modules/simulation/flight-autonomy.md, 4.18; A-GRA's MA_InsufficientEnduranceType): what the last command's flight needs -
  * a route that does not repeat, a timed pattern, a curve - against what the vehicle has above its reserve. Given when it
  * needs more: refused insufficient_endurance (a soft rejection), or accepted over it with override_rejection
  * (FSIM_COMMAND_OVERRIDDEN); `energy` 0 otherwise. */
@@ -689,7 +689,7 @@ typedef struct fsim_command_endurance {
 FSIM_API void fsim_command_endurance_init(fsim_command_endurance* endurance);
 FSIM_API int fsim_last_command_endurance(const fsim_world* world, fsim_command_endurance* out);
 
-/* ABI 1.17 (docs/flight-autonomy.md, 4.19; A-GRA's TerrainConstraint, a Point4D): where the last command's path first goes
+/* ABI 1.17 (docs/architecture/modules/simulation/flight-autonomy.md, 4.19; A-GRA's TerrainConstraint, a Point4D): where the last command's path first goes
  * below the terrain - a route's legs and turns and what it flies after its last point, a pattern's lap, a curve, an hsa's
  * line a minute ahead. Given when refused terrain_conflict; `hit` 0 otherwise. */
 typedef struct fsim_command_terrain {
@@ -745,7 +745,7 @@ typedef struct fsim_commanded_state {
     double roll_rad, pitch_rad;                       /* the attitude level's */
     double load_factor_g, roll_rate_rad_s, pitch_rate_rad_s, yaw_rate_rad_s; /* the acceleration level's */
     double throttle;                                  /* what the actuators were given (the first engine's) */
-    /* appended in ABI 1.12 (A-GRA's VehicleCommandState; docs/flight-autonomy.md, 4.12) */
+    /* appended in ABI 1.12 (A-GRA's VehicleCommandState; docs/architecture/modules/simulation/flight-autonomy.md, 4.12) */
     double north_acceleration_ms2, east_acceleration_ms2, down_acceleration_ms2; /* a wing's, over the Earth, at the attitude it
                                                       flies; NaN where no longitudinal acceleration is commanded, and for a rotorcraft */
     double altitude_m, altitude_reference;            /* as its mode commanded it, in its reference (fsim_altitude_reference): a live
@@ -756,7 +756,7 @@ FSIM_API void fsim_commanded_state_init(fsim_commanded_state* state);
 FSIM_API int fsim_vehicle_commanded(const fsim_world* world, uint32_t id, fsim_commanded_state* out);
 
 /* The Vehicle Interface's modes: fixed-size setpoints, as a level's are, that
- * take UPDATE (docs/vehicle-interface.md, 4).
+ * take UPDATE (docs/architecture/modules/simulation/vehicle-interface.md, 4).
  * - FSIM_MODE_HSA is fsim.guidance.hsa (A-GRA's HSA/CSA): fields heading_rad,
  *   course_rad (one of them), speed, speed_reference (fsim_speed_reference),
  *   altitude_m, altitude_reference (fsim_altitude_reference) and, from ABI
@@ -785,7 +785,7 @@ FSIM_API int fsim_vehicle_commanded(const fsim_world* world, uint32_t id, fsim_c
  *   speed_reference, duration_s and, from ABI 1.15, speed_optimization (as
  *   an hsa's; twelve fields leave it out). fsim_hold() leaves one out: a NEW
  *   takes its default (an orbit here, as the aircraft flies now), an UPDATE keeps it.
- *   From ABI 1.21 (docs/flight-autonomy.md, 4.23; A-GRA's orbit as its schema
+ *   From ABI 1.21 (docs/architecture/modules/simulation/flight-autonomy.md, 4.23; A-GRA's orbit as its schema
  *   gives it), after them: direction_reference (fsim_direction_reference of the
  *   course or heading), heading_rad (or the inbound heading: the course it
  *   makes good on it), leg_s (or the legs by time: the inbound leg's), bank_rad
@@ -816,7 +816,7 @@ FSIM_API int fsim_vehicle_commanded(const fsim_world* world, uint32_t id, fsim_c
  *   from; left out: the aircraft at the NEW), speed_min_ms, speed_max_ms (the
  *   ground speeds to fly it within), duration_s (or the time to fly all of
  *   it), end (fsim_end_behavior), append (1 in an UPDATE: its segments after
- *   the curve's end). From ABI 1.25 (docs/flight-autonomy.md, 4.27), after
+ *   the curve's end). From ABI 1.25 (docs/architecture/modules/simulation/flight-autonomy.md, 4.27), after
  *   them: altitude_reference (fsim_altitude_reference of altitude_m and its
  *   range), altitude_min_m, altitude_max_m (the reference's altitude range:
  *   left out, the aircraft's is held within it), point_rotation
@@ -833,7 +833,7 @@ FSIM_API int fsim_vehicle_commanded(const fsim_world* world, uint32_t id, fsim_c
  *   are taken, the rest left out. Its segments go beside them, through
  *   fsim_vehicle_submit_curve below; fsim_activity_update with a curve's
  *   fields changes how it is flown, not where.
- * - FSIM_MODE_MUST_FLY (ABI 1.39; docs/flight-autonomy.md, 4.42) is fsim.guidance.must_fly (A-GRA's must fly): fields
+ * - FSIM_MODE_MUST_FLY (ABI 1.39; docs/architecture/modules/simulation/flight-autonomy.md, 4.42) is fsim.guidance.must_fly (A-GRA's must fly): fields
  *   location (fsim_must_fly_location), latitude_rad, longitude_rad (a point's), altitude_m, altitude_reference (the
  *   altitude it flies over the location at; left out, a point's the aircraft's, a vehicle's as far above it as the
  *   aircraft is, at least 500 ft, an operational point's its own), target (a vehicle's id, or an operational point's:
@@ -842,7 +842,7 @@ FSIM_API int fsim_vehicle_commanded(const fsim_world* world, uint32_t id, fsim_c
  *   speed_reference. It is laid out as a route from where the aircraft is - the points it approaches through, then the
  *   location, flown over - and completes as the location is passed, flying on along its course there.
  *   fsim_activity_update merges the fields given, a location another than it was replacing the location's own.
- * - FSIM_MODE_MARSHALL (ABI 1.43; docs/flight-autonomy.md, 4.46) is fsim.guidance.marshall (A-GRA's altitude stacked
+ * - FSIM_MODE_MARSHALL (ABI 1.43; docs/architecture/modules/simulation/flight-autonomy.md, 4.46) is fsim.guidance.marshall (A-GRA's altitude stacked
  *   marshall): fields pattern (fsim_pattern_kind: an orbit, left out, a racetrack or a figure-eight - their second circle
  *   in the shape - or a rotorcraft's hover; never a hold), latitude_rad, longitude_rad (its centre, a hover's point),
  *   altitude_m (its slot: the world's choice, read back; given, the slot asked for), altitude_reference, radius_m,
@@ -850,7 +850,7 @@ FSIM_API int fsim_vehicle_commanded(const fsim_world* world, uint32_t id, fsim_c
  *   left out, none), separation_m (left out, 1,000 ft) - then a pattern's shape's, as FSIM_MODE_PATTERN's from its 13. The
  *   world gives it the lowest altitude of its stack clear of every other aircraft marshalling round the same point
  *   (within 100 m) by its separation, and it flies its pattern there; none clear, stack_full (index 3).
- * - FSIM_MODE_INTERCEPT (ABI 1.44; docs/flight-autonomy.md, 4.47) is fsim.guidance.intercept (A-GRA's route intercept):
+ * - FSIM_MODE_INTERCEPT (ABI 1.44; docs/architecture/modules/simulation/flight-autonomy.md, 4.47) is fsim.guidance.intercept (A-GRA's route intercept):
  *   fields plan (a plan the vehicle keeps, fsim_vehicle_plan_command's: its id, a whole number up to 2^53), path (the path it
  *   joins, its id; NaN any), method (fsim_intercept_method; NaN the plan's beginning), earliest, latest (the first and last
  *   segments it may join, by their end points' indices; NaN the route's first and last). It joins the plan's route where its
@@ -882,7 +882,7 @@ enum fsim_speed_optimization { FSIM_SPEED_LONG_RANGE_CRUISE = 0, FSIM_SPEED_MAX_
 enum fsim_direction_reference { FSIM_DIRECTION_TRUE_NORTH = 0, FSIM_DIRECTION_MAGNETIC_NORTH }; /* A-GRA's MA_HeadingReferenceEnum (ABI 1.20) */
 enum fsim_curve_z { FSIM_CURVE_Z_DOWN = 0, FSIM_CURVE_Z_ALTITUDE_OFFSET, FSIM_CURVE_Z_ABSOLUTE_ALTITUDE }; /* A-GRA's Z_ChoiceType (ABI 1.25) */
 enum fsim_turn_type { FSIM_TURN_FLY_BY = 0, FSIM_TURN_FLY_OVER = 1,
-                      /* ABI 1.27 (docs/flight-autonomy.md, 4.30): A-GRA's other turn points */
+                      /* ABI 1.27 (docs/architecture/modules/simulation/flight-autonomy.md, 4.30): A-GRA's other turn points */
                       FSIM_TURN_CAPTURE_OUTBOUND_COURSE = 2, FSIM_TURN_START_TURN = 3, FSIM_TURN_END_TURN = 4 };
 enum fsim_projection { FSIM_PROJECTION_GREAT_CIRCLE = 0, FSIM_PROJECTION_RHUMB };
 enum fsim_end_behavior { FSIM_END_CONTINUE = 0, FSIM_END_LOITER }; /* after the last point: on along its leg; orbit it (a wing), hover over it (a rotorcraft after a route; after a curve it circles it) */
@@ -906,7 +906,7 @@ typedef struct fsim_waypoint {
     double max_bank_rad;                   /* the bank its fly-by turn is planned with; left out: 80 % of the aircraft's */
     double climb_rate_ms;                  /* climb or descend at it, then level; left out: along the segment's gradient */
     uint64_t id;                           /* the caller's, reported back in the progress */
-    /* ABI 1.26 (docs/flight-autonomy.md, 4.29): A-GRA's end point as its schema gives it; read where the caller's
+    /* ABI 1.26 (docs/architecture/modules/simulation/flight-autonomy.md, 4.29): A-GRA's end point as its schema gives it; read where the caller's
        struct_size has them */
     double altitude_min_m, altitude_max_m; /* its altitude block, in its reference: an altitude left out held within it */
     double kind;                           /* fsim_end_point_kind: left out, a turn point as `turn` says; a waypoint (no turn) flown over */
@@ -965,7 +965,7 @@ FSIM_API int fsim_activity_update_route_as(fsim_world* world, fsim_activity_id a
 FSIM_API int fsim_activity_update_route_by(fsim_world* world, fsim_activity_id activity, int source, uint32_t controller, const double* fields,
                                            uint32_t count, const fsim_waypoint* waypoints, uint32_t waypoint_count, fsim_command_result* result);
 
-/* The loiter a route's loiter point flies (ABI 1.28; docs/flight-autonomy.md, 4.31; A-GRA's LoiterPoint): at waypoint
+/* The loiter a route's loiter point flies (ABI 1.28; docs/architecture/modules/simulation/flight-autonomy.md, 4.31; A-GRA's LoiterPoint): at waypoint
  * `point` (its kind FSIM_END_POINT_LOITER_POINT), the pattern in `fields` - FSIM_MODE_PATTERN's 35, in its order - and
  * `end_time_s`, when it ends (the world's time, as fsim_world_time reads it). Its place is its point's: the pattern's
  * latitude, longitude, altitude, altitude reference, frame and its offsets left out; its speed left out, the point's
@@ -993,7 +993,7 @@ FSIM_API int fsim_activity_update_route_loiters(fsim_world* world, fsim_activity
                                                 uint32_t count, const fsim_waypoint* waypoints, uint32_t waypoint_count,
                                                 const fsim_route_loiter* loiters, uint32_t loiter_count, fsim_command_result* result);
 
-/* A planned inertial state inside a route's segment (ABI 1.31; docs/flight-autonomy.md, 4.34; A-GRA's InertialState): on
+/* A planned inertial state inside a route's segment (ABI 1.31; docs/architecture/modules/simulation/flight-autonomy.md, 4.34; A-GRA's InertialState): on
  * the segment ending at waypoint `point`, `fields` in this order - its place (latitude, longitude, altitude, altitude
  * reference), when it is to be there (the world's time, as fsim_world_time reads it), a place in a frame instead
  * (fsim_frame_create's id, its offsets' rotation and form, x, y, z - z down: where the frame is at its time, a vehicle's
@@ -1032,7 +1032,7 @@ enum fsim_path_type {
     FSIM_PATH_ARCING, FSIM_PATH_BREAKING, FSIM_PATH_ON_DEPARTURE_RADIAL, FSIM_PATH_INITIAL_APPROACH, FSIM_PATH_INTERMEDIATE_APPROACH,
     FSIM_PATH_FINAL_APPROACH, FSIM_PATH_BOLTER_WAVEOFF
 };
-/* One of a route's paths (ABI 1.33; docs/flight-autonomy.md, 4.36; A-GRA's MA_RoutePathType): `count` of its waypoints
+/* One of a route's paths (ABI 1.33; docs/architecture/modules/simulation/flight-autonomy.md, 4.36; A-GRA's MA_RoutePathType): `count` of its waypoints
  * from `first`, flown in order unless a point's `next` says otherwise - its last the route's end unless its `next` goes on
  * - with its id and `type` (fsim_path_type; NaN, primary). 16 a route at most, tiling its waypoints in order; the route
  * begins at its first path's first point (its start option picks another). Paths that do not tile them: "invalid_waypoint"
@@ -1052,7 +1052,7 @@ enum fsim_comparison {
     FSIM_COMPARISON_GREATER = 0, FSIM_COMPARISON_GREATER_EQUAL, FSIM_COMPARISON_LESS, FSIM_COMPARISON_LESS_EQUAL, FSIM_COMPARISON_EQUAL,
     FSIM_COMPARISON_NOT_EQUAL
 };
-/* A route's conditional branch (ABI 1.34; docs/flight-autonomy.md, 4.37; A-GRA's ConditionalPathSegment): as the aircraft
+/* A route's conditional branch (ABI 1.34; docs/architecture/modules/simulation/flight-autonomy.md, 4.37; A-GRA's ConditionalPathSegment): as the aircraft
  * comes to waypoint `point` - where its turn there begins, at a point flown over, or as a loiter point's loiter ends - the
  * point flown after it is the branch's next where every condition given holds; the route planned again from there.
  * `fields` in this order - next (its index; -1: the route's end there), altitude min and max (m) and their reference
@@ -1071,7 +1071,7 @@ typedef struct fsim_route_branch {
     double fields[15];
 } fsim_route_branch;
 FSIM_API void fsim_route_branch_init(fsim_route_branch* branch);
-/* A-GRA's civil path terminators (CivilPathTerminatorType; ABI 1.35; docs/flight-autonomy.md, 4.38): the ARINC 424 leg type
+/* A-GRA's civil path terminators (CivilPathTerminatorType; ABI 1.35; docs/architecture/modules/simulation/flight-autonomy.md, 4.38): the ARINC 424 leg type
  * of the leg into a waypoint, in the schema's order, ARINC 424's code beside each. Flown: TF (the great circle from the point
  * before), IF and DF (straight to the point from where the aircraft is as the leg begins), CF (its course into the point:
  * fsim_route_terminator's course), RF (an arc round its centre from the point before: fsim_route_terminator's); CA, FA, VA
@@ -1105,7 +1105,7 @@ enum fsim_path_terminator {
     FSIM_PATH_TERMINATOR_HEADING_TO_MANUAL,                     /* VM */
     FSIM_PATH_TERMINATOR_HEADING_TO_RADIAL_TERMINATION          /* VR */
 };
-/* A civil path terminator's data (ABI 1.35; docs/flight-autonomy.md, 4.38; A-GRA's CF_CourseToFixType, RF_RadiusToFixType):
+/* A civil path terminator's data (ABI 1.35; docs/architecture/modules/simulation/flight-autonomy.md, 4.38; A-GRA's CF_CourseToFixType, RF_RadiusToFixType):
  * the leg into waypoint `point`, whose `terminator` names it. `fields` in this order - CF's course (from true north); RF's
  * centre latitude and longitude, radius (m), courses in and out (the arc's at its start and end), initial point's latitude
  * and longitude (the point before's), end point's latitude and longitude (its point's), arc distance (m), direct distance
@@ -1171,7 +1171,7 @@ FSIM_API int fsim_activity_update_curve_as(fsim_world* world, fsim_activity_id a
                                            const fsim_bezier_segment* segments, uint32_t segment_count, fsim_command_result* result);
 FSIM_API int fsim_activity_update_curve_by(fsim_world* world, fsim_activity_id activity, int source, uint32_t controller, const double* fields,
                                            uint32_t count, const fsim_bezier_segment* segments, uint32_t segment_count, fsim_command_result* result);
-/* ABI 1.24 (docs/flight-autonomy.md, 4.26): a curve's segment as A-GRA's schema gives it (MA_NURBS_PointType) - a
+/* ABI 1.24 (docs/architecture/modules/simulation/flight-autonomy.md, 4.26): a curve's segment as A-GRA's schema gives it (MA_NURBS_PointType) - a
  * clamped rational B-spline: `points` control points (4 to 10), metres north, east and down from the curve's
  * reference, each with its `weight` (above 0), and `knots` knots (4 to 14, at least points + 2: its degree is knots -
  * points - 1), from 0 and never decreasing, the first and the last each as many times as the degree and once more.
@@ -1200,7 +1200,7 @@ FSIM_API int fsim_activity_update_nurbs_as(fsim_world* world, fsim_activity_id a
 FSIM_API int fsim_activity_update_nurbs_by(fsim_world* world, fsim_activity_id activity, int source, uint32_t controller, const double* fields,
                                            uint32_t count, const fsim_nurbs_segment* segments, uint32_t segment_count, fsim_command_result* result);
 
-/* What a vehicle can do, as its guidance plans with it (docs/vehicle-interface.md,
+/* What a vehicle can do, as its guidance plans with it (docs/architecture/modules/simulation/vehicle-interface.md,
  * 7.1; A-GRA's performance profile): NaN where the aircraft's profile and loops
  * say nothing. Computed afresh when its loops change (revision counts it).
  * fsim_performance_init sets struct_size; the call fills up to it. */
@@ -1210,7 +1210,7 @@ typedef struct fsim_performance {
     int32_t hovers;          /* 1: a rotorcraft (holds a point, flies any direction over the ground) */
     double min_cas_ms, max_cas_ms, max_mach; /* calibrated: the envelope's (the least else 1.2 times the stall speed). The least
                                                 is at the weight it has now: it rises with its stores and fuel. A command's
-                                                airspeed is held to 1.1 times it (docs/vehicle-interface.md, 7.3) */
+                                                airspeed is held to 1.1 times it (docs/architecture/modules/simulation/vehicle-interface.md, 7.3) */
     double max_tas_ms;       /* the fastest it flies (level, at full power) */
     double cruise_tas_ms;    /* what a mode flies given no speed */
     double max_ground_speed_ms; /* a rotorcraft's fastest over the ground */
@@ -1219,7 +1219,7 @@ typedef struct fsim_performance {
     double max_tilt_rad, max_acceleration_ms2, max_deceleration_ms2; /* a rotorcraft's */
     double max_climb_ms, max_descent_ms;                             /* what guidance asks for */
     double altitude_gain_per_s, heading_gain, heading_reference_tas_ms, bank_rate_rad_s, velocity_bandwidth_rad_s; /* how fast it answers */
-    /* ABI 1.68, where struct_size reaches them: its load now (docs/vehicle-interface.md, 7.3) */
+    /* ABI 1.68, where struct_size reaches them: its load now (docs/architecture/modules/simulation/vehicle-interface.md, 7.3) */
     double least_cas_ms;     /* the least calibrated airspeed a command may ask, at the weight it has now: a lesser one is
                                 clamped to it or refused "performance_limit" (NaN: it has none) */
     double load_speed_ratio; /* what its least airspeeds are multiplied by for the weight it carries now (1 at least) */
@@ -1228,7 +1228,7 @@ typedef struct fsim_performance {
 FSIM_API void fsim_performance_init(fsim_performance* performance);
 FSIM_API int fsim_vehicle_performance(fsim_world* world, uint32_t id, fsim_performance* out);
 
-/* Authority: grants over the priorities (docs/vehicle-interface.md, 6). Open,
+/* Authority: grants over the priorities (docs/architecture/modules/simulation/vehicle-interface.md, 6). Open,
  * the default, is as ever; Granted: a policy's NEW (and the fsim_vehicle_command_*
  * calls) needs a grant for its capability - else "not_granted" - and what the
  * policy flies without one ends canceled(not_granted). The platform's own
@@ -1250,7 +1250,7 @@ FSIM_API int fsim_vehicle_revoke_control(fsim_world* world, uint32_t id, const c
 /* Whether the policy may request the capability (all may, by default); a grant for one no longer allowed is revoked. */
 FSIM_API int fsim_vehicle_set_allowed(fsim_world* world, uint32_t id, const char* capability, int allowed);
 FSIM_API int fsim_vehicle_control_status(const fsim_world* world, uint32_t id, const char* capability, int32_t* allowed, int32_t* granted);
-/* Named controllers (ABI 1.12; docs/flight-autonomy.md, 4.12; A-GRA's several MA services): the calls above are
+/* Named controllers (ABI 1.12; docs/architecture/modules/simulation/flight-autonomy.md, 4.12; A-GRA's several MA services): the calls above are
  * controller 0's, the default policy's. A grant is one controller's: a request while another holds it is refused
  * "authority_held", a release of another's "not_granted" (*reason) - and nothing changes - and under
  * FSIM_CONTROL_GRANTED only the holder commands the capability (fsim_command_options.controller). */
@@ -1286,7 +1286,7 @@ FSIM_API int fsim_vehicle_capability_flight_mode(fsim_world* world, uint32_t id,
 FSIM_API const char* fsim_flight_mode_name(int mode); /* "hsa_csa", "waypoint_following", "loiter", ... */
 
 /* ---------------------------------------------------------------------------
- * Support and availability (ABI 1.7; docs/flight-autonomy.md, 4): whether the
+ * Support and availability (ABI 1.7; docs/architecture/modules/simulation/flight-autonomy.md, 4): whether the
  * aircraft can do something at all - supported, partial, not implemented yet
  * (with the stage that builds it) or not supported (a physical exception, with
  * the rules and the aircraft's evidence) - apart from whether it can be
@@ -1360,7 +1360,7 @@ FSIM_API int fsim_vehicle_set_availability_ex(fsim_world* world, uint32_t id, co
                                               uint64_t associated, double next_available_s);
 
 /* ---------------------------------------------------------------------------
- * The command envelope (ABI 1.8; docs/flight-autonomy.md, 4.8): a command's
+ * The command envelope (ABI 1.8; docs/architecture/modules/simulation/flight-autonomy.md, 4.8): a command's
  * id and the requirements it comes from (fsim_command_options), kept with its
  * activity; a validation that flies nothing; every reason a command cannot be
  * flown as asked, and every value it is flown with other than asked; several
@@ -1424,7 +1424,7 @@ FSIM_API const char* fsim_time_criticality_name(int criticality); /* "none", "st
 FSIM_API int fsim_vehicle_set_capability_precedence(fsim_world* world, uint32_t id, const char* capability, uint32_t precedence);
 FSIM_API int fsim_vehicle_capability_precedence(const fsim_world* world, uint32_t id, const char* capability, uint32_t* precedence);
 
-/* Flight tasks (ABI 1.11; docs/flight-autonomy.md, 4.11): a command kept by id and flown on a task command. */
+/* Flight tasks (ABI 1.11; docs/architecture/modules/simulation/flight-autonomy.md, 4.11): a command kept by id and flown on a task command. */
 #define FSIM_SUGGESTED_TASK (1ull << 63) /* set in the ids of the platform's suggestions */
 enum fsim_task_state { FSIM_TASK_AWAITING_EXECUTION = 0, FSIM_TASK_EXECUTION_PENDING, FSIM_TASK_EXECUTING, FSIM_TASK_COMPLETED, FSIM_TASK_DROPPED,
                        FSIM_TASK_FAILED, FSIM_TASK_CANCELED };
@@ -1499,7 +1499,7 @@ FSIM_API int fsim_vehicle_task_status(fsim_world* world, uint32_t id, uint64_t t
 FSIM_API uint32_t fsim_vehicle_task_count(fsim_world* world, uint32_t id);
 FSIM_API int fsim_vehicle_task_at(fsim_world* world, uint32_t id, uint32_t index, fsim_task_status* out);
 
-/* Route plans (ABI 1.36; docs/flight-autonomy.md, 4.39): A-GRA's route plans, kept by id and version and taken through the
+/* Route plans (ABI 1.36; docs/architecture/modules/simulation/flight-autonomy.md, 4.39): A-GRA's route plans, kept by id and version and taken through the
  * plan activation states (VI 1.2.5) before they fly, with their planning metadata (WPT-23), which nothing flies by. */
 enum fsim_plan_command { FSIM_PLAN_PREPARE_FOR_UPLOAD = 0, FSIM_PLAN_UPLOAD, FSIM_PLAN_PREPARE_FOR_ACTIVATION, FSIM_PLAN_ACTIVATE,
                          FSIM_PLAN_DEACTIVATE };
@@ -1613,7 +1613,7 @@ FSIM_API const char* fsim_plan_state_name(int state);         /* "inactive", "re
 FSIM_API const char* fsim_plan_execution_name(int execution); /* "none", "pending", "executing", ... */
 FSIM_API const char* fsim_point_source_name(int source);      /* "auto_routed", "operator_defined" */
 
-/* FA's own plans and the airfields (ABI 1.37; docs/flight-autonomy.md, 4.40): the platform's, loaded before a mission and read
+/* FA's own plans and the airfields (ABI 1.37; docs/architecture/modules/simulation/flight-autonomy.md, 4.40): the platform's, loaded before a mission and read
  * only to MA. A place on a runway (A-GRA's Point3D_Type): above the WGS-84 ellipsoid unless its reference says otherwise; its
  * latitude NaN, none. */
 typedef struct fsim_runway_point {
@@ -1660,7 +1660,7 @@ FSIM_API int fsim_vehicle_get_airfield(fsim_world* world, uint32_t id, uint64_t 
  * runway the vehicle does not keep), wrong_plan_state (the plan it replaces flies), plan_store_full. */
 FSIM_API int fsim_vehicle_load_plan(fsim_world* world, uint32_t id, const fsim_route_plan* plan, int32_t* reason);
 
-/* A route plan's validation (ABI 1.38; docs/flight-autonomy.md, 4.41; A-GRA's RoutePlanValidationCommand): what it is
+/* A route plan's validation (ABI 1.38; docs/architecture/modules/simulation/flight-autonomy.md, 4.41; A-GRA's RoutePlanValidationCommand): what it is
  * validated in and against - each NaN, as the vehicle is now. */
 typedef struct fsim_plan_validation {
     uint32_t struct_size;
@@ -1689,7 +1689,7 @@ FSIM_API int fsim_vehicle_validate_plan(fsim_world* world, uint32_t id, const fs
 FSIM_API int fsim_vehicle_validate_stored_plan(fsim_world* world, uint32_t id, uint64_t plan_id, const fsim_plan_validation* validation,
                                                fsim_plan_validation_result* out);
 
-/* Reports (ABI 1.12; docs/flight-autonomy.md, 4.12): what an activity flies, and where to. */
+/* Reports (ABI 1.12; docs/architecture/modules/simulation/flight-autonomy.md, 4.12): what an activity flies, and where to. */
 /* What a live activity flies now, or waits to fly (A-GRA's last flight command), as the batch item that would command
  * it: its kind and code (a level, fsim_support, fsim_mode); its fields - a level's all of them (as
  * fsim_command_field_count_full counts them), a mode's, a route's or a curve's options, a support command's (the
@@ -1702,7 +1702,7 @@ FSIM_API int fsim_vehicle_validate_stored_plan(fsim_world* world, uint32_t id, u
  * caller. FSIM_INVALID_ARGUMENT for an activity not live. */
 FSIM_API int fsim_activity_get_setpoint(fsim_world* world, fsim_activity_id activity, fsim_batch_command* out);
 
-/* A route intercept's status (ABI 1.44; docs/flight-autonomy.md, 4.47; A-GRA's MA_RoutePlanInterceptStatusType). A segment is
+/* A route intercept's status (ABI 1.44; docs/architecture/modules/simulation/flight-autonomy.md, 4.47; A-GRA's MA_RoutePlanInterceptStatusType). A segment is
  * the leg into its end point: its path's id, its end point's index and id, when it is estimated to reach that point and how
  * far along the route it is (the previous: when it did, 0), a loiter's progress there, and its heading from the point
  * before with the aircraft's ground velocity along it and across it (+ right). Flying to the point laid in for its join, the
@@ -1752,7 +1752,7 @@ FSIM_API const char* fsim_end_point_kind_name(int kind); /* "waypoint", "turn_po
  * `out` (`out[0].struct_size` bytes apart), `*count` how many. None for one not live, an hsa's, a behaviour's. */
 FSIM_API int fsim_activity_end_points(const fsim_world* world, fsim_activity_id activity, fsim_end_point* out, uint32_t max, uint32_t* count);
 
-/* The navigation report (ABI 1.13; docs/flight-autonomy.md, 4.14; A-GRA's MA_NavigationReport): what the vehicle flies
+/* The navigation report (ABI 1.13; docs/architecture/modules/simulation/flight-autonomy.md, 4.14; A-GRA's MA_NavigationReport): what the vehicle flies
  * on, how much is left and for how long, its playtime to its recovery point and its contingency. Fuel in kg, a
  * battery's charge in J; its consumption now - the engines' fuel flow (kg/s) or the power the battery gives (W). */
 enum fsim_energy { FSIM_ENERGY_UNKNOWN = 0, FSIM_ENERGY_FUEL, FSIM_ENERGY_BATTERY };
@@ -1793,7 +1793,7 @@ FSIM_API void fsim_navigation_settings_init(fsim_navigation_settings* settings);
 FSIM_API int fsim_vehicle_set_navigation(fsim_world* world, uint32_t id, const fsim_navigation_settings* settings);
 FSIM_API int fsim_vehicle_get_navigation(const fsim_world* world, uint32_t id, fsim_navigation_settings* out);
 
-/* ABI 1.18 (docs/flight-autonomy.md, 4.20; A-GRA's QNH setting, VI 1.2.6.5): the QNH a vehicle's barometric altimeter
+/* ABI 1.18 (docs/architecture/modules/simulation/flight-autonomy.md, 4.20; A-GRA's QNH setting, VI 1.2.6.5): the QNH a vehicle's barometric altimeter
  * is set to, Pa - what its barometric altitudes are read and flown at; 1013.25 hPa until set. FSIM_OK applied;
  * FSIM_INVALID_ARGUMENT outside 850 to 1,100 hPa, or an unknown vehicle (nothing changes; fsim_last_error() says). */
 FSIM_API int fsim_vehicle_set_qnh(fsim_world* world, uint32_t id, double qnh_pa);
@@ -1809,14 +1809,14 @@ typedef struct fsim_state_data {
     double kollsman_hpa;              /* A-GRA's Kollsman: its QNH, hPa */
     double static_pressure_pa;        /* the air's where the vehicle is */
     double static_temperature_k;
-    /* ABI 1.19 (docs/flight-autonomy.md, 4.21): A-GRA's OrientationRate and OrientationAcceleration - how fast its Euler
+    /* ABI 1.19 (docs/architecture/modules/simulation/flight-autonomy.md, 4.21): A-GRA's OrientationRate and OrientationAcceleration - how fast its Euler
      * angles (yaw, pitch, roll over north, east and down) change, and how that changes; NaN pitched within 0.06 degrees
      * of straight up or down */
     double yaw_rate_rad_s, pitch_rate_rad_s, roll_rate_rad_s;
     double yaw_acceleration_rad_s2, pitch_acceleration_rad_s2, roll_acceleration_rad_s2;
     double wander_angle_rad;          /* A-GRA's WanderAngle: 0 (its navigation frame is north's) */
     double wind_north_ms, wind_east_ms, wind_down_ms; /* A-GRA's wind data: the air's velocity over the ground where it is */
-    /* ABI 1.20 (docs/flight-autonomy.md, 4.22): A-GRA's MagneticHeading - its heading from magnetic north - and the
+    /* ABI 1.20 (docs/architecture/modules/simulation/flight-autonomy.md, 4.22): A-GRA's MagneticHeading - its heading from magnetic north - and the
      * declination that turns it true: the World Magnetic Model 2025's where it is, at the world's date */
     double magnetic_heading_rad, declination_rad;
 } fsim_state_data;
@@ -1839,7 +1839,7 @@ FSIM_API int fsim_magnetic_field_at(double latitude_rad, double longitude_rad, d
 FSIM_API double fsim_decimal_year(double unix_seconds);
 FSIM_API double fsim_world_magnetic_year(const fsim_world* world);
 
-/* ABI 1.19 (docs/flight-autonomy.md, 4.21; A-GRA's ReferenceFrame and its relative points): frames by id - fixed, moving
+/* ABI 1.19 (docs/architecture/modules/simulation/flight-autonomy.md, 4.21; A-GRA's ReferenceFrame and its relative points): frames by id - fixed, moving
  * at a constant velocity from a time, or following a vehicle - and where a point in one is at a time. The Earth is a
  * sphere of the mean radius, as for all the platform's local geometry. */
 enum fsim_frame_origin { FSIM_FRAME_FIXED = 0, FSIM_FRAME_MOVING, FSIM_FRAME_VEHICLE };
@@ -1876,7 +1876,7 @@ FSIM_API void fsim_frame_offset_init(fsim_frame_offset* offset);
 FSIM_API int fsim_world_frame_point(const fsim_world* world, uint64_t id, const fsim_frame_offset* offset, double time_s,
                                     double* latitude_rad, double* longitude_rad, double* altitude_msl_m);
 
-/* Operational points (ABI 1.39; docs/flight-autonomy.md, 4.42; A-GRA's OpPoint): kept by the world by id, for a must fly to
+/* Operational points (ABI 1.39; docs/architecture/modules/simulation/flight-autonomy.md, 4.42; A-GRA's OpPoint): kept by the world by id, for a must fly to
  * name - a place on the Earth (latitude and longitude), or in a frame (frame and its offsets, as a route point's) - and the
  * window of bearings from it it is approached from. fsim_op_point_init leaves every field out (fsim_hold(); frame 0). */
 typedef struct fsim_op_point {
@@ -1901,7 +1901,7 @@ FSIM_API uint32_t fsim_world_op_point_count(const fsim_world* world);
 FSIM_API int fsim_world_get_op_point_at(const fsim_world* world, uint32_t index, fsim_op_point* out);
 FSIM_API int fsim_world_get_op_point(const fsim_world* world, uint64_t id, fsim_op_point* out);
 
-/* Operational zones (ABI 1.40; docs/flight-autonomy.md, 4.43; A-GRA's OpZone and its ZoneType): kept by the world by id for a
+/* Operational zones (ABI 1.40; docs/architecture/modules/simulation/flight-autonomy.md, 4.43; A-GRA's OpZone and its ZoneType): kept by the world by id for a
  * must fly to name, or given with one. Its shape: a polygon - 3 to 32 vertices, and up to 4 holes inside it of 3 to 32 each -
  * an ellipse (semi-axes, the major's bearing from true north within a quarter turn), a rectangle (width across and height
  * along its bearing) or a slant range area (its greatest and least range over the ground, its bearings from its point, the
@@ -1953,7 +1953,7 @@ FSIM_API int fsim_activity_update_must_fly(fsim_world* world, fsim_activity_id a
 FSIM_API int fsim_activity_update_must_fly_by(fsim_world* world, fsim_activity_id activity, int source, uint32_t controller, const double* fields,
                                               uint32_t count, const fsim_op_zone* zone, fsim_command_result* result);
 
-/* Operational lines (ABI 1.41; docs/flight-autonomy.md, 4.44; A-GRA's OpLine and its LineType): kept by the world by id for a
+/* Operational lines (ABI 1.41; docs/architecture/modules/simulation/flight-autonomy.md, 4.44; A-GRA's OpLine and its LineType): kept by the world by id for a
  * must fly to name, or given with one as a corridor, flown through from its first vertex to its last. Its 2 to 32 vertices -
  * on the Earth, or in a frame (x and y along the frame's axes, turned with its yaw or track as frame_rotation says) - each
  * with the altitude to fly it at, the band there and the widths of the segment from it, in place of the line's; its
@@ -2004,7 +2004,7 @@ FSIM_API int fsim_activity_update_must_fly_line(fsim_world* world, fsim_activity
 FSIM_API int fsim_activity_update_must_fly_line_by(fsim_world* world, fsim_activity_id activity, int source, uint32_t controller,
                                                    const double* fields, uint32_t count, const fsim_op_line* line, fsim_command_result* result);
 
-/* Operational volumes (ABI 1.42; docs/flight-autonomy.md, 4.45; A-GRA's OpVolume and its OpVolumeType): kept by the world by id
+/* Operational volumes (ABI 1.42; docs/architecture/modules/simulation/flight-autonomy.md, 4.45; A-GRA's OpVolume and its OpVolumeType): kept by the world by id
  * for a must fly to name, or given with one, entered. Its shape about its point - on the Earth (with its altitude), or in a
  * frame (x and y along the frame's turned axes; its altitude left out, the frame's) - turned by yaw, pitch and roll from
  * north-east-down (an ellipsoid's, a cylinder's, a cone's): a sphere or a dome (radius; a dome the half above its point), an
@@ -2050,7 +2050,7 @@ FSIM_API int fsim_activity_update_must_fly_volume(fsim_world* world, fsim_activi
 FSIM_API int fsim_activity_update_must_fly_volume_by(fsim_world* world, fsim_activity_id activity, int source, uint32_t controller,
                                                      const double* fields, uint32_t count, const fsim_op_volume* volume, fsim_command_result* result);
 
-/* A flight mode's performance profile (ABI 1.14; docs/flight-autonomy.md, 4.15; A-GRA's
+/* A flight mode's performance profile (ABI 1.14; docs/architecture/modules/simulation/flight-autonomy.md, 4.15; A-GRA's
  * MA_FlightControlModesPerformanceProfileType, VI 1.2.6.7): the guard rails a mission autonomy shapes its commands
  * within, worked out at the vehicle's condition now (its altitude, weight and airspeed; its flaps and gear) from its
  * performance tables, its envelope and its loops. Airspeeds are true, altitudes above sea level; NaN where a value

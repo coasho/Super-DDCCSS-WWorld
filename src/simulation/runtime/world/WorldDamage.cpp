@@ -1,4 +1,4 @@
-// MS-7g's damage part in the world (docs/mission-systems.md, G3 - G7): a warhead going off and what it breaks on the
+// MS-7g's damage part in the world (docs/architecture/modules/simulation/adr-30-mission-systems.md, G3 - G7): a warhead going off and what it breaks on the
 // aircraft near it, then, step by step, what that does as they fly on - their holed tanks leaking (and burning),
 // what the damage takes off the aerodynamic force (World::preStep), each section's root against its strength left,
 // a failed one leaving with its mass. The physics is ms/damage's; the chances are each vehicle's own damage stream.

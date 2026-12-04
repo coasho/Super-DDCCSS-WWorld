@@ -1,6 +1,6 @@
 #pragma once
 
-// A flight mode's performance profile (docs/flight-autonomy.md, 4.15; ADR-29
+// A flight mode's performance profile (docs/architecture/modules/simulation/flight-autonomy.md, 4.15; ADR-29
 // FA-3c; A-GRA's MA_FlightControlModesPerformanceProfileType, VI 1.2.6.7):
 // the guard rails a mission autonomy shapes its commands within - the
 // airspeeds, altitudes, accelerations, climbs, descents, attitudes, rates and

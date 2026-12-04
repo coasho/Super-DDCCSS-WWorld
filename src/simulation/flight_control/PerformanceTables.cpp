@@ -1,4 +1,4 @@
-// The performance tables (docs/flight-autonomy.md, SUB-02; ADR-29 FA-3a):
+// The performance tables (docs/architecture/modules/simulation/flight-autonomy.md, SUB-02; ADR-29 FA-3a):
 // read from an aircraft's profile, and looked up at a condition - linear in
 // altitude and weight, and along each condition's level speeds at the same
 // fraction of them (at a speed, each altitude row at the same equivalent

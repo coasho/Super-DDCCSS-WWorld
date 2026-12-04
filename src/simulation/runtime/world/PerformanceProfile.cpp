@@ -1,4 +1,4 @@
-// A flight mode's performance profile (docs/flight-autonomy.md, 4.15; A-GRA's
+// A flight mode's performance profile (docs/architecture/modules/simulation/flight-autonomy.md, 4.15; A-GRA's
 // MA_FlightControlModesPerformanceProfileType): the guard rails a mission
 // autonomy shapes its commands within, worked out at the vehicle's condition
 // now from its performance tables, its envelope and its loops' Performance.
@@ -83,7 +83,7 @@ control::Reason World::performanceProfile(std::uint32_t id, control::FlightMode 
         lim.casMinMs = f.casMinMs; // (the clean aircraft's least speed is not the flaps')
         lim.casMaxMs = pick(f.casMaxMs, lim.casMaxMs), lim.machMax = pick(f.machMax, lim.machMax);
     }
-    lim.casMinMs *= perf.loadSpeedRatio; // (its least airspeed at the weight now: docs/vehicle-interface.md, 7.3)
+    lim.casMinMs *= perf.loadSpeedRatio; // (its least airspeed at the weight now: docs/architecture/modules/simulation/vehicle-interface.md, 7.3)
     const double w = out.weightKg, hNow = s.altitudeMslM, vNow = s.airspeedTrueMs;
     const bool tables = !t.empty() && out.clean; // (flown clean: with flaps or gear out, not what it flies)
 

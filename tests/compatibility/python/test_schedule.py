@@ -1,4 +1,4 @@
-"""Ranks, queues and time windows through Python (docs/flight-autonomy.md, 4.9): a command outranked by what flies
+"""Ranks, queues and time windows through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.9): a command outranked by what flies
 waits and starts when it may; a start window delays a start; a capability's precedence is the platform's."""
 import math
 import unittest

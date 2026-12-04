@@ -1,7 +1,7 @@
 #pragma once
 
 // The ICAO standard atmosphere, for what a command's speed means at the
-// altitude it names (docs/vehicle-interface.md, 4.3): a calibrated airspeed
+// altitude it names (docs/architecture/modules/simulation/vehicle-interface.md, 4.3): a calibrated airspeed
 // or a Mach number turned into a true airspeed there, before the aircraft is
 // at it. Below 20 km; the equivalent airspeed stands in for the calibrated.
 

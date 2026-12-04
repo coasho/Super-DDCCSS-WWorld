@@ -217,7 +217,7 @@ namespace {
 
 double known(double v, double fallback) noexcept { return std::isnan(v) ? fallback : v; }
 
-// a wing's turn rate at most (docs/flight-autonomy.md, 4.54): its planned bank, half as steep again - what the wind's track
+// a wing's turn rate at most (docs/architecture/modules/simulation/flight-autonomy.md, 4.54): its planned bank, half as steep again - what the wind's track
 // and a crosswind's correction ask beyond it (the recovery's approach, planned at 25 deg and held to 25, wound up its course
 // trim: the RC-135W came onto its final 268 m off), 15 deg at least (a point planned level still turns onto its leg),
 // within its most - and no steeper than leaves its lift a margin over its stall at the airspeed it flies (its least
@@ -480,7 +480,7 @@ std::uint32_t pieceFrom(Pattern& p, std::uint32_t i, double m) noexcept {
     return i + 1;
 }
 
-/// A racetrack or a figure-eight by two circles (docs/flight-autonomy.md, 4.23): round the first, the leg out to the
+/// A racetrack or a figure-eight by two circles (docs/architecture/modules/simulation/flight-autonomy.md, 4.23): round the first, the leg out to the
 /// second, round it, the leg back. A racetrack's circles are flown the same way and its legs touch them on the
 /// outside; a figure-eight's second the other way, its legs crossing between them. Circles that overlap (only
 /// without the host's checks) fly as if they touched.
@@ -543,7 +543,7 @@ double groundSpeedAlong(double courseRad, double v, bool overGround, double wind
 
 bool magneticOf(const PatternShape& shape) noexcept { return shape.directionReference == static_cast<double>(DirectionReference::MagneticNorth); }
 
-/// A racetrack's or a hold's way in (docs/flight-autonomy.md, 4.24), from (north, east) where the aircraft is, on
+/// A racetrack's or a hold's way in (docs/architecture/modules/simulation/flight-autonomy.md, 4.24), from (north, east) where the aircraft is, on
 /// `track` (kHold: toward where it goes first): its pieces into p.entry, and the piece of the lap it joins (p.first).
 /// The lap as planPattern lays it: [0] the inbound leg to the fix, [1] the turn there, [2] the outbound leg, [3] the
 /// turn back. Turns are of the pattern's radius, and tangent where the way in turns: a leg from the fix begins with a

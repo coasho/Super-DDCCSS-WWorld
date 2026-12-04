@@ -1,4 +1,4 @@
-// The applicability section (docs/flight-autonomy.md, 5.2): an aircraft's
+// The applicability section (docs/architecture/modules/simulation/flight-autonomy.md, 5.2): an aircraft's
 // physical characteristics as its design declares them, each with its public
 // source, read from the aircraft file; every design's declarations checked
 // against its model.
@@ -187,7 +187,7 @@ TEST_CASE("a trainer's own declarations need their sources too; a stock aircraft
 }
 
 TEST_CASE("every design declares its characteristics with their sources, and its model agrees", "[applicability][world]") {
-    // Not declared yet (docs/flight-autonomy.md, 5.2 and 5.3): what they govern
+    // Not declared yet (docs/architecture/modules/simulation/flight-autonomy.md, 5.2 and 5.3): what they govern
     // stays applicable until a public source decides them.
     const std::map<std::string, std::set<Characteristic>> open = {
         {"gripen", {Characteristic::Flaps}},     {"rafale", {Characteristic::Flaps}},     {"typhoon", {Characteristic::Flaps}},

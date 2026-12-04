@@ -1,4 +1,4 @@
-"""The command envelope through Python (docs/flight-autonomy.md, 4.8): a command's id and requirements kept with
+"""The command envelope through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.8): a command's id and requirements kept with
 its activity, a validation that flies nothing, every finding named, several NEWs at once."""
 import math
 import unittest

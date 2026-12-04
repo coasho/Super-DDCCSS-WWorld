@@ -1,4 +1,4 @@
-"""The magnetic model and reference through Python (docs/flight-autonomy.md, 4.22; A-GRA's MA_HeadingReferenceEnum and
+"""The magnetic model and reference through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.22; A-GRA's MA_HeadingReferenceEnum and
 MagneticHeading): the World Magnetic Model 2025 against its technical report's test values, a world's date, and an hsa
 flown from magnetic north."""
 import math

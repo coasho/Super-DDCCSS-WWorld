@@ -1,4 +1,4 @@
-// The barometric altimeter (docs/flight-autonomy.md, 4.20; A-GRA's QNH setting, VI 1.2.6.5, and MA_AirDataType,
+// The barometric altimeter (docs/architecture/modules/simulation/flight-autonomy.md, 4.20; A-GRA's QNH setting, VI 1.2.6.5, and MA_AirDataType,
 // VI 1.2.6.8): the air as the flight model has it, the altimeter against the standard atmosphere's published values
 // at a standard and a non-standard QNH, and a barometric altitude flown on its isobar in air that is not standard.
 #include "mode_flights.h"

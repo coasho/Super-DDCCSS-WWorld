@@ -1,6 +1,6 @@
 #pragma once
 
-// The Earth's magnetic field (docs/flight-autonomy.md, 4.22): the World Magnetic Model 2025 of NOAA's National Centers
+// The Earth's magnetic field (docs/architecture/modules/simulation/flight-autonomy.md, 4.22): the World Magnetic Model 2025 of NOAA's National Centers
 // for Environmental Information and the British Geological Survey - its published coefficients and equations - for a
 // declination at a place and date, what a magnetic heading or course is measured from. Places are geodetic, heights
 // above the WGS-84 ellipsoid (the platform's sea level), dates decimal years.

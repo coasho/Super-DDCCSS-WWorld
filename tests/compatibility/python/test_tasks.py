@@ -1,4 +1,4 @@
-"""Flight tasks and suggestions through Python (docs/flight-autonomy.md, 4.11): a command kept by id and flown on a
+"""Flight tasks and suggestions through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.11): a command kept by id and flown on a
 task command, as often as its repetition says; a command refused that Clamp would fly suggested as a task."""
 import unittest
 

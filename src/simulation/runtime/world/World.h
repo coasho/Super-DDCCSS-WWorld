@@ -180,21 +180,21 @@ public:
     control::CommandResult submitChecked(std::uint32_t id, const control::Command& command, const control::CommandOptions& options);
     /// NEW for a support effector the vehicle has (gear, flaps, brakes, speedbrake, pitch trim) or its engines' throttles.
     control::CommandResult submit(std::uint32_t id, const control::SupportCommand& command, const control::CommandOptions& options = {});
-    /// NEW of a route (fsim.guidance.route) with its waypoints (docs/vehicle-interface.md, 4.5), its loiter points'
-    /// loiters (docs/flight-autonomy.md, 4.31), its planned states (4.34), its paths (4.36), its branches (4.37) and its
+    /// NEW of a route (fsim.guidance.route) with its waypoints (docs/architecture/modules/simulation/vehicle-interface.md, 4.5), its loiter points'
+    /// loiters (docs/architecture/modules/simulation/flight-autonomy.md, 4.31), its planned states (4.34), its paths (4.36), its branches (4.37) and its
     /// civil path terminators' data (4.38).
     control::CommandResult submit(std::uint32_t id, const control::RouteCommand& route, Span<const control::Waypoint> waypoints,
                                   const control::CommandOptions& options = {}, Span<const control::RouteLoiter> loiters = {},
                                   Span<const control::RouteState> states = {}, Span<const control::RoutePath> paths = {},
                                   Span<const control::RouteBranch> branches = {}, Span<const control::RouteTerminator> terminators = {});
-    /// NEW of a curve (fsim.guidance.curve) with its segments (docs/vehicle-interface.md, 4.7): Bezier segments, or as
-    /// A-GRA's schema gives them (docs/flight-autonomy.md, 4.26); its reference in a frame beside it, `shape` (4.27).
+    /// NEW of a curve (fsim.guidance.curve) with its segments (docs/architecture/modules/simulation/vehicle-interface.md, 4.7): Bezier segments, or as
+    /// A-GRA's schema gives them (docs/architecture/modules/simulation/flight-autonomy.md, 4.26); its reference in a frame beside it, `shape` (4.27).
     control::CommandResult submit(std::uint32_t id, const control::CurveCommand& curve, Span<const control::BezierSegment> segments,
                                   const control::CommandOptions& options = {}, const control::CurveShape* shape = nullptr);
     control::CommandResult submit(std::uint32_t id, const control::CurveCommand& curve, Span<const control::NurbsSegment> segments,
                                   const control::CommandOptions& options = {}, const control::CurveShape* shape = nullptr);
-    /// NEW of a pattern (fsim.guidance.pattern) with its shape (docs/flight-autonomy.md, 4.23).
-    /// NEW of a must fly with its zone given (docs/flight-autonomy.md, 4.43): the zone checked and laid out as it is given.
+    /// NEW of a pattern (fsim.guidance.pattern) with its shape (docs/architecture/modules/simulation/flight-autonomy.md, 4.23).
+    /// NEW of a must fly with its zone given (docs/architecture/modules/simulation/flight-autonomy.md, 4.43): the zone checked and laid out as it is given.
     control::CommandResult submit(std::uint32_t id, const control::MustFlyCommand& mustFly, const control::OpZone& zone,
                                   const control::CommandOptions& options = {});
     /// NEW of a must fly with its corridor given (4.44): the line checked and laid out as it is given.
@@ -205,21 +205,21 @@ public:
                                   const control::CommandOptions& options = {});
     control::CommandResult submit(std::uint32_t id, const control::PatternCommand& pattern, const control::PatternShape& shape,
                                   const control::CommandOptions& options = {});
-    /// NEW of a marshall with its pattern's shape (docs/flight-autonomy.md, 4.46; Marshalls.cpp): its slot chosen first - the
+    /// NEW of a marshall with its pattern's shape (docs/architecture/modules/simulation/flight-autonomy.md, 4.46; Marshalls.cpp): its slot chosen first - the
     /// altitude asked for, else the lowest of its stack clear of every other aircraft's marshall round the same point - then
     /// submitted as any NEW is; StackFull (index 3) where none is. Flown as its pattern, its stack beside it.
     control::CommandResult submit(std::uint32_t id, const control::MarshallCommand& marshall, const control::PatternShape& shape,
                                   const control::CommandOptions& options = {});
-    /// NEW of a route intercept (docs/flight-autonomy.md, 4.47; Intercepts.cpp): the vehicle's kept plan joined where its method
+    /// NEW of a route intercept (docs/architecture/modules/simulation/flight-autonomy.md, 4.47; Intercepts.cpp): the vehicle's kept plan joined where its method
     /// chooses from where the aircraft is, and flown from there - the plan activated by it.
     control::CommandResult submit(std::uint32_t id, const control::InterceptCommand& intercept, const control::CommandOptions& options = {});
-    /// Several NEWs at once (docs/flight-autonomy.md, 4.8), made in order at
+    /// Several NEWs at once (docs/architecture/modules/simulation/flight-autonomy.md, 4.8), made in order at
     /// this simulation time, each answered on its own; `details`, if given,
     /// gets each answer's details (commandDetails()) in the same order.
     std::vector<control::CommandResult> submitBatch(std::uint32_t id, Span<const control::BatchCommand> batch,
                                                     std::vector<control::CommandDetails>* details = nullptr);
     /// Everything the checks found for the vehicle's last NEW, validation or
-    /// UPDATE (docs/flight-autonomy.md, 4.8): every finding and every value
+    /// UPDATE (docs/architecture/modules/simulation/flight-autonomy.md, 4.8): every finding and every value
     /// flown other than asked. Null for an unknown vehicle.
     const control::CommandDetails* commandDetails(std::uint32_t id) const noexcept;
     /// UPDATE: a new setpoint for a live activity (the fast path).
@@ -251,8 +251,8 @@ public:
     /// CANCEL: the activity ends; its axes fly the vehicle default.
     control::CommandResult cancel(control::ActivityId activity);
     /// UPDATE and CANCEL declaring the caller's source, as a NEW's options do,
-    /// and a policy's controller (docs/vehicle-interface.md, 6.1;
-    /// docs/flight-autonomy.md, 4.12): under ControlMode::Granted a source
+    /// and a policy's controller (docs/architecture/modules/simulation/vehicle-interface.md, 6.1;
+    /// docs/architecture/modules/simulation/flight-autonomy.md, 4.12): under ControlMode::Granted a source
     /// below the activity's may not address it (AuthorityHeld, naming it), nor
     /// a controller another's. The calls above are the default policy's.
     control::CommandResult update(control::Caller caller, control::ActivityId activity, const control::Command& setpoint);
@@ -278,18 +278,18 @@ public:
     control::CommandResult update(control::Caller caller, control::ActivityId activity, const control::MarshallCommand& marshall);
     control::CommandResult update(control::Caller caller, control::ActivityId activity, const control::InterceptCommand& intercept);
     control::CommandResult cancel(control::Caller caller, control::ActivityId activity);
-    /// An activity command (docs/flight-autonomy.md, 4.10) - disable, enable,
+    /// An activity command (docs/architecture/modules/simulation/flight-autonomy.md, 4.10) - disable, enable,
     /// reset, delete, change its rank, unassign it - declaring the caller's
     /// source as UPDATE does; `rank` for ChangeRank.
     control::CommandResult activityCommand(control::Caller caller, control::ActivityId activity, control::ActivityCommand command,
                                            control::Rank rank = {});
-    /// The operator's input to a route's conditional branch (docs/flight-autonomy.md, 4.37): branch `branch` commanded, or
+    /// The operator's input to a route's conditional branch (docs/architecture/modules/simulation/flight-autonomy.md, 4.37): branch `branch` commanded, or
     /// no longer - declaring the caller's source as UPDATE does.
     control::CommandResult commandBranch(control::Caller caller, control::ActivityId activity, std::uint32_t branch, bool commanded = true);
     control::CommandResult commandBranch(control::ActivityId activity, std::uint32_t branch, bool commanded = true) {
         return commandBranch(control::Source::Policy, activity, branch, commanded);
     }
-    // --- Flight tasks (docs/flight-autonomy.md, 4.11): kept by id, flown on a task command ---
+    // --- Flight tasks (docs/architecture/modules/simulation/flight-autonomy.md, 4.11): kept by id, flown on a task command ---
     control::Reason storeTask(std::uint32_t id, control::TaskId task, const control::Command& command, Span<const control::Waypoint> waypoints = {},
                               Span<const control::BezierSegment> segments = {}, control::TaskRepetition repetition = {},
                               const control::PatternShape* shape = nullptr);
@@ -302,7 +302,7 @@ public:
     /// A task's status; empty for one not kept (or an unknown vehicle).
     std::optional<control::TaskStatus> taskStatus(std::uint32_t id, control::TaskId task);
     std::vector<control::TaskStatus> tasks(std::uint32_t id);
-    // --- Route plans (docs/flight-autonomy.md, 4.39): kept by id, taken through the plan activation states ---
+    // --- Route plans (docs/architecture/modules/simulation/flight-autonomy.md, 4.39): kept by id, taken through the plan activation states ---
     /// A plan published (A-GRA's MA_RoutePlanMT): taken where FA listens for its id (None: A-GRA's notification
     /// CONFIRMED); WrongPlanState where it does not; InvalidParameter for id 0 or malformed metadata.
     control::Reason publishPlan(std::uint32_t id, const control::RoutePlan& plan);
@@ -320,7 +320,7 @@ public:
     std::vector<control::PlanStatus> plans(std::uint32_t id) const;
     /// A plan's content as uploaded last, its metadata with it; empty for one not kept, or not yet uploaded.
     std::optional<control::RoutePlan> plan(std::uint32_t id, control::PlanId plan) const;
-    // FA's own plans and the airfields (docs/flight-autonomy.md, 4.40): the platform's, read only to MA
+    // FA's own plans and the airfields (docs/architecture/modules/simulation/flight-autonomy.md, 4.40): the platform's, read only to MA
     /// FA's own plan: kept Uploaded, in place of any plan by its id not flying. InvalidParameter, UnknownAirfield (a takeoff's
     /// or a landing's path naming an airfield or runway the vehicle does not keep), WrongPlanState, PlanStoreFull.
     control::Reason loadPlan(std::uint32_t id, const control::RoutePlan& plan);
@@ -329,18 +329,18 @@ public:
     /// Every airfield kept, as loaded (A-GRA's query for the airfields).
     std::vector<control::Airfield> airfields(std::uint32_t id) const;
     std::optional<control::Airfield> airfield(std::uint32_t id, control::AirfieldId airfield) const;
-    /// A route plan validated without flying it (docs/flight-autonomy.md, 4.41): its route checked as its NEW would be, in
+    /// A route plan validated without flying it (docs/architecture/modules/simulation/flight-autonomy.md, 4.41): its route checked as its NEW would be, in
     /// the weather given, from its origin, its verdict over its parts (a patch's). Kept or not; nothing is kept or flown.
     /// commandDetails(id) has its findings and adjustments.
     control::PlanValidationResult validatePlan(std::uint32_t id, const control::RoutePlan& plan, const control::PlanValidation& v = {});
     /// A kept plan's, as uploaded last: UnknownPlan; WrongPlanState before its first upload.
     control::PlanValidationResult validatePlan(std::uint32_t id, control::PlanId plan, const control::PlanValidation& v = {});
-    // --- Reports (docs/flight-autonomy.md, 4.12): what an activity flies, and where to ---
+    // --- Reports (docs/architecture/modules/simulation/flight-autonomy.md, 4.12): what an activity flies, and where to ---
     /// What a live activity flies now, or waits to fly: its setpoint as
     /// updated, a route's waypoints, a curve's segments (appended ones too: its
     /// flyout curve). False for an activity not live.
     bool activitySetpoint(control::ActivityId activity, control::Setpoint& out) const;
-    /// A live route's next point with a required time of arrival, as it estimates it now (docs/flight-autonomy.md, 4.33):
+    /// A live route's next point with a required time of arrival, as it estimates it now (docs/architecture/modules/simulation/flight-autonomy.md, 4.33):
     /// when it will arrive, and that against its window; false where it has none.
     bool activityArrival(control::ActivityId activity, control::ArrivalEstimate& out) const;
     /// A route intercept's status (4.47; A-GRA's MA_RoutePlanInterceptStatusType): false for any other activity.
@@ -352,7 +352,7 @@ public:
     /// cascade's levels, the acceleration they command in north, east and
     /// down, the altitude as its mode commanded it. NaN fields for an unknown vehicle.
     control::VehicleCommandState commandState(std::uint32_t id) const;
-    // --- The navigation report (docs/flight-autonomy.md, 4.14; A-GRA's MA_NavigationReport) ---
+    // --- The navigation report (docs/architecture/modules/simulation/flight-autonomy.md, 4.14; A-GRA's MA_NavigationReport) ---
     /// What the vehicle flies on, how much is left and for how long, its
     /// playtime to its recovery point and its contingency (Navigation.cpp).
     /// Energy::Unknown for an unknown vehicle, or one its flight model says
@@ -362,13 +362,13 @@ public:
     /// Earth or a reserve outside [0, 1).
     control::Reason setNavigation(std::uint32_t id, const control::NavigationSettings& settings);
     control::NavigationSettings navigation(std::uint32_t id) const noexcept;
-    // --- The terrain (docs/flight-autonomy.md, 4.19; VI 1.2.6.9, A-GRA's elevation request) ---
+    // --- The terrain (docs/architecture/modules/simulation/flight-autonomy.md, 4.19; VI 1.2.6.9, A-GRA's elevation request) ---
     /// The ground's height above the WGS-84 ellipsoid at a place, as the
     /// physics has it; empty where it has no data (a terrain tile it cannot load).
     std::optional<double> terrainHeightM(double latitudeRad, double longitudeRad) const {
         return ground_->knownHeightAboveEllipsoidM(latitudeRad, longitudeRad);
     }
-    // --- The barometric altimeter (docs/flight-autonomy.md, 4.20; VI 1.2.6.5 and 1.2.6.8) ---
+    // --- The barometric altimeter (docs/architecture/modules/simulation/flight-autonomy.md, 4.20; VI 1.2.6.5 and 1.2.6.8) ---
     /// The QNH a vehicle's altimeter is set to (A-GRA's QNH setting), Pa - what
     /// its barometric altitudes are read and flown at: applied (Reason::None),
     /// or OutOfRange outside 850 to 1,100 hPa (nothing changes); UnknownVehicle.
@@ -385,7 +385,7 @@ public:
     // and names it, the range alone writes it - or a vehicle's, its MA's own, which no other vehicle sees. A vehicle
     // (`viewer`) sees its own, then the common: its own shadows a common one of the same id. The range (viewer 0) sees
     // the common. Each vehicle's commands name what it sees (its host's SessionView is its own).
-    // --- Reference frames (docs/flight-autonomy.md, 4.21; A-GRA's ReferenceFrame) ---
+    // --- Reference frames (docs/architecture/modules/simulation/flight-autonomy.md, 4.21; A-GRA's ReferenceFrame) ---
     /// A frame by id (A-GRA's ReferenceFrameID), the owner's: fixed, moving at a constant velocity from a time, or
     /// following a vehicle or a designation (AB-2b). 0: refused - a value not finite, a latitude off the Earth, an origin
     /// not one, an unknown vehicle; for a vehicle's own, one following another vehicle than itself or its designations.
@@ -402,7 +402,7 @@ public:
                                                 double timeS = std::numeric_limits<double>::quiet_NaN(), std::uint32_t viewer = 0) const;
     /// The frames a viewer sees, by id.
     std::vector<control::FrameId> frames(std::uint32_t viewer = 0) const;
-    // --- Operational geometry (docs/flight-autonomy.md, 4.42; A-GRA's OpPoint) ---
+    // --- Operational geometry (docs/architecture/modules/simulation/flight-autonomy.md, 4.42; A-GRA's OpPoint) ---
     /// An operational point, kept by its id in place of any by it, its revision one more (Geometry.cpp). InvalidParameter:
     /// id 0; neither a place nor a frame, or both; a latitude off the Earth, a value not finite, a code not one; a frame
     /// the world does not have, or offsets without one; an altitude reference without its altitude; a window of bearings
@@ -431,7 +431,7 @@ public:
     bool removeOpVolume(control::OpVolumeId id, std::uint32_t owner = 0);
     std::vector<control::OpVolumeId> opVolumes(std::uint32_t viewer = 0) const;
     std::optional<control::OpVolume> opVolume(control::OpVolumeId id, std::uint32_t viewer = 0) const;
-    // --- The performance profile (docs/flight-autonomy.md, 4.15; A-GRA's MA_FlightControlModesPerformanceProfileType) ---
+    // --- The performance profile (docs/architecture/modules/simulation/flight-autonomy.md, 4.15; A-GRA's MA_FlightControlModesPerformanceProfileType) ---
     /// A flight mode's performance profile at the vehicle's condition now - HSA/CSA, waypoint or curve following -
     /// into `out`, its vectors reused (PerformanceProfile.cpp). InvalidParameter for another mode (A-GRA profiles
     /// those three), the support table's refusal for one the vehicle does not offer, UnknownVehicle.
@@ -453,12 +453,12 @@ public:
     std::vector<control::ActivityRecord> activities(std::uint32_t id) const;
     /// What a vehicle offers (empty for an unknown vehicle).
     const std::vector<control::CapabilityDescriptor>& capabilities(std::uint32_t id);
-    /// A capability's availability as a policy is answered (docs/flight-autonomy.md,
+    /// A capability's availability as a policy is answered (docs/architecture/modules/simulation/flight-autonomy.md,
     /// 4.1): for one the vehicle does not offer, Unavailable with NotSupported,
     /// NotImplemented or UnknownCapability.
     control::CapabilityStatus capabilityStatus(std::uint32_t id, std::string_view capability) const;
     /// Whether the vehicle's aircraft can do a public feature at all
-    /// (docs/flight-autonomy.md, 4.2), by its identifier or a behaviour's id;
+    /// (docs/architecture/modules/simulation/flight-autonomy.md, 4.2), by its identifier or a behaviour's id;
     /// null for an unknown vehicle or feature.
     const control::SupportInfo* support(std::uint32_t id, std::string_view feature) const noexcept;
     /// Every public feature's support on the vehicle, in supportFeature()'s order; null for an unknown vehicle.
@@ -467,11 +467,11 @@ public:
     const control::VehicleProfile* profile(std::uint32_t id) const noexcept;
     control::ControlStack* controls(std::uint32_t id) noexcept;
     const control::ControlStack* controls(std::uint32_t id) const noexcept;
-    /// What the vehicle can do, as its guidance plans with it (docs/vehicle-interface.md, 7.1): computed
+    /// What the vehicle can do, as its guidance plans with it (docs/architecture/modules/simulation/vehicle-interface.md, 7.1): computed
     /// afresh first if its loops changed. Null for an unknown vehicle.
     const control::Performance* performance(std::uint32_t id) noexcept;
 
-    // --- Authority and availability (docs/vehicle-interface.md, 6 and 7.2) ---------
+    // --- Authority and availability (docs/architecture/modules/simulation/vehicle-interface.md, 6 and 7.2) ---------
     /// Open (as ADR-26, the default) or Granted: a policy's NEW then needs a
     /// grant for its capability, and what the policy flies without one ends.
     /// NotAllowed, nothing changed, for a mode other than Granted on a platform with bound MA services (bindMaService).
@@ -490,7 +490,7 @@ public:
     /// Whether the policy may request the capability; a grant for one no longer allowed is revoked.
     control::Reason setAllowed(std::uint32_t id, std::string_view capability, bool allowed);
     control::ControlStatus controlStatus(std::uint32_t id, std::string_view capability) const;
-    /// A capability's precedence (docs/flight-autonomy.md, 4.9; lower first, 0 until set): the platform's
+    /// A capability's precedence (docs/architecture/modules/simulation/flight-autonomy.md, 4.9; lower first, 0 until set): the platform's
     /// setting, by which two activities of one source contest axes before their ranks. UnknownCapability, or why
     /// the vehicle does not offer it.
     control::Reason setCapabilityPrecedence(std::uint32_t id, std::string_view capability, std::uint32_t precedence);
@@ -503,7 +503,7 @@ public:
     /// Counts every change to grants, what is allowed, the control mode, availability and the performance (6.3).
     std::uint32_t controlRevision(std::uint32_t id) noexcept;
 
-    // --- Mission Systems (ADR-30, docs/mission-systems.md) ----------------------
+    // --- Mission Systems (ADR-30, docs/architecture/modules/simulation/adr-30-mission-systems.md) ----------------------
     // Their grants and availability go through the calls above: a capability id
     // under "fsim.ms." is a Mission Systems capability's instance id.
     /// A vehicle's Mission Systems: its payloads, their capabilities and activities; null for an unknown vehicle.
@@ -644,7 +644,7 @@ public:
     std::vector<std::uint64_t> publishNative(std::uint32_t entity, comm::Topic topic, std::uint16_t payload,
                                              const std::vector<comm::SystemId>& destinations, comm::DmsReason& why);
 
-    // --- Agents (ADR-31, docs/agent-boundary.md) -------------------------------
+    // --- Agents (ADR-31, docs/architecture/design/agent-boundary.md) -------------------------------
     /// An agent the range made: an MA's decisions bound to one vehicle, commanding as a controller of its own.
     struct AgentRecord {
         std::uint32_t vehicle = 0;
@@ -748,7 +748,7 @@ public:
     /// Push the current state to viewers now, regardless of the publish interval.
     void publishNow();
 
-    // --- MS-7g's damage part (docs/mission-systems.md, G3 - G7) ------------------------------------------------
+    // --- MS-7g's damage part (docs/architecture/modules/simulation/adr-30-mission-systems.md, G3 - G7) ------------------------------------------------
     /// A warhead goes off: shared finite fields use actual captured material paths;
     /// external assess adapters retain kDamageReachM dispatch. Consequences include fuel's
     /// leaks and fires, an engine seized, a control channel stuck, the crew, the skin - drawn from each vehicle's own
@@ -989,7 +989,7 @@ private:
         const World& world_;
     };
     /// What the vehicles' hosts ask of the world when they check a command
-    /// (docs/flight-autonomy.md, 4.18, 4.19): the energy on board, the
+    /// (docs/architecture/modules/simulation/flight-autonomy.md, 4.18, 4.19): the energy on board, the
     /// ground's height. Asked at a NEW or an UPDATE, never while stepping.
     class Answers final : public control::SessionView {
     public:
@@ -1044,7 +1044,7 @@ private:
     std::unordered_map<std::string, std::shared_ptr<const control::VehicleProfile>> profiles_;
     /// What each aircraft type offers, from its profile through its adapter.
     std::unordered_map<std::string, std::shared_ptr<control::CapabilityCatalog>> catalogs_;
-    /// What each aircraft type can do at all (docs/flight-autonomy.md, 4.2).
+    /// What each aircraft type can do at all (docs/architecture/modules/simulation/flight-autonomy.md, 4.2).
     std::unordered_map<std::string, std::shared_ptr<const control::SupportTable>> supports_;
     /// What each aircraft type carries (ADR-30: aircraft/<type>/payloads.json); null without a fit.
     std::unordered_map<std::string, std::shared_ptr<const ms::Fit>> fits_;

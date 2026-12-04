@@ -18,7 +18,7 @@ namespace fsim::control {
 
 class CapabilityCatalog;
 
-/// What a support effector allows now (docs/flight-autonomy.md, 4.6): the
+/// What a support effector allows now (docs/architecture/modules/simulation/flight-autonomy.md, 4.6): the
 /// reason it may not be commanded at all, else the range its value may take.
 struct Placard {
     Reason reason = Reason::None;
@@ -71,7 +71,7 @@ public:
     /// A capability's status reports the same placard (CapabilityHost::status).
     Reason admit(const SupportCommand& command, const sim::VehicleState& state, const VehicleProfile& profile) const noexcept;
     /// What the aircraft can do, as its guidance plans with it
-    /// (docs/vehicle-interface.md, 7.1): from the profile's sections and the
+    /// (docs/architecture/modules/simulation/vehicle-interface.md, 7.1): from the profile's sections and the
     /// loops `runtime` flies with (their limits and gains).
     virtual Performance performance(const VehicleProfile& profile, const ControlStack& runtime) const;
 

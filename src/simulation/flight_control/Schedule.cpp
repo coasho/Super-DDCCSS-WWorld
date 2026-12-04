@@ -1,4 +1,4 @@
-// A route's times of arrival through its loiters (docs/flight-autonomy.md, 4.33; ADR-29 FA-6g2): each loiter's own time -
+// A route's times of arrival through its loiters (docs/architecture/modules/simulation/flight-autonomy.md, 4.33; ADR-29 FA-6g2): each loiter's own time -
 // the first of its ends, then on round to where it is left - counted, the legs' speed scheduled round it; a window at a
 // loiter point met where its loiter begins. Its own translation unit, last in the library: what is added before the
 // runtime's code moves it (the A/B's lesson).

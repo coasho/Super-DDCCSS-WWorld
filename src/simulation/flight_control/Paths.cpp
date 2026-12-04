@@ -1,4 +1,4 @@
-// A route's paths and links (docs/flight-autonomy.md, 4.36; ADR-29 FA-6e1; A-GRA's MA_RoutePathType, NextPathSegment): its
+// A route's paths and links (docs/architecture/modules/simulation/flight-autonomy.md, 4.36; ADR-29 FA-6e1; A-GRA's MA_RoutePathType, NextPathSegment): its
 // flight order from its start along each point's next, the host's plan and the behaviour's in that order, each point
 // named as given. Its own translation unit, last in the library: what is added before the runtime's code moves it (the A/B's
 // lesson).

@@ -1,4 +1,4 @@
-// A route's required navigation performance as A-GRA's schema gives it (docs/flight-autonomy.md, 4.35; ADR-29 FA-6d3):
+// A route's required navigation performance as A-GRA's schema gives it (docs/architecture/modules/simulation/flight-autonomy.md, 4.35; ADR-29 FA-6d3):
 // a segment's RNP, in metres; the route farther off its path than it, its activity says so each world step
 // (kActivityNavigationPerformance in its constraints) and remembers it (constraintsSeen); within it, and left out,
 // nothing. A fly-by's arc is on its path. Refused as a point is, naming it.

@@ -1,4 +1,4 @@
-# ms: Mission Systems (ADR-30, docs/mission-systems.md) - an aircraft's payloads
+# ms: Mission Systems (ADR-30, docs/architecture/modules/simulation/adr-30-mission-systems.md) - an aircraft's payloads
 # from their cards and its fit, their capabilities, states and commands.
 add_library(fsim_ms STATIC
     Cards.h

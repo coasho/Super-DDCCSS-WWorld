@@ -1,4 +1,4 @@
-// Drag devices (docs/flight-autonomy.md, 4.55; ADR-29 FA-10c: SUB-04, STS-16): hangar models each type's where rule R8
+// Drag devices (docs/architecture/modules/simulation/flight-autonomy.md, 4.55; ADR-29 FA-10c: SUB-04, STS-16): hangar models each type's where rule R8
 // applies - airbrake plates, spoilers, control surfaces deflected as one - and the speedbrake opens them: supported where they
 // are, not supported where the type has none. Their drag slows the aircraft; spoilers dump lift.
 #include "mode_flights.h"

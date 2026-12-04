@@ -1,4 +1,4 @@
-// The Earth's magnetic field (docs/flight-autonomy.md, 4.22): the World Magnetic Model 2025 of NOAA's National Centers
+// The Earth's magnetic field (docs/architecture/modules/simulation/flight-autonomy.md, 4.22): the World Magnetic Model 2025 of NOAA's National Centers
 // for Environmental Information and the British Geological Survey (a work of the US Government, in the public domain),
 // its coefficients as WMM.COF of 11/13/2024 gives them, evaluated with the equations its technical report publishes.
 // Asked when a magnetic direction is resolved, and now and then as one is flown: never every step.

@@ -7,6 +7,7 @@
 
 #include "contracts/world_stream/DemoControl.h"
 #include "contracts/world_stream/SnapshotBatch.h"
+#include "foundation/platform/Process.h"
 #include "foundation/platform/SharedMemory.h"
 #include "foundation/transport/WorldMirror.h"
 
@@ -52,8 +53,7 @@ public:
 
 private:
     DemoLink();
-    struct Process;
-    std::unique_ptr<Process> process_;
+    platform::ChildProcess process_;
     platform::SharedMemory controlMemory_;
     ipc::DemoControl* control_ = nullptr;
     ipc::WorldMirror mirror_;

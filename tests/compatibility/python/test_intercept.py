@@ -1,4 +1,4 @@
-"""A route intercept through Python (docs/flight-autonomy.md, 4.47): a plan of four points north, 2 km west of a C172 flying
+"""A route intercept through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.47): a plan of four points north, 2 km west of a C172 flying
 north, the aircraft abeam 40 % of the leg into its third point; each method's join, its status as it flies, the plan activated
 by it and complete; a batch item's; no UPDATE; refusals."""
 import math

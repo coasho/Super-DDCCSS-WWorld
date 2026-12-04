@@ -1,4 +1,4 @@
-// The platform's own behaviours, fixed (docs/flight-autonomy.md, section 6;
+// The platform's own behaviours, fixed (docs/architecture/modules/simulation/flight-autonomy.md, section 6;
 // stage FA-1): each works wherever it is offered, or says why it does not -
 // a route point no turn can capture, a circle the aircraft can fly, a
 // pursuit that keeps its range, an evasion that keeps off the ground, and a

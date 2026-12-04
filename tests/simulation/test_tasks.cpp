@@ -1,4 +1,4 @@
-// Flight tasks and suggestions (docs/flight-autonomy.md, 4.11; ADR-29 FA-2):
+// Flight tasks and suggestions (docs/architecture/modules/simulation/flight-autonomy.md, 4.11; ADR-29 FA-2):
 // a command kept by id, flown on a task command with the task among the
 // requirements it traces to, as often as its repetition says, its state
 // reported; a command refused that Clamp would fly, and a waiting one that

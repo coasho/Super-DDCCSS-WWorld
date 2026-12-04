@@ -1,6 +1,6 @@
 #pragma once
 
-// What a command's checks find (docs/flight-autonomy.md, 4.8): every value
+// What a command's checks find (docs/architecture/modules/simulation/flight-autonomy.md, 4.8): every value
 // held to what the aircraft can do, and every reason it cannot be flown as
 // asked. Under RangePolicy::Clamp a value beyond a limit is held there and
 // flown: an adjustment. Under Reject it is a finding, and checking goes on
@@ -21,7 +21,7 @@ struct CheckLog {
     Reason refused = Reason::None;  ///< the first finding's reason; None: the command may fly
     /// Every finding one Clamp would fly - a value held to its limit, a turn
     /// flown smaller - so what the checks left is a command the aircraft can
-    /// fly (a suggestion, docs/flight-autonomy.md 4.11); false after a finding no clamp mends.
+    /// fly (a suggestion, docs/architecture/modules/simulation/flight-autonomy.md 4.11); false after a finding no clamp mends.
     bool clampable = true;
 
     /// Something the command cannot be flown with, whatever the range policy

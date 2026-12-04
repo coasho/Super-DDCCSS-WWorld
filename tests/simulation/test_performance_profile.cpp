@@ -1,4 +1,4 @@
-// A flight mode's performance profile (docs/flight-autonomy.md, 4.15; ADR-29
+// A flight mode's performance profile (docs/architecture/modules/simulation/flight-autonomy.md, 4.15; ADR-29
 // FA-3c; A-GRA's MA_FlightControlModesPerformanceProfileType, VI 1.2.6.7):
 // the airspeeds against altitude, the altitude limits, the accelerations,
 // excess power, descents, decelerations and burn against speed and altitude,
@@ -204,7 +204,7 @@ TEST_CASE("performance profile: a rotorcraft's from the hover; a stock aircraft'
 }
 
 TEST_CASE("performance profile: a rotorcraft's most airspeed at each altitude is what its commands are held to there", "[performance-profile]") {
-    // (docs/flight-autonomy.md, 4.48: the tables' top level speed at the altitude and weight bounds a rotorcraft's airspeed
+    // (docs/architecture/modules/simulation/flight-autonomy.md, 4.48: the tables' top level speed at the altitude and weight bounds a rotorcraft's airspeed
     // commands, as it is the profile's most there - within the millionth the profile's weight, the flight model's, allows)
     session::World w(options("profile-rotor-top"));
     CommandOptions validate;

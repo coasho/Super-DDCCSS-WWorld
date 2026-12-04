@@ -1,4 +1,4 @@
-// A-GRA's taxi route (docs/flight-autonomy.md, 4.51; ADR-29 FA-9c: WPT-26): a wing taxies a route on the ground within 2 m of
+// A-GRA's taxi route (docs/architecture/modules/simulation/flight-autonomy.md, 4.51; ADR-29 FA-9c: WPT-26): a wing taxies a route on the ground within 2 m of
 // its path - its legs, and each corner drawn as an arc wider than its tightest turn on its wheels - and stops at its end; the
 // route is checked at the NEW against that turn and its taxi speed; it stops short of another vehicle in its way.
 #include "mode_flights.h"

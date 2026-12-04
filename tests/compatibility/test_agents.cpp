@@ -1,4 +1,4 @@
-// Agents and the referee (ADR-31, AB-2a; docs/agent-boundary.md): the range mints an agent per aircraft; an agent
+// Agents and the referee (ADR-31, AB-2a; docs/architecture/design/agent-boundary.md): the range mints an agent per aircraft; an agent
 // commands as itself (its source and controller its own: L2), addresses its own vehicle's activities alone, names no
 // other aircraft by its entity id (L4) - checked by the world too, whoever passes an agent's controller - reads its
 // radar without the entity behind a track (L3, the referee's), and sends and reads messages on its own node (L6).

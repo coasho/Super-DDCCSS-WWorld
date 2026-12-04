@@ -3,7 +3,7 @@
 // modulation takram's sampleWeather follows) reads a global cloud map instead, cover = clamp(map * 1.3 - 0.001, 0, 1),
 // and turns it into the coverage its detail map needs with a fit of its own (pow 0.45). Here: the world's weather
 // where the eye is, and NASA's Blue Marble cloud map farther off, its cover turned into takram's coverage by the
-// curve measured on takram's own weather and shape textures (tools/cloud_map/coverage_curve.py; the same curve
+// curve measured on takram's own weather and shape textures (tools/data/cloud_map/coverage_curve.py; the same curve
 // world::Clouds turns the world's cloud cover with).
 
 const int FSIM_CURVE = 21;

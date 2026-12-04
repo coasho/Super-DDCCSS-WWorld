@@ -1,4 +1,4 @@
-// What an activity flies, and where to (docs/flight-autonomy.md, 4.12; ADR-29
+// What an activity flies, and where to (docs/architecture/modules/simulation/flight-autonomy.md, 4.12; ADR-29
 // FA-2): an activity's setpoint read back - merged, completed, appended, or as
 // given while it waits - its end points, and what the vehicle is commanded:
 // the acceleration in north, east and down, the altitude in the reference it

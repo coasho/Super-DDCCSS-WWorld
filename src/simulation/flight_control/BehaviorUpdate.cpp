@@ -1,4 +1,4 @@
-// An UPDATE of a behaviour's updatable parameters (docs/flight-autonomy.md, 4.58): the recovery's configuration, A-GRA's
+// An UPDATE of a behaviour's updatable parameters (docs/architecture/modules/simulation/flight-autonomy.md, 4.58): the recovery's configuration, A-GRA's
 // CleanUp and DirtyUp. Apart from the host's command paths, which it would otherwise grow (a NEW's and an UPDATE's code
 // moved with it: 4.58's A/B).
 #include "simulation/flight_control/CapabilityHost.h"

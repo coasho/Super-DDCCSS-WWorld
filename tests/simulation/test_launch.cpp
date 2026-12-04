@@ -1,4 +1,4 @@
-// A-GRA's LAUNCH from an airfield's runway (docs/flight-autonomy.md, 4.49; ADR-29 FA-9a: LCH-01, LCH-04): a wing lines up,
+// A-GRA's LAUNCH from an airfield's runway (docs/architecture/modules/simulation/flight-autonomy.md, 4.49; ADR-29 FA-9a: LCH-01, LCH-04): a wing lines up,
 // rolls on the centre line, rotates at its rotation speed short of its tail's touching, climbs out and cleans up; a
 // rotorcraft lifts to its hover over where it stands. The NEW's refusals name their fields.
 #include "mode_flights.h"
@@ -56,7 +56,7 @@ BehaviorCommand launch(double airfield = 7.0, double runway = 3.0) {
 }
 
 /// The speed the host rotates a wing at: 1.1 times its stall clean (its landing configuration's is its approach's:
-/// docs/flight-autonomy.md, 4.63), else its least.
+/// docs/architecture/modules/simulation/flight-autonomy.md, 4.63), else its least.
 double rotationSpeed(session::World& w, std::uint32_t id) {
     const VehicleProfile* p = w.profile(id);
     double stall = p->performance.stallCasMs;
@@ -344,7 +344,7 @@ TEST_CASE("launch: a tail-wheel aircraft's tail held down on its wheel, which st
     CHECK(r.groundSpeedMs < 0.5);
     CHECK(r.worstCrossM < 3.0); // (1.7 m)
     // an engine lost: stopped on its runway, its line held calm (1.7 m); across 7 m/s its failure judged 3.5 s after it, the
-    // tail light, it runs 15 m off (a finding: docs/flight-autonomy.md, B-8)
+    // tail light, it runs 15 m off (a finding: docs/architecture/modules/simulation/flight-autonomy.md, B-8)
     const Rejection lost = rejected("u2s", 0.6, false);
     CHECK(lost.reason == Reason::TakeoffRejected);
     CHECK(lost.groundSpeedMs < 0.5);

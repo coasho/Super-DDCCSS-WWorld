@@ -1,6 +1,6 @@
 #pragma once
 
-// The guidance modes' paths (docs/vehicle-interface.md, 4.5 to 4.8): a
+// The guidance modes' paths (docs/architecture/modules/simulation/vehicle-interface.md, 4.5 to 4.8): a
 // route's legs on the sphere - great circles or rhumb lines - and its fly-by
 // turns, arcs in the plane at their waypoint; where the aircraft is against
 // them; the plan the route's behaviour flies and the host checks a route
@@ -29,7 +29,7 @@ struct Leg {
     double a[3] = {0.0, 0.0, 0.0}; ///< a great circle's: a on the unit sphere...
     double n[3] = {0.0, 0.0, 0.0}; ///< ...and its plane's normal, a x b normalised: the left of the way it runs
     double psiA = 0.0, dPsi = 0.0, dLon = 0.0; ///< a rhumb line's: a's stretched latitude, its extent in it and in longitude
-    // an arc from a turn point (docs/flight-autonomy.md, 4.30): round a centre from a, in the plane there (radius 0: straight);
+    // an arc from a turn point (docs/architecture/modules/simulation/flight-autonomy.md, 4.30): round a centre from a, in the plane there (radius 0: straight);
     // a radius to fix's (4.38) in the plane at its centre - so a circle round it on the Earth - its centre there
     double arcRadiusM = 0.0, arcAngleRad = 0.0; ///< its radius, its sweep (+ right)
     double arcCentreNorthM = 0.0, arcCentreEastM = 0.0, arcEntryBearingRad = 0.0; ///< its centre from its plane's point, and a from the centre
@@ -75,7 +75,7 @@ Fix onArc(const Turn& turn, double lat0, double lon0, double lat, double lon) no
 /// atmosphere at `altitudeMslM`), or a ground speed as it is.
 double plannedSpeed(double speed, double reference, double altitudeMslM) noexcept;
 
-// --- A segment's climb optimisation (docs/flight-autonomy.md, 4.32; Climb.cpp) ---------
+// --- A segment's climb optimisation (docs/architecture/modules/simulation/flight-autonomy.md, 4.32; Climb.cpp) ---------
 
 /// The most the aircraft climbs (`climbing`) or descends holding true airspeed `tasMs`, m/s: its tables' full power
 /// excess power, or a wing's idle's, at the altitude and the fuel on board - at the nearest speed they read, where they
@@ -129,7 +129,7 @@ struct Trims {
 /// track. `course` and `heading` get what it commands (a wing's heading: none).
 /// `s` is the aircraft as the path's ground sees it: its sensed state, or over
 /// a frame the path moves with, its velocity over the frame (and `wind` the
-/// wind's through it; docs/flight-autonomy.md, 4.25).
+/// wind's through it; docs/architecture/modules/simulation/flight-autonomy.md, 4.25).
 VelocityCommand follow(const ControlContext& ctx, const sim::VehicleState& s, const Performance& performance, const WindEstimate& wind, bool hovers,
                        const Fix& fix, const Ahead& ahead, const Steer& steer, Trims& trims, double& course, double& heading) noexcept;
 inline VelocityCommand follow(const ControlContext& ctx, const Performance& performance, const WindEstimate& wind, bool hovers, const Fix& fix,
@@ -154,7 +154,7 @@ double stoppingLimit(const Performance& performance, double toGoM) noexcept;
 /// How far on it stops from `speedMs`, so: where stoppingLimit allows that speed.
 double stoppingDistanceM(const Performance& performance, double speedMs) noexcept;
 
-/// A loiter's measure for its own time (docs/flight-autonomy.md, 4.33): from where it is joined, its way in, a lap, its exit
+/// A loiter's measure for its own time (docs/architecture/modules/simulation/flight-autonomy.md, 4.33): from where it is joined, its way in, a lap, its exit
 /// point along the lap from the lap's start (-1: none, left where it is due) and its speed; a hover's time to come to its
 /// point, s; how much shorter the leg on is from where it is left than from its point (an orbit's, left along a tangent),
 /// and where that is (kHold: its point).
@@ -171,7 +171,7 @@ struct Plan {
     bool repeat = false, rhumb = false;
     bool arcs = false; ///< a leg is an arc a start turn point begins (4.30): what the follower looks ahead for
     EndBehavior end = EndBehavior::Continue;
-    /// Where a repeating route goes on from its last point (docs/flight-autonomy.md, 4.36): its first (0) - or, its links
+    /// Where a repeating route goes on from its last point (docs/architecture/modules/simulation/flight-autonomy.md, 4.36): its first (0) - or, its links
     /// looping back to a later point, that one, the points before it its first lap's alone. There the leg into it and its
     /// turn differ by lap: legs[loop] and turns[loop] the first lap's, from the point before it; loopLeg and loopTurn the
     /// later laps', from its last point.
@@ -188,7 +188,7 @@ struct Plan {
     /// After the last point, a wing that loiters orbits it (its centre the point).
     Turn orbit;
     Trims trims; ///< the follower's, flying it
-    /// The frames its points are in, as the host placed them (docs/flight-autonomy.md, 4.29): the host's check's.
+    /// The frames its points are in, as the host placed them (docs/architecture/modules/simulation/flight-autonomy.md, 4.29): the host's check's.
     std::uint32_t frameCount = 0;
     FrameId frameIds[PathStore::kRouteFrames] = {};
     FrameSpec frames[PathStore::kRouteFrames];
@@ -302,10 +302,10 @@ struct Plan {
             if (states[j].point == i && !isHold(states[j].altitudeM)) return true;
         return false;
     }
-    /// A must fly's zone, as its route was laid out to it (docs/flight-autonomy.md, 4.43): written with it into the path
+    /// A must fly's zone, as its route was laid out to it (docs/architecture/modules/simulation/flight-autonomy.md, 4.43): written with it into the path
     /// store. Its shape Count: none (every other route; checkRoute clears it).
     MustFlyArea area;
-    /// A rotorcraft stops at point i (docs/flight-autonomy.md, 4.31): a loiter point whose loiter is a hover, or the last
+    /// A rotorcraft stops at point i (docs/architecture/modules/simulation/flight-autonomy.md, 4.31): a loiter point whose loiter is a hover, or the last
     /// point of a route that does not repeat and ends in a loiter.
     bool stopsAt(std::uint32_t i) const noexcept;
     /// Along the pieces from the end of point i's - its fly-by turn's arc, or the point itself where it has none - to the
@@ -328,7 +328,7 @@ Fix onLine(const Line& line, double lat0, double lon0, double lat, double lon) n
 /// order and again - a lap begins where it was joined - after the pieces
 /// that enter it: a racetrack's or a hold's line direct to the fix, a line to
 /// its entry point. Its exit point ends a lap's piece: there, its duration or
-/// laps flown, it leaves along a line (docs/flight-autonomy.md, 4.23).
+/// laps flown, it leaves along a line (docs/architecture/modules/simulation/flight-autonomy.md, 4.23).
 struct Pattern {
     struct Piece {
         bool arc = false;
@@ -370,7 +370,7 @@ inline double trackOf(const sim::VehicleState& s) noexcept {
 void pointOn(const Pattern::Piece& piece, double m, double& north, double& east, double& courseRad) noexcept;
 
 /// The pattern `c` sets (complete: its fields the host resolved) with its
-/// shape (docs/flight-autonomy.md, 4.23), planned from where the aircraft is:
+/// shape (docs/architecture/modules/simulation/flight-autonomy.md, 4.23), planned from where the aircraft is:
 /// an orbit's laps counted from its bearing then, two circles' from their
 /// nearest point, an entry point's from it; a magnetic course turned by the
 /// declination at its point in `magneticYear` (fsim/Magnetic.h). `trackRad`,
@@ -378,13 +378,13 @@ void pointOn(const Pattern::Piece& piece, double m, double& north, double& east,
 void planPattern(Pattern& p, const PatternCommand& c, double lat, double lon, const PatternShape& shape = {}, double magneticYear = 2025.0,
                  double trackRad = kHold) noexcept;
 
-/// What a pattern leaves out, filled in (docs/vehicle-interface.md, 4.6): an
+/// What a pattern leaves out, filled in (docs/architecture/modules/simulation/vehicle-interface.md, 4.6): an
 /// orbit, here, the altitude and speed it flies now (a rotorcraft's speed its
 /// cruise over the ground), right turns, its track now (a hold's course the
 /// way to its fix), the radius its speed and the wind and 80 % of its bank
 /// give (a hold's: rate one, at most 25 degrees of bank), legs of twice the
 /// radius (a hold's: a minute's flight, 90 s above 14,000 ft). The angles
-/// wrapped. What its shape gives another way (docs/flight-autonomy.md, 4.23)
+/// wrapped. What its shape gives another way (docs/architecture/modules/simulation/flight-autonomy.md, 4.23)
 /// fills its field: a course from a heading, the legs from their time, the
 /// radius from a bank - in the wind given, north and east - and two circles'
 /// second radius (the shape's) from the first; the radius by a turn rate or
@@ -394,14 +394,14 @@ void planPattern(Pattern& p, const PatternCommand& c, double lat, double lon, co
 void completePattern(PatternCommand& c, PatternShape& shape, const sim::VehicleState& state, const Performance& performance, bool hovers,
                      double windNorthMs, double windEastMs, const Altimeter* altimeter = nullptr, double magneticYear = 2025.0) noexcept;
 
-/// Whether a pattern's shape fits the pattern (docs/flight-autonomy.md, 4.23, 4.24): a second circle only a
+/// Whether a pattern's shape fits the pattern (docs/architecture/modules/simulation/flight-autonomy.md, 4.23, 4.24): a second circle only a
 /// racetrack's or a figure-eight's, with no course, heading, legs or leg time (the circles give them), a racetrack's
 /// two circles apart (neither inside the other), a figure-eight's clear of one another, both at least a metre in
 /// radius; an entry only a racetrack's or a hold's on its fix (no second circle, no entry point); a context only a
 /// hold's; a frame's offsets only with their frame. Its field at fault (its index in the fields of the PatternCommand
 /// and then its shape), or -1. `c` complete.
 int shapeFault(const PatternCommand& c, const PatternShape& shape) noexcept;
-/// A hover's field at fault (docs/flight-autonomy.md, 4.25): one given that shapes a circuit - a radius or a way to
+/// A hover's field at fault (docs/architecture/modules/simulation/flight-autonomy.md, 4.25): one given that shapes a circuit - a radius or a way to
 /// give it, a way round, a course or heading, legs, laps, a second circle, an entry or exit point, a hold's entry or
 /// context. A hover has its point (or its frame's), its altitude, its speed there and its duration alone. -1 if none.
 int hoverFault(const PatternCommand& c, const PatternShape& shape) noexcept;
@@ -419,13 +419,13 @@ struct CurvePoint {
     double gradient() const noexcept;   ///< its climb per metre over the ground
 };
 CurvePoint evaluate(const BezierSegment& s, double t) noexcept;
-/// A segment as A-GRA's schema gives it (docs/flight-autonomy.md, 4.26): a Bezier's form by Bernstein's basis, as a
+/// A segment as A-GRA's schema gives it (docs/architecture/modules/simulation/flight-autonomy.md, 4.26): a Bezier's form by Bernstein's basis, as a
 /// BezierSegment is; any other clamped rational B-spline by its basis (rational(), Nurbs.cpp). Its parameter 0 to 1 runs
 /// over its knots' domain.
 CurvePoint evaluate(const NurbsSegment& s, double t) noexcept;
 /// A clamped rational B-spline's point (not a Bezier's form: evaluate); `s` well formed.
 CurvePoint rational(const NurbsSegment& s, double t) noexcept;
-/// Its counts, knots and weights make a clamped curve (docs/flight-autonomy.md, 4.26): 4 to 10 points and 4 to 14
+/// Its counts, knots and weights make a clamped curve (docs/architecture/modules/simulation/flight-autonomy.md, 4.26): 4 to 10 points and 4 to 14
 /// knots, a degree of 1 or more, all finite; knots from 0 and never decreasing, the first and the last each as many
 /// as the degree and once more, none within them more often than the degree (a break), and the domain longer than
 /// nothing; weights above 0. Its curvature, given, above 0; its indices, given, its first point and its last.
@@ -463,7 +463,7 @@ struct Curve {
     Turn orbit;                        ///< after its end, a wing that loiters orbits its end point
     Line exit;                         ///< after its end, one that continues flies on along its last course
     double fromM = 0.0;                ///< where along it the aircraft is (for Ahead::curvatureAt)
-    // its plane (docs/flight-autonomy.md, 4.27): its points laid out on the Earth as `offsets` says, their axes turned
+    // its plane (docs/architecture/modules/simulation/flight-autonomy.md, 4.27): its points laid out on the Earth as `offsets` says, their axes turned
     // `psi` from north - by default the plane at its reference every local path is laid out in, unturned
     FrameOffsets offsets = FrameOffsets::Cartesian;
     double psi = 0.0;
@@ -507,12 +507,12 @@ bool tooTight(const Curve& c, std::uint32_t i, double limit, double& from, doubl
 /// Segment i's steepest gradient (climb per metre over the ground, either way) and where.
 double steepest(const Curve& c, std::uint32_t i, double& at) noexcept;
 
-/// What a route's waypoints leave out, filled in (docs/vehicle-interface.md,
+/// What a route's waypoints leave out, filled in (docs/architecture/modules/simulation/vehicle-interface.md,
 /// 4.5): each field the previous point's, the first's the aircraft's own now
 /// (a reference given alone, its value in that reference now, the altimeter's
 /// where barometric; a rotorcraft's speed its cruise over the ground);
 /// longitudes wrapped; an altitude left out held within its point's block
-/// (docs/flight-autonomy.md, 4.29), a type given alone making the point a
+/// (docs/architecture/modules/simulation/flight-autonomy.md, 4.29), a type given alone making the point a
 /// waypoint. InvalidWaypoint, with the point's index in `bad`, for a point
 /// that cannot be flown: not finite, out of range, a reference that is not
 /// one, a speed that is not positive, a bank or climb rate out of range, a
@@ -532,10 +532,10 @@ bool endsPath(const Plan& p, std::uint32_t i) noexcept;
 inline bool noTurn(const Waypoint& w) noexcept {
     return w.kind == static_cast<double>(EndPointKind::Waypoint) || w.kind == static_cast<double>(EndPointKind::LoiterPoint);
 }
-/// A loiter point (A-GRA's LoiterPoint, docs/flight-autonomy.md, 4.31): its RouteLoiter flown there.
+/// A loiter point (A-GRA's LoiterPoint, docs/architecture/modules/simulation/flight-autonomy.md, 4.31): its RouteLoiter flown there.
 inline bool loiterPoint(const Waypoint& w) noexcept { return w.kind == static_cast<double>(EndPointKind::LoiterPoint); }
 
-/// What a route's loiters leave out, filled in (docs/flight-autonomy.md, 4.31), each from its point in `p.points`
+/// What a route's loiters leave out, filled in (docs/architecture/modules/simulation/flight-autonomy.md, 4.31), each from its point in `p.points`
 /// (complete, and placed): the point's place, altitude and reference - and its frame, so it moves with it - its speed
 /// and reference where it gives none (nor an optimisation), and then what a pattern leaves out (completePattern) as an
 /// aircraft there would, arriving on the course the leg into it arrives on (`p` planned). A no-op for a complete one.
@@ -562,7 +562,7 @@ inline RouteLoiter unplaced(RouteLoiter l) noexcept {
     l.shape.frame = l.shape.frameRotation = l.shape.frameOffsets = l.shape.frameXM = l.shape.frameYM = l.shape.frameZM = kHold;
     return l;
 }
-/// Its paths' fault (docs/flight-autonomy.md, 4.36; Paths.cpp): more than 16, a type that is none, a path of none, paths that
+/// Its paths' fault (docs/architecture/modules/simulation/flight-autonomy.md, 4.36; Paths.cpp): more than 16, a type that is none, a path of none, paths that
 /// do not tile the `count` waypoints in order, two with one id - the first point of the one at fault (0 for more than 16),
 /// or -1.
 int pathFault(const RoutePath* paths, std::uint32_t pathCount, std::uint32_t count) noexcept;
@@ -571,7 +571,7 @@ void orderRest(std::uint32_t* order, std::uint32_t flown, std::uint32_t count) n
 /// A path store's conditional branches (4.37; Branches.cpp): `branches` as given (16 at most), none commanded.
 void takeBranches(PathStore& store, Span<const RouteBranch> branches) noexcept;
 
-// --- Civil path terminators (docs/flight-autonomy.md, 4.38; Terminators.cpp) ------------------
+// --- Civil path terminators (docs/architecture/modules/simulation/flight-autonomy.md, 4.38; Terminators.cpp) ------------------
 
 /// Point w's civil path terminator; Count for none.
 inline PathTerminator terminatorOf(const Waypoint& w) noexcept {
@@ -658,12 +658,12 @@ double loiterJoinM(const PatternCommand& c, const PatternShape& shape) noexcept;
 /// legs (Turn::shrunk). The entry's turn is flown over if the aircraft is too
 /// near its point to make it.
 void plan(Plan& p, double lat, double lon, double altitudeMslM, double windMs, const Performance& performance, bool hovers) noexcept;
-/// A rotorcraft over a point a moving frame carries (docs/flight-autonomy.md, 4.25, 4.29): the frame's velocity and a
+/// A rotorcraft over a point a moving frame carries (docs/architecture/modules/simulation/flight-autonomy.md, 4.25, 4.29): the frame's velocity and a
 /// closing on the point it could stop closing - after its velocity loop's lag, at half its deceleration, at half its
 /// bandwidth nearer, as a formation closes on its slot - no faster than `transit`; its vertical speed as given.
 VelocityCommand hoverOver(const sim::VehicleState& s, const Performance& performance, double lat, double lon, double transit, double frameNorthMs,
                           double frameEastMs, double verticalSpeedMs) noexcept;
-/// Point i's piece of the plan again from where its points are now (a point in a moving frame: docs/flight-autonomy.md,
+/// Point i's piece of the plan again from where its points are now (a point in a moving frame: docs/architecture/modules/simulation/flight-autonomy.md,
 /// 4.29) - the leg to it (on the first lap at its start, the entry's, from where the entry began; after a loiter point,
 /// from where its loiter ended: 4.31), the leg out of it and its fly-by turn between them, sized as plan() sizes it and
 /// made no longer than those legs leave it beside the turns at their other ends.

@@ -1,4 +1,4 @@
-// The Earth's magnetic field (docs/flight-autonomy.md, 4.22): the World Magnetic Model 2025 against NOAA's published test
+// The Earth's magnetic field (docs/architecture/modules/simulation/flight-autonomy.md, 4.22): the World Magnetic Model 2025 against NOAA's published test
 // values - the twelve of its technical report, and the hundred of its coefficient package (tests/simulation/data/
 // wmm2025_test_values.txt, WMM2025_TestValues.txt from WMM2025COF.zip: NOAA NCEI, a work of the US Government in the
 // public domain) - within the rounding they are published to.

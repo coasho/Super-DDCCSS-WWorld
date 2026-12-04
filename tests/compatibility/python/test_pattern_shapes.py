@@ -1,4 +1,4 @@
-"""A-GRA's orbit and hold as its schema gives them, through Python (docs/flight-autonomy.md, 4.23 to 4.25): a racetrack
+"""A-GRA's orbit and hold as its schema gives them, through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.23 to 4.25): a racetrack
 by two circles read back complete, a hold by its inbound heading, legs' time and bank, a hold's turn type, entry and
 context by name, laps that complete it, an exit point it leaves from, a rotorcraft's hover (a wing's refused), a point
 in a moving frame, and refusals naming their field."""

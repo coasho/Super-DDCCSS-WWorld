@@ -1,4 +1,4 @@
-// A must fly through a corridor (docs/flight-autonomy.md, 4.44; ADR-29 FA-8b2): A-GRA's LineTarget and OpLine - vertices on
+// A must fly through a corridor (docs/architecture/modules/simulation/flight-autonomy.md, 4.44; ADR-29 FA-8b2): A-GRA's LineTarget and OpLine - vertices on
 // the Earth or in a frame, moving, each with its altitude, band and widths - flown through: onto its first segment from
 // behind its first vertex, every vertex flown by, the last flown over; each turn kept within its widths, or refused.
 #include "mode_flights.h"

@@ -307,7 +307,7 @@ RouteBehavior::~RouteBehavior() = default;
 
 namespace {
 
-/// A route point's frame as the host placed it (its store's table): null for none (docs/flight-autonomy.md, 4.29).
+/// A route point's frame as the host placed it (its store's table): null for none (docs/architecture/modules/simulation/flight-autonomy.md, 4.29).
 const FrameSpec* routeFrame(const PathStore* store, double frame) noexcept {
     if (!store || isHold(frame)) return nullptr;
     const auto id = static_cast<FrameId>(frame);
@@ -1029,7 +1029,7 @@ void PatternBehavior::plan(const ControlContext& ctx, const PatternCommand& c) {
         const double best = optimalTasMs(ctx.tables, c.speedOptimization, h, s.fuelKg + perf.loadKg);
         if (std::isfinite(best)) resolved_.speed = best, resolved_.speedReference = static_cast<double>(SpeedReference::TrueAirspeed);
     }
-    // its shape (docs/flight-autonomy.md, 4.23), the path store's - a route's loiter's, the route's (4.31); what it leaves
+    // its shape (docs/architecture/modules/simulation/flight-autonomy.md, 4.23), the path store's - a route's loiter's, the route's (4.31); what it leaves
     // out, as the host fills it in (it has, for a World's vehicle)
     shape_ = embedded_ ? embeddedShape_ : ctx.path ? ctx.path->pattern : PatternShape{};
     pathRevision_ = ctx.path ? ctx.path->revision : 0;
@@ -1652,7 +1652,7 @@ void registerGuidanceModes(ControllerRegistry& r) {
     curve.mode = FlightMode::CurveFollowing;
     curve.setpoint = SetpointKind::Curve;
     r.addBehavior("curve", [] { return std::make_unique<CurveBehavior>(); }, std::move(curve));
-    registerMustFly(r); // (docs/flight-autonomy.md, 4.42)
+    registerMustFly(r); // (docs/architecture/modules/simulation/flight-autonomy.md, 4.42)
     registerMarshall(r, patternShape); // (4.46)
     registerIntercept(r);
     registerRecovery(r);                // (4.53)               // (4.47)

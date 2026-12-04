@@ -32,7 +32,7 @@ struct AircraftSpec {
 
 
 
-/// What a vehicle flies on, as its flight model has it now (docs/flight-autonomy.md,
+/// What a vehicle flies on, as its flight model has it now (docs/architecture/modules/simulation/flight-autonomy.md,
 /// 4.14): fuel - what its tanks hold and could, what its engines burn - or a
 /// battery - its charge and capacity, the power it gives. NaN where the model
 /// has none (an aircraft with neither, a model that does not say).

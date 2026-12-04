@@ -40,7 +40,7 @@ struct EffectorPositions {
 };
 
 /// What a vehicle has on board now, for the endurance check
-/// (docs/flight-autonomy.md, 4.18): its flight model's, through the session.
+/// (docs/architecture/modules/simulation/flight-autonomy.md, 4.18): its flight model's, through the session.
 struct EnergyNow {
     Energy energy = Energy::Unknown;
     double remaining = kUnknown;   ///< kg of fuel, or a battery's J
@@ -53,11 +53,11 @@ struct EnergyNow {
 class SessionView {
 public:
     virtual ~SessionView() = default;
-    /// A vehicle's energy on board, for a flight with an end (docs/flight-autonomy.md, 4.18).
+    /// A vehicle's energy on board, for a flight with an end (docs/architecture/modules/simulation/flight-autonomy.md, 4.18).
     virtual EnergyNow energyNow(std::uint32_t vehicle) const = 0;
     /// The ground's height above the WGS-84 ellipsoid at a place, as the
     /// physics has it, and the spacing of its data (GroundProvider): what a
-    /// commanded path is checked against (docs/flight-autonomy.md, 4.19).
+    /// commanded path is checked against (docs/architecture/modules/simulation/flight-autonomy.md, 4.19).
     virtual double groundM(double latitudeRad, double longitudeRad) const = 0;
     virtual double groundResolutionM() const = 0;
     /// The world's UTC now, Unix seconds: the date a magnetic direction is turned at (4.22).
@@ -94,10 +94,10 @@ public:
 
 /// A vehicle's own frame, as the session answers it (SessionView::frame): this plus the vehicle's id - whole, and within the
 /// 2^53 a route point's frame is read to, where the world's own frames never reach. What a must fly flies over another
-/// vehicle through (docs/flight-autonomy.md, 4.42).
+/// vehicle through (docs/architecture/modules/simulation/flight-autonomy.md, 4.42).
 inline constexpr FrameId kVehicleFrames = FrameId{1} << 52;
 
-/// A marshall's pattern (docs/flight-autonomy.md, 4.46; Marshall.cpp): its kind (left out, an orbit), place, slot, circle, turn,
+/// A marshall's pattern (docs/architecture/modules/simulation/flight-autonomy.md, 4.46; Marshall.cpp): its kind (left out, an orbit), place, slot, circle, turn,
 /// speed and duration - what its activity flies; `takeBack` those again into the marshall, as a pattern's checks completed them.
 PatternCommand patternOf(const MarshallCommand& marshall) noexcept;
 void takeBack(MarshallCommand& marshall, const PatternCommand& pattern) noexcept;
@@ -109,17 +109,17 @@ void mergeMarshall(MarshallCommand& dst, const MarshallCommand& src) noexcept;
 /// The first of a marshall's fields at fault (-1: none): its kind (0: never a hold), a racetrack's or a figure-eight's second
 /// circle (18: its shape's), its reference (4), its stack's least (10), most (11) and separation (12), its slot within them (3).
 int marshallFault(const MarshallCommand& marshall, const PatternShape* shape) noexcept;
-/// A must fly merged as an UPDATE gives it (docs/flight-autonomy.md, 4.42; MustFly.cpp): the fields given replace the kept
+/// A must fly merged as an UPDATE gives it (docs/architecture/modules/simulation/flight-autonomy.md, 4.42; MustFly.cpp): the fields given replace the kept
 /// ones; a location given (another than it was) replaces the location's own fields - a point's place, an id - left out.
 void mergeMustFly(MustFlyCommand& dst, const MustFlyCommand& src) noexcept;
-/// A curve's shape merged as an UPDATE gives it (docs/flight-autonomy.md, 4.27): its frame's fields given replace
+/// A curve's shape merged as an UPDATE gives it (docs/architecture/modules/simulation/flight-autonomy.md, 4.27): its frame's fields given replace
 /// the kept ones; a point (a latitude and longitude) given leaves the frame, and a frame given the point (Nurbs.cpp).
 void mergeCurveShape(CurveCommand& curve, CurveShape& shape, const CurveCommand& given, const CurveShape& givenShape) noexcept;
 /// The first field an UPDATE gives that moves a curve - its reference, its points' reading, its frame (0, 1, 2, 8 to 13,
 /// then its shape's 14 to 19) - or -1.
 int curveWhereField(const CurveCommand& given, const CurveShape* shape) noexcept;
 
-/// A route's own beside its waypoints, as the host's checks take them (docs/flight-autonomy.md, 4.31, 4.34): its loiter
+/// A route's own beside its waypoints, as the host's checks take them (docs/architecture/modules/simulation/flight-autonomy.md, 4.31, 4.34): its loiter
 /// points' loiters and its planned states - passed down by pointer, so what is not a route passes none.
 struct RouteExtras {
     Span<const RouteLoiter> loiters;
@@ -146,7 +146,7 @@ public:
 
     /// Ended activities a vehicle remembers for queries.
     static constexpr std::size_t kRecent = 16;
-    /// Activities that can wait to start at once (docs/flight-autonomy.md,
+    /// Activities that can wait to start at once (docs/architecture/modules/simulation/flight-autonomy.md,
     /// 4.9): a NEW that would wait beyond them is refused QueueFull.
     static constexpr std::size_t kWaiting = 16;
     /// Where activities live: the cascade's slots, one per support axis, then
@@ -161,7 +161,7 @@ public:
               const VehicleProfile& profile, double controlPeriodS = 1.0 / 120.0) noexcept;
     /// The session's answers (it outlives the host): without them, no endurance or terrain is checked.
     void setSessionView(const SessionView* view) noexcept { sessionView_ = view; }
-    /// Its barometric altimeter (docs/flight-autonomy.md, 4.20): the world's air and the QNH it is set to, which a
+    /// Its barometric altimeter (docs/architecture/modules/simulation/flight-autonomy.md, 4.20): the world's air and the QNH it is set to, which a
     /// barometric altitude is checked and flown on. Written by the session between steps, once bound.
     void setAltimeter(const Altimeter& altimeter) noexcept {
         if (config_) config_->altimeter = altimeter;
@@ -169,40 +169,40 @@ public:
     Altimeter altimeter() const noexcept { return config_ ? config_->altimeter : Altimeter{}; }
     /// The vehicle's support for the public features (it outlives the host):
     /// a command for one the catalog does not offer is refused NotSupported or
-    /// NotImplemented (docs/flight-autonomy.md, 4.3). Without it, UnknownCapability.
+    /// NotImplemented (docs/architecture/modules/simulation/flight-autonomy.md, 4.3). Without it, UnknownCapability.
     void setSupport(const SupportTable* support) noexcept { support_ = support; }
 
     /// NEW. `state` is the vehicle's, for availability; `now` the simulation time.
-    /// It starts at once, or waits (kDeferred; docs/flight-autonomy.md, 4.9):
+    /// It starts at once, or waits (kDeferred; docs/architecture/modules/simulation/flight-autonomy.md, 4.9):
     /// for its start window, or for axes held by what it may not interrupt.
     CommandResult submit(const Command& command, const CommandOptions& options, const sim::VehicleState& state, double now);
     /// NEW for a support effector (gear, flaps, brakes, speedbrake, pitch trim) or the engines' throttles.
     CommandResult submit(const SupportCommand& command, const CommandOptions& options, const sim::VehicleState& state, double now);
-    /// NEW of a route (fsim.guidance.route; docs/vehicle-interface.md 4.5): its
+    /// NEW of a route (fsim.guidance.route; docs/architecture/modules/simulation/vehicle-interface.md 4.5): its
     /// waypoints completed and checked against the aircraft, planned from
     /// where it is, then written into the vehicle's path store (allocated at
     /// its first route). A RouteCommand submitted as a Command has none: InvalidWaypoint.
-    /// The loiters its loiter points fly beside them (docs/flight-autonomy.md, 4.31), its planned states (4.34), its paths
+    /// The loiters its loiter points fly beside them (docs/architecture/modules/simulation/flight-autonomy.md, 4.31), its planned states (4.34), its paths
     /// (4.36), its conditional branches (4.37) and its civil path terminators' data (4.38).
     CommandResult submit(const RouteCommand& route, Span<const Waypoint> waypoints, const CommandOptions& options, const sim::VehicleState& state,
                          double now, Span<const RouteLoiter> loiters = {}, Span<const RouteState> states = {}, Span<const RoutePath> paths = {},
                          Span<const RouteBranch> branches = {}, Span<const RouteTerminator> terminators = {});
-    /// NEW of a curve (fsim.guidance.curve; docs/vehicle-interface.md 4.7):
+    /// NEW of a curve (fsim.guidance.curve; docs/architecture/modules/simulation/vehicle-interface.md 4.7):
     /// its segments checked against the aircraft (InvalidCurve naming the
     /// segment, and a section too tight), then written into the path store.
     /// A CurveCommand submitted as a Command has none: InvalidCurve. Its
-    /// segments as A-GRA's schema gives them (docs/flight-autonomy.md, 4.26),
+    /// segments as A-GRA's schema gives them (docs/architecture/modules/simulation/flight-autonomy.md, 4.26),
     /// or Bezier segments, each made one (NurbsSegment::of).
-    /// Its reference in a frame beside it, `shape` (docs/flight-autonomy.md, 4.27; null: none).
+    /// Its reference in a frame beside it, `shape` (docs/architecture/modules/simulation/flight-autonomy.md, 4.27; null: none).
     CommandResult submit(const CurveCommand& curve, Span<const NurbsSegment> segments, const CommandOptions& options, const sim::VehicleState& state,
                          double now, const CurveShape* shape = nullptr);
     CommandResult submit(const CurveCommand& curve, Span<const BezierSegment> segments, const CommandOptions& options, const sim::VehicleState& state,
                          double now, const CurveShape* shape = nullptr);
-    /// NEW of a pattern with its shape (fsim.guidance.pattern; docs/flight-autonomy.md, 4.23): the two checked and
+    /// NEW of a pattern with its shape (fsim.guidance.pattern; docs/architecture/modules/simulation/flight-autonomy.md, 4.23): the two checked and
     /// completed together, the shape then written into the path store (allocated at the first shape given).
     CommandResult submit(const PatternCommand& pattern, const PatternShape& shape, const CommandOptions& options, const sim::VehicleState& state,
                          double now);
-    /// NEW of a must fly with its zone given (fsim.guidance.must_fly; docs/flight-autonomy.md, 4.43; MustFly.cpp): the zone
+    /// NEW of a must fly with its zone given (fsim.guidance.must_fly; docs/architecture/modules/simulation/flight-autonomy.md, 4.43; MustFly.cpp): the zone
     /// checked (InvalidParameter naming its field from 10) and laid out as it is given, then kept with the activity.
     CommandResult submit(const MustFlyCommand& mustFly, const OpZone* zone, const CommandOptions& options, const sim::VehicleState& state, double now);
     /// UPDATE of a must fly with a zone given in place of its own (4.43): as submit's, then as update's.
@@ -225,13 +225,13 @@ public:
                          const PatternShape* shape = nullptr) noexcept;
     CommandResult update(ActivityId activity, const SupportCommand& setpoint, Caller caller) noexcept;
     /// UPDATE of a pattern with its shape: the fields given in either (kHold keeps one) merged into both, and the
-    /// pattern flown afresh (docs/flight-autonomy.md, 4.23).
+    /// pattern flown afresh (docs/architecture/modules/simulation/flight-autonomy.md, 4.23).
     CommandResult update(ActivityId activity, const PatternCommand& pattern, const PatternShape& shape, const sim::VehicleState& state,
                          Caller caller) noexcept;
     /// A NEW or UPDATE the world refused before the host saw it (a marshall's full stack: 4.46), answered as the host answers its
     /// own: `index` the field, the details cleared.
     CommandResult refused(Reason why, std::int16_t index, ActivityId activity = 0) noexcept;
-    /// NEW and UPDATE of a marshall with its pattern's shape (docs/flight-autonomy.md, 4.46; Marshall.cpp): its slot as the world
+    /// NEW and UPDATE of a marshall with its pattern's shape (docs/architecture/modules/simulation/flight-autonomy.md, 4.46; Marshall.cpp): its slot as the world
     /// chose it, its pattern prepared and updated as a pattern's - flown as one, its stack kept beside it. An UPDATE's shape null:
     /// none given.
     CommandResult submit(const MarshallCommand& marshall, const PatternShape& shape, const CommandOptions& options, const sim::VehicleState& state,
@@ -240,7 +240,7 @@ public:
                          Caller caller) noexcept;
     /// A live marshall as it flies (its pattern at its slot, its stack), allocating nothing; false for any other activity.
     bool marshall(ActivityId activity, MarshallCommand& out) const noexcept;
-    /// NEW of a route intercept (docs/flight-autonomy.md, 4.47; Intercept.cpp): its plan's route joined where its method
+    /// NEW of a route intercept (docs/architecture/modules/simulation/flight-autonomy.md, 4.47; Intercept.cpp): its plan's route joined where its method
     /// chooses, from where the aircraft is, and flown from there - the plan activated by it.
     CommandResult submit(const InterceptCommand& intercept, const CommandOptions& options, const sim::VehicleState& state, double now);
     /// An intercept takes no UPDATE (4.47: a new one replaces it): answered as any UPDATE is - not_updatable for an intercept's.
@@ -259,7 +259,7 @@ public:
                          Caller caller, Span<const RouteLoiter> loiters = {}, Span<const RouteState> states = {},
                          Span<const RoutePath> paths = {}, Span<const RouteBranch> branches = {},
                          Span<const RouteTerminator> terminators = {}) noexcept;
-    /// The operator's input to a route's conditional branch (docs/flight-autonomy.md, 4.37; Branches.cpp): branch `branch`,
+    /// The operator's input to a route's conditional branch (docs/architecture/modules/simulation/flight-autonomy.md, 4.37; Branches.cpp): branch `branch`,
     /// one that takes it, commanded (or no longer) - its route flying or waiting, addressed as an UPDATE is; held until the
     /// route is flown afresh (a NEW, an UPDATE, a Reset). InvalidParameter (index: the branch) for one it has not, or one that
     /// takes no operator input.
@@ -277,7 +277,7 @@ public:
     /// CANCEL: the activity ends and its axes return to the vehicle default
     /// (`caller` as for UPDATE); what waited for them may start.
     CommandResult cancel(ActivityId activity, const sim::VehicleState& state, double now, Caller caller) noexcept;
-    /// An activity command (docs/flight-autonomy.md, 4.10) for a live activity
+    /// An activity command (docs/architecture/modules/simulation/flight-autonomy.md, 4.10) for a live activity
     /// - flying, waiting or disabled - `caller` as for UPDATE; `rank` for
     /// ChangeRank. Refused NotInteractive where its command said it takes
     /// none, QueueFull where a flying one has no room to be kept (Disable,
@@ -285,7 +285,7 @@ public:
     /// kept out of its slot keeps its route's waypoints and its curve's segments.
     CommandResult activityCommand(ActivityId activity, ActivityCommand command, Rank rank, const sim::VehicleState& state, double now, Caller caller);
 
-    // --- Flight tasks (docs/flight-autonomy.md, 4.11): kept by id, flown on a task command ---
+    // --- Flight tasks (docs/architecture/modules/simulation/flight-autonomy.md, 4.11): kept by id, flown on a task command ---
     /// Suggestions the platform keeps at once (the oldest not flying makes room).
     static constexpr std::size_t kSuggestions = 16;
     /// Keep a task: a flight or guidance command, a route's waypoints, a
@@ -311,7 +311,7 @@ public:
     /// Every task kept - the caller's and the platform's suggestions - in the order they were made.
     std::vector<TaskStatus> tasks();
 
-    // --- Route plans (docs/flight-autonomy.md, 4.39): kept by id, taken through the activation states (Plans.cpp) ---
+    // --- Route plans (docs/architecture/modules/simulation/flight-autonomy.md, 4.39): kept by id, taken through the activation states (Plans.cpp) ---
     /// The plans a vehicle keeps.
     static constexpr std::size_t kPlans = 32;
     /// A plan published (A-GRA's MA_RoutePlanMT), taken where FA listens for
@@ -360,7 +360,7 @@ public:
     /// A kept plan's, as uploaded last: UnknownPlan; WrongPlanState before its first upload.
     PlanValidationResult validatePlan(PlanId id, const PlanValidation& v, const sim::VehicleState& state, double now);
 
-    // --- Reports (docs/flight-autonomy.md, 4.12): what an activity flies, and where to ---
+    // --- Reports (docs/architecture/modules/simulation/flight-autonomy.md, 4.12): what an activity flies, and where to ---
     /// What a live activity flies now, or waits to fly: its setpoint as
     /// updated, a route's waypoints, a curve's segments (appended ones too).
     /// False for one not live.
@@ -393,7 +393,7 @@ public:
         return true;
     }
 
-    /// What the vehicle can do (docs/vehicle-interface.md, 7.1): its adapter's
+    /// What the vehicle can do (docs/architecture/modules/simulation/vehicle-interface.md, 7.1): its adapter's
     /// answer from the profile and the loops it flies with, which its guidance
     /// flies with - as of the last refreshPerformance().
     const Performance& performance() const noexcept { return performance_; }
@@ -402,7 +402,7 @@ public:
     /// revision counts it, if any of it changed. After each step and before a
     /// command is checked; a query calls it first.
     void refreshPerformance() noexcept;
-    /// What the vehicle weighs now, and the fuel in its own tanks (docs/vehicle-interface.md, 7.3): the session's, as
+    /// What the vehicle weighs now, and the fuel in its own tanks (docs/architecture/modules/simulation/vehicle-interface.md, 7.3): the session's, as
     /// the vehicle is made and as its steps go by. The first is the weight it was made at. From then on a wing's
     /// least airspeeds - its performance's and protection's - follow the square root of its weight over the weight its
     /// profile's speeds were flown at (never below the profile's own; in steps of half a percent), and its tables are
@@ -411,10 +411,10 @@ public:
     /// What it weighs as last told (setLoad), kg; NaN before.
     double massKg() const noexcept { return massKg_; }
     /// The constraint flags (ActivityFlag) of every activity live after the last step, together: what a display says of
-    /// the vehicle - low on energy, deviating, upset (docs/vehicle-interface.md, 7.3).
+    /// the vehicle - low on energy, deviating, upset (docs/architecture/modules/simulation/vehicle-interface.md, 7.3).
     std::uint16_t constraints() const noexcept { return constraints_; }
 
-    // --- Authority (docs/vehicle-interface.md, 6) and availability (7.2); between steps ---
+    // --- Authority (docs/architecture/modules/simulation/vehicle-interface.md, 6) and availability (7.2); between steps ---
     /// Open (as ADR-26), or Granted: a policy's NEW then needs a grant for its
     /// capability, and the policy's live activities no grant covers end
     /// Canceled(NotGranted).
@@ -453,14 +453,14 @@ public:
     /// A capability's precedence (A-GRA's CapabilityPrecedence; lower first, 0
     /// for every capability until set): which of two activities of one source
     /// keeps contested axes before their ranks are compared
-    /// (docs/flight-autonomy.md, 4.9). The platform's setting. Its live and
+    /// (docs/architecture/modules/simulation/flight-autonomy.md, 4.9). The platform's setting. Its live and
     /// waiting activities that do not override it are arbitrated by it from now;
     /// what waits may start. UnknownCapability for one it cannot command.
     Reason setPrecedence(std::size_t capability, std::uint32_t precedence, const sim::VehicleState& state, double now) noexcept;
     std::uint32_t precedence(std::size_t capability) const noexcept;
 
     /// Everything the checks found for the last NEW, validation or UPDATE this
-    /// host answered (docs/flight-autonomy.md, 4.8): every finding - the first
+    /// host answered (docs/architecture/modules/simulation/flight-autonomy.md, 4.8): every finding - the first
     /// the answer's reason - and every value flown other than asked. The
     /// existing entry points' per-step path leaves it as it was.
     const CommandDetails& details() const noexcept { return details_; }
@@ -470,7 +470,7 @@ public:
     /// The live activities - those flying, then those waiting to start - then
     /// the ended ones it remembers, newest first.
     std::vector<ActivityRecord> activities() const;
-    /// Its availability as a policy is answered (docs/flight-autonomy.md, 4.1,
+    /// Its availability as a policy is answered (docs/architecture/modules/simulation/flight-autonomy.md, 4.1,
     /// 4.5 and 4.6): every reason that holds - the vehicle's own (a diverged
     /// vehicle), the flight phase (the airborne guidance on the ground), the
     /// platform's restriction, a support effector's placard - the first of them
@@ -518,7 +518,7 @@ private:
         float deviatingS = 0.0f;     ///< how long it has moved away from the altitude it commands (7.3: kActivityDeviating)
     };
 
-    /// An activity waiting to start (docs/flight-autonomy.md, 4.9): its record
+    /// An activity waiting to start (docs/architecture/modules/simulation/flight-autonomy.md, 4.9): its record
     /// and its command as given, prepared afresh from the state when it starts.
     struct Waiting {
         bool used = false;
@@ -538,7 +538,7 @@ private:
         bool suggested = false;
         TaskId suggestion = 0;
         bool resumed = false; ///< it flew before (disabled, unassigned): its start window was its first start's
-        PatternShape shape{};  ///< a pattern's (docs/flight-autonomy.md, 4.23)
+        PatternShape shape{};  ///< a pattern's (docs/architecture/modules/simulation/flight-autonomy.md, 4.23)
         CurveShape curveShape{}; ///< a curve's reference in a frame (4.27)
         std::vector<RouteLoiter> loiters; ///< a route's (4.31; room for the path store's, reserved at its NEW)
         std::vector<RouteState> states;   ///< a route's planned states (4.34; likewise)
@@ -560,7 +560,7 @@ private:
         Command command{};
         std::vector<Waypoint> waypoints;
         std::vector<NurbsSegment> segments;
-        PatternShape shape{};               ///< a pattern's (docs/flight-autonomy.md, 4.23)
+        PatternShape shape{};               ///< a pattern's (docs/architecture/modules/simulation/flight-autonomy.md, 4.23)
         CurveShape curveShape{};            ///< a curve's reference in a frame (4.27)
         std::vector<RouteLoiter> loiters;   ///< a route's (4.31)
         std::vector<RouteState> states;     ///< a route's planned states (4.34)
@@ -606,7 +606,7 @@ private:
     SupportCommand supportCommandOf(std::size_t slot) const noexcept;
     /// What a contender may do about a live activity on its axes.
     enum class Standing : std::uint8_t { Takes, Waits, Refused };
-    /// The rules of docs/flight-autonomy.md, 4.9: a higher source's activity
+    /// The rules of docs/architecture/modules/simulation/flight-autonomy.md, 4.9: a higher source's activity
     /// refuses an interrupting command (AuthorityHeld) and is waited for by the
     /// rest; the platform's interrupting command takes any rank; a policy's
     /// that does not interrupt waits; otherwise precedence, then rank decide -
@@ -619,7 +619,7 @@ private:
                        ActivityId& blocker) const noexcept;
     /// A NEW's command, newer than every activity's.
     static constexpr ActivityId kNewest = ~ActivityId{0};
-    /// A command's time window (docs/flight-autonomy.md, 4.9): each bound NaN
+    /// A command's time window (docs/architecture/modules/simulation/flight-autonomy.md, 4.9): each bound NaN
     /// or finite and in order (InvalidParameter), and one it can still meet at
     /// `now` - an end window not yet closed, a critical start window not yet
     /// closed (TimeConstraint).
@@ -650,7 +650,7 @@ private:
                 Span<const NurbsSegment> curve, double now) noexcept;
     /// A support command's or the engines' NEW (or waiting activity) set directly.
     void launchDirect(const Launch& what, const CommandOptions& options, const SupportCommand& setpoint, double now) noexcept;
-    /// A NEW's record, pending, from its options (docs/flight-autonomy.md, 4.8, 4.9), into `record`.
+    /// A NEW's record, pending, from its options (docs/architecture/modules/simulation/flight-autonomy.md, 4.8, 4.9), into `record`.
     void makeRecord(ActivityRecord& record, ActivityId id, std::size_t capability, const CommandOptions& options, AxisMask axes, double now) const noexcept;
     /// Room to wait: a free entry, else null (QueueFull).
     Waiting* freeWaiting();
@@ -660,7 +660,7 @@ private:
     /// A waiting activity ends: its record kept with the ended ones.
     void endWaiting(Waiting& w, ActivityState state, Reason reason, double now) noexcept;
     /// What waits and may start now starts, in order of source, precedence,
-    /// rank, then age; what may not waits on (docs/flight-autonomy.md, 4.9).
+    /// rank, then age; what may not waits on (docs/architecture/modules/simulation/flight-autonomy.md, 4.9).
     /// A waiting activity whose windows it can no longer meet fails. True if
     /// one started. Nothing waiting, nothing done.
     bool schedule(const sim::VehicleState& state, double now) noexcept { return waitingCount_ && scheduleWaiting(state, now); }
@@ -714,29 +714,29 @@ private:
     CommandResult valid(const CommandResult& detail) const noexcept;
     /// The setpoint of the live hsa activity, if one flies (a NEW continues what it commanded).
     const HsaCommand* liveHsa() const noexcept;
-    /// A NEW hsa (docs/vehicle-interface.md, 4.4): its references checked, the
+    /// A NEW hsa (docs/architecture/modules/simulation/vehicle-interface.md, 4.4): its references checked, the
     /// fields it leaves out from the live hsa it replaces or the state, its
     /// angles wrapped. InvalidParameter (with the field in `detail`) if malformed.
     Reason resolveHsa(HsaCommand& c, const sim::VehicleState& state, CommandResult& detail) const noexcept;
-    /// A speed optimisation the vehicle can fly (docs/flight-autonomy.md,
+    /// A speed optimisation the vehicle can fly (docs/architecture/modules/simulation/flight-autonomy.md,
     /// 4.17): none asked for, or its performance tables to fly it from -
     /// without them NotImplemented, the field (`field`) in `detail`.
     Reason optimisable(double optimization, std::int16_t field, CommandResult& detail) const noexcept;
     /// What a flight with an end needs, against what the vehicle has above
-    /// its reserve (docs/flight-autonomy.md, 4.18): a route that does not
+    /// its reserve (docs/architecture/modules/simulation/flight-autonomy.md, 4.18): a route that does not
     /// repeat, to its last point (its loiters' times too: 4.31); a timed pattern; a curve, to its end -
     /// complete, and checked: its route or curve in the scratch plan. Flown
     /// level, each leg at its speed and altitude, at the weight now: the
     /// performance tables' burn there, else what it consumes now. `energy` 0:
     /// nothing to judge (no end, no energy, no speed).
     CommandDetails::Endurance endurance(const Command& setpoint, const sim::VehicleState& state, double now = kUnknown) const noexcept;
-    /// Where a commanded path first goes below the terrain (docs/flight-autonomy.md,
+    /// Where a commanded path first goes below the terrain (docs/architecture/modules/simulation/flight-autonomy.md,
     /// 4.19): a route's legs and turns from where the aircraft is (its loiters' ways in and laps: 4.31), and what it
     /// flies after its last point; a pattern's lap and its entry; a curve; an
     /// hsa's line ahead for a minute - complete, its route or curve in the
     /// scratch plan. Sampled at the ground's spacing; `hit` 0: clear.
     CommandDetails::Terrain terrain(const Command& setpoint, const sim::VehicleState& state) const noexcept;
-    /// The declination where the aircraft is, at the world's date (docs/flight-autonomy.md, 4.22): what a magnetic
+    /// The declination where the aircraft is, at the world's date (docs/architecture/modules/simulation/flight-autonomy.md, 4.22): what a magnetic
     /// direction is turned by to be true.
     double declinationNow(const sim::VehicleState& state) const noexcept;
     /// The world's date as the magnetic model reads it (fsim/Magnetic.h).
@@ -759,13 +759,13 @@ private:
     /// as limitHsa: named `speedIndex` or `altitudeIndex` (a field, or a
     /// waypoint - then `speedField` and `altitudeField`, its fields). A
     /// rotorcraft's airspeed within its tables' top level speed at that
-    /// altitude, at its weight now (docs/flight-autonomy.md, 4.48).
+    /// altitude, at its weight now (docs/architecture/modules/simulation/flight-autonomy.md, 4.48).
     void limitFlight(double& speed, double speedReference, double& altitude, double altitudeReference, const sim::VehicleState& state, CheckLog& log,
                      std::int16_t speedIndex, std::int16_t altitudeIndex, std::int16_t speedField = -1, std::int16_t altitudeField = -1) const noexcept;
     /// A rotorcraft's velocity command: its airspeed (along its nose) within
     /// its tables' top level speed at the altitude and weight now, as limitHsa.
     void limitVelocity(VelocityCommand& c, const sim::VehicleState& state, CheckLog& log) const noexcept;
-    /// A route's options and waypoints (docs/vehicle-interface.md, 4.5 and
+    /// A route's options and waypoints (docs/architecture/modules/simulation/vehicle-interface.md, 4.5 and
     /// 5.1), into the scratch plan: the options whole and in range
     /// (InvalidParameter), the waypoints completed (InvalidWaypoint); then,
     /// unless the range policy is None, each point's speed, altitude, bank and
@@ -775,7 +775,7 @@ private:
     /// smaller, the gradient at its climb rate; kClamped) or, with Reject,
     /// findings (InvalidWaypoint, PerformanceLimit) naming each point. The
     /// malformed are returned at once, the point in the log's result. Its
-    /// loiters (docs/flight-autonomy.md, 4.31) into the plan too: 16 at most,
+    /// loiters (docs/architecture/modules/simulation/flight-autonomy.md, 4.31) into the plan too: 16 at most,
     /// each at its loiter point (route::loiterFault), checked as a pattern
     /// NEW (checkLoiter), completed where it flies (completeLoiters) and,
     /// checked, limited as a pattern is (limitPattern at its point).
@@ -840,7 +840,7 @@ private:
     /// The flying route reset (4.10), its `c` from its first start again: the states it resumed past back ahead of those
     /// it kept (4.34), a linked one's flight order from there (4.36; Paths.cpp). The path store rewritten where it changes.
     void resetRoute(const RouteCommand& c) noexcept;
-    /// A linked route's flight order into the plan (docs/flight-autonomy.md, 4.36; Paths.cpp), `count` points given - its
+    /// A linked route's flight order into the plan (docs/architecture/modules/simulation/flight-autonomy.md, 4.36; Paths.cpp), `count` points given - its
     /// paths checked (route::pathFault), from its start along each point's next (route::flightOrder), its points reordered:
     /// those it flies first, in order, the rest after. A route with neither paths nor a point's next is left as it is.
     /// InvalidWaypoint naming the point for paths that do not tile the points, a next that is none, round one point.
@@ -852,13 +852,13 @@ private:
     /// by them, its paths, branches and terminators - a suggestion's, a waiting one's.
     void givenRoute(std::vector<Waypoint>& points, std::vector<RouteLoiter>& loiters, std::vector<RouteState>& states,
                     std::vector<RoutePath>& paths, std::vector<RouteBranch>& branches, std::vector<RouteTerminator>& terminators) const;
-    /// A route's conditional branches checked and kept in the plan (docs/flight-autonomy.md, 4.37; Branches.cpp), `plan`
+    /// A route's conditional branches checked and kept in the plan (docs/architecture/modules/simulation/flight-autonomy.md, 4.37; Branches.cpp), `plan`
     /// holding its paths and `waypoints` as given: InvalidWaypoint naming a branch's point for one that is none - 17 or more,
     /// at a point it has not, a next that is none or its own point, a condition malformed, a flight on from it that is none
     /// (round one point: `repeat` the route's); NotImplemented for a mission critical or lost comms contingency (FA-16).
     Reason checkBranches(route::Plan& plan, Span<const Waypoint> waypoints, Span<const RouteBranch> branches, bool repeat,
                          CommandResult& detail) const noexcept;
-    /// A route's civil path terminators checked and kept in the plan (docs/flight-autonomy.md, 4.38; Terminators.cpp),
+    /// A route's civil path terminators checked and kept in the plan (docs/architecture/modules/simulation/flight-autonomy.md, 4.38; Terminators.cpp),
     /// `waypoints` as given: InvalidWaypoint naming the point for data that is none - 65 or more, at a point it has not,
     /// two for one point, a field not finite or a code not whole, data its point's leg has none of, a course to fix without
     /// its course, a radius to fix without its centre or its way round - and for a leg its segment does not define (a
@@ -873,14 +873,14 @@ private:
     /// its start turn's; a course to fix whose point before is past it; after a start turn point anything but an arc,
     /// after a capture anything but a track or a course to fix on its course. An arc the aircraft cannot turn, a finding.
     Reason checkLegs(const route::Plan& plan, CheckLog& log) const noexcept;
-    /// Its later laps' legs where they differ from its first's (docs/flight-autonomy.md, 4.36; Laps.cpp; `plan` planned, its
+    /// Its later laps' legs where they differ from its first's (docs/architecture/modules/simulation/flight-autonomy.md, 4.36; Laps.cpp; `plan` planned, its
     /// first lap checked): the arcs from a start turn at the point it loops back to, its course left out, checked as the first
     /// lap's are (4.30) - InvalidWaypoint naming the point an arc reaches for one sweeping more than 170 degrees or other than
     /// its radius given, and naming an end whose course is not its arc's there; an arc the aircraft cannot turn a finding, the
     /// turn after them flown smaller than its legs allow as the first lap's, a gradient steeper than it climbs flown at its
     /// rate - what the first lap's check found not found again.
     Reason checkLaps(route::Plan& plan, const sim::VehicleState& state, double windMs, CheckLog& log, CommandResult& detail) const noexcept;
-    /// The leg into point k at the world's time `timeS` (docs/flight-autonomy.md, 4.29, 4.34; Moving.cpp; `plan` placed now):
+    /// The leg into point k at the world's time `timeS` (docs/architecture/modules/simulation/flight-autonomy.md, 4.29, 4.34; Moving.cpp; `plan` placed now):
     /// its ends where their frames will be then - a moving frame's at its velocity, a vehicle's where its velocity now carries
     /// it; a point in no frame, or a fixed one, where it is - the route's start from where the aircraft is.
     route::Leg legAt(const route::Plan& plan, std::uint32_t k, double timeS, const sim::VehicleState& state) const noexcept;
@@ -900,12 +900,12 @@ private:
     static constexpr std::int16_t kLoiterField = 100;
     /// The route checkRoute left in the scratch plan, into the path store: flown afresh.
     void writeRoute();
-    /// A pattern's fields (docs/vehicle-interface.md, 4.6): whole numbers for
+    /// A pattern's fields (docs/architecture/modules/simulation/vehicle-interface.md, 4.6): whole numbers for
     /// its kind, references and way round, the rest finite and in range (a
     /// radius and a speed above 0, legs from 0, a duration above 0); in an
     /// UPDATE (`merge`) a reference needs its value. InvalidParameter with the field.
     static Reason checkPattern(const PatternCommand& c, bool merge, CommandResult& detail) noexcept;
-    /// A pattern's shape (docs/flight-autonomy.md, 4.23), its fields numbered after the PatternCommand's: its
+    /// A pattern's shape (docs/architecture/modules/simulation/flight-autonomy.md, 4.23), its fields numbered after the PatternCommand's: its
     /// direction reference whole, a heading finite, a leg time from 0, a bank above 0 and below a right angle, laps
     /// whole from 0, points whole (a latitude with its longitude), a second radius above 0; in an UPDATE (`merge`) a
     /// direction reference needs a course or a heading. InvalidParameter with the field.
@@ -1019,7 +1019,7 @@ private:
     /// The scratch shape into the path store, for the pattern that flies: where it has one, or one flew before - its
     /// frame with it.
     void writeShape();
-    /// Where a pattern is (docs/flight-autonomy.md, 4.25): a hover only where the aircraft hovers (the support table's
+    /// Where a pattern is (docs/architecture/modules/simulation/flight-autonomy.md, 4.25): a hover only where the aircraft hovers (the support table's
     /// reason, the pattern field named), and given nothing that shapes a circuit (route::hoverFault, of what was given:
     /// `given` and `givenShape` in an UPDATE, whose merge's other fields are the pattern's it was, cleared); a point in a
     /// frame the session has, resolved where it is now into the pattern's latitude and longitude (and its altitude,
@@ -1028,7 +1028,7 @@ private:
                         const PatternShape* givenShape = nullptr) noexcept;
     /// A hover pattern's support here (4.25): None, or its row's NotSupported or NotImplemented.
     Reason hoverSupport() const noexcept;
-    /// A curve's options and segments (docs/vehicle-interface.md, 4.7 and 5.1):
+    /// A curve's options and segments (docs/architecture/modules/simulation/vehicle-interface.md, 4.7 and 5.1):
     /// the options whole and finite (InvalidParameter); in a NEW, the
     /// reference where the aircraft is if left out; 1 to 10 segments, finite,
     /// each starting within a metre of where the one before ends (appended:
@@ -1041,7 +1041,7 @@ private:
     /// fastest it flies (InvalidCurve, whatever the policy, with the section),
     /// every segment steeper than it climbs (clamped, or PerformanceLimit, with the section).
     Reason checkCurve(CurveCommand& c, Span<const NurbsSegment> segments, bool appending, const sim::VehicleState& state, CheckLog& log);
-    /// A NEW curve's reference (docs/flight-autonomy.md, 4.27), from the scratch curveShape_: its frame's fields whole
+    /// A NEW curve's reference (docs/architecture/modules/simulation/flight-autonomy.md, 4.27), from the scratch curveShape_: its frame's fields whole
     /// and in range, offsets only with a frame (InvalidParameter, fields 14 to 19); its points turned only with a frame
     /// (field 11); in a frame the session has, placed where the frame is now (its frame, turn and pose into the scratch;
     /// an unknown one InvalidParameter, field 14); left out, where the aircraft is; its altitude, left out, the
@@ -1076,7 +1076,7 @@ private:
     };
     /// The vehicle's own availability for a capability, apart from the platform's restrictions.
     CapabilityStatus vehicleStatus(std::size_t capability, const sim::VehicleState& state) const noexcept;
-    /// The flight phase's answer to a policy (docs/flight-autonomy.md, 4.5):
+    /// The flight phase's answer to a policy (docs/architecture/modules/simulation/flight-autonomy.md, 4.5):
     /// OnGround for the platform's airborne guidance on the ground, else None.
     /// FA's own sources and running activities never meet it.
     static Reason phase(const CapabilityDescriptor& d, const sim::VehicleState& state) noexcept;
@@ -1143,7 +1143,7 @@ private:
     std::uint32_t controlRevision_ = 0;
     std::uint32_t loopsSeen_ = 0; ///< the runtime's loops revision performance_ is from
     bool divergedSeen_ = false;   ///< (a divergence changes every capability's availability: counted)
-    // its load and its abnormal states (docs/vehicle-interface.md, 7.3)
+    // its load and its abnormal states (docs/architecture/modules/simulation/vehicle-interface.md, 7.3)
     double massKg_ = kUnknown;          ///< what it weighs, as last told (setLoad)
     double referenceMassKg_ = kUnknown; ///< the weight its profile's speeds were flown at: its tables' at the fuel it was made with, else what it weighed then
     double loadSpeedRatio_ = 1.0;       ///< Performance::loadSpeedRatio
@@ -1167,7 +1167,7 @@ private:
     double curveTurn_ = 0.0;      ///< its axes' turn as placed
     FramePose curvePose_{};       ///< its frame's pose as placed: its points turned in three dimensions by its attitude
 
-    // route plans (docs/flight-autonomy.md, 4.39): Plans.cpp's, apart from the rest, last so that nothing moves
+    // route plans (docs/architecture/modules/simulation/flight-autonomy.md, 4.39): Plans.cpp's, apart from the rest, last so that nothing moves
     struct PlanStore;
     struct PlanStoreFree {
         void operator()(PlanStore* store) const noexcept;

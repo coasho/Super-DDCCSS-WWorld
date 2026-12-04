@@ -1,6 +1,6 @@
 #pragma once
 
-// fsim SDK: agents and the referee (ADR-31, docs/agent-boundary.md; docs/sdk/boundary.md).
+// fsim SDK: agents and the referee (ADR-31, docs/architecture/design/agent-boundary.md; docs/sdk/boundary.md).
 //
 // An Agent is a mission autonomy's decisions bound to one aircraft: what an MA may read of its own platform and do with
 // it, as itself. The range (whoever holds the World) makes one with World::createAgent and hands it to the MA's code;

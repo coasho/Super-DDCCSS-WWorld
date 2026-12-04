@@ -1,4 +1,4 @@
-// The navigation report (docs/flight-autonomy.md, 4.14; ADR-29 FA-3b; A-GRA's
+// The navigation report (docs/architecture/modules/simulation/flight-autonomy.md, 4.14; ADR-29 FA-3b; A-GRA's
 // MA_NavigationReport, STS-07): what a vehicle flies on and how much it has -
 // fuel in its tanks or a battery's charge - its consumption now, which is
 // what leaves them, its endurance at that, its playtime to a recovery point

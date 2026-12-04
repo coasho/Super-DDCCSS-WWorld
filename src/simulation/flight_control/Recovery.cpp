@@ -1,4 +1,4 @@
-// A-GRA's RECOVERY to an airfield's runway (docs/flight-autonomy.md, 4.53; ADR-29 FA-10a: RCV-01, RCV-04): the host resolves
+// A-GRA's RECOVERY to an airfield's runway (docs/architecture/modules/simulation/flight-autonomy.md, 4.53; ADR-29 FA-10a: RCV-01, RCV-04): the host resolves
 // the runway's landing line at the NEW and lays out the approach as a route - a wing's onto the extended centre line and down
 // its glide slope, a rotorcraft's to a hover over the runway - and the "recovery" behaviour flies it, then a wing's flare,
 // touchdown and rollout, a rotorcraft's vertical descent to the ground.

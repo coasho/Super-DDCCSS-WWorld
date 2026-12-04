@@ -1,4 +1,4 @@
-"""A-GRA's route plans through Python (docs/flight-autonomy.md, 4.39): prepared for upload, published, uploaded and read back
+"""A-GRA's route plans through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.39): prepared for upload, published, uploaded and read back
 with their planning metadata; prepared for activation and activated; superseded; deactivated before they execute and not
 after; FA's own deactivation; a plan for planning use only never activated; A-GRA's names for their states."""
 import math
@@ -119,7 +119,7 @@ class RoutePlansTest(unittest.TestCase):
 
 
     def test_airfields_and_fa_plans(self):
-        """FA's airfields and its own plans (docs/flight-autonomy.md, 4.40): loaded by the platform, read back, read only to MA;
+        """FA's airfields and its own plans (docs/architecture/modules/simulation/flight-autonomy.md, 4.40): loaded by the platform, read back, read only to MA;
         MA's own for a landing refused."""
         v = self.v
         lat, lon = v.state.latitude_rad, v.state.longitude_rad
@@ -163,7 +163,7 @@ class RoutePlansTest(unittest.TestCase):
 
 
     def test_validated_in_the_wind_given(self):
-        """A route plan validated without flying it (docs/flight-autonomy.md, 4.41): its corners' turns fit in calm air, not
+        """A route plan validated without flying it (docs/architecture/modules/simulation/flight-autonomy.md, 4.41): its corners' turns fit in calm air, not
         with 20 m/s behind them; modified to validate, valid; a patch over its parts; A-GRA's form."""
         v = self.v
         lat, lon = v.state.latitude_rad, v.state.longitude_rad

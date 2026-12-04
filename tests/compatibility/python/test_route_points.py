@@ -1,4 +1,4 @@
-"""A route's waypoints as A-GRA's schema gives them, through Python (docs/flight-autonomy.md, 4.29): an altitude block, a
+"""A route's waypoints as A-GRA's schema gives them, through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.29): an altitude block, a
 waypoint and its type, a point in a frame - by name, read back - a ship's route flown over the ship, and what is not
 built yet refused, naming the point."""
 import math

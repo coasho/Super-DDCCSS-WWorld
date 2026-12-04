@@ -1,4 +1,4 @@
-// A route segment's climb optimisation (docs/flight-autonomy.md, 4.32; ADR-29 FA-6c2): the rate the aircraft climbs
+// A route segment's climb optimisation (docs/architecture/modules/simulation/flight-autonomy.md, 4.32; ADR-29 FA-6c2): the rate the aircraft climbs
 // or descends at holding its speed, and the altitude an efficient change holds - both from its performance tables; and
 // the speeds it flies level at, a required time of arrival's (4.33; FA-6d1).
 #include "simulation/flight_control/Route.h"

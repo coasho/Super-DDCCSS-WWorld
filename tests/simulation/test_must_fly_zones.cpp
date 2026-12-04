@@ -1,4 +1,4 @@
-// A must fly into a zone (docs/flight-autonomy.md, 4.43; ADR-29 FA-8b1): A-GRA's ZoneTarget and OpZone - a polygon with holes,
+// A must fly into a zone (docs/architecture/modules/simulation/flight-autonomy.md, 4.43; ADR-29 FA-8b1): A-GRA's ZoneTarget and OpZone - a polygon with holes,
 // an ellipse, a rectangle, a slant range area, within a band of altitudes, on the Earth or in a frame, moving - entered: the
 // route aims a little inside its nearest point (or its edge the window's way), and the must fly completes once the aircraft is
 // in it.

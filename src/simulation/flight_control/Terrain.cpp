@@ -1,4 +1,4 @@
-// Where a commanded path meets the terrain (docs/flight-autonomy.md, 4.19; A-GRA's VIOLATION_TERRAIN and its
+// Where a commanded path meets the terrain (docs/architecture/modules/simulation/flight-autonomy.md, 4.19; A-GRA's VIOLATION_TERRAIN and its
 // TerrainConstraint): the first place along a route, a pattern, a curve or an hsa's line ahead that is below the
 // ground. Checked at a NEW or an UPDATE, never stepped: in a file of its own.
 #include "simulation/flight_control/CapabilityHost.h"

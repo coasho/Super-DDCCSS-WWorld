@@ -1,4 +1,4 @@
-// Discovery that tells the truth (docs/flight-autonomy.md, section 4): a
+// Discovery that tells the truth (docs/architecture/modules/simulation/flight-autonomy.md, section 4): a
 // vehicle's support for every public feature - supported, partial, not
 // implemented (with the stage), not supported (with the rules and the
 // aircraft's evidence) - the refusals that say which, availability apart from

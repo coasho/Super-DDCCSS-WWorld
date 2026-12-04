@@ -334,7 +334,7 @@ FSIM_ALWAYS_INLINE void ControlStack::cascade(const ControlContext& ctx, std::si
     [[maybe_unused]] SpeedFloor floor{floorCasMs_, floorSinkingS_, false, false, floorSteadyS_, report_->floorDescentMs};
     [[maybe_unused]] LimitState here{&ctx.sensed, tasPerCas_, tasPerMach_, bankCos_};
     if constexpr (Protected) {
-        // the turn margin and the speed floor (docs/vehicle-interface.md, 7.3) are a flight mode's and a behaviour's: a
+        // the turn margin and the speed floor (docs/architecture/modules/simulation/vehicle-interface.md, 7.3) are a flight mode's and a behaviour's: a
         // setpoint given at a lower level is flown as it is given, within the envelope alone - the airspeed and the
         // bank a consumer asked for itself
         if (slot.level == Level::Behavior) here.bankCapRad = bankCapRad_, here.floor = &floor;
@@ -504,7 +504,7 @@ void ControlStack::selectLimits(const ControlContext& ctx, bool state) noexcept 
     if (!state || config_->protection.mode != ProtectionMode::Limit) return;
     const LimitState here = limitState(ctx.sensed, *active_, config_->protection); // as the loops see it
     tasPerCas_ = here.tasPerCas, tasPerMach_ = here.tasPerMach, bankCos_ = here.bankCos, bankCapRad_ = here.bankCapRad;
-    // (on its speed floor it has no thrust to spare for a turn's drag: its turns the shallowest - docs/vehicle-interface.md, 7.3)
+    // (on its speed floor it has no thrust to spare for a turn's drag: its turns the shallowest - docs/architecture/modules/simulation/vehicle-interface.md, 7.3)
     if (floorCasMs_ > 0.0) bankCapRad_ = std::min(bankCapRad_, kTurnBankFloorRad);
 }
 

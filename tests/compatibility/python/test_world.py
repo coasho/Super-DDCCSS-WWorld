@@ -549,7 +549,7 @@ class CapabilityTest(unittest.TestCase):
         self.assertEqual(flaps.info.reason, "requested")
 
     def test_support_and_availability(self):
-        """Discovery that tells the truth (docs/flight-autonomy.md, 4): what an aircraft can do at all, and now."""
+        """Discovery that tells the truth (docs/architecture/modules/simulation/flight-autonomy.md, 4): what an aircraft can do at all, and now."""
         world = make_world(name="py-discovery")
         viper = fly(world, "viper", type="jsbsim:f16c", altitude_msl_m=3000.0, airspeed_ms=160.0)
         self.assertIn("fsim.guidance.must_fly", fsim.SUPPORT_FEATURES)

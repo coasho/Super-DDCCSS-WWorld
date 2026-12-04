@@ -1,4 +1,4 @@
-// The terrain under a commanded path (docs/flight-autonomy.md, 4.19; A-GRA's VIOLATION_TERRAIN with its
+// The terrain under a commanded path (docs/architecture/modules/simulation/flight-autonomy.md, 4.19; A-GRA's VIOLATION_TERRAIN with its
 // TerrainConstraint, VI 1.2.6.9's elevation request): a route, a pattern, a curve or an hsa that would go below the
 // ground is refused terrain_conflict at its NEW or its UPDATE, with the place it would meet it and when; what clears
 // it flies; the query answers the ground the physics has. The ground: a ridge 1,500 m high across the way east.
@@ -167,7 +167,7 @@ TEST_CASE("terrain: a route's loiter is walked where it flies - an orbit into th
           "[terrain_check]") {
     session::World w(ridged("terrain-loiter"));
     const auto v = spawn(w, "c172x", 0.0, 1000.0);
-    // level at 1,000 m, 3 km east, then an orbit at 8 km east (docs/flight-autonomy.md, 4.31): of 3 km its circle reaches
+    // level at 1,000 m, 3 km east, then an orbit at 8 km east (docs/architecture/modules/simulation/flight-autonomy.md, 4.31): of 3 km its circle reaches
     // 11 km east, into the ridge; of 800 m it keeps clear of it - the legs clear either way
     Waypoint at = east(8000.0, 1000.0);
     at.kind = static_cast<double>(EndPointKind::LoiterPoint);
@@ -198,7 +198,7 @@ TEST_CASE("terrain: a climb optimisation is walked as the lowest it could fly - 
     spec.initial.airspeedTrueMs = 50.0;
     const auto v = w.createVehicle(spec);
     REQUIRE(v != 0);
-    // 3 km east at 1,400 m, then on to 20 km east at 1,600 m, over the ridge 10 km east (docs/flight-autonomy.md, 4.32):
+    // 3 km east at 1,400 m, then on to 20 km east at 1,600 m, over the ridge 10 km east (docs/architecture/modules/simulation/flight-autonomy.md, 4.32):
     // climbing at once, even at the least rate its tables give it clears the ridge; an efficient climb is walked from the
     // latest it could start - there, whichever it would choose, still at 1,400 m at the ridge
     Waypoint up = east(20000.0, 1600.0);

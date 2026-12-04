@@ -1,4 +1,4 @@
-// A curve's reference and control points as A-GRA's schema gives them (docs/flight-autonomy.md, 4.27; ADR-29 FA-5d2):
+// A curve's reference and control points as A-GRA's schema gives them (docs/architecture/modules/simulation/flight-autonomy.md, 4.27; ADR-29 FA-5d2):
 // its altitude in a reference - above the ground over rising terrain - and within a range; its points' third read
 // three ways, flown alike; laid out along great circles and rhumb lines, measured against those lines computed here;
 // turned with a moving frame and carried by it; a vehicle's frame gone; and what does not make a reference refused,

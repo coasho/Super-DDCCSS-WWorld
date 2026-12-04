@@ -1,6 +1,6 @@
 #pragma once
 
-// Operational lines' geometry (docs/flight-autonomy.md, 4.44; A-GRA's LineType): checked as A-GRA's schema restricts them,
+// Operational lines' geometry (docs/architecture/modules/simulation/flight-autonomy.md, 4.44; A-GRA's LineType): checked as A-GRA's schema restricts them,
 // and laid out in the plane at their reference point - north and east metres from it (x and y along the axes of a frame the
 // line is in) - with the altitude, band and widths at each vertex, for a must fly to fly through as a corridor. Nothing
 // here allocates.

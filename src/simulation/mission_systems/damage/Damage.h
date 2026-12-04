@@ -1,6 +1,6 @@
 #pragma once
 
-// A warhead's damage to an aircraft (ADR-30, MS-7g's damage part, docs/mission-systems.md G1 - G4): the physical
+// A warhead's damage to an aircraft (ADR-30, MS-7g's damage part, docs/architecture/modules/simulation/adr-30-mission-systems.md G1 - G4): the physical
 // chain from a detonation to what it breaks - the warhead's fragments (Gurney's velocity, the spray's zones, slowed
 // by the air), each one's flight across the target in its attitude, its penetration of the skin (THOR) and what it
 // strikes behind it, and the blast (free-air Kingery-Bulmash, scaled for altitude) on each skin panel. Pure: the

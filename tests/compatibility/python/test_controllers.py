@@ -1,4 +1,4 @@
-"""Named controllers through Python (docs/flight-autonomy.md, 4.12; A-GRA's several MA services): a grant is one
+"""Named controllers through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.12; A-GRA's several MA services): a grant is one
 controller's, and under ControlMode.GRANTED only its holder commands the capability and addresses what it flies."""
 import unittest
 

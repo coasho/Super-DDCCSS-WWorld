@@ -17,7 +17,7 @@ constexpr std::uint16_t R1 = R(Rule::Hover), R2 = R(Rule::GroundTaxi), R3 = R(Ru
                         R9 = R(Rule::ReleasableStores), R10 = R(Rule::Aerobatic), R11 = R(Rule::WheelBrakes), R12 = R(Rule::PitchTrim),
                         R13 = R(Rule::EngineThrottles);
 
-/// A public feature (docs/flight-autonomy.md, 4.2): its identifier, the
+/// A public feature (docs/architecture/modules/simulation/flight-autonomy.md, 4.2): its identifier, the
 /// capability that carries it (itself, for a capability), what the platform
 /// has built of it, the stage that builds the rest, the rules that govern it
 /// (it applies where any of them admits the aircraft; 0 everywhere) and,

@@ -103,7 +103,7 @@ public:
     Pid airspeed{0.06, 0.02, 0.0, 0.5, 0.0, 1.0};
     double headingGain = 1.5;      ///< rad roll per rad heading error
     /// rudder per rad sideslip: a positive rudder yaws the nose left and a positive sideslip is the nose left of the air's
-    /// path, so it is negative - in a 30 deg bank the stock C172P slipped 1.12 deg at +1, 0.65 at -1 (docs/flight-autonomy.md,
+    /// path, so it is negative - in a 30 deg bank the stock C172P slipped 1.12 deg at +1, 0.65 at -1 (docs/architecture/modules/simulation/flight-autonomy.md,
     /// 4.54). An aircraft's law sets its own from its rudder's measured step (Laws.cpp)
     double rudderBetaGain = -1.0;
     double throttleFeedforward = 0.55;
@@ -392,7 +392,7 @@ private:
     double altitude_ = 0.0, airspeed_ = kHold, floorAglM_ = 150.0;
 };
 
-/// "launch": A-GRA's LAUNCH from an airfield's runway (docs/flight-autonomy.md, 4.49). params: airfield and runway (their
+/// "launch": A-GRA's LAUNCH from an airfield's runway (docs/architecture/modules/simulation/flight-autonomy.md, 4.49). params: airfield and runway (their
 /// ids: the vehicle's, 4.40), complete_agl_m (450: where a wing's departure ends, climbed out and cleaned up) and hover_agl_m
 /// (10: a rotorcraft's hover). The host resolves the runway at the NEW into the parameters it flies by (its takeoff line,
 /// course and elevation; a wing's rotation and climb speeds). A wing lines up on the runway's centre line, rolls at full
@@ -452,7 +452,7 @@ private:
     bool derotating_ = false; ///< a landing's rollout: its nose being lowered, its brakes off
 };
 
-/// "taxi": A-GRA's taxi route, flown on the ground (docs/flight-autonomy.md, 4.51; WPT-26). points: where it taxies, in turn
+/// "taxi": A-GRA's taxi route, flown on the ground (docs/architecture/modules/simulation/flight-autonomy.md, 4.51; WPT-26). points: where it taxies, in turn
 /// (BehaviorCommand::points: their latitude and longitude); params: speed_ms (8: its taxi speed, 1 to 15). The host checks
 /// the route at the NEW against the aircraft's tightest turn on its wheels and draws each corner as an arc wider than that;
 /// the behaviour steers its nose wheel along the legs and arcs, slows for the arcs and for the end, stops short of another
@@ -564,7 +564,7 @@ FSIM_API Reason admitWaypoints(const BehaviorCommand& command, const sim::Vehicl
 /// least twice the least for a loop or an Immelmann (over the top with speed
 /// to spare), the least times the square root of the load factor for a roll
 /// or a split-S, where the aircraft's least is known (a fly-by-wire
-/// fighter's comes with the performance tables, docs/flight-autonomy.md
+/// fighter's comes with the performance tables, docs/architecture/modules/simulation/flight-autonomy.md
 /// FA-3); and a split-S the height for its half loop down and 300 m.
 /// PerformanceLimit with MinAirspeed or MinAltitude.
 FSIM_API Reason admitAerobatics(const BehaviorCommand& command, const sim::VehicleState& state, const Performance& performance,

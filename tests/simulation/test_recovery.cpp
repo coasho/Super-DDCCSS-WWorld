@@ -1,4 +1,4 @@
-// A-GRA's RECOVERY to an airfield's runway (docs/flight-autonomy.md, 4.53; ADR-29 FA-10a: RCV-01, RCV-04): a wing flies the
+// A-GRA's RECOVERY to an airfield's runway (docs/architecture/modules/simulation/flight-autonomy.md, 4.53; ADR-29 FA-10a: RCV-01, RCV-04): a wing flies the
 // approach the host laid out - a base leg, the extended centre line, the glide slope - flares, touches down in the touchdown zone
 // below its sink-rate limit and stops on the runway; a rotorcraft lands on its spot. The NEW's refusals name their fields. Its
 // go-around and missed approach (4.54; FA-10b: RCV-02, RCV-03): a crosswind beyond the type's limit waves it off, and it flies

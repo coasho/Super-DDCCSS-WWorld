@@ -1,6 +1,6 @@
 #pragma once
 
-// The public features and a vehicle's support for each (docs/flight-autonomy.md,
+// The public features and a vehicle's support for each (docs/architecture/modules/simulation/flight-autonomy.md,
 // 4.2 and 5): what the platform has built, and what the aircraft's
 // applicability rules exclude, with the evidence its design declares.
 
@@ -21,7 +21,7 @@ class CapabilityCatalog;
 inline constexpr std::size_t kRuleCount = static_cast<std::size_t>(Rule::Count);
 
 /// Which rules exclude an aircraft, and on what evidence: its declarations
-/// (docs/flight-autonomy.md, 5.2), or for the platform's own effectors
+/// (docs/architecture/modules/simulation/flight-autonomy.md, 5.2), or for the platform's own effectors
 /// (R12, R13) its profile. A rule no evidence decides excludes nothing.
 struct RuleVerdicts {
     std::uint16_t excluded = 0; ///< ruleBit

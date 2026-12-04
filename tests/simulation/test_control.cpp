@@ -157,7 +157,7 @@ TEST_CASE("the loop over pseudo-controls asks for damped rates and a load factor
 }
 
 TEST_CASE("the pitch's poles are placed again where the load factor lags longer", "[control]") {
-    // docs/flight-autonomy.md, 4.60: placed on the load factor's lag at the schedule's reference, its proportional and
+    // docs/architecture/modules/simulation/flight-autonomy.md, 4.60: placed on the load factor's lag at the schedule's reference, its proportional and
     // integral gains grow with the lag slower than that - as tas / eas^2 - and its damping is placed on it (zeta 0.8)
     PseudoAttitudeLoop loop;
     loop.pitch.kp = 0.5, loop.pitch.ki = 0.1, loop.pitch.kd = 0.2;
@@ -185,7 +185,7 @@ TEST_CASE("the pitch's poles are placed again where the load factor lags longer"
 }
 
 TEST_CASE("the bank's poles are placed again where the roll rate lags longer", "[control]") {
-    // docs/flight-autonomy.md, 4.63: as the pitch's (4.60) - the B-52H at its landing configuration's speed, 63 m/s, weaved
+    // docs/architecture/modules/simulation/flight-autonomy.md, 4.63: as the pitch's (4.60) - the B-52H at its landing configuration's speed, 63 m/s, weaved
     // 80 m about the centre line on the reference's and went around
     PseudoAttitudeLoop loop;
     loop.rollGain = 1.2, loop.rollDamping = 0.3, loop.maxRollRateRadS = 100.0;
@@ -209,7 +209,7 @@ TEST_CASE("the bank's poles are placed again where the roll rate lags longer", "
 }
 
 TEST_CASE("the speed loops integrate no further against a stopped throttle", "[control]") {
-    // docs/flight-autonomy.md, 4.63: fast at idle for 50 s, the U-2S's speed loops wound to their most and held its throttle at
+    // docs/architecture/modules/simulation/flight-autonomy.md, 4.63: fast at idle for 50 s, the U-2S's speed loops wound to their most and held its throttle at
     // idle 30 s into being slow, and it went around. Against a throttle at idle (or full), neither integrates that way
     sim::VehicleState s = levelFlight(60.0);
     Rng rng{1};

@@ -52,7 +52,7 @@ inline void mergeSpeed(double& speed, double& optimization, double givenSpeed, d
     if (!isHold(givenOptimization)) optimization = givenOptimization, speed = kHold;
 }
 
-/// A partial HSA (docs/vehicle-interface.md, 4.4): the fields given replace
+/// A partial HSA (docs/architecture/modules/simulation/vehicle-interface.md, 4.4): the fields given replace
 /// the commanded ones, the rest stay; a heading replaces a course, a course a
 /// heading; a speed a speed optimisation, an optimisation a speed.
 inline void mergeHsa(HsaCommand& dst, const HsaCommand& src) noexcept {
@@ -65,7 +65,7 @@ inline void mergeHsa(HsaCommand& dst, const HsaCommand& src) noexcept {
     if (!isHold(src.directionReference)) dst.directionReference = src.directionReference;
 }
 
-/// A partial pattern (docs/vehicle-interface.md, 4.6): each field given
+/// A partial pattern (docs/architecture/modules/simulation/vehicle-interface.md, 4.6): each field given
 /// replaces the commanded one; a speed a speed optimisation, an optimisation a speed.
 inline void mergePattern(PatternCommand& dst, const PatternCommand& src) noexcept {
     double* d[] = {&dst.pattern, &dst.latitudeRad, &dst.longitudeRad, &dst.altitudeM, &dst.altitudeReference, &dst.radiusM,
@@ -77,7 +77,7 @@ inline void mergePattern(PatternCommand& dst, const PatternCommand& src) noexcep
     mergeSpeed(dst.speed, dst.speedOptimization, src.speed, src.speedOptimization);
 }
 
-/// A partial pattern with its shape (docs/flight-autonomy.md, 4.23): as
+/// A partial pattern with its shape (docs/architecture/modules/simulation/flight-autonomy.md, 4.23): as
 /// mergePattern, and each shape field given replaces the commanded one. Of the
 /// ways to give one thing - the course or the heading, the legs or their time,
 /// the radius, a bank, a turn rate or a turn type - any given replaces them
@@ -134,7 +134,7 @@ struct Protection {
     bool wingborne = true;
 };
 
-/// A route's landing at its end (docs/flight-autonomy.md, 4.59): the recovery it lands by, and that recovery's approach in
+/// A route's landing at its end (docs/architecture/modules/simulation/flight-autonomy.md, 4.59): the recovery it lands by, and that recovery's approach in
 /// a path store of its own.
 struct RouteLandingStore {
     RouteLanding landing;
@@ -160,7 +160,7 @@ struct RuntimeConfig {
     /// The route a guidance mode flies (ControlContext::path): allocated at the
     /// vehicle's first route and kept; the host writes it between steps.
     std::unique_ptr<PathStore> path;
-    /// A route's landing at its end (docs/flight-autonomy.md, 4.59; PathStore::landing): allocated at the first route that
+    /// A route's landing at its end (docs/architecture/modules/simulation/flight-autonomy.md, 4.59; PathStore::landing): allocated at the first route that
     /// lands and kept - one pointer (in place, over 2 KB beside the slots, it cost a behaviour's NEW 21 %); the host writes it
     /// between steps.
     std::unique_ptr<RouteLandingStore> landing;
@@ -181,7 +181,7 @@ enum AxisFlag : std::uint16_t {
     kSaturated = 1u << 0,     ///< an actuator output sat at its travel limit
     kDemandLimited = 1u << 1, ///< the protection stage reduced the demand on this axis
     kExceeded = 1u << 2,      ///< the state was beyond a limit this axis flies against
-    kLowEnergy = 1u << 3,     ///< the speed floor raised the airspeed asked (the thrust axis: docs/vehicle-interface.md, 7.3)
+    kLowEnergy = 1u << 3,     ///< the speed floor raised the airspeed asked (the thrust axis: docs/architecture/modules/simulation/vehicle-interface.md, 7.3)
 };
 
 enum SlotEvent : std::uint8_t { kFinished = 1u << 0, kFailed = 1u << 1 };

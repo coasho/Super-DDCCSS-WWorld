@@ -1,4 +1,4 @@
-// The limits that follow the load (docs/vehicle-interface.md, 7.3): a wing's least airspeed by what it weighs, a turn's
+// The limits that follow the load (docs/architecture/modules/simulation/vehicle-interface.md, 7.3): a wing's least airspeed by what it weighs, a turn's
 // bank by its airspeed's margin over that, the speed floor where the airspeed asked sinks it - and what its activities
 // say of it.
 #include "mode_flights.h"

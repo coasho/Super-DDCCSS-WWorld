@@ -1,4 +1,4 @@
-"""Activity commands through Python (docs/flight-autonomy.md, 4.10): disabled and kept, enabled, reset, deleted for good,
+"""Activity commands through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.10): disabled and kept, enabled, reset, deleted for good,
 re-ranked, unassigned; one whose command takes none refuses them."""
 import unittest
 

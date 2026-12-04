@@ -1,4 +1,4 @@
-// A route's conditional branches (docs/flight-autonomy.md, 4.37; ADR-29 FA-6e2; A-GRA's ConditionalPathSegment): checked
+// A route's conditional branches (docs/architecture/modules/simulation/flight-autonomy.md, 4.37; ADR-29 FA-6e2; A-GRA's ConditionalPathSegment): checked
 // and kept by the host, commanded by the operator where they take its input, and taken by the route's behaviour as the
 // aircraft comes to their point - the route planned again from there. Its own translation unit, last in the library: what
 // is added before the runtime's code moves it (the A/B's lesson).

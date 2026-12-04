@@ -1,4 +1,4 @@
-// A route's loiter points as A-GRA's schema gives them (docs/flight-autonomy.md, 4.31; ADR-29 FA-6b2): a loiter inside a
+// A route's loiter points as A-GRA's schema gives them (docs/architecture/modules/simulation/flight-autonomy.md, 4.31; ADR-29 FA-6b2): a loiter inside a
 // route - an orbit of so many laps, a hold until its end time, a rotorcraft's hover for a time - flown where the leg meets
 // it, then on along the route; a route that ends in one; a rotorcraft's stop at a route's end, flown as that hover; its
 // loiters read back, reported and refused as its points are; an orbit's laps timed for the endurance check from where it

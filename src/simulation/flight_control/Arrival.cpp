@@ -1,4 +1,4 @@
-// A route's required time of arrival, as its behaviour estimates it (docs/flight-autonomy.md, 4.33; ADR-29 FA-6d1): asked
+// A route's required time of arrival, as its behaviour estimates it (docs/architecture/modules/simulation/flight-autonomy.md, 4.33; ADR-29 FA-6d1): asked
 // of the behaviour through the stack and the host, apart from the progress every activity record carries. Its own
 // translation unit, last in the library: what is added before the runtime's code moves it (the A/B's lesson).
 #include "simulation/flight_control/CapabilityHost.h"

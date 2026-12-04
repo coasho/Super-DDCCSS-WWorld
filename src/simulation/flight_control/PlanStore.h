@@ -1,4 +1,4 @@
-// The route plan store's entries (docs/flight-autonomy.md, 4.39): Plans.cpp's, and the route intercept's (4.47; Intercept.cpp),
+// The route plan store's entries (docs/architecture/modules/simulation/flight-autonomy.md, 4.39): Plans.cpp's, and the route intercept's (4.47; Intercept.cpp),
 // which flies a kept plan - CapabilityHost's own, apart from its header so that growing either moves neither.
 #pragma once
 

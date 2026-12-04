@@ -1,4 +1,4 @@
-// A must fly (docs/flight-autonomy.md, 4.42; ADR-29 FA-8a): A-GRA's MUST_FLY - a point flown over at its altitude, another
+// A must fly (docs/architecture/modules/simulation/flight-autonomy.md, 4.42; ADR-29 FA-8a): A-GRA's MUST_FLY - a point flown over at its altitude, another
 // vehicle flown over as it moves, an operational point the world keeps by its id - approached from within a window of
 // bearings where one is given, laid out as a route from where the aircraft is; completed as the location is passed.
 #include "mode_flights.h"

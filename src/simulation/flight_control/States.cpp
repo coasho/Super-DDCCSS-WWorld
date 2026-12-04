@@ -1,4 +1,4 @@
-// A route's planned inertial states (docs/flight-autonomy.md, 4.34; ADR-29 FA-6d2; A-GRA's InertialState): checked and
+// A route's planned inertial states (docs/architecture/modules/simulation/flight-autonomy.md, 4.34; ADR-29 FA-6d2; A-GRA's InertialState): checked and
 // placed by the host, where they are on their legs, and flown by the route's behaviour - its segments' altitudes through
 // theirs, and at each its time. Its own translation unit, last in the library: what is added before the runtime's code
 // moves it (the A/B's lesson).

@@ -1,4 +1,4 @@
-"""A route's turn points as A-GRA's schema gives them, through Python (docs/flight-autonomy.md, 4.30): an arc from a start
+"""A route's turn points as A-GRA's schema gives them, through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.30): an arc from a start
 turn point to an end turn point by name, read back and flown; a capture's course; a radius the arc does not have refused,
 naming the point it does not reach."""
 import math

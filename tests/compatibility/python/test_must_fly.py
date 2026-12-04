@@ -1,4 +1,4 @@
-"""A must fly through Python (docs/flight-autonomy.md, 4.42 to 4.45): a point flown over at its altitude; an operational point
+"""A must fly through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.42 to 4.45): a point flown over at its altitude; an operational point
 kept by the world, read back and flown from within its window of bearings; another vehicle flown over; zones entered; corridors
 flown through; volumes entered; refusals."""
 import math
@@ -90,7 +90,7 @@ class MustFlyTest(unittest.TestCase):
         self.assertEqual((refused.exception.reason, refused.exception.index), ("invalid_parameter", 5))
 
     def test_zone_given_and_kept(self):
-        """A zone (docs/flight-autonomy.md, 4.43): an ellipse given with a must fly, entered; a polygon with a hole kept by the world,
+        """A zone (docs/architecture/modules/simulation/flight-autonomy.md, 4.43): an ellipse given with a must fly, entered; a polygon with a hole kept by the world,
         read back and entered by its id; one updated in place of its own; one malformed refused naming its field."""
         w, v = self.w, self.v
         lat, lon = self.place(0.0, 4000.0)
@@ -129,7 +129,7 @@ class MustFlyTest(unittest.TestCase):
         self.assertIsNone(w.op_zone(21))
 
     def test_line_given_and_kept(self):
-        """A corridor (docs/flight-autonomy.md, 4.44): a line with a right angle given with a must fly, flown through; one kept by
+        """A corridor (docs/architecture/modules/simulation/flight-autonomy.md, 4.44): a line with a right angle given with a must fly, flown through; one kept by
         the world, read back and flown by its id, then given a line in place of its own; one too narrow for its turn refused;
         one malformed refused naming its field."""
         w, v = self.w, self.v
@@ -168,7 +168,7 @@ class MustFlyTest(unittest.TestCase):
         self.assertIsNone(w.op_line(41))
 
     def test_volume_given_and_kept(self):
-        """A volume (docs/flight-autonomy.md, 4.45): a sphere above given with a must fly, climbed into; a column kept by the
+        """A volume (docs/architecture/modules/simulation/flight-autonomy.md, 4.45): a sphere above given with a must fly, climbed into; a column kept by the
         world, read back and entered by its id, then given a volume in place of its own; one malformed refused naming its
         field."""
         w, v = self.w, self.v

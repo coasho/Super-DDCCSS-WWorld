@@ -1,4 +1,4 @@
-// A-GRA's route intercept (docs/flight-autonomy.md, 4.47; ADR-29 FA-8d): ROUTE_INTERCEPT - a route plan the vehicle keeps,
+// A-GRA's route intercept (docs/architecture/modules/simulation/flight-autonomy.md, 4.47; ADR-29 FA-8d): ROUTE_INTERCEPT - a route plan the vehicle keeps,
 // joined where its method chooses from where the aircraft is, and flown from there; the plan activated by it, and its status.
 #include "mode_flights.h"
 

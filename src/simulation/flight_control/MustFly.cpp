@@ -1,4 +1,4 @@
-// A must fly (docs/flight-autonomy.md, 4.42 to 4.45; A-GRA's MUST_FLY): its location laid out as a route from where the
+// A must fly (docs/architecture/modules/simulation/flight-autonomy.md, 4.42 to 4.45; A-GRA's MUST_FLY): its location laid out as a route from where the
 // aircraft is - the points it approaches through where it has a window of bearings to come from, then the location, flown
 // over; a zone's or a volume's point a little inside it; a corridor's vertices - as it is commanded or updated, and flown by
 // the route's follower. In a file of its own: the host's checks and the behaviour.

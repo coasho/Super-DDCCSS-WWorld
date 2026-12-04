@@ -1,4 +1,4 @@
-// What an activity flies, and where to (docs/flight-autonomy.md, 4.12):
+// What an activity flies, and where to (docs/architecture/modules/simulation/flight-autonomy.md, 4.12):
 // CapabilityHost's reports - an activity's setpoint read back, its end
 // points, what the vehicle is commanded. Apart from the host's other code, so
 // that growing either moves neither.
@@ -21,7 +21,7 @@ bool is(double code, E value) noexcept {
     return code == static_cast<double>(value);
 }
 
-/// A curve's segments as it flies them (docs/flight-autonomy.md, 4.26): every one as A-GRA's schema gives it, and
+/// A curve's segments as it flies them (docs/architecture/modules/simulation/flight-autonomy.md, 4.26): every one as A-GRA's schema gives it, and
 /// as Bezier segments too where each is one's form.
 void curveOf(Setpoint& out, const NurbsSegment* segments, std::size_t count) {
     out.nurbs.assign(segments, segments + count);

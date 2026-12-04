@@ -1,4 +1,4 @@
-// Reference frames (docs/flight-autonomy.md, 4.21; A-GRA's ReferenceFrame): the world's store of them, and a frame as it
+// Reference frames (docs/architecture/modules/simulation/flight-autonomy.md, 4.21; A-GRA's ReferenceFrame): the world's store of them, and a frame as it
 // is at a time. Set and asked for between steps, never stepped.
 #include "simulation/runtime/world/World.h"
 

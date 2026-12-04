@@ -1,4 +1,4 @@
-// Reference frames (docs/flight-autonomy.md, 4.21; A-GRA's ReferenceFrame and its relative points): a point in a frame
+// Reference frames (docs/architecture/modules/simulation/flight-autonomy.md, 4.21; A-GRA's ReferenceFrame and its relative points): a point in a frame
 // as a place, the frame as it is at a time. Asked between steps, never stepped.
 #include "fsim/Frames.h"
 

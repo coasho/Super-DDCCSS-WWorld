@@ -1,6 +1,6 @@
 #pragma once
 
-// Reference frames (docs/flight-autonomy.md, 4.21; A-GRA's ReferenceFrame and its relative points): a frame by id,
+// Reference frames (docs/architecture/modules/simulation/flight-autonomy.md, 4.21; A-GRA's ReferenceFrame and its relative points): a frame by id,
 // fixed, moving at a constant velocity, or following a vehicle; a point in it - offsets turned as A-GRA's RotationEnum
 // says and laid out on the Earth as its OffsetXY_Enum says - as a place at a time. The Earth is a sphere of the mean
 // radius, as for all the platform's local geometry (core/Geodesy.h); heights are above sea level.

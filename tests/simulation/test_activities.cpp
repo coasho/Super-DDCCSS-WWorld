@@ -1,4 +1,4 @@
-// Activity commands (docs/flight-autonomy.md, 4.10; ADR-29 FA-2): a live
+// Activity commands (docs/architecture/modules/simulation/flight-autonomy.md, 4.10; ADR-29 FA-2): a live
 // activity disabled and kept, enabled again (a route at the point it flew
 // to), reset, deleted for good, re-ranked, unassigned from its axes; one whose
 // command said it takes none refuses them all.

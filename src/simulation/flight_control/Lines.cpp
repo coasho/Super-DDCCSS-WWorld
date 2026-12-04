@@ -1,4 +1,4 @@
-// Operational lines' geometry (docs/flight-autonomy.md, 4.44; A-GRA's LineType): see Lines.h.
+// Operational lines' geometry (docs/architecture/modules/simulation/flight-autonomy.md, 4.44; A-GRA's LineType): see Lines.h.
 #include "simulation/flight_control/Lines.h"
 
 #include "foundation/core/Geodesy.h"

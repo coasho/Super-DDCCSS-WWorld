@@ -1,6 +1,6 @@
 #pragma once
 
-// Flights for the Vehicle Interface's modes (docs/vehicle-interface.md): a
+// Flights for the Vehicle Interface's modes (docs/architecture/modules/simulation/vehicle-interface.md): a
 // wing at its speed, a rotorcraft settled in its hover, the wind, the track.
 
 #include "fsim/Control.h"
@@ -127,7 +127,7 @@ inline void offset(const sim::VehicleState& s, double lat0, double lon0, double&
     east = (s.longitudeRad - lon0) * kEarthM * std::cos(lat0);
 }
 
-/// A taxi's path as the host draws it (docs/flight-autonomy.md, 4.51), drawn again here: the legs through `points` (north,
+/// A taxi's path as the host draws it (docs/architecture/modules/simulation/flight-autonomy.md, 4.51), drawn again here: the legs through `points` (north,
 /// east; the first where it starts), each corner an arc of `radius` tangent to both legs. How far (north, east) is from it.
 inline double taxiPathDistance(const std::vector<std::pair<double, double>>& points, double radius, double north, double east) {
     const std::size_t n = points.size() - 1;

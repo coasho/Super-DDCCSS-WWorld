@@ -704,7 +704,7 @@ add_custom_command(TARGET fsim_tests POST_BUILD
 
 catch_discover_tests(fsim_tests ${FSIM_CATCH_DISCOVERY} TEST_SPEC "~[conformance]~[fleet]~[perf]")
 catch_discover_tests(fsim_tests ${FSIM_CATCH_DISCOVERY} TEST_SPEC "[perf]" PROPERTIES LABELS perf RUN_SERIAL TRUE)
-# The fleet acceptance test (docs/flight-autonomy.md, 9.3): every capability every
+# The fleet acceptance test (docs/architecture/modules/simulation/flight-autonomy.md, 9.3): every capability every
 # aircraft advertises, flown within its class's thresholds - labelled, so it runs
 # on its own too (ctest -L fleet); CI runs it with the rest.
 catch_discover_tests(fsim_tests ${FSIM_CATCH_DISCOVERY} TEST_SPEC "[fleet]" PROPERTIES LABELS fleet)

@@ -1,4 +1,4 @@
-"""A route's required navigation performance as A-GRA's schema gives it, through Python (docs/flight-autonomy.md, 4.35): a
+"""A route's required navigation performance as A-GRA's schema gives it, through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.35): a
 segment's rnp_m, read back; the route farther off its path than it, its activity's constraints say so
 (fsim.ActivityFlag.NAVIGATION_PERFORMANCE) - A-GRA's ACTIVE_PARTIALLY_CONSTRAINED - and remember it; refused as a point
 is, naming it."""

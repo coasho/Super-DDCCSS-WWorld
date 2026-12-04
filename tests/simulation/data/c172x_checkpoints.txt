@@ -3,9 +3,9 @@
 # true airspeed (m/s), aileron, elevator, rudder, throttle. Recorded before the control
 # architecture changed (docs/control-architecture.md, section 12.4); a real change moves
 # them far more than a toolchain's last bits.
-# The loiter's rows were recorded again for FA-1 (docs/flight-autonomy.md, section 14):
+# The loiter's rows were recorded again for FA-1 (docs/architecture/modules/simulation/flight-autonomy.md, section 14):
 # near its circle it trims the carrot's until the circle flown is the one asked.
-# Every flight was recorded again for FA-10b (docs/flight-autonomy.md, 4.54): the builtin loops'
+# Every flight was recorded again for FA-10b (docs/architecture/modules/simulation/flight-autonomy.md, 4.54): the builtin loops'
 # sideslip on the rudder, rudder.beta_gain, is -1 per radian by default (it was +1, the wrong sign).
 attitude 150 0.82539484365701199 0.14839633271182248 1523.6205959588617 0.24765473273050242 0.097319066276630825 0.91399143303847408 50.266550554223606 -0.098772796955189812 0.24664142771415948 -0.0034228401818995747 1
 acceleration 150 0.82573458045072878 0.14840719832916632 1521.762649760306 0.20143982545993416 0.13160354657013482 1.1536542270895387 50.087179357400437 -0.059458371342325206 0.17227284509842994 -0.010779365374279589 0.65000000000000002

@@ -1,4 +1,4 @@
-// A curve segment as A-GRA's schema gives it (MA_NURBS_PointType; docs/flight-autonomy.md, 4.26): a clamped rational
+// A curve segment as A-GRA's schema gives it (MA_NURBS_PointType; docs/architecture/modules/simulation/flight-autonomy.md, 4.26): a clamped rational
 // B-spline, its point and first two derivatives, and whether its counts, knots and weights make one. Published
 // mathematics: the B-spline basis by the Cox-de Boor recursion and its derivatives (Piegl and Tiller, The NURBS Book,
 // 2nd ed., eqs. 2.5 and 2.9, the triangle of algorithm A2.3), a rational curve's derivatives by the quotient rule (its

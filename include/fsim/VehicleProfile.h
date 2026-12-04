@@ -108,7 +108,7 @@ struct EnvelopeSection {
     /// On its wheels: the pitch attitude its tail touches at, pivoting on its aftmost wheels (a launch rotates short of it).
     double groundPitchMaxRad = kUnknown;
     /// On its wheels, a tail-wheel aircraft's: the pitch attitude it rests at on its main and tail wheels together (its
-    /// two-point landing's, docs/flight-autonomy.md 4.65). Unknown for any other.
+    /// two-point landing's, docs/architecture/modules/simulation/flight-autonomy.md 4.65). Unknown for any other.
     double tailWheelPitchRad = kUnknown;
     /// On its wheels: its tightest turn, m, at the main wheels' middle (a taxi's corners are drawn wider).
     double groundTurnRadiusM = kUnknown;
@@ -116,7 +116,7 @@ struct EnvelopeSection {
     /// heavy's 0.03 to 0.07, a fighter's 0.4 to 0.7).
     double groundYawAccelRadS2 = kUnknown;
     /// The 90 deg crosswind it lands and takes off in at most, m/s: its type's published one, else its flying qualities'
-    /// requirement (its design's [operations]; docs/flight-autonomy.md, 4.54). Beyond it a recovery waves off, and a
+    /// requirement (its design's [operations]; docs/architecture/modules/simulation/flight-autonomy.md, 4.54). Beyond it a recovery waves off, and a
     /// launch or a taxi is refused.
     double crosswindMaxMs = kUnknown;
     // Limits the aircraft's own flight control law already enforces (a
@@ -191,7 +191,7 @@ struct PerformanceSection {
     SectionHeader header;
     double stallCasMs = kUnknown, stallFlapsCasMs = kUnknown; ///< calibrated; flaps: all out, its gear down
     double maxTasMs = kUnknown, ceilingM = kUnknown, climbMs = kUnknown;
-    double approachCasMs = kUnknown; ///< a published final approach speed, calibrated (docs/flight-autonomy.md, 4.63)
+    double approachCasMs = kUnknown; ///< a published final approach speed, calibrated (docs/architecture/modules/simulation/flight-autonomy.md, 4.63)
 };
 
 // --- control ----------------------------------------------------------------------------------
@@ -209,7 +209,7 @@ struct ControlSection {
 
 // --- applicability --------------------------------------------------------------------------
 
-/// A characteristic as the aircraft's design declares it (docs/flight-autonomy.md,
+/// A characteristic as the aircraft's design declares it (docs/architecture/modules/simulation/flight-autonomy.md,
 /// 5.2). Unknown when it does not: what the characteristic governs then stays
 /// applicable (no evidence, no exception). The file writes 0 or 1.
 enum class Declared : std::uint8_t { Unknown = 0, No = 1, Yes = 2 };
@@ -232,7 +232,7 @@ inline constexpr std::size_t kCharacteristicCount = 8;
 
 /// The aircraft's physical characteristics as its design declares them, each
 /// with the public source it rests on: what discovery's physical exceptions
-/// rest on, and the evidence it reports for them (docs/flight-autonomy.md, 5).
+/// rest on, and the evidence it reports for them (docs/architecture/modules/simulation/flight-autonomy.md, 5).
 struct ApplicabilitySection {
     static constexpr std::uint16_t kVersion = 1;
     SectionHeader header;
@@ -256,7 +256,7 @@ FSIM_API const char* characteristicName(Characteristic c) noexcept;
 /// Whether the section declares the characteristic: a value, and its source.
 FSIM_API bool declares(const ApplicabilitySection& section, Characteristic c) noexcept;
 
-// --- performance tables (docs/flight-autonomy.md, SUB-02; ADR-29 FA-3a) --------------------------
+// --- performance tables (docs/architecture/modules/simulation/flight-autonomy.md, SUB-02; ADR-29 FA-3a) --------------------------
 
 /// What the aircraft flies level, climbs and descends at, and the fuel it
 /// burns, against altitude, weight and speed: flown by hangar (its
@@ -269,7 +269,7 @@ FSIM_API bool declares(const ApplicabilitySection& section, Characteristic c) no
 /// and the most distance per joule's. A rotorcraft's run from the hover (its
 /// least speed 0, where full power holds it); it has no stall and no idle
 /// (NaN), and a multirotor no full-power climb (its model's thrust does not
-/// fall with a climb's inflow: docs/flight-autonomy.md, 4.13).
+/// fall with a climb's inflow: docs/architecture/modules/simulation/flight-autonomy.md, 4.13).
 struct TablesSection {
     static constexpr std::uint16_t kVersion = 1;
     SectionHeader header;

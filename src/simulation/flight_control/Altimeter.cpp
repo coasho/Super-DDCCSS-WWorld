@@ -1,4 +1,4 @@
-// The barometric altimeter (docs/flight-autonomy.md, 4.20): the world's air, the 1976 standard atmosphere's layers
+// The barometric altimeter (docs/architecture/modules/simulation/flight-autonomy.md, 4.20): the world's air, the 1976 standard atmosphere's layers
 // with a uniform temperature bias and a sea-level pressure, as the flight models have it; an altimeter calibrated to
 // the ICAO standard atmosphere. Asked when a command is checked, and by a mode flying a barometric altitude.
 #include "fsim/Altimeter.h"

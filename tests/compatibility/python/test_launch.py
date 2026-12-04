@@ -1,4 +1,4 @@
-"""A launch through Python (docs/flight-autonomy.md, 4.49): a C172 parked on a runway takes off along it and climbs out, calm and
+"""A launch through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.49): a C172 parked on a runway takes off along it and climbs out, calm and
 in a crosswind; a Crazyflie lifts to its hover; refused naming the field - an airfield or runway not the vehicle's - and in the
 air. A rejected takeoff (4.50), a taxi (4.51), and a route that starts on the ground (4.52)."""
 import math

@@ -1,4 +1,4 @@
-// A flight's endurance (docs/flight-autonomy.md, 4.18; A-GRA's VIOLATION_ENDURANCE): what a flight with an end
+// A flight's endurance (docs/architecture/modules/simulation/flight-autonomy.md, 4.18; A-GRA's VIOLATION_ENDURANCE): what a flight with an end
 // needs, against what the vehicle has above its reserve. Checked at a NEW, never stepped: in a file of its own.
 #include "simulation/flight_control/CapabilityHost.h"
 

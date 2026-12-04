@@ -349,7 +349,7 @@ bool toMode(int mode, const double* fields, uint32_t count, fsim::control::Comma
 /// A pattern's fields past its 13: its shape given (ABI 1.21).
 constexpr uint32_t kPatternFields = 13;
 
-/// A marshall from its fields in order (ABI 1.43; docs/flight-autonomy.md, 4.46) - its 13, then its pattern's shape's into `shape`
+/// A marshall from its fields in order (ABI 1.43; docs/architecture/modules/simulation/flight-autonomy.md, 4.46) - its 13, then its pattern's shape's into `shape`
 /// (none given: the shape untouched) - false if the count is wrong. Not one of the command variant's: apart from toMode.
 bool toMarshall(const double* fields, uint32_t count, fsim::control::MarshallCommand& out, fsim::control::PatternShape* shape) noexcept {
     if (!fields) return false;
@@ -362,7 +362,7 @@ bool toMarshall(const double* fields, uint32_t count, fsim::control::MarshallCom
     return true;
 }
 
-/// A route intercept from its fields in order (ABI 1.44; docs/flight-autonomy.md, 4.47): its plan at least, its 5 at most; false
+/// A route intercept from its fields in order (ABI 1.44; docs/architecture/modules/simulation/flight-autonomy.md, 4.47): its plan at least, its 5 at most; false
 /// if the count is wrong. Not one of the command variant's: apart from toMode.
 bool toIntercept(const double* fields, uint32_t count, fsim::control::InterceptCommand& out) noexcept {
     if (!fields) return false;
@@ -1370,7 +1370,7 @@ FSIM_API int fsim_activity_update_behavior_by(fsim_world* world, fsim_activity_i
                                               const fsim_behavior_command* command, fsim_command_result* result) {
     FSIM_AGENT_ACTIVITY(world, activity, FSIM_NOT_ALLOWED);
     FSIM_AGENT_AS(world, source, controller, FSIM_NOT_ALLOWED);
-    // (ABI 1.45: a behaviour's updatable parameters - the recovery's configuration, docs/flight-autonomy.md 4.58)
+    // (ABI 1.45: a behaviour's updatable parameters - the recovery's configuration, docs/architecture/modules/simulation/flight-autonomy.md 4.58)
     fsim::control::Source from;
     if (!world || !command || !result || !toSource(source, from)) return FSIM_INVALID_ARGUMENT;
     return guard("fsim_activity_update_behavior", [&] {

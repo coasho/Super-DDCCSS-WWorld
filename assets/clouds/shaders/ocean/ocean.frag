@@ -13,7 +13,7 @@
 // - The light: the sky reflected (Bruneton's atmosphere, the same tables the clouds are lit by) with the Fresnel
 //   averaged over the slopes; the sun reflected by the waves' slope distribution (an anisotropic Beckmann BRDF with
 //   Smith's masking), dimmed by the clouds' shadow; light scattered up out of deep water; the foam where crests break.
-// - The sea's floor: GEBCO 2026's water depth (tools/ocean_map) - the imagery, which shows shallow water's colours as
+// - The sea's floor: GEBCO 2026's water depth (tools/data/ocean_map) - the imagery, which shows shallow water's colours as
 //   they are, is seen through the sea as far as the depth lets light down and back (Jerlov's clear ocean water, its
 //   reflectance and attenuation), so reefs and banks keep their colours while the deep ocean is the sea's own.
 // - Seen as the land beside it is: lit by the terrain's light (world::setDaylight) as a surface of its apparent

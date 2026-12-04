@@ -3,6 +3,8 @@ add_library(fsim_platform STATIC
     Clock.h
     Memory.h
     Paths.h
+    Process.h
+    Process.cpp
     Threads.h
     SharedMemory.h
     SharedMemory.cpp

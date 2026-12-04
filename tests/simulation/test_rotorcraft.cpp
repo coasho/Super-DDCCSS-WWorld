@@ -169,7 +169,7 @@ TEST_CASE("rotorcraft: each family's adapter names its controls, owns its axes i
         const auto& s = *w.vehicleState(id);
         AccelerationCommand along{1.0, 0.0, 0.5, kHold, kHold, kHold};
         const auto refused = w.submit(id, along);
-        CHECK(refused.reason == Reason::NotSupported); // with the field it has nothing for (docs/flight-autonomy.md, 4.3)
+        CHECK(refused.reason == Reason::NotSupported); // with the field it has nothing for (docs/architecture/modules/simulation/flight-autonomy.md, 4.3)
         CHECK(refused.index == 2);
         AccelerationCommand rates{1.0, 0.1, kHold, kHold, 0.05, -0.05};
         CHECK(w.submit(id, rates).accepted());
@@ -712,7 +712,7 @@ TEST_CASE("rotorcraft: a helicopter's rotor speed stops where its rotors' does, 
     // drives the rotor up to FGRotor's 130 % stop. The flight control system's rotor speed, which drives the engine and
     // the rotor-drive moment, had no stop of its own and wound on past it (the UH-1H to 895 %); now it stops there too
     // (docs/rotorcraft.md, 7). (Diving on from 2,000 m for 40 s, the rotor reached its stop only as it struck the ground
-    // - a strike that now stops the vehicle: docs/flight-autonomy.md, 4.68.)
+    // - a strike that now stops the vehicle: docs/architecture/modules/simulation/flight-autonomy.md, 4.68.)
     for (const char* type : {"uh1h", "uh60"}) {
         session::World w(options("rotorcraft-rotor-stop"));
         session::VehicleSpec s = spec(type, type, 0.0);

@@ -2910,7 +2910,7 @@ PyObject* world_tasks(PyObject* o, PyObject* const* args, Py_ssize_t n) {
     return out;
 }
 
-/* --- Route plans (ABI 1.36; docs/flight-autonomy.md, 4.39) --- */
+/* --- Route plans (ABI 1.36; docs/architecture/modules/simulation/flight-autonomy.md, 4.39) --- */
 
 /* (completed, plan_id, command, state, reason, check): `check` the validation's or the NEW's result tuple (a preparation
  * for activation's, an activation's), else None */

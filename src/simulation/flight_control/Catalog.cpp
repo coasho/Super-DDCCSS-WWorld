@@ -330,9 +330,9 @@ void CapabilityCatalog::addBehaviors() {
         d.id = id;
         d.kind = CapabilityKind::Guidance;
         // a behaviour's parameters are heap data: a new target is a NEW. A mode's
-        // setpoint is fixed-size: it takes UPDATE (docs/vehicle-interface.md, 4.2)
+        // setpoint is fixed-size: it takes UPDATE (docs/architecture/modules/simulation/vehicle-interface.md, 4.2)
         const bool mode = traits.setpoint != SetpointKind::Behavior;
-        // (a mode takes UPDATE - but a route intercept, which a new one replaces: docs/flight-autonomy.md, 4.47)
+        // (a mode takes UPDATE - but a route intercept, which a new one replaces: docs/architecture/modules/simulation/flight-autonomy.md, 4.47)
         // (and a behaviour with a parameter an UPDATE changes: the recovery's configuration, 4.58)
         const bool updatable = std::any_of(traits.parameters.begin(), traits.parameters.end(), [](const ParameterInfo& p) { return p.updatable; });
         d.interactions = (mode && traits.setpoint != SetpointKind::Intercept) || updatable ? kCommand | kUpdate | kCancel | kStatus

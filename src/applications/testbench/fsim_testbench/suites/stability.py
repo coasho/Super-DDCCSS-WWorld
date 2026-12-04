@@ -677,7 +677,7 @@ class Flight:
 
     def p_slow_turn(self, name, res, k):
         """A 60 deg turn at k times the VI's floor (k None: at the floor itself), within the bank its speed leaves it: the
-        VI's turn margin (docs/vehicle-interface.md, 7.3)."""
+        VI's turn margin (docs/architecture/modules/simulation/vehicle-interface.md, 7.3)."""
         v = self.v
         floor, least = v.performance.least_cas_ms, v.performance.min_cas_ms
         target = (k or 1.0) * floor

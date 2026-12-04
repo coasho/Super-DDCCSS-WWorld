@@ -1,4 +1,4 @@
-"""The fleet acceptance test's Python twin (docs/flight-autonomy.md, 9.3): one
+"""The fleet acceptance test's Python twin (docs/architecture/modules/simulation/flight-autonomy.md, 9.3): one
 aircraft of each class gives, through the Python surface, the answers
 tests/simulation/test_fleet.cpp checks in C++ - what it offers and why not, the reasons
 its refusals carry, what the ground allows - and flies some of its cases to
@@ -166,7 +166,7 @@ class FleetTwinTest(unittest.TestCase):
                     self.assertEqual(refused.exception.reason, "unavailable")
 
     def test_rotorcraft_top_speed(self):
-        """A rotorcraft's airspeed beyond its top level speed (docs/flight-autonomy.md, 4.48): refused under reject, else
+        """A rotorcraft's airspeed beyond its top level speed (docs/architecture/modules/simulation/flight-autonomy.md, 4.48): refused under reject, else
         clamped to the most its performance profile gives at that altitude."""
         w = make_world()
         for p in fleet(w):
@@ -232,7 +232,7 @@ class FleetTwinTest(unittest.TestCase):
             with self.subTest(case="loiter", aircraft=p.kind):
                 self.assertLess(abs(ground_distance(p.v.state, p.start) - radius[p.kind]), 0.02 * radius[p.kind])
 
-        # a route kept as A-GRA's route plan (docs/flight-autonomy.md, 4.39): uploaded, prepared for activation, activated,
+        # a route kept as A-GRA's route plan (docs/architecture/modules/simulation/flight-autonomy.md, 4.39): uploaded, prepared for activation, activated,
         # and flown to its end straight ahead (a wing's legs 2 km, a rotorcraft's its scale) - its plan's execution complete
         w = make_world()
         planes = fleet(w)

@@ -1,4 +1,4 @@
-// A magnetic direction turned true (docs/flight-autonomy.md, 4.22): the declination where the aircraft is, at the world's
+// A magnetic direction turned true (docs/architecture/modules/simulation/flight-autonomy.md, 4.22): the declination where the aircraft is, at the world's
 // date. Asked when a command is resolved or checked, never stepped: in a file of its own.
 #include "simulation/flight_control/CapabilityHost.h"
 

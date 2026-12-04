@@ -1,4 +1,4 @@
-// A route's civil path terminators (docs/flight-autonomy.md, 4.38; ADR-29 FA-6f; A-GRA's CivilPathTerminator): the ARINC
+// A route's civil path terminators (docs/architecture/modules/simulation/flight-autonomy.md, 4.38; ADR-29 FA-6f; A-GRA's CivilPathTerminator): the ARINC
 // 424 leg type of the leg into each point - checked and kept by the host, laid out by the plan, flown by the route's
 // behaviour. Its own translation unit, last in the library: what is added before the runtime's code moves it (the A/B's
 // lesson).

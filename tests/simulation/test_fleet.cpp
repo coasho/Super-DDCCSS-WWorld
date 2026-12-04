@@ -1,4 +1,4 @@
-// The fleet acceptance test (docs/flight-autonomy.md, 9.3): on every aircraft
+// The fleet acceptance test (docs/architecture/modules/simulation/flight-autonomy.md, 9.3): on every aircraft
 // hangar ships, every capability it advertises flies a case from a standard
 // condition - a wing at 3,000 m at its reference airspeed, a rotorcraft
 // hovering at 150 m, an aircraft parked for the ground cases - within the
@@ -1080,7 +1080,7 @@ TEST_CASE("fleet: every advertised capability flies its case within its class's 
                 CHECK(std::abs(flown - best) < std::max(0.05 * best, 0.5)); // (the Crazyflie's best endurance: its hover)
             });
     }
-    // beyond its top level speed (docs/flight-autonomy.md, 4.48): a rotorcraft's airspeed is held to its tables' top at the
+    // beyond its top level speed (docs/architecture/modules/simulation/flight-autonomy.md, 4.48): a rotorcraft's airspeed is held to its tables' top at the
     // altitude and weight - refused under Reject, clamped to it otherwise - and it flies it there along its nose, its height
     // held (a wing's is held to its envelope and profile, as before)
     std::map<std::uint32_t, double> topMs;

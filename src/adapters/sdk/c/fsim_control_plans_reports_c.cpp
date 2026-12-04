@@ -23,7 +23,7 @@ using namespace fsim::sdk::control_c;
 
 extern "C" {
 
-// --- Route plans (ABI 1.36; docs/flight-autonomy.md, 4.39) ---
+// --- Route plans (ABI 1.36; docs/architecture/modules/simulation/flight-autonomy.md, 4.39) ---
 
 FSIM_API void fsim_point_metadata_init(fsim_point_metadata* metadata) {
     if (!metadata) return;
@@ -540,7 +540,7 @@ FSIM_API int fsim_activity_end_points(const fsim_world* world, fsim_activity_id 
     });
 }
 
-// --- The navigation report (ABI 1.13; docs/flight-autonomy.md, 4.14) ---------------------------------------
+// --- The navigation report (ABI 1.13; docs/architecture/modules/simulation/flight-autonomy.md, 4.14) ---------------------------------------
 
 FSIM_API void fsim_navigation_report_init(fsim_navigation_report* r) {
     if (!r) return;
@@ -1103,7 +1103,7 @@ FSIM_API int fsim_vehicle_get_navigation(const fsim_world* world, uint32_t id, f
     return copyOut(s, out) ? FSIM_OK : FSIM_INVALID_ARGUMENT;
 }
 
-// --- The performance profile (ABI 1.14; docs/flight-autonomy.md, 4.15) ------------------------------------
+// --- The performance profile (ABI 1.14; docs/architecture/modules/simulation/flight-autonomy.md, 4.15) ------------------------------------
 
 // (its points are the C++ ones, field for field: the arrays point into the world's profile)
 static_assert(sizeof(fsim_profile_point) == sizeof(fsim::control::ProfilePoint) && offsetof(fsim_profile_point, weight_kg) == offsetof(fsim::control::ProfilePoint, weightKg));

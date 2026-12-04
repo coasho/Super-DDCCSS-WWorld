@@ -50,7 +50,7 @@ public:
     /// A route (fsim.guidance.route) with its waypoints, into the stack's own
     /// path store: at most PathStore::kWaypoints of them. What they leave out
     /// is filled in as a World's host would, from the flight when it starts.
-    /// Its loiter points' loiters beside them (docs/flight-autonomy.md, 4.31;
+    /// Its loiter points' loiters beside them (docs/architecture/modules/simulation/flight-autonomy.md, 4.31;
     /// at most PathStore::kRouteLoiters), its planned inertial states (4.34;
     /// at most PathStore::kRouteStates, each with its place), and its paths
     /// (4.36; at most PathStore::kRoutePaths): flown along its links from its
@@ -64,10 +64,10 @@ public:
     /// A curve (fsim.guidance.curve) with its segments, into the stack's own
     /// path store (at most PathStore::kSegments), flown afresh; unchecked, as
     /// every command given the stack on its own. Bezier segments, or as
-    /// A-GRA's schema gives them (docs/flight-autonomy.md, 4.26).
+    /// A-GRA's schema gives them (docs/architecture/modules/simulation/flight-autonomy.md, 4.26).
     void command(const CurveCommand& curve, Span<const BezierSegment> segments);
     void command(const CurveCommand& curve, Span<const NurbsSegment> segments);
-    /// A pattern (fsim.guidance.pattern) with its shape (docs/flight-autonomy.md, 4.23), into the stack's own path
+    /// A pattern (fsim.guidance.pattern) with its shape (docs/architecture/modules/simulation/flight-autonomy.md, 4.23), into the stack's own path
     /// store: the shape replaces the one before, the pattern merges as the same mode again does.
     void command(const PatternCommand& pattern, const PatternShape& shape);
     /// The highest level a command enters at; Actuator before any command.
@@ -94,10 +94,10 @@ public:
     bool setParameter(Level level, std::string_view name, double value);
     /// Counts the changes made through this stack to its controllers and their
     /// parameters (use, setControllerSettings, setParameter): what the vehicle's
-    /// performance is computed from (docs/vehicle-interface.md, 7.1).
+    /// performance is computed from (docs/architecture/modules/simulation/vehicle-interface.md, 7.1).
     std::uint32_t loopsRevision() const noexcept { return loopsRevision_; }
     /// The speed floor it holds now, calibrated m/s (0: none), and the steepest bank its airspeed leaves a turn, rad
-    /// (infinite: no bound): docs/vehicle-interface.md, 7.3 - what a display shows beside its airspeed and its bank.
+    /// (infinite: no bound): docs/architecture/modules/simulation/vehicle-interface.md, 7.3 - what a display shows beside its airspeed and its bank.
     double speedFloorCasMs() const noexcept { return floorCasMs_; }
     double bankCapRad() const noexcept { return bankCapRad_; }
     Controller* controller(Level level) noexcept { return controllers_[static_cast<std::size_t>(level)].get(); }
@@ -147,9 +147,9 @@ public:
     /// The slot's behaviour's progress, once it has started (between steps;
     /// Behavior::progress). False if it has none to give.
     bool progress(std::size_t slot, ActivityProgress& out) const noexcept;
-    /// Its behaviour's arrival estimate (docs/flight-autonomy.md, 4.33), where the behaviour in `slot` has one.
+    /// Its behaviour's arrival estimate (docs/architecture/modules/simulation/flight-autonomy.md, 4.33), where the behaviour in `slot` has one.
     bool arrival(std::size_t slot, ArrivalEstimate& out) const noexcept;
-    /// What the slot's behaviour hands on when a policy cancels it (Behavior::handOver; docs/flight-autonomy.md, 4.50).
+    /// What the slot's behaviour hands on when a policy cancels it (Behavior::handOver; docs/architecture/modules/simulation/flight-autonomy.md, 4.50).
     bool handOver(std::size_t slot, BehaviorCommand& out) const;
     /// The points its route flies from here (4.37; Behavior::ahead), where the behaviour in `slot` flies one: their count.
     std::uint32_t ahead(std::size_t slot, std::uint32_t* points, std::uint32_t max, bool& ends) const noexcept;
@@ -228,7 +228,7 @@ private:
     sim::ControlInputs last_;
     sim::ControlInputs initial_;
     sim::EffectorInputs effectors_;
-    // What protection keeps from one update to the next (docs/vehicle-interface.md, 7.3; control/Protection.h) - last,
+    // What protection keeps from one update to the next (docs/architecture/modules/simulation/vehicle-interface.md, 7.3; control/Protection.h) - last,
     // so that nothing above moves: the steepest bank the airspeed leaves a turn this update, and the speed floor.
     double bankCapRad_ = std::numeric_limits<double>::infinity();
     double floorCasMs_ = 0.0, floorSinkingS_ = 0.0, floorSteadyS_ = 0.0;

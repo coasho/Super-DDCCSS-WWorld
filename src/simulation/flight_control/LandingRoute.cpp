@@ -1,4 +1,4 @@
-// A route that ends in a landing (docs/flight-autonomy.md, 4.59; ADR-29 FA-10d): its points in the air, then its landing - on
+// A route that ends in a landing (docs/architecture/modules/simulation/flight-autonomy.md, 4.59; ADR-29 FA-10d): its points in the air, then its landing - on
 // its runway points, or on the runway FA's own plan's LANDING path names - flown by a recovery laid from its last point in the
 // air (4.53), then its taxi off the runway on the taxi points after it.
 #include "simulation/flight_control/CapabilityHost.h"

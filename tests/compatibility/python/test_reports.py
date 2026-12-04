@@ -1,4 +1,4 @@
-"""What an activity flies, and where to, through Python (docs/flight-autonomy.md, 4.12): an activity's setpoint read
+"""What an activity flies, and where to, through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.12): an activity's setpoint read
 back as the command that would fly it, its end points, and what the vehicle is commanded - with A-GRA's names."""
 import math
 import unittest
@@ -40,7 +40,7 @@ class ReportsTest(unittest.TestCase):
         self.assertIsInstance(again, fsim.Activity)
         self.assertTrue(same(again.setpoint().kwargs, read.kwargs))
         self.assertIsNone(a.setpoint())  # (replaced: not live)
-        flaps = v.submit_support("flaps", position=0.0)  # (its gear: above its placard, docs/flight-autonomy.md 4.57)
+        flaps = v.submit_support("flaps", position=0.0)  # (its gear: above its placard, docs/architecture/modules/simulation/flight-autonomy.md 4.57)
         self.assertEqual((flaps.setpoint().method, flaps.setpoint().args, flaps.setpoint().kwargs), ("submit_support", ("flaps",), {"position": 0.0}))
         level = v.submit(fsim.Level.VELOCITY, airspeed_ms=170.0, vertical_speed_ms=2.0, heading_rad=1.4)
         self.assertEqual(level.setpoint().args, (fsim.Level.VELOCITY,))

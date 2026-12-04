@@ -1,4 +1,4 @@
-// Route plans (docs/flight-autonomy.md, 4.39): the vehicle's store of A-GRA's
+// Route plans (docs/architecture/modules/simulation/flight-autonomy.md, 4.39): the vehicle's store of A-GRA's
 // route plans, taken through the VI's plan activation states (1.2.5), and
 // their execution; FA's own plans and the airfields (4.40); their validation
 // (4.41) - CapabilityHost's. Apart from the host's other code, so that growing

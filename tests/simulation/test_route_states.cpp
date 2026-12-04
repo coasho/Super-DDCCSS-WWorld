@@ -1,4 +1,4 @@
-// A route's planned inertial states as A-GRA's schema gives them (docs/flight-autonomy.md, 4.34; ADR-29 FA-6d2): the
+// A route's planned inertial states as A-GRA's schema gives them (docs/architecture/modules/simulation/flight-autonomy.md, 4.34; ADR-29 FA-6d2): the
 // segment flown through each state's altitude and at its time - a state in a frame placed where the frame is at its time -
 // what else the plan gives kept and read back; what cannot be flown refused, naming the point; a route's times taken
 // together (4.33).

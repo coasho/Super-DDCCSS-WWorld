@@ -1,4 +1,4 @@
-"""The state data and reference frames through Python (docs/flight-autonomy.md, 4.21; A-GRA's OrientationRate,
+"""The state data and reference frames through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.21; A-GRA's OrientationRate,
 OrientationAcceleration, WanderAngle and wind data, VI 1.2.6.8, and its ReferenceFrame): the wind a vehicle measures,
 its orientation's rates, and points in fixed, moving and vehicle frames."""
 import math

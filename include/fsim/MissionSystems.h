@@ -1,6 +1,6 @@
 #pragma once
 
-// Mission Systems (ADR-30, docs/mission-systems.md): an aircraft's payloads - its
+// Mission Systems (ADR-30, docs/architecture/modules/simulation/adr-30-mission-systems.md): an aircraft's payloads - its
 // radars, receivers, sensors, store stations, jammers, datalinks - and the
 // capabilities they give, commanded through the SDK as the flight capabilities
 // are (A-GRA ASK 6.0a's Mission Systems interface). Each payload is a real one,

@@ -1,4 +1,4 @@
-"""A route's paths and links as A-GRA's schema gives them, through Python (docs/flight-autonomy.md, 4.36): paths with ids and
+"""A route's paths and links as A-GRA's schema gives them, through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.36): paths with ids and
 types by name, a point's next into another path and round a loop - read back, its end points and its flight in that
 order; paths that do not tile the points refused, naming the point."""
 import math

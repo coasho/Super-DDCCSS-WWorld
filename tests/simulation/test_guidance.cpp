@@ -1,4 +1,4 @@
-// Guidance flown (docs/vehicle-interface.md): the behaviours an autonomy
+// Guidance flown (docs/architecture/modules/simulation/vehicle-interface.md): the behaviours an autonomy
 // commands a vehicle through, flown on a wing and on rotorcraft, in wind -
 // the checks the Vehicle Interface's gap analysis found missing (step VI-1).
 #include "simulation/flight_control/Adapter.h"

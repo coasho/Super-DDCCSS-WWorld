@@ -90,7 +90,7 @@ bool sameRecord(const ActivityRecord& a, const ActivityRecord& b) {
            a.runs == b.runs;
 }
 
-/// What the rules of docs/flight-autonomy.md, 4.9 let a contender do about a live
+/// What the rules of docs/architecture/modules/simulation/flight-autonomy.md, 4.9 let a contender do about a live
 /// activity `h` on its axes - the model the walks hold the host to.
 enum class Standing { Takes, Waits, Refused };
 Standing standing(Source source, std::uint32_t precedence, Rank rank, bool interrupt, ActivityId id, const ActivityRecord& h) {
@@ -784,8 +784,8 @@ void lifecycle(session::World& w, std::uint32_t v, Maker& make) {
             continue;
         }
         CHECK((d.interactions & (kCancel | kStatus)) == (kCancel | kStatus));
-        // a behaviour's parameters are heap data; a mode's setpoint is fixed-size and takes UPDATE (docs/vehicle-interface.md, 4.2) - and
-        // a behaviour with a parameter an UPDATE changes (the recovery's configuration: docs/flight-autonomy.md, 4.58)
+        // a behaviour's parameters are heap data; a mode's setpoint is fixed-size and takes UPDATE (docs/architecture/modules/simulation/vehicle-interface.md, 4.2) - and
+        // a behaviour with a parameter an UPDATE changes (the recovery's configuration: docs/architecture/modules/simulation/flight-autonomy.md, 4.58)
         const bool amends = std::any_of(d.parameters.begin(), d.parameters.end(), [](const ParameterInfo& p) { return p.updatable; });
         CHECK(((d.interactions & kUpdate) != 0) ==
               (((d.kind != CapabilityKind::Guidance || d.setpoint != SetpointKind::Behavior) && d.setpoint != SetpointKind::Intercept) ||
@@ -810,7 +810,7 @@ void lifecycle(session::World& w, std::uint32_t v, Maker& make) {
             continue;
         }
         if (d.id == "fsim.support.gear" && w.capabilityStatus(v, d.id).availability != Availability::Available) {
-            // above its operating speed (its placard, docs/flight-autonomy.md 4.57): not operated, refused as its status says
+            // above its operating speed (its placard, docs/architecture/modules/simulation/flight-autonomy.md 4.57): not operated, refused as its status says
             // (the C-130J at its reference speed; its lifecycle: test_support.cpp)
             const CapabilityStatus st = w.capabilityStatus(v, d.id);
             CHECK((st.availability == Availability::TemporarilyUnavailable && st.reason == Reason::Unavailable));
@@ -916,7 +916,7 @@ const char* opName(Op op) {
     }
 }
 
-/// What the rules say a vehicle's authority is (docs/vehicle-interface.md, 6
+/// What the rules say a vehicle's authority is (docs/architecture/modules/simulation/vehicle-interface.md, 6
 /// and 7.2), kept beside the World's and compared with it after each operation.
 struct AuthorityModel {
     ControlMode mode = ControlMode::Open;
@@ -934,7 +934,7 @@ struct AuthorityModel {
 };
 
 /// The status the rules give capability `c` now: the model's, and the gear's placard last of the reasons
-/// (docs/flight-autonomy.md, 4.57) - above its operating speed it is not operated.
+/// (docs/architecture/modules/simulation/flight-autonomy.md, 4.57) - above its operating speed it is not operated.
 CapabilityStatus expectedStatus(session::World& w, std::uint32_t v, const AuthorityModel& authority, std::size_t c) {
     const CapabilityStatus& s = authority.status(c);
     if (s.availability == Availability::Available && w.capabilities(v)[c].id == "fsim.support.gear" &&
@@ -947,7 +947,7 @@ template <class T>
 bool among(T r, std::initializer_list<T> allowed) { return std::find(allowed.begin(), allowed.end(), r) != allowed.end(); }
 
 /// Whether, under Granted, `caller` may not address `r`: a lower source, or another controller of the
-/// policy (docs/vehicle-interface.md, 6.1; docs/flight-autonomy.md, 4.12).
+/// policy (docs/architecture/modules/simulation/vehicle-interface.md, 6.1; docs/architecture/modules/simulation/flight-autonomy.md, 4.12).
 bool heldFrom(Caller caller, const ActivityRecord& r) {
     return caller.source < r.source || (caller.source == Source::Policy && r.source == Source::Policy && caller.controller != r.controller);
 }
@@ -959,7 +959,7 @@ struct Done {
     CommandOptions options;     ///< NEW
     ActivityId addressed = 0;   ///< UPDATE, CANCEL, an activity command
     Caller caller{};            ///< UPDATE, CANCEL, an activity command: the source the call declares, and a policy's controller
-    ActivityCommand command = ActivityCommand::Disable; ///< an activity command (docs/flight-autonomy.md, 4.10)
+    ActivityCommand command = ActivityCommand::Disable; ///< an activity command (docs/architecture/modules/simulation/flight-autonomy.md, 4.10)
     Rank rank{};                ///< ChangeRank's
     bool taskCommand = false;   ///< a task operation that was a task command: a NEW of the task's command (4.11)
     ControlMode mode = ControlMode::Open; ///< the vehicle's, as the operation was made
@@ -1003,7 +1003,7 @@ std::uint32_t keepsTheRules(session::World& w, std::uint32_t v, const std::map<A
                                               Reason::OutOfRange, Reason::InvalidAxes, Reason::AuthorityHeld, Reason::ControllerNotAxisAware,
                                               Reason::PerformanceLimit, Reason::InvalidWaypoint, Reason::InvalidCurve, Reason::NotGranted,
                                               Reason::CollisionAvoidance, Reason::Restricted, Reason::Diverged,
-                                              // what the vehicle cannot do at all, and the flight phase (docs/flight-autonomy.md, 4.3)
+                                              // what the vehicle cannot do at all, and the flight phase (docs/architecture/modules/simulation/flight-autonomy.md, 4.3)
                                               Reason::NotSupported, Reason::NotImplemented, Reason::OnGround, Reason::Airborne,
                                               // a precedence override from a policy, a window it cannot meet, no room to wait (4.9)
                                               Reason::NotAllowed, Reason::TimeConstraint, Reason::QueueFull,
@@ -1067,7 +1067,7 @@ std::uint32_t keepsTheRules(session::World& w, std::uint32_t v, const std::map<A
             INFO("refused " << reasonName(done.result.reason) << " at " << done.result.index);
             CHECK(among(done.result.reason, {Reason::NotUpdatable, Reason::WrongCommandType, Reason::InvalidParameter, Reason::OutOfRange, Reason::PerformanceLimit,
                                              Reason::InvalidWaypoint, Reason::InvalidCurve,
-                                             Reason::NotSupported,      // a field the aircraft has nothing for (docs/flight-autonomy.md, 4.3)
+                                             Reason::NotSupported,      // a field the aircraft has nothing for (docs/architecture/modules/simulation/flight-autonomy.md, 4.3)
                                              Reason::NotImplemented,    // or nothing yet: a stock model's hover (4.25)
                                              Reason::TerrainConflict})); // a path into the ground (4.19)
         }
@@ -1104,7 +1104,7 @@ std::uint32_t keepsTheRules(session::World& w, std::uint32_t v, const std::map<A
         CHECK(activityVehicle(id) == v);
         CHECK(r.vehicle == v);
         CHECK(r.live() == std::isnan(r.endTime));
-        // progress, where a behaviour gives it (docs/vehicle-interface.md, 5.3), within its bounds
+        // progress, where a behaviour gives it (docs/architecture/modules/simulation/vehicle-interface.md, 5.3), within its bounds
         if (r.progress.segments) CHECK(r.progress.segment < r.progress.segments);
         if (!std::isnan(r.progress.percent)) CHECK((r.progress.percent >= 0.0 && r.progress.percent <= 100.0));
         if (!r.live()) CHECK(r.endTime >= r.startTime);
@@ -1117,7 +1117,7 @@ std::uint32_t keepsTheRules(session::World& w, std::uint32_t v, const std::map<A
         case ActivityState::Completed:
             CHECK((r.reason == Reason::GoalReached && r.by == 0));
             // a persistent activity is done only when its end window closes - a timed pattern at its duration's end, its
-            // own goal (docs/vehicle-interface.md, 4.6) - and none is done before a critical one opens (4.9)
+            // own goal (docs/architecture/modules/simulation/vehicle-interface.md, 4.6) - and none is done before a critical one opens (4.9)
             if (caps[r.capability].persistence == Persistence::Persistent &&
                 !(caps[r.capability].setpoint == SetpointKind::Pattern && std::isfinite(r.progress.timeToGoS)))
                 CHECK(r.endTime >= window.endNotAfter);
@@ -1478,7 +1478,7 @@ std::vector<double> randomSequence(const Aircraft& aircraft, std::uint64_t seed,
             SupportCommand sc;
             const int kind = commandFor(d, c, sc);
             REQUIRE(kind >= 0);
-            // now and then validated first (docs/flight-autonomy.md, 4.8): nothing changes, and the NEW is answered alike
+            // now and then validated first (docs/architecture/modules/simulation/flight-autonomy.md, 4.8): nothing changes, and the NEW is answered alike
             const bool validating = std::uniform_real_distribution<double>(0.0, 1.0)(validations) < 0.25;
             CommandResult checked;
             if (validating) {
@@ -1879,7 +1879,7 @@ TEST_CASE("conformance: one aircraft per adapter keeps the lifecycle's rules thr
                                              "update:wrong_command_type", "update:activity_ended", "update:unknown_activity", "cancel:done",
                                              "cancel:activity_ended", "cancel:unknown_activity", "clamped", "validate:valid", "validate:refused",
                                              "new:deferred", "scheduled", "queued", "started",
-                                             // the activity commands (docs/flight-autonomy.md, 4.10)
+                                             // the activity commands (docs/architecture/modules/simulation/flight-autonomy.md, 4.10)
                                              "activity:disable:done", "activity:enable:done", "activity:reset:done", "activity:delete:done",
                                              "activity:change_rank:done", "activity:unassign:done", "disabled"};
         auto unmet = [&seen] { return std::any_of(std::begin(kEvery), std::end(kEvery), [&seen](const char* what) { return seen[what] == 0; }); };
@@ -1899,7 +1899,7 @@ TEST_CASE("conformance: one aircraft per adapter keeps the lifecycle's rules thr
         for (const auto& [what, n] : seen) all[what] += n;
     }
     // The rarer answers, over every adapter's walks: a follower whose target goes, a route with a point it
-    // cannot fly and a curve with a segment it cannot fly (docs/vehicle-interface.md, 5.1), an append where
+    // cannot fly and a curve with a segment it cannot fly (docs/architecture/modules/simulation/vehicle-interface.md, 5.1), an append where
     // the curve does not end, and every answer and end the grants give (6). A walk meets some of them once
     // or twice, and any change to what a command draws moves it: more seeded walks, the same every run,
     // until each has appeared (at most forty more: twelve sufficed until the R8 aircraft gained a speedbrake, FA-10c; a task
@@ -1908,7 +1908,7 @@ TEST_CASE("conformance: one aircraft per adapter keeps the lifecycle's rules thr
                                         "new:not_granted", "request:none", "request:not_allowed", "canceled:released", "canceled:revoked",
                                         "canceled:not_granted", "canceled:collision_avoidance", "mode", "release", "revoke", "allow",
                                         "restrict", "update:authority_held", "cancel:authority_held",
-                                        // ranks, queues and time windows (docs/flight-autonomy.md, 4.9)
+                                        // ranks, queues and time windows (docs/architecture/modules/simulation/flight-autonomy.md, 4.9)
                                         "precedence", "new:not_allowed", "new:time_constraint", "failed:time_constraint", "completed:window",
                                         "failed:waiting", "activity:not_interactive", "disabled->pending", "active->disabled",
                                         // flight tasks and suggestions (4.11)

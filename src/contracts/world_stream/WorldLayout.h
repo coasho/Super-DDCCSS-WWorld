@@ -79,7 +79,7 @@ struct StateSlotHeader {
     std::int64_t wallNs = 0;             ///< steady clock at publish, system-wide on Windows (QPC)
 };
 
-/// A vehicle's flight status as its Vehicle Interface has it (docs/vehicle-interface.md, 7.3): a sample's `derived`
+/// A vehicle's flight status as its Vehicle Interface has it (docs/architecture/modules/simulation/vehicle-interface.md, 7.3): a sample's `derived`
 /// values. They were set aside for a cascade summary and never written: the layout is as it was, and a publisher from
 /// before these leaves them all 0 - nothing known (kDerivedMassKg 0), and the viewer shows nothing of them.
 enum Derived : std::size_t {

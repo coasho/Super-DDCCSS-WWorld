@@ -1,4 +1,4 @@
-"""A flight's endurance through Python (docs/flight-autonomy.md, 4.18; A-GRA's VIOLATION_ENDURANCE): a flight with an end
+"""A flight's endurance through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.18; A-GRA's VIOLATION_ENDURANCE): a flight with an end
 needs no more than the vehicle has above its reserve - refused "insufficient_endurance", with what it needs against what
 the vehicle has; a soft rejection, which override_rejection overrides."""
 import math

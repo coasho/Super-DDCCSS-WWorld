@@ -50,7 +50,7 @@ struct VehicleState {
     double gearPosition = 1.0;                      ///< 0 up .. 1 down
     int engineCount = 0;
     /// Its drag devices' opening, 0 shut .. 1 open (fcs/speedbrake-pos-norm: airbrakes, spoilers, surfaces deflected
-    /// as a speedbrake; docs/flight-autonomy.md, 4.55). In what was padding: no field moves.
+    /// as a speedbrake; docs/architecture/modules/simulation/flight-autonomy.md, 4.55). In what was padding: no field moves.
     float speedbrakePosition = 0.0f;
     double throttlePosition[kMaxEngines] = {0, 0, 0, 0};
     double thrustN[kMaxEngines] = {0, 0, 0, 0};

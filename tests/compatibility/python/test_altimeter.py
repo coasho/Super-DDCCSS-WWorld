@@ -1,4 +1,4 @@
-"""The barometric altimeter through Python (docs/flight-autonomy.md, 4.20; A-GRA's QNH setting, VI 1.2.6.5, and
+"""The barometric altimeter through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.20; A-GRA's QNH setting, VI 1.2.6.5, and
 MA_AirDataType, VI 1.2.6.8): the QNH set or refused, what the altimeter reads, a barometric altitude flown on its
 isobar in air that is not standard."""
 import math

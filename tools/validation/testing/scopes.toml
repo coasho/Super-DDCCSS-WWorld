@@ -66,6 +66,12 @@ tests = ["^testing_scope_checker$"]
 build = false
 
 [[scope]]
+name = "evidence helpers"
+paths = ["tools/validation/evidence/**"]
+tests = ["^evidence_helpers_checker$"]
+build = false
+
+[[scope]]
 name = "project-contained bootstrap"
 paths = ["setup.ps1", "build.ps1", "run.ps1", "stop.ps1", "tools/bootstrap/**", "tools/tests/**",
          "cmake/ArchitectureChecks.cmake"]

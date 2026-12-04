@@ -1,4 +1,4 @@
-// A route's segment performance as A-GRA's schema gives it (docs/flight-autonomy.md, 4.32; ADR-29 FA-6c): a segment flown
+// A route's segment performance as A-GRA's schema gives it (docs/architecture/modules/simulation/flight-autonomy.md, 4.32; ADR-29 FA-6c): a segment flown
 // at the performance tables' best speed at the altitude and weight now, its speed replaced; the speed change into a
 // segment made at its acceleration, a wing's through the air and a rotorcraft's over the ground; a climb or descent at the
 // most the aircraft makes holding its speed, an efficient climb timed by the tables and an efficient descent along its

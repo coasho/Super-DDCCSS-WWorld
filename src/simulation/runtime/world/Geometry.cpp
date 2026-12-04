@@ -1,4 +1,4 @@
-// Operational geometry (docs/flight-autonomy.md, 4.42 to 4.45; A-GRA's OpPoint, OpZone, OpLine and OpVolume): the world's store of it,
+// Operational geometry (docs/architecture/modules/simulation/flight-autonomy.md, 4.42 to 4.45; A-GRA's OpPoint, OpZone, OpLine and OpVolume): the world's store of it,
 // by id, for the commands that name it (a must fly). Set and asked for between steps, never stepped.
 #include "simulation/runtime/world/World.h"
 

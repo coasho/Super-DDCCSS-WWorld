@@ -1,4 +1,4 @@
-// Operational volumes' geometry (docs/flight-autonomy.md, 4.45; A-GRA's OpVolumeType): see Volumes.h.
+// Operational volumes' geometry (docs/architecture/modules/simulation/flight-autonomy.md, 4.45; A-GRA's OpVolumeType): see Volumes.h.
 #include "simulation/flight_control/Volumes.h"
 
 #include "simulation/flight_control/Zones.h"

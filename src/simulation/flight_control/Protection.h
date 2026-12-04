@@ -28,7 +28,7 @@ inline Axis limitAxis(Limit l) noexcept {
     return kAxes[static_cast<std::size_t>(l)];
 }
 
-/// A turn's bank and its least airspeed (docs/vehicle-interface.md, 7.3): no steeper than leaves the wing a margin over
+/// A turn's bank and its least airspeed (docs/architecture/modules/simulation/vehicle-interface.md, 7.3): no steeper than leaves the wing a margin over
 /// the lift its least airspeed has - that airspeed's load factor over kTurnMargin - and kTurnBankFloorRad at least, so
 /// that it still turns. Slower than 1.16 times its least it is the floor's 15 deg; 40 deg at 1.3 times; 60 deg from 1.6.
 inline constexpr double kTurnMargin = 1.3;
@@ -36,7 +36,7 @@ inline constexpr double kTurnBankFloorRad = 0.2617993877991494; // 15 deg
 /// That bank at calibrated airspeed `casMs`, for a least airspeed `casMinMs`; infinite where none is known.
 double turnBankRadFor(double casMs, double casMinMs) noexcept;
 
-/// The speed floor (docs/vehicle-interface.md, 7.3): what a wing flies instead of an airspeed it cannot hold its height
+/// The speed floor (docs/architecture/modules/simulation/vehicle-interface.md, 7.3): what a wing flies instead of an airspeed it cannot hold its height
 /// at. Slow - within kFloorReach of its least airspeed - asked level or to climb, and sinking for kFloorDelayS, its
 /// airspeed setpoint is raised from the speed it has, kFloorRateMs2 a second, until it sinks no more; and held there
 /// until a command asks at least as much. Clean only: with its flaps or its gear out it is being landed. A floor

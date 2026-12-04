@@ -1,4 +1,4 @@
-// What a mission autonomy is told (docs/vehicle-interface.md, section 5): a
+// What a mission autonomy is told (docs/architecture/modules/simulation/vehicle-interface.md, section 5): a
 // rejection's detail, an activity's progress, the commanded state, and which
 // of A-GRA's flight capability types a capability is (step VI-2).
 #include "fsim/Control.h"

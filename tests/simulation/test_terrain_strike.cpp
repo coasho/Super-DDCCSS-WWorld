@@ -1,4 +1,4 @@
-// A vehicle that strikes the terrain (docs/flight-autonomy.md, 4.68): JSBSim's ground pushes up only, under each point
+// A vehicle that strikes the terrain (docs/architecture/modules/simulation/flight-autonomy.md, 4.68): JSBSim's ground pushes up only, under each point
 // it is asked about, so a wing flown into a hillside went into the rock and flew on inside it. It is stopped where it
 // struck instead, on the surface, `crashed` set and its activity Failed "crashed", until it is reset; one started inside
 // the terrain is stopped on its surface as it starts. The ground: a wall 400 m high from 3 km east of the start.

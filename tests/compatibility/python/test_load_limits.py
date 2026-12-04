@@ -1,4 +1,4 @@
-"""The limits that follow the load, and an activity's abnormal states (docs/vehicle-interface.md, 7.3): a wing's least
+"""The limits that follow the load, and an activity's abnormal states (docs/architecture/modules/simulation/vehicle-interface.md, 7.3): a wing's least
 airspeed rises with what it carries, and its profile is given at that weight; commanded slower than it can hold level, it
 keeps its height on the speed floor and says so; a turn at a low airspeed is flown within the bank that speed leaves; an
 aircraft pulled from the altitude it commands says that it deviates."""

@@ -1,4 +1,4 @@
-// The altitude stacked marshall (docs/flight-autonomy.md, 4.46; ADR-29 FA-8c): A-GRA's ALTITUDE_STACKED_MARSHALL - each aircraft of
+// The altitude stacked marshall (docs/architecture/modules/simulation/flight-autonomy.md, 4.46; ADR-29 FA-8c): A-GRA's ALTITUDE_STACKED_MARSHALL - each aircraft of
 // a stack flies its pattern at an altitude of its own, the lowest of its stack clear by its separation of every other aircraft
 // marshalling round the same point, which the world chooses at the NEW.
 #include "mode_flights.h"

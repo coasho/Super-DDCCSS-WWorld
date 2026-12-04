@@ -200,7 +200,7 @@ Command PseudoAttitudeLoop::update(const ControlContext& ctx, const Command& in)
         // slower than its reference the load factor lags longer - the lift's lag grows as tas / eas^2 - and poles placed on
         // the reference's lag ring: they are placed again on the lag here, as the laws place them (zeta 0.8, the same
         // frequency), the proportional and integral gains growing with the lag, the damping placed on it
-        // (docs/flight-autonomy.md, 4.60). The EA-18G at 1.4 times its least speed, flown on the reference's, swung its
+        // (docs/architecture/modules/simulation/flight-autonomy.md, 4.60). The EA-18G at 1.4 times its least speed, flown on the reference's, swung its
         // pitch 28 deg and departed in a turn; its damping alone placed again slowed the fighters' flares
         const double lag = pitchLagS > 0.0 ? schedule.factor(s, 2.0, -1.0) : 1.0;
         double q;
@@ -835,7 +835,7 @@ Command AerobaticBehavior::update(const ControlContext& ctx, const Command&) {
             return on;
         }
     }
-    // departed - as it gives up, or levelling out after it - it recovers before it levels out (docs/flight-autonomy.md,
+    // departed - as it gives up, or levelling out after it - it recovers before it levels out (docs/architecture/modules/simulation/flight-autonomy.md,
     // 4.64); too near the ground, it levels out at once. Given up slow, and not departed, it levels out at once: recovered
     // first, the fighters that floated over their loops' tops below their least airspeed came out 400 to 760 m lower
     if (phase_ == Done && failed_ && departed && s.altitudeAglM >= 150.0) phase_ = Recover;
@@ -995,7 +995,7 @@ void registerBuiltinControllers(ControllerRegistry& r) {
     r.addBehavior("evade", [] { return std::make_unique<EvadeBehavior>(); },
                   traits(Persistence::Persistent, {p("altitude_delta_m", "m", -300.0), p("airspeed_ms", "m/s", now, 0.0), p("floor_agl_m", "m", 150.0, 0.0)},
                          {velocity}, true));
-    auto launch = traits(Persistence::Terminating, // (A-GRA's LAUNCH from an airfield's runway: docs/flight-autonomy.md, 4.49)
+    auto launch = traits(Persistence::Terminating, // (A-GRA's LAUNCH from an airfield's runway: docs/architecture/modules/simulation/flight-autonomy.md, 4.49)
                          {p("airfield", "", now, 1.0, 4294967295.0), p("runway", "", now, 1.0, 4294967295.0), p("complete_agl_m", "m", 450.0, 10.0),
                           p("hover_agl_m", "m", 10.0, 1.0)},
                          {"fsim.flight.actuator", velocity, position});
@@ -1003,7 +1003,7 @@ void registerBuiltinControllers(ControllerRegistry& r) {
     launch.axes = axisBit(Axis::Gear) | axisBit(Axis::Flaps) | axisBit(Axis::Brakes);
     launch.ground = true;
     r.addBehavior("launch", [] { return std::make_unique<LaunchBehavior>(); }, std::move(launch));
-    auto taxi = traits(Persistence::Terminating, // (A-GRA's taxi route: a waypoint following on the ground; docs/flight-autonomy.md, 4.51)
+    auto taxi = traits(Persistence::Terminating, // (A-GRA's taxi route: a waypoint following on the ground; docs/architecture/modules/simulation/flight-autonomy.md, 4.51)
                        {p("speed_ms", "m/s", 8.0, 1.0, 15.0)}, {"fsim.flight.actuator"});
     taxi.mode = FlightMode::WaypointFollowing;
     taxi.axes = axisBit(Axis::Gear) | axisBit(Axis::Brakes);
@@ -1023,7 +1023,7 @@ void registerBuiltinControllers(ControllerRegistry& r) {
     aerobatic.withinEnvelope = true;        // and completed only if flown within the envelope
     r.addBehavior("aerobatics", [] { return std::make_unique<AerobaticBehavior>(); }, std::move(aerobatic));
     registerRotorControllers(r); // the rotorcraft's loops and "hover" (docs/rotorcraft.md, 3.6)
-    registerGuidanceModes(r);    // the Vehicle Interface's modes: "hsa" (docs/vehicle-interface.md)
+    registerGuidanceModes(r);    // the Vehicle Interface's modes: "hsa" (docs/architecture/modules/simulation/vehicle-interface.md)
 }
 
 } // namespace fsim::control

@@ -1,4 +1,4 @@
-// A-GRA's route intercept (docs/flight-autonomy.md, 4.47; ROUTE_INTERCEPT, its MA_RoutePlanInterceptType): a route plan the
+// A-GRA's route intercept (docs/architecture/modules/simulation/flight-autonomy.md, 4.47; ROUTE_INTERCEPT, its MA_RoutePlanInterceptType): a route plan the
 // vehicle keeps, joined where its method chooses from where the aircraft is, and flown from there as the plan's activation flies
 // it - the plan activated by it. Its activity flies the plan's route, a RouteCommand, and keeps the intercept beside it (not in
 // the command variant: 4.46). Its checks are the route's; a join on a leg short of its end point is laid into the route as one

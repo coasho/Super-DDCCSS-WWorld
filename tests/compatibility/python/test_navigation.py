@@ -1,4 +1,4 @@
-"""The navigation report through Python (docs/flight-autonomy.md, 4.14; A-GRA's MA_NavigationReport): what a vehicle
+"""The navigation report through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.14; A-GRA's MA_NavigationReport): what a vehicle
 flies on and how much it has, its endurance, its playtime to a recovery point and its contingency."""
 import math
 import unittest

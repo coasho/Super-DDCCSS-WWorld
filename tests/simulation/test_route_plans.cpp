@@ -1,4 +1,4 @@
-// Route plans (docs/flight-autonomy.md, 4.39; ADR-29 FA-7a): A-GRA's route
+// Route plans (docs/architecture/modules/simulation/flight-autonomy.md, 4.39; ADR-29 FA-7a): A-GRA's route
 // plans kept by id and version and taken through the VI's plan activation
 // states (1.2.5) - converted and uploaded, prepared for activation, activated,
 // deactivated - their execution reported (1.2.6.6), FA's own deactivation

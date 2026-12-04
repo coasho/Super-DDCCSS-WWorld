@@ -1,4 +1,4 @@
-// Operational zones' geometry (docs/flight-autonomy.md, 4.43; A-GRA's ZoneType): see Zones.h.
+// Operational zones' geometry (docs/architecture/modules/simulation/flight-autonomy.md, 4.43; A-GRA's ZoneType): see Zones.h.
 #include "simulation/flight_control/Zones.h"
 
 #include "foundation/core/Geodesy.h"

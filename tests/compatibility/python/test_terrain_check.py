@@ -1,4 +1,4 @@
-"""The terrain through Python (docs/flight-autonomy.md, 4.19; A-GRA's VIOLATION_TERRAIN and TerrainConstraint, VI 1.2.6.9's
+"""The terrain through Python (docs/architecture/modules/simulation/flight-autonomy.md, 4.19; A-GRA's VIOLATION_TERRAIN and TerrainConstraint, VI 1.2.6.9's
 elevation request): a path into the ground is refused "terrain_conflict", with where it would meet it and when - never
 overridden - and the ground the physics has is asked for."""
 import math

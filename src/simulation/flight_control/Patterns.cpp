@@ -1,4 +1,4 @@
-// A pattern's setpoint and shape (docs/vehicle-interface.md, 4.6; docs/flight-autonomy.md, 4.23): merged, completed,
+// A pattern's setpoint and shape (docs/architecture/modules/simulation/vehicle-interface.md, 4.6; docs/architecture/modules/simulation/flight-autonomy.md, 4.23): merged, completed,
 // checked and written as a pattern is commanded or updated, never stepped - in a file of its own.
 #include "simulation/flight_control/CapabilityHost.h"
 
@@ -16,7 +16,7 @@ namespace fsim::control {
 
 namespace {
 
-/// `r` with what the check said the answer is about (docs/vehicle-interface.md, 5.1), as CapabilityHost.cpp's.
+/// `r` with what the check said the answer is about (docs/architecture/modules/simulation/vehicle-interface.md, 5.1), as CapabilityHost.cpp's.
 CommandResult about(CommandResult r, const CommandResult& detail) noexcept {
     r.index = detail.index;
     r.constraint = detail.constraint;
@@ -72,8 +72,8 @@ CommandResult CapabilityHost::updatePattern(std::size_t s, ActivityId activity, 
                                             const sim::VehicleState& state, CommandResult& result, CheckLog& log, bool marshall) noexcept {
     if (!marshall && catalog_->descriptor(records_[s].capability).setpoint == SetpointKind::Marshall) // (through its own UPDATE: 4.46)
         return rejected(Reason::WrongCommandType, activity);
-    // a partial pattern (docs/vehicle-interface.md, 4.6): the fields given replace the commanded ones - and its
-    // shape's, the path store's (docs/flight-autonomy.md, 4.23)
+    // a partial pattern (docs/architecture/modules/simulation/vehicle-interface.md, 4.6): the fields given replace the commanded ones - and its
+    // shape's, the path store's (docs/architecture/modules/simulation/flight-autonomy.md, 4.23)
     const PatternShape given = shape ? *shape : PatternShape{};
     if (const Reason why = checkPattern(next, true, result); why != Reason::None) return about(rejected(why, activity), result);
     if (const Reason why = checkShape(next, given, true, result); why != Reason::None) return about(rejected(why, activity), result);

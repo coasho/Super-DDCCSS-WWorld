@@ -1,4 +1,4 @@
-// Ranks, queues and time windows (docs/flight-autonomy.md, 4.9; ADR-29 FA-2):
+// Ranks, queues and time windows (docs/architecture/modules/simulation/flight-autonomy.md, 4.9; ADR-29 FA-2):
 // a command takes contested axes from what it may interrupt and waits for the
 // rest; a capability's precedence decides before a rank; a start window delays
 // a start, and a time window it must meet and misses fails it; what waits is

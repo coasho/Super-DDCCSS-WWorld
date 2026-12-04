@@ -1,4 +1,4 @@
-// The performance tables (docs/flight-autonomy.md, SUB-02; ADR-29 FA-3a): an
+// The performance tables (docs/architecture/modules/simulation/flight-autonomy.md, SUB-02; ADR-29 FA-3a): an
 // aircraft hangar flew carries them in its profile, read as written, looked
 // up linear in altitude and weight and along each condition's level speeds;
 // an aircraft hangar has not flown them for has none. That the tables agree

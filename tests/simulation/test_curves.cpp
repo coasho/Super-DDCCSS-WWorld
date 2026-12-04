@@ -1,4 +1,4 @@
-// The Vehicle Interface's curve following, flown (docs/vehicle-interface.md,
+// The Vehicle Interface's curve following, flown (docs/architecture/modules/simulation/vehicle-interface.md,
 // 4.7): an S of quintic Beziers, climbing, on a stock wing, a direct and a
 // fly-by-wire design, a helicopter and a multirotor, calm and in a
 // crosswind - measured against the curve evaluated here by de Casteljau's

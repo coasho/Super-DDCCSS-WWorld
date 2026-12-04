@@ -1,4 +1,4 @@
-// The altitude stacked marshall (docs/flight-autonomy.md, 4.46; A-GRA's ALTITUDE_STACKED_MARSHALL): a pattern flown by each aircraft
+// The altitude stacked marshall (docs/architecture/modules/simulation/flight-autonomy.md, 4.46; A-GRA's ALTITUDE_STACKED_MARSHALL): a pattern flown by each aircraft
 // of a stack at an altitude of its own. The world chooses the altitude among the other aircraft marshalling round the same point
 // (simulation/runtime/world/Marshalls.cpp); here the host checks the stack's fields and prepares, updates and flies its
 // pattern as a pattern's are.

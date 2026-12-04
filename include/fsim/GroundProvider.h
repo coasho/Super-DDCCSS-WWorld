@@ -20,7 +20,7 @@ public:
     virtual double heightAboveEllipsoidM(double latitudeRad, double longitudeRad) const = 0;
     /// The height where the provider has data, empty where it has none (a
     /// terrain tile it cannot load, which heightAboveEllipsoidM reads as sea
-    /// level): what the terrain query answers (docs/flight-autonomy.md, 4.19).
+    /// level): what the terrain query answers (docs/architecture/modules/simulation/flight-autonomy.md, 4.19).
     /// Every point, unless overridden.
     virtual std::optional<double> knownHeightAboveEllipsoidM(double latitudeRad, double longitudeRad) const {
         return heightAboveEllipsoidM(latitudeRad, longitudeRad);

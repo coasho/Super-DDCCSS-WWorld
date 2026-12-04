@@ -1,4 +1,4 @@
-// Flight tasks and suggestions (docs/flight-autonomy.md, 4.11): the vehicle's
+// Flight tasks and suggestions (docs/architecture/modules/simulation/flight-autonomy.md, 4.11): the vehicle's
 // task store, a task's runs, the platform's suggestions - CapabilityHost's.
 // Apart from the host's other code, so that growing either moves neither.
 #include "simulation/flight_control/CapabilityHost.h"

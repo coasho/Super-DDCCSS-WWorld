@@ -1,4 +1,4 @@
-// The Vehicle Interface's waypoint following, flown (docs/vehicle-interface.md,
+// The Vehicle Interface's waypoint following, flown (docs/architecture/modules/simulation/vehicle-interface.md,
 // 4.5 and 4.8): routes of great circles and rhumb lines with fly-by and
 // fly-over points, on a stock wing, a direct and a fly-by-wire design, a
 // helicopter and a multirotor, calm and in a crosswind - measured against

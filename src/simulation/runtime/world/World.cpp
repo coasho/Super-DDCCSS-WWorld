@@ -126,7 +126,7 @@ void publishRangeDoppler(const ms::radar::Radar& radar, std::uint8_t index, ipc:
 /// dots written as slashes ("pid_attitude/pitch/kp" sets pid_attitude's
 /// "pitch.kp"); a setting no built-in takes is reported once, here. The
 /// applicability section's sources are in the header of the aircraft's
-/// `file` (docs/flight-autonomy.md, 5.2).
+/// `file` (docs/architecture/modules/simulation/flight-autonomy.md, 5.2).
 std::shared_ptr<const control::VehicleProfile> readAircraftProfile(const std::string& aircraft, const sim::FlightModel& model,
                                                                    const std::filesystem::path& file) {
     std::vector<std::string> warnings;
@@ -639,13 +639,13 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
     e->host.bind(id, e->stack, *e->catalog, adapter, *e->profile, options_.dt * e->controlDivider);
     e->rollInertia = pool_->vehicle(slot).property("inertia/ixx-slugs_ft2");
     {
-        // what it weighs as it is made: the weight its least airspeeds are its profile's at (docs/vehicle-interface.md, 7.3)
+        // what it weighs as it is made: the weight its least airspeeds are its profile's at (docs/architecture/modules/simulation/vehicle-interface.md, 7.3)
         const sim::EnergyOnBoard energy = pool_->vehicle(slot).energy();
         const double ixx = e->rollInertia.valid() ? e->rollInertia.get() : std::numeric_limits<double>::quiet_NaN();
         e->host.setLoad(energy.massKg, energy.fuelKg, ixx);
     }
     e->host.setSupport(e->support.get());
-    // (its endurance and terrain checks: docs/flight-autonomy.md, 4.18, 4.19; the mission data it sees, its own: AB-2c)
+    // (its endurance and terrain checks: docs/architecture/modules/simulation/flight-autonomy.md, 4.18, 4.19; the mission data it sees, its own: AB-2c)
     e->host.setSessionView((views_[id] = std::make_unique<Answers>(*this, id)).get());
     e->host.setAltimeter(control::Altimeter{air(), control::Altimeter::kStandardPa}); // (until its QNH is set: 4.20)
     e->ms.bind(id, fits_[aircraft], Rng::forVehicle(options_.seed, kSensorStream, id).next());
@@ -653,7 +653,7 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
     e->storeFlight.bind(e->ms, pool_->vehicle(slot), names != pointMasses_.end() ? &names->second : nullptr);
     (void)rcsTable(aircraft); // (its RCS table read with the vehicle: the radars then only look it up, in parallel)
     e->flapsPosition = pool_->vehicle(slot).property("fcs/flap-pos-norm");
-    for (int k = 0; k < 3; ++k) // (its state data's: docs/flight-autonomy.md, 4.21)
+    for (int k = 0; k < 3; ++k) // (its state data's: docs/architecture/modules/simulation/flight-autonomy.md, 4.21)
         e->angularAcceleration[static_cast<std::size_t>(k)] = pool_->vehicle(slot).property(k == 0 ? "accelerations/pdot-rad_sec2"
                                                                                                 : k == 1 ? "accelerations/qdot-rad_sec2"
                                                                                                          : "accelerations/rdot-rad_sec2");
@@ -2711,7 +2711,7 @@ void World::publishNow() {
 }
 
 void World::fillStatus() {
-    // what the viewer shows of each vehicle's Vehicle Interface (docs/vehicle-interface.md, 7.3): its weight, the least
+    // what the viewer shows of each vehicle's Vehicle Interface (docs/architecture/modules/simulation/vehicle-interface.md, 7.3): its weight, the least
     // airspeeds that leaves it, its speed floor, the bank its airspeed leaves a turn, its activities' flags
     if (poolStatus_.size() != entries_.size()) poolStatus_.resize(entries_.size());
     for (std::size_t s = 0; s < entries_.size(); ++s) {

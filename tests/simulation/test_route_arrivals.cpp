@@ -1,4 +1,4 @@
-// A route's required times of arrival as A-GRA's schema gives them (docs/flight-autonomy.md, 4.33; ADR-29 FA-6d1): a
+// A route's required times of arrival as A-GRA's schema gives them (docs/architecture/modules/simulation/flight-autonomy.md, 4.33; ADR-29 FA-6d1): a
 // point's arrival window, the speed scheduled over the ground to arrive in it - slowed or sped up within the speeds the
 // aircraft flies level - its estimate against the window reported; what cannot be made refused, naming the point.
 #include "simulation/flight_control/Route.h"

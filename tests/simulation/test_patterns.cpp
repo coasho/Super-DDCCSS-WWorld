@@ -1,4 +1,4 @@
-// The Vehicle Interface's loiter patterns, flown (docs/vehicle-interface.md,
+// The Vehicle Interface's loiter patterns, flown (docs/architecture/modules/simulation/vehicle-interface.md,
 // 4.6): orbits for every class calm and in a crosswind, down to a
 // multirotor's 2 m; a racetrack, a figure-eight and ATC's hold, each measured
 // against its own geometry computed here; a duration; UPDATE; the defaults;

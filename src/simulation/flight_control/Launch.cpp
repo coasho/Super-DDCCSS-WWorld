@@ -1,4 +1,4 @@
-// A-GRA's LAUNCH from an airfield's runway (docs/flight-autonomy.md, 4.49; ADR-29 FA-9a: LCH-01, LCH-04): the host resolves
+// A-GRA's LAUNCH from an airfield's runway (docs/architecture/modules/simulation/flight-autonomy.md, 4.49; ADR-29 FA-9a: LCH-01, LCH-04): the host resolves
 // the runway at the NEW, and the "launch" behaviour flies the departure - a wing's line-up, takeoff roll, rotation, climb-out
 // and clean-up; a rotorcraft's lift to a hover.
 #include "simulation/flight_control/CapabilityHost.h"
