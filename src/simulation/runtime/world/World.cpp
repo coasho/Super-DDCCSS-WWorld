@@ -604,6 +604,34 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
         e->support = std::make_shared<control::SupportTable>(*own, *e->catalog);
         e->profile = std::move(own);
     }
+    // B-35: enforce declared maximum take-off weight on initial/scenario fuel tank loading.
+    if (e->profile && std::isfinite(e->profile->envelope.maxTakeoffKg) && e->profile->envelope.maxTakeoffKg > 0.0) {
+        auto& initModel = pool_->vehicle(slot);
+        const sim::EnergyOnBoard initEnergy = initModel.energy();
+        const double maxKg = e->profile->envelope.maxTakeoffKg;
+        if (std::isfinite(initEnergy.massKg) && initEnergy.massKg > maxKg + 1e-3 && initEnergy.fuelKg > 0.0) {
+            const double excessKg = initEnergy.massKg - maxKg;
+            const double keep = std::clamp((initEnergy.fuelKg - excessKg) / initEnergy.fuelKg, 0.0, 1.0);
+            bool trimmed = false;
+            for (const auto& prop : initModel.properties("propulsion")) {
+                const auto& pname = prop.first;
+                const bool isTank = pname == "tank/contents-lbs" ||
+                                    (pname.compare(0, 5, "tank[") == 0 && pname.size() > 19 &&
+                                     pname.compare(pname.size() - 14, 14, "]/contents-lbs") == 0);
+                if (!isTank) continue;
+                auto h = initModel.property("propulsion/" + pname);
+                if (h.valid() && std::isfinite(h.get()) && h.get() > 0.0) {
+                    h.set(h.get() * keep);
+                    trimmed = true;
+                }
+            }
+            if (trimmed && initModel.beginMassChange()) initModel.endMassChange(nullptr, nullptr);
+            if (trimmed) {
+                LOG_INFO("session") << "vehicle '" << e->info.name << "': clamped initial fuel by "
+                                    << std::min(excessKg, initEnergy.fuelKg) << " kg to honor max_takeoff_kg=" << maxKg;
+            }
+        }
+    }
     const auto& adapter = control::adapterFor(e->profile->identity.family);
     e->stack.setAdapter(adapter);
     if (!e->profile->control.settings.empty()) e->stack.setControllerSettings(e->profile->control.settings);
@@ -702,6 +730,29 @@ bool World::resetVehicle(std::uint32_t id, const sim::InitialConditions* ic, std
     // mass/CG/J. An empty supported transaction applies no physical impulse
     // or wrapper CG relocation; custom models keep their optional contract.
     if(e->storeFlight.hasStations()&&model.beginMassChange())model.endMassChange(nullptr,nullptr);
+    // B-35: enforce declared maximum take-off weight when reset restores full/scenario fuel atop carried stores.
+    if (e->profile && std::isfinite(e->profile->envelope.maxTakeoffKg) && e->profile->envelope.maxTakeoffKg > 0.0) {
+        const sim::EnergyOnBoard resetEnergy = model.energy();
+        const double maxKg = e->profile->envelope.maxTakeoffKg;
+        if (std::isfinite(resetEnergy.massKg) && resetEnergy.massKg > maxKg + 1e-3 && resetEnergy.fuelKg > 0.0) {
+            const double excessKg = resetEnergy.massKg - maxKg;
+            const double keep = std::clamp((resetEnergy.fuelKg - excessKg) / resetEnergy.fuelKg, 0.0, 1.0);
+            bool trimmed = false;
+            for (const auto& prop : model.properties("propulsion")) {
+                const auto& pname = prop.first;
+                const bool isTank = pname == "tank/contents-lbs" ||
+                                    (pname.compare(0, 5, "tank[") == 0 && pname.size() > 19 &&
+                                     pname.compare(pname.size() - 14, 14, "]/contents-lbs") == 0);
+                if (!isTank) continue;
+                auto h = model.property("propulsion/" + pname);
+                if (h.valid() && std::isfinite(h.get()) && h.get() > 0.0) {
+                    h.set(h.get() * keep);
+                    trimmed = true;
+                }
+            }
+            if (trimmed && model.beginMassChange()) model.endMassChange(nullptr, nullptr);
+        }
+    }
     e->inputs = sim::ControlInputs{};
     e->rotorAirframeTimeS=std::numeric_limits<double>::quiet_NaN();
     e->finControllerAvailable=false;

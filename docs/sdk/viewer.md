@@ -532,7 +532,7 @@ near plane. Planet/sky/cloud/volume nodes remain visible in the main view but
 are excluded from VSG 1.1.16's reserved shadow traversal bit: a light camera's
 independent paged terrain LOD caused false surface stripes. The implementation
 uses the upstream [shadow traversal and cascade contract](https://github.com/vsg-dev/VulkanSceneGraph/blob/v1.1.16/src/vsg/state/ViewDependentState.cpp).
-Disabling flags, speed controls and effect switches have been removed. A missing
+Disabling flags, speed controls and effect switches have been removed: passing legacy flags `--no-gui`, `--no-effects`, `--no-sun`, `--elevation none`, or `--time-factor` is explicitly rejected with a nonzero exit code (`complete visualization is mandatory`, superseding the pre-2026-10-17 `--no-gui` panel-hiding option and closing `HC-46`). A missing
 required fire renderer is a startup error. Native conditions still determine
 where an effect occurs: a miss does not create a target explosion, and dry air
 does not create condensation. The plume photographic diagnostic samples the

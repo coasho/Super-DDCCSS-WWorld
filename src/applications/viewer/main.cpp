@@ -286,6 +286,8 @@ void usageAll(const char* prog) {
         "  --chase-azimuth <deg>  --chase-elevation <deg>   where the camera sits (180 = behind, 14 up)\n"
         "  --follow <slot>          start on that vehicle, or go to it when it appears (zero-based recording slot; native scene evidence reports entity slots)\n"
         "  --log-level <lvl>\n"
+        "Mandatory presentation (HC-46): legacy disabling flags (--no-gui, --no-effects, --no-sun, --elevation none,\n"
+        "  --time-factor) are explicitly rejected with a nonzero exit code; complete real-time visualization is required.\n"
         "Keys: space pause (demo/replay), . step (demo/replay), tab next vehicle, c camera, f fog-of-war,\n"
         "      -/= zoom, r reset view, esc quit\n"
         "Mouse: left drag rotates, wheel zooms (6 m .. whole Earth), space + left drag pans - drags the globe in free mode or\n"

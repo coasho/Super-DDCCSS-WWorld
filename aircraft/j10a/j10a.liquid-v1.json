@@ -50361,7 +50361,7 @@
     {
       "path": "j10a.toml",
       "role": "design",
-      "sha256": "9432e04568a589e3125741fa0185ddcc9ec2363adfb17796f7c3ecf42c67a1c7"
+      "sha256": "5f616f3113a4f19ff42778d7fcca6c7b52bf2ecdc405a324fa964fe308426a9d"
     },
     {
       "path": "liquid.py",
@@ -50391,7 +50391,7 @@
     {
       "path": "canonical-design-spec",
       "role": "effective_design_spec",
-      "sha256": "3574b9cdc06123b2a5e076513ebff76cf6665bab1ab93ccccb12563c69b52a6b"
+      "sha256": "ea055bdd47a699fc68421b5cdc690f394ee82cd315ba88abdfe59598c3a068ba"
     },
     {
       "path": "resources.py",

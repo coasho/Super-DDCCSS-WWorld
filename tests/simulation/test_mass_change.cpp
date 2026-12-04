@@ -1122,3 +1122,46 @@ TEST_CASE("Native mass refresh runs once at computed CG before inertia compositi
         }
     }
 }
+
+TEST_CASE("B-35 residual MTOW enforcement caps refuel and reset fuel loading and declares J-10A MTOW",
+          "[stores][mass][world][b35]") {
+    session::World w(options("b35-mtow-fuel"));
+
+    // 1. J-10A now declares sourced max_takeoff = 19,277 kg in its envelope.
+    const auto j10 = wing(w, "j10a", 6000.0, 230.0);
+    w.step(stepsFor(w, 0.2));
+    REQUIRE(w.profile(j10) != nullptr);
+    CHECK(std::abs(w.profile(j10)->envelope.maxTakeoffKg - 19277.0) < 1.0);
+
+    // 2. C-17A with half fuel + 18 heavy 463L pallets (~40.8 t) sits below MTOW (265,352 kg),
+    //    leaving partial headroom; JsbsimModel::refuel() must cap added fuel strictly at MTOW headroom,
+    //    and resetting with fuelFraction=1.0 atop retained pallets must trim tanks to <= MTOW.
+    const auto c17 = wing(w, "c17a", 6000.0, 200.0, 2, 0.5);
+    w.step(stepsFor(w, 0.2));
+    REQUIRE(w.profile(c17) != nullptr);
+    const double mtow = w.profile(c17)->envelope.maxTakeoffKg;
+    REQUIRE(std::abs(mtow - 265352.0) < 1.0);
+    REQUIRE(w.loadLoadout(c17, "pallets") == ms::Reason::None);
+    w.step(stepsFor(w, 0.2));
+    const double massWithPallets = w.massKg(c17);
+    REQUIRE(massWithPallets < mtow);
+    const double headroom = mtow - massWithPallets;
+
+    // Request far more fuel than MTOW allows (80,000 kg): refuel must cap at MTOW headroom.
+    REQUIRE(w.model(c17) != nullptr);
+    const double added = w.model(c17)->refuel(80000.0);
+    CHECK(added > 0.0);
+    CHECK(added <= headroom + 5.0);
+    CHECK(w.model(c17)->energy().massKg <= mtow + 5.0);
+
+    // Calling refuel again at MTOW must admit ~0 kg.
+    const double secondAdd = w.model(c17)->refuel(5000.0);
+    CHECK(secondAdd < 5.0);
+
+    // Resetting the loaded C-17A with fuelFraction=1.0 must clamp tanks so mass stays <= MTOW.
+    auto icFull = w.info(c17)->initial;
+    icFull.fuelFraction = 1.0;
+    REQUIRE(w.resetVehicle(c17, &icFull));
+    w.step(stepsFor(w, 0.1));
+    CHECK(w.massKg(c17) <= mtow + 5.0);
+}

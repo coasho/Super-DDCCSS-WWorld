@@ -6,8 +6,70 @@
 #include <vsgImGui/imgui_internal.h>
 
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
+#include <string>
+
+#ifdef _WIN32
+#    include <windows.h>
+#endif
+
+namespace {
+
+bool runViewerFlagRefused(const char* flag, const char* expectedMessage) {
+#ifdef FSIM_VIEWER_EXE
+    const std::filesystem::path exe(FSIM_VIEWER_EXE);
+    if (!std::filesystem::is_regular_file(exe)) return false;
+#    ifdef _WIN32
+    SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+    HANDLE readPipe = nullptr, writePipe = nullptr;
+    if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) return false;
+    SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = writePipe;
+    si.hStdError = writePipe;
+    PROCESS_INFORMATION pi{};
+    std::wstring cmd = L"\"" + exe.wstring() + L"\" " + std::filesystem::path(flag).wstring();
+    const BOOL ok = CreateProcessW(exe.wstring().c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+                                   nullptr, nullptr, &si, &pi);
+    CloseHandle(writePipe);
+    if (!ok) {
+        CloseHandle(readPipe);
+        return false;
+    }
+    std::string output;
+    char buf[256];
+    DWORD got = 0;
+    while (ReadFile(readPipe, buf, sizeof(buf), &got, nullptr) && got > 0) output.append(buf, got);
+    CloseHandle(readPipe);
+    WaitForSingleObject(pi.hProcess, 10000);
+    DWORD exitCode = 0;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return exitCode != 0 && output.find(expectedMessage) != std::string::npos;
+#    else
+    std::string cmd = "\"" + exe.string() + "\" " + flag + " 2>&1";
+    FILE* pipe = popen(cmd.c_str(), "r");
+    if (!pipe) return false;
+    std::string output;
+    char buf[256];
+    while (std::fgets(buf, sizeof(buf), pipe)) output += buf;
+    const int status = pclose(pipe);
+    return status != 0 && output.find(expectedMessage) != std::string::npos;
+#    endif
+#else
+    (void)flag;
+    (void)expectedMessage;
+    return true;
+#endif
+}
+
+} // namespace
 
 int main() {
     auto controls = std::make_shared<fsim::ui::ViewerControls>();
@@ -68,6 +130,13 @@ int main() {
         fsim::world::Airflow airflow(0, vsg::Options::create(), dir, fsim::world::AtmosphereTables{});
         check(!airflow.valid(), "Missing required contrail resources reported a ready renderer");
     }
+    // HC-46: legacy scene/UI disabling flags must be rejected explicitly before creating a window.
+    check(runViewerFlagRefused("--no-gui", "complete visualization is mandatory"),
+          "Viewer accepted legacy --no-gui flag instead of enforcing mandatory presentation");
+    check(runViewerFlagRefused("--no-effects", "all visual effects are mandatory"),
+          "Viewer accepted legacy --no-effects flag instead of enforcing mandatory presentation");
+    check(runViewerFlagRefused("--no-sun", "sunlight and shadows are mandatory"),
+          "Viewer accepted legacy --no-sun flag instead of enforcing mandatory presentation");
     std::printf("Mandatory presentation: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }

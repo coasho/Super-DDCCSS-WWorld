@@ -846,8 +846,20 @@ bool JsbsimModel::nativePositionV1(const double positionEcefM[3], NativePosition
 }
 
 double JsbsimModel::refuel(double kg) {
-    if (!loaded_ || !(kg > 0.0)) return 0.0;
+    if (!loaded_ || !(kg > 0.0) || !std::isfinite(kg)) return 0.0;
     constexpr double kLbPerKg = 2.20462262185;
+    // B-35: enforce declared maximum take-off weight headroom on refuel without changing FlightModel vtable.
+    if (auto* mtowNode = fdm_->GetPropertyManager()->GetNode("fsim/envelope/max_takeoff_kg")) {
+        const double mtowKg = mtowNode->getDoubleValue();
+        if (std::isfinite(mtowKg) && mtowKg > 0.0) {
+            runMassBalance();
+            const double currentKg = fdm_->GetMassBalance()->GetWeight() / kLbPerKg;
+            if (std::isfinite(currentKg)) {
+                kg = std::min(kg, std::max(0.0, mtowKg - currentKg));
+                if (!(kg > 0.0)) return 0.0;
+            }
+        }
+    }
     const auto& propulsion = fdm_->GetPropulsion();
     double room = 0.0;
     for (unsigned i = 0; i < propulsion->GetNumTanks(); ++i) {
@@ -862,6 +874,7 @@ double JsbsimModel::refuel(double kg) {
         const double space = std::max(tank->GetCapacity() - tank->GetContents(), 0.0);
         tank->SetContents(tank->GetContents() + lbs * space / room);
     }
+    runMassBalance();
     return lbs / kLbPerKg;
 }
 

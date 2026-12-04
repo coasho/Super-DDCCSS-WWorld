@@ -253,6 +253,7 @@ alpha_max_deg = 30.0
 roll_rate_deg_s = 270.0
 
 [mass]
+max_takeoff = 19277           # kg (42,500 lb), AVIC / Jane's All the World's Aircraft J-10A maximum take-off weight (early batch also cited at 18,500 kg). A load beyond it is refused
 empty = 9750                  # J-10A (estimates)
 # empty: as far aft as a 15 deg tip-back over the main wheels allows;
 # loaded, 6 % of the MAC behind the neutral point hangar finds

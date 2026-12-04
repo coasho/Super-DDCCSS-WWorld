@@ -1,13 +1,13 @@
 {
- "turn_radius_m": 4.2772771353868535,
- "left_m": 4.2772771353868535,
- "right_m": 4.27720980078684,
+ "turn_radius_m": 4.279505192584037,
+ "left_m": 4.279505192584037,
+ "right_m": 4.2794343928551655,
  "geometric_m": 3.9018132849743514,
- "yaw_accel_rad_s2": 0.3592253509889213,
+ "yaw_accel_rad_s2": 0.30026904711445046,
  "checks": [
   {
    "name": "tightest turn on its wheels, 3 m/s",
-   "value": 4.2772771353868535,
+   "value": 4.279505192584037,
    "unit": "m",
    "expected": "1.95 .. 39",
    "status": "pass",
@@ -15,11 +15,11 @@
   },
   {
    "name": "its yaw acceleration on its wheels, the rudder full over",
-   "value": 0.3592253509889213,
+   "value": 0.30026904711445046,
    "unit": "rad/s^2",
    "expected": "",
    "status": "info",
-   "note": "left 0.359, right 0.359"
+   "note": "left 0.300, right 0.300"
   },
   {
    "name": "on its wheels through the turns",
@@ -32,5 +32,5 @@
  ],
  "stage": "ground",
  "hangar": "0.1.0",
- "time": "2026-10-26 03:20:04"
+ "time": "2026-12-03 21:18:35"
 }

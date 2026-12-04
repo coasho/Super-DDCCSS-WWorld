@@ -117,6 +117,10 @@ void StoreFlightBinding::transferFuel(ms::Host& host, sim::FlightModel& model, d
     const double room = energy.fuelCapacityKg - energy.fuelKg;
     if (!(room > 0.01)) return;
     const double drawn = host.drawExternalFuel(std::min(room, kTransferKgS * dt));
+    if (!(drawn > 0.0)) return;
+    // Update the external drop tank's pylon point mass first so JsbsimModel::refuel()'s MTOW
+    // headroom check sees the real reduced external mass before adding internal tank fuel (B-35).
+    applyMasses(host, model);
     const double put = model.refuel(drawn);
     (void)put;
 }
