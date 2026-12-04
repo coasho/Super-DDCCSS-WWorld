@@ -1,5 +1,5 @@
 #include "simulation/mission_systems/weapon/PlantAdapter.h"
-#include "simulation/mission_systems/components/implementations/propulsion/JsbsimDuctedRocketPropulsionV1.h"
+#include "simulation/mission_systems/components/implementations/propulsion/JsbsimDuctedRocketPropulsion.h"
 #include <catch2/catch_test_macros.hpp>
 #include <tuple>
 #include <limits>
@@ -36,6 +36,6 @@ TEST_CASE("Finite inlet V2 needs its complete residence and distinct native impl
         parameter(prop,"inlet_residence_s",value,"s");CHECK_FALSE(configureUnguidedPlantV1(prop,aero,card,selected,error));
         CHECK(selected.expected[3].fingerprint==retained.expected[3].fingerprint);
     }
-    components::JsbsimDuctedRocketPropulsionV2 provider(card.model);CHECK(provider.acceptsEngineCount(2));CHECK_FALSE(provider.acceptsEngineCount(1));
+    components::JsbsimDuctedRocketPropulsion provider(card.model);CHECK(provider.acceptsEngineCount(2));CHECK_FALSE(provider.acceptsEngineCount(1));
     CHECK_FALSE(provider.burning(std::numeric_limits<double>::infinity()));
 }

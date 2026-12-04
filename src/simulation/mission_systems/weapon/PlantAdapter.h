@@ -7,6 +7,19 @@
 #include <limits>
 
 namespace fsim::ms::weapon {
+/// Native JSBSim implementation-code values written by Hangar and checked at runtime.
+namespace ControlMechanism {
+inline constexpr unsigned kUnconfigured = 0;
+inline constexpr unsigned kLoadFeedbackCascade = 1;
+inline constexpr unsigned kActuatorAwareCascade = 2;
+inline constexpr unsigned kOperatingPointBounded = 3;
+} // namespace ControlMechanism
+namespace PropulsionMechanism {
+inline constexpr unsigned kSolidRocket = 1;
+inline constexpr unsigned kTurbofan = 3;
+inline constexpr unsigned kCommandedDualPulse = 4;
+inline constexpr unsigned kDuctedRocket = 5;
+} // namespace PropulsionMechanism
 struct NativePlantMetadataV1 {
     double schemaVersion=std::numeric_limits<double>::quiet_NaN();
     double implementationCode=std::numeric_limits<double>::quiet_NaN();

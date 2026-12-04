@@ -2340,26 +2340,27 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
             const auto observeControl=[&](const ms::weapon::OperatingPointInputV1* point,bool dispatched) noexcept {
                 const auto& observer=ms::weapon::controlObserverV1;
                 if(observer.model!=&model||!observer.observe)return;
-                const unsigned code=e->plantAdapter.configured?e->plantAdapter.implementations[0]:0;
-                const char* mechanism=code==3?"fsim.control.operating_point_bounded.v1":
-                    code==2?"fsim.control.actuator_aware_cascade.v1":
-                    code==1?"fsim.control.load_feedback_cascade":
+                const unsigned code=e->plantAdapter.configured?e->plantAdapter.implementations[0]:ms::weapon::ControlMechanism::kUnconfigured;
+                const char* mechanism=code==ms::weapon::ControlMechanism::kOperatingPointBounded?"fsim.control.operating_point_bounded.v1":
+                    code==ms::weapon::ControlMechanism::kActuatorAwareCascade?"fsim.control.actuator_aware_cascade.v1":
+                    code==ms::weapon::ControlMechanism::kLoadFeedbackCascade?"fsim.control.load_feedback_cascade":
                     e->plantAdapter.configured?"configured-unknown":"legacy-unconfigured-finCommands";
                 const auto& selected=e->plantAdapter.configured?e->plantAdapter.control:control;
                 observer.observe(observer.context,{model,e->info.id,e->info.generation,e->finControllerTimeS,
                     options_.dt,code,mechanism,dispatched,in,selected,stops,point,commands});
             };
+            const bool isOperatingPoint=e->plantAdapter.configured&&e->plantAdapter.implementations[0]==ms::weapon::ControlMechanism::kOperatingPointBounded;
             bool controlDispatched=false;
             if(vectorReady) {
                 if(!e->plantAdapter.configured) {
                     commands=ms::weapon::finCommands(in,e->guidance->spec().control,stops);controlDispatched=true;
-                } else if(e->plantAdapter.implementations[0]!=3) {
+                } else if(!isOperatingPoint) {
                     commands=e->plantProviders.commands(e->plantAdapter,in,stops,nativePlantIdentity(*e));
                     controlDispatched=true;
                 }
             }
-            if(!e->plantAdapter.configured||e->plantAdapter.implementations[0]!=3)observeControl(nullptr,controlDispatched);
-            if(e->plantAdapter.configured&&e->plantAdapter.implementations[0]==3) {
+            if(!isOperatingPoint)observeControl(nullptr,controlDispatched);
+            if(isOperatingPoint) {
                 const auto identity=nativePlantIdentity(*e);
                 const double substeps=r.operatingSubsteps.get();
                 bool ready=vectorReady&&r.operatingVersion.valid()&&r.operatingVersion.get()==1&&

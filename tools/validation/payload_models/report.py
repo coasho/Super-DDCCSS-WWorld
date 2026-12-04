@@ -31,15 +31,15 @@ PROVIDERS = {
     ("allocator", components.ALLOCATOR): "JsbsimAuthoredFinMixerV1",
     ("actuator", components.ACTUATOR): "JsbsimLagRateStopsActuatorV1",
     ("propulsion", components.PROPULSION): "JsbsimSolidRocketPropulsionV1",
-    ("propulsion", components.DUCTED_PROPULSION): "JsbsimDuctedRocketPropulsionV1",
+    ("propulsion", components.COMMANDED_PULSE): "JsbsimSolidRocketPropulsionV1",
+    ("propulsion", components.DUCTED_PROPULSION_V2): "JsbsimDuctedRocketPropulsion",
     ("aerodynamics", components.AERODYNAMICS): "JsbsimGeneratedStoreAerodynamicsV1",
-    ("fuze", "native.fuze.legacy.v1"): "SweptPathFuzeV1",
     ("fuze", "native.fuze.swept_path.v1"): "SweptPathFuzeV1",
     ("fuze", "native.fuze.turning_cpa.v1"): "TurningCpaFuzeV1",
-    ("warhead", "native.warhead.legacy.v1"): "ZonedCaseWarheadV1",
     ("warhead", "native.warhead.zoned_case.v1"): "ZonedCaseWarheadV1",
-    ("warhead", "native.warhead.side_case.v1"): "SideCaseWarheadV1",
     ("warhead", "native.warhead.finite_zoned_case.v2"): "FiniteZonedCaseWarheadV2",
+    ("warhead", "native.warhead.authored_field.v3"): "AuthoredFieldWarheadV3",
+    ("warhead", "native.warhead.authored_ring.v4"): "AuthoredRingWarheadV4",
 }
 
 

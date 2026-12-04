@@ -1,5 +1,5 @@
 #include "simulation/mission_systems/weapon/PlantAdapter.h"
-#include "simulation/mission_systems/components/implementations/propulsion/JsbsimDuctedRocketPropulsionV1.h"
+#include "simulation/mission_systems/components/implementations/propulsion/JsbsimDuctedRocketPropulsion.h"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -115,7 +115,7 @@ void ductedRocketRequiresItsOwnCycleIdentityAndTwoEngines() {
     StoreCard card;card.id="synthetic";card.model="jsbsim:synthetic";
     auto aero=descriptor("aerodynamics","fsim.aerodynamics.jsbsim_generated_store");
     aero.bindings["design"]="aircraft/synthetic/synthetic.toml";aero.bindings["source"]="vlm";
-    auto prop=descriptor("propulsion","fsim.propulsion.jsbsim_ducted_rocket.v1");
+    auto prop=descriptor("propulsion","fsim.propulsion.jsbsim_ducted_rocket.v2");
     prop.bindings.insert({{"design","aircraft/synthetic/synthetic.toml"},{"motor","Engines/synthetic_motor.xml"},
         {"nozzle","Engines/synthetic_nozzle.xml"},{"smoke","reduced"}});
     for(const auto& [role,unit,value]:{
@@ -130,18 +130,21 @@ void ductedRocketRequiresItsOwnCycleIdentityAndTwoEngines() {
         {"heating_value_j_kg","J/kg",40e6},{"combustion_efficiency","1",.9},{"pressure_recovery","1",.85},
         {"air_cp_j_kg_k","J/(kg*K)",1004.5},{"gas_cp_j_kg_k","J/(kg*K)",1150.},{"gas_gamma","1",1.33},
         {"fuel_air_ratio_max","1",.08},{"lightoff_mach","Mach",1.5},{"target_mach","Mach",3.5},
-        {"valve_minimum","1",.15},{"speed_gain","1",.5},{"valve_lag_s","s",.1},{"valve_rate_s_1","1/s",10.}})
+        {"valve_minimum","1",.15},{"speed_gain","1",.5},{"valve_lag_s","s",.1},{"valve_rate_s_1","1/s",10.},
+        {"inlet_residence_s","s",.1}})
         parameter(prop,role,role,value,unit);
     PlantAdapterV1 selected;std::string error;
     require(configureUnguidedPlantV1(prop,aero,card,selected,error),"Complete ducted cycle must configure independently of a solid rocket");
-    require(selected.implementations[3]==2 && selected.expected[3].implementationCode==2,"Ducted cycle needs a distinct actual native identity");
+    require(selected.implementations[3]==PropulsionMechanism::kDuctedRocket && selected.expected[3].implementationCode==PropulsionMechanism::kDuctedRocket,"Ducted cycle needs a distinct actual native identity");
     NativePlantIdentityV1 actual;actual.components[3]=selected.expected[3];actual.components[4]=selected.expected[4];
     require(plantAvailableV1(selected,actual),"Matching ducted native metadata must be admitted");
-    actual.components[3].implementationCode=1;
+    actual.components[3].implementationCode=PropulsionMechanism::kSolidRocket;
     require(!plantAvailableV1(selected,actual),"A solid rocket cannot satisfy a selected ducted-cycle profile");
-    components::JsbsimDuctedRocketPropulsionV1 provider(card.model);
+    components::JsbsimDuctedRocketPropulsion provider(card.model);
     require(provider.acceptsEngineCount(2) && !provider.acceptsEngineCount(1) && !provider.acceptsEngineCount(3),
         "Ducted propulsion needs its distinct booster and sustainer engines");
+    auto retired=prop;retired.implementationId="fsim.propulsion.jsbsim_ducted_rocket.v1";retired.parameters.erase("inlet_residence_s");retired.parameterRefs.erase("inlet_residence_s");
+    require(!configureUnguidedPlantV1(retired,aero,card,selected,error),"Retired ducted-rocket v1 provider must be refused");
     const auto retained=selected;prop.parameters.erase("capture_area_m2");
     require(!configureUnguidedPlantV1(prop,aero,card,selected,error) && selected.expected[3].fingerprint==retained.expected[3].fingerprint,
         "Missing atmosphere-capture input must refuse atomically without a solid fallback");

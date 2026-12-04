@@ -34,7 +34,7 @@ ms::StoreCard warheadCard(bool versioned) {
     put("warhead_kg",20,"kg"); put("explosive_kg",8,"kg");
     put("gurney_kms",2.6,"km/s"); put("diameter_m",.2,"m");
     if (versioned) {
-        put("warhead_model_version",1,"1"); put("warhead_fragment_source",1,"1");
+        put("warhead_model_version",2,"1"); put("warhead_fragment_source",2,"1");
         put("warhead_tnt_equivalent_kg",4.5,"kg"); put("length_m",2,"m");
         put("warhead_structure_fraction",.15,"1"); put("warhead_diameter_ratio",.9,"1");
         put("warhead_case_density_kg_m3",7850,"kg/m^3");
@@ -47,17 +47,18 @@ ms::StoreCard warheadCard(bool versioned) {
     return c;
 }
 components::DescriptorV1 warheadDescriptor(const ms::StoreCard& card, bool versioned) {
-    auto d=descriptor("warhead",versioned?"native.warhead.side_case.v1":"native.warhead.legacy.v1");
+    auto d=descriptor("warhead",versioned?"native.warhead.finite_zoned_case.v2":"native.warhead.zoned_case.v1");
     for (const auto& [key,p]:card.parameters) {
         d.parameterRefs.emplace(key,key); d.parameters.emplace(key,p);
     }
     d.bindings={{"burst_reference",versioned?"captured_authored_station_from_nose":"captured_weapon_cg"},
         {"blast","kingery_bulmash.swisdak_1994.free_air.v1"},
         {"penetration","thor.aluminium_2024_t3.v1"},{"assessment","native.fragment_blast.v1"}};
+    if (versioned) d.bindings.emplace("angular_profile","wt.aam.seven_zones.ea96f3af75af.v1");
     return d;
 }
 components::DescriptorV1 fuzeDescriptor(bool versioned) {
-    auto d=descriptor("fuze",versioned?"native.fuze.turning_cpa.v1":"native.fuze.legacy.v1");
+    auto d=descriptor("fuze",versioned?"native.fuze.turning_cpa.v1":"native.fuze.swept_path.v1");
     const auto put=[&](const char* role, double value, const char* unit) {
         d.parameters.emplace(role,scalar(value,unit));
         d.parameterRefs.emplace(role,std::string("component_fuze_")+role);

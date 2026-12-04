@@ -69,27 +69,24 @@ std::unique_ptr<WarheadAdapter> makeWarheadAdapter(
             binding(d,ring?"topology":"angular_profile",ring?"native.connected_ring.material_limited.v1":"authored.solid_angle_mixture.v1");
             return makeNativeWarheadAdapterV1(d.implementationId,std::move(*model));
         }
-        const bool connected=d.implementationId=="native.warhead.connected_ring.v1";
-        const bool legacy=connected || d.implementationId=="native.warhead.legacy.v1" || d.implementationId=="native.warhead.zoned_case.v1";
+        const bool zonedCase=d.implementationId=="native.warhead.zoned_case.v1";
         const bool finiteZoned=d.implementationId=="native.warhead.finite_zoned_case.v2";
-        if (!legacy && !finiteZoned && d.implementationId!="native.warhead.side_case.v1")
+        if (!zonedCase && !finiteZoned)
             throw std::runtime_error("unknown warhead implementation '"+d.implementationId+"'");
         const std::initializer_list<const char*> bindings=finiteZoned
             ? std::initializer_list<const char*>{"burst_reference","blast","penetration","assessment","angular_profile"}
             : std::initializer_list<const char*>{"burst_reference","blast","penetration","assessment"};
-        if (legacy) {
-            if(connected&&card.warheadKind!="rod")
-                throw std::runtime_error("connected-ring provider requires an explicitly authored rod warhead");
+        if (zonedCase) {
             if (!components::slotsV1(d,{"warhead_kg","explosive_kg","gurney_kms","diameter_m"},bindings,error))
                 return nullptr;
             if (card.parameters.count("warhead_model_version"))
-                throw std::runtime_error("legacy warhead provider cannot execute a versioned source");
+                throw std::runtime_error("zoned-case warhead provider cannot execute a versioned source");
         } else if (!components::slotsV1(d,{"warhead_model_version","warhead_fragment_source","warhead_kg","explosive_kg",
                     "warhead_tnt_equivalent_kg","diameter_m","length_m","gurney_kms","warhead_structure_fraction",
                     "warhead_diameter_ratio","warhead_case_density_kg_m3","warhead_explosive_density_kg_m3",
                     "warhead_structure_density_kg_m3","warhead_fragment_cd","warhead_station_x_m",
                     "warhead_station_y_m","warhead_station_z_m"},bindings,error)) return nullptr;
-        binding(d,"burst_reference",legacy?"captured_weapon_cg":"captured_authored_station_from_nose");
+        binding(d,"burst_reference",zonedCase?"captured_weapon_cg":"captured_authored_station_from_nose");
         binding(d,"blast","kingery_bulmash.swisdak_1994.free_air.v1");
         binding(d,"penetration","thor.aluminium_2024_t3.v1");
         binding(d,"assessment","native.fragment_blast.v1");
@@ -101,13 +98,12 @@ std::unique_ptr<WarheadAdapter> makeWarheadAdapter(
         };
         const double total=number("warhead_kg","kg"), charge=number("explosive_kg","kg");
         const double gurney=number("gurney_kms","km/s"), diameter=number("diameter_m","m");
-        if (legacy) {
+        if (zonedCase) {
             if ((card.warheadKind!="fragmentation" && card.warheadKind!="rod") ||
                 !(total>0) || charge<0 || charge>total || !(gurney>0) || !(diameter>0))
-                throw std::runtime_error("legacy warhead configuration is outside its supported native domain");
+                throw std::runtime_error("zoned-case warhead configuration is outside its supported native domain");
         } else {
-            const double expectedVersion=finiteZoned?2:1;
-            if (number("warhead_model_version","1")!=expectedVersion || number("warhead_fragment_source","1")!=expectedVersion)
+            if (number("warhead_model_version","1")!=2 || number("warhead_fragment_source","1")!=2)
                 throw std::runtime_error("finite warhead provider requires its exact native source/model version");
             number("warhead_tnt_equivalent_kg","kg"); number("length_m","m");
             number("warhead_structure_fraction","1"); number("warhead_diameter_ratio","1");
@@ -116,7 +112,7 @@ std::unique_ptr<WarheadAdapter> makeWarheadAdapter(
             number("warhead_station_x_m","m"); number("warhead_station_y_m","m"); number("warhead_station_z_m","m");
         }
         auto model=warheadOf(card);
-        if (!model || model->modelVersion!=(legacy?0u:finiteZoned?2u:1u))
+        if (!model || model->modelVersion!=(zonedCase?0u:2u))
             throw std::runtime_error("selected native warhead construction refused its card");
         return makeNativeWarheadAdapterV1(d.implementationId,std::move(*model));
     } catch (const std::exception& ex) {

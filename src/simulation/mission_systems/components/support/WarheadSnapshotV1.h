@@ -9,7 +9,7 @@ public:
     std::string_view implementationId() const noexcept override { return id_; }
     const Warhead& model() const noexcept override { return model_; }
     FragmentFieldV1 emitScene(const Burst& burst,Rng& rng) const override {
-        return emitFragmentFieldV1(model_,burst,rng,id_=="native.warhead.connected_ring.v1");
+        return emitFragmentFieldV1(model_,burst,rng,false);
     }
 protected:
     std::string id_;

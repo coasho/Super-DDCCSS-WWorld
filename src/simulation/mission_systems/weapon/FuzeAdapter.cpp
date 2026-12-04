@@ -44,25 +44,25 @@ std::unique_ptr<FuzeAdapter> makeFuzeAdapter(
     error.clear();
     try {
         declaration(d);
-        const bool legacy=d.implementationId=="native.fuze.legacy.v1" || d.implementationId=="native.fuze.swept_path.v1";
-        if (!legacy && d.implementationId!="native.fuze.turning_cpa.v1")
+        const bool sweptPath=d.implementationId=="native.fuze.swept_path.v1";
+        if (!sweptPath && d.implementationId!="native.fuze.turning_cpa.v1")
             throw std::runtime_error("unknown fuze implementation '"+d.implementationId+"'");
         const auto bindings={"sensor_reference","target_reference","contact_reference","contact","history","delay","terrain_contact","target_detection_v1"};
-        if (legacy) {
+        if (sweptPath) {
             if (!components::slotsV1(d,{"model_version","algorithm","arming_s","life_s","radius_m"},bindings,error))
                 return nullptr;
         } else if (!components::slotsV1(d,{"model_version","algorithm","arming_s","life_s","radius_m","delay_s",
                        "station_x_m","station_y_m","station_z_m","body_length_m","body_diameter_m"},bindings,error)) return nullptr;
-        binding(d,"sensor_reference",legacy?"captured_weapon_cg":"captured_authored_station_from_nose");
+        binding(d,"sensor_reference",sweptPath?"captured_weapon_cg":"captured_authored_station_from_nose");
         binding(d,"target_reference","captured_target_cg"); binding(d,"contact_reference","captured_authored_nose");
         binding(d,"contact","native.authored_point_contact.v1"); binding(d,"history","native.captured_piecewise_linear.v1");
-        binding(d,"delay",legacy?"none":"native.captured_fixed_delay.v1");
+        binding(d,"delay",sweptPath?"none":"native.captured_fixed_delay.v1");
         if(d.bindings.count("terrain_contact"))binding(d,"terrain_contact","native.structure_contact.v1");
         // Optional current-profile scene ownership, independent of main seeker
         // tracking. It changes neither the retained V0 sweep nor its timing or
         // provider identity. Absent declarations keep historical dispatch.
         if(d.bindings.count("target_detection_v1")) {
-            if(!legacy)throw std::runtime_error("target_detection_v1 is a V0 scene-policy extension; turning CPA retains its own field");
+            if(!sweptPath)throw std::runtime_error("target_detection_v1 is a V0 scene-policy extension; turning CPA retains its own field");
             binding(d,"target_detection_v1","native.time_armed_geometric_scene.v1");
         }
         const auto number=[&](const char* role,const char* unit) {
@@ -74,11 +74,11 @@ std::unique_ptr<FuzeAdapter> makeFuzeAdapter(
         Spec selected=spec;
         selected.armingS=number("arming_s","s"); selected.lifeS=number("life_s","s");
         selected.fuzeM=number("radius_m","m");
-        if (model!=(legacy?0:1) || algorithm!=(legacy?0:1))
+        if (model!=(sweptPath?0:1) || algorithm!=(sweptPath?0:1))
             throw std::runtime_error("fuze implementation differs from its explicit native model/algorithm selection");
-        if (legacy) {
+        if (sweptPath) {
             if (selected.armingS<0 || !(selected.lifeS>selected.armingS) || selected.fuzeM<0)
-                throw std::runtime_error("legacy fuze configuration is outside its native timing/radius domain");
+                throw std::runtime_error("swept-path fuze configuration is outside its native timing/radius domain");
             selected.fuzeModelVersion=0; selected.fuzeAlgorithm=0;
             selected.fuzeDelayS=0; selected.fuzeStationStructuralM.reset();
         } else {

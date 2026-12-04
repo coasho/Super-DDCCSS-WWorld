@@ -5,12 +5,13 @@
 #include "simulation/mission_systems/components/implementations/allocator/JsbsimAuthoredFinMixerV1.h"
 #include "simulation/mission_systems/components/implementations/actuator/JsbsimLagRateStopsActuatorV1.h"
 #include "simulation/mission_systems/components/implementations/propulsion/JsbsimSolidRocketPropulsionV1.h"
+#include "simulation/mission_systems/components/implementations/propulsion/JsbsimDuctedRocketPropulsion.h"
 #include "simulation/mission_systems/components/implementations/aerodynamics/JsbsimGeneratedStoreAerodynamicsV1.h"
 #include "simulation/mission_systems/components/implementations/fuze/SweptPathFuzeV1.h"
 #include "simulation/mission_systems/components/implementations/fuze/TurningCpaFuzeV1.h"
 #include "simulation/mission_systems/components/implementations/warhead/ZonedCaseWarheadV1.h"
-#include "simulation/mission_systems/components/implementations/warhead/SideCaseWarheadV1.h"
 #include "simulation/mission_systems/components/implementations/warhead/FiniteZonedCaseWarheadV2.h"
+#include "simulation/mission_systems/components/implementations/warhead/AuthoredFieldWarheadV3.h"
 #include <catch2/catch_test_macros.hpp>
 #include <type_traits>
 
@@ -39,12 +40,14 @@ TEST_CASE("Named provider headers expose concrete models while shared helpers re
     STATIC_REQUIRE((concreteProviderV1<AllocatorProviderV1,JsbsimAuthoredFinMixerV1>));
     STATIC_REQUIRE((concreteProviderV1<ActuatorProviderV1,JsbsimLagRateStopsActuatorV1>));
     STATIC_REQUIRE((concreteProviderV1<PropulsionProviderV1,JsbsimSolidRocketPropulsionV1>));
+    STATIC_REQUIRE((concreteProviderV1<PropulsionProviderV1,JsbsimDuctedRocketPropulsion>));
     STATIC_REQUIRE((concreteProviderV1<AerodynamicsProviderV1,JsbsimGeneratedStoreAerodynamicsV1>));
     STATIC_REQUIRE((concreteProviderV1<weapon::FuzeAdapter,weapon::SweptPathFuzeV1>));
     STATIC_REQUIRE((concreteProviderV1<weapon::FuzeAdapter,weapon::TurningCpaFuzeV1>));
     STATIC_REQUIRE((concreteProviderV1<damage::WarheadAdapter,damage::ZonedCaseWarheadV1>));
-    STATIC_REQUIRE((concreteProviderV1<damage::WarheadAdapter,damage::SideCaseWarheadV1>));
     STATIC_REQUIRE((concreteProviderV1<damage::WarheadAdapter,damage::FiniteZonedCaseWarheadV2>));
+    STATIC_REQUIRE((concreteProviderV1<damage::WarheadAdapter,damage::AuthoredFieldWarheadV3>));
+    STATIC_REQUIRE((concreteProviderV1<damage::WarheadAdapter,damage::AuthoredRingWarheadV4>));
     STATIC_REQUIRE(std::is_abstract_v<NativeBindingProviderV1>);
     STATIC_REQUIRE(std::is_abstract_v<NativePlantBindingV1<AutopilotProviderV1>>);
     STATIC_REQUIRE(std::is_abstract_v<weapon::CapturedFuzeLifecycleV1>);

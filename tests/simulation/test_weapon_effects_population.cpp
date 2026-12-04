@@ -158,7 +158,7 @@ TEST_CASE("Every authored explosive executes its selected finite scene and nativ
         REQUIRE(std::abs(mass-model.caseKg)<=massTolerance);
         const bool rods=model.kind==dmg::Warhead::Kind::Rod;
         REQUIRE(segments==(rods?static_cast<unsigned>(field.projectiles.size()):0u));
-        REQUIRE((connected>0)==(mechanism=="native.warhead.connected_ring.v1"||mechanism=="native.warhead.authored_ring.v4"));
+        REQUIRE((connected>0)==(mechanism=="native.warhead.authored_ring.v4"));
         dmg::Airframe absorber;dmg::Airframe::Component component;
         component.kind="fuel";component.tank=0;component.half={extent+1,extent+1,extent+1};absorber.components.push_back(component);
         dmg::Target target;target.velocity=targetVelocity;target.airDensity=0;

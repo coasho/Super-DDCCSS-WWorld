@@ -93,12 +93,12 @@ class ReportTest(unittest.TestCase):
     def test_aliases_share_a_class_and_registry_versions_are_not_maturity(self):
         raw = card()
         rows = raw["component_models"]["components"]
-        rows["fuze"] = copy.deepcopy(rows["actuator"])
-        rows["fuze"]["implementation_id"] = "native.fuze.legacy.v1"
-        first = report.describe(raw)["components"]["fuze"]
-        rows["fuze"]["implementation_id"] = "native.fuze.swept_path.v1"
-        second = report.describe(raw)["components"]["fuze"]
-        self.assertEqual(first["concrete_class"], "SweptPathFuzeV1")
+        rows["propulsion"] = copy.deepcopy(rows["actuator"])
+        rows["propulsion"]["implementation_id"] = "fsim.propulsion.jsbsim_generated_solid_rocket"
+        first = report.describe(raw)["components"]["propulsion"]
+        rows["propulsion"]["implementation_id"] = "fsim.propulsion.jsbsim_commanded_dual_pulse.v1"
+        second = report.describe(raw)["components"]["propulsion"]
+        self.assertEqual(first["concrete_class"], "JsbsimSolidRocketPropulsionV1")
         self.assertEqual(first["concrete_class"], second["concrete_class"])
         self.assertEqual(first["physical_acceptance"], "not_assessed")
 

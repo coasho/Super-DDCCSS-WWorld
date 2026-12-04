@@ -143,24 +143,22 @@ TEST_CASE("legacy construction refuses unrepresentable fragment counts before in
     CHECK_FALSE(dmg::warheadOf(card));
 }
 
-TEST_CASE("connected-ring provider explicitly admits scene execution without changing the old adapter contract", "[warhead-model][scene-effects][connected-rod]") {
+TEST_CASE("retired connected-ring v1 provider is refused while authored ring v4 stays active", "[warhead-model][scene-effects][connected-rod]") {
     auto card=legacyCard();card.warheadKind="rod";
     fsim::ms::components::DescriptorV1 descriptor;descriptor.kind="warhead";
     descriptor.implementationId="native.warhead.connected_ring.v1";
     descriptor.availability=fsim::ms::components::AvailabilityV1::Available;descriptor.configurationVersion=1;
-    descriptor.basis=fsim::ms::Basis::Assumed;descriptor.note="Independent synthetic explicit topology admission.";
+    descriptor.basis=fsim::ms::Basis::Assumed;descriptor.note="Verify retired legacy connected_ring.v1 is rejected.";
     descriptor.validity="Generic geometry and dispatch, not equipment calibration.";
     for(const char* role:{"warhead_kg","explosive_kg","gurney_kms","diameter_m"}) {
-        card.parameters[role].note="Synthetic engineering proxy for independent provider admission, not measured equipment data.";
+        card.parameters[role].note="Synthetic engineering proxy for retired provider refusal.";
         descriptor.parameterRefs[role]=role;descriptor.parameters[role]=card.parameters.at(role);
     }
     descriptor.bindings={{"burst_reference","captured_weapon_cg"},{"blast","kingery_bulmash.swisdak_1994.free_air.v1"},
         {"penetration","thor.aluminium_2024_t3.v1"},{"assessment","native.fragment_blast.v1"}};
-    std::string error;const auto adapter=dmg::makeWarheadAdapter(card,descriptor,error);INFO(error);REQUIRE(adapter);
-    const auto* scene=dynamic_cast<const dmg::WarheadSceneExecutionV2*>(adapter.get());REQUIRE(scene);
-    dmg::Burst burst;burst.axis={1,0,0};fsim::Rng rng(4);const auto field=scene->emitScene(burst,rng);
-    REQUIRE(field.valid);REQUIRE_FALSE(field.projectiles.empty());CHECK(field.projectiles.front().segment);
-    card.warheadKind="fragmentation";CHECK_FALSE(dmg::makeWarheadAdapter(card,descriptor,error));
+    std::string error;
+    CHECK_FALSE(dmg::makeWarheadAdapter(card,descriptor,error));
+    CHECK_FALSE(error.empty());
 }
 
 TEST_CASE("invalid drag and overflowing source axes refuse before advancing the physical RNG", "[warhead-model][scene-effects][effects-quality-boundary]") {

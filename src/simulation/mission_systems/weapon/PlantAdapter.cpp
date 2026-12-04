@@ -84,8 +84,7 @@ bool configurePlantV1(const DescriptorV1& autopilot,const DescriptorV1& allocato
         if(executing && (card.model.rfind("jsbsim:",0)!=0 || card.model.size()==7))
             throw std::runtime_error("executing plant needs a native JSBSim model identity");
         const auto model=card.model.size()>7 ? card.model.substr(7) : std::string{};
-        const bool ductedV2=propulsion.implementationId=="fsim.propulsion.jsbsim_ducted_rocket.v2";
-        const bool ducted=ductedV2||propulsion.implementationId=="fsim.propulsion.jsbsim_ducted_rocket.v1";
+        const bool ducted=propulsion.implementationId=="fsim.propulsion.jsbsim_ducted_rocket.v2";
         const bool turbofan=propulsion.implementationId=="fsim.propulsion.jsbsim_turbofan.v1";
         const bool commanded=propulsion.implementationId=="fsim.propulsion.jsbsim_commanded_dual_pulse.v1";
         const bool actuatorAware=autopilot.implementationId=="fsim.control.actuator_aware_cascade.v1";
@@ -107,7 +106,17 @@ bool configurePlantV1(const DescriptorV1& autopilot,const DescriptorV1& allocato
                 throw std::runtime_error(d.kind+" has an invalid asset binding");
             if(d.bindings.count("design") && d.bindings.at("design")!="aircraft/"+model+"/"+model+".toml")
                 throw std::runtime_error(d.kind+" authored design identity mismatch");
-            const unsigned code=i==3&&ductedV2?5:i==0&&operatingPoint?3:i==3&&commanded?4:i==3&&turbofan ? 3 : (i==3&&ducted)||(i==0&&actuatorAware)?2:1;
+            unsigned code = 1u;
+            if (i == 0) {
+                code = operatingPoint ? ControlMechanism::kOperatingPointBounded
+                     : actuatorAware  ? ControlMechanism::kActuatorAwareCascade
+                                      : ControlMechanism::kLoadFeedbackCascade;
+            } else if (i == 3) {
+                code = ducted    ? PropulsionMechanism::kDuctedRocket
+                     : commanded ? PropulsionMechanism::kCommandedDualPulse
+                     : turbofan  ? PropulsionMechanism::kTurbofan
+                                 : PropulsionMechanism::kSolidRocket;
+            }
             next.implementations[i]=code;next.expected[i]={1,static_cast<double>(code),static_cast<double>(plantFingerprintV1(d))};
         }
         next.hasControl=autopilot.availability==AvailabilityV1::Available;
@@ -178,11 +187,10 @@ bool configurePlantV1(const DescriptorV1& autopilot,const DescriptorV1& allocato
                     {"fuel_air_ratio_max","1"},{"lightoff_mach","Mach"},{"target_mach","Mach"},
                     {"valve_minimum","1"},{"speed_gain","1"},{"valve_lag_s","s"},{"valve_rate_s_1","1/s"}};
                 fixed.insert(cycle.begin(),cycle.end());
-                if(ductedV2) {
-                    fixed.insert({"inlet_residence_s","s"});const double residence=number(propulsion,"inlet_residence_s","s");
-                    if(residence<=0||!std::isfinite(1/residence)||!std::isfinite(2*residence)||!std::isfinite(residence/.45359237))
-                        throw std::runtime_error("finite inlet residence is not representable");
-                }
+                fixed.insert({"inlet_residence_s","s"});
+                const double residence=number(propulsion,"inlet_residence_s","s");
+                if(residence<=0||!std::isfinite(1/residence)||!std::isfinite(2*residence)||!std::isfinite(residence/.45359237))
+                    throw std::runtime_error("finite inlet residence is not representable");
                 const auto value=[&](const char* key){return number(propulsion,key,cycle.at(key).c_str());};
                 if(value("combustion_efficiency")>1 || value("pressure_recovery")>1 ||
                     value("gas_gamma")<=1 || value("gas_gamma")>=2 || value("fuel_air_ratio_max")>=1 ||
@@ -263,11 +271,11 @@ bool plantAvailableV1(const PlantAdapterV1& selected,const NativePlantIdentityV1
         if(selected.availability[i]==AvailabilityV1::Unavailable) return false;
         if(selected.availability[i]==AvailabilityV1::NotApplicable) continue;
         switch(selected.implementations[i]) {
-        case 1: break; // the compiled JSBSim/readback adapters admitted above
-        case 2: if(i!=3&&i!=0)return false;break; // finite-actuator control or ducted sustainer
-        case 3: if(i!=3&&i!=0)return false;break; // native turbofan or explicit operating-point autopilot
-        case 4: if(i!=3)return false;break; // native commanded dual-pulse solid motor
-        case 5: if(i!=3)return false;break; // finite resident-air ducted rocket V2
+        case ControlMechanism::kLoadFeedbackCascade: break;
+        case ControlMechanism::kActuatorAwareCascade: if(i!=0)return false;break;
+        case ControlMechanism::kOperatingPointBounded: if(i!=0&&i!=3)return false;break; // operating-point autopilot or turbofan
+        case PropulsionMechanism::kCommandedDualPulse: if(i!=3)return false;break;
+        case PropulsionMechanism::kDuctedRocket: if(i!=3)return false;break;
         default: return false;
         }
         const auto& a=actual.components[i];const auto& e=selected.expected[i];
@@ -287,8 +295,8 @@ FinCommands plantCommandsV1(const PlantAdapterV1& selected,const AutopilotInput&
     const NativePlantIdentityV1& actual) noexcept {
     if(!plantCommandInputsAvailableV1(selected,input,stops,actual))return {};
     switch(selected.implementations[0]) {
-    case 1: return finCommands(input,selected.control,stops);
-    case 2: return actuatorAwareCommands(input,selected.control,stops);
+    case ControlMechanism::kLoadFeedbackCascade: return finCommands(input,selected.control,stops);
+    case ControlMechanism::kActuatorAwareCascade: return actuatorAwareCommands(input,selected.control,stops);
     default: return {};
     }
 }

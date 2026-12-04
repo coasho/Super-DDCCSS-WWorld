@@ -1,6 +1,6 @@
 #include "BuiltInProvidersV1.h"
 #include "simulation/mission_systems/components/implementations/propulsion/JsbsimSolidRocketPropulsionV1.h"
-#include "simulation/mission_systems/components/implementations/propulsion/JsbsimDuctedRocketPropulsionV1.h"
+#include "simulation/mission_systems/components/implementations/propulsion/JsbsimDuctedRocketPropulsion.h"
 #include <cmath>
 
 namespace fsim::ms::components {
@@ -29,11 +29,7 @@ void registerNativePropulsionV1(ProviderRegistryV1& registry) {
         },false,error);
     registry.propulsion.registerFactory("fsim.propulsion.jsbsim_ducted_rocket.v2","fsim.propulsion.jsbsim_ducted_rocket.v2",
         [](const DescriptorV1&,const ProviderContextV1& ctx,std::string& e) -> std::unique_ptr<PropulsionProviderV1> {
-            e.clear();return std::make_unique<JsbsimDuctedRocketPropulsionV2>(ctx.card.model);
-        },false,error);
-    registry.propulsion.registerFactory("fsim.propulsion.jsbsim_ducted_rocket.v1","fsim.propulsion.jsbsim_ducted_rocket.v1",
-        [](const DescriptorV1&,const ProviderContextV1& ctx,std::string& e) -> std::unique_ptr<PropulsionProviderV1> {
-            e.clear();return std::make_unique<JsbsimDuctedRocketPropulsionV1>(ctx.card.model);
+            e.clear();return std::make_unique<JsbsimDuctedRocketPropulsion>(ctx.card.model);
         },false,error);
 }
 
