@@ -10,14 +10,14 @@ namespace fsim::ms::damage::detail {
 
 // Private geometric arithmetic only. The caller supplies the ORIGINAL rounded
 // double coefficients, before any extended-precision reduction.
-struct PlaneEqualityInputV1 {
+struct PlaneEqualityInput {
     std::array<double,3> normal{};
     double bound=0,offset=0,rate=0,slope=0;
 };
-struct PlaneEqualityVertexV1 { double time=0,along=0; };
-struct PlaneEqualityResultV1 {
+struct PlaneEqualityVertex { double time=0,along=0; };
+struct PlaneEqualityResult {
     enum class Status { Fallback,Empty,Reduced } status=Status::Fallback;
-    std::array<PlaneEqualityVertexV1,2> vertices{};
+    std::array<PlaneEqualityVertex,2> vertices{};
     std::size_t count=0;
 };
 
@@ -29,9 +29,9 @@ inline bool oppositePlaneV1(const std::array<double,3>& a,double boundA,
 // Only the triangle pipeline opts in: five triangle planes or its six-plane
 // broad box. Full-dimensional and arithmetically unsafe cases retain the old
 // polygon path. No geometric epsilon, band or angular cutoff is introduced.
-inline PlaneEqualityResultV1 reducePlaneEqualityV1(const PlaneEqualityInputV1* planes,
+inline PlaneEqualityResult reducePlaneEqualityV1(const PlaneEqualityInput* planes,
     std::size_t count,double k,double duration) noexcept {
-    using Result=PlaneEqualityResultV1;
+    using Result=PlaneEqualityResult;
     const Result fallback;
     const auto empty=[] { Result out;out.status=Result::Status::Empty;return out; };
     if(!planes||count<2||count>6||!std::isfinite(k)||!std::isfinite(duration)||!(duration>0))return fallback;

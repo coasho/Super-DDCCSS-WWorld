@@ -89,18 +89,18 @@ struct Documents {
     }
     void damage(const Json& doc) const {text("liquid-fixture.damage.json",doc.dump());}
     void liquid(const Json& doc) const {text("liquid-fixture.liquid-v1.json",doc.dump());}
-    std::shared_ptr<const LiquidMaterialDatasetV1> read(const Airframe* frame,bool& declared,std::string& error) const {
+    std::shared_ptr<const LiquidMaterialDataset> read(const Airframe* frame,bool& declared,std::string& error) const {
         return readLiquidMaterialDatasetV1(directory,"liquid-fixture",frame,declared,error);
     }
 };
-SceneLiquidControlsV1 controls() {
-    SceneLiquidControlsV1 out;out.absoluteVolumeToleranceM3=1e-12;out.relativeVolumeTolerance=1e-12;return out;
+SceneLiquidControls controls() {
+    SceneLiquidControls out;out.absoluteVolumeToleranceM3=1e-12;out.relativeVolumeTolerance=1e-12;return out;
 }
-const LiquidTankStateV1& tank(const SceneLiquidRecipientV1& recipient,int index) {
+const LiquidTankState& tank(const SceneLiquidRecipient& recipient,int index) {
     const auto found=std::find_if(recipient.tanks.begin(),recipient.tanks.end(),[&](const auto& row){return row.nativeTank==index;});
     REQUIRE(found!=recipient.tanks.end());return *found;
 }
-double occupiedVolume(const SceneLiquidRecipientV1& recipient,int index) {
+double occupiedVolume(const SceneLiquidRecipient& recipient,int index) {
     const auto& state=tank(recipient,index);double total=0;
     for(const auto& cell:recipient.cells)if(cell.nativeTank==index) {
         const auto volume=fluid::immersedVolume(cell.bodyBounds,state.freeSurfaceBody);REQUIRE(volume);total+=*volume;

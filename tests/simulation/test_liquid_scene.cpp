@@ -17,8 +17,8 @@ Airframe liquidFrame(bool downstream=false) {
     if(downstream){Airframe::Component item;item.kind="engine";item.section=0;item.centre={2,0,0};item.half={.05,.5,.5};f.components.push_back(item);}
     return f;
 }
-SceneLiquidInputsV1 liquidInputs(double fraction=1,unsigned subdivisions=1) {
-    SceneLiquidInputsV1 inputs;SceneLiquidRecipientV1 r;r.identity=7;r.generation=3;
+SceneLiquidInputs liquidInputs(double fraction=1,unsigned subdivisions=1) {
+    SceneLiquidInputs inputs;SceneLiquidRecipient r;r.identity=7;r.generation=3;
     r.tanks.push_back({0,1000,.2,4000*fraction,{{0,1,0},-1+2*fraction}});
     for(unsigned i=0;i<subdivisions;++i)r.cells.push_back({static_cast<std::uint64_t>(i)+1,0,0,0,
         {{static_cast<double>(i)/subdivisions,-1,-1},{static_cast<double>(i+1)/subdivisions,1,1}}});
@@ -42,7 +42,7 @@ const Impact::ComponentHits& requiredComponent(const SceneAssessmentV1& result,i
     return *hit;
 }
 SceneAssessmentV1 liquidRun(const Airframe& frame,const FragmentFieldV1& field,const SceneEnvironmentV1& environment,
-                           const SceneLiquidInputsV1& inputs,Target target=liquidTarget()) {
+                           const SceneLiquidInputs& inputs,Target target=liquidTarget()) {
     return assessSceneLiquidsV1(field,{{7,AttachedGeometryView(frame),target,3}},environment,inputs);
 }
 void near(double actual,double reference,double tolerance) {INFO("actual="<<actual<<" reference="<<reference<<" tolerance="<<tolerance);CHECK(std::abs(actual-reference)<=tolerance);}

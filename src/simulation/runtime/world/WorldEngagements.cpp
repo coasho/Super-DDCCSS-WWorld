@@ -572,7 +572,7 @@ void World::prepareEngagements() {
             std::atomic<unsigned>& counter;
             ~JobDoneGuard() noexcept { counter.fetch_sub(1u, std::memory_order_relaxed); }
         } doneGuard{remainingWeapons};
-        ms::components::ReticleNestedPoolGuardV1 nestedGuard(useParallel ? &remainingWeapons : nullptr, pool_->workers());
+        ms::components::ReticleNestedPoolGuard nestedGuard(useParallel ? &remainingWeapons : nullptr, pool_->workers());
         ms::components::DualBandParallelGuardV1 dualGuard(allowDualParallel);
         Entry* e = liveWeapons[wi];
         auto& eventsOut = pendingEvents[wi];
@@ -1862,7 +1862,7 @@ std::optional<ms::components::ImageExtentV2> World::projectedSeekerExtent(const 
     return projectedSeekerExtentWithCgV1(target,observer,cg);
 }
 
-void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Entry::OnRailSeekerV2& cached,
+void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Entry::OnRailSeeker& cached,
     const std::vector<ms::countermeasure::Dispenser*>& activeDispensers,
     const std::vector<ThermalSnapshotV1>& thermalSnapshots) const {
     auto* sensor=dynamic_cast<ms::components::SeekerExecutionV2*>(cached.provider.get());
@@ -1999,7 +1999,7 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
     cached.timeS=simTime_;
 }
 
-const World::Entry::OnRailSeekerV2* World::sampleOnRailSeeker(const Entry& launcher,
+const World::Entry::OnRailSeeker* World::sampleOnRailSeeker(const Entry& launcher,
     const ms::StoreCard& card,std::uint16_t store) const {
     if(const auto existing=launcher.onRailSeekers.find(store);
        existing!=launcher.onRailSeekers.end()&&existing->second.card==&card&&
@@ -2039,7 +2039,7 @@ void World::sampleOnRailSeekers() {
     struct OnRailJob {
         const Entry* launcher=nullptr;
         std::uint16_t store=0;
-        Entry::OnRailSeekerV2* cached=nullptr;
+        Entry::OnRailSeeker* cached=nullptr;
     };
     std::vector<OnRailJob> jobs;
     for(const auto& launcher:entries_)if(launcher) {
@@ -2103,7 +2103,7 @@ void World::sampleOnRailSeekers() {
             std::atomic<unsigned>& counter;
             ~JobDoneGuard() noexcept { counter.fetch_sub(1u, std::memory_order_relaxed); }
         } doneGuard{remainingJobs};
-        ms::components::ReticleNestedPoolGuardV1 nestedGuard(useParallel ? &remainingJobs : nullptr, pool_->workers());
+        ms::components::ReticleNestedPoolGuard nestedGuard(useParallel ? &remainingJobs : nullptr, pool_->workers());
         ms::components::DualBandParallelGuardV1 dualGuard(allowDualParallel);
         const auto& job=jobs[ji];
         evaluateOnRailSeekerV1(*job.launcher,job.store,*job.cached,activeDispensers,thermalSnapshots);

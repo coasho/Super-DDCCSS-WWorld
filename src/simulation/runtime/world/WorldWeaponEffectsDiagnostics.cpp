@@ -26,7 +26,7 @@ void World::captureWeaponFragmentDiagnosticsV1(std::uint32_t weapon,std::uint64_
                 [](const auto& a,const auto& b){return a.second.retainedUntilS<b.second.retainedUntilS;});
             weaponEffectsDiagnosticsV1_.erase(oldest);
         }
-        WeaponEffectsDiagnosticCacheV1 cache;cache.generation=generation;
+        WeaponEffectsDiagnosticCache cache;cache.generation=generation;
         cache.name=std::string(name);cache.store=std::string(store);
         cache.value=std::make_unique<ipc::WeaponDiagnosticEffectsV1>();
         found=weaponEffectsDiagnosticsV1_.emplace(key,std::move(cache)).first;

@@ -89,7 +89,7 @@ private:
     ThermalImageReceiverV1 thermal_;
     ThermalDualBandReceiverV1 thermalDual_;
     ThermalReticleReceiverV1 reticle_;
-    struct LastPreciseReticleV2 {
+    struct LastPreciseReticle {
         double readTimeS=0,captureTimeS=0,exposureEndTimeS=0;
         weapon::V3 pointing{};
         double widthRad=0,heightRad=0,cutoff=0;
@@ -99,7 +99,7 @@ private:
         bool closingRateAvailable=false;
         double invDiameterRatePerS=0;
     };
-    std::optional<LastPreciseReticleV2> lastPreciseReticle_;
+    std::optional<LastPreciseReticle> lastPreciseReticle_;
     std::optional<ThermalReticleConfigV1> reticleConfig_;
     struct OpticalPose {double timeS;SeekerNavigationPoseV1 navigation;std::array<weapon::V3,3> physicalAxes;weapon::V3 pointing,up;};
     std::deque<OpticalPose> opticalPoseHistory_;

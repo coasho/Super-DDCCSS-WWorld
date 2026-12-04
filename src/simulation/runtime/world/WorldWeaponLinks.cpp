@@ -62,10 +62,10 @@ bool estimate(const ms::FusedEntityV1& entity,double now,sim::VehicleState& stat
     return ms::weapon::completeTrackKinematics(state);
 }
 }
-std::shared_ptr<WeaponLinkAccessV1> World::weaponLinkAccessV1() {
+std::shared_ptr<WeaponLinkAccess> World::weaponLinkAccessV1() {
     if(!weaponLinkAccess_) {
         static std::atomic<std::uint64_t> next{1};
-        weaponLinkAccess_=std::make_shared<WeaponLinkAccessV1>();weaponLinkAccess_->world=this;
+        weaponLinkAccess_=std::make_shared<WeaponLinkAccess>();weaponLinkAccess_->world=this;
         if(!weaponLinkInstance_)weaponLinkInstance_=next.fetch_add(1);
     }
     return weaponLinkAccess_;
@@ -118,7 +118,7 @@ void World::bindWeaponLinkV1(Entry& weapon,const Entry& launcher,const ms::Store
         profile.direction=ms::WeaponLinkDirectionV1::TwoWay;
         profile.directionSource="Meteor/Gripen C-D two-way direction: Saab 2010 future-missile-system-for-gripen; repository gripen XML identifies JAS39C; payload/timing are engineering assumptions";
     }
-    WeaponBindingV1 b;b.owner=launcher.info.id;b.activity=weapon.origin.activity;b.target=weapon.origin.target;b.generation=weapon.info.generation;
+    WeaponBinding b;b.owner=launcher.info.id;b.activity=weapon.origin.activity;b.target=weapon.origin.target;b.generation=weapon.info.generation;
     if(const auto* a=launcher.ms.activity(b.activity))b.controller=a->controller;
     b.channel=std::make_unique<ms::weapon::WeaponChannelV1>(profile,Rng::forVehicle(options_.seed,0x574C4E4Bull,weapon.info.id).next());
     if(weapon.guidance) {
@@ -301,7 +301,7 @@ sim::NativeStepObserverV1 World::weaponNavigationObserverV2(Entry& weapon,sim::F
     const auto* native=dynamic_cast<const sim::JsbsimModel*>(&model);if(!native)return {};
     b.navigationNativeModelV2=&model;b.navigationNativeStartV2=time;b.navigationNativeDtV2=options_.dt;b.navigationNativeGnssV2=weapon.sensed.gnssValid;
     return {native,&b,[](void* context,unsigned substep,unsigned substeps) noexcept {
-        auto& binding=*static_cast<WeaponBindingV1*>(context);
+        auto& binding=*static_cast<WeaponBinding*>(context);
         // The final native state is consumed at the canonical next OUTER
         // control/World boundary. Avoid a differently rounded duplicate epoch.
         if(!substeps||substep>=substeps||binding.navigationCaptureFailedV2)return;

@@ -24,7 +24,7 @@ struct Work {
     std::size_t normalPolynomials=0,normalTails=0;
 };
 struct Result {std::vector<double> field,absoluteError;};
-struct FieldWorkspaceV5 {
+struct FieldWorkspace {
     std::vector<double> field;
     unsigned width=0,height=0;
     std::array<unsigned,128> activeRows{};
@@ -33,10 +33,10 @@ struct FieldWorkspaceV5 {
     double maxError=0;
     bool dirtyAll=false;
 };
-struct MidPairV5 {double value=0,error=0;};
+struct MidPair {double value=0,error=0;};
 /// Column-major reticle weights for direct zero-materialization V5 contraction
 /// of occulted ground radiance against one sub-exposure's optical transmission.
-struct ColumnWeightsViewV5 {
+struct ColumnWeightsView {
     const double* weights=nullptr;         ///< Packed column-major values; entry for (col,row) is at colOffsets[col] + (row - rowBegin[col]).
     const std::uint32_t* colOffsets=nullptr;
     const std::uint16_t* rowBegin=nullptr;
@@ -45,7 +45,7 @@ struct ColumnWeightsViewV5 {
 };
 /// Cutoff-independent vertical/horizontal Gaussian rectangle factors for
 /// 0-ULP bit-identical reuse across multiple horizon cutoffs on the same optics.
-struct RegionMomentsV5 {
+struct RegionMoments {
     std::array<double,4> region{};
     double maxOmittedError=0;
     unsigned width=0,height=0;
@@ -53,21 +53,21 @@ struct RegionMomentsV5 {
     unsigned colBegin=0,colEnd=0;
     bool rowsContiguous=false,empty=false,valid=false;
     std::vector<unsigned> activeRows;
-    std::vector<MidPairV5> lower,heightArr;
+    std::vector<MidPair> lower,heightArr;
     std::vector<double> lowerV,lowerE;
-    std::vector<MidPairV5> mass0;
-    std::vector<std::array<MidPairV5,4>> mass3;
+    std::vector<MidPair> mass0;
+    std::vector<std::array<MidPair,4>> mass3;
     std::vector<unsigned char> mass0Ok,mass3Ok;
 };
 struct Bounds {double low=0,high=0;};
-struct GaussianMemoWorkV5 {std::size_t hits=0,misses=0,entries=0,chargedBytes=0;};
-class GaussianMemoV5 {
+struct GaussianMemoWork {std::size_t hits=0,misses=0,entries=0,chargedBytes=0;};
+class GaussianMemo {
 public:
-    explicit GaussianMemoV5(const Request&,std::size_t capacityBytes=64u*1024u*1024u);
-    ~GaussianMemoV5();
-    GaussianMemoV5(const GaussianMemoV5&)=delete;
-    GaussianMemoV5& operator=(const GaussianMemoV5&)=delete;
-    GaussianMemoWorkV5 work() const;
+    explicit GaussianMemo(const Request&,std::size_t capacityBytes=64u*1024u*1024u);
+    ~GaussianMemo();
+    GaussianMemo(const GaussianMemo&)=delete;
+    GaussianMemo& operator=(const GaussianMemo&)=delete;
+    GaussianMemoWork work() const;
 private:
     friend class Bank;
     struct Impl;
@@ -136,18 +136,18 @@ public:
     /// Version5 materialized field, same per-component budget and refusal fallback.
     std::optional<Result> evaluateFastMoments(const std::array<double,4>& region,Work* = nullptr) const;
     /// Exact bounded Gaussian-factor reuse; no terrain/final-field caching.
-    std::optional<Result> evaluateFastMemoV5(const std::array<double,4>& region,GaussianMemoV5&,Work* = nullptr) const;
+    std::optional<Result> evaluateFastMemoV5(const std::array<double,4>& region,GaussianMemo&,Work* = nullptr) const;
     /// Zero-allocation V5 field evaluation into a caller-owned workspace.
-    bool evaluateFastIntoV5(const std::array<double,4>& region,FieldWorkspaceV5& workspace,Work* = nullptr) const;
+    bool evaluateFastIntoV5(const std::array<double,4>& region,FieldWorkspace& workspace,Work* = nullptr) const;
     /// Direct zero-materialization V5 contraction sum_{col,row} occ[row,col] * weights[col,row],
     /// retaining every per-pixel certified fieldBudget check on active reticle pixels.
-    bool evaluateFastContractV5(const std::array<double,4>& region,const ColumnWeightsViewV5& weights,
+    bool evaluateFastContractV5(const std::array<double,4>& region,const ColumnWeightsView& weights,
         double& outDot,double& outMaxError) const;
     /// Batched column-major contraction of up to 16 regions sharing the same bank
     /// and non-negative reticle weights, reusing column data, uncut zero-lower
     /// contractions, pure-ground weight sums and certified degree-3 linear sums.
     bool evaluateFastContractBatchV5(const std::array<double,4>* regions,unsigned count,
-        const ColumnWeightsViewV5& weights,double* outDots,double* outMaxErrors) const;
+        const ColumnWeightsView& weights,double* outDots,double* outMaxErrors) const;
     /// Batched contraction on this bank plus optional cutoff-perturbed banks
     /// evaluated on baseRegion, reusing lower profiles, cut moments and weight sums.
     /// Any extra bank hitting an unhandled edge sets outExtraOk[e]=false without
@@ -155,19 +155,19 @@ public:
     bool evaluateFastContractBatchPlusBanksV5(const std::array<double,4>* regions,unsigned count,
         const std::array<double,4>& baseRegion,
         const Bank* const* extraBanks,unsigned extraCount,
-        const ColumnWeightsViewV5& weights,
+        const ColumnWeightsView& weights,
         double* outDots,double* outMaxErrors,
         double* outExtraDots,double* outExtraMaxErrors,bool* outExtraOk) const;
     /// Batched column-major contraction of up to 4 (region, weights) pairs sharing
     /// the same bank (e.g. exposure subsamples of one reticle phase), vectorizing
     /// lower profiles and degree-3 cut moments 4-wide and streaming bank columns once.
     bool evaluateFastContractMultiWeightsV5(const std::array<double,4>* regions,
-        const ColumnWeightsViewV5* weightsArr,unsigned count,
+        const ColumnWeightsView* weightsArr,unsigned count,
         double* outDots,double* outMaxErrors) const;
     /// Precompute cutoff-independent Gaussian row and column moments for a region.
-    bool prepareRegionV5(const std::array<double,4>& region,RegionMomentsV5& out) const;
+    bool prepareRegionV5(const std::array<double,4>& region,RegionMoments& out) const;
     /// Zero-allocation V5 field evaluation reusing precomputed cutoff-independent moments.
-    bool evaluateFastPreparedIntoV5(const RegionMomentsV5& pre,FieldWorkspaceV5& workspace) const;
+    bool evaluateFastPreparedIntoV5(const RegionMoments& pre,FieldWorkspace& workspace) const;
     /// Thread-safe degree-3 column pre-warming for shared V5 banks.
     bool ensureColumnV5(unsigned col) const;
 private:

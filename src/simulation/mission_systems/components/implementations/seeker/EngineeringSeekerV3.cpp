@@ -16,7 +16,7 @@ namespace {
 
 // Optional referee-only observation; all storage belongs to this sample call.
 // No registry, receiver state, random draw, transport or actor API is added.
-struct MeasuredPriorJoinTraceV2 {
+struct MeasuredPriorJoinTrace {
     std::uint64_t seed=0;
     std::optional<std::uint64_t> localId;
     double newRead=0,newStart=0,newCapture=0,newEnd=0;
@@ -24,7 +24,7 @@ struct MeasuredPriorJoinTraceV2 {
     bool rawComplete=false,rawPrecise=false,rawUnique=false,rawFit=false,currentPose=false,constructed=false;
     std::optional<bool> trackPresent,trackIdentity,trackRate,trackPrecise,epochMatch,readInOrder;
     std::optional<bool> memory,trackValid,previousPose,ready,pointing;
-    std::optional<ThermalReticleMeasuredPriorV2> prior;
+    std::optional<ThermalReticleMeasuredPrior> prior;
 };
 const char* measuredPriorTraceBoolV2(std::optional<bool> value) noexcept {
     return value?(*value?"true":"false"):"null";
@@ -36,7 +36,7 @@ bool measuredPriorTraceNumberV2(std::optional<double> value,char (&out)[48]) noe
     if(result.ec!=std::errc{})return false;
     *result.ptr=0;return true;
 }
-void publishMeasuredPriorJoinTraceV2(const MeasuredPriorJoinTraceV2& row) noexcept {
+void publishMeasuredPriorJoinTraceV2(const MeasuredPriorJoinTrace& row) noexcept {
     char read[48],start[48],capture[48],end[48],oldRead[48],oldCapture[48],trackCapture[48],available[48];
     bool valid=measuredPriorTraceNumberV2(row.newRead,read)&&measuredPriorTraceNumberV2(row.newStart,start)&&
         measuredPriorTraceNumberV2(row.newCapture,capture)&&measuredPriorTraceNumberV2(row.newEnd,end)&&
@@ -431,7 +431,7 @@ SeekerResultV2 EngineeringSeekerV3::sampleImpl(const SeekerFrameV2& f,const Ther
         bool receiverCaptureReady=true;
         double captureTimeS=f.timeS,processingStartS=f.timeS;
         std::optional<OpticalPose> reticlePose;
-        std::optional<LastPreciseReticleV2> candidatePreciseReticle;
+        std::optional<LastPreciseReticle> candidatePreciseReticle;
         std::optional<V> quadrantCentering;
         const bool heat=spec_.seeker=="infrared"||spec_.seeker=="imaging_infrared";
         const bool semi=spec_.seeker=="semi_active_radar";
@@ -509,13 +509,13 @@ SeekerResultV2 EngineeringSeekerV3::sampleImpl(const SeekerFrameV2& f,const Ther
                 if(window&&!reticlePose)return {};
                 auto scene=*thermalFrame;
                 if(reticlePose)scene.up=reticlePose->up;
-                std::optional<ThermalReticleMeasuredPriorV2> measuredPrior;
+                std::optional<ThermalReticleMeasuredPrior> measuredPrior;
                 const auto* previous=reticle_.latest();
                 const auto* priorRecord=lastPreciseReticle_?&*lastPreciseReticle_:nullptr;
                 const char* joinFlag=std::getenv("FSIM_RETICLE_PRIOR_JOIN_TRACE_V2");
                 const bool traceJoin=joinFlag&&joinFlag[0]=='1'&&joinFlag[1]==0&&window&&
                     ((priorRecord&&priorRecord->captureTimeS<(*window)[1])||(previous&&previous->measurementTimeS<(*window)[1]));
-                MeasuredPriorJoinTraceV2 joinTrace;
+                MeasuredPriorJoinTrace joinTrace;
                 const auto observeJoinGate=[&](std::optional<bool>& observed,bool value) {
                     if(traceJoin)observed=value;
                     return value; // Exact original short-circuit gate result.
@@ -578,7 +578,7 @@ SeekerResultV2 EngineeringSeekerV3::sampleImpl(const SeekerFrameV2& f,const Ther
                                 }
                             }
                         }
-                        measuredPrior=ThermalReticleMeasuredPriorV2{priorRecord->captureTimeS,available,direction,rate,
+                        measuredPrior=ThermalReticleMeasuredPrior{priorRecord->captureTimeS,available,direction,rate,
                             priorWidth,priorHeight,priorRecord->cutoff};
                     }
                 }
@@ -609,7 +609,7 @@ SeekerResultV2 EngineeringSeekerV3::sampleImpl(const SeekerFrameV2& f,const Ther
                     }
                     joinTrace.constructed=measuredPrior.has_value();joinTrace.prior=measuredPrior;
                 }
-                ThermalReticleMovingDiagnosticV2 movingDiagnostic;
+                ThermalReticleMovingDiagnostic movingDiagnostic;
                 const auto signal=reticle_.exposeWithMeasuredPriorV2(scene,reticlePose?reticlePose->pointing:pointing_,
                     f.receiverSeed,measuredPrior?&*measuredPrior:nullptr,&movingDiagnostic);
                 // A completed newer capture updates latest(), naturally
@@ -635,7 +635,7 @@ SeekerResultV2 EngineeringSeekerV3::sampleImpl(const SeekerFrameV2& f,const Ther
                         const bool staticCutoff=signal.horizonDiagnostic.fitAvailable&&std::isfinite(signal.horizonDiagnostic.shape[4]);
                         if(movingCutoff||staticCutoff) {
                             const auto& support=signal.features.front().extent;
-                            candidatePreciseReticle=LastPreciseReticleV2{signal.timeS,signal.measurementTimeS,
+                            candidatePreciseReticle=LastPreciseReticle{signal.timeS,signal.measurementTimeS,
                                 signal.exposureEndTimeS,signal.pointing,support.widthRad,support.heightRad,
                                 movingCutoff?movingDiagnostic.endpointsWidthHeightCutoff[6]:signal.horizonDiagnostic.shape[4]};
                         }

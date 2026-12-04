@@ -122,7 +122,7 @@ void validateVesselPolicy(const core::Json& doc,const std::string& design) {
 }
 }
 
-std::shared_ptr<const LiquidMaterialDatasetV1> readLiquidMaterialDatasetV1(
+std::shared_ptr<const LiquidMaterialDataset> readLiquidMaterialDatasetV1(
     const std::filesystem::path& directory,const std::string& design,
     const ms::damage::Airframe* frame,bool& declared,std::string& error) {
     declared=std::filesystem::is_regular_file(directory/(design+".liquid-v1.json"));error.clear();
@@ -144,7 +144,7 @@ std::shared_ptr<const LiquidMaterialDatasetV1> readLiquidMaterialDatasetV1(
         need(doc.child("schema").asString()=="fsim.liquid-occupancy.v1"&&
             doc.child("frame").asString()=="body_origin_forward_right_down_m"&&
             doc.child("design").asString()==design,"Liquid material identity/frame/schema mismatch");
-        auto result=std::make_shared<LiquidMaterialDatasetV1>();result->design=design;
+        auto result=std::make_shared<LiquidMaterialDataset>();result->design=design;
         if(frame)need(length(vector(doc.child("method").child("origin_design_m"))-frame->originDesign)<=1e-9,
             "Liquid geometry origin differs from its native structural frame");
         const auto& tanks=doc.child("tanks").asArray();const auto& cells=doc.child("cells").asArray();
@@ -161,7 +161,7 @@ std::shared_ptr<const LiquidMaterialDatasetV1> readLiquidMaterialDatasetV1(
         positive(policy.child("screening_uncertainty_fraction"));
         std::map<int,std::size_t> byTank;std::map<int,long double> totals;
         for(const auto& row:tanks) {
-            LiquidMaterialDatasetV1::Tank tank;tank.index=static_cast<int>(integer(row.child("index"),maxTanks));
+            LiquidMaterialDataset::Tank tank;tank.index=static_cast<int>(integer(row.child("index"),maxTanks));
             tank.sectionName=row.child("section").asString();tank.section=section(frame,tank.sectionName);
             tank.capacityKg=positive(row.child("capacity_kg"));tank.densityKgM3=positive(row.child("density_kg_m3"));
             tank.anchorBodyM=vector(row.child("anchor_body_m"));
@@ -180,7 +180,7 @@ std::shared_ptr<const LiquidMaterialDatasetV1> readLiquidMaterialDatasetV1(
         if(frame)for(const auto& owner:frame->sections)for(const auto& native:owner.tanks)
             need(byTank.count(native.index)==1,"Liquid material omits a native tank");
         for(const auto& row:cells) {
-            LiquidCapacityCellV1 cell;const auto id=integer(row.child("id"),maxCells);
+            LiquidCapacityCell cell;const auto id=integer(row.child("id"),maxCells);
             need(id==result->cells.size(),"Liquid capacity cell IDs are not stable sequential source identities");
             cell.stableCellId=static_cast<std::uint64_t>(id)+1;
             cell.nativeTank=static_cast<int>(integer(row.child("tank"),maxTanks));
@@ -212,17 +212,17 @@ std::shared_ptr<const LiquidMaterialDatasetV1> readLiquidMaterialDatasetV1(
     } catch(const std::exception& refused) {error=refused.what();return {};}
 }
 
-static std::optional<ms::damage::SceneLiquidRecipientV1> freezeLiquidImpl(
-    const LiquidMaterialDatasetV1& data,const ms::damage::AttachedGeometryView* attached,
+static std::optional<ms::damage::SceneLiquidRecipient> freezeLiquidImpl(
+    const LiquidMaterialDataset& data,const ms::damage::AttachedGeometryView* attached,
     std::uint64_t identity,std::uint64_t generation,const std::vector<std::optional<double>>& contents,
-    ms::damage::V3 shift,ms::damage::V3 up,const ms::damage::SceneLiquidControlsV1& controls,std::string& error) {
+    ms::damage::V3 shift,ms::damage::V3 up,const ms::damage::SceneLiquidControls& controls,std::string& error) {
     error.clear();
     try {
         need(std::isfinite(controls.absoluteVolumeToleranceM3)&&controls.absoluteVolumeToleranceM3>=0&&
             std::isfinite(controls.relativeVolumeTolerance)&&controls.relativeVolumeTolerance>=0,
             "Invalid liquid volume tolerances");
         need(identity&&generation&&finite(shift)&&finite(up)&&length(up)>0,"Invalid captured liquid recipient identity/frame");
-        up=normalized(up);SceneLiquidRecipientV1 out;out.identity=identity;out.generation=generation;
+        up=normalized(up);SceneLiquidRecipient out;out.identity=identity;out.generation=generation;
         std::set<int> needed;
         std::vector<std::uint8_t> attachedMask;
         if(attached) {
@@ -269,7 +269,7 @@ static std::optional<ms::damage::SceneLiquidRecipientV1> freezeLiquidImpl(
             need(found!=data.tanks.end()&&tankId>=0&&static_cast<std::size_t>(tankId)<contents.size()&&contents[static_cast<std::size_t>(tankId)].has_value(),
                 "Required captured native fuel contents are unavailable");
             const double mass=*contents[static_cast<std::size_t>(tankId)];need(std::isfinite(mass)&&mass>=0,"Captured native fuel is invalid");
-            LiquidTankStateV1 tank;tank.nativeTank=tankId;tank.densityKgM3=found->densityKgM3;tank.actualContentsKg=mass;
+            LiquidTankState tank;tank.nativeTank=tankId;tank.densityKgM3=found->densityKgM3;tank.actualContentsKg=mass;
             // Explicit isotropic/tumbling pressure-drag engineering policy.
             // It is a separate liquid assumption, not the source's air Cd or
             // a fitted FAA/OEM coefficient. See the liquid method document.
@@ -341,22 +341,22 @@ static std::optional<ms::damage::SceneLiquidRecipientV1> freezeLiquidImpl(
     } catch(const std::exception& refused){error=refused.what();return {};}
 }
 
-std::optional<ms::damage::SceneLiquidRecipientV1> freezeLiquidRecipientV1(
-    const LiquidMaterialDatasetV1& data,const ms::damage::AttachedGeometryView& attached,
+std::optional<ms::damage::SceneLiquidRecipient> freezeLiquidRecipientV1(
+    const LiquidMaterialDataset& data,const ms::damage::AttachedGeometryView& attached,
     std::uint64_t identity,std::uint64_t generation,const std::vector<std::optional<double>>& contents,
-    ms::damage::V3 shift,ms::damage::V3 up,const ms::damage::SceneLiquidControlsV1& controls,std::string& error) {
+    ms::damage::V3 shift,ms::damage::V3 up,const ms::damage::SceneLiquidControls& controls,std::string& error) {
     return freezeLiquidImpl(data,&attached,identity,generation,contents,shift,up,controls,error);
 }
-std::optional<ms::damage::SceneLiquidRecipientV1> freezeUnsectionedLiquidRecipientV2(
-    const LiquidMaterialDatasetV1& data,std::uint64_t identity,std::uint64_t generation,
+std::optional<ms::damage::SceneLiquidRecipient> freezeUnsectionedLiquidRecipientV2(
+    const LiquidMaterialDataset& data,std::uint64_t identity,std::uint64_t generation,
     const std::vector<std::optional<double>>& contents,ms::damage::V3 up,
-    const ms::damage::SceneLiquidControlsV1& controls,std::string& error) {
+    const ms::damage::SceneLiquidControls& controls,std::string& error) {
     return freezeLiquidImpl(data,nullptr,identity,generation,contents,{},up,controls,error);
 }
 void World::enableLiquidMaterialDiagnosticV1(bool enabled) {
-    liquidMaterialDiagnosticStateV1_=enabled?std::make_shared<LiquidMaterialDiagnosticStateV1>():nullptr;
+    liquidMaterialDiagnosticStateV1_=enabled?std::make_shared<LiquidMaterialDiagnosticState>():nullptr;
 }
-std::shared_ptr<const LiquidMaterialDiagnosticV1> World::liquidMaterialDiagnosticV1() const {
+std::shared_ptr<const LiquidMaterialDiagnostic> World::liquidMaterialDiagnosticV1() const {
     if(!liquidMaterialDiagnosticStateV1_||!liquidMaterialDiagnosticStateV1_->last)return {};
     const auto& last=liquidMaterialDiagnosticStateV1_->last;
     if(last->sampleTimeS!=simTime_||last->recipient.identity>std::numeric_limits<std::uint32_t>::max())return {};
@@ -365,12 +365,12 @@ std::shared_ptr<const LiquidMaterialDiagnosticV1> World::liquidMaterialDiagnosti
     return last;
 }
 void World::captureLiquidAssessmentV1(const Entry& e,const ms::damage::Impact& impact,
-    std::uint64_t source,std::uint64_t sourceGeneration,const std::vector<ms::damage::SceneLiquidOnlyWorkV2>& only,
+    std::uint64_t source,std::uint64_t sourceGeneration,const std::vector<ms::damage::SceneLiquidOnlyWork>& only,
     const ms::damage::FragmentFieldV1& field) {
     if(!liquidMaterialDiagnosticStateV1_||!liquidMaterialDiagnosticStateV1_->last)return;
     const auto& old=liquidMaterialDiagnosticStateV1_->last;
     if(old->recipient.identity!=e.info.id||old->recipient.generation!=e.info.generation||old->sampleTimeS!=simTime_)return;
-    auto snapshot=std::make_shared<LiquidMaterialDiagnosticV1>(*old);
+    auto snapshot=std::make_shared<LiquidMaterialDiagnostic>(*old);
     snapshot->source=source;snapshot->sourceGeneration=sourceGeneration;snapshot->assessed=true;
     snapshot->impulseBody=impact.impulseBody;snapshot->angularImpulseBody=impact.angularImpulseBody;
     snapshot->fieldAgeS=field.ageS;snapshot->projectileCount=field.projectiles.size();
@@ -389,7 +389,7 @@ void World::captureLiquidAssessmentV1(const Entry& e,const ms::damage::Impact& i
 }
 
 bool World::appendLiquidMaterialV1(const Entry& e,const sim::VehicleState& state,const Entry::Matter& matter,
-    const ms::damage::AttachedGeometryView& geometry,ms::damage::SceneLiquidInputsV1& inputs,std::string& error) const {
+    const ms::damage::AttachedGeometryView& geometry,ms::damage::SceneLiquidInputs& inputs,std::string& error) const {
     if(!e.liquidMaterials)return true; // Retained legacy/custom data have no new declaration.
     const auto& data=*e.liquidMaterials;
     if(data.tanks.empty()) {
@@ -406,7 +406,7 @@ bool World::appendLiquidMaterialV1(const Entry& e,const sim::VehicleState& state
         e.liquidOriginShiftBodyM,body,inputs.controls,error);
     if(!recipient)return false;
     if(liquidMaterialDiagnosticStateV1_) {
-        auto snapshot=std::make_shared<LiquidMaterialDiagnosticV1>();snapshot->sampleTimeS=simTime_;
+        auto snapshot=std::make_shared<LiquidMaterialDiagnostic>();snapshot->sampleTimeS=simTime_;
         snapshot->recipient=*recipient;liquidMaterialDiagnosticStateV1_->last=std::move(snapshot);
     }
     if(!recipient->tanks.empty())inputs.recipients.push_back(std::move(*recipient));
@@ -414,7 +414,7 @@ bool World::appendLiquidMaterialV1(const Entry& e,const sim::VehicleState& state
 }
 
 bool World::appendUnsectionedLiquidMaterialV2(const Entry& e,const sim::VehicleState& state,const Entry::Matter& matter,
-    ms::damage::SceneLiquidInputsV1& inputs,std::string& error) const {
+    ms::damage::SceneLiquidInputs& inputs,std::string& error) const {
     if(!e.liquidMaterials){error="Standalone liquid source is unavailable";return false;}
     const V3 up{std::cos(state.latitudeRad)*std::cos(state.longitudeRad),
         std::cos(state.latitudeRad)*std::sin(state.longitudeRad),std::sin(state.latitudeRad)};
@@ -424,7 +424,7 @@ bool World::appendUnsectionedLiquidMaterialV2(const Entry& e,const sim::VehicleS
         matter.tankFuelKg,body,inputs.controls,error);
     if(!recipient)return false;
     if(liquidMaterialDiagnosticStateV1_) {
-        auto snapshot=std::make_shared<LiquidMaterialDiagnosticV1>();snapshot->sampleTimeS=simTime_;snapshot->unsectioned=true;
+        auto snapshot=std::make_shared<LiquidMaterialDiagnostic>();snapshot->sampleTimeS=simTime_;snapshot->unsectioned=true;
         snapshot->recipient=*recipient;liquidMaterialDiagnosticStateV1_->last=std::move(snapshot);
     }
     if(!recipient->tanks.empty())inputs.recipients.push_back(std::move(*recipient));

@@ -19,7 +19,7 @@ namespace fsim::session {
 
 // One response retains its actual source/recipient and captured encounter.
 // No Entry pointer survives collection; a commit rechecks both ID and generation.
-struct WorldDamageResponseV1 {
+struct WorldDamageResponse {
     std::uint32_t recipient=0;
     std::uint64_t recipientGeneration=0,sourceGeneration=0;
     std::optional<std::uint32_t> sourceStreamSlot;
@@ -35,12 +35,12 @@ struct WorldDamageResponseV1 {
 
 // Private, transient native-boundary application policy. Never published as
 // a per-source Impact or installed SDK value.
-struct WorldDamageApplicationV1 {
+struct WorldDamageApplication {
     bool captureImpact=true, publishHit=true;
-    std::vector<const WorldDamageResponseV1*> componentDonors;
+    std::vector<const WorldDamageResponse*> componentDonors;
 };
 
-struct WorldDamageContinuationV1 {
+struct WorldDamageContinuation {
     struct Pending {
         Detonation source;
         ms::WeaponRecord correlation;
@@ -52,15 +52,15 @@ struct WorldDamageContinuationV1 {
         double diagnosticExplosiveKg=0;
         std::uint32_t diagnosticTopology=0;
         ms::damage::FragmentFieldV1 field;
-        ms::damage::MaterialContactHistoryV3 materialContactsV3;
+        ms::damage::MaterialContactHistory materialContactsV3;
         ms::damage::SceneEnvironmentV1 environment;
         double sampleTimeS=0,creationBoundaryS=0,lifetimeS=1;
         double lastPublicationS=std::numeric_limits<double>::quiet_NaN();
         bool carrierTraversal=false;
     };
     std::vector<Pending> pending;
-    std::vector<WorldDamageResponseV1> contacts;
-    std::vector<ms::damage::MaterialOwnerHandoffV3> materialHandoffsV3;
+    std::vector<WorldDamageResponse> contacts;
+    std::vector<ms::damage::MaterialOwnerHandoff> materialHandoffsV3;
 };
 
 } // namespace fsim::session

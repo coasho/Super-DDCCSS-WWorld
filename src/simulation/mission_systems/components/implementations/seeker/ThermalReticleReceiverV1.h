@@ -9,34 +9,34 @@
 
 namespace fsim::ms::components {
 namespace moving_radiator_v2 {
-struct WorkerPoolV5;
-struct OpticsCacheV5;
+struct WorkerPool;
+struct OpticsCache;
 }
 /// Scoped guard used by outer parallel pools (e.g. World VehiclePool) to avoid
 /// nested OS thread-pool oversubscription inside reticle inverse routines while
 /// allowing dynamic spare-core sharing when fast sibling jobs finish first.
-struct ReticleNestedPoolGuardV1 {
+struct ReticleNestedPoolGuard {
     bool previous=false;
     const std::atomic<unsigned>* previousActiveJobs=nullptr;
     unsigned previousBudget=0u;
-    explicit ReticleNestedPoolGuardV1(bool block=true) noexcept;
-    ReticleNestedPoolGuardV1(const std::atomic<unsigned>* activeJobs,unsigned workerBudget) noexcept;
-    ~ReticleNestedPoolGuardV1() noexcept;
-    ReticleNestedPoolGuardV1(const ReticleNestedPoolGuardV1&)=delete;
-    ReticleNestedPoolGuardV1& operator=(const ReticleNestedPoolGuardV1&)=delete;
+    explicit ReticleNestedPoolGuard(bool block=true) noexcept;
+    ReticleNestedPoolGuard(const std::atomic<unsigned>* activeJobs,unsigned workerBudget) noexcept;
+    ~ReticleNestedPoolGuard() noexcept;
+    ReticleNestedPoolGuard(const ReticleNestedPoolGuard&)=delete;
+    ReticleNestedPoolGuard& operator=(const ReticleNestedPoolGuard&)=delete;
     static bool blocked() noexcept;
     static unsigned maxWorkers(unsigned cap) noexcept;
 };
 /// One synchronous unit-field work report. No retained observer state.
-struct ThermalGroundWorkV2 {
+struct ThermalGroundWork {
     double totalMicros=0,originalMicros=0;
     unsigned fallbackReason=0,maxRefinementDepth=0;
     std::size_t originalCalls=0,activeColumns=0,activeRowVisits=0;
     std::size_t atEvaluations=0,ruleEvaluations=0,adaptiveCalls=0,repeatedAtSamples=0;
-    ThermalOpaqueMemoWorkV2 memo;
+    ThermalOpaqueMemoWork memo;
 };
 
-struct ThermalReticleHorizonDiagnosticV1 {
+struct ThermalReticleHorizonDiagnostic {
     unsigned refusal=0; ///< 0 not attempted; see retained observation-code map.
     bool fitAvailable=false,budgetAvailable=false,informationAvailable=false,alternativeAvailable=false;
     std::array<double,5> shape{},alternativeShape{};
@@ -46,7 +46,7 @@ struct ThermalReticleHorizonDiagnosticV1 {
     double alternativeDelta=0,alternativeSeparation=0;
 };
 struct ThermalReticleResultV1 {
-    ThermalReticleHorizonDiagnosticV1 horizonDiagnostic;
+    ThermalReticleHorizonDiagnostic horizonDiagnostic;
     bool valid=false,complete=false,bearingResolved=false,saturated=false;
     bool preciseBearing=false; ///< Local angular information supports rate estimation.
     double fittedCentreXRad=0,fittedCentreYRad=0,fittedWidthRad=0,fittedHeightRad=0;
@@ -64,7 +64,7 @@ struct ThermalReticleResultV1 {
 };
 /// Additive internal calibration output. No V1 layout or plugin vtable changes.
 /// Rates are inferred from this measured exposure and are not guidance authority.
-struct ThermalReticleMovingDiagnosticV2 {
+struct ThermalReticleMovingDiagnostic {
     unsigned version=2,refusal=0,branch=0;
     bool attempted=false,fitAvailable=false,accepted=false,precise=false,domainBoundary=false;
     double readTimeS=0,captureTimeS=0,firstPhotonTimeS=0,lastPhotonTimeS=0;
@@ -79,7 +79,7 @@ struct ThermalReticleMovingDiagnosticV2 {
 /// Caller-owned measured-history proposal. Both vectors use the SAME Cartesian
 /// frame as the current expose/infer pointing and up. direction is the accepted
 /// bearing at captureTimeS, not extrapolated truth. No prior admits a detection.
-struct ThermalReticleMeasuredPriorV2 {
+struct ThermalReticleMeasuredPrior {
     double captureTimeS=0,availableTimeS=0;
     weapon::V3 direction{},directionRate{};
     double widthRad=0,heightRad=0,cutoff=0; ///< Initial guesses, not transported support/uncertainty.
@@ -96,26 +96,26 @@ public:
     /// Additive measured-track start; the pointer is synchronous and never retained.
     /// The old expose signature remains the exact no-prior path.
     ThermalReticleResultV1 exposeWithMeasuredPriorV2(const ThermalSceneFrameV1&,weapon::V3 pointing,
-        std::uint64_t seed,const ThermalReticleMeasuredPriorV2*);
+        std::uint64_t seed,const ThermalReticleMeasuredPrior*);
     ThermalReticleResultV1 exposeWithMeasuredPriorV2(const ThermalSceneFrameV1&,weapon::V3 pointing,
-        std::uint64_t seed,const ThermalReticleMeasuredPriorV2*,ThermalReticleMovingDiagnosticV2* movingDiagnostic);
+        std::uint64_t seed,const ThermalReticleMeasuredPrior*,ThermalReticleMovingDiagnostic* movingDiagnostic);
     void inferMeasuredWithPriorV2(ThermalReticleResultV1&,weapon::V3 pointing,weapon::V3 up,
-        const ThermalReticleMeasuredPriorV2*) const;
+        const ThermalReticleMeasuredPrior*) const;
     void inferMeasuredWithPriorV2(ThermalReticleResultV1&,weapon::V3 pointing,weapon::V3 up,
-        const ThermalReticleMeasuredPriorV2*,ThermalReticleMovingDiagnosticV2* movingDiagnostic) const;
+        const ThermalReticleMeasuredPrior*,ThermalReticleMovingDiagnostic* movingDiagnostic) const;
     /// Pure five-parameter static-horizon calibration, excluding MovingV2.
     /// No detector exposure, cached receiver state, RNG or scene truth is used.
     void inferStaticHorizonForCalibrationV2(ThermalReticleResultV1&,weapon::V3 pointing,weapon::V3 up,
-        const ThermalReticleMeasuredPriorV2* prior=nullptr) const;
+        const ThermalReticleMeasuredPrior* prior=nullptr) const;
     /// Internal inverse calibration shared by expose(): measured scalar charge,
     /// configured optics and own optical pose only. Does not mutate RNG/cache.
     void inferMeasuredV1(ThermalReticleResultV1&,weapon::V3 pointing,weapon::V3 up) const;
     /// Versioned, measured-only within-scan moving-radiator calibration.
     /// Optional output is synchronous/caller-owned; no forward pole/RNG access.
     void inferMovingMeasuredV2(ThermalReticleResultV1&,weapon::V3 pointing,weapon::V3 up,
-        ThermalReticleMovingDiagnosticV2* diagnostic=nullptr) const;
+        ThermalReticleMovingDiagnostic* diagnostic=nullptr) const;
     void inferMovingMeasuredWithPriorV2(ThermalReticleResultV1&,weapon::V3 pointing,weapon::V3 up,
-        const ThermalReticleMeasuredPriorV2* prior,ThermalReticleMovingDiagnosticV2* diagnostic=nullptr) const;
+        const ThermalReticleMeasuredPrior* prior,ThermalReticleMovingDiagnostic* diagnostic=nullptr) const;
     /// Pure instrument-basis calibration, not an exposure or a detection.
     std::optional<std::array<std::vector<double>,2>> movingBasisForCalibrationV2(
         const ThermalReticleResultV1& clock,weapon::V3 pointing,weapon::V3 up,
@@ -156,7 +156,7 @@ public:
     static std::optional<std::vector<double>> unitGroundFieldProfileV2(const ThermalImageConfigV1&,
         weapon::V3 pointing,weapon::V3 up,double cutoff,
         const std::optional<std::array<double,4>>& sourceRegion,
-        const std::function<const std::vector<double>*()>& nativeBackground,ThermalGroundWorkV2*,bool* accelerated=nullptr);
+        const std::function<const std::vector<double>*()>& nativeBackground,ThermalGroundWork*,bool* accelerated=nullptr);
     /// Same continuous unit-ground operator as unitGroundFieldMemoV2, using the
     /// clamped adaptive Gauss-Kronrod horizon quadrature (< 1e-11) on fallback.
     static std::optional<std::vector<double>> unitGroundFieldFastV2(const ThermalImageConfigV1&,
@@ -168,8 +168,8 @@ private:
         weapon::V3 pointing,weapon::V3 up,double cutoff,
         const std::optional<std::array<double,4>>& sourceRegion,
         const std::function<const std::vector<double>*()>& nativeBackground,
-        ThermalGroundWorkV2*,bool* accelerated,bool fastNativeFallback);
-    struct PrecomputedV1 {
+        ThermalGroundWork*,bool* accelerated,bool fastNativeFallback);
+    struct Precomputed {
         std::vector<double> weights,timeWeights,solidAngles,flat,templates;
         std::vector<double> templateInvNorm2;    ///< 1/inner(template, template) for valid point templates, else 0
         std::vector<double> weightedWeights;     ///< (solidAngles[i] / pixelArea) * weights[i*count + j]
@@ -209,10 +209,10 @@ private:
         mutable std::vector<SupportSizeGroup> supportGroups;
         mutable std::vector<SupportRectEntry> supportRects;
         mutable std::once_flag movingOpticsOnce;
-        mutable std::shared_ptr<const moving_radiator_v2::OpticsCacheV5> movingOpticsV5;
+        mutable std::shared_ptr<const moving_radiator_v2::OpticsCache> movingOpticsV5;
     };
     struct MovingPoolHolder {
-        std::shared_ptr<moving_radiator_v2::WorkerPoolV5> pool;
+        std::shared_ptr<moving_radiator_v2::WorkerPool> pool;
         MovingPoolHolder()=default;
         MovingPoolHolder(const MovingPoolHolder&) noexcept {}
         MovingPoolHolder& operator=(const MovingPoolHolder&) noexcept {pool.reset();return *this;}
@@ -220,7 +220,7 @@ private:
         MovingPoolHolder& operator=(MovingPoolHolder&&) noexcept=default;
     };
     ThermalReticleConfigV1 config_;
-    std::shared_ptr<const PrecomputedV1> precomputed_;
+    std::shared_ptr<const Precomputed> precomputed_;
     mutable MovingPoolHolder movingPoolV5_;
     double startedS_=-1,lastTimeS_=-1,lastDetectorSampleTimeS_=-1,detectorCharge_=0,expectedCharge_=0;
     std::mt19937_64 rng_;
@@ -236,6 +236,6 @@ private:
     void fit(ThermalReticleResultV1&,weapon::V3 pointing,weapon::V3 up) const;
     void fitHorizon(ThermalReticleResultV1&,weapon::V3 pointing,weapon::V3 up,bool* backgroundExplained=nullptr,bool nullOnly=false) const;
     void fitHorizonWithMeasuredPriorV2(ThermalReticleResultV1&,weapon::V3 pointing,weapon::V3 up,
-        bool* backgroundExplained,bool nullOnly,const ThermalReticleMeasuredPriorV2*) const;
+        bool* backgroundExplained,bool nullOnly,const ThermalReticleMeasuredPrior*) const;
 };
 }

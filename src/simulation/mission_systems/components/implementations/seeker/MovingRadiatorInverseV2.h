@@ -4,8 +4,8 @@
 #include <memory>
 
 namespace fsim::ms::components::moving_radiator_v2 {
-struct WorkerPoolV5;
-struct OpticsCacheV5;
+struct WorkerPool;
+struct OpticsCache;
 using V=weapon::V3;
 using Shape=std::array<double,7>; ///< xFirst,yFirst,xLast,yLast,width,height,cutoff.
 struct RayPath {
@@ -30,13 +30,13 @@ struct Optics {
     const std::vector<double>& flat;
     const std::vector<std::vector<double>>& nuisance;
     std::function<std::vector<double>(const std::array<double,4>&)> staticSourceRaw;
-    WorkerPoolV5* workerPool=nullptr;
-    std::shared_ptr<const OpticsCacheV5> opticsCache{};
+    WorkerPool* workerPool=nullptr;
+    std::shared_ptr<const OpticsCache> opticsCache{};
 };
 /// Reusable per-receiver worker pool and immutable per-optics V5 sparse/row cache.
-std::shared_ptr<WorkerPoolV5> makeWorkerPoolV5();
-void runWorkerPoolV5(WorkerPoolV5& pool,unsigned workers,void (*fn)(const void*,unsigned),const void* context);
-std::shared_ptr<const OpticsCacheV5> makeOpticsCacheV5(const Optics&);
+std::shared_ptr<WorkerPool> makeWorkerPoolV5();
+void runWorkerPoolV5(WorkerPool& pool,unsigned workers,void (*fn)(const void*,unsigned),const void* context);
+std::shared_ptr<const OpticsCache> makeOpticsCacheV5(const Optics&);
 /// Pure numeric calibration of the production fixed-mode certificate. All
 /// error radii and the native-score-derived allowed norm are caller bounds.
 /// False means uncertain/not refused and requires the full native likelihood.
@@ -44,9 +44,9 @@ bool subsetCertificateArithmeticV2() noexcept;
 bool certifiedSubsetRefusalV2(const std::vector<double>& target,
     const std::array<std::vector<double>,2>& columns,double targetError,
     const std::array<double,2>& columnErrors,double allowedResidualNorm);
-void infer(const Optics&,ThermalReticleResultV1&,V pointing,V up,ThermalReticleMovingDiagnosticV2*);
-void infer(const Optics&,ThermalReticleResultV1&,V pointing,V up,ThermalReticleMovingDiagnosticV2*,
-    const ThermalReticleMeasuredPriorV2* prior);
+void infer(const Optics&,ThermalReticleResultV1&,V pointing,V up,ThermalReticleMovingDiagnostic*);
+void infer(const Optics&,ThermalReticleResultV1&,V pointing,V up,ThermalReticleMovingDiagnostic*,
+    const ThermalReticleMeasuredPrior* prior);
 std::optional<std::array<std::vector<double>,2>> calibrateBasis(const Optics&,
     const ThermalReticleResultV1&,V pointing,V up,const Shape&,unsigned branch);
 /// Explicit V4 continuous numerical operator; retained calibration stays V2 exact.

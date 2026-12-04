@@ -85,9 +85,9 @@ namespace {
 
 // The additive panel appears when native weapon data exist. Legacy/noncombat
 // worlds without this optional sidecar retain their original presentation.
-class WeaponDiagnosticsLayerV1 : public vsg::Inherit<vsg::Command, WeaponDiagnosticsLayerV1> {
+class WeaponDiagnosticsLayer : public vsg::Inherit<vsg::Command, WeaponDiagnosticsLayer> {
 public:
-    explicit WeaponDiagnosticsLayerV1(vsg::ref_ptr<ui::WeaponDiagnosticsGui> gui) : gui_(std::move(gui)) {}
+    explicit WeaponDiagnosticsLayer(vsg::ref_ptr<ui::WeaponDiagnosticsGui> gui) : gui_(std::move(gui)) {}
     void record(vsg::CommandBuffer& commands) const override {
         const auto snapshot = gui_->snapshot();
         if (snapshot && (snapshot->rosterCount || snapshot->entity)) gui_->record(commands);
@@ -1139,7 +1139,7 @@ int main(int argc, char** argv) {
     auto fogOfWarView = ui::FogOfWarView::create(controls);
     imgui->addChild(fogOfWarView);
     auto weaponDiagnosticsGui = ui::WeaponDiagnosticsGui::create();
-    imgui->addChild(WeaponDiagnosticsLayerV1::create(weaponDiagnosticsGui));
+    imgui->addChild(WeaponDiagnosticsLayer::create(weaponDiagnosticsGui));
     configureImGuiStyleAndFonts(viewer.window()->extent2D().height);
 
     viewer.addEventHandler(vsgImGui::SendEventsToImGui::create());

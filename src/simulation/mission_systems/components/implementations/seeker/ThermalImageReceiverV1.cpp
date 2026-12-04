@@ -40,7 +40,7 @@ Plane planeFor(V direction,V up) {
     if(norm(p.right)<.5)p.right=unit(cross(p.forward,std::abs(p.forward.z)<.9?V{0,0,1}:V{0,1,0}));
     p.up=unit(cross(p.right,p.forward));return p;
 }
-struct BorderAnnulusEntryV1 {
+struct BorderAnnulusEntry {
     std::uint8_t count = 0;
     std::array<std::uint16_t, 32> indices{};
 };
@@ -168,12 +168,12 @@ FSIM_AVX2_TARGET void annulusInteriorRowAvx2(const double* meas,std::size_t rowB
         bitonicSplit16Avx2(a,b,(n&1u)!=0u,outBg+x);
     }
 }
-FSIM_AVX2_TARGET inline __m256d loadBorder4Avx2(const double* meas,const BorderAnnulusEntryV1* b0,
-    const BorderAnnulusEntryV1* b1,const BorderAnnulusEntryV1* b2,const BorderAnnulusEntryV1* b3,std::size_t k) noexcept {
+FSIM_AVX2_TARGET inline __m256d loadBorder4Avx2(const double* meas,const BorderAnnulusEntry* b0,
+    const BorderAnnulusEntry* b1,const BorderAnnulusEntry* b2,const BorderAnnulusEntry* b3,std::size_t k) noexcept {
     return _mm256_set_pd(meas[b3->indices[k]],meas[b2->indices[k]],meas[b1->indices[k]],meas[b0->indices[k]]);
 }
-FSIM_AVX2_TARGET void annulusBorder4Avx2(const double* meas,const BorderAnnulusEntryV1* b0,
-    const BorderAnnulusEntryV1* b1,const BorderAnnulusEntryV1* b2,const BorderAnnulusEntryV1* b3,
+FSIM_AVX2_TARGET void annulusBorder4Avx2(const double* meas,const BorderAnnulusEntry* b0,
+    const BorderAnnulusEntry* b1,const BorderAnnulusEntry* b2,const BorderAnnulusEntry* b3,
     std::size_t n,double out[4]) noexcept {
     const __m256d posInf=_mm256_set1_pd(std::numeric_limits<double>::infinity());
     const std::size_t mid=n/2;
@@ -218,7 +218,7 @@ bool runtimeHasAvx2V1() noexcept {
 struct Rectangle {double left,right,bottom,top;};
 // One visible-region lifetime, never a receiver/global cache. Every stored
 // value is the original native arithmetic at an exact binary64 x key.
-class HorizonQuadratureMemoV2 {
+class HorizonQuadratureMemo {
 public:
     struct Pattern {
         std::array<double,4> edges{};std::array<double,3> lights{};
@@ -229,7 +229,7 @@ public:
         std::bitset<128> yKnown,probabilityKnown;
     };
 private:
-    Rectangle region_;ThermalOpaqueMemoWorkV2* work_;
+    Rectangle region_;ThermalOpaqueMemoWork* work_;
     unsigned width_,height_;std::size_t capacity_;
     bool enabled_=false,initialized_=false;
     std::unordered_map<std::uint64_t,Node> nodes_;
@@ -238,14 +238,14 @@ private:
         std::uint64_t value;std::memcpy(&value,&x,sizeof(value));return value;
     }
 public:
-    HorizonQuadratureMemoV2(unsigned width,unsigned height,Rectangle region,ThermalOpaqueMemoWorkV2* work):
+    HorizonQuadratureMemo(unsigned width,unsigned height,Rectangle region,ThermalOpaqueMemoWork* work):
         region_(region),work_(work),width_(width),height_(height),capacity_(std::max(24u,width+height)) {
         enabled_=std::numeric_limits<double>::is_iec559&&FLT_EVAL_METHOD==0&&std::fegetround()==FE_TONEAREST;
 #if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
         enabled_=enabled_&&(_mm_getcsr()&0x6000u)==0;
 #endif
     }
-    ThermalOpaqueMemoWorkV2* diagnostic() const noexcept {return work_;}
+    ThermalOpaqueMemoWork* diagnostic() const noexcept {return work_;}
     Node* find(double x,unsigned column,unsigned row) {
         if(work_)++work_->queries;
         if(!enabled_||column>=width_||row>=height_)return nullptr;
@@ -292,7 +292,7 @@ double gaussianRectangle(double low,double high,double pixelLow,double pixelHigh
 // exact same horizontal support [left, right] and pixel x-interval [px0, px1],
 // so x-probability, tan(x), quadratic horizon roots, open-interval sky/ground
 // classifications, and shared row-edge Gaussian primitives are bit-identical.
-struct BackgroundColumnMemoV2 {
+struct BackgroundColumnMemo {
     struct Entry {
         std::uint64_t keyBits=0;
         double probability=0,tx=0;
@@ -311,7 +311,7 @@ struct BackgroundColumnMemoV2 {
     std::vector<double> primPool;
     std::vector<std::uint8_t> primReady;
     std::size_t count=0;
-    BackgroundColumnMemoV2(unsigned yLo=0,unsigned yHi=0,const std::array<std::uint8_t,129>* shared=nullptr) {
+    BackgroundColumnMemo(unsigned yLo=0,unsigned yHi=0,const std::array<std::uint8_t,129>* shared=nullptr) {
         enabled=std::numeric_limits<double>::is_iec559&&FLT_EVAL_METHOD==0&&std::fegetround()==FE_TONEAREST;
 #if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
         enabled=enabled&&(_mm_getcsr()&0x6000u)==0;
@@ -383,8 +383,8 @@ struct BackgroundColumnMemoV2 {
 // Uniform-sky/ground rectangles use an exact interval bound and no quadrature.
 double backgroundIntegral(const ThermalSceneFrameV1& scene,const Plane& plane,Rectangle r,
     double px0,double px1,double py0,double py1,double sigma,
-    HorizonQuadratureMemoV2* memo=nullptr,unsigned memoColumn=0,unsigned memoRow=0,
-    BackgroundColumnMemoV2* colMemo=nullptr) {
+    HorizonQuadratureMemo* memo=nullptr,unsigned memoColumn=0,unsigned memoRow=0,
+    BackgroundColumnMemo* colMemo=nullptr) {
     const double ix=gaussianRectangle(r.left,r.right,px0,px1,sigma);
     const double iy=gaussianRectangle(r.bottom,r.top,py0,py1,sigma);
     if(ix==0||iy==0)return 0;
@@ -433,7 +433,7 @@ double backgroundIntegral(const ThermalSceneFrameV1& scene,const Plane& plane,Re
     double lastYIntegral=0.;
     const auto function=[&](double x) {
         if(colMemo&&colMemo->enabled&&!memo) {
-            auto [entryPtr,inserted]=colMemo->findOrInsert(BackgroundColumnMemoV2::key(x));
+            auto [entryPtr,inserted]=colMemo->findOrInsert(BackgroundColumnMemo::key(x));
             auto& entry=*entryPtr;
             if(inserted) {
                 const double denom=std::sqrt(2.)*sigma;
@@ -590,8 +590,8 @@ double backgroundIntegral(const ThermalSceneFrameV1& scene,const Plane& plane,Re
             // The root/sort and midpoint classifications are retained
             // exactly, including duplicate roots and zero-length intervals.
             // They depend on this x/scene/region, never the detector pixel.
-            HorizonQuadratureMemoV2::Pattern local;
-            auto* pattern=cached?static_cast<HorizonQuadratureMemoV2::Pattern*>(cached):&local;
+            HorizonQuadratureMemo::Pattern local;
+            auto* pattern=cached?static_cast<HorizonQuadratureMemo::Pattern*>(cached):&local;
             if(!pattern->rootsReady) {
                 if(counted)++counted->rootsBuilt;
                 const double tx=std::tan(x),n=a+b*tx,h=scene.groundHorizonCosine;
@@ -777,7 +777,7 @@ std::optional<ThermalIncidentFieldV1> ThermalImageReceiverV1::incidentFieldImplV
     return incidentFieldProfileV2(scene,pointing,c,background,nullptr,fastPatchBackground);
 }
 std::optional<ThermalIncidentFieldV1> ThermalImageReceiverV1::incidentFieldProfileV2(
-    const ThermalSceneFrameV1& scene,V pointing,const ThermalImageConfigV1& c,const std::vector<double>* background,ThermalOpaqueMemoWorkV2* work,bool fastPatchBackground) {
+    const ThermalSceneFrameV1& scene,V pointing,const ThermalImageConfigV1& c,const std::vector<double>* background,ThermalOpaqueMemoWork* work,bool fastPatchBackground) {
     if(!validConfig(c)||!validScene(scene,c)||!finite(pointing)||!positive(norm(pointing)))return std::nullopt;
     const auto plane=planeFor(pointing,unit(scene.up));
     const double halfWidth=.5*c.width,halfHeight=.5*c.height;
@@ -845,7 +845,7 @@ std::optional<ThermalIncidentFieldV1> ThermalImageReceiverV1::incidentFieldProfi
                 activeHi=y;
             }
             (void)invPitch2;
-            BackgroundColumnMemoV2 colMemo(activeLo<=activeHi?activeLo:0u,activeLo<=activeHi?activeHi:0u,&edgeShared);
+            BackgroundColumnMemo colMemo(activeLo<=activeHi?activeLo:0u,activeLo<=activeHi?activeHi:0u,&edgeShared);
             for(unsigned y=0;y<c.height;++y) {
                 if(rowState[y]==3){radiance[static_cast<std::size_t>(y)*c.width+x]=0.;continue;}
                 if(rowState[y]==1){radiance[static_cast<std::size_t>(y)*c.width+x]=(scene.skyRadianceWm2Sr*ix*rowIy[y])/(pitch*pitch);continue;}
@@ -1200,7 +1200,7 @@ std::optional<ThermalIncidentFieldV1> ThermalImageReceiverV1::incidentFieldProfi
                     }
                 }
             } else {
-                HorizonQuadratureMemoV2 integralMemo(c.width,c.height,part,work);
+                HorizonQuadratureMemo integralMemo(c.width,c.height,part,work);
                 for(int y=firstY;y<=lastY;++y)for(int x=firstX;x<=lastX;++x) {
                     const double x0=(x-halfWidth)*pitch,y0=(y-halfHeight)*pitch;
                     const double contrast=(lightAtSensor*wx[static_cast<unsigned>(x)]*wy[static_cast<unsigned>(y)]-
@@ -1278,7 +1278,7 @@ ThermalImageResultV1 ThermalImageReceiverV1::exposeImplV1(const ThermalSceneFram
     // Precompute exact pixel solid angles and clamped/deduped border annulus
     // neighbor lists once per (width, height, pixelPitchRad, backgroundRadiusPixels)
     // (100% bit-for-bit identical to the original formulas).
-    struct SolidAngleCacheEntryV1 {
+    struct SolidAngleCacheEntry {
         unsigned width = 0, height = 0;
         std::uint64_t pitchBits = 0;
         int distance = 0;
@@ -1286,15 +1286,15 @@ ThermalImageResultV1 ThermalImageReceiverV1::exposeImplV1(const ThermalSceneFram
         std::size_t annulusCount = 0;
         std::array<std::pair<int, int>, 32> annulus{};
         std::array<std::ptrdiff_t, 32> annulusFlatDelta{};
-        std::shared_ptr<const std::vector<BorderAnnulusEntryV1>> borderNeighbors;
+        std::shared_ptr<const std::vector<BorderAnnulusEntry>> borderNeighbors;
     };
     const auto distance=static_cast<int>(c.backgroundRadiusPixels);
     std::uint64_t pitchBits = 0;
     std::memcpy(&pitchBits, &c.pixelPitchRad, sizeof(pitchBits));
-    SolidAngleCacheEntryV1 cachedGeom;
+    SolidAngleCacheEntry cachedGeom;
     {
         static std::mutex omegaMutex;
-        static std::vector<SolidAngleCacheEntryV1> omegaCache;
+        static std::vector<SolidAngleCacheEntry> omegaCache;
         std::lock_guard<std::mutex> lock(omegaMutex);
         for (const auto& entry : omegaCache) {
             if (entry.width == c.width && entry.height == c.height &&
@@ -1347,7 +1347,7 @@ ThermalImageResultV1 ThermalImageReceiverV1::exposeImplV1(const ThermalSceneFram
                 cachedGeom.annulusFlatDelta[i] = static_cast<std::ptrdiff_t>(cachedGeom.annulus[i].second) * wI + cachedGeom.annulus[i].first;
             }
             if (pixels <= 65535u) {
-                auto bTbl = std::make_shared<std::vector<BorderAnnulusEntryV1>>(pixels);
+                auto bTbl = std::make_shared<std::vector<BorderAnnulusEntry>>(pixels);
                 for (unsigned y = 0; y < c.height; ++y) {
                     const int yI = static_cast<int>(y);
                     const bool yIn = yI >= distance && yI + distance < hI;

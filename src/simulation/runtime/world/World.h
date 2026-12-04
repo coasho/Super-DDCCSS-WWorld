@@ -82,18 +82,18 @@
 namespace fsim::control {
 struct PerformanceProfile; // fsim/PerformanceProfile.h
 }
-namespace fsim::ms::damage { struct SceneLiquidInputsV1; struct SceneLiquidOnlyWorkV2; }
+namespace fsim::ms::damage { struct SceneLiquidInputs; struct SceneLiquidOnlyWork; }
 namespace fsim::ms::components { struct ThermalReticleResultV1; }
 
 namespace fsim::session {
 
 class World;
-struct LiquidMaterialDiagnosticV1;
-struct LiquidMaterialDiagnosticStateV1;
-struct WorldDamageContinuationV1;
-struct WorldDamageApplicationV1;
-struct LiquidMaterialDatasetV1;
-struct WeaponLinkAccessV1 { std::mutex mutex;World* world=nullptr; };
+struct LiquidMaterialDiagnostic;
+struct LiquidMaterialDiagnosticState;
+struct WorldDamageContinuation;
+struct WorldDamageApplication;
+struct LiquidMaterialDataset;
+struct WeaponLinkAccess { std::mutex mutex;World* world=nullptr; };
 
 struct VehicleSpec {
     std::string name;                   ///< unique in the world; empty = "<type>-<id>"
@@ -141,7 +141,7 @@ public:
     bool setPayloadProvidersV1(const ms::components::ProviderRegistryV1&,std::string& error);
     // Internal referee fixture only; not exposed by any SDK/Agent facade.
     void enableLiquidMaterialDiagnosticV1(bool);
-    std::shared_ptr<const LiquidMaterialDiagnosticV1> liquidMaterialDiagnosticV1() const;
+    std::shared_ptr<const LiquidMaterialDiagnostic> liquidMaterialDiagnosticV1() const;
 
     // --- Vehicles ------------------------------------------------------------
     /// Create (load) a vehicle. Returns its id, or 0 on failure (logged).
@@ -527,7 +527,7 @@ public:
     std::vector<ms::AmtiTrack> amtiTracks(std::uint32_t id, std::uint16_t payload) const;
     std::vector<ms::FusedEntityV1> fusedTracksV1(std::uint32_t id) const;
     ms::FusionStatusV1 fusionStatusV1(std::uint32_t id) const;
-    std::shared_ptr<WeaponLinkAccessV1> weaponLinkAccessV1();
+    std::shared_ptr<WeaponLinkAccess> weaponLinkAccessV1();
     std::uint64_t weaponLinkInstanceV1() const noexcept {return weaponLinkInstance_;}
     ms::WeaponLinkCapabilityV1 weaponLinkCapabilityV1(std::uint32_t owner,std::uint32_t controller,std::uint32_t weapon) const;
     std::uint32_t designateFusedV1(std::uint32_t owner,std::uint64_t instance,std::uint64_t entity);
@@ -836,7 +836,7 @@ private:
         mutable std::array<sim::PropertyHandle, 3> matterAtmosphere;
         mutable bool matterFuelBound=false;
         mutable std::vector<std::pair<std::size_t,sim::PropertyHandle>> matterFuelReads;
-        std::shared_ptr<const LiquidMaterialDatasetV1> liquidMaterials;
+        std::shared_ptr<const LiquidMaterialDataset> liquidMaterials;
         ms::damage::V3 liquidOriginShiftBodyM;
         double engagementModelTimeS = 0; ///< model clock at the beginning of this World step
         unsigned controlDivider = 1;
@@ -886,7 +886,7 @@ private:
         std::unique_ptr<ms::components::SeekerProviderV1> seekerProvider;
         ms::components::SeekerResultV2 seekerResultV2;
         double guidanceDecisionTimeS=std::numeric_limits<double>::quiet_NaN();
-        struct OnRailSeekerV2 {
+        struct OnRailSeeker {
             const ms::StoreCard* card=nullptr;
             std::optional<ms::weapon::Spec> configuredSpec;
             std::shared_ptr<const ms::components::ProfileV1> profile;
@@ -898,7 +898,7 @@ private:
             double timeS=std::numeric_limits<double>::quiet_NaN();
             double startedTimeS=0;
         };
-        mutable std::map<std::uint16_t,OnRailSeekerV2> onRailSeekers;
+        mutable std::map<std::uint16_t,OnRailSeeker> onRailSeekers;
         std::map<double,std::vector<std::uint32_t>> seekerAttributionsV3;
         std::shared_ptr<const ms::components::ProfileV1> payloadProfile;
         std::unique_ptr<ms::weapon::FuzeAdapter> fuzeAdapter;
@@ -969,7 +969,7 @@ private:
     /// What the control cascades see of other vehicles during a step: each
     /// one's state as the step began (Control.h, WorldView), whichever worker
     /// steps which vehicle and however far it has got.
-    class StepView final : public control::WorldView, public control::OwnRotorPlantViewV1 {
+    class StepView final : public control::WorldView, public control::OwnRotorPlantView {
     public:
         explicit StepView(const World& world) noexcept : world_(world) {}
         const sim::VehicleState* vehicleState(std::uint32_t id) const noexcept override;
@@ -978,7 +978,7 @@ private:
         std::uint32_t vehicles(std::uint32_t* ids, std::uint32_t max) const noexcept override { return world_.vehicles(ids, max); }
         /// Its own report, for the vehicle whose control update asks (4.37: a route's branch).
         bool navigation(std::uint32_t id, control::NavigationReport& out) const noexcept override { return world_.navigation(id, out); }
-        bool ownRotorPlantV1(std::uint32_t id,control::OwnRotorPlantV1& out) const noexcept override {
+        bool ownRotorPlantV1(std::uint32_t id,control::OwnRotorPlant& out) const noexcept override {
             const auto& context=control::ownRotorPlantContextV1;
             if(context.owner!=this || context.vehicle!=id || !context.snapshot.available)return false;
             out=context.snapshot;return true;
@@ -1050,7 +1050,7 @@ private:
     std::unordered_map<std::string, std::shared_ptr<const ms::Fit>> fits_;
     /// Each aircraft type's damage data (MS-7g: hangar's <type>.damage.json beside its definition; none: it takes none)
     std::unordered_map<std::string, std::shared_ptr<const ms::damage::Airframe>> airframes_;
-    std::unordered_map<std::string,std::shared_ptr<const LiquidMaterialDatasetV1>> liquidMaterials_;
+    std::unordered_map<std::string,std::shared_ptr<const LiquidMaterialDataset>> liquidMaterials_;
     std::unordered_map<std::string,std::string> liquidMaterialErrors_;
     std::map<std::string, std::shared_ptr<const ms::StoreCard>> storeCards_; ///< the store library, read when first needed
     mutable std::unordered_map<std::string, std::shared_ptr<const ms::weapon::LaunchZoneTableV1>> launchZoneTables_;
@@ -1090,7 +1090,7 @@ private:
     void stepDamage();
     bool pendingDetonationEffects() const noexcept;
     void advanceDetonationEffects();
-    std::shared_ptr<WorldDamageContinuationV1> damageContinuation_;
+    std::shared_ptr<WorldDamageContinuation> damageContinuation_;
     void prepareEngagements();
     void applyWeaponPulseV1(Entry&,sim::FlightModel&,double nativeNowS);
     void bindWeaponLinkV1(Entry&,const Entry&,const ms::StoreCard&,const ms::weapon::Spec&);
@@ -1108,8 +1108,8 @@ private:
     ms::Reason weaponLaunchEligibility(const Entry& launcher, std::uint16_t store, std::uint32_t target) const;
     struct ThermalSnapshotV1;
     std::uint32_t onRailSeekerObservation(const Entry& launcher, const ms::StoreCard& card, std::uint16_t store) const;
-    const Entry::OnRailSeekerV2* sampleOnRailSeeker(const Entry&,const ms::StoreCard&,std::uint16_t) const;
-    void evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Entry::OnRailSeekerV2& cached,
+    const Entry::OnRailSeeker* sampleOnRailSeeker(const Entry&,const ms::StoreCard&,std::uint16_t) const;
+    void evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Entry::OnRailSeeker& cached,
         const std::vector<ms::countermeasure::Dispenser*>& activeDispensers,
         const std::vector<ThermalSnapshotV1>& thermalSnapshots) const;
     void sampleOnRailSeekers();
@@ -1133,12 +1133,12 @@ private:
     static std::optional<Entry::Matter> captureMatter(const Entry& e, sim::FlightModel& model);
     std::optional<Entry::Matter> engagementMatterAt(const Entry& e, double offsetS) const;
     bool appendLiquidMaterialV1(const Entry&,const sim::VehicleState&,const Entry::Matter&,
-        const ms::damage::AttachedGeometryView&,ms::damage::SceneLiquidInputsV1&,std::string&) const;
+        const ms::damage::AttachedGeometryView&,ms::damage::SceneLiquidInputs&,std::string&) const;
     bool appendUnsectionedLiquidMaterialV2(const Entry&,const sim::VehicleState&,const Entry::Matter&,
-        ms::damage::SceneLiquidInputsV1&,std::string&) const;
+        ms::damage::SceneLiquidInputs&,std::string&) const;
     void captureLiquidAssessmentV1(const Entry&,const ms::damage::Impact&,std::uint64_t source,
-        std::uint64_t sourceGeneration,const std::vector<ms::damage::SceneLiquidOnlyWorkV2>&,const ms::damage::FragmentFieldV1&);
-    std::shared_ptr<LiquidMaterialDiagnosticStateV1> liquidMaterialDiagnosticStateV1_;
+        std::uint64_t sourceGeneration,const std::vector<ms::damage::SceneLiquidOnlyWork>&,const ms::damage::FragmentFieldV1&);
+    std::shared_ptr<LiquidMaterialDiagnosticState> liquidMaterialDiagnosticStateV1_;
     struct ContactTransfer {
         std::uint32_t victim=0;
         int section=-1;
@@ -1164,7 +1164,7 @@ private:
         const ms::damage::Impact& impact, const sim::VehicleState& encounter, const double* cg,
         double pressurePa, const std::vector<ms::damage::VehicleDamage::PointImpulse>& contact,
         std::optional<std::uint32_t> sourceStreamSlot,std::uint64_t sourceGeneration,
-        bool materialOriginMoment,bool liquidAware,const WorldDamageApplicationV1* prepared);
+        bool materialOriginMoment,bool liquidAware,const WorldDamageApplication* prepared);
     void recordEngagement(const std::string& kind, const Entry& entity, std::uint32_t target = 0,
                           const std::string& reason = "", bool destroyed = false);
     std::vector<ms::EngagementEvent> combatEvents_;
@@ -1273,7 +1273,7 @@ private:
     Dms dms_;      ///< (ADR-31, AB-4) systems, nets, each system's DMS
     MaCore maCore_; ///< (AB-5) each platform's MA core
     MaServiceBindings maServices_; ///< explicit MA-service ownership, where the range configured it
-    struct WeaponBindingV1 {
+    struct WeaponBinding {
         std::uint32_t owner=0,controller=0,target=0;
         std::uint64_t activity=0,generation=0;
         double nextInputS=0,endedS=-1;
@@ -1292,9 +1292,9 @@ private:
     };
     ms::components::SeekerNavigationPoseV1 weaponNavigationPoseV1(const Entry&) const;
     void resetWeaponNavigationV1(Entry&);
-    std::map<std::uint32_t,WeaponBindingV1> weaponLinksV1_;
+    std::map<std::uint32_t,WeaponBinding> weaponLinksV1_;
     std::map<std::uint32_t,ms::weapon::WeaponLinkResourceV1> weaponLinkResourcesV1_;
-    std::shared_ptr<WeaponLinkAccessV1> weaponLinkAccess_;
+    std::shared_ptr<WeaponLinkAccess> weaponLinkAccess_;
     std::uint64_t weaponLinkInstance_=0;
     std::uint64_t scriptedDetonationSequence_=0;
     Rng dmsRng_;   ///< its draws (loss, jitter): a stream of its own, so a world without nets flies as before
@@ -1317,17 +1317,17 @@ private:
     std::unique_ptr<ipc::WeaponDiagnosticsRecorderV1> weaponDiagnosticsRecorderV1_;
     std::map<std::uint32_t,std::unique_ptr<ipc::WeaponDiagnosticFrameV1>> weaponDiagnosticHistoryV1_;
     std::string weaponDiagnosticFailureV1_;
-    struct WeaponEventGenerationV1 {std::uint64_t source=0,target=0;};
-    std::map<std::uint64_t,WeaponEventGenerationV1> weaponEventGenerationsV1_;
+    struct WeaponEventGeneration {std::uint64_t source=0,target=0;};
+    std::map<std::uint64_t,WeaponEventGeneration> weaponEventGenerationsV1_;
     void recordWeaponEventGenerationV1(const ms::EngagementEvent&,std::uint64_t,std::uint64_t);
 
-    struct WeaponEffectsDiagnosticCacheV1 {
+    struct WeaponEffectsDiagnosticCache {
         std::uint64_t generation=0,revision=0,publishedRevision=0;
         double retainedUntilS=0;
         std::string name,store;
         std::unique_ptr<ipc::WeaponDiagnosticEffectsV1> value;
     };
-    std::map<std::pair<std::uint32_t,std::uint64_t>,WeaponEffectsDiagnosticCacheV1> weaponEffectsDiagnosticsV1_;
+    std::map<std::pair<std::uint32_t,std::uint64_t>,WeaponEffectsDiagnosticCache> weaponEffectsDiagnosticsV1_;
     void pruneWeaponEffectsDiagnosticsV1();
     void captureWeaponFragmentDiagnosticsV1(std::uint32_t,std::uint64_t,const ms::damage::FragmentFieldV1&,
         double sampleTimeS,double burstTimeS,std::string_view name,std::string_view store,

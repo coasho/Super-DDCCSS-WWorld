@@ -176,7 +176,7 @@ inline void waveScaledAddExactV5(double* dst,const double* src,double scale,unsi
 // with h = 1/64 (1217 nodes = 29 KB). Using P, P' = Phi, P'' = phi gives
 // max error <= h^6 / 46080 * max|H4*phi| < 5e-16 (~2 ULP in binary64),
 // with exact libm fallback for z in (-38.5, -9.5).
-struct GaussianPrimQuinticTableV5 {
+struct GaussianPrimQuinticTable {
     static constexpr double kLo=-9.5;
     static constexpr double kHi=9.5;
     static constexpr double kInvH=64.0;
@@ -184,7 +184,7 @@ struct GaussianPrimQuinticTableV5 {
     static constexpr unsigned kNodes=static_cast<unsigned>((kHi-kLo)*kInvH)+1u;
     struct Poly {double c0=0.,c1=0.,c2=0.,c3=0.,c4=0.,c5=0.;};
     std::array<Poly,kNodes> polys{};
-    GaussianPrimQuinticTableV5() {
+    GaussianPrimQuinticTable() {
         const double invSqrt2=1.0/std::sqrt(2.0);
         const double invSqrt2Pi=1.0/std::sqrt(2.0*3.14159265358979323846);
         struct Node {double p=0.,d=0.,s=0.;};
@@ -236,12 +236,12 @@ struct GaussianPrimQuinticTableV5 {
         return eval(za)-eval(zb);
     }
 };
-inline const GaussianPrimQuinticTableV5& gaussianPrimQuinticV5() noexcept {
-    static const GaussianPrimQuinticTableV5 table;
+inline const GaussianPrimQuinticTable& gaussianPrimQuinticV5() noexcept {
+    static const GaussianPrimQuinticTable table;
     return table;
 }
 
-struct LocalProfileV2 {
+struct LocalProfile {
     using Clock=std::chrono::steady_clock;
     enum Part {FullGround,GroundWave,Lookup,Prepare,BasisWork,Regional,Qp,Trust,Information,ModeWork,SubsetWork,PartCount};
     bool enabled=false;Clock::time_point began{};
@@ -254,10 +254,10 @@ struct LocalProfileV2 {
     double conicSetupUs=0,conicRenderUs=0,conicMaximumError=0;
     unsigned conicVersion=4;
     std::array<std::size_t,8> fallbackReasons{};
-    ThermalGroundWorkV2 groundWork;
+    ThermalGroundWork groundWork;
     unsigned hotFields=0;std::array<unsigned,3> hotBucketCounts{};
     double readTime=0,captureTime=0;
-    LocalProfileV2(){const auto* value=std::getenv("FSIM_MOVING_RETICLE_PROFILE");enabled=value&&value[0]=='1';if(enabled)began=Clock::now();}
+    LocalProfile(){const auto* value=std::getenv("FSIM_MOVING_RETICLE_PROFILE");enabled=value&&value[0]=='1';if(enabled)began=Clock::now();}
     void checkpoint(const char* stage,double cost=std::numeric_limits<double>::quiet_NaN(),bool coarse=false) const {
         if(!enabled)return;
         const double us=std::chrono::duration<double,std::micro>(Clock::now()-began).count();
@@ -278,7 +278,7 @@ struct LocalProfileV2 {
             stage,readTime,parallelBatches,parallelFields,parallelWorkersPeak);
         std::fflush(stderr);
     }
-    void captureGround(const ThermalGroundWorkV2& work,bool accelerated,const ThermalImageConfigV1& policy,
+    void captureGround(const ThermalGroundWork& work,bool accelerated,const ThermalImageConfigV1& policy,
         V pointing,V up,double cutoff,const std::array<double,4>& region,const std::vector<double>& field,
         const std::array<double,7>& q,unsigned branch,unsigned phase,unsigned innerSample) {
         // Observe at most three fields in each independent bucket: costly
@@ -335,7 +335,7 @@ struct LocalProfileV2 {
            <<",\"associationGateRad\":"<<policy.associationGateRad<<"},\"field_bits\":";
         bitsArray(field);out<<"}\n";const auto text=out.str();std::fwrite(text.data(),1,text.size(),stderr);std::fflush(stderr);
     }
-    void addGround(const ThermalGroundWorkV2& work,bool accelerated) {
+    void addGround(const ThermalGroundWork& work,bool accelerated) {
         if(!enabled)return;
         if(accelerated)++regionalAccelerated;else ++regionalNative;
         groundAttemptUs+=std::max(0.,work.totalMicros-work.originalMicros);groundOriginalUs+=work.originalMicros;
@@ -349,12 +349,12 @@ struct LocalProfileV2 {
         a.rootsBuilt+=b.rootsBuilt;a.yHits+=b.yHits;a.yEvaluations+=b.yEvaluations;
         a.probabilityHits+=b.probabilityHits;a.probabilityEvaluations+=b.probabilityEvaluations;
     }
-    ~LocalProfileV2(){if(!enabled)return;checkpoint("exit");for(unsigned i=0;i<PartCount;++i)std::fprintf(stderr,"MOVING_RETICLE_PART {\"part\":%u,\"read\":%.17g,\"calls\":%zu,\"us\":%.3f}\n",i,readTime,calls[i],micros[i]);std::fflush(stderr);}
+    ~LocalProfile(){if(!enabled)return;checkpoint("exit");for(unsigned i=0;i<PartCount;++i)std::fprintf(stderr,"MOVING_RETICLE_PART {\"part\":%u,\"read\":%.17g,\"calls\":%zu,\"us\":%.3f}\n",i,readTime,calls[i],micros[i]);std::fflush(stderr);}
 };
-struct LocalTimerV2 {
-    LocalProfileV2* profile;LocalProfileV2::Part part;LocalProfileV2::Clock::time_point began{};
-    LocalTimerV2(LocalProfileV2* target,LocalProfileV2::Part category):profile(target),part(category){if(profile&&profile->enabled){++profile->calls[part];began=LocalProfileV2::Clock::now();}}
-    ~LocalTimerV2(){if(profile&&profile->enabled)profile->micros[part]+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-began).count();}
+struct LocalTimer {
+    LocalProfile* profile;LocalProfile::Part part;LocalProfile::Clock::time_point began{};
+    LocalTimer(LocalProfile* target,LocalProfile::Part category):profile(target),part(category){if(profile&&profile->enabled){++profile->calls[part];began=LocalProfile::Clock::now();}}
+    ~LocalTimer(){if(profile&&profile->enabled)profile->micros[part]+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();}
 };
 
 constexpr double infinity=std::numeric_limits<double>::infinity();
@@ -460,8 +460,8 @@ V derivativeAt(const RayPath& path,double relativeReadS) noexcept {
 
 namespace {
 bool boxStep(const std::array<std::vector<double>,7>& jacobian,const std::vector<double>& residual,
-    const Shape& low,const Shape& high,double damping,Shape& result,LocalProfileV2* profile=nullptr) {
-    LocalTimerV2 timer(profile,LocalProfileV2::Qp);
+    const Shape& low,const Shape& high,double damping,Shape& result,LocalProfile* profile=nullptr) {
+    LocalTimer timer(profile,LocalProfile::Qp);
     constexpr unsigned faceCount=2187;
     const auto count=residual.size(),rows=count+7;
     if(!(damping>0)||!std::isfinite(damping))return false;
@@ -731,7 +731,7 @@ double absoluteDotLower(const std::vector<double>& a,const std::vector<double>& 
     const auto lower=std::abs(sum)-roundGamma(2*a.size()+4)*absolute;
     return lower>0?std::max(0.,std::nextafter(static_cast<double>(lower),-infinity)):0;
 }
-struct SubsetMapV2 {
+struct SubsetMap {
     std::vector<unsigned> phases;
     std::vector<std::vector<double>> matrix;
     std::vector<double> target;
@@ -741,9 +741,9 @@ struct SubsetMapV2 {
 };
 // All nuisance columns remain in this bound, including columns with zero or
 // nearly dependent transformed residual. No numerical-rank truncation occurs.
-SubsetMapV2 makeSubsetMap(unsigned stride,double beta,const std::vector<double>& data,
+SubsetMap makeSubsetMap(unsigned stride,double beta,const std::vector<double>& data,
     const std::vector<std::vector<double>>& nuisance,double rawBackgroundNormBound) {
-    SubsetMapV2 answer;
+    SubsetMap answer;
     const auto count=data.size();
     if(!certifiedArithmeticV2()||!(beta>=0&&beta<=1)||stride<2)return answer;
     for(unsigned phase=stride-1;phase<count;phase+=stride)answer.phases.push_back(phase);
@@ -891,10 +891,10 @@ enum class RegionalOperator {LegacyV2,ConicV4,ConicFastV5};
 // OS condition-variable wakeups across thousands of tight sub-millisecond
 // prepare()/regional() calls, never wake idle helpers, and strictly join all
 // worker threads before infer() returns.
-class PhasePoolV5 {
+class PhasePool {
 public:
     static constexpr unsigned maximumHelpers=15u;
-    ~PhasePoolV5() {
+    ~PhasePool() {
         for(std::size_t i=0;i<threads_.size();++i) {
             slots_[i].stop.store(true,std::memory_order_seq_cst);
             {
@@ -929,7 +929,7 @@ public:
         const unsigned helpers=std::min<unsigned>(workers-1u,maximumHelpers);
         while(threads_.size()<helpers) {
             const unsigned idx=static_cast<unsigned>(threads_.size());
-            try {threads_.emplace_back(&PhasePoolV5::loop,this,idx);}
+            try {threads_.emplace_back(&PhasePool::loop,this,idx);}
             catch(const std::system_error&){break;}
         }
         if(threads_.empty()){fn(0);return;}
@@ -1031,7 +1031,7 @@ private:
     std::uint64_t envEpoch_=0u;
 };
 
-struct ColMajorReticleV5 {
+struct ColMajorReticle {
     bool ready=false;
     unsigned width=0,height=0;
     std::size_t samples=0;
@@ -1040,13 +1040,13 @@ struct ColMajorReticleV5 {
     std::vector<std::uint32_t> colOffsets; // size = samples * width
     std::vector<std::uint16_t> rowBegin;   // size = samples * width
     std::vector<std::uint16_t> rowEnd;     // size = samples * width
-    conic_moments_v4::ColumnWeightsViewV5 view(std::size_t ti) const noexcept {
+    conic_moments_v4::ColumnWeightsView view(std::size_t ti) const noexcept {
         const std::size_t base=ti*width;
         return {weights.data(),colOffsets.data()+base,rowBegin.data()+base,rowEnd.data()+base,width,height};
     }
 };
 
-struct CachedOpticsDataV5 {
+struct CachedOpticsData {
     const std::vector<double>* solidAnglesPtr=nullptr;
     const std::vector<double>* timeWeightsPtr=nullptr;
     bool sparseMaskReadyV5=false,powerOfTwoExposureV5=false;
@@ -1056,10 +1056,10 @@ struct CachedOpticsDataV5 {
     std::vector<double> sparseSolidV5,sparseWeightV5;
     std::vector<double> rowFullWaveV5;
     std::optional<source_wave_sum_v5::OpticsV5> sourceWaveOpticsV5;
-    ColMajorReticleV5 colReticleV5;
+    ColMajorReticle colReticleV5;
 };
 
-void populateCachedOpticsDataV5(const Optics& optics,CachedOpticsDataV5& out) {
+void populateCachedOpticsDataV5(const Optics& optics,CachedOpticsData& out) {
     out.solidAnglesPtr=&optics.solidAngles;
     out.timeWeightsPtr=&optics.timeWeights;
     const auto& c=optics.policy;
@@ -1156,12 +1156,12 @@ void populateCachedOpticsDataV5(const Optics& optics,CachedOpticsDataV5& out) {
 }
 } // anonymous namespace
 
-struct WorkerPoolV5 {
-    PhasePoolV5 pool;
+struct WorkerPool {
+    PhasePool pool;
 };
 
-struct OpticsCacheV5 {
-    CachedOpticsDataV5 data;
+struct OpticsCache {
+    CachedOpticsData data;
 };
 
 namespace {
@@ -1169,10 +1169,10 @@ namespace {
 class Inverse {
 public:
     const Optics& optics;const ThermalReticleConfigV1& c;const ThermalImageConfigV1& p;
-    const ThermalReticleResultV1& measured;ThermalReticleMovingDiagnosticV2 diagnostic;
+    const ThermalReticleResultV1& measured;ThermalReticleMovingDiagnostic diagnostic;
     const RegionalOperator regionalOperator;
     const bool exactCalibration=false;
-    mutable LocalProfileV2 profile;
+    mutable LocalProfile profile;
     V forward,right,vertical,up;
     unsigned count;std::size_t pixels;
     double alpha,pixelArea,variance,halfX,halfY,low,high,cutStep,angularLattice,cutLattice,first,last;
@@ -1195,7 +1195,7 @@ public:
     static constexpr std::size_t maximumPhaseBanksV5=512;
     static constexpr std::size_t maximumModePhaseBanksV5=512;
     std::size_t activeMaxPhaseBanksV5() const noexcept {return modeCache?maximumModePhaseBanksV5:maximumPhaseBanksV5;}
-    struct CachedPhaseBankV5 {
+    struct CachedPhaseBank {
         double cutoff=0;
         std::shared_ptr<conic_moments_v4::Bank> bank;
         std::uint64_t warmedLo=0,warmedHi=0;
@@ -1211,13 +1211,13 @@ public:
             }
         }
     };
-    std::vector<CachedPhaseBankV5> phaseBankCacheV5;
-    std::optional<PhasePoolV5> ownedPhasePoolV5;
-    PhasePoolV5& phasePoolV5;
-    CachedOpticsDataV5 ownedOpticsDataV5;
-    const CachedOpticsDataV5* cachedOpticsV5=nullptr;
-    std::array<conic_moments_v4::FieldWorkspaceV5,maximumPhaseWorkersV5> phaseWorkspacesV5;
-    conic_moments_v4::FieldWorkspaceV5 serialWorkspaceV5;
+    std::vector<CachedPhaseBank> phaseBankCacheV5;
+    std::optional<PhasePool> ownedPhasePoolV5;
+    PhasePool& phasePoolV5;
+    CachedOpticsData ownedOpticsDataV5;
+    const CachedOpticsData* cachedOpticsV5=nullptr;
+    std::array<conic_moments_v4::FieldWorkspace,maximumPhaseWorkersV5> phaseWorkspacesV5;
+    conic_moments_v4::FieldWorkspace serialWorkspaceV5;
     bool sparseMaskReadyV5=false,powerOfTwoExposureV5=false;
     double invExposureV5=0;
     const std::vector<std::size_t>* sparseOffsetV5Ptr=nullptr;
@@ -1226,9 +1226,9 @@ public:
     const std::vector<double>* sparseWeightV5Ptr=nullptr;
     const std::vector<double>* rowFullWaveV5Ptr=nullptr;
     const source_wave_sum_v5::OpticsV5* sourceWaveOpticsV5=nullptr;
-    const ColMajorReticleV5* colReticleV5Ptr=nullptr;
-    std::unique_ptr<conic_moments_v4::GaussianMemoV5> gaussianMemoV5;
-    bool subsetPrepared=false;std::vector<SubsetMapV2> subsetMaps;
+    const ColMajorReticle* colReticleV5Ptr=nullptr;
+    std::unique_ptr<conic_moments_v4::GaussianMemo> gaussianMemoV5;
+    bool subsetPrepared=false;std::vector<SubsetMap> subsetMaps;
     double backgroundPhaseBound=infinity,polePhaseBound=infinity,backgroundNormBound=infinity,projectionRoundFactor=infinity;
     bool modeCache=false;std::vector<SourceWave> sources;
     struct Trajectory {
@@ -1239,15 +1239,15 @@ public:
         double minimumLevel=infinity,maximumLevel=-infinity;
         std::vector<double> rawSource;
         std::vector<double> projectedSource;
-        std::vector<conic_moments_v4::RegionMomentsV5> precomputedRegions;
+        std::vector<conic_moments_v4::RegionMoments> precomputedRegions;
     };
-    struct TrajKeyV5 {
+    struct TrajKey {
         std::array<std::uint64_t,6> bits{};
         unsigned branch=0;
-        bool operator==(const TrajKeyV5& o) const noexcept {return branch==o.branch&&bits==o.bits;}
+        bool operator==(const TrajKey& o) const noexcept {return branch==o.branch&&bits==o.bits;}
     };
-    struct TrajKeyHashV5 {
-        std::size_t operator()(const TrajKeyV5& k) const noexcept {
+    struct TrajKeyHash {
+        std::size_t operator()(const TrajKey& k) const noexcept {
             std::uint64_t h=k.branch*0x9e3779b97f4a7c15ull;
             for(const auto b:k.bits) {
                 std::uint64_t x=b+0x9e3779b97f4a7c15ull;
@@ -1258,21 +1258,21 @@ public:
             return static_cast<std::size_t>(h);
         }
     };
-    static TrajKeyV5 makeTrajKeyV5(const std::array<double,6>& key,unsigned branch) noexcept {
-        TrajKeyV5 out;out.branch=branch;
+    static TrajKey makeTrajKeyV5(const std::array<double,6>& key,unsigned branch) noexcept {
+        TrajKey out;out.branch=branch;
         for(unsigned i=0;i<6;++i)std::memcpy(&out.bits[i],&key[i],sizeof(std::uint64_t));
         return out;
     }
-    struct GroundSubCacheV5 {
+    struct GroundSubCache {
         double cutoff=0;
         std::vector<double> subexposure;
     };
-    std::vector<GroundSubCacheV5> groundSubCacheV5;
-    struct JacWorkerScratchV5 {
+    std::vector<GroundSubCache> groundSubCacheV5;
+    struct JacWorkerScratch {
         Trajectory traj;
         std::vector<double> raw0,u,v;
     };
-    std::array<JacWorkerScratchV5,maximumPhaseWorkersV5> jacScratchV5;
+    std::array<JacWorkerScratch,maximumPhaseWorkersV5> jacScratchV5;
     std::array<Trajectory,12> jacTrajsV5;
     std::array<std::vector<double>,14> jacSlotUV5;
     std::vector<double> jacSubPhaseValsV5;
@@ -1280,13 +1280,13 @@ public:
     std::vector<std::unique_ptr<Trajectory>> trajectoryCache;
     static constexpr std::size_t maximumModeTrajectoriesV5=1024;
     std::vector<std::unique_ptr<Trajectory>> modeTrajectories;
-    std::unordered_map<TrajKeyV5,Trajectory*,TrajKeyHashV5> modeTrajMap;
+    std::unordered_map<TrajKey,Trajectory*,TrajKeyHash> modeTrajMap;
     std::optional<Shape> priorStart;
     double nullCost=infinity,nullCutoff=0,nullAmplitude=0;
     std::size_t maximumGrounds;
     struct Null {double cutoff,cost,amplitude;};std::vector<Null> nullMinima;
     Inverse(const Optics& o,const ThermalReticleResultV1& input,V pointing,V ownUp,RegionalOperator operation,
-            const ThermalReticleMeasuredPriorV2* prior=nullptr,bool exactCalib=false):
+            const ThermalReticleMeasuredPrior* prior=nullptr,bool exactCalib=false):
         optics(o),c(o.policy),p(c.detector),measured(input),regionalOperator(operation),exactCalibration(exactCalib),forward(unit(pointing)),up(unit(ownUp)),count(c.samplesPerScan),
         pixels(static_cast<std::size_t>(p.width)*p.height),alpha(-std::expm1(-1/(c.frequencyHz*count*p.pixelResponseTimeS))),
         pixelArea(p.pixelPitchRad*p.pixelPitchRad),variance(input.varianceBoundElectrons2),
@@ -1380,7 +1380,7 @@ public:
         diagnostic.residualBound=diagnostic.degrees+2*std::sqrt(std::max(0.,diagnostic.degrees*tail))+2*tail;
     }
     const std::vector<double>* groundField(double cutoff) {
-        LocalTimerV2 timer(&profile,LocalProfileV2::FullGround);
+        LocalTimer timer(&profile,LocalProfile::FullGround);
         for(std::size_t idx=0;idx<groundFieldCache.size();++idx) {
             if(exactScalar(groundFieldCache[idx].cutoff,cutoff)) {
                 if(idx!=0)std::rotate(groundFieldCache.begin(),groundFieldCache.begin()+static_cast<std::ptrdiff_t>(idx),
@@ -1405,7 +1405,7 @@ public:
         nativeGroundCutoff=cutoff;nativeGroundField=std::move(ground->radiance);return &nativeGroundField;
     }
     std::vector<double> wave(const std::vector<double>& field) const {
-        LocalTimerV2 timer(&profile,LocalProfileV2::GroundWave);
+        LocalTimer timer(&profile,LocalProfile::GroundWave);
         return waveStateless(field);
     }
     std::vector<double> waveStateless(const std::vector<double>& field) const {
@@ -1459,7 +1459,7 @@ public:
     }
     const Ground* calibration(double cutoff,bool recordModeCutoff=true) {
         const auto key=cutoffBits(cutoff);
-        {LocalTimerV2 timer(&profile,LocalProfileV2::Lookup);
+        {LocalTimer timer(&profile,LocalProfile::Lookup);
         if(profile.enabled)++profile.probes;
         if(const auto found=groundIndex.find(key);found!=groundIndex.end()){
             if(profile.enabled)++profile.hits;
@@ -1521,7 +1521,7 @@ public:
         grounds.reserve(maximumGrounds);
         std::vector<Null> coarse;
         const unsigned nullMaxW=regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()
-            ?ReticleNestedPoolGuardV1::maxWorkers(maximumPhaseWorkersV5):1u;
+            ?ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5):1u;
         const bool useParallelNull=(nullMaxW>=2u&&phasePoolV5.syncEnvironment());
         if(useParallelNull) {
             const unsigned nCoarse=p.height+1u;
@@ -1529,7 +1529,7 @@ public:
             std::vector<std::uint8_t> coarseOk(nCoarse,0u);
             std::atomic<unsigned> nextRow{0u};
             const unsigned coarseWorkers=std::min(nullMaxW,nCoarse);
-            const auto tCoarse0=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+            const auto tCoarse0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
             const auto coarseWork=[&](unsigned) noexcept {
                 while(true) {
                     const unsigned row=nextRow.fetch_add(1u,std::memory_order_relaxed);
@@ -1540,11 +1540,11 @@ public:
             };
             phasePoolV5.run(coarseWorkers,coarseWork);
             if(profile.enabled) {
-                const double us=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-tCoarse0).count();
-                profile.calls[LocalProfileV2::FullGround]+=nCoarse;
-                profile.calls[LocalProfileV2::GroundWave]+=nCoarse;
-                profile.micros[LocalProfileV2::FullGround]+=0.5*us;
-                profile.micros[LocalProfileV2::GroundWave]+=0.5*us;
+                const double us=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-tCoarse0).count();
+                profile.calls[LocalProfile::FullGround]+=nCoarse;
+                profile.calls[LocalProfile::GroundWave]+=nCoarse;
+                profile.micros[LocalProfile::FullGround]+=0.5*us;
+                profile.micros[LocalProfile::GroundWave]+=0.5*us;
             }
             coarse.reserve(nCoarse);
             for(unsigned row=0;row<nCoarse;++row) {
@@ -1570,7 +1570,7 @@ public:
                 std::vector<SeedRefine> refines(seedIndices.size());
                 std::atomic<std::size_t> nextSeed{0u};
                 const unsigned refineWorkers=std::min(nullMaxW,static_cast<unsigned>(seedIndices.size()));
-                const auto tRef0=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+                const auto tRef0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
                 const auto refineWork=[&](unsigned) noexcept {
                     while(true) {
                         const std::size_t si=nextSeed.fetch_add(1u,std::memory_order_relaxed);
@@ -1599,12 +1599,12 @@ public:
                 };
                 phasePoolV5.run(refineWorkers,refineWork);
                 if(profile.enabled) {
-                    const double us=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-tRef0).count();
+                    const double us=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-tRef0).count();
                     std::size_t totalEv=0;for(const auto& r:refines)totalEv+=r.evaluated.size();
-                    profile.calls[LocalProfileV2::FullGround]+=totalEv;
-                    profile.calls[LocalProfileV2::GroundWave]+=totalEv;
-                    profile.micros[LocalProfileV2::FullGround]+=0.5*us;
-                    profile.micros[LocalProfileV2::GroundWave]+=0.5*us;
+                    profile.calls[LocalProfile::FullGround]+=totalEv;
+                    profile.calls[LocalProfile::GroundWave]+=totalEv;
+                    profile.micros[LocalProfile::FullGround]+=0.5*us;
+                    profile.micros[LocalProfile::GroundWave]+=0.5*us;
                 }
                 for(std::size_t si=0;si<seedIndices.size();++si) {
                     auto& ref=refines[si];
@@ -1806,7 +1806,7 @@ public:
     }
     void prepareModeBatchV5(const std::vector<std::pair<Shape,unsigned>>& requests) {
         if(!modeCache||regionalOperator!=RegionalOperator::ConicFastV5||!certifiedArithmeticV2())return;
-        const unsigned maxW=ReticleNestedPoolGuardV1::maxWorkers(maximumPhaseWorkersV5);
+        const unsigned maxW=ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5);
         if(maxW<2u||requests.size()<2u)return;
         struct BatchJob {
             std::array<double,6> key{};
@@ -1818,7 +1818,7 @@ public:
         };
         std::vector<BatchJob> jobs;
         jobs.reserve(requests.size());
-        std::unordered_set<TrajKeyV5,TrajKeyHashV5> seen;
+        std::unordered_set<TrajKey,TrajKeyHash> seen;
         const std::size_t avail=(modeTrajectories.size()<maximumModeTrajectoriesV5)
             ?(maximumModeTrajectoriesV5-modeTrajectories.size()):0u;
         if(avail<2u)return;
@@ -1838,7 +1838,7 @@ public:
             jobs.push_back(std::move(job));
         }
         if(jobs.size()<2u||!phasePoolV5.syncEnvironment())return;
-        const auto t0=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+        const auto t0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
         std::atomic<std::size_t> nextJob{0u};
         const unsigned workers=std::min(maxW,static_cast<unsigned>(jobs.size()));
         const auto work=[&](unsigned) noexcept {
@@ -1850,8 +1850,8 @@ public:
         };
         phasePoolV5.run(workers,work);
         if(profile.enabled) {
-            profile.calls[LocalProfileV2::Prepare]+=jobs.size();
-            profile.micros[LocalProfileV2::Prepare]+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-t0).count();
+            profile.calls[LocalProfile::Prepare]+=jobs.size();
+            profile.micros[LocalProfile::Prepare]+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-t0).count();
         }
         for(auto& job:jobs) {
             if(!job.ok)continue;
@@ -1862,7 +1862,7 @@ public:
         }
     }
     Trajectory* prepare(const Shape& q,unsigned branch) {
-        LocalTimerV2 timer(&profile,LocalProfileV2::Prepare);
+        LocalTimer timer(&profile,LocalProfile::Prepare);
         const std::array<double,6> key{{q[0],q[1],q[2],q[3],q[4],q[5]}};
         if(modeCache) {
             const auto tk=makeTrajKeyV5(key,branch);
@@ -2056,7 +2056,7 @@ public:
             item.rawSource=optics.staticSourceRaw({{q[0],q[1],q[4],q[5]}});
         } else {
             const unsigned prepWorkers=regionalOperator==RegionalOperator::ConicFastV5&&needSubSource&&nearestArith
-                ?std::min(ReticleNestedPoolGuardV1::maxWorkers(maximumPhaseWorkersV5),count):1u;
+                ?std::min(ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5),count):1u;
             if(prepWorkers>=2&&phasePoolV5.syncEnvironment()) {
                 std::array<double,maximumPhaseWorkersV5> wMin,wMax;
                 wMin.fill(infinity);wMax.fill(-infinity);
@@ -2178,7 +2178,7 @@ public:
             std::optional<std::vector<double>> occulted;
             if(lv0<q[6]) {
                 const std::array<double,4> region{{source.x[ti]-.5*q[4],source.x[ti]+.5*q[4],source.y[ti]-.5*q[5],source.y[ti]+.5*q[5]}};
-                LocalTimerV2 regionalTimer(&profile,LocalProfileV2::Regional);
+                LocalTimer regionalTimer(&profile,LocalProfile::Regional);
                 if((regionalOperator==RegionalOperator::ConicV4||regionalOperator==RegionalOperator::ConicFastV5)) {
                     // Private V4 is a separately versioned continuous stored-basis
                     // numerical operator. Its measured native differences are not
@@ -2232,21 +2232,21 @@ public:
                                 conic_moments_v4::Request request;request.width=p.width;request.height=p.height;
                                 request.pixelPitchRad=p.pixelPitchRad;request.psfSigmaRad=p.psfSigmaRad;
                                 request.pointing={{forward.x,forward.y,forward.z}};request.up={{up.x,up.y,up.z}};request.cutoff=q[6];
-                                LocalProfileV2::Clock::time_point started{};
-                                if(profile.enabled)started=LocalProfileV2::Clock::now();
+                                LocalProfile::Clock::time_point started{};
+                                if(profile.enabled)started=LocalProfile::Clock::now();
                                 activeBankV5=std::shared_ptr<conic_moments_v4::Bank>(conic_moments_v4::Bank::prepareSharedV5(request));
                                 if(phaseBankCacheV5.size()>=activeMaxPhaseBanksV5())phaseBankCacheV5.pop_back();
-                                phaseBankCacheV5.insert(phaseBankCacheV5.begin(),CachedPhaseBankV5{q[6],activeBankV5});
-                                if(profile.enabled){++profile.conicBanks;profile.conicSetupUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-started).count();}
+                                phaseBankCacheV5.insert(phaseBankCacheV5.begin(),CachedPhaseBank{q[6],activeBankV5});
+                                if(profile.enabled){++profile.conicBanks;profile.conicSetupUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-started).count();}
                             }
                             if(activeBankV5) {
-                                LocalProfileV2::Clock::time_point started{};
-                                if(profile.enabled)started=LocalProfileV2::Clock::now();
+                                LocalProfile::Clock::time_point started{};
+                                if(profile.enabled)started=LocalProfile::Clock::now();
                                 if(groundSubPtr&&colReticleV5Ptr&&colReticleV5Ptr->ready) {
                                     double occDot=0.0,maxErr=0.0;
                                     if(activeBankV5->evaluateFastContractV5(region,colReticleV5Ptr->view(ti),occDot,maxErr)) {
                                         if(profile.enabled){
-                                            profile.conicRenderUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-started).count();
+                                            profile.conicRenderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-started).count();
                                             ++profile.conicFields;profile.conicMaximumError=std::max(profile.conicMaximumError,maxErr);
                                         }
                                         value+=groundSubPtr[ti]-occDot;
@@ -2257,7 +2257,7 @@ public:
                                 const bool ok=hasPre
                                     ?activeBankV5->evaluateFastPreparedIntoV5(source.precomputedRegions[ti],serialWorkspaceV5)
                                     :activeBankV5->evaluateFastIntoV5(region,serialWorkspaceV5);
-                                if(profile.enabled)profile.conicRenderUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-started).count();
+                                if(profile.enabled)profile.conicRenderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-started).count();
                                 if(ok&&serialWorkspaceV5.field.size()==pixels) {
                                     if(profile.enabled){++profile.conicFields;profile.conicMaximumError=std::max(profile.conicMaximumError,serialWorkspaceV5.maxError);}
                                     occultedPtr=serialWorkspaceV5.field.data();
@@ -2272,16 +2272,16 @@ public:
                                 conic_moments_v4::Request request;request.width=p.width;request.height=p.height;
                                 request.pixelPitchRad=p.pixelPitchRad;request.psfSigmaRad=p.psfSigmaRad;
                                 request.pointing={{forward.x,forward.y,forward.z}};request.up={{up.x,up.y,up.z}};request.cutoff=q[6];
-                                LocalProfileV2::Clock::time_point started{};
-                                if(profile.enabled)started=LocalProfileV2::Clock::now();
+                                LocalProfile::Clock::time_point started{};
+                                if(profile.enabled)started=LocalProfile::Clock::now();
                                 conicBank=conic_moments_v4::Bank::prepare(request);
-                                if(profile.enabled){++profile.conicBanks;profile.conicSetupUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-started).count();}
+                                if(profile.enabled){++profile.conicBanks;profile.conicSetupUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-started).count();}
                             }
                             if(conicBank) {
-                                LocalProfileV2::Clock::time_point started{};
-                                if(profile.enabled)started=LocalProfileV2::Clock::now();
+                                LocalProfile::Clock::time_point started{};
+                                if(profile.enabled)started=LocalProfile::Clock::now();
                                 auto rendered=conicBank->evaluate(region);
-                                if(profile.enabled)profile.conicRenderUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-started).count();
+                                if(profile.enabled)profile.conicRenderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-started).count();
                                 if(rendered&&rendered->field.size()==pixels&&rendered->absoluteError.size()==pixels) {
                                     if(profile.enabled){++profile.conicFields;profile.conicMaximumError=std::max(profile.conicMaximumError,*std::max_element(rendered->absoluteError.begin(),rendered->absoluteError.end()));}
                                     occulted=std::move(rendered->field);
@@ -2294,7 +2294,7 @@ public:
                 if(!occultedPtr) {
                     if(profile.enabled&&(regionalOperator==RegionalOperator::ConicV4||regionalOperator==RegionalOperator::ConicFastV5))++profile.conicFallbacks;
                     if(profile.enabled) {
-                        ThermalGroundWorkV2 work;bool accelerated=false;
+                        ThermalGroundWork work;bool accelerated=false;
                         occulted=ThermalReticleReceiverV1::unitGroundFieldProfileV2(p,forward,up,q[6],region,[&](){return originalGround(q[6]);},&work,&accelerated);
                         profile.addGround(work,accelerated);
                         if(occulted)profile.captureGround(work,accelerated,p,forward,up,q[6],region,*occulted,q,branch,j,k);
@@ -2416,7 +2416,7 @@ public:
                 }
             };
             const unsigned gsWorkers=regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()
-                ?std::min<unsigned>(ReticleNestedPoolGuardV1::maxWorkers(maximumPhaseWorkersV5),static_cast<unsigned>(subexposures/32u)):1u;
+                ?std::min<unsigned>(ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5),static_cast<unsigned>(subexposures/32u)):1u;
             if(gsWorkers>=2u&&phasePoolV5.syncEnvironment()) {
                 const auto gsWork=[&](unsigned worker) noexcept {
                     const std::size_t ti0=(subexposures*worker)/gsWorkers;
@@ -2451,7 +2451,7 @@ public:
             }
         }
         if(groundSubCacheV5.size()>=activeMaxPhaseBanksV5())groundSubCacheV5.pop_back();
-        groundSubCacheV5.insert(groundSubCacheV5.begin(),GroundSubCacheV5{cutoff,std::move(sub)});
+        groundSubCacheV5.insert(groundSubCacheV5.begin(),GroundSubCache{cutoff,std::move(sub)});
         return groundSubCacheV5.front().subexposure;
     }
 
@@ -2513,7 +2513,7 @@ public:
             for(unsigned j=0;j<count;++j)classifyPhase(j);
         }
         if(jobs.empty())return true;
-        const unsigned maxW=ReticleNestedPoolGuardV1::maxWorkers(maximumPhaseWorkersV5);
+        const unsigned maxW=ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5);
         if(maxW<2)return false;
         if(!phasePoolV5.syncEnvironment())return false;
         struct Statistics {
@@ -2539,7 +2539,7 @@ public:
             const double maxN=std::nextafter(std::abs(a)+std::nextafter(std::abs(b)*maxTx,infinity),infinity);
             return std::nextafter(cc,-infinity)>std::nextafter(maxN*maxTy,infinity);
         };
-        CachedPhaseBankV5* bankEntry=nullptr;
+        CachedPhaseBank* bankEntry=nullptr;
         for(std::size_t idx=0;idx<phaseBankCacheV5.size();++idx) {
             if(exactScalar(phaseBankCacheV5[idx].cutoff,q[6])) {
                 if(idx>0) {
@@ -2554,14 +2554,14 @@ public:
             conic_moments_v4::Request request;request.width=p.width;request.height=p.height;
             request.pixelPitchRad=p.pixelPitchRad;request.psfSigmaRad=p.psfSigmaRad;request.cutoff=q[6];
             request.pointing={{forward.x,forward.y,forward.z}};request.up={{up.x,up.y,up.z}};
-            const auto began=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+            const auto began=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
             auto newBank=std::shared_ptr<conic_moments_v4::Bank>(conic_moments_v4::Bank::prepareSharedV5(request));
             if(phaseBankCacheV5.size()>=activeMaxPhaseBanksV5())phaseBankCacheV5.pop_back();
-            phaseBankCacheV5.insert(phaseBankCacheV5.begin(),CachedPhaseBankV5{q[6],std::move(newBank),0ull,0ull});
+            phaseBankCacheV5.insert(phaseBankCacheV5.begin(),CachedPhaseBank{q[6],std::move(newBank),0ull,0ull});
             bankEntry=&phaseBankCacheV5.front();
             if(profile.enabled) {
                 ++profile.conicBanks;
-                profile.conicSetupUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-began).count();
+                profile.conicSetupUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
             }
         }
         const conic_moments_v4::Bank* phaseBankPtr=bankEntry->bank.get();
@@ -2615,11 +2615,11 @@ public:
                         const double* occultedPtr=nullptr;
                         std::optional<std::vector<double>> fallbackOcculted;
                         if(phaseBankPtr&&eligible(region)) {
-                            const auto began=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+                            const auto began=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
                             if(colReticleV5Ptr&&colReticleV5Ptr->ready) {
                                 double occDot=0.0,maxErr=0.0;
                                 if(phaseBankPtr->evaluateFastContractV5(region,colReticleV5Ptr->view(ti),occDot,maxErr)) {
-                                    if(profile.enabled)stats.renderUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-began).count();
+                                    if(profile.enabled)stats.renderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
                                     ++stats.fields;stats.maximumError=std::max(stats.maximumError,maxErr);
                                     value+=groundSubPtr[ti]-occDot;
                                     return true;
@@ -2629,7 +2629,7 @@ public:
                             const bool ok=hasPre
                                 ?phaseBankPtr->evaluateFastPreparedIntoV5(source.precomputedRegions[ti],workspace)
                                 :phaseBankPtr->evaluateFastIntoV5(region,workspace);
-                            if(profile.enabled)stats.renderUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-began).count();
+                            if(profile.enabled)stats.renderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
                             if(ok&&workspace.field.size()==pixels) {
                                 ++stats.fields;stats.maximumError=std::max(stats.maximumError,workspace.maxError);
                                 occultedPtr=workspace.field.data();
@@ -2664,7 +2664,7 @@ public:
                     };
                     const bool canBatchSub=(phaseBankPtr&&colReticleV5Ptr&&colReticleV5Ptr->ready&&p.exposureSamples>=2u&&p.exposureSamples<=4u);
                     std::array<std::array<double,4>,4> mwRegs{};
-                    std::array<conic_moments_v4::ColumnWeightsViewV5,4> mwWeights{};
+                    std::array<conic_moments_v4::ColumnWeightsView,4> mwWeights{};
                     std::array<std::size_t,4> mwTis{};
                     unsigned nMw=0u;
                     for(unsigned k=0;k<p.exposureSamples;++k) {
@@ -2699,9 +2699,9 @@ public:
                     }
                     if(nMw>0u&&!refused.load(std::memory_order_relaxed)) {
                         double mwDots[4]{},mwErrs[4]{};
-                        const auto began=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+                        const auto began=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
                         if(phaseBankPtr->evaluateFastContractMultiWeightsV5(mwRegs.data(),mwWeights.data(),nMw,mwDots,mwErrs)) {
-                            if(profile.enabled)stats.renderUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-began).count();
+                            if(profile.enabled)stats.renderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
                             for(unsigned m=0u;m<nMw;++m) {
                                 ++stats.fields;
                                 stats.maximumError=std::max(stats.maximumError,mwErrs[m]);
@@ -2717,7 +2717,7 @@ public:
                 }
             } catch(...) {errors[worker]=std::current_exception();refused.store(true,std::memory_order_relaxed);}
         };
-        LocalTimerV2 timer(&profile,LocalProfileV2::Regional);
+        LocalTimer timer(&profile,LocalProfile::Regional);
         phasePoolV5.run(workers,work);
         if(needWarm)bankEntry->markWarmedRange(warmColBegin,warmColEnd);
         for(const auto& error:errors)if(error)std::rethrow_exception(error);
@@ -2762,7 +2762,7 @@ public:
         }
     }
     bool certifiedModeRefusal(const Shape& q,unsigned branch,double maximumCost) {
-        LocalTimerV2 timer(&profile,LocalProfileV2::SubsetWork);
+        LocalTimer timer(&profile,LocalProfile::SubsetWork);
         if(!valid(q)||!(maximumCost>=0)||!std::isfinite(maximumCost))return false;
         if(lastBasis&&lastShape&&exactCoordinates(*lastShape,q)&&lastBranch==branch)return false;
         // Calibration is visited even when the fixed hypothesis is rejected;
@@ -2845,7 +2845,7 @@ public:
         auto* source=prepare(q,branch);if(!source)return false;
         if(!source->path.stationary&&(q[4]==0||q[5]==0||source->minimumLevel>=q[6]||source->maximumLevel<q[6])) {
             ++diagnostic.basisEvaluations;
-            if(profile.enabled)++profile.calls[LocalProfileV2::BasisWork];
+            if(profile.enabled)++profile.calls[LocalProfile::BasisWork];
             out={&ground->raw,&source->rawSource,&ground->wave,&source->projectedSource,
                 q[4]>0&&q[5]>0&&source->maximumLevel<q[6]};
             return true;
@@ -2853,7 +2853,7 @@ public:
         if(source->path.stationary&&!exactCalibration) {
             if(q[4]==0||q[5]==0) {
                 ++diagnostic.basisEvaluations;
-                if(profile.enabled)++profile.calls[LocalProfileV2::BasisWork];
+                if(profile.enabled)++profile.calls[LocalProfile::BasisWork];
                 out={&ground->raw,&source->rawSource,&ground->wave,&source->projectedSource,false};
                 return true;
             }
@@ -2864,20 +2864,20 @@ public:
             const double cl=std::max(fLS,x0),cr=std::min(fRS,x1),cb=std::max(fBS,y0),ct=std::min(fTS,y1);
             if(!(cr>cl)||!(ct>cb)) {
                 ++diagnostic.basisEvaluations;
-                if(profile.enabled)++profile.calls[LocalProfileV2::BasisWork];
+                if(profile.enabled)++profile.calls[LocalProfile::BasisWork];
                 out={&ground->raw,&source->rawSource,&ground->wave,&source->projectedSource,false};
                 return true;
             }
             const auto stLevels=levelBounds(.5*(cl+cr),.5*(cb+ct),cr-cl,ct-cb);
             if(stLevels[0]>=q[6]) {
                 ++diagnostic.basisEvaluations;
-                if(profile.enabled)++profile.calls[LocalProfileV2::BasisWork];
+                if(profile.enabled)++profile.calls[LocalProfile::BasisWork];
                 out={&ground->raw,&source->rawSource,&ground->wave,&source->projectedSource,false};
                 return true;
             }
             if(stLevels[1]<q[6]&&x0>=fLS&&x1<=fRS&&y0>=fBS&&y1<=fTS) {
                 ++diagnostic.basisEvaluations;
-                if(profile.enabled)++profile.calls[LocalProfileV2::BasisWork];
+                if(profile.enabled)++profile.calls[LocalProfile::BasisWork];
                 out={&ground->raw,&source->rawSource,&ground->wave,&source->projectedSource,true};
                 return true;
             }
@@ -2887,13 +2887,13 @@ public:
         return true;
     }
     std::optional<Basis> basis(const Shape& q,unsigned branch) {
-        LocalTimerV2 timer(&profile,LocalProfileV2::BasisWork);
-        if(profile.enabled&&profile.calls[LocalProfileV2::BasisWork]%256==0) {
+        LocalTimer timer(&profile,LocalProfile::BasisWork);
+        if(profile.enabled&&profile.calls[LocalProfile::BasisWork]%256==0) {
             profile.checkpoint("basis.progress");
             if(gaussianMemoV5) {
                 const auto work=gaussianMemoV5->work();
                 std::fprintf(stderr,"MOVING_GAUSSIAN_MEMO {\"basis_calls\":%zu,\"hits\":%zu,\"misses\":%zu,\"entries\":%zu,\"charged_bytes\":%zu}\n",
-                    profile.calls[LocalProfileV2::BasisWork],work.hits,work.misses,work.entries,work.chargedBytes);
+                    profile.calls[LocalProfile::BasisWork],work.hits,work.misses,work.entries,work.chargedBytes);
             }
         }
         if(!valid(q))return std::nullopt;
@@ -3101,25 +3101,25 @@ public:
         conic_moments_v4::Request request;request.width=p.width;request.height=p.height;
         request.pixelPitchRad=p.pixelPitchRad;request.psfSigmaRad=p.psfSigmaRad;request.cutoff=cutoff;
         request.pointing={{forward.x,forward.y,forward.z}};request.up={{up.x,up.y,up.z}};
-        const auto began=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+        const auto began=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
         auto newBank=std::shared_ptr<conic_moments_v4::Bank>(conic_moments_v4::Bank::prepareSharedV5(request));
         if(phaseBankCacheV5.size()>=activeMaxPhaseBanksV5())phaseBankCacheV5.pop_back();
-        phaseBankCacheV5.insert(phaseBankCacheV5.begin(),CachedPhaseBankV5{cutoff,newBank,0ull,0ull});
+        phaseBankCacheV5.insert(phaseBankCacheV5.begin(),CachedPhaseBank{cutoff,newBank,0ull,0ull});
         if(profile.enabled) {
             ++profile.conicBanks;
-            profile.conicSetupUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-began).count();
+            profile.conicSetupUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
         }
         return newBank;
     }
 
-    struct JacSlotStatsV5 {
+    struct JacSlotStats {
         std::size_t regions=0,requests=0,fields=0,fallbacks=0,accelerated=0,native=0;
         double maximumError=0,renderUs=0,prepareUs=0;
     };
 
     bool prepareJacobianTrajectoryV5(const Shape& q,unsigned branch,const Trajectory* baseTraj,
         Trajectory& localTraj,bool& outNeedFallback,double* prepareUsOut=nullptr) const {
-        const auto tPrep0=(prepareUsOut&&profile.enabled)?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+        const auto tPrep0=(prepareUsOut&&profile.enabled)?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
         const double sigma=p.psfSigmaRad;
         const std::size_t samples=static_cast<std::size_t>(count)*p.exposureSamples;
         const bool sameRay=baseTraj&&
@@ -3247,14 +3247,14 @@ public:
             double previous=0.0;
             for(auto& val:localTraj.rawSource){previous+=alpha*(val-previous);val=previous;}
         }
-        if(prepareUsOut&&profile.enabled)*prepareUsOut+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-tPrep0).count();
+        if(prepareUsOut&&profile.enabled)*prepareUsOut+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-tPrep0).count();
         return true;
     }
 
     bool evaluateJacobianSlotV5(const Shape& q,unsigned branch,const Trajectory* baseTraj,bool reuseFullTraj,
         const Ground& ground,const std::vector<double>* fullPtrVec,const std::vector<double>* groundSubVec,
-        const conic_moments_v4::Bank* bankPtr,conic_moments_v4::FieldWorkspaceV5& workspace,
-        JacWorkerScratchV5& scratch,std::vector<double>& outReduced,bool& outRefused,bool& outNeedFallback,JacSlotStatsV5& stats) const {
+        const conic_moments_v4::Bank* bankPtr,conic_moments_v4::FieldWorkspace& workspace,
+        JacWorkerScratch& scratch,std::vector<double>& outReduced,bool& outRefused,bool& outNeedFallback,JacSlotStats& stats) const {
         const double sigma=p.psfSigmaRad;
         const double margin=9*sigma,hx=.5*p.width*p.pixelPitchRad,hy=.5*p.height*p.pixelPitchRad;
         const double fLeft=std::max(-1.55,-hx-margin),fRight=std::min(1.55,hx+margin);
@@ -3262,7 +3262,7 @@ public:
         const std::size_t samples=static_cast<std::size_t>(count)*p.exposureSamples;
         const Trajectory* traj=reuseFullTraj?baseTraj:nullptr;
         if(!traj) {
-            const auto tPrep0=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+            const auto tPrep0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
             auto& localTraj=scratch.traj;
             const bool sameRay=baseTraj&&
                 exactScalar(q[0],baseTraj->shape[0])&&exactScalar(q[1],baseTraj->shape[1])&&
@@ -3388,7 +3388,7 @@ public:
                 double previous=0.0;
                 for(auto& val:localTraj.rawSource){previous+=alpha*(val-previous);val=previous;}
             }
-            if(profile.enabled)stats.prepareUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-tPrep0).count();
+            if(profile.enabled)stats.prepareUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-tPrep0).count();
             traj=&localTraj;
         }
         auto& u=scratch.u;
@@ -3444,18 +3444,18 @@ public:
                     std::optional<std::vector<double>> fallbackOcculted;
                     const std::array<double,4> region{{traj->x[ti]-.5*q[4],traj->x[ti]+.5*q[4],traj->y[ti]-.5*q[5],traj->y[ti]+.5*q[5]}};
                     if(eligible(region)) {
-                        const auto began=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+                        const auto began=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
                         if(colReticleV5Ptr&&colReticleV5Ptr->ready) {
                             double occDot=0.0,maxErr=0.0;
                             if(bankPtr->evaluateFastContractV5(region,colReticleV5Ptr->view(ti),occDot,maxErr)) {
-                                if(profile.enabled)stats.renderUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-began).count();
+                                if(profile.enabled)stats.renderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
                                 ++stats.fields;stats.maximumError=std::max(stats.maximumError,maxErr);
                                 value+=groundSubPtr[ti]-occDot;
                                 continue;
                             }
                         }
                         const bool ok=bankPtr->evaluateFastIntoV5(region,workspace);
-                        if(profile.enabled)stats.renderUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-began).count();
+                        if(profile.enabled)stats.renderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
                         if(ok&&workspace.field.size()==pixels) {
                             ++stats.fields;stats.maximumError=std::max(stats.maximumError,workspace.maxError);
                             occultedPtr=workspace.field.data();
@@ -3511,7 +3511,7 @@ public:
     }
 
     void trust(Selected& selected,Shape initial,unsigned branch) {
-        LocalTimerV2 timer(&profile,LocalProfileV2::Trust);profile.checkpoint("trust.begin",selected.fit.cost/variance);
+        LocalTimer timer(&profile,LocalProfile::Trust);profile.checkpoint("trust.begin",selected.fit.cost/variance);
         Shape current=squared(quantize(initial));std::vector<double> residual;
         auto local=solve(geometry(current),branch,&residual);if(!local)return;
         const double startCost=local->cost;
@@ -3527,7 +3527,7 @@ public:
             std::array<std::vector<double>,7> jacobian;bool complete=true;
             bool ranParallelJac=false;
             const unsigned jacMaxW=regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()
-                ?ReticleNestedPoolGuardV1::maxWorkers(maximumPhaseWorkersV5):1u;
+                ?ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5):1u;
             if(jacMaxW>=2u&&phasePoolV5.syncEnvironment()) {
                 std::array<Shape,14> slotShapes{};
                 std::array<double,7> coordSpan{};
@@ -3590,7 +3590,7 @@ public:
                             // actually straddle each cutoff so we never warm unused sky/ground columns.
                             struct WarmTask {const conic_moments_v4::Bank* bank;unsigned col;};
                             std::vector<WarmTask> warmTasks;
-                            std::array<CachedPhaseBankV5*,3> warmEntries{};
+                            std::array<CachedPhaseBank*,3> warmEntries{};
                             std::array<std::pair<unsigned,unsigned>,3> warmRanges{};
                             unsigned warmEntryCount=0u;
                             const auto collectWarm=[&](double cut,const std::shared_ptr<conic_moments_v4::Bank>& bk,double padX,double wBox) {
@@ -3609,7 +3609,7 @@ public:
                                     if(curTraj->x[ti]>maxX)maxX=curTraj->x[ti];
                                 }
                                 if(!(minX<=maxX))return;
-                                CachedPhaseBankV5* entry=nullptr;
+                                CachedPhaseBank* entry=nullptr;
                                 for(auto& item:phaseBankCacheV5)if(exactScalar(item.cutoff,cut)){entry=&item;break;}
                                 const double rLeft=std::max(fLW,minX-padX-.5*wBox),rRight=std::min(fRW,maxX+padX+.5*wBox);
                                 unsigned cBegin=p.width,cEnd=0;
@@ -3636,12 +3636,12 @@ public:
                             std::array<bool,14> slotOk{};
                             std::array<bool,14> slotRefused{};
                             std::array<bool,14> slotFallback{};
-                            std::array<JacSlotStatsV5,14> slotStats{};
+                            std::array<JacSlotStats,14> slotStats{};
                             std::array<std::exception_ptr,maximumPhaseWorkersV5> slotErrors{};
                             const bool useBatchedJac=(colReticleV5Ptr&&colReticleV5Ptr->ready&&!exactCalibration&&
                                 (bCur!=nullptr||(!p6Crosses&&!m6Crosses)));
                             const unsigned jacWorkers=useBatchedJac?jacMaxW:std::min(jacMaxW,14u);
-                            const auto tJac0=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+                            const auto tJac0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
                             if(useBatchedJac) {
                                 // Pass 1: warm cold bank columns + prepare 12 perturbed trajectories
                                 // in phase-parallel so weightedRowMajor[ti] streams ONCE from L1D/L2.
@@ -3870,7 +3870,7 @@ public:
                                     };
                                     phasePoolV5.run(jacWorkers,runPrep);
                                 }
-                                const auto tJacAfterPrep=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+                                const auto tJacAfterPrep=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
                                 if(usePhaseBatchPrep&&profile.enabled) {
                                     slotStats[0].prepareUs+=std::chrono::duration<double,std::micro>(tJacAfterPrep-tJac0).count();
                                 }
@@ -3933,7 +3933,7 @@ public:
                                     const double* subM6Ptr=subM6?subM6->data():nullptr;
                                     const std::size_t samples=static_cast<std::size_t>(count)*p.exposureSamples;
                                     if(jacSubPhaseValsV5.size()<14u*samples)jacSubPhaseValsV5.resize(14u*samples);
-                                    std::array<std::array<JacSlotStatsV5,14>,maximumPhaseWorkersV5> wStats{};
+                                    std::array<std::array<JacSlotStats,14>,maximumPhaseWorkersV5> wStats{};
                                     std::array<bool,maximumPhaseWorkersV5> wRefused{};
                                     std::atomic<std::size_t> nextSample{0u};
                                     std::atomic<bool> stopEarly{false};
@@ -3942,23 +3942,23 @@ public:
                                             auto& ws=phaseWorkspacesV5[worker];
                                             auto& stArr=wStats[worker];
                                             const auto evalSingleSlotFallback=[&](unsigned s,std::size_t ti,const std::array<double,4>& region,
-                                                const conic_moments_v4::ColumnWeightsViewV5& colW,
+                                                const conic_moments_v4::ColumnWeightsView& colW,
                                                 const conic_moments_v4::Bank* bk,const std::vector<double>* fl,const double* gsPtr,
                                                 double& phaseVal) -> bool {
                                                 auto& st=stArr[s];
                                                 const double* occPtr=nullptr;
                                                 std::optional<std::vector<double>> fbOcc;
                                                 if(eligible(region)) {
-                                                    const auto began=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+                                                    const auto began=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
                                                     double occDot=0.0,maxErr=0.0;
                                                     if(bk->evaluateFastContractV5(region,colW,occDot,maxErr)) {
-                                                        if(profile.enabled)st.renderUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-began).count();
+                                                        if(profile.enabled)st.renderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
                                                         ++st.fields;st.maximumError=std::max(st.maximumError,maxErr);
                                                         phaseVal+=gsPtr[ti]-occDot;
                                                         return true;
                                                     }
                                                     const bool ok=bk->evaluateFastIntoV5(region,ws);
-                                                    if(profile.enabled)st.renderUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-began).count();
+                                                    if(profile.enabled)st.renderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
                                                     if(ok&&ws.field.size()==pixels) {
                                                         ++st.fields;st.maximumError=std::max(st.maximumError,ws.maxError);
                                                         occPtr=ws.field.data();
@@ -4072,7 +4072,7 @@ public:
                                                     }
                                                 }
                                                 if((nBatch>0u||nExtra>0u)&&!stopEarly.load(std::memory_order_relaxed)) {
-                                                    const auto began=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+                                                    const auto began=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
                                                     const bool ok=(nExtra>0u)
                                                         ?bCur->evaluateFastContractBatchPlusBanksV5(
                                                             batchRegions.data(),nBatch,baseRegion,
@@ -4085,7 +4085,7 @@ public:
                                                         unsigned okCount=nBatch;
                                                         for(unsigned ei=0u;ei<nExtra;++ei)if(extraOk[ei])++okCount;
                                                         const double dtUs=(profile.enabled&&okCount>0u)
-                                                            ?std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-began).count()/static_cast<double>(okCount):0.0;
+                                                            ?std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count()/static_cast<double>(okCount):0.0;
                                                         for(unsigned bi=0u;bi<nBatch;++bi) {
                                                             const unsigned s=batchSlots[bi];
                                                             tiVals[s]=subCurPtr[ti]-batchDots[bi];
@@ -4209,7 +4209,7 @@ public:
                                 for(unsigned i=0;i<warmEntryCount;++i)warmEntries[i]->markWarmedRange(warmRanges[i].first,warmRanges[i].second);
                                 for(const auto& err:slotErrors)if(err)std::rethrow_exception(err);
                             }
-                            const double jacWallUs=profile.enabled?std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-tJac0).count():0.0;
+                            const double jacWallUs=profile.enabled?std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-tJac0).count():0.0;
                             bool anyFallback=false,anyRefused=false,allOk=true;
                             for(unsigned s=0;s<14u;++s) {
                                 if(slotFallback[s])anyFallback=true;
@@ -4233,9 +4233,9 @@ public:
                                     }
                                 }
                                 if(profile.enabled) {
-                                    profile.calls[LocalProfileV2::BasisWork]+=14u;
-                                    profile.micros[LocalProfileV2::BasisWork]+=jacWallUs;
-                                    profile.micros[LocalProfileV2::Regional]+=jacWallUs;
+                                    profile.calls[LocalProfile::BasisWork]+=14u;
+                                    profile.micros[LocalProfile::BasisWork]+=jacWallUs;
+                                    profile.micros[LocalProfile::Regional]+=jacWallUs;
                                     ++profile.parallelBatches;
                                     profile.parallelWorkersPeak=std::max<std::size_t>(profile.parallelWorkersPeak,jacWorkers);
                                 }
@@ -4400,7 +4400,7 @@ public:
                     // and compute unique source waveforms concurrently in one parallel batch (0-ULP exact).
                     std::vector<Shape> uniqueShapes;
                     std::vector<std::size_t> proposalToUnique(proposals.size());
-                    std::unordered_map<TrajKeyV5,std::size_t,TrajKeyHashV5> seenKeys;
+                    std::unordered_map<TrajKey,std::size_t,TrajKeyHash> seenKeys;
                     seenKeys.reserve(proposals.size()*2);
                     for(std::size_t idx=0;idx<proposals.size();++idx) {
                         const auto& q=proposals[idx];
@@ -4515,9 +4515,9 @@ public:
                         const double norm2=inner(raw,raw);if(!(norm2>128*epsilon))return;
                         uniqueResults[uIdx]={true,std::move(raw),norm2};
                     };
-                    const auto tRank0=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+                    const auto tRank0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
                     const unsigned rankWorkers=regionalOperator==RegionalOperator::ConicFastV5&&nearestArith
-                        ?std::min(ReticleNestedPoolGuardV1::maxWorkers(maximumPhaseWorkersV5),static_cast<unsigned>(uniqueShapes.size())):1u;
+                        ?std::min(ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5),static_cast<unsigned>(uniqueShapes.size())):1u;
                     if(rankWorkers>=2&&phasePoolV5.syncEnvironment()) {
                         std::atomic<std::size_t> nextU{0};
                         const auto rankWork=[&](unsigned) noexcept {
@@ -4535,8 +4535,8 @@ public:
                         for(std::size_t u=0;u<uniqueShapes.size();++u)evalUnique(u,xP.data(),yP.data());
                     }
                     if(profile.enabled) {
-                        profile.calls[LocalProfileV2::Prepare]+=uniqueShapes.size();
-                        profile.micros[LocalProfileV2::Prepare]+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-tRank0).count();
+                        profile.calls[LocalProfile::Prepare]+=uniqueShapes.size();
+                        profile.micros[LocalProfile::Prepare]+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-tRank0).count();
                     }
                     bank.reserve(proposals.size());
                     for(std::size_t idx=0;idx<proposals.size();++idx) {
@@ -4589,8 +4589,8 @@ public:
     struct Information {double capture=0,first=0,last=0,readRate=0,firstState=0,lastState=0;};
     bool evaluateInfoSlotV5(const Shape& shape,const Trajectory& traj,const Ground& ground,const Fit& fit,
         const std::vector<double>* fullPtrVec,const std::vector<double>* groundSubVec,
-        const conic_moments_v4::Bank* bankPtr,conic_moments_v4::FieldWorkspaceV5& workspace,
-        JacWorkerScratchV5& scratch,std::vector<double>& outPred,bool& outRefused,bool& outNeedFallback,JacSlotStatsV5& stats) const {
+        const conic_moments_v4::Bank* bankPtr,conic_moments_v4::FieldWorkspace& workspace,
+        JacWorkerScratch& scratch,std::vector<double>& outPred,bool& outRefused,bool& outNeedFallback,JacSlotStats& stats) const {
         if(traj.path.stationary){outNeedFallback=true;return false;}
         const std::size_t samples=static_cast<std::size_t>(count)*p.exposureSamples;
         const double sigma=p.psfSigmaRad;
@@ -4651,11 +4651,11 @@ public:
                     std::optional<std::vector<double>> fallbackOcculted;
                     const std::array<double,4> region{{traj.x[ti]-.5*shape[4],traj.x[ti]+.5*shape[4],traj.y[ti]-.5*shape[5],traj.y[ti]+.5*shape[5]}};
                     if(eligible(region)) {
-                        const auto began=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+                        const auto began=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
                         if(colReticleV5Ptr&&colReticleV5Ptr->ready) {
                             double occDot=0.0,maxErr=0.0;
                             if(bankPtr->evaluateFastContractV5(region,colReticleV5Ptr->view(ti),occDot,maxErr)) {
-                                if(profile.enabled)stats.renderUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-began).count();
+                                if(profile.enabled)stats.renderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
                                 ++stats.fields;stats.maximumError=std::max(stats.maximumError,maxErr);
                                 value+=groundSubPtr[ti]-occDot;
                                 continue;
@@ -4665,7 +4665,7 @@ public:
                         const bool ok=hasPre
                             ?bankPtr->evaluateFastPreparedIntoV5(traj.precomputedRegions[ti],workspace)
                             :bankPtr->evaluateFastIntoV5(region,workspace);
-                        if(profile.enabled)stats.renderUs+=std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-began).count();
+                        if(profile.enabled)stats.renderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
                         if(ok&&workspace.field.size()==pixels) {
                             ++stats.fields;stats.maximumError=std::max(stats.maximumError,workspace.maxError);
                             occultedPtr=workspace.field.data();
@@ -4715,7 +4715,7 @@ public:
     }
 
     std::optional<Information> information(const Shape& q,unsigned branch,const Fit& fit) {
-        LocalTimerV2 timer(&profile,LocalProfileV2::Information);
+        LocalTimer timer(&profile,LocalProfile::Information);
         BasisView baseView;if(!basisView(q,branch,baseView))return std::nullopt;
         std::array<std::vector<double>,2> amplitude{{*baseView.proj0,*baseView.proj1}};
         for(unsigned colIdx=0;colIdx<2;++colIdx) {
@@ -4747,7 +4747,7 @@ public:
         std::array<std::vector<double>,14> slotPreds{};
         std::array<const Trajectory*,14> slotTrajs{};
         const unsigned infoMaxW=regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()
-            ?ReticleNestedPoolGuardV1::maxWorkers(maximumPhaseWorkersV5):1u;
+            ?ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5):1u;
         if(infoMaxW>=2u&&phasePoolV5.syncEnvironment()) {
             bool allInputsOk=true;
             for(unsigned coord=0;coord<7u;++coord) {
@@ -4808,7 +4808,7 @@ public:
                             std::shared_ptr<conic_moments_v4::Bank> bM6=fullM6?getOrCreatePhaseBankV5(cutM6):nullptr;
                             struct WarmTask {const conic_moments_v4::Bank* bank;unsigned col;};
                             std::vector<WarmTask> warmTasks;
-                            std::array<CachedPhaseBankV5*,3> warmEntries{};
+                            std::array<CachedPhaseBank*,3> warmEntries{};
                             std::array<std::pair<unsigned,unsigned>,3> warmRanges{};
                             unsigned warmEntryCount=0u;
                             const auto collectWarmInfo=[&](double cut,const std::shared_ptr<conic_moments_v4::Bank>& bk,const Trajectory* tr,double padX,double wBox) {
@@ -4827,7 +4827,7 @@ public:
                                     if(tr->x[ti]>maxX)maxX=tr->x[ti];
                                 }
                                 if(!(minX<=maxX))return;
-                                CachedPhaseBankV5* entry=nullptr;
+                                CachedPhaseBank* entry=nullptr;
                                 for(auto& item:phaseBankCacheV5)if(exactScalar(item.cutoff,cut)){entry=&item;break;}
                                 const double rLeft=std::max(fLW,minX-padX-.5*wBox),rRight=std::min(fRW,maxX+padX+.5*wBox);
                                 unsigned cBegin=p.width,cEnd=0;
@@ -4851,7 +4851,7 @@ public:
                             if(bP6)collectWarmInfo(cutP6,bP6,baseTraj,0.0,q[4]);
                             if(bM6)collectWarmInfo(cutM6,bM6,baseTraj,0.0,q[4]);
                             std::array<bool,14> slotOk{},slotRefused{},slotFallback{};
-                            std::array<JacSlotStatsV5,14> slotStats{};
+                            std::array<JacSlotStats,14> slotStats{};
                             std::array<std::exception_ptr,maximumPhaseWorkersV5> slotErrors{};
                             std::atomic<std::size_t> nextWarm{0u};
                             std::atomic<unsigned> nextSlot{0u};
@@ -4880,9 +4880,9 @@ public:
                                     slotErrors[worker]=std::current_exception();
                                 }
                             };
-                            const auto tInfo0=profile.enabled?LocalProfileV2::Clock::now():LocalProfileV2::Clock::time_point{};
+                            const auto tInfo0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
                             phasePoolV5.run(infoWorkers,runInfo);
-                            const double infoWallUs=profile.enabled?std::chrono::duration<double,std::micro>(LocalProfileV2::Clock::now()-tInfo0).count():0.0;
+                            const double infoWallUs=profile.enabled?std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-tInfo0).count():0.0;
                             for(unsigned i=0;i<warmEntryCount;++i)warmEntries[i]->markWarmedRange(warmRanges[i].first,warmRanges[i].second);
                             for(const auto& err:slotErrors)if(err)std::rethrow_exception(err);
                             bool anyFallback=false,anyRefused=false,allOk=true;
@@ -4908,9 +4908,9 @@ public:
                                     }
                                 }
                                 if(profile.enabled) {
-                                    profile.calls[LocalProfileV2::BasisWork]+=14u;
-                                    profile.micros[LocalProfileV2::BasisWork]+=infoWallUs;
-                                    profile.micros[LocalProfileV2::Regional]+=infoWallUs;
+                                    profile.calls[LocalProfile::BasisWork]+=14u;
+                                    profile.micros[LocalProfile::BasisWork]+=infoWallUs;
+                                    profile.micros[LocalProfile::Regional]+=infoWallUs;
                                     ++profile.parallelBatches;
                                     profile.parallelWorkersPeak=std::max<std::size_t>(profile.parallelWorkersPeak,infoWorkers);
                                 }
@@ -5033,7 +5033,7 @@ public:
     }
     V world(V optical) const {return unit(add(scale(forward,optical.x),add(scale(right,optical.y),scale(vertical,optical.z))));}
     std::optional<std::array<double,5>> mode(const Shape& q,unsigned branch,const Fit& fit) {
-        LocalTimerV2 timer(&profile,LocalProfileV2::ModeWork);
+        LocalTimer timer(&profile,LocalProfile::ModeWork);
         const auto route=path(q,branch);if(!route||route->domainBoundary)return std::nullopt;
         const auto info=information(q,branch,fit);if(!info)return std::nullopt;
         const auto firstPhoton=photonAtState(*route,first-measured.timeS),lastPhoton=photonAtState(*route,last-measured.timeS);
@@ -5082,12 +5082,12 @@ public:
         modeCache=true;sources.clear();sources.reserve(1024);modeTrajectories.clear();modeTrajMap.clear();lastShape.reset();lastBasis.reset();
         // Exact O(1) incremental evaluator of ThermalReticleReceiverV1::finiteMirrorEnvelopeV1
         // so large mode banks avoid O(M^2) full-vector rescans while preserving 0-ULP parity.
-        struct IncrementalMirrorEnvelopeV5 {
+        struct IncrementalMirrorEnvelope {
             const ThermalReticleConfigV1& cfg;
             double hx=0,hy=0,lowX=0,highX=0,lowY=0,highY=0,envelope=0,selectedClearance=0;
             V selectedRay{};
             bool initialized=false,ok=false;
-            explicit IncrementalMirrorEnvelopeV5(const ThermalReticleConfigV1& config) noexcept
+            explicit IncrementalMirrorEnvelope(const ThermalReticleConfigV1& config) noexcept
                 : cfg(config), hx(.5*config.detector.width*config.detector.pixelPitchRad),
                   hy(.5*config.detector.height*config.detector.pixelPitchRad),
                   lowX(-hx), highX(hx), lowY(-hy), highY(hy),
@@ -5334,7 +5334,7 @@ public:
                             }
                         }
                         if(!tasks.empty()) {
-                            const unsigned maxW=ReticleNestedPoolGuardV1::maxWorkers(maximumPhaseWorkersV5);
+                            const unsigned maxW=ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5);
                             const unsigned workers=std::min<unsigned>(maxW,static_cast<unsigned>(tasks.size()));
                             if(workers>=2u&&phasePoolV5.syncEnvironment()) {
                                 std::atomic<std::size_t> nextTask{0u};
@@ -5366,7 +5366,7 @@ public:
                 }
             }
             for(Trajectory* tr:allPrecomputedTrajs) {
-                std::vector<conic_moments_v4::RegionMomentsV5>().swap(tr->precomputedRegions);
+                std::vector<conic_moments_v4::RegionMoments>().swap(tr->precomputedRegions);
             }
         }
         profile.checkpoint("modes.end",selected.fit.cost/variance,unresolved);
@@ -5400,10 +5400,10 @@ bool validOptics(const Optics& optics) {
         std::all_of(optics.nuisance.begin(),optics.nuisance.end(),[&](const auto& column){return column.size()==c.samplesPerScan;});
 }
 }
-std::shared_ptr<WorkerPoolV5> makeWorkerPoolV5() {
-    return std::make_shared<WorkerPoolV5>();
+std::shared_ptr<WorkerPool> makeWorkerPoolV5() {
+    return std::make_shared<WorkerPool>();
 }
-void runWorkerPoolV5(WorkerPoolV5& pool,unsigned workers,void (*fn)(const void*,unsigned),const void* context) {
+void runWorkerPoolV5(WorkerPool& pool,unsigned workers,void (*fn)(const void*,unsigned),const void* context) {
     if(!fn)return;
     if(workers<=1u){fn(context,0u);return;}
     if(pool.pool.syncEnvironment()) {
@@ -5413,8 +5413,8 @@ void runWorkerPoolV5(WorkerPoolV5& pool,unsigned workers,void (*fn)(const void*,
         fn(context,0u);
     }
 }
-std::shared_ptr<const OpticsCacheV5> makeOpticsCacheV5(const Optics& optics) {
-    auto cache=std::make_shared<OpticsCacheV5>();
+std::shared_ptr<const OpticsCache> makeOpticsCacheV5(const Optics& optics) {
+    auto cache=std::make_shared<OpticsCache>();
     populateCachedOpticsDataV5(optics,cache->data);
     return cache;
 }
@@ -5424,12 +5424,12 @@ bool certifiedSubsetRefusalV2(const std::vector<double>& target,
     const std::array<double,2>& columnErrors,double allowedResidualNorm) {
     return certifiedTwoColumnRefusal(target,columns,targetError,columnErrors,allowedResidualNorm);
 }
-void infer(const Optics& optics,ThermalReticleResultV1& result,V pointing,V up,ThermalReticleMovingDiagnosticV2* output) {
+void infer(const Optics& optics,ThermalReticleResultV1& result,V pointing,V up,ThermalReticleMovingDiagnostic* output) {
     infer(optics,result,pointing,up,output,nullptr);
 }
-void infer(const Optics& optics,ThermalReticleResultV1& result,V pointing,V up,ThermalReticleMovingDiagnosticV2* output,
-    const ThermalReticleMeasuredPriorV2* prior) {
-    ThermalReticleMovingDiagnosticV2 diagnostic;diagnostic.refusal=1;
+void infer(const Optics& optics,ThermalReticleResultV1& result,V pointing,V up,ThermalReticleMovingDiagnostic* output,
+    const ThermalReticleMeasuredPrior* prior) {
+    ThermalReticleMovingDiagnostic diagnostic;diagnostic.refusal=1;
     const auto& c=optics.policy;
     const auto validTime=[](double x){return std::isfinite(x)&&x>=0;};
     if(!validOptics(optics)||!result.valid||!result.complete||result.saturated||!result.features.empty()||

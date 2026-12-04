@@ -2417,7 +2417,7 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
     // Aircraft control still runs at the configured FDM rate; lost crews hold.
     if (e->info.role != ms::Role::Weapon && static_cast<unsigned>(subStep) % e->controlDivider == 0 && !e->crewLost) {
         control::ControlContext ctx{e->info.id, e->working, e->sensed.state, options_.dt * e->controlDivider, &stepView_, &e->rng};
-        control::OwnRotorPlantV1 rotor;
+        control::OwnRotorPlant rotor;
         double acceleration[3],lag[3];
         if(auto* native=dynamic_cast<sim::JsbsimModel*>(&model);
            native && native->ownRotorAirframeAccelerationV1(acceleration,lag,rotor.specificForceBody,rotor.passiveForceIncluded)) {
@@ -2451,7 +2451,7 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
                 rotor.positionController=dynamic_cast<const control::RotorPosition*>(e->stack.controller(control::Level::Position));
             }
         }
-        control::OwnRotorPlantScopeV1 ownPlant(&stepView_,e->info.id,rotor);
+        control::OwnRotorPlantScope ownPlant(&stepView_,e->info.id,rotor);
         e->stack.update(ctx, e->inputs);
         // the effectors ControlInputs has no room for, when their demand changes
         const auto& fx = e->stack.effectors();

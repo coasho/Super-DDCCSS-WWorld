@@ -171,14 +171,14 @@ void World::separatedAt(Entry& e, int section, const sim::VehicleState* as, cons
             emit(rootFlash);
         }
     } else {
-        // LegacyCompatible mode: retain jsbsim:<piece> child vehicles & MaterialOwnerHandoffV3 for SIM-M02/M03 tests,
+        // LegacyCompatible mode: retain jsbsim:<piece> child vehicles & MaterialOwnerHandoff for SIM-M02/M03 tests,
         // while also populating passive fracture shards in DebrisField.
         const auto pieceId=launchPiece(e,section,part);
         if(auto* piece=entry(pieceId);piece&&inherited) {
             piece->damageOwnedSection=section;
             piece->damage=std::move(inherited);piece->damageRng=Rng::forVehicle(options_.seed,kDamageStream,pieceId);
             if(damageContinuation_&&!damageContinuation_->pending.empty()) {
-                ms::damage::MaterialOwnerHandoffV3 handoff;
+                ms::damage::MaterialOwnerHandoff handoff;
                 handoff.from=e.info.id;handoff.fromGeneration=e.info.generation;
                 handoff.to=piece->info.id;handoff.toGeneration=piece->info.generation;
                 if(!ms::damage::prepareMaterialOwnerHandoffV3(handoff,a,piece->damage->attachedGeometry()))

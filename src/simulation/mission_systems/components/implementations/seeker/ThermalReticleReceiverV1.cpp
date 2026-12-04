@@ -284,9 +284,9 @@ thread_local const std::atomic<unsigned>* gReticleActiveJobs=nullptr;
 thread_local unsigned gReticleWorkerBudget=0u;
 // Join-before-return worker launcher: avoids Windows DLL_PROCESS_DETACH loader-lock
 // deadlocks that occur when static/thread_local worker threads join during DLL unload.
-// Inside World's parallel VehiclePool workers, ReticleNestedPoolGuardV1 blocks nested
+// Inside World's parallel VehiclePool workers, ReticleNestedPoolGuard blocks nested
 // dispatch so this runs synchronously with zero thread creation overhead.
-struct DirectReticleLauncherV1 {
+struct DirectReticleLauncher {
     template<class Fn>
     void run(unsigned workers,const Fn& fn) const {
         if(workers<=1u){fn(0u);return;}
@@ -297,12 +297,12 @@ struct DirectReticleLauncherV1 {
         for(auto& t:pool)if(t.joinable())t.join();
     }
 };
-DirectReticleLauncherV1& threadLocalReticlePool() noexcept {
-    static DirectReticleLauncherV1 launcher;
+DirectReticleLauncher& threadLocalReticlePool() noexcept {
+    static DirectReticleLauncher launcher;
     return launcher;
 }
 template<class Fn>
-void runReceiverPoolV5(std::shared_ptr<moving_radiator_v2::WorkerPoolV5>& slot,unsigned workers,const Fn& fn) {
+void runReceiverPoolV5(std::shared_ptr<moving_radiator_v2::WorkerPool>& slot,unsigned workers,const Fn& fn) {
     if(workers<=1u){fn(0u);return;}
     if(!slot)slot=moving_radiator_v2::makeWorkerPoolV5();
     const auto thunk=[](const void* ctx,unsigned id){(*static_cast<const Fn*>(ctx))(id);};
@@ -310,11 +310,11 @@ void runReceiverPoolV5(std::shared_ptr<moving_radiator_v2::WorkerPoolV5>& slot,u
 }
 using namespace measured;
 using V=weapon::V3;
-struct UnitGroundClockV2 {
+struct UnitGroundClock {
     using Clock=std::chrono::steady_clock;
-    ThermalGroundWorkV2* work;bool original;Clock::time_point began{};
-    UnitGroundClockV2(ThermalGroundWorkV2* report,bool native):work(report),original(native){if(work)began=Clock::now();}
-    ~UnitGroundClockV2(){if(work){const double us=std::chrono::duration<double,std::micro>(Clock::now()-began).count();if(original)work->originalMicros+=us;else work->totalMicros+=us;}}
+    ThermalGroundWork* work;bool original;Clock::time_point began{};
+    UnitGroundClock(ThermalGroundWork* report,bool native):work(report),original(native){if(work)began=Clock::now();}
+    ~UnitGroundClock(){if(work){const double us=std::chrono::duration<double,std::micro>(Clock::now()-began).count();if(original)work->originalMicros+=us;else work->totalMicros+=us;}}
 };
 
 constexpr double pi=3.14159265358979323846;
@@ -481,27 +481,27 @@ bool dampedBoxStep(const std::array<std::vector<double>,Dimension>& jacobian,con
 }
 }
 
-ReticleNestedPoolGuardV1::ReticleNestedPoolGuardV1(bool block) noexcept
+ReticleNestedPoolGuard::ReticleNestedPoolGuard(bool block) noexcept
     : previous(gReticleNestedPoolBlocked), previousActiveJobs(gReticleActiveJobs), previousBudget(gReticleWorkerBudget) {
     gReticleNestedPoolBlocked=block;
     gReticleActiveJobs=nullptr;
     gReticleWorkerBudget=0u;
 }
-ReticleNestedPoolGuardV1::ReticleNestedPoolGuardV1(const std::atomic<unsigned>* activeJobs,unsigned workerBudget) noexcept
+ReticleNestedPoolGuard::ReticleNestedPoolGuard(const std::atomic<unsigned>* activeJobs,unsigned workerBudget) noexcept
     : previous(gReticleNestedPoolBlocked), previousActiveJobs(gReticleActiveJobs), previousBudget(gReticleWorkerBudget) {
     gReticleNestedPoolBlocked=(activeJobs!=nullptr);
     gReticleActiveJobs=activeJobs;
     gReticleWorkerBudget=workerBudget;
 }
-ReticleNestedPoolGuardV1::~ReticleNestedPoolGuardV1() noexcept {
+ReticleNestedPoolGuard::~ReticleNestedPoolGuard() noexcept {
     gReticleNestedPoolBlocked=previous;
     gReticleActiveJobs=previousActiveJobs;
     gReticleWorkerBudget=previousBudget;
 }
-bool ReticleNestedPoolGuardV1::blocked() noexcept {
+bool ReticleNestedPoolGuard::blocked() noexcept {
     return gReticleNestedPoolBlocked && gReticleActiveJobs==nullptr;
 }
-unsigned ReticleNestedPoolGuardV1::maxWorkers(unsigned cap) noexcept {
+unsigned ReticleNestedPoolGuard::maxWorkers(unsigned cap) noexcept {
     if(cap<=1u)return cap;
     const unsigned hw=std::max(1u,std::thread::hardware_concurrency());
     // Reserve logical-thread headroom for concurrent Viewer/Vulkan/OS threads so
@@ -604,7 +604,7 @@ void ThermalReticleReceiverV1::project(std::vector<double>& values) const {
 namespace {
 // L1-resident cubic Hermite table for P(z) = z * Phi(z) + phi(z) on [-8, 8]
 // with h = 1/128 (2049 nodes = 32 KB). Max error <= h^4 / 384 * phi(0) < 4e-12.
-struct GaussianPrimitiveHermiteTableV1 {
+struct GaussianPrimitiveHermiteTable {
     static constexpr double kLo = -8.0;
     static constexpr double kHi = 8.0;
     static constexpr double kInvH = 128.0;
@@ -612,7 +612,7 @@ struct GaussianPrimitiveHermiteTableV1 {
     static constexpr unsigned kNodes = static_cast<unsigned>((kHi - kLo) * kInvH) + 1u;
     struct Node { double p = 0., d = 0.; };
     std::array<Node, kNodes> nodes{};
-    GaussianPrimitiveHermiteTableV1() {
+    GaussianPrimitiveHermiteTable() {
         const double invSqrt2 = 1.0 / std::sqrt(2.0);
         const double invSqrt2Pi = 1.0 / std::sqrt(2.0 * pi);
         for (unsigned i = 0; i < kNodes; ++i) {
@@ -636,8 +636,8 @@ struct GaussianPrimitiveHermiteTableV1 {
         return ((a3 * t + a2) * t + d0) * t + p0;
     }
 };
-const GaussianPrimitiveHermiteTableV1& gaussianPrimitiveTableV1() noexcept {
-    static const GaussianPrimitiveHermiteTableV1 table;
+const GaussianPrimitiveHermiteTable& gaussianPrimitiveTableV1() noexcept {
+    static const GaussianPrimitiveHermiteTable table;
     return table;
 }
 inline double gaussianIntervalFastV1(double low,double high,double pixelLow,double pixelHigh,double sigma) noexcept {
@@ -941,7 +941,7 @@ bool reticlePrecomputeKeyEqual(const ThermalReticleConfigV1& a,const ThermalReti
 }
 bool ThermalReticleReceiverV1::configure(const ThermalReticleConfigV1& c,std::string& error) {
     if(!validConfig(c)){error="invalid finite conical-scan reticle policy";return false;}
-    struct CacheEntry {ThermalReticleConfigV1 key;std::shared_ptr<const PrecomputedV1> value;};
+    struct CacheEntry {ThermalReticleConfigV1 key;std::shared_ptr<const Precomputed> value;};
     static std::mutex cacheMutex;
     static std::vector<CacheEntry> cache;
     {
@@ -957,7 +957,7 @@ bool ThermalReticleReceiverV1::configure(const ThermalReticleConfigV1& c,std::st
         }
     }
     // Transactional configuration: no rejected policy mutates an active receiver.
-    auto built=std::make_shared<PrecomputedV1>();
+    auto built=std::make_shared<Precomputed>();
     const auto& p=c.detector;const auto pixels=static_cast<std::size_t>(p.width)*p.height;
     const double pixelArea=p.pixelPitchRad*p.pixelPitchRad;
     built->weights.assign(static_cast<std::size_t>(c.samplesPerScan)*pixels,0);
@@ -967,7 +967,7 @@ bool ThermalReticleReceiverV1::configure(const ThermalReticleConfigV1& c,std::st
     const unsigned symCols=(p.width+1u)/2u;
     built->symWeightedWeights.assign(static_cast<std::size_t>(p.height)*symCols*c.samplesPerScan,0);
     built->rowFullWave.assign(static_cast<std::size_t>(p.height)*c.samplesPerScan,0);
-    const unsigned cfgWorkers=std::min(ReticleNestedPoolGuardV1::maxWorkers(16u),std::max(1u,p.height));
+    const unsigned cfgWorkers=std::min(ReticleNestedPoolGuard::maxWorkers(16u),std::max(1u,p.height));
     {
         std::atomic<unsigned> nextRow{0u};
         const auto rowWork=[&](unsigned) {
@@ -1210,7 +1210,7 @@ bool ThermalReticleReceiverV1::configure(const ThermalReticleConfigV1& c,std::st
     const auto stride=static_cast<std::size_t>(built->supportColumns+1)*c.samplesPerScan;
     built->supportPrefix.assign(static_cast<std::size_t>(built->supportRows+1)*stride,0.);
     {
-        const unsigned supWorkers=std::min(ReticleNestedPoolGuardV1::maxWorkers(16u),std::max(1u,built->supportRows));
+        const unsigned supWorkers=std::min(ReticleNestedPoolGuard::maxWorkers(16u),std::max(1u,built->supportRows));
         std::vector<double> cellSpots(static_cast<std::size_t>(built->supportRows)*built->supportColumns*c.samplesPerScan,0.);
         std::atomic<unsigned> nextRow{0u};
         const auto supWork=[&](unsigned) {
@@ -1235,7 +1235,7 @@ bool ThermalReticleReceiverV1::configure(const ThermalReticleConfigV1& c,std::st
                     built->supportPrefix[here-c.samplesPerScan+j]-built->supportPrefix[here-stride-c.samplesPerScan+j];
         }
     }
-    std::shared_ptr<const PrecomputedV1> frozen=std::move(built);
+    std::shared_ptr<const Precomputed> frozen=std::move(built);
     {
         std::lock_guard<std::mutex> lock(cacheMutex);
         bool exists=false;
@@ -1270,7 +1270,7 @@ ThermalReticleResultV1 ThermalReticleReceiverV1::expose(const ThermalSceneFrameV
 }
 
 ThermalReticleResultV1 ThermalReticleReceiverV1::exposeWithMeasuredPriorV2(
-    const ThermalSceneFrameV1& scene,V pointing,std::uint64_t seed,const ThermalReticleMeasuredPriorV2* prior) {
+    const ThermalSceneFrameV1& scene,V pointing,std::uint64_t seed,const ThermalReticleMeasuredPrior* prior) {
     return exposeWithMeasuredPriorV2(scene,pointing,seed,prior,nullptr);
 }
 
@@ -1278,7 +1278,7 @@ namespace {
 // Cutoff-independent full-frame geometry prepared once per fitHorizon() / expose()
 // call so candidate cutoffs reuse row/column Gaussian intervals, tangents and 1D
 // Gauss quadrature nodes for X = U(-pitch/2, pitch/2) + sigma * Z.
-struct UnitGroundPrepV1 {
+struct UnitGroundPrep {
     ThermalImageConfigV1 p;
     V forward{},nativeUp{},right{},vertical{};
     double pitch=0,sigma=0,margin=0,pixelArea=0,halfX=0,halfY=0;
@@ -1481,8 +1481,8 @@ struct UnitGroundPrepV1 {
         return true;
     }
 
-    static UnitGroundPrepV1 build(const ThermalImageConfigV1& cfg,V pointing,V up) {
-        UnitGroundPrepV1 g;g.p=cfg;
+    static UnitGroundPrep build(const ThermalImageConfigV1& cfg,V pointing,V up) {
+        UnitGroundPrep g;g.p=cfg;
         if(!ThermalImageReceiverV1::validConfig(cfg)||!finite(pointing)||norm(pointing)<=0||
            !finite(up)||std::abs(norm(up)-1)>1e-6)return g;
         g.forward=unit(pointing);g.nativeUp=unit(up);
@@ -2400,14 +2400,14 @@ struct UnitGroundPrepV1 {
 std::optional<std::vector<double>> ThermalReticleReceiverV1::fastBackgroundRadianceV1(
     const ThermalImageConfigV1& cfg,V pointing,V up,
     double skyRadianceWm2Sr,double groundRadianceWm2Sr,double groundHorizonCosine) {
-    const auto prep=UnitGroundPrepV1::build(cfg,pointing,up);
+    const auto prep=UnitGroundPrep::build(cfg,pointing,up);
     if(!prep.valid||!prep.monoOk)return std::nullopt;
     return prep.evaluateBackground(skyRadianceWm2Sr,groundRadianceWm2Sr,groundHorizonCosine);
 }
 
 ThermalReticleResultV1 ThermalReticleReceiverV1::exposeWithMeasuredPriorV2(
-    const ThermalSceneFrameV1& scene,V pointing,std::uint64_t seed,const ThermalReticleMeasuredPriorV2* prior,
-    ThermalReticleMovingDiagnosticV2* movingDiagnostic) {
+    const ThermalSceneFrameV1& scene,V pointing,std::uint64_t seed,const ThermalReticleMeasuredPrior* prior,
+    ThermalReticleMovingDiagnostic* movingDiagnostic) {
     if(movingDiagnostic)*movingDiagnostic={};
     const auto& c=config_;const auto& p=c.detector;
     if(!validConfig(c)||!precomputed_||!ThermalImageReceiverV1::validScene(scene,p)||scene.timeS<lastTimeS_||!finite(pointing)||norm(pointing)<=0)return {};
@@ -2438,7 +2438,7 @@ ThermalReticleResultV1 ThermalReticleReceiverV1::exposeWithMeasuredPriorV2(
     const double alpha=-std::expm1(-1/(c.frequencyHz*c.samplesPerScan*p.pixelResponseTimeS));
     auto optical=p;optical.exposureSamples=1;optical.integrationTimeS=p.integrationTimeS/p.exposureSamples;
     std::vector<double> background;
-    const auto bgPrep=UnitGroundPrepV1::build(optical,pointing,scene.up);
+    const auto bgPrep=UnitGroundPrep::build(optical,pointing,scene.up);
     if(bgPrep.valid&&bgPrep.monoOk) {
         if(auto fastBg=bgPrep.evaluateBackground(scene.skyRadianceWm2Sr,scene.groundRadianceWm2Sr,scene.groundHorizonCosine))
             background=std::move(*fastBg);
@@ -2603,7 +2603,7 @@ ThermalReticleResultV1 ThermalReticleReceiverV1::exposeWithMeasuredPriorV2(
             std::vector<double> yEdges,xEdges;
             std::vector<std::size_t> active;
             std::vector<FastDeltaVisible> visible,horizontal;
-            conic_moments_v4::FieldWorkspaceV5 conicWs;
+            conic_moments_v4::FieldWorkspace conicWs;
             void ensureMulti(std::size_t nPixels,std::size_t nPatches) {
                 if(deltaBuf.size()!=nPixels)deltaBuf.assign(nPixels,0.);
                 if(touched.capacity()<256u)touched.reserve(256u);
@@ -3009,7 +3009,7 @@ ThermalReticleResultV1 ThermalReticleReceiverV1::exposeWithMeasuredPriorV2(
 }
 
 void ThermalReticleReceiverV1::inferStaticHorizonForCalibrationV2(ThermalReticleResultV1& result,V pointing,V up,
-    const ThermalReticleMeasuredPriorV2* prior) const {
+    const ThermalReticleMeasuredPrior* prior) const {
     result.horizonDiagnostic={};
     result.features.clear();result.bearingResolved=false;result.preciseBearing=false;
     result.fitSnr=0;result.fitResidual=0;result.compactFitSnr=0;result.compactFitResidual=0;
@@ -3028,12 +3028,12 @@ void ThermalReticleReceiverV1::inferMeasuredV1(ThermalReticleResultV1& result,V 
 }
 
 void ThermalReticleReceiverV1::inferMeasuredWithPriorV2(ThermalReticleResultV1& result,V pointing,V up,
-    const ThermalReticleMeasuredPriorV2* prior) const {
+    const ThermalReticleMeasuredPrior* prior) const {
     inferMeasuredWithPriorV2(result,pointing,up,prior,nullptr);
 }
 
 void ThermalReticleReceiverV1::inferMeasuredWithPriorV2(ThermalReticleResultV1& result,V pointing,V up,
-    const ThermalReticleMeasuredPriorV2* prior,ThermalReticleMovingDiagnosticV2* movingDiagnostic) const {
+    const ThermalReticleMeasuredPrior* prior,ThermalReticleMovingDiagnostic* movingDiagnostic) const {
     if(movingDiagnostic)*movingDiagnostic={};
     result.horizonDiagnostic={};
     result.features.clear();result.bearingResolved=false;result.preciseBearing=false;
@@ -3061,12 +3061,12 @@ void ThermalReticleReceiverV1::inferMeasuredWithPriorV2(ThermalReticleResultV1& 
 }
 
 void ThermalReticleReceiverV1::inferMovingMeasuredV2(ThermalReticleResultV1& result,V pointing,V up,
-    ThermalReticleMovingDiagnosticV2* diagnostic) const {
+    ThermalReticleMovingDiagnostic* diagnostic) const {
     inferMovingMeasuredWithPriorV2(result,pointing,up,nullptr,diagnostic);
 }
 
 void ThermalReticleReceiverV1::inferMovingMeasuredWithPriorV2(ThermalReticleResultV1& result,V pointing,V up,
-    const ThermalReticleMeasuredPriorV2* prior,ThermalReticleMovingDiagnosticV2* diagnostic) const {
+    const ThermalReticleMeasuredPrior* prior,ThermalReticleMovingDiagnostic* diagnostic) const {
     if(!precomputed_)return;
     const auto& pre=*precomputed_;
     if(!movingPoolV5_.pool)movingPoolV5_.pool=moving_radiator_v2::makeWorkerPoolV5();
@@ -3568,8 +3568,8 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
                 if(width*pre.supportPitch>p.width*p.pixelPitchRad||height*pre.supportPitch>p.height*p.pixelPitchRad)continue;
                 sizePairs.emplace_back(width,height);
             }
-            std::vector<std::vector<PrecomputedV1::SupportRectEntry>> perGroup(sizePairs.size());
-            const unsigned normWorkers=std::min(ReticleNestedPoolGuardV1::maxWorkers(16u),std::max(1u,static_cast<unsigned>(sizePairs.size())));
+            std::vector<std::vector<Precomputed::SupportRectEntry>> perGroup(sizePairs.size());
+            const unsigned normWorkers=std::min(ReticleNestedPoolGuard::maxWorkers(16u),std::max(1u,static_cast<unsigned>(sizePairs.size())));
             std::atomic<std::size_t> nextPair{0u};
             const auto normWork=[&](unsigned) {
                 std::vector<double> rowSlice(static_cast<std::size_t>(pCols)*count,0.);
@@ -3616,7 +3616,7 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
                                 for(unsigned j=0;j<count;++j){const double v=s1[j]-s0[j];rawNorm2+=v*v;}
                             }
                             if(rawNorm2<=minRawNorm2)continue;
-                            outRects.push_back(PrecomputedV1::SupportRectEntry{row,col,row0,row1,col0,col1,x,y,1.0/rawNorm2});
+                            outRects.push_back(Precomputed::SupportRectEntry{row,col,row0,row1,col0,col1,x,y,1.0/rawNorm2});
                         }
                     }
                 }
@@ -3627,7 +3627,7 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
             pre.supportRects.reserve(totalRects);
             for(std::size_t idx=0;idx<sizePairs.size();++idx) {
                 if(perGroup[idx].empty())continue;
-                PrecomputedV1::SupportSizeGroup grp{};
+                Precomputed::SupportSizeGroup grp{};
                 grp.width=sizePairs[idx].first;grp.height=sizePairs[idx].second;
                 grp.widthRad=grp.width*pre.supportPitch;grp.heightRad=grp.height*pre.supportPitch;
                 grp.begin=pre.supportRects.size();
@@ -3685,7 +3685,7 @@ void ThermalReticleReceiverV1::fit(ThermalReticleResultV1& result,V pointing,V u
         // bounded; source geometry/labels never supply a seed.
         std::stable_sort(supportSeeds.begin(),supportSeeds.end(),[](const Seed& a,const Seed& b){return a.score>b.score;});
         const auto budget=std::min<std::size_t>(16,supportSeeds.size());
-        const unsigned seedWorkers=std::min(ReticleNestedPoolGuardV1::maxWorkers(16u),static_cast<unsigned>(budget));
+        const unsigned seedWorkers=std::min(ReticleNestedPoolGuard::maxWorkers(16u),static_cast<unsigned>(budget));
         std::fenv_t callerEnv{};
         if(seedWorkers>=2u&&budget>=2u&&std::fegetenv(&callerEnv)==0) {
 #if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
@@ -3864,7 +3864,7 @@ std::optional<std::vector<double>> ThermalReticleReceiverV1::unitGroundFieldMemo
 std::optional<std::vector<double>> ThermalReticleReceiverV1::unitGroundFieldProfileV2(
     const ThermalImageConfigV1& p,V pointing,V up,double cutoff,
     const std::optional<std::array<double,4>>& region,
-    const std::function<const std::vector<double>*()>& nativeBackground,ThermalGroundWorkV2* work,bool* accelerated) {
+    const std::function<const std::vector<double>*()>& nativeBackground,ThermalGroundWork* work,bool* accelerated) {
     return unitGroundFieldImplV2(p,pointing,up,cutoff,region,nativeBackground,work,accelerated,false);
 }
 std::optional<std::vector<double>> ThermalReticleReceiverV1::unitGroundFieldFastV2(
@@ -3876,9 +3876,9 @@ std::optional<std::vector<double>> ThermalReticleReceiverV1::unitGroundFieldFast
 std::optional<std::vector<double>> ThermalReticleReceiverV1::unitGroundFieldImplV2(
     const ThermalImageConfigV1& p,V pointing,V up,double cutoff,
     const std::optional<std::array<double,4>>& region,
-    const std::function<const std::vector<double>*()>& nativeBackground,ThermalGroundWorkV2* work,bool* accelerated,bool fastNativeFallback) {
+    const std::function<const std::vector<double>*()>& nativeBackground,ThermalGroundWork* work,bool* accelerated,bool fastNativeFallback) {
     if(work){*work={};work->fallbackReason=7;}
-    UnitGroundClockV2 totalClock(work,false);
+    UnitGroundClock totalClock(work,false);
     std::unordered_set<std::uint64_t> diagnosticSamples;
 
     if(accelerated)*accelerated=false;
@@ -3893,18 +3893,18 @@ std::optional<std::vector<double>> ThermalReticleReceiverV1::unitGroundFieldImpl
         nearestRounding=nearestRounding&&(_mm_getcsr()&0x6000u)==0;
 #endif
         if(nearestRounding) {
-            struct UnitPrepCacheV1 {
+            struct UnitPrepCache {
                 unsigned width=0,height=0;
                 std::array<std::uint64_t,8> keyBits{};
-                UnitGroundPrepV1 prep;
+                UnitGroundPrep prep;
                 bool ready=false;
             };
-            thread_local UnitPrepCacheV1 cache;
+            thread_local UnitPrepCache cache;
             std::array<std::uint64_t,8> bits{};
             const double vals[8]={p.pixelPitchRad,p.psfSigmaRad,pointing.x,pointing.y,pointing.z,up.x,up.y,up.z};
             std::memcpy(bits.data(),vals,sizeof(vals));
             if(!cache.ready||cache.width!=p.width||cache.height!=p.height||cache.keyBits!=bits) {
-                cache.prep=UnitGroundPrepV1::build(p,pointing,up);
+                cache.prep=UnitGroundPrep::build(p,pointing,up);
                 cache.width=p.width;cache.height=p.height;cache.keyBits=bits;cache.ready=true;
             }
             if(auto fast=cache.prep.evaluateFullFrame(cutoff,false)) {
@@ -3919,7 +3919,7 @@ std::optional<std::vector<double>> ThermalReticleReceiverV1::unitGroundFieldImpl
     const auto vertical=unit(cross(right,forward));
     auto optical=p;optical.exposureSamples=1;
     const auto original=[&]()->std::optional<std::vector<double>> {
-        UnitGroundClockV2 nativeClock(work,true);if(work)++work->originalCalls;
+        UnitGroundClock nativeClock(work,true);if(work)++work->originalCalls;
         ThermalSceneFrameV1 hypothesis;hypothesis.up=nativeUp;hypothesis.groundHorizonCosine=cutoff;hypothesis.groundRadianceWm2Sr=1;
         std::optional<ThermalIncidentFieldV1> ground;
         const std::vector<double>* native=nullptr;
@@ -4175,7 +4175,7 @@ void ThermalReticleReceiverV1::fitHorizon(ThermalReticleResultV1& result,V point
 }
 
 void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResultV1& result,V pointing,V up,
-    bool* backgroundExplained,bool nullOnly,const ThermalReticleMeasuredPriorV2* prior) const {
+    bool* backgroundExplained,bool nullOnly,const ThermalReticleMeasuredPrior* prior) const {
     auto& observed=result.horizonDiagnostic;observed={};observed.ownUp=up;observed.refusal=1;
     if(backgroundExplained)*backgroundExplained=false;
     if(!precomputed_)return;
@@ -4260,7 +4260,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
     // source rectangle, identity or horizon threshold reaches this inverse.
     struct GroundFieldEntry {double cutoff=0;std::vector<double> field;};
     std::vector<GroundFieldEntry> groundFieldCache;groundFieldCache.reserve(4);
-    const UnitGroundPrepV1 groundPrep=UnitGroundPrepV1::build(p,forward,verticalUp);
+    const UnitGroundPrep groundPrep=UnitGroundPrep::build(p,forward,verticalUp);
     const auto groundField=[&](double cutoff)->const std::vector<double>* {
         for(std::size_t idx=0;idx<groundFieldCache.size();++idx) {
             if(cutoff==groundFieldCache[idx].cutoff&&std::signbit(cutoff)==std::signbit(groundFieldCache[idx].cutoff)) {
@@ -4450,7 +4450,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
     groundPrep.ensureWaveBounds();
     std::vector<NullFit> coarse,minima;
     coarse.reserve(static_cast<std::size_t>(p.height)+1u);
-    const unsigned nullWorkers=std::min(ReticleNestedPoolGuardV1::maxWorkers(16u),static_cast<unsigned>(coarseCount));
+    const unsigned nullWorkers=std::min(ReticleNestedPoolGuard::maxWorkers(16u),static_cast<unsigned>(coarseCount));
     std::fenv_t nullEnv{};
     const bool canParallelNull=(groundPrep.valid&&groundPrep.monoOk&&groundPrep.waveAllUncut&&
         groundPrep.waveAllFullX&&groundPrep.symmetricX&&nullWorkers>=2u&&coarseCount>=8u&&
@@ -4727,7 +4727,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
         }
     };
     std::vector<StaticConicBankEntry> staticConicBanks;staticConicBanks.reserve(16);
-    conic_moments_v4::FieldWorkspaceV5 staticConicWs;
+    conic_moments_v4::FieldWorkspace staticConicWs;
     conic_moments_v4::ScopedX87ExtendedPrecision x87PrecisionGuard;
     const bool conicArithOk=conic_moments_v4::arithmeticAvailable();
     const auto conicEligible=[&](const std::array<double,4>& reg)->bool {
@@ -4779,7 +4779,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
         unsigned coldCount=0;
         for(unsigned col=cLo;col<cHi;++col)if(!entry->colWarmed(col))coldCols[coldCount++]=col;
         if(coldCount==0)return;
-        const unsigned wMax=ReticleNestedPoolGuardV1::maxWorkers(16u);
+        const unsigned wMax=ReticleNestedPoolGuard::maxWorkers(16u);
         std::fenv_t callerEnv{};
         if(coldCount>=4u&&wMax>=2u&&std::fegetenv(&callerEnv)==0) {
 #if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
@@ -4811,7 +4811,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
         }
         entry->markWarmedRange(cLo,cHi);
     };
-    const auto conicSubtractOcculted=[&](const conic_moments_v4::FieldWorkspaceV5& ws,const std::vector<double>& baseRaw,std::vector<double>& outRaw) {
+    const auto conicSubtractOcculted=[&](const conic_moments_v4::FieldWorkspace& ws,const std::vector<double>& baseRaw,std::vector<double>& outRaw) {
         outRaw=baseRaw;
         if(ws.activeRowCount==0||ws.colEnd<=ws.colBegin)return;
         std::vector<double> occRaw(count,0.);
@@ -5046,7 +5046,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
         };
         const auto solvePure=[&](const Parameters& q,const std::vector<double>& groundRawWave,
             const std::vector<double>* fullGroundField,const conic_moments_v4::Bank* bankPtr,
-            conic_moments_v4::FieldWorkspaceV5& ws,std::vector<double>& reduced)->bool {
+            conic_moments_v4::FieldWorkspace& ws,std::vector<double>& reduced)->bool {
             if(std::abs(q[0])>halfX||std::abs(q[1])>halfY||q[2]<0||q[3]<0||q[2]>2*halfX||q[3]>2*halfY||q[4]<low||q[4]>high)return false;
             std::vector<double> outside;
             bool sourceRelativeGround=false;
@@ -5105,7 +5105,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
             const double dSky=d+(sourceRelativeGround?q[2]*q[3]/pixelArea*b:0.);
             return std::isfinite(cost)&&std::isfinite(b)&&std::isfinite(dSky);
         };
-        const unsigned maxJacobianWorkers=ReticleNestedPoolGuardV1::maxWorkers(16u);
+        const unsigned maxJacobianWorkers=ReticleNestedPoolGuard::maxWorkers(16u);
         const double effTrustBound=residualBound+
             (nullCost/variance>400.0*residualBound?0.005*(nullCost/variance):0.0);
         const auto trust=[&](const Parameters& initial) {
@@ -5202,7 +5202,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
                         std::array<std::vector<double>,10> resAll;
                         std::array<bool,10> okAll{};
                         std::array<std::exception_ptr,16> errAll{};
-                        std::array<conic_moments_v4::FieldWorkspaceV5,16> wsAll{};
+                        std::array<conic_moments_v4::FieldWorkspace,16> wsAll{};
                         std::atomic<std::size_t> nextWarm{0u};
                         std::atomic<unsigned> nextSlot{0u};
                         const unsigned nWorkers=std::min(maxJacobianWorkers,std::max<unsigned>(10u,static_cast<unsigned>(warmJobs.size())));
@@ -5451,7 +5451,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
     std::vector<std::array<double,3>> screenedBudget(cutoffs.size()*4u);
     std::vector<std::shared_ptr<conic_moments_v4::Bank>> screenedBanks(cutoffs.size());
     {
-        const unsigned modeWorkers=std::min(ReticleNestedPoolGuardV1::maxWorkers(16u),static_cast<unsigned>(cutoffs.size()));
+        const unsigned modeWorkers=std::min(ReticleNestedPoolGuard::maxWorkers(16u),static_cast<unsigned>(cutoffs.size()));
         std::fenv_t callerEnv{};
         if(modeWorkers>=2u&&cutoffs.size()>=4u&&std::fegetenv(&callerEnv)==0) {
 #if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
@@ -5526,7 +5526,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
                     __asm__ __volatile__("fldcw %0"::"m"(callerCw));
 #endif
                 }
-                conic_moments_v4::FieldWorkspaceV5 ws;
+                conic_moments_v4::FieldWorkspace ws;
                 std::vector<double> rawOutside,outside,remaining(count,0.0);
                 while(true) {
                     const std::size_t ci=nextCi.fetch_add(1u,std::memory_order_relaxed);
@@ -5610,21 +5610,21 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
             runReceiverPoolV5(movingPoolV5_.pool,modeWorkers,screenWork);
         }
     }
-    struct ModeJobV5 {
+    struct ModeJob {
         Parameters q;
         double b=0.0,d=0.0;
         std::optional<double> variance;
         bool needSerialFallback=false;
     };
-    struct ModeGroupV5 {
+    struct ModeGroup {
         double cutoff=0.0,cPlus=0.0,cMinus=0.0;
         std::size_t jobBegin=0,jobEnd=0;
         std::size_t calCur=static_cast<std::size_t>(-1);
         std::size_t calPlus=static_cast<std::size_t>(-1);
         std::size_t calMinus=static_cast<std::size_t>(-1);
     };
-    std::vector<ModeJobV5> modeJobs;
-    std::vector<ModeGroupV5> modeGroups;
+    std::vector<ModeJob> modeJobs;
+    std::vector<ModeGroup> modeGroups;
     for(std::size_t ci=0;ci<cutoffs.size();++ci) {
         const double cutoff=cutoffs[ci];
         const std::size_t grpBegin=modeJobs.size();
@@ -5662,7 +5662,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
                 static_cast<std::size_t>(-1),static_cast<std::size_t>(-1),static_cast<std::size_t>(-1)});
         }
     }
-    const unsigned mvWorkers=std::min(ReticleNestedPoolGuardV1::maxWorkers(16u),static_cast<unsigned>(modeGroups.size()));
+    const unsigned mvWorkers=std::min(ReticleNestedPoolGuard::maxWorkers(16u),static_cast<unsigned>(modeGroups.size()));
     std::fenv_t mvEnv{};
     const bool canParallelModes=(modeGroups.size()>=4u&&mvWorkers>=2u&&conicArithOk&&
         uniqueVisitedCutoffs+2u*modeGroups.size()<=maximumCalibrations&&std::fegetenv(&mvEnv)==0);
@@ -5803,7 +5803,7 @@ void ThermalReticleReceiverV1::fitHorizonWithMeasuredPriorV2(ThermalReticleResul
                 __asm__ __volatile__("fldcw %0"::"m"(mvCw));
 #endif
             }
-            conic_moments_v4::FieldWorkspaceV5 ws;
+            conic_moments_v4::FieldWorkspace ws;
             const auto findParSource=[&](const Parameters& s)->const std::vector<double>* {
                 const std::array<double,4> key{{s[0],s[1],s[2],s[3]}};
                 for(const auto& item:parSourceWaves)if(item.shape==key)return &item.wave;

@@ -7,9 +7,9 @@
 
 namespace fsim::ms::components {
 namespace {
-class InertialWaypointV1 final : public GuidanceProviderV1 {
+class InertialWaypoint final : public GuidanceProviderV1 {
 public:
-    InertialWaypointV1(weapon::Spec spec,weapon::V3 point,double low,double high)
+    InertialWaypoint(weapon::Spec spec,weapon::V3 point,double low,double high)
         :spec_(std::move(spec)),point_(point),minimum_(low),maximum_(high){}
     weapon::Spec spec() const noexcept override{return spec_;}
     weapon::Output update(const weapon::Input& in) override {
@@ -82,7 +82,7 @@ void registerNativeGuidanceV1(ProviderRegistryV1& registry) {
             // by an invented observation, and no moving-target track is held.
             double low,high;
             if(!parameterV1(d,"response_min_s","s",low,e)||!parameterV1(d,"response_max_s","s",high,e))return {};
-            e.clear();return std::make_unique<InertialWaypointV1>(std::move(spec),aim.position,low,high);
+            e.clear();return std::make_unique<InertialWaypoint>(std::move(spec),aim.position,low,high);
         },false,error);
     registry.guidance.registerFactory("fsim.guidance.velocity_normal_pn.v1","fsim.guidance.velocity_normal_pn.v1",
         [](const DescriptorV1& d,const ProviderContextV1& ctx,std::string& e) -> std::unique_ptr<GuidanceProviderV1> {

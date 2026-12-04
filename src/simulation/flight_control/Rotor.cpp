@@ -81,8 +81,8 @@ Command RotorAllocation::update(const ControlContext& ctx, const Command& in) {
     const auto& s = ctx.sensed;
     if (resumed(ctx, lastTime_)) reset();
     const double* rate = s.angularRateBodyRadS;
-    OwnRotorPlantV1 plant;
-    const auto* native=dynamic_cast<const OwnRotorPlantViewV1*>(ctx.world);
+    OwnRotorPlant plant;
+    const auto* native=dynamic_cast<const OwnRotorPlantView*>(ctx.world);
     const bool compensate=native && native->ownRotorPlantV1(ctx.vehicleId,plant) && plant.available;
     const auto update=[&](RotorRateAxis& axis,double demand,unsigned k) {
         return compensate ? withAirframeBias(axis,demand,rate[k],ctx.dt,plant.angularAcceleration[k])
@@ -220,8 +220,8 @@ Command RotorVelocity::update(const ControlContext& ctx, const Command& in) {
     AttitudeCommand out{kHold, kHold, kHold, kHold, kHold, kHold};
     const double dt = ctx.dt;
 
-    OwnRotorPlantV1 plant;
-    const auto* view=dynamic_cast<const OwnRotorPlantViewV1*>(ctx.world);
+    OwnRotorPlant plant;
+    const auto* view=dynamic_cast<const OwnRotorPlantView*>(ctx.world);
     bool forceAware=view && view->ownRotorPlantV1(ctx.vehicleId,plant) && plant.available && plant.passiveForceIncluded && std::abs(heavePower)>1e-9 &&
         (ctx.engaged & kCyclic)==kCyclic && (ctx.engaged & axisBit(Axis::Thrust));
     double airframeX=0,airframeY=0,airframeDown=0,support=kG;

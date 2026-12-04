@@ -7,7 +7,7 @@
 namespace fsim::ms::components {
 
 /// Synchronous optional optical-work counters, never simulation authority.
-struct ThermalOpaqueMemoWorkV2 {
+struct ThermalOpaqueMemoWork {
     std::size_t queries=0,hits=0,capacityMisses=0,maxNodes=0;
     std::size_t rootsBuilt=0,yHits=0,yEvaluations=0,probabilityHits=0,probabilityEvaluations=0;
 };
@@ -77,7 +77,7 @@ private:
     static std::optional<ThermalIncidentFieldV1> incidentFieldImplV1(
         const ThermalSceneFrameV1&,weapon::V3,const ThermalImageConfigV1&,const std::vector<double>*,bool fastPatchBackground=false);
     static std::optional<ThermalIncidentFieldV1> incidentFieldProfileV2(
-        const ThermalSceneFrameV1&,weapon::V3,const ThermalImageConfigV1&,const std::vector<double>*,ThermalOpaqueMemoWorkV2*,bool fastPatchBackground=false);
+        const ThermalSceneFrameV1&,weapon::V3,const ThermalImageConfigV1&,const std::vector<double>*,ThermalOpaqueMemoWork*,bool fastPatchBackground=false);
     std::optional<std::size_t> apertureAttribution(double,double,double,double) const;
     ThermalImageConfigV1 config_;
     std::vector<double> pixelResponse_;

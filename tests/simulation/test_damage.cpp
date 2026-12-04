@@ -2170,8 +2170,8 @@ TEST_CASE("finite triangle retains a rationally feasible line intersection", "[d
 
 namespace {
 namespace equality_test=fsim::ms::damage::detail;
-using EqualityInput=equality_test::PlaneEqualityInputV1;
-using EqualityStatus=equality_test::PlaneEqualityResultV1::Status;
+using EqualityInput=equality_test::PlaneEqualityInput;
+using EqualityStatus=equality_test::PlaneEqualityResult::Status;
 EqualityInput equalityPlane(V3 normal,double bound,V3 at={},V3 velocity={1,0,0},V3 segment={0,1,0}) {
     return {{normal.x,normal.y,normal.z},bound,dot(normal,at)-bound,dot(normal,velocity),dot(normal,segment)};
 }
@@ -2592,7 +2592,7 @@ TEST_CASE("V3 finite material branch persists before at and after a call split",
     const std::array<double,7> cuts={.00009,.0001,.0002,seam-1e-8,seam,seam+1e-8,.00045};
     for(const double cut:cuts) {
         DYNAMIC_SECTION("cut "<<cut) {
-            MaterialContactHistoryV3 history;
+            MaterialContactHistory history;
             const auto first=assessSceneMaterialContactsV3(initial,{{1,AttachedGeometryView(frame),sceneTarget(),1}},materialBranchEnvironmentV3(cut),history);
             REQUIRE(first.valid);REQUIRE(first.continuation.projectiles.size()==1);
             const auto second=assessSceneMaterialContactsV3(first.continuation,{{1,AttachedGeometryView(frame),sceneTarget(),1}},materialBranchEnvironmentV3(horizon-cut),history);
@@ -2613,7 +2613,7 @@ TEST_CASE("finite material branch has exact initial shared-edge connectivity",
     const double expected=materialBranchSpeedReferenceV3(.02,1000,1);
     for(const bool partitioned:{false,true}) {
         DYNAMIC_SECTION("ownership split "<<partitioned) {
-            const auto frame=authoredShell(partitioned);MaterialContactHistoryV3 history;
+            const auto frame=authoredShell(partitioned);MaterialContactHistory history;
             const auto result=assessSceneMaterialContactsV3(field,{{1,AttachedGeometryView(frame),sceneTarget(),1}},materialBranchEnvironmentV3(.0002),history);
             REQUIRE(result.valid);REQUIRE(result.continuation.projectiles.size()==1);
             CHECK(materialBranchHitsV3(result)==1);
@@ -2629,7 +2629,7 @@ TEST_CASE("opposing skin contacts at disjoint rod coordinates retain two debits"
     // The two simultaneous intersections differ by exactly half the rod.
     REQUIRE((3./4-1./4)==.5);
     const double first=materialBranchSpeedReferenceV3(.02,1000,1),second=materialBranchSpeedReferenceV3(.02,first,1);
-    REQUIRE(second>0);MaterialContactHistoryV3 history;
+    REQUIRE(second>0);MaterialContactHistory history;
     const auto result=assessSceneMaterialContactsV3(field,{{1,AttachedGeometryView(frame),sceneTarget(),1}},materialBranchEnvironmentV3(.00001),history);
     REQUIRE(result.valid);REQUIRE(result.continuation.projectiles.size()==1);
     CHECK(materialBranchHitsV3(result)==2);
@@ -2643,7 +2643,7 @@ TEST_CASE("a different authored material thickness starts another response domai
     const auto field=branchContinuityField(true);const double speed=length(field.projectiles.front().velocity);
     const double first=materialBranchSpeedReferenceV3(.02,speed,1/std::sqrt(2.));
     const double second=materialBranchSpeedReferenceV3(.01,first,1/std::sqrt(2.));
-    MaterialContactHistoryV3 history;
+    MaterialContactHistory history;
     const auto result=assessSceneMaterialContactsV3(field,{{1,AttachedGeometryView(frame),sceneTarget(),1}},materialBranchEnvironmentV3(.0005),history);
     REQUIRE(result.valid);REQUIRE(result.continuation.projectiles.size()==1);
     CHECK(materialBranchHitsV3(result)==2);
@@ -2658,7 +2658,7 @@ TEST_CASE("captured motion produces positive absence then a real same-facet reen
     // These real captured boundaries survive the vacuum affine shortcut.
     // Initially the top wall is paid at .1ms. It then moves away, leaving a
     // positive interval with no intersection, and returns through the rod.
-    MaterialContactHistoryV3 history;
+    MaterialContactHistory history;
     const auto result=assessSceneMaterialContactsV3(field,{victim},materialBranchEnvironmentV3(.0005),history);
     REQUIRE(result.valid);REQUIRE(result.continuation.projectiles.size()==1);
     CHECK(materialBranchHitsV3(result)==2);
@@ -2667,7 +2667,7 @@ TEST_CASE("captured motion produces positive absence then a real same-facet reen
 
 TEST_CASE("V3 material history rejects changed source bits and rolls back refusals",
           "[damage][scene-effects][rod-material-history-v3]") {
-    const auto frame=authoredShell(true);const auto field=branchContinuityField(true);MaterialContactHistoryV3 history;
+    const auto frame=authoredShell(true);const auto field=branchContinuityField(true);MaterialContactHistory history;
     const auto first=assessSceneMaterialContactsV3(field,{{1,AttachedGeometryView(frame),sceneTarget(),1}},materialBranchEnvironmentV3(.0002),history);
     REQUIRE(first.valid);REQUIRE(history.initialized);const auto retained=history;
     auto changed=first.continuation;changed.projectiles.front().velocity.y=-0.0;
@@ -2684,7 +2684,7 @@ TEST_CASE("V3 material history rejects changed source bits and rolls back refusa
 
 TEST_CASE("a positive future entry expires an old active facet before suppression",
           "[damage][scene-effects][rod-material-history-v3]") {
-    const auto frame=authoredShell(false);const auto field=branchContinuityField(true);MaterialContactHistoryV3 history;
+    const auto frame=authoredShell(false);const auto field=branchContinuityField(true);MaterialContactHistory history;
     const auto first=assessSceneMaterialContactsV3(field,{{1,AttachedGeometryView(frame),sceneTarget(),1}},materialBranchEnvironmentV3(.0002),history);
     REQUIRE(first.valid);REQUIRE_FALSE(history.particles.front().active.empty());
     SceneVictimV1 moved{1,AttachedGeometryView(frame),sceneTarget({0,0,1}),1};
@@ -2697,7 +2697,7 @@ TEST_CASE("a positive future entry expires an old active facet before suppressio
 
 TEST_CASE("a changed victim generation cannot borrow a paid material episode",
           "[damage][scene-effects][rod-material-history-v3]") {
-    const auto frame=authoredShell(false);const auto field=branchContinuityField(true);MaterialContactHistoryV3 history;
+    const auto frame=authoredShell(false);const auto field=branchContinuityField(true);MaterialContactHistory history;
     const auto first=assessSceneMaterialContactsV3(field,{{1,AttachedGeometryView(frame),sceneTarget(),1}},materialBranchEnvironmentV3(.0002),history);
     REQUIRE(first.valid);
     const auto second=assessSceneMaterialContactsV3(first.continuation,{{1,AttachedGeometryView(frame),sceneTarget(),2}},materialBranchEnvironmentV3(.0001),history);
@@ -2709,7 +2709,7 @@ TEST_CASE("only a trusted native detached-material map preserves paid ownership"
     auto source=std::make_shared<Airframe>(authoredShell(false));VehicleDamage state(source);
     const V3 shift{.2,.3,.4};REQUIRE(state.separate(0));
     auto child=state.detachedState(0,shift);REQUIRE(child);
-    const auto field=branchContinuityField(true);MaterialContactHistoryV3 original;
+    const auto field=branchContinuityField(true);MaterialContactHistory original;
     const auto first=assessSceneMaterialContactsV3(field,{{1,AttachedGeometryView(*source),sceneTarget(),1}},materialBranchEnvironmentV3(.0002),original);
     REQUIRE(first.valid);REQUIRE_FALSE(original.particles.front().active.empty());
     const auto childTarget=sceneTarget(shift);
@@ -2717,7 +2717,7 @@ TEST_CASE("only a trusted native detached-material map preserves paid ownership"
         DYNAMIC_SECTION("trusted handoff "<<trusted) {
             auto history=original;
             if(trusted) {
-                MaterialOwnerHandoffV3 map;map.from=1;map.fromGeneration=1;map.to=2;map.toGeneration=5;
+                MaterialOwnerHandoff map;map.from=1;map.fromGeneration=1;map.to=2;map.toGeneration=5;
                 map.fromGeometry=source->contactGeometry;map.toGeometry=child->airframe().contactGeometry;
                 map.panels=child->attachedGeometry().panelIndices();
                 REQUIRE(rebindMaterialContactOwnerV3(history,map,childTarget));
@@ -2744,10 +2744,10 @@ TEST_CASE("native detached-material handoff projects mixed panel representations
         if(source->panels[index].surface)++surfaces;else ++meshes;
     }
     REQUIRE(surfaces>0);REQUIRE(meshes>0);
-    MaterialOwnerHandoffV3 map;map.from=1;map.fromGeneration=1;map.to=2;map.toGeneration=5;
+    MaterialOwnerHandoff map;map.from=1;map.fromGeneration=1;map.to=2;map.toGeneration=5;
     REQUIRE(prepareMaterialOwnerHandoffV3(map,*source,attached));
     CHECK(map.panels.size()==meshes);
-    MaterialContactHistoryV3 history;
+    MaterialContactHistory history;
     CHECK(rebindMaterialContactOwnerV3(history,map,sceneTarget(shift)));
     // Projection is a trusted producer operation. The consumer must still
     // reject unprojected, out-of-range and one-sided mesh maps.
@@ -2794,7 +2794,7 @@ TEST_CASE("material boundary history uses the captured affine origin expression"
             auto field=branchContinuityField(true);
             auto& p=field.projectiles.front();p.at+=origin;p.end+=origin;
             p.velocity+=representedVelocity;p.endVelocity+=representedVelocity;
-            MaterialContactHistoryV3 history;
+            MaterialContactHistory history;
             const auto result=assessSceneMaterialContactsV3(field,{victim},materialBranchEnvironmentV3(horizon),history);
             REQUIRE(result.valid);REQUIRE(history.particles.size()==1);
             REQUIRE_FALSE(history.particles.front().active.empty());
@@ -2814,7 +2814,7 @@ TEST_CASE("liquid V3 floating origin retains canonical history across calls",
     const auto frame=authoredShell(true);const V3 origin{4000000,-3000000,2000000};
     auto field=branchContinuityField(true);field.burst.at=origin;
     for(auto& particle:field.projectiles){particle.at+=origin;particle.end+=origin;}
-    MaterialContactHistoryV3 history;SceneLiquidInputsV1 liquid;
+    MaterialContactHistory history;SceneLiquidInputs liquid;
     // Empty liquid population deliberately isolates the REAL liquid-entrypoint
     // floating-origin recursion and canonical history, not wet-material work.
     const auto first=assessSceneLiquidsMaterialContactsV3(field,{{1,AttachedGeometryView(frame),sceneTarget(origin),1}},
@@ -2851,7 +2851,7 @@ TEST_CASE("existing custom scene providers retain zero ordinal continuation sema
     fsim::Rng random(23);const auto field=provider.emitScene(Burst{},random);
     REQUIRE(field.valid);REQUIRE(field.projectiles.size()==2);
     REQUIRE(field.projectiles[0].sourceOrdinalV1==0);REQUIRE(field.projectiles[1].sourceOrdinalV1==0);
-    const auto frame=authoredShell(true);MaterialContactHistoryV3 history;
+    const auto frame=authoredShell(true);MaterialContactHistory history;
     const auto first=assessSceneMaterialContactsV3(field,{{1,AttachedGeometryView(frame),sceneTarget(),1}},materialBranchEnvironmentV3(.0002),history);
     REQUIRE(first.valid);REQUIRE(first.continuation.projectiles.size()==2);REQUIRE(history.particles.size()==2);
     CHECK_FALSE(history.particles[0].active.empty());CHECK(history.particles[1].active.empty());
@@ -2864,13 +2864,13 @@ TEST_CASE("existing custom scene providers retain zero ordinal continuation sema
 
 
 namespace {
-fsim::ms::damage::detail::MaterialDomainV3 positiveTimeTriangleDomainV3(
+fsim::ms::damage::detail::MaterialDomain positiveTimeTriangleDomainV3(
     const std::array<V3,3>& triangle,V3 at,V3 velocity,V3 segment) {
     namespace method=fsim::ms::damage::detail;
     const V3 normal=normalized(cross(triangle[1]-triangle[0],triangle[2]-triangle[0]));
-    std::array<method::PlaneEqualityInputV1,5> planes{};
+    std::array<method::PlaneEqualityInput,5> planes{};
     const auto make=[&](V3 n,double bound) {
-        return method::PlaneEqualityInputV1{{n.x,n.y,n.z},bound,dot(n,at)-bound,dot(n,velocity),dot(n,segment)};
+        return method::PlaneEqualityInput{{n.x,n.y,n.z},bound,dot(n,at)-bound,dot(n,velocity),dot(n,segment)};
     };
     const double bound=dot(normal,triangle[0]);planes[0]=make(normal,bound);planes[1]=make(normal*(-1),-bound);
     for(std::size_t edge=0;edge<3;++edge) {
@@ -2878,7 +2878,7 @@ fsim::ms::damage::detail::MaterialDomainV3 positiveTimeTriangleDomainV3(
         planes[edge+2]=make(outward,dot(outward,triangle[edge]));
     }
     const auto original=method::reducePlaneEqualityV1(planes.data(),planes.size(),0,1);
-    REQUIRE(original.status==method::PlaneEqualityResultV1::Status::Reduced);REQUIRE(original.count==2);
+    REQUIRE(original.status==method::PlaneEqualityResult::Status::Reduced);REQUIRE(original.count==2);
     std::vector<std::array<double,2>> native;
     for(std::size_t i=0;i<original.count;++i)native.push_back({original.vertices[i].time,original.vertices[i].along});
     return method::materialDomainV3(planes.data(),planes.size(),0,1,native);
@@ -2895,7 +2895,7 @@ TEST_CASE("future fixed-time rod contact retains the entire material-coordinate 
     const V3 at{std::nextafter(1.,0.),-.25,0},velocity{1,0,0},segment{0,.5,0};
     const double time=std::ldexp(1.,-53);
     REQUIRE(time>0);CHECK(at.x+time==1);
-    method::MaterialFacetQueryV3 oldFace,newFace;
+    method::MaterialFacetQuery oldFace,newFace;
     oldFace.key.victim=newFace.key.victim=1;oldFace.key.generation=newFace.key.generation=1;
     oldFace.thickness=newFace.thickness=.02;oldFace.vertices=paid;newFace.vertices=next;
     oldFace.domain=positiveTimeTriangleDomainV3(paid,at,velocity,segment);

@@ -104,14 +104,14 @@ constexpr double kRamSprayShare = 0.03;
 // A boundary transaction has one real application pose and CG. Converting
 // every donor before summation avoids adding angular impulses about unlike
 // origins. This helper consumes no RNG and changes no source population.
-struct PreparedDamageBoundaryV1 {
+struct PreparedDamageBoundary {
     ms::damage::Impact impact;
     sim::VehicleState encounter;
     std::array<double,3> cg{};
     double pressurePa=0;
     bool liquidAware=false;
     std::vector<ms::damage::VehicleDamage::PointImpulse> contact;
-    WorldDamageApplicationV1 application;
+    WorldDamageApplication application;
 };
 
 int checkedDamageCountV1(int a,int b) {
@@ -136,12 +136,12 @@ ms::damage::V3 checkedDamageVectorV1(ms::damage::V3 value) {
     return value;
 }
 
-struct WorldDamageMomentV1 {ms::damage::V3 impulseEcef,torqueEcef;};
+struct WorldDamageMoment {ms::damage::V3 impulseEcef,torqueEcef;};
 
-WorldDamageMomentV1 worldDamageMomentV1(const WorldDamageResponseV1& donor,const sim::VehicleState& now) {
+WorldDamageMoment worldDamageMomentV1(const WorldDamageResponse& donor,const sim::VehicleState& now) {
     using namespace ms::damage;
     const auto& s=donor.encounter;const auto& hit=donor.impact;
-    WorldDamageMomentV1 result;
+    WorldDamageMoment result;
     result.impulseEcef=rotate(s,hit.impulseBody);
     result.torqueEcef=rotate(s,hit.angularImpulseBody-cross(v3(donor.cg.data()),hit.impulseBody));
     const auto displacement=v3(s.positionEcef)-v3(now.positionEcef);
@@ -174,12 +174,12 @@ bool worldDamageInertiaSolveV1(const double* m,ms::damage::V3 rhs,ms::damage::V3
     return std::isfinite(out.x)&&std::isfinite(out.y)&&std::isfinite(out.z);
 }
 
-PreparedDamageBoundaryV1 prepareDamageBoundaryV1(
-    const std::vector<WorldDamageResponseV1>& journal,const std::vector<std::size_t>& donors,
+PreparedDamageBoundary prepareDamageBoundaryV1(
+    const std::vector<WorldDamageResponse>& journal,const std::vector<std::size_t>& donors,
     const sim::VehicleState& now,const std::array<double,3>& cg,
     const ms::damage::Airframe* airframe) {
     using namespace ms::damage;
-    PreparedDamageBoundaryV1 result;result.encounter=now;result.cg=cg;
+    PreparedDamageBoundary result;result.encounter=now;result.cg=cg;
     result.application.captureImpact=false;result.application.publishHit=false;
     result.application.componentDonors.reserve(donors.size());
     struct ComponentTotal {int hits=0;double energy=0,area=0;};
@@ -491,8 +491,8 @@ void World::contactDamage(Entry& weapon,const ContactTransfer& contact) {
     const auto j=unrotate(s,contact.impulseEcef);
     ms::damage::Impact impact;
     impact.impulseBody=j; impact.angularImpulseBody=ms::damage::cross(contact.pointBody,j);
-    if(!damageContinuation_)damageContinuation_=std::make_shared<WorldDamageContinuationV1>();
-    WorldDamageResponseV1 response;response.recipient=victim->info.id;response.recipientGeneration=victim->info.generation;
+    if(!damageContinuation_)damageContinuation_=std::make_shared<WorldDamageContinuation>();
+    WorldDamageResponse response;response.recipient=victim->info.id;response.recipientGeneration=victim->info.generation;
     response.source.weapon=weapon.info.id;response.source.store=weapon.origin.store;
     response.correlation=weapon.origin;response.correlation.id=weapon.info.id;response.correlation.launcher=weapon.info.launcher;
     response.sourceGeneration=weapon.info.generation;response.sourceStreamSlot=static_cast<std::uint32_t>(weapon.slot);
@@ -564,7 +564,7 @@ std::vector<ipc::EngagementEvent> World::applyDamagePreparedV1(Entry& e, const D
     const ms::damage::Impact& impact, const sim::VehicleState& s, const double* cg,
     double pressurePa, const std::vector<ms::damage::VehicleDamage::PointImpulse>& contact,
     std::optional<std::uint32_t> sourceStreamSlot,std::uint64_t sourceGeneration,
-    bool materialOriginMoment,bool liquidAware,const WorldDamageApplicationV1* prepared) {
+    bool materialOriginMoment,bool liquidAware,const WorldDamageApplication* prepared) {
     std::vector<ipc::EngagementEvent> out;
     auto& model=pool_->vehicle(e.slot);
     const auto af=airframes_.find(e.info.aircraft);
@@ -646,7 +646,7 @@ std::vector<ipc::EngagementEvent> World::applyDamagePreparedV1(Entry& e, const D
     const auto& a = *af->second;
     sim::VehicleState afterImpulse; model.state(afterImpulse);
     std::vector<ms::damage::Change> changes;
-    std::vector<const WorldDamageResponseV1*> changeDonors;
+    std::vector<const WorldDamageResponse*> changeDonors;
     if(prepared&&!prepared->componentDonors.empty()) {
         for(const auto* donor:prepared->componentDonors) {
             ms::damage::Impact components;components.components=donor->impact.components;
@@ -1071,9 +1071,9 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
     const bool causal=causalRequested&&sharedScene&&weapon&&weapon->info.role==ms::Role::Weapon&&std::isfinite(d.stepFraction);
     std::vector<DamageSnapshot> capturedVictims;
     std::vector<ms::damage::SceneVictimV1> sceneVictims;
-    std::vector<ms::damage::SceneLiquidOnlyVictimV2> liquidOnlyVictims;
-    std::vector<ms::damage::SceneLiquidOnlyWorkV2> liquidOnlyWork;
-    ms::damage::SceneLiquidInputsV1 liquids;
+    std::vector<ms::damage::SceneLiquidOnlyVictim> liquidOnlyVictims;
+    std::vector<ms::damage::SceneLiquidOnlyWork> liquidOnlyWork;
+    ms::damage::SceneLiquidInputs liquids;
     // Freeze the entire eligible set before any impulse/structural consequence
     // can create another body or remove geometry from the existing scene.
     for (std::size_t slot = 0; slot < states.size(); ++slot) {
@@ -1194,8 +1194,8 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
         }
         if(causal) {
             if(!field.valid) {LOG_WARN("session") << "detonate: causal physical fragment source refused " << d.store;return out;}
-            if(!damageContinuation_)damageContinuation_=std::make_shared<WorldDamageContinuationV1>();
-            WorldDamageContinuationV1::Pending pending;
+            if(!damageContinuation_)damageContinuation_=std::make_shared<WorldDamageContinuation>();
+            WorldDamageContinuation::Pending pending;
             pending.source=d;pending.correlation=weapon->origin;
             pending.sourceStreamSlot=static_cast<std::uint32_t>(weapon->slot);
             pending.sourceGeneration=weapon->info.generation;
@@ -1288,7 +1288,7 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
                             carrierInput.bodyCd=1.3;
                             const auto carrierField=ms::damage::buildContactCarrierFieldV1(carrierInput);
                             if(carrierField.valid) {
-                                WorldDamageContinuationV1::Pending carrierPending;
+                                WorldDamageContinuation::Pending carrierPending;
                                 carrierPending.source=d;carrierPending.correlation=weapon->origin;
                                 carrierPending.sourceStreamSlot=static_cast<std::uint32_t>(weapon->slot);
                                 carrierPending.sourceGeneration=weapon->info.generation;
@@ -1397,7 +1397,7 @@ void World::advanceDetonationEffects() {
     auto& pending=damageContinuation_->pending;
     // Bound the journal by the actual finite cohort before moving any contact
     // or evaluating a field. Exhaustion refuses explicitly; nothing is dropped.
-    std::vector<WorldDamageResponseV1> journal;
+    std::vector<WorldDamageResponse> journal;
     const auto contacts=damageContinuation_->contacts.size();
     if(contacts>journal.max_size()||(!entries_.empty()&&pending.size()>(journal.max_size()-contacts)/entries_.size()))
         throw std::length_error("boundary damage journal exceeds native capacity");
@@ -1405,7 +1405,7 @@ void World::advanceDetonationEffects() {
     for(const auto& contact:damageContinuation_->contacts)journal.push_back(contact);
     struct ContinuationUpdate {
         bool processed=false;std::optional<ms::damage::FragmentFieldV1> field;std::optional<double> capturedEpoch;
-        std::optional<ms::damage::MaterialContactHistoryV3> materialContactsV3;
+        std::optional<ms::damage::MaterialContactHistory> materialContactsV3;
     };
     std::vector<ContinuationUpdate> continuationUpdates(pending.size());
     // Cache frozen liquid recipients per (vehicleId, sampleOffset) across
@@ -1414,7 +1414,7 @@ void World::advanceDetonationEffects() {
     struct FrozenLiquidCacheEntry {
         bool valid=false;
         bool hasRecipient=false;
-        ms::damage::SceneLiquidRecipientV1 recipient;
+        ms::damage::SceneLiquidRecipient recipient;
         std::string error;
     };
     std::map<std::pair<std::uint32_t,double>,FrozenLiquidCacheEntry> frozenLiquidCache;
@@ -1487,8 +1487,8 @@ void World::advanceDetonationEffects() {
             }
         }
         std::vector<Snapshot> snapshots;std::vector<ms::damage::SceneVictimV1> victims;
-        std::vector<ms::damage::SceneLiquidOnlyVictimV2> liquidOnlyVictims;
-        ms::damage::SceneLiquidInputsV1 liquids;
+        std::vector<ms::damage::SceneLiquidOnlyVictim> liquidOnlyVictims;
+        ms::damage::SceneLiquidInputs liquids;
         bool materialAdmitted=true;
         // Borrowed Entry pointers exist only inside this serialized native
         // operation. The retained field owns immutable IDs/generations instead.
@@ -1498,7 +1498,7 @@ void World::advanceDetonationEffects() {
             if(e->info.id==effect.correlation.id||(!structural&&!unsectioned)||!ms::weapon::validMotionPath(e->engagementPath)||
                e->engagementPath.front().offsetS>offset||e->engagementPath.back().offsetS<endOffset)continue;
             const auto initial=engagementStateAt(*e,offset);
-            ms::damage::SceneLiquidOnlyVictimV2 victim{e->info.id,e->info.generation,{},{}};
+            ms::damage::SceneLiquidOnlyVictim victim{e->info.id,e->info.generation,{},{}};
             std::array<double,3> firstCg{};bool admitted=true;
             ms::damage::V3 vLow{std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity(),std::numeric_limits<double>::infinity()};
             ms::damage::V3 vHigh{-std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity()};
@@ -1574,7 +1574,7 @@ void World::advanceDetonationEffects() {
                     if(useCache) {
                         auto it=frozenLiquidCache.find(cacheKey);
                         if(it==frozenLiquidCache.end()) {
-                            ms::damage::SceneLiquidInputsV1 single;
+                            ms::damage::SceneLiquidInputs single;
                             single.controls=liquids.controls;
                             FrozenLiquidCacheEntry ce;
                             ce.valid=unsectioned?appendUnsectionedLiquidMaterialV2(*e,initial,*matter,single,ce.error):
@@ -1604,7 +1604,7 @@ void World::advanceDetonationEffects() {
         }
         auto environment=effect.environment;environment.maxFlightTimeS=duration;
         if(!materialAdmitted){update.field=effect.field;update.field->projectiles.clear();continue;}
-        ms::damage::SceneLiquidAssessmentV2 combined;
+        ms::damage::SceneLiquidAssessment combined;
         auto materialContactsV3=effect.materialContactsV3;
         for(const auto& handoff:damageContinuation_->materialHandoffsV3) {
             const auto victim=std::find_if(victims.begin(),victims.end(),[&](const auto& value){
@@ -1660,7 +1660,7 @@ void World::advanceDetonationEffects() {
             if(row==result.victims.end())continue;
             captureLiquidAssessmentV1(*snapshot.entry,row->impact,effect.correlation.id,effect.sourceGeneration,combined.liquidOnlyWork,result.continuation);
             Detonation cause=effect.source;cause.stepFraction=std::numeric_limits<double>::quiet_NaN();
-            WorldDamageResponseV1 response;response.recipient=snapshot.entry->info.id;
+            WorldDamageResponse response;response.recipient=snapshot.entry->info.id;
             response.recipientGeneration=snapshot.entry->info.generation;response.sourceGeneration=effect.sourceGeneration;
             response.sourceStreamSlot=effect.sourceStreamSlot;response.source=std::move(cause);response.correlation=effect.correlation;
             response.impact=row->impact;response.encounter=snapshot.state;response.cg=snapshot.cg;
@@ -1680,7 +1680,7 @@ void World::advanceDetonationEffects() {
     struct Group {
         std::uint32_t recipient=0;std::uint64_t generation=0;
         std::vector<std::size_t> donors;
-        std::optional<PreparedDamageBoundaryV1> prepared;
+        std::optional<PreparedDamageBoundary> prepared;
     };
     std::vector<Group> groups;groups.reserve(std::min(journal.size(),entries_.size()));
     std::map<std::pair<std::uint32_t,std::uint64_t>,std::size_t> groupIndex;
@@ -1732,7 +1732,7 @@ void World::advanceDetonationEffects() {
         } else {
             // Identical original arithmetic/defaults for one contributor; its
             // diagnostic was captured above, so suppress only its second copy.
-            WorldDamageApplicationV1 observed;observed.captureImpact=false;
+            WorldDamageApplication observed;observed.captureImpact=false;
             if(primary.carrierTraversal)observed.publishHit=false;
             // Empty componentDonors retains the old fire/RNG/material branches;
             // suppress only the already-recorded diagnostic copy.

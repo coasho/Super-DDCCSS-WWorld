@@ -8,26 +8,26 @@
 
 namespace fsim::ms::damage {
 
-struct LiquidCapacityCellV1 {
+struct LiquidCapacityCell {
     std::uint64_t stableCellId=0;
     int nativeTank=-1;
     std::size_t componentIndex=0;
     int section=-1;
     fluid::Aabb bodyBounds;
 };
-struct LiquidTankStateV1 {
+struct LiquidTankState {
     int nativeTank=-1;
     double densityKgM3=0;
     double dragCoefficient=0; // Explicit fluid coefficient, never the air Cd.
     double actualContentsKg=0;
     fluid::Plane freeSurfaceBody;
 };
-struct SceneLiquidRecipientV1 {
+struct SceneLiquidRecipient {
     std::uint64_t identity=0,generation=0;
-    std::vector<LiquidCapacityCellV1> cells;
-    std::vector<LiquidTankStateV1> tanks;
+    std::vector<LiquidCapacityCell> cells;
+    std::vector<LiquidTankState> tanks;
 };
-struct SceneLiquidControlsV1 {
+struct SceneLiquidControls {
     // Numerical budgets only; none is a density, thickness or lethality input.
     double maxStepS=.00025;
     double minStepS=1e-10;
@@ -39,9 +39,9 @@ struct SceneLiquidControlsV1 {
     unsigned maxSteps=100000;
     fluid::QuadratureControls quadrature{1e-6,1e-6,16,4096};
 };
-struct SceneLiquidInputsV1 {
-    std::vector<SceneLiquidRecipientV1> recipients;
-    SceneLiquidControlsV1 controls;
+struct SceneLiquidInputs {
+    std::vector<SceneLiquidRecipient> recipients;
+    SceneLiquidControls controls;
 };
 
 // Transactional: malformed/stale/incomplete opted-in recipient material,
@@ -60,29 +60,29 @@ struct SceneLiquidInputsV1 {
 // liquid comoving with material still excludes air despite zero liquid load.
 SceneAssessmentV1 assessSceneLiquidsV1(const FragmentFieldV1&,
     const std::vector<SceneVictimV1>&,const SceneEnvironmentV1&,
-    const SceneLiquidInputsV1&);
+    const SceneLiquidInputs&);
 
 // Geometry-free material recipients. These have real capacity and native tank
 // contents, but no authored skin, structural components, blast area or failure
 // model. They share ONE traversal and residual field with structural victims.
 // No existing victim, Target, assessment or provider layout is changed.
-struct SceneLiquidOnlyVictimV2 {
+struct SceneLiquidOnlyVictim {
     std::uint64_t identity=0,generation=0;
     Target target;
     std::vector<SceneVictimV1::MotionSample> motion;
 };
-struct SceneLiquidOnlyWorkV2 {
+struct SceneLiquidOnlyWork {
     std::uint64_t identity=0,generation=0;
     int nativeTank=-1;
     double energyJ=0;
     unsigned wallContacts=0;
 };
-struct SceneLiquidAssessmentV2 {
+struct SceneLiquidAssessment {
     SceneAssessmentV1 scene;
-    std::vector<SceneLiquidOnlyWorkV2> liquidOnlyWork;
+    std::vector<SceneLiquidOnlyWork> liquidOnlyWork;
 };
-SceneLiquidAssessmentV2 assessSceneLiquidsV2(const FragmentFieldV1&,
-    const std::vector<SceneVictimV1>&,const std::vector<SceneLiquidOnlyVictimV2>&,
-    const SceneEnvironmentV1&,const SceneLiquidInputsV1&);
+SceneLiquidAssessment assessSceneLiquidsV2(const FragmentFieldV1&,
+    const std::vector<SceneVictimV1>&,const std::vector<SceneLiquidOnlyVictim>&,
+    const SceneEnvironmentV1&,const SceneLiquidInputs&);
 
 } // namespace fsim::ms::damage

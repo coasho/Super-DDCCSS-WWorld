@@ -871,13 +871,13 @@ bool validSceneTarget(const Target& target) {
     }
     return dot(cross(target.bodyToEcef[0],target.bodyToEcef[1]),target.bodyToEcef[2])>=1-1e-8;
 }
-struct MaterialSceneVictimV2 {
+struct MaterialSceneVictim {
     std::uint64_t identity=0,generation=0;
     const AttachedGeometryView* geometry=nullptr;
     Target target;
     std::vector<SceneVictimV1::MotionSample> motion;
 };
-bool sceneTargetAt(const MaterialSceneVictimV2& victim,double age,double& nextBoundary,Target& target) {
+bool sceneTargetAt(const MaterialSceneVictim& victim,double age,double& nextBoundary,Target& target) {
     target=victim.target;
     if(victim.motion.empty()){target.at+=target.velocity*age;return true;}
     if(age<0||age>victim.motion.back().offsetS)return false;
@@ -916,7 +916,7 @@ struct ScenePlaneList {
 };
 bool finiteLineContact(V3 a,V3 velocity,V3 d,double k,double duration,
                        const ScenePlane* planes,std::size_t planeCount,double& time,double& along,V3& normal,bool exit=false,
-                       bool closedSkin=false,bool pairedEquality=false,detail::MaterialDomainV3* contactDomainV3=nullptr) {
+                       bool closedSkin=false,bool pairedEquality=false,detail::MaterialDomain* contactDomainV3=nullptr) {
     std::array<TimeCoordinate,32> polyA{},polyB{};
     TimeCoordinate* poly=polyA.data();
     TimeCoordinate* nextPoly=polyB.data();
@@ -930,15 +930,15 @@ bool finiteLineContact(V3 a,V3 velocity,V3 d,double k,double duration,
                                        {rightPlane.normal.x,rightPlane.normal.y,rightPlane.normal.z},rightPlane.bound)) {exactPair=true;break;}
         }
         if(exactPair) {
-            std::array<detail::PlaneEqualityInputV1,6> coefficients{};
+            std::array<detail::PlaneEqualityInput,6> coefficients{};
             for(std::size_t i=0;i<planeCount;++i) {
                 const auto& p=planes[i];
                 coefficients[i]={{p.normal.x,p.normal.y,p.normal.z},p.bound,
                     dot(p.normal,a)-p.bound,dot(p.normal,velocity),dot(p.normal,d)};
             }
             const auto reduction=detail::reducePlaneEqualityV1(coefficients.data(),planeCount,k,duration);
-            if(reduction.status==detail::PlaneEqualityResultV1::Status::Empty)return false;
-            if(reduction.status==detail::PlaneEqualityResultV1::Status::Reduced) {
+            if(reduction.status==detail::PlaneEqualityResult::Status::Empty)return false;
+            if(reduction.status==detail::PlaneEqualityResult::Status::Reduced) {
                 for(std::size_t i=0;i<reduction.count;++i)
                     poly[polyCount++]={reduction.vertices[i].time,reduction.vertices[i].along};
                 reduced=true;
@@ -972,7 +972,7 @@ bool finiteLineContact(V3 a,V3 velocity,V3 d,double k,double duration,
     }
     if(polyCount==0)return false;
     if(contactDomainV3) {
-        std::array<detail::PlaneEqualityInputV1,6> coefficients{};
+        std::array<detail::PlaneEqualityInput,6> coefficients{};
         if(planeCount<=coefficients.size()) {
             for(std::size_t i=0;i<planeCount;++i) {
                 const auto& p=planes[i];coefficients[i]={{p.normal.x,p.normal.y,p.normal.z},p.bound,
@@ -1014,7 +1014,7 @@ bool finiteLineContact(V3 a,V3 velocity,V3 d,double k,double duration,
 }
 inline bool finiteLineContact(V3 a,V3 velocity,V3 d,double k,double duration,
                               const ScenePlaneList& planes,double& time,double& along,V3& normal,bool exit=false,
-                              bool closedSkin=false,bool pairedEquality=false,detail::MaterialDomainV3* contactDomainV3=nullptr) {
+                              bool closedSkin=false,bool pairedEquality=false,detail::MaterialDomain* contactDomainV3=nullptr) {
     return finiteLineContact(a,velocity,d,k,duration,planes.data.data(),planes.count,time,along,normal,exit,closedSkin,pairedEquality,contactDomainV3);
 }
 ScenePlaneList boxPlanes(V3 centre,V3 half) {
@@ -1259,13 +1259,13 @@ ScenePlaneList capacityFacePlanes(const LiquidFacePatch& face) {
 struct LiquidTree {
     struct Node {fluid::Aabb bounds;std::size_t begin=0,end=0,left=0,right=0;};
     static constexpr std::size_t kBoundaryShards=64;
-    const SceneLiquidRecipientV1* source=nullptr;
+    const SceneLiquidRecipient* source=nullptr;
     fluid::Aabb rootBounds{};
     mutable std::vector<std::size_t> order;
     mutable std::vector<Node> nodes;
     mutable bool built=false;
-    std::map<int,const LiquidTankStateV1*> tanks;
-    std::vector<const LiquidTankStateV1*> cellTanks;
+    std::map<int,const LiquidTankState*> tanks;
+    std::vector<const LiquidTankState*> cellTanks;
     mutable std::unique_ptr<std::array<std::mutex,kBoundaryShards>> boundaryShards=
         std::make_unique<std::array<std::mutex,kBoundaryShards>>();
     mutable std::vector<std::unique_ptr<std::vector<LiquidFacePatch>>> boundaryStorage;
@@ -1378,10 +1378,10 @@ struct LiquidTree {
     }
 };
 struct PreparedLiquids {
-    SceneLiquidControlsV1 controls;
+    SceneLiquidControls controls;
     std::vector<std::optional<LiquidTree>> recipients;
 };
-bool prepareLiquids(const SceneLiquidInputsV1& input,const std::vector<const MaterialSceneVictimV2*>& victims,PreparedLiquids& output) {
+bool prepareLiquids(const SceneLiquidInputs& input,const std::vector<const MaterialSceneVictim*>& victims,PreparedLiquids& output) {
     const auto& c=input.controls;
     if(!std::isfinite(c.maxStepS)||!(c.maxStepS>0)||!std::isfinite(c.minStepS)||!(c.minStepS>0)||c.minStepS>c.maxStepS||
        !std::isfinite(c.absolutePositionToleranceM)||!(c.absolutePositionToleranceM>0)||
@@ -1418,7 +1418,7 @@ bool prepareLiquids(const SceneLiquidInputsV1& input,const std::vector<const Mat
             }
         }
         struct TankPlanePrep {
-            const LiquidTankStateV1* tank=nullptr;
+            const LiquidTankState* tank=nullptr;
             double size=0;
             V3 unitN{};
             double volume=0;
@@ -1601,7 +1601,7 @@ fluid::Interval pointWetInterval(fluid::Aabb bounds,fluid::Plane surface,V3 star
        !clip(surface.normal,surface.offset))return out;
     out.intersects=true;return out;
 }
-bool directedInside(const LiquidCapacityCellV1& cell,const LiquidTankStateV1& tank,V3 point,V3 direction,
+bool directedInside(const LiquidCapacityCell& cell,const LiquidTankState& tank,V3 point,V3 direction,
     const V3* acceleration=nullptr,bool* tangent=nullptr) {
     const auto& b=cell.bodyBounds;
     const double p[]{point.x,point.y,point.z},v[]{direction.x,direction.y,direction.z},lo[]{b.low.x,b.low.y,b.low.z},hi[]{b.high.x,b.high.y,b.high.z};
@@ -1738,7 +1738,7 @@ LiquidDerivative liquidDerivative(const FragmentFieldV1::Projectile& p,const Liq
             std::sort(candidates.begin(),candidates.end(),[&](auto x,auto y){return tree.source->cells[x].stableCellId<tree.source->cells[y].stableCellId;});
         const V3 medium0=target.velocity+cross(target.angularVelocityEcef,state.position0-origin);
         const V3 medium1=target.velocity+cross(target.angularVelocityEcef,state.position1-origin);
-        const auto record=[&](const LiquidCapacityCellV1& cell,V3 f0,V3 f1,double relativePower) {
+        const auto record=[&](const LiquidCapacityCell& cell,V3 f0,V3 f1,double relativePower) {
             apply(f0,f1);auto& load=result.loads[{vi,cell.componentIndex}];load.impulse+=(f0+f1)*(-1);
             load.angular+=(cross(state.position0-origin,f0)+cross(state.position1-origin,f1))*(-1);load.energy-=relativePower;
         };
@@ -2101,10 +2101,10 @@ FragmentFieldV1 emitFragmentFieldV1(const Warhead& w,const Burst& burst,Rng& rng
     result.emittedCount=result.projectiles.size();result.valid=true;rng=random;return result;
 }
 
-static SceneAssessmentV1 assessSceneImpl(const FragmentFieldV1& field,const std::vector<MaterialSceneVictimV2>& supplied,
-                              const SceneEnvironmentV1& environment,const SceneLiquidInputsV1* liquidInput,
-                              std::vector<SceneLiquidOnlyWorkV2>* onlyWork=nullptr,bool localCoordinates=false,
-                              const V3* diagnosticTranslationV1=nullptr,MaterialContactHistoryV3* contactHistoryV3=nullptr,bool persistentHistoryV3=false) {
+static SceneAssessmentV1 assessSceneImpl(const FragmentFieldV1& field,const std::vector<MaterialSceneVictim>& supplied,
+                              const SceneEnvironmentV1& environment,const SceneLiquidInputs* liquidInput,
+                              std::vector<SceneLiquidOnlyWork>* onlyWork=nullptr,bool localCoordinates=false,
+                              const V3* diagnosticTranslationV1=nullptr,MaterialContactHistory* contactHistoryV3=nullptr,bool persistentHistoryV3=false) {
     if(liquidInput&&!localCoordinates) {
         // Integrate local displacement, not successive sub-ULP additions to
         // Earth-scale ECEF coordinates. One frozen translation covers every
@@ -2136,7 +2136,7 @@ static SceneAssessmentV1 assessSceneImpl(const FragmentFieldV1& field,const std:
        environment.maxFlightTimeS/environment.maxSubstepS>100000||!finiteScene(environment.gravityEcef)||
        !std::isfinite(field.ageS+environment.maxFlightTimeS)||field.ageS+environment.maxFlightTimeS<=field.ageS||
        field.emittedCount>static_cast<std::size_t>(std::numeric_limits<int>::max()))return result;
-    std::vector<const MaterialSceneVictimV2*> victims;
+    std::vector<const MaterialSceneVictim*> victims;
     std::vector<double> victimRadii;
     for(const auto& victim:supplied) {
         if(!victim.identity||!validSceneTarget(victim.target))return {};
@@ -2189,14 +2189,14 @@ static SceneAssessmentV1 assessSceneImpl(const FragmentFieldV1& field,const std:
                 std::max(std::abs(b.low.y),std::abs(b.high.y)),std::max(std::abs(b.low.z),std::abs(b.high.z))}));
         }
     if(contactHistoryV3&&contactHistoryV3->particles.size()!=field.projectiles.size())return {};
-    std::vector<MaterialContactHistoryV3::Particle> nextContactParticlesV3;
+    std::vector<MaterialContactHistory::Particle> nextContactParticlesV3;
     double mass=0;
     const double totalFlightT=environment.maxFlightTimeS;
     const double gNorm=length(environment.gravityEcef);
     const double airNorm=length(environment.airVelocity);
     const double gravPad=0.5*gNorm*totalFlightT*totalFlightT+1.0;
-    struct ProjBoxV3 {V3 lo,hi;};
-    std::vector<ProjBoxV3> projBoxes;
+    struct ProjBox {V3 lo,hi;};
+    std::vector<ProjBox> projBoxes;
     bool cloudBoundsValid=!field.projectiles.empty();
     if(cloudBoundsValid)projBoxes.reserve(field.projectiles.size());
     for(const auto& p:field.projectiles) {
@@ -2303,7 +2303,7 @@ static SceneAssessmentV1 assessSceneImpl(const FragmentFieldV1& field,const std:
         std::vector<ParticleVictimDelta> victimDeltas;
         std::vector<ParticleOnlyWorkDelta> onlyWorkDeltas;
         FragmentFieldV1::Projectile contProj;
-        std::vector<MaterialFacetKeyV3> activeMat;
+        std::vector<MaterialFacetKey> activeMat;
     };
     const bool zeroAir=environment.airDensity==0;
     const bool zeroGravOrNoVictims=(gNorm==0||victims.empty());
@@ -2321,7 +2321,7 @@ static SceneAssessmentV1 assessSceneImpl(const FragmentFieldV1& field,const std:
         std::set<std::array<std::uint64_t,5>> originalVisitedV3;
         std::set<std::array<std::uint64_t,5>> visited;
         std::vector<Crossing> candidatesV3;
-        std::vector<detail::MaterialFacetQueryV3> materialNodesV3;
+        std::vector<detail::MaterialFacetQuery> materialNodesV3;
         std::vector<std::size_t> bisectOrder;
         for(;;) {
             if(anyInvalid.load(std::memory_order_relaxed))break;
@@ -2332,7 +2332,7 @@ static SceneAssessmentV1 assessSceneImpl(const FragmentFieldV1& field,const std:
                 if(anyInvalid.load(std::memory_order_relaxed))break;
                 auto& pout=particleOuts[particleIndexV3];
                 auto p=field.projectiles[particleIndexV3];
-                auto activeMaterialV3=contactHistoryV3?contactHistoryV3->particles[particleIndexV3].active:std::vector<MaterialFacetKeyV3>{};
+                auto activeMaterialV3=contactHistoryV3?contactHistoryV3->particles[particleIndexV3].active:std::vector<MaterialFacetKey>{};
                 if(!originalVisitedV3.empty())originalVisitedV3.clear();
                 if(!visited.empty())visited.clear();
                 if(!p.crossedFaces.empty()) {
@@ -2345,7 +2345,7 @@ static SceneAssessmentV1 assessSceneImpl(const FragmentFieldV1& field,const std:
                     pout.victimDeltas.push_back({vi,0,{},{},{},{}});
                     return pout.victimDeltas.back();
                 };
-                const auto canonicalMaterialBoundaryV3=[&](MaterialFacetKeyV3& key) {
+                const auto canonicalMaterialBoundaryV3=[&](MaterialFacetKey& key) {
                     const auto owner=std::find_if(victims.begin(),victims.end(),[&](const auto* victim) {
                         return victim->identity==key.victim&&victim->generation==key.generation;
                     });
@@ -2517,7 +2517,7 @@ static SceneAssessmentV1 assessSceneImpl(const FragmentFieldV1& field,const std:
                                     const auto& triangle=skinMesh->triangles[ti];
                                     double time=0;along=0;
                                     if(p.segment) {
-                                        detail::MaterialDomainV3 domain;
+                                        detail::MaterialDomain domain;
                                         const auto& tp=skinMesh->planes[ti];
                                         if(finiteLineContact(source,velocity,d,k,duration,tp.data(),tp.size(),time,along,ignored,false,false,true,&domain)) {
                                             const auto node=materialNodesV3.size();
@@ -2997,26 +2997,26 @@ static SceneAssessmentV1 assessSceneImpl(const FragmentFieldV1& field,const std:
 }
 
 SceneAssessmentV1 assessSceneV1(const FragmentFieldV1& field,const std::vector<SceneVictimV1>& victims,const SceneEnvironmentV1& environment) {
-    std::vector<MaterialSceneVictimV2> adapted;adapted.reserve(victims.size());
+    std::vector<MaterialSceneVictim> adapted;adapted.reserve(victims.size());
     for(const auto& v:victims)adapted.push_back({v.identity,v.generation,&v.geometry,v.target,v.motion});
-    MaterialContactHistoryV3 transient;transient.particles.resize(field.projectiles.size());
+    MaterialContactHistory transient;transient.particles.resize(field.projectiles.size());
     return assessSceneImpl(field,adapted,environment,nullptr,nullptr,false,nullptr,&transient);
 }
 SceneAssessmentV1 assessSceneLiquidsV1(const FragmentFieldV1& field,const std::vector<SceneVictimV1>& victims,
-    const SceneEnvironmentV1& environment,const SceneLiquidInputsV1& liquids) {
-    std::vector<MaterialSceneVictimV2> adapted;adapted.reserve(victims.size());
+    const SceneEnvironmentV1& environment,const SceneLiquidInputs& liquids) {
+    std::vector<MaterialSceneVictim> adapted;adapted.reserve(victims.size());
     for(const auto& v:victims)adapted.push_back({v.identity,v.generation,&v.geometry,v.target,v.motion});
-    MaterialContactHistoryV3 transient;transient.particles.resize(field.projectiles.size());
+    MaterialContactHistory transient;transient.particles.resize(field.projectiles.size());
     return assessSceneImpl(field,adapted,environment,&liquids,nullptr,false,nullptr,&transient);
 }
 
-SceneLiquidAssessmentV2 assessSceneLiquidsV2(const FragmentFieldV1& field,const std::vector<SceneVictimV1>& victims,
-    const std::vector<SceneLiquidOnlyVictimV2>& only,const SceneEnvironmentV1& environment,const SceneLiquidInputsV1& liquids) {
-    std::vector<MaterialSceneVictimV2> adapted;adapted.reserve(victims.size()+only.size());
+SceneLiquidAssessment assessSceneLiquidsV2(const FragmentFieldV1& field,const std::vector<SceneVictimV1>& victims,
+    const std::vector<SceneLiquidOnlyVictim>& only,const SceneEnvironmentV1& environment,const SceneLiquidInputs& liquids) {
+    std::vector<MaterialSceneVictim> adapted;adapted.reserve(victims.size()+only.size());
     for(const auto& v:victims)adapted.push_back({v.identity,v.generation,&v.geometry,v.target,v.motion});
     for(const auto& v:only)adapted.push_back({v.identity,v.generation,nullptr,v.target,v.motion});
-    SceneLiquidAssessmentV2 result;
-    MaterialContactHistoryV3 transient;transient.particles.resize(field.projectiles.size());
+    SceneLiquidAssessment result;
+    MaterialContactHistory transient;transient.particles.resize(field.projectiles.size());
     result.scene=assessSceneImpl(field,adapted,environment,&liquids,&result.liquidOnlyWork,false,nullptr,&transient);
     if(!result.scene.valid)return {};
     for(const auto& row:result.liquidOnlyWork)if(!std::isfinite(row.energyJ)||row.energyJ<0)return {};
@@ -3026,7 +3026,7 @@ SceneLiquidAssessmentV2 assessSceneLiquidsV2(const FragmentFieldV1& field,const 
 }
 
 namespace {
-bool stageMaterialHistoryV3(const FragmentFieldV1& field,const MaterialContactHistoryV3& history,MaterialContactHistoryV3& staged) {
+bool stageMaterialHistoryV3(const FragmentFieldV1& field,const MaterialContactHistory& history,MaterialContactHistory& staged) {
     if(history.initialized&&!detail::materialFieldEqualV3(field,history.expected))return false;
     // Existing V2 providers may legally publish unknown/duplicate ordinal
     // labels. Stable ordered continuation snapshots, not those labels, own
@@ -3035,7 +3035,7 @@ bool stageMaterialHistoryV3(const FragmentFieldV1& field,const MaterialContactHi
     if(!staged.initialized){staged={};staged.particles.resize(field.projectiles.size());}
     return staged.particles.size()==field.projectiles.size();
  }
-void revalidateMaterialOwnersV3(MaterialContactHistoryV3& history,const std::vector<SceneVictimV1>& victims) {
+void revalidateMaterialOwnersV3(MaterialContactHistory& history,const std::vector<SceneVictimV1>& victims) {
     for(auto& particle:history.particles)particle.active.erase(std::remove_if(particle.active.begin(),particle.active.end(),[&](const auto& key) {
         const auto victim=std::find_if(victims.begin(),victims.end(),[&](const auto& value){return value.identity==key.victim&&value.generation==key.generation;});
         return victim==victims.end()||victim->geometry.airframe().contactGeometry!=key.geometry||
@@ -3043,7 +3043,7 @@ void revalidateMaterialOwnersV3(MaterialContactHistoryV3& history,const std::vec
     }),particle.active.end());
 }
 }
-bool prepareMaterialOwnerHandoffV3(MaterialOwnerHandoffV3& handoff,const Airframe& from,const AttachedGeometryView& to) {
+bool prepareMaterialOwnerHandoffV3(MaterialOwnerHandoff& handoff,const Airframe& from,const AttachedGeometryView& to) {
     const auto& child=to.airframe();
     if(!from.contactGeometry||!child.contactGeometry)return false;
     std::vector<std::size_t> panels;
@@ -3060,7 +3060,7 @@ bool prepareMaterialOwnerHandoffV3(MaterialOwnerHandoffV3& handoff,const Airfram
     handoff.panels=std::move(panels);
     return true;
 }
-bool rebindMaterialContactOwnerV3(MaterialContactHistoryV3& history,const MaterialOwnerHandoffV3& handoff,const Target& target) {
+bool rebindMaterialContactOwnerV3(MaterialContactHistory& history,const MaterialOwnerHandoff& handoff,const Target& target) {
     if(!handoff.from||!handoff.fromGeneration||!handoff.to||!handoff.toGeneration||
        !handoff.fromGeometry||!handoff.toGeometry||!validSceneTarget(target))return false;
     for(const auto panel:handoff.panels)if(!handoff.fromGeometry->panel(panel)||!handoff.toGeometry->panel(panel))return false;
@@ -3073,24 +3073,24 @@ bool rebindMaterialContactOwnerV3(MaterialContactHistoryV3& history,const Materi
     return true;
 }
 SceneAssessmentV1 assessSceneMaterialContactsV3(const FragmentFieldV1& field,const std::vector<SceneVictimV1>& victims,
-    const SceneEnvironmentV1& environment,MaterialContactHistoryV3& history) {
-    MaterialContactHistoryV3 staged;if(!stageMaterialHistoryV3(field,history,staged))return {};
+    const SceneEnvironmentV1& environment,MaterialContactHistory& history) {
+    MaterialContactHistory staged;if(!stageMaterialHistoryV3(field,history,staged))return {};
     revalidateMaterialOwnersV3(staged,victims);
-    std::vector<MaterialSceneVictimV2> adapted;adapted.reserve(victims.size());
+    std::vector<MaterialSceneVictim> adapted;adapted.reserve(victims.size());
     for(const auto& v:victims)adapted.push_back({v.identity,v.generation,&v.geometry,v.target,v.motion});
     auto result=assessSceneImpl(field,adapted,environment,nullptr,nullptr,false,nullptr,&staged,true);
     if(!result.valid)return {};
     staged.expected=result.continuation;staged.initialized=true;history=std::move(staged);return result;
 }
-SceneLiquidAssessmentV2 assessSceneLiquidsMaterialContactsV3(const FragmentFieldV1& field,
-    const std::vector<SceneVictimV1>& victims,const std::vector<SceneLiquidOnlyVictimV2>& only,
-    const SceneEnvironmentV1& environment,const SceneLiquidInputsV1& liquids,MaterialContactHistoryV3& history) {
-    MaterialContactHistoryV3 staged;if(!stageMaterialHistoryV3(field,history,staged))return {};
+SceneLiquidAssessment assessSceneLiquidsMaterialContactsV3(const FragmentFieldV1& field,
+    const std::vector<SceneVictimV1>& victims,const std::vector<SceneLiquidOnlyVictim>& only,
+    const SceneEnvironmentV1& environment,const SceneLiquidInputs& liquids,MaterialContactHistory& history) {
+    MaterialContactHistory staged;if(!stageMaterialHistoryV3(field,history,staged))return {};
     revalidateMaterialOwnersV3(staged,victims);
-    std::vector<MaterialSceneVictimV2> adapted;adapted.reserve(victims.size()+only.size());
+    std::vector<MaterialSceneVictim> adapted;adapted.reserve(victims.size()+only.size());
     for(const auto& v:victims)adapted.push_back({v.identity,v.generation,&v.geometry,v.target,v.motion});
     for(const auto& v:only)adapted.push_back({v.identity,v.generation,nullptr,v.target,v.motion});
-    SceneLiquidAssessmentV2 result;
+    SceneLiquidAssessment result;
     result.scene=assessSceneImpl(field,adapted,environment,&liquids,&result.liquidOnlyWork,false,nullptr,&staged,true);
     if(!result.scene.valid)return {};
     for(const auto& row:result.liquidOnlyWork)if(!std::isfinite(row.energyJ)||row.energyJ<0)return {};

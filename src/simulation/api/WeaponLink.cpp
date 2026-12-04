@@ -4,7 +4,7 @@
 #include "simulation/runtime/world/World.h"
 #include <stdexcept>
 namespace fsim {
-struct WeaponLinksV1::Access {std::shared_ptr<session::WeaponLinkAccessV1> native;};
+struct WeaponLinksV1::Access {std::shared_ptr<session::WeaponLinkAccess> native;};
 namespace {
 template<class A,class F> auto checked(const std::shared_ptr<A>& a,F&& function) {
     if(!a||!a->native)throw std::runtime_error("WeaponLinksV1 native World is closed");

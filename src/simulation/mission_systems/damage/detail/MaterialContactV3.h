@@ -7,14 +7,14 @@
 #include <cstring>
 
 namespace fsim::ms::damage::detail {
-struct MaterialBoundaryVertexV3 {double time=0,along=0;std::uint32_t mask=0;};
-struct MaterialBoundaryResultV3 {
+struct MaterialBoundaryVertex {double time=0,along=0;std::uint32_t mask=0;};
+struct MaterialBoundaryResult {
     enum class Status {Fallback,Empty,Reduced} status=Status::Fallback;
-    std::array<MaterialBoundaryVertexV3,2> vertices{};std::size_t count=0;
+    std::array<MaterialBoundaryVertex,2> vertices{};std::size_t count=0;
 };
-inline MaterialBoundaryResultV3 reduceMaterialBoundaryV3(const PlaneEqualityInputV1* planes,
+inline MaterialBoundaryResult reduceMaterialBoundaryV3(const PlaneEqualityInput* planes,
     std::size_t count,double k,double duration) noexcept {
-    using Result=MaterialBoundaryResultV3;
+    using Result=MaterialBoundaryResult;
     const Result fallback;
     const auto empty=[] { Result out;out.status=Result::Status::Empty;return out; };
     if(!planes||count<2||count>6||!std::isfinite(k)||!std::isfinite(duration)||!(duration>0))return fallback;
@@ -115,25 +115,25 @@ inline MaterialBoundaryResultV3 reduceMaterialBoundaryV3(const PlaneEqualityInpu
     return out;
 }
 
-struct MaterialDomainV3 {
-    bool valid=false;MaterialBoundaryVertexV3 entry,leave;std::uint32_t initialSliceMask=0,entrySliceMask=0;
+struct MaterialDomain {
+    bool valid=false;MaterialBoundaryVertex entry,leave;std::uint32_t initialSliceMask=0,entrySliceMask=0;
 };
-inline bool materialOrderingV3(const MaterialBoundaryVertexV3& a,const MaterialBoundaryVertexV3& b) {
+inline bool materialOrderingV3(const MaterialBoundaryVertex& a,const MaterialBoundaryVertex& b) {
     return a.time<b.time||(a.time==b.time&&a.along<b.along);
 }
-inline MaterialDomainV3 materialDomainV3(const PlaneEqualityInputV1* planes,std::size_t count,
+inline MaterialDomain materialDomainV3(const PlaneEqualityInput* planes,std::size_t count,
     double k,double duration,const std::vector<std::array<double,2>>& native) {
-    std::vector<MaterialBoundaryVertexV3> polygon;
+    std::vector<MaterialBoundaryVertex> polygon;
     const auto reduced=reduceMaterialBoundaryV3(planes,count,k,duration);
-    if(reduced.status==MaterialBoundaryResultV3::Status::Reduced)
+    if(reduced.status==MaterialBoundaryResult::Status::Reduced)
         polygon.assign(reduced.vertices.begin(),reduced.vertices.begin()+static_cast<std::ptrdiff_t>(reduced.count));
     else {
         polygon={{0,0,1|4},{duration,0,2|4},{duration,1+k*duration,2|8},{0,1,1|8}};
         for(std::size_t index=0;index<count;++index) {
             if(polygon.empty())return {};
             const auto& plane=planes[index];
-            const auto value=[&](MaterialBoundaryVertexV3 p){return plane.offset+plane.rate*p.time+plane.slope*p.along;};
-            std::vector<MaterialBoundaryVertexV3> next;auto before=polygon.back();double vb=value(before);
+            const auto value=[&](MaterialBoundaryVertex p){return plane.offset+plane.rate*p.time+plane.slope*p.along;};
+            std::vector<MaterialBoundaryVertex> next;auto before=polygon.back();double vb=value(before);
             for(const auto after:polygon) {
                 const double va=value(after);
                 if((vb<=0)!=(va<=0)) {
@@ -164,40 +164,40 @@ inline bool materialEdgeEqualV3(V3 a,V3 b,V3 c,V3 d) noexcept {
     return (materialPointEqualV3(a,c)&&materialPointEqualV3(b,d))||
         (materialPointEqualV3(a,d)&&materialPointEqualV3(b,c));
 }
-struct MaterialFacetQueryV3 {
-    MaterialFacetKeyV3 key;std::array<V3,3> vertices{};
-    double thickness=0;MaterialDomainV3 domain;
+struct MaterialFacetQuery {
+    MaterialFacetKey key;std::array<V3,3> vertices{};
+    double thickness=0;MaterialDomain domain;
     V3 at,velocity,segment;double expansion=0,duration=0;
 };
 
 // Outward intervals certify an actual UNIQUE affine shared-edge event; they
 // do not alter the native collision root, timing, coordinates or tolerances.
-struct MaterialIntervalV3 {long double low=0,high=0;};
+struct MaterialInterval {long double low=0,high=0;};
 inline long double materialDownV3(long double x) {return x==0?-std::numeric_limits<long double>::denorm_min():std::nextafter(x,-std::numeric_limits<long double>::infinity());}
 inline long double materialUpV3(long double x) {return x==0?std::numeric_limits<long double>::denorm_min():std::nextafter(x,std::numeric_limits<long double>::infinity());}
-inline MaterialIntervalV3 materialAddV3(MaterialIntervalV3 a,MaterialIntervalV3 b) {return {materialDownV3(a.low+b.low),materialUpV3(a.high+b.high)};}
-inline MaterialIntervalV3 materialNegV3(MaterialIntervalV3 a) {return {-a.high,-a.low};}
-inline MaterialIntervalV3 materialSubV3(MaterialIntervalV3 a,MaterialIntervalV3 b) {return materialAddV3(a,materialNegV3(b));}
-inline MaterialIntervalV3 materialMulV3(MaterialIntervalV3 a,MaterialIntervalV3 b) {
+inline MaterialInterval materialAddV3(MaterialInterval a,MaterialInterval b) {return {materialDownV3(a.low+b.low),materialUpV3(a.high+b.high)};}
+inline MaterialInterval materialNegV3(MaterialInterval a) {return {-a.high,-a.low};}
+inline MaterialInterval materialSubV3(MaterialInterval a,MaterialInterval b) {return materialAddV3(a,materialNegV3(b));}
+inline MaterialInterval materialMulV3(MaterialInterval a,MaterialInterval b) {
     const std::array<long double,4> p={a.low*b.low,a.low*b.high,a.high*b.low,a.high*b.high};
     return {materialDownV3(*std::min_element(p.begin(),p.end())),materialUpV3(*std::max_element(p.begin(),p.end()))};
 }
-inline MaterialIntervalV3 materialDivV3(MaterialIntervalV3 a,MaterialIntervalV3 b) {
+inline MaterialInterval materialDivV3(MaterialInterval a,MaterialInterval b) {
     if(b.low<=0&&b.high>=0)return {-std::numeric_limits<long double>::infinity(),std::numeric_limits<long double>::infinity()};
     return materialMulV3(a,{materialDownV3(1/b.high),materialUpV3(1/b.low)});
 }
-using MaterialVectorIntervalV3=std::array<MaterialIntervalV3,3>;
+using MaterialVectorIntervalV3=std::array<MaterialInterval,3>;
 inline MaterialVectorIntervalV3 materialVectorV3(V3 a) {return {{{a.x,a.x},{a.y,a.y},{a.z,a.z}}};}
 inline MaterialVectorIntervalV3 materialVectorSubV3(MaterialVectorIntervalV3 a,MaterialVectorIntervalV3 b) {
     for(std::size_t i=0;i<3;++i)a[i]=materialSubV3(a[i],b[i]);
     return a;
 }
-inline MaterialIntervalV3 materialDetV3(const MaterialVectorIntervalV3& a,const MaterialVectorIntervalV3& b,const MaterialVectorIntervalV3& c) {
+inline MaterialInterval materialDetV3(const MaterialVectorIntervalV3& a,const MaterialVectorIntervalV3& b,const MaterialVectorIntervalV3& c) {
     return materialAddV3(materialSubV3(materialMulV3(a[0],materialSubV3(materialMulV3(b[1],c[2]),materialMulV3(b[2],c[1]))),
         materialMulV3(a[1],materialSubV3(materialMulV3(b[0],c[2]),materialMulV3(b[2],c[0])))),
         materialMulV3(a[2],materialSubV3(materialMulV3(b[0],c[1]),materialMulV3(b[1],c[0]))));
 }
-inline bool materialAffineEdgeEventV3(const MaterialFacetQueryV3& query,V3 edge0,V3 edge1) {
+inline bool materialAffineEdgeEventV3(const MaterialFacetQuery& query,V3 edge0,V3 edge1) {
     const auto v=materialVectorV3(query.velocity),d=materialVectorV3(query.segment);
     const auto negativeEdge=materialVectorSubV3(materialVectorV3(edge0),materialVectorV3(edge1));
     const auto rhs=materialVectorSubV3(materialVectorV3(edge0),materialVectorV3(query.at));
@@ -211,7 +211,7 @@ inline bool materialAffineEdgeEventV3(const MaterialFacetQueryV3& query,V3 edge0
     return std::isfinite(t.low)&&std::isfinite(t.high)&&std::isfinite(q.low)&&std::isfinite(q.high)&&
         std::isfinite(u.low)&&std::isfinite(u.high)&&t.low>=0&&t.high<=query.duration&&q.low>=0&&q.high<=maximum.low&&u.low>=0&&u.high<=1;
 }
-inline bool sameMaterialBranchV3(const MaterialFacetQueryV3& oldFace,const MaterialFacetQueryV3& newFace) {
+inline bool sameMaterialBranchV3(const MaterialFacetQuery& oldFace,const MaterialFacetQuery& newFace) {
     if(!oldFace.domain.valid||!newFace.domain.valid||oldFace.key.victim!=newFace.key.victim||
        oldFace.key.generation!=newFace.key.generation||oldFace.thickness!=newFace.thickness)return false;
     // An entry limited by a PARTICULAR shared physical edge is essential.

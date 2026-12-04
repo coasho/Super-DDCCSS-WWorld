@@ -111,7 +111,7 @@ CdfVolume referenceVolume(damage::fluid::Aabb box,V3 normal,double offset) {
     REQUIRE(std::isfinite(fraction));REQUIRE(fraction>=-1e-8);REQUIRE(fraction<=1+1e-8);
     return {std::clamp(fraction,0.,1.)*full,uncertainty};
 }
-double planeAtMass(const session::LiquidMaterialDatasetV1& data,int tank,double mass,V3 normal,V3 shift) {
+double planeAtMass(const session::LiquidMaterialDataset& data,int tank,double mass,V3 normal,V3 shift) {
     const auto found=std::find_if(data.tanks.begin(),data.tanks.end(),[&](const auto& row){return row.index==tank;});
     REQUIRE(found!=data.tanks.end());
     double low=std::numeric_limits<double>::infinity(),high=-low,total=0;
@@ -279,7 +279,7 @@ struct Native {
     session::WorldOptions config;
     session::World world;
     std::shared_ptr<const damage::Airframe> frame;
-    std::shared_ptr<const session::LiquidMaterialDatasetV1> data;
+    std::shared_ptr<const session::LiquidMaterialDataset> data;
     std::uint32_t parent=0;
     static session::WorldOptions options() {
         static std::atomic<unsigned> sequence{0};session::WorldOptions out;
@@ -343,7 +343,7 @@ Choice select(const Native& f,int tank,double mass,const sim::VehicleState& stat
     }
     REQUIRE(best.cell!=0);REQUIRE(best.margin>travel*2);return best;
 }
-void checkFreeze(const Native& f,const session::LiquidMaterialDiagnosticV1& actual,
+void checkFreeze(const Native& f,const session::LiquidMaterialDiagnostic& actual,
     const std::vector<std::optional<double>>& kg) {
     REQUIRE(actual.recipient.identity==f.parent);REQUIRE(actual.recipient.generation==f.world.info(f.parent)->generation);
     CHECK(actual.unsectioned==!bool(f.frame));REQUIRE(actual.recipient.tanks.size()==f.data->tanks.size());
@@ -367,7 +367,7 @@ void checkFreeze(const Native& f,const session::LiquidMaterialDiagnosticV1& actu
         CHECK(std::abs(static_cast<double>(wet)-target)<=1e-9+1e-6*static_cast<double>(full)+projectionError);
     }
 }
-std::shared_ptr<const session::LiquidMaterialDiagnosticV1> burst(Native& f,std::uint32_t source,const Choice& selected,bool requirePoint=true) {
+std::shared_ptr<const session::LiquidMaterialDiagnostic> burst(Native& f,std::uint32_t source,const Choice& selected,bool requirePoint=true) {
     const auto state=*f.world.vehicleState(f.parent);const auto point=ms::weapon::materialPoint(state,f.cg(),selected.start);REQUIRE(point.valid);
     session::Detonation d;d.store="aim-120c";d.weapon=source;d.stepFraction=1;
     const auto velocity=point.velocity+rotate(state,selected.direction*relativeSpeedMs),axis=rotate(state,selected.direction);
@@ -469,8 +469,8 @@ damage::FragmentFieldV1 field(bool rod=false) {
     if(rod){p.at.y=-.1;p.end={-.2,.1,0};p.endVelocity=p.velocity;p.breakupAgeS=2;}
     out.projectiles.push_back(p);return out;
 }
-damage::SceneLiquidRecipientV1 material(std::uint64_t id,double x) {
-    damage::SceneLiquidRecipientV1 out;out.identity=id;out.generation=3;
+damage::SceneLiquidRecipient material(std::uint64_t id,double x) {
+    damage::SceneLiquidRecipient out;out.identity=id;out.generation=3;
     out.tanks.push_back({0,10,1,16,{{0,0,1},2}});
     out.cells.push_back({1,0,0,-1,{{x,-1,-1},{x+.4,1,1}}});return out;
 }
@@ -482,15 +482,15 @@ damage::Airframe absorber(double x) {
     damage::Airframe out;out.aircraft="independent-solid";damage::Airframe::Component c;
     c.kind="engine";c.shape="box";c.centre={x,0,0};c.half={.1,1,1};out.components.push_back(c);return out;
 }
-double work(const damage::SceneLiquidAssessmentV2& result) {double out=0;for(const auto& row:result.liquidOnlyWork)out+=row.energyJ;return out;}
+double work(const damage::SceneLiquidAssessment& result) {double out=0;for(const auto& row:result.liquidOnlyWork)out+=row.energyJ;return out;}
 }
 TEST_CASE("Liquid-only receivers and real solids share one ordered residual field", "[liquid-only-methods]") {
     for(const bool rod:{false,true})for(const bool upstreamSolid:{false,true}) {
         const auto solid=absorber(upstreamSolid?-.6:.7);const auto geometry=damage::AttachedGeometryView(solid);
         auto source=field(rod);if(upstreamSolid){source.projectiles[0].at.x=-1;if(rod)source.projectiles[0].end.x=-1;}
         const std::vector<damage::SceneVictimV1> solids{{42,geometry,target(),3}};
-        const std::vector<damage::SceneLiquidOnlyVictimV2> only{{17,3,target(),{}}};
-        damage::SceneLiquidInputsV1 inputs;inputs.recipients.push_back(material(17,0));
+        const std::vector<damage::SceneLiquidOnlyVictim> only{{17,3,target(),{}}};
+        damage::SceneLiquidInputs inputs;inputs.recipients.push_back(material(17,0));
         const auto result=damage::assessSceneLiquidsV2(source,solids,only,environment(),inputs);REQUIRE(result.scene.valid);
         const auto hit=std::find_if(result.scene.victims.begin(),result.scene.victims.end(),[](const auto& r){return r.identity==42;});REQUIRE(hit!=result.scene.victims.end());
         REQUIRE(hit->impact.components.size()==1);const double absorbed=hit->impact.components[0].energyJ;
@@ -503,14 +503,14 @@ TEST_CASE("Liquid-only receivers and real solids share one ordered residual fiel
 }
 TEST_CASE("Private liquid-only V2 preserves the old wrapper and rejects ambiguous identities atomically", "[liquid-only-methods]") {
     const auto solid=absorber(.7);const std::vector<damage::SceneVictimV1> solids{{42,damage::AttachedGeometryView(solid),target(),3}};
-    const auto source=field();damage::SceneLiquidInputsV1 empty;
+    const auto source=field();damage::SceneLiquidInputs empty;
     const auto old=damage::assessSceneLiquidsV1(source,solids,environment(),empty);
     const auto same=damage::assessSceneLiquidsV2(source,solids,{},environment(),empty);REQUIRE(old.valid);REQUIRE(same.scene.valid);
     close(old.transferredMomentumEcef,same.scene.transferredMomentumEcef,0);CHECK(old.absorbedMassKg==same.scene.absorbedMassKg);
     CHECK(old.victims[0].impact.components[0].energyJ==same.scene.victims[0].impact.components[0].energyJ);
-    damage::SceneLiquidInputsV1 inputs;inputs.recipients.push_back(material(17,0));
+    damage::SceneLiquidInputs inputs;inputs.recipients.push_back(material(17,0));
     for(unsigned fault=0;fault<4;++fault) {
-        auto actual=inputs;std::vector<damage::SceneLiquidOnlyVictimV2> only{{17,3,target(),{}}};
+        auto actual=inputs;std::vector<damage::SceneLiquidOnlyVictim> only{{17,3,target(),{}}};
         if(fault==0)only[0].identity=42;
         if(fault==1)actual.recipients[0].generation=4;
         if(fault==2)actual.recipients.clear();
@@ -520,8 +520,8 @@ TEST_CASE("Private liquid-only V2 preserves the old wrapper and rejects ambiguou
     }
 }
 TEST_CASE("Liquid-only native tank and cell keys remain recipient scoped", "[liquid-only-methods]") {
-    damage::SceneLiquidInputsV1 inputs;inputs.recipients={material(17,0),material(18,.8)};
-    std::vector<damage::SceneLiquidOnlyVictimV2> only{{17,3,target(),{}},{18,3,target(),{}}};
+    damage::SceneLiquidInputs inputs;inputs.recipients={material(17,0),material(18,.8)};
+    std::vector<damage::SceneLiquidOnlyVictim> only{{17,3,target(),{}},{18,3,target(),{}}};
     const auto first=damage::assessSceneLiquidsV2(field(),{},only,environment(),inputs);REQUIRE(first.scene.valid);
     std::reverse(only.begin(),only.end());std::reverse(inputs.recipients.begin(),inputs.recipients.end());
     const auto reverse=damage::assessSceneLiquidsV2(field(),{},only,environment(),inputs);REQUIRE(reverse.scene.valid);

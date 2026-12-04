@@ -78,7 +78,7 @@ CdfVolume referenceVolume(damage::fluid::Aabb box,V3 normal,double offset) {
     REQUIRE(std::isfinite(fraction));REQUIRE(fraction>=-1e-8);REQUIRE(fraction<=1+1e-8);
     return {std::clamp(fraction,0.,1.)*full,uncertainty};
 }
-double planeAtMass(const session::LiquidMaterialDatasetV1& data,int tank,double mass,V3 normal,V3 shift) {
+double planeAtMass(const session::LiquidMaterialDataset& data,int tank,double mass,V3 normal,V3 shift) {
     const auto found=std::find_if(data.tanks.begin(),data.tanks.end(),[&](const auto& row){return row.index==tank;});
     REQUIRE(found!=data.tanks.end());
     double low=std::numeric_limits<double>::infinity(),high=-low,total=0;
@@ -221,7 +221,7 @@ PathBounds referencePath(V3 direction,V3 carrierVelocity,double airDensity,doubl
     }
     return bounds;
 }
-Chord chooseChord(const session::LiquidMaterialDatasetV1& data,const damage::AttachedGeometryView& geometry,
+Chord chooseChord(const session::LiquidMaterialDataset& data,const damage::AttachedGeometryView& geometry,
     const std::vector<std::optional<double>>& contents,V3 normal,V3 shift,double duration,bool wet,
     const sim::VehicleState& state,V3 cg,double airDensity,int owner=-2) {
     // Fixed test material and fixed two-interval duration; selection depends
@@ -332,7 +332,7 @@ session::WorldOptions options(int skip,unsigned workers) {
 struct Native {
     std::shared_ptr<Probe> probe=std::make_shared<Probe>();session::WorldOptions config;
     session::World world;std::shared_ptr<const damage::Airframe> frame;
-    std::shared_ptr<const session::LiquidMaterialDatasetV1> materials;
+    std::shared_ptr<const session::LiquidMaterialDataset> materials;
     std::uint32_t parent=0;ipc::WeaponDiagnosticsV1 diagnostic;
     Native(int skip,unsigned workers):config(options(skip,workers)),world(config) {
         std::string error;REQUIRE(world.setPayloadProvidersV1(pointRegistry(probe),error));

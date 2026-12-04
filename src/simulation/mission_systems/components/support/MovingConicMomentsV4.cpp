@@ -187,17 +187,17 @@ double upperPositive(L value,unsigned operations=32){
     return std::nextafter(stored,std::numeric_limits<double>::infinity());
 }
 struct Mid {double value=0,error=0;};
-struct GaussianRowsV5 {
+struct GaussianRows {
     std::vector<Mid> lower,height;
     std::vector<unsigned> active;
     std::vector<double> omitted;
 };
-struct GaussianKeyV5 {
+struct GaussianKey {
     std::array<std::uint64_t,4> bits{};unsigned kind=0;
-    bool operator==(const GaussianKeyV5& other) const {return bits==other.bits&&kind==other.kind;}
+    bool operator==(const GaussianKey& other) const {return bits==other.bits&&kind==other.kind;}
 };
-struct GaussianHashV5 {
-    std::size_t operator()(const GaussianKeyV5& key) const noexcept {
+struct GaussianHash {
+    std::size_t operator()(const GaussianKey& key) const noexcept {
         std::uint64_t value=key.kind;
         for(const auto bits:key.bits)value^=bits+0x9e3779b97f4a7c15ull+(value<<6)+(value>>2);
         return static_cast<std::size_t>(value);
@@ -211,27 +211,27 @@ bool samePointV5(I value,double& stored) {
         (stored!=0||std::signbit(stored)==std::signbit(value.lo));
 }
 std::uint64_t gaussianBitsV5(double value) {std::uint64_t bits=0;std::memcpy(&bits,&value,sizeof(bits));return bits;}
-struct GaussianCacheV5 {
+struct GaussianCache {
     const Request policy;const std::size_t capacity;
     std::size_t bytes=0,hits=0,misses=0;
     struct Entry {
-        std::shared_ptr<const GaussianRowsV5> rows;
+        std::shared_ptr<const GaussianRows> rows;
         std::shared_ptr<const std::array<I,8>> moments;
         std::shared_ptr<const std::array<Mid,8>> fastMid;
-        std::list<GaussianKeyV5>::iterator position;
+        std::list<GaussianKey>::iterator position;
         std::size_t charge=0;
     };
     mutable std::mutex mutex;
-    std::list<GaussianKeyV5> order;
-    std::unordered_map<GaussianKeyV5,Entry,GaussianHashV5> entries;
-    GaussianCacheV5(const Request& request,std::size_t limit):policy(request),capacity(limit){}
-    Entry get(const GaussianKeyV5& key) {
+    std::list<GaussianKey> order;
+    std::unordered_map<GaussianKey,Entry,GaussianHash> entries;
+    GaussianCache(const Request& request,std::size_t limit):policy(request),capacity(limit){}
+    Entry get(const GaussianKey& key) {
         std::lock_guard<std::mutex> lock(mutex);
         const auto found=entries.find(key);
         if(found==entries.end()){++misses;return {};}
         ++hits;order.splice(order.begin(),order,found->second.position);return found->second;
     }
-    void put(const GaussianKeyV5& key,Entry value) {
+    void put(const GaussianKey& key,Entry value) {
         if(value.charge>capacity)return;
         std::lock_guard<std::mutex> lock(mutex);
         const auto found=entries.find(key);
@@ -246,15 +246,15 @@ struct GaussianCacheV5 {
             entries.erase(last);order.pop_back();
         }
     }
-    GaussianMemoWorkV5 work() const {
+    GaussianMemoWork work() const {
         std::lock_guard<std::mutex> lock(mutex);return {hits,misses,entries.size(),bytes};
     }
 };
-thread_local GaussianCacheV5* activeGaussianCacheV5=nullptr;
-struct GaussianScopeV5 {
-    GaussianCacheV5* previous;
-    explicit GaussianScopeV5(GaussianCacheV5* cache):previous(activeGaussianCacheV5){activeGaussianCacheV5=cache;}
-    ~GaussianScopeV5(){activeGaussianCacheV5=previous;}
+thread_local GaussianCache* activeGaussianCacheV5=nullptr;
+struct GaussianScope {
+    GaussianCache* previous;
+    explicit GaussianScope(GaussianCache* cache):previous(activeGaussianCacheV5){activeGaussianCacheV5=cache;}
+    ~GaussianScope(){activeGaussianCacheV5=previous;}
 };
 template<bool fastPadding=false>
 Mid midpoint(I a){
@@ -835,7 +835,7 @@ inline bool bjValid9(const BallJet9& a) noexcept {
     for(unsigned n=0u;n<=8u;++n)if(!a[n].valid())return false;
     return true;
 }
-struct GeometryBallV5 {
+struct GeometryBall {
     std::array<Ball,3> f{},r{},v{};
     Ball a,b,c,h,hh,aa,inv2Aa,fourAa,g00,twoG01,g02,g11,g12,g22;
     bool hZero=false,hPos=false,hNeg=false,aaValid=false;
@@ -1187,7 +1187,7 @@ inline void fastNormalPointPairI(L x,I& qOut,I& pdfOut,Work* work) noexcept {
     qOut=intersect(interval(qB),0.L,.5L);
     pdfOut=intersect(interval(pB),0.L,.4L);
 }
-struct ColumnEdgeCacheV5 {
+struct ColumnEdgeCache {
     struct Side {
         bool valid=false;
         double bound=0;
@@ -1197,7 +1197,7 @@ struct ColumnEdgeCacheV5 {
     };
     Side s0{},s1{};
 };
-struct ColumnDomPrimsV5 {
+struct ColumnDomPrims {
     bool valid=false;
     L xDomLo=0,xDomHi=0;
     Ball loPrim0[2]{};
@@ -1224,7 +1224,7 @@ inline void evalMomentPrims3V5(double pixelVal,const Ball& bound,double sigmaD,
     p2=divInt(z3*cdf-n3,3u);
     p3=divInt(z4*cdf-n4,4u);
 }
-inline void initColumnDomPrimsV5(ColumnDomPrimsV5& dp,L xDomLo,L xDomHi,
+inline void initColumnDomPrimsV5(ColumnDomPrims& dp,L xDomLo,L xDomHi,
     double detectorLow,double detectorHigh,double sigmaD) noexcept {
 #if FLT_EVAL_METHOD != 0
     (void)dp;(void)xDomLo;(void)xDomHi;(void)detectorLow;(void)detectorHigh;(void)sigmaD;
@@ -1486,8 +1486,8 @@ inline bool combineMomentsDeg3_4Avx2(double sigmaD,
 }
 __attribute__((target("avx2,fma")))
 inline bool fastMomentsDeg3DAvx2(double lowD,double highD,double detectorLow,double detectorHigh,
-    double sigmaD,const Ball& anchorBall,double spanLim,ColumnEdgeCacheV5* edgeCache,
-    std::array<Mid,8>& outMid,const ColumnDomPrimsV5* domPrims) noexcept {
+    double sigmaD,const Ball& anchorBall,double spanLim,ColumnEdgeCache* edgeCache,
+    std::array<Mid,8>& outMid,const ColumnDomPrims* domPrims) noexcept {
 #if FLT_EVAL_METHOD != 0
     (void)lowD;(void)highD;(void)detectorLow;(void)detectorHigh;(void)sigmaD;(void)anchorBall;(void)spanLim;(void)edgeCache;(void)outMid;(void)domPrims;
     return false;
@@ -1533,8 +1533,8 @@ inline bool fastMomentsDeg3DAvx2(double lowD,double highD,double detectorLow,dou
 }
 __attribute__((target("avx2,fma")))
 inline bool fastMomentsDeg3Avx2(L lowL,L highL,double detectorLow,double detectorHigh,
-    double sigmaD,L anchorL,ColumnEdgeCacheV5* edgeCache,
-    std::array<Mid,8>& outMid,const ColumnDomPrimsV5* domPrims) noexcept {
+    double sigmaD,L anchorL,ColumnEdgeCache* edgeCache,
+    std::array<Mid,8>& outMid,const ColumnDomPrims* domPrims) noexcept {
 #if FLT_EVAL_METHOD != 0
     (void)lowL;(void)highL;(void)detectorLow;(void)detectorHigh;(void)sigmaD;(void)anchorL;(void)edgeCache;(void)outMid;(void)domPrims;
     return false;
@@ -1585,8 +1585,8 @@ inline bool fastMomentsDeg3Avx2(L lowL,L highL,double detectorLow,double detecto
 }
 #endif
 bool fastMomentsMidUncachedV5(L lowL,L highL,double detectorLow,double detectorHigh,
-    double sigmaD,L anchorL,unsigned degree,ColumnEdgeCacheV5* edgeCache,
-    std::array<Mid,8>& outMid,Work* work,const ColumnDomPrimsV5* domPrims=nullptr) noexcept {
+    double sigmaD,L anchorL,unsigned degree,ColumnEdgeCache* edgeCache,
+    std::array<Mid,8>& outMid,Work* work,const ColumnDomPrims* domPrims=nullptr) noexcept {
 #if FLT_EVAL_METHOD != 0
     (void)lowL;(void)highL;(void)detectorLow;(void)detectorHigh;(void)sigmaD;(void)anchorL;(void)degree;(void)edgeCache;(void)outMid;(void)work;(void)domPrims;
     return false;
@@ -1758,8 +1758,8 @@ bool fastMomentsMidUncachedV5(L lowL,L highL,double detectorLow,double detectorH
 #endif
 }
 bool fastMomentsMidV5(L lowL,L highL,double detectorLow,double detectorHigh,
-    double sigmaD,L anchorL,unsigned degree,ColumnEdgeCacheV5* edgeCache,
-    std::array<Mid,8>& outMid,Work* work,const ColumnDomPrimsV5* domPrims=nullptr) {
+    double sigmaD,L anchorL,unsigned degree,ColumnEdgeCache* edgeCache,
+    std::array<Mid,8>& outMid,Work* work,const ColumnDomPrims* domPrims=nullptr) {
     auto* cache=activeGaussianCacheV5;
     if(!cache)return fastMomentsMidUncachedV5(lowL,highL,detectorLow,detectorHigh,sigmaD,anchorL,degree,edgeCache,outMid,work,domPrims);
     std::array<double,4> values{};
@@ -1769,11 +1769,11 @@ bool fastMomentsMidV5(L lowL,L highL,double detectorLow,double detectorHigh,
        (anchorL==0&&std::signbit(anchorL)!=std::signbit(.5L*detectorLow+.5L*detectorHigh)))
         return fastMomentsMidUncachedV5(lowL,highL,detectorLow,detectorHigh,sigmaD,anchorL,degree,nullptr,outMid,work,domPrims);
     values[2]=detectorLow;values[3]=detectorHigh;
-    GaussianKeyV5 key;key.kind=degree;
+    GaussianKey key;key.kind=degree;
     for(unsigned i=0;i<4;++i)key.bits[i]=gaussianBitsV5(values[i]);
     if(const auto saved=cache->get(key);saved.fastMid){outMid=*saved.fastMid;return true;}
     if(!fastMomentsMidUncachedV5(lowL,highL,detectorLow,detectorHigh,sigmaD,anchorL,degree,nullptr,outMid,work,domPrims))return false;
-    GaussianCacheV5::Entry entry;
+    GaussianCache::Entry entry;
     entry.fastMid=std::make_shared<const std::array<Mid,8>>(outMid);
     entry.charge=sizeof(entry)+sizeof(key)+sizeof(outMid)+256;
     cache->put(key,std::move(entry));
@@ -1833,13 +1833,13 @@ std::array<I,8> fastMoments(I low,I high,I detectorLow,I detectorHigh,I sigma,I 
        anchor.lo!=anchor.hi||anchor.lo!=.5L*values[2]+.5L*values[3]||
        (anchor.lo==0&&std::signbit(anchor.lo)!=std::signbit(.5L*values[2]+.5L*values[3])))
         return fastMomentsUncached(low,high,detectorLow,detectorHigh,sigma,anchor,degree,work);
-    GaussianKeyV5 key;key.kind=degree;
+    GaussianKey key;key.kind=degree;
     for(unsigned i=0;i<4;++i)key.bits[i]=gaussianBitsV5(values[i]);
     if(const auto saved=cache->get(key);saved.moments)return *saved.moments;
     const auto result=fastMomentsUncached(low,high,detectorLow,detectorHigh,sigma,anchor,degree,work);
     bool validResult=true;for(unsigned n=0;n<=degree;++n)validResult=validResult&&result[n].valid();
     if(validResult) {
-        GaussianCacheV5::Entry value;value.moments=std::make_shared<const std::array<I,8>>(result);
+        GaussianCache::Entry value;value.moments=std::make_shared<const std::array<I,8>>(result);
         value.charge=sizeof(value)+sizeof(key)+sizeof(result)+256;cache->put(key,std::move(value));
     }
     return result;
@@ -1867,13 +1867,13 @@ std::optional<Bounds> exported(I value){
 }
 } // namespace
 
-struct GaussianMemoV5::Impl : GaussianCacheV5 {
-    Impl(const Request& request,std::size_t limit):GaussianCacheV5(request,limit){}
+struct GaussianMemo::Impl : GaussianCache {
+    Impl(const Request& request,std::size_t limit):GaussianCache(request,limit){}
 };
-GaussianMemoV5::GaussianMemoV5(const Request& request,std::size_t capacity)
+GaussianMemo::GaussianMemo(const Request& request,std::size_t capacity)
     :implementation_(std::make_unique<Impl>(request,capacity)){}
-GaussianMemoV5::~GaussianMemoV5()=default;
-GaussianMemoWorkV5 GaussianMemoV5::work() const {return implementation_->work();}
+GaussianMemo::~GaussianMemo()=default;
+GaussianMemoWork GaussianMemo::work() const {return implementation_->work();}
 
 std::array<long double,2> outwardForCalibration(long double x){return {{down(x),up(x)}};}
 
@@ -1913,7 +1913,7 @@ std::optional<std::array<Bounds,8>> fastMomentsForCalibration(
     return result;
 }
 
-struct SharedColGeomV5 {
+struct SharedColGeom {
     struct ColData {
         double pixelLow=0,pixelHigh=0,spanLim=0;
         L anchor=0;
@@ -1924,7 +1924,7 @@ struct SharedColGeomV5 {
         Ball xDomTanB{};
         BallJet5 anchorTanJet5{},xDomTanJet5{};
         BallJet9 anchorTanJet9{},xDomTanJet9{};
-        ColumnDomPrimsV5 domPrims{};
+        ColumnDomPrims domPrims{};
         Mid uncutMass0{};
         std::array<Mid,8> uncutMass3{},uncutMass7{};
         bool uncut0Valid=false,uncut3Valid=false,uncut7Valid=false;
@@ -1941,17 +1941,17 @@ struct SharedColGeomV5 {
     double widthHiD=0,mu4HiD=0,mu8HiD=0,farMarginD=0,farErrD=0;
     std::vector<ColData> cols;
 
-    static std::shared_ptr<const SharedColGeomV5> get(unsigned w,unsigned h,double pitchD,double sigmaD) {
+    static std::shared_ptr<const SharedColGeom> get(unsigned w,unsigned h,double pitchD,double sigmaD) {
         const std::uint64_t pBits=gaussianBitsV5(pitchD),sBits=gaussianBitsV5(sigmaD);
         static std::mutex cacheMtx;
-        static std::vector<std::shared_ptr<const SharedColGeomV5>> cache;
+        static std::vector<std::shared_ptr<const SharedColGeom>> cache;
         {
             std::lock_guard<std::mutex> lock(cacheMtx);
             for(const auto& item:cache) {
                 if(item->width==w&&item->height==h&&item->pitchBits==pBits&&item->sigmaBits==sBits)return item;
             }
         }
-        auto g=std::make_shared<SharedColGeomV5>();
+        auto g=std::make_shared<SharedColGeom>();
         g->width=w;g->height=h;g->pitchBits=pBits;g->sigmaBits=sBits;
         const double margin=9.0*sigmaD;
         g->left=std::max(-1.55,-0.5*w*pitchD-margin);g->right=std::min(1.55,0.5*w*pitchD+margin);
@@ -2041,15 +2041,15 @@ struct SharedColGeomV5 {
     }
 };
 
-struct SlabPoolV5 {
+struct SlabPool {
     struct Block {
         std::size_t count=0;
         std::unique_ptr<double[]> mem;
     };
     std::mutex mtx;
     std::vector<Block> freeList;
-    static SlabPoolV5& instance() {
-        static SlabPoolV5 pool;
+    static SlabPool& instance() {
+        static SlabPool pool;
         return pool;
     }
     std::unique_ptr<double[]> acquire(std::size_t n) {
@@ -2075,9 +2075,9 @@ struct SlabPoolV5 {
 
 struct Bank::Impl {
     Request signature;
-    std::shared_ptr<const SharedColGeomV5> sharedGeom;
+    std::shared_ptr<const SharedColGeom> sharedGeom;
     Geometry geometry;
-    GeometryBallV5 geomBall;
+    GeometryBall geomBall;
     Ball tanBottomB,tanTopB;
     Ball invSigmaPowB[7];
     Ball invSigmaB,inv3B,sp1B,sp2B,sp3B;
@@ -2087,7 +2087,7 @@ struct Bank::Impl {
     double invAreaHiD=0;
     std::size_t flatSlabCount=0;
     ~Impl() {
-        if(flatSlabMem&&flatSlabCount>0u)SlabPoolV5::instance().release(std::move(flatSlabMem),flatSlabCount);
+        if(flatSlabMem&&flatSlabCount>0u)SlabPool::instance().release(std::move(flatSlabMem),flatSlabCount);
     }
     struct Column {
         enum class Mask {Unknown,Sky,Ground,Horizon};
@@ -2184,7 +2184,7 @@ struct Bank::Impl {
         double hMaxC2v=0.0,hMaxC2e=0.0,hMaxC3v=0.0,hMaxC3e=0.0,hMaxRem4=0.0;
         double allMaxC0v=0.0,allMaxC0e=0.0,allMaxRem4=0.0;
         double uMaxAbs3=0.0,uMaxErr3=0.0;
-        ColumnDomPrimsV5 domPrims{};
+        ColumnDomPrims domPrims{};
     };
     mutable std::vector<Column> columns;
     mutable std::unique_ptr<double[]> flatSlabMem;
@@ -3647,7 +3647,7 @@ struct Bank::Impl {
         const std::array<I,4>& strips,unsigned stripCount,
         const unsigned* activeRows,unsigned activeRowCount,
         const Mid* lower,const Mid* height,
-        double* colField,double* colError,ColumnEdgeCacheV5* edgeCache,Work* work) const {
+        double* colField,double* colError,ColumnEdgeCache* edgeCache,Work* work) const {
         struct Piece {I domain;bool ground=false;};
         std::array<Piece,5> pieces{};unsigned pieceCount=0;
         const Ball tanBotB=ball(tanBottom),tanTopBLocal=ball(tanTop);
@@ -3867,14 +3867,14 @@ struct Bank::Impl {
         std::array<unsigned,128> activeRows{};unsigned activeRowCount=0;
         std::array<double,128> omitted{};
         for(unsigned row=0;row<p.height;++row)omitted[row]=-1.0;
-        GaussianCacheV5* rowCache=activeGaussianCacheV5;
-        GaussianKeyV5 rowKey;rowKey.kind=8;
+        GaussianCache* rowCache=activeGaussianCacheV5;
+        GaussianKey rowKey;rowKey.kind=8;
         double storedBottom=0,storedTop=0;
         if(rowCache) {
             if(!samePointV5(I(regBottom),storedBottom)||!samePointV5(I(regTop),storedTop))rowCache=nullptr;
             else {rowKey.bits[0]=gaussianBitsV5(storedBottom);rowKey.bits[1]=gaussianBitsV5(storedTop);}
         }
-        const auto saved=rowCache?rowCache->get(rowKey):GaussianCacheV5::Entry{};
+        const auto saved=rowCache?rowCache->get(rowKey):GaussianCache::Entry{};
         if(saved.rows) {
             for(unsigned row=0;row<p.height;++row){lower[row]=saved.rows->lower[row];height[row]=saved.rows->height[row];omitted[row]=saved.rows->omitted[row];}
             activeRowCount=static_cast<unsigned>(saved.rows->active.size());
@@ -3941,15 +3941,15 @@ struct Bank::Impl {
                 if(!std::isfinite(lower[row].error)||!std::isfinite(height[row].error))return refuse(Refusal::Nonfinite);
             }
             if(rowCache) {
-                GaussianRowsV5 cachedRows;
+                GaussianRows cachedRows;
                 cachedRows.lower.assign(lower.begin(),lower.begin()+p.height);
                 cachedRows.height.assign(height.begin(),height.begin()+p.height);
                 cachedRows.active.assign(activeRows.begin(),activeRows.begin()+activeRowCount);
                 cachedRows.omitted.assign(omitted.begin(),omitted.begin()+p.height);
-                GaussianCacheV5::Entry value;
-                value.charge=sizeof(value)+sizeof(rowKey)+sizeof(GaussianRowsV5)+256+
+                GaussianCache::Entry value;
+                value.charge=sizeof(value)+sizeof(rowKey)+sizeof(GaussianRows)+256+
                     2*p.height*sizeof(Mid)+cachedRows.active.size()*sizeof(unsigned)+p.height*sizeof(double);
-                value.rows=std::make_shared<const GaussianRowsV5>(std::move(cachedRows));
+                value.rows=std::make_shared<const GaussianRows>(std::move(cachedRows));
                 rowCache->put(rowKey,std::move(value));
             }
         }
@@ -3997,7 +3997,7 @@ struct Bank::Impl {
 
         const double normalizer=p.pixelPitchRad*p.pixelPitchRad;
         std::array<double,128> colField{},colError{};
-        ColumnEdgeCacheV5 edgeCache;
+        ColumnEdgeCache edgeCache;
         for(unsigned col=0;col<p.width;++col){
             auto& column=columns[col];
             const L x0=std::max(regLeft,column.xDomain.lo),x1=std::min(regRight,column.xDomain.hi);
@@ -4170,7 +4170,7 @@ struct Bank::Impl {
         return true;
     }
 
-    bool prepareRegionV5Impl(const std::array<double,4>& region,RegionMomentsV5& out) const {
+    bool prepareRegionV5Impl(const std::array<double,4>& region,RegionMoments& out) const {
         out.valid=false;out.empty=false;out.region=region;
         if(!arithmeticAvailable())return false;
         if(!std::all_of(region.begin(),region.end(),[](double x){return std::isfinite(x)&&std::abs(x)<=1.55;})||
@@ -4269,7 +4269,7 @@ struct Bank::Impl {
         const unsigned nCols=out.colEnd-out.colBegin;
         out.mass0.resize(nCols);out.mass3.resize(nCols);
         out.mass0Ok.assign(nCols,0u);out.mass3Ok.assign(nCols,0u);
-        ColumnEdgeCacheV5 edge0,edge3;
+        ColumnEdgeCache edge0,edge3;
         for(unsigned ci=0;ci<nCols;++ci) {
             const unsigned col=out.colBegin+ci;
             const auto& column=columns[col];
@@ -4289,7 +4289,7 @@ struct Bank::Impl {
         return true;
     }
 
-    bool evaluateFastPreparedCoreV5(const RegionMomentsV5& pre,
+    bool evaluateFastPreparedCoreV5(const RegionMoments& pre,
         double* fieldOut,double& maxErrorOut,
         unsigned* activeRowsOut,unsigned& activeRowCountOut,
         unsigned& colBeginOut,unsigned& colEndOut) const {
@@ -4312,7 +4312,7 @@ struct Bank::Impl {
         const double* lowerE=pre.lowerE.data();
         const Mid* lowerPtr=reinterpret_cast<const Mid*>(pre.lower.data());
         const Mid* heightPtr=reinterpret_cast<const Mid*>(pre.heightArr.data());
-        static_assert(sizeof(Mid)==sizeof(MidPairV5)&&offsetof(Mid,value)==offsetof(MidPairV5,value)&&offsetof(Mid,error)==offsetof(MidPairV5,error));
+        static_assert(sizeof(Mid)==sizeof(MidPair)&&offsetof(Mid,value)==offsetof(MidPair,value)&&offsetof(Mid,error)==offsetof(MidPair,error));
 
         bool edgesPrepared=false,edgesValid=false;
         I tanBottom,tanTop;
@@ -4337,7 +4337,7 @@ struct Bank::Impl {
 
         const double normalizer=p.pixelPitchRad*p.pixelPitchRad;
         std::array<double,128> colField{},colError{};
-        ColumnEdgeCacheV5 edgeCache;
+        ColumnEdgeCache edgeCache;
         for(unsigned col=pre.colBegin;col<pre.colEnd;++col) {
             auto& column=columns[col];
             const L x0=std::max(regLeft,column.xDomain.lo),x1=std::min(regRight,column.xDomain.hi);
@@ -4509,7 +4509,7 @@ struct Bank::Impl {
     }
 
     bool evaluateFastContractCoreV5(const std::array<double,4>& region,
-        const ColumnWeightsViewV5& weights,double& outDot,double& outMaxError) const {
+        const ColumnWeightsView& weights,double& outDot,double& outMaxError) const {
         if(!arithmeticAvailable()||activeGaussianCacheV5)return false;
         const auto& p=signature;
         if(weights.width!=p.width||weights.height!=p.height||
@@ -4666,7 +4666,7 @@ struct Bank::Impl {
         double dotAcc=0.0;
         double colField[128],colError[128];
         unsigned clipRowList[128];
-        ColumnEdgeCacheV5 edgeCache;
+        ColumnEdgeCache edgeCache;
 
         for(unsigned col=colLo;col<colHi;++col) {
             const unsigned wR0=weights.rowBegin[col],wR1=weights.rowEnd[col];
@@ -4929,7 +4929,7 @@ struct Bank::Impl {
 #if FSIM_CONIC_HAS_AVX2
     __attribute__((target("avx2,fma")))
     bool evaluateFastContractCoreV5Avx2(const std::array<double,4>& region,
-        const ColumnWeightsViewV5& weights,double& outDot,double& outMaxError) const {
+        const ColumnWeightsView& weights,double& outDot,double& outMaxError) const {
         if(!arithmeticAvailable()||activeGaussianCacheV5)return false;
         const auto& p=signature;
         if(weights.width!=p.width||weights.height!=p.height||
@@ -5089,7 +5089,7 @@ struct Bank::Impl {
         double dotAcc=0.0;
         double colField[128],colError[128];
         unsigned clipRowList[128];
-        ColumnEdgeCacheV5 edgeCache;
+        ColumnEdgeCache edgeCache;
         const double normalizer=pitchD*pitchD;
 
         for(unsigned col=colLo;col<colHi;++col) {
@@ -5356,7 +5356,7 @@ struct Bank::Impl {
     bool evaluateFastContractBatchPlusBanksV5Avx2(const std::array<double,4>* regions,unsigned count,
         const std::array<double,4>* baseRegion,
         const Bank* const* extraBanks,unsigned extraCount,
-        const ColumnWeightsViewV5& weights,double* outDots,double* outMaxErrors,
+        const ColumnWeightsView& weights,double* outDots,double* outMaxErrors,
         double* outExtraDots,double* outExtraMaxErrors,bool* outExtraOk) const {
         if(count==0u&&extraCount==0u)return true;
         if(count==1u&&extraCount==0u)return evaluateFastContractCoreV5Avx2(regions[0],weights,outDots[0],outMaxErrors[0]);
@@ -5419,7 +5419,7 @@ struct Bank::Impl {
             I tanBottom,tanTop;
             std::array<I,4> regionStrips;
             unsigned regionStripCount;
-            ColumnEdgeCacheV5 edgeCache;
+            ColumnEdgeCache edgeCache;
         };
         struct LowerBuf {
             double regBottomD;
@@ -6028,7 +6028,7 @@ struct Bank::Impl {
             unsigned baseRBegin=0u,baseREnd=0u;
             double bx0D=0.0,bx1D=0.0;
             bool baseUncut=false;
-            const ColumnDomPrimsV5* extraDomPrims=nullptr;
+            const ColumnDomPrims* extraDomPrims=nullptr;
             if(anyExtra&&col>=slots[count].colLo&&col<slots[count].colHi) {
                 const auto& bm=slots[count];
                 baseRBegin=std::max(bm.activeRow0,wR0);
@@ -6304,7 +6304,7 @@ struct Bank::Impl {
 
                 const std::uint64_t pixBits0=gaussianBitsV5(column.pixelLow);
                 const std::uint64_t pixBits1=gaussianBitsV5(column.pixelHigh);
-                const ColumnDomPrimsV5* domPtr=(ensuredCol&&column.domPrims.valid)?&column.domPrims:extraDomPrims;
+                const ColumnDomPrims* domPtr=(ensuredCol&&column.domPrims.valid)?&column.domPrims:extraDomPrims;
                 const bool domValid=(domPtr!=nullptr);
 
                 for(unsigned u0=0u;u0<nUniq;u0+=4u) {
@@ -6664,7 +6664,7 @@ struct Bank::Impl {
                                 hasBaseGndH=true;
                             } else {
                                 std::array<Mid,8> integral{};
-                                const ColumnDomPrimsV5* dp=(ensuredCol&&column.domPrims.valid)?&column.domPrims:(eCol.domPrims.valid?&eCol.domPrims:nullptr);
+                                const ColumnDomPrims* dp=(ensuredCol&&column.domPrims.valid)?&column.domPrims:(eCol.domPrims.valid?&eCol.domPrims:nullptr);
                                 if(fastMomentsMidUncachedV5(static_cast<L>(bx0D),static_cast<L>(bx1D),
                                     column.pixelLow,column.pixelHigh,sigmaD,column.anchor,0,&bm.edgeCache,integral,nullptr,dp)) {
                                     baseGndH=integral[0];
@@ -6749,7 +6749,7 @@ struct Bank::Impl {
 
     __attribute__((target("avx2,fma")))
     bool evaluateFastContractMultiWeightsV5Avx2(const std::array<double,4>* regions,
-        const ColumnWeightsViewV5* weightsArr,unsigned count,
+        const ColumnWeightsView* weightsArr,unsigned count,
         double* outDots,double* outMaxErrors) const {
         if(count==0u)return true;
         if(count==1u)return evaluateFastContractCoreV5Avx2(regions[0],weightsArr[0],outDots[0],outMaxErrors[0]);
@@ -6790,7 +6790,7 @@ struct Bank::Impl {
             I tanBottom,tanTop;
             std::array<I,4> regionStrips;
             unsigned regionStripCount;
-            ColumnEdgeCacheV5 edgeCache;
+            ColumnEdgeCache edgeCache;
         };
         struct alignas(64) MwScratch {
             MwSlot slots[4];
@@ -7309,7 +7309,7 @@ struct Bank::Impl {
                 const std::uint64_t pixBits0=gaussianBitsV5(column.pixelLow);
                 const std::uint64_t pixBits1=gaussianBitsV5(column.pixelHigh);
                 const bool domValid=column.domPrims.valid;
-                const ColumnDomPrimsV5* domPtr=domValid?&column.domPrims:nullptr;
+                const ColumnDomPrims* domPtr=domValid?&column.domPrims:nullptr;
                 Ball4Avx2 loP[2][4],hiP[2][4];
                 for(unsigned side=0u;side<2u;++side) {
                     const double domEdgeD=side?xDomHiD:xDomLoD;
@@ -7514,7 +7514,7 @@ struct Bank::Impl {
         g.a=inner(g.f,g.u);g.b=inner(g.r,g.u);g.c=inner(g.v,g.u);g.h=I(request.cutoff);
         g.g00=inner(g.f,g.f);g.g01=inner(g.f,g.r);g.g02=inner(g.f,g.v);
         g.g11=inner(g.r,g.r);g.g12=inner(g.r,g.v);g.g22=inner(g.v,g.v);
-        const auto sg=SharedColGeomV5::get(request.width,request.height,pitch,sigma);
+        const auto sg=SharedColGeom::get(request.width,request.height,pitch,sigma);
         implementation->sharedGeom=sg;
         implementation->left=sg->left;implementation->right=sg->right;
         implementation->bottom=sg->bottom;implementation->top=sg->top;
@@ -7545,7 +7545,7 @@ struct Bank::Impl {
             const std::size_t stride=13u*request.height;
             const std::size_t total=static_cast<std::size_t>(request.width)*stride;
             implementation->flatSlabCount=total;
-            implementation->flatSlabMem=SlabPoolV5::instance().acquire(total);
+            implementation->flatSlabMem=SlabPool::instance().acquire(total);
             implementation->slabViews.resize(request.width);
             for(unsigned col=0u;col<request.width;++col) {
                 implementation->slabViews[col].bind(implementation->flatSlabMem.get()+static_cast<std::size_t>(col)*stride,request.height);
@@ -7657,7 +7657,7 @@ std::optional<Result> Bank::evaluateFastMoments(const std::array<double,4>& regi
     return result;
 }
 
-bool Bank::evaluateFastIntoV5(const std::array<double,4>& region,FieldWorkspaceV5& workspace,Work* work) const {
+bool Bank::evaluateFastIntoV5(const std::array<double,4>& region,FieldWorkspace& workspace,Work* work) const {
     const auto& p=implementation_->signature;
     const auto cells=static_cast<std::size_t>(p.width)*p.height;
     if(workspace.width!=p.width||workspace.height!=p.height||workspace.field.size()!=cells) {
@@ -7682,7 +7682,7 @@ bool Bank::evaluateFastIntoV5(const std::array<double,4>& region,FieldWorkspaceV
     return ok;
 }
 
-bool Bank::evaluateFastContractV5(const std::array<double,4>& region,const ColumnWeightsViewV5& weights,
+bool Bank::evaluateFastContractV5(const std::array<double,4>& region,const ColumnWeightsView& weights,
     double& outDot,double& outMaxError) const {
     if(!implementation_)return false;
 #if FSIM_CONIC_HAS_AVX2
@@ -7692,7 +7692,7 @@ bool Bank::evaluateFastContractV5(const std::array<double,4>& region,const Colum
 }
 
 bool Bank::evaluateFastContractBatchV5(const std::array<double,4>* regions,unsigned count,
-    const ColumnWeightsViewV5& weights,double* outDots,double* outMaxErrors) const {
+    const ColumnWeightsView& weights,double* outDots,double* outMaxErrors) const {
     if(!implementation_)return false;
 #if FSIM_CONIC_HAS_AVX2
     if(conicHasAvx2Fma()) {
@@ -7709,7 +7709,7 @@ bool Bank::evaluateFastContractBatchV5(const std::array<double,4>* regions,unsig
 bool Bank::evaluateFastContractBatchPlusBanksV5(const std::array<double,4>* regions,unsigned count,
     const std::array<double,4>& baseRegion,
     const Bank* const* extraBanks,unsigned extraCount,
-    const ColumnWeightsViewV5& weights,
+    const ColumnWeightsView& weights,
     double* outDots,double* outMaxErrors,
     double* outExtraDots,double* outExtraMaxErrors,bool* outExtraOk) const {
     if(!implementation_)return false;
@@ -7731,7 +7731,7 @@ bool Bank::evaluateFastContractBatchPlusBanksV5(const std::array<double,4>* regi
 }
 
 bool Bank::evaluateFastContractMultiWeightsV5(const std::array<double,4>* regions,
-    const ColumnWeightsViewV5* weightsArr,unsigned count,
+    const ColumnWeightsView* weightsArr,unsigned count,
     double* outDots,double* outMaxErrors) const {
     if(!implementation_)return false;
 #if FSIM_CONIC_HAS_AVX2
@@ -7751,12 +7751,12 @@ bool Bank::ensureColumnV5(unsigned col) const {
     return implementation_->ensure(col,3,nullptr);
 }
 
-bool Bank::prepareRegionV5(const std::array<double,4>& region,RegionMomentsV5& out) const {
+bool Bank::prepareRegionV5(const std::array<double,4>& region,RegionMoments& out) const {
     if(!implementation_)return false;
     return implementation_->prepareRegionV5Impl(region,out);
 }
 
-bool Bank::evaluateFastPreparedIntoV5(const RegionMomentsV5& pre,FieldWorkspaceV5& workspace) const {
+bool Bank::evaluateFastPreparedIntoV5(const RegionMoments& pre,FieldWorkspace& workspace) const {
     if(!implementation_)return false;
     const auto& p=implementation_->signature;
     if(!pre.valid||pre.width!=p.width||pre.height!=p.height||activeGaussianCacheV5) {
@@ -7785,12 +7785,12 @@ bool Bank::evaluateFastPreparedIntoV5(const RegionMomentsV5& pre,FieldWorkspaceV
     return ok;
 }
 
-std::optional<Result> Bank::evaluateFastMemoV5(const std::array<double,4>& region,GaussianMemoV5& memo,Work* work) const {
+std::optional<Result> Bank::evaluateFastMemoV5(const std::array<double,4>& region,GaussianMemo& memo,Work* work) const {
     const auto& a=implementation_->signature;const auto& b=memo.implementation_->policy;
     if(!arithmeticAvailable()||a.width!=b.width||a.height!=b.height||
        gaussianBitsV5(a.pixelPitchRad)!=gaussianBitsV5(b.pixelPitchRad)||
        gaussianBitsV5(a.psfSigmaRad)!=gaussianBitsV5(b.psfSigmaRad))return evaluateFastMoments(region,work);
-    GaussianScopeV5 scope(memo.implementation_.get());
+    GaussianScope scope(memo.implementation_.get());
     return evaluateFastMoments(region,work);
 }
 
