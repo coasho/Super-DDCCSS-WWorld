@@ -168,6 +168,9 @@ struct ViewerControls {
     std::atomic<double> activeSunElevationDeg{32.0};
     // Camera telemetry written by the loop for the GUI.
     std::atomic<double> eyeLatDeg{0.0}, eyeLonDeg{0.0}, eyeAltM{0.0}, eyeDistanceM{0.0};
+    std::atomic<bool> windowMinimizeRequested{false};   ///< Minimize native OS window
+    std::atomic<bool> windowToggleModeRequested{false}; ///< Toggle fullscreen <-> resizable windowed mode
+    std::atomic<bool> windowIsFullscreen{true};         ///< Current window presentation state
     std::atomic<bool> quit{false};
 
     // Read-only telemetry written by the loop for the GUI.

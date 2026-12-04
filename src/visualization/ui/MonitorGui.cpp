@@ -32,9 +32,8 @@ Layout layout(const ViewerControls* controls) {
     l.panelScale = controls ? std::clamp(controls->panelScale.load(std::memory_order_relaxed), 0.75f, 1.35f) : 1.0f;
     l.margin = 10.0f * l.scale;
     l.display = ImGui::GetIO().DisplaySize;
-    // Frameless top command strip stays cleanly inside [margin .. 76% width] on 4K (clearing top-right clock)
-    // and wraps cleanly without clipping on 1600x900 @ 150% DPI (B-43).
-    l.topBarMaxWidth = std::min(l.display.x - 2.0f * l.margin, std::max(720.0f * l.scale, l.display.x * 0.76f));
+    // Edge-to-edge full-width studio header spans [0 .. display.x].
+    l.topBarMaxWidth = std::max(1.0f, l.display.x);
     const float ps = l.panelScale;
     l.listWidth = std::min(510.0f * l.scale * ps, std::max(280.0f, l.display.x * 0.42f));
     l.listHeight = std::min((195.0f * ps + 28.0f) * l.scale, std::max(100.0f, l.display.y * 0.28f));
@@ -47,14 +46,180 @@ std::uint32_t constraintsOf(const ipc::FlightStatus& status) noexcept {
     return c > 0.0 && c < 65536.0 ? static_cast<std::uint32_t>(c) : 0u;
 }
 
-void drawVerticalHairline(float s) {
-    ImGui::SameLine(0.0f, 7.0f * s);
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float fh = ImGui::GetFrameHeight();
-    ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x, p.y + fh * 0.16f), ImVec2(p.x, p.y + fh * 0.84f),
-                                        colour(148, 178, 214, 58), 1.0f);
-    ImGui::Dummy(ImVec2(1.0f, fh));
-    ImGui::SameLine(0.0f, 7.0f * s);
+enum class StudioIcon : std::uint8_t {
+    None = 0,
+    Camera,
+    Reset,
+    Layers,
+    EyeTruth,
+    EyeFog,
+    EyeSplit,
+    Sun,
+    Moon,
+    Gear,
+    Plus,
+    WinMinimize,
+    WinToWindowed,
+    WinToFullscreen,
+    WinClose,
+};
+
+void drawChevronDown(ImDrawList* dl, float cx, float cy, float r, ImU32 col, float lw) {
+    const ImVec2 pts[3] = {
+        ImVec2(cx - r, cy - r * 0.32f),
+        ImVec2(cx, cy + r * 0.48f),
+        ImVec2(cx + r, cy - r * 0.32f),
+    };
+    dl->AddPolyline(pts, 3, col, 0, lw);
+}
+
+void drawStudioIcon(ImDrawList* dl, float cx, float cy, float r, StudioIcon icon, ImU32 col, float s) {
+    const float lw = std::max(1.1f, 1.25f * s);
+    auto P = [&](float u, float v) { return ImVec2(cx + u * r, cy + v * r); };
+
+    switch (icon) {
+    case StudioIcon::Camera: {
+        dl->AddRect(P(-0.92f, -0.58f), P(0.32f, 0.58f), col, 1.8f * s, 0, lw);
+        const ImVec2 cone[4] = {P(0.34f, -0.22f), P(0.95f, -0.52f), P(0.95f, 0.52f), P(0.34f, 0.22f)};
+        dl->AddPolyline(cone, 4, col, ImDrawFlags_Closed, lw);
+        break;
+    }
+    case StudioIcon::Reset: {
+        dl->PathClear();
+        dl->PathArcTo(ImVec2(cx, cy), r * 0.78f, -2.55f, 2.20f, 14);
+        dl->PathStroke(col, 0, lw);
+        // Arrowhead at top-left end of arc (~ -2.55 rad)
+        const ImVec2 tip = P(-0.66f, -0.44f);
+        dl->AddLine(tip, P(-0.74f, -0.94f), col, lw);
+        dl->AddLine(tip, P(-0.20f, -0.44f), col, lw);
+        break;
+    }
+    case StudioIcon::Layers: {
+        const ImVec2 top[4] = {P(0.0f, -0.88f), P(0.92f, -0.36f), P(0.0f, 0.16f), P(-0.92f, -0.36f)};
+        dl->AddPolyline(top, 4, col, ImDrawFlags_Closed, lw);
+        const ImVec2 mid[3] = {P(-0.84f, 0.12f), P(0.0f, 0.58f), P(0.84f, 0.12f)};
+        dl->AddPolyline(mid, 3, col, 0, lw);
+        const ImVec2 bot[3] = {P(-0.84f, 0.52f), P(0.0f, 0.96f), P(0.84f, 0.52f)};
+        dl->AddPolyline(bot, 3, col, 0, lw);
+        break;
+    }
+    case StudioIcon::EyeTruth:
+    case StudioIcon::EyeFog:
+    case StudioIcon::EyeSplit: {
+        const ImVec2 upper[5] = {P(-0.96f, 0.0f), P(-0.48f, -0.54f), P(0.0f, -0.64f), P(0.48f, -0.54f), P(0.96f, 0.0f)};
+        const ImVec2 lower[5] = {P(-0.96f, 0.0f), P(-0.48f, 0.54f), P(0.0f, 0.64f), P(0.48f, 0.54f), P(0.96f, 0.0f)};
+        dl->AddPolyline(upper, 5, col, 0, lw);
+        dl->AddPolyline(lower, 5, col, 0, lw);
+        dl->AddCircle(ImVec2(cx, cy), r * 0.30f, col, 12, lw);
+        if (icon == StudioIcon::EyeFog) {
+            dl->AddLine(P(-0.78f, 0.72f), P(0.78f, -0.72f), col, lw * 1.1f);
+        } else if (icon == StudioIcon::EyeSplit) {
+            dl->AddLine(P(0.0f, -0.86f), P(0.0f, 0.86f), col, lw);
+        }
+        break;
+    }
+    case StudioIcon::Sun: {
+        dl->AddCircle(ImVec2(cx, cy), r * 0.44f, col, 14, lw);
+        constexpr float kPi4 = 0.785398163f;
+        for (int i = 0; i < 8; ++i) {
+            const float a = static_cast<float>(i) * kPi4;
+            const float ca = std::cos(a), sa = std::sin(a);
+            dl->AddLine(P(ca * 0.68f, sa * 0.68f), P(ca * 0.96f, sa * 0.96f), col, lw);
+        }
+        break;
+    }
+    case StudioIcon::Moon: {
+        dl->PathClear();
+        dl->PathArcTo(ImVec2(cx, cy), r * 0.76f, 0.52f, 5.18f, 16);
+        dl->PathStroke(col, 0, lw);
+        dl->PathClear();
+        dl->PathArcTo(P(0.32f, -0.22f), r * 0.62f, 1.35f, 4.35f, 12);
+        dl->PathStroke(col, 0, lw);
+        break;
+    }
+    case StudioIcon::Gear: {
+        dl->AddCircle(ImVec2(cx, cy), r * 0.42f, col, 14, lw);
+        dl->AddCircle(ImVec2(cx, cy), r * 0.72f, col, 14, lw * 0.85f);
+        constexpr float kPi4 = 0.785398163f;
+        for (int i = 0; i < 8; ++i) {
+            const float a = static_cast<float>(i) * kPi4;
+            const float ca = std::cos(a), sa = std::sin(a);
+            dl->AddLine(P(ca * 0.70f, sa * 0.70f), P(ca * 0.98f, sa * 0.98f), col, lw * 1.15f);
+        }
+        break;
+    }
+    case StudioIcon::Plus: {
+        dl->AddLine(P(0.0f, -0.68f), P(0.0f, 0.68f), col, lw * 1.1f);
+        dl->AddLine(P(-0.68f, 0.0f), P(0.68f, 0.0f), col, lw * 1.1f);
+        break;
+    }
+    case StudioIcon::WinMinimize: {
+        const float y = std::round(cy + 0.5f);
+        dl->AddLine(ImVec2(std::round(cx - r * 0.88f), y), ImVec2(std::round(cx + r * 0.88f), y), col, lw);
+        break;
+    }
+    case StudioIcon::WinToWindowed: {
+        // Overlapping dual-square "restore / windowed" glyph
+        const float d = r * 0.68f;
+        const float off = r * 0.28f;
+        dl->AddRect(ImVec2(std::round(cx - d), std::round(cy - d + off)),
+                    ImVec2(std::round(cx + d - off), std::round(cy + d)), col, 0.0f, 0, lw);
+        const ImVec2 back[3] = {
+            ImVec2(std::round(cx - d + off), std::round(cy - d + off)),
+            ImVec2(std::round(cx - d + off), std::round(cy - d)),
+            ImVec2(std::round(cx + d), std::round(cy - d)),
+        };
+        const ImVec2 backR[2] = {
+            ImVec2(std::round(cx + d), std::round(cy - d)),
+            ImVec2(std::round(cx + d), std::round(cy + d - off)),
+        };
+        dl->AddPolyline(back, 3, col, 0, lw);
+        dl->AddLine(backR[0], backR[1], col, lw);
+        dl->AddLine(backR[1], ImVec2(std::round(cx + d - off), std::round(cy + d - off)), col, lw);
+        break;
+    }
+    case StudioIcon::WinToFullscreen: {
+        const float d = r * 0.72f;
+        dl->AddRect(ImVec2(std::round(cx - d), std::round(cy - d)),
+                    ImVec2(std::round(cx + d), std::round(cy + d)), col, 0.0f, 0, lw);
+        break;
+    }
+    case StudioIcon::WinClose: {
+        const float d = r * 0.72f;
+        dl->AddLine(ImVec2(cx - d, cy - d), ImVec2(cx + d, cy + d), col, lw);
+        dl->AddLine(ImVec2(cx + d, cy - d), ImVec2(cx - d, cy + d), col, lw);
+        break;
+    }
+    case StudioIcon::None:
+    default:
+        break;
+    }
+}
+
+void drawStudioHairline(ImDrawList* dl, float x, float barH, float s) {
+    const float sx = std::round(x) + 0.5f;
+    dl->AddLine(ImVec2(sx, barH * 0.24f), ImVec2(sx, barH * 0.76f), colour(148, 182, 220, 52), std::max(1.0f, 1.0f * s * 0.5f));
+}
+
+bool beginStudioPopup(const char* id, float anchorX, float anchorY, float s) {
+    ImGui::SetNextWindowPos(ImVec2(anchorX, anchorY), ImGuiCond_Appearing);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * s, 9.0f * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f * s);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f * s);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7.0f * s, 4.0f * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(7.0f * s, 5.5f * s));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, tint(0.055f, 0.078f, 0.118f, 0.96f));
+    ImGui::PushStyleColor(ImGuiCol_Border, tint(0.32f, 0.45f, 0.62f, 0.48f));
+    if (ImGui::BeginPopup(id)) return true;
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(5);
+    return false;
+}
+
+void endStudioPopup() {
+    ImGui::EndPopup();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(5);
 }
 
 std::string normalizeToken(std::string_view raw) {
@@ -777,30 +942,141 @@ void MonitorGui::drawLabels() const {
 void MonitorGui::drawMonitor() const {
     const Layout l = layout(controls_.get());
     const float s = l.scale;
-    const bool compact = (l.display.x / s) < 1380.0f;
+    const float barW = std::max(320.0f, l.display.x);
+    const float textH = ImGui::GetTextLineHeight();
+    const float barH = std::round(std::max(textH + 12.0f * s, 32.0f * s));
+    const float btnH = std::round(std::max(textH + 6.0f * s, barH - 8.0f * s));
+    const float btnY = std::round((barH - btnH) * 0.5f);
+    const float textY = std::round((barH - textH) * 0.5f);
+    const bool compact = (barW / s) < 1380.0f;
 
-    // Style A: Sleek Frameless Single-Row Viewport Command Strip (no bulky window title bar!).
-    ImGui::SetNextWindowPos(ImVec2(l.margin, l.margin), ImGuiCond_Always);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
-                                        ImVec2(l.topBarMaxWidth, std::max(120.0f, l.listTop - 2.0f * l.margin)));
+    // Scheme B: Full-width edge-to-edge ultra-slim studio header (Blender / DaVinci / Cesium style)
+    // with Ghost controls, bottom-lit workspace tabs, and flush top-right window controls.
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(barW, barH), ImGuiCond_Always);
 
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 9.0f * s);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * s, 5.5f * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.5f * s);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f * s, 4.0f * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(5.0f * s, 5.0f * s));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(0.043f, 0.063f, 0.094f, 0.88f));
-    ImGui::PushStyleColor(ImGuiCol_Border, tint(0.46f, 0.62f, 0.82f, 0.28f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(0.047f, 0.067f, 0.098f, 0.91f));
 
     const ImGuiWindowFlags barFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_AlwaysAutoResize;
+                                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+                                      ImGuiWindowFlags_NoCollapse;
     if (!beginMandatoryPanel("飞行监控###flightsim", barFlags)) {
         ImGui::End();
-        ImGui::PopStyleColor(2);
-        ImGui::PopStyleVar(5);
+        ImGui::PopStyleColor(1);
+        ImGui::PopStyleVar(4);
         return;
     }
 
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    // Subtle studio top-to-bottom sheen + razor-crisp bottom luminous hairline + soft drop shadow over bright sky.
+    dl->AddRectFilledMultiColor(ImVec2(0.0f, 0.0f), ImVec2(barW, barH),
+                                colour(18, 25, 36, 236), colour(18, 25, 36, 236),
+                                colour(11, 16, 24, 232), colour(11, 16, 24, 232));
+    dl->AddLine(ImVec2(0.0f, barH - 0.5f), ImVec2(barW, barH - 0.5f), colour(148, 186, 224, 58), 1.0f);
+    ImGui::GetBackgroundDrawList()->AddRectFilledMultiColor(
+        ImVec2(0.0f, barH), ImVec2(barW, barH + 7.0f * s),
+        colour(0, 0, 0, 56), colour(0, 0, 0, 56), colour(0, 0, 0, 0), colour(0, 0, 0, 0));
+
+    auto studioTooltip = [&](const char* text) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(9.0f * s, 6.0f * s));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 5.0f * s);
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, tint(0.055f, 0.078f, 0.118f, 0.96f));
+        ImGui::PushStyleColor(ImGuiCol_Border, tint(0.32f, 0.45f, 0.62f, 0.48f));
+        ImGui::BeginTooltip();
+        ImGui::TextUnformatted(text);
+        ImGui::EndTooltip();
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(2);
+    };
+    const float popupY = barH + 2.0f * s;
+
+    const float padBtnX = 7.5f * s;
+    const float iconR = 5.4f * s;
+    const float iconSlotW = 14.5f * s;
+    const float iconGap = 4.5f * s;
+    const float chevR = 2.8f * s;
+    const float chevGap = 4.5f * s;
+    const float chevSlotW = 7.5f * s;
+    const float iconLw = std::max(1.1f, 1.25f * s);
+
+    auto measureGhost = [&](StudioIcon icon, const char* label, bool hasChevron) -> float {
+        const bool hasText = (label && label[0] != '\0');
+        const bool hasIcon = (icon != StudioIcon::None);
+        if (!hasText && !hasChevron && hasIcon) return btnH + 2.0f * s;
+        float w = padBtnX * 2.0f;
+        if (hasIcon) w += iconSlotW + (hasText ? iconGap : 0.0f);
+        if (hasText) w += ImGui::CalcTextSize(label).x;
+        if (hasChevron) w += (hasText || hasIcon ? chevGap : 0.0f) + chevSlotW;
+        return std::round(w);
+    };
+
+    // accent: 0 = neutral ghost, 1 = cyan active, 2 = teal active
+    auto drawGhostBtn = [&](const char* id, float x, float w, StudioIcon icon, ImU32 iconTint,
+                            const char* label, bool hasChevron, int accent) -> bool {
+        ImGui::SetCursorPos(ImVec2(x, btnY));
+        const bool clicked = ImGui::InvisibleButton(id, ImVec2(w, btnH));
+        const bool hovered = ImGui::IsItemHovered();
+        const bool held = ImGui::IsItemActive();
+
+        const ImVec2 lo(x, btnY);
+        const ImVec2 hi(x + w, btnY + btnH);
+        const float rad = 4.0f * s;
+        if (accent == 1) {
+            dl->AddRectFilled(lo, hi, held ? colour(30, 96, 142, 185) : hovered ? colour(26, 86, 128, 170) : colour(20, 70, 106, 142), rad);
+            dl->AddRect(lo, hi, colour(86, 198, 255, 118), rad, 0, 1.0f);
+        } else if (accent == 2) {
+            dl->AddRectFilled(lo, hi, held ? colour(18, 102, 108, 185) : hovered ? colour(16, 92, 98, 170) : colour(14, 76, 82, 148), rad);
+            dl->AddRect(lo, hi, colour(72, 224, 214, 122), rad, 0, 1.0f);
+        } else if (held) {
+            dl->AddRectFilled(lo, hi, colour(255, 255, 255, 36), rad);
+        } else if (hovered) {
+            dl->AddRectFilled(lo, hi, colour(255, 255, 255, 22), rad);
+        }
+
+        const ImU32 fg = accent == 1   ? colour(138, 224, 255, 255)
+                       : accent == 2   ? colour(124, 242, 232, 255)
+                       : hovered       ? colour(248, 252, 255, 255)
+                                       : colour(214, 226, 240, 242);
+        const ImU32 icCol = (iconTint != 0u && accent == 0) ? iconTint : fg;
+        const bool hasText = (label && label[0] != '\0');
+        const bool hasIcon = (icon != StudioIcon::None);
+        const float cy = btnY + btnH * 0.5f;
+
+        if (!hasText && !hasChevron && hasIcon) {
+            drawStudioIcon(dl, x + w * 0.5f, cy, iconR, icon, icCol, s);
+        } else {
+            float cx = x + padBtnX;
+            if (hasIcon) {
+                drawStudioIcon(dl, cx + iconSlotW * 0.5f, cy, iconR, icon, icCol, s);
+                cx += iconSlotW + (hasText ? iconGap : 0.0f);
+            }
+            if (hasText) {
+                dl->AddText(ImVec2(cx, btnY + (btnH - textH) * 0.5f), fg, label);
+                cx += ImGui::CalcTextSize(label).x;
+            }
+            if (hasChevron) {
+                cx += (hasText || hasIcon ? chevGap : 0.0f);
+                drawChevronDown(dl, cx + chevSlotW * 0.5f, cy, chevR,
+                                hovered ? colour(220, 234, 248, 220) : colour(148, 170, 196, 175), iconLw);
+            }
+        }
+        return clicked;
+    };
+
+    auto countBits = [](std::uint32_t v) noexcept -> unsigned {
+        unsigned n = 0u;
+        while (v != 0u) {
+            n += (v & 1u);
+            v >>= 1u;
+        }
+        return n;
+    };
+
+    // Gather live state once for deterministic width planning across Left / Center / Right zones.
     const double fps = controls_->fps.load(std::memory_order_relaxed);
     const double frameMs = controls_->frameMs.load(std::memory_order_relaxed);
     const double sps = controls_->simThroughput.load(std::memory_order_relaxed);
@@ -812,132 +1088,66 @@ void MonitorGui::drawMonitor() const {
         live = batch_->states.size();
     }
 
-    // =========================================================================
-    // CLUSTER 1: Live FPS Indicator | Focus Vehicle Selector Pill | Telemetry
-    // =========================================================================
-    {
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        const float fh = ImGui::GetFrameHeight();
-        const float dotR = 3.6f * s;
-        const ImU32 dotCol = fps >= 55.0 ? colour(59, 224, 131, 255)
-                           : fps >= 30.0 ? colour(245, 182, 56, 255)
-                                         : colour(242, 87, 87, 255);
-        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + dotR, p.y + fh * 0.5f), dotR, dotCol);
-        ImGui::Dummy(ImVec2(dotR * 2.4f, fh));
-        ImGui::SameLine(0.0f, 3.0f * s);
-        ImGui::AlignTextToFramePadding();
-        const ImVec4 fpsCol = fps >= 55.0 ? tint(0.32f, 0.94f, 0.56f)
-                            : fps >= 30.0 ? cautionText()
-                                          : warningText();
-        ImGui::TextColored(fpsCol, "%.0f FPS", fps);
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("帧耗时 %.1f ms · %.0f 步/s", frameMs, sps);
-        }
-    }
-
-    // Focus target quick-switch pill ("◆ viper-1 ▾")
-    if (batch_ && !batch_->states.empty()) {
-        const int nVeh = static_cast<int>(batch_->states.size());
-        const int sel = std::clamp(controls_->selectedVehicle.load(std::memory_order_relaxed), 0, nVeh - 1);
-        const auto& st = batch_->states[static_cast<std::size_t>(sel)];
-        const auto* meta = static_cast<std::size_t>(sel) < vehicles_.size() ? &vehicles_[static_cast<std::size_t>(sel)] : nullptr;
-        const char* curName = (meta && !meta->name.empty()) ? meta->name.c_str() : "载具";
-
-        drawVerticalHairline(s);
-        const LabelGlyph curGlyph = meta ? classifyVehicleGlyph(meta->type, meta->name) : LabelGlyph::Auto;
-        const std::uint8_t curIk = meta ? inferListIconKind(*meta, curGlyph) : 0u;
-        const ImVec2 btnPos = ImGui::GetCursorScreenPos();
-        const float btnFh = ImGui::GetFrameHeight();
-        char focusBtn[112];
-        std::snprintf(focusBtn, sizeof focusBtn, "     %s ▼###focus_btn", curName);
-        ImGui::PushStyleColor(ImGuiCol_Button, tint(0.42f, 0.28f, 0.08f, 0.72f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(0.56f, 0.36f, 0.10f, 0.88f));
-        if (ImGui::Button(focusBtn)) ImGui::OpenPopup("focus_vehicle_popup");
-        ImGui::PopStyleColor(2);
-        drawTacticalGlyph(ImGui::GetWindowDrawList(), btnPos.x + 14.0f * s, btnPos.y + btnFh * 0.5f,
-                          5.6f * s, curGlyph, curIk, colour(255, 250, 238, 255),
-                          glyphAccentFor(curGlyph, curIk, 0, true), s);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("点击直接切换聚焦载具（或按 Tab 轮切）");
-
-        if (ImGui::BeginPopup("focus_vehicle_popup")) {
-            ImGui::TextDisabled("聚焦载具（%zu 架在空）", live);
-            ImGui::Separator();
-            for (int i = 0; i < nVeh; ++i) {
-                const bool hasMeta = static_cast<std::size_t>(i) < vehicles_.size();
-                if (hasMeta && !vehicles_[static_cast<std::size_t>(i)].alive) continue;
-                const LabelGlyph g = hasMeta
-                    ? classifyVehicleGlyph(vehicles_[static_cast<std::size_t>(i)].type, vehicles_[static_cast<std::size_t>(i)].name)
-                    : LabelGlyph::Auto;
-                const std::uint8_t ik = hasMeta ? inferListIconKind(vehicles_[static_cast<std::size_t>(i)], g) : 0u;
-                const ImVec2 rowPos = ImGui::GetCursorScreenPos();
-                const float rowH = ImGui::GetTextLineHeight();
-                char rowLabel[144];
-                const char* nm = (hasMeta && !vehicles_[static_cast<std::size_t>(i)].name.empty())
-                                     ? vehicles_[static_cast<std::size_t>(i)].name.c_str()
-                                     : "载具";
-                const char* tp = (hasMeta && !vehicles_[static_cast<std::size_t>(i)].type.empty())
-                                     ? vehicles_[static_cast<std::size_t>(i)].type.c_str()
-                                     : "";
-                std::snprintf(rowLabel, sizeof rowLabel, "     %s  [%s]###foc_%d", nm, tp, i);
-                if (ImGui::Selectable(rowLabel, i == sel)) {
-                    controls_->selectedVehicle.store(i, std::memory_order_relaxed);
-                    controls_->focusJumpRequested.store(true, std::memory_order_relaxed);
-                }
-                const ImU32 fgCol = colour(242, 247, 255, 255);
-                const ImU32 accCol = glyphAccentFor(g, ik, 0, i == sel);
-                drawTacticalGlyph(ImGui::GetWindowDrawList(), rowPos.x + 8.0f * s, rowPos.y + rowH * 0.5f,
-                                  5.8f * s, g, ik, fgCol, accCol, s);
-            }
-            ImGui::EndPopup();
-        }
-
-        if (!compact) {
-            ImGui::SameLine(0.0f, 6.0f * s);
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled("%.0fm · %.0fm/s · %03.0f°",
-                                st.altitudeMslM, st.airspeedTrueMs,
-                                std::fmod(units::radiansToDegrees(st.eulerRad[2]) + 360.0, 360.0));
-        }
-    }
-
-    // Mirror status pill (only when mirroring a live simulation world)
-    if (source_.mirror) {
-        drawVerticalHairline(s);
-        if (!source_.attached) {
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(cautionText(), "等待仿真");
-            if (!source_.available.empty()) {
-                ImGui::SameLine();
-                if (ImGui::Button("接入")) ImGui::OpenPopup("mirror_world_popup");
-            }
-        } else {
-            char wBtn[96];
-            std::snprintf(wBtn, sizeof wBtn, "%s %.0fs%s###world_btn", source_.world.c_str(), source_.simTime,
-                          source_.available.size() > 1 ? " ▼" : "");
-            if (ImGui::Button(wBtn) && source_.available.size() > 1) ImGui::OpenPopup("mirror_world_popup");
-            if (!source_.publisherAlive) {
-                ImGui::SameLine();
-                ImGui::TextColored(warningText(), "已退出");
-            } else if (source_.ageSeconds > 2.0) {
-                ImGui::SameLine();
-                ImGui::TextColored(cautionText(), "停更");
-            }
-        }
-        if (ImGui::BeginPopup("mirror_world_popup")) {
-            for (std::size_t i = 0; i < source_.available.size(); ++i) {
-                const bool sel = (source_.available[i] == source_.world);
-                if (ImGui::Selectable(source_.available[i].c_str(), sel) && !sel)
-                    controls_->attachWorld.store(static_cast<int>(i), std::memory_order_relaxed);
-            }
-            ImGui::EndPopup();
-        }
-    }
-
-    // =========================================================================
-    // CLUSTER 2: Role-Based Workspace Segmented Control + Extensible "+ 面板"
-    // =========================================================================
-    drawVerticalHairline(s);
     int activePreset = std::clamp(controls_->workspacePreset.load(std::memory_order_relaxed), 0, kWorkspacePresetCount - 1);
+    const int camMode = std::clamp(controls_->cameraMode.load(std::memory_order_relaxed), 0, world::CameraController::kModeCount - 1);
+    bool alignNose = controls_->alignCameraWithNose.load(std::memory_order_relaxed);
+    bool followWpn = controls_->followLaunchedWeapon.load(std::memory_order_relaxed);
+    std::uint32_t mask = controls_->tacticalOverlayMask.load(std::memory_order_relaxed);
+    std::uint32_t engMask = controls_->engineeringOverlayMask.load(std::memory_order_relaxed);
+    int fowMode = std::clamp(controls_->fogOfWarMode.load(std::memory_order_relaxed), 0, kFogOfWarModeCount - 1);
+    bool clearClouds = controls_->clearCloudsAboveEntities.load(std::memory_order_relaxed);
+    const double reqSolar = controls_->solarLocalHours.load(std::memory_order_relaxed);
+    const double shownSolar = controls_->activeSolarLocalHours.load(std::memory_order_relaxed);
+    const double sunEl = controls_->activeSunElevationDeg.load(std::memory_order_relaxed);
+    const double normH = std::fmod(std::max(0.0, shownSolar) + 24.0, 24.0);
+    const int dispHr = static_cast<int>(normH) % 24;
+    const int dispMin = static_cast<int>(std::floor((normH - std::floor(normH)) * 60.0 + 0.5)) % 60;
+    const bool realClock = (reqSolar < -0.5 && reqSolar > -1.5);
+    const int curResPreset = std::clamp(controls_->renderResolution.load(std::memory_order_relaxed),
+                                        0, kRenderResolutionPresetCount - 1);
+    const bool isFullscreen = controls_->windowIsFullscreen.load(std::memory_order_relaxed);
+
+    // Format Right-Zone dynamic button strings & pre-measure exact Right Zone width.
+    const char* camShort[] = {"追踪", "环绕", "总览", "自由"};
+    char camText[40];
+    if (alignNose && (camMode == 0 || camMode == 1)) std::snprintf(camText, sizeof camText, "%s·视线", camShort[camMode]);
+    else std::snprintf(camText, sizeof camText, "%s", camShort[camMode]);
+
+    const unsigned activeLayerCount = countBits(mask) + countBits(engMask) + (clearClouds ? 1u : 0u);
+    char layerText[40];
+    if (activeLayerCount > 0u) {
+        std::snprintf(layerText, sizeof layerText, compact ? "图层 (%u)" : "3-D 图层 (%u)", activeLayerCount);
+    } else {
+        std::snprintf(layerText, sizeof layerText, "%s", compact ? "图层" : "3-D 图层");
+    }
+
+    const char* fowLabels[3] = {"真值", "迷雾", "分屏"};
+    const StudioIcon fowIcons[3] = {StudioIcon::EyeTruth, StudioIcon::EyeFog, StudioIcon::EyeSplit};
+
+    char clockText[28];
+    if (realClock && !compact) std::snprintf(clockText, sizeof clockText, "实时 %02d:%02d", dispHr, dispMin);
+    else std::snprintf(clockText, sizeof clockText, "%02d:%02d", dispHr, dispMin);
+
+    const char* resShortLabels[3] = {"1K", "2K", "4K"};
+    const char* settingsText = compact ? "" : resShortLabels[curResPreset];
+
+    const float gapTool = 2.0f * s;
+    const float sepPad = 6.0f * s;
+    const float camW = measureGhost(StudioIcon::Camera, camText, true);
+    const float resetW = measureGhost(StudioIcon::Reset, "", false);
+    const float layerW = measureGhost(StudioIcon::Layers, layerText, false);
+    const float fowW = compact ? 0.0f : measureGhost(fowIcons[fowMode], fowLabels[fowMode], false);
+    const float clockW = measureGhost(sunEl >= -2.0 ? StudioIcon::Sun : StudioIcon::Moon, clockText, false);
+    const float gearW = measureGhost(StudioIcon::Gear, settingsText, false);
+    const float winBtnW = std::round((compact ? 30.0f : 36.0f) * s);
+    const float winGroupW = winBtnW * 3.0f;
+
+    const float rightZoneW = camW + gapTool + resetW + sepPad * 2.0f + layerW +
+                             (compact ? 0.0f : (gapTool + fowW)) + sepPad * 2.0f +
+                             clockW + gapTool + gearW + sepPad * 2.0f + winGroupW;
+    const float rightZoneX = std::max(0.0f, barW - rightZoneW);
+
+    // Pre-measure Center Zone (Workspace Underline Tabs + "+ 面板").
     const struct PresetDef {
         WorkspacePreset id;
         const char* label;
@@ -948,36 +1158,294 @@ void MonitorGui::drawMonitor() const {
         {WorkspacePreset::Avionics, "航电", "完整座舱航电组：雷达 + 信号级 R-D + 360° RWR + HSD/火控挂载 + 载具列表"},
         {WorkspacePreset::Flight,   "飞控", "主飞行仪表 (PFD) + 舵面示意 + 多发推进仪表 + 载具列表"},
     };
+    const float tabPadX = (compact ? 8.5f : 11.0f) * s;
+    float tabWidths[4] = {};
+    float centerTabsW = 0.0f;
     for (int i = 0; i < 4; ++i) {
         if (compact && presets[i].id == WorkspacePreset::Avionics) continue;
-        if (i > 0) ImGui::SameLine(0.0f, 3.0f * s);
-        const bool isAct = (activePreset == static_cast<int>(presets[i].id));
-        if (isAct) {
-            ImGui::PushStyleColor(ImGuiCol_Button, tint(0.14f, 0.46f, 0.78f, 0.96f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(0.18f, 0.54f, 0.88f, 1.0f));
-        } else {
-            ImGui::PushStyleColor(ImGuiCol_Button, tint(0.10f, 0.14f, 0.20f, 0.65f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(0.16f, 0.22f, 0.32f, 0.85f));
+        tabWidths[i] = std::round(ImGui::CalcTextSize(presets[i].label).x + tabPadX * 2.0f);
+        centerTabsW += tabWidths[i] + 2.0f * s;
+    }
+    const char* panelBtnText = compact ? "" : "面板";
+    const float panelBtnW = measureGhost(StudioIcon::Plus, panelBtnText, false);
+    const float centerW = centerTabsW + 3.0f * s + panelBtnW;
+
+    // Maximum X budget for Left Zone before it would push Center Zone into Right Zone.
+    const float leftHardLimitX = std::max(120.0f * s, rightZoneX - centerW - 18.0f * s);
+    float curX = 11.0f * s;
+
+    // =========================================================================
+    // LEFT ZONE: FPS Status | Focus Vehicle Selector | Inline Telemetry | World
+    // =========================================================================
+    {
+        const float dotR = 3.2f * s;
+        const ImU32 dotCol = fps >= 55.0 ? colour(61, 224, 131, 255)
+                           : fps >= 30.0 ? colour(245, 182, 56, 255)
+                                         : colour(242, 87, 87, 255);
+        const ImU32 fpsCol = fps >= 55.0 ? colour(156, 232, 188, 255)
+                           : fps >= 30.0 ? colour(255, 200, 72, 255)
+                                         : colour(255, 102, 92, 255);
+        char fpsBuf[24];
+        if (compact) std::snprintf(fpsBuf, sizeof fpsBuf, "%.0f", fps);
+        else std::snprintf(fpsBuf, sizeof fpsBuf, "%.0f FPS", fps);
+        const float fpsTextW = ImGui::CalcTextSize(fpsBuf).x;
+        const float fpsBlockW = dotR * 2.0f + 5.5f * s + fpsTextW;
+
+        ImGui::SetCursorPos(ImVec2(curX, btnY));
+        ImGui::InvisibleButton("##fps_ind", ImVec2(fpsBlockW, btnH));
+        if (ImGui::IsItemHovered()) {
+            char tip[64];
+            std::snprintf(tip, sizeof tip, "帧耗时 %.1f ms · %.0f 步/s", frameMs, sps);
+            studioTooltip(tip);
         }
-        if (ImGui::Button(presets[i].label)) {
+
+        dl->AddCircleFilled(ImVec2(curX + dotR, barH * 0.5f), dotR, dotCol, 12);
+        dl->AddText(ImVec2(curX + dotR * 2.0f + 5.5f * s, textY), fpsCol, fpsBuf);
+        curX += fpsBlockW;
+    }
+
+    // Focus target quick-switch Ghost button with faction tactical silhouette glyph
+    if (batch_ && !batch_->states.empty()) {
+        const int nVeh = static_cast<int>(batch_->states.size());
+        const int sel = std::clamp(controls_->selectedVehicle.load(std::memory_order_relaxed), 0, nVeh - 1);
+        const auto& st = batch_->states[static_cast<std::size_t>(sel)];
+        const auto* meta = static_cast<std::size_t>(sel) < vehicles_.size() ? &vehicles_[static_cast<std::size_t>(sel)] : nullptr;
+        char fallbackName[32];
+        std::snprintf(fallbackName, sizeof fallbackName, "v%d", sel);
+        const char* rawName = (meta && !meta->name.empty()) ? meta->name.c_str() : fallbackName;
+
+        curX += sepPad;
+        drawStudioHairline(dl, curX, barH, s);
+        curX += sepPad;
+
+        const LabelGlyph curGlyph = meta ? classifyVehicleGlyph(meta->type, meta->name)
+                                         : classifyVehicleGlyph(aircraft_, rawName);
+        const std::uint8_t curIk = meta ? inferListIconKind(*meta, curGlyph) : 1u;
+        const ImU32 glyphAcc = glyphAccentFor(curGlyph, curIk, 0, true);
+        const float nameMaxW = std::max(54.0f * s, std::min(compact ? 118.0f * s : 190.0f * s, leftHardLimitX - curX - 42.0f * s));
+        std::string shownName(rawName);
+        if (ImGui::CalcTextSize(shownName.c_str()).x > nameMaxW && shownName.size() > 4u) {
+            while (shownName.size() > 4u && ImGui::CalcTextSize((shownName + "…").c_str()).x > nameMaxW) {
+                shownName.pop_back();
+                while (!shownName.empty() && (static_cast<unsigned char>(shownName.back()) & 0xC0u) == 0x80u) {
+                    shownName.pop_back();
+                }
+            }
+            shownName += "…";
+        }
+
+        const float focusTextW = ImGui::CalcTextSize(shownName.c_str()).x;
+        const float focusW = std::round(padBtnX * 2.0f + iconSlotW + iconGap + focusTextW + chevGap + chevSlotW);
+        ImGui::SetCursorPos(ImVec2(curX, btnY));
+        if (ImGui::InvisibleButton("##focus_btn", ImVec2(focusW, btnH))) ImGui::OpenPopup("focus_vehicle_popup");
+        const bool focHov = ImGui::IsItemHovered();
+        const bool focAct = ImGui::IsItemActive();
+        if (focAct) dl->AddRectFilled(ImVec2(curX, btnY), ImVec2(curX + focusW, btnY + btnH), colour(255, 255, 255, 34), 4.0f * s);
+        else if (focHov) dl->AddRectFilled(ImVec2(curX, btnY), ImVec2(curX + focusW, btnY + btnH), colour(255, 255, 255, 22), 4.0f * s);
+
+        drawTacticalGlyph(dl, curX + padBtnX + iconSlotW * 0.5f, barH * 0.5f, 5.6f * s,
+                          curGlyph, curIk, colour(246, 250, 255, 255), glyphAcc, s);
+        dl->AddText(ImVec2(curX + padBtnX + iconSlotW + iconGap, textY), colour(248, 252, 255, 255), shownName.c_str());
+        drawChevronDown(dl, curX + focusW - padBtnX - chevSlotW * 0.5f, barH * 0.5f, chevR,
+                        focHov ? colour(224, 236, 250, 225) : colour(148, 170, 196, 175), iconLw);
+        if (focHov) {
+            char tip[160];
+            std::snprintf(tip, sizeof tip, "当前聚焦：%s（点击切换或按 Tab 轮切）", rawName);
+            studioTooltip(tip);
+        }
+        const float focusAnchorX = curX;
+        curX += focusW;
+
+        if (beginStudioPopup("focus_vehicle_popup", focusAnchorX, popupY, s)) {
+            ImGui::TextDisabled("聚焦载具（%zu 架在空）", live);
+            ImGui::Separator();
+            for (int i = 0; i < nVeh; ++i) {
+                const bool hasMeta = static_cast<std::size_t>(i) < vehicles_.size();
+                if (hasMeta && !vehicles_[static_cast<std::size_t>(i)].alive) continue;
+                const LabelGlyph g = hasMeta
+                    ? classifyVehicleGlyph(vehicles_[static_cast<std::size_t>(i)].type, vehicles_[static_cast<std::size_t>(i)].name)
+                    : classifyVehicleGlyph(aircraft_, "");
+                const std::uint8_t ik = hasMeta ? inferListIconKind(vehicles_[static_cast<std::size_t>(i)], g) : 1u;
+                const ImVec2 rowPos = ImGui::GetCursorScreenPos();
+                const float rowH = ImGui::GetTextLineHeight();
+                char rowLabel[144];
+                char fbRow[24];
+                std::snprintf(fbRow, sizeof fbRow, "v%d", i);
+                const char* nm = (hasMeta && !vehicles_[static_cast<std::size_t>(i)].name.empty())
+                                     ? vehicles_[static_cast<std::size_t>(i)].name.c_str()
+                                     : fbRow;
+                const char* tp = (hasMeta && !vehicles_[static_cast<std::size_t>(i)].type.empty())
+                                     ? vehicles_[static_cast<std::size_t>(i)].type.c_str()
+                                     : aircraft_.c_str();
+                std::snprintf(rowLabel, sizeof rowLabel, "     %s  [%s]###foc_%d", nm, tp, i);
+                if (ImGui::Selectable(rowLabel, i == sel)) {
+                    controls_->selectedVehicle.store(i, std::memory_order_relaxed);
+                    controls_->focusJumpRequested.store(true, std::memory_order_relaxed);
+                }
+                drawTacticalGlyph(ImGui::GetWindowDrawList(), rowPos.x + 8.0f * s, rowPos.y + rowH * 0.5f,
+                                  5.8f * s, g, ik, colour(242, 247, 255, 255), glyphAccentFor(g, ik, 0, i == sel), s);
+            }
+            endStudioPopup();
+        }
+
+        // Clean studio inline telemetry ("ALT 9990m  TAS 976m/s  HDG 076°") when horizontal space allows.
+        if (!compact) {
+            char altV[24], spdV[24], hdgV[16];
+            std::snprintf(altV, sizeof altV, "%.0fm", st.altitudeMslM);
+            std::snprintf(spdV, sizeof spdV, "%.0fm/s", st.airspeedTrueMs);
+            std::snprintf(hdgV, sizeof hdgV, "%03.0f°", std::fmod(units::radiansToDegrees(st.eulerRad[2]) + 360.0, 360.0));
+            const float lblGap = 3.0f * s;
+            const float grpGap = 9.0f * s;
+            const float telemW = 8.0f * s +
+                ImGui::CalcTextSize("ALT").x + lblGap + ImGui::CalcTextSize(altV).x + grpGap +
+                ImGui::CalcTextSize("TAS").x + lblGap + ImGui::CalcTextSize(spdV).x + grpGap +
+                ImGui::CalcTextSize("HDG").x + lblGap + ImGui::CalcTextSize(hdgV).x;
+            if (curX + telemW < leftHardLimitX) {
+                const ImU32 dimCol = colour(114, 138, 166, 220);
+                const ImU32 valCol = colour(224, 236, 248, 245);
+                curX += 8.0f * s;
+                auto drawPair = [&](const char* key, const char* val) {
+                    dl->AddText(ImVec2(curX, textY), dimCol, key);
+                    curX += ImGui::CalcTextSize(key).x + lblGap;
+                    dl->AddText(ImVec2(curX, textY), valCol, val);
+                    curX += ImGui::CalcTextSize(val).x;
+                };
+                drawPair("ALT", altV);
+                curX += grpGap;
+                drawPair("TAS", spdV);
+                curX += grpGap;
+                drawPair("HDG", hdgV);
+            }
+        }
+    }
+
+    // Mirror world status or Demo-only compact playback controls (auto-hides gracefully if width is tight).
+    const double rStart = controls_->replayStart.load(std::memory_order_relaxed);
+    const double rEnd = controls_->replayEnd.load(std::memory_order_relaxed);
+    if (source_.mirror) {
+        const float worldAnchorX = curX;
+        if (!source_.attached) {
+            const char* waitTxt = source_.available.empty() ? "等待仿真" : "接入仿真";
+            const float wW = measureGhost(StudioIcon::None, waitTxt, !source_.available.empty());
+            if (curX + sepPad * 2.0f + wW <= leftHardLimitX) {
+                curX += sepPad;
+                drawStudioHairline(dl, curX, barH, s);
+                curX += sepPad;
+                if (drawGhostBtn("##wait_world", curX, wW, StudioIcon::None, 0u, waitTxt, !source_.available.empty(), 0) &&
+                    !source_.available.empty()) {
+                    ImGui::OpenPopup("mirror_world_popup");
+                }
+                curX += wW;
+            }
+        } else {
+            char wTxt[96];
+            if (!source_.publisherAlive) std::snprintf(wTxt, sizeof wTxt, "%s · 已退出", source_.world.c_str());
+            else if (source_.ageSeconds > 2.0) std::snprintf(wTxt, sizeof wTxt, "%s · 停更", source_.world.c_str());
+            else std::snprintf(wTxt, sizeof wTxt, "%s · %.0fs", source_.world.c_str(), source_.simTime);
+            const bool multiW = source_.available.size() > 1u;
+            const float wW = measureGhost(StudioIcon::None, wTxt, multiW);
+            if (curX + sepPad * 2.0f + wW <= leftHardLimitX) {
+                curX += sepPad;
+                drawStudioHairline(dl, curX, barH, s);
+                curX += sepPad;
+                if (drawGhostBtn("##world_btn", curX, wW, StudioIcon::None, 0u, wTxt, multiW, 0) && multiW) {
+                    ImGui::OpenPopup("mirror_world_popup");
+                }
+                if (!source_.publisherAlive || source_.ageSeconds > 2.0) {
+                    const ImU32 warnC = !source_.publisherAlive ? colour(255, 96, 86, 255) : colour(255, 198, 64, 255);
+                    dl->AddRect(ImVec2(curX, btnY), ImVec2(curX + wW, btnY + btnH), warnC, 4.0f * s, 0, 1.0f);
+                }
+                curX += wW;
+            }
+        }
+        if (beginStudioPopup("mirror_world_popup", worldAnchorX, popupY, s)) {
+            for (std::size_t i = 0; i < source_.available.size(); ++i) {
+                const bool sel = (source_.available[i] == source_.world);
+                if (ImGui::Selectable(source_.available[i].c_str(), sel) && !sel)
+                    controls_->attachWorld.store(static_cast<int>(i), std::memory_order_relaxed);
+            }
+            endStudioPopup();
+        }
+    } else if (!(rEnd > rStart)) {
+        bool paused = controls_->paused.load(std::memory_order_relaxed);
+        const char* pTxt = paused ? "继续" : "暂停";
+        const float pW = measureGhost(StudioIcon::None, pTxt, false);
+        const float stepW = measureGhost(StudioIcon::None, "单步", false);
+        if (curX + sepPad * 2.0f + pW + gapTool + stepW <= leftHardLimitX) {
+            curX += sepPad;
+            drawStudioHairline(dl, curX, barH, s);
+            curX += sepPad;
+            if (drawGhostBtn("##demo_pause", curX, pW, StudioIcon::None, 0u, pTxt, false, paused ? 1 : 0)) {
+                controls_->paused.store(!paused, std::memory_order_relaxed);
+            }
+            curX += pW + gapTool;
+            if (drawGhostBtn("##demo_step", curX, stepW, StudioIcon::None, 0u, "单步", false, 0)) {
+                controls_->singleStep.store(true, std::memory_order_relaxed);
+            }
+            curX += stepW;
+            if (!compact) {
+                char tTxt[24];
+                std::snprintf(tTxt, sizeof tTxt, "T+%.1fs", simTime);
+                const float tW = ImGui::CalcTextSize(tTxt).x + 8.0f * s;
+                if (curX + tW <= leftHardLimitX) {
+                    dl->AddText(ImVec2(curX + 6.0f * s, textY), colour(128, 152, 180, 220), tTxt);
+                    curX += tW;
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // CENTER ZONE: Studio Underline Workspace Tabs + "+ 面板"
+    // =========================================================================
+    const float idealCenterX = std::round((barW - centerW) * 0.5f);
+    const float minCenterX = curX + 10.0f * s;
+    const float maxCenterX = std::max(minCenterX, rightZoneX - centerW - 10.0f * s);
+    float cx = std::clamp(idealCenterX, minCenterX, maxCenterX);
+
+    for (int i = 0; i < 4; ++i) {
+        if (compact && presets[i].id == WorkspacePreset::Avionics) continue;
+        const float tw = tabWidths[i];
+        const bool isAct = (activePreset == static_cast<int>(presets[i].id));
+        char tabId[32];
+        std::snprintf(tabId, sizeof tabId, "##ws_tab_%d", i);
+        ImGui::SetCursorPos(ImVec2(cx, 0.0f));
+        if (ImGui::InvisibleButton(tabId, ImVec2(tw, barH))) {
             activePreset = static_cast<int>(presets[i].id);
             controls_->workspacePreset.store(activePreset, std::memory_order_relaxed);
             controls_->customPanelMask.store(panelsForWorkspace(presets[i].id, 0u), std::memory_order_relaxed);
         }
-        ImGui::PopStyleColor(2);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", presets[i].tip);
+        const bool hov = ImGui::IsItemHovered();
+        if (hov && !isAct) {
+            dl->AddRectFilled(ImVec2(cx + 2.0f * s, btnY), ImVec2(cx + tw - 2.0f * s, btnY + btnH),
+                              colour(255, 255, 255, 18), 4.0f * s);
+        }
+        const ImVec2 lblSz = ImGui::CalcTextSize(presets[i].label);
+        const ImU32 lblCol = isAct ? colour(250, 253, 255, 255)
+                           : hov   ? colour(232, 242, 252, 248)
+                                   : colour(154, 174, 198, 232);
+        dl->AddText(ImVec2(cx + (tw - lblSz.x) * 0.5f, textY), lblCol, presets[i].label);
+        if (isAct) {
+            const float barThick = std::max(2.0f, 2.2f * s);
+            const float inset = 5.0f * s;
+            dl->AddRectFilled(ImVec2(cx + inset, barH - barThick), ImVec2(cx + tw - inset, barH),
+                              colour(56, 174, 255, 255), barThick * 0.5f);
+        }
+        if (hov) studioTooltip(presets[i].tip);
+        cx += tw + 2.0f * s;
     }
 
-    ImGui::SameLine(0.0f, 4.0f * s);
+    cx += 3.0f * s;
     const bool isCustomOrExt = (activePreset == static_cast<int>(WorkspacePreset::Custom) ||
                                 activePreset == static_cast<int>(WorkspacePreset::Emso) ||
                                 activePreset == static_cast<int>(WorkspacePreset::Weapon) ||
                                 (compact && activePreset == static_cast<int>(WorkspacePreset::Avionics)));
-    if (isCustomOrExt) ImGui::PushStyleColor(ImGuiCol_Button, tint(0.14f, 0.46f, 0.78f, 0.92f));
-    if (ImGui::Button("+ 面板 ▼")) ImGui::OpenPopup("workspace_plugins_popup");
-    if (isCustomOrExt) ImGui::PopStyleColor();
+    if (drawGhostBtn("##workspace_plugins_btn", cx, panelBtnW, StudioIcon::Plus, 0u, panelBtnText, false, isCustomOrExt ? 1 : 0)) {
+        ImGui::OpenPopup("workspace_plugins_popup");
+    }
+    if (ImGui::IsItemHovered()) studioTooltip("定制多功能座舱面板与预设");
 
-    if (ImGui::BeginPopup("workspace_plugins_popup")) {
+    if (beginStudioPopup("workspace_plugins_popup", cx, popupY, s)) {
         ImGui::TextDisabled("座舱多功能面板（100%% 真实原生数据，关闭即零开销）");
         if (ImGui::SmallButton("全航电预设")) {
             controls_->workspacePreset.store(static_cast<int>(WorkspacePreset::Avionics), std::memory_order_relaxed);
@@ -1011,32 +1479,24 @@ void MonitorGui::drawMonitor() const {
             controls_->customPanelMask.store(normalizePanelMask(curMask), std::memory_order_relaxed);
             controls_->workspacePreset.store(static_cast<int>(WorkspacePreset::Custom), std::memory_order_relaxed);
         }
-        ImGui::EndPopup();
+        endStudioPopup();
     }
 
     // =========================================================================
-    // CLUSTER 3: Viewport Environment Tools (Camera | 3-D Layers | Clock | Layout)
+    // RIGHT ZONE: Camera | 3-D Layers | Fog-of-War | Solar Clock | Settings | Window Controls
     // =========================================================================
-    if (!compact) {
-        drawVerticalHairline(s);
-    }
+    float rx = rightZoneX;
 
-    // Camera Mode Dropdown Pill + Reset
-    int camMode = std::clamp(controls_->cameraMode.load(std::memory_order_relaxed), 0, world::CameraController::kModeCount - 1);
-    bool alignNose = controls_->alignCameraWithNose.load(std::memory_order_relaxed);
-    bool followWpn = controls_->followLaunchedWeapon.load(std::memory_order_relaxed);
-    const char* camShort[] = {"追踪", "环绕", "总览", "自由"};
     const char* camLong[] = {"追踪视角 (Chase)", "环绕视角 (Orbit)", "正北总览 (Overview)", "自由视角 (右键水平拖拽)"};
-    char camBtn[64];
-    if (alignNose && (camMode == 0 || camMode == 1))
-        std::snprintf(camBtn, sizeof camBtn, "%s·视线 ▼###cam_btn", camShort[camMode]);
-    else
-        std::snprintf(camBtn, sizeof camBtn, "%s ▼###cam_btn", camShort[camMode]);
-    if (alignNose && (camMode == 0 || camMode == 1)) ImGui::PushStyleColor(ImGuiCol_Button, tint(0.12f, 0.44f, 0.68f, 0.92f));
-    if (ImGui::Button(camBtn)) ImGui::OpenPopup("cam_mode_popup");
-    if (alignNose && (camMode == 0 || camMode == 1)) ImGui::PopStyleColor();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("切换机位视角、视线对齐与发射切弹选项（快捷键 C 轮切模式）");
-    if (ImGui::BeginPopup("cam_mode_popup")) {
+    const bool camAligned = (alignNose && (camMode == 0 || camMode == 1));
+    const float camAnchorX = rx;
+    if (drawGhostBtn("##cam_btn", rx, camW, StudioIcon::Camera, 0u, camText, true, camAligned ? 1 : 0)) {
+        ImGui::OpenPopup("cam_mode_popup");
+    }
+    if (ImGui::IsItemHovered()) studioTooltip("切换机位视角、视线对齐与发射切弹选项（快捷键 C）");
+    rx += camW + gapTool;
+
+    if (beginStudioPopup("cam_mode_popup", camAnchorX, popupY, s)) {
         ImGui::TextDisabled("视角模式 [C]");
         ImGui::Separator();
         for (int i = 0; i < world::CameraController::kModeCount; ++i) {
@@ -1050,40 +1510,36 @@ void MonitorGui::drawMonitor() const {
             controls_->alignCameraWithNose.store(alignNose, std::memory_order_relaxed);
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("开启后相机航向/俯仰/滚转随载具 3-D 机头视线同步（追踪/环绕模式），关闭则保持水平地平线基准");
+            studioTooltip("开启后相机航向/俯仰/滚转随载具 3-D 机头视线同步（追踪/环绕模式），关闭则保持水平地平线基准");
         }
         if (ImGui::Checkbox("导弹发射自动切弹跟随", &followWpn)) {
             controls_->followLaunchedWeapon.store(followWpn, std::memory_order_relaxed);
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("开启后，仅当当前正在跟随发射机时才平滑过渡并切至其发射的导弹；跟随其他飞机时保持不动；关闭则始终保持跟随发射机");
+            studioTooltip("开启后，仅当当前正在跟随发射机时才平滑过渡并切至其发射的导弹；跟随其他飞机时保持不动");
         }
-        ImGui::EndPopup();
+        endStudioPopup();
     }
-    ImGui::SameLine(0.0f, 3.0f * s);
-    if (ImGui::Button("重置")) controls_->cameraReset.store(true, std::memory_order_relaxed);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("重置相机视距与角度 [R]");
 
-    // 3-D Tactical Overlays, VIS-M15 Engineering Overlays, Fog-of-War & Cloud Clearance Popover
-    std::uint32_t mask = controls_->tacticalOverlayMask.load(std::memory_order_relaxed);
-    std::uint32_t engMask = controls_->engineeringOverlayMask.load(std::memory_order_relaxed);
-    int fowMode = std::clamp(controls_->fogOfWarMode.load(std::memory_order_relaxed), 0, kFogOfWarModeCount - 1);
-    bool clearClouds = controls_->clearCloudsAboveEntities.load(std::memory_order_relaxed);
-    ImGui::SameLine(0.0f, 5.0f * s);
+    if (drawGhostBtn("##cam_reset", rx, resetW, StudioIcon::Reset, colour(158, 178, 202, 230), "", false, 0)) {
+        controls_->cameraReset.store(true, std::memory_order_relaxed);
+    }
+    if (ImGui::IsItemHovered()) studioTooltip("重置相机视距与角度 [R]");
+    rx += resetW;
+
+    rx += sepPad;
+    drawStudioHairline(dl, rx, barH, s);
+    rx += sepPad;
+
     const bool any3d = (mask != 0u || engMask != 0u || clearClouds || (compact && fowMode != 0));
-    if (any3d) ImGui::PushStyleColor(ImGuiCol_Button, tint(0.11f, 0.39f, 0.50f, 0.88f));
-    const char* layerLabel = (engMask != 0u && mask != 0u)        ? "3-D 图层 · 全/透视 ▼"
-                           : (engMask != 0u)                      ? "3-D 图层 · 透视 ▼"
-                           : (mask == kOverlayAll && clearClouds) ? "3-D 图层 · 全开/避云 ▼"
-                           : (mask == kOverlayAll)                ? "3-D 图层 · 全开 ▼"
-                           : (mask != 0u && clearClouds)          ? "3-D 图层 · 部分/避云 ▼"
-                           : (mask != 0u)                         ? "3-D 图层 · 部分 ▼"
-                           : clearClouds                          ? "3-D 图层 · 避云 ▼"
-                                                                  : "3-D 图层 · 关 ▼";
-    if (ImGui::Button(layerLabel)) ImGui::OpenPopup("tact_overlay_popup");
-    if (any3d) ImGui::PopStyleColor();
+    const float layerAnchorX = rx;
+    if (drawGhostBtn("##tact_layers_btn", rx, layerW, StudioIcon::Layers, 0u, layerText, false, any3d ? 1 : 0)) {
+        ImGui::OpenPopup("tact_overlay_popup");
+    }
+    if (ImGui::IsItemHovered()) studioTooltip("3-D 战术态势、工程透视与避云图层（全关即 0 ms 开销）");
+    rx += layerW;
 
-    if (ImGui::BeginPopup("tact_overlay_popup")) {
+    if (beginStudioPopup("tact_overlay_popup", layerAnchorX, popupY, s)) {
         ImGui::TextDisabled("3-D 态势图层（仅显示当前聚焦载具）");
         if (ImGui::SmallButton("全开")) mask = kOverlayAll;
         ImGui::SameLine();
@@ -1136,20 +1592,20 @@ void MonitorGui::drawMonitor() const {
             controls_->clearCloudsAboveEntities.store(clearClouds, std::memory_order_relaxed);
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("开启后平滑清除所有实体所在区域上方的云层，保留边缘缓慢过渡与下方云海");
+            studioTooltip("开启后平滑清除所有实体所在区域上方的云层，保留边缘缓慢过渡与下方云海");
         }
-        ImGui::EndPopup();
+        endStudioPopup();
     }
 
-    // Dedicated Fog-of-War Dual-Reality Pill on wide screens (4K / 1440p / 1080p)
     if (!compact) {
-        ImGui::SameLine(0.0f, 5.0f * s);
-        const char* fowShort[3] = {"真值 ▼###fow_btn", "迷雾 ▼###fow_btn", "分屏 ▼###fow_btn"};
-        if (fowMode != 0) ImGui::PushStyleColor(ImGuiCol_Button, tint(0.10f, 0.48f, 0.56f, 0.94f));
-        if (ImGui::Button(fowShort[fowMode])) ImGui::OpenPopup("fow_mode_popup");
-        if (fowMode != 0) ImGui::PopStyleColor();
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("切换裁判真值 / 纯智能体战争迷雾 (truth=0) / 分屏对比 [快捷键 F]");
-        if (ImGui::BeginPopup("fow_mode_popup")) {
+        rx += gapTool;
+        const float fowAnchorX = rx;
+        if (drawGhostBtn("##fow_btn", rx, fowW, fowIcons[fowMode], 0u, fowLabels[fowMode], false, fowMode != 0 ? 2 : 0)) {
+            ImGui::OpenPopup("fow_mode_popup");
+        }
+        if (ImGui::IsItemHovered()) studioTooltip("切换裁判真值 / 纯智能体战争迷雾 (truth=0) / 分屏对比 [F]");
+        rx += fowW;
+        if (beginStudioPopup("fow_mode_popup", fowAnchorX, popupY, s)) {
             ImGui::TextDisabled("战争迷雾双视界 [F]");
             ImGui::Separator();
             const char* fowItems[3] = {
@@ -1163,28 +1619,28 @@ void MonitorGui::drawMonitor() const {
                     controls_->fogOfWarMode.store(fowMode, std::memory_order_relaxed);
                 }
             }
-            ImGui::EndPopup();
+            endStudioPopup();
         }
     }
 
-    // Scene Solar Clock Popover (00:00..24:00 local solar time + presets + Real-Time UTC)
-    const double reqSolar = controls_->solarLocalHours.load(std::memory_order_relaxed);
-    const double shownSolar = controls_->activeSolarLocalHours.load(std::memory_order_relaxed);
-    const double normH = std::fmod(std::max(0.0, shownSolar) + 24.0, 24.0);
-    const int dispHr = static_cast<int>(normH) % 24;
-    const int dispMin = static_cast<int>(std::floor((normH - std::floor(normH)) * 60.0 + 0.5)) % 60;
-    const bool realClock = (reqSolar < -0.5 && reqSolar > -1.5);
-    char clockBtn[48];
-    if (realClock) std::snprintf(clockBtn, sizeof clockBtn, "时钟 实时 %02d:%02d ▼###solar_clk", dispHr, dispMin);
-    else std::snprintf(clockBtn, sizeof clockBtn, "时钟 %02d:%02d ▼###solar_clk", dispHr, dispMin);
-    ImGui::SameLine(0.0f, 5.0f * s);
-    ImGui::PushStyleColor(ImGuiCol_Button, tint(0.32f, 0.25f, 0.11f, 0.86f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(0.44f, 0.34f, 0.15f, 0.96f));
-    if (ImGui::Button(clockBtn)) ImGui::OpenPopup("solar_clock_popup");
-    ImGui::PopStyleColor(2);
+    rx += sepPad;
+    drawStudioHairline(dl, rx, barH, s);
+    rx += sepPad;
 
-    if (ImGui::BeginPopup("solar_clock_popup")) {
-        const double sunEl = controls_->activeSunElevationDeg.load(std::memory_order_relaxed);
+    const StudioIcon solarIcon = sunEl >= -2.0 ? StudioIcon::Sun : StudioIcon::Moon;
+    const ImU32 solarTint = sunEl >= -2.0 ? colour(244, 198, 104, 255) : colour(156, 194, 248, 255);
+    const float clockAnchorX = rx;
+    if (drawGhostBtn("##solar_clk", rx, clockW, solarIcon, solarTint, clockText, false, 0)) {
+        ImGui::OpenPopup("solar_clock_popup");
+    }
+    if (ImGui::IsItemHovered()) {
+        char tip[80];
+        std::snprintf(tip, sizeof tip, "场景光照时钟（太阳高度角 %+.0f° · 点击调整）", sunEl);
+        studioTooltip(tip);
+    }
+    rx += clockW + gapTool;
+
+    if (beginStudioPopup("solar_clock_popup", clockAnchorX, popupY, s)) {
         ImGui::Text("场景光照时钟（当地太阳时）");
         ImGui::SameLine(0.0f, 10.0f * s);
         ImGui::TextColored(sunEl > 5.0 ? tint(1.0f, 0.84f, 0.36f) : tint(0.56f, 0.72f, 0.96f),
@@ -1210,27 +1666,18 @@ void MonitorGui::drawMonitor() const {
             }
             if (act) ImGui::PopStyleColor();
         }
-        ImGui::EndPopup();
+        endStudioPopup();
     }
 
-    // Display Resolution & Layout Settings Popover
-    const int curResPreset = std::clamp(controls_->renderResolution.load(std::memory_order_relaxed),
-                                        0, kRenderResolutionPresetCount - 1);
-    const char* resShortLabels[3] = {"1K", "2K", "4K"};
-    char settingsBtn[40];
-    if (compact) std::snprintf(settingsBtn, sizeof settingsBtn, "设置 ▼###layout_btn");
-    else std::snprintf(settingsBtn, sizeof settingsBtn, "设置 %s ▼###layout_btn", resShortLabels[curResPreset]);
-    ImGui::SameLine(0.0f, 5.0f * s);
-    if (curResPreset != static_cast<int>(RenderResolutionPreset::Res4K)) {
-        ImGui::PushStyleColor(ImGuiCol_Button, tint(0.14f, 0.34f, 0.56f, 0.90f));
+    const bool nonNativeRes = (curResPreset != static_cast<int>(RenderResolutionPreset::Res4K));
+    const float gearAnchorX = rx;
+    if (drawGhostBtn("##layout_btn", rx, gearW, StudioIcon::Gear, colour(168, 188, 210, 238), settingsText, false, nonNativeRes ? 1 : 0)) {
+        ImGui::OpenPopup("layout_settings_popup");
     }
-    if (ImGui::Button(settingsBtn)) ImGui::OpenPopup("layout_settings_popup");
-    if (curResPreset != static_cast<int>(RenderResolutionPreset::Res4K)) {
-        ImGui::PopStyleColor();
-    }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("切换 1K / 2K / 4K 渲染分辨率（始终全屏，UI 原生清晰）及面板布局缩放");
+    if (ImGui::IsItemHovered()) studioTooltip("渲染分辨率（1K / 2K / 4K）与面板布局缩放设置");
+    rx += gearW;
 
-    if (ImGui::BeginPopup("layout_settings_popup")) {
+    if (beginStudioPopup("layout_settings_popup", gearAnchorX, popupY, s)) {
         ImGui::Text("渲染分辨率（始终全屏 · UI 原生清晰）");
         struct ResOption { const char* label; int preset; };
         static constexpr ResOption kResOpts[] = {
@@ -1254,7 +1701,7 @@ void MonitorGui::drawMonitor() const {
         const std::uint32_t dispW = controls_->displayWidth.load(std::memory_order_relaxed);
         const std::uint32_t dispH = controls_->displayHeight.load(std::memory_order_relaxed);
         if (actW > 0u && actH > 0u && dispW > 0u && dispH > 0u) {
-            ImGui::TextDisabled("当前 3-D 渲染: %ux%u · 全屏输出: %ux%u",
+            ImGui::TextDisabled("当前 3-D 渲染: %ux%u · 输出窗口: %ux%u",
                                 static_cast<unsigned>(actW), static_cast<unsigned>(actH),
                                 static_cast<unsigned>(dispW), static_cast<unsigned>(dispH));
         }
@@ -1293,23 +1740,48 @@ void MonitorGui::drawMonitor() const {
         if (ImGui::SliderFloat("##dock_width", &dockW, 280.0f, 520.0f, "%.0f px")) {
             controls_->rightDockWidthPx.store(dockW, std::memory_order_relaxed);
         }
-        ImGui::EndPopup();
+        endStudioPopup();
     }
 
-    // Demo-only compact pause/step inline (when NOT in mirror and NOT showing replay bottom bar)
-    const double rStart = controls_->replayStart.load(std::memory_order_relaxed);
-    const double rEnd = controls_->replayEnd.load(std::memory_order_relaxed);
-    if (!source_.mirror && !(rEnd > rStart)) {
-        drawVerticalHairline(s);
-        bool paused = controls_->paused.load(std::memory_order_relaxed);
-        if (ImGui::Button(paused ? "继续" : "暂停")) controls_->paused.store(!paused, std::memory_order_relaxed);
-        ImGui::SameLine(0.0f, 3.0f * s);
-        if (ImGui::Button("单步")) controls_->singleStep.store(true, std::memory_order_relaxed);
-        if (!compact) {
-            ImGui::SameLine(0.0f, 6.0f * s);
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled("t=%.1fs", simTime);
+    // Flush Top-Right OS Window Controls: Minimize | Windowed/Fullscreen | Close
+    rx += sepPad;
+    drawStudioHairline(dl, rx, barH, s);
+    rx += sepPad;
+
+    auto drawWindowControl = [&](const char* id, float wx, StudioIcon icon, bool isClose, const char* tip) -> bool {
+        ImGui::SetCursorPos(ImVec2(wx, 0.0f));
+        const bool clicked = ImGui::InvisibleButton(id, ImVec2(winBtnW, barH));
+        const bool hov = ImGui::IsItemHovered();
+        const bool held = ImGui::IsItemActive();
+        if (isClose) {
+            if (held) dl->AddRectFilled(ImVec2(wx, 0.0f), ImVec2(wx + winBtnW, barH - 1.0f), colour(184, 34, 42, 245));
+            else if (hov) dl->AddRectFilled(ImVec2(wx, 0.0f), ImVec2(wx + winBtnW, barH - 1.0f), colour(216, 48, 56, 238));
+        } else {
+            if (held) dl->AddRectFilled(ImVec2(wx, 0.0f), ImVec2(wx + winBtnW, barH - 1.0f), colour(255, 255, 255, 36));
+            else if (hov) dl->AddRectFilled(ImVec2(wx, 0.0f), ImVec2(wx + winBtnW, barH - 1.0f), colour(255, 255, 255, 22));
         }
+        const ImU32 icCol = (isClose && hov) ? colour(255, 255, 255, 255)
+                          : hov              ? colour(246, 250, 255, 255)
+                                             : colour(176, 194, 214, 224);
+        drawStudioIcon(dl, wx + winBtnW * 0.5f, barH * 0.5f, 5.4f * s, icon, icCol, s);
+        if (hov) studioTooltip(tip);
+        return clicked;
+    };
+
+    if (drawWindowControl("##win_min", rx, StudioIcon::WinMinimize, false, "最小化窗口")) {
+        controls_->windowMinimizeRequested.store(true, std::memory_order_relaxed);
+    }
+    rx += winBtnW;
+
+    if (drawWindowControl("##win_mode", rx,
+                          isFullscreen ? StudioIcon::WinToWindowed : StudioIcon::WinToFullscreen,
+                          false, isFullscreen ? "切换为窗口化" : "切换为全屏")) {
+        controls_->windowToggleModeRequested.store(true, std::memory_order_relaxed);
+    }
+    rx += winBtnW;
+
+    if (drawWindowControl("##win_close", rx, StudioIcon::WinClose, true, "关闭视图 [Esc]")) {
+        controls_->quit.store(true, std::memory_order_relaxed);
     }
 
     const ImVec2 winPos = ImGui::GetWindowPos();
@@ -1318,8 +1790,8 @@ void MonitorGui::drawMonitor() const {
     controls_->topBarRightPx.store(winPos.x + winSz.x, std::memory_order_relaxed);
 
     ImGui::End();
-    ImGui::PopStyleColor(2);
-    ImGui::PopStyleVar(5);
+    ImGui::PopStyleColor(1);
+    ImGui::PopStyleVar(4);
 
     // Floating VIS-M15 Engineering Telemetry Strip right beneath the top bar when any 3-D engineering layer is active
     if (!engineeringSummary_.empty() && controls_->engineeringOverlayMask.load(std::memory_order_relaxed) != 0u) {
@@ -1330,8 +1802,8 @@ void MonitorGui::drawMonitor() const {
         const float y0 = winPos.y + winSz.y + 6.0f * s;
         const float x1 = std::min(l.display.x - l.margin, x0 + tSz.x + padX * 2.0f);
         const float y1 = y0 + tSz.y + padY * 2.0f;
-        bg->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), colour(12, 22, 34, 226), 7.0f * s);
-        bg->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), colour(86, 212, 244, 195), 7.0f * s, 0, 1.1f * s);
+        bg->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), colour(12, 22, 34, 226), 5.0f * s);
+        bg->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), colour(86, 212, 244, 195), 5.0f * s, 0, 1.1f * s);
         bg->AddText(ImVec2(x0 + padX, y0 + padY), colour(224, 246, 255, 255), engineeringSummary_.c_str());
     }
 }

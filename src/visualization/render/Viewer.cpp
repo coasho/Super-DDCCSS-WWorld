@@ -16,6 +16,10 @@
 
 #include <vsgXchange/all.h>
 
+#ifdef _WIN32
+#include <vsg/platform/win32/Win32_Window.h>
+#endif
+
 namespace fsim::render {
 
 void Viewer::quiesce(double graceSeconds) {
@@ -441,9 +445,105 @@ VkExtent2D Viewer::renderExtent() const noexcept {
     return window_ ? window_->extent2D() : VkExtent2D{0u, 0u};
 }
 
+void Viewer::minimizeWindow() {
+#ifdef _WIN32
+    auto* win32 = dynamic_cast<vsgWin32::Win32_Window*>(window_.get());
+    if (!win32) return;
+    HWND hwnd = *win32;
+    if (!hwnd || !::IsWindow(hwnd)) return;
+    ::ShowWindow(hwnd, SW_MINIMIZE);
+#endif
+}
+
+void Viewer::toggleWindowedFullscreen() {
+#ifdef _WIN32
+    auto* win32 = dynamic_cast<vsgWin32::Win32_Window*>(window_.get());
+    if (!win32) return;
+    HWND hwnd = *win32;
+    if (!hwnd || !::IsWindow(hwnd)) return;
+
+    if (viewer_) viewer_->deviceWaitIdle();
+
+    HMONITOR mon = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(MONITORINFO);
+    RECT monRect{0, 0, 1920, 1080};
+    RECT workRect{0, 0, 1920, 1080};
+    if (mon && ::GetMonitorInfoW(mon, &mi)) {
+        monRect = mi.rcMonitor;
+        workRect = mi.rcWork;
+    }
+
+    if (isFullscreen_) {
+        // Switch borderless fullscreen -> resizable dark-chrome windowed mode centered on work area.
+        const int workW = std::max(640, static_cast<int>(workRect.right - workRect.left));
+        const int workH = std::max(480, static_cast<int>(workRect.bottom - workRect.top));
+        if (!hasSavedWindowRect_) {
+            savedWinWidth_ = std::clamp((workW * 82) / 100, std::min(1280, workW), workW);
+            savedWinHeight_ = std::clamp((workH * 82) / 100, std::min(720, workH), workH);
+            savedWinLeft_ = static_cast<int>(workRect.left) + (workW - savedWinWidth_) / 2;
+            savedWinTop_ = static_cast<int>(workRect.top) + (workH - savedWinHeight_) / 2;
+            hasSavedWindowRect_ = true;
+        }
+
+        // Match Windows 11 title bar & border seamlessly to the dark obsidian studio header (zero link dependency).
+        if (HMODULE dwm = ::LoadLibraryW(L"dwmapi.dll")) {
+            using DwmSetAttrFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+            void* rawSym = reinterpret_cast<void*>(::GetProcAddress(dwm, "DwmSetWindowAttribute"));
+            if (rawSym) {
+                auto fn = reinterpret_cast<DwmSetAttrFn>(rawSym);
+                const BOOL dark = TRUE;
+                constexpr DWORD kDwmwaUseImmersiveDarkMode = 20u;
+                constexpr DWORD kDwmwaBorderColor = 34u;
+                constexpr DWORD kDwmwaCaptionColor = 35u;
+                constexpr DWORD kDwmwaTextColor = 36u;
+                const COLORREF captionRgb = RGB(14, 20, 30);
+                const COLORREF textRgb = RGB(214, 226, 240);
+                const COLORREF borderRgb = RGB(64, 90, 122);
+                fn(hwnd, kDwmwaUseImmersiveDarkMode, &dark, sizeof(dark));
+                fn(hwnd, kDwmwaCaptionColor, &captionRgb, sizeof(captionRgb));
+                fn(hwnd, kDwmwaTextColor, &textRgb, sizeof(textRgb));
+                fn(hwnd, kDwmwaBorderColor, &borderRgb, sizeof(borderRgb));
+            }
+            ::FreeLibrary(dwm);
+        }
+
+        const LONG_PTR style = static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+        ::SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+        ::SetWindowPos(hwnd, HWND_NOTOPMOST, savedWinLeft_, savedWinTop_, savedWinWidth_, savedWinHeight_,
+                       SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        if (window_->traits()) window_->traits()->fullscreen = false;
+        isFullscreen_ = false;
+    } else {
+        // Remember current windowed bounds and restore primary-monitor borderless fullscreen.
+        if (::IsZoomed(hwnd)) ::ShowWindow(hwnd, SW_RESTORE);
+        RECT cur{};
+        if (::GetWindowRect(hwnd, &cur) && (cur.right - cur.left) >= 320 && (cur.bottom - cur.top) >= 200) {
+            savedWinLeft_ = static_cast<int>(cur.left);
+            savedWinTop_ = static_cast<int>(cur.top);
+            savedWinWidth_ = static_cast<int>(cur.right - cur.left);
+            savedWinHeight_ = static_cast<int>(cur.bottom - cur.top);
+            hasSavedWindowRect_ = true;
+        }
+        const LONG_PTR style = static_cast<LONG_PTR>(WS_POPUP | WS_VISIBLE);
+        ::SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+        ::SetWindowPos(hwnd, HWND_TOP, static_cast<int>(monRect.left), static_cast<int>(monRect.top),
+                       static_cast<int>(monRect.right - monRect.left),
+                       static_cast<int>(monRect.bottom - monRect.top),
+                       SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        if (window_->traits()) window_->traits()->fullscreen = true;
+        isFullscreen_ = true;
+    }
+
+    window_->resize();
+    if (viewer_) viewer_->deviceWaitIdle();
+#endif
+}
+
 void Viewer::selectOverFramebuffer() {
-    if (!window_) return;
+    if (!window_ || !window_->visible()) return;
     const VkExtent2D extent2D = window_->extent2D();
+    if (extent2D.width == 0u || extent2D.height == 0u) return;
     activeRenderExtent_ = resolveActiveRenderExtent(extent2D);
 
     if (renderGraph_) {
@@ -685,6 +785,11 @@ bool Viewer::frame() {
     timing_.app = frameEnd_.time_since_epoch().count() ? seconds(t0 - frameEnd_).count() : 0.0;
 
     if (!viewer_->advanceToNextFrame()) return false;
+    if (!window_ || !window_->visible() || window_->extent2D().width == 0u || window_->extent2D().height == 0u) {
+        viewer_->handleEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        return true;
+    }
     selectOverFramebuffer(); // (the image this frame draws into, now known)
     auto t1 = vsg::clock::now();
     timing_.advance = seconds(t1 - t0).count();

@@ -5,6 +5,7 @@
 // - MissionGui: force-binds Radar UI to radar-equipped aircraft in replay mode and hides on missiles / non-radar vehicles
 
 #include "visualization/scene/WeaponFollowPolicy.h"
+#include "visualization/ui/Colour.h"
 #include "visualization/ui/KeyHandler.h"
 #include "visualization/ui/MissionGui.h"
 #include "visualization/ui/MonitorGui.h"
@@ -129,9 +130,37 @@ TEST_CASE("VIS-M14 B-43 MonitorGui fits 1600x900 @ 150% DPI without clipping or 
     CHECK(replayWin->Pos.x + replayWin->Size.x <= 1600.0f);
     CHECK(replayWin->Pos.y + replayWin->Size.y <= 900.0f);
     CHECK(controls->topBarBottomPx.load() > 20.0f);
+    CHECK(controls->topBarBottomPx.load() <= 64.0f);
+    CHECK(monitorWin->Pos.x == 0.0f);
+    CHECK(monitorWin->Pos.y == 0.0f);
+    CHECK(monitorWin->Size.x == 1600.0f);
     CHECK(controls->leftDockRightPx.load() > 40.0f);
     CHECK(controls->leftDockTopPx.load() >= controls->topBarBottomPx.load());
     CHECK(controls->bottomBarTopPx.load() > 700.0f);
+
+    // Verify top-right studio window controls (Minimize | Windowed/Fullscreen | Close) respond to clicks.
+    const float barMidY = controls->topBarBottomPx.load() * 0.5f;
+    const float s = ui::uiScale();
+    const float winBtnW = std::round(30.0f * s); // 1600 / 1.5 < 1380 -> compact window-control width
+    auto clickAt = [&](float px, float py) {
+        auto& io = ImGui::GetIO();
+        io.MousePos = ImVec2(px, py);
+        io.MouseDown[0] = true;
+        ImGui::NewFrame();
+        vsg::CommandBuffer* dummy = nullptr;
+        gui->record(*dummy);
+        ImGui::Render();
+        io.MouseDown[0] = false;
+        ImGui::NewFrame();
+        gui->record(*dummy);
+        ImGui::Render();
+    };
+    clickAt(1600.0f - winBtnW * 2.5f, barMidY);
+    CHECK(controls->windowMinimizeRequested.exchange(false));
+    clickAt(1600.0f - winBtnW * 1.5f, barMidY);
+    CHECK(controls->windowToggleModeRequested.exchange(false));
+    clickAt(1600.0f - winBtnW * 0.5f, barMidY);
+    CHECK(controls->quit.exchange(false));
 
     ImGui::DestroyContext();
 }

@@ -655,7 +655,8 @@ void configureImGuiStyleAndFonts(std::uint32_t windowHeight) {
                     "避云遮挡柔和边缘远距视野清除下方云海锁定回波友敌"
                     "导引头主动半红外成像中段制末跟踪失丢被测角截获载机照线弹框架视场"
                     "航电热白黑极瓣洁净挂复盘透视油箱引擎破片超压脱靶命中事件轴倍速极慢近炸快进留空副舱炮净空剖面聚束抗铁团块斜真值分屏比例尺隐身遮蔽待授同构干扰条预设毁伤解体起爆诱饵"
-                    "设置分辨率渲染输出原生清晰显示当前座舱仪表姿态地平仪示意火控起落架收放滑翔无动力瞬极限开销α");
+                    "设置分辨率渲染输出原生清晰显示当前座舱仪表姿态地平仪示意火控起落架收放滑翔无动力瞬极限开销α"
+                    "最小化窗口全屏关闭视图切换为");
     builder.BuildRanges(&glyphRanges);
 
     const float fontPx = std::round(21.0f * uiDpi);
@@ -1653,21 +1654,22 @@ int main(int argc, char** argv) {
 
         sky.update(viewer.lookAt()->eye);
         const auto ext = viewer.window()->extent2D();
-        camera->setInputViewport(ext.width, ext.height);
-        {
+        if (ext.width > 0u && ext.height > 0u) {
+            camera->setInputViewport(ext.width, ext.height);
             const int resPreset = controls->renderResolution.load(std::memory_order_relaxed);
             std::uint32_t reqW = ext.width, reqH = ext.height;
             ui::resolveRenderExtent(resPreset, ext.width, ext.height, reqW, reqH);
             viewer.setRenderExtent(VkExtent2D{reqW, reqH});
+            controls->displayWidth.store(ext.width, std::memory_order_relaxed);
+            controls->displayHeight.store(ext.height, std::memory_order_relaxed);
         }
         const auto renderExt = viewer.renderExtent();
-        controls->activeRenderWidth.store(renderExt.width, std::memory_order_relaxed);
-        controls->activeRenderHeight.store(renderExt.height, std::memory_order_relaxed);
-        controls->displayWidth.store(ext.width, std::memory_order_relaxed);
-        controls->displayHeight.store(ext.height, std::memory_order_relaxed);
-
-        clouds.setVisible(true);
-        clouds.setScreen(renderExt.width, renderExt.height);
+        if (renderExt.width > 0u && renderExt.height > 0u) {
+            controls->activeRenderWidth.store(renderExt.width, std::memory_order_relaxed);
+            controls->activeRenderHeight.store(renderExt.height, std::memory_order_relaxed);
+            clouds.setVisible(true);
+            clouds.setScreen(renderExt.width, renderExt.height);
+        }
         clouds.setEntityCloudClearance(computeEntityCloudClearance(
             frame, controls->clearCloudsAboveEntities.load(std::memory_order_relaxed), *ellipsoid));
 
@@ -1872,6 +1874,14 @@ int main(int argc, char** argv) {
         telemetry.recordPreFrame(frame, selected, target, visuals, vapour, *camera, viewer, *ellipsoid, sunDir, perfWritePool);
 
         if (!viewer.frame()) break;
+
+        if (controls->windowMinimizeRequested.exchange(false, std::memory_order_relaxed)) {
+            viewer.minimizeWindow();
+        }
+        if (controls->windowToggleModeRequested.exchange(false, std::memory_order_relaxed)) {
+            viewer.toggleWindowedFullscreen();
+            controls->windowIsFullscreen.store(viewer.isFullscreen(), std::memory_order_relaxed);
+        }
 
         if (telemetry.recordPostFrame(frame, selected, wallSeconds, viewer, gpuTimer, perfWritePool, isDemo)) {
             break;

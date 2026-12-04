@@ -111,6 +111,12 @@ public:
 
     bool active() const { return viewer_ && viewer_->active(); }
     void close() { if (viewer_) viewer_->close(); }
+    /// Minimize the native OS window (no-op on unsupported platforms).
+    void minimizeWindow();
+    /// Toggle between primary-display borderless fullscreen and resizable windowed mode.
+    void toggleWindowedFullscreen();
+    /// Whether the native window is currently in fullscreen mode.
+    bool isFullscreen() const noexcept { return isFullscreen_; }
 
     /// Close the window, stop the tile pager taking new work, and pause long
     /// enough for a cache write already under way to finish. Call before
@@ -185,6 +191,9 @@ private:
     double fpsAccumulator_ = 0.0;
     int fpsFrames_ = 0;
     vsg::clock::time_point lastFrame_{};
+    bool isFullscreen_ = true;
+    bool hasSavedWindowRect_ = false;
+    int savedWinLeft_ = 0, savedWinTop_ = 0, savedWinWidth_ = 1600, savedWinHeight_ = 900;
 };
 
 } // namespace fsim::render
