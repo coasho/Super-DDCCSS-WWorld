@@ -68,9 +68,15 @@ Scope: Independent engineering-standards remediation closing all 13 post-`v1.0.0
 
 ## 3. Open Boundaries Recorded Honestly
 
-- **`B-36` / `SIM-M03`**: Calibrated fin aerodynamics, imaging classification, sensor resistance, decoy wind coupling, and V1 turning-CPA proximity fuzing across continuous-rod warheads (`aam_full_chain.r-27er` and `aam_full_chain.r-27et` guide to `0.14 m` / `0.21 m` CPA and inflict blast damage, but V0 `SweptPathFuzeV1` initiates on a clamped `33.3 ms` frame boundary `10.2–11.8 m` ahead of CPA so the 61-bar expanding ring clears the F-16C nose with `0` component fragment energy).
-- **`B-38`**: Owner fixed-equipment vs. store classification for `U-2S` / `RQ-4B`.
-- **`B-50`**: Matched empirical published `Mk 82` ballistic range-table comparison.
-- **`B-61`**: Upstream NVIDIA Flow host `VkDevice` injection / single-device interop.
-- **`B-66`**: Variant-specific radar equipment error calibration.
-- **Upper-layer MA / DRL**: Formal multi-agent runtime and DRL training remain subsequent upper-layer work.
+- **`B-36` / `B-50` / `B-66` (External OEM Calibration Only)**: All 20 non-MA engineering, fidelity, validation, CI, and public provenance items completed on `main` (see Section 4 below). Unavailable OEM hardware / flight-test / firing-range datasets remain explicitly open (`equipment_calibrated: false`; no fabricated hardware claims).
+- **Upper-layer MA / DRL**: Formal multi-agent runtime, combat gateway extensions, and DRL training remain subsequent upper-layer work.
+
+---
+
+## 4. Post-`v1.0.0` 20-Item Non-MA Completion Sweep (2026-12-03)
+
+- **Combat Physics, Mass & Owners (`d5ddf9ca`, `0d2a5c77`)**: Closed `B-36` continuous-rod V1 turning-CPA proximity fuze (`r-27er`, `r-27et`, `r-27r`, `r-27t` -> **`24/24` `aam_full_chain.*` PASS**), imaging-IR compact-flare / ARH Doppler+range-gate chaff / non-imaging IR rise-rate surge CCM & 3-D decoy gust+turbulence coupling, `HC-55` detached-body secondary damage (`DebrisField::applySecondaryDetonation()`), `HC-46` mandatory-presentation `--no-gui` CLI refusal contract, residual `B-35` MTOW fuel headroom + sourced `J-10A` MTOW (`19,277 kg`, `check_hangar_epoch` `35/35`, `check_rcs` `44/44`), `B-38` owner fixed-equipment decision (`U-2S`/`RQ-4B`), and `HC-35` carryover acknowledgment.
+- **`VIS-F` Native Training Vision (`c2f5bce2`)**: Delivered `src/applications/training_visualization` (`fsim_training_vision` / `fsim::training_vision`), promoted in architecture/dependency/scope policies and verified live GPU `training_vision` + `include_view_training_vision`.
+- **Hygiene & Evidence Helpers (`66c1be62`)**: Closed `HC-26` active shader/RCS tool paths, `HC-27` OS child process extraction into `src/foundation/platform/Process.{h,cpp}`, `HC-36` 678 legacy doc-path comment updates across 192 files, and `HC-44/47/52` tracked fail-closed evidence helpers (`evidence_helpers_checker` CTest).
+- **Public Calibration Provenance Audits (`2effd3d8`)**: Delivered `B-36` 24-AAM public audit (`0 calibrated / 24 uncalibrated`), `B-50` 7-profile Mk 82 ballistic matrix (`<= 0.14%` TOF / `<= 0.32%` downrange vs ISA RK4), `B-66` 17-radar hardware ledger (`radar_calibration_ledger` CTest `17/17`), and `SIM-M05`/`B-55` EW provenance audit + crash-envelope regression (`16/16` `destruction_debris`).
+- **`B-61` Zero-Copy Flow Interop, Vulkan Validation, Interactive 4K & CI (`60fa5f2f`, `8c9b60d4`, + follow-up)**: Delivered zero-copy `VK_KHR_external_memory_win32` NVIDIA Flow GPU interop (`0 B` PCIe readback, `sparseTable` GPU indirection, `159–160.1 FPS` at `3840x2160`, `12/12` calibration), fixed all Viewer/Vision Vulkan validation errors (`0` render-loop errors under Khronos `1.4.357.0`), completed full interactive 4K Viewer acceptance ([2026-12-03 Viewer Validation](viewer-validation-2026-12-03.md)), and repaired `.github/workflows/ci.yml` YAML + 4-way parallel `fleet` shard matrix + LF-normalized `weapon-v2` fixture manifest.

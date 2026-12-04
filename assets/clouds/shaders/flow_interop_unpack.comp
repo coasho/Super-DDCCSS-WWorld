@@ -13,8 +13,7 @@ layout(std430, set = 0, binding = 1) readonly buffer BrickMeta  { ivec4 brickMet
 layout(std430, set = 0, binding = 2) readonly buffer Leaves     { uvec4 leaves[]; };    // open-addressed hash (Lx, Ly, Lz, brick + 1)
 layout(set = 0, binding = 3, rg16f) writeonly uniform image3D flowAtlasOut;
 layout(set = 0, binding = 4) uniform UnpackParams {
-    uvec4 dimAndStride;   // (dimX, dimY, strideX, strideY)
-    uvec4 blocksAndCount; // (blocksX, blocksY, strideZ, leafCount)
+    uvec4 dimAndTable; // (dimX, dimY, tableTexelBase, leafCount)
 };
 
 uint flowHash(ivec3 L) {
@@ -35,15 +34,14 @@ int flowBrick(ivec3 L) {
 vec2 sampleBlockVoxel(uint meta, uint ix, uint iy, uint iz) {
     uint blockIdx = meta >> 1u;
     uint xSub = (meta & 1u) << 3u;
-    uint blocksX = blocksAndCount.x;
-    uint blocksY = blocksAndCount.y;
-    uint bx = blockIdx % blocksX;
-    uint by = (blockIdx / blocksX) % blocksY;
-    uint bz = blockIdx / (blocksX * blocksY);
-    uint tx = bx * dimAndStride.z + 1u + xSub + ix;
-    uint ty = by * dimAndStride.w + 1u + iy;
-    uint tz = bz * blocksAndCount.z + 1u + iz;
-    uint idx = (tz * dimAndStride.y + ty) * dimAndStride.x + tx;
+    // Decode Flow's exact sparse pool address via NvFlowTableValueToIndexRead (NvFlowShader.hlsli).
+    uvec2 pair = texels[dimAndTable.z + (blockIdx >> 1u)];
+    uint v = ((blockIdx & 1u) == 0u) ? pair.x : pair.y;
+    if ((v >> 31u) == 0u) return vec2(0.0);
+    uint tx = (uint((v << 1u) | 1u) + xSub + ix) & 0xFFFu;
+    uint ty = (uint((v >> 10u) | 1u) + iy) & 0x7FFu;
+    uint tz = (uint((v >> 20u) | 1u) + iz) & 0x7FFu;
+    uint idx = (tz * dimAndTable.y + ty) * dimAndTable.x + tx;
     uvec2 raw = texels[idx];
     vec2 rg = unpackHalf2x16(raw.x); // (temperature, fuel)
     vec2 ba = unpackHalf2x16(raw.y); // (burn, smoke)
@@ -54,7 +52,7 @@ vec2 sampleBlockVoxel(uint meta, uint ix, uint iy, uint iz) {
 
 void main() {
     uint s = gl_WorkGroupID.x;
-    if (s >= blocksAndCount.w) return;
+    if (s >= dimAndTable.w) return;
     uint ix = gl_LocalInvocationID.x;
     uint iy = gl_LocalInvocationID.y;
     uint iz = gl_WorkGroupID.z;

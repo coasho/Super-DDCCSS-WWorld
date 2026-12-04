@@ -1,5 +1,7 @@
 # Native viewer validation
 
+> **Latest 2026-12-03 Validation Receipt:** For the post-`v1.0.0` Khronos Vulkan Validation Layer (`--debug-layer`, `1.4.357.0`, `0` render-loop errors), `B-61` NVIDIA Flow zero-copy Vulkan external-memory GPU interop (`0 B` PCIe readback, `159–160 FPS` at `3840x2160`), and interactive 4K Viewer acceptance record, see [2026-12-03 Viewer Validation](viewer-validation-2026-12-03.md). The sections below preserve the dated 2026-10-12 through 2026-11-02 diagnostic baselines verbatim.
+
 <!-- SIM-M01 full quality begin -->
 SIM-M01 full quality acceptance, 2026-11-02: the normal native Viewer presents the
 SDK fusion V1 sidecar, preserving exact frame/incarnation/vehicle-generation,

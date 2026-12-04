@@ -10,6 +10,9 @@ struct GpuTimer::State : public vsg::Inherit<vsg::Object, GpuTimer::State> {
     std::array<bool, kRing> used{};
     std::uint32_t count = 0;   ///< marks
     std::size_t current = 0;   ///< the pool this frame records into
+    VkCommandBuffer resetCmd = VK_NULL_HANDLE; ///< command buffer that reset the active pool this frame
+    std::uint64_t resetGen = 0;                ///< monotonic reset counter guarding single-write per query
+    std::vector<std::uint64_t> writtenGen;     ///< last resetGen that wrote each query index
 };
 
 namespace {
@@ -32,6 +35,9 @@ public:
         const auto& p = state->pools[state->current];
         if (p && p->vk()) vkCmdResetQueryPool(commandBuffer, p->vk(), 0, p->queryCount);
         state->used[state->current] = true;
+        state->resetCmd = static_cast<VkCommandBuffer>(commandBuffer);
+        ++state->resetGen;
+        if (state->writtenGen.size() < state->count) state->writtenGen.resize(state->count, 0u);
     }
 };
 
@@ -42,7 +48,13 @@ public:
     std::uint32_t index;
     void record(vsg::CommandBuffer& commandBuffer) const override {
         const auto& p = state->pools[state->current];
-        if (p && p->vk() && index < p->queryCount) vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, p->vk(), index);
+        if (!p || !p->vk() || index >= p->queryCount) return;
+        // Shadow preRenderCommandGraph traverses the same scene graph on a separate command buffer before Reset;
+        // restrict timestamps to the command buffer that reset this pool and write each query at most once.
+        if (static_cast<VkCommandBuffer>(commandBuffer) != state->resetCmd || state->resetGen == 0u) return;
+        if (index < state->writtenGen.size() && state->writtenGen[index] == state->resetGen) return;
+        vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, p->vk(), index);
+        if (index < state->writtenGen.size()) state->writtenGen[index] = state->resetGen;
     }
 };
 

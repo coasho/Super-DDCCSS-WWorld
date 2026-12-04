@@ -108,6 +108,8 @@ struct FlowSolver::Host {
     std::uint32_t extBlockStride[3] = {18, 10, 10};
     std::uint32_t extBlocksPerDim[3] = {0, 0, 0};
     std::uint64_t extBufferBytes = 0;
+    std::uint64_t extTableOffsetBytes = 0;
+    std::uint64_t extTableMaxBytes = 0;
     std::uint32_t nextInteropSlot = 0;
 
     void releaseInterop(NvFlowContext* c) noexcept {
@@ -263,6 +265,7 @@ bool FlowSolver::start(const Settings& settings) {
         interopInfo_.win32Handles[0] = host_->extHandles[0].value;
         interopInfo_.win32Handles[1] = host_->extHandles[1].value;
         interopInfo_.bufferBytes = host_->extBufferBytes;
+        interopInfo_.tableOffsetBytes = host_->extTableOffsetBytes;
         for (int a = 0; a < 3; ++a) {
             interopInfo_.dim[a] = host_->extDim[a];
             interopInfo_.blockDim[a] = host_->extBlockDim[a];
@@ -404,7 +407,10 @@ void FlowSolver::step(double dt, const std::vector<Sphere>& sources, bool clear,
         if (bdx == 16u && bdy == 8u && bdz == 8u &&
             lv.dim.x > 0u && lv.dim.y > 0u && lv.dim.z > 0u &&
             (lv.dim.x % sx) == 0u && (lv.dim.y % sy) == 0u && (lv.dim.z % sz) == 0u) {
-            const std::uint64_t totalBytes = static_cast<std::uint64_t>(lv.dim.x) * lv.dim.y * lv.dim.z * 8ull;
+            const std::uint64_t densityBytes = static_cast<std::uint64_t>(lv.dim.x) * lv.dim.y * lv.dim.z * 8ull;
+            const std::uint64_t tableOff = (densityBytes + 255ull) & ~255ull;
+            const std::uint64_t tableBytes = std::max<std::uint64_t>(lv.maxLocations, 8192ull) * 4ull;
+            const std::uint64_t totalBytes = tableOff + tableBytes;
             NvFlowBufferDesc bdesc{};
             bdesc.usageFlags = eNvFlowBufferUsage_bufferCopyDst | eNvFlowBufferUsage_bufferCopySrc | eNvFlowBufferUsage_structuredBuffer;
             bdesc.format = eNvFlowFormat_unknown;
@@ -429,6 +435,8 @@ void FlowSolver::step(double dt, const std::vector<Sphere>& sources, bool clear,
                 h.extBlocksPerDim[1] = lv.dim.y / sy;
                 h.extBlocksPerDim[2] = lv.dim.z / sz;
                 h.extBufferBytes = totalBytes;
+                h.extTableOffsetBytes = tableOff;
+                h.extTableMaxBytes = tableBytes;
                 h.interopReady = true;
             } else {
                 h.releaseInterop(c);
@@ -450,15 +458,14 @@ void FlowSolver::step(double dt, const std::vector<Sphere>& sources, bool clear,
         }
         bool copied = false;
         std::uint32_t usedSlot = 0;
-        if (doExport && render.densityTexture && render.sparseParams.levelCount > 0) {
+        if (doExport && render.densityTexture && render.sparseBuffer && render.sparseParams.levelCount > 0) {
             const NvFlowSparseLevelParams& lv = render.sparseParams.levels[0];
-            if (lv.numLocations > 0u &&
+            const std::uint64_t tableCopyBytes = static_cast<std::uint64_t>(lv.numLocations) * 4ull;
+            if (lv.numLocations > 0u && tableCopyBytes <= h.extTableMaxBytes &&
                 lv.dim.x == h.extDim[0] && lv.dim.y == h.extDim[1] && lv.dim.z == h.extDim[2]) {
-                const std::uint32_t blocksPerSlice = std::max(1u, h.extBlocksPerDim[0] * h.extBlocksPerDim[1]);
-                const std::uint32_t sliceRows = (lv.numLocations + blocksPerSlice - 1u) / blocksPerSlice;
-                const std::uint32_t activeZ = std::min(h.extDim[2], sliceRows * h.extBlockStride[2]);
                 usedSlot = h.nextInteropSlot;
                 h.nextInteropSlot = 1u - h.nextInteropSlot;
+                NvFlowBufferTransient* dstBuf = h.context.registerBufferAsTransient(c, h.extBuffers[usedSlot]);
                 const std::uint64_t rowPitch = static_cast<std::uint64_t>(h.extDim[0]) * 8ull;
                 const std::uint64_t depthPitch = rowPitch * h.extDim[1];
                 NvFlowPassCopyTextureToBufferParams ctb{};
@@ -467,11 +474,20 @@ void FlowSolver::step(double dt, const std::vector<Sphere>& sources, bool clear,
                 ctb.bufferDepthPitch = static_cast<NvFlowUint>(depthPitch);
                 ctb.textureMipLevel = 0u;
                 ctb.textureOffset = NvFlowUint3{0u, 0u, 0u};
-                ctb.textureExtent = NvFlowUint3{h.extDim[0], h.extDim[1], activeZ};
+                ctb.textureExtent = NvFlowUint3{h.extDim[0], h.extDim[1], h.extDim[2]};
                 ctb.src = render.densityTexture;
-                ctb.dst = h.context.registerBufferAsTransient(c, h.extBuffers[usedSlot]);
+                ctb.dst = dstBuf;
                 ctb.debugLabel = "FlowInteropCopyDensity";
                 h.context.addPassCopyTextureToBuffer(c, &ctb);
+
+                NvFlowPassCopyBufferParams cb{};
+                cb.srcOffset = static_cast<NvFlowUint64>(lv.blockLevelOffsetGlobal) * 4ull;
+                cb.dstOffset = h.extTableOffsetBytes;
+                cb.numBytes = tableCopyBytes;
+                cb.src = render.sparseBuffer;
+                cb.dst = dstBuf;
+                cb.debugLabel = "FlowInteropCopySparseTable";
+                h.context.addPassCopyBuffer(c, &cb);
                 copied = true;
             }
         }

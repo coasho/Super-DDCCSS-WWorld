@@ -151,7 +151,8 @@ std::shared_ptr<VulkanContext> VulkanContext::acquire(bool debugLayer, std::stri
         vsg::QueueSettings queueSettings{vsg::QueueSetting{queueFamily, {1.0}}};
         auto features = vsg::DeviceFeatures::create();
         features->get().samplerAnisotropy = VK_TRUE;
-        ctx->device = vsg::Device::create(physicalDevice, queueSettings, layers, vsg::Names{}, features);
+        // Keep validation layers on VkInstance only; Vulkan deprecates device layers (VUID-VkDeviceCreateInfo-enabledLayerCount-12384).
+        ctx->device = vsg::Device::create(physicalDevice, queueSettings, vsg::Names{}, vsg::Names{}, features);
         LOG_INFO("vision") << "Vulkan device: " << physicalDevice->getProperties().deviceName << " (offscreen)";
     } catch (const vsg::Exception& e) {
         if (error) *error = "Vulkan initialisation failed: " + e.message + " (" + std::to_string(e.result) + ")";

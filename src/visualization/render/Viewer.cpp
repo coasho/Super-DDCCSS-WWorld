@@ -118,6 +118,9 @@ bool Viewer::create(const ViewerSettings& settings) {
         externalMemoryWin32_ = true;
     }
 #endif
+    // Instance was already created with validation layers above; Vulkan 1.0+ deprecates device layers
+    // (VUID-VkDeviceCreateInfo-enabledLayerCount-12384), so pass an empty layer list to vkCreateDevice.
+    traits->requestedLayers.clear();
     LOG_INFO("render") << "Vulkan device: " << physical->getProperties().deviceName << ", " << window_->extent2D().width << "x"
                        << window_->extent2D().height << (settings.debugLayer ? ", validation on" : "")
                        << (externalMemoryWin32_ ? ", external_memory_win32" : "");

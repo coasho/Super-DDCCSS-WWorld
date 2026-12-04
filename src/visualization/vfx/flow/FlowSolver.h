@@ -94,6 +94,7 @@ public:
         std::uint8_t deviceUuid[16]{};
         std::uint64_t win32Handles[2] = {0, 0}; ///< double-buffered OPAQUE_WIN32 handles to Flow RGBA16F density buffer
         std::uint64_t bufferBytes = 0;
+        std::uint64_t tableOffsetBytes = 0;     ///< byte offset of copied sparseTable level-0 entries inside buffer
         std::uint32_t dim[3] = {0, 0, 0};
         std::uint32_t blockDim[3] = {16, 8, 8};
         std::uint32_t blockStride[3] = {18, 10, 10};

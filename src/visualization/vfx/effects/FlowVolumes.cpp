@@ -171,9 +171,15 @@ public:
         if (compiled_) return;
         compiled_ = true;
         device_ = context.device;
-        if (brickMetaDesc_) brickMetaDesc_->compile(context);
+        if (brickMetaDesc_) {
+            brickMetaDesc_->compile(context);
+            if (context.transferTask) context.transferTask->assign(brickMetaDesc_->bufferInfoList);
+        }
         if (hashDesc_) hashDesc_->compile(context);
-        if (paramsDesc_) paramsDesc_->compile(context);
+        if (paramsDesc_) {
+            paramsDesc_->compile(context);
+            if (context.transferTask) context.transferTask->assign(paramsDesc_->bufferInfoList);
+        }
         if (atlasView_) atlasView_->compile(context);
 #ifdef _WIN32
         if (!device_ || !info_.enabled || info_.bufferBytes == 0 ||
@@ -559,7 +565,7 @@ FlowVolumes::FlowVolumes(vsg::ref_ptr<const vsg::Options> options, const std::fi
     hash_ = vsg::uivec4Array::create(kHash, vsg::uivec4(0, 0, 0, 0));
     brickCoords_ = vsg::ivec4Array::create(kMaxBricks, vsg::ivec4(0, 0, 0, 0));
     brickMeta_ = vsg::ivec4Array::create(kMaxBricks, vsg::ivec4(0, 0, 0, 0));
-    unpackParams_ = vsg::uivec4Array::create(2, vsg::uivec4(0, 0, 0, 0));
+    unpackParams_ = vsg::uivec4Array::create(1, vsg::uivec4(0, 0, 0, 0));
     for (vsg::Data* d : {static_cast<vsg::Data*>(rows_.get()), static_cast<vsg::Data*>(frame_.get()),
                          static_cast<vsg::Data*>(hash_.get()), static_cast<vsg::Data*>(brickCoords_.get()),
                          static_cast<vsg::Data*>(brickMeta_.get()), static_cast<vsg::Data*>(unpackParams_.get())})
@@ -586,8 +592,8 @@ FlowVolumes::FlowVolumes(vsg::ref_ptr<const vsg::Options> options, const std::fi
         atlasSampleInfo_ = vsg::ImageInfo::create(atlasSampler_, atlasView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         auto brickMetaDesc = vsg::DescriptorBuffer::create(brickMeta_, 1, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
         auto unpackParamsDesc = vsg::DescriptorBuffer::create(unpackParams_, 4, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-        unpackParams_->set(0, vsg::uivec4(interopInfo_.dim[0], interopInfo_.dim[1], interopInfo_.blockStride[0], interopInfo_.blockStride[1]));
-        unpackParams_->set(1, vsg::uivec4(interopInfo_.blocksPerDim[0], interopInfo_.blocksPerDim[1], interopInfo_.blockStride[2], 0u));
+        unpackParams_->set(0, vsg::uivec4(interopInfo_.dim[0], interopInfo_.dim[1],
+                                          static_cast<std::uint32_t>(interopInfo_.tableOffsetBytes / 8ull), 0u));
         interopUnpack_ = InteropUnpack::create(interopInfo_, unpackShader, brickMetaDesc, sharedHashDesc, unpackParamsDesc, atlasImage_, atlasView);
         lightRoot_->addChild(interopUnpack_);
     } else {
@@ -1318,8 +1324,9 @@ void FlowVolumes::update(double now, Span<const sim::VehicleState> states, const
                 brickMeta_->dirty();
             }
             if (unpackParams_) {
-                unpackParams_->set(1, vsg::uivec4(interopInfo_.blocksPerDim[0], interopInfo_.blocksPerDim[1],
-                                                  interopInfo_.blockStride[2], static_cast<std::uint32_t>(front_->leaves)));
+                unpackParams_->set(0, vsg::uivec4(interopInfo_.dim[0], interopInfo_.dim[1],
+                                                  static_cast<std::uint32_t>(interopInfo_.tableOffsetBytes / 8ull),
+                                                  static_cast<std::uint32_t>(front_->leaves)));
                 unpackParams_->dirty();
             }
             if (interopUnpack_) {
