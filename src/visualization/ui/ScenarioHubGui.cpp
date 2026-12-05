@@ -960,7 +960,7 @@ unsigned countOverlayBits(std::uint32_t mask) noexcept {
 std::string formatEarthCoordLine(double latDeg, double lonDeg, double altM) {
     const double lat = std::isfinite(latDeg) ? std::clamp(latDeg, -90.0, 90.0) : 22.0;
     const double lon = std::isfinite(lonDeg) ? std::clamp(lonDeg, -180.0, 180.0) : 112.0;
-    const double alt = (std::isfinite(altM) && altM > 1.0) ? altM : 18500000.0;
+    const double alt = (std::isfinite(altM) && altM > 1.0) ? altM : 26500000.0;
     char altBuf[48];
     if (alt >= 1000000.0) {
         const long long km = static_cast<long long>(std::llround(alt * 1e-3));
@@ -4137,6 +4137,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
             ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_WindowBg, bgBaseV4);
             if (ImGui::Begin("##plan2_splitter", nullptr, dockWinFlags)) {
                 ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -4157,7 +4158,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
             }
             ImGui::End();
             ImGui::PopStyleColor(1);
-            ImGui::PopStyleVar(3);
+            ImGui::PopStyleVar(4);
         }
 
         // --- 3D. Bottom Collapsible Fixed Tray (between Left Dock & Right Dock) ---
