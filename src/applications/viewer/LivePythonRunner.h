@@ -50,8 +50,11 @@ public:
     /// Discover `tools/arena/scenario_runner.py` under `repoRoot`.
     static std::filesystem::path resolveRunnerScript(const std::filesystem::path& repoRoot);
 
-    /// Launch `scriptPath` in a non-blocking external editor (`code`, else `notepad++.exe`, else `notepad.exe`).
-    static bool openExternalEditor(const std::filesystem::path& scriptPath,
+    /// Launch `targetPath` in a non-blocking external editor.
+    /// When `targetPath` is a scenario project directory (`scenarios/<id>/`), opens the full
+    /// directory in VS Code / Cursor, or falls back to opening its entry script (`main.py` or
+    /// `scenario.py`) in Notepad++ / Notepad.
+    static bool openExternalEditor(const std::filesystem::path& targetPath,
                                    std::string& launchedEditorOut,
                                    std::string& errorOut);
 

@@ -1,0 +1,39 @@
+{
+  "sea_state": 3,
+  "weather": "few",
+  "base_wind_ms": 5.5,
+  "wind_dir_deg": 0.0,
+  "datalink": {
+    "name": "plan-csg-datalink",
+    "range_m": 260000.0
+  },
+  "carriers": {
+    "cv16": {
+      "preset": "CV-16 Liaoning",
+      "carrier_id": "cv-16",
+      "side": "red",
+      "latitude_deg": 22.0,
+      "longitude_deg": 115.0,
+      "heading_deg": 0.0,
+      "speed_ms": 13.0
+    },
+    "cv17": {
+      "preset": "CV-17 Shandong",
+      "carrier_id": "cv-17",
+      "side": "red",
+      "latitude_deg": 22.0024,
+      "longitude_deg": 115.004,
+      "heading_deg": 0.0,
+      "speed_ms": 13.0
+    },
+    "cv18": {
+      "preset": "CV-18 Fujian",
+      "carrier_id": "cv-18",
+      "side": "red",
+      "latitude_deg": 22.0012,
+      "longitude_deg": 114.996,
+      "heading_deg": 0.0,
+      "speed_ms": 13.0
+    }
+  }
+}

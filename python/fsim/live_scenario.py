@@ -1,14 +1,20 @@
-"""Executable Python Live Scenarios (`scenarios/<id>/scenario.py`) and strict child replay runs.
+"""Executable Python Live Scenario projects (`scenarios/<id>/main.py` or legacy `scenario.py`) and strict child replay runs.
 
 Core product architecture:
-1. A Live Real-Time Scenario (`scenarios/<id>/scenario.py`) is the ONLY first-class entity.
+1. A Live Real-Time Scenario project (`scenarios/<id>/`) is the ONLY first-class entity.
+   Each project directory contains an entry script (`main.py` preferred, falling back cleanly
+   to `scenario.py` for backward compatibility) plus arbitrary Python submodules, subdirectories
+   (e.g. `carriers/fleet.py`, `agents/airwing.py`, `weather.py`, `params.json`), and strictly
+   nested derived replays under `runs/`.
 2. Recorded replays (`scenarios/<id>/runs/<run_id>.fsrec`) are strictly child derivatives of
    their parent Live Scenario (`1 Live Scenario -> 0..N Child Replay Runs`). Orphan replays
-   without a parent `scenario.py` are rejected and purgeable via `ScenarioStore`.
-3. Every `scenario.py` exposes:
+   without a parent entry script (`main.py` or `scenario.py`) are rejected and purgeable via
+   `ScenarioStore`.
+3. Every entry script exposes:
    - A top-level literal dict `SCENARIO_META = {...}` parseable safely via `ast.literal_eval`
      in < 1 ms without importing or executing user code.
-   - `setup(sim)` to configure environment, carriers, aircraft, datalinks, C2 roles & behaviors.
+   - `setup(sim)` to configure environment, carriers, aircraft, datalinks, C2 roles & behaviors
+     (may leave 0 entities for a clean full 3-D WGS-84 Earth initial view).
    - Optional `on_step(sim, t, dt)` for closed-loop real-time dynamics & stochastic perturbations.
    - Optional `on_command(sim, cmd)` for live interactive runtime commands from the Viewer or MCP.
 """
@@ -19,11 +25,12 @@ import ast
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
+import importlib
 import importlib.util
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import random
 import re
 import secrets
@@ -35,9 +42,18 @@ SCENARIO_RUN_SCHEMA = "fsim.live_run.v1"
 VALID_WEATHER_PRESETS = ("clear", "few", "scattered", "broken", "overcast", "rain")
 VALID_VIEW_MODES = ("realistic", "tacview")
 VALID_SIDES = ("blue", "red", "neutral")
+ENTRY_SCRIPT_CANDIDATES = ("main.py", "scenario.py")
+MAX_PROJECT_FILE_BYTES = 2 * 1024 * 1024
 
 SCENARIO_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$")
+_RESERVED_FS_NAMES = frozenset({
+    "con", "prn", "aux", "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+})
+_INVALID_PATH_CHARS_RE = re.compile(r'[<>:"|?*\x00-\x1f]')
+_LOADED_PROJECT_ROOTS: set[Path] = set()
 
 _WEATHER_TABLE: dict[str, dict[str, float]] = {
     "clear": {"cloud_cover": 0.0, "cloud_base_m": 3500.0, "visibility_m": 50000.0, "precipitation": 0.0},
@@ -87,6 +103,142 @@ def _sha256_text(text: str) -> str:
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def resolve_entry_script(project_dir: Path | str) -> Path | None:
+    """Resolve a scenario project's entry script, preferring `main.py` and falling back to `scenario.py`."""
+    pdir = Path(project_dir)
+    if not pdir.is_dir():
+        return None
+    for part in pdir.parts:
+        if part.lower() == ".codex":
+            return None
+    for name in ENTRY_SCRIPT_CANDIDATES:
+        cand = pdir / name
+        if cand.is_file():
+            return cand.resolve()
+    return None
+
+
+def make_blank_scenario_code(
+    scenario_id: str,
+    *,
+    title: str | None = None,
+    description: str = "",
+    origin_lat: float = 22.0,
+    origin_lon: float = 112.0,
+) -> str:
+    """Generate a clean blank empty-Earth `main.py` scenario (0 entities -> full 3-D WGS-84 Earth)."""
+    clean_title = (title or "").strip() or str(scenario_id)
+    clean_desc = (description or "").strip()
+    return (
+        '"""Live Scenario project entry point."""\n\n'
+        "SCENARIO_META = {\n"
+        f'    "title": {json.dumps(clean_title, ensure_ascii=False)},\n'
+        f'    "description": {json.dumps(clean_desc, ensure_ascii=False)},\n'
+        '    "tags": ["live"],\n'
+        f'    "origin_lat": {float(origin_lat)!r},\n'
+        f'    "origin_lon": {float(origin_lon)!r},\n'
+        '    "local_solar_hour": 14.2,\n'
+        '    "weather": "few",\n'
+        '    "sea_state": 3,\n'
+        '    "default_view": "realistic",\n'
+        '    "duration_s": 240.0,\n'
+        "}\n\n\n"
+        "def setup(sim):\n"
+        "    pass\n\n\n"
+        "def on_step(sim, t, dt):\n"
+        "    pass\n"
+    )
+
+
+def _validate_project_rel_path(project_dir: Path, rel_path: str) -> tuple[str, Path]:
+    """Validate and resolve a safe relative POSIX path strictly inside `project_dir` (never `runs/` or `.codex`)."""
+    if not isinstance(rel_path, str):
+        raise ValueError("project file path must be a string")
+    raw = rel_path.strip()
+    if not raw:
+        raise ValueError("project file path must not be empty")
+    if len(raw) > 256:
+        raise ValueError("project file path exceeds maximum length (256)")
+    if "\x00" in raw:
+        raise ValueError("project file path must not contain NUL bytes")
+    if raw.startswith(("/", "\\")) or ":" in raw or Path(raw).is_absolute() or PureWindowsPath(raw).is_absolute():
+        raise ValueError(f"absolute or drive-qualified project file path is forbidden: {rel_path!r}")
+
+    normalized = raw.replace("\\", "/")
+    parts = normalized.split("/")
+    for seg in parts:
+        if not seg or seg in (".", ".."):
+            raise ValueError(f"path traversal or empty segment is forbidden: {rel_path!r}")
+        low = seg.lower()
+        if low == ".codex":
+            raise ValueError(f"access to restricted .codex path is forbidden: {rel_path!r}")
+        if seg.startswith("."):
+            raise ValueError(f"hidden file or directory segment is forbidden: {rel_path!r}")
+        if low == "__pycache__":
+            raise ValueError(f"__pycache__ path is forbidden: {rel_path!r}")
+        if _INVALID_PATH_CHARS_RE.search(seg):
+            raise ValueError(f"invalid character in project file path: {rel_path!r}")
+        stem = seg.split(".", 1)[0].lower()
+        if stem in _RESERVED_FS_NAMES:
+            raise ValueError(f"reserved filename is forbidden: {rel_path!r}")
+
+    if parts[0].lower() == "runs":
+        raise ValueError(f"direct project file access inside runs/ is forbidden: {rel_path!r}")
+
+    norm_posix = "/".join(parts)
+    proj_resolved = project_dir.resolve()
+    target = (proj_resolved / norm_posix).resolve()
+    try:
+        target.relative_to(proj_resolved)
+    except ValueError as exc:
+        raise ValueError(f"path escapes scenario project directory: {rel_path!r}") from exc
+    for p in target.parts:
+        if p.lower() == ".codex":
+            raise ValueError(f"access to restricted .codex path is forbidden: {rel_path!r}")
+    return norm_posix, target
+
+
+def _list_project_files_in_dir(project_dir: Path, entry_name: str | None = None) -> list[str]:
+    """List sorted relative POSIX file paths inside `project_dir`, excluding `runs/`, `__pycache__/`, and dotfiles."""
+    if not project_dir.is_dir():
+        return []
+    proj_resolved = project_dir.resolve()
+    found: list[str] = []
+    for root_str, dirnames, filenames in os.walk(proj_resolved):
+        # Prune disallowed directories in-place so os.walk never enters them.
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d
+            and not d.startswith(".")
+            and d.lower() not in ("runs", "__pycache__", ".codex")
+        )
+        root_path = Path(root_str)
+        for fname in sorted(filenames):
+            if not fname or fname.startswith(".") or fname.lower() == ".codex":
+                continue
+            fpath = root_path / fname
+            try:
+                resolved = fpath.resolve()
+                rel = resolved.relative_to(proj_resolved)
+            except (OSError, ValueError):
+                continue
+            if not fpath.is_file():
+                continue
+            rel_posix = rel.as_posix()
+            if any(part.startswith(".") or part.lower() in ("runs", "__pycache__", ".codex") for part in rel.parts):
+                continue
+            found.append(rel_posix)
+    found.sort()
+    eff_entry = entry_name
+    if eff_entry is None:
+        resolved_entry = resolve_entry_script(project_dir)
+        eff_entry = resolved_entry.name if resolved_entry is not None else None
+    if eff_entry and eff_entry in found:
+        found.remove(eff_entry)
+        found.insert(0, eff_entry)
+    return found
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -303,7 +455,7 @@ class ChildRunRecord:
 
 @dataclass(frozen=True)
 class LiveScenarioRecord:
-    """Summary of one executable Live Scenario (`scenarios/<id>/scenario.py`) and its child runs."""
+    """Summary of one executable Live Scenario project (`scenarios/<id>/`) and its child runs."""
 
     id: str
     title: str
@@ -320,6 +472,8 @@ class LiveScenarioRecord:
     script_sha256: str
     derived_runs: tuple[ChildRunRecord, ...] = ()
     meta: dict[str, Any] = field(default_factory=dict)
+    entry_file: str = "main.py"
+    files: tuple[str, ...] = ()
 
     @property
     def derived_run_count(self) -> int:
@@ -338,6 +492,8 @@ class LiveScenarioRecord:
             "sea_state": self.sea_state,
             "default_view": self.default_view,
             "duration_s": self.duration_s,
+            "entry_file": self.entry_file,
+            "files": list(self.files),
             "script_path": str(self.script_path),
             "script_sha256": self.script_sha256,
             "derived_run_count": self.derived_run_count,
@@ -407,8 +563,13 @@ class ScenarioStore:
         sid = self.validate_scenario_id(scenario_id)
         return self.root / sid
 
+    def entry_script_path(self, scenario_id: str) -> Path | None:
+        return resolve_entry_script(self.scenario_dir(scenario_id))
+
     def script_path(self, scenario_id: str) -> Path:
-        return self.scenario_dir(scenario_id) / "scenario.py"
+        sdir = self.scenario_dir(scenario_id)
+        resolved = resolve_entry_script(sdir)
+        return resolved if resolved is not None else (sdir / "main.py")
 
     def runs_dir(self, scenario_id: str) -> Path:
         return self.scenario_dir(scenario_id) / "runs"
@@ -480,15 +641,17 @@ class ScenarioStore:
         return tuple(records)
 
     def _build_record(self, scenario_id: str, *, include_code: bool = False) -> LiveScenarioRecord:
-        spath = self.script_path(scenario_id)
-        if not spath.is_file():
-            raise FileNotFoundError(f"live scenario not found: {scenario_id!r} ({spath})")
+        sdir = self.scenario_dir(scenario_id)
+        spath = resolve_entry_script(sdir)
+        if spath is None or not spath.is_file():
+            raise FileNotFoundError(f"live scenario not found: {scenario_id!r} ({sdir})")
         code = spath.read_text(encoding="utf-8")
         val = validate_scenario_code(code)
         meta = dict(val.meta) if val.meta.get("title") else dict(DEFAULT_SCENARIO_META)
         if not meta.get("title"):
             meta["title"] = scenario_id
         runs = self._scan_child_runs(scenario_id)
+        proj_files = tuple(_list_project_files_in_dir(sdir, spath.name))
         sha = _sha256_text(code)
         common = dict(
             id=scenario_id,
@@ -506,13 +669,15 @@ class ScenarioStore:
             script_sha256=sha,
             derived_runs=runs,
             meta=meta,
+            entry_file=spath.name,
+            files=proj_files,
         )
         if include_code:
             return LiveScenarioDetail(**common, python_code=code)
         return LiveScenarioRecord(**common)
 
     def list_scenarios(self) -> list[LiveScenarioRecord]:
-        """List every valid `scenarios/<id>/scenario.py` and its strictly nested child runs."""
+        """List every valid `scenarios/<id>/` project (`main.py` or `scenario.py`) and its strictly nested child runs."""
         if not self.root.is_dir():
             return []
         out: list[LiveScenarioRecord] = []
@@ -522,9 +687,8 @@ class ScenarioStore:
             sid = entry.name
             if not SCENARIO_ID_RE.match(sid):
                 continue
-            spath = entry / "scenario.py"
-            if not spath.is_file():
-                # Strictly ignore directories without scenario.py (never expose orphan runs!)
+            if resolve_entry_script(entry) is None:
+                # Strictly ignore directories without an entry script (never expose orphan runs!)
                 continue
             try:
                 out.append(self._build_record(sid, include_code=False))
@@ -538,28 +702,85 @@ class ScenarioStore:
         assert isinstance(rec, LiveScenarioDetail)
         return rec
 
-    def create_scenario(self, scenario_id: str, code: str, *, overwrite: bool = False) -> LiveScenarioDetail:
+    def create_scenario(
+        self,
+        scenario_id: str,
+        code: str | None = None,
+        *,
+        title: str | None = None,
+        description: str = "",
+        files: Mapping[str, str] | None = None,
+        overwrite: bool = False,
+        entry_file: str = "main.py",
+    ) -> LiveScenarioDetail:
         sid = self.validate_scenario_id(scenario_id)
-        val = validate_scenario_code(code)
-        if not val.valid:
-            raise ValueError("invalid scenario.py: " + "; ".join(val.errors))
+        if entry_file not in ENTRY_SCRIPT_CANDIDATES:
+            raise ValueError(f"entry_file must be one of {ENTRY_SCRIPT_CANDIDATES}, got {entry_file!r}")
+
         sdir = self.scenario_dir(sid)
-        spath = sdir / "scenario.py"
-        if spath.exists() and not overwrite:
+        existing_entry = resolve_entry_script(sdir)
+        if existing_entry is not None and not overwrite:
             raise FileExistsError(f"live scenario already exists: {sid!r}")
+
+        validated_extras: list[tuple[str, Path, str]] = []
+        entry_from_files: str | None = None
+        chosen_entry = entry_file
+
+        if files is not None:
+            if not isinstance(files, Mapping):
+                raise ValueError("files must be a mapping of relative path -> file content")
+            for raw_rel, raw_content in files.items():
+                norm_rel, target = _validate_project_rel_path(sdir, raw_rel)
+                if not isinstance(raw_content, str):
+                    raise ValueError(f"content for {norm_rel!r} must be a string")
+                if "\x00" in raw_content:
+                    raise ValueError(f"content for {norm_rel!r} must not contain NUL bytes")
+                if len(raw_content.encode("utf-8")) > MAX_PROJECT_FILE_BYTES:
+                    raise ValueError(f"content for {norm_rel!r} exceeds maximum allowed size (2 MiB)")
+                if norm_rel == entry_file:
+                    entry_from_files = raw_content
+                    continue
+                if norm_rel in ENTRY_SCRIPT_CANDIDATES and code is None and entry_from_files is None:
+                    chosen_entry = norm_rel
+                    entry_from_files = raw_content
+                    continue
+                if norm_rel.lower().endswith(".py"):
+                    try:
+                        ast.parse(raw_content, filename=norm_rel)
+                    except SyntaxError as exc:
+                        loc = f"line {exc.lineno}, col {exc.offset}" if exc.lineno else "unknown location"
+                        raise ValueError(f"Python syntax error in {norm_rel} at {loc}: {exc.msg}") from exc
+                validated_extras.append((norm_rel, target, raw_content))
+
+        eff_code = code if code is not None else entry_from_files
+        if eff_code is None:
+            eff_code = make_blank_scenario_code(sid, title=title, description=description)
+
+        val = validate_scenario_code(eff_code)
+        if not val.valid:
+            raise ValueError(f"invalid {chosen_entry}: " + "; ".join(val.errors))
+
         sdir.mkdir(parents=True, exist_ok=True)
         (sdir / "runs").mkdir(parents=True, exist_ok=True)
-        _atomic_write_text(spath, code)
+        spath = sdir / chosen_entry
+        _atomic_write_text(spath, eff_code)
+        if overwrite and existing_entry is not None and existing_entry.name != chosen_entry and existing_entry.is_file():
+            try:
+                existing_entry.unlink()
+            except OSError:
+                pass
+        for _norm_rel, target, content in validated_extras:
+            _atomic_write_text(target, content)
         return self.get_scenario(sid)
 
     def update_scenario(self, scenario_id: str, code: str) -> LiveScenarioDetail:
         sid = self.validate_scenario_id(scenario_id)
-        spath = self.script_path(sid)
-        if not spath.is_file():
+        spath = resolve_entry_script(self.scenario_dir(sid))
+        if spath is None or not spath.is_file():
             raise FileNotFoundError(f"live scenario not found: {sid!r}")
         val = validate_scenario_code(code)
         if not val.valid:
-            raise ValueError("invalid scenario.py: " + "; ".join(val.errors))
+            raise ValueError(f"invalid {spath.name}: " + "; ".join(val.errors))
         _atomic_write_text(spath, code)
         return self.get_scenario(sid)
 
@@ -574,7 +795,102 @@ class ScenarioStore:
                 code,
                 count=1,
             )
-        return self.create_scenario(new_id, code, overwrite=False)
+        extra_files: dict[str, str] = {}
+        for rel in src.files:
+            if rel == src.entry_file:
+                continue
+            extra_files[rel] = self.read_project_file(source_id, rel)
+        return self.create_scenario(
+            new_id,
+            code,
+            files=extra_files or None,
+            overwrite=False,
+            entry_file=src.entry_file,
+        )
+
+    def list_project_files(self, scenario_id: str) -> list[str]:
+        """List sorted relative POSIX file paths inside `scenarios/<id>/`, excluding `runs/` and dotfiles."""
+        sid = self.validate_scenario_id(scenario_id)
+        sdir = self.scenario_dir(sid)
+        entry = resolve_entry_script(sdir)
+        if entry is None:
+            raise FileNotFoundError(f"live scenario not found: {sid!r}")
+        return _list_project_files_in_dir(sdir, entry.name)
+
+    def read_project_file(self, scenario_id: str, rel_path: str) -> str:
+        """Read UTF-8 content of a file inside `scenarios/<id>/` (rejects traversal, `.codex`, and `runs/`)."""
+        sid = self.validate_scenario_id(scenario_id)
+        sdir = self.scenario_dir(sid)
+        if resolve_entry_script(sdir) is None:
+            raise FileNotFoundError(f"live scenario not found: {sid!r}")
+        norm_rel, target = _validate_project_rel_path(sdir, rel_path)
+        if not target.is_file():
+            raise FileNotFoundError(f"project file {norm_rel!r} not found in scenario {sid!r}")
+        return target.read_text(encoding="utf-8")
+
+    def write_project_file(self, scenario_id: str, rel_path: str, content: str) -> dict[str, Any]:
+        """Create or update a file inside `scenarios/<id>/` with path, AST syntax, and `SCENARIO_META` guards."""
+        sid = self.validate_scenario_id(scenario_id)
+        sdir = self.scenario_dir(sid)
+        entry = resolve_entry_script(sdir)
+        if entry is None:
+            raise FileNotFoundError(f"live scenario not found: {sid!r}")
+        norm_rel, target = _validate_project_rel_path(sdir, rel_path)
+        if not isinstance(content, str):
+            raise ValueError("file content must be a string")
+        if "\x00" in content:
+            raise ValueError("file content must not contain NUL bytes")
+        encoded = content.encode("utf-8")
+        if len(encoded) > MAX_PROJECT_FILE_BYTES:
+            raise ValueError("file content exceeds maximum allowed size (2 MiB)")
+
+        is_entry = (norm_rel == entry.name)
+        if norm_rel.lower().endswith(".py"):
+            if is_entry:
+                val = validate_scenario_code(content)
+                if not val.valid:
+                    raise ValueError(f"invalid {norm_rel}: " + "; ".join(val.errors))
+            else:
+                try:
+                    ast.parse(content, filename=norm_rel)
+                except SyntaxError as exc:
+                    loc = f"line {exc.lineno}, col {exc.offset}" if exc.lineno else "unknown location"
+                    raise ValueError(f"Python syntax error in {norm_rel} at {loc}: {exc.msg}") from exc
+
+        _atomic_write_text(target, content)
+        return {
+            "scenario_id": sid,
+            "path": norm_rel,
+            "file_path": str(target.resolve()),
+            "is_entry": is_entry,
+            "sha256": _sha256_text(content),
+            "size_bytes": len(encoded),
+            "files": self.list_project_files(sid),
+        }
+
+    def delete_project_file(self, scenario_id: str, rel_path: str) -> bool:
+        """Delete a non-entry file inside `scenarios/<id>/` (refuses deleting entry script or `runs/`)."""
+        sid = self.validate_scenario_id(scenario_id)
+        sdir = self.scenario_dir(sid)
+        entry = resolve_entry_script(sdir)
+        if entry is None:
+            raise FileNotFoundError(f"live scenario not found: {sid!r}")
+        norm_rel, target = _validate_project_rel_path(sdir, rel_path)
+        if norm_rel == entry.name:
+            raise ValueError(f"refusing to delete scenario entry script: {norm_rel!r}")
+        if not target.is_file():
+            return False
+        target.unlink()
+        # Clean up empty parent directories strictly inside sdir
+        proj_resolved = sdir.resolve()
+        parent = target.parent
+        while parent != proj_resolved and parent.is_dir():
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
+        return True
 
     def delete_scenario(self, scenario_id: str) -> bool:
         """Delete `scenarios/<id>/` including all derived child `runs/` so zero orphans remain."""
@@ -650,7 +966,7 @@ class ScenarioStore:
         return p
 
     def find_orphan_runs(self) -> list[Path]:
-        """Find any `.fsrec` file under `scenarios_root` lacking a valid parent `<id>/scenario.py`."""
+        """Find any `.fsrec` file under `scenarios_root` lacking a valid parent `<id>/main.py` or `<id>/scenario.py`."""
         if not self.root.is_dir():
             return []
         orphans: list[Path] = []
@@ -668,7 +984,7 @@ class ScenarioStore:
                 len(parts) == 3
                 and parts[1] == "runs"
                 and SCENARIO_ID_RE.match(parts[0]) is not None
-                and (self.root / parts[0] / "scenario.py").is_file()
+                and resolve_entry_script(self.root / parts[0]) is not None
             )
             if not valid_parent:
                 orphans.append(fsrec.resolve())
@@ -690,32 +1006,89 @@ class ScenarioStore:
         return purged
 
     def resolve_scenario_script(self, id_or_path: str | Path) -> tuple[str, Path]:
-        """Resolve either a `scenario_id` or a path to `scenario.py`."""
+        """Resolve either a `scenario_id`, a project directory, or a path to `main.py` / `scenario.py`."""
         raw = Path(id_or_path)
-        if raw.is_file() and raw.name == "scenario.py":
+        if raw.is_file() and raw.name in ENTRY_SCRIPT_CANDIDATES:
             sid = raw.resolve().parent.name
             self.validate_scenario_id(sid)
             return sid, raw.resolve()
-        if raw.is_dir() and (raw / "scenario.py").is_file():
-            sid = raw.resolve().name
-            self.validate_scenario_id(sid)
-            return sid, (raw / "scenario.py").resolve()
+        if raw.is_dir():
+            entry = resolve_entry_script(raw)
+            if entry is not None:
+                sid = raw.resolve().name
+                self.validate_scenario_id(sid)
+                return sid, entry
         sid = self.validate_scenario_id(str(id_or_path))
-        spath = self.script_path(sid)
-        if not spath.is_file():
-            raise FileNotFoundError(f"live scenario not found: {id_or_path!r} (looked in {spath})")
+        spath = resolve_entry_script(self.scenario_dir(sid))
+        if spath is None or not spath.is_file():
+            raise FileNotFoundError(
+                f"live scenario not found: {id_or_path!r} (looked in {self.scenario_dir(sid)})"
+            )
         return sid, spath.resolve()
 
 
+def _path_is_under(candidate: Path, root: Path) -> bool:
+    try:
+        candidate.resolve().relative_to(root.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _purge_project_modules(project_dir: Path) -> None:
+    """Evict cached modules imported from `project_dir` or prior scenario projects so reloads stay fresh."""
+    roots_to_clean = set(_LOADED_PROJECT_ROOTS)
+    roots_to_clean.add(project_dir.resolve())
+
+    stale_names: list[str] = []
+    for name, mod in list(sys.modules.items()):
+        if mod is None:
+            continue
+        mod_file = getattr(mod, "__file__", None)
+        if mod_file:
+            p = Path(str(mod_file))
+            if any(_path_is_under(p, r) for r in roots_to_clean):
+                stale_names.append(name)
+                continue
+        mod_path = getattr(mod, "__path__", None)
+        if mod_path is not None:
+            try:
+                for entry in list(mod_path):
+                    if any(_path_is_under(Path(str(entry)), r) for r in roots_to_clean):
+                        stale_names.append(name)
+                        break
+            except TypeError:
+                pass
+    for name in stale_names:
+        sys.modules.pop(name, None)
+
+    for old_root in list(_LOADED_PROJECT_ROOTS):
+        old_str = str(old_root)
+        while old_str in sys.path:
+            sys.path.remove(old_str)
+
+
 def _load_scenario_module(scenario_id: str, script_path: Path) -> Any:
-    code = script_path.read_text(encoding="utf-8")
+    resolved_script = script_path.resolve()
+    project_dir = resolved_script.parent
+    code = resolved_script.read_text(encoding="utf-8")
     val = validate_scenario_code(code)
     if not val.valid:
-        raise ValueError(f"invalid scenario script {script_path}: " + "; ".join(val.errors))
-    mod_name = f"_fsim_live_scenario_{scenario_id}_{abs(hash(str(script_path))) & 0xFFFFFF:x}"
-    spec = importlib.util.spec_from_file_location(mod_name, str(script_path))
+        raise ValueError(f"invalid scenario script {resolved_script}: " + "; ".join(val.errors))
+
+    _purge_project_modules(project_dir)
+    proj_str = str(project_dir)
+    while proj_str in sys.path:
+        sys.path.remove(proj_str)
+    sys.path.insert(0, proj_str)
+    _LOADED_PROJECT_ROOTS.add(project_dir)
+    importlib.invalidate_caches()
+
+    mod_name = f"_fsim_live_scenario_{scenario_id}_{abs(hash(str(resolved_script))) & 0xFFFFFF:x}"
+    sys.modules.pop(mod_name, None)
+    spec = importlib.util.spec_from_file_location(mod_name, str(resolved_script))
     if spec is None or spec.loader is None:
-        raise ImportError(f"unable to load scenario module from {script_path}")
+        raise ImportError(f"unable to load scenario module from {resolved_script}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[mod_name] = module
     try:
@@ -2424,6 +2797,9 @@ class LiveSimulation:
                 "sim_time": 0.0,
                 "published": False,
                 "recording": False,
+                "empty_globe": True,
+                "entity_count": 0,
+                "carrier_count": 0,
                 "entities": [],
                 "carriers": [],
                 "events": list(self._events[-16:]),
@@ -2467,6 +2843,7 @@ class LiveSimulation:
         ]
         weapons = self._referee.weapons()
         hits = sum(1 for w in weapons if getattr(w, "end_reason", "") in ("hit", "proximity_detonation", "impact"))
+        empty_globe = (len(entities) == 0 and len(carriers) == 0)
         return {
             "scenario_id": self.scenario_id,
             "title": self.meta.get("title", self.scenario_id),
@@ -2475,6 +2852,9 @@ class LiveSimulation:
             "sim_time": float(self._world.time),
             "published": bool(self._world.published),
             "recording": bool(self._world.recording),
+            "empty_globe": empty_globe,
+            "entity_count": len(entities),
+            "carrier_count": len(carriers),
             "record_path": str(self._record_path) if self._record_path else None,
             "weapons_released": len(weapons),
             "weapon_hits": hits,
@@ -2584,6 +2964,7 @@ class LiveSimulation:
 __all__ = [
     "ChildRunRecord",
     "DEFAULT_SCENARIO_META",
+    "ENTRY_SCRIPT_CANDIDATES",
     "LiveScenarioDetail",
     "LiveScenarioRecord",
     "LiveSimulation",
@@ -2594,6 +2975,8 @@ __all__ = [
     "VALID_VIEW_MODES",
     "VALID_WEATHER_PRESETS",
     "find_live_scenarios_dir",
+    "make_blank_scenario_code",
     "parse_scenario_meta",
+    "resolve_entry_script",
     "validate_scenario_code",
 ]

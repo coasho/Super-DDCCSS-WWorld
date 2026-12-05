@@ -1,0 +1,27 @@
+{
+  "weather": "few",
+  "sea_state": 2,
+  "track_heading_deg": 90.0,
+  "wind_dir_deg": 260.0,
+  "wind_speed_ms": 5.5,
+  "boom_track": {
+    "tanker_callsign": "blue-shell-1",
+    "aircraft_type": "jsbsim:kc135r",
+    "latitude_deg": 37.55,
+    "longitude_deg": -121.90,
+    "altitude_m": 6500.0,
+    "speed_ms": 205.0,
+    "eagle_transfer_kg": 700.0,
+    "lightning_transfer_kg": 450.0
+  },
+  "drogue_track": {
+    "tanker_callsign": "blue-texaco-2",
+    "aircraft_type": "jsbsim:kc46a",
+    "latitude_deg": 37.59,
+    "longitude_deg": -121.92,
+    "altitude_m": 6800.0,
+    "speed_ms": 205.0,
+    "hornet_transfer_kg": 340.0,
+    "growler_transfer_kg": 260.0
+  }
+}

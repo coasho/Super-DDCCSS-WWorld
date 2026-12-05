@@ -112,11 +112,20 @@ def _import_live_scenario_module():
             sys.path.insert(0, str(native_dir))
         import fsim  # noqa: E402
 
+        import importlib.util
+
         wt_pkg = str(REPO_ROOT / "python" / "fsim")
         pkg_paths = getattr(fsim, "__path__", [])
-        if wt_pkg not in pkg_paths:
-            pkg_paths.insert(0, wt_pkg)
-        from fsim import live_scenario  # noqa: E402
+        if wt_pkg in pkg_paths:
+            pkg_paths.remove(wt_pkg)
+        pkg_paths.insert(0, wt_pkg)
+        wt_ls = (REPO_ROOT / "python" / "fsim" / "live_scenario.py").resolve()
+        spec = importlib.util.spec_from_file_location("fsim.live_scenario", str(wt_ls))
+        assert spec is not None and spec.loader is not None
+        live_scenario = importlib.util.module_from_spec(spec)
+        sys.modules["fsim.live_scenario"] = live_scenario
+        spec.loader.exec_module(live_scenario)
+        setattr(fsim, "live_scenario", live_scenario)
 
         return fsim, live_scenario, native_dir
 
@@ -170,6 +179,27 @@ class TestScenarioStoreAndValidation(unittest.TestCase):
             self.assertTrue(rec.description)
             self.assertIn(rec.default_view, _LIVE.VALID_VIEW_MODES)
             self.assertIn(rec.weather, _LIVE.VALID_WEATHER_PRESETS)
+            self.assertTrue(rec.files)
+            self.assertEqual(rec.files[0], rec.entry_file)
+
+        by_id = {r.id: r for r in records}
+        # Upgraded multi-file projects use main.py + helper modules
+        for upgraded in ("plan_carrier_group", "usn_dual_carriers", "honest_aerial_refuel"):
+            self.assertEqual(by_id[upgraded].entry_file, "main.py")
+            self.assertIn("params.json", by_id[upgraded].files)
+            self.assertIn("weather.py", by_id[upgraded].files)
+            self.assertGreaterEqual(len(by_id[upgraded].files), 5)
+            self.assertFalse(any(f.startswith("runs/") for f in by_id[upgraded].files))
+        self.assertIn("carriers/fleet.py", by_id["plan_carrier_group"].files)
+        self.assertIn("agents/airwing.py", by_id["plan_carrier_group"].files)
+        self.assertIn("carriers/fleet.py", by_id["usn_dual_carriers"].files)
+        self.assertIn("agents/tankers.py", by_id["honest_aerial_refuel"].files)
+        self.assertIn("agents/receivers.py", by_id["honest_aerial_refuel"].files)
+
+        # Legacy single-file scenarios continue working via scenario.py fallback
+        for legacy in ("bvr_awacs_combat", "runway_and_midair_impact", "wvr_dogfight_acm"):
+            self.assertEqual(by_id[legacy].entry_file, "scenario.py")
+            self.assertEqual(by_id[legacy].files, ("scenario.py",))
 
     def test_validator_rejects_broken_and_non_literal_scripts(self) -> None:
         bad_syntax = "SCENARIO_META = {'title': 'x'}\ndef setup(sim):\n    if True print(1)\n"
@@ -269,6 +299,83 @@ class TestScenarioStoreAndValidation(unittest.TestCase):
             self.assertFalse((root / "alpha_ops").exists())
             self.assertEqual(store.find_orphan_runs(), [])
 
+    def test_multifile_project_crud_blank_earth_and_path_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "scenarios"
+            store = _LIVE.ScenarioStore(root)
+
+            # Blank scenario creation (code=None) defaults to main.py with empty setup/on_step
+            blank = store.create_scenario("blank_earth", title="全球基准地球")
+            self.assertEqual(blank.entry_file, "main.py")
+            self.assertEqual(blank.files, ("main.py",))
+            self.assertEqual(blank.title, "全球基准地球")
+            self.assertTrue((root / "blank_earth" / "main.py").is_file())
+            self.assertIn("def setup(sim):", blank.python_code)
+            self.assertIn("def on_step(sim, t, dt):", blank.python_code)
+            self.assertEqual(_LIVE.resolve_entry_script(root / "blank_earth"), (root / "blank_earth" / "main.py").resolve())
+
+            # Multi-file CRUD: write nested Python submodule + JSON config
+            w_res = store.write_project_file("blank_earth", "carriers/fleet.py", "CARRIER_SPEED = 13.0\n")
+            self.assertEqual(w_res["path"], "carriers/fleet.py")
+            self.assertFalse(w_res["is_entry"])
+            store.write_project_file("blank_earth", "params.json", '{"sea_state": 3}\n')
+
+            files = store.list_project_files("blank_earth")
+            self.assertEqual(files, ["main.py", "carriers/fleet.py", "params.json"])
+            self.assertEqual(store.read_project_file("blank_earth", "carriers/fleet.py"), "CARRIER_SPEED = 13.0\n")
+
+            # Syntax validation rejects invalid submodule Python & invalid entry SCENARIO_META
+            with self.assertRaises(ValueError):
+                store.write_project_file("blank_earth", "carriers/broken.py", "def bad(:\n")
+            self.assertFalse((root / "blank_earth" / "carriers" / "broken.py").exists())
+            with self.assertRaises(ValueError):
+                store.write_project_file("blank_earth", "main.py", "def setup(sim): pass\n")  # missing SCENARIO_META
+
+            # Strict path guards: reject traversal, absolute paths, .codex, hidden files, runs/
+            for bad_path in (
+                "../escape.py",
+                "carriers/../../escape.py",
+                "/abs/path.py",
+                "C:/Windows/system.ini",
+                ".codex/secret.py",
+                "sub/.codex/secret.py",
+                ".hidden.py",
+                "__pycache__/mod.py",
+                "runs/hijack.py",
+                "runs/run_01.fsrec",
+            ):
+                with self.assertRaises(ValueError, msg=f"expected rejection for write {bad_path!r}"):
+                    store.write_project_file("blank_earth", bad_path, "x = 1\n")
+                with self.assertRaises(ValueError, msg=f"expected rejection for read {bad_path!r}"):
+                    store.read_project_file("blank_earth", bad_path)
+                with self.assertRaises(ValueError, msg=f"expected rejection for delete {bad_path!r}"):
+                    store.delete_project_file("blank_earth", bad_path)
+
+            # Clone preserves all multi-file submodules without copying runs/
+            cloned = store.clone_scenario("blank_earth", "blank_clone", new_title="克隆工程")
+            self.assertEqual(cloned.files, ("main.py", "carriers/fleet.py", "params.json"))
+            self.assertEqual(store.read_project_file("blank_clone", "carriers/fleet.py"), "CARRIER_SPEED = 13.0\n")
+
+            # Refuse deleting entry script, allow deleting submodule (and prune empty subdir)
+            with self.assertRaises(ValueError):
+                store.delete_project_file("blank_earth", "main.py")
+            self.assertTrue(store.delete_project_file("blank_earth", "carriers/fleet.py"))
+            self.assertFalse((root / "blank_earth" / "carriers").exists())
+            self.assertEqual(store.list_project_files("blank_earth"), ["main.py", "params.json"])
+
+            # Legacy scenario.py fallback remains 100% supported
+            legacy_dir = root / "legacy_single"
+            legacy_dir.mkdir(parents=True)
+            (legacy_dir / "scenario.py").write_text(MINIMAL_VALID_SCRIPT, encoding="utf-8")
+            self.assertEqual(_LIVE.resolve_entry_script(legacy_dir), (legacy_dir / "scenario.py").resolve())
+            leg_det = store.get_scenario("legacy_single")
+            self.assertEqual(leg_det.entry_file, "scenario.py")
+            with self.assertRaises(ValueError):
+                store.delete_project_file("legacy_single", "scenario.py")
+            sid_res, path_res = store.resolve_scenario_script(legacy_dir / "scenario.py")
+            self.assertEqual(sid_res, "legacy_single")
+            self.assertEqual(path_res, (legacy_dir / "scenario.py").resolve())
+
 
 class TestLiveNativeExecution(unittest.TestCase):
     def setUp(self) -> None:
@@ -278,9 +385,20 @@ class TestLiveNativeExecution(unittest.TestCase):
     def test_live_ipc_world_registry_carriers_and_child_recording(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "scenarios"
-            src_plan = SCENARIOS_DIR / "plan_carrier_group" / "scenario.py"
+            src_store = _LIVE.ScenarioStore(SCENARIOS_DIR)
+            src_detail = src_store.get_scenario("plan_carrier_group")
+            extra_files = {
+                rel: src_store.read_project_file("plan_carrier_group", rel)
+                for rel in src_detail.files
+                if rel != src_detail.entry_file
+            }
             store = _LIVE.ScenarioStore(root)
-            store.create_scenario("plan_carrier_group", src_plan.read_text(encoding="utf-8"))
+            store.create_scenario(
+                "plan_carrier_group",
+                src_detail.python_code,
+                files=extra_files,
+                entry_file=src_detail.entry_file,
+            )
 
             ipc_name = f"test-live-plan-{os.getpid()}"
             live_carriers = Path(tmp) / "live_carriers.json"
@@ -472,6 +590,85 @@ class TestLiveNativeExecution(unittest.TestCase):
         with _LIVE.LiveSimulation.from_script("plan_carrier_group", scenarios_dir=SCENARIOS_DIR, seed=22, publish=False) as s2:
             w2 = s2.user_state["base_wind"]
         self.assertNotAlmostEqual(w1, w2, places=4)
+
+    def test_multifile_submodule_import_and_reload_freshness(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "scenarios"
+            store = _LIVE.ScenarioStore(root)
+            entry_code = (
+                'SCENARIO_META = {"title": "多文件模块导入测试", "origin_lat": 22.0, "origin_lon": 115.0}\n'
+                "from helpers.tuning import WIND_MS\n"
+                "def setup(sim):\n"
+                '    sim.user_state["wind"] = WIND_MS\n'
+                "    sim.set_wind(90.0, WIND_MS)\n"
+            )
+            store.create_scenario("reload_proj", entry_code, files={"helpers/tuning.py": "WIND_MS = 7.5\n"})
+
+            with _LIVE.LiveSimulation.from_script("reload_proj", scenarios_dir=root, seed=1, publish=False) as s1:
+                self.assertAlmostEqual(s1.user_state["wind"], 7.5)
+
+            # Edit submodule on disk and reload in the SAME Python process: stale cache must be evicted!
+            store.write_project_file("reload_proj", "helpers/tuning.py", "WIND_MS = 14.25\n")
+            with _LIVE.LiveSimulation.from_script("reload_proj", scenarios_dir=root, seed=1, publish=False) as s2:
+                self.assertAlmostEqual(s2.user_state["wind"], 14.25)
+
+    def test_empty_earth_zero_entity_live_run_and_runner(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "scenarios"
+            store = _LIVE.ScenarioStore(root)
+            store.create_scenario("empty_globe_ops", title="空地球视图")
+
+            ipc_name = f"test-empty-globe-{os.getpid()}"
+            with _LIVE.LiveSimulation.from_script(
+                "empty_globe_ops",
+                scenarios_dir=root,
+                seed=7,
+                ipc_name=ipc_name,
+                publish=True,
+            ) as sim:
+                self.assertTrue(sim.published)
+                self.assertIn(ipc_name, [w.name for w in _FSIM.published_worlds() if w.alive])
+                sim.step(6)
+                st = sim.status()
+                self.assertTrue(st["empty_globe"])
+                self.assertEqual(st["entity_count"], 0)
+                self.assertEqual(st["carrier_count"], 0)
+                self.assertEqual(st["entities"], [])
+                self.assertEqual(st["carriers"], [])
+                self.assertGreater(st["sim_time"], 0.05)
+
+            # Also verify scenario_runner.py CLI runs empty-Earth scenario cleanly with status JSON
+            status_file = Path(tmp) / "empty_status.json"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(RUNNER_PATH),
+                    "empty_globe_ops",
+                    "--scenarios-dir",
+                    str(root),
+                    "--python-path",
+                    str(_NATIVE_DIR),
+                    "--no-publish",
+                    "--fast",
+                    "--max-steps",
+                    "4",
+                    "--status-file",
+                    str(status_file),
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=12,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"empty runner failed: {proc.stderr}")
+            summary = json.loads(proc.stdout)
+            self.assertTrue(summary["empty_globe"])
+            self.assertEqual(summary["entity_count"], 0)
+            self.assertEqual(summary["carrier_count"], 0)
+            st_doc = json.loads(status_file.read_text(encoding="utf-8"))
+            self.assertTrue(st_doc["empty_globe"])
 
 
 if __name__ == "__main__":
