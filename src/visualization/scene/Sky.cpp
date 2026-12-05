@@ -35,14 +35,14 @@ Daylight daylightAt(const vsg::dvec3& toSunEcef, const vsg::dvec3& upEcef, doubl
     // below 20 deg
     const float up = smooth(-0.02, 0.06, s);
     const float low = 1.0f - smooth(0.02, 0.35, s);
-    d.sun = 0.70f * up;
+    d.sun = 0.80f * up;
     d.sunColour = mix(vsg::vec3(1.0f, 0.97f, 0.92f), vsg::vec3(1.0f, 0.60f, 0.34f), 0.85f * low);
     // the sky: full by 8 deg up, gone to a night's below -11 deg (nautical twilight)
     const float day = smooth(-0.19, 0.14, s);
-    d.sky = 0.04f + 0.18f * day;
-    d.skyColour = mix(vsg::vec3(0.45f, 0.55f, 0.85f), vsg::vec3(0.78f, 0.87f, 1.00f), day);
-    d.ground = 0.07f * day * std::max(up, 0.3f);
-    d.ambient = 0.07f + 0.10f * day;
+    d.sky = 0.035f + 0.165f * day;
+    d.skyColour = mix(vsg::vec3(0.45f, 0.55f, 0.85f), vsg::vec3(0.76f, 0.86f, 1.00f), day);
+    d.ground = 0.055f * day * std::max(up, 0.3f);
+    d.ambient = 0.055f + 0.065f * day;
     d.ambientColour = mix(vsg::vec3(0.55f, 0.62f, 0.85f), vsg::vec3(1.0f, 1.0f, 1.0f), day);
     // under a deck of cloud: less sun, and what there is diffused from a grey sky
     const float o = static_cast<float>(std::clamp(overcast, 0.0, 1.0));
@@ -64,7 +64,9 @@ vsg::ref_ptr<vsg::Node> createSunLight(int dayOfYear, double utcHours) {
     // the sun first: the haze (world/Scattering) takes its light from the first directional light
     auto sun = vsg::DirectionalLight::create();
     sun->name = "sun";
-    sun->shadowSettings = vsg::HardShadows::create(3);
+    // 4-cascade soft PCF shadows (4 cm world penumbra) deliver razor-sharp yet alias-free
+    // wing, tail, boom, and underwing-store self-shadows across full-size airframes & runways.
+    sun->shadowSettings = vsg::SoftShadows::create(4, 0.04f);
     group->addChild(sun);
     auto sky = vsg::DirectionalLight::create();
     sky->name = "sky";

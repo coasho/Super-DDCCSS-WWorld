@@ -1473,8 +1473,8 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
         const float flowSpeed = isContact ? std::clamp(rf.transferRateKgS / 22.0f, 0.8f, 3.0f) : 0.0f;
 
         if (rf.method == ipc::kTactRefuelMethodDrogue) {
-            // --- Hose & Drogue (KC-46A centerline drogue): sagging catenary hose + shuttlecock basket cone ---
-            constexpr int kHoseSegs = 14;
+            // --- Hose & Drogue (KC-46A / buddy pod): 18-seg ribbed catenary hose + 16-gore woven shuttlecock basket ---
+            constexpr int kHoseSegs = 18;
             const double sagAmpM = isContact ? 0.42 : (isDeploying ? 0.55 * static_cast<double>(rf.deployProgress01) : 1.05);
             const double swayAmpM = isContact ? 0.0 : 0.055;
             vsg::dvec3 pts[kHoseSegs + 1];
@@ -1485,51 +1485,71 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                 pts[i] = pivot + dir * (len * t) - bUp * sag + bRight * sway;
             }
 
-            // Tanker fuselage reel housing
-            const vsg::vec4 reelCol(0.30f, 0.34f, 0.39f, 1.0f);
-            pushCylinder(pivot, pivot + dir * 0.55, 0.24, 0.16, 8, reelCol,
-                         vsg::vec4(9.0f, 0.0f, 0.45f, 0.55f), 0.0f, 0.05f);
+            // Tanker fuselage Hose Drum Unit (HDU) funnel fairing
+            const vsg::vec4 reelCol(0.28f, 0.31f, 0.36f, 1.0f);
+            const vsg::vec4 reelFlange(0.56f, 0.60f, 0.65f, 1.0f);
+            pushCylinder(pivot - dir * 0.15, pivot + dir * 0.42, 0.30, 0.19, 10, reelCol,
+                         vsg::vec4(9.0f, 0.0f, 0.48f, 0.58f), 0.0f, 0.04f);
+            pushCylinder(pivot + dir * 0.42, pivot + dir * 0.64, 0.19, 0.12, 10, reelFlange,
+                         vsg::vec4(9.0f, 0.0f, 0.72f, 0.22f), 0.04f, 0.06f);
 
-            // Solid 3-D braided rubber/steel flexible hose segments + subtle specular AA spine
-            const vsg::vec4 hoseCol(0.20f, 0.22f, 0.26f, 1.0f);
+            // Solid 3-D ribbed braided rubber/steel flexible hose with painted extension gauge marker bands
+            const vsg::vec4 hoseDark(0.16f, 0.18f, 0.21f, 1.0f);
+            const vsg::vec4 hoseRib(0.24f, 0.26f, 0.30f, 1.0f);
+            const vsg::vec4 hoseBandWhite(0.90f, 0.91f, 0.92f, 1.0f);
+            const vsg::vec4 hoseBandYellow(0.94f, 0.76f, 0.14f, 1.0f);
             const vsg::vec4 hoseParams = isContact ? vsg::vec4(9.0f, 2.0f, flowSpeed, static_cast<float>(len))
-                                                   : vsg::vec4(9.0f, 0.0f, 0.35f, static_cast<float>(len));
+                                                   : vsg::vec4(9.0f, 0.0f, 0.34f, static_cast<float>(len));
             for (int i = 0; i < kHoseSegs; ++i) {
                 const float r0 = static_cast<float>(i) / static_cast<float>(kHoseSegs);
                 const float r1 = static_cast<float>(i + 1) / static_cast<float>(kHoseSegs);
-                pushCylinder(pts[i], pts[i + 1], 0.085, 0.085, 6, hoseCol, hoseParams, r0, r1);
+                const vsg::vec4 segCol = ((i & 1) == 0) ? hoseDark : hoseRib;
+                pushCylinder(pts[i], pts[i + 1], 0.082, 0.082, 8, segCol, hoseParams, r0, r1);
+                // Painted range-gauge marker band near hose segment joints (every 3rd segment)
+                if (i > 1 && i < kHoseSegs - 1 && (i % 3) == 0) {
+                    const vsg::dvec3 sVec = pts[i + 1] - pts[i];
+                    const vsg::dvec3 bA = pts[i] + sVec * 0.18;
+                    const vsg::dvec3 bB = pts[i] + sVec * 0.42;
+                    const vsg::vec4 bandCol = (i >= kHoseSegs - 5) ? hoseBandYellow : hoseBandWhite;
+                    pushCylinder(bA, bB, 0.091, 0.091, 8, bandCol,
+                                 vsg::vec4(9.0f, 0.0f, 0.28f, 0.25f), r0, r1);
+                }
                 if (isContact) {
-                    pushBeamRibbon(pts[i], pts[i + 1], 0.1, vsg::vec4(0.18f, 1.00f, 0.54f, 0.86f),
+                    pushBeamRibbon(pts[i], pts[i + 1], 0.1, vsg::vec4(0.18f, 1.00f, 0.54f, 0.76f),
                                    6.0f, 0.0f, kRoleCriticalFlow);
                 } else {
-                    pushBeamRibbon(pts[i], pts[i + 1], 0.1, vsg::vec4(0.58f, 0.64f, 0.72f, 0.65f),
+                    pushBeamRibbon(pts[i], pts[i + 1], 0.1, vsg::vec4(0.56f, 0.62f, 0.70f, 0.44f),
                                    6.0f, 0.0f, kRoleStruct);
                 }
             }
 
-            // Drogue reception coupling + glowing status ring at tip
+            // Drogue reception coupling housing + swivel joint + refined status director ring at tip
             vsg::dvec3 tanEnd = pts[kHoseSegs] - pts[kHoseSegs - 1];
             const double tanLen = vsg::length(tanEnd);
             tanEnd = (tanLen > 1e-4) ? (tanEnd / tanLen) : dir;
             vsg::dvec3 du, dv;
             orthoBasis(tanEnd, du, dv);
 
-            const vsg::vec4 metalCol(0.76f, 0.80f, 0.84f, 1.0f);
-            pushCylinder(tip - tanEnd * 0.24, tip + tanEnd * 0.14, 0.12, 0.16, 8, metalCol,
-                         vsg::vec4(9.0f, 0.0f, 0.85f, 0.38f), 0.95f, 1.0f);
-            pushCylinder(tip - tanEnd * 0.06, tip + tanEnd * 0.10, 0.18, 0.18, 10, statusCol,
-                         vsg::vec4(9.0f, 1.0f, pulseHz, 0.20f), 0.98f, 1.0f);
+            const vsg::vec4 metalCol(0.76f, 0.80f, 0.85f, 1.0f);
+            const vsg::vec4 darkBoot(0.15f, 0.17f, 0.20f, 1.0f);
+            pushCylinder(tip - tanEnd * 0.32, tip - tanEnd * 0.14, 0.105, 0.135, 10, darkBoot,
+                         vsg::vec4(9.0f, 0.0f, 0.30f, 0.20f), 0.94f, 0.96f);
+            pushCylinder(tip - tanEnd * 0.14, tip + tanEnd * 0.16, 0.135, 0.165, 10, metalCol,
+                         vsg::vec4(9.0f, 0.0f, 0.85f, 0.30f), 0.96f, 0.99f);
+            pushCylinder(tip - tanEnd * 0.03, tip + tanEnd * 0.08, 0.178, 0.178, 10, statusCol,
+                         vsg::vec4(9.0f, 1.0f, pulseHz, 0.12f), 0.98f, 1.0f);
 
-            // Shuttlecock drogue basket cone (12 alternating international-orange & white fluted canopy panels)
-            constexpr int kBasketSegs = 12;
-            const double basketLen = 1.10;
-            const double rFront = 0.16;
-            const double rRim = 0.60;
-            const vsg::dvec3 cFront = tip + tanEnd * 0.12;
+            // Woven shuttlecock drogue parachute basket (16 fluted orange/white gores + 8 structural struts + outer hoop)
+            constexpr int kBasketSegs = 16;
+            const double basketLen = 1.12;
+            const double rFront = 0.165;
+            const double rRim = 0.61;
+            const vsg::dvec3 cFront = tip + tanEnd * 0.13;
             const vsg::dvec3 cBack = cFront + tanEnd * basketLen;
-            const vsg::vec4 orangePanel(0.98f, 0.36f, 0.08f, 0.98f);
-            const vsg::vec4 whitePanel(0.95f, 0.96f, 0.98f, 0.98f);
-            const vsg::vec4 canopyParams(9.0f, 0.0f, 0.25f, static_cast<float>(basketLen));
+            const vsg::vec4 orangePanel(0.95f, 0.34f, 0.07f, 0.98f);
+            const vsg::vec4 whitePanel(0.91f, 0.92f, 0.94f, 0.98f);
+            const vsg::vec4 hoopCol(0.84f, 0.86f, 0.88f, 1.0f);
+            const vsg::vec4 canopyParams(9.0f, 0.0f, 0.22f, static_cast<float>(basketLen));
             const double slope = (rFront - rRim) / basketLen;
             for (int si = 0; si < kBasketSegs; ++si) {
                 const double a0 = 2.0 * kPi * static_cast<double>(si) / static_cast<double>(kBasketSegs);
@@ -1539,56 +1559,89 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                 const vsg::dvec3 n0 = vsg::normalize(d0 + tanEnd * slope);
                 const vsg::dvec3 n1 = vsg::normalize(d1 + tanEnd * slope);
                 const vsg::vec4 panelCol = ((si & 1) == 0) ? orangePanel : whitePanel;
-                pushQuad(cFront + d0 * rFront, 0.0f, n0, -1.0f,
-                         cFront + d1 * rFront, 0.0f, n1,  1.0f,
-                         cBack  + d1 * rRim,   1.0f, n1,  1.0f,
-                         cBack  + d0 * rRim,   1.0f, n0, -1.0f,
+                // Slightly scalloped outer drag canopy gores
+                const vsg::dvec3 pF0 = cFront + d0 * rFront;
+                const vsg::dvec3 pF1 = cFront + d1 * rFront;
+                const vsg::dvec3 pB0 = cBack + d0 * rRim;
+                const vsg::dvec3 pB1 = cBack + d1 * rRim;
+                pushQuad(pF0, 0.0f, n0, -1.0f,
+                         pF1, 0.0f, n1,  1.0f,
+                         pB1, 1.0f, n1,  1.0f,
+                         pB0, 1.0f, n0, -1.0f,
                          panelCol, canopyParams);
-                // 6 metallic rib struts along every second seam
+                // Outer aerodynamic stabilization webbing hoop around basket rim
+                pushCylinder(pB0, pB1, 0.026, 0.026, 4, hoopCol,
+                             vsg::vec4(9.0f, 0.0f, 0.55f, 0.25f), 0.95f, 1.0f);
+                // 8 metallic tension rib struts anchoring coupling to drag hoop
                 if ((si & 1) == 0) {
-                    pushCylinder(cFront + d0 * rFront, cBack + d0 * rRim, 0.022, 0.022, 4, metalCol,
-                                 vsg::vec4(9.0f, 0.0f, 0.75f, static_cast<float>(basketLen)), 0.0f, 1.0f);
+                    pushCylinder(pF0, pB0, 0.019, 0.019, 4, metalCol,
+                                 vsg::vec4(9.0f, 0.0f, 0.78f, static_cast<float>(basketLen)), 0.0f, 1.0f);
                 }
             }
             pushRingRibbon(cBack, du, dv, rRim, rRim, 0.1, 24, statusCol, 0.0f,
                            isContact ? kRoleCritical : kRoleBoundary);
-            pushGlowSphere(tip, isContact ? 0.22 : 0.17, statusCol, pulseHz);
+            pushGlowSphere(tip, isContact ? 0.12 : 0.09, statusCol, pulseHz);
             continue;
         }
 
         // --- Rigid Telescoping Flying Boom (KC-135R / KC-46A) ---
         const double outerLen = std::clamp(len * 0.58, std::min(4.2, len * 0.55), std::min(7.2, len * 0.78));
         const double collarLen = std::min(0.55, std::max(0.25, len * 0.05));
-        const double nozzleLen = std::min(0.58, std::max(0.25, len * 0.05));
-        const vsg::dvec3 pFairing = pivot + dir * std::min(0.75, outerLen * 0.15);
+        const double nozzleLen = std::min(0.62, std::max(0.28, len * 0.055));
+        const vsg::dvec3 pFairing = pivot + dir * std::min(0.78, outerLen * 0.16);
         const vsg::dvec3 pOuterEnd = pivot + dir * outerLen;
         const vsg::dvec3 pCollarEnd = pivot + dir * std::min(outerLen + collarLen, len - nozzleLen);
         const vsg::dvec3 pNozzleStart = pivot + dir * std::max(outerLen + collarLen, len - nozzleLen);
 
-        // 1. Ventral tail pivot fairing / gimbal yoke
-        const vsg::vec4 darkGunmetal(0.24f, 0.27f, 0.31f, 1.0f);
-        const vsg::vec4 outerSkin(0.70f, 0.74f, 0.79f, 1.0f);
-        const vsg::vec4 innerChrome(0.84f, 0.88f, 0.92f, 1.0f);
-        const vsg::vec4 hiVisGold(0.96f, 0.76f, 0.12f, 1.0f);
+        // Authentic aerospace hardware material palette
+        const vsg::vec4 darkGunmetal(0.22f, 0.25f, 0.29f, 1.0f);
+        const vsg::vec4 neopreneBoot(0.11f, 0.12f, 0.14f, 1.0f);
+        const vsg::vec4 outerSkin(0.66f, 0.70f, 0.75f, 1.0f);
+        const vsg::vec4 ribAlloy(0.50f, 0.54f, 0.59f, 1.0f);
+        const vsg::vec4 innerChrome(0.86f, 0.90f, 0.94f, 1.0f);
+        const vsg::vec4 bandRed(0.86f, 0.14f, 0.12f, 1.0f);
+        const vsg::vec4 bandYellow(0.96f, 0.76f, 0.10f, 1.0f);
+        const vsg::vec4 bandGreen(0.14f, 0.72f, 0.28f, 1.0f);
+        const vsg::vec4 bandBlack(0.08f, 0.09f, 0.10f, 1.0f);
 
-        pushCylinder(pivot, pFairing, 0.36, 0.30, 10, darkGunmetal,
-                     vsg::vec4(9.0f, 0.0f, 0.55f, static_cast<float>(len)), 0.0f, 0.08f);
+        // 1. Ventral tail pivot gimbal yoke + twin hydraulic hoist actuator struts
+        pushCylinder(pivot, pFairing, 0.36, 0.29, 10, darkGunmetal,
+                     vsg::vec4(9.0f, 0.0f, 0.58f, static_cast<float>(len)), 0.0f, 0.08f);
+        for (const double side : {-1.0, 1.0}) {
+            const vsg::dvec3 yokeTop = pivot + bUp * 0.42 + bRight * (side * 0.34);
+            const vsg::dvec3 yokeAttach = pivot + dir * std::min(1.65, outerLen * 0.34) + bUp * 0.20 + bRight * (side * 0.18);
+            pushCylinder(yokeTop, yokeAttach, 0.048, 0.036, 6, ribAlloy,
+                         vsg::vec4(9.0f, 0.0f, 0.80f, 1.6f), 0.04f, 0.20f);
+        }
 
-        // 2. Main structural outer boom barrel (tapered metallic tube)
-        pushCylinder(pFairing, pOuterEnd, 0.30, 0.22, 10, outerSkin,
-                     vsg::vec4(9.0f, 0.0f, 0.65f, static_cast<float>(len)), 0.08f, 0.58f);
+        // 2. Main structural outer boom barrel + twin lateral stiffener conduits + clamp rings
+        pushCylinder(pFairing, pOuterEnd, 0.29, 0.215, 12, outerSkin,
+                     vsg::vec4(9.0f, 0.0f, 0.62f, static_cast<float>(len)), 0.08f, 0.58f);
+        for (const double side : {-1.0, 1.0}) {
+            const vsg::dvec3 r0 = pFairing + bRight * (side * 0.27) + bUp * 0.04;
+            const vsg::dvec3 r1 = pOuterEnd - dir * 0.25 + bRight * (side * 0.205) + bUp * 0.03;
+            pushCylinder(r0, r1, 0.032, 0.026, 6, ribAlloy,
+                         vsg::vec4(9.0f, 0.0f, 0.72f, static_cast<float>(outerLen)), 0.10f, 0.56f);
+        }
+        // Machined structural bulkhead clamp rings along outer barrel
+        for (const double frac : {0.32, 0.62}) {
+            const vsg::dvec3 rc = pFairing + (pOuterEnd - pFairing) * frac;
+            const double rad = 0.29 + (0.215 - 0.29) * frac + 0.018;
+            pushCylinder(rc - dir * 0.06, rc + dir * 0.06, rad, rad, 10, darkGunmetal,
+                         vsg::vec4(9.0f, 0.0f, 0.68f, 0.12f), 0.25f, 0.45f);
+        }
 
-        // 3. Telescoping joint collar with high-visibility yellow/gold caution band
-        const vsg::dvec3 pBandMid = pOuterEnd + (pCollarEnd - pOuterEnd) * 0.72;
-        pushCylinder(pOuterEnd, pBandMid, 0.26, 0.26, 10, hiVisGold,
-                     vsg::vec4(9.0f, 0.0f, 0.45f, static_cast<float>(len)), 0.58f, 0.62f);
-        pushCylinder(pBandMid, pCollarEnd, 0.25, 0.20, 10, darkGunmetal,
-                     vsg::vec4(9.0f, 0.0f, 0.65f, static_cast<float>(len)), 0.62f, 0.64f);
+        // 3. Telescoping joint collar with high-visibility yellow/black caution collar
+        const vsg::dvec3 pBandMid = pOuterEnd + (pCollarEnd - pOuterEnd) * 0.68;
+        pushCylinder(pOuterEnd, pBandMid, 0.255, 0.255, 10, bandYellow,
+                     vsg::vec4(9.0f, 0.0f, 0.42f, static_cast<float>(len)), 0.58f, 0.61f);
+        pushCylinder(pBandMid, pCollarEnd, 0.245, 0.195, 10, darkGunmetal,
+                     vsg::vec4(9.0f, 0.0f, 0.66f, static_cast<float>(len)), 0.61f, 0.64f);
 
-        // 4. Aft V-Ruddervator control wings (iconic dihedral swept V-tail surfaces on outer barrel)
+        // 4. Cambered Airfoil V-Ruddervator control wings (34 deg dihedral + recessed trailing-edge flap + wingtip trim)
         {
-            const double finSpan = std::clamp(len * 0.20, 1.45, 2.25);
-            const double rootChord = 1.32;
+            const double finSpan = std::clamp(len * 0.20, 1.48, 2.28);
+            const double rootChord = 1.36;
             const double tipChord = 0.64;
             const double sweepAft = 0.78;
             const double dihedralRad = 34.0 * (kPi / 180.0);
@@ -1596,42 +1649,85 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
             const double sD = std::sin(dihedralRad);
             const vsg::dvec3 finAnchor = pivot + dir * std::max(0.85, outerLen - rootChord - 0.18);
             const vsg::vec4 finSkin(0.64f, 0.68f, 0.73f, 1.0f);
-            const vsg::vec4 finTipTrim(0.96f, 0.50f, 0.12f, 1.0f);
-            const vsg::vec4 finParams(9.0f, 0.0f, 0.45f, static_cast<float>(finSpan));
+            const vsg::vec4 flapSkin(0.46f, 0.50f, 0.55f, 1.0f);
+            const vsg::vec4 finTipTrim(0.95f, 0.44f, 0.10f, 1.0f);
+            const vsg::vec4 finParams(9.0f, 0.0f, 0.48f, static_cast<float>(finSpan));
             for (const double side : {-1.0, 1.0}) {
-                // Outward-and-upward V-tail dihedral axis
                 const vsg::dvec3 wingAxis = vsg::normalize(bRight * (side * cD) + bUp * sD);
                 const vsg::dvec3 finNorm = vsg::normalize(vsg::cross(dir, wingAxis));
-                const vsg::dvec3 rLead = finAnchor + wingAxis * 0.20;
+                const vsg::dvec3 rLead = finAnchor + wingAxis * 0.19;
+                const vsg::dvec3 rHinge = rLead + dir * (rootChord * 0.68);
                 const vsg::dvec3 rTrail = rLead + dir * rootChord;
+
+                const double mChord = rootChord + (tipChord - rootChord) * 0.84;
                 const vsg::dvec3 mLead = rLead + wingAxis * (finSpan * 0.84) + dir * (sweepAft * 0.84);
-                const vsg::dvec3 mTrail = mLead + dir * (rootChord + (tipChord - rootChord) * 0.84);
+                const vsg::dvec3 mHinge = mLead + dir * (mChord * 0.68);
+                const vsg::dvec3 mTrail = mLead + dir * mChord;
+
                 const vsg::dvec3 tLead = rLead + wingAxis * finSpan + dir * sweepAft;
                 const vsg::dvec3 tTrail = tLead + dir * tipChord;
-                pushAirfoilFin(rLead, rTrail, mLead, mTrail, finNorm, 0.055, finSkin, finParams);
-                pushAirfoilFin(mLead, mTrail, tLead, tTrail, finNorm, 0.042, finTipTrim, finParams);
+
+                // Fixed forward airfoil box (thicker cambered spar section)
+                pushAirfoilFin(rLead, rHinge, mLead, mHinge, finNorm, 0.058, finSkin, finParams);
+                // Articulated trailing-edge ruddervator control flap (distinct darker hinge contrast)
+                pushAirfoilFin(rHinge, rTrail, mHinge, mTrail, finNorm, 0.036, flapSkin, finParams);
+                // High-visibility international orange swept aerodynamic tip fairing
+                pushAirfoilFin(mLead, mTrail, tLead, tTrail, finNorm, 0.040, finTipTrim, finParams);
             }
         }
 
-        // 5. Inner telescoping extension tube (with live emerald fuel-flow pulse during Contact!)
+        // 5. Inner telescoping chrome barrel with authentic USAF painted distance-range calibration bands
+        //    (Chrome -> Red inner limit -> Yellow inner caution -> Green optimal contact envelope ->
+        //     Yellow outer caution -> Red disconnect limit, separated by crisp black gauge ticks!)
         const vsg::vec4 innerParams = isContact ? vsg::vec4(9.0f, 2.0f, flowSpeed, static_cast<float>(len))
                                                 : vsg::vec4(9.0f, 0.0f, 0.90f, static_cast<float>(len));
-        pushCylinder(pCollarEnd, pNozzleStart, 0.145, 0.135, 10, innerChrome, innerParams, 0.64f, 0.95f);
+        struct BoomBand {
+            double t0, t1;
+            vsg::vec4 color;
+            bool chromeFlow;
+        };
+        const BoomBand bands[] = {
+            {0.00, 0.16, innerChrome, true},
+            {0.16, 0.22, bandRed,     false},
+            {0.22, 0.25, bandBlack,   false},
+            {0.25, 0.37, bandYellow,  false},
+            {0.37, 0.40, bandBlack,   false},
+            {0.40, 0.66, bandGreen,   true},
+            {0.66, 0.69, bandBlack,   false},
+            {0.69, 0.81, bandYellow,  false},
+            {0.81, 0.84, bandBlack,   false},
+            {0.84, 0.91, bandRed,     false},
+            {0.91, 1.00, innerChrome, true},
+        };
+        const vsg::dvec3 teleSpan = pNozzleStart - pCollarEnd;
+        for (const auto& b : bands) {
+            const vsg::dvec3 a = pCollarEnd + teleSpan * b.t0;
+            const vsg::dvec3 c = pCollarEnd + teleSpan * b.t1;
+            const double radA = 0.145 + (0.135 - 0.145) * b.t0;
+            const double radC = 0.145 + (0.135 - 0.145) * b.t1;
+            const float rn0 = static_cast<float>(0.64 + 0.31 * b.t0);
+            const float rn1 = static_cast<float>(0.64 + 0.31 * b.t1);
+            const vsg::vec4 bp = b.chromeFlow ? innerParams : vsg::vec4(9.0f, 0.0f, 0.38f, static_cast<float>(len));
+            pushCylinder(a, c, radA, radC, 10, b.color, bp, rn0, rn1);
+        }
 
-        // 6. Articulated nozzle coupling + glowing status director ring & tip beacon
-        const vsg::dvec3 pStatusStart = pNozzleStart + (tip - pNozzleStart) * 0.25;
-        const vsg::dvec3 pStatusEnd = pNozzleStart + (tip - pNozzleStart) * 0.78;
-        pushCylinder(pNozzleStart, pStatusStart, 0.16, 0.17, 10, darkGunmetal,
-                     vsg::vec4(9.0f, 0.0f, 0.75f, static_cast<float>(len)), 0.95f, 0.97f);
-        pushCylinder(pStatusStart, pStatusEnd, 0.21, 0.21, 10, statusCol,
-                     vsg::vec4(9.0f, 1.0f, pulseHz, static_cast<float>(len)), 0.97f, 0.99f);
-        pushCylinder(pStatusEnd, tip, 0.16, 0.11, 10, darkGunmetal,
-                     vsg::vec4(9.0f, 0.0f, 0.80f, static_cast<float>(len)), 0.99f, 1.00f);
+        // 6. Articulated nozzle rubber ice-shield boot, director status collar, & stainless receptacle probe
+        const vsg::dvec3 pBootEnd = pNozzleStart + (tip - pNozzleStart) * 0.34;
+        const vsg::dvec3 pStatusEnd = pNozzleStart + (tip - pNozzleStart) * 0.62;
+        const vsg::dvec3 pFlangeEnd = pNozzleStart + (tip - pNozzleStart) * 0.80;
+        pushCylinder(pNozzleStart, pBootEnd, 0.165, 0.185, 10, neopreneBoot,
+                     vsg::vec4(9.0f, 0.0f, 0.22f, static_cast<float>(len)), 0.95f, 0.965f);
+        pushCylinder(pBootEnd, pStatusEnd, 0.185, 0.185, 10, statusCol,
+                     vsg::vec4(9.0f, 1.0f, pulseHz, static_cast<float>(len)), 0.965f, 0.98f);
+        pushCylinder(pStatusEnd, pFlangeEnd, 0.165, 0.135, 10, darkGunmetal,
+                     vsg::vec4(9.0f, 0.0f, 0.72f, static_cast<float>(len)), 0.98f, 0.992f);
+        pushCylinder(pFlangeEnd, tip, 0.115, 0.088, 10, innerChrome,
+                     vsg::vec4(9.0f, 0.0f, 0.92f, static_cast<float>(len)), 0.992f, 1.00f);
 
-        // Crisp glowing director status sphere at nozzle + long-range legible AA flow highlight
-        pushGlowSphere(tip, isContact ? 0.27 : (isBreakaway ? 0.26 : 0.21), statusCol, pulseHz);
+        // Refined physical-scale director LED beacon at nozzle + active fuel-transfer / breakaway cue
+        pushGlowSphere(tip, isContact ? 0.13 : (isBreakaway ? 0.14 : 0.09), statusCol, pulseHz);
         if (isContact) {
-            pushBeamRibbon(pivot + dir * 0.4, tip, 0.1, vsg::vec4(0.16f, 1.00f, 0.52f, 0.92f),
+            pushBeamRibbon(pivot + dir * 0.4, tip, 0.1, vsg::vec4(0.16f, 1.00f, 0.52f, 0.82f),
                            6.0f, 0.0f, kRoleCriticalFlow);
         } else if (isBreakaway) {
             const float strobeA = (std::sin(wallTime * 4.5 * 2.0 * kPi) >= 0.0) ? 0.95f : 0.25f;
@@ -1639,7 +1735,7 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                            6.0f, 10.0f, kRoleCritical);
         } else {
             // Subtle crisp silhouette accent along boom centerline so deployed booms stay legible at range
-            pushBeamRibbon(pOuterEnd, tip, 0.1, vsg::vec4(statusCol.x, statusCol.y, statusCol.z, 0.72f),
+            pushBeamRibbon(pOuterEnd, tip, 0.1, vsg::vec4(statusCol.x, statusCol.y, statusCol.z, 0.42f),
                            6.0f, 0.0f, kRoleStruct);
         }
     }

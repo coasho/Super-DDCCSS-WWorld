@@ -1,7 +1,10 @@
 // Req #4 Tacview-Style Observation Mode & AI-Era Scenario Hub Unit Tests (CPU-only, no Vulkan device required).
 
 #include "visualization/scene/AviationPbr.h"
+#include "visualization/scene/CameraController.h"
 #include "visualization/scene/CarrierVisuals.h"
+#include "visualization/scene/RunwayVisuals.h"
+#include "visualization/scene/Sky.h"
 #include "visualization/scene/VehicleVisuals.h"
 #include "visualization/ui/KeyHandler.h"
 #include "visualization/ui/MonitorGui.h"
@@ -507,4 +510,268 @@ TEST_CASE("Tacview HUD de-overlap and ScenarioHub UTF-8 truncation render cleanl
     ImGui::Render();
     CHECK(ImGui::GetDrawData()->TotalVtxCount > 0);
     ImGui::DestroyContext();
+}
+
+TEST_CASE("CarrierVisuals dispatches all 6 US & Chinese carrier classes with factual geometry, ski-jump ramps and aircraft shadow casters",
+          "[tacview][carrier][render]") {
+    using VC = world::CarrierVisualClass;
+
+    // 1. Verify factual identity resolution across all active USN & PLAN classes + arbitrary 2-digit hull numbers
+    const auto cvn68 = world::CarrierVisuals::resolveCarrierIdentity("CVN-68");
+    CHECK(cvn68.visualClass == VC::NimitzCvn68);
+    CHECK(cvn68.hullNumber == "68");
+    CHECK(cvn68.lengthM == Catch::Approx(332.8).margin(0.2));
+    CHECK(cvn68.catapultCount == 4u);
+    CHECK(cvn68.wireCount == 4u);
+    CHECK(cvn68.elevatorCount == 4u);
+    CHECK_FALSE(cvn68.isStobar);
+    CHECK_FALSE(cvn68.isPlan);
+
+    const auto cvn71 = world::CarrierVisuals::resolveCarrierIdentity("USS Theodore Roosevelt (CVN-71)");
+    CHECK(cvn71.visualClass == VC::NimitzCvn68);
+    CHECK(cvn71.hullNumber == "71");
+
+    const auto cvn76 = world::CarrierVisuals::resolveCarrierIdentity("CVN-76");
+    CHECK(cvn76.visualClass == VC::NimitzReaganCvn76);
+    CHECK(cvn76.hullNumber == "76");
+    CHECK(cvn76.catapultCount == 4u);
+    CHECK(cvn76.wireCount == 3u);
+    CHECK(cvn76.elevatorCount == 4u);
+
+    const auto cvn77 = world::CarrierVisuals::resolveCarrierIdentity("CVN-77");
+    CHECK(cvn77.visualClass == VC::NimitzReaganCvn76);
+    CHECK(cvn77.hullNumber == "77");
+    CHECK(cvn77.wireCount == 3u);
+
+    const auto cvn78 = world::CarrierVisuals::resolveCarrierIdentity("CVN-78");
+    CHECK(cvn78.visualClass == VC::FordCvn78);
+    CHECK(cvn78.hullNumber == "78");
+    CHECK(cvn78.lengthM == Catch::Approx(337.0).margin(0.2));
+    CHECK(cvn78.catapultCount == 4u);
+    CHECK(cvn78.wireCount == 3u);
+    CHECK(cvn78.elevatorCount == 3u);
+    CHECK(cvn78.isEmals);
+
+    const auto cvn79 = world::CarrierVisuals::resolveCarrierIdentity("CVN-79");
+    CHECK(cvn79.visualClass == VC::FordCvn78);
+    CHECK(cvn79.hullNumber == "79");
+
+    const auto cv16 = world::CarrierVisuals::resolveCarrierIdentity("CV-16 Liaoning");
+    CHECK(cv16.visualClass == VC::Type001LiaoningCv16);
+    CHECK(cv16.hullNumber == "16");
+    CHECK(cv16.lengthM == Catch::Approx(304.5).margin(0.2));
+    CHECK(cv16.skiJumpExitDeg == Catch::Approx(14.0).margin(0.1));
+    CHECK(cv16.catapultCount == 0u);
+    CHECK(cv16.stobarSpotCount == 3u);
+    CHECK(cv16.wireCount == 4u);
+    CHECK(cv16.elevatorCount == 2u);
+    CHECK(cv16.isPlan);
+    CHECK(cv16.isStobar);
+
+    const auto cv17 = world::CarrierVisuals::resolveCarrierIdentity("Shandong");
+    CHECK(cv17.visualClass == VC::Type002ShandongCv17);
+    CHECK(cv17.hullNumber == "17");
+    CHECK(cv17.lengthM == Catch::Approx(308.0).margin(0.5));
+    CHECK(cv17.skiJumpExitDeg == Catch::Approx(12.0).margin(0.1));
+    CHECK(cv17.catapultCount == 0u);
+    CHECK(cv17.stobarSpotCount == 3u);
+    CHECK(cv17.wireCount == 4u);
+    CHECK(cv17.elevatorCount == 2u);
+    CHECK(cv17.isPlan);
+    CHECK(cv17.isStobar);
+
+    const auto cv18 = world::CarrierVisuals::resolveCarrierIdentity("CV-18 Fujian");
+    CHECK(cv18.visualClass == VC::Type003FujianCv18);
+    CHECK(cv18.hullNumber == "18");
+    CHECK(cv18.lengthM == Catch::Approx(316.0).margin(0.2));
+    CHECK(cv18.catapultCount == 3u); // EXACTLY 3 EMALS catapults (2 bow + 1 angled waist)
+    CHECK(cv18.wireCount == 4u);
+    CHECK(cv18.elevatorCount == 2u);
+    CHECK(cv18.isPlan);
+    CHECK_FALSE(cv18.isStobar);
+    CHECK(cv18.isEmals);
+
+    // 2. Verify smooth curved ski-jump ramp elevation (ship +z down -> higher bow = more negative Z)
+    const double cv16MidZ = world::CarrierVisuals::deckSurfaceZLocal(cv16, 0.0, 0.0);
+    const double cv16BowZ = world::CarrierVisuals::deckSurfaceZLocal(cv16, 0.5 * cv16.lengthM - 1.0, 0.0);
+    const double cv17MidZ = world::CarrierVisuals::deckSurfaceZLocal(cv17, 0.0, 0.0);
+    const double cv17BowZ = world::CarrierVisuals::deckSurfaceZLocal(cv17, 0.5 * cv17.lengthM - 1.0, 0.0);
+    const double cv18MidZ = world::CarrierVisuals::deckSurfaceZLocal(cv18, 0.0, 0.0);
+    const double cv18BowZ = world::CarrierVisuals::deckSurfaceZLocal(cv18, 0.5 * cv18.lengthM - 1.0, 0.0);
+    const double cv16Rise = cv16MidZ - cv16BowZ;
+    const double cv17Rise = cv17MidZ - cv17BowZ;
+    CHECK(cv16Rise > 5.0);                // 14.0 deg curved STOBAR ramp rises cleanly above flat deck
+    CHECK(cv17Rise > 4.0);                // 12.0 deg curved STOBAR ramp rises cleanly above flat deck
+    CHECK(cv16Rise > cv17Rise + 0.5);     // 14 deg Liaoning ramp rises higher than 12 deg Shandong ramp
+    CHECK(std::abs(cv18MidZ - cv18BowZ) < 1e-4); // Fujian is strictly flat CATOBAR
+
+    // 3. Build every class static PBR mesh and validate finite vertices & unit normals
+    const effects::CarrierGeometry geom{};
+    const std::vector<world::CarrierVisuals::ResolvedCarrierIdentity> allClasses{cvn68, cvn76, cvn78, cv16, cv17, cv18};
+    for (const auto& id : allClasses) {
+        std::vector<vsg::vec3> pos, norm;
+        std::vector<vsg::vec4> mat, col;
+        const auto stats = world::CarrierVisuals::buildDetailedCarrierMeshForClass(id, geom, pos, norm, mat, col, true);
+        REQUIRE(pos.size() > 1600u);
+        REQUIRE(stats.hullVertices + stats.markingVertices == pos.size());
+        REQUIRE(norm.size() == pos.size());
+        REQUIRE(mat.size() == pos.size());
+        REQUIRE(col.size() == pos.size());
+        for (std::size_t i = 0; i < pos.size(); ++i) {
+            REQUIRE(std::isfinite(pos[i].x));
+            REQUIRE(std::isfinite(pos[i].y));
+            REQUIRE(std::isfinite(pos[i].z));
+            CHECK(vsg::length(norm[i]) == Catch::Approx(1.0f).margin(0.05f));
+        }
+    }
+
+    // 4. End-to-end multi-class dispatch, dynamic hull switching, and analytical aircraft shadow casters
+    auto options = vsg::Options::create();
+    world::CarrierVisuals visuals(options);
+    REQUIRE(visuals.node());
+
+    auto makeCarrier = [&](std::uint32_t cid, const char* cname, double lonOffsetDeg) {
+        effects::CarrierState s{};
+        s.id = cid;
+        s.name = cname;
+        s.latitudeRad = 22.0 * kDegToRad;
+        s.longitudeRad = (118.0 + lonOffsetDeg) * kDegToRad;
+        s.steadyHeadingRad = 0.25;
+        s.yawRad = 0.25;
+        s.steadySpeedMs = 12.5;
+        s.seaState = 3;
+        return s;
+    };
+
+    const std::vector<effects::CarrierState> fleet{
+        makeCarrier(1u, "CV-16 Liaoning", 0.0),
+        makeCarrier(2u, "CV-17 Shandong", 0.04),
+        makeCarrier(3u, "CV-18 Fujian", 0.08),
+        makeCarrier(4u, "CVN-76", 0.12),
+    };
+
+    auto ell = vsg::EllipsoidModel::create();
+    const vsg::dvec3 deckPos = ell->convertLatLongAltitudeToECEF(vsg::dvec3(22.0, 118.0, 26.0));
+    world::CarrierVisuals::AircraftShadowCaster jetCaster{};
+    jetCaster.positionEcef = deckPos;
+    jetCaster.wingspanM = 14.7f;
+    jetCaster.lengthM = 21.9f;
+    visuals.setSunDirection(vsg::dvec3(0.45, 0.55, 0.70));
+    visuals.setAircraftShadowCasters({jetCaster});
+    visuals.update(fleet, {}, 10.0, 1.0f);
+
+    REQUIRE(visuals.activeCarrierCount() == 4u);
+    CHECK(visuals.activeSlotClass(0) == VC::Type001LiaoningCv16);
+    CHECK(visuals.activeSlotHullNumber(0) == "16");
+    CHECK(visuals.activeSlotClass(1) == VC::Type002ShandongCv17);
+    CHECK(visuals.activeSlotHullNumber(1) == "17");
+    CHECK(visuals.activeSlotClass(2) == VC::Type003FujianCv18);
+    CHECK(visuals.activeSlotHullNumber(2) == "18");
+    CHECK(visuals.activeSlotClass(3) == VC::NimitzReaganCvn76);
+    CHECK(visuals.activeSlotHullNumber(3) == "76");
+
+    // Verify embedded Carrier PBR + Wake + Overlay Vulkan graphics pipelines compiled cleanly (no fallback!)
+    struct PipelineCounter : public vsg::ConstVisitor {
+        std::size_t count = 0;
+        void apply(const vsg::Object& o) override { o.traverse(*this); }
+        void apply(const vsg::StateGroup& sg) override {
+            for (const auto& cmd : sg.stateCommands) {
+                if (cmd.cast<vsg::BindGraphicsPipeline>()) ++count;
+            }
+            sg.traverse(*this);
+        }
+    } pipeCounter;
+    visuals.node()->accept(pipeCounter);
+    CHECK(pipeCounter.count >= 12u); // 4 carrier slots x (PBR + Wake + Overlay pipelines)
+}
+
+TEST_CASE("AviationPbr meter-scale skin, 4-cascade SoftShadows, enhanced RunwayVisuals and true-scale CameraController compile cleanly",
+          "[tacview][pbr][render]") {
+    // 1. AviationPbr patches BOTH vertex & fragment PBR stages and compiles with zero GLSL errors across variants
+    auto options = vsg::Options::create();
+    auto pbr = vsg::createPhysicsBasedRenderingShaderSet(options);
+    REQUIRE(pbr != nullptr);
+    world::addAviationPbrEnvironment(*pbr);
+
+    vsg::ref_ptr<vsg::ShaderStage> vertStage;
+    vsg::ref_ptr<vsg::ShaderStage> fragStage;
+    for (const auto& s : pbr->stages) {
+        if (s && s->stage == VK_SHADER_STAGE_VERTEX_BIT) vertStage = s;
+        if (s && s->stage == VK_SHADER_STAGE_FRAGMENT_BIT) fragStage = s;
+    }
+    REQUIRE(vertStage != nullptr);
+    REQUIRE(fragStage != nullptr);
+    CHECK(vertStage->module->source.find("v_fsimModelPos") != std::string::npos);
+    CHECK(vertStage->module->source.find("v_fsimModelNrm") != std::string::npos);
+    CHECK(fragStage->module->source.find("VSG_SHADOWS_SOFT") != std::string::npos);
+    CHECK(fragStage->module->source.find("fsimEvalAerospacePanels") != std::string::npos);
+
+    auto compiler = vsg::ShaderCompiler::create();
+    REQUIRE(compiler != nullptr);
+    REQUIRE(compiler->supported());
+    const std::vector<std::set<std::string>> defineSets{
+        {}, // Untextured canopy / titanium nozzle / wheel well
+        {"VSG_TEXTURECOORD_0", "VSG_DIFFUSE_MAP", "VSG_NORMAL_MAP", "VSG_METALLROUGHNESS_MAP", "VSG_LIGHTMAP_MAP"},
+        {"VSG_TEXTURECOORD_1", "VSG_DIFFUSE_MAP", "VSG_EMISSIVE_MAP", "VSG_TWO_SIDED_LIGHTING", "VSG_ALPHA_TEST"},
+    };
+    for (const auto& defs : defineSets) {
+        auto hints = vsg::ShaderCompileSettings::create();
+        hints->defines = defs;
+        auto vClone = vsg::ShaderStage::create(vertStage->stage, vertStage->entryPointName, vertStage->module->source, hints);
+        auto fClone = vsg::ShaderStage::create(fragStage->stage, fragStage->entryPointName, fragStage->module->source, hints);
+        vsg::ShaderStages stages{vClone, fClone};
+        CHECK(compiler->compile(stages));
+    }
+
+    // 2. Sky creates 4-cascade SoftShadows directional sunlight
+    auto sunGroup = world::createSunLight(172, 20.0).cast<vsg::Group>();
+    REQUIRE(sunGroup != nullptr);
+    bool checkedSoftSun = false;
+    for (const auto& ch : sunGroup->children) {
+        if (auto sun = ch.cast<vsg::DirectionalLight>(); sun && sun->name == "sun") {
+            auto soft = sun->shadowSettings.cast<vsg::SoftShadows>();
+            REQUIRE(soft != nullptr);
+            CHECK(soft->shadowMapCount == 4u);
+            CHECK(soft->penumbraRadius > 0.01f);
+            checkedSoftSun = true;
+        }
+    }
+    CHECK(checkedSoftSun);
+
+    // 3. RunwayVisuals compiles enhanced 4.5 m concrete slab & heavy TDZ rubber shader cleanly
+#ifdef FSIM_TEST_AIRCRAFT_DIR
+    const std::filesystem::path shaderDir = std::filesystem::path(FSIM_TEST_AIRCRAFT_DIR).parent_path() / "assets" / "clouds" / "shaders";
+#else
+    const std::filesystem::path shaderDir = std::filesystem::path("assets") / "clouds" / "shaders";
+#endif
+    auto ell = vsg::EllipsoidModel::create();
+    world::RunwayVisuals runway(options, shaderDir, ell);
+    CHECK(runway.valid());
+
+    // 4. CameraController scales close zoom clamp cleanly for large aircraft without breaking small-target or default bounds
+    auto lookAt = vsg::LookAt::create();
+    auto cam = vsg::Camera::create(vsg::Perspective::create(45.0, 16.0 / 9.0, 1.0, 1e6), lookAt,
+                                   vsg::ViewportState::create(VkExtent2D{1920, 1080}));
+    auto ctrl = world::CameraController::create(cam, lookAt, ell);
+    ctrl->setMode(world::CameraController::Mode::Chase);
+    sim::VehicleState jet = makeBankedJet(*ell, 37.62, -122.38, 3000.0, 0.0, 0.75, 1.0, 1.0);
+    ctrl->setTargetRadius(0.0);
+    ctrl->setChaseOffset(20.0, 10.0, 180.0);
+    ctrl->update(&jet, 1.0);
+    ctrl->zoom(0.01);
+    ctrl->update(&jet, 5.0);
+    CHECK(ctrl->distance() == Catch::Approx(6.0).margin(0.05));
+
+    ctrl->setTargetRadius(1.0);
+    ctrl->zoom(0.01);
+    ctrl->update(&jet, 5.0);
+    CHECK(ctrl->distance() == Catch::Approx(1.5).margin(0.05));
+
+    ctrl->setTargetRadius(22.0); // 41 m KC-135R tanker bounding radius
+    ctrl->update(&jet, 5.0);
+    CHECK(ctrl->distance() >= 27.5);
+
+    ctrl->setTargetRadius(28.0); // 48 m B-52H bomber bounding radius
+    ctrl->update(&jet, 5.0);
+    CHECK(ctrl->distance() >= 35.0);
 }

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <string>
 
 namespace fsim::world {
 
@@ -76,6 +77,179 @@ vsg::ref_ptr<vsg::StateGroup> makePipelineState(vsg::ShaderStages stages,
     sg->add(vsg::BindDescriptorSet::create(VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, descSet));
     sg->add(vsg::BindViewDescriptorSets::create(VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1));
     return sg;
+}
+
+void enhanceRunwayFragmentShader(std::string& src) {
+    // 1. Upgrade 5-tap shadow filter to 9-tap soft PCF disk matching Sky.cpp's 4-cascade SoftShadows
+    const std::string pcfAnchor = R"(            // Subtle 5-tap PCF across VSG's shadow map for crisp yet anti-aliased aircraft shadows
+            float cov = 0.0;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st, c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( texel.x,  texel.y), c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2(-texel.x,  texel.y), c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( texel.x, -texel.y), c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2(-texel.x, -texel.y), c, tc.z)).r;
+            return clamp(1.0 - 0.2 * cov, 0.0, 1.0);)";
+    const std::string pcfRepl = R"(            // Smooth 9-tap soft PCF across VSG's 4-cascade shadow map for grounded landing-gear & wing shadows
+            vec2 tSoft = texel * 1.35;
+            float cov = 0.0;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st, c, tc.z)).r * 1.4;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( tSoft.x,  0.0), c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2(-tSoft.x,  0.0), c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( 0.0,  tSoft.y), c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( 0.0, -tSoft.y), c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( tSoft.x,  tSoft.y) * 0.72, c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2(-tSoft.x,  tSoft.y) * 0.72, c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2( tSoft.x, -tSoft.y) * 0.72, c, tc.z)).r;
+            cov += texture(sampler2DArrayShadow(shadowMaps, shadowMapShadowSampler), vec4(tc.st + vec2(-tSoft.x, -tSoft.y) * 0.72, c, tc.z)).r;
+            return clamp(1.0 - cov / 9.4, 0.0, 1.0);)";
+
+    // 2. Real 4.5 m x 4.5 m airfield PCC concrete expansion slabs + crisp 4.5 m aviation asphalt paving joints & micro-grooves
+    const std::string surfAnchor = R"(    if (surface == 1) {
+        // Concrete slabs (7.5 m x 7.5 m expansion joints, subtle per-slab tone variation)
+        vec2 slabId = floor(vec2(alongM, acrossM) / 7.5);
+        float slabTone = (hash21(slabId) - 0.5) * 0.075;
+        vec2 slabUv = abs(fract(vec2(alongM, acrossM) / 7.5) - 0.5);
+        float seam = max(smoothstep(0.478 - fw.x * 0.09, 0.494, slabUv.x),
+                         smoothstep(0.478 - fw.y * 0.09, 0.494, slabUv.y));
+        surfCol = vec3(0.37, 0.365, 0.35) + slabTone + (macroN - 0.5) * 0.06 + (grain - 0.5) * 0.045;
+        surfCol = mix(surfCol, vec3(0.11, 0.11, 0.115), seam * 0.65 * microFade);
+        roughness = 0.84;
+    } else if (surface == 2) {
+        // Aged bitumen tarmac
+        surfCol = vec3(0.125, 0.128, 0.132) + (macroN - 0.5) * 0.045 + (midN - 0.5) * 0.03 + (grain - 0.5) * 0.04;
+        roughness = 0.88;
+    } else if (surface == 3) {
+        // Natural mowed grass runway strip
+        float mowStripe = 0.5 + 0.5 * sin(acrossM * 0.65);
+        surfCol = mix(vec3(0.11, 0.17, 0.075), vec3(0.16, 0.22, 0.095), 0.55 * macroN + 0.45 * mowStripe);
+        surfCol += (grain - 0.5) * 0.035;
+        roughness = 0.94;
+    } else if (surface == 4) {
+        // Compacted gravel / dirt strip
+        surfCol = mix(vec3(0.24, 0.21, 0.165), vec3(0.32, 0.28, 0.22), 0.6 * macroN + 0.4 * midN);
+        surfCol += (grain - 0.5) * 0.05;
+        roughness = 0.95;
+    } else {
+        // Weathered heavy-duty aviation asphalt (paving lanes + aggregate)
+        float lane = sin(acrossM * 0.52);
+        float paveSeam = smoothstep(0.96, 0.998, abs(lane)) * microFade;
+        surfCol = vec3(0.145, 0.148, 0.155) + (macroN - 0.5) * 0.048 + (midN - 0.5) * 0.032 + (grain - 0.5) * 0.042;
+        surfCol *= (1.0 - 0.12 * paveSeam);
+        roughness = 0.85;
+    })";
+    const std::string surfRepl = R"(    float slabFade = 1.0 - smoothstep(180.0, 2200.0, dist);
+    float grooveFade = 1.0 - smoothstep(12.0, 95.0, dist);
+    if (surface == 1) {
+        // Airfield PCC concrete slabs: exact 4.5 m x 4.5 m (15 ft x 15 ft) tarred expansion joints
+        vec2 slabId = floor(vec2(alongM, acrossM) / 4.5);
+        float slabTone = (hash21(slabId) - 0.5) * 0.095;
+        float slabWarm = (hash21(slabId + vec2(19.3, 7.1)) - 0.5) * 0.025;
+        vec2 slabF = fract(vec2(alongM, acrossM) / 4.5);
+        vec2 distEdgeM = min(slabF, 1.0 - slabF) * 4.5;
+        float jHalfX = max(0.024, fw.x * 0.72);
+        float jHalfY = max(0.024, fw.y * 0.72);
+        float seam = max(1.0 - smoothstep(jHalfX * 0.35, jHalfX * 1.45, distEdgeM.x),
+                         1.0 - smoothstep(jHalfY * 0.35, jHalfY * 1.45, distEdgeM.y));
+        float lip = max(1.0 - smoothstep(0.03, 0.12, abs(distEdgeM.x - 0.055)),
+                        1.0 - smoothstep(0.03, 0.12, abs(distEdgeM.y - 0.055)));
+        float broom = (valueNoise(vec2(alongM * 9.0, acrossM * 1.4)) - 0.5) * 0.032 * grooveFade;
+        surfCol = vec3(0.39 + slabWarm, 0.382, 0.362 - slabWarm * 0.5) + slabTone + (macroN - 0.5) * 0.065 + (grain - 0.5) * 0.05 + broom;
+        surfCol *= (1.0 + 0.055 * lip * slabFade);
+        surfCol = mix(surfCol, vec3(0.065, 0.065, 0.070), seam * 0.84 * slabFade);
+        roughness = clamp(0.84 + slabTone * 0.45 - 0.14 * seam * slabFade, 0.58, 0.95);
+    } else if (surface == 2) {
+        // Aged bitumen tarmac with 4.5 m longitudinal lanes & sealed transverse thermal joints
+        float laneDistM = min(fract(acrossM / 4.5), 1.0 - fract(acrossM / 4.5)) * 4.5;
+        float laneSeam = (1.0 - smoothstep(max(0.020, fw.y * 0.65), max(0.065, fw.y * 1.5), laneDistM)) * slabFade;
+        float transM = min(fract((alongM + midN * 0.4) / 9.0), 1.0 - fract((alongM + midN * 0.4) / 9.0)) * 9.0;
+        float transSeam = (1.0 - smoothstep(max(0.018, fw.x * 0.65), max(0.055, fw.x * 1.4), transM)) * slabFade;
+        float laneTone = (hash21(vec2(floor(acrossM / 4.5), 4.0)) - 0.5) * 0.028;
+        surfCol = vec3(0.122, 0.125, 0.130) + laneTone + (macroN - 0.5) * 0.048 + (midN - 0.5) * 0.032 + (grain - 0.5) * 0.045;
+        surfCol = mix(surfCol, vec3(0.050, 0.050, 0.054), max(laneSeam * 0.58, transSeam * 0.48));
+        roughness = mix(0.88, 0.52, max(laneSeam, transSeam) * 0.65);
+    } else if (surface == 3) {
+        // Natural mowed grass runway strip
+        float mowStripe = 0.5 + 0.5 * sin(acrossM * 0.65);
+        surfCol = mix(vec3(0.11, 0.17, 0.075), vec3(0.16, 0.22, 0.095), 0.55 * macroN + 0.45 * mowStripe);
+        surfCol += (grain - 0.5) * 0.035;
+        roughness = 0.94;
+    } else if (surface == 4) {
+        // Compacted gravel / dirt strip
+        surfCol = mix(vec3(0.24, 0.21, 0.165), vec3(0.32, 0.28, 0.22), 0.6 * macroN + 0.4 * midN);
+        surfCol += (grain - 0.5) * 0.05;
+        roughness = 0.95;
+    } else {
+        // Heavy-duty grooved aviation asphalt: 4.5 m paver lanes, 9 m transverse tar joints, & close-up drainage grooves
+        float laneId = floor(acrossM / 4.5);
+        float laneTone = (hash21(vec2(laneId, 11.7)) - 0.5) * 0.032;
+        float laneDistM = min(fract(acrossM / 4.5), 1.0 - fract(acrossM / 4.5)) * 4.5;
+        float paveSeam = (1.0 - smoothstep(max(0.020, fw.y * 0.65), max(0.060, fw.y * 1.45), laneDistM)) * slabFade;
+        float transDistM = min(fract((alongM + macroN * 0.55) / 9.0), 1.0 - fract((alongM + macroN * 0.55) / 9.0)) * 9.0;
+        float tarCrack = (1.0 - smoothstep(max(0.016, fw.x * 0.60), max(0.048, fw.x * 1.35), transDistM)) * slabFade;
+        float groove = (0.5 + 0.5 * sin(alongM * 38.0)) * 0.045 * grooveFade;
+        surfCol = vec3(0.142, 0.145, 0.152) + laneTone + (macroN - 0.5) * 0.052 + (midN - 0.5) * 0.035 + (grain - 0.5) * 0.048 - groove;
+        surfCol = mix(surfCol, vec3(0.052, 0.053, 0.058), max(paveSeam * 0.55, tarCrack * 0.46));
+        roughness = clamp(0.85 - 0.25 * max(paveSeam, tarCrack) + laneTone * 0.5, 0.52, 0.94);
+    })";
+
+    // 3. Heavy multi-bogie vulcanized black rubber touchdown zone streaks & crisp high-contrast runway paint
+    const std::string rubberAnchor = R"(    // Touchdown rubber skid marks on paved runways (heaviest 150..650 m past each threshold along wheel tracks)
+    float rubber = 0.0;
+    if (paved && inMainPave > 0.01) {
+        float tdzLe = smoothstep(80.0, 260.0, alongM - leDisp) * (1.0 - smoothstep(420.0, 820.0, alongM - leDisp));
+        float tdzHe = smoothstep(80.0, 260.0, (L - alongM) - heDisp) * (1.0 - smoothstep(420.0, 820.0, (L - alongM) - heDisp));
+        float tdz = clamp(tdzLe + tdzHe, 0.0, 1.0);
+        // Twin main-gear rubber tracks + nosewheel track along centerline
+        float trackW = clamp(halfW * 0.24, 2.5, 7.5);
+        float mainTracks = exp(-pow((absY - trackW * 0.55) / (trackW * 0.48), 2.0));
+        float centerTrack = 0.55 * exp(-pow(absY / 2.2, 2.0));
+        float streakN = 0.55 + 0.45 * fbm2(vec2(alongM * 0.035, acrossM * 0.55));
+        rubber = clamp(tdz * (mainTracks + centerTrack) * streakN * 0.68, 0.0, 0.72);
+        albedo = mix(albedo, vec3(0.042, 0.042, 0.045), rubber);
+        roughness = mix(roughness, 0.58, rubber * 0.7);
+    })";
+    const std::string rubberRepl = R"(    // Heavy multi-bogie vulcanized black rubber touchdown zone streaks (unmistakable real-airport scale cue!)
+    float rubber = 0.0;
+    if (paved && inMainPave > 0.01) {
+        float tdzLe = smoothstep(70.0, 220.0, alongM - leDisp) * (1.0 - smoothstep(440.0, 920.0, alongM - leDisp));
+        float tdzHe = smoothstep(70.0, 220.0, (L - alongM) - heDisp) * (1.0 - smoothstep(440.0, 920.0, (L - alongM) - heDisp));
+        float tdz = clamp(tdzLe + tdzHe, 0.0, 1.0);
+        // Fighter main gear (~3.0 m), heavy wide-body main bogies (~5.4 m) + centerline nosewheel rubber
+        float trackNarrow = clamp(halfW * 0.16, 2.0, 3.6);
+        float trackWide   = clamp(halfW * 0.29, 3.8, 6.8);
+        float innerGear = exp(-pow((absY - trackNarrow) / 1.45, 2.0));
+        float outerBogie = 0.85 * exp(-pow((absY - trackWide) / 1.95, 2.0));
+        float centerTrack = 0.62 * exp(-pow(absY / 1.85, 2.0));
+        // Elongated longitudinal skid streaks from individual tire spin-up touchdowns
+        float fineSkids = 0.52 + 0.48 * fbm2(vec2(alongM * 0.024, acrossM * 1.55));
+        float microSkids = 0.68 + 0.32 * valueNoise(vec2(alongM * 0.09, acrossM * 5.2));
+        float rollTracks = 0.16 * (innerGear + 0.5 * centerTrack) * fineSkids;
+        rubber = clamp((tdz * (innerGear + outerBogie + centerTrack) * fineSkids * microSkids * 0.86) + rollTracks, 0.0, 0.86);
+        albedo = mix(albedo, vec3(0.030, 0.031, 0.034), rubber);
+        roughness = mix(roughness, 0.42, rubber * 0.78);
+    })";
+
+    const std::string paintAnchor = R"(    // Weather painted markings slightly by surface rubber & micro-wear so paint looks authentic, never plastic
+    float paintWear = (1.0 - 0.45 * rubber) * (0.86 + 0.14 * midN);
+    vec3 whiteCol = vec3(0.76, 0.755, 0.735) * paintWear;
+    vec3 yellowCol = vec3(0.78, 0.56, 0.09) * paintWear;
+    albedo = mix(albedo, whiteCol, whitePaint * 0.92);
+    albedo = mix(albedo, yellowCol, yellowPaint * 0.90);)";
+    const std::string paintRepl = R"(    // Weather crisp ICAO/FAA markings realistically under heavy TDZ rubber & aggregate texture
+    float paintWear = (1.0 - 0.48 * rubber) * (0.88 + 0.12 * midN);
+    vec3 whiteCol = vec3(0.84, 0.835, 0.815) * paintWear;
+    vec3 yellowCol = vec3(0.86, 0.62, 0.10) * paintWear;
+    albedo = mix(albedo, whiteCol, whitePaint * 0.95);
+    albedo = mix(albedo, yellowCol, yellowPaint * 0.93);)";
+
+    auto tryReplace = [&](const std::string& anchor, const std::string& repl) {
+        const auto pos = src.find(anchor);
+        if (pos != std::string::npos) src.replace(pos, anchor.size(), repl);
+    };
+    tryReplace(paintAnchor, paintRepl);
+    tryReplace(rubberAnchor, rubberRepl);
+    tryReplace(surfAnchor, surfRepl);
+    tryReplace(pcfAnchor, pcfRepl);
 }
 
 } // namespace
@@ -273,6 +447,13 @@ RunwayVisuals::RunwayVisuals(vsg::ref_ptr<const vsg::Options>, const std::filesy
 
     auto vert = loadCloudShader(shaderDir, "runway.vert", VK_SHADER_STAGE_VERTEX_BIT);
     auto frag = loadCloudShader(shaderDir, "runway.frag", VK_SHADER_STAGE_FRAGMENT_BIT);
+    if (frag && frag->module && !frag->module->source.empty()) {
+        std::string patched = frag->module->source;
+        enhanceRunwayFragmentShader(patched);
+        auto patchedFrag = vsg::ShaderStage::create(frag->stage, frag->entryPointName, patched, frag->module->hints);
+        patchedFrag->specializationConstants = frag->specializationConstants;
+        frag = patchedFrag;
+    }
     vsg::ShaderStages stages{vert, frag};
     auto compiler = vsg::ShaderCompiler::create();
     if (!vert || !frag || !compiler->supported() || !compiler->compile(stages)) {
