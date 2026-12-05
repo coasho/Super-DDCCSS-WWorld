@@ -2,12 +2,18 @@
 
 #include "applications/viewer/SessionSource.h"
 #include "fsim/Carrier.h"
+#include "foundation/core/Json.h"
+#include "foundation/core/Log.h"
 #include "foundation/platform/Process.h"
 #include "visualization/ui/ScenarioHubGui.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -252,6 +258,9 @@ private:
 /// Never duplicates carrier simulation physics in the Viewer client.
 class CarrierPlaybackTrack {
 public:
+    static constexpr std::size_t kMaxLiveFrames = 128u;
+    static constexpr double kMaxLiveExtrapolationS = 0.50;
+
     struct HookSample {
         std::size_t slot = 0;
         double deployed01 = 0.0;
@@ -261,27 +270,541 @@ public:
         std::vector<effects::CarrierState> carriers;
         std::vector<effects::CarrierVisualOverlayState> overlays;
         std::vector<HookSample> hooks;
+        std::vector<std::uint8_t> carrierHasVelocityNed;
     };
 
-    void clear() noexcept { frames_.clear(); }
+    void clear() noexcept {
+        frames_.clear();
+        isLiveStream_ = false;
+    }
     bool empty() const noexcept { return frames_.empty(); }
     std::size_t frameCount() const noexcept { return frames_.size(); }
 
     /// Load companion `<fsrecPath>.carriers.json` if present; returns true if loaded with >= 1 frame.
-    bool loadSidecar(const std::filesystem::path& fsrecPath);
+    inline bool loadSidecar(const std::filesystem::path& fsrecPath);
     /// Load static/initial carrier poses from a declarative `fsim.scenario.v1` JSON `carriers` array.
-    bool loadScenarioCarriers(const std::filesystem::path& scenarioJsonPath);
-    /// Poll the latest authoritative live carrier snapshot JSON written by `fsim_arena_cli.py --live-carriers`.
-    bool pollLiveCarriers(const std::filesystem::path& liveCarriersJsonPath);
+    inline bool loadScenarioCarriers(const std::filesystem::path& scenarioJsonPath);
+    /// Poll the latest authoritative live carrier snapshot JSON written by `fsim_arena_cli.py --live-carriers`
+    /// or `scenario_runner.py --live-carriers`, monotonically merging frames into the rolling playback buffer.
+    inline bool pollLiveCarriers(const std::filesystem::path& liveCarriersJsonPath);
 
-    /// Sample (interpolated when keyframed) carrier poses, wire/catapult/IFLOLS overlays, and aircraft tailhooks.
-    void sample(double simTimeS,
-                std::vector<effects::CarrierState>& carriersOut,
-                std::vector<effects::CarrierVisualOverlayState>& overlaysOut,
-                std::vector<HookSample>& hooksOut) const;
+    /// Sample (interpolated when keyframed, and smoothly dead-reckoned across bounded live leads)
+    /// carrier poses, wire/catapult/IFLOLS overlays, and aircraft tailhooks.
+    inline void sample(double simTimeS,
+                       std::vector<effects::CarrierState>& carriersOut,
+                       std::vector<effects::CarrierVisualOverlayState>& overlaysOut,
+                       std::vector<HookSample>& hooksOut) const;
 
 private:
     std::vector<Frame> frames_;
+    bool isLiveStream_ = false;
 };
+
+namespace carrier_track_detail {
+
+inline void readDoubleArray(const core::Json& node, double* out, std::size_t count) noexcept {
+    if (!node.isArray()) return;
+    const auto& arr = node.asArray();
+    for (std::size_t i = 0; i < count && i < arr.size(); ++i) {
+        if (arr[i].isNumber()) out[i] = arr[i].asNumber();
+    }
+}
+
+inline void orthonormalizeRotation(double R[9]) noexcept {
+    auto normCol = [&](int c) {
+        const double len = std::sqrt(R[0 * 3 + c] * R[0 * 3 + c] +
+                                     R[1 * 3 + c] * R[1 * 3 + c] +
+                                     R[2 * 3 + c] * R[2 * 3 + c]);
+        if (len > 1e-9) {
+            R[0 * 3 + c] /= len;
+            R[1 * 3 + c] /= len;
+            R[2 * 3 + c] /= len;
+        }
+    };
+    normCol(0);
+    const double d01 = R[0] * R[1] + R[3] * R[4] + R[6] * R[7];
+    R[1] -= d01 * R[0];
+    R[4] -= d01 * R[3];
+    R[7] -= d01 * R[6];
+    normCol(1);
+    R[2] = R[3] * R[7] - R[6] * R[4];
+    R[5] = R[6] * R[1] - R[0] * R[7];
+    R[8] = R[0] * R[4] - R[3] * R[1];
+    normCol(2);
+}
+
+inline void resolveCarrierPlaybackGeometry(effects::CarrierState& st, const core::Json& cNode,
+                                           const std::string& fallbackName = "CVN-78") {
+    std::string rawName = cNode.string("name", "");
+    if (rawName.empty()) rawName = cNode.string("id", "");
+    st.name = rawName.empty() ? fallbackName : rawName;
+
+    effects::CarrierClass cls = effects::CarrierClass::FordCvn78;
+    if (!effects::tryResolveCarrierClass(st.name, cls)) {
+        cls = effects::CarrierClass::FordCvn78;
+    }
+    st.geometry = effects::makeCarrierGeometry(cls);
+
+    if (cNode.has("deck_height_msl_m")) st.geometry.deckHeightMslM = cNode.number("deck_height_msl_m", st.geometry.deckHeightMslM);
+    if (cNode.has("angled_deck_deg")) st.geometry.angledDeckDeg = cNode.number("angled_deck_deg", st.geometry.angledDeckDeg);
+    if (cNode.has("length_m")) st.geometry.lengthM = cNode.number("length_m", st.geometry.lengthM);
+    if (cNode.has("flight_deck_width_m")) st.geometry.flightDeckWidthM = cNode.number("flight_deck_width_m", st.geometry.flightDeckWidthM);
+}
+
+inline double lerpAngleRad(double a0, double a1, double alpha) noexcept {
+    constexpr double kTwoPi = 2.0 * effects::carrier_math::kPi;
+    double d = std::fmod(a1 - a0 + effects::carrier_math::kPi, kTwoPi);
+    if (d < 0.0) d += kTwoPi;
+    d -= effects::carrier_math::kPi;
+    return a0 + d * alpha;
+}
+
+inline bool parseCarrierFrameNode(const core::Json& fNode, CarrierPlaybackTrack::Frame& fr) {
+    if (!fNode.isObject()) return false;
+    fr = CarrierPlaybackTrack::Frame{};
+    fr.simTimeS = fNode.number("t", 0.0);
+    if (!std::isfinite(fr.simTimeS)) return false;
+
+    const core::Json& cArr = fNode.child("carriers");
+    if (cArr.isArray()) {
+        fr.carriers.reserve(cArr.asArray().size());
+        fr.carrierHasVelocityNed.reserve(cArr.asArray().size());
+        for (const auto& cNode : cArr.asArray()) {
+            if (!cNode.isObject()) continue;
+            effects::CarrierState st{};
+            st.id = static_cast<effects::CarrierId>(std::max(1.0, cNode.number("id", 1.0)));
+            resolveCarrierPlaybackGeometry(st, cNode);
+            st.simTimeS = fr.simTimeS;
+            st.latitudeRad = cNode.number("lat_rad", 0.0);
+            st.longitudeRad = cNode.number("lon_rad", 0.0);
+            st.altitudeMslM = cNode.number("alt_m", 0.0);
+            st.rollRad = cNode.number("roll_rad", 0.0);
+            st.pitchRad = cNode.number("pitch_rad", 0.0);
+            st.yawRad = cNode.number("yaw_rad", 0.0);
+            st.steadyHeadingRad = cNode.number("steady_heading_rad", st.yawRad);
+            st.steadySpeedMs = cNode.number("speed_ms", cNode.number("steady_speed_ms", 12.0));
+            st.seaState = static_cast<int>(cNode.number("sea_state", 0.0));
+            effects::carrier_math::eulerToRotationShipToNed(st.rollRad, st.pitchRad, st.yawRad, st.rotationShipToNed);
+
+            bool hasPosEcef = false;
+            if (cNode.has("pos_ecef") && cNode.child("pos_ecef").isArray() &&
+                cNode.child("pos_ecef").asArray().size() >= 3u) {
+                readDoubleArray(cNode.child("pos_ecef"), st.positionEcef, 3u);
+                const double r2 = st.positionEcef[0] * st.positionEcef[0] +
+                                  st.positionEcef[1] * st.positionEcef[1] +
+                                  st.positionEcef[2] * st.positionEcef[2];
+                hasPosEcef = std::isfinite(r2) && r2 > 1.0;
+            }
+            if (!hasPosEcef) {
+                effects::carrier_math::geodeticToEcef(st.latitudeRad, st.longitudeRad, st.altitudeMslM, st.positionEcef);
+            }
+
+            bool hasRotEcef = false;
+            if (cNode.has("rot_ship_to_ecef") && cNode.child("rot_ship_to_ecef").isArray() &&
+                cNode.child("rot_ship_to_ecef").asArray().size() >= 9u) {
+                readDoubleArray(cNode.child("rot_ship_to_ecef"), st.rotationShipToEcef, 9u);
+                double norm2 = 0.0;
+                for (int k = 0; k < 9; ++k) norm2 += st.rotationShipToEcef[k] * st.rotationShipToEcef[k];
+                if (std::isfinite(norm2) && norm2 > 0.5) {
+                    orthonormalizeRotation(st.rotationShipToEcef);
+                    hasRotEcef = true;
+                }
+            }
+            if (!hasRotEcef) {
+                double rNedToEcef[9];
+                effects::carrier_math::nedToEcefMatrix(st.latitudeRad, st.longitudeRad, rNedToEcef);
+                effects::carrier_math::mulMat3(rNedToEcef, st.rotationShipToNed, st.rotationShipToEcef);
+            }
+
+            bool hasVelNed = false;
+            if (cNode.has("vel_ned_ms")) {
+                const core::Json& vNode = cNode.child("vel_ned_ms");
+                if (vNode.isArray() && vNode.asArray().size() >= 3u &&
+                    vNode.asArray()[0].isNumber() && vNode.asArray()[1].isNumber() && vNode.asArray()[2].isNumber()) {
+                    const double vn = vNode.asArray()[0].asNumber();
+                    const double ve = vNode.asArray()[1].asNumber();
+                    const double vd = vNode.asArray()[2].asNumber();
+                    if (std::isfinite(vn) && std::isfinite(ve) && std::isfinite(vd)) {
+                        st.velocityNedMs[0] = vn;
+                        st.velocityNedMs[1] = ve;
+                        st.velocityNedMs[2] = vd;
+                        double rNedToEcef[9];
+                        effects::carrier_math::nedToEcefMatrix(st.latitudeRad, st.longitudeRad, rNedToEcef);
+                        effects::carrier_math::mulMat3Vec(rNedToEcef, st.velocityNedMs, st.velocityEcefMs);
+                        hasVelNed = true;
+                    }
+                }
+            }
+
+            fr.carriers.push_back(std::move(st));
+            fr.carrierHasVelocityNed.push_back(hasVelNed ? 1u : 0u);
+        }
+    }
+
+    const core::Json& oArr = fNode.child("overlays");
+    if (oArr.isArray()) {
+        for (const auto& oNode : oArr.asArray()) {
+            if (!oNode.isObject()) continue;
+            effects::CarrierVisualOverlayState ov{};
+            ov.carrierId = static_cast<effects::CarrierId>(std::max(1.0, oNode.number("carrier_id", 1.0)));
+            ov.meatballNorm = oNode.number("meatball", 0.0);
+            ov.waveOffLights = oNode.boolean("wave_off", false);
+            ov.cutLights = oNode.boolean("cut", false);
+            const core::Json& we = oNode.child("wire_engaged");
+            if (we.isArray()) {
+                for (std::size_t i = 0; i < effects::CarrierGeometry::kWireCount && i < we.asArray().size(); ++i) {
+                    if (we.asArray()[i].isBool()) ov.wireEngaged[i] = we.asArray()[i].asBool();
+                }
+            }
+            const core::Json& wh = oNode.child("wire_hook_local");
+            if (wh.isArray()) {
+                for (std::size_t i = 0; i < effects::CarrierGeometry::kWireCount && i < wh.asArray().size(); ++i) {
+                    readDoubleArray(wh.asArray()[i], ov.wireHookShipLocal[i].data(), 3u);
+                }
+            }
+            const core::Json& wt = oNode.child("wire_tension_n");
+            if (wt.isArray()) {
+                for (std::size_t i = 0; i < effects::CarrierGeometry::kWireCount && i < wt.asArray().size(); ++i) {
+                    if (wt.asArray()[i].isNumber()) ov.wireTensionN[i] = wt.asArray()[i].asNumber();
+                }
+            }
+            const core::Json& cf = oNode.child("cat_firing");
+            if (cf.isArray()) {
+                for (std::size_t i = 0; i < effects::CarrierGeometry::kCatapultCount && i < cf.asArray().size(); ++i) {
+                    if (cf.asArray()[i].isBool()) ov.catapultFiring[i] = cf.asArray()[i].asBool();
+                }
+            }
+            const core::Json& cp = oNode.child("cat_progress");
+            if (cp.isArray()) {
+                for (std::size_t i = 0; i < effects::CarrierGeometry::kCatapultCount && i < cp.asArray().size(); ++i) {
+                    if (cp.asArray()[i].isNumber()) ov.catapultShuttleProgress[i] = cp.asArray()[i].asNumber();
+                }
+            }
+            fr.overlays.push_back(ov);
+        }
+    }
+
+    const core::Json& hArr = fNode.child("hooks");
+    if (hArr.isArray()) {
+        for (const auto& hNode : hArr.asArray()) {
+            if (!hNode.isObject()) continue;
+            CarrierPlaybackTrack::HookSample hs{};
+            hs.slot = static_cast<std::size_t>(std::max(0.0, hNode.number("slot", 0.0)));
+            hs.deployed01 = std::clamp(hNode.number("deployed", 0.0), 0.0, 1.0);
+            fr.hooks.push_back(hs);
+        }
+    }
+
+    return true;
+}
+
+inline const effects::CarrierState* findCarrierById(const std::vector<effects::CarrierState>& carriers,
+                                                    std::size_t hintIdx,
+                                                    effects::CarrierId id) noexcept {
+    if (hintIdx < carriers.size() && carriers[hintIdx].id == id) return &carriers[hintIdx];
+    for (const auto& c : carriers) {
+        if (c.id == id) return &c;
+    }
+    return nullptr;
+}
+
+} // namespace carrier_track_detail
+
+inline bool CarrierPlaybackTrack::loadSidecar(const std::filesystem::path& fsrecPath) {
+    clear();
+    if (fsrecPath.empty()) return false;
+    std::error_code ec;
+    std::filesystem::path sidecar = fsrecPath;
+    sidecar += ".carriers.json";
+    if (!std::filesystem::is_regular_file(sidecar, ec)) {
+        sidecar = fsrecPath;
+        sidecar.replace_extension(".carriers.json");
+        if (!std::filesystem::is_regular_file(sidecar, ec)) return false;
+    }
+
+    try {
+        std::ifstream in(sidecar, std::ios::binary);
+        if (!in) return false;
+        const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        const core::Json doc = core::Json::parse(text, sidecar.string());
+        const core::Json& framesNode = doc.child("frames");
+        if (!framesNode.isArray()) return false;
+
+        frames_.reserve(framesNode.asArray().size());
+        for (const auto& fNode : framesNode.asArray()) {
+            Frame fr{};
+            if (carrier_track_detail::parseCarrierFrameNode(fNode, fr)) {
+                frames_.push_back(std::move(fr));
+            }
+        }
+        std::sort(frames_.begin(), frames_.end(), [](const Frame& a, const Frame& b) {
+            return a.simTimeS < b.simTimeS;
+        });
+        if (!frames_.empty()) {
+            LOG_INFO("viewer") << "loaded carrier playback sidecar '" << sidecar.filename().string()
+                               << "' (" << frames_.size() << " keyframes)";
+            return true;
+        }
+    } catch (const std::exception& ex) {
+        LOG_WARN("viewer") << "failed to parse carrier sidecar '" << sidecar.string() << "': " << ex.what();
+    }
+    return false;
+}
+
+inline bool CarrierPlaybackTrack::loadScenarioCarriers(const std::filesystem::path& scenarioJsonPath) {
+    clear();
+    std::error_code ec;
+    if (scenarioJsonPath.empty() || !std::filesystem::is_regular_file(scenarioJsonPath, ec)) return false;
+
+    try {
+        std::ifstream in(scenarioJsonPath, std::ios::binary);
+        if (!in) return false;
+        const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        const core::Json doc = core::Json::parse(text, scenarioJsonPath.string());
+        const core::Json& cArr = doc.child("carriers");
+        if (!cArr.isArray() || cArr.asArray().empty()) return false;
+
+        Frame fr{};
+        fr.simTimeS = 0.0;
+        effects::CarrierId nextId = 1;
+        for (const auto& cNode : cArr.asArray()) {
+            if (!cNode.isObject()) continue;
+            effects::CarrierState st{};
+            st.id = nextId++;
+            carrier_track_detail::resolveCarrierPlaybackGeometry(st, cNode);
+            st.latitudeRad = cNode.number("latitude_deg", 0.0) * effects::carrier_math::kDegToRad;
+            st.longitudeRad = cNode.number("longitude_deg", 0.0) * effects::carrier_math::kDegToRad;
+            st.altitudeMslM = cNode.number("altitude_msl_m", 0.0);
+            st.steadyHeadingRad = cNode.number("heading_deg", 0.0) * effects::carrier_math::kDegToRad;
+            st.yawRad = st.steadyHeadingRad;
+            st.steadySpeedMs = cNode.number("speed_ms", 0.0);
+            st.seaState = static_cast<int>(cNode.number("sea_state", 0.0));
+            effects::carrier_math::geodeticToEcef(st.latitudeRad, st.longitudeRad, st.altitudeMslM, st.positionEcef);
+            double rNedToEcef[9];
+            effects::carrier_math::nedToEcefMatrix(st.latitudeRad, st.longitudeRad, rNedToEcef);
+            effects::carrier_math::eulerToRotationShipToNed(0.0, 0.0, st.yawRad, st.rotationShipToNed);
+            effects::carrier_math::mulMat3(rNedToEcef, st.rotationShipToNed, st.rotationShipToEcef);
+            fr.carriers.push_back(st);
+            fr.carrierHasVelocityNed.push_back(0u);
+
+            effects::CarrierVisualOverlayState ov{};
+            ov.carrierId = st.id;
+            fr.overlays.push_back(ov);
+        }
+        if (!fr.carriers.empty()) {
+            frames_.push_back(std::move(fr));
+            return true;
+        }
+    } catch (const std::exception& ex) {
+        LOG_WARN("viewer") << "failed to parse scenario carriers from '" << scenarioJsonPath.string() << "': " << ex.what();
+    }
+    return false;
+}
+
+inline bool CarrierPlaybackTrack::pollLiveCarriers(const std::filesystem::path& liveCarriersJsonPath) {
+    std::error_code ec;
+    if (liveCarriersJsonPath.empty() || !std::filesystem::is_regular_file(liveCarriersJsonPath, ec)) return false;
+    try {
+        std::ifstream in(liveCarriersJsonPath, std::ios::binary);
+        if (!in) return false;
+        const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        if (text.empty()) return false;
+        const core::Json doc = core::Json::parse(text, liveCarriersJsonPath.string());
+        const core::Json& framesNode = doc.child("frames");
+        if (!framesNode.isArray() || framesNode.asArray().empty()) return false;
+
+        std::vector<Frame> incoming;
+        incoming.reserve(framesNode.asArray().size());
+        for (const auto& fNode : framesNode.asArray()) {
+            Frame fr{};
+            if (carrier_track_detail::parseCarrierFrameNode(fNode, fr) && !fr.carriers.empty()) {
+                incoming.push_back(std::move(fr));
+            }
+        }
+        if (incoming.empty()) return false;
+
+        std::stable_sort(incoming.begin(), incoming.end(), [](const Frame& a, const Frame& b) {
+            return a.simTimeS < b.simTimeS;
+        });
+
+        std::vector<Frame> deduped;
+        deduped.reserve(incoming.size());
+        for (auto& fr : incoming) {
+            if (!deduped.empty() && fr.simTimeS <= deduped.back().simTimeS + 1e-6) {
+                deduped.back() = std::move(fr);
+            } else {
+                deduped.push_back(std::move(fr));
+            }
+        }
+
+        if (!isLiveStream_) {
+            frames_.clear();
+            isLiveStream_ = true;
+        } else if (!frames_.empty() && deduped.back().simTimeS + 0.5 < frames_.back().simTimeS) {
+            frames_.clear();
+        }
+
+        if (frames_.empty()) {
+            frames_ = std::move(deduped);
+        } else {
+            for (auto& fr : deduped) {
+                if (fr.simTimeS > frames_.back().simTimeS + 1e-6) {
+                    frames_.push_back(std::move(fr));
+                }
+            }
+        }
+
+        if (frames_.size() > kMaxLiveFrames) {
+            const std::size_t excess = frames_.size() - kMaxLiveFrames;
+            frames_.erase(frames_.begin(), frames_.begin() + static_cast<std::ptrdiff_t>(excess));
+        }
+
+        return !frames_.empty();
+    } catch (...) {
+    }
+    return false;
+}
+
+inline void CarrierPlaybackTrack::sample(double simTimeS,
+                                         std::vector<effects::CarrierState>& carriersOut,
+                                         std::vector<effects::CarrierVisualOverlayState>& overlaysOut,
+                                         std::vector<HookSample>& hooksOut) const {
+    carriersOut.clear();
+    overlaysOut.clear();
+    hooksOut.clear();
+    if (frames_.empty()) return;
+
+    if (simTimeS <= frames_.front().simTimeS) {
+        carriersOut = frames_.front().carriers;
+        overlaysOut = frames_.front().overlays;
+        hooksOut = frames_.front().hooks;
+        return;
+    }
+
+    if (simTimeS >= frames_.back().simTimeS) {
+        const Frame& last = frames_.back();
+        carriersOut = last.carriers;
+        overlaysOut = last.overlays;
+        hooksOut = last.hooks;
+        const double rawDt = simTimeS - last.simTimeS;
+        if (rawDt > 0.0 && std::isfinite(rawDt)) {
+            const double dt = std::min(rawDt, kMaxLiveExtrapolationS);
+            const Frame* prev = (frames_.size() >= 2u) ? &frames_[frames_.size() - 2u] : nullptr;
+            const double span = prev ? (last.simTimeS - prev->simTimeS) : 0.0;
+            for (std::size_t i = 0; i < carriersOut.size(); ++i) {
+                auto& c = carriersOut[i];
+                double velNed[3] = {0.0, 0.0, 0.0};
+                bool hasVel = false;
+                if (i < last.carrierHasVelocityNed.size() && last.carrierHasVelocityNed[i] != 0u) {
+                    velNed[0] = c.velocityNedMs[0];
+                    velNed[1] = c.velocityNedMs[1];
+                    velNed[2] = c.velocityNedMs[2];
+                    hasVel = std::isfinite(velNed[0]) && std::isfinite(velNed[1]) && std::isfinite(velNed[2]);
+                }
+                if (!hasVel && prev != nullptr && span > 1e-6) {
+                    if (const auto* prevC = carrier_track_detail::findCarrierById(prev->carriers, i, c.id)) {
+                        const double midLat = 0.5 * (prevC->latitudeRad + c.latitudeRad);
+                        double dLon = c.longitudeRad - prevC->longitudeRad;
+                        if (dLon > effects::carrier_math::kPi) dLon -= 2.0 * effects::carrier_math::kPi;
+                        else if (dLon < -effects::carrier_math::kPi) dLon += 2.0 * effects::carrier_math::kPi;
+                        velNed[0] = (c.latitudeRad - prevC->latitudeRad) * effects::carrier_math::kEarthMeanR / span;
+                        velNed[1] = dLon * effects::carrier_math::kEarthMeanR * std::max(std::cos(midLat), 1e-6) / span;
+                        velNed[2] = -(c.altitudeMslM - prevC->altitudeMslM) / span;
+                        hasVel = std::isfinite(velNed[0]) && std::isfinite(velNed[1]) && std::isfinite(velNed[2]);
+                    }
+                }
+                if (!hasVel && isLiveStream_ && std::isfinite(c.steadySpeedMs) && std::abs(c.steadySpeedMs) > 1e-6) {
+                    velNed[0] = c.steadySpeedMs * std::cos(c.steadyHeadingRad);
+                    velNed[1] = c.steadySpeedMs * std::sin(c.steadyHeadingRad);
+                    velNed[2] = 0.0;
+                    hasVel = true;
+                }
+                if (hasVel) {
+                    const double cLat = std::max(std::cos(c.latitudeRad), 1e-6);
+                    c.latitudeRad += (velNed[0] * dt) / effects::carrier_math::kEarthMeanR;
+                    c.longitudeRad += (velNed[1] * dt) / (effects::carrier_math::kEarthMeanR * cLat);
+                    c.altitudeMslM -= velNed[2] * dt;
+                    c.velocityNedMs[0] = velNed[0];
+                    c.velocityNedMs[1] = velNed[1];
+                    c.velocityNedMs[2] = velNed[2];
+                    double rNedToEcef[9];
+                    effects::carrier_math::nedToEcefMatrix(c.latitudeRad, c.longitudeRad, rNedToEcef);
+                    effects::carrier_math::geodeticToEcef(c.latitudeRad, c.longitudeRad, c.altitudeMslM, c.positionEcef);
+                    effects::carrier_math::mulMat3(rNedToEcef, c.rotationShipToNed, c.rotationShipToEcef);
+                    effects::carrier_math::mulMat3Vec(rNedToEcef, c.velocityNedMs, c.velocityEcefMs);
+                    c.simTimeS = last.simTimeS + dt;
+                }
+            }
+        }
+        return;
+    }
+
+    const auto it = std::upper_bound(frames_.begin(), frames_.end(), simTimeS,
+                                     [](double t, const Frame& f) { return t < f.simTimeS; });
+    const Frame& f1 = *it;
+    const Frame& f0 = *(it - 1);
+    const double span = std::max(f1.simTimeS - f0.simTimeS, 1e-6);
+    const double alpha = std::clamp((simTimeS - f0.simTimeS) / span, 0.0, 1.0);
+
+    carriersOut = f0.carriers;
+    for (std::size_t i = 0; i < carriersOut.size(); ++i) {
+        const auto* c1 = carrier_track_detail::findCarrierById(f1.carriers, i, carriersOut[i].id);
+        if (!c1) continue;
+        const auto& c0 = f0.carriers[i];
+        carriersOut[i].latitudeRad = c0.latitudeRad * (1.0 - alpha) + c1->latitudeRad * alpha;
+        carriersOut[i].longitudeRad = carrier_track_detail::lerpAngleRad(c0.longitudeRad, c1->longitudeRad, alpha);
+        carriersOut[i].altitudeMslM = c0.altitudeMslM * (1.0 - alpha) + c1->altitudeMslM * alpha;
+        carriersOut[i].rollRad = c0.rollRad * (1.0 - alpha) + c1->rollRad * alpha;
+        carriersOut[i].pitchRad = c0.pitchRad * (1.0 - alpha) + c1->pitchRad * alpha;
+        carriersOut[i].yawRad = carrier_track_detail::lerpAngleRad(c0.yawRad, c1->yawRad, alpha);
+        effects::carrier_math::eulerToRotationShipToNed(
+            carriersOut[i].rollRad, carriersOut[i].pitchRad, carriersOut[i].yawRad,
+            carriersOut[i].rotationShipToNed);
+        for (int k = 0; k < 3; ++k) {
+            carriersOut[i].positionEcef[k] = c0.positionEcef[k] * (1.0 - alpha) + c1->positionEcef[k] * alpha;
+            carriersOut[i].velocityNedMs[k] = c0.velocityNedMs[k] * (1.0 - alpha) + c1->velocityNedMs[k] * alpha;
+            carriersOut[i].velocityEcefMs[k] = c0.velocityEcefMs[k] * (1.0 - alpha) + c1->velocityEcefMs[k] * alpha;
+        }
+        for (int k = 0; k < 9; ++k) {
+            carriersOut[i].rotationShipToEcef[k] =
+                c0.rotationShipToEcef[k] * (1.0 - alpha) + c1->rotationShipToEcef[k] * alpha;
+        }
+        carrier_track_detail::orthonormalizeRotation(carriersOut[i].rotationShipToEcef);
+        carriersOut[i].simTimeS = simTimeS;
+    }
+
+    overlaysOut = f0.overlays;
+    for (std::size_t i = 0; i < overlaysOut.size() && i < f1.overlays.size(); ++i) {
+        if (overlaysOut[i].carrierId != f1.overlays[i].carrierId) continue;
+        overlaysOut[i].meatballNorm =
+            f0.overlays[i].meatballNorm * (1.0 - alpha) + f1.overlays[i].meatballNorm * alpha;
+        for (std::size_t w = 0; w < effects::CarrierGeometry::kWireCount; ++w) {
+            if (f0.overlays[i].wireEngaged[w] && f1.overlays[i].wireEngaged[w]) {
+                for (std::size_t k = 0; k < 3u; ++k) {
+                    overlaysOut[i].wireHookShipLocal[w][k] =
+                        f0.overlays[i].wireHookShipLocal[w][k] * (1.0 - alpha) +
+                        f1.overlays[i].wireHookShipLocal[w][k] * alpha;
+                }
+                overlaysOut[i].wireTensionN[w] =
+                    f0.overlays[i].wireTensionN[w] * (1.0 - alpha) + f1.overlays[i].wireTensionN[w] * alpha;
+            }
+        }
+        for (std::size_t c = 0; c < effects::CarrierGeometry::kCatapultCount; ++c) {
+            if (f0.overlays[i].catapultFiring[c] && f1.overlays[i].catapultFiring[c]) {
+                overlaysOut[i].catapultShuttleProgress[c] =
+                    f0.overlays[i].catapultShuttleProgress[c] * (1.0 - alpha) +
+                    f1.overlays[i].catapultShuttleProgress[c] * alpha;
+            }
+        }
+    }
+
+    hooksOut = f0.hooks;
+    for (std::size_t i = 0; i < hooksOut.size() && i < f1.hooks.size(); ++i) {
+        if (hooksOut[i].slot == f1.hooks[i].slot) {
+            hooksOut[i].deployed01 =
+                f0.hooks[i].deployed01 * (1.0 - alpha) + f1.hooks[i].deployed01 * alpha;
+        }
+    }
+}
 
 } // namespace fsim::app

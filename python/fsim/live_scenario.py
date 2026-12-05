@@ -22,6 +22,7 @@ Core product architecture:
 from __future__ import annotations
 
 import ast
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
@@ -1202,7 +1203,9 @@ class LiveSimulation:
         self._pending_catapults: list[dict[str, Any]] = []
         self._pending_c2_roles: list[dict[str, Any]] = []
         self._carrier_frames: list[dict[str, Any]] = []
+        self._live_carrier_ring: deque[dict[str, Any]] = deque(maxlen=24)
         self._last_carrier_record_s: float = -1e9
+        self._last_live_carrier_sample_s: float = -1e9
         self._last_live_carrier_write_s: float = -1e9
         self._focus_callsign: str | None = None
         self._env_cache: dict[str, float] = {
@@ -2715,6 +2718,17 @@ class LiveSimulation:
         c_rows = []
         o_rows = []
         for cst in carriers:
+            raw_vel_ned = getattr(cst, "velocity_ned_ms", None)
+            if (
+                raw_vel_ned is not None
+                and len(raw_vel_ned) == 3
+                and all(math.isfinite(float(v)) for v in raw_vel_ned)
+            ):
+                vel_ned_ms = [float(raw_vel_ned[0]), float(raw_vel_ned[1]), float(raw_vel_ned[2])]
+            else:
+                hdg_rad = float(cst.steady_heading_rad)
+                spd_ms = float(cst.steady_speed_ms)
+                vel_ned_ms = [spd_ms * math.cos(hdg_rad), spd_ms * math.sin(hdg_rad), 0.0]
             c_rows.append(
                 {
                     "id": int(cst.id),
@@ -2727,6 +2741,7 @@ class LiveSimulation:
                     "yaw_rad": float(cst.yaw_rad),
                     "steady_heading_rad": float(cst.steady_heading_rad),
                     "speed_ms": float(cst.steady_speed_ms),
+                    "vel_ned_ms": vel_ned_ms,
                     "sea_state": int(cst.sea_state),
                     "deck_height_msl_m": float(cst.deck_height_msl_m),
                     "angled_deck_deg": float(cst.angled_deck_deg),
@@ -2765,10 +2780,13 @@ class LiveSimulation:
         need_rec = (self._record_path is not None) and (
             force or (now_s - self._last_carrier_record_s) >= max(0.02, self._record_interval_s)
         )
-        need_live = (self._live_carriers_path is not None) and (
-            force or (now_s - self._last_live_carrier_write_s) >= 0.04
+        need_live_write = (self._live_carriers_path is not None) and (
+            force or (now_s - self._last_live_carrier_write_s) >= 0.033
         )
-        if not need_rec and not need_live:
+        need_live_sample = (self._live_carriers_path is not None) and (
+            force or need_live_write or (now_s - self._last_live_carrier_sample_s) >= 0.025
+        )
+        if not need_rec and not need_live_sample and not need_live_write:
             return
         frame = self._build_carrier_frame()
         if frame is None:
@@ -2776,13 +2794,26 @@ class LiveSimulation:
         if need_rec:
             self._carrier_frames.append(frame)
             self._last_carrier_record_s = now_s
-        if need_live and self._live_carriers_path is not None:
-            self._last_live_carrier_write_s = now_s
+        if need_live_sample and self._live_carriers_path is not None:
+            self._last_live_carrier_sample_s = now_s
+            if self._live_carrier_ring:
+                last_t = float(self._live_carrier_ring[-1].get("t", 0.0))
+                if now_s + 0.5 < last_t:
+                    self._live_carrier_ring.clear()
+                    self._live_carrier_ring.append(frame)
+                elif now_s > last_t + 1e-6:
+                    self._live_carrier_ring.append(frame)
+                elif abs(now_s - last_t) <= 1e-6:
+                    self._live_carrier_ring[-1] = frame
+            else:
+                self._live_carrier_ring.append(frame)
+        if need_live_write and self._live_carriers_path is not None and self._live_carrier_ring:
             try:
                 _atomic_write_text(
                     self._live_carriers_path,
-                    json.dumps({"schema": "fsim.carriers.v1", "frames": [frame]}),
+                    json.dumps({"schema": "fsim.carriers.v1", "frames": list(self._live_carrier_ring)}),
                 )
+                self._last_live_carrier_write_s = now_s
             except OSError:
                 pass
 
@@ -2949,6 +2980,7 @@ class LiveSimulation:
         self._vehicle_slots.clear()
         self._pending_catapults.clear()
         self._carrier_frames.clear()
+        self._live_carrier_ring.clear()
         self._closed = True
         return final_status
 

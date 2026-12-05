@@ -4,6 +4,7 @@
 #include "applications/viewer/CameraDirector.h"
 #include "applications/viewer/LiveMirrorSessionSource.h"
 #include "applications/viewer/ReplaySessionSource.h"
+#include "applications/viewer/ScenarioLoader.h"
 #include "applications/viewer/SessionSnapshot.h"
 #include "applications/viewer/TacticalHudBuilder.h"
 #include "applications/viewer/ViewerResetCoordinator.h"
@@ -26,7 +27,10 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -1008,4 +1012,202 @@ TEST_CASE("TacticalOverlays and FogOfWarView align projections and clip strictly
     }
 
     ImGui::DestroyContext();
+}
+
+namespace {
+
+std::string buildLiveCarriersJson(const std::vector<double>& times,
+                                  double baseLatRad,
+                                  double baseLonRad,
+                                  double baseAltM,
+                                  double vN,
+                                  double vE,
+                                  double vD,
+                                  bool includeVelNed,
+                                  const std::string& carrierName = "CV-16") {
+    const double hdgRad = std::atan2(vE, vN);
+    const double speedMs = std::hypot(vN, vE);
+    const double cLatBase = std::cos(baseLatRad);
+    std::ostringstream os;
+    os << std::setprecision(15);
+    os << "{\"schema\":\"fsim.carriers.v1\",\"frames\":[";
+    for (std::size_t idx = 0; idx < times.size(); ++idx) {
+        const double t = times[idx];
+        const double lat = baseLatRad + (vN * t) / effects::carrier_math::kEarthMeanR;
+        const double lon = baseLonRad + (vE * t) / (effects::carrier_math::kEarthMeanR * cLatBase);
+        const double alt = baseAltM - vD * t;
+        double posEcef[3];
+        effects::carrier_math::geodeticToEcef(lat, lon, alt, posEcef);
+        double rShipToNed[9], rNedToEcef[9], rShipToEcef[9];
+        effects::carrier_math::eulerToRotationShipToNed(0.01, 0.005, hdgRad, rShipToNed);
+        effects::carrier_math::nedToEcefMatrix(lat, lon, rNedToEcef);
+        effects::carrier_math::mulMat3(rNedToEcef, rShipToNed, rShipToEcef);
+        if (idx > 0u) os << ",";
+        os << "{\"t\":" << t << ",\"carriers\":[{\"id\":1,\"name\":\"" << carrierName << "\","
+           << "\"lat_rad\":" << lat << ",\"lon_rad\":" << lon << ",\"alt_m\":" << alt << ","
+           << "\"roll_rad\":0.01,\"pitch_rad\":0.005,\"yaw_rad\":" << hdgRad << ","
+           << "\"steady_heading_rad\":" << hdgRad << ",\"speed_ms\":" << speedMs << ","
+           << "\"sea_state\":3,\"deck_height_msl_m\":17.5,\"angled_deck_deg\":-7.0,";
+        if (includeVelNed) {
+            os << "\"vel_ned_ms\":[" << vN << "," << vE << "," << vD << "],";
+        }
+        os << "\"pos_ecef\":[" << posEcef[0] << "," << posEcef[1] << "," << posEcef[2] << "],"
+           << "\"rot_ship_to_ecef\":["
+           << rShipToEcef[0] << "," << rShipToEcef[1] << "," << rShipToEcef[2] << ","
+           << rShipToEcef[3] << "," << rShipToEcef[4] << "," << rShipToEcef[5] << ","
+           << rShipToEcef[6] << "," << rShipToEcef[7] << "," << rShipToEcef[8] << "]}],"
+           << "\"overlays\":[{\"carrier_id\":1,\"meatball\":" << (0.1 * t) << ",\"wave_off\":false,\"cut\":false}],"
+           << "\"hooks\":[{\"slot\":0,\"deployed\":" << std::min(1.0, 0.25 * t) << "}]}";
+    }
+    os << "]}";
+    return os.str();
+}
+
+void writeTextFile(const std::filesystem::path& path, const std::string& content) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    REQUIRE(out.good());
+    out << content;
+    out.flush();
+    REQUIRE(out.good());
+}
+
+} // namespace
+
+TEST_CASE("CarrierPlaybackTrack merges live frames monotonically, dead-reckons smoothly, and resets on stream restart",
+          "[viewer][carrier][live]") {
+    const auto dir = std::filesystem::temp_directory_path() /
+                     ("fsim_carrier_live_sync_" + std::to_string(platform::currentProcessId()));
+    std::filesystem::create_directories(dir);
+    const auto liveJson = dir / "live_carriers.json";
+
+    constexpr double kBaseLat = 21.5 * effects::carrier_math::kDegToRad;
+    constexpr double kBaseLon = 115.2 * effects::carrier_math::kDegToRad;
+    constexpr double kBaseAlt = 0.15;
+    constexpr double kVn = 11.258330249197702; // 13.0 m/s @ 030 deg
+    constexpr double kVe = 6.5;
+    constexpr double kVd = -0.20;              // gentle +0.20 m/s heave upward
+    const double cLat = std::cos(kBaseLat);
+
+    CarrierPlaybackTrack track;
+    std::vector<effects::CarrierState> carriers;
+    std::vector<effects::CarrierVisualOverlayState> overlays;
+    std::vector<CarrierPlaybackTrack::HookSample> hooks;
+
+    // (a) Multi-frame monotonic merge: overlapping rolling polls append strictly newer frames without clearing history.
+    writeTextFile(liveJson, buildLiveCarriersJson({0.0, 0.025, 0.050}, kBaseLat, kBaseLon, kBaseAlt, kVn, kVe, kVd, true));
+    REQUIRE(track.pollLiveCarriers(liveJson));
+    CHECK(track.frameCount() == 3u);
+
+    writeTextFile(liveJson, buildLiveCarriersJson({0.025, 0.050, 0.075, 0.100}, kBaseLat, kBaseLon, kBaseAlt, kVn, kVe, kVd, true));
+    REQUIRE(track.pollLiveCarriers(liveJson));
+    CHECK(track.frameCount() == 5u);
+
+    // Re-polling identical file keeps frame count unchanged and preserves history.
+    REQUIRE(track.pollLiveCarriers(liveJson));
+    CHECK(track.frameCount() == 5u);
+
+    // (b) Smooth interpolation inside [0.0, 0.100] and C0/C1-continuous velocity dead-reckoning beyond 0.100 up to 0.50 s.
+    auto checkExpectedPose = [&](double queryT, double expectedEffectiveT, double posTolM) {
+        track.sample(queryT, carriers, overlays, hooks);
+        REQUIRE(carriers.size() == 1u);
+        const double expLat = kBaseLat + (kVn * expectedEffectiveT) / effects::carrier_math::kEarthMeanR;
+        const double expLon = kBaseLon + (kVe * expectedEffectiveT) / (effects::carrier_math::kEarthMeanR * cLat);
+        const double expAlt = kBaseAlt - kVd * expectedEffectiveT;
+        double expEcef[3];
+        effects::carrier_math::geodeticToEcef(expLat, expLon, expAlt, expEcef);
+        const double errM = std::sqrt(
+            (carriers[0].positionEcef[0] - expEcef[0]) * (carriers[0].positionEcef[0] - expEcef[0]) +
+            (carriers[0].positionEcef[1] - expEcef[1]) * (carriers[0].positionEcef[1] - expEcef[1]) +
+            (carriers[0].positionEcef[2] - expEcef[2]) * (carriers[0].positionEcef[2] - expEcef[2]));
+        CHECK(errM < posTolM);
+        CHECK(carriers[0].altitudeMslM == Catch::Approx(expAlt).margin(1e-4));
+        CHECK(carriers[0].velocityNedMs[0] == Catch::Approx(kVn).margin(1e-4));
+        CHECK(carriers[0].velocityNedMs[1] == Catch::Approx(kVe).margin(1e-4));
+        CHECK(carriers[0].velocityNedMs[2] == Catch::Approx(kVd).margin(1e-4));
+    };
+
+    // Midpoint interpolation between 0.050 and 0.075
+    checkExpectedPose(0.0625, 0.0625, 0.01);
+    REQUIRE(overlays.size() == 1u);
+    CHECK(overlays[0].meatballNorm == Catch::Approx(0.00625).margin(1e-5));
+    REQUIRE(hooks.size() == 1u);
+    CHECK(hooks[0].deployed01 == Catch::Approx(0.25 * 0.0625).margin(1e-5));
+
+    // Boundary continuity across t = 0.100 (interpolation -> dead-reckoning): zero snap, zero freeze.
+    track.sample(0.0999, carriers, overlays, hooks);
+    REQUIRE(carriers.size() == 1u);
+    const double pBefore[3] = {carriers[0].positionEcef[0], carriers[0].positionEcef[1], carriers[0].positionEcef[2]};
+
+    track.sample(0.1000, carriers, overlays, hooks);
+    REQUIRE(carriers.size() == 1u);
+    const double pAt[3] = {carriers[0].positionEcef[0], carriers[0].positionEcef[1], carriers[0].positionEcef[2]};
+
+    track.sample(0.1001, carriers, overlays, hooks);
+    REQUIRE(carriers.size() == 1u);
+    const double pAfter[3] = {carriers[0].positionEcef[0], carriers[0].positionEcef[1], carriers[0].positionEcef[2]};
+
+    const double stepBeforeM = std::sqrt((pAt[0] - pBefore[0]) * (pAt[0] - pBefore[0]) +
+                                         (pAt[1] - pBefore[1]) * (pAt[1] - pBefore[1]) +
+                                         (pAt[2] - pBefore[2]) * (pAt[2] - pBefore[2]));
+    const double stepAfterM = std::sqrt((pAfter[0] - pAt[0]) * (pAfter[0] - pAt[0]) +
+                                        (pAfter[1] - pAt[1]) * (pAfter[1] - pAt[1]) +
+                                        (pAfter[2] - pAt[2]) * (pAfter[2] - pAt[2]));
+    const double expectedStepM = std::sqrt(kVn * kVn + kVe * kVe + kVd * kVd) * 0.0001;
+    CHECK(stepBeforeM == Catch::Approx(expectedStepM).margin(1e-3));
+    CHECK(stepAfterM == Catch::Approx(expectedStepM).margin(1e-3));
+
+    // Dead-reckoning at +0.05 s, +0.25 s, +0.50 s leads stays locked to 13 m/s motion.
+    checkExpectedPose(0.150, 0.150, 0.02);
+    checkExpectedPose(0.350, 0.350, 0.02);
+    checkExpectedPose(0.600, 0.600, 0.02);
+
+    // Bounded live lead: dt > 0.50 s saturates smoothly at 0.50 s without runaway or backward snap.
+    checkExpectedPose(1.500, 0.600, 0.02);
+
+    // Finite-difference fallback when vel_ned_ms is omitted in JSON still extrapolates seamlessly.
+    {
+        CarrierPlaybackTrack noVelTrack;
+        const auto noVelJson = dir / "live_carriers_novel.json";
+        writeTextFile(noVelJson, buildLiveCarriersJson({0.0, 0.025, 0.050}, kBaseLat, kBaseLon, kBaseAlt, kVn, kVe, kVd, false));
+        REQUIRE(noVelTrack.pollLiveCarriers(noVelJson));
+        noVelTrack.sample(0.250, carriers, overlays, hooks);
+        REQUIRE(carriers.size() == 1u);
+        const double expLat = kBaseLat + (kVn * 0.250) / effects::carrier_math::kEarthMeanR;
+        const double expLon = kBaseLon + (kVe * 0.250) / (effects::carrier_math::kEarthMeanR * cLat);
+        const double expAlt = kBaseAlt - kVd * 0.250;
+        double expEcef[3];
+        effects::carrier_math::geodeticToEcef(expLat, expLon, expAlt, expEcef);
+        const double errM = std::sqrt(
+            (carriers[0].positionEcef[0] - expEcef[0]) * (carriers[0].positionEcef[0] - expEcef[0]) +
+            (carriers[0].positionEcef[1] - expEcef[1]) * (carriers[0].positionEcef[1] - expEcef[1]) +
+            (carriers[0].positionEcef[2] - expEcef[2]) * (carriers[0].positionEcef[2] - expEcef[2]));
+        CHECK(errM < 0.02);
+        CHECK(carriers[0].altitudeMslM == Catch::Approx(expAlt).margin(1e-4));
+    }
+
+    // Rolling window cap trims oldest frames to <= 128 without dropping newest frames.
+    std::vector<double> manyTimes;
+    manyTimes.reserve(150u);
+    for (int k = 1; k <= 150; ++k) manyTimes.push_back(0.100 + 0.025 * static_cast<double>(k));
+    writeTextFile(liveJson, buildLiveCarriersJson(manyTimes, kBaseLat, kBaseLon, kBaseAlt, kVn, kVe, kVd, true));
+    REQUIRE(track.pollLiveCarriers(liveJson));
+    CHECK(track.frameCount() == CarrierPlaybackTrack::kMaxLiveFrames);
+    const double lastT = manyTimes.back(); // 3.85 s
+
+    // Small out-of-order jitter (< 0.5 s behind tail) must NOT clear the track.
+    writeTextFile(liveJson, buildLiveCarriersJson({lastT - 0.15}, kBaseLat, kBaseLon, kBaseAlt, kVn, kVe, kVd, true));
+    REQUIRE(track.pollLiveCarriers(liveJson));
+    CHECK(track.frameCount() == CarrierPlaybackTrack::kMaxLiveFrames);
+
+    // (c) Genuine stream restart (incoming.back().simTimeS + 0.5 < frames_.back().simTimeS) resets frames cleanly.
+    writeTextFile(liveJson, buildLiveCarriersJson({0.0, 0.025}, kBaseLat, kBaseLon, kBaseAlt, kVn, kVe, kVd, true, "CV-18"));
+    REQUIRE(track.pollLiveCarriers(liveJson));
+    CHECK(track.frameCount() == 2u);
+    track.sample(0.025, carriers, overlays, hooks);
+    REQUIRE(carriers.size() == 1u);
+    CHECK(carriers[0].name == "CV-18");
+    CHECK(carriers[0].simTimeS == Catch::Approx(0.025));
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
 }

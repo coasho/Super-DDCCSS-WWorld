@@ -137,6 +137,9 @@ std::vector<wchar_t> buildChildEnvironmentBlock(const std::filesystem::path& bui
         if (!combined.empty()) entries.emplace_back(key, combined);
     };
 
+    // Keep buildPythonDir first on PYTHONPATH so `fsim._native.pyd` loads cleanly;
+    // `tools/arena/scenario_runner.py` then prepends `<repo>/python/fsim` to `fsim.__path__`
+    // and hot-loads `<repo>/python/fsim/live_scenario.py` ahead of any staged copy.
     std::vector<std::wstring> pyPrefixes;
     if (!buildPythonDir.empty()) pyPrefixes.push_back(buildPythonDir.wstring());
     if (!repoPythonDir.empty()) pyPrefixes.push_back(repoPythonDir.wstring());
@@ -153,6 +156,7 @@ std::vector<wchar_t> buildChildEnvironmentBlock(const std::filesystem::path& bui
 
     if (!binDir.empty()) upsert(L"FSIM_DLL_DIR", binDir.wstring());
     if (!buildPythonDir.empty()) upsert(L"FSIM_PYTHON_DIR", buildPythonDir.wstring());
+    if (!repoPythonDir.empty()) upsert(L"FSIM_REPO_PYTHON_DIR", repoPythonDir.wstring());
     upsert(L"PYTHONDONTWRITEBYTECODE", L"1");
     upsert(L"PYTHONUNBUFFERED", L"1");
     upsert(L"PYTHONIOENCODING", L"utf-8");
@@ -519,8 +523,15 @@ bool LivePythonRunner::start(const LivePythonLaunchConfig& config, std::string& 
         config.pythonExecutable.empty() ? resolvePythonExecutable() : config.pythonExecutable;
     const std::filesystem::path buildPyDir =
         config.buildPythonDir.empty() ? resolveBuildPythonDir(repoRoot) : config.buildPythonDir;
-    const std::filesystem::path binDir =
+    std::filesystem::path binDir =
         config.binDir.empty() ? platform::executableDir() : config.binDir;
+    if (!buildPyDir.empty() &&
+        (binDir.empty() || !std::filesystem::is_regular_file(binDir / "libfsim.dll", ec))) {
+        const auto buildBin = buildPyDir.parent_path() / "bin";
+        if (std::filesystem::is_regular_file(buildBin / "libfsim.dll", ec)) {
+            binDir = buildBin;
+        }
+    }
     const std::filesystem::path scenariosDir =
         config.scenariosDir.empty() ? (repoRoot / "scenarios") : config.scenariosDir;
 

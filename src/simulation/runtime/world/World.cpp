@@ -34,10 +34,12 @@
 #include <fstream>
 #include <sstream>
 #include "foundation/core/Geodesy.h"
+#include "foundation/core/RunwayCatalog.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <set>
 #include <stdexcept>
@@ -154,6 +156,27 @@ std::shared_ptr<const control::VehicleProfile> readAircraftProfile(const std::st
     return profile;
 }
 
+/// Flat sea-level ground provider that honours global runway catalog elevations
+/// (e.g. KSFO 28R at ~3.96 m MSL) so `terrain=false` worlds match `RunwayVisuals`
+/// slab height while keeping all off-airport / open-ocean coordinates at exact `baseElevationM_`.
+class RunwayAwareFlatGround final : public sim::GroundProvider {
+public:
+    explicit RunwayAwareFlatGround(double baseElevationM = 0.0)
+        : baseElevationM_(baseElevationM), catalog_(core::RunwayCatalog::global()) {}
+
+    double heightAboveEllipsoidM(double latitudeRad, double longitudeRad) const override {
+        return catalog_.flattenHeightM(latitudeRad, longitudeRad, baseElevationM_, false);
+    }
+
+    double resolutionM() const noexcept override {
+        return std::numeric_limits<double>::infinity();
+    }
+
+private:
+    double baseElevationM_;
+    const core::RunwayCatalog& catalog_;
+};
+
 } // namespace
 
 bool World::setPayloadProvidersV1(const ms::components::ProviderRegistryV1& providers,std::string& error) {
@@ -232,7 +255,7 @@ World::World(const WorldOptions& options)
         terrain_ = std::make_shared<io::TerrainTiles>(to);
         ground_ = terrain_;
     } else {
-        ground_ = std::make_shared<sim::FlatGround>(0.0);
+        ground_ = std::make_shared<RunwayAwareFlatGround>(0.0);
     }
     carriers_ = std::make_shared<effects::CarrierFleet>();
     ground_ = std::make_shared<effects::CarrierGroundProvider>(carriers_, ground_);
