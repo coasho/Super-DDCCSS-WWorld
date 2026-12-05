@@ -648,7 +648,9 @@ FSIM_API int fsim_world_add_carrier(fsim_world* world, const fsim_carrier_spec* 
     if (!world || !spec || !out_id || spec->struct_size < sizeof(fsim_carrier_spec))
         return fail(FSIM_INVALID_ARGUMENT, "fsim_world_add_carrier: bad arguments");
     return guard("fsim_world_add_carrier", [&] {
-        fsim::effects::CarrierSpec cs{};
+        fsim::effects::CarrierSpec cs = (spec->name && spec->name[0])
+            ? fsim::effects::makeCarrierPreset(spec->name)
+            : fsim::effects::CarrierSpec{};
         if (spec->name && spec->name[0]) cs.name = spec->name;
         cs.latitudeRad = spec->latitude_rad;
         cs.longitudeRad = spec->longitude_rad;
@@ -656,7 +658,7 @@ FSIM_API int fsim_world_add_carrier(fsim_world* world, const fsim_carrier_spec* 
         cs.speedMs = spec->speed_ms;
         cs.seaState = spec->sea_state;
         cs.waveDirectionRad = spec->wave_direction_rad;
-        cs.seed = spec->seed ? spec->seed : 0x43564E3738ull;
+        if (spec->seed) cs.seed = spec->seed;
         *out_id = world->world.addCarrier(cs);
         return *out_id != fsim::effects::kNoCarrier ? FSIM_OK : fail(FSIM_ERROR, "fsim_world_add_carrier: failed to add carrier");
     });

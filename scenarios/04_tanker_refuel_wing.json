@@ -116,7 +116,7 @@
         "tanker_callsign": "blue-shell-1",
         "refuel_method": "boom",
         "queue_position": 1,
-        "target_transfer_kg": 450.0,
+        "target_transfer_kg": 700.0,
         "orbit_altitude_m": 6493.0,
         "orbit_speed_ms": 205.0
       }
@@ -161,7 +161,7 @@
         "tanker_callsign": "blue-texaco-2",
         "refuel_method": "drogue",
         "queue_position": 1,
-        "target_transfer_kg": 260.0,
+        "target_transfer_kg": 340.0,
         "orbit_altitude_m": 6794.0,
         "orbit_speed_ms": 205.0
       }

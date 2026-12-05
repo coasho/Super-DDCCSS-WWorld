@@ -354,6 +354,44 @@ bool CarrierFleet::primaryCarrierState(CarrierState& out) const noexcept {
     return true;
 }
 
+bool CarrierFleet::nearestCarrierState(const double posEcef[3], double latRad, double lonRad,
+                                       CarrierState& out) const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (carriers_.empty()) return false;
+    if (carriers_.size() == 1u) {
+        out = carriers_.front().state;
+        return true;
+    }
+    const bool haveEcef = posEcef != nullptr &&
+                          std::isfinite(posEcef[0]) && std::isfinite(posEcef[1]) && std::isfinite(posEcef[2]) &&
+                          (posEcef[0] * posEcef[0] + posEcef[1] * posEcef[1] + posEcef[2] * posEcef[2]) > 1e10;
+    const Entry* best = &carriers_.front();
+    double bestDist2 = std::numeric_limits<double>::infinity();
+    for (const Entry& e : carriers_) {
+        double local[3] = {0.0, 0.0, 0.0};
+        carrier_math::geodeticToShipLocal(e.state, latRad, lonRad, e.state.geometry.deckHeightMslM, local);
+        if (e.state.geometry.isPointOnDeck(local[0], local[1])) {
+            out = e.state;
+            return true;
+        }
+        double d2 = 0.0;
+        if (haveEcef) {
+            const double dx = posEcef[0] - e.state.positionEcef[0];
+            const double dy = posEcef[1] - e.state.positionEcef[1];
+            const double dz = posEcef[2] - e.state.positionEcef[2];
+            d2 = dx * dx + dy * dy + dz * dz;
+        } else {
+            d2 = local[0] * local[0] + local[1] * local[1];
+        }
+        if (d2 < bestDist2) {
+            bestDist2 = d2;
+            best = &e;
+        }
+    }
+    out = best->state;
+    return true;
+}
+
 bool CarrierFleet::sampleDeckContact(double latRad, double lonRad, double altMslM,
                                      DeckContactSample& out) const noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -718,14 +756,22 @@ void CarrierDeckEffect::apply(EffectContext& ctx) {
     const sim::VehicleState& s = ctx.state;
     const double dt = std::max(ctx.dt, 1e-4);
 
-    // Resolve target carrier
+    // Resolve target carrier: explicit config first, then active engaged/launching ship, then nearest ship in fleet.
     CarrierState carrier{};
     bool haveCarrier = false;
     if (cfg_.carrierId != kNoCarrier) {
         haveCarrier = fleet_->carrierState(cfg_.carrierId, carrier);
     }
+    if (!haveCarrier && tel_.carrierId != kNoCarrier &&
+        (tel_.catapultPhase == CatapultPhase::Hookup ||
+         tel_.catapultPhase == CatapultPhase::Tension ||
+         tel_.catapultPhase == CatapultPhase::Stroke ||
+         tel_.arrestPhase == ArrestPhase::Engaged ||
+         tel_.arrestPhase == ArrestPhase::Arrested)) {
+        haveCarrier = fleet_->carrierState(tel_.carrierId, carrier);
+    }
     if (!haveCarrier) {
-        haveCarrier = fleet_->primaryCarrierState(carrier);
+        haveCarrier = fleet_->nearestCarrierState(s.positionEcef, s.latitudeRad, s.longitudeRad, carrier);
     }
     if (!haveCarrier) return;
     tel_.carrierId = carrier.id;

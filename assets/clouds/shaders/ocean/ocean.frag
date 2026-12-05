@@ -71,15 +71,23 @@ float patches(vec2 x) {
        + 0.30 * valueNoise(r1 * (x * 2.7) + vec2(17.3, 9.1))
        + 0.15 * valueNoise(r2 * (x * 7.3) + vec2(41.7, 23.4));
 }
-// High-frequency lacy sea-foam cellular/FBM breakup for crisp whitecaps and wind-streaked foam trails
+// Domain-warped organic multi-scale sea-foam breakup (eliminates periodic diagonal stripes at 80-300 m altitude)
 float foamLace(vec2 p) {
-  const mat2 r1 = mat2(0.8, -0.6, 0.6, 0.8);
-  const mat2 r2 = mat2(-0.6, 0.8, -0.8, -0.6);
-  float n1 = valueNoise(p * 0.42);
-  float n2 = valueNoise(r1 * (p * 1.35) + vec2(11.3, 5.7));
-  float n3 = valueNoise(r2 * (p * 3.80) - vec2(4.1, 19.2));
+  const mat2 r1 = mat2(0.80, -0.60, 0.60, 0.80);
+  const mat2 r2 = mat2(-0.36, 0.93, -0.93, -0.36);
+  const mat2 r3 = mat2(0.54, 0.84, -0.84, 0.54);
+  // Multi-directional coordinate domain warp to break any periodic crest alignment
+  vec2 warp = vec2(
+    valueNoise(p * 0.029 + vec2(3.7, 11.9)) - 0.5,
+    valueNoise(r1 * (p * 0.037) + vec2(27.1, 5.3)) - 0.5
+  ) * 18.0;
+  vec2 q = p + warp;
+  float n1 = valueNoise(q * 0.21);
+  float n2 = valueNoise(r1 * (q * 0.67) + vec2(11.3, 5.7));
+  float n3 = valueNoise(r2 * (q * 1.85) - vec2(4.1, 19.2));
+  float n4 = valueNoise(r3 * (q * 4.30) + vec2(31.7, 13.4));
   float ridged = 1.0 - abs(n2 * 2.0 - 1.0);
-  return clamp(0.45 * n1 + 0.35 * ridged + 0.25 * n3, 0.0, 1.0);
+  return clamp(0.32 * n1 + 0.30 * ridged + 0.24 * n3 + 0.14 * n4, 0.0, 1.0);
 }
 
 // The clouds a reflected ray sees, from the frame's own clouds (their resolve, in the sky's units, premultiplied by
@@ -284,25 +292,31 @@ void main() {
     }
   }
   // the sea is not the same everywhere: patches of rougher and smoother water kilometres across (gusts, slicks) -
-  // the waves' slopes scaled by them, so far off the tiles' one pattern does not repeat to the horizon
+  // plus medium-scale gust modulation so FFT wave tiles never repeat in visible bands at 80-300 m altitude
   vec2 fromAnchor = P_cascadePhase[0].zw + plane;
-  float rough = mix(0.68, 1.32, smoothstep(0.2, 0.8, patches(fromAnchor / 9000.0)));
+  float midGust = mix(0.84, 1.16, patches(fromAnchor / 310.0 + vec2(13.7, 29.1)));
+  float rough = mix(0.68, 1.32, smoothstep(0.2, 0.8, patches(fromAnchor / 9000.0))) * midGust;
   meanSlope *= rough;
-  // Near-field high-frequency wind capillary micro-ripples (eliminates smooth plastic bands close to camera)
+  // Near-field multi-directional capillary micro-ripples (two rotated incommensurate layers, zero linear banding)
   float nearCap = 1.0 - smoothstep(250.0, 2600.0, t);
   if (nearCap > 0.01) {
+    const mat2 rotA = mat2(0.8829, -0.4695, 0.4695, 0.8829);   // +28 deg
+    const mat2 rotB = mat2(0.7986,  0.6018, -0.6018, 0.7986);  // -37 deg
     float cw = cos(OCEAN_WIND_ANGLE), sw = sin(OCEAN_WIND_ANGLE);
     vec2 wPos = vec2(fromAnchor.x * cw + fromAnchor.y * sw, -fromAnchor.x * sw + fromAnchor.y * cw);
-    vec2 capUv = wPos * vec2(0.32, 0.68) - vec2(OCEAN_TIME * 1.4, OCEAN_TIME * 0.35);
-    float c0 = valueNoise(capUv);
-    float cx = valueNoise(capUv + vec2(0.18, 0.0)) - c0;
-    float cy = valueNoise(capUv + vec2(0.0, 0.18)) - c0;
-    meanSlope += vec2(cx * cw - cy * sw, cx * sw + cy * cw) * (0.28 * nearCap);
+    vec2 capUvA = rotA * (wPos * 0.43) - vec2(OCEAN_TIME * 1.25, OCEAN_TIME * 0.31);
+    vec2 capUvB = rotB * (wPos * 0.71) - vec2(OCEAN_TIME * 0.85, -OCEAN_TIME * 0.52);
+    float a0 = valueNoise(capUvA);
+    float b0 = valueNoise(capUvB);
+    vec2 gA = vec2(valueNoise(capUvA + vec2(0.18, 0.0)) - a0, valueNoise(capUvA + vec2(0.0, 0.18)) - a0);
+    vec2 gB = vec2(valueNoise(capUvB + vec2(0.18, 0.0)) - b0, valueNoise(capUvB + vec2(0.0, 0.18)) - b0);
+    vec2 gW = (transpose(rotA) * gA * 0.62 + transpose(rotB) * gB * 0.38);
+    meanSlope += vec2(gW.x * cw - gW.y * sw, gW.x * sw + gW.y * cw) * (0.26 * nearCap);
   }
   // (at least a quarter of Cox & Munk's: the capillaries finer than the smallest cascade are always there - with none,
   // the glints near the eye were the smallest cascade's texels, magnified into squares)
   vec2 sigmaSq = (variance + max(OCEAN_COX_MUNK - resolved, 0.25 * OCEAN_COX_MUNK)) * rough * rough + 2e-5;
-  // Breaking-crest whitecaps + persistent FFT crest trails + lacy wind-streaked Langmuir foam
+  // Breaking-crest whitecaps + domain-warped organic cellular breakup (zero periodic diagonal foam stripes!)
   {
     float cover = clamp(P_oceanFoam.w * rough * rough, 0.0, 0.32);
     if (farSea) {
@@ -314,18 +328,30 @@ void main() {
         float local = sqrt(2.0 * (divVariance + 0.05 * divWhole + 1e-8));
         statFoam = 0.5 * erfcApprox((divMean - threshold) / local);
       }
-      // Rotate coordinates into wind direction for realistic elongated wind-streaked sea foam & lacy breakup
+      // Multi-directional domain-warped coordinates decorrelate FFT cascade tile periodicity at 80-300 m altitude
       float cw = cos(OCEAN_WIND_ANGLE), sw = sin(OCEAN_WIND_ANGLE);
-      vec2 windP = vec2(fromAnchor.x * cw + fromAnchor.y * sw, -fromAnchor.x * sw + fromAnchor.y * cw);
-      float lace = foamLace(windP * vec2(0.28, 0.62) - vec2(OCEAN_TIME * 0.45, 0.0));
+      vec2 windDrift = vec2(cw, sw) * (OCEAN_TIME * 0.38);
+      vec2 foamCoord = fromAnchor - windDrift;
+      float lace = foamLace(foamCoord);
+      // Incommensurate rotated macro breakup (wavelengths 43 m & 109 m, non-aligned with wind/FFT axes)
+      const mat2 rotM1 = mat2(0.7986, -0.6018, 0.6018, 0.7986);
+      const mat2 rotM2 = mat2(-0.2924, 0.9563, -0.9563, -0.2924);
+      float macroA = valueNoise(rotM1 * (foamCoord / 43.0) + vec2(7.3, 19.4));
+      float macroB = valueNoise(rotM2 * (foamCoord / 109.0) + vec2(41.2, 11.8));
+      float macroPatch = mix(0.28, 1.38, smoothstep(0.18, 0.84, 0.58 * macroA + 0.42 * macroB));
       float nearLace = 1.0 - smoothstep(1800.0, 9500.0, t);
-      float rawCrest = max(statFoam, smoothstep(0.14, 0.72, fftFoam) * 0.88);
-      // Crisp lacy foam filaments rather than blurry grey blobs
-      float crispFoam = smoothstep(0.24, 0.78, rawCrest * mix(1.0, 0.45 + 1.15 * lace, nearLace));
-      // Subtle wind-streaked Langmuir foam lanes in breezy open ocean
-      float langmuir = smoothstep(0.68, 0.90, valueNoise(windP * vec2(0.014, 0.14) - vec2(OCEAN_TIME * 0.08, 0.0)))
-                     * smoothstep(0.40, 0.75, lace) * clamp((OCEAN_WIND_SPEED - 6.0) / 8.0, 0.0, 1.0) * 0.24 * nearLace;
-      foam = clamp(max(crispFoam, langmuir), 0.0, 0.95);
+      float rawCrest = max(statFoam, smoothstep(0.18, 0.76, fftFoam) * 0.82);
+      // Irregular lacy ocean whitecaps (never periodic parallel stripes!)
+      float crispFoam = smoothstep(0.28, 0.82, rawCrest * macroPatch * mix(1.0, 0.35 + 1.25 * lace, nearLace));
+      // Organic meandering sea-foam wisps (strongly domain-warped, zero straight parallel lanes)
+      vec2 wispWarp = vec2(
+        patches(fromAnchor / 53.0 + vec2(5.1, 17.3)) - 0.5,
+        patches(fromAnchor / 67.0 + vec2(23.9, 2.7)) - 0.5
+      ) * 34.0;
+      float wispCell = foamLace((foamCoord + wispWarp) * 0.65);
+      float wisp = smoothstep(0.72, 0.92, wispCell) * smoothstep(0.55, 0.86, macroA)
+                 * clamp((OCEAN_WIND_SPEED - 6.5) / 9.0, 0.0, 1.0) * 0.14 * nearLace;
+      foam = clamp(max(crispFoam, wisp), 0.0, 0.92);
     }
   }
   // the surf: waves break where the water is shallower than about 0.8 of their height (Miche; McCowan's 0.78), in lines

@@ -1382,8 +1382,24 @@ int main(int argc, char** argv) {
     for (auto& anim : visuals.animations()) viewer.viewer()->animationManager->play(anim);
 
     // --- Camera Controller & Ground Queries ------------------------------------------
+    const int initialViewMode = controls->viewMode.load(std::memory_order_relaxed);
+    const int initialCamMode = controls->cameraMode.load(std::memory_order_relaxed);
+    const bool explicitCameraFraming = !opt.view.empty() || opt.chaseDistanceSet || strikeCapture.has_value() ||
+        (opt.cameraModeSet && (opt.cameraMode == static_cast<int>(world::CameraController::Mode::Overview) ||
+                               opt.cameraMode == static_cast<int>(world::CameraController::Mode::Free)));
+    const bool startRegional = !isDemo && !opt.chaseDistanceSet && !strikeCapture.has_value() &&
+        (initialViewMode == static_cast<int>(ui::ViewMode::Tacview) ||
+         initialCamMode == static_cast<int>(world::CameraController::Mode::Overview));
+    bool pendingRealisticHeroFrame = !isDemo && !explicitCameraFraming &&
+        initialViewMode == static_cast<int>(ui::ViewMode::Realistic);
+    if (pendingRealisticHeroFrame && !opt.cameraModeSet &&
+        (initialCamMode == static_cast<int>(world::CameraController::Mode::Overview) ||
+         initialCamMode == static_cast<int>(world::CameraController::Mode::Free))) {
+        controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Orbit), std::memory_order_relaxed);
+    }
+
     auto camera = world::CameraController::create(viewer.camera(), viewer.lookAt(), ellipsoid);
-    camera->setChaseOffset(opt.chaseDistance, 14.0, 180.0);
+    camera->setChaseOffset(opt.chaseDistance, 14.0, (isDemo || opt.chaseAzimuthSet || opt.chaseElevationSet) ? 180.0 : 148.0);
     if (opt.chaseAzimuthSet || opt.chaseElevationSet) {
         camera->setInitialAngles(opt.chaseElevation, opt.chaseAzimuth);
     }
@@ -1406,7 +1422,7 @@ int main(int argc, char** argv) {
         visuals.setGroundQuery([cameraGround, &frameCarriers](double lat, double lon) -> std::optional<double> {
             for (const auto& c : frameCarriers) {
                 const auto deck = effects::carrier_math::sampleDeckContactGeodetic(
-                    c, lat, lon, c.geometry.deckHeightMslM);
+                    c, lat, lon, c.geometry.deckHeightMslM + 10.0);
                 if (deck.onDeckFootprint) return deck.deckHeightMslM;
             }
             if (const auto h = cameraGround->cachedHeightAboveEllipsoidM(lat, lon)) return h;
@@ -1430,7 +1446,7 @@ int main(int argc, char** argv) {
     }
     camera->setFocus(ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(opt.latitudeDeg, opt.longitudeDeg, 0.0)));
     camera->setDetachedElevation(opt.chaseElevationSet ? opt.chaseElevation : 45.0);
-    if (!isDemo && !opt.chaseDistanceSet) camera->zoom(300.0);
+    if (startRegional) camera->zoom(300.0);
     if (!opt.view.empty()) {
         double v[6] = {0.0, 0.0, 0.0, 1000.0, 180.0, 45.0};
         std::size_t start = 0;
@@ -1592,6 +1608,18 @@ int main(int argc, char** argv) {
                 applyWeatherPreset(!launchReq.weatherOverride.empty() ? launchReq.weatherOverride : launchedCard.weatherPreset);
                 camera->setFocus(ellipsoid->convertLatLongAltitudeToECEF(
                     vsg::dvec3(launchedCard.centerLatDeg, launchedCard.centerLonDeg, 0.0)));
+                if (launchReq.viewMode == static_cast<int>(ui::ViewMode::Realistic)) {
+                    const int curCam = controls->cameraMode.load(std::memory_order_relaxed);
+                    if (curCam == static_cast<int>(world::CameraController::Mode::Overview) ||
+                        curCam == static_cast<int>(world::CameraController::Mode::Free)) {
+                        controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Orbit), std::memory_order_relaxed);
+                    }
+                    pendingRealisticHeroFrame = true;
+                } else {
+                    pendingRealisticHeroFrame = false;
+                    camera->setChaseOffset(opt.chaseDistance, 14.0, 180.0);
+                    camera->zoom(300.0);
+                }
                 gui->setDebriefEvents(session->debriefEvents());
                 carrierTrack.loadScenarioCarriers(launchedCard.filePath);
                 if (!scenarioLoader.liveCarriersPath().empty()) {
@@ -1836,6 +1864,29 @@ int main(int argc, char** argv) {
 
         app::CameraDirector::applyPlan(camPlan, *camera, viewer.frameSeconds());
 
+        if (pendingRealisticHeroFrame && target && selected >= 0 &&
+            controls->viewMode.load(std::memory_order_relaxed) == static_cast<int>(ui::ViewMode::Realistic)) {
+            bool onCarrierDeck = false;
+            for (const auto& c : frameCarriers) {
+                const auto deck = effects::carrier_math::sampleDeckContactGeodetic(
+                    c, target->latitudeRad, target->longitudeRad, target->altitudeMslM);
+                if (deck.onDeckFootprint && std::isfinite(target->altitudeMslM) &&
+                    target->altitudeMslM <= c.geometry.deckHeightMslM + 25.0) {
+                    onCarrierDeck = true;
+                    break;
+                }
+            }
+            const double modelReach = visuals.shape(static_cast<std::size_t>(selected)).reach();
+            const double radiusM = (std::isfinite(modelReach) && modelReach > 1.0) ? modelReach : 12.0;
+            const double heroDist = onCarrierDeck ? 95.0 : std::clamp(2.6 * radiusM, 30.0, 72.0);
+            const double heroEl = opt.chaseElevationSet ? opt.chaseElevation : 14.0;
+            const double heroAz = opt.chaseAzimuthSet ? opt.chaseAzimuth : 148.0;
+            camera->setChaseOffset(heroDist, heroEl, heroAz);
+            camera->resetView();
+            camera->update(target, 0.0);
+            pendingRealisticHeroFrame = false;
+        }
+
         // 6. Zero-God-View Fog-of-War HUD labels (or Tacview constant-pixel BVR glyphs & velocity vectors)
         if (frame.hasBatch) {
             const auto ext = viewer.window()->extent2D();
@@ -1931,10 +1982,38 @@ int main(int argc, char** argv) {
                 if (!frame.hasBatch) {
                     carrierTrack.sample(carrierTime, frameCarriers, frameCarrierOverlays, frameCarrierHooks);
                 }
+                std::vector<world::CarrierVisuals::AircraftShadowCaster> casters;
+                if (frame.hasBatch) {
+                    casters.reserve(frame.drawnStates.size());
+                    for (std::size_t i = 0; i < frame.drawnStates.size() && i < visibleAlive.size(); ++i) {
+                        if (!visibleAlive[i] || visuals.hullRetired(i)) continue;
+                        if (i < meta.size()) {
+                            const auto g = ui::MonitorGui::classifyVehicleGlyph(meta[i].type, meta[i].name);
+                            if (g == ui::MonitorGui::LabelGlyph::Missile || g == ui::MonitorGui::LabelGlyph::BombStore) {
+                                continue;
+                            }
+                        }
+                        const auto& st = frame.drawnStates[i];
+                        if (!app::isValidEcefPosition(st.positionEcef)) continue;
+                        world::CarrierVisuals::AircraftShadowCaster caster{};
+                        caster.positionEcef = vsg::dvec3(st.positionEcef[0], st.positionEcef[1], st.positionEcef[2]);
+                        std::memcpy(caster.rotationBodyToEcef, st.rotationBodyToEcef, sizeof(caster.rotationBodyToEcef));
+                        const auto& sh = visuals.shape(i);
+                        if (sh.valid) {
+                            const double lenM = sh.hi.x - sh.lo.x;
+                            const double spanM = sh.hi.y - sh.lo.y;
+                            if (std::isfinite(lenM) && lenM > 2.0) caster.lengthM = static_cast<float>(lenM);
+                            if (std::isfinite(spanM) && spanM > 2.0) caster.wingspanM = static_cast<float>(spanM);
+                        }
+                        casters.push_back(caster);
+                    }
+                }
+                carrierVisuals.setAircraftShadowCasters(casters);
                 carrierVisuals.update(frameCarriers, frameCarrierOverlays, carrierTime, light);
             } else if (carrierVisuals.activeCarrierCount() > 0u) {
                 frameCarriers.clear();
                 frameCarrierOverlays.clear();
+                carrierVisuals.setAircraftShadowCasters({});
                 carrierVisuals.update(frameCarriers, frameCarrierOverlays, wallSeconds, light);
             }
             visuals.setDaylight(light);
@@ -1994,9 +2073,12 @@ int main(int argc, char** argv) {
 
                 const std::uint32_t tactMask = controls->tacticalOverlayMask.load(std::memory_order_relaxed);
                 tactSides.assign(slots, world::TacticalVolumes::Side::Neutral);
+                std::vector<std::string> tactTypes(slots);
                 for (std::size_t i = 0; i < slots && i < meta.size(); ++i) {
                     tactSides[i] = world::TacticalVolumes::inferSide(meta[i].name);
+                    tactTypes[i] = meta[i].type;
                 }
+                tacticalVolumes.setVehicleTypes(std::move(tactTypes));
                 const double wallSec = std::chrono::duration<double>(vsg::clock::now().time_since_epoch()).count();
                 const double activeCloudBaseM = clouds.shown() ? clouds.weather().baseM : 1500.0;
                 tacticalVolumes.update(tactMask, frame.tacticalFrame, frame.drawnStates, visibleAlive, tactSides, selected,

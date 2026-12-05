@@ -242,14 +242,14 @@ TEST_CASE("Tacview ViewMode toggles, hotkey [V], ViewerPrefs round-trip and Moni
     ImGui::DestroyContext();
 }
 
-TEST_CASE("ScenarioHubGui discovers all 6 flagship fsim.scenario.v1 specs and renders studio drawer", "[scenario_hub][ui]") {
+TEST_CASE("ScenarioHubGui discovers all 7 flagship fsim.scenario.v1 specs and renders studio drawer", "[scenario_hub][ui]") {
 #ifdef FSIM_TEST_SCENARIOS_DIR
     const std::filesystem::path scenariosDir(FSIM_TEST_SCENARIOS_DIR);
 #else
     const std::filesystem::path scenariosDir("scenarios");
 #endif
     const auto cards = ui::ScenarioHubGui::scanScenarios(scenariosDir);
-    REQUIRE(cards.size() == 6u);
+    REQUIRE(cards.size() == 7u);
 
     std::set<std::string> ids;
     for (const auto& c : cards) {
@@ -265,6 +265,7 @@ TEST_CASE("ScenarioHubGui discovers all 6 flagship fsim.scenario.v1 specs and re
     CHECK(ids.count("tanker_refuel_wing") == 1u);
     CHECK(ids.count("dogfight_wvr_2v2") == 1u);
     CHECK(ids.count("rcs_engineering_proving_ground") == 1u);
+    CHECK(ids.count("plan_carrier_strike_group") == 1u);
 
     // Malformed / wrong-schema JSON must be rejected explicitly.
     const auto badFile = std::filesystem::temp_directory_path() / "fsim_bad_scenario.json";
@@ -604,6 +605,22 @@ TEST_CASE("CarrierVisuals dispatches all 6 US & Chinese carrier classes with fac
     CHECK(cv17Rise > 4.0);                // 12.0 deg curved STOBAR ramp rises cleanly above flat deck
     CHECK(cv16Rise > cv17Rise + 0.5);     // 14 deg Liaoning ramp rises higher than 12 deg Shandong ramp
     CHECK(std::abs(cv18MidZ - cv18BowZ) < 1e-4); // Fujian is strictly flat CATOBAR
+
+    // 2b. Verify 0.000 mm parity between CarrierVisuals::deckSurfaceZLocal and physics CarrierGeometry::deckSurfaceHeightLocalM
+    const auto sim16 = effects::makeCarrierGeometry(effects::CarrierClass::Type001LiaoningCv16);
+    const auto sim17 = effects::makeCarrierGeometry(effects::CarrierClass::Type002ShandongCv17);
+    const auto sim18 = effects::makeCarrierGeometry(effects::CarrierClass::Type003FujianCv18);
+    for (int s = 0; s <= 10; ++s) {
+        const double f = static_cast<double>(s) / 10.0;
+        const double x16 = sim16.skiJumpStartXM + f * sim16.skiJumpLengthM;
+        const double x17 = sim17.skiJumpStartXM + f * sim17.skiJumpLengthM;
+        CHECK(world::CarrierVisuals::deckSurfaceZLocal(cv16, x16, 0.0) ==
+              Catch::Approx(-sim16.deckSurfaceHeightLocalM(x16, 0.0)).margin(1e-6));
+        CHECK(world::CarrierVisuals::deckSurfaceZLocal(cv17, x17, 0.0) ==
+              Catch::Approx(-sim17.deckSurfaceHeightLocalM(x17, 0.0)).margin(1e-6));
+    }
+    CHECK(world::CarrierVisuals::deckSurfaceZLocal(cv18, 0.0, 0.0) ==
+          Catch::Approx(-sim18.deckSurfaceHeightLocalM(0.0, 0.0)).margin(1e-6));
 
     // 3. Build every class static PBR mesh and validate finite vertices & unit normals
     const effects::CarrierGeometry geom{};

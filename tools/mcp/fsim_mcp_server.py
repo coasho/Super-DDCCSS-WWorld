@@ -70,6 +70,10 @@ _SCENARIO_EN_FALLBACKS: dict[str, tuple[str, str]] = {
         "RCS & Stealth Engineering Proving Ground",
         "Controlled radar cross-section comparison range featuring stealth and conventional airframes.",
     ),
+    "plan_carrier_strike_group": (
+        "PLAN Triple Carrier Strike Group (CV-16 Liaoning / CV-17 Shandong / CV-18 Fujian)",
+        "Three-carrier PLAN task group featuring CV-16 14 deg STOBAR ski-jump, CV-17 12 deg STOBAR ski-jump, and CV-18 3-EMALS CATOBAR operations.",
+    ),
 }
 
 # Factual airframe class tags derived alongside payload families and JSBSim XML carrier metadata.

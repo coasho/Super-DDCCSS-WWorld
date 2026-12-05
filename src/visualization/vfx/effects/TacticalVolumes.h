@@ -59,6 +59,10 @@ public:
     /// Infer visual force affiliation purely from callsign string for Blue vs. Red distinction.
     static Side inferSide(const std::string& callsign) noexcept;
 
+    /// Supply current per-slot aircraft type strings (e.g. "jsbsim:fa18c") so active Probe-and-Drogue
+    /// receivers render their extended 3-D nose refueling probe at exact .glb coordinates.
+    void setVehicleTypes(std::vector<std::string> types) { vehicleTypes_ = std::move(types); }
+
     /// Rebuild 3-D eye-relative volumetric geometry from native read-only tactical overlay data.
     void update(std::uint32_t overlayMask,
                 const ipc::TacticalOverlayFrameV1* frame,
@@ -136,6 +140,7 @@ private:
 
     std::uint32_t cursor_ = 0u;
     std::uint32_t lastVertexCount_ = 0u;
+    std::vector<std::string> vehicleTypes_;
 };
 
 } // namespace fsim::world

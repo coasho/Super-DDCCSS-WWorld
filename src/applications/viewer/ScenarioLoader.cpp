@@ -326,6 +326,33 @@ void orthonormalizeRotation(double R[9]) noexcept {
     normCol(2);
 }
 
+void resolveCarrierPlaybackGeometry(effects::CarrierState& st, const core::Json& cNode,
+                                    const std::string& fallbackName = "CVN-78") {
+    std::string rawName = cNode.string("name", "");
+    if (rawName.empty()) rawName = cNode.string("id", "");
+    st.name = rawName.empty() ? fallbackName : rawName;
+
+    effects::CarrierClass cls = effects::CarrierClass::FordCvn78;
+    if (!effects::tryResolveCarrierClass(st.name, cls)) {
+        cls = effects::CarrierClass::FordCvn78;
+    }
+    st.geometry = effects::makeCarrierGeometry(cls);
+
+    // Honor explicit geometry overrides if authored in JSON sidecar/scenario
+    if (cNode.has("deck_height_msl_m")) st.geometry.deckHeightMslM = cNode.number("deck_height_msl_m", st.geometry.deckHeightMslM);
+    if (cNode.has("angled_deck_deg")) st.geometry.angledDeckDeg = cNode.number("angled_deck_deg", st.geometry.angledDeckDeg);
+    if (cNode.has("length_m")) st.geometry.lengthM = cNode.number("length_m", st.geometry.lengthM);
+    if (cNode.has("flight_deck_width_m")) st.geometry.flightDeckWidthM = cNode.number("flight_deck_width_m", st.geometry.flightDeckWidthM);
+}
+
+double lerpAngleRad(double a0, double a1, double alpha) noexcept {
+    constexpr double kTwoPi = 2.0 * effects::carrier_math::kPi;
+    double d = std::fmod(a1 - a0 + effects::carrier_math::kPi, kTwoPi);
+    if (d < 0.0) d += kTwoPi;
+    d -= effects::carrier_math::kPi;
+    return a0 + d * alpha;
+}
+
 } // namespace
 
 bool CarrierPlaybackTrack::loadSidecar(const std::filesystem::path& fsrecPath) {
@@ -360,6 +387,7 @@ bool CarrierPlaybackTrack::loadSidecar(const std::filesystem::path& fsrecPath) {
                     if (!cNode.isObject()) continue;
                     effects::CarrierState st{};
                     st.id = static_cast<effects::CarrierId>(std::max(1.0, cNode.number("id", 1.0)));
+                    resolveCarrierPlaybackGeometry(st, cNode);
                     st.simTimeS = fr.simTimeS;
                     st.latitudeRad = cNode.number("lat_rad", 0.0);
                     st.longitudeRad = cNode.number("lon_rad", 0.0);
@@ -367,7 +395,10 @@ bool CarrierPlaybackTrack::loadSidecar(const std::filesystem::path& fsrecPath) {
                     st.rollRad = cNode.number("roll_rad", 0.0);
                     st.pitchRad = cNode.number("pitch_rad", 0.0);
                     st.yawRad = cNode.number("yaw_rad", 0.0);
+                    st.steadyHeadingRad = cNode.number("steady_heading_rad", st.yawRad);
+                    st.steadySpeedMs = cNode.number("speed_ms", cNode.number("steady_speed_ms", 12.0));
                     st.seaState = static_cast<int>(cNode.number("sea_state", 0.0));
+                    effects::carrier_math::eulerToRotationShipToNed(st.rollRad, st.pitchRad, st.yawRad, st.rotationShipToNed);
                     readDoubleArray(cNode.child("pos_ecef"), st.positionEcef, 3u);
                     readDoubleArray(cNode.child("rot_ship_to_ecef"), st.rotationShipToEcef, 9u);
                     orthonormalizeRotation(st.rotationShipToEcef);
@@ -465,6 +496,7 @@ bool CarrierPlaybackTrack::loadScenarioCarriers(const std::filesystem::path& sce
             if (!cNode.isObject()) continue;
             effects::CarrierState st{};
             st.id = nextId++;
+            resolveCarrierPlaybackGeometry(st, cNode);
             st.latitudeRad = cNode.number("latitude_deg", 0.0) * effects::carrier_math::kDegToRad;
             st.longitudeRad = cNode.number("longitude_deg", 0.0) * effects::carrier_math::kDegToRad;
             st.altitudeMslM = cNode.number("altitude_msl_m", 0.0);
@@ -515,6 +547,7 @@ bool CarrierPlaybackTrack::pollLiveCarriers(const std::filesystem::path& liveCar
                 if (!cNode.isObject()) continue;
                 effects::CarrierState st{};
                 st.id = static_cast<effects::CarrierId>(std::max(1.0, cNode.number("id", 1.0)));
+                resolveCarrierPlaybackGeometry(st, cNode);
                 st.simTimeS = fr.simTimeS;
                 st.latitudeRad = cNode.number("lat_rad", 0.0);
                 st.longitudeRad = cNode.number("lon_rad", 0.0);
@@ -522,7 +555,10 @@ bool CarrierPlaybackTrack::pollLiveCarriers(const std::filesystem::path& liveCar
                 st.rollRad = cNode.number("roll_rad", 0.0);
                 st.pitchRad = cNode.number("pitch_rad", 0.0);
                 st.yawRad = cNode.number("yaw_rad", 0.0);
+                st.steadyHeadingRad = cNode.number("steady_heading_rad", st.yawRad);
+                st.steadySpeedMs = cNode.number("speed_ms", cNode.number("steady_speed_ms", 12.0));
                 st.seaState = static_cast<int>(cNode.number("sea_state", 0.0));
+                effects::carrier_math::eulerToRotationShipToNed(st.rollRad, st.pitchRad, st.yawRad, st.rotationShipToNed);
                 readDoubleArray(cNode.child("pos_ecef"), st.positionEcef, 3u);
                 readDoubleArray(cNode.child("rot_ship_to_ecef"), st.rotationShipToEcef, 9u);
                 orthonormalizeRotation(st.rotationShipToEcef);
@@ -623,6 +659,15 @@ void CarrierPlaybackTrack::sample(double simTimeS,
     carriersOut = f0.carriers;
     for (std::size_t i = 0; i < carriersOut.size() && i < f1.carriers.size(); ++i) {
         if (carriersOut[i].id != f1.carriers[i].id) continue;
+        carriersOut[i].latitudeRad = f0.carriers[i].latitudeRad * (1.0 - alpha) + f1.carriers[i].latitudeRad * alpha;
+        carriersOut[i].longitudeRad = f0.carriers[i].longitudeRad * (1.0 - alpha) + f1.carriers[i].longitudeRad * alpha;
+        carriersOut[i].altitudeMslM = f0.carriers[i].altitudeMslM * (1.0 - alpha) + f1.carriers[i].altitudeMslM * alpha;
+        carriersOut[i].rollRad = f0.carriers[i].rollRad * (1.0 - alpha) + f1.carriers[i].rollRad * alpha;
+        carriersOut[i].pitchRad = f0.carriers[i].pitchRad * (1.0 - alpha) + f1.carriers[i].pitchRad * alpha;
+        carriersOut[i].yawRad = lerpAngleRad(f0.carriers[i].yawRad, f1.carriers[i].yawRad, alpha);
+        effects::carrier_math::eulerToRotationShipToNed(
+            carriersOut[i].rollRad, carriersOut[i].pitchRad, carriersOut[i].yawRad,
+            carriersOut[i].rotationShipToNed);
         for (int k = 0; k < 3; ++k) {
             carriersOut[i].positionEcef[k] =
                 f0.carriers[i].positionEcef[k] * (1.0 - alpha) + f1.carriers[i].positionEcef[k] * alpha;

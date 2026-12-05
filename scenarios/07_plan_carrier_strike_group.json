@@ -1,0 +1,190 @@
+{
+  "schema": "fsim.scenario.v1",
+  "id": "plan_carrier_strike_group",
+  "title_zh": "中国海军三航母编队起降 (辽宁舰 / 山东舰 / 福建舰)",
+  "title_en": "PLAN Triple Carrier Strike Group (CV-16 / CV-17 / CV-18)",
+  "summary_zh": "西太平洋三级海况三航母编队：16 辽宁舰（14° 滑跃 STOBAR）、17 山东舰（12° 滑跃 STOBAR）与 18 福建舰（三电磁弹射 CATOBAR）协同执行滑跃起飞、电磁弹射起飞与四道阻拦索回收。",
+  "category_zh": "舰载起降",
+  "difficulty": "advanced",
+  "recommended_view_mode": "realistic",
+  "duration_s": 240.0,
+  "world": {
+    "dt": 0.008333333333333333,
+    "frame_skip": 2,
+    "seed": 316,
+    "destruction_mode": "lightweight_debris"
+  },
+  "environment": {
+    "weather_preset": "few",
+    "cloud_cover": 0.22,
+    "cloud_base_m": 2200.0,
+    "visibility_m": 42000.0,
+    "wind_direction_deg": 0.0,
+    "wind_speed_ms": 6.0,
+    "precipitation": 0.0,
+    "sea_state": 3,
+    "solar_local_hours": 14.5
+  },
+  "theatre": {
+    "name": "South China Sea PLAN Carrier Operating Area",
+    "center_lat_deg": 22.0,
+    "center_lon_deg": 115.0
+  },
+  "teams": [
+    {"id": "red", "name_zh": "人民海军航母编队", "color": "#FF5A4E"}
+  ],
+  "carriers": [
+    {
+      "id": "cv-16",
+      "name": "CV-16 Liaoning",
+      "side": "red",
+      "latitude_deg": 22.0000,
+      "longitude_deg": 115.0000,
+      "heading_deg": 0.0,
+      "speed_ms": 13.0,
+      "sea_state": 3
+    },
+    {
+      "id": "cv-17",
+      "name": "CV-17 Shandong",
+      "side": "red",
+      "latitude_deg": 22.0024,
+      "longitude_deg": 115.0040,
+      "heading_deg": 0.0,
+      "speed_ms": 13.0,
+      "sea_state": 3
+    },
+    {
+      "id": "cv-18",
+      "name": "CV-18 Fujian",
+      "side": "red",
+      "latitude_deg": 22.0012,
+      "longitude_deg": 114.9960,
+      "heading_deg": 0.0,
+      "speed_ms": 13.0,
+      "sea_state": 3
+    }
+  ],
+  "datalinks": [
+    {
+      "name": "plan-csg-datalink",
+      "side": "red",
+      "range_m": 260000.0,
+      "members": ["red-shark-1", "red-shark-2", "red-shark-3", "red-shark-4", "red-shark-5"],
+      "dissemination": {"position_period_s": 1.0, "status_period_s": 2.0, "tracks_period_s": 1.0}
+    }
+  ],
+  "c2_roles": [],
+  "aircraft": [
+    {
+      "callsign": "red-shark-1",
+      "type": "jsbsim:su27s",
+      "side": "red",
+      "latitude_deg": 22.0004,
+      "longitude_deg": 115.0001,
+      "altitude_msl_m": 19.7,
+      "heading_deg": 0.0,
+      "airspeed_ms": 0.0,
+      "on_ground": true,
+      "loadout": "",
+      "fuel_fraction": 0.35,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cv-16",
+        "phase": "stobar",
+        "stobar_spot": 0,
+        "fire_delay_s": 1.2,
+        "complete_agl_m": 140.0
+      }
+    },
+    {
+      "callsign": "red-shark-2",
+      "type": "jsbsim:fa18c",
+      "side": "red",
+      "latitude_deg": 22.0020,
+      "longitude_deg": 115.0039,
+      "altitude_msl_m": 19.6,
+      "heading_deg": 3.2,
+      "airspeed_ms": 0.0,
+      "on_ground": true,
+      "loadout": "",
+      "fuel_fraction": 0.60,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cv-17",
+        "phase": "stobar",
+        "stobar_spot": 2,
+        "fire_delay_s": 1.0,
+        "complete_agl_m": 140.0
+      }
+    },
+    {
+      "callsign": "red-shark-3",
+      "type": "jsbsim:fa18c",
+      "side": "red",
+      "latitude_deg": 22.0017,
+      "longitude_deg": 114.9961,
+      "altitude_msl_m": 21.3,
+      "heading_deg": 0.0,
+      "airspeed_ms": 0.0,
+      "on_ground": true,
+      "loadout": "",
+      "fuel_fraction": 0.65,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cv-18",
+        "phase": "catapult",
+        "catapult_index": 0,
+        "fire_delay_s": 1.5,
+        "target_end_airspeed_ms": 76.0,
+        "complete_agl_m": 140.0
+      }
+    },
+    {
+      "callsign": "red-shark-4",
+      "type": "jsbsim:fa18c",
+      "side": "red",
+      "latitude_deg": 21.9875,
+      "longitude_deg": 115.0016,
+      "altitude_msl_m": 100.0,
+      "heading_deg": 353.0,
+      "airspeed_ms": 69.0,
+      "loadout": "",
+      "fuel_fraction": 0.35,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cv-16",
+        "phase": "approach",
+        "range_aft_m": 1350.0,
+        "target_speed_ms": 69.0,
+        "glideslope_deg": 3.5,
+        "hook_down": true
+      }
+    },
+    {
+      "callsign": "red-shark-5",
+      "type": "jsbsim:ea18g",
+      "side": "red",
+      "latitude_deg": 22.0200,
+      "longitude_deg": 115.0350,
+      "altitude_msl_m": 1500.0,
+      "heading_deg": 0.0,
+      "airspeed_ms": 175.0,
+      "loadout": "self-protection",
+      "fuel_fraction": 0.72,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cv-16",
+        "phase": "cap_overhead",
+        "orbit_radius_m": 6000.0,
+        "pattern_altitude_m": 1500.0,
+        "target_speed_ms": 175.0
+      }
+    }
+  ],
+  "criteria": {
+    "win_condition": "complete_carrier_recovery",
+    "max_duration_s": 240.0,
+    "debrief_metrics": ["traps_completed", "bolters", "min_agl_m", "fuel_remaining_kg"]
+  }
+}

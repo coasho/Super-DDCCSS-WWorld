@@ -371,12 +371,99 @@ def _wrap_angle_rad(rad: float) -> float:
 
 
 _EARTH_MEAN_R = 6371008.8
-_CATAPULT_TRACKS = (
-    (62.0, 9.5, 0.0),
-    (58.0, -6.5, -1.5),
-    (-48.0, -13.5, -5.5),
-    (-62.0, -22.5, -8.5),
-)
+
+
+def _resolve_carrier_class_geom(name: str) -> dict[str, Any]:
+    """Exact 1:1 per-class carrier geometry mirror of include/fsim/Carrier.h::makeCarrierGeometry."""
+    norm = "".join(ch.lower() for ch in str(name or "") if ch.isalnum())
+
+    def _stobar_spots(length_m: float) -> tuple[tuple[float, float, float], ...]:
+        bow_x = 0.5 * length_m
+        defs = (
+            (105.0, 0.0, 5.5),    # C1: Short bow starboard (105 m)
+            (105.0, 2.2, -5.5),   # C2: Short bow port (105 m)
+            (195.0, 3.2, -5.0),   # C3: Heavy waist port (195 m)
+        )
+        out = []
+        for run_m, hdg_deg, end_y in defs:
+            rad = math.radians(hdg_deg)
+            sx = bow_x - run_m * math.cos(rad)
+            sy = end_y - run_m * math.sin(rad)
+            out.append((sx, sy, hdg_deg))
+        return tuple(out)
+
+    if any(t in norm for t in ("liaoning", "cv16", "type001", "kuznetsov")) or norm in ("16", "001"):
+        L = 304.5
+        return {
+            "class": "cv16", "length_m": L, "deck_height_msl_m": 17.5,
+            "angled_deck_deg": -7.0, "ramp_start_x": -152.25, "ramp_start_y": 2.0,
+            "wire_center_from_ramp_m": 60.0, "wire_spacing_m": 12.0, "wire_count": 4, "target_wire_idx": 2,
+            "is_stobar": True, "ski_jump_length_m": 54.0, "ski_jump_start_x": 0.5 * L - 54.0, "ski_jump_exit_deg": 14.0,
+            "catapult_tracks": (), "stobar_spots": _stobar_spots(L),
+        }
+    if any(t in norm for t in ("shandong", "cv17", "type002")) or norm in ("17", "002"):
+        L = 308.0
+        return {
+            "class": "cv17", "length_m": L, "deck_height_msl_m": 17.5,
+            "angled_deck_deg": -7.0, "ramp_start_x": -154.0, "ramp_start_y": 2.0,
+            "wire_center_from_ramp_m": 60.0, "wire_spacing_m": 12.0, "wire_count": 4, "target_wire_idx": 2,
+            "is_stobar": True, "ski_jump_length_m": 54.0, "ski_jump_start_x": 0.5 * L - 54.0, "ski_jump_exit_deg": 12.0,
+            "catapult_tracks": (), "stobar_spots": _stobar_spots(L),
+        }
+    if any(t in norm for t in ("fujian", "cv18", "type003")) or norm in ("18", "003"):
+        return {
+            "class": "cv18", "length_m": 316.0, "deck_height_msl_m": 19.2,
+            "angled_deck_deg": -8.5, "ramp_start_x": -158.0, "ramp_start_y": 2.0,
+            "wire_center_from_ramp_m": 58.0, "wire_spacing_m": 12.0, "wire_count": 4, "target_wire_idx": 2,
+            "is_stobar": False, "ski_jump_length_m": 0.0, "ski_jump_start_x": 0.0, "ski_jump_exit_deg": 0.0,
+            "catapult_tracks": ((52.0, 9.0, 0.0), (48.0, -7.0, -1.5), (-52.0, -17.0, -6.0)),
+            "stobar_spots": (),
+        }
+    if any(t in norm for t in ("ford", "kennedy", "cvn78", "cvn79", "cvn80", "cvn81")) or norm in ("78", "79"):
+        return {
+            "class": "cvn78", "length_m": 337.0, "deck_height_msl_m": 20.1,
+            "angled_deck_deg": -9.0, "ramp_start_x": -168.5, "ramp_start_y": 1.5,
+            "wire_center_from_ramp_m": 55.0, "wire_spacing_m": 12.2, "wire_count": 3, "target_wire_idx": 1,
+            "is_stobar": False, "ski_jump_length_m": 0.0, "ski_jump_start_x": 0.0, "ski_jump_exit_deg": 0.0,
+            "catapult_tracks": ((66.0, 10.0, 0.0), (62.0, -6.5, -1.5), (-46.0, -14.0, -5.5), (-60.0, -23.5, -8.5)),
+            "stobar_spots": (),
+        }
+    if any(t in norm for t in ("reagan", "bush", "cvn76", "cvn77")) or norm in ("76", "77"):
+        return {
+            "class": "cvn76", "length_m": 332.8, "deck_height_msl_m": 20.1,
+            "angled_deck_deg": -9.15, "ramp_start_x": -166.4, "ramp_start_y": 1.5,
+            "wire_center_from_ramp_m": 55.0, "wire_spacing_m": 12.2, "wire_count": 3, "target_wire_idx": 1,
+            "is_stobar": False, "ski_jump_length_m": 0.0, "ski_jump_start_x": 0.0, "ski_jump_exit_deg": 0.0,
+            "catapult_tracks": ((62.0, 9.5, 0.0), (58.0, -6.5, -1.5), (-48.0, -13.5, -5.5), (-62.0, -22.5, -8.5)),
+            "stobar_spots": (),
+        }
+    return {
+        "class": "cvn68", "length_m": 332.8, "deck_height_msl_m": 20.1,
+        "angled_deck_deg": -9.15, "ramp_start_x": -166.4, "ramp_start_y": 1.5,
+        "wire_center_from_ramp_m": 55.0, "wire_spacing_m": 12.2, "wire_count": 4, "target_wire_idx": 2,
+        "is_stobar": False, "ski_jump_length_m": 0.0, "ski_jump_start_x": 0.0, "ski_jump_exit_deg": 0.0,
+        "catapult_tracks": ((62.0, 9.5, 0.0), (58.0, -6.5, -1.5), (-48.0, -13.5, -5.5), (-62.0, -22.5, -8.5)),
+        "stobar_spots": (),
+    }
+
+
+def _carrier_deck_height_local_m(geom: Mapping[str, Any], x: float) -> float:
+    base_h = float(geom["deck_height_msl_m"])
+    if not geom.get("is_stobar"):
+        return base_h
+    L = float(geom["ski_jump_length_m"])
+    x0 = float(geom["ski_jump_start_x"])
+    if L <= 1.0 or x <= x0:
+        return base_h
+    u = max(0.0, min(1.0, (x - x0) / L))
+    tan_exit = math.tan(math.radians(float(geom["ski_jump_exit_deg"])))
+    return base_h + L * tan_exit * (0.25 * u * u + (1.0 / 6.0) * u * u * u)
+
+
+def _carrier_target_wire_along_m(geom: Mapping[str, Any]) -> float:
+    n = int(geom["wire_count"])
+    idx = int(geom["target_wire_idx"])
+    return float(geom["wire_center_from_ramp_m"]) + (idx - 0.5 * (n - 1)) * float(geom["wire_spacing_m"])
 
 
 def _ship_local_to_geodetic(cst: Any, local: tuple[float, float, float]) -> tuple[float, float, float]:
@@ -393,11 +480,17 @@ def _ship_local_to_geodetic(cst: Any, local: tuple[float, float, float]) -> tupl
     return math.degrees(lat_rad), math.degrees(lon_rad), alt_m
 
 
-def _angled_to_ship_xy(along_m: float, cross_m: float, angled_deg: float = -9.15) -> tuple[float, float]:
+def _angled_to_ship_xy(
+    along_m: float,
+    cross_m: float,
+    angled_deg: float = -9.15,
+    ramp_start_x: float = -166.4,
+    ramp_start_y: float = 1.5,
+) -> tuple[float, float]:
     a = math.radians(angled_deg)
     ca, sa = math.cos(a), math.sin(a)
-    sx = -166.4 + along_m * ca - cross_m * sa
-    sy = 1.5 + along_m * sa + cross_m * ca
+    sx = ramp_start_x + along_m * ca - cross_m * sa
+    sy = ramp_start_y + along_m * sa + cross_m * ca
     return sx, sy
 
 
@@ -580,26 +673,44 @@ class ArenaEnv:
 
             # Authoritative carrier deck / Case I glideslope spawn positioning from live CarrierState
             cid_for_ac = 0
+            c_geom_for_ac: dict[str, Any] | None = None
             if beh == "carrier_case1":
                 c_key = str(bparams.get("carrier_id", ""))
                 cid_for_ac = self._carrier_ids.get(c_key, next(iter(self._carrier_ids.values()), 0))
                 if cid_for_ac:
                     cst = world.carrier_state(cid_for_ac)
+                    if cst is not None:
+                        c_geom_for_ac = _resolve_carrier_class_geom(cst.name)
                     phase = str(bparams.get("phase", "")).lower()
-                    if cst is not None and phase == "catapult":
-                        cat_idx = int(bparams.get("catapult_index", 0)) % 4
-                        cx, cy, c_hdg_off = _CATAPULT_TRACKS[cat_idx]
-                        lat_deg, lon_deg, deck_alt = _ship_local_to_geodetic(cst, (cx, cy, -cst.deck_height_msl_m))
-                        alt_m = deck_alt + 2.1
+                    if cst is not None and c_geom_for_ac is not None and phase in ("catapult", "stobar"):
+                        is_stobar_launch = (phase == "stobar") or bool(c_geom_for_ac["is_stobar"])
+                        if is_stobar_launch and c_geom_for_ac["stobar_spots"]:
+                            spots = c_geom_for_ac["stobar_spots"]
+                            spot_idx = int(bparams.get("stobar_spot", bparams.get("catapult_index", 0))) % len(spots)
+                            cx, cy, c_hdg_off = spots[spot_idx]
+                        else:
+                            tracks = c_geom_for_ac["catapult_tracks"]
+                            cat_idx = int(bparams.get("catapult_index", 0)) % max(1, len(tracks))
+                            cx, cy, c_hdg_off = tracks[cat_idx]
+                        local_deck_h = _carrier_deck_height_local_m(c_geom_for_ac, cx)
+                        lat_deg, lon_deg, deck_alt = _ship_local_to_geodetic(cst, (cx, cy, -local_deck_h))
+                        gear_off_m = 2.2 if _aircraft_id_from_type(ac_type) == "su27s" else 2.1
+                        alt_m = deck_alt + gear_off_m
                         hdg_deg = (math.degrees(cst.steady_heading_rad) + c_hdg_off) % 360.0
                         spd_ms = 0.0
                         on_ground = True
-                    elif cst is not None and phase == "approach":
+                    elif cst is not None and c_geom_for_ac is not None and phase == "approach":
                         range_aft_m = float(bparams.get("range_aft_m", 1350.0))
                         gs_deg = float(bparams.get("glideslope_deg", 3.5))
                         init_tas = float(bparams.get("target_speed_ms", spd_ms or 69.0))
-                        aim_along = 61.1  # Wire #3 station forward of stern ramp
-                        sx, sy = _angled_to_ship_xy(aim_along - range_aft_m, 0.0, cst.angled_deck_deg)
+                        aim_along = _carrier_target_wire_along_m(c_geom_for_ac)
+                        sx, sy = _angled_to_ship_xy(
+                            aim_along - range_aft_m,
+                            0.0,
+                            cst.angled_deck_deg,
+                            c_geom_for_ac["ramp_start_x"],
+                            c_geom_for_ac["ramp_start_y"],
+                        )
                         start_h = 2.65 + range_aft_m * math.tan(math.radians(gs_deg))
                         lat_deg, lon_deg, alt_m = _ship_local_to_geodetic(cst, (sx, sy, -(cst.deck_height_msl_m + start_h)))
                         final_course = (cst.yaw_rad + math.radians(cst.angled_deck_deg)) % (2.0 * math.pi)
@@ -631,19 +742,22 @@ class ArenaEnv:
                     pass
             world.set_strike_policy(v, STRIKE_AUTO_APPROVE)
 
-            # Configure carrier deck catapult / tailhook BEFORE sealing the World
+            # Configure carrier deck catapult / STOBAR wheel chocks / tailhook BEFORE sealing the World
             if beh == "carrier_case1" and cid_for_ac:
                 phase = str(bparams.get("phase", "")).lower()
-                if phase == "catapult":
-                    cat_idx = int(bparams.get("catapult_index", 0)) % 4
-                    end_spd = float(bparams.get("target_end_airspeed_ms", 76.0))
-                    world.arm_carrier_catapult(v, cat_idx, end_spd)
-                    self._pending_catapults.append({
-                        "callsign": cs,
-                        "vehicle_id": int(v.id),
-                        "fire_delay_s": float(bparams.get("fire_delay_s", 1.0)),
-                        "fired": False,
-                    })
+                if phase in ("catapult", "stobar"):
+                    is_stobar_launch = (phase == "stobar") or bool(c_geom_for_ac and c_geom_for_ac["is_stobar"])
+                    idx_lim = 3 if is_stobar_launch else max(1, len(c_geom_for_ac["catapult_tracks"]) if c_geom_for_ac else 4)
+                    raw_idx = int(bparams.get("stobar_spot", bparams.get("catapult_index", 0))) if is_stobar_launch else int(bparams.get("catapult_index", 0))
+                    cat_idx = raw_idx % idx_lim
+                    end_spd = 0.0 if is_stobar_launch else float(bparams.get("target_end_airspeed_ms", 76.0))
+                    if world.carrier_deck_telemetry(v) is not None and world.arm_carrier_catapult(v, cat_idx, end_spd):
+                        self._pending_catapults.append({
+                            "callsign": cs,
+                            "vehicle_id": int(v.id),
+                            "fire_delay_s": float(bparams.get("fire_delay_s", 1.0)),
+                            "fired": False,
+                        })
                 elif phase == "approach" and bool(bparams.get("hook_down", True)):
                     world.set_carrier_hook(v, deploy=True, immediate=True)
 
@@ -831,14 +945,29 @@ class ArenaEnv:
                         approach_speed_ms=float(params.get("target_speed_ms", 69.0)),
                         glideslope_deg=float(params.get("glideslope_deg", 3.5)),
                     )
-                elif phase == "catapult" and cid > 0:
-                    agent.submit_behavior(
-                        "launch",
-                        carrier_mode=1.0,
-                        carrier_id=float(cid),
-                        catapult=float(int(params.get("catapult_index", 0)) % 4),
-                        complete_agl_m=float(params.get("complete_agl_m", 140.0)),
-                    )
+                elif phase in ("catapult", "stobar") and cid > 0:
+                    idx_val = int(params.get("stobar_spot", params.get("catapult_index", 0))) if phase == "stobar" else int(params.get("catapult_index", 0))
+                    try:
+                        agent.submit_behavior(
+                            "launch",
+                            carrier_mode=1.0,
+                            carrier_id=float(cid),
+                            catapult=float(idx_val % 4),
+                            complete_agl_m=float(params.get("complete_agl_m", 140.0)),
+                        )
+                    except Exception:
+                        # Land-profile airframe (e.g. Su-27S stand-in on STOBAR ski-jump CV-16/CV-17):
+                        # drive genuine native FGLGear brake-hold spool-up -> ski-jump rollout via Level.ACTUATOR.
+                        st["stobar_actuator_mode"] = True
+                        st["stobar_stage"] = "spool"
+                        st["stobar_launch_hdg_rad"] = math.radians(meta["initial_heading_deg"])
+                        st["stobar_fire_delay_s"] = float(params.get("fire_delay_s", 1.0))
+                        agent.submit(
+                            Level.ACTUATOR,
+                            aileron=0.0, elevator=0.0, rudder=0.0,
+                            throttle=1.0, flaps=0.5, gear_down=1.0,
+                            brake_left=1.0, brake_right=1.0,
+                        )
                 else:
                     c_lat = float(params.get("orbit_lat_deg", meta["initial_latitude_deg"]))
                     c_lon = float(params.get("orbit_lon_deg", meta["initial_longitude_deg"]))
@@ -922,10 +1051,78 @@ class ArenaEnv:
             return
         st = self._behavior_state[callsign]
         params = meta["behavior_params"]
-        cadence_s = 0.12 if beh == "tanker_orbit" else 1.0
+        cadence_s = 0.05 if st.get("stobar_actuator_mode") else (0.12 if beh == "tanker_orbit" else 1.0)
         if now_s - st["last_action_s"] < cadence_s:
             return
         st["last_action_s"] = now_s
+
+        # Honest native JSBSim FGLGear STOBAR ski-jump rollout for non-catapult airframes (e.g. su27s on CV-16/17)
+        if st.get("stobar_actuator_mode"):
+            stage = st.get("stobar_stage", "spool")
+            if stage == "climb":
+                return
+            try:
+                own = agent.ownship()
+                launch_hdg = float(st.get("stobar_launch_hdg_rad", 0.0))
+                phi = float(own.euler_rad[0]) if hasattr(own, "euler_rad") else 0.0
+                theta = float(own.euler_rad[1]) if hasattr(own, "euler_rad") else 0.0
+                psi = float(own.euler_rad[2]) if hasattr(own, "euler_rad") else launch_hdg
+                hdg_err = _wrap_angle_rad(launch_hdg - psi)
+                alt_msl = float(own.altitude_msl_m)
+                tas = float(own.airspeed_true_ms)
+                on_gnd = bool(getattr(own, "on_ground", alt_msl < 28.0))
+                if stage == "spool":
+                    if now_s >= float(st.get("stobar_fire_delay_s", 1.0)):
+                        st["stobar_stage"] = "roll"
+                        stage = "roll"
+                    else:
+                        agent.submit(
+                            Level.ACTUATOR,
+                            aileron=0.0, elevator=0.0, rudder=0.0,
+                            throttle=1.0, flaps=0.5, gear_down=1.0,
+                            brake_left=1.0, brake_right=1.0,
+                        )
+                        return
+                if stage == "roll":
+                    if (not on_gnd and tas > 44.0) or alt_msl > 30.0:
+                        st["stobar_stage"] = "bow_clear"
+                        stage = "bow_clear"
+                    else:
+                        rud = max(-0.28, min(0.28, -1.2 * hdg_err))
+                        ail = max(-0.5, min(0.5, -1.8 * phi))
+                        elev = -0.06 if tas > 45.0 else 0.0
+                        agent.submit(
+                            Level.ACTUATOR,
+                            aileron=ail, elevator=elev, rudder=rud,
+                            throttle=1.0, flaps=0.5, gear_down=1.0,
+                            brake_left=0.0, brake_right=0.0,
+                        )
+                        return
+                if stage == "bow_clear":
+                    if alt_msl >= 55.0 and tas >= 75.0:
+                        st["stobar_stage"] = "climb"
+                        st["stobar_actuator_mode"] = False
+                        agent.submit_hsa(
+                            heading_rad=_wrap_angle_rad(launch_hdg),
+                            speed=175.0,
+                            speed_reference=SpeedReference.TRUE_AIRSPEED,
+                            altitude_m=max(450.0, float(params.get("complete_agl_m", 140.0)) + 260.0),
+                            altitude_reference=AltitudeReference.MSL,
+                        )
+                    else:
+                        pitch_err = math.radians(15.0) - theta
+                        elev = max(-0.45, min(0.20, -1.6 * pitch_err))
+                        ail = max(-0.5, min(0.5, -2.0 * phi))
+                        gear_cmd = 0.0 if alt_msl > 38.0 else 1.0
+                        agent.submit(
+                            Level.ACTUATOR,
+                            aileron=ail, elevator=elev, rudder=0.0,
+                            throttle=1.0, flaps=0.5, gear_down=gear_cmd,
+                            brake_left=0.0, brake_right=0.0,
+                        )
+            except Exception:
+                pass
+            return
 
         # C2 auto-consent approval through Agent handle
         try:
@@ -1033,14 +1230,24 @@ class ArenaEnv:
                     if range_to_tanker < 85.0 and "tip_body_m" in t_radio and t_refuel_state in (2, 3):
                         tb = t_radio["tip_body_m"]
                         if t_refuel_state == 2:
-                            tip_ahead = tb[0] * c_tp + tb[2] * s_tp
+                            tip_ahead = tb[0] * c_tp + tb[2] * s_tp + 0.45
                             tip_right = tb[1]
                             tip_below = -tb[0] * s_tp + tb[2] * c_tp
+                            st["drogue_latch_tip"] = (tb[0] * c_tp + tb[2] * s_tp, tip_right, tip_below)
                         else:
-                            # Coupled in Contact: push 0.90 m forward into flexible hose slack loop!
-                            tip_ahead = piv_ahead - (hose_aft - 0.90)
-                            tip_right = pivot_body[1]
-                            tip_below = piv_below + hose_drop
+                            # Coupled in Contact: smoothly ramp 0.90 m forward into flexible hose slack loop
+                            # (zero step jump on latch so relative speed stays well below 1.5 m/s breakaway cap!)
+                            c_t0 = float(st.get("contact_start_s", now_s))
+                            c_el = max(0.0, now_s - c_t0)
+                            push_in_m = min(0.95, 0.15 + 0.30 * c_el)
+                            blend = min(1.0, c_el / 2.2)
+                            l_ah, l_rg, l_bl = st.get("drogue_latch_tip", (piv_ahead - hose_aft, pivot_body[1], piv_below + hose_drop))
+                            nom_ah = piv_ahead - (hose_aft - push_in_m)
+                            nom_rg = pivot_body[1]
+                            nom_bl = piv_below + hose_drop
+                            tip_ahead = l_ah + (nom_ah - l_ah) * blend
+                            tip_right = l_rg + (nom_rg - l_rg) * blend
+                            tip_below = l_bl + (nom_bl - l_bl) * blend
                 else:
                     # Flying boom nominal sweet-spot: 11.2 m length @ -30 deg in tanker body axes
                     boom_tip_b = (pivot_body[0] - 11.2 * math.cos(math.radians(30.0)),
@@ -1070,7 +1277,9 @@ class ArenaEnv:
                 target_transfer_kg = float(params.get("target_transfer_kg", 400.0))
                 fuel_gained_kg = float(own.fuel_kg) - float(st.get("initial_fuel_kg", float(own.fuel_kg)))
                 if t_refuel_state == 3 and range_to_tanker < 65.0:
-                    st["contact_seen"] = True
+                    if not st.get("contact_seen"):
+                        st["contact_seen"] = True
+                        st["contact_start_s"] = now_s
 
                 if phase == "observation":
                     slot_ahead, slot_right, slot_below = -65.0, -55.0, 12.0
@@ -1090,9 +1299,19 @@ class ArenaEnv:
                     slot_ahead, slot_right, slot_below = contact_ahead, contact_right, contact_below
                     if st.get("contact_seen") and fuel_gained_kg >= target_transfer_kg:
                         phase = "disconnect"
+                        st["int_along"] = 0.0
+                    elif phase == "contact" and t_refuel_state == 4:
+                        # Clean recovery if unexpected breakaway occurs: NEVER surge forward through hose!
+                        phase = "disconnect" if fuel_gained_kg >= 0.85 * target_transfer_kg else "pre_contact"
+                        st["int_along"] = 0.0
+                        st["precontact_stable_s"] = 0.0
                 elif phase == "disconnect":
-                    slot_ahead, slot_right, slot_below = contact_ahead - 22.0, contact_right + 12.0, contact_below + 6.0
-                    if own_ahead < contact_ahead - 15.0:
+                    # Strictly back off -12 m aft AND -5 m down with ZERO lateral slide first so receiver
+                    # NEVER flies through the trailing hose or boom before transitioning to starboard echelon!
+                    slot_ahead = contact_ahead - 17.0
+                    slot_right = contact_right
+                    slot_below = contact_below + 6.5
+                    if own_ahead <= contact_ahead - 12.0 and own_below >= contact_below + 4.8:
                         phase = "echelon"
                 else:  # echelon
                     slot_ahead, slot_right, slot_below = -55.0, 60.0, 8.0
@@ -1121,15 +1340,47 @@ class ArenaEnv:
                         phase = "cleared"
                 elif phase == "cleared" and t_refuel_state == 3:
                     phase = "contact"
+                    st["contact_start_s"] = now_s
                 st["refuel_phase"] = phase
 
-                # Wake-trimming integral compensation: heavy tanker Biot-Savart downwash (~1.5-2.5 m/s) creates
-                # a ~5-8 m steady-state droop in a proportional HSA altitude loop unless integral trim stays active!
+                # Velocity-cascade longitudinal controller with wake/HSA-bias trimming:
+                #   Outer loop sets physical desired closure speed v_des (strictly bounded below breakaway cap);
+                #   Inner PI tracks (v_des - rel_along_v) so int_along learns exact HSA TAS bias + tanker jetwash
+                #   with ZERO windup on cleared -> contact transition!
                 int_along = float(st.get("int_along", 0.0))
-                if abs(along_err) < 12.0 and abs(rel_along_v) < 2.5:
-                    int_along = max(-14.0, min(14.0, int_along + 0.55 * along_err * dt_ctl))
+                if phase in ("astern", "observation") and abs(along_err) > 15.0:
+                    v_des = math.copysign(min(55.0, math.sqrt(2.0 * 0.90 * abs(along_err))), along_err)
+                    int_along *= 0.85
+                    spd_corr = max(-30.0, min(55.0, v_des - 0.85 * (rel_along_v - v_des)))
+                elif phase == "pre_contact" and abs(along_err) > 18.0:
+                    v_des = math.copysign(min(40.0, math.sqrt(2.0 * 0.85 * abs(along_err))), along_err)
+                    int_along *= 0.85
+                    spd_corr = max(-25.0, min(40.0, v_des - 0.85 * (rel_along_v - v_des)))
+                elif phase == "cleared":
+                    # Controlled final closure: crisp 0.90 m/s stab for drogue (<= 1.20 cap), <= 0.65 m/s for boom (<= 0.80 cap)
+                    close_cap = 0.90 if is_drogue else 0.65
+                    v_cap = close_cap if abs(along_err) < 3.5 else 3.8
+                    v_des = max(-v_cap, min(v_cap, 0.45 * along_err))
+                    vel_err = v_des - rel_along_v
+                    int_along = max(-5.0, min(5.0, int_along + 0.55 * vel_err * dt_ctl))
+                    spd_corr = max(-8.0, min(8.0, v_des + int_along + 1.55 * vel_err))
+                elif phase == "contact":
+                    # Rock-steady coupled station-keeping: desired relative speed strictly <= 0.55 m/s!
+                    v_des = max(-0.55, min(0.55, 0.35 * along_err))
+                    vel_err = v_des - rel_along_v
+                    int_along = max(-5.0, min(5.0, int_along + 0.45 * vel_err * dt_ctl))
+                    spd_corr = max(-6.0, min(6.0, v_des + int_along + 1.65 * vel_err))
+                elif phase == "disconnect":
+                    # Clean aft-downward separation away from trailing hose/boom
+                    v_des = max(-5.5, min(0.2, 0.45 * along_err))
+                    vel_err = v_des - rel_along_v
+                    int_along *= 0.70
+                    spd_corr = max(-8.0, min(1.0, v_des + int_along + 1.35 * vel_err))
                 else:
-                    int_along *= 0.88
+                    v_des = max(-14.0, min(14.0, 0.48 * along_err))
+                    vel_err = v_des - rel_along_v
+                    int_along = max(-5.0, min(5.0, int_along + 0.45 * vel_err * dt_ctl))
+                    spd_corr = max(-18.0, min(18.0, v_des + int_along + 1.50 * vel_err))
                 st["int_along"] = int_along
 
                 int_cross = float(st.get("int_cross", 0.0))
@@ -1146,23 +1397,12 @@ class ArenaEnv:
                     int_alt *= 0.90
                 st["int_alt"] = int_alt
 
-                # Smooth kinematic braking curve matched to real clean-fighter idle drag (~0.85 m/s^2 at 6.5 km)
-                # so multi-km approaches decelerate asymptotically into PreContact with ZERO overshoot!
-                if phase in ("astern", "observation") and abs(along_err) > 15.0:
-                    v_des = math.copysign(min(55.0, math.sqrt(2.0 * 0.90 * abs(along_err))), along_err)
-                    spd_corr = max(-30.0, min(55.0, v_des - 0.85 * (rel_along_v - v_des)))
-                elif phase == "cleared":
-                    # Controlled final creep into boom nozzle / drogue basket (<= 3.8 m/s far, <= 0.55 m/s inside 2.0 m)
-                    creep_cap = 0.55 if abs(along_err) < 2.0 else 3.8
-                    spd_corr = max(-creep_cap, min(creep_cap, 0.55 * along_err + int_along - 1.70 * rel_along_v))
-                elif phase == "pre_contact" and abs(along_err) > 18.0:
-                    v_des = math.copysign(min(40.0, math.sqrt(2.0 * 0.85 * abs(along_err))), along_err)
-                    spd_corr = max(-25.0, min(40.0, v_des - 0.85 * (rel_along_v - v_des)))
+                if phase == "contact":
+                    hdg_corr = max(-0.10, min(0.10, 0.011 * cross_err + int_cross - 0.032 * rel_cross_v))
+                    alt_lead = max(-18.0, min(18.0, 1.5 * t_vs + 0.58 * alt_err + int_alt - 1.70 * rel_alt_v))
                 else:
-                    spd_corr = max(-18.0, min(18.0, 0.55 * along_err + int_along - 1.75 * rel_along_v))
-
-                hdg_corr = max(-0.30, min(0.30, 0.014 * cross_err + int_cross - 0.028 * rel_cross_v))
-                alt_lead = max(-28.0, min(28.0, 1.8 * t_vs + 0.72 * alt_err + int_alt - 1.55 * rel_alt_v))
+                    hdg_corr = max(-0.30, min(0.30, 0.014 * cross_err + int_cross - 0.028 * rel_cross_v))
+                    alt_lead = max(-28.0, min(28.0, 1.8 * t_vs + 0.72 * alt_err + int_alt - 1.55 * rel_alt_v))
 
                 cmd_tas = max(155.0, min(275.0, t_tas + spd_corr))
                 cmd_hdg = _wrap_angle_rad(t_hdg + hdg_corr)
@@ -1403,13 +1643,18 @@ class ArenaEnv:
         for cst in carriers:
             c_rows.append({
                 "id": int(cst.id),
+                "name": str(cst.name),
                 "lat_rad": float(cst.latitude_rad),
                 "lon_rad": float(cst.longitude_rad),
                 "alt_m": float(cst.altitude_msl_m),
                 "roll_rad": float(cst.roll_rad),
                 "pitch_rad": float(cst.pitch_rad),
                 "yaw_rad": float(cst.yaw_rad),
+                "steady_heading_rad": float(cst.steady_heading_rad),
+                "speed_ms": float(cst.steady_speed_ms),
                 "sea_state": int(cst.sea_state),
+                "deck_height_msl_m": float(cst.deck_height_msl_m),
+                "angled_deck_deg": float(cst.angled_deck_deg),
                 "pos_ecef": [float(v) for v in cst.position_ecef],
                 "rot_ship_to_ecef": [float(v) for v in cst.rotation_ship_to_ecef],
             })

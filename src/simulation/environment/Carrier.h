@@ -48,6 +48,9 @@ public:
     std::size_t carrierCount() const noexcept override;
     bool carrierState(CarrierId id, CarrierState& out) const noexcept override;
     bool primaryCarrierState(CarrierState& out) const noexcept override;
+    /// Resolve the carrier whose deck footprint contains (latRad, lonRad), or else the nearest carrier in ECEF.
+    bool nearestCarrierState(const double posEcef[3], double latRad, double lonRad,
+                             CarrierState& out) const noexcept;
     bool sampleDeckContact(double latRad, double lonRad, double altMslM,
                            DeckContactSample& out) const noexcept override;
     bool sampleDeckContactEcef(const double posEcef[3], double latRad, double lonRad,

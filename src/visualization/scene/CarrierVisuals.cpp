@@ -655,23 +655,35 @@ void main() {
 // ============================================================================
 // Class-Specific Planform, Ski-Jump Curve, Catapults & Shadow Layout Helpers
 // ============================================================================
+effects::CarrierClass toSimCarrierClass(CarrierVisualClass vc) noexcept {
+    switch (vc) {
+    case CarrierVisualClass::NimitzCvn68: return effects::CarrierClass::NimitzCvn68;
+    case CarrierVisualClass::NimitzReaganCvn76: return effects::CarrierClass::NimitzReaganCvn76;
+    case CarrierVisualClass::FordCvn78: return effects::CarrierClass::FordCvn78;
+    case CarrierVisualClass::Type001LiaoningCv16: return effects::CarrierClass::Type001LiaoningCv16;
+    case CarrierVisualClass::Type002ShandongCv17: return effects::CarrierClass::Type002ShandongCv17;
+    case CarrierVisualClass::Type003FujianCv18: return effects::CarrierClass::Type003FujianCv18;
+    }
+    return effects::CarrierClass::FordCvn78;
+}
+
 double skiJumpRiseAtX(const CarrierVisuals::ResolvedCarrierIdentity& id, double x) noexcept {
     if (!id.isStobar || id.skiJumpLengthM <= 1.0 || id.skiJumpExitDeg <= 0.1) return 0.0;
     const double u = std::clamp((x - id.skiJumpStartXM) / id.skiJumpLengthM, 0.0, 1.0);
     if (u <= 0.0) return 0.0;
-    // Progressive smooth ski-jump profile: h(0)=0, h'(0)=0, exact h'(L)=tan(exitDeg) at bow lip.
-    constexpr double kExp = 2.4;
+    // Exact match to effects::CarrierGeometry::deckSurfaceHeightLocalM (0.000 mm wheel alignment):
+    // C1/C2 convex polynomial ramp: h(0)=0, h'(0)=0, h'(1)=tan(exitDeg).
     const double tanExit = std::tan(id.skiJumpExitDeg * kDegToRadD);
-    return (id.skiJumpLengthM * tanExit / kExp) * std::pow(u, kExp);
+    return id.skiJumpLengthM * tanExit * (0.25 * u * u + (1.0 / 6.0) * u * u * u);
 }
 
 double skiJumpSlopeRadAtX(const CarrierVisuals::ResolvedCarrierIdentity& id, double x) noexcept {
     if (!id.isStobar || id.skiJumpLengthM <= 1.0 || id.skiJumpExitDeg <= 0.1) return 0.0;
     const double u = std::clamp((x - id.skiJumpStartXM) / id.skiJumpLengthM, 0.0, 1.0);
     if (u <= 0.0) return 0.0;
-    constexpr double kExp = 2.4;
+    // Exact match to effects::CarrierGeometry::deckSurfaceSlopePitchRad.
     const double tanExit = std::tan(id.skiJumpExitDeg * kDegToRadD);
-    const double dhdx = tanExit * std::pow(u, kExp - 1.0);
+    const double dhdx = tanExit * (0.5 * u + 0.5 * u * u);
     return std::atan(dhdx);
 }
 
@@ -679,77 +691,84 @@ void deckEdgesForClass(const CarrierVisuals::ResolvedCarrierIdentity& id, float 
                        float& yPort, float& yStbd) noexcept {
     const float halfLen = static_cast<float>(0.5 * id.lengthM);
     if (id.isStobar) {
-        // PLAN Type 001 Liaoning / Type 002 Shandong: Kuznetsov-derived flared bow ramp + port sponson
-        yStbd = 32.8f;
-        const float bowKneeS = halfLen - 64.0f;
-        const float aftKneeS = -halfLen + 36.0f;
-        if (x > bowKneeS) {
-            const float t = std::clamp((x - bowKneeS) / (halfLen - bowKneeS), 0.0f, 1.0f);
-            // Distinct flared Russian/PLAN ski-jump bow deck tapering smoothly to 16.5 m half-width
-            yStbd = 32.8f + t * (16.5f - 32.8f);
-        } else if (x < aftKneeS) {
-            const float t = std::clamp((aftKneeS - x) / (halfLen + aftKneeS), 0.0f, 1.0f);
-            yStbd = 32.8f + t * (26.0f - 32.8f);
+        // PLAN Type 001 Liaoning / Type 002 Shandong: aligned 1:1 with CarrierGeometry::isPointOnDeck
+        yStbd = (id.visualClass == CarrierVisualClass::Type002ShandongCv17 && x < -40.0f) ? 34.5f : 33.5f;
+        if (x > 62.0f) {
+            const float t = std::clamp((x - 62.0f) / std::max(halfLen - 62.0f, 1.0f), 0.0f, 1.0f);
+            yStbd = 33.5f + t * (16.5f - 33.5f);
+        } else if (x < -112.0f) {
+            const float t = std::clamp((-112.0f - x) / std::max(halfLen - 112.0f, 1.0f), 0.0f, 1.0f);
+            yStbd = yStbd + t * (25.0f - yStbd);
         }
-        yPort = -42.2f;
-        const float bowKneeP = halfLen - 78.0f;
-        const float aftKneeP = -halfLen + 80.0f;
-        if (x > bowKneeP) {
-            const float t = std::clamp((x - bowKneeP) / (halfLen - bowKneeP), 0.0f, 1.0f);
-            yPort = -42.2f + t * (-15.5f - (-42.2f));
-        } else if (x < aftKneeP) {
-            const float t = std::clamp((aftKneeP - x) / (halfLen + aftKneeP), 0.0f, 1.0f);
-            yPort = -42.2f + t * (-25.5f - (-42.2f));
+        yPort = -41.5f;
+        if (x > 48.0f) {
+            const float t = std::clamp((x - 48.0f) / std::max(halfLen - 48.0f, 1.0f), 0.0f, 1.0f);
+            yPort = -41.5f + t * (-16.5f - (-41.5f));
+        } else if (x < -72.0f) {
+            const float t = std::clamp((-72.0f - x) / std::max(halfLen - 72.0f, 1.0f), 0.0f, 1.0f);
+            yPort = -41.5f + t * (-24.5f - (-41.5f));
         }
         return;
     }
 
     if (id.visualClass == CarrierVisualClass::Type003FujianCv18) {
-        // PLAN Type 003 Fujian (316 m x 76.5 m): broad flat-top CATOBAR supercarrier deck
-        yStbd = 34.0f;
-        const float bowKneeS = halfLen - 74.0f;
-        const float aftKneeS = -halfLen + 38.0f;
-        if (x > bowKneeS) {
-            const float t = std::clamp((x - bowKneeS) / (halfLen - bowKneeS), 0.0f, 1.0f);
-            yStbd = 34.0f + t * (19.0f - 34.0f);
-        } else if (x < aftKneeS) {
-            const float t = std::clamp((aftKneeS - x) / (halfLen + aftKneeS), 0.0f, 1.0f);
-            yStbd = 34.0f + t * (27.5f - 34.0f);
+        // PLAN Type 003 Fujian (316 m x 76.5 m): aligned 1:1 with CarrierGeometry::isPointOnDeck
+        yStbd = 34.5f;
+        if (x > 78.0f) {
+            const float t = std::clamp((x - 78.0f) / std::max(halfLen - 78.0f, 1.0f), 0.0f, 1.0f);
+            yStbd = 34.5f + t * (20.0f - 34.5f);
+        } else if (x < -115.0f) {
+            const float t = std::clamp((-115.0f - x) / std::max(halfLen - 115.0f, 1.0f), 0.0f, 1.0f);
+            yStbd = 34.5f + t * (27.0f - 34.5f);
         }
-        yPort = -42.5f;
-        const float bowKneeP = halfLen - 86.0f;
-        const float aftKneeP = -halfLen + 84.0f;
-        if (x > bowKneeP) {
-            const float t = std::clamp((x - bowKneeP) / (halfLen - bowKneeP), 0.0f, 1.0f);
-            yPort = -42.5f + t * (-19.0f - (-42.5f));
-        } else if (x < aftKneeP) {
-            const float t = std::clamp((aftKneeP - x) / (halfLen + aftKneeP), 0.0f, 1.0f);
-            yPort = -42.5f + t * (-26.5f - (-42.5f));
+        yPort = -42.0f;
+        if (x > 68.0f) {
+            const float t = std::clamp((x - 68.0f) / std::max(halfLen - 68.0f, 1.0f), 0.0f, 1.0f);
+            yPort = -42.0f + t * (-20.0f - (-42.0f));
+        } else if (x < -72.0f) {
+            const float t = std::clamp((-72.0f - x) / std::max(halfLen - 72.0f, 1.0f), 0.0f, 1.0f);
+            yPort = -42.0f + t * (-26.0f - (-42.0f));
         }
         return;
     }
 
-    // USN Nimitz-class (332.8 m x 76.8 m) & Gerald R. Ford-class (337.0 m x 78.0 m)
-    const float wScale = static_cast<float>(id.flightDeckWidthM / 76.8);
-    yStbd = 34.3f * wScale;
-    const float bowKneeS = halfLen - 81.4f;
-    const float aftKneeS = -halfLen + 41.4f;
-    if (x > bowKneeS) {
-        const float t = std::clamp((x - bowKneeS) / (halfLen - bowKneeS), 0.0f, 1.0f);
-        yStbd = (34.3f + t * (19.5f - 34.3f)) * wScale;
-    } else if (x < aftKneeS) {
-        const float t = std::clamp((aftKneeS - x) / (halfLen + aftKneeS), 0.0f, 1.0f);
-        yStbd = (34.3f + t * (28.0f - 34.3f)) * wScale;
+    if (id.visualClass == CarrierVisualClass::FordCvn78) {
+        // USN Gerald R. Ford-class (337.0 m x 78.0 m): aligned 1:1 with CarrierGeometry::isPointOnDeck
+        yStbd = 35.0f;
+        if (x > 92.0f) {
+            const float t = std::clamp((x - 92.0f) / std::max(halfLen - 92.0f, 1.0f), 0.0f, 1.0f);
+            yStbd = 35.0f + t * (20.5f - 35.0f);
+        } else if (x < -126.0f) {
+            const float t = std::clamp((-126.0f - x) / std::max(halfLen - 126.0f, 1.0f), 0.0f, 1.0f);
+            yStbd = 35.0f + t * (28.5f - 35.0f);
+        }
+        yPort = -43.0f;
+        if (x > 80.0f) {
+            const float t = std::clamp((x - 80.0f) / std::max(halfLen - 80.0f, 1.0f), 0.0f, 1.0f);
+            yPort = -43.0f + t * (-20.5f - (-43.0f));
+        } else if (x < -76.0f) {
+            const float t = std::clamp((-76.0f - x) / std::max(halfLen - 76.0f, 1.0f), 0.0f, 1.0f);
+            yPort = -43.0f + t * (-27.5f - (-43.0f));
+        }
+        return;
     }
-    yPort = -42.5f * wScale;
-    const float bowKneeP = halfLen - 94.4f;
-    const float aftKneeP = -halfLen + 91.4f;
-    if (x > bowKneeP) {
-        const float t = std::clamp((x - bowKneeP) / (halfLen - bowKneeP), 0.0f, 1.0f);
-        yPort = (-42.5f + t * (-19.5f - (-42.5f))) * wScale;
-    } else if (x < aftKneeP) {
-        const float t = std::clamp((aftKneeP - x) / (halfLen + aftKneeP), 0.0f, 1.0f);
-        yPort = (-42.5f + t * (-26.5f - (-42.5f))) * wScale;
+
+    // USN Nimitz-class (332.8 m x 76.8 m): aligned 1:1 with CarrierGeometry::isPointOnDeck
+    yStbd = 34.3f;
+    if (x > 85.0f) {
+        const float t = std::clamp((x - 85.0f) / std::max(halfLen - 85.0f, 1.0f), 0.0f, 1.0f);
+        yStbd = 34.3f + t * (19.5f - 34.3f);
+    } else if (x < -125.0f) {
+        const float t = std::clamp((-125.0f - x) / std::max(halfLen - 125.0f, 1.0f), 0.0f, 1.0f);
+        yStbd = 34.3f + t * (28.0f - 34.3f);
+    }
+    yPort = -42.5f;
+    if (x > 72.0f) {
+        const float t = std::clamp((x - 72.0f) / std::max(halfLen - 72.0f, 1.0f), 0.0f, 1.0f);
+        yPort = -42.5f + t * (-19.5f - (-42.5f));
+    } else if (x < -75.0f) {
+        const float t = std::clamp((-75.0f - x) / std::max(halfLen - 75.0f, 1.0f), 0.0f, 1.0f);
+        yPort = -42.5f + t * (-26.5f - (-42.5f));
     }
 }
 
@@ -771,22 +790,21 @@ float hullHalfBeamForClass(const CarrierVisuals::ResolvedCarrierIdentity& id, fl
 
 std::vector<ClassCatapultDef> catapultDefsForClass(const CarrierVisuals::ResolvedCarrierIdentity& id) {
     if (id.isStobar) return {};
-    if (id.visualClass == CarrierVisualClass::Type003FujianCv18) {
-        // PLAN Type 003 Fujian (CV-18): EXACTLY 3 electromagnetic catapults (2 bow + 1 angled waist)!
-        return {
-            {+46.0f,  +9.5f, 98.0f,  0.0f, true},  // Cat #1 Bow Starboard
-            {+42.0f,  -5.5f, 98.0f, -1.2f, true},  // Cat #2 Bow Port
-            {-56.0f, -15.5f, 96.0f, -8.0f, false}, // Cat #3 Angled Waist (flush JBD)
-        };
+    const auto g = effects::makeCarrierGeometry(toSimCarrierClass(id.visualClass));
+    const std::size_t n = g.activeCatapultCount();
+    std::vector<ClassCatapultDef> out;
+    out.reserve(n);
+    for (std::size_t c = 0; c < n; ++c) {
+        const auto tr = g.catapultTrack(c);
+        ClassCatapultDef def{};
+        def.startX = static_cast<float>(tr.startX);
+        def.startY = static_cast<float>(tr.startY);
+        def.strokeM = static_cast<float>(tr.strokeM);
+        def.headingDeg = static_cast<float>(tr.headingOffsetRad * (180.0 / kPiD));
+        def.raisedJbd = (c < 2u); // Bow cats have raised JBDs, waist cats flush
+        out.push_back(def);
     }
-    // USN Nimitz & Ford classes: 4 catapults (2 bow + 2 waist)
-    const float bowShift = (id.visualClass == CarrierVisualClass::FordCvn78) ? 2.0f : 0.0f;
-    return {
-        {62.0f + bowShift,  +9.5f, 94.5f,  0.0f, true},  // Cat #1 Bow Starboard
-        {58.0f + bowShift,  -6.5f, 94.5f, -1.5f, true},  // Cat #2 Bow Port
-        {-48.0f,           -13.5f, 94.5f, -5.5f, false}, // Cat #3 Waist Starboard
-        {-62.0f,           -22.5f, 94.5f, -8.5f, false}, // Cat #4 Waist Port
-    };
+    return out;
 }
 
 IslandLayout islandLayoutForClass(const CarrierVisuals::ResolvedCarrierIdentity& id) noexcept {
@@ -833,8 +851,8 @@ IslandLayout islandLayoutForClass(const CarrierVisuals::ResolvedCarrierIdentity&
         lay.shadowBoxes[1] = {{-36.0f, 20.5f, zDeck - 23.0f}, {+10.0f, 32.0f, zDeck - 14.0f}, 0.85f, true};
         lay.shadowBoxes[2] = {{-28.0f, 23.5f, zDeck - 36.0f}, {-10.0f, 31.2f, zDeck - 22.0f}, 1.0f, true};
         lay.shadowBoxes[3] = {{-6.0f, 24.5f, zDeck - 44.0f}, {+6.0f, 30.2f, zDeck - 22.0f}, 1.15f, true};
-        lay.shadowBoxes[4] = {{34.0f, 4.4f, zDeck - 3.1f}, {39.0f, 12.6f, zDeck}, 0.45f, true};
-        lay.shadowBoxes[5] = {{34.0f, -10.2f, zDeck - 3.1f}, {39.0f, -1.8f, zDeck}, 0.45f, true};
+        lay.shadowBoxes[4] = {{34.0f, 1.3f, zDeck - 3.1f}, {39.0f, 9.7f, zDeck}, 0.45f, true};
+        lay.shadowBoxes[5] = {{34.0f, -13.9f, zDeck - 3.1f}, {39.0f, -5.5f, zDeck}, 0.45f, true};
         break;
 
     case CarrierVisualClass::Type002ShandongCv17:
@@ -847,8 +865,8 @@ IslandLayout islandLayoutForClass(const CarrierVisuals::ResolvedCarrierIdentity&
         lay.shadowBoxes[1] = {{-33.0f, 20.6f, zDeck - 25.0f}, {+5.0f, 32.0f, zDeck - 14.5f}, 0.85f, true};
         lay.shadowBoxes[2] = {{-26.0f, 24.0f, zDeck - 36.5f}, {-10.0f, 31.2f, zDeck - 24.0f}, 1.0f, true};
         lay.shadowBoxes[3] = {{-6.0f, 25.0f, zDeck - 43.5f}, {+3.5f, 30.2f, zDeck - 24.0f}, 1.15f, true};
-        lay.shadowBoxes[4] = {{35.5f, 4.4f, zDeck - 3.1f}, {40.5f, 12.6f, zDeck}, 0.45f, true};
-        lay.shadowBoxes[5] = {{35.5f, -10.2f, zDeck - 3.1f}, {40.5f, -1.8f, zDeck}, 0.45f, true};
+        lay.shadowBoxes[4] = {{35.5f, 1.3f, zDeck - 3.1f}, {40.5f, 9.7f, zDeck}, 0.45f, true};
+        lay.shadowBoxes[5] = {{35.5f, -13.9f, zDeck - 3.1f}, {40.5f, -5.5f, zDeck}, 0.45f, true};
         break;
 
     case CarrierVisualClass::Type003FujianCv18:
@@ -861,8 +879,8 @@ IslandLayout islandLayoutForClass(const CarrierVisuals::ResolvedCarrierIdentity&
         lay.shadowBoxes[1] = {{-58.0f, 20.6f, zDeck - 20.5f}, {-31.0f, 32.8f, zDeck - 14.0f}, 0.85f, true};
         lay.shadowBoxes[2] = {{-53.0f, 23.6f, zDeck - 31.5f}, {-35.0f, 31.6f, zDeck - 20.0f}, 0.95f, true};
         lay.shadowBoxes[3] = {{-47.0f, 25.4f, zDeck - 45.0f}, {-38.0f, 30.2f, zDeck - 31.0f}, 1.15f, true};
-        lay.shadowBoxes[4] = {{31.0f, 5.2f, zDeck - 3.3f}, {36.0f, 13.8f, zDeck}, 0.45f, true};
-        lay.shadowBoxes[5] = {{27.0f, -9.8f, zDeck - 3.3f}, {32.0f, -1.2f, zDeck}, 0.45f, true};
+        lay.shadowBoxes[4] = {{37.0f, 4.8f, zDeck - 3.3f}, {42.0f, 13.2f, zDeck}, 0.45f, true};
+        lay.shadowBoxes[5] = {{33.0f, -11.2f, zDeck - 3.3f}, {38.0f, -2.8f, zDeck}, 0.45f, true};
         break;
 
     case CarrierVisualClass::FordCvn78:
@@ -876,8 +894,8 @@ IslandLayout islandLayoutForClass(const CarrierVisuals::ResolvedCarrierIdentity&
         lay.shadowBoxes[1] = {{-96.0f, 20.0f, zDeck - 19.6f}, {-63.0f, 33.8f, zDeck - 14.0f}, 0.85f, true};
         lay.shadowBoxes[2] = {{-90.0f, 23.4f, zDeck - 29.0f}, {-67.0f, 32.8f, zDeck - 19.5f}, 0.95f, true};
         lay.shadowBoxes[3] = {{-81.5f, 25.8f, zDeck - 46.8f}, {-73.5f, 31.0f, zDeck - 28.5f}, 1.15f, true};
-        lay.shadowBoxes[4] = {{49.0f, 5.2f, zDeck - 3.3f}, {54.0f, 13.8f, zDeck}, 0.45f, true};
-        lay.shadowBoxes[5] = {{45.0f, -10.8f, zDeck - 3.3f}, {50.0f, -2.2f, zDeck}, 0.45f, true};
+        lay.shadowBoxes[4] = {{51.0f, 5.8f, zDeck - 3.3f}, {56.0f, 14.2f, zDeck}, 0.45f, true};
+        lay.shadowBoxes[5] = {{47.0f, -10.8f, zDeck - 3.3f}, {52.0f, -2.2f, zDeck}, 0.45f, true};
         break;
     }
     return lay;
@@ -1027,7 +1045,7 @@ struct CarrierMeshBuilder {
             const float sx0 = x0 + dx * f0, sy0 = y0 + dy * f0;
             const float sx1 = x0 + dx * f1, sy1 = y0 + dy * f1;
             const float slp = static_cast<float>(skiJumpSlopeRadAtX(id, 0.5 * (sx0 + sx1)));
-            const vsg::vec3 nrm(std::sin(slp), 0.0f, -std::cos(slp));
+            const vsg::vec3 nrm(-std::sin(slp), 0.0f, -std::cos(slp));
             const float zA = static_cast<float>(CarrierVisuals::deckSurfaceZLocal(id, sx0, sy0)) - zLiftM / std::max(std::cos(slp), 0.5f);
             const float zB = static_cast<float>(CarrierVisuals::deckSurfaceZLocal(id, sx1, sy1)) - zLiftM / std::max(std::cos(slp), 0.5f);
             emitQuadExplicitNormal(
@@ -1158,7 +1176,7 @@ void emitAllHullNumberPlacements(CarrierMeshBuilder& b,
         const float cs = std::cos(slp), sn = std::sin(slp);
         const vsg::vec3 upAxis(cs, 0.0f, -sn);
         const vsg::vec3 rightAxis(0.0f, 1.0f, 0.0f);
-        const vsg::vec3 normal(sn, 0.0f, -cs);
+        const vsg::vec3 normal(-sn, 0.0f, -cs);
         const float zBow = static_cast<float>(CarrierVisuals::deckSurfaceZLocal(id, lay.deckNumX, lay.deckNumY));
         const vsg::vec3 ctr = vsg::vec3(lay.deckNumX, lay.deckNumY, zBow) + normal * (kLift + 0.025f);
         b.emitHullNumber(id.hullNumber, ctr, rightAxis, upAxis, normal, lay.deckNumH, whiteMark, markMat);
@@ -1367,126 +1385,40 @@ CarrierVisuals::ResolvedCarrierIdentity CarrierVisuals::resolveCarrierIdentity(c
     }
 
     ResolvedCarrierIdentity id{};
-    auto setPlanLiaoning = [&](int hull) {
-        id.visualClass = CarrierVisualClass::Type001LiaoningCv16;
-        id.hullNumber = (hull > 0) ? std::to_string(hull) : "16";
-        id.lengthM = 304.5;
-        id.flightDeckWidthM = 75.0;
-        id.hullWaterlineWidthM = 38.0;
-        id.deckHeightMslM = 19.2;
-        id.angledDeckDeg = -7.0;
-        id.angledDeckLengthM = 202.0;
-        id.angledDeckWidthM = 26.0;
-        id.skiJumpExitDeg = 14.0;
-        id.skiJumpLengthM = 54.0;
-        id.skiJumpStartXM = 0.5 * id.lengthM - id.skiJumpLengthM;
-        id.skiJumpRiseM = skiJumpRiseAtX(id, 0.5 * id.lengthM);
-        id.catapultCount = 0;
-        id.stobarSpotCount = 3;
-        id.wireCount = 4;
-        id.elevatorCount = 2;
-        id.isPlan = true;
-        id.isStobar = true;
-        id.isEmals = false;
+    auto applyFromSimClass = [&](CarrierVisualClass vc, int hull, const char* defaultHull) {
+        const effects::CarrierClass simCls = toSimCarrierClass(vc);
+        const effects::CarrierGeometry g = effects::makeCarrierGeometry(simCls);
+        id.visualClass = vc;
+        id.hullNumber = (hull > 0) ? std::to_string(hull) : std::string(defaultHull);
+        id.lengthM = g.lengthM;
+        id.flightDeckWidthM = g.flightDeckWidthM;
+        id.hullWaterlineWidthM = g.hullWaterlineWidthM;
+        id.deckHeightMslM = g.deckHeightMslM;
+        id.angledDeckDeg = g.angledDeckDeg;
+        id.angledDeckLengthM = g.angledDeckLengthM;
+        id.angledDeckWidthM = g.angledDeckWidthM;
+        id.skiJumpExitDeg = g.skiJumpExitAngleDeg;
+        id.skiJumpStartXM = g.skiJumpStartXM;
+        id.skiJumpLengthM = g.skiJumpLengthM;
+        id.skiJumpRiseM = g.hasSkiJump()
+            ? (g.deckSurfaceHeightLocalM(0.5 * g.lengthM, 0.0) - g.deckHeightMslM)
+            : 0.0;
+        id.catapultCount = g.catapultCount;
+        id.stobarSpotCount = g.stobarSpotCount;
+        id.wireCount = g.wireCount;
+        id.elevatorCount = g.elevatorCount;
+        id.isPlan = (vc == CarrierVisualClass::Type001LiaoningCv16 ||
+                     vc == CarrierVisualClass::Type002ShandongCv17 ||
+                     vc == CarrierVisualClass::Type003FujianCv18);
+        id.isStobar = g.hasSkiJump();
+        id.isEmals = (g.launchSystem == effects::LaunchSystemKind::EmalsCatapult);
     };
-    auto setPlanShandong = [&](int hull) {
-        id.visualClass = CarrierVisualClass::Type002ShandongCv17;
-        id.hullNumber = (hull > 0) ? std::to_string(hull) : "17";
-        id.lengthM = 308.0;
-        id.flightDeckWidthM = 75.0;
-        id.hullWaterlineWidthM = 38.5;
-        id.deckHeightMslM = 19.2;
-        id.angledDeckDeg = -7.0;
-        id.angledDeckLengthM = 205.0;
-        id.angledDeckWidthM = 26.0;
-        id.skiJumpExitDeg = 12.0;
-        id.skiJumpLengthM = 54.0;
-        id.skiJumpStartXM = 0.5 * id.lengthM - id.skiJumpLengthM;
-        id.skiJumpRiseM = skiJumpRiseAtX(id, 0.5 * id.lengthM);
-        id.catapultCount = 0;
-        id.stobarSpotCount = 3;
-        id.wireCount = 4;
-        id.elevatorCount = 2;
-        id.isPlan = true;
-        id.isStobar = true;
-        id.isEmals = false;
-    };
-    auto setPlanFujian = [&](int hull) {
-        id.visualClass = CarrierVisualClass::Type003FujianCv18;
-        id.hullNumber = (hull > 0) ? std::to_string(hull) : "18";
-        id.lengthM = 316.0;
-        id.flightDeckWidthM = 76.5;
-        id.hullWaterlineWidthM = 39.8;
-        id.deckHeightMslM = 19.8;
-        id.angledDeckDeg = -8.5;
-        id.angledDeckLengthM = 222.0;
-        id.angledDeckWidthM = 26.5;
-        id.skiJumpExitDeg = 0.0;
-        id.skiJumpLengthM = 0.0;
-        id.skiJumpStartXM = 0.0;
-        id.skiJumpRiseM = 0.0;
-        id.catapultCount = 3;
-        id.stobarSpotCount = 0;
-        id.wireCount = 4;
-        id.elevatorCount = 2;
-        id.isPlan = true;
-        id.isStobar = false;
-        id.isEmals = true;
-    };
-    auto setUsnNimitz68 = [&](int hull) {
-        id.visualClass = CarrierVisualClass::NimitzCvn68;
-        id.hullNumber = (hull > 0) ? std::to_string(hull) : "68";
-        id.lengthM = 332.8;
-        id.flightDeckWidthM = 76.8;
-        id.hullWaterlineWidthM = 40.8;
-        id.deckHeightMslM = 20.1;
-        id.angledDeckDeg = -9.15;
-        id.angledDeckLengthM = 238.0;
-        id.angledDeckWidthM = 26.5;
-        id.catapultCount = 4;
-        id.stobarSpotCount = 0;
-        id.wireCount = 4;
-        id.elevatorCount = 4;
-        id.isPlan = false;
-        id.isStobar = false;
-        id.isEmals = false;
-    };
-    auto setUsnNimitz76 = [&](int hull) {
-        id.visualClass = CarrierVisualClass::NimitzReaganCvn76;
-        id.hullNumber = (hull > 0) ? std::to_string(hull) : "76";
-        id.lengthM = 332.8;
-        id.flightDeckWidthM = 76.8;
-        id.hullWaterlineWidthM = 40.8;
-        id.deckHeightMslM = 20.1;
-        id.angledDeckDeg = -9.15;
-        id.angledDeckLengthM = 238.0;
-        id.angledDeckWidthM = 26.5;
-        id.catapultCount = 4;
-        id.stobarSpotCount = 0;
-        id.wireCount = 3;
-        id.elevatorCount = 4;
-        id.isPlan = false;
-        id.isStobar = false;
-        id.isEmals = false;
-    };
-    auto setUsnFord = [&](int hull) {
-        id.visualClass = CarrierVisualClass::FordCvn78;
-        id.hullNumber = (hull > 0) ? std::to_string(hull) : "78";
-        id.lengthM = 337.0;
-        id.flightDeckWidthM = 78.0;
-        id.hullWaterlineWidthM = 41.0;
-        id.deckHeightMslM = 20.1;
-        id.angledDeckDeg = -9.15;
-        id.angledDeckLengthM = 238.0;
-        id.angledDeckWidthM = 26.5;
-        id.catapultCount = 4;
-        id.stobarSpotCount = 0;
-        id.wireCount = 3;
-        id.elevatorCount = 3;
-        id.isPlan = false;
-        id.isStobar = false;
-        id.isEmals = true;
-    };
+    auto setPlanLiaoning = [&](int hull) { applyFromSimClass(CarrierVisualClass::Type001LiaoningCv16, hull, "16"); };
+    auto setPlanShandong = [&](int hull) { applyFromSimClass(CarrierVisualClass::Type002ShandongCv17, hull, "17"); };
+    auto setPlanFujian   = [&](int hull) { applyFromSimClass(CarrierVisualClass::Type003FujianCv18,   hull, "18"); };
+    auto setUsnNimitz68  = [&](int hull) { applyFromSimClass(CarrierVisualClass::NimitzCvn68,          hull, "68"); };
+    auto setUsnNimitz76  = [&](int hull) { applyFromSimClass(CarrierVisualClass::NimitzReaganCvn76,    hull, "76"); };
+    auto setUsnFord      = [&](int hull) { applyFromSimClass(CarrierVisualClass::FordCvn78,            hull, "78"); };
 
     // PLAN carriers first
     if (lo.find("liaoning") != std::string::npos || lo.find("001") != std::string::npos || parsedHull == 16) {
@@ -1618,17 +1550,12 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
     colors.clear();
     MeshStats stats{};
 
-    // Align angled-deck helper with the resolved class dimensions while respecting caller overrides
-    effects::CarrierGeometry geom = geomIn;
-    geom.lengthM = id.lengthM;
-    geom.flightDeckWidthM = id.flightDeckWidthM;
-    geom.hullWaterlineWidthM = id.hullWaterlineWidthM;
-    geom.deckHeightMslM = id.deckHeightMslM;
-    geom.angledDeckDeg = id.angledDeckDeg;
-    geom.angledDeckLengthM = id.angledDeckLengthM;
-    geom.angledDeckWidthM = id.angledDeckWidthM;
-    geom.rampStartXM = -0.5 * id.lengthM;
-    geom.rampStartYM = id.isPlan ? 0.5 : 1.5;
+    // Use exact per-class physics CarrierGeometry so deck elevation, wires, IFLOLS, catapults
+    // and STOBAR launch spots match JSBSim FGLGear contact to 0.000 mm!
+    const effects::CarrierClass simCls = toSimCarrierClass(id.visualClass);
+    effects::CarrierGeometry geom = (geomIn.carrierClass == simCls)
+        ? geomIn
+        : effects::makeCarrierGeometry(simCls);
 
     CarrierMeshBuilder b{vertices, normals, matParams, colors};
 
@@ -1647,9 +1574,9 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
     const vsg::vec4 kCatwalkSteel(0.20f, 0.22f, 0.25f, 1.0f);
     const vsg::vec4 kSteelBright(0.42f, 0.45f, 0.49f, 1.0f);
     const vsg::vec4 kJbdPanel(0.26f, 0.28f, 0.30f, 1.0f);
-    const vsg::vec4 kBridgeGlass(0.025f, 0.055f, 0.075f, 1.0f);
-    const vsg::vec4 kSpyRadar = id.isPlan ? vsg::vec4(0.48f, 0.51f, 0.53f, 1.0f)
-                                          : vsg::vec4(0.45f, 0.46f, 0.43f, 1.0f);
+    const vsg::vec4 kBridgeGlass(0.020f, 0.048f, 0.068f, 1.0f);
+    const vsg::vec4 kSpyRadar = id.isPlan ? vsg::vec4(0.62f, 0.61f, 0.56f, 1.0f)
+                                          : vsg::vec4(0.56f, 0.55f, 0.49f, 1.0f);
     const vsg::vec4 kRadomeWhite(0.84f, 0.86f, 0.88f, 1.0f);
     const vsg::vec4 kHangarVoid(0.045f, 0.050f, 0.060f, 1.0f);
     const vsg::vec4 kWhiteMark(0.92f, 0.92f, 0.90f, 1.0f);
@@ -1759,9 +1686,9 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
         const float zgal0 = zd0 + 4.9f, zgal1 = zd1 + 4.9f;
         const float zmid0 = zgal0 + 4.8f, zmid1 = zgal1 + 4.8f;
 
-        // Smooth analytical ramp normal for curved STOBAR ski-jump (pure -z on flat deck)
+        // Smooth analytical ramp normal for curved STOBAR ski-jump (pure -z on flat deck, tilted aft -x on ramp)
         const float slp = static_cast<float>(skiJumpSlopeRadAtX(id, 0.5 * (x0 + x1)));
-        const vsg::vec3 deckNrm(std::sin(slp), 0.0f, -std::cos(slp));
+        const vsg::vec3 deckNrm(-std::sin(slp), 0.0f, -std::cos(slp));
 
         // Flight deck top surface (exact physics elevation + curved ski-jump ramp!)
         b.emitQuadExplicitNormal(
@@ -1899,13 +1826,21 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
         const float yHi = std::max(yIn, yOut);
 
         b.emitBox(e.x0, e.x1, std::min(edgeY, yOut), std::max(edgeY, yOut), zDeck - 0.01f, zDeck + 2.2f, kCatwalkSteel, mSteel);
-        b.emitBox(e.x0 + 1.2f, e.x0 + 2.6f, std::min(edgeY - outSign * 4.0f, yOut - outSign * 0.6f),
-                  std::max(edgeY - outSign * 4.0f, yOut - outSign * 0.6f), zDeck + 2.2f, zHangarFloor, kHullSponson, mDarkSteel);
-        b.emitBox(e.x1 - 2.6f, e.x1 - 1.2f, std::min(edgeY - outSign * 4.0f, yOut - outSign * 0.6f),
-                  std::max(edgeY - outSign * 4.0f, yOut - outSign * 0.6f), zDeck + 2.2f, zHangarFloor, kHullSponson, mDarkSteel);
 
         const float hY = e.starboard ? static_cast<float>(0.5 * id.hullWaterlineWidthM + 0.2)
                                      : static_cast<float>(-0.5 * id.hullWaterlineWidthM - 0.2);
+        // Inboard angled cantilever truss & sponson braces sloping back to hull wall (zero piers hanging into sea!)
+        for (float sx : {e.x0 + 1.8f, e.x1 - 1.8f}) {
+            b.emitRod(vsg::vec3(sx, edgeY - outSign * 0.6f, zDeck + 2.15f),
+                      vsg::vec3(sx, hY + outSign * 0.4f, zHangarFloor - 0.8f),
+                      0.55f, kHullSponson, mDarkSteel);
+            b.emitRod(vsg::vec3(sx, edgeY - outSign * 5.8f, zDeck + 2.15f),
+                      vsg::vec3(sx, hY + outSign * 0.4f, zHangarTop + 3.6f),
+                      0.38f, kHullSponson, mDarkSteel);
+            // Flush vertical elevator guide rail anchored against the hull side wall
+            b.emitBox(sx - 0.55f, sx + 0.55f, std::min(hY, hY + outSign * 1.15f), std::max(hY, hY + outSign * 1.15f),
+                      zDeck + 2.2f, zHangarFloor, kCatwalkSteel, mDarkSteel);
+        }
         b.emitBox(e.x0 + 1.8f, e.x1 - 1.8f, std::min(hY, hY + outSign * 4.2f), std::max(hY, hY + outSign * 4.2f),
                   zHangarTop, zHangarFloor, kHangarVoid, mHangar);
 
@@ -1938,14 +1873,20 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
         const vsg::vec3 r(-nUnit.y, nUnit.x, 0.0f);
         const vsg::vec3 u = vsg::normalize(vsg::cross(nUnit, r));
         const vsg::vec3 c(cx, cy, cz);
-        if (bezel) {
-            b.emitQuadExplicitNormal(c - r * (hw + 0.24f) - u * (hh + 0.24f),
-                                     c + r * (hw + 0.24f) - u * (hh + 0.24f),
-                                     c + r * (hw + 0.24f) + u * (hh + 0.24f),
-                                     c - r * (hw + 0.24f) + u * (hh + 0.24f),
-                                     nUnit, kCatwalkSteel, mDarkSteel);
-        }
-        const vsg::vec3 cf = c + nUnit * 0.16f;
+        // Solid 3-D mounting plinth + dark bezel so canted phased-array faces sit cleanly proud of frustum walls
+        const float bhW = hw + (bezel ? 0.30f : 0.18f);
+        const float bhH = hh + (bezel ? 0.30f : 0.18f);
+        const vsg::vec3 cb = c - nUnit * 0.55f;
+        const vsg::vec3 cf = c + nUnit * 0.20f;
+        const vsg::vec3 b0 = cb - r * bhW - u * bhH, b1 = cb + r * bhW - u * bhH;
+        const vsg::vec3 b2 = cb + r * bhW + u * bhH, b3 = cb - r * bhW + u * bhH;
+        const vsg::vec3 f0 = c - r * bhW - u * bhH,  f1 = c + r * bhW - u * bhH;
+        const vsg::vec3 f2 = c + r * bhW + u * bhH,  f3 = c - r * bhW + u * bhH;
+        b.emitQuad(b0, b1, f1, f0, kIslandHaze, mIsland);
+        b.emitQuad(b1, b2, f2, f1, kIslandHaze, mIsland);
+        b.emitQuad(b2, b3, f3, f2, kIslandHaze, mIsland);
+        b.emitQuad(b3, b0, f0, f3, kIslandHaze, mIsland);
+        b.emitQuadExplicitNormal(f0, f1, f2, f3, nUnit, kCatwalkSteel, mDarkSteel);
         b.emitQuadExplicitNormal(cf - r * hw - u * hh, cf + r * hw - u * hh,
                                  cf + r * hw + u * hh, cf - r * hw + u * hh,
                                  nUnit, kSpyRadar, mSpy);
@@ -1962,22 +1903,22 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
         // Forward bridge & aviation control tower (distinct stepped Kuznetsov profile)
         b.emitFrustum(-10.0f, +11.5f, 20.6f, 31.8f, zDeck - 22.8f,
                       -11.0f, +12.5f, 21.2f, 32.2f, zDeck - 14.5f, kIslandHaze, mIsland);
-        // Main Navigation Bridge wraparound glazing + cantilevered aft PriFly window overlooking landing strip
-        b.emitBox(-7.5f, +11.8f, 20.45f, 21.8f, zDeck - 21.4f, zDeck - 18.8f, kBridgeGlass, mGlass);
-        b.emitBox(+10.8f, +12.1f, 21.2f, 31.2f, zDeck - 21.4f, zDeck - 18.8f, kBridgeGlass, mGlass);
-        b.emitBox(-41.0f, -26.0f, 20.5f, 22.4f, zDeck - 17.8f, zDeck - 15.0f, kBridgeGlass, mGlass);
+        // Main Navigation Bridge wraparound glazing (port, forward, starboard) + cantilevered aft PriFly window
+        b.emitBox(-8.5f, +12.1f, 20.35f, 21.8f, zDeck - 21.5f, zDeck - 18.7f, kBridgeGlass, mGlass);
+        b.emitBox(+10.8f, +12.65f, 20.55f, 32.35f, zDeck - 21.5f, zDeck - 18.7f, kBridgeGlass, mGlass);
+        b.emitBox(-8.5f, +12.1f, 31.1f, 32.55f, zDeck - 21.5f, zDeck - 18.7f, kBridgeGlass, mGlass);
+        b.emitBox(-41.0f, -26.0f, 20.4f, 22.4f, zDeck - 17.8f, zDeck - 15.0f, kBridgeGlass, mGlass);
         // Prominent Kuznetsov curved uptake smokestack funnel mid-aft
         b.emitFrustum(-32.0f, -14.0f, 23.6f, 31.0f, zDeck - 34.5f,
                       -35.0f, -11.5f, 22.8f, 31.8f, zDeck - 14.5f, kIslandHaze, mIsland);
         b.emitBox(-31.5f, -14.5f, 24.0f, 30.6f, zDeck - 35.6f, zDeck - 34.2f, kFunnelTop, mDarkSteel);
-        // 4 Angled Type 346 (Dragon Eye) S-band AESA panels with distinct convex housing frames
-        emitAesaPanel(+10.2f, 22.6f, zDeck - 25.4f, +1.0f, -1.0f, 2.0f, 2.0f, true);
-        emitAesaPanel(+10.2f, 30.8f, zDeck - 25.4f, +1.0f, +1.0f, 2.0f, 2.0f, true);
-        emitAesaPanel(-9.2f,  22.6f, zDeck - 25.4f, -1.0f, -1.0f, 2.0f, 2.0f, true);
-        emitAesaPanel(-9.2f,  30.8f, zDeck - 25.4f, -1.0f, +1.0f, 2.0f, 2.0f, true);
-        // Upper radar tower & lattice mast with Sea Eagle / Top Plate 3-D air-search radar bar
+        // Upper radar tower + 4 proudly mounted Type 346 (Dragon Eye) S-band AESA panels
         b.emitFrustum(-8.0f, +8.5f, 23.0f, 30.6f, zDeck - 29.5f,
                       -9.5f, +10.0f, 22.2f, 31.2f, zDeck - 22.8f, kIslandHaze, mIsland);
+        emitAesaPanel(+9.65f, 22.25f, zDeck - 25.8f, +1.0f, -1.0f, 2.0f, 2.0f, true);
+        emitAesaPanel(+9.65f, 31.25f, zDeck - 25.8f, +1.0f, +1.0f, 2.0f, 2.0f, true);
+        emitAesaPanel(-9.15f, 22.25f, zDeck - 25.8f, -1.0f, -1.0f, 2.0f, 2.0f, true);
+        emitAesaPanel(-9.15f, 31.25f, zDeck - 25.8f, -1.0f, +1.0f, 2.0f, 2.0f, true);
         b.emitFrustum(-2.8f, +2.8f, 25.2f, 28.8f, zDeck - 43.0f,
                       -4.6f, +4.6f, 24.2f, 29.8f, zDeck - 29.5f, kMastGrey, mSteel);
         b.emitBox(-0.6f, +0.6f, 22.0f, 32.0f, zDeck - 44.6f, zDeck - 43.0f, kSteelBright, mSteel); // Top Plate bar
@@ -1995,25 +1936,27 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
         //   Lower Bridge (Navigation) + Upper Bridge (Aviation / Fleet Command gallery!)
         b.emitFrustum(-12.0f, +7.2f, 20.6f, 32.0f, zDeck - 25.2f,
                       -13.5f, +7.8f, 21.2f, 32.3f, zDeck - 14.8f, kIslandHaze, mIsland);
-        // Lower Navigation Bridge wraparound windows
-        b.emitBox(-11.0f, +7.5f, 20.45f, 21.8f, zDeck - 19.4f, zDeck - 16.8f, kBridgeGlass, mGlass);
-        b.emitBox(+6.5f,  +7.8f, 21.2f,  31.4f, zDeck - 19.4f, zDeck - 16.8f, kBridgeGlass, mGlass);
+        // Lower Navigation Bridge wraparound windows (port, forward, starboard)
+        b.emitBox(-11.5f, +7.6f, 20.35f, 21.8f, zDeck - 19.4f, zDeck - 16.8f, kBridgeGlass, mGlass);
+        b.emitBox(+6.4f,  +8.05f, 20.55f, 32.45f, zDeck - 19.4f, zDeck - 16.8f, kBridgeGlass, mGlass);
+        b.emitBox(-11.5f, +7.6f, 31.2f, 32.60f, zDeck - 19.4f, zDeck - 16.8f, kBridgeGlass, mGlass);
         // Upper Fleet Command / PriFly Bridge wraparound windows (iconic CV-17 visual identifier!)
-        b.emitBox(-11.5f, +7.0f, 20.45f, 21.8f, zDeck - 24.0f, zDeck - 21.4f, kBridgeGlass, mGlass);
-        b.emitBox(+6.0f,  +7.3f, 21.2f,  31.4f, zDeck - 24.0f, zDeck - 21.4f, kBridgeGlass, mGlass);
+        b.emitBox(-11.5f, +7.2f, 20.35f, 21.8f, zDeck - 24.0f, zDeck - 21.4f, kBridgeGlass, mGlass);
+        b.emitBox(+6.0f,  +7.75f, 20.55f, 32.35f, zDeck - 24.0f, zDeck - 21.4f, kBridgeGlass, mGlass);
+        b.emitBox(-11.5f, +7.2f, 31.2f, 32.55f, zDeck - 24.0f, zDeck - 21.4f, kBridgeGlass, mGlass);
         // Aft PriFly blister overlooking angled deck
-        b.emitBox(-37.5f, -24.0f, 20.6f, 22.4f, zDeck - 19.2f, zDeck - 16.4f, kBridgeGlass, mGlass);
+        b.emitBox(-37.5f, -24.0f, 20.5f, 22.4f, zDeck - 19.2f, zDeck - 16.4f, kBridgeGlass, mGlass);
         // Cleaner, slimmer integrated aft funnel
         b.emitFrustum(-30.0f, -15.5f, 24.0f, 31.2f, zDeck - 35.8f,
                       -33.0f, -13.5f, 23.0f, 32.0f, zDeck - 14.8f, kIslandHaze, mIsland);
         b.emitBox(-29.6f, -15.9f, 24.4f, 30.8f, zDeck - 36.8f, zDeck - 35.5f, kFunnelTop, mDarkSteel);
-        // 4 Flat Flush Type 346A AESA panels mounted higher on chamfered radar block
+        // 4 Flat Flush Type 346A AESA panels cleanly proud of chamfered radar block
         b.emitFrustum(-10.0f, +5.5f, 23.0f, 31.0f, zDeck - 31.8f,
                       -11.2f, +6.6f, 22.2f, 31.6f, zDeck - 25.2f, kIslandHaze, mIsland);
-        emitAesaPanel(+5.4f,  23.2f, zDeck - 28.4f, +1.0f, -1.0f, 2.1f, 2.1f, false);
-        emitAesaPanel(+5.4f,  30.6f, zDeck - 28.4f, +1.0f, +1.0f, 2.1f, 2.1f, false);
-        emitAesaPanel(-9.8f,  23.2f, zDeck - 28.4f, -1.0f, -1.0f, 2.1f, 2.1f, false);
-        emitAesaPanel(-9.8f,  30.6f, zDeck - 28.4f, -1.0f, +1.0f, 2.1f, 2.1f, false);
+        emitAesaPanel(+6.45f,  22.20f, zDeck - 28.4f, +1.0f, -1.0f, 2.15f, 2.15f, true);
+        emitAesaPanel(+6.45f,  31.65f, zDeck - 28.4f, +1.0f, +1.0f, 2.15f, 2.15f, true);
+        emitAesaPanel(-11.00f, 22.20f, zDeck - 28.4f, -1.0f, -1.0f, 2.15f, 2.15f, true);
+        emitAesaPanel(-11.00f, 31.65f, zDeck - 28.4f, -1.0f, +1.0f, 2.15f, 2.15f, true);
         // Sleek tapered mainmast + yardarms + SATCOM radomes
         b.emitFrustum(-4.0f, +1.2f, 25.6f, 28.8f, zDeck - 44.2f,
                       -5.8f, +2.6f, 24.6f, 29.8f, zDeck - 31.8f, kMastGrey, mSteel);
@@ -2027,29 +1970,38 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
         // PLAN Type 003 Fujian (CV-18): Compact stealth faceted island + Type 055 integrated composite mast!
         b.emitFrustum(lay.x0 + 1.5f, lay.x1 - 1.5f, lay.y0 + 0.7f, lay.y1 - 0.5f, zDeck - 14.2f,
                       lay.x0, lay.x1, lay.y0, lay.y1, zDeck, kIslandHaze, mIsland);
-        // Single sleek wraparound Navigation + PriFly Bridge tier
+        // Single sleek wraparound Navigation + PriFly Bridge tier with 360-deg armored glazing & mullions
         b.emitFrustum(-59.5f, -30.5f, 20.8f, 32.6f, zDeck - 20.4f,
                       -61.0f, -29.5f, 21.5f, 32.9f, zDeck - 14.2f, kIslandHaze, mIsland);
-        b.emitBox(-59.0f, -30.8f, 20.65f, 22.0f, zDeck - 19.0f, zDeck - 16.4f, kBridgeGlass, mGlass);
-        b.emitBox(-31.6f, -30.4f, 21.4f,  32.0f, zDeck - 19.0f, zDeck - 16.4f, kBridgeGlass, mGlass);
+        // Bold outward-protruding dark bridge + PriFly glazing on port, forward, starboard, and aft faces!
+        b.emitBox(-59.8f, -30.2f, 20.35f, 21.8f, zDeck - 19.1f, zDeck - 16.0f, kBridgeGlass, mGlass);
+        b.emitBox(-31.5f, -29.35f, 20.55f, 33.10f, zDeck - 19.1f, zDeck - 16.0f, kBridgeGlass, mGlass);
+        b.emitBox(-59.2f, -29.5f, 32.15f, 33.30f, zDeck - 19.1f, zDeck - 16.0f, kBridgeGlass, mGlass);
+        b.emitBox(-61.2f, -59.2f, 20.55f, 30.20f, zDeck - 18.8f, zDeck - 15.8f, kBridgeGlass, mGlass);
+        // Crisp armored bridge window brow + vertical steel mullions
+        b.emitBox(-60.2f, -29.2f, 20.25f, 33.40f, zDeck - 19.5f, zDeck - 19.1f, kCatwalkSteel, mDarkSteel);
+        for (float mx = -56.0f; mx <= -33.0f; mx += 5.75f) {
+            b.emitBox(mx - 0.22f, mx + 0.22f, 20.25f, 21.3f, zDeck - 19.2f, zDeck - 15.9f, kIslandHaze, mIsland);
+            b.emitBox(mx - 0.22f, mx + 0.22f, 32.4f, 33.40f, zDeck - 19.2f, zDeck - 15.9f, kIslandHaze, mIsland);
+        }
         // Slanted low-RCS enclosed exhaust funnel directly aft of radar tower
         b.emitFrustum(-62.0f, -53.5f, 24.4f, 31.2f, zDeck - 29.8f,
                       -63.5f, -51.5f, 23.2f, 32.2f, zDeck - 14.2f, kIslandHaze, mIsland);
         b.emitBox(-61.6f, -53.9f, 24.8f, 30.8f, zDeck - 30.6f, zDeck - 29.6f, kFunnelTop, mDarkSteel);
-        // Faceted Stealth Radar Deckhouse (4 large flush S-band AESA arrays!)
+        // Faceted Stealth Radar Deckhouse (4 large proudly mounted flush S-band AESA arrays!)
         b.emitFrustum(-50.5f, -34.5f, 23.8f, 31.4f, zDeck - 31.2f,
                       -52.5f, -32.5f, 22.8f, 32.2f, zDeck - 20.4f, kIslandHaze, mIsland);
-        emitAesaPanel(-34.6f, 24.0f, zDeck - 26.0f, +1.0f, -1.0f, 2.25f, 2.25f, false);
-        emitAesaPanel(-34.6f, 31.2f, zDeck - 26.0f, +1.0f, +1.0f, 2.25f, 2.25f, false);
-        emitAesaPanel(-50.4f, 24.0f, zDeck - 26.0f, -1.0f, -1.0f, 2.25f, 2.25f, false);
-        emitAesaPanel(-50.4f, 31.2f, zDeck - 26.0f, -1.0f, +1.0f, 2.25f, 2.25f, false);
+        emitAesaPanel(-33.15f, 22.95f, zDeck - 26.0f, +1.0f, -1.0f, 2.35f, 2.35f, true);
+        emitAesaPanel(-33.15f, 32.15f, zDeck - 26.0f, +1.0f, +1.0f, 2.35f, 2.35f, true);
+        emitAesaPanel(-51.85f, 22.95f, zDeck - 26.0f, -1.0f, -1.0f, 2.35f, 2.35f, true);
+        emitAesaPanel(-51.85f, 32.15f, zDeck - 26.0f, -1.0f, +1.0f, 2.35f, 2.35f, true);
         // Iconic Type 055-style Clean Pyramidal Composite Integrated Mast + 4 upper X-band flush arrays!
         b.emitFrustum(-44.4f, -40.4f, 26.2f, 29.2f, zDeck - 44.5f,
                       -47.5f, -37.2f, 24.8f, 30.6f, zDeck - 31.2f, kIslandHaze, mIsland);
-        emitAesaPanel(-38.8f, 25.8f, zDeck - 36.2f, +1.0f, -1.0f, 1.05f, 1.35f, false);
-        emitAesaPanel(-38.8f, 29.6f, zDeck - 36.2f, +1.0f, +1.0f, 1.05f, 1.35f, false);
-        emitAesaPanel(-46.0f, 25.8f, zDeck - 36.2f, -1.0f, -1.0f, 1.05f, 1.35f, false);
-        emitAesaPanel(-46.0f, 29.6f, zDeck - 36.2f, -1.0f, +1.0f, 1.05f, 1.35f, false);
+        emitAesaPanel(-38.05f, 24.95f, zDeck - 36.8f, +1.0f, -1.0f, 1.15f, 1.45f, true);
+        emitAesaPanel(-38.05f, 30.45f, zDeck - 36.8f, +1.0f, +1.0f, 1.15f, 1.45f, true);
+        emitAesaPanel(-46.65f, 24.95f, zDeck - 36.8f, -1.0f, -1.0f, 1.15f, 1.45f, true);
+        emitAesaPanel(-46.65f, 30.45f, zDeck - 36.8f, -1.0f, +1.0f, 1.15f, 1.45f, true);
         // Clean composite spire mast tip (zero legacy lattice clutter!)
         b.emitOctCylinder(-42.4f, 27.7f, 0.35f, 0.95f, zDeck - 49.5f, zDeck - 44.5f, 8, kMastGrey, mSteel);
         break;
@@ -2120,18 +2072,19 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
         b.emitFrustum(-96.5f, -78.0f, 19.8f, 23.6f, zDeck - 18.8f,
                       -95.5f, -79.0f, 20.8f, 23.6f, zDeck - 14.6f, kIslandHaze, mIsland);
         b.emitBox(-95.8f, -64.2f, 19.65f, 21.4f, zDeck - 18.4f, zDeck - 15.6f, kBridgeGlass, mGlass);
-        b.emitBox(-64.4f, -63.2f, 21.2f,  32.6f, zDeck - 18.4f, zDeck - 15.8f, kBridgeGlass, mGlass);
+        b.emitBox(-64.4f, -62.75f, 20.6f, 33.95f, zDeck - 18.4f, zDeck - 15.8f, kBridgeGlass, mGlass);
+        b.emitBox(-93.2f, -63.0f, 32.8f, 34.10f, zDeck - 18.4f, zDeck - 15.8f, kBridgeGlass, mGlass);
         for (float mx = -93.0f; mx <= -66.0f; mx += 4.5f) {
             b.emitBox(mx - 0.18f, mx + 0.18f, 19.55f, 20.8f, zDeck - 18.5f, zDeck - 15.5f, kIslandHaze, mIsland);
         }
 
-        // AN/SPY-6 / DBR Phased-Array Radar Tower + 4 canted octagonal panels
+        // AN/SPY-6 / DBR Phased-Array Radar Tower + 4 canted octagonal panels (cleanly proud of frustum!)
         b.emitFrustum(-88.5f, -68.5f, 24.2f, 32.4f, zDeck - 28.8f,
                       -90.5f, -66.5f, 23.2f, 33.2f, zDeck - 19.6f, kIslandHaze, mIsland);
-        emitAesaPanel(-68.2f, 24.2f, zDeck - 24.4f, +1.0f, -1.0f, 2.15f, 2.15f, true);
-        emitAesaPanel(-68.2f, 32.2f, zDeck - 24.4f, +1.0f, +1.0f, 2.15f, 2.15f, true);
-        emitAesaPanel(-88.8f, 24.2f, zDeck - 24.4f, -1.0f, -1.0f, 2.15f, 2.15f, true);
-        emitAesaPanel(-88.8f, 32.2f, zDeck - 24.4f, -1.0f, +1.0f, 2.15f, 2.15f, true);
+        emitAesaPanel(-67.15f, 23.35f, zDeck - 24.4f, +1.0f, -1.0f, 2.20f, 2.20f, true);
+        emitAesaPanel(-67.15f, 33.15f, zDeck - 24.4f, +1.0f, +1.0f, 2.20f, 2.20f, true);
+        emitAesaPanel(-89.85f, 23.35f, zDeck - 24.4f, -1.0f, -1.0f, 2.20f, 2.20f, true);
+        emitAesaPanel(-89.85f, 33.15f, zDeck - 24.4f, -1.0f, +1.0f, 2.20f, 2.20f, true);
 
         // Tapered composite stealth mainmast + yardarms + SATCOM + TACAN
         b.emitFrustum(-80.2f, -76.2f, 27.0f, 29.8f, zDeck - 43.2f,
@@ -2362,36 +2315,40 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
 
     if (id.isStobar) {
         // PLAN Type 001 Liaoning (CV-16) & Type 002 Shandong (CV-17):
-        // 3 authentic STOBAR launch spots (105 m C1/C2 + 195 m C3) with pop-up hydraulic wheel-chock
-        // holdbacks, 3 water-cooled JBDs, and iconic red/white/yellow dashed ski-jump launch tramlines!
+        // 3 authentic STOBAR launch spots (105 m C1/C2 + 195 m C3) aligned 1:1 with CarrierGeometry::stobarSpot!
         struct StobarSpot { float x0, y0, x1, y1; bool raisedJbd; };
-        const std::array<StobarSpot, 3> spots = {{
-            {halfLen - 105.0f,  +8.6f, halfLen - 1.5f, +4.2f, true},  // C1: 105 m Short Bow Starboard
-            {halfLen - 105.0f,  -6.2f, halfLen - 1.5f, -3.2f, true},  // C2: 105 m Short Bow Port
-            {halfLen - 195.0f, -12.0f, halfLen - 1.5f, -1.0f, false}, // C3: 195 m Heavy Long Waist Spot
-        }};
+        std::array<StobarSpot, 3> spots{};
+        for (std::size_t spIdx = 0; spIdx < 3u; ++spIdx) {
+            const auto gsp = geom.stobarSpot(spIdx);
+            const float ex = static_cast<float>(gsp.endX - 1.5 * std::cos(gsp.headingOffsetRad));
+            const float ey = static_cast<float>(gsp.endY - 1.5 * std::sin(gsp.headingOffsetRad));
+            spots[spIdx] = {
+                static_cast<float>(gsp.startX),
+                static_cast<float>(gsp.startY),
+                ex, ey,
+                spIdx < 2u
+            };
+        }
         for (const auto& sp : spots) {
             const float dx = sp.x1 - sp.x0, dy = sp.y1 - sp.y0;
             const float len = std::hypot(dx, dy);
             const vsg::vec3 fwd(dx / len, dy / len, 0.0f);
             const vsg::vec3 rgt(-dy / len, dx / len, 0.0f);
 
-            // Iconic PLAN alternating red / white / yellow dashed ski-jump launch tramlines!
-            const float dashStep = 6.0f;
+            // Authentic PLAN narrow longitudinal centerline guide tramlines (0.24 m wide x 2.4 m dashes,
+            // white-yellow-red cadence) curving smoothly up the ski-jump ramp along C1, C2, and C3!
+            const float dashStep = 4.6f;
+            const float dashLen = 2.4f;
             int idxDash = 0;
-            for (float s = 0.0f; s < len - 1.0f; s += dashStep, ++idxDash) {
+            for (float s = 0.0f; s < len - 0.8f; s += dashStep, ++idxDash) {
                 const float s0 = s;
-                const float s1 = std::min(s + 3.6f, len);
+                const float s1 = std::min(s + dashLen, len);
                 const float xa = sp.x0 + fwd.x * s0, ya = sp.y0 + fwd.y * s0;
                 const float xb = sp.x0 + fwd.x * s1, yb = sp.y0 + fwd.y * s1;
-                const vsg::vec4 clCol = (idxDash % 2 == 0) ? kYellowMark : kWhiteMark;
-                b.emitConformingDeckSeg(id, xa, ya, xb, yb, 0.22f, kLift + 0.008f, clCol, mMark);
-                // Flanking red/white main-gear tramlines (+/- 2.2 m)
-                const vsg::vec4 tramCol = (idxDash % 2 == 0) ? kRedMark : kWhiteMark;
-                b.emitConformingDeckSeg(id, xa + rgt.x * 2.2f, ya + rgt.y * 2.2f,
-                                        xb + rgt.x * 2.2f, yb + rgt.y * 2.2f, 0.16f, kLift + 0.004f, tramCol, mMark);
-                b.emitConformingDeckSeg(id, xa - rgt.x * 2.2f, ya - rgt.y * 2.2f,
-                                        xb - rgt.x * 2.2f, yb - rgt.y * 2.2f, 0.16f, kLift + 0.004f, tramCol, mMark);
+                const vsg::vec4 clCol = (idxDash % 3 == 0) ? kWhiteMark
+                                      : (idxDash % 3 == 1) ? kYellowMark
+                                                           : kRedMark;
+                b.emitConformingDeckSeg(id, xa, ya, xb, yb, 0.12f, kLift + 0.008f, clCol, mMark);
             }
 
             // Pop-up hydraulic steel wheel-chock holdbacks (port & starboard main gear + nose gear chocks!)
@@ -2878,17 +2835,11 @@ void CarrierVisuals::update(const std::vector<effects::CarrierState>& carriers,
             }
         }
 
-        // Harmonize local deck geometry for dynamic wires/IFLOLS with resolved class dimensions
-        effects::CarrierGeometry classGeom = c.geometry;
-        classGeom.lengthM = id.lengthM;
-        classGeom.flightDeckWidthM = id.flightDeckWidthM;
-        classGeom.hullWaterlineWidthM = id.hullWaterlineWidthM;
-        classGeom.deckHeightMslM = id.deckHeightMslM;
-        classGeom.angledDeckDeg = id.angledDeckDeg;
-        classGeom.angledDeckLengthM = id.angledDeckLengthM;
-        classGeom.angledDeckWidthM = id.angledDeckWidthM;
-        classGeom.rampStartXM = -0.5 * id.lengthM;
-        classGeom.rampStartYM = id.isPlan ? 0.5 : 1.5;
+        // Harmonize local deck geometry for dynamic wires/catapults/IFLOLS with resolved class geometry
+        const effects::CarrierClass simCls = toSimCarrierClass(id.visualClass);
+        effects::CarrierGeometry classGeom = (c.geometry.carrierClass == simCls)
+            ? c.geometry
+            : effects::makeCarrierGeometry(simCls);
 
         // Populate ship-local PBR, Wake, Structure Shadow Boxes & up to 8 Live Aircraft Silhouette Casters
         if (slot.pbrUbo) {

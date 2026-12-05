@@ -34,7 +34,7 @@ constexpr double kDrogueAzLimitRad = 22.0 * kDegToRad;   ///< Lateral hose cone 
 constexpr double kDrogueElMinRad = -44.0 * kDegToRad;    ///< Lower hose cone breakaway limit
 constexpr double kDrogueElMaxRad = -2.0 * kDegToRad;     ///< Upper hose cone breakaway limit
 constexpr double kDrogueMaxPushInM = 4.0;                ///< Max hose reel take-up before hose whip/kink breakaway
-constexpr double kDrogueMaxTautOverpullM = 0.15;         ///< Mechanical coupling disconnect when pulled taut
+constexpr double kDrogueMaxTautOverpullM = 0.55;         ///< Mechanical coupling disconnect when pulled taut past reel cushion (> capture radius)
 
 // Complete 35-aircraft factual aerial refueling hardware table.
 // All portFromOriginBodyM coordinates are in airframe model-origin body frame (+x fwd, +y right/starboard, +z down),
