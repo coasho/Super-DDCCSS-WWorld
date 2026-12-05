@@ -40,6 +40,7 @@ int toSideInt(world::TacticalVolumes::Side s) noexcept {
 }
 
 bool projectPoint(const vsg::dvec3& posEcef, const vsg::dmat4& view, const vsg::dmat4& proj,
+                  std::uint32_t originX, std::uint32_t originY,
                   std::uint32_t width, std::uint32_t height, ImVec2& out) noexcept {
     if (width == 0 || height == 0) return false;
     const vsg::dvec4 clip = proj * (view * vsg::dvec4(posEcef.x, posEcef.y, posEcef.z, 1.0));
@@ -47,8 +48,8 @@ bool projectPoint(const vsg::dvec3& posEcef, const vsg::dmat4& view, const vsg::
     const double nx = clip.x / clip.w;
     const double ny = clip.y / clip.w;
     if (!std::isfinite(nx) || !std::isfinite(ny)) return false;
-    out.x = static_cast<float>((nx * 0.5 + 0.5) * static_cast<double>(width));
-    out.y = static_cast<float>((ny * 0.5 + 0.5) * static_cast<double>(height));
+    out.x = static_cast<float>(static_cast<double>(originX) + (nx * 0.5 + 0.5) * static_cast<double>(width));
+    out.y = static_cast<float>(static_cast<double>(originY) + (ny * 0.5 + 0.5) * static_cast<double>(height));
     return nx >= -1.25 && nx <= 1.25 && ny >= -1.25 && ny <= 1.25;
 }
 
@@ -101,6 +102,8 @@ void FogOfWarView::reset() {
     simTime_ = 0.0;
     hasOwn_ = false;
     ownState_ = sim::VehicleState{};
+    originX_ = 0;
+    originY_ = 0;
     truthEntities_.clear();
     agentPeerEntities_.clear();
     agentTracks_.clear();
@@ -121,7 +124,9 @@ void FogOfWarView::update(const ipc::WorldMirror* mirror,
                           const vsg::dmat4& projMat,
                           std::uint32_t width,
                           std::uint32_t height,
-                          double simTime) {
+                          double simTime,
+                          std::uint32_t viewportX,
+                          std::uint32_t viewportY) {
     activeMode_ = controls_ ? std::clamp(controls_->fogOfWarMode.load(std::memory_order_relaxed), 0, kFogOfWarModeCount - 1) : 0;
     if (activeMode_ == static_cast<int>(FogOfWarMode::RefereeTruth)) {
         return; // Zero overhead when OFF!
@@ -131,6 +136,8 @@ void FogOfWarView::update(const ipc::WorldMirror* mirror,
     simTime_ = simTime;
     viewMat_ = viewMat;
     projMat_ = projMat;
+    originX_ = viewportX;
+    originY_ = viewportY;
     width_ = width;
     height_ = height;
     truthEntities_.clear();
@@ -278,22 +285,43 @@ void FogOfWarView::record(vsg::CommandBuffer&) const {
 void FogOfWarView::drawAgentHudOverlay() const {
     const float k = uiScale();
     const ImVec2 display = ImGui::GetIO().DisplaySize;
-    const float topY = std::max(controls_->topBarBottomPx.load(std::memory_order_relaxed) + 8.0f * k, 46.0f * k);
-    ImDrawList* bg = ImGui::GetBackgroundDrawList();
+    const float vpX = static_cast<float>(originX_);
+    const float vpY = static_cast<float>(originY_);
+    const float vpW = (width_ > 0u) ? static_cast<float>(width_) : display.x;
+    const float vpH = (height_ > 0u) ? static_cast<float>(height_) : display.y;
+    const float vpR = vpX + vpW;
+    const float vpB = vpY + vpH;
+    const bool plan2Mode = controls_ && controls_->plan2DockMode.load(std::memory_order_relaxed);
+    const bool subRectActive = (originX_ > 0u || originY_ > 0u || plan2Mode ||
+                                (width_ > 0u && vpW < display.x - 1.0f) ||
+                                (height_ > 0u && vpH < display.y - 1.0f));
 
-    // 1. Top-center Agent Fog-of-War status banner
+    const float topBarBottom = controls_->topBarBottomPx.load(std::memory_order_relaxed);
+    const float topY = subRectActive
+                           ? std::max(vpY + 10.0f * k,
+                                      (topBarBottom > vpY && topBarBottom < vpB - 60.0f * k) ? (topBarBottom + 8.0f * k) : (vpY + 10.0f * k))
+                           : std::max(topBarBottom + 8.0f * k, 46.0f * k);
+    const float vpCenterX = vpX + vpW * 0.5f;
+    ImDrawList* bg = ImGui::GetBackgroundDrawList();
+    if (subRectActive) {
+        bg->PushClipRect(ImVec2(vpX, vpY), ImVec2(vpR, vpB), true);
+    }
+
+    // 1. Top-center Agent Fog-of-War status banner (strictly bounded within active viewport sub-rect)
     char ribbon[160];
     std::snprintf(ribbon, sizeof ribbon,
                   "纯智能体视角 · AGENT FOG-OF-WAR (truth=0) · %s · 航迹 %zu · 测向 %zu  [按 F 切换]",
                   selectedName_.c_str(), agentTracks_.size(), agentRays_.size());
     const ImVec2 rSz = ImGui::CalcTextSize(ribbon);
     const float padX = 14.0f * k, padY = 5.0f * k;
-    const float rx0 = (display.x - rSz.x) * 0.5f - padX;
-    const float rx1 = (display.x + rSz.x) * 0.5f + padX;
+    const float minEdgeX = vpX + 6.0f * k;
+    const float maxEdgeX = std::max(minEdgeX + 20.0f, vpR - 6.0f * k);
+    const float rx0 = std::max(minEdgeX, vpCenterX - rSz.x * 0.5f - padX);
+    const float rx1 = std::min(maxEdgeX, vpCenterX + rSz.x * 0.5f + padX);
     const float ry0 = topY;
-    const float ry1 = topY + rSz.y + padY * 2.0f;
+    const float ry1 = std::min(vpB - 6.0f * k, topY + rSz.y + padY * 2.0f);
     bg->AddRectFilled(ImVec2(rx0, ry0), ImVec2(rx1, ry1), colour(12, 32, 42, 224), 10.0f * k);
-    bg->AddRect(ImVec2(rx0, ry0), ImVec2(rx1, ry1), colour(68, 218, 242, 220), 10.0f * k, 0, 1.3f * k);
+    bg->AddRect(ImVec2(rx0, ry0), ImVec2(rx1, ry1), colour(68, 218, 242, 220), 10.0f * k, 1.3f * k, 0);
     bg->AddText(ImVec2(rx0 + padX, ry0 + padY), colour(198, 246, 255, 255), ribbon);
 
     // 2. Pending C2 ROLE_QB consent alert banner (strictly own C2 queue)
@@ -303,30 +331,30 @@ void FogOfWarView::drawAgentHudOverlay() const {
                       static_cast<unsigned>(ownSmsCg_->c2PendingCount),
                       ownSmsCg_->c2Banner[0] ? ownSmsCg_->c2Banner : "等待武器释放许可");
         const ImVec2 cSz = ImGui::CalcTextSize(c2Buf);
-        const float cx0 = (display.x - cSz.x) * 0.5f - padX;
-        const float cx1 = (display.x + cSz.x) * 0.5f + padX;
+        const float cx0 = std::max(minEdgeX, vpCenterX - cSz.x * 0.5f - padX);
+        const float cx1 = std::min(maxEdgeX, vpCenterX + cSz.x * 0.5f + padX);
         const float cy0 = ry1 + 6.0f * k;
-        const float cy1 = cy0 + cSz.y + padY * 2.0f;
+        const float cy1 = std::min(vpB - 6.0f * k, cy0 + cSz.y + padY * 2.0f);
         bg->AddRectFilled(ImVec2(cx0, cy0), ImVec2(cx1, cy1), colour(64, 38, 8, 232), 8.0f * k);
-        bg->AddRect(ImVec2(cx0, cy0), ImVec2(cx1, cy1), colour(255, 206, 62, 245), 8.0f * k, 0, 1.5f * k);
+        bg->AddRect(ImVec2(cx0, cy0), ImVec2(cx1, cy1), colour(255, 206, 62, 245), 8.0f * k, 1.5f * k, 0);
         bg->AddText(ImVec2(cx0 + padX, cy0 + padY), colour(255, 234, 152, 255), c2Buf);
     }
 
     // 3. Projected 3-D covariance uncertainty circles for fused / radar tracks
     const vsg::dvec3 ownPos(ownState_.positionEcef[0], ownState_.positionEcef[1], ownState_.positionEcef[2]);
     ImVec2 ownPt;
-    const bool ownOnScreen = projectPoint(ownPos, viewMat_, projMat_, width_, height_, ownPt);
+    const bool ownOnScreen = projectPoint(ownPos, viewMat_, projMat_, originX_, originY_, width_, height_, ownPt);
 
     for (const auto& tr : agentTracks_) {
         const vsg::dvec3 p(tr.worldEcef[0], tr.worldEcef[1], tr.worldEcef[2]);
         ImVec2 pt;
-        if (!projectPoint(p, viewMat_, projMat_, width_, height_, pt)) continue;
+        if (!projectPoint(p, viewMat_, projMat_, originX_, originY_, width_, height_, pt)) continue;
         // Project a 1-sigma lateral point to compute perspective-accurate screen radius
         const vsg::dvec3 up = vsg::normalize(p);
         const vsg::dvec3 east = vsg::normalize(vsg::cross(vsg::dvec3(0.0, 0.0, 1.0), up));
         ImVec2 edgePt;
         float radPx = 18.0f * k;
-        if (projectPoint(p + east * static_cast<double>(tr.uncertaintyM), viewMat_, projMat_, width_, height_, edgePt)) {
+        if (projectPoint(p + east * static_cast<double>(tr.uncertaintyM), viewMat_, projMat_, originX_, originY_, width_, height_, edgePt)) {
             radPx = std::clamp(std::hypot(edgePt.x - pt.x, edgePt.y - pt.y), 10.0f * k, 95.0f * k);
         }
         const ImU32 col = tr.designated ? colour(255, 210, 68, 235)
@@ -345,7 +373,7 @@ void FogOfWarView::drawAgentHudOverlay() const {
                                    ownPos.y + ray.dirEcef[1] * rayLen,
                                    ownPos.z + ray.dirEcef[2] * rayLen);
             ImVec2 endPt;
-            if (!projectPoint(farPt, viewMat_, projMat_, width_, height_, endPt)) continue;
+            if (!projectPoint(farPt, viewMat_, projMat_, originX_, originY_, width_, height_, endPt)) continue;
             const ImU32 rCol = ray.isWarning ? colour(255, 78, 72, 235)
                              : ray.isOptical ? colour(255, 198, 76, 220)
                                              : colour(234, 118, 255, 210);
@@ -360,22 +388,47 @@ void FogOfWarView::drawAgentHudOverlay() const {
             bg->AddText(ImVec2(endPt.x + 5.0f * k, endPt.y - ImGui::GetTextLineHeight() * 0.5f), rCol, ray.label);
         }
     }
+    if (subRectActive) {
+        bg->PopClipRect();
+    }
 }
 
 void FogOfWarView::drawSplitComparisonCanvas() const {
     const float k = uiScale();
     const ImVec2 display = ImGui::GetIO().DisplaySize;
-    const float topY = std::max(controls_->topBarBottomPx.load(std::memory_order_relaxed) + 10.0f * k, 50.0f * k);
-    const float leftX = std::max(14.0f * k, controls_->leftDockRightPx.load(std::memory_order_relaxed) + 10.0f * k);
-    const float rightL = controls_->rightDockLeftPx.load(std::memory_order_relaxed);
-    const float rightX = (rightL > 40.0f && rightL < display.x - 14.0f * k) ? (rightL - 10.0f * k) : (display.x - 14.0f * k);
-    const float botTop = controls_->bottomBarTopPx.load(std::memory_order_relaxed);
-    const float botY = (botTop > 100.0f) ? (botTop - 10.0f * k) : (display.y - 14.0f * k);
+    const float vpX = static_cast<float>(originX_);
+    const float vpY = static_cast<float>(originY_);
+    const float vpW = (width_ > 0u) ? static_cast<float>(width_) : display.x;
+    const float vpH = (height_ > 0u) ? static_cast<float>(height_) : display.y;
+    const float vpR = vpX + vpW;
+    const float vpB = vpY + vpH;
+    const bool plan2Mode = controls_ && controls_->plan2DockMode.load(std::memory_order_relaxed);
+    const bool subRectActive = (originX_ > 0u || originY_ > 0u || plan2Mode ||
+                                (width_ > 0u && vpW < display.x - 1.0f) ||
+                                (height_ > 0u && vpH < display.y - 1.0f));
 
-    const float availW = std::max(460.0f * k, rightX - leftX);
-    const float availH = std::max(280.0f * k, botY - topY);
-    const float winW = std::min(availW, std::max(560.0f * k, display.x * 0.58f));
-    const float winH = std::min(availH, std::max(340.0f * k, display.y * 0.54f));
+    float leftX = 0.0f, rightX = 0.0f, topY = 0.0f, botY = 0.0f;
+    if (subRectActive) {
+        const float pad = std::min(10.0f * k, std::min(vpW, vpH) * 0.04f);
+        leftX = vpX + pad;
+        rightX = vpR - pad;
+        topY = vpY + pad;
+        botY = vpB - pad;
+    } else {
+        topY = std::max(controls_->topBarBottomPx.load(std::memory_order_relaxed) + 10.0f * k, 50.0f * k);
+        leftX = std::max(14.0f * k, controls_->leftDockRightPx.load(std::memory_order_relaxed) + 10.0f * k);
+        const float rightL = controls_->rightDockLeftPx.load(std::memory_order_relaxed);
+        rightX = (rightL > 40.0f && rightL < display.x - 14.0f * k) ? (rightL - 10.0f * k) : (display.x - 14.0f * k);
+        const float botTop = controls_->bottomBarTopPx.load(std::memory_order_relaxed);
+        botY = (botTop > 100.0f) ? (botTop - 10.0f * k) : (display.y - 14.0f * k);
+    }
+
+    const float rawAvailW = std::max(1.0f, rightX - leftX);
+    const float rawAvailH = std::max(1.0f, botY - topY);
+    const float availW = subRectActive ? rawAvailW : std::max(460.0f * k, rawAvailW);
+    const float availH = subRectActive ? rawAvailH : std::max(280.0f * k, rawAvailH);
+    const float winW = std::min(availW, subRectActive ? (availW * 0.92f) : std::max(560.0f * k, display.x * 0.58f));
+    const float winH = std::min(availH, subRectActive ? (availH * 0.84f) : std::max(340.0f * k, display.y * 0.54f));
     const float winX = leftX + std::max(0.0f, (availW - winW) * 0.5f);
     const float winY = topY + std::max(0.0f, (availH - winH) * 0.5f);
 
@@ -403,8 +456,8 @@ void FogOfWarView::drawSplitComparisonCanvas() const {
 
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float splitGap = 8.0f * k;
-    const float paneW = std::max(160.0f * k, (avail.x - splitGap) * 0.5f);
-    const float paneH = std::max(160.0f * k, avail.y - 1.5f * ImGui::GetTextLineHeightWithSpacing());
+    const float paneW = std::max(16.0f, (avail.x - splitGap) * 0.5f);
+    const float paneH = std::max(16.0f, avail.y - 1.5f * ImGui::GetTextLineHeightWithSpacing());
     const ImVec2 base = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("fow_split_canvas", ImVec2(avail.x, paneH));
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -450,7 +503,7 @@ void FogOfWarView::drawSplitComparisonCanvas() const {
         dl->AddCircle(c, rad * 0.5f, colour(28, 56, 78, 120), 48, 1.0f);
         dl->AddLine(ImVec2(c.x - rad, c.y), ImVec2(c.x + rad, c.y), colour(28, 56, 78, 110));
         dl->AddLine(ImVec2(c.x, c.y - rad), ImVec2(c.x, c.y + rad), colour(28, 56, 78, 110));
-        dl->AddRect(p0, p1, borderCol, 5.0f * k, 0, 1.5f * k);
+        dl->AddRect(p0, p1, borderCol, 5.0f * k, 1.5f * k, 0);
         dl->AddText(ImVec2(p0.x + 8.0f * k, p0.y + 6.0f * k), borderCol, badge);
     };
 

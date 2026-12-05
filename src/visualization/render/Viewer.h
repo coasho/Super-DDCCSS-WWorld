@@ -103,6 +103,8 @@ public:
     static SceneViewportRect resolveSceneViewportRect(SceneViewportRect requested, VkExtent2D swapExtent) noexcept;
     static SceneViewportRect mapViewportToRenderExtent(SceneViewportRect swapRect, VkExtent2D swapExtent,
                                                        VkExtent2D renderExtent) noexcept;
+    static VkExtent2D resolveSubRectRenderExtent(SceneViewportRect swapRect, VkExtent2D swapExtent,
+                                                 VkExtent2D requestedRenderExtent) noexcept;
     static bool updateProjectionAspectRatio(vsg::ProjectionMatrix* projection,
                                             std::uint32_t width, std::uint32_t height) noexcept;
 

@@ -15,9 +15,13 @@
 #include "foundation/transport/WorldPublisher.h"
 #include "visualization/render/Viewer.h"
 #include "visualization/scene/CameraController.h"
+#include "visualization/ui/FogOfWarView.h"
+#include "visualization/ui/TacticalOverlays.h"
 #include "visualization/ui/ViewerControls.h"
 
 #include <vsg/maths/transform.h>
+#include <vsgImGui/imgui.h>
+#include <vsgImGui/imgui_internal.h>
 
 #include <cmath>
 #include <cstring>
@@ -567,6 +571,71 @@ TEST_CASE("Viewer SceneViewportRect clamps safely, maps proportionally, and upda
     CHECK(stdProj->aspectRatio == Catch::Approx(1920.0 / 1740.0).epsilon(1e-12));
 }
 
+TEST_CASE("Viewer resolveSubRectRenderExtent resolves native 4K, scaled 1K/2K, and fullscreen extents accurately",
+          "[viewer][camera][viewport]") {
+    const VkExtent2D swap4k{3840u, 2160u};
+    const render::SceneViewportRect centerPane{1280u, 72u, 1920u, 1740u};
+
+    // 1. Native 4K sub-rect (unset {0,0} or >= swapExtent) -> exact 1:1 {vpW, vpH}.
+    {
+        const VkExtent2D extUnset = render::Viewer::resolveSubRectRenderExtent(centerPane, swap4k, {0u, 0u});
+        CHECK(extUnset.width == 1920u);
+        CHECK(extUnset.height == 1740u);
+
+        const VkExtent2D extNative = render::Viewer::resolveSubRectRenderExtent(centerPane, swap4k, swap4k);
+        CHECK(extNative.width == 1920u);
+        CHECK(extNative.height == 1740u);
+
+        const VkExtent2D extOver = render::Viewer::resolveSubRectRenderExtent(centerPane, swap4k, {4096u, 2304u});
+        CHECK(extOver.width == 1920u);
+        CHECK(extOver.height == 1740u);
+    }
+
+    // 2. Scaled 1K / 2K sub-rect -> proportional {rw, rh} preserving aspect ratio.
+    {
+        const VkExtent2D ext1k = render::Viewer::resolveSubRectRenderExtent(centerPane, swap4k, {1920u, 1080u});
+        CHECK(ext1k.width == 960u);
+        CHECK(ext1k.height == 870u);
+
+        const VkExtent2D ext2k = render::Viewer::resolveSubRectRenderExtent(centerPane, swap4k, {2560u, 1440u});
+        CHECK(ext2k.width == 1280u);
+        CHECK(ext2k.height == 1160u);
+    }
+
+    // 3. Compact sub-rect under aggressive downscale clamps cleanly to [min(64, vpW)..vpW] x [min(64, vpH)..vpH].
+    {
+        const VkExtent2D extSmall = render::Viewer::resolveSubRectRenderExtent({100u, 100u, 90u, 80u}, swap4k, {640u, 360u});
+        CHECK(extSmall.width == 64u);
+        CHECK(extSmall.height == 64u);
+    }
+
+    // 4. Fullscreen ({0,0,0,0} or full swapExtent) -> keeps standard render resolution behavior.
+    {
+        const VkExtent2D fullNative = render::Viewer::resolveSubRectRenderExtent({0u, 0u, 0u, 0u}, swap4k, {0u, 0u});
+        CHECK(fullNative.width == 3840u);
+        CHECK(fullNative.height == 2160u);
+
+        const VkExtent2D full4k = render::Viewer::resolveSubRectRenderExtent({0u, 0u, 3840u, 2160u}, swap4k, swap4k);
+        CHECK(full4k.width == 3840u);
+        CHECK(full4k.height == 2160u);
+
+        const VkExtent2D full1k = render::Viewer::resolveSubRectRenderExtent({0u, 0u, 3840u, 2160u}, swap4k, {1920u, 1080u});
+        CHECK(full1k.width == 1920u);
+        CHECK(full1k.height == 1080u);
+
+        const VkExtent2D full2k = render::Viewer::resolveSubRectRenderExtent({0u, 0u, 0u, 0u}, swap4k, {2560u, 1440u});
+        CHECK(full2k.width == 2560u);
+        CHECK(full2k.height == 1440u);
+    }
+
+    // 5. Zero swapExtent is handled safely.
+    {
+        const VkExtent2D zeroExt = render::Viewer::resolveSubRectRenderExtent(centerPane, {0u, 0u}, {1920u, 1080u});
+        CHECK(zeroExt.width == 0u);
+        CHECK(zeroExt.height == 0u);
+    }
+}
+
 TEST_CASE("CameraController setInputViewportRect maps sub-rect orbit, pan, and zoomToMouse accurately",
           "[viewer][camera][viewport]") {
     constexpr int kVpX = 1280;
@@ -717,7 +786,7 @@ TEST_CASE("CameraController frameWholeEarth frames WGS-84 globe from orbit and s
 
     constexpr double kDefaultLat = 22.0;
     constexpr double kDefaultLon = 112.0;
-    constexpr double kDefaultAltM = 18500000.0;
+    constexpr double kDefaultAltM = 26500000.0;
     ctrl->frameWholeEarth();
 
     CHECK(ctrl->mode() == world::CameraController::Mode::Free);
@@ -731,11 +800,15 @@ TEST_CASE("CameraController frameWholeEarth frames WGS-84 globe from orbit and s
     REQUIRE(checkFiniteVec(lookAt->center));
     REQUIRE(checkFiniteVec(lookAt->up));
 
-    // Eye sits at ~R_earth + 18.5e6 m directly above (22 N, 112 E), looking dead-center through the WGS-84 globe center.
+    // Eye sits at ~R_earth + 26.5e6 m directly above (22 N, 112 E), looking dead-center through the WGS-84 globe center,
+    // leaving crisp dark-space margin around the full marble + 100 km atmospheric limb inside a 30 deg vertical FOV.
     const vsg::dvec3 surfacePos = ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(kDefaultLat, kDefaultLon, 0.0));
     const double expectedOrbitalRadius = vsg::length(surfacePos) + kDefaultAltM;
     CHECK(vsg::length(lookAt->eye) == Catch::Approx(expectedOrbitalRadius).margin(10.0));
     CHECK(vsg::length(lookAt->center - surfacePos) < 1.0);
+    const double apparentLimbHalfDeg =
+        std::asin((ellipsoid->radiusEquator() + 100000.0) / vsg::length(lookAt->eye)) * (180.0 / 3.14159265358979323846);
+    CHECK(apparentLimbHalfDeg < 12.5);
 
     const vsg::dvec3 lookVec = lookAt->center - lookAt->eye;
     REQUIRE(vsg::length(lookVec) > 1.0e7);
@@ -794,4 +867,145 @@ TEST_CASE("CameraController frameWholeEarth frames WGS-84 globe from orbit and s
     CHECK(checkFiniteVec(lookAt->eye));
     CHECK(checkFiniteVec(lookAt->center));
     CHECK(checkFiniteVec(lookAt->up));
+}
+
+TEST_CASE("TacticalOverlays and FogOfWarView align projections and clip strictly inside Plan-2 sub-rect",
+          "[viewer][viewport][overlays]") {
+    constexpr std::uint32_t kDispW = 3840u;
+    constexpr std::uint32_t kDispH = 2160u;
+    constexpr std::uint32_t kVpX = 1280u;
+    constexpr std::uint32_t kVpY = 72u;
+    constexpr std::uint32_t kVpW = 1920u;
+    constexpr std::uint32_t kVpH = 1740u;
+
+    ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(static_cast<float>(kDispW), static_cast<float>(kDispH));
+    io.DeltaTime = 1.0f / 60.0f;
+    unsigned char* pixels = nullptr;
+    int texW = 0, texH = 0;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &texW, &texH);
+
+    auto controls = std::make_shared<ui::ViewerControls>();
+    controls->plan2DockMode.store(true);
+    controls->tacticalOverlayMask.store(ui::kOverlayAll);
+    controls->topBarBottomPx.store(static_cast<float>(kVpY));
+    controls->leftDockRightPx.store(static_cast<float>(kVpX));
+    controls->rightDockLeftPx.store(static_cast<float>(kVpX + kVpW));
+    controls->bottomBarTopPx.store(static_cast<float>(kVpY + kVpH));
+
+    auto ellipsoid = vsg::EllipsoidModel::create();
+    const vsg::dvec3 jetPos = ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(37.65, -122.42, 4800.0));
+    const vsg::dvec3 up = vsg::normalize(jetPos);
+    const vsg::dvec3 east = vsg::normalize(vsg::cross(vsg::dvec3(0.0, 0.0, 1.0), up));
+    const vsg::dvec3 north = vsg::normalize(vsg::cross(up, east));
+    const vsg::dvec3 down = -up;
+
+    sim::VehicleState st0{};
+    st0.positionEcef[0] = jetPos.x; st0.positionEcef[1] = jetPos.y; st0.positionEcef[2] = jetPos.z;
+    st0.latitudeRad = 37.65 * 3.14159265358979323846 / 180.0;
+    st0.longitudeRad = -122.42 * 3.14159265358979323846 / 180.0;
+    st0.altitudeMslM = 4800.0;
+    st0.airspeedTrueMs = 250.0;
+    st0.rotationBodyToEcef[0] = east.x;  st0.rotationBodyToEcef[1] = -north.x; st0.rotationBodyToEcef[2] = down.x;
+    st0.rotationBodyToEcef[3] = east.y;  st0.rotationBodyToEcef[4] = -north.y; st0.rotationBodyToEcef[5] = down.y;
+    st0.rotationBodyToEcef[6] = east.z;  st0.rotationBodyToEcef[7] = -north.z; st0.rotationBodyToEcef[8] = down.z;
+
+    const vsg::dvec3 eye = jetPos - east * 6000.0 + up * 4000.0;
+    const vsg::dmat4 view = vsg::lookAt(eye, jetPos + east * 15000.0, up);
+    const vsg::dmat4 proj = vsg::perspective(vsg::radians(35.0), static_cast<double>(kVpW) / static_cast<double>(kVpH), 1.0, 1e6);
+
+    ipc::TacticalOverlayFrameV1 tact;
+    tact.simTime = 5.0;
+    ipc::TacticalRadarVolumeWireV1 r{};
+    r.vehicleId = 1u; r.slot = 0u;
+    r.rangeScaleM = 50000.0f; r.detectionRangeM = 45000.0f; r.burnThroughRangeM = 15000.0f;
+    r.jammerRatioDb = 18.0f; r.azimuthHalfWidthRad = 0.45f; r.elevationHalfWidthRad = 0.2f;
+    r.flags = ipc::kTactRadarSearching | ipc::kTactRadarJammed;
+    tact.radars.push_back(r);
+
+    std::vector<sim::VehicleState> states{st0};
+    std::vector<unsigned char> alive{1u};
+    std::vector<ui::MonitorGui::VehicleMeta> meta{{"blue-viper-1", "jsbsim:f16c", true, "HSA"}};
+    vsg::CommandBuffer* dummy = nullptr;
+
+    // 1. TacticalOverlays clips and offsets all emitted vertices inside [kVpX, kVpY .. kVpX + kVpW, kVpY + kVpH].
+    {
+        auto overlays = ui::TacticalOverlays::create(controls);
+        overlays->update(&tact, Span<const sim::VehicleState>(states), alive, meta, 0,
+                         view, proj, eye, kVpW, kVpH, 5.0, kVpX, kVpY);
+        ImGui::NewFrame();
+        overlays->record(*dummy);
+        ImGui::Render();
+
+        const ImDrawList* bg = ImGui::GetBackgroundDrawList();
+        REQUIRE(bg->VtxBuffer.Size > 20);
+        bool sawClippedCmd = false;
+        for (int i = 0; i < bg->CmdBuffer.Size; ++i) {
+            const ImDrawCmd& cmd = bg->CmdBuffer[i];
+            if (cmd.ElemCount == 0u) continue;
+            sawClippedCmd = true;
+            CHECK(cmd.ClipRect.x >= static_cast<float>(kVpX) - 0.5f);
+            CHECK(cmd.ClipRect.y >= static_cast<float>(kVpY) - 0.5f);
+            CHECK(cmd.ClipRect.z <= static_cast<float>(kVpX + kVpW) + 0.5f);
+            CHECK(cmd.ClipRect.w <= static_cast<float>(kVpY + kVpH) + 0.5f);
+        }
+        CHECK(sawClippedCmd);
+        for (int i = 0; i < bg->VtxBuffer.Size; ++i) {
+            const ImVec2 p = bg->VtxBuffer[i].pos;
+            CHECK(p.x >= static_cast<float>(kVpX) - 2.0f);
+            CHECK(p.x <= static_cast<float>(kVpX + kVpW) + 2.0f);
+            CHECK(p.y >= static_cast<float>(kVpY) - 2.0f);
+            CHECK(p.y <= static_cast<float>(kVpY + kVpH) + 2.0f);
+        }
+    }
+
+    // 2. FogOfWarView AgentFogOfWar mode clips and centers HUD/projections strictly inside sub-rect.
+    {
+        auto fow = ui::FogOfWarView::create(controls);
+        ipc::AvionicsShowcaseFrameV1 av;
+        av.simTime = 5.0;
+        ipc::AvionicsOpticalContactWireV1 opt{};
+        opt.observerSlot = 0u; opt.observerVehicleId = 1u; opt.localContactId = 7u;
+        opt.targetDirEcef[0] = east.x; opt.targetDirEcef[1] = east.y; opt.targetDirEcef[2] = east.z;
+        av.opticalContacts.push_back(opt);
+
+        controls->fogOfWarMode.store(static_cast<int>(ui::FogOfWarMode::AgentFogOfWar));
+        fow->update(nullptr, &av, &tact, &states, &alive, &meta, 0, view, proj, kVpW, kVpH, 5.0, kVpX, kVpY);
+        ImGui::NewFrame();
+        fow->record(*dummy);
+        ImGui::Render();
+
+        const ImDrawList* bg = ImGui::GetBackgroundDrawList();
+        REQUIRE(bg->VtxBuffer.Size > 20);
+        bool sawClippedCmd = false;
+        for (int i = 0; i < bg->CmdBuffer.Size; ++i) {
+            const ImDrawCmd& cmd = bg->CmdBuffer[i];
+            if (cmd.ElemCount == 0u) continue;
+            sawClippedCmd = true;
+            CHECK(cmd.ClipRect.x >= static_cast<float>(kVpX) - 0.5f);
+            CHECK(cmd.ClipRect.y >= static_cast<float>(kVpY) - 0.5f);
+            CHECK(cmd.ClipRect.z <= static_cast<float>(kVpX + kVpW) + 0.5f);
+            CHECK(cmd.ClipRect.w <= static_cast<float>(kVpY + kVpH) + 0.5f);
+        }
+        CHECK(sawClippedCmd);
+
+        // 3. FogOfWarView SplitComparison window sits strictly inside [kVpX, kVpY .. kVpX + kVpW, kVpY + kVpH].
+        controls->fogOfWarMode.store(static_cast<int>(ui::FogOfWarMode::SplitComparison));
+        fow->update(nullptr, &av, &tact, &states, &alive, &meta, 0, view, proj, kVpW, kVpH, 5.0, kVpX, kVpY);
+        for (int f = 0; f < 2; ++f) {
+            ImGui::NewFrame();
+            fow->record(*dummy);
+            ImGui::Render();
+        }
+        ImGuiWindow* splitWin = ImGui::FindWindowByName("裁判真值 vs 纯智能体战争迷雾 (truth=0) 同步分屏对比###fow_split");
+        REQUIRE(splitWin != nullptr);
+        CHECK(splitWin->Pos.x >= static_cast<float>(kVpX));
+        CHECK(splitWin->Pos.y >= static_cast<float>(kVpY));
+        CHECK(splitWin->Pos.x + splitWin->Size.x <= static_cast<float>(kVpX + kVpW) + 0.5f);
+        CHECK(splitWin->Pos.y + splitWin->Size.y <= static_cast<float>(kVpY + kVpH) + 0.5f);
+    }
+
+    ImGui::DestroyContext();
 }

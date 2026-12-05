@@ -96,7 +96,9 @@ public:
                 const vsg::dmat4& projMat,
                 std::uint32_t width,
                 std::uint32_t height,
-                double simTime);
+                double simTime,
+                std::uint32_t viewportX = 0u,
+                std::uint32_t viewportY = 0u);
 
     void reset();
     void record(vsg::CommandBuffer&) const override;
@@ -118,6 +120,8 @@ private:
     sim::VehicleState ownState_{};
     vsg::dmat4 viewMat_{};
     vsg::dmat4 projMat_{};
+    std::uint32_t originX_ = 0;
+    std::uint32_t originY_ = 0;
     std::uint32_t width_ = 0;
     std::uint32_t height_ = 0;
 

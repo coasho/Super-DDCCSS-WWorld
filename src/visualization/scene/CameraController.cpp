@@ -159,7 +159,7 @@ void CameraController::frameWholeEarth(double centerLatDeg, double centerLonDeg,
     if (!ellipsoid_) return;
     const double lat = std::isfinite(centerLatDeg) ? std::clamp(centerLatDeg, -90.0, 90.0) : 22.0;
     const double lon = std::isfinite(centerLonDeg) ? centerLonDeg : 112.0;
-    const double alt = std::isfinite(altitudeM) ? altitudeM : 18500000.0;
+    const double alt = std::isfinite(altitudeM) ? altitudeM : 26500000.0;
 
     mode_ = Mode::Free;
     hasTarget_ = false;
@@ -601,7 +601,7 @@ void CameraController::zoomTowardsCursor(double fromDistance, double toDistance)
     // looking at places, and by this range there is no place on screen - only
     // the globe.
     const double focusRadius = vsg::length(focus_);
-    if (focusRadius > 1.0 && fromDistance > kFrameFromRadii * focusRadius) return;
+    if (focusRadius > 1.0 && (fromDistance > kFrameFromRadii * focusRadius || distance_ > kFrameFromRadii * focusRadius)) return;
 
     std::optional<vsg::dvec3> targetPt;
     if (heldAltitude_ && ellipsoid_->convertECEFToLatLongAltitude(focus_).z > 20.0 && fromDistance < 2.5e5) {
@@ -637,7 +637,16 @@ void CameraController::followZoomTarget(double fromDistance, double toDistance) 
     // the focus past the target and out the other side.
     const double t = std::clamp((1.0 - toDistance / fromDistance) * zoomShare_, -1.0, 1.0);
     if (t == 0.0) return;
-    moveFocusTo(focus_ + (zoomTarget_ - focus_) * t, Carry::WithGround);
+    vsg::dvec3 nextFocus = focus_ + (zoomTarget_ - focus_) * t;
+    if (!heldAltitude_ && ellipsoid_) {
+        vsg::dvec3 lla = ellipsoid_->convertECEFToLatLongAltitude(nextFocus);
+        lla.z = 0.0;
+        if (ground_) {
+            if (auto h = ground_(lla.x * kDeg, lla.y * kDeg)) lla.z = *h;
+        }
+        nextFocus = ellipsoid_->convertLatLongAltitudeToECEF(lla);
+    }
+    moveFocusTo(nextFocus, Carry::WithGround);
 }
 
 void CameraController::apply(vsg::ScrollWheelEvent& e) {

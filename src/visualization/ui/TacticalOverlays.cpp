@@ -64,8 +64,14 @@ void TacticalOverlays::update(const ipc::TacticalOverlayFrameV1* frame,
                               const vsg::dvec3& eyeEcef,
                               std::uint32_t screenWidth,
                               std::uint32_t screenHeight,
-                              double simTime) {
-    if (selectedSlot != lastSelectedSlot_) {
+                              double simTime,
+                              std::uint32_t viewportX,
+                              std::uint32_t viewportY) {
+    const std::uint32_t nextW = std::max(1u, screenWidth);
+    const std::uint32_t nextH = std::max(1u, screenHeight);
+    if (selectedSlot != lastSelectedSlot_ ||
+        viewportX != originX_ || viewportY != originY_ ||
+        nextW != width_ || nextH != height_) {
         labelStates_.clear();
         hasPrevCam_ = false;
         lastSelectedSlot_ = selectedSlot;
@@ -74,8 +80,10 @@ void TacticalOverlays::update(const ipc::TacticalOverlayFrameV1* frame,
     view_ = viewMatrix;
     proj_ = projMatrix;
     eye_ = eyeEcef;
-    width_ = std::max(1u, screenWidth);
-    height_ = std::max(1u, screenHeight);
+    originX_ = viewportX;
+    originY_ = viewportY;
+    width_ = nextW;
+    height_ = nextH;
     simTime_ = simTime;
 
     const std::uint32_t mask = controls_ ? controls_->tacticalOverlayMask.load(std::memory_order_relaxed) : 0u;
@@ -101,8 +109,8 @@ bool TacticalOverlays::projectPoint(const vsg::dvec3& ecef, float& sx, float& sy
     const double nx = clip.x / clip.w;
     const double ny = clip.y / clip.w;
     if (!std::isfinite(nx) || !std::isfinite(ny) || nx < -1.04 || nx > 1.04 || ny < -1.04 || ny > 1.04) return false;
-    sx = static_cast<float>((nx * 0.5 + 0.5) * static_cast<double>(width_));
-    sy = static_cast<float>((ny * 0.5 + 0.5) * static_cast<double>(height_));
+    sx = static_cast<float>(static_cast<double>(originX_) + (nx * 0.5 + 0.5) * static_cast<double>(width_));
+    sy = static_cast<float>(static_cast<double>(originY_) + (ny * 0.5 + 0.5) * static_cast<double>(height_));
     return true;
 }
 
@@ -111,8 +119,12 @@ bool TacticalOverlays::pickStableAnchor(std::uint64_t labelKey,
                                         const std::vector<PlacedBox>& reservedPanels,
                                         float scale,
                                         float& outAnchorX, float& outAnchorY) const noexcept {
+    const float ox = static_cast<float>(originX_);
+    const float oy = static_cast<float>(originY_);
     const float w = static_cast<float>(width_);
     const float h = static_cast<float>(height_);
+    const float x1 = ox + w;
+    const float y1 = oy + h;
     const float padX = std::min(w * 0.08f, 110.0f * scale);
     const float padY = std::min(h * 0.09f, 95.0f * scale);
 
@@ -128,13 +140,13 @@ bool TacticalOverlays::pickStableAnchor(std::uint64_t labelKey,
     for (std::size_t i = 0; i < candidates.size(); ++i) {
         float sx = 0.0f, sy = 0.0f;
         if (!projectPoint(candidates[i], sx, sy)) continue;
-        if (sx < 8.0f || sx > w - 8.0f || sy < 8.0f || sy > h - 8.0f) continue;
+        if (sx < ox + 8.0f || sx > x1 - 8.0f || sy < oy + 8.0f || sy > y1 - 8.0f) continue;
 
         float pen = 0.0f;
-        if (sx < padX) pen += (padX - sx) * 2.2f;
-        if (sx > w - padX) pen += (sx - (w - padX)) * 2.2f;
-        if (sy < padY) pen += (padY - sy) * 2.2f;
-        if (sy > h - padY) pen += (sy - (h - padY)) * 2.2f;
+        if (sx < ox + padX) pen += ((ox + padX) - sx) * 2.2f;
+        if (sx > x1 - padX) pen += (sx - (x1 - padX)) * 2.2f;
+        if (sy < oy + padY) pen += ((oy + padY) - sy) * 2.2f;
+        if (sy > y1 - padY) pen += (sy - (y1 - padY)) * 2.2f;
 
         bool insidePanel = false;
         for (const auto& b : reservedPanels) {
@@ -188,10 +200,14 @@ void TacticalOverlays::drawZoneTag(void* drawList, std::uint64_t labelKey,
     const float boxW = sz.x + padX * 2.0f;
     const float boxH = sz.y + padY * 2.0f;
 
-    const float minX = 14.0f * scale;
-    const float maxX = std::max(minX + 4.0f, static_cast<float>(width_) - boxW - 14.0f * scale);
-    const float minY = 14.0f * scale;
-    const float maxY = std::max(minY + 4.0f, static_cast<float>(height_) - boxH - 14.0f * scale);
+    const float ox = static_cast<float>(originX_);
+    const float oy = static_cast<float>(originY_);
+    const float w = static_cast<float>(width_);
+    const float h = static_cast<float>(height_);
+    const float minX = ox + 14.0f * scale;
+    const float maxX = std::max(minX, ox + w - boxW - 14.0f * scale);
+    const float minY = oy + 14.0f * scale;
+    const float maxY = std::max(minY, oy + h - boxH - 14.0f * scale);
 
     auto computeIdealPos = [&]() -> ImVec2 {
         const bool alignRight = (preferOffsetX < 0.0f);
@@ -206,9 +222,9 @@ void TacticalOverlays::drawZoneTag(void* drawList, std::uint64_t labelKey,
             for (const auto& b : placed) {
                 if (tx < b.x1 + gap && tx + boxW + gap > b.x0 &&
                     ty < b.y1 + gap && ty + boxH + gap > b.y0) {
-                    if (b.x0 > static_cast<float>(width_) * 0.55f && tx + boxW > b.x0) {
+                    if (b.x0 > ox + w * 0.55f && tx + boxW > b.x0) {
                         tx = std::max(minX, b.x0 - boxW - gap);
-                    } else if (b.y0 > static_cast<float>(height_) * 0.65f) {
+                    } else if (b.y0 > oy + h * 0.65f) {
                         ty = std::max(minY, b.y0 - boxH - gap);
                     } else if (ty + boxH + gap + boxH > maxY) {
                         ty = std::max(minY, b.y0 - boxH - gap);
@@ -352,8 +368,16 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
 
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     const float k = uiScale();
+    const float ox = static_cast<float>(originX_);
+    const float oy = static_cast<float>(originY_);
     const float w = static_cast<float>(width_);
     const float h = static_cast<float>(height_);
+    const float midX = ox + w * 0.5f;
+    const bool plan2Mode = controls_ && controls_->plan2DockMode.load(std::memory_order_relaxed);
+    const bool subRectActive = (originX_ > 0u || originY_ > 0u || plan2Mode);
+    if (subRectActive) {
+        dl->PushClipRect(ImVec2(ox, oy), ImVec2(ox + w, oy + h), true);
+    }
 
     std::vector<PlacedBox> panelBoxes;
     panelBoxes.reserve(6);
@@ -364,20 +388,37 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
     const float leftDockT = controls_ ? controls_->leftDockTopPx.load(std::memory_order_relaxed) : 0.0f;
     const float bottomBarY = controls_ ? controls_->bottomBarTopPx.load(std::memory_order_relaxed) : 0.0f;
 
-    panelBoxes.push_back({0.0f, 0.0f, topBarR > 10.0f ? topBarR + 8.0f * k : w * 0.76f,
-                          topBarY > 10.0f ? topBarY + 8.0f * k : 80.0f * k});
-    if (leftDockR > 10.0f && leftDockT > 10.0f) {
-        panelBoxes.push_back({0.0f, leftDockT - 8.0f * k, leftDockR + 8.0f * k, h});
-    }
-    if (bottomBarY > 10.0f && bottomBarY < h - 4.0f) {
-        const float bL = leftDockR > 10.0f ? leftDockR : w * 0.25f;
-        const float bR = (rightDockX > 10.0f && rightDockX < w - 10.0f) ? rightDockX : w * 0.75f;
-        panelBoxes.push_back({bL, bottomBarY - 8.0f * k, bR, h});
-    }
-    if (rightDockX > 10.0f && rightDockX < w - 10.0f) {
-        panelBoxes.push_back({rightDockX - 10.0f * k, 0.0f, w, h});
+    if (subRectActive) {
+        const float x1 = ox + w;
+        const float y1 = oy + h;
+        if (topBarY > oy + 2.0f && topBarY < y1 - 10.0f) {
+            panelBoxes.push_back({ox, oy, topBarR > ox + 10.0f ? std::min(x1, topBarR + 8.0f * k) : x1, topBarY + 8.0f * k});
+        }
+        if (leftDockR > ox + 10.0f && leftDockR < x1 - 10.0f && leftDockT < y1 - 10.0f) {
+            panelBoxes.push_back({ox, std::max(oy, leftDockT - 8.0f * k), leftDockR + 8.0f * k, y1});
+        }
+        if (bottomBarY > oy + 10.0f && bottomBarY < y1 - 4.0f) {
+            panelBoxes.push_back({ox, bottomBarY - 8.0f * k, x1, y1});
+        }
+        if (rightDockX > ox + 10.0f && rightDockX < x1 - 10.0f) {
+            panelBoxes.push_back({rightDockX - 10.0f * k, oy, x1, y1});
+        }
     } else {
-        panelBoxes.push_back({std::max(0.0f, w - std::min(410.0f * k, w * 0.30f)), 0.0f, w, h * 0.65f});
+        panelBoxes.push_back({0.0f, 0.0f, topBarR > 10.0f ? topBarR + 8.0f * k : w * 0.76f,
+                              topBarY > 10.0f ? topBarY + 8.0f * k : 80.0f * k});
+        if (leftDockR > 10.0f && leftDockT > 10.0f) {
+            panelBoxes.push_back({0.0f, leftDockT - 8.0f * k, leftDockR + 8.0f * k, h});
+        }
+        if (bottomBarY > 10.0f && bottomBarY < h - 4.0f) {
+            const float bL = leftDockR > 10.0f ? leftDockR : w * 0.25f;
+            const float bR = (rightDockX > 10.0f && rightDockX < w - 10.0f) ? rightDockX : w * 0.75f;
+            panelBoxes.push_back({bL, bottomBarY - 8.0f * k, bR, h});
+        }
+        if (rightDockX > 10.0f && rightDockX < w - 10.0f) {
+            panelBoxes.push_back({rightDockX - 10.0f * k, 0.0f, w, h});
+        } else {
+            panelBoxes.push_back({std::max(0.0f, w - std::min(410.0f * k, w * 0.30f)), 0.0f, w, h * 0.65f});
+        }
     }
 
     std::vector<PlacedBox> zonePlaced;
@@ -471,7 +512,7 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
                     char buf[96];
                     std::snprintf(buf, sizeof buf, "%s · %s (%.0f km · ±%.0f°)",
                                   modeStr, phaseStr, rawRange * 1e-3, gimbalDeg);
-                    const float sidePush = (ax >= w * 0.5f) ? 24.0f * k : -24.0f * k;
+                    const float sidePush = (ax >= midX) ? 24.0f * k : -24.0f * k;
                     drawZoneTag(dl, keySeeker, ax, ay, sidePush, -14.0f * k, buf, seekerCol,
                                 panelBoxes, zonePlaced, placed, k, nowWallS, dtS, cameraChanged, true);
                 }
@@ -543,7 +584,7 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
                                                                                       : "雷达搜索区";
                     std::snprintf(buf, sizeof buf, "%s %.0f km", prefix, rawRange * 1e-3);
                 }
-                const float sidePush = (ax >= w * 0.5f) ? 26.0f * k : -26.0f * k;
+                const float sidePush = (ax >= midX) ? 26.0f * k : -26.0f * k;
                 drawZoneTag(dl, keyActive, ax, ay, sidePush, -14.0f * k, buf, radarCol,
                             panelBoxes, zonePlaced, placed, k, nowWallS, dtS, cameraChanged, true);
             }
@@ -575,13 +616,13 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
                     char buf[72];
                     std::snprintf(buf, sizeof buf, "烧穿边界 %.1f km · +%0.f dB",
                                   btR * 1e-3, static_cast<double>(r.jammerRatioDb));
-                    const float sidePush = (ax <= w * 0.5f) ? -28.0f * k : 28.0f * k;
+                    const float sidePush = (ax <= midX) ? -28.0f * k : 28.0f * k;
                     drawZoneTag(dl, keyBt, ax, ay, sidePush, -18.0f * k, buf, {255, 208, 56},
                                 panelBoxes, zonePlaced, placed, k, nowWallS, dtS, cameraChanged, true);
                 }
                 const std::uint64_t keyBlind = makeLabelKey(r.slot, 3u, r.payloadIndex);
                 if (nomRange - btR > 2500.0 && pickStableAnchor(keyBlind, blindCands, panelBoxes, k, ax, ay)) {
-                    const float sidePush = (ax <= w * 0.5f) ? -20.0f * k : 20.0f * k;
+                    const float sidePush = (ax <= midX) ? -20.0f * k : 20.0f * k;
                     drawZoneTag(dl, keyBlind, ax, ay, sidePush, -20.0f * k, "干扰压制盲区", {186, 198, 220},
                                 panelBoxes, zonePlaced, placed, k, nowWallS, dtS, cameraChanged, true);
                 }
@@ -626,7 +667,7 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
                 char buf[80];
                 std::snprintf(buf, sizeof buf, "DIRCM 定向红外干扰 · %.1f µm · %.1f W",
                               static_cast<double>(b.wavelengthUm), static_cast<double>(b.powerW));
-                const float sidePush = (sx <= w * 0.5f) ? -22.0f * k : 22.0f * k;
+                const float sidePush = (sx <= midX) ? -22.0f * k : 22.0f * k;
                 drawZoneTag(dl, keyD, sx, sy, sidePush, 0.0f, buf, ZoneColor{76, 255, 198},
                             panelBoxes, zonePlaced, placed, k, nowWallS, dtS, cameraChanged, true);
             }
@@ -674,7 +715,7 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
                                   static_cast<double>(j.erpDbw), static_cast<double>(j.frequencyGhz));
                     jCol = comms ? ZoneColor{248, 158, 52} : ZoneColor{206, 114, 255};
                 }
-                const float sidePush = (sx <= w * 0.5f) ? -22.0f * k : 22.0f * k;
+                const float sidePush = (sx <= midX) ? -22.0f * k : 22.0f * k;
                 drawZoneTag(dl, keyJ, sx, sy, sidePush, 0.0f, buf, jCol,
                             panelBoxes, zonePlaced, placed, k, nowWallS, dtS, cameraChanged, true);
             }
@@ -768,7 +809,7 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
                 if (pickStableAnchor(keyNez, nezCands, panelBoxes, k, sx, sy)) {
                     char buf[80];
                     std::snprintf(buf, sizeof buf, "NEZ 不可逃逸 %.0f km%s", rNe * 1e-3, inNez ? " [可发射]" : "");
-                    const float sidePush = (sx >= w * 0.5f) ? 26.0f * k : -26.0f * k;
+                    const float sidePush = (sx >= midX) ? 26.0f * k : -26.0f * k;
                     drawZoneTag(dl, keyNez, sx, sy, sidePush, 10.0f * k, buf, {58, 232, 138},
                                 panelBoxes, zonePlaced, placed, k, nowWallS, dtS, cameraChanged, true);
                 }
@@ -782,7 +823,7 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
                     if (pickStableAnchor(keyMax, maxCands, panelBoxes, k, sx, sy)) {
                         char buf[64];
                         std::snprintf(buf, sizeof buf, "Rmax 最大射程 %.0f km", rMax * 1e-3);
-                        const float sidePush = (sx <= w * 0.5f) ? -26.0f * k : 26.0f * k;
+                        const float sidePush = (sx <= midX) ? -26.0f * k : 26.0f * k;
                         drawZoneTag(dl, keyMax, sx, sy, sidePush, 12.0f * k, buf, {248, 196, 68},
                                     panelBoxes, zonePlaced, placed, k, nowWallS, dtS, cameraChanged, true);
                     }
@@ -881,6 +922,10 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
                 }
             }
         }
+    }
+
+    if (subRectActive) {
+        dl->PopClipRect();
     }
 
     const auto t1 = std::chrono::steady_clock::now();

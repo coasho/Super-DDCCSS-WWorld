@@ -245,19 +245,29 @@ public:
     }
 };
 
-// Smoothly bilinear-upscale the rendered 3-D top-left subregion [0..activeExtent] to full swapchain [0..swapExtent]
-// via `staging` (sceneCopy_, distinct VkImage so there is zero self-blit overlap) right before native-res ImGui draws.
-// Strictly a 0.000 ms no-op when activeExtent == swapExtent (native 4K).
+float srgbChannelToLinear(float c) noexcept {
+    return (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+// Blit the rendered 3-D origin-(0,0) subregion [0..activeExtent] onto swapchain sub-rect `dstViewportRect`
+// (or full swapchain for 1K/2K fullscreen scaling) via `staging` (sceneCopy_, distinct VkImage so there is zero
+// self-blit overlap) right before native-res ImGui draws. Clears the full swapchain to studio obsidian (#0b0f17)
+// before blitting whenever `dstViewportRect` does not cover the full swapchain.
+// Strictly a 0.000 ms no-op when fullscreen at native resolution.
 class UpscaleSceneToSwapchain : public vsg::Inherit<vsg::Command, UpscaleSceneToSwapchain> {
 public:
     UpscaleSceneToSwapchain(vsg::ref_ptr<vsg::Window> w, vsg::ref_ptr<vsg::Image> stagingImg,
-                            const VkExtent2D* activeExt, const bool* blitOk, bool hasUi) :
-        window(w), staging(std::move(stagingImg)), activeExtent(activeExt), blitSupported(blitOk), hasUiPass(hasUi) {}
+                            const VkExtent2D* activeExt, const SceneViewportRect* dstRect,
+                            const bool* blitOk, bool hasUi, bool isSrgb) :
+        window(w), staging(std::move(stagingImg)), activeExtent(activeExt),
+        dstViewportRect(dstRect), blitSupported(blitOk), hasUiPass(hasUi), isSrgbSwapchain(isSrgb) {}
     vsg::observer_ptr<vsg::Window> window;
     vsg::ref_ptr<vsg::Image> staging;
     const VkExtent2D* activeExtent;
+    const SceneViewportRect* dstViewportRect;
     const bool* blitSupported;
     bool hasUiPass = true;
+    bool isSrgbSwapchain = false;
 
     void record(vsg::CommandBuffer& commandBuffer) const override {
         auto w = window.ref_ptr();
@@ -266,19 +276,26 @@ public:
         if (index >= w->numFrames()) return;
         const VkImage swapImg = w->imageView(index)->image->vk(commandBuffer.deviceID);
         const VkExtent2D swap = w->extent2D();
+        if (swap.width == 0u || swap.height == 0u) return;
         const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         const auto barrier = [&](VkImage image, VkAccessFlags from, VkAccessFlags to, VkImageLayout a, VkImageLayout b) {
             return VkImageMemoryBarrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, from, to, a, b,
                                         VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, image, range};
         };
 
-        const std::uint32_t srcW = (activeExtent && activeExtent->width > 0) ? std::min(activeExtent->width, swap.width) : swap.width;
-        const std::uint32_t srcH = (activeExtent && activeExtent->height > 0) ? std::min(activeExtent->height, swap.height) : swap.height;
-        const bool needUpscale = blitSupported && *blitSupported && staging && srcW > 0 && srcH > 0 &&
-                                 (srcW < swap.width || srcH < swap.height) &&
-                                 srcW <= staging->extent.width && srcH <= staging->extent.height;
+        const std::uint32_t srcW = (activeExtent && activeExtent->width > 0u) ? std::min(activeExtent->width, swap.width) : swap.width;
+        const std::uint32_t srcH = (activeExtent && activeExtent->height > 0u) ? std::min(activeExtent->height, swap.height) : swap.height;
+        const SceneViewportRect dst = (dstViewportRect && dstViewportRect->width > 0u && dstViewportRect->height > 0u)
+                                          ? Viewer::resolveSceneViewportRect(*dstViewportRect, swap)
+                                          : SceneViewportRect{0u, 0u, swap.width, swap.height};
+        const bool subRectActive =
+            (dst.x != 0u || dst.y != 0u || dst.width != swap.width || dst.height != swap.height);
+        const bool needBlit = blitSupported && *blitSupported && staging &&
+                              srcW > 0u && srcH > 0u &&
+                              srcW <= staging->extent.width && srcH <= staging->extent.height &&
+                              (subRectActive || srcW != dst.width || srcH != dst.height);
 
-        if (!needUpscale) {
+        if (!needBlit) {
             if (!hasUiPass) {
                 const VkImageMemoryBarrier toPresent = barrier(swapImg, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0,
                                                                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -310,15 +327,39 @@ public:
                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)};
         vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, step2);
 
+        if (subRectActive) {
+            // Clear the full swapchain behind docks to studio obsidian (#0b0f17) before blitting the 3-D sub-rect,
+            // with an explicit TRANSFER_WRITE -> TRANSFER_WRITE barrier to avoid any WAW validation hazard.
+            VkClearColorValue obsidianClear{};
+            if (isSrgbSwapchain) {
+                obsidianClear.float32[0] = srgbChannelToLinear(11.0f / 255.0f);
+                obsidianClear.float32[1] = srgbChannelToLinear(15.0f / 255.0f);
+                obsidianClear.float32[2] = srgbChannelToLinear(23.0f / 255.0f);
+                obsidianClear.float32[3] = 1.0f;
+            } else {
+                obsidianClear.float32[0] = 11.0f / 255.0f;
+                obsidianClear.float32[1] = 15.0f / 255.0f;
+                obsidianClear.float32[2] = 23.0f / 255.0f;
+                obsidianClear.float32[3] = 1.0f;
+            }
+            vkCmdClearColorImage(commandBuffer, swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &obsidianClear, 1, &range);
+            const VkImageMemoryBarrier clearToBlit = barrier(
+                swapImg, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 0, 0, nullptr, 0, nullptr, 1, &clearToBlit);
+        }
+
         VkImageBlit blit{};
         blit.srcSubresource = VkImageSubresourceLayers{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         blit.srcOffsets[0] = VkOffset3D{0, 0, 0};
         blit.srcOffsets[1] = VkOffset3D{static_cast<std::int32_t>(srcW), static_cast<std::int32_t>(srcH), 1};
         blit.dstSubresource = blit.srcSubresource;
-        blit.dstOffsets[0] = VkOffset3D{0, 0, 0};
-        blit.dstOffsets[1] = VkOffset3D{static_cast<std::int32_t>(swap.width), static_cast<std::int32_t>(swap.height), 1};
+        blit.dstOffsets[0] = VkOffset3D{static_cast<std::int32_t>(dst.x), static_cast<std::int32_t>(dst.y), 0};
+        blit.dstOffsets[1] = VkOffset3D{static_cast<std::int32_t>(dst.x + dst.width), static_cast<std::int32_t>(dst.y + dst.height), 1};
+        const VkFilter filter = (srcW == dst.width && srcH == dst.height) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
         vkCmdBlitImage(commandBuffer, stageImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, swapImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                       1, &blit, VK_FILTER_LINEAR);
+                       1, &blit, filter);
 
         const VkImageLayout dstLayout = hasUiPass ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
         const VkAccessFlags dstAccess = hasUiPass ? (VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT) : 0;
@@ -499,6 +540,39 @@ SceneViewportRect Viewer::mapViewportToRenderExtent(SceneViewportRect swapRect, 
     return SceneViewportRect{x0, y0, x1 - x0, y1 - y0};
 }
 
+VkExtent2D Viewer::resolveSubRectRenderExtent(SceneViewportRect swapRect, VkExtent2D swapExtent,
+                                              VkExtent2D requestedRenderExtent) noexcept {
+    if (swapExtent.width == 0u || swapExtent.height == 0u) return swapExtent;
+    const SceneViewportRect dst = resolveSceneViewportRect(swapRect, swapExtent);
+    const bool subRectActive =
+        (dst.x > 0u || dst.y > 0u || dst.width < swapExtent.width || dst.height < swapExtent.height);
+    if (!subRectActive) {
+        if (requestedRenderExtent.width == 0u || requestedRenderExtent.height == 0u) {
+            return swapExtent;
+        }
+        const std::uint32_t w = std::clamp(requestedRenderExtent.width, std::min(320u, swapExtent.width), swapExtent.width);
+        const std::uint32_t h = std::clamp(requestedRenderExtent.height, std::min(180u, swapExtent.height), swapExtent.height);
+        return VkExtent2D{w, h};
+    }
+    if (requestedRenderExtent.width == 0u || requestedRenderExtent.height == 0u ||
+        (requestedRenderExtent.width >= swapExtent.width && requestedRenderExtent.height >= swapExtent.height)) {
+        return VkExtent2D{dst.width, dst.height};
+    }
+    const std::uint32_t reqW = std::min(requestedRenderExtent.width, swapExtent.width);
+    const std::uint32_t reqH = std::min(requestedRenderExtent.height, swapExtent.height);
+    const double scaleX = static_cast<double>(reqW) / static_cast<double>(swapExtent.width);
+    const double scaleY = static_cast<double>(reqH) / static_cast<double>(swapExtent.height);
+    const std::int64_t rwI = std::llround(static_cast<double>(dst.width) * scaleX);
+    const std::int64_t rhI = std::llround(static_cast<double>(dst.height) * scaleY);
+    const std::uint32_t minW = std::min(64u, dst.width);
+    const std::uint32_t minH = std::min(64u, dst.height);
+    const std::uint32_t rw = static_cast<std::uint32_t>(
+        std::clamp<std::int64_t>(rwI, static_cast<std::int64_t>(minW), static_cast<std::int64_t>(dst.width)));
+    const std::uint32_t rh = static_cast<std::uint32_t>(
+        std::clamp<std::int64_t>(rhI, static_cast<std::int64_t>(minH), static_cast<std::int64_t>(dst.height)));
+    return VkExtent2D{rw, rh};
+}
+
 bool Viewer::updateProjectionAspectRatio(vsg::ProjectionMatrix* projection,
                                          std::uint32_t width, std::uint32_t height) noexcept {
     if (!projection || width == 0u || height == 0u) return false;
@@ -520,31 +594,44 @@ bool Viewer::updateProjectionAspectRatio(vsg::ProjectionMatrix* projection,
 
 void Viewer::applySceneViewport(VkExtent2D swapExtent) noexcept {
     if (swapExtent.width == 0u || swapExtent.height == 0u) return;
-    activeRenderExtent_ = resolveActiveRenderExtent(swapExtent);
     activeSceneViewportRect_ = resolveSceneViewportRect(requestedSceneViewportRect_, swapExtent);
-    activeRenderViewportRect_ = mapViewportToRenderExtent(activeSceneViewportRect_, swapExtent, activeRenderExtent_);
+    const bool subRectActive =
+        (activeSceneViewportRect_.x > 0u || activeSceneViewportRect_.y > 0u ||
+         activeSceneViewportRect_.width < swapExtent.width || activeSceneViewportRect_.height < swapExtent.height);
+    if (subRectActive && blitSupported_ && overGraph_) {
+        activeRenderExtent_ = resolveSubRectRenderExtent(activeSceneViewportRect_, swapExtent, requestedRenderExtent_);
+    } else {
+        activeRenderExtent_ = resolveActiveRenderExtent(swapExtent);
+    }
+    activeRenderExtent_.width = std::clamp(activeRenderExtent_.width, 1u, swapExtent.width);
+    activeRenderExtent_.height = std::clamp(activeRenderExtent_.height, 1u, swapExtent.height);
+    if (sceneCopy_ && sceneCopy_->extent.width > 0u && sceneCopy_->extent.height > 0u) {
+        activeRenderExtent_.width = std::min(activeRenderExtent_.width, sceneCopy_->extent.width);
+        activeRenderExtent_.height = std::min(activeRenderExtent_.height, sceneCopy_->extent.height);
+    }
 
-    const auto& r = activeRenderViewportRect_;
-    if (r.width > 0u && r.height > 0u) {
-        if (camera_ && camera_->viewportState) {
-            camera_->viewportState->set(static_cast<std::int32_t>(r.x), static_cast<std::int32_t>(r.y), r.width, r.height);
-        }
-        if (camera_ && camera_->projectionMatrix) {
-            updateProjectionAspectRatio(camera_->projectionMatrix.get(), r.width, r.height);
-        }
-        if (prepassCamera_ && prepassCamera_->viewportState && prepassExtent_.width > 0u && prepassExtent_.height > 0u) {
-            // Map active render sub-rect into prepassExtent_ (exact (rx, ry, rw, rh) at native fullscreen and stays
-            // pixel-aligned with prepass sampling in shaders when activeRenderExtent_ != prepassExtent_).
-            const SceneViewportRect prepassRect = mapViewportToRenderExtent(r, activeRenderExtent_, prepassExtent_);
-            prepassCamera_->viewportState->set(static_cast<std::int32_t>(prepassRect.x),
-                                               static_cast<std::int32_t>(prepassRect.y),
-                                               prepassRect.width, prepassRect.height);
-        }
-        if (overGraph_) {
-            overGraph_->renderArea = VkRect2D{
-                VkOffset2D{static_cast<std::int32_t>(r.x), static_cast<std::int32_t>(r.y)},
-                VkExtent2D{r.width, r.height}};
-        }
+    // All 3-D render passes render strictly from origin (0, 0) across [0 .. activeRenderExtent_] so every
+    // screen-space shader (clouds, ocean, flow, vapour, particles, tactical/engineering overlays) matches
+    // gl_FragCoord.xy pixel-for-pixel. UpscaleSceneToSwapchain then blits to activeSceneViewportRect_.
+    activeRenderViewportRect_ = SceneViewportRect{0u, 0u, activeRenderExtent_.width, activeRenderExtent_.height};
+
+    if (camera_ && camera_->viewportState) {
+        camera_->viewportState->set(0, 0, activeRenderExtent_.width, activeRenderExtent_.height);
+    }
+    if (camera_ && camera_->projectionMatrix) {
+        updateProjectionAspectRatio(camera_->projectionMatrix.get(), activeRenderExtent_.width, activeRenderExtent_.height);
+    }
+    if (prepassCamera_ && prepassCamera_->viewportState && prepassExtent_.width > 0u && prepassExtent_.height > 0u) {
+        // Keep prepass at full prepassExtent_ from origin (0, 0): shaders sample prepassDepth_ via
+        // ivec2((gl_FragCoord.xy / renderExtent) * vec2(textureSize(prepassDepth, 0))), and prepassCamera_
+        // shares camera_->projectionMatrix (activeRenderExtent_ aspect), keeping depth occlusion pixel-exact.
+        prepassCamera_->viewportState->set(0, 0, prepassExtent_.width, prepassExtent_.height);
+    }
+    if (renderGraph_) {
+        renderGraph_->renderArea = VkRect2D{VkOffset2D{0, 0}, activeRenderExtent_};
+    }
+    if (overGraph_) {
+        overGraph_->renderArea = VkRect2D{VkOffset2D{0, 0}, activeRenderExtent_};
     }
 }
 
@@ -680,8 +767,8 @@ void Viewer::selectOverFramebuffer() {
     applySceneViewport(extent2D);
 
     if (renderGraph_) {
-        // Clear the full active render target behind docks to studio obsidian (#0a0e15),
-        // while camera_->viewportState restricts 3-D world draws and scissor strictly to the sub-rect.
+        // Render 3-D world from origin (0, 0) across [0 .. activeRenderExtent_]; UpscaleSceneToSwapchain
+        // clears the full swapchain to obsidian (#0b0f17) and blits into activeSceneViewportRect_.
         renderGraph_->renderArea = VkRect2D{VkOffset2D{0, 0}, activeRenderExtent_};
         renderGraph_->previous_extent = extent2D;
     }
@@ -755,14 +842,7 @@ void Viewer::selectOverFramebuffer() {
     const std::size_t index = window_->imageIndex();
     if (overGraph_) {
         if (index < overFramebuffers_.size()) overGraph_->framebuffer = overFramebuffers_[index];
-        if (activeRenderViewportRect_.width > 0u && activeRenderViewportRect_.height > 0u) {
-            overGraph_->renderArea = VkRect2D{
-                VkOffset2D{static_cast<std::int32_t>(activeRenderViewportRect_.x),
-                           static_cast<std::int32_t>(activeRenderViewportRect_.y)},
-                VkExtent2D{activeRenderViewportRect_.width, activeRenderViewportRect_.height}};
-        } else {
-            overGraph_->renderArea = VkRect2D{VkOffset2D{0, 0}, activeRenderExtent_};
-        }
+        overGraph_->renderArea = VkRect2D{VkOffset2D{0, 0}, activeRenderExtent_};
     }
     if (uiGraph_) {
         if (index < uiFramebuffers_.size()) uiGraph_->framebuffer = uiFramebuffers_[index];
@@ -852,7 +932,9 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
         selectOverFramebuffer();
         overGraph_->addChild(vsg::View::create(camera_, overScene));
         commandGraph->addChild(overGraph_);
-        commandGraph->addChild(UpscaleSceneToSwapchain::create(window_, sceneCopy_, &activeRenderExtent_, &blitSupported_, imguiOverlay != nullptr));
+        commandGraph->addChild(UpscaleSceneToSwapchain::create(window_, sceneCopy_, &activeRenderExtent_,
+                                                               &activeSceneViewportRect_, &blitSupported_,
+                                                               imguiOverlay != nullptr, isSrgbSwapchain));
         if (uiGraph_) {
             uiGraph_->addChild(imguiOverlay);
             commandGraph->addChild(uiGraph_);

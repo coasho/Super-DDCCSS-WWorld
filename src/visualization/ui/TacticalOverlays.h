@@ -36,7 +36,9 @@ public:
                 const vsg::dvec3& eyeEcef,
                 std::uint32_t screenWidth,
                 std::uint32_t screenHeight,
-                double simTime);
+                double simTime,
+                std::uint32_t viewportX = 0u,
+                std::uint32_t viewportY = 0u);
 
     void record(vsg::CommandBuffer& cb) const override;
 
@@ -100,6 +102,8 @@ private:
     mutable vsg::dmat4 prevView_{};
     mutable vsg::dvec3 prevRelEye_{};
     mutable bool hasPrevCam_ = false;
+    std::uint32_t originX_ = 0;
+    std::uint32_t originY_ = 0;
     std::uint32_t width_ = 1920;
     std::uint32_t height_ = 1080;
     double simTime_ = 0.0;

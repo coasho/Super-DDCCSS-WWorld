@@ -99,7 +99,7 @@ public:
     void setFreeView(double latitudeDeg, double longitudeDeg, double altitudeM, double distanceM, double azimuthDeg = 180.0, double elevationDeg = 45.0);
     /// Place the detached Free camera at orbital altitude above (centerLatDeg, centerLonDeg) looking directly through the
     /// WGS-84 Earth center so an empty scenario frames the complete 3-D planet centered in the active viewport sub-rect.
-    void frameWholeEarth(double centerLatDeg = 22.0, double centerLonDeg = 112.0, double altitudeM = 18500000.0);
+    void frameWholeEarth(double centerLatDeg = 22.0, double centerLonDeg = 112.0, double altitudeM = 26500000.0);
     void zoom(double factor) noexcept;
     /// Turn round what it looks at, as a sideways drag does (scripted views, screenshots).
     void turn(double radians) noexcept;
