@@ -1591,7 +1591,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
     const ImGuiIO& io = ImGui::GetIO();
     const ImVec2 disp(std::max(320.0f, io.DisplaySize.x), std::max(240.0f, io.DisplaySize.y));
 
-    const float topBarH = std::round(38.0f * s);
+    const float topBarH = std::round(44.0f * s);
     const float bodyH = std::max(1.0f, disp.y - topBarH);
 
     // Ensure openProjectTabs_ only holds live scenarios; auto-seed if activeWorkspaceTab >= 1 with empty tabs.
@@ -1637,7 +1637,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
     const float slotTabH = std::round(30.0f * s);
     const float bottomTabH = std::round(28.0f * s);
 
-    float rightW = rightOpen ? std::round(std::min(320.0f * s, disp.x * 0.30f)) : 0.0f;
+    float rightW = rightOpen ? std::round(std::clamp(disp.x * 0.16f, std::min(320.0f * s, disp.x * 0.30f), 420.0f * s)) : 0.0f;
     float splitterW = (leftActTab == 1) ? std::max(5.0f, std::round(5.0f * s)) : 0.0f;
     float leftDockW = 0.0f;
     if (leftActTab == 1) {
@@ -2178,7 +2178,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
             drawAerospaceEmblem(dl, tx + embR, topBarH * 0.5f, embR, s);
             tx += embR * 2.0f + 9.0f * s;
 
-            const float tabH = std::round(30.0f * s);
+            const float tabH = std::round(34.0f * s);
             const float tabY = topBarH - tabH;
 
             // Pinned [场景列表] tab (index 0)
@@ -2333,7 +2333,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
 
         if (ImGui::Begin("##plan2_scenario_list", nullptr, dockWinFlags)) {
             ImDrawList* dl = ImGui::GetWindowDrawList();
-            const float inspectorW = std::round(std::clamp(disp.x * 0.37f, std::min(300.0f * s, disp.x * 0.42f), 460.0f * s));
+            const float inspectorW = std::round(std::clamp(disp.x * 0.34f, std::min(320.0f * s, disp.x * 0.42f), std::max(480.0f * s, disp.x * 0.34f)));
             const float masterW = std::max(200.0f, disp.x - inspectorW);
 
             // Solid split backgrounds + crisp 1px divider

@@ -1435,7 +1435,7 @@ int main(int argc, char** argv) {
 
     // --- Window & Offline Map Root ---------------------------------------------------
     render::Viewer viewer;
-    opt.window.title = zeroArgStartup ? "flightsim - 实时场景工作台"
+    opt.window.title = zeroArgStartup ? "Super-DDCCSS"
                       : opt.demo ? ("flightsim - demo " + opt.aircraft)
                       : !opt.replayPath.empty() ? ("flightsim - replay " + opt.replayPath)
                       : !initialPythonScenarioId.empty() ? ("flightsim - live " + initialPythonScenarioId)
@@ -2320,6 +2320,9 @@ int main(int argc, char** argv) {
     };
 
     auto resetForSessionSwap = [&]() {
+        // Clear all non-owning SessionFrame pointers (vehicleMeta, alive, batch, flightStatus, etc.)
+        // immediately so publishMcpStatusSnapshot() and UI layers never dereference a destroyed session.
+        frame = app::SessionFrame{};
         gui->setBatch(nullptr);
         gui->setStatus(nullptr);
         gui->setLabels({});

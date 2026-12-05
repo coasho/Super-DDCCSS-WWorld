@@ -218,7 +218,7 @@ void AvionicsMfdGui::record(vsg::CommandBuffer&) const {
         const float rectX = dockLeft + 1.0f;
         const float rectW = std::max(60.0f, display.x - rectX);
         const float rectH = std::max(60.0f, splitY - contentTop);
-        const float pScale = std::clamp(controls_->panelScale.load(std::memory_order_relaxed), 0.75f, 1.35f);
+        const float pScale = std::clamp(controls_->panelScale.load(std::memory_order_relaxed) * 0.88f, 0.75f, 1.35f);
         drawHsdSmsPanel(DockRect{rectX, contentTop, rectW, rectH, pScale, true}, kPanelHsdSms);
         return;
     }
