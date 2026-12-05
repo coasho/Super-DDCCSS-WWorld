@@ -3,6 +3,8 @@
 // its glide slope, a rotorcraft's to a hover over the runway - and the "recovery" behaviour flies it, then a wing's flare,
 // touchdown and rollout, a rotorcraft's vertical descent to the ground.
 #include "simulation/flight_control/CapabilityHost.h"
+#include "simulation/flight_control/CarrierOps.h"
+#include "simulation/flight_control/Features.h"
 #include "simulation/flight_control/PlanStore.h"
 #include "simulation/flight_control/Registry.h"
 #include "simulation/flight_control/Route.h"
@@ -163,6 +165,19 @@ Reason CapabilityHost::prepareRecovery(BehaviorCommand& b, const sim::VehicleSta
     // a policy's parameters are its own: what the host writes ("_...") it cannot give (4.50)
     if (policyNew_) b.params.erase(b.params.lower_bound("_"), b.params.lower_bound("`"));
     if (state.onGround) return detail.index = -1, Reason::OnGround; // (FA's own, on the ground: a landing from the air)
+    // Carrier recovery modes (fsim.guidance.recovery/{carrier,carrier_delta,carrier_calls,arrester_hook,carrier_overrides}):
+    const int reqCarrierMode = static_cast<int>(std::lround(b.param("carrier_mode", 0.0)));
+    if (reqCarrierMode > 0 || b.param("carrier_id", 0.0) > 0.0) {
+        const int effMode = (reqCarrierMode == 2) ? 2 : 1;
+        const char* feat = effMode == 2 ? "fsim.guidance.recovery/carrier_delta" : "fsim.guidance.recovery/carrier";
+        if (support_) {
+            const SupportInfo* row = support_->find(feat);
+            if (row && row->support == Support::NotSupported) return detail.index = -1, Reason::NotSupported;
+            if (row && row->support == Support::NotImplemented) return detail.index = -1, Reason::NotImplemented;
+        }
+        b.params["_carrier_mode"] = static_cast<double>(effMode);
+        return Reason::None;
+    }
     RouteGround line;
     if (const Reason why = landingLine(b.param("airfield", 0.0), b.param("runway", 0.0), line, detail); why != Reason::None) return why;
     if (const Reason why = layRecovery(b, line, state, log); why != Reason::None) return why;
@@ -300,9 +315,22 @@ Reason CapabilityHost::layRecovery(BehaviorCommand& b, RouteGround line, const s
 
 RecoveryBehavior::RecoveryBehavior()
     : route_(std::make_unique<RouteBehavior>()), rollout_(std::make_unique<LaunchBehavior>()), options_(RouteCommand{}) {}
-RecoveryBehavior::~RecoveryBehavior() = default;
+RecoveryBehavior::~RecoveryBehavior() { detail::releaseCarrierRecovery(this); }
 
 void RecoveryBehavior::start(const ControlContext& ctx, const BehaviorCommand& b) {
+    detail::releaseCarrierRecovery(this);
+    const int cm = static_cast<int>(std::lround(b.param("_carrier_mode", b.param("carrier_mode", 0.0))));
+    if (cm == 1 || cm == 2) {
+        airfield_ = -static_cast<double>(cm);
+        runway_ = 0.0;
+        hovers_ = (ctx.features & kFeatureHover) != 0;
+        phase_ = Phase::Approach;
+        failed_ = Reason::None;
+        casMs_ = ctx.sensed.airspeedCalibratedMs;
+        lastS_ = -1.0;
+        detail::attachCarrierRecovery(this, static_cast<CarrierRecoveryMode>(cm), ctx, b);
+        return;
+    }
     hovers_ = (ctx.features & kFeatureHover) != 0;
     thrLat_ = b.param("_thr_lat", ctx.sensed.latitudeRad), thrLon_ = b.param("_thr_lon", ctx.sensed.longitudeRad);
     courseRad_ = b.param("_course", ctx.sensed.eulerRad[2]), lengthM_ = b.param("_length", 2000.0);
@@ -372,6 +400,14 @@ Command RecoveryBehavior::goAround(const ControlContext& ctx, double alongM, dou
 
 Command RecoveryBehavior::update(const ControlContext& ctx, const Command& in) {
     const auto& s = ctx.sensed;
+    if (airfield_ < 0.0) {
+        Command out;
+        if (detail::updateCarrierRecovery(this, ctx, in, out)) {
+            lastS_ = s.simTime;
+            casMs_ = s.airspeedCalibratedMs;
+            return out;
+        }
+    }
     const double dt = lastS_ < 0.0 ? 0.0 : std::max(s.simTime - lastS_, 0.0);
     lastS_ = s.simTime;
     return hovers_ ? vertical(ctx, dt) : runway(ctx, in, dt);
@@ -574,31 +610,44 @@ bool RecoveryBehavior::arrived(const sim::VehicleState& s, double lat, double lo
     return std::hypot(north, east) < std::max(kArrivedLeastM, kArrivedShare * scaleM) && std::abs(s.altitudeMslM - mslM) < kArrivedLeastM;
 }
 
-void RecoveryBehavior::reset() { route_->reset(); }
+void RecoveryBehavior::reset() {
+    detail::releaseCarrierRecovery(this);
+    airfield_ = 0.0;
+    route_->reset();
+}
 
 bool RecoveryBehavior::finished() const noexcept {
+    if (airfield_ < 0.0) return detail::finishedCarrierRecovery(this);
     return hovers_ ? phase_ == Phase::Landed && settledS_ >= 2.0 * kSettledS : phase_ == Phase::Rollout && rollout_->finished();
 }
 
 Reason RecoveryBehavior::failure() const noexcept {
+    if (airfield_ < 0.0) return failed_;
     if (failed_ != Reason::None) return failed_;
     return phase_ == Phase::Rollout || phase_ == Phase::GoAround ? Reason::None : route_->failure();
 }
 
 std::uint16_t RecoveryBehavior::constraints() const noexcept {
+    if (airfield_ < 0.0) return 0;
     return phase_ == Phase::Approach || phase_ == Phase::Missed ? route_->constraints() : 0;
 }
 
 bool RecoveryBehavior::progress(ActivityProgress& out) const noexcept {
+    if (airfield_ < 0.0) return detail::progressCarrierRecovery(this, out);
     if (phase_ == Phase::Rollout) return rollout_->progress(out);
     return route_->progress(out);
 }
 
 bool RecoveryBehavior::handOver(BehaviorCommand& out) const {
+    if (airfield_ < 0.0) return false;
     return phase_ == Phase::Rollout && rollout_->handOver(out); // (on the runway, stopping: FA's own stop - 4.50)
 }
 
 void RecoveryBehavior::configure(ActuatorCommand& out) const noexcept {
+    if (airfield_ < 0.0) {
+        detail::configureCarrierRecovery(this, out);
+        return;
+    }
     if (phase_ == Phase::GoAround && hovers_) { // (a rotorcraft's gear as it is: 4.66)
         out.gearDown = 1.0;
         return;
@@ -624,6 +673,7 @@ void RecoveryBehavior::configure(ActuatorCommand& out) const noexcept {
 }
 
 Reason RecoveryBehavior::amend(const BehaviorCommand& update) noexcept {
+    if (airfield_ < 0.0) return Reason::None;
     // A-GRA's CleanUp and DirtyUp (RCV-08): "an ACP on approach" to retract or deploy its gear and flaps at once - its
     // approach then flown on (cleaned up, it goes around at the gate); 0 hands them back to it
     const double c = update.param("configuration", kHold);
@@ -655,7 +705,19 @@ void registerRecovery(ControllerRegistry& r) {
     recovery.persistence = Persistence::Terminating;
     ParameterInfo configuration = p("configuration", "", 0.0, 0.0, 2.0); // (4.58: 1 CleanUp, 2 DirtyUp; an UPDATE changes it)
     configuration.updatable = true;
-    recovery.parameters = {p("airfield", "", now, 1.0, 4294967295.0), p("runway", "", now, 1.0, 4294967295.0), configuration};
+    ParameterInfo hookDown = p("hook_down", "", 1.0, 0.0, 1.0);
+    hookDown.updatable = true;
+    ParameterInfo carrierOverrideParam = p("carrier_override", "", 0.0, 0.0, 6.0);
+    carrierOverrideParam.updatable = true;
+    recovery.parameters = {p("airfield", "", now, 1.0, 4294967295.0),
+                           p("runway", "", now, 1.0, 4294967295.0),
+                           configuration,
+                           p("carrier_mode", "", 0.0, 0.0, 2.0),
+                           p("carrier_id", "", 0.0, 0.0, 4294967295.0),
+                           hookDown,
+                           p("approach_speed_ms", "m/s", 69.0, 40.0, 110.0),
+                           p("glideslope_deg", "deg", 3.5, 2.5, 5.0),
+                           carrierOverrideParam};
     recovery.uses = {"fsim.flight.actuator", "fsim.flight.velocity", "fsim.flight.position"};
     recovery.mode = FlightMode::Recovery;
     recovery.axes = axisBit(Axis::Gear) | axisBit(Axis::Flaps) | axisBit(Axis::Brakes) | axisBit(Axis::Speedbrake);

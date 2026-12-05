@@ -1,5 +1,6 @@
 #include "simulation/flight_control/Builtin.h"
 
+#include "simulation/flight_control/FormationTemplates.h"
 #include "simulation/flight_control/Registry.h"
 #include "simulation/flight_control/Route.h"
 #include "simulation/flight_control/OwnRotorPlant.h"
@@ -729,9 +730,20 @@ Command EvadeBehavior::update(const ControlContext& ctx, const Command&) {
 
 void FormationBehavior::start(const ControlContext& ctx, const BehaviorCommand& command) {
     target_ = command.target;
-    ahead_ = command.param("ahead_m", -100.0);
-    right_ = command.param("right_m", 60.0);
-    below_ = command.param("below_m", 0.0);
+    const int tmpl = static_cast<int>(std::lround(command.param("template", 0.0)));
+    if (tmpl > 0 && tmpl <= static_cast<int>(FormationTemplate::Wall)) {
+        const auto slot = static_cast<std::uint32_t>(std::max(1.0, std::floor(command.param("slot", 2.0) + 0.5)));
+        const double spacing = command.param("spacing_m", 150.0);
+        const double stepDown = command.param("step_down_m", 0.0);
+        const FormationSlotOffset off = resolveFormationSlot(static_cast<FormationTemplate>(tmpl), slot, spacing, stepDown);
+        ahead_ = command.params.count("ahead_m") ? command.param("ahead_m", off.aheadM) : off.aheadM;
+        right_ = command.params.count("right_m") ? command.param("right_m", off.rightM) : off.rightM;
+        below_ = command.params.count("below_m") ? command.param("below_m", off.belowM) : off.belowM;
+    } else {
+        ahead_ = command.param("ahead_m", -100.0);
+        right_ = command.param("right_m", 60.0);
+        below_ = command.param("below_m", 0.0);
+    }
     hovers_ = (ctx.features & kFeatureHover) != 0;
     // what its closing is designed for, as pursuit's: a deceleration it can keep up and its speed loop's lag
     decelMs2_ = 0.25, lagS_ = 10.0;
@@ -995,9 +1007,10 @@ void registerBuiltinControllers(ControllerRegistry& r) {
     r.addBehavior("evade", [] { return std::make_unique<EvadeBehavior>(); },
                   traits(Persistence::Persistent, {p("altitude_delta_m", "m", -300.0), p("airspeed_ms", "m/s", now, 0.0), p("floor_agl_m", "m", 150.0, 0.0)},
                          {velocity}, true));
-    auto launch = traits(Persistence::Terminating, // (A-GRA's LAUNCH from an airfield's runway: docs/architecture/modules/simulation/flight-autonomy.md, 4.49)
+    auto launch = traits(Persistence::Terminating, // (A-GRA's LAUNCH from an airfield's runway or carrier deck: 4.49)
                          {p("airfield", "", now, 1.0, 4294967295.0), p("runway", "", now, 1.0, 4294967295.0), p("complete_agl_m", "m", 450.0, 10.0),
-                          p("hover_agl_m", "m", 10.0, 1.0)},
+                          p("hover_agl_m", "m", 10.0, 1.0), p("carrier_mode", "", 0.0, 0.0, 3.0), p("carrier_id", "", 0.0, 0.0, 4294967295.0),
+                          p("catapult", "", 0.0, 0.0, 3.0), p("case_mode", "", 1.0, 1.0, 3.0)},
                          {"fsim.flight.actuator", velocity, position});
     launch.mode = FlightMode::Launch;
     launch.axes = axisBit(Axis::Gear) | axisBit(Axis::Flaps) | axisBit(Axis::Brakes);
@@ -1011,7 +1024,9 @@ void registerBuiltinControllers(ControllerRegistry& r) {
     taxi.features = kFeatureWingborne;
     r.addBehavior("taxi", [] { return std::make_unique<TaxiBehavior>(); }, std::move(taxi));
     auto formation = traits(Persistence::Persistent,
-                            {p("ahead_m", "m", -100.0), p("right_m", "m", 60.0), p("below_m", "m", 0.0), p("closure_gain", "1/s", now, 0.0)},
+                            {p("ahead_m", "m", -100.0), p("right_m", "m", 60.0), p("below_m", "m", 0.0), p("closure_gain", "1/s", now, 0.0),
+                             p("template", "", 0.0, 0.0, 7.0), p("slot", "", 2.0, 1.0, 16.0), p("spacing_m", "m", 150.0, 20.0),
+                             p("step_down_m", "m", 0.0)},
                             {velocity}, true);
     formation.mode = FlightMode::Formation; // A-GRA's FORMATION: a slot on a leader
     r.addBehavior("formation", [] { return std::make_unique<FormationBehavior>(); }, std::move(formation));

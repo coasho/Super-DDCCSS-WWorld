@@ -7,6 +7,7 @@
 // reads and clears it after each world step. Both are per vehicle, fixed in
 // size and held by the vehicle's ControlStack.
 
+#include "simulation/flight_control/SafetyFa.h"
 #include "fsim/Altimeter.h"
 #include "fsim/Capability.h"
 #include "fsim/Control.h"
@@ -175,6 +176,8 @@ struct RuntimeConfig {
     /// Its barometric altimeter (ControlContext::altimeter): the world's air
     /// and the QNH it is set to, written by the session between steps.
     Altimeter altimeter{};
+    /// Vehicle settings (fsim.setting/{lights,transponder,rf_transmit,iff,lost_comm}).
+    VehicleSettings settings{};
 };
 
 enum AxisFlag : std::uint16_t {

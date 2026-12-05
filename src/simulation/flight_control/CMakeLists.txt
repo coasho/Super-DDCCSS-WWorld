@@ -65,7 +65,13 @@ add_library(fsim_control STATIC
     GroundRoute.cpp
     Recovery.cpp
     BehaviorUpdate.cpp
-    LandingRoute.cpp)
+    LandingRoute.cpp
+    CarrierOps.h
+    CarrierOps.cpp
+    SafetyFa.h
+    SafetyFa.cpp
+    FormationTemplates.h
+    FormationTemplates.cpp)
 add_library(fsim::control ALIAS fsim_control)
 
 fsim_include_view(fsim_control)

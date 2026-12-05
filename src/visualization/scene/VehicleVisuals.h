@@ -328,6 +328,11 @@ public:
     /// How far open each station's weapon-bay doors are (0 shut .. 1), station by station, as the store management
     /// has them: the doors of the station's bay (its fsim:bay:<bay>:<deg> nodes) turn that far.
     void setBayDoors(std::size_t index, const std::vector<std::pair<int, double>>& stationDoors);
+    /// Arrester tailhook deployment (0 stowed .. 1 deployed) for carrier aircraft (fsim:tailhook:<deg> / fsim:hook:<deg>).
+    void setTailhookPosition(std::size_t index, double deployed01);
+    double tailhookPosition(std::size_t index) const noexcept {
+        return index < tailhookPos_.size() ? tailhookPos_[index] : 0.0;
+    }
     /// The type card's model a store is drawn with: "aim-120c" -> "jsbsim:aim120c".
     static std::string storeType(const std::string& card);
 
@@ -350,7 +355,7 @@ public:
     struct Joint {
         enum Channel { Aileron, Elevator, Rudder, Flaps, Speedbrake }; ///< speedbrake: its opening 0..1, so a gain is radians open
         enum Kind { Surface, Gear, Afterburner, LeadingEdge, Propeller, Nozzle, Oleo, Steer, Wheel, Disc, Blades, Station, BayDoor,
-                    Rolleron, RolleronDisc, FreeRoll, Section, Fin, BreakCap };
+                    Rolleron, RolleronDisc, FreeRoll, Section, Fin, BreakCap, Tailhook };
         Kind kind = Surface;
         std::uint32_t finId=0;
         double finAngleRad=std::numeric_limits<double>::quiet_NaN();
@@ -511,6 +516,7 @@ private:
     std::vector<std::vector<Carried>> carried_;
     std::vector<std::vector<int>> stationsShown_;
     std::vector<std::map<int, double>> bayOpen_; ///< per slot: each bay's doors' opening
+    std::vector<double> tailhookPos_;            ///< per slot: arrester tailhook deployed fraction (0 stowed .. 1 deployed)
 
     vsg::ref_ptr<vsg::Group> root_;
     std::vector<vsg::ref_ptr<vsg::MatrixTransform>> transforms_;

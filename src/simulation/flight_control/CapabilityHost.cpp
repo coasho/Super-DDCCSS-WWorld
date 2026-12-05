@@ -1681,10 +1681,29 @@ CommandResult CapabilityHost::submitWith(const Command& command, Span<const Wayp
         if (d.version < options.minVersion) return rejected(Reason::VersionUnsupported);
         // the flight phase, as the status tells a policy (docs/architecture/modules/simulation/flight-autonomy.md, 4.5): never FA's own sources
         // (on the ground, a route that starts there flies: 4.52 - asked only then, out of line)
-        if (options.source == Source::Policy)
+        if (options.source == Source::Policy) {
+            // Carrier launch sub-modes: check aircraft support first, and allow airborne Proceed (2) & JoinUp (3).
+            bool allowAirborneCarrierLaunch = false;
+            if (const auto* bc = std::get_if<BehaviorCommand>(&command); bc && bc->id == "launch") {
+                const int cm = static_cast<int>(std::lround(bc->param("carrier_mode", 0.0)));
+                if (cm > 0 || bc->param("carrier_id", 0.0) > 0.0 || bc->params.count("catapult") > 0) {
+                    const int eff = (cm >= 1 && cm <= 3) ? cm : 1;
+                    const char* feat = eff == 1 ? "fsim.guidance.launch/carrier_catapult"
+                                     : eff == 2 ? "fsim.guidance.launch/carrier_proceed"
+                                                : "fsim.guidance.launch/carrier_join_up";
+                    if (support_) {
+                        if (const SupportInfo* row = support_->find(feat); row && row->support == Support::NotSupported)
+                            return rejected(Reason::NotSupported);
+                    }
+                    allowAirborneCarrierLaunch = (eff == 2 || eff == 3);
+                }
+            }
             if (const Reason why = phase(d, state);
-                why != Reason::None && (why != Reason::OnGround || !groundStart(command, waypoints, extras ? extras->paths : Span<const RoutePath>{})))
+                why != Reason::None &&
+                !(why == Reason::Airborne && allowAirborneCarrierLaunch) &&
+                (why != Reason::OnGround || !groundStart(command, waypoints, extras ? extras->paths : Span<const RoutePath>{})))
                 return rejected(why);
+        }
     }
 
     Command setpoint = command;

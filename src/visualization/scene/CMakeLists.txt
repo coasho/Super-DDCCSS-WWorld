@@ -13,6 +13,8 @@ add_library(fsim_world STATIC
     OfflineTiles.cpp
     RunwayVisuals.h
     RunwayVisuals.cpp
+    CarrierVisuals.h
+    CarrierVisuals.cpp
     TireVisuals.h
     TireVisuals.cpp
     VehicleVisuals.h
