@@ -7,6 +7,7 @@
 
 #include "fsim/Carrier.h"
 #include "fsim/Effects.h"
+#include "simulation/flight/MovingGroundProviderV1.h"
 
 #include <atomic>
 #include <cstdint>
@@ -106,7 +107,7 @@ private:
 /// GroundProvider adapter that elevates the WGS-84 surface to the exact 6-DOF moving
 /// carrier flight deck underneath any point on a carrier's deck planform, falling back
 /// to `baseGround` everywhere else (e.g. calm sea level 0 m or TerrainTiles).
-class FSIM_API CarrierGroundProvider final : public sim::GroundProvider {
+class FSIM_API CarrierGroundProvider final : public sim::GroundProvider, public sim::MovingGroundProviderV1 {
 public:
     CarrierGroundProvider(std::shared_ptr<const CarrierFleet> fleet,
                           std::shared_ptr<const sim::GroundProvider> baseGround = nullptr);
@@ -116,9 +117,14 @@ public:
     double pointHeightAboveEllipsoidM(double latitudeRad, double longitudeRad) const override;
     double resolutionM() const noexcept override;
 
+    // --- sim::MovingGroundProviderV1 ---
+    bool sampleMovingGroundV1(double latitudeRad, double longitudeRad, double altMslM,
+                              sim::MovingGroundSampleV1& out) const noexcept override;
+
 private:
     std::shared_ptr<const CarrierFleet> fleet_;
     std::shared_ptr<const sim::GroundProvider> base_;
+    const sim::MovingGroundProviderV1* baseMoving_ = nullptr;
 };
 
 /// Configuration of one aircraft's physical carrier-deck interaction (F/A-18C defaults).
@@ -150,11 +156,15 @@ public:
     void onReset() override;
 
     // --- Runtime commands (thread-safe; callable from tests, World, or CarrierOps behaviors) ---
-    /// Engage launch bar on catapult `catIndex` (0..3) and hold against moving deck.
+    /// Engage launch bar on catapult `catIndex` (0..3) or STOBAR hydraulic wheel chocks on spot (0..2).
     void armCatapult(int catIndex, double targetEndAirspeedMs = 0.0);
-    /// Command catapult holdback release / stroke firing (also auto-fires on high throttle after tension).
+    /// Engage retractable hydraulic wheel-chock holdbacks on STOBAR takeoff spot (0=C1, 1=C2, 2=C3).
+    void armStobarSpot(int spotIndex);
+    /// Command catapult holdback release / stroke firing (or STOBAR hydraulic wheel-chock retraction).
     void fireCatapult();
-    /// Abort catapult launch and return to Idle.
+    /// Retract STOBAR hydraulic wheel-chock holdbacks so aircraft launches under own engine thrust.
+    void releaseWheelChocks();
+    /// Abort catapult / STOBAR launch and return to Idle.
     void abortCatapult();
 
     /// Command tailhook deploy (true) or stow (false).
@@ -177,10 +187,15 @@ private:
     bool hookCommanded_ = false;
     bool fireRequested_ = false;
     double tensionTimerS_ = 0.0;
+    double holdbackChargeTimerS_ = 0.0;
+    double holdbackReleaseLoadN_ = 0.0;
+    double calibratedMeanShuttleForceN_ = 0.0;
+    bool holdbackLoading_ = false;
     double strokeStartS_ = -1.0;
     double strokeStartSpeedMs_ = 0.0;
     double wireEngageSpeedMs_ = 0.0;
     double wireEngageAlongM_ = 0.0;
+    double arrestRetractTimerS_ = 0.0;
     bool prevHookValid_ = false;
     double prevHookAlongM_ = 0.0;
     double prevHookCrossM_ = 0.0;
@@ -195,6 +210,7 @@ private:
 // Convenience alias for internal simulation consumers (never exposed in include/fsim).
 namespace fsim::env {
 using fsim::effects::ArrestPhase;
+using fsim::effects::CarrierClass;
 using fsim::effects::CarrierDeckEffect;
 using fsim::effects::CarrierDeckEffectConfig;
 using fsim::effects::CarrierDeckTelemetry;
@@ -209,4 +225,8 @@ using fsim::effects::CatapultPhase;
 using fsim::effects::DeckContactSample;
 using fsim::effects::ICarrierQuery;
 using fsim::effects::kNoCarrier;
+using fsim::effects::LaunchSystemKind;
+using fsim::effects::makeCarrierGeometry;
+using fsim::effects::makeCarrierPreset;
+using fsim::effects::tryResolveCarrierClass;
 } // namespace fsim::env

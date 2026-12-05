@@ -43,8 +43,7 @@ struct ScopedCarrierBinding {
 };
 
 CarrierSpec makeSeaState3Carrier(double latDeg = 32.5, double lonDeg = -117.5, double speedMs = 12.0, int seaState = 3) {
-    CarrierSpec spec{};
-    spec.name = "CVN-78";
+    CarrierSpec spec = makeCarrierPreset("CVN-68");
     spec.latitudeRad = latDeg * kDeg2Rad;
     spec.longitudeRad = lonDeg * kDeg2Rad;
     spec.headingRad = 0.0; // Steaming due North into head seas/wind
@@ -206,6 +205,7 @@ TEST_CASE("carrier: F/A-18C catapult launch off moving Sea-State 3 carrier clear
     spec.initial.longitudeDeg = startLon * kRad2Deg;
     spec.initial.altitudeMslM = startAlt + 2.1;
     spec.initial.headingDeg = (st0.steadyHeadingRad + cat0.headingOffsetRad) * kRad2Deg;
+    spec.initial.airspeedTrueMs = 0.0;
     spec.initial.onGround = true;
     spec.initial.fuelFraction = 0.65;
     const auto id = w.createVehicle(spec);
@@ -391,6 +391,17 @@ TEST_CASE("carrier: F/A-18C #3-wire hydraulic arrested trap to full stop on movi
         }
     }
 
+    // Hold 3 additional seconds AFTER Arrested strictly via native JSBSim FGLGear wheel brakes
+    // (ZERO artificial hold force in CarrierDeckEffect!) on the moving Sea-State 3 carrier!
+    double maxDriftAfterStopMs = 0.0;
+    if (caughtWire) {
+        for (unsigned holdStep = 0; holdStep < stepsFor(w, 3.0); ++holdStep) {
+            fleet->step(stepDt);
+            w.step();
+            maxDriftAfterStopMs = std::max(maxDriftAfterStopMs, deckEff->telemetry().relativeDeckSpeedMs);
+        }
+    }
+
     const CarrierDeckTelemetry finalTel = deckEff->telemetry();
     const sim::VehicleState* finalVs = w.vehicleState(id);
     REQUIRE(finalVs != nullptr);
@@ -402,8 +413,9 @@ TEST_CASE("carrier: F/A-18C #3-wire hydraulic arrested trap to full stop on movi
 
     INFO("wireCaught=#" << wireCaught << ", maxRunout=" << maxRunoutM << " m, peakWireG=" << peakWireG
                         << " g, minRelSpeed=" << minRelSpeedAfterTrap << " m/s, finalRelSpeed="
-                        << finalTel.relativeDeckSpeedMs << " m/s, arrestPhase="
-                        << static_cast<int>(finalTel.arrestPhase) << ", alongM=" << finalDeck.angledAlongM);
+                        << finalTel.relativeDeckSpeedMs << " m/s, maxDriftAfterStop=" << maxDriftAfterStopMs
+                        << " m/s, arrestPhase=" << static_cast<int>(finalTel.arrestPhase)
+                        << ", alongM=" << finalDeck.angledAlongM);
 
     CHECK(sawLsoReport);
     CHECK(caughtWire);
@@ -415,6 +427,8 @@ TEST_CASE("carrier: F/A-18C #3-wire hydraulic arrested trap to full stop on movi
     CHECK(peakWireG >= 1.2);
     CHECK(finalTel.arrestPhase == ArrestPhase::Arrested);
     CHECK(minRelSpeedAfterTrap < 1.5);
+    CHECK(maxDriftAfterStopMs < 1.5); // Native JSBSim wheel brakes hold aircraft stationary on moving deck!
+    CHECK(finalTel.wireCableTensionN == Catch::Approx(0.0)); // Cable retracted / unhooked after arrestment!
     CHECK(stillOnDeck);
     CHECK(finalDeck.angledAlongM < stEnd.geometry.angledDeckLengthM);
 }
@@ -894,5 +908,750 @@ TEST_CASE("vi_closure: formation templates, keep-in-zone, package succession, se
         INFO("Closed VI feature: " << feat);
         CHECK(requireSupport(w, hornet, feat).support == Support::Supported);
         CHECK(requireSupport(w, viper, feat).support == Support::Supported);
+    }
+}
+
+// ============================================================================
+// 7. All Operational USN & PLAN Carrier Class Presets, Planforms & Ski-Jump
+// ============================================================================
+
+TEST_CASE("carrier: USN and PLAN fleet presets, exact wire/catapult/elevator counts, and 3-D curved ski-jump ramp", "[carrier_vi]") {
+    // USN Nimitz early/mid (CVN-68..CVN-75): 4 C-13 steam cats, 4 Mk 7 Mod 3 wires, 4 elevators
+    const auto nimitz = makeCarrierPreset("CVN-68");
+    CHECK(nimitz.name == "CVN-68");
+    CHECK(nimitz.geometry.carrierClass == CarrierClass::NimitzCvn68);
+    CHECK(nimitz.geometry.launchSystem == LaunchSystemKind::SteamCatapult);
+    CHECK(nimitz.geometry.lengthM == Catch::Approx(332.8));
+    CHECK(nimitz.geometry.flightDeckWidthM == Catch::Approx(76.8));
+    CHECK(nimitz.geometry.catapultCount == 4u);
+    CHECK(nimitz.geometry.wireCount == 4u);
+    CHECK(nimitz.geometry.elevatorCount == 4u);
+    CHECK(nimitz.geometry.jbdCount == 4u);
+    CHECK(!nimitz.geometry.hasSkiJump());
+    CHECK(makeCarrierPreset("CVN-75").geometry.carrierClass == CarrierClass::NimitzCvn68);
+
+    // USN Nimitz modernized (CVN-76 Ronald Reagan / CVN-77 George H.W. Bush): 4 steam cats, 3 wires, 4 elevators
+    const auto reagan = makeCarrierPreset("CVN-76");
+    CHECK(reagan.name == "CVN-76");
+    CHECK(reagan.geometry.carrierClass == CarrierClass::NimitzReaganCvn76);
+    CHECK(reagan.geometry.launchSystem == LaunchSystemKind::SteamCatapult);
+    CHECK(reagan.geometry.catapultCount == 4u);
+    CHECK(reagan.geometry.wireCount == 3u);
+    CHECK(reagan.geometry.targetWireIdx() == 1u);
+    CHECK(reagan.geometry.elevatorCount == 4u);
+    CHECK(makeCarrierPreset("CVN-77").geometry.carrierClass == CarrierClass::NimitzReaganCvn76);
+
+    // USN Gerald R. Ford-class (CVN-78 / CVN-79): 337 m x 78 m, 4 EMALS, 3 AAG wires, 3 elevators (0 stbd aft)
+    const auto ford = makeCarrierPreset("CVN-78");
+    CHECK(ford.name == "CVN-78");
+    CHECK(ford.geometry.carrierClass == CarrierClass::FordCvn78);
+    CHECK(ford.geometry.launchSystem == LaunchSystemKind::EmalsCatapult);
+    CHECK(ford.geometry.lengthM == Catch::Approx(337.0));
+    CHECK(ford.geometry.flightDeckWidthM == Catch::Approx(78.0));
+    CHECK(ford.geometry.catapultCount == 4u);
+    CHECK(ford.geometry.wireCount == 3u);
+    CHECK(ford.geometry.elevatorCount == 3u);
+    CHECK(ford.geometry.maxLaunchEnergyJ == Catch::Approx(122.0e6));
+    CHECK(makeCarrierPreset("CVN-79").geometry.carrierClass == CarrierClass::FordCvn78);
+    CHECK(makeCarrierPreset("ford").geometry.carrierClass == CarrierClass::FordCvn78);
+
+    // PLAN Type 001 Liaoning (CV-16): 304.5 m x 75.0 m, 14.0 deg STOBAR ski-jump, 3 spots (105/105/195 m), 4 wires, 2 elevators
+    const auto liaoning = makeCarrierPreset("CV-16");
+    CHECK(liaoning.name == "CV-16");
+    CHECK(liaoning.geometry.carrierClass == CarrierClass::Type001LiaoningCv16);
+    CHECK(liaoning.geometry.launchSystem == LaunchSystemKind::StobarSkiJump);
+    CHECK(liaoning.geometry.lengthM == Catch::Approx(304.5));
+    CHECK(liaoning.geometry.flightDeckWidthM == Catch::Approx(75.0));
+    CHECK(liaoning.geometry.catapultCount == 0u);
+    CHECK(liaoning.geometry.stobarSpotCount == 3u);
+    CHECK(liaoning.geometry.wireCount == 4u);
+    CHECK(liaoning.geometry.wireSpacingM == Catch::Approx(12.0));
+    CHECK(liaoning.geometry.elevatorCount == 2u);
+    CHECK(liaoning.geometry.hasSkiJump());
+    CHECK(liaoning.geometry.skiJumpExitAngleDeg == Catch::Approx(14.0));
+    CHECK(liaoning.geometry.stobarSpot(0).runLengthM == Catch::Approx(105.0));
+    CHECK(liaoning.geometry.stobarSpot(1).runLengthM == Catch::Approx(105.0));
+    CHECK(liaoning.geometry.stobarSpot(2).runLengthM == Catch::Approx(195.0));
+    CHECK(makeCarrierPreset("001").geometry.carrierClass == CarrierClass::Type001LiaoningCv16);
+    CHECK(makeCarrierPreset("liaoning").geometry.carrierClass == CarrierClass::Type001LiaoningCv16);
+
+    // Smooth curved 14.0 deg ski-jump profile: flat aft of ramp start, smooth monotonic rise to 14.0 deg at bow lip
+    const double bowX16 = 0.5 * liaoning.geometry.lengthM;
+    CHECK(liaoning.geometry.deckSurfaceHeightLocalM(0.0, 0.0) == Catch::Approx(17.5));
+    CHECK(liaoning.geometry.deckSurfaceSlopePitchRad(0.0, 0.0) == Catch::Approx(0.0));
+    CHECK(liaoning.geometry.deckSurfaceSlopePitchRad(liaoning.geometry.skiJumpStartXM, 0.0) == Catch::Approx(0.0));
+    CHECK(liaoning.geometry.deckSurfaceHeightLocalM(bowX16, 0.0) > 22.5);
+    CHECK(liaoning.geometry.deckSurfaceSlopePitchRad(bowX16, 0.0) * kRad2Deg == Catch::Approx(14.0).margin(1e-6));
+    // All 3 STOBAR launch spots stay 100% inside the flight-deck planform
+    for (std::size_t sp = 0; sp < 3; ++sp) {
+        const auto s = liaoning.geometry.stobarSpot(sp);
+        CHECK(liaoning.geometry.isPointOnDeck(s.startX, s.startY));
+        CHECK(liaoning.geometry.isPointOnDeck(0.5 * (s.startX + s.endX), 0.5 * (s.startY + s.endY)));
+        CHECK(liaoning.geometry.isPointOnDeck(s.endX - 0.5, s.endY));
+    }
+
+    // Verify 3-D tilted ski-jump normal in sampleDeckContactGeodetic
+    CarrierFleet fleet16;
+    CarrierSpec spec16 = liaoning;
+    spec16.latitudeRad = 22.0 * kDeg2Rad;
+    spec16.longitudeRad = 115.0 * kDeg2Rad;
+    spec16.seaState = 0;
+    const auto id16 = fleet16.addCarrier(spec16);
+    CarrierState st16{};
+    REQUIRE(fleet16.carrierState(id16, st16));
+    const double lipLocal[3] = {bowX16 - 0.1, 0.0, -st16.geometry.deckSurfaceHeightLocalM(bowX16 - 0.1, 0.0)};
+    double lipLat = 0, lipLon = 0, lipAlt = 0;
+    carrier_math::shipLocalToGeodetic(st16, lipLocal, lipLat, lipLon, lipAlt);
+    DeckContactSample lipSample{};
+    REQUIRE(fleet16.sampleDeckContact(lipLat, lipLon, lipAlt + 1.0, lipSample));
+    CHECK(lipSample.isCarrierDeck);
+    CHECK(lipSample.deckHeightMslM == Catch::Approx(lipAlt).margin(0.05));
+    CHECK(lipSample.deckSlopePitchRad * kRad2Deg == Catch::Approx(14.0).margin(0.2));
+    // Upward normal on North-heading 14 deg ski-jump tilts aft (-North) by sin(14 deg)
+    CHECK(lipSample.deckNormalNed[0] == Catch::Approx(-std::sin(14.0 * kDeg2Rad)).margin(0.01));
+    CHECK(lipSample.deckNormalNed[2] == Catch::Approx(-std::cos(14.0 * kDeg2Rad)).margin(0.01));
+
+    // PLAN Type 002 Shandong (CV-17): 12.0 deg optimized curved ski-jump ramp
+    const auto shandong = makeCarrierPreset("CV-17");
+    CHECK(shandong.name == "CV-17");
+    CHECK(shandong.geometry.carrierClass == CarrierClass::Type002ShandongCv17);
+    CHECK(shandong.geometry.launchSystem == LaunchSystemKind::StobarSkiJump);
+    CHECK(shandong.geometry.catapultCount == 0u);
+    CHECK(shandong.geometry.stobarSpotCount == 3u);
+    CHECK(shandong.geometry.skiJumpExitAngleDeg == Catch::Approx(12.0));
+    CHECK(shandong.geometry.deckSurfaceSlopePitchRad(0.5 * shandong.geometry.lengthM, 0.0) * kRad2Deg ==
+          Catch::Approx(12.0).margin(1e-6));
+    CHECK(makeCarrierPreset("002").geometry.carrierClass == CarrierClass::Type002ShandongCv17);
+    CHECK(makeCarrierPreset("shandong").geometry.carrierClass == CarrierClass::Type002ShandongCv17);
+
+    // PLAN Type 003 Fujian (CV-18): 316 m x 76.5 m flat CATOBAR, EXACTLY 3 EMALS (never 4!), 4 EM wires, 2 elevators
+    const auto fujian = makeCarrierPreset("CV-18");
+    CHECK(fujian.name == "CV-18");
+    CHECK(fujian.geometry.carrierClass == CarrierClass::Type003FujianCv18);
+    CHECK(fujian.geometry.launchSystem == LaunchSystemKind::EmalsCatapult);
+    CHECK(fujian.geometry.lengthM == Catch::Approx(316.0));
+    CHECK(fujian.geometry.catapultCount == 3u);
+    CHECK(fujian.geometry.activeCatapultCount() == 3u);
+    CHECK(fujian.geometry.wireCount == 4u);
+    CHECK(fujian.geometry.elevatorCount == 2u);
+    CHECK(fujian.geometry.jbdCount == 3u);
+    CHECK(!fujian.geometry.hasSkiJump());
+    CHECK(makeCarrierPreset("003").geometry.carrierClass == CarrierClass::Type003FujianCv18);
+    CHECK(makeCarrierPreset("fujian").geometry.carrierClass == CarrierClass::Type003FujianCv18);
+    for (std::size_t c = 0; c < 3; ++c) {
+        const auto tr = fujian.geometry.catapultTrack(c);
+        CHECK(fujian.geometry.isPointOnDeck(tr.startX, tr.startY));
+    }
+
+    // CarrierFleet::addCarrier auto-resolves class geometry from default CarrierSpec + hull name
+    CarrierFleet autoFleet;
+    CarrierSpec rawFujian{};
+    rawFujian.name = "CV-18";
+    const auto autoId = autoFleet.addCarrier(rawFujian);
+    CarrierState autoSt{};
+    REQUIRE(autoFleet.carrierState(autoId, autoSt));
+    CHECK(autoSt.geometry.carrierClass == CarrierClass::Type003FujianCv18);
+    CHECK(autoSt.geometry.catapultCount == 3u);
+}
+
+// ============================================================================
+// 8. Native Moving-Deck Brake Hold, Steam vs. EMALS Launch, & 3-Wire AAG Trap
+// ============================================================================
+
+TEST_CASE("carrier: native FGLGear 30-kt moving-deck brake hold, Steam vs EMALS holdback/profiles, Fujian 3-EMALS, and Ford 3-wire AAG trap", "[carrier_vi]") {
+    // --- Part A: Stationary aircraft held on 30-kt (15.4 m/s) Sea-State 4 pitching carrier
+    //     strictly via MovingGroundProviderV1 + JSBSim FGLGear brakes (ZERO CarrierDeckEffect!) ---
+    {
+        auto fleet = std::make_shared<CarrierFleet>();
+        CarrierSpec spec = makeCarrierPreset("CVN-78");
+        spec.latitudeRad = 32.5 * kDeg2Rad;
+        spec.longitudeRad = -117.5 * kDeg2Rad;
+        spec.speedMs = 15.4; // ~30 knots!
+        spec.seaState = 4;
+        const auto cvn = fleet->addCarrier(spec);
+
+        CarrierState st0{};
+        REQUIRE(fleet->carrierState(cvn, st0));
+        const double parkLocal[3] = {15.0, -5.0, -st0.geometry.deckHeightMslM};
+        double lat0 = 0, lon0 = 0, alt0 = 0;
+        carrier_math::shipLocalToGeodetic(st0, parkLocal, lat0, lon0, alt0);
+
+        session::WorldOptions opts = modes::options("carrier-native-brake-hold");
+        opts.ground = std::make_shared<CarrierGroundProvider>(fleet);
+        session::World w(opts);
+
+        session::VehicleSpec vspec{};
+        vspec.name = "hornet-parked";
+        vspec.type = "jsbsim:fa18c";
+        vspec.initial.latitudeDeg = lat0 * kRad2Deg;
+        vspec.initial.longitudeDeg = lon0 * kRad2Deg;
+        vspec.initial.altitudeMslM = alt0 + 2.1;
+        vspec.initial.headingDeg = 0.0;
+        vspec.initial.airspeedTrueMs = 0.0;
+        vspec.initial.onGround = true;
+        vspec.initial.fuelFraction = 0.5;
+        const auto id = w.createVehicle(vspec);
+        REQUIRE(id != 0);
+        // NOTE: Intentionally NO CarrierDeckEffect added! Pure MovingGroundProviderV1 + FGLGear!
+
+        ActuatorCommand parkCmd{};
+        parkCmd.throttle = 0.0;
+        parkCmd.gearDown = 1.0;
+        parkCmd.brakeLeft = 1.0;
+        parkCmd.brakeRight = 1.0;
+        REQUIRE(w.submit(id, parkCmd).accepted());
+
+        const double stepDt = w.dt() * w.frameSkip();
+        for (unsigned step = 0; step < stepsFor(w, 5.0); ++step) {
+            fleet->step(stepDt);
+            w.step();
+        }
+
+        const sim::VehicleState* vs = w.vehicleState(id);
+        REQUIRE(vs != nullptr);
+        CarrierState stEnd{};
+        REQUIRE(fleet->carrierState(cvn, stEnd));
+        double endLocal[3] = {0, 0, 0};
+        carrier_math::geodeticToShipLocal(stEnd, vs->latitudeRad, vs->longitudeRad, vs->altitudeMslM, endLocal);
+        const double driftM = std::hypot(endLocal[0] - parkLocal[0], endLocal[1] - parkLocal[1]);
+        const double relSpd = std::hypot(vs->velocityNedMs[0] - stEnd.velocityNedMs[0],
+                                         vs->velocityNedMs[1] - stEnd.velocityNedMs[1]);
+        INFO("30-kt Sea-State 4 native brake hold: shipTraveled~77m, deckDrift=" << driftM
+                                                                                << " m, relSpd=" << relSpd << " m/s");
+        CHECK(vs->onGround);
+        CHECK(!vs->crashed);
+        CHECK(driftM < 2.0);
+        CHECK(relSpd < 0.8);
+    }
+
+    // --- Part B: Open-loop physical Steam C-13 (CVN-68) vs EMALS (CVN-78) vs Fujian 3-EMALS Waist (CV-18) ---
+    auto runCatapultShot = [&](std::string_view hull, int catIdx, double& outPeakG,
+                               double& outHoldbackN, double& outEndAirspeedMs, double& outFinalAltM) {
+        auto fleet = std::make_shared<CarrierFleet>();
+        CarrierSpec spec = makeCarrierPreset(hull);
+        spec.latitudeRad = 30.0 * kDeg2Rad;
+        spec.longitudeRad = 125.0 * kDeg2Rad;
+        spec.headingRad = 0.0;
+        spec.speedMs = 12.0;
+        spec.seaState = 3;
+        const auto cid = fleet->addCarrier(spec);
+        ScopedCarrierBinding bind(fleet.get());
+
+        CarrierState st0{};
+        REQUIRE(fleet->carrierState(cid, st0));
+        const auto cat = st0.geometry.catapultTrack(static_cast<std::size_t>(catIdx));
+        double sLat = 0, sLon = 0, sAlt = 0;
+        const double catStart[3] = {cat.startX, cat.startY, -st0.geometry.deckHeightMslM};
+        carrier_math::shipLocalToGeodetic(st0, catStart, sLat, sLon, sAlt);
+
+        const std::string wname = std::string("cat-") + std::string(hull);
+        session::WorldOptions opts = modes::options(wname.c_str());
+        opts.ground = std::make_shared<CarrierGroundProvider>(fleet);
+        session::World w(opts);
+        sim::EnvironmentState env = w.environment();
+        env.windSpeedMs = 5.0;
+        env.windDirectionDeg = 0.0;
+        w.setEnvironment(env);
+
+        session::VehicleSpec vspec{};
+        vspec.name = "hornet-shot";
+        vspec.type = "jsbsim:fa18c";
+        vspec.initial.latitudeDeg = sLat * kRad2Deg;
+        vspec.initial.longitudeDeg = sLon * kRad2Deg;
+        vspec.initial.altitudeMslM = sAlt + 2.1;
+        vspec.initial.headingDeg = (st0.steadyHeadingRad + cat.headingOffsetRad) * kRad2Deg;
+        vspec.initial.airspeedTrueMs = 0.0;
+        vspec.initial.onGround = true;
+        vspec.initial.fuelFraction = 0.65;
+        const auto id = w.createVehicle(vspec);
+        REQUIRE(id != 0);
+
+        CarrierDeckEffectConfig dcfg{};
+        dcfg.carrierId = cid;
+        dcfg.targetCatapultEndAirspeedMs = 76.0;
+        auto fxPtr = std::make_unique<CarrierDeckEffect>(fleet, dcfg);
+        CarrierDeckEffect* fx = fxPtr.get();
+        REQUIRE(w.addEffect(id, std::move(fxPtr)));
+        fx->armCatapult(catIdx, 76.0);
+
+        BehaviorCommand cmd{};
+        cmd.id = "launch";
+        cmd.params["carrier_mode"] = static_cast<double>(CarrierLaunchMode::Catapult);
+        cmd.params["carrier_id"] = static_cast<double>(cid);
+        cmd.params["catapult"] = static_cast<double>(catIdx);
+        cmd.params["complete_agl_m"] = 120.0;
+        REQUIRE(w.submit(id, cmd).accepted());
+
+        const double stepDt = w.dt() * w.frameSkip();
+        outPeakG = 0.0;
+        outHoldbackN = 0.0;
+        outEndAirspeedMs = 0.0;
+        bool fired = false;
+        bool released = false;
+        for (unsigned step = 0; step < stepsFor(w, 12.0); ++step) {
+            if (!fired && step * stepDt >= 0.6) {
+                fx->fireCatapult();
+                fired = true;
+            }
+            fleet->step(stepDt);
+            w.step();
+            const CarrierDeckTelemetry tel = fx->telemetry();
+            outHoldbackN = std::max(outHoldbackN, tel.holdbackTensionN);
+            outPeakG = std::max(outPeakG, tel.catapultPeakG);
+            if (tel.catapultPhase == CatapultPhase::Released && !released) {
+                released = true;
+                outEndAirspeedMs = tel.catapultEndAirspeedMs;
+            }
+        }
+        const sim::VehicleState* vs = w.vehicleState(id);
+        REQUIRE(vs != nullptr);
+        outFinalAltM = vs->altitudeMslM;
+        CHECK(released);
+        CHECK(!vs->onGround);
+        CHECK(!vs->crashed);
+    };
+
+    double steamPeakG = 0, steamHbN = 0, steamEndTas = 0, steamAlt = 0;
+    double fordPeakG = 0, fordHbN = 0, fordEndTas = 0, fordAlt = 0;
+    double fujianPeakG = 0, fujianHbN = 0, fujianEndTas = 0, fujianAlt = 0;
+    runCatapultShot("CVN-68", 0, steamPeakG, steamHbN, steamEndTas, steamAlt);
+    runCatapultShot("CVN-78", 0, fordPeakG, fordHbN, fordEndTas, fordAlt);
+    runCatapultShot("CV-18", 2, fujianPeakG, fujianHbN, fujianEndTas, fujianAlt); // Fujian Cat #3 angled waist!
+
+    INFO("Steam CVN-68: peakG=" << steamPeakG << " hbN=" << steamHbN << " tas=" << steamEndTas << " alt=" << steamAlt);
+    INFO("EMALS CVN-78: peakG=" << fordPeakG << " hbN=" << fordHbN << " tas=" << fordEndTas << " alt=" << fordAlt);
+    INFO("EMALS CV-18 Cat3: peakG=" << fujianPeakG << " hbN=" << fujianHbN << " tas=" << fujianEndTas << " alt=" << fujianAlt);
+
+    CHECK(steamHbN > 120000.0);
+    CHECK(fordHbN > 120000.0);
+    CHECK(fujianHbN > 120000.0);
+    // Real adiabatic steam C-13 peak exceeds flat-plateau EMALS peak for identical aircraft!
+    CHECK(steamPeakG > fordPeakG);
+    CHECK(steamEndTas >= 68.0);
+    CHECK(fordEndTas >= 68.0);
+    CHECK(fujianEndTas >= 68.0);
+    CHECK(steamAlt >= 80.0);
+    CHECK(fordAlt >= 80.0);
+    CHECK(fujianAlt >= 80.0);
+
+    // --- Part C: 3-Wire AAG Arrested Trap on Gerald R. Ford (CVN-78) ---
+    {
+        auto fleet = std::make_shared<CarrierFleet>();
+        CarrierSpec spec = makeCarrierPreset("CVN-78");
+        spec.latitudeRad = 32.5 * kDeg2Rad;
+        spec.longitudeRad = -117.5 * kDeg2Rad;
+        spec.speedMs = 12.0;
+        spec.seaState = 3;
+        const auto cvn = fleet->addCarrier(spec);
+        ScopedCarrierBinding bind(fleet.get());
+
+        CarrierState st0{};
+        REQUIRE(fleet->carrierState(cvn, st0));
+        REQUIRE(st0.geometry.activeWireCount() == 3u);
+        const double aimAlong = st0.geometry.wireStationAlongM(st0.geometry.targetWireIdx()); // Wire #2 (55.0 m)
+        const double rangeAftM = 1350.0;
+        double sx = 0, sy = 0;
+        st0.geometry.angledToShipXY(aimAlong - rangeAftM, 0.0, sx, sy);
+        const double startH = 2.65 + rangeAftM * std::tan(3.5 * kDeg2Rad);
+        const double startLocal[3] = {sx, sy, -(st0.geometry.deckHeightMslM + startH)};
+        double sLat = 0, sLon = 0, sAlt = 0;
+        carrier_math::shipLocalToGeodetic(st0, startLocal, sLat, sLon, sAlt);
+
+        session::WorldOptions opts = modes::options("ford-3wire-aag-trap");
+        opts.ground = std::make_shared<CarrierGroundProvider>(fleet);
+        session::World w(opts);
+        sim::EnvironmentState env = w.environment();
+        env.windSpeedMs = 5.0;
+        env.windDirectionDeg = 0.0;
+        w.setEnvironment(env);
+
+        const double finalCourse = st0.finalApproachCourseRad();
+        const double initTas = 69.0;
+        const double uN = std::cos(finalCourse), uE = std::sin(finalCourse);
+        const double shipMinusWindN = st0.velocityNedMs[0] - (-5.0);
+        const double shipMinusWindE = st0.velocityNedMs[1];
+        const double relMag = initTas - (shipMinusWindN * uN + shipMinusWindE * uE);
+        const double initHdgDeg = std::atan2(shipMinusWindE + relMag * uE, shipMinusWindN + relMag * uN) * kRad2Deg;
+
+        session::VehicleSpec vspec{};
+        vspec.name = "hornet-ford-trap";
+        vspec.type = "jsbsim:fa18c";
+        vspec.initial.latitudeDeg = sLat * kRad2Deg;
+        vspec.initial.longitudeDeg = sLon * kRad2Deg;
+        vspec.initial.altitudeMslM = sAlt;
+        vspec.initial.headingDeg = initHdgDeg;
+        vspec.initial.airspeedTrueMs = initTas;
+        vspec.initial.fuelFraction = 0.35;
+        const auto id = w.createVehicle(vspec);
+        REQUIRE(id != 0);
+
+        CarrierDeckEffectConfig dcfg{};
+        dcfg.carrierId = cvn;
+        auto fxPtr = std::make_unique<CarrierDeckEffect>(fleet, dcfg);
+        CarrierDeckEffect* fx = fxPtr.get();
+        fx->setHookCommand(true, true);
+        REQUIRE(w.addEffect(id, std::move(fxPtr)));
+
+        BehaviorCommand recCmd{};
+        recCmd.id = "recovery";
+        recCmd.params["carrier_mode"] = static_cast<double>(CarrierRecoveryMode::Carrier);
+        recCmd.params["carrier_id"] = static_cast<double>(cvn);
+        recCmd.params["hook_down"] = 1.0;
+        recCmd.params["approach_speed_ms"] = 69.0;
+        REQUIRE(w.submit(id, recCmd).accepted());
+
+        const double stepDt = w.dt() * w.frameSkip();
+        int wireCaught = 0;
+        for (unsigned step = 0; step < stepsFor(w, 34.0); ++step) {
+            fleet->step(stepDt);
+            w.step();
+            const CarrierDeckTelemetry tel = fx->telemetry();
+            if (tel.wireCaught >= 1) wireCaught = tel.wireCaught;
+            if (tel.arrestPhase == ArrestPhase::Arrested && tel.relativeDeckSpeedMs < 1.0) break;
+        }
+        const CarrierDeckTelemetry tel = fx->telemetry();
+        INFO("Ford 3-wire AAG: wireCaught=#" << wireCaught << ", relSpd=" << tel.relativeDeckSpeedMs);
+        CHECK(wireCaught >= 1);
+        CHECK(wireCaught <= 3); // Ford has ONLY 3 AAG wires!
+        CHECK(tel.arrestPhase == ArrestPhase::Arrested);
+        CHECK(tel.relativeDeckSpeedMs < 1.5);
+    }
+}
+
+// ============================================================================
+// 9. Real JSBSim STOBAR Ski-Jump Launches on Liaoning (14 deg) & Shandong (12 deg)
+// ============================================================================
+
+TEST_CASE("carrier: STOBAR hydraulic wheel-chock holdbacks and 3-D curved ski-jump launches on Liaoning (CV-16) and Shandong (CV-17)", "[carrier_vi]") {
+    // --- Part A: Navalized Flanker (su27s) on Type 001 Liaoning (CV-16, 14.0 deg ramp, Spot C1 105 m) ---
+    {
+        auto fleet = std::make_shared<CarrierFleet>();
+        CarrierSpec spec = makeCarrierPreset("CV-16");
+        spec.latitudeRad = 22.0 * kDeg2Rad;
+        spec.longitudeRad = 115.0 * kDeg2Rad;
+        spec.headingRad = 0.0;
+        spec.speedMs = 13.0; // ~25 kt into wind
+        spec.seaState = 3;
+        const auto cv16 = fleet->addCarrier(spec);
+        ScopedCarrierBinding bind(fleet.get());
+
+        CarrierState st0{};
+        REQUIRE(fleet->carrierState(cv16, st0));
+        const auto spotC1 = st0.geometry.stobarSpot(0); // Spot C1: 105 m short bow run
+        double sLat = 0, sLon = 0, sAlt = 0;
+        const double spotLocal[3] = {spotC1.startX, spotC1.startY, -st0.geometry.deckSurfaceHeightLocalM(spotC1.startX, spotC1.startY)};
+        carrier_math::shipLocalToGeodetic(st0, spotLocal, sLat, sLon, sAlt);
+
+        session::WorldOptions opts = modes::options("stobar-cv16-su27s");
+        opts.ground = std::make_shared<CarrierGroundProvider>(fleet);
+        session::World w(opts);
+        sim::EnvironmentState env = w.environment();
+        env.windSpeedMs = 6.0;
+        env.windDirectionDeg = 0.0;
+        w.setEnvironment(env); // 19 m/s (~37 kt) WOD
+
+        session::VehicleSpec vspec{};
+        vspec.name = "flanker-c1";
+        vspec.type = "jsbsim:su27s";
+        vspec.initial.latitudeDeg = sLat * kRad2Deg;
+        vspec.initial.longitudeDeg = sLon * kRad2Deg;
+        vspec.initial.altitudeMslM = sAlt + 2.2;
+        vspec.initial.headingDeg = (st0.steadyHeadingRad + spotC1.headingOffsetRad) * kRad2Deg;
+        vspec.initial.airspeedTrueMs = 0.0;
+        vspec.initial.onGround = true;
+        vspec.initial.fuelFraction = 0.35; // Typical C1 short-spot air-superiority fuel load (~20 t)
+        const auto id = w.createVehicle(vspec);
+        REQUIRE(id != 0);
+
+        CarrierDeckEffectConfig dcfg{};
+        dcfg.carrierId = cv16;
+        dcfg.referenceMassKg = 20000.0;
+        auto fxPtr = std::make_unique<CarrierDeckEffect>(fleet, dcfg);
+        CarrierDeckEffect* fx = fxPtr.get();
+        REQUIRE(w.addEffect(id, std::move(fxPtr)));
+        fx->armStobarSpot(0); // Hydraulic wheel-chock holdbacks engaged on Spot C1
+
+        // Drive CarrierCatapultBehavior (auto-detects STOBAR ski-jump mode!) for navalized Flanker
+        CarrierCatapultBehavior stobarCtrl{};
+        BehaviorCommand bcmd{};
+        bcmd.id = "carrier_catapult";
+        bcmd.params["carrier_id"] = static_cast<double>(cv16);
+        bcmd.params["stobar_spot"] = 0.0;
+        bcmd.params["complete_agl_m"] = 140.0;
+        bool started = false;
+
+        const double stepDt = w.dt() * w.frameSkip();
+        bool sawChocksEngaged = false;
+        bool chocksDropped = false;
+        bool released = false;
+        double maxCatForceN = 0.0;
+        double maxHoldbackN = 0.0;
+        double maxRampPitchDeg = 0.0;
+        double liftoffVzUp = 0.0;
+        double minAltAfterLip = 1e9;
+        double endAirspeedMs = 0.0;
+
+        for (unsigned step = 0; step < stepsFor(w, 16.0); ++step) {
+            const double t = step * stepDt;
+            const sim::VehicleState* vs = w.vehicleState(id);
+            REQUIRE(vs != nullptr);
+            ControlContext cctx{id, *vs, *vs, stepDt, nullptr, nullptr};
+            if (!started) {
+                stobarCtrl.start(cctx, bcmd);
+                CHECK(stobarCtrl.isStobar());
+                started = true;
+            }
+            const Command outCmd = stobarCtrl.update(cctx, Command{});
+            REQUIRE(w.submit(id, outCmd).accepted());
+
+            if (!chocksDropped && t >= 1.2) {
+                fx->releaseWheelChocks();
+                chocksDropped = true;
+            }
+            fleet->step(stepDt);
+            w.step();
+
+            vs = w.vehicleState(id);
+            REQUIRE(vs != nullptr);
+            const CarrierDeckTelemetry tel = fx->telemetry();
+            if (tel.wheelChocksEngaged) sawChocksEngaged = true;
+            maxHoldbackN = std::max(maxHoldbackN, tel.holdbackTensionN);
+            maxCatForceN = std::max(maxCatForceN, std::abs(tel.catapultForceN));
+
+            if (vs->onGround && tel.catapultPhase == CatapultPhase::Stroke) {
+                maxRampPitchDeg = std::max(maxRampPitchDeg, vs->eulerRad[1] * kRad2Deg);
+            }
+            if (tel.catapultPhase == CatapultPhase::Released) {
+                if (!released) {
+                    released = true;
+                    endAirspeedMs = tel.catapultEndAirspeedMs;
+                    liftoffVzUp = -vs->velocityNedMs[2];
+                }
+                minAltAfterLip = std::min(minAltAfterLip, vs->altitudeMslM);
+            }
+        }
+
+        const sim::VehicleState* finalVs = w.vehicleState(id);
+        REQUIRE(finalVs != nullptr);
+        INFO("Liaoning CV-16 su27s Spot C1 (105 m, 14 deg): maxCatForce=" << maxCatForceN
+             << " N, maxHoldback=" << maxHoldbackN << " N, maxRampPitch=" << maxRampPitchDeg
+             << " deg, endTas=" << endAirspeedMs << " m/s, liftoffVz=" << liftoffVzUp
+             << " m/s, minAltAfterLip=" << minAltAfterLip << " m, finalAlt=" << finalVs->altitudeMslM << " m");
+
+        CHECK(sawChocksEngaged);
+        CHECK(maxHoldbackN > 50000.0);       // Wheel chocks genuinely held twin AL-31F AB thrust!
+        CHECK(maxCatForceN == Catch::Approx(0.0)); // ZERO fake catapult force on STOBAR carrier!
+        CHECK(released);
+        CHECK(maxRampPitchDeg >= 8.0);       // Native JSBSim FGLGear compressed & pitched naturally up 14 deg ramp!
+        CHECK(liftoffVzUp > 2.5);            // Real upward velocity vector launched off curved ski-jump!
+        CHECK(minAltAfterLip >= 18.0);       // Cleared bow without dipping toward sea!
+        CHECK(!finalVs->onGround);
+        CHECK(!finalVs->crashed);
+        CHECK(finalVs->altitudeMslM >= 100.0);
+    }
+
+    // --- Part B: F/A-18C on Type 002 Shandong (CV-17, 12.0 deg ramp, Spot C3 195 m heavy waist run) via World::submit ---
+    {
+        auto fleet = std::make_shared<CarrierFleet>();
+        CarrierSpec spec = makeCarrierPreset("CV-17");
+        spec.latitudeRad = 22.0 * kDeg2Rad;
+        spec.longitudeRad = 115.0 * kDeg2Rad;
+        spec.headingRad = 0.0;
+        spec.speedMs = 13.0;
+        spec.seaState = 3;
+        const auto cv17 = fleet->addCarrier(spec);
+        ScopedCarrierBinding bind(fleet.get());
+
+        CarrierState st0{};
+        REQUIRE(fleet->carrierState(cv17, st0));
+        const auto spotC3 = st0.geometry.stobarSpot(2); // Spot C3: 195 m long heavy waist run
+        double sLat = 0, sLon = 0, sAlt = 0;
+        const double spotLocal[3] = {spotC3.startX, spotC3.startY, -st0.geometry.deckSurfaceHeightLocalM(spotC3.startX, spotC3.startY)};
+        carrier_math::shipLocalToGeodetic(st0, spotLocal, sLat, sLon, sAlt);
+
+        session::WorldOptions opts = modes::options("stobar-cv17-fa18c");
+        opts.ground = std::make_shared<CarrierGroundProvider>(fleet);
+        session::World w(opts);
+        sim::EnvironmentState env = w.environment();
+        env.windSpeedMs = 6.0;
+        env.windDirectionDeg = 0.0;
+        w.setEnvironment(env);
+
+        session::VehicleSpec vspec{};
+        vspec.name = "hornet-c3";
+        vspec.type = "jsbsim:fa18c";
+        vspec.initial.latitudeDeg = sLat * kRad2Deg;
+        vspec.initial.longitudeDeg = sLon * kRad2Deg;
+        vspec.initial.altitudeMslM = sAlt + 2.1;
+        vspec.initial.headingDeg = (st0.steadyHeadingRad + spotC3.headingOffsetRad) * kRad2Deg;
+        vspec.initial.airspeedTrueMs = 0.0;
+        vspec.initial.onGround = true;
+        vspec.initial.fuelFraction = 0.65;
+        const auto id = w.createVehicle(vspec);
+        REQUIRE(id != 0);
+
+        CarrierDeckEffectConfig dcfg{};
+        dcfg.carrierId = cv17;
+        auto fxPtr = std::make_unique<CarrierDeckEffect>(fleet, dcfg);
+        CarrierDeckEffect* fx = fxPtr.get();
+        REQUIRE(w.addEffect(id, std::move(fxPtr)));
+        fx->armStobarSpot(2); // Spot C3 (195 m run)
+
+        BehaviorCommand launchCmd{};
+        launchCmd.id = "launch";
+        launchCmd.params["carrier_mode"] = static_cast<double>(CarrierLaunchMode::Catapult);
+        launchCmd.params["carrier_id"] = static_cast<double>(cv17);
+        launchCmd.params["stobar_spot"] = 2.0;
+        launchCmd.params["complete_agl_m"] = 140.0;
+        REQUIRE(w.submit(id, launchCmd).accepted());
+
+        const double stepDt = w.dt() * w.frameSkip();
+        bool released = false;
+        double maxCatForceN = 0.0;
+        double maxRampPitchDeg = 0.0;
+        double liftoffVzUp = 0.0;
+        double minAltAfterLip = 1e9;
+        for (unsigned step = 0; step < stepsFor(w, 18.0); ++step) {
+            if (step * stepDt >= 1.0) fx->releaseWheelChocks();
+            fleet->step(stepDt);
+            w.step();
+            const sim::VehicleState* vs = w.vehicleState(id);
+            REQUIRE(vs != nullptr);
+            const CarrierDeckTelemetry tel = fx->telemetry();
+            maxCatForceN = std::max(maxCatForceN, std::abs(tel.catapultForceN));
+            if (vs->onGround && tel.catapultPhase == CatapultPhase::Stroke) {
+                maxRampPitchDeg = std::max(maxRampPitchDeg, vs->eulerRad[1] * kRad2Deg);
+            }
+            if (tel.catapultPhase == CatapultPhase::Released) {
+                if (!released) {
+                    released = true;
+                    liftoffVzUp = -vs->velocityNedMs[2];
+                }
+                minAltAfterLip = std::min(minAltAfterLip, vs->altitudeMslM);
+            }
+        }
+        const sim::VehicleState* finalVs = w.vehicleState(id);
+        REQUIRE(finalVs != nullptr);
+        INFO("Shandong CV-17 fa18c Spot C3 (195 m, 12 deg): maxCatForce=" << maxCatForceN
+             << " N, maxRampPitch=" << maxRampPitchDeg << " deg, liftoffVz=" << liftoffVzUp
+             << " m/s, minAltAfterLip=" << minAltAfterLip << " m, finalAlt=" << finalVs->altitudeMslM << " m");
+
+        CHECK(maxCatForceN == Catch::Approx(0.0)); // ZERO fake catapult force!
+        CHECK(released);
+        CHECK(maxRampPitchDeg >= 7.0);             // Natural FGLGear pitch-up along 12.0 deg ramp!
+        CHECK(liftoffVzUp > 2.5);
+        CHECK(minAltAfterLip >= 18.0);
+        CHECK(!finalVs->onGround);
+        CHECK(!finalVs->crashed);
+        CHECK(finalVs->altitudeMslM >= 100.0);
+    }
+
+    // --- Part C: Navalized Flanker (su27s) 4-Wire Arrested Trap on Liaoning (CV-16, -7.0 deg angled deck) ---
+    {
+        auto fleet = std::make_shared<CarrierFleet>();
+        CarrierSpec spec = makeCarrierPreset("CV-16");
+        spec.latitudeRad = 22.0 * kDeg2Rad;
+        spec.longitudeRad = 115.0 * kDeg2Rad;
+        spec.headingRad = 0.0;
+        spec.speedMs = 13.0;
+        spec.seaState = 3;
+        const auto cv16 = fleet->addCarrier(spec);
+        ScopedCarrierBinding bind(fleet.get());
+
+        CarrierState st0{};
+        REQUIRE(fleet->carrierState(cv16, st0));
+        REQUIRE(st0.geometry.angledDeckDeg == Catch::Approx(-7.0));
+        REQUIRE(st0.geometry.activeWireCount() == 4u);
+        const double aimAlong = st0.geometry.wireStationAlongM(st0.geometry.targetWireIdx());
+        const double rangeAftM = 1300.0;
+        double sx = 0, sy = 0;
+        st0.geometry.angledToShipXY(aimAlong - rangeAftM, 0.0, sx, sy);
+        const double startH = 2.65 + rangeAftM * std::tan(3.5 * kDeg2Rad);
+        const double startLocal[3] = {sx, sy, -(st0.geometry.deckHeightMslM + startH)};
+        double sLat = 0, sLon = 0, sAlt = 0;
+        carrier_math::shipLocalToGeodetic(st0, startLocal, sLat, sLon, sAlt);
+
+        session::WorldOptions opts = modes::options("stobar-cv16-su27s-trap");
+        opts.ground = std::make_shared<CarrierGroundProvider>(fleet);
+        session::World w(opts);
+        sim::EnvironmentState env = w.environment();
+        env.windSpeedMs = 6.0;
+        env.windDirectionDeg = 0.0;
+        w.setEnvironment(env);
+
+        const double finalCourse = st0.finalApproachCourseRad();
+        const double initTas = 71.0;
+        const double uN = std::cos(finalCourse), uE = std::sin(finalCourse);
+        const double shipMinusWindN = st0.velocityNedMs[0] - (-6.0);
+        const double shipMinusWindE = st0.velocityNedMs[1];
+        const double relMag = initTas - (shipMinusWindN * uN + shipMinusWindE * uE);
+        const double initHdgDeg = std::atan2(shipMinusWindE + relMag * uE, shipMinusWindN + relMag * uN) * kRad2Deg;
+
+        session::VehicleSpec vspec{};
+        vspec.name = "flanker-trap";
+        vspec.type = "jsbsim:su27s";
+        vspec.initial.latitudeDeg = sLat * kRad2Deg;
+        vspec.initial.longitudeDeg = sLon * kRad2Deg;
+        vspec.initial.altitudeMslM = sAlt;
+        vspec.initial.headingDeg = initHdgDeg;
+        vspec.initial.airspeedTrueMs = initTas;
+        vspec.initial.fuelFraction = 0.25;
+        const auto id = w.createVehicle(vspec);
+        REQUIRE(id != 0);
+
+        CarrierDeckEffectConfig dcfg{};
+        dcfg.carrierId = cv16;
+        dcfg.hookPivotBodyM[0] = -5.6;
+        dcfg.hookPivotBodyM[2] = 0.55;
+        dcfg.hookLengthM = 2.8;
+        dcfg.referenceMassKg = 19500.0;
+        dcfg.targetWireRunoutM = 88.0;
+        auto fxPtr = std::make_unique<CarrierDeckEffect>(fleet, dcfg);
+        CarrierDeckEffect* fx = fxPtr.get();
+        fx->setHookCommand(true, true);
+        REQUIRE(w.addEffect(id, std::move(fxPtr)));
+
+        // Lower landing gear and full landing flaps (as World's RecoveryBehavior does via configure()).
+        REQUIRE(w.submit(id, SupportCommand{GearCommand{1.0}}).accepted());
+        REQUIRE(w.submit(id, SupportCommand{FlapsCommand{1.0}}).accepted());
+
+        CarrierRecoveryBehavior recCtrl{};
+        BehaviorCommand rcmd{};
+        rcmd.id = "carrier_recovery";
+        rcmd.params["carrier_id"] = static_cast<double>(cv16);
+        rcmd.params["hook_down"] = 1.0;
+        rcmd.params["approach_speed_ms"] = 71.0;
+        rcmd.params["glideslope_deg"] = 3.5;
+        bool started = false;
+
+        const double stepDt = w.dt() * w.frameSkip();
+        int wireCaught = 0;
+        for (unsigned step = 0; step < stepsFor(w, 34.0); ++step) {
+            const sim::VehicleState* vs = w.vehicleState(id);
+            REQUIRE(vs != nullptr);
+            ControlContext cctx{id, *vs, *vs, stepDt, nullptr, nullptr};
+            if (!started) {
+                recCtrl.start(cctx, rcmd);
+                started = true;
+            }
+            const Command outCmd = recCtrl.update(cctx, Command{});
+            REQUIRE(w.submit(id, outCmd).accepted());
+
+            fleet->step(stepDt);
+            w.step();
+            const CarrierDeckTelemetry tel = fx->telemetry();
+            if (tel.wireCaught >= 1) wireCaught = tel.wireCaught;
+            if (tel.arrestPhase == ArrestPhase::Arrested && tel.relativeDeckSpeedMs < 1.2) break;
+        }
+        const CarrierDeckTelemetry tel = fx->telemetry();
+        const sim::VehicleState* endVs = w.vehicleState(id);
+        REQUIRE(endVs != nullptr);
+        INFO("Liaoning CV-16 su27s trap: wireCaught=#" << wireCaught << ", runout=" << tel.wireRunoutM
+                                                        << " m, relSpd=" << tel.relativeDeckSpeedMs << " m/s");
+        CHECK(wireCaught >= 1);
+        CHECK(wireCaught <= 4);
+        CHECK(tel.arrestPhase == ArrestPhase::Arrested);
+        CHECK(tel.relativeDeckSpeedMs < 1.5);
+        CHECK(!endVs->crashed);
     }
 }

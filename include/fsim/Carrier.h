@@ -14,10 +14,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace fsim::effects {
@@ -25,37 +27,115 @@ namespace fsim::effects {
 using CarrierId = std::uint32_t;
 inline constexpr CarrierId kNoCarrier = 0;
 
-/// Nimitz / Gerald R. Ford-class angled-deck geometry (all coordinates in ship body
-/// frame: +x forward toward bow, +y starboard/right, +z down from calm waterline CG).
+/// Operational USN and PLAN aircraft carrier classes and hull sub-variants.
+enum class CarrierClass : std::uint8_t {
+    NimitzCvn68 = 0,         ///< USN Nimitz early/mid (CVN-68..CVN-75): 4 C-13 steam cats, 4 Mk 7 wires, 4 elevators
+    NimitzReaganCvn76 = 1,   ///< USN Nimitz modernized (CVN-76, CVN-77): bulbous bow, 4 C-13-2 steam cats, 3 Mk 7 wires, 4 elevators
+    FordCvn78 = 2,           ///< USN Gerald R. Ford-class (CVN-78, CVN-79): 4 EMALS, 3 AAG wires, 3 elevators (0 stbd aft)
+    Type001LiaoningCv16 = 3, ///< PLAN Type 001 Liaoning (CV-16): 14.0 deg STOBAR ski-jump, 3 spots (105/105/195 m), 4 wires, 2 stbd elevators
+    Type002ShandongCv17 = 4, ///< PLAN Type 002 Shandong (CV-17): 12.0 deg STOBAR ski-jump, 3 spots (105/105/195 m), 4 wires, 2 stbd elevators
+    Type003FujianCv18 = 5    ///< PLAN Type 003 Fujian (CV-18): flat CATOBAR, 3 EMALS (2 bow + 1 waist), 4 EM wires, 2 stbd elevators
+};
+
+/// Flight-deck aircraft launch system architecture.
+enum class LaunchSystemKind : std::uint8_t {
+    SteamCatapult = 0, ///< C-13-1 / C-13-2 steam cylinder catapult + mechanical holdback bar
+    EmalsCatapult = 1, ///< Electromagnetic Aircraft Launch System (linear motor) + mechanical holdback bar
+    StobarSkiJump = 2  ///< Short Take-Off ski-jump ramp + retractable hydraulic wheel-chock holdbacks
+};
+
+/// Aircraft carrier flight-deck geometry (all coordinates in ship body frame:
+/// +x forward toward bow, +y starboard/right, +z down from calm waterline CG).
+/// Default-constructed values remain Nimitz CVN-68..75 for exact backward compatibility.
 struct CarrierGeometry {
     static constexpr std::size_t kCatapultCount = 4;
     static constexpr std::size_t kWireCount = 4;
+    static constexpr std::size_t kMaxStobarSpots = 3;
 
-    double lengthM = 332.8;             ///< overall flight deck length (stern -166.4 m .. bow +166.4 m)
+    double lengthM = 332.8;             ///< overall flight deck length (stern -halfLen .. bow +halfLen)
     double flightDeckWidthM = 76.8;     ///< maximum beam across angled sponsons
     double hullWaterlineWidthM = 40.8;  ///< waterline beam
-    double deckHeightMslM = 20.1;       ///< calm-water flight deck height above MSL (z_ship = -deckHeightMslM)
+    double deckHeightMslM = 20.1;       ///< calm-water flat flight deck height above MSL (z_ship = -deckHeightMslM)
     double angledDeckDeg = -9.15;       ///< angled landing strip heading offset (port of ship bow)
     double angledDeckLengthM = 238.0;   ///< angled landing strip length from stern ramp to angled bow
     double angledDeckWidthM = 26.5;     ///< angled landing strip width between foul lines
     double rampStartXM = -166.4;        ///< stern ramp longitudinal station (ship +x)
     double rampStartYM = 1.5;           ///< angled centerline lateral coordinate at stern ramp (ship +y)
-    double wireCenterFromRampM = 55.0;  ///< midpoint of the 4 Mk 7 Mod 3 wires forward of ramp
-    double wireSpacingM = 12.2;         ///< spacing between adjacent arresting wires (40 ft)
+    double wireCenterFromRampM = 55.0;  ///< midpoint of the arresting wires forward of stern ramp
+    double wireSpacingM = 12.2;         ///< spacing between adjacent arresting wires (12.2 m USN / 12.0 m PLAN)
     double wireHalfSpanM = 15.0;        ///< half-span between port/starboard deck-edge sheave fairleads
     double wireHeightAboveDeckM = 0.12; ///< pendant bow height above nonskid deck
-    double catapultStrokeM = 94.5;      ///< EMALS / C-13-2 catapult stroke length (310 ft)
-    double glideslopeDeg = 3.5;         ///< IFLOLS optical glideslope angle
-    double targetWireIndex = 2.0;       ///< 0-based target wire (#3 wire -> index 2, 61.1 m forward of ramp)
+    double catapultStrokeM = 94.5;      ///< catapult active power stroke (94.5 m C-13, 91.4 m Ford EMALS, 96.0 m Fujian, 0 STOBAR)
+    double glideslopeDeg = 3.5;         ///< optical landing system glideslope angle
+    double targetWireIndex = 2.0;       ///< 0-based target wire (index 2 -> #3 on 4-wire; index 1 -> #2 on 3-wire)
     double deckFrictionDry = 0.85;      ///< nonskid flight deck static friction coefficient
     double deckFrictionWet = 0.55;      ///< wet nonskid flight deck friction coefficient
 
-    /// Angled deck heading offset in radians (-9.15 deg = -0.159698 rad).
+    // Additive multi-class fields (appended after original layout)
+    CarrierClass carrierClass = CarrierClass::NimitzCvn68;
+    LaunchSystemKind launchSystem = LaunchSystemKind::SteamCatapult;
+    double waterlineLengthM = 317.0;    ///< waterline hull length (LWL)
+    std::size_t catapultCount = 4;      ///< active catapults: 4 (USN), 3 (Fujian), 0 (STOBAR)
+    std::size_t stobarSpotCount = 0;    ///< active STOBAR takeoff spots: 3 (Liaoning/Shandong), 0 (CATOBAR)
+    std::size_t wireCount = 4;          ///< active arresting wires: 4 (CVN-68..75, PLAN) or 3 (CVN-76..79)
+    std::size_t elevatorCount = 4;      ///< aircraft deck-edge elevators: 4 (Nimitz), 3 (Ford), 2 (PLAN)
+    std::size_t jbdCount = 4;           ///< jet blast deflectors: 4 (USN), 3 (PLAN)
+    double skiJumpStartXM = 0.0;        ///< ship +x where curved bow ski-jump begins (STOBAR only)
+    double skiJumpLengthM = 0.0;        ///< horizontal length of curved bow ski-jump ramp (m; 0 for flat deck)
+    double skiJumpExitAngleDeg = 0.0;   ///< bow ski-jump exit angle (14.0 deg CV-16, 12.0 deg CV-17, 0.0 flat)
+    double maxLaunchEnergyJ = 95.0e6;   ///< nominal max catapult energy per shot (J; 0 for STOBAR)
+
+    bool hasSkiJump() const noexcept {
+        return launchSystem == LaunchSystemKind::StobarSkiJump && skiJumpLengthM > 1.0 && skiJumpExitAngleDeg > 0.1;
+    }
+
+    std::size_t activeWireCount() const noexcept {
+        return std::clamp<std::size_t>(wireCount, 1u, kWireCount);
+    }
+
+    std::size_t activeCatapultCount() const noexcept {
+        return std::min<std::size_t>(catapultCount, kCatapultCount);
+    }
+
+    std::size_t activeStobarSpotCount() const noexcept {
+        return std::min<std::size_t>(stobarSpotCount, kMaxStobarSpots);
+    }
+
+    std::size_t targetWireIdx() const noexcept {
+        const std::size_t n = activeWireCount();
+        const long idx = std::lround(targetWireIndex);
+        return static_cast<std::size_t>(std::clamp<long>(idx, 0L, static_cast<long>(n - 1)));
+    }
+
+    /// Angled deck heading offset in radians (e.g. -9.15 deg = -0.159698 rad).
     double angledDeckRad() const noexcept { return angledDeckDeg * (3.14159265358979323846 / 180.0); }
 
-    /// Distance along angled landing strip from stern ramp to wire `i` (0..3 -> Wire #1..#4).
+    /// Local calm-water flight-deck surface elevation above MSL (m) at ship-body (x, y).
+    /// Flat CATOBAR decks return deckHeightMslM; STOBAR ski-jump carriers rise smoothly from
+    /// skiJumpStartXM to the bow lip (+0.5*lengthM) with exit angle 14.0 deg (CV-16) or 12.0 deg (CV-17).
+    double deckSurfaceHeightLocalM(double x, double /*y*/) const noexcept {
+        if (!hasSkiJump() || x <= skiJumpStartXM) return deckHeightMslM;
+        const double u = std::clamp((x - skiJumpStartXM) / skiJumpLengthM, 0.0, 1.0);
+        const double tanExit = std::tan(skiJumpExitAngleDeg * (3.14159265358979323846 / 180.0));
+        // C1/C2 convex polynomial ramp: h(0)=0, h'(0)=0, h'(1)=tan(exit).
+        const double hRamp = skiJumpLengthM * tanExit * (0.25 * u * u + (1.0 / 6.0) * u * u * u);
+        return deckHeightMslM + hRamp;
+    }
+
+    /// Local longitudinal deck pitch slope (rad, +upward toward +x bow) at ship-body (x, y).
+    double deckSurfaceSlopePitchRad(double x, double /*y*/) const noexcept {
+        if (!hasSkiJump() || x <= skiJumpStartXM) return 0.0;
+        const double u = std::clamp((x - skiJumpStartXM) / skiJumpLengthM, 0.0, 1.0);
+        const double tanExit = std::tan(skiJumpExitAngleDeg * (3.14159265358979323846 / 180.0));
+        const double dhdx = tanExit * (0.5 * u + 0.5 * u * u);
+        return std::atan(dhdx);
+    }
+
+    /// Distance along angled landing strip from stern ramp to wire `i` (0..activeWireCount-1).
     double wireStationAlongM(std::size_t wireIdx) const noexcept {
-        const double offset = (static_cast<double>(wireIdx) - 1.5) * wireSpacingM;
+        const std::size_t n = activeWireCount();
+        const double centerIdx = 0.5 * static_cast<double>(n - 1);
+        const double offset = (static_cast<double>(wireIdx) - centerIdx) * wireSpacingM;
         return wireCenterFromRampM + offset;
     }
 
@@ -78,7 +158,48 @@ struct CarrierGeometry {
         crossM = -dx * sa + dy * ca;
     }
 
-    /// Point on the flight deck in ship-body frame for a catapult track (catIdx 0..3 -> Cat #1..#4).
+    /// STOBAR launch takeoff spot geometry (C1/C2 105 m short spots, C3 195 m heavy waist spot).
+    struct StobarSpotLocal {
+        double startX = 0.0, startY = 0.0;
+        double endX = 0.0, endY = 0.0;
+        double headingOffsetRad = 0.0; ///< relative to ship heading
+        double runLengthM = 105.0;     ///< total deck run from wheel chocks to bow ski-jump lip
+        const char* label = "C1";
+    };
+
+    StobarSpotLocal stobarSpot(std::size_t spotIdx) const noexcept {
+        constexpr double kDeg = 3.14159265358979323846 / 180.0;
+        const double bowX = 0.5 * lengthM;
+        StobarSpotLocal s{};
+        switch (spotIdx % kMaxStobarSpots) {
+        case 0: // C1: Short bow starboard (105 m run)
+            s.label = "C1";
+            s.runLengthM = 105.0;
+            s.headingOffsetRad = 0.0 * kDeg;
+            s.endX = bowX;
+            s.endY = 5.5;
+            break;
+        case 1: // C2: Short bow port (105 m run, angled gently toward bow port lane)
+            s.label = "C2";
+            s.runLengthM = 105.0;
+            s.headingOffsetRad = 2.2 * kDeg;
+            s.endX = bowX;
+            s.endY = -5.5;
+            break;
+        default: // C3: Heavy waist port (195 m run along port waist up onto bow ski-jump)
+            s.label = "C3";
+            s.runLengthM = 195.0;
+            s.headingOffsetRad = 3.2 * kDeg;
+            s.endX = bowX;
+            s.endY = -5.0;
+            break;
+        }
+        s.startX = s.endX - s.runLengthM * std::cos(s.headingOffsetRad);
+        s.startY = s.endY - s.runLengthM * std::sin(s.headingOffsetRad);
+        return s;
+    }
+
+    /// Point on the flight deck in ship-body frame for a catapult track (or STOBAR spot lane if catapultCount == 0).
     struct CatapultTrackLocal {
         double startX = 0.0, startY = 0.0;
         double endX = 0.0, endY = 0.0;
@@ -88,24 +209,62 @@ struct CarrierGeometry {
 
     CatapultTrackLocal catapultTrack(std::size_t catIdx) const noexcept {
         constexpr double kDeg = 3.14159265358979323846 / 180.0;
+        if (launchSystem == LaunchSystemKind::StobarSkiJump || catapultCount == 0) {
+            const StobarSpotLocal sp = stobarSpot(catIdx);
+            CatapultTrackLocal c{};
+            c.startX = sp.startX;
+            c.startY = sp.startY;
+            c.endX = sp.endX;
+            c.endY = sp.endY;
+            c.headingOffsetRad = sp.headingOffsetRad;
+            c.strokeM = 0.0;
+            return c;
+        }
         CatapultTrackLocal c{};
         c.strokeM = catapultStrokeM;
-        switch (catIdx % kCatapultCount) {
-        case 0: // Cat 1: Bow Starboard
-            c.startX = 62.0; c.startY = 9.5; c.headingOffsetRad = 0.0 * kDeg; break;
-        case 1: // Cat 2: Bow Port
-            c.startX = 58.0; c.startY = -6.5; c.headingOffsetRad = -1.5 * kDeg; break;
-        case 2: // Cat 3: Waist Starboard
-            c.startX = -48.0; c.startY = -13.5; c.headingOffsetRad = -5.5 * kDeg; break;
-        default: // Cat 4: Waist Port
-            c.startX = -62.0; c.startY = -22.5; c.headingOffsetRad = -8.5 * kDeg; break;
+        const std::size_t n = activeCatapultCount();
+        const std::size_t idx = catIdx % std::max<std::size_t>(n, 1u);
+        if (carrierClass == CarrierClass::Type003FujianCv18) {
+            // PLAN Type 003 Fujian (CV-18): EXACTLY 3 EMALS (2 bow + 1 angled waist).
+            switch (idx) {
+            case 0: // Cat 1: Bow Starboard
+                c.startX = 52.0; c.startY = 9.0; c.headingOffsetRad = 0.0 * kDeg; break;
+            case 1: // Cat 2: Bow Port
+                c.startX = 48.0; c.startY = -7.0; c.headingOffsetRad = -1.5 * kDeg; break;
+            default: // Cat 3: Angled Waist
+                c.startX = -52.0; c.startY = -17.0; c.headingOffsetRad = -6.0 * kDeg; break;
+            }
+        } else if (carrierClass == CarrierClass::FordCvn78) {
+            // USN Gerald R. Ford-class (CVN-78/79): 4 EMALS (91.4 m active stroke).
+            switch (idx) {
+            case 0: // Cat 1: Bow Starboard
+                c.startX = 66.0; c.startY = 10.0; c.headingOffsetRad = 0.0 * kDeg; break;
+            case 1: // Cat 2: Bow Port
+                c.startX = 62.0; c.startY = -6.5; c.headingOffsetRad = -1.5 * kDeg; break;
+            case 2: // Cat 3: Waist Starboard
+                c.startX = -46.0; c.startY = -14.0; c.headingOffsetRad = -5.5 * kDeg; break;
+            default: // Cat 4: Waist Port
+                c.startX = -60.0; c.startY = -23.5; c.headingOffsetRad = -8.5 * kDeg; break;
+            }
+        } else {
+            // USN Nimitz-class (CVN-68..CVN-77): 4 C-13 steam catapults (94.5 m stroke).
+            switch (idx) {
+            case 0: // Cat 1: Bow Starboard
+                c.startX = 62.0; c.startY = 9.5; c.headingOffsetRad = 0.0 * kDeg; break;
+            case 1: // Cat 2: Bow Port
+                c.startX = 58.0; c.startY = -6.5; c.headingOffsetRad = -1.5 * kDeg; break;
+            case 2: // Cat 3: Waist Starboard
+                c.startX = -48.0; c.startY = -13.5; c.headingOffsetRad = -5.5 * kDeg; break;
+            default: // Cat 4: Waist Port
+                c.startX = -62.0; c.startY = -22.5; c.headingOffsetRad = -8.5 * kDeg; break;
+            }
         }
         c.endX = c.startX + c.strokeM * std::cos(c.headingOffsetRad);
         c.endY = c.startY + c.strokeM * std::sin(c.headingOffsetRad);
         return c;
     }
 
-    /// Port and starboard sheave anchor endpoints of arresting wire `wireIdx` (0..3) in ship-body frame.
+    /// Port and starboard sheave anchor endpoints of arresting wire `wireIdx` (0..activeWireCount-1) in ship-body frame.
     struct WireEndpointsLocal {
         double alongM = 0.0;
         double portX = 0.0, portY = 0.0, portZ = 0.0;
@@ -114,31 +273,92 @@ struct CarrierGeometry {
 
     WireEndpointsLocal wireEndpoints(std::size_t wireIdx) const noexcept {
         WireEndpointsLocal w{};
-        w.alongM = wireStationAlongM(wireIdx % kWireCount);
+        w.alongM = wireStationAlongM(wireIdx % activeWireCount());
         angledToShipXY(w.alongM, -wireHalfSpanM, w.portX, w.portY);
         angledToShipXY(w.alongM, +wireHalfSpanM, w.stbdX, w.stbdY);
         w.portZ = w.stbdZ = -(deckHeightMslM + wireHeightAboveDeckM);
         return w;
     }
 
-    /// IFLOLS optical lens assembly position in ship-body frame (port deck edge abeam Wire #3).
+    /// Optical landing system lens assembly position in ship-body frame (port deck edge abeam target wire).
     void iflolsLensLocal(double& x, double& y, double& z) const noexcept {
-        angledToShipXY(wireStationAlongM(2), -(wireHalfSpanM + 2.5), x, y);
+        angledToShipXY(wireStationAlongM(targetWireIdx()), -(wireHalfSpanM + 2.5), x, y);
         z = -(deckHeightMslM + 1.6);
     }
 
-    /// Touchdown aim point on the angled deck (Wire #3 center, ship-body frame).
+    /// Touchdown aim point on the angled deck (target wire center, ship-body frame).
     void touchdownAimLocal(double& x, double& y, double& z) const noexcept {
-        angledToShipXY(wireStationAlongM(2), 0.0, x, y);
+        angledToShipXY(wireStationAlongM(targetWireIdx()), 0.0, x, y);
         z = -deckHeightMslM;
     }
 
-    /// True when ship-body (x, y) lies inside the Nimitz/Ford flight-deck planform.
-    /// Accounts for tapered bow, starboard deck edge (clear of island), port angled sponson, and stern transom.
+    /// True when ship-body (x, y) lies inside this carrier class's flight-deck planform.
+    /// Accounts for class-specific tapered bow/ski-jump, starboard deck edge, port angled sponson, and stern transom.
     bool isPointOnDeck(double x, double y) const noexcept {
         const double halfLen = 0.5 * lengthM;
         if (x < -halfLen || x > halfLen) return false;
-        // Starboard edge (+y): wide aft/midships (+34.3 m), tapering smoothly toward the bow (+20.5 m at bow).
+        if (carrierClass == CarrierClass::Type001LiaoningCv16 ||
+            carrierClass == CarrierClass::Type002ShandongCv17) {
+            // PLAN Type 001/002: 75.0 m beam (+33.5 stbd / -41.5 port), tapering to +/-16.5 m at curved bow ski-jump lip.
+            double yStbd = (carrierClass == CarrierClass::Type002ShandongCv17 && x < -40.0) ? 34.5 : 33.5;
+            if (x > 62.0) {
+                const double t = std::clamp((x - 62.0) / (halfLen - 62.0), 0.0, 1.0);
+                yStbd = 33.5 + t * (16.5 - 33.5);
+            } else if (x < -112.0) {
+                const double t = std::clamp((-112.0 - x) / (halfLen - 112.0), 0.0, 1.0);
+                yStbd = yStbd + t * (25.0 - yStbd);
+            }
+            double yPort = -41.5;
+            if (x > 48.0) {
+                const double t = std::clamp((x - 48.0) / (halfLen - 48.0), 0.0, 1.0);
+                yPort = -41.5 + t * (-16.5 - (-41.5));
+            } else if (x < -72.0) {
+                const double t = std::clamp((-72.0 - x) / (halfLen - 72.0), 0.0, 1.0);
+                yPort = -41.5 + t * (-24.5 - (-41.5));
+            }
+            return y >= yPort && y <= yStbd;
+        }
+        if (carrierClass == CarrierClass::Type003FujianCv18) {
+            // PLAN Type 003 Fujian (CV-18): 316.0 m x 76.5 m flat CATOBAR supercarrier deck.
+            double yStbd = 34.5;
+            if (x > 78.0) {
+                const double t = std::clamp((x - 78.0) / (halfLen - 78.0), 0.0, 1.0);
+                yStbd = 34.5 + t * (20.0 - 34.5);
+            } else if (x < -115.0) {
+                const double t = std::clamp((-115.0 - x) / (halfLen - 115.0), 0.0, 1.0);
+                yStbd = 34.5 + t * (27.0 - 34.5);
+            }
+            double yPort = -42.0;
+            if (x > 68.0) {
+                const double t = std::clamp((x - 68.0) / (halfLen - 68.0), 0.0, 1.0);
+                yPort = -42.0 + t * (-20.0 - (-42.0));
+            } else if (x < -72.0) {
+                const double t = std::clamp((-72.0 - x) / (halfLen - 72.0), 0.0, 1.0);
+                yPort = -42.0 + t * (-26.0 - (-42.0));
+            }
+            return y >= yPort && y <= yStbd;
+        }
+        if (carrierClass == CarrierClass::FordCvn78) {
+            // USN Gerald R. Ford-class (CVN-78/79): 337.0 m x 78.0 m (+35.0 stbd / -43.0 port).
+            double yStbd = 35.0;
+            if (x > 92.0) {
+                const double t = std::clamp((x - 92.0) / (halfLen - 92.0), 0.0, 1.0);
+                yStbd = 35.0 + t * (20.5 - 35.0);
+            } else if (x < -126.0) {
+                const double t = std::clamp((-126.0 - x) / (halfLen - 126.0), 0.0, 1.0);
+                yStbd = 35.0 + t * (28.5 - 35.0);
+            }
+            double yPort = -43.0;
+            if (x > 80.0) {
+                const double t = std::clamp((x - 80.0) / (halfLen - 80.0), 0.0, 1.0);
+                yPort = -43.0 + t * (-20.5 - (-43.0));
+            } else if (x < -76.0) {
+                const double t = std::clamp((-76.0 - x) / (halfLen - 76.0), 0.0, 1.0);
+                yPort = -43.0 + t * (-27.5 - (-43.0));
+            }
+            return y >= yPort && y <= yStbd;
+        }
+        // USN Nimitz-class (CVN-68..CVN-77): 332.8 m x 76.8 m (+34.3 stbd / -42.5 port).
         double yStbd = 34.3;
         if (x > 85.0) {
             const double t = std::clamp((x - 85.0) / (halfLen - 85.0), 0.0, 1.0);
@@ -147,8 +367,6 @@ struct CarrierGeometry {
             const double t = std::clamp((-125.0 - x) / (halfLen - 125.0), 0.0, 1.0);
             yStbd = 34.3 + t * (28.0 - 34.3);
         }
-        // Port edge (-y): extends out to -42.5 m along the angled-deck sponson (x in [-75, +80]),
-        // tapering forward to -19.5 m at the bow and aft to -28.0 m at the stern transom.
         double yPort = -42.5;
         if (x > 72.0) {
             const double t = std::clamp((x - 72.0) / (halfLen - 72.0), 0.0, 1.0);
@@ -160,6 +378,191 @@ struct CarrierGeometry {
         return y >= yPort && y <= yStbd;
     }
 };
+
+/// Build factually accurate flight-deck geometry for any operational USN or PLAN carrier class.
+inline CarrierGeometry makeCarrierGeometry(CarrierClass cls) noexcept {
+    CarrierGeometry g{};
+    g.carrierClass = cls;
+    switch (cls) {
+    case CarrierClass::NimitzCvn68:
+        g.launchSystem = LaunchSystemKind::SteamCatapult;
+        g.lengthM = 332.8;
+        g.waterlineLengthM = 317.0;
+        g.flightDeckWidthM = 76.8;
+        g.hullWaterlineWidthM = 40.8;
+        g.deckHeightMslM = 20.1;
+        g.angledDeckDeg = -9.15;
+        g.angledDeckLengthM = 238.0;
+        g.angledDeckWidthM = 26.5;
+        g.rampStartXM = -166.4;
+        g.rampStartYM = 1.5;
+        g.wireCenterFromRampM = 55.0;
+        g.wireSpacingM = 12.2;
+        g.wireHalfSpanM = 15.0;
+        g.catapultStrokeM = 94.5;
+        g.glideslopeDeg = 3.5;
+        g.targetWireIndex = 2.0; // Wire #3 (61.1 m)
+        g.catapultCount = 4;
+        g.stobarSpotCount = 0;
+        g.wireCount = 4;
+        g.elevatorCount = 4;
+        g.jbdCount = 4;
+        g.skiJumpStartXM = 0.0;
+        g.skiJumpLengthM = 0.0;
+        g.skiJumpExitAngleDeg = 0.0;
+        g.maxLaunchEnergyJ = 95.0e6;
+        break;
+    case CarrierClass::NimitzReaganCvn76:
+        g = makeCarrierGeometry(CarrierClass::NimitzCvn68);
+        g.carrierClass = CarrierClass::NimitzReaganCvn76;
+        g.wireCount = 3;         // CVN-76 / CVN-77 3-wire Mk 7 Mod 3
+        g.targetWireIndex = 1.0; // Wire #2 center wire (55.0 m)
+        break;
+    case CarrierClass::FordCvn78:
+        g.launchSystem = LaunchSystemKind::EmalsCatapult;
+        g.lengthM = 337.0;
+        g.waterlineLengthM = 317.0;
+        g.flightDeckWidthM = 78.0;
+        g.hullWaterlineWidthM = 41.0;
+        g.deckHeightMslM = 20.1;
+        g.angledDeckDeg = -9.0;
+        g.angledDeckLengthM = 242.0;
+        g.angledDeckWidthM = 27.0;
+        g.rampStartXM = -168.5;
+        g.rampStartYM = 1.5;
+        g.wireCenterFromRampM = 55.0;
+        g.wireSpacingM = 12.2;
+        g.wireHalfSpanM = 15.0;
+        g.catapultStrokeM = 91.4; // 300 ft active EMALS LIM power stroke
+        g.glideslopeDeg = 3.5;
+        g.targetWireIndex = 1.0; // 3-wire AAG target Wire #2 (55.0 m)
+        g.catapultCount = 4;
+        g.stobarSpotCount = 0;
+        g.wireCount = 3;         // 3x AAG wires
+        g.elevatorCount = 3;     // 2 stbd fwd + 1 port aft (0 stbd aft)
+        g.jbdCount = 4;
+        g.skiJumpStartXM = 0.0;
+        g.skiJumpLengthM = 0.0;
+        g.skiJumpExitAngleDeg = 0.0;
+        g.maxLaunchEnergyJ = 122.0e6;
+        break;
+    case CarrierClass::Type001LiaoningCv16:
+        g.launchSystem = LaunchSystemKind::StobarSkiJump;
+        g.lengthM = 304.5;
+        g.waterlineLengthM = 270.0;
+        g.flightDeckWidthM = 75.0;
+        g.hullWaterlineWidthM = 35.4;
+        g.deckHeightMslM = 17.5;
+        g.angledDeckDeg = -7.0;
+        g.angledDeckLengthM = 205.0;
+        g.angledDeckWidthM = 24.0;
+        g.rampStartXM = -152.25;
+        g.rampStartYM = 2.0;
+        g.wireCenterFromRampM = 60.0; // 4 wires at 42, 54, 66, 78 m
+        g.wireSpacingM = 12.0;
+        g.wireHalfSpanM = 14.0;
+        g.catapultStrokeM = 0.0;
+        g.glideslopeDeg = 3.5;
+        g.targetWireIndex = 2.0; // Wire #3 (66.0 m)
+        g.catapultCount = 0;
+        g.stobarSpotCount = 3;   // C1 (105 m), C2 (105 m), C3 (195 m)
+        g.wireCount = 4;
+        g.elevatorCount = 2;     // 2 starboard elevators
+        g.jbdCount = 3;
+        g.skiJumpLengthM = 54.0;
+        g.skiJumpStartXM = 0.5 * g.lengthM - g.skiJumpLengthM; // +98.25 m .. +152.25 m
+        g.skiJumpExitAngleDeg = 14.0;
+        g.maxLaunchEnergyJ = 0.0;
+        break;
+    case CarrierClass::Type002ShandongCv17:
+        g = makeCarrierGeometry(CarrierClass::Type001LiaoningCv16);
+        g.carrierClass = CarrierClass::Type002ShandongCv17;
+        g.lengthM = 308.0;
+        g.waterlineLengthM = 272.0;
+        g.angledDeckLengthM = 208.0;
+        g.angledDeckWidthM = 24.5;
+        g.rampStartXM = -154.0;
+        g.skiJumpLengthM = 54.0;
+        g.skiJumpStartXM = 0.5 * g.lengthM - g.skiJumpLengthM; // +100.0 m .. +154.0 m
+        g.skiJumpExitAngleDeg = 12.0; // Optimized 12.0 deg bow ski-jump ramp
+        break;
+    case CarrierClass::Type003FujianCv18:
+        g.launchSystem = LaunchSystemKind::EmalsCatapult;
+        g.lengthM = 316.0;
+        g.waterlineLengthM = 300.0;
+        g.flightDeckWidthM = 76.5;
+        g.hullWaterlineWidthM = 39.5;
+        g.deckHeightMslM = 19.2;
+        g.angledDeckDeg = -8.5;
+        g.angledDeckLengthM = 224.0;
+        g.angledDeckWidthM = 25.5;
+        g.rampStartXM = -158.0;
+        g.rampStartYM = 2.0;
+        g.wireCenterFromRampM = 58.0; // 4 EM wires at 40, 52, 64, 76 m
+        g.wireSpacingM = 12.0;
+        g.wireHalfSpanM = 14.5;
+        g.catapultStrokeM = 96.0;
+        g.glideslopeDeg = 3.5;
+        g.targetWireIndex = 2.0; // Wire #3 (64.0 m)
+        g.catapultCount = 3;     // EXACTLY 3 EMALS (2 bow + 1 angled waist)
+        g.stobarSpotCount = 0;
+        g.wireCount = 4;         // 4 electromagnetic arresting wires
+        g.elevatorCount = 2;     // 2 large starboard elevators
+        g.jbdCount = 3;
+        g.skiJumpStartXM = 0.0;
+        g.skiJumpLengthM = 0.0;
+        g.skiJumpExitAngleDeg = 0.0;
+        g.maxLaunchEnergyJ = 120.0e6;
+        break;
+    }
+    return g;
+}
+
+/// Resolve a USN or PLAN carrier hull number or class token into CarrierClass.
+/// Accepts CVN-68..CVN-79, CV-16..CV-18, 001..003, nimitz, reagan, bush, ford, kennedy, liaoning, shandong, fujian.
+inline bool tryResolveCarrierClass(std::string_view hullOrClass, CarrierClass& outClass) noexcept {
+    std::string norm;
+    norm.reserve(hullOrClass.size());
+    for (char ch : hullOrClass) {
+        const unsigned char uc = static_cast<unsigned char>(ch);
+        if (std::isalnum(uc)) norm.push_back(static_cast<char>(std::tolower(uc)));
+    }
+    if (norm.empty()) return false;
+
+    auto contains = [&](std::string_view tok) { return norm.find(tok) != std::string::npos; };
+    if (contains("liaoning") || contains("cv16") || norm == "16" || norm == "001" || contains("type001") || contains("kuznetsov")) {
+        outClass = CarrierClass::Type001LiaoningCv16;
+        return true;
+    }
+    if (contains("shandong") || contains("cv17") || norm == "17" || norm == "002" || contains("type002")) {
+        outClass = CarrierClass::Type002ShandongCv17;
+        return true;
+    }
+    if (contains("fujian") || contains("cv18") || norm == "18" || norm == "003" || contains("type003")) {
+        outClass = CarrierClass::Type003FujianCv18;
+        return true;
+    }
+    if (contains("ford") || contains("kennedy") || contains("cvn78") || contains("cvn79") ||
+        contains("cvn80") || contains("cvn81") || norm == "78" || norm == "79") {
+        outClass = CarrierClass::FordCvn78;
+        return true;
+    }
+    if (contains("reagan") || contains("bush") || contains("cvn76") || contains("cvn77") ||
+        norm == "76" || norm == "77") {
+        outClass = CarrierClass::NimitzReaganCvn76;
+        return true;
+    }
+    if (contains("nimitz") || contains("eisenhower") || contains("vinson") || contains("roosevelt") ||
+        contains("lincoln") || contains("washington") || contains("stennis") || contains("truman") ||
+        contains("cvn68") || contains("cvn69") || contains("cvn70") || contains("cvn71") ||
+        contains("cvn72") || contains("cvn73") || contains("cvn74") || contains("cvn75") ||
+        norm == "68" || norm == "69" || norm == "70" || norm == "71" ||
+        norm == "72" || norm == "73" || norm == "74" || norm == "75") {
+        outClass = CarrierClass::NimitzCvn68;
+        return true;
+    }
+    return false;
+}
 
 /// Configuration specification for spawning a dynamic aircraft carrier (fsim.ship).
 struct CarrierSpec {
@@ -173,6 +576,50 @@ struct CarrierSpec {
     std::uint64_t seed = 0x43564E3738ull; ///< deterministic wave phase seed
     CarrierGeometry geometry{};
 };
+
+/// Build a CarrierSpec preset for any operational USN or PLAN hull or class identifier
+/// (CVN-68..CVN-79, CV-16..CV-18, 001..003, nimitz, reagan, bush, ford, liaoning, shandong, fujian).
+inline CarrierSpec makeCarrierPreset(std::string_view hullOrClass) {
+    CarrierSpec spec{};
+    CarrierClass cls = CarrierClass::NimitzCvn68;
+    const bool known = tryResolveCarrierClass(hullOrClass, cls);
+    spec.geometry = makeCarrierGeometry(cls);
+
+    // Canonicalize hull designation if caller passed a class alias, or preserve explicit hull number (e.g. CVN-72).
+    std::string norm;
+    norm.reserve(hullOrClass.size());
+    for (char ch : hullOrClass) {
+        const unsigned char uc = static_cast<unsigned char>(ch);
+        if (std::isalnum(uc)) norm.push_back(static_cast<char>(std::toupper(uc)));
+    }
+    if (norm.size() >= 5 && norm.rfind("CVN", 0) == 0 && std::isdigit(static_cast<unsigned char>(norm[3]))) {
+        spec.name = "CVN-" + norm.substr(3);
+    } else if (norm.size() >= 4 && norm.rfind("CV", 0) == 0 && std::isdigit(static_cast<unsigned char>(norm[2]))) {
+        spec.name = "CV-" + norm.substr(2);
+    } else if (known) {
+        switch (cls) {
+        case CarrierClass::NimitzCvn68: spec.name = "CVN-68"; break;
+        case CarrierClass::NimitzReaganCvn76: spec.name = "CVN-76"; break;
+        case CarrierClass::FordCvn78: spec.name = "CVN-78"; break;
+        case CarrierClass::Type001LiaoningCv16: spec.name = "CV-16"; break;
+        case CarrierClass::Type002ShandongCv17: spec.name = "CV-17"; break;
+        case CarrierClass::Type003FujianCv18: spec.name = "CV-18"; break;
+        }
+    } else if (!hullOrClass.empty()) {
+        spec.name = std::string(hullOrClass);
+    } else {
+        spec.name = "CVN-68";
+    }
+
+    // Stable deterministic seed per hull name
+    std::uint64_t h = 0xCBF29CE484222325ull;
+    for (char c : spec.name) {
+        h ^= static_cast<std::uint64_t>(static_cast<unsigned char>(c));
+        h *= 0x100000001B3ull;
+    }
+    spec.seed = h ? h : 0x43564E3738ull;
+    return spec;
+}
 
 /// Instantaneous 6-DOF dynamic state of one aircraft carrier.
 struct CarrierState {
@@ -239,6 +686,9 @@ struct DeckContactSample {
     double angledAlongM = 0.0;            ///< distance forward of stern ramp along angled landing strip
     double angledCrossM = 0.0;            ///< lateral offset (+starboard) from angled centerline
     double frictionCoeff = 0.85;          ///< effective nonskid deck friction
+    // Additive 6-DOF moving-surface kinematics
+    double deckAngularVelEcefRadS[3] = {0.0, 0.0, 0.0}; ///< carrier angular velocity in ECEF (rad/s)
+    double deckSlopePitchRad = 0.0;       ///< local longitudinal ski-jump pitch slope (+upward toward bow, rad)
 };
 
 /// Live rendering state of one carrier's 4 arresting wires, 4 catapults, and IFLOLS meatball.
@@ -389,19 +839,22 @@ inline DeckContactSample sampleDeckContactGeodetic(const CarrierState& st, doubl
     // Quick bounding radius reject (carrier half-diagonal ~ 180 m)
     if (dN * dN + dE * dE > 220.0 * 220.0) return out;
 
-    // Solve for the exact deck surface point (x, y, z_deck = -deckHeightMslM) directly beneath (dN, dE).
-    // R * [x, y, z_d]^T = [dN, dE, dD]^T -> 2x2 linear solve for (x, y) given (dN, dE, z_d).
+    // Solve for the exact deck surface point (x, y, z_deck(x, y)) directly beneath (dN, dE).
+    // R * [x, y, z_d]^T = [dN, dE, dD]^T -> 2x2 linear solve (fixed-point iterated for curved ski-jump ramp).
     const double* R = st.rotationShipToNed;
-    const double zd = -st.geometry.deckHeightMslM;
-    const double rhs0 = dN - R[2] * zd;
-    const double rhs1 = dE - R[5] * zd;
     const double det = R[0] * R[4] - R[1] * R[3];
+    if (std::abs(det) <= 1e-6) return out;
+    double zd = -st.geometry.deckHeightMslM;
     double xDeck = 0.0, yDeck = 0.0;
-    if (std::abs(det) > 1e-6) {
+    const int iters = st.geometry.hasSkiJump() ? 3 : 1;
+    for (int it = 0; it < iters; ++it) {
+        const double rhs0 = dN - R[2] * zd;
+        const double rhs1 = dE - R[5] * zd;
         xDeck = (R[4] * rhs0 - R[1] * rhs1) / det;
         yDeck = (-R[3] * rhs0 + R[0] * rhs1) / det;
-    } else {
-        return out;
+        if (st.geometry.hasSkiJump()) {
+            zd = -st.geometry.deckSurfaceHeightLocalM(xDeck, yDeck);
+        }
     }
 
     const double dD = R[6] * xDeck + R[7] * yDeck + R[8] * zd;
@@ -417,15 +870,14 @@ inline DeckContactSample sampleDeckContactGeodetic(const CarrierState& st, doubl
     mulMat3TVec(R, queryNed, out.shipLocalPosM);
     st.geometry.shipToAngled(xDeck, yDeck, out.angledAlongM, out.angledCrossM);
 
-    // Upward deck normal in NED (-column 2 of R_shipToNed) and ECEF (-column 2 of R_shipToEcef)
-    out.deckNormalNed[0] = -R[2];
-    out.deckNormalNed[1] = -R[5];
-    out.deckNormalNed[2] = -R[8];
-    out.deckNormalEcef[0] = -st.rotationShipToEcef[2];
-    out.deckNormalEcef[1] = -st.rotationShipToEcef[5];
-    out.deckNormalEcef[2] = -st.rotationShipToEcef[8];
+    // Exact 3-D upward deck surface normal including ship 6-DOF roll/pitch AND curved ski-jump ramp slope.
+    const double slopePitchRad = st.geometry.deckSurfaceSlopePitchRad(xDeck, yDeck);
+    out.deckSlopePitchRad = slopePitchRad;
+    const double nLocal[3] = {-std::sin(slopePitchRad), 0.0, -std::cos(slopePitchRad)};
+    mulMat3Vec(R, nLocal, out.deckNormalNed);
+    mulMat3Vec(st.rotationShipToEcef, nLocal, out.deckNormalEcef);
 
-    // Local moving-deck velocity at (xDeck, yDeck, zd)
+    // Local moving-deck velocity at (xDeck, yDeck, zd) and carrier angular velocity in ECEF
     const double deckPtLocal[3] = {xDeck, yDeck, zd};
     shipPointVelocityNed(st, deckPtLocal, out.deckVelocityNedMs);
     double rotVelShip[3];
@@ -435,6 +887,7 @@ inline DeckContactSample sampleDeckContactGeodetic(const CarrierState& st, doubl
     out.deckVelocityEcefMs[0] = st.velocityEcefMs[0] + rotVelEcef[0];
     out.deckVelocityEcefMs[1] = st.velocityEcefMs[1] + rotVelEcef[1];
     out.deckVelocityEcefMs[2] = st.velocityEcefMs[2] + rotVelEcef[2];
+    mulMat3Vec(st.rotationShipToEcef, st.angularRateShipRadS, out.deckAngularVelEcefRadS);
     return out;
 }
 
@@ -526,12 +979,17 @@ struct CarrierDeckTelemetry {
     bool bolterDetected = false;
     bool onCarrierDeck = false;
     double burbleDownMs = 0.0;        ///< instantaneous stern ramp burble downdraft (m/s, +down)
+    // Additive launch mechanics telemetry
+    LaunchSystemKind launchSystem = LaunchSystemKind::SteamCatapult;
+    bool wheelChocksEngaged = false;  ///< STOBAR retractable hydraulic wheel-chock holdbacks active
+    double holdbackTensionN = 0.0;    ///< mechanical holdback bar / chock restraining force (N)
 };
 
 } // namespace fsim::effects
 
 namespace fsim {
 using effects::ArrestPhase;
+using effects::CarrierClass;
 using effects::CarrierDeckTelemetry;
 using effects::CarrierGeometry;
 using effects::CarrierId;
@@ -542,4 +1000,8 @@ using effects::CatapultPhase;
 using effects::DeckContactSample;
 using effects::ICarrierQuery;
 using effects::kNoCarrier;
+using effects::LaunchSystemKind;
+using effects::makeCarrierGeometry;
+using effects::makeCarrierPreset;
+using effects::tryResolveCarrierClass;
 } // namespace fsim

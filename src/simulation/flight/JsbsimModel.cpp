@@ -5,6 +5,7 @@
 #include "foundation/core/Units.h"
 #include "simulation/flight/GroundProvider.h"
 #include "simulation/flight/JsbsimLog.h"
+#include "simulation/flight/MovingGroundProviderV1.h"
 #include "simulation/flight/NativeStepObservationV1.h"
 
 #include <FGFDMExec.h>
@@ -211,7 +212,10 @@ void applyGeneratedRateIntegrator(JSBSim::FGFDMExec& fdm) {
 class ProviderGroundCallback final : public JSBSim::FGGroundCallback {
 public:
     ProviderGroundCallback(std::shared_ptr<const GroundProvider> provider, double semiMajorFt, double semiMinorFt)
-        : provider_(std::move(provider)), a_(semiMajorFt), b_(semiMinorFt) {}
+        : provider_(std::move(provider)),
+          moving_(dynamic_cast<const MovingGroundProviderV1*>(provider_.get())),
+          a_(semiMajorFt),
+          b_(semiMinorFt) {}
 
     // JSBSim asks once per contact point per step. The geodetic conversion
     // (iterative) is done for the first point of a step only; the others -
@@ -251,6 +255,33 @@ public:
             feetPerRadLat_ = a_ * (1.0 - e2) / (w * w * w) + alt;
             feetPerRadLon_ = (a_ / w + alt) * cosLat0_;
         }
+
+        if (moving_) {
+            MovingGroundSampleV1 mg{};
+            if (moving_->sampleMovingGroundV1(lat, lon, units::feetToMetres(alt), mg) && mg.active) {
+                const double nMag = std::hypot(std::hypot(mg.normalEcef[0], mg.normalEcef[1]), mg.normalEcef[2]);
+                if (nMag > 1e-9) {
+                    normal = JSBSim::FGColumnVector3(mg.normalEcef[0] / nMag,
+                                                     mg.normalEcef[1] / nMag,
+                                                     mg.normalEcef[2] / nMag);
+                } else {
+                    const double cosLat = std::cos(lat);
+                    normal = JSBSim::FGColumnVector3(cosLat * std::cos(lon), cosLat * std::sin(lon), std::sin(lat));
+                }
+                vel = JSBSim::FGColumnVector3(units::metresToFeet(mg.velocityEcefMs[0]),
+                                              units::metresToFeet(mg.velocityEcefMs[1]),
+                                              units::metresToFeet(mg.velocityEcefMs[2]));
+                angularVel = JSBSim::FGColumnVector3(mg.angularVelEcefRadS[0],
+                                                     mg.angularVelEcefRadS[1],
+                                                     mg.angularVelEcefRadS[2]);
+                const double terrainFt = units::metresToFeet(mg.heightAboveEllipsoidM);
+                contact.SetEllipse(a_, b_);
+                contact.SetPositionGeodetic(lon, lat, terrainFt);
+                deepestFt_ = std::min(deepestFt_, alt - terrainFt);
+                return alt - terrainFt;
+            }
+        }
+
         const double cosLat = std::cos(lat);
         normal = JSBSim::FGColumnVector3(cosLat * std::cos(lon), cosLat * std::sin(lon), std::sin(lat));
 
@@ -260,6 +291,8 @@ public:
         deepestFt_ = std::min(deepestFt_, alt - terrainFt);
         return alt - terrainFt;
     }
+
+    const MovingGroundProviderV1* movingProvider() const noexcept { return moving_; }
 
     /// The lowest a point it was asked about stood above the terrain under it, in the last step's queries (feet; + above):
     /// its CG's and every contact point's - the gear's and the structure's.
@@ -281,6 +314,7 @@ private:
     static constexpr double kLocalFt = 100.0; // points this close to a step's first share its frame
 
     std::shared_ptr<const GroundProvider> provider_;
+    const MovingGroundProviderV1* moving_ = nullptr;
     double a_, b_;
     // The step's first point (ECEF feet) and its local frame; one vehicle's
     // callback is only ever called from the thread stepping that vehicle.
@@ -1132,10 +1166,27 @@ void JsbsimModel::applyInitialConditions(const InitialConditions& ic) {
         // Start with the CG a gear-height above the provider's terrain; the
         // ground trim after RunIC() then settles the gear onto the local slope.
         // (AGL 0 would bury the gear and launch the aircraft off its springs.)
-        const double terrainM = ground_->heightAboveEllipsoidM(units::degreesToRadians(ic.latitudeDeg),
-                                                               units::degreesToRadians(ic.longitudeDeg));
+        const double latRad = units::degreesToRadians(ic.latitudeDeg);
+        const double lonRad = units::degreesToRadians(ic.longitudeDeg);
+        const double terrainM = ground_->heightAboveEllipsoidM(latRad, lonRad);
         IC->SetTerrainElevationFtIC(units::metresToFeet(terrainM));
         IC->SetAltitudeAGLFtIC(units::metresToFeet(kGroundSpawnCgHeightM));
+        // When spawning stationary on a moving surface (e.g. steaming aircraft carrier),
+        // initialize the aircraft's NED velocity to match the moving deck underneath it
+        // so JSBSim's FGLGear tires begin at zero relative slip rather than skidding aft.
+        const bool explicitVel = std::isfinite(ic.velocityNedMs[0]) && std::isfinite(ic.velocityNedMs[1]) &&
+                                 std::isfinite(ic.velocityNedMs[2]);
+        const bool defaultOrZeroAirspeed = !(ic.airspeedTrueMs > 0.1) || std::abs(ic.airspeedTrueMs - 60.0) < 1e-6;
+        if (!explicitVel && defaultOrZeroAirspeed) {
+            if (const auto* moving = static_cast<const ProviderGroundCallback*>(groundCallback_)->movingProvider()) {
+                MovingGroundSampleV1 mg{};
+                if (moving->sampleMovingGroundV1(latRad, lonRad, terrainM + kGroundSpawnCgHeightM, mg) && mg.active) {
+                    IC->SetVNorthFpsIC(units::metresToFeet(mg.velocityNedMs[0]));
+                    IC->SetVEastFpsIC(units::metresToFeet(mg.velocityNedMs[1]));
+                    IC->SetVDownFpsIC(units::metresToFeet(mg.velocityNedMs[2]));
+                }
+            }
+        }
     } else {
         IC->SetAltitudeASLFtIC(units::metresToFeet(ic.altitudeMslM));
         // flying: its gear up, where its command puts it (a load's model has it down, and it took 5 s to come up - with its

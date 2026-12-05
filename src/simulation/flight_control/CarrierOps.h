@@ -128,13 +128,16 @@ public:
 
     Phase phase() const noexcept { return phase_; }
     double minBowClearanceMslM() const noexcept { return minBowMslM_; }
+    bool isStobar() const noexcept { return isStobar_; }
 
 private:
     Phase phase_ = Phase::Tension;
     effects::CarrierId carrierId_ = effects::kNoCarrier;
     int catapultIdx_ = 0;
+    bool isStobar_ = false;
     double launchHeadingRad_ = 0.0;
     double deckHeightM_ = 20.1;
+    double lipHeightM_ = 20.1;
     double climbAltM_ = 152.4;      ///< 500 ft clearing altitude
     double targetSpeedMs_ = 150.0;
     double minBowMslM_ = 1e9;
@@ -239,6 +242,7 @@ private:
     double hookToEyeM_ = 2.05;
     bool hookDown_ = true;
     bool gearUp_ = false;
+    bool wireCaughtSeen_ = false;
     double lastS_ = -1.0;
     double lastRelSpeedMs_ = 0.0;
     double relAccelMs2_ = 0.0;

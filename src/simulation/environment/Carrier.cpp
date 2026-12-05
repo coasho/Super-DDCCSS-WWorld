@@ -109,11 +109,13 @@ void CarrierFleet::evaluateStateAt(Entry& e, double simTimeS) noexcept {
     const double steadyEastMs = st.steadySpeedMs * sH;
 
     // 2. Deterministic 6-DOF wave-spectrum motion & exact analytic derivatives
-    // Nimitz/Ford ~100,000-ton CVN Response Amplitude Operators (RAOs):
+    // Hydrodynamic RAOs scaled by hull length L and waterline beam B:
     const double L = std::max(st.geometry.lengthM, 100.0);
     const double B = std::max(st.geometry.hullWaterlineWidthM, 20.0);
-    const double rollNatOmega = kTwoPi / 14.0;  // CVN natural roll period ~14 s
-    const double pitchNatOmega = kTwoPi / 9.2;  // CVN natural pitch period ~9.2 s
+    const double rollNatPeriodS = 14.0 * std::sqrt(B / 40.8);
+    const double pitchNatPeriodS = 9.2 * std::sqrt(L / 332.8);
+    const double rollNatOmega = kTwoPi / std::max(rollNatPeriodS, 6.0);
+    const double pitchNatOmega = kTwoPi / std::max(pitchNatPeriodS, 5.0);
 
     double surge = 0.0, dSurge = 0.0;
     double sway = 0.0, dSway = 0.0;
@@ -215,6 +217,22 @@ CarrierId CarrierFleet::addCarrier(const CarrierSpec& spec) {
     std::lock_guard<std::mutex> lock(mutex_);
     Entry e{};
     e.spec = spec;
+    // If caller left CarrierGeometry at untouched default Nimitz values while naming a
+    // specific carrier class/hull (e.g. CV-16, CV-17, CV-18, CVN-76, CVN-78 via C/Python API),
+    // resolve its factual class geometry automatically.
+    const bool untouchedDefaultGeom =
+        (spec.geometry.carrierClass == CarrierClass::NimitzCvn68) &&
+        (std::abs(spec.geometry.lengthM - 332.8) < 1e-6) &&
+        (std::abs(spec.geometry.flightDeckWidthM - 76.8) < 1e-6) &&
+        (std::abs(spec.geometry.deckHeightMslM - 20.1) < 1e-6) &&
+        (spec.geometry.catapultCount == 4) &&
+        (spec.geometry.wireCount == 4) &&
+        (spec.geometry.skiJumpExitAngleDeg == 0.0);
+    CarrierClass resolvedClass = CarrierClass::NimitzCvn68;
+    if (untouchedDefaultGeom && tryResolveCarrierClass(spec.name, resolvedClass) &&
+        resolvedClass != CarrierClass::NimitzCvn68) {
+        e.spec.geometry = makeCarrierGeometry(resolvedClass);
+    }
     e.spec.speedMs = std::clamp(spec.speedMs, 0.0, 16.0);
     e.spec.seaState = std::clamp(spec.seaState, 0, 6);
     e.baseLatRad = spec.latitudeRad;
@@ -359,7 +377,7 @@ bool CarrierFleet::deckElevationAt(double latRad, double lonRad, double& deckMsl
     std::lock_guard<std::mutex> lock(mutex_);
     for (const Entry& e : carriers_) {
         const DeckContactSample s = carrier_math::sampleDeckContactGeodetic(
-            e.state, latRad, lonRad, e.state.geometry.deckHeightMslM);
+            e.state, latRad, lonRad, e.state.geometry.deckHeightMslM + 10.0);
         if (s.onDeckFootprint) {
             deckMslOut = s.deckHeightMslM;
             return true;
@@ -522,7 +540,8 @@ void CarrierFleet::updateVisualIflols(CarrierId id, double meatballNorm, bool wa
 CarrierGroundProvider::CarrierGroundProvider(std::shared_ptr<const CarrierFleet> fleet,
                                              std::shared_ptr<const sim::GroundProvider> baseGround)
     : fleet_(std::move(fleet)),
-      base_(baseGround ? std::move(baseGround) : std::make_shared<sim::FlatGround>(0.0)) {}
+      base_(baseGround ? std::move(baseGround) : std::make_shared<sim::FlatGround>(0.0)),
+      baseMoving_(dynamic_cast<const sim::MovingGroundProviderV1*>(base_.get())) {}
 
 double CarrierGroundProvider::heightAboveEllipsoidM(double latitudeRad, double longitudeRad) const {
     double deckH = 0.0;
@@ -547,6 +566,29 @@ double CarrierGroundProvider::resolutionM() const noexcept {
     return fleet_ && fleet_->carrierCount() > 0 ? 1.0 : base_->resolutionM();
 }
 
+bool CarrierGroundProvider::sampleMovingGroundV1(double latitudeRad, double longitudeRad, double altMslM,
+                                                 sim::MovingGroundSampleV1& out) const noexcept {
+    out = sim::MovingGroundSampleV1{};
+    if (fleet_) {
+        DeckContactSample sample{};
+        if (fleet_->sampleDeckContact(latitudeRad, longitudeRad, altMslM, sample) && sample.isCarrierDeck) {
+            out.active = true;
+            out.heightAboveEllipsoidM = sample.deckHeightMslM;
+            for (int k = 0; k < 3; ++k) {
+                out.normalEcef[k] = sample.deckNormalEcef[k];
+                out.velocityEcefMs[k] = sample.deckVelocityEcefMs[k];
+                out.angularVelEcefRadS[k] = sample.deckAngularVelEcefRadS[k];
+                out.velocityNedMs[k] = sample.deckVelocityNedMs[k];
+            }
+            return true;
+        }
+    }
+    if (baseMoving_) {
+        return baseMoving_->sampleMovingGroundV1(latitudeRad, longitudeRad, altMslM, out);
+    }
+    return false;
+}
+
 // ============================================================================
 // CarrierDeckEffect
 // ============================================================================
@@ -561,10 +603,15 @@ void CarrierDeckEffect::onReset() {
     hookCommanded_ = false;
     fireRequested_ = false;
     tensionTimerS_ = 0.0;
+    holdbackChargeTimerS_ = 0.0;
+    holdbackReleaseLoadN_ = 0.0;
+    calibratedMeanShuttleForceN_ = 0.0;
+    holdbackLoading_ = false;
     strokeStartS_ = -1.0;
     strokeStartSpeedMs_ = 0.0;
     wireEngageSpeedMs_ = 0.0;
     wireEngageAlongM_ = 0.0;
+    arrestRetractTimerS_ = 0.0;
     prevHookValid_ = false;
     prevSimTimeS_ = -1.0;
     weightCached_ = false;
@@ -580,10 +627,20 @@ void CarrierDeckEffect::armCatapult(int catIndex, double targetEndAirspeedMs) {
     tel_.catapultPeakG = 0.0;
     tel_.catapultEndAirspeedMs = 0.0;
     tel_.catapultStrokeDurationS = 0.0;
+    tel_.wheelChocksEngaged = false;
+    tel_.holdbackTensionN = 0.0;
     if (targetEndAirspeedMs > 30.0) cfg_.targetCatapultEndAirspeedMs = targetEndAirspeedMs;
     fireRequested_ = false;
     tensionTimerS_ = 0.0;
+    holdbackChargeTimerS_ = 0.0;
+    holdbackReleaseLoadN_ = 0.0;
+    calibratedMeanShuttleForceN_ = 0.0;
+    holdbackLoading_ = false;
     strokeStartS_ = -1.0;
+}
+
+void CarrierDeckEffect::armStobarSpot(int spotIndex) {
+    armCatapult(std::clamp(spotIndex, 0, static_cast<int>(CarrierGeometry::kMaxStobarSpots) - 1), 0.0);
 }
 
 void CarrierDeckEffect::fireCatapult() {
@@ -591,11 +648,18 @@ void CarrierDeckEffect::fireCatapult() {
     fireRequested_ = true;
 }
 
+void CarrierDeckEffect::releaseWheelChocks() {
+    fireCatapult();
+}
+
 void CarrierDeckEffect::abortCatapult() {
     std::lock_guard<std::mutex> lock(mutex_);
     tel_.catapultPhase = CatapultPhase::Aborted;
     tel_.catapultForceN = 0.0;
+    tel_.wheelChocksEngaged = false;
+    tel_.holdbackTensionN = 0.0;
     fireRequested_ = false;
+    holdbackLoading_ = false;
     if (fleet_ && tel_.carrierId != kNoCarrier && tel_.catapultIndex >= 0) {
         fleet_->updateVisualCatapult(tel_.carrierId, tel_.catapultIndex, false, 0.0);
     }
@@ -728,115 +792,212 @@ void CarrierDeckEffect::apply(EffectContext& ctx) {
     const double throttleMax = s.engineCount > 0 ? s.throttlePosition[0] : 0.0;
 
     // ------------------------------------------------------------------------
-    // 2. Catapult Launch Physics (Hookup -> Tension -> Stroke -> Released)
+    // 2. Physical CATOBAR (Steam C-13 / EMALS) & STOBAR Wheel-Chock Launch
     // ------------------------------------------------------------------------
+    tel_.launchSystem = carrier.geometry.launchSystem;
     if (tel_.catapultPhase == CatapultPhase::Hookup ||
         tel_.catapultPhase == CatapultPhase::Tension ||
         tel_.catapultPhase == CatapultPhase::Stroke) {
-        const auto cat = carrier.geometry.catapultTrack(static_cast<std::size_t>(std::max(tel_.catapultIndex, 0)));
-        const double eCatShip[3] = {std::cos(cat.headingOffsetRad), std::sin(cat.headingOffsetRad), 0.0};
-        const double eLatShip[3] = {-std::sin(cat.headingOffsetRad), std::cos(cat.headingOffsetRad), 0.0};
-        double eCatNed[3], eLatNed[3];
-        carrier_math::mulMat3Vec(carrier.rotationShipToNed, eCatShip, eCatNed);
-        carrier_math::mulMat3Vec(carrier.rotationShipToNed, eLatShip, eLatNed);
+        const bool isStobar = (carrier.geometry.launchSystem == LaunchSystemKind::StobarSkiJump) ||
+                              (carrier.geometry.activeCatapultCount() == 0);
+        if (isStobar) {
+            // STOBAR hydraulic wheel-chock holdbacks (PLAN Type 001 Liaoning / Type 002 Shandong):
+            // Retractable wheel blocks restrain main gear at spot C1/C2 (105 m) or C3 (195 m)
+            // while engines spool to full AB; once dropped, ZERO external catapult thrust is applied
+            // and the aircraft accelerates under own jet thrust up the 3-D curved ski-jump ramp.
+            const auto spot = carrier.geometry.stobarSpot(static_cast<std::size_t>(std::max(tel_.catapultIndex, 0)));
+            const double eSpotShip[3] = {std::cos(spot.headingOffsetRad), std::sin(spot.headingOffsetRad), 0.0};
+            double eSpotNed[3];
+            carrier_math::mulMat3Vec(carrier.rotationShipToNed, eSpotShip, eSpotNed);
 
-        // Aircraft CG position along & across catapult track in ship-body frame
-        const double dxShip = deck.shipLocalPosM[0] - cat.startX;
-        const double dyShip = deck.shipLocalPosM[1] - cat.startY;
-        const double sCat = dxShip * eCatShip[0] + dyShip * eCatShip[1];
-        const double yCat = dxShip * eLatShip[0] + dyShip * eLatShip[1];
-        const double vAlong = dot3(vRelNed, eCatNed);
-        const double vLat = dot3(vRelNed, eLatNed);
-        const double catHeadingNed = wrapTwoPi(carrier.yawRad + cat.headingOffsetRad);
-        const double yawErr = wrapPi(catHeadingNed - s.eulerRad[2]);
+            const double dxShip = deck.shipLocalPosM[0] - spot.startX;
+            const double dyShip = deck.shipLocalPosM[1] - spot.startY;
+            const double sSpot = dxShip * eSpotShip[0] + dyShip * eSpotShip[1];
+            const double vAlong = dot3(vRelNed, eSpotNed);
+            tel_.catapultStrokeM = std::max(0.0, sSpot);
 
-        tel_.catapultStrokeM = std::max(0.0, sCat);
-
-        if (tel_.catapultPhase == CatapultPhase::Hookup || tel_.catapultPhase == CatapultPhase::Tension) {
-            if (throttleMax >= 0.85 || fireRequested_) {
-                tel_.catapultPhase = CatapultPhase::Tension;
-                tensionTimerS_ += dt;
-            }
-            // Holdback fitting locks aircraft on catapult start moving with the 6-DOF deck
-            const double fAx = std::clamp(-massKg * (45.0 * sCat + 16.0 * vAlong) - totalThrustN,
-                                          -6.0 * massKg * kG, 6.0 * massKg * kG);
-            const double fLat = std::clamp(-massKg * (45.0 * yCat + 16.0 * vLat),
-                                           -4.0 * massKg * kG, 4.0 * massKg * kG);
-            const double fNed[3] = {
-                fAx * eCatNed[0] + fLat * eLatNed[0],
-                fAx * eCatNed[1] + fLat * eLatNed[1],
-                fAx * eCatNed[2] + fLat * eLatNed[2]
-            };
-            double fBody[3];
-            addNedForceAsBody(fNed, fBody);
-            const double yawTorque = std::clamp(massKg * 18.0 * yawErr - massKg * 6.0 * s.angularRateBodyRadS[2],
-                                                -2.5e5, 2.5e5);
-            ctx.addMomentBody(0.0, 0.0, yawTorque);
-            tel_.catapultForceN = fAx;
-
-            // Release holdback once engines spooled / fire requested
-            const bool readyToFire = (fireRequested_ && tensionTimerS_ >= 0.15) ||
-                                     (throttleMax >= 0.88 && tensionTimerS_ >= 0.40);
-            if (readyToFire) {
-                tel_.catapultPhase = CatapultPhase::Stroke;
-                strokeStartS_ = ctx.simTime;
-                strokeStartSpeedMs_ = std::max(0.0, vAlong);
-            }
-        } else if (tel_.catapultPhase == CatapultPhase::Stroke) {
-            const double strokeT = std::max(0.0, ctx.simTime - strokeStartS_);
-            const double strokeLen = std::max(cat.strokeM, 50.0);
-            const double progress = std::clamp(sCat / strokeLen, 0.0, 1.0);
-
-            // Real Wind-Over-Deck along the catapult axis (positive headwind helps launch)
-            const double wodHead = (deck.deckVelocityNedMs[0] - ambientWindNed[0]) * eCatNed[0] +
-                                   (deck.deckVelocityNedMs[1] - ambientWindNed[1]) * eCatNed[1];
-            const double massScale = std::sqrt(std::clamp(massKg / std::max(cfg_.referenceMassKg, 1000.0), 0.75, 1.55));
-            const double targetAirspeed = cfg_.targetCatapultEndAirspeedMs * massScale;
-            const double targetDeckEndSpeed = std::max(54.0, targetAirspeed - std::max(wodHead, 0.0));
-
-            // EMALS/steam mass-calibrated constant-acceleration energy profile with smooth 0.18 s ramp-in
-            const double v0 = std::max(strokeStartSpeedMs_, 0.0);
-            const double aNom = std::max((targetDeckEndSpeed * targetDeckEndSpeed - v0 * v0) / (2.0 * strokeLen), 12.0);
-            const double ramp = strokeT < 0.18 ? std::sin(0.5 * kPi * (strokeT / 0.18)) : 1.0;
-            const double vRef = std::sqrt(v0 * v0 + (targetDeckEndSpeed * targetDeckEndSpeed - v0 * v0) * progress);
-
-            // Closed-loop shuttle force accounts for aero drag, engine thrust, and deck slope automatically
-            const double aCmd = 1.08 * aNom * ramp + 5.0 * (vRef - vAlong);
-            const double fShuttle = std::clamp(massKg * aCmd - 0.15 * totalThrustN, 0.0, 5.2 * massKg * kG);
-            const double fLat = std::clamp(-massKg * (38.0 * yCat + 14.0 * vLat),
-                                           -3.5 * massKg * kG, 3.5 * massKg * kG);
-
-            const double fNed[3] = {
-                fShuttle * eCatNed[0] + fLat * eLatNed[0],
-                fShuttle * eCatNed[1] + fLat * eLatNed[1],
-                fShuttle * eCatNed[2] + fLat * eLatNed[2]
-            };
-            double fBody[3];
-            addNedForceAsBody(fNed, fBody);
-
-            // Launch-bar nose gear rail keeps yaw aligned cleanly with catapult slot
-            const double yawTorque = std::clamp(massKg * 22.0 * yawErr - massKg * 7.0 * s.angularRateBodyRadS[2],
-                                                -3.0e5, 3.0e5);
-            ctx.addMomentBody(0.0, 0.0, yawTorque);
-
-            tel_.catapultForceN = fShuttle;
-            tel_.catapultStrokeDurationS = strokeT;
-            const double gLong = (fShuttle + totalThrustN) / (massKg * kG);
-            tel_.catapultPeakG = std::max(tel_.catapultPeakG, gLong);
-            fleet_->updateVisualCatapult(carrier.id, tel_.catapultIndex, true, progress);
-
-            // Release at shuttle water-brake end (94.5 m) or bow edge
-            if (sCat >= strokeLen || !deck.onDeckFootprint) {
-                tel_.catapultPhase = CatapultPhase::Released;
-                tel_.catapultEndAirspeedMs = s.airspeedTrueMs;
+            if (tel_.catapultPhase == CatapultPhase::Hookup || tel_.catapultPhase == CatapultPhase::Tension) {
+                tel_.wheelChocksEngaged = true;
                 tel_.catapultForceN = 0.0;
-                fleet_->updateVisualCatapult(carrier.id, tel_.catapultIndex, false, 1.0);
+                if (throttleMax >= 0.85 || fireRequested_) {
+                    tel_.catapultPhase = CatapultPhase::Tension;
+                    tensionTimerS_ += dt;
+                }
+                // Mechanical hydraulic wheel-chock pocket resists forward thrust while raised;
+                // lateral restraint and weight support come natively from JSBSim FGLGear on the moving deck.
+                const double fChock = std::clamp(-totalThrustN - massKg * (32.0 * sSpot + 12.0 * vAlong),
+                                                 -3.0 * massKg * kG, 1.5 * massKg * kG);
+                const double fNed[3] = {fChock * eSpotNed[0], fChock * eSpotNed[1], fChock * eSpotNed[2]};
+                double fBody[3];
+                addNedForceAsBody(fNed, fBody);
+                tel_.holdbackTensionN = std::max(0.0, -fChock);
+
+                const bool readyToDropChocks = (fireRequested_ && tensionTimerS_ >= 0.15) ||
+                                               (throttleMax >= 0.90 && tensionTimerS_ >= 0.45);
+                if (readyToDropChocks) {
+                    tel_.catapultPhase = CatapultPhase::Stroke;
+                    tel_.wheelChocksEngaged = false;
+                    tel_.holdbackTensionN = 0.0;
+                    strokeStartS_ = ctx.simTime;
+                    strokeStartSpeedMs_ = std::max(0.0, vAlong);
+                }
+            } else if (tel_.catapultPhase == CatapultPhase::Stroke) {
+                // Wheel chocks dropped flush into deck: pure own-engine takeoff run up the 3-D ski-jump!
+                const double runT = std::max(0.0, ctx.simTime - strokeStartS_);
+                tel_.wheelChocksEngaged = false;
+                tel_.holdbackTensionN = 0.0;
+                tel_.catapultForceN = 0.0;
+                tel_.catapultStrokeDurationS = runT;
+                const double gLong = std::max(0.0, s.accelerationBodyMs2[0] / kG);
+                tel_.catapultPeakG = std::max(tel_.catapultPeakG, gLong);
+
+                if (sSpot >= spot.runLengthM - 0.5 || !deck.onDeckFootprint || (!s.onGround && sSpot > 35.0)) {
+                    tel_.catapultPhase = CatapultPhase::Released;
+                    tel_.catapultEndAirspeedMs = s.airspeedTrueMs;
+                }
+            }
+        } else {
+            // CATOBAR physical launch: mechanical holdback bar release threshold + open-loop
+            // steam C-13 cylinder adiabatic expansion OR EMALS flat linear-motor thrust profile.
+            tel_.wheelChocksEngaged = false;
+            const auto cat = carrier.geometry.catapultTrack(static_cast<std::size_t>(std::max(tel_.catapultIndex, 0)));
+            const double eCatShip[3] = {std::cos(cat.headingOffsetRad), std::sin(cat.headingOffsetRad), 0.0};
+            const double eLatShip[3] = {-std::sin(cat.headingOffsetRad), std::cos(cat.headingOffsetRad), 0.0};
+            double eCatNed[3], eLatNed[3];
+            carrier_math::mulMat3Vec(carrier.rotationShipToNed, eCatShip, eCatNed);
+            carrier_math::mulMat3Vec(carrier.rotationShipToNed, eLatShip, eLatNed);
+
+            const double dxShip = deck.shipLocalPosM[0] - cat.startX;
+            const double dyShip = deck.shipLocalPosM[1] - cat.startY;
+            const double sCat = dxShip * eCatShip[0] + dyShip * eCatShip[1];
+            const double yCat = dxShip * eLatShip[0] + dyShip * eLatShip[1];
+            const double vAlong = dot3(vRelNed, eCatNed);
+            const double vLat = dot3(vRelNed, eLatNed);
+            const double catHeadingNed = wrapTwoPi(carrier.yawRad + cat.headingOffsetRad);
+            const double yawErr = wrapPi(catHeadingNed - s.eulerRad[2]);
+
+            tel_.catapultStrokeM = std::max(0.0, sCat);
+
+            if (tel_.catapultPhase == CatapultPhase::Hookup || tel_.catapultPhase == CatapultPhase::Tension) {
+                if (throttleMax >= 0.85 || fireRequested_) {
+                    tel_.catapultPhase = CatapultPhase::Tension;
+                    tensionTimerS_ += dt;
+                }
+                // Mechanical holdback fitting calibrated release load (e.g. ~290 kN for 16 t F/A-18C).
+                holdbackReleaseLoadN_ = std::max(1.45 * totalThrustN, 1.95 * massKg * kG);
+
+                const bool triggerFire = (fireRequested_ && tensionTimerS_ >= 0.15) ||
+                                         (throttleMax >= 0.88 && tensionTimerS_ >= 0.35);
+                if (triggerFire) {
+                    holdbackLoading_ = true;
+                    holdbackChargeTimerS_ += dt;
+                }
+                // Pre-release steam valve / EMALS stator energization pulls forward against holdback bar.
+                const double chargeFrac = holdbackLoading_ ? std::clamp(holdbackChargeTimerS_ / 0.10, 0.0, 1.25) : 0.0;
+                const double shuttlePreloadN = chargeFrac * holdbackReleaseLoadN_;
+                const double axialTensionN = totalThrustN + shuttlePreloadN;
+
+                if (holdbackLoading_ && axialTensionN >= holdbackReleaseLoadN_) {
+                    // Holdback bar reaches calibrated release tension and snaps cleanly to zero!
+                    // Weight Board calibrates cylinder pressure / EMALS current ONCE at release
+                    // from gross weight & WOD; zero closed-loop velocity tracking during stroke.
+                    const double strokeLen = std::max(cat.strokeM, 50.0);
+                    const double wodHead = (deck.deckVelocityNedMs[0] - ambientWindNed[0]) * eCatNed[0] +
+                                           (deck.deckVelocityNedMs[1] - ambientWindNed[1]) * eCatNed[1];
+                    const double massScale = std::sqrt(std::clamp(massKg / std::max(cfg_.referenceMassKg, 1000.0), 0.75, 1.55));
+                    const double targetAirspeed = std::max(cfg_.targetCatapultEndAirspeedMs, cfg_.targetCatapultEndAirspeedMs * massScale);
+                    const double targetDeckEndSpeed = std::max(54.0, targetAirspeed - std::max(wodHead, 0.0));
+                    const double v0 = std::max(vAlong, 0.0);
+
+                    const double fKineticMean = 0.5 * massKg * std::max(targetDeckEndSpeed * targetDeckEndSpeed - v0 * v0, 0.0) / strokeLen;
+                    // Account for open-loop mean aero drag + tire rolling resistance minus aircraft engine thrust
+                    const double fAeroRollLossEst = 0.14 * massKg * kG;
+                    const double fRawMean = fKineticMean + fAeroRollLossEst - 0.75 * totalThrustN;
+                    const double fEnergyCap = (carrier.geometry.maxLaunchEnergyJ > 1.0e6)
+                                                  ? (carrier.geometry.maxLaunchEnergyJ / strokeLen)
+                                                  : (4.5 * massKg * kG);
+                    calibratedMeanShuttleForceN_ = std::clamp(fRawMean, 1.15 * massKg * kG, std::min(fEnergyCap, 4.4 * massKg * kG));
+
+                    tel_.catapultPhase = CatapultPhase::Stroke;
+                    tel_.holdbackTensionN = 0.0;
+                    holdbackLoading_ = false;
+                    strokeStartS_ = ctx.simTime;
+                    strokeStartSpeedMs_ = v0;
+                } else {
+                    // Holdback rod restrains nose gear at shuttle start while nose gear rides in track slot
+                    const double fRestrain = std::clamp(-totalThrustN - massKg * (42.0 * sCat + 15.0 * vAlong),
+                                                        -5.0 * massKg * kG, 3.0 * massKg * kG);
+                    const double fSlotLat = std::clamp(-massKg * (35.0 * yCat + 12.0 * vLat),
+                                                       -3.0 * massKg * kG, 3.0 * massKg * kG);
+                    const double fNed[3] = {
+                        fRestrain * eCatNed[0] + fSlotLat * eLatNed[0],
+                        fRestrain * eCatNed[1] + fSlotLat * eLatNed[1],
+                        fRestrain * eCatNed[2] + fSlotLat * eLatNed[2]
+                    };
+                    double fBody[3];
+                    addNedForceAsBody(fNed, fBody);
+                    const double yawTorque = std::clamp(massKg * 16.0 * yawErr - massKg * 5.0 * s.angularRateBodyRadS[2],
+                                                        -2.0e5, 2.0e5);
+                    ctx.addMomentBody(0.0, 0.0, yawTorque);
+                    tel_.holdbackTensionN = axialTensionN;
+                    tel_.catapultForceN = shuttlePreloadN;
+                }
+            } else if (tel_.catapultPhase == CatapultPhase::Stroke) {
+                const double strokeT = std::max(0.0, ctx.simTime - strokeStartS_);
+                const double strokeLen = std::max(cat.strokeM, 50.0);
+                const double xi = std::clamp(sCat / strokeLen, 0.0, 1.0);
+
+                // Open-loop physical force profile (NO velocity-tracking error feedback):
+                //  - Steam C-13: rapid 0.08 s valve opening, 1.38x early cylinder pressure peak, adiabatic expansion decay to 0.66x.
+                //  - EMALS LIM: smooth 0.15 s inverter ramp-in, flat 1.04x constant-force plateau, lower peak airframe G.
+                double profile = 1.0;
+                if (carrier.geometry.launchSystem == LaunchSystemKind::SteamCatapult) {
+                    const double valveRamp = strokeT < 0.08 ? std::sin(0.5 * kPi * (strokeT / 0.08)) : 1.0;
+                    const double expansion = 1.38 - 0.72 * xi;
+                    const double waterBrake = xi > 0.96 ? std::max(0.0, (1.0 - xi) / 0.04) : 1.0;
+                    profile = valveRamp * expansion * waterBrake;
+                } else {
+                    const double currentRamp = strokeT < 0.15 ? std::sin(0.5 * kPi * (strokeT / 0.15)) : 1.0;
+                    const double eddyBrake = xi > 0.96 ? std::max(0.0, (1.0 - xi) / 0.04) : 1.0;
+                    profile = currentRamp * 1.04 * eddyBrake;
+                }
+
+                const double fShuttle = std::clamp(calibratedMeanShuttleForceN_ * profile, 0.0, 5.0 * massKg * kG);
+                // Nose launch-bar rail slot keeps nose gear tracking the catapult channel
+                const double fLat = std::clamp(-massKg * (35.0 * yCat + 12.0 * vLat),
+                                               -3.0 * massKg * kG, 3.0 * massKg * kG);
+                const double fNed[3] = {
+                    fShuttle * eCatNed[0] + fLat * eLatNed[0],
+                    fShuttle * eCatNed[1] + fLat * eLatNed[1],
+                    fShuttle * eCatNed[2] + fLat * eLatNed[2]
+                };
+                double fBody[3];
+                addNedForceAsBody(fNed, fBody);
+
+                const double yawTorque = std::clamp(massKg * 18.0 * yawErr - massKg * 6.0 * s.angularRateBodyRadS[2],
+                                                    -2.5e5, 2.5e5);
+                ctx.addMomentBody(0.0, 0.0, yawTorque);
+
+                tel_.holdbackTensionN = 0.0;
+                tel_.catapultForceN = fShuttle;
+                tel_.catapultStrokeDurationS = strokeT;
+                const double gLong = (fShuttle + totalThrustN) / (massKg * kG);
+                tel_.catapultPeakG = std::max(tel_.catapultPeakG, gLong);
+                fleet_->updateVisualCatapult(carrier.id, tel_.catapultIndex, true, xi);
+
+                // Release at shuttle brake end or bow edge
+                if (sCat >= strokeLen || !deck.onDeckFootprint) {
+                    tel_.catapultPhase = CatapultPhase::Released;
+                    tel_.catapultEndAirspeedMs = s.airspeedTrueMs;
+                    tel_.catapultForceN = 0.0;
+                    fleet_->updateVisualCatapult(carrier.id, tel_.catapultIndex, false, 1.0);
+                }
             }
         }
     }
 
     // ------------------------------------------------------------------------
-    // 3. Tailhook & 4-Wire Mk 7 Mod 3 Hydraulic Arrestment Physics
+    // 3. Tailhook & 3/4-Wire Hydraulic / AAG / EM Arrestment Physics
     // ------------------------------------------------------------------------
     const double hookTarget = hookCommanded_ ? 1.0 : 0.0;
     if (tel_.hookDeployed01 < hookTarget) {
@@ -857,28 +1018,24 @@ void CarrierDeckEffect::apply(EffectContext& ctx) {
 
     const double aAng = carrier.geometry.angledDeckRad();
     const double eAngShip[3] = {std::cos(aAng), std::sin(aAng), 0.0};
-    const double eAngLatShip[3] = {-std::sin(aAng), std::cos(aAng), 0.0};
-    double eAngNed[3], eAngLatNed[3];
+    double eAngNed[3];
     carrier_math::mulMat3Vec(carrier.rotationShipToNed, eAngShip, eAngNed);
-    carrier_math::mulMat3Vec(carrier.rotationShipToNed, eAngLatShip, eAngLatNed);
     const double vAlongAngled = dot3(vRelNed, eAngNed);
-    const double vCrossAngled = dot3(vRelNed, eAngLatNed);
 
-    // Continuous swept segment test against Wire #1..#4 across [t - dt, t]
+    const std::size_t nWires = carrier.geometry.activeWireCount();
+
+    // Continuous swept segment test against active wires (3 on CVN-76..79, 4 on CVN-68..75 & PLAN)
     if (tel_.arrestPhase == ArrestPhase::Deployed && tel_.hookDeployed01 >= 0.75 &&
         tel_.catapultPhase == CatapultPhase::Idle && prevHookValid_ &&
         s.simTime > prevSimTimeS_ && (s.simTime - prevSimTimeS_) < 0.25 &&
         vAlongAngled > 10.0) {
-        for (std::size_t w = 0; w < CarrierGeometry::kWireCount; ++w) {
+        for (std::size_t w = 0; w < nWires; ++w) {
             const double sWire = carrier.geometry.wireStationAlongM(w);
             if (prevHookAlongM_ <= sWire + 0.35 && hookAlongM >= sWire - 0.15 &&
                 hookAlongM > prevHookAlongM_ + 1e-4) {
                 const double frac = std::clamp((sWire - prevHookAlongM_) / (hookAlongM - prevHookAlongM_), 0.0, 1.0);
                 const double crossAtWire = prevHookCrossM_ + frac * (hookCrossM - prevHookCrossM_);
                 const double heightAtWire = prevHookHeightM_ + frac * (hookHeightAboveDeckM - prevHookHeightM_);
-                // Wire pendant bow sits 0.12 m above deck; solid steel flight deck stops hook shoe at
-                // height = 0.0 m (negative geometric height means hook shank is sliding under damper load
-                // along the deck into the wire!). Only an airborne/bounced hook > 0.70 m skips the wire.
                 if (std::abs(crossAtWire) <= carrier.geometry.wireHalfSpanM &&
                     heightAtWire <= 0.70 && deck.heightAboveDeckM >= -0.5) {
                     tel_.arrestPhase = ArrestPhase::Engaged;
@@ -888,16 +1045,17 @@ void CarrierDeckEffect::apply(EffectContext& ctx) {
                     tel_.bolterDetected = false;
                     wireEngageSpeedMs_ = std::max(vAlongAngled, 15.0);
                     wireEngageAlongM_ = sWire;
+                    arrestRetractTimerS_ = 0.0;
                     break;
                 }
             }
         }
     }
 
-    // Bolter detection: touched down on angled deck past Wire #4 (or hook stowed past Wire #3)
+    // Bolter detection: touched down on angled deck past last wire (or hook stowed past target wire)
     const double bolterStationM = (tel_.arrestPhase == ArrestPhase::Stowed)
-                                      ? carrier.geometry.wireStationAlongM(2) + 3.0
-                                      : carrier.geometry.wireStationAlongM(CarrierGeometry::kWireCount - 1) + 4.5;
+                                      ? carrier.geometry.wireStationAlongM(carrier.geometry.targetWireIdx()) + 3.0
+                                      : carrier.geometry.wireStationAlongM(nWires - 1) + 4.5;
     if ((tel_.arrestPhase == ArrestPhase::Deployed || tel_.arrestPhase == ArrestPhase::Stowed) &&
         tel_.catapultPhase == CatapultPhase::Idle &&
         deck.onDeckFootprint && (s.onGround || deck.heightAboveDeckM < 3.0) &&
@@ -907,7 +1065,7 @@ void CarrierDeckEffect::apply(EffectContext& ctx) {
         tel_.bolterDetected = true;
     }
 
-    // Engaged Mk 7 Mod 3 Hydraulic Constant-Runout Arresting Cable Physics
+    // Engaged Arresting Gear: Physical Twin V-Cable Runout Tension & Retraction/Unhook
     if (tel_.arrestPhase == ArrestPhase::Engaged && tel_.wireCaught >= 1) {
         const std::size_t wIdx = static_cast<std::size_t>(tel_.wireCaught - 1);
         const auto wire = carrier.geometry.wireEndpoints(wIdx);
@@ -925,24 +1083,23 @@ void CarrierDeckEffect::apply(EffectContext& ctx) {
         const double lenR = std::max(norm3(dR), 0.25);
         const double uL[3] = {dL[0] / lenL, dL[1] / lenL, dL[2] / lenL};
         const double uR[3] = {dR[0] / lenR, dR[1] / lenR, dR[2] / lenR};
-        double uSumShip[3] = {uL[0] + uR[0], uL[1] + uR[1], std::max(0.0, uL[2] + uR[2])};
+        const double uSumShip[3] = {uL[0] + uR[0], uL[1] + uR[1], std::max(0.0, uL[2] + uR[2])};
 
         const double xRun = std::max(0.0, hookAlongM - wire.alongM);
         tel_.wireRunoutM = xRun;
 
         const double targetRunout = std::max(cfg_.targetWireRunoutM, 50.0);
         const double xRem = std::max(targetRunout - xRun, 6.0);
-        const double ramp = std::tanh(std::max(xRun, 0.5) / 5.0);
+        const double ramp = std::tanh(std::max(xRun, 0.35) / 4.5);
 
-        // Nonlinear hydraulic constant-runout damper law:
-        //  - Kinematic constant-runout term m*v^2 / (2*(X_t - x)) gives uniform ~2.6-3.4 G decel
-        //  - Absorbs full MIL touchdown engine thrust simultaneously
-        //  - Viscous hydraulic damping brings relative velocity cleanly to 0.0 m/s at ~92 m runout
+        // Physical hydraulic constant-runout orifice / AAG electro-mechanical brake cable tension:
+        // Velocity-squared kinetic-energy absorption over remaining runout + viscous fluid damping
+        // + engine thrust reaction. Naturally decays to zero as relative deck speed reaches rest.
         const double vPos = std::max(vAlongAngled, 0.0);
         const double fLong = ramp * (massKg * vPos * vPos / (2.0 * xRem) +
-                                     totalThrustN + 0.10 * massKg * vPos);
+                                     0.95 * totalThrustN + 0.14 * massKg * vPos);
         const double uLongAft = std::max(-(uSumShip[0] * eAngShip[0] + uSumShip[1] * eAngShip[1]), 0.22);
-        const double tensionPerLeg = std::clamp(fLong / uLongAft, 0.0, 5.2 * massKg * kG);
+        const double tensionPerLeg = std::clamp(fLong / uLongAft, 0.0, 4.8 * massKg * kG);
 
         const double fCableShip[3] = {
             tensionPerLeg * uSumShip[0],
@@ -952,69 +1109,40 @@ void CarrierDeckEffect::apply(EffectContext& ctx) {
         double fCableNed[3];
         carrier_math::mulMat3Vec(carrier.rotationShipToNed, fCableShip, fCableNed);
 
-        // Add subtle lateral damping along angled deck so V-legs center smoothly without overshoot
-        const double fLatDamp = std::clamp(-massKg * 3.0 * vCrossAngled, -1.5 * massKg * kG, 1.5 * massKg * kG);
-        fCableNed[0] += fLatDamp * eAngLatNed[0];
-        fCableNed[1] += fLatDamp * eAngLatNed[1];
-        fCableNed[2] += fLatDamp * eAngLatNed[2];
-
+        // Pure physical cable tension force (twin V-legs naturally center lateral offset;
+        // native JSBSim FGLGear tires on the moving deck provide all wheel cornering & rolling drag).
         double fBody[3];
         addNedForceAsBody(fCableNed, fBody);
 
-        // Exact torque about CG from tailhook pivot: yaw centering aligns nose with angled deck,
-        // pitch moment scaled for hinged tailhook shank hold-down damper
+        // Exact physical moment about CG from tailhook pivot (roll/pitch scaled for hinged shank damper)
         double mCableBody[3];
         carrier_math::cross3(cfg_.hookPivotBodyM, fBody, mCableBody);
-        const double angledHeadingNed = carrier.finalApproachCourseRad();
-        const double yawAlignErr = wrapPi(angledHeadingNed - s.eulerRad[2]);
-        const double yawStabilize = std::clamp(massKg * 12.0 * yawAlignErr - massKg * 6.0 * s.angularRateBodyRadS[2],
-                                               -2.0e5, 2.0e5);
-        ctx.addMomentBody(0.2 * mCableBody[0], 0.15 * mCableBody[1], 0.65 * mCableBody[2] + yawStabilize);
+        ctx.addMomentBody(0.20 * mCableBody[0], 0.15 * mCableBody[1], 0.70 * mCableBody[2]);
 
         tel_.wireCableTensionN = tensionPerLeg;
         const double decelG = std::max(0.0, (fLong - totalThrustN) / (massKg * kG));
         tel_.wirePeakG = std::max(tel_.wirePeakG, decelG);
         fleet_->updateVisualWire(carrier.id, tel_.wireCaught, true, pH, tensionPerLeg);
 
-        // Transition to Arrested when relative deck speed drops to rest
+        // Transition to Arrested once forward runout stops; cable then retracts & unhooks cleanly
         if (vAlongAngled <= 0.8 && xRun >= 8.0) {
             tel_.arrestPhase = ArrestPhase::Arrested;
             tel_.wireCableTensionN = 0.0;
+            arrestRetractTimerS_ = 0.0;
         }
     } else if (tel_.arrestPhase == ArrestPhase::Arrested) {
-        // Hold trapped aircraft smoothly stationary (0.0 m/s) relative to the moving 6-DOF carrier
-        const double fHoldAlong = std::clamp(-massKg * 14.0 * vAlongAngled - totalThrustN,
-                                             -4.0 * massKg * kG, 4.0 * massKg * kG);
-        const double fHoldCross = std::clamp(-massKg * 14.0 * vCrossAngled,
-                                             -3.0 * massKg * kG, 3.0 * massKg * kG);
-        const double fNed[3] = {
-            fHoldAlong * eAngNed[0] + fHoldCross * eAngLatNed[0],
-            fHoldAlong * eAngNed[1] + fHoldCross * eAngLatNed[1],
-            fHoldAlong * eAngNed[2] + fHoldCross * eAngLatNed[2]
-        };
-        double fBody[3];
-        addNedForceAsBody(fNed, fBody);
-        const double yawDamp = std::clamp(-massKg * 8.0 * s.angularRateBodyRadS[2], -1.5e5, 1.5e5);
-        ctx.addMomentBody(0.0, 0.0, yawDamp);
+        // ZERO synthetic holding force: aircraft rests on the moving 6-DOF deck strictly
+        // via JSBSim's native FGLGear wheel brakes and tire static friction!
+        // Retract and unhook the cross-deck pendant cleanly after arrestment stop.
+        arrestRetractTimerS_ += dt;
+        tel_.wireCableTensionN = 0.0;
         if (tel_.wireCaught >= 1) {
-            fleet_->updateVisualWire(carrier.id, tel_.wireCaught, true, hookShip, 1500.0);
-        }
-    } else if (cfg_.enableMovingDeckCoupling && deck.onDeckFootprint && s.onGround &&
-               tel_.catapultPhase == CatapultPhase::Idle) {
-        // General moving-deck wheel traction compensation: JSBSim's ProviderGroundCallback has vel=0,
-        // so stationary tires on a 12-16 m/s moving deck experience earth-fixed rolling drag.
-        // Apply a small deck-frame velocity entrainment force so unbraked/bolter rollout tracks the deck.
-        const double shipSpeed = std::hypot(deck.deckVelocityNedMs[0], deck.deckVelocityNedMs[1]);
-        if (shipSpeed > 0.5) {
-            const double muRoll = 0.025;
-            const double fComp = muRoll * massKg * kG;
-            const double fNed[3] = {
-                fComp * (deck.deckVelocityNedMs[0] / shipSpeed),
-                fComp * (deck.deckVelocityNedMs[1] / shipSpeed),
-                0.0
-            };
-            double fBody[3];
-            addNedForceAsBody(fNed, fBody);
+            if (arrestRetractTimerS_ < 0.45) {
+                const double slackTension = 1200.0 * (1.0 - arrestRetractTimerS_ / 0.45);
+                fleet_->updateVisualWire(carrier.id, tel_.wireCaught, true, hookShip, slackTension);
+            } else {
+                fleet_->updateVisualWire(carrier.id, tel_.wireCaught, false, nullptr, 0.0);
+            }
         }
     }
 

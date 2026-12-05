@@ -209,7 +209,9 @@ LsoReport evaluateLsoCall(const sim::VehicleState& ac, const effects::CarrierSta
     double alongM = 0.0, crossM = 0.0;
     carrier.geometry.shipToAngled(shipLocal[0], shipLocal[1], alongM, crossM);
 
-    const double aimAlong = carrier.geometry.wireStationAlongM(2); // Wire #3 aim point (61.1 m)
+    const std::size_t targetWireIdx = carrier.geometry.targetWireIdx();
+    const std::size_t lastWireIdx = carrier.geometry.activeWireCount() - 1;
+    const double aimAlong = carrier.geometry.wireStationAlongM(targetWireIdx); // #3 on 4-wire, #2 on 3-wire
     double aimLocal[3] = {0.0, 0.0, 0.0};
     carrier.geometry.touchdownAimLocal(aimLocal[0], aimLocal[1], aimLocal[2]);
     double aimLat = 0.0, aimLon = 0.0, aimDeckMsl = carrier.geometry.deckHeightMslM;
@@ -233,8 +235,8 @@ LsoReport evaluateLsoCall(const sim::VehicleState& ac, const effects::CarrierSta
     r.rampClearanceCaution = (r.rangeToTouchdownM > 40.0 && r.rangeToTouchdownM < 320.0) &&
                              (dh < -2.6 || expectedRampH < 3.5);
 
-    const double wire4Along = carrier.geometry.wireStationAlongM(3);
-    const bool pastWire4 = alongM > wire4Along + 8.0 && r.heightAboveDeckM < 12.0;
+    const double lastWireAlong = carrier.geometry.wireStationAlongM(lastWireIdx);
+    const bool pastLastWire = alongM > lastWireAlong + 8.0 && r.heightAboveDeckM < 12.0;
 
     if (carrier.foulDeck) {
         r.call = LsoCallKind::WaveOff;
@@ -245,7 +247,7 @@ LsoReport evaluateLsoCall(const sim::VehicleState& ac, const effects::CarrierSta
     } else if (r.rampClearanceCaution && expectedRampH < 1.2 && r.rangeToTouchdownM > 45.0 && r.rangeToTouchdownM < 160.0) {
         r.call = LsoCallKind::WaveOff;
         r.waveOffMandatory = true;
-    } else if (pastWire4 && !ac.onGround) {
+    } else if (pastLastWire && !ac.onGround) {
         r.call = LsoCallKind::Bolter;
     } else if (r.rampClearanceCaution) {
         r.call = LsoCallKind::RampCaution;
@@ -277,8 +279,10 @@ void CarrierCatapultBehavior::reset() {
     phase_ = Phase::Tension;
     carrierId_ = effects::kNoCarrier;
     catapultIdx_ = 0;
+    isStobar_ = false;
     launchHeadingRad_ = 0.0;
     deckHeightM_ = 20.1;
+    lipHeightM_ = 20.1;
     climbAltM_ = 152.4;
     targetSpeedMs_ = 150.0;
     minBowMslM_ = 1e9;
@@ -291,19 +295,35 @@ void CarrierCatapultBehavior::reset() {
 void CarrierCatapultBehavior::start(const ControlContext& ctx, const BehaviorCommand& command) {
     reset();
     carrierId_ = static_cast<effects::CarrierId>(std::max(0.0, command.param("carrier_id", 0.0)));
-    catapultIdx_ = std::clamp(static_cast<int>(std::lround(command.param("catapult", 0.0))), 0, 3);
+    const double rawIdx = command.param("stobar_spot", command.param("catapult", 0.0));
+    catapultIdx_ = std::clamp(static_cast<int>(std::lround(rawIdx)), 0, 3);
     climbAltM_ = std::max(command.param("complete_agl_m", command.param("climb_alt_m", 152.4)), 60.0);
     targetSpeedMs_ = std::max(command.param("airspeed_ms", 150.0), 85.0);
 
     effects::CarrierState carrier{};
     if (resolveCarrier(ctx, carrierId_, carrier)) {
         carrierId_ = carrier.id;
-        const auto cat = carrier.geometry.catapultTrack(static_cast<std::size_t>(catapultIdx_));
-        launchHeadingRad_ = geo::wrapTwoPi(carrier.steadyHeadingRad + cat.headingOffsetRad);
-        deckHeightM_ = carrier.geometry.deckHeightMslM;
+        isStobar_ = carrier.geometry.hasSkiJump() ||
+                    carrier.geometry.launchSystem == effects::LaunchSystemKind::StobarSkiJump ||
+                    carrier.geometry.activeCatapultCount() == 0;
+        if (isStobar_) {
+            catapultIdx_ = std::clamp(catapultIdx_, 0, static_cast<int>(effects::CarrierGeometry::kMaxStobarSpots) - 1);
+            const auto spot = carrier.geometry.stobarSpot(static_cast<std::size_t>(catapultIdx_));
+            launchHeadingRad_ = geo::wrapTwoPi(carrier.steadyHeadingRad + spot.headingOffsetRad);
+            deckHeightM_ = carrier.geometry.deckHeightMslM;
+            lipHeightM_ = carrier.geometry.deckSurfaceHeightLocalM(0.5 * carrier.geometry.lengthM, 0.0);
+        } else {
+            const int maxCat = std::max(1, static_cast<int>(carrier.geometry.activeCatapultCount())) - 1;
+            catapultIdx_ = std::clamp(catapultIdx_, 0, maxCat);
+            const auto cat = carrier.geometry.catapultTrack(static_cast<std::size_t>(catapultIdx_));
+            launchHeadingRad_ = geo::wrapTwoPi(carrier.steadyHeadingRad + cat.headingOffsetRad);
+            deckHeightM_ = carrier.geometry.deckHeightMslM;
+            lipHeightM_ = deckHeightM_;
+        }
     } else {
         launchHeadingRad_ = ctx.sensed.eulerRad[2];
         deckHeightM_ = std::max(ctx.sensed.altitudeMslM - ctx.sensed.altitudeAglM, 20.1);
+        lipHeightM_ = deckHeightM_;
     }
     setArresterHookCommand(ctx.world, ctx.vehicleId, false);
 }
@@ -318,14 +338,31 @@ Command CarrierCatapultBehavior::update(const ControlContext& ctx, const Command
     double relSpeedMs = std::hypot(s.velocityNedMs[0], s.velocityNedMs[1]);
     double shipLocal[3] = {0.0, 0.0, 0.0};
     bool pastCatEnd = false;
+    double laneCrossErrM = 0.0;
+    double localRampSlopeRad = 0.0;
     if (haveCarrier) {
-        const auto cat = carrier.geometry.catapultTrack(static_cast<std::size_t>(catapultIdx_));
-        launchHeadingRad_ = geo::wrapTwoPi(carrier.steadyHeadingRad + cat.headingOffsetRad);
+        isStobar_ = carrier.geometry.hasSkiJump() ||
+                    carrier.geometry.launchSystem == effects::LaunchSystemKind::StobarSkiJump ||
+                    carrier.geometry.activeCatapultCount() == 0;
         effects::carrier_math::geodeticToShipLocal(carrier, s.latitudeRad, s.longitudeRad, s.altitudeMslM, shipLocal);
         const double dvN = s.velocityNedMs[0] - carrier.velocityNedMs[0];
         const double dvE = s.velocityNedMs[1] - carrier.velocityNedMs[1];
         relSpeedMs = std::hypot(dvN, dvE);
-        pastCatEnd = (shipLocal[0] > cat.endX + 4.0) || !carrier.geometry.isPointOnDeck(shipLocal[0], shipLocal[1]);
+        if (isStobar_) {
+            const auto spot = carrier.geometry.stobarSpot(static_cast<std::size_t>(catapultIdx_));
+            launchHeadingRad_ = geo::wrapTwoPi(carrier.steadyHeadingRad + spot.headingOffsetRad);
+            const double dx = shipLocal[0] - spot.startX;
+            const double dy = shipLocal[1] - spot.startY;
+            laneCrossErrM = -dx * std::sin(spot.headingOffsetRad) + dy * std::cos(spot.headingOffsetRad);
+            localRampSlopeRad = carrier.geometry.deckSurfaceSlopePitchRad(shipLocal[0], shipLocal[1]);
+            lipHeightM_ = carrier.geometry.deckSurfaceHeightLocalM(0.5 * carrier.geometry.lengthM, 0.0);
+            pastCatEnd = (shipLocal[0] >= 0.5 * carrier.geometry.lengthM - 0.5) ||
+                         !carrier.geometry.isPointOnDeck(shipLocal[0], shipLocal[1]);
+        } else {
+            const auto cat = carrier.geometry.catapultTrack(static_cast<std::size_t>(catapultIdx_));
+            launchHeadingRad_ = geo::wrapTwoPi(carrier.steadyHeadingRad + cat.headingOffsetRad);
+            pastCatEnd = (shipLocal[0] > cat.endX + 4.0) || !carrier.geometry.isPointOnDeck(shipLocal[0], shipLocal[1]);
+        }
     }
 
     // Track minimum altitude after clearing the bow (ensure zero bow sink into sea)
@@ -334,25 +371,27 @@ Command CarrierCatapultBehavior::update(const ControlContext& ctx, const Command
     }
 
     // Phase transitions
-    if (phase_ == Phase::Tension && relSpeedMs > 12.0) {
+    if (phase_ == Phase::Tension && relSpeedMs > (isStobar_ ? 6.0 : 12.0)) {
         phase_ = Phase::Stroke;
     }
+    const double liftoffMinAirspeed = isStobar_ ? 44.0 : 48.0;
     if ((phase_ == Phase::Tension || phase_ == Phase::Stroke) &&
-        ((!s.onGround && s.airspeedTrueMs > 52.0) || (pastCatEnd && s.airspeedTrueMs > 48.0))) {
+        ((!s.onGround && s.airspeedTrueMs > liftoffMinAirspeed) ||
+         (pastCatEnd && s.airspeedTrueMs > liftoffMinAirspeed - 4.0))) {
         phase_ = Phase::BowClearance;
         pitchIntegral_ = 0.0;
         minBowMslM_ = s.altitudeMslM;
     }
-    if (phase_ == Phase::BowClearance && s.altitudeMslM > deckHeightM_ + 22.0 && -s.velocityNedMs[2] > 2.0) {
+    if (phase_ == Phase::BowClearance && s.altitudeMslM > lipHeightM_ + 22.0 && -s.velocityNedMs[2] > 2.0) {
         phase_ = Phase::Climb;
     }
 
-    // Cleanup schedule: gear up once positive rate + 14 m above deck; flaps up above +90 m
+    // Cleanup schedule: gear up once positive rate + 14 m above lip; flaps up above +90 m
     if ((phase_ == Phase::BowClearance || phase_ == Phase::Climb) &&
-        !gearUp_ && s.altitudeMslM > deckHeightM_ + 14.0 && -s.velocityNedMs[2] > 1.5) {
+        !gearUp_ && s.altitudeMslM > lipHeightM_ + 14.0 && -s.velocityNedMs[2] > 1.5) {
         gearUp_ = true;
     }
-    if (phase_ == Phase::Climb && !flapsUp_ && s.altitudeMslM > deckHeightM_ + 90.0) {
+    if (phase_ == Phase::Climb && !flapsUp_ && s.altitudeMslM > lipHeightM_ + 90.0) {
         flapsUp_ = true;
     }
     if (phase_ == Phase::Climb && s.altitudeMslM >= climbAltM_ - 12.0 && gearUp_ && flapsUp_) {
@@ -368,29 +407,43 @@ Command CarrierCatapultBehavior::update(const ControlContext& ctx, const Command
 
     if (phase_ == Phase::Tension || phase_ == Phase::Stroke) {
         ActuatorCommand a{};
-        a.throttle = 1.0; // MIL / MAX AB on catapult shot
+        a.throttle = 1.0; // MIL / MAX AB on catapult shot or STOBAR ski-jump run
         a.gearDown = 1.0;
-        a.flaps = 0.5;    // F/A-18C HALF flaps launch setting
+        a.flaps = 0.5;    // HALF / takeoff flaps
         a.brakeLeft = a.brakeRight = 0.0;
         a.aileron = clamp1(-2.0 * phi - 0.5 * p);
-        const double hdgErr = geo::wrapPi(launchHeadingRad_ - psi);
-        a.rudder = clamp1(-2.0 * hdgErr + 0.5 * r);
-        // Hands-off catapult trim: hold ~10-12 deg nose-up rotation command near end of stroke
-        // so the Hornet rotates immediately as the launch bar releases at the bow!
-        const double targetPitch = (phase_ == Phase::Stroke && s.airspeedTrueMs > 55.0) ? (12.0 * kDeg) : (1.5 * kDeg);
-        const double pErr = targetPitch - theta;
-        a.elevator = clamp1(-3.5 * pErr + 0.8 * q);
+        if (isStobar_) {
+            // STOBAR unguided deck run: steer nose wheel / rudder cleanly along Spot C1/C2/C3 lane
+            const double steerCorrRad = std::clamp(-0.025 * laneCrossErrM, -0.08, 0.08);
+            const double hdgErr = geo::wrapPi(launchHeadingRad_ + steerCorrRad - psi);
+            const double rudderLim = relSpeedMs > 25.0 ? 0.28 : 0.45;
+            a.rudder = std::clamp(-1.4 * hdgErr + 0.35 * r, -rudderLim, rudderLim);
+            // Track the 3-D curved ski-jump ramp cleanly with zero premature rotation tail-strike;
+            // hold ramp attitude as the struts compress and launch off the 12 deg / 14 deg bow lip.
+            const double targetPitch = localRampSlopeRad > 0.01 ? (localRampSlopeRad + 1.0 * kDeg) : (0.5 * kDeg);
+            const double pErr = targetPitch - theta;
+            a.elevator = clamp1(-2.6 * pErr + 0.7 * q);
+        } else {
+            const double hdgErr = geo::wrapPi(launchHeadingRad_ - psi);
+            a.rudder = clamp1(-2.0 * hdgErr + 0.5 * r);
+            // Hands-off catapult trim: hold ~10-12 deg nose-up rotation command near end of stroke
+            // so the fighter rotates immediately as the launch bar releases at the bow!
+            const double targetPitch = (phase_ == Phase::Stroke && s.airspeedTrueMs > 55.0) ? (12.0 * kDeg) : (1.5 * kDeg);
+            const double pErr = targetPitch - theta;
+            a.elevator = clamp1(-3.5 * pErr + 0.8 * q);
+        }
         return a;
     }
 
     if (phase_ == Phase::BowClearance) {
-        // Positive fly-away pitch (+12 deg) with wings strictly level to prevent bow sink
+        // Positive fly-away pitch (+12 deg CATOBAR, +14 deg STOBAR off ramp) with wings strictly level
         ActuatorCommand a{};
         a.throttle = 1.0;
         a.gearDown = gearUp_ ? 0.0 : 1.0;
         a.flaps = flapsUp_ ? 0.0 : 0.5;
         a.brakeLeft = a.brakeRight = 0.0;
-        const double pErr = (12.0 * kDeg) - theta;
+        const double flyawayPitch = isStobar_ ? (14.0 * kDeg) : (12.0 * kDeg);
+        const double pErr = flyawayPitch - theta;
         pitchIntegral_ = std::clamp(pitchIntegral_ + 1.2 * pErr * dt, -0.5, 0.5);
         a.elevator = clamp1(-4.5 * pErr - pitchIntegral_ + 1.0 * q);
         a.aileron = clamp1(-2.5 * phi - 0.6 * p);
@@ -692,6 +745,7 @@ void CarrierRecoveryBehavior::reset() {
     hookToEyeM_ = 3.10;
     hookDown_ = true;
     gearUp_ = false;
+    wireCaughtSeen_ = false;
     lastS_ = -1.0;
     lastRelSpeedMs_ = 0.0;
     relAccelMs2_ = 0.0;
@@ -854,21 +908,26 @@ Command CarrierRecoveryBehavior::update(const ControlContext& ctx, const Command
 
     // --- Check touchdown / deck contact transition ---
     // Fly the 3.5 deg glideslope all the way onto the steel deck (NO premature level-off in the air!).
-    const double wire4Along = carrier.geometry.wireStationAlongM(3);
+    const std::size_t targetWireIdx = carrier.geometry.targetWireIdx();
+    const std::size_t lastWireIdx = carrier.geometry.activeWireCount() - 1;
+    const double lastWireAlong = carrier.geometry.wireStationAlongM(lastWireIdx);
 
     if (phase_ == Phase::Final && s.onGround) {
         phase_ = Phase::TouchdownTrap;
         touchdownS_ = s.simTime;
         stoppedS_ = 0.0;
+        wireCaughtSeen_ = false;
     }
 
     // --- Phase::TouchdownTrap: MIL power at touchdown, detect wire arrestment vs. Bolter ---
     if (phase_ == Phase::TouchdownTrap) {
-        // Strong hydraulic arresting pull (> 0.65 g deceleration) or rapid speed decay -> wire caught!
-        const bool wireDecelerating = (relAccelMs2_ < -6.5) || (relSpeedMs < 24.0);
-        // Missed all 4 wires (past Wire #4 + 10 m with no arrest deceleration, or hook stowed past Wire #3) -> BOLTER!
+        // Strong arresting pull (> 0.60 g deceleration) or rapid speed decay -> wire caught!
+        if (relAccelMs2_ < -6.0 || relSpeedMs < 24.0) wireCaughtSeen_ = true;
+        const bool wireDecelerating = wireCaughtSeen_;
+        // Missed all wires (past last wire + 10 m with no arrest deceleration, or hook stowed past target wire) -> BOLTER!
         const bool missedWires = (!wireDecelerating && relSpeedMs > 30.0) &&
-                                 ((alongM > wire4Along + 10.0) || (!hookDown_ && alongM > carrier.geometry.wireStationAlongM(2) + 8.0));
+                                 ((alongM > lastWireAlong + 10.0) ||
+                                  (!hookDown_ && alongM > carrier.geometry.wireStationAlongM(targetWireIdx) + 8.0));
         if (missedWires) {
             phase_ = Phase::Bolter;
             ++bolterCount_;
@@ -894,20 +953,20 @@ Command CarrierRecoveryBehavior::update(const ControlContext& ctx, const Command
         }
 
         ActuatorCommand a{};
-        // Navy SOP: MIL power immediately on touchdown until wire arrestment is clearly established,
-        // then cut to idle and apply wheel brakes to hold position on moving deck!
+        // Navy/PLAN SOP: MIL power immediately on touchdown until wire arrestment is clearly established,
+        // then cut to idle and apply wheel brakes so native JSBSim FGLGear tires hold on the moving deck!
         a.throttle = wireDecelerating ? 0.0 : 0.85;
         a.gearDown = 1.0;
         a.flaps = 1.0;
-        a.brakeLeft = a.brakeRight = (relSpeedMs < 14.0 && wireDecelerating) ? 1.0 : 0.0;
+        a.brakeLeft = a.brakeRight = (relSpeedMs < 18.0 && wireDecelerating) ? 1.0 : 0.0;
         a.aileron = clamp1(-2.0 * phi - 0.5 * p);
         a.rudder = clamp1(-2.2 * geo::wrapPi(finalCourse - psi) + 0.5 * r);
         a.elevator = clamp1(2.2 * (theta - 0.02) + 0.6 * q);
         return a;
     }
 
-    // --- Phase::Final: Moving-carrier 3.5 deg IFLOLS glideslope with exact angled-deck lead ---
-    const double aimAlong = carrier.geometry.wireStationAlongM(2); // Wire #3 (61.1 m)
+    // --- Phase::Final: Moving-carrier 3.5 deg optical glideslope with exact angled-deck lead ---
+    const double aimAlong = carrier.geometry.wireStationAlongM(targetWireIdx); // #3 on 4-wire, #2 on 3-wire
     const double rangeToAim = aimAlong - alongM;
 
     // Exact moving-carrier lineup vector: steer relative-to-carrier velocity along angled centerline
