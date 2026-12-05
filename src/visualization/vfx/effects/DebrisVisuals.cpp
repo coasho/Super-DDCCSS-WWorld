@@ -1071,6 +1071,15 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
         trailQuads_->set(base + 2u, q.colorAlpha);
         trailQuads_->set(base + 3u, q.params);
     }
+    if (!trailsVisible_) {
+        trailCount_ = 0u;
+        if (trailDraw_) trailDraw_->instanceCount = 0u;
+        if (frontTrailDraw_) frontTrailDraw_->instanceCount = 0u;
+        if (trailSwitch_) trailSwitch_->setAllChildren(false);
+        if (frontTrailSwitch_) frontTrailSwitch_->setAllChildren(false);
+        return;
+    }
+
     trailCount_ = backWritten + frontWritten;
     if (trailDraw_) {
         trailDraw_->firstInstance = 0u;
@@ -1083,6 +1092,18 @@ void DebrisVisuals::update(const ipc::DebrisFrameV1& frame, const VehicleVisuals
     if (trailCount_ > 0) trailQuads_->dirty();
     if (trailSwitch_) trailSwitch_->setAllChildren(backWritten > 0);
     if (frontTrailSwitch_) frontTrailSwitch_->setAllChildren(frontWritten > 0);
+}
+
+void DebrisVisuals::setTrailsVisible(bool on) noexcept {
+    if (trailsVisible_ == on) return;
+    trailsVisible_ = on;
+    if (!trailsVisible_) {
+        trailCount_ = 0u;
+        if (trailDraw_) trailDraw_->instanceCount = 0u;
+        if (frontTrailDraw_) frontTrailDraw_->instanceCount = 0u;
+        if (trailSwitch_) trailSwitch_->setAllChildren(false);
+        if (frontTrailSwitch_) frontTrailSwitch_->setAllChildren(false);
+    }
 }
 
 } // namespace fsim::world

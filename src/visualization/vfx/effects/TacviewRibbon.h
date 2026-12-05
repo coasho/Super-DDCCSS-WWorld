@@ -7,6 +7,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <optional>
 #include <vector>
 
 namespace fsim::world {
@@ -68,6 +70,11 @@ public:
 
     void setSlotSide(std::size_t index, TacviewSide side) noexcept;
     void setSlotWingspan(std::size_t index, double wingspanM) noexcept;
+    using GroundQuery = std::function<std::optional<double>(double latRad, double lonRad)>;
+    void setGroundQuery(GroundQuery query) {
+        groundQuery_ = std::move(query);
+        gridDirty_ = true;
+    }
     /// Toggle display of a single slot without discarding its history (Fog-of-War isolation).
     void setSlotVisible(std::size_t index, bool visible) noexcept;
     /// Enable/disable a slot (disabling clears its history).
@@ -150,6 +157,7 @@ private:
 
         TacviewSide side = TacviewSide::Neutral;
         double wingspanM = 14.0;
+        double lastEyeDist = -1.0;
         bool enabled = true;
         bool slotVisible = true;
         bool dirtyGeom = true;
@@ -191,6 +199,7 @@ private:
     bool gridDirty_ = true;
     vsg::dvec3 lastGridAnchor_{0.0, 0.0, 0.0};
     double activeGridSpacingM_ = 10000.0;
+    GroundQuery groundQuery_;
 };
 
 } // namespace fsim::world

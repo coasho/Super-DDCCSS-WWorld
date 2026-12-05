@@ -60,6 +60,10 @@ public:
     /// Front translucent pass: water spray, dust, smoke & sparks in front of active Flow volumes (`overScene`).
     vsg::ref_ptr<vsg::Node> frontTrailNode() const { return frontTrailRoot_; }
 
+    /// Toggle soft-particle smoke/dust/spray trails without hiding solid tumbling 3-D debris (Tacview stripSmoke).
+    void setTrailsVisible(bool on) noexcept;
+    bool trailsVisible() const noexcept { return trailsVisible_; }
+
     /// Reset presentation trail history (called on replay seek/rewind or world replacement).
     void clear();
 
@@ -95,6 +99,7 @@ private:
     };
 
     bool valid_ = false;
+    bool trailsVisible_ = true;
     std::filesystem::path shaders_;
     vsg::ref_ptr<vsg::Group> solidRoot_;
     vsg::ref_ptr<vsg::Group> trailRoot_;

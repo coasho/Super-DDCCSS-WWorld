@@ -35,7 +35,9 @@ public:
     ~GpuParticles() = default;
 
     bool valid() const noexcept { return valid_; }
-    bool active() const noexcept { return active_; }
+    bool active() const noexcept { return visible_ && active_; }
+    void setVisible(bool on) noexcept;
+    bool visible() const noexcept { return visible_; }
 
     /// Build compute simulation + indirect draw + direct ribbon passes (call before Viewer::setScene,
     /// passing the Vulkan device, Viewer::sceneDepth(), and optionally FlowVolumes::halfFrontImage()).
@@ -127,6 +129,7 @@ private:
     bool valid_ = false;
     bool built_ = false;
     bool active_ = false;
+    bool visible_ = true;
     std::filesystem::path shaders_;
 
     vsg::ref_ptr<vsg::Group> computeRoot_;

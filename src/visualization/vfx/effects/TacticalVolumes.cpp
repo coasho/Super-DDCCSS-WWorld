@@ -1390,17 +1390,16 @@ void TacticalVolumes::emitSwaths(const ipc::TacticalOverlayFrameV1& frame, int s
 
 void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span<const sim::VehicleState> states,
                                   const std::vector<unsigned char>& alive, double simTime, double wallTime) {
-    (void)simTime;
+    const double dtLag = std::isfinite(simTime) && std::isfinite(frame.simTime)
+                             ? std::clamp(simTime - frame.simTime, -0.25, 0.25)
+                             : 0.0;
     for (const auto& rf : frame.refuels) {
         if (rf.state == ipc::kTactRefuelStateStowed) continue;
-        const vsg::dvec3 pivot(rf.pivotEcef[0], rf.pivotEcef[1], rf.pivotEcef[2]);
-        const vsg::dvec3 tip(rf.tipEcef[0], rf.tipEcef[1], rf.tipEcef[2]);
-        const vsg::dvec3 spanVec = tip - pivot;
-        const double len = vsg::length(spanVec);
-        if (!std::isfinite(len) || len < 0.5 || len > 120.0) continue;
-        const vsg::dvec3 dir = spanVec / len;
+        vsg::dvec3 pivot(rf.pivotEcef[0], rf.pivotEcef[1], rf.pivotEcef[2]);
+        vsg::dvec3 tip(rf.tipEcef[0], rf.tipEcef[1], rf.tipEcef[2]);
 
-        // Tanker wing/dorsal reference frame for properly aligned V-ruddervators & catenary gravity sag
+        // Tanker wing/dorsal reference frame & zero-lag motion compensation so the boom gimbal stays
+        // welded to the interpolated 3-D tanker airframe with zero floating gap at 220+ m/s!
         vsg::dvec3 refUp = localUp(pivot);
         vsg::dvec3 refRight;
         bool haveTankerBasis = false;
@@ -1413,7 +1412,28 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                 refRight = vsg::normalize(tRight);
                 haveTankerBasis = true;
             }
+            if (std::abs(dtLag) > 1e-4) {
+                const vsg::dvec3 tVel = bodyToEcef(
+                    ts, vsg::dvec3(ts.velocityBodyMs[0], ts.velocityBodyMs[1], ts.velocityBodyMs[2]));
+                if (std::isfinite(tVel.x) && std::isfinite(tVel.y) && std::isfinite(tVel.z) &&
+                    vsg::length(tVel) < 1200.0) {
+                    pivot += tVel * dtLag;
+                    if (rf.state == ipc::kTactRefuelStateContact &&
+                        rf.receiverSlot < states.size() && rf.receiverSlot < alive.size() && alive[rf.receiverSlot]) {
+                        const sim::VehicleState& rs = states[rf.receiverSlot];
+                        const vsg::dvec3 rVel = bodyToEcef(
+                            rs, vsg::dvec3(rs.velocityBodyMs[0], rs.velocityBodyMs[1], rs.velocityBodyMs[2]));
+                        tip += (std::isfinite(rVel.x) && vsg::length(rVel) < 1200.0 ? rVel : tVel) * dtLag;
+                    } else {
+                        tip += tVel * dtLag;
+                    }
+                }
+            }
         }
+        const vsg::dvec3 spanVec = tip - pivot;
+        const double len = vsg::length(spanVec);
+        if (!std::isfinite(len) || len < 0.5 || len > 120.0) continue;
+        const vsg::dvec3 dir = spanVec / len;
         vsg::dvec3 bRight;
         if (haveTankerBasis) {
             bRight = refRight - dir * vsg::dot(refRight, dir);

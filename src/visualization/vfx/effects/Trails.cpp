@@ -270,10 +270,11 @@ void computeLocalEnu(const vsg::dvec3& posEcef, vsg::dvec3& east, vsg::dvec3& no
 }
 
 constexpr int kGridHalfCells = 12;
+constexpr int kGridLineSegs = 24;
 constexpr int kGridRings = 3;
 constexpr int kRingSegments = 72;
 constexpr std::uint32_t kMaxGridLineVerts =
-    static_cast<std::uint32_t>((kGridHalfCells * 2 + 1) * 4 + kGridRings * kRingSegments * 2 + 8);
+    static_cast<std::uint32_t>((kGridHalfCells * 2 + 1) * 4 * kGridLineSegs + kGridRings * kRingSegments * 2 + 16);
 
 } // namespace
 
@@ -633,9 +634,13 @@ void TacviewRibbon::update(Span<const sim::VehicleState> states,
         const bool headMoved = !s.hasLiveHead || vsg::length2(p - s.liveHead.posEcef) > 1e-4;
         s.liveHead = cur;
         s.hasLiveHead = true;
-        if (headMoved || selChanged) s.dirtyGeom = true;
+        const double curEyeDist = (vsg::length2(eyeEcef) > 1e10) ? vsg::length(p - eyeEcef) : 1500.0;
+        const bool eyeDistChanged = (s.lastEyeDist < 0.0) ||
+            std::abs(curEyeDist - s.lastEyeDist) > std::max(45.0, s.lastEyeDist * 0.12);
+        if (headMoved || selChanged || eyeDistChanged) s.dirtyGeom = true;
 
         if (visible_ && s.slotVisible && s.dirtyGeom) {
+            s.lastEyeDist = curEyeDist;
             rewriteSlot(s, simTime, eyeEcef, static_cast<int>(i) == selected_);
             s.dirtyGeom = false;
         }
@@ -669,7 +674,8 @@ void TacviewRibbon::rewriteSlot(Slot& s, double simTime, const vsg::dvec3& eyeEc
     const bool isWeapon = (s.side == TacviewSide::Weapon);
     const double baseHalfSpan = isWeapon ? 2.2 : std::clamp(s.wingspanM * 0.5, 4.5, 42.0);
     const double eyeDist = (vsg::length2(eyeEcef) > 1e10) ? vsg::length(scratch_.back().posEcef - eyeEcef) : 1500.0;
-    const double bvrBoost = std::clamp(eyeDist * (isWeapon ? 0.0008 : 0.0018), 0.0, isWeapon ? 24.0 : 88.0);
+    const double bvrBoost = std::clamp(std::max(0.0, eyeDist - 450.0) * (isWeapon ? 0.0008 : 0.0016),
+                                       0.0, isWeapon ? 24.0 : 84.0);
     const double halfSpan = baseHalfSpan + bvrBoost;
 
     std::uint32_t rOut = 0;
@@ -716,8 +722,8 @@ void TacviewRibbon::rewriteSlot(Slot& s, double simTime, const vsg::dvec3& eyeEc
                 const vsg::vec3 l1 = toLocal(nxt.posEcef - nxt.rightEcef * halfSpan);
                 const vsg::vec3 r1 = toLocal(nxt.posEcef + nxt.rightEcef * halfSpan);
 
-                const float a0 = (selected ? 0.68f : 0.56f) * fade;
-                const float a1 = (selected ? 0.68f : 0.56f) * fadeNext;
+                const float a0 = (selected ? 0.44f : 0.34f) * fade;
+                const float a1 = (selected ? 0.44f : 0.34f) * fadeNext;
                 const vsg::vec4 c0(baseCol.r, baseCol.g, baseCol.b, a0);
                 const vsg::vec4 c1(nxtCol.r, nxtCol.g, nxtCol.b, a1);
 
@@ -818,10 +824,10 @@ void TacviewRibbon::rebuildGrid(const vsg::dvec3& eyeEcef,
         const double degStepLon = spacingM / (111320.0 * cosLat);
         const double snapLat = std::round(lla.x / degStepLat) * degStepLat;
         const double snapLon = std::round(lla.y / degStepLon) * degStepLon;
-        anchorEcef = ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(snapLat, snapLon, groundDatumM + 4.0));
+        anchorEcef = ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(snapLat, snapLon, groundDatumM + 0.40));
     } else {
         const vsg::dvec3 u = vsg::normalize(refPos);
-        anchorEcef = u * (6378137.0 + groundDatumM + 4.0);
+        anchorEcef = u * (6378137.0 + groundDatumM + 0.40);
     }
 
     if (!gridDirty_ && std::abs(spacingM - activeGridSpacingM_) < 1.0 &&
@@ -838,59 +844,61 @@ void TacviewRibbon::rebuildGrid(const vsg::dvec3& eyeEcef,
     computeLocalEnu(anchorEcef, east, north, up);
 
     const double halfExtent = spacingM * static_cast<double>(kGridHalfCells);
-    auto localPt = [&](double eM, double nM, double uM) -> vsg::vec3 {
-        // Account subtly for Earth curvature so distant grid lines stay flush over the ellipsoid.
+    double maxReliefM = 0.0;
+    auto localPt = [&](double eM, double nM, double uM, bool drapeTerrain) -> vsg::vec3 {
+        // Account subtly for Earth curvature and drape cleanly above mountain terrain ridges.
         const double horiz2 = eM * eM + nM * nM;
         const double drop = horiz2 / (2.0 * 6378137.0);
-        const vsg::dvec3 d = east * eM + north * nM + up * (uM - drop);
+        double liftU = uM;
+        if (drapeTerrain && groundQuery_ && ellipsoid) {
+            const vsg::dvec3 probeEcef = anchorEcef + east * eM + north * nM - up * drop;
+            const vsg::dvec3 probeLla = ellipsoid->convertECEFToLatLongAltitude(probeEcef);
+            if (const auto h = groundQuery_(vsg::radians(probeLla.x), vsg::radians(probeLla.y)); h && std::isfinite(*h)) {
+                const double relH = *h - groundDatumM;
+                maxReliefM = std::max(maxReliefM, std::abs(relH));
+                const double clearM = (*h > 2.0) ? std::max(uM, 18.0) : uM;
+                liftU = std::max(liftU, relH + clearM);
+            }
+        }
+        const vsg::dvec3 d = east * eM + north * nM + up * (liftU - drop);
         return vsg::vec3(static_cast<float>(d.x), static_cast<float>(d.y), static_cast<float>(d.z));
     };
 
-    // Subtle dark tactical floor veil (declutters busy terrain textures in Tacview mode).
-    const vsg::vec4 floorCol(0.03f, 0.06f, 0.11f, 0.34f);
-    const vsg::vec3 f0 = localPt(-halfExtent, -halfExtent, -1.5);
-    const vsg::vec3 f1 = localPt( halfExtent, -halfExtent, -1.5);
-    const vsg::vec3 f2 = localPt( halfExtent,  halfExtent, -1.5);
-    const vsg::vec3 f3 = localPt(-halfExtent,  halfExtent, -1.5);
-    gridFloorVerts_->set(0, f0); gridFloorCols_->set(0, floorCol);
-    gridFloorVerts_->set(1, f1); gridFloorCols_->set(1, floorCol);
-    gridFloorVerts_->set(2, f2); gridFloorCols_->set(2, floorCol);
-    gridFloorVerts_->set(3, f0); gridFloorCols_->set(3, floorCol);
-    gridFloorVerts_->set(4, f2); gridFloorCols_->set(4, floorCol);
-    gridFloorVerts_->set(5, f3); gridFloorCols_->set(5, floorCol);
-    gridFloorVerts_->dirty();
-    gridFloorCols_->dirty();
-    gridFloorDraw_->vertexCount = 6u;
-
     std::uint32_t out = 0;
-    const vsg::vec4 minorCol(0.20f, 0.50f, 0.68f, 0.28f);
-    const vsg::vec4 majorCol(0.32f, 0.72f, 0.90f, 0.54f);
-    const vsg::vec4 axisCol(0.46f, 0.86f, 1.00f, 0.72f);
+    const vsg::vec4 minorCol(0.22f, 0.56f, 0.74f, 0.30f);
+    const vsg::vec4 majorCol(0.36f, 0.78f, 0.94f, 0.56f);
+    const vsg::vec4 axisCol(0.50f, 0.90f, 1.00f, 0.76f);
 
+    const int segsPerLine = (groundQuery_ && ellipsoid) ? kGridLineSegs : 1;
+    const double lineStep = (2.0 * halfExtent) / static_cast<double>(segsPerLine);
     for (int idx = -kGridHalfCells; idx <= kGridHalfCells; ++idx) {
         const double off = static_cast<double>(idx) * spacingM;
         const vsg::vec4 col = (idx == 0) ? axisCol : ((idx % 4 == 0) ? majorCol : minorCol);
-        if (out + 4 <= kMaxGridLineVerts) {
-            gridLineVerts_->set(out + 0, localPt(-halfExtent, off, 0.5)); gridLineCols_->set(out + 0, col);
-            gridLineVerts_->set(out + 1, localPt( halfExtent, off, 0.5)); gridLineCols_->set(out + 1, col);
-            gridLineVerts_->set(out + 2, localPt(off, -halfExtent, 0.5)); gridLineCols_->set(out + 2, col);
-            gridLineVerts_->set(out + 3, localPt(off,  halfExtent, 0.5)); gridLineCols_->set(out + 3, col);
-            out += 4;
+        for (int seg = 0; seg < segsPerLine; ++seg) {
+            const double t0 = -halfExtent + static_cast<double>(seg) * lineStep;
+            const double t1 = t0 + lineStep;
+            if (out + 4 <= kMaxGridLineVerts) {
+                gridLineVerts_->set(out + 0, localPt(t0, off, 0.5, true)); gridLineCols_->set(out + 0, col);
+                gridLineVerts_->set(out + 1, localPt(t1, off, 0.5, true)); gridLineCols_->set(out + 1, col);
+                gridLineVerts_->set(out + 2, localPt(off, t0, 0.5, true)); gridLineCols_->set(out + 2, col);
+                gridLineVerts_->set(out + 3, localPt(off, t1, 0.5, true)); gridLineCols_->set(out + 3, col);
+                out += 4;
+            }
         }
     }
 
     // Concentric tactical range rings (1x, 2x, 4x grid spacing) for instant BVR geometry reading.
     static constexpr double kRingMult[kGridRings] = {1.0, 2.0, 4.0};
     constexpr double kTwoPi = 6.28318530717958647692;
-    const vsg::vec4 ringCol(0.34f, 0.82f, 0.94f, 0.46f);
+    const vsg::vec4 ringCol(0.36f, 0.86f, 0.96f, 0.50f);
     for (int ri = 0; ri < kGridRings; ++ri) {
         const double rad = spacingM * kRingMult[ri];
         for (int seg = 0; seg < kRingSegments && out + 2 <= kMaxGridLineVerts; ++seg) {
             const double a0 = kTwoPi * static_cast<double>(seg) / static_cast<double>(kRingSegments);
             const double a1 = kTwoPi * static_cast<double>(seg + 1) / static_cast<double>(kRingSegments);
-            gridLineVerts_->set(out + 0, localPt(rad * std::cos(a0), rad * std::sin(a0), 1.0));
+            gridLineVerts_->set(out + 0, localPt(rad * std::cos(a0), rad * std::sin(a0), 1.0, true));
             gridLineCols_->set(out + 0, ringCol);
-            gridLineVerts_->set(out + 1, localPt(rad * std::cos(a1), rad * std::sin(a1), 1.0));
+            gridLineVerts_->set(out + 1, localPt(rad * std::cos(a1), rad * std::sin(a1), 1.0, true));
             gridLineCols_->set(out + 1, ringCol);
             out += 2;
         }
@@ -899,6 +907,26 @@ void TacviewRibbon::rebuildGrid(const vsg::dvec3& eyeEcef,
     gridLineVerts_->dirty();
     gridLineCols_->dirty();
     gridLineDraw_->vertexCount = out;
+
+    // Subtle dark tactical floor veil over flat ocean/plains only (skip over mountain relief so it never slices ridges).
+    if (maxReliefM <= 40.0) {
+        const vsg::vec4 floorCol(0.03f, 0.06f, 0.11f, 0.24f);
+        const vsg::vec3 f0 = localPt(-halfExtent, -halfExtent, -0.35, false);
+        const vsg::vec3 f1 = localPt( halfExtent, -halfExtent, -0.35, false);
+        const vsg::vec3 f2 = localPt( halfExtent,  halfExtent, -0.35, false);
+        const vsg::vec3 f3 = localPt(-halfExtent,  halfExtent, -0.35, false);
+        gridFloorVerts_->set(0, f0); gridFloorCols_->set(0, floorCol);
+        gridFloorVerts_->set(1, f1); gridFloorCols_->set(1, floorCol);
+        gridFloorVerts_->set(2, f2); gridFloorCols_->set(2, floorCol);
+        gridFloorVerts_->set(3, f0); gridFloorCols_->set(3, floorCol);
+        gridFloorVerts_->set(4, f2); gridFloorCols_->set(4, floorCol);
+        gridFloorVerts_->set(5, f3); gridFloorCols_->set(5, floorCol);
+        gridFloorVerts_->dirty();
+        gridFloorCols_->dirty();
+        gridFloorDraw_->vertexCount = 6u;
+    } else {
+        gridFloorDraw_->vertexCount = 0u;
+    }
 }
 
 std::size_t TacviewRibbon::sampleCount(std::size_t index) const noexcept {

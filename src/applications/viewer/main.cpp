@@ -1044,7 +1044,6 @@ int main(int argc, char** argv) {
     addBackdrop(runways.node());
 
     world::CarrierVisuals carrierVisuals(viewer.options());
-    addBackdrop(carrierVisuals.node());
     app::CarrierPlaybackTrack carrierTrack;
     if (isReplay && !opt.replayPath.empty()) {
         carrierTrack.loadSidecar(opt.replayPath);
@@ -1075,6 +1074,9 @@ int main(int argc, char** argv) {
     applyWeatherPreset(!initialScenarioWeather.empty() ? initialScenarioWeather : opt.clouds);
     if (opt.seaWindMs >= 0.0) clouds.setSeaWind(opt.seaWindMs);
     addBackdrop(clouds.under());
+    // Carrier drawn immediately after ocean pass (clouds.under()) so alpha-blended Kelvin V-wake,
+    // bow spray, steam & IFLOLS composite cleanly over the FFT sea surface.
+    addBackdrop(carrierVisuals.node());
     addBackdrop(atmosphere->node());
 
     world::VehicleVisuals::Settings visualSettings;
@@ -1401,7 +1403,12 @@ int main(int argc, char** argv) {
         camera->setGroundQuery([cameraGround](double lat, double lon) {
             return cameraGround->cachedHeightAboveEllipsoidM(lat, lon);
         });
-        visuals.setGroundQuery([cameraGround](double lat, double lon) -> std::optional<double> {
+        visuals.setGroundQuery([cameraGround, &frameCarriers](double lat, double lon) -> std::optional<double> {
+            for (const auto& c : frameCarriers) {
+                const auto deck = effects::carrier_math::sampleDeckContactGeodetic(
+                    c, lat, lon, c.geometry.deckHeightMslM);
+                if (deck.onDeckFootprint) return deck.deckHeightMslM;
+            }
             if (const auto h = cameraGround->cachedHeightAboveEllipsoidM(lat, lon)) return h;
             // On frame 0 before tiles page in, still report exact catalogued runway surface elevation!
             core::RunwayFlattenSample rwy;
@@ -1409,6 +1416,9 @@ int main(int argc, char** argv) {
                 return rwy.targetElevM;
             }
             return std::nullopt;
+        });
+        tacviewRibbon.setGroundQuery([cameraGround](double lat, double lon) {
+            return cameraGround->cachedHeightAboveEllipsoidM(lat, lon);
         });
         io::TerrainTiles::Options so = to;
         so.meshDimension = 0;
@@ -1584,9 +1594,13 @@ int main(int argc, char** argv) {
                     vsg::dvec3(launchedCard.centerLatDeg, launchedCard.centerLonDeg, 0.0)));
                 gui->setDebriefEvents(session->debriefEvents());
                 carrierTrack.loadScenarioCarriers(launchedCard.filePath);
+                if (!scenarioLoader.liveCarriersPath().empty()) {
+                    carrierTrack.pollLiveCarriers(scenarioLoader.liveCarriersPath());
+                }
                 resetCoordinator.resetAll(app::SessionResetReason::WorldReplace);
                 session->onSceneReady(controls->paused.load(std::memory_order_relaxed));
                 scenarioHub->setActiveScenario(launchedCard.id, launchStatus);
+                controls->scenarioHubOpen.store(false, std::memory_order_relaxed);
             } else {
                 scenarioHub->setStatusMessage("启动失败：" + launchErr, true);
             }
@@ -1766,12 +1780,34 @@ int main(int argc, char** argv) {
             }
             visuals.setWeaponControlsTime(frame.interpMetrics.renderSimTime, opt.interpolate);
             visuals.setExhaust(!effView.stripSmoke);
+            visuals.setSuppressStaticExhaust(effView.stripSmoke);
             visuals.setSunDirection(sunDir);
+            for (std::size_t i = 0; i < slots && i < meta.size(); ++i) {
+                visuals.setSlotForce(i, world::VehicleVisuals::classifyTacviewForce(meta[i].name, "", meta[i].type));
+            }
+            {
+                const auto tvRenderExt = viewer.renderExtent();
+                const auto tvWinExt = viewer.window()->extent2D();
+                const double tvH = static_cast<double>(tvRenderExt.height > 0u ? tvRenderExt.height : std::max(1u, tvWinExt.height));
+                world::VehicleVisuals::TacviewCamera tvCam;
+                tvCam.eyeEcef = viewer.lookAt()->eye;
+                tvCam.fovYRad = vsg::radians(opt.window.fieldOfViewDeg);
+                tvCam.viewportHeightPx = tvH;
+                tvCam.valid = (vsg::length2(tvCam.eyeEcef) > 1e10);
+                visuals.setTacviewMode(effView.isTacview && effView.showBvrGlyphs, tvCam);
+            }
+            if (!isReplay && !scenarioLoader.liveCarriersPath().empty()) {
+                carrierTrack.pollLiveCarriers(scenarioLoader.liveCarriersPath());
+            }
             if (!carrierTrack.empty()) {
                 carrierTrack.sample(frame.interpMetrics.renderSimTime, frameCarriers, frameCarrierOverlays, frameCarrierHooks);
                 for (const auto& hs : frameCarrierHooks) {
                     if (hs.slot < slots) visuals.setTailhookPosition(hs.slot, hs.deployed01);
                 }
+            } else {
+                frameCarriers.clear();
+                frameCarrierOverlays.clear();
+                frameCarrierHooks.clear();
             }
             visuals.update(frame.drawnStates, frame.tacticalFrame);
             viewer.setSceneCopied(!effView.stripSmoke && !visuals.flames().empty());
@@ -1866,7 +1902,7 @@ int main(int argc, char** argv) {
             controls->activeRenderWidth.store(renderExt.width, std::memory_order_relaxed);
             controls->activeRenderHeight.store(renderExt.height, std::memory_order_relaxed);
             clouds.setVisible(!effView.stripClouds);
-            clouds.setSeaVisible(!effView.showGrid);
+            clouds.setSeaVisible(!effView.showGrid || !frameCarriers.empty());
             clouds.setScreen(renderExt.width, renderExt.height);
         }
         clouds.setEntityCloudClearance(computeEntityCloudClearance(
@@ -1886,6 +1922,10 @@ int main(int argc, char** argv) {
             const float light = static_cast<float>(std::clamp((sunUp + 0.10) / 0.25, 0.0, 1.0));
             runways.update(viewer.lookAt()->center, viewer.lookAt()->eye, sunDir, light,
                            static_cast<float>(overcast), frame.hasBatch ? frame.simTime : wallSeconds);
+            if (!isReplay && !frame.hasBatch && !scenarioLoader.liveCarriersPath().empty()) {
+                carrierTrack.pollLiveCarriers(scenarioLoader.liveCarriersPath());
+            }
+            carrierVisuals.setSunDirection(sunDir);
             if (!carrierTrack.empty()) {
                 const double carrierTime = frame.hasBatch ? frame.interpMetrics.renderSimTime : wallSeconds;
                 if (!frame.hasBatch) {
@@ -1904,6 +1944,8 @@ int main(int argc, char** argv) {
             flow->setScreen(renderExt.width, renderExt.height);
             vapour.setVisible(frame.hasBatch && !effView.stripSmoke);
             vapour.setScreen(renderExt.width, renderExt.height);
+            combatParticles.setVisible(!effView.stripSmoke);
+            debris.setTrailsVisible(!effView.stripSmoke);
 
             if (frame.hasBatch && frame.rawBatch) {
                 double drawnTime = frame.simTime;
@@ -1952,10 +1994,8 @@ int main(int argc, char** argv) {
 
                 const std::uint32_t tactMask = controls->tacticalOverlayMask.load(std::memory_order_relaxed);
                 tactSides.assign(slots, world::TacticalVolumes::Side::Neutral);
-                if (tactMask != 0u) {
-                    for (std::size_t i = 0; i < slots && i < meta.size(); ++i) {
-                        tactSides[i] = world::TacticalVolumes::inferSide(meta[i].name);
-                    }
+                for (std::size_t i = 0; i < slots && i < meta.size(); ++i) {
+                    tactSides[i] = world::TacticalVolumes::inferSide(meta[i].name);
                 }
                 const double wallSec = std::chrono::duration<double>(vsg::clock::now().time_since_epoch()).count();
                 const double activeCloudBaseM = clouds.shown() ? clouds.weather().baseM : 1500.0;

@@ -371,6 +371,20 @@ void GpuParticles::compiled() {
     active_ = false;
 }
 
+void GpuParticles::setVisible(bool on) noexcept {
+    if (visible_ == on) return;
+    visible_ = on;
+    if (!visible_) {
+        active_ = false;
+        pendingSpawns_.clear();
+        if (computeSwitch_) computeSwitch_->setAllChildren(false);
+        if (spawnSwitch_) spawnSwitch_->setAllChildren(false);
+        if (drawSwitch_) drawSwitch_->setAllChildren(false);
+        if (ribbonSwitch_) ribbonSwitch_->setAllChildren(false);
+        if (ribbonDraw_) ribbonDraw_->instanceCount = 0;
+    }
+}
+
 void GpuParticles::clear() {
     pendingSpawns_.clear();
     seenEventSerials_.clear();
@@ -424,7 +438,7 @@ void GpuParticles::queueParticle(const vsg::dvec3& posEcef, const vsg::dvec3& ve
 }
 
 void GpuParticles::addDetonationShockwave(const vsg::dvec3& posEcef, const vsg::dvec3& velEcef, double tntKg, double simTime) {
-    if (!built_ || !(tntKg > 0.0) || !std::isfinite(simTime)) return;
+    if (!built_ || !visible_ || !(tntKg > 0.0) || !std::isfinite(simTime)) return;
     // Deduplicate against simultaneous DetonationShockwave event from .vfx sidecar.
     for (const auto& existing : shockwaves_) {
         if (std::abs(existing.startTime - simTime) < 0.08 && vsg::length2(existing.posEcef - posEcef) < 2500.0) return;
@@ -467,7 +481,7 @@ void GpuParticles::addDetonationShockwave(const vsg::dvec3& posEcef, const vsg::
 void GpuParticles::addRotorEffects(Span<const sim::VehicleState> states, const std::vector<unsigned char>& alive,
                                    const VehicleVisuals& visuals, const ipc::TacticalOverlayFrameV1* tactical,
                                    double humidity, double simTime) {
-    if (!built_ || !std::isfinite(simTime)) return;
+    if (!built_ || !visible_ || !std::isfinite(simTime)) return;
     const double rh = std::isfinite(humidity) ? std::clamp(humidity, 0.0, 1.0) : 0.0;
     const std::size_t n = std::min(states.size(), alive.size());
     for (std::size_t i = 0; i < n; ++i) {
@@ -578,6 +592,19 @@ void GpuParticles::update(const ipc::CombatVfxFrameV1* vfxFrame, const ipc::Debr
     }
     const double dt = (lastClock_ > -1e8) ? std::clamp(clock - lastClock_, 0.0, 0.10) : 0.0;
     lastClock_ = clock;
+
+    if (!visible_) {
+        pendingSpawns_.clear();
+        active_ = false;
+        lastSpawnCount_ = 0u;
+        lastRibbonCount_ = 0u;
+        if (computeSwitch_) computeSwitch_->setAllChildren(false);
+        if (spawnSwitch_) spawnSwitch_->setAllChildren(false);
+        if (drawSwitch_) drawSwitch_->setAllChildren(false);
+        if (ribbonSwitch_) ribbonSwitch_->setAllChildren(false);
+        if (ribbonDraw_) ribbonDraw_->instanceCount = 0;
+        return;
+    }
 
     // Maintain floating origin within 25 km of camera for < 1.5 mm GPU float precision worldwide.
     if (!hasOrigin_ || vsg::length(eyeEcef - originEcef_) > 25000.0) {

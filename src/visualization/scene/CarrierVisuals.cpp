@@ -366,11 +366,12 @@ float vnoise(vec2 p) {
 }
 
 float fbm4(vec2 p) {
+    const mat2 rot = mat2(0.8, -0.6, 0.6, 0.8);
     float v = 0.0;
     float a = 0.5;
     for (int i = 0; i < 4; ++i) {
         v += a * vnoise(p);
-        p = p * 2.09 + vec2(19.3, 11.7);
+        p = rot * p * 2.09 + vec2(19.3, 11.7);
         a *= 0.5;
     }
     return v;
@@ -1154,11 +1155,12 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMesh(
     b.emitBox(-66.5f, -65.5f, 24.5f, 31.5f, zDeck - 31.2f, zDeck - 30.5f, kSteelBright, mSteel);
 
     // Bold White Island Hull Numbers "78" on BOTH port (flight-deck facing) & starboard (sea facing) island walls!
+    // Right-hand basis (rightAxis x upAxis == outward normal) ensures "78" reads cleanly left-to-right from outside.
     b.emitHullNumber78(vsg::vec3(-76.5f, 22.85f, zDeck - 10.6f),
-                       vsg::vec3(1.0f, 0.0f, 0.0f), vsg::vec3(0.0f, 0.0f, -1.0f),
+                       vsg::vec3(-1.0f, 0.0f, 0.0f), vsg::vec3(0.0f, 0.0f, -1.0f),
                        vsg::vec3(0.0f, -1.0f, 0.0f), 5.8f, kWhiteMark, mMark);
     b.emitHullNumber78(vsg::vec3(-76.5f, 33.85f, zDeck - 10.6f),
-                       vsg::vec3(-1.0f, 0.0f, 0.0f), vsg::vec3(0.0f, 0.0f, -1.0f),
+                       vsg::vec3(1.0f, 0.0f, 0.0f), vsg::vec3(0.0f, 0.0f, -1.0f),
                        vsg::vec3(0.0f, 1.0f, 0.0f), 5.8f, kWhiteMark, mMark);
 
     // ------------------------------------------------------------------------

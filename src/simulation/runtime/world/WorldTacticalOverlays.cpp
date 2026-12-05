@@ -1099,15 +1099,31 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
             const ms::Card* card = e->ms.card(p.index);
             const ms::RefuelEnvelopeV1 env = card ? ms::refuel::envelopeOf(*card) : ms::RefuelEnvelopeV1{};
 
+            // Anchor visual boom/drogue gimbal flush into the tanker's actual .glb aft ventral tailcone
+            // in airframe model-origin space (matching Viewer's drawnStateFromCg) so zero floating gap appears.
+            double tankerOrigin[3] = {own.positionEcef[0], own.positionEcef[1], own.positionEcef[2]};
+            if (s < poolStatus_.size()) {
+                ipc::originEcef(own, poolStatus_[s].derived, tankerOrigin);
+            }
+            double visualPivotBody[3] = {env.pivotBodyM[0], env.pivotBodyM[1], env.pivotBodyM[2]};
+            if (e->info.type.find("kc135") != std::string::npos) {
+                visualPivotBody[0] = -15.0;
+                visualPivotBody[1] = 0.0;
+                visualPivotBody[2] = 0.28; // Flush into kc135r.glb lower aft tailcone (z_belly ~ +0.53 m at x=-15 m)
+            } else if (e->info.type.find("kc46") != std::string::npos) {
+                visualPivotBody[0] = -19.5;
+                visualPivotBody[1] = 0.0;
+                visualPivotBody[2] = 0.88; // Flush into kc46a.glb lower aft tailcone (z_belly ~ +1.05 m at x=-19.5 m)
+            }
             double pivotOff[3]{};
-            ms::geom::toEcef(own, env.pivotBodyM, pivotOff);
+            ms::geom::toEcef(own, visualPivotBody, pivotOff);
 
             ipc::TacticalRefuelWireV1 rf{};
             rf.tankerSlot = static_cast<std::uint32_t>(s);
             rf.tankerVehicleId = e->info.id;
             rf.state = static_cast<std::uint8_t>(stateInt);
             rf.method = isDrogue ? ipc::kTactRefuelMethodDrogue : ipc::kTactRefuelMethodBoom;
-            for (int k = 0; k < 3; ++k) rf.pivotEcef[k] = own.positionEcef[k] + pivotOff[k];
+            for (int k = 0; k < 3; ++k) rf.pivotEcef[k] = tankerOrigin[k] + pivotOff[k];
             rf.transferRateKgS = static_cast<float>(std::max(0.0, findReportVal(rep, "actual_transfer_rate_kg_s", 0.0)));
 
             // Extension fraction for smooth Deploying animation (falls back to 1.0 once Ready/Contact/Breakaway)
@@ -1130,11 +1146,15 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
                 if (const Entry* rec = entry(activeDemand.receiver);
                     rec && rec->info.alive && rec->slot < states.size() && !states[rec->slot].crashed) {
                     const sim::VehicleState& rSt = states[rec->slot];
-                    // Match AerialRefuel::evaluateRefuelContact receptacleFwdM = 2.0 m along receiver +x body axis
-                    const double recBody[3] = {2.0, 0.0, 0.0};
+                    double recOrigin[3] = {rSt.positionEcef[0], rSt.positionEcef[1], rSt.positionEcef[2]};
+                    if (rec->slot < poolStatus_.size()) {
+                        ipc::originEcef(rSt, poolStatus_[rec->slot].derived, recOrigin);
+                    }
+                    // Dorsal UARRSI receptacle / refueling probe behind fighter cockpit (+x forward, -z dorsal up)
+                    const double recBody[3] = {2.0, 0.0, -0.55};
                     double recOff[3]{};
                     ms::geom::toEcef(rSt, recBody, recOff);
-                    for (int k = 0; k < 3; ++k) rf.tipEcef[k] = rSt.positionEcef[k] + recOff[k];
+                    for (int k = 0; k < 3; ++k) rf.tipEcef[k] = recOrigin[k] + recOff[k];
                     rf.receiverSlot = static_cast<std::uint32_t>(rec->slot);
                     rf.receiverVehicleId = rec->info.id;
 

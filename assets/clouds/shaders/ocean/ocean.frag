@@ -65,13 +65,19 @@ float valueNoise(vec2 x) {
   return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), u.x), mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), u.x), u.y);
 }
 float patches(vec2 x) {
-  return 0.55 * valueNoise(x) + 0.3 * valueNoise(x * 2.7 + 17.0) + 0.15 * valueNoise(x * 7.3 + 41.0);
+  const mat2 r1 = mat2(0.8, -0.6, 0.6, 0.8);
+  const mat2 r2 = mat2(-0.6, -0.8, 0.8, -0.6);
+  return 0.55 * valueNoise(x)
+       + 0.30 * valueNoise(r1 * (x * 2.7) + vec2(17.3, 9.1))
+       + 0.15 * valueNoise(r2 * (x * 7.3) + vec2(41.7, 23.4));
 }
 // High-frequency lacy sea-foam cellular/FBM breakup for crisp whitecaps and wind-streaked foam trails
 float foamLace(vec2 p) {
+  const mat2 r1 = mat2(0.8, -0.6, 0.6, 0.8);
+  const mat2 r2 = mat2(-0.6, 0.8, -0.8, -0.6);
   float n1 = valueNoise(p * 0.42);
-  float n2 = valueNoise(p * 1.35 + vec2(11.3, 5.7));
-  float n3 = valueNoise(p * 3.80 - vec2(4.1, 19.2));
+  float n2 = valueNoise(r1 * (p * 1.35) + vec2(11.3, 5.7));
+  float n3 = valueNoise(r2 * (p * 3.80) - vec2(4.1, 19.2));
   float ridged = 1.0 - abs(n2 * 2.0 - 1.0);
   return clamp(0.45 * n1 + 0.35 * ridged + 0.25 * n3, 0.0, 1.0);
 }

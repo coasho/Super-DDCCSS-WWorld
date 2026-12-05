@@ -763,23 +763,19 @@ class ArenaEnv:
                 if phase == "approach" and cid > 0:
                     agent.submit_behavior(
                         "recovery",
-                        params={
-                            "carrier_mode": 1.0,
-                            "carrier_id": float(cid),
-                            "hook_down": 1.0 if bool(params.get("hook_down", True)) else 0.0,
-                            "approach_speed_ms": float(params.get("target_speed_ms", 69.0)),
-                            "glideslope_deg": float(params.get("glideslope_deg", 3.5)),
-                        },
+                        carrier_mode=1.0,
+                        carrier_id=float(cid),
+                        hook_down=1.0 if bool(params.get("hook_down", True)) else 0.0,
+                        approach_speed_ms=float(params.get("target_speed_ms", 69.0)),
+                        glideslope_deg=float(params.get("glideslope_deg", 3.5)),
                     )
                 elif phase == "catapult" and cid > 0:
                     agent.submit_behavior(
                         "launch",
-                        params={
-                            "carrier_mode": 1.0,
-                            "carrier_id": float(cid),
-                            "catapult": float(int(params.get("catapult_index", 0)) % 4),
-                            "complete_agl_m": float(params.get("complete_agl_m", 140.0)),
-                        },
+                        carrier_mode=1.0,
+                        carrier_id=float(cid),
+                        catapult=float(int(params.get("catapult_index", 0)) % 4),
+                        complete_agl_m=float(params.get("complete_agl_m", 140.0)),
                     )
                 else:
                     c_lat = float(params.get("orbit_lat_deg", meta["initial_latitude_deg"]))
