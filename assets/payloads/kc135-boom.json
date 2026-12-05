@@ -1,0 +1,141 @@
+{
+  "id": "kc135-boom",
+  "designation": "KC-135R Flying Boom",
+  "family": "refuel",
+  "summary": "Boeing telescoping flying boom aerial refueling system for KC-135R Stratotanker (~1,000 gal/min)",
+  "maker": "Boeing",
+  "parameters": {
+    "method": {
+      "value": 0,
+      "unit": "1",
+      "uncertainty": 0.0,
+      "basis": "published",
+      "source": "usaf-kc135",
+      "note": "Primary flying boom aerial refueling method (0 = flying_boom)"
+    },
+    "max_transfer_rate_kg_s": {
+      "value": 50.0,
+      "unit": "kg/s",
+      "uncertainty": 3.0,
+      "basis": "derived",
+      "source": "usaf-kc135",
+      "note": "Derived from published KC-135R ~1,000 US gal/min JP-8 offload rate (3,785 L/min * 0.80 kg/L / 60 s = 50.5 kg/s, nominal 50.0 kg/s)"
+    },
+    "drogue_transfer_rate_kg_s": {
+      "value": 0.0,
+      "unit": "kg/s",
+      "uncertainty": 0.0,
+      "basis": "published",
+      "source": "usaf-kc135",
+      "note": "Baseline KC-135R flying boom configuration without integral centerline drogue"
+    },
+    "boom_min_length_m": {
+      "value": 8.5,
+      "unit": "m",
+      "uncertainty": 0.3,
+      "basis": "derived",
+      "source": "wp-kc135r",
+      "note": "28 ft (8.53 m) retracted telescoping flying boom length"
+    },
+    "boom_max_length_m": {
+      "value": 14.3,
+      "unit": "m",
+      "uncertainty": 0.3,
+      "basis": "derived",
+      "source": "wp-kc135r",
+      "note": "47 ft (14.33 m) fully extended telescoping flying boom length"
+    },
+    "boom_azimuth_limit_deg": {
+      "value": 30.0,
+      "unit": "deg",
+      "uncertainty": 2.0,
+      "basis": "assumed",
+      "note": "Nominal +-30 deg flying boom lateral operating envelope aft of tanker tail"
+    },
+    "boom_elevation_min_deg": {
+      "value": -40.0,
+      "unit": "deg",
+      "uncertainty": 2.0,
+      "basis": "assumed",
+      "note": "Nominal -40 deg lower flying boom contact elevation limit"
+    },
+    "boom_elevation_max_deg": {
+      "value": -20.0,
+      "unit": "deg",
+      "uncertainty": 2.0,
+      "basis": "assumed",
+      "note": "Nominal -20 deg upper flying boom contact elevation limit"
+    },
+    "boom_pivot_x_m": {
+      "value": -18.5,
+      "unit": "m",
+      "uncertainty": 0.5,
+      "basis": "derived",
+      "source": "wp-kc135r",
+      "note": "Aft fuselage boom pivot relative to KC-135R nominal CG (41.5 m length, CG ~18.9 m from nose)"
+    },
+    "boom_pivot_z_m": {
+      "value": 1.6,
+      "unit": "m",
+      "uncertainty": 0.3,
+      "basis": "assumed",
+      "note": "Ventral aft fuselage boom pivot offset below CG (+z down in body axes)"
+    },
+    "max_relative_speed_ms": {
+      "value": 1.5,
+      "unit": "m/s",
+      "uncertainty": 0.3,
+      "basis": "assumed",
+      "note": "Maximum receiver-to-tanker relative velocity for stable boom contact (~3 kt)"
+    },
+    "deploy_time_s": {
+      "value": 5.0,
+      "unit": "s",
+      "uncertainty": 1.5,
+      "basis": "assumed",
+      "note": "Time to lower flying boom from stowed latch to ready trail position"
+    },
+    "breakaway_cooldown_s": {
+      "value": 4.0,
+      "unit": "s",
+      "uncertainty": 1.0,
+      "basis": "assumed",
+      "note": "Minimum safety reset interval after breakaway disconnect before re-contact"
+    },
+    "reserve_fuel_kg": {
+      "value": 12000.0,
+      "unit": "kg",
+      "uncertainty": 2000.0,
+      "basis": "assumed",
+      "note": "Default KC-135R RTB fuel reserve floor below which offload stops"
+    },
+    "warm_up_s": {
+      "value": 2.0,
+      "unit": "s",
+      "uncertainty": 1.0,
+      "basis": "assumed",
+      "note": "Hydraulic pump and boom flight control system initialization time"
+    },
+    "bit_s": {
+      "value": 2.0,
+      "unit": "s",
+      "uncertainty": 1.0,
+      "basis": "assumed",
+      "note": "Boom actuator and fuel transfer valve built-in test duration"
+    }
+  },
+  "sources": {
+    "usaf-kc135": {
+      "title": "KC-135 Stratotanker Fact Sheet (flying boom offload rate up to 1,000 gal/min, 200,000 lb fuel capacity)",
+      "publisher": "U.S. Air Force",
+      "url": "https://www.af.mil/About-Us/Fact-Sheets/Display/Article/1529736/kc-135-stratotanker/",
+      "date": "2024-01-01"
+    },
+    "wp-kc135r": {
+      "title": "Boeing KC-135 Stratotanker",
+      "publisher": "Wikipedia (revision 1375087844)",
+      "url": "https://en.wikipedia.org/w/index.php?title=Boeing_KC-135_Stratotanker&oldid=1375087844",
+      "date": "2026-09-15"
+    }
+  }
+}

@@ -1,0 +1,140 @@
+{
+  "id": "kc46-refuel",
+  "designation": "KC-46A Boom & Centerline Drogue",
+  "family": "refuel",
+  "summary": "Boeing KC-46A Pegasus fly-by-wire refueling boom (55 kg/s) and centerline hose/drogue system (22 kg/s)",
+  "maker": "Boeing",
+  "parameters": {
+    "method": {
+      "value": 2,
+      "unit": "1",
+      "uncertainty": 0.0,
+      "basis": "published",
+      "source": "usaf-kc46a",
+      "note": "Dual boom and centerline hose-and-drogue aerial refueling system (2 = boom_and_drogue)"
+    },
+    "max_transfer_rate_kg_s": {
+      "value": 55.0,
+      "unit": "kg/s",
+      "uncertainty": 3.0,
+      "basis": "derived",
+      "source": "usaf-kc46a",
+      "note": "Derived from published KC-46A boom transfer capability (~1,200 US gal/min peak, nominal operational 55.0 kg/s)"
+    },
+    "drogue_transfer_rate_kg_s": {
+      "value": 22.0,
+      "unit": "kg/s",
+      "uncertainty": 2.0,
+      "basis": "derived",
+      "source": "usaf-kc46a",
+      "note": "Derived from published KC-46A centerline hose-and-drogue transfer capability (~400 US gal/min -> ~22.0 kg/s)"
+    },
+    "boom_min_length_m": {
+      "value": 8.5,
+      "unit": "m",
+      "uncertainty": 0.3,
+      "basis": "assumed",
+      "note": "Minimum retracted telescoping boom length in trail"
+    },
+    "boom_max_length_m": {
+      "value": 14.5,
+      "unit": "m",
+      "uncertainty": 0.3,
+      "basis": "assumed",
+      "note": "Maximum extended telescoping boom length in trail"
+    },
+    "boom_azimuth_limit_deg": {
+      "value": 30.0,
+      "unit": "deg",
+      "uncertainty": 2.0,
+      "basis": "assumed",
+      "note": "Nominal +-30 deg flying boom lateral operating envelope"
+    },
+    "boom_elevation_min_deg": {
+      "value": -40.0,
+      "unit": "deg",
+      "uncertainty": 2.0,
+      "basis": "assumed",
+      "note": "Nominal -40 deg lower flying boom contact elevation limit"
+    },
+    "boom_elevation_max_deg": {
+      "value": -20.0,
+      "unit": "deg",
+      "uncertainty": 2.0,
+      "basis": "assumed",
+      "note": "Nominal -20 deg upper flying boom contact elevation limit"
+    },
+    "boom_pivot_x_m": {
+      "value": -21.0,
+      "unit": "m",
+      "uncertainty": 0.6,
+      "basis": "derived",
+      "source": "usaf-kc46a",
+      "note": "Aft fuselage boom pivot relative to KC-46A nominal CG (50.5 m length, CG ~23.3 m from nose)"
+    },
+    "boom_pivot_z_m": {
+      "value": 1.8,
+      "unit": "m",
+      "uncertainty": 0.3,
+      "basis": "assumed",
+      "note": "Ventral aft fuselage boom/CDS pivot offset below CG (+z down in body axes)"
+    },
+    "drogue_hose_length_m": {
+      "value": 15.2,
+      "unit": "m",
+      "uncertainty": 1.0,
+      "basis": "assumed",
+      "note": "Nominal 50 ft (15.2 m) trailing centerline drogue hose length"
+    },
+    "max_relative_speed_ms": {
+      "value": 1.5,
+      "unit": "m/s",
+      "uncertainty": 0.3,
+      "basis": "assumed",
+      "note": "Maximum receiver-to-tanker relative velocity for stable boom/drogue contact (~3 kt)"
+    },
+    "deploy_time_s": {
+      "value": 5.0,
+      "unit": "s",
+      "uncertainty": 1.5,
+      "basis": "assumed",
+      "note": "Time to deploy boom or trail centerline drogue hose to ready state"
+    },
+    "breakaway_cooldown_s": {
+      "value": 4.0,
+      "unit": "s",
+      "uncertainty": 1.0,
+      "basis": "assumed",
+      "note": "Minimum safety reset interval after breakaway disconnect before re-contact"
+    },
+    "reserve_fuel_kg": {
+      "value": 15000.0,
+      "unit": "kg",
+      "uncertainty": 2500.0,
+      "basis": "assumed",
+      "note": "Default KC-46A RTB fuel reserve floor below which offload stops"
+    },
+    "warm_up_s": {
+      "value": 2.0,
+      "unit": "s",
+      "uncertainty": 1.0,
+      "basis": "assumed",
+      "note": "Remote Vision System and fly-by-wire boom initialization time"
+    },
+    "bit_s": {
+      "value": 2.0,
+      "unit": "s",
+      "uncertainty": 1.0,
+      "basis": "assumed",
+      "note": "Boom and centerline drogue actuator built-in test duration"
+    }
+  },
+  "sources": {
+    "usaf-kc46a": {
+      "title": "KC-46A Pegasus Fact Sheet (fly-by-wire boom up to 1,200 gal/min and centerline drogue 400 gal/min)",
+      "publisher": "U.S. Air Force",
+      "url": "https://www.af.mil/About-Us/Fact-Sheets/Display/Article/104537/kc-46a-pegasus/",
+      "date": "2024-01-01"
+    }
+  }
+}

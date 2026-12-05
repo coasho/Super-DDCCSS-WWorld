@@ -33,6 +33,22 @@
       "evidence": [
         "countermeasures mounted on the nose, wingtips and tail"
       ]
+    },
+    {
+      "name": "link16",
+      "card": "mids-jtrs",
+      "source": "wp-e7a",
+      "evidence": [
+        "Link 16 tactical data link communications suite (MIDS-JTRS)"
+      ]
+    },
+    {
+      "name": "relay",
+      "card": "comm-relay",
+      "source": "wp-e7a",
+      "evidence": [
+        "Airborne battle management Link 16 and UHF communications relay"
+      ]
     }
   ]
 }

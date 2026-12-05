@@ -33,6 +33,14 @@
       "evidence": [
         "Class 2H Joint Tactical Information Distribution System (JTIDS)"
       ]
+    },
+    {
+      "name": "relay",
+      "card": "comm-relay",
+      "source": "wp-e3g",
+      "evidence": [
+        "JTIDS / Link 16 airborne tactical data-link relay and battle management communications"
+      ]
     }
   ]
 }

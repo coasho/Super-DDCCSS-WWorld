@@ -7,6 +7,7 @@
 
 #include "fsim/Comm.h"
 #include "fsim/GroundProvider.h"
+#include "fsim/PeerMessagesV1.h"
 #include "fsim/Rng.h"
 
 #include <cstdint>
@@ -45,6 +46,23 @@ public:
     };
     /// Append carriers transmitted within `windowS` seconds of `now`.
     void activeCarriers(double now, double windowS, std::vector<CarrierEmission>& out) const;
+
+    /// Airborne RF relay operational state synced from an entity's CommRelay payload before DMS routing.
+    struct RelayState {
+        bool active = false;
+        bool jammed = false;
+        double bandMinHz = 0.0;
+        double bandMaxHz = 0.0;
+        double hopLatencyS = 0.015;
+        double maxRangeM = 450000.0;
+        int maxHops = 2;
+    };
+    /// Update an entity's airborne data-link relay state (disabled/jammed relays fail closed).
+    void setRelayState(std::uint32_t entity, const RelayState& state);
+    /// Cumulative packets forwarded via 2-hop relay by `entity`.
+    std::uint64_t relayedCount(std::uint32_t entity) const noexcept;
+    /// Simulation time of last packet relayed by `entity` (NaN if none).
+    double lastRelayedTimeS(std::uint32_t entity) const noexcept;
 
     /// No net: nothing to step (a world without nets steps as before).
     bool active() const noexcept { return !nets_.empty(); }
@@ -118,6 +136,12 @@ public:
     const std::vector<comm::LinkTrack>* linkTracksOf(std::uint32_t entity) const noexcept;
     const comm::LinkTrack* linkTrack(std::uint32_t entity, comm::SystemId source, std::uint32_t payload, std::uint64_t track) const noexcept;
 
+    /// Typed A-GRA Peer Protocol V1 views built from delivered RF DMS messages (never truth).
+    std::vector<comm::ReceivedPeerMessageV1<comm::PeerStateShareV1>> peerStates(std::uint32_t entity) const;
+    std::vector<comm::ReceivedPeerMessageV1<comm::PeerTargetAssignV1>> peerAssignments(std::uint32_t entity) const;
+    std::vector<comm::ReceivedPeerMessageV1<comm::PeerSensorCueV1>> peerSensorCues(std::uint32_t entity) const;
+    std::vector<comm::ReceivedPeerMessageV1<comm::PeerLeaderHandoverV1>> peerHandovers(std::uint32_t entity) const;
+
     // --- the referee's ---------------------------------------------------------------------------------------------
     std::uint32_t entityOf(comm::SystemId system) const noexcept;
     std::string tailNumber(comm::SystemId system) const;
@@ -177,9 +201,15 @@ private:
         std::vector<comm::CommandStatusEntry> commands;  ///< its commands' last statuses (AB-5)
         std::vector<comm::PendingConsent> consents;      ///< consent requests it received (AB-5b)
         std::vector<std::pair<comm::SystemId, double>> heard; ///< when it last heard each sender (AB-5c)
+        std::vector<comm::ReceivedPeerMessageV1<comm::PeerStateShareV1>> peerStates;
+        std::vector<comm::ReceivedPeerMessageV1<comm::PeerTargetAssignV1>> peerAssignments;
+        std::vector<comm::ReceivedPeerMessageV1<comm::PeerSensorCueV1>> peerSensorCues;
+        std::vector<comm::ReceivedPeerMessageV1<comm::PeerLeaderHandoverV1>> peerHandovers;
     };
     /// A native message delivered: into the receiver's picture.
     void picture(System& to, const comm::DmsReceived& r);
+    /// Record validated structured A-GRA Peer V1 messages delivered over modeled RF DMS.
+    void recordPeerV1(System& to, const comm::DmsReceived& r);
     struct Net {
         comm::NetInfo info;
         std::vector<std::size_t> members; ///< system indices
@@ -211,11 +241,24 @@ private:
     double transmit(System& sender, std::size_t i, const Outgoing& m, double at);
     /// Can `net` carry a message from one system to another now (range, line of sight, loss)? Counts why not.
     bool closes(Net& net, const System& from, const System& to, double now, const Locator& where, const sim::GroundProvider* ground, Rng& rng);
+    /// Single-hop physical RF closure test with explicit hop range cap; optionally suppresses direct-link stats increments.
+    bool closesHop(Net& net, const System& from, const System& to, double maxRangeM, double now, const Locator& where,
+                   const sim::GroundProvider* ground, Rng& rng, bool countStats);
+    /// Physical 2-hop airborne relay closure via an operating unjammed relay member on the same net.
+    bool closesViaRelay(Net& net, const System& from, const System& to, double now, const Locator& where,
+                        const sim::GroundProvider* ground, Rng& rng, double& extraDelayS);
     void deliver(const InFlight& f, double now);
+
+    struct RelayStats {
+        std::uint64_t packets = 0;
+        double lastTimeS = std::numeric_limits<double>::quiet_NaN();
+    };
 
     std::vector<System> systems_;
     std::unordered_map<std::uint32_t, std::size_t> byEntity_;
     std::unordered_map<comm::SystemId, std::size_t> bySystem_;
+    std::unordered_map<std::uint32_t, RelayState> relayStates_;
+    std::unordered_map<std::uint32_t, RelayStats> relayStats_;
     std::deque<Net> nets_; ///< (a deque: each net stays in place)
     std::vector<std::shared_ptr<Outgoing>> outgoing_; ///< sent, not yet settled
     std::vector<InFlight> inflight_;

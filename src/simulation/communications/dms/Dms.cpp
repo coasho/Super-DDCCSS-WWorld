@@ -81,11 +81,30 @@ bool Dms::leave(std::uint32_t entity, comm::NetId id) {
 }
 
 void Dms::removeEntity(std::uint32_t entity) {
+    relayStates_.erase(entity);
     System* s = system(entity);
     if (!s) return;
     while (!s->nets.empty()) leave(entity, s->nets.back());
     s->present = false;
     s->inbox.clear();
+}
+
+void Dms::setRelayState(std::uint32_t entity, const RelayState& state) {
+    if (!state.active) {
+        relayStates_.erase(entity);
+        return;
+    }
+    relayStates_[entity] = state;
+}
+
+std::uint64_t Dms::relayedCount(std::uint32_t entity) const noexcept {
+    const auto it = relayStats_.find(entity);
+    return it == relayStats_.end() ? 0ull : it->second.packets;
+}
+
+double Dms::lastRelayedTimeS(std::uint32_t entity) const noexcept {
+    const auto it = relayStats_.find(entity);
+    return it == relayStats_.end() ? std::numeric_limits<double>::quiet_NaN() : it->second.lastTimeS;
 }
 
 bool Dms::setPlan(std::uint32_t entity, const comm::DisseminationPlan& plan, double now) {
@@ -303,6 +322,26 @@ const comm::LinkTrack* Dms::linkTrack(std::uint32_t entity, comm::SystemId sourc
     return nullptr;
 }
 
+std::vector<comm::ReceivedPeerMessageV1<comm::PeerStateShareV1>> Dms::peerStates(std::uint32_t entity) const {
+    if (const System* s = system(entity)) return s->peerStates;
+    return {};
+}
+
+std::vector<comm::ReceivedPeerMessageV1<comm::PeerTargetAssignV1>> Dms::peerAssignments(std::uint32_t entity) const {
+    if (const System* s = system(entity)) return s->peerAssignments;
+    return {};
+}
+
+std::vector<comm::ReceivedPeerMessageV1<comm::PeerSensorCueV1>> Dms::peerSensorCues(std::uint32_t entity) const {
+    if (const System* s = system(entity)) return s->peerSensorCues;
+    return {};
+}
+
+std::vector<comm::ReceivedPeerMessageV1<comm::PeerLeaderHandoverV1>> Dms::peerHandovers(std::uint32_t entity) const {
+    if (const System* s = system(entity)) return s->peerHandovers;
+    return {};
+}
+
 // --- the referee's -------------------------------------------------------------------------------------------------
 
 std::uint32_t Dms::entityOf(comm::SystemId system) const noexcept {
@@ -385,7 +424,8 @@ void Dms::activeCarriers(double now, double windowS, std::vector<CarrierEmission
     }
 }
 
-bool Dms::closes(Net& n, const System& from, const System& to, double now, const Locator& where, const sim::GroundProvider* ground, Rng& rng) {
+bool Dms::closesHop(Net& n, const System& from, const System& to, double maxRangeM, double now, const Locator& where,
+                    const sim::GroundProvider* ground, Rng& rng, bool countStats) {
     const comm::NetSpec& spec = n.info.spec;
     ms::rf::Terminal a, b;
     if (!where.locate(from.entity, a.latitudeRad, a.longitudeRad, a.heightM) || !where.locate(to.entity, b.latitudeRad, b.longitudeRad, b.heightM))
@@ -394,8 +434,8 @@ bool Dms::closes(Net& n, const System& from, const System& to, double now, const
     ms::rf::geodeticToEcef(a.latitudeRad, a.longitudeRad, a.heightM, pa);
     ms::rf::geodeticToEcef(b.latitudeRad, b.longitudeRad, b.heightM, pb);
     const double range = std::hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]);
-    if (range > spec.rangeM) {
-        ++n.stats.outOfRange;
+    if (range > maxRangeM) {
+        if (countStats) ++n.stats.outOfRange;
         return false;
     }
     if (spec.lineOfSight) {
@@ -412,19 +452,55 @@ bool Dms::closes(Net& n, const System& from, const System& to, double now, const
             sight.clear = !p.terrainMasked && p.mode == ms::rf::PathMode::LineOfSight;
         }
         if (!sight.clear) {
-            ++n.stats.masked;
+            if (countStats) ++n.stats.masked;
             return false;
         }
     }
     if (where.jammed(from.entity, to.entity, spec, range, now)) {
-        ++n.stats.lost;
+        if (countStats) ++n.stats.lost;
         return false;
     }
     if (spec.lossProbability > 0.0 && rng.uniform() < spec.lossProbability) {
-        ++n.stats.lost;
+        if (countStats) ++n.stats.lost;
         return false;
     }
     return true;
+}
+
+bool Dms::closes(Net& n, const System& from, const System& to, double now, const Locator& where, const sim::GroundProvider* ground, Rng& rng) {
+    return closesHop(n, from, to, n.info.spec.rangeM, now, where, ground, rng, true);
+}
+
+bool Dms::closesViaRelay(Net& n, const System& from, const System& to, double now, const Locator& where,
+                         const sim::GroundProvider* ground, Rng& rng, double& extraDelayS) {
+    extraDelayS = 0.0;
+    if (relayStates_.empty()) return false;
+    const comm::NetSpec& spec = n.info.spec;
+    for (const std::size_t rIdx : n.members) {
+        System& relay = systems_[rIdx];
+        if (!relay.present || relay.entity == from.entity || relay.entity == to.entity) continue;
+        const auto it = relayStates_.find(relay.entity);
+        if (it == relayStates_.end()) continue;
+        const RelayState& rs = it->second;
+        if (!rs.active || rs.jammed || rs.maxHops < 2) continue;
+        if (spec.frequencyHz < rs.bandMinHz || spec.frequencyHz > rs.bandMaxHz) continue;
+        const double hopRangeM = std::min(spec.rangeM, rs.maxRangeM);
+        if (!closesHop(n, from, relay, hopRangeM, now, where, ground, rng, false)) continue;
+        if (!closesHop(n, relay, to, hopRangeM, now, where, ground, rng, false)) continue;
+
+        extraDelayS = std::max(0.005, rs.hopLatencyS) + std::max(0.0, spec.latencyS);
+        for (std::size_t ni = 0; ni < relay.nets.size() && ni < relay.lastTxS.size(); ++ni) {
+            if (relay.nets[ni] == n.info.id) {
+                relay.lastTxS[ni] = std::max(relay.lastTxS[ni], now + extraDelayS);
+                break;
+            }
+        }
+        auto& st = relayStats_[relay.entity];
+        ++st.packets;
+        st.lastTimeS = now;
+        return true;
+    }
+    return false;
 }
 
 void Dms::deliver(const InFlight& f, double now) {
@@ -459,6 +535,9 @@ void Dms::deliver(const InFlight& f, double now) {
     const bool core = r.topic >= comm::topic::kOperator && r.topic <= comm::topic::kToCoreLast;
     std::deque<comm::DmsReceived>& queue = core ? to.core : to.inbox;
     if (!core && r.topic < comm::topic::kFreeForm) picture(to, r);
+    if (!core && r.topic >= comm::topic::kPeerStateShareV1 && r.topic <= comm::topic::kPeerLeaderHandoverV1) {
+        recordPeerV1(to, r);
+    }
     if (queue.size() >= comm::kInboxCapacity) { // (full: its oldest waiting goes)
         queue.pop_front();
         ++n.stats.overflowed;
@@ -526,6 +605,54 @@ void Dms::picture(System& to, const comm::DmsReceived& r) {
     }
 }
 
+void Dms::recordPeerV1(System& to, const comm::DmsReceived& r) {
+    constexpr std::size_t kMaxPeerEntries = 64;
+    if (r.topic == comm::topic::kPeerStateShareV1) {
+        comm::PeerStateShareV1 p{};
+        if (!comm::decodePeerMessageV1(r.bytes, p)) return;
+        for (auto& e : to.peerStates) {
+            if (e.source == r.source) {
+                if (p.sequence >= e.payload.sequence || p.timeS >= e.payload.timeS) {
+                    e = {r.source, r.net, r.timeSent, r.timeDelivered, p};
+                }
+                return;
+            }
+        }
+        to.peerStates.push_back({r.source, r.net, r.timeSent, r.timeDelivered, p});
+        if (to.peerStates.size() > kMaxPeerEntries) to.peerStates.erase(to.peerStates.begin());
+    } else if (r.topic == comm::topic::kPeerTargetAssignV1) {
+        comm::PeerTargetAssignV1 p{};
+        if (!comm::decodePeerMessageV1(r.bytes, p)) return;
+        for (auto& e : to.peerAssignments) {
+            if (e.payload.assignmentId == p.assignmentId && p.assignmentId != 0) {
+                e = {r.source, r.net, r.timeSent, r.timeDelivered, p};
+                return;
+            }
+        }
+        to.peerAssignments.push_back({r.source, r.net, r.timeSent, r.timeDelivered, p});
+        if (to.peerAssignments.size() > kMaxPeerEntries) to.peerAssignments.erase(to.peerAssignments.begin());
+    } else if (r.topic == comm::topic::kPeerSensorCueV1) {
+        comm::PeerSensorCueV1 p{};
+        if (!comm::decodePeerMessageV1(r.bytes, p)) return;
+        for (auto& e : to.peerSensorCues) {
+            if (e.source == r.source && e.payload.cueId == p.cueId && p.cueId != 0) {
+                e = {r.source, r.net, r.timeSent, r.timeDelivered, p};
+                return;
+            }
+        }
+        to.peerSensorCues.push_back({r.source, r.net, r.timeSent, r.timeDelivered, p});
+        if (to.peerSensorCues.size() > kMaxPeerEntries) to.peerSensorCues.erase(to.peerSensorCues.begin());
+    } else if (r.topic == comm::topic::kPeerLeaderHandoverV1) {
+        comm::PeerLeaderHandoverV1 p{};
+        if (!comm::decodePeerMessageV1(r.bytes, p)) return;
+        to.peerHandovers.push_back({r.source, r.net, r.timeSent, r.timeDelivered, p});
+        if (to.peerHandovers.size() > kMaxPeerEntries) to.peerHandovers.erase(to.peerHandovers.begin());
+        // Mirror validated leader handover to MA core so package leadership updates deterministically.
+        if (to.core.size() >= comm::kInboxCapacity) to.core.pop_front();
+        to.core.push_back(r);
+    }
+}
+
 void Dms::step(double now, const Locator& where, const sim::GroundProvider* ground, Rng& rng) {
     for (System& s : systems_) {
         // the picture keeps what is fresh enough
@@ -540,6 +667,12 @@ void Dms::step(double now, const Locator& where, const sim::GroundProvider* grou
         s.linkTracks.erase(std::remove_if(s.linkTracks.begin(), s.linkTracks.end(),
                                           [&](const comm::LinkTrack& t) { return now - t.receivedS > s.plan.trackTimeoutS; }),
                            s.linkTracks.end());
+        s.peerStates.erase(std::remove_if(s.peerStates.begin(), s.peerStates.end(),
+                                          [&](const auto& p) { return now - p.timeDelivered > s.plan.peerTimeoutS; }),
+                           s.peerStates.end());
+        s.peerSensorCues.erase(std::remove_if(s.peerSensorCues.begin(), s.peerSensorCues.end(),
+                                              [&](const auto& c) { return now - c.timeDelivered > s.plan.trackTimeoutS; }),
+                               s.peerSensorCues.end());
     }
     // route: each send's attempts due now - one transmission on each of its sender's nets that fits it, to each receiver
     // it may reach there
@@ -580,9 +713,14 @@ void Dms::step(double now, const Locator& where, const sim::GroundProvider* grou
             anyNet = true;
             const comm::NetSpec& spec = n.info.spec;
             for (const std::size_t r : receivers) {
-                if (!closes(n, from, systems_[r], now, where, ground, rng)) continue;
+                double extraRelayDelayS = 0.0;
+                bool closed = closes(n, from, systems_[r], now, where, ground, rng);
+                if (!closed) {
+                    closed = closesViaRelay(n, from, systems_[r], now, where, ground, rng, extraRelayDelayS);
+                }
+                if (!closed) continue;
                 const double jitter = spec.jitterS > 0.0 ? rng.uniform(-spec.jitterS, spec.jitterS) : 0.0;
-                inflight_.push_back({ptr, r, n.info.id, ends + std::max(0.0, spec.latencyS + jitter)});
+                inflight_.push_back({ptr, r, n.info.id, ends + extraRelayDelayS + std::max(0.0, spec.latencyS + jitter)});
                 ++m.inFlight;
                 for (std::size_t k = 0; k < m.dests.size(); ++k)
                     if (m.dests[k].system == systems_[r].id) reached[k] = true;

@@ -78,6 +78,8 @@ add_library(fsim_ms STATIC
     ea/Jammer.cpp
     esm/Receiver.h
     esm/Receiver.cpp
+    esm/ComintReceiver.h
+    esm/ComintReceiver.cpp
     optical/OpticalSensor.h
     optical/OpticalSensor.cpp
     weather/WeatherRadar.h
@@ -90,6 +92,12 @@ add_library(fsim_ms STATIC
     pnt/PntReceiver.cpp
     comm/CommTerminal.h
     comm/CommTerminal.cpp
+    comm/CommRelay.h
+    comm/CommRelay.cpp
+    refuel/AerialRefuel.h
+    refuel/AerialRefuel.cpp
+    cargo/CargoDelivery.h
+    cargo/CargoDelivery.cpp
     ground_map/GroundMapRadar.h
     ground_map/GroundMapRadar.cpp
     gun/Gun.h

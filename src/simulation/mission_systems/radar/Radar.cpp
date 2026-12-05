@@ -124,6 +124,11 @@ Spec specOf(const Card& c) {
     s.trackMemoryS = c.value("track_memory_s", s.trackMemoryS);
     s.trackUpdateS = c.value("track_update_s", s.trackUpdateS);
     s.acquireDwells = static_cast<int>(c.value("acquire_dwells", s.acquireDwells));
+    s.iffCapable = c.value("iff_capable", 0.0) > 0.5;
+    s.iffMode5 = c.value("iff_mode5", 0.0) > 0.5;
+    s.iffErpDbw = c.value("iff_erp_dbw", s.iffErpDbw);
+    s.iffRxGainDbi = c.value("iff_rx_gain_dbi", s.iffRxGainDbi);
+    s.sectorStareBoostDb = std::max(0.0, c.value("sector_stare_boost_db", 0.0));
     s.angleFloorBeamwidths = c.value("angle_floor_beamwidths", 0.0);
     s.rangeFloorResolutions = c.value("range_floor_resolutions", 0.0);
     s.rangeRateFloorResolutions = c.value("range_rate_floor_resolutions", 0.0);
@@ -227,15 +232,109 @@ AmtiTrack Radar::reportAt(const track::Track& tr, const track::Gaussian& g, cons
 
 void Radar::clearTracks() {
     unfoldLooks_.clear();
+    iffReplies_.clear();
     const double coast = tracker_.settings().coastS;
     tracker_ = track::MultiTargetTracker(trackerSettings());
     tracker_.setCapacity(spec_.trackCapacity, 4096);
     tracker_.setCoast(coast);
 }
 
+void Radar::interrogateIff(std::uint32_t targetId, double time, const sim::VehicleState& own, const Scene& scene) {
+    if (!spec_.iffCapable || targetId == 0 || targetId >= kDecoyIds) return;
+    constexpr double kIffInterrogateHz = 1030.0e6;
+    constexpr double kIffReplyHz = 1090.0e6;
+    constexpr double kTransponderErpDbw = 27.0;
+    constexpr double kTransponderMtlDbm = -74.0;
+    constexpr double kInterrogatorMtlDbm = -80.0;
+
+    ++iffInterrogations_;
+    if (!scene.iffTransponderActive(targetId)) {
+        iffReplies_[targetId] = {IffReply::NoReply, time};
+        return;
+    }
+    const double loss1030 = scene.pathLossDb(targetId, kIffInterrogateHz);
+    const double loss1090 = scene.pathLossDb(targetId, kIffReplyHz);
+    const double jam1030 = scene.iffJammingDegDb(targetId, kIffInterrogateHz, spec_.iffMode5, 0.0, own);
+    const double jam1090 = scene.iffJammingDegDb(targetId, kIffReplyHz, spec_.iffMode5, spec_.iffRxGainDbi, own);
+    const double uplinkMarginDb = (spec_.iffErpDbw + 30.0) - loss1030 - (kTransponderMtlDbm + jam1030);
+    const double downlinkMarginDb = (kTransponderErpDbw + 30.0) - loss1090 + spec_.iffRxGainDbi - (kInterrogatorMtlDbm + jam1090);
+
+    IffReply reply = IffReply::NoReply;
+    if (uplinkMarginDb >= 0.0 && downlinkMarginDb >= 0.0) {
+        reply = IffReply::FriendlyMode5;
+    } else if (jam1030 > 15.0 || jam1090 > 15.0) {
+        reply = IffReply::Jammed;
+    }
+    iffReplies_[targetId] = {reply, time};
+}
+
+IffReply Radar::trackIff(std::uint64_t trackId) const noexcept {
+    if (!spec_.iffCapable) return IffReply::Unknown;
+    const track::Track* tr = held(trackId);
+    if (!tr) return IffReply::Unknown;
+    std::uint32_t truthId = 0;
+    for (auto it = tr->points.rbegin(); it != tr->points.rend(); ++it) {
+        if (it->update) {
+            truthId = it->truth;
+            break;
+        }
+    }
+    if (!truthId) return IffReply::Unknown;
+    const auto it = iffReplies_.find(truthId);
+    if (it == iffReplies_.end()) return IffReply::Unknown;
+    const double validAge = std::max(15.0, 2.0 * framePeriod_);
+    if (clock_ - it->second.timeS > validAge) return IffReply::Unknown;
+    return it->second.status;
+}
+
+void Radar::payloadReport(std::vector<PayloadValue>& out) const {
+    const double validAge = std::max(15.0, 2.0 * framePeriod_);
+    std::size_t friendlyTracks = 0, noReplyTracks = 0, jammedTracks = 0;
+    for (const auto& tr : tracker_.tracks()) {
+        switch (trackIff(tr.id)) {
+        case IffReply::FriendlyMode5: ++friendlyTracks; break;
+        case IffReply::NoReply: ++noReplyTracks; break;
+        case IffReply::Jammed: ++jammedTracks; break;
+        case IffReply::Unknown: break;
+        }
+    }
+    std::size_t friendlyReplies = 0, noReplyReplies = 0, jammedReplies = 0;
+    for (const auto& [id, rec] : iffReplies_) {
+        (void)id;
+        if (clock_ - rec.timeS > validAge) continue;
+        switch (rec.status) {
+        case IffReply::FriendlyMode5: ++friendlyReplies; break;
+        case IffReply::NoReply: ++noReplyReplies; break;
+        case IffReply::Jammed: ++jammedReplies; break;
+        case IffReply::Unknown: break;
+        }
+    }
+    const bool stareOn = sectorStareActive();
+    out.push_back({"iff_capable", spec_.iffCapable ? 1.0 : 0.0, "1"});
+    out.push_back({"iff_mode5", spec_.iffMode5 ? 1.0 : 0.0, "1"});
+    out.push_back({"iff_interrogations", static_cast<double>(iffInterrogations_), "1"});
+    out.push_back({"iff_friendly_tracks", static_cast<double>(friendlyTracks), "1"});
+    out.push_back({"iff_no_reply_tracks", static_cast<double>(noReplyTracks), "1"});
+    out.push_back({"iff_jammed_tracks", static_cast<double>(jammedTracks), "1"});
+    out.push_back({"iff_friendly_replies", static_cast<double>(friendlyReplies), "1"});
+    out.push_back({"iff_no_reply_replies", static_cast<double>(noReplyReplies), "1"});
+    out.push_back({"iff_jammed_replies", static_cast<double>(jammedReplies), "1"});
+    out.push_back({"sector_stare_active", stareOn ? 1.0 : 0.0, "1"});
+    out.push_back({"sector_stare_boost_db", stareOn ? spec_.sectorStareBoostDb : 0.0, "dB"});
+    out.push_back({"sector_stare_az_centre_rad", stareOn ? search_.azimuthCentreRad : std::numeric_limits<double>::quiet_NaN(), "rad"});
+    out.push_back({"sector_stare_az_half_width_rad", stareOn ? search_.azimuthHalfWidthRad : std::numeric_limits<double>::quiet_NaN(), "rad"});
+}
+
 void Radar::search(const Search& s, double simTime) {
     search_ = s;
-    if (spec_.rotationRpm > 0.0) search_.mode = Mode::Surveillance, search_.task = Task::Volume;
+    const bool wantStare = s.sectorStare && spec_.aperture.electronic && spec_.sectorStareBoostDb > 0.0;
+    if (spec_.rotationRpm > 0.0) {
+        search_.mode = Mode::Surveillance;
+        search_.task = Task::Volume;
+        search_.sectorStare = wantStare;
+    } else {
+        search_.sectorStare = false;
+    }
     task_ = search_.task;
     designated_ = task_ == Task::Track ? search_.track : 0;
     lost_ = acquiring_ = false;
@@ -512,6 +611,11 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
                                                  spec_.azimuthFaces, spec_.aperture.electronic, own);
     const double n0WHz = std::pow(10.0, (kKT0DbW + spec_.noiseFigureDb) / 10.0);
     const double jamDegradationDb = (j0WHz > 0.0 && n0WHz > 0.0) ? (10.0 * std::log10(1.0 + j0WHz / n0WHz)) : 0.0;
+    const double stareBoostDb =
+        (search_.sectorStare && spec_.sectorStareBoostDb > 0.0 &&
+         std::fabs(std::remainder(az - search_.azimuthCentreRad, 2.0 * kPi)) <= search_.azimuthHalfWidthRad)
+            ? spec_.sectorStareBoostDb
+            : 0.0;
     std::vector<Detection> found;
     // a measurement's errors, as its SNR (linear) gives them (range resolution, monopulse beam splitting, Doppler
     // resolution), none below its card's floors (SIM-M01): the same draws scaled, so the floors change no detection
@@ -536,6 +640,9 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
         const double db[3] = {r[0] * d[0] + r[3] * d[1] + r[6] * d[2], r[1] * d[0] + r[4] * d[1] + r[7] * d[2], r[2] * d[0] + r[5] * d[1] + r[8] * d[2]};
         const double off = std::acos(std::clamp(dot(db, beamBody), -1.0, 1.0));
         if (off > 3.0 * std::max(bwAz, bwEl)) continue;
+        if (spec_.iffCapable && ids[k] < kDecoyIds) {
+            interrogateIff(ids[k], time, own, scene);
+        }
         double gain;
         if (spec_.aperture.electronic) {
             gain = spec_.azimuthFaces==1?pattern_.gainDbi(db, sy, sz):10*std::log10(multiFaceGain(pattern_,spec_.azimuthFaces,db,beamBody));
@@ -559,7 +666,7 @@ void Radar::dwell(double time, double az, double el, const sim::VehicleState& ow
         const double loss = scene.pathLossDb(ids[k], spec_.frequencyHz);
         const double dwell = dwellS_;
         double snr = 10.0 * std::log10(spec_.averagePowerW) + 2.0 * gain + 10.0 * std::log10(4.0 * kPi * sigma / (lambda * lambda)) - 2.0 * loss +
-                     10.0 * std::log10(dwell) - kKT0DbW - spec_.noiseFigureDb - spec_.systemLossDb + spec_.classCalibrationDb - jamDegradationDb;
+                     10.0 * std::log10(dwell) - kKT0DbW - spec_.noiseFigureDb - spec_.systemLossDb + spec_.classCalibrationDb + stareBoostDb - jamDegradationDb;
         if (inSidelobeBand && search_.mode != Mode::VelocitySearch) snr -= spec_.sidelobeClutterDb;
         const double s = std::pow(10.0, snr / 10.0);
         const double pd = dwellPd(snr, fluctuationOf(fluct), search_.mode, pfa);
@@ -730,6 +837,9 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
         const double db[3] = {r[0] * d[0] + r[3] * d[1] + r[6] * d[2], r[1] * d[0] + r[4] * d[1] + r[7] * d[2], r[2] * d[0] + r[5] * d[1] + r[8] * d[2]};
         const double off = std::acos(std::clamp(dot(db, beamBody), -1.0, 1.0));
         if (off > 3.0 * std::max(bwAz, bwEl)) continue;
+        if (spec_.iffCapable && ids[k] < kDecoyIds) {
+            interrogateIff(ids[k], time, own, scene);
+        }
         double gain;
         if (spec_.aperture.electronic) {
             gain = spec_.azimuthFaces==1?pattern_.gainDbi(db, sy, sz):10*std::log10(multiFaceGain(pattern_,spec_.azimuthFaces,db,beamBody));
@@ -751,8 +861,13 @@ void Radar::dwellSignal(double time, double az, double el, const sim::VehicleSta
                                                      spec_.azimuthFaces, spec_.aperture.electronic, own);
         const double n0WHz = std::pow(10.0, (kKT0DbW + spec_.noiseFigureDb) / 10.0);
         const double jamDegradationDb = (j0WHz > 0.0 && n0WHz > 0.0) ? (10.0 * std::log10(1.0 + j0WHz / n0WHz)) : 0.0;
+        const double stareBoostDb =
+            (search_.sectorStare && spec_.sectorStareBoostDb > 0.0 &&
+             std::fabs(std::remainder(az - search_.azimuthCentreRad, 2.0 * kPi)) <= search_.azimuthHalfWidthRad)
+                ? spec_.sectorStareBoostDb
+                : 0.0;
         const double snr = 10.0 * std::log10(spec_.averagePowerW) + 2.0 * gain + 10.0 * std::log10(4.0 * kPi * sigma / (lambda * lambda)) - 2.0 * loss +
-                           10.0 * std::log10(dwellS_) - kKT0DbW - spec_.noiseFigureDb - spec_.systemLossDb + spec_.classCalibrationDb - jamDegradationDb;
+                           10.0 * std::log10(dwellS_) - kKT0DbW - spec_.noiseFigureDb - spec_.systemLossDb + spec_.classCalibrationDb + stareBoostDb - jamDegradationDb;
         signal::Echo e;
         e.rangeM = range;
         e.rangeRateMs = (vt[0] - vOwn[0]) * d[0] + (vt[1] - vOwn[1]) * d[1] + (vt[2] - vOwn[2]) * d[2];

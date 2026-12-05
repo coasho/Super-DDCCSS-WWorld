@@ -47,6 +47,14 @@
    "evidence": [
     "cargo airdrop over the ramp (its design's applicability: releasable_stores)"
    ]
+  },
+  {
+   "name": "cargo_delivery",
+   "card": "cargo-delivery",
+   "source": "wp-c130j",
+   "evidence": [
+    "aft cargo ramp CDS and 463L pallet tactical airdrop system"
+   ]
   }
  ],
  "loadouts": [

@@ -11,6 +11,8 @@
 // 5. Sensor reports (AMTI_TrackMT, ContactMT) never include referee entity truth.
 
 #include "fsim/Agent.h"
+#include "fsim/PeerMessagesV1.h"
+#include "fsim/RefuelV1.h"
 
 #include <cstdint>
 #include <optional>
@@ -56,6 +58,20 @@ enum class MessageType : std::uint8_t {
     ContactMT,
     PayloadReportMT,
     StoreInventoryMT,
+    RefuelCommandMT,
+    RefuelStatusMT,
+    CommRelayCommandMT,
+    CommRelayStatusMT,
+    COMINT_ContactMT,
+    CargoDeliveryCommandMT,
+    TacticalOrderMT,
+    TaskOrderMT,
+    StrikeConsentRequestMT,
+    StrikeConsentAnswerMT,
+    PeerStateShareMT,
+    PeerTargetAssignMT,
+    PeerSensorCueMT,
+    PeerLeaderHandoverMT,
     ProtocolErrorMT,
 };
 
@@ -101,6 +117,42 @@ struct ControlGrantPayload {
     bool request = true; ///< true = requestControl, false = releaseControl
 };
 
+/// Inbound A-GRA MS TacticalOrderMT payload (HSA, intercept, route, or C2 task dispatch).
+struct TacticalOrderPayload {
+    enum class Kind : std::uint8_t { Hsa, Intercept, Route, Task };
+    Kind kind = Kind::Hsa;
+    control::HsaCommand hsa{};
+    control::InterceptCommand intercept{};
+    std::vector<control::Waypoint> routePoints;
+    comm::SystemId targetSystem = comm::kNoSystem;
+    comm::TaskOrder taskOrder{};
+};
+
+/// Inbound C2 TaskOrderMT payload (send new task as C2/leader, or accept/reject/report received task as MA).
+struct TaskOrderCommandPayload {
+    enum class Action : std::uint8_t { Send, Accept, Reject, Progress, Complete, Fail };
+    Action action = Action::Send;
+    comm::SystemId peerSystem = comm::kNoSystem;
+    std::uint64_t taskId = 0;
+    std::uint32_t rejectCode = 0;
+    double percent = 0.0;
+    comm::TaskOrder order{};
+};
+
+/// Inbound C2 StrikeConsentAnswerMT payload (dispatched strictly through Agent::answerConsent).
+struct StrikeConsentAnswerPayload {
+    comm::SystemId targetSystem = comm::kNoSystem;
+    std::uint64_t requestId = 0;
+    bool granted = false;
+};
+
+/// Inbound A-GRA Peer V1 transmit request (dispatched strictly over modeled RF DMS via Agent::send).
+struct PeerTransmitPayload {
+    comm::Topic topic = comm::topic::kPeerStateShareV1;
+    std::vector<comm::SystemId> destinations;
+    std::vector<std::uint8_t> bytes;
+};
+
 using CommandVariant = std::variant<
     ms::StateCommand,
     ms::BitCommand,
@@ -109,7 +161,11 @@ using CommandVariant = std::variant<
     ms::StrikeCommand,
     ms::JettisonCommand,
     ActivityCancelPayload,
-    ControlGrantPayload>;
+    ControlGrantPayload,
+    TacticalOrderPayload,
+    TaskOrderCommandPayload,
+    StrikeConsentAnswerPayload,
+    PeerTransmitPayload>;
 
 struct ParsedCommand {
     std::uint64_t commandId = 0;
@@ -159,6 +215,15 @@ std::string makeAmtiTracksBody(std::uint16_t payload, const std::vector<ms::Amti
 std::string makeContactsBody(std::uint16_t payload, const std::vector<ms::Contact>& contacts);
 std::string makePayloadReportBody(std::uint16_t payload, const std::vector<ms::PayloadValue>& values);
 std::string makeStoreInventoryBody(const std::vector<ms::StoreInfo>& stores);
+std::string makeRefuelStatusBody(std::uint16_t payload, const std::vector<ms::PayloadValue>& values);
+std::string makeCommRelayStatusBody(std::uint16_t payload, const std::vector<ms::PayloadValue>& values);
+std::string makeComintContactsBody(std::uint16_t payload, const std::vector<ms::Contact>& contacts);
+std::string makeTaskOrdersBody(const std::vector<comm::ReceivedTask>& tasks);
+std::string makeStrikeConsentRequestsBody(const std::vector<comm::PendingConsent>& consents);
+std::string makePeerStateShareBody(const comm::DmsReceived& rx, const comm::PeerStateShareV1& msg);
+std::string makePeerTargetAssignBody(const comm::DmsReceived& rx, const comm::PeerTargetAssignV1& msg);
+std::string makePeerSensorCueBody(const comm::DmsReceived& rx, const comm::PeerSensorCueV1& msg);
+std::string makePeerLeaderHandoverBody(const comm::DmsReceived& rx, const comm::PeerLeaderHandoverV1& msg);
 std::string makeProtocolErrorBody(std::string_view code, std::string_view detail);
 
 } // namespace fsim::oms

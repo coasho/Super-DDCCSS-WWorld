@@ -2,6 +2,7 @@
 #include "simulation/runtime/world/World.h"
 #include "simulation/runtime/world/WorldInternal.h"
 #include "simulation/runtime/world/WorldLiquidMaterials.h"
+#include "simulation/runtime/world/WorldRefuelRelay.h"
 #include "simulation/runtime/services/AgentRules.h"
 #include "simulation/mission_systems/components/interfaces/GuidanceStateResetV1.h"
 #include "simulation/mission_systems/components/interfaces/SeekerLaunchNavigationV1.h"
@@ -1241,13 +1242,76 @@ void World::sense() {
             if (!e || e->slot >= states.size()) return false;
             return e->ms.iffResponderActive(e->crewLost, states[e->slot].crashed || states[e->slot].diverged);
         }
+        double iffJammingDegDb(std::uint32_t target, double frequencyHz, bool mode5,
+                               double rxGainDbi, const sim::VehicleState& ownState) const override {
+            if (world.emissions_.empty()) return 0.0;
+            constexpr double kPi = 3.14159265358979323846;
+            constexpr double kLight = 299792458.0;
+            constexpr double kIffBwHz = 3.0e6;
+            const double n0 = 1.380649e-23 * 290.0 * std::pow(10.0, 5.0 / 10.0);
+            const double ajLin = std::pow(10.0, (mode5 ? 12.0 : 0.0) / 10.0);
+            const bool isUplink1030 = (frequencyHz < 1060.0e6);
+            double rxPos[3] = {ownState.positionEcef[0], ownState.positionEcef[1], ownState.positionEcef[2]};
+            std::uint32_t victimId = own;
+            if (isUplink1030) {
+                const Entry* te = world.entry(target);
+                if (!te || te->slot >= states.size()) return 0.0;
+                rxPos[0] = states[te->slot].positionEcef[0];
+                rxPos[1] = states[te->slot].positionEcef[1];
+                rxPos[2] = states[te->slot].positionEcef[2];
+                victimId = target;
+            }
+            double totalJ0 = 0.0;
+            for (const ms::Emission& em : world.emissions_) {
+                if (em.mode != ms::EmitterMode::Jammer || !em.state || em.entity == victimId ||
+                    em.deceptionMode != ms::EaDeceptionModeV1::Noise) continue;
+                const double overlap = ms::ea::spectralOverlap(em.frequencyHz, em.bandwidthHz, frequencyHz, kIffBwHz);
+                if (!(overlap > 0.0)) continue;
+                double lossDb = 0.0;
+                if (!isUplink1030) {
+                    lossDb = pathLossDb(em.entity, frequencyHz);
+                } else {
+                    const double dx = rxPos[0] - em.state->positionEcef[0];
+                    const double dy = rxPos[1] - em.state->positionEcef[1];
+                    const double dz = rxPos[2] - em.state->positionEcef[2];
+                    const double jr = std::max(1.0, std::sqrt(dx * dx + dy * dy + dz * dz));
+                    lossDb = 20.0 * std::log10(4.0 * kPi * jr * frequencyHz / kLight);
+                }
+                const double txGain = em.gainTowardsDbi(rxPos);
+                totalJ0 += ms::ea::receivedJammerDensityWHz(em.powerW, txGain, rxGainDbi, lossDb, em.bandwidthHz, overlap);
+            }
+            return (totalJ0 > 0.0) ? (10.0 * std::log10(1.0 + totalJ0 / (n0 * ajLin))) : 0.0;
+        }
         const std::vector<ms::Decoy>& flares() const override { return world.activeFlares_; }
     };
     const auto states = pool_->states();
+    auto syncCommRelays = [&]() {
+        if (!dms_.active()) return;
+        for (std::size_t s = 0; s < entries_.size(); ++s) {
+            Entry* e = entries_[s].get();
+            if (!e) continue;
+            ms::CommRelayParams rp{};
+            Dms::RelayState rs{};
+            if (e->ms.commRelayParams(rp) && rp.active) {
+                rs.active = true;
+                rs.jammed = rp.jammed;
+                rs.bandMinHz = rp.bandMinHz;
+                rs.bandMaxHz = rp.bandMaxHz;
+                rs.hopLatencyS = rp.hopLatencyS;
+                rs.maxRangeM = rp.maxRangeM;
+                rs.maxHops = rp.maxHops;
+            }
+            dms_.setRelayState(e->info.id, rs);
+            e->ms.setCommRelayStats(dms_.relayedCount(e->info.id), dms_.lastRelayedTimeS(e->info.id));
+        }
+    };
     sensing_.clear();
     for (std::size_t s = 0; s < entries_.size(); ++s)
         if (Entry* e = entries_[s].get(); e && e->ms.sensing()) sensing_.push_back(s);
-    if (sensing_.empty()) return;
+    if (sensing_.empty()) {
+        syncCommRelays();
+        return;
+    }
     // what radiates, gathered before the workers start: a receiver reads this, never a radar another worker steps
     // (so what it hears is the scan the step before left - the same for any number of workers)
     emissions_.clear();
@@ -1372,7 +1436,11 @@ void World::sense() {
         scene.own = e.info.id;
         e.ms.sense(simTime_, states[s], scene);
     });
-    // Couple operating aircraft PNT solutions (GNSS lock/denial + Schuler INS drift) into sensed state.
+    // Couple operating aircraft PNT solutions (GNSS lock/denial + Schuler INS drift) into sensed state,
+    // execute live mass-/CG-conserving aerial refueling transfers, sync CommRelay state to DMS, and
+    // trigger due CargoDelivery ramp drops before flyReleases().
+    const double stepDtS = options_.dt * static_cast<double>(options_.frameSkip);
+    std::vector<ms::CargoDropRequest> cargoDrops;
     for (std::size_t s = 0; s < entries_.size() && s < states.size(); ++s) {
         Entry* e = entries_[s].get();
         if (!e || e->info.role != ms::Role::Aircraft) continue;
@@ -1393,7 +1461,72 @@ void World::sense() {
         } else if (e->pntCoupling.active) {
             e->pntCoupling = {};
         }
+
+        // Mass- and CG-conserving live aerial refueling execution (KC-135R / KC-46A)
+        std::uint16_t refuelPayload = 0;
+        ms::RefuelTransferDemand demand{};
+        if (e->ms.refuelTransferDemand(refuelPayload, demand) && demand.active) {
+            Entry* rec = entry(demand.receiver);
+            if (rec && rec->info.role == ms::Role::Aircraft && rec->slot < states.size() &&
+                !states[rec->slot].crashed && !states[rec->slot].diverged) {
+                auto& tankerModel = pool_->vehicle(e->slot);
+                auto& receiverModel = pool_->vehicle(rec->slot);
+                const auto xfer = refuel_relay::executeMassConservingFuelTransfer(
+                    tankerModel, receiverModel, demand.rateKgS, demand.reserveFuelKg, stepDtS);
+                if (xfer.transferredKg > 0.0) {
+                    pool_->refreshState(e->slot);
+                    pool_->refreshState(rec->slot);
+                }
+                ms::RefuelTransferOutcome outcome{};
+                outcome.transferredKg = xfer.transferredKg;
+                outcome.dtS = stepDtS;
+                outcome.tankerFuelRemainingKg = xfer.tankerFuelAfterKg;
+                outcome.tankerReserveHit = xfer.tankerReserveHit;
+                outcome.receiverFull = xfer.receiverFull;
+                e->ms.recordRefuelTransfer(refuelPayload, outcome, simTime_);
+            }
+        }
+
+        // Execute due CargoDelivery ramp releases via native StoreStation jettison -> flyReleases()
+        cargoDrops.clear();
+        e->ms.takeCargoDropRequests(cargoDrops);
+        for (const auto& req : cargoDrops) {
+            bool foundStore = false;
+            std::uint16_t stationPayload = 0;
+            std::uint16_t storeIndex = 0;
+            double storeMassKg = 0.0;
+            // Release aft-most cargo station first (highest station number, closest to the ramp).
+            int bestStationNum = -1;
+            for (const auto& si : e->ms.stores()) {
+                if (si.status != ms::StoreStatus::Loaded || !si.flyable || !si.jettisonable) continue;
+                const ms::StoreCard* sc = e->ms.storeCard(si.index);
+                if (!sc || sc->storeClass != "cargo") continue;
+                if (req.storeFilter == 1 && sc->id != "cds-a22") continue;
+                if (req.storeFilter == 2 && sc->id != "463l-pallet") continue;
+                if (si.station > bestStationNum) {
+                    bestStationNum = si.station;
+                    stationPayload = si.payload;
+                    storeIndex = si.index;
+                    storeMassKg = si.massKg;
+                    foundStore = true;
+                }
+            }
+            if (!foundStore) {
+                e->ms.recordCargoDropOutcome(req.payload, false, 0.0, simTime_);
+                continue;
+            }
+            ms::JettisonCommand jc;
+            jc.payload = stationPayload;
+            jc.stores = {storeIndex};
+            jc.emergency = true; // bypass station power-down delay; CargoDelivery controls ramp/envelope
+            ms::CommandOptions opt;
+            opt.source = control::Source::Override;
+            const auto res = e->ms.submit(jc, opt, simTime_);
+            const bool accepted = (res.status == control::CommandStatus::Accepted);
+            e->ms.recordCargoDropOutcome(req.payload, accepted, accepted ? storeMassKg : 0.0, simTime_);
+        }
     }
+    syncCommRelays();
     if (pathExcess_.size() > 65536) pathExcess_.clear(); // (pairs that ended: worked out again where still wanted)
 }
 

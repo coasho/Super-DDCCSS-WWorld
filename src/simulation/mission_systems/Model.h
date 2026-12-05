@@ -95,8 +95,6 @@ public:
         static const std::vector<Decoy> empty;
         return empty;
     }
-    /// Whether target aircraft `id` has an active cooperative Mode 5/S IFF transponder.
-    virtual bool iffTransponderActive(std::uint32_t id) const { (void)id; return true; }
     virtual const sim::EnvironmentState& environment() const = 0;
     /// The terrain, or the earth's curve, stands between the carrier and another entity: the radio path's loss at
     /// 10 GHz past free space by more than a ridge's edge gives (20 dB).
@@ -153,6 +151,45 @@ struct PntSolution {
     double velErrorMs = 0.0;
 };
 
+/// Active aerial refueling transfer demand emitted by a tanker's Refuel model in Contact state.
+struct RefuelTransferDemand {
+    bool active = false;
+    std::uint32_t receiver = 0;
+    double rateKgS = 0.0;
+    double reserveFuelKg = 0.0;
+};
+
+/// Result of one World mass-conserving aerial fuel transfer step fed back to the tanker Refuel model.
+struct RefuelTransferOutcome {
+    double transferredKg = 0.0;
+    double dtS = 0.0;
+    double tankerFuelRemainingKg = std::numeric_limits<double>::quiet_NaN();
+    bool tankerReserveHit = false;
+    bool receiverFull = false;
+};
+
+/// Operating airborne data-link relay parameters exposed to DMS multi-hop routing.
+struct CommRelayParams {
+    bool active = false;
+    bool jammed = false;
+    double bandMinHz = 0.0;
+    double bandMaxHz = 0.0;
+    double txPowerW = 200.0;
+    double rxGainDbi = 3.0;
+    double channelBwHz = 3.0e6;
+    double processingGainDb = 17.0;
+    double jamThresholdJToNDb = 25.0;
+    double hopLatencyS = 0.015;
+    double maxRangeM = 450000.0;
+    int maxHops = 2;
+};
+
+/// One cargo airdrop release request emitted by a CargoDelivery model when ramp and envelope permit.
+struct CargoDropRequest {
+    std::uint16_t payload = 0;
+    int storeFilter = 0; ///< 0 = any cargo store, 1 = cds-a22, 2 = 463l-pallet
+};
+
 /// One payload's model beyond its state machine. Stepped with its vehicle's sensors, on the workers: it reads the
 /// scene, and writes nothing but itself.
 class Model {
@@ -195,6 +232,18 @@ public:
     virtual bool coversCommFrequency(double frequencyHz) const { (void)frequencyHz; return false; }
     /// Operating PNT receiver navigation solution (false: not an active PNT receiver).
     virtual bool pntSolution(PntSolution& out) const { (void)out; return false; }
+    /// Active aerial refueling transfer demand (false: not currently in Contact).
+    virtual bool refuelTransferDemand(RefuelTransferDemand& out) const { (void)out; return false; }
+    /// Feed back the executed mass-conserving fuel transfer outcome for this step.
+    virtual void recordRefuelTransfer(const RefuelTransferOutcome& outcome, double now) { (void)outcome; (void)now; }
+    /// Operating airborne data-link relay parameters (false: not an operating comm relay).
+    virtual bool commRelayParams(CommRelayParams& out) const { (void)out; return false; }
+    /// Feed back cumulative relayed packet statistics from DMS to the CommRelay model.
+    virtual void setCommRelayStats(std::uint64_t relayedPackets, double lastRelayTimeS) { (void)relayedPackets; (void)lastRelayTimeS; }
+    /// Drain one due cargo airdrop release request (false: none due this step).
+    virtual bool takeCargoDropRequest(CargoDropRequest& out) { (void)out; return false; }
+    /// Feed back the native store release outcome for a cargo drop request.
+    virtual void recordCargoDropOutcome(bool released, double droppedMassKg, double now) { (void)released; (void)droppedMassKg; (void)now; }
     /// What left it since last asked (the world flies them).
     virtual bool takeBurst(GunBurst& out) { (void)out; return false; }
     virtual bool takeDispensed(std::vector<Dispensed>& out) { (void)out; return false; }

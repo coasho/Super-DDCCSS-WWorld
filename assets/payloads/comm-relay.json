@@ -1,0 +1,109 @@
+{
+  "id": "comm-relay",
+  "designation": "Airborne Tactical Data-Link Relay",
+  "family": "comm_relay",
+  "summary": "Airborne 2-hop RF data-link relay (Link 16 / UHF tactical network extension across Earth horizon and terrain masking)",
+  "maker": "Joint Tactical Radio / BACN",
+  "parameters": {
+    "band_min_hz": {
+      "value": 225000000.0,
+      "unit": "Hz",
+      "uncertainty": 1000000.0,
+      "basis": "published",
+      "source": "mil-std-6016",
+      "note": "Lower UHF tactical voice/data and BACN relay band edge (225 MHz)"
+    },
+    "band_max_hz": {
+      "value": 1215000000.0,
+      "unit": "Hz",
+      "uncertainty": 1000000.0,
+      "basis": "published",
+      "source": "mil-std-6016",
+      "note": "Upper Link 16 L-band TDMA relay edge (960-1215 MHz)"
+    },
+    "tx_power_w": {
+      "value": 200.0,
+      "unit": "W",
+      "uncertainty": 40.0,
+      "basis": "published",
+      "source": "mil-std-6016",
+      "note": "Standard 200 W Class 2 / MIDS-JTRS airborne relay transmit power"
+    },
+    "rx_gain_dbi": {
+      "value": 3.0,
+      "unit": "dBi",
+      "uncertainty": 1.5,
+      "basis": "assumed",
+      "note": "Airborne omnidirectional L-band/UHF relay blade antenna gain"
+    },
+    "channel_bw_hz": {
+      "value": 3000000.0,
+      "unit": "Hz",
+      "uncertainty": 500000.0,
+      "basis": "published",
+      "source": "mil-std-6016",
+      "note": "Link 16 instantaneous 3 MHz frequency-hopped channel bandwidth"
+    },
+    "processing_gain_db": {
+      "value": 17.0,
+      "unit": "dB",
+      "uncertainty": 2.0,
+      "basis": "derived",
+      "source": "mil-std-6016",
+      "note": "51-channel Link 16 frequency-hopping spread-spectrum processing gain (10*log10(51) ~= 17.1 dB)"
+    },
+    "jam_threshold_j_to_n_db": {
+      "value": 25.0,
+      "unit": "dB",
+      "uncertainty": 3.0,
+      "basis": "assumed",
+      "note": "In-band jammer-to-thermal-noise threshold above which relay forwarding degrades and fails closed"
+    },
+    "hop_latency_s": {
+      "value": 0.015,
+      "unit": "s",
+      "uncertainty": 0.005,
+      "basis": "derived",
+      "source": "mil-std-6016",
+      "note": "Two Link 16 7.8125 ms TDMA time slots (~15.6 ms) store-and-forward relay turnaround latency"
+    },
+    "max_range_m": {
+      "value": 450000.0,
+      "unit": "m",
+      "uncertainty": 50000.0,
+      "basis": "derived",
+      "source": "mil-std-6016",
+      "note": "Extended-range 300 NM (~555 km) Link 16 nominal single-hop airborne relay closure bound (450 km)"
+    },
+    "max_hops": {
+      "value": 2,
+      "unit": "1",
+      "uncertainty": 0.0,
+      "basis": "published",
+      "source": "mil-std-6016",
+      "note": "Two-hop airborne relay (originator -> airborne relay -> destination)"
+    },
+    "warm_up_s": {
+      "value": 2.0,
+      "unit": "s",
+      "uncertainty": 1.0,
+      "basis": "assumed",
+      "note": "Relay crypto and TDMA network synchronization warm-up duration"
+    },
+    "bit_s": {
+      "value": 2.0,
+      "unit": "s",
+      "uncertainty": 1.0,
+      "basis": "assumed",
+      "note": "Relay transceiver built-in test duration"
+    }
+  },
+  "sources": {
+    "mil-std-6016": {
+      "title": "Link 16 / JTIDS Tactical Data Link (960-1215 MHz, 51 frequencies, 7.8125 ms TDMA slots, airborne relay)",
+      "publisher": "NATO / U.S. DoD Public Overview",
+      "url": "https://en.wikipedia.org/wiki/Link_16",
+      "date": "2024-01-01"
+    }
+  }
+}

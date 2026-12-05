@@ -99,6 +99,18 @@ public:
     bool iffResponderActive(bool crewLost, bool crashed) const noexcept;
     /// Operating PNT navigation solution (prefers GNSS-capable receiver when multiple PNT payloads operate).
     bool pntSolution(PntSolution& out) const noexcept;
+    /// Active aerial refueling transfer demand from an operating Refuel payload (false if none in Contact).
+    bool refuelTransferDemand(std::uint16_t& payloadOut, RefuelTransferDemand& out) const noexcept;
+    /// Report World mass-conserving fuel transfer outcome back to the tanker Refuel model.
+    void recordRefuelTransfer(std::uint16_t payload, const RefuelTransferOutcome& outcome, double simTime);
+    /// Active airborne data-link relay parameters (false if no CommRelay payload is operating/enabled).
+    bool commRelayParams(CommRelayParams& out) const noexcept;
+    /// Update relayed packet statistics reported by DMS on any CommRelay payload models.
+    void setCommRelayStats(std::uint64_t relayedPackets, double lastRelayTimeS);
+    /// Drain due cargo airdrop release requests emitted by CargoDelivery payload models.
+    void takeCargoDropRequests(std::vector<CargoDropRequest>& out);
+    /// Report native cargo release outcome back to a CargoDelivery payload model.
+    void recordCargoDropOutcome(std::uint16_t payload, bool released, double droppedMassKg, double simTime);
     /// What a payload's sensor holds (a warning receiver's emitters): none for a payload with no such model, or not
     /// operating.
     std::vector<Contact> contacts(std::uint16_t payload) const;

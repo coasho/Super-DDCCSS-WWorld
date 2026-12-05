@@ -1,4 +1,5 @@
 #include "simulation/mission_systems/esm/Receiver.h"
+#include "simulation/mission_systems/esm/ComintReceiver.h"
 
 #include <algorithm>
 #include <array>
@@ -460,6 +461,12 @@ double receivedDbm(const Emission& emission, const sim::VehicleState& own, doubl
     return 10.0 * std::log10(std::max(watts, 1e-12) * 1000.0) + emission.gainTowardsDbi(own.positionEcef) - pathLossDb + antennaGainDbi;
 }
 
-std::unique_ptr<Model> makeReceiver(const Card& card) { return std::make_unique<Receiver>(card); }
+std::unique_ptr<Model> makeReceiver(const Card& card) {
+    auto base = std::make_unique<Receiver>(card);
+    if (card.value("comint", 0.0) > 0.5) {
+        return makeComintReceiver(card, std::move(base));
+    }
+    return base;
+}
 
 } // namespace fsim::ms::esm

@@ -81,8 +81,13 @@ void MaCore::step(World& world) {
     // its strikes' release consent (AB-5b): every platform on a net (one on none: the range answers, as before)
     for (const std::uint32_t entity : world.dms().entities())
         if (world.vehicleState(entity) && world.missionSystems(entity)) consents(world, entity, state(entity));
-    for (auto& [entity, s] : states_)
-        if (needsMaintenance(s) && s.authority.lostCommsSet) watchComms(world, entity, s);
+    for (auto& [entity, s] : states_) {
+        if (!needsMaintenance(s)) continue;
+        if (s.authority.lostCommsSet) watchComms(world, entity, s);
+        if (!s.retired && s.authority.packageId != 0 && s.authority.members.size() >= 2) {
+            watchPackageLeader(world, entity, s);
+        }
+    }
     // C2's activities that ended: how, to the C2 that commanded them; overrides that expired
     for (auto& [entity, s] : states_) {
         if (!needsMaintenance(s)) continue;
@@ -141,6 +146,53 @@ void MaCore::handle(World& world, std::uint32_t entity, const comm::DmsReceived&
         reply(world, entity, m.source, st); // (accepted)
         return;
     }
+    if (m.topic == comm::topic::kPeerLeaderHandoverV1) {
+        comm::PeerLeaderHandoverV1 h{};
+        if (!comm::decodePeerMessageV1(m.bytes, h)) return;
+        Authority& a = s.authority;
+        if (a.packageId == 0 || h.packageId != a.packageId || h.newLeader == comm::kNoSystem) return;
+        const bool newIsMember = (h.newLeader == a.leader) ||
+                                 (std::find(a.members.begin(), a.members.end(), h.newLeader) != a.members.end());
+        if (!newIsMember) return;
+        const bool senderIsMember = (m.source == a.leader) ||
+                                    (std::find(a.members.begin(), a.members.end(), m.source) != a.members.end());
+        const comm::Role* role = roleOf(s, m.source);
+        const bool senderIsC2 = role && (role->permissions & comm::permission::kPackage) && role != &leaderRole();
+        const auto reason = static_cast<comm::PeerHandoverReasonV1>(h.reason);
+        const bool autonomous = (reason == comm::PeerHandoverReasonV1::LeaderDestroyed ||
+                                 reason == comm::PeerHandoverReasonV1::LostLinkTimeout);
+        bool authorized = false;
+        if (senderIsC2 || m.source == a.leader) {
+            authorized = (h.handoverEpoch > s.handoverEpoch) ||
+                         (h.handoverEpoch == s.handoverEpoch && h.newLeader != a.leader);
+        } else if (autonomous && senderIsMember) {
+            if (h.handoverEpoch > s.handoverEpoch) {
+                authorized = true;
+            } else if (h.handoverEpoch == s.handoverEpoch && h.newLeader != a.leader && !a.members.empty()) {
+                // Deterministic cyclic succession-rank tie-breaker when two members time out simultaneously.
+                const std::size_t n = a.members.size();
+                std::size_t prevIdx = n - 1;
+                for (std::size_t i = 0; i < n; ++i) {
+                    if (a.members[i] == h.previousLeader) {
+                        prevIdx = i;
+                        break;
+                    }
+                }
+                auto cyclicRank = [&](comm::SystemId id) -> std::size_t {
+                    for (std::size_t step = 1; step <= n; ++step) {
+                        if (a.members[(prevIdx + step) % n] == id) return step;
+                    }
+                    return n + 1;
+                };
+                if (cyclicRank(h.newLeader) < cyclicRank(a.leader)) authorized = true;
+            }
+        }
+        if (!authorized) return;
+        a.leader = h.newLeader;
+        s.handoverEpoch = std::max(s.handoverEpoch, h.handoverEpoch);
+        s.lastLeaderHandoverS = world.simTime();
+        return;
+    }
     // everything else: its sender's role must authorize it (1.2.9; unauthorized: answered, not acted on - 1.2.9.5)
     std::uint32_t needs = 0;
     if (m.topic == comm::topic::kControlDesignation) needs = comm::permission::kControl;
@@ -168,10 +220,16 @@ void MaCore::handle(World& world, std::uint32_t entity, const comm::DmsReceived&
             a.lostCommsSet = l.thresholdS > 0.0, a.lostComms = l, a.lostCommsBy = m.source, a.lostCommsSetS = world.simTime();
             a.lost = false;
         } else if (p.dissolve) {
-            if (p.packageId == a.packageId) a.packageId = 0, a.leader = comm::kNoSystem, a.members.clear();
+            if (p.packageId == a.packageId) {
+                a.packageId = 0, a.leader = comm::kNoSystem, a.members.clear();
+                s.handoverEpoch = 0;
+            }
         } else {
             a.packageId = p.packageId, a.leader = p.leader;
             a.members.assign(p.members, p.members + std::min<std::uint32_t>(p.count, 16));
+            s.packageFormedS = world.simTime();
+            s.lastLeaderHandoverS = world.simTime();
+            s.handoverEpoch = 0;
         }
         reply(world, entity, m.source, st);
         return;
@@ -564,6 +622,81 @@ void MaCore::watchComms(World& world, std::uint32_t entity, State& s) {
     o.controller = ma; // (MA's own response: its plan, as its agent would fly it)
     world.planCommand(entity, a.lostComms.planId, control::PlanCommand::PrepareForActivation, o);
     world.planCommand(entity, a.lostComms.planId, control::PlanCommand::Activate, o);
+}
+
+void MaCore::watchPackageLeader(World& world, std::uint32_t entity, State& s) {
+    Authority& a = s.authority;
+    if (a.packageId == 0 || a.leader == comm::kNoSystem || a.members.size() < 2) return;
+    if (!world.vehicleState(entity)) return;
+    const comm::SystemId self = world.dms().systemOf(entity);
+    if (self == comm::kNoSystem || self == a.leader) return;
+
+    // Leader silence timeout uses strictly modeled DMS reception timestamps — zero referee truth.
+    double timeoutS = 15.0;
+    if (a.lostCommsSet && a.lostComms.thresholdS > 0.0 && std::isfinite(a.lostComms.thresholdS)) {
+        timeoutS = a.lostComms.thresholdS;
+    } else {
+        const double peerT = world.dms().plan(entity).peerTimeoutS;
+        if (std::isfinite(peerT) && peerT > 0.0) timeoutS = peerT;
+    }
+
+    const double now = world.simTime();
+    double heardLeader = std::max(s.packageFormedS, s.lastLeaderHandoverS);
+    const double dmsLeader = world.dms().lastHeard(entity, a.leader);
+    if (std::isfinite(dmsLeader) && dmsLeader > heardLeader) heardLeader = dmsLeader;
+    if (now - heardLeader <= timeoutS) return;
+
+    // Determine deterministic succession rank after current leader in package member order.
+    const std::size_t n = a.members.size();
+    std::size_t leaderIdx = n - 1;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (a.members[i] == a.leader) {
+            leaderIdx = i;
+            break;
+        }
+    }
+    std::size_t selfRank = n;
+    for (std::size_t step = 1; step <= n; ++step) {
+        const std::size_t idx = (leaderIdx + step) % n;
+        const comm::SystemId cand = a.members[idx];
+        if (cand == a.leader) continue;
+        if (cand == self) {
+            selfRank = step;
+            break;
+        }
+        // If an earlier-ranked successor has been heard recently, defer to them.
+        double heardCand = s.packageFormedS;
+        const double dmsCand = world.dms().lastHeard(entity, cand);
+        if (std::isfinite(dmsCand) && dmsCand > heardCand) heardCand = dmsCand;
+        if (now - heardCand <= timeoutS) return;
+    }
+    if (selfRank >= n) return;
+    // Stagger fallback ranks so higher-priority successors claim leadership first without dual claims.
+    const double rankGraceS = static_cast<double>(selfRank - 1) * std::max(0.5, 0.5 * timeoutS);
+    if (now - heardLeader <= timeoutS + rankGraceS) return;
+
+    const comm::SystemId prevLeader = a.leader;
+    ++s.handoverEpoch;
+    a.leader = self;
+    s.lastLeaderHandoverS = now;
+
+    comm::PeerLeaderHandoverV1 handover{};
+    handover.reason = static_cast<std::uint8_t>(comm::PeerHandoverReasonV1::LostLinkTimeout);
+    handover.accepted = 1;
+    handover.packageId = a.packageId;
+    handover.handoverEpoch = s.handoverEpoch;
+    handover.previousLeader = prevLeader;
+    handover.newLeader = self;
+    handover.timeS = now;
+
+    // Send individually to each package member over modeled DMS so a destroyed/disconnected
+    // former leader (UnknownSystem) never blocks delivery to surviving members.
+    for (const comm::SystemId m : a.members) {
+        if (m == self || m == comm::kNoSystem) continue;
+        const comm::DmsMessage msg = comm::makePeerDmsMessageV1(comm::topic::kPeerLeaderHandoverV1, handover, {m});
+        comm::DmsReason why{};
+        world.dms().send(entity, msg, now, why, false);
+    }
 }
 
 std::uint64_t MaCore::sendLostComms(World& world, std::uint32_t entity, comm::SystemId ma, comm::LostCommsSettings settings, comm::DmsReason& why) {
