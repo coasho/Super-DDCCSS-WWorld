@@ -753,6 +753,28 @@ void FormationBehavior::start(const ControlContext& ctx, const BehaviorCommand& 
     }
     // left out: half its speed loop's bandwidth, a closing its speed follows without overshoot (a wing's 0.05/s)
     closureGain_ = command.param("closure_gain", 0.5 / lagS_);
+    if (command.param("tight", 0.0) >= 0.5) {
+        TightFormationConfig cfg{};
+        const int tMode = static_cast<int>(std::lround(command.param("tight_mode", 0.0)));
+        if (tMode >= 1 && tMode <= 3) {
+            cfg.mode = static_cast<TightFormationMode>(tMode);
+            const FormationSlotOffset off = resolveTightFormationSlot(cfg.mode);
+            ahead_ = command.params.count("ahead_m") ? command.param("ahead_m", off.aheadM) : off.aheadM;
+            right_ = command.params.count("right_m") ? command.param("right_m", off.rightM) : off.rightM;
+            below_ = command.params.count("below_m") ? command.param("below_m", off.belowM) : off.belowM;
+        }
+        cfg.mode = TightFormationMode::Custom;
+        cfg.slot = FormationSlotOffset{ahead_, right_, below_};
+        if (command.params.count("kp_along")) cfg.kpAlong = command.param("kp_along", cfg.kpAlong);
+        if (command.params.count("kd_along")) cfg.kdAlong = command.param("kd_along", cfg.kdAlong);
+        if (command.params.count("kp_cross")) cfg.kpCross = command.param("kp_cross", cfg.kpCross);
+        if (command.params.count("kd_cross")) cfg.kdCross = command.param("kd_cross", cfg.kdCross);
+        if (command.params.count("kp_alt")) cfg.kpAlt = command.param("kp_alt", cfg.kpAlt);
+        if (command.params.count("kd_alt")) cfg.kdAlt = command.param("kd_alt", cfg.kdAlt);
+        detail::attachTightFormation(this, cfg);
+    } else {
+        detail::detachTightFormation(this);
+    }
 }
 
 Command FormationBehavior::update(const ControlContext& ctx, const Command&) {
@@ -764,6 +786,9 @@ Command FormationBehavior::update(const ControlContext& ctx, const Command&) {
         out.headingRad = s.eulerRad[2];
         if (hovers_) out.northMs = out.eastMs = 0.0;
         else out.airspeedMs = s.airspeedTrueMs;
+        return out;
+    }
+    if (detail::updateTightFormation(this, s, *t, ctx.dt, hovers_, out)) {
         return out;
     }
     const double psi = t->eulerRad[2];
@@ -1010,7 +1035,9 @@ void registerBuiltinControllers(ControllerRegistry& r) {
     auto launch = traits(Persistence::Terminating, // (A-GRA's LAUNCH from an airfield's runway or carrier deck: 4.49)
                          {p("airfield", "", now, 1.0, 4294967295.0), p("runway", "", now, 1.0, 4294967295.0), p("complete_agl_m", "m", 450.0, 10.0),
                           p("hover_agl_m", "m", 10.0, 1.0), p("carrier_mode", "", 0.0, 0.0, 3.0), p("carrier_id", "", 0.0, 0.0, 4294967295.0),
-                          p("catapult", "", 0.0, 0.0, 3.0), p("case_mode", "", 1.0, 1.0, 3.0)},
+                          p("catapult", "", 0.0, 0.0, 3.0), p("case_mode", "", 1.0, 1.0, 3.0),
+                          p("emergency_divert", "", 0.0, 0.0, 1.0), p("divert_lat_rad", "rad", now), p("divert_lon_rad", "rad", now),
+                          p("divert_alt_m", "m", now), p("divert_speed_ms", "m/s", now, 0.0)},
                          {"fsim.flight.actuator", velocity, position});
     launch.mode = FlightMode::Launch;
     launch.axes = axisBit(Axis::Gear) | axisBit(Axis::Flaps) | axisBit(Axis::Brakes);
@@ -1026,7 +1053,7 @@ void registerBuiltinControllers(ControllerRegistry& r) {
     auto formation = traits(Persistence::Persistent,
                             {p("ahead_m", "m", -100.0), p("right_m", "m", 60.0), p("below_m", "m", 0.0), p("closure_gain", "1/s", now, 0.0),
                              p("template", "", 0.0, 0.0, 7.0), p("slot", "", 2.0, 1.0, 16.0), p("spacing_m", "m", 150.0, 20.0),
-                             p("step_down_m", "m", 0.0)},
+                             p("step_down_m", "m", 0.0), p("tight", "", 0.0, 0.0, 1.0), p("tight_mode", "", 0.0, 0.0, 3.0)},
                             {velocity}, true);
     formation.mode = FlightMode::Formation; // A-GRA's FORMATION: a slot on a leader
     r.addBehavior("formation", [] { return std::make_unique<FormationBehavior>(); }, std::move(formation));

@@ -597,6 +597,8 @@ Reason CapabilityHost::checkRoute(RouteCommand& c, Span<const Waypoint> waypoint
         if (type == WaypointType::Takeoff || type == WaypointType::TakeoffInitialPoint || type == WaypointType::TakeoffFinalPoint) continue;
         // an approach's points flown as points (4.59: a route's landing begins at its runway's threshold or touchdown)
         if (type == WaypointType::Approach || type == WaypointType::ApproachInitialPoint || type == WaypointType::ApproachFinalPoint) continue;
+        // a hard ditch point (fsim.guidance.route/waypoint_type/hard_ditch): controlled low-sink ditching & flare to surface
+        if (type == WaypointType::HardDitch) continue;
         if ((routeEnds_ & kStartsGrounded) && (type == WaypointType::Taxi || type == WaypointType::RunwayStart || type == WaypointType::RunwayThreshold ||
                                            type == WaypointType::RunwayLimit))
             continue;
@@ -1682,20 +1684,24 @@ CommandResult CapabilityHost::submitWith(const Command& command, Span<const Wayp
         // the flight phase, as the status tells a policy (docs/architecture/modules/simulation/flight-autonomy.md, 4.5): never FA's own sources
         // (on the ground, a route that starts there flies: 4.52 - asked only then, out of line)
         if (options.source == Source::Policy) {
-            // Carrier launch sub-modes: check aircraft support first, and allow airborne Proceed (2) & JoinUp (3).
+            // Carrier launch sub-modes & emergency launch divert: check aircraft support first, and allow airborne Proceed (2), JoinUp (3), & EmergencyDivert.
             bool allowAirborneCarrierLaunch = false;
             if (const auto* bc = std::get_if<BehaviorCommand>(&command); bc && bc->id == "launch") {
-                const int cm = static_cast<int>(std::lround(bc->param("carrier_mode", 0.0)));
-                if (cm > 0 || bc->param("carrier_id", 0.0) > 0.0 || bc->params.count("catapult") > 0) {
-                    const int eff = (cm >= 1 && cm <= 3) ? cm : 1;
-                    const char* feat = eff == 1 ? "fsim.guidance.launch/carrier_catapult"
-                                     : eff == 2 ? "fsim.guidance.launch/carrier_proceed"
-                                                : "fsim.guidance.launch/carrier_join_up";
-                    if (support_) {
-                        if (const SupportInfo* row = support_->find(feat); row && row->support == Support::NotSupported)
-                            return rejected(Reason::NotSupported);
+                if (bc->param("emergency_divert", 0.0) >= 0.5) {
+                    allowAirborneCarrierLaunch = true;
+                } else {
+                    const int cm = static_cast<int>(std::lround(bc->param("carrier_mode", 0.0)));
+                    if (cm > 0 || bc->param("carrier_id", 0.0) > 0.0 || bc->params.count("catapult") > 0) {
+                        const int eff = (cm >= 1 && cm <= 3) ? cm : 1;
+                        const char* feat = eff == 1 ? "fsim.guidance.launch/carrier_catapult"
+                                         : eff == 2 ? "fsim.guidance.launch/carrier_proceed"
+                                                    : "fsim.guidance.launch/carrier_join_up";
+                        if (support_) {
+                            if (const SupportInfo* row = support_->find(feat); row && row->support == Support::NotSupported)
+                                return rejected(Reason::NotSupported);
+                        }
+                        allowAirborneCarrierLaunch = (eff == 2 || eff == 3);
                     }
-                    allowAirborneCarrierLaunch = (eff == 2 || eff == 3);
                 }
             }
             if (const Reason why = phase(d, state);

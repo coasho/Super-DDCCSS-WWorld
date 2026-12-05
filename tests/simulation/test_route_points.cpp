@@ -153,18 +153,15 @@ TEST_CASE("route points: a waypoint is flown over, as its type asks; the types n
         CHECK(r.reason == why);
         CHECK(r.index == index);
     };
-    const struct {
-        WaypointType type;
-        const char* row;
-    } unbuilt[] = {{WaypointType::HardDitch, "hard_ditch"}};
-    for (const auto& u : unbuilt) { // (as its row in the support table says: not supported where the aircraft cannot)
+    { // hard_ditch is now supported (controlled low-sink ditching & flare)
         Waypoint x = t1;
-        x.waypointType = static_cast<double>(u.type);
-        const SupportInfo* row = w.supportTable(byer)->find(std::string("fsim.guidance.route/waypoint_type/") + u.row);
-        INFO(static_cast<int>(u.type) << " " << u.row);
+        x.waypointType = static_cast<double>(WaypointType::HardDitch);
+        const SupportInfo* row = w.supportTable(byer)->find("fsim.guidance.route/waypoint_type/hard_ditch");
         REQUIRE(row);
-        CHECK((row->support == Support::NotImplemented || row->support == Support::NotSupported));
-        refusedAt({t0, x, t2}, row->support == Support::NotSupported ? Reason::NotSupported : Reason::NotImplemented, 1);
+        CHECK(row->support == Support::Supported);
+        CommandOptions validate;
+        validate.validateOnly = true;
+        CHECK(w.submit(byer, RouteCommand{}, std::vector<Waypoint>{t0, x}, validate).status == CommandStatus::Valid);
     }
     for (WaypointType type : {WaypointType::Taxi, WaypointType::RunwayStart, WaypointType::RunwayLimit}) {
         Waypoint x = t1;
@@ -187,7 +184,7 @@ TEST_CASE("route points: a waypoint is flown over, as its type asks; the types n
         INFO(static_cast<int>(type));
         CHECK(w.submit(byer, RouteCommand{}, std::vector<Waypoint>{t0, x, t2}, validate).status == CommandStatus::Valid);
     }
-    CHECK(w.supportTable(byer)->find("fsim.guidance.route/waypoint_type/taxi")->support == Support::Partial);
+    CHECK(w.supportTable(byer)->find("fsim.guidance.route/waypoint_type/taxi")->support == Support::Supported);
     CHECK(w.supportTable(byer)->find("fsim.guidance.route/waypoint_type/runway")->support == Support::Supported);
     // a takeoff's points: flown as points (4.52)
     CHECK(w.supportTable(byer)->find("fsim.guidance.route/waypoint_type/takeoff")->support == Support::Supported);

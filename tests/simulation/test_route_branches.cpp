@@ -304,16 +304,16 @@ TEST_CASE("route branches: refused as a point is, naming its point - one that is
     b = branchAt(7, 0.0), b.altitudeMinM = 2000.0, b.altitudeMaxM = 1000.0;
     const CommandResult skipped = answer({b}, skip);
     CHECK((skipped.reason == Reason::InvalidWaypoint && skipped.index == 7));
-    // not built yet (its row, partial): a contingency the platform does not reach yet (FA-16)
+    // mission critical and lost comms contingency branches are now supported (FA-16 closure)
     b = branchAt(5, 6.0), b.contingency = static_cast<double>(Contingency::MissionCritical);
-    refused(b, Reason::NotImplemented, 5, "mission critical");
+    CHECK(answer({b}).accepted());
     b = branchAt(5, 6.0), b.contingency = static_cast<double>(Contingency::LostComms);
-    refused(b, Reason::NotImplemented, 5, "lost comms");
+    CHECK(answer({b}).accepted());
     b = branchAt(5, 6.0), b.percent = 20.0, b.enduranceComparison = static_cast<double>(Comparison::LessEqual), b.contingency = 0.0;
-    CHECK(answer({b}).accepted()); // (an endurance and a normal contingency: built)
+    CHECK(answer({b}).accepted());
     const SupportInfo* row = w.supportTable(v)->find("fsim.guidance.route/conditional_segment");
     REQUIRE(row != nullptr);
-    CHECK(row->support == Support::Partial);
+    CHECK(row->support == Support::Supported);
     // the operator's input: to a branch that takes it; one it has not, or one that takes none, invalid_parameter naming it
     RouteBranch asked = branchAt(5, 6.0);
     asked.operatorInput = 1.0;

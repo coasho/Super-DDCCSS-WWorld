@@ -4,7 +4,7 @@
 //  - fsim.fa/geofence: keep-in / keep-out polygonal & cylindrical boundaries with turnback
 //  - fsim.fa/terrain_avoidance: AGCAS forward pull-up arc projection & wings-level fly-up
 //  - fsim.fa/collision_avoidance: 3-D CPA detection + vertical & lateral right-of-way escape
-//  - fsim.setting/{lights,transponder,rf_transmit,iff,lost_comm}
+//  - fsim.setting/{lights,transponder,rf_transmit,iff,lost_comm,antennas,radio,comm_allocation,survivability}
 
 #include "fsim/Control.h"
 #include "fsim/GroundProvider.h"
@@ -261,15 +261,145 @@ struct LostCommSetting {
     }
 };
 
+enum class AntennaPointingMode : std::uint8_t {
+    Omni = 0,
+    Sector = 1,
+    TrackTarget = 2,
+    Stowed = 3
+};
+
+enum class AntennaPolarization : std::uint8_t {
+    Vertical = 0,
+    Horizontal = 1,
+    Circular = 2
+};
+
+struct AntennaChannel {
+    std::uint32_t id = 1;
+    bool enabled = true;
+    AntennaPointingMode pointingMode = AntennaPointingMode::Omni;
+    AntennaPolarization polarization = AntennaPolarization::Vertical;
+    double azimuthRad = 0.0;
+    double elevationRad = 0.0;
+    double gainDbi = 3.0;
+    double txPowerW = 25.0;
+};
+
+/// fsim.setting/antennas
+struct AntennasSetting {
+    bool satcomEnabled = true;
+    bool datalinkUpperActive = true;
+    bool datalinkLowerActive = true;
+    std::vector<AntennaChannel> channels;
+
+    bool txAllowed(const RfTransmitSetting& rf) const noexcept;
+};
+
+enum class RadioModulation : std::uint8_t {
+    Am = 0,
+    Fm = 1,
+    HaveQuick = 2,
+    Satcom = 3,
+    Link16 = 4,
+    Madl = 5
+};
+
+struct RadioChannel {
+    std::uint32_t channelId = 1;
+    double frequencyMhz = 251.0; ///< 30..30000 MHz
+    double txPowerW = 20.0;      ///< 0..2000 W
+    RadioModulation modulation = RadioModulation::Am;
+    bool cryptoKeyLoaded = true;
+    bool squelchEnabled = true;
+    bool txEnabled = true;
+};
+
+/// fsim.setting/radio
+struct RadioSetting {
+    double primaryFrequencyMhz = 251.0;
+    double guardFrequencyMhz = 243.0;
+    bool monitorGuard = true;
+    bool txEnabled = true;
+    std::vector<RadioChannel> channels;
+
+    bool effectiveTx(const RfTransmitSetting& rf) const noexcept;
+};
+
+enum class CommRoutingPolicy : std::uint8_t {
+    PrimaryOnly = 0,
+    Failover = 1,
+    LoadBalanced = 2,
+    LowProbabilityIntercept = 3
+};
+
+struct CommLinkAllocation {
+    std::uint32_t linkId = 1;
+    std::uint8_t priority = 1; ///< 0 (highest) .. 15
+    double bandwidthKbps = 256.0;
+    double maxLatencyMs = 100.0;
+    double dutyCycle01 = 1.0;  ///< 0..1
+    bool reservedForC2 = false;
+};
+
+/// fsim.setting/comm_allocation
+struct CommAllocationSetting {
+    CommRoutingPolicy routingPolicy = CommRoutingPolicy::Failover;
+    double totalBandwidthBudgetKbps = 2048.0;
+    std::vector<CommLinkAllocation> allocations;
+
+    double allocatedBandwidthKbps() const noexcept;
+};
+
+enum class CountermeasureAutoMode : std::uint8_t {
+    Off = 0,
+    Manual = 1,
+    SemiAuto = 2,
+    Auto = 3
+};
+
+enum class SignaturePosture : std::uint8_t {
+    Normal = 0,
+    ReducedIr = 1,
+    LowObservable = 2,
+    FullCombat = 3
+};
+
+/// fsim.setting/survivability
+struct SurvivabilitySetting {
+    CountermeasureAutoMode cmMode = CountermeasureAutoMode::SemiAuto;
+    SignaturePosture posture = SignaturePosture::Normal;
+    bool chaffEnabled = true;
+    bool flareEnabled = true;
+    bool towedDecoyEnabled = false;
+    bool rwrAudioEnabled = true;
+    bool terrainMaskingPreferred = false;
+    bool threatAvoidanceEnabled = true;
+    double minSafeThreatRangeM = 15000.0;
+    double autoDispensePkThreshold01 = 0.25; ///< 0..1
+
+    bool effectiveEcmActive(const RfTransmitSetting& rf) const noexcept;
+};
+
 struct VehicleSettings {
     LightsSetting lights{};
     TransponderSetting transponder{};
     RfTransmitSetting rfTransmit{};
     IffSetting iff{};
     LostCommSetting lostComm{};
+    AntennasSetting antennas{};
+    RadioSetting radio{};
+    CommAllocationSetting commAllocation{};
+    SurvivabilitySetting survivability{};
 };
 
-/// Validate all vehicle settings (octal squawk/IFF codes, intensity bounds, positive timeouts).
+/// Validate all vehicle settings (octal squawk/IFF codes, intensity bounds, positive timeouts,
+/// antenna/radio/comm-allocation/survivability bounds).
 bool validateVehicleSettings(const VehicleSettings& s, std::string* errorOut = nullptr);
+
+/// Thread-safe per-world / per-vehicle VehicleSettings store.
+bool setVehicleSettings(const WorldView* world, std::uint32_t vehicleId, const VehicleSettings& settings,
+                        std::string* errorOut = nullptr);
+VehicleSettings vehicleSettings(const WorldView* world, std::uint32_t vehicleId);
+void clearVehicleSettings(const WorldView* world, std::uint32_t vehicleId) noexcept;
 
 } // namespace fsim::control

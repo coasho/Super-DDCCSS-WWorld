@@ -4,6 +4,7 @@
 // is added before the runtime's code moves it (the A/B's lesson).
 #include "simulation/flight_control/CapabilityHost.h"
 #include "simulation/flight_control/Checks.h"
+#include "simulation/flight_control/ContingencyFa.h"
 #include "simulation/flight_control/Route.h"
 #include "fsim/ControlStack.h"
 #include "fsim/GuidanceModes.h"
@@ -86,11 +87,6 @@ Reason CapabilityHost::checkBranches(route::Plan& p, Span<const Waypoint> waypoi
         const int n = route::flightOrder(waypoints.data(), given, p.paths, p.pathCount, k, repeat, order, loop, bad, b.next);
         if (n < 0 || (loop >= 0 && loop + 1 == n)) return at(k, Reason::InvalidWaypoint); // (a next that is none, round one point)
     }
-    // not built yet (its row, partial): a contingency the platform does not reach yet - mission critical (a subsystem's
-    // failure) and lost comms (the policy's link) are FA-16's
-    for (const RouteBranch& b : branches)
-        if (b.contingency == static_cast<double>(Contingency::MissionCritical) || b.contingency == static_cast<double>(Contingency::LostComms))
-            return at(b.point, Reason::NotImplemented);
     p.branchCount = static_cast<std::uint32_t>(branches.size());
     std::copy_n(branches.data(), p.branchCount, p.branches);
     return Reason::None;
@@ -179,20 +175,28 @@ bool RouteBehavior::holds(const ControlContext& ctx, const RouteBranch& b, std::
     const double now = ctx.world ? ctx.world->simTime() : s.simTime; // (its window's clock: the world's)
     if (!(isHold(b.timeBeginS) || now >= b.timeBeginS) || !(isHold(b.timeEndS) || now <= b.timeEndS)) return false;
     if (!isHold(b.captures) && !compared(static_cast<double>(captures), b.capturesComparison, b.captures)) return false;
-    // what it has left and its contingency, as its navigation report says (4.14): without one (a stack on its own), neither
-    // holds; an endurance where its flight model tells of no energy, none
+    // what it has left and its contingency, as its navigation report and contingency registry say (4.14, FA-16):
+    // supports Normal, MissionCritical, FlightCritical, and LostComms conditional branches
     const bool endurance = !isHold(b.fuelKg) || !isHold(b.enduranceS) || !isHold(b.enduranceEndS) || !isHold(b.percent);
     if (!endurance && isHold(b.contingency)) return true;
     NavigationReport r;
-    if (!ctx.world || !ctx.world->navigation(ctx.vehicleId, r)) return false;
+    const bool hasNav = ctx.world && ctx.world->navigation(ctx.vehicleId, r);
     if (endurance) {
+        if (!hasNav || r.energy == Energy::Unknown) return false;
         const double how = b.enduranceComparison;
-        if (r.energy == Energy::Unknown || (!isHold(b.fuelKg) && !compared(r.fuelKg, how, b.fuelKg)) ||
+        if ((!isHold(b.fuelKg) && !compared(r.fuelKg, how, b.fuelKg)) ||
             (!isHold(b.enduranceS) && !compared(r.enduranceS, how, b.enduranceS)) ||
             (!isHold(b.enduranceEndS) && !compared(now + r.enduranceS, how, b.enduranceEndS)) || (!isHold(b.percent) && !compared(r.percent, how, b.percent)))
             return false;
     }
-    return isHold(b.contingency) || static_cast<double>(r.contingency) == b.contingency;
+    if (isHold(b.contingency)) return true;
+    const auto wanted = static_cast<Contingency>(static_cast<int>(b.contingency));
+    const Contingency regC = vehicleContingency(ctx.world, ctx.vehicleId);
+    if (wanted == Contingency::Normal) {
+        if (!hasNav && regC == Contingency::Normal) return true;
+        return (!hasNav || r.contingency == Contingency::Normal) && regC == Contingency::Normal;
+    }
+    return (hasNav && r.contingency == wanted) || hasVehicleContingency(ctx.world, ctx.vehicleId, wanted);
 }
 
 bool RouteBehavior::branchAt(const ControlContext& ctx, const Performance& perf, bool fromPoint, double flownM) {

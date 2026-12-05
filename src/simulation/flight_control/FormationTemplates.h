@@ -5,6 +5,7 @@
 //  - fsim.guidance.formation/anchor (leader vehicle OR moving virtual anchor point)
 //  - fsim.guidance.formation/keep_in_zone (per-slot box tolerances & bounded rejoin speed boost)
 //  - fsim.guidance.formation/package (multi-element flight package & automatic lead succession)
+//  - fsim.fa/tight_formation (precision close-formation & aerial-refueling pre-contact / contact station-keeping)
 
 #include "fsim/Control.h"
 #include "fsim/VehicleState.h"
@@ -112,5 +113,86 @@ public:
                                     const sim::VehicleState* liveLeaderState,
                                     FormationZoneStatus* zoneStatusOut = nullptr) const noexcept;
 };
+
+// ============================================================================
+// fsim.fa/tight_formation (Precision Close-Formation & Aerial-Refueling Control)
+// ============================================================================
+
+enum class TightFormationMode : std::uint8_t {
+    Custom = 0,
+    ParadeWingtip = 1,
+    RefuelPreContact = 2,
+    RefuelContact = 3
+};
+
+/// Canonical tight-formation slot offsets (e.g. KC-135R/KC-46A boom contact box or wingtip parade slot).
+FormationSlotOffset resolveTightFormationSlot(TightFormationMode mode,
+                                              FormationSlotOffset custom = {-28.4, 0.0, 7.3}) noexcept;
+
+struct TightFormationConfig {
+    TightFormationMode mode = TightFormationMode::RefuelContact;
+    FormationSlotOffset slot{-28.4, 0.0, 7.3}; ///< Tanker boom contact box default (aft 28.4 m, below 7.3 m)
+    double kpAlong = 0.45;
+    double kiAlong = 0.06;
+    double kdAlong = 1.25;
+    double kpCross = 0.45;
+    double kiCross = 0.06;
+    double kdCross = 1.35;
+    double kpAlt = 0.55;
+    double kiAlt = 0.08;
+    double kdAlt = 0.55;
+    double maxSpeedDeltaMs = 18.0;
+    double maxLateralSpeedMs = 15.0;
+    double maxVerticalSpeedMs = 8.0;
+    double maxHeadingOffsetRad = 0.42;         ///< ~24 deg max intercept angle
+    double contactBoxToleranceM = 0.5;         ///< Precision < 0.5 m station-keeping box radius
+    double maxContactRelSpeedMs = 0.5;
+};
+
+struct TightFormationStatus {
+    double alongErrM = 0.0;
+    double crossErrM = 0.0;
+    double altErrM = 0.0;
+    double totalErrM = 0.0;
+    double relAlongMs = 0.0;
+    double relCrossMs = 0.0;
+    double relVertMs = 0.0;
+    double relSpeedMs = 0.0;
+    bool inPrecisionBox = false;
+    double stabilizedS = 0.0;
+};
+
+/// High-bandwidth relative position + velocity-damped PD+I station-keeping controller (fsim.fa/tight_formation).
+class TightFormationController {
+public:
+    TightFormationConfig config{};
+
+    void reset() noexcept;
+
+    VelocityCommand update(const sim::VehicleState& follower, const sim::VehicleState& leader,
+                           double dt, bool hovers = false,
+                           TightFormationStatus* statusOut = nullptr) noexcept;
+
+    const TightFormationStatus& lastStatus() const noexcept { return last_; }
+
+private:
+    double alongInt_ = 0.0;
+    double crossInt_ = 0.0;
+    double altInt_ = 0.0;
+    double stabilizedS_ = 0.0;
+    TightFormationStatus last_{};
+};
+
+class FormationBehavior;
+
+namespace detail {
+
+void attachTightFormation(const FormationBehavior* owner, const TightFormationConfig& cfg);
+void detachTightFormation(const FormationBehavior* owner) noexcept;
+bool updateTightFormation(const FormationBehavior* owner, const sim::VehicleState& follower,
+                          const sim::VehicleState& leader, double dt, bool hovers,
+                          VelocityCommand& out) noexcept;
+
+} // namespace detail
 
 } // namespace fsim::control

@@ -70,6 +70,10 @@ add_library(fsim_control STATIC
     CarrierOps.cpp
     SafetyFa.h
     SafetyFa.cpp
+    ContingencyFa.h
+    ContingencyFa.cpp
+    ReleaseEnvelope.h
+    ReleaseEnvelope.cpp
     FormationTemplates.h
     FormationTemplates.cpp)
 add_library(fsim::control ALIAS fsim_control)

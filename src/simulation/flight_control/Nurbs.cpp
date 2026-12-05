@@ -93,10 +93,53 @@ CurvePoint rational(const NurbsSegment& s, double t) noexcept {
     return c;
 }
 
+std::vector<NurbsSegment> buildDiscretizedCurveSegments(Span<const DiscretizedCurvePoint> points, double maxCurvature) {
+    std::vector<NurbsSegment> out;
+    if (points.size() < 2) return out;
+    // Each degree-1 NurbsSegment holds up to kPoints (10) vertices = 9 chords, sharing the junction vertex with the next segment.
+    constexpr std::size_t kMaxStep = NurbsSegment::kPoints - 1;
+    std::size_t idx = 0;
+    while (idx + 1 < points.size() && out.size() < PathStore::kSegments) {
+        const std::size_t count = std::min<std::size_t>(NurbsSegment::kPoints, points.size() - idx);
+        NurbsSegment seg{};
+        seg.points = static_cast<std::uint32_t>(count);
+        seg.knots = static_cast<std::uint32_t>(count + 2);
+        seg.curvature = maxCurvature;
+        double cumLen[NurbsSegment::kPoints] = {};
+        for (std::size_t i = 0; i < count; ++i) {
+            const DiscretizedCurvePoint& pt = points[idx + i];
+            seg.north[i] = pt.northM;
+            seg.east[i] = pt.eastM;
+            seg.down[i] = pt.downM;
+            seg.weight[i] = 1.0;
+            if (i > 0) {
+                const double dn = seg.north[i] - seg.north[i - 1];
+                const double de = seg.east[i] - seg.east[i - 1];
+                const double dd = seg.down[i] - seg.down[i - 1];
+                const double d = std::hypot(std::hypot(dn, de), dd);
+                cumLen[i] = cumLen[i - 1] + std::max(d, 1e-3);
+            }
+        }
+        const double total = std::max(cumLen[count - 1], 1e-3);
+        seg.knot[0] = 0.0;
+        seg.knot[1] = 0.0;
+        for (std::size_t i = 1; i + 1 < count; ++i) {
+            seg.knot[i + 1] = std::clamp(cumLen[i] / total, 1e-6 * static_cast<double>(i), 1.0 - 1e-6 * static_cast<double>(count - 1 - i));
+        }
+        seg.knot[count] = 1.0;
+        seg.knot[count + 1] = 1.0;
+        out.push_back(seg);
+        idx += std::min(kMaxStep, count - 1);
+    }
+    return out;
+}
+
 bool wellFormed(const NurbsSegment& s) noexcept {
     const std::uint32_t n = s.points, m = s.knots;
-    if (n < 4 || n > NurbsSegment::kPoints || m < 4 || m > NurbsSegment::kKnots || m < n + 2) return false;
+    if (n > NurbsSegment::kPoints || m < 4 || m > NurbsSegment::kKnots || m < n + 2) return false;
     const auto p = static_cast<std::uint32_t>(s.degree()); // (1 or more)
+    // Degree-1 discretized polyline segments allow 2..10 points; higher-degree NURBS require 4..10 points.
+    if (p == 1 ? (n < 2) : (n < 4)) return false;
     for (std::uint32_t i = 0; i < n; ++i)
         if (!std::isfinite(s.north[i]) || !std::isfinite(s.east[i]) || !std::isfinite(s.down[i]) || !std::isfinite(s.weight[i]) || !(s.weight[i] > 0.0))
             return false;

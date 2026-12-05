@@ -102,9 +102,9 @@ TEST_CASE("discovery: the public features, each answered on every vehicle", "[di
     CHECK(supportOf(w, c172x, "fsim.guidance.route/altitude/barometric").support == Support::Supported); // (FA-6a)
     CHECK(supportOf(w, c172x, "fsim.guidance.route/path_terminators").support == Support::Supported); // (FA-6f)
     CHECK(supportOf(w, c172x, "fsim.guidance.route/metadata").support == Support::Supported); // (FA-7a)
-    CHECK(supportOf(w, c172x, "fsim.guidance.curve/discretized").stage == 17); // (not built: the stage that builds it)
+    CHECK(supportOf(w, c172x, "fsim.guidance.curve/discretized").support == Support::Supported); // (closed: polyline traversal)
     CHECK(supportOf(w, c172x, "fsim.guidance.route/paths").support == Support::Supported); // (FA-6e1)
-    CHECK(supportOf(w, c172x, "fsim.guidance.route/conditional_segment").support == Support::Partial); // (FA-6e2a: endurance, contingency FA-6e2b's)
+    CHECK(supportOf(w, c172x, "fsim.guidance.route/conditional_segment").support == Support::Supported); // (FA-6e2 + FA-16 contingency branches)
     CHECK(supportOf(w, c172x, "hold").support == Support::Supported); // a behaviour's id finds its feature
     CHECK(w.support(c172x, "fsim.guidance.warp_drive") == nullptr);
     CHECK(w.support(999, "fsim.guidance.hsa") == nullptr);
@@ -154,9 +154,8 @@ TEST_CASE("discovery: applicable but not built is not implemented, with the stag
     session::World w(options("discovery-unbuilt"));
     const auto viper = wing(w, "f16c", 3000.0, 160.0);
     const SupportInfo& stores = supportOf(w, viper, "fsim.stores");
-    CHECK(stores.support == Support::NotImplemented); // the type carries stores, the model not yet
-    CHECK(stores.stage == 13);
-    CHECK(w.capabilityStatus(viper, "fsim.stores").reason == Reason::NotImplemented);
+    CHECK(stores.support == Support::Supported); // R9 releasable-stores status closed
+    CHECK(stores.stage == 0);
     CHECK(supportOf(w, viper, "fsim.support.speedbrake").support == Support::Supported); // (its speed brakes: FA-10c, 4.55)
     CHECK(w.submit(viper, SpeedbrakeCommand{1.0}).accepted());
     CHECK(supportOf(w, viper, "fsim.guidance.launch").support == Support::Supported); // (built by FA-9a)
@@ -164,8 +163,13 @@ TEST_CASE("discovery: applicable but not built is not implemented, with the stag
     CHECK(supportOf(w, viper, "fsim.guidance.recovery/go_around").support == Support::Supported); // (built by FA-10b)
     CHECK(supportOf(w, viper, "fsim.guidance.recovery/configuration").support == Support::Supported); // (built by FA-10c3b)
     CHECK(supportOf(w, viper, "fsim.guidance.route/waypoint_type/landing").support == Support::Supported); // (built by FA-10d)
-    CHECK(supportOf(w, viper, "fsim.guidance.route/waypoint_type/hard_ditch").support == Support::NotImplemented); // (FA-16's)
-    CHECK(supportOf(w, viper, "fsim.guidance.route/waypoint_type/hard_ditch").stage == 16);
+    CHECK(supportOf(w, viper, "fsim.guidance.route/waypoint_type/hard_ditch").support == Support::Supported); // (closed: controlled ditching flare)
+    CHECK(supportOf(w, viper, "fsim.guidance.route/waypoint_type/hard_ditch").stage == 0);
+    // Stock aircraft lacking model effectors still report NotImplemented with the stage that adds them
+    const auto stock = wing(w, "c172x", 1500.0, 55.0, 1);
+    CHECK(supportOf(w, stock, "fsim.support.speedbrake").support == Support::NotImplemented);
+    CHECK(supportOf(w, stock, "fsim.support.speedbrake").stage == 10);
+    CHECK(w.capabilityStatus(stock, "fsim.support.speedbrake").reason == Reason::NotImplemented);
     CHECK(w.submit(viper, behavior("launch")).reason == Reason::Airborne); // a ground mode, the Viper flying
     // an id no platform defines is unknown, as before; its status is Unavailable, not Disabled
     CHECK(w.submit(viper, behavior("warp_drive")).reason == Reason::UnknownCapability);

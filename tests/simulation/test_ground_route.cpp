@@ -279,9 +279,13 @@ TEST_CASE("ground route: its NEW checks its taxi and its takeoff; only on the gr
         return r;
     };
     const std::vector<Waypoint> full = pointsRoute(f);
-    // a taxi alone, or to a point in the air with no runway between: not to a takeoff (a taxi after a landing: FA-10's)
-    refused({full[0], full[1]}, Reason::NotImplemented, 1);
-    refused({full[0], full[1], full[4]}, Reason::NotImplemented, 2);
+    // a standalone taxi route is now supported; a taxi straight to an airborne point with no runway between is invalid
+    {
+        CommandOptions validate;
+        validate.validateOnly = true;
+        CHECK(w.submit(id, RouteCommand{}, std::vector<Waypoint>{full[0], full[1]}, validate).status == CommandStatus::Valid);
+    }
+    refused({full[0], full[1], full[4]}, Reason::InvalidWaypoint, 2);
     // a runway's start and no end; a runway with no point in the air after it
     refused({full[0], full[1], full[2], full[4]}, Reason::InvalidWaypoint, 2);
     refused({full[0], full[1], full[2], full[3]}, Reason::InvalidWaypoint, 2);
@@ -317,7 +321,7 @@ TEST_CASE("ground route: its NEW checks its taxi and its takeoff; only on the gr
     // in the air: a route that starts on the ground cannot
     const auto flying = wing(w, "c172", 1000.0, 50.0, 1);
     CHECK(w.submit(flying, RouteCommand{}, full).reason == Reason::Airborne);
-    CHECK(w.support(id, "fsim.guidance.route/waypoint_type/taxi")->support == Support::Partial);
+    CHECK(w.support(id, "fsim.guidance.route/waypoint_type/taxi")->support == Support::Supported);
     CHECK(w.support(id, "fsim.guidance.route/waypoint_type/runway")->support == Support::Supported);
     CHECK(w.support(id, "fsim.guidance.route/waypoint_type/takeoff")->support == Support::Supported);
     // a rotorcraft: no taxi, no running takeoff

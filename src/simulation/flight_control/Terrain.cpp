@@ -201,6 +201,9 @@ CommandDetails::Terrain CapabilityHost::terrain(const Command& setpoint, const s
     };
 
     if ((std::holds_alternative<RouteCommand>(setpoint) || std::holds_alternative<MustFlyCommand>(setpoint)) && routePlan_ && routePlan_->count > 0) {
+        if ((routeEnds_ & kStartsGrounded) && ends_ && ends_->ground.active && ends_->ground.lengthM <= 0.0) {
+            return {}; // Standalone ground taxi route rolls on the surface
+        }
         // each leg from where the one before left the aircraft, its altitude in its own reference, and its fly-by turn
         // at its point; round again once where it repeats; else what it flies after its last point, until it has
         // settled at its altitude, and a minute on (a lap, round its point)
@@ -210,6 +213,10 @@ CommandDetails::Terrain CapabilityHost::terrain(const Command& setpoint, const s
         Profile last;
         auto leg = [&](std::uint32_t i, bool firstLap, const route::Leg& l, const route::Turn* before, const route::Turn& turn) {
             const Waypoint& w = p.points[i];
+            if (w.waypointType == static_cast<double>(WaypointType::HardDitch)) {
+                fromMsl = state.altitudeMslM;
+                return false; // Controlled ditch intentionally descends to surface/water
+            }
             const bool above = aboveGround(w.altitudeReference);
             Profile f;
             f.from = firstLap && i == p.start ? (above ? state.altitudeAglM : state.altitudeMslM)
@@ -285,7 +292,7 @@ CommandDetails::Terrain CapabilityHost::terrain(const Command& setpoint, const s
             return walk.hit;
         }
         const Waypoint& w = p.points[p.last()];
-        if (route::loiterPoint(w)) return walk.hit; // (it ends in its loiter, walked)
+        if (route::loiterPoint(w) || w.waypointType == static_cast<double>(WaypointType::HardDitch)) return walk.hit; // (it ends in its loiter or ditch)
         const bool above = aboveGround(w.altitudeReference);
         const auto index = static_cast<std::int16_t>(std::min<std::uint32_t>(p.named(p.last()), 0x7FFF));
         auto height = [&](double x) { return last.at(last.lengthM + x); };

@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
+#include <unordered_map>
 
 namespace fsim::control {
 
@@ -243,5 +245,163 @@ VelocityCommand FormationPackage::computeGuidance(std::uint32_t vehicleId, const
     out.verticalSpeedMs = std::clamp(0.25 * zs.altErrM + effAnchor.verticalSpeedMs, -12.0, 12.0);
     return out;
 }
+
+// ============================================================================
+// fsim.fa/tight_formation
+// ============================================================================
+
+FormationSlotOffset resolveTightFormationSlot(TightFormationMode mode, FormationSlotOffset custom) noexcept {
+    switch (mode) {
+    case TightFormationMode::ParadeWingtip:
+        return FormationSlotOffset{-15.0, 18.0, 0.0};
+    case TightFormationMode::RefuelPreContact:
+        return FormationSlotOffset{-42.0, 0.0, 12.0};
+    case TightFormationMode::RefuelContact:
+        // Centered inside KC-135R/KC-46A RefuelEnvelopeV1 boom contact box (-18.5 - 11.4*cos(30), 0, 1.6 + 11.4*sin(30))
+        return FormationSlotOffset{-28.4, 0.0, 7.3};
+    case TightFormationMode::Custom:
+    default:
+        return custom;
+    }
+}
+
+void TightFormationController::reset() noexcept {
+    alongInt_ = crossInt_ = altInt_ = stabilizedS_ = 0.0;
+    last_ = TightFormationStatus{};
+}
+
+VelocityCommand TightFormationController::update(const sim::VehicleState& follower, const sim::VehicleState& leader,
+                                                 double dt, bool hovers,
+                                                 TightFormationStatus* statusOut) noexcept {
+    const double effDt = (dt > 0.0 && dt < 1.0) ? dt : 0.0;
+    const FormationSlotOffset slot = (config.mode == TightFormationMode::Custom)
+                                         ? config.slot
+                                         : resolveTightFormationSlot(config.mode, config.slot);
+
+    const double psi = leader.eulerRad[2];
+    const double cs = std::cos(psi), sn = std::sin(psi);
+    const double leaderGroundSpeed = std::hypot(leader.velocityNedMs[0], leader.velocityNedMs[1]);
+    const double leaderTrack = leaderGroundSpeed > 5.0 ? std::atan2(leader.velocityNedMs[1], leader.velocityNedMs[0]) : psi;
+
+    // Target slot relative to leader in local NE, extrapolating leader to follower.simTime to eliminate 1-tick stepping lag
+    const double dtLag = std::clamp(follower.simTime - leader.simTime, -0.1, 0.1);
+    const double leadShiftN = leader.velocityNedMs[0] * dtLag;
+    const double leadShiftE = leader.velocityNedMs[1] * dtLag;
+    const double leadAltNow = leader.altitudeMslM - leader.velocityNedMs[2] * dtLag;
+    const double slotN = slot.aheadM * cs - slot.rightM * sn;
+    const double slotE = slot.aheadM * sn + slot.rightM * cs;
+    double meN = 0.0, meE = 0.0;
+    geo::localNorthEastM(leader.latitudeRad, leader.longitudeRad, follower.latitudeRad, follower.longitudeRad, meN, meE);
+
+    const double errN = (leadShiftN + slotN) - meN;
+    const double errE = (leadShiftE + slotE) - meE;
+    const double alongErr = errN * cs + errE * sn;
+    const double crossErr = -errN * sn + errE * cs;
+    const double altErr = (leadAltNow - slot.belowM) - follower.altitudeMslM;
+
+    // Relative velocity (leader - follower) in leader heading frame
+    const double dVn = leader.velocityNedMs[0] - follower.velocityNedMs[0];
+    const double dVe = leader.velocityNedMs[1] - follower.velocityNedMs[1];
+    const double relAlong = dVn * cs + dVe * sn;
+    const double relCross = -dVn * sn + dVe * cs;
+    const double relVert = (-leader.velocityNedMs[2]) - (-follower.velocityNedMs[2]);
+
+    // Conditional anti-windup integration only inside close-in precision trim zone (prevents approach overshoot)
+    if (effDt > 0.0) {
+        if (std::abs(alongErr) < 2.0 && std::abs(relAlong) < 1.5) {
+            alongInt_ = std::clamp(alongInt_ + alongErr * effDt, -12.0, 12.0);
+        } else {
+            alongInt_ *= std::exp(-effDt * 0.5);
+        }
+        if (std::abs(crossErr) < 2.0 && std::abs(relCross) < 1.5) {
+            crossInt_ = std::clamp(crossInt_ + crossErr * effDt, -12.0, 12.0);
+        } else {
+            crossInt_ *= std::exp(-effDt * 0.5);
+        }
+        if (std::abs(altErr) < 1.5 && std::abs(relVert) < 1.2) {
+            altInt_ = std::clamp(altInt_ + altErr * effDt, -8.0, 8.0);
+        } else {
+            altInt_ *= std::exp(-effDt * 0.5);
+        }
+    }
+
+    TightFormationStatus st{};
+    st.alongErrM = alongErr;
+    st.crossErrM = crossErr;
+    st.altErrM = altErr;
+    st.totalErrM = std::hypot(std::hypot(alongErr, crossErr), altErr);
+    st.relAlongMs = relAlong;
+    st.relCrossMs = relCross;
+    st.relVertMs = relVert;
+    st.relSpeedMs = std::hypot(std::hypot(relAlong, relCross), relVert);
+    st.inPrecisionBox = (st.totalErrM <= config.contactBoxToleranceM) &&
+                        (st.relSpeedMs <= config.maxContactRelSpeedMs);
+    stabilizedS_ = st.inPrecisionBox ? (stabilizedS_ + effDt) : 0.0;
+    st.stabilizedS = stabilizedS_;
+    last_ = st;
+    if (statusOut) *statusOut = st;
+
+    const double vAlongCmd = std::clamp(config.kpAlong * alongErr + config.kiAlong * alongInt_ + config.kdAlong * relAlong,
+                                        -config.maxSpeedDeltaMs, config.maxSpeedDeltaMs);
+    const double vCrossCmd = std::clamp(config.kpCross * crossErr + config.kiCross * crossInt_ + config.kdCross * relCross,
+                                        -config.maxLateralSpeedMs, config.maxLateralSpeedMs);
+    const double vzCmd = std::clamp((-leader.velocityNedMs[2]) + config.kpAlt * altErr + config.kiAlt * altInt_ + config.kdAlt * relVert,
+                                    -config.maxVerticalSpeedMs, config.maxVerticalSpeedMs);
+
+    VelocityCommand out{};
+    out.verticalSpeedMs = vzCmd;
+    if (hovers) {
+        out.northMs = leader.velocityNedMs[0] + vAlongCmd * cs - vCrossCmd * sn;
+        out.eastMs = leader.velocityNedMs[1] + vAlongCmd * sn + vCrossCmd * cs;
+        out.headingRad = geo::wrapTwoPi(psi);
+        return out;
+    }
+
+    const double leaderTas = leader.airspeedTrueMs > 1.0 ? leader.airspeedTrueMs : std::max(leaderGroundSpeed, 40.0);
+    const double refTas = std::max(follower.airspeedTrueMs, leaderTas);
+    out.airspeedMs = std::clamp(leaderTas + vAlongCmd, 0.55 * leaderTas, 1.45 * leaderTas + 10.0);
+    const double dPsi = std::clamp(std::atan2(vCrossCmd, std::max(refTas, 40.0)),
+                                   -config.maxHeadingOffsetRad, config.maxHeadingOffsetRad);
+    out.headingRad = geo::wrapTwoPi(leaderTrack + dPsi);
+    return out;
+}
+
+namespace detail {
+
+namespace {
+std::mutex& tightMutex() noexcept {
+    static std::mutex m;
+    return m;
+}
+std::unordered_map<const FormationBehavior*, TightFormationController>& tightMap() {
+    static std::unordered_map<const FormationBehavior*, TightFormationController> m;
+    return m;
+}
+} // namespace
+
+void attachTightFormation(const FormationBehavior* owner, const TightFormationConfig& cfg) {
+    TightFormationController ctrl{};
+    ctrl.config = cfg;
+    ctrl.reset();
+    std::lock_guard<std::mutex> lock(tightMutex());
+    tightMap()[owner] = ctrl;
+}
+
+void detachTightFormation(const FormationBehavior* owner) noexcept {
+    std::lock_guard<std::mutex> lock(tightMutex());
+    tightMap().erase(owner);
+}
+
+bool updateTightFormation(const FormationBehavior* owner, const sim::VehicleState& follower,
+                          const sim::VehicleState& leader, double dt, bool hovers,
+                          VelocityCommand& out) noexcept {
+    std::lock_guard<std::mutex> lock(tightMutex());
+    auto it = tightMap().find(owner);
+    if (it == tightMap().end()) return false;
+    out = it->second.update(follower, leader, dt, hovers);
+    return true;
+}
+
+} // namespace detail
 
 } // namespace fsim::control
