@@ -65,6 +65,12 @@ public:
     /// True if a managed out-of-process arena publisher is currently running.
     bool hasManagedPublisher() noexcept;
 
+    /// Path to the currently launched declarative scenario JSON (empty if none).
+    const std::filesystem::path& activeScenarioPath() const noexcept { return activeScenarioPath_; }
+
+    /// Path to the authoritative live carrier state JSON written by the active arena publisher (empty if none).
+    const std::filesystem::path& liveCarriersPath() const noexcept { return liveCarriersPath_; }
+
 private:
     static std::filesystem::path findArenaCli(const std::filesystem::path& scenariosDir);
     static bool findPythonRuntime(std::filesystem::path& pythonExe, std::filesystem::path& pythonPkgDir);
@@ -72,6 +78,8 @@ private:
     platform::ChildProcess managedPublisher_;
     bool publisherActive_ = false;
     std::uint64_t launchSeq_ = 0;
+    std::filesystem::path activeScenarioPath_;
+    std::filesystem::path liveCarriersPath_;
 };
 
 /// Pure presentation/replay playback track for 3-D aircraft carriers (fsim.ship):
@@ -99,6 +107,8 @@ public:
     bool loadSidecar(const std::filesystem::path& fsrecPath);
     /// Load static/initial carrier poses from a declarative `fsim.scenario.v1` JSON `carriers` array.
     bool loadScenarioCarriers(const std::filesystem::path& scenarioJsonPath);
+    /// Poll the latest authoritative live carrier snapshot JSON written by `fsim_arena_cli.py --live-carriers`.
+    bool pollLiveCarriers(const std::filesystem::path& liveCarriersJsonPath);
 
     /// Sample (interpolated when keyframed) carrier poses, wire/catapult/IFLOLS overlays, and aircraft tailhooks.
     void sample(double simTimeS,

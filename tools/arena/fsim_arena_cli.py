@@ -243,6 +243,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         world_name=args.world,
         publish=bool(args.publish),
         record_path=args.record,
+        live_carriers_path=args.live_carriers,
         weather_override=args.weather or None,
         loadout_override=args.loadout or None,
         seed_override=args.seed,
@@ -314,6 +315,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--publish", action="store_true", help="Publish live world to shared memory for flightsim-viewer")
     p_run.add_argument("--realtime", action="store_true", help="Pace simulation clock to 1x wall-clock time")
     p_run.add_argument("--record", default=None, help="Optional .fsrec recording output path")
+    p_run.add_argument("--live-carriers", default=None, help="Optional atomic live carrier state JSON path for Viewer sync")
     p_run.add_argument("--weather", default=None, help="Override weather preset (clear|few|scattered|broken|overcast|rain)")
     p_run.add_argument("--loadout", default=None, help="Override loadout (clean|air_superiority|external_tanks)")
     p_run.add_argument("--seed", type=int, default=None, help="Override scenario RNG seed")

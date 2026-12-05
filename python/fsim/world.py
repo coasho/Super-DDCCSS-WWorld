@@ -22,9 +22,9 @@ from ._state import VehicleState, vehicle_state_dtype
 from ._contracts import options as _options
 from ._simulation import factories as _factories
 # the records World and Agent share: implemented below both wrappers, owned by (and re-exported from) this module
-from ._simulation.values import (ActiveOverride, C2Authority, C2Task, CommandStatus, CommsState, ConsentRequest, DmsReceived,
-                                 DmsTransmission, LinkTrack, NetStats, PeerReport, Report, ReportCollection, ReportItem,
-                                 ReportMeta, StrikeStatus)
+from ._simulation.values import (ActiveOverride, C2Authority, C2Task, CarrierDeckTelemetry, CarrierOverlay, CarrierState,
+                                 CommandStatus, CommsState, ConsentRequest, DmsReceived, DmsTransmission, LinkTrack, NetStats,
+                                 PeerReport, Report, ReportCollection, ReportItem, ReportMeta, StrikeStatus)
 
 HOLD = _native.HOLD
 
@@ -2049,13 +2049,39 @@ carrier (0 for Agent handles)."""
 
 
 class TaskKind(enum.IntEnum):
-    """What a payload task commands (MS-9b / SIM-M05)."""
+    """What a payload task commands (MS-9b / SIM-M05 / special-mission V1)."""
     DISPENSE = 0
     FIRE = 1
     JAM = 2
     SEARCH = 3
     TRACK = 4
     IMAGE = 5
+    REFUEL = 6
+    RELAY = 7
+    CARGO_DROP = 8
+
+
+class RefuelAction(enum.IntEnum):
+    """Aerial refueling payload task action carried in ``rounds`` for ``TaskKind.REFUEL``."""
+    DEPLOY = 0
+    STOW = 1
+    BREAKAWAY = 2
+
+
+class RefuelMethod(enum.IntEnum):
+    """Aerial refueling hardware transfer method carried in ``chaff`` for ``TaskKind.REFUEL``."""
+    FLYING_BOOM = 0
+    PROBE_AND_DROGUE = 1
+    BOOM_AND_DROGUE = 2
+
+
+class RefuelState(enum.IntEnum):
+    """Aerial refueling boom/drogue operational state reported by ``payload_report``."""
+    STOWED = 0
+    DEPLOYING = 1
+    READY = 2
+    CONTACT = 3
+    BREAKAWAY = 4
 
 
 class EaDeceptionMode(enum.IntEnum):
@@ -3822,6 +3848,55 @@ class World:
         """Wind blowing FROM direction_deg (true)."""
         self.set_environment(wind_direction_deg=direction_deg, wind_speed_ms=speed_ms, wind_gust_ms=gust_ms,
                              turbulence=turbulence)
+
+    # --- dynamic 6-DOF sea-surface aircraft carriers (fsim.ship, Range / Referee only) --------
+    def add_carrier(self, name="CVN-78", *, latitude_deg=0.0, longitude_deg=0.0, heading_deg=0.0, speed_ms=12.0,
+                    sea_state=3, wave_direction_deg=None, seed=0x43564E3738):
+        """Spawn a dynamic 6-DOF sea-surface aircraft carrier (fsim.ship) and return its CarrierId."""
+        hdg_rad = math.radians(float(heading_deg))
+        wave_rad = hdg_rad if wave_direction_deg is None else math.radians(float(wave_direction_deg))
+        return int(self._h.add_carrier(
+            str(name), math.radians(float(latitude_deg)), math.radians(float(longitude_deg)),
+            hdg_rad, float(speed_ms), int(sea_state), wave_rad, int(seed)))
+
+    def remove_carrier(self, carrier_id):
+        """Remove a carrier from this world."""
+        return bool(self._h.remove_carrier(int(carrier_id)))
+
+    def carriers(self):
+        """Snapshot of all active dynamic carriers in this world ([CarrierState])."""
+        return [CarrierState(*t) for t in self._h.carriers()]
+
+    def carrier_state(self, carrier_id):
+        """Current 6-DOF state of carrier ``carrier_id`` (CarrierState or None)."""
+        t = self._h.carrier_state(int(carrier_id))
+        return None if t is None else CarrierState(*t)
+
+    def carrier_overlay(self, carrier_id):
+        """Current visual arresting-wire, catapult-shuttle and IFLOLS overlay state (CarrierOverlay or None)."""
+        t = self._h.carrier_overlay(int(carrier_id))
+        return None if t is None else CarrierOverlay(*t)
+
+    def arm_carrier_catapult(self, vehicle, catapult_index=0, target_end_airspeed_ms=0.0):
+        """Engage a carrier-capable aircraft's launch bar on catapult track ``catapult_index`` (0..3)."""
+        vid = vehicle.id if isinstance(vehicle, Vehicle) else int(vehicle)
+        return bool(self._h.arm_carrier_catapult(vid, int(catapult_index), float(target_end_airspeed_ms)))
+
+    def fire_carrier_catapult(self, vehicle):
+        """Release holdback and fire the armed catapult stroke for ``vehicle``."""
+        vid = vehicle.id if isinstance(vehicle, Vehicle) else int(vehicle)
+        return bool(self._h.fire_carrier_catapult(vid))
+
+    def set_carrier_hook(self, vehicle, deploy=True, immediate=False):
+        """Command a carrier-capable aircraft's tailhook deployed or stowed."""
+        vid = vehicle.id if isinstance(vehicle, Vehicle) else int(vehicle)
+        return bool(self._h.set_carrier_hook(vid, 1 if deploy else 0, 1 if immediate else 0))
+
+    def carrier_deck_telemetry(self, vehicle):
+        """Read live catapult & arresting-gear telemetry for ``vehicle`` (CarrierDeckTelemetry or None)."""
+        vid = vehicle.id if isinstance(vehicle, Vehicle) else int(vehicle)
+        t = self._h.carrier_deck_telemetry(vid)
+        return None if t is None else CarrierDeckTelemetry(*t)
 
     # --- effects and communication ---------------------------------------------------------
     def add_effect(self, effect, **params):

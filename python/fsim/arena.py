@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -28,8 +29,13 @@ from .agent import Agent, Referee
 from .world import (
     AmtiMode,
     DestructionModeV1,
+    HOLD,
+    Level,
     PatternKind,
     PayloadState,
+    RefuelAction,
+    RefuelMethod,
+    RefuelState,
     ROLE_ADMIN,
     ROLE_AVC,
     ROLE_LRE,
@@ -40,6 +46,7 @@ from .world import (
     STRIKE_REQUIRES_APPROVAL,
     SpeedReference,
     AltitudeReference,
+    TaskKind,
     World,
 )
 
@@ -312,6 +319,37 @@ def _wrap_angle_rad(rad: float) -> float:
     return math.atan2(math.sin(rad), math.cos(rad))
 
 
+_EARTH_MEAN_R = 6371008.8
+_CATAPULT_TRACKS = (
+    (62.0, 9.5, 0.0),
+    (58.0, -6.5, -1.5),
+    (-48.0, -13.5, -5.5),
+    (-62.0, -22.5, -8.5),
+)
+
+
+def _ship_local_to_geodetic(cst: Any, local: tuple[float, float, float]) -> tuple[float, float, float]:
+    """Convert ship-body (x fwd, y stbd, z down) meters into (lat_deg, lon_deg, alt_msl_m)."""
+    R = cst.rotation_ship_to_ned
+    lx, ly, lz = local
+    dN = R[0] * lx + R[1] * ly + R[2] * lz
+    dE = R[3] * lx + R[4] * ly + R[5] * lz
+    dD = R[6] * lx + R[7] * ly + R[8] * lz
+    c_lat = max(math.cos(cst.latitude_rad), 1e-6)
+    lat_rad = cst.latitude_rad + dN / _EARTH_MEAN_R
+    lon_rad = cst.longitude_rad + dE / (_EARTH_MEAN_R * c_lat)
+    alt_m = cst.altitude_msl_m - dD
+    return math.degrees(lat_rad), math.degrees(lon_rad), alt_m
+
+
+def _angled_to_ship_xy(along_m: float, cross_m: float, angled_deg: float = -9.15) -> tuple[float, float]:
+    a = math.radians(angled_deg)
+    ca, sa = math.cos(a), math.sin(a)
+    sx = -166.4 + along_m * ca - cross_m * sa
+    sy = 1.5 + along_m * sa + cross_m * ca
+    return sx, sy
+
+
 class ArenaEnv:
     """Declarative multi-aircraft scenario environment with strict Agent isolation (truth == 0).
 
@@ -330,6 +368,7 @@ class ArenaEnv:
         publish: bool = False,
         record_path: str | Path | None = None,
         record_interval_s: float = 0.05,
+        live_carriers_path: str | Path | None = None,
         weather_override: str | None = None,
         loadout_override: str | None = None,
         seed_override: int | None = None,
@@ -350,6 +389,7 @@ class ArenaEnv:
         self._publish = bool(publish)
         self._record_path = str(record_path) if record_path is not None else None
         self._record_interval_s = float(record_interval_s)
+        self._live_carriers_path = str(live_carriers_path) if live_carriers_path is not None else None
         self._weather_override = weather_override
         self._loadout_override = loadout_override
         self._seed_override = seed_override
@@ -361,6 +401,13 @@ class ArenaEnv:
         self._agents: dict[str, Agent] = {}
         self._agent_meta: dict[str, dict[str, Any]] = {}
         self._behavior_state: dict[str, dict[str, Any]] = {}
+        self._carrier_ids: dict[str, int] = {}
+        self._vehicle_ids: dict[str, int] = {}
+        self._vehicle_slots: dict[str, int] = {}
+        self._pending_catapults: list[dict[str, Any]] = []
+        self._carrier_frames: list[dict[str, Any]] = []
+        self._last_carrier_record_s: float = -1e9
+        self._last_live_carrier_write_s: float = -1e9
         self._closed = False
 
         if auto_reset:
@@ -394,6 +441,15 @@ class ArenaEnv:
     def step_seconds(self) -> float:
         return 0.0 if self._world is None else float(self._world.step_seconds)
 
+    @property
+    def dt(self) -> float:
+        return self.step_seconds if self.step_seconds > 0.0 else (1.0 / 60.0)
+
+    @property
+    def carriers(self) -> dict[str, int]:
+        """Mapping ``spec_carrier_id -> native CarrierId`` for all spawned dynamic carriers."""
+        return dict(self._carrier_ids)
+
     def reset(self, *, seed: int | None = None) -> dict[str, dict[str, Any]]:
         """Rebuild a fresh isolated World from the declarative spec, seal it, and return initial legal observations."""
         self.close()
@@ -426,20 +482,111 @@ class ArenaEnv:
         self._agents = {}
         self._agent_meta = {}
         self._behavior_state = {}
+        self._carrier_ids = {}
+        self._vehicle_ids = {}
+        self._vehicle_slots = {}
+        self._pending_catapults = []
+        self._carrier_frames = []
+        self._last_carrier_record_s = -1e9
+        self._last_live_carrier_write_s = -1e9
 
-        for ac in self._spec["aircraft"]:
+        env_cfg = self._spec.get("environment", {}) or {}
+        env_sea_state = int(env_cfg.get("sea_state", 3))
+        wind_dir_deg = float(env_cfg.get("wind_direction_deg", 0.0))
+        wind_speed_ms = float(env_cfg.get("wind_speed_ms", 0.0))
+        wind_from_rad = math.radians(wind_dir_deg)
+        wind_to_n = -wind_speed_ms * math.cos(wind_from_rad)
+        wind_to_e = -wind_speed_ms * math.sin(wind_from_rad)
+
+        # Spawn dynamic 6-DOF sea-surface aircraft carriers BEFORE vehicles so deck contact & catapults bind cleanly
+        for c_idx, c_spec in enumerate(self._spec.get("carriers", []) or []):
+            c_key = str(c_spec.get("id", f"cvn-{c_idx + 1}"))
+            cid = world.add_carrier(
+                name=str(c_spec.get("name", c_key)),
+                latitude_deg=float(c_spec.get("latitude_deg", 0.0)),
+                longitude_deg=float(c_spec.get("longitude_deg", 0.0)),
+                heading_deg=float(c_spec.get("heading_deg", 0.0)),
+                speed_ms=float(c_spec.get("speed_ms", 12.0)),
+                sea_state=int(c_spec.get("sea_state", env_sea_state)),
+                wave_direction_deg=c_spec.get("wave_direction_deg"),
+                seed=int(c_spec.get("seed", 0x43564E3738 + c_idx)),
+            )
+            self._carrier_ids[c_key] = cid
+
+        for slot_idx, ac in enumerate(self._spec["aircraft"]):
             cs = str(ac["callsign"])
             ac_type = str(ac["type"])
             if ":" not in ac_type:
                 ac_type = f"jsbsim:{ac_type}"
+            beh = str(ac.get("behavior", "none"))
+            bparams = dict(ac.get("behavior_params", {}) or {})
+            lat_deg = float(ac["latitude_deg"])
+            lon_deg = float(ac["longitude_deg"])
+            alt_m = float(ac["altitude_msl_m"])
+            hdg_deg = float(ac.get("heading_deg", 0.0))
+            spd_ms = float(ac["airspeed_ms"])
+            on_ground = bool(ac.get("on_ground", False))
+
+            # Authoritative carrier deck / Case I glideslope spawn positioning from live CarrierState
+            cid_for_ac = 0
+            if beh == "carrier_case1":
+                c_key = str(bparams.get("carrier_id", ""))
+                cid_for_ac = self._carrier_ids.get(c_key, next(iter(self._carrier_ids.values()), 0))
+                if cid_for_ac:
+                    cst = world.carrier_state(cid_for_ac)
+                    phase = str(bparams.get("phase", "")).lower()
+                    if cst is not None and phase == "catapult":
+                        cat_idx = int(bparams.get("catapult_index", 0)) % 4
+                        cx, cy, c_hdg_off = _CATAPULT_TRACKS[cat_idx]
+                        lat_deg, lon_deg, deck_alt = _ship_local_to_geodetic(cst, (cx, cy, -cst.deck_height_msl_m))
+                        alt_m = deck_alt + 2.1
+                        hdg_deg = (math.degrees(cst.steady_heading_rad) + c_hdg_off) % 360.0
+                        spd_ms = 0.0
+                        on_ground = True
+                    elif cst is not None and phase == "approach":
+                        range_aft_m = float(bparams.get("range_aft_m", 1350.0))
+                        gs_deg = float(bparams.get("glideslope_deg", 3.5))
+                        init_tas = float(bparams.get("target_speed_ms", spd_ms or 69.0))
+                        aim_along = 61.1  # Wire #3 station forward of stern ramp
+                        sx, sy = _angled_to_ship_xy(aim_along - range_aft_m, 0.0, cst.angled_deck_deg)
+                        start_h = 2.65 + range_aft_m * math.tan(math.radians(gs_deg))
+                        lat_deg, lon_deg, alt_m = _ship_local_to_geodetic(cst, (sx, sy, -(cst.deck_height_msl_m + start_h)))
+                        final_course = (cst.yaw_rad + math.radians(cst.angled_deck_deg)) % (2.0 * math.pi)
+                        u_n, u_e = math.cos(final_course), math.sin(final_course)
+                        smw_n = cst.velocity_ned_ms[0] - wind_to_n
+                        smw_e = cst.velocity_ned_ms[1] - wind_to_e
+                        rel_mag = init_tas - (smw_n * u_n + smw_e * u_e)
+                        hdg_deg = math.degrees(math.atan2(smw_e + rel_mag * u_e, smw_n + rel_mag * u_n)) % 360.0
+                        spd_ms = init_tas
+                        on_ground = False
+
+            # Authoritative astern contact-box spawn positioning for tanker receivers when tanker is already created
+            if beh == "tanker_orbit" and bparams.get("role") == "receiver":
+                tanker_cs = str(bparams.get("tanker_callsign", ""))
+                if tanker_cs in self._agent_meta:
+                    tmeta = self._agent_meta[tanker_cs]
+                    aft_m = float(bparams.get("contact_aft_m", 31.0))
+                    below_m = float(bparams.get("contact_below_m", 7.6))
+                    t_lat_rad = math.radians(tmeta["initial_latitude_deg"])
+                    t_lon_rad = math.radians(tmeta["initial_longitude_deg"])
+                    t_hdg_rad = math.radians(tmeta["initial_heading_deg"])
+                    dN = -aft_m * math.cos(t_hdg_rad)
+                    dE = -aft_m * math.sin(t_hdg_rad)
+                    lat_deg = math.degrees(t_lat_rad + dN / _EARTH_MEAN_R)
+                    lon_deg = math.degrees(t_lon_rad + dE / (_EARTH_MEAN_R * max(math.cos(t_lat_rad), 1e-6)))
+                    alt_m = float(tmeta["initial_altitude_m"]) - below_m
+                    hdg_deg = float(tmeta["initial_heading_deg"])
+                    spd_ms = float(tmeta["initial_speed_ms"])
+
             v = world.create_vehicle(
                 name=cs,
                 type=ac_type,
-                latitude_deg=float(ac["latitude_deg"]),
-                longitude_deg=float(ac["longitude_deg"]),
-                altitude_msl_m=float(ac["altitude_msl_m"]),
-                heading_deg=float(ac.get("heading_deg", 0.0)),
-                airspeed_ms=float(ac["airspeed_ms"]),
+                latitude_deg=lat_deg,
+                longitude_deg=lon_deg,
+                altitude_msl_m=alt_m,
+                heading_deg=hdg_deg,
+                airspeed_ms=spd_ms,
+                on_ground=on_ground,
                 fuel_fraction=float(ac.get("fuel_fraction", 0.8)),
             )
             loadout = _resolve_loadout_override(ac, self._loadout_override)
@@ -450,15 +597,37 @@ class ArenaEnv:
                     # Fallback cleanly if an override loadout label is not authored for a non-combat airframe (e.g., AWACS/tanker)
                     pass
             world.set_strike_policy(v, STRIKE_AUTO_APPROVE)
+
+            # Configure carrier deck catapult / tailhook BEFORE sealing the World
+            if beh == "carrier_case1" and cid_for_ac:
+                phase = str(bparams.get("phase", "")).lower()
+                if phase == "catapult":
+                    cat_idx = int(bparams.get("catapult_index", 0)) % 4
+                    end_spd = float(bparams.get("target_end_airspeed_ms", 76.0))
+                    world.arm_carrier_catapult(v, cat_idx, end_spd)
+                    self._pending_catapults.append({
+                        "callsign": cs,
+                        "vehicle_id": int(v.id),
+                        "fire_delay_s": float(bparams.get("fire_delay_s", 1.0)),
+                        "fired": False,
+                    })
+                elif phase == "approach" and bool(bparams.get("hook_down", True)):
+                    world.set_carrier_hook(v, deploy=True, immediate=True)
+
             vehicles_by_cs[cs] = v
+            self._vehicle_ids[cs] = int(v.id)
+            self._vehicle_slots[cs] = slot_idx
             self._agent_meta[cs] = {
                 "side": str(ac.get("side", "neutral")),
                 "type": ac_type,
-                "behavior": str(ac.get("behavior", "none")),
-                "behavior_params": dict(ac.get("behavior_params", {}) or {}),
-                "initial_heading_deg": float(ac.get("heading_deg", 0.0)),
-                "initial_altitude_m": float(ac["altitude_msl_m"]),
-                "initial_speed_ms": float(ac["airspeed_ms"]),
+                "behavior": beh,
+                "behavior_params": bparams,
+                "carrier_native_id": cid_for_ac,
+                "initial_latitude_deg": lat_deg,
+                "initial_longitude_deg": lon_deg,
+                "initial_heading_deg": hdg_deg,
+                "initial_altitude_m": alt_m,
+                "initial_speed_ms": spd_ms,
             }
 
         # Configure modeled RF datalink nets & Data Dissemination Plans
@@ -510,6 +679,7 @@ class ArenaEnv:
         for cs, agent in self._agents.items():
             self._init_behavior(cs, agent)
 
+        self._record_carrier_snapshot(force=True)
         return self.observe_all()
 
     def _apply_environment(self, world: World) -> None:
@@ -540,7 +710,15 @@ class ArenaEnv:
         meta = self._agent_meta[callsign]
         beh = meta["behavior"]
         params = meta["behavior_params"]
-        st: dict[str, Any] = {"initialized": True, "last_action_s": -1e9, "shots": 0, "dogfight_phase": 0}
+        st: dict[str, Any] = {
+            "initialized": True,
+            "last_action_s": -1e9,
+            "shots": 0,
+            "dogfight_phase": 0,
+            "refuel_payload": None,
+            "refuel_deployed": False,
+            "tanker_system": 0,
+        }
         self._behavior_state[callsign] = st
 
         if beh == "none":
@@ -552,16 +730,76 @@ class ArenaEnv:
             try:
                 for p in agent.payloads:
                     if p.family == "air_radar":
-                        agent.set_payload_state(p.index, PayloadState.OPERATING)
+                        agent.set_payload_state(p.index, PayloadState.OPERATE)
                         agent.amti_search(p.index, AmtiMode.RANGE_WHILE_SEARCH)
                         st["radar_payload"] = p.index
                         break
             except Exception:
                 pass
 
+        # Power on aerial refueling payload for tanker aircraft (warm-up -> Operate -> TaskKind.REFUEL Deploy)
+        if beh == "tanker_orbit" and params.get("role") != "receiver" and bool(params.get("boom_ready", True)):
+            try:
+                for p in agent.payloads:
+                    if p.family == "refuel" or p.name == "refuel" or "boom" in p.card or "refuel" in p.card:
+                        agent.set_payload_state(p.index, PayloadState.OPERATE)
+                        st["refuel_payload"] = p.name
+                        st["refuel_payload_idx"] = p.index
+                        break
+            except Exception:
+                pass
+
+        # Record modeled Link 16 SystemID of assigned tanker for legal PPLI receiver station-keeping (zero truth!)
+        if beh == "tanker_orbit" and params.get("role") == "receiver":
+            t_cs = str(params.get("tanker_callsign", ""))
+            if t_cs in self._agents:
+                st["tanker_system"] = int(self._agents[t_cs].system)
+
         # Issue initial Agent flight guidance
         try:
-            if beh in ("awacs_orbit", "tanker_orbit") and params.get("role") != "receiver":
+            if beh == "carrier_case1":
+                cid = int(meta.get("carrier_native_id", 0))
+                phase = str(params.get("phase", "")).lower()
+                if phase == "approach" and cid > 0:
+                    agent.submit_behavior(
+                        "recovery",
+                        params={
+                            "carrier_mode": 1.0,
+                            "carrier_id": float(cid),
+                            "hook_down": 1.0 if bool(params.get("hook_down", True)) else 0.0,
+                            "approach_speed_ms": float(params.get("target_speed_ms", 69.0)),
+                            "glideslope_deg": float(params.get("glideslope_deg", 3.5)),
+                        },
+                    )
+                elif phase == "catapult" and cid > 0:
+                    agent.submit_behavior(
+                        "launch",
+                        params={
+                            "carrier_mode": 1.0,
+                            "carrier_id": float(cid),
+                            "catapult": float(int(params.get("catapult_index", 0)) % 4),
+                            "complete_agl_m": float(params.get("complete_agl_m", 140.0)),
+                        },
+                    )
+                else:
+                    c_lat = float(params.get("orbit_lat_deg", meta["initial_latitude_deg"]))
+                    c_lon = float(params.get("orbit_lon_deg", meta["initial_longitude_deg"]))
+                    for c_spec in self._spec.get("carriers", []) or []:
+                        if str(c_spec.get("id", "")) == str(params.get("carrier_id", "")):
+                            c_lat = float(c_spec.get("latitude_deg", c_lat))
+                            c_lon = float(c_spec.get("longitude_deg", c_lon))
+                            break
+                    agent.submit_pattern(
+                        pattern=PatternKind.ORBIT,
+                        latitude_rad=math.radians(c_lat),
+                        longitude_rad=math.radians(c_lon),
+                        altitude_m=float(params.get("pattern_altitude_m", meta["initial_altitude_m"])),
+                        radius_m=float(params.get("orbit_radius_m", 6000.0)),
+                        clockwise=True,
+                        speed=float(params.get("target_speed_ms", meta["initial_speed_ms"])),
+                        speed_reference=SpeedReference.TRUE_AIRSPEED,
+                    )
+            elif beh == "awacs_orbit":
                 lat_rad = math.radians(float(params.get("orbit_lat_deg", agent.ownship().latitude_rad * 180.0 / math.pi)))
                 lon_rad = math.radians(float(params.get("orbit_lon_deg", agent.ownship().longitude_rad * 180.0 / math.pi)))
                 alt_m = float(params.get("orbit_altitude_m", meta["initial_altitude_m"]))
@@ -577,6 +815,32 @@ class ArenaEnv:
                     speed=spd_ms,
                     speed_reference=SpeedReference.TRUE_AIRSPEED,
                 )
+            elif beh == "tanker_orbit" and params.get("role") != "receiver":
+                if bool(params.get("boom_ready", True)):
+                    # Steady straight-and-level aerial refueling leg so receivers can couple cleanly in 3-D contact box
+                    hdg_deg = float(params.get("track_heading_deg", meta["initial_heading_deg"]))
+                    alt_m = float(params.get("orbit_altitude_m", meta["initial_altitude_m"]))
+                    spd_ms = float(params.get("orbit_speed_ms", meta["initial_speed_ms"]))
+                    agent.submit_hsa(
+                        heading_rad=_wrap_angle_rad(math.radians(hdg_deg)),
+                        speed=spd_ms,
+                        speed_reference=SpeedReference.TRUE_AIRSPEED,
+                        altitude_m=alt_m,
+                        altitude_reference=AltitudeReference.MSL,
+                    )
+                else:
+                    lat_rad = math.radians(float(params.get("orbit_lat_deg", meta["initial_latitude_deg"])))
+                    lon_rad = math.radians(float(params.get("orbit_lon_deg", meta["initial_longitude_deg"])))
+                    agent.submit_pattern(
+                        pattern=PatternKind.ORBIT,
+                        latitude_rad=lat_rad,
+                        longitude_rad=lon_rad,
+                        altitude_m=float(params.get("orbit_altitude_m", meta["initial_altitude_m"])),
+                        radius_m=float(params.get("orbit_radius_m", 15000.0)),
+                        clockwise=True,
+                        speed=float(params.get("orbit_speed_ms", meta["initial_speed_ms"])),
+                        speed_reference=SpeedReference.TRUE_AIRSPEED,
+                    )
             else:
                 hdg_deg = float(params.get("patrol_heading_deg", meta["initial_heading_deg"]))
                 alt_m = float(params.get("patrol_altitude_m", params.get("pattern_altitude_m",
@@ -599,10 +863,11 @@ class ArenaEnv:
         if beh == "none":
             return
         st = self._behavior_state[callsign]
-        if now_s - st["last_action_s"] < 1.0:
+        params = meta["behavior_params"]
+        cadence_s = 0.12 if beh == "tanker_orbit" else 1.0
+        if now_s - st["last_action_s"] < cadence_s:
             return
         st["last_action_s"] = now_s
-        params = meta["behavior_params"]
 
         # C2 auto-consent approval through Agent handle
         try:
@@ -610,6 +875,98 @@ class ArenaEnv:
                 agent.answer_consent(req.system, req.request_id, True)
         except Exception:
             pass
+
+        if beh == "tanker_orbit":
+            if params.get("role") != "receiver":
+                # Deploy flying boom or centerline drogue as soon as refuel payload finishes warm-up -> Operate
+                r_name = st.get("refuel_payload")
+                if r_name is not None and not st.get("refuel_deployed"):
+                    try:
+                        p_info = agent.payload(r_name)
+                        if p_info is not None and p_info.state == PayloadState.OPERATE:
+                            method_name = str(params.get("refuel_method", "boom")).lower()
+                            chaff_method = int(RefuelMethod.PROBE_AND_DROGUE if method_name == "drogue" else RefuelMethod.FLYING_BOOM)
+                            agent.submit_task(
+                                r_name,
+                                TaskKind.REFUEL,
+                                rounds=int(RefuelAction.DEPLOY),
+                                chaff=chaff_method,
+                            )
+                            st["refuel_deployed"] = True
+                    except Exception:
+                        pass
+                return
+
+            # Receiver: closed-loop Link 16 PPLI station-keeping into the tanker's 3-D contact box (zero truth!)
+            t_sys = int(st.get("tanker_system", 0))
+            if t_sys <= 0:
+                return
+            try:
+                own = agent.ownship()
+                peer = next((p for p in agent.peers() if int(p.system) == t_sys and bool(p.has_position)), None)
+                if peer is None:
+                    return
+                dt_age = max(0.0, min(1.0, float(own.time_s) - float(peer.time_s)))
+                p_vn, p_ve, p_vd = float(peer.velocity_ned_ms[0]), float(peer.velocity_ned_ms[1]), float(peer.velocity_ned_ms[2])
+                c_lat = max(math.cos(float(peer.latitude_rad)), 1e-6)
+                t_lat = float(peer.latitude_rad) + (p_vn * dt_age) / _EARTH_MEAN_R
+                t_lon = float(peer.longitude_rad) + (p_ve * dt_age) / (_EARTH_MEAN_R * c_lat)
+                t_alt = float(peer.altitude_msl_m) - p_vd * dt_age
+                t_hdg = float(peer.heading_rad)
+                t_tas = float(peer.airspeed_true_ms)
+                t_vs = -p_vd
+
+                aft_m = float(params.get("contact_aft_m", 31.0))
+                below_m = float(params.get("contact_below_m", 7.6))
+                fwd_n, fwd_e = math.cos(t_hdg), math.sin(t_hdg)
+                rgt_n, rgt_e = -fwd_e, fwd_n
+
+                # Target contact-box point relative to ownship in NED
+                des_n = (t_lat - float(own.latitude_rad)) * _EARTH_MEAN_R - aft_m * fwd_n
+                des_e = (t_lon - float(own.longitude_rad)) * _EARTH_MEAN_R * c_lat - aft_m * fwd_e
+                along_err = des_n * fwd_n + des_e * fwd_e
+                cross_err = des_n * rgt_n + des_e * rgt_e
+                alt_err = (t_alt - below_m) - float(own.altitude_msl_m)
+
+                # Smooth critically-damped PD+I HSA closure with conditional anti-windup so relative speed stays <= 1.5 m/s in box
+                own_vn, own_ve, own_vd = float(own.velocity_ned_ms[0]), float(own.velocity_ned_ms[1]), float(own.velocity_ned_ms[2])
+                rel_along_v = (own_vn - p_vn) * fwd_n + (own_ve - p_ve) * fwd_e
+                rel_cross_v = (own_vn - p_vn) * rgt_n + (own_ve - p_ve) * rgt_e
+                rel_alt_v = (-own_vd) - t_vs
+
+                dt_ctl = max(0.05, min(0.25, cadence_s))
+                int_along = float(st.get("int_along", 0.0))
+                if abs(along_err) < 8.0 and abs(rel_along_v) < 1.5:
+                    int_along = max(-8.0, min(8.0, int_along + 0.45 * along_err * dt_ctl))
+                else:
+                    int_along *= 0.90
+                st["int_along"] = int_along
+
+                int_alt = float(st.get("int_alt", 0.0))
+                if abs(alt_err) < 4.5 and abs(rel_alt_v) < 1.5:
+                    int_alt = max(-6.0, min(6.0, int_alt + 0.35 * alt_err * dt_ctl))
+                else:
+                    int_alt *= 0.80
+                st["int_alt"] = int_alt
+
+                spd_corr = max(-18.0, min(18.0, 0.55 * along_err + int_along - 1.75 * rel_along_v))
+                hdg_corr = max(-0.22, min(0.22, 0.012 * cross_err - 0.025 * rel_cross_v))
+                # Compensate HSA altitude loop time constant with tanker climb-rate feedforward (t_vs) and strong rate damping
+                alt_lead = max(-20.0, min(20.0, 2.8 * t_vs + 0.90 * alt_err + int_alt - 1.85 * rel_alt_v))
+
+                cmd_tas = max(155.0, min(265.0, t_tas + spd_corr))
+                cmd_hdg = _wrap_angle_rad(t_hdg + hdg_corr)
+                cmd_alt = max(500.0, (t_alt - below_m) + alt_lead)
+                agent.submit_hsa(
+                    heading_rad=cmd_hdg,
+                    speed=cmd_tas,
+                    speed_reference=SpeedReference.TRUE_AIRSPEED,
+                    altitude_m=cmd_alt,
+                    altitude_reference=AltitudeReference.MSL,
+                )
+            except Exception:
+                pass
+            return
 
         if beh == "dogfight":
             # Periodic high-energy combat turns to exercise roll-banked trajectories & load factor
@@ -648,7 +1005,7 @@ class ArenaEnv:
                             if target_id:
                                 for p in agent.payloads:
                                     if p.family == "stores":
-                                        agent.set_payload_state(p.index, PayloadState.OPERATING)
+                                        agent.set_payload_state(p.index, PayloadState.OPERATE)
                                         break
                                 agent.strike(store=weapon_store, quantity=1, target=target_id, consent=True)
                                 st["shots"] += 1
@@ -793,12 +1150,27 @@ class ArenaEnv:
                 if cs in self._agents and isinstance(act, Mapping):
                     self._apply_external_action(cs, act)
 
-        now_s = float(self._world.time)
-        for cs, agent in self._agents.items():
-            if not actions or cs not in actions:
-                self._step_behavior(cs, agent, now_s)
+        remaining = max(1, int(steps))
+        sub_max = 6
+        while remaining > 0:
+            now_s = float(self._world.time)
+            # Fire scheduled deck catapult launches on range-side carrier deck authority
+            for cat in self._pending_catapults:
+                if not cat["fired"] and now_s >= cat["fire_delay_s"]:
+                    try:
+                        self._world.fire_carrier_catapult(cat["vehicle_id"])
+                    except Exception:
+                        pass
+                    cat["fired"] = True
 
-        self._world.step(max(1, int(steps)))
+            for cs, agent in self._agents.items():
+                if not actions or cs not in actions:
+                    self._step_behavior(cs, agent, now_s)
+
+            batch = min(sub_max, remaining)
+            self._world.step(batch)
+            self._record_carrier_snapshot(force=False)
+            remaining -= batch
 
         observations = self.observe_all()
         summary = self.debrief()
@@ -809,6 +1181,91 @@ class ArenaEnv:
             "referee": summary,
         }
         return observations, summary, done, info
+
+    def _build_carrier_frame(self) -> dict[str, Any] | None:
+        if self._world is None or not self._carrier_ids:
+            return None
+        carriers = self._world.carriers()
+        if not carriers:
+            return None
+        c_rows = []
+        o_rows = []
+        for cst in carriers:
+            c_rows.append({
+                "id": int(cst.id),
+                "lat_rad": float(cst.latitude_rad),
+                "lon_rad": float(cst.longitude_rad),
+                "alt_m": float(cst.altitude_msl_m),
+                "roll_rad": float(cst.roll_rad),
+                "pitch_rad": float(cst.pitch_rad),
+                "yaw_rad": float(cst.yaw_rad),
+                "sea_state": int(cst.sea_state),
+                "pos_ecef": [float(v) for v in cst.position_ecef],
+                "rot_ship_to_ecef": [float(v) for v in cst.rotation_ship_to_ecef],
+            })
+            ov = self._world.carrier_overlay(cst.id)
+            if ov is not None:
+                o_rows.append({
+                    "carrier_id": int(ov.carrier_id),
+                    "meatball": float(ov.meatball_norm),
+                    "wave_off": bool(ov.wave_off_lights),
+                    "cut": bool(ov.cut_lights),
+                    "wire_engaged": [bool(x) for x in ov.wire_engaged],
+                    "wire_hook_local": [[float(c) for c in pt] for pt in ov.wire_hook_ship_local],
+                    "wire_tension_n": [float(x) for x in ov.wire_tension_n],
+                    "cat_firing": [bool(x) for x in ov.catapult_firing],
+                    "cat_progress": [float(x) for x in ov.catapult_shuttle_progress],
+                })
+        hooks = []
+        for cs, vid in self._vehicle_ids.items():
+            tel = self._world.carrier_deck_telemetry(vid)
+            if tel is not None:
+                hooks.append({"slot": int(self._vehicle_slots[cs]), "deployed": float(tel.hook_deployed01)})
+        return {
+            "t": float(self._world.time),
+            "carriers": c_rows,
+            "overlays": o_rows,
+            "hooks": hooks,
+        }
+
+    def _record_carrier_snapshot(self, *, force: bool = False) -> None:
+        if self._world is None or not self._carrier_ids:
+            return
+        if not self._record_path and not self._live_carriers_path:
+            return
+        now_s = float(self._world.time)
+        need_rec = bool(self._record_path) and (force or (now_s - self._last_carrier_record_s) >= max(0.02, self._record_interval_s))
+        need_live = bool(self._live_carriers_path) and (force or (now_s - self._last_live_carrier_write_s) >= 0.04)
+        if not need_rec and not need_live:
+            return
+        frame = self._build_carrier_frame()
+        if frame is None:
+            return
+        if need_rec:
+            self._carrier_frames.append(frame)
+            self._last_carrier_record_s = now_s
+        if need_live and self._live_carriers_path:
+            self._last_live_carrier_write_s = now_s
+            try:
+                dst = Path(self._live_carriers_path)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dst.with_suffix(dst.suffix + ".tmp")
+                tmp.write_text(json.dumps({"schema": "fsim.carriers.v1", "frames": [frame]}), encoding="utf-8")
+                os.replace(tmp, dst)
+            except OSError:
+                pass
+
+    def _flush_carrier_sidecar(self) -> None:
+        if self._record_path and self._carrier_frames:
+            try:
+                sidecar = Path(str(self._record_path)).with_suffix(".carriers.json")
+                sidecar.parent.mkdir(parents=True, exist_ok=True)
+                sidecar.write_text(
+                    json.dumps({"schema": "fsim.carriers.v1", "frames": self._carrier_frames}),
+                    encoding="utf-8",
+                )
+            except OSError:
+                pass
 
     def debrief(self) -> dict[str, Any]:
         """Compute structured referee-side debrief metrics (kept strictly outside actor observations)."""
@@ -823,6 +1280,17 @@ class ArenaEnv:
         alive_by_side: dict[str, int] = {"blue": 0, "red": 0, "neutral": 0}
         initial_by_side: dict[str, int] = {"blue": 0, "red": 0, "neutral": 0}
         fuel_by_callsign: dict[str, float] = {}
+        refuel_status: list[dict[str, Any]] = []
+        fuel_transferred_kg = 0.0
+        traps_completed = 0
+        bolters = 0
+        catapult_launches = 0
+        wires_caught: list[dict[str, Any]] = []
+        detections = 0
+        c2_peer_events = 0
+
+        _REFUEL_STATE_NAMES = {0: "Stowed", 1: "Deploying", 2: "Ready", 3: "Contact", 4: "Breakaway"}
+        _REFUEL_METHOD_NAMES = {0: "boom", 1: "drogue"}
 
         for cs, agent in self._agents.items():
             side = self._agent_meta[cs]["side"]
@@ -832,9 +1300,56 @@ class ArenaEnv:
                 if not st.crashed and not st.diverged:
                     alive_by_side[side] = alive_by_side.get(side, 0) + 1
                 fuel_by_callsign[cs] = float(st.fuel_kg)
+                try:
+                    c2_peer_events += len(agent.peers())
+                    for p in agent.payloads:
+                        if p.family == "air_radar":
+                            detections += len(agent.amti_tracks(p.index))
+                        elif p.family == "refuel" or p.name == "refuel" or "boom" in p.card or "refuel" in p.card:
+                            rep = {kv.name: float(kv.value) for kv in agent.payload_report(p.index)}
+                            xfer = float(rep.get("total_transferred_kg", 0.0))
+                            if math.isfinite(xfer) and xfer > 0.0:
+                                fuel_transferred_kg += xfer
+                            st_code = int(round(rep.get("state", 0.0)))
+                            m_code = int(round(rep.get("method", 0.0)))
+                            refuel_status.append({
+                                "tanker": cs,
+                                "state": _REFUEL_STATE_NAMES.get(st_code, str(st_code)),
+                                "state_code": st_code,
+                                "method": _REFUEL_METHOD_NAMES.get(m_code, str(m_code)),
+                                "receiver_in_box": bool(round(rep.get("receiver_in_box", 0.0))),
+                                "actual_transfer_rate_kg_s": float(rep.get("actual_transfer_rate_kg_s", 0.0)),
+                                "total_transferred_kg": xfer if math.isfinite(xfer) else 0.0,
+                                "boom_length_m": float(rep.get("boom_length_m", 0.0)),
+                                "relative_speed_ms": float(rep.get("relative_speed_ms", 0.0)),
+                            })
+                except Exception:
+                    pass
+                tel = self._world.carrier_deck_telemetry(agent.vehicle_id)
+                if tel is not None:
+                    if tel.wire_caught >= 1:
+                        traps_completed += 1
+                        wires_caught.append({"callsign": cs, "wire": int(tel.wire_caught), "arrest_phase": int(tel.arrest_phase)})
+                    if tel.bolter_detected:
+                        bolters += 1
+                    if tel.catapult_phase in (3, 4):  # CatapultPhase::Stroke or Released
+                        catapult_launches += 1
 
         weapons = ref.weapons()
         hits = sum(1 for w in weapons if getattr(w, "end_reason", "") in ("hit", "proximity_detonation", "impact"))
+        kills_by_side = {s: max(0, initial_by_side[s] - alive_by_side[s]) for s in initial_by_side}
+        carrier_rows = [
+            {
+                "id": int(c.id),
+                "name": str(c.name),
+                "latitude_deg": math.degrees(c.latitude_rad),
+                "longitude_deg": math.degrees(c.longitude_rad),
+                "heading_deg": math.degrees(c.yaw_rad) % 360.0,
+                "speed_ms": float(c.steady_speed_ms),
+                "sea_state": int(c.sea_state),
+            }
+            for c in self._world.carriers()
+        ]
         done = sim_time >= max_dur
         if initial_by_side["blue"] > 0 and initial_by_side["red"] > 0:
             if alive_by_side["blue"] == 0 or alive_by_side["red"] == 0:
@@ -847,19 +1362,36 @@ class ArenaEnv:
             "done": done,
             "alive_by_side": alive_by_side,
             "initial_by_side": initial_by_side,
+            "kills_by_side": kills_by_side,
             "weapons_released": len(weapons),
             "weapon_hits": hits,
             "fuel_kg": fuel_by_callsign,
+            "fuel_transferred_kg": round(fuel_transferred_kg, 3),
+            "refuel_status": refuel_status,
+            "carriers": carrier_rows,
+            "traps_completed": traps_completed,
+            "bolters": bolters,
+            "catapult_launches": catapult_launches,
+            "wires_caught": wires_caught,
+            "detections": detections,
+            "c2_peer_events": c2_peer_events,
             "recording": bool(self._world.recording),
             "published": bool(self._world.published),
         }
 
     def close(self) -> None:
         if self._world is not None:
+            self._record_carrier_snapshot(force=True)
+            self._flush_carrier_sidecar()
             self._world.close()
             self._world = None
         self._referee = None
         self._agents.clear()
+        self._carrier_ids.clear()
+        self._vehicle_ids.clear()
+        self._vehicle_slots.clear()
+        self._pending_catapults.clear()
+        self._carrier_frames.clear()
         self._closed = True
 
     def __enter__(self) -> ArenaEnv:
@@ -875,6 +1407,7 @@ def load_scenario(
     world_name: str | None = None,
     publish: bool = False,
     record_path: str | Path | None = None,
+    live_carriers_path: str | Path | None = None,
     weather_override: str | None = None,
     loadout_override: str | None = None,
     seed: int | None = None,
@@ -886,6 +1419,7 @@ def load_scenario(
         world_name=world_name,
         publish=publish,
         record_path=record_path,
+        live_carriers_path=live_carriers_path,
         weather_override=weather_override,
         loadout_override=loadout_override,
         seed_override=seed,

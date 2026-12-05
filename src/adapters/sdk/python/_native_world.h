@@ -295,6 +295,15 @@ PyObject* world_remove_vehicle(PyObject* o, PyObject* const* args, Py_ssize_t n)
 PyObject* world_focus_viewer(PyObject* o, PyObject* const* args, Py_ssize_t n);
 PyObject* world_set_destruction_mode_v1(PyObject* o, PyObject* const* args, Py_ssize_t n);
 PyObject* world_destruction_mode_v1(PyObject* o, PyObject* const* args, Py_ssize_t n);
+PyObject* world_add_carrier(PyObject* o, PyObject* const* args, Py_ssize_t n);
+PyObject* world_remove_carrier(PyObject* o, PyObject* const* args, Py_ssize_t n);
+PyObject* world_carriers(PyObject* o, PyObject* const* args, Py_ssize_t n);
+PyObject* world_carrier_state(PyObject* o, PyObject* const* args, Py_ssize_t n);
+PyObject* world_carrier_overlay(PyObject* o, PyObject* const* args, Py_ssize_t n);
+PyObject* world_arm_carrier_catapult(PyObject* o, PyObject* const* args, Py_ssize_t n);
+PyObject* world_fire_carrier_catapult(PyObject* o, PyObject* const* args, Py_ssize_t n);
+PyObject* world_set_carrier_hook(PyObject* o, PyObject* const* args, Py_ssize_t n);
+PyObject* world_carrier_deck_telemetry(PyObject* o, PyObject* const* args, Py_ssize_t n);
 PyObject* world_reset_vehicle(PyObject* o, PyObject* const* args, Py_ssize_t n);
 PyObject* world_find_vehicle(PyObject* o, PyObject* const* args, Py_ssize_t n);
 PyObject* world_vehicle_ids(PyObject* o, PyObject* const* args, Py_ssize_t n);

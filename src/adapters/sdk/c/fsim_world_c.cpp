@@ -1,6 +1,7 @@
 // C ABI for the World / vehicle object model (design 9.8) over session::World.
 
 #include "fsim/BuiltinEffects.h"
+#include "fsim/Carrier.h"
 #include "fsim/Comm.h"
 #include "fsim/Recording.h"
 #include "fsim/Scenario.h"
@@ -83,6 +84,33 @@ bool wholeSpec(const fsim_vehicle_spec* given, fsim_vehicle_spec& whole) {
 
 const fsim_vehicle_state* asC(const fsim::sim::VehicleState* s) noexcept { return reinterpret_cast<const fsim_vehicle_state*>(s); }
 
+void fillCarrierStateC(fsim_world* world, const fsim::effects::CarrierState& st, fsim_carrier_state& out) {
+    out.id = st.id;
+    out.name = world->intern(st.name);
+    out.sim_time_s = st.simTimeS;
+    out.latitude_rad = st.latitudeRad;
+    out.longitude_rad = st.longitudeRad;
+    out.altitude_msl_m = st.altitudeMslM;
+    for (int i = 0; i < 3; ++i) {
+        out.position_ecef[i] = st.positionEcef[i];
+        out.velocity_ned_ms[i] = st.velocityNedMs[i];
+        out.velocity_ecef_ms[i] = st.velocityEcefMs[i];
+    }
+    out.roll_rad = st.rollRad;
+    out.pitch_rad = st.pitchRad;
+    out.yaw_rad = st.yawRad;
+    out.steady_heading_rad = st.steadyHeadingRad;
+    out.steady_speed_ms = st.steadySpeedMs;
+    for (int i = 0; i < 9; ++i) {
+        out.rotation_ship_to_ned[i] = st.rotationShipToNed[i];
+        out.rotation_ship_to_ecef[i] = st.rotationShipToEcef[i];
+    }
+    out.sea_state = st.seaState;
+    out.foul_deck = st.foulDeck ? 1 : 0;
+    out.significant_wave_height_m = st.significantWaveHeightM;
+    out.deck_height_msl_m = st.geometry.deckHeightMslM;
+    out.angled_deck_deg = st.geometry.angledDeckDeg;
+}
 
 } // namespace
 
@@ -579,6 +607,157 @@ FSIM_API int fsim_comm_attach_udp_bridge(fsim_world* world, uint32_t node, uint1
         world->world.network().attach(node, std::make_unique<fsim::comm::BridgeProtocol>(std::move(transport)));
         return static_cast<int>(FSIM_OK);
     });
+}
+
+FSIM_API void fsim_carrier_spec_init(fsim_carrier_spec* spec) {
+    if (!spec) return;
+    std::memset(spec, 0, sizeof *spec);
+    spec->struct_size = sizeof *spec;
+    spec->name = "CVN-78";
+    spec->speed_ms = 12.0;
+    spec->sea_state = 3;
+    spec->seed = 0x43564E3738ull;
+}
+
+FSIM_API void fsim_carrier_state_init(fsim_carrier_state* state) {
+    if (!state) return;
+    std::memset(state, 0, sizeof *state);
+    state->struct_size = sizeof *state;
+    state->name = "";
+    state->rotation_ship_to_ned[0] = state->rotation_ship_to_ned[4] = state->rotation_ship_to_ned[8] = 1.0;
+    state->rotation_ship_to_ecef[0] = state->rotation_ship_to_ecef[4] = state->rotation_ship_to_ecef[8] = 1.0;
+    state->deck_height_msl_m = 20.1;
+    state->angled_deck_deg = -9.15;
+}
+
+FSIM_API void fsim_carrier_overlay_init(fsim_carrier_overlay* overlay) {
+    if (!overlay) return;
+    std::memset(overlay, 0, sizeof *overlay);
+    overlay->struct_size = sizeof *overlay;
+}
+
+FSIM_API void fsim_carrier_deck_telemetry_init(fsim_carrier_deck_telemetry* tel) {
+    if (!tel) return;
+    std::memset(tel, 0, sizeof *tel);
+    tel->struct_size = sizeof *tel;
+    tel->catapult_index = -1;
+}
+
+FSIM_API int fsim_world_add_carrier(fsim_world* world, const fsim_carrier_spec* spec, uint32_t* out_id) {
+    FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
+    if (!world || !spec || !out_id || spec->struct_size < sizeof(fsim_carrier_spec))
+        return fail(FSIM_INVALID_ARGUMENT, "fsim_world_add_carrier: bad arguments");
+    return guard("fsim_world_add_carrier", [&] {
+        fsim::effects::CarrierSpec cs{};
+        if (spec->name && spec->name[0]) cs.name = spec->name;
+        cs.latitudeRad = spec->latitude_rad;
+        cs.longitudeRad = spec->longitude_rad;
+        cs.headingRad = spec->heading_rad;
+        cs.speedMs = spec->speed_ms;
+        cs.seaState = spec->sea_state;
+        cs.waveDirectionRad = spec->wave_direction_rad;
+        cs.seed = spec->seed ? spec->seed : 0x43564E3738ull;
+        *out_id = world->world.addCarrier(cs);
+        return *out_id != fsim::effects::kNoCarrier ? FSIM_OK : fail(FSIM_ERROR, "fsim_world_add_carrier: failed to add carrier");
+    });
+}
+
+FSIM_API int fsim_world_remove_carrier(fsim_world* world, uint32_t carrier_id) {
+    FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
+    if (!world || carrier_id == 0u) return FSIM_INVALID_ARGUMENT;
+    return world->world.removeCarrier(carrier_id) ? FSIM_OK : fail(FSIM_INVALID_ARGUMENT, "fsim_world_remove_carrier: unknown carrier");
+}
+
+FSIM_API uint32_t fsim_world_carrier_count(const fsim_world* world) {
+    FSIM_NOT_AGENT(world, 0);
+    return world ? static_cast<uint32_t>(world->world.carriers().size()) : 0u;
+}
+
+FSIM_API int fsim_world_carrier_at(fsim_world* world, uint32_t index, fsim_carrier_state* out) {
+    FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
+    if (!world || !out || out->struct_size < sizeof(fsim_carrier_state)) return FSIM_INVALID_ARGUMENT;
+    const auto list = world->world.carriers();
+    if (index >= list.size()) return FSIM_INVALID_ARGUMENT;
+    fillCarrierStateC(world, list[index], *out);
+    return FSIM_OK;
+}
+
+FSIM_API int fsim_world_carrier_state(fsim_world* world, uint32_t carrier_id, fsim_carrier_state* out) {
+    FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
+    if (!world || !out || out->struct_size < sizeof(fsim_carrier_state)) return FSIM_INVALID_ARGUMENT;
+    fsim::effects::CarrierState st{};
+    if (!world->world.carrierState(carrier_id, st)) return FSIM_INVALID_ARGUMENT;
+    fillCarrierStateC(world, st, *out);
+    return FSIM_OK;
+}
+
+FSIM_API int fsim_world_carrier_overlay(const fsim_world* world, uint32_t carrier_id, fsim_carrier_overlay* out) {
+    FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
+    if (!world || !out || out->struct_size < sizeof(fsim_carrier_overlay)) return FSIM_INVALID_ARGUMENT;
+    for (const auto& ov : world->world.carrierOverlays()) {
+        if (ov.carrierId != carrier_id) continue;
+        out->carrier_id = ov.carrierId;
+        for (std::size_t i = 0; i < 4u; ++i) {
+            out->wire_engaged[i] = ov.wireEngaged[i] ? 1 : 0;
+            out->wire_tension_n[i] = ov.wireTensionN[i];
+            for (std::size_t k = 0; k < 3u; ++k) out->wire_hook_ship_local[i][k] = ov.wireHookShipLocal[i][k];
+            out->catapult_firing[i] = ov.catapultFiring[i] ? 1 : 0;
+            out->catapult_shuttle_progress[i] = ov.catapultShuttleProgress[i];
+        }
+        out->meatball_norm = ov.meatballNorm;
+        out->wave_off_lights = ov.waveOffLights ? 1 : 0;
+        out->cut_lights = ov.cutLights ? 1 : 0;
+        return FSIM_OK;
+    }
+    return FSIM_INVALID_ARGUMENT;
+}
+
+FSIM_API int fsim_world_arm_carrier_catapult(fsim_world* world, uint32_t vehicle_id, int32_t cat_index, double target_end_airspeed_ms) {
+    FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
+    if (!world || vehicle_id == 0u) return FSIM_INVALID_ARGUMENT;
+    return world->world.armCarrierCatapult(vehicle_id, cat_index, target_end_airspeed_ms)
+               ? FSIM_OK
+               : fail(FSIM_INVALID_ARGUMENT, "fsim_world_arm_carrier_catapult: vehicle has no carrier deck effect");
+}
+
+FSIM_API int fsim_world_fire_carrier_catapult(fsim_world* world, uint32_t vehicle_id) {
+    FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
+    if (!world || vehicle_id == 0u) return FSIM_INVALID_ARGUMENT;
+    return world->world.fireCarrierCatapult(vehicle_id)
+               ? FSIM_OK
+               : fail(FSIM_INVALID_ARGUMENT, "fsim_world_fire_carrier_catapult: vehicle has no carrier deck effect");
+}
+
+FSIM_API int fsim_world_set_carrier_hook(fsim_world* world, uint32_t vehicle_id, int32_t deploy, int32_t immediate) {
+    FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
+    if (!world || vehicle_id == 0u) return FSIM_INVALID_ARGUMENT;
+    return world->world.setCarrierHook(vehicle_id, deploy != 0, immediate != 0)
+               ? FSIM_OK
+               : fail(FSIM_INVALID_ARGUMENT, "fsim_world_set_carrier_hook: vehicle has no carrier deck effect");
+}
+
+FSIM_API int fsim_world_carrier_deck_telemetry(const fsim_world* world, uint32_t vehicle_id, fsim_carrier_deck_telemetry* out) {
+    FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
+    if (!world || !out || out->struct_size < sizeof(fsim_carrier_deck_telemetry)) return FSIM_INVALID_ARGUMENT;
+    const auto tel = world->world.carrierDeckTelemetry(vehicle_id);
+    if (!tel) return FSIM_INVALID_ARGUMENT;
+    out->carrier_id = tel->carrierId;
+    out->catapult_phase = static_cast<int32_t>(tel->catapultPhase);
+    out->catapult_index = tel->catapultIndex;
+    out->catapult_stroke_m = tel->catapultStrokeM;
+    out->catapult_force_n = tel->catapultForceN;
+    out->catapult_peak_g = tel->catapultPeakG;
+    out->catapult_end_airspeed_ms = tel->catapultEndAirspeedMs;
+    out->arrest_phase = static_cast<int32_t>(tel->arrestPhase);
+    out->hook_deployed01 = tel->hookDeployed01;
+    out->wire_caught = tel->wireCaught;
+    out->wire_runout_m = tel->wireRunoutM;
+    out->wire_cable_tension_n = tel->wireCableTensionN;
+    out->wire_peak_g = tel->wirePeakG;
+    out->relative_deck_speed_ms = tel->relativeDeckSpeedMs;
+    out->bolter_detected = tel->bolterDetected ? 1 : 0;
+    out->on_carrier_deck = tel->onCarrierDeck ? 1 : 0;
+    return FSIM_OK;
 }
 
 } // extern "C"

@@ -623,21 +623,72 @@ void main() {
     //   emerging straight out of the nose radome (4.5 m) so level Chase views
     //   unmistakably see the active scanning beam across near, mid, and far field!
     // -------------------------------------------------------------------------
-    float rMeters = rNorm * max(scaleM, 100.0);
-    float apexFade = smoothstep(4.2, 9.5, rMeters);
-    float vertProfile = 1.0 - pow(abs(uCoord), 2.2);
-    float centerCore = exp(-abs(uCoord) * 4.5);
-    float edgeHighlight = aaLine(1.0 - abs(uCoord), 1.25 * dpiScale);
-    float sweepPulse = 0.86 + 0.14 * sin((rNorm * 12.0 - frame.timeMeta.y * 5.0) * 6.2831853);
+    if (style < 8.5) {
+        float rMeters = rNorm * max(scaleM, 100.0);
+        float apexFade = smoothstep(4.2, 9.5, rMeters);
+        float vertProfile = 1.0 - pow(abs(uCoord), 2.2);
+        float centerCore = exp(-abs(uCoord) * 4.5);
+        float edgeHighlight = aaLine(1.0 - abs(uCoord), 1.25 * dpiScale);
+        float sweepPulse = 0.86 + 0.14 * sin((rNorm * 12.0 - frame.timeMeta.y * 5.0) * 6.2831853);
 
-    vec3 beamHot = mix(vividCol, vec3(1.0, 0.99, 0.94), mix(0.50, 0.24, contrastNeed));
-    vec3 col = mix(vividCol, beamHot, centerCore * 0.68 + edgeHighlight * 0.40);
-    float darkRim = smoothstep(0.86, 0.99, abs(uCoord)) * contrastNeed;
-    col = mix(col, mix(vec3(0.015, 0.028, 0.050), vividCol * 0.18, 0.45), darkRim * 0.46);
+        vec3 beamHot = mix(vividCol, vec3(1.0, 0.99, 0.94), mix(0.50, 0.24, contrastNeed));
+        vec3 col = mix(vividCol, beamHot, centerCore * 0.68 + edgeHighlight * 0.40);
+        float darkRim = smoothstep(0.86, 0.99, abs(uCoord)) * contrastNeed;
+        col = mix(col, mix(vec3(0.015, 0.028, 0.050), vividCol * 0.18, 0.45), darkRim * 0.46);
 
-    float farFade = mix(1.0, 0.58, pow(rNorm, 1.3));
-    float alpha = (0.16 * vertProfile + 0.24 * centerCore + 0.28 * edgeHighlight) * sweepPulse * farFade * apexFade * bgAlphaBoost;
-    alpha = clamp(alpha * baseAlpha * softClip, 0.0, 0.68);
+        float farFade = mix(1.0, 0.58, pow(rNorm, 1.3));
+        float alpha = (0.16 * vertProfile + 0.24 * centerCore + 0.28 * edgeHighlight) * sweepPulse * farFade * apexFade * bgAlphaBoost;
+        alpha = clamp(alpha * baseAlpha * softClip, 0.0, 0.68);
+        if (alpha < 0.004) discard;
+        outColor = vec4(col, alpha);
+        return;
+    }
+
+    // -------------------------------------------------------------------------
+    // Style 9: Solid 3-D Metallic & Emissive Hardware (Aerial Refueling Boom,
+    //   V-Ruddervators, Status Director Nozzle, Catenary Hose & Drogue Basket)
+    //   aux1 = 0: metallic/matte aircraft surface (aux2 = gloss/metallic 0..1)
+    //   aux1 = 1: glowing emissive status light / beacon (aux2 = strobe Hz)
+    //   aux1 = 2: metallic tube with live emerald fuel-flow pulse (aux2 = flow speed)
+    // -------------------------------------------------------------------------
+    vec3 surfN = (facing >= 0.0) ? nrm : -nrm;
+    float daylight = clamp(frame.timeMeta.z, 0.18, 1.0);
+    float nDotL = max(dot(surfN, keyDir), 0.0);
+    float hemi = 0.5 + 0.5 * dot(surfN, upAxis);
+    vec3 skyAmb = mix(vec3(0.18, 0.21, 0.26), vec3(0.42, 0.50, 0.62), hemi);
+    vec3 halfVec = normalize(keyDir + viewDir);
+    float specPow = mix(14.0, 56.0, clamp(aux2, 0.0, 1.0));
+    float spec = pow(max(dot(surfN, halfVec), 0.0), specPow) * mix(0.18, 0.85, clamp(aux2, 0.0, 1.0));
+    float rim = pow(clamp(1.0 - abs(dot(surfN, viewDir)), 0.0, 1.0), 2.5);
+
+    if (aux1 > 0.5 && aux1 < 1.5) {
+        // Emissive status director light / nozzle ring / breakaway beacon
+        float pulse = 1.0;
+        if (aux2 > 0.1) {
+            float wave = 0.5 + 0.5 * sin(frame.timeMeta.y * aux2 * 6.2831853);
+            pulse = (aux2 > 3.0) ? mix(0.22, 1.35, step(0.42, wave)) : mix(0.74, 1.18, wave);
+        }
+        vec3 hotCore = mix(baseCol, vec3(1.0, 0.99, 0.95), 0.36 + 0.28 * abs(dot(surfN, viewDir)));
+        vec3 col = clamp(hotCore * pulse + baseCol * rim * 0.45, 0.0, 1.5);
+        float alpha = clamp(baseAlpha * softClip, 0.0, 0.99);
+        if (alpha < 0.004) discard;
+        outColor = vec4(col, alpha);
+        return;
+    }
+
+    vec3 lit = baseCol * (skyAmb * (0.48 + 0.32 * daylight) + vec3(0.95, 0.93, 0.88) * nDotL * (0.68 + 0.35 * daylight))
+             + vec3(0.95, 0.97, 1.0) * spec * (0.45 + 0.55 * daylight)
+             + baseCol * rim * 0.14;
+
+    if (aux1 >= 1.5) {
+        // Active fuel-transfer emerald flow highlight streaming down the telescoping boom / hose
+        float flowSpeed = max(aux2, 0.6);
+        float flowWave = pow(0.5 + 0.5 * sin((rNorm * 8.0 - frame.timeMeta.y * flowSpeed * 2.2) * 6.2831853), 5.0);
+        vec3 fuelGlow = vec3(0.16, 1.00, 0.54);
+        lit = mix(lit, fuelGlow * 1.15, flowWave * 0.62);
+    }
+
+    float alpha = clamp(baseAlpha * softClip, 0.0, 0.99);
     if (alpha < 0.004) discard;
-    outColor = vec4(col, alpha);
+    outColor = vec4(lit, alpha);
 }

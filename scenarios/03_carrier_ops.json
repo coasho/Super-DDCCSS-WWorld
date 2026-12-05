@@ -20,7 +20,7 @@
     "cloud_base_m": 1800.0,
     "visibility_m": 35000.0,
     "wind_direction_deg": 300.0,
-    "wind_speed_ms": 9.5,
+    "wind_speed_ms": 5.0,
     "precipitation": 0.0,
     "sea_state": 3,
     "solar_local_hours": 14.5
@@ -41,7 +41,7 @@
       "latitude_deg": 37.35,
       "longitude_deg": -123.15,
       "heading_deg": 300.0,
-      "speed_ms": 13.0,
+      "speed_ms": 12.0,
       "sea_state": 3
     }
   ],
@@ -60,48 +60,51 @@
       "callsign": "blue-hornet-1",
       "type": "jsbsim:fa18c",
       "side": "blue",
-      "latitude_deg": 37.332,
-      "longitude_deg": -123.112,
-      "altitude_msl_m": 280.0,
+      "latitude_deg": 37.3455,
+      "longitude_deg": -123.1355,
+      "altitude_msl_m": 105.2,
       "heading_deg": 291.0,
-      "airspeed_ms": 74.0,
-      "loadout": "air-to-air",
-      "fuel_fraction": 0.42,
+      "airspeed_ms": 69.0,
+      "loadout": "",
+      "fuel_fraction": 0.35,
       "behavior": "carrier_case1",
       "behavior_params": {
         "carrier_id": "cvn-78",
         "phase": "approach",
-        "target_speed_ms": 72.0,
+        "range_aft_m": 1350.0,
+        "target_speed_ms": 69.0,
         "glideslope_deg": 3.5,
-        "pattern_altitude_m": 260.0
+        "hook_down": true
       }
     },
     {
       "callsign": "blue-hornet-2",
       "type": "jsbsim:fa18c",
       "side": "blue",
-      "latitude_deg": 37.38,
-      "longitude_deg": -123.12,
-      "altitude_msl_m": 620.0,
-      "heading_deg": 120.0,
-      "airspeed_ms": 135.0,
-      "loadout": "air-to-air",
-      "fuel_fraction": 0.55,
+      "latitude_deg": 37.3503,
+      "longitude_deg": -123.1506,
+      "altitude_msl_m": 22.2,
+      "heading_deg": 300.0,
+      "airspeed_ms": 0.0,
+      "on_ground": true,
+      "loadout": "",
+      "fuel_fraction": 0.65,
       "behavior": "carrier_case1",
       "behavior_params": {
         "carrier_id": "cvn-78",
-        "phase": "marshal_orbit",
-        "orbit_radius_m": 4500.0,
-        "pattern_altitude_m": 620.0,
-        "target_speed_ms": 135.0
+        "phase": "catapult",
+        "catapult_index": 0,
+        "fire_delay_s": 1.0,
+        "target_end_airspeed_ms": 76.0,
+        "complete_agl_m": 140.0
       }
     },
     {
       "callsign": "blue-growler-1",
       "type": "jsbsim:ea18g",
       "side": "blue",
-      "latitude_deg": 37.30,
-      "longitude_deg": -123.22,
+      "latitude_deg": 37.33,
+      "longitude_deg": -123.19,
       "altitude_msl_m": 1500.0,
       "heading_deg": 300.0,
       "airspeed_ms": 175.0,
@@ -111,7 +114,7 @@
       "behavior_params": {
         "carrier_id": "cvn-78",
         "phase": "cap_overhead",
-        "orbit_radius_m": 8000.0,
+        "orbit_radius_m": 6000.0,
         "pattern_altitude_m": 1500.0,
         "target_speed_ms": 175.0
       }
