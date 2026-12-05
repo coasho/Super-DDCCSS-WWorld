@@ -771,8 +771,8 @@ void configureImGuiStyleAndFonts(std::uint32_t windowHeight) {
     io.IniFilename = nullptr;
     io.ConfigWindowsMoveFromTitleBarOnly = true;
 
-    const double dpi = std::max(platform::systemDpiScale(), static_cast<double>(windowHeight) / 1440.0);
-    const float uiDpi = static_cast<float>(std::clamp(dpi, 1.0, 2.5));
+    const double dpi = std::max(platform::systemDpiScale(), static_cast<double>(windowHeight) / 1200.0);
+    const float uiDpi = static_cast<float>(std::clamp(dpi, 1.0, 2.2));
 
     const bool isLinear = ui::linearTarget();
     auto col = [isLinear](int r, int g, int b, float a = 1.0f) {
@@ -2147,7 +2147,7 @@ int main(int argc, char** argv) {
     camera->setDetachedElevation(opt.chaseElevationSet ? opt.chaseElevation : 45.0);
     if (zeroArgStartup) {
         pendingRealisticHeroFrame = false;
-        camera->frameWholeEarth(22.0, 112.0, 18500000.0);
+        camera->frameWholeEarth(22.0, 112.0, 26500000.0);
     } else {
         if (startRegional) camera->zoom(300.0);
         if (!opt.view.empty()) {
@@ -2531,7 +2531,7 @@ int main(int argc, char** argv) {
         if (expectEmptyEarth) {
             controls->emptyEarthActive.store(true, std::memory_order_relaxed);
             controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Free), std::memory_order_relaxed);
-            camera->frameWholeEarth(22.0, 112.0, 18500000.0);
+            camera->frameWholeEarth(22.0, 112.0, 26500000.0);
             emptyEarthFramed = true;
             pendingRealisticHeroFrame = false;
         } else {
@@ -3757,7 +3757,7 @@ int main(int argc, char** argv) {
                     if (!emptyEarthFramed) {
                         controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Free),
                                                    std::memory_order_relaxed);
-                        camera->frameWholeEarth(22.0, 112.0, 18500000.0);
+                        camera->frameWholeEarth(22.0, 112.0, 26500000.0);
                         emptyEarthFramed = true;
                         pendingRealisticHeroFrame = false;
                         LOG_INFO("app") << "empty-Earth state active: framing whole 3-D WGS-84 globe";
@@ -4065,7 +4065,12 @@ int main(int argc, char** argv) {
                     vapour.update(frame.drawnStates, visibleAlive, visuals, viewMat, projMat, viewer.lookAt()->eye, sunDir, light);
                 }
                 tacticalOverlays->update(frame.tacticalFrame, frame.drawnStates, alive, meta, selected,
-                                         viewMat, projMat, viewer.lookAt()->eye, ext.width, ext.height, frame.renderTime);
+                                         viewMat, projMat, viewer.lookAt()->eye,
+                                         plan2SubViewportActive ? vpW : ext.width,
+                                         plan2SubViewportActive ? vpH : ext.height,
+                                         frame.renderTime,
+                                         plan2SubViewportActive ? vpX : 0u,
+                                         plan2SubViewportActive ? vpY : 0u);
                 telemetry.accumulateTactMs(tacticalOverlays->lastDrawMs());
             } else {
                 tacticalVolumes.update(0u, nullptr, {}, alive, {}, selected,
@@ -4076,7 +4081,12 @@ int main(int argc, char** argv) {
                                           renderExt.width, renderExt.height, 1.0f, 0.0, 0.0);
                 tacticalOverlays->update(nullptr, {}, alive, meta, selected,
                                          viewer.camera()->viewMatrix->transform(), viewer.camera()->projectionMatrix->transform(),
-                                         viewer.lookAt()->eye, ext.width, ext.height, 0.0);
+                                         viewer.lookAt()->eye,
+                                         plan2SubViewportActive ? vpW : ext.width,
+                                         plan2SubViewportActive ? vpH : ext.height,
+                                         0.0,
+                                         plan2SubViewportActive ? vpX : 0u,
+                                         plan2SubViewportActive ? vpY : 0u);
             }
         }
         if (auto pass = viewer.depthPrepass().second) {
@@ -4117,7 +4127,11 @@ int main(int argc, char** argv) {
                                  frame.rawBatch ? &frame.rawBatch->states : nullptr,
                                  frame.alive, frame.vehicleMeta, activeSlot,
                                  viewer.camera()->viewMatrix->transform(), viewer.camera()->projectionMatrix->transform(),
-                                 ext.width, ext.height, uiSimTime);
+                                 plan2SubViewportActive ? vpW : ext.width,
+                                 plan2SubViewportActive ? vpH : ext.height,
+                                 uiSimTime,
+                                 plan2SubViewportActive ? vpX : 0u,
+                                 plan2SubViewportActive ? vpY : 0u);
 
             // Build concise native VIS-M15 engineering legend summary when any 3-D engineering layer is active
             std::string engSummary;
