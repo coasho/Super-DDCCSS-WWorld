@@ -1532,6 +1532,76 @@ void DebrisField::spawnSlideSparks(const SlideSparkSpawn& in, Rng& rng) {
     }
 }
 
+void DebrisField::spawnScrapeSparks(const ScrapeSparkSpawn& in, Rng& rng) {
+    if (in.wetSurface) return;
+    const V3 pos = v3(in.positionEcef);
+    const V3 vel = v3(in.velocityEcef);
+    const V3 normal = length(v3(in.normalEcef)) > 0.5 ? normalized(v3(in.normalEcef)) : V3{0.0, 0.0, 1.0};
+    const double speed = std::max(in.tangentSpeedMs, length(vel));
+    if (!(in.frictionPowerW > 500.0) && !(speed > 5.0)) return;
+
+    V3 t1, t2;
+    orthonormalBasis(normal, t1, t2);
+    V3 tang = vel - normal * dot(vel, normal);
+    const V3 fwd = length(tang) > 1e-4 ? normalized(tang) : t1;
+    const V3 sideDir = normalized(cross(normal, fwd));
+    const double sScale = std::clamp(in.sizeScale, 0.15, 3.0);
+    const double sparkScale = std::clamp(sScale, 0.25, 1.6);
+
+    // Scale emitted spark streak count logarithmically with metallic frictional power (W).
+    const double powerKw = std::max(in.frictionPowerW * 1e-3, 1.0);
+    const int nSparks = std::clamp(static_cast<int>(2.0 + 2.2 * std::log10(powerKw + 1.0)), 2, 10);
+    for (int i = 0; i < nSparks; ++i) {
+        auto& sp = allocate(ipc::DebrisArchetypeV1::SparkEmber);
+        sp.ownerVehicleId = in.ownerVehicleId;
+        const double jitterSide = (rng.uniform() - 0.5) * 0.45 * sScale;
+        store(sp.positionEcef, pos + sideDir * jitterSide + normal * (0.08 + 0.12 * rng.uniform()));
+        // Sparks trail aft along the scraped surface with upward bounce and lateral fanout.
+        const double ret = 0.20 + 0.45 * rng.uniform();
+        const double upKick = 1.5 + (0.06 + 0.10 * rng.uniform()) * std::clamp(speed, 8.0, 180.0);
+        const double sideKick = (rng.uniform() - 0.5) * (4.0 + 0.12 * std::clamp(speed, 8.0, 180.0));
+        store(sp.velocityEcef, vel * ret + normal * upKick + sideDir * sideKick);
+        randomUnitQuat(rng, sp.quatBodyToEcef);
+        sp.massKg = 0.025;
+        sp.areaM2 = 0.006;
+        sp.halfExtentsM[0] = 0.26 * sparkScale;
+        sp.halfExtentsM[1] = 0.045 * sparkScale;
+        sp.halfExtentsM[2] = 0.045 * sparkScale;
+        sp.burning = true;
+        sp.temperatureK = 2200.0 + 350.0 * rng.uniform();
+        sp.smokeIntensity = 0.0;
+        sp.maxAgeS = 0.40 + 0.70 * rng.uniform();
+    }
+
+    if (in.spawnMetalFlakes) {
+        const int nFlakes = std::clamp(static_cast<int>(1.0 + std::log10(powerKw + 1.0)), 1, 3);
+        for (int i = 0; i < nFlakes; ++i) {
+            auto& sh = allocate(ipc::DebrisArchetypeV1::PanelShard);
+            sh.ownerVehicleId = in.ownerVehicleId;
+            sh.partTag = static_cast<ipc::DebrisPartTagV1>(
+                static_cast<std::uint8_t>(ipc::DebrisPartTagV1::VoronoiShard0) + (i % 6));
+            store(sh.positionEcef, pos + normal * 0.15 + sideDir * ((rng.uniform() - 0.5) * 0.6 * sScale));
+            store(sh.velocityEcef, vel * (0.45 + 0.30 * rng.uniform()) +
+                                       normal * (3.0 + 8.0 * rng.uniform()) +
+                                       sideDir * ((rng.uniform() - 0.5) * 14.0));
+            randomUnitQuat(rng, sh.quatBodyToEcef);
+            sh.omegaBodyRadS[0] = (rng.uniform() - 0.5) * 14.0;
+            sh.omegaBodyRadS[1] = (rng.uniform() - 0.5) * 14.0;
+            sh.omegaBodyRadS[2] = (rng.uniform() - 0.5) * 14.0;
+            sh.massKg = std::clamp(0.4 + 1.6 * rng.uniform(), 0.2, 4.0) * sScale;
+            sh.halfExtentsM[0] = std::clamp((0.12 + 0.14 * rng.uniform()) * sScale, 0.04, 0.45);
+            sh.halfExtentsM[1] = std::clamp(sh.halfExtentsM[0] * 0.6, 0.03, 0.30);
+            sh.halfExtentsM[2] = 0.025;
+            sh.areaM2 = 2.0 * sh.halfExtentsM[0] * sh.halfExtentsM[1];
+            sh.burning = false;
+            sh.temperatureK = 650.0;
+            sh.smokeIntensity = 0.05;
+            sh.maxAgeS = 8.0 + 4.0 * rng.uniform();
+            if (jolt_ && jolt_->initialized) registerJoltBody(sh);
+        }
+    }
+}
+
 void DebrisField::spawnHitBurst(const HitBurstSpawn& in, Rng& rng) {
     if (in.fragmentsStriking <= 0) return;
     const V3 pos = v3(in.positionEcef);

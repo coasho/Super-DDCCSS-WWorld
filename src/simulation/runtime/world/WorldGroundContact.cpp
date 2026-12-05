@@ -1,0 +1,1069 @@
+// Physically grounded takeoff/landing wheel spin-up dynamics, frictional tire smoke / wet spray /
+// unpaved dust plumes, pluggable moving-deck contact hook, and graded airframe scrape & hard-landing
+// mechanics (Req #2).
+
+#include "simulation/runtime/world/World.h"
+#include "simulation/runtime/world/WorldDamageInternal.h"
+#include "simulation/mission_systems/damage/Debris.h"
+#include "foundation/core/Log.h"
+#include "foundation/core/Units.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <set>
+#include <string>
+
+namespace fsim::session {
+
+using namespace damage_detail;
+
+namespace {
+
+constexpr double kInchToM = 0.0254;
+constexpr double kFpsToMs = 0.3048;
+constexpr double kTreadSmokeTempK = 470.0;     ///< Rubber pyrolysis / tire smoke onset temperature (K)
+constexpr double kTreadMaxTempK = 1150.0;      ///< Physical upper clamp for char/pyrolysis flash layer (K)
+constexpr double kMetalAbrasionJm2 = 4.5e6;    ///< Specific wear energy to abrade ~1.5 mm aircraft aluminum skin (J/m^2)
+constexpr double kMetalFrictionDry = 0.42;     ///< Aluminum/titanium alloy sliding on asphalt/concrete/steel deck
+constexpr double kPlumeEmitIntervalS = 0.035;
+constexpr double kScrapeSparkIntervalS = 0.04;
+
+ms::damage::V3 localUpEcef(double latRad, double lonRad) noexcept {
+    const double cl = std::cos(latRad);
+    return {cl * std::cos(lonRad), cl * std::sin(lonRad), std::sin(latRad)};
+}
+
+int sectionSlotOfName(const std::string& name) noexcept {
+    if (name == "nose") return 0;
+    if (name == "centre") return 1;
+    if (name == "left wing") return 2;
+    if (name == "right wing") return 3;
+    if (name == "tail") return 4;
+    return -1;
+}
+
+double effectiveMassAtPoint(double massKg, const double inertiaBody[9], const ms::damage::V3& armBody,
+                            const ms::damage::V3& dirBody) noexcept {
+    if (!(massKg > 0.0) || !std::isfinite(massKg)) return 1000.0;
+    const ms::damage::V3 rxd = ms::damage::cross(armBody, dirBody);
+    const double ixx = std::max(inertiaBody[0], 1.0);
+    const double iyy = std::max(inertiaBody[4], 1.0);
+    const double izz = std::max(inertiaBody[8], 1.0);
+    const double invM = (1.0 / massKg) + (rxd.x * rxd.x) / ixx + (rxd.y * rxd.y) / iyy + (rxd.z * rxd.z) / izz;
+    return invM > 1e-12 ? (1.0 / invM) : massKg;
+}
+
+void buildExtremityProbes(const ms::damage::Airframe* frame, const AirframeScale& scale,
+                          std::vector<AirframeExtremityProbe>& out) {
+    out.clear();
+    if (frame && !frame->panels.empty()) {
+        struct Best {
+            bool valid = false;
+            double score = -1e30;
+            int section = -1;
+            int panel = -1;
+            ms::damage::V3 pt{};
+        };
+        Best tailVentral, tailAft, leftTip, rightTip, belly, nose;
+
+        const auto consider = [&](const ms::damage::V3& p, int secIdx, int panelIdx, const std::string& secName) {
+            const bool isTail = (secName == "tail") || (p.x < -0.22 * scale.lengthM);
+            const bool isLeftWing = (secName == "left wing") || (p.y < -0.35 * scale.spanM);
+            const bool isRightWing = (secName == "right wing") || (p.y > 0.35 * scale.spanM);
+            const bool isCentre = (secName == "centre") || (std::abs(p.x) <= 0.25 * scale.lengthM && std::abs(p.y) <= 0.22 * scale.spanM);
+            const bool isNose = (secName == "nose") || (p.x > 0.28 * scale.lengthM);
+
+            if (isTail) {
+                const double scoreVentral = p.z - 0.30 * p.x;
+                if (scoreVentral > tailVentral.score) {
+                    tailVentral = {true, scoreVentral, secIdx, panelIdx, p};
+                }
+                const double scoreAft = -p.x + 0.45 * p.z;
+                if (scoreAft > tailAft.score) {
+                    tailAft = {true, scoreAft, secIdx, panelIdx, p};
+                }
+            }
+            if (isLeftWing) {
+                const double s = -p.y + 0.15 * p.z;
+                if (s > leftTip.score) leftTip = {true, s, secIdx, panelIdx, p};
+            }
+            if (isRightWing) {
+                const double s = p.y + 0.15 * p.z;
+                if (s > rightTip.score) rightTip = {true, s, secIdx, panelIdx, p};
+            }
+            if (isCentre) {
+                const double s = p.z - 0.15 * std::abs(p.y);
+                if (s > belly.score) belly = {true, s, secIdx, panelIdx, p};
+            }
+            if (isNose) {
+                const double s = p.z + 0.25 * p.x;
+                if (s > nose.score) nose = {true, s, secIdx, panelIdx, p};
+            }
+        };
+
+        for (std::size_t pi = 0; pi < frame->panels.size(); ++pi) {
+            const auto& panel = frame->panels[pi];
+            const std::string secName = (panel.section >= 0 && static_cast<std::size_t>(panel.section) < frame->sections.size())
+                                            ? frame->sections[static_cast<std::size_t>(panel.section)].name
+                                            : std::string{};
+            if (panel.surface) {
+                for (const auto& c : panel.corners) {
+                    consider(c, panel.section, static_cast<int>(pi), secName);
+                }
+            } else {
+                // Sample bottom 4 corners of body box (+Z is down).
+                for (int sx : {-1, 1}) {
+                    for (int sy : {-1, 1}) {
+                        const ms::damage::V3 c{panel.centre.x + sx * panel.half.x,
+                                               panel.centre.y + sy * panel.half.y,
+                                               panel.centre.z + panel.half.z};
+                        consider(c, panel.section, static_cast<int>(pi), secName);
+                    }
+                }
+            }
+        }
+
+        const auto pushBest = [&](AirframeExtremityKind kind, const Best& b) {
+            if (!b.valid) return;
+            AirframeExtremityProbe pr;
+            pr.kind = kind;
+            pr.sectionIndex = b.section;
+            pr.panelIndex = b.panel;
+            pr.pointFromOriginBodyM[0] = b.pt.x;
+            pr.pointFromOriginBodyM[1] = b.pt.y;
+            pr.pointFromOriginBodyM[2] = b.pt.z;
+            out.push_back(pr);
+        };
+        pushBest(AirframeExtremityKind::TailBumper, tailVentral);
+        if (tailAft.valid && (!tailVentral.valid || ms::damage::length(tailAft.pt - tailVentral.pt) > 0.45)) {
+            pushBest(AirframeExtremityKind::TailBumper, tailAft);
+        }
+        pushBest(AirframeExtremityKind::LeftWingtip, leftTip);
+        pushBest(AirframeExtremityKind::RightWingtip, rightTip);
+        pushBest(AirframeExtremityKind::Belly, belly);
+        pushBest(AirframeExtremityKind::Nose, nose);
+        if (!out.empty()) return;
+    }
+
+    // Fallback extremity geometry for unsectioned aircraft / rotorcraft.
+    const auto addFallback = [&](AirframeExtremityKind kind, double x, double y, double z) {
+        AirframeExtremityProbe pr;
+        pr.kind = kind;
+        pr.pointFromOriginBodyM[0] = x;
+        pr.pointFromOriginBodyM[1] = y;
+        pr.pointFromOriginBodyM[2] = z;
+        out.push_back(pr);
+    };
+    addFallback(AirframeExtremityKind::TailBumper, -0.46 * scale.lengthM, 0.0, 0.45 * scale.wreckHalfM[2]);
+    addFallback(AirframeExtremityKind::LeftWingtip, -0.05 * scale.lengthM, -0.48 * scale.spanM, 0.05 * scale.wreckHalfM[2]);
+    addFallback(AirframeExtremityKind::RightWingtip, -0.05 * scale.lengthM, 0.48 * scale.spanM, 0.05 * scale.wreckHalfM[2]);
+    addFallback(AirframeExtremityKind::Belly, 0.0, 0.0, scale.wreckHalfM[2]);
+    addFallback(AirframeExtremityKind::Nose, 0.45 * scale.lengthM, 0.0, 0.55 * scale.wreckHalfM[2]);
+}
+
+} // namespace
+
+const VehicleGroundContactState* World::groundContactState(std::uint32_t id) const noexcept {
+    const Entry* e = entry(id);
+    return e ? &e->groundContact : nullptr;
+}
+
+void World::stepGroundContacts(double dt) {
+    if (!(dt > 0.0) || !std::isfinite(dt)) return;
+    const double tAmbK = std::clamp(environment_.temperatureSeaLevelK, 220.0, 330.0);
+    const double envWetness = std::clamp(environment_.precipitation, 0.0, 1.0);
+
+    for (std::size_t s = 0; s < entries_.size() && s < afterStates_.size() && s < stepStates_.size(); ++s) {
+        Entry* e = entries_[s].get();
+        if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
+        const sim::VehicleState& before = stepStates_[s];
+        const sim::VehicleState& after = afterStates_[s];
+        if (before.crashed || after.crashed || after.diverged) continue;
+
+        auto& model = pool_->vehicle(s);
+        auto& gc = e->groundContact;
+        auto& cache = e->groundContactCache;
+
+        // 1. Lazy-bind JSBSim gear bogey handles and extract authored Airframe extremity probes once.
+        if (!cache.bound) {
+            cache.cgIn[0] = model.property("inertia/cg-x-in");
+            cache.cgIn[1] = model.property("inertia/cg-y-in");
+            cache.cgIn[2] = model.property("inertia/cg-z-in");
+            cache.gearForceLbs[0] = model.property("forces/fbx-gear-lbs");
+            cache.gearForceLbs[1] = model.property("forces/fby-gear-lbs");
+            cache.gearForceLbs[2] = model.property("forces/fbz-gear-lbs");
+
+            // Enumerate existing gear/unit[u]/... properties without logging unknown-property warnings.
+            std::set<int> bogeyUnits;
+            for (const auto& [name, value] : model.properties("gear")) {
+                (void)value;
+                if (name.rfind("unit[", 0) == 0) {
+                    const auto close = name.find(']');
+                    if (close != std::string::npos && name.compare(close, std::string::npos, "]/WOW") == 0) {
+                        try {
+                            bogeyUnits.insert(std::stoi(name.substr(5, close - 5)));
+                        } catch (...) {
+                        }
+                    }
+                }
+            }
+            int idx = 0;
+            for (int u : bogeyUnits) {
+                if (idx >= sim::VehicleState::kMaxWheels) break;
+                const std::string base = "gear/unit[" + std::to_string(u) + "]";
+                auto& wh = cache.wheels[static_cast<std::size_t>(idx)];
+                wh.xIn = model.property(base + "/x-position");
+                wh.yIn = model.property(base + "/y-position");
+                wh.zIn = model.property(base + "/z-position");
+                wh.wow = model.property(base + "/WOW");
+                wh.compVelFps = model.property(base + "/compression-velocity-fps");
+                wh.muStatic = model.property(base + "/static_friction_coeff");
+                wh.muDynamic = model.property(base + "/dynamic_friction_coeff");
+                wh.muRolling = model.property(base + "/rolling_friction_coeff");
+                ++idx;
+            }
+            cache.boundWheelCount = idx;
+
+            const auto afIt = airframes_.find(e->info.aircraft);
+            const ms::damage::Airframe* frame =
+                e->damage ? &e->damage->airframe() : (afIt != airframes_.end() ? afIt->second.get() : nullptr);
+            const double massKg = std::isfinite(model.energy().massKg) && model.energy().massKg > 0.1
+                                      ? model.energy().massKg
+                                      : 8000.0;
+            const AirframeScale scale = computeAirframeScale(frame, model, massKg);
+            cache.massKgEstimate = massKg;
+            cache.sizeScale = scale.sizeScale;
+            cache.wreckHalfZ = scale.wreckHalfM[2];
+
+            // Derive physically rated landing-gear sink limits from airframe class / load factor.
+            const double nLimitPos = (frame && frame->nLimit[1] > 1.0) ? frame->nLimit[1] : 6.0;
+            if (massKg > 30000.0) {
+                cache.gearDesignSinkMs = 3.8;
+                cache.gearCollapseSinkMs = 8.8;
+            } else if (nLimitPos >= 6.0 || massKg >= 3500.0) {
+                cache.gearDesignSinkMs = 4.5;
+                cache.gearCollapseSinkMs = 9.5;
+            } else {
+                cache.gearDesignSinkMs = 3.2;
+                cache.gearCollapseSinkMs = 7.8;
+            }
+            cache.extremityCrushM = std::clamp(0.28 * scale.wreckHalfM[2], 0.35, 0.75);
+            buildExtremityProbes(frame, scale, cache.probes);
+            cache.bound = true;
+        }
+
+        const int wheelCount = std::clamp(std::max(after.wheelCount, cache.boundWheelCount), 0, sim::VehicleState::kMaxWheels);
+        gc.wheelCount = wheelCount;
+
+        // Fast airborne early-out when well above terrain and no deck provider is active.
+        bool anyWheelWarmOrSpinning = false;
+        for (int i = 0; i < wheelCount; ++i) {
+            const auto& w = gc.wheels[static_cast<std::size_t>(i)];
+            if (w.inContact || std::abs(w.omegaRadS) > 0.05 || w.treadTempK > tAmbK + 1.0) {
+                anyWheelWarmOrSpinning = true;
+                break;
+            }
+        }
+        if (!after.onGround && after.altitudeAglM > 45.0 && !deckContactProvider_ && !anyWheelWarmOrSpinning) {
+            gc.lastGrade = ms::damage::GroundContactGrade::None;
+            gc.scraping = false;
+            gc.onDeck = false;
+            gc.carrierId = 0;
+            gc.faultDragForceBodyN[0] = gc.faultDragForceBodyN[1] = gc.faultDragForceBodyN[2] = 0.0;
+            gc.faultDragMomentBodyNm[0] = gc.faultDragMomentBodyNm[1] = gc.faultDragMomentBodyNm[2] = 0.0;
+            continue;
+        }
+
+        // Capture live mass/inertia and CG geometry.
+        double massKg = cache.massKgEstimate;
+        double inertiaBody[9] = {massKg * 1.5, 0, 0, 0, massKg * 4.5, 0, 0, 0, massKg * 5.5};
+        double pressurePa = 101325.0;
+        if (const auto matter = captureMatter(*e, model)) {
+            if (std::isfinite(matter->rigid.massKg) && matter->rigid.massKg > 0.05) {
+                massKg = matter->rigid.massKg;
+                std::copy_n(matter->rigid.inertiaBodyKgM2, 9, inertiaBody);
+            }
+            if (std::isfinite(matter->pressurePa) && matter->pressurePa > 100.0) {
+                pressurePa = matter->pressurePa;
+            }
+        } else {
+            const double aboard = model.energy().massKg;
+            if (std::isfinite(aboard) && aboard > 0.05) massKg = aboard;
+        }
+
+        double cgBodyArr[3] = {0.0, 0.0, 0.0};
+        model.cgFromOriginBodyM(cgBodyArr);
+        const ms::damage::V3 cgBody = v3(cgBodyArr);
+        const double cgXIn = cache.cgIn[0].valid() ? cache.cgIn[0].get() : 0.0;
+        const double cgYIn = cache.cgIn[1].valid() ? cache.cgIn[1].get() : 0.0;
+        const double cgZIn = cache.cgIn[2].valid() ? cache.cgIn[2].get() : 0.0;
+
+        // Query moving deck provider at aircraft CG first.
+        DeckContactSample cgDeck{};
+        const bool cgOnDeck = deckContactProvider_ &&
+                              deckContactProvider_->sampleDeckContact(after.positionEcef, simTime_, cgDeck) &&
+                              cgDeck.onDeck;
+
+        // Classify contact surface kind (Deck -> explicit GroundSurface override -> ImpactSurface override -> terrain auto).
+        const ms::damage::V3 terrainUp = localUpEcef(after.latitudeRad, after.longitudeRad);
+        const ms::damage::V3 terrainN = terrainNormalAt(after.latitudeRad, after.longitudeRad);
+        ContactSurfaceKind surfaceKind = ContactSurfaceKind::PavedRunway;
+        if (cgOnDeck) {
+            surfaceKind = ContactSurfaceKind::CarrierDeck;
+        } else if (groundSurfaceOverride_) {
+            surfaceKind = *groundSurfaceOverride_;
+        } else if (impactSurfaceOverride_) {
+            switch (*impactSurfaceOverride_) {
+            case ms::damage::SurfaceKind::Water: surfaceKind = ContactSurfaceKind::Water; break;
+            case ms::damage::SurfaceKind::Rock: surfaceKind = ContactSurfaceKind::Rock; break;
+            case ms::damage::SurfaceKind::Soil: surfaceKind = ContactSurfaceKind::UnpavedSoil; break;
+            }
+        } else {
+            const auto surf = detectImpactSurface(after, &terrainN);
+            if (surf == ms::damage::SurfaceKind::Water) {
+                surfaceKind = ContactSurfaceKind::Water;
+            } else if (surf == ms::damage::SurfaceKind::Rock) {
+                surfaceKind = ContactSurfaceKind::Rock;
+            } else if (terrain_) {
+                const double cosSlope = std::clamp(ms::damage::dot(terrainN, terrainUp), 0.0, 1.0);
+                surfaceKind = (cosSlope < 0.9985) ? ContactSurfaceKind::UnpavedSoil : ContactSurfaceKind::PavedRunway;
+            } else {
+                surfaceKind = ContactSurfaceKind::PavedRunway;
+            }
+        }
+        gc.surface = surfaceKind;
+        gc.onDeck = cgOnDeck;
+        gc.carrierId = cgOnDeck ? cgDeck.carrierId : 0u;
+
+        // Total JSBSim gear reaction normal load (upward is -Z in body coords).
+        const double fbzGearN = cache.gearForceLbs[2].valid() ? (-cache.gearForceLbs[2].get() * kLbfToN) : 0.0;
+        const double totalGearNormalN = std::max(0.0, std::isfinite(fbzGearN) ? fbzGearN : 0.0);
+
+        // Compute per-wheel positions and compression weights so totalGearNormalN distributes physically across wheels.
+        std::array<ms::damage::V3, sim::VehicleState::kMaxWheels> wheelArmBody{};
+        std::array<ms::damage::V3, sim::VehicleState::kMaxWheels> wheelPosEcef{};
+        std::array<DeckContactSample, sim::VehicleState::kMaxWheels> wheelDeck{};
+        std::array<bool, sim::VehicleState::kMaxWheels> wheelOnDeck{};
+        std::array<double, sim::VehicleState::kMaxWheels> wheelCompM{};
+        std::array<double, sim::VehicleState::kMaxWheels> wheelDeckPenM{};
+        double totalCompM = 0.0;
+        int mainWheelCount = 0;
+
+        for (int i = 0; i < wheelCount; ++i) {
+            const auto& wh = cache.wheels[static_cast<std::size_t>(i)];
+            if (wh.xIn.valid() && wh.yIn.valid() && wh.zIn.valid()) {
+                // JSBSim structural (x aft, y right, z up) inches -> body (x fwd, y right, z down) metres from CG.
+                wheelArmBody[static_cast<std::size_t>(i)] = {
+                    -(wh.xIn.get() - cgXIn) * kInchToM,
+                    (wh.yIn.get() - cgYIn) * kInchToM,
+                    -(wh.zIn.get() - cgZIn) * kInchToM,
+                };
+            } else {
+                // Reasonable tricycle gear fallback relative to CG.
+                const double xOff = (i == 0) ? (0.30 * cache.sizeScale * 8.8) : (-0.06 * cache.sizeScale * 8.8);
+                const double yOff = (i == 0) ? 0.0 : ((i % 2 == 1 ? -1.0 : 1.0) * 0.16 * cache.sizeScale * 8.8);
+                wheelArmBody[static_cast<std::size_t>(i)] = {xOff, yOff, cache.wreckHalfZ + 0.55};
+            }
+            if (std::abs(wheelArmBody[static_cast<std::size_t>(i)].y) > 0.25 || wheelArmBody[static_cast<std::size_t>(i)].x <= 0.5) {
+                ++mainWheelCount;
+            }
+
+            wheelPosEcef[static_cast<std::size_t>(i)] =
+                v3(after.positionEcef) + rotate(after, wheelArmBody[static_cast<std::size_t>(i)]);
+            double compM = (i < after.wheelCount && std::isfinite(after.wheelCompressionM[i]))
+                               ? std::max(0.0, after.wheelCompressionM[i])
+                               : 0.0;
+            if (compM <= 0.0 && wh.wow.valid() && wh.wow.get() > 0.5) {
+                compM = 0.02;
+            }
+            wheelCompM[static_cast<std::size_t>(i)] = compM;
+            totalCompM += compM;
+
+            if (deckContactProvider_) {
+                double wp[3] = {wheelPosEcef[static_cast<std::size_t>(i)].x,
+                                wheelPosEcef[static_cast<std::size_t>(i)].y,
+                                wheelPosEcef[static_cast<std::size_t>(i)].z};
+                DeckContactSample ds{};
+                if (deckContactProvider_->sampleDeckContact(wp, simTime_, ds) && ds.onDeck) {
+                    wheelOnDeck[static_cast<std::size_t>(i)] = true;
+                    wheelDeck[static_cast<std::size_t>(i)] = ds;
+                    if (ds.signedClearanceM < 0.02) {
+                        wheelDeckPenM[static_cast<std::size_t>(i)] = std::max(0.0, 0.02 - ds.signedClearanceM);
+                    }
+                }
+            }
+        }
+        mainWheelCount = std::max(mainWheelCount, 1);
+
+        // 2. Integrate per-wheel rotational dynamics I_w * omega_dot = R * F_fric - tau_brake
+        //    and sacrificial rubber contact-patch flash temperature.
+        const ms::damage::V3 cgVelEcef = rotate(after, v3(after.velocityBodyMs));
+        const ms::damage::V3 omegaBody = v3(after.angularRateBodyRadS);
+        const double baseTireRadiusM = std::clamp(0.20 * std::pow(std::max(massKg, 200.0) / 1200.0, 0.22), 0.16, 0.72);
+        const double baseWheelMassKg = std::clamp(0.0085 * massKg / static_cast<double>(std::max(wheelCount, 2)), 4.5, 160.0);
+
+        bool anyWheelContact = false;
+        double maxWheelSinkMs = 0.0;
+        double maxWheelTangentMs = 0.0;
+        int heaviestWheelIdx = -1;
+        double heaviestWheelLoadN = 0.0;
+
+        ms::damage::V3 faultForceBody{};
+        ms::damage::V3 faultMomentBody{};
+
+        for (int i = 0; i < wheelCount; ++i) {
+            auto& w = gc.wheels[static_cast<std::size_t>(i)];
+            const auto& wh = cache.wheels[static_cast<std::size_t>(i)];
+            const ms::damage::V3& armBody = wheelArmBody[static_cast<std::size_t>(i)];
+            const bool isNose = (armBody.x > 0.4 && std::abs(armBody.y) < 0.35);
+
+            // Wheel-hub velocity in ECEF: v_cg + R * (omega_body x arm_body).
+            const ms::damage::V3 wheelVelEcef = cgVelEcef + rotate(after, ms::damage::cross(omegaBody, armBody));
+            const bool onDeckW = wheelOnDeck[static_cast<std::size_t>(i)];
+            const ms::damage::V3 surfN =
+                onDeckW && ms::damage::length(v3(wheelDeck[static_cast<std::size_t>(i)].deckNormalEcef)) > 0.5
+                    ? ms::damage::normalized(v3(wheelDeck[static_cast<std::size_t>(i)].deckNormalEcef))
+                    : terrainN;
+            const ms::damage::V3 surfVelEcef = onDeckW ? v3(wheelDeck[static_cast<std::size_t>(i)].deckVelocityEcef)
+                                                       : ms::damage::V3{};
+            const ms::damage::V3 vRelEcef = wheelVelEcef - surfVelEcef;
+            const double vSink = std::max(0.0, -ms::damage::dot(vRelEcef, surfN));
+            const ms::damage::V3 vTangEcef = vRelEcef - surfN * ms::damage::dot(vRelEcef, surfN);
+
+            // Project relative tangential velocity onto wheel rolling (steered forward) and lateral axes.
+            const double steerRad = (i < after.wheelCount && std::isfinite(after.wheelSteerRad[i])) ? after.wheelSteerRad[i] : 0.0;
+            const ms::damage::V3 fwdBody{std::cos(steerRad), std::sin(steerRad), 0.0};
+            ms::damage::V3 eLong = rotate(after, fwdBody);
+            eLong = eLong - surfN * ms::damage::dot(eLong, surfN);
+            if (ms::damage::length(eLong) > 1e-6) {
+                eLong = ms::damage::normalized(eLong);
+            } else {
+                eLong = ms::damage::length(vTangEcef) > 1e-6 ? ms::damage::normalized(vTangEcef) : ms::damage::V3{1.0, 0.0, 0.0};
+            }
+            const ms::damage::V3 eLat = ms::damage::normalized(ms::damage::cross(surfN, eLong));
+            const double vLong = ms::damage::dot(vRelEcef, eLong);
+            const double vLat = ms::damage::dot(vRelEcef, eLat);
+            const double vGround = std::hypot(vLong, vLat);
+
+            // Normal force on this wheel from JSBSim gear load and/or moving deck penetration.
+            double fnN = 0.0;
+            const double compM = wheelCompM[static_cast<std::size_t>(i)];
+            if (compM > 0.0) {
+                if (totalGearNormalN > 50.0 && totalCompM > 1e-6) {
+                    fnN = totalGearNormalN * (compM / totalCompM);
+                } else {
+                    // Fallback proportional strut spring estimate when JSBSim gear force property is unavailable.
+                    const double kStrut = (massKg * kG) / (0.28 * static_cast<double>(std::max(wheelCount, 2)));
+                    fnN = std::min(kStrut * compM, 1.8 * massKg * kG);
+                }
+            }
+            if (onDeckW && wheelDeckPenM[static_cast<std::size_t>(i)] > 0.0 && after.gearPosition >= 0.5) {
+                const double kDeckStrut = (massKg * kG) / (0.22 * static_cast<double>(std::max(wheelCount, 2)));
+                const double cDeckStrut = 0.35 * std::sqrt(kDeckStrut * (massKg / static_cast<double>(std::max(wheelCount, 2))));
+                const double deckFn =
+                    std::clamp(kDeckStrut * wheelDeckPenM[static_cast<std::size_t>(i)] + cDeckStrut * vSink, 0.0, 2.2 * massKg * kG);
+                fnN = std::max(fnN, deckFn);
+            }
+
+            const bool inContact = (fnN > 50.0) && (after.gearPosition >= 0.5);
+            if (!w.initialized) {
+                w.radiusM = isNose ? (0.78 * baseTireRadiusM) : baseTireRadiusM;
+                const double wheelMass = isNose ? (0.60 * baseWheelMassKg) : baseWheelMassKg;
+                w.inertiaKgM2 = std::max(0.20, 0.65 * wheelMass * w.radiusM * w.radiusM);
+                // Wheels spawned already rolling on ground start spun up; airborne wheels start stationary (0 rad/s).
+                w.omegaRadS = inContact ? (vLong / w.radiusM) : 0.0;
+                w.rimSpeedMs = w.omegaRadS * w.radiusM;
+                w.treadTempK = tAmbK;
+                w.peakTreadTempK = tAmbK;
+                w.initialized = true;
+            }
+
+            w.inContact = inContact;
+            w.normalForceN = inContact ? fnN : 0.0;
+            w.groundSpeedLongMs = vLong;
+            w.groundSpeedLatMs = vLat;
+
+            if (!inContact) {
+                const double spinDownTau = (after.gearPosition < 0.95) ? 0.55 : 3.5;
+                w.omegaRadS *= std::exp(-dt / spinDownTau);
+                if (std::abs(w.omegaRadS) < 1e-3) w.omegaRadS = 0.0;
+                w.rimSpeedMs = w.omegaRadS * w.radiusM;
+                w.slipSpeedMs = 0.0;
+                w.frictionForceN = 0.0;
+                w.slipPowerW = 0.0;
+                const double coolRate = 2.4 + 0.05 * std::max(after.airspeedTrueMs, 0.0);
+                w.treadTempK += (tAmbK - w.treadTempK) * (1.0 - std::exp(-dt * coolRate));
+                w.plumeCooldownS = std::min(w.plumeCooldownS + dt, kPlumeEmitIntervalS);
+                continue;
+            }
+
+            anyWheelContact = true;
+            double compVelMs = (wh.compVelFps.valid() && std::isfinite(wh.compVelFps.get()))
+                                   ? std::max(0.0, wh.compVelFps.get() * kFpsToMs)
+                                   : 0.0;
+            maxWheelSinkMs = std::max({maxWheelSinkMs, vSink, compVelMs});
+            maxWheelTangentMs = std::max(maxWheelTangentMs, vGround);
+            if (fnN > heaviestWheelLoadN) {
+                heaviestWheelLoadN = fnN;
+                heaviestWheelIdx = i;
+            }
+
+            const ContactSurfaceKind surfW = onDeckW ? ContactSurfaceKind::CarrierDeck : surfaceKind;
+            const double deckFricScale = onDeckW ? std::clamp(wheelDeck[static_cast<std::size_t>(i)].frictionScale, 0.2, 2.0) : 1.0;
+            const double wetnessW = std::clamp(std::max(envWetness, (onDeckW && wheelDeck[static_cast<std::size_t>(i)].wet) ? 0.65 : 0.0), 0.0, 1.0);
+
+            double mu0 = 0.78;
+            if (wh.muStatic.valid() && std::isfinite(wh.muStatic.get()) && wh.muStatic.get() > 0.1) {
+                mu0 = std::clamp(wh.muStatic.get(), 0.25, 1.15);
+            }
+            if (surfW == ContactSurfaceKind::CarrierDeck) mu0 = std::max(mu0, 0.84) * deckFricScale;
+            else if (surfW == ContactSurfaceKind::UnpavedSoil) mu0 *= 0.65;
+            else if (surfW == ContactSurfaceKind::Rock) mu0 *= 0.72;
+            mu0 *= (1.0 - 0.42 * wetnessW); // Hydroplaning / wet film traction loss.
+
+            // Brake command routed to this wheel (left main, right main, or symmetric centerline main).
+            double brakeCmd = 0.0;
+            if (!isNose) {
+                if (armBody.y < -0.25) brakeCmd = std::clamp(e->inputs.brakeLeft, 0.0, 1.0);
+                else if (armBody.y > 0.25) brakeCmd = std::clamp(e->inputs.brakeRight, 0.0, 1.0);
+                else brakeCmd = 0.5 * (std::clamp(e->inputs.brakeLeft, 0.0, 1.0) + std::clamp(e->inputs.brakeRight, 0.0, 1.0));
+            }
+            const double refStaticLoadN = (0.42 * massKg * kG) / static_cast<double>(mainWheelCount);
+            const double brakeTorqueMaxNm =
+                (w.tireBurst || w.strutCollapsed)
+                    ? (w.radiusM * std::max(fnN, refStaticLoadN) * 1.4)
+                    : (brakeCmd * w.radiusM * 1.15 * mu0 * std::max(fnN, refStaticLoadN));
+
+            // Sub-step wheel spin ODE and sacrificial rubber contact-patch flash temperature.
+            constexpr int kSub = 8;
+            const double h = dt / static_cast<double>(kSub);
+            const double cPatchJK = std::clamp(550.0 * w.radiusM * w.radiusM, 24.0, 220.0);
+            const double heatPartition = 0.34 * (1.0 - 0.82 * wetnessW);
+            const double coolRate = 1.9 + 0.055 * vGround + 6.5 * wetnessW;
+
+            double avgSlipSpeed = 0.0;
+            double avgFricForce = 0.0;
+            double avgSlipPower = 0.0;
+            for (int stepIdx = 0; stepIdx < kSub; ++stepIdx) {
+                const double vLongSlip = vLong - w.omegaRadS * w.radiusM;
+                const double vSlip = std::hypot(vLongSlip, vLat);
+                // High-speed tire kinetic friction decay (NASA TN D-6835 rubber interfacial softening).
+                const double muEff = mu0 * std::tanh(vSlip / 1.2) / (1.0 + 0.014 * vSlip);
+                const double fFric = muEff * fnN;
+                const double fLong = (vSlip > 1e-6) ? (fFric * (vLongSlip / vSlip)) : 0.0;
+                const double driveTorque = w.radiusM * fLong;
+
+                double netTorque = driveTorque;
+                if (brakeTorqueMaxNm > 0.0) {
+                    if (std::abs(w.omegaRadS) < 0.08 && std::abs(driveTorque) <= brakeTorqueMaxNm) {
+                        w.omegaRadS = 0.0;
+                        netTorque = 0.0;
+                    } else {
+                        const double dir = (std::abs(w.omegaRadS) >= 0.08) ? (w.omegaRadS > 0.0 ? 1.0 : -1.0)
+                                                                          : (driveTorque >= 0.0 ? 1.0 : -1.0);
+                        const double maxStopTorque =
+                            std::abs(w.omegaRadS) * w.inertiaKgM2 / std::max(h, 1e-6) + std::abs(driveTorque);
+                        const double appliedBrake = std::min(brakeTorqueMaxNm, maxStopTorque);
+                        netTorque = driveTorque - dir * appliedBrake;
+                    }
+                }
+
+                const double nextOmega = w.omegaRadS + (netTorque / w.inertiaKgM2) * h;
+                // Prevent pure spin-up torque from overshooting free-rolling omega = vLong / R within substep h.
+                const double targetOmega = vLong / w.radiusM;
+                if (brakeTorqueMaxNm <= 1e-6 &&
+                    ((w.omegaRadS - targetOmega) * (nextOmega - targetOmega) < 0.0)) {
+                    w.omegaRadS = targetOmega;
+                } else if (brakeTorqueMaxNm > 0.0 && w.omegaRadS * nextOmega < 0.0) {
+                    w.omegaRadS = 0.0;
+                } else {
+                    w.omegaRadS = nextOmega;
+                }
+
+                const double pSlip = fFric * vSlip;
+                gc.totalSlipEnergyJ += pSlip * h;
+                const double dT = ((heatPartition * pSlip) / cPatchJK - coolRate * (w.treadTempK - tAmbK)) * h;
+                w.treadTempK = std::clamp(w.treadTempK + dT, tAmbK, kTreadMaxTempK);
+
+                avgSlipSpeed += vSlip;
+                avgFricForce += fFric;
+                avgSlipPower += pSlip;
+            }
+            w.rimSpeedMs = w.omegaRadS * w.radiusM;
+            w.slipSpeedMs = avgSlipSpeed / static_cast<double>(kSub);
+            w.frictionForceN = avgFricForce / static_cast<double>(kSub);
+            w.slipPowerW = avgSlipPower / static_cast<double>(kSub);
+            w.peakSlipPowerW = std::max(w.peakSlipPowerW, w.slipPowerW);
+            w.peakTreadTempK = std::max(w.peakTreadTempK, w.treadTempK);
+
+            // Emit physically grounded tire plumes (dry rubber smoke, wet water spray, or unpaved dust).
+            w.plumeCooldownS += dt;
+            if (w.plumeCooldownS >= kPlumeEmitIntervalS) {
+                bool emitPlume = false;
+                ipc::TirePlumeKindV1 plumeKind = ipc::TirePlumeKindV1::DryRubberSmoke;
+                double plumeMag = 0.0;
+                double plumeParam = 0.0;
+
+                if ((wetnessW > 0.05 || surfW == ContactSurfaceKind::Water) && fnN > 400.0 && vGround > 12.0) {
+                    emitPlume = true;
+                    plumeKind = ipc::TirePlumeKindV1::WetWaterSpray;
+                    plumeMag = std::pow(fnN, 0.35) * vGround * vGround * std::max(wetnessW, 0.4) * 12.0;
+                    plumeParam = std::max(wetnessW, 0.4);
+                } else if ((surfW == ContactSurfaceKind::UnpavedSoil || surfW == ContactSurfaceKind::Rock) &&
+                           fnN > 400.0 && vGround > 8.0) {
+                    emitPlume = true;
+                    plumeKind = ipc::TirePlumeKindV1::UnpavedDust;
+                    plumeMag = std::max(w.slipPowerW, 0.14 * fnN * vGround);
+                    plumeParam = vGround;
+                } else if (!w.tireBurst && w.treadTempK >= kTreadSmokeTempK &&
+                           (w.slipPowerW >= 6000.0 || w.treadTempK >= kTreadSmokeTempK + 12.0)) {
+                    emitPlume = true;
+                    plumeKind = ipc::TirePlumeKindV1::DryRubberSmoke;
+                    plumeMag = std::max(w.slipPowerW, 12000.0 * (w.treadTempK - (kTreadSmokeTempK - 5.0)) / 100.0);
+                    plumeParam = w.treadTempK;
+                }
+
+                if (emitPlume) {
+                    w.plumeCooldownS = 0.0;
+                    ipc::CombatVfxEventWireV1 ev{};
+                    ev.positionEcef[0] = wheelPosEcef[static_cast<std::size_t>(i)].x;
+                    ev.positionEcef[1] = wheelPosEcef[static_cast<std::size_t>(i)].y;
+                    ev.positionEcef[2] = wheelPosEcef[static_cast<std::size_t>(i)].z;
+                    ev.velocityEcef[0] = surfVelEcef.x + vTangEcef.x * 0.25;
+                    ev.velocityEcef[1] = surfVelEcef.y + vTangEcef.y * 0.25;
+                    ev.velocityEcef[2] = surfVelEcef.z + vTangEcef.z * 0.25;
+                    ev.dirEcef[0] = static_cast<float>(surfN.x);
+                    ev.dirEcef[1] = static_cast<float>(surfN.y);
+                    ev.dirEcef[2] = static_cast<float>(surfN.z);
+                    ev.magnitude = static_cast<float>(std::max(plumeMag, 0.0));
+                    ev.param = static_cast<float>(std::max(plumeParam, 0.0));
+                    ev.sourceVehicleId = e->info.id;
+                    ev.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::TireFrictionPlume);
+                    ev.flags = static_cast<std::uint8_t>(plumeKind);
+                    pushCombatVfxEvent(ev);
+
+                    gc.lastPlumeKind = plumeKind;
+                    if (plumeKind == ipc::TirePlumeKindV1::DryRubberSmoke) ++gc.drySmokeEvents;
+                    else if (plumeKind == ipc::TirePlumeKindV1::WetWaterSpray) ++gc.wetSprayEvents;
+                    else ++gc.dustPlumeEvents;
+                }
+            }
+
+            // Burst tire / collapsed strut persistent asymmetric drag & metallic wheel-rim sparks.
+            if (w.tireBurst || w.strutCollapsed) {
+                const double dragMu = w.strutCollapsed ? 0.52 : 0.28;
+                const double dragN = dragMu * fnN;
+                if (vGround > 1.5 && dragN > 50.0) {
+                    const ms::damage::V3 dragEcef = ms::damage::normalized(vTangEcef) * (-dragN);
+                    const ms::damage::V3 dragBody = unrotate(after, dragEcef);
+                    faultForceBody += dragBody;
+                    faultMomentBody += ms::damage::cross(armBody, dragBody);
+
+                    if (vGround > 8.0 && w.plumeCooldownS >= kScrapeSparkIntervalS) {
+                        w.plumeCooldownS = 0.0;
+                        const double rimPowerW = dragN * vGround;
+                        ipc::CombatVfxEventWireV1 spEv{};
+                        spEv.positionEcef[0] = wheelPosEcef[static_cast<std::size_t>(i)].x;
+                        spEv.positionEcef[1] = wheelPosEcef[static_cast<std::size_t>(i)].y;
+                        spEv.positionEcef[2] = wheelPosEcef[static_cast<std::size_t>(i)].z;
+                        spEv.velocityEcef[0] = wheelVelEcef.x;
+                        spEv.velocityEcef[1] = wheelVelEcef.y;
+                        spEv.velocityEcef[2] = wheelVelEcef.z;
+                        spEv.dirEcef[0] = static_cast<float>(surfN.x);
+                        spEv.dirEcef[1] = static_cast<float>(surfN.y);
+                        spEv.dirEcef[2] = static_cast<float>(surfN.z);
+                        spEv.magnitude = static_cast<float>(rimPowerW);
+                        spEv.param = static_cast<float>(vGround);
+                        spEv.sourceVehicleId = e->info.id;
+                        spEv.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::AirframeScrapeSparks);
+                        spEv.flags = (wetnessW > 0.25) ? ipc::kScrapeFlagWetQuench : 0u;
+                        pushCombatVfxEvent(spEv);
+                        ++gc.scrapeSparkEvents;
+
+                        ScrapeSparkSpawn sp;
+                        sp.ownerVehicleId = e->info.id;
+                        std::copy_n(spEv.positionEcef, 3, sp.positionEcef);
+                        std::copy_n(spEv.velocityEcef, 3, sp.velocityEcef);
+                        sp.normalEcef[0] = surfN.x; sp.normalEcef[1] = surfN.y; sp.normalEcef[2] = surfN.z;
+                        sp.frictionPowerW = rimPowerW;
+                        sp.tangentSpeedMs = vGround;
+                        sp.sizeScale = cache.sizeScale;
+                        sp.wetSurface = (wetnessW > 0.25);
+                        sp.spawnMetalFlakes = w.strutCollapsed && (rimPowerW > 120000.0);
+                        debrisField_.spawnScrapeSparks(sp, debrisRng_);
+                    }
+                }
+            }
+        }
+
+        gc.faultDragForceBodyN[0] = faultForceBody.x;
+        gc.faultDragForceBodyN[1] = faultForceBody.y;
+        gc.faultDragForceBodyN[2] = faultForceBody.z;
+        gc.faultDragMomentBodyNm[0] = faultMomentBody.x;
+        gc.faultDragMomentBodyNm[1] = faultMomentBody.y;
+        gc.faultDragMomentBodyNm[2] = faultMomentBody.z;
+
+        // 3. Evaluate authored airframe extremity probes (tail bumper, wingtips, belly, nose) against terrain/deck.
+        struct ProbeContact {
+            std::size_t probeIndex = 0;
+            double depthM = 0.0;
+            double vNormalMs = 0.0;
+            double vTangentMs = 0.0;
+            ms::damage::V3 pointEcef{};
+            ms::damage::V3 normalEcef{};
+            ms::damage::V3 pointVelEcef{};
+            ms::damage::V3 relTangEcef{};
+            ms::damage::V3 armBody{};
+            double frictionScale = 1.0;
+            bool wet = false;
+        };
+        std::vector<ProbeContact> activeProbes;
+        double maxExtDepthM = 0.0;
+        double maxBellyDepthM = 0.0;
+        double maxProbeSinkMs = 0.0;
+        double maxProbeTangMs = 0.0;
+
+        for (std::size_t pi = 0; pi < cache.probes.size(); ++pi) {
+            auto& pr = cache.probes[pi];
+            pr.scraping = false;
+            // Skip probes belonging to an already-sheared section.
+            if (e->damage && pr.sectionIndex >= 0 &&
+                static_cast<std::size_t>(pr.sectionIndex) < e->damage->sections().size() &&
+                e->damage->sections()[static_cast<std::size_t>(pr.sectionIndex)].separated) {
+                continue;
+            }
+            const ms::damage::V3 armBody = v3(pr.pointFromOriginBodyM) - cgBody;
+            const ms::damage::V3 pEcef = v3(after.positionEcef) + rotate(after, armBody);
+            const ms::damage::V3 pVelEcef = cgVelEcef + rotate(after, ms::damage::cross(omegaBody, armBody));
+
+            double clearanceM = 1e9;
+            ms::damage::V3 surfN = terrainN;
+            ms::damage::V3 surfVel{};
+            double fricScale = 1.0;
+            bool wetP = (surfaceKind == ContactSurfaceKind::Water) || (envWetness > 0.25);
+
+            DeckContactSample ds{};
+            double pArr[3] = {pEcef.x, pEcef.y, pEcef.z};
+            if (deckContactProvider_ && deckContactProvider_->sampleDeckContact(pArr, simTime_, ds) && ds.onDeck) {
+                clearanceM = ds.signedClearanceM;
+                if (ms::damage::length(v3(ds.deckNormalEcef)) > 0.5) surfN = ms::damage::normalized(v3(ds.deckNormalEcef));
+                surfVel = v3(ds.deckVelocityEcef);
+                fricScale = std::clamp(ds.frictionScale, 0.2, 2.0);
+                wetP = ds.wet || (envWetness > 0.25);
+            } else {
+                double lat = 0.0, lon = 0.0, h = 0.0;
+                ms::damage::geodetic(pEcef, lat, lon, h);
+                const double groundH = ground_ ? ground_->heightAboveEllipsoidM(lat, lon) : 0.0;
+                const ms::damage::V3 up = localUpEcef(lat, lon);
+                surfN = terrainNormalAt(lat, lon);
+                const double cosSlope = std::clamp(ms::damage::dot(surfN, up), 0.35, 1.0);
+                clearanceM = (h - groundH) * cosSlope;
+            }
+
+            // 1.5 cm clearance tolerance avoids numerical jitter on parked stationary aircraft.
+            const double depthM = -clearanceM;
+            if (!(depthM > 0.015)) continue;
+
+            const ms::damage::V3 vRel = pVelEcef - surfVel;
+            const double vNorm = -ms::damage::dot(vRel, surfN);
+            const ms::damage::V3 vTang = vRel + surfN * vNorm;
+            const double vTangMag = ms::damage::length(vTang);
+
+            // Ignore completely static parked contact unless actively moving or penetrating deeply.
+            if (vNorm < 0.05 && vTangMag < 1.5 && depthM < 0.25) continue;
+
+            if (pr.kind == AirframeExtremityKind::Belly) {
+                maxBellyDepthM = std::max(maxBellyDepthM, depthM);
+            } else {
+                maxExtDepthM = std::max(maxExtDepthM, depthM);
+            }
+            maxProbeSinkMs = std::max(maxProbeSinkMs, std::max(0.0, vNorm));
+            maxProbeTangMs = std::max(maxProbeTangMs, vTangMag);
+
+            ProbeContact pc;
+            pc.probeIndex = pi;
+            pc.depthM = depthM;
+            pc.vNormalMs = vNorm;
+            pc.vTangentMs = vTangMag;
+            pc.pointEcef = pEcef;
+            pc.normalEcef = surfN;
+            pc.pointVelEcef = pVelEcef;
+            pc.relTangEcef = vTang;
+            pc.armBody = armBody;
+            pc.frictionScale = fricScale;
+            pc.wet = wetP;
+            activeProbes.push_back(pc);
+        }
+
+        // 4. Query JSBSim TerrainContactLoadV1 and classify graded contact severity.
+        auto* contactSrc = dynamic_cast<sim::TerrainContactLoadSourceV1*>(&model);
+        sim::TerrainContactLoadV1 jsbLoad{};
+        const bool hasJsbLoad = contactSrc && contactSrc->terrainContactLoadV1(jsbLoad);
+        const bool gearExtended = (after.gearPosition >= 0.5);
+        const double jsbBellyDepth = hasJsbLoad ? std::max(0.0, jsbLoad.maxBellyDepthM) : 0.0;
+        const double jsbGearSink = hasJsbLoad ? std::max(0.0, jsbLoad.maxGearSinkMs) : 0.0;
+        const double jsbTangent = hasJsbLoad ? std::max(0.0, jsbLoad.tangentSpeedMs) : 0.0;
+
+        // With gear UP, JSBSim structural contact depth reflects belly contact; with gear DOWN,
+        // JSBSim STRUCTURE points (e.g. tail skid) feed into graded extremity depth rather than instant belly crash.
+        const double effectiveBellyDepth = gearExtended ? maxBellyDepthM : std::max(maxBellyDepthM, jsbBellyDepth);
+        const double effectiveExtDepth = gearExtended ? std::max(maxExtDepthM, jsbBellyDepth) : maxExtDepthM;
+        const double effectiveSinkMs = std::max({jsbGearSink, maxWheelSinkMs, maxProbeSinkMs,
+                                                 anyWheelContact ? std::max(0.0, after.velocityNedMs[2]) : 0.0});
+        const double effectiveTangentMs = std::max({jsbTangent, maxWheelTangentMs, maxProbeTangMs});
+        const bool noseDownDive = (after.eulerRad[1] < -0.35) || (std::abs(after.eulerRad[0]) > 1.05);
+
+        ms::damage::GradedContactInput gradeIn;
+        gradeIn.verticalSinkMs = effectiveSinkMs;
+        gradeIn.tangentMs = effectiveTangentMs;
+        gradeIn.gearDesignSinkMs = cache.gearDesignSinkMs;
+        gradeIn.gearCollapseSinkMs = cache.gearCollapseSinkMs;
+        gradeIn.extremityDepthM = effectiveExtDepth;
+        gradeIn.extremityCrushM = cache.extremityCrushM;
+        gradeIn.bellyDepthM = effectiveBellyDepth;
+        gradeIn.gearContact = anyWheelContact || after.onGround;
+        gradeIn.gearExtended = gearExtended;
+        gradeIn.onWater = (surfaceKind == ContactSurfaceKind::Water);
+        gradeIn.noseDownDive = noseDownDive;
+
+        const auto grade = ms::damage::classifyGroundContact(gradeIn);
+        gc.lastGrade = grade;
+        if (grade > gc.worstGrade) gc.worstGrade = grade;
+        gc.maxExtremityDepthM = std::max(gc.maxExtremityDepthM, std::max(effectiveExtDepth, effectiveBellyDepth));
+        gc.maxSinkSpeedMs = std::max(gc.maxSinkSpeedMs, effectiveSinkMs);
+        gc.scraping = !activeProbes.empty();
+
+        // 5a. Catastrophic impact -> trigger authoritative terrain arrest in LightweightDebris mode.
+        if (grade == ms::damage::GroundContactGrade::CatastrophicImpact) {
+            if (destructionMode_ == DestructionModeV1::LightweightDebris && contactSrc) {
+                contactSrc->arrestOnTerrainV1();
+                pool_->refreshState(s);
+                afterStates_[s] = pool_->states()[s];
+            }
+            continue;
+        }
+
+        // 5b. Graded hard landing (design limit < v_sink <= collapse limit): tire burst / strut collapse, NO instant explosion!
+        if (grade == ms::damage::GroundContactGrade::GearOverloadDamage && wheelCount > 0) {
+            int victimWheel = heaviestWheelIdx;
+            if (victimWheel < 0) {
+                victimWheel = (wheelCount >= 3) ? (after.eulerRad[0] >= 0.0 ? 2 : 1) : 0;
+            }
+            auto& vw = gc.wheels[static_cast<std::size_t>(victimWheel)];
+            const double collapseMidMs = 0.5 * (cache.gearDesignSinkMs + cache.gearCollapseSinkMs);
+            const bool newlyBurst = !vw.tireBurst;
+            const bool newlyCollapsed = !vw.strutCollapsed && (effectiveSinkMs >= collapseMidMs);
+
+            if (newlyBurst || newlyCollapsed) {
+                vw.tireBurst = true;
+                gc.anyTireBurst = true;
+                if (newlyCollapsed) {
+                    vw.strutCollapsed = true;
+                    gc.anyStrutCollapsed = true;
+                }
+                ++gc.gearOverloadEvents;
+
+                // Inflict localized landing-gear bay / wing underside damage without killing the aircraft.
+                const double overloadRatio = std::clamp(
+                    (effectiveSinkMs - cache.gearDesignSinkMs) / std::max(cache.gearCollapseSinkMs - cache.gearDesignSinkMs, 1.0),
+                    0.05, 1.0);
+                if (e->destruction.tier < ms::damage::DestructionTier::Damaged) {
+                    e->destruction.tier = ms::damage::DestructionTier::Damaged;
+                }
+                e->destruction.overallDamage = std::max(e->destruction.overallDamage, std::clamp(0.15 + 0.30 * overloadRatio, 0.15, 0.45));
+                if (e->destruction.sectionCount < 5) e->destruction.sectionCount = 5;
+                const int wingSlot = (wheelArmBody[static_cast<std::size_t>(victimWheel)].y < -0.25)
+                                         ? 2
+                                         : (wheelArmBody[static_cast<std::size_t>(victimWheel)].y > 0.25 ? 3 : 1);
+                e->destruction.sectionDamage[static_cast<std::size_t>(wingSlot)] =
+                    std::max(e->destruction.sectionDamage[static_cast<std::size_t>(wingSlot)], 0.22 + 0.35 * overloadRatio);
+
+                if (ensureDamage(*e)) {
+                    const auto& frame = e->damage->airframe();
+                    const ms::damage::V3 wheelOriginBody = wheelArmBody[static_cast<std::size_t>(victimWheel)] + cgBody;
+                    int bestPanel = -1;
+                    double bestDist2 = 1e30;
+                    for (std::size_t pi = 0; pi < frame.panels.size(); ++pi) {
+                        const ms::damage::V3 d = frame.panels[pi].middle() - wheelOriginBody;
+                        const double d2 = ms::damage::dot(d, d);
+                        if (d2 < bestDist2) {
+                            bestDist2 = d2;
+                            bestPanel = static_cast<int>(pi);
+                        }
+                    }
+                    if (bestPanel >= 0) {
+                        ms::damage::Impact gearImp;
+                        ms::damage::Impact::PanelHits ph;
+                        ph.panel = bestPanel;
+                        ph.hits = 1;
+                        ph.perforations = 1;
+                        ph.holeAreaM2 = 0.02 + 0.08 * overloadRatio;
+                        gearImp.panels.push_back(ph);
+                        (void)e->damage->apply(gearImp, pressurePa, e->damageRng);
+                    }
+                }
+
+                // Emit immediate burst / strut-collapse sparks at the overloaded bogey.
+                const ms::damage::V3& wPos = wheelPosEcef[static_cast<std::size_t>(victimWheel)];
+                const double burstPowerW = std::max(0.45 * massKg * effectiveSinkMs * effectiveSinkMs / std::max(dt, 0.01), 45000.0);
+                ipc::CombatVfxEventWireV1 spEv{};
+                spEv.positionEcef[0] = wPos.x; spEv.positionEcef[1] = wPos.y; spEv.positionEcef[2] = wPos.z;
+                spEv.velocityEcef[0] = cgVelEcef.x; spEv.velocityEcef[1] = cgVelEcef.y; spEv.velocityEcef[2] = cgVelEcef.z;
+                spEv.dirEcef[0] = static_cast<float>(terrainN.x);
+                spEv.dirEcef[1] = static_cast<float>(terrainN.y);
+                spEv.dirEcef[2] = static_cast<float>(terrainN.z);
+                spEv.magnitude = static_cast<float>(burstPowerW);
+                spEv.param = static_cast<float>(effectiveTangentMs);
+                spEv.sourceVehicleId = e->info.id;
+                spEv.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::AirframeScrapeSparks);
+                spEv.flags = (envWetness > 0.25) ? ipc::kScrapeFlagWetQuench : 0u;
+                pushCombatVfxEvent(spEv);
+                ++gc.scrapeSparkEvents;
+
+                ScrapeSparkSpawn sp;
+                sp.ownerVehicleId = e->info.id;
+                std::copy_n(spEv.positionEcef, 3, sp.positionEcef);
+                std::copy_n(spEv.velocityEcef, 3, sp.velocityEcef);
+                sp.normalEcef[0] = terrainN.x; sp.normalEcef[1] = terrainN.y; sp.normalEcef[2] = terrainN.z;
+                sp.frictionPowerW = burstPowerW;
+                sp.tangentSpeedMs = std::max(effectiveTangentMs, 15.0);
+                sp.sizeScale = cache.sizeScale;
+                sp.wetSurface = (envWetness > 0.25);
+                sp.spawnMetalFlakes = newlyCollapsed;
+                debrisField_.spawnScrapeSparks(sp, debrisRng_);
+
+                LOG_INFO("session") << e->info.name << ": hard-landing gear overload (sink " << effectiveSinkMs
+                                    << " m/s, wheel " << victimWheel << (newlyCollapsed ? " strut collapsed" : " tire burst") << ")";
+            }
+        }
+
+        // 5c. Graded physical extremity scrape (tailstrike, wingtip scrape, shallow belly rub):
+        //     Elastic-plastic normal reaction + Coulomb sliding friction + restoring torque r x F +
+        //     metallic friction sparks + localized panel abrasion in WorldDamage (aircraft survives!).
+        if (!activeProbes.empty()) {
+            bool impulseApplied = false;
+            const double kStruct = std::clamp(massKg * 65.0, 2.0e4, 8.0e6);
+            const double cStruct = 2.0 * 0.45 * std::sqrt(kStruct * std::max(0.25 * massKg, 1.0));
+
+            for (const auto& pc : activeProbes) {
+                auto& pr = cache.probes[pc.probeIndex];
+                pr.scraping = true;
+
+                const ms::damage::V3 nBody = ms::damage::normalized(unrotate(after, pc.normalEcef));
+                const double mEffN = effectiveMassAtPoint(massKg, inertiaBody, pc.armBody, nBody);
+                const double fnRaw = std::max(0.0, kStruct * pc.depthM + cStruct * std::max(pc.vNormalMs, 0.0));
+                // Stability-capped normal impulse over dt prevents explicit spring over-rebound.
+                const double jnMax = mEffN * (1.15 * std::max(pc.vNormalMs, 0.0) + std::min(pc.depthM / dt, 4.5));
+                const double jn = std::clamp(fnRaw * dt, 0.0, jnMax);
+                const double fnEff = jn / dt;
+
+                const double muMetal = kMetalFrictionDry * pc.frictionScale * (pc.wet ? 0.55 : 1.0);
+                ms::damage::V3 jTangEcef{};
+                double jt = 0.0;
+                if (pc.vTangentMs > 1e-4 && jn > 0.0) {
+                    const ms::damage::V3 tHatEcef = pc.relTangEcef * (1.0 / pc.vTangentMs);
+                    const ms::damage::V3 tHatBody = ms::damage::normalized(unrotate(after, tHatEcef));
+                    const double mEffT = effectiveMassAtPoint(massKg, inertiaBody, pc.armBody, tHatBody);
+                    jt = std::min(muMetal * jn, mEffT * pc.vTangentMs);
+                    jTangEcef = tHatEcef * (-jt);
+                }
+
+                const ms::damage::V3 jTotalEcef = pc.normalEcef * jn + jTangEcef;
+                const ms::damage::V3 jTotalBody = unrotate(after, jTotalEcef);
+                const ms::damage::V3 lTotalBody = ms::damage::cross(pc.armBody, jTotalBody);
+
+                if (ms::damage::length(jTotalBody) > 1e-3) {
+                    const double jArr[3] = {jTotalBody.x, jTotalBody.y, jTotalBody.z};
+                    const double lArr[3] = {lTotalBody.x, lTotalBody.y, lTotalBody.z};
+                    model.applyImpulse(jArr, lArr);
+                    impulseApplied = true;
+                }
+
+                // Instantaneous metallic scrape friction power P = mu_m * F_N * v_t (W).
+                const double pScrapeW = (jt / dt) * pc.vTangentMs;
+                const double abrEnergyJ = pScrapeW * dt;
+                gc.totalAbrasionEnergyJ += abrEnergyJ;
+
+                // Continuous metallic friction spark bursts proportional to friction power.
+                pr.sparkCooldownS += dt;
+                if ((pScrapeW > 1500.0 || (fnEff > 500.0 && pc.vTangentMs > 6.0)) &&
+                    pr.sparkCooldownS >= kScrapeSparkIntervalS) {
+                    pr.sparkCooldownS = 0.0;
+                    const double emitPowerW = std::max(pScrapeW, muMetal * fnEff * pc.vTangentMs);
+                    ipc::CombatVfxEventWireV1 spEv{};
+                    spEv.positionEcef[0] = pc.pointEcef.x;
+                    spEv.positionEcef[1] = pc.pointEcef.y;
+                    spEv.positionEcef[2] = pc.pointEcef.z;
+                    spEv.velocityEcef[0] = pc.pointVelEcef.x;
+                    spEv.velocityEcef[1] = pc.pointVelEcef.y;
+                    spEv.velocityEcef[2] = pc.pointVelEcef.z;
+                    spEv.dirEcef[0] = static_cast<float>(pc.normalEcef.x);
+                    spEv.dirEcef[1] = static_cast<float>(pc.normalEcef.y);
+                    spEv.dirEcef[2] = static_cast<float>(pc.normalEcef.z);
+                    spEv.magnitude = static_cast<float>(std::max(emitPowerW, 0.0));
+                    spEv.param = static_cast<float>(pc.vTangentMs);
+                    spEv.sourceVehicleId = e->info.id;
+                    spEv.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::AirframeScrapeSparks);
+                    spEv.flags = pc.wet ? ipc::kScrapeFlagWetQuench : 0u;
+                    pushCombatVfxEvent(spEv);
+                    ++gc.scrapeSparkEvents;
+
+                    ScrapeSparkSpawn sp;
+                    sp.ownerVehicleId = e->info.id;
+                    std::copy_n(spEv.positionEcef, 3, sp.positionEcef);
+                    std::copy_n(spEv.velocityEcef, 3, sp.velocityEcef);
+                    sp.normalEcef[0] = pc.normalEcef.x; sp.normalEcef[1] = pc.normalEcef.y; sp.normalEcef[2] = pc.normalEcef.z;
+                    sp.frictionPowerW = emitPowerW;
+                    sp.tangentSpeedMs = pc.vTangentMs;
+                    sp.sizeScale = cache.sizeScale;
+                    sp.wetSurface = pc.wet;
+                    sp.spawnMetalFlakes = (emitPowerW > 140000.0);
+                    debrisField_.spawnScrapeSparks(sp, debrisRng_);
+                }
+
+                // Localized panel abrasion / skin wear in WorldDamage (zero instant crash/breakup).
+                const double wornM2 = abrEnergyJ / kMetalAbrasionJm2;
+                pr.pendingAbrasionAreaM2 += wornM2;
+                if (pr.pendingAbrasionAreaM2 >= 0.0004) {
+                    const double applyArea = pr.pendingAbrasionAreaM2;
+                    pr.pendingAbrasionAreaM2 = 0.0;
+                    gc.totalAbrasionHoleM2 += applyArea;
+
+                    if (ensureDamage(*e) && pr.panelIndex >= 0 &&
+                        static_cast<std::size_t>(pr.panelIndex) < e->damage->airframe().panels.size()) {
+                        ms::damage::Impact abrImp;
+                        ms::damage::Impact::PanelHits ph;
+                        ph.panel = pr.panelIndex;
+                        ph.hits = 1;
+                        ph.perforations = 1;
+                        ph.holeAreaM2 = applyArea;
+                        abrImp.panels.push_back(ph);
+                        (void)e->damage->apply(abrImp, pressurePa, e->damageRng);
+
+                        const auto& af = e->damage->airframe();
+                        if (pr.sectionIndex >= 0 && static_cast<std::size_t>(pr.sectionIndex) < af.sections.size()) {
+                            const int slot = sectionSlotOfName(af.sections[static_cast<std::size_t>(pr.sectionIndex)].name);
+                            if (slot >= 0 && slot < 5) {
+                                if (e->destruction.sectionCount < 5) e->destruction.sectionCount = 5;
+                                e->destruction.sectionDamage[static_cast<std::size_t>(slot)] = std::min(
+                                    0.65, e->destruction.sectionDamage[static_cast<std::size_t>(slot)] + applyArea * 4.5);
+                            }
+                        }
+                    }
+                    if (e->destruction.tier < ms::damage::DestructionTier::Damaged) {
+                        e->destruction.tier = ms::damage::DestructionTier::Damaged;
+                    }
+                    e->destruction.overallDamage = std::min(0.55, std::max(e->destruction.overallDamage, 0.05) + applyArea * 1.5);
+                }
+            }
+
+            if (impulseApplied) {
+                pool_->refreshState(s);
+                afterStates_[s] = pool_->states()[s];
+            }
+        }
+    }
+}
+
+} // namespace fsim::session

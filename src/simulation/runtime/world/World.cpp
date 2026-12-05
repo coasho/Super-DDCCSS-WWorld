@@ -769,6 +769,8 @@ bool World::resetVehicle(std::uint32_t id, const sim::InitialConditions* ic, std
     e->engagementPath.clear();
     e->engagementStates.clear();
     e->destruction = {};
+    e->groundContact = {};
+    e->groundContactCache = {};
     e->slidePoseActive = false;
     e->slideSparkAccumS = 0.0;
     e->engagementCg.clear();
@@ -2453,6 +2455,18 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
             e->inputs.rudder = commands.rudder;
         }
     }
+    // Persistent asymmetric drag force/torque from burst landing gear tire or collapsed strut (Req #2).
+    if ((e->groundContact.anyTireBurst || e->groundContact.anyStrutCollapsed) && e->working.onGround) {
+        const double* fd = e->groundContact.faultDragForceBodyN;
+        const double* md = e->groundContact.faultDragMomentBodyNm;
+        if (std::abs(fd[0]) + std::abs(fd[1]) + std::abs(fd[2]) + std::abs(md[0]) + std::abs(md[1]) + std::abs(md[2]) > 1e-3) {
+            for (int k = 0; k < 3; ++k) {
+                push[k] += fd[k];
+                turn[k] += md[k];
+            }
+            pushed = true;
+        }
+    }
     if (pushed) {
         model.setExternalForceBody(push, turn);
         e->forceApplied = true;
@@ -2632,21 +2646,12 @@ void World::step(unsigned n) {
                     if(e->weaponEnded)impacts.push_back(e->info.id);
                 }
             for (const std::uint32_t id : impacts) removeVehicle(id);
-            // B-54 early gear-overload / belly-scrape impact trigger in LightweightDebris mode (before 1.0 m penetration).
-            if (destructionMode_ == DestructionModeV1::LightweightDebris) {
-                for (std::size_t s = 0; s < entries_.size() && s < after.size() && s < stepStates_.size(); ++s) {
-                    Entry* e = entries_[s].get();
-                    if (!e || e->info.role == ms::Role::Weapon || after[s].crashed || stepStates_[s].crashed) continue;
-                    auto* contactSrc = dynamic_cast<sim::TerrainContactLoadSourceV1*>(&pool_->vehicle(s));
-                    sim::TerrainContactLoadV1 load;
-                    if (!contactSrc || !contactSrc->terrainContactLoadV1(load)) continue;
-                    if (ms::damage::exceedsGearOrBellyContact(load.maxGearSinkMs, load.maxBellyDepthM, load.tangentSpeedMs)) {
-                        contactSrc->arrestOnTerrainV1();
-                        pool_->refreshState(s);
-                        if (s < afterStates_.size()) afterStates_[s] = pool_->states()[s];
-                    }
-                }
-            }
+            const double stepDtS = options_.dt * options_.frameSkip;
+            // Req #3: continuous swept aircraft-to-aircraft mid-air physical collision solver.
+            stepVehicleCollisions(stepDtS);
+            // Req #2: wheel rotational spin-up smoke/spray/dust, DeckContactProvider hook,
+            // graded extremity scrape / hard-landing mechanics, and B-54 catastrophic terrain arrest.
+            stepGroundContacts(stepDtS);
             // an aircraft, or a piece of one, that struck the ground: what the strike does to it (MS-7g)
             for (std::size_t s = 0; s < entries_.size() && s < after.size() && s < stepStates_.size(); ++s)
                 if (Entry* e = entries_[s].get(); e && e->info.role != ms::Role::Weapon && after[s].crashed && !stepStates_[s].crashed)

@@ -987,4 +987,36 @@ WheelContactSolution solveWheelContact(double jsbsimCompM,
     return sol;
 }
 
+WheelContactSolution solveDamagedWheelContact(double jsbsimCompM,
+                                              double wheelRadiusM,
+                                              const TireProfile& profile,
+                                              double maxOleoTravelM,
+                                              bool hasMeasuredAgl,
+                                              double uncompressedAxleAglM,
+                                              bool onGround,
+                                              bool tireBurst,
+                                              bool strutCollapsed) noexcept {
+    if (!tireBurst && !strutCollapsed) {
+        return solveWheelContact(jsbsimCompM, wheelRadiusM, profile, maxOleoTravelM,
+                                 hasMeasuredAgl, uncompressedAxleAglM, onGround);
+    }
+    TireProfile damaged = profile;
+    if (tireBurst) {
+        damaged.maxDeflSidewallFrac = std::max(damaged.maxDeflSidewallFrac, 0.82f);
+        damaged.staticDeflShare = std::max(damaged.staticDeflShare, 0.65f);
+        damaged.bulgeFactor = std::min(damaged.bulgeFactor * 1.45f, 0.95f);
+    }
+    const double effMaxOleo = strutCollapsed ? std::max(maxOleoTravelM * 1.6, 0.25) : maxOleoTravelM;
+    WheelContactSolution sol = solveWheelContact(jsbsimCompM, wheelRadiusM, damaged, effMaxOleo,
+                                                 hasMeasuredAgl, uncompressedAxleAglM, onGround);
+    const double R = std::max(wheelRadiusM, 0.02);
+    const double rimR = std::clamp(static_cast<double>(damaged.rimRatio) * R, 0.32 * R, 0.66 * R);
+    const double sideH = std::max(R - rimR, 0.01);
+    if (tireBurst && onGround) {
+        sol.tireDeflectionM = std::max(sol.tireDeflectionM, 0.72 * sideH);
+        sol.groundOffsetAlongNormalM = std::min(sol.groundOffsetAlongNormalM, rimR + 0.28 * sideH);
+    }
+    return sol;
+}
+
 } // namespace fsim::world

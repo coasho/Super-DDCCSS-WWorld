@@ -1847,7 +1847,7 @@ void World::stepDamage() {
         }
     for (std::size_t slot = 0; slot < entries_.size(); ++slot) {
         Entry* e = entries_[slot].get();
-        if (!e || !e->damage) continue;
+        if (!e || !e->damage || e->destruction.hullRetired) continue;
         auto& model = pool_->vehicle(slot);
         (void)model;
         e->working = pool_->states()[slot];

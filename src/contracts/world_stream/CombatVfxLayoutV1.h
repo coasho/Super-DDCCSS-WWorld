@@ -33,6 +33,15 @@ enum class DecoyKindV1 : std::uint8_t {
     Flare = 1,
 };
 
+enum class TirePlumeKindV1 : std::uint8_t {
+    DryRubberSmoke = 0, ///< White-grey tire spin-up / locked-brake rubber pyrolysis smoke
+    WetWaterSpray = 1,  ///< Atomized runway/deck water spray plume under precipitation or wet deck
+    UnpavedDust = 2,    ///< Tan soil/gravel dust plume on unpaved terrain
+};
+
+inline constexpr std::uint8_t kScrapeFlagMidairCollision = 1u << 0; ///< Mid-air aircraft collision contact (vs ground/deck scrape)
+inline constexpr std::uint8_t kScrapeFlagWetQuench = 1u << 1;      ///< Wet surface quenching sparks into steam/spray
+
 enum class CombatVfxEventKindV1 : std::uint8_t {
     None = 0,
     MuzzleFlash = 1,         ///< Gun burst muzzle flash: dirEcef = barrel axis, magnitude = calibre m, param = rounds
@@ -40,6 +49,8 @@ enum class CombatVfxEventKindV1 : std::uint8_t {
     BulletSurfaceImpact = 3, ///< Ballistic ground/water hit: dirEcef = surface normal, magnitude = energy J, flags = SurfaceKindV1
     DetonationShockwave = 4, ///< Warhead / catastrophic blast wave: magnitude = TNT kg, param = blast radius m
     CountermeasureEject = 5, ///< Dispenser ejection pop: dirEcef = ejection axis, flags = DecoyKindV1
+    TireFrictionPlume = 6,   ///< Tire spin-up smoke / wet spray / dust: dirEcef = surface normal, magnitude = slip power W, param = tread K or wetness, flags = TirePlumeKindV1
+    AirframeScrapeSparks = 7,///< Metallic airframe scrape or mid-air collision sparks: dirEcef = contact normal, magnitude = friction power W or dissipated J, param = tangent/closing m/s, flags = kScrapeFlag*
 };
 
 /// Live ballistic gun projectile state (80 bytes, align 8, zero implicit padding).
@@ -131,7 +142,7 @@ inline bool validDecoyWireV1(const DecoyWireV1& d) noexcept {
 }
 
 inline bool validCombatVfxEventV1(const CombatVfxEventWireV1& e) noexcept {
-    if (!e.serial || e.kind == 0u || e.kind > static_cast<std::uint8_t>(CombatVfxEventKindV1::CountermeasureEject) ||
+    if (!e.serial || e.kind == 0u || e.kind > static_cast<std::uint8_t>(CombatVfxEventKindV1::AirframeScrapeSparks) ||
         e.reserved[0] != 0u || e.reserved[1] != 0u)
         return false;
     for (double v : e.positionEcef) if (!std::isfinite(v)) return false;

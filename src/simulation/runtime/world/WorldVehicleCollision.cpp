@@ -1,0 +1,969 @@
+// Continuous swept aircraft-to-aircraft mid-air physical collision solver (Req #3):
+// swept bounding-sphere broadphase, Airframe section/panel OBB 15-axis SAT narrowphase
+// with ellipsoid fallback, 3-D rigid-body impulse solve conserving linear & angular
+// momentum, and direct routing into WorldDamage, DebrisField, CombatVfx, and Referee telemetry.
+
+#include "simulation/runtime/world/World.h"
+#include "simulation/runtime/world/WorldDamageInternal.h"
+#include "simulation/mission_systems/damage/Impact.h"
+#include "foundation/core/Log.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace fsim::session {
+
+using namespace damage_detail;
+
+namespace {
+
+using ms::damage::V3;
+using ms::damage::cross;
+using ms::damage::dot;
+using ms::damage::length;
+using ms::damage::normalized;
+
+struct Quat {
+    double x = 0.0, y = 0.0, z = 0.0, w = 1.0;
+};
+
+Quat mat3ToQuat(const double R[9]) noexcept {
+    const double trace = R[0] + R[4] + R[8];
+    Quat q;
+    if (trace > 0.0) {
+        const double s = 2.0 * std::sqrt(trace + 1.0);
+        q.w = 0.25 * s;
+        q.x = (R[7] - R[5]) / s;
+        q.y = (R[2] - R[6]) / s;
+        q.z = (R[3] - R[1]) / s;
+    } else if (R[0] > R[4] && R[0] > R[8]) {
+        const double s = 2.0 * std::sqrt(std::max(1.0 + R[0] - R[4] - R[8], 1e-12));
+        q.w = (R[7] - R[5]) / s;
+        q.x = 0.25 * s;
+        q.y = (R[1] + R[3]) / s;
+        q.z = (R[2] + R[6]) / s;
+    } else if (R[4] > R[8]) {
+        const double s = 2.0 * std::sqrt(std::max(1.0 + R[4] - R[0] - R[8], 1e-12));
+        q.w = (R[2] - R[6]) / s;
+        q.x = (R[1] + R[3]) / s;
+        q.y = 0.25 * s;
+        q.z = (R[5] + R[7]) / s;
+    } else {
+        const double s = 2.0 * std::sqrt(std::max(1.0 + R[8] - R[0] - R[4], 1e-12));
+        q.w = (R[3] - R[1]) / s;
+        q.x = (R[2] + R[6]) / s;
+        q.y = (R[5] + R[7]) / s;
+        q.z = 0.25 * s;
+    }
+    const double len = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    if (len > 1e-12) {
+        q.x /= len; q.y /= len; q.z /= len; q.w /= len;
+    } else {
+        q = {};
+    }
+    return q;
+}
+
+Quat slerpQuat(const Quat& a, Quat b, double t) noexcept {
+    double d = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    if (d < 0.0) {
+        d = -d;
+        b.x = -b.x; b.y = -b.y; b.z = -b.z; b.w = -b.w;
+    }
+    Quat out;
+    if (d > 0.9995) {
+        out = {a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), a.z + t * (b.z - a.z), a.w + t * (b.w - a.w)};
+    } else {
+        const double theta = std::acos(std::clamp(d, -1.0, 1.0));
+        const double sinT = std::sin(theta);
+        const double w0 = std::sin((1.0 - t) * theta) / sinT;
+        const double w1 = std::sin(t * theta) / sinT;
+        out = {w0 * a.x + w1 * b.x, w0 * a.y + w1 * b.y, w0 * a.z + w1 * b.z, w0 * a.w + w1 * b.w};
+    }
+    const double len = std::sqrt(out.x * out.x + out.y * out.y + out.z * out.z + out.w * out.w);
+    if (len > 1e-12) {
+        out.x /= len; out.y /= len; out.z /= len; out.w /= len;
+    }
+    return out;
+}
+
+void quatToMat3(const Quat& q, double R[9]) noexcept {
+    const double xx = q.x * q.x, yy = q.y * q.y, zz = q.z * q.z;
+    const double xy = q.x * q.y, xz = q.x * q.z, yz = q.y * q.z;
+    const double wx = q.w * q.x, wy = q.w * q.y, wz = q.w * q.z;
+    R[0] = 1.0 - 2.0 * (yy + zz); R[1] = 2.0 * (xy - wz);       R[2] = 2.0 * (xz + wy);
+    R[3] = 2.0 * (xy + wz);       R[4] = 1.0 - 2.0 * (xx + zz); R[5] = 2.0 * (yz - wx);
+    R[6] = 2.0 * (xz - wy);       R[7] = 2.0 * (yz + wx);       R[8] = 1.0 - 2.0 * (xx + yy);
+}
+
+V3 mulMat3(const double R[9], const V3& v) noexcept {
+    return {R[0] * v.x + R[1] * v.y + R[2] * v.z,
+            R[3] * v.x + R[4] * v.y + R[5] * v.z,
+            R[6] * v.x + R[7] * v.y + R[8] * v.z};
+}
+
+V3 mulMat3T(const double R[9], const V3& v) noexcept {
+    return {R[0] * v.x + R[3] * v.y + R[6] * v.z,
+            R[1] * v.x + R[4] * v.y + R[7] * v.z,
+            R[2] * v.x + R[5] * v.y + R[8] * v.z};
+}
+
+struct LocalObb {
+    int sectionIndex = -1;
+    std::string sectionName = "hull";
+    V3 centerFromCgBody{};
+    V3 halfExtents{};
+    bool ellipsoidFallback = false;
+};
+
+struct WorldObb {
+    V3 center{};
+    std::array<V3, 3> axes{};
+    V3 half{};
+    bool ellipsoidFallback = false;
+};
+
+WorldObb transformObb(const LocalObb& local, const V3& cgEcef, const double R[9]) noexcept {
+    WorldObb w;
+    w.center = cgEcef + mulMat3(R, local.centerFromCgBody);
+    w.axes[0] = {R[0], R[3], R[6]};
+    w.axes[1] = {R[1], R[4], R[7]};
+    w.axes[2] = {R[2], R[5], R[8]};
+    w.half = local.halfExtents;
+    w.ellipsoidFallback = local.ellipsoidFallback;
+    return w;
+}
+
+V3 clampPointToObb(const WorldObb& box, const V3& pt) noexcept {
+    const V3 d = pt - box.center;
+    const double cx = std::clamp(dot(d, box.axes[0]), -box.half.x, box.half.x);
+    const double cy = std::clamp(dot(d, box.axes[1]), -box.half.y, box.half.y);
+    const double cz = std::clamp(dot(d, box.axes[2]), -box.half.z, box.half.z);
+    return box.center + box.axes[0] * cx + box.axes[1] * cy + box.axes[2] * cz;
+}
+
+struct SatResult {
+    bool overlap = false;
+    double minPenetration = 1e30;
+    V3 normalBtoA{};
+};
+
+/// Exact 15-axis Separating Axis Theorem test between two 3-D OBBs.
+/// For ellipsoidFallback boxes, also validates tighter inscribed-ellipsoid overlap.
+SatResult obbOverlapSat(const WorldObb& a, const WorldObb& b) noexcept {
+    SatResult res;
+    const V3 d = a.center - b.center;
+
+    auto testAxis = [&](const V3& rawAxis) -> bool {
+        const double len = length(rawAxis);
+        if (!(len > 1e-7)) return true; // parallel edges, skip degenerate cross axis
+        const V3 axis = rawAxis * (1.0 / len);
+        const double rA = a.half.x * std::abs(dot(a.axes[0], axis)) +
+                          a.half.y * std::abs(dot(a.axes[1], axis)) +
+                          a.half.z * std::abs(dot(a.axes[2], axis));
+        const double rB = b.half.x * std::abs(dot(b.axes[0], axis)) +
+                          b.half.y * std::abs(dot(b.axes[1], axis)) +
+                          b.half.z * std::abs(dot(b.axes[2], axis));
+        const double dist = std::abs(dot(d, axis));
+        const double pen = (rA + rB) - dist;
+        if (pen < 0.0) return false;
+        if (pen < res.minPenetration) {
+            res.minPenetration = pen;
+            res.normalBtoA = (dot(d, axis) >= 0.0) ? axis : (axis * (-1.0));
+        }
+        return true;
+    };
+
+    for (std::size_t i = 0; i < 3; ++i) if (!testAxis(a.axes[i])) return res;
+    for (std::size_t j = 0; j < 3; ++j) if (!testAxis(b.axes[j])) return res;
+    for (std::size_t i = 0; i < 3; ++i) {
+        for (std::size_t j = 0; j < 3; ++j) {
+            if (!testAxis(cross(a.axes[i], b.axes[j]))) return res;
+        }
+    }
+
+    // Ellipsoid refinement when either box is an unsectioned fallback hull.
+    if (a.ellipsoidFallback || b.ellipsoidFallback) {
+        const V3 pInA = clampPointToObb(a, b.center);
+        const V3 pInB = clampPointToObb(b, a.center);
+        const V3 mid = (pInA + pInB) * 0.5;
+        auto insideEllipsoid = [](const WorldObb& box, const V3& p) {
+            if (!box.ellipsoidFallback) return true;
+            const V3 rel = p - box.center;
+            const double lx = dot(rel, box.axes[0]) / std::max(box.half.x, 1e-3);
+            const double ly = dot(rel, box.axes[1]) / std::max(box.half.y, 1e-3);
+            const double lz = dot(rel, box.axes[2]) / std::max(box.half.z, 1e-3);
+            return (lx * lx + ly * ly + lz * lz) <= 1.08;
+        };
+        if (!insideEllipsoid(a, mid) && !insideEllipsoid(b, mid)) {
+            return res;
+        }
+    }
+
+    res.overlap = true;
+    return res;
+}
+
+V3 obbOverlapMidpoint(const WorldObb& a, const WorldObb& b) noexcept {
+    // Two-pass alternating projection converges directly into the true overlap region (e.g. clipped wingtips).
+    V3 pA = clampPointToObb(a, b.center);
+    V3 pB = clampPointToObb(b, a.center);
+    pA = clampPointToObb(a, pB);
+    pB = clampPointToObb(b, pA);
+    return (pA + pB) * 0.5;
+}
+
+bool sweptSphereOverlap(const V3& d0, const V3& deltaD, double radiusSum, double& tEnter, double& tExit) noexcept {
+    const double r2 = radiusSum * radiusSum;
+    const double c = dot(d0, d0) - r2;
+    const double a = dot(deltaD, deltaD);
+    if (a <= 1e-12) {
+        if (c <= 0.0) {
+            tEnter = 0.0;
+            tExit = 1.0;
+            return true;
+        }
+        return false;
+    }
+    const double b = 2.0 * dot(d0, deltaD);
+    const double disc = b * b - 4.0 * a * c;
+    if (disc < 0.0) return false;
+    const double sqrtD = std::sqrt(std::max(disc, 0.0));
+    const double t0 = (-b - sqrtD) / (2.0 * a);
+    const double t1 = (-b + sqrtD) / (2.0 * a);
+    if (t1 < 0.0 || t0 > 1.0) return false;
+    tEnter = std::clamp(t0, 0.0, 1.0);
+    tExit = std::clamp(t1, 0.0, 1.0);
+    return tEnter <= tExit;
+}
+
+int sectionSlotOfName(const std::string& name) noexcept {
+    if (name == "nose") return 0;
+    if (name == "centre") return 1;
+    if (name == "left wing") return 2;
+    if (name == "right wing") return 3;
+    if (name == "tail") return 4;
+    return -1;
+}
+
+bool isCoreSectionName(const std::string& name) noexcept {
+    return name.empty() || name == "hull" || name == "centre" || name == "nose";
+}
+
+/// Evaluate peak impulsive root-bending shear ratio against both authored bending axes
+/// and chordwise in-plane bending for cantilevered sections (wings / tail).
+double sectionCollisionShearRatio(const ms::damage::Airframe& frame, const ms::damage::VehicleDamage* dmg,
+                                  int secIdx, const V3& contactOriginBody, const V3& impulseBody) noexcept {
+    if (secIdx < 0 || static_cast<std::size_t>(secIdx) >= frame.sections.size()) return 0.0;
+    const auto& sec = frame.sections[static_cast<std::size_t>(secIdx)];
+    if (!sec.hasRoot || sec.axes.empty() || sec.strengthNm.empty()) return 0.0;
+    if (isCoreSectionName(sec.name)) return 0.0;
+
+    double span = 1.0;
+    for (const auto& p : frame.panels) {
+        if (p.section == secIdx) {
+            span = std::max(span, length(p.middle() - sec.root));
+        }
+    }
+    const double nUlt = std::max(frame.nUltimate[1], 6.0);
+    const double omega1 = std::sqrt(nUlt * kG / std::max(ms::damage::kTipDeflection * span, 0.05));
+    const V3 arm = contactOriginBody - sec.root;
+    const V3 mPeak = cross(arm, impulseBody) * omega1;
+
+    const double remStrength =
+        (dmg && static_cast<std::size_t>(secIdx) < dmg->sections().size())
+            ? std::max(dmg->sections()[static_cast<std::size_t>(secIdx)].strength, 0.05)
+            : 1.0;
+
+    double maxRatio = 0.0;
+    for (std::size_t k = 0; k < sec.axes.size() && k < sec.strengthNm.size(); ++k) {
+        if (!(sec.strengthNm[k] > 1.0)) continue;
+        const double mAxis = std::abs(dot(mPeak, normalized(sec.axes[k])));
+        maxRatio = std::max(maxRatio, mAxis / (sec.strengthNm[k] * remStrength));
+    }
+
+    // Wings only author flapwise bending [1,0,0]; also check in-plane chordwise bending about Z
+    // (orthogonal to primary bending axis and span) using 55% of primary spar bending capacity.
+    if (sec.axes.size() == 1 && sec.strengthNm[0] > 1.0) {
+        const V3 spanDir = normalized(sec.cg - sec.root);
+        V3 chordAxis = cross(normalized(sec.axes[0]), spanDir);
+        if (length(chordAxis) < 0.2) chordAxis = {0.0, 0.0, 1.0};
+        chordAxis = normalized(chordAxis);
+        const double mChord = std::abs(dot(mPeak, chordAxis));
+        const double chordStrength = 0.55 * sec.strengthNm[0] * remStrength;
+        maxRatio = std::max(maxRatio, mChord / chordStrength);
+    }
+    return maxRatio;
+}
+
+int closestPanelInSection(const ms::damage::Airframe& frame, int secIdx, const V3& pointOriginBody) noexcept {
+    int best = -1;
+    double bestD2 = 1e30;
+    for (std::size_t i = 0; i < frame.panels.size(); ++i) {
+        if (secIdx >= 0 && frame.panels[i].section != secIdx) continue;
+        const V3 d = frame.panels[i].middle() - pointOriginBody;
+        const double d2 = dot(d, d);
+        if (d2 < bestD2) {
+            bestD2 = d2;
+            best = static_cast<int>(i);
+        }
+    }
+    return best;
+}
+
+} // namespace
+
+void World::stepVehicleCollisions(double dt) {
+    if (!(dt > 0.0) || !std::isfinite(dt)) return;
+
+    struct Candidate {
+        std::size_t slot = 0;
+        Entry* entry = nullptr;
+        V3 p0{}, p1{};
+        V3 v0{}, v1{};
+        V3 w0{}, w1{};
+        Quat q0{}, q1{};
+        V3 cgBody{};
+        double boundRadiusM = 5.0;
+        double massKg = 8000.0;
+        double inertiaBody[9] = {};
+        double pressurePa = 101325.0;
+        AirframeScale scale{};
+        const ms::damage::Airframe* frame = nullptr;
+        std::vector<LocalObb> obbs;
+    };
+
+    std::vector<Candidate> cands;
+    cands.reserve(entries_.size());
+
+    for (std::size_t s = 0; s < entries_.size() && s < stepStates_.size() && s < afterStates_.size(); ++s) {
+        Entry* e = entries_[s].get();
+        if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
+        const sim::VehicleState& st0 = stepStates_[s];
+        const sim::VehicleState& st1 = afterStates_[s];
+        if (st0.crashed || st1.crashed || st1.diverged) continue;
+
+        auto& model = pool_->vehicle(s);
+        Candidate c;
+        c.slot = s;
+        c.entry = e;
+        c.p0 = v3(st0.positionEcef);
+        c.p1 = v3(st1.positionEcef);
+        c.v0 = rotate(st0, v3(st0.velocityBodyMs));
+        c.v1 = rotate(st1, v3(st1.velocityBodyMs));
+        c.w0 = rotate(st0, v3(st0.angularRateBodyRadS));
+        c.w1 = rotate(st1, v3(st1.angularRateBodyRadS));
+        c.q0 = mat3ToQuat(st0.rotationBodyToEcef);
+        c.q1 = mat3ToQuat(st1.rotationBodyToEcef);
+
+        double cgArr[3] = {0.0, 0.0, 0.0};
+        model.cgFromOriginBodyM(cgArr);
+        c.cgBody = v3(cgArr);
+
+        const auto afIt = airframes_.find(e->info.aircraft);
+        c.frame = e->damage ? &e->damage->airframe() : (afIt != airframes_.end() ? afIt->second.get() : nullptr);
+
+        if (const auto matter = captureMatter(*e, model)) {
+            c.massKg = (std::isfinite(matter->rigid.massKg) && matter->rigid.massKg > 0.05) ? matter->rigid.massKg : 8000.0;
+            std::copy_n(matter->rigid.inertiaBodyKgM2, 9, c.inertiaBody);
+            if (std::isfinite(matter->pressurePa) && matter->pressurePa > 100.0) c.pressurePa = matter->pressurePa;
+        } else {
+            const double aboard = model.energy().massKg;
+            c.massKg = (std::isfinite(aboard) && aboard > 0.05) ? aboard : 8000.0;
+            c.inertiaBody[0] = c.massKg * 1.5;
+            c.inertiaBody[4] = c.massKg * 4.8;
+            c.inertiaBody[8] = c.massKg * 5.8;
+        }
+        c.scale = computeAirframeScale(c.frame, model, c.massKg);
+
+        // Build tight per-section OBBs from attached Airframe panels (or bounding ellipsoid fallback).
+        double maxR = 0.0;
+        if (c.frame && !c.frame->panels.empty() && !c.frame->sections.empty()) {
+            const std::size_t nSec = c.frame->sections.size();
+            std::vector<V3> sMin(nSec, {1e30, 1e30, 1e30});
+            std::vector<V3> sMax(nSec, {-1e30, -1e30, -1e30});
+            std::vector<bool> sHas(nSec, false);
+
+            auto expand = [&](std::size_t si, const V3& p) {
+                sHas[si] = true;
+                sMin[si].x = std::min(sMin[si].x, p.x); sMax[si].x = std::max(sMax[si].x, p.x);
+                sMin[si].y = std::min(sMin[si].y, p.y); sMax[si].y = std::max(sMax[si].y, p.y);
+                sMin[si].z = std::min(sMin[si].z, p.z); sMax[si].z = std::max(sMax[si].z, p.z);
+                maxR = std::max(maxR, length(p - c.cgBody));
+            };
+
+            for (const auto& panel : c.frame->panels) {
+                if (panel.section < 0 || static_cast<std::size_t>(panel.section) >= nSec) continue;
+                const auto si = static_cast<std::size_t>(panel.section);
+                if (e->damage && si < e->damage->sections().size() && e->damage->sections()[si].separated) continue;
+                if (panel.surface) {
+                    for (const auto& corner : panel.corners) expand(si, corner);
+                } else {
+                    expand(si, panel.centre - panel.half);
+                    expand(si, panel.centre + panel.half);
+                }
+            }
+            for (std::size_t si = 0; si < nSec; ++si) {
+                if (!sHas[si]) continue;
+                LocalObb obb;
+                obb.sectionIndex = static_cast<int>(si);
+                obb.sectionName = c.frame->sections[si].name;
+                obb.centerFromCgBody = (sMin[si] + sMax[si]) * 0.5 - c.cgBody;
+                obb.halfExtents = {
+                    std::max(0.5 * (sMax[si].x - sMin[si].x), 0.12),
+                    std::max(0.5 * (sMax[si].y - sMin[si].y), 0.12),
+                    std::max(0.5 * (sMax[si].z - sMin[si].z), 0.10),
+                };
+                c.obbs.push_back(std::move(obb));
+            }
+        }
+        if (c.obbs.empty()) {
+            LocalObb ell;
+            ell.sectionIndex = -1;
+            ell.sectionName = "hull";
+            ell.centerFromCgBody = {};
+            ell.halfExtents = {std::max(0.5 * c.scale.lengthM, 0.25),
+                               std::max(0.5 * c.scale.spanM, 0.25),
+                               std::max(0.5 * c.scale.heightM, 0.20)};
+            ell.ellipsoidFallback = true;
+            maxR = length(ell.halfExtents);
+            c.obbs.push_back(ell);
+        }
+        c.boundRadiusM = std::max(maxR + 0.30, 0.5);
+        cands.push_back(std::move(c));
+    }
+
+    if (cands.size() < 2) return;
+
+    // 1. Continuous swept bounding-sphere broadphase + 15-axis OBB SAT narrowphase across all pairs.
+    for (std::size_t ia = 0; ia < cands.size(); ++ia) {
+        for (std::size_t ib = ia + 1; ib < cands.size(); ++ib) {
+            Candidate& ca = cands[ia];
+            Candidate& cb = cands[ib];
+            if (ca.entry->destruction.hullRetired || cb.entry->destruction.hullRetired) continue;
+
+            const auto pairKey = std::make_pair(std::min(ca.entry->info.id, cb.entry->info.id),
+                                                std::max(ca.entry->info.id, cb.entry->info.id));
+            if (const auto cdIt = midairPairCooldownUntilS_.find(pairKey);
+                cdIt != midairPairCooldownUntilS_.end() && simTime_ < cdIt->second) {
+                continue;
+            }
+
+            // Guard against spurious contacts between two parked/co-located test spawns with zero relative motion.
+            const V3 avgVRel = ((ca.v0 + ca.v1) - (cb.v0 + cb.v1)) * 0.5;
+            const double approxRelSpeed = length(avgVRel);
+            if (!(approxRelSpeed > 1.0)) continue;
+            if (afterStates_[ca.slot].onGround && afterStates_[cb.slot].onGround && approxRelSpeed < 2.0) continue;
+
+            const V3 d0 = ca.p0 - cb.p0;
+            const V3 d1 = ca.p1 - cb.p1;
+            const V3 deltaD = d1 - d0;
+            double tEnter = 0.0, tExit = 0.0;
+            if (!sweptSphereOverlap(d0, deltaD, ca.boundRadiusM + cb.boundRadiusM, tEnter, tExit)) continue;
+
+            // Narrowphase sweep over [tEnter, tExit] with spacing <= 0.35 m so thin wings cannot tunnel at 700+ m/s.
+            const double travelM = length(deltaD) * (tExit - tEnter);
+            const int nSamples = std::clamp(static_cast<int>(std::ceil(travelM / 0.35)) + 2, 4, 128);
+
+            struct HitDetail {
+                bool found = false;
+                double toi = 0.0;
+                std::size_t obbIdxA = 0;
+                std::size_t obbIdxB = 0;
+                V3 contactPointEcef{};
+                V3 normalBtoA{};
+                V3 posA{}, posB{};
+                double rotA[9] = {}, rotB[9] = {};
+            };
+
+            auto evalAt = [&](double tau, HitDetail& out) -> bool {
+                const V3 pA = ca.p0 + (ca.p1 - ca.p0) * tau;
+                const V3 pB = cb.p0 + (cb.p1 - cb.p0) * tau;
+                double rA[9], rB[9];
+                quatToMat3(slerpQuat(ca.q0, ca.q1, tau), rA);
+                quatToMat3(slerpQuat(cb.q0, cb.q1, tau), rB);
+
+                bool hitAny = false;
+                double bestScore = -1.0;
+                for (std::size_t oa = 0; oa < ca.obbs.size(); ++oa) {
+                    const WorldObb wA = transformObb(ca.obbs[oa], pA, rA);
+                    for (std::size_t ob = 0; ob < cb.obbs.size(); ++ob) {
+                        const WorldObb wB = transformObb(cb.obbs[ob], pB, rB);
+                        const SatResult sat = obbOverlapSat(wA, wB);
+                        if (!sat.overlap) continue;
+                        // Prefer core/heavier overlap if multiple sections simultaneously touch at the same epoch.
+                        const double score = sat.minPenetration +
+                                             (isCoreSectionName(ca.obbs[oa].sectionName) ? 0.5 : 0.0) +
+                                             (isCoreSectionName(cb.obbs[ob].sectionName) ? 0.5 : 0.0);
+                        if (!hitAny || score > bestScore) {
+                            hitAny = true;
+                            bestScore = score;
+                            out.found = true;
+                            out.toi = tau;
+                            out.obbIdxA = oa;
+                            out.obbIdxB = ob;
+                            out.contactPointEcef = obbOverlapMidpoint(wA, wB);
+                            out.normalBtoA = sat.normalBtoA;
+                            out.posA = pA;
+                            out.posB = pB;
+                            std::copy_n(rA, 9, out.rotA);
+                            std::copy_n(rB, 9, out.rotB);
+                        }
+                    }
+                }
+                return hitAny;
+            };
+
+            HitDetail hit;
+            double prevTau = tEnter;
+            for (int k = 0; k <= nSamples; ++k) {
+                const double tau = tEnter + (tExit - tEnter) * (static_cast<double>(k) / static_cast<double>(nSamples));
+                HitDetail probe;
+                if (evalAt(tau, probe)) {
+                    // Binary search [prevTau, tau] for earliest millisecond-accurate TOI.
+                    double lo = prevTau, hi = tau;
+                    hit = probe;
+                    if (k > 0) {
+                        for (int it = 0; it < 8; ++it) {
+                            const double mid = 0.5 * (lo + hi);
+                            HitDetail midProbe;
+                            if (evalAt(mid, midProbe)) {
+                                hi = mid;
+                                hit = midProbe;
+                            } else {
+                                lo = mid;
+                            }
+                        }
+                    }
+                    break;
+                }
+                prevTau = tau;
+            }
+            if (!hit.found) continue;
+
+            // Interpolate velocities at TOI and verify closing contact normal.
+            const V3 vA = ca.v0 + (ca.v1 - ca.v0) * hit.toi;
+            const V3 vB = cb.v0 + (cb.v1 - cb.v0) * hit.toi;
+            const V3 wA = ca.w0 + (ca.w1 - ca.w0) * hit.toi;
+            const V3 wB = cb.w0 + (cb.w1 - cb.w0) * hit.toi;
+            const V3 armA = hit.contactPointEcef - hit.posA;
+            const V3 armB = hit.contactPointEcef - hit.posB;
+            const V3 vPtA = vA + cross(wA, armA);
+            const V3 vPtB = vB + cross(wB, armB);
+            const V3 vRelPt = vPtA - vPtB;
+            const double relPtSpeed = length(vRelPt);
+            if (!(relPtSpeed > 1.0)) continue;
+
+            V3 normal = normalized(hit.normalBtoA);
+            // If SAT selected a shallow thin-airfoil Z face nearly orthogonal to high-speed horizontal approach,
+            // align the contact normal with the true leading-edge approach axis (-vRelPt).
+            if (-dot(vRelPt, normal) < 0.20 * relPtSpeed) {
+                normal = normalized(vRelPt * (-1.0));
+            }
+
+            // 2. Build 3-D ContactBody with full ECEF inertia tensors R * I_body * R^T and solve rigid collision impulse.
+            auto makeContactBody = [](const Candidate& c, const V3& vel, const V3& angVel, const V3& arm, const double R[9]) {
+                ms::damage::ContactBody body;
+                body.massKg = c.massKg;
+                body.velocity = vel;
+                body.angularVelocity = angVel;
+                body.arm = arm;
+                for (int r = 0; r < 3; ++r) {
+                    for (int col = r; col < 3; ++col) {
+                        double val = 0.0;
+                        for (int i = 0; i < 3; ++i) {
+                            for (int j = 0; j < 3; ++j) {
+                                val += R[3 * r + i] * c.inertiaBody[3 * i + j] * R[3 * col + j];
+                            }
+                        }
+                        body.inertia[3 * r + col] = body.inertia[3 * col + r] = val;
+                    }
+                }
+                return body;
+            };
+
+            const auto bodyA = makeContactBody(ca, vA, wA, armA, hit.rotA);
+            const auto bodyB = makeContactBody(cb, vB, wB, armB, hit.rotB);
+            const double closingApprox = std::max(0.0, -dot(vRelPt, normal));
+            // Real crumpled aluminum airframe restitution e in [0.05, 0.20] decreasing with closing speed.
+            const double restitution = std::clamp(0.18 - 0.0004 * closingApprox, 0.05, 0.18);
+            constexpr double kAirframeFriction = 0.35;
+
+            const auto outcome = ms::damage::solveRigidBodyCollision(bodyA, bodyB, normal, restitution, kAirframeFriction);
+            if (!outcome.valid || !outcome.approaching || outcome.closingMs < 0.5) continue;
+
+            // 3. Classify section shear vs catastrophic structural breakup on each aircraft.
+            const LocalObb& obbA = ca.obbs[hit.obbIdxA];
+            const LocalObb& obbB = cb.obbs[hit.obbIdxB];
+            const V3 contactOriginBodyA = mulMat3T(hit.rotA, armA) + ca.cgBody;
+            const V3 contactOriginBodyB = mulMat3T(hit.rotB, armB) + cb.cgBody;
+            const V3 fullImpulseBodyA = mulMat3T(hit.rotA, outcome.impulseA);
+            const V3 fullImpulseBodyB = mulMat3T(hit.rotB, outcome.impulseB);
+
+            const double shearRatioA = ca.frame
+                                           ? sectionCollisionShearRatio(*ca.frame, ca.entry->damage.get(), obbA.sectionIndex,
+                                                                        contactOriginBodyA, fullImpulseBodyA)
+                                           : 0.0;
+            const double shearRatioB = cb.frame
+                                           ? sectionCollisionShearRatio(*cb.frame, cb.entry->damage.get(), obbB.sectionIndex,
+                                                                        contactOriginBodyB, fullImpulseBodyB)
+                                           : 0.0;
+
+            const double specEnergyA = outcome.dissipatedJ / std::max(ca.massKg, 0.5);
+            const double specEnergyB = outcome.dissipatedJ / std::max(cb.massKg, 0.5);
+            const bool coreA = isCoreSectionName(obbA.sectionName);
+            const bool coreB = isCoreSectionName(obbB.sectionName);
+
+            const bool catastrophicA =
+                (coreA && (outcome.closingMs >= 45.0 || specEnergyA >= 800.0)) || (specEnergyA >= 18000.0 && !((shearRatioA >= 1.0) && !coreA));
+            const bool catastrophicB =
+                (coreB && (outcome.closingMs >= 45.0 || specEnergyB >= 800.0)) || (specEnergyB >= 18000.0 && !((shearRatioB >= 1.0) && !coreB));
+
+            const bool willShearA = !catastrophicA && (shearRatioA >= 1.0);
+            const bool willShearB = !catastrophicB && (shearRatioB >= 1.0);
+
+            // Structural fuse coupling: when a cantilevered wingtip snaps off, the root transmits only its
+            // ultimate fracture impulse to the parent hull (equal & opposite on A and B so total system
+            // momentum is conserved, with residual impulse carried away by the departing wing chunks!).
+            double alphaA = willShearA ? std::clamp(1.5 / shearRatioA, 0.14, 1.0) : 1.0;
+            double alphaB = willShearB ? std::clamp(1.5 / shearRatioB, 0.14, 1.0) : 1.0;
+            const double parentAlpha = (catastrophicA || catastrophicB) ? 1.0 : std::min(alphaA, alphaB);
+
+            const V3 parentImpulseEcefA = outcome.impulseA * parentAlpha;
+            const V3 parentImpulseEcefB = outcome.impulseB * parentAlpha; // == -parentImpulseEcefA
+
+            // 4. Apply rigid-body collision impulse and route structural damage / debris / fire / Referee telemetry.
+            auto applyCollisionToAircraft = [&](Candidate& self, const Candidate& other, const LocalObb& obb,
+                                                const V3& contactOriginBody, const V3& fullImpEcef, const V3& parentImpEcef,
+                                                const double toiRot[9], const V3& toiPos, bool willShear, bool catastrophic,
+                                                bool& outSheared, bool& outFuelIgnited) {
+                Entry& e = *self.entry;
+                auto& model = pool_->vehicle(self.slot);
+                sim::VehicleState curState;
+                model.state(curState);
+
+                // Apply parent rigid-body linear & angular impulse in current body axes.
+                const V3 jBody = unrotate(curState, parentImpEcef);
+                const V3 armBody = contactOriginBody - self.cgBody;
+                const V3 lBody = cross(armBody, jBody);
+                const double jArr[3] = {jBody.x, jBody.y, jBody.z};
+                const double lArr[3] = {lBody.x, lBody.y, lBody.z};
+                model.applyImpulse(jArr, lArr);
+                pool_->refreshState(self.slot);
+                afterStates_[self.slot] = pool_->states()[self.slot];
+
+                const sim::VehicleState& postState = afterStates_[self.slot];
+                const V3 postVelEcef = rotate(postState, v3(postState.velocityBodyMs));
+                const double fuelKg = std::isfinite(model.energy().fuelKg) ? std::max(0.0, model.energy().fuelKg) : 0.0;
+
+                // Emit authoritative EngagementKind::Impact event.
+                ipc::EngagementEvent impEv = engagementEvent(e, ipc::EngagementKind::Impact, "midair_collision");
+                impEv.target = other.entry->info.id;
+                impEv.positionEcef[0] = hit.contactPointEcef.x;
+                impEv.positionEcef[1] = hit.contactPointEcef.y;
+                impEv.positionEcef[2] = hit.contactPointEcef.z;
+                impEv.velocityEcef[0] = vRelPt.x;
+                impEv.velocityEcef[1] = vRelPt.y;
+                impEv.velocityEcef[2] = vRelPt.z;
+                impEv.normalEcef[0] = normal.x;
+                impEv.normalEcef[1] = normal.y;
+                impEv.normalEcef[2] = normal.z;
+                impEv.massKg = self.massKg;
+                impEv.energyJ = outcome.dissipatedJ * 0.5;
+                impEv.loadG = (length(parentImpEcef) / std::max(self.massKg * 0.04, 1.0)) / kG;
+                engage(impEv);
+
+                if (catastrophic) {
+                    // Catastrophic mid-air fuselage breakup: full fuel fireball, DebrisField disintegration,
+                    // crew loss, engine seizure, and Referee telemetry.
+                    const bool ignites = (fuelKg > 1.0) && (outcome.dissipatedJ > 2.0e5 || outcome.closingMs >= 45.0);
+                    outFuelIgnited = ignites;
+                    const double fireballKg =
+                        ignites ? std::min(fuelKg * 0.45, std::clamp(220.0 * self.scale.massScale, 15.0, 950.0)) : 0.0;
+                    const double eqTntKg =
+                        std::clamp(outcome.dissipatedJ / 4.184e6 * 0.15 + fireballKg * 0.08, 2.5, 45.0);
+
+                    if (ensureDamage(e)) {
+                        const auto& af = e.damage->airframe();
+                        ms::damage::Impact colImp;
+                        for (std::size_t ci = 0; ci < af.components.size(); ++ci) {
+                            const auto& comp = af.components[ci];
+                            if (comp.kind == "fuel" || comp.kind == "engine" || comp.kind == "crew") {
+                                ms::damage::Impact::ComponentHits ch;
+                                ch.component = static_cast<int>(ci);
+                                ch.hits = 4;
+                                ch.energyJ = std::max(outcome.dissipatedJ * 0.1, 2.0e5);
+                                ch.fastestMs = std::max(outcome.closingMs, 350.0);
+                                ch.areaM2 = 0.08;
+                                colImp.components.push_back(ch);
+                            }
+                        }
+                        (void)e.damage->apply(colImp, self.pressurePa, e.damageRng);
+                    }
+
+                    if (ignites) {
+                        ipc::EngagementEvent fireEv = engagementEvent(e, ipc::EngagementKind::Fire, "fuel");
+                        fireEv.positionEcef[0] = hit.contactPointEcef.x;
+                        fireEv.positionEcef[1] = hit.contactPointEcef.y;
+                        fireEv.positionEcef[2] = hit.contactPointEcef.z;
+                        fireEv.velocityEcef[0] = postVelEcef.x;
+                        fireEv.velocityEcef[1] = postVelEcef.y;
+                        fireEv.velocityEcef[2] = postVelEcef.z;
+                        fireEv.amountKg = fireballKg;
+                        fireEv.rateKgS = 0.0;
+                        fireEv.massKg = 0.0;
+                        engage(fireEv);
+                    }
+
+                    ipc::EngagementEvent detEv = engagementEvent(e, ipc::EngagementKind::Detonation, "midair_collision");
+                    detEv.positionEcef[0] = hit.contactPointEcef.x;
+                    detEv.positionEcef[1] = hit.contactPointEcef.y;
+                    detEv.positionEcef[2] = hit.contactPointEcef.z;
+                    detEv.velocityEcef[0] = postVelEcef.x;
+                    detEv.velocityEcef[1] = postVelEcef.y;
+                    detEv.velocityEcef[2] = postVelEcef.z;
+                    detEv.amountKg = eqTntKg;
+                    detEv.massKg = eqTntKg * 2.0;
+                    engage(detEv);
+
+                    e.destruction.tier = ms::damage::DestructionTier::CatastrophicKill;
+                    e.destruction.grade = ms::damage::DamageGrade::CatastrophicKill;
+                    e.destruction.cause = ignites ? ms::damage::CatastrophicCause::UllageOverpressure
+                                                  : ms::damage::CatastrophicCause::StructuralCollapse;
+                    e.destruction.overallDamage = 1.0;
+                    e.destruction.scorchIntensity = ignites ? 1.0 : 0.65;
+                    if (destructionMode_ == DestructionModeV1::LightweightDebris) {
+                        e.destruction.hullRetired = true;
+                    }
+
+                    CatastrophicSpawn spawn;
+                    spawn.ownerVehicleId = e.info.id;
+                    std::copy_n(postState.positionEcef, 3, spawn.positionEcef);
+                    spawn.velocityEcef[0] = postVelEcef.x;
+                    spawn.velocityEcef[1] = postVelEcef.y;
+                    spawn.velocityEcef[2] = postVelEcef.z;
+                    std::copy_n(postState.rotationBodyToEcef, 9, spawn.rotationBodyToEcef);
+                    std::copy_n(postState.angularRateBodyRadS, 3, spawn.angularRateBodyRadS);
+                    spawn.airframeMassKg = self.massKg;
+                    spawn.remainingFuelKg = fuelKg;
+                    spawn.explosionTntKg = eqTntKg;
+                    spawn.radiusM = std::clamp(0.5 * std::max(self.scale.lengthM, self.scale.spanM), 0.25, 28.0);
+                    spawn.sizeScale = self.scale.sizeScale;
+                    spawn.massScale = self.scale.massScale;
+                    spawn.availableSectionsMask = self.scale.availableSectionsMask;
+                    spawn.hasSectionOffsets = self.scale.hasSectionOffsets;
+                    spawn.hasSectionHalfExtents = self.scale.hasSectionHalfExtents;
+                    for (int si = 0; si < 5; ++si) {
+                        for (int k = 0; k < 3; ++k) {
+                            spawn.sectionOffsetsBodyM[si][k] = self.scale.sectionOffsets[si][k];
+                            spawn.sectionHalfExtentsM[si][k] = self.scale.sectionHalfExtents[si][k];
+                        }
+                    }
+                    if (e.damage) {
+                        static constexpr const char* kNames[5] = {"nose", "centre", "left wing", "right wing", "tail"};
+                        for (int si = 0; si < 5; ++si) {
+                            const int idx = e.damage->airframe().section(kNames[si]);
+                            if (idx >= 0 && static_cast<std::size_t>(idx) < e.damage->sections().size() &&
+                                e.damage->sections()[static_cast<std::size_t>(idx)].separated) {
+                                spawn.alreadySeparatedMask |= static_cast<std::uint8_t>(1u << si);
+                            }
+                        }
+                    }
+                    debrisField_.spawnCatastrophicKill(spawn, debrisRng_);
+
+                    for (auto& tankProp : e.damageReads.tanks) {
+                        if (tankProp.valid()) tankProp.set(0.0);
+                    }
+                    for (int eng = 0; eng < std::max(postState.engineCount, 1); ++eng) {
+                        model.seizeEngine(eng);
+                    }
+                    if (!e.crewLost) {
+                        e.crewLost = true;
+                        engage(engagementEvent(e, ipc::EngagementKind::CrewLost, "crew"));
+                    }
+                    recordEngagement("midair_collision", e, other.entry->info.id, "catastrophic_collision", true);
+                    return;
+                }
+
+                // Non-catastrophic glancing collision / wingtip clip:
+                if (willShear && obb.sectionIndex >= 0 && ensureDamage(e)) {
+                    const auto& af = e.damage->airframe();
+                    const auto secIdx = static_cast<std::size_t>(obb.sectionIndex);
+                    if (secIdx < e.damage->sections().size() && !e.damage->sections()[secIdx].separated) {
+                        // Damage panels on the struck section before detaching so damage state reflects the clip.
+                        const int hitPanel = closestPanelInSection(af, obb.sectionIndex, contactOriginBody);
+                        if (hitPanel >= 0) {
+                            ms::damage::Impact clipImp;
+                            ms::damage::Impact::PanelHits ph;
+                            ph.panel = hitPanel;
+                            ph.hits = 3;
+                            ph.perforations = 3;
+                            ph.holeAreaM2 = std::clamp(outcome.dissipatedJ / 2.5e7, 0.05, 0.65);
+                            ph.impulsePas = ms::damage::tearImpulse(af.skinThicknessM(obb.sectionIndex)) * 1.5;
+                            clipImp.panels.push_back(ph);
+                            (void)e.damage->apply(clipImp, self.pressurePa, e.damageRng);
+                        }
+
+                        if (e.damage->separate(obb.sectionIndex)) {
+                            outSheared = true;
+                            // Route residual impulse (1 - parentAlpha) * fullImp into departing wing chunk for momentum conservation.
+                            sim::VehicleState asToi = postState;
+                            asToi.positionEcef[0] = toiPos.x;
+                            asToi.positionEcef[1] = toiPos.y;
+                            asToi.positionEcef[2] = toiPos.z;
+                            std::copy_n(toiRot, 9, asToi.rotationBodyToEcef);
+                            const V3 remImpBody = mulMat3T(toiRot, fullImpEcef * (1.0 - parentAlpha));
+                            Thrown thrown;
+                            thrown.impulseBody[0] = remImpBody.x;
+                            thrown.impulseBody[1] = remImpBody.y;
+                            thrown.impulseBody[2] = remImpBody.z;
+                            thrown.sharedCgFromOriginBodyM = self.cgBody;
+                            separatedAt(e, obb.sectionIndex, &asToi, &thrown, nullptr, false);
+
+                            const int slot = sectionSlotOfName(obb.sectionName);
+                            if (slot >= 0 && slot < 5) {
+                                if (e.destruction.sectionCount < 5) e.destruction.sectionCount = 5;
+                                e.destruction.sectionDamage[static_cast<std::size_t>(slot)] = 1.0;
+                            }
+                            e.destruction.tier = std::max(e.destruction.tier, ms::damage::DestructionTier::StructuralBreakup);
+                            e.destruction.grade = std::max(e.destruction.grade, ms::damage::DamageGrade::StructuralBreakup);
+                            e.destruction.overallDamage = std::max(e.destruction.overallDamage, 0.45);
+                        }
+                    }
+                } else {
+                    // Localized non-shearing glancing airframe dent/scrape damage.
+                    if (ensureDamage(e)) {
+                        const auto& af = e.damage->airframe();
+                        const int hitPanel = closestPanelInSection(af, obb.sectionIndex, contactOriginBody);
+                        if (hitPanel >= 0) {
+                            ms::damage::Impact clipImp;
+                            ms::damage::Impact::PanelHits ph;
+                            ph.panel = hitPanel;
+                            ph.hits = 1;
+                            ph.perforations = 1;
+                            ph.holeAreaM2 = std::clamp(outcome.dissipatedJ / 4.0e7, 0.01, 0.35);
+                            clipImp.panels.push_back(ph);
+                            (void)e.damage->apply(clipImp, self.pressurePa, e.damageRng);
+                        }
+                    }
+                    if (e.destruction.tier < ms::damage::DestructionTier::Damaged) {
+                        e.destruction.tier = ms::damage::DestructionTier::Damaged;
+                    }
+                    e.destruction.overallDamage = std::max(e.destruction.overallDamage, std::clamp(outcome.dissipatedJ / 8.0e6, 0.08, 0.40));
+                }
+
+                // Always spawn metallic collision sparks & aluminum shards at the mid-air contact point.
+                ScrapeSparkSpawn sp;
+                sp.ownerVehicleId = e.info.id;
+                sp.positionEcef[0] = hit.contactPointEcef.x;
+                sp.positionEcef[1] = hit.contactPointEcef.y;
+                sp.positionEcef[2] = hit.contactPointEcef.z;
+                sp.velocityEcef[0] = postVelEcef.x;
+                sp.velocityEcef[1] = postVelEcef.y;
+                sp.velocityEcef[2] = postVelEcef.z;
+                sp.normalEcef[0] = normal.x;
+                sp.normalEcef[1] = normal.y;
+                sp.normalEcef[2] = normal.z;
+                sp.frictionPowerW = std::max(outcome.dissipatedJ / std::max(dt, 0.01), 60000.0);
+                sp.tangentSpeedMs = std::max(relPtSpeed, 20.0);
+                sp.sizeScale = self.scale.sizeScale;
+                sp.wetSurface = false;
+                sp.spawnMetalFlakes = true;
+                debrisField_.spawnScrapeSparks(sp, debrisRng_);
+
+                recordEngagement("midair_collision", e, other.entry->info.id,
+                                 outSheared ? "wingtip_shear" : "glancing_contact", false);
+            };
+
+            bool shearedA = false, shearedB = false;
+            bool fuelIgnA = false, fuelIgnB = false;
+            applyCollisionToAircraft(ca, cb, obbA, contactOriginBodyA, outcome.impulseA, parentImpulseEcefA,
+                                     hit.rotA, hit.posA, willShearA, catastrophicA, shearedA, fuelIgnA);
+            applyCollisionToAircraft(cb, ca, obbB, contactOriginBodyB, outcome.impulseB, parentImpulseEcefB,
+                                     hit.rotB, hit.posB, willShearB, catastrophicB, shearedB, fuelIgnB);
+
+            // Emit shared CombatVfx events for GPU renderer & .vfx recording sidecar.
+            {
+                ipc::CombatVfxEventWireV1 spEv{};
+                spEv.positionEcef[0] = hit.contactPointEcef.x;
+                spEv.positionEcef[1] = hit.contactPointEcef.y;
+                spEv.positionEcef[2] = hit.contactPointEcef.z;
+                const V3 meanVel = (vA + vB) * 0.5;
+                spEv.velocityEcef[0] = meanVel.x;
+                spEv.velocityEcef[1] = meanVel.y;
+                spEv.velocityEcef[2] = meanVel.z;
+                spEv.dirEcef[0] = static_cast<float>(normal.x);
+                spEv.dirEcef[1] = static_cast<float>(normal.y);
+                spEv.dirEcef[2] = static_cast<float>(normal.z);
+                spEv.magnitude = static_cast<float>(std::max(outcome.dissipatedJ, 1000.0));
+                spEv.param = static_cast<float>(relPtSpeed);
+                spEv.sourceVehicleId = ca.entry->info.id;
+                spEv.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::AirframeScrapeSparks);
+                spEv.flags = ipc::kScrapeFlagMidairCollision;
+                pushCombatVfxEvent(spEv);
+
+                if (catastrophicA || catastrophicB) {
+                    ipc::CombatVfxEventWireV1 shock{};
+                    std::copy_n(spEv.positionEcef, 3, shock.positionEcef);
+                    std::copy_n(spEv.velocityEcef, 3, shock.velocityEcef);
+                    shock.dirEcef[0] = static_cast<float>(normal.x);
+                    shock.dirEcef[1] = static_cast<float>(normal.y);
+                    shock.dirEcef[2] = static_cast<float>(normal.z);
+                    const double tntEq = std::clamp(outcome.dissipatedJ / 4.184e6 * 0.20, 4.0, 60.0);
+                    shock.magnitude = static_cast<float>(tntEq);
+                    shock.param = static_cast<float>(std::clamp(std::cbrt(tntEq) * 8.5, 10.0, 90.0));
+                    shock.sourceVehicleId = ca.entry->info.id;
+                    shock.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::DetonationShockwave);
+                    pushCombatVfxEvent(shock);
+                }
+            }
+
+            // Record structured mid-air collision telemetry on World.
+            MidairCollisionRecord rec;
+            rec.serial = nextCollisionSerial_++;
+            rec.simTimeS = simTime_;
+            rec.toiFraction = hit.toi;
+            rec.vehicleA = ca.entry->info.id;
+            rec.vehicleB = cb.entry->info.id;
+            rec.contactPointEcef[0] = hit.contactPointEcef.x;
+            rec.contactPointEcef[1] = hit.contactPointEcef.y;
+            rec.contactPointEcef[2] = hit.contactPointEcef.z;
+            rec.contactNormalEcef[0] = normal.x;
+            rec.contactNormalEcef[1] = normal.y;
+            rec.contactNormalEcef[2] = normal.z;
+            rec.closingSpeedMs = outcome.closingMs;
+            rec.relativeSpeedMs = relPtSpeed;
+            rec.impulseA[0] = parentImpulseEcefA.x;
+            rec.impulseA[1] = parentImpulseEcefA.y;
+            rec.impulseA[2] = parentImpulseEcefA.z;
+            rec.impulseB[0] = parentImpulseEcefB.x;
+            rec.impulseB[1] = parentImpulseEcefB.y;
+            rec.impulseB[2] = parentImpulseEcefB.z;
+            rec.dissipatedEnergyJ = outcome.dissipatedJ;
+            rec.sectionA = obbA.sectionName;
+            rec.sectionB = obbB.sectionName;
+            rec.sectionShearedA = shearedA;
+            rec.sectionShearedB = shearedB;
+            rec.catastrophicA = catastrophicA;
+            rec.catastrophicB = catastrophicB;
+            rec.fuelIgnitedA = fuelIgnA;
+            rec.fuelIgnitedB = fuelIgnB;
+            midairCollisions_.push_back(std::move(rec));
+
+            midairPairCooldownUntilS_[pairKey] = simTime_ + 0.12;
+
+            LOG_INFO("session") << "mid-air collision: " << ca.entry->info.name << " (" << obbA.sectionName
+                                << (catastrophicA ? ", catastrophic" : (shearedA ? ", sheared" : "")) << ") <-> "
+                                << cb.entry->info.name << " (" << obbB.sectionName
+                                << (catastrophicB ? ", catastrophic" : (shearedB ? ", sheared" : ""))
+                                << ") at toi=" << hit.toi << " closing=" << outcome.closingMs
+                                << " m/s Ediss=" << outcome.dissipatedJ * 1e-6 << " MJ";
+        }
+    }
+}
+
+} // namespace fsim::session
