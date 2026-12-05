@@ -1355,9 +1355,15 @@ void MonitorGui::drawMonitor() const {
     const char* fowLabels[3] = {"真值", "迷雾", "分屏"};
     const StudioIcon fowIcons[3] = {StudioIcon::EyeTruth, StudioIcon::EyeFog, StudioIcon::EyeSplit};
 
-    char clockText[28];
-    if (realClock && !compact) std::snprintf(clockText, sizeof clockText, "实时 %02d:%02d", dispHr, dispMin);
-    else std::snprintf(clockText, sizeof clockText, "%02d:%02d", dispHr, dispMin);
+    const int curWeather = controls_->weatherPreset.load(std::memory_order_relaxed);
+    char clockText[48];
+    if (!compact && curWeather >= 0 && curWeather < kWeatherPresetCount) {
+        std::snprintf(clockText, sizeof clockText, "%02d:%02d · %s", dispHr, dispMin, weatherPresetLabelZh(curWeather));
+    } else if (realClock && !compact) {
+        std::snprintf(clockText, sizeof clockText, "实时 %02d:%02d", dispHr, dispMin);
+    } else {
+        std::snprintf(clockText, sizeof clockText, "%02d:%02d", dispHr, dispMin);
+    }
 
     const char* resShortLabels[3] = {"1K", "2K", "4K"};
     const char* settingsText = compact ? "" : resShortLabels[curResPreset];
@@ -1368,7 +1374,7 @@ void MonitorGui::drawMonitor() const {
     const float resetW = measureGhost(StudioIcon::Reset, "", false);
     const float layerW = measureGhost(StudioIcon::Layers, layerText, false);
     const float fowW = compact ? 0.0f : measureGhost(fowIcons[fowMode], fowLabels[fowMode], false);
-    const float clockW = measureGhost(sunEl >= -2.0 ? StudioIcon::Sun : StudioIcon::Moon, clockText, false);
+    const float clockW = measureGhost(sunEl >= -2.0 ? StudioIcon::Sun : StudioIcon::Moon, clockText, true);
     const float gearW = measureGhost(StudioIcon::Gear, settingsText, false);
     const float winBtnW = std::round((compact ? 30.0f : 36.0f) * s);
     const float winGroupW = winBtnW * 3.0f;
@@ -1435,9 +1441,9 @@ void MonitorGui::drawMonitor() const {
         curX += fpsBlockW;
     }
 
-    // Scenario Hub quick-entry Studio button ("想定库")
+    // Command Center / Scenario Hub quick-entry Studio button ("指挥大厅")
     {
-        const char* hubTxt = compact ? "" : "想定库";
+        const char* hubTxt = compact ? "" : "指挥大厅";
         const float hubW = measureGhost(StudioIcon::ScenarioHub, hubTxt, false);
         if (curX + sepPad * 2.0f + hubW <= leftHardLimitX) {
             curX += sepPad;
@@ -1449,7 +1455,7 @@ void MonitorGui::drawMonitor() const {
                 controls_->scenarioHubOpen.store(hubOpen, std::memory_order_relaxed);
             }
             if (ImGui::IsItemHovered()) {
-                studioTooltip("打开 / 关闭交互式想定库（一键切换空战、航母、加油与靶场想定）");
+                studioTooltip("打开 / 关闭指挥大厅与任务中心（精选想定 · 自由出击生成器 · 录像回放 · AI 训练接入）");
             }
             curX += hubW;
         }
@@ -1999,41 +2005,76 @@ void MonitorGui::drawMonitor() const {
     const StudioIcon solarIcon = sunEl >= -2.0 ? StudioIcon::Sun : StudioIcon::Moon;
     const ImU32 solarTint = sunEl >= -2.0 ? colour(244, 198, 104, 255) : colour(156, 194, 248, 255);
     const float clockAnchorX = rx;
-    if (drawGhostBtn("##solar_clk", rx, clockW, solarIcon, solarTint, clockText, false, 0)) {
+    if (drawGhostBtn("##solar_clk", rx, clockW, solarIcon, solarTint, clockText, true, 0)) {
         ImGui::OpenPopup("solar_clock_popup");
     }
     if (ImGui::IsItemHovered()) {
-        char tip[80];
-        std::snprintf(tip, sizeof tip, "场景光照时钟（太阳高度角 %+.0f° · 点击调整）", sunEl);
+        char tip[112];
+        std::snprintf(tip, sizeof tip, "光照与天气实时调节（太阳高度角 %+.0f° · 天气 %s）",
+                      sunEl, weatherPresetLabelZh(curWeather));
         studioTooltip(tip);
     }
     rx += clockW + gapTool;
 
-    if (beginStudioPopup("solar_clock_popup", clockAnchorX, popupY, s)) {
-        ImGui::Text("场景光照时钟（当地太阳时）");
-        ImGui::SameLine(0.0f, 10.0f * s);
+    if (beginStudioPopup("solar_clock_popup", std::min(clockAnchorX, std::max(0.0f, barW - 310.0f * s)), popupY, s)) {
+        ImGui::TextColored(tint(0.92f, 0.96f, 1.0f), "光照与天气（实时生效）");
+        ImGui::SameLine(0.0f, 12.0f * s);
         ImGui::TextColored(sunEl > 5.0 ? tint(1.0f, 0.84f, 0.36f) : tint(0.56f, 0.72f, 0.96f),
-                           "高度角 %+.0f°", sunEl);
+                           "太阳高度角 %+.0f°", sunEl);
+        ImGui::Separator();
+
+        ImGui::TextDisabled("当地太阳时 (00:00 - 24:00)");
         float sliderH = static_cast<float>(normH);
         char fmtBuf[16];
         std::snprintf(fmtBuf, sizeof fmtBuf, "%02d:%02d", dispHr, dispMin);
-        ImGui::SetNextItemWidth(250.0f * s);
+        ImGui::SetNextItemWidth(276.0f * s);
         if (ImGui::SliderFloat("##solar_slider", &sliderH, 0.0f, 23.98f, fmtBuf)) {
             controls_->solarLocalHours.store(static_cast<double>(sliderH), std::memory_order_relaxed);
         }
         struct SolarPreset { const char* label; double hours; };
         static constexpr SolarPreset kPresets[] = {
-            {"清晨", 7.5}, {"正午", 12.5}, {"午后", 14.5}, {"黄昏", 17.25}, {"夜晚", 22.0}, {"实时", -1.0},
+            {"破晓 06:30", 6.5}, {"午后 14:00", 14.0}, {"黄昏 17:45", 17.75}, {"夜间 21:30", 21.5}, {"实时", -1.0},
         };
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < 5; ++i) {
             if (i > 0) ImGui::SameLine(0.0f, 4.0f * s);
             const bool act = (kPresets[i].hours < 0.0) ? realClock
                                                        : (reqSolar >= 0.0 && std::abs(reqSolar - kPresets[i].hours) < 0.35);
-            if (act) ImGui::PushStyleColor(ImGuiCol_Button, tint(0.18f, 0.46f, 0.76f, 0.96f));
+            if (act) ImGui::PushStyleColor(ImGuiCol_Button, tint(0.16f, 0.48f, 0.78f, 0.96f));
             if (ImGui::SmallButton(kPresets[i].label)) {
                 controls_->solarLocalHours.store(kPresets[i].hours, std::memory_order_relaxed);
             }
             if (act) ImGui::PopStyleColor();
+        }
+
+        ImGui::Separator();
+        ImGui::TextDisabled("云量与天气预设");
+        struct WeatherOpt { const char* label; int preset; };
+        static constexpr WeatherOpt kWeatherOpts[] = {
+            {"晴空", static_cast<int>(WeatherPreset::Clear)},
+            {"少云", static_cast<int>(WeatherPreset::Few)},
+            {"多云", static_cast<int>(WeatherPreset::Scattered)},
+            {"阴雨", static_cast<int>(WeatherPreset::Rain)},
+            {"场景默认", -1},
+        };
+        for (int i = 0; i < 5; ++i) {
+            if (i > 0) ImGui::SameLine(0.0f, 4.0f * s);
+            const bool act = (curWeather == kWeatherOpts[i].preset);
+            if (act) ImGui::PushStyleColor(ImGuiCol_Button, tint(0.16f, 0.48f, 0.78f, 0.96f));
+            char wId[40];
+            std::snprintf(wId, sizeof wId, "%s##top_wx_%d", kWeatherOpts[i].label, i);
+            if (ImGui::SmallButton(wId)) {
+                controls_->weatherPreset.store(kWeatherOpts[i].preset, std::memory_order_relaxed);
+                controls_->weatherChanged.store(true, std::memory_order_relaxed);
+            }
+            if (act) ImGui::PopStyleColor();
+        }
+
+        int curSea = std::clamp(controls_->seaState.load(std::memory_order_relaxed), 0, 6);
+        ImGui::TextDisabled("海况风浪等级");
+        ImGui::SetNextItemWidth(276.0f * s);
+        if (ImGui::SliderInt("##top_sea_state", &curSea, 0, 6, "%d 级海况")) {
+            controls_->seaState.store(curSea, std::memory_order_relaxed);
+            controls_->seaStateChanged.store(true, std::memory_order_relaxed);
         }
         endStudioPopup();
     }
@@ -2187,7 +2228,10 @@ void MonitorGui::drawReplayBar() const {
 
     const Layout l = layout(controls_.get());
     const float s = l.scale;
-    const float barW = std::min(680.0f * s, std::max(340.0f * s, l.display.x * 0.48f));
+    const bool hasChapters = debriefTimeline_.hasChapters();
+    const float barW = hasChapters
+        ? std::min(820.0f * s, std::max(400.0f * s, l.display.x * 0.56f))
+        : std::min(680.0f * s, std::max(340.0f * s, l.display.x * 0.48f));
     const float leftR = controls_->leftDockRightPx.load(std::memory_order_relaxed);
     const float rightL = controls_->rightDockLeftPx.load(std::memory_order_relaxed);
     const float availLeft = leftR > 10.0f ? (leftR + 12.0f * s) : l.margin;
@@ -2195,17 +2239,17 @@ void MonitorGui::drawReplayBar() const {
     const float actualW = std::min(barW, std::max(240.0f * s, availRight - availLeft));
     const float centerX = (availLeft + availRight) * 0.5f;
     const float posX = std::clamp(centerX - actualW * 0.5f, availLeft, std::max(availLeft, availRight - actualW));
-    const float barH = 42.0f * s;
+    const float barH = hasChapters ? (70.0f * s) : (42.0f * s);
 
     ImGui::SetNextWindowPos(ImVec2(posX, l.display.y - l.margin - barH), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(actualW, barH), ImGuiCond_Always);
 
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 18.0f * s);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, (hasChapters ? 12.0f : 18.0f) * s);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * s, 6.0f * s));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * s);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(5.0f * s, 4.0f * s));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(0.043f, 0.063f, 0.094f, 0.90f));
-    ImGui::PushStyleColor(ImGuiCol_Border, tint(0.46f, 0.62f, 0.82f, 0.30f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(0.043f, 0.063f, 0.094f, 0.92f));
+    ImGui::PushStyleColor(ImGuiCol_Border, tint(0.46f, 0.62f, 0.82f, 0.34f));
 
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
@@ -2214,6 +2258,18 @@ void MonitorGui::drawReplayBar() const {
         ImGui::PopStyleColor(2);
         ImGui::PopStyleVar(4);
         return;
+    }
+
+    const double curReplayT = controls_->simTime.load(std::memory_order_relaxed);
+    if (hasChapters) {
+        DebriefChapter clickedCh;
+        if (debriefTimeline_.drawChapterBar(curReplayT, actualW - 24.0f * s, s, &clickedCh)) {
+            controls_->seekTo.store(clickedCh.simTimeS, std::memory_order_relaxed);
+            if (clickedCh.followSlot >= 0) {
+                controls_->selectedVehicle.store(clickedCh.followSlot, std::memory_order_relaxed);
+                controls_->focusJumpRequested.store(true, std::memory_order_relaxed);
+            }
+        }
     }
 
     bool paused = controls_->paused.load(std::memory_order_relaxed);
@@ -2305,6 +2361,21 @@ void MonitorGui::drawReplayBar() const {
     ImGui::SetNextItemWidth(sliderW);
     if (ImGui::SliderFloat("##replay_timeline", &at, static_cast<float>(start), static_cast<float>(end), "")) {
         controls_->seekTo.store(static_cast<double>(at), std::memory_order_relaxed);
+    }
+
+    // Gold diamond chapter markers along the scrubber track (when chapters are attached)
+    if (hasChapters && (end - start) > 1e-4) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float padX = 6.0f * s;
+        const float trackW = std::max(10.0f, sliderW - padX * 2.0f);
+        const float dr = 3.2f * s;
+        const float cy = sliderPos.y + 3.0f * s;
+        for (const auto& ch : debriefTimeline_.chapters()) {
+            const float u = static_cast<float>(std::clamp((ch.simTimeS - start) / (end - start), 0.0, 1.0));
+            const float mx = sliderPos.x + padX + u * trackW;
+            const ImVec2 d[4] = {ImVec2(mx, cy - dr), ImVec2(mx + dr, cy), ImVec2(mx, cy + dr), ImVec2(mx - dr, cy)};
+            dl->AddConvexPolyFilled(d, 4, palette::accentGold(245));
+        }
     }
 
     // VIS-M15 Color-coded Tacview-grade event marker pins on the scrubber track with hover tooltips & click-to-jump

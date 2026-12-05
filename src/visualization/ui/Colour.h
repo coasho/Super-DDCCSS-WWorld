@@ -38,4 +38,24 @@ inline ImU32 colour(int r, int g, int b, int a = 255) {
 inline ImVec4 cautionText() { return tint(1.0f, 0.78f, 0.25f); }
 inline ImVec4 warningText() { return tint(1.0f, 0.38f, 0.32f); }
 
+/// Aerospace Command Center design tokens (sRGB converted cleanly for linear swapchains).
+namespace palette {
+inline ImU32 backdropScrim(int a = 194) { return colour(5, 9, 16, a); }
+inline ImU32 surfaceObsidian(int a = 248) { return colour(11, 17, 30, a); }
+inline ImU32 surfaceElevated(int a = 244) { return colour(17, 27, 46, a); }
+inline ImU32 surfaceHover(int a = 248) { return colour(24, 38, 64, a); }
+inline ImU32 surfaceInset(int a = 245) { return colour(8, 14, 25, a); }
+inline ImU32 hairline(int a = 255) { return colour(34, 50, 76, a); }
+inline ImU32 hairlineBright(int a = 220) { return colour(58, 92, 134, a); }
+inline ImU32 accentCyan(int a = 255) { return colour(56, 189, 248, a); }
+inline ImU32 accentCyanSoft(int a = 60) { return colour(56, 189, 248, a); }
+inline ImU32 accentGold(int a = 255) { return colour(245, 185, 66, a); }
+inline ImU32 accentEmerald(int a = 255) { return colour(52, 211, 153, a); }
+inline ImU32 forceBlue(int a = 255) { return colour(56, 182, 255, a); }
+inline ImU32 forceRed(int a = 255) { return colour(255, 94, 98, a); }
+inline ImU32 textPrimary(int a = 255) { return colour(242, 247, 255, a); }
+inline ImU32 textSecondary(int a = 255) { return colour(158, 178, 204, a); }
+inline ImU32 textMuted(int a = 255) { return colour(112, 134, 162, a); }
+} // namespace palette
+
 } // namespace fsim::ui

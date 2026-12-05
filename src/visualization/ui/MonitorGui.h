@@ -103,6 +103,11 @@ public:
                              std::uint32_t width, std::uint32_t height, Label& out) noexcept;
     void setLabels(std::vector<Label> labels) { labels_ = std::move(labels); }
     void setDebriefEvents(std::vector<DebriefEvent> events) { debriefEvents_ = std::move(events); }
+    void setReplayChapters(std::vector<DebriefChapter> chapters) { debriefTimeline_.setChapters(std::move(chapters)); }
+    const std::vector<DebriefChapter>& replayChapters() const noexcept { return debriefTimeline_.chapters(); }
+    bool takeChapterSeekRequest(DebriefSeekRequest& out) const { return debriefTimeline_.takeSeekRequest(out); }
+    DebriefTimeline& debriefTimeline() noexcept { return debriefTimeline_; }
+    const DebriefTimeline& debriefTimeline() const noexcept { return debriefTimeline_; }
     void setEngineeringSummary(std::string summary) { engineeringSummary_ = std::move(summary); }
     void setAgentVisibleMask(std::vector<unsigned char> mask) { agentVisibleMask_ = std::move(mask); }
 
@@ -122,6 +127,7 @@ private:
     const sim::SnapshotBatch* batch_ = nullptr;
     std::vector<Label> labels_;
     std::vector<DebriefEvent> debriefEvents_;
+    DebriefTimeline debriefTimeline_;
     std::string engineeringSummary_;
     std::vector<unsigned char> agentVisibleMask_;
     Source source_;

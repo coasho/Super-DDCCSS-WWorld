@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <string_view>
 
 namespace fsim::ui {
 
@@ -143,6 +144,51 @@ inline constexpr std::uint32_t panelsForWorkspace(WorkspacePreset preset, std::u
     return kPanelRadar | kPanelSignal | kPanelFleet;
 }
 
+/// Live weather preset controllable anytime from the Top-Bar "光照与天气" popover or Command Center.
+enum class WeatherPreset : int {
+    Clear = 0,
+    Few = 1,
+    Scattered = 2,
+    Broken = 3,
+    Overcast = 4,
+    Rain = 5,
+};
+inline constexpr int kWeatherPresetCount = 6;
+
+inline const char* weatherPresetCode(int preset) noexcept {
+    switch (preset) {
+    case static_cast<int>(WeatherPreset::Clear):     return "clear";
+    case static_cast<int>(WeatherPreset::Few):       return "few";
+    case static_cast<int>(WeatherPreset::Scattered): return "scattered";
+    case static_cast<int>(WeatherPreset::Broken):    return "broken";
+    case static_cast<int>(WeatherPreset::Overcast):  return "overcast";
+    case static_cast<int>(WeatherPreset::Rain):      return "rain";
+    default:                                         return "";
+    }
+}
+
+inline const char* weatherPresetLabelZh(int preset) noexcept {
+    switch (preset) {
+    case static_cast<int>(WeatherPreset::Clear):     return "晴空";
+    case static_cast<int>(WeatherPreset::Few):       return "少云";
+    case static_cast<int>(WeatherPreset::Scattered): return "多云";
+    case static_cast<int>(WeatherPreset::Broken):    return "多云阴";
+    case static_cast<int>(WeatherPreset::Overcast):  return "阴天";
+    case static_cast<int>(WeatherPreset::Rain):      return "阴雨";
+    default:                                         return "场景默认";
+    }
+}
+
+inline int weatherPresetFromCode(std::string_view code) noexcept {
+    if (code == "clear")     return static_cast<int>(WeatherPreset::Clear);
+    if (code == "few")       return static_cast<int>(WeatherPreset::Few);
+    if (code == "scattered") return static_cast<int>(WeatherPreset::Scattered);
+    if (code == "broken")    return static_cast<int>(WeatherPreset::Broken);
+    if (code == "overcast")  return static_cast<int>(WeatherPreset::Overcast);
+    if (code == "rain")      return static_cast<int>(WeatherPreset::Rain);
+    return -1;
+}
+
 /// State shared between the ImGui layers, the key handler and the viewer loop
 /// (all on the render thread) and the sim runner (its own thread). Plain
 /// atomics: UI actions never take a lock the simulation could hold (design 6.3).
@@ -204,6 +250,12 @@ struct ViewerControls {
     std::atomic<double> solarLocalHours{13.5};
     std::atomic<double> activeSolarLocalHours{13.5};
     std::atomic<double> activeSunElevationDeg{32.0};
+    // Live weather & sea-state controls (updated anytime via Top-Bar "光照与天气" popover or Command Center).
+    // weatherPreset: -1 = follow scenario/world default, 0..5 = WeatherPreset (clear|few|scattered|broken|overcast|rain)
+    std::atomic<int> weatherPreset{-1};
+    std::atomic<bool> weatherChanged{false};
+    std::atomic<int> seaState{3};            ///< Douglas sea state [0..6]
+    std::atomic<bool> seaStateChanged{false};
     // Camera telemetry written by the loop for the GUI.
     std::atomic<double> eyeLatDeg{0.0}, eyeLonDeg{0.0}, eyeAltM{0.0}, eyeDistanceM{0.0};
     std::atomic<bool> windowMinimizeRequested{false};   ///< Minimize native OS window

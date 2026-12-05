@@ -2,7 +2,10 @@
 #include "visualization/ui/Colour.h"
 #include "visualization/ui/MonitorGui.h"
 
+#include <vsgImGui/imgui.h>
+
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -203,6 +206,167 @@ std::vector<DebriefEvent> extractDebriefEvents(
         return static_cast<int>(a.kind) < static_cast<int>(b.kind);
     });
     return out;
+}
+
+void DebriefTimeline::setChapters(std::vector<DebriefChapter> chapters) {
+    chapters_ = std::move(chapters);
+    std::stable_sort(chapters_.begin(), chapters_.end(), [](const DebriefChapter& a, const DebriefChapter& b) {
+        return a.simTimeS < b.simTimeS;
+    });
+}
+
+void DebriefTimeline::requestSeek(const DebriefChapter& chapter) const {
+    pendingSeek_ = DebriefSeekRequest{};
+    pendingSeek_.simTimeS = chapter.simTimeS;
+    pendingSeek_.followSlot = chapter.followSlot;
+    pendingSeek_.cameraDistM = chapter.cameraDistM;
+    pendingSeek_.cameraAzDeg = chapter.cameraAzDeg;
+    pendingSeek_.cameraElDeg = chapter.cameraElDeg;
+    pendingSeek_.chapterLabel = chapter.label;
+    hasPendingSeek_ = true;
+}
+
+bool DebriefTimeline::takeSeekRequest(DebriefSeekRequest& out) const {
+    if (!hasPendingSeek_) return false;
+    out = pendingSeek_;
+    hasPendingSeek_ = false;
+    return true;
+}
+
+bool DebriefTimeline::drawChapterBar(double currentSimTimeS, float availWidth, float scale,
+                                     DebriefChapter* clickedOut) const {
+    if (chapters_.empty()) return false;
+    const float s = std::max(0.75f, scale);
+    const float chipH = std::round(22.0f * s);
+    const float padX = 8.5f * s;
+    const float triW = 6.0f * s;
+    const float triGap = 5.0f * s;
+    const float gap = 5.0f * s;
+    const float textH = ImGui::GetTextLineHeight();
+
+    // Determine which chapter is active (latest chapter with simTimeS <= currentSimTimeS + 0.35s).
+    int activeIdx = -1;
+    for (int i = 0; i < static_cast<int>(chapters_.size()); ++i) {
+        if (chapters_[static_cast<std::size_t>(i)].simTimeS <= currentSimTimeS + 0.35) {
+            activeIdx = i;
+        }
+    }
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 startPos = ImGui::GetCursorScreenPos();
+    const float maxX = startPos.x + std::max(120.0f * s, availWidth);
+    float curX = startPos.x;
+    bool clickedAny = false;
+
+    for (int i = 0; i < static_cast<int>(chapters_.size()); ++i) {
+        const auto& ch = chapters_[static_cast<std::size_t>(i)];
+        const ImVec2 lblSz = ImGui::CalcTextSize(ch.label.c_str());
+        const float chipW = std::round(padX * 2.0f + triW + triGap + lblSz.x);
+        if (i > 0 && curX + chipW > maxX) break;
+
+        ImGui::SetCursorScreenPos(ImVec2(curX, startPos.y));
+        char idBuf[32];
+        std::snprintf(idBuf, sizeof idBuf, "##ch_chip_%d", i);
+        const bool clicked = ImGui::InvisibleButton(idBuf, ImVec2(chipW, chipH));
+        const bool hov = ImGui::IsItemHovered();
+        const bool held = ImGui::IsItemActive();
+        const bool isAct = (i == activeIdx);
+
+        const ImVec2 lo(curX, startPos.y);
+        const ImVec2 hi(curX + chipW, startPos.y + chipH);
+        const float rad = chipH * 0.5f;
+
+        const ImU32 bgCol = held  ? colour(24, 90, 134, 232)
+                          : isAct ? colour(18, 66, 102, 224)
+                          : hov   ? colour(26, 42, 66, 224)
+                                  : colour(15, 24, 38, 206);
+        const ImU32 bdrCol = isAct ? palette::accentCyan(220)
+                           : hov   ? palette::accentCyan(150)
+                                   : palette::hairlineBright(155);
+        const ImU32 triCol = isAct ? palette::accentGold(255)
+                           : hov   ? palette::accentCyan(255)
+                                   : palette::accentCyan(205);
+        const ImU32 txtCol = isAct ? palette::textPrimary(255)
+                           : hov   ? palette::textPrimary(245)
+                                   : colour(198, 214, 234, 240);
+
+        dl->AddRectFilled(lo, hi, bgCol, rad);
+        dl->AddRect(lo, hi, bdrCol, rad, 0, (isAct ? 1.25f : 1.0f));
+
+        // Crisp vector play triangle on left side of chip
+        const float tx = lo.x + padX;
+        const float tcy = lo.y + chipH * 0.5f;
+        const float th = 3.6f * s;
+        dl->AddTriangleFilled(ImVec2(tx, tcy - th), ImVec2(tx + triW, tcy), ImVec2(tx, tcy + th), triCol);
+
+        dl->AddText(ImVec2(tx + triW + triGap, lo.y + (chipH - textH) * 0.5f), txtCol, ch.label.c_str());
+
+        if (hov) {
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(9.0f * s, 6.0f * s));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 5.0f * s);
+            ImGui::PushStyleColor(ImGuiCol_PopupBg, tint(0.048f, 0.072f, 0.118f, 0.96f));
+            ImGui::PushStyleColor(ImGuiCol_Border, tint(0.24f, 0.54f, 0.78f, 0.58f));
+            ImGui::BeginTooltip();
+            ImGui::TextColored(tint(0.45f, 0.85f, 1.0f), "%.1fs · %s", ch.simTimeS, ch.label.c_str());
+            if (!ch.detail.empty()) ImGui::TextUnformatted(ch.detail.c_str());
+            ImGui::TextDisabled("点击立即跳转时刻并聚焦目标机位");
+            ImGui::EndTooltip();
+            ImGui::PopStyleColor(2);
+            ImGui::PopStyleVar(2);
+        }
+
+        if (clicked) {
+            requestSeek(ch);
+            if (clickedOut) *clickedOut = ch;
+            clickedAny = true;
+        }
+        curX += chipW + gap;
+    }
+
+    ImGui::SetCursorScreenPos(ImVec2(startPos.x, startPos.y + chipH + 4.0f * s));
+    return clickedAny;
+}
+
+std::vector<DebriefChapter> DebriefTimeline::defaultChaptersForReplay(const std::filesystem::path& fsrecPath) {
+    std::string stem = fsrecPath.stem().string();
+    std::transform(stem.begin(), stem.end(), stem.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+
+    if (stem.find("plan_carriers") != std::string::npos || stem.find("cv16") != std::string::npos) {
+        return {
+            {"福建舰电弹", "003型 福建舰 (CV-18) 电磁弹射起飞", 1.8, 3, 95.0, 148.0, 14.0},
+            {"辽宁舰滑跃", "001型 辽宁舰 (CV-16) 14°滑跃满加力起飞", 4.1, 0, 85.0, 145.0, 12.0},
+            {"山东舰滑跃", "002型 山东舰 (CV-17) 重载位12°滑跃起飞", 6.7, 2, 90.0, 145.0, 12.0},
+            {"福建舰岛检视", "003型 福建舰 (CV-18) 隐身舰岛与相控阵检视", 9.2, 6, 135.0, 42.0, 20.0},
+            {"山东舰桥检视", "002型 山东舰 (CV-17) 双层舰桥与甲板检视", 12.0, 5, 115.0, 38.0, 19.0},
+            {"阻拦着舰", "辽宁舰四道阻拦索舰载机着舰回收", 24.0, 1, 88.0, 156.0, 13.0},
+        };
+    }
+    if (stem.find("carrier_case1") != std::string::npos || stem.find("cvn") != std::string::npos) {
+        return {
+            {"福特号电弹", "CVN-78 福特号电磁弹射起飞", 1.6, 1, 90.0, 148.0, 14.0},
+            {"尼米兹蒸弹", "CVN-68 尼米兹号蒸汽弹射起飞", 1.6, 2, 90.0, 148.0, 14.0},
+            {"咆哮者检视", "EA-18G 咆哮者甲板驻留近景检视", 15.0, 4, 125.0, 215.0, 20.0},
+            {"福特号阻拦", "CVN-78 三道AAG阻拦索着舰与轮胎擦烟", 26.0, 0, 62.0, 136.0, 12.0},
+            {"尼米兹阻拦", "CVN-68 四道Mk7阻拦索着舰回收", 26.0, 3, 62.0, 136.0, 12.0},
+        };
+    }
+    if (stem.find("tanker") != std::string::npos || stem.find("refuel") != std::string::npos) {
+        return {
+            {"编队会合", "Link-16 远距编队会合进近", 15.0, 2, 95.0, 148.0, 14.0},
+            {"硬管翼根对接", "KC-135R 硬管插入 F-15C 左翼根受油口", 72.0, 2, 28.0, 138.0, 15.0},
+            {"硬管安全脱离", "硬管受油完成后向后下方安全脱离", 81.0, 2, 34.0, 142.0, 14.0},
+            {"软管锥套咬合", "KC-46A 软管锥套咬合 F/A-18C 机鼻探头", 86.0, 4, 24.0, 226.0, 11.0},
+        };
+    }
+    if (stem.find("touchdown") != std::string::npos || stem.find("collision") != std::string::npos) {
+        return {
+            {"空中碰撞解体", "双机高速空中物理碰撞与残骸解体", 7.6, 1, 78.0, 145.0, 18.0},
+            {"跑道接地擦烟", "KSFO 28R 混凝土跑道接地擦烟", 7.8, 0, 45.0, 140.0, 10.0},
+        };
+    }
+    return {};
 }
 
 } // namespace fsim::ui

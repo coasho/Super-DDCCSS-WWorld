@@ -11,6 +11,7 @@
 #include "foundation/transport/TacticalOverlaySegmentV1.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,56 @@ struct DebriefEvent {
     std::uint32_t slot = 0;
     DebriefEventKind kind = DebriefEventKind::Detect;
     std::string label;
+};
+
+/// Named highlight chapter marker on a replay timeline for instant 1-click seeking & camera framing.
+struct DebriefChapter {
+    std::string label;           ///< Short zh-CN pill label, e.g. "辽宁舰滑跃"
+    std::string detail;          ///< Optional descriptive tooltip text
+    double simTimeS = 0.0;       ///< Target simulation timestamp in seconds
+    int followSlot = -1;         ///< Target vehicle slot (-1 = preserve current focus)
+    double cameraDistM = 0.0;    ///< Optional close-up camera distance (<= 0 = unchanged)
+    double cameraAzDeg = 148.0;  ///< Optional camera azimuth deg
+    double cameraElDeg = 14.0;   ///< Optional camera elevation deg
+};
+
+/// Pending chapter seek & focus request emitted when a chapter jump chip is clicked.
+struct DebriefSeekRequest {
+    double simTimeS = -1.0;
+    int followSlot = -1;
+    double cameraDistM = 0.0;
+    double cameraAzDeg = 148.0;
+    double cameraElDeg = 14.0;
+    std::string chapterLabel;
+};
+
+/// Stateful replay chapter marker bar controller rendered above the timeline scrubber.
+class DebriefTimeline {
+public:
+    void setChapters(std::vector<DebriefChapter> chapters);
+    const std::vector<DebriefChapter>& chapters() const noexcept { return chapters_; }
+    bool hasChapters() const noexcept { return !chapters_.empty(); }
+    void clearChapters() noexcept { chapters_.clear(); }
+
+    /// Queue a chapter seek request programmatically or from UI click.
+    void requestSeek(const DebriefChapter& chapter) const;
+
+    /// Consume a pending chapter seek request (returns true if one was queued).
+    bool takeSeekRequest(DebriefSeekRequest& out) const;
+
+    /// Render the sleek horizontal Chapter Jump Chips strip above the timeline scrubber.
+    /// If a chip is clicked, queues `pendingSeek_` and (if `clickedOut != nullptr`) writes the chapter.
+    /// Returns true if a chip was clicked during this frame.
+    bool drawChapterBar(double currentSimTimeS, float availWidth, float scale,
+                        DebriefChapter* clickedOut = nullptr) const;
+
+    /// Curated default chapter markers for known showcase `.fsrec` recordings (empty if unknown).
+    static std::vector<DebriefChapter> defaultChaptersForReplay(const std::filesystem::path& fsrecPath);
+
+private:
+    std::vector<DebriefChapter> chapters_;
+    mutable bool hasPendingSeek_ = false;
+    mutable DebriefSeekRequest pendingSeek_{};
 };
 
 /// Human-readable Chinese category tag for timeline tooltips and event list.
