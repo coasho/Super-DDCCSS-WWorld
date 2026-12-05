@@ -7,9 +7,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 struct ImFont;
@@ -39,7 +41,21 @@ struct ChildReplayRun {
     double durationS = 0.0;
 };
 
-/// One executable Python Live Scenario (`scenarios/<id>/scenario.py`) shared live between Humans and MCP.
+/// One live or replayed vehicle row displayed in Plan 2's bottom roster tray and left outline.
+struct VehicleRosterRow {
+    int slot = 0;
+    std::string callsign;
+    std::string aircraftType;
+    std::string faction;     ///< "blue", "red", "weapon", or "neutral"
+    double altitudeMslM = 0.0;
+    double airspeedMs = 0.0;
+    double headingDeg = 0.0;
+    double mach = 0.0;
+    std::string statusText;  ///< Short zh-CN flight/deck status
+    bool alive = true;
+};
+
+/// One executable Python Live Scenario (`scenarios/<id>/main.py` or `scenario.py`) shared live between Humans and MCP.
 struct LiveScenarioItem {
     std::string id;
     std::string title;
@@ -47,6 +63,11 @@ struct LiveScenarioItem {
     std::vector<std::string> tags;
     std::string scriptPath;
     std::string pythonCode;
+    std::string entryFile = "main.py";
+    std::vector<std::string> projectFiles;
+    std::string activeFile = "main.py";
+    std::unordered_map<std::string, std::string> fileContents;
+    std::string sourceLabel; ///< e.g. "MCP" or ""
     double originLatDeg = 37.6;
     double originLonDeg = -122.4;
     double localSolarHour = 14.2;
@@ -57,7 +78,7 @@ struct LiveScenarioItem {
     std::vector<ChildReplayRun> derivedRuns;
 };
 
-/// Host-consumed action emitted by the Live Scenario Workbench (CRUD, script editing, live run, child replay).
+/// Host-consumed action emitted by the Live Scenario Workbench (CRUD, multi-file editing, live run, child replay).
 struct WorkbenchAction {
     enum class Kind {
         None,
@@ -69,11 +90,19 @@ struct WorkbenchAction {
         RunLiveScenario,
         ReplayChildRun,
         DeleteChildRun,
+        CreateProjectFile,
+        SaveProjectFile,
+        DeleteProjectFile,
+        OpenProjectExternalDir,
+        SelectProjectFile,
+        ToggleRecordDerived,
+        SwitchWorkspaceTab,
     };
 
     Kind kind = Kind::None;
     std::string scenarioId;
     std::string newScenarioId;
+    std::string relFilePath;
     std::string pythonCode;
     std::string childRunId;
     std::string fsrecPath;
@@ -277,7 +306,27 @@ public:
         return controls_ && controls_->scenarioHubOpen.load(std::memory_order_relaxed);
     }
 
-    /// Consume a pending user Refresh request (re-scan `scenarios/*/scenario.py` & `runs/`).
+    /// Update the live/replayed project file content (loaded on demand or synced from host/disk/MCP).
+    void setProjectFileContent(const std::string& scenarioId, const std::string& relPath, const std::string& content);
+
+    /// Update the active vehicle roster displayed in Plan 2's bottom tray and left outline.
+    void setActiveVehicleRoster(std::vector<VehicleRosterRow> rows, int selectedIndex);
+
+    /// Update live/replay telemetry displayed in Plan 2's single-row top bar and center replay scrubber pill.
+    void setLiveTelemetry(double simTimeS, double fps, const std::string& focusedName,
+                          bool isReplay, const std::string& activeRunId,
+                          std::uint64_t seed, bool recordingDerived);
+
+    /// Relative POSIX path of the currently active open file in the code editor (e.g. "main.py").
+    std::string activeOpenFilePath() const;
+
+    /// Open (or activate) a scenario project tab in Plan 2's top tab-bar.
+    void openScenarioWorkspaceTab(const std::string& scenarioId, bool focusTab = true, bool showCodeDock = true);
+
+    /// Currently active scenario ID in Plan 2 workspace tab (or empty when on Scenario List tab).
+    std::string activeWorkspaceScenarioId() const;
+
+    /// Consume a pending user Refresh request (re-scan `scenarios/*` & `runs/`).
     bool takeRefreshRequest();
 
     // -------------------------------------------------------------------------
@@ -307,16 +356,24 @@ public:
     void record(vsg::CommandBuffer&) const override;
 
 private:
+    LiveScenarioItem* findScenarioMutable(const std::string& id) const noexcept;
+    const LiveScenarioItem* findScenarioById(const std::string& id) const noexcept;
     const LiveScenarioItem* findSelectedScenario() const noexcept;
     void loadSelectedCodeIntoEditor(const LiveScenarioItem* item) const;
+    void loadProjectFileIntoEditor(const LiveScenarioItem* item, const std::string& relPath,
+                                   bool emitSelectIfMissing) const;
     void queueAction(WorkbenchAction action) const;
     std::string makeUniqueScenarioId(const std::string& base) const;
     static std::string makeStarterPythonScript(const std::string& id, const std::string& title);
+    static std::string makeEmptyEarthPythonScript(const std::string& id, const std::string& title,
+                                                  const std::string& description);
+    void recordPlan2Shell() const;
+    void recordLegacyWorkbench() const;
 
     std::shared_ptr<ViewerControls> controls_;
 
-    // Primary Wave-5 Live Scenario Registry state
-    std::vector<LiveScenarioItem> liveScenarios_;
+    // Primary Live Scenario Registry state
+    mutable std::vector<LiveScenarioItem> liveScenarios_;
     std::string activeScenarioId_;
     std::string statusMessage_;
     bool statusIsError_ = false;
@@ -328,6 +385,33 @@ private:
     std::string consoleOutput_;
     bool consoleIsError_ = false;
 
+    // Plan-2 multi-tab workspace, vehicle roster, live telemetry & modal states
+    mutable std::vector<std::string> openProjectTabs_;
+    mutable std::unordered_map<std::string, std::vector<std::string>> openFileTabsByScenario_;
+    mutable std::unordered_map<std::string, std::string> activeFileByScenario_;
+    mutable std::unordered_map<std::string, std::string> unsavedFileBuffers_;
+    mutable std::string editorLoadedScenarioId_;
+    mutable std::string editorLoadedRelPath_;
+    mutable std::vector<VehicleRosterRow> vehicleRoster_;
+    mutable int selectedVehicleIdx_ = 0;
+    double liveSimTimeS_ = 0.0;
+    double liveFps_ = 0.0;
+    std::string liveFocusedName_;
+    bool liveIsReplay_ = false;
+    std::string liveActiveRunId_;
+    std::uint64_t liveSeed_ = 0;
+    bool liveRecordingDerived_ = false;
+
+    // Plan-2 modal dialog states (New Scenario / New File)
+    mutable bool newProjModalOpen_ = false;
+    mutable bool newProjFocusInput_ = false;
+    mutable char newProjTitleBuf_[128] = {};
+    mutable char newProjDescBuf_[256] = {};
+    mutable bool newFileModalOpen_ = false;
+    mutable bool newFileFocusInput_ = false;
+    mutable char newFilePathBuf_[192] = {};
+    mutable std::string newFileError_;
+
     // UI selection, search & editor state
     mutable std::string selectedScenarioId_;
     mutable char searchBuf_[128] = {};
@@ -338,15 +422,14 @@ private:
     mutable bool editorDirty_ = false;
     mutable int editorCursorLine_ = 1;
     mutable int editorCursorCol_ = 1;
-    mutable bool consoleExpanded_ = true;
+    mutable bool consoleExpanded_ = false;
     mutable bool externalSyncFlag_ = false;
     mutable std::string externalSyncScenarioId_;
     mutable std::string confirmDeleteId_;
     mutable double mcpCopiedFeedbackUntilS_ = -1.0;
 
-    // Pending actions consumed by viewer loop
-    mutable bool hasPendingWorkbenchAction_ = false;
-    mutable WorkbenchAction pendingWorkbenchAction_{};
+    // Pending actions consumed by viewer loop (FIFO queue prevents dropping paired actions)
+    mutable std::deque<WorkbenchAction> pendingWorkbenchActions_;
     mutable bool hasPendingRefresh_ = false;
 
     // Edge-only focus & Escape tracking (prevents focus stealing & Esc double-toggle)

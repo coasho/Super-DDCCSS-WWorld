@@ -247,6 +247,28 @@ struct ViewerControls {
     std::atomic<float> leftDockRightPx{0.0f};
     std::atomic<float> leftDockTopPx{0.0f};
     std::atomic<float> bottomBarTopPx{0.0f};
+
+    // Plan-2 single-window docked workbench state (default plan2DockMode = false preserves 100% legacy CLI views).
+    std::atomic<bool> plan2DockMode{false};
+    std::atomic<int> activeWorkspaceTab{0};     ///< 0 = Scenario List, >= 1 = active open scenario project tab
+    std::atomic<int> leftActivityTab{1};        ///< 0 = collapsed, 1 = project code, 2 = vehicle outline
+    std::atomic<float> leftDockWidthFrac{0.34f}; ///< Resizable left code dock width fraction [0.22..0.56]
+    std::atomic<bool> rightDockOpen{true};      ///< Right avionics dock visibility
+    std::atomic<int> rightTopPanelTab{0};       ///< 0 = HSD, 1 = Airborne Radar, 2 = Signal R-D
+    std::atomic<int> rightBotPanelTab{0};       ///< 0 = 360° RWR, 1 = Cockpit PFD
+    std::atomic<bool> bottomTrayOpen{true};     ///< Bottom collapsible tray visibility
+    std::atomic<int> bottomTrayTab{0};          ///< 0 = Vehicle Roster, 1 = Derived Replays
+    // Exact center 3-D viewport sub-rect in swapchain pixels (zeroed on Scenario List tab or when !plan2DockMode).
+    std::atomic<float> viewportLeftPx{0.0f};
+    std::atomic<float> viewportTopPx{0.0f};
+    std::atomic<float> viewportRightPx{0.0f};
+    std::atomic<float> viewportBottomPx{0.0f};
+    // Exact vertical split & slot tops inside the Plan-2 right avionics dock for borderless MFD docking.
+    std::atomic<float> rightDockTopSlotBottomPx{0.0f};
+    std::atomic<float> rightDockTopContentTopPx{0.0f};
+    std::atomic<float> rightDockBotContentTopPx{0.0f};
+    std::atomic<bool> emptyEarthActive{false};  ///< True when active scenario has 0 entities -> full WGS-84 Earth view
+    std::atomic<bool> toggleRecordDerivedRequested{false}; ///< Toggled by Plan-2 top bar Record/Stop button
     // Local solar clock control for scene lighting:
     //   >= 0.0 : fixed local solar hours [0..24) at the viewed longitude (default 13.5 = crisp daylight)
     //   -1.0   : real-time system UTC / mirrored world epoch

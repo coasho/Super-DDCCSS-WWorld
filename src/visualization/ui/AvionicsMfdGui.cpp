@@ -194,7 +194,36 @@ void AvionicsMfdGui::drawDismissButton(std::uint32_t panelBit, std::uint32_t act
 }
 
 void AvionicsMfdGui::record(vsg::CommandBuffer&) const {
-    if (!activeSession_ || !controls_) return;
+    if (!controls_) return;
+
+    const bool plan2 = controls_->plan2DockMode.load(std::memory_order_relaxed);
+    if (plan2) {
+        if (controls_->activeWorkspaceTab.load(std::memory_order_relaxed) <= 0 ||
+            !controls_->rightDockOpen.load(std::memory_order_relaxed) ||
+            controls_->rightTopPanelTab.load(std::memory_order_relaxed) != 0) {
+            return;
+        }
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        const float k = uiScale();
+        const float dockLeft = controls_->rightDockLeftPx.load(std::memory_order_relaxed);
+        const float splitY = controls_->rightDockTopSlotBottomPx.load(std::memory_order_relaxed);
+        if (dockLeft <= 1.0f || dockLeft >= display.x - 16.0f || splitY <= 16.0f) {
+            return;
+        }
+        float contentTop = controls_->rightDockTopContentTopPx.load(std::memory_order_relaxed);
+        if (contentTop <= 1.0f) {
+            const float topBarY = controls_->topBarBottomPx.load(std::memory_order_relaxed);
+            contentTop = topBarY + std::round(30.0f * std::max(0.85f, k));
+        }
+        const float rectX = dockLeft + 1.0f;
+        const float rectW = std::max(60.0f, display.x - rectX);
+        const float rectH = std::max(60.0f, splitY - contentTop);
+        const float pScale = std::clamp(controls_->panelScale.load(std::memory_order_relaxed), 0.75f, 1.35f);
+        drawHsdSmsPanel(DockRect{rectX, contentTop, rectW, rectH, pScale, true}, kPanelHsdSms);
+        return;
+    }
+
+    if (!activeSession_) return;
 
     const auto preset = static_cast<WorkspacePreset>(
         std::clamp(controls_->workspacePreset.load(std::memory_order_relaxed), 0, kWorkspacePresetCount - 1));
@@ -233,11 +262,37 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
     const float k = uiScale() * rect.fontScale;
     ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h), ImGuiCond_Always);
-    if (!beginMandatoryPanel("HSD 战术态势与火控挂载###hsd_sms_mfd", ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+    if (rect.dockedBorderless) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * k, 6.0f * k));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(13.0f / 255.0f, 18.0f / 255.0f, 27.0f / 255.0f, 1.0f));
+    }
+    const ImGuiWindowFlags winFlags = rect.dockedBorderless
+        ? (ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+           ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)
+        : (ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+    if (!beginMandatoryPanel("HSD 战术态势与火控挂载###hsd_sms_mfd", winFlags)) {
         ImGui::End();
+        if (rect.dockedBorderless) {
+            ImGui::PopStyleColor(1);
+            ImGui::PopStyleVar(3);
+        }
         return;
     }
     ImGui::SetWindowFontScale(rect.fontScale);
+
+    if (rect.dockedBorderless && !activeSession_) {
+        const ImVec2 av = ImGui::GetContentRegionAvail();
+        const char* msg = "当前无聚焦载具";
+        const ImVec2 tsz = ImGui::CalcTextSize(msg);
+        ImGui::SetCursorPos(ImVec2(std::max(8.0f, (av.x - tsz.x) * 0.5f), std::max(12.0f, (av.y - tsz.y) * 0.45f)));
+        ImGui::TextDisabled("%s", msg);
+        ImGui::End();
+        ImGui::PopStyleColor(1);
+        ImGui::PopStyleVar(3);
+        return;
+    }
 
     // 1. Header strip: Range scale selector + Link 16 / C2 / IFF / PNT GNSS readout
     static constexpr double kScalesM[3] = {40000.0, 80000.0, 160000.0};
@@ -529,8 +584,14 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
                             ownState_.fuelKg, ownState_.mach, ownState_.altitudeMslM);
     }
 
-    drawDismissButton(kPanelHsdSms, activePanels);
+    if (!rect.dockedBorderless) {
+        drawDismissButton(kPanelHsdSms, activePanels);
+    }
     ImGui::End();
+    if (rect.dockedBorderless) {
+        ImGui::PopStyleColor(1);
+        ImGui::PopStyleVar(3);
+    }
 }
 
 } // namespace fsim::ui
