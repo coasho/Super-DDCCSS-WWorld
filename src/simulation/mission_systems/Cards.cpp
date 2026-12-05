@@ -222,7 +222,7 @@ std::map<std::string, std::shared_ptr<const StoreCard>> readStoreLibrary(const s
 }
 
 std::optional<Family> parseFamily(const std::string& name) noexcept {
-    for (std::size_t i = 0; i < static_cast<std::size_t>(Family::Count); ++i)
+    for (std::size_t i = 0; i < static_cast<std::size_t>(Family::ExtendedCount); ++i)
         if (name == familyName(static_cast<Family>(i))) return static_cast<Family>(i);
     return std::nullopt;
 }
@@ -368,7 +368,10 @@ std::vector<CapabilityType> capabilitiesOf(Family family) {
     case Family::CommTerminal: return {CapabilityType::Status, CapabilityType::CommTerminal};
     case Family::Pnt: return {CapabilityType::Status, CapabilityType::Pnt};
     case Family::GroundMapRadar: return {CapabilityType::Status}; // (A-GRA has no capability for a real-beam ground map)
-    case Family::Count: break;
+    case Family::Refuel: return {CapabilityType::Status, CapabilityType::Refuel};
+    case Family::CommRelay: return {CapabilityType::Status, CapabilityType::CommRelay};
+    case Family::CargoDelivery: return {CapabilityType::Status, CapabilityType::CargoDelivery};
+    case Family::ExtendedCount: break;
     }
     return {CapabilityType::Status};
 }
@@ -387,7 +390,10 @@ control::Support capabilitySupport(CapabilityType type, std::uint8_t& stage) noe
     case CapabilityType::Sar:
     case CapabilityType::Smti:
     case CapabilityType::CommTerminal:
-    case CapabilityType::Pnt: stage = 11; break;
+    case CapabilityType::Pnt:
+    case CapabilityType::Refuel:
+    case CapabilityType::CommRelay:
+    case CapabilityType::CargoDelivery: stage = 11; break;
     case CapabilityType::Count: stage = 0; break;
     }
     return control::Support::NotImplemented;

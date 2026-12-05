@@ -1,0 +1,77 @@
+{
+  "id": "cargo-delivery",
+  "designation": "Tactical Cargo Airdrop & Ramp Delivery System",
+  "family": "cargo_delivery",
+  "summary": "Aft cargo ramp and extraction/CDS airdrop controller for 463L pallets and A-22 CDS cargo bundles",
+  "maker": "USAF Airlift Tactical Airdrop",
+  "parameters": {
+    "ramp_open_s": {
+      "value": 2.0,
+      "unit": "s",
+      "uncertainty": 0.5,
+      "basis": "assumed",
+      "note": "Aft cargo ramp and pressure-door opening transit time prior to first load extraction"
+    },
+    "min_agl_m": {
+      "value": 90.0,
+      "unit": "m",
+      "uncertainty": 15.0,
+      "basis": "derived",
+      "source": "afman-11-231",
+      "note": "Minimum safe CDS / extraction airdrop height above ground (~300 ft AGL low-altitude CDS envelope)"
+    },
+    "max_agl_m": {
+      "value": 9000.0,
+      "unit": "m",
+      "uncertainty": 500.0,
+      "basis": "derived",
+      "source": "afman-11-231",
+      "note": "Maximum high-altitude airdrop ceiling (~30,000 ft AGL)"
+    },
+    "min_airspeed_ms": {
+      "value": 55.0,
+      "unit": "m/s",
+      "uncertainty": 5.0,
+      "basis": "derived",
+      "source": "afman-11-231",
+      "note": "Minimum safe airdrop airspeed (~107 kt)"
+    },
+    "max_airspeed_ms": {
+      "value": 155.0,
+      "unit": "m/s",
+      "uncertainty": 10.0,
+      "basis": "derived",
+      "source": "afman-11-231",
+      "note": "Maximum aft ramp-open airdrop airspeed (~300 kt structural/extraction envelope)"
+    },
+    "default_interval_s": {
+      "value": 0.5,
+      "unit": "s",
+      "uncertainty": 0.1,
+      "basis": "assumed",
+      "note": "Default sequential release interval between consecutive bundles or pallets over the ramp"
+    },
+    "warm_up_s": {
+      "value": 1.0,
+      "unit": "s",
+      "uncertainty": 0.5,
+      "basis": "assumed",
+      "note": "Ramp hydraulic interlock and extraction rail release controller initialization"
+    },
+    "bit_s": {
+      "value": 1.0,
+      "unit": "s",
+      "uncertainty": 0.5,
+      "basis": "assumed",
+      "note": "Ramp interlock and cargo lock solenoid built-in test duration"
+    }
+  },
+  "sources": {
+    "afman-11-231": {
+      "title": "USAF Tactical Airlift Airdrop Operations Overview (C-130J / C-17A CDS and heavy-equipment ramp extraction envelopes)",
+      "publisher": "U.S. Air Force / Public Overview",
+      "url": "https://en.wikipedia.org/wiki/Airdrop",
+      "date": "2024-01-01"
+    }
+  }
+}

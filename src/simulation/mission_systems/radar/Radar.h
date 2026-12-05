@@ -42,6 +42,7 @@
 #include <limits>
 #include <random>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace fsim::sim {
@@ -56,6 +57,14 @@ namespace fsim::ms::radar {
 
 /// How the radar searches (its waveform and what its processing rejects): the SDK's.
 using Mode = AmtiMode;
+
+/// Cooperative Mode 5/S IFF interrogation classification for a radar track.
+enum class IffReply : std::uint8_t {
+    Unknown = 0,
+    FriendlyMode5 = 1,
+    NoReply = 2,
+    Jammed = 3,
+};
 
 /// A radar's design, from its card (assets/payloads/<card>.json).
 struct Spec {
@@ -115,6 +124,12 @@ struct Spec {
     double trackUpdateS = 1.0;
     /// Acquisition: the dwells it looks again at a detection for, before it takes up its scan where it left it.
     int acquireDwells = 8;
+    // Integrated cooperative Mode 5 IFF interrogator & electronic sector stare (E-3G / E-7A MESA)
+    bool iffCapable = false;
+    bool iffMode5 = false;
+    double iffErpDbw = 33.0;
+    double iffRxGainDbi = 12.0;
+    double sectorStareBoostDb = 0.0;     ///< Electronic AEW&C sector-stare SNR boost inside commanded azimuth sector (dB)
     bool ok = false;                     ///< the card gives a radar (AMTI supported)
 };
 
@@ -139,6 +154,8 @@ struct Search {
     /// Signal level (MS-6): each dwell through the radar's samples and processing (Signal.h), not the detection
     /// level's closed forms. Medium PRF for resolved-range modes; high PRF for velocity search.
     bool signalLevel = false;
+    /// Electronic AEW&C sector stare (MESA): concentrate beam energy inside azimuthCentreRad +- azimuthHalfWidthRad.
+    bool sectorStare = false;
 };
 
 /// One detection: a look that crossed the threshold, measured.
@@ -214,6 +231,14 @@ public:
         (void)beamAzRad, (void)beamElRad, (void)pattern, (void)azimuthFaces, (void)electronic;
         (void)own, (void)rBodyToEcef, (void)vOwnEcef, (void)out;
     }
+    /// Whether target aircraft `id` has an active cooperative Mode 5/S IFF transponder.
+    virtual bool iffTransponderActive(std::uint32_t id) const { (void)id; return true; }
+    /// Effective jamming degradation (dB) on the 1030 MHz interrogation or 1090 MHz reply IFF link.
+    virtual double iffJammingDegDb(std::uint32_t target, double frequencyHz, bool mode5,
+                                   double rxGainDbi, const sim::VehicleState& own) const {
+        (void)target; (void)frequencyHz; (void)mode5; (void)rxGainDbi; (void)own;
+        return 0.0;
+    }
 };
 
 class Radar {
@@ -268,6 +293,12 @@ public:
     /// Latest measurement posterior for link publication; prediction is not a new observation.
     std::optional<AmtiTrack> measurementReport(const track::Track& t, const sim::VehicleState& own) const;
     void clearTracks();
+    /// Cooperative Mode 5 IFF reply state associated with confirmed track `trackId` (Unknown if none).
+    IffReply trackIff(std::uint64_t trackId) const noexcept;
+    /// Whether electronic sector stare is currently active on this radar.
+    bool sectorStareActive() const noexcept { return active_ && search_.sectorStare && spec_.sectorStareBoostDb > 0.0; }
+    /// Agent-safe radar status figures (Mode 5 IFF summary and MESA sector-stare state; zero entity truth).
+    void payloadReport(std::vector<PayloadValue>& out) const;
 
     /// The SNR (dB) one dwell would give against a target of `sigmaM2` at `rangeM` on the beam's axis, free space:
     /// the radar equation alone (for its range and the tests).
@@ -383,6 +414,13 @@ private:
     std::uint64_t dwells_ = 0, detectionCount_ = 0, falseAlarms_ = 0;
     std::deque<Detection> detections_;
     track::MultiTargetTracker tracker_{track::TrackerSettings{}};
+    struct IffRecord {
+        IffReply status = IffReply::Unknown;
+        double timeS = -1e9;
+    };
+    void interrogateIff(std::uint32_t targetId, double time, const sim::VehicleState& own, const Scene& scene);
+    std::unordered_map<std::uint32_t, IffRecord> iffReplies_;
+    std::uint64_t iffInterrogations_ = 0;
 };
 
 } // namespace fsim::ms::radar

@@ -126,6 +126,14 @@ void Host::bind(std::uint32_t vehicle, std::shared_ptr<const Fit> fit, std::uint
                 c.support = control::Support::Supported, c.stage = 0;
                 taskCapability_[p.index] = static_cast<int>(capabilities_.size());
             }
+            // Special-mission operational capabilities: aerial refueling, airborne comm relay, cargo airdrop
+            if (models_[p.index] &&
+                ((type == CapabilityType::Refuel && p.family == Family::Refuel) ||
+                 (type == CapabilityType::CommRelay && p.family == Family::CommRelay) ||
+                 (type == CapabilityType::CargoDelivery && p.family == Family::CargoDelivery))) {
+                c.support = control::Support::Supported, c.stage = 0;
+                taskCapability_[p.index] = static_cast<int>(capabilities_.size());
+            }
             // Native store lifecycle, engagements and advisory launch zones exist. The original calibrated
             // weapon and launch-zone acceptance remains partial (MS-7/MS-8).
             if (p.family == Family::StoreStation && !cards_[p.index]->stations.empty() &&
@@ -372,8 +380,10 @@ CommandResult Host::submit(const AmtiCommand& command, const CommandOptions& opt
             valid = command.mode != AmtiMode::SingleTargetTrack && rotodome == (command.mode == AmtiMode::Surveillance) &&
                     command.track == 0 && !command.illuminate;
             break;
-        case AmtiTask::Cued: // (a fighter's radar; what it acquires, it tracks alone)
-            valid = !rotodome && scans;
+        case AmtiTask::Cued: // (a fighter's radar; or electronic AEW&C MESA sector stare in Surveillance mode)
+            valid = (!rotodome && scans) ||
+                    (rotodome && radar.spec().aperture.electronic && radar.spec().sectorStareBoostDb > 0.0 &&
+                     command.mode == AmtiMode::Surveillance && command.track == 0 && !command.illuminate);
             break;
         case AmtiTask::Track: // (a fighter's radar; its scan kept on the track, or every dwell on it - and then it may light it)
             valid = !rotodome && (command.mode == AmtiMode::TrackWhileScan || command.mode == AmtiMode::SingleTargetTrack) &&
@@ -399,6 +409,8 @@ CommandResult Host::submit(const AmtiCommand& command, const CommandOptions& opt
     s.track = command.track;
     s.elevationHalfWidthRad = command.elevationHalfWidthRad;
     s.illuminate = command.illuminate;
+    s.sectorStare = (rotodome && command.task == AmtiTask::Cued && command.mode == AmtiMode::Surveillance &&
+                     radar.spec().aperture.electronic && radar.spec().sectorStareBoostDb > 0.0);
     radar.search(s, simTime);
     r.status = control::CommandStatus::Accepted;
     r.activity = a.id;
@@ -560,6 +572,34 @@ CommandResult Host::submit(const PayloadTask& command, const CommandOptions& opt
         p.task = a.id;
         r.status = control::CommandStatus::Accepted;
         r.activity = a.id;
+        return r;
+    }
+    if (command.kind == TaskKind::Refuel || command.kind == TaskKind::Relay || command.kind == TaskKind::CargoDrop) {
+        const bool match = (command.kind == TaskKind::Refuel && info.family == Family::Refuel) ||
+                           (command.kind == TaskKind::Relay && info.family == Family::CommRelay) ||
+                           (command.kind == TaskKind::CargoDrop && info.family == Family::CargoDelivery);
+        if (!match) return r.reason = Reason::NotSupported, r;
+        const int capability = taskCapability_[command.payload];
+        if (capability < 0 || !models_[command.payload]) return r.reason = Reason::NotImplemented, r;
+        if ((r.reason = admit(static_cast<std::size_t>(capability), options)) != Reason::None) return r;
+        Payload& p = state_[command.payload];
+        const Reason br = models_[command.payload]->begin(command, simTime);
+        if (br != Reason::None) return r.reason = br, r;
+        if (p.task) {
+            const ActivityId prev = p.task;
+            p.task = 0;
+            end(prev, control::ActivityState::Canceled, Reason::Superseded, simTime);
+        }
+        ActivityRecord& a = start(static_cast<std::size_t>(capability), command.payload, options, simTime);
+        a.percent = models_[command.payload]->percent();
+        p.task = a.id;
+        r.status = control::CommandStatus::Accepted;
+        r.activity = a.id;
+        const Reason fin = models_[command.payload]->finished();
+        if (fin != Reason::None) {
+            const control::ActivityState st = (fin == Reason::GoalReached) ? control::ActivityState::Completed : control::ActivityState::Failed;
+            end(a.id, st, fin, simTime);
+        }
         return r;
     }
     if (static_cast<unsigned>(command.kind) >= static_cast<unsigned>(TaskKind::Count)) {
@@ -1057,6 +1097,69 @@ bool Host::pntSolution(PntSolution& out) const noexcept {
     return found;
 }
 
+bool Host::refuelTransferDemand(std::uint16_t& payloadOut, RefuelTransferDemand& out) const noexcept {
+    for (std::size_t i = 0; i < models_.size(); ++i) {
+        if (!models_[i] || state_[i].state != PayloadState::Operate) continue;
+        RefuelTransferDemand d;
+        if (models_[i]->refuelTransferDemand(d) && d.active) {
+            payloadOut = static_cast<std::uint16_t>(i);
+            out = d;
+            return true;
+        }
+    }
+    return false;
+}
+
+void Host::recordRefuelTransfer(std::uint16_t payload, const RefuelTransferOutcome& outcome, double simTime) {
+    if (payload < models_.size() && models_[payload]) {
+        models_[payload]->recordRefuelTransfer(outcome, simTime);
+    }
+}
+
+bool Host::commRelayParams(CommRelayParams& out) const noexcept {
+    for (std::size_t i = 0; i < models_.size(); ++i) {
+        if (!models_[i] || state_[i].state != PayloadState::Operate) continue;
+        CommRelayParams p;
+        if (models_[i]->commRelayParams(p) && p.active) {
+            out = p;
+            return true;
+        }
+    }
+    return false;
+}
+
+void Host::setCommRelayStats(std::uint64_t relayedPackets, double lastRelayTimeS) {
+    for (std::size_t i = 0; i < models_.size(); ++i) {
+        if (models_[i] && i < payloads_.size() && payloads_[i].family == Family::CommRelay) {
+            models_[i]->setCommRelayStats(relayedPackets, lastRelayTimeS);
+        }
+    }
+}
+
+void Host::takeCargoDropRequests(std::vector<CargoDropRequest>& out) {
+    for (std::size_t i = 0; i < models_.size(); ++i) {
+        if (!models_[i] || state_[i].state != PayloadState::Operate) continue;
+        CargoDropRequest req;
+        if (models_[i]->takeCargoDropRequest(req)) {
+            req.payload = static_cast<std::uint16_t>(i);
+            out.push_back(req);
+        }
+    }
+}
+
+void Host::recordCargoDropOutcome(std::uint16_t payload, bool released, double droppedMassKg, double simTime) {
+    if (payload >= models_.size() || !models_[payload]) return;
+    models_[payload]->recordCargoDropOutcome(released, droppedMassKg, simTime);
+    if (state_[payload].task != 0) {
+        if (ActivityRecord* a = live(state_[payload].task)) a->percent = models_[payload]->percent();
+        const Reason fin = models_[payload]->finished();
+        if (fin != Reason::None) {
+            const control::ActivityState st = (fin == Reason::GoalReached) ? control::ActivityState::Completed : control::ActivityState::Failed;
+            end(state_[payload].task, st, fin, simTime);
+        }
+    }
+}
+
 std::vector<Contact> Host::contacts(std::uint16_t payload) const {
     std::vector<Contact> out;
     if (payload >= models_.size() || !models_[payload] || state_[payload].state != PayloadState::Operate) return out;
@@ -1068,6 +1171,7 @@ std::vector<Contact> Host::contacts(std::uint16_t payload) const {
 std::vector<PayloadValue> Host::report(std::uint16_t payload) const {
     std::vector<PayloadValue> out;
     if (payload < models_.size() && models_[payload]) models_[payload]->report(out);
+    if (payload < radars_.size() && radars_[payload]) radars_[payload]->payloadReport(out);
     return out;
 }
 

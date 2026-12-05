@@ -692,3 +692,296 @@ TEST_CASE("SIM-M08 Granted control mode, LengthPrefixed Weather/SAR commands, an
     REQUIRE(referee.netStats(netId).transmissions == 0);
     REQUIRE(c130Agent.inbox().empty());
 }
+
+TEST_CASE("A-GRA MS, Special-Mission (Refuel/CommRelay/COMINT/Cargo), C2, and Peer V1 OMS operational closure",
+          "[sim-m08][oms][special_agra]") {
+    auto opts = makeWorldOptions();
+    opts.dt = 1.0 / 60.0;
+    opts.frameSkip = 6; // 0.1 s per step
+    fsim::World world(opts);
+
+    // 1. Spawn KC-135R tanker, E-7A AWACS relay, RC-135W COMINT, C-130J cargo, two F-16C fighters, and C2 node.
+    auto tanker = world.createVehicle(makeVehicle("kc135r", "kc135_oms", 35.0, -118.0, 6500.0, 0.0, 195.0));
+    auto awacs = world.createVehicle(makeVehicle("e7a", "e7a_oms", 35.0, -117.8, 10000.0, 0.0, 210.0));
+    auto rc135 = world.createVehicle(makeVehicle("rc135w", "rc135_oms", 35.05, -117.8, 9000.0, 0.0, 210.0));
+    auto c130 = world.createVehicle(makeVehicle("c130j", "c130_oms", 35.1, -118.0, 1200.0, 0.0, 95.0));
+    auto lead = world.createVehicle(makeVehicle("f16c", "lead_oms", 35.02, -117.9, 6000.0, 90.0, 220.0));
+    auto wing = world.createVehicle(makeVehicle("f16c", "wing_oms", 35.04, -117.9, 6000.0, 90.0, 220.0));
+    auto c2Node = world.createC2Node(fsim::comm::C2NodeSpec{"c2_oms", 35.0 * kDeg, -117.9 * kDeg, 10000.0});
+    REQUIRE(c2Node != 0);
+
+    REQUIRE(c130.loadLoadout("airdrop") == fsim::ms::Reason::None);
+    REQUIRE(lead.loadLoadout("mk82 x4") == fsim::ms::Reason::None);
+
+    // Hold steady flight on C-130J so airdrop envelope stays nominal.
+    fsim::control::HsaCommand c130Hold;
+    c130Hold.headingRad = 0.0;
+    c130Hold.altitudeM = 1200.0;
+    c130Hold.speed = 95.0;
+    REQUIRE(c130.submit(c130Hold).accepted());
+
+    // Configure modeled Link-16 RF DMS net for C2 + Peer + COMINT observation.
+    fsim::comm::NetSpec l16;
+    l16.name = "oms_link16";
+    l16.frequencyHz = 1090.0e6;
+    l16.rangeM = 200000.0;
+    l16.latencyS = 0.01;
+    l16.jitterS = 0.0;
+    const auto netId = world.createNet(l16);
+    REQUIRE(world.joinNet(awacs.id(), netId));
+    REQUIRE(world.joinNet(lead.id(), netId));
+    REQUIRE(world.joinNet(wing.id(), netId));
+    REQUIRE(world.joinNet(c2Node, netId));
+
+    // Require C2 approval for lead's strikes so StrikeConsentRequestMT / StrikeConsentAnswerMT execute end-to-end.
+    auto rbac = fsim::comm::RbacConfig::agraDefaults();
+    rbac.strikePolicy = fsim::comm::StrikePolicy::RequiresApproval;
+    world.setRbac(lead.id(), rbac);
+
+    auto tankerAgent = world.createAgent(tanker, "tanker_ma");
+    auto awacsAgent = world.createAgent(awacs, "awacs_ma");
+    auto rc135Agent = world.createAgent(rc135, "rc135_ma");
+    auto c130Agent = world.createAgent(c130, "c130_ma");
+    auto leadAgent = world.createAgent(lead, "lead_ma");
+    auto wingAgent = world.createAgent(wing, "wing_ma");
+    auto c2Agent = world.createAgent(c2Node, "c2_ma");
+
+    const auto refuelIdx = findPayload(tankerAgent, fsim::ms::Family::Refuel);
+    const auto relayIdx = findPayload(awacsAgent, fsim::ms::Family::CommRelay);
+    const auto sigintIdx = findPayload(rc135Agent, fsim::ms::Family::Esm);
+    const auto cargoIdx = findPayload(c130Agent, fsim::ms::Family::CargoDelivery);
+    const auto stationsIdx = findPayload(leadAgent, fsim::ms::Family::StoreStation);
+    REQUIRE(refuelIdx.has_value());
+    REQUIRE(relayIdx.has_value());
+    REQUIRE(sigintIdx.has_value());
+    REQUIRE(cargoIdx.has_value());
+    REQUIRE(stationsIdx.has_value());
+
+    // Power special-mission payloads to Operate.
+    REQUIRE(tankerAgent.submit(fsim::ms::StateCommand{*refuelIdx, fsim::ms::PayloadState::Operate}).accepted());
+    REQUIRE(awacsAgent.submit(fsim::ms::StateCommand{*relayIdx, fsim::ms::PayloadState::Operate}).accepted());
+    REQUIRE(rc135Agent.submit(fsim::ms::StateCommand{*sigintIdx, fsim::ms::PayloadState::Operate}).accepted());
+    REQUIRE(c130Agent.submit(fsim::ms::StateCommand{*cargoIdx, fsim::ms::PayloadState::Operate}).accepted());
+    REQUIRE(leadAgent.submit(fsim::ms::StateCommand{*stationsIdx, fsim::ms::PayloadState::Operate}).accepted());
+    world.step(25u); // 2.5 s warm-up
+
+    // Set up OMS adapters strictly over Agent&.
+    auto [tkA, tkC] = LoopbackOmsTransport::createPair();
+    auto [awA, awC] = LoopbackOmsTransport::createPair();
+    auto [rcA, rcC] = LoopbackOmsTransport::createPair();
+    auto [cgA, cgC] = LoopbackOmsTransport::createPair();
+    auto [ldA, ldC] = LoopbackOmsTransport::createPair();
+    auto [wgA, wgC] = LoopbackOmsTransport::createPair();
+    auto [c2A, c2C] = LoopbackOmsTransport::createPair();
+
+    OmsServiceAdapter tkAdapter(tankerAgent, *tkA, OmsAdapterConfig{4001});
+    OmsClientPeer tkClient(*tkC, 9001);
+    OmsServiceAdapter awAdapter(awacsAgent, *awA, OmsAdapterConfig{4002});
+    OmsClientPeer awClient(*awC, 9002);
+    OmsServiceAdapter rcAdapter(rc135Agent, *rcA, OmsAdapterConfig{4003});
+    OmsClientPeer rcClient(*rcC, 9003);
+    OmsServiceAdapter cgAdapter(c130Agent, *cgA, OmsAdapterConfig{4004});
+    OmsClientPeer cgClient(*cgC, 9004);
+    OmsServiceAdapter ldAdapter(leadAgent, *ldA, OmsAdapterConfig{4005});
+    OmsClientPeer ldClient(*ldC, 9005);
+    OmsServiceAdapter wgAdapter(wingAgent, *wgA, OmsAdapterConfig{4006});
+    OmsClientPeer wgClient(*wgC, 9006);
+    OmsServiceAdapter c2Adapter(c2Agent, *c2A, OmsAdapterConfig{4007});
+    OmsClientPeer c2Client(*c2C, 9007);
+
+    // 2. RefuelCommandMT + RefuelStatusMT on KC-135R.
+    REQUIRE(tkClient.sendMessage(MessageType::RefuelCommandMT, world.time(),
+                                 R"({"command_id":"101","payload":)" + std::to_string(*refuelIdx) +
+                                     R"(,"action":"deploy","method":"flying_boom","max_rate_kg_s":48.0,"reserve_fuel_kg":12000.0})"));
+    REQUIRE(tkAdapter.poll(world.time()) == 1);
+    world.step(2u);
+    REQUIRE(tkAdapter.publishSensorReports(world.time()));
+    {
+        const auto msgs = tkClient.receiveAll();
+        const auto* resp = findLastByType(msgs, MessageType::CommandResponseMT);
+        REQUIRE(resp != nullptr);
+        CHECK(Json::parse(resp->bodyJson).string("status", "") == "ACCEPTED");
+        const auto* st = findLastByType(msgs, MessageType::RefuelStatusMT);
+        REQUIRE(st != nullptr);
+        CHECK(st->bodyJson.find("\"truth\"") == std::string::npos);
+        const Json body = Json::parse(st->bodyJson);
+        CHECK(body.string("state", "") == "deploying");
+        CHECK(body.string("method", "") == "flying_boom");
+        CHECK(body.number("commanded_rate_kg_s", 0.0) == Catch::Approx(48.0));
+    }
+
+    // 3. CommRelayCommandMT + CommRelayStatusMT on E-7A.
+    REQUIRE(awClient.sendMessage(MessageType::CommRelayCommandMT, world.time(),
+                                 R"({"command_id":"102","payload":)" + std::to_string(*relayIdx) +
+                                     R"(,"enabled":true,"frequency_hz":1090000000.0,"bandwidth_hz":50000000.0,"max_hops":2})"));
+    REQUIRE(awAdapter.poll(world.time()) == 1);
+    world.step(2u);
+    REQUIRE(awAdapter.publishSensorReports(world.time()));
+    {
+        const auto msgs = awClient.receiveAll();
+        const auto* resp = findLastByType(msgs, MessageType::CommandResponseMT);
+        REQUIRE(resp != nullptr);
+        CHECK(Json::parse(resp->bodyJson).string("status", "") == "ACCEPTED");
+        const auto* st = findLastByType(msgs, MessageType::CommRelayStatusMT);
+        REQUIRE(st != nullptr);
+        const Json body = Json::parse(st->bodyJson);
+        CHECK(body.boolean("active", false));
+        CHECK(body.boolean("relay_available", false));
+        CHECK(body.number("max_hops", 0.0) == Catch::Approx(2.0));
+    }
+
+    // 4. CargoDeliveryCommandMT on C-130J drops real A-22 CDS cargo over the ramp.
+    const double c130MassBefore = c130.massKg();
+    REQUIRE(cgClient.sendMessage(MessageType::CargoDeliveryCommandMT, world.time(),
+                                 R"({"command_id":"103","payload":)" + std::to_string(*cargoIdx) +
+                                     R"(,"quantity":1,"store_type":"cds-a22","interval_s":0.5})"));
+    REQUIRE(cgAdapter.poll(world.time()) == 1);
+    {
+        const auto msgs = cgClient.receiveAll();
+        const auto* resp = findLastByType(msgs, MessageType::CommandResponseMT);
+        REQUIRE(resp != nullptr);
+        CHECK(Json::parse(resp->bodyJson).string("status", "") == "ACCEPTED");
+    }
+    world.step(35u);
+    CHECK(c130MassBefore - c130.massKg() > 950.0);
+
+    // 5. TacticalOrderMT (HSA) on lead + C2 TaskOrderMT round-trip + StrikeConsentRequestMT/AnswerMT!
+    // Role 2 ("CRC") in RbacConfig::agraDefaults() holds strike approval + task authority.
+    REQUIRE(c2Agent.declareRole(2, "OVERLORD", {leadAgent.system(), wingAgent.system()}));
+    world.step(5u);
+    REQUIRE(ldClient.sendMessage(MessageType::TacticalOrderMT, world.time(),
+                                 R"({"command_id":"104","order_type":"hsa","heading_rad":1.57,"speed_ms":220.0,"altitude_m":6000.0})"));
+    REQUIRE(ldAdapter.poll(world.time()) == 1);
+    {
+        const auto msgs = ldClient.receiveAll();
+        const auto* resp = findLastByType(msgs, MessageType::CommandResponseMT);
+        REQUIRE(resp != nullptr);
+        CHECK(Json::parse(resp->bodyJson).string("status", "") == "ACCEPTED");
+    }
+
+    // C2 sends TaskOrderMT to lead via OMS -> lead receives outbound TaskOrderMT -> lead accepts via OMS!
+    REQUIRE(c2Client.sendMessage(MessageType::TaskOrderMT, world.time(),
+                                 R"({"command_id":"105","action":"send","peer_system":")" +
+                                     formatUint64(leadAgent.system()) + R"(","task_type":"patrol","altitude_m":6500.0})"));
+    REQUIRE(c2Adapter.poll(world.time()) == 1);
+    (void)c2Client.receiveAll();
+    world.step(3u);
+    REQUIRE(ldAdapter.publishSensorReports(world.time()));
+    std::string receivedTaskId;
+    {
+        const auto msgs = ldClient.receiveAll();
+        const auto* taskMsg = findLastByType(msgs, MessageType::TaskOrderMT);
+        REQUIRE(taskMsg != nullptr);
+        const Json body = Json::parse(taskMsg->bodyJson);
+        const auto& tasks = body.child("tasks").asArray();
+        REQUIRE(tasks.size() == 1);
+        CHECK(tasks[0].string("task_type", "") == "patrol");
+        receivedTaskId = tasks[0].string("task_id", "");
+    }
+    REQUIRE_FALSE(receivedTaskId.empty());
+    REQUIRE(ldClient.sendMessage(MessageType::TaskOrderMT, world.time(),
+                                 R"({"command_id":"106","action":"accept","peer_system":")" +
+                                     formatUint64(c2Agent.system()) + R"(","task_id":")" + receivedTaskId + R"("})"));
+    REQUIRE(ldAdapter.poll(world.time()) == 1);
+    {
+        const auto msgs = ldClient.receiveAll();
+        const auto* resp = findLastByType(msgs, MessageType::CommandResponseMT);
+        REQUIRE(resp != nullptr);
+        CHECK(Json::parse(resp->bodyJson).string("status", "") == "ACCEPTED");
+    }
+
+    // Lead initiates strike (awaiting C2 consent) -> C2 receives StrikeConsentRequestMT -> C2 approves via StrikeConsentAnswerMT!
+    fsim::ms::StrikeCommand sc;
+    sc.payload = *stationsIdx;
+    sc.store = "mk82";
+    sc.quantity = 1;
+    sc.consent = false;
+    const auto strikeRes = leadAgent.submit(sc);
+    REQUIRE(strikeRes.accepted());
+    world.step(25u);
+    REQUIRE(c2Adapter.publishSensorReports(world.time()));
+    std::string consentReqId;
+    {
+        const auto msgs = c2Client.receiveAll();
+        const auto* reqMsg = findLastByType(msgs, MessageType::StrikeConsentRequestMT);
+        REQUIRE(reqMsg != nullptr);
+        CHECK(reqMsg->bodyJson.find("\"truth\"") == std::string::npos);
+        const Json body = Json::parse(reqMsg->bodyJson);
+        const auto& reqs = body.child("requests").asArray();
+        REQUIRE(reqs.size() == 1);
+        CHECK(reqs[0].string("store", "") == "mk82");
+        consentReqId = reqs[0].string("request_id", "");
+    }
+    REQUIRE_FALSE(consentReqId.empty());
+    REQUIRE(c2Client.sendMessage(MessageType::StrikeConsentAnswerMT, world.time(),
+                                 R"({"command_id":"107","target_system":")" + formatUint64(leadAgent.system()) +
+                                     R"(","request_id":")" + consentReqId + R"(","granted":true})"));
+    REQUIRE(c2Adapter.poll(world.time()) == 1);
+    {
+        const auto msgs = c2Client.receiveAll();
+        const auto* resp = findLastByType(msgs, MessageType::CommandResponseMT);
+        REQUIRE(resp != nullptr);
+        CHECK(Json::parse(resp->bodyJson).string("status", "") == "ACCEPTED");
+    }
+
+    // 6. Bidirectional Peer V1 over OMS + RF DMS + RC-135W COMINT_ContactMT (zero truth & zero plaintext)!
+    const std::string destArr = R"([")" + formatUint64(wingAgent.system()) + R"("])";
+    REQUIRE(ldClient.sendMessage(MessageType::PeerStateShareMT, world.time(),
+                                 R"({"command_id":"201","destinations":)" + destArr +
+                                     R"(,"emcon_state":"receive_only","tactical_intent":"commit","aam_remaining":4,"fuel_kg":2500.0,"playtime_s":1500.0})"));
+    REQUIRE(ldClient.sendMessage(MessageType::PeerTargetAssignMT, world.time(),
+                                 R"({"command_id":"202","destinations":)" + destArr +
+                                     R"(,"action":"assign","shooter_system":")" + formatUint64(wingAgent.system()) +
+                                     R"(","assignment_id":"88","track_id":"19"})"));
+    REQUIRE(ldClient.sendMessage(MessageType::PeerSensorCueMT, world.time(),
+                                 R"({"command_id":"203","destinations":)" + destArr +
+                                     R"(,"cue_kind":"comint_df","cue_id":"55","bearing_rad":0.785,"elevation_rad":0.02})"));
+    REQUIRE(ldClient.sendMessage(MessageType::PeerLeaderHandoverMT, world.time(),
+                                 R"({"command_id":"204","destinations":)" + destArr +
+                                     R"(,"reason":"planned","package_id":7,"handover_epoch":2,"previous_leader":")" +
+                                     formatUint64(leadAgent.system()) + R"(","new_leader":")" + formatUint64(wingAgent.system()) + R"("})"));
+    REQUIRE(ldAdapter.poll(world.time()) == 4);
+    (void)ldClient.receiveAll();
+
+    world.step(4u);
+    REQUIRE(wgAdapter.publishSensorReports(world.time()));
+    REQUIRE(rcAdapter.publishSensorReports(world.time()));
+
+    {
+        const auto wgMsgs = wgClient.receiveAll();
+        bool sawState = false, sawAssign = false, sawCue = false, sawHandover = false;
+        for (const auto& env : wgMsgs) {
+            CHECK(env.bodyJson.find("\"truth\"") == std::string::npos);
+            if (env.messageType == MessageType::PeerStateShareMT) {
+                sawState = (Json::parse(env.bodyJson).string("tactical_intent", "") == "commit");
+            } else if (env.messageType == MessageType::PeerTargetAssignMT) {
+                sawAssign = (Json::parse(env.bodyJson).string("assignment_id", "") == "88");
+            } else if (env.messageType == MessageType::PeerSensorCueMT) {
+                const Json b = Json::parse(env.bodyJson);
+                sawCue = (b.string("cue_id", "") == "55") && b.find("range_est_m")->isNull();
+            } else if (env.messageType == MessageType::PeerLeaderHandoverMT) {
+                sawHandover = (Json::parse(env.bodyJson).number("package_id", 0) == 7.0);
+            }
+        }
+        CHECK(sawState);
+        CHECK(sawAssign);
+        CHECK(sawCue);
+        CHECK(sawHandover);
+        // Non-consuming read preserved wingAgent.inbox()!
+        CHECK(wingAgent.inbox().size() >= 4);
+    }
+
+    {
+        const auto rcMsgs = rcClient.receiveAll();
+        const auto* comintMsg = findLastByType(rcMsgs, MessageType::COMINT_ContactMT);
+        REQUIRE(comintMsg != nullptr);
+        // Zero truth leakage and zero plaintext DMS content!
+        CHECK(comintMsg->bodyJson.find("\"truth\"") == std::string::npos);
+        CHECK(comintMsg->bodyJson.find("bytes") == std::string::npos);
+        const Json body = Json::parse(comintMsg->bodyJson);
+        const auto& arr = body.child("contacts").asArray();
+        REQUIRE_FALSE(arr.empty());
+        CHECK(arr[0].string("band", "") == "l_band");
+        CHECK(arr[0].string("network_class", "") == "link16_tdma");
+    }
+}

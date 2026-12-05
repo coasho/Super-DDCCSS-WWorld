@@ -195,6 +195,44 @@
       "uncertainty": 4,
       "basis": "assumed",
       "note": "Cued-acquisition confirmation look budget before returning to volume scan; engineering assumption, not OEM firmware data (B-67)"
+    },
+    "iff_capable": {
+      "value": 1,
+      "unit": "1",
+      "uncertainty": 0,
+      "basis": "published",
+      "source": "wp-r-mesa",
+      "note": "Integrated MESA L-band cooperative IFF interrogator sharing the dorsal array aperture"
+    },
+    "iff_mode5": {
+      "value": 1,
+      "unit": "1",
+      "uncertainty": 0,
+      "basis": "published",
+      "source": "wp-r-mesa",
+      "note": "NATO STANAG 4193 Mode 5 cooperative IFF interrogation at 1030/1090 MHz"
+    },
+    "iff_erp_dbw": {
+      "value": 33.0,
+      "unit": "dBW",
+      "uncertainty": 3.0,
+      "basis": "assumed",
+      "note": "High-power AEW&C 1030 MHz Mode 5 interrogation effective radiated power (~2 kW class)"
+    },
+    "iff_rx_gain_dbi": {
+      "value": 12.0,
+      "unit": "dBi",
+      "uncertainty": 3.0,
+      "basis": "assumed",
+      "note": "MESA L-band electronic array 1090 MHz IFF receive antenna gain"
+    },
+    "sector_stare_boost_db": {
+      "value": 4.5,
+      "unit": "dB",
+      "uncertainty": 1.0,
+      "basis": "derived",
+      "source": "wp-r-mesa",
+      "note": "Electronic beam energy/dwell concentration in a commanded azimuth priority sector (~2.8x coherent integration energy -> +4.5 dB sensitivity boost)"
     }
   },
   "sources": {

@@ -2,7 +2,9 @@
 
 #include "foundation/core/Json.h"
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <unordered_set>
 
@@ -175,6 +177,160 @@ bool parseTaskKindStr(std::string_view s, ms::TaskKind& out) noexcept {
     if (s == "search" || s == "PO_SEARCH" || s == "WEATHER_SEARCH" || s == "SMTI_SEARCH") { out = ms::TaskKind::Search; return true; }
     if (s == "track" || s == "PO_TRACK") { out = ms::TaskKind::Track; return true; }
     if (s == "image" || s == "SAR_IMAGE") { out = ms::TaskKind::Image; return true; }
+    if (s == "refuel" || s == "REFUEL") { out = ms::TaskKind::Refuel; return true; }
+    if (s == "relay" || s == "COMM_RELAY") { out = ms::TaskKind::Relay; return true; }
+    if (s == "cargo_drop" || s == "CARGO_DROP") { out = ms::TaskKind::CargoDrop; return true; }
+    return false;
+}
+
+bool parseSystemIdStr(const Json& obj, std::string_view key, comm::SystemId& out, std::string* error) {
+    std::uint64_t v = 0;
+    if (!reqUint64Str(obj, key, v, error)) return false;
+    if (v > 0xFFFFFFFFull) {
+        if (error) *error = "system id out of 32-bit range for field '" + std::string(key) + "'";
+        return false;
+    }
+    out = static_cast<comm::SystemId>(v);
+    return true;
+}
+
+bool optSystemIdStr(const Json& obj, std::string_view key, comm::SystemId fallback, comm::SystemId& out, std::string* error) {
+    std::uint64_t v = fallback;
+    if (!optUint64Str(obj, key, fallback, v, error)) return false;
+    if (v > 0xFFFFFFFFull) {
+        if (error) *error = "system id out of 32-bit range for field '" + std::string(key) + "'";
+        return false;
+    }
+    out = static_cast<comm::SystemId>(v);
+    return true;
+}
+
+bool optSystemIdArray(const Json& obj, std::string_view key, std::vector<comm::SystemId>& out, std::string* error) {
+    out.clear();
+    const Json* arr = obj.find(key);
+    if (!arr || arr->isNull()) return true;
+    if (!arr->isArray()) {
+        if (error) *error = "field '" + std::string(key) + "' must be an array";
+        return false;
+    }
+    for (const Json& el : arr->asArray()) {
+        std::uint64_t id = 0;
+        if (!el.isString() || !parseUint64Strict(el.asString(), id) || id == 0 || id > 0xFFFFFFFFull) {
+            if (error) *error = "invalid destination system_id string in '" + std::string(key) + "'";
+            return false;
+        }
+        out.push_back(static_cast<comm::SystemId>(id));
+    }
+    return true;
+}
+
+double findPayloadVal(const std::vector<ms::PayloadValue>& values, std::string_view name,
+                      double fallback = std::numeric_limits<double>::quiet_NaN()) noexcept {
+    for (const auto& v : values) {
+        if (v.name && name == v.name) return v.value;
+    }
+    return fallback;
+}
+
+const char* comintBandForFreq(double f) noexcept {
+    if (!std::isfinite(f) || !(f > 0.0)) return "unknown";
+    if (f >= 30.0e6 && f < 300.0e6) return "vhf";
+    if (f >= 300.0e6 && f < 960.0e6) return "uhf";
+    if (f >= 960.0e6 && f < 2.0e9) return "l_band";
+    if (f >= 2.0e9 && f < 4.0e9) return "s_band";
+    if (f >= 4.0e9 && f < 8.0e9) return "c_band";
+    if (f >= 8.0e9 && f < 12.0e9) return "x_band";
+    if (f >= 12.0e9 && f <= 18.0e9) return "ku_band";
+    return "unknown";
+}
+
+const char* comintNetForFreq(double f) noexcept {
+    if (!std::isfinite(f) || !(f > 0.0)) return "unknown";
+    if (f >= 30.0e6 && f < 225.0e6) return "vhf_voice";
+    if (f >= 225.0e6 && f < 960.0e6) return "uhf_tactical";
+    if (f >= 960.0e6 && f <= 1215.0e6) return "link16_tdma";
+    if (f >= 4.0e9 && f < 12.0e9) return "wideband_cdl";
+    if (f >= 12.0e9 && f <= 18.0e9) return "directional_lpi";
+    return "unknown";
+}
+
+bool parseTaskOrderTypeStr(std::string_view s, std::uint32_t& out) noexcept {
+    if (s == "patrol" || s == "PATROL") { out = comm::TaskOrder::Patrol; return true; }
+    if (s == "strike" || s == "STRIKE") { out = comm::TaskOrder::Strike; return true; }
+    if (s == "reconnaissance" || s == "RECONNAISSANCE") { out = comm::TaskOrder::Reconnaissance; return true; }
+    if (s == "escort" || s == "ESCORT") { out = comm::TaskOrder::Escort; return true; }
+    if (s == "transit" || s == "TRANSIT") { out = comm::TaskOrder::Transit; return true; }
+    if (s == "other" || s == "OTHER") { out = comm::TaskOrder::Other; return true; }
+    return false;
+}
+
+const char* taskOrderTypeName(std::uint32_t t) noexcept {
+    switch (t) {
+    case comm::TaskOrder::Patrol: return "patrol";
+    case comm::TaskOrder::Strike: return "strike";
+    case comm::TaskOrder::Reconnaissance: return "reconnaissance";
+    case comm::TaskOrder::Escort: return "escort";
+    case comm::TaskOrder::Transit: return "transit";
+    case comm::TaskOrder::Other: return "other";
+    }
+    return "other";
+}
+
+const char* receivedTaskStateName(comm::ReceivedTask::State s) noexcept {
+    switch (s) {
+    case comm::ReceivedTask::Received: return "received";
+    case comm::ReceivedTask::Accepted: return "accepted";
+    case comm::ReceivedTask::Rejected: return "rejected";
+    case comm::ReceivedTask::Completed: return "completed";
+    case comm::ReceivedTask::Failed: return "failed";
+    }
+    return "received";
+}
+
+bool parsePeerEmconStr(std::string_view s, comm::PeerEmconStateV1& out) noexcept {
+    if (s == "active" || s == "ACTIVE") { out = comm::PeerEmconStateV1::Active; return true; }
+    if (s == "receive_only" || s == "RECEIVE_ONLY") { out = comm::PeerEmconStateV1::ReceiveOnly; return true; }
+    if (s == "silent" || s == "SILENT") { out = comm::PeerEmconStateV1::Silent; return true; }
+    return false;
+}
+
+bool parsePeerIntentStr(std::string_view s, comm::PeerTacticalIntentV1& out) noexcept {
+    for (std::uint8_t i = 0; i < static_cast<std::uint8_t>(comm::PeerTacticalIntentV1::Count); ++i) {
+        const auto v = static_cast<comm::PeerTacticalIntentV1>(i);
+        if (s == comm::peerTacticalIntentNameV1(v)) { out = v; return true; }
+    }
+    return false;
+}
+
+bool parsePeerAssignActionStr(std::string_view s, comm::PeerAssignActionV1& out) noexcept {
+    for (std::uint8_t i = 0; i < static_cast<std::uint8_t>(comm::PeerAssignActionV1::Count); ++i) {
+        const auto v = static_cast<comm::PeerAssignActionV1>(i);
+        if (s == comm::peerAssignActionNameV1(v)) { out = v; return true; }
+    }
+    return false;
+}
+
+bool parsePeerNackReasonStr(std::string_view s, comm::PeerAssignNackReasonV1& out) noexcept {
+    for (std::uint8_t i = 0; i < static_cast<std::uint8_t>(comm::PeerAssignNackReasonV1::Count); ++i) {
+        const auto v = static_cast<comm::PeerAssignNackReasonV1>(i);
+        if (s == comm::peerAssignNackReasonNameV1(v)) { out = v; return true; }
+    }
+    return false;
+}
+
+bool parsePeerCueKindStr(std::string_view s, comm::PeerCueKindV1& out) noexcept {
+    for (std::uint8_t i = 0; i < static_cast<std::uint8_t>(comm::PeerCueKindV1::Count); ++i) {
+        const auto v = static_cast<comm::PeerCueKindV1>(i);
+        if (s == comm::peerCueKindNameV1(v)) { out = v; return true; }
+    }
+    return false;
+}
+
+bool parsePeerHandoverReasonStr(std::string_view s, comm::PeerHandoverReasonV1& out) noexcept {
+    for (std::uint8_t i = 0; i < static_cast<std::uint8_t>(comm::PeerHandoverReasonV1::Count); ++i) {
+        const auto v = static_cast<comm::PeerHandoverReasonV1>(i);
+        if (s == comm::peerHandoverReasonNameV1(v)) { out = v; return true; }
+    }
     return false;
 }
 
@@ -220,6 +376,20 @@ const char* messageTypeName(MessageType type) noexcept {
     case MessageType::ContactMT: return "ContactMT";
     case MessageType::PayloadReportMT: return "PayloadReportMT";
     case MessageType::StoreInventoryMT: return "StoreInventoryMT";
+    case MessageType::RefuelCommandMT: return "RefuelCommandMT";
+    case MessageType::RefuelStatusMT: return "RefuelStatusMT";
+    case MessageType::CommRelayCommandMT: return "CommRelayCommandMT";
+    case MessageType::CommRelayStatusMT: return "CommRelayStatusMT";
+    case MessageType::COMINT_ContactMT: return "COMINT_ContactMT";
+    case MessageType::CargoDeliveryCommandMT: return "CargoDeliveryCommandMT";
+    case MessageType::TacticalOrderMT: return "TacticalOrderMT";
+    case MessageType::TaskOrderMT: return "TaskOrderMT";
+    case MessageType::StrikeConsentRequestMT: return "StrikeConsentRequestMT";
+    case MessageType::StrikeConsentAnswerMT: return "StrikeConsentAnswerMT";
+    case MessageType::PeerStateShareMT: return "PeerStateShareMT";
+    case MessageType::PeerTargetAssignMT: return "PeerTargetAssignMT";
+    case MessageType::PeerSensorCueMT: return "PeerSensorCueMT";
+    case MessageType::PeerLeaderHandoverMT: return "PeerLeaderHandoverMT";
     case MessageType::ProtocolErrorMT: return "ProtocolErrorMT";
     }
     return "ProtocolErrorMT";
@@ -247,6 +417,20 @@ bool parseMessageType(std::string_view name, MessageType& out) noexcept {
         MessageType::ContactMT,
         MessageType::PayloadReportMT,
         MessageType::StoreInventoryMT,
+        MessageType::RefuelCommandMT,
+        MessageType::RefuelStatusMT,
+        MessageType::CommRelayCommandMT,
+        MessageType::CommRelayStatusMT,
+        MessageType::COMINT_ContactMT,
+        MessageType::CargoDeliveryCommandMT,
+        MessageType::TacticalOrderMT,
+        MessageType::TaskOrderMT,
+        MessageType::StrikeConsentRequestMT,
+        MessageType::StrikeConsentAnswerMT,
+        MessageType::PeerStateShareMT,
+        MessageType::PeerTargetAssignMT,
+        MessageType::PeerSensorCueMT,
+        MessageType::PeerLeaderHandoverMT,
         MessageType::ProtocolErrorMT,
     };
     for (MessageType t : kAll) {
@@ -696,6 +880,423 @@ bool parseCommandBody(MessageType type, std::string_view bodyJson, ParsedCommand
         return true;
     }
 
+    if (type == MessageType::RefuelCommandMT) {
+        static const std::unordered_set<std::string_view> kKeys = {
+            "command_id", "payload", "action", "method", "max_rate_kg_s", "reserve_fuel_kg",
+        };
+        if (!checkAllowedKeys(obj, kKeys, error)) return false;
+        std::uint64_t payload = 0;
+        if (!reqNonNegInt(obj, "payload", 0xFFFFu, payload, error)) return false;
+        std::string actionStr;
+        if (!reqString(obj, "action", actionStr, error)) return false;
+        ms::PayloadTask task{};
+        task.payload = static_cast<std::uint16_t>(payload);
+        task.kind = ms::TaskKind::Refuel;
+        if (actionStr == "deploy" || actionStr == "DEPLOY") task.rounds = static_cast<int>(ms::RefuelActionV1::Deploy);
+        else if (actionStr == "stow" || actionStr == "STOW") task.rounds = static_cast<int>(ms::RefuelActionV1::Stow);
+        else if (actionStr == "breakaway" || actionStr == "BREAKAWAY") task.rounds = static_cast<int>(ms::RefuelActionV1::Breakaway);
+        else { if (error) *error = "invalid refuel action '" + actionStr + "'"; return false; }
+
+        if (const Json* m = obj.find("method"); m && !m->isNull()) {
+            if (!m->isString()) { if (error) *error = "non-string refuel method"; return false; }
+            const std::string& ms = m->asString();
+            if (ms == "flying_boom" || ms == "FLYING_BOOM") task.chaff = 0;
+            else if (ms == "probe_and_drogue" || ms == "PROBE_AND_DROGUE") task.chaff = 1;
+            else { if (error) *error = "invalid refuel method '" + ms + "'"; return false; }
+        }
+        if (!optFiniteDouble(obj, "reserve_fuel_kg", std::numeric_limits<double>::quiet_NaN(), task.rangeScaleM, error)) return false;
+        if (!optFiniteDouble(obj, "max_rate_kg_s", std::numeric_limits<double>::quiet_NaN(), task.resolutionM, error)) return false;
+
+        Json canon(Json::Object{});
+        canon.set("payload", static_cast<int>(task.payload));
+        canon.set("action", task.rounds);
+        canon.set("method", task.chaff);
+        canon.set("reserve_fuel_kg", numOrNull(task.rangeScaleM));
+        canon.set("max_rate_kg_s", numOrNull(task.resolutionM));
+        out.canonicalBody = canon.dump();
+        out.payload = task;
+        return true;
+    }
+
+    if (type == MessageType::CommRelayCommandMT) {
+        static const std::unordered_set<std::string_view> kKeys = {
+            "command_id", "payload", "enabled", "frequency_hz", "bandwidth_hz", "max_hops", "max_range_m",
+        };
+        if (!checkAllowedKeys(obj, kKeys, error)) return false;
+        std::uint64_t payload = 0;
+        if (!reqNonNegInt(obj, "payload", 0xFFFFu, payload, error)) return false;
+        bool enabled = true;
+        if (!optBool(obj, "enabled", true, enabled, error)) return false;
+        ms::PayloadTask task{};
+        task.payload = static_cast<std::uint16_t>(payload);
+        task.kind = ms::TaskKind::Relay;
+        task.rounds = enabled ? 1 : 0;
+        std::uint64_t hops = 0;
+        if (!optNonNegInt(obj, "max_hops", 4u, 0u, hops, error)) return false;
+        task.salvos = static_cast<int>(hops);
+        if (!optFiniteDouble(obj, "frequency_hz", std::numeric_limits<double>::quiet_NaN(), task.frequencyHz, error)) return false;
+        if (!optFiniteDouble(obj, "bandwidth_hz", std::numeric_limits<double>::quiet_NaN(), task.bandwidthHz, error)) return false;
+        if (!optFiniteDouble(obj, "max_range_m", std::numeric_limits<double>::quiet_NaN(), task.rangeScaleM, error)) return false;
+
+        Json canon(Json::Object{});
+        canon.set("payload", static_cast<int>(task.payload));
+        canon.set("enabled", enabled);
+        canon.set("max_hops", task.salvos);
+        canon.set("frequency_hz", numOrNull(task.frequencyHz));
+        canon.set("bandwidth_hz", numOrNull(task.bandwidthHz));
+        canon.set("max_range_m", numOrNull(task.rangeScaleM));
+        out.canonicalBody = canon.dump();
+        out.payload = task;
+        return true;
+    }
+
+    if (type == MessageType::CargoDeliveryCommandMT) {
+        static const std::unordered_set<std::string_view> kKeys = {
+            "command_id", "payload", "quantity", "store_type", "interval_s",
+        };
+        if (!checkAllowedKeys(obj, kKeys, error)) return false;
+        std::uint64_t payload = 0, qty = 1;
+        if (!reqNonNegInt(obj, "payload", 0xFFFFu, payload, error)) return false;
+        if (!reqNonNegInt(obj, "quantity", 64u, qty, error)) return false;
+        ms::PayloadTask task{};
+        task.payload = static_cast<std::uint16_t>(payload);
+        task.kind = ms::TaskKind::CargoDrop;
+        task.rounds = static_cast<int>(qty);
+        task.chaff = 0;
+        if (const Json* st = obj.find("store_type"); st && !st->isNull()) {
+            if (!st->isString()) { if (error) *error = "non-string store_type"; return false; }
+            const std::string& s = st->asString();
+            if (s == "any" || s == "ANY") task.chaff = 0;
+            else if (s == "cds-a22" || s == "cdsa22") task.chaff = 1;
+            else if (s == "463l-pallet" || s == "463lpallet") task.chaff = 2;
+            else { if (error) *error = "invalid cargo store_type '" + s + "'"; return false; }
+        }
+        if (!optFiniteDouble(obj, "interval_s", 0.5, task.intervalS, error)) return false;
+
+        Json canon(Json::Object{});
+        canon.set("payload", static_cast<int>(task.payload));
+        canon.set("quantity", task.rounds);
+        canon.set("store_type", task.chaff);
+        canon.set("interval_s", numOrNull(task.intervalS));
+        out.canonicalBody = canon.dump();
+        out.payload = task;
+        return true;
+    }
+
+    if (type == MessageType::TacticalOrderMT) {
+        static const std::unordered_set<std::string_view> kKeys = {
+            "command_id", "order_type", "heading_rad", "speed_ms", "altitude_m",
+            "target_designation", "latitude_rad", "longitude_rad", "radius_m",
+            "duration_s", "target_system", "task_type",
+        };
+        if (!checkAllowedKeys(obj, kKeys, error)) return false;
+        std::string ot;
+        if (!reqString(obj, "order_type", ot, error)) return false;
+        TacticalOrderPayload cmd{};
+        double hdg = std::numeric_limits<double>::quiet_NaN();
+        double spd = std::numeric_limits<double>::quiet_NaN();
+        double alt = std::numeric_limits<double>::quiet_NaN();
+        double lat = std::numeric_limits<double>::quiet_NaN();
+        double lon = std::numeric_limits<double>::quiet_NaN();
+        double rad = 10000.0;
+        double dur = 600.0;
+        if (!optFiniteDouble(obj, "heading_rad", hdg, hdg, error)) return false;
+        if (!optFiniteDouble(obj, "speed_ms", spd, spd, error)) return false;
+        if (!optFiniteDouble(obj, "altitude_m", alt, alt, error)) return false;
+        if (!optFiniteDouble(obj, "latitude_rad", lat, lat, error)) return false;
+        if (!optFiniteDouble(obj, "longitude_rad", lon, lon, error)) return false;
+        if (!optFiniteDouble(obj, "radius_m", rad, rad, error)) return false;
+        if (!optFiniteDouble(obj, "duration_s", dur, dur, error)) return false;
+        std::uint64_t desig = 0;
+        if (!optNonNegInt(obj, "target_designation", 0xFFFFFFFFu, 0u, desig, error)) return false;
+        if (!optSystemIdStr(obj, "target_system", comm::kNoSystem, cmd.targetSystem, error)) return false;
+
+        if (ot == "hsa" || ot == "HSA") {
+            cmd.kind = TacticalOrderPayload::Kind::Hsa;
+            cmd.hsa.headingRad = hdg;
+            cmd.hsa.speed = spd;
+            cmd.hsa.altitudeM = alt;
+        } else if (ot == "intercept" || ot == "INTERCEPT") {
+            cmd.kind = TacticalOrderPayload::Kind::Intercept;
+            if (desig > 0) cmd.intercept.plan = static_cast<double>(desig);
+        } else if (ot == "route" || ot == "ROUTE") {
+            if (!std::isfinite(lat) || !std::isfinite(lon) || !std::isfinite(alt)) {
+                if (error) *error = "route tactical order requires finite latitude_rad, longitude_rad, altitude_m";
+                return false;
+            }
+            cmd.kind = TacticalOrderPayload::Kind::Route;
+            control::Waypoint wp{};
+            wp.latitudeRad = lat;
+            wp.longitudeRad = lon;
+            wp.altitudeM = alt;
+            if (std::isfinite(spd)) wp.speed = spd;
+            cmd.routePoints.push_back(wp);
+        } else if (ot == "task" || ot == "TASK" || ot == "cap" || ot == "CAP") {
+            if (cmd.targetSystem == comm::kNoSystem) {
+                if (error) *error = "task tactical order requires target_system";
+                return false;
+            }
+            cmd.kind = TacticalOrderPayload::Kind::Task;
+            cmd.taskOrder.type = comm::TaskOrder::Patrol;
+            if (const Json* tt = obj.find("task_type"); tt && !tt->isNull()) {
+                if (!tt->isString() || !parseTaskOrderTypeStr(tt->asString(), cmd.taskOrder.type)) {
+                    if (error) *error = "invalid task_type in TacticalOrderMT";
+                    return false;
+                }
+            }
+            cmd.taskOrder.latitudeRad = std::isfinite(lat) ? lat : 0.0;
+            cmd.taskOrder.longitudeRad = std::isfinite(lon) ? lon : 0.0;
+            cmd.taskOrder.altitudeM = std::isfinite(alt) ? alt : 6000.0;
+            cmd.taskOrder.radiusM = rad;
+            cmd.taskOrder.endS = dur;
+        } else {
+            if (error) *error = "invalid order_type '" + ot + "'";
+            return false;
+        }
+        Json canon(Json::Object{});
+        canon.set("order_type", ot);
+        canon.set("heading_rad", numOrNull(hdg));
+        canon.set("speed_ms", numOrNull(spd));
+        canon.set("altitude_m", numOrNull(alt));
+        canon.set("target_designation", static_cast<double>(desig));
+        canon.set("latitude_rad", numOrNull(lat));
+        canon.set("longitude_rad", numOrNull(lon));
+        canon.set("target_system", formatUint64(cmd.targetSystem));
+        out.canonicalBody = canon.dump();
+        out.payload = std::move(cmd);
+        return true;
+    }
+
+    if (type == MessageType::TaskOrderMT) {
+        static const std::unordered_set<std::string_view> kKeys = {
+            "command_id", "action", "peer_system", "task_id", "task_type",
+            "latitude_rad", "longitude_rad", "altitude_m", "radius_m", "duration_s",
+            "target_source_system", "target_payload", "target_track_id",
+            "reject_code", "percent",
+        };
+        if (!checkAllowedKeys(obj, kKeys, error)) return false;
+        TaskOrderCommandPayload cmd{};
+        std::string actionStr = "send";
+        if (const Json* a = obj.find("action"); a && !a->isNull()) {
+            if (!a->isString()) { if (error) *error = "non-string action"; return false; }
+            actionStr = a->asString();
+        }
+        if (actionStr == "send" || actionStr == "SEND") cmd.action = TaskOrderCommandPayload::Action::Send;
+        else if (actionStr == "accept" || actionStr == "ACCEPT") cmd.action = TaskOrderCommandPayload::Action::Accept;
+        else if (actionStr == "reject" || actionStr == "REJECT") cmd.action = TaskOrderCommandPayload::Action::Reject;
+        else if (actionStr == "progress" || actionStr == "PROGRESS") cmd.action = TaskOrderCommandPayload::Action::Progress;
+        else if (actionStr == "complete" || actionStr == "COMPLETE") cmd.action = TaskOrderCommandPayload::Action::Complete;
+        else if (actionStr == "fail" || actionStr == "FAIL") cmd.action = TaskOrderCommandPayload::Action::Fail;
+        else { if (error) *error = "invalid TaskOrderMT action '" + actionStr + "'"; return false; }
+
+        if (!parseSystemIdStr(obj, "peer_system", cmd.peerSystem, error)) return false;
+        if (!optUint64Str(obj, "task_id", 0, cmd.taskId, error)) return false;
+        std::uint64_t rejectCode = 0;
+        if (!optNonNegInt(obj, "reject_code", 0xFFFFFFFFu, 0u, rejectCode, error)) return false;
+        cmd.rejectCode = static_cast<std::uint32_t>(rejectCode);
+        if (!optFiniteDouble(obj, "percent", 0.0, cmd.percent, error)) return false;
+
+        if (cmd.action == TaskOrderCommandPayload::Action::Send) {
+            std::string ttStr = "patrol";
+            if (const Json* tt = obj.find("task_type"); tt && !tt->isNull()) {
+                if (!tt->isString()) { if (error) *error = "non-string task_type"; return false; }
+                ttStr = tt->asString();
+            }
+            if (!parseTaskOrderTypeStr(ttStr, cmd.order.type)) {
+                if (error) *error = "invalid task_type '" + ttStr + "'";
+                return false;
+            }
+            if (!optFiniteDouble(obj, "latitude_rad", 0.0, cmd.order.latitudeRad, error)) return false;
+            if (!optFiniteDouble(obj, "longitude_rad", 0.0, cmd.order.longitudeRad, error)) return false;
+            if (!optFiniteDouble(obj, "altitude_m", 6000.0, cmd.order.altitudeM, error)) return false;
+            if (!optFiniteDouble(obj, "radius_m", 10000.0, cmd.order.radiusM, error)) return false;
+            if (!optFiniteDouble(obj, "duration_s", std::numeric_limits<double>::quiet_NaN(), cmd.order.endS, error)) return false;
+            if (!optSystemIdStr(obj, "target_source_system", comm::kNoSystem, cmd.order.targetSource, error)) return false;
+            std::uint64_t tp = 0;
+            if (!optNonNegInt(obj, "target_payload", 0xFFFFu, 0u, tp, error)) return false;
+            cmd.order.targetPayload = static_cast<std::uint32_t>(tp);
+            if (!optUint64Str(obj, "target_track_id", 0, cmd.order.targetTrack, error)) return false;
+        } else if (cmd.taskId == 0) {
+            if (error) *error = "task response requires non-zero task_id";
+            return false;
+        }
+
+        Json canon(Json::Object{});
+        canon.set("action", static_cast<int>(cmd.action));
+        canon.set("peer_system", formatUint64(cmd.peerSystem));
+        canon.set("task_id", formatUint64(cmd.taskId));
+        canon.set("task_type", taskOrderTypeName(cmd.order.type));
+        canon.set("reject_code", static_cast<double>(cmd.rejectCode));
+        canon.set("percent", cmd.percent);
+        out.canonicalBody = canon.dump();
+        out.payload = cmd;
+        return true;
+    }
+
+    if (type == MessageType::StrikeConsentAnswerMT) {
+        static const std::unordered_set<std::string_view> kKeys = {
+            "command_id", "target_system", "request_id", "granted",
+        };
+        if (!checkAllowedKeys(obj, kKeys, error)) return false;
+        StrikeConsentAnswerPayload cmd{};
+        if (!parseSystemIdStr(obj, "target_system", cmd.targetSystem, error)) return false;
+        if (!reqUint64Str(obj, "request_id", cmd.requestId, error)) return false;
+        const Json* g = obj.find("granted");
+        if (!g || !g->isBool()) { if (error) *error = "missing or non-boolean field 'granted'"; return false; }
+        cmd.granted = g->asBool();
+
+        Json canon(Json::Object{});
+        canon.set("target_system", formatUint64(cmd.targetSystem));
+        canon.set("request_id", formatUint64(cmd.requestId));
+        canon.set("granted", cmd.granted);
+        out.canonicalBody = canon.dump();
+        out.payload = cmd;
+        return true;
+    }
+
+    if (type == MessageType::PeerStateShareMT) {
+        static const std::unordered_set<std::string_view> kKeys = {
+            "command_id", "destinations", "emcon_state", "tactical_intent",
+            "radar_active", "jammer_active", "aam_remaining", "ag_remaining",
+            "fuel_kg", "playtime_s", "time_s", "sequence",
+        };
+        if (!checkAllowedKeys(obj, kKeys, error)) return false;
+        comm::PeerStateShareV1 msg{};
+        PeerTransmitPayload tx{};
+        tx.topic = comm::topic::kPeerStateShareV1;
+        if (!optSystemIdArray(obj, "destinations", tx.destinations, error)) return false;
+        if (const Json* es = obj.find("emcon_state"); es && !es->isNull()) {
+            comm::PeerEmconStateV1 e{};
+            if (!es->isString() || !parsePeerEmconStr(es->asString(), e)) { if (error) *error = "invalid emcon_state"; return false; }
+            msg.emconState = static_cast<std::uint8_t>(e);
+        }
+        if (const Json* ti = obj.find("tactical_intent"); ti && !ti->isNull()) {
+            comm::PeerTacticalIntentV1 intent{};
+            if (!ti->isString() || !parsePeerIntentStr(ti->asString(), intent)) { if (error) *error = "invalid tactical_intent"; return false; }
+            msg.tacticalIntent = static_cast<std::uint8_t>(intent);
+        }
+        bool radarOn = false, jammerOn = false;
+        if (!optBool(obj, "radar_active", false, radarOn, error)) return false;
+        if (!optBool(obj, "jammer_active", false, jammerOn, error)) return false;
+        msg.radarActive = radarOn ? 1u : 0u;
+        msg.jammerActive = jammerOn ? 1u : 0u;
+        std::uint64_t aam = 0, ag = 0;
+        if (!optNonNegInt(obj, "aam_remaining", 0xFFFFu, 0u, aam, error)) return false;
+        if (!optNonNegInt(obj, "ag_remaining", 0xFFFFu, 0u, ag, error)) return false;
+        msg.aamRemaining = static_cast<std::uint16_t>(aam);
+        msg.agRemaining = static_cast<std::uint16_t>(ag);
+        if (!optFiniteDouble(obj, "fuel_kg", std::numeric_limits<double>::quiet_NaN(), msg.fuelKg, error)) return false;
+        if (!optFiniteDouble(obj, "playtime_s", std::numeric_limits<double>::quiet_NaN(), msg.playtimeS, error)) return false;
+        if (!optFiniteDouble(obj, "time_s", 0.0, msg.timeS, error)) return false;
+        if (!optUint64Str(obj, "sequence", cmdId, msg.sequence, error)) return false;
+        tx.bytes = comm::encode(msg);
+        out.canonicalBody = obj.dump();
+        out.payload = std::move(tx);
+        return true;
+    }
+
+    if (type == MessageType::PeerTargetAssignMT) {
+        static const std::unordered_set<std::string_view> kKeys = {
+            "command_id", "destinations", "action", "nack_reason", "priority",
+            "shooter_system", "track_source_system", "track_payload", "assignment_id", "track_id", "time_s",
+        };
+        if (!checkAllowedKeys(obj, kKeys, error)) return false;
+        comm::PeerTargetAssignV1 msg{};
+        PeerTransmitPayload tx{};
+        tx.topic = comm::topic::kPeerTargetAssignV1;
+        if (!optSystemIdArray(obj, "destinations", tx.destinations, error)) return false;
+        if (const Json* a = obj.find("action"); a && !a->isNull()) {
+            comm::PeerAssignActionV1 act{};
+            if (!a->isString() || !parsePeerAssignActionStr(a->asString(), act)) { if (error) *error = "invalid assign action"; return false; }
+            msg.action = static_cast<std::uint8_t>(act);
+        }
+        if (const Json* nr = obj.find("nack_reason"); nr && !nr->isNull()) {
+            comm::PeerAssignNackReasonV1 r{};
+            if (!nr->isString() || !parsePeerNackReasonStr(nr->asString(), r)) { if (error) *error = "invalid nack_reason"; return false; }
+            msg.nackReason = static_cast<std::uint8_t>(r);
+        }
+        std::uint64_t prio = 0, tp = 0;
+        if (!optNonNegInt(obj, "priority", 0xFFFFu, 0u, prio, error)) return false;
+        if (!optNonNegInt(obj, "track_payload", 0xFFFFu, 0u, tp, error)) return false;
+        msg.priority = static_cast<std::uint16_t>(prio);
+        msg.trackPayload = static_cast<std::uint32_t>(tp);
+        if (!optSystemIdStr(obj, "shooter_system", comm::kNoSystem, msg.shooterSystem, error)) return false;
+        if (!optSystemIdStr(obj, "track_source_system", comm::kNoSystem, msg.trackSourceSystem, error)) return false;
+        if (!optUint64Str(obj, "assignment_id", cmdId, msg.assignmentId, error)) return false;
+        if (!optUint64Str(obj, "track_id", 0, msg.trackId, error)) return false;
+        if (!optFiniteDouble(obj, "time_s", 0.0, msg.timeS, error)) return false;
+        tx.bytes = comm::encode(msg);
+        out.canonicalBody = obj.dump();
+        out.payload = std::move(tx);
+        return true;
+    }
+
+    if (type == MessageType::PeerSensorCueMT) {
+        static const std::unordered_set<std::string_view> kKeys = {
+            "command_id", "destinations", "cue_kind", "source_system", "cue_id", "target_track_id",
+            "bearing_rad", "elevation_rad", "range_est_m", "origin_lat_rad", "origin_lon_rad",
+            "origin_alt_m", "frequency_hz", "time_s",
+        };
+        if (!checkAllowedKeys(obj, kKeys, error)) return false;
+        comm::PeerSensorCueV1 msg{};
+        PeerTransmitPayload tx{};
+        tx.topic = comm::topic::kPeerSensorCueV1;
+        if (!optSystemIdArray(obj, "destinations", tx.destinations, error)) return false;
+        if (const Json* ck = obj.find("cue_kind"); ck && !ck->isNull()) {
+            comm::PeerCueKindV1 kind{};
+            if (!ck->isString() || !parsePeerCueKindStr(ck->asString(), kind)) { if (error) *error = "invalid cue_kind"; return false; }
+            msg.cueKind = static_cast<std::uint8_t>(kind);
+        }
+        if (!optSystemIdStr(obj, "source_system", comm::kNoSystem, msg.sourceSystem, error)) return false;
+        if (!optUint64Str(obj, "cue_id", cmdId, msg.cueId, error)) return false;
+        if (!optUint64Str(obj, "target_track_id", 0, msg.targetTrackId, error)) return false;
+        if (!reqFiniteDouble(obj, "bearing_rad", msg.bearingRad, error)) return false;
+        if (!optFiniteDouble(obj, "elevation_rad", 0.0, msg.elevationRad, error)) return false;
+        if (!optFiniteDouble(obj, "range_est_m", std::numeric_limits<double>::quiet_NaN(), msg.rangeEstM, error)) return false;
+        msg.hasRange = std::isfinite(msg.rangeEstM) ? 1u : 0u;
+        if (!optFiniteDouble(obj, "origin_lat_rad", std::numeric_limits<double>::quiet_NaN(), msg.originLatRad, error)) return false;
+        if (!optFiniteDouble(obj, "origin_lon_rad", std::numeric_limits<double>::quiet_NaN(), msg.originLonRad, error)) return false;
+        if (!optFiniteDouble(obj, "origin_alt_m", std::numeric_limits<double>::quiet_NaN(), msg.originAltM, error)) return false;
+        if (!optFiniteDouble(obj, "frequency_hz", std::numeric_limits<double>::quiet_NaN(), msg.frequencyHz, error)) return false;
+        if (!optFiniteDouble(obj, "time_s", 0.0, msg.timeS, error)) return false;
+        tx.bytes = comm::encode(msg);
+        out.canonicalBody = obj.dump();
+        out.payload = std::move(tx);
+        return true;
+    }
+
+    if (type == MessageType::PeerLeaderHandoverMT) {
+        static const std::unordered_set<std::string_view> kKeys = {
+            "command_id", "destinations", "reason", "accepted", "package_id",
+            "handover_epoch", "previous_leader", "new_leader", "time_s",
+        };
+        if (!checkAllowedKeys(obj, kKeys, error)) return false;
+        comm::PeerLeaderHandoverV1 msg{};
+        PeerTransmitPayload tx{};
+        tx.topic = comm::topic::kPeerLeaderHandoverV1;
+        if (!optSystemIdArray(obj, "destinations", tx.destinations, error)) return false;
+        if (const Json* r = obj.find("reason"); r && !r->isNull()) {
+            comm::PeerHandoverReasonV1 hr{};
+            if (!r->isString() || !parsePeerHandoverReasonStr(r->asString(), hr)) { if (error) *error = "invalid handover reason"; return false; }
+            msg.reason = static_cast<std::uint8_t>(hr);
+        }
+        bool accepted = true;
+        if (!optBool(obj, "accepted", true, accepted, error)) return false;
+        msg.accepted = accepted ? 1u : 0u;
+        std::uint64_t pkgId = 0, epoch = 1;
+        if (!reqNonNegInt(obj, "package_id", 0xFFFFFFFFu, pkgId, error)) return false;
+        if (!optNonNegInt(obj, "handover_epoch", 0xFFFFFFFFu, 1u, epoch, error)) return false;
+        msg.packageId = static_cast<std::uint32_t>(pkgId);
+        msg.handoverEpoch = static_cast<std::uint32_t>(epoch);
+        if (!optSystemIdStr(obj, "previous_leader", comm::kNoSystem, msg.previousLeader, error)) return false;
+        if (!parseSystemIdStr(obj, "new_leader", msg.newLeader, error)) return false;
+        if (!optFiniteDouble(obj, "time_s", 0.0, msg.timeS, error)) return false;
+        tx.bytes = comm::encode(msg);
+        out.canonicalBody = obj.dump();
+        out.payload = std::move(tx);
+        return true;
+    }
+
     if (error) *error = "message_type is not an executable command";
     return false;
 }
@@ -951,6 +1552,211 @@ std::string makeProtocolErrorBody(std::string_view code, std::string_view detail
     Json obj(Json::Object{});
     obj.set("code", std::string(code));
     obj.set("detail", std::string(detail));
+    return obj.dump();
+}
+
+std::string makeRefuelStatusBody(std::uint16_t payload, const std::vector<ms::PayloadValue>& values) {
+    // Strictly Agent-safe tanker refueling telemetry (zero referee entity truth).
+    const int stInt = static_cast<int>(std::lround(findPayloadVal(values, "state", 0.0)));
+    const int mInt = static_cast<int>(std::lround(findPayloadVal(values, "method", 0.0)));
+    const int brInt = static_cast<int>(std::lround(findPayloadVal(values, "last_breakaway", 0.0)));
+    const auto st = (stInt >= 0 && stInt < static_cast<int>(ms::RefuelStateV1::Count))
+                        ? static_cast<ms::RefuelStateV1>(stInt)
+                        : ms::RefuelStateV1::Stowed;
+    const auto method = (mInt >= 0 && mInt < static_cast<int>(ms::RefuelMethodV1::Count))
+                            ? static_cast<ms::RefuelMethodV1>(mInt)
+                            : ms::RefuelMethodV1::FlyingBoom;
+    const auto br = (brInt >= 0 && brInt <= static_cast<int>(ms::RefuelBreakawayReasonV1::PayloadStopped))
+                        ? static_cast<ms::RefuelBreakawayReasonV1>(brInt)
+                        : ms::RefuelBreakawayReasonV1::None;
+    Json obj(Json::Object{});
+    obj.set("payload", static_cast<int>(payload));
+    obj.set("state", ms::refuelStateNameV1(st));
+    obj.set("method", ms::refuelMethodNameV1(method));
+    obj.set("receiver_in_box", findPayloadVal(values, "receiver_in_box", 0.0) > 0.5);
+    obj.set("commanded_rate_kg_s", numOrNull(findPayloadVal(values, "commanded_rate_kg_s", 0.0)));
+    obj.set("actual_transfer_rate_kg_s", numOrNull(findPayloadVal(values, "actual_transfer_rate_kg_s", 0.0)));
+    obj.set("total_transferred_kg", numOrNull(findPayloadVal(values, "total_transferred_kg", 0.0)));
+    obj.set("boom_length_m", numOrNull(findPayloadVal(values, "boom_length_m")));
+    obj.set("boom_az_rad", numOrNull(findPayloadVal(values, "boom_az_rad")));
+    obj.set("boom_el_rad", numOrNull(findPayloadVal(values, "boom_el_rad")));
+    obj.set("relative_speed_ms", numOrNull(findPayloadVal(values, "relative_speed_ms")));
+    obj.set("reserve_fuel_kg", numOrNull(findPayloadVal(values, "reserve_fuel_kg")));
+    obj.set("tanker_fuel_kg", numOrNull(findPayloadVal(values, "tanker_fuel_kg")));
+    obj.set("last_breakaway", ms::refuelBreakawayReasonNameV1(br));
+    return obj.dump();
+}
+
+std::string makeCommRelayStatusBody(std::uint16_t payload, const std::vector<ms::PayloadValue>& values) {
+    Json obj(Json::Object{});
+    obj.set("payload", static_cast<int>(payload));
+    obj.set("active", findPayloadVal(values, "active", 0.0) > 0.5);
+    obj.set("enabled", findPayloadVal(values, "enabled", 0.0) > 0.5);
+    obj.set("relay_available", findPayloadVal(values, "relay_available", 0.0) > 0.5);
+    obj.set("jammed", findPayloadVal(values, "jammed", 0.0) > 0.5);
+    obj.set("jam_power_dbm", numOrNull(findPayloadVal(values, "jam_power")));
+    obj.set("j_to_n_db", numOrNull(findPayloadVal(values, "j_to_n")));
+    obj.set("band_min_hz", numOrNull(findPayloadVal(values, "band_min")));
+    obj.set("band_max_hz", numOrNull(findPayloadVal(values, "band_max")));
+    obj.set("hop_latency_s", numOrNull(findPayloadVal(values, "hop_latency_s")));
+    obj.set("max_range_m", numOrNull(findPayloadVal(values, "max_range_m")));
+    obj.set("max_hops", static_cast<int>(std::lround(findPayloadVal(values, "max_hops", 2.0))));
+    obj.set("relayed_packets", formatUint64(static_cast<std::uint64_t>(std::max(0.0, findPayloadVal(values, "relayed_packets", 0.0)))));
+    obj.set("last_relay_time_s", numOrNull(findPayloadVal(values, "last_relay_time_s")));
+    return obj.dump();
+}
+
+std::string makeComintContactsBody(std::uint16_t payload, const std::vector<ms::Contact>& contacts) {
+    // Strictly RF metadata & DF bearings only: ZERO plaintext DMS bytes, ZERO referee entity truth.
+    Json arr(Json::Array{});
+    for (const auto& c : contacts) {
+        if (c.mode != ms::EmitterMode::Datalink) continue;
+        Json item(Json::Object{});
+        item.set("contact_id", formatUint64(c.id));
+        item.set("payload", static_cast<int>(c.payload));
+        item.set("band", comintBandForFreq(c.frequencyHz));
+        item.set("network_class", comintNetForFreq(c.frequencyHz));
+        item.set("frequency_hz", numOrNull(c.frequencyHz));
+        item.set("azimuth_rad", numOrNull(c.azimuthRad));
+        item.set("elevation_rad", numOrNull(c.elevationRad));
+        item.set("bearing_sigma_rad", numOrNull(c.bearingSigmaRad));
+        item.set("strength_db", numOrNull(c.strengthDb));
+        item.set("range_m", numOrNull(c.rangeM));
+        item.set("latitude_rad", numOrNull(c.latitudeRad));
+        item.set("longitude_rad", numOrNull(c.longitudeRad));
+        item.set("height_m", numOrNull(c.heightM));
+        item.set("cep50_m", numOrNull(c.sizeM));
+        item.set("first_time_s", numOrNull(c.firstTimeS));
+        item.set("time_s", numOrNull(c.timeS));
+        arr.push(std::move(item));
+    }
+    Json obj(Json::Object{});
+    obj.set("payload", static_cast<int>(payload));
+    obj.set("contacts", std::move(arr));
+    return obj.dump();
+}
+
+std::string makeTaskOrdersBody(const std::vector<comm::ReceivedTask>& tasks) {
+    Json arr(Json::Array{});
+    for (const auto& t : tasks) {
+        Json item(Json::Object{});
+        item.set("source_system", formatUint64(t.from));
+        item.set("task_id", formatUint64(t.order.taskId));
+        item.set("task_type", taskOrderTypeName(t.order.type));
+        item.set("state", receivedTaskStateName(t.state));
+        item.set("received_s", numOrNull(t.receivedS));
+        item.set("percent", numOrNull(t.percent));
+        item.set("latitude_rad", numOrNull(t.order.latitudeRad));
+        item.set("longitude_rad", numOrNull(t.order.longitudeRad));
+        item.set("altitude_m", numOrNull(t.order.altitudeM));
+        item.set("radius_m", numOrNull(t.order.radiusM));
+        item.set("start_s", numOrNull(t.order.startS));
+        item.set("end_s", numOrNull(t.order.endS));
+        item.set("target_source_system", formatUint64(t.order.targetSource));
+        item.set("target_payload", static_cast<int>(t.order.targetPayload));
+        item.set("target_track_id", formatUint64(t.order.targetTrack));
+        arr.push(std::move(item));
+    }
+    Json obj(Json::Object{});
+    obj.set("tasks", std::move(arr));
+    return obj.dump();
+}
+
+std::string makeStrikeConsentRequestsBody(const std::vector<comm::PendingConsent>& consents) {
+    Json arr(Json::Array{});
+    for (const auto& c : consents) {
+        Json item(Json::Object{});
+        item.set("source_system", formatUint64(c.from));
+        item.set("request_id", formatUint64(c.request.requestId));
+        item.set("strike_activity_id", formatUint64(c.request.strike));
+        item.set("received_s", numOrNull(c.receivedS));
+        item.set("answered", c.answered);
+        item.set("store", std::string(c.request.store, strnlen(c.request.store, sizeof(c.request.store))));
+        item.set("quantity", static_cast<int>(c.request.quantity));
+        item.set("target_source_system", formatUint64(c.request.targetSource));
+        item.set("target_payload", static_cast<int>(c.request.targetPayload));
+        item.set("target_track_id", formatUint64(c.request.targetTrack));
+        item.set("latitude_rad", numOrNull(c.request.latitudeRad));
+        item.set("longitude_rad", numOrNull(c.request.longitudeRad));
+        item.set("altitude_m", numOrNull(c.request.altitudeM));
+        arr.push(std::move(item));
+    }
+    Json obj(Json::Object{});
+    obj.set("requests", std::move(arr));
+    return obj.dump();
+}
+
+std::string makePeerStateShareBody(const comm::DmsReceived& rx, const comm::PeerStateShareV1& msg) {
+    Json obj(Json::Object{});
+    obj.set("source_system", formatUint64(rx.source));
+    obj.set("net_id", static_cast<int>(rx.net));
+    obj.set("time_sent_s", numOrNull(rx.timeSent));
+    obj.set("time_delivered_s", numOrNull(rx.timeDelivered));
+    obj.set("emcon_state", comm::peerEmconStateNameV1(static_cast<comm::PeerEmconStateV1>(msg.emconState)));
+    obj.set("tactical_intent", comm::peerTacticalIntentNameV1(static_cast<comm::PeerTacticalIntentV1>(msg.tacticalIntent)));
+    obj.set("radar_active", msg.radarActive != 0);
+    obj.set("jammer_active", msg.jammerActive != 0);
+    obj.set("aam_remaining", static_cast<int>(msg.aamRemaining));
+    obj.set("ag_remaining", static_cast<int>(msg.agRemaining));
+    obj.set("fuel_kg", numOrNull(msg.fuelKg));
+    obj.set("playtime_s", numOrNull(msg.playtimeS));
+    obj.set("time_s", numOrNull(msg.timeS));
+    obj.set("sequence", formatUint64(msg.sequence));
+    return obj.dump();
+}
+
+std::string makePeerTargetAssignBody(const comm::DmsReceived& rx, const comm::PeerTargetAssignV1& msg) {
+    Json obj(Json::Object{});
+    obj.set("source_system", formatUint64(rx.source));
+    obj.set("net_id", static_cast<int>(rx.net));
+    obj.set("time_sent_s", numOrNull(rx.timeSent));
+    obj.set("time_delivered_s", numOrNull(rx.timeDelivered));
+    obj.set("action", comm::peerAssignActionNameV1(static_cast<comm::PeerAssignActionV1>(msg.action)));
+    obj.set("nack_reason", comm::peerAssignNackReasonNameV1(static_cast<comm::PeerAssignNackReasonV1>(msg.nackReason)));
+    obj.set("priority", static_cast<int>(msg.priority));
+    obj.set("shooter_system", formatUint64(msg.shooterSystem));
+    obj.set("track_source_system", formatUint64(msg.trackSourceSystem));
+    obj.set("track_payload", static_cast<int>(msg.trackPayload));
+    obj.set("assignment_id", formatUint64(msg.assignmentId));
+    obj.set("track_id", formatUint64(msg.trackId));
+    obj.set("time_s", numOrNull(msg.timeS));
+    return obj.dump();
+}
+
+std::string makePeerSensorCueBody(const comm::DmsReceived& rx, const comm::PeerSensorCueV1& msg) {
+    Json obj(Json::Object{});
+    obj.set("source_system", formatUint64(rx.source));
+    obj.set("net_id", static_cast<int>(rx.net));
+    obj.set("time_sent_s", numOrNull(rx.timeSent));
+    obj.set("time_delivered_s", numOrNull(rx.timeDelivered));
+    obj.set("cue_kind", comm::peerCueKindNameV1(static_cast<comm::PeerCueKindV1>(msg.cueKind)));
+    obj.set("cue_source_system", formatUint64(msg.sourceSystem));
+    obj.set("cue_id", formatUint64(msg.cueId));
+    obj.set("target_track_id", formatUint64(msg.targetTrackId));
+    obj.set("bearing_rad", numOrNull(msg.bearingRad));
+    obj.set("elevation_rad", numOrNull(msg.elevationRad));
+    obj.set("range_est_m", msg.hasRange ? numOrNull(msg.rangeEstM) : Json(nullptr));
+    obj.set("origin_lat_rad", numOrNull(msg.originLatRad));
+    obj.set("origin_lon_rad", numOrNull(msg.originLonRad));
+    obj.set("origin_alt_m", numOrNull(msg.originAltM));
+    obj.set("frequency_hz", numOrNull(msg.frequencyHz));
+    obj.set("time_s", numOrNull(msg.timeS));
+    return obj.dump();
+}
+
+std::string makePeerLeaderHandoverBody(const comm::DmsReceived& rx, const comm::PeerLeaderHandoverV1& msg) {
+    Json obj(Json::Object{});
+    obj.set("source_system", formatUint64(rx.source));
+    obj.set("net_id", static_cast<int>(rx.net));
+    obj.set("time_sent_s", numOrNull(rx.timeSent));
+    obj.set("time_delivered_s", numOrNull(rx.timeDelivered));
+    obj.set("reason", comm::peerHandoverReasonNameV1(static_cast<comm::PeerHandoverReasonV1>(msg.reason)));
+    obj.set("accepted", msg.accepted != 0);
+    obj.set("package_id", static_cast<int>(msg.packageId));
+    obj.set("handover_epoch", static_cast<int>(msg.handoverEpoch));
+    obj.set("previous_leader", formatUint64(msg.previousLeader));
+    obj.set("new_leader", formatUint64(msg.newLeader));
+    obj.set("time_s", numOrNull(msg.timeS));
     return obj.dump();
 }
 

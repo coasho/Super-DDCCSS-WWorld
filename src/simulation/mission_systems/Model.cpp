@@ -1,5 +1,7 @@
 #include "simulation/mission_systems/Model.h"
 
+#include "simulation/mission_systems/cargo/CargoDelivery.h"
+#include "simulation/mission_systems/comm/CommRelay.h"
 #include "simulation/mission_systems/comm/CommTerminal.h"
 #include "simulation/mission_systems/ea/Dircm.h"
 #include "simulation/mission_systems/ea/Jammer.h"
@@ -8,6 +10,7 @@
 #include "simulation/mission_systems/gun/Gun.h"
 #include "simulation/mission_systems/optical/OpticalSensor.h"
 #include "simulation/mission_systems/pnt/PntReceiver.h"
+#include "simulation/mission_systems/refuel/AerialRefuel.h"
 #include "simulation/mission_systems/sar/SarRadar.h"
 #include "simulation/mission_systems/smti/SmtiRadar.h"
 #include "simulation/mission_systems/weather/WeatherRadar.h"
@@ -39,6 +42,9 @@ std::unique_ptr<Model> makeModel(const Card& card, std::uint16_t count) {
     case Family::CommTerminal: return comm_payload::makeCommTerminal(card, count);
     case Family::GroundMapRadar: return ground_map::makeGroundMapRadar(card, count);
     case Family::Gun: return gun::makeGun(card, count);
+    case Family::Refuel: return refuel::makeAerialRefuel(card, count);
+    case Family::CommRelay: return comm_payload::makeCommRelay(card, count);
+    case Family::CargoDelivery: return cargo::makeCargoDelivery(card, count);
     default: return nullptr; // (store stations, air radars handled separately)
     }
 }

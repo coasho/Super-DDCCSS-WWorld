@@ -7,10 +7,10 @@ namespace fsim::ms {
 const char* familyName(Family family) noexcept {
     static constexpr const char* kNames[] = {"air_radar",         "weather_radar", "sar", "smti",          "esm",           "passive_optical",
                                              "electronic_attack", "store_station", "gun", "countermeasures", "comm_terminal", "pnt",
-                                             "ground_map_radar"};
-    static_assert(sizeof(kNames) / sizeof(kNames[0]) == static_cast<std::size_t>(Family::Count));
+                                             "ground_map_radar",  "refuel",        "comm_relay", "cargo_delivery"};
+    static_assert(sizeof(kNames) / sizeof(kNames[0]) == static_cast<std::size_t>(Family::ExtendedCount));
     const auto i = static_cast<std::size_t>(family);
-    return i < static_cast<std::size_t>(Family::Count) ? kNames[i] : "";
+    return i < static_cast<std::size_t>(Family::ExtendedCount) ? kNames[i] : "";
 }
 
 const char* payloadStateName(PayloadState state) noexcept {
@@ -166,7 +166,7 @@ const char* weaponPhaseName(WeaponPhase phase) noexcept {
 }
 
 const char* taskKindName(TaskKind kind) noexcept {
-    static constexpr const char* kNames[] = {"dispense", "fire", "jam", "search", "track", "image"};
+    static constexpr const char* kNames[] = {"dispense", "fire", "jam", "search", "track", "image", "refuel", "relay", "cargo_drop"};
     static_assert(sizeof(kNames) / sizeof(kNames[0]) == static_cast<std::size_t>(TaskKind::Count));
     const auto i = static_cast<std::size_t>(kind);
     return i < static_cast<std::size_t>(TaskKind::Count) ? kNames[i] : "";
@@ -196,7 +196,8 @@ const char* emitterModeName(EmitterMode mode) noexcept {
 const char* capabilityTypeId(CapabilityType type) noexcept {
     static constexpr const char* kIds[] = {"fsim.ms.status", "fsim.ms.amti", "fsim.ms.weather_radar", "fsim.ms.sar",
                                            "fsim.ms.smti",   "fsim.ms.esm",  "fsim.ms.po",            "fsim.ms.ea",
-                                           "fsim.ms.strike", "fsim.ms.store_management", "fsim.ms.comm_terminal", "fsim.ms.pnt"};
+                                           "fsim.ms.strike", "fsim.ms.store_management", "fsim.ms.comm_terminal", "fsim.ms.pnt",
+                                           "fsim.ms.refuel", "fsim.ms.comm_relay",       "fsim.ms.cargo_delivery"};
     static_assert(sizeof(kIds) / sizeof(kIds[0]) == static_cast<std::size_t>(CapabilityType::Count));
     const auto i = static_cast<std::size_t>(type);
     return i < static_cast<std::size_t>(CapabilityType::Count) ? kIds[i] : "";

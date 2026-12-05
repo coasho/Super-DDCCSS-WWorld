@@ -5,6 +5,22 @@
 
 namespace fsim::oms {
 
+namespace {
+
+const char* dmsReasonStr(comm::DmsReason r) noexcept {
+    switch (r) {
+    case comm::DmsReason::None: return "none";
+    case comm::DmsReason::NoSystem: return "no_system";
+    case comm::DmsReason::ReservedTopic: return "reserved_topic";
+    case comm::DmsReason::TooLarge: return "too_large";
+    case comm::DmsReason::UnknownSystem: return "unknown_system";
+    case comm::DmsReason::NotOwner: return "not_owner";
+    }
+    return "unknown";
+}
+
+} // namespace
+
 OmsServiceAdapter::OmsServiceAdapter(Agent& agent, IOmsTransport& transport, OmsAdapterConfig config)
     : agent_(agent),
       transport_(transport),
@@ -170,6 +186,83 @@ void OmsServiceAdapter::handleCommandEnvelope(const OmsEnvelope& env, double now
         rec.reason = control::reasonName(reason);
         rec.reasonDescription = control::reasonDescription(reason);
         rec.activityId = 0;
+    } else if (const auto* tactical = std::get_if<TacticalOrderPayload>(&parsed.payload)) {
+        control::CommandOptions fopts;
+        fopts.commandId = parsed.commandId;
+        auto recordFlightResult = [&](const control::CommandResult& res) {
+            rec.status = res.status;
+            rec.reason = control::reasonName(res.reason);
+            rec.reasonDescription = control::reasonDescription(res.reason);
+            rec.activityId = res.activity;
+        };
+        if (tactical->kind == TacticalOrderPayload::Kind::Hsa) {
+            recordFlightResult(agent_.submit(tactical->hsa, fopts));
+        } else if (tactical->kind == TacticalOrderPayload::Kind::Intercept) {
+            recordFlightResult(agent_.submit(tactical->intercept, fopts));
+        } else if (tactical->kind == TacticalOrderPayload::Kind::Route) {
+            recordFlightResult(agent_.submit(control::RouteCommand{},
+                                             Span<const control::Waypoint>(tactical->routePoints.data(), tactical->routePoints.size()),
+                                             fopts));
+        } else {
+            comm::DmsReason why = comm::DmsReason::None;
+            const std::uint64_t taskId = agent_.sendTask(tactical->targetSystem, tactical->taskOrder, &why);
+            rec.status = (taskId != 0) ? control::CommandStatus::Accepted : control::CommandStatus::Rejected;
+            rec.reason = dmsReasonStr(why);
+            rec.reasonDescription = (taskId != 0) ? "task_sent" : "dms_send_refused";
+            rec.activityId = taskId;
+        }
+    } else if (const auto* taskOrder = std::get_if<TaskOrderCommandPayload>(&parsed.payload)) {
+        if (taskOrder->action == TaskOrderCommandPayload::Action::Send) {
+            comm::DmsReason why = comm::DmsReason::None;
+            const std::uint64_t taskId = agent_.sendTask(taskOrder->peerSystem, taskOrder->order, &why);
+            rec.status = (taskId != 0) ? control::CommandStatus::Accepted : control::CommandStatus::Rejected;
+            rec.reason = dmsReasonStr(why);
+            rec.reasonDescription = (taskId != 0) ? "task_sent" : "dms_send_refused";
+            rec.activityId = taskId;
+        } else {
+            bool ok = false;
+            switch (taskOrder->action) {
+            case TaskOrderCommandPayload::Action::Accept:
+                ok = agent_.acceptTask(taskOrder->peerSystem, taskOrder->taskId);
+                break;
+            case TaskOrderCommandPayload::Action::Reject:
+                ok = agent_.rejectTask(taskOrder->peerSystem, taskOrder->taskId, taskOrder->rejectCode);
+                break;
+            case TaskOrderCommandPayload::Action::Progress:
+                ok = agent_.reportTask(taskOrder->peerSystem, taskOrder->taskId, comm::ReceivedTask::Accepted, taskOrder->percent);
+                break;
+            case TaskOrderCommandPayload::Action::Complete:
+                ok = agent_.reportTask(taskOrder->peerSystem, taskOrder->taskId, comm::ReceivedTask::Completed, 100.0);
+                break;
+            case TaskOrderCommandPayload::Action::Fail:
+                ok = agent_.reportTask(taskOrder->peerSystem, taskOrder->taskId, comm::ReceivedTask::Failed, taskOrder->percent);
+                break;
+            case TaskOrderCommandPayload::Action::Send:
+                break;
+            }
+            rec.status = ok ? control::CommandStatus::Accepted : control::CommandStatus::Rejected;
+            rec.reason = ok ? "none" : "invalid_parameter";
+            rec.reasonDescription = ok ? "task_updated" : "unknown_or_ended_task";
+            rec.activityId = taskOrder->taskId;
+        }
+    } else if (const auto* consent = std::get_if<StrikeConsentAnswerPayload>(&parsed.payload)) {
+        comm::DmsReason why = comm::DmsReason::None;
+        const bool ok = agent_.answerConsent(consent->targetSystem, consent->requestId, consent->granted, &why);
+        rec.status = ok ? control::CommandStatus::Accepted : control::CommandStatus::Rejected;
+        rec.reason = ok ? "none" : (why != comm::DmsReason::None ? dmsReasonStr(why) : "invalid_parameter");
+        rec.reasonDescription = ok ? "consent_answered" : "consent_answer_refused";
+        rec.activityId = consent->requestId;
+    } else if (const auto* peerTx = std::get_if<PeerTransmitPayload>(&parsed.payload)) {
+        comm::DmsMessage msg;
+        msg.topic = peerTx->topic;
+        msg.bytes = peerTx->bytes;
+        msg.destinations = peerTx->destinations;
+        comm::DmsReason why = comm::DmsReason::None;
+        const std::uint64_t msgId = agent_.send(msg, &why);
+        rec.status = (msgId != 0) ? control::CommandStatus::Accepted : control::CommandStatus::Rejected;
+        rec.reason = dmsReasonStr(why);
+        rec.reasonDescription = (msgId != 0) ? "peer_message_queued" : "dms_send_refused";
+        rec.activityId = msgId;
     }
 
     ++stats_.commandsProcessed;
@@ -238,6 +331,16 @@ void OmsServiceAdapter::handleInboundFrame(std::string_view frameJson, double no
     case MessageType::JettisonCommandMT:
     case MessageType::ActivityCancelCommandMT:
     case MessageType::ControlGrantCommandMT:
+    case MessageType::RefuelCommandMT:
+    case MessageType::CommRelayCommandMT:
+    case MessageType::CargoDeliveryCommandMT:
+    case MessageType::TacticalOrderMT:
+    case MessageType::TaskOrderMT:
+    case MessageType::StrikeConsentAnswerMT:
+    case MessageType::PeerStateShareMT:
+    case MessageType::PeerTargetAssignMT:
+    case MessageType::PeerSensorCueMT:
+    case MessageType::PeerLeaderHandoverMT:
         handleCommandEnvelope(env, nowS);
         return;
     default:
@@ -376,16 +479,76 @@ bool OmsServiceAdapter::publishSensorReports(double nowS) {
         const auto contacts = agent_.contacts(p.index);
         if (!contacts.empty()) {
             ok &= sendEnvelope(MessageType::ContactMT, 0, nowS, makeContactsBody(p.index, contacts));
+            bool hasComint = false;
+            for (const auto& c : contacts) {
+                if (c.mode == ms::EmitterMode::Datalink) {
+                    hasComint = true;
+                    break;
+                }
+            }
+            if (hasComint) {
+                ok &= sendEnvelope(MessageType::COMINT_ContactMT, 0, nowS, makeComintContactsBody(p.index, contacts));
+            }
         }
         const auto report = agent_.payloadReport(p.index);
         if (!report.empty()) {
             ok &= sendEnvelope(MessageType::PayloadReportMT, 0, nowS, makePayloadReportBody(p.index, report));
+            if (p.family == ms::Family::Refuel) {
+                ok &= sendEnvelope(MessageType::RefuelStatusMT, 0, nowS, makeRefuelStatusBody(p.index, report));
+            } else if (p.family == ms::Family::CommRelay) {
+                ok &= sendEnvelope(MessageType::CommRelayStatusMT, 0, nowS, makeCommRelayStatusBody(p.index, report));
+            }
         }
     }
 
     const auto stores = agent_.stores();
     if (!stores.empty()) {
         ok &= sendEnvelope(MessageType::StoreInventoryMT, 0, nowS, makeStoreInventoryBody(stores));
+    }
+
+    const auto c2Tasks = agent_.c2Tasks();
+    if (!c2Tasks.empty()) {
+        ok &= sendEnvelope(MessageType::TaskOrderMT, 0, nowS, makeTaskOrdersBody(c2Tasks));
+    }
+    const auto consents = agent_.consentRequests();
+    if (!consents.empty()) {
+        ok &= sendEnvelope(MessageType::StrikeConsentRequestMT, 0, nowS, makeStrikeConsentRequestsBody(consents));
+    }
+
+    // Non-consuming read of Agent DMS inbox for structured A-GRA Peer V1 messages.
+    const auto inbox = agent_.inbox();
+    for (const auto& rx : inbox) {
+        if (rx.topic < comm::topic::kPeerStateShareV1 || rx.topic > comm::topic::kPeerLeaderHandoverV1) continue;
+        const std::uint64_t key = (static_cast<std::uint64_t>(rx.source) << 32) ^ (rx.message * 0x9E3779B97F4A7C15ull);
+        if (seenPeerKeys_.find(key) != seenPeerKeys_.end()) continue;
+        if (seenPeerOrder_.size() >= 512) {
+            seenPeerKeys_.erase(seenPeerOrder_.front());
+            seenPeerOrder_.pop_front();
+        }
+        seenPeerKeys_.insert(key);
+        seenPeerOrder_.push_back(key);
+
+        if (rx.topic == comm::topic::kPeerStateShareV1) {
+            comm::PeerStateShareV1 m{};
+            if (comm::decodePeerMessageV1(rx.bytes, m)) {
+                ok &= sendEnvelope(MessageType::PeerStateShareMT, 0, nowS, makePeerStateShareBody(rx, m));
+            }
+        } else if (rx.topic == comm::topic::kPeerTargetAssignV1) {
+            comm::PeerTargetAssignV1 m{};
+            if (comm::decodePeerMessageV1(rx.bytes, m)) {
+                ok &= sendEnvelope(MessageType::PeerTargetAssignMT, 0, nowS, makePeerTargetAssignBody(rx, m));
+            }
+        } else if (rx.topic == comm::topic::kPeerSensorCueV1) {
+            comm::PeerSensorCueV1 m{};
+            if (comm::decodePeerMessageV1(rx.bytes, m)) {
+                ok &= sendEnvelope(MessageType::PeerSensorCueMT, 0, nowS, makePeerSensorCueBody(rx, m));
+            }
+        } else if (rx.topic == comm::topic::kPeerLeaderHandoverV1) {
+            comm::PeerLeaderHandoverV1 m{};
+            if (comm::decodePeerMessageV1(rx.bytes, m)) {
+                ok &= sendEnvelope(MessageType::PeerLeaderHandoverMT, 0, nowS, makePeerLeaderHandoverBody(rx, m));
+            }
+        }
     }
     return ok;
 }

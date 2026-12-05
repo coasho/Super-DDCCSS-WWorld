@@ -31,10 +31,16 @@ enum class Family : std::uint8_t {
     CommTerminal,     ///< a radio or a datalink terminal
     Pnt,              ///< navigation: GNSS, inertial
     GroundMapRadar,   ///< a real-beam ground-mapping or terrain-avoidance radar: A-GRA has no capability for it (its status only)
-    Count
+    Count,            ///< frozen WorldLayout v9 baseline count (ipc::kMissionFamilies == 13)
+    // Additive special-mission payload families (placed at >= Count so ipc::kMissionFamilies stays frozen).
+    Refuel = Count,   ///< aerial refueling boom/drogue tanker payload (KC-135R, KC-46A)
+    CommRelay,        ///< airborne 2-hop RF datalink relay payload (E-3G, E-7A, RQ-4B)
+    CargoDelivery,    ///< tactical cargo ramp & mass-shedding airdrop payload (C-130J, C-17A)
+    ExtendedCount
 };
 /// "air_radar", "weather_radar", "sar", "smti", "esm", "passive_optical", "electronic_attack",
-/// "store_station", "gun", "countermeasures", "comm_terminal", "pnt", "ground_map_radar".
+/// "store_station", "gun", "countermeasures", "comm_terminal", "pnt", "ground_map_radar",
+/// "refuel", "comm_relay", "cargo_delivery".
 FSIM_API const char* familyName(Family family) noexcept;
 
 /// A payload's power and operating state (A-GRA's SubsystemStateEnum, as a payload's).
@@ -137,11 +143,14 @@ enum class CapabilityType : std::uint8_t {
     StoreManagement,  ///< inventory, release consent, launch zones (StoreManagement*, DLZ, WEZ)
     CommTerminal,
     Pnt,
+    Refuel,           ///< aerial refueling boom/drogue capability (additive V1)
+    CommRelay,        ///< airborne RF datalink relay capability (additive V1)
+    CargoDelivery,    ///< tactical cargo airdrop capability (additive V1)
     Count
 };
 /// The capability's id: "fsim.ms.status", "fsim.ms.amti", "fsim.ms.weather_radar", "fsim.ms.sar",
 /// "fsim.ms.smti", "fsim.ms.esm", "fsim.ms.po", "fsim.ms.ea", "fsim.ms.strike", "fsim.ms.store_management",
-/// "fsim.ms.comm_terminal", "fsim.ms.pnt".
+/// "fsim.ms.comm_terminal", "fsim.ms.pnt", "fsim.ms.refuel", "fsim.ms.comm_relay", "fsim.ms.cargo_delivery".
 FSIM_API const char* capabilityTypeId(CapabilityType type) noexcept;
 
 /// One capability of one payload. Its instance id - "<type's id>:<payload name>",
@@ -599,9 +608,12 @@ enum class TaskKind : std::uint8_t {
     Search,   ///< a sensor's volume: an infrared search and track set's, a weather radar's, a ground map's, SMTI's
     Track,    ///< passive optical: one of its contacts held (and ranged, where it has a laser)
     Image,    ///< synthetic aperture radar: a spot about a place
+    Refuel,   ///< aerial refueling boom/drogue deploy, stow or breakaway (additive V1)
+    Relay,    ///< airborne RF datalink relay enable/configure (additive V1)
+    CargoDrop, ///< tactical cargo ramp/airdrop release sequence (additive V1)
     Count
 };
-/// "dispense", "fire", "jam", "search", "track", "image".
+/// "dispense", "fire", "jam", "search", "track", "image", "refuel", "relay", "cargo_drop".
 FSIM_API const char* taskKindName(TaskKind kind) noexcept;
 
 struct PayloadTask {

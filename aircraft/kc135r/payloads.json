@@ -7,6 +7,12 @@
       "publisher": "Wikipedia (revision 1375087844)",
       "url": "https://en.wikipedia.org/w/index.php?title=Boeing_KC-135_Stratotanker&oldid=1375087844",
       "date": "2026-09-15"
+    },
+    "usaf-kc135": {
+      "title": "KC-135 Stratotanker Fact Sheet",
+      "publisher": "U.S. Air Force",
+      "url": "https://www.af.mil/About-Us/Fact-Sheets/Display/Article/1529736/kc-135-stratotanker/",
+      "date": "2024-01-01"
     }
   },
   "payloads": [
@@ -17,6 +23,15 @@
       "note": "the Pacer CRAG upgrade (1999-2002)",
       "evidence": [
         "Pacer-CRAG program (compass, radar, and GPS)"
+      ]
+    },
+    {
+      "name": "refuel",
+      "card": "kc135-boom",
+      "source": "usaf-kc135",
+      "note": "primary aft-fuselage flying boom aerial refueling system",
+      "evidence": [
+        "flying boom capable of transferring up to 1,000 gallons per minute"
       ]
     }
   ]

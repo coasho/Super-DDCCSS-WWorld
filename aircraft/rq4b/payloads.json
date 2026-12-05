@@ -27,6 +27,14 @@
         "Enhanced Integrated Sensor Suite (EISS)",
         "electro-optical/infrared (EO/IR) sensors"
       ]
+    },
+    {
+      "name": "relay",
+      "card": "comm-relay",
+      "source": "wp-rq4b",
+      "evidence": [
+        "Battlefield Airborne Communications Node (BACN) / high-altitude tactical communications relay"
+      ]
     }
   ]
 }

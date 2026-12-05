@@ -180,6 +180,36 @@
       "uncertainty": 4,
       "basis": "assumed",
       "note": "Cued-acquisition confirmation look budget before returning to volume scan; engineering assumption, not OEM firmware data (B-67)"
+    },
+    "iff_capable": {
+      "value": 1,
+      "unit": "1",
+      "uncertainty": 0,
+      "basis": "published",
+      "source": "wp-e3g",
+      "note": "Integrated AN/UPX-40 / Mk XIIA cooperative IFF interrogator mounted back-to-back in the E-3G rotodome"
+    },
+    "iff_mode5": {
+      "value": 1,
+      "unit": "1",
+      "uncertainty": 0,
+      "basis": "published",
+      "source": "wp-e3g",
+      "note": "Block 40/45 Mode 5 Level 1/2 spread-spectrum cooperative IFF interrogation capability (1030/1090 MHz)"
+    },
+    "iff_erp_dbw": {
+      "value": 33.0,
+      "unit": "dBW",
+      "uncertainty": 3.0,
+      "basis": "assumed",
+      "note": "High-power AEW&C 1030 MHz Mode 5 interrogation effective radiated power (~2 kW class)"
+    },
+    "iff_rx_gain_dbi": {
+      "value": 12.0,
+      "unit": "dBi",
+      "uncertainty": 3.0,
+      "basis": "assumed",
+      "note": "Rotodome directional 1090 MHz IFF sum-channel receive antenna gain"
     }
   },
   "sources": {

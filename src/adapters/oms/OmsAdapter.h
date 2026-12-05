@@ -16,6 +16,7 @@
 #include <limits>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace fsim::oms {
@@ -100,6 +101,8 @@ private:
 
     std::unordered_map<std::uint64_t, CommandRecord> commandCache_;
     std::deque<std::uint64_t> commandOrder_;
+    std::unordered_set<std::uint64_t> seenPeerKeys_;
+    std::deque<std::uint64_t> seenPeerOrder_;
     OmsAdapterStats stats_{};
 };
 

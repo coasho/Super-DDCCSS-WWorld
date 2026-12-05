@@ -9,6 +9,7 @@
 
 #include "fsim/Capability.h"
 #include "fsim/Comm.h"
+#include "fsim/PeerMessagesV1.h"
 #include "simulation/runtime/services/MaConsentLedger.h"
 
 #include <cstdint>
@@ -114,13 +115,19 @@ private:
         std::vector<comm::ActiveOverride> overrides;
         MaConsentLedger consents;                     ///< unanswered requests, including ended strikes' late answers
         std::uint64_t nextRequest = 1;
+        double packageFormedS = 0.0;
+        double lastLeaderHandoverS = 0.0;
+        std::uint32_t handoverEpoch = 0;
         bool retired = false;
     };
     static bool needsMaintenance(const State& s) noexcept {
-        return !s.retired || !s.overrides.empty() || !s.authority.c2.empty() || (s.authority.lostCommsSet && !s.authority.lost);
+        return !s.retired || !s.overrides.empty() || !s.authority.c2.empty() ||
+               (s.authority.lostCommsSet && !s.authority.lost) ||
+               (s.authority.packageId != 0 && s.authority.members.size() >= 2);
     }
     void consents(World& world, std::uint32_t entity, State& s);
     void watchComms(World& world, std::uint32_t entity, State& s);
+    void watchPackageLeader(World& world, std::uint32_t entity, State& s);
     /// What a team's leader may send its members: anything but role configuration (Peer 1.1).
     static const comm::Role& leaderRole();
     void overrideLive(World& world, std::uint32_t entity, const State& s);
