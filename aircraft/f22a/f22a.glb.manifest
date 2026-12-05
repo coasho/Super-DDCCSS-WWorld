@@ -25,7 +25,7 @@ component engine cylinder tail -3.6448 -0.7000 -0.1000 1.5925 0.3900 0.3900 F119
 component engine cylinder tail -3.6448 0.7000 -0.1000 1.5925 0.3900 0.3900 F119-PW-100 R
 component fuel box centre 1.8500 0.0000 -0.1665 1.5500 0.7085 0.3455 fuselage 1
 component fuel box centre -0.5500 0.0000 -0.1662 1.7000 0.7676 0.3146 fuselage 2
-component fuel box tail -2.9500 0.0000 -0.1921 0.6500 0.9388 0.3711 fuselage 3
+component fuel box tail -3.0500 0.0000 -0.1921 0.6500 0.9388 0.3711 fuselage 3
 component fuel box left-wing -1.0043 -2.8000 -0.2643 0.9418 0.2516 0.0739 left wing
 component fuel box left-wing -1.3386 -3.6000 -0.2398 0.7677 0.2444 0.0569 left wing
 component fuel box right-wing -1.0043 2.8000 -0.2643 0.9418 0.2516 0.0739 right wing

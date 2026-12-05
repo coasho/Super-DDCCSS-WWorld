@@ -20,7 +20,7 @@ station 9 -1.7580 4.7500 -0.0000 0
 # vulnerable components (MS-7g's presented areas, MS-7h's fires): <kind> <box | cylinder along x> <breakup section> <centre x y z> <half extents x y z> (body axes from the origin, m) <name>
 component engine cylinder tail -3.5743 0.0000 0.0500 2.4201 0.5892 0.5892 F100-PW-229
 component fuel box centre 1.8750 0.0000 0.0800 0.7969 0.4462 0.4525 forward fuselage
-component fuel box centre -1.3500 0.0000 0.1719 0.6500 0.5559 0.5897 aft fuselage
+component fuel box centre -1.4250 0.0000 0.1719 3.4250 0.0583 0.0619 aft fuselage
 component fuel box left-wing -0.0477 -1.5125 0.0000 0.4525 0.3818 0.0289 left wing
 component fuel box left-wing -0.7149 -2.8375 0.0000 0.3076 0.4016 0.0197 left wing
 component fuel box right-wing -0.0477 1.5125 0.0000 0.4525 0.3818 0.0289 right wing

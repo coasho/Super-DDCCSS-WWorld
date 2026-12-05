@@ -30,8 +30,8 @@ component fuel box right-wing -1.1822 3.5750 -0.3000 0.4252 0.2594 0.0289 right 
 component crew box nose 5.2550 0.0000 -0.7500 0.3000 0.2500 0.4500 pilot
 component control box left-wing -1.9181 -1.7655 -0.3000 0.3637 0.0909 0.0909 left wing flaperon
 component control box right-wing -1.9181 1.7655 -0.3000 0.3637 0.0909 0.0909 right wing flaperon
-component control box left-wing 0.3349 -1.8190 -0.3600 0.0627 0.0157 0.0157 left wing leading-edge flap
-component control box right-wing 0.3349 1.8190 -0.3600 0.0627 0.0157 0.0157 right wing leading-edge flap
+component control box left-wing 0.3349 -1.8190 -0.3000 0.1680 0.0420 0.0420 left wing leading-edge flap
+component control box right-wing 0.3349 1.8190 -0.3000 0.1680 0.0420 0.0420 right wing leading-edge flap
 component control box tail -4.5661 -0.3482 -0.2797 0.1585 0.0396 0.0396 left htail stabilator
 component control box tail -4.5661 0.3482 -0.2797 0.1585 0.0396 0.0396 right htail stabilator
 component control box tail -4.1342 -1.5736 -0.8266 0.1004 0.0251 0.0251 left fin rudder
