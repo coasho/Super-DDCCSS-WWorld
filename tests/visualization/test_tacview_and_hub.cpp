@@ -203,6 +203,33 @@ TEST_CASE("Tacview ViewMode toggles, hotkey [V], ViewerPrefs round-trip and Moni
     CHECK(tacEff.showGrid);
     CHECK(tacEff.showBvrGlyphs);
 
+    // Pressing [Esc] toggles Aerospace Command Center; [Shift+Esc] requests viewer quit.
+    CHECK_FALSE(controls->scenarioHubOpen.load(std::memory_order_relaxed));
+    CHECK_FALSE(controls->quit.load(std::memory_order_relaxed));
+    {
+        vsg::KeyPressEvent escOpen;
+        escOpen.keyBase = vsg::KEY_Escape;
+        keys->apply(escOpen);
+        CHECK(escOpen.handled);
+        CHECK(controls->scenarioHubOpen.load(std::memory_order_relaxed));
+        CHECK_FALSE(controls->quit.load(std::memory_order_relaxed));
+
+        vsg::KeyPressEvent escClose;
+        escClose.keyBase = vsg::KEY_Escape;
+        keys->apply(escClose);
+        CHECK(escClose.handled);
+        CHECK_FALSE(controls->scenarioHubOpen.load(std::memory_order_relaxed));
+        CHECK_FALSE(controls->quit.load(std::memory_order_relaxed));
+
+        vsg::KeyPressEvent shiftEscQuit;
+        shiftEscQuit.keyBase = vsg::KEY_Escape;
+        shiftEscQuit.keyModifier = vsg::MODKEY_Shift;
+        keys->apply(shiftEscQuit);
+        CHECK(shiftEscQuit.handled);
+        CHECK(controls->quit.load(std::memory_order_relaxed));
+        controls->quit.store(false, std::memory_order_relaxed);
+    }
+
     // ViewerPrefs round-trips Tacview settings cleanly to/from JSON.
     controls->ribbonColorMode.store(static_cast<int>(ui::RibbonColorMode::LoadG), std::memory_order_relaxed);
     controls->ribbonLengthSeconds.store(90.0f, std::memory_order_relaxed);
@@ -242,21 +269,25 @@ TEST_CASE("Tacview ViewMode toggles, hotkey [V], ViewerPrefs round-trip and Moni
     ImGui::DestroyContext();
 }
 
-TEST_CASE("ScenarioHubGui discovers all 7 flagship fsim.scenario.v1 specs and renders studio drawer", "[scenario_hub][ui]") {
+TEST_CASE("ScenarioHubGui discovers all 9 flagship fsim.scenario.v1 specs and renders studio drawer", "[scenario_hub][ui]") {
 #ifdef FSIM_TEST_SCENARIOS_DIR
     const std::filesystem::path scenariosDir(FSIM_TEST_SCENARIOS_DIR);
 #else
     const std::filesystem::path scenariosDir("scenarios");
 #endif
     const auto cards = ui::ScenarioHubGui::scanScenarios(scenariosDir);
-    REQUIRE(cards.size() == 7u);
+    REQUIRE(cards.size() == 9u);
 
     std::set<std::string> ids;
     for (const auto& c : cards) {
         ids.insert(c.id);
         CHECK_FALSE(c.titleZh.empty());
+        CHECK_FALSE(c.subtitle.empty());
         CHECK_FALSE(c.summaryZh.empty());
+        CHECK_FALSE(c.category.empty());
+        CHECK_FALSE(c.locationLabel.empty());
         CHECK(c.aircraftCount >= 2u);
+        CHECK(c.mapEntities.size() >= c.aircraftCount);
         CHECK((c.recommendedViewMode == "tacview" || c.recommendedViewMode == "realistic"));
     }
     CHECK(ids.count("bvr_1v1_fox3") == 1u);
@@ -266,6 +297,8 @@ TEST_CASE("ScenarioHubGui discovers all 7 flagship fsim.scenario.v1 specs and re
     CHECK(ids.count("dogfight_wvr_2v2") == 1u);
     CHECK(ids.count("rcs_engineering_proving_ground") == 1u);
     CHECK(ids.count("plan_carrier_strike_group") == 1u);
+    CHECK(ids.count("fujian_cv18_emals_ops") == 1u);
+    CHECK(ids.count("usn_nimitz_ford_duel_ops") == 1u);
 
     // Malformed / wrong-schema JSON must be rejected explicitly.
     const auto badFile = std::filesystem::temp_directory_path() / "fsim_bad_scenario.json";
@@ -280,19 +313,82 @@ TEST_CASE("ScenarioHubGui discovers all 7 flagship fsim.scenario.v1 specs and re
     std::error_code ec;
     std::filesystem::remove(badFile, ec);
 
-    // Headless ImGui render of ScenarioHubGui drawer when toggled open.
-    initHeadlessImGui(1920.0f, 1080.0f);
-    auto controls = std::make_shared<ui::ViewerControls>();
-    controls->scenarioHubOpen.store(true, std::memory_order_relaxed);
-    auto hub = ui::ScenarioHubGui::create(controls);
-    hub->setScenarios(cards);
-    CHECK(hub->selectScenarioById("bvr_4v4_awacs_ew"));
+    // Headless ImGui render of ScenarioHubGui drawer when toggled open (including all 4 tabs + product fonts at 4K DPI).
+    ImGui::CreateContext();
+    {
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2(3840.0f, 2160.0f);
+        io.DeltaTime = 1.0f / 60.0f;
 
-    ImGui::NewFrame();
+        // Match main.cpp exact font stack: default 21px * 1.5 HUD font + 5-tier installProductFonts!
+        const std::filesystem::path msyhPath("C:/Windows/Fonts/msyh.ttc");
+        if (std::filesystem::is_regular_file(msyhPath)) {
+            static ImVector<ImWchar> testGlyphRanges;
+            testGlyphRanges.clear();
+            ImFontGlyphRangesBuilder b;
+            b.AddRanges(io.Fonts->GetGlyphRangesDefault());
+            b.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
+            b.AddText(ui::ScenarioHubGui::productGlyphSeedText());
+            b.BuildRanges(&testGlyphRanges);
+            ImFontConfig cfg;
+            cfg.OversampleH = 2;
+            cfg.OversampleV = 1;
+            cfg.PixelSnapH = true;
+            REQUIRE(io.Fonts->AddFontFromFileTTF(msyhPath.string().c_str(), std::round(21.0f * 1.5f), &cfg, testGlyphRanges.Data) != nullptr);
+            const auto pf = ui::ScenarioHubGui::installProductFonts(io, msyhPath, 1.5f);
+            CHECK(pf.loaded);
+            CHECK(pf.title != nullptr);
+            CHECK(pf.header != nullptr);
+            CHECK(pf.cardTitle != nullptr);
+            CHECK(pf.body != nullptr);
+            CHECK(pf.micro != nullptr);
+        }
+        unsigned char* pixels = nullptr;
+        int tw = 0, th = 0;
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &tw, &th);
+        REQUIRE(pixels != nullptr);
+        CHECK(tw > 0);
+        CHECK(th > 0);
+        CHECK(tw <= 8192);
+        CHECK(th <= 8192);
+    }
+
+    auto controls = std::make_shared<ui::ViewerControls>();
+    auto hub = ui::ScenarioHubGui::create(controls);
+    hub->setOpen(true);
+    CHECK(hub->isOpen());
+    hub->setScenarios(cards);
+    CHECK(hub->selectScenarioById("plan_carrier_strike_group"));
+    hub->setReplays(ui::ScenarioHubGui::scanReplays(scenariosDir.parent_path() / "recordings"));
+    hub->setLiveSessions({ui::LiveSessionInfo{"arena-train-01", 4242ull, 8u, "实时共享内存训练世界", false}});
+
+    auto gui = ui::MonitorGui::create(controls, "回放: plan_carriers_cv16_cv17_cv18.fsrec");
+    const auto planChapters = ui::DebriefTimeline::defaultChaptersForReplay("recordings/plan_carriers_cv16_cv17_cv18.fsrec");
+    REQUIRE(planChapters.size() == 6u);
+    gui->setReplayChapters(planChapters);
+    controls->replayStart.store(0.0, std::memory_order_relaxed);
+    controls->replayEnd.store(38.0, std::memory_order_relaxed);
+    controls->simTime.store(4.1, std::memory_order_relaxed);
+    controls->weatherPreset.store(static_cast<int>(ui::WeatherPreset::Few), std::memory_order_relaxed);
+
     auto* dummyCb = reinterpret_cast<vsg::CommandBuffer*>(alignof(vsg::CommandBuffer));
+    for (int tab = 0; tab < 4; ++tab) {
+        hub->setActiveTab(static_cast<ui::HubTab>(tab));
+        ImGui::NewFrame();
+        gui->record(*dummyCb);
+        hub->record(*dummyCb);
+        ImGui::Render();
+        CHECK(ImGui::GetDrawData()->TotalVtxCount > 100);
+    }
+    // Closing the Command Center exposes the bottom Replay Bar with Chapter Jump Chips cleanly.
+    hub->setOpen(false);
+    CHECK_FALSE(hub->isOpen());
+    ImGui::NewFrame();
+    gui->record(*dummyCb);
     hub->record(*dummyCb);
     ImGui::Render();
-    CHECK(ImGui::GetDrawData()->TotalVtxCount > 0);
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 100);
     ImGui::DestroyContext();
 }
 

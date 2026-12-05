@@ -364,6 +364,10 @@ const char* seaStateDescriptorZh(int sea) noexcept {
 
 int classifyScenarioBucket(const ScenarioCard& c) {
     // 1 = 中美航母舰载, 2 = 超视距空战, 3 = 空中加油与特种机
+    const std::string catLow = toLowerAscii(c.category);
+    if (catLow == "carrier") return 1;
+    if (catLow == "refuel" || catLow == "special") return 3;
+    if (catLow == "combat") return 2;
     if (c.hasCarriers || c.categoryZh.find("舰载") != std::string::npos ||
         c.categoryZh.find("航母") != std::string::npos) {
         return 1;
@@ -1539,7 +1543,9 @@ bool ScenarioHubGui::parseScenarioCard(const std::filesystem::path& path, Scenar
         card.id = id;
         card.titleZh = doc.string("title_zh", id);
         card.titleEn = doc.string("title_en", id);
-        card.summaryZh = doc.string("summary_zh", doc.string("subtitle", ""));
+        card.subtitle = doc.string("subtitle_zh", doc.string("subtitle", ""));
+        card.summaryZh = doc.string("summary_zh", card.subtitle);
+        card.category = toLowerAscii(doc.string("category", ""));
         card.categoryZh = doc.string("category_zh", "综合想定");
         card.difficulty = doc.string("difficulty", "standard");
         card.recommendedViewMode = doc.string("recommended_view_mode", "realistic");
@@ -1553,7 +1559,10 @@ bool ScenarioHubGui::parseScenarioCard(const std::filesystem::path& path, Scenar
         if (doc.has("local_solar_hour")) {
             card.solarLocalHours = std::clamp(doc.number("local_solar_hour", card.solarLocalHours), 0.0, 23.95);
         }
-        if (doc.has("location_label")) card.theatreName = doc.string("location_label", "");
+        if (doc.has("location_label")) {
+            card.locationLabel = doc.string("location_label", "");
+            card.theatreName = card.locationLabel;
+        }
 
         if (doc.has("environment")) {
             const auto& env = doc.child("environment");
@@ -1563,7 +1572,11 @@ bool ScenarioHubGui::parseScenarioCard(const std::filesystem::path& path, Scenar
         }
         if (doc.has("theatre")) {
             const auto& th = doc.child("theatre");
-            if (card.theatreName.empty()) card.theatreName = th.string("name", "");
+            if (card.locationLabel.empty() && th.has("location_label")) {
+                card.locationLabel = th.string("location_label", "");
+            }
+            if (card.theatreName.empty()) card.theatreName = !card.locationLabel.empty() ? card.locationLabel : th.string("name", "");
+            if (card.locationLabel.empty()) card.locationLabel = card.theatreName;
             card.centerLatDeg = th.number("center_lat_deg", card.centerLatDeg);
             card.centerLonDeg = th.number("center_lon_deg", card.centerLonDeg);
         }
@@ -1815,7 +1828,10 @@ void ScenarioHubGui::syncBuilderCompatibility() const {
 // =============================================================================
 
 void ScenarioHubGui::record(vsg::CommandBuffer&) const {
-    if (!controls_ || !controls_->scenarioHubOpen.load(std::memory_order_relaxed)) return;
+    if (!controls_ || !controls_->scenarioHubOpen.load(std::memory_order_relaxed)) {
+        wasOpenPrevFrame_ = false;
+        return;
+    }
 
     const float u = activeLayoutScale();
     const ImVec2 disp = ImGui::GetIO().DisplaySize;
@@ -1886,10 +1902,13 @@ void ScenarioHubGui::record(vsg::CommandBuffer&) const {
         return;
     }
 
-    // Escape closes the Command Center when not typing in an input box
-    if (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    // Escape closes the Command Center when ImGui captured the keyboard (not typing in an input box)
+    // and the modal was already open on the previous frame (avoids closing on the exact frame Esc opened it).
+    if (wasOpenPrevFrame_ && ImGui::GetIO().WantCaptureKeyboard && !ImGui::GetIO().WantTextInput &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         controls_->scenarioHubOpen.store(false, std::memory_order_relaxed);
     }
+    wasOpenPrevFrame_ = true;
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 winLo = ImGui::GetWindowPos();
@@ -2110,7 +2129,9 @@ void ScenarioHubGui::drawFeaturedScenariosTab(float u, float availW, float avail
             if (!needle.empty()) {
                 bool match = containsIgnoreCase(c.titleZh, needle) ||
                              containsIgnoreCase(c.titleEn, needle) ||
+                             containsIgnoreCase(c.subtitle, needle) ||
                              containsIgnoreCase(c.summaryZh, needle) ||
+                             containsIgnoreCase(c.locationLabel, needle) ||
                              containsIgnoreCase(c.rosterPreview, needle) ||
                              containsIgnoreCase(c.categoryZh, needle);
                 for (const auto& cn : c.carrierNames) {
@@ -2214,7 +2235,8 @@ void ScenarioHubGui::drawFeaturedScenariosTab(float u, float availW, float avail
                                  palette::textPrimary(255), titleTrim.c_str());
 
                     const float ySum = yTitle + calcTierText(FontTier::CardTitle, u, "A").y + 5.0f * u;
-                    const std::string sumTrim = truncateUtf8(FontTier::Body, u, card.summaryZh, bodyMaxW);
+                    const std::string& cardHook = !card.subtitle.empty() ? card.subtitle : card.summaryZh;
+                    const std::string sumTrim = truncateUtf8(FontTier::Body, u, cardHook, bodyMaxW);
                     drawTierText(dl, FontTier::Body, u, ImVec2(tx, ySum),
                                  palette::textSecondary(232), sumTrim.c_str());
 
@@ -2281,9 +2303,10 @@ void ScenarioHubGui::drawFeaturedScenariosTab(float u, float availW, float avail
         drawTierText(dl, FontTier::Header, u, ImVec2(rLo.x + pad, y), palette::textPrimary(255), headTitle.c_str());
         y += calcTierText(FontTier::Header, u, "A").y + 4.0f * u;
 
-        char locBuf[128];
+        char locBuf[192];
+        const std::string& locTag = !sel.locationLabel.empty() ? sel.locationLabel : sel.categoryZh;
         std::snprintf(locBuf, sizeof locBuf, "%s · 时长 %.0fs · %zu 架参演 · %s",
-                      sel.categoryZh.c_str(), sel.durationS, sel.aircraftCount, sel.rosterPreview.c_str());
+                      locTag.c_str(), sel.durationS, sel.aircraftCount, sel.rosterPreview.c_str());
         drawTierText(dl, FontTier::Micro, u, ImVec2(rLo.x + pad, y), palette::accentCyan(220),
                      truncateUtf8(FontTier::Micro, u, locBuf, innerW).c_str());
         y += calcTierText(FontTier::Micro, u, "A").y + 10.0f * u;

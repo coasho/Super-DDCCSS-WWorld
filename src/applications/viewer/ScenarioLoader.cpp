@@ -553,14 +553,20 @@ ui::ScenarioCard ScenarioMetadata::toScenarioCard() const {
     card.id = id;
     card.titleZh = titleZh;
     card.titleEn = titleEn;
+    card.subtitle = subtitle;
     card.summaryZh = summaryZh;
+    card.category = category;
     card.categoryZh = categoryZh;
+    card.locationLabel = locationLabel;
+    card.theatreName = locationLabel;
     card.difficulty = difficulty;
     card.recommendedViewMode = recommendedViewMode;
     card.weatherPreset = weatherPreset;
     card.durationS = durationS;
     card.centerLatDeg = originLatDeg;
     card.centerLonDeg = originLonDeg;
+    card.solarLocalHours = defaultLocalSolarHour;
+    card.seaState = defaultSeaState;
     card.primaryAircraft = primaryAircraft;
     card.primaryAltitudeM = primaryAltitudeM;
     card.primaryAirspeedMs = primaryAirspeedMs;
@@ -571,6 +577,40 @@ ui::ScenarioCard ScenarioMetadata::toScenarioCard() const {
     card.hasDatalinks = hasDatalinks;
     card.rosterPreview = rosterPreview;
     card.filePath = filePath;
+
+    card.mapEntities.reserve(entityPreviews.size());
+    for (const auto& ep : entityPreviews) {
+        ui::ScenarioMapEntity ent{};
+        ent.callsign = ep.id;
+        ent.type = ep.type;
+        ent.side = ep.side;
+        ent.latDeg = ep.latDeg;
+        ent.lonDeg = ep.lonDeg;
+        ent.altitudeM = ep.altM;
+        ent.headingDeg = ep.headingDeg;
+        ent.isCarrier = ep.isCarrier;
+        if (ep.isCarrier) {
+            ent.role = "carrier";
+            const std::string lo = toLowerAscii(ep.id + " " + ep.type);
+            ent.isStobar = (lo.find("16") != std::string::npos || lo.find("17") != std::string::npos ||
+                            lo.find("liaoning") != std::string::npos || lo.find("shandong") != std::string::npos);
+            card.carrierNames.push_back(ep.id);
+        } else {
+            const std::string t = toLowerAscii(ep.type);
+            if (t.rfind("kc", 0) == 0) {
+                ent.role = "tanker";
+            } else if (t == "e3g" || t == "e7a" || t == "e2d") {
+                ent.role = "awacs";
+            } else if (t == "ea18g" || t == "ec130h") {
+                ent.role = "ew";
+            } else if (t == "b52h" || t == "h6k" || t == "b1b" || t == "b2a") {
+                ent.role = "bomber";
+            } else {
+                ent.role = "fighter";
+            }
+        }
+        card.mapEntities.push_back(std::move(ent));
+    }
     return card;
 }
 

@@ -16,7 +16,7 @@ namespace fsim::ui {
 ///   c            cycle camera mode (chase, orbit, overview, free)     - / =   zoom out / in
 ///   v            toggle Realistic / Tacview tactical observation mode
 ///   r            reset view            mouse      left drag rotate, space + left drag pan (detached only), wheel zoom
-///   esc          quit (presentation panels cannot be hidden)
+///   esc          toggle Aerospace Command Center ("指挥大厅"); shift+esc quits the viewer
 class KeyHandler : public vsg::Inherit<vsg::Visitor, KeyHandler> {
 public:
     explicit KeyHandler(std::shared_ptr<ViewerControls> controls) : controls_(std::move(controls)) {}

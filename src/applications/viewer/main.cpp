@@ -131,6 +131,7 @@ struct ViewerOptions {
     std::filesystem::path tileCache;
     bool offline = true;
     std::string clouds = "scattered";
+    bool cloudsSet = false;
     double seaWindMs = -1.0;
     bool zoomToCursor = true;
     double sunUtcHours = -1.0;
@@ -223,7 +224,7 @@ void usage(const char* prog) {
         "sources, where the tiles live - and a flag overrides the file for one run.\n"
         "\n"
         "Keys: space pause, . step, tab next vehicle, c camera, -/= zoom, r reset view,\n"
-        "      esc quit\n"
+        "      esc command center, shift+esc quit\n"
         "Mouse: left drag rotates, space + left drag pans (not while locked to a vehicle), wheel zooms towards the pointer\n",
         prog);
 }
@@ -305,7 +306,7 @@ void usageAll(const char* prog) {
         "Mandatory presentation (HC-46): legacy disabling flags (--no-gui, --no-effects, --no-sun, --elevation none,\n"
         "  --time-factor) are explicitly rejected with a nonzero exit code; complete real-time visualization is required.\n"
         "Keys: space pause (demo/replay), . step (demo/replay), tab next vehicle, c camera, v realistic/tacview, f fog-of-war,\n"
-        "      -/= zoom, r reset view, esc quit\n"
+        "      -/= zoom, r reset view, esc command center, shift+esc quit\n"
         "Mouse: left drag rotates, wheel zooms (6 m .. whole Earth), space + left drag pans - drags the globe in free mode or\n"
         "      while no vehicle exists; locked to a vehicle the camera only rotates; the eye never goes below the terrain\n",
         prog);
@@ -431,7 +432,7 @@ bool parse(int argc, char** argv, ViewerOptions& o) {
             else if (a == "--no-zoom-to-cursor") o.zoomToCursor = false;
             else if (a == "--no-gui") { std::fprintf(stderr, "complete visualization is mandatory\n"); return false; }
             else if (a == "--no-effects") { std::fprintf(stderr, "all visual effects are mandatory\n"); return false; }
-            else if (a == "--clouds") o.clouds = next();
+            else if (a == "--clouds") { o.clouds = next(); o.cloudsSet = true; }
             else if (a == "--clear-clouds-above-entities") { o.clearCloudsAboveEntities = true; o.clearCloudsSet = true; }
             else if (a == "--prefs") o.prefsPath = next();
             else if (a == "--no-prefs") o.noPrefs = true;
@@ -693,6 +694,7 @@ void configureImGuiStyleAndFonts(std::uint32_t windowHeight) {
                     "最小化窗口全屏关闭视图切换为"
                     "写实战术观测除云烟轨迹带翼展滚转中心脊线高度垂线幕帘地面投影标记网格参考环恒定像素标牌矢量呼号阵营马赫过载保留时长"
                     "想定库交互刷新全部超视距体系舰载起降特情保障近距格斗工程靶场推荐共架航母已选气象跟随晴空少阴雨挂载默认空优洁净构型副油箱启动录制重新开始列表基础飞行");
+    builder.AddText(ui::ScenarioHubGui::productGlyphSeedText());
     builder.BuildRanges(&glyphRanges);
 
     const float fontPx = std::round(21.0f * uiDpi);
@@ -702,6 +704,7 @@ void configureImGuiStyleAndFonts(std::uint32_t windowHeight) {
         "C:/Windows/Fonts/msyhbd.ttc",
         "C:/Windows/Fonts/simhei.ttf",
     };
+    std::filesystem::path loadedFontPath;
     for (const char* path : fontCandidates) {
         std::error_code ec;
         if (!std::filesystem::exists(path, ec)) continue;
@@ -711,6 +714,7 @@ void configureImGuiStyleAndFonts(std::uint32_t windowHeight) {
         cfg.PixelSnapH = true;
         if (io.Fonts->AddFontFromFileTTF(path, fontPx, &cfg, glyphRanges.Data) != nullptr) {
             loadedTtf = true;
+            loadedFontPath = path;
             io.FontGlobalScale = 1.0f;
             break;
         }
@@ -718,6 +722,8 @@ void configureImGuiStyleAndFonts(std::uint32_t windowHeight) {
     if (!loadedTtf && uiDpi > 1.01f) {
         io.FontGlobalScale = uiDpi;
     }
+    ui::ScenarioHubGui::installProductFonts(
+        io, loadedFontPath.empty() ? std::filesystem::path("C:/Windows/Fonts/msyh.ttc") : loadedFontPath, uiDpi);
 }
 
 world::Clouds::EntityCloudClearance computeEntityCloudClearance(const app::SessionFrame& frame,
@@ -813,6 +819,174 @@ std::unique_ptr<app::IViewerSessionSource> createSessionSource(const ViewerOptio
     return std::make_unique<app::LiveMirrorSessionSource>(opt.capacity, opt.worldName, opt.aircraft);
 }
 
+double seaWindMsForSeaState(int seaState) noexcept {
+    static constexpr double kWindBySeaState[7] = {2.0, 3.5, 6.0, 9.5, 13.5, 18.5, 24.5};
+    return kWindBySeaState[std::clamp(seaState, 0, 6)];
+}
+
+std::string toLowerAsciiSimple(std::string s) {
+    for (char& ch : s) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return s;
+}
+
+bool hasCustomReplayMetaSidecar(const std::filesystem::path& fsrecPath) noexcept {
+    std::error_code ec;
+    std::filesystem::path m1 = fsrecPath;
+    m1.replace_extension(".meta.json");
+    if (std::filesystem::is_regular_file(m1, ec)) return true;
+    std::filesystem::path m2 = fsrecPath;
+    m2 += ".meta.json";
+    return std::filesystem::is_regular_file(m2, ec);
+}
+
+std::vector<ui::DebriefChapter> buildDebriefChaptersForReplay(const std::filesystem::path& fsrecPath,
+                                                              const app::ReplayEntry& entry) {
+    if (!hasCustomReplayMetaSidecar(fsrecPath)) {
+        auto concise = ui::DebriefTimeline::defaultChaptersForReplay(fsrecPath);
+        if (!concise.empty()) return concise;
+    }
+    std::vector<ui::DebriefChapter> out;
+    out.reserve(entry.chapters.size());
+    for (const auto& ch : entry.chapters) {
+        ui::DebriefChapter dc{};
+        dc.label = ch.labelZh;
+        dc.detail = ch.labelZh;
+        dc.simTimeS = ch.timeS;
+        dc.followSlot = ch.followSlot;
+        dc.cameraDistM = ch.cameraDistM;
+        dc.cameraAzDeg = ch.cameraAzDeg;
+        dc.cameraElDeg = ch.cameraElDeg;
+        out.push_back(std::move(dc));
+    }
+    if (out.empty()) {
+        return ui::DebriefTimeline::defaultChaptersForReplay(fsrecPath);
+    }
+    return out;
+}
+
+std::string inferReplayArtStyle(const app::ReplayEntry& re) {
+    const std::string key = toLowerAsciiSimple(re.id + " " + re.fsrecPath.stem().string());
+    if (key.find("plan_carriers") != std::string::npos || key.find("cv16") != std::string::npos) return "plan_carriers";
+    if (key.find("carrier_case1") != std::string::npos || key.find("cvn") != std::string::npos || re.category == "carrier") {
+        return "usn_carriers";
+    }
+    if (key.find("tanker") != std::string::npos || key.find("refuel") != std::string::npos || re.category == "refuel") {
+        return "aerial_refuel";
+    }
+    if (key.find("touchdown") != std::string::npos || key.find("collision") != std::string::npos) {
+        return "runway_collision";
+    }
+    return "bvr_combat";
+}
+
+std::string replayCategoryZh(const std::string& cat) {
+    if (cat == "carrier") return "航母实录";
+    if (cat == "refuel")  return "空中加油";
+    if (cat == "special") return "物理碰撞";
+    if (cat == "combat")  return "空战复盘";
+    return "录制回放";
+}
+
+std::vector<ui::ReplayEntry> buildUiReplays(const std::filesystem::path& recordingsDir) {
+    std::vector<ui::ReplayEntry> out = ui::ScenarioHubGui::scanReplays(recordingsDir);
+    const std::vector<app::ReplayEntry> discovered = app::ScenarioLoader::discoverReplays(recordingsDir);
+    std::error_code ec;
+    for (const auto& re : discovered) {
+        const std::string stemLow = toLowerAsciiSimple(re.fsrecPath.stem().string());
+        ui::ReplayEntry* existing = nullptr;
+        for (auto& cur : out) {
+            if (toLowerAsciiSimple(cur.filePath.stem().string()) == stemLow) {
+                existing = &cur;
+                break;
+            }
+        }
+        const bool isCustomMeta = hasCustomReplayMetaSidecar(re.fsrecPath);
+        const std::uint64_t fSize = std::filesystem::is_regular_file(re.fsrecPath, ec)
+            ? std::filesystem::file_size(re.fsrecPath, ec) : 0ull;
+        const auto car1 = re.fsrecPath.parent_path() / (re.fsrecPath.stem().string() + ".carriers.json");
+        const auto car2 = std::filesystem::path(re.fsrecPath.string() + ".carriers.json");
+        const bool hasCarriers = re.carrierCount > 0u ||
+                                 std::filesystem::is_regular_file(car1, ec) ||
+                                 std::filesystem::is_regular_file(car2, ec);
+        const bool hasM15 = std::filesystem::is_regular_file(std::filesystem::path(re.fsrecPath.string() + ".m15"), ec);
+
+        if (existing) {
+            existing->filePath = re.fsrecPath;
+            existing->available = true;
+            existing->fileSizeBytes = fSize;
+            if (re.durationS > 0.0) existing->durationS = re.durationS;
+            existing->hasCarriersSidecar = hasCarriers;
+            existing->hasAvionicsSidecar = hasM15;
+            if (isCustomMeta) {
+                if (!re.titleZh.empty()) existing->titleZh = re.titleZh;
+                if (!re.subtitleZh.empty()) existing->subtitleZh = re.subtitleZh;
+                existing->chapters = buildDebriefChaptersForReplay(re.fsrecPath, re);
+            } else if (existing->chapters.empty()) {
+                existing->chapters = buildDebriefChaptersForReplay(re.fsrecPath, re);
+            }
+        } else {
+            ui::ReplayEntry uiEntry{};
+            uiEntry.id = re.id;
+            uiEntry.titleZh = re.titleZh;
+            uiEntry.subtitleZh = re.subtitleZh;
+            uiEntry.categoryZh = replayCategoryZh(re.category);
+            uiEntry.artStyle = inferReplayArtStyle(re);
+            uiEntry.filePath = re.fsrecPath;
+            uiEntry.durationS = re.durationS;
+            uiEntry.fileSizeBytes = fSize;
+            uiEntry.hasCarriersSidecar = hasCarriers;
+            uiEntry.hasAvionicsSidecar = hasM15;
+            uiEntry.available = true;
+            uiEntry.chapters = buildDebriefChaptersForReplay(re.fsrecPath, re);
+            out.push_back(std::move(uiEntry));
+        }
+    }
+    return out;
+}
+
+bool loadReplaySourceAndMetadata(const std::filesystem::path& fsrecPath,
+                                 const std::string& wdiagPath,
+                                 std::unique_ptr<app::ReplaySessionSource>& outSession,
+                                 app::ReplayEntry& outEntry,
+                                 std::vector<ui::DebriefChapter>& outChapters,
+                                 std::string& outError) {
+    outError.clear();
+    if (fsrecPath.empty()) {
+        outError = "empty replay file path";
+        return false;
+    }
+    auto replaySrc = app::ReplaySessionSource::load(fsrecPath.string(), wdiagPath, outError);
+    if (!replaySrc) {
+        if (outError.empty()) outError = "failed to load replay: " + fsrecPath.string();
+        return false;
+    }
+    if (replaySrc->empty()) {
+        outError = "replay recording contains no frames: " + fsrecPath.string();
+        return false;
+    }
+    if (!app::ScenarioLoader::resolveReplayEntry(fsrecPath, outEntry)) {
+        outEntry = app::ReplayEntry{};
+        outEntry.fsrecPath = fsrecPath;
+        outEntry.id = fsrecPath.stem().string();
+        outEntry.titleZh = outEntry.id;
+        outEntry.defaultLocalSolarHour = 14.2;
+        outEntry.defaultWeather = "few";
+    }
+    outChapters = buildDebriefChaptersForReplay(fsrecPath, outEntry);
+    outSession = std::move(replaySrc);
+    return true;
+}
+
+struct PendingChapterCamera {
+    bool active = false;
+    int followSlot = -1;
+    double distM = 0.0;
+    double azDeg = 148.0;
+    double elDeg = 14.0;
+};
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -875,11 +1049,48 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --- Zero-CLI Product Startup (double-clicking flightsim-viewer.exe with no arguments) ---
+    const bool zeroArgStartup = (argc == 1);
+    const std::filesystem::path resolvedScenariosDir = app::ScenarioLoader::findScenariosDir(opt.scenariosDir);
+    const std::filesystem::path resolvedRecordingsDir = app::ScenarioLoader::findRecordingsDir();
+    if (zeroArgStartup) {
+        opt.openScenarioHub = true;
+        opt.workspacePreset = static_cast<int>(ui::WorkspacePreset::Clean);
+        opt.workspacePresetSet = true;
+        std::error_code ec;
+        const auto flagshipReplay = resolvedRecordingsDir / "plan_carriers_cv16_cv17_cv18.fsrec";
+        if (!resolvedRecordingsDir.empty() && std::filesystem::is_regular_file(flagshipReplay, ec)) {
+            opt.replayPath = flagshipReplay.string();
+            if (!opt.cloudsSet) opt.clouds = "few";
+            if (!opt.sunLocalSet && opt.sunUtcHours < 0.0) {
+                opt.sunLocalHours = 14.2;
+                opt.sunLocalSet = true;
+            }
+            LOG_INFO("app") << "zero-CLI startup: carrier showcase backdrop '" << opt.replayPath << "' + Aerospace Command Center";
+        } else {
+            app::ScenarioMetadata bgMeta;
+            std::string bgErr;
+            if (app::ScenarioLoader::resolveScenarioMetadata("plan_carrier_strike_group", resolvedScenariosDir, bgMeta, bgErr)) {
+                opt.scenarioSpec = bgMeta.filePath.string();
+                if (!opt.cloudsSet) opt.clouds = "few";
+                if (!opt.sunLocalSet && opt.sunUtcHours < 0.0) {
+                    opt.sunLocalHours = bgMeta.defaultLocalSolarHour;
+                    opt.sunLocalSet = true;
+                }
+                LOG_INFO("app") << "zero-CLI startup: live scenario backdrop '" << bgMeta.id << "' + Aerospace Command Center";
+            } else {
+                LOG_INFO("app") << "zero-CLI startup: opening Aerospace Command Center";
+            }
+        }
+    }
+
     // --- Window & Offline Map Root ---------------------------------------------------
     render::Viewer viewer;
-    opt.window.title = opt.demo ? ("flightsim - demo " + opt.aircraft)
+    opt.window.title = zeroArgStartup ? "flightsim - Aerospace Command Center"
+                      : opt.demo ? ("flightsim - demo " + opt.aircraft)
                       : !opt.replayPath.empty() ? ("flightsim - replay " + opt.replayPath)
-                                                : "flightsim - waiting for a training application";
+                      : !opt.scenarioSpec.empty() ? ("flightsim - scenario " + opt.scenarioSpec)
+                                                  : "flightsim - waiting for a training application";
     if (opt.earth.elevationUrl.empty()) opt.earth.elevationUrl = world::kAwsTerrariumUrl;
     opt.window.headlight = false;
     if (opt.tileCache.empty()) opt.tileCache = platform::mapsDir();
@@ -919,7 +1130,8 @@ int main(int argc, char** argv) {
     scenarioLaunchCfg.tileCache = opt.tileCache;
     scenarioLaunchCfg.offline = opt.offline;
     scenarioLaunchCfg.hasTerrain = (terrain != nullptr);
-    scenarioLaunchCfg.scenariosDir = app::ScenarioLoader::findScenariosDir(opt.scenariosDir);
+    scenarioLaunchCfg.scenariosDir = resolvedScenariosDir;
+    scenarioLaunchCfg.recordingsDir = resolvedRecordingsDir;
 
     std::string sessionError;
     std::string initialScenarioId;
@@ -927,30 +1139,64 @@ int main(int argc, char** argv) {
     std::string initialScenarioWeather;
     std::filesystem::path initialScenarioPath;
     std::optional<int> scenarioRecommendedViewMode;
+    double activeOriginLonDeg = opt.longitudeDeg;
+    bool hasActiveOriginLon = false;
+    std::string activeDefaultWeather = opt.clouds;
+    int activeSeaState = 3;
+    std::vector<ui::DebriefChapter> initialReplayChapters;
     std::unique_ptr<app::IViewerSessionSource> session;
     if (!opt.scenarioSpec.empty()) {
-        ui::ScenarioCard card;
-        if (!app::ScenarioLoader::resolveScenario(opt.scenarioSpec, scenarioLaunchCfg.scenariosDir, card, sessionError)) {
+        app::ScenarioMetadata meta;
+        if (!app::ScenarioLoader::resolveScenarioMetadata(opt.scenarioSpec, scenarioLaunchCfg.scenariosDir, meta, sessionError)) {
             LOG_ERROR("app") << sessionError;
             return 1;
         }
         ui::ScenarioLaunchRequest req;
-        req.scenarioId = card.id;
-        req.filePath = card.filePath;
-        req.viewMode = (card.recommendedViewMode == "tacview")
+        req.scenarioId = meta.id;
+        req.filePath = meta.filePath;
+        req.viewMode = (meta.recommendedViewMode == "tacview")
             ? static_cast<int>(ui::ViewMode::Tacview)
             : static_cast<int>(ui::ViewMode::Realistic);
+        ui::ScenarioCard card;
         session = scenarioLoader.launch(req, scenarioLaunchCfg, card, initialScenarioStatus, sessionError);
         if (!session) {
             LOG_ERROR("app") << sessionError;
             return 1;
         }
-        initialScenarioId = card.id;
-        initialScenarioWeather = card.weatherPreset;
-        initialScenarioPath = card.filePath;
+        initialScenarioId = meta.id;
+        initialScenarioWeather = !meta.weatherPreset.empty() ? meta.weatherPreset : "few";
+        activeDefaultWeather = initialScenarioWeather;
+        activeSeaState = std::clamp(meta.defaultSeaState, 0, 6);
+        initialScenarioPath = meta.filePath;
         scenarioRecommendedViewMode = req.viewMode;
-        opt.latitudeDeg = card.centerLatDeg;
-        opt.longitudeDeg = card.centerLonDeg;
+        opt.latitudeDeg = meta.originLatDeg;
+        opt.longitudeDeg = meta.originLonDeg;
+        activeOriginLonDeg = meta.originLonDeg;
+        hasActiveOriginLon = true;
+        if (!opt.sunLocalSet && opt.sunUtcHours < 0.0) {
+            opt.sunLocalHours = meta.defaultLocalSolarHour;
+            opt.sunLocalSet = true;
+        }
+    } else if (!opt.replayPath.empty() && !opt.demo) {
+        std::unique_ptr<app::ReplaySessionSource> replaySrc;
+        app::ReplayEntry replayEntry;
+        if (!loadReplaySourceAndMetadata(opt.replayPath, opt.weaponDiagnosticsReplayPath,
+                                         replaySrc, replayEntry, initialReplayChapters, sessionError)) {
+            LOG_ERROR("app") << sessionError;
+            return 1;
+        }
+        session = std::move(replaySrc);
+        opt.latitudeDeg = replayEntry.originLatDeg;
+        opt.longitudeDeg = replayEntry.originLonDeg;
+        activeOriginLonDeg = replayEntry.originLonDeg;
+        hasActiveOriginLon = true;
+        if (!opt.sunLocalSet && opt.sunUtcHours < 0.0) {
+            opt.sunLocalHours = replayEntry.defaultLocalSolarHour;
+            opt.sunLocalSet = true;
+        }
+        if (!opt.cloudsSet && !replayEntry.defaultWeather.empty()) {
+            activeDefaultWeather = replayEntry.defaultWeather;
+        }
     } else {
         session = createSessionSource(opt, terrain != nullptr, sessionError);
         if (!session) {
@@ -976,7 +1222,7 @@ int main(int argc, char** argv) {
     if (opt.sunUtcHours >= 0.0) {
         hours = opt.sunUtcHours;
     } else if (opt.sunLocalHours >= 0.0) {
-        hours = std::fmod(opt.sunLocalHours - opt.longitudeDeg / 15.0 + 48.0, 24.0);
+        hours = app::ScenarioLoader::localSolarToUtcHours(opt.sunLocalHours, activeOriginLonDeg);
     }
     vsg::dvec3 sunDir = world::sunDirectionEcef(day, hours);
     world::SkyDome sky(viewer.options(), sunDir);
@@ -1071,8 +1317,12 @@ int main(int argc, char** argv) {
         else if (preset != "off") LOG_WARN("app") << "--clouds " << preset << ": not a sky; the world's weather instead";
         if (ownSky) clouds.setWeather(*ownSky);
     };
-    applyWeatherPreset(!initialScenarioWeather.empty() ? initialScenarioWeather : opt.clouds);
+    const std::string initialWeather = opt.cloudsSet ? opt.clouds
+                                     : !initialScenarioWeather.empty() ? initialScenarioWeather
+                                     : activeDefaultWeather;
+    applyWeatherPreset(initialWeather);
     if (opt.seaWindMs >= 0.0) clouds.setSeaWind(opt.seaWindMs);
+    else if (!initialScenarioPath.empty()) clouds.setSeaWind(seaWindMsForSeaState(activeSeaState));
     addBackdrop(clouds.under());
     // Carrier drawn immediately after ocean pass (clouds.under()) so alpha-blended Kelvin V-wake,
     // bow spray, steam & IFLOLS composite cleanly over the FFT sea surface.
@@ -1224,9 +1474,10 @@ int main(int argc, char** argv) {
     } else if (scenarioRecommendedViewMode) {
         controls->viewMode.store(*scenarioRecommendedViewMode, std::memory_order_relaxed);
     }
-    if (opt.openScenarioHub) controls->scenarioHubOpen.store(true, std::memory_order_relaxed);
     if (opt.sunUtcHours >= 0.0) controls->solarLocalHours.store(-2.0, std::memory_order_relaxed);
     else if (opt.sunLocalSet) controls->solarLocalHours.store(opt.sunLocalHours, std::memory_order_relaxed);
+    controls->weatherPreset.store(ui::weatherPresetFromCode(initialWeather), std::memory_order_relaxed);
+    controls->seaState.store(std::clamp(activeSeaState, 0, 6), std::memory_order_relaxed);
 
     ui::ViewerPrefs lastObservedPrefs = ui::captureViewerPrefs(*controls, savedPrefs.solarLocalHours);
     bool prefsDirty = false;
@@ -1234,9 +1485,14 @@ int main(int argc, char** argv) {
 
     auto gui = ui::MonitorGui::create(controls, session->monitorLabel());
     gui->setDebriefEvents(session->debriefEvents());
+    if (isReplay && !initialReplayChapters.empty()) {
+        gui->setReplayChapters(initialReplayChapters);
+    }
     auto scenarioHub = ui::ScenarioHubGui::create(controls);
     scenarioHub->setScenarios(app::ScenarioLoader::discoverScenarios(scenarioLaunchCfg.scenariosDir));
+    scenarioHub->setReplays(buildUiReplays(scenarioLaunchCfg.recordingsDir));
     if (!initialScenarioId.empty()) scenarioHub->setActiveScenario(initialScenarioId, initialScenarioStatus);
+    if (opt.openScenarioHub) scenarioHub->setOpen(true);
     auto imgui = viewer.createImGui();
     auto tacticalOverlays = ui::TacticalOverlays::create(controls);
     imgui->addChild(tacticalOverlays);
@@ -1587,50 +1843,400 @@ int main(int argc, char** argv) {
     int tileTick = 0;
     bool hadAnyBatch = false;
     double lastBatchSimTime = 0.0;
+    double lastLivePollWallS = -10.0;
+    PendingChapterCamera pendingChapterCamera{};
+
+    auto applySolarImmediately = [&](double localSolarHour, double lonDeg) {
+        controls->solarLocalHours.store(localSolarHour, std::memory_order_relaxed);
+        if (localSolarHour >= 0.0) {
+            const double utcHr = app::ScenarioLoader::localSolarToUtcHours(localSolarHour, lonDeg);
+            hours = utcHr;
+            sunDir = world::sunDirectionEcef(day, utcHr);
+            sky.setSun(sunDir);
+            atmosphere->setSun(sunDir);
+        }
+    };
+
+    auto resetForSessionSwap = [&]() {
+        gui->setBatch(nullptr);
+        gui->setStatus(nullptr);
+        gui->setLabels({});
+        gui->setSource({});
+        gui->setEngineeringSummary({});
+        cameraPreview->detach();
+        weaponDiagnosticsGui->clear();
+        frameCarriers.clear();
+        frameCarrierOverlays.clear();
+        frameCarrierHooks.clear();
+        pendingChapterCamera = PendingChapterCamera{};
+        resetCoordinator.resetAll(app::SessionResetReason::WorldReplace);
+    };
+
+    auto refreshLiveSessions = [&]() {
+        const auto worlds = ipc::WorldRegistry::list();
+        std::vector<ui::LiveSessionInfo> liveList;
+        liveList.reserve(worlds.size());
+        std::string attachedWorld;
+        if (const auto* lm = session ? session->liveMirror() : nullptr) {
+            attachedWorld = lm->name();
+        }
+        for (const auto& w : worlds) {
+            if (!w.alive) continue;
+            ui::LiveSessionInfo info{};
+            info.pipeName = w.name;
+            info.pid = w.pid;
+            info.attached = (!attachedWorld.empty() && attachedWorld == w.name);
+            if (info.attached) {
+                if (const auto* lm = session ? session->liveMirror() : nullptr) {
+                    for (const auto& mv : lm->vehicles()) {
+                        if (mv.alive) ++info.vehicleCount;
+                    }
+                }
+                info.description = "当前已连接实时镜像";
+            } else {
+                ipc::WorldMirror probe;
+                if (probe.open(w.name)) {
+                    probe.pollTable();
+                    for (const auto& mv : probe.vehicles()) {
+                        if (mv.alive) ++info.vehicleCount;
+                    }
+                    probe.close();
+                }
+                info.description = "实时共享内存训练世界";
+            }
+            liveList.push_back(std::move(info));
+        }
+        scenarioHub->setLiveSessions(std::move(liveList));
+        lastLivePollWallS = wallSeconds;
+    };
+
+    auto loadReplaySession = [&](const std::filesystem::path& fsrecPath,
+                                 const ui::HubLaunchRequest& req,
+                                 std::string& errOut) -> bool {
+        std::unique_ptr<app::ReplaySessionSource> nextReplay;
+        app::ReplayEntry entry;
+        std::vector<ui::DebriefChapter> chapters;
+        if (!loadReplaySourceAndMetadata(fsrecPath, "", nextReplay, entry, chapters, errOut)) {
+            return false;
+        }
+
+        session->stop();
+        scenarioLoader.stop();
+        session = std::move(nextReplay);
+        isReplay = true;
+        isDemo = false;
+
+        resetForSessionSwap();
+        carrierTrack.clear();
+        carrierTrack.loadSidecar(fsrecPath);
+
+        gui->setDebriefEvents(session->debriefEvents());
+        gui->setReplayChapters(std::move(chapters));
+
+        activeOriginLonDeg = entry.originLonDeg;
+        hasActiveOriginLon = true;
+        const double solarHr = (req.localSolarHour >= 0.0) ? req.localSolarHour : entry.defaultLocalSolarHour;
+        applySolarImmediately(solarHr, activeOriginLonDeg);
+
+        activeDefaultWeather = !entry.defaultWeather.empty() ? entry.defaultWeather : "few";
+        const std::string chosenWx = !req.weatherPreset.empty() ? req.weatherPreset : activeDefaultWeather;
+        applyWeatherPreset(chosenWx);
+        controls->weatherPreset.store(ui::weatherPresetFromCode(chosenWx), std::memory_order_relaxed);
+        if (req.seaState >= 0 && req.seaState <= 6) {
+            activeSeaState = req.seaState;
+            controls->seaState.store(activeSeaState, std::memory_order_relaxed);
+            clouds.setSeaWind(seaWindMsForSeaState(activeSeaState));
+        }
+
+        const int targetViewMode = req.startInTacview
+            ? static_cast<int>(ui::ViewMode::Tacview)
+            : static_cast<int>(ui::ViewMode::Realistic);
+        controls->viewMode.store(targetViewMode, std::memory_order_relaxed);
+        controls->paused.store(false, std::memory_order_relaxed);
+        controls->replaySpeed.store(1.0f, std::memory_order_relaxed);
+
+        camera->setFocus(ellipsoid->convertLatLongAltitudeToECEF(
+            vsg::dvec3(entry.originLatDeg, entry.originLonDeg, 0.0)));
+
+        const bool hasChapterJump = (req.seekTimeS >= 0.0 || req.followSlot >= 0 || req.cameraDistM > 0.0);
+        if (req.seekTimeS >= 0.0) {
+            controls->seekTo.store(req.seekTimeS, std::memory_order_relaxed);
+        }
+        controls->selectedVehicle.store(req.followSlot >= 0 ? req.followSlot : 0, std::memory_order_relaxed);
+
+        if (hasChapterJump) {
+            const int curCam = controls->cameraMode.load(std::memory_order_relaxed);
+            if (curCam == static_cast<int>(world::CameraController::Mode::Overview) ||
+                curCam == static_cast<int>(world::CameraController::Mode::Free)) {
+                controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Orbit), std::memory_order_relaxed);
+            }
+            pendingChapterCamera.active = true;
+            pendingChapterCamera.followSlot = req.followSlot;
+            pendingChapterCamera.distM = req.cameraDistM;
+            pendingChapterCamera.azDeg = req.cameraAzDeg;
+            pendingChapterCamera.elDeg = req.cameraElDeg;
+            pendingRealisticHeroFrame = false;
+        } else if (targetViewMode == static_cast<int>(ui::ViewMode::Realistic)) {
+            const int curCam = controls->cameraMode.load(std::memory_order_relaxed);
+            if (curCam == static_cast<int>(world::CameraController::Mode::Overview) ||
+                curCam == static_cast<int>(world::CameraController::Mode::Free)) {
+                controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Orbit), std::memory_order_relaxed);
+            }
+            pendingRealisticHeroFrame = true;
+        } else {
+            pendingRealisticHeroFrame = false;
+            camera->setChaseOffset(opt.chaseDistance, 14.0, 180.0);
+            camera->zoom(300.0);
+        }
+
+        session->onSceneReady(false);
+        scenarioHub->setActiveScenario("", "已加载录像回放：" + entry.titleZh);
+        scenarioHub->setOpen(false);
+        return true;
+    };
+
+    refreshLiveSessions();
 
     while (viewer.active() && !controls->quit.load(std::memory_order_relaxed)) {
         wallSeconds += viewer.frameSeconds();
 
-        // 0. Interactive Scenario Hub live refresh / launch / restart handling
+        // 0. Interactive Aerospace Command Center refresh, live IPC polling, environment & hot-swap
+        if (scenarioHub->isOpen() && (wallSeconds - lastLivePollWallS >= 1.5)) {
+            refreshLiveSessions();
+        }
         if (scenarioHub->takeRefreshRequest()) {
             scenarioLaunchCfg.scenariosDir = app::ScenarioLoader::findScenariosDir(opt.scenariosDir);
+            scenarioLaunchCfg.recordingsDir = app::ScenarioLoader::findRecordingsDir();
             scenarioHub->setScenarios(app::ScenarioLoader::discoverScenarios(scenarioLaunchCfg.scenariosDir));
+            scenarioHub->setReplays(buildUiReplays(scenarioLaunchCfg.recordingsDir));
+            refreshLiveSessions();
         }
-        if (ui::ScenarioLaunchRequest launchReq; scenarioHub->takeLaunchRequest(launchReq)) {
-            session->stop();
-            ui::ScenarioCard launchedCard;
-            std::string launchStatus, launchErr;
-            if (auto nextSession = scenarioLoader.launch(launchReq, scenarioLaunchCfg, launchedCard, launchStatus, launchErr)) {
-                session = std::move(nextSession);
-                isReplay = session->mode() == app::SessionMode::Replay;
-                isDemo = session->mode() == app::SessionMode::Demo;
-                controls->viewMode.store(launchReq.viewMode, std::memory_order_relaxed);
-                applyWeatherPreset(!launchReq.weatherOverride.empty() ? launchReq.weatherOverride : launchedCard.weatherPreset);
-                camera->setFocus(ellipsoid->convertLatLongAltitudeToECEF(
-                    vsg::dvec3(launchedCard.centerLatDeg, launchedCard.centerLonDeg, 0.0)));
-                if (launchReq.viewMode == static_cast<int>(ui::ViewMode::Realistic)) {
-                    const int curCam = controls->cameraMode.load(std::memory_order_relaxed);
-                    if (curCam == static_cast<int>(world::CameraController::Mode::Overview) ||
-                        curCam == static_cast<int>(world::CameraController::Mode::Free)) {
-                        controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Orbit), std::memory_order_relaxed);
+        if (controls->weatherChanged.exchange(false, std::memory_order_relaxed)) {
+            const int wp = controls->weatherPreset.load(std::memory_order_relaxed);
+            applyWeatherPreset(wp < 0 ? activeDefaultWeather : std::string(ui::weatherPresetCode(wp)));
+        }
+        if (controls->seaStateChanged.exchange(false, std::memory_order_relaxed)) {
+            activeSeaState = std::clamp(controls->seaState.load(std::memory_order_relaxed), 0, 6);
+            clouds.setSeaWind(seaWindMsForSeaState(activeSeaState));
+        }
+        if (ui::DebriefSeekRequest chReq; gui->takeChapterSeekRequest(chReq)) {
+            if (chReq.followSlot >= 0) {
+                controls->selectedVehicle.store(chReq.followSlot, std::memory_order_relaxed);
+            }
+            const int curCam = controls->cameraMode.load(std::memory_order_relaxed);
+            if (curCam == static_cast<int>(world::CameraController::Mode::Overview) ||
+                curCam == static_cast<int>(world::CameraController::Mode::Free)) {
+                controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Orbit), std::memory_order_relaxed);
+            }
+            pendingChapterCamera.active = true;
+            pendingChapterCamera.followSlot = chReq.followSlot;
+            pendingChapterCamera.distM = chReq.cameraDistM;
+            pendingChapterCamera.azDeg = chReq.cameraAzDeg;
+            pendingChapterCamera.elDeg = chReq.cameraElDeg;
+            pendingRealisticHeroFrame = false;
+        }
+        if (ui::HubLaunchRequest hubReq; scenarioHub->takeLaunchRequest(hubReq)) {
+            switch (hubReq.kind) {
+            case ui::HubLaunchRequest::Kind::ScenarioFile: {
+                app::ScenarioMetadata meta;
+                std::string metaErr;
+                const std::string idOrPath = !hubReq.target.empty() ? hubReq.target : hubReq.scenarioId;
+                const bool haveMeta = app::ScenarioLoader::resolveScenarioMetadata(
+                    idOrPath, scenarioLaunchCfg.scenariosDir, meta, metaErr);
+                ui::ScenarioLaunchRequest legacyReq{};
+                legacyReq.scenarioId = !hubReq.scenarioId.empty() ? hubReq.scenarioId : meta.id;
+                legacyReq.filePath = !hubReq.target.empty() ? std::filesystem::path(hubReq.target) : meta.filePath;
+                legacyReq.weatherOverride = hubReq.weatherPreset;
+                legacyReq.loadoutOverride = hubReq.loadoutOverride;
+                legacyReq.viewMode = hubReq.startInTacview
+                    ? static_cast<int>(ui::ViewMode::Tacview)
+                    : static_cast<int>(ui::ViewMode::Realistic);
+                legacyReq.recordFsrec = hubReq.recordFsrec;
+                legacyReq.restartCurrent = hubReq.restartCurrent;
+
+                ui::ScenarioCard launchedCard;
+                std::string launchStatus, launchErr;
+                if (auto nextSession = scenarioLoader.launch(legacyReq, scenarioLaunchCfg, launchedCard, launchStatus, launchErr)) {
+                    session->stop();
+                    session = std::move(nextSession);
+                    isReplay = session->mode() == app::SessionMode::Replay;
+                    isDemo = session->mode() == app::SessionMode::Demo;
+                    resetForSessionSwap();
+                    controls->replayStart.store(0.0, std::memory_order_relaxed);
+                    controls->replayEnd.store(0.0, std::memory_order_relaxed);
+                    controls->paused.store(false, std::memory_order_relaxed);
+                    controls->selectedVehicle.store(0, std::memory_order_relaxed);
+                    controls->viewMode.store(legacyReq.viewMode, std::memory_order_relaxed);
+
+                    const double originLat = haveMeta ? meta.originLatDeg : launchedCard.centerLatDeg;
+                    const double originLon = haveMeta ? meta.originLonDeg : launchedCard.centerLonDeg;
+                    activeOriginLonDeg = originLon;
+                    hasActiveOriginLon = true;
+                    const double solarHr = hubReq.localSolarHour >= 0.0
+                        ? hubReq.localSolarHour
+                        : (haveMeta ? meta.defaultLocalSolarHour : launchedCard.solarLocalHours);
+                    applySolarImmediately(solarHr, activeOriginLonDeg);
+
+                    activeDefaultWeather = !launchedCard.weatherPreset.empty()
+                        ? launchedCard.weatherPreset
+                        : (haveMeta && !meta.weatherPreset.empty() ? meta.weatherPreset : "few");
+                    const std::string chosenWx = !hubReq.weatherPreset.empty() ? hubReq.weatherPreset : activeDefaultWeather;
+                    applyWeatherPreset(chosenWx);
+                    controls->weatherPreset.store(ui::weatherPresetFromCode(chosenWx), std::memory_order_relaxed);
+
+                    activeSeaState = std::clamp(
+                        hubReq.seaState >= 0 ? hubReq.seaState : (haveMeta ? meta.defaultSeaState : launchedCard.seaState),
+                        0, 6);
+                    controls->seaState.store(activeSeaState, std::memory_order_relaxed);
+                    clouds.setSeaWind(seaWindMsForSeaState(activeSeaState));
+
+                    camera->setFocus(ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(originLat, originLon, 0.0)));
+                    if (legacyReq.viewMode == static_cast<int>(ui::ViewMode::Realistic)) {
+                        const int curCam = controls->cameraMode.load(std::memory_order_relaxed);
+                        if (curCam == static_cast<int>(world::CameraController::Mode::Overview) ||
+                            curCam == static_cast<int>(world::CameraController::Mode::Free)) {
+                            controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Orbit), std::memory_order_relaxed);
+                        }
+                        pendingRealisticHeroFrame = true;
+                    } else {
+                        pendingRealisticHeroFrame = false;
+                        camera->setChaseOffset(opt.chaseDistance, 14.0, 180.0);
+                        camera->zoom(300.0);
                     }
-                    pendingRealisticHeroFrame = true;
+
+                    gui->setDebriefEvents(session->debriefEvents());
+                    gui->setReplayChapters({});
+                    carrierTrack.clear();
+                    carrierTrack.loadScenarioCarriers(launchedCard.filePath);
+                    if (!scenarioLoader.liveCarriersPath().empty()) {
+                        carrierTrack.pollLiveCarriers(scenarioLoader.liveCarriersPath());
+                    }
+                    session->onSceneReady(false);
+                    scenarioHub->setActiveScenario(launchedCard.id, launchStatus);
+                    scenarioHub->setOpen(false);
                 } else {
-                    pendingRealisticHeroFrame = false;
-                    camera->setChaseOffset(opt.chaseDistance, 14.0, 180.0);
-                    camera->zoom(300.0);
+                    scenarioHub->setStatusMessage("启动失败：" + launchErr, true);
+                    scenarioHub->setOpen(true);
                 }
-                gui->setDebriefEvents(session->debriefEvents());
-                carrierTrack.loadScenarioCarriers(launchedCard.filePath);
-                if (!scenarioLoader.liveCarriersPath().empty()) {
-                    carrierTrack.pollLiveCarriers(scenarioLoader.liveCarriersPath());
+                break;
+            }
+            case ui::HubLaunchRequest::Kind::CustomSortie: {
+                app::QuickSortieSpec spec{};
+                spec.theaterId = hubReq.theaterId.empty() ? "CV-18" : hubReq.theaterId;
+                spec.aircraftType = hubReq.aircraftType.empty() ? "jsbsim:fa18c" : hubReq.aircraftType;
+                spec.actionId = hubReq.actionId.empty() ? "carrier_launch" : hubReq.actionId;
+                spec.localSolarHour = hubReq.localSolarHour >= 0.0 ? hubReq.localSolarHour : 14.2;
+                spec.weatherPreset = hubReq.weatherPreset.empty() ? "few" : hubReq.weatherPreset;
+                spec.seaState = std::clamp(hubReq.seaState, 0, 6);
+                spec.viewMode = hubReq.startInTacview
+                    ? static_cast<int>(ui::ViewMode::Tacview)
+                    : static_cast<int>(ui::ViewMode::Realistic);
+                spec.recordFsrec = hubReq.recordFsrec;
+
+                app::ScenarioMetadata outMeta;
+                std::string launchStatus, launchErr;
+                if (auto nextSession = scenarioLoader.launchQuickSortie(spec, scenarioLaunchCfg, outMeta, launchStatus, launchErr)) {
+                    session->stop();
+                    session = std::move(nextSession);
+                    isReplay = session->mode() == app::SessionMode::Replay;
+                    isDemo = session->mode() == app::SessionMode::Demo;
+                    resetForSessionSwap();
+                    controls->replayStart.store(0.0, std::memory_order_relaxed);
+                    controls->replayEnd.store(0.0, std::memory_order_relaxed);
+                    controls->paused.store(false, std::memory_order_relaxed);
+                    controls->selectedVehicle.store(0, std::memory_order_relaxed);
+                    controls->viewMode.store(spec.viewMode, std::memory_order_relaxed);
+
+                    activeOriginLonDeg = outMeta.originLonDeg;
+                    hasActiveOriginLon = true;
+                    applySolarImmediately(spec.localSolarHour, activeOriginLonDeg);
+
+                    activeDefaultWeather = spec.weatherPreset;
+                    applyWeatherPreset(spec.weatherPreset);
+                    controls->weatherPreset.store(ui::weatherPresetFromCode(spec.weatherPreset), std::memory_order_relaxed);
+
+                    activeSeaState = spec.seaState;
+                    controls->seaState.store(activeSeaState, std::memory_order_relaxed);
+                    clouds.setSeaWind(seaWindMsForSeaState(activeSeaState));
+
+                    camera->setFocus(ellipsoid->convertLatLongAltitudeToECEF(
+                        vsg::dvec3(outMeta.originLatDeg, outMeta.originLonDeg, 0.0)));
+                    if (spec.viewMode == static_cast<int>(ui::ViewMode::Realistic)) {
+                        const int curCam = controls->cameraMode.load(std::memory_order_relaxed);
+                        if (curCam == static_cast<int>(world::CameraController::Mode::Overview) ||
+                            curCam == static_cast<int>(world::CameraController::Mode::Free)) {
+                            controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Orbit), std::memory_order_relaxed);
+                        }
+                        pendingRealisticHeroFrame = true;
+                    } else {
+                        pendingRealisticHeroFrame = false;
+                        camera->setChaseOffset(opt.chaseDistance, 14.0, 180.0);
+                        camera->zoom(300.0);
+                    }
+
+                    gui->setDebriefEvents(session->debriefEvents());
+                    gui->setReplayChapters({});
+                    carrierTrack.clear();
+                    carrierTrack.loadScenarioCarriers(outMeta.filePath);
+                    if (!scenarioLoader.liveCarriersPath().empty()) {
+                        carrierTrack.pollLiveCarriers(scenarioLoader.liveCarriersPath());
+                    }
+                    session->onSceneReady(false);
+                    scenarioHub->setActiveScenario(outMeta.id, launchStatus);
+                    scenarioHub->setOpen(false);
+                } else {
+                    scenarioHub->setStatusMessage("自由出击生成失败：" + launchErr, true);
+                    scenarioHub->setOpen(true);
                 }
-                resetCoordinator.resetAll(app::SessionResetReason::WorldReplace);
-                session->onSceneReady(controls->paused.load(std::memory_order_relaxed));
-                scenarioHub->setActiveScenario(launchedCard.id, launchStatus);
-                controls->scenarioHubOpen.store(false, std::memory_order_relaxed);
-            } else {
-                scenarioHub->setStatusMessage("启动失败：" + launchErr, true);
+                break;
+            }
+            case ui::HubLaunchRequest::Kind::ReplayFile: {
+                std::string replayErr;
+                if (!loadReplaySession(std::filesystem::path(hubReq.target), hubReq, replayErr)) {
+                    scenarioHub->setStatusMessage("回放加载失败：" + replayErr, true);
+                    scenarioHub->setOpen(true);
+                }
+                break;
+            }
+            case ui::HubLaunchRequest::Kind::LivePipe: {
+                if (hubReq.target.empty()) {
+                    scenarioHub->setStatusMessage("接入失败：空的实时训练世界名称", true);
+                    scenarioHub->setOpen(true);
+                    break;
+                }
+                session->stop();
+                scenarioLoader.stop();
+                session = std::make_unique<app::LiveMirrorSessionSource>(slots, hubReq.target, hubReq.target);
+                isReplay = false;
+                isDemo = false;
+                resetForSessionSwap();
+                carrierTrack.clear();
+                controls->replayStart.store(0.0, std::memory_order_relaxed);
+                controls->replayEnd.store(0.0, std::memory_order_relaxed);
+                controls->paused.store(false, std::memory_order_relaxed);
+                controls->selectedVehicle.store(0, std::memory_order_relaxed);
+
+                hasActiveOriginLon = false;
+                activeDefaultWeather = "world";
+                ownSky.reset();
+                controls->weatherPreset.store(-1, std::memory_order_relaxed);
+                const int targetViewMode = hubReq.startInTacview
+                    ? static_cast<int>(ui::ViewMode::Tacview)
+                    : static_cast<int>(ui::ViewMode::Realistic);
+                controls->viewMode.store(targetViewMode, std::memory_order_relaxed);
+                pendingRealisticHeroFrame = (targetViewMode == static_cast<int>(ui::ViewMode::Realistic));
+
+                gui->setDebriefEvents({});
+                gui->setReplayChapters({});
+                session->onSceneReady(false);
+                scenarioHub->setActiveScenario("", "已接入实时训练世界：" + hubReq.target);
+                scenarioHub->setOpen(false);
+                refreshLiveSessions();
+                break;
+            }
+            case ui::HubLaunchRequest::Kind::None:
+            default:
+                break;
             }
         }
 
@@ -1864,7 +2470,28 @@ int main(int argc, char** argv) {
 
         app::CameraDirector::applyPlan(camPlan, *camera, viewer.frameSeconds());
 
-        if (pendingRealisticHeroFrame && target && selected >= 0 &&
+        if (pendingChapterCamera.active && target && selected >= 0) {
+            bool onCarrierDeck = false;
+            for (const auto& c : frameCarriers) {
+                const auto deck = effects::carrier_math::sampleDeckContactGeodetic(
+                    c, target->latitudeRad, target->longitudeRad, target->altitudeMslM);
+                if (deck.onDeckFootprint && std::isfinite(target->altitudeMslM) &&
+                    target->altitudeMslM <= c.geometry.deckHeightMslM + 25.0) {
+                    onCarrierDeck = true;
+                    break;
+                }
+            }
+            const double modelReach = visuals.shape(static_cast<std::size_t>(selected)).reach();
+            const double radiusM = (std::isfinite(modelReach) && modelReach > 1.0) ? modelReach : 12.0;
+            const double camDist = pendingChapterCamera.distM > 0.0
+                ? pendingChapterCamera.distM
+                : (onCarrierDeck ? 95.0 : std::clamp(2.6 * radiusM, 30.0, 72.0));
+            camera->setChaseOffset(camDist, pendingChapterCamera.elDeg, pendingChapterCamera.azDeg);
+            camera->resetView();
+            camera->update(target, 0.0);
+            pendingChapterCamera.active = false;
+            pendingRealisticHeroFrame = false;
+        } else if (pendingRealisticHeroFrame && target && selected >= 0 &&
             controls->viewMode.load(std::memory_order_relaxed) == static_cast<int>(ui::ViewMode::Realistic)) {
             bool onCarrierDeck = false;
             for (const auto& c : frameCarriers) {
@@ -1909,11 +2536,12 @@ int main(int argc, char** argv) {
         // 7. Dynamic Solar Clock, Sky, Clouds & Daylight
         {
             const vsg::dvec3 lookedLla = ellipsoid->convertECEFToLatLongAltitude(viewer.lookAt()->center);
+            const double solarLonDeg = hasActiveOriginLon ? activeOriginLonDeg : lookedLla.y;
             const double reqLocal = controls->solarLocalHours.load(std::memory_order_relaxed);
             double desiredUtc = hours;
             double dispLocal = 12.0;
             if (reqLocal >= 0.0) {
-                desiredUtc = std::fmod(reqLocal - lookedLla.y / 15.0 + 48.0, 24.0);
+                desiredUtc = app::ScenarioLoader::localSolarToUtcHours(reqLocal, solarLonDeg);
                 dispLocal = reqLocal;
             } else if (reqLocal > -1.5) {
                 if (wallSeconds - lastSunUpdate > 1.0) {
@@ -1921,10 +2549,10 @@ int main(int argc, char** argv) {
                     world::currentUtc(day, hours);
                 }
                 desiredUtc = hours;
-                dispLocal = std::fmod(desiredUtc + lookedLla.y / 15.0 + 48.0, 24.0);
+                dispLocal = std::fmod(desiredUtc + solarLonDeg / 15.0 + 48.0, 24.0);
             } else {
                 desiredUtc = opt.sunUtcHours;
-                dispLocal = std::fmod(desiredUtc + lookedLla.y / 15.0 + 48.0, 24.0);
+                dispLocal = std::fmod(desiredUtc + solarLonDeg / 15.0 + 48.0, 24.0);
             }
             const vsg::dvec3 desiredSun = world::sunDirectionEcef(day, desiredUtc);
             if (vsg::length2(desiredSun - sunDir) > 1e-8) {

@@ -169,10 +169,12 @@ class TestFsimMcpServer(unittest.TestCase):
 
         # 7. fsim_list_scenarios
         sc_data = by_id[7]["result"]["structuredContent"]
-        self.assertEqual(sc_data["count"], 7)
+        self.assertEqual(sc_data["count"], 9)
         sc_by_id = {s["id"]: s for s in sc_data["scenarios"]}
         self.assertEqual(sc_by_id["carrier_case1_ops"]["carrier_count"], 1)
         self.assertEqual(sc_by_id["plan_carrier_strike_group"]["carrier_count"], 3)
+        self.assertEqual(sc_by_id["fujian_cv18_emals_ops"]["carrier_count"], 1)
+        self.assertEqual(sc_by_id["usn_nimitz_ford_duel_ops"]["carrier_count"], 2)
         self.assertTrue(sc_by_id["tanker_refuel_wing"]["has_tanker"])
         self.assertTrue(sc_by_id["bvr_4v4_awacs_ew"]["has_awacs"])
         self.assertTrue(sc_by_id["carrier_case1_ops"]["title_zh"])

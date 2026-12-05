@@ -2190,7 +2190,7 @@ void MonitorGui::drawMonitor() const {
     }
     rx += winBtnW;
 
-    if (drawWindowControl("##win_close", rx, StudioIcon::WinClose, true, "关闭视图 [Esc]")) {
+    if (drawWindowControl("##win_close", rx, StudioIcon::WinClose, true, "关闭视图 [Shift+Esc]")) {
         controls_->quit.store(true, std::memory_order_relaxed);
     }
 
@@ -2221,7 +2221,7 @@ void MonitorGui::drawMonitor() const {
 void MonitorGui::drawReplayBar() const {
     const double start = controls_->replayStart.load(std::memory_order_relaxed);
     const double end = controls_->replayEnd.load(std::memory_order_relaxed);
-    if (source_.mirror || !(end > start)) {
+    if (source_.mirror || !(end > start) || controls_->scenarioHubOpen.load(std::memory_order_relaxed)) {
         controls_->bottomBarTopPx.store(0.0f, std::memory_order_relaxed);
         return;
     }

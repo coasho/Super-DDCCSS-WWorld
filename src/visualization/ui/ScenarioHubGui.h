@@ -48,8 +48,11 @@ struct ScenarioCard {
     std::string id;
     std::string titleZh;
     std::string titleEn;
+    std::string subtitle;
     std::string summaryZh;
+    std::string category;
     std::string categoryZh;
+    std::string locationLabel;
     std::string difficulty;
     std::string recommendedViewMode = "realistic"; ///< "realistic" or "tacview"
     std::string weatherPreset = "scattered";
@@ -196,6 +199,13 @@ public:
     void setActiveTab(HubTab tab) noexcept { activeTab_ = static_cast<int>(tab); }
     HubTab activeTab() const noexcept { return static_cast<HubTab>(activeTab_); }
 
+    void setOpen(bool open) noexcept {
+        if (controls_) controls_->scenarioHubOpen.store(open, std::memory_order_relaxed);
+    }
+    bool isOpen() const noexcept {
+        return controls_ && controls_->scenarioHubOpen.load(std::memory_order_relaxed);
+    }
+
     /// Consume a pending unified launch/hot-swap request (Featured Scenario, Custom Sortie, Replay, or Live Pipe).
     bool takeLaunchRequest(HubLaunchRequest& out);
 
@@ -259,6 +269,7 @@ private:
     mutable bool hasPendingHubLaunch_ = false;
     mutable HubLaunchRequest pendingHubLaunch_{};
     mutable bool hasPendingRefresh_ = false;
+    mutable bool wasOpenPrevFrame_ = false;
 };
 
 } // namespace fsim::ui

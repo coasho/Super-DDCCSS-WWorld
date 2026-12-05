@@ -53,9 +53,9 @@ def _try_import_native_arena():
 
 
 class TestScenarioSpecsAndCli(unittest.TestCase):
-    def test_all_seven_flagship_scenarios_valid(self) -> None:
+    def test_all_nine_flagship_scenarios_valid(self) -> None:
         files = sorted(SCENARIOS_DIR.glob("*.json"))
-        self.assertEqual(len(files), 7, f"Expected 7 flagship scenarios in {SCENARIOS_DIR}")
+        self.assertEqual(len(files), 9, f"Expected 9 flagship scenarios in {SCENARIOS_DIR}")
         ids = set()
         for f in files:
             spec = json.loads(f.read_text(encoding="utf-8"))
@@ -72,6 +72,8 @@ class TestScenarioSpecsAndCli(unittest.TestCase):
                 "dogfight_wvr_2v2",
                 "rcs_engineering_proving_ground",
                 "plan_carrier_strike_group",
+                "fujian_cv18_emals_ops",
+                "usn_nimitz_ford_duel_ops",
             },
         )
 
@@ -128,7 +130,7 @@ class TestScenarioSpecsAndCli(unittest.TestCase):
         )
         self.assertEqual(proc_list.returncode, 0, proc_list.stderr)
         rows = json.loads(proc_list.stdout)
-        self.assertEqual(len(rows), 7)
+        self.assertEqual(len(rows), 9)
 
         proc_val = subprocess.run(
             [sys.executable, "-B", str(CLI_PATH), "validate", str(SCENARIOS_DIR), "--json"],
@@ -139,7 +141,7 @@ class TestScenarioSpecsAndCli(unittest.TestCase):
         )
         self.assertEqual(proc_val.returncode, 0, proc_val.stderr)
         report = json.loads(proc_val.stdout)
-        self.assertEqual(report["checked"], 7)
+        self.assertEqual(report["checked"], 9)
         self.assertEqual(report["failures"], 0)
 
 
@@ -150,7 +152,7 @@ class TestArenaNativeRuntime(unittest.TestCase):
             self.skipTest("Native fsim._native extension not staged in this worktree")
 
         listed = arena.list_scenarios(SCENARIOS_DIR)
-        self.assertEqual(len(listed), 7)
+        self.assertEqual(len(listed), 9)
 
         with tempfile.TemporaryDirectory() as tmp:
             rec_path = Path(tmp) / "bvr_1v1_test.fsrec"

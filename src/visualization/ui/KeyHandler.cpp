@@ -51,7 +51,12 @@ void KeyHandler::apply(vsg::KeyPressEvent& e) {
         c.cameraReset.store(true, std::memory_order_relaxed);
         break;
     case vsg::KEY_Escape:
-        c.quit.store(true, std::memory_order_relaxed);
+        if (shift) {
+            c.quit.store(true, std::memory_order_relaxed);
+        } else {
+            const bool wasOpen = c.scenarioHubOpen.load(std::memory_order_relaxed);
+            c.scenarioHubOpen.store(!wasOpen, std::memory_order_relaxed);
+        }
         break;
     default:
         return;
