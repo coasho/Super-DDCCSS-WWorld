@@ -6,7 +6,9 @@
 #include "visualization/scene/RunwayVisuals.h"
 #include "visualization/scene/Sky.h"
 #include "visualization/scene/VehicleVisuals.h"
+#include "visualization/ui/AvionicsMfdGui.h"
 #include "visualization/ui/KeyHandler.h"
+#include "visualization/ui/MissionGui.h"
 #include "visualization/ui/MonitorGui.h"
 #include "visualization/ui/ScenarioHubGui.h"
 #include "visualization/ui/ViewerControls.h"
@@ -16,6 +18,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <vsgImGui/imgui.h>
+#include <vsgImGui/imgui_internal.h>
 
 #include <cmath>
 #include <filesystem>
@@ -887,4 +890,246 @@ TEST_CASE("AviationPbr meter-scale skin, 4-cascade SoftShadows, enhanced RunwayV
     ctrl->setTargetRadius(28.0); // 48 m B-52H bomber bounding radius
     ctrl->update(&jet, 5.0);
     CHECK(ctrl->distance() >= 35.0);
+}
+
+TEST_CASE("Plan-2 workbench computes exact center viewport sub-rect, docks MFDs cleanly and emits multi-file actions",
+          "[scenario_hub][ui][plan2]") {
+    initHeadlessImGui(1920.0f, 1080.0f);
+
+    auto controls = std::make_shared<ui::ViewerControls>();
+    controls->plan2DockMode.store(true, std::memory_order_relaxed);
+    controls->activeWorkspaceTab.store(0, std::memory_order_relaxed);
+
+    auto hub = ui::ScenarioHubGui::create(controls);
+    auto monitor = ui::MonitorGui::create(controls, "f16c");
+    auto mission = ui::MissionGui::create(controls);
+    auto mfd = ui::AvionicsMfdGui::create(controls);
+
+    // Populate a multi-file project with a nested child replay.
+    ui::LiveScenarioItem proj;
+    proj.id = "plan_carrier_group";
+    proj.title = "中国海军三航母编队起降";
+    proj.description = "辽宁舰、山东舰、福建舰联合起降演练";
+    proj.entryFile = "main.py";
+    proj.activeFile = "main.py";
+    proj.scriptPath = "scenarios/plan_carrier_group/main.py";
+    proj.pythonCode = "SCENARIO_META = {\"title\": \"三航母\"}\ndef setup(sim):\n    pass\n";
+    proj.projectFiles = {"main.py", "carriers/fleet.py", "params.json"};
+    proj.fileContents["main.py"] = proj.pythonCode;
+    proj.sourceLabel = "MCP";
+    proj.isRunningLive = true;
+    proj.derivedRuns.push_back(ui::ChildReplayRun{"run_20261205_s2026", "scenarios/plan_carrier_group/runs/run_20261205_s2026.fsrec",
+                                                  "2026-12-05", 2026ull, 12.0});
+    hub->setScenarios({proj});
+    hub->setMcpEndpoint("http://127.0.0.1:19540/mcp", true);
+
+    ui::VehicleRosterRow r0;
+    r0.slot = 0;
+    r0.callsign = "j15-lead-1";
+    r0.aircraftType = "J-15";
+    r0.faction = "red";
+    r0.altitudeMslM = 1200.0;
+    r0.airspeedMs = 215.0;
+    r0.headingDeg = 355.0;
+    r0.statusText = "爬升";
+    r0.alive = true;
+    hub->setActiveVehicleRoster({r0}, 0);
+    hub->setLiveTelemetry(14.5, 160.0, "j15-lead-1", false, "", 2026ull, false);
+
+    auto ell = vsg::EllipsoidModel::create();
+    const sim::VehicleState ownState = makeBankedJet(*ell, 22.0, 118.0, 1200.0, 10.0, 0.72, 1.2, 14.5);
+    std::vector<sim::VehicleState> states{ownState};
+    std::vector<unsigned char> alive{1u};
+    std::vector<ui::MonitorGui::VehicleMeta> meta{{"j15-lead-1", "jsbsim:j15", true, "HSA"}};
+    sim::SnapshotBatch batch;
+    batch.simTime = 14.5;
+    batch.states = states;
+    monitor->setBatch(&batch);
+    monitor->setVehicles(meta);
+    mission->updateReplay(nullptr, &ownState, 0, "j15-lead-1", "j15", 14.5, nullptr);
+    mfd->update(nullptr, nullptr, nullptr, nullptr, &ownState, &states, &alive, &meta, 0, "j15-lead-1", "j15", 14.5);
+
+    auto* dummyCb = reinterpret_cast<vsg::CommandBuffer*>(alignof(vsg::CommandBuffer));
+    auto pumpFrame = [&]() {
+        ImGui::NewFrame();
+        monitor->record(*dummyCb);
+        hub->record(*dummyCb);
+        mission->record(*dummyCb);
+        mfd->record(*dummyCb);
+        ImGui::Render();
+    };
+
+    // 1. On [场景列表] tab (activeWorkspaceTab == 0): center viewport sub-rect is zeroed and MFD/legacy Monitor windows stay hidden.
+    pumpFrame();
+    CHECK(controls->viewportLeftPx.load() == 0.0f);
+    CHECK(controls->viewportTopPx.load() == 0.0f);
+    CHECK(controls->viewportRightPx.load() == 0.0f);
+    CHECK(controls->viewportBottomPx.load() == 0.0f);
+    CHECK(controls->rightDockTopSlotBottomPx.load() == 0.0f);
+    CHECK(ImGui::FindWindowByName("飞行监控###flightsim") == nullptr);
+    CHECK(ImGui::FindWindowByName("载具列表###vehicles") == nullptr);
+    CHECK(ImGui::FindWindowByName("HSD 战术态势与火控挂载###hsd_sms_mfd") == nullptr);
+    CHECK(ImGui::FindWindowByName("360° RWR 威胁环与电子战###ew_panel") == nullptr);
+
+    // 2. Open project workspace tab: exact center 3-D viewport sub-rect & right dock slots are computed and MFDs dock inside them.
+    hub->openScenarioWorkspaceTab("plan_carrier_group", true, true);
+    CHECK(controls->activeWorkspaceTab.load() == 1);
+    CHECK(hub->activeWorkspaceScenarioId() == "plan_carrier_group");
+    CHECK(hub->activeOpenFilePath() == "main.py");
+
+    pumpFrame();
+    pumpFrame();
+    const float vpLFull = controls->viewportLeftPx.load();
+    const float vpTFull = controls->viewportTopPx.load();
+    const float vpRFull = controls->viewportRightPx.load();
+    const float vpBFull = controls->viewportBottomPx.load();
+    const float splitY = controls->rightDockTopSlotBottomPx.load();
+
+    CHECK(vpTFull >= 30.0f);
+    CHECK(vpLFull > 300.0f);
+    CHECK(vpRFull < 1920.0f - 200.0f);
+    CHECK(vpRFull > vpLFull + 200.0f);
+    CHECK(vpBFull < 1080.0f - 100.0f);
+    CHECK(vpBFull > vpTFull + 200.0f);
+    CHECK(splitY > vpTFull + 200.0f);
+    CHECK(splitY < 1080.0f - 200.0f);
+
+    // Verify AvionicsMfdGui (top slot tab 0 = HSD) & MissionGui (bottom slot tab 0 = RWR) dock strictly inside right rail!
+    ImGuiWindow* hsdWin = ImGui::FindWindowByName("HSD 战术态势与火控挂载###hsd_sms_mfd");
+    ImGuiWindow* ewWin = ImGui::FindWindowByName("360° RWR 威胁环与电子战###ew_panel");
+    REQUIRE(hsdWin != nullptr);
+    REQUIRE(ewWin != nullptr);
+    CHECK(hsdWin->WasActive);
+    CHECK(ewWin->WasActive);
+    CHECK(hsdWin->Pos.x >= vpRFull);
+    CHECK(hsdWin->Pos.y >= vpTFull);
+    CHECK(hsdWin->Pos.y + hsdWin->Size.y <= splitY + 1.5f);
+    CHECK(ewWin->Pos.x >= vpRFull);
+    CHECK(ewWin->Pos.y >= splitY);
+    CHECK(ewWin->Pos.y + ewWin->Size.y <= 1080.0f + 1.5f);
+
+    // Switching right top/bottom slot tabs swaps cleanly to Radar (1) and PFD (1), then Signal R-D (2).
+    controls->rightTopPanelTab.store(1, std::memory_order_relaxed);
+    controls->rightBotPanelTab.store(1, std::memory_order_relaxed);
+    pumpFrame();
+    pumpFrame();
+    ImGuiWindow* radWin = ImGui::FindWindowByName("机载雷达 - j15-lead-1###radar0");
+    ImGuiWindow* aeroWin = ImGui::FindWindowByName("飞行仪表与飞控推进###aero_panel");
+    REQUIRE(radWin != nullptr);
+    REQUIRE(aeroWin != nullptr);
+    CHECK(radWin->WasActive);
+    CHECK(aeroWin->WasActive);
+    CHECK(radWin->Pos.y + radWin->Size.y <= splitY + 1.5f);
+    CHECK(aeroWin->Pos.y >= splitY);
+
+    controls->rightTopPanelTab.store(2, std::memory_order_relaxed);
+    pumpFrame();
+    pumpFrame();
+    ImGuiWindow* rdWin = ImGui::FindWindowByName("原生距离-多普勒 ###rd_panel");
+    REQUIRE(rdWin != nullptr);
+    CHECK(rdWin->WasActive);
+
+    // MonitorGui 3-D entity callout labels clip strictly inside [vpL, vpT, vpR, vpB] in Plan-2 mode and hide on Scenario List.
+    ui::MonitorGui::Label lbl;
+    lbl.x = (vpLFull + vpRFull) * 0.5f;
+    lbl.y = (vpTFull + vpBFull) * 0.5f;
+    lbl.text = "j15-lead-1 · M0.72";
+    lbl.selected = true;
+    lbl.iconKind = 2u;
+    monitor->setLabels({lbl});
+    pumpFrame();
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 100);
+
+    // 3. Dock collapse/expand dynamically expands center 3-D viewport sub-rect cleanly.
+    controls->leftActivityTab.store(0, std::memory_order_relaxed);
+    controls->rightDockOpen.store(false, std::memory_order_relaxed);
+    controls->bottomTrayOpen.store(false, std::memory_order_relaxed);
+    pumpFrame();
+    CHECK(controls->viewportLeftPx.load() < 80.0f);
+    CHECK(controls->viewportLeftPx.load() < vpLFull);
+    CHECK(controls->viewportRightPx.load() == Catch::Approx(1920.0f));
+    CHECK(controls->viewportBottomPx.load() == Catch::Approx(1080.0f));
+    CHECK(controls->rightDockTopSlotBottomPx.load() == 0.0f);
+
+    // 4. Multi-file click -> emits SelectProjectFile for uncached file; setProjectFileContent populates editor; Save+Reload emits SaveProjectFile + RunLiveScenario.
+    controls->leftActivityTab.store(1, std::memory_order_relaxed);
+    controls->rightDockOpen.store(true, std::memory_order_relaxed);
+    controls->bottomTrayOpen.store(true, std::memory_order_relaxed);
+    controls->emptyEarthActive.store(true, std::memory_order_relaxed);
+    hub->setLiveTelemetry(5.2, 160.0, "j15-lead-1", true, "run_20261205_s2026", 2026ull, false);
+    controls->replayStart.store(0.0, std::memory_order_relaxed);
+    controls->replayEnd.store(12.0, std::memory_order_relaxed);
+    pumpFrame();
+
+    // Drain any prior actions cleanly.
+    ui::WorkbenchAction drained{};
+    while (hub->takeWorkbenchAction(drained)) {}
+
+    // Click "carriers/fleet.py" inside the left file tree (y is below header + main.py + folder header).
+    auto clickAt = [&](float px, float py) {
+        auto& io = ImGui::GetIO();
+        io.MousePos = ImVec2(px, py);
+        io.MouseDown[0] = true;
+        pumpFrame();
+        io.MouseDown[0] = false;
+        pumpFrame();
+    };
+
+    // Click uncached file "params.json" (2nd root row in left tree) -> emits SelectProjectFile!
+    clickAt(44.0f + 60.0f, controls->topBarBottomPx.load() + 30.0f + 4.0f + 25.0f + 12.0f);
+    REQUIRE(hub->takeWorkbenchAction(drained));
+    CHECK(drained.kind == ui::WorkbenchAction::Kind::SelectProjectFile);
+    CHECK(drained.scenarioId == "plan_carrier_group");
+    CHECK(drained.relFilePath == "params.json");
+    CHECK(hub->activeOpenFilePath() == "params.json");
+
+    // Host responds with setProjectFileContent -> editor buffer immediately syncs!
+    hub->setProjectFileContent("plan_carrier_group", "params.json", "{\"dt\": 0.01}\n");
+    CHECK(hub->currentEditorCode() == "{\"dt\": 0.01}\n");
+
+    // Click [保存重载] button in the editor tab bar (top-right of left code dock) to verify SaveProjectFile + RunLiveScenario emission.
+    const float codeDockRight = controls->viewportLeftPx.load() - 5.0f;
+    clickAt(codeDockRight - 36.0f, controls->topBarBottomPx.load() + 15.0f);
+    std::vector<ui::WorkbenchAction::Kind> kinds;
+    while (hub->takeWorkbenchAction(drained)) {
+        kinds.push_back(drained.kind);
+        if (drained.kind == ui::WorkbenchAction::Kind::SaveProjectFile) {
+            CHECK(drained.scenarioId == "plan_carrier_group");
+            CHECK(drained.relFilePath == "params.json");
+        }
+    }
+    REQUIRE(kinds.size() == 2u);
+    CHECK(kinds[0] == ui::WorkbenchAction::Kind::SaveProjectFile);
+    CHECK(kinds[1] == ui::WorkbenchAction::Kind::RunLiveScenario);
+
+    // Click [↗ 外部编辑器] at bottom of left file tree to verify OpenProjectExternalDir emission.
+    clickAt(44.0f + 80.0f, 1080.0f - 17.0f);
+    REQUIRE(hub->takeWorkbenchAction(drained));
+    CHECK(drained.kind == ui::WorkbenchAction::Kind::OpenProjectExternalDir);
+    CHECK(drained.scenarioId == "plan_carrier_group");
+
+    // Click pinned [场景列表] tab in top bar -> returns to tab 0 and emits SwitchWorkspaceTab.
+    clickAt(64.0f, 22.0f);
+    CHECK(controls->activeWorkspaceTab.load() == 0);
+    REQUIRE(hub->takeWorkbenchAction(drained));
+    CHECK(drained.kind == ui::WorkbenchAction::Kind::SwitchWorkspaceTab);
+    CHECK(drained.scenarioId.empty());
+    pumpFrame();
+    CHECK(controls->viewportLeftPx.load() == 0.0f);
+    CHECK(controls->viewportRightPx.load() == 0.0f);
+
+    // Verify setProjectFileContent updates cached project files cleanly.
+    hub->setProjectFileContent("plan_carrier_group", "carriers/fleet.py", "def build_fleet(sim):\n    pass\n");
+    CHECK(hub->liveScenarios().front().fileContents.at("carriers/fleet.py").find("build_fleet") != std::string::npos);
+
+    // Switching back to legacy mode zeroes all Plan-2 sub-rect atomics cleanly.
+    controls->plan2DockMode.store(false, std::memory_order_relaxed);
+    controls->scenarioHubOpen.store(false, std::memory_order_relaxed);
+    pumpFrame();
+    CHECK(controls->viewportLeftPx.load() == 0.0f);
+    CHECK(controls->viewportTopPx.load() == 0.0f);
+    CHECK(controls->viewportRightPx.load() == 0.0f);
+    CHECK(controls->viewportBottomPx.load() == 0.0f);
+
+    ImGui::DestroyContext();
 }

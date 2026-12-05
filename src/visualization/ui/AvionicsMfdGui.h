@@ -70,6 +70,7 @@ private:
     struct DockRect {
         float x = 0.0f, y = 0.0f, w = 360.0f, h = 240.0f;
         float fontScale = 1.0f;
+        bool dockedBorderless = false;
     };
 
     void drawDismissButton(std::uint32_t panelBit, std::uint32_t activePanels) const;

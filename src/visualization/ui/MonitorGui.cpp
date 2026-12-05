@@ -799,6 +799,21 @@ void MonitorGui::projectLabel(const vsg::dvec3& posEcef, const vsg::dmat4& view,
 }
 
 void MonitorGui::drawLabels() const {
+    const bool plan2 = controls_ && controls_->plan2DockMode.load(std::memory_order_relaxed);
+    float clipL = 0.0f, clipT = 0.0f, clipR = 0.0f, clipB = 0.0f;
+    if (plan2) {
+        if (controls_->activeWorkspaceTab.load(std::memory_order_relaxed) <= 0) {
+            return;
+        }
+        clipL = controls_->viewportLeftPx.load(std::memory_order_relaxed);
+        clipT = controls_->viewportTopPx.load(std::memory_order_relaxed);
+        clipR = controls_->viewportRightPx.load(std::memory_order_relaxed);
+        clipB = controls_->viewportBottomPx.load(std::memory_order_relaxed);
+        if (clipR - clipL < 32.0f || clipB - clipT < 32.0f) {
+            return;
+        }
+    }
+
     // Solid tactical entity/track badges with geometric IFF markers + off-screen viewport edge indicators.
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     const float k = uiScale();
@@ -816,14 +831,18 @@ void MonitorGui::drawLabels() const {
     const float bottomBarY = controls_ ? controls_->bottomBarTopPx.load(std::memory_order_relaxed) : 0.0f;
     const float rightDockX = controls_ ? controls_->rightDockLeftPx.load(std::memory_order_relaxed) : 0.0f;
 
-    if (topBarY > 10.0f) dockBoxes.push_back({0.0f, 0.0f, topBarR > 10.0f ? topBarR + 8.0f * k : w * 0.76f, topBarY + 6.0f * k});
-    if (leftDockR > 10.0f && leftDockT > 10.0f) dockBoxes.push_back({0.0f, leftDockT - 6.0f * k, leftDockR + 6.0f * k, h});
-    if (bottomBarY > 10.0f && bottomBarY < h - 4.0f) {
-        const float bL = leftDockR > 10.0f ? leftDockR : w * 0.25f;
-        const float bR = (rightDockX > 10.0f && rightDockX < w - 10.0f) ? rightDockX : w * 0.75f;
-        dockBoxes.push_back({bL, bottomBarY - 6.0f * k, bR, h});
+    if (!plan2) {
+        if (topBarY > 10.0f) dockBoxes.push_back({0.0f, 0.0f, topBarR > 10.0f ? topBarR + 8.0f * k : w * 0.76f, topBarY + 6.0f * k});
+        if (leftDockR > 10.0f && leftDockT > 10.0f) dockBoxes.push_back({0.0f, leftDockT - 6.0f * k, leftDockR + 6.0f * k, h});
+        if (bottomBarY > 10.0f && bottomBarY < h - 4.0f) {
+            const float bL = leftDockR > 10.0f ? leftDockR : w * 0.25f;
+            const float bR = (rightDockX > 10.0f && rightDockX < w - 10.0f) ? rightDockX : w * 0.75f;
+            dockBoxes.push_back({bL, bottomBarY - 6.0f * k, bR, h});
+        }
+        if (rightDockX > 10.0f && rightDockX < w - 10.0f) dockBoxes.push_back({rightDockX - 6.0f * k, 0.0f, w, h});
+    } else {
+        dl->PushClipRect(ImVec2(clipL, clipT), ImVec2(clipR, clipB), true);
     }
-    if (rightDockX > 10.0f && rightDockX < w - 10.0f) dockBoxes.push_back({rightDockX - 6.0f * k, 0.0f, w, h});
 
     std::vector<Box> placedEdge = dockBoxes;
     placedEdge.reserve(dockBoxes.size() + labels_.size());
@@ -865,14 +884,18 @@ void MonitorGui::drawLabels() const {
     };
 
     const float padEdge = 16.0f * k;
-    const float safeL = padEdge;
-    const float safeR = (rightDockX > 10.0f && rightDockX < w - 10.0f)
-        ? std::max(safeL + 80.0f, rightDockX - 10.0f * k)
-        : std::max(safeL + 80.0f, w - padEdge);
-    const float safeT = std::max(padEdge, topBarY + 8.0f * k);
-    const float safeB = (bottomBarY > 10.0f && bottomBarY < h - 4.0f)
-        ? std::max(safeT + 60.0f, bottomBarY - 10.0f * k)
-        : std::max(safeT + 60.0f, h - padEdge);
+    const float safeL = plan2 ? (clipL + 10.0f * k) : padEdge;
+    const float safeR = plan2
+        ? std::max(safeL + 40.0f, clipR - 10.0f * k)
+        : ((rightDockX > 10.0f && rightDockX < w - 10.0f)
+               ? std::max(safeL + 80.0f, rightDockX - 10.0f * k)
+               : std::max(safeL + 80.0f, w - padEdge));
+    const float safeT = plan2 ? (clipT + 10.0f * k) : std::max(padEdge, topBarY + 8.0f * k);
+    const float safeB = plan2
+        ? std::max(safeT + 40.0f, clipB - 10.0f * k)
+        : ((bottomBarY > 10.0f && bottomBarY < h - 4.0f)
+               ? std::max(safeT + 60.0f, bottomBarY - 10.0f * k)
+               : std::max(safeT + 60.0f, h - padEdge));
 
     // Pre-register small screen-space keep-out cores around every on-screen 3-D Tacview entity
     // so neighboring aircraft callout pills never cover another jet's 3-D mesh silhouette!
@@ -1175,9 +1198,15 @@ void MonitorGui::drawLabels() const {
         drawTacticalGlyph(dl, lo.x + padX + 6.8f * k, bcy, 6.2f * k, l.glyph, l.iconKind, fg, accent, k);
         dl->AddText(ImVec2(lo.x + padX + iconSpace, lo.y + (boxH - size.y) * 0.5f), fg, edgeText.c_str());
     }
+    if (plan2) {
+        dl->PopClipRect();
+    }
 }
 
 void MonitorGui::drawMonitor() const {
+    if (controls_ && controls_->plan2DockMode.load(std::memory_order_relaxed)) {
+        return;
+    }
     const Layout l = layout(controls_.get());
     const float s = l.scale;
     const float barW = std::max(320.0f, l.display.x);
@@ -2424,6 +2453,9 @@ void MonitorGui::drawMonitor() const {
 }
 
 void MonitorGui::drawReplayBar() const {
+    if (controls_ && controls_->plan2DockMode.load(std::memory_order_relaxed)) {
+        return;
+    }
     const double start = controls_->replayStart.load(std::memory_order_relaxed);
     const double end = controls_->replayEnd.load(std::memory_order_relaxed);
     if (source_.mirror || !(end > start) || controls_->scenarioHubOpen.load(std::memory_order_relaxed)) {
@@ -2712,6 +2744,9 @@ void MonitorGui::drawStatus(const sim::VehicleState& s, const ipc::FlightStatus&
 }
 
 void MonitorGui::drawVehicleList() const {
+    if (controls_ && controls_->plan2DockMode.load(std::memory_order_relaxed)) {
+        return;
+    }
     const auto preset = static_cast<WorkspacePreset>(
         std::clamp(controls_->workspacePreset.load(std::memory_order_relaxed), 0, kWorkspacePresetCount - 1));
     const std::uint32_t activePanels = panelsForWorkspace(preset, controls_->customPanelMask.load(std::memory_order_relaxed));

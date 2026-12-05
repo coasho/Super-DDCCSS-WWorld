@@ -274,6 +274,50 @@ void MissionGui::drawDismissButton(std::uint32_t panelBit, std::uint32_t activeP
 }
 
 void MissionGui::record(vsg::CommandBuffer&) const {
+    const bool plan2 = controls_ && controls_->plan2DockMode.load(std::memory_order_relaxed);
+    if (plan2) {
+        if (controls_->activeWorkspaceTab.load(std::memory_order_relaxed) <= 0 ||
+            !controls_->rightDockOpen.load(std::memory_order_relaxed)) {
+            return;
+        }
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        const float k = uiScale();
+        const float dockLeft = controls_->rightDockLeftPx.load(std::memory_order_relaxed);
+        const float splitY = controls_->rightDockTopSlotBottomPx.load(std::memory_order_relaxed);
+        if (dockLeft <= 1.0f || dockLeft >= display.x - 16.0f || splitY <= 16.0f) {
+            return;
+        }
+        const float pScale = std::clamp(controls_->panelScale.load(std::memory_order_relaxed), 0.75f, 1.35f);
+        const float rectX = dockLeft + 1.0f;
+        const float rectW = std::max(60.0f, display.x - rectX);
+
+        const int topTab = controls_->rightTopPanelTab.load(std::memory_order_relaxed);
+        if (topTab == 1 || topTab == 2) {
+            float topContentY = controls_->rightDockTopContentTopPx.load(std::memory_order_relaxed);
+            if (topContentY <= 1.0f) {
+                const float topBarY = controls_->topBarBottomPx.load(std::memory_order_relaxed);
+                topContentY = topBarY + std::round(30.0f * std::max(0.85f, k));
+            }
+            const float topH = std::max(60.0f, splitY - topContentY);
+            const DockRect topRect{rectX, topContentY, rectW, topH, pScale, true};
+            if (topTab == 1) drawRadarPanel(topRect, kPanelRadar);
+            else drawRangeDopplerPanel(topRect, kPanelSignal);
+        }
+
+        const int botTab = controls_->rightBotPanelTab.load(std::memory_order_relaxed);
+        if (botTab == 0 || botTab == 1) {
+            float botContentY = controls_->rightDockBotContentTopPx.load(std::memory_order_relaxed);
+            if (botContentY <= 1.0f) {
+                botContentY = splitY + 1.0f + std::round(30.0f * std::max(0.85f, k));
+            }
+            const float botH = std::max(60.0f, display.y - botContentY);
+            const DockRect botRect{rectX, botContentY, rectW, botH, pScale, true};
+            if (botTab == 0) drawEwPanel(botRect, kPanelEw);
+            else drawAeroPanel(botRect, kPanelAero);
+        }
+        return;
+    }
+
     if (!mirrored_ && !replayMode_) {
         if (controls_) controls_->rightDockLeftPx.store(0.0f, std::memory_order_relaxed);
         return;
@@ -380,6 +424,7 @@ void MissionGui::record(vsg::CommandBuffer&) const {
 // Plugin 1: Airborne Radar B-Scope / PPI or Focused Missile Seeker Head
 // ============================================================================
 void MissionGui::drawRadarPanel(const DockRect& rect, std::uint32_t activePanels) const {
+    const float k = uiScale() * rect.fontScale;
     ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h), ImGuiCond_Always);
     const bool hasLiveRadar = mirrored_ && valid_ && record_->radarCount > 0;
@@ -390,13 +435,33 @@ void MissionGui::drawRadarPanel(const DockRect& rect, std::uint32_t activePanels
     std::snprintf(title, sizeof title, "%s - %s###radar0",
                   isSeekerScope ? "导弹导引头" : "机载雷达",
                   name_.empty() ? "?" : name_.c_str());
-    if (!beginMandatoryPanel(title, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+    if (rect.dockedBorderless) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * k, 6.0f * k));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(13.0f / 255.0f, 18.0f / 255.0f, 27.0f / 255.0f, 1.0f));
+    }
+    const ImGuiWindowFlags winFlags = rect.dockedBorderless
+        ? (ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+           ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)
+        : (ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+    if (!beginMandatoryPanel(title, winFlags)) {
         ImGui::End();
+        if (rect.dockedBorderless) {
+            ImGui::PopStyleColor(1);
+            ImGui::PopStyleVar(3);
+        }
         return;
     }
     ImGui::SetWindowFontScale(rect.fontScale);
 
-    if (hasLiveRadar) {
+    if (rect.dockedBorderless && !mirrored_ && !replayMode_ && !hasOwnState_) {
+        const ImVec2 av = ImGui::GetContentRegionAvail();
+        const char* msg = "当前无聚焦载具";
+        const ImVec2 tsz = ImGui::CalcTextSize(msg);
+        ImGui::SetCursorPos(ImVec2(std::max(8.0f, (av.x - tsz.x) * 0.5f), std::max(12.0f, (av.y - tsz.y) * 0.45f)));
+        ImGui::TextDisabled("%s", msg);
+    } else if (hasLiveRadar) {
         drawLiveRadarBody(record_->radars[0]);
     } else if (isSeekerScope) {
         drawMissileSeekerBody(focusedRadars_.empty() ? nullptr : &focusedRadars_[0]);
@@ -405,8 +470,14 @@ void MissionGui::drawRadarPanel(const DockRect& rect, std::uint32_t activePanels
     } else {
         drawStandbyRadarBody();
     }
-    drawDismissButton(kPanelRadar, activePanels);
+    if (!rect.dockedBorderless) {
+        drawDismissButton(kPanelRadar, activePanels);
+    }
     ImGui::End();
+    if (rect.dockedBorderless) {
+        ImGui::PopStyleColor(1);
+        ImGui::PopStyleVar(3);
+    }
 }
 
 void MissionGui::drawLiveRadarBody(const ipc::MissionRadar& r) const {
@@ -1039,6 +1110,7 @@ void MissionGui::drawMissileSeekerBody(const ipc::TacticalRadarVolumeWireV1* sk)
 //           (Zero fabricated data; original MissionGui 1944c190 phosphor ramp)
 // ============================================================================
 void MissionGui::drawRangeDopplerPanel(const DockRect& rect, std::uint32_t activePanels) const {
+    const float k = uiScale() * rect.fontScale;
     ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h), ImGuiCond_Always);
     const bool hasLiveRd = mirrored_ && valid_ && record_->rangeDoppler.radar < record_->radarCount &&
@@ -1054,22 +1126,48 @@ void MissionGui::drawRangeDopplerPanel(const DockRect& rect, std::uint32_t activ
     }
     char title[128];
     std::snprintf(title, sizeof title, "原生距离-多普勒 %s###rd_panel", desig);
-    if (!beginMandatoryPanel(title, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+    if (rect.dockedBorderless) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * k, 6.0f * k));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(13.0f / 255.0f, 18.0f / 255.0f, 27.0f / 255.0f, 1.0f));
+    }
+    const ImGuiWindowFlags winFlags = rect.dockedBorderless
+        ? (ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+           ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)
+        : (ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+    if (!beginMandatoryPanel(title, winFlags)) {
         ImGui::End();
+        if (rect.dockedBorderless) {
+            ImGui::PopStyleColor(1);
+            ImGui::PopStyleVar(3);
+        }
         return;
     }
     ImGui::SetWindowFontScale(rect.fontScale);
 
-    if (hasLiveRd) {
+    if (rect.dockedBorderless && !mirrored_ && !replayMode_ && !hasOwnState_) {
+        const ImVec2 av = ImGui::GetContentRegionAvail();
+        const char* msg = "当前无聚焦载具";
+        const ImVec2 tsz = ImGui::CalcTextSize(msg);
+        ImGui::SetCursorPos(ImVec2(std::max(8.0f, (av.x - tsz.x) * 0.5f), std::max(12.0f, (av.y - tsz.y) * 0.45f)));
+        ImGui::TextDisabled("%s", msg);
+    } else if (hasLiveRd) {
         drawNativeRangeDoppler(record_->rangeDoppler);
     } else if (hasStreamRd) {
         drawNativeRangeDopplerWire(*focusedRdMap_);
     } else {
         ImGui::TextColored(cautionText(), "当前无原生信号级 R-D 矩阵数据");
-        ImGui::TextWrapped("为保证严格真实不虚造，本面板仅渲染信号级雷达处理器实时或 .m15 回放流输出的 128×64 距离-多普勒矩阵。");
+        ImGui::TextWrapped("仅显示信号级雷达处理器实时或回放流输出的 128×64 距离-多普勒矩阵。");
     }
-    drawDismissButton(kPanelSignal, activePanels);
+    if (!rect.dockedBorderless) {
+        drawDismissButton(kPanelSignal, activePanels);
+    }
     ImGui::End();
+    if (rect.dockedBorderless) {
+        ImGui::PopStyleColor(1);
+        ImGui::PopStyleVar(3);
+    }
 }
 
 void MissionGui::drawNativeRangeDopplerWire(const ipc::AvionicsRangeDopplerWireV1& rd) const {
@@ -1280,11 +1378,37 @@ void MissionGui::drawEwPanel(const DockRect& rect, std::uint32_t activePanels) c
     const float k = uiScale() * rect.fontScale;
     ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h), ImGuiCond_Always);
-    if (!beginMandatoryPanel("360° RWR 威胁环与电子战###ew_panel", ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+    if (rect.dockedBorderless) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * k, 6.0f * k));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(13.0f / 255.0f, 18.0f / 255.0f, 27.0f / 255.0f, 1.0f));
+    }
+    const ImGuiWindowFlags winFlags = rect.dockedBorderless
+        ? (ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+           ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)
+        : (ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+    if (!beginMandatoryPanel("360° RWR 威胁环与电子战###ew_panel", winFlags)) {
         ImGui::End();
+        if (rect.dockedBorderless) {
+            ImGui::PopStyleColor(1);
+            ImGui::PopStyleVar(3);
+        }
         return;
     }
     ImGui::SetWindowFontScale(rect.fontScale);
+
+    if (rect.dockedBorderless && !mirrored_ && !replayMode_ && !hasOwnState_) {
+        const ImVec2 av = ImGui::GetContentRegionAvail();
+        const char* msg = "当前无聚焦载具";
+        const ImVec2 tsz = ImGui::CalcTextSize(msg);
+        ImGui::SetCursorPos(ImVec2(std::max(8.0f, (av.x - tsz.x) * 0.5f), std::max(12.0f, (av.y - tsz.y) * 0.45f)));
+        ImGui::TextDisabled("%s", msg);
+        ImGui::End();
+        ImGui::PopStyleColor(1);
+        ImGui::PopStyleVar(3);
+        return;
+    }
 
     // 1. Own platform's OWN active optical DIRCM turrets & RF EA transmitters
     for (const auto& b : ownDircmBeams_) {
@@ -1438,8 +1562,14 @@ void MissionGui::drawEwPanel(const DockRect& rect, std::uint32_t activePanels) c
         }
         ImGui::EndTable();
     }
-    drawDismissButton(kPanelEw, activePanels);
+    if (!rect.dockedBorderless) {
+        drawDismissButton(kPanelEw, activePanels);
+    }
     ImGui::End();
+    if (rect.dockedBorderless) {
+        ImGui::PopStyleColor(1);
+        ImGui::PopStyleVar(3);
+    }
 }
 
 // ============================================================================
@@ -1450,16 +1580,42 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
     const float k = uiScale() * rect.fontScale;
     ImGui::SetNextWindowPos(ImVec2(rect.x, rect.y), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(rect.w, rect.h), ImGuiCond_Always);
-    if (!beginMandatoryPanel("飞行仪表与飞控推进###aero_panel", ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove)) {
+    if (rect.dockedBorderless) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * k, 6.0f * k));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(13.0f / 255.0f, 18.0f / 255.0f, 27.0f / 255.0f, 1.0f));
+    }
+    const ImGuiWindowFlags winFlags = rect.dockedBorderless
+        ? (ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+           ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)
+        : (ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+    if (!beginMandatoryPanel("飞行仪表与飞控推进###aero_panel", winFlags)) {
         ImGui::End();
+        if (rect.dockedBorderless) {
+            ImGui::PopStyleColor(1);
+            ImGui::PopStyleVar(3);
+        }
         return;
     }
     ImGui::SetWindowFontScale(rect.fontScale);
 
     if (!hasOwnState_) {
-        ImGui::TextDisabled("暂无状态数据");
-        drawDismissButton(kPanelAero, activePanels);
+        if (rect.dockedBorderless) {
+            const ImVec2 av = ImGui::GetContentRegionAvail();
+            const char* msg = "当前无聚焦载具";
+            const ImVec2 tsz = ImGui::CalcTextSize(msg);
+            ImGui::SetCursorPos(ImVec2(std::max(8.0f, (av.x - tsz.x) * 0.5f), std::max(12.0f, (av.y - tsz.y) * 0.45f)));
+            ImGui::TextDisabled("%s", msg);
+        } else {
+            ImGui::TextDisabled("暂无状态数据");
+            drawDismissButton(kPanelAero, activePanels);
+        }
         ImGui::End();
+        if (rect.dockedBorderless) {
+            ImGui::PopStyleColor(1);
+            ImGui::PopStyleVar(3);
+        }
         return;
     }
     const auto& s = ownState_;
@@ -1804,8 +1960,14 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
                         units::radiansToDegrees(s.angularRateBodyRadS[0]),
                         units::radiansToDegrees(s.angularRateBodyRadS[1]),
                         units::radiansToDegrees(s.angularRateBodyRadS[2]));
-    drawDismissButton(kPanelAero, activePanels);
+    if (!rect.dockedBorderless) {
+        drawDismissButton(kPanelAero, activePanels);
+    }
     ImGui::End();
+    if (rect.dockedBorderless) {
+        ImGui::PopStyleColor(1);
+        ImGui::PopStyleVar(3);
+    }
 }
 
 } // namespace fsim::ui
