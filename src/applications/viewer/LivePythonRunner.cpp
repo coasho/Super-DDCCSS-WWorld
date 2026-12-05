@@ -20,6 +20,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -274,7 +275,11 @@ struct LivePythonRunner::Impl {
     HANDLE processHandle = nullptr;
     HANDLE jobHandle = nullptr;
     HANDLE pipeReadHandle = nullptr;
+    HANDLE readerWinThreadHandle = nullptr;
 #endif
+    std::mutex pipeMutex;
+    std::condition_variable readerStopCv;
+    std::atomic<bool> stopReader{false};
     std::thread readerThread;
     mutable std::mutex consoleMutex;
     std::string consoleText;
@@ -414,34 +419,73 @@ std::filesystem::path LivePythonRunner::resolveRunnerScript(const std::filesyste
     return repoRoot / "tools" / "arena" / "scenario_runner.py";
 }
 
-bool LivePythonRunner::openExternalEditor(const std::filesystem::path& scriptPath,
+bool LivePythonRunner::openExternalEditor(const std::filesystem::path& targetPath,
                                           std::string& launchedEditorOut,
                                           std::string& errorOut) {
     launchedEditorOut.clear();
     errorOut.clear();
     std::error_code ec;
-    if (scriptPath.empty() || !std::filesystem::is_regular_file(scriptPath, ec)) {
-        errorOut = "scenario script not found on disk: " + scriptPath.string();
+    if (targetPath.empty()) {
+        errorOut = "scenario path is empty";
         return false;
     }
+    const bool isDir = std::filesystem::is_directory(targetPath, ec);
+    ec.clear();
+    const bool isFile = !isDir && std::filesystem::is_regular_file(targetPath, ec);
+    if (!isDir && !isFile) {
+        errorOut = "scenario path not found on disk: " + targetPath.string();
+        return false;
+    }
+
+    // Resolve entry script for single-file editors (Notepad++ / Notepad) when targetPath is a project directory.
+    std::filesystem::path fileFallback = targetPath;
+    if (isDir) {
+        fileFallback.clear();
+        const std::filesystem::path mainPy = targetPath / "main.py";
+        const std::filesystem::path legacyPy = targetPath / "scenario.py";
+        ec.clear();
+        if (std::filesystem::is_regular_file(mainPy, ec)) {
+            fileFallback = mainPy;
+        } else {
+            ec.clear();
+            if (std::filesystem::is_regular_file(legacyPy, ec)) {
+                fileFallback = legacyPy;
+            }
+        }
+    }
+
 #ifdef _WIN32
-    const std::wstring scriptW = scriptPath.wstring();
+    const std::wstring targetW = targetPath.wstring();
     std::wstring cmdLine;
     DWORD flags = 0u;
 
     if (const std::wstring codeCmd = searchOnPathW(L"code.cmd"); !codeCmd.empty()) {
-        cmdLine = L"cmd.exe /C " + quoteWinArg(codeCmd) + L" " + quoteWinArg(scriptW);
+        cmdLine = L"cmd.exe /C " + quoteWinArg(codeCmd) + L" " + quoteWinArg(targetW);
         flags = CREATE_NO_WINDOW;
         launchedEditorOut = "VS Code";
     } else if (const std::wstring codeExe = searchOnPathW(L"code.exe"); !codeExe.empty()) {
-        cmdLine = quoteWinArg(codeExe) + L" " + quoteWinArg(scriptW);
+        cmdLine = quoteWinArg(codeExe) + L" " + quoteWinArg(targetW);
         launchedEditorOut = "VS Code";
-    } else if (const std::wstring npp = searchOnPathW(L"notepad++.exe"); !npp.empty()) {
-        cmdLine = quoteWinArg(npp) + L" " + quoteWinArg(scriptW);
-        launchedEditorOut = "Notepad++";
+    } else if (const std::wstring cursorCmd = searchOnPathW(L"cursor.cmd"); !cursorCmd.empty()) {
+        cmdLine = L"cmd.exe /C " + quoteWinArg(cursorCmd) + L" " + quoteWinArg(targetW);
+        flags = CREATE_NO_WINDOW;
+        launchedEditorOut = "Cursor";
+    } else if (const std::wstring cursorExe = searchOnPathW(L"cursor.exe"); !cursorExe.empty()) {
+        cmdLine = quoteWinArg(cursorExe) + L" " + quoteWinArg(targetW);
+        launchedEditorOut = "Cursor";
     } else {
-        cmdLine = L"notepad.exe " + quoteWinArg(scriptW);
-        launchedEditorOut = "记事本 (notepad.exe)";
+        if (fileFallback.empty()) {
+            errorOut = "no entry script (main.py / scenario.py) found inside scenario directory: " + targetPath.string();
+            return false;
+        }
+        const std::wstring fileW = fileFallback.wstring();
+        if (const std::wstring npp = searchOnPathW(L"notepad++.exe"); !npp.empty()) {
+            cmdLine = quoteWinArg(npp) + L" " + quoteWinArg(fileW);
+            launchedEditorOut = "Notepad++";
+        } else {
+            cmdLine = L"notepad.exe " + quoteWinArg(fileW);
+            launchedEditorOut = "记事本 (notepad.exe)";
+        }
     }
 
     STARTUPINFOW si{};
@@ -633,13 +677,59 @@ bool LivePythonRunner::start(const LivePythonLaunchConfig& config, std::string& 
 
     impl_->processHandle = pi.hProcess;
     impl_->jobHandle = job;
-    impl_->pipeReadHandle = pipeRead;
+    {
+        std::lock_guard<std::mutex> lk(impl_->pipeMutex);
+        impl_->pipeReadHandle = pipeRead;
+        impl_->readerWinThreadHandle = nullptr;
+    }
+    impl_->stopReader.store(false, std::memory_order_release);
     impl_->started.store(true, std::memory_order_relaxed);
 
     impl_->readerThread = std::thread([implPtr = impl_.get(), pipe = pipeRead]() {
+        HANDLE winThread = nullptr;
+        ::DuplicateHandle(
+            ::GetCurrentProcess(),
+            ::GetCurrentThread(),
+            ::GetCurrentProcess(),
+            &winThread,
+            THREAD_ALL_ACCESS,
+            FALSE,
+            0);
+        {
+            std::lock_guard<std::mutex> lk(implPtr->pipeMutex);
+            implPtr->readerWinThreadHandle = winThread;
+        }
+        struct ThreadHandleGuard {
+            LivePythonRunner::Impl* impl;
+            ~ThreadHandleGuard() {
+                HANDLE h = nullptr;
+                {
+                    std::lock_guard<std::mutex> lk(impl->pipeMutex);
+                    h = impl->readerWinThreadHandle;
+                    impl->readerWinThreadHandle = nullptr;
+                }
+                if (h) ::CloseHandle(h);
+            }
+        } threadGuard{implPtr};
+
         char buf[1024];
-        DWORD bytesRead = 0;
-        while (::ReadFile(pipe, buf, static_cast<DWORD>(sizeof buf), &bytesRead, nullptr) && bytesRead > 0) {
+        while (!implPtr->stopReader.load(std::memory_order_acquire)) {
+            DWORD avail = 0u;
+            if (!::PeekNamedPipe(pipe, nullptr, 0u, nullptr, &avail, nullptr)) {
+                break; // Pipe closed / broken
+            }
+            if (avail == 0u) {
+                std::unique_lock<std::mutex> lk(implPtr->pipeMutex);
+                implPtr->readerStopCv.wait_for(lk, std::chrono::milliseconds(15), [&] {
+                    return implPtr->stopReader.load(std::memory_order_acquire);
+                });
+                continue;
+            }
+            const DWORD toRead = std::min<DWORD>(static_cast<DWORD>(sizeof buf), avail);
+            DWORD bytesRead = 0u;
+            if (!::ReadFile(pipe, buf, toRead, &bytesRead, nullptr) || bytesRead == 0u) {
+                break;
+            }
             implPtr->appendConsole(buf, static_cast<std::size_t>(bytesRead));
         }
     });
@@ -679,12 +769,29 @@ void LivePythonRunner::stop(int gracefulTimeoutMs) {
         ::CloseHandle(impl_->jobHandle);
         impl_->jobHandle = nullptr;
     }
+
+    // Wake the pipe reader thread and cancel any pending synchronous ReadFile before joining so
+    // an inherited write-end handle can NEVER deadlock the Viewer frame loop on stop().
+    impl_->stopReader.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(impl_->pipeMutex);
+        impl_->readerStopCv.notify_all();
+        if (impl_->pipeReadHandle) {
+            ::CancelIoEx(impl_->pipeReadHandle, nullptr);
+        }
+        if (impl_->readerWinThreadHandle) {
+            ::CancelSynchronousIo(impl_->readerWinThreadHandle);
+        }
+    }
     if (impl_->readerThread.joinable()) {
         impl_->readerThread.join();
     }
-    if (impl_->pipeReadHandle) {
-        ::CloseHandle(impl_->pipeReadHandle);
-        impl_->pipeReadHandle = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(impl_->pipeMutex);
+        if (impl_->pipeReadHandle) {
+            ::CloseHandle(impl_->pipeReadHandle);
+            impl_->pipeReadHandle = nullptr;
+        }
     }
 #else
     (void)gracefulTimeoutMs;

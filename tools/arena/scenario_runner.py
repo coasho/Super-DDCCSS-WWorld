@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Live real-time Python scenario execution process for `flightsim-viewer.exe`, MCP, and CLI.
 
-Executes any first-class Live Scenario (`scenarios/<id>/scenario.py`), publishing a real
-60 Hz IPC World (`ipc::WorldRegistry`) with live interactive control (`pause`, `resume`,
-`step`, `inject_command`, `set_environment`, `focus`, `stop`) and optional strict child
-replay recording inside `scenarios/<id>/runs/<run_id>.fsrec`.
+Executes any first-class Live Scenario project (`scenarios/<id>/main.py` or legacy
+`scenarios/<id>/scenario.py`), prepending the project directory to `sys.path` for multi-file
+imports, publishing a real 60 Hz IPC World (`ipc::WorldRegistry`, including empty 0-entity
+full-Earth worlds) with live interactive control (`pause`, `resume`, `step`, `inject_command`,
+`set_environment`, `focus`, `stop`) and optional strict child replay recording inside
+`scenarios/<id>/runs/<run_id>.fsrec`.
 
 Examples::
 
@@ -219,7 +221,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="scenario_runner",
         description="Live real-time Python scenario runner with 60 Hz IPC publication and child run recording.",
     )
-    p.add_argument("scenario", help="Live scenario ID (e.g. plan_carrier_group) or path to scenarios/<id>/scenario.py")
+    p.add_argument("scenario", help="Live scenario ID (e.g. plan_carrier_group), project dir, or entry script (main.py / scenario.py)")
     p.add_argument("--scenarios-dir", default=None, help="Root scenarios directory (default: <repo>/scenarios)")
     p.add_argument("--ipc-name", "--world", dest="ipc_name", default=None, help="Published IPC world name in WorldRegistry")
     p.add_argument("--no-publish", action="store_true", help="Disable live IPC shared-memory publication")
@@ -250,12 +252,27 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     _configure_python_sdk_path(args.python_path)
 
+    import importlib.util  # noqa: E402
     import fsim  # noqa: E402
     repo_fsim = _repo_root() / "python" / "fsim"
     if repo_fsim.is_dir():
         pkg_path = getattr(fsim, "__path__", None)
-        if isinstance(pkg_path, list) and str(repo_fsim) not in pkg_path:
-            pkg_path.insert(0, str(repo_fsim))
+        if isinstance(pkg_path, list):
+            repo_fsim_str = str(repo_fsim)
+            if repo_fsim_str in pkg_path:
+                pkg_path.remove(repo_fsim_str)
+            pkg_path.insert(0, repo_fsim_str)
+        repo_ls = (repo_fsim / "live_scenario.py").resolve()
+        stale_ls = sys.modules.get("fsim.live_scenario")
+        if repo_ls.is_file() and (
+            stale_ls is None or Path(getattr(stale_ls, "__file__", "")).resolve() != repo_ls
+        ):
+            spec = importlib.util.spec_from_file_location("fsim.live_scenario", str(repo_ls))
+            if spec is not None and spec.loader is not None:
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules["fsim.live_scenario"] = mod
+                spec.loader.exec_module(mod)
+                setattr(fsim, "live_scenario", mod)
 
     from fsim.live_scenario import LiveSimulation, ScenarioStore  # noqa: E402
 
@@ -265,6 +282,12 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         print(f"scenario_runner error: {exc}", file=sys.stderr)
         return 2
+
+    # Ensure multi-file project submodules (e.g. `from carriers.fleet import ...`) resolve reliably
+    project_dir_str = str(script_path.resolve().parent)
+    while project_dir_str in sys.path:
+        sys.path.remove(project_dir_str)
+    sys.path.insert(0, project_dir_str)
 
     publish = not bool(args.no_publish)
     realtime = bool(args.realtime) or (publish and not bool(args.fast))
@@ -417,9 +440,11 @@ def main(argv: list[str] | None = None) -> int:
         if not args.json:
             ctrl_note = f" ctrl_port={tcp_server.port}" if tcp_server else ""
             rec_note = f" record={record_path}" if record_path else ""
+            st0 = sim.status()
+            globe_note = " empty_globe=True" if st0.get("empty_globe") else ""
             print(
-                f"[live-scenario] id={scenario_id} ipc={sim.ipc_name} seed={sim.seed} "
-                f"realtime={realtime}{ctrl_note}{rec_note}",
+                f"[live-scenario] id={scenario_id} entry={script_path.name} ipc={sim.ipc_name} seed={sim.seed} "
+                f"realtime={realtime}{globe_note}{ctrl_note}{rec_note}",
                 flush=True,
             )
 

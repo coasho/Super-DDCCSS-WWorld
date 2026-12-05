@@ -34,7 +34,7 @@ struct ViewerControlConfig {
     std::filesystem::path aircraftDir;     ///< explicit aircraft/ root (defaults to repoRoot / "aircraft")
     std::filesystem::path assetsDir;       ///< explicit assets/ root (defaults to repoRoot / "assets")
     std::string pythonExecutable;          ///< optional explicit Python path for AST syntax validation
-    int commandTimeoutMs = 5000;           ///< wait budget for main.cpp to complete active viewer commands
+    int commandTimeoutMs = 12000;          ///< wait budget for main.cpp to complete active viewer commands
     int notifyTimeoutMs = 1500;            ///< wait budget for main.cpp to acknowledge registry reloads
 };
 
@@ -49,7 +49,7 @@ struct ChildReplayRunInfo {
     std::string scriptSha256;
 };
 
-/// Snapshot of one executable Python Live Scenario (scenarios/<id>/scenario.py).
+/// Snapshot of one executable Python Live Scenario project (`scenarios/<id>/main.py` or `scenario.py`).
 struct LiveScenarioSnapshot {
     std::string id;
     std::string title;
@@ -64,6 +64,8 @@ struct LiveScenarioSnapshot {
     std::string defaultView = "realistic"; ///< "realistic" | "tacview"
     bool isCurrentlyRunning = false;
     std::vector<ChildReplayRunInfo> derivedRuns;
+    std::string entryFile = "main.py";     ///< "main.py" (preferred) or "scenario.py" (legacy fallback)
+    std::vector<std::string> files;        ///< sorted relative POSIX paths excluding runs/, __pycache__, dotfiles, .codex
 };
 
 /// Thread-safe snapshot of the Viewer's active real-time calculation or child replay state.
@@ -225,8 +227,26 @@ public:
     /// True iff `runId` is a safe single-segment child run identifier (`[A-Za-z0-9][A-Za-z0-9._-]{0,95}`).
     static bool isValidRunId(const std::string& runId) noexcept;
 
-    /// Scan `scenarios/<id>/scenario.py` and strictly nested `scenarios/<id>/runs/*.fsrec` child runs.
-    /// Never exposes orphan `.fsrec` files without a parent `scenario.py`.
+    /// Resolve a project directory's entry script, preferring `main.py` and falling back to `scenario.py`.
+    /// Returns an empty path if neither exists or if `projectDir` is restricted.
+    static std::filesystem::path resolveEntryScript(const std::filesystem::path& projectDir);
+
+    /// Validate a relative POSIX path strictly inside a scenario project directory.
+    /// Rejects path traversal, absolute paths, drive letters, hidden files, `.codex`, `__pycache__`, and `runs/`.
+    static bool isSafeProjectRelativePath(const std::string& rawPath,
+                                          std::string& normalizedPosixOut,
+                                          std::string* reasonOut = nullptr);
+
+    /// List sorted relative POSIX paths inside `projectDir` (entry script first; excludes `runs/`, `__pycache__`, dotfiles, `.codex`).
+    static std::vector<std::string> listProjectFiles(const std::filesystem::path& projectDir);
+
+    /// Build a clean blank empty-Earth `main.py` scenario template (`def setup(sim): pass`).
+    static std::string makeBlankScenarioSource(const std::string& scenarioId,
+                                               const std::string& title = {},
+                                               const std::string& description = {});
+
+    /// Scan `scenarios/<id>/` projects (`main.py` preferred, `scenario.py` fallback) and strictly nested `runs/*.fsrec` child runs.
+    /// Never exposes orphan `.fsrec` files without a parent entry script.
     static std::vector<LiveScenarioSnapshot> scanScenariosDirectory(
         const std::filesystem::path& scenariosDir,
         const std::string& activeScenarioId = {});

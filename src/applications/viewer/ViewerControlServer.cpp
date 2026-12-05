@@ -892,6 +892,90 @@ PythonValidationResult validatePythonScenarioSource(const std::string& pythonCod
     return res;
 }
 
+PythonValidationResult validatePythonModuleSyntax(const std::string& pythonCode,
+                                                  const std::string& filenameHint,
+                                                  const std::string& preferredPythonExe) {
+    PythonValidationResult res;
+    if (pythonCode.size() > kMaxScriptBytes) {
+        res.error = "file content exceeds maximum allowed size (2 MiB)";
+        return res;
+    }
+    if (pythonCode.find('\0') != std::string::npos) {
+        res.error = "file content must not contain NUL bytes";
+        return res;
+    }
+
+    std::filesystem::path tmpDir;
+    if (const char* envTmp = std::getenv("TMP"); envTmp && *envTmp) {
+        tmpDir = std::filesystem::path(envTmp);
+    } else if (const char* envTemp = std::getenv("TEMP"); envTemp && *envTemp) {
+        tmpDir = std::filesystem::path(envTemp);
+    } else {
+        std::error_code ec;
+        tmpDir = std::filesystem::temp_directory_path(ec);
+    }
+
+    static std::atomic<std::uint64_t> modCheckSeq{1};
+    const auto seq = modCheckSeq.fetch_add(1, std::memory_order_relaxed);
+    const std::filesystem::path tmpFile = tmpDir / ("fsim_mcp_modsyntax_" + std::to_string(seq) + ".py");
+
+    std::string writeErr;
+    if (writeFileTextAtomic(tmpFile, pythonCode, &writeErr)) {
+        struct TmpCleanup {
+            std::filesystem::path p;
+            ~TmpCleanup() {
+                std::error_code ec;
+                std::filesystem::remove(p, ec);
+            }
+        } cleanup{tmpFile};
+
+        const std::string checker =
+            "import ast, sys\n"
+            "p = sys.argv[1]\n"
+            "fn = sys.argv[2] if len(sys.argv) > 2 else 'module.py'\n"
+            "src = open(p, 'r', encoding='utf-8').read()\n"
+            "try:\n"
+            "    ast.parse(src, filename=fn)\n"
+            "except SyntaxError as e:\n"
+            "    print(f'SyntaxError in {fn} at line {e.lineno}, col {e.offset}: {e.msg}')\n"
+            "    sys.exit(2)\n"
+            "print('OK')\n";
+
+        std::vector<std::string> candidates;
+        if (!preferredPythonExe.empty()) candidates.push_back(preferredPythonExe);
+        if (const char* envPy = std::getenv("FSIM_PYTHON"); envPy && *envPy) candidates.emplace_back(envPy);
+        candidates.emplace_back("python");
+        candidates.emplace_back("python3");
+
+        for (const auto& exe : candidates) {
+            int code = -1;
+            std::string out;
+            if (runSubprocessCapture(exe, {"-S", "-c", checker, tmpFile.string(), filenameHint}, code, out)) {
+                res.validator = "python_ast";
+                if (code == 0) {
+                    res.ok = true;
+                    return res;
+                }
+                res.ok = false;
+                res.error = trimAscii(out).empty() ? "Python AST syntax validation failed" : trimAscii(out);
+                return res;
+            }
+        }
+    }
+
+    res.validator = "builtin_structural";
+    res.ok = true;
+    return res;
+}
+
+bool endsWithPy(std::string_view p) noexcept {
+    if (p.size() < 3u) return false;
+    const std::size_t n = p.size();
+    return p[n - 3u] == '.' &&
+           (p[n - 2u] == 'p' || p[n - 2u] == 'P') &&
+           (p[n - 1u] == 'y' || p[n - 1u] == 'Y');
+}
+
 // -----------------------------------------------------------------------------
 // Static factual platform & carrier tables (synchronized 1:1 with AerialRefuel.cpp & Carrier.h)
 // -----------------------------------------------------------------------------
@@ -1150,10 +1234,16 @@ def on_command(sim, cmd):
 
     Json guide;
     guide.set("sdk_module", "fsim.live_scenario");
-    guide.set("layout_contract", "scenarios/<scenario_id>/scenario.py with strictly derived child runs under scenarios/<scenario_id>/runs/<run_id>.fsrec");
+    guide.set("layout_contract",
+              "Multi-file project directory scenarios/<scenario_id>/ with entry script main.py (preferred) or "
+              "scenario.py (legacy fallback), arbitrary Python submodules/data files (e.g. carriers/fleet.py, "
+              "agents/airwing.py, weather.py, params.json), and strictly derived child runs under runs/<run_id>.fsrec");
 
     Json rules = Json::Array{};
-    rules.push("Every live scenario is a directory scenarios/<scenario_id>/ containing scenario.py.");
+    rules.push("Every live scenario is a multi-file project directory scenarios/<scenario_id>/ with entry script main.py (preferred) or scenario.py (legacy fallback).");
+    rules.push("Submodules inside scenarios/<scenario_id>/ (e.g. carriers/fleet.py, agents/airwing.py, weather.py) are directly importable via standard Python imports.");
+    rules.push("Creating a scenario without python_code initializes a blank empty-Earth main.py (0 entities -> full 3-D WGS-84 Earth view).");
+    rules.push("Use scenario_list_files / scenario_read_file / scenario_write_file / scenario_delete_file for multi-file project editing (runs/ and .codex are strictly protected).");
     rules.push("Replays exist ONLY as child runs under scenarios/<scenario_id>/runs/*.fsrec; never create or reference standalone orphan replays.");
     rules.push("Top-level SCENARIO_META must be a static Python dict literal (parseable via ast.literal_eval without importing/executing the script).");
     rules.push("Top-level def setup(sim): is required; def on_step(sim, t, dt): and def on_command(sim, cmd): are optional.");
@@ -1223,11 +1313,16 @@ Json scenarioSummaryToJson(const LiveScenarioSnapshot& s) {
     Json tags = Json::Array{};
     for (const auto& t : s.tags) tags.push(Json(t));
 
+    Json files = Json::Array{};
+    for (const auto& f : s.files) files.push(Json(f));
+
     Json j;
     j.set("id", s.id)
         .set("title", s.title.empty() ? s.id : s.title)
         .set("description", s.description)
         .set("tags", std::move(tags))
+        .set("entry_file", s.entryFile.empty() ? "main.py" : s.entryFile)
+        .set("files", std::move(files))
         .set("script_path", s.scriptPath)
         .set("origin_lat", s.originLatDeg)
         .set("origin_lon", s.originLonDeg)
@@ -1504,7 +1599,11 @@ Json buildMcpToolDefinitions() {
     {
         Json props = Json::Object{};
         props.set("id", makeProp("string", "Unique Live Scenario slug ([A-Za-z0-9][A-Za-z0-9_-]{0,63})."));
-        props.set("python_code", makeProp("string", "Complete Python source code for scenarios/<id>/scenario.py (must pass Python AST check and define setup(sim))."));
+        props.set("python_code", makeProp("string", "Optional Python source code for scenarios/<id>/main.py (omit to create a blank empty-Earth main.py project with def setup(sim): pass)."));
+        props.set("code", makeProp("string", "Optional alias for python_code."));
+        props.set("title", makeProp("string", "Optional human-readable title used when creating a blank empty-Earth scenario without python_code."));
+        props.set("description", makeProp("string", "Optional description used when creating a blank empty-Earth scenario without python_code."));
+        props.set("files", makeProp("object", "Optional map of relative POSIX paths (e.g. {'carriers/fleet.py': '...', 'params.json': '...'}) to UTF-8 content written atomically into the project."));
         props.set("overwrite", makeProp("boolean", "Allow overwriting an existing scenario_id (default: false)."));
         props.set("run_immediately", makeProp("boolean", "Immediately start 1x real-time calculation after creation (default: false)."));
         props.set("seed", makeProp("integer", "Optional deterministic seed when run_immediately is true."));
@@ -1512,9 +1611,9 @@ Json buildMcpToolDefinitions() {
         props.set("view_mode", makeEnumProp("string", {"realistic", "tacview"}, "Optional Viewer observation mode when run_immediately is true."));
         tools.push(makeToolDef(
             "scenario_create",
-            "Validate Python syntax, create scenarios/<id>/scenario.py, immediately refresh the open Viewer's Live Scenario List, and optionally start 1x real-time calculation.",
+            "Create a Live Scenario project directory scenarios/<id>/ (defaulting to main.py; omitting python_code creates a blank empty-Earth project; optional files dict writes multi-file projects atomically), immediately refresh the open Viewer, and optionally start 1x real-time calculation.",
             std::move(props),
-            {"id", "python_code"}));
+            {"id"}));
     }
 
     // 4. scenario_update
@@ -1635,8 +1734,60 @@ Json buildMcpToolDefinitions() {
             "Section of the fsim.live_scenario Python authoring reference to return (default: 'all')."));
         tools.push(makeToolDef(
             "get_python_api_guide",
-            "Return the complete fsim.live_scenario Python API cheatsheet, factual refueling/carrier rules, and runnable scenario.py template so AI agents write valid live scenarios on the first try.",
+            "Return the complete fsim.live_scenario Python API cheatsheet, factual refueling/carrier rules, and runnable scenario template so AI agents write valid live scenarios on the first try.",
             std::move(props)));
+    }
+
+    // 13. scenario_list_files
+    {
+        Json props = Json::Object{};
+        props.set("scenario_id", makeProp("string", "Live Scenario identifier (directory slug under scenarios/)."));
+        tools.push(makeToolDef(
+            "scenario_list_files",
+            "List all project files inside scenarios/<scenario_id>/ (sorted relative POSIX paths, entry script first; excludes runs/, __pycache__, dotfiles, and .codex).",
+            std::move(props),
+            {"scenario_id"}));
+    }
+
+    // 14. scenario_read_file
+    {
+        Json props = Json::Object{};
+        props.set("scenario_id", makeProp("string", "Live Scenario identifier."));
+        props.set("path", makeProp("string", "Relative POSIX path inside scenarios/<scenario_id>/ (e.g. 'main.py', 'carriers/fleet.py', 'params.json')."));
+        tools.push(makeToolDef(
+            "scenario_read_file",
+            "Read UTF-8 source/data content of a file inside scenarios/<scenario_id>/ (rejects path traversal, runs/, and .codex).",
+            std::move(props),
+            {"scenario_id", "path"}));
+    }
+
+    // 15. scenario_write_file
+    {
+        Json props = Json::Object{};
+        props.set("scenario_id", makeProp("string", "Existing Live Scenario identifier."));
+        props.set("path", makeProp("string", "Safe relative POSIX path inside scenarios/<scenario_id>/ (e.g. 'carriers/fleet.py', 'params.json')."));
+        props.set("content", makeProp("string", "UTF-8 file content to write atomically (Python files are AST syntax-validated; entry scripts also validate SCENARIO_META and def setup)."));
+        props.set("restart_live", makeProp("boolean", "Immediately restart live 1x calculation after saving (default: false)."));
+        props.set("seed", makeProp("integer", "Optional deterministic seed when restart_live is true."));
+        props.set("record_derived_replay", makeProp("boolean", "Record a derived child replay when restart_live is true (default: false)."));
+        props.set("view_mode", makeEnumProp("string", {"realistic", "tacview"}, "Optional Viewer observation mode when restart_live is true."));
+        tools.push(makeToolDef(
+            "scenario_write_file",
+            "Create or update a file inside a multi-file scenario project scenarios/<scenario_id>/ with path safety and Python AST validation, and refresh the open Viewer.",
+            std::move(props),
+            {"scenario_id", "path", "content"}));
+    }
+
+    // 16. scenario_delete_file
+    {
+        Json props = Json::Object{};
+        props.set("scenario_id", makeProp("string", "Existing Live Scenario identifier."));
+        props.set("path", makeProp("string", "Relative POSIX path of the non-entry file to delete inside scenarios/<scenario_id>/."));
+        tools.push(makeToolDef(
+            "scenario_delete_file",
+            "Delete a non-entry file inside scenarios/<scenario_id>/ (refuses deleting the entry script or anything inside runs/) and refresh the open Viewer.",
+            std::move(props),
+            {"scenario_id", "path"}));
     }
 
     return tools;
@@ -1702,6 +1853,179 @@ bool ViewerControlServer::isValidRunId(const std::string& runId) noexcept {
     return true;
 }
 
+std::filesystem::path ViewerControlServer::resolveEntryScript(const std::filesystem::path& projectDir) {
+    std::error_code ec;
+    if (projectDir.empty() || containsRestrictedPathSegment(projectDir) ||
+        !std::filesystem::is_directory(projectDir, ec)) {
+        return {};
+    }
+    const std::filesystem::path mainPy = projectDir / "main.py";
+    if (std::filesystem::is_regular_file(mainPy, ec)) {
+        return mainPy;
+    }
+    ec.clear();
+    const std::filesystem::path legacyPy = projectDir / "scenario.py";
+    if (std::filesystem::is_regular_file(legacyPy, ec)) {
+        return legacyPy;
+    }
+    return {};
+}
+
+bool ViewerControlServer::isSafeProjectRelativePath(const std::string& rawPath,
+                                                    std::string& normalizedPosixOut,
+                                                    std::string* reasonOut) {
+    normalizedPosixOut.clear();
+    auto fail = [&](const std::string& msg) {
+        if (reasonOut) *reasonOut = msg;
+        return false;
+    };
+
+    const std::string trimmed = trimAscii(rawPath);
+    if (trimmed.empty()) return fail("project file path must not be empty");
+    if (trimmed.size() > 256u) return fail("project file path exceeds maximum length (256)");
+    if (trimmed.find('\0') != std::string::npos) return fail("project file path must not contain NUL bytes");
+    if (trimmed[0] == '/' || trimmed[0] == '\\') return fail("absolute project file path is forbidden");
+    if (trimmed.find(':') != std::string::npos) return fail("drive-qualified or colon path is forbidden");
+
+    std::string posix = trimmed;
+    std::replace(posix.begin(), posix.end(), '\\', '/');
+
+    std::vector<std::string> segments;
+    std::size_t start = 0;
+    while (start <= posix.size()) {
+        const std::size_t slash = posix.find('/', start);
+        const std::string seg = (slash == std::string::npos)
+            ? posix.substr(start)
+            : posix.substr(start, slash - start);
+        if (seg.empty()) return fail("empty path segment or trailing slash is forbidden");
+        if (seg == "." || seg == "..") return fail("path traversal segment is forbidden");
+        const std::string low = toLowerAscii(seg);
+        if (low == ".codex") return fail("access to restricted .codex directory is forbidden");
+        if (seg[0] == '.') return fail("hidden file or directory segment is forbidden");
+        if (low == "__pycache__") return fail("__pycache__ path is forbidden");
+
+        for (char c : seg) {
+            const unsigned char uc = static_cast<unsigned char>(c);
+            if (uc < 0x20u || c == '<' || c == '>' || c == ':' || c == '"' || c == '|' || c == '?' || c == '*') {
+                return fail("invalid character in project file path");
+            }
+        }
+        const std::size_t dot = low.find('.');
+        const std::string stem = (dot == std::string::npos) ? low : low.substr(0, dot);
+        if (stem == "con" || stem == "prn" || stem == "aux" || stem == "nul") {
+            return fail("reserved filename is forbidden");
+        }
+        if (stem.size() == 4u && (stem.rfind("com", 0) == 0 || stem.rfind("lpt", 0) == 0) &&
+            std::isdigit(static_cast<unsigned char>(stem[3])) && stem[3] != '0') {
+            return fail("reserved device filename is forbidden");
+        }
+        segments.push_back(seg);
+        if (slash == std::string::npos) break;
+        start = slash + 1u;
+    }
+
+    if (segments.empty()) return fail("project file path must not be empty");
+    if (toLowerAscii(segments[0]) == "runs") {
+        return fail("direct project file access inside runs/ is forbidden");
+    }
+
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        if (i > 0u) normalizedPosixOut.push_back('/');
+        normalizedPosixOut += segments[i];
+    }
+    return true;
+}
+
+std::vector<std::string> ViewerControlServer::listProjectFiles(const std::filesystem::path& projectDir) {
+    std::vector<std::string> files;
+    std::error_code ec;
+    if (projectDir.empty() || containsRestrictedPathSegment(projectDir) ||
+        !std::filesystem::is_directory(projectDir, ec)) {
+        return files;
+    }
+
+    const auto entryPath = resolveEntryScript(projectDir);
+    const std::string entryName = entryPath.empty() ? std::string{} : entryPath.filename().string();
+
+    const std::filesystem::path canonRoot = std::filesystem::weakly_canonical(projectDir, ec);
+    const std::filesystem::path root = ec ? projectDir : canonRoot;
+    ec.clear();
+
+    try {
+        std::filesystem::recursive_directory_iterator it(
+            root, std::filesystem::directory_options::skip_permission_denied, ec);
+        std::filesystem::recursive_directory_iterator end;
+        while (!ec && it != end) {
+            try {
+                const auto& p = it->path();
+                const std::string fname = p.filename().string();
+                const std::string low = toLowerAscii(fname);
+                if (fname.empty() || fname[0] == '.' || low == "runs" || low == "__pycache__" || low == ".codex") {
+                    if (it->is_directory(ec)) {
+                        it.disable_recursion_pending();
+                    }
+                    ec.clear();
+                    it.increment(ec);
+                    continue;
+                }
+                if (it->is_regular_file(ec)) {
+                    const std::filesystem::path rel = std::filesystem::relative(p, root, ec);
+                    if (!ec && !rel.empty()) {
+                        const std::string relStr = rel.generic_string();
+                        std::string norm;
+                        if (isSafeProjectRelativePath(relStr, norm, nullptr)) {
+                            files.push_back(std::move(norm));
+                        }
+                    }
+                }
+                ec.clear();
+            } catch (...) {
+                ec.clear();
+            }
+            it.increment(ec);
+        }
+    } catch (...) {
+    }
+
+    std::sort(files.begin(), files.end());
+    files.erase(std::unique(files.begin(), files.end()), files.end());
+    if (!entryName.empty()) {
+        auto pos = std::find(files.begin(), files.end(), entryName);
+        if (pos != files.end() && pos != files.begin()) {
+            std::string first = std::move(*pos);
+            files.erase(pos);
+            files.insert(files.begin(), std::move(first));
+        }
+    }
+    return files;
+}
+
+std::string ViewerControlServer::makeBlankScenarioSource(const std::string& scenarioId,
+                                                         const std::string& title,
+                                                         const std::string& description) {
+    const std::string cleanTitle = trimAscii(title).empty() ? scenarioId : trimAscii(title);
+    const std::string cleanDesc = trimAscii(description);
+    std::ostringstream oss;
+    oss << "\"\"\"Live Scenario project entry point.\"\"\"\n\n"
+        << "SCENARIO_META = {\n"
+        << "    \"title\": " << Json(cleanTitle).dump() << ",\n"
+        << "    \"description\": " << Json(cleanDesc).dump() << ",\n"
+        << "    \"tags\": [\"live\"],\n"
+        << "    \"origin_lat\": 22.0,\n"
+        << "    \"origin_lon\": 112.0,\n"
+        << "    \"local_solar_hour\": 14.2,\n"
+        << "    \"weather\": \"few\",\n"
+        << "    \"sea_state\": 3,\n"
+        << "    \"default_view\": \"realistic\",\n"
+        << "    \"duration_s\": 240.0,\n"
+        << "}\n\n\n"
+        << "def setup(sim):\n"
+        << "    pass\n\n\n"
+        << "def on_step(sim, t, dt):\n"
+        << "    pass\n";
+    return oss.str();
+}
+
 bool ViewerControlServer::parseScenarioMetaFromSource(const std::string& pythonSource,
                                                       const std::string& fallbackId,
                                                       LiveScenarioSnapshot& outMeta) {
@@ -1759,71 +2083,77 @@ std::vector<LiveScenarioSnapshot> ViewerControlServer::scanScenariosDirectory(
     }
 
     for (const auto& entry : std::filesystem::directory_iterator(scenariosDir, ec)) {
-        if (!entry.is_directory(ec)) continue;
-        const std::string id = entry.path().filename().string();
-        if (!isValidScenarioId(id)) continue;
+        try {
+            if (!entry.is_directory(ec)) continue;
+            const std::string id = entry.path().filename().string();
+            if (!isValidScenarioId(id)) continue;
 
-        const std::filesystem::path scriptPath = entry.path() / "scenario.py";
-        if (!std::filesystem::is_regular_file(scriptPath, ec)) continue;
+            const std::filesystem::path scriptPath = resolveEntryScript(entry.path());
+            if (scriptPath.empty() || !std::filesystem::is_regular_file(scriptPath, ec)) continue;
 
-        LiveScenarioSnapshot item;
-        std::string src;
-        if (readFileText(scriptPath, src)) {
-            parseScenarioMetaFromSource(src, id, item);
-        } else {
-            item.id = id;
-            item.title = id;
-        }
-        item.scriptPath = normalizePathString(scriptPath);
-        item.isCurrentlyRunning = (!activeScenarioId.empty() && id == activeScenarioId);
-
-        // Strictly scan derived child replays ONLY inside scenarios/<id>/runs/*.fsrec.
-        const std::filesystem::path runsDir = entry.path() / "runs";
-        if (std::filesystem::is_directory(runsDir, ec)) {
-            for (const auto& runEntry : std::filesystem::directory_iterator(runsDir, ec)) {
-                if (!runEntry.is_regular_file(ec)) continue;
-                const auto& fsrecPath = runEntry.path();
-                if (toLowerAscii(fsrecPath.extension().string()) != ".fsrec") continue;
-                const std::string stem = fsrecPath.stem().string();
-                if (!isValidRunId(stem)) continue;
-
-                ChildReplayRunInfo run;
-                run.runId = stem;
-                run.fsrecPath = normalizePathString(fsrecPath);
-                run.createdAt = fileMtimeIso8601Utc(fsrecPath);
-                run.seed = 0;
-                run.durationS = 0.0;
-
-                // Companion metadata written by scenario_runner.py: <run_id>.run.json
-                std::filesystem::path metaPath = runsDir / (stem + ".run.json");
-                if (!std::filesystem::is_regular_file(metaPath, ec)) {
-                    metaPath = std::filesystem::path(fsrecPath.string() + ".run.json");
-                }
-                std::string metaText;
-                if (std::filesystem::is_regular_file(metaPath, ec) && readFileText(metaPath, metaText, 128u * 1024u)) {
-                    try {
-                        const Json mj = Json::parse(metaText, metaPath.filename().string());
-                        if (mj.isObject()) {
-                            const std::string declaredId = mj.string("run_id", stem);
-                            if (isValidRunId(declaredId)) run.runId = declaredId;
-                            run.createdAt = mj.string("created_at", run.createdAt);
-                            run.seed = static_cast<std::uint64_t>(std::max(0.0, mj.number("seed", 0.0)));
-                            run.durationS = std::max(0.0, mj.number("duration_s", 0.0));
-                            run.scriptSha256 = mj.string("script_sha256", "");
-                        }
-                    } catch (...) {
-                    }
-                }
-                item.derivedRuns.push_back(std::move(run));
+            LiveScenarioSnapshot item;
+            std::string src;
+            if (readFileText(scriptPath, src)) {
+                parseScenarioMetaFromSource(src, id, item);
+            } else {
+                item.id = id;
+                item.title = id;
             }
-            std::sort(item.derivedRuns.begin(), item.derivedRuns.end(),
-                      [](const ChildReplayRunInfo& a, const ChildReplayRunInfo& b) {
-                          if (a.createdAt != b.createdAt) return a.createdAt > b.createdAt;
-                          return a.runId > b.runId;
-                      });
-        }
+            item.scriptPath = normalizePathString(scriptPath);
+            item.entryFile = scriptPath.filename().string();
+            item.files = listProjectFiles(entry.path());
+            item.isCurrentlyRunning = (!activeScenarioId.empty() && id == activeScenarioId);
 
-        results.push_back(std::move(item));
+            // Strictly scan derived child replays ONLY inside scenarios/<id>/runs/*.fsrec.
+            const std::filesystem::path runsDir = entry.path() / "runs";
+            if (std::filesystem::is_directory(runsDir, ec)) {
+                for (const auto& runEntry : std::filesystem::directory_iterator(runsDir, ec)) {
+                    if (!runEntry.is_regular_file(ec)) continue;
+                    const auto& fsrecPath = runEntry.path();
+                    if (toLowerAscii(fsrecPath.extension().string()) != ".fsrec") continue;
+                    const std::string stem = fsrecPath.stem().string();
+                    if (!isValidRunId(stem)) continue;
+
+                    ChildReplayRunInfo run;
+                    run.runId = stem;
+                    run.fsrecPath = normalizePathString(fsrecPath);
+                    run.createdAt = fileMtimeIso8601Utc(fsrecPath);
+                    run.seed = 0;
+                    run.durationS = 0.0;
+
+                    // Companion metadata written by scenario_runner.py: <run_id>.run.json
+                    std::filesystem::path metaPath = runsDir / (stem + ".run.json");
+                    if (!std::filesystem::is_regular_file(metaPath, ec)) {
+                        metaPath = std::filesystem::path(fsrecPath.string() + ".run.json");
+                    }
+                    std::string metaText;
+                    if (std::filesystem::is_regular_file(metaPath, ec) && readFileText(metaPath, metaText, 128u * 1024u)) {
+                        try {
+                            const Json mj = Json::parse(metaText, metaPath.filename().string());
+                            if (mj.isObject()) {
+                                const std::string declaredId = mj.string("run_id", stem);
+                                if (isValidRunId(declaredId)) run.runId = declaredId;
+                                run.createdAt = mj.string("created_at", run.createdAt);
+                                run.seed = static_cast<std::uint64_t>(std::max(0.0, mj.number("seed", 0.0)));
+                                run.durationS = std::max(0.0, mj.number("duration_s", 0.0));
+                                run.scriptSha256 = mj.string("script_sha256", "");
+                            }
+                        } catch (...) {
+                        }
+                    }
+                    item.derivedRuns.push_back(std::move(run));
+                }
+                std::sort(item.derivedRuns.begin(), item.derivedRuns.end(),
+                          [](const ChildReplayRunInfo& a, const ChildReplayRunInfo& b) {
+                              if (a.createdAt != b.createdAt) return a.createdAt > b.createdAt;
+                              return a.runId > b.runId;
+                          });
+            }
+
+            results.push_back(std::move(item));
+        } catch (...) {
+            ec.clear();
+        }
     }
 
     std::sort(results.begin(), results.end(),
@@ -2215,9 +2545,10 @@ struct ViewerControlServer::Impl {
         if (!ViewerControlServer::isValidScenarioId(id)) {
             throw std::runtime_error("Invalid scenario_id: '" + id + "'");
         }
-        const std::filesystem::path scriptPath = scenariosDir / id / "scenario.py";
+        const std::filesystem::path dirPath = scenariosDir / id;
+        const std::filesystem::path scriptPath = ViewerControlServer::resolveEntryScript(dirPath);
         std::string pythonCode;
-        if (!readFileText(scriptPath, pythonCode)) {
+        if (scriptPath.empty() || !readFileText(scriptPath, pythonCode)) {
             throw std::runtime_error("Live Scenario not found: '" + id + "'");
         }
 
@@ -2231,6 +2562,8 @@ struct ViewerControlServer::Impl {
         if (!found) {
             ViewerControlServer::parseScenarioMetaFromSource(pythonCode, id, snap);
             snap.scriptPath = normalizePathString(scriptPath);
+            snap.entryFile = scriptPath.filename().string();
+            snap.files = ViewerControlServer::listProjectFiles(dirPath);
             snap.isCurrentlyRunning = (st.mode == "live" && st.activeScenarioId == id);
         }
 
@@ -2238,9 +2571,15 @@ struct ViewerControlServer::Impl {
         for (const auto& r : snap.derivedRuns) {
             runsArr.push(childRunToJson(id, r));
         }
+        Json filesArr = Json::Array{};
+        for (const auto& f : snap.files) {
+            filesArr.push(Json(f));
+        }
 
         Json out;
         out.set("scenario_id", id)
+            .set("entry_file", snap.entryFile)
+            .set("files", std::move(filesArr))
             .set("script_path", snap.scriptPath)
             .set("is_currently_running", snap.isCurrentlyRunning)
             .set("metadata", scenarioSummaryToJson(snap))
@@ -2255,9 +2594,9 @@ struct ViewerControlServer::Impl {
         if (!ViewerControlServer::isValidScenarioId(id)) {
             throw std::runtime_error("Invalid scenario_id: '" + id + "'");
         }
-        const std::filesystem::path scriptPath = scenariosDir / id / "scenario.py";
+        const std::filesystem::path scriptPath = ViewerControlServer::resolveEntryScript(scenariosDir / id);
         std::string pythonCode;
-        if (!readFileText(scriptPath, pythonCode)) {
+        if (scriptPath.empty() || !readFileText(scriptPath, pythonCode)) {
             throw std::runtime_error("Live Scenario not found: '" + id + "'");
         }
         const auto valid = validatePythonScenarioSource(pythonCode, config.pythonExecutable);
@@ -2292,6 +2631,7 @@ struct ViewerControlServer::Impl {
         Json out;
         out.set("started", true)
             .set("scenario_id", id)
+            .set("entry_file", scriptPath.filename().string())
             .set("record_derived_replay", cmd.recordDerivedReplay)
             .set("viewer_response", std::move(ack))
             .set("live_status", liveStatusToJson(getStatusCopy()));
@@ -2303,15 +2643,79 @@ struct ViewerControlServer::Impl {
         if (!ViewerControlServer::isValidScenarioId(id)) {
             throw std::runtime_error("Invalid scenario id (must match [A-Za-z0-9][A-Za-z0-9_-]{0,63}): '" + id + "'");
         }
-        const std::string pythonCode = args.string("python_code", "");
+
+        const bool hasPythonCode = args.has("python_code") && !args.child("python_code").isNull();
+        const bool hasCodeAlias = args.has("code") && !args.child("code").isNull();
+        std::string pythonCode = hasPythonCode
+            ? args.string("python_code", "")
+            : (hasCodeAlias ? args.string("code", "") : std::string{});
+        const bool codeWasExplicit = hasPythonCode || hasCodeAlias;
+        const std::string title = args.has("title") && !args.child("title").isNull() ? args.string("title", "") : std::string{};
+        const std::string description =
+            args.has("description") && !args.child("description").isNull() ? args.string("description", "") : std::string{};
         const bool overwrite = args.boolean("overwrite", false);
         const bool runImmediately = args.boolean("run_immediately", false);
 
         const std::filesystem::path dirPath = scenariosDir / id;
-        const std::filesystem::path scriptPath = dirPath / "scenario.py";
-        std::error_code ec;
-        if (!overwrite && std::filesystem::exists(scriptPath, ec)) {
+        const std::filesystem::path existingEntry = ViewerControlServer::resolveEntryScript(dirPath);
+        if (!overwrite && !existingEntry.empty()) {
             throw std::runtime_error("Live Scenario '" + id + "' already exists (use scenario_update or overwrite=true)");
+        }
+
+        std::string chosenEntry = "main.py";
+        std::string entryFromFiles;
+        bool hasEntryFromFiles = false;
+        std::vector<std::pair<std::string, std::string>> validatedExtras;
+
+        if (args.has("files") && !args.child("files").isNull()) {
+            const Json& filesObj = args.child("files");
+            if (!filesObj.isObject()) {
+                throw std::runtime_error("files must be an object mapping relative path -> UTF-8 string content");
+            }
+            for (const auto& [rawRel, val] : filesObj.asObject()) {
+                if (!val.isString()) {
+                    throw std::runtime_error("files['" + rawRel + "'] content must be a string");
+                }
+                std::string normRel;
+                std::string pathErr;
+                if (!ViewerControlServer::isSafeProjectRelativePath(rawRel, normRel, &pathErr)) {
+                    throw std::runtime_error("Invalid project file path '" + rawRel + "': " + pathErr);
+                }
+                const std::string& content = val.asString();
+                if (content.size() > kMaxScriptBytes) {
+                    throw std::runtime_error("File '" + normRel + "' exceeds maximum allowed size (2 MiB)");
+                }
+                if (content.find('\0') != std::string::npos) {
+                    throw std::runtime_error("File '" + normRel + "' must not contain NUL bytes");
+                }
+                if (normRel == "main.py") {
+                    chosenEntry = "main.py";
+                    entryFromFiles = content;
+                    hasEntryFromFiles = true;
+                    continue;
+                }
+                if (normRel == "scenario.py" && !codeWasExplicit && !hasEntryFromFiles) {
+                    chosenEntry = "scenario.py";
+                    entryFromFiles = content;
+                    hasEntryFromFiles = true;
+                    continue;
+                }
+                if (endsWithPy(normRel)) {
+                    const auto modVal = validatePythonModuleSyntax(content, normRel, config.pythonExecutable);
+                    if (!modVal.ok) {
+                        throw std::runtime_error("Python syntax validation failed for '" + normRel + "': " + modVal.error);
+                    }
+                }
+                validatedExtras.emplace_back(std::move(normRel), content);
+            }
+        }
+
+        if (!codeWasExplicit) {
+            if (hasEntryFromFiles) {
+                pythonCode = entryFromFiles;
+            } else {
+                pythonCode = ViewerControlServer::makeBlankScenarioSource(id, title, description);
+            }
         }
 
         const auto valid = validatePythonScenarioSource(pythonCode, config.pythonExecutable);
@@ -2319,9 +2723,21 @@ struct ViewerControlServer::Impl {
             throw std::runtime_error("Python syntax validation failed: " + valid.error);
         }
 
+        const std::filesystem::path scriptPath = dirPath / chosenEntry;
         std::string writeErr;
         if (!writeFileTextAtomic(scriptPath, pythonCode, &writeErr)) {
             throw std::runtime_error(writeErr);
+        }
+        std::error_code ec;
+        if (overwrite && !existingEntry.empty() && existingEntry.filename().string() != chosenEntry) {
+            std::filesystem::remove(existingEntry, ec);
+            ec.clear();
+        }
+        for (const auto& [normRel, content] : validatedExtras) {
+            const std::filesystem::path target = dirPath / std::filesystem::path(normRel);
+            if (!writeFileTextAtomic(target, content, &writeErr)) {
+                throw std::runtime_error("Failed writing project file '" + normRel + "': " + writeErr);
+            }
         }
         std::filesystem::create_directories(dirPath / "runs", ec);
 
@@ -2330,10 +2746,17 @@ struct ViewerControlServer::Impl {
         LiveScenarioSnapshot snap;
         ViewerControlServer::parseScenarioMetaFromSource(pythonCode, id, snap);
         snap.scriptPath = normalizePathString(scriptPath);
+        snap.entryFile = chosenEntry;
+        snap.files = ViewerControlServer::listProjectFiles(dirPath);
+
+        Json filesArr = Json::Array{};
+        for (const auto& f : snap.files) filesArr.push(Json(f));
 
         Json out;
         out.set("created", true)
             .set("scenario_id", id)
+            .set("entry_file", chosenEntry)
+            .set("files", std::move(filesArr))
             .set("script_path", snap.scriptPath)
             .set("syntax_validator", valid.validator)
             .set("metadata", scenarioSummaryToJson(snap))
@@ -2355,9 +2778,10 @@ struct ViewerControlServer::Impl {
         if (!ViewerControlServer::isValidScenarioId(id)) {
             throw std::runtime_error("Invalid scenario_id: '" + id + "'");
         }
-        const std::filesystem::path scriptPath = scenariosDir / id / "scenario.py";
+        const std::filesystem::path dirPath = scenariosDir / id;
+        const std::filesystem::path scriptPath = ViewerControlServer::resolveEntryScript(dirPath);
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(scriptPath, ec)) {
+        if (scriptPath.empty() || !std::filesystem::is_regular_file(scriptPath, ec)) {
             throw std::runtime_error("Live Scenario not found: '" + id + "'");
         }
 
@@ -2377,10 +2801,13 @@ struct ViewerControlServer::Impl {
         LiveScenarioSnapshot snap;
         ViewerControlServer::parseScenarioMetaFromSource(pythonCode, id, snap);
         snap.scriptPath = normalizePathString(scriptPath);
+        snap.entryFile = scriptPath.filename().string();
+        snap.files = ViewerControlServer::listProjectFiles(dirPath);
 
         Json out;
         out.set("updated", true)
             .set("scenario_id", id)
+            .set("entry_file", snap.entryFile)
             .set("script_path", snap.scriptPath)
             .set("syntax_validator", valid.validator)
             .set("metadata", scenarioSummaryToJson(snap))
@@ -2403,9 +2830,9 @@ struct ViewerControlServer::Impl {
             throw std::runtime_error("Invalid scenario_id: '" + id + "'");
         }
         const std::filesystem::path dirPath = scenariosDir / id;
-        const std::filesystem::path scriptPath = dirPath / "scenario.py";
+        const std::filesystem::path scriptPath = ViewerControlServer::resolveEntryScript(dirPath);
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(scriptPath, ec)) {
+        if (scriptPath.empty() || !std::filesystem::is_regular_file(scriptPath, ec)) {
             throw std::runtime_error("Live Scenario not found: '" + id + "'");
         }
 
@@ -2557,10 +2984,10 @@ struct ViewerControlServer::Impl {
             throw std::runtime_error("Invalid run_id: '" + runId + "'");
         }
 
-        const std::filesystem::path scriptPath = scenariosDir / scenarioId / "scenario.py";
+        const std::filesystem::path scriptPath = ViewerControlServer::resolveEntryScript(scenariosDir / scenarioId);
         const std::filesystem::path fsrecPath = scenariosDir / scenarioId / "runs" / (runId + ".fsrec");
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(scriptPath, ec)) {
+        if (scriptPath.empty() || !std::filesystem::is_regular_file(scriptPath, ec)) {
             throw std::runtime_error("Parent Live Scenario not found (orphan replays are forbidden): '" + scenarioId + "'");
         }
         if (!std::filesystem::is_regular_file(fsrecPath, ec)) {
@@ -2609,11 +3036,11 @@ struct ViewerControlServer::Impl {
             throw std::runtime_error("Invalid run_id: '" + runId + "'");
         }
 
-        const std::filesystem::path scriptPath = scenariosDir / scenarioId / "scenario.py";
+        const std::filesystem::path scriptPath = ViewerControlServer::resolveEntryScript(scenariosDir / scenarioId);
         const std::filesystem::path runsDir = scenariosDir / scenarioId / "runs";
         const std::filesystem::path fsrecPath = runsDir / (runId + ".fsrec");
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(scriptPath, ec)) {
+        if (scriptPath.empty() || !std::filesystem::is_regular_file(scriptPath, ec)) {
             throw std::runtime_error("Parent Live Scenario not found: '" + scenarioId + "'");
         }
         if (!std::filesystem::is_regular_file(fsrecPath, ec)) {
@@ -2669,12 +3096,202 @@ struct ViewerControlServer::Impl {
         return out;
     }
 
+    Json toolScenarioListFiles(const Json& args) {
+        const std::string id = trimAscii(args.has("scenario_id") ? args.string("scenario_id", "") : args.string("id", ""));
+        if (!ViewerControlServer::isValidScenarioId(id)) {
+            throw std::runtime_error("Invalid scenario_id: '" + id + "'");
+        }
+        const std::filesystem::path dirPath = scenariosDir / id;
+        const std::filesystem::path entryPath = ViewerControlServer::resolveEntryScript(dirPath);
+        if (entryPath.empty()) {
+            throw std::runtime_error("Live Scenario not found: '" + id + "'");
+        }
+        const auto files = ViewerControlServer::listProjectFiles(dirPath);
+        Json filesArr = Json::Array{};
+        for (const auto& f : files) filesArr.push(Json(f));
+
+        Json out;
+        out.set("scenario_id", id)
+            .set("entry_file", entryPath.filename().string())
+            .set("count", static_cast<int>(files.size()))
+            .set("files", std::move(filesArr));
+        return out;
+    }
+
+    Json toolScenarioReadFile(const Json& args) {
+        const std::string id = trimAscii(args.has("scenario_id") ? args.string("scenario_id", "") : args.string("id", ""));
+        if (!ViewerControlServer::isValidScenarioId(id)) {
+            throw std::runtime_error("Invalid scenario_id: '" + id + "'");
+        }
+        const std::filesystem::path dirPath = scenariosDir / id;
+        const std::filesystem::path entryPath = ViewerControlServer::resolveEntryScript(dirPath);
+        if (entryPath.empty()) {
+            throw std::runtime_error("Live Scenario not found: '" + id + "'");
+        }
+        const std::string rawPath = args.string("path", "");
+        std::string normRel;
+        std::string pathErr;
+        if (!ViewerControlServer::isSafeProjectRelativePath(rawPath, normRel, &pathErr)) {
+            throw std::runtime_error("Invalid project file path '" + rawPath + "': " + pathErr);
+        }
+        const std::filesystem::path target = dirPath / std::filesystem::path(normRel);
+        std::error_code ec;
+        if (containsRestrictedPathSegment(target) || !std::filesystem::is_regular_file(target, ec)) {
+            throw std::runtime_error("Project file '" + normRel + "' not found in scenario '" + id + "'");
+        }
+        std::string content;
+        if (!readFileText(target, content)) {
+            throw std::runtime_error("Failed to read project file '" + normRel + "'");
+        }
+
+        Json out;
+        out.set("scenario_id", id)
+            .set("path", normRel)
+            .set("file_path", normalizePathString(target))
+            .set("is_entry", normRel == entryPath.filename().string())
+            .set("content", content)
+            .set("size_bytes", static_cast<int>(content.size()));
+        return out;
+    }
+
+    Json toolScenarioWriteFile(const Json& args) {
+        const std::string id = trimAscii(args.has("scenario_id") ? args.string("scenario_id", "") : args.string("id", ""));
+        if (!ViewerControlServer::isValidScenarioId(id)) {
+            throw std::runtime_error("Invalid scenario_id: '" + id + "'");
+        }
+        const std::filesystem::path dirPath = scenariosDir / id;
+        const std::filesystem::path entryPath = ViewerControlServer::resolveEntryScript(dirPath);
+        if (entryPath.empty()) {
+            throw std::runtime_error("Live Scenario not found: '" + id + "'");
+        }
+        const std::string rawPath = args.string("path", "");
+        std::string normRel;
+        std::string pathErr;
+        if (!ViewerControlServer::isSafeProjectRelativePath(rawPath, normRel, &pathErr)) {
+            throw std::runtime_error("Invalid project file path '" + rawPath + "': " + pathErr);
+        }
+        if (!args.has("content") || !args.child("content").isString()) {
+            throw std::runtime_error("content must be a UTF-8 string");
+        }
+        const std::string content = args.string("content", "");
+        if (content.size() > kMaxScriptBytes) {
+            throw std::runtime_error("File content exceeds maximum allowed size (2 MiB)");
+        }
+        if (content.find('\0') != std::string::npos) {
+            throw std::runtime_error("File content must not contain NUL bytes");
+        }
+
+        const bool isEntry = (normRel == entryPath.filename().string());
+        std::string validator = "none";
+        if (endsWithPy(normRel)) {
+            const auto vres = isEntry
+                ? validatePythonScenarioSource(content, config.pythonExecutable)
+                : validatePythonModuleSyntax(content, normRel, config.pythonExecutable);
+            if (!vres.ok) {
+                throw std::runtime_error("Python syntax validation failed for '" + normRel + "': " + vres.error);
+            }
+            validator = vres.validator;
+        }
+
+        const std::filesystem::path target = dirPath / std::filesystem::path(normRel);
+        std::string writeErr;
+        if (!writeFileTextAtomic(target, content, &writeErr)) {
+            throw std::runtime_error(writeErr);
+        }
+
+        const bool notified = notifyRegistryReload(id);
+        const auto files = ViewerControlServer::listProjectFiles(dirPath);
+        Json filesArr = Json::Array{};
+        for (const auto& f : files) filesArr.push(Json(f));
+
+        Json out;
+        out.set("written", true)
+            .set("scenario_id", id)
+            .set("path", normRel)
+            .set("file_path", normalizePathString(target))
+            .set("is_entry", isEntry)
+            .set("size_bytes", static_cast<int>(content.size()))
+            .set("syntax_validator", validator)
+            .set("files", std::move(filesArr))
+            .set("viewer_notified", notified);
+
+        if (args.boolean("restart_live", false)) {
+            Json runArgs;
+            runArgs.set("scenario_id", id);
+            if (args.has("seed") && !args.child("seed").isNull()) runArgs.set("seed", args.child("seed"));
+            if (args.has("record_derived_replay")) runArgs.set("record_derived_replay", args.child("record_derived_replay"));
+            if (args.has("view_mode") && !args.child("view_mode").isNull()) runArgs.set("view_mode", args.child("view_mode"));
+            out.set("run_result", toolScenarioRunLive(runArgs));
+        }
+        return out;
+    }
+
+    Json toolScenarioDeleteFile(const Json& args) {
+        const std::string id = trimAscii(args.has("scenario_id") ? args.string("scenario_id", "") : args.string("id", ""));
+        if (!ViewerControlServer::isValidScenarioId(id)) {
+            throw std::runtime_error("Invalid scenario_id: '" + id + "'");
+        }
+        const std::filesystem::path dirPath = scenariosDir / id;
+        const std::filesystem::path entryPath = ViewerControlServer::resolveEntryScript(dirPath);
+        if (entryPath.empty()) {
+            throw std::runtime_error("Live Scenario not found: '" + id + "'");
+        }
+        const std::string rawPath = args.string("path", "");
+        std::string normRel;
+        std::string pathErr;
+        if (!ViewerControlServer::isSafeProjectRelativePath(rawPath, normRel, &pathErr)) {
+            throw std::runtime_error("Invalid project file path '" + rawPath + "': " + pathErr);
+        }
+        if (normRel == entryPath.filename().string()) {
+            throw std::runtime_error("Refusing to delete scenario entry script: '" + normRel + "'");
+        }
+
+        const std::filesystem::path target = dirPath / std::filesystem::path(normRel);
+        std::error_code ec;
+        if (containsRestrictedPathSegment(target) || !std::filesystem::is_regular_file(target, ec)) {
+            throw std::runtime_error("Project file '" + normRel + "' not found in scenario '" + id + "'");
+        }
+        if (!std::filesystem::remove(target, ec) || ec) {
+            throw std::runtime_error("Failed to delete project file '" + normRel + "': " + ec.message());
+        }
+
+        // Remove empty intermediate subdirectories strictly inside dirPath.
+        const std::filesystem::path canonRoot = std::filesystem::weakly_canonical(dirPath, ec);
+        if (!ec) {
+            std::filesystem::path parent = target.parent_path();
+            while (!parent.empty()) {
+                std::error_code cmpEc;
+                const std::filesystem::path canonParent = std::filesystem::weakly_canonical(parent, cmpEc);
+                if (cmpEc || canonParent == canonRoot) break;
+                if (!std::filesystem::remove(parent, cmpEc) || cmpEc) break;
+                parent = parent.parent_path();
+            }
+        }
+
+        const bool notified = notifyRegistryReload(id);
+        const auto files = ViewerControlServer::listProjectFiles(dirPath);
+        Json filesArr = Json::Array{};
+        for (const auto& f : files) filesArr.push(Json(f));
+
+        Json out;
+        out.set("deleted", true)
+            .set("scenario_id", id)
+            .set("path", normRel)
+            .set("files", std::move(filesArr))
+            .set("viewer_notified", notified);
+        return out;
+    }
+
     Json dispatchTool(const std::string& name, const Json& args) {
         if (name == "scenario_list") return toolScenarioList(args);
         if (name == "scenario_get") return toolScenarioGet(args);
         if (name == "scenario_create") return toolScenarioCreate(args);
         if (name == "scenario_update") return toolScenarioUpdate(args);
         if (name == "scenario_delete") return toolScenarioDelete(args);
+        if (name == "scenario_list_files") return toolScenarioListFiles(args);
+        if (name == "scenario_read_file") return toolScenarioReadFile(args);
+        if (name == "scenario_write_file") return toolScenarioWriteFile(args);
+        if (name == "scenario_delete_file") return toolScenarioDeleteFile(args);
         if (name == "scenario_run_live") return toolScenarioRunLive(args);
         if (name == "live_sim_control") return toolLiveSimControl(args);
         if (name == "scenario_replay_child_run") return toolScenarioReplayChildRun(args);
@@ -2702,123 +3319,145 @@ struct ViewerControlServer::Impl {
     }
 
     bool handleJsonRpcObject(const Json& msg, Json& replyOut) {
-        if (!msg.isObject() || msg.string("jsonrpc", "") != "2.0") {
-            replyOut = makeJsonRpcError(msg.isObject() ? msg.child("id") : Json(nullptr),
-                                        kJsonRpcInvalidRequest, "Invalid JSON-RPC 2.0 request");
-            return true;
-        }
-        const bool hasId = msg.has("id");
-        const Json reqId = hasId ? msg.child("id") : Json(nullptr);
-        const std::string method = msg.string("method", "");
-        if (method.empty()) {
+        Json reqId = Json(nullptr);
+        try {
+            if (!msg.isObject()) {
+                replyOut = makeJsonRpcError(Json(nullptr), kJsonRpcInvalidRequest, "Invalid JSON-RPC 2.0 request");
+                return true;
+            }
+            const bool hasId = msg.has("id");
+            if (hasId) reqId = msg.child("id");
+            if (!msg.has("jsonrpc") || !msg.child("jsonrpc").isString() || msg.child("jsonrpc").asString() != "2.0") {
+                replyOut = makeJsonRpcError(reqId, kJsonRpcInvalidRequest, "Invalid JSON-RPC 2.0 request");
+                return true;
+            }
+            if (!msg.has("method") || !msg.child("method").isString() || msg.child("method").asString().empty()) {
+                if (!hasId) return false;
+                replyOut = makeJsonRpcError(reqId, kJsonRpcInvalidRequest, "Missing JSON-RPC method");
+                return true;
+            }
+            const std::string& method = msg.child("method").asString();
+
+            // Notifications return no JSON-RPC response payload.
+            if (method.rfind("notifications/", 0) == 0) {
+                return false;
+            }
+
+            const Json& params = (msg.has("params") && msg.child("params").isObject())
+                ? msg.child("params")
+                : Json(Json::Object{});
+
+            if (method == "initialize") {
+                const std::string reqProto = (params.has("protocolVersion") && params.child("protocolVersion").isString())
+                    ? params.child("protocolVersion").asString()
+                    : std::string(kDefaultProtocolVersion);
+                std::string proto = kDefaultProtocolVersion;
+                if (reqProto == "2025-06-18" || reqProto == "2025-03-26" || reqProto == "2024-11-05") {
+                    proto = reqProto;
+                }
+                Json toolsCap;
+                toolsCap.set("listChanged", true);
+                Json caps;
+                caps.set("tools", std::move(toolsCap));
+                Json info;
+                info.set("name", kServerName).set("version", kServerVersion);
+
+                Json res;
+                res.set("protocolVersion", proto)
+                    .set("capabilities", std::move(caps))
+                    .set("serverInfo", std::move(info))
+                    .set("instructions",
+                         "Built-in Super-DDCCSS-WWorld Viewer MCP server. Multi-file Live Python Scenario "
+                         "projects (scenarios/<id>/main.py preferred, scenario.py fallback) are the single product entry; "
+                         "replays exist ONLY as derived child runs under scenarios/<id>/runs/*.fsrec. Call "
+                         "catalog_platforms, catalog_carriers, and get_python_api_guide before authoring new scenarios.");
+
+                Json resp;
+                resp.set("jsonrpc", "2.0").set("id", reqId).set("result", std::move(res));
+                replyOut = std::move(resp);
+                return true;
+            }
+
+            if (method == "ping") {
+                Json resp;
+                resp.set("jsonrpc", "2.0").set("id", reqId).set("result", Json::Object{});
+                replyOut = std::move(resp);
+                return true;
+            }
+
+            if (method == "tools/list") {
+                Json res;
+                res.set("tools", buildMcpToolDefinitions());
+                Json resp;
+                resp.set("jsonrpc", "2.0").set("id", reqId).set("result", std::move(res));
+                replyOut = std::move(resp);
+                return true;
+            }
+
+            if (method == "tools/call") {
+                if (!params.has("name") || !params.child("name").isString() || params.child("name").asString().empty()) {
+                    replyOut = makeJsonRpcError(reqId, kJsonRpcInvalidParams,
+                                                "tools/call requires string 'name' and object 'arguments'");
+                    return true;
+                }
+                const std::string& toolName = params.child("name").asString();
+                const Json* rawArgs = params.find("arguments");
+                if (rawArgs && !rawArgs->isNull() && !rawArgs->isObject()) {
+                    replyOut = makeJsonRpcError(reqId, kJsonRpcInvalidParams,
+                                                "tools/call requires string 'name' and object 'arguments'");
+                    return true;
+                }
+                const Json toolArgs = (rawArgs && rawArgs->isObject()) ? *rawArgs : Json(Json::Object{});
+                try {
+                    Json payload = dispatchTool(toolName, toolArgs);
+                    Json contentItem;
+                    contentItem.set("type", "text").set("text", payload.dump());
+                    Json contentArr = Json::Array{};
+                    contentArr.push(std::move(contentItem));
+
+                    Json res;
+                    res.set("content", std::move(contentArr))
+                        .set("structuredContent", std::move(payload))
+                        .set("isError", false);
+                    Json resp;
+                    resp.set("jsonrpc", "2.0").set("id", reqId).set("result", std::move(res));
+                    replyOut = std::move(resp);
+                    return true;
+                } catch (const std::out_of_range& ex) {
+                    replyOut = makeJsonRpcError(reqId, kJsonRpcMethodNotFound, ex.what());
+                    return true;
+                } catch (const std::exception& ex) {
+                    Json errPayload;
+                    errPayload.set("error", ex.what()).set("tool", toolName);
+                    Json contentItem;
+                    contentItem.set("type", "text").set("text", errPayload.dump());
+                    Json contentArr = Json::Array{};
+                    contentArr.push(std::move(contentItem));
+
+                    Json res;
+                    res.set("content", std::move(contentArr))
+                        .set("structuredContent", std::move(errPayload))
+                        .set("isError", true);
+                    Json resp;
+                    resp.set("jsonrpc", "2.0").set("id", reqId).set("result", std::move(res));
+                    replyOut = std::move(resp);
+                    return true;
+                } catch (...) {
+                    replyOut = makeJsonRpcError(reqId, kJsonRpcInternalError, "Unhandled internal error in tool " + toolName);
+                    return true;
+                }
+            }
+
             if (!hasId) return false;
-            replyOut = makeJsonRpcError(reqId, kJsonRpcInvalidRequest, "Missing JSON-RPC method");
+            replyOut = makeJsonRpcError(reqId, kJsonRpcMethodNotFound, "Method not found: " + method);
+            return true;
+        } catch (const std::exception& ex) {
+            replyOut = makeJsonRpcError(reqId, kJsonRpcInternalError, std::string("Internal error: ") + ex.what());
+            return true;
+        } catch (...) {
+            replyOut = makeJsonRpcError(reqId, kJsonRpcInternalError, "Unhandled internal JSON-RPC error");
             return true;
         }
-
-        // Notifications return no JSON-RPC response payload.
-        if (method.rfind("notifications/", 0) == 0) {
-            return false;
-        }
-
-        const Json& params = (msg.has("params") && msg.child("params").isObject())
-            ? msg.child("params")
-            : Json(Json::Object{});
-
-        if (method == "initialize") {
-            const std::string reqProto = params.string("protocolVersion", kDefaultProtocolVersion);
-            std::string proto = kDefaultProtocolVersion;
-            if (reqProto == "2025-06-18" || reqProto == "2025-03-26" || reqProto == "2024-11-05") {
-                proto = reqProto;
-            }
-            Json toolsCap;
-            toolsCap.set("listChanged", true);
-            Json caps;
-            caps.set("tools", std::move(toolsCap));
-            Json info;
-            info.set("name", kServerName).set("version", kServerVersion);
-
-            Json res;
-            res.set("protocolVersion", proto)
-                .set("capabilities", std::move(caps))
-                .set("serverInfo", std::move(info))
-                .set("instructions",
-                     "Built-in Super-DDCCSS-WWorld Viewer MCP server. Live Python Scenarios "
-                     "(scenarios/<id>/scenario.py) are the single product entry; replays exist ONLY "
-                     "as derived child runs under scenarios/<id>/runs/*.fsrec. Call catalog_platforms, "
-                     "catalog_carriers, and get_python_api_guide before authoring new scenarios.");
-
-            Json resp;
-            resp.set("jsonrpc", "2.0").set("id", reqId).set("result", std::move(res));
-            replyOut = std::move(resp);
-            return true;
-        }
-
-        if (method == "ping") {
-            Json resp;
-            resp.set("jsonrpc", "2.0").set("id", reqId).set("result", Json::Object{});
-            replyOut = std::move(resp);
-            return true;
-        }
-
-        if (method == "tools/list") {
-            Json res;
-            res.set("tools", buildMcpToolDefinitions());
-            Json resp;
-            resp.set("jsonrpc", "2.0").set("id", reqId).set("result", std::move(res));
-            replyOut = std::move(resp);
-            return true;
-        }
-
-        if (method == "tools/call") {
-            const std::string toolName = params.string("name", "");
-            const Json* rawArgs = params.find("arguments");
-            if (toolName.empty() || (rawArgs && !rawArgs->isNull() && !rawArgs->isObject())) {
-                replyOut = makeJsonRpcError(reqId, kJsonRpcInvalidParams,
-                                            "tools/call requires string 'name' and object 'arguments'");
-                return true;
-            }
-            const Json toolArgs = (rawArgs && rawArgs->isObject()) ? *rawArgs : Json(Json::Object{});
-            try {
-                Json payload = dispatchTool(toolName, toolArgs);
-                Json contentItem;
-                contentItem.set("type", "text").set("text", payload.dump());
-                Json contentArr = Json::Array{};
-                contentArr.push(std::move(contentItem));
-
-                Json res;
-                res.set("content", std::move(contentArr))
-                    .set("structuredContent", std::move(payload))
-                    .set("isError", false);
-                Json resp;
-                resp.set("jsonrpc", "2.0").set("id", reqId).set("result", std::move(res));
-                replyOut = std::move(resp);
-                return true;
-            } catch (const std::out_of_range& ex) {
-                replyOut = makeJsonRpcError(reqId, kJsonRpcMethodNotFound, ex.what());
-                return true;
-            } catch (const std::exception& ex) {
-                Json errPayload;
-                errPayload.set("error", ex.what()).set("tool", toolName);
-                Json contentItem;
-                contentItem.set("type", "text").set("text", errPayload.dump());
-                Json contentArr = Json::Array{};
-                contentArr.push(std::move(contentItem));
-
-                Json res;
-                res.set("content", std::move(contentArr))
-                    .set("structuredContent", std::move(errPayload))
-                    .set("isError", true);
-                Json resp;
-                resp.set("jsonrpc", "2.0").set("id", reqId).set("result", std::move(res));
-                replyOut = std::move(resp);
-                return true;
-            }
-        }
-
-        if (!hasId) return false;
-        replyOut = makeJsonRpcError(reqId, kJsonRpcMethodNotFound, "Method not found: " + method);
-        return true;
     }
 
     // ------------------------------------------------------------------
@@ -2826,6 +3465,41 @@ struct ViewerControlServer::Impl {
     // ------------------------------------------------------------------
 
     HttpResponse routeHttp(const HttpRequest& req) {
+        try {
+            return routeHttpImpl(req);
+        } catch (const std::exception& ex) {
+            HttpResponse resp;
+            resp.statusCode = 500;
+            resp.statusText = "Internal Server Error";
+            if (req.path == "/mcp") {
+                try {
+                    resp.body = makeJsonRpcError(Json(nullptr), kJsonRpcInternalError,
+                                                 std::string("Internal server error: ") + ex.what()).dump();
+                } catch (...) {
+                    resp.body = R"({"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Internal server error"}})";
+                }
+            } else {
+                try {
+                    Json err;
+                    err.set("ok", false).set("error", std::string("Internal server error: ") + ex.what());
+                    resp.body = err.dump();
+                } catch (...) {
+                    resp.body = R"({"ok":false,"error":"Internal server error"})";
+                }
+            }
+            return resp;
+        } catch (...) {
+            HttpResponse resp;
+            resp.statusCode = 500;
+            resp.statusText = "Internal Server Error";
+            resp.body = (req.path == "/mcp")
+                ? R"({"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Unhandled internal server error"}})"
+                : R"({"ok":false,"error":"Unhandled internal server error"})";
+            return resp;
+        }
+    }
+
+    HttpResponse routeHttpImpl(const HttpRequest& req) {
         HttpResponse resp;
         if (req.method == "OPTIONS") {
             resp.statusCode = 204;
@@ -2997,50 +3671,74 @@ struct ViewerControlServer::Impl {
                 sockQueue.pop_front();
             }
             if (client == kInvalidSocket) continue;
-            setSocketTimeouts(client, std::max(5000, config.commandTimeoutMs + 2000));
-            HttpRequest req;
-            if (readHttpRequest(client, req)) {
-                HttpResponse resp = routeHttp(req);
-                writeHttpResponse(client, resp);
+            try {
+                setSocketTimeouts(client, std::max(5000, config.commandTimeoutMs + 2000));
+                HttpRequest req;
+                if (readHttpRequest(client, req)) {
+                    HttpResponse resp = routeHttp(req);
+                    writeHttpResponse(client, resp);
+                }
+            } catch (const std::exception& ex) {
+                try {
+                    HttpResponse resp;
+                    resp.statusCode = 500;
+                    resp.statusText = "Internal Server Error";
+                    resp.body = makeJsonRpcError(Json(nullptr), kJsonRpcInternalError,
+                                                 std::string("Worker internal error: ") + ex.what()).dump();
+                    writeHttpResponse(client, resp);
+                } catch (...) {
+                }
+            } catch (...) {
+                try {
+                    HttpResponse resp;
+                    resp.statusCode = 500;
+                    resp.statusText = "Internal Server Error";
+                    resp.body = R"({"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Unhandled worker exception"}})";
+                    writeHttpResponse(client, resp);
+                } catch (...) {
+                }
             }
             closeSocketHandle(client);
         }
     }
 
     void acceptLoop(SocketHandle sock) {
-        while (!stopRequested.load(std::memory_order_relaxed)) {
-            fd_set readSet;
-            FD_ZERO(&readSet);
-            FD_SET(sock, &readSet);
-            timeval tv{};
-            tv.tv_sec = 0;
-            tv.tv_usec = 25000; // 25 ms shutdown responsiveness
+        try {
+            while (!stopRequested.load(std::memory_order_relaxed)) {
+                fd_set readSet;
+                FD_ZERO(&readSet);
+                FD_SET(sock, &readSet);
+                timeval tv{};
+                tv.tv_sec = 0;
+                tv.tv_usec = 25000; // 25 ms shutdown responsiveness
 #ifdef _WIN32
-            const int ready = ::select(0, &readSet, nullptr, nullptr, &tv);
+                const int ready = ::select(0, &readSet, nullptr, nullptr, &tv);
 #else
-            const int ready = ::select(sock + 1, &readSet, nullptr, nullptr, &tv);
+                const int ready = ::select(sock + 1, &readSet, nullptr, nullptr, &tv);
 #endif
-            if (ready <= 0) continue;
-            if (stopRequested.load(std::memory_order_relaxed)) break;
+                if (ready <= 0) continue;
+                if (stopRequested.load(std::memory_order_relaxed)) break;
 
-            sockaddr_in peer{};
+                sockaddr_in peer{};
 #ifdef _WIN32
-            int peerLen = sizeof(peer);
+                int peerLen = sizeof(peer);
 #else
-            socklen_t peerLen = sizeof(peer);
+                socklen_t peerLen = sizeof(peer);
 #endif
-            SocketHandle client = ::accept(sock, reinterpret_cast<sockaddr*>(&peer), &peerLen);
-            if (client == kInvalidSocket) continue;
+                SocketHandle client = ::accept(sock, reinterpret_cast<sockaddr*>(&peer), &peerLen);
+                if (client == kInvalidSocket) continue;
 
-            {
-                std::lock_guard<std::mutex> lock(sockQueueMu);
-                if (sockQueue.size() >= 64u) {
-                    closeSocketHandle(client);
-                    continue;
+                {
+                    std::lock_guard<std::mutex> lock(sockQueueMu);
+                    if (sockQueue.size() >= 64u) {
+                        closeSocketHandle(client);
+                        continue;
+                    }
+                    sockQueue.push_back(client);
                 }
-                sockQueue.push_back(client);
+                sockQueueCv.notify_one();
             }
-            sockQueueCv.notify_one();
+        } catch (...) {
         }
     }
 };

@@ -39,6 +39,10 @@ EXPECTED_TOOLS = {
     "scenario_create",
     "scenario_update",
     "scenario_delete",
+    "scenario_list_files",
+    "scenario_read_file",
+    "scenario_write_file",
+    "scenario_delete_file",
     "scenario_run_live",
     "live_sim_control",
     "scenario_replay_child_run",
@@ -387,7 +391,8 @@ class TestFsimMcpServerHeadless(unittest.TestCase):
             self.assertIn("def setup", by_id[2]["structuredContent"]["error"])
             self.assertTrue(by_id[3]["isError"])
             self.assertFalse(by_id[4]["isError"])
-            self.assertTrue((sdir / "fujian_test" / "scenario.py").is_file())
+            self.assertTrue((sdir / "fujian_test" / "main.py").is_file())
+            self.assertEqual(by_id[4]["structuredContent"]["entry_file"], "main.py")
 
             # Zero orphans exposed in scenario_list!
             sc_list = by_id[5]["structuredContent"]
@@ -540,6 +545,163 @@ class TestFsimMcpServerHeadless(unittest.TestCase):
             self.assertTrue(by_id[2]["isError"])
             self.assertIn("not running", by_id[2]["structuredContent"]["error"])
 
+    def test_multifile_project_mcp_tools_blank_earth_and_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sdir = Path(tmp)
+            # Plant a legacy scenario.py project to verify backward compatibility alongside main.py
+            legacy_dir = sdir / "legacy_demo"
+            legacy_dir.mkdir(parents=True)
+            (legacy_dir / "scenario.py").write_text(SAMPLE_SCENARIO_V1, encoding="utf-8")
+
+            responses = _run_mcp_session_ndjson(
+                [
+                    # 1. Create blank empty-Earth scenario by omitting python_code
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_create",
+                            "arguments": {"id": "blank_earth", "title": "空地球演练"},
+                        },
+                    },
+                    # 2. Atomic multi-file scenario creation in a single MCP call
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_create",
+                            "arguments": {
+                                "id": "multi_fleet",
+                                "python_code": SAMPLE_SCENARIO_V1,
+                                "files": {
+                                    "carriers/fleet.py": "SPEED_MS = 12.5\n",
+                                    "params.json": '{"sea_state": 3}\n',
+                                },
+                            },
+                        },
+                    },
+                    # 3. Atomic create rejects bad submodule syntax without creating directory
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_create",
+                            "arguments": {
+                                "id": "bad_atomic",
+                                "files": {"carriers/bad.py": "def broken(:\n"},
+                            },
+                        },
+                    },
+                    # 4. scenario_list_files / scenario_read_file / scenario_write_file / scenario_delete_file
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools/call",
+                        "params": {"name": "scenario_list_files", "arguments": {"scenario_id": "multi_fleet"}},
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "tools/call",
+                        "params": {"name": "scenario_read_file", "arguments": {"scenario_id": "multi_fleet", "path": "carriers/fleet.py"}},
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 6,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_write_file",
+                            "arguments": {"scenario_id": "multi_fleet", "path": "weather.py", "content": "WIND = 6.0\n"},
+                        },
+                    },
+                    # 5. Path traversal, runs/, .codex, bad syntax, and entry-script deletion refusals
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 7,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_write_file",
+                            "arguments": {"scenario_id": "multi_fleet", "path": "../escape.py", "content": "x=1\n"},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 8,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_write_file",
+                            "arguments": {"scenario_id": "multi_fleet", "path": "runs/hack.py", "content": "x=1\n"},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 9,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_write_file",
+                            "arguments": {"scenario_id": "multi_fleet", "path": ".codex/secret.py", "content": "x=1\n"},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 10,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_delete_file",
+                            "arguments": {"scenario_id": "multi_fleet", "path": "main.py"},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 11,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_delete_file",
+                            "arguments": {"scenario_id": "multi_fleet", "path": "carriers/fleet.py"},
+                        },
+                    },
+                    # 6. Legacy scenario.py project listing
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 12,
+                        "method": "tools/call",
+                        "params": {"name": "scenario_list_files", "arguments": {"scenario_id": "legacy_demo"}},
+                    },
+                ],
+                extra_args=["--scenarios-dir", str(sdir), "--headless-only"],
+            )
+            by_id = {r["id"]: r["result"] for r in responses}
+
+            self.assertFalse(by_id[1]["isError"], by_id[1])
+            self.assertEqual(by_id[1]["structuredContent"]["entry_file"], "main.py")
+            blank_src = (sdir / "blank_earth" / "main.py").read_text(encoding="utf-8")
+            self.assertIn("def setup(sim):\n    pass", blank_src)
+
+            self.assertFalse(by_id[2]["isError"], by_id[2])
+            self.assertEqual(by_id[2]["structuredContent"]["files"], ["main.py", "carriers/fleet.py", "params.json"])
+
+            self.assertTrue(by_id[3]["isError"])
+            self.assertFalse((sdir / "bad_atomic").exists())
+
+            self.assertEqual(by_id[4]["structuredContent"]["files"], ["main.py", "carriers/fleet.py", "params.json"])
+            self.assertEqual(by_id[5]["structuredContent"]["content"], "SPEED_MS = 12.5\n")
+            self.assertFalse(by_id[6]["isError"])
+            self.assertIn("weather.py", by_id[6]["structuredContent"]["files"])
+
+            for err_id in (7, 8, 9, 10):
+                self.assertTrue(by_id[err_id]["isError"], f"expected error for request {err_id}")
+
+            self.assertFalse(by_id[11]["isError"])
+            self.assertNotIn("carriers/fleet.py", by_id[11]["structuredContent"]["files"])
+            self.assertFalse((sdir / "multi_fleet" / "carriers").exists())
+
+            self.assertFalse(by_id[12]["isError"])
+            self.assertEqual(by_id[12]["structuredContent"]["entry_file"], "scenario.py")
+            self.assertEqual(by_id[12]["structuredContent"]["files"], ["scenario.py"])
+
 
 class TestEmbeddedCppViewerControlServer(unittest.TestCase):
     """Compiles the real C++ ViewerControlServer.{h,cpp} into a lightweight mock-Viewer host
@@ -579,6 +741,10 @@ class TestEmbeddedCppViewerControlServer(unittest.TestCase):
                 std::signal(SIGTERM, handleSig);
 
                 fsim::app::ViewerControlConfig cfg;
+                if (cfg.commandTimeoutMs != 12000) {
+                    std::fprintf(stderr, "unexpected default commandTimeoutMs: %d\n", cfg.commandTimeoutMs);
+                    return 4;
+                }
                 cfg.port = 0; // ephemeral loopback port
                 cfg.useEnvPortOverride = false;
                 cfg.repoRoot = argv[1];
@@ -1028,6 +1194,73 @@ class TestEmbeddedCppViewerControlServer(unittest.TestCase):
                 self.assertEqual(p_by_id[205]["structuredContent"]["deleted_child_runs"], 1)
                 self.assertFalse((sdir / "cpp_live_cv18").exists())
 
+                # 5. Embedded C++ multi-file project CRUD + blank empty-Earth create + stdio proxy + crash-guard test!
+                _, _, blank_cpp = _http_json(
+                    mcp_url,
+                    method="POST",
+                    payload={
+                        "jsonrpc": "2.0",
+                        "id": 301,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_create",
+                            "arguments": {
+                                "id": "cpp_multifile",
+                                "title": "多文件航母工程",
+                                "files": {"carriers/fleet.py": "SPEED = 13.0\n", "params.json": '{"sea_state": 3}\n'},
+                            },
+                        },
+                    },
+                )
+                self.assertFalse(blank_cpp["result"]["isError"], blank_cpp)
+                self.assertEqual(blank_cpp["result"]["structuredContent"]["entry_file"], "main.py")
+                self.assertEqual(
+                    blank_cpp["result"]["structuredContent"]["files"],
+                    ["main.py", "carriers/fleet.py", "params.json"],
+                )
+
+                # Proxy multi-file CRUD tools over stdio -> C++ embedded ViewerControlServer
+                mf_proxied = _run_mcp_session_ndjson(
+                    [
+                        {"jsonrpc": "2.0", "id": 310, "method": "tools/call", "params": {"name": "scenario_list_files", "arguments": {"scenario_id": "cpp_multifile"}}},
+                        {"jsonrpc": "2.0", "id": 311, "method": "tools/call", "params": {"name": "scenario_read_file", "arguments": {"scenario_id": "cpp_multifile", "path": "carriers/fleet.py"}}},
+                        {"jsonrpc": "2.0", "id": 312, "method": "tools/call", "params": {"name": "scenario_write_file", "arguments": {"scenario_id": "cpp_multifile", "path": "weather.py", "content": "WIND = 5.0\n"}}},
+                        {"jsonrpc": "2.0", "id": 313, "method": "tools/call", "params": {"name": "scenario_write_file", "arguments": {"scenario_id": "cpp_multifile", "path": "runs/evil.py", "content": "x = 1\n"}}},
+                        {"jsonrpc": "2.0", "id": 314, "method": "tools/call", "params": {"name": "scenario_delete_file", "arguments": {"scenario_id": "cpp_multifile", "path": "main.py"}}},
+                        {"jsonrpc": "2.0", "id": 315, "method": "tools/call", "params": {"name": "scenario_delete_file", "arguments": {"scenario_id": "cpp_multifile", "path": "carriers/fleet.py"}}},
+                    ],
+                    extra_args=["--scenarios-dir", str(sdir), "--viewer-url", base_url],
+                )
+                mf_by_id = {r["id"]: r["result"] for r in mf_proxied}
+                self.assertEqual(mf_by_id[310]["structuredContent"]["files"], ["main.py", "carriers/fleet.py", "params.json"])
+                self.assertEqual(mf_by_id[311]["structuredContent"]["content"], "SPEED = 13.0\n")
+                self.assertFalse(mf_by_id[312]["isError"])
+                self.assertTrue(mf_by_id[312]["structuredContent"]["viewer_notified"])
+                self.assertTrue(mf_by_id[313]["isError"])
+                self.assertTrue(mf_by_id[314]["isError"])
+                self.assertFalse(mf_by_id[315]["isError"])
+                self.assertTrue(mf_by_id[315]["structuredContent"]["viewer_notified"])
+                self.assertEqual(mf_by_id[315]["structuredContent"]["files"], ["main.py", "params.json", "weather.py"])
+
+                # 6. Malformed JSON-RPC field types MUST return clean errors and NEVER crash C++ server (0x20474343)!
+                for bad_id, bad_payload in (
+                    (401, {"jsonrpc": "2.0", "id": 401, "method": "tools/call", "params": {"name": 12345}}),
+                    (402, {"jsonrpc": 2.0, "id": 402, "method": 999}),
+                    (403, {"jsonrpc": "2.0", "id": 403, "method": "initialize", "params": {"protocolVersion": 123}}),
+                ):
+                    code, _hdrs, err_resp = _http_json(mcp_url, method="POST", payload=bad_payload)
+                    self.assertEqual(code, 200, f"server crashed or bad status on {bad_id}: {err_resp}")
+                    self.assertTrue("error" in err_resp or "result" in err_resp)
+
+                # Confirm C++ server is still alive and healthy after malformed inputs
+                code, _hdrs, ping_after = _http_json(
+                    mcp_url,
+                    method="POST",
+                    payload={"jsonrpc": "2.0", "id": 404, "method": "ping"},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(ping_after["result"], {})
+
                 # DELETE /mcp closes Streamable HTTP session cleanly
                 code, _hdrs, del_resp = _http_json(mcp_url, method="DELETE")
                 self.assertEqual(code, 200)
@@ -1043,6 +1276,129 @@ class TestEmbeddedCppViewerControlServer(unittest.TestCase):
                     proc.stdout.close()
                 if proc.stderr is not None:
                     proc.stderr.close()
+
+    def test_live_python_runner_stop_never_deadlocks_on_inherited_pipe(self) -> None:
+        if os.name != "nt":
+            self.skipTest("LivePythonRunner Win32 pipe cancellation test is Windows-only")
+        cxx = self._find_cxx()
+        if cxx is None:
+            self.skipTest("No C++20 compiler (g++/clang++) in PATH to compile LivePythonRunner harness")
+
+        runner_cpp = REPO_ROOT / "src" / "applications" / "viewer" / "LivePythonRunner.cpp"
+        log_cpp = REPO_ROOT / "src" / "foundation" / "core" / "Log.cpp"
+        paths_cpp = REPO_ROOT / "src" / "foundation" / "platform" / "Platform.cpp"
+
+        harness_cpp = textwrap.dedent(
+            r"""
+            #include "applications/viewer/LivePythonRunner.h"
+
+            #include <chrono>
+            #include <cstdio>
+            #include <filesystem>
+            #include <fstream>
+            #include <string>
+            #include <thread>
+
+            int main(int argc, char** argv) {
+                if (argc < 4) return 2;
+                const std::filesystem::path pyExe = argv[1];
+                const std::filesystem::path mockRunner = argv[2];
+                const std::filesystem::path scenarioDir = argv[3];
+
+                // 1. Validate openExternalEditor rejects missing paths cleanly without crashing
+                std::string edName, edErr;
+                if (fsim::app::LivePythonRunner::openExternalEditor(scenarioDir / "nonexistent_dir", edName, edErr)) {
+                    std::fprintf(stderr, "expected openExternalEditor to reject missing path\n");
+                    return 3;
+                }
+
+                // 2. Spawn mock runner that prints and sleeps (ignoring stop); verify stop() returns promptly (< 1.5s)
+                fsim::app::LivePythonRunner runner;
+                fsim::app::LivePythonLaunchConfig cfg;
+                cfg.scenarioId = "deadlock_guard";
+                cfg.scriptPath = scenarioDir / "main.py";
+                cfg.scenariosDir = scenarioDir.parent_path();
+                cfg.repoRoot = scenarioDir.parent_path().parent_path();
+                cfg.pythonExecutable = pyExe;
+                cfg.runnerScript = mockRunner;
+                cfg.seed = 42;
+
+                std::string err;
+                if (!runner.start(cfg, err)) {
+                    std::fprintf(stderr, "runner.start failed: %s\n", err.c_str());
+                    return 4;
+                }
+
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                std::string console;
+                bool isErr = false;
+                runner.consoleSnapshot(console, isErr);
+
+                const auto t0 = std::chrono::steady_clock::now();
+                runner.stop(200);
+                const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - t0).count();
+
+                std::printf("STOP_MS %lld\n", static_cast<long long>(elapsedMs));
+                if (elapsedMs > 2000) {
+                    std::fprintf(stderr, "LivePythonRunner::stop() stalled (%lld ms)\n", static_cast<long long>(elapsedMs));
+                    return 5;
+                }
+                return 0;
+            }
+            """
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            sc_dir = tmp_path / "scenarios" / "deadlock_guard"
+            sc_dir.mkdir(parents=True)
+            (sc_dir / "main.py").write_text("SCENARIO_META = {'title': 'x'}\ndef setup(sim): pass\n", encoding="utf-8")
+            mock_runner = tmp_path / "mock_runner.py"
+            mock_runner.write_text(
+                "import time, sys\nprint('MOCK_STARTED', flush=True)\ntime.sleep(30)\n",
+                encoding="utf-8",
+            )
+            harness_src = tmp_path / "runner_harness.cpp"
+            harness_bin = tmp_path / "runner_harness.exe"
+            harness_src.write_text(harness_cpp, encoding="utf-8")
+
+            compile_cmd = [
+                cxx,
+                "-std=c++20",
+                "-O0",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                f"-I{REPO_ROOT / 'include'}",
+                f"-I{REPO_ROOT / 'src'}",
+                str(harness_src),
+                str(runner_cpp),
+                str(JSON_CPP),
+                str(log_cpp),
+                str(paths_cpp),
+                "-o",
+                str(harness_bin),
+                "-lws2_32",
+                "-lwinmm",
+                "-lgdi32",
+            ]
+            env = os.environ.copy()
+            env.setdefault("TMP", str(tmp_path))
+            env.setdefault("TEMP", str(tmp_path))
+            comp = subprocess.run(compile_cmd, capture_output=True, text=True, timeout=20, env=env, check=False)
+            self.assertEqual(comp.returncode, 0, f"LivePythonRunner compile failed:\n{comp.stderr}\n{comp.stdout}")
+
+            run = subprocess.run(
+                [str(harness_bin), sys.executable, str(mock_runner), str(sc_dir)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(run.returncode, 0, f"LivePythonRunner stop test failed:\nstdout={run.stdout}\nstderr={run.stderr}")
+            self.assertIn("STOP_MS ", run.stdout)
 
 
 if __name__ == "__main__":
