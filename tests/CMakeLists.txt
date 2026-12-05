@@ -1166,7 +1166,7 @@ if(FSIM_WITH_RENDER)
     target_link_libraries(fsim_render_tests PRIVATE fsim::ui fsim::world fsim::core fsim::ipc Catch2::Catch2WithMain)
     target_compile_definitions(fsim_render_tests PRIVATE
         FSIM_TEST_AIRCRAFT_DIR="${CMAKE_SOURCE_DIR}/aircraft"
-        FSIM_TEST_SCENARIOS_DIR="${CMAKE_SOURCE_DIR}/scenarios")
+        FSIM_TEST_SCENARIOS_DIR="${CMAKE_SOURCE_DIR}/tests/python/fixtures/scenarios_v1")
     fsim_set_warnings(fsim_render_tests)
     fsim_relax_third_party_warnings(fsim_render_tests)
     # (the render label: tools/validation/testing/scopes.toml selects these on ucrt64-release for a renderer change)

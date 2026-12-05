@@ -1079,7 +1079,6 @@ class LiveSimulation:
 
     def set_environment(
         self,
-        *,
         weather: str | None = None,
         sea_state: int | None = None,
         **changes: float,
@@ -1094,7 +1093,12 @@ class LiveSimulation:
             payload.update(_WEATHER_TABLE[eff_weather])
         for k, v in changes.items():
             if v is not None:
-                payload[k] = float(v)
+                if k == "wind_from_deg":
+                    payload["wind_direction_deg"] = float(v) % 360.0
+                elif k == "local_solar_hour":
+                    self._env_cache["local_solar_hour"] = float(v)
+                else:
+                    payload[k] = float(v)
         if payload:
             w.set_environment(**payload)
             self._env_cache.update(payload)
@@ -1117,13 +1121,16 @@ class LiveSimulation:
     def add_carrier(
         self,
         name: str = "CVN-78",
-        *,
-        carrier_id: str | None = None,
-        latitude_deg: float = 0.0,
-        longitude_deg: float = 0.0,
+        lat: float | None = None,
+        lon: float | None = None,
         heading_deg: float = 0.0,
         speed_ms: float = 12.0,
         sea_state: int | None = None,
+        *,
+        preset: str | None = None,
+        carrier_id: str | None = None,
+        latitude_deg: float | None = None,
+        longitude_deg: float | None = None,
         wave_direction_deg: float | None = None,
         seed: int | None = None,
         side: str = "blue",
@@ -1132,13 +1139,16 @@ class LiveSimulation:
         w = self._setup_world if self._setup_world is not None else self._world
         if w is None:
             raise RuntimeError("world is not open")
-        key = str(carrier_id or name.split()[0].lower())
+        eff_name = str(preset or name)
+        eff_lat = float(latitude_deg if latitude_deg is not None else (lat if lat is not None else self.meta.get("origin_lat", 0.0)))
+        eff_lon = float(longitude_deg if longitude_deg is not None else (lon if lon is not None else self.meta.get("origin_lon", 0.0)))
+        key = str(carrier_id or eff_name.split()[0].lower())
         ss = int(self._env_cache.get("sea_state", self.meta.get("sea_state", 3))) if sea_state is None else int(sea_state)
         c_seed = int(seed) if seed is not None else ((self.seed * 2654435761 + len(self._carrier_ids) * 97) & 0xFFFFFFFF)
         cid = w.add_carrier(
-            name=str(name),
-            latitude_deg=float(latitude_deg),
-            longitude_deg=float(longitude_deg),
+            name=eff_name,
+            latitude_deg=eff_lat,
+            longitude_deg=eff_lon,
             heading_deg=float(heading_deg),
             speed_ms=float(speed_ms),
             sea_state=ss,
@@ -1149,10 +1159,10 @@ class LiveSimulation:
         self._carrier_specs[key] = {
             "id": key,
             "native_id": cid,
-            "name": str(name),
+            "name": eff_name,
             "side": str(side),
-            "latitude_deg": float(latitude_deg),
-            "longitude_deg": float(longitude_deg),
+            "latitude_deg": eff_lat,
+            "longitude_deg": eff_lon,
             "heading_deg": float(heading_deg),
             "speed_ms": float(speed_ms),
             "sea_state": ss,
@@ -1169,18 +1179,23 @@ class LiveSimulation:
     def add_aircraft(
         self,
         callsign: str,
-        type: str,
-        *,
+        type: str | None = None,
         side: str = "blue",
+        lat: float | None = None,
+        lon: float | None = None,
+        alt_m: float | None = None,
+        heading_deg: float = 0.0,
+        airspeed_ms: float | None = None,
+        *,
+        aircraft_type: str | None = None,
         latitude_deg: float | None = None,
         longitude_deg: float | None = None,
         altitude_msl_m: float | None = None,
-        heading_deg: float = 0.0,
+        speed_ms: float | None = None,
         pitch_deg: float = 0.0,
         roll_deg: float = 0.0,
-        airspeed_ms: float = 0.0,
         on_ground: bool = False,
-        loadout: str = "",
+        loadout: str | None = "",
         fuel_fraction: float = 0.75,
         carrier: str | None = None,
         deck_phase: str | None = None,
@@ -1202,17 +1217,23 @@ class LiveSimulation:
 
         world = self._setup_world
         cs = str(callsign)
-        ac_type = str(type)
+        raw_type = aircraft_type if aircraft_type is not None else (type if type is not None else "jsbsim:f16c")
+        ac_type = str(raw_type)
         if ":" not in ac_type:
             ac_type = f"jsbsim:{ac_type}"
+        loadout = "" if loadout is None else str(loadout)
 
         bparams = dict(behavior_params or {})
         beh = str(behavior) if behavior is not None else ("carrier_case1" if (carrier and deck_phase) else "none")
-        lat_deg = float(self.meta.get("origin_lat", 37.6)) if latitude_deg is None else float(latitude_deg)
-        lon_deg = float(self.meta.get("origin_lon", -122.4)) if longitude_deg is None else float(longitude_deg)
-        alt_m = 3000.0 if altitude_msl_m is None else float(altitude_msl_m)
+        lat_in = latitude_deg if latitude_deg is not None else lat
+        lon_in = longitude_deg if longitude_deg is not None else lon
+        alt_in = altitude_msl_m if altitude_msl_m is not None else alt_m
+        spd_in = airspeed_ms if airspeed_ms is not None else (speed_ms if speed_ms is not None else 0.0)
+        lat_deg = float(self.meta.get("origin_lat", 37.6)) if lat_in is None else float(lat_in)
+        lon_deg = float(self.meta.get("origin_lon", -122.4)) if lon_in is None else float(lon_in)
+        alt_m = 3000.0 if alt_in is None else float(alt_in)
         hdg_deg = float(heading_deg)
-        spd_ms = float(airspeed_ms)
+        spd_ms = float(spd_in)
         gnd = bool(on_ground)
 
         cid_for_ac = 0
@@ -1367,8 +1388,8 @@ class LiveSimulation:
     def assign_c2_role(
         self,
         callsign: str,
-        *,
         role: str = "QB",
+        *,
         subordinates: Sequence[str] = (),
         strike_policy: str = "auto_approve",
     ) -> None:
@@ -1381,6 +1402,17 @@ class LiveSimulation:
             }
         )
 
+    def bind_c2_role(
+        self,
+        callsign: str,
+        role: str = "QB",
+        *,
+        subordinates: Sequence[str] = (),
+        strike_policy: str = "auto_approve",
+    ) -> None:
+        """Alias of `assign_c2_role` matching MCP `get_python_api_guide`."""
+        self.assign_c2_role(callsign, role, subordinates=subordinates, strike_policy=strike_policy)
+
     def submit_behavior(self, callsign: str, behavior: str, **params: Any) -> None:
         """Assign or live-update an aircraft's autonomous behavior (setup or runtime)."""
         cs = str(callsign)
@@ -1391,8 +1423,13 @@ class LiveSimulation:
         merged = dict(meta.get("behavior_params", {}))
         merged.update(params)
         meta["behavior_params"] = merged
-        if "carrier_id" in params and str(params["carrier_id"]) in self._carrier_ids:
-            meta["carrier_native_id"] = self._carrier_ids[str(params["carrier_id"])]
+        c_ref = params.get("carrier_id") or params.get("carrier")
+        if c_ref is not None:
+            c_key = str(c_ref).split()[0].lower()
+            if str(c_ref) in self._carrier_ids:
+                meta["carrier_native_id"] = self._carrier_ids[str(c_ref)]
+            elif c_key in self._carrier_ids:
+                meta["carrier_native_id"] = self._carrier_ids[c_key]
         if self._started and cs in self._agents:
             self._init_behavior(cs, self._agents[cs])
 

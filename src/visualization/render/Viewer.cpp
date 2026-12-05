@@ -576,6 +576,12 @@ void Viewer::selectOverFramebuffer() {
     if (camera_ && camera_->viewportState && activeRenderExtent_.width > 0u && activeRenderExtent_.height > 0u) {
         camera_->viewportState->set(0, 0, activeRenderExtent_.width, activeRenderExtent_.height);
     }
+    if (ImGui::GetCurrentContext()) {
+        // UI always renders at full swapchain / Win32 client pixel extent regardless of 3-D renderRes scaling.
+        auto& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(static_cast<float>(extent2D.width), static_cast<float>(extent2D.height));
+        io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+    }
 
     if (!overGraph_ && !uiGraph_) return;
     const std::size_t frames = window_->numFrames();

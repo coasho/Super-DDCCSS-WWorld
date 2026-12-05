@@ -8,9 +8,9 @@ replay recording inside `scenarios/<id>/runs/<run_id>.fsrec`.
 
 Examples::
 
-    python -B tools/scenario_runner.py plan_carrier_group --ipc-name live-plan --realtime
-    python -B tools/scenario_runner.py usn_dual_carriers --seed 42 --record --duration 20
-    python -B tools/scenario_runner.py bvr_awacs_combat --control-port 19545 --status-file status.json
+    python -B tools/arena/scenario_runner.py plan_carrier_group --ipc-name live-plan --realtime
+    python -B tools/arena/scenario_runner.py usn_dual_carriers --seed 42 --record --duration 20
+    python -B tools/arena/scenario_runner.py bvr_awacs_combat --control-port 19545 --status-file status.json
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from typing import Any
 
 
 def _repo_root() -> Path:
-    return Path(__file__).resolve().parent.parent
+    return Path(__file__).resolve().parent.parent.parent
 
 
 def _configure_python_sdk_path(extra_path: str | None) -> None:
@@ -46,8 +46,10 @@ def _configure_python_sdk_path(extra_path: str | None) -> None:
     ])
     for cand in candidates:
         if (cand / "fsim" / "_native.pyd").is_file():
-            if str(cand) not in sys.path:
-                sys.path.insert(0, str(cand))
+            cand_str = str(cand)
+            if cand_str in sys.path:
+                sys.path.remove(cand_str)
+            sys.path.insert(0, cand_str)
             bin_dir = cand / "fsim" / "bin"
             build_bin = cand.parent / "bin"
             if bin_dir.is_dir() and (bin_dir / "libfsim.dll").is_file():

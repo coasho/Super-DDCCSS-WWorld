@@ -1,4 +1,4 @@
-"""Fast, comprehensive tests for Live Python Scenarios (`fsim.live_scenario` & `tools/scenario_runner.py`).
+"""Fast, comprehensive tests for Live Python Scenarios (`fsim.live_scenario` & `tools/arena/scenario_runner.py`).
 
 Verifies:
 1. AST-only `SCENARIO_META` parsing (< 1 ms, zero code execution) & code validation.
@@ -8,7 +8,7 @@ Verifies:
    `World.release_carrier_arrestment`, strict Agent boundary refusal).
 4. Live 60 Hz IPC publication discoverable in `ipc::WorldRegistry`, live carriers JSON,
    and child `.fsrec` + `.carriers.json` + `.run.json` recording inside `scenarios/<id>/runs/`.
-5. Real `tools/scenario_runner.py` subprocess with live TCP + file control (`pause`, `step`,
+5. Real `tools/arena/scenario_runner.py` subprocess with live TCP + file control (`pause`, `step`,
    `inject_command`, `resume`, `stop`) and clean child run finalization.
 6. Real native 6-DOF physics smoke check across all 6 flagship `scenarios/<id>/scenario.py` scripts.
 """
@@ -28,7 +28,7 @@ import unittest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCENARIOS_DIR = REPO_ROOT / "scenarios"
-RUNNER_PATH = REPO_ROOT / "tools" / "scenario_runner.py"
+RUNNER_PATH = REPO_ROOT / "tools" / "arena" / "scenario_runner.py"
 
 FLAGSHIP_IDS = (
     "bvr_awacs_combat",

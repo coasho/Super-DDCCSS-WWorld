@@ -23,8 +23,15 @@ add_executable(flightsim-viewer
     ScenarioLoader.cpp
     ViewerTelemetry.h
     ViewerTelemetry.cpp
+    LivePythonRunner.h
+    LivePythonRunner.cpp
+    ViewerControlServer.h
+    ViewerControlServer.cpp
     StrikeCapture.h)
 fsim_include_view(flightsim-viewer)
+if(FSIM_PYTHON_EXECUTABLE)
+    target_compile_definitions(flightsim-viewer PRIVATE FSIM_PYTHON_EXECUTABLE_HINT="${FSIM_PYTHON_EXECUTABLE}")
+endif()
 target_link_libraries(flightsim-viewer PRIVATE fsim::ui fsim::world fsim::render fsim::ipc fsim::io fsim::core
     fsim::platform)
 # A GUI application: no console window when double-clicked. When started

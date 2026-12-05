@@ -1394,7 +1394,7 @@ class FsimMcpServer:
         args: dict[str, Any],
     ) -> dict[str, Any]:
         """Run bounded headless verification ticks when flightsim-viewer.exe is offline."""
-        runner = self.repo_root / "tools" / "scenario_runner.py"
+        runner = self.repo_root / "tools" / "arena" / "scenario_runner.py"
         sdk_candidates = [
             Path(os.environ["FSIM_PYTHON_DIR"]).resolve()
             for _ in (0,)
@@ -1414,11 +1414,20 @@ class FsimMcpServer:
         duration_s = float(args.get("headless_duration_s", 1.0)) if args.get("headless_duration_s") is not None else 1.0
 
         if runner.is_file() and staged_sdk is not None:
-            cmd = [sys.executable, "-B", str(runner), str(script_path), "--headless"]
+            cmd = [
+                sys.executable,
+                "-B",
+                str(runner),
+                str(script_path),
+                "--scenarios-dir",
+                str(self.scenarios_dir),
+                "--fast",
+                "--no-publish",
+            ]
             if seed_arg is not None:
                 cmd.extend(["--seed", str(int(seed_arg))])
             if steps is not None:
-                cmd.extend(["--steps", str(max(1, steps))])
+                cmd.extend(["--max-steps", str(max(1, steps))])
             else:
                 cmd.extend(["--duration", f"{max(0.05, duration_s):g}"])
 
@@ -1434,7 +1443,7 @@ class FsimMcpServer:
 
             env = os.environ.copy()
             env["PYTHONDONTWRITEBYTECODE"] = "1"
-            py_paths = [str(self.repo_root / "python"), str(staged_sdk)]
+            py_paths = [str(staged_sdk), str(self.repo_root / "python")]
             if env.get("PYTHONPATH"):
                 py_paths.append(env["PYTHONPATH"])
             env["PYTHONPATH"] = os.pathsep.join(py_paths)
@@ -1468,7 +1477,7 @@ class FsimMcpServer:
             "script_path": script_path.resolve().as_posix(),
             "expected_viewer_endpoint": f"{self.viewer_url}/mcp",
             "note": (
-                "Viewer is offline and native headless runner (tools/scenario_runner.py + staged fsim._native) "
+                "Viewer is offline and native headless runner (tools/arena/scenario_runner.py + staged fsim._native) "
                 "is not available in this environment. Open flightsim-viewer.exe for live 1x calculation or "
                 "build python_package for headless physics ticks."
             ),

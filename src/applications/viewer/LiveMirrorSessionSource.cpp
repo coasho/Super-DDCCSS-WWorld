@@ -128,7 +128,7 @@ void LiveMirrorSessionSource::advance(const SessionAdvanceInput& input, SessionF
         availableWorlds_.clear();
         for (const auto& w : ipc::WorldRegistry::list()) availableWorlds_.push_back(w.name);
     }
-    if (!mirror_.valid() && input.wallSeconds - lastDiscovery_ > 0.5) {
+    if (!mirror_.valid() && input.wallSeconds - lastDiscovery_ > 0.15) {
         lastDiscovery_ = input.wallSeconds;
         const auto worlds = ipc::WorldRegistry::list();
         availableWorlds_.clear();

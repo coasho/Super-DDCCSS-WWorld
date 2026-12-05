@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-SCENARIOS_DIR = REPO_ROOT / "scenarios"
+SCENARIOS_DIR = REPO_ROOT / "tests" / "python" / "fixtures" / "scenarios_v1"
 CLI_PATH = REPO_ROOT / "tools" / "arena" / "fsim_arena_cli.py"
 
 sys.path.insert(0, str(REPO_ROOT / "tools" / "arena"))

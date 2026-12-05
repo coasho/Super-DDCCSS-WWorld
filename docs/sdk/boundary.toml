@@ -652,9 +652,9 @@ names = [
     "fsim::World::setDestructionModeV1", "fsim::World::destructionModeV1",
     "fsim_world_object", "fsim_agent_create",
     "fsim_world_create", "fsim_world_create_vehicle", "fsim_world_remove_vehicle",
-    "fsim_world_reset_vehicle", "fsim_world_step", "fsim_world_focus_viewer", "fsim_world_published", "fsim_world_recording",
+    "fsim_world_reset_vehicle", "fsim_world_step", "fsim_world_focus_viewer", "fsim_world_publish_now", "fsim_world_published", "fsim_world_recording",
     "fsim_world_set_destruction_mode_v1", "fsim_world_destruction_mode_v1",
-    "fsim.world.World.create_vehicle", "fsim.world.World.step", "fsim.world.World.focus_viewer",
+    "fsim.world.World.create_vehicle", "fsim.world.World.step", "fsim.world.World.focus_viewer", "fsim.world.World.publish_now",
     "fsim.world.World.set_destruction_mode_v1", "fsim.world.World.destruction_mode_v1",
     "fsim.world.World.published", "fsim.world.World.recording", "fsim.world.World.close", "fsim.world.World.add_effect",
 ]
@@ -1495,12 +1495,44 @@ names = [
     "fsim_world_arm_carrier_catapult",
     "fsim_world_fire_carrier_catapult",
     "fsim_world_set_carrier_hook",
+    "fsim_world_release_carrier_arrestment",
     "fsim.world.World.add_carrier",
     "fsim.world.World.remove_carrier",
     "fsim.world.World.arm_carrier_catapult",
     "fsim.world.World.fire_carrier_catapult",
     "fsim.world.World.set_carrier_hook",
+    "fsim.world.World.release_carrier_arrestment",
 ]
+
+[[rule]]
+principal = "value"
+note = "Live 60 Hz IPC WorldRegistry discovery helpers (read-only registry listing and struct initializer; no world mutation)"
+names = [
+    "fsim_ipc_world_info_init",
+    "fsim_ipc_list_worlds",
+    "fsim.world.published_worlds",
+]
+
+[[rule]]
+principal = "value"
+note = "Executable Python Live Scenario catalog, AST metadata parser, code validator, and strict child-run store (scenarios/<id>/scenario.py); no live world"
+names = [
+    "fsim.live_scenario.find_live_scenarios_dir",
+    "fsim.live_scenario.parse_scenario_meta",
+    "fsim.live_scenario.validate_scenario_code",
+]
+globs = [
+    "fsim.live_scenario.ScenarioValidationResult.*",
+    "fsim.live_scenario.ChildRunRecord.*",
+    "fsim.live_scenario.LiveScenarioRecord.*",
+    "fsim.live_scenario.LiveScenarioDetail.*",
+    "fsim.live_scenario.ScenarioStore.*",
+]
+
+[[rule]]
+principal = "range"
+note = "Executable Python Live Scenario runtime (fsim.live_scenario.LiveSimulation): builds and seals a Range World, publishes live 60 Hz IPC snapshots, and drives aircraft through Agent handles"
+globs = ["fsim.live_scenario.LiveSimulation.*"]
 
 [[rule]]
 principal = "referee"

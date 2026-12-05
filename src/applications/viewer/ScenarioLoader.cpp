@@ -35,6 +35,15 @@ bool directoryHasExtension(const std::filesystem::path& dir, std::string_view ex
     return false;
 }
 
+bool directoryHasLiveScenarios(const std::filesystem::path& dir) {
+    std::error_code ec;
+    if (dir.empty() || !std::filesystem::is_directory(dir, ec)) return false;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (entry.is_directory(ec) && std::filesystem::is_regular_file(entry.path() / "scenario.py", ec)) return true;
+    }
+    return false;
+}
+
 std::string formatNumber(double v) {
     char buf[64];
     std::snprintf(buf, sizeof buf, "%.17g", v);
@@ -637,6 +646,9 @@ std::filesystem::path ScenarioLoader::findScenariosDir(const std::filesystem::pa
         exeDir / ".." / ".." / "scenarios",
         exeDir / ".." / ".." / ".." / "scenarios",
     };
+    for (const auto& c : candidates) {
+        if (directoryHasLiveScenarios(c)) return std::filesystem::weakly_canonical(c, ec);
+    }
     for (const auto& c : candidates) {
         if (directoryHasExtension(c, ".json")) return std::filesystem::weakly_canonical(c, ec);
     }
