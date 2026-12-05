@@ -1486,3 +1486,34 @@ note = "AI-era scenario arena harness (fsim.scenario.v1): builds and seals a Wor
 names = ["fsim.arena.load_scenario"]
 globs = ["fsim.arena.ArenaEnv.*"]
 
+[[rule]]
+principal = "range"
+note = "Dynamic 6-DOF sea-surface aircraft carrier fleet setup & deck operations (fsim.ship): Range-owned carrier spawning, removal, catapult arm/fire, and tailhook setup; Agent handles refused"
+names = [
+    "fsim_world_add_carrier",
+    "fsim_world_remove_carrier",
+    "fsim_world_arm_carrier_catapult",
+    "fsim_world_fire_carrier_catapult",
+    "fsim_world_set_carrier_hook",
+    "fsim.world.World.add_carrier",
+    "fsim.world.World.remove_carrier",
+    "fsim.world.World.arm_carrier_catapult",
+    "fsim.world.World.fire_carrier_catapult",
+    "fsim.world.World.set_carrier_hook",
+]
+
+[[rule]]
+principal = "referee"
+note = "Dynamic 6-DOF aircraft carrier truth readouts, visual deck overlays, and deck arrestment/catapult telemetry (fsim.ship): read-only Referee/Range inspection; Agent handles refused"
+names = [
+    "fsim_world_carrier_count",
+    "fsim_world_carrier_at",
+    "fsim_world_carrier_state",
+    "fsim_world_carrier_overlay",
+    "fsim_world_carrier_deck_telemetry",
+    "fsim.world.World.carriers",
+    "fsim.world.World.carrier_state",
+    "fsim.world.World.carrier_overlay",
+    "fsim.world.World.carrier_deck_telemetry",
+]
+

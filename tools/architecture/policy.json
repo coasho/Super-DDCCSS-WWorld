@@ -120,7 +120,7 @@
     "roots": {
       "tests": ["contracts", "simulation", "training", "visualization", "compatibility", "integration", "python"],
       "examples": ["simulation", "training", "visualization"],
-      "tools": ["architecture", "models", "data", "validation", "launch", "bootstrap", "tests", "arena"]
+      "tools": ["architecture", "models", "data", "validation", "launch", "bootstrap", "tests", "arena", "mcp"]
     },
     "root_files": ["CMakeLists.txt"],
     "exceptions": []

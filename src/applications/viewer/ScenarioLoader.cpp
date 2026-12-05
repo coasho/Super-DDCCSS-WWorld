@@ -183,13 +183,19 @@ std::unique_ptr<IViewerSessionSource> ScenarioLoader::launch(const ui::ScenarioL
     if (worldName.size() > 48u) worldName.resize(48u);
 
     // Strategy 1: Launch full multi-aircraft tactical scenario via tools/arena/fsim_arena_cli.py
+    activeScenarioPath_ = outCard.filePath;
+    liveCarriersPath_.clear();
     std::filesystem::path pyExe, pyPkgDir;
     const auto cliPath = findArenaCli(outCard.filePath.parent_path());
     if (!cliPath.empty() && findPythonRuntime(pyExe, pyPkgDir)) {
+        std::error_code tmpEc;
+        const auto liveCarrierDir = std::filesystem::temp_directory_path(tmpEc);
+        const auto liveCarrierFile = liveCarrierDir / (worldName + ".carriers.live.json");
         std::vector<std::string> args{
             "-B", cliPath.string(), "run", outCard.filePath.string(),
             "--publish", "--world", worldName, "--realtime",
             "--python-path", pyPkgDir.string(),
+            "--live-carriers", liveCarrierFile.string(),
         };
         if (!req.weatherOverride.empty()) {
             args.push_back("--weather");
@@ -211,6 +217,7 @@ std::unique_ptr<IViewerSessionSource> ScenarioLoader::launch(const ui::ScenarioL
         }
         if (managedPublisher_.start(pyExe, args)) {
             publisherActive_ = true;
+            liveCarriersPath_ = liveCarrierFile;
             statusOut = "已启动实时战术想定：" + outCard.titleZh;
             LOG_INFO("hub") << "launched arena scenario '" << outCard.id << "' on world '" << worldName << "'";
             return std::make_unique<LiveMirrorSessionSource>(cfg.capacity, worldName, outCard.titleZh);
@@ -267,6 +274,12 @@ void ScenarioLoader::stop() noexcept {
         managedPublisher_.finish(2.0);
         publisherActive_ = false;
     }
+    if (!liveCarriersPath_.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(liveCarriersPath_, ec);
+        liveCarriersPath_.clear();
+    }
+    activeScenarioPath_.clear();
 }
 
 bool ScenarioLoader::hasManagedPublisher() noexcept {
@@ -476,6 +489,104 @@ bool CarrierPlaybackTrack::loadScenarioCarriers(const std::filesystem::path& sce
         }
     } catch (const std::exception& ex) {
         LOG_WARN("viewer") << "failed to parse scenario carriers from '" << scenarioJsonPath.string() << "': " << ex.what();
+    }
+    return false;
+}
+
+bool CarrierPlaybackTrack::pollLiveCarriers(const std::filesystem::path& liveCarriersJsonPath) {
+    std::error_code ec;
+    if (liveCarriersJsonPath.empty() || !std::filesystem::is_regular_file(liveCarriersJsonPath, ec)) return false;
+    try {
+        std::ifstream in(liveCarriersJsonPath, std::ios::binary);
+        if (!in) return false;
+        const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        if (text.empty()) return false;
+        const core::Json doc = core::Json::parse(text, liveCarriersJsonPath.string());
+        const core::Json& framesNode = doc.child("frames");
+        if (!framesNode.isArray() || framesNode.asArray().empty()) return false;
+        const auto& fNode = framesNode.asArray().back();
+        if (!fNode.isObject()) return false;
+
+        Frame fr{};
+        fr.simTimeS = fNode.number("t", 0.0);
+        const core::Json& cArr = fNode.child("carriers");
+        if (cArr.isArray()) {
+            for (const auto& cNode : cArr.asArray()) {
+                if (!cNode.isObject()) continue;
+                effects::CarrierState st{};
+                st.id = static_cast<effects::CarrierId>(std::max(1.0, cNode.number("id", 1.0)));
+                st.simTimeS = fr.simTimeS;
+                st.latitudeRad = cNode.number("lat_rad", 0.0);
+                st.longitudeRad = cNode.number("lon_rad", 0.0);
+                st.altitudeMslM = cNode.number("alt_m", 0.0);
+                st.rollRad = cNode.number("roll_rad", 0.0);
+                st.pitchRad = cNode.number("pitch_rad", 0.0);
+                st.yawRad = cNode.number("yaw_rad", 0.0);
+                st.seaState = static_cast<int>(cNode.number("sea_state", 0.0));
+                readDoubleArray(cNode.child("pos_ecef"), st.positionEcef, 3u);
+                readDoubleArray(cNode.child("rot_ship_to_ecef"), st.rotationShipToEcef, 9u);
+                orthonormalizeRotation(st.rotationShipToEcef);
+                fr.carriers.push_back(st);
+            }
+        }
+        const core::Json& oArr = fNode.child("overlays");
+        if (oArr.isArray()) {
+            for (const auto& oNode : oArr.asArray()) {
+                if (!oNode.isObject()) continue;
+                effects::CarrierVisualOverlayState ov{};
+                ov.carrierId = static_cast<effects::CarrierId>(std::max(1.0, oNode.number("carrier_id", 1.0)));
+                ov.meatballNorm = oNode.number("meatball", 0.0);
+                ov.waveOffLights = oNode.boolean("wave_off", false);
+                ov.cutLights = oNode.boolean("cut", false);
+                const core::Json& we = oNode.child("wire_engaged");
+                if (we.isArray()) {
+                    for (std::size_t i = 0; i < effects::CarrierGeometry::kWireCount && i < we.asArray().size(); ++i) {
+                        if (we.asArray()[i].isBool()) ov.wireEngaged[i] = we.asArray()[i].asBool();
+                    }
+                }
+                const core::Json& wh = oNode.child("wire_hook_local");
+                if (wh.isArray()) {
+                    for (std::size_t i = 0; i < effects::CarrierGeometry::kWireCount && i < wh.asArray().size(); ++i) {
+                        readDoubleArray(wh.asArray()[i], ov.wireHookShipLocal[i].data(), 3u);
+                    }
+                }
+                const core::Json& wt = oNode.child("wire_tension_n");
+                if (wt.isArray()) {
+                    for (std::size_t i = 0; i < effects::CarrierGeometry::kWireCount && i < wt.asArray().size(); ++i) {
+                        if (wt.asArray()[i].isNumber()) ov.wireTensionN[i] = wt.asArray()[i].asNumber();
+                    }
+                }
+                const core::Json& cf = oNode.child("cat_firing");
+                if (cf.isArray()) {
+                    for (std::size_t i = 0; i < effects::CarrierGeometry::kCatapultCount && i < cf.asArray().size(); ++i) {
+                        if (cf.asArray()[i].isBool()) ov.catapultFiring[i] = cf.asArray()[i].asBool();
+                    }
+                }
+                const core::Json& cp = oNode.child("cat_progress");
+                if (cp.isArray()) {
+                    for (std::size_t i = 0; i < effects::CarrierGeometry::kCatapultCount && i < cp.asArray().size(); ++i) {
+                        if (cp.asArray()[i].isNumber()) ov.catapultShuttleProgress[i] = cp.asArray()[i].asNumber();
+                    }
+                }
+                fr.overlays.push_back(ov);
+            }
+        }
+        const core::Json& hArr = fNode.child("hooks");
+        if (hArr.isArray()) {
+            for (const auto& hNode : hArr.asArray()) {
+                if (!hNode.isObject()) continue;
+                HookSample hs{};
+                hs.slot = static_cast<std::size_t>(std::max(0.0, hNode.number("slot", 0.0)));
+                hs.deployed01 = std::clamp(hNode.number("deployed", 0.0), 0.0, 1.0);
+                fr.hooks.push_back(hs);
+            }
+        }
+        if (!fr.carriers.empty()) {
+            frames_.clear();
+            frames_.push_back(std::move(fr));
+            return true;
+        }
+    } catch (...) {
     }
     return false;
 }

@@ -3277,6 +3277,95 @@ FSIM_API double fsim_vehicle_mass_kg(const fsim_world* world, uint32_t id);
 FSIM_API const char* fsim_store_status_name(int status); /* "loaded", "powering_up", "ready", "releasing", "released", "jettisoned", "powering_down", "lost" */
 FSIM_API const char* fsim_strike_phase_name(int phase);  /* "powering_up", "awaiting_consent", "releasing", "done" */
 
+/* ---------------------------------------------------------------------------
+ * Dynamic 6-DOF sea-surface aircraft carrier fleet & deck physics (fsim.ship, additive V1).
+ * Range/referee only: every world-taking entry point refuses Agent handles (FSIM_NOT_ALLOWED).
+ * ------------------------------------------------------------------------- */
+typedef struct fsim_carrier_spec {
+    uint32_t struct_size;       /* fsim_carrier_spec_init */
+    const char* name;           /* default "CVN-78" */
+    double latitude_rad;
+    double longitude_rad;
+    double heading_rad;
+    double speed_ms;            /* steady steaming speed (clamped 0..16 m/s) */
+    int32_t sea_state;          /* NATO/Douglas sea state 0..6 */
+    double wave_direction_rad;
+    uint64_t seed;
+} fsim_carrier_spec;
+
+typedef struct fsim_carrier_state {
+    uint32_t struct_size;       /* fsim_carrier_state_init */
+    uint32_t id;
+    const char* name;           /* borrowed pointer owned by the World handle */
+    double sim_time_s;
+    double latitude_rad;
+    double longitude_rad;
+    double altitude_msl_m;
+    double position_ecef[3];
+    double roll_rad;
+    double pitch_rad;
+    double yaw_rad;
+    double steady_heading_rad;
+    double steady_speed_ms;
+    double velocity_ned_ms[3];
+    double velocity_ecef_ms[3];
+    double rotation_ship_to_ned[9];
+    double rotation_ship_to_ecef[9];
+    int32_t sea_state;
+    int32_t foul_deck;
+    double significant_wave_height_m;
+    double deck_height_msl_m;
+    double angled_deck_deg;
+} fsim_carrier_state;
+
+typedef struct fsim_carrier_overlay {
+    uint32_t struct_size;          /* fsim_carrier_overlay_init */
+    uint32_t carrier_id;
+    int32_t wire_engaged[4];
+    double wire_hook_ship_local[4][3];
+    double wire_tension_n[4];
+    int32_t catapult_firing[4];
+    double catapult_shuttle_progress[4];
+    double meatball_norm;
+    int32_t wave_off_lights;
+    int32_t cut_lights;
+} fsim_carrier_overlay;
+
+typedef struct fsim_carrier_deck_telemetry {
+    uint32_t struct_size;          /* fsim_carrier_deck_telemetry_init */
+    uint32_t carrier_id;
+    int32_t catapult_phase;
+    int32_t catapult_index;
+    double catapult_stroke_m;
+    double catapult_force_n;
+    double catapult_peak_g;
+    double catapult_end_airspeed_ms;
+    int32_t arrest_phase;
+    double hook_deployed01;
+    int32_t wire_caught;
+    double wire_runout_m;
+    double wire_cable_tension_n;
+    double wire_peak_g;
+    double relative_deck_speed_ms;
+    int32_t bolter_detected;
+    int32_t on_carrier_deck;
+} fsim_carrier_deck_telemetry;
+
+FSIM_API void fsim_carrier_spec_init(fsim_carrier_spec* spec);
+FSIM_API void fsim_carrier_state_init(fsim_carrier_state* state);
+FSIM_API void fsim_carrier_overlay_init(fsim_carrier_overlay* overlay);
+FSIM_API void fsim_carrier_deck_telemetry_init(fsim_carrier_deck_telemetry* tel);
+FSIM_API int fsim_world_add_carrier(fsim_world* world, const fsim_carrier_spec* spec, uint32_t* out_id);
+FSIM_API int fsim_world_remove_carrier(fsim_world* world, uint32_t carrier_id);
+FSIM_API uint32_t fsim_world_carrier_count(const fsim_world* world);
+FSIM_API int fsim_world_carrier_at(fsim_world* world, uint32_t index, fsim_carrier_state* out);
+FSIM_API int fsim_world_carrier_state(fsim_world* world, uint32_t carrier_id, fsim_carrier_state* out);
+FSIM_API int fsim_world_carrier_overlay(const fsim_world* world, uint32_t carrier_id, fsim_carrier_overlay* out);
+FSIM_API int fsim_world_arm_carrier_catapult(fsim_world* world, uint32_t vehicle_id, int32_t cat_index, double target_end_airspeed_ms);
+FSIM_API int fsim_world_fire_carrier_catapult(fsim_world* world, uint32_t vehicle_id);
+FSIM_API int fsim_world_set_carrier_hook(fsim_world* world, uint32_t vehicle_id, int32_t deploy, int32_t immediate);
+FSIM_API int fsim_world_carrier_deck_telemetry(const fsim_world* world, uint32_t vehicle_id, fsim_carrier_deck_telemetry* out);
+
 #ifdef __cplusplus
 }
 

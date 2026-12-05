@@ -21,11 +21,12 @@ struct TacticalOverlayFrameV1 {
     std::vector<TacticalPropulsionExtWireV1> propulsion;
     std::vector<TacticalRadarTrackWireV1> radarTracks; ///< Additive own-radar tracks & electronic false targets
     std::vector<TacticalDircmBeamWireV1> dircmBeams;   ///< Additive optical MWIR/LWIR DIRCM laser beams
+    std::vector<TacticalRefuelWireV1> refuels;         ///< Additive aerial refueling booms & centerline drogues
 
     bool empty() const noexcept {
         return radars.empty() && jammers.empty() && esmRays.empty() && links.empty() &&
                weapons.empty() && swaths.empty() && propulsion.empty() && radarTracks.empty() &&
-               dircmBeams.empty();
+               dircmBeams.empty() && refuels.empty();
     }
 };
 
@@ -55,6 +56,7 @@ private:
     std::uint32_t propCap_ = 0;
     std::uint32_t dircmCap_ = 0;
     std::uint32_t radarTrackCap_ = 0;
+    std::uint32_t refuelCap_ = 0;
     bool owner_ = false;
 };
 

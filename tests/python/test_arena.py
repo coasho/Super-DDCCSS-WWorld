@@ -188,6 +188,134 @@ class TestArenaNativeRuntime(unittest.TestCase):
             self.assertTrue(rec_path.is_file(), "Expected .fsrec recording to be written")
             self.assertGreater(rec_path.stat().st_size, 0)
 
+    def test_world_carrier_python_api_and_agent_refusal(self) -> None:
+        arena = _try_import_native_arena()
+        if arena is None:
+            self.skipTest("Native fsim._native extension not staged in this worktree")
+        import math
+        import fsim
+
+        with fsim.World(name="test-carrier-api", dt=1.0 / 60.0) as world:
+            cid = world.add_carrier(
+                "CVN-78 Test",
+                latitude_deg=36.8,
+                longitude_deg=-122.4,
+                heading_deg=300.0,
+                speed_ms=10.0,
+                sea_state=2,
+            )
+            self.assertGreater(cid, 0)
+            carriers = world.carriers()
+            self.assertEqual([c.id for c in carriers], [cid])
+            st = world.carrier_state(cid)
+            self.assertIsNotNone(st)
+            self.assertEqual(st.id, cid)
+            self.assertEqual(st.name, "CVN-78 Test")
+            self.assertAlmostEqual(math.degrees(st.latitude_rad), 36.8, places=4)
+            self.assertAlmostEqual(st.steady_speed_ms, 10.0, places=3)
+            self.assertGreater(st.deck_height_msl_m, 15.0)
+            ov = world.carrier_overlay(cid)
+            self.assertIsNotNone(ov)
+            self.assertEqual(ov.carrier_id, cid)
+            self.assertEqual(len(ov.wire_engaged), 4)
+            self.assertEqual(len(ov.catapult_firing), 4)
+
+            # Agent handles must NOT expose World carrier truth APIs.
+            v = world.create_vehicle(
+                name="blue-test",
+                type="jsbsim:fa18c",
+                latitude_deg=36.8,
+                longitude_deg=-122.4,
+                altitude_msl_m=500.0,
+                heading_deg=300.0,
+                airspeed_ms=120.0,
+            )
+            agent = world.create_agent(v, "blue-test")
+            self.assertFalse(hasattr(agent, "add_carrier"))
+            self.assertTrue(world.remove_carrier(cid))
+            self.assertEqual(world.carriers(), [])
+
+    def test_carrier_ops_scenario_spawns_cvn_launches_catapult_and_writes_sidecars(self) -> None:
+        arena = _try_import_native_arena()
+        if arena is None:
+            self.skipTest("Native fsim._native extension not staged in this worktree")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rec_path = Path(tmp) / "carrier_ops_test.fsrec"
+            live_carriers_path = Path(tmp) / "carrier_ops.live.json"
+            with arena.load_scenario(
+                "carrier_case1_ops",
+                world_name="test-arena-cvn",
+                publish=False,
+                record_path=rec_path,
+                live_carriers_path=live_carriers_path,
+                weather_override="clear",
+                scenarios_dir=SCENARIOS_DIR,
+            ) as env:
+                self.assertEqual(len(env.carriers), 1)
+                self.assertIn("blue-hornet-1", env.agents)
+                self.assertIn("blue-hornet-2", env.agents)
+
+                # Step 90 ticks (~1.5 s): Catapult #1 fires at t=1.0 s and accelerates blue-hornet-2.
+                obs, debrief, _done, _info = env.step(steps=90)
+                self.assertEqual(len(debrief["carriers"]), 1)
+                self.assertEqual(debrief["carriers"][0]["name"], "CVN-78 Gerald R. Ford")
+                self.assertGreaterEqual(debrief["catapult_launches"], 1)
+                self.assertTrue(live_carriers_path.is_file(), "Expected live carriers sync JSON")
+                live_doc = json.loads(live_carriers_path.read_text(encoding="utf-8"))
+                self.assertGreaterEqual(len(live_doc.get("frames", [])), 1)
+                self.assertEqual(len(live_doc["frames"][0].get("carriers", [])), 1)
+
+                # Strict Agent isolation even on carrier ops
+                for ac_obs in obs.values():
+                    self.assertNotIn("referee", ac_obs)
+                    for trk in ac_obs["radar_tracks"]:
+                        self.assertEqual(trk["truth"], 0)
+
+            self.assertTrue(rec_path.is_file())
+            self.assertTrue(rec_path.with_suffix(".carriers.json").is_file())
+
+    def test_tanker_refuel_wing_deploys_boom_and_transfers_fuel(self) -> None:
+        arena = _try_import_native_arena()
+        if arena is None:
+            self.skipTest("Native fsim._native extension not staged in this worktree")
+
+        with arena.load_scenario(
+            "tanker_refuel_wing",
+            world_name="test-arena-refuel",
+            publish=False,
+            weather_override="clear",
+            scenarios_dir=SCENARIOS_DIR,
+        ) as env:
+            # 2.0 s warm-up + 5.0 s deploy = 7.0 s to Ready; run 15.0 s (900 ticks) so both Boom & Drogue couple and transfer fuel.
+            obs, debrief, _done, _info = env.step(steps=900)
+
+            refuel_rows = debrief.get("refuel_status", [])
+            self.assertGreaterEqual(len(refuel_rows), 2, f"Expected KC-135R & KC-46A refuel rows: {refuel_rows}")
+            by_tanker = {r["tanker"]: r for r in refuel_rows}
+            self.assertNotEqual(by_tanker["blue-shell-1"]["state"], "Stowed", f"KC-135R stayed stowed: {refuel_rows}")
+            self.assertNotEqual(by_tanker["blue-texaco-2"]["state"], "Stowed", f"KC-46A stayed stowed: {refuel_rows}")
+            self.assertGreater(
+                by_tanker["blue-shell-1"]["total_transferred_kg"],
+                0.0,
+                f"Expected live KC-135R Flying Boom fuel transfer: {refuel_rows}",
+            )
+            self.assertGreater(
+                by_tanker["blue-texaco-2"]["total_transferred_kg"],
+                0.0,
+                f"Expected live KC-46A Hose & Drogue fuel transfer: {refuel_rows}",
+            )
+            self.assertGreater(
+                debrief.get("fuel_transferred_kg", 0.0),
+                10.0,
+                f"Expected combined live fuel transfer > 10 kg in tanker_refuel_wing: {refuel_rows}",
+            )
+            # Strict Agent isolation check on receiver observations
+            for ac_obs in obs.values():
+                self.assertNotIn("referee", ac_obs)
+                for lt in ac_obs["link_tracks"]:
+                    self.assertEqual(lt["truth"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

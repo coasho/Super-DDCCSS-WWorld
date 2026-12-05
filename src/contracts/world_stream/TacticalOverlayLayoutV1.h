@@ -32,6 +32,7 @@ inline constexpr std::uint32_t kMaxTacticalSwathsV1 = 32u;
 inline constexpr std::uint32_t kMaxTacticalPropulsionV1 = 32u;
 inline constexpr std::uint32_t kMaxTacticalRadarTracksV1 = 256u;
 inline constexpr std::uint32_t kMaxTacticalDircmBeamsV1 = 64u;
+inline constexpr std::uint32_t kMaxTacticalRefuelsV1 = 32u;
 inline constexpr std::uint32_t kTacticalMaxEnginesV1 = 8u;
 
 // TacticalRadarTrackWireV1::flags (additive chunk for own-radar tracks & electronic false targets)
@@ -229,6 +230,7 @@ struct alignas(64) TacticalOverlayHeaderV1 {
     std::atomic<std::uint32_t> alive{0};
     std::uint32_t dircmCapacity = 0;
     std::uint32_t radarTrackCapacity = 0;
+    std::uint32_t refuelCapacity = 0;
 };
 
 struct alignas(64) TacticalOverlaySlotV1 {
@@ -244,6 +246,7 @@ struct alignas(64) TacticalOverlaySlotV1 {
     double simTime = 0.0;
     std::uint32_t dircmCount = 0;
     std::uint32_t radarTrackCount = 0;
+    std::uint32_t refuelCount = 0;
 };
 static_assert(sizeof(TacticalOverlayHeaderV1) == 64 && alignof(TacticalOverlayHeaderV1) == 64, "TacticalOverlayHeaderV1 cacheline size");
 static_assert(sizeof(TacticalOverlaySlotV1) == 64 && alignof(TacticalOverlaySlotV1) == 64, "TacticalOverlaySlotV1 cacheline size");
@@ -392,6 +395,51 @@ inline bool validTacticalDircmBeamV1(const TacticalDircmBeamWireV1& b) noexcept 
            std::isfinite(b.powerW) && b.powerW > 0.0f &&
            std::isfinite(b.wavelengthUm) && b.wavelengthUm > 0.0f &&
            std::isfinite(b.passbandNm) && b.passbandNm > 0.0f;
+}
+
+// TacticalRefuelWireV1::state (matches ms::RefuelStateV1)
+inline constexpr std::uint8_t kTactRefuelStateStowed = 0u;
+inline constexpr std::uint8_t kTactRefuelStateDeploying = 1u;
+inline constexpr std::uint8_t kTactRefuelStateReady = 2u;
+inline constexpr std::uint8_t kTactRefuelStateContact = 3u;
+inline constexpr std::uint8_t kTactRefuelStateBreakaway = 4u;
+
+// TacticalRefuelWireV1::method (matches ms::RefuelMethodV1)
+inline constexpr std::uint8_t kTactRefuelMethodBoom = 0u;
+inline constexpr std::uint8_t kTactRefuelMethodDrogue = 1u;
+
+/// Native aerial refueling flying boom / centerline hose & drogue 3-D geometry (96 B, align 8).
+struct alignas(8) TacticalRefuelWireV1 {
+    double pivotEcef[3] = {};            ///< Tanker ventral tail boom/hose attach pivot ECEF (m)
+    double tipEcef[3] = {};              ///< Live boom nozzle or drogue basket tip ECEF (m)
+    std::uint32_t tankerSlot = 0;        ///< Tanker vehicle slot
+    std::uint32_t tankerVehicleId = 0;   ///< Tanker vehicle id
+    std::uint32_t receiverSlot = 0;      ///< Coupled receiver slot (when state == Contact, else 0)
+    std::uint32_t receiverVehicleId = 0; ///< Coupled receiver id (when state == Contact, else 0)
+    float boomLengthM = 0.0f;            ///< Active boom or hose length (m)
+    float transferRateKgS = 0.0f;        ///< Live mass-conserving fuel transfer rate (kg/s)
+    float deployProgress01 = 0.0f;       ///< Extension progress [0, 1]
+    float boomAzRad = 0.0f;              ///< Boom azimuth relative to tanker aft centerline (rad)
+    float boomElRad = 0.0f;              ///< Boom elevation relative to tanker body (rad; negative down)
+    std::uint8_t state = 0;              ///< kTactRefuelState* (1..4; Stowed is omitted)
+    std::uint8_t method = 0;             ///< kTactRefuelMethod* (0=FlyingBoom, 1=ProbeAndDrogue)
+    std::uint8_t flags = 0;              ///< Reserved flags (0)
+    std::uint8_t reserved[9] = {};
+};
+static_assert(std::is_trivially_copyable_v<TacticalRefuelWireV1>, "refuel wire must be trivially copyable");
+static_assert(sizeof(TacticalRefuelWireV1) == 96 && alignof(TacticalRefuelWireV1) == 8, "TacticalRefuelWireV1 stride frozen");
+
+inline bool validTacticalRefuelV1(const TacticalRefuelWireV1& r) noexcept {
+    if (!r.tankerVehicleId || r.state == 0u || r.state > kTactRefuelStateBreakaway ||
+        r.method > kTactRefuelMethodDrogue || r.flags != 0u)
+        return false;
+    for (std::uint8_t b : r.reserved) if (b != 0u) return false;
+    for (double v : r.pivotEcef) if (!std::isfinite(v)) return false;
+    for (double v : r.tipEcef) if (!std::isfinite(v)) return false;
+    return std::isfinite(r.boomLengthM) && r.boomLengthM > 0.0f &&
+           std::isfinite(r.transferRateKgS) && r.transferRateKgS >= 0.0f &&
+           std::isfinite(r.deployProgress01) && r.deployProgress01 >= 0.0f && r.deployProgress01 <= 1.0f &&
+           std::isfinite(r.boomAzRad) && std::isfinite(r.boomElRad);
 }
 
 } // namespace fsim::ipc

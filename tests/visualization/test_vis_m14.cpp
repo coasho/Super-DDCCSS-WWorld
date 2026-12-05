@@ -614,3 +614,136 @@ TEST_CASE("B-61 NVIDIA Flow zero-copy Vulkan external-memory interop exports dou
     CHECK_FALSE(f2.blocks.empty());
     CHECK(solver.fields().bytes == 0u);
 }
+
+TEST_CASE("VIS-M14 Aerial refueling TacticalRefuelWireV1 SHM/.tact round-trip and always-on 3D Boom/Drogue geometry",
+          "[vis-m14][render][refuel]") {
+    static_assert(sizeof(ipc::TacticalOverlayHeaderV1) == 64u);
+    static_assert(sizeof(ipc::TacticalOverlaySlotV1) == 64u);
+    static_assert(sizeof(ipc::TacticalRefuelWireV1) == 96u);
+
+    const sim::VehicleState tankerSt = sampleAirborneState(37.62, -122.38, 7600.0, 225.0);
+    const vsg::dvec3 tankerPos(tankerSt.positionEcef[0], tankerSt.positionEcef[1], tankerSt.positionEcef[2]);
+    const vsg::dvec3 north(tankerSt.rotationBodyToEcef[0], tankerSt.rotationBodyToEcef[3], tankerSt.rotationBodyToEcef[6]);
+    const vsg::dvec3 east(tankerSt.rotationBodyToEcef[1], tankerSt.rotationBodyToEcef[4], tankerSt.rotationBodyToEcef[7]);
+    const vsg::dvec3 down(tankerSt.rotationBodyToEcef[2], tankerSt.rotationBodyToEcef[5], tankerSt.rotationBodyToEcef[8]);
+
+    // Build Flying Boom (Contact) and Hose & Drogue (Ready) wire records.
+    ipc::TacticalRefuelWireV1 boom{};
+    boom.tankerVehicleId = 10u;
+    boom.receiverVehicleId = 11u;
+    boom.tankerSlot = 0u;
+    boom.receiverSlot = 1u;
+    boom.method = ipc::kTactRefuelMethodBoom;
+    boom.state = ipc::kTactRefuelStateContact;
+    boom.flags = 0u;
+    const vsg::dvec3 boomPivot = tankerPos - north * 18.5 + down * 1.6;
+    const vsg::dvec3 boomTip = boomPivot - north * 11.2 + down * 6.0;
+    boom.pivotEcef[0] = boomPivot.x; boom.pivotEcef[1] = boomPivot.y; boom.pivotEcef[2] = boomPivot.z;
+    boom.tipEcef[0] = boomTip.x;     boom.tipEcef[1] = boomTip.y;     boom.tipEcef[2] = boomTip.z;
+    boom.boomLengthM = 12.7f;
+    boom.transferRateKgS = 50.0f;
+    boom.deployProgress01 = 1.0f;
+    REQUIRE(ipc::validTacticalRefuelV1(boom));
+
+    ipc::TacticalRefuelWireV1 drogue{};
+    drogue.tankerVehicleId = 20u;
+    drogue.receiverVehicleId = 0u;
+    drogue.tankerSlot = 2u;
+    drogue.receiverSlot = 0u;
+    drogue.method = ipc::kTactRefuelMethodDrogue;
+    drogue.state = ipc::kTactRefuelStateReady;
+    const vsg::dvec3 droguePivot = tankerPos + east * 300.0 - north * 21.0 + down * 1.8;
+    const vsg::dvec3 drogueTip = droguePivot - north * 15.2 + down * 3.2;
+    drogue.pivotEcef[0] = droguePivot.x; drogue.pivotEcef[1] = droguePivot.y; drogue.pivotEcef[2] = droguePivot.z;
+    drogue.tipEcef[0] = drogueTip.x;     drogue.tipEcef[1] = drogueTip.y;     drogue.tipEcef[2] = drogueTip.z;
+    drogue.boomLengthM = 15.5f;
+    drogue.transferRateKgS = 0.0f;
+    drogue.deployProgress01 = 1.0f;
+    REQUIRE(ipc::validTacticalRefuelV1(drogue));
+
+    ipc::TacticalOverlayFrameV1 frame{};
+    frame.simTime = 12.5;
+    frame.refuels = {boom, drogue};
+    CHECK_FALSE(frame.empty());
+
+    // 1. SHM publish / read round-trip.
+    const std::string shmWorld = "test-vis-m14-refuel-shm";
+    ipc::TacticalOverlaySegmentV1 pub;
+    REQUIRE(pub.create(shmWorld, 99123u, 1u));
+    REQUIRE(pub.publish(7u, frame));
+    ipc::TacticalOverlaySegmentV1 reader;
+    REQUIRE(reader.open(shmWorld, 99123u, 1u));
+    ipc::TacticalOverlayFrameV1 shmOut{};
+    REQUIRE(reader.read(7u, shmOut));
+    REQUIRE(shmOut.refuels.size() == 2u);
+    CHECK(shmOut.refuels[0].method == ipc::kTactRefuelMethodBoom);
+    CHECK(shmOut.refuels[0].state == ipc::kTactRefuelStateContact);
+    CHECK(shmOut.refuels[0].transferRateKgS == Catch::Approx(50.0f));
+    CHECK(shmOut.refuels[1].method == ipc::kTactRefuelMethodDrogue);
+    CHECK(shmOut.refuels[1].state == ipc::kTactRefuelStateReady);
+    CHECK(shmOut.refuels[1].tipEcef[0] == Catch::Approx(drogue.tipEcef[0]).margin(1e-6));
+    reader.close();
+    pub.close();
+
+    // 2. .tact sidecar recorder / replay round-trip.
+    namespace fs = std::filesystem;
+    const fs::path tactPath = fs::temp_directory_path() / "fsim_vis_m14_refuel_test.tact";
+    std::error_code ec;
+    fs::remove(tactPath, ec);
+    {
+        ipc::TacticalOverlayRecorderV1 rec;
+        REQUIRE(rec.open(tactPath));
+        REQUIRE(rec.write(frame));
+        rec.close();
+    }
+    {
+        ipc::TacticalOverlayReplayV1 replay;
+        REQUIRE(replay.load(tactPath));
+        REQUIRE(replay.frameCount() == 1u);
+        ipc::TacticalOverlayFrameV1 repOut{};
+        REQUIRE(replay.atTime(12.5, repOut));
+        REQUIRE(repOut.refuels.size() == 2u);
+        CHECK(repOut.refuels[0].tankerVehicleId == 10u);
+        CHECK(repOut.refuels[0].receiverVehicleId == 11u);
+        CHECK(repOut.refuels[0].transferRateKgS == Catch::Approx(50.0f));
+        CHECK(repOut.refuels[1].method == ipc::kTactRefuelMethodDrogue);
+    }
+    fs::remove(tactPath, ec);
+
+    // 3. TacticalVolumes CPU geometry test: even with overlayMask == 0 (--overlays none) and selectedSlot == -1,
+    //    active Flying Boom & Hose/Drogue links MUST generate crisp 3-D vertices!
+    world::TacticalVolumes vols({}, {});
+    REQUIRE(vols.initCpuOnlyForTest());
+    const vsg::dvec3 camEye = tankerPos - north * 50.0 - down * 15.0;
+    const vsg::dvec3 camFwd = vsg::normalize(tankerPos - camEye);
+    const vsg::dmat4 proj = vsg::perspective(45.0 * 3.14159265358979323846 / 180.0, 16.0 / 9.0, 1.0, 1e6);
+    std::vector<sim::VehicleState> states{tankerSt};
+    std::vector<unsigned char> alive{1u};
+    std::vector<world::TacticalVolumes::Side> sides{world::TacticalVolumes::Side::Blue};
+
+    vols.update(/*overlayMask=*/0u, &frame, states, alive, sides, /*selectedSlot=*/-1,
+                proj, camEye, 1920u, 1080u, 1.0f, 12.5, 12.5, -down, 1500.0, camFwd);
+    const std::size_t boomAndDrogueVerts = vols.lastVertexCount();
+    CHECK(boomAndDrogueVerts >= 300u);
+
+    // Stowed links produce zero vertices when overlays are off.
+    ipc::TacticalOverlayFrameV1 stowedFrame{};
+    stowedFrame.simTime = 13.0;
+    ipc::TacticalRefuelWireV1 stowed = boom;
+    stowed.state = ipc::kTactRefuelStateStowed;
+    stowedFrame.refuels.push_back(stowed);
+    vols.update(/*overlayMask=*/0u, &stowedFrame, states, alive, sides, /*selectedSlot=*/-1,
+                proj, camEye, 1920u, 1080u, 1.0f, 13.0, 13.0, -down, 1500.0, camFwd);
+    CHECK(vols.lastVertexCount() == 0u);
+
+    // Breakaway boom also renders (warning flash state).
+    ipc::TacticalOverlayFrameV1 breakawayFrame{};
+    breakawayFrame.simTime = 13.5;
+    ipc::TacticalRefuelWireV1 brk = boom;
+    brk.state = ipc::kTactRefuelStateBreakaway;
+    brk.transferRateKgS = 0.0f;
+    breakawayFrame.refuels.push_back(brk);
+    vols.update(/*overlayMask=*/0u, &breakawayFrame, states, alive, sides, /*selectedSlot=*/-1,
+                proj, camEye, 1920u, 1080u, 1.0f, 13.5, 13.5, -down, 1500.0, camFwd);
+    CHECK(vols.lastVertexCount() >= 150u);
+}

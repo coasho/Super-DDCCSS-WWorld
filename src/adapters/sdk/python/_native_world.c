@@ -352,3 +352,202 @@ PyObject* world_borrowed_flag(PyObject* o, PyObject* const* args, Py_ssize_t n) 
     if (!check_args(n, 0, 0, "borrowed")) return NULL;
     return PyBool_FromLong(((WorldObject*)o)->owner != NULL);
 }
+
+static PyObject* double_tuple(const double* values, Py_ssize_t count) {
+    PyObject* t = PyTuple_New(count);
+    if (!t) return NULL;
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        PyObject* v = PyFloat_FromDouble(values[i]);
+        if (!v) {
+            Py_DECREF(t);
+            return NULL;
+        }
+        PyTuple_SetItem(t, i, v);
+    }
+    return t;
+}
+
+static PyObject* carrier_state_tuple(const fsim_carrier_state* s) {
+    PyObject* pos = double_tuple(s->position_ecef, 3);
+    PyObject* vned = double_tuple(s->velocity_ned_ms, 3);
+    PyObject* vecef = double_tuple(s->velocity_ecef_ms, 3);
+    PyObject* rned = double_tuple(s->rotation_ship_to_ned, 9);
+    PyObject* recef = double_tuple(s->rotation_ship_to_ecef, 9);
+    if (!pos || !vned || !vecef || !rned || !recef) {
+        Py_XDECREF(pos);
+        Py_XDECREF(vned);
+        Py_XDECREF(vecef);
+        Py_XDECREF(rned);
+        Py_XDECREF(recef);
+        return NULL;
+    }
+    return Py_BuildValue(
+        "(IsddddNdddddNNNNiOddd)",
+        s->id, s->name ? s->name : "", s->sim_time_s, s->latitude_rad, s->longitude_rad, s->altitude_msl_m,
+        pos, s->roll_rad, s->pitch_rad, s->yaw_rad, s->steady_heading_rad, s->steady_speed_ms,
+        vned, vecef, rned, recef,
+        (int)s->sea_state, s->foul_deck ? Py_True : Py_False,
+        s->significant_wave_height_m, s->deck_height_msl_m, s->angled_deck_deg);
+}
+
+/* add_carrier(name, lat_rad, lon_rad, heading_rad, speed_ms, sea_state, wave_dir_rad, seed) -> carrier_id */
+PyObject* world_add_carrier(PyObject* o, PyObject* const* args, Py_ssize_t n) {
+    WorldObject* self = (WorldObject*)o;
+    double vals[4];
+    double wave_dir = 0.0;
+    int sea_state = 3;
+    uint64_t seed = 0x43564E3738ull;
+    if (!check_args(n, 5, 8, "add_carrier") || !WORLD_IDLE(self)) return NULL;
+    const char* name = as_str(args[0], "name");
+    if (!name || !as_doubles(args, 1, 4, vals)) return NULL;
+    if (n >= 6 && !as_int(args[5], &sea_state)) return NULL;
+    if (n >= 7) {
+        wave_dir = PyFloat_AsDouble(args[6]);
+        if (wave_dir == -1.0 && PyErr_Occurred()) return NULL;
+    } else {
+        wave_dir = vals[2];
+    }
+    if (n >= 8 && !as_u64(args[7], &seed)) return NULL;
+    fsim_carrier_spec spec;
+    fsim_carrier_spec_init(&spec);
+    spec.name = name;
+    spec.latitude_rad = vals[0];
+    spec.longitude_rad = vals[1];
+    spec.heading_rad = vals[2];
+    spec.speed_ms = vals[3];
+    spec.sea_state = sea_state;
+    spec.wave_direction_rad = wave_dir;
+    spec.seed = seed;
+    uint32_t id = 0;
+    if (fsim_world_add_carrier(self->world, &spec, &id) != FSIM_OK) return fail();
+    return PyLong_FromUnsignedLong(id);
+}
+
+PyObject* world_remove_carrier(PyObject* o, PyObject* const* args, Py_ssize_t n) {
+    WorldObject* self = (WorldObject*)o;
+    uint32_t id = 0;
+    if (!check_args(n, 1, 1, "remove_carrier") || !as_u32(args[0], &id) || !WORLD_IDLE(self)) return NULL;
+    return PyBool_FromLong(fsim_world_remove_carrier(self->world, id) == FSIM_OK);
+}
+
+PyObject* world_carriers(PyObject* o, PyObject* const* args, Py_ssize_t n) {
+    WorldObject* self = (WorldObject*)o;
+    (void)args;
+    if (!check_args(n, 0, 0, "carriers")) return NULL;
+    const uint32_t count = fsim_world_carrier_count(self->world);
+    PyObject* list = PyList_New(0);
+    if (!list) return NULL;
+    for (uint32_t i = 0; i < count; ++i) {
+        fsim_carrier_state st;
+        fsim_carrier_state_init(&st);
+        if (fsim_world_carrier_at(self->world, i, &st) != FSIM_OK) {
+            Py_DECREF(list);
+            return fail();
+        }
+        PyObject* item = carrier_state_tuple(&st);
+        if (!item || PyList_Append(list, item) < 0) {
+            Py_XDECREF(item);
+            Py_DECREF(list);
+            return NULL;
+        }
+        Py_DECREF(item);
+    }
+    return list;
+}
+
+PyObject* world_carrier_state(PyObject* o, PyObject* const* args, Py_ssize_t n) {
+    WorldObject* self = (WorldObject*)o;
+    uint32_t id = 0;
+    if (!check_args(n, 1, 1, "carrier_state") || !as_u32(args[0], &id)) return NULL;
+    fsim_carrier_state st;
+    fsim_carrier_state_init(&st);
+    const int rc = fsim_world_carrier_state(self->world, id, &st);
+    if (rc == FSIM_NOT_ALLOWED) return fail();
+    if (rc != FSIM_OK) Py_RETURN_NONE;
+    return carrier_state_tuple(&st);
+}
+
+PyObject* world_carrier_overlay(PyObject* o, PyObject* const* args, Py_ssize_t n) {
+    WorldObject* self = (WorldObject*)o;
+    uint32_t id = 0;
+    if (!check_args(n, 1, 1, "carrier_overlay") || !as_u32(args[0], &id)) return NULL;
+    fsim_carrier_overlay ov;
+    fsim_carrier_overlay_init(&ov);
+    const int rc = fsim_world_carrier_overlay(self->world, id, &ov);
+    if (rc == FSIM_NOT_ALLOWED) return fail();
+    if (rc != FSIM_OK) Py_RETURN_NONE;
+    PyObject* we = PyTuple_New(4);
+    PyObject* wh = PyTuple_New(4);
+    PyObject* wt = double_tuple(ov.wire_tension_n, 4);
+    PyObject* cf = PyTuple_New(4);
+    PyObject* cp = double_tuple(ov.catapult_shuttle_progress, 4);
+    if (!we || !wh || !wt || !cf || !cp) {
+        Py_XDECREF(we); Py_XDECREF(wh); Py_XDECREF(wt); Py_XDECREF(cf); Py_XDECREF(cp);
+        return NULL;
+    }
+    for (Py_ssize_t i = 0; i < 4; ++i) {
+        PyTuple_SetItem(we, i, PyBool_FromLong(ov.wire_engaged[i] != 0));
+        PyTuple_SetItem(cf, i, PyBool_FromLong(ov.catapult_firing[i] != 0));
+        PyObject* pt = double_tuple(ov.wire_hook_ship_local[i], 3);
+        if (!pt) {
+            Py_DECREF(we); Py_DECREF(wh); Py_DECREF(wt); Py_DECREF(cf); Py_DECREF(cp);
+            return NULL;
+        }
+        PyTuple_SetItem(wh, i, pt);
+    }
+    return Py_BuildValue("(INNNNNdOO)", ov.carrier_id, we, wh, wt, cf, cp, ov.meatball_norm,
+                         ov.wave_off_lights ? Py_True : Py_False, ov.cut_lights ? Py_True : Py_False);
+}
+
+PyObject* world_arm_carrier_catapult(PyObject* o, PyObject* const* args, Py_ssize_t n) {
+    WorldObject* self = (WorldObject*)o;
+    uint32_t id = 0;
+    int cat_index = 0;
+    double target_speed = 0.0;
+    if (!check_args(n, 1, 3, "arm_carrier_catapult") || !as_u32(args[0], &id) || !WORLD_IDLE(self)) return NULL;
+    if (n >= 2 && !as_int(args[1], &cat_index)) return NULL;
+    if (n >= 3) {
+        target_speed = PyFloat_AsDouble(args[2]);
+        if (target_speed == -1.0 && PyErr_Occurred()) return NULL;
+    }
+    const int rc = fsim_world_arm_carrier_catapult(self->world, id, cat_index, target_speed);
+    if (rc == FSIM_NOT_ALLOWED) return fail();
+    return PyBool_FromLong(rc == FSIM_OK);
+}
+
+PyObject* world_fire_carrier_catapult(PyObject* o, PyObject* const* args, Py_ssize_t n) {
+    WorldObject* self = (WorldObject*)o;
+    uint32_t id = 0;
+    if (!check_args(n, 1, 1, "fire_carrier_catapult") || !as_u32(args[0], &id) || !WORLD_IDLE(self)) return NULL;
+    const int rc = fsim_world_fire_carrier_catapult(self->world, id);
+    if (rc == FSIM_NOT_ALLOWED) return fail();
+    return PyBool_FromLong(rc == FSIM_OK);
+}
+
+PyObject* world_set_carrier_hook(PyObject* o, PyObject* const* args, Py_ssize_t n) {
+    WorldObject* self = (WorldObject*)o;
+    uint32_t id = 0;
+    int deploy = 1, immediate = 0;
+    if (!check_args(n, 2, 3, "set_carrier_hook") || !as_u32(args[0], &id) || !as_int(args[1], &deploy) || !WORLD_IDLE(self)) return NULL;
+    if (n >= 3 && !as_int(args[2], &immediate)) return NULL;
+    const int rc = fsim_world_set_carrier_hook(self->world, id, deploy, immediate);
+    if (rc == FSIM_NOT_ALLOWED) return fail();
+    return PyBool_FromLong(rc == FSIM_OK);
+}
+
+PyObject* world_carrier_deck_telemetry(PyObject* o, PyObject* const* args, Py_ssize_t n) {
+    WorldObject* self = (WorldObject*)o;
+    uint32_t id = 0;
+    if (!check_args(n, 1, 1, "carrier_deck_telemetry") || !as_u32(args[0], &id)) return NULL;
+    fsim_carrier_deck_telemetry tel;
+    fsim_carrier_deck_telemetry_init(&tel);
+    const int rc = fsim_world_carrier_deck_telemetry(self->world, id, &tel);
+    if (rc == FSIM_NOT_ALLOWED) return fail();
+    if (rc != FSIM_OK) Py_RETURN_NONE;
+    return Py_BuildValue("(IiiddddididdddOO)",
+                         tel.carrier_id, (int)tel.catapult_phase, (int)tel.catapult_index,
+                         tel.catapult_stroke_m, tel.catapult_force_n, tel.catapult_peak_g, tel.catapult_end_airspeed_ms,
+                         (int)tel.arrest_phase, tel.hook_deployed01, (int)tel.wire_caught,
+                         tel.wire_runout_m, tel.wire_cable_tension_n, tel.wire_peak_g, tel.relative_deck_speed_ms,
+                         tel.bolter_detected ? Py_True : Py_False, tel.on_carrier_deck ? Py_True : Py_False);
+}

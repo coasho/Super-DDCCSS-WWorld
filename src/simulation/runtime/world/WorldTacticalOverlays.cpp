@@ -5,6 +5,7 @@
 #include "simulation/mission_systems/gun/Gun.h"
 #include "simulation/mission_systems/radar/Radar.h"
 #include "simulation/mission_systems/rcs/StoreRcs.h"
+#include "simulation/mission_systems/refuel/AerialRefuel.h"
 #include "simulation/mission_systems/rf/Path.h"
 #include "foundation/core/Geodesy.h"
 #include "foundation/core/Units.h"
@@ -1071,6 +1072,145 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
         }
         if (detectImpactSurface(own) == ms::damage::SurfaceKind::Water) pr.flags |= ipc::kTactPropOverWater;
         if (ipc::validTacticalPropulsionExtV1(pr)) out.propulsion.push_back(pr);
+    }
+
+    // 8. Active Aerial Refueling Booms & Centerline Drogues (KC-135R / KC-46A, Stowed hidden)
+    for (std::size_t s = 0; s < entries_.size() && s < states.size(); ++s) {
+        if (out.refuels.size() >= ipc::kMaxTacticalRefuelsV1) break;
+        const Entry* e = entries_[s].get();
+        if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || states[s].crashed) continue;
+        const sim::VehicleState& own = states[s];
+
+        std::uint16_t demandPayload = 0;
+        ms::RefuelTransferDemand activeDemand{};
+        const bool hasDemand = e->ms.refuelTransferDemand(demandPayload, activeDemand) && activeDemand.active;
+
+        for (const auto& p : e->ms.payloads()) {
+            if (p.family != ms::Family::Refuel) continue;
+            if (out.refuels.size() >= ipc::kMaxTacticalRefuelsV1) break;
+            const auto rep = e->ms.report(p.index);
+            const int stateInt = static_cast<int>(std::lround(findReportVal(rep, "state", 0.0)));
+            if (stateInt <= static_cast<int>(ms::RefuelStateV1::Stowed) ||
+                stateInt > static_cast<int>(ms::RefuelStateV1::Breakaway)) {
+                continue;
+            }
+            const int methodInt = static_cast<int>(std::lround(findReportVal(rep, "method", 0.0)));
+            const bool isDrogue = (methodInt == static_cast<int>(ms::RefuelMethodV1::ProbeAndDrogue));
+            const ms::Card* card = e->ms.card(p.index);
+            const ms::RefuelEnvelopeV1 env = card ? ms::refuel::envelopeOf(*card) : ms::RefuelEnvelopeV1{};
+
+            double pivotOff[3]{};
+            ms::geom::toEcef(own, env.pivotBodyM, pivotOff);
+
+            ipc::TacticalRefuelWireV1 rf{};
+            rf.tankerSlot = static_cast<std::uint32_t>(s);
+            rf.tankerVehicleId = e->info.id;
+            rf.state = static_cast<std::uint8_t>(stateInt);
+            rf.method = isDrogue ? ipc::kTactRefuelMethodDrogue : ipc::kTactRefuelMethodBoom;
+            for (int k = 0; k < 3; ++k) rf.pivotEcef[k] = own.positionEcef[k] + pivotOff[k];
+            rf.transferRateKgS = static_cast<float>(std::max(0.0, findReportVal(rep, "actual_transfer_rate_kg_s", 0.0)));
+
+            // Extension fraction for smooth Deploying animation (falls back to 1.0 once Ready/Contact/Breakaway)
+            double deploy01 = 1.0;
+            if (stateInt == static_cast<int>(ms::RefuelStateV1::Deploying)) {
+                deploy01 = 0.5;
+                for (const auto& act : e->ms.activities()) {
+                    if (act.payload == p.index && act.state == control::ActivityState::Active &&
+                        std::isfinite(act.percent)) {
+                        deploy01 = std::clamp(act.percent * 0.01, 0.05, 1.0);
+                        break;
+                    }
+                }
+            }
+            rf.deployProgress01 = static_cast<float>(deploy01);
+
+            bool haveTip = false;
+            if (stateInt == static_cast<int>(ms::RefuelStateV1::Contact) && hasDemand &&
+                demandPayload == p.index && activeDemand.receiver != 0u) {
+                if (const Entry* rec = entry(activeDemand.receiver);
+                    rec && rec->info.alive && rec->slot < states.size() && !states[rec->slot].crashed) {
+                    const sim::VehicleState& rSt = states[rec->slot];
+                    // Match AerialRefuel::evaluateRefuelContact receptacleFwdM = 2.0 m along receiver +x body axis
+                    const double recBody[3] = {2.0, 0.0, 0.0};
+                    double recOff[3]{};
+                    ms::geom::toEcef(rSt, recBody, recOff);
+                    for (int k = 0; k < 3; ++k) rf.tipEcef[k] = rSt.positionEcef[k] + recOff[k];
+                    rf.receiverSlot = static_cast<std::uint32_t>(rec->slot);
+                    rf.receiverVehicleId = rec->info.id;
+
+                    const double deltaEcef[3] = {
+                        rf.tipEcef[0] - rf.pivotEcef[0],
+                        rf.tipEcef[1] - rf.pivotEcef[1],
+                        rf.tipEcef[2] - rf.pivotEcef[2]};
+                    double deltaBody[3]{};
+                    ms::geom::toBody(own, deltaEcef, deltaBody);
+                    const double aft = -deltaBody[0];
+                    const double right = deltaBody[1];
+                    const double down = deltaBody[2];
+                    const double len = std::sqrt(aft * aft + right * right + down * down);
+                    if (std::isfinite(len) && len > 0.5) {
+                        rf.boomLengthM = static_cast<float>(len);
+                        rf.boomAzRad = static_cast<float>(std::atan2(right, std::max(aft, 1e-3)));
+                        rf.boomElRad = static_cast<float>(std::atan2(-down, std::hypot(aft, right)));
+                        haveTip = true;
+                    }
+                }
+            }
+
+            if (!haveTip) {
+                if (isDrogue) {
+                    const double hoseScale = (stateInt == static_cast<int>(ms::RefuelStateV1::Deploying))
+                                                 ? (0.18 + 0.82 * deploy01)
+                                                 : (stateInt == static_cast<int>(ms::RefuelStateV1::Breakaway) ? 0.88 : 1.0);
+                    const double hoseLen = std::max(2.0, env.drogueHoseLengthM * hoseScale);
+                    const double dropZ = env.drogueDropZBodyM * hoseScale;
+                    const double tipBody[3] = {-hoseLen, 0.0, dropZ};
+                    double tipOff[3]{};
+                    ms::geom::toEcef(own, tipBody, tipOff);
+                    for (int k = 0; k < 3; ++k) rf.tipEcef[k] = rf.pivotEcef[k] + tipOff[k];
+                    rf.boomLengthM = static_cast<float>(std::hypot(hoseLen, dropZ));
+                    rf.boomAzRad = 0.0f;
+                    rf.boomElRad = static_cast<float>(std::atan2(-dropZ, hoseLen));
+                } else {
+                    const double nomLen = std::clamp(env.boomMinLengthM + 1.8, env.boomMinLengthM, env.boomMaxLengthM);
+                    const double nomEl = 0.5 * (env.boomElMinRad + env.boomElMaxRad); // ~ -30 deg
+                    double len = nomLen;
+                    double az = 0.0;
+                    double el = nomEl;
+                    if (stateInt == static_cast<int>(ms::RefuelStateV1::Deploying)) {
+                        len = env.boomMinLengthM * (0.72 + 0.28 * deploy01);
+                        el = (-0.10) + (nomEl - (-0.10)) * deploy01;
+                    } else if (stateInt == static_cast<int>(ms::RefuelStateV1::Breakaway)) {
+                        len = env.boomMinLengthM * 0.90;
+                        el = -0.24; // Pull boom up smoothly away from receiver on breakaway
+                    } else {
+                        // Ready: smoothly track an approaching receiver within boom slew envelope
+                        const double repLen = findReportVal(rep, "boom_length_m", std::numeric_limits<double>::quiet_NaN());
+                        const double repAz = findReportVal(rep, "boom_az_rad", std::numeric_limits<double>::quiet_NaN());
+                        const double repEl = findReportVal(rep, "boom_el_rad", std::numeric_limits<double>::quiet_NaN());
+                        if (std::isfinite(repLen) && repLen > 2.0 && repLen < 42.0 &&
+                            std::isfinite(repAz) && std::isfinite(repEl)) {
+                            len = std::clamp(repLen, env.boomMinLengthM, std::min(env.boomMaxLengthM, nomLen + 1.5));
+                            az = std::clamp(repAz, -env.boomAzLimitRad, env.boomAzLimitRad);
+                            el = std::clamp(repEl, env.boomElMinRad, env.boomElMaxRad);
+                        }
+                    }
+                    const double cEl = std::cos(el);
+                    const double tipBody[3] = {
+                        -len * cEl * std::cos(az),
+                         len * cEl * std::sin(az),
+                        -len * std::sin(el)};
+                    double tipOff[3]{};
+                    ms::geom::toEcef(own, tipBody, tipOff);
+                    for (int k = 0; k < 3; ++k) rf.tipEcef[k] = rf.pivotEcef[k] + tipOff[k];
+                    rf.boomLengthM = static_cast<float>(len);
+                    rf.boomAzRad = static_cast<float>(az);
+                    rf.boomElRad = static_cast<float>(el);
+                }
+            }
+
+            if (ipc::validTacticalRefuelV1(rf)) out.refuels.push_back(rf);
+        }
     }
 
     return out;

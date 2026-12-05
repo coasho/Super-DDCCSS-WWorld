@@ -48,6 +48,9 @@ public:
                vsg::ref_ptr<vsg::ImageInfo> sceneColour = {},
                vsg::ref_ptr<vsg::ImageInfo> vehicleDepth = {});
 
+    /// Initialize CPU vertex staging buffers without a Vulkan pipeline (for headless unit tests).
+    bool initCpuOnlyForTest();
+
     /// Park switch disabled after Viewer::setScene() pipeline compilation (0.0 ms when OFF).
     void compiled();
 
@@ -95,6 +98,15 @@ private:
     void pushRingRibbon(const vsg::dvec3& center, const vsg::dvec3& axisU, const vsg::dvec3& axisV,
                         double radiusU, double radiusV, double halfWidthM, int segments,
                         const vsg::vec4& color, float dashFreq, float lineRole = 1.0f) noexcept;
+    void pushCylinder(const vsg::dvec3& p0, const vsg::dvec3& p1, double r0, double r1, int sides,
+                      const vsg::vec4& color, const vsg::vec4& params,
+                      float rNorm0 = 0.0f, float rNorm1 = 1.0f) noexcept;
+    void pushAirfoilFin(const vsg::dvec3& rootLead, const vsg::dvec3& rootTrail,
+                        const vsg::dvec3& tipLead, const vsg::dvec3& tipTrail,
+                        const vsg::dvec3& normalDir, double halfThickM,
+                        const vsg::vec4& color, const vsg::vec4& params) noexcept;
+    void pushGlowSphere(const vsg::dvec3& center, double radiusM,
+                        const vsg::vec4& color, float pulseHz) noexcept;
 
     void emitRadars(const ipc::TacticalOverlayFrameV1& frame, Span<const sim::VehicleState> states,
                     const std::vector<unsigned char>& alive, const std::vector<Side>& sides, int selectedSlot);
@@ -105,6 +117,8 @@ private:
                      const std::vector<unsigned char>& alive, int selectedSlot);
     void emitLinks(const ipc::TacticalOverlayFrameV1& frame, const std::vector<Side>& sides, int selectedSlot);
     void emitSwaths(const ipc::TacticalOverlayFrameV1& frame, int selectedSlot);
+    void emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span<const sim::VehicleState> states,
+                     const std::vector<unsigned char>& alive, double simTime, double wallTime);
 
     std::filesystem::path shaders_;
     bool valid_ = false;

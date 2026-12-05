@@ -47,3 +47,25 @@ LinkTrack = collections.namedtuple("LinkTrack", "source net received_s track pay
 StrikeStatus = collections.namedtuple("StrikeStatus", "phase jettison target stores weapons", module=_OWNER)
 StrikeStatus.__doc__ = """A strike's or jettison's progress (MS-7): ``phase`` "powering_up", "awaiting_consent",
 "releasing" or "done"; the stores it releases (their indices) and the weapons released so far (entity ids)."""
+
+# Dynamic 6-DOF sea-surface aircraft carrier records (fsim.ship, Range/Referee only)
+CarrierState = collections.namedtuple(
+    "CarrierState",
+    "id name sim_time_s latitude_rad longitude_rad altitude_msl_m position_ecef roll_rad pitch_rad yaw_rad "
+    "steady_heading_rad steady_speed_ms velocity_ned_ms velocity_ecef_ms rotation_ship_to_ned rotation_ship_to_ecef "
+    "sea_state foul_deck significant_wave_height_m deck_height_msl_m angled_deck_deg",
+    module=_OWNER,
+)
+CarrierOverlay = collections.namedtuple(
+    "CarrierOverlay",
+    "carrier_id wire_engaged wire_hook_ship_local wire_tension_n catapult_firing catapult_shuttle_progress "
+    "meatball_norm wave_off_lights cut_lights",
+    module=_OWNER,
+)
+CarrierDeckTelemetry = collections.namedtuple(
+    "CarrierDeckTelemetry",
+    "carrier_id catapult_phase catapult_index catapult_stroke_m catapult_force_n catapult_peak_g "
+    "catapult_end_airspeed_ms arrest_phase hook_deployed01 wire_caught wire_runout_m wire_cable_tension_n "
+    "wire_peak_g relative_deck_speed_ms bolter_detected on_carrier_deck",
+    module=_OWNER,
+)
