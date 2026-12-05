@@ -12,7 +12,7 @@ Do not read, search, enumerate, traverse or modify any directory named .codex or
 
 Do not inspect or modify other worktrees. Scope searches to explicit allowed project paths; avoid broad filesystem or repository enumeration that could enter an excluded directory. Exclude every .codex directory before a permitted recursive source search. Use the tracked project documents and this file instead of profile memory lookup.
 
-Work on main. Do not create branches or worktrees. Verify the current branch before changing files and preserve unrelated working-tree changes. Stage only reviewed feature-owned files and inspect the staged diff.
+Parallel `/swarm` shared-worktree (`workspace: "share"`) execution is authorized when explicitly invoked by the user: each author worker operates in its isolated shared worktree on strictly disjoint owned paths and commits locally; the integrator merges reviewed worker commits onto `main` in the primary workspace. Outside active `/swarm` author worktrees, work directly on `main` and do not manually create unmanaged branches or worktrees. Preserve unrelated working-tree changes, stage only reviewed feature-owned files and inspect the staged diff.
 
 Maintained code, documentation, tests, metadata and commit messages are English. Viewer UI text is Simplified Chinese (zh-CN). All communication with Claude, including prompts and handoffs, is English.
 
@@ -72,18 +72,14 @@ Keep actor endpoint proxies separate from Range/referee handles. Strict actor pr
 
 ## Scheduling, files and verification
 
-All visual runs must use fullscreen at the primary display resolution and real
-time (1x). Keep the complete scene enabled: Earth imagery, terrain, clouds,
-sunlight, aircraft shadows, exhaust/condensation/contrails and native
-explosion/fire/smoke effects. Do not add windowed, accelerated or reduced-effects
-branches to visual acceptance tools. Verify actual presentation, not only option
-values. Preserve native outcomes: a miss must not be made into a hit or explosion.
+Visual acceptance runs conducted by the user or dedicated visual sign-off use fullscreen at the primary display resolution and real time (1x) with the complete Realistic scene enabled (Earth imagery, terrain, clouds, sunlight, aircraft shadows, exhaust/condensation/contrails and native explosion/fire/smoke effects). An explicit user-selectable Tacview-style tactical observation mode (cloud/smoke stripping, 3-D flight ribbons, clean tactical rendering) is permitted in the Viewer UI and CLI alongside the default Realistic mode. Preserve native outcomes: a miss must not be made into a hit or explosion.
 
-Record exact path/symbol allowlists and main HEAD before each feature. Shared World/MaCore/Agent/adapters/schema references/CMake/boundary files have one active feature owner per exclusive write window. Integrate reviewed patches at recorded handoffs; never edit shared paths concurrently. Record interfaces, changed symbols, fixtures, pending gates and commit/diff at each handoff.
+Record exact path/symbol allowlists before each feature. During parallel `/swarm` execution, assign strictly disjoint file paths to each `share` worktree author so shared `World`/`MaCore`/`Agent`/`adapters`/CMake/boundary files never have two concurrent writers; cross-cutting glue is integrated serially onto `main` by the designated integrator.
 
-Use exclusive implementation windows. Stop and release the write/build slots after each handoff. Resume only when the user relays the next assignment and its dependencies are accepted. The user relays prompts and handoffs; do not contact external workers directly.
-
-Acquire the exclusive serial native configure/build/test slot before execution; pause other writes to its build inputs. Each feature owner may execute its own native gates while holding that slot. Use one GUI slot for a complete Viewer scenario. Do not run competing viewers or CMake writers.
+**Host resource & lightweight automation throttling (`16 vCPU / 31 GB RAM` guard):**
+- Each parallel worktree MUST cap build parallelism to `-j 3` (e.g. `.\fsim.cmd build --target <narrow_target> -- -j 3`) and build only the narrow target(s) required for its slice — never run full-repo `-j 16` builds concurrently across worktrees.
+- Automated worker verification MUST run only fast, lightweight targeted unit tests (`< 15 s`, single Catch2 `[tag]` or single Python `unittest` module); NEVER run `fleet`, `hangar`, `perf`, or full CTest suites during automated parallel work.
+- Automated background workers MUST NOT launch fullscreen GUI windows (`flightsim-viewer` or `desktop-gui` MCP); final interactive visual acceptance is reserved for the user after integration completes.
 
 Use existing UCRT64 presets/launcher. Tools, environments and caches belong under D:/ENV. Set TMP, TEMP and TORCH_EXTENSIONS_DIR to D:/ENV/tmp before compilation. Read upstream README support matrices before varying dependency/toolchain versions.
 
@@ -95,4 +91,4 @@ Noncombat acceptance includes delivered P2P tracks, typed C2 roles/tasks, config
 
 Use the dated [Viewer evidence](docs/sdk/viewer-validation.md) as existing diagnostic evidence. Do not relabel a diagnostic baseline as installed public-endpoint joint acceptance. Consume current required visual evidence at full-program integration; record missing cases as pending. Preserve native outcome meanings without inventing mission success, breakup or crash.
 
-Stop this SDK architecture program after J1-J10, current compatibility/full regression, installed consumer provenance and complete Viewer acceptance. Formal MA implementation and DRL training are subsequent upper-layer work.
+Current authorized post-v1.0.0 platform expansion covers AI-era product usability (declarative scenario specs, Viewer Scenario Hub, Python/CLI arena entry), Tacview-style tactical observation mode, physically grounded takeoff/landing friction smoke & graded scrape/bump mechanics, aircraft-to-aircraft mid-air physical collision, dynamic sea-surface aircraft carrier launch & recovery, special-mission aircraft factual capabilities (aerial refueling, AWACS relay/IFF, COMINT/airdrop), and operational A-GRA VI/MS/Peer completion.
