@@ -1,0 +1,137 @@
+{
+  "schema": "fsim.scenario.v1",
+  "id": "dogfight_wvr_2v2",
+  "title_zh": "2v2 近距格斗 (F-16C / F/A-18C vs MiG-29A / Su-27S)",
+  "title_en": "2v2 WVR Close-In Dogfight",
+  "summary_zh": "6 km 视距内交叉迎头进入大过载格斗，推荐开启 Tacview 模式与「过载 G / 马赫数」着色，直观观察滚转带、垂线幕帘与能量机动。",
+  "category_zh": "近距格斗",
+  "difficulty": "standard",
+  "recommended_view_mode": "tacview",
+  "duration_s": 120.0,
+  "world": {
+    "dt": 0.008333333333333333,
+    "frame_skip": 2,
+    "seed": 505,
+    "destruction_mode": "lightweight_debris"
+  },
+  "environment": {
+    "weather_preset": "clear",
+    "cloud_cover": 0.05,
+    "cloud_base_m": 3000.0,
+    "visibility_m": 50000.0,
+    "wind_direction_deg": 270.0,
+    "wind_speed_ms": 4.0,
+    "precipitation": 0.0,
+    "sea_state": 1,
+    "solar_local_hours": 14.0
+  },
+  "theatre": {
+    "name": "Coastal WVR ACM Arena",
+    "center_lat_deg": 37.60,
+    "center_lon_deg": -122.55
+  },
+  "teams": [
+    {"id": "blue", "name_zh": "蓝方格斗双机", "color": "#38B6FF"},
+    {"id": "red", "name_zh": "红方格斗双机", "color": "#FF4D4D"}
+  ],
+  "datalinks": [
+    {
+      "name": "blue-wvr",
+      "side": "blue",
+      "range_m": 120000.0,
+      "members": ["blue-viper-1", "blue-hornet-2"],
+      "dissemination": {"position_period_s": 0.5, "status_period_s": 1.0, "tracks_period_s": 0.5}
+    },
+    {
+      "name": "red-wvr",
+      "side": "red",
+      "range_m": 120000.0,
+      "members": ["red-fulcrum-1", "red-flanker-2"],
+      "dissemination": {"position_period_s": 0.5, "status_period_s": 1.0, "tracks_period_s": 0.5}
+    }
+  ],
+  "c2_roles": [],
+  "aircraft": [
+    {
+      "callsign": "blue-viper-1",
+      "type": "jsbsim:f16c",
+      "side": "blue",
+      "latitude_deg": 37.604,
+      "longitude_deg": -122.585,
+      "altitude_msl_m": 4500.0,
+      "heading_deg": 90.0,
+      "airspeed_ms": 235.0,
+      "loadout": "air superiority",
+      "fuel_fraction": 0.60,
+      "behavior": "dogfight",
+      "behavior_params": {
+        "turn_direction": "left",
+        "combat_altitude_m": 4500.0,
+        "combat_speed_ms": 235.0,
+        "weapon_store": "aim-9x"
+      }
+    },
+    {
+      "callsign": "blue-hornet-2",
+      "type": "jsbsim:fa18c",
+      "side": "blue",
+      "latitude_deg": 37.596,
+      "longitude_deg": -122.592,
+      "altitude_msl_m": 4700.0,
+      "heading_deg": 90.0,
+      "airspeed_ms": 225.0,
+      "loadout": "air-to-air",
+      "fuel_fraction": 0.60,
+      "behavior": "dogfight",
+      "behavior_params": {
+        "turn_direction": "right",
+        "combat_altitude_m": 4700.0,
+        "combat_speed_ms": 225.0,
+        "weapon_store": "aim-9x"
+      }
+    },
+    {
+      "callsign": "red-fulcrum-1",
+      "type": "jsbsim:mig29a",
+      "side": "red",
+      "latitude_deg": 37.604,
+      "longitude_deg": -122.515,
+      "altitude_msl_m": 4550.0,
+      "heading_deg": 270.0,
+      "airspeed_ms": 235.0,
+      "loadout": "air-to-air",
+      "fuel_fraction": 0.60,
+      "behavior": "dogfight",
+      "behavior_params": {
+        "turn_direction": "right",
+        "combat_altitude_m": 4550.0,
+        "combat_speed_ms": 235.0,
+        "weapon_store": "r-73"
+      }
+    },
+    {
+      "callsign": "red-flanker-2",
+      "type": "jsbsim:su27s",
+      "side": "red",
+      "latitude_deg": 37.596,
+      "longitude_deg": -122.508,
+      "altitude_msl_m": 4750.0,
+      "heading_deg": 270.0,
+      "airspeed_ms": 230.0,
+      "loadout": "air-to-air",
+      "fuel_fraction": 0.60,
+      "behavior": "dogfight",
+      "behavior_params": {
+        "turn_direction": "left",
+        "combat_altitude_m": 4750.0,
+        "combat_speed_ms": 230.0,
+        "weapon_store": "r-73"
+      }
+    }
+  ],
+  "criteria": {
+    "win_condition": "eliminate_opposing_fighters",
+    "max_duration_s": 120.0,
+    "debrief_metrics": ["shots_fired", "hits", "kills", "max_load_factor_g", "min_separation_m"]
+  }
+}

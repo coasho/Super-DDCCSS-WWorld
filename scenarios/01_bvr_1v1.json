@@ -1,0 +1,103 @@
+{
+  "schema": "fsim.scenario.v1",
+  "id": "bvr_1v1_fox3",
+  "title_zh": "1v1 超视距空战 (F-16C vs Su-27S)",
+  "title_en": "1v1 BVR Fox-3 Engagement",
+  "summary_zh": "旧金山近海 45 km 对头高空遭遇战，蓝方 F-16C 对阵红方 Su-27S，挂载中距主动空空弹并启用火控雷达搜索与超视距拦截。",
+  "category_zh": "超视距空战",
+  "difficulty": "standard",
+  "recommended_view_mode": "tacview",
+  "duration_s": 180.0,
+  "world": {
+    "dt": 0.008333333333333333,
+    "frame_skip": 2,
+    "seed": 101,
+    "destruction_mode": "lightweight_debris"
+  },
+  "environment": {
+    "weather_preset": "scattered",
+    "cloud_cover": 0.35,
+    "cloud_base_m": 2200.0,
+    "visibility_m": 40000.0,
+    "wind_direction_deg": 270.0,
+    "wind_speed_ms": 8.0,
+    "precipitation": 0.0,
+    "sea_state": 2,
+    "solar_local_hours": 14.0
+  },
+  "theatre": {
+    "name": "California Coast BVR Range",
+    "center_lat_deg": 37.62,
+    "center_lon_deg": -122.70
+  },
+  "teams": [
+    {"id": "blue", "name_zh": "蓝方", "color": "#38B6FF"},
+    {"id": "red", "name_zh": "红方", "color": "#FF4D4D"}
+  ],
+  "datalinks": [
+    {
+      "name": "blue-link16",
+      "side": "blue",
+      "range_m": 280000.0,
+      "members": ["blue-viper-1"],
+      "dissemination": {"position_period_s": 1.0, "status_period_s": 2.0, "tracks_period_s": 1.0}
+    },
+    {
+      "name": "red-tactical",
+      "side": "red",
+      "range_m": 280000.0,
+      "members": ["red-flanker-1"],
+      "dissemination": {"position_period_s": 1.0, "status_period_s": 2.0, "tracks_period_s": 1.0}
+    }
+  ],
+  "c2_roles": [],
+  "aircraft": [
+    {
+      "callsign": "blue-viper-1",
+      "type": "jsbsim:f16c",
+      "side": "blue",
+      "latitude_deg": 37.62,
+      "longitude_deg": -122.95,
+      "altitude_msl_m": 9000.0,
+      "heading_deg": 90.0,
+      "airspeed_ms": 280.0,
+      "loadout": "air superiority",
+      "fuel_fraction": 0.80,
+      "behavior": "bvr_patrol",
+      "behavior_params": {
+        "patrol_heading_deg": 90.0,
+        "patrol_altitude_m": 9000.0,
+        "patrol_speed_ms": 280.0,
+        "radar_search": true,
+        "engage_range_m": 55000.0,
+        "weapon_store": "aim-120c"
+      }
+    },
+    {
+      "callsign": "red-flanker-1",
+      "type": "jsbsim:su27s",
+      "side": "red",
+      "latitude_deg": 37.62,
+      "longitude_deg": -122.45,
+      "altitude_msl_m": 9200.0,
+      "heading_deg": 270.0,
+      "airspeed_ms": 285.0,
+      "loadout": "air-to-air",
+      "fuel_fraction": 0.78,
+      "behavior": "bvr_patrol",
+      "behavior_params": {
+        "patrol_heading_deg": 270.0,
+        "patrol_altitude_m": 9200.0,
+        "patrol_speed_ms": 285.0,
+        "radar_search": true,
+        "engage_range_m": 55000.0,
+        "weapon_store": "r-77m"
+      }
+    }
+  ],
+  "criteria": {
+    "win_condition": "eliminate_opposing_fighters",
+    "max_duration_s": 180.0,
+    "debrief_metrics": ["shots_fired", "hits", "kills", "min_separation_m", "fuel_remaining_kg"]
+  }
+}

@@ -1,0 +1,133 @@
+{
+  "schema": "fsim.scenario.v1",
+  "id": "tanker_refuel_wing",
+  "title_zh": "空中加油编队协同 (KC-135R / KC-46A + F-15C / F-35A)",
+  "title_en": "Aerial Refueling Tanker Wing Rendezvous",
+  "summary_zh": "KC-135R 与 KC-46A 加油机在 7,500 m 高空建立椭圆形加油航线，蓝方低油量 F-15C 与 F-35A 编队通过 Link 16 协同会合并实施空中受油。",
+  "category_zh": "特情保障",
+  "difficulty": "standard",
+  "recommended_view_mode": "realistic",
+  "duration_s": 240.0,
+  "world": {
+    "dt": 0.008333333333333333,
+    "frame_skip": 2,
+    "seed": 404,
+    "destruction_mode": "lightweight_debris"
+  },
+  "environment": {
+    "weather_preset": "few",
+    "cloud_cover": 0.25,
+    "cloud_base_m": 2400.0,
+    "visibility_m": 45000.0,
+    "wind_direction_deg": 260.0,
+    "wind_speed_ms": 11.0,
+    "precipitation": 0.0,
+    "sea_state": 2,
+    "solar_local_hours": 15.0
+  },
+  "theatre": {
+    "name": "Central California Aerial Refueling Track",
+    "center_lat_deg": 37.55,
+    "center_lon_deg": -121.90
+  },
+  "teams": [
+    {"id": "blue", "name_zh": "加油与受油编队", "color": "#38B6FF"}
+  ],
+  "datalinks": [
+    {
+      "name": "ar-track-link16",
+      "side": "blue",
+      "range_m": 250000.0,
+      "members": ["blue-shell-1", "blue-texaco-2", "blue-eagle-1", "blue-lightning-2"],
+      "dissemination": {"position_period_s": 0.5, "status_period_s": 1.0, "tracks_period_s": 0.0}
+    }
+  ],
+  "c2_roles": [],
+  "aircraft": [
+    {
+      "callsign": "blue-shell-1",
+      "type": "jsbsim:kc135r",
+      "side": "blue",
+      "latitude_deg": 37.55,
+      "longitude_deg": -121.90,
+      "altitude_msl_m": 7500.0,
+      "heading_deg": 90.0,
+      "airspeed_ms": 210.0,
+      "loadout": "",
+      "fuel_fraction": 0.90,
+      "behavior": "tanker_orbit",
+      "behavior_params": {
+        "orbit_lat_deg": 37.55,
+        "orbit_lon_deg": -121.90,
+        "orbit_altitude_m": 7500.0,
+        "orbit_radius_m": 14000.0,
+        "orbit_speed_ms": 210.0,
+        "boom_ready": true
+      }
+    },
+    {
+      "callsign": "blue-texaco-2",
+      "type": "jsbsim:kc46a",
+      "side": "blue",
+      "latitude_deg": 37.59,
+      "longitude_deg": -121.92,
+      "altitude_msl_m": 7900.0,
+      "heading_deg": 90.0,
+      "airspeed_ms": 210.0,
+      "loadout": "",
+      "fuel_fraction": 0.92,
+      "behavior": "tanker_orbit",
+      "behavior_params": {
+        "orbit_lat_deg": 37.59,
+        "orbit_lon_deg": -121.92,
+        "orbit_altitude_m": 7900.0,
+        "orbit_radius_m": 14000.0,
+        "orbit_speed_ms": 210.0,
+        "boom_ready": true
+      }
+    },
+    {
+      "callsign": "blue-eagle-1",
+      "type": "jsbsim:f15c",
+      "side": "blue",
+      "latitude_deg": 37.549,
+      "longitude_deg": -121.915,
+      "altitude_msl_m": 7470.0,
+      "heading_deg": 90.0,
+      "airspeed_ms": 212.0,
+      "loadout": "air superiority",
+      "fuel_fraction": 0.32,
+      "behavior": "tanker_orbit",
+      "behavior_params": {
+        "role": "receiver",
+        "tanker_callsign": "blue-shell-1",
+        "orbit_altitude_m": 7485.0,
+        "orbit_speed_ms": 210.0
+      }
+    },
+    {
+      "callsign": "blue-lightning-2",
+      "type": "jsbsim:f35a",
+      "side": "blue",
+      "latitude_deg": 37.588,
+      "longitude_deg": -121.940,
+      "altitude_msl_m": 7875.0,
+      "heading_deg": 90.0,
+      "airspeed_ms": 213.0,
+      "loadout": "internal air-to-air",
+      "fuel_fraction": 0.35,
+      "behavior": "tanker_orbit",
+      "behavior_params": {
+        "role": "receiver",
+        "tanker_callsign": "blue-texaco-2",
+        "orbit_altitude_m": 7885.0,
+        "orbit_speed_ms": 210.0
+      }
+    }
+  ],
+  "criteria": {
+    "win_condition": "complete_aerial_refuel",
+    "max_duration_s": 240.0,
+    "debrief_metrics": ["fuel_transferred_kg", "formation_min_sep_m", "fuel_remaining_kg"]
+  }
+}

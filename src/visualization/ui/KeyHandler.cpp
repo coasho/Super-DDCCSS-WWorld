@@ -34,6 +34,11 @@ void KeyHandler::apply(vsg::KeyPressEvent& e) {
         c.fogOfWarMode.store((c.fogOfWarMode.load(std::memory_order_relaxed) + 1) % kFogOfWarModeCount,
                              std::memory_order_relaxed);
         break;
+    case vsg::KEY_v:
+    case vsg::KEY_V:
+        c.viewMode.store((c.viewMode.load(std::memory_order_relaxed) + 1) % kViewModeCount,
+                         std::memory_order_relaxed);
+        break;
     case vsg::KEY_Minus:
         c.cameraZoom.store(1.25, std::memory_order_relaxed);
         break;

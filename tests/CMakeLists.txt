@@ -1158,9 +1158,11 @@ if(FSIM_WITH_RENDER)
     add_test(NAME mandatory_presentation COMMAND fsim_mandatory_presentation_test)
     set_tests_properties(mandatory_presentation PROPERTIES LABELS render TIMEOUT 30)
     add_executable(fsim_render_tests visualization/test_terrain_render.cpp visualization/test_vehicle_visuals.cpp visualization/test_cocip.cpp visualization/test_contrail_observed.cpp
-                                     visualization/test_gpu_timer.cpp visualization/test_vis_m14.cpp)
-    target_link_libraries(fsim_render_tests PRIVATE fsim::world fsim::core fsim::ipc Catch2::Catch2WithMain)
-    target_compile_definitions(fsim_render_tests PRIVATE FSIM_TEST_AIRCRAFT_DIR="${CMAKE_SOURCE_DIR}/aircraft")
+                                     visualization/test_gpu_timer.cpp visualization/test_vis_m14.cpp visualization/test_tacview_and_hub.cpp)
+    target_link_libraries(fsim_render_tests PRIVATE fsim::ui fsim::world fsim::core fsim::ipc Catch2::Catch2WithMain)
+    target_compile_definitions(fsim_render_tests PRIVATE
+        FSIM_TEST_AIRCRAFT_DIR="${CMAKE_SOURCE_DIR}/aircraft"
+        FSIM_TEST_SCENARIOS_DIR="${CMAKE_SOURCE_DIR}/scenarios")
     fsim_set_warnings(fsim_render_tests)
     fsim_relax_third_party_warnings(fsim_render_tests)
     # (the render label: tools/validation/testing/scopes.toml selects these on ucrt64-release for a renderer change)

@@ -58,6 +58,8 @@ enum class StudioIcon : std::uint8_t {
     Moon,
     Gear,
     Plus,
+    Tacview,
+    ScenarioHub,
     WinMinimize,
     WinToWindowed,
     WinToFullscreen,
@@ -151,6 +153,24 @@ void drawStudioIcon(ImDrawList* dl, float cx, float cy, float r, StudioIcon icon
     case StudioIcon::Plus: {
         dl->AddLine(P(0.0f, -0.68f), P(0.0f, 0.68f), col, lw * 1.1f);
         dl->AddLine(P(-0.68f, 0.0f), P(0.68f, 0.0f), col, lw * 1.1f);
+        break;
+    }
+    case StudioIcon::Tacview: {
+        // Stylized 3-D tactical flight ribbon wave + ground drop-line
+        const ImVec2 wave[4] = {P(-0.92f, 0.42f), P(-0.28f, -0.52f), P(0.32f, 0.08f), P(0.92f, -0.68f)};
+        dl->AddPolyline(wave, 4, col, 0, lw * 1.15f);
+        dl->AddLine(P(-0.28f, -0.52f), P(-0.28f, 0.84f), col, lw * 0.85f);
+        dl->AddLine(P(0.92f, -0.68f), P(0.92f, 0.84f), col, lw * 0.85f);
+        dl->AddLine(P(-0.92f, 0.84f), P(0.96f, 0.84f), col, lw * 0.85f);
+        break;
+    }
+    case StudioIcon::ScenarioHub: {
+        // 2x2 scenario card grid icon
+        const float g = 0.14f;
+        dl->AddRect(P(-0.86f, -0.86f), P(-g, -g), col, 1.2f * s, 0, lw);
+        dl->AddRect(P(g, -0.86f), P(0.86f, -g), col, 1.2f * s, 0, lw);
+        dl->AddRect(P(-0.86f, g), P(-g, 0.86f), col, 1.2f * s, 0, lw);
+        dl->AddRect(P(g, g), P(0.86f, 0.86f), col, 1.2f * s, 0, lw);
         break;
     }
     case StudioIcon::WinMinimize: {
@@ -787,6 +807,8 @@ void MonitorGui::drawLabels() const {
 
     std::vector<Box> placedEdge = dockBoxes;
     placedEdge.reserve(dockBoxes.size() + labels_.size());
+    std::vector<Box> placedOnScreen = dockBoxes;
+    placedOnScreen.reserve(dockBoxes.size() + labels_.size());
 
     auto badgeColors = [](const Label& l, ImU32& bg, ImU32& border, ImU32& fg, ImU32& accent) {
         const LabelGlyph g = resolveGlyph(l.glyph, l.iconKind);
@@ -833,20 +855,77 @@ void MonitorGui::drawLabels() const {
         badgeColors(l, bg, border, fg, accent);
 
         if (!l.offscreen) {
+            if (l.tacviewGlyph) {
+                // Velocity vector leader arrow (projected 3-D flight direction)
+                if (l.hasVelocityVec) {
+                    const float vx = l.velTipX - l.x;
+                    const float vy = l.velTipY - l.y;
+                    const float vlen = std::hypot(vx, vy);
+                    if (vlen > 4.0f) {
+                        const float ux = vx / vlen;
+                        const float uy = vy / vlen;
+                        const float nx = -uy;
+                        const float ny = ux;
+                        const ImVec2 p0(l.x, l.y);
+                        const ImVec2 p1(l.velTipX, l.velTipY);
+                        dl->AddLine(p0, p1, colour(8, 14, 22, 210), 3.4f * k);
+                        dl->AddLine(p0, p1, border, 1.8f * k);
+                        const float headLen = 6.5f * k;
+                        const float headW = 3.2f * k;
+                        const ImVec2 h0(p1.x - ux * headLen + nx * headW, p1.y - uy * headLen + ny * headW);
+                        const ImVec2 h1(p1.x - ux * headLen - nx * headW, p1.y - uy * headLen - ny * headW);
+                        dl->AddTriangleFilled(p1, h0, h1, border);
+                    }
+                }
+                // Constant-screen-pixel BVR force-colored tactical silhouette centered right on entity
+                const bool isWpn = (l.iconKind == 3u);
+                const float glyphR = (isWpn ? 7.2f : (l.selected ? 11.2f : 9.4f)) * k;
+                dl->AddCircleFilled(ImVec2(l.x, l.y), glyphR + 2.8f * k, colour(8, 14, 22, 188), 18);
+                dl->AddCircle(ImVec2(l.x, l.y), glyphR + 2.8f * k, border, 18, (l.selected ? 2.0f : 1.3f) * k);
+                if (l.selected) {
+                    dl->AddCircle(ImVec2(l.x, l.y), glyphR + 6.0f * k, colour(255, 224, 118, 220), 20, 1.2f * k);
+                }
+                drawTacticalGlyph(dl, l.x, l.y, glyphR, l.glyph, l.iconKind, border, accent, k);
+            }
+
             const ImVec2 size = ImGui::CalcTextSize(l.text.c_str());
-            const float iconSpace = 20.0f * k;
+            const float iconSpace = l.tacviewGlyph ? 0.0f : 20.0f * k;
             const float padX = 6.0f * k;
             const float padY = 2.5f * k;
             const float boxW = iconSpace + size.x + padX * 2.0f;
             const float boxH = std::max(size.y + padY * 2.0f, 17.5f * k);
-            const ImVec2 lo(l.x + 10.0f * k, l.y - boxH * 0.5f);
+            float boxX = l.x + (l.tacviewGlyph ? 16.0f : 10.0f) * k;
+            float boxY = l.y - boxH * 0.5f;
+            if (l.tacviewGlyph) {
+                if (boxX + boxW > safeR) boxX = std::max(safeL, l.x - 16.0f * k - boxW);
+                boxY = std::clamp(boxY, safeT, std::max(safeT, safeB - boxH));
+                const float gap = 3.0f * k;
+                for (int iter = 0; iter < 8; ++iter) {
+                    bool hit = false;
+                    for (const auto& b : placedOnScreen) {
+                        if (boxX < b.x1 + gap && boxX + boxW + gap > b.x0 && boxY < b.y1 + gap && boxY + boxH + gap > b.y0) {
+                            if (b.y1 + gap + boxH <= safeB) boxY = b.y1 + gap;
+                            else boxY = std::max(safeT, b.y0 - boxH - gap);
+                            hit = true;
+                            break;
+                        }
+                    }
+                    if (!hit) break;
+                }
+                placedOnScreen.push_back({boxX, boxY, boxX + boxW, boxY + boxH});
+            }
+            const ImVec2 lo(boxX, boxY);
             const ImVec2 hi(lo.x + boxW, lo.y + boxH);
+            const float anchorEdgeX = (lo.x >= l.x) ? lo.x : hi.x;
+            const float anchorEdgeY = (lo.y + hi.y) * 0.5f;
 
             dl->AddRectFilled(lo, hi, bg, 3.5f * k);
             dl->AddRect(lo, hi, border, 3.5f * k, 0, (l.selected ? 1.5f : 1.0f) * k);
-            dl->AddLine(ImVec2(l.x, l.y), ImVec2(lo.x, l.y), border, 1.3f * k);
+            dl->AddLine(ImVec2(l.x, l.y), ImVec2(anchorEdgeX, anchorEdgeY), border, 1.25f * k);
 
-            drawTacticalGlyph(dl, lo.x + padX + 7.2f * k, l.y, 6.6f * k, l.glyph, l.iconKind, fg, accent, k);
+            if (!l.tacviewGlyph) {
+                drawTacticalGlyph(dl, lo.x + padX + 7.2f * k, l.y, 6.6f * k, l.glyph, l.iconKind, fg, accent, k);
+            }
             dl->AddText(ImVec2(lo.x + padX + iconSpace, lo.y + (boxH - size.y) * 0.5f), fg, l.text.c_str());
             continue;
         }
@@ -1106,6 +1185,12 @@ void MonitorGui::drawMonitor() const {
     const int curResPreset = std::clamp(controls_->renderResolution.load(std::memory_order_relaxed),
                                         0, kRenderResolutionPresetCount - 1);
     const bool isFullscreen = controls_->windowIsFullscreen.load(std::memory_order_relaxed);
+    const EffectiveViewState effView = resolveEffectiveViewState(*controls_);
+    const bool isTacview = effView.isTacview;
+    std::uint32_t tacFlags = controls_->tacviewFlags.load(std::memory_order_relaxed) & kTacviewAllFlags;
+    int ribColor = effView.ribbonColorMode;
+    float ribLen = effView.ribbonLengthSeconds;
+    bool hubOpen = controls_->scenarioHubOpen.load(std::memory_order_relaxed);
 
     // Format Right-Zone dynamic button strings & pre-measure exact Right Zone width.
     const char* camShort[] = {"追踪", "环绕", "总览", "自由"};
@@ -1113,7 +1198,14 @@ void MonitorGui::drawMonitor() const {
     if (alignNose && (camMode == 0 || camMode == 1)) std::snprintf(camText, sizeof camText, "%s·视线", camShort[camMode]);
     else std::snprintf(camText, sizeof camText, "%s", camShort[camMode]);
 
-    const unsigned activeLayerCount = countBits(mask) + countBits(engMask) + (clearClouds ? 1u : 0u);
+    const char* viewPillLabel = isTacview ? "Tacview" : "写实";
+    const float viewPillW = measureGhost(StudioIcon::Tacview, viewPillLabel, false);
+    const float viewDropW = std::round(18.0f * s);
+    const float viewGroupW = viewPillW + viewDropW;
+
+    const unsigned activeLayerCount = countBits(mask) + countBits(engMask) + (clearClouds ? 1u : 0u) +
+                                      (effView.stripClouds ? 1u : 0u) + (effView.stripSmoke ? 1u : 0u) +
+                                      (effView.showRibbons ? 1u : 0u);
     char layerText[40];
     if (activeLayerCount > 0u) {
         std::snprintf(layerText, sizeof layerText, compact ? "图层 (%u)" : "3-D 图层 (%u)", activeLayerCount);
@@ -1142,7 +1234,7 @@ void MonitorGui::drawMonitor() const {
     const float winBtnW = std::round((compact ? 30.0f : 36.0f) * s);
     const float winGroupW = winBtnW * 3.0f;
 
-    const float rightZoneW = camW + gapTool + resetW + sepPad * 2.0f + layerW +
+    const float rightZoneW = viewGroupW + sepPad * 2.0f + camW + gapTool + resetW + sepPad * 2.0f + layerW +
                              (compact ? 0.0f : (gapTool + fowW)) + sepPad * 2.0f +
                              clockW + gapTool + gearW + sepPad * 2.0f + winGroupW;
     const float rightZoneX = std::max(0.0f, barW - rightZoneW);
@@ -1202,6 +1294,26 @@ void MonitorGui::drawMonitor() const {
         dl->AddCircleFilled(ImVec2(curX + dotR, barH * 0.5f), dotR, dotCol, 12);
         dl->AddText(ImVec2(curX + dotR * 2.0f + 5.5f * s, textY), fpsCol, fpsBuf);
         curX += fpsBlockW;
+    }
+
+    // Scenario Hub quick-entry Studio button ("想定库")
+    {
+        const char* hubTxt = compact ? "" : "想定库";
+        const float hubW = measureGhost(StudioIcon::ScenarioHub, hubTxt, false);
+        if (curX + sepPad * 2.0f + hubW <= leftHardLimitX) {
+            curX += sepPad;
+            drawStudioHairline(dl, curX, barH, s);
+            curX += sepPad;
+            if (drawGhostBtn("##scenario_hub_btn", curX, hubW, StudioIcon::ScenarioHub,
+                             colour(96, 212, 255, 240), hubTxt, false, hubOpen ? 1 : 0)) {
+                hubOpen = !hubOpen;
+                controls_->scenarioHubOpen.store(hubOpen, std::memory_order_relaxed);
+            }
+            if (ImGui::IsItemHovered()) {
+                studioTooltip("打开 / 关闭交互式想定库（一键切换空战、航母、加油与靶场想定）");
+            }
+            curX += hubW;
+        }
     }
 
     // Focus target quick-switch Ghost button with faction tactical silhouette glyph
@@ -1483,9 +1595,93 @@ void MonitorGui::drawMonitor() const {
     }
 
     // =========================================================================
-    // RIGHT ZONE: Camera | 3-D Layers | Fog-of-War | Solar Clock | Settings | Window Controls
+    // RIGHT ZONE: ViewMode (写实 / Tacview) | Camera | 3-D Layers | Fog-of-War | Solar Clock | Settings | Window Controls
     // =========================================================================
     float rx = rightZoneX;
+
+    // Split pill: left half toggles Realistic <-> Tacview [V], right chevron opens Tacview customization popup.
+    {
+        const float viewAnchorX = rx;
+        if (drawGhostBtn("##view_mode_toggle", rx, viewPillW, StudioIcon::Tacview,
+                         isTacview ? colour(110, 244, 232, 255) : colour(168, 198, 224, 235),
+                         viewPillLabel, false, isTacview ? 2 : 0)) {
+            controls_->viewMode.store(isTacview ? static_cast<int>(ViewMode::Realistic)
+                                                : static_cast<int>(ViewMode::Tacview),
+                                      std::memory_order_relaxed);
+        }
+        if (ImGui::IsItemHovered()) {
+            studioTooltip(isTacview ? "当前：Tacview 战术观测模式（点击或按 [V] 切回写实模式）"
+                                    : "当前：完整写实模式（点击或按 [V] 一键切换 Tacview 战术观测模式）");
+        }
+        rx += viewPillW;
+        if (drawGhostBtn("##view_mode_menu", rx, viewDropW, StudioIcon::None, 0u, "", true, isTacview ? 2 : 0)) {
+            ImGui::OpenPopup("tacview_mode_popup");
+        }
+        if (ImGui::IsItemHovered()) studioTooltip("配置 Tacview 除云除烟、3-D 姿态轨迹带、高度幕帘与着色模式");
+        rx += viewDropW;
+
+        if (beginStudioPopup("tacview_mode_popup", viewAnchorX, popupY, s)) {
+            ImGui::TextDisabled("观测模式 [V]（默认完整写实 · 可一键切换 Tacview 战术视图）");
+            if (ImGui::RadioButton("完整写实模式 (Realistic)", !isTacview)) {
+                controls_->viewMode.store(static_cast<int>(ViewMode::Realistic), std::memory_order_relaxed);
+            }
+            ImGui::SameLine();
+            if (ImGui::RadioButton("Tacview 战术模式", isTacview)) {
+                controls_->viewMode.store(static_cast<int>(ViewMode::Tacview), std::memory_order_relaxed);
+            }
+            ImGui::Separator();
+            ImGui::TextDisabled("除云除烟与简洁渲染（关闭项均为 0 ms GPU 开销）");
+            auto tacCheck = [&](const char* label, std::uint32_t bit) {
+                bool on = (tacFlags & bit) != 0u;
+                if (ImGui::Checkbox(label, &on)) {
+                    if (on) tacFlags |= bit;
+                    else tacFlags &= ~bit;
+                    controls_->tacviewFlags.store(tacFlags, std::memory_order_relaxed);
+                }
+            };
+            if (isTacview) {
+                tacCheck("除云：隐藏体积云与云影 (0 ms)", kTacviewStripClouds);
+                tacCheck("除烟：隐藏尾迹、火箭烟、火球烟与热浪 (0 ms)", kTacviewStripSmoke);
+                tacCheck("3-D 姿态飞行轨迹带（翼展滚转带 + 中心脊线）", kTacviewFlightRibbons);
+                tacCheck("高度垂线幕帘与地面投影标记", kTacviewAltCurtain);
+                tacCheck("高对比战术地面参考网格与距离环", kTacviewTacticalGrid);
+                tacCheck("BVR 恒定像素战术图标、速度矢量与呼号标牌", kTacviewBvrGlyphs);
+            } else {
+                bool mClouds = controls_->manualStripClouds.load(std::memory_order_relaxed);
+                bool mSmoke = controls_->manualStripSmoke.load(std::memory_order_relaxed);
+                bool mRib = controls_->manualFlightRibbons.load(std::memory_order_relaxed);
+                if (ImGui::Checkbox("写实模式下除云（隐藏体积云 · 0 ms）", &mClouds)) {
+                    controls_->manualStripClouds.store(mClouds, std::memory_order_relaxed);
+                }
+                if (ImGui::Checkbox("写实模式下除烟（隐藏尾迹/火烟/热浪 · 0 ms）", &mSmoke)) {
+                    controls_->manualStripSmoke.store(mSmoke, std::memory_order_relaxed);
+                }
+                if (ImGui::Checkbox("写实模式下叠加 3-D 姿态飞行轨迹带", &mRib)) {
+                    controls_->manualFlightRibbons.store(mRib, std::memory_order_relaxed);
+                }
+                tacCheck("叠加高度垂线幕帘", kTacviewAltCurtain);
+            }
+            ImGui::Separator();
+            ImGui::TextDisabled("飞行轨迹着色方案");
+            const char* colorLabels[kRibbonColorModeCount] = {"红蓝阵营", "马赫数", "高度", "过载 G"};
+            for (int cm = 0; cm < kRibbonColorModeCount; ++cm) {
+                if (cm > 0) ImGui::SameLine(0.0f, 6.0f * s);
+                if (ImGui::RadioButton(colorLabels[cm], ribColor == cm)) {
+                    ribColor = cm;
+                    controls_->ribbonColorMode.store(ribColor, std::memory_order_relaxed);
+                }
+            }
+            ImGui::SetNextItemWidth(240.0f * s);
+            if (ImGui::SliderFloat("轨迹保留时长", &ribLen, 5.0f, 240.0f, "%.0f s")) {
+                controls_->ribbonLengthSeconds.store(ribLen, std::memory_order_relaxed);
+            }
+            endStudioPopup();
+        }
+    }
+
+    rx += sepPad;
+    drawStudioHairline(dl, rx, barH, s);
+    rx += sepPad;
 
     const char* camLong[] = {"追踪视角 (Chase)", "环绕视角 (Orbit)", "正北总览 (Overview)", "自由视角 (右键水平拖拽)"};
     const bool camAligned = (alignNose && (camMode == 0 || camMode == 1));
@@ -1583,6 +1779,40 @@ void MonitorGui::drawMonitor() const {
                 if (ImGui::RadioButton(fowNames[m], fowMode == m)) {
                     fowMode = m;
                     controls_->fogOfWarMode.store(fowMode, std::memory_order_relaxed);
+                }
+            }
+        }
+        ImGui::Separator();
+        ImGui::TextDisabled("除云除烟与 3-D 飞行轨迹（与顶部 写实 / Tacview 联动）");
+        {
+            bool sc = effView.stripClouds;
+            if (ImGui::Checkbox("除云（隐藏体积云 · 0 ms）##layer_sc", &sc)) {
+                if (isTacview) {
+                    if (sc) tacFlags |= kTacviewStripClouds;
+                    else tacFlags &= ~kTacviewStripClouds;
+                    controls_->tacviewFlags.store(tacFlags, std::memory_order_relaxed);
+                } else {
+                    controls_->manualStripClouds.store(sc, std::memory_order_relaxed);
+                }
+            }
+            bool ss = effView.stripSmoke;
+            if (ImGui::Checkbox("除烟（隐藏尾迹/火烟/热浪 · 0 ms）##layer_ss", &ss)) {
+                if (isTacview) {
+                    if (ss) tacFlags |= kTacviewStripSmoke;
+                    else tacFlags &= ~kTacviewStripSmoke;
+                    controls_->tacviewFlags.store(tacFlags, std::memory_order_relaxed);
+                } else {
+                    controls_->manualStripSmoke.store(ss, std::memory_order_relaxed);
+                }
+            }
+            bool sr = effView.showRibbons;
+            if (ImGui::Checkbox("3-D 姿态飞行轨迹带##layer_sr", &sr)) {
+                if (isTacview) {
+                    if (sr) tacFlags |= kTacviewFlightRibbons;
+                    else tacFlags &= ~kTacviewFlightRibbons;
+                    controls_->tacviewFlags.store(tacFlags, std::memory_order_relaxed);
+                } else {
+                    controls_->manualFlightRibbons.store(sr, std::memory_order_relaxed);
                 }
             }
         }

@@ -19,6 +19,8 @@ add_executable(flightsim-viewer
     CameraDirector.cpp
     TacticalHudBuilder.h
     TacticalHudBuilder.cpp
+    ScenarioLoader.h
+    ScenarioLoader.cpp
     ViewerTelemetry.h
     ViewerTelemetry.cpp
     StrikeCapture.h)

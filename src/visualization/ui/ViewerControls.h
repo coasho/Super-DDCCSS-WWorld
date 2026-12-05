@@ -31,6 +31,34 @@ enum class FogOfWarMode : int {
 };
 inline constexpr int kFogOfWarModeCount = 3;
 
+/// Observation rendering mode: full Realistic presentation vs. Tacview-style clean tactical observation.
+enum class ViewMode : int {
+    Realistic = 0, ///< Full realistic scene (Earth imagery, terrain, clouds, contrails, volumetric fire/smoke)
+    Tacview = 1,   ///< Tacview tactical observation (cloud/smoke stripping, 3-D attitude ribbons, altitude curtains, tactical grid & BVR glyphs)
+};
+inline constexpr int kViewModeCount = 2;
+
+/// Color-mapping scheme for 3-D Tacview flight ribbons & altitude curtains.
+enum class RibbonColorMode : int {
+    Faction = 0,  ///< 红蓝阵营 (Blue/Red force affiliation + weapon gold)
+    Mach = 1,     ///< 马赫数
+    Altitude = 2, ///< 高度
+    LoadG = 3,    ///< 过载 G
+};
+inline constexpr int kRibbonColorModeCount = 4;
+
+/// Tacview-mode layer bitmask (default: all 6 enabled when ViewMode::Tacview is active).
+inline constexpr std::uint32_t kTacviewStripClouds   = 1u << 0; ///< Hide volumetric clouds & cloud shadows (0 ms GPU)
+inline constexpr std::uint32_t kTacviewStripSmoke    = 1u << 1; ///< Hide Airflow contrails/plumes, FlowVolumes fire/smoke, WingVapour heat haze (0 ms GPU)
+inline constexpr std::uint32_t kTacviewFlightRibbons = 1u << 2; ///< 3-D roll-banked attitude flight ribbons + centerline spine
+inline constexpr std::uint32_t kTacviewAltCurtain    = 1u << 3; ///< Vertical altitude curtain & drop-lines to ground/MSL datum
+inline constexpr std::uint32_t kTacviewTacticalGrid  = 1u << 4; ///< High-contrast decluttered 3-D tactical ground reference grid
+inline constexpr std::uint32_t kTacviewBvrGlyphs     = 1u << 5; ///< Constant-screen-pixel BVR tactical glyphs, velocity vectors & crisp callouts
+inline constexpr std::uint32_t kTacviewDefaultFlags  =
+    kTacviewStripClouds | kTacviewStripSmoke | kTacviewFlightRibbons |
+    kTacviewAltCurtain | kTacviewTacticalGrid | kTacviewBvrGlyphs;
+inline constexpr std::uint32_t kTacviewAllFlags      = 0x3Fu;
+
 /// Dynamic 3-D internal render resolution preset while keeping native fullscreen swapchain and razor-sharp UI.
 enum class RenderResolutionPreset : int {
     Res1K = 0, ///< 1920 x 1080 (1080p)
@@ -142,6 +170,16 @@ struct ViewerControls {
     std::atomic<float> replaySpeed{1.0f}; ///< Replay-only playback speed [0.05..2.0]; strictly ignored in live 1x mirror
     // Smooth feathered cloud clearance above the bounding region formed by all active entities (prevents distant cloud occlusion).
     std::atomic<bool> clearCloudsAboveEntities{false};
+    // Req #4 Tacview-style tactical observation mode & individual toggles (Realistic default = 100% legacy realistic behavior).
+    std::atomic<int> viewMode{static_cast<int>(ViewMode::Realistic)}; ///< 0 = Realistic, 1 = Tacview
+    std::atomic<std::uint32_t> tacviewFlags{kTacviewDefaultFlags};    ///< bitmask of kTacview* active in Tacview mode
+    std::atomic<int> ribbonColorMode{static_cast<int>(RibbonColorMode::Faction)}; ///< 0=Faction, 1=Mach, 2=Altitude, 3=LoadG
+    std::atomic<float> ribbonLengthSeconds{60.0f};                    ///< 3-D flight ribbon history length [5..240 s]
+    std::atomic<bool> manualStripClouds{false};                       ///< Realistic-mode individual cloud strip toggle
+    std::atomic<bool> manualStripSmoke{false};                        ///< Realistic-mode individual contrail/smoke strip toggle
+    std::atomic<bool> manualFlightRibbons{false};                     ///< Realistic-mode individual 3-D ribbon toggle
+    // AI-Era Interactive Scenario Hub drawer visibility toggle.
+    std::atomic<bool> scenarioHubOpen{false};
     // Scheme 3 extensible workspace, plugin panel, and panel size controls.
     std::atomic<int> workspacePreset{static_cast<int>(WorkspacePreset::AirRadar)};
     std::atomic<std::uint32_t> customPanelMask{kPanelRadar | kPanelSignal | kPanelFleet};
@@ -180,5 +218,45 @@ struct ViewerControls {
     std::atomic<double> simTime{0.0};
     std::atomic<std::uint64_t> snapshotSequence{0};
 };
+
+/// Resolved per-frame rendering toggles combining ViewMode (Realistic vs Tacview) and individual checkboxes.
+struct EffectiveViewState {
+    bool isTacview = false;
+    bool stripClouds = false;   ///< True -> hide Clouds (0 ms GPU)
+    bool stripSmoke = false;    ///< True -> hide Airflow contrails/plumes, FlowVolumes fire/smoke, WingVapour haze (0 ms GPU)
+    bool showRibbons = false;   ///< True -> draw 3-D roll-banked flight ribbons + spine
+    bool showCurtain = false;   ///< True -> draw vertical altitude curtain + drop-lines
+    bool showGrid = false;      ///< True -> draw 3-D Tacview tactical ground reference grid
+    bool showBvrGlyphs = false; ///< True -> draw constant-screen-pixel BVR glyphs, velocity vectors & crisp callout tags
+    int ribbonColorMode = static_cast<int>(RibbonColorMode::Faction);
+    float ribbonLengthSeconds = 60.0f;
+};
+
+inline EffectiveViewState resolveEffectiveViewState(const ViewerControls& c) noexcept {
+    EffectiveViewState out{};
+    const int mode = std::clamp(c.viewMode.load(std::memory_order_relaxed), 0, kViewModeCount - 1);
+    const std::uint32_t flags = c.tacviewFlags.load(std::memory_order_relaxed) & kTacviewAllFlags;
+    out.isTacview = (mode == static_cast<int>(ViewMode::Tacview));
+    out.ribbonColorMode = std::clamp(c.ribbonColorMode.load(std::memory_order_relaxed), 0, kRibbonColorModeCount - 1);
+    const float rawLen = c.ribbonLengthSeconds.load(std::memory_order_relaxed);
+    out.ribbonLengthSeconds = std::isfinite(rawLen) ? std::clamp(rawLen, 5.0f, 240.0f) : 60.0f;
+
+    if (out.isTacview) {
+        out.stripClouds = (flags & kTacviewStripClouds) != 0u;
+        out.stripSmoke = (flags & kTacviewStripSmoke) != 0u;
+        out.showRibbons = (flags & kTacviewFlightRibbons) != 0u;
+        out.showCurtain = (flags & kTacviewAltCurtain) != 0u;
+        out.showGrid = (flags & kTacviewTacticalGrid) != 0u;
+        out.showBvrGlyphs = (flags & kTacviewBvrGlyphs) != 0u;
+    } else {
+        out.stripClouds = c.manualStripClouds.load(std::memory_order_relaxed);
+        out.stripSmoke = c.manualStripSmoke.load(std::memory_order_relaxed);
+        out.showRibbons = c.manualFlightRibbons.load(std::memory_order_relaxed);
+        out.showCurtain = out.showRibbons && ((flags & kTacviewAltCurtain) != 0u);
+        out.showGrid = false;
+        out.showBvrGlyphs = false;
+    }
+    return out;
+}
 
 } // namespace fsim::ui

@@ -1,0 +1,131 @@
+{
+  "schema": "fsim.scenario.v1",
+  "id": "rcs_engineering_proving_ground",
+  "title_zh": "RCS 与航电工程验证靶场 (隐身 / 外挂 / 8发重机)",
+  "title_en": "RCS & Avionics Engineering Proving Ground",
+  "summary_zh": "F-22A、F-35A、外挂态 F-16C、8发 B-52H 与 E-7A 楔尾预警机同场编队通场，用于 3-D RCS 极瓣对比、X-Ray 质心透视与信号级多普勒验证。",
+  "category_zh": "工程靶场",
+  "difficulty": "standard",
+  "recommended_view_mode": "realistic",
+  "duration_s": 180.0,
+  "world": {
+    "dt": 0.008333333333333333,
+    "frame_skip": 2,
+    "seed": 606,
+    "destruction_mode": "lightweight_debris"
+  },
+  "environment": {
+    "weather_preset": "few",
+    "cloud_cover": 0.15,
+    "cloud_base_m": 3200.0,
+    "visibility_m": 50000.0,
+    "wind_direction_deg": 250.0,
+    "wind_speed_ms": 5.0,
+    "precipitation": 0.0,
+    "sea_state": 1,
+    "solar_local_hours": 13.0
+  },
+  "theatre": {
+    "name": "California Engineering Test Range",
+    "center_lat_deg": 37.62,
+    "center_lon_deg": -122.38
+  },
+  "teams": [
+    {"id": "blue", "name_zh": "测试机队", "color": "#38B6FF"}
+  ],
+  "datalinks": [
+    {
+      "name": "range-telemetry-link",
+      "side": "blue",
+      "range_m": 300000.0,
+      "members": ["test-wedgetail-1", "test-raptor-2", "test-viper-3", "test-buff-4"],
+      "dissemination": {"position_period_s": 1.0, "status_period_s": 2.0, "tracks_period_s": 1.0}
+    }
+  ],
+  "c2_roles": [],
+  "aircraft": [
+    {
+      "callsign": "test-wedgetail-1",
+      "type": "jsbsim:e7a",
+      "side": "blue",
+      "latitude_deg": 37.62,
+      "longitude_deg": -122.48,
+      "altitude_msl_m": 8500.0,
+      "heading_deg": 90.0,
+      "airspeed_ms": 220.0,
+      "loadout": "",
+      "fuel_fraction": 0.70,
+      "behavior": "awacs_orbit",
+      "behavior_params": {
+        "orbit_lat_deg": 37.62,
+        "orbit_lon_deg": -122.48,
+        "orbit_altitude_m": 8500.0,
+        "orbit_radius_m": 15000.0,
+        "orbit_speed_ms": 220.0,
+        "radar_search": true
+      }
+    },
+    {
+      "callsign": "test-raptor-2",
+      "type": "jsbsim:f22a",
+      "side": "blue",
+      "latitude_deg": 37.64,
+      "longitude_deg": -122.35,
+      "altitude_msl_m": 6500.0,
+      "heading_deg": 270.0,
+      "airspeed_ms": 250.0,
+      "loadout": "air superiority",
+      "fuel_fraction": 0.75,
+      "behavior": "bvr_patrol",
+      "behavior_params": {
+        "patrol_heading_deg": 270.0,
+        "patrol_altitude_m": 6500.0,
+        "patrol_speed_ms": 250.0,
+        "radar_search": true
+      }
+    },
+    {
+      "callsign": "test-viper-3",
+      "type": "jsbsim:f16c",
+      "side": "blue",
+      "latitude_deg": 37.60,
+      "longitude_deg": -122.35,
+      "altitude_msl_m": 6200.0,
+      "heading_deg": 270.0,
+      "airspeed_ms": 240.0,
+      "loadout": "external tanks",
+      "fuel_fraction": 0.78,
+      "behavior": "bvr_patrol",
+      "behavior_params": {
+        "patrol_heading_deg": 270.0,
+        "patrol_altitude_m": 6200.0,
+        "patrol_speed_ms": 240.0,
+        "radar_search": true
+      }
+    },
+    {
+      "callsign": "test-buff-4",
+      "type": "jsbsim:b52h",
+      "side": "blue",
+      "latitude_deg": 37.56,
+      "longitude_deg": -122.30,
+      "altitude_msl_m": 7800.0,
+      "heading_deg": 270.0,
+      "airspeed_ms": 215.0,
+      "loadout": "mk82 x20",
+      "fuel_fraction": 0.65,
+      "behavior": "bvr_patrol",
+      "behavior_params": {
+        "patrol_heading_deg": 270.0,
+        "patrol_altitude_m": 7800.0,
+        "patrol_speed_ms": 215.0,
+        "radar_search": false
+      }
+    }
+  ],
+  "criteria": {
+    "win_condition": "complete_engineering_pass",
+    "max_duration_s": 180.0,
+    "debrief_metrics": ["rcs_samples", "radar_tracks", "fuel_remaining_kg"]
+  }
+}

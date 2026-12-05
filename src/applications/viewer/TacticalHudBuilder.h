@@ -41,6 +41,19 @@ public:
                                                    std::uint32_t height,
                                                    const vsg::dvec3& eyeEcef);
 
+    /// Build Tacview-style BVR tactical labels (constant-screen-pixel silhouettes, projected velocity vectors,
+    /// and crisp "callsign · M · alt · G" callouts) across all permitted entities (respecting strict Agent Fog-of-War).
+    std::vector<ui::MonitorGui::Label> buildTacviewLabels(const SessionFrame& frame,
+                                                          const ipc::WorldMirror* liveMirror,
+                                                          int selectedSlot,
+                                                          bool strictAgentFog,
+                                                          const std::vector<unsigned char>* agentVisibleMask,
+                                                          const vsg::dmat4& viewMat,
+                                                          const vsg::dmat4& projMat,
+                                                          std::uint32_t width,
+                                                          std::uint32_t height,
+                                                          const vsg::dvec3& eyeEcef);
+
 private:
     std::unique_ptr<ipc::MissionRecord> fogMission_;
     std::unique_ptr<ipc::FusionRecordV1> fogFusion_;

@@ -94,6 +94,9 @@ public:
         float dirX = 0.0f, dirY = 0.0f; ///< unit screen direction from viewport center toward off-screen entity
         float rangeKm = -1.0f;     ///< slant range in km (shown on edge indicator when >= 0)
         LabelGlyph glyph = LabelGlyph::Auto; ///< Distinct silhouette/sensor icon
+        bool tacviewGlyph = false; ///< Tacview BVR constant-screen-pixel silhouette centered at (x, y)
+        bool hasVelocityVec = false; ///< Projected 3-D velocity leader vector from (x, y) -> (velTipX, velTipY)
+        float velTipX = 0.0f, velTipY = 0.0f;
     };
     /// Project a 3-D ECEF position into a Label's on-screen coordinates or off-screen edge direction.
     static void projectLabel(const vsg::dvec3& posEcef, const vsg::dmat4& view, const vsg::dmat4& proj,
