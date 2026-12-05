@@ -1041,12 +1041,13 @@ TEST_CASE("Plan-2 workbench computes exact center viewport sub-rect, docks MFDs 
     pumpFrame();
     CHECK(ImGui::GetDrawData()->TotalVtxCount > 100);
 
-    // 3. Dock collapse/expand dynamically expands center 3-D viewport sub-rect cleanly.
+    // 3. Dock collapse/expand dynamically expands center 3-D viewport sub-rect cleanly (zero left activity bar!).
     controls->leftActivityTab.store(0, std::memory_order_relaxed);
     controls->rightDockOpen.store(false, std::memory_order_relaxed);
     controls->bottomTrayOpen.store(false, std::memory_order_relaxed);
     pumpFrame();
-    CHECK(controls->viewportLeftPx.load() < 80.0f);
+    CHECK(ImGui::FindWindowByName("##plan2_activity_bar") == nullptr);
+    CHECK(controls->viewportLeftPx.load() == Catch::Approx(0.0f));
     CHECK(controls->viewportLeftPx.load() < vpLFull);
     CHECK(controls->viewportRightPx.load() == Catch::Approx(1920.0f));
     CHECK(controls->viewportBottomPx.load() == Catch::Approx(1080.0f));
@@ -1076,8 +1077,8 @@ TEST_CASE("Plan-2 workbench computes exact center viewport sub-rect, docks MFDs 
         pumpFrame();
     };
 
-    // Click uncached file "params.json" (2nd root row in left tree) -> emits SelectProjectFile!
-    clickAt(44.0f + 60.0f, controls->topBarBottomPx.load() + 30.0f + 4.0f + 25.0f + 12.0f);
+    // Click uncached file "params.json" (2nd root row in left tree; actW == 0) -> emits SelectProjectFile!
+    clickAt(60.0f, controls->topBarBottomPx.load() + 32.0f + 4.0f + 28.0f + 13.0f);
     REQUIRE(hub->takeWorkbenchAction(drained));
     CHECK(drained.kind == ui::WorkbenchAction::Kind::SelectProjectFile);
     CHECK(drained.scenarioId == "plan_carrier_group");
@@ -1090,7 +1091,7 @@ TEST_CASE("Plan-2 workbench computes exact center viewport sub-rect, docks MFDs 
 
     // Click [保存重载] button in the editor tab bar (top-right of left code dock) to verify SaveProjectFile + RunLiveScenario emission.
     const float codeDockRight = controls->viewportLeftPx.load() - 5.0f;
-    clickAt(codeDockRight - 36.0f, controls->topBarBottomPx.load() + 15.0f);
+    clickAt(codeDockRight - 36.0f, controls->topBarBottomPx.load() + 16.0f);
     std::vector<ui::WorkbenchAction::Kind> kinds;
     while (hub->takeWorkbenchAction(drained)) {
         kinds.push_back(drained.kind);
@@ -1103,8 +1104,9 @@ TEST_CASE("Plan-2 workbench computes exact center viewport sub-rect, docks MFDs 
     CHECK(kinds[0] == ui::WorkbenchAction::Kind::SaveProjectFile);
     CHECK(kinds[1] == ui::WorkbenchAction::Kind::RunLiveScenario);
 
-    // Click [↗ 外部编辑器] at bottom of left file tree to verify OpenProjectExternalDir emission.
-    clickAt(44.0f + 80.0f, 1080.0f - 17.0f);
+    // Click [外部打开] button in the file-tree header bar (left of [+]) to verify OpenProjectExternalDir emission.
+    const float treeWNow = std::round(std::min(204.0f, codeDockRight * 0.40f));
+    clickAt(treeWNow - 52.0f, controls->topBarBottomPx.load() + 16.0f);
     REQUIRE(hub->takeWorkbenchAction(drained));
     CHECK(drained.kind == ui::WorkbenchAction::Kind::OpenProjectExternalDir);
     CHECK(drained.scenarioId == "plan_carrier_group");
@@ -1332,6 +1334,313 @@ TEST_CASE("Plan-2 UI craft: srgbMix tokens, 4K font tiers, 2-col thumbnail grid,
     // 6. Exercise narrow right dock width (forces PFD thrust/fuel vertical stacking path without overlap/crash).
     ImGui::GetIO().DisplaySize = ImVec2(1280.0f, 720.0f);
     pump();
+
+    ImGui::DestroyContext();
+}
+
+TEST_CASE("Plan-2 Wave-8 overhaul: zero activity bar, default full-3D, full top-bar control restoration, and 16:9 gallery thumbnails",
+          "[scenario_hub][ui][plan2]") {
+    ImGui::CreateContext();
+    {
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2(1920.0f, 1080.0f);
+        io.DeltaTime = 1.0f / 60.0f;
+        unsigned char* pixels = nullptr;
+        int tw = 0, th = 0;
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &tw, &th);
+        REQUIRE(pixels != nullptr);
+    }
+
+    // 1. Default ViewerControls has leftActivityTab == 0 (code dock closed, full unobstructed 3-D by default).
+    auto controls = std::make_shared<ui::ViewerControls>();
+    CHECK(controls->leftActivityTab.load() == 0);
+    controls->plan2DockMode.store(true, std::memory_order_relaxed);
+    controls->activeWorkspaceTab.store(0, std::memory_order_relaxed);
+    controls->fps.store(144.0, std::memory_order_relaxed);
+    controls->activeRenderWidth.store(3840, std::memory_order_relaxed);
+    controls->activeRenderHeight.store(2160, std::memory_order_relaxed);
+
+    auto hub = ui::ScenarioHubGui::create(controls);
+    auto makeScn = [](const char* id, const char* title, bool running) {
+        ui::LiveScenarioItem it;
+        it.id = id;
+        it.title = title;
+        it.description = "高保真物理仿真想定与多域联合作战验证";
+        it.tags = {"航母", "空战"};
+        it.entryFile = "main.py";
+        it.activeFile = "main.py";
+        it.scriptPath = std::string("scenarios/") + id + "/main.py";
+        it.pythonCode = "def setup(sim):\n    pass\n";
+        it.projectFiles = {"main.py", "params.json"};
+        it.fileContents["main.py"] = it.pythonCode;
+        it.fileContents["params.json"] = "{\"dt\": 0.01}\n";
+        it.isRunningLive = running;
+        it.localSolarHour = 14.0;
+        it.seaState = 3;
+        return it;
+    };
+    hub->setScenarios({
+        makeScn("plan_carrier_group", "中国海军三航母编队起降", true),
+        makeScn("honest_aerial_refuel", "硬管/软管空中加油", false),
+        makeScn("bvr_4v4_awacs_ew", "预警机协同超视距空战", false),
+        makeScn("ksfo_runway_crosswind", "跑道侧风着陆验证", false),
+    });
+
+    ui::VehicleRosterRow row{};
+    row.slot = 0;
+    row.callsign = "j15-lead-1";
+    row.aircraftType = "J-15";
+    row.faction = "blue";
+    row.altitudeMslM = 1850.0;
+    row.airspeedMs = 245.0;
+    row.headingDeg = 92.0;
+    row.statusText = "巡航";
+    row.alive = true;
+    hub->setActiveVehicleRoster({row}, 0);
+    hub->setLiveTelemetry(18.4, 144.0, "j15-lead-1", false, "", 42ull, false);
+
+    auto* dummyCb = reinterpret_cast<vsg::CommandBuffer*>(alignof(vsg::CommandBuffer));
+    auto pump = [&](const char* openPopupId = nullptr) {
+        ImGui::NewFrame();
+        if (openPopupId != nullptr) {
+            if (ImGui::FindWindowByName("##plan2_topbar") != nullptr) {
+                ImGui::Begin("##plan2_topbar");
+                ImGui::OpenPopup(openPopupId);
+                ImGui::End();
+            }
+        }
+        hub->record(*dummyCb);
+        ImGui::Render();
+    };
+
+    // 2. Test setScenarioThumbnails API safely with both non-zero fake textures and zero fallback across 3-col & 2-col widths.
+    constexpr std::uintptr_t kThumbCarrier = 0x10101u;
+    constexpr std::uintptr_t kThumbEarth   = 0x20202u;
+    hub->setScenarioThumbnails({{"plan_carrier_group", kThumbCarrier}}, kThumbEarth);
+
+    auto hasTextureIdInDrawData = [](std::uintptr_t expectedTex) {
+        ImDrawData* dd = ImGui::GetDrawData();
+        if (!dd) return false;
+        for (int n = 0; n < dd->CmdLists.Size; ++n) {
+            const ImDrawList* cmdList = dd->CmdLists[n];
+            for (int c = 0; c < cmdList->CmdBuffer.Size; ++c) {
+                const auto& cmd = cmdList->CmdBuffer[c];
+                if (cmd.ElemCount > 0u && cmd.TexRef._TexData == nullptr &&
+                    cmd.TexRef._TexID == static_cast<ImTextureID>(expectedTex)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    // 3-column 1080p gallery + hero inspector renders registered scenario thumbnail and fallback earth thumbnail.
+    pump();
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 200);
+    CHECK(hasTextureIdInDrawData(kThumbCarrier));
+    CHECK(hasTextureIdInDrawData(kThumbEarth));
+
+    // 2-column narrow gallery (< 1280px) and 3-column 4K gallery both render cleanly.
+    ImGui::GetIO().DisplaySize = ImVec2(1180.0f, 760.0f);
+    pump();
+    CHECK(hasTextureIdInDrawData(kThumbCarrier));
+    ImGui::GetIO().DisplaySize = ImVec2(3840.0f, 2160.0f);
+    pump();
+    CHECK(hasTextureIdInDrawData(kThumbCarrier));
+
+    // Zero thumbnails fallback renders refined atmospheric gradients cleanly without crashing.
+    hub->setScenarioThumbnails({}, 0u);
+    ImGui::GetIO().DisplaySize = ImVec2(1920.0f, 1080.0f);
+    pump();
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 200);
+    CHECK_FALSE(hasTextureIdInDrawData(kThumbCarrier));
+
+    // 3. Opening workspace with default showCodeDock=false keeps code dock closed (leftActivityTab==0, actW==0, vpLeft==0).
+    hub->openScenarioWorkspaceTab("plan_carrier_group");
+    CHECK(controls->activeWorkspaceTab.load() == 1);
+    CHECK(controls->leftActivityTab.load() == 0);
+    pump();
+    CHECK(ImGui::FindWindowByName("##plan2_activity_bar") == nullptr);
+    CHECK(ImGui::FindWindowByName("##plan2_left_dock") == nullptr);
+    CHECK(controls->viewportLeftPx.load() == Catch::Approx(0.0f));
+
+    // Legacy leftActivityTab == 2 (removed 载具大纲) is normalized back to 0 cleanly.
+    controls->leftActivityTab.store(2, std::memory_order_relaxed);
+    pump();
+    CHECK(controls->leftActivityTab.load() == 0);
+    CHECK(controls->viewportLeftPx.load() == Catch::Approx(0.0f));
+    CHECK(ImGui::FindWindowByName("##plan2_left_dock") == nullptr);
+
+    // Collapsed bottom tray still renders the bottom-left 3-D telemetry pill cleanly.
+    controls->bottomTrayOpen.store(false, std::memory_order_relaxed);
+    pump();
+    {
+        ImGuiWindow* btWin = ImGui::FindWindowByName("##plan2_bottom_tray");
+        CHECK((btWin == nullptr || !btWin->Active));
+    }
+    CHECK(controls->viewportBottomPx.load() == Catch::Approx(1080.0f));
+    controls->bottomTrayOpen.store(true, std::memory_order_relaxed);
+    pump();
+    {
+        ImGuiWindow* btWin = ImGui::FindWindowByName("##plan2_bottom_tray");
+        REQUIRE(btWin != nullptr);
+        CHECK(btWin->Active);
+    }
+
+    // 4. Verify top-bar right-side dock toggle [航电], [底栏], [代码] via real mouse clicks!
+    auto clickPt = [&](float px, float py) {
+        auto& io = ImGui::GetIO();
+        io.MousePos = ImVec2(px, py);
+        io.MouseDown[0] = false;
+        pump();
+        io.MouseDown[0] = true;
+        pump();
+        io.MouseDown[0] = false;
+        pump();
+    };
+    const float topMidY = controls->topBarBottomPx.load() * 0.5f;
+    // Scan right-side dock toggle zone (osStartX - sepW - dockGrpW .. osStartX - sepW) to verify [航电], [底栏], [代码].
+    bool toggledRight = false;
+    bool toggledBottom = false;
+    bool toggledCode = false;
+    for (float scanX = 1920.0f - 108.0f - 16.0f; scanX >= 1920.0f - 280.0f; scanX -= 14.0f) {
+        const bool beforeR = controls->rightDockOpen.load();
+        const bool beforeB = controls->bottomTrayOpen.load();
+        const int beforeC = controls->leftActivityTab.load();
+        clickPt(scanX, topMidY);
+        if (controls->rightDockOpen.load() != beforeR) {
+            toggledRight = true;
+            controls->rightDockOpen.store(true, std::memory_order_relaxed);
+            pump();
+        }
+        if (controls->bottomTrayOpen.load() != beforeB) {
+            toggledBottom = true;
+            controls->bottomTrayOpen.store(true, std::memory_order_relaxed);
+            pump();
+        }
+        if (controls->leftActivityTab.load() != beforeC) {
+            toggledCode = true;
+            controls->leftActivityTab.store(0, std::memory_order_relaxed);
+            pump();
+        }
+        if (toggledRight && toggledBottom && toggledCode) break;
+    }
+    CHECK(toggledRight);
+    CHECK(toggledBottom);
+    CHECK(toggledCode);
+
+    // Verify all 7 restored top-bar popups open, render non-empty geometry, and mutate ViewerControls cleanly!
+    auto openPopupSettled = [&](const char* popupId) -> ImGuiWindow* {
+        pump(popupId);
+        pump(); // 2nd frame settles ImGui auto-resize bounds so WasActive & Size are live
+        ImGuiContext& g = *GImGui;
+        REQUIRE(g.OpenPopupStack.Size > 0);
+        ImGuiWindow* popWin = g.OpenPopupStack.back().Window;
+        REQUIRE(popWin != nullptr);
+        CHECK(popWin->WasActive);
+        CHECK(popWin->Size.x > 80.0f);
+        CHECK(popWin->Size.y > 40.0f);
+        return popWin;
+    };
+    auto clickInPopup = [&](ImGuiWindow* popWin, float relX, float relY) {
+        auto& io = ImGui::GetIO();
+        io.MousePos = ImVec2(popWin->Pos.x + relX, popWin->Pos.y + relY);
+        io.MouseDown[0] = false;
+        pump();
+        io.MouseDown[0] = true;
+        pump();
+        io.MouseDown[0] = false;
+        pump();
+    };
+
+    // 4a. Speed popup -> select bottom selectable (8.0x)
+    {
+        ImGuiWindow* popWin = openPopupSettled("##p2_speed_popup");
+        clickInPopup(popWin, popWin->Size.x * 0.5f, popWin->Size.y - 18.0f);
+        CHECK(controls->replaySpeed.load() == Catch::Approx(8.0f));
+    }
+
+    // 4b. Tacview options popup -> opens cleanly and toggles strip clouds checkbox
+    controls->viewMode.store(static_cast<int>(ui::ViewMode::Tacview), std::memory_order_relaxed);
+    {
+        const std::uint32_t beforeTacMask = controls->tacviewFlags.load();
+        ImGuiWindow* popWin = openPopupSettled("##p2_tacview_popup");
+        // First checkbox inside Tacview popup ("除云：隐藏体积云与云影 (0 ms)", below mode radios + separator + header)
+        clickInPopup(popWin, 28.0f, 90.0f);
+        CHECK(controls->tacviewFlags.load() != beforeTacMask);
+    }
+
+    // 4c. Camera popup -> trigger [重置视角 (R)] and switch cameraMode to Orbit (1)
+    controls->cameraMode.store(0, std::memory_order_relaxed);
+    controls->cameraReset.store(false, std::memory_order_relaxed);
+    {
+        ImGuiWindow* popWin = openPopupSettled("##p2_cam_popup");
+        clickInPopup(popWin, popWin->Size.x * 0.5f, popWin->Size.y - 20.0f);
+        CHECK(controls->cameraReset.load() == true);
+    }
+    {
+        ImGuiWindow* popWin = openPopupSettled("##p2_cam_popup");
+        // 2nd radio ("环绕视角") sits below header + separator + 1st radio
+        clickInPopup(popWin, 48.0f, 68.0f);
+        CHECK(controls->cameraMode.load() == 1);
+    }
+
+    // 4d. 3-D Layers popup -> [全开] enables all 6 tactical layers, VIS-M15 checkbox toggles engineering layer, and [全关 (0 ms)] clears both!
+    controls->tacticalOverlayMask.store(0u, std::memory_order_relaxed);
+    controls->engineeringOverlayMask.store(0u, std::memory_order_relaxed);
+    {
+        ImGuiWindow* popWin = openPopupSettled("##p2_layers_popup");
+        clickInPopup(popWin, 32.0f, 36.0f);
+        CHECK((controls->tacticalOverlayMask.load() & ui::kOverlayAll) == ui::kOverlayAll);
+        // Toggle 1st VIS-M15 engineering layer ("3-D RCS 挂载态极瓣") below the 6 tactical layer checkboxes
+        clickInPopup(popWin, 36.0f, 248.0f);
+        CHECK((controls->engineeringOverlayMask.load() & ui::kEngRcsLoaded) != 0u);
+        // Click [全关 (0 ms)] to clear BOTH tactical and VIS-M15 engineering layers cleanly
+        clickInPopup(popWin, 96.0f, 36.0f);
+        CHECK(controls->tacticalOverlayMask.load() == 0u);
+        CHECK(controls->engineeringOverlayMask.load() == 0u);
+    }
+
+    // 4e. Fog of War popup -> switches to AgentFogOfWar
+    controls->fogOfWarMode.store(static_cast<int>(ui::FogOfWarMode::RefereeTruth), std::memory_order_relaxed);
+    {
+        ImGuiWindow* popWin = openPopupSettled("##p2_fow_popup");
+        clickInPopup(popWin, 48.0f, 68.0f);
+        CHECK(controls->fogOfWarMode.load() == static_cast<int>(ui::FogOfWarMode::AgentFogOfWar));
+    }
+
+    // 4f. Environment popup -> solar preset + weather + sea state slider mutate controls cleanly
+    controls->solarLocalHours.store(-1.0, std::memory_order_relaxed);
+    controls->weatherPreset.store(-1, std::memory_order_relaxed);
+    controls->weatherChanged.store(false, std::memory_order_relaxed);
+    controls->seaState.store(3, std::memory_order_relaxed);
+    controls->seaStateChanged.store(false, std::memory_order_relaxed);
+    {
+        ImGuiWindow* popWin = openPopupSettled("##p2_env_popup");
+        // Click 1st solar preset ("破晓 06:00") below slider
+        clickInPopup(popWin, 32.0f, 86.0f);
+        CHECK(controls->solarLocalHours.load() == Catch::Approx(6.0));
+        // Click weather preset row ("晴空")
+        clickInPopup(popWin, 90.0f, 130.0f);
+        CHECK(controls->weatherChanged.load() == true);
+        // Click left end of sea-state slider at bottom of popup
+        clickInPopup(popWin, 28.0f, popWin->Size.y - 20.0f);
+        CHECK(controls->seaStateChanged.load() == true);
+    }
+
+    // 4g. Settings popup -> switches renderResolution (1K) and panelScale (宽松 118%) cleanly
+    controls->renderResolution.store(static_cast<int>(ui::RenderResolutionPreset::Res4K), std::memory_order_relaxed);
+    controls->panelScale.store(1.0f, std::memory_order_relaxed);
+    {
+        ImGuiWindow* popWin = openPopupSettled("##p2_settings_popup");
+        // Click 1K button directly under header
+        clickInPopup(popWin, 44.0f, 35.0f);
+        CHECK(controls->renderResolution.load() == static_cast<int>(ui::RenderResolutionPreset::Res1K));
+        // Click "宽松 118%" on the right of the panel-scale button row
+        clickInPopup(popWin, 192.0f, 97.0f);
+        CHECK(controls->panelScale.load() == Catch::Approx(1.18f));
+    }
 
     ImGui::DestroyContext();
 }

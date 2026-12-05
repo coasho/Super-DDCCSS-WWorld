@@ -213,7 +213,7 @@ struct ViewerControls {
     std::atomic<int> fogOfWarMode{static_cast<int>(FogOfWarMode::RefereeTruth)}; ///< 0=Truth, 1=Agent Fog-of-War, 2=Split Truth|Agent
     std::atomic<bool> eoirBlackHot{false}; ///< EO/IR FLIR polarity: false = White-Hot, true = Black-Hot
     std::atomic<std::uint32_t> engineeringOverlayMask{0u}; ///< bitmask of kEng* (0 = OFF, 0.0 ms)
-    std::atomic<float> replaySpeed{1.0f}; ///< Replay-only playback speed [0.05..2.0]; strictly ignored in live 1x mirror
+    std::atomic<float> replaySpeed{1.0f}; ///< Playback speed multiplier [0.05..8.0] (1.0x default)
     // Smooth feathered cloud clearance above the bounding region formed by all active entities (prevents distant cloud occlusion).
     std::atomic<bool> clearCloudsAboveEntities{false};
     // Req #4 Tacview-style tactical observation mode & individual toggles (Realistic default = 100% legacy realistic behavior).
@@ -251,7 +251,7 @@ struct ViewerControls {
     // Plan-2 single-window docked workbench state (default plan2DockMode = false preserves 100% legacy CLI views).
     std::atomic<bool> plan2DockMode{false};
     std::atomic<int> activeWorkspaceTab{0};     ///< 0 = Scenario List, >= 1 = active open scenario project tab
-    std::atomic<int> leftActivityTab{1};        ///< 0 = collapsed, 1 = project code, 2 = vehicle outline
+    std::atomic<int> leftActivityTab{0};        ///< 0 = code dock closed (default), 1 = multi-file code dock open
     std::atomic<float> leftDockWidthFrac{0.34f}; ///< Resizable left code dock width fraction [0.22..0.56]
     std::atomic<bool> rightDockOpen{true};      ///< Right avionics dock visibility
     std::atomic<int> rightTopPanelTab{0};       ///< 0 = HSD, 1 = Airborne Radar, 2 = Signal R-D

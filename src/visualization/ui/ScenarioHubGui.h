@@ -320,8 +320,13 @@ public:
     /// Relative POSIX path of the currently active open file in the code editor (e.g. "main.py").
     std::string activeOpenFilePath() const;
 
+    /// Register 16:9 ImGui texture handles for scenario preview cards & Hero Inspector banners.
+    /// Zero handles safely fall back to a multi-stop atmospheric gradient (headless unit tests).
+    void setScenarioThumbnails(std::unordered_map<std::string, std::uintptr_t> texturesByScenarioId,
+                               std::uintptr_t fallbackEarthTex = 0);
+
     /// Open (or activate) a scenario project tab in Plan 2's top tab-bar.
-    void openScenarioWorkspaceTab(const std::string& scenarioId, bool focusTab = true, bool showCodeDock = true);
+    void openScenarioWorkspaceTab(const std::string& scenarioId, bool focusTab = true, bool showCodeDock = false);
 
     /// Currently active scenario ID in Plan 2 workspace tab (or empty when on Scenario List tab).
     std::string activeWorkspaceScenarioId() const;
@@ -367,6 +372,7 @@ private:
     static std::string makeStarterPythonScript(const std::string& id, const std::string& title);
     static std::string makeEmptyEarthPythonScript(const std::string& id, const std::string& title,
                                                   const std::string& description);
+    std::uintptr_t resolveScenarioThumbnail(const std::string& scenarioId) const noexcept;
     void recordPlan2Shell() const;
     void recordLegacyWorkbench() const;
 
@@ -384,6 +390,9 @@ private:
 
     std::string consoleOutput_;
     bool consoleIsError_ = false;
+
+    std::unordered_map<std::string, std::uintptr_t> scenarioThumbnails_;
+    std::uintptr_t fallbackEarthThumbnail_ = 0;
 
     // Plan-2 multi-tab workspace, vehicle roster, live telemetry & modal states
     mutable std::vector<std::string> openProjectTabs_;

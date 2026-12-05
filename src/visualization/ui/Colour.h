@@ -83,33 +83,34 @@ inline ImU32 textPrimary(int a = 255) { return colour(242, 247, 255, a); }
 inline ImU32 textSecondary(int a = 255) { return colour(158, 178, 204, a); }
 inline ImU32 textMuted(int a = 255) { return colour(112, 134, 162, a); }
 
-// Plan-2 opaque sRGB obsidian design tokens (alpha = 255 to avoid Vulkan sRGB linear-blend wash-out).
-inline ImU32 p2TopBar() { return colour(9, 12, 18, 255); }               // #090c12
-inline ImU32 p2Base() { return colour(11, 15, 23, 255); }                // #0b0f17
-inline ImU32 p2Dock() { return colour(14, 19, 29, 255); }                // #0e131d
-inline ImU32 p2SubHeader() { return colour(11, 16, 24, 255); }           // #0b1018
-inline ImU32 p2Card() { return colour(17, 23, 34, 255); }                // #111722
-inline ImU32 p2CardHover() { return colour(21, 29, 44, 255); }           // #151d2c
-inline ImU32 p2CardSelected() { return colour(19, 32, 51, 255); }        // #132033
-inline ImU32 p2CardSelectedBorder() { return colour(43, 90, 138, 255); } // #2b5a8a
-inline ImU32 p2Divider() { return colour(28, 38, 56, 255); }             // #1c2638
-inline ImU32 p2DividerStrong() { return colour(40, 55, 80, 255); }       // #283750
-inline ImU32 p2ChipBg() { return colour(22, 30, 45, 255); }              // #161e2d
-inline ImU32 p2ChipHover() { return colour(29, 40, 59, 255); }           // #1d283b
-inline ImU32 p2ChipBorder() { return colour(35, 48, 70, 255); }          // #233046
-inline ImU32 p2PillActiveBg() { return colour(21, 40, 61, 255); }        // #15283d
-inline ImU32 p2PillActiveHover() { return colour(28, 53, 81, 255); }     // #1c3551
-inline ImU32 p2PillActiveBorder() { return colour(44, 91, 130, 255); }   // #2c5b82
-inline ImU32 p2PillActiveText() { return colour(125, 211, 252, 255); }   // #7dd3fc
-inline ImU32 p2PrimaryCta() { return colour(2, 132, 199, 255); }         // #0284c7
-inline ImU32 p2PrimaryCtaHover() { return colour(14, 165, 233, 255); }   // #0ea5e9
-inline ImU32 p2NeutralBtn() { return colour(24, 35, 52, 255); }          // #182334
-inline ImU32 p2NeutralBtnHover() { return colour(35, 52, 77, 255); }     // #23344d
-inline ImU32 p2NeutralBtnBorder() { return colour(45, 66, 96, 255); }    // #2d4260
-inline ImVec4 p2TopBarV4() { return tint(9.0f / 255.0f, 12.0f / 255.0f, 18.0f / 255.0f, 1.0f); }
-inline ImVec4 p2BaseV4() { return tint(11.0f / 255.0f, 15.0f / 255.0f, 23.0f / 255.0f, 1.0f); }
-inline ImVec4 p2DockV4() { return tint(14.0f / 255.0f, 19.0f / 255.0f, 29.0f / 255.0f, 1.0f); }
-inline ImVec4 p2SubHeaderV4() { return tint(11.0f / 255.0f, 16.0f / 255.0f, 24.0f / 255.0f, 1.0f); }
+// Plan-2 opaque sRGB studio graphite design tokens (alpha = 255 to avoid Vulkan sRGB linear-blend wash-out).
+inline ImU32 p2TopBar() { return colour(16, 21, 30, 255); }              // #10151e elevated bar
+inline ImU32 p2Base() { return colour(11, 14, 20, 255); }                // #0b0e14 studio canvas
+inline ImU32 p2Dock() { return colour(13, 18, 26, 255); }                // #0d121a studio graphite dock
+inline ImU32 p2SubHeader() { return colour(16, 21, 30, 255); }           // #10151e elevated sub-header
+inline ImU32 p2Card() { return colour(20, 26, 36, 255); }                // #141a24 gallery card slate
+inline ImU32 p2CardElevated() { return colour(21, 27, 38, 255); }        // #151b26 grouped inspector card
+inline ImU32 p2CardHover() { return colour(26, 34, 48, 255); }           // #1a2230 hovered card surface
+inline ImU32 p2CardSelected() { return colour(22, 34, 52, 255); }        // #162234 selected card surface
+inline ImU32 p2CardSelectedBorder() { return colour(56, 189, 248, 255); }// #38bdf8 luminous sky selection ring
+inline ImU32 p2Divider() { return colour(35, 45, 64, 255); }             // #232d40 subtle 1px hairline
+inline ImU32 p2DividerStrong() { return colour(49, 63, 89, 255); }       // #313f59 elevated hairline
+inline ImU32 p2ChipBg() { return colour(23, 30, 43, 255); }              // #171e2b pill resting surface
+inline ImU32 p2ChipHover() { return colour(32, 42, 60, 255); }           // #202a3c pill hovered surface
+inline ImU32 p2ChipBorder() { return colour(38, 50, 71, 255); }          // #263247 pill subtle border
+inline ImU32 p2PillActiveBg() { return colour(20, 42, 66, 255); }        // #142a42 active studio pill
+inline ImU32 p2PillActiveHover() { return colour(26, 56, 87, 255); }     // #1a3857 active pill hover
+inline ImU32 p2PillActiveBorder() { return colour(46, 108, 160, 255); }  // #2e6ca0 active pill hairline
+inline ImU32 p2PillActiveText() { return colour(125, 211, 252, 255); }   // #7dd3fc active pill label
+inline ImU32 p2PrimaryCta() { return colour(2, 132, 199, 255); }         // #0284c7 aerospace sky CTA
+inline ImU32 p2PrimaryCtaHover() { return colour(14, 165, 233, 255); }   // #0ea5e9 aerospace sky CTA hover
+inline ImU32 p2NeutralBtn() { return colour(25, 34, 49, 255); }          // #192231 dark-glass neutral button
+inline ImU32 p2NeutralBtnHover() { return colour(35, 48, 69, 255); }     // #233045 neutral button hover
+inline ImU32 p2NeutralBtnBorder() { return colour(47, 64, 92, 255); }    // #2f405c neutral button hairline
+inline ImVec4 p2TopBarV4() { return tint(16.0f / 255.0f, 21.0f / 255.0f, 30.0f / 255.0f, 1.0f); }
+inline ImVec4 p2BaseV4() { return tint(11.0f / 255.0f, 14.0f / 255.0f, 20.0f / 255.0f, 1.0f); }
+inline ImVec4 p2DockV4() { return tint(13.0f / 255.0f, 18.0f / 255.0f, 26.0f / 255.0f, 1.0f); }
+inline ImVec4 p2SubHeaderV4() { return tint(16.0f / 255.0f, 21.0f / 255.0f, 30.0f / 255.0f, 1.0f); }
 } // namespace palette
 
 } // namespace fsim::ui

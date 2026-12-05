@@ -296,7 +296,7 @@ void MissionGui::record(vsg::CommandBuffer&) const {
             float topContentY = controls_->rightDockTopContentTopPx.load(std::memory_order_relaxed);
             if (topContentY <= 1.0f) {
                 const float topBarY = controls_->topBarBottomPx.load(std::memory_order_relaxed);
-                topContentY = topBarY + std::round(34.0f * std::max(0.85f, k));
+                topContentY = topBarY + std::round(32.0f * std::max(0.85f, k));
             }
             const float topH = std::max(60.0f, splitY - topContentY);
             const DockRect topRect{rectX, topContentY, rectW, topH, pScale, true};
@@ -308,7 +308,7 @@ void MissionGui::record(vsg::CommandBuffer&) const {
         if (botTab == 0 || botTab == 1) {
             float botContentY = controls_->rightDockBotContentTopPx.load(std::memory_order_relaxed);
             if (botContentY <= 1.0f) {
-                botContentY = splitY + 1.0f + std::round(34.0f * std::max(0.85f, k));
+                botContentY = splitY + 1.0f + std::round(32.0f * std::max(0.85f, k));
             }
             const float botH = std::max(60.0f, display.y - botContentY);
             const DockRect botRect{rectX, botContentY, rectW, botH, pScale, true};
@@ -440,6 +440,8 @@ void MissionGui::drawRadarPanel(const DockRect& rect, std::uint32_t activePanels
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * k, 8.0f * k));
         ImGui::PushStyleColor(ImGuiCol_WindowBg, palette::p2DockV4());
+        ImGui::PushStyleColor(ImGuiCol_Border, tint(35.0f / 255.0f, 45.0f / 255.0f, 64.0f / 255.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Separator, tint(35.0f / 255.0f, 45.0f / 255.0f, 64.0f / 255.0f, 1.0f));
     }
     const ImGuiWindowFlags winFlags = rect.dockedBorderless
         ? (ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -448,7 +450,7 @@ void MissionGui::drawRadarPanel(const DockRect& rect, std::uint32_t activePanels
     if (!beginMandatoryPanel(title, winFlags)) {
         ImGui::End();
         if (rect.dockedBorderless) {
-            ImGui::PopStyleColor(1);
+            ImGui::PopStyleColor(3);
             ImGui::PopStyleVar(3);
         }
         return;
@@ -475,7 +477,7 @@ void MissionGui::drawRadarPanel(const DockRect& rect, std::uint32_t activePanels
     }
     ImGui::End();
     if (rect.dockedBorderless) {
-        ImGui::PopStyleColor(1);
+        ImGui::PopStyleColor(3);
         ImGui::PopStyleVar(3);
     }
 }
@@ -512,8 +514,8 @@ void MissionGui::drawLiveRadarBody(const ipc::MissionRadar& r) const {
     ImGui::InvisibleButton("radar_scope", size);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p1(p0.x + size.x, p0.y + size.y);
-    dl->AddRectFilled(p0, p1, colour(6, 15, 20, 250), 4.0f * k);
-    dl->AddRect(p0, p1, colour(58, 96, 108, 130), 4.0f * k, 1.0f, ImDrawFlags_None);
+    dl->AddRectFilled(p0, p1, colour(9, 13, 20, 255), 5.0f * k);
+    dl->AddRect(p0, p1, palette::p2Divider(), 5.0f * k, 1.0f, ImDrawFlags_None);
 
     const double scale = r.rangeScaleM > 0.0f ? static_cast<double>(r.rangeScaleM)
                                               : (r.instrumentedRangeM > 0.0f ? static_cast<double>(r.instrumentedRangeM) : 50000.0);
@@ -696,8 +698,8 @@ void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) co
     ImGui::InvisibleButton("replay_radar_scope", size);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p1(p0.x + size.x, p0.y + size.y);
-    dl->AddRectFilled(p0, p1, colour(6, 15, 20, 250), 4.0f * k);
-    dl->AddRect(p0, p1, colour(58, 96, 108, 130), 4.0f * k, 1.0f, ImDrawFlags_None);
+    dl->AddRectFilled(p0, p1, colour(9, 13, 20, 255), 5.0f * k);
+    dl->AddRect(p0, p1, palette::p2Divider(), 5.0f * k, 1.0f, ImDrawFlags_None);
 
     const double scale = std::max(5000.0, static_cast<double>(r.rangeScaleM > 100.0f ? r.rangeScaleM : r.detectionRangeM));
     const ImU32 grid = colour(30, 62, 62, 185);
@@ -906,8 +908,8 @@ void MissionGui::drawStandbyRadarBody() const {
     ImGui::InvisibleButton("standby_scope", size);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p1(p0.x + size.x, p0.y + size.y);
-    dl->AddRectFilled(p0, p1, colour(6, 15, 20, 245), 4.0f * k);
-    dl->AddRect(p0, p1, colour(58, 96, 108, 120), 4.0f * k);
+    dl->AddRectFilled(p0, p1, colour(9, 13, 20, 255), 5.0f * k);
+    dl->AddRect(p0, p1, palette::p2Divider(), 5.0f * k, 1.0f, ImDrawFlags_None);
     const char* msg = "雷达静默 / 待机";
     const ImVec2 msz = ImGui::CalcTextSize(msg);
     dl->AddText(ImVec2(p0.x + (size.x - msz.x) * 0.5f, p0.y + (size.y - msz.y) * 0.5f), colour(124, 154, 168, 220), msg);
@@ -1131,6 +1133,8 @@ void MissionGui::drawRangeDopplerPanel(const DockRect& rect, std::uint32_t activ
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * k, 8.0f * k));
         ImGui::PushStyleColor(ImGuiCol_WindowBg, palette::p2DockV4());
+        ImGui::PushStyleColor(ImGuiCol_Border, tint(35.0f / 255.0f, 45.0f / 255.0f, 64.0f / 255.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Separator, tint(35.0f / 255.0f, 45.0f / 255.0f, 64.0f / 255.0f, 1.0f));
     }
     const ImGuiWindowFlags winFlags = rect.dockedBorderless
         ? (ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -1139,7 +1143,7 @@ void MissionGui::drawRangeDopplerPanel(const DockRect& rect, std::uint32_t activ
     if (!beginMandatoryPanel(title, winFlags)) {
         ImGui::End();
         if (rect.dockedBorderless) {
-            ImGui::PopStyleColor(1);
+            ImGui::PopStyleColor(3);
             ImGui::PopStyleVar(3);
         }
         return;
@@ -1165,7 +1169,7 @@ void MissionGui::drawRangeDopplerPanel(const DockRect& rect, std::uint32_t activ
     }
     ImGui::End();
     if (rect.dockedBorderless) {
-        ImGui::PopStyleColor(1);
+        ImGui::PopStyleColor(3);
         ImGui::PopStyleVar(3);
     }
 }
@@ -1383,6 +1387,8 @@ void MissionGui::drawEwPanel(const DockRect& rect, std::uint32_t activePanels) c
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * k, 8.0f * k));
         ImGui::PushStyleColor(ImGuiCol_WindowBg, palette::p2DockV4());
+        ImGui::PushStyleColor(ImGuiCol_Border, tint(35.0f / 255.0f, 45.0f / 255.0f, 64.0f / 255.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Separator, tint(35.0f / 255.0f, 45.0f / 255.0f, 64.0f / 255.0f, 1.0f));
     }
     const ImGuiWindowFlags winFlags = rect.dockedBorderless
         ? (ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -1391,7 +1397,7 @@ void MissionGui::drawEwPanel(const DockRect& rect, std::uint32_t activePanels) c
     if (!beginMandatoryPanel("360° RWR 威胁环与电子战###ew_panel", winFlags)) {
         ImGui::End();
         if (rect.dockedBorderless) {
-            ImGui::PopStyleColor(1);
+            ImGui::PopStyleColor(3);
             ImGui::PopStyleVar(3);
         }
         return;
@@ -1405,7 +1411,7 @@ void MissionGui::drawEwPanel(const DockRect& rect, std::uint32_t activePanels) c
         ImGui::SetCursorPos(ImVec2(std::max(8.0f, (av.x - tsz.x) * 0.5f), std::max(12.0f, (av.y - tsz.y) * 0.45f)));
         ImGui::TextDisabled("%s", msg);
         ImGui::End();
-        ImGui::PopStyleColor(1);
+        ImGui::PopStyleColor(3);
         ImGui::PopStyleVar(3);
         return;
     }
@@ -1526,7 +1532,7 @@ void MissionGui::drawEwPanel(const DockRect& rect, std::uint32_t activePanels) c
         if (critical) {
             const float d = (7.2f + 2.2f * pulse) * k;
             const ImVec2 dia[4] = {{symPt.x, symPt.y - d}, {symPt.x + d, symPt.y}, {symPt.x, symPt.y + d}, {symPt.x - d, symPt.y}};
-            dl->AddPolyline(dia, 4, symCol, ImDrawFlags_Closed, 1.8f * k);
+            dl->AddPolyline(dia, 4, symCol, 1.8f * k, ImDrawFlags_Closed);
         } else {
             dl->AddCircle(symPt, 6.2f * k, symCol, 16, 1.3f * k);
         }
@@ -1567,7 +1573,7 @@ void MissionGui::drawEwPanel(const DockRect& rect, std::uint32_t activePanels) c
     }
     ImGui::End();
     if (rect.dockedBorderless) {
-        ImGui::PopStyleColor(1);
+        ImGui::PopStyleColor(3);
         ImGui::PopStyleVar(3);
     }
 }
@@ -1585,6 +1591,8 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * k, 8.0f * k));
         ImGui::PushStyleColor(ImGuiCol_WindowBg, palette::p2DockV4());
+        ImGui::PushStyleColor(ImGuiCol_Border, tint(35.0f / 255.0f, 45.0f / 255.0f, 64.0f / 255.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Separator, tint(35.0f / 255.0f, 45.0f / 255.0f, 64.0f / 255.0f, 1.0f));
     }
     const ImGuiWindowFlags winFlags = rect.dockedBorderless
         ? (ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -1593,7 +1601,7 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
     if (!beginMandatoryPanel("飞行仪表与飞控推进###aero_panel", winFlags)) {
         ImGui::End();
         if (rect.dockedBorderless) {
-            ImGui::PopStyleColor(1);
+            ImGui::PopStyleColor(3);
             ImGui::PopStyleVar(3);
         }
         return;
@@ -1613,7 +1621,7 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
         }
         ImGui::End();
         if (rect.dockedBorderless) {
-            ImGui::PopStyleColor(1);
+            ImGui::PopStyleColor(3);
             ImGui::PopStyleVar(3);
         }
         return;
@@ -1650,7 +1658,7 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
         const float adiH = std::max(40.0f * k, h1.y - h0.y);
 
         // Background frame
-        dl->AddRectFilled(p0, p1, colour(7, 12, 18, 250), 4.0f * k);
+        dl->AddRectFilled(p0, p1, colour(9, 13, 20, 255), 5.0f * k);
 
         // Clipped rotating attitude horizon
         dl->PushClipRect(h0, h1, true);
@@ -1773,7 +1781,7 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
         dl->AddText(ImVec2(rx, p1.y - 1.15f * lineH),
                     s.altitudeAglM < 150.0 ? colour(255, 198, 66, 255) : colour(198, 220, 238, 235), buf);
 
-        dl->AddRect(p0, p1, colour(58, 102, 138, 180), 4.0f * k);
+        dl->AddRect(p0, p1, palette::p2Divider(), 5.0f * k, 1.0f, ImDrawFlags_None);
     }
 
     ImGui::Dummy(ImVec2(0.0f, 3.0f * k));
@@ -1794,8 +1802,8 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
         const ImVec2 e1(p0.x + sz.x, p0.y + sz.y);
 
         // --- 2A. Live 2-D Airframe Control Surface Schematic ---
-        dl->AddRectFilled(f0, f1, colour(7, 13, 21, 248), 4.0f * k);
-        dl->AddRect(f0, f1, colour(54, 96, 128, 165), 4.0f * k);
+        dl->AddRectFilled(f0, f1, colour(9, 13, 20, 255), 5.0f * k);
+        dl->AddRect(f0, f1, palette::p2Divider(), 5.0f * k, 1.0f, ImDrawFlags_None);
         const ImVec2 fc((f0.x + f1.x) * 0.5f, (f0.y + f1.y) * 0.52f);
         const float sc = std::min((f1.x - f0.x) * 0.42f, (f1.y - f0.y) * 0.40f);
         const ImU32 frameCol = colour(104, 152, 188, 210);
@@ -1815,7 +1823,7 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
             {fc.x - sc * 0.96f, fc.y + sc * 0.14f}, // wingtip left
             {fc.x - sc * 0.16f, fc.y - sc * 0.34f}, // fuselage left fwd
         };
-        dl->AddPolyline(plan, 13, frameCol, ImDrawFlags_Closed, 1.3f * k);
+        dl->AddPolyline(plan, 13, frameCol, 1.3f * k, ImDrawFlags_Closed);
 
         auto drawDeflectBar = [&](ImVec2 anchor, float width, float norm, ImU32 posCol, ImU32 negCol) {
             const float hBar = std::clamp(norm, -1.0f, 1.0f) * (sc * 0.32f);
@@ -1863,8 +1871,8 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
         }
 
         // --- 2B. Multi-Engine (1..8) / Rotor Propulsion Vertical Gauges ---
-        dl->AddRectFilled(e0, e1, colour(7, 13, 21, 248), 4.0f * k);
-        dl->AddRect(e0, e1, colour(54, 96, 128, 165), 4.0f * k);
+        dl->AddRectFilled(e0, e1, colour(9, 13, 20, 255), 5.0f * k);
+        dl->AddRect(e0, e1, palette::p2Divider(), 5.0f * k, 1.0f, ImDrawFlags_None);
 
         int engCount = 0;
         double n2Arr[8] = {}, abArr[8] = {}, nozArr[8] = {}, thrustTotalKn = 0.0;
@@ -1945,7 +1953,7 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
             for (int i = 0; i < engCount; ++i) {
                 const float x0 = e0.x + pad + static_cast<float>(i) * (colW + colGap);
                 const float x1 = x0 + colW;
-                dl->AddRectFilled(ImVec2(x0, topY), ImVec2(x1, botY), colour(16, 24, 38, 255), 2.0f * k);
+                dl->AddRectFilled(ImVec2(x0, topY), ImVec2(x1, botY), palette::p2Base(), 2.0f * k);
 
                 const float n2Frac = static_cast<float>(std::clamp(n2Arr[i] / 105.0, 0.0, 1.0));
                 const float abFrac = static_cast<float>(std::clamp(abArr[i], 0.0, 1.0));
@@ -1963,7 +1971,7 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
                     const float ny = botY - barAreaH * static_cast<float>(std::clamp(nozArr[i], 0.0, 1.0));
                     dl->AddLine(ImVec2(x0, ny), ImVec2(x1, ny), colour(242, 248, 255, 220), 1.3f * k);
                 }
-                dl->AddRect(ImVec2(x0, topY), ImVec2(x1, botY), colour(40, 55, 80, 255), 2.0f * k, 1.0f, ImDrawFlags_None);
+                dl->AddRect(ImVec2(x0, topY), ImVec2(x1, botY), palette::p2Divider(), 2.0f * k, 1.0f, ImDrawFlags_None);
                 char elbl[8];
                 std::snprintf(elbl, sizeof elbl, "E%d", i + 1);
                 const ImVec2 lsz = ImGui::CalcTextSize(elbl);
@@ -1984,7 +1992,7 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
     }
     ImGui::End();
     if (rect.dockedBorderless) {
-        ImGui::PopStyleColor(1);
+        ImGui::PopStyleColor(3);
         ImGui::PopStyleVar(3);
     }
 }

@@ -213,7 +213,7 @@ void AvionicsMfdGui::record(vsg::CommandBuffer&) const {
         float contentTop = controls_->rightDockTopContentTopPx.load(std::memory_order_relaxed);
         if (contentTop <= 1.0f) {
             const float topBarY = controls_->topBarBottomPx.load(std::memory_order_relaxed);
-            contentTop = topBarY + std::round(34.0f * std::max(0.85f, k));
+            contentTop = topBarY + std::round(32.0f * std::max(0.85f, k));
         }
         const float rectX = dockLeft + 1.0f;
         const float rectW = std::max(60.0f, display.x - rectX);
@@ -267,6 +267,8 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * k, 8.0f * k));
         ImGui::PushStyleColor(ImGuiCol_WindowBg, palette::p2DockV4());
+        ImGui::PushStyleColor(ImGuiCol_Border, tint(35.0f / 255.0f, 45.0f / 255.0f, 64.0f / 255.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Separator, tint(35.0f / 255.0f, 45.0f / 255.0f, 64.0f / 255.0f, 1.0f));
     }
     const ImGuiWindowFlags winFlags = rect.dockedBorderless
         ? (ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -275,7 +277,7 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
     if (!beginMandatoryPanel("HSD 战术态势与火控挂载###hsd_sms_mfd", winFlags)) {
         ImGui::End();
         if (rect.dockedBorderless) {
-            ImGui::PopStyleColor(1);
+            ImGui::PopStyleColor(3);
             ImGui::PopStyleVar(3);
         }
         return;
@@ -289,7 +291,7 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
         ImGui::SetCursorPos(ImVec2(std::max(8.0f, (av.x - tsz.x) * 0.5f), std::max(12.0f, (av.y - tsz.y) * 0.45f)));
         ImGui::TextDisabled("%s", msg);
         ImGui::End();
-        ImGui::PopStyleColor(1);
+        ImGui::PopStyleColor(3);
         ImGui::PopStyleVar(3);
         return;
     }
@@ -298,13 +300,13 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
     static constexpr double kScalesM[3] = {40000.0, 80000.0, 160000.0};
     static constexpr const char* kScaleLabels[3] = {"40 km", "80 km", "160 km"};
     hsdRangeIdx_ = std::clamp(hsdRangeIdx_, 0, 2);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f * k);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f * k);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7.0f * k, 2.5f * k));
-    ImGui::PushStyleColor(ImGuiCol_Button, tint(22.0f / 255.0f, 30.0f / 255.0f, 45.0f / 255.0f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(29.0f / 255.0f, 40.0f / 255.0f, 59.0f / 255.0f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, tint(21.0f / 255.0f, 40.0f / 255.0f, 61.0f / 255.0f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_Border, tint(40.0f / 255.0f, 55.0f / 255.0f, 80.0f / 255.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Button, tint(23.0f / 255.0f, 30.0f / 255.0f, 43.0f / 255.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(32.0f / 255.0f, 42.0f / 255.0f, 60.0f / 255.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, tint(20.0f / 255.0f, 42.0f / 255.0f, 66.0f / 255.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Border, tint(38.0f / 255.0f, 50.0f / 255.0f, 71.0f / 255.0f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_Text, tint(226.0f / 255.0f, 232.0f / 255.0f, 240.0f / 255.0f, 1.0f));
     if (ImGui::SmallButton(kScaleLabels[hsdRangeIdx_])) {
         hsdRangeIdx_ = (hsdRangeIdx_ + 1) % 3;
@@ -363,7 +365,7 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
     ImGui::InvisibleButton("hsd_scope", sz);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p1(p0.x + sz.x, p0.y + sz.y);
-    dl->AddRectFilled(p0, p1, colour(5, 13, 21, 252), 4.0f * k);
+    dl->AddRectFilled(p0, p1, colour(9, 13, 20, 255), 5.0f * k);
     dl->PushClipRect(p0, p1, true);
 
     const ImVec2 ctr(p0.x + sz.x * 0.5f, p0.y + sz.y * 0.54f);
@@ -466,7 +468,7 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
             dl->AddCircle(pt, uncPx, (col & 0x00FFFFFFu) | 0x82000000u, 20, 1.1f * k);
             const float d = 4.2f * k;
             const ImVec2 dia[4] = {{pt.x, pt.y - d}, {pt.x + d, pt.y}, {pt.x, pt.y + d}, {pt.x - d, pt.y}};
-            dl->AddPolyline(dia, 4, col, ImDrawFlags_Closed, 1.5f * k);
+            dl->AddPolyline(dia, 4, col, 1.5f * k, ImDrawFlags_Closed);
         }
     } else {
         for (const auto& tr : ownRadarTracks_) {
@@ -478,7 +480,7 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
             if (falseTgt) {
                 const float d = 4.2f * k;
                 const ImVec2 dia[4] = {{pt.x, pt.y - d}, {pt.x + d, pt.y}, {pt.x, pt.y + d}, {pt.x - d, pt.y}};
-                dl->AddPolyline(dia, 4, colour(255, 112, 232, 240), ImDrawFlags_Closed, 1.5f * k);
+                dl->AddPolyline(dia, 4, colour(255, 112, 232, 240), 1.5f * k, ImDrawFlags_Closed);
             } else {
                 const ImU32 col = (tr.flags & ipc::kTactTrackDesignated) ? colour(255, 208, 66, 250) : colour(112, 224, 255, 230);
                 dl->AddRect(ImVec2(pt.x - 3.8f * k, pt.y - 3.8f * k), ImVec2(pt.x + 3.8f * k, pt.y + 3.8f * k), col, 0.0f, 1.4f * k, ImDrawFlags_None);
@@ -489,7 +491,7 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
     // Own-ship center marker (heading-up white/cyan chevron)
     const float ow = 5.5f * k;
     const ImVec2 ownTri[3] = {{ctr.x, ctr.y - ow * 1.45f}, {ctr.x - ow, ctr.y + ow}, {ctr.x + ow, ctr.y + ow}};
-    dl->AddPolyline(ownTri, 3, colour(224, 248, 255, 255), ImDrawFlags_Closed, 1.6f * k);
+    dl->AddPolyline(ownTri, 3, colour(224, 248, 255, 255), 1.6f * k, ImDrawFlags_Closed);
 
     char hsdLbl[72];
     std::snprintf(hsdLbl, sizeof hsdLbl, "HDG %03.0f° · 友链 %zu · 航迹 %u%s",
@@ -499,7 +501,7 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
     dl->AddText(ImVec2(p0.x + 6.0f * k, p0.y + 4.0f * k), colour(168, 212, 238, 235), hsdLbl);
 
     dl->PopClipRect();
-    dl->AddRect(p0, p1, colour(36, 52, 77, 255), 4.0f * k, 1.0f, ImDrawFlags_None);
+    dl->AddRect(p0, p1, palette::p2Divider(), 5.0f * k, 1.0f, ImDrawFlags_None);
 
     // 3. Fire-Control 5-D DLZ / Gun LCOS / Bomb CCIP (absorbed cleanly from old Weapon panel)
     if (hasDlz || hasGunOrBombCue) {
@@ -519,7 +521,7 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
             ImDrawList* bdl = ImGui::GetWindowDrawList();
             const double span = std::max({static_cast<double>(w.rAeroM), static_cast<double>(w.rMaxM), 1000.0});
             auto xOf = [&](double m) { return b0.x + static_cast<float>(std::clamp(m / span, 0.0, 1.0)) * barW; };
-            bdl->AddRectFilled(b0, ImVec2(b0.x + barW, b0.y + barH), colour(16, 24, 36, 240), 3.0f * k);
+            bdl->AddRectFilled(b0, ImVec2(b0.x + barW, b0.y + barH), palette::p2Base(), 3.0f * k);
             bdl->AddRectFilled(b0, ImVec2(xOf(w.rMinM), b0.y + barH), colour(224, 58, 62, 195), 3.0f * k);
             bdl->AddRectFilled(ImVec2(xOf(w.rMinM), b0.y), ImVec2(xOf(w.rNeM), b0.y + barH), colour(36, 208, 118, 210));
             bdl->AddRectFilled(ImVec2(xOf(w.rNeM), b0.y), ImVec2(xOf(w.rMaxM), b0.y + barH), colour(232, 176, 46, 175));
@@ -527,7 +529,7 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
                 const float tx = xOf(ownRadars_[0].targetRangeM);
                 bdl->AddLine(ImVec2(tx, b0.y - 2.0f), ImVec2(tx, b0.y + barH + 2.0f), colour(255, 255, 255, 255), 2.0f * k);
             }
-            bdl->AddRect(b0, ImVec2(b0.x + barW, b0.y + barH), colour(82, 112, 146, 155), 3.0f * k);
+            bdl->AddRect(b0, ImVec2(b0.x + barW, b0.y + barH), palette::p2Divider(), 3.0f * k, 1.0f, ImDrawFlags_None);
             ImGui::TextDisabled("Rmin %.1f · NEZ %.1f · Rmax %.1f · Raero %.1f km",
                                 static_cast<double>(w.rMinM) * 1e-3, static_cast<double>(w.rNeM) * 1e-3,
                                 static_cast<double>(w.rMaxM) * 1e-3, static_cast<double>(w.rAeroM) * 1e-3);
@@ -563,8 +565,8 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
                 {"BOMB", static_cast<unsigned>(s.bombReadyCount)},
                 {"副油箱", static_cast<unsigned>(s.tankCount)},
             };
-            const ImU32 tagBg = colour(17, 24, 39, 255);      // #111827
-            const ImU32 tagBdr = colour(30, 45, 66, 255);     // #1e2d42
+            const ImU32 tagBg = palette::p2Card();            // #141a24
+            const ImU32 tagBdr = palette::p2Divider();        // #232d40
             const ImU32 lblCol = colour(148, 163, 184, 255);  // #94a3b8
             const ImU32 valZero = colour(203, 213, 225, 255); // #cbd5e1
             const ImU32 valHot = colour(125, 211, 252, 255);  // #7dd3fc
@@ -614,7 +616,7 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
             ImGui::InvisibleButton("hsd_gun_mag_bar", ImVec2(barW, barH));
             ImDrawList* gdl = ImGui::GetWindowDrawList();
             const float rad = 4.0f * k;
-            gdl->AddRectFilled(g0, g1, colour(16, 24, 38, 255), rad); // #101826 recessed track
+            gdl->AddRectFilled(g0, g1, palette::p2Base(), rad); // #0b0e14 recessed track
             if (frac > 0.005f) {
                 const float fillW = std::max(4.0f * k, barW * frac);
                 const ImVec2 f1(std::min(g1.x, g0.x + fillW), g1.y);
@@ -624,7 +626,7 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
                                    ImVec2(std::max(g0.x + 2.0f, f1.x - 1.0f), g0.y + 1.0f + hiH),
                                    colour(234, 179, 8, 255), 1.0f); // #eab308 sleek 2px top highlight
             }
-            gdl->AddRect(g0, g1, colour(40, 55, 80, 255), rad, 1.0f, ImDrawFlags_None); // #283750 border
+            gdl->AddRect(g0, g1, palette::p2Divider(), rad, 1.0f, ImDrawFlags_None); // #232d40 border
 
             const float textY = g0.y + (barH - txtH) * 0.5f;
             gdl->AddText(ImVec2(g0.x + 8.0f * k, textY), colour(203, 213, 225, 255), "机炮");
@@ -644,14 +646,14 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
             const ImVec2 c0 = ImGui::GetCursorScreenPos();
             ImGui::InvisibleButton("cg_gauge", ImVec2(barW, barH));
             ImDrawList* cdl = ImGui::GetWindowDrawList();
-            cdl->AddRectFilled(c0, ImVec2(c0.x + barW, c0.y + barH), colour(16, 24, 38, 255), 3.0f * k);
+            cdl->AddRectFilled(c0, ImVec2(c0.x + barW, c0.y + barH), palette::p2Base(), 3.0f * k);
             const float midX = c0.x + barW * 0.5f;
             cdl->AddLine(ImVec2(midX, c0.y), ImVec2(midX, c0.y + barH), colour(71, 85, 105, 255), 1.0f);
             const float cgNorm = std::clamp(dx / 0.80f, -0.92f, 0.92f);
             const float cgX = midX + cgNorm * (barW * 0.46f);
             cdl->AddRectFilled(ImVec2(cgX - 3.5f * k, c0.y + 1.0f), ImVec2(cgX + 3.5f * k, c0.y + barH - 1.0f),
                                colour(52, 211, 153, 255), 2.0f * k);
-            cdl->AddRect(c0, ImVec2(c0.x + barW, c0.y + barH), colour(40, 55, 80, 255), 3.0f * k, 1.0f, ImDrawFlags_None);
+            cdl->AddRect(c0, ImVec2(c0.x + barW, c0.y + barH), palette::p2Divider(), 3.0f * k, 1.0f, ImDrawFlags_None);
             ImGui::TextDisabled("质心 CG X:%+.2fm Y:%+.2fm (较空机 %+.2fm)",
                                 static_cast<double>(s.cgBodyM[0]), static_cast<double>(s.cgBodyM[1]),
                                 static_cast<double>(dx));
@@ -678,7 +680,7 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
     }
     ImGui::End();
     if (rect.dockedBorderless) {
-        ImGui::PopStyleColor(1);
+        ImGui::PopStyleColor(3);
         ImGui::PopStyleVar(3);
     }
 }
