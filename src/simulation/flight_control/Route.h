@@ -425,8 +425,25 @@ CurvePoint evaluate(const BezierSegment& s, double t) noexcept;
 CurvePoint evaluate(const NurbsSegment& s, double t) noexcept;
 /// A clamped rational B-spline's point (not a Bezier's form: evaluate); `s` well formed.
 CurvePoint rational(const NurbsSegment& s, double t) noexcept;
+/// A discretized 3-D curve sample point (fsim.guidance.curve/discretized): metres north, east, down from the curve reference.
+struct DiscretizedCurvePoint {
+    double northM = 0.0;
+    double eastM = 0.0;
+    double downM = 0.0;
+};
+
+/// Pack a sequence of >= 2 discretized 3-D curve sample points into contiguous clamped degree-1 NurbsSegments
+/// (with arc-length-proportional knots) for native CurveCommand submission and traversal (CRV-15).
+std::vector<NurbsSegment> buildDiscretizedCurveSegments(Span<const DiscretizedCurvePoint> points,
+                                                        double maxCurvature = kHold);
+
+/// True when `s` is a clamped degree-1 discretized polyline segment (points >= 2, knots == points + 2).
+inline bool isDiscretized(const NurbsSegment& s) noexcept {
+    return s.points >= 2 && s.points <= NurbsSegment::kPoints && s.knots == s.points + 2;
+}
+
 /// Its counts, knots and weights make a clamped curve (docs/architecture/modules/simulation/flight-autonomy.md, 4.26): 4 to 10 points and 4 to 14
-/// knots, a degree of 1 or more, all finite; knots from 0 and never decreasing, the first and the last each as many
+/// knots for degree >= 2 (or 2 to 10 points and points + 2 knots for a degree-1 discretized polyline), a degree of 1 or more, all finite; knots from 0 and never decreasing, the first and the last each as many
 /// as the degree and once more, none within them more often than the degree (a break), and the domain longer than
 /// nothing; weights above 0. Its curvature, given, above 0; its indices, given, its first point and its last.
 bool wellFormed(const NurbsSegment& s) noexcept;

@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
+#include <mutex>
 
 namespace fsim::control {
 
@@ -484,6 +486,36 @@ bool IffSetting::effectiveReply(const RfTransmitSetting& rf) const noexcept {
     return true;
 }
 
+bool AntennasSetting::txAllowed(const RfTransmitSetting& rf) const noexcept {
+    if (!rf.commsAllowed() && !rf.datalinkAllowed()) return false;
+    if (channels.empty()) return satcomEnabled || datalinkUpperActive || datalinkLowerActive;
+    for (const AntennaChannel& ch : channels) {
+        if (ch.enabled && ch.pointingMode != AntennaPointingMode::Stowed && ch.txPowerW > 0.0) return true;
+    }
+    return false;
+}
+
+bool RadioSetting::effectiveTx(const RfTransmitSetting& rf) const noexcept {
+    if (!txEnabled || !rf.commsAllowed()) return false;
+    if (channels.empty()) return true;
+    for (const RadioChannel& ch : channels) {
+        if (ch.txEnabled && ch.txPowerW > 0.0) return true;
+    }
+    return false;
+}
+
+double CommAllocationSetting::allocatedBandwidthKbps() const noexcept {
+    double sum = 0.0;
+    for (const CommLinkAllocation& a : allocations) {
+        if (std::isfinite(a.bandwidthKbps) && a.bandwidthKbps > 0.0) sum += a.bandwidthKbps;
+    }
+    return sum;
+}
+
+bool SurvivabilitySetting::effectiveEcmActive(const RfTransmitSetting& rf) const noexcept {
+    return rf.ecmAllowed() && (towedDecoyEnabled || posture == SignaturePosture::FullCombat);
+}
+
 bool validateVehicleSettings(const VehicleSettings& s, std::string* errorOut) {
     auto fail = [&](const char* msg) {
         if (errorOut) *errorOut = msg;
@@ -511,8 +543,104 @@ bool validateVehicleSettings(const VehicleSettings& s, std::string* errorOut) {
     if (!std::isfinite(s.lostComm.failsafeSpeedMs) || s.lostComm.failsafeSpeedMs <= 0.0) {
         return fail("lostComm.failsafeSpeedMs must be > 0");
     }
+    // fsim.setting/antennas
+    for (const AntennaChannel& ch : s.antennas.channels) {
+        if (!std::isfinite(ch.azimuthRad) || !std::isfinite(ch.elevationRad) ||
+            std::abs(ch.elevationRad) > 0.5 * kPi + 1e-6) {
+            return fail("antennas channel pointing angles out of range");
+        }
+        if (!std::isfinite(ch.gainDbi) || ch.gainDbi < -30.0 || ch.gainDbi > 60.0) {
+            return fail("antennas channel gainDbi out of [-30, 60]");
+        }
+        if (!std::isfinite(ch.txPowerW) || ch.txPowerW < 0.0 || ch.txPowerW > 5000.0) {
+            return fail("antennas channel txPowerW out of [0, 5000]");
+        }
+    }
+    // fsim.setting/radio
+    if (!std::isfinite(s.radio.primaryFrequencyMhz) || s.radio.primaryFrequencyMhz < 30.0 || s.radio.primaryFrequencyMhz > 30000.0) {
+        return fail("radio.primaryFrequencyMhz out of [30, 30000]");
+    }
+    if (!std::isfinite(s.radio.guardFrequencyMhz) || s.radio.guardFrequencyMhz < 30.0 || s.radio.guardFrequencyMhz > 30000.0) {
+        return fail("radio.guardFrequencyMhz out of [30, 30000]");
+    }
+    for (const RadioChannel& ch : s.radio.channels) {
+        if (!std::isfinite(ch.frequencyMhz) || ch.frequencyMhz < 30.0 || ch.frequencyMhz > 30000.0) {
+            return fail("radio channel frequencyMhz out of [30, 30000]");
+        }
+        if (!std::isfinite(ch.txPowerW) || ch.txPowerW < 0.0 || ch.txPowerW > 2000.0) {
+            return fail("radio channel txPowerW out of [0, 2000]");
+        }
+    }
+    // fsim.setting/comm_allocation
+    if (!std::isfinite(s.commAllocation.totalBandwidthBudgetKbps) || s.commAllocation.totalBandwidthBudgetKbps <= 0.0) {
+        return fail("commAllocation.totalBandwidthBudgetKbps must be > 0");
+    }
+    for (const CommLinkAllocation& a : s.commAllocation.allocations) {
+        if (a.priority > 15u) return fail("commAllocation priority out of [0, 15]");
+        if (!std::isfinite(a.bandwidthKbps) || a.bandwidthKbps < 0.0) return fail("commAllocation bandwidthKbps must be >= 0");
+        if (!std::isfinite(a.maxLatencyMs) || a.maxLatencyMs <= 0.0) return fail("commAllocation maxLatencyMs must be > 0");
+        if (!std::isfinite(a.dutyCycle01) || a.dutyCycle01 < 0.0 || a.dutyCycle01 > 1.0) return fail("commAllocation dutyCycle01 out of [0, 1]");
+    }
+    if (s.commAllocation.allocatedBandwidthKbps() > s.commAllocation.totalBandwidthBudgetKbps + 1e-6) {
+        return fail("commAllocation allocated bandwidth exceeds totalBandwidthBudgetKbps");
+    }
+    // fsim.setting/survivability
+    if (!std::isfinite(s.survivability.minSafeThreatRangeM) || s.survivability.minSafeThreatRangeM < 0.0) {
+        return fail("survivability.minSafeThreatRangeM must be >= 0");
+    }
+    if (!std::isfinite(s.survivability.autoDispensePkThreshold01) ||
+        s.survivability.autoDispensePkThreshold01 < 0.0 || s.survivability.autoDispensePkThreshold01 > 1.0) {
+        return fail("survivability.autoDispensePkThreshold01 out of [0, 1]");
+    }
     if (errorOut) errorOut->clear();
     return true;
+}
+
+namespace {
+
+struct SettingsKey {
+    const WorldView* world = nullptr;
+    std::uint32_t vehicleId = 0;
+
+    bool operator<(const SettingsKey& o) const noexcept {
+        if (world != o.world) return world < o.world;
+        return vehicleId < o.vehicleId;
+    }
+};
+
+std::mutex& settingsMutex() noexcept {
+    static std::mutex m;
+    return m;
+}
+
+std::map<SettingsKey, VehicleSettings>& settingsMap() {
+    static std::map<SettingsKey, VehicleSettings> m;
+    return m;
+}
+
+} // namespace
+
+bool setVehicleSettings(const WorldView* world, std::uint32_t vehicleId, const VehicleSettings& settings,
+                        std::string* errorOut) {
+    if (!validateVehicleSettings(settings, errorOut)) return false;
+    std::lock_guard<std::mutex> lock(settingsMutex());
+    settingsMap()[SettingsKey{world, vehicleId}] = settings;
+    return true;
+}
+
+VehicleSettings vehicleSettings(const WorldView* world, std::uint32_t vehicleId) {
+    std::lock_guard<std::mutex> lock(settingsMutex());
+    const auto& m = settingsMap();
+    if (const auto it = m.find(SettingsKey{world, vehicleId}); it != m.end()) return it->second;
+    if (world != nullptr) {
+        if (const auto fb = m.find(SettingsKey{nullptr, vehicleId}); fb != m.end()) return fb->second;
+    }
+    return VehicleSettings{};
+}
+
+void clearVehicleSettings(const WorldView* world, std::uint32_t vehicleId) noexcept {
+    std::lock_guard<std::mutex> lock(settingsMutex());
+    settingsMap().erase(SettingsKey{world, vehicleId});
 }
 
 } // namespace fsim::control

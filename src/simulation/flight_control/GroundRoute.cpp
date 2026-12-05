@@ -87,9 +87,54 @@ Reason CapabilityHost::prepareGroundRoute(RouteCommand& route, Span<const Waypoi
         CommandResult line;
         if (!meta || takeoffLine(static_cast<double>(meta->airfield), static_cast<double>(meta->runway), g, line) != Reason::None) return at(i, Reason::UnknownAirfield); // (4.40)
         air = i;
+    } else if (!taxi.empty() && i < 0) {
+        // Standalone ground taxi route (fsim.guidance.route/waypoint_type/taxi):
+        // neither preceded by landing nor followed by takeoff; rolls on wheels to a parking hold stop.
+        auto code = [](double v, double count) { return isHold(v) || (v == std::floor(v) && v >= 0.0 && v < count); };
+        if (!code(route.projection, static_cast<double>(Projection::Count))) return detail.index = 0, Reason::InvalidParameter;
+        if (!code(route.repeat, 2.0)) return detail.index = 1, Reason::InvalidParameter;
+        if (!code(route.end, static_cast<double>(EndBehavior::Count))) return detail.index = 2, Reason::InvalidParameter;
+        if (!code(route.start, static_cast<double>(PathStore::kWaypoints))) return detail.index = 3, Reason::InvalidParameter;
+        if (beyondCrosswind(kHold, state)) return at(taxi.front(), Reason::CrosswindLimit);
+        const Waypoint& first = waypoints[taxi.front()];
+        const double speed = !isHold(first.speed) && first.speed >= 1.0 && first.speed <= 15.0 ? first.speed : kTaxiSpeedMs;
+        taxiHandling(speed, g);
+        for (std::uint32_t t : taxi) {
+            g.taxiLatitudeRad[g.taxiCount] = waypoints[t].latitudeRad;
+            g.taxiLongitudeRad[g.taxiCount++] = waypoints[t].longitudeRad;
+        }
+        const int bad = taxiFault(state.latitudeRad, state.longitudeRad, g.taxiLatitudeRad, g.taxiLongitudeRad, g.taxiCount, g.taxiRadiusM);
+        if (bad >= 0) return at(taxi[static_cast<std::size_t>(std::min<int>(bad, static_cast<int>(taxi.size()) - 1))], Reason::InvalidWaypoint, Constraint::MaxTurnRate);
+        g.active = true;
+        g.lengthM = 0.0; // Signals standalone taxi (no runway takeoff phase)
+        route.projection = orHold(route.projection, 0.0);
+        route.repeat = 0.0;
+        route.end = orHold(route.end, 0.0);
+        route.start = static_cast<double>(s0);
+        if (!routePlan_) routePlan_ = std::make_unique<route::Plan>();
+        route::Plan& p = *routePlan_;
+        p = route::Plan{};
+        const auto count = static_cast<std::uint32_t>(std::min<std::size_t>(waypoints.size(), route::Plan::kMax));
+        for (std::uint32_t k = 0; k < count; ++k) {
+            p.points[k] = waypoints[k];
+            if (isHold(p.points[k].altitudeM)) {
+                p.points[k].altitudeM = state.altitudeMslM;
+                p.points[k].altitudeReference = static_cast<double>(AltitudeReference::Msl);
+            }
+            if (isHold(p.points[k].speed)) {
+                p.points[k].speed = g.taxiSpeedMs;
+                p.points[k].speedReference = static_cast<double>(SpeedReference::GroundSpeed);
+            }
+        }
+        p.count = count;
+        p.start = s0;
+        p.pathCount = static_cast<std::uint32_t>(std::min(paths.size(), PathStore::kRoutePaths));
+        std::copy_n(paths.data(), p.pathCount, p.paths);
+        routeEnd(kStartsGrounded, true);
+        return Reason::None;
     } else {
-        // a taxi alone (A-GRA's TAXI path, or after a landing - FA-10's), or a taxi to a point in the air: not to a takeoff
-        return at(i >= 0 ? i : (taxi.empty() ? s0 : taxi.back()), taxi.empty() ? Reason::InvalidWaypoint : Reason::NotImplemented);
+        // a taxi straight into airborne waypoints with no runway between, or no valid runway start
+        return at(i >= 0 ? i : (taxi.empty() ? s0 : taxi.back()), Reason::InvalidWaypoint);
     }
     if (air < 0) return at(fromPoints ? i : s0, Reason::InvalidWaypoint); // (a takeoff to nowhere: its first point in the air)
     // nothing on the ground after it but a landing (4.59): a taxi's or a runway's point is flown no more once it flies - its
@@ -181,9 +226,16 @@ void RouteBehavior::beginTakeoff(const ControlContext& ctx) {
 Command RouteBehavior::ground(const ControlContext& ctx, const Command& in) {
     const RouteGround& g = ctx.path->routeGround;
     switch (ground_) {
-    case 1: { // to the runway
+    case 1: { // to the runway, or standalone ground taxi to a hold/parking stop
         Command out = taxi_->update(ctx, in);
-        if (taxi_->finished()) beginTakeoff(ctx);
+        if (taxi_->finished()) {
+            if (g.lengthM <= 0.0) {
+                ended_ = finished_ = true;
+                ground_ = 5;
+            } else {
+                beginTakeoff(ctx);
+            }
+        }
         return out;
     }
     case 2: { // its takeoff: rejected, off the runway on its abort path, else the route failed; climbed out, its points in the air

@@ -404,6 +404,17 @@ void RouteBehavior::restart(const ControlContext& ctx, const RouteCommand& comma
     failure_ = Reason::None;
     leadOut_ = inPieceM_ = 0.0, lapStartM_ = finishedM_;
     const std::uint32_t count = ctx.path ? ctx.path->count : 0;
+    // Standalone ground taxi route (fsim.guidance.route/waypoint_type/taxi): no airborne legs or takeoff roll
+    if (!branched && count > 0 && ctx.path->routeGround.active && ctx.path->routeGround.lengthM <= 0.0 && s.onGround) {
+        const std::uint32_t n = std::min<std::uint32_t>(count, route::Plan::kMax);
+        std::copy_n(ctx.path->waypoints, n, p.points);
+        p.count = n;
+        p.start = static_cast<std::uint32_t>(option(command.start, static_cast<double>(n)));
+        p.repeat = false;
+        p.linked = false;
+        beginGround(ctx);
+        return;
+    }
     p.repeat = option(command.repeat, 2.0) == 1.0 && count > 1;
     p.rhumb = option(command.projection, 2.0) == 1.0;
     p.end = static_cast<EndBehavior>(static_cast<int>(option(command.end, 2.0)));
@@ -646,6 +657,47 @@ Command RouteBehavior::flyRoute(const ControlContext& ctx, const Command& in) {
     const route::Fix fix = locate(ctx, s, perf);
     if (loitering_) return loiter(ctx, perf, true); // (a loiter point's loiter met: 4.31)
     const Waypoint& segment = p.points[segment_];
+
+    // Controlled low-sink ditching & flare (fsim.guidance.route/waypoint_type/hard_ditch)
+    if (!ended_ && !ground_ && !lands_ && segment.waypointType == static_cast<double>(WaypointType::HardDitch)) {
+        const double distM = geo::distanceM(s.latitudeRad, s.longitudeRad, segment.latitudeRad, segment.longitudeRad);
+        const double brg = geo::wrapTwoPi(geo::bearingRad(s.latitudeRad, s.longitudeRad, segment.latitudeRad, segment.longitudeRad));
+        const double agl = std::max(0.0, s.altitudeAglM);
+        const double vSafe = std::isfinite(perf.minCasMs)
+                                 ? isa::trueFromCalibrated(1.12 * perf.minCasMs, s.altitudeMslM)
+                                 : std::max(s.airspeedTrueMs * 0.78, 45.0);
+        const double vFlare = std::isfinite(perf.minCasMs)
+                                  ? isa::trueFromCalibrated(1.03 * perf.minCasMs, s.altitudeMslM)
+                                  : std::max(vSafe * 0.90, 40.0);
+        course_ = brg;
+        crossTrack_ = fix.crossTrackM;
+        altitudeMsl_ = s.altitudeMslM - agl;
+        speedFlown_ = agl <= 25.0 ? vFlare : vSafe;
+        referenceFlown_ = static_cast<double>(SpeedReference::TrueAirspeed);
+
+        if (s.onGround || agl <= 1.8) {
+            ended_ = finished_ = true;
+            ActuatorCommand a{};
+            a.throttle = 0.0;
+            a.aileron = std::clamp(-2.0 * s.eulerRad[0] - 0.5 * s.angularRateBodyRadS[0], -1.0, 1.0);
+            a.elevator = std::clamp(-2.0 * (0.06 - s.eulerRad[1]) + s.angularRateBodyRadS[1], -1.0, 1.0);
+            a.rudder = std::clamp(0.5 * s.angularRateBodyRadS[2], -1.0, 1.0);
+            a.brakeLeft = a.brakeRight = 1.0;
+            return a;
+        }
+        VelocityCommand v{};
+        v.airspeedMs = speedFlown_;
+        v.headingRad = distM > 150.0 ? brg : s.eulerRad[2];
+        if (agl <= 22.0) {
+            // Flare phase: arrest sink rate smoothly to low-impact touchdown (< 2.5 m/s)
+            v.verticalSpeedMs = -std::clamp(0.11 * agl + 0.85, 0.90, 3.2);
+        } else {
+            // Controlled glide slope toward ditch point
+            const double timeToPoint = std::max(distM / std::max(vSafe, 25.0), 6.0);
+            v.verticalSpeedMs = -std::clamp(agl / timeToPoint, 4.0, 6.5);
+        }
+        return v;
+    }
 
     // the altitude: straight from the segment's start to its point, or at its climb rate; then held
     const double routeM = finishedM_ + inPieceM_;

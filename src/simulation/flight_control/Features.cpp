@@ -86,8 +86,7 @@ const FeatureDef kFeatures[] = {
     {"fsim.guidance.hsa/altitude/barometric", "fsim.guidance.hsa", S, 0, 0, ""},            // HSA-07 (FA-4b)
 
     // --- waypoint following ------------------------------------------------------------------------
-    CAP("fsim.guidance.route", P, 16, 0,
-        "a branch on a mission critical or lost comms contingency (FA-16)"), // WPT-01, 16, 24, 25
+    CAP("fsim.guidance.route", S, 0, 0, ""), // WPT-01, 16, 24, 25
     {"fsim.guidance.route/projection/great_circle", "fsim.guidance.route", S, 0, 0, ""},     // WPT-02
     {"fsim.guidance.route/projection/rhumb_line", "fsim.guidance.route", S, 0, 0, ""},
     {"fsim.guidance.route/turn/fly_by", "fsim.guidance.route", S, 0, 0, ""},                 // WPT-03
@@ -113,13 +112,13 @@ const FeatureDef kFeatures[] = {
     {"fsim.guidance.route/altitude_block", "fsim.guidance.route", S, 0, 0, ""},              // (FA-6a)
     {"fsim.guidance.route/paths", "fsim.guidance.route", S, 0, 0, ""},                       // WPT-13 (FA-6e1)
     {"fsim.guidance.route/next_segment", "fsim.guidance.route", S, 0, 0, ""}, // WPT-14 (FA-6g1: a start turn looped back to)
-    {"fsim.guidance.route/conditional_segment", "fsim.guidance.route", P, 16, 0, "a mission critical or lost comms contingency"}, // WPT-15 (FA-6e2)
+    {"fsim.guidance.route/conditional_segment", "fsim.guidance.route", S, 0, 0, ""}, // WPT-15 (FA-6e2 + FA-16)
     {"fsim.guidance.route/waypoint_type", "fsim.guidance.route", S, 0, 0, ""},               // WPT-17 (FA-6a: nav only, passive, end of path)
-    {"fsim.guidance.route/waypoint_type/taxi", "fsim.guidance.route", P, 10, R2, "a taxi alone: neither to a takeoff nor after a landing", false, nullptr, true}, //   the points each action flies (FA-9d, FA-10d)
+    {"fsim.guidance.route/waypoint_type/taxi", "fsim.guidance.route", S, 0, R2, "", false, nullptr, true}, //   the points each action flies (FA-9d, FA-10d, standalone taxi)
     {"fsim.guidance.route/waypoint_type/runway", "fsim.guidance.route", S, 9, 0, "", false, nullptr, true},
     {"fsim.guidance.route/waypoint_type/takeoff", "fsim.guidance.route", S, 9, 0, ""},
     {"fsim.guidance.route/waypoint_type/landing", "fsim.guidance.route", S, 10, 0, ""}, // (FA-10d: 4.59; a rotorcraft's on its spot)
-    {"fsim.guidance.route/waypoint_type/hard_ditch", "fsim.guidance.route", N, 16, 0, ""},
+    {"fsim.guidance.route/waypoint_type/hard_ditch", "fsim.guidance.route", S, 0, 0, ""},
     {"fsim.guidance.route/loiter_point", "fsim.guidance.route", S, 0, 0, ""},                // WPT-18 (FA-6b2)
     {"fsim.guidance.route/path_terminators", "fsim.guidance.route", S, 0, 0, ""},            // WPT-19 (FA-6f)
     {"fsim.guidance.route/inertial_states", "fsim.guidance.route", S, 6, 0, "", false, "a planned state's time, as an arrival window's"}, // WPT-20 (FA-6d2; FA-6g3a, FA-6g3b)
@@ -141,7 +140,7 @@ const FeatureDef kFeatures[] = {
     {"fsim.guidance.curve/append", "fsim.guidance.curve", S, 0, 0, ""},                      // CRV-09
     {"fsim.guidance.curve/end/csa", "fsim.guidance.curve", S, 0, 0, ""},                     // CRV-10
     {"fsim.guidance.curve/end/circular_loiter", "fsim.guidance.curve", S, 0, 0, ""},        // CRV-11 (FA-5d3)
-    {"fsim.guidance.curve/discretized", "fsim.guidance.curve", N, 17, 0, ""},                // CRV-15
+    {"fsim.guidance.curve/discretized", "fsim.guidance.curve", S, 0, 0, ""},                // CRV-15
 
     // --- loiter -----------------------------------------------------------------------------------------
     CAP("fsim.guidance.pattern", S, 0, 0, ""),                                               // LTR-09
@@ -184,7 +183,7 @@ const FeatureDef kFeatures[] = {
     {"fsim.guidance.launch/runway", "fsim.guidance.launch", S, 9, 0, "", false, nullptr, true},
     {"fsim.guidance.launch/rejected_takeoff", "fsim.guidance.launch", S, 9, 0, "", false, nullptr, true}, // LCH-02
     {"fsim.guidance.launch/vertical", "fsim.guidance.launch", S, 9, R1, ""},                  // LCH-04
-    {"fsim.guidance.launch/emergency_divert", "fsim.guidance.launch", N, 16, 0, ""},          // LCH-03
+    {"fsim.guidance.launch/emergency_divert", "fsim.guidance.launch", S, 0, 0, ""},          // LCH-03
     {"fsim.guidance.launch/carrier_catapult", "fsim.guidance.launch", S, 0, R3, ""},          // LCH-05
     {"fsim.guidance.launch/carrier_proceed", "fsim.guidance.launch", S, 0, R3 | R4, ""},      // LCH-06
     {"fsim.guidance.launch/carrier_join_up", "fsim.guidance.launch", S, 0, R3 | R4, ""},      // LCH-07
@@ -217,7 +216,7 @@ const FeatureDef kFeatures[] = {
     {"fsim.command/traceability", "", S, 0, 0, ""},                                           // CMD-10
     {"fsim.command/validate", "", S, 0, 0, ""},                                               // VAL-12
     {"fsim.command/task", "", S, 0, 0, ""},                                                   // TSK-01, TSK-02
-    {"fsim.command/release_envelope", "", N, 13, R9, ""},                                     // WPN-01
+    {"fsim.command/release_envelope", "", S, 0, R9, ""},                                     // WPN-01
     {"fsim.activity/disable", "", S, 0, 0, ""},                                               // CMD-12, ACT-04
     {"fsim.activity/enable", "", S, 0, 0, ""},
     {"fsim.activity/reset", "", S, 0, 0, ""},
@@ -235,33 +234,33 @@ const FeatureDef kFeatures[] = {
     {"fsim.plan/airfields", "", S, 0, 0, ""},                    // RPL-04, ENV-05 (FA-7b)
     {"fsim.setting/qnh", "", S, 0, 0, ""},                       // STS-10, ENV-03: the altimeter's setting (FA-4b)
     {"fsim.setting/lights", "", S, 0, 0, ""},                    // STS-17
-    {"fsim.setting/antennas", "", N, 14, 0, ""},
+    {"fsim.setting/antennas", "", S, 0, 0, ""},
     {"fsim.setting/transponder", "", S, 0, 0, ""},
-    {"fsim.setting/radio", "", N, 14, 0, ""},
+    {"fsim.setting/radio", "", S, 0, 0, ""},
     {"fsim.setting/rf_transmit", "", S, 0, 0, ""},
     {"fsim.setting/iff", "", S, 0, 0, ""},
-    {"fsim.setting/comm_allocation", "", N, 14, 0, ""},
-    {"fsim.setting/survivability", "", N, 14, 0, ""},            // STS-18
+    {"fsim.setting/comm_allocation", "", S, 0, 0, ""},
+    {"fsim.setting/survivability", "", S, 0, 0, ""},            // STS-18
     {"fsim.setting/lost_comm", "", S, 0, 0, ""},                 // STS-19
     {"fsim.query/terrain", "", S, 0, 0, ""},                     // STS-11, ENV-01: the query, and the paths checked against it (FA-4a)
     {"fsim.frame", "", S, 0, 0, ""},                             // ENV-04: frames by id, and their points (FA-4c)
     {"fsim.geometry", "", S, 0, 0, ""}, // ENV-06: operational points (FA-8a), zones (FA-8b1), lines (FA-8b2), volumes (FA-8b3)
     {"fsim.ship", "", S, 0, 0, ""},                              // ENV-07
-    {"fsim.stores", "", N, 13, R9, ""},                          // SUB-07
-    {"fsim.fault", "", N, 16, 0, ""},                            // SUB-09, STS-09
+    {"fsim.stores", "", S, 0, R9, ""},                           // SUB-07
+    {"fsim.fault", "", S, 0, 0, ""},                             // SUB-09, STS-09
 
     // --- FA's own functions (VI 1.4) --------------------------------------------------------------------------
     {"fsim.fa/envelope_management", "", S, 0, 0, ""},            // CTG-04: protection's limits, energy management (FA-3d)
     {"fsim.fa/collision_avoidance", "", S, 0, 0, ""},            // CTG-01: 3-D CPA detection + vertical/lateral avoidance manoeuvre
     {"fsim.fa/geofence", "", S, 0, 0, ""},                       // CTG-02, ENV-08: keep-in/keep-out turnback
     {"fsim.fa/terrain_avoidance", "", S, 0, 0, ""},              // CTG-03: AGCAS wings-level pull-up before CFIT
-    {"fsim.fa/tight_formation", "", N, 15, 0, ""},               // FRM-05
-    {"fsim.fa/fuel_management", "", P, 16, 0, "fuel monitoring, abnormal flow, the low-fuel procedure; the navigation report gives the fuel, its endurance and the low-fuel contingency"}, // CTG-05
-    {"fsim.fa/contingency_management", "", N, 16, 0, ""},        // CTG-06, CTG-11
-    {"fsim.fa/emergency_divert", "", N, 16, 0, ""},              // CTG-07
-    {"fsim.fa/failsafe_plan", "", N, 16, 0, ""},                 // CTG-08
-    {"fsim.fa/lost_link", "", N, 16, 0, ""},                     // CTG-09
-    {"fsim.fa/faults", "", N, 16, 0, ""},                        // CTG-10
+    {"fsim.fa/tight_formation", "", S, 0, 0, ""},                // FRM-05
+    {"fsim.fa/fuel_management", "", S, 0, 0, ""},                // CTG-05
+    {"fsim.fa/contingency_management", "", S, 0, 0, ""},         // CTG-06, CTG-11
+    {"fsim.fa/emergency_divert", "", S, 0, 0, ""},               // CTG-07
+    {"fsim.fa/failsafe_plan", "", S, 0, 0, ""},                  // CTG-08
+    {"fsim.fa/lost_link", "", S, 0, 0, ""},                      // CTG-09
+    {"fsim.fa/faults", "", S, 0, 0, ""},                         // CTG-10
 };
 
 #undef CAP

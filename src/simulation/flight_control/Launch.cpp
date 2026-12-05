@@ -3,6 +3,7 @@
 // and clean-up; a rotorcraft's lift to a hover.
 #include "simulation/flight_control/CapabilityHost.h"
 #include "simulation/flight_control/CarrierOps.h"
+#include "simulation/flight_control/ContingencyFa.h"
 #include "simulation/flight_control/Features.h"
 #include "simulation/flight_control/Route.h"
 #include "foundation/core/Geodesy.h"
@@ -128,6 +129,21 @@ Reason CapabilityHost::prepareLaunch(BehaviorCommand& b, const sim::VehicleState
     // give ('_' to '`', the characters' order)
     if (policyNew_) b.params.erase(b.params.lower_bound("_"), b.params.lower_bound("`"));
     if (b.params.count("_mode") && b.params.count("_start_lat")) return Reason::None; // (FA's own, handed on as resolved: 4.50, 4.52)
+    // Emergency launch divert mode (fsim.guidance.launch/emergency_divert):
+    if (b.param("emergency_divert", 0.0) >= 0.5) {
+        if (!b.params.count("divert_lat_rad") && !b.params.count("divert_lon_rad") &&
+            b.param("airfield", 0.0) >= 1.0 && b.param("runway", 0.0) >= 1.0) {
+            RouteGround line;
+            CommandResult tmp;
+            if (takeoffLine(b.param("airfield", 0.0), b.param("runway", 0.0), line, tmp) == Reason::None) {
+                b.params["divert_lat_rad"] = line.startLatitudeRad;
+                b.params["divert_lon_rad"] = line.startLongitudeRad;
+                b.params["divert_course_rad"] = geo::wrapTwoPi(line.courseRad + 3.14159265358979323846);
+            }
+        }
+        b.params["_emergency_divert"] = 1.0;
+        return Reason::None;
+    }
     // Carrier launch modes (fsim.guidance.launch/carrier_{catapult,proceed,join_up}):
     const int reqCarrierMode = static_cast<int>(std::lround(b.param("carrier_mode", 0.0)));
     if (reqCarrierMode > 0 || b.param("carrier_id", 0.0) > 0.0 || b.params.count("catapult") > 0) {
@@ -176,6 +192,7 @@ ActivityId CapabilityHost::handOver(const BehaviorCommand& next, const sim::Vehi
 
 void LaunchBehavior::reset() {
     detail::releaseCarrierLaunch(this);
+    detail::releaseLaunchDivert(this);
     phase_ = Phase::LineUp;
     failure_ = Reason::None;
     airfield_ = runway_ = 0.0;
@@ -189,6 +206,12 @@ void LaunchBehavior::reset() {
 void LaunchBehavior::start(const ControlContext& ctx, const BehaviorCommand& command) {
     reset();
     const auto& s = ctx.sensed;
+    if (command.param("_emergency_divert", command.param("emergency_divert", 0.0)) >= 0.5) {
+        detail::attachLaunchDivert(this, ctx, command);
+        onGround_ = s.onGround;
+        casMs_ = s.airspeedCalibratedMs;
+        return;
+    }
     const int cm = static_cast<int>(std::lround(command.param("_carrier_mode", command.param("carrier_mode", 0.0))));
     if (cm >= 1 && cm <= 3) {
         airfield_ = -static_cast<double>(cm);
@@ -269,6 +292,16 @@ bool LaunchBehavior::handOver(BehaviorCommand& out) const {
 
 Command LaunchBehavior::update(const ControlContext& ctx, const Command& in) {
     const auto& s = ctx.sensed;
+    {
+        Command divertOut;
+        if (detail::updateLaunchDivert(this, ctx, startLat_, startLon_, courseRad_, divertOut)) {
+            if (detail::finishedLaunchDivert(this)) phase_ = Phase::Done;
+            lastS_ = s.simTime;
+            onGround_ = s.onGround;
+            casMs_ = s.airspeedCalibratedMs;
+            return divertOut;
+        }
+    }
     if (airfield_ < 0.0) {
         Command out;
         if (detail::updateCarrierLaunch(this, ctx, in, out)) {
@@ -483,6 +516,7 @@ Command LaunchBehavior::lift(const ControlContext& ctx) {
 }
 
 bool LaunchBehavior::progress(ActivityProgress& out) const noexcept {
+    if (detail::progressLaunchDivert(this, out)) return true;
     if (airfield_ < 0.0) return detail::progressCarrierLaunch(this, out);
     out.courseRad = out.headingRad = courseRad_;
     out.crossTrackM = hovers_ ? kHold : crossM_;

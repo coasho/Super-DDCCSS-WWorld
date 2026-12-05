@@ -994,6 +994,59 @@ double speedLimitAhead(const Performance& performance, const Curve& c, double sp
 Fix onCurve(const Curve& c, std::uint32_t& segment, double& t, double lat, double lon) noexcept {
     double north, east;
     c.toPlane(lat, lon, north, east);
+    // Exact analytical piecewise-linear projection for discretized polyline segments (degree == 1):
+    // avoids Newton stalling at interior vertices and seamlessly advances into the next segment.
+    if (isDiscretized(c.segments[segment])) {
+        auto projectPoly = [&](std::uint32_t segIdx, double minT, double& outT, double& outDistSq) {
+            const NurbsSegment& s = c.segments[segIdx];
+            const std::uint32_t n = s.points;
+            const double u0 = s.knot[1], u1 = s.knot[n], span = std::max(u1 - u0, 1e-12);
+            double bestDistSq = std::numeric_limits<double>::infinity();
+            double bestT = std::clamp(minT, 0.0, 1.0);
+            for (std::uint32_t k = 0; k + 1 < n; ++k) {
+                const double tA = (s.knot[k + 1] - u0) / span;
+                const double tB = (s.knot[k + 2] - u0) / span;
+                if (tB < minT - 1e-9) continue;
+                const double dn = s.north[k + 1] - s.north[k];
+                const double de = s.east[k + 1] - s.east[k];
+                const double lenSq = dn * dn + de * de;
+                double alpha = lenSq > 1e-12 ? ((north - s.north[k]) * dn + (east - s.east[k]) * de) / lenSq : 0.0;
+                const double minAlpha = (tB > tA + 1e-12) ? std::clamp((minT - tA) / (tB - tA), 0.0, 1.0) : 0.0;
+                alpha = std::clamp(alpha, minAlpha, 1.0);
+                const double pn = s.north[k] + alpha * dn;
+                const double pe = s.east[k] + alpha * de;
+                const double dSq = (pn - north) * (pn - north) + (pe - east) * (pe - east);
+                if (dSq < bestDistSq) {
+                    bestDistSq = dSq;
+                    bestT = tA + alpha * (tB - tA);
+                }
+            }
+            outT = std::clamp(bestT, 0.0, 1.0);
+            outDistSq = bestDistSq;
+        };
+        double candT = t, candDistSq = 0.0;
+        projectPoly(segment, std::max(0.0, t - 0.05), candT, candDistSq);
+        t = candT;
+        while (t >= 1.0 - 1e-6 && segment + 1 < c.count && isDiscretized(c.segments[segment + 1])) {
+            double nextT = 0.0, nextDistSq = 0.0;
+            projectPoly(segment + 1, 0.0, nextT, nextDistSq);
+            if (nextDistSq <= candDistSq + 1.0 || nextT > 1e-4) {
+                ++segment;
+                t = nextT;
+                candDistSq = nextDistSq;
+            } else {
+                break;
+            }
+        }
+        const CurvePoint p = c.point(segment, t);
+        Fix f;
+        f.courseRad = p.courseRad();
+        f.crossTrackM = -(north - p.p[0]) * std::sin(f.courseRad) + (east - p.p[1]) * std::cos(f.courseRad);
+        if (c.psi != 0.0) f.courseRad = geo::wrapPi(f.courseRad + c.psi);
+        f.curvature = p.curvature();
+        f.alongM = c.at(segment, t);
+        return f;
+    }
     // (B - P) . B' = 0 over the ground, from where it was: it has moved little since
     for (int k = 0; k < 8; ++k) {
         const CurvePoint p = c.point(segment, t);
