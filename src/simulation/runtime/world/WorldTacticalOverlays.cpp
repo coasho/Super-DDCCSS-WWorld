@@ -1099,37 +1099,59 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
             const ms::Card* card = e->ms.card(p.index);
             const ms::RefuelEnvelopeV1 env = card ? ms::refuel::envelopeOf(*card) : ms::RefuelEnvelopeV1{};
 
-            // Anchor visual boom/drogue gimbal flush into the tanker's actual .glb aft ventral tailcone
-            // in airframe model-origin space (matching Viewer's drawnStateFromCg) so zero floating gap appears.
+            // Read exact physical pivot and tip directly from AerialRefuelModel telemetry in tanker
+            // model-origin body coordinates — ZERO receiver tip-snapping or rubber-band teleportation!
             double tankerOrigin[3] = {own.positionEcef[0], own.positionEcef[1], own.positionEcef[2]};
             if (s < poolStatus_.size()) {
                 ipc::originEcef(own, poolStatus_[s].derived, tankerOrigin);
             }
-            double visualPivotBody[3] = {env.pivotBodyM[0], env.pivotBodyM[1], env.pivotBodyM[2]};
-            if (e->info.type.find("kc135") != std::string::npos) {
-                visualPivotBody[0] = -15.0;
-                visualPivotBody[1] = 0.0;
-                visualPivotBody[2] = 0.28; // Flush into kc135r.glb lower aft tailcone (z_belly ~ +0.53 m at x=-15 m)
-            } else if (e->info.type.find("kc46") != std::string::npos) {
-                visualPivotBody[0] = -19.5;
-                visualPivotBody[1] = 0.0;
-                visualPivotBody[2] = 0.88; // Flush into kc46a.glb lower aft tailcone (z_belly ~ +1.05 m at x=-19.5 m)
+            double fallbackPivot[3]{};
+            ms::refuel::tankerPivotFromOriginBodyM(e->info.aircraft, env, fallbackPivot);
+            const double pivotBody[3] = {
+                findReportVal(rep, "boom_pivot_x_m", fallbackPivot[0]),
+                findReportVal(rep, "boom_pivot_y_m", fallbackPivot[1]),
+                findReportVal(rep, "boom_pivot_z_m", fallbackPivot[2])};
+
+            const double repTipX = findReportVal(rep, "boom_tip_x_m", std::numeric_limits<double>::quiet_NaN());
+            const double repTipY = findReportVal(rep, "boom_tip_y_m", std::numeric_limits<double>::quiet_NaN());
+            const double repTipZ = findReportVal(rep, "boom_tip_z_m", std::numeric_limits<double>::quiet_NaN());
+            const double repLen = findReportVal(rep, "boom_length_m", env.boomMinLengthM);
+            const double repAz = findReportVal(rep, "boom_az_rad", 0.0);
+            const double repEl = findReportVal(rep, "boom_el_rad", -0.52);
+
+            double tipBody[3]{};
+            if (std::isfinite(repTipX) && std::isfinite(repTipY) && std::isfinite(repTipZ)) {
+                tipBody[0] = repTipX;
+                tipBody[1] = repTipY;
+                tipBody[2] = repTipZ;
+            } else {
+                const double len = std::max(repLen, 0.5);
+                const double cEl = std::cos(repEl);
+                tipBody[0] = pivotBody[0] - len * cEl * std::cos(repAz);
+                tipBody[1] = pivotBody[1] + len * cEl * std::sin(repAz);
+                tipBody[2] = pivotBody[2] - len * std::sin(repEl);
             }
+
             double pivotOff[3]{};
-            ms::geom::toEcef(own, visualPivotBody, pivotOff);
+            double tipOff[3]{};
+            ms::geom::toEcef(own, pivotBody, pivotOff);
+            ms::geom::toEcef(own, tipBody, tipOff);
 
             ipc::TacticalRefuelWireV1 rf{};
             rf.tankerSlot = static_cast<std::uint32_t>(s);
             rf.tankerVehicleId = e->info.id;
             rf.state = static_cast<std::uint8_t>(stateInt);
             rf.method = isDrogue ? ipc::kTactRefuelMethodDrogue : ipc::kTactRefuelMethodBoom;
-            for (int k = 0; k < 3; ++k) rf.pivotEcef[k] = tankerOrigin[k] + pivotOff[k];
+            for (int k = 0; k < 3; ++k) {
+                rf.pivotEcef[k] = tankerOrigin[k] + pivotOff[k];
+                rf.tipEcef[k] = tankerOrigin[k] + tipOff[k];
+            }
             rf.transferRateKgS = static_cast<float>(std::max(0.0, findReportVal(rep, "actual_transfer_rate_kg_s", 0.0)));
 
-            // Extension fraction for smooth Deploying animation (falls back to 1.0 once Ready/Contact/Breakaway)
+            // Extension fraction for smooth Deploying telemetry (falls back to 1.0 once Ready/Contact/Breakaway)
             double deploy01 = 1.0;
             if (stateInt == static_cast<int>(ms::RefuelStateV1::Deploying)) {
-                deploy01 = 0.5;
+                deploy01 = 0.05;
                 for (const auto& act : e->ms.activities()) {
                     if (act.payload == p.index && act.state == control::ActivityState::Active &&
                         std::isfinite(act.percent)) {
@@ -1140,92 +1162,21 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
             }
             rf.deployProgress01 = static_cast<float>(deploy01);
 
-            bool haveTip = false;
+            const double relX = tipBody[0] - pivotBody[0];
+            const double relY = tipBody[1] - pivotBody[1];
+            const double relZ = tipBody[2] - pivotBody[2];
+            const double physLen = std::sqrt(relX * relX + relY * relY + relZ * relZ);
+            rf.boomLengthM = static_cast<float>(std::isfinite(physLen) && physLen > 0.1 ? physLen : std::max(repLen, 0.5));
+            rf.boomAzRad = static_cast<float>(std::isfinite(repAz) ? repAz : std::atan2(relY, std::max(-relX, 1e-3)));
+            rf.boomElRad = static_cast<float>(std::isfinite(repEl) ? repEl : std::atan2(-relZ, std::hypot(std::max(-relX, 1e-3), relY)));
+
+            // Populate receiver linkage IDs strictly when physically latched in Contact — NEVER move tipEcef!
             if (stateInt == static_cast<int>(ms::RefuelStateV1::Contact) && hasDemand &&
                 demandPayload == p.index && activeDemand.receiver != 0u) {
                 if (const Entry* rec = entry(activeDemand.receiver);
                     rec && rec->info.alive && rec->slot < states.size() && !states[rec->slot].crashed) {
-                    const sim::VehicleState& rSt = states[rec->slot];
-                    double recOrigin[3] = {rSt.positionEcef[0], rSt.positionEcef[1], rSt.positionEcef[2]};
-                    if (rec->slot < poolStatus_.size()) {
-                        ipc::originEcef(rSt, poolStatus_[rec->slot].derived, recOrigin);
-                    }
-                    // Dorsal UARRSI receptacle / refueling probe behind fighter cockpit (+x forward, -z dorsal up)
-                    const double recBody[3] = {2.0, 0.0, -0.55};
-                    double recOff[3]{};
-                    ms::geom::toEcef(rSt, recBody, recOff);
-                    for (int k = 0; k < 3; ++k) rf.tipEcef[k] = recOrigin[k] + recOff[k];
                     rf.receiverSlot = static_cast<std::uint32_t>(rec->slot);
                     rf.receiverVehicleId = rec->info.id;
-
-                    const double deltaEcef[3] = {
-                        rf.tipEcef[0] - rf.pivotEcef[0],
-                        rf.tipEcef[1] - rf.pivotEcef[1],
-                        rf.tipEcef[2] - rf.pivotEcef[2]};
-                    double deltaBody[3]{};
-                    ms::geom::toBody(own, deltaEcef, deltaBody);
-                    const double aft = -deltaBody[0];
-                    const double right = deltaBody[1];
-                    const double down = deltaBody[2];
-                    const double len = std::sqrt(aft * aft + right * right + down * down);
-                    if (std::isfinite(len) && len > 0.5) {
-                        rf.boomLengthM = static_cast<float>(len);
-                        rf.boomAzRad = static_cast<float>(std::atan2(right, std::max(aft, 1e-3)));
-                        rf.boomElRad = static_cast<float>(std::atan2(-down, std::hypot(aft, right)));
-                        haveTip = true;
-                    }
-                }
-            }
-
-            if (!haveTip) {
-                if (isDrogue) {
-                    const double hoseScale = (stateInt == static_cast<int>(ms::RefuelStateV1::Deploying))
-                                                 ? (0.18 + 0.82 * deploy01)
-                                                 : (stateInt == static_cast<int>(ms::RefuelStateV1::Breakaway) ? 0.88 : 1.0);
-                    const double hoseLen = std::max(2.0, env.drogueHoseLengthM * hoseScale);
-                    const double dropZ = env.drogueDropZBodyM * hoseScale;
-                    const double tipBody[3] = {-hoseLen, 0.0, dropZ};
-                    double tipOff[3]{};
-                    ms::geom::toEcef(own, tipBody, tipOff);
-                    for (int k = 0; k < 3; ++k) rf.tipEcef[k] = rf.pivotEcef[k] + tipOff[k];
-                    rf.boomLengthM = static_cast<float>(std::hypot(hoseLen, dropZ));
-                    rf.boomAzRad = 0.0f;
-                    rf.boomElRad = static_cast<float>(std::atan2(-dropZ, hoseLen));
-                } else {
-                    const double nomLen = std::clamp(env.boomMinLengthM + 1.8, env.boomMinLengthM, env.boomMaxLengthM);
-                    const double nomEl = 0.5 * (env.boomElMinRad + env.boomElMaxRad); // ~ -30 deg
-                    double len = nomLen;
-                    double az = 0.0;
-                    double el = nomEl;
-                    if (stateInt == static_cast<int>(ms::RefuelStateV1::Deploying)) {
-                        len = env.boomMinLengthM * (0.72 + 0.28 * deploy01);
-                        el = (-0.10) + (nomEl - (-0.10)) * deploy01;
-                    } else if (stateInt == static_cast<int>(ms::RefuelStateV1::Breakaway)) {
-                        len = env.boomMinLengthM * 0.90;
-                        el = -0.24; // Pull boom up smoothly away from receiver on breakaway
-                    } else {
-                        // Ready: smoothly track an approaching receiver within boom slew envelope
-                        const double repLen = findReportVal(rep, "boom_length_m", std::numeric_limits<double>::quiet_NaN());
-                        const double repAz = findReportVal(rep, "boom_az_rad", std::numeric_limits<double>::quiet_NaN());
-                        const double repEl = findReportVal(rep, "boom_el_rad", std::numeric_limits<double>::quiet_NaN());
-                        if (std::isfinite(repLen) && repLen > 2.0 && repLen < 42.0 &&
-                            std::isfinite(repAz) && std::isfinite(repEl)) {
-                            len = std::clamp(repLen, env.boomMinLengthM, std::min(env.boomMaxLengthM, nomLen + 1.5));
-                            az = std::clamp(repAz, -env.boomAzLimitRad, env.boomAzLimitRad);
-                            el = std::clamp(repEl, env.boomElMinRad, env.boomElMaxRad);
-                        }
-                    }
-                    const double cEl = std::cos(el);
-                    const double tipBody[3] = {
-                        -len * cEl * std::cos(az),
-                         len * cEl * std::sin(az),
-                        -len * std::sin(el)};
-                    double tipOff[3]{};
-                    ms::geom::toEcef(own, tipBody, tipOff);
-                    for (int k = 0; k < 3; ++k) rf.tipEcef[k] = rf.pivotEcef[k] + tipOff[k];
-                    rf.boomLengthM = static_cast<float>(len);
-                    rf.boomAzRad = static_cast<float>(az);
-                    rf.boomElRad = static_cast<float>(el);
                 }
             }
 

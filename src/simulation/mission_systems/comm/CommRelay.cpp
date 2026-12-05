@@ -124,28 +124,43 @@ public:
         }
         active_ = true;
 
-        const double centerHz = 0.5 * (activeBandMinHz_ + activeBandMaxHz_);
-        const double bandBwHz = std::max(1.0e6, activeBandMaxHz_ - activeBandMinHz_);
-        double totalJ0 = 0.0;
+        // Textbook FHSS / spread-spectrum RF jamming link budget:
+        // Compute exact in-band received jammer power P_J_in = P_rx * (overlapHz / B_J) across the active
+        // relay tuning band, evaluate instantaneous jammer PSD across max(channelBwHz_, overlapHz) (so
+        // narrowband spot jammers are not artificially diluted by the entire 990 MHz tuning span and
+        // wideband barrage jammers dilute physically by B_J), then subtract FHSS processingGainDb_ once.
+        double totalJamPowerW = 0.0;
+        double totalJ0WHz = 0.0;
+        const double effChannelBwHz = std::max(1.0e5, channelBwHz_);
         for (const Emission& e : scene.emissions()) {
             if (e.mode != EmitterMode::Jammer || !e.state || e.state == &own ||
                 e.deceptionMode != EaDeceptionModeV1::Noise) {
                 continue;
             }
-            const double overlap = ea::spectralOverlap(e.frequencyHz, e.bandwidthHz, centerHz, bandBwHz);
-            if (!(overlap > 0.0)) continue;
+            const double jBwHz = std::max(1.0, e.bandwidthHz);
+            const double jLo = e.frequencyHz - 0.5 * jBwHz;
+            const double jHi = e.frequencyHz + 0.5 * jBwHz;
+            const double ovLo = std::max(jLo, activeBandMinHz_);
+            const double ovHi = std::min(jHi, activeBandMaxHz_);
+            const double ovHz = ovHi - ovLo;
+            if (!(ovHz > 0.0)) continue;
+
             const double txGain = e.gainTowardsDbi(own.positionEcef);
-            const double evalFreqHz = std::clamp(e.frequencyHz, activeBandMinHz_, activeBandMaxHz_);
+            const double evalFreqHz = 0.5 * (ovLo + ovHi);
             const double lossDb = scene.pathLossDb(e.entity, evalFreqHz);
-            totalJ0 += ea::receivedJammerDensityWHz(e.powerW, txGain, rxGainDbi_, lossDb, e.bandwidthHz, overlap);
+            const double rxTotalW = e.powerW * std::pow(10.0, (txGain + rxGainDbi_ - lossDb) / 10.0);
+            const double rxInBandW = rxTotalW * std::clamp(ovHz / jBwHz, 0.0, 1.0);
+            if (!(rxInBandW > 0.0) || !std::isfinite(rxInBandW)) continue;
+
+            totalJamPowerW += rxInBandW;
+            totalJ0WHz += rxInBandW / std::max(effChannelBwHz, ovHz);
         }
         const double n0 = kBoltzmannT0 * std::pow(10.0, 5.0 / 10.0);
-        const double jamPowerW = totalJ0 * bandBwHz;
-        jamPowerDbm_ = (jamPowerW > 0.0)
-                           ? (10.0 * std::log10(jamPowerW * 1000.0))
+        jamPowerDbm_ = (totalJamPowerW > 0.0)
+                           ? (10.0 * std::log10(totalJamPowerW * 1000.0))
                            : -std::numeric_limits<double>::infinity();
-        const double rawJToNDb = (totalJ0 > 0.0)
-                                     ? (10.0 * std::log10(totalJ0 / n0))
+        const double rawJToNDb = (totalJ0WHz > 0.0)
+                                     ? (10.0 * std::log10(totalJ0WHz / n0))
                                      : -std::numeric_limits<double>::infinity();
         effJToNDb_ = std::isfinite(rawJToNDb)
                          ? (rawJToNDb - processingGainDb_)

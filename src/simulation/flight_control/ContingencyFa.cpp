@@ -520,8 +520,20 @@ bool selectEmergencyDivertAirfield(const sim::VehicleState& state,
 
             const double dist = geo::distanceM(state.latitudeRad, state.longitudeRad, pt.latitudeRad, pt.longitudeRad);
             const double brg = geo::wrapTwoPi(geo::bearingRad(state.latitudeRad, state.longitudeRad, pt.latitudeRad, pt.longitudeRad));
+            const double fieldElevM = isHold(pt.altitudeM) ? 0.0 : pt.altitudeM;
             const double estFuel = std::max(0.0, fuelBurnKgPerM) * dist;
-            const bool reach = estFuel <= availableFuelKg;
+            bool reach = false;
+            if (availableFuelKg <= 1e-3) {
+                // Fuel-starved engine-out: evaluate physical aerodynamic glide-ratio reachability (conservative L/D = 9).
+                constexpr double kConservativeGlideRatio = 9.0;
+                const double heightMarginM = std::max(0.0, state.altitudeMslM - (fieldElevM + 150.0));
+                reach = (dist <= heightMarginM * kConservativeGlideRatio);
+            } else if (fuelBurnKgPerM > 1e-9) {
+                reach = (estFuel <= availableFuelKg);
+            } else {
+                // Non-zero fuel with no measured burn rate yet: conservative upper-bound burn floor (0.008 kg/m ~ 125 km/t).
+                reach = (dist * 0.008 <= availableFuelKg);
+            }
 
             const bool better = !foundAny ||
                                 (reach && !best.reachable) ||

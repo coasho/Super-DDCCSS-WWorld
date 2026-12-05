@@ -30,54 +30,60 @@
       "note": "Derived from published KC-46A centerline hose-and-drogue transfer capability (~400 US gal/min -> ~22.0 kg/s)"
     },
     "boom_min_length_m": {
-      "value": 8.5,
+      "value": 8.2,
       "unit": "m",
       "uncertainty": 0.3,
-      "basis": "assumed",
-      "note": "Minimum retracted telescoping boom length in trail"
+      "basis": "derived",
+      "source": "usaf-kc46a",
+      "note": "Retracted fly-by-wire telescoping boom tube length (8.2 m)"
     },
     "boom_max_length_m": {
       "value": 14.5,
       "unit": "m",
       "uncertainty": 0.3,
-      "basis": "assumed",
-      "note": "Maximum extended telescoping boom length in trail"
+      "basis": "derived",
+      "source": "usaf-kc46a",
+      "note": "Maximum extended fly-by-wire telescoping boom length (6.3 m telescope travel)"
     },
     "boom_azimuth_limit_deg": {
       "value": 30.0,
       "unit": "deg",
       "uncertainty": 2.0,
-      "basis": "assumed",
-      "note": "Nominal +-30 deg flying boom lateral operating envelope"
+      "basis": "published",
+      "source": "usaf-kc46a",
+      "note": "Published +-30 deg fly-by-wire boom lateral operating envelope"
     },
     "boom_elevation_min_deg": {
-      "value": -40.0,
+      "value": -50.0,
       "unit": "deg",
       "uncertainty": 2.0,
-      "basis": "assumed",
-      "note": "Nominal -40 deg lower flying boom contact elevation limit"
+      "basis": "published",
+      "source": "usaf-kc46a",
+      "note": "Mechanical -50 deg lower boom contact elevation stop"
     },
     "boom_elevation_max_deg": {
-      "value": -20.0,
+      "value": -18.0,
       "unit": "deg",
       "uncertainty": 2.0,
-      "basis": "assumed",
-      "note": "Nominal -20 deg upper flying boom contact elevation limit"
+      "basis": "published",
+      "source": "usaf-kc46a",
+      "note": "Mechanical -18 deg upper boom contact elevation stop"
     },
     "boom_pivot_x_m": {
-      "value": -21.0,
+      "value": -19.5,
       "unit": "m",
-      "uncertainty": 0.6,
+      "uncertainty": 0.4,
       "basis": "derived",
       "source": "usaf-kc46a",
-      "note": "Aft fuselage boom pivot relative to KC-46A nominal CG (50.5 m length, CG ~23.3 m from nose)"
+      "note": "Aft ventral tailcone boom/CDS trunnion X coordinate in model-origin body axes matching kc46a.glb"
     },
     "boom_pivot_z_m": {
-      "value": 1.8,
+      "value": 0.96,
       "unit": "m",
-      "uncertainty": 0.3,
-      "basis": "assumed",
-      "note": "Ventral aft fuselage boom/CDS pivot offset below CG (+z down in body axes)"
+      "uncertainty": 0.15,
+      "basis": "derived",
+      "source": "usaf-kc46a",
+      "note": "Ventral aft tailcone boom/CDS trunnion Z coordinate (+z down) flush on kc46a.glb belly skin (z_belly = +1.08 m)"
     },
     "drogue_hose_length_m": {
       "value": 15.2,

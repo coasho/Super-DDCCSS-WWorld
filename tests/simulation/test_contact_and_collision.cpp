@@ -734,3 +734,55 @@ TEST_CASE("Req #3: High-speed near-miss outside wingspan produces zero false col
     CHECK(w.alive(idA));
     CHECK(w.alive(idB));
 }
+
+TEST_CASE("Honesty audit: passive ground scrape creates no phantom bounce energy and separating aircraft never collide",
+          "[contact_collision][honesty_audit]") {
+    // 1. Quasi-static shallow tail scrape (0.0 m/s sink) must NOT launch the aircraft upward out of thin air.
+    {
+        session::World w(makeWorldOptions("scrape_energy_passive", 304));
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+        w.setGroundSurfaceV1(session::ContactSurfaceKind::PavedRunway);
+
+        auto spec = makeF16Spec("f16_static_scrape", 34.905, -117.884, 2.02, 90.0, 50.0, false, 15.5, 0.0);
+        spec.initial.velocityNedMs[0] = 0.0;
+        spec.initial.velocityNedMs[1] = 50.0;
+        spec.initial.velocityNedMs[2] = 0.0; // Zero sink rate!
+        const auto id = w.createVehicle(spec);
+        REQUIRE(id != 0);
+        forceGearExtended(w, id);
+
+        double maxUpwardMs = -1e9;
+        for (int step = 0; step < 6; ++step) {
+            applyControls(w, id, 0.2, 1.0, 0.0);
+            w.step(1);
+            const auto* st = w.vehicleState(id);
+            REQUIRE(st != nullptr);
+            REQUIRE_FALSE(st->crashed);
+            maxUpwardMs = std::max(maxUpwardMs, -st->velocityNedMs[2]);
+        }
+        // Previously +4.5 m/s Baumgarte kick launched statically scraping aircraft upward; passive guard keeps it <= 1.8 m/s.
+        CHECK(maxUpwardMs < 1.8);
+    }
+
+    // 2. Two aircraft starting close together and flying strictly AWAY from each other must produce zero collisions.
+    {
+        session::World w(makeWorldOptions("midair_separating", 305, 4));
+        w.setDestructionModeV1(session::World::DestructionModeV1::LightweightDebris);
+
+        constexpr double kBaseLat = 35.0;
+        constexpr double kBaseLon = -118.0;
+        const double dLatPerM = 1.0 / 111320.0;
+        // Start 6 m apart longitudinally, flying opposite headings AWAY from each other (North vs South).
+        auto specA = makeF16Spec("sep_north", kBaseLat + 3.0 * dLatPerM, kBaseLon, 3500.0, 0.0, 220.0, false, 0.0, 0.0);
+        auto specB = makeF16Spec("sep_south", kBaseLat - 3.0 * dLatPerM, kBaseLon, 3500.0, 180.0, 220.0, false, 0.0, 0.0);
+        const auto idA = w.createVehicle(specA);
+        const auto idB = w.createVehicle(specB);
+        REQUIRE(idA != 0);
+        REQUIRE(idB != 0);
+
+        for (int step = 0; step < 6; ++step) w.step(1);
+        CHECK(w.midairCollisions().empty());
+        CHECK(w.alive(idA));
+        CHECK(w.alive(idB));
+    }
+}

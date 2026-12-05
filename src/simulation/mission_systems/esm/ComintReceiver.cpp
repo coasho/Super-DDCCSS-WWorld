@@ -48,17 +48,21 @@ public:
         out.push_back({"comint_last_network", static_cast<double>(lastNetwork_), "enum"});
         out.push_back({"comint_last_freq_hz", lastFreqHz_, "Hz"});
         out.push_back({"comint_last_bearing_rad", lastBearingRad_, "rad"});
+        out.push_back({"comint_last_bearing_sigma_rad", lastBearingSigmaRad_, "rad"});
         out.push_back({"comint_last_strength_dbm", lastStrengthDbm_, "dBm"});
+        out.push_back({"comint_geolocated_contacts", static_cast<double>(geolocatedCount_), "1"});
     }
 
 private:
     void resetCounters() noexcept {
         vhfCount_ = uhfCount_ = lbandCount_ = shfCount_ = 0;
         link16Count_ = uhfNetCount_ = directionalCount_ = 0;
+        geolocatedCount_ = 0;
         lastBand_ = ComintBand::Unknown;
         lastNetwork_ = ComintNetworkClass::Unknown;
         lastFreqHz_ = kNan;
         lastBearingRad_ = kNan;
+        lastBearingSigmaRad_ = kNan;
         lastStrengthDbm_ = kNan;
     }
 
@@ -70,8 +74,11 @@ private:
         double bestStrength = -std::numeric_limits<double>::infinity();
         for (const Contact& c : held) {
             if (c.mode != EmitterMode::Datalink) continue;
+            // Enforce receiver RF front-end passband [bandMinHz_, bandMaxHz_].
+            if (!std::isfinite(c.frequencyHz) || c.frequencyHz < bandMinHz_ || c.frequencyHz > bandMaxHz_) continue;
             const ComintBand band = classifyComintBand(c.frequencyHz);
             const ComintNetworkClass net = classifyComintNetwork(c.frequencyHz, 0.0, 0.0);
+            if (std::isfinite(c.latitudeRad) && std::isfinite(c.longitudeRad)) ++geolocatedCount_;
             switch (band) {
             case ComintBand::Vhf: ++vhfCount_; break;
             case ComintBand::Uhf: ++uhfCount_; break;
@@ -96,6 +103,7 @@ private:
                 lastNetwork_ = net;
                 lastFreqHz_ = c.frequencyHz;
                 lastBearingRad_ = c.azimuthRad;
+                lastBearingSigmaRad_ = c.bearingSigmaRad;
                 lastStrengthDbm_ = c.strengthDb;
             }
         }
@@ -111,10 +119,12 @@ private:
     std::size_t link16Count_ = 0;
     std::size_t uhfNetCount_ = 0;
     std::size_t directionalCount_ = 0;
+    std::size_t geolocatedCount_ = 0;
     ComintBand lastBand_ = ComintBand::Unknown;
     ComintNetworkClass lastNetwork_ = ComintNetworkClass::Unknown;
     double lastFreqHz_ = kNan;
     double lastBearingRad_ = kNan;
+    double lastBearingSigmaRad_ = kNan;
     double lastStrengthDbm_ = kNan;
 };
 
@@ -147,14 +157,30 @@ const char* comintBandName(ComintBand band) noexcept {
 }
 
 ComintNetworkClass classifyComintNetwork(double frequencyHz, double bandwidthHz, double powerW) noexcept {
-    (void)bandwidthHz;
-    (void)powerW;
     if (!std::isfinite(frequencyHz) || !(frequencyHz > 0.0)) return ComintNetworkClass::Unknown;
-    if (frequencyHz >= 30.0e6 && frequencyHz < 225.0e6) return ComintNetworkClass::VhfVoice;
-    if (frequencyHz >= 225.0e6 && frequencyHz < 960.0e6) return ComintNetworkClass::UhfTactical;
-    if (frequencyHz >= 960.0e6 && frequencyHz <= 1215.0e6) return ComintNetworkClass::Link16Tdma;
-    if (frequencyHz >= 4.0e9 && frequencyHz < 12.0e9) return ComintNetworkClass::WidebandCdl;
-    if (frequencyHz >= 12.0e9 && frequencyHz <= 18.0e9) return ComintNetworkClass::DirectionalLpi;
+    const bool hasBw = std::isfinite(bandwidthHz) && bandwidthHz > 0.0;
+    const bool hasPwr = std::isfinite(powerW) && powerW > 0.0;
+
+    if (frequencyHz >= 30.0e6 && frequencyHz < 225.0e6) {
+        return (hasBw && bandwidthHz >= 2.0e6) ? ComintNetworkClass::UhfTactical : ComintNetworkClass::VhfVoice;
+    }
+    if (frequencyHz >= 225.0e6 && frequencyHz < 960.0e6) {
+        return ComintNetworkClass::UhfTactical;
+    }
+    if (frequencyHz >= 960.0e6 && frequencyHz <= 1215.0e6) {
+        // Distinguish narrowband UHF/L-band tactical links from wideband 3 MHz+ Link 16 JTIDS/MIDS TDMA when BW is observed.
+        if (hasBw && bandwidthHz < 2.0e5) return ComintNetworkClass::UhfTactical;
+        return ComintNetworkClass::Link16Tdma;
+    }
+    if (frequencyHz >= 4.0e9 && frequencyHz < 12.0e9) {
+        // Low-power wideband SHF waveforms (< 5 W & >= 20 MHz) match LPI directional links; higher power matches CDL.
+        if (hasBw && hasPwr && bandwidthHz >= 20.0e6 && powerW < 5.0) return ComintNetworkClass::DirectionalLpi;
+        return ComintNetworkClass::WidebandCdl;
+    }
+    if (frequencyHz >= 12.0e9 && frequencyHz <= 18.0e9) {
+        if (hasBw && hasPwr && bandwidthHz < 5.0e6 && powerW >= 50.0) return ComintNetworkClass::WidebandCdl;
+        return ComintNetworkClass::DirectionalLpi;
+    }
     return ComintNetworkClass::Unknown;
 }
 

@@ -279,6 +279,7 @@ class TestArenaNativeRuntime(unittest.TestCase):
         arena = _try_import_native_arena()
         if arena is None:
             self.skipTest("Native fsim._native extension not staged in this worktree")
+        import math
 
         with arena.load_scenario(
             "tanker_refuel_wing",
@@ -287,8 +288,34 @@ class TestArenaNativeRuntime(unittest.TestCase):
             weather_override="clear",
             scenarios_dir=SCENARIOS_DIR,
         ) as env:
-            # 2.0 s warm-up + 5.0 s deploy = 7.0 s to Ready; run 15.0 s (900 ticks) so both Boom & Drogue couple and transfer fuel.
-            obs, debrief, _done, _info = env.step(steps=900)
+            # Verify honest kilometer-scale initial separation (ZERO 30 m contact-box pre-spawn cheat!).
+            obs0 = env.observe_all()
+            self.assertIn("blue-eagle-1", obs0)
+            self.assertIn("blue-hornet-1", obs0)
+            for tanker_cs, rec_cs in (("blue-shell-1", "blue-eagle-1"), ("blue-texaco-2", "blue-hornet-1")):
+                t_o = obs0[tanker_cs]["ownship"]
+                r_o = obs0[rec_cs]["ownship"]
+                d_n = (r_o["latitude_rad"] - t_o["latitude_rad"]) * 6371000.0
+                d_e = (r_o["longitude_rad"] - t_o["longitude_rad"]) * 6371000.0 * math.cos(t_o["latitude_rad"])
+                sep0_m = math.hypot(d_n, d_e)
+                self.assertGreater(
+                    sep0_m,
+                    900.0,
+                    f"Receiver {rec_cs} must start >= 1 km away from {tanker_cs}, got {sep0_m:.1f} m",
+                )
+
+            # Step honest multi-phase Link-16 PPLI rendezvous (Astern -> PreContact -> Cleared -> Contact -> Fuel Transfer)
+            # in chunks up to 75 s sim time (4,500 ticks), exiting early once BOTH Boom & Drogue transfer > 15 kg.
+            obs = obs0
+            debrief: dict = {}
+            for _ in range(15):
+                obs, debrief, _done, _info = env.step(steps=300)
+                rows = {r["tanker"]: r for r in debrief.get("refuel_status", [])}
+                if (
+                    rows.get("blue-shell-1", {}).get("total_transferred_kg", 0.0) > 15.0
+                    and rows.get("blue-texaco-2", {}).get("total_transferred_kg", 0.0) > 15.0
+                ):
+                    break
 
             refuel_rows = debrief.get("refuel_status", [])
             self.assertGreaterEqual(len(refuel_rows), 2, f"Expected KC-135R & KC-46A refuel rows: {refuel_rows}")
@@ -298,12 +325,12 @@ class TestArenaNativeRuntime(unittest.TestCase):
             self.assertGreater(
                 by_tanker["blue-shell-1"]["total_transferred_kg"],
                 0.0,
-                f"Expected live KC-135R Flying Boom fuel transfer: {refuel_rows}",
+                f"Expected live KC-135R Flying Boom fuel transfer after >1 km rendezvous: {refuel_rows}",
             )
             self.assertGreater(
                 by_tanker["blue-texaco-2"]["total_transferred_kg"],
                 0.0,
-                f"Expected live KC-46A Hose & Drogue fuel transfer: {refuel_rows}",
+                f"Expected live KC-46A Hose & Drogue fuel transfer after >1 km rendezvous: {refuel_rows}",
             )
             self.assertGreater(
                 debrief.get("fuel_transferred_kg", 0.0),

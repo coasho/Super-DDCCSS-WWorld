@@ -87,6 +87,57 @@ _STRIKE_POLICY_MAP = {
     "requires_approval": STRIKE_REQUIRES_APPROVAL,
 }
 
+# Factual per-aircraft refueling receptacle / probe-tip coordinates in model-origin body frame (m)
+# synchronized 1:1 with src/simulation/mission_systems/refuel/AerialRefuel.cpp (.glb-verified).
+_REFUEL_PORT_BODY_M: dict[str, tuple[str, tuple[float, float, float]]] = {
+    "a10c": ("boom", (6.35, 0.0, -1.08)),
+    "b52h": ("boom", (11.50, 0.0, -1.72)),
+    "c17a": ("boom", (13.50, 0.0, -2.62)),
+    "e3g": ("boom", (13.50, 0.0, -1.72)),
+    "e7a": ("boom", (9.00, 0.0, -1.80)),
+    "ec130h": ("boom", (7.00, 0.0, -1.24)),
+    "f15c": ("boom", (1.85, -1.12, -0.68)),
+    "f16c": ("boom", (-0.85, 0.0, -0.70)),
+    "f22a": ("boom", (-1.10, 0.0, -0.98)),
+    "f35a": ("boom", (-0.95, 0.0, -1.10)),
+    "kc46a": ("boom", (16.50, 0.0, -3.20)),
+    "rc135w": ("boom", (12.50, 0.0, -2.44)),
+    "ea18g": ("drogue", (6.95, 0.64, -0.60)),
+    "fa18c": ("drogue", (6.25, 0.62, -0.58)),
+    "gripen": ("drogue", (4.20, -0.68, -0.62)),
+    "j10a": ("drogue", (6.15, 0.66, -0.72)),
+    "j20a": ("drogue", (7.55, 0.82, -0.82)),
+    "mirage2000": ("drogue", (5.45, 0.58, -0.56)),
+    "rafale": ("drogue", (5.35, 0.64, -0.62)),
+    "su57": ("drogue", (7.35, -0.72, -0.78)),
+    "typhoon": ("drogue", (5.85, 0.64, -0.68)),
+}
+
+_TANKER_PIVOT_BODY_M: dict[str, tuple[float, float, float]] = {
+    "kc135r": (-15.0, 0.0, 0.42),
+    "kc46a": (-19.5, 0.0, 0.96),
+}
+
+
+def _aircraft_id_from_type(ac_type: str) -> str:
+    s = ac_type.strip().lower()
+    if ":" in s:
+        s = s.split(":", 1)[1]
+    return s
+
+
+def _solve_hose_catenary(payout_m: float, alt_m: float, tas_ms: float) -> tuple[float, float]:
+    """Return (aft_m, drop_m) matching AerialRefuel.cpp::solveHoseCatenary."""
+    L = max(payout_m, 0.1)
+    h_km = max(alt_m, 0.0) * 1e-3
+    rho = 1.225 * math.exp(-h_km / 8.5) if h_km <= 11.0 else 0.3639 * math.exp(-(h_km - 11.0) / 6.34)
+    v = max(tas_ms if math.isfinite(tas_ms) else 180.0, 35.0)
+    q = 0.5 * rho * v * v
+    tension = max(q * 0.28 + 0.25 * q * 0.03 * math.pi * 0.08 * L, 250.0)
+    weight = 38.0 * 9.80665 + 0.5 * 11.5 * 9.80665 * L
+    ang = max(math.radians(4.0), min(math.radians(55.0), math.atan2(weight, tension)))
+    return (L * math.cos(ang), L * math.sin(ang))
+
 
 @dataclass(frozen=True)
 class ScenarioInfo:
@@ -560,24 +611,6 @@ class ArenaEnv:
                         spd_ms = init_tas
                         on_ground = False
 
-            # Authoritative astern contact-box spawn positioning for tanker receivers when tanker is already created
-            if beh == "tanker_orbit" and bparams.get("role") == "receiver":
-                tanker_cs = str(bparams.get("tanker_callsign", ""))
-                if tanker_cs in self._agent_meta:
-                    tmeta = self._agent_meta[tanker_cs]
-                    aft_m = float(bparams.get("contact_aft_m", 31.0))
-                    below_m = float(bparams.get("contact_below_m", 7.6))
-                    t_lat_rad = math.radians(tmeta["initial_latitude_deg"])
-                    t_lon_rad = math.radians(tmeta["initial_longitude_deg"])
-                    t_hdg_rad = math.radians(tmeta["initial_heading_deg"])
-                    dN = -aft_m * math.cos(t_hdg_rad)
-                    dE = -aft_m * math.sin(t_hdg_rad)
-                    lat_deg = math.degrees(t_lat_rad + dN / _EARTH_MEAN_R)
-                    lon_deg = math.degrees(t_lon_rad + dE / (_EARTH_MEAN_R * max(math.cos(t_lat_rad), 1e-6)))
-                    alt_m = float(tmeta["initial_altitude_m"]) - below_m
-                    hdg_deg = float(tmeta["initial_heading_deg"])
-                    spd_ms = float(tmeta["initial_speed_ms"])
-
             v = world.create_vehicle(
                 name=cs,
                 type=ac_type,
@@ -737,6 +770,28 @@ class ArenaEnv:
             except Exception:
                 pass
 
+        # Power on comm-relay payload when requested (e.g. E-3G / E-7A / RQ-4B AWACS/relay orbit)
+        if bool(params.get("relay_enabled", False)):
+            try:
+                for p in agent.payloads:
+                    if p.family == "comm_relay" or "relay" in p.name or "relay" in p.card:
+                        agent.set_payload_state(p.index, PayloadState.OPERATE)
+                        st["relay_payload"] = p.name
+                        break
+            except Exception:
+                pass
+
+        # Power on EA / jamming pods when requested (e.g. EA-18G escort jamming support)
+        if bool(params.get("jamming_support", False)):
+            try:
+                for p in agent.payloads:
+                    if p.family in ("ea", "jammer", "ew") or "jam" in p.name or "alq" in p.card:
+                        agent.set_payload_state(p.index, PayloadState.OPERATE)
+                        st["jammer_payload"] = p.name
+                        break
+            except Exception:
+                pass
+
         # Power on aerial refueling payload for tanker aircraft (warm-up -> Operate -> TaskKind.REFUEL Deploy)
         if beh == "tanker_orbit" and params.get("role") != "receiver" and bool(params.get("boom_ready", True)):
             try:
@@ -749,11 +804,18 @@ class ArenaEnv:
             except Exception:
                 pass
 
-        # Record modeled Link 16 SystemID of assigned tanker for legal PPLI receiver station-keeping (zero truth!)
+        # Record modeled Link 16 SystemID of assigned tanker for legal PPLI receiver rendezvous (zero truth!)
         if beh == "tanker_orbit" and params.get("role") == "receiver":
             t_cs = str(params.get("tanker_callsign", ""))
             if t_cs in self._agents:
                 st["tanker_system"] = int(self._agents[t_cs].system)
+            st["refuel_phase"] = "observation" if int(params.get("queue_position", 1)) > 1 else "astern"
+            st["precontact_stable_s"] = 0.0
+            st["contact_seen"] = False
+            try:
+                st["initial_fuel_kg"] = float(agent.ownship().fuel_kg)
+            except Exception:
+                st["initial_fuel_kg"] = 0.0
 
         # Issue initial Agent flight guidance
         try:
@@ -876,24 +938,45 @@ class ArenaEnv:
             if params.get("role") != "receiver":
                 # Deploy flying boom or centerline drogue as soon as refuel payload finishes warm-up -> Operate
                 r_name = st.get("refuel_payload")
-                if r_name is not None and not st.get("refuel_deployed"):
+                if r_name is not None:
                     try:
                         p_info = agent.payload(r_name)
                         if p_info is not None and p_info.state == PayloadState.OPERATE:
-                            method_name = str(params.get("refuel_method", "boom")).lower()
-                            chaff_method = int(RefuelMethod.PROBE_AND_DROGUE if method_name == "drogue" else RefuelMethod.FLYING_BOOM)
-                            agent.submit_task(
-                                r_name,
-                                TaskKind.REFUEL,
-                                rounds=int(RefuelAction.DEPLOY),
-                                chaff=chaff_method,
-                            )
-                            st["refuel_deployed"] = True
+                            if not st.get("refuel_deployed"):
+                                method_name = str(params.get("refuel_method", "boom")).lower()
+                                chaff_method = int(RefuelMethod.PROBE_AND_DROGUE if method_name == "drogue" else RefuelMethod.FLYING_BOOM)
+                                agent.submit_task(
+                                    r_name,
+                                    TaskKind.REFUEL,
+                                    rounds=int(RefuelAction.DEPLOY),
+                                    chaff=chaff_method,
+                                )
+                                st["refuel_deployed"] = True
+                            # Tanker broadcasts own legal refuel status & director-light/basket geometry
+                            # for visually acquired close-in receivers (strictly ownship Agent data, zero truth).
+                            rep = {kv.name: float(kv.value) for kv in agent.payload_report(r_name)}
+                            t_own = agent.ownship()
+                            st["tanker_radio_status"] = {
+                                "state": int(round(rep.get("state", 0.0))),
+                                "method": int(round(rep.get("method", 0.0))),
+                                "pitch_rad": float(t_own.euler_rad[1]) if hasattr(t_own, "euler_rad") else 0.0,
+                                "pivot_body_m": (
+                                    rep.get("boom_pivot_x_m", -15.0),
+                                    rep.get("boom_pivot_y_m", 0.0),
+                                    rep.get("boom_pivot_z_m", 0.42),
+                                ),
+                                "tip_body_m": (
+                                    rep.get("boom_tip_x_m", -24.7),
+                                    rep.get("boom_tip_y_m", 0.0),
+                                    rep.get("boom_tip_z_m", 6.02),
+                                ),
+                            }
                     except Exception:
                         pass
                 return
 
-            # Receiver: closed-loop Link 16 PPLI station-keeping into the tanker's 3-D contact box (zero truth!)
+            # Receiver: genuine multi-phase Link-16 PPLI rendezvous (zero pre-spawn, zero truth!)
+            #   astern / observation -> pre_contact -> cleared -> contact -> disconnect -> echelon
             t_sys = int(st.get("tanker_system", 0))
             if t_sys <= 0:
                 return
@@ -902,7 +985,7 @@ class ArenaEnv:
                 peer = next((p for p in agent.peers() if int(p.system) == t_sys and bool(p.has_position)), None)
                 if peer is None:
                     return
-                dt_age = max(0.0, min(1.0, float(own.time_s) - float(peer.time_s)))
+                dt_age = max(0.0, min(5.0, float(own.time_s) - float(peer.time_s)))
                 p_vn, p_ve, p_vd = float(peer.velocity_ned_ms[0]), float(peer.velocity_ned_ms[1]), float(peer.velocity_ned_ms[2])
                 c_lat = max(math.cos(float(peer.latitude_rad)), 1e-6)
                 t_lat = float(peer.latitude_rad) + (p_vn * dt_age) / _EARTH_MEAN_R
@@ -912,47 +995,178 @@ class ArenaEnv:
                 t_tas = float(peer.airspeed_true_ms)
                 t_vs = -p_vd
 
-                aft_m = float(params.get("contact_aft_m", 31.0))
-                below_m = float(params.get("contact_below_m", 7.6))
+                tanker_cs = str(params.get("tanker_callsign", ""))
+                t_st = self._behavior_state.get(tanker_cs, {})
+                t_radio = t_st.get("tanker_radio_status") or {}
+                t_refuel_state = int(t_radio.get("state", 0))
+
+                ac_id = _aircraft_id_from_type(meta["type"])
+                t_ac_id = _aircraft_id_from_type(self._agent_meta.get(tanker_cs, {}).get("type", "kc135r"))
+                hw_kind, port_body = _REFUEL_PORT_BODY_M.get(ac_id, ("boom", (0.0, 0.0, 0.0)))
+                method_name = str(params.get("refuel_method", hw_kind)).lower()
+                is_drogue = (method_name == "drogue")
+                pivot_body = tuple(t_radio.get("pivot_body_m", _TANKER_PIVOT_BODY_M.get(t_ac_id, (-15.0, 0.0, 0.42))))
+
+                # Current separation from tanker CG in tanker heading frame
                 fwd_n, fwd_e = math.cos(t_hdg), math.sin(t_hdg)
                 rgt_n, rgt_e = -fwd_e, fwd_n
+                rel_n = (float(own.latitude_rad) - t_lat) * _EARTH_MEAN_R
+                rel_e = (float(own.longitude_rad) - t_lon) * _EARTH_MEAN_R * c_lat
+                own_ahead = rel_n * fwd_n + rel_e * fwd_e
+                own_right = rel_n * rgt_n + rel_e * rgt_e
+                own_below = t_alt - float(own.altitude_msl_m)
+                range_to_tanker = math.sqrt(own_ahead * own_ahead + own_right * own_right + own_below * own_below)
 
-                # Target contact-box point relative to ownship in NED
-                des_n = (t_lat - float(own.latitude_rad)) * _EARTH_MEAN_R - aft_m * fwd_n
-                des_e = (t_lon - float(own.longitude_rad)) * _EARTH_MEAN_R * c_lat - aft_m * fwd_e
+                # Compute exact target contact CG offset aligning THIS aircraft's authored .glb receptacle/probe
+                # with the tanker's real boom contact sweet-spot or gravity-aligned drogue basket.
+                t_pitch = float(t_radio.get("pitch_rad", 0.035)) if range_to_tanker < 120.0 else 0.035
+                c_tp, s_tp = math.cos(t_pitch), math.sin(t_pitch)
+                piv_ahead = pivot_body[0] * c_tp + pivot_body[2] * s_tp
+                piv_below = -pivot_body[0] * s_tp + pivot_body[2] * c_tp
+
+                if is_drogue:
+                    hose_aft, hose_drop = _solve_hose_catenary(15.2, t_alt, t_tas)
+                    tip_ahead = piv_ahead - hose_aft
+                    tip_right = pivot_body[1]
+                    tip_below = piv_below + hose_drop
+                    # Inside visual sight range (< 85 m), optically track live basket including bow-wave deflection
+                    if range_to_tanker < 85.0 and "tip_body_m" in t_radio and t_refuel_state in (2, 3):
+                        tb = t_radio["tip_body_m"]
+                        if t_refuel_state == 2:
+                            tip_ahead = tb[0] * c_tp + tb[2] * s_tp
+                            tip_right = tb[1]
+                            tip_below = -tb[0] * s_tp + tb[2] * c_tp
+                        else:
+                            # Coupled in Contact: push 0.90 m forward into flexible hose slack loop!
+                            tip_ahead = piv_ahead - (hose_aft - 0.90)
+                            tip_right = pivot_body[1]
+                            tip_below = piv_below + hose_drop
+                else:
+                    # Flying boom nominal sweet-spot: 11.2 m length @ -30 deg in tanker body axes
+                    boom_tip_b = (pivot_body[0] - 11.2 * math.cos(math.radians(30.0)),
+                                  pivot_body[1],
+                                  pivot_body[2] + 11.2 * math.sin(math.radians(30.0)))
+                    tip_ahead = boom_tip_b[0] * c_tp + boom_tip_b[2] * s_tp
+                    tip_right = boom_tip_b[1]
+                    tip_below = -boom_tip_b[0] * s_tp + boom_tip_b[2] * c_tp
+
+                # Receiver CG target placing its real .glb receptacle/probe (port_body) onto tip!
+                r_pitch = float(own.euler_rad[1]) if hasattr(own, "euler_rad") else 0.04
+                c_rp, s_rp = math.cos(r_pitch), math.sin(r_pitch)
+                port_ahead = port_body[0] * c_rp + port_body[2] * s_rp
+                port_below = -port_body[0] * s_rp + port_body[2] * c_rp
+                contact_ahead = tip_ahead - port_ahead
+                contact_right = tip_right - port_body[1]
+                contact_below = tip_below - port_below
+
+                # Multi-phase rendezvous state machine
+                phase = str(st.get("refuel_phase", "astern"))
+                lead_cs = str(params.get("lead_receiver_callsign", "") or "")
+                lead_done = True
+                if lead_cs:
+                    lead_phase = str(self._behavior_state.get(lead_cs, {}).get("refuel_phase", "astern"))
+                    lead_done = lead_phase in ("disconnect", "echelon")
+
+                target_transfer_kg = float(params.get("target_transfer_kg", 400.0))
+                fuel_gained_kg = float(own.fuel_kg) - float(st.get("initial_fuel_kg", float(own.fuel_kg)))
+                if t_refuel_state == 3 and range_to_tanker < 65.0:
+                    st["contact_seen"] = True
+
+                if phase == "observation":
+                    slot_ahead, slot_right, slot_below = -65.0, -55.0, 12.0
+                    if lead_done and range_to_tanker < 220.0:
+                        phase = "pre_contact"
+                elif phase == "astern":
+                    slot_ahead = -58.0 if is_drogue else -54.0
+                    slot_right = contact_right
+                    slot_below = contact_below + 5.5
+                    if abs(own_ahead - slot_ahead) < 28.0 and abs(own_right - slot_right) < 15.0:
+                        phase = "pre_contact"
+                elif phase == "pre_contact":
+                    slot_ahead = (contact_ahead - 11.0) if is_drogue else (contact_ahead - 14.0)
+                    slot_right = contact_right
+                    slot_below = contact_below if is_drogue else (contact_below + 2.0)
+                elif phase in ("cleared", "contact"):
+                    slot_ahead, slot_right, slot_below = contact_ahead, contact_right, contact_below
+                    if st.get("contact_seen") and fuel_gained_kg >= target_transfer_kg:
+                        phase = "disconnect"
+                elif phase == "disconnect":
+                    slot_ahead, slot_right, slot_below = contact_ahead - 22.0, contact_right + 12.0, contact_below + 6.0
+                    if own_ahead < contact_ahead - 15.0:
+                        phase = "echelon"
+                else:  # echelon
+                    slot_ahead, slot_right, slot_below = -55.0, 60.0, 8.0
+
+                des_n = (t_lat - float(own.latitude_rad)) * _EARTH_MEAN_R + slot_ahead * fwd_n + slot_right * rgt_n
+                des_e = (t_lon - float(own.longitude_rad)) * _EARTH_MEAN_R * c_lat + slot_ahead * fwd_e + slot_right * rgt_e
                 along_err = des_n * fwd_n + des_e * fwd_e
                 cross_err = des_n * rgt_n + des_e * rgt_e
-                alt_err = (t_alt - below_m) - float(own.altitude_msl_m)
+                alt_err = (t_alt - slot_below) - float(own.altitude_msl_m)
 
-                # Smooth critically-damped PD+I HSA closure with conditional anti-windup so relative speed stays <= 1.5 m/s in box
                 own_vn, own_ve, own_vd = float(own.velocity_ned_ms[0]), float(own.velocity_ned_ms[1]), float(own.velocity_ned_ms[2])
                 rel_along_v = (own_vn - p_vn) * fwd_n + (own_ve - p_ve) * fwd_e
                 rel_cross_v = (own_vn - p_vn) * rgt_n + (own_ve - p_ve) * rgt_e
                 rel_alt_v = (-own_vd) - t_vs
+                rel_spd = math.sqrt(rel_along_v * rel_along_v + rel_cross_v * rel_cross_v + rel_alt_v * rel_alt_v)
 
                 dt_ctl = max(0.05, min(0.25, cadence_s))
+                if phase == "pre_contact":
+                    err_mag = math.sqrt(along_err * along_err + cross_err * cross_err + alt_err * alt_err)
+                    alt_ready = (abs(alt_err) < 1.0) if is_drogue else (abs(alt_err) < 3.0)
+                    if err_mag < 9.0 and alt_ready and rel_spd < 3.5 and t_refuel_state >= 2:
+                        st["precontact_stable_s"] = float(st.get("precontact_stable_s", 0.0)) + dt_ctl
+                    else:
+                        st["precontact_stable_s"] = 0.0
+                    if st["precontact_stable_s"] >= 0.8 and t_refuel_state == 2:
+                        phase = "cleared"
+                elif phase == "cleared" and t_refuel_state == 3:
+                    phase = "contact"
+                st["refuel_phase"] = phase
+
+                # Wake-trimming integral compensation: heavy tanker Biot-Savart downwash (~1.5-2.5 m/s) creates
+                # a ~5-8 m steady-state droop in a proportional HSA altitude loop unless integral trim stays active!
                 int_along = float(st.get("int_along", 0.0))
-                if abs(along_err) < 8.0 and abs(rel_along_v) < 1.5:
-                    int_along = max(-8.0, min(8.0, int_along + 0.45 * along_err * dt_ctl))
+                if abs(along_err) < 12.0 and abs(rel_along_v) < 2.5:
+                    int_along = max(-14.0, min(14.0, int_along + 0.55 * along_err * dt_ctl))
                 else:
-                    int_along *= 0.90
+                    int_along *= 0.88
                 st["int_along"] = int_along
 
-                int_alt = float(st.get("int_alt", 0.0))
-                if abs(alt_err) < 4.5 and abs(rel_alt_v) < 1.5:
-                    int_alt = max(-6.0, min(6.0, int_alt + 0.35 * alt_err * dt_ctl))
+                int_cross = float(st.get("int_cross", 0.0))
+                if abs(cross_err) < 5.0 and abs(rel_cross_v) < 1.8:
+                    int_cross = max(-0.08, min(0.08, int_cross + 0.004 * cross_err * dt_ctl))
                 else:
-                    int_alt *= 0.80
+                    int_cross *= 0.85
+                st["int_cross"] = int_cross
+
+                int_alt = float(st.get("int_alt", 0.0))
+                if abs(alt_err) < 14.0 and abs(rel_alt_v) < 2.5:
+                    int_alt = max(-22.0, min(22.0, int_alt + 0.65 * alt_err * dt_ctl))
+                else:
+                    int_alt *= 0.90
                 st["int_alt"] = int_alt
 
-                spd_corr = max(-18.0, min(18.0, 0.55 * along_err + int_along - 1.75 * rel_along_v))
-                hdg_corr = max(-0.22, min(0.22, 0.012 * cross_err - 0.025 * rel_cross_v))
-                # Compensate HSA altitude loop time constant with tanker climb-rate feedforward (t_vs) and strong rate damping
-                alt_lead = max(-20.0, min(20.0, 2.8 * t_vs + 0.90 * alt_err + int_alt - 1.85 * rel_alt_v))
+                # Smooth kinematic braking curve matched to real clean-fighter idle drag (~0.85 m/s^2 at 6.5 km)
+                # so multi-km approaches decelerate asymptotically into PreContact with ZERO overshoot!
+                if phase in ("astern", "observation") and abs(along_err) > 15.0:
+                    v_des = math.copysign(min(55.0, math.sqrt(2.0 * 0.90 * abs(along_err))), along_err)
+                    spd_corr = max(-30.0, min(55.0, v_des - 0.85 * (rel_along_v - v_des)))
+                elif phase == "cleared":
+                    # Controlled final creep into boom nozzle / drogue basket (<= 3.8 m/s far, <= 0.55 m/s inside 2.0 m)
+                    creep_cap = 0.55 if abs(along_err) < 2.0 else 3.8
+                    spd_corr = max(-creep_cap, min(creep_cap, 0.55 * along_err + int_along - 1.70 * rel_along_v))
+                elif phase == "pre_contact" and abs(along_err) > 18.0:
+                    v_des = math.copysign(min(40.0, math.sqrt(2.0 * 0.85 * abs(along_err))), along_err)
+                    spd_corr = max(-25.0, min(40.0, v_des - 0.85 * (rel_along_v - v_des)))
+                else:
+                    spd_corr = max(-18.0, min(18.0, 0.55 * along_err + int_along - 1.75 * rel_along_v))
 
-                cmd_tas = max(155.0, min(265.0, t_tas + spd_corr))
+                hdg_corr = max(-0.30, min(0.30, 0.014 * cross_err + int_cross - 0.028 * rel_cross_v))
+                alt_lead = max(-28.0, min(28.0, 1.8 * t_vs + 0.72 * alt_err + int_alt - 1.55 * rel_alt_v))
+
+                cmd_tas = max(155.0, min(275.0, t_tas + spd_corr))
                 cmd_hdg = _wrap_angle_rad(t_hdg + hdg_corr)
-                cmd_alt = max(500.0, (t_alt - below_m) + alt_lead)
+                cmd_alt = max(500.0, (t_alt - slot_below) + alt_lead)
                 agent.submit_hsa(
                     heading_rad=cmd_hdg,
                     speed=cmd_tas,

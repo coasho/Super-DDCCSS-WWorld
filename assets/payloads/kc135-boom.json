@@ -30,12 +30,12 @@
       "note": "Baseline KC-135R flying boom configuration without integral centerline drogue"
     },
     "boom_min_length_m": {
-      "value": 8.5,
+      "value": 8.2,
       "unit": "m",
       "uncertainty": 0.3,
       "basis": "derived",
       "source": "wp-kc135r",
-      "note": "28 ft (8.53 m) retracted telescoping flying boom length"
+      "note": "26.9 ft (8.2 m) retracted telescoping flying boom tube length"
     },
     "boom_max_length_m": {
       "value": 14.3,
@@ -43,43 +43,47 @@
       "uncertainty": 0.3,
       "basis": "derived",
       "source": "wp-kc135r",
-      "note": "47 ft (14.33 m) fully extended telescoping flying boom length"
+      "note": "46.9 ft (14.3 m) fully extended telescoping flying boom length (6.1 m telescope travel)"
     },
     "boom_azimuth_limit_deg": {
       "value": 30.0,
       "unit": "deg",
       "uncertainty": 2.0,
-      "basis": "assumed",
-      "note": "Nominal +-30 deg flying boom lateral operating envelope aft of tanker tail"
+      "basis": "published",
+      "source": "usaf-kc135",
+      "note": "Published +-30 deg flying boom lateral operating envelope aft of tanker tail"
     },
     "boom_elevation_min_deg": {
-      "value": -40.0,
+      "value": -50.0,
       "unit": "deg",
       "uncertainty": 2.0,
-      "basis": "assumed",
-      "note": "Nominal -40 deg lower flying boom contact elevation limit"
+      "basis": "published",
+      "source": "usaf-kc135",
+      "note": "Mechanical -50 deg lower flying boom contact elevation stop"
     },
     "boom_elevation_max_deg": {
-      "value": -20.0,
+      "value": -18.0,
       "unit": "deg",
       "uncertainty": 2.0,
-      "basis": "assumed",
-      "note": "Nominal -20 deg upper flying boom contact elevation limit"
+      "basis": "published",
+      "source": "usaf-kc135",
+      "note": "Mechanical -18 deg upper flying boom contact elevation stop"
     },
     "boom_pivot_x_m": {
-      "value": -18.5,
-      "unit": "m",
-      "uncertainty": 0.5,
-      "basis": "derived",
-      "source": "wp-kc135r",
-      "note": "Aft fuselage boom pivot relative to KC-135R nominal CG (41.5 m length, CG ~18.9 m from nose)"
-    },
-    "boom_pivot_z_m": {
-      "value": 1.6,
+      "value": -15.0,
       "unit": "m",
       "uncertainty": 0.3,
-      "basis": "assumed",
-      "note": "Ventral aft fuselage boom pivot offset below CG (+z down in body axes)"
+      "basis": "derived",
+      "source": "wp-kc135r",
+      "note": "Aft ventral tailcone boom trunnion X coordinate in model-origin body axes matching kc135r.glb"
+    },
+    "boom_pivot_z_m": {
+      "value": 0.42,
+      "unit": "m",
+      "uncertainty": 0.15,
+      "basis": "derived",
+      "source": "wp-kc135r",
+      "note": "Ventral aft tailcone boom trunnion Z coordinate (+z down) flush on kc135r.glb belly skin (z_belly = +0.53 m)"
     },
     "max_relative_speed_ms": {
       "value": 1.5,
