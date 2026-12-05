@@ -54,6 +54,7 @@
     "include/fsim/EnvironmentState.h": {"domain": "contracts", "kind": "value"},
     "include/fsim/InitialConditions.h": {"domain": "contracts", "kind": "value"},
     "include/fsim/GroundProvider.h": {"domain": "contracts", "kind": "interface"},
+    "include/fsim/Carrier.h": {"domain": "contracts", "kind": "interface"},
     "include/fsim/Altimeter.h": {"domain": "simulation", "kind": "interface"},
     "include/fsim/Magnetic.h": {"domain": "simulation", "kind": "interface"},
     "include/fsim/Frames.h": {"domain": "simulation", "kind": "interface"},
@@ -61,6 +62,8 @@
     "include/fsim/Pid.h": {"domain": "simulation", "kind": "value"},
     "include/fsim/Capability.h": {"domain": "simulation", "kind": "interface"},
     "include/fsim/MissionSystems.h": {"domain": "simulation", "kind": "interface"},
+    "include/fsim/RefuelV1.h": {"domain": "simulation", "kind": "value"},
+    "include/fsim/PeerMessagesV1.h": {"domain": "simulation", "kind": "value"},
     "include/fsim/Fusion.h": {"domain": "simulation", "kind": "value"},
     "include/fsim/fsim_fusion.h": {"domain": "adapters", "kind": "c_abi"},
     "include/fsim/Control.h": {"domain": "simulation", "kind": "interface"},
@@ -115,9 +118,9 @@
   },
   "layout": {
     "roots": {
-      "tests": ["contracts", "simulation", "training", "visualization", "compatibility", "integration"],
+      "tests": ["contracts", "simulation", "training", "visualization", "compatibility", "integration", "python"],
       "examples": ["simulation", "training", "visualization"],
-      "tools": ["architecture", "models", "data", "validation", "launch", "bootstrap", "tests"]
+      "tools": ["architecture", "models", "data", "validation", "launch", "bootstrap", "tests", "arena"]
     },
     "root_files": ["CMakeLists.txt"],
     "exceptions": []

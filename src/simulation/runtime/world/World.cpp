@@ -15,6 +15,7 @@
 #include "foundation/io/AssetResolver.h"
 #include "foundation/platform/Threads.h"
 #include "simulation/flight_control/Laws.h"
+#include "simulation/flight_control/CarrierOps.h"
 #include "simulation/flight_control/RotorResponseV1.h"
 #include "simulation/flight_control/Profile.h"
 #include "fsim/ControllerRegistry.h"
@@ -233,6 +234,8 @@ World::World(const WorldOptions& options)
     } else {
         ground_ = std::make_shared<sim::FlatGround>(0.0);
     }
+    carriers_ = std::make_shared<effects::CarrierFleet>();
+    ground_ = std::make_shared<effects::CarrierGroundProvider>(carriers_, ground_);
 
     const unsigned physical = platform::physicalCoreCount();
     const unsigned workers = options_.workers ? options_.workers : std::max(1u, physical > 2 ? physical - 2 : 1u);
@@ -275,6 +278,8 @@ World::World(const WorldOptions& options)
 }
 
 World::~World() {
+    control::unbindCarrierQuery(&stepView_);
+    control::unbindCarrierQuery(this);
     stopStandbyPreloader();
     stopClutterPool();
     avionicsRecorder_.close();
@@ -658,6 +663,12 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
                                                                                                 : k == 1 ? "accelerations/qdot-rad_sec2"
                                                                                                          : "accelerations/rdot-rad_sec2");
     for (auto& factory : worldEffects_) e->effects.push_back(factory());
+    if (carriers_ && e->profile &&
+        e->profile->applicability.carrier == control::CarrierOperations::CatapultArrested) {
+        auto deckFx = std::make_unique<effects::CarrierDeckEffect>(carriers_);
+        e->carrierDeckEffect = deckFx.get();
+        e->effects.push_back(std::move(deckFx));
+    }
     sim::FlightModel& model = pool_->vehicle(slot);
     model.seed(e->rng.next());
     applyEnvironment(model);
@@ -771,6 +782,7 @@ bool World::resetVehicle(std::uint32_t id, const sim::InitialConditions* ic, std
     e->destruction = {};
     e->groundContact = {};
     e->groundContactCache = {};
+    e->lastSyncedHookCmd = false;
     e->slidePoseActive = false;
     e->slideSparkAccumS = 0.0;
     e->engagementCg.clear();
@@ -2561,6 +2573,18 @@ void World::step(unsigned n) {
         }
         transferFuel();
         applyStoreMasses();
+        if (carriers_ && carriers_->carrierCount() > 0) {
+            carriers_->step(options_.dt * options_.frameSkip);
+            for (auto& e : entries_) {
+                if (!e || !e->carrierDeckEffect) continue;
+                const bool hookCmd = control::arresterHookCommand(&stepView_, e->info.id) ||
+                                     control::arresterHookCommand(this, e->info.id);
+                if (hookCmd != e->lastSyncedHookCmd) {
+                    e->carrierDeckEffect->setHookCommand(hookCmd, false);
+                    e->lastSyncedHookCmd = hookCmd;
+                }
+            }
+        }
         pool_->step(Span<const sim::ControlInputs>(poolInputs_), options_.frameSkip);
         simTime_ += options_.dt * options_.frameSkip;
         {
@@ -3013,6 +3037,139 @@ void World::publishVehicle(const Entry& e) {
     r.initialHeadingDeg = e.info.initial.headingDeg;
     publisher_->setVehicle(static_cast<std::uint32_t>(e.slot), r);
     publishNow();
+}
+
+namespace {
+
+class CarrierDeckContactBridge final : public DeckContactProvider {
+public:
+    explicit CarrierDeckContactBridge(std::shared_ptr<const effects::CarrierFleet> fleet)
+        : fleet_(std::move(fleet)) {}
+
+    bool sampleDeckContact(const double pointEcefM[3], double /*simTimeS*/,
+                           DeckContactSample& out) const noexcept override {
+        if (!fleet_ || fleet_->carrierCount() == 0) return false;
+        const double x = pointEcefM[0], y = pointEcefM[1], z = pointEcefM[2];
+        const double p = std::hypot(x, y);
+        if (!(p > 1.0) && !(std::abs(z) > 1.0)) return false;
+        constexpr double a = effects::carrier_math::kWgs84A;
+        constexpr double f = effects::carrier_math::kWgs84F;
+        constexpr double e2 = effects::carrier_math::kWgs84E2;
+        const double b = a * (1.0 - f);
+        const double ep2 = (a * a - b * b) / (b * b);
+        const double lon = std::atan2(y, x);
+        const double theta = std::atan2(z * a, p * b);
+        const double sT = std::sin(theta), cT = std::cos(theta);
+        const double lat = std::atan2(z + ep2 * b * sT * sT * sT, p - e2 * a * cT * cT * cT);
+        const double sLat = std::sin(lat), cLat = std::cos(lat);
+        const double n = a / std::sqrt(1.0 - e2 * sLat * sLat);
+        const double alt = (std::abs(cLat) > 1e-6)
+            ? (p / cLat - n)
+            : (std::abs(z) / std::max(std::abs(sLat), 1e-6) - n * (1.0 - e2));
+
+        effects::DeckContactSample cs{};
+        if (!fleet_->sampleDeckContactEcef(pointEcefM, lat, lon, alt, cs) || !cs.onDeckFootprint) {
+            return false;
+        }
+        out.onDeck = true;
+        out.deckHeightMslM = cs.deckHeightMslM;
+        out.signedClearanceM = cs.heightAboveDeckM;
+        for (int k = 0; k < 3; ++k) {
+            out.deckNormalEcef[k] = cs.deckNormalEcef[k];
+            out.deckVelocityEcef[k] = cs.deckVelocityEcefMs[k];
+        }
+        out.frictionScale = cs.frictionCoeff / 0.85;
+        out.wet = cs.frictionCoeff < 0.70;
+        out.carrierId = cs.carrierId;
+        return true;
+    }
+
+private:
+    std::shared_ptr<const effects::CarrierFleet> fleet_;
+};
+
+} // namespace
+
+effects::CarrierId World::addCarrier(const effects::CarrierSpec& spec) {
+    if (!carriers_) carriers_ = std::make_shared<effects::CarrierFleet>();
+    const effects::CarrierId id = carriers_->addCarrier(spec);
+    if (id != effects::kNoCarrier) {
+        control::bindCarrierQuery(this, carriers_.get(), false);
+        control::bindCarrierQuery(&stepView_, carriers_.get(), false);
+        if (!deckContactProvider_) {
+            if (!defaultCarrierDeckContact_) {
+                defaultCarrierDeckContact_ = std::make_shared<CarrierDeckContactBridge>(carriers_);
+            }
+            deckContactProvider_ = defaultCarrierDeckContact_;
+        }
+    }
+    return id;
+}
+
+bool World::removeCarrier(effects::CarrierId id) {
+    if (!carriers_) return false;
+    const bool removed = carriers_->removeCarrier(id);
+    if (carriers_->carrierCount() == 0) {
+        control::unbindCarrierQuery(&stepView_);
+        control::unbindCarrierQuery(this);
+        if (deckContactProvider_ == defaultCarrierDeckContact_) {
+            deckContactProvider_.reset();
+        }
+    }
+    return removed;
+}
+
+bool World::carrierState(effects::CarrierId id, effects::CarrierState& out) const noexcept {
+    return carriers_ && carriers_->carrierState(id, out);
+}
+
+std::vector<effects::CarrierState> World::carriers() const {
+    return carriers_ ? carriers_->snapshot() : std::vector<effects::CarrierState>{};
+}
+
+std::vector<effects::CarrierVisualOverlayState> World::carrierOverlays() const {
+    std::vector<effects::CarrierVisualOverlayState> out;
+    if (!carriers_) return out;
+    const auto snap = carriers_->snapshot();
+    out.reserve(snap.size());
+    for (const auto& st : snap) out.push_back(carriers_->visualOverlay(st.id));
+    return out;
+}
+
+std::optional<effects::CarrierDeckTelemetry> World::carrierDeckTelemetry(std::uint32_t vehicleId) const {
+    const Entry* e = entry(vehicleId);
+    if (!e || !e->carrierDeckEffect) return std::nullopt;
+    return e->carrierDeckEffect->telemetry();
+}
+
+bool World::armCarrierCatapult(std::uint32_t vehicleId, int catIndex, double targetEndAirspeedMs) {
+    Entry* e = entry(vehicleId);
+    if (!e || !e->carrierDeckEffect) return false;
+    e->carrierDeckEffect->armCatapult(catIndex, targetEndAirspeedMs);
+    return true;
+}
+
+bool World::fireCarrierCatapult(std::uint32_t vehicleId) {
+    Entry* e = entry(vehicleId);
+    if (!e || !e->carrierDeckEffect) return false;
+    e->carrierDeckEffect->fireCatapult();
+    return true;
+}
+
+bool World::setCarrierHook(std::uint32_t vehicleId, bool deploy, bool immediate) {
+    Entry* e = entry(vehicleId);
+    if (!e || !e->carrierDeckEffect) return false;
+    e->carrierDeckEffect->setHookCommand(deploy, immediate);
+    e->lastSyncedHookCmd = deploy;
+    control::setArresterHookCommand(&stepView_, vehicleId, deploy);
+    return true;
+}
+
+bool World::releaseCarrierArrestment(std::uint32_t vehicleId) {
+    Entry* e = entry(vehicleId);
+    if (!e || !e->carrierDeckEffect) return false;
+    e->carrierDeckEffect->releaseArrestment();
+    return true;
 }
 
 } // namespace fsim::session

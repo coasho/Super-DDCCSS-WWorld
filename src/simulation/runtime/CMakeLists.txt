@@ -11,6 +11,8 @@ add_library(fsim_session STATIC
     world/WorldInternal.h
     world/World.cpp
     world/WorldMissionSystems.cpp
+    world/WorldRefuelRelay.h
+    world/WorldRefuelRelay.cpp
     world/WorldTacticalOverlays.cpp
     world/DebrisField.h
     world/DebrisField.cpp

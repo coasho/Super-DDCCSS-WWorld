@@ -18,10 +18,10 @@ Use the [SDK access terminology](agents.md#sdk-access-terminology) for service b
 | --- | ---: | ---: | ---: |
 | agent | 170 | 239 | 231 |
 | ma_core | 2 | 2 | 2 |
-| range | 219 | 107 | 293 |
+| range | 219 | 107 | 306 |
 | referee | 51 | 46 | 50 |
-| platform | 264 | 13 | 12 |
-| value | 88 | 166 | 113 |
+| platform | 302 | 13 | 12 |
+| value | 88 | 166 | 117 |
 
 ## SDK access findings
 
@@ -129,6 +129,8 @@ Use the [SDK access terminology](agents.md#sdk-access-terminology) for service b
   - C++: `fsim::Vehicle::addEffect`, `fsim::Vehicle::loadAirfield`, `fsim::Vehicle::loadLoadout`, `fsim::Vehicle::loadPlan`, `fsim::Vehicle::loadStore`, `fsim::Vehicle::model`, `fsim::Vehicle::remove`, `fsim::Vehicle::reset`
   - C: `fsim_vehicle_add_effect`, `fsim_vehicle_clear_effects`, `fsim_vehicle_load_airfield`, `fsim_vehicle_load_loadout`, `fsim_vehicle_load_plan`, `fsim_vehicle_load_store`, `fsim_vehicle_load_store_mass`
   - Python: `fsim.world.Vehicle.add_effect`, `fsim.world.Vehicle.clear_effects`, `fsim.world.Vehicle.load_airfield`, `fsim.world.Vehicle.load_loadout`, `fsim.world.Vehicle.load_plan`, `fsim.world.Vehicle.load_store`, `fsim.world.Vehicle.remove`, `fsim.world.Vehicle.reset`
+- **AI-era scenario arena harness (fsim.scenario.v1): builds and seals a World, drives aircraft strictly through Agent handles (truth == 0), and keeps Referee debrief separate**
+  - Python: `fsim.arena.ArenaEnv.agents`, `fsim.arena.ArenaEnv.close`, `fsim.arena.ArenaEnv.debrief`, `fsim.arena.ArenaEnv.observe`, `fsim.arena.ArenaEnv.observe_all`, `fsim.arena.ArenaEnv.referee`, `fsim.arena.ArenaEnv.reset`, `fsim.arena.ArenaEnv.scenario_id`, `fsim.arena.ArenaEnv.sim_time`, `fsim.arena.ArenaEnv.spec`, `fsim.arena.ArenaEnv.step`, `fsim.arena.ArenaEnv.step_seconds`, `fsim.arena.load_scenario`
 - **Agents made, and the referee's view handed out**
   - C++: `fsim::World::createAgent`
   - Python: `fsim.world.World.create_agent`, `fsim.world.World.referee`
@@ -276,7 +278,7 @@ Use the [SDK access terminology](agents.md#sdk-access-terminology) for service b
 ## Platform - inside the simulated equipment
 
 - **Equipment the range attaches: effects (sensor models, gusts), communication protocols and media**
-  - C++: `fsim::comm::BeaconProtocol::onStep`, `fsim::comm::BridgeProtocol::onReceive`, `fsim::comm::BridgeProtocol::onStep`, `fsim::comm::LinkModel::route`, `fsim::effects::EffectContext::property`, `fsim::effects::GaussianSensorNoise::apply`, `fsim::effects::GnssDegradation::apply`, `fsim::effects::SensorLatency::apply`, `fsim::effects::WindGusts::apply`
+  - C++: `fsim::comm::BeaconProtocol::onStep`, `fsim::comm::BridgeProtocol::onReceive`, `fsim::comm::BridgeProtocol::onStep`, `fsim::comm::LinkModel::route`, `fsim::effects::CarrierDeckEffect::CarrierDeckEffect`, `fsim::effects::CarrierDeckEffect::abortCatapult`, `fsim::effects::CarrierDeckEffect::apply`, `fsim::effects::CarrierDeckEffect::armCatapult`, `fsim::effects::CarrierDeckEffect::fireCatapult`, `fsim::effects::CarrierDeckEffect::onReset`, `fsim::effects::CarrierDeckEffect::releaseArrestment`, `fsim::effects::CarrierDeckEffect::setHookCommand`, `fsim::effects::CarrierDeckEffect::telemetry`, `fsim::effects::CarrierFleet::addCarrier`, `fsim::effects::CarrierFleet::advanceTo`, `fsim::effects::CarrierFleet::carrierCount`, `fsim::effects::CarrierFleet::carrierState`, `fsim::effects::CarrierFleet::clear`, `fsim::effects::CarrierFleet::deckElevationAt`, `fsim::effects::CarrierFleet::evaluateStateAt`, `fsim::effects::CarrierFleet::initWaveComponents`, `fsim::effects::CarrierFleet::primaryCarrierState`, `fsim::effects::CarrierFleet::removeCarrier`, `fsim::effects::CarrierFleet::reset`, `fsim::effects::CarrierFleet::sampleBurbleWindNed`, `fsim::effects::CarrierFleet::sampleDeckContact`, `fsim::effects::CarrierFleet::sampleDeckContactEcef`, `fsim::effects::CarrierFleet::seaStateSpectrumParams`, `fsim::effects::CarrierFleet::setCourseAndSpeed`, `fsim::effects::CarrierFleet::setFoulDeck`, `fsim::effects::CarrierFleet::snapshot`, `fsim::effects::CarrierFleet::step`, `fsim::effects::CarrierFleet::updateVisualCatapult`, `fsim::effects::CarrierFleet::updateVisualIflols`, `fsim::effects::CarrierFleet::updateVisualWire`, `fsim::effects::CarrierFleet::visualOverlay`, `fsim::effects::CarrierFleet::windOverDeck`, `fsim::effects::CarrierGroundProvider::CarrierGroundProvider`, `fsim::effects::CarrierGroundProvider::heightAboveEllipsoidM`, `fsim::effects::CarrierGroundProvider::knownHeightAboveEllipsoidM`, `fsim::effects::CarrierGroundProvider::pointHeightAboveEllipsoidM`, `fsim::effects::CarrierGroundProvider::resolutionM`, `fsim::effects::EffectContext::property`, `fsim::effects::GaussianSensorNoise::apply`, `fsim::effects::GnssDegradation::apply`, `fsim::effects::SensorLatency::apply`, `fsim::effects::WindGusts::apply`
 - **FA's own acts: revoking MA's control, restricting a capability, deactivating a plan**
   - C++: `fsim::Vehicle::abortPlan`, `fsim::Vehicle::revokeControl`, `fsim::Vehicle::setAvailability`
   - C: `fsim_vehicle_abort_plan`, `fsim_vehicle_revoke_control`, `fsim_vehicle_set_availability`, `fsim_vehicle_set_availability_ex`
@@ -294,6 +296,8 @@ Use the [SDK access terminology](agents.md#sdk-access-terminology) for service b
 
 - **Actor process callable-method list: fsim.Agent's and fsim.AgentActivity's members**
   - Python: `fsim.isolation.activity_calls`, `fsim.isolation.agent_calls`
+- **Declarative scenario discovery, loading, and pure-schema validation (fsim.scenario.v1); no live world**
+  - Python: `fsim.arena.find_scenarios_dir`, `fsim.arena.list_scenarios`, `fsim.arena.load_scenario_spec`, `fsim.arena.validate_scenario`
 - **Functions of their arguments alone: atmosphere, air data, magnetism, frames, performance tables, wire formats, id lists**
   - C++: `fsim::World::name`, `fsim::World::stepSeconds`, `fsim::actionIds`, `fsim::comm::JsonCodec::decode`, `fsim::comm::JsonCodec::encode`, `fsim::comm::decodeWire`, `fsim::comm::encodeWire`, `fsim::control::admitAerobatics`, `fsim::control::admitWaypoints`, `fsim::control::altitudeMslOf`, `fsim::control::altitudeNow`, `fsim::control::altitudeOfPressureM`, `fsim::control::barometricMslM`, `fsim::control::carried`, `fsim::control::decimalYear`, `fsim::control::declares`, `fsim::control::declinationRad`, `fsim::control::framePoint`, `fsim::control::framePose`, `fsim::control::indicatedAltitudeM`, `fsim::control::indicatedRateMs`, `fsim::control::magneticField`, `fsim::control::magneticYear`, `fsim::control::optimalTasMs`, `fsim::control::pressureIndicatingPa`, `fsim::control::profileValue`, `fsim::control::speedNow`, `fsim::control::staticPressurePa`, `fsim::control::staticTemperatureK`, `fsim::control::supportFeature`, `fsim::control::supportFeatureCount`, `fsim::control::tablesAt`, `fsim::control::tablesCeilingM`, `fsim::control::thrustLoadFactor`, `fsim::control::topTasMs`, `fsim::control::trueAirspeedOf`, `fsim::control::vehiclePose`, `fsim::observationIds`, `fsim::taskIds`, `fsim::utcToUnixSeconds`, `fsim::vecEnvOptions`
   - C: `fsim_command_field_count`, `fsim_command_field_count_full`, `fsim_decimal_year`, `fsim_hold`, `fsim_magnetic_field_at`, `fsim_mode_field_count`, `fsim_registered_id`, `fsim_support_feature`, `fsim_support_feature_count`, `fsim_world_magnetic_year`, `fsim_world_step_seconds`

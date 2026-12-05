@@ -350,6 +350,9 @@ def load_plugin(path):
     return {kind: sorted(set(a) - set(b)) for kind, b, a in zip(("tasks", "observations", "actions"), before, after)}
 
 
+from . import arena  # noqa: E402
+
+
 __all__ = [
     "Agent",
     "WeaponLinksV1", "RemoteWeaponLinksV1", "weapon_link_calls_v1", "WeaponLinkDirectionV1", "WeaponLinkReasonV1", "WeaponAssessmentStateV1",
@@ -478,6 +481,7 @@ __all__ = [
     "World",
     "abi_version",
     "actions",
+    "arena",
     "control_inputs_dtype",
     "load_plugin",
     "observations",

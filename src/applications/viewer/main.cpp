@@ -33,6 +33,7 @@
 #include "visualization/scene/Atmosphere.h"
 #include "visualization/scene/AviationPbr.h"
 #include "visualization/scene/CameraController.h"
+#include "visualization/scene/CarrierVisuals.h"
 #include "visualization/scene/Clouds.h"
 #include "visualization/scene/Earth.h"
 #include "visualization/scene/RunwayVisuals.h"
@@ -924,6 +925,7 @@ int main(int argc, char** argv) {
     std::string initialScenarioId;
     std::string initialScenarioStatus;
     std::string initialScenarioWeather;
+    std::filesystem::path initialScenarioPath;
     std::optional<int> scenarioRecommendedViewMode;
     std::unique_ptr<app::IViewerSessionSource> session;
     if (!opt.scenarioSpec.empty()) {
@@ -945,6 +947,7 @@ int main(int argc, char** argv) {
         }
         initialScenarioId = card.id;
         initialScenarioWeather = card.weatherPreset;
+        initialScenarioPath = card.filePath;
         scenarioRecommendedViewMode = req.viewMode;
         opt.latitudeDeg = card.centerLatDeg;
         opt.longitudeDeg = card.centerLonDeg;
@@ -1039,6 +1042,18 @@ int main(int argc, char** argv) {
 
     world::RunwayVisuals runways(viewer.options(), shaderDir, ellipsoid);
     addBackdrop(runways.node());
+
+    world::CarrierVisuals carrierVisuals(viewer.options());
+    addBackdrop(carrierVisuals.node());
+    app::CarrierPlaybackTrack carrierTrack;
+    if (isReplay && !opt.replayPath.empty()) {
+        carrierTrack.loadSidecar(opt.replayPath);
+    } else if (!initialScenarioPath.empty()) {
+        carrierTrack.loadScenarioCarriers(initialScenarioPath);
+    }
+    std::vector<effects::CarrierState> frameCarriers;
+    std::vector<effects::CarrierVisualOverlayState> frameCarrierOverlays;
+    std::vector<app::CarrierPlaybackTrack::HookSample> frameCarrierHooks;
 
     world::Clouds clouds(viewer.options(), *cloudFiles, earthClouds, seaMap);
     std::optional<world::Clouds::Weather> ownSky;
@@ -1568,6 +1583,7 @@ int main(int argc, char** argv) {
                 camera->setFocus(ellipsoid->convertLatLongAltitudeToECEF(
                     vsg::dvec3(launchedCard.centerLatDeg, launchedCard.centerLonDeg, 0.0)));
                 gui->setDebriefEvents(session->debriefEvents());
+                carrierTrack.loadScenarioCarriers(launchedCard.filePath);
                 resetCoordinator.resetAll(app::SessionResetReason::WorldReplace);
                 session->onSceneReady(controls->paused.load(std::memory_order_relaxed));
                 scenarioHub->setActiveScenario(launchedCard.id, launchStatus);
@@ -1751,6 +1767,12 @@ int main(int argc, char** argv) {
             visuals.setWeaponControlsTime(frame.interpMetrics.renderSimTime, opt.interpolate);
             visuals.setExhaust(!effView.stripSmoke);
             visuals.setSunDirection(sunDir);
+            if (!carrierTrack.empty()) {
+                carrierTrack.sample(frame.interpMetrics.renderSimTime, frameCarriers, frameCarrierOverlays, frameCarrierHooks);
+                for (const auto& hs : frameCarrierHooks) {
+                    if (hs.slot < slots) visuals.setTailhookPosition(hs.slot, hs.deployed01);
+                }
+            }
             visuals.update(frame.drawnStates, frame.tacticalFrame);
             viewer.setSceneCopied(!effView.stripSmoke && !visuals.flames().empty());
             visuals.setSelected(selected);
@@ -1864,6 +1886,17 @@ int main(int argc, char** argv) {
             const float light = static_cast<float>(std::clamp((sunUp + 0.10) / 0.25, 0.0, 1.0));
             runways.update(viewer.lookAt()->center, viewer.lookAt()->eye, sunDir, light,
                            static_cast<float>(overcast), frame.hasBatch ? frame.simTime : wallSeconds);
+            if (!carrierTrack.empty()) {
+                const double carrierTime = frame.hasBatch ? frame.interpMetrics.renderSimTime : wallSeconds;
+                if (!frame.hasBatch) {
+                    carrierTrack.sample(carrierTime, frameCarriers, frameCarrierOverlays, frameCarrierHooks);
+                }
+                carrierVisuals.update(frameCarriers, frameCarrierOverlays, carrierTime, light);
+            } else if (carrierVisuals.activeCarrierCount() > 0u) {
+                frameCarriers.clear();
+                frameCarrierOverlays.clear();
+                carrierVisuals.update(frameCarriers, frameCarrierOverlays, wallSeconds, light);
+            }
             visuals.setDaylight(light);
             airflow.setVisible(!effView.stripSmoke);
             airflow.setScreen(renderExt.width, renderExt.height);

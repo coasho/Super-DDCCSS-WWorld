@@ -1470,3 +1470,19 @@ principal = "value"
 note = "The constant optional weapon-link proxy method list"
 names = ["fsim.weapon_link.weapon_link_calls_v1"]
 
+[[rule]]
+principal = "value"
+note = "Declarative scenario discovery, loading, and pure-schema validation (fsim.scenario.v1); no live world"
+names = [
+    "fsim.arena.find_scenarios_dir",
+    "fsim.arena.list_scenarios",
+    "fsim.arena.load_scenario_spec",
+    "fsim.arena.validate_scenario",
+]
+
+[[rule]]
+principal = "range"
+note = "AI-era scenario arena harness (fsim.scenario.v1): builds and seals a World, drives aircraft strictly through Agent handles (truth == 0), and keeps Referee debrief separate"
+names = ["fsim.arena.load_scenario"]
+globs = ["fsim.arena.ArenaEnv.*"]
+

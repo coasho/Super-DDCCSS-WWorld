@@ -48,6 +48,7 @@
 #include "simulation/runtime/stores/StoreFlightBinding.h"
 #include "fsim/VehicleProfile.h"
 #include "simulation/environment/Effect.h"
+#include "simulation/environment/Carrier.h"
 #include "fsim/EnvironmentState.h"
 #include "fsim/Frames.h"
 #include "fsim/InitialConditions.h"
@@ -807,6 +808,19 @@ public:
     /// Chronological list of authoritative aircraft-to-aircraft mid-air physical collisions in this world.
     const std::vector<MidairCollisionRecord>& midairCollisions() const noexcept { return midairCollisions_; }
 
+    // --- Dynamic 6-DOF sea-surface aircraft carrier fleet & deck physics (Req #1) ---
+    effects::CarrierId addCarrier(const effects::CarrierSpec& spec);
+    bool removeCarrier(effects::CarrierId id);
+    bool carrierState(effects::CarrierId id, effects::CarrierState& out) const noexcept;
+    std::vector<effects::CarrierState> carriers() const;
+    std::vector<effects::CarrierVisualOverlayState> carrierOverlays() const;
+    const std::shared_ptr<effects::CarrierFleet>& carrierFleet() const noexcept { return carriers_; }
+    std::optional<effects::CarrierDeckTelemetry> carrierDeckTelemetry(std::uint32_t vehicleId) const;
+    bool armCarrierCatapult(std::uint32_t vehicleId, int catIndex = 0, double targetEndAirspeedMs = 0.0);
+    bool fireCarrierCatapult(std::uint32_t vehicleId);
+    bool setCarrierHook(std::uint32_t vehicleId, bool deploy, bool immediate = false);
+    bool releaseCarrierArrestment(std::uint32_t vehicleId);
+
 private:
     struct Entry {
         ms::track::Fusion fusion;
@@ -889,6 +903,8 @@ private:
         ms::damage::VehicleDestructionState destruction;
         Rng destructionRng;
         VehicleGroundContactState groundContact;
+        effects::CarrierDeckEffect* carrierDeckEffect = nullptr; ///< non-owning view into `effects` for CatapultArrested aircraft
+        bool lastSyncedHookCmd = false;
         struct GroundContactCache {
             bool bound = false;
             int boundWheelCount = 0;
@@ -1407,6 +1423,8 @@ private:
     DestructionModeV1 destructionMode_ = DestructionModeV1::LegacyCompatible;
     std::optional<ms::damage::SurfaceKind> impactSurfaceOverride_;
     std::shared_ptr<const DeckContactProvider> deckContactProvider_;
+    std::shared_ptr<const DeckContactProvider> defaultCarrierDeckContact_;
+    std::shared_ptr<effects::CarrierFleet> carriers_;
     std::optional<ContactSurfaceKind> groundSurfaceOverride_;
     std::vector<MidairCollisionRecord> midairCollisions_;
     std::uint64_t nextCollisionSerial_ = 1;

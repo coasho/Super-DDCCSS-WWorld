@@ -1,6 +1,7 @@
 #pragma once
 
 #include "applications/viewer/SessionSource.h"
+#include "fsim/Carrier.h"
 #include "foundation/platform/Process.h"
 #include "visualization/ui/ScenarioHubGui.h"
 
@@ -71,6 +72,42 @@ private:
     platform::ChildProcess managedPublisher_;
     bool publisherActive_ = false;
     std::uint64_t launchSeq_ = 0;
+};
+
+/// Pure presentation/replay playback track for 3-D aircraft carriers (fsim.ship):
+/// loads either authoritative SDK-recorded `<replay>.carriers.json` keyframes (for `.fsrec`
+/// replays) or initial carrier poses from a declarative `fsim.scenario.v1` JSON file.
+/// Never duplicates carrier simulation physics in the Viewer client.
+class CarrierPlaybackTrack {
+public:
+    struct HookSample {
+        std::size_t slot = 0;
+        double deployed01 = 0.0;
+    };
+    struct Frame {
+        double simTimeS = 0.0;
+        std::vector<effects::CarrierState> carriers;
+        std::vector<effects::CarrierVisualOverlayState> overlays;
+        std::vector<HookSample> hooks;
+    };
+
+    void clear() noexcept { frames_.clear(); }
+    bool empty() const noexcept { return frames_.empty(); }
+    std::size_t frameCount() const noexcept { return frames_.size(); }
+
+    /// Load companion `<fsrecPath>.carriers.json` if present; returns true if loaded with >= 1 frame.
+    bool loadSidecar(const std::filesystem::path& fsrecPath);
+    /// Load static/initial carrier poses from a declarative `fsim.scenario.v1` JSON `carriers` array.
+    bool loadScenarioCarriers(const std::filesystem::path& scenarioJsonPath);
+
+    /// Sample (interpolated when keyframed) carrier poses, wire/catapult/IFLOLS overlays, and aircraft tailhooks.
+    void sample(double simTimeS,
+                std::vector<effects::CarrierState>& carriersOut,
+                std::vector<effects::CarrierVisualOverlayState>& overlaysOut,
+                std::vector<HookSample>& hooksOut) const;
+
+private:
+    std::vector<Frame> frames_;
 };
 
 } // namespace fsim::app
