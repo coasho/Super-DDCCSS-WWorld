@@ -846,9 +846,28 @@ void MonitorGui::drawLabels() const {
 
     const float padEdge = 16.0f * k;
     const float safeL = padEdge;
-    const float safeR = std::max(safeL + 60.0f, w - padEdge);
-    const float safeT = padEdge;
-    const float safeB = std::max(safeT + 60.0f, h - padEdge);
+    const float safeR = (rightDockX > 10.0f && rightDockX < w - 10.0f)
+        ? std::max(safeL + 80.0f, rightDockX - 10.0f * k)
+        : std::max(safeL + 80.0f, w - padEdge);
+    const float safeT = std::max(padEdge, topBarY + 8.0f * k);
+    const float safeB = (bottomBarY > 10.0f && bottomBarY < h - 4.0f)
+        ? std::max(safeT + 60.0f, bottomBarY - 10.0f * k)
+        : std::max(safeT + 60.0f, h - padEdge);
+
+    // Pre-register small screen-space keep-out cores around every on-screen 3-D Tacview entity
+    // so neighboring aircraft callout pills never cover another jet's 3-D mesh silhouette!
+    std::vector<Box> entityCores;
+    entityCores.reserve(labels_.size());
+    for (const Label& l : labels_) {
+        if (!l.offscreen && l.tacviewGlyph) {
+            const float coreR = (l.iconKind == 3u ? 12.0f : 20.0f) * k;
+            entityCores.push_back({l.x - coreR, l.y - coreR, l.x + coreR, l.y + coreR});
+        }
+    }
+
+    auto boxesOverlap = [](const Box& a, const Box& b, float gap) noexcept {
+        return a.x0 < b.x1 + gap && a.x1 + gap > b.x0 && a.y0 < b.y1 + gap && a.y1 + gap > b.y0;
+    };
 
     for (const Label& l : labels_) {
         ImU32 bg = 0, border = 0, fg = 0, accent = 0;
@@ -856,64 +875,186 @@ void MonitorGui::drawLabels() const {
 
         if (!l.offscreen) {
             if (l.tacviewGlyph) {
-                // Velocity vector leader arrow (projected 3-D flight direction)
+                // True 3-D Tacview mode: NEVER draw a cheap 2-D circle-airplane icon on top of
+                // the live 3-D force-colored GLB aircraft/missile! Keep the center 100% unobstructed.
+                const bool isWpn = (l.iconKind == 3u);
+                const float clearR = (isWpn ? 13.0f : 22.0f) * k;
+
+                // Projected 3-D velocity vector starts outside the 3-D model clearance ring
                 if (l.hasVelocityVec) {
                     const float vx = l.velTipX - l.x;
                     const float vy = l.velTipY - l.y;
                     const float vlen = std::hypot(vx, vy);
-                    if (vlen > 4.0f) {
+                    if (vlen > clearR + 8.0f * k) {
                         const float ux = vx / vlen;
                         const float uy = vy / vlen;
                         const float nx = -uy;
                         const float ny = ux;
-                        const ImVec2 p0(l.x, l.y);
+                        const ImVec2 p0(l.x + ux * clearR, l.y + uy * clearR);
                         const ImVec2 p1(l.velTipX, l.velTipY);
-                        dl->AddLine(p0, p1, colour(8, 14, 22, 210), 3.4f * k);
-                        dl->AddLine(p0, p1, border, 1.8f * k);
-                        const float headLen = 6.5f * k;
-                        const float headW = 3.2f * k;
+                        dl->AddLine(p0, p1, colour(6, 12, 20, 175), 3.0f * k);
+                        dl->AddLine(p0, p1, border, 1.55f * k);
+                        const float headLen = 6.2f * k;
+                        const float headW = 3.0f * k;
                         const ImVec2 h0(p1.x - ux * headLen + nx * headW, p1.y - uy * headLen + ny * headW);
                         const ImVec2 h1(p1.x - ux * headLen - nx * headW, p1.y - uy * headLen - ny * headW);
                         dl->AddTriangleFilled(p1, h0, h1, border);
                     }
                 }
-                // Constant-screen-pixel BVR force-colored tactical silhouette centered right on entity
-                const bool isWpn = (l.iconKind == 3u);
-                const float glyphR = (isWpn ? 7.2f : (l.selected ? 11.2f : 9.4f)) * k;
-                dl->AddCircleFilled(ImVec2(l.x, l.y), glyphR + 2.8f * k, colour(8, 14, 22, 188), 18);
-                dl->AddCircle(ImVec2(l.x, l.y), glyphR + 2.8f * k, border, 18, (l.selected ? 2.0f : 1.3f) * k);
-                if (l.selected) {
-                    dl->AddCircle(ImVec2(l.x, l.y), glyphR + 6.0f * k, colour(255, 224, 118, 220), 20, 1.2f * k);
-                }
-                drawTacticalGlyph(dl, l.x, l.y, glyphR, l.glyph, l.iconKind, border, accent, k);
-            }
 
-            const ImVec2 size = ImGui::CalcTextSize(l.text.c_str());
-            const float iconSpace = l.tacviewGlyph ? 0.0f : 20.0f * k;
-            const float padX = 6.0f * k;
-            const float padY = 2.5f * k;
-            const float boxW = iconSpace + size.x + padX * 2.0f;
-            const float boxH = std::max(size.y + padY * 2.0f, 17.5f * k);
-            float boxX = l.x + (l.tacviewGlyph ? 16.0f : 10.0f) * k;
-            float boxY = l.y - boxH * 0.5f;
-            if (l.tacviewGlyph) {
-                if (boxX + boxW > safeR) boxX = std::max(safeL, l.x - 16.0f * k - boxW);
-                boxY = std::clamp(boxY, safeT, std::max(safeT, safeB - boxH));
-                const float gap = 3.0f * k;
-                for (int iter = 0; iter < 8; ++iter) {
-                    bool hit = false;
+                // Minimalist open Imperial Gold corner reticle ONLY on the selected 3-D target
+                if (l.selected) {
+                    const float br = 28.0f * k;
+                    const float arm = 7.5f * k;
+                    const ImU32 goldCol = colour(255, 220, 96, 232);
+                    const ImU32 shadowCol = colour(6, 10, 18, 165);
+                    auto drawCorner = [&](float sx, float sy) {
+                        const ImVec2 c(l.x + sx * br, l.y + sy * br);
+                        const ImVec2 hx(c.x - sx * arm, c.y);
+                        const ImVec2 hy(c.x, c.y - sy * arm);
+                        dl->AddLine(hx, c, shadowCol, 3.0f * k);
+                        dl->AddLine(c, hy, shadowCol, 3.0f * k);
+                        dl->AddLine(hx, c, goldCol, 1.6f * k);
+                        dl->AddLine(c, hy, goldCol, 1.6f * k);
+                    };
+                    drawCorner(-1.0f, -1.0f);
+                    drawCorner(+1.0f, -1.0f);
+                    drawCorner(-1.0f, +1.0f);
+                    drawCorner(+1.0f, +1.0f);
+                }
+
+                // Sleek translucent glassmorphic telemetry pill offset diagonally from the 3-D model
+                const ImVec2 size = ImGui::CalcTextSize(l.text.c_str());
+                const float accentBarW = 3.0f * k;
+                const float padX = 7.0f * k;
+                const float padY = 3.0f * k;
+                const float boxW = accentBarW + size.x + padX * 2.0f;
+                const float boxH = std::max(size.y + padY * 2.0f, 18.5f * k);
+                const float offX = (isWpn ? 20.0f : 28.0f) * k;
+                const float offY = (isWpn ? 18.0f : 26.0f) * k;
+                const float gap = 6.0f * k;
+
+                // Evaluate 4 clean diagonal quadrants (UR, UL, LR, LL) and pick the clearest spot
+                const Box candidates[4] = {
+                    {l.x + offX,        l.y - offY - boxH, l.x + offX + boxW, l.y - offY},
+                    {l.x - offX - boxW, l.y - offY - boxH, l.x - offX,        l.y - offY},
+                    {l.x + offX,        l.y + offY,        l.x + offX + boxW, l.y + offY + boxH},
+                    {l.x - offX - boxW, l.y + offY,        l.x - offX,        l.y + offY + boxH},
+                };
+                auto scoreCandidate = [&](Box cand) {
+                    float bx = std::clamp(cand.x0, safeL, std::max(safeL, safeR - boxW));
+                    float by = std::clamp(cand.y0, safeT, std::max(safeT, safeB - boxH));
+                    Box clamped{bx, by, bx + boxW, by + boxH};
+                    float penalty = std::abs(bx - cand.x0) + std::abs(by - cand.y0);
                     for (const auto& b : placedOnScreen) {
-                        if (boxX < b.x1 + gap && boxX + boxW + gap > b.x0 && boxY < b.y1 + gap && boxY + boxH + gap > b.y0) {
+                        if (boxesOverlap(clamped, b, gap)) penalty += 1000.0f;
+                    }
+                    for (const auto& c : entityCores) {
+                        if (boxesOverlap(clamped, c, 2.0f * k)) penalty += 450.0f;
+                    }
+                    // Mild preference away from the entity's own velocity arrow tip
+                    if (l.hasVelocityVec) {
+                        const float bcx = 0.5f * (clamped.x0 + clamped.x1);
+                        const float bcy = 0.5f * (clamped.y0 + clamped.y1);
+                        if (std::hypot(bcx - l.velTipX, bcy - l.velTipY) < 42.0f * k) penalty += 120.0f;
+                    }
+                    return penalty;
+                };
+
+                int bestIdx = 0;
+                float bestScore = scoreCandidate(candidates[0]);
+                for (int ci = 1; ci < 4; ++ci) {
+                    const float sc = scoreCandidate(candidates[ci]);
+                    if (sc < bestScore) {
+                        bestScore = sc;
+                        bestIdx = ci;
+                    }
+                }
+
+                float boxX = std::clamp(candidates[bestIdx].x0, safeL, std::max(safeL, safeR - boxW));
+                float boxY = std::clamp(candidates[bestIdx].y0, safeT, std::max(safeT, safeB - boxH));
+                for (int iter = 0; iter < 12; ++iter) {
+                    bool hit = false;
+                    const Box cur{boxX, boxY, boxX + boxW, boxY + boxH};
+                    for (const auto& b : placedOnScreen) {
+                        if (boxesOverlap(cur, b, gap)) {
                             if (b.y1 + gap + boxH <= safeB) boxY = b.y1 + gap;
-                            else boxY = std::max(safeT, b.y0 - boxH - gap);
+                            else if (b.y0 - boxH - gap >= safeT) boxY = b.y0 - boxH - gap;
+                            else if (b.x0 - boxW - gap >= safeL) boxX = b.x0 - boxW - gap;
+                            else boxX = std::min(std::max(safeL, safeR - boxW), b.x1 + gap);
                             hit = true;
                             break;
                         }
                     }
                     if (!hit) break;
                 }
+                boxX = std::clamp(boxX, safeL, std::max(safeL, safeR - boxW));
+                boxY = std::clamp(boxY, safeT, std::max(safeT, safeB - boxH));
                 placedOnScreen.push_back({boxX, boxY, boxX + boxW, boxY + boxH});
+
+                const ImVec2 lo(boxX, boxY);
+                const ImVec2 hi(boxX + boxW, boxY + boxH);
+                const float anchorEdgeX = (lo.x >= l.x) ? lo.x : hi.x;
+                const float anchorEdgeY = (lo.y + hi.y) * 0.5f;
+
+                // Thin diagonal leader tick starting cleanly OUTSIDE the 3-D model silhouette
+                const float ldx = anchorEdgeX - l.x;
+                const float ldy = anchorEdgeY - l.y;
+                const float ldist = std::hypot(ldx, ldy);
+                const float leadStart = (isWpn ? 12.0f : 19.0f) * k;
+                if (ldist > leadStart + 3.0f * k) {
+                    const ImVec2 lp0(l.x + (ldx / ldist) * leadStart, l.y + (ldy / ldist) * leadStart);
+                    const ImVec2 lp1(anchorEdgeX, anchorEdgeY);
+                    const ImU32 leadCol = (border & 0x00FFFFFFu) | (185u << 24);
+                    dl->AddLine(lp0, lp1, colour(6, 12, 20, 140), 2.2f * k);
+                    dl->AddLine(lp0, lp1, leadCol, 1.05f * k);
+                    dl->AddCircleFilled(lp0, 1.8f * k, leadCol, 8);
+                }
+
+                // Translucent glassmorphic telemetry pill with crisp left force accent stripe
+                const ImU32 glassBg = l.severity >= 2 ? colour(158, 28, 26, 212)
+                                    : l.severity == 1 ? colour(198, 144, 22, 212)
+                                    : l.selected      ? colour(24, 34, 52, 208)
+                                    : isWpn           ? colour(36, 26, 10, 192)
+                                    : l.iconKind == 2 ? colour(48, 14, 18, 192)
+                                    : l.iconKind == 1 ? colour(10, 24, 44, 192)
+                                                      : colour(14, 22, 34, 188);
+                const ImU32 glassBorder = (border & 0x00FFFFFFu) | ((l.selected ? 235u : 175u) << 24);
+                dl->AddRectFilled(lo, hi, glassBg, 4.0f * k);
+                dl->AddRectFilled(lo, ImVec2(lo.x + accentBarW, hi.y), border, 4.0f * k, ImDrawFlags_RoundCornersLeft);
+                dl->AddRect(lo, hi, glassBorder, 4.0f * k, 0, (l.selected ? 1.35f : 0.95f) * k);
+                dl->AddText(ImVec2(lo.x + accentBarW + padX, lo.y + (boxH - size.y) * 0.5f), fg, l.text.c_str());
+                continue;
             }
+
+            // Realistic mode entity / sensor track callout with de-overlap
+            const ImVec2 size = ImGui::CalcTextSize(l.text.c_str());
+            const float iconSpace = 20.0f * k;
+            const float padX = 6.0f * k;
+            const float padY = 2.5f * k;
+            const float boxW = iconSpace + size.x + padX * 2.0f;
+            const float boxH = std::max(size.y + padY * 2.0f, 17.5f * k);
+            float boxX = l.x + 12.0f * k;
+            float boxY = l.y - boxH * 0.5f;
+            if (boxX + boxW > safeR) boxX = std::max(safeL, l.x - 12.0f * k - boxW);
+            boxX = std::clamp(boxX, safeL, std::max(safeL, safeR - boxW));
+            boxY = std::clamp(boxY, safeT, std::max(safeT, safeB - boxH));
+            const float gap = 4.0f * k;
+            for (int iter = 0; iter < 8; ++iter) {
+                bool hit = false;
+                const Box cur{boxX, boxY, boxX + boxW, boxY + boxH};
+                for (const auto& b : placedOnScreen) {
+                    if (boxesOverlap(cur, b, gap)) {
+                        if (b.y1 + gap + boxH <= safeB) boxY = b.y1 + gap;
+                        else boxY = std::max(safeT, b.y0 - boxH - gap);
+                        hit = true;
+                        break;
+                    }
+                }
+                if (!hit) break;
+            }
+            placedOnScreen.push_back({boxX, boxY, boxX + boxW, boxY + boxH});
+
             const ImVec2 lo(boxX, boxY);
             const ImVec2 hi(lo.x + boxW, lo.y + boxH);
             const float anchorEdgeX = (lo.x >= l.x) ? lo.x : hi.x;
@@ -923,9 +1064,7 @@ void MonitorGui::drawLabels() const {
             dl->AddRect(lo, hi, border, 3.5f * k, 0, (l.selected ? 1.5f : 1.0f) * k);
             dl->AddLine(ImVec2(l.x, l.y), ImVec2(anchorEdgeX, anchorEdgeY), border, 1.25f * k);
 
-            if (!l.tacviewGlyph) {
-                drawTacticalGlyph(dl, lo.x + padX + 7.2f * k, l.y, 6.6f * k, l.glyph, l.iconKind, fg, accent, k);
-            }
+            drawTacticalGlyph(dl, lo.x + padX + 7.2f * k, lo.y + boxH * 0.5f, 6.6f * k, l.glyph, l.iconKind, fg, accent, k);
             dl->AddText(ImVec2(lo.x + padX + iconSpace, lo.y + (boxH - size.y) * 0.5f), fg, l.text.c_str());
             continue;
         }
@@ -1337,13 +1476,13 @@ void MonitorGui::drawMonitor() const {
         const float nameMaxW = std::max(54.0f * s, std::min(compact ? 118.0f * s : 190.0f * s, leftHardLimitX - curX - 42.0f * s));
         std::string shownName(rawName);
         if (ImGui::CalcTextSize(shownName.c_str()).x > nameMaxW && shownName.size() > 4u) {
-            while (shownName.size() > 4u && ImGui::CalcTextSize((shownName + "…").c_str()).x > nameMaxW) {
-                shownName.pop_back();
+            while (shownName.size() > 4u && ImGui::CalcTextSize((shownName + "...").c_str()).x > nameMaxW) {
                 while (!shownName.empty() && (static_cast<unsigned char>(shownName.back()) & 0xC0u) == 0x80u) {
                     shownName.pop_back();
                 }
+                if (!shownName.empty()) shownName.pop_back();
             }
-            shownName += "…";
+            shownName += "...";
         }
 
         const float focusTextW = ImGui::CalcTextSize(shownName.c_str()).x;
@@ -1645,7 +1784,7 @@ void MonitorGui::drawMonitor() const {
                 tacCheck("3-D 姿态飞行轨迹带（翼展滚转带 + 中心脊线）", kTacviewFlightRibbons);
                 tacCheck("高度垂线幕帘与地面投影标记", kTacviewAltCurtain);
                 tacCheck("高对比战术地面参考网格与距离环", kTacviewTacticalGrid);
-                tacCheck("BVR 恒定像素战术图标、速度矢量与呼号标牌", kTacviewBvrGlyphs);
+                tacCheck("BVR 3-D 实体自适应缩放、速度矢量与呼号标牌", kTacviewBvrGlyphs);
             } else {
                 bool mClouds = controls_->manualStripClouds.load(std::memory_order_relaxed);
                 bool mSmoke = controls_->manualStripSmoke.load(std::memory_order_relaxed);

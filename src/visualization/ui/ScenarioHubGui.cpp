@@ -266,10 +266,13 @@ void ScenarioHubGui::record(vsg::CommandBuffer&) const {
     }
 
     if (!statusMessage_.empty()) {
-        ImGui::TextColored(statusIsError_ ? warningText() : tint(0.42f, 0.90f, 0.68f),
-                           "%s", statusMessage_.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, statusIsError_ ? warningText() : tint(0.42f, 0.90f, 0.68f));
+        ImGui::TextWrapped("%s", statusMessage_.c_str());
+        ImGui::PopStyleColor();
     } else {
-        ImGui::TextDisabled("选择预设想定或自定义 JSON（scenarios/*.json），一键调整气象与观测模式并启动实时仿真");
+        ImGui::PushStyleColor(ImGuiCol_Text, tint(0.58f, 0.70f, 0.84f, 0.92f));
+        ImGui::TextWrapped("选择预设想定或自定义 JSON（scenarios/*.json），一键调整气象与观测模式并启动实时仿真");
+        ImGui::PopStyleColor();
     }
 
     // Category filter bar
@@ -291,7 +294,7 @@ void ScenarioHubGui::record(vsg::CommandBuffer&) const {
     ImGui::Separator();
 
     // Scrollable card list
-    const float footerH = 195.0f * s;
+    const float footerH = 184.0f * s;
     const float listH = std::max(110.0f * s, ImGui::GetContentRegionAvail().y - footerH);
     if (ImGui::BeginChild("##scenario_cards_scroll", ImVec2(0.0f, listH), true)) {
         if (cards_.empty()) {
@@ -308,7 +311,7 @@ void ScenarioHubGui::record(vsg::CommandBuffer&) const {
 
             const ImVec2 cardMin = ImGui::GetCursorScreenPos();
             const float cardW = std::max(120.0f, ImGui::GetContentRegionAvail().x);
-            const float cardH = 74.0f * s;
+            const float cardH = 68.0f * s;
             if (ImGui::InvisibleButton("##card_hit", ImVec2(cardW, cardH))) {
                 selectedIndex_ = static_cast<int>(i);
                 launchViewMode_ = (card.recommendedViewMode == "tacview")
@@ -353,20 +356,22 @@ void ScenarioHubGui::record(vsg::CommandBuffer&) const {
                           card.hasCarriers ? " · 航母" : "",
                           card.hasDatalinks ? " · Link16" : "",
                           card.rosterPreview.c_str());
-            dl->AddText(ImVec2(cardMin.x + pad, cardMin.y + 29.0f * s),
+            dl->AddText(ImVec2(cardMin.x + pad, cardMin.y + 26.5f * s),
                         colour(136, 186, 222, 238), metaLine);
 
-            // Truncated summary
+            // Truncated summary (UTF-8 codepoint-safe: pop continuation bytes first, then lead byte)
             std::string sum = card.summaryZh;
             const float maxSumW = std::max(80.0f, cardW - pad * 2.0f);
-            if (ImGui::CalcTextSize(sum.c_str()).x > maxSumW && sum.size() > 8u) {
-                while (sum.size() > 8u && ImGui::CalcTextSize((sum + "…").c_str()).x > maxSumW) {
-                    sum.pop_back();
-                    while (!sum.empty() && (static_cast<unsigned char>(sum.back()) & 0xC0u) == 0x80u) sum.pop_back();
+            if (ImGui::CalcTextSize(sum.c_str()).x > maxSumW && sum.size() > 6u) {
+                while (sum.size() > 6u && ImGui::CalcTextSize((sum + "...").c_str()).x > maxSumW) {
+                    while (!sum.empty() && (static_cast<unsigned char>(sum.back()) & 0xC0u) == 0x80u) {
+                        sum.pop_back();
+                    }
+                    if (!sum.empty()) sum.pop_back();
                 }
-                sum += "…";
+                sum += "...";
             }
-            dl->AddText(ImVec2(cardMin.x + pad, cardMin.y + 49.0f * s),
+            dl->AddText(ImVec2(cardMin.x + pad, cardMin.y + 46.0f * s),
                         colour(172, 190, 212, 220), sum.c_str());
 
             ImGui::PopID();
@@ -396,11 +401,17 @@ void ScenarioHubGui::record(vsg::CommandBuffer&) const {
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("启动视角：");
         ImGui::SameLine();
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ImGui::PushStyleColor(ImGuiCol_Border, tint(0.42f, 0.68f, 0.92f, 0.78f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, tint(0.10f, 0.16f, 0.25f, 0.94f));
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, tint(0.16f, 0.28f, 0.42f, 0.96f));
         ImGui::RadioButton("完整写实##hub_vm0", &launchViewMode_, static_cast<int>(ViewMode::Realistic));
         ImGui::SameLine();
         ImGui::RadioButton("Tacview 战术##hub_vm1", &launchViewMode_, static_cast<int>(ViewMode::Tacview));
         ImGui::SameLine();
         ImGui::Checkbox("录制 .fsrec", &recordFsrec_);
+        ImGui::PopStyleColor(3);
+        ImGui::PopStyleVar();
 
         ImGui::PushStyleColor(ImGuiCol_Button, tint(0.14f, 0.50f, 0.80f, 0.96f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(0.20f, 0.60f, 0.92f, 1.00f));

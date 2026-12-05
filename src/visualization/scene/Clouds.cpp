@@ -64,7 +64,7 @@ constexpr std::uint32_t kSeaMap = 256, kSeaLevels = 9, kSeaCascades = 3, kSeaSpe
 constexpr double kSeaTiles[kSeaCascades] = {1987.0, 409.0, 71.0};
 constexpr double kSeaBandStart = 6.0;
 constexpr double kSeaPeriod = 1000.0;       // s: the waves' clock wraps (ocean/ocean.glsl's OCEAN_PERIOD)
-constexpr double kSeaWindDefault = 7.0;     // m/s: the open ocean's mean wind, with no weather that says otherwise
+constexpr double kSeaWindDefault = 9.5;     // m/s: lively open-ocean trade wind (Sea State 3, Hs ~2.2 m)
 constexpr double kSeaFetch = 300000.0;      // m: the open ocean's
 // the dimensionless fetch (g F / U^2) past which the sea is fully developed: JONSWAP's fetch laws grow its waves without
 // end, and past it they no longer should. 12,000 gives Pierson & Moskowitz's significant height for 5 - 15 m/s within
@@ -1275,7 +1275,10 @@ void Clouds::update(const vsg::dmat4& view, const vsg::dmat4& projection, const 
     // to see: the same waves, each one a little higher or lower, turned a little.
     if (seaShown_) {
         const double from = vsg::radians(weather_.windFromDeg);
-        const double speed = seaWindOverride_ >= 0.0 ? seaWindOverride_ : weather_.windMs > 0.5 ? weather_.windMs : kSeaWindDefault;
+        // Keep open-ocean wave chop & whitecaps lively (Sea State 3 baseline) unless explicit --sea-wind override is set.
+        const double speed = seaWindOverride_ >= 0.0
+                                 ? seaWindOverride_
+                                 : (weather_.windMs > 0.5 ? std::max(weather_.windMs, 8.2) : kSeaWindDefault);
         const vsg::dvec2 target(-std::sin(from) * speed, -std::cos(from) * speed); // (towards: east, north)
         const bool first = !seaAnchored_;
         seaWind_ = first ? target : seaWind_ + (target - seaWind_) * (1.0 - std::exp(-dt / kSeaWindLag));
@@ -1314,16 +1317,16 @@ void Clouds::update(const vsg::dmat4& view, const vsg::dmat4& projection, const 
         const double fetch = std::min(kSeaFetch, kSeaFullyDeveloped * seaMadeMs_ * seaMadeMs_ / g);
         const double alpha = 0.076 * std::pow(seaMadeMs_ * seaMadeMs_ / (fetch * g), 0.22);
         const double peak = 22.0 * std::cbrt(g * g / (seaMadeMs_ * fetch));
-        // whitecaps from about 4 m/s (Beaufort 3), the foam GodotOceanWaves' "foam amount" makes, per update
-        const double foamAmount = std::clamp((windMs - 4.0) / 2.0, 0.0, 5.0);
-        const double grow = foamAmount * 7.5 * foamDt, decay = std::max(0.5, 10.0 - foamAmount) * 1.15 * foamDt;
+        // Whitecaps & persistent crest foam from Beaufort 3 (~3.5 m/s) upward
+        const double foamAmount = std::clamp((windMs - 3.5) / 1.75, 0.35, 5.0);
+        const double grow = foamAmount * 8.5 * foamDt, decay = std::max(0.45, 9.0 - foamAmount) * 0.95 * foamDt;
         p.ocean = v4(seaClock_, seaMadeMs_, seaMadeAngle_, shown_ ? 1.0 : 0.0);
-        p.oceanSpectrum = v4(alpha, peak, 1000.0, 0.25);
-        p.oceanSpectrum2 = v4(0.2, 1.0, 0.5, grow);
+        p.oceanSpectrum = v4(alpha, peak, 1000.0, 0.38);
+        p.oceanSpectrum2 = v4(0.24, 1.0, 0.58, grow);
         // Cox & Munk's slopes for a clean sea: the variance along the wind and across it, plus CPU-hoisted whitecap cover
         const double up = 0.00316 * windMs, cross = 0.003 + 0.00192 * windMs;
         const double c2 = std::cos(windAngle) * std::cos(windAngle), s2 = 1.0 - c2;
-        const double whitecapCover = 3.84e-6 * std::pow(windMs, 3.41);
+        const double whitecapCover = std::clamp(1.25e-5 * std::pow(windMs, 3.22), 0.008, 0.24);
         p.oceanFoam = v4(decay, up * c2 + cross * s2, up * s2 + cross * c2, whitecapCover);
         const double ra = 1.0 / ellipsoid.radiusEquator(), rb = 1.0 / ellipsoid.radiusPolar();
         const vsg::dvec3 o(eyeEcef.x * ra, eyeEcef.y * ra, eyeEcef.z * rb);

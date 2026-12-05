@@ -59,8 +59,6 @@ float shoreDistance(const vec3 p) {
 float effectiveDepth(const float gebco, const vec3 p) { return min(gebco, OCEAN_BEACH_SLOPE * shoreDistance(p)); }
 #endif
 
-#define OCEAN_REACH 8000.0
-
 #define OCEAN_REACH 8000.0                  // m: the waves' geometry this far (ocean.vert), their shading beyond
 #define OCEAN_COX_MUNK P_oceanFoam.yz       // the sea's whole slope variance (along the wind, across it): Cox & Munk 1954
 

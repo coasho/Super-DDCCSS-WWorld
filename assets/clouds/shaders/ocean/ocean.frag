@@ -67,6 +67,14 @@ float valueNoise(vec2 x) {
 float patches(vec2 x) {
   return 0.55 * valueNoise(x) + 0.3 * valueNoise(x * 2.7 + 17.0) + 0.15 * valueNoise(x * 7.3 + 41.0);
 }
+// High-frequency lacy sea-foam cellular/FBM breakup for crisp whitecaps and wind-streaked foam trails
+float foamLace(vec2 p) {
+  float n1 = valueNoise(p * 0.42);
+  float n2 = valueNoise(p * 1.35 + vec2(11.3, 5.7));
+  float n3 = valueNoise(p * 3.80 - vec2(4.1, 19.2));
+  float ridged = 1.0 - abs(n2 * 2.0 - 1.0);
+  return clamp(0.45 * n1 + 0.35 * ridged + 0.25 * n3, 0.0, 1.0);
+}
 
 // The clouds a reflected ray sees, from the frame's own clouds (their resolve, in the sky's units, premultiplied by
 // their opacity): the direction is taken to the screen, and read there smeared along the screen's vertical by the
@@ -131,10 +139,8 @@ vec3 shoulder(vec3 x) {
   return mix(x, knee + (1.0 - knee) * (1.0 - exp(-(x - knee) / (1.0 - knee))), step(knee, x));
 }
 
-// Clear ocean water (Jerlov type I): the reflectance of water too deep to see the bottom through, just under the
-// surface (Morel 1988's R(0-) for chlorophyll ~0.05 mg/m3 at 650, 550, 450 nm), and the depth over which the light
-// the floor sends back up is lost (down and up again: 1 / 2Kd, Kd at 490 nm ~0.03/m, red and green faster).
-const vec3 DEEP_REFLECTANCE = vec3(0.0006, 0.0060, 0.0340);
+// Clear open-ocean water (deep Pacific/Atlantic cobalt-azure volume scattering; avoids muddy brown-olive washout)
+const vec3 DEEP_REFLECTANCE = vec3(0.0020, 0.0255, 0.0960);
 const vec3 FLOOR_DEPTH = vec3(3.0, 11.0, 16.0);
 
 // Smith's masking for a Beckmann distribution (Walter et al. 2007's rational fit): a slope variance seen at a cosine
@@ -246,6 +252,7 @@ void main() {
   vec2 planeDx = dFdx(plane), planeDy = dFdy(plane);
   vec2 meanSlope = vec2(0.0), variance = vec2(0.0), resolved = vec2(0.0);
   float foam = 0.0;
+  float fftFoam = 0.0;
   float divMean = 0.0, divVariance = 0.0, divWhole = 0.0; // the displacement's divergence: here, and over the tiles
   bool farSea = (t > 15000.0);
   for (int k = 0; k < OCEAN_CASCADES; ++k) {
@@ -264,6 +271,7 @@ void main() {
     resolved += textureLod(slopeMap, vec3(0.5, 0.5, float(k)), 8.0).zw * shallow * shallow;
     if (!farSea) {
       vec4 fm = textureGrad(foamMap, at, gx, gy);
+      fftFoam = max(fftFoam, fm.r * shallow * (k == 0 ? 0.85 : (k == 1 ? 1.0 : 0.72)));
       divMean += fm.z * shallow;
       divVariance += max(fm.w - fm.z * fm.z, 0.0) * shallow * shallow;
       divWhole += textureLod(foamMap, vec3(0.5, 0.5, float(k)), 8.0).w * shallow * shallow;
@@ -272,23 +280,46 @@ void main() {
   // the sea is not the same everywhere: patches of rougher and smoother water kilometres across (gusts, slicks) -
   // the waves' slopes scaled by them, so far off the tiles' one pattern does not repeat to the horizon
   vec2 fromAnchor = P_cascadePhase[0].zw + plane;
-  float rough = mix(0.55, 1.25, smoothstep(0.2, 0.8, patches(fromAnchor / 9000.0)));
+  float rough = mix(0.68, 1.32, smoothstep(0.2, 0.8, patches(fromAnchor / 9000.0)));
   meanSlope *= rough;
+  // Near-field high-frequency wind capillary micro-ripples (eliminates smooth plastic bands close to camera)
+  float nearCap = 1.0 - smoothstep(250.0, 2600.0, t);
+  if (nearCap > 0.01) {
+    float cw = cos(OCEAN_WIND_ANGLE), sw = sin(OCEAN_WIND_ANGLE);
+    vec2 wPos = vec2(fromAnchor.x * cw + fromAnchor.y * sw, -fromAnchor.x * sw + fromAnchor.y * cw);
+    vec2 capUv = wPos * vec2(0.32, 0.68) - vec2(OCEAN_TIME * 1.4, OCEAN_TIME * 0.35);
+    float c0 = valueNoise(capUv);
+    float cx = valueNoise(capUv + vec2(0.18, 0.0)) - c0;
+    float cy = valueNoise(capUv + vec2(0.0, 0.18)) - c0;
+    meanSlope += vec2(cx * cw - cy * sw, cx * sw + cy * cw) * (0.28 * nearCap);
+  }
   // (at least a quarter of Cox & Munk's: the capillaries finer than the smallest cascade are always there - with none,
   // the glints near the eye were the smallest cascade's texels, magnified into squares)
   vec2 sigmaSq = (variance + max(OCEAN_COX_MUNK - resolved, 0.25 * OCEAN_COX_MUNK)) * rough * rough + 2e-5;
-  // whitecaps (Dupuy & Bruneton 2012): far off the pixel holds the whole distribution and is that share white; near
-  // the eye the foam is on the crests.
+  // Breaking-crest whitecaps + persistent FFT crest trails + lacy wind-streaked Langmuir foam
   {
-    float cover = clamp(P_oceanFoam.w * rough * rough, 0.0, 0.3);
+    float cover = clamp(P_oceanFoam.w * rough * rough, 0.0, 0.32);
     if (farSea) {
-      foam = cover;
-    } else if (cover > 1e-4) {
-      float threshold = -sqrt(2.0 * max(divWhole, 1e-8)) * erfinvApprox(1.0 - 2.0 * cover);
-      // (at least a twentieth of the whole sea's variance: magnified, the texels' bilinear mean has none, and the foam's
-      // edge followed the texel grid in squares)
-      float local = sqrt(2.0 * (divVariance + 0.05 * divWhole + 1e-8));
-      foam = 0.5 * erfcApprox((divMean - threshold) / local);
+      foam = cover * 0.85;
+    } else {
+      float statFoam = 0.0;
+      if (cover > 1e-4) {
+        float threshold = -sqrt(2.0 * max(divWhole, 1e-8)) * erfinvApprox(1.0 - 2.0 * cover);
+        float local = sqrt(2.0 * (divVariance + 0.05 * divWhole + 1e-8));
+        statFoam = 0.5 * erfcApprox((divMean - threshold) / local);
+      }
+      // Rotate coordinates into wind direction for realistic elongated wind-streaked sea foam & lacy breakup
+      float cw = cos(OCEAN_WIND_ANGLE), sw = sin(OCEAN_WIND_ANGLE);
+      vec2 windP = vec2(fromAnchor.x * cw + fromAnchor.y * sw, -fromAnchor.x * sw + fromAnchor.y * cw);
+      float lace = foamLace(windP * vec2(0.28, 0.62) - vec2(OCEAN_TIME * 0.45, 0.0));
+      float nearLace = 1.0 - smoothstep(1800.0, 9500.0, t);
+      float rawCrest = max(statFoam, smoothstep(0.14, 0.72, fftFoam) * 0.88);
+      // Crisp lacy foam filaments rather than blurry grey blobs
+      float crispFoam = smoothstep(0.24, 0.78, rawCrest * mix(1.0, 0.45 + 1.15 * lace, nearLace));
+      // Subtle wind-streaked Langmuir foam lanes in breezy open ocean
+      float langmuir = smoothstep(0.68, 0.90, valueNoise(windP * vec2(0.014, 0.14) - vec2(OCEAN_TIME * 0.08, 0.0)))
+                     * smoothstep(0.40, 0.75, lace) * clamp((OCEAN_WIND_SPEED - 6.0) / 8.0, 0.0, 1.0) * 0.24 * nearLace;
+      foam = clamp(max(crispFoam, langmuir), 0.0, 0.95);
     }
   }
   // the surf: waves break where the water is shallower than about 0.8 of their height (Miche; McCowan's 0.78), in lines
@@ -345,52 +376,60 @@ void main() {
   // the Fresnel makes the reflection count), an overcast's grey underside for the cover where the eye is where it is
   // not (looking down from high up, the sea reflects the zenith - and only 2 % of it)
   float cover = P_ground.z;
+  // Crisp clear sky reflection (keeps open-ocean reflections clean azure rather than muddy olive haze)
+  vec3 clearZenithTint = vec3(0.18, 0.42, 0.82) * max(dot(skyIrradiance, vec3(0.3, 0.6, 0.1)), 0.01) / PI;
+  vec3 skyClarity = mix(sky, max(sky, clearZenithTint * 0.72), (1.0 - cover) * 0.35 * (1.0 - smoothstep(0.05, 0.45, dot(r, up))));
   vec3 overcast = (sunIlluminance * cosSun + skyIrradiance) * (0.35 / PI);
-  vec3 skyCovered = mix(sky, overcast, cover * cover);
+  vec3 skyCovered = mix(skyClarity, overcast, cover * cover);
   if (P_ocean.w > 0.5 && fresnel >= 0.04 && cover > 0.005) {
     float onScreen;
     vec4 clouds = reflectedClouds(r, sigmaV, t, onScreen);
-    sky = mix(skyCovered, sky * (1.0 - clouds.a) + clouds.rgb, onScreen);
+    sky = mix(skyCovered, skyClarity * (1.0 - clouds.a) + clouds.rgb, onScreen);
   } else {
     sky = skyCovered;
   }
-  vec3 reflected = fresnel * sky + reflectedSun(sunDirection, v, n, nx, ny, sigmaSq) * sunIlluminance;
+  vec3 reflected = fresnel * sky + 1.30 * reflectedSun(sunDirection, v, n, nx, ny, sigmaSq) * sunIlluminance;
 
-  // light from below: deep water's own, and the floor's (the imagery) as far as it is seen through the depth
+  // Light from below: deep cobalt-azure volume scattering + trough-to-crest depth modulation + shallow floor
   vec3 down = (sunIlluminance * cosSun + skyIrradiance) / PI;
+  float downLum = dot(down, vec3(0.2126, 0.7152, 0.0722));
+  // Keep deep-ocean chromatic scattering authentically cobalt-blue even under warm low afternoon sun
+  vec3 waterIrrad = mix(down, vec3(downLum), 0.45);
   // (at most 0.7 of it: the imagery's own water - a photograph of it, mosaicked from different days - showed through
   // shallows as rectangles of another colour with no surface over them)
   vec3 floorSeen = (1.0 - fresnel) * 0.7 * exp(-seaDepth / FLOOR_DEPTH);
-  vec3 upwelling = (1.0 - fresnel) * DEEP_REFLECTANCE * down * (1.0 - floorSeen);
+  float waveElev = geometry ? clamp(dot(q - p, up) / max(0.45 * P_oceanGrid.w, 0.08), -1.0, 1.5) : clamp(-divMean * 1.1, -0.5, 1.0);
+  // Deep troughs stay rich indigo-navy while elevated sunlit wave shoulders shift toward luminous sapphire-teal
+  vec3 deepTint = mix(DEEP_REFLECTANCE * vec3(0.62, 0.72, 0.88), DEEP_REFLECTANCE * vec3(0.95, 1.28, 1.18), smoothstep(-0.6, 0.9, waveElev));
+  vec3 upwelling = (1.0 - fresnel) * deepTint * waterIrrad * (1.0 - floorSeen);
 
-  // light through the crests (GodotOceanWaves' water shader, after Atlas's (GDC 2019) wave-peak scattering): sunlight
-  // entering the back of a wave standing between the eye and the sun leaves its face blue-green, the red absorbed on
-  // the way through - most in the highest crests, the face turned from the sun, the eye looking into it. Near the eye,
-  // where the waves stand up.
-  if (geometry) {
-    float crest = saturate(dot(q - p, up) / max(0.5 * P_oceanGrid.w, 0.05));
-    float into = pow(max(dot(sunDirection, d), 0.0), 4.0);
-    float away = pow(0.5 - 0.5 * dot(sunDirection, n), 3.0);
-    const vec3 THROUGH = vec3(0.02, 0.20, 0.17); // (clear water's transmission through a crest's metre, relative)
-    upwelling += 1.6 * crest * into * away * THROUGH * sunIlluminance / PI *
-                 (1.0 - smoothstep(0.5 * OCEAN_REACH, OCEAN_REACH, t));
+  // Sunlit wave-crest turquoise subsurface scattering (SSS): combines forward backlit transmission through wave
+  // peaks AND top-down thin-crest volume scatter so crests glow translucent emerald-teal from all view angles!
+  {
+    float crestGeom = geometry ? saturate((dot(q - p, up) + 0.12 * P_oceanGrid.w) / max(0.55 * P_oceanGrid.w, 0.08)) : 0.0;
+    float crestSlope = saturate(-divMean * 1.45) * (1.0 - smoothstep(2500.0, 12000.0, t));
+    float crest = max(crestGeom, crestSlope * 0.72);
+    float backlit = pow(max(dot(sunDirection, d), 0.0), 3.0) * pow(0.5 - 0.5 * dot(sunDirection, n), 2.0);
+    float grazingFlank = pow(1.0 - max(dot(v, n), 0.0), 1.6);
+    float thinCrest = (0.35 + 0.65 * grazingFlank) * (0.28 + 0.72 * max(dot(n, sunDirection), 0.0));
+    const vec3 THROUGH = vec3(0.012, 0.32, 0.35); // Authentic emerald-turquoise thin-crest transmission
+    float sssFade = 1.0 - smoothstep(0.55 * OCEAN_REACH, OCEAN_REACH * 1.35, t);
+    vec3 sssLight = mix(sunIlluminance / PI, waterIrrad, 0.35);
+    upwelling += (1.0 - fresnel * 0.75) * crest * (2.2 * backlit + 0.42 * thinCrest) * THROUGH * sssLight * sssFade;
   }
 
-  // foam: white (an albedo of 0.6), over all of it
-  vec3 foamLight = 0.6 * down;
+  // Crisp sunlit white sea foam with subtle sky-blue fill so whitecaps pop cleanly against cobalt water
+  vec3 foamLight = 0.88 * mix(down, vec3(downLum), 0.30) + vec3(0.03, 0.05, 0.08) * (skyIrradiance / PI);
   vec3 own = mix(reflected + upwelling, foamLight, foam);
   vec3 through = floorSeen * (1.0 - foam);
 
-  // lit as the land beside it is: the sea's light as a share of a white surface's in the same light (its apparent
-  // reflectance), times the light world::setDaylight gives the terrain - the glint as bright as a mirror of the sun is
-  // against the land, not mapped by a camera of its own (at the clouds' exposure the glint was a white sheet half the
-  // view across, and every cloud in front of it looked lit from below). Then hazed as the terrain is
-  // (world/Scattering.cpp's aerial perspective: Bruneton's haze, the clouds', veiled the sea far more than the land at
-  // its shore). The imagery seen through the shallows is the terrain's, lit and hazed already: the sea's own light
-  // gets the haze over the part of the pixel that is its own.
+  // Lit as the land beside it is, using luminance-balanced ocean scaling so warm low-sun P_oceanLight never
+  // crushes cobalt-azure deep water and turquoise SSS into muddy olive-brown!
   float seen = dot(vec3(0.2126, 0.7152, 0.0722), through);
   vec3 white = max((sunUnshadowed * cosSun + skyIrradiance) / PI, vec3(1e-6));
-  vec3 color = own / white * P_oceanLight.rgb;
+  float lightLum = dot(P_oceanLight.rgb, vec3(0.2126, 0.7152, 0.0722));
+  vec3 oceanScale = mix(P_oceanLight.rgb, vec3(lightLum), 0.42);
+  vec3 color = own / white * oceanScale;
   {
     const vec3 betaR = vec3(5.8e-6, 13.5e-6, 33.1e-6);
     const float betaM = 4.0e-6, scaleHeight = 8000.0, g = 0.76, multi = 0.9;

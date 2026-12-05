@@ -4,11 +4,80 @@
 #include "visualization/vfx/effects/TacticalVolumes.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <string>
 
 namespace fsim::app {
+
+namespace {
+
+/// Formats raw simulator type slugs (e.g. "jsbsim:fa18c", "f22a", "aim120c") into
+/// crisp Tacview callout designations ("F/A-18C", "F-22A", "AIM-120C").
+std::string formatShortTypeCode(const std::string& rawType) {
+    if (rawType.empty()) return {};
+    std::string s = rawType;
+    if (const auto colon = s.rfind(':'); colon != std::string::npos) s = s.substr(colon + 1);
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (s == "f22a") return "F-22A";
+    if (s == "f35a") return "F-35A";
+    if (s == "f35c") return "F-35C";
+    if (s == "fa18c") return "F/A-18C";
+    if (s == "fa18e") return "F/A-18E";
+    if (s == "ea18g") return "EA-18G";
+    if (s == "f15c") return "F-15C";
+    if (s == "f15e") return "F-15E";
+    if (s == "f16c") return "F-16C";
+    if (s == "f14d") return "F-14D";
+    if (s == "a10c") return "A-10C";
+    if (s == "j20a") return "J-20A";
+    if (s == "j16") return "J-16";
+    if (s == "j15") return "J-15";
+    if (s == "j11b") return "J-11B";
+    if (s == "j10c") return "J-10C";
+    if (s == "su27s") return "Su-27S";
+    if (s == "su30sm") return "Su-30SM";
+    if (s == "su35s") return "Su-35S";
+    if (s == "su57") return "Su-57";
+    if (s == "su25") return "Su-25";
+    if (s == "mig29") return "MiG-29";
+    if (s == "e7a") return "E-7A";
+    if (s == "e3g") return "E-3G";
+    if (s == "e2d") return "E-2D";
+    if (s == "kj500") return "KJ-500";
+    if (s == "kc135r") return "KC-135R";
+    if (s == "kc46a") return "KC-46A";
+    if (s == "il78") return "Il-78";
+    if (s == "c17a") return "C-17A";
+    if (s == "c130j") return "C-130J";
+    if (s == "b2a") return "B-2A";
+    if (s == "b52h") return "B-52H";
+    if (s == "h6k") return "H-6K";
+    if (s == "u2s") return "U-2S";
+    if (s == "mq9") return "MQ-9";
+    if (s == "uh60") return "UH-60";
+    if (s == "uh1h") return "UH-1H";
+    if (s == "ah64") return "AH-64";
+    if (s == "ch47") return "CH-47";
+    if (s == "aim120c") return "AIM-120C";
+    if (s == "aim9x") return "AIM-9X";
+    if (s == "aim54c") return "AIM-54C";
+    if (s == "pl15") return "PL-15";
+    if (s == "pl10") return "PL-10";
+    if (s == "r77") return "R-77";
+    if (s == "r73") return "R-73";
+    if (s == "agm88") return "AGM-88";
+    if (s == "gbu31") return "GBU-31";
+    std::string out;
+    out.reserve(std::min<std::size_t>(s.size(), 10u));
+    for (std::size_t i = 0; i < s.size() && out.size() < 10u; ++i) {
+        out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(s[i]))));
+    }
+    return out;
+}
+
+} // namespace
 
 TacticalHudBuilder::TacticalHudBuilder()
     : fogMission_(std::make_unique<ipc::MissionRecord>()),
@@ -360,6 +429,9 @@ std::vector<ui::MonitorGui::Label> TacticalHudBuilder::buildTacviewLabels(
         const std::string callsign = (i < meta.size() && !meta[i].name.empty())
             ? meta[i].name
             : ("v" + std::to_string(i));
+        const std::string typeCode = (i < meta.size() && !meta[i].type.empty())
+            ? formatShortTypeCode(meta[i].type)
+            : std::string();
         const double mach = std::isfinite(st.mach) && st.mach > 0.01
             ? st.mach
             : (std::isfinite(st.airspeedTrueMs) ? st.airspeedTrueMs / 340.3 : 0.0);
@@ -370,11 +442,19 @@ std::vector<ui::MonitorGui::Label> TacticalHudBuilder::buildTacviewLabels(
         if (std::abs(altM) >= 1000.0) std::snprintf(altBuf, sizeof altBuf, "%.1fkm", altM * 1e-3);
         else std::snprintf(altBuf, sizeof altBuf, "%.0fm", altM);
 
-        char tag[128];
-        if (l.iconKind == 3u) {
-            std::snprintf(tag, sizeof tag, "%s · M%.2f · %s", callsign.c_str(), mach, altBuf);
+        char tag[160];
+        if (!typeCode.empty()) {
+            if (l.iconKind == 3u) {
+                std::snprintf(tag, sizeof tag, "%s · %s | M%.2f · %s",
+                              callsign.c_str(), typeCode.c_str(), mach, altBuf);
+            } else {
+                std::snprintf(tag, sizeof tag, "%s · %s | M%.2f · %s · %.1fG",
+                              callsign.c_str(), typeCode.c_str(), mach, altBuf, loadG);
+            }
+        } else if (l.iconKind == 3u) {
+            std::snprintf(tag, sizeof tag, "%s | M%.2f · %s", callsign.c_str(), mach, altBuf);
         } else {
-            std::snprintf(tag, sizeof tag, "%s · M%.2f · %s · %.1fG", callsign.c_str(), mach, altBuf, loadG);
+            std::snprintf(tag, sizeof tag, "%s | M%.2f · %s · %.1fG", callsign.c_str(), mach, altBuf, loadG);
         }
         l.text = tag;
         if (st.diverged) l.text += " !";
