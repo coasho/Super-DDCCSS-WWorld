@@ -296,4 +296,139 @@ std::vector<ui::MonitorGui::Label> TacticalHudBuilder::buildLabels(const Session
     return labels;
 }
 
+std::vector<ui::MonitorGui::Label> TacticalHudBuilder::buildTacviewLabels(
+    const SessionFrame& frame,
+    const ipc::WorldMirror* liveMirror,
+    int selectedSlot,
+    bool strictAgentFog,
+    const std::vector<unsigned char>* agentVisibleMask,
+    const vsg::dmat4& viewMat,
+    const vsg::dmat4& projMat,
+    std::uint32_t width,
+    std::uint32_t height,
+    const vsg::dvec3& eyeEcef) {
+    std::vector<ui::MonitorGui::Label> labels;
+    if (!frame.hasBatch || !frame.alive) return labels;
+
+    const auto& states = frame.drawnStates;
+    const auto& alive = *frame.alive;
+    const std::size_t slots = std::min(states.size(), alive.size());
+    static const std::vector<ui::MonitorGui::VehicleMeta> kEmptyMeta;
+    const auto& meta = frame.vehicleMeta ? *frame.vehicleMeta : kEmptyMeta;
+
+    auto glyphForSlot = [&](std::size_t idx) -> ui::MonitorGui::LabelGlyph {
+        if (idx >= meta.size()) return ui::MonitorGui::LabelGlyph::Auto;
+        return ui::MonitorGui::classifyVehicleGlyph(meta[idx].type, meta[idx].name);
+    };
+    auto iconForSlot = [&](std::size_t idx) -> std::uint8_t {
+        if (idx >= meta.size()) return 0u;
+        const auto g = glyphForSlot(idx);
+        if (g == ui::MonitorGui::LabelGlyph::Missile || g == ui::MonitorGui::LabelGlyph::BombStore) return 3u;
+        const auto side = world::TacticalVolumes::inferSide(meta[idx].name);
+        return side == world::TacticalVolumes::Side::Blue ? 1u
+             : side == world::TacticalVolumes::Side::Red  ? 2u : 0u;
+    };
+
+    const bool hasSelected = selectedSlot >= 0 && static_cast<std::size_t>(selectedSlot) < slots &&
+                             alive[static_cast<std::size_t>(selectedSlot)];
+    const vsg::dvec3 refPos = hasSelected
+        ? vsg::dvec3(states[static_cast<std::size_t>(selectedSlot)].positionEcef[0],
+                     states[static_cast<std::size_t>(selectedSlot)].positionEcef[1],
+                     states[static_cast<std::size_t>(selectedSlot)].positionEcef[2])
+        : eyeEcef;
+
+    for (std::size_t i = 0; i < slots; ++i) {
+        if (!alive[i]) continue;
+        if (strictAgentFog && agentVisibleMask &&
+            (i >= agentVisibleMask->size() || (*agentVisibleMask)[i] == 0u)) {
+            continue; // Strict zero-truth-leakage in Agent Fog-of-War mode
+        }
+        const auto& st = states[i];
+        const vsg::dvec3 pos(st.positionEcef[0], st.positionEcef[1], st.positionEcef[2]);
+        if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z) || vsg::length2(pos) < 1e10) {
+            continue;
+        }
+
+        ui::MonitorGui::Label l;
+        ui::MonitorGui::projectLabel(pos, viewMat, projMat, width, height, l);
+        l.selected = (static_cast<int>(i) == selectedSlot);
+        l.iconKind = iconForSlot(i);
+        l.glyph = glyphForSlot(i);
+        l.tacviewGlyph = true;
+        l.rangeKm = static_cast<float>(vsg::length(pos - (l.selected ? eyeEcef : refPos)) * 1e-3);
+
+        const std::string callsign = (i < meta.size() && !meta[i].name.empty())
+            ? meta[i].name
+            : ("v" + std::to_string(i));
+        const double mach = std::isfinite(st.mach) && st.mach > 0.01
+            ? st.mach
+            : (std::isfinite(st.airspeedTrueMs) ? st.airspeedTrueMs / 340.3 : 0.0);
+        const double altM = std::isfinite(st.altitudeMslM) ? st.altitudeMslM : 0.0;
+        const double loadG = std::isfinite(st.loadFactor) ? st.loadFactor : 1.0;
+
+        char altBuf[24];
+        if (std::abs(altM) >= 1000.0) std::snprintf(altBuf, sizeof altBuf, "%.1fkm", altM * 1e-3);
+        else std::snprintf(altBuf, sizeof altBuf, "%.0fm", altM);
+
+        char tag[128];
+        if (l.iconKind == 3u) {
+            std::snprintf(tag, sizeof tag, "%s · M%.2f · %s", callsign.c_str(), mach, altBuf);
+        } else {
+            std::snprintf(tag, sizeof tag, "%s · M%.2f · %s · %.1fG", callsign.c_str(), mach, altBuf, loadG);
+        }
+        l.text = tag;
+        if (st.diverged) l.text += " !";
+
+        if (frame.flightStatus && i < frame.flightStatus->size() && !st.onGround) {
+            const char* word = "";
+            l.severity = ui::MonitorGui::severity((*frame.flightStatus)[i], &word);
+        }
+
+        // Project 3-D velocity lookahead vector for on-screen entities
+        if (!l.offscreen) {
+            const double* R = st.rotationBodyToEcef;
+            vsg::dvec3 velEcef(
+                R[0] * st.velocityBodyMs[0] + R[1] * st.velocityBodyMs[1] + R[2] * st.velocityBodyMs[2],
+                R[3] * st.velocityBodyMs[0] + R[4] * st.velocityBodyMs[1] + R[5] * st.velocityBodyMs[2],
+                R[6] * st.velocityBodyMs[0] + R[7] * st.velocityBodyMs[1] + R[8] * st.velocityBodyMs[2]);
+            double speed = vsg::length(velEcef);
+            if (!(speed > 5.0) && std::isfinite(st.airspeedTrueMs) && st.airspeedTrueMs > 5.0) {
+                velEcef = vsg::dvec3(R[0], R[3], R[6]) * st.airspeedTrueMs;
+                speed = st.airspeedTrueMs;
+            }
+            if (speed > 5.0 && std::isfinite(speed)) {
+                // Scale lookahead time with camera distance so velocity arrows stay informative at both WVR and 60 km BVR
+                const double eyeDist = vsg::length(pos - eyeEcef);
+                const double lookAheadM = std::clamp(eyeDist * 0.045, speed * 2.5, speed * 14.0);
+                const vsg::dvec3 tipPos = pos + (velEcef / speed) * lookAheadM;
+                ui::MonitorGui::Label tipProj;
+                ui::MonitorGui::projectLabel(tipPos, viewMat, projMat, width, height, tipProj);
+                if (!tipProj.offscreen) {
+                    const float dx = tipProj.x - l.x;
+                    const float dy = tipProj.y - l.y;
+                    const float segPx = std::hypot(dx, dy);
+                    if (segPx > 3.0f) {
+                        const float clampedPx = std::clamp(segPx, 18.0f, 88.0f);
+                        l.hasVelocityVec = true;
+                        l.velTipX = l.x + (dx / segPx) * clampedPx;
+                        l.velTipY = l.y + (dy / segPx) * clampedPx;
+                    }
+                }
+            }
+        }
+
+        labels.push_back(std::move(l));
+    }
+
+    // In Agent Fog-of-War mode, also append sensor/link tracks from buildLabels (excluding duplicate entity badges)
+    if (strictAgentFog && hasSelected) {
+        auto sensorLabels = buildLabels(frame, liveMirror, selectedSlot, viewMat, projMat, width, height, eyeEcef);
+        for (auto& sl : sensorLabels) {
+            if (sl.iconKind == 4u) labels.push_back(std::move(sl));
+        }
+    }
+
+    return labels;
+}
+
 } // namespace fsim::app

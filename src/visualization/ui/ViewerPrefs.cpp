@@ -35,7 +35,14 @@ bool ViewerPrefs::operator==(const ViewerPrefs& o) const noexcept {
            fogOfWarMode == o.fogOfWarMode &&
            eoirBlackHot == o.eoirBlackHot &&
            engineeringOverlayMask == o.engineeringOverlayMask &&
-           renderResolution == o.renderResolution;
+           renderResolution == o.renderResolution &&
+           viewMode == o.viewMode &&
+           tacviewFlags == o.tacviewFlags &&
+           ribbonColorMode == o.ribbonColorMode &&
+           nearlyEqual(ribbonLengthSeconds, o.ribbonLengthSeconds, 0.25) &&
+           manualStripClouds == o.manualStripClouds &&
+           manualStripSmoke == o.manualStripSmoke &&
+           manualFlightRibbons == o.manualFlightRibbons;
 }
 
 ViewerPrefs sanitizeViewerPrefs(ViewerPrefs p) noexcept {
@@ -48,6 +55,10 @@ ViewerPrefs sanitizeViewerPrefs(ViewerPrefs p) noexcept {
     p.fogOfWarMode = std::clamp(p.fogOfWarMode, 0, kFogOfWarModeCount - 1);
     p.engineeringOverlayMask &= kEngAll;
     p.renderResolution = std::clamp(p.renderResolution, 0, kRenderResolutionPresetCount - 1);
+    p.viewMode = std::clamp(p.viewMode, 0, kViewModeCount - 1);
+    p.tacviewFlags &= kTacviewAllFlags;
+    p.ribbonColorMode = std::clamp(p.ribbonColorMode, 0, kRibbonColorModeCount - 1);
+    p.ribbonLengthSeconds = std::isfinite(p.ribbonLengthSeconds) ? std::clamp(p.ribbonLengthSeconds, 5.0f, 240.0f) : 60.0f;
     if (!std::isfinite(p.solarLocalHours)) {
         p.solarLocalHours = 13.5;
     } else if (p.solarLocalHours < 0.0) {
@@ -74,6 +85,13 @@ ViewerPrefs captureViewerPrefs(const ViewerControls& controls, double fallbackSo
     p.eoirBlackHot = controls.eoirBlackHot.load(std::memory_order_relaxed);
     p.engineeringOverlayMask = controls.engineeringOverlayMask.load(std::memory_order_relaxed);
     p.renderResolution = controls.renderResolution.load(std::memory_order_relaxed);
+    p.viewMode = controls.viewMode.load(std::memory_order_relaxed);
+    p.tacviewFlags = controls.tacviewFlags.load(std::memory_order_relaxed);
+    p.ribbonColorMode = controls.ribbonColorMode.load(std::memory_order_relaxed);
+    p.ribbonLengthSeconds = controls.ribbonLengthSeconds.load(std::memory_order_relaxed);
+    p.manualStripClouds = controls.manualStripClouds.load(std::memory_order_relaxed);
+    p.manualStripSmoke = controls.manualStripSmoke.load(std::memory_order_relaxed);
+    p.manualFlightRibbons = controls.manualFlightRibbons.load(std::memory_order_relaxed);
     const double rawSolar = controls.solarLocalHours.load(std::memory_order_relaxed);
     p.solarLocalHours = (rawSolar <= -1.5) ? fallbackSolarHours : rawSolar;
     return sanitizeViewerPrefs(p);
@@ -94,6 +112,13 @@ void applyViewerPrefs(const ViewerPrefs& prefs, ViewerControls& controls) noexce
     controls.eoirBlackHot.store(s.eoirBlackHot, std::memory_order_relaxed);
     controls.engineeringOverlayMask.store(s.engineeringOverlayMask, std::memory_order_relaxed);
     controls.renderResolution.store(s.renderResolution, std::memory_order_relaxed);
+    controls.viewMode.store(s.viewMode, std::memory_order_relaxed);
+    controls.tacviewFlags.store(s.tacviewFlags, std::memory_order_relaxed);
+    controls.ribbonColorMode.store(s.ribbonColorMode, std::memory_order_relaxed);
+    controls.ribbonLengthSeconds.store(s.ribbonLengthSeconds, std::memory_order_relaxed);
+    controls.manualStripClouds.store(s.manualStripClouds, std::memory_order_relaxed);
+    controls.manualStripSmoke.store(s.manualStripSmoke, std::memory_order_relaxed);
+    controls.manualFlightRibbons.store(s.manualFlightRibbons, std::memory_order_relaxed);
     controls.solarLocalHours.store(s.solarLocalHours, std::memory_order_relaxed);
 }
 
@@ -139,6 +164,28 @@ bool loadViewerPrefs(const std::filesystem::path& path, ViewerPrefs& out) noexce
         if (doc.has("renderResolution")) {
             p.renderResolution = static_cast<int>(std::llround(doc.number("renderResolution", p.renderResolution)));
         }
+        if (doc.has("viewMode")) {
+            p.viewMode = static_cast<int>(std::llround(doc.number("viewMode", p.viewMode)));
+        }
+        if (doc.has("tacviewFlags")) {
+            const double v = doc.number("tacviewFlags", static_cast<double>(p.tacviewFlags));
+            if (std::isfinite(v) && v >= 0.0) p.tacviewFlags = static_cast<std::uint32_t>(std::llround(v));
+        }
+        if (doc.has("ribbonColorMode")) {
+            p.ribbonColorMode = static_cast<int>(std::llround(doc.number("ribbonColorMode", p.ribbonColorMode)));
+        }
+        if (doc.has("ribbonLengthSeconds")) {
+            p.ribbonLengthSeconds = static_cast<float>(doc.number("ribbonLengthSeconds", p.ribbonLengthSeconds));
+        }
+        if (doc.has("manualStripClouds")) {
+            p.manualStripClouds = doc.boolean("manualStripClouds", p.manualStripClouds);
+        }
+        if (doc.has("manualStripSmoke")) {
+            p.manualStripSmoke = doc.boolean("manualStripSmoke", p.manualStripSmoke);
+        }
+        if (doc.has("manualFlightRibbons")) {
+            p.manualFlightRibbons = doc.boolean("manualFlightRibbons", p.manualFlightRibbons);
+        }
 
         out = sanitizeViewerPrefs(p);
         return true;
@@ -157,7 +204,7 @@ bool saveViewerPrefs(const std::filesystem::path& path, const ViewerPrefs& prefs
         std::error_code ec;
         if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
 
-        char buf[896];
+        char buf[1408];
         const int n = std::snprintf(
             buf, sizeof buf,
             "{\n"
@@ -175,7 +222,14 @@ bool saveViewerPrefs(const std::filesystem::path& path, const ViewerPrefs& prefs
             "  \"fogOfWarMode\": %d,\n"
             "  \"eoirBlackHot\": %s,\n"
             "  \"engineeringOverlayMask\": %u,\n"
-            "  \"renderResolution\": %d\n"
+            "  \"renderResolution\": %d,\n"
+            "  \"viewMode\": %d,\n"
+            "  \"tacviewFlags\": %u,\n"
+            "  \"ribbonColorMode\": %d,\n"
+            "  \"ribbonLengthSeconds\": %.1f,\n"
+            "  \"manualStripClouds\": %s,\n"
+            "  \"manualStripSmoke\": %s,\n"
+            "  \"manualFlightRibbons\": %s\n"
             "}\n",
             s.cameraMode,
             s.alignCameraWithNose ? "true" : "false",
@@ -190,7 +244,14 @@ bool saveViewerPrefs(const std::filesystem::path& path, const ViewerPrefs& prefs
             s.fogOfWarMode,
             s.eoirBlackHot ? "true" : "false",
             static_cast<unsigned>(s.engineeringOverlayMask),
-            s.renderResolution);
+            s.renderResolution,
+            s.viewMode,
+            static_cast<unsigned>(s.tacviewFlags),
+            s.ribbonColorMode,
+            static_cast<double>(s.ribbonLengthSeconds),
+            s.manualStripClouds ? "true" : "false",
+            s.manualStripSmoke ? "true" : "false",
+            s.manualFlightRibbons ? "true" : "false");
         if (n <= 0 || static_cast<std::size_t>(n) >= sizeof buf) return false;
 
         std::filesystem::path tmp = path;

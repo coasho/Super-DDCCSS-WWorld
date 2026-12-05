@@ -14,8 +14,9 @@ namespace fsim::ui {
 ///   space        pause / resume (on its release, unless it was held for a drag)    .   single step (while paused)
 ///   tab / s+tab  next / previous vehicle
 ///   c            cycle camera mode (chase, orbit, overview, free)     - / =   zoom out / in
+///   v            toggle Realistic / Tacview tactical observation mode
 ///   r            reset view            mouse      left drag rotate, space + left drag pan (detached only), wheel zoom
-///   esc          quit (presentation panels and effects cannot be hidden)
+///   esc          quit (presentation panels cannot be hidden)
 class KeyHandler : public vsg::Inherit<vsg::Visitor, KeyHandler> {
 public:
     explicit KeyHandler(std::shared_ptr<ViewerControls> controls) : controls_(std::move(controls)) {}

@@ -23,6 +23,13 @@ struct ViewerPrefs {
     bool eoirBlackHot = false;
     std::uint32_t engineeringOverlayMask = 0u;
     int renderResolution = static_cast<int>(RenderResolutionPreset::Res4K);
+    int viewMode = static_cast<int>(ViewMode::Realistic);
+    std::uint32_t tacviewFlags = kTacviewDefaultFlags;
+    int ribbonColorMode = static_cast<int>(RibbonColorMode::Faction);
+    float ribbonLengthSeconds = 60.0f;
+    bool manualStripClouds = false;
+    bool manualStripSmoke = false;
+    bool manualFlightRibbons = false;
 
     bool operator==(const ViewerPrefs& other) const noexcept;
     bool operator!=(const ViewerPrefs& other) const noexcept { return !(*this == other); }

@@ -1,0 +1,125 @@
+{
+  "schema": "fsim.scenario.v1",
+  "id": "carrier_case1_ops",
+  "title_zh": "航母甲板起降与 Case I 回收 (CVN + F/A-18C)",
+  "title_en": "Carrier Case I Launch & Recovery Operations",
+  "summary_zh": "太平洋三级海况航母打击群，F/A-18C 大黄蜂编队执行 Case I 航母着舰进近、四道阻拦索回收与空中待命护航。",
+  "category_zh": "舰载起降",
+  "difficulty": "advanced",
+  "recommended_view_mode": "realistic",
+  "duration_s": 240.0,
+  "world": {
+    "dt": 0.008333333333333333,
+    "frame_skip": 2,
+    "seed": 303,
+    "destruction_mode": "lightweight_debris"
+  },
+  "environment": {
+    "weather_preset": "scattered",
+    "cloud_cover": 0.30,
+    "cloud_base_m": 1800.0,
+    "visibility_m": 35000.0,
+    "wind_direction_deg": 300.0,
+    "wind_speed_ms": 9.5,
+    "precipitation": 0.0,
+    "sea_state": 3,
+    "solar_local_hours": 14.5
+  },
+  "theatre": {
+    "name": "Eastern Pacific Carrier Operating Area",
+    "center_lat_deg": 37.35,
+    "center_lon_deg": -123.15
+  },
+  "teams": [
+    {"id": "blue", "name_zh": "航母舰载联队", "color": "#38B6FF"}
+  ],
+  "carriers": [
+    {
+      "id": "cvn-78",
+      "name": "CVN-78 Gerald R. Ford",
+      "side": "blue",
+      "latitude_deg": 37.35,
+      "longitude_deg": -123.15,
+      "heading_deg": 300.0,
+      "speed_ms": 13.0,
+      "sea_state": 3
+    }
+  ],
+  "datalinks": [
+    {
+      "name": "cvw-link16",
+      "side": "blue",
+      "range_m": 260000.0,
+      "members": ["blue-hornet-1", "blue-hornet-2", "blue-growler-1"],
+      "dissemination": {"position_period_s": 1.0, "status_period_s": 2.0, "tracks_period_s": 1.0}
+    }
+  ],
+  "c2_roles": [],
+  "aircraft": [
+    {
+      "callsign": "blue-hornet-1",
+      "type": "jsbsim:fa18c",
+      "side": "blue",
+      "latitude_deg": 37.332,
+      "longitude_deg": -123.112,
+      "altitude_msl_m": 280.0,
+      "heading_deg": 291.0,
+      "airspeed_ms": 74.0,
+      "loadout": "air-to-air",
+      "fuel_fraction": 0.42,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cvn-78",
+        "phase": "approach",
+        "target_speed_ms": 72.0,
+        "glideslope_deg": 3.5,
+        "pattern_altitude_m": 260.0
+      }
+    },
+    {
+      "callsign": "blue-hornet-2",
+      "type": "jsbsim:fa18c",
+      "side": "blue",
+      "latitude_deg": 37.38,
+      "longitude_deg": -123.12,
+      "altitude_msl_m": 620.0,
+      "heading_deg": 120.0,
+      "airspeed_ms": 135.0,
+      "loadout": "air-to-air",
+      "fuel_fraction": 0.55,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cvn-78",
+        "phase": "marshal_orbit",
+        "orbit_radius_m": 4500.0,
+        "pattern_altitude_m": 620.0,
+        "target_speed_ms": 135.0
+      }
+    },
+    {
+      "callsign": "blue-growler-1",
+      "type": "jsbsim:ea18g",
+      "side": "blue",
+      "latitude_deg": 37.30,
+      "longitude_deg": -123.22,
+      "altitude_msl_m": 1500.0,
+      "heading_deg": 300.0,
+      "airspeed_ms": 175.0,
+      "loadout": "self-protection",
+      "fuel_fraction": 0.72,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cvn-78",
+        "phase": "cap_overhead",
+        "orbit_radius_m": 8000.0,
+        "pattern_altitude_m": 1500.0,
+        "target_speed_ms": 175.0
+      }
+    }
+  ],
+  "criteria": {
+    "win_condition": "complete_carrier_recovery",
+    "max_duration_s": 240.0,
+    "debrief_metrics": ["traps_completed", "bolters", "min_agl_m", "fuel_remaining_kg"]
+  }
+}

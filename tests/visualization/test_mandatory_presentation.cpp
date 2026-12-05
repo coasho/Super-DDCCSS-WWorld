@@ -76,7 +76,8 @@ int main() {
     auto keys = fsim::ui::KeyHandler::create(controls);
     unsigned checks = 0, failures = 0;
     // Removed presentation shortcuts must not consume keys or hide any panel.
-    for (auto key : {vsg::KEY_l, vsg::KEY_L, vsg::KEY_v, vsg::KEY_V,
+    // Note: [V] is the explicitly authorized Realistic / Tacview observation mode toggle.
+    for (auto key : {vsg::KEY_l, vsg::KEY_L,
                      vsg::KEY_p, vsg::KEY_P, vsg::KEY_m, vsg::KEY_n,
                      vsg::KEY_t, vsg::KEY_e, vsg::KEY_k,
                      vsg::KEY_Leftbracket, vsg::KEY_Rightbracket}) {
@@ -87,6 +88,25 @@ int main() {
         if (event.handled) {
             ++failures;
             std::fprintf(stderr, "Removed presentation key %u was handled\n", unsigned(key));
+        }
+    }
+    // Verify authorized [V] hotkey toggles Realistic <-> Tacview cleanly and restores Realistic default.
+    {
+        vsg::KeyPressEvent ev1;
+        ev1.keyBase = vsg::KEY_v;
+        keys->apply(ev1);
+        ++checks;
+        if (!ev1.handled || controls->viewMode.load(std::memory_order_relaxed) != static_cast<int>(fsim::ui::ViewMode::Tacview)) {
+            ++failures;
+            std::fprintf(stderr, "Authorized [V] key did not switch to Tacview mode\n");
+        }
+        vsg::KeyPressEvent ev2;
+        ev2.keyBase = vsg::KEY_V;
+        keys->apply(ev2);
+        ++checks;
+        if (!ev2.handled || controls->viewMode.load(std::memory_order_relaxed) != static_cast<int>(fsim::ui::ViewMode::Realistic)) {
+            ++failures;
+            std::fprintf(stderr, "Authorized [V] key did not toggle back to Realistic mode\n");
         }
     }
     // ImGui needs no Vulkan device for layout. Seed a legacy collapsed layout, then

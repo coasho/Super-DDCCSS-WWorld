@@ -20,6 +20,7 @@ target_sources(fsim_ui PRIVATE TacticalOverlays.h TacticalOverlays.cpp)
 target_sources(fsim_ui PRIVATE AvionicsMfdGui.h AvionicsMfdGui.cpp)
 target_sources(fsim_ui PRIVATE FogOfWarView.h FogOfWarView.cpp)
 target_sources(fsim_ui PRIVATE DebriefTimeline.h DebriefTimeline.cpp)
+target_sources(fsim_ui PRIVATE ScenarioHubGui.h ScenarioHubGui.cpp)
 
 fsim_include_view(fsim_ui)
 target_link_libraries(fsim_ui PUBLIC fsim::render fsim::world fsim::ipc fsim::core vsg::vsg vsgImGui::vsgImGui)

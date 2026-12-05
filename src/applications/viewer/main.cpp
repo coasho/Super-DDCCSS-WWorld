@@ -10,6 +10,7 @@
 #include "applications/viewer/DemoSessionSource.h"
 #include "applications/viewer/LiveMirrorSessionSource.h"
 #include "applications/viewer/ReplaySessionSource.h"
+#include "applications/viewer/ScenarioLoader.h"
 #include "applications/viewer/SessionSnapshot.h"
 #include "applications/viewer/SessionSource.h"
 #include "applications/viewer/StrikeCapture.h"
@@ -47,6 +48,7 @@
 #include "visualization/ui/KeyHandler.h"
 #include "visualization/ui/MissionGui.h"
 #include "visualization/ui/MonitorGui.h"
+#include "visualization/ui/ScenarioHubGui.h"
 #include "visualization/ui/TacticalOverlays.h"
 #include "visualization/ui/ViewerControls.h"
 #include "visualization/ui/ViewerPrefs.h"
@@ -57,6 +59,7 @@
 #include "visualization/vfx/effects/FlowVolumes.h"
 #include "visualization/vfx/effects/GpuParticles.h"
 #include "visualization/vfx/effects/TacticalVolumes.h"
+#include "visualization/vfx/effects/TacviewRibbon.h"
 #include "visualization/vfx/effects/Trails.h"
 #include "visualization/vfx/effects/WingVapour.h"
 
@@ -154,6 +157,11 @@ struct ViewerOptions {
     bool panelScaleSet = false;
     int renderResolution = static_cast<int>(ui::RenderResolutionPreset::Res4K);
     bool renderResolutionSet = false;
+    int viewMode = static_cast<int>(ui::ViewMode::Realistic);
+    bool viewModeSet = false;
+    bool openScenarioHub = false;
+    std::string scenarioSpec;
+    std::filesystem::path scenariosDir;
     bool sunLocalSet = false;
     std::filesystem::path prefsPath;
     bool noPrefs = false;
@@ -187,6 +195,9 @@ void usage(const char* prog) {
         "Usage: %s [options]\n"
         "\n"
         "  --demo                   fly the built-in scenario instead of attaching to a trainer\n"
+        "  --scenario <id|file.json> launch a declarative fsim.scenario.v1 scenario directly\n"
+        "  --hub                    open the interactive Scenario Hub drawer on startup\n"
+        "  --view-mode realistic|tacview  select Realistic (default) or Tacview tactical observation mode [V]\n"
         "  --replay <file.fsrec>    play back a recording\n"
         "  --weapon-diagnostics-replay <file.wdiag>  exact-capture companion (default: <replay>.wdiag)\n"
         "  --list                   list live worlds and exit\n"
@@ -281,6 +292,10 @@ void usageAll(const char* prog) {
         "  --engineering all|none|rcs,rcs-clean,rcs-delta,xray,killcam initial 3-D engineering showcase layers (none)\n"
         "  --replay-speed <0.05..2.0>           replay-only playback speed multiplier (ignored in live runs; live is 1x)\n"
         "  --render-res 1k|2k|4k                3-D render resolution preset while keeping native fullscreen output (4k)\n"
+        "  --view-mode realistic|tacview        initial observation mode: Realistic (default) or Tacview tactical mode [V]\n"
+        "  --hub                                open the interactive Scenario Hub drawer on startup\n"
+        "  --scenario <id|file.json>            launch a declarative fsim.scenario.v1 scenario immediately\n"
+        "  --scenarios-dir <dir>                override scenario library directory (default: scenarios/)\n"
         "  --chase-distance <m>     start this far from the vehicle (40; attached to a world the view\n"
         "                           starts regional unless this is given)\n"
         "  --chase-azimuth <deg>  --chase-elevation <deg>   where the camera sits (180 = behind, 14 up)\n"
@@ -288,7 +303,7 @@ void usageAll(const char* prog) {
         "  --log-level <lvl>\n"
         "Mandatory presentation (HC-46): legacy disabling flags (--no-gui, --no-effects, --no-sun, --elevation none,\n"
         "  --time-factor) are explicitly rejected with a nonzero exit code; complete real-time visualization is required.\n"
-        "Keys: space pause (demo/replay), . step (demo/replay), tab next vehicle, c camera, f fog-of-war,\n"
+        "Keys: space pause (demo/replay), . step (demo/replay), tab next vehicle, c camera, v realistic/tacview, f fog-of-war,\n"
         "      -/= zoom, r reset view, esc quit\n"
         "Mouse: left drag rotates, wheel zooms (6 m .. whole Earth), space + left drag pans - drags the globe in free mode or\n"
         "      while no vehicle exists; locked to a vehicle the camera only rotates; the eye never goes below the terrain\n",
@@ -525,6 +540,22 @@ bool parse(int argc, char** argv, ViewerOptions& o) {
                 else if (v == "2k" || v == "2K" || v == "1440p") o.renderResolution = static_cast<int>(ui::RenderResolutionPreset::Res2K);
                 else o.renderResolution = static_cast<int>(ui::RenderResolutionPreset::Res4K);
                 o.renderResolutionSet = true;
+            } else if (a == "--view-mode") {
+                const std::string v = next();
+                if (v == "tacview" || v == "tactical") {
+                    o.viewMode = static_cast<int>(ui::ViewMode::Tacview);
+                } else if (v == "realistic" || v == "real") {
+                    o.viewMode = static_cast<int>(ui::ViewMode::Realistic);
+                } else {
+                    throw std::runtime_error("--view-mode must be 'realistic' or 'tacview'");
+                }
+                o.viewModeSet = true;
+            } else if (a == "--hub") {
+                o.openScenarioHub = true;
+            } else if (a == "--scenario") {
+                o.scenarioSpec = next();
+            } else if (a == "--scenarios-dir") {
+                o.scenariosDir = next();
             } else if (a == "--probe") o.probe = true;
             else if (a == "--stats") o.stats = std::stod(next());
             else if (a == "--stats-budget") o.statsBudgetMs = std::stod(next());
@@ -658,7 +689,9 @@ void configureImGuiStyleAndFonts(std::uint32_t windowHeight) {
                     "导引头主动半红外成像中段制末跟踪失丢被测角截获载机照线弹框架视场"
                     "航电热白黑极瓣洁净挂复盘透视油箱引擎破片超压脱靶命中事件轴倍速极慢近炸快进留空副舱炮净空剖面聚束抗铁团块斜真值分屏比例尺隐身遮蔽待授同构干扰条预设毁伤解体起爆诱饵"
                     "设置分辨率渲染输出原生清晰显示当前座舱仪表姿态地平仪示意火控起落架收放滑翔无动力瞬极限开销α"
-                    "最小化窗口全屏关闭视图切换为");
+                    "最小化窗口全屏关闭视图切换为"
+                    "写实战术观测除云烟轨迹带翼展滚转中心脊线高度垂线幕帘地面投影标记网格参考环恒定像素标牌矢量呼号阵营马赫过载保留时长"
+                    "想定库交互刷新全部超视距体系舰载起降特情保障近距格斗工程靶场推荐共架航母已选气象跟随晴空少阴雨挂载默认空优洁净构型副油箱启动录制重新开始列表基础飞行");
     builder.BuildRanges(&glyphRanges);
 
     const float fontPx = std::round(21.0f * uiDpi);
@@ -874,16 +907,57 @@ int main(int argc, char** argv) {
         terrain = std::make_shared<io::TerrainTiles>(to);
     }
 
-    // --- Session Strategy (LiveMirror / Replay / Demo) -------------------------------
+    // --- Session Strategy (LiveMirror / Replay / Demo / Declarative Scenario) --------
+    app::ScenarioLoader scenarioLoader;
+    app::ScenarioLaunchConfig scenarioLaunchCfg;
+    scenarioLaunchCfg.capacity = opt.capacity;
+    scenarioLaunchCfg.jsbsimRoot = opt.jsbsimRoot;
+    scenarioLaunchCfg.assetDirs = opt.assetDirs;
+    scenarioLaunchCfg.elevationUrl = opt.earth.elevationUrl;
+    scenarioLaunchCfg.terrainZoom = opt.terrainZoom;
+    scenarioLaunchCfg.tileCache = opt.tileCache;
+    scenarioLaunchCfg.offline = opt.offline;
+    scenarioLaunchCfg.hasTerrain = (terrain != nullptr);
+    scenarioLaunchCfg.scenariosDir = app::ScenarioLoader::findScenariosDir(opt.scenariosDir);
+
     std::string sessionError;
-    auto session = createSessionSource(opt, terrain != nullptr, sessionError);
-    if (!session) {
-        if (!sessionError.empty()) LOG_ERROR("app") << sessionError;
-        return 1;
+    std::string initialScenarioId;
+    std::string initialScenarioStatus;
+    std::string initialScenarioWeather;
+    std::optional<int> scenarioRecommendedViewMode;
+    std::unique_ptr<app::IViewerSessionSource> session;
+    if (!opt.scenarioSpec.empty()) {
+        ui::ScenarioCard card;
+        if (!app::ScenarioLoader::resolveScenario(opt.scenarioSpec, scenarioLaunchCfg.scenariosDir, card, sessionError)) {
+            LOG_ERROR("app") << sessionError;
+            return 1;
+        }
+        ui::ScenarioLaunchRequest req;
+        req.scenarioId = card.id;
+        req.filePath = card.filePath;
+        req.viewMode = (card.recommendedViewMode == "tacview")
+            ? static_cast<int>(ui::ViewMode::Tacview)
+            : static_cast<int>(ui::ViewMode::Realistic);
+        session = scenarioLoader.launch(req, scenarioLaunchCfg, card, initialScenarioStatus, sessionError);
+        if (!session) {
+            LOG_ERROR("app") << sessionError;
+            return 1;
+        }
+        initialScenarioId = card.id;
+        initialScenarioWeather = card.weatherPreset;
+        scenarioRecommendedViewMode = req.viewMode;
+        opt.latitudeDeg = card.centerLatDeg;
+        opt.longitudeDeg = card.centerLonDeg;
+    } else {
+        session = createSessionSource(opt, terrain != nullptr, sessionError);
+        if (!session) {
+            if (!sessionError.empty()) LOG_ERROR("app") << sessionError;
+            return 1;
+        }
     }
-    const std::size_t slots = session->capacity();
-    const bool isReplay = session->mode() == app::SessionMode::Replay;
-    const bool isDemo = session->mode() == app::SessionMode::Demo;
+    const std::size_t slots = std::max<std::size_t>(opt.capacity, session->capacity());
+    bool isReplay = session->mode() == app::SessionMode::Replay;
+    bool isDemo = session->mode() == app::SessionMode::Demo;
 
     // --- Scene Graph -----------------------------------------------------------------
     auto scene = vsg::Group::create();
@@ -968,19 +1042,23 @@ int main(int argc, char** argv) {
 
     world::Clouds clouds(viewer.options(), *cloudFiles, earthClouds, seaMap);
     std::optional<world::Clouds::Weather> ownSky;
-    {
+    auto applyWeatherPreset = [&](const std::string& preset) {
+        if (preset.empty() || preset == "world") {
+            ownSky.reset();
+            return;
+        }
         world::Clouds::Weather w;
-        const std::string& c = opt.clouds;
-        if (c == "clear") ownSky = w;
-        else if (c == "few") { w.cover = 0.2; w.baseM = 1500.0; ownSky = w; }
-        else if (c == "scattered") { w.cover = 0.4; w.baseM = 1500.0; ownSky = w; }
-        else if (c == "broken") { w.cover = 0.7; w.baseM = 1200.0; ownSky = w; }
-        else if (c == "overcast") { w.cover = 0.95; w.baseM = 900.0; ownSky = w; }
-        else if (c == "rain") { w.cover = 1.0; w.baseM = 600.0; w.precipitation = 0.8; ownSky = w; }
-        else if (c != "world" && c != "off") LOG_WARN("app") << "--clouds " << c << ": not a sky; the world's weather instead";
+        if (preset == "clear") ownSky = w;
+        else if (preset == "few") { w.cover = 0.2; w.baseM = 1500.0; ownSky = w; }
+        else if (preset == "scattered") { w.cover = 0.4; w.baseM = 1500.0; ownSky = w; }
+        else if (preset == "broken") { w.cover = 0.7; w.baseM = 1200.0; ownSky = w; }
+        else if (preset == "overcast") { w.cover = 0.95; w.baseM = 900.0; ownSky = w; }
+        else if (preset == "rain") { w.cover = 1.0; w.baseM = 600.0; w.precipitation = 0.8; ownSky = w; }
+        else if (preset != "off") LOG_WARN("app") << "--clouds " << preset << ": not a sky; the world's weather instead";
         if (ownSky) clouds.setWeather(*ownSky);
-        if (opt.seaWindMs >= 0.0) clouds.setSeaWind(opt.seaWindMs);
-    }
+    };
+    applyWeatherPreset(!initialScenarioWeather.empty() ? initialScenarioWeather : opt.clouds);
+    if (opt.seaWindMs >= 0.0) clouds.setSeaWind(opt.seaWindMs);
     addBackdrop(clouds.under());
     addBackdrop(atmosphere->node());
 
@@ -1040,6 +1118,9 @@ int main(int argc, char** argv) {
     };
     addBackdrop(trails.node());
 
+    world::TacviewRibbon tacviewRibbon(slots, 900, 0.20, viewer.options());
+    addBackdrop(tacviewRibbon.node());
+
     world::Airflow airflow(slots, viewer.options(), shaderDir, clouds.atmosphere(), viewer.coarseShading());
     if (!airflow.valid()) {
         LOG_ERROR("viewer") << "required contrail/smoke renderer could not be initialized";
@@ -1072,6 +1153,7 @@ int main(int argc, char** argv) {
         const auto& m = found->second;
         airflow.setAircraft(slot, m ? m->wingspanM : 0.0, m ? m->emptyMassKg + m->pointMassKg : 0.0);
         flow->setAircraft(slot, m ? m->wingspanM : 0.0, m ? m->emptyMassKg + m->pointMassKg : 0.0);
+        tacviewRibbon.setSlotWingspan(slot, m && m->wingspanM > 0.5 ? m->wingspanM : 14.0);
     };
 
     world::WingVapour vapour(slots, viewer.options());
@@ -1079,6 +1161,7 @@ int main(int argc, char** argv) {
         for (std::size_t i = 0; i < slots; ++i) {
             visuals.setVisible(i, false);
             trails.setEnabled(i, false);
+            tacviewRibbon.setEnabled(i, false);
         }
     }
 
@@ -1119,6 +1202,12 @@ int main(int argc, char** argv) {
     if (isReplay && opt.replaySpeedSet) controls->replaySpeed.store(opt.replaySpeed, std::memory_order_relaxed);
     if (opt.panelScaleSet) controls->panelScale.store(opt.panelScale, std::memory_order_relaxed);
     if (opt.renderResolutionSet) controls->renderResolution.store(opt.renderResolution, std::memory_order_relaxed);
+    if (opt.viewModeSet) {
+        controls->viewMode.store(opt.viewMode, std::memory_order_relaxed);
+    } else if (scenarioRecommendedViewMode) {
+        controls->viewMode.store(*scenarioRecommendedViewMode, std::memory_order_relaxed);
+    }
+    if (opt.openScenarioHub) controls->scenarioHubOpen.store(true, std::memory_order_relaxed);
     if (opt.sunUtcHours >= 0.0) controls->solarLocalHours.store(-2.0, std::memory_order_relaxed);
     else if (opt.sunLocalSet) controls->solarLocalHours.store(opt.sunLocalHours, std::memory_order_relaxed);
 
@@ -1128,10 +1217,14 @@ int main(int argc, char** argv) {
 
     auto gui = ui::MonitorGui::create(controls, session->monitorLabel());
     gui->setDebriefEvents(session->debriefEvents());
+    auto scenarioHub = ui::ScenarioHubGui::create(controls);
+    scenarioHub->setScenarios(app::ScenarioLoader::discoverScenarios(scenarioLaunchCfg.scenariosDir));
+    if (!initialScenarioId.empty()) scenarioHub->setActiveScenario(initialScenarioId, initialScenarioStatus);
     auto imgui = viewer.createImGui();
     auto tacticalOverlays = ui::TacticalOverlays::create(controls);
     imgui->addChild(tacticalOverlays);
     imgui->addChild(gui);
+    imgui->addChild(scenarioHub);
     auto cameraPreview = ui::CameraPreview::create(
         controls, [&viewer](vsg::ref_ptr<vsg::Object> o) { return viewer.compile(o); },
         viewer.window()->getOrCreateDevice()->deviceID);
@@ -1351,7 +1444,11 @@ int main(int argc, char** argv) {
     resetCoordinator.registerParticipant("wing_vapour", [&](app::SessionResetReason) { vapour.clear(); });
     resetCoordinator.registerParticipant("trails", [&](app::SessionResetReason) {
         trails.clear();
-        for (std::size_t i = 0; i < slots; ++i) trails.setEnabled(i, false);
+        tacviewRibbon.clear();
+        for (std::size_t i = 0; i < slots; ++i) {
+            trails.setEnabled(i, false);
+            tacviewRibbon.setEnabled(i, false);
+        }
     });
     resetCoordinator.registerParticipant("flow_volumes", [&](app::SessionResetReason) { flow->clear(); });
     resetCoordinator.registerParticipant("debris_visuals", [&](app::SessionResetReason) { debris.clear(); });
@@ -1453,6 +1550,32 @@ int main(int argc, char** argv) {
     while (viewer.active() && !controls->quit.load(std::memory_order_relaxed)) {
         wallSeconds += viewer.frameSeconds();
 
+        // 0. Interactive Scenario Hub live refresh / launch / restart handling
+        if (scenarioHub->takeRefreshRequest()) {
+            scenarioLaunchCfg.scenariosDir = app::ScenarioLoader::findScenariosDir(opt.scenariosDir);
+            scenarioHub->setScenarios(app::ScenarioLoader::discoverScenarios(scenarioLaunchCfg.scenariosDir));
+        }
+        if (ui::ScenarioLaunchRequest launchReq; scenarioHub->takeLaunchRequest(launchReq)) {
+            session->stop();
+            ui::ScenarioCard launchedCard;
+            std::string launchStatus, launchErr;
+            if (auto nextSession = scenarioLoader.launch(launchReq, scenarioLaunchCfg, launchedCard, launchStatus, launchErr)) {
+                session = std::move(nextSession);
+                isReplay = session->mode() == app::SessionMode::Replay;
+                isDemo = session->mode() == app::SessionMode::Demo;
+                controls->viewMode.store(launchReq.viewMode, std::memory_order_relaxed);
+                applyWeatherPreset(!launchReq.weatherOverride.empty() ? launchReq.weatherOverride : launchedCard.weatherPreset);
+                camera->setFocus(ellipsoid->convertLatLongAltitudeToECEF(
+                    vsg::dvec3(launchedCard.centerLatDeg, launchedCard.centerLonDeg, 0.0)));
+                gui->setDebriefEvents(session->debriefEvents());
+                resetCoordinator.resetAll(app::SessionResetReason::WorldReplace);
+                session->onSceneReady(controls->paused.load(std::memory_order_relaxed));
+                scenarioHub->setActiveScenario(launchedCard.id, launchStatus);
+            } else {
+                scenarioHub->setStatusMessage("启动失败：" + launchErr, true);
+            }
+        }
+
         // 1. Advance active session source -> normalized SessionFrame
         app::SessionAdvanceInput advInput;
         advInput.frameSeconds = viewer.frameSeconds();
@@ -1500,6 +1623,7 @@ int main(int argc, char** argv) {
                 }
                 visuals.setVisible(i, d.alive);
                 trails.setEnabled(i, d.alive);
+                tacviewRibbon.setEnabled(i, d.alive);
             }
             gui->setVehicles(*frame.vehicleMeta);
         }
@@ -1569,31 +1693,40 @@ int main(int argc, char** argv) {
         const int selected = camPlan.selectedSlot;
         const sim::VehicleState* target = camPlan.target;
 
-        // 5. Update vehicles & trails before camera & VFX passes
+        // 5. Update vehicles, trails & Tacview 3-D ribbons before camera & VFX passes
+        const ui::EffectiveViewState effView = ui::resolveEffectiveViewState(*controls);
         const auto& alive = *frame.alive;
         const auto& meta = *frame.vehicleMeta;
         const bool anyAlive = std::any_of(alive.begin(), alive.end(), [](unsigned char a) { return a != 0u; });
+        const bool strictAgentFog = controls->fogOfWarMode.load(std::memory_order_relaxed) ==
+                                    static_cast<int>(ui::FogOfWarMode::AgentFogOfWar);
+        std::vector<unsigned char> agentMask;
+        double groundM = target ? (target->altitudeMslM - target->altitudeAglM) : 0.0;
+        if (cameraGround) {
+            const vsg::dvec3 looked = ellipsoid->convertECEFToLatLongAltitude(viewer.lookAt()->center);
+            if (const auto h = cameraGround->cachedHeightAboveEllipsoidM(vsg::radians(looked.x), vsg::radians(looked.y))) {
+                groundM = *h;
+            }
+        }
         if (frame.hasBatch) {
             std::vector<unsigned char> hasDestruction(slots, 0u);
             std::vector<ipc::VehicleDestructionWireV1> destructionNow(slots);
             if (frame.debrisFrame) {
                 for (const auto& vd : frame.debrisFrame->vehicles) {
-                    if (vd.slot < slots && alive[vd.slot]) {
+                    if (vd.slot < slots && vd.slot < alive.size() && alive[vd.slot]) {
                         hasDestruction[vd.slot] = 1u;
                         destructionNow[vd.slot] = vd;
                     }
                 }
             }
-            const bool strictAgentFog = controls->fogOfWarMode.load(std::memory_order_relaxed) ==
-                                        static_cast<int>(ui::FogOfWarMode::AgentFogOfWar);
-            const std::vector<unsigned char> agentMask = strictAgentFog
+            agentMask = strictAgentFog
                 ? ui::computeAgentVisibleSlots(slots, selected, alive, meta, frame.tacticalFrame)
                 : std::vector<unsigned char>{};
             gui->setAgentVisibleMask(agentMask);
             for (std::size_t i = 0; i < slots; ++i) {
                 if (hasDestruction[i]) visuals.setDestructionState(i, destructionNow[i]);
                 else visuals.setDestructionState(i, ipc::VehicleDestructionWireV1{});
-                const bool poseValid = alive[i] && i < frame.drawnStates.size() &&
+                const bool poseValid = i < alive.size() && alive[i] && i < frame.drawnStates.size() &&
                                        app::isValidEcefPosition(frame.drawnStates[i].positionEcef);
                 const bool agentLegal = !strictAgentFog || (i < agentMask.size() && agentMask[i] != 0u);
                 const bool shown = poseValid && agentLegal;
@@ -1601,27 +1734,67 @@ int main(int argc, char** argv) {
                 visuals.setVisible(i, shown);
                 trails.setEnabled(i, shown);
                 trails.setSlotVisible(i, false);
+                tacviewRibbon.setEnabled(i, poseValid);
+                tacviewRibbon.setSlotVisible(i, shown);
+                if (poseValid && i < meta.size()) {
+                    const auto g = ui::MonitorGui::classifyVehicleGlyph(meta[i].type, meta[i].name);
+                    if (g == ui::MonitorGui::LabelGlyph::Missile || g == ui::MonitorGui::LabelGlyph::BombStore) {
+                        tacviewRibbon.setSlotSide(i, world::TacviewSide::Weapon);
+                    } else {
+                        const auto side = world::TacticalVolumes::inferSide(meta[i].name);
+                        tacviewRibbon.setSlotSide(i, side == world::TacticalVolumes::Side::Blue ? world::TacviewSide::Blue
+                                                   : side == world::TacticalVolumes::Side::Red  ? world::TacviewSide::Red
+                                                                                                : world::TacviewSide::Neutral);
+                    }
+                }
             }
             visuals.setWeaponControlsTime(frame.interpMetrics.renderSimTime, opt.interpolate);
-            visuals.setExhaust(true);
+            visuals.setExhaust(!effView.stripSmoke);
             visuals.setSunDirection(sunDir);
             visuals.update(frame.drawnStates, frame.tacticalFrame);
-            viewer.setSceneCopied(!visuals.flames().empty());
+            viewer.setSceneCopied(!effView.stripSmoke && !visuals.flames().empty());
             visuals.setSelected(selected);
             trails.setSelected(selected);
             trails.update(frame.drawnStates, frame.renderTime);
+
+            const bool ribbonAnyOn = effView.showRibbons || effView.showCurtain || effView.showGrid;
+            tacviewRibbon.setVisible(ribbonAnyOn);
+            tacviewRibbon.setShowRibbon(effView.showRibbons);
+            tacviewRibbon.setShowCurtain(effView.showCurtain);
+            tacviewRibbon.setShowGrid(effView.showGrid);
+            tacviewRibbon.setColorMode(static_cast<world::TacviewColorMode>(effView.ribbonColorMode));
+            tacviewRibbon.setHistorySeconds(static_cast<double>(effView.ribbonLengthSeconds));
+            tacviewRibbon.setSelected(selected);
+            tacviewRibbon.update(frame.drawnStates, frame.renderTime, viewer.lookAt()->eye,
+                                 viewer.lookAt()->center, groundM, ellipsoid.get());
+        } else {
+            tacviewRibbon.setVisible(effView.showGrid);
+            tacviewRibbon.setShowGrid(effView.showGrid);
+            if (effView.showGrid) {
+                tacviewRibbon.update({}, wallSeconds, viewer.lookAt()->eye,
+                                     viewer.lookAt()->center, groundM, ellipsoid.get());
+            }
         }
 
         app::CameraDirector::applyPlan(camPlan, *camera, viewer.frameSeconds());
 
-        // 6. Zero-God-View Fog-of-War HUD labels
+        // 6. Zero-God-View Fog-of-War HUD labels (or Tacview constant-pixel BVR glyphs & velocity vectors)
         if (frame.hasBatch) {
             const auto ext = viewer.window()->extent2D();
-            gui->setLabels(hudBuilder.buildLabels(
-                frame, session->liveMirror(), selected,
-                viewer.camera()->viewMatrix->transform(),
-                viewer.camera()->projectionMatrix->transform(),
-                ext.width, ext.height, viewer.lookAt()->eye));
+            if (effView.showBvrGlyphs) {
+                gui->setLabels(hudBuilder.buildTacviewLabels(
+                    frame, session->liveMirror(), selected, strictAgentFog,
+                    strictAgentFog ? &agentMask : nullptr,
+                    viewer.camera()->viewMatrix->transform(),
+                    viewer.camera()->projectionMatrix->transform(),
+                    ext.width, ext.height, viewer.lookAt()->eye));
+            } else {
+                gui->setLabels(hudBuilder.buildLabels(
+                    frame, session->liveMirror(), selected,
+                    viewer.camera()->viewMatrix->transform(),
+                    viewer.camera()->projectionMatrix->transform(),
+                    ext.width, ext.height, viewer.lookAt()->eye));
+            }
         }
 
         // 7. Dynamic Solar Clock, Sky, Clouds & Daylight
@@ -1670,19 +1843,13 @@ int main(int argc, char** argv) {
         if (renderExt.width > 0u && renderExt.height > 0u) {
             controls->activeRenderWidth.store(renderExt.width, std::memory_order_relaxed);
             controls->activeRenderHeight.store(renderExt.height, std::memory_order_relaxed);
-            clouds.setVisible(true);
+            clouds.setVisible(!effView.stripClouds);
+            clouds.setSeaVisible(!effView.showGrid);
             clouds.setScreen(renderExt.width, renderExt.height);
         }
         clouds.setEntityCloudClearance(computeEntityCloudClearance(
             frame, controls->clearCloudsAboveEntities.load(std::memory_order_relaxed), *ellipsoid));
 
-        double groundM = target ? (target->altitudeMslM - target->altitudeAglM) : 0.0;
-        if (cameraGround) {
-            const vsg::dvec3 looked = ellipsoid->convertECEFToLatLongAltitude(viewer.lookAt()->center);
-            if (const auto h = cameraGround->cachedHeightAboveEllipsoidM(vsg::radians(looked.x), vsg::radians(looked.y))) {
-                groundM = *h;
-            }
-        }
         clouds.update(viewer.camera()->viewMatrix->transform(), viewer.camera()->projectionMatrix->transform(),
                       viewer.lookAt()->eye, *ellipsoid, sunDir, groundM, wallSeconds);
         const double overcast = clouds.shown()
@@ -1698,11 +1865,11 @@ int main(int argc, char** argv) {
             runways.update(viewer.lookAt()->center, viewer.lookAt()->eye, sunDir, light,
                            static_cast<float>(overcast), frame.hasBatch ? frame.simTime : wallSeconds);
             visuals.setDaylight(light);
-            airflow.setVisible(true);
+            airflow.setVisible(!effView.stripSmoke);
             airflow.setScreen(renderExt.width, renderExt.height);
-            flow->setVisible(true);
+            flow->setVisible(!effView.stripSmoke);
             flow->setScreen(renderExt.width, renderExt.height);
-            vapour.setVisible(frame.hasBatch);
+            vapour.setVisible(frame.hasBatch && !effView.stripSmoke);
             vapour.setScreen(renderExt.width, renderExt.height);
 
             if (frame.hasBatch && frame.rawBatch) {
@@ -1714,18 +1881,20 @@ int main(int argc, char** argv) {
                         break;
                     }
                 }
-                if (frame.fuelFlows) airflow.setFuelFlows(*frame.fuelFlows);
-                airflow.setClock(drawnTime);
-                airflow.update(frame.drawnStates, visibleAlive, visuals, viewer.camera()->projectionMatrix->transform(),
-                               viewer.lookAt()->eye, *ellipsoid, sunDir, frame.tacticalFrame);
-
                 const vsg::dmat4 viewMat = viewer.camera()->viewMatrix->transform();
                 const vsg::dmat4 projMat = viewer.camera()->projectionMatrix->transform();
                 world::DebrisVisuals::FlowInterleave flowRef;
-                flow->update(drawnTime, frame.drawnStates, visibleAlive, visuals, projMat, viewer.lookAt()->eye,
-                             *ellipsoid, sunDir, &viewMat, frame.debrisFrame);
-                flowRef.active = flow->activeCenterEcef(flowRef.centerEcef, flowRef.laid, flowRef.scale);
-                telemetry.accumulateFlowCost(flow->cost());
+                if (!effView.stripSmoke) {
+                    if (frame.fuelFlows) airflow.setFuelFlows(*frame.fuelFlows);
+                    airflow.setClock(drawnTime);
+                    airflow.update(frame.drawnStates, visibleAlive, visuals, projMat,
+                                   viewer.lookAt()->eye, *ellipsoid, sunDir, frame.tacticalFrame);
+
+                    flow->update(drawnTime, frame.drawnStates, visibleAlive, visuals, projMat, viewer.lookAt()->eye,
+                                 *ellipsoid, sunDir, &viewMat, frame.debrisFrame);
+                    flowRef.active = flow->activeCenterEcef(flowRef.centerEcef, flowRef.laid, flowRef.scale);
+                    telemetry.accumulateFlowCost(flow->cost());
+                }
 
                 const vsg::dvec3 camFwd = vsg::normalize(viewer.lookAt()->center - viewer.lookAt()->eye);
                 const vsg::dvec3 camRight = vsg::normalize(vsg::cross(camFwd, viewer.lookAt()->up));
@@ -1769,7 +1938,9 @@ int main(int argc, char** argv) {
                 if (tactActive) viewer.setSceneCopied(true);
                 viewer.setSceneDepthCopied(flow->active() || debris.trailQuadCount() > 0 || combatParticles.active() || tactActive || engActive);
 
-                vapour.update(frame.drawnStates, visibleAlive, visuals, viewMat, projMat, viewer.lookAt()->eye, sunDir, light);
+                if (!effView.stripSmoke) {
+                    vapour.update(frame.drawnStates, visibleAlive, visuals, viewMat, projMat, viewer.lookAt()->eye, sunDir, light);
+                }
                 tacticalOverlays->update(frame.tacticalFrame, frame.drawnStates, alive, meta, selected,
                                          viewMat, projMat, viewer.lookAt()->eye, ext.width, ext.height, frame.renderTime);
                 telemetry.accumulateTactMs(tacticalOverlays->lastDrawMs());
@@ -1960,6 +2131,7 @@ int main(int argc, char** argv) {
     }
 
     session->stop();
+    scenarioLoader.stop();
     viewer.quiesce();
     telemetry.close();
     std::fflush(nullptr);
