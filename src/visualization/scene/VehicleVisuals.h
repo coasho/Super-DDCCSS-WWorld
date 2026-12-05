@@ -6,6 +6,7 @@
 #include "foundation/core/Span.h"
 #include "foundation/transport/TacticalOverlaySegmentV1.h"
 #include "fsim/VehicleState.h"
+#include "visualization/scene/AviationPbr.h"
 #include "visualization/scene/TireVisuals.h"
 
 #include <vsg/all.h>
@@ -243,9 +244,52 @@ public:
     const vsg::Animations& animations() const { return animations_; }
 
     /// Draw the engines' exhaust (on by default when Settings::exhaust): off,
-    /// the models' own flame meshes are shown as before.
+    /// the models' own flame meshes are shown as before (unless suppressed by
+    /// `setSuppressStaticExhaust(true)` or Tacview mode).
     void setExhaust(bool on);
     bool exhaust() const noexcept { return exhaustOn_; }
+    /// Hide both dynamic exhaust and the static GLB afterburner flame-cone fallback
+    /// (used in Tacview / clean-smoke observation modes so orange static cones never protrude).
+    void setSuppressStaticExhaust(bool suppress);
+    bool suppressStaticExhaust() const noexcept { return suppressStaticExhaust_; }
+
+    /// Camera parameters used for screen-space adaptive 3-D mesh scaling in Tacview mode.
+    struct TacviewCamera {
+        vsg::dvec3 eyeEcef{0.0, 0.0, 0.0};
+        double fovYRad = 0.7853981633974483; ///< vertical FOV (rad, default 45 deg)
+        double viewportHeightPx = 1080.0;    ///< active viewport height (px)
+        bool valid = false;
+    };
+
+    /// Enable or disable true 3-D Tacview mode: force-colored Fresnel rim-lit 3-D meshes
+    /// with smooth screen-space adaptive BVR magnification (strictly 1.0x in Realistic mode).
+    void setTacviewMode(bool enabled) { setTacviewMode(enabled, TacviewCamera{}); }
+    void setTacviewMode(bool enabled, const TacviewCamera& camera);
+    bool tacviewMode() const noexcept { return tacviewEnabled_; }
+
+    /// Assign tactical force color for slot `index` in 3-D Tacview mode.
+    void setSlotForce(std::size_t index, TacviewForce force);
+    TacviewForce slotForce(std::size_t index) const noexcept {
+        return index < slotForce_.size() ? slotForce_[index] : TacviewForce::Neutral;
+    }
+    /// Classify force color from entity metadata (faction / role / type).
+    static TacviewForce classifyTacviewForce(const std::string& faction,
+                                             const std::string& role,
+                                             const std::string& type) noexcept;
+
+    /// Current visual magnification factor applied to slot `index` (strictly 1.0 in Realistic mode).
+    double slotVisualScale(std::size_t index) const noexcept {
+        return index < slotVisualScale_.size() ? slotVisualScale_[index] : 1.0;
+    }
+
+    /// Computes smooth adaptive 3-D mesh scale in Tacview mode: tapers to 1.0 below 400 m so
+    /// close-up deck/formation scenes have zero overlap, and maintains ~54 px fighter / ~36 px
+    /// missile legibility across 5-80 km BVR ranges (clamped to [1.0, 120.0]).
+    static double computeTacviewScale(double distanceM,
+                                      double fovYRad,
+                                      double viewportHeightPx,
+                                      double refRadiusM,
+                                      bool isMissile) noexcept;
     /// How bright the day is where the camera looks (0 night .. 1 day); the
     /// exhaust's flame reads differently against a dark and a bright sky.
     void setDaylight(float daylight) noexcept { daylight_ = daylight; }
@@ -443,6 +487,12 @@ public:
         std::vector<vsg::ref_ptr<vsg::vec4Array>> wheelUbos;
         std::vector<TireProfile> wheelProfiles;
         std::array<double, sim::VehicleState::kMaxWheels> lastTireDeflectionM{};
+        /// Separate 3-D Tacview force-colored mesh copy & dynamic UBO (kept disjoint from `joints`/`transforms`).
+        vsg::ref_ptr<vsg::Node> tacviewNode;
+        vsg::ref_ptr<vsg::StateGroup> tacviewState;
+        vsg::ref_ptr<vsg::vec4Array> tacviewUbo;
+        std::vector<Joint> tacviewJoints;
+        std::vector<vsg::ref_ptr<vsg::MatrixTransform>> tacviewTransforms;
     };
     const Pose& pose(std::size_t index) const { return poses_.at(index); }
 
@@ -460,8 +510,9 @@ private:
     };
     struct Model {
         vsg::ref_ptr<vsg::Node> normal, highlighted;
-        vsg::ref_ptr<vsg::Node> geometry; ///< state-free, white-vertex-colour copy for the segmentation pass
-        Rig rig, geometryRig;
+        vsg::ref_ptr<vsg::Node> geometry;        ///< state-free, white-vertex-colour copy for the segmentation pass
+        vsg::ref_ptr<vsg::Node> tacviewGeometry; ///< state-free pos+normal copy for 3-D Tacview force-colored rendering
+        Rig rig, geometryRig, tacviewRig;
         Shape shape;
         std::string aircraftStem;
         std::vector<vsg::ref_ptr<vsg::VertexIndexDraw>> wheelMeshes; ///< parallel to rig.joints (non-null for Joint::Wheel)
@@ -482,6 +533,9 @@ private:
     /// dropping its own pipelines, textures and materials so one flat
     /// pipeline can paint it a single id colour.
     static vsg::ref_ptr<vsg::Node> stripState(const vsg::ref_ptr<vsg::Node>& model);
+    /// Flatten a model to transform + draw pairs keeping only vec3 positions and vec3 normals
+    /// (zero vertex-buffer copies when normals exist, excluding exhaust cones) for 3-D Tacview rendering.
+    static vsg::ref_ptr<vsg::Node> stripTacviewGeometry(const vsg::ref_ptr<vsg::Node>& model);
     vsg::ref_ptr<vsg::Node> loadModel(const Settings& s, vsg::ref_ptr<vsg::Options> options) const;
     std::string resolveModel(const std::string& modelPath, const std::string& type) const;
     const Model& modelFor(const std::string& key);
@@ -503,7 +557,13 @@ private:
 
     std::unique_ptr<Exhaust> exhaust_;
     std::unique_ptr<TireShaderLibrary> tireShaders_;
+    std::unique_ptr<TacviewEntityShaderLibrary> tacviewShaders_;
     bool exhaustOn_ = false;
+    bool suppressStaticExhaust_ = false;
+    bool tacviewEnabled_ = false;
+    TacviewCamera tacviewCamera_{};
+    std::vector<TacviewForce> slotForce_;
+    std::vector<double> slotVisualScale_;
     std::vector<ShownFlame> shownFlames_;
     float daylight_ = 1.0f;
     vsg::dvec3 sunDirEcef_{0.0, 0.0, 1.0};
@@ -551,6 +611,9 @@ private:
     std::vector<vsg::Mask> onMask_;
     vsg::Animations animations_;
     void applySwitch(std::size_t index);
+    void updateFlameSwitches();
+    void updateTacviewUbo(std::size_t index);
+    void buildSlotTacviewNode(std::size_t index, const Model& m);
 
     // Segmentation copy: one transform per slot mirroring transforms_, each
     // holding a Switch over a StateGroup that paints the slot's id colour.

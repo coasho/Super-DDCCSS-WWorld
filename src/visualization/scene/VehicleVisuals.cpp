@@ -1184,6 +1184,110 @@ private:
     vsg::dmat4 matrix_;
 };
 
+/// Flattens a loaded aircraft/missile model to transform + draw pairs carrying only
+/// vec3 positions and vec3 normals (zero vertex-buffer copies when normals exist),
+/// dropping glTF materials/textures and excluding exhaust flame cones and pitot covers
+/// so the Tacview 3-D force-colored Fresnel shader renders crisp silhouettes.
+class StripTacview : public vsg::ConstVisitor {
+public:
+    vsg::ref_ptr<vsg::Group> result = vsg::Group::create();
+    std::size_t skipped = 0;
+
+    void apply(const vsg::Object& o) override { o.traverse(*this); }
+
+    void apply(const vsg::Transform& t) override {
+        const vsg::dmat4 outer = matrix_;
+        matrix_ = t.transform(matrix_);
+        t.traverse(*this);
+        matrix_ = outer;
+    }
+
+    void apply(const vsg::MatrixTransform& t) override {
+        if (isExhaustNode(t)) return;
+        std::string name;
+        if (t.getValue("name", name)) {
+            if (name.rfind("fsim:cover:", 0) == 0) return;
+            if (isJointName(name)) {
+                auto joint = vsg::MatrixTransform::create(t.transform(matrix_));
+                joint->setValue("name", name);
+                result->addChild(joint);
+                const vsg::dmat4 outer = matrix_;
+                const auto outerResult = result;
+                matrix_ = vsg::dmat4();
+                result = joint;
+                t.traverse(*this);
+                result = outerResult;
+                matrix_ = outer;
+                return;
+            }
+        }
+        apply(static_cast<const vsg::Transform&>(t));
+    }
+
+    void apply(const vsg::VertexIndexDraw& d) override {
+        vsg::DataList arrays;
+        if (!posNormalArrays(d.arrays, arrays)) {
+            ++skipped;
+            return;
+        }
+        auto draw = vsg::VertexIndexDraw::create();
+        draw->assignArrays(arrays);
+        if (d.indices && d.indices->data) draw->assignIndices(d.indices->data);
+        draw->indexCount = d.indexCount;
+        draw->instanceCount = d.instanceCount;
+        draw->firstIndex = d.firstIndex;
+        draw->vertexOffset = d.vertexOffset;
+        draw->firstInstance = d.firstInstance;
+        add(draw);
+    }
+
+    void apply(const vsg::VertexDraw& d) override {
+        vsg::DataList arrays;
+        if (!posNormalArrays(d.arrays, arrays)) {
+            ++skipped;
+            return;
+        }
+        auto draw = vsg::VertexDraw::create();
+        draw->assignArrays(arrays);
+        draw->vertexCount = d.vertexCount;
+        draw->instanceCount = d.instanceCount;
+        draw->firstVertex = d.firstVertex;
+        draw->firstInstance = d.firstInstance;
+        add(draw);
+    }
+
+private:
+    static bool posNormalArrays(const vsg::BufferInfoList& in, vsg::DataList& out) {
+        if (in.empty() || !in[0] || !in[0]->data) return false;
+        auto vertices = in[0]->data.cast<vsg::vec3Array>();
+        if (!vertices || vertices->empty()) return false;
+        const std::size_t n = vertices->size();
+
+        vsg::ref_ptr<vsg::Data> normals;
+        if (in.size() >= 2 && in[1] && in[1]->data) {
+            if (auto nArr = in[1]->data.cast<vsg::vec3Array>(); nArr && nArr->size() == n) {
+                normals = nArr; // zero-copy reuse of existing vertex normals
+            } else if (auto nVal = in[1]->data.cast<vsg::vec3Value>()) {
+                normals = vsg::vec3Array::create(n, nVal->value());
+            }
+        }
+        if (!normals) {
+            normals = vsg::vec3Array::create(n, vsg::vec3(0.0f, 0.0f, 1.0f));
+        }
+        out.push_back(vertices);
+        out.push_back(normals);
+        return true;
+    }
+
+    void add(const vsg::ref_ptr<vsg::Node>& draw) {
+        auto xf = vsg::MatrixTransform::create(matrix_);
+        xf->addChild(draw);
+        result->addChild(xf);
+    }
+
+    vsg::dmat4 matrix_;
+};
+
 } // namespace
 
 VehicleVisuals::VehicleVisuals(std::size_t count, const Settings& settings, vsg::ref_ptr<vsg::Options> options)
@@ -1196,6 +1300,7 @@ VehicleVisuals::VehicleVisuals(std::size_t count, const Settings& settings, vsg:
         flameCompiled_.assign(count * Exhaust::kPerSlot, 0);
     }
     tireShaders_ = std::make_unique<TireShaderLibrary>();
+    tacviewShaders_ = std::make_unique<TacviewEntityShaderLibrary>();
 
     bool loaded = false;
     if (!settings.modelPath.empty()) default_.normal = loadModel(settings, options);
@@ -1229,6 +1334,8 @@ VehicleVisuals::VehicleVisuals(std::size_t count, const Settings& settings, vsg:
     }
     default_.shape = measure(default_.normal, default_.rig, settings);
     default_.shape.valid = loaded;
+    default_.tacviewGeometry = stripTacviewGeometry(default_.normal);
+    default_.tacviewRig = Rig::find(default_.tacviewGeometry);
     if (settings.segmentation) {
         default_.geometry = stripState(default_.normal);
         default_.geometryRig = Rig::find(default_.geometry);
@@ -1256,12 +1363,16 @@ VehicleVisuals::VehicleVisuals(std::size_t count, const Settings& settings, vsg:
     stationsShown_.assign(count, {});
     bayOpen_.assign(count, {});
     tailhookPos_.assign(count, 0.0);
+    slotForce_.assign(count, TacviewForce::Neutral);
+    slotVisualScale_.assign(count, 1.0);
     for (std::size_t i = 0; i < count; ++i) {
         auto transform = vsg::MatrixTransform::create();
         // Shared subgraph under N transforms: one copy of the geometry on the GPU.
+        // Child 0 = normal PBR, child 1 = highlighted PBR, child 2 = 3-D Tacview force-colored mesh.
         auto sw = vsg::Switch::create();
         sw->addChild(true, default_.normal);
         sw->addChild(false, default_.highlighted);
+        sw->addChild(false, default_.normal);
         transform->addChild(sw);
         auto stores = vsg::Switch::create(); // the stores on its stations, in its body frame
         stores->addChild(true, vsg::Group::create());
@@ -1296,8 +1407,11 @@ VehicleVisuals::VehicleVisuals(std::size_t count, const Settings& settings, vsg:
         segSwitch_.push_back(segSw);
         segState_.push_back(state);
     }
-    if (!default_.rig.joints.empty())
+    if (!default_.rig.joints.empty()) {
         for (std::size_t i = 0; i < count; ++i) assign(i, default_);
+    } else {
+        for (std::size_t i = 0; i < count; ++i) buildSlotTacviewNode(i, default_);
+    }
 }
 
 VehicleVisuals::~VehicleVisuals() = default;
@@ -1708,6 +1822,13 @@ vsg::ref_ptr<vsg::Node> VehicleVisuals::stripState(const vsg::ref_ptr<vsg::Node>
     return strip.result;
 }
 
+vsg::ref_ptr<vsg::Node> VehicleVisuals::stripTacviewGeometry(const vsg::ref_ptr<vsg::Node>& model) {
+    if (!model) return {};
+    auto strip = vsg::visit<StripTacview>(model);
+    if (strip.result->children.empty()) return {};
+    return strip.result;
+}
+
 bool VehicleVisuals::applyManifest(Settings& settings) {
     if (settings.modelPath.empty()) return false;
     std::ifstream in(settings.modelPath + ".manifest");
@@ -2097,6 +2218,8 @@ const VehicleVisuals::Model& VehicleVisuals::modelFor(const std::string& key) {
             m.shape.valid = true;
             if (!m.rig.joints.empty()) LOG_INFO("world") << "vehicle model: " << key << ": " << m.rig.joints.size() << " moving part(s)";
             if (compiler_ && !compiler_(m.normal)) LOG_WARN("world") << "could not compile vehicle model " << key;
+            m.tacviewGeometry = stripTacviewGeometry(m.normal);
+            m.tacviewRig = Rig::find(m.tacviewGeometry);
             if (segRoot_) {
                 m.geometry = stripState(m.normal);
                 m.geometryRig = Rig::find(m.geometry);
@@ -2571,7 +2694,8 @@ void VehicleVisuals::assign(std::size_t index, const Model& m) {
             auto own = vsg::Group::create(); // the model's own flame, shown with the exhaust off
             own->children = pose.transforms[j]->children;
             auto sw = vsg::Switch::create();
-            sw->addChild(!exhaustOn_, own);
+            const bool hideAllFlames = tacviewEnabled_ || suppressStaticExhaust_;
+            sw->addChild(!hideAllFlames && !exhaustOn_, own);
             sw->addChild(false, flame); // update() shows it while it has something to draw
             pose.transforms[j]->children = {sw};
             // made after the scene was compiled: compiled now (once; without a
@@ -2622,6 +2746,7 @@ void VehicleVisuals::assign(std::size_t index, const Model& m) {
     auto& children = highlight_[index]->children;
     children[0].node = normal;
     children[1].node = m.highlighted == m.normal ? normal : m.highlighted;
+    buildSlotTacviewNode(index, m);
     if (index < segState_.size()) {
         vsg::ref_ptr<vsg::Node> geometry = m.geometry ? m.geometry : default_.geometry;
         if (m.geometry && !m.geometryRig.joints.empty()) {
@@ -2877,8 +3002,62 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
             }
         }
 
-        transforms_[i]->matrix = m;
+        double visualScale = 1.0;
+        if (tacviewEnabled_ && tacviewCamera_.valid) {
+            const vsg::dvec3 posEcef(m[3][0], m[3][1], m[3][2]);
+            const double distM = vsg::length(posEcef - tacviewCamera_.eyeEcef);
+            const double reach = (slotModel && slotModel->shape.valid && slotModel->shape.reach() > 0.2)
+                                     ? slotModel->shape.reach()
+                                     : 7.5;
+            const bool isMissile = (i < slotForce_.size() && slotForce_[i] == TacviewForce::Weapon) ||
+                                   (slotModel && slotModel->shape.valid &&
+                                    (!slotModel->shape.rockets.empty() || reach < 3.5));
+            visualScale = computeTacviewScale(distM, tacviewCamera_.fovYRad, tacviewCamera_.viewportHeightPx, reach, isMissile);
+        }
+        if (i < slotVisualScale_.size()) slotVisualScale_[i] = visualScale;
+        transforms_[i]->matrix = (visualScale > 1.0005) ? (m * vsg::scale(visualScale, visualScale, visualScale)) : m;
         if (i < segTransforms_.size()) segTransforms_[i]->matrix = m;
+        if (tacviewEnabled_) {
+            updateTacviewUbo(i);
+            if (i < storeSwitch_.size()) {
+                storeSwitch_[i]->children[0].mask = (visible(i) && visualScale <= 1.8) ? onMask_[i] : vsg::MASK_OFF;
+            }
+            for (std::size_t tj = 0; tj < pose.tacviewTransforms.size() && tj < pose.tacviewJoints.size(); ++tj) {
+                Joint& tjnt = pose.tacviewJoints[tj];
+                if (tjnt.kind == Joint::BreakCap) {
+                    const bool showCap = !sectionOnly_[i].empty()
+                                             ? (tjnt.section == sectionOnly_[i] || tjnt.section.empty())
+                                             : (!sectionsGone_[i].empty() && (tjnt.section == "centre" || tjnt.section.empty()));
+                    pose.tacviewTransforms[tj]->matrix = showCap ? tjnt.rest : vsg::scale(0.0, 0.0, 0.0);
+                    continue;
+                }
+                if (tjnt.kind == Joint::Fin) {
+                    tjnt.finAngleRad = std::numeric_limits<double>::quiet_NaN();
+                    if (i < finAngles_.size()) {
+                        const auto found = finAngles_[i].find(tjnt.finId);
+                        if (found != finAngles_[i].end()) tjnt.finAngleRad = found->second;
+                    }
+                } else if (tjnt.kind == Joint::Station) {
+                    const auto& shown = stationsShown_[i];
+                    tjnt.shown = std::find(shown.begin(), shown.end(), tjnt.station) != shown.end();
+                } else if (tjnt.kind == Joint::BayDoor) {
+                    const auto at = bayOpen_[i].find(tjnt.bay);
+                    tjnt.opening = at == bayOpen_[i].end() ? 0.0 : at->second;
+                } else if (tjnt.kind == Joint::Tailhook) {
+                    tjnt.opening = i < tailhookPos_.size() ? tailhookPos_[i] : 0.0;
+                } else if (tjnt.kind == Joint::Section) {
+                    const auto& gone = sectionsGone_[i];
+                    const bool hidden = !sectionOnly_[i].empty()
+                                            ? tjnt.section != sectionOnly_[i]
+                                            : std::find(gone.begin(), gone.end(), tjnt.section) != gone.end();
+                    if (hidden) {
+                        pose.tacviewTransforms[tj]->matrix = vsg::scale(0.0, 0.0, 0.0);
+                        continue;
+                    }
+                }
+                pose.tacviewTransforms[tj]->matrix = tjnt.matrix(states[i]);
+            }
+        }
 
         std::array<double, sim::VehicleState::kMaxWheels> legOleoLiftM{};
         std::array<WheelContactSolution, sim::VehicleState::kMaxWheels> legContact{};
@@ -3072,7 +3251,8 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                     ry = rz = 0.5 * at->second.exitDiameterM;
                 }
             }
-            const bool shows = visible(i) && !states[i].crashed &&
+            const bool hideAllFlames = tacviewEnabled_ || suppressStaticExhaust_;
+            const bool shows = !hideAllFlames && visible(i) && !states[i].crashed &&
                                exhaust_->set(i, static_cast<std::size_t>(flame), ry, rz, states[i], logicalEngine, kind, propExt, &joint.inModel);
             // where it runs from: its node at rest in the body, the body in the world
             if (shows) shownFlames_.push_back({static_cast<std::uint32_t>(i * Exhaust::kPerSlot + static_cast<std::size_t>(flame)), m * joint.inModel});
@@ -3080,7 +3260,7 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
             pose.flameSwitches[j]->children[1].mask = shows ? render::Viewer::kNotInPrepass : vsg::MASK_OFF;
         }
         // B-59: manifest-placed turboshaft / turboprop / piston exhaust stacks (heat-haze shimmer via WingVapour)
-        if (exhaust_ && exhaustOn_ && !pose.placedFlames.empty() && sectionOnly_[i].empty()) {
+        if (exhaust_ && exhaustOn_ && !tacviewEnabled_ && !suppressStaticExhaust_ && !pose.placedFlames.empty() && sectionOnly_[i].empty()) {
             for (const auto& pf : pose.placedFlames) {
                 if (pf.flameSlot < 0) continue;
                 Exhaust::Kind kind;
@@ -3106,24 +3286,201 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
 
 const Exhaust* VehicleVisuals::exhaustData() const noexcept { return exhaust_ && exhaust_->valid() ? exhaust_.get() : nullptr; }
 
+void VehicleVisuals::updateFlameSwitches() {
+    const bool hideAll = tacviewEnabled_ || suppressStaticExhaust_;
+    for (auto& pose : poses_) {
+        for (auto& sw : pose.flameSwitches) {
+            if (!sw || sw->children.size() < 2) continue;
+            sw->children[0].mask = (!hideAll && !exhaustOn_) ? vsg::MASK_ALL : vsg::MASK_OFF;
+            if (hideAll || !exhaustOn_) sw->children[1].mask = vsg::MASK_OFF;
+        }
+    }
+}
+
 void VehicleVisuals::setExhaust(bool on) {
     on = on && exhaust_ && exhaust_->valid();
     if (on == exhaustOn_) return;
     exhaustOn_ = on;
-    for (auto& pose : poses_)
-        for (auto& sw : pose.flameSwitches)
-            if (sw) {
-                sw->children[0].mask = on ? vsg::MASK_OFF : vsg::MASK_ALL; // the model's own flame
-                if (!on) sw->children[1].mask = vsg::MASK_OFF;
+    updateFlameSwitches();
+}
+
+void VehicleVisuals::setSuppressStaticExhaust(bool suppress) {
+    if (suppress == suppressStaticExhaust_) return;
+    suppressStaticExhaust_ = suppress;
+    updateFlameSwitches();
+}
+
+double VehicleVisuals::computeTacviewScale(double distanceM,
+                                           double fovYRad,
+                                           double viewportHeightPx,
+                                           double refRadiusM,
+                                           bool isMissile) noexcept {
+    if (!std::isfinite(distanceM) || distanceM <= 240.0) return 1.0;
+    const double safeFov = std::clamp(std::isfinite(fovYRad) ? fovYRad : 0.7853981633974483, 0.08, 2.2);
+    const double safeH = std::clamp(std::isfinite(viewportHeightPx) ? viewportHeightPx : 1080.0, 240.0, 8640.0);
+    const double safeR = std::max(std::isfinite(refRadiusM) ? refRadiusM : 7.5, 1.35);
+
+    // DPI-consistent visual span: 56 px on 1080p (~112 px on 4K) for fighters,
+    // 68 px for heavy AWACS/tankers (refRadiusM > 14 m), 36 px for missiles, with gentle
+    // perspective range cue so closer entities read naturally larger than distant horizon contacts.
+    double baseTargetPx = isMissile ? 36.0 : (safeR > 14.0 ? 68.0 : 56.0);
+    const double rangeFrac = std::clamp((distanceM - 2000.0) / 55000.0, 0.0, 1.0);
+    const double depthCue = 1.08 - 0.20 * rangeFrac;
+    const double dpiScale = std::clamp(safeH / 1080.0, 0.75, 2.5);
+    const double targetFrac = (baseTargetPx * depthCue * dpiScale) / safeH;
+
+    // Projected span = (2 * R * s) / (2 * d * tan(fovY / 2)) = targetFrac => s = d * tan(fovY/2) * targetFrac / R
+    const double rawScale = (distanceM * std::tan(0.5 * safeFov) * targetFrac) / safeR;
+    const double clamped = std::clamp(rawScale, 1.0, 120.0);
+
+    // Smooth C1 ramp from 240 m to 480 m so carrier deck & close formation stay strictly 1:1
+    const double u = std::clamp((distanceM - 240.0) / 240.0, 0.0, 1.0);
+    const double taper = u * u * (3.0 - 2.0 * u);
+    return 1.0 + (clamped - 1.0) * taper;
+}
+
+TacviewForce VehicleVisuals::classifyTacviewForce(const std::string& faction,
+                                                  const std::string& role,
+                                                  const std::string& type) noexcept {
+    auto lower = [](std::string s) {
+        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    const std::string f = lower(faction);
+    const std::string r = lower(role);
+    const std::string t = lower(type);
+    const std::string comb = f + " " + t;
+    if (r == "missile" || r == "weapon" || r == "munitions" || r == "bomb" ||
+        comb.find("aim120") != std::string::npos || comb.find("aim9") != std::string::npos ||
+        comb.find("aim54") != std::string::npos || comb.find("aim7") != std::string::npos ||
+        comb.find("pl15") != std::string::npos || comb.find("pl10") != std::string::npos ||
+        comb.find("pl12") != std::string::npos || comb.find("r77") != std::string::npos ||
+        comb.find("r73") != std::string::npos || comb.find("r27") != std::string::npos ||
+        comb.find("agm") != std::string::npos || comb.find("gbu") != std::string::npos ||
+        comb.find("mk8") != std::string::npos || comb.find("missile") != std::string::npos) {
+        return TacviewForce::Weapon;
+    }
+    auto hasWord = [](const std::string& hay, const char* word) {
+        const std::size_t wlen = std::char_traits<char>::length(word);
+        std::size_t pos = 0;
+        while ((pos = hay.find(word, pos)) != std::string::npos) {
+            const bool leftOk = (pos == 0) || !std::isalpha(static_cast<unsigned char>(hay[pos - 1]));
+            const bool rightOk = (pos + wlen >= hay.size()) || !std::isalpha(static_cast<unsigned char>(hay[pos + wlen]));
+            if (leftOk && rightOk) return true;
+            pos += wlen;
+        }
+        return false;
+    };
+    if (hasWord(f, "red") || f.find("hostile") != std::string::npos ||
+        f.find("enemy") != std::string::npos || f.find("opfor") != std::string::npos ||
+        f.find("bandit") != std::string::npos || f.find("aggressor") != std::string::npos ||
+        f.find("dragon") != std::string::npos || f.find("flanker") != std::string::npos ||
+        f.find("fulcrum") != std::string::npos || f.find("felon") != std::string::npos ||
+        f.find("plaaf") != std::string::npos || f.find("ruaf") != std::string::npos) {
+        return TacviewForce::Red;
+    }
+    if (hasWord(f, "blue") || f.find("friendly") != std::string::npos ||
+        hasWord(f, "ally") || f.find("allied") != std::string::npos ||
+        f.find("blufor") != std::string::npos || f.find("viper") != std::string::npos ||
+        f.find("eagle") != std::string::npos || f.find("raptor") != std::string::npos ||
+        f.find("hornet") != std::string::npos || f.find("growler") != std::string::npos ||
+        f.find("wedgetail") != std::string::npos || f.find("hawkeye") != std::string::npos ||
+        f.find("tanker") != std::string::npos || hasWord(f, "usn") || hasWord(f, "usaf")) {
+        return TacviewForce::Blue;
+    }
+    // Fallback to airframe type family when callsign carries no side prefix
+    if (t.find("su27") != std::string::npos || t.find("su30") != std::string::npos ||
+        t.find("su35") != std::string::npos || t.find("su57") != std::string::npos ||
+        t.find("su25") != std::string::npos || t.find("mig29") != std::string::npos ||
+        t.find("j10") != std::string::npos || t.find("j11") != std::string::npos ||
+        t.find("j15") != std::string::npos || t.find("j16") != std::string::npos ||
+        t.find("j20") != std::string::npos || t.find("kj500") != std::string::npos ||
+        t.find("h6k") != std::string::npos || t.find("il78") != std::string::npos) {
+        return TacviewForce::Red;
+    }
+    if (t.find("f22") != std::string::npos || t.find("f35") != std::string::npos ||
+        t.find("fa18") != std::string::npos || t.find("ea18") != std::string::npos ||
+        t.find("f15") != std::string::npos || t.find("f16") != std::string::npos ||
+        t.find("e7a") != std::string::npos || t.find("e3g") != std::string::npos ||
+        t.find("e2d") != std::string::npos || t.find("kc135") != std::string::npos ||
+        t.find("kc46") != std::string::npos || t.find("b2a") != std::string::npos ||
+        t.find("b52") != std::string::npos || t.find("c17a") != std::string::npos) {
+        return TacviewForce::Blue;
+    }
+    return TacviewForce::Neutral;
+}
+
+void VehicleVisuals::buildSlotTacviewNode(std::size_t index, const Model& m) {
+    if (index >= poses_.size() || index >= highlight_.size()) return;
+    Pose& pose = poses_[index];
+    pose.tacviewNode.reset();
+    pose.tacviewState.reset();
+    pose.tacviewUbo.reset();
+    pose.tacviewJoints.clear();
+    pose.tacviewTransforms.clear();
+
+    auto& children = highlight_[index]->children;
+    while (children.size() < 3) highlight_[index]->addChild(false, children[0].node);
+
+    vsg::ref_ptr<vsg::Node> geom = m.tacviewGeometry ? m.tacviewGeometry : default_.tacviewGeometry;
+    const Rig& rig = m.tacviewGeometry ? m.tacviewRig : default_.tacviewRig;
+    if (geom && tacviewShaders_ && tacviewShaders_->valid()) {
+        vsg::ref_ptr<vsg::Node> slotGeom = geom;
+        if (!rig.joints.empty()) {
+            if (auto copy = rig.copy(geom, pose.tacviewTransforms)) {
+                pose.tacviewNode = slotGeom = copy;
+                pose.tacviewJoints = rig.joints;
             }
+        }
+        const TacviewForce force = index < slotForce_.size() ? slotForce_[index] : TacviewForce::Neutral;
+        const bool isSel = (static_cast<int>(index) == selected_);
+        pose.tacviewState = tacviewShaders_->createEntityInstance(slotGeom, pose.tacviewUbo, force, isSel);
+        if (pose.tacviewState && compiler_ && !compiler_(pose.tacviewState)) {
+            LOG_WARN("world") << "could not compile Tacview 3-D entity state for slot " << index;
+        }
+    }
+    children[2].node = pose.tacviewState ? vsg::ref_ptr<vsg::Node>(pose.tacviewState) : children[0].node;
+}
+
+void VehicleVisuals::updateTacviewUbo(std::size_t index) {
+    if (index >= poses_.size() || !poses_[index].tacviewUbo) return;
+    const TacviewForce force = index < slotForce_.size() ? slotForce_[index] : TacviewForce::Neutral;
+    const bool isSel = (static_cast<int>(index) == selected_);
+    const float scale = static_cast<float>(index < slotVisualScale_.size() ? slotVisualScale_[index] : 1.0);
+    TacviewEntityShaderLibrary::writeEntityUbo(*poses_[index].tacviewUbo, force, isSel, scale);
+}
+
+void VehicleVisuals::setTacviewMode(bool enabled, const TacviewCamera& camera) {
+    tacviewCamera_ = camera;
+    if (enabled == tacviewEnabled_) return;
+    tacviewEnabled_ = enabled;
+    if (!tacviewEnabled_) {
+        std::fill(slotVisualScale_.begin(), slotVisualScale_.end(), 1.0);
+    }
+    for (std::size_t i = 0; i < highlight_.size(); ++i) {
+        applySwitch(i);
+        if (tacviewEnabled_) updateTacviewUbo(i);
+    }
+    updateFlameSwitches();
+}
+
+void VehicleVisuals::setSlotForce(std::size_t index, TacviewForce force) {
+    if (index >= slotForce_.size()) return;
+    if (slotForce_[index] == force) return;
+    slotForce_[index] = force;
+    updateTacviewUbo(index);
 }
 
 void VehicleVisuals::applySwitch(std::size_t index) {
     auto& sw = highlight_[index];
     const bool drawn = visible(index);
-    const std::size_t on = static_cast<int>(index) == selected_ ? 1 : 0;
+    std::size_t on = static_cast<int>(index) == selected_ ? 1 : 0;
+    if (tacviewEnabled_ && sw->children.size() > 2) on = 2;
     for (std::size_t i = 0; i < sw->children.size(); ++i) sw->children[i].mask = (drawn && i == on) ? onMask_[index] : vsg::MASK_OFF;
-    if (index < storeSwitch_.size()) storeSwitch_[index]->children[0].mask = drawn ? onMask_[index] : vsg::MASK_OFF;
+    if (index < storeSwitch_.size()) {
+        const bool hideStores = tacviewEnabled_ && index < slotVisualScale_.size() && slotVisualScale_[index] > 1.8;
+        storeSwitch_[index]->children[0].mask = (drawn && !hideStores) ? onMask_[index] : vsg::MASK_OFF;
+    }
     // The segmentation copy is never highlighted, but it hides and masks alike.
     if (index < segSwitch_.size()) segSwitch_[index]->children[0].mask = drawn ? onMask_[index] : vsg::MASK_OFF;
 }
@@ -3138,8 +3495,14 @@ void VehicleVisuals::setSelected(int index) {
     if (selected_ == index) return;
     const int previous = selected_;
     selected_ = index;
-    if (previous >= 0 && static_cast<std::size_t>(previous) < highlight_.size()) applySwitch(static_cast<std::size_t>(previous));
-    if (selected_ >= 0 && static_cast<std::size_t>(selected_) < highlight_.size()) applySwitch(static_cast<std::size_t>(selected_));
+    if (previous >= 0 && static_cast<std::size_t>(previous) < highlight_.size()) {
+        applySwitch(static_cast<std::size_t>(previous));
+        updateTacviewUbo(static_cast<std::size_t>(previous));
+    }
+    if (selected_ >= 0 && static_cast<std::size_t>(selected_) < highlight_.size()) {
+        applySwitch(static_cast<std::size_t>(selected_));
+        updateTacviewUbo(static_cast<std::size_t>(selected_));
+    }
 }
 
 void VehicleVisuals::setVisible(std::size_t index, bool visible) {
