@@ -4,9 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
-#include <thread>
-
-#include <chrono>
+#include <cmath>
 #include <thread>
 
 #include "foundation/core/Log.h"
@@ -456,16 +454,127 @@ VkExtent2D Viewer::resolveActiveRenderExtent(VkExtent2D swapExtent) const noexce
     return VkExtent2D{w, h};
 }
 
+SceneViewportRect Viewer::resolveSceneViewportRect(SceneViewportRect requested, VkExtent2D swapExtent) noexcept {
+    if (swapExtent.width == 0u || swapExtent.height == 0u) return SceneViewportRect{};
+    if (requested.width == 0u || requested.height == 0u) {
+        return SceneViewportRect{0u, 0u, swapExtent.width, swapExtent.height};
+    }
+    constexpr std::uint32_t kMinSceneViewportDim = 64u;
+    const std::uint32_t minW = std::min(kMinSceneViewportDim, swapExtent.width);
+    const std::uint32_t minH = std::min(kMinSceneViewportDim, swapExtent.height);
+    const std::uint32_t x = std::min(requested.x, swapExtent.width - minW);
+    const std::uint32_t y = std::min(requested.y, swapExtent.height - minH);
+    const std::uint32_t w = std::clamp(requested.width, minW, swapExtent.width - x);
+    const std::uint32_t h = std::clamp(requested.height, minH, swapExtent.height - y);
+    return SceneViewportRect{x, y, w, h};
+}
+
+SceneViewportRect Viewer::mapViewportToRenderExtent(SceneViewportRect swapRect, VkExtent2D swapExtent,
+                                                    VkExtent2D renderExtent) noexcept {
+    if (renderExtent.width == 0u || renderExtent.height == 0u) return SceneViewportRect{};
+    if (swapExtent.width == 0u || swapExtent.height == 0u || swapRect.width == 0u || swapRect.height == 0u) {
+        return SceneViewportRect{0u, 0u, renderExtent.width, renderExtent.height};
+    }
+    if (renderExtent.width == swapExtent.width && renderExtent.height == swapExtent.height) {
+        const std::uint32_t x = std::min(swapRect.x, renderExtent.width - 1u);
+        const std::uint32_t y = std::min(swapRect.y, renderExtent.height - 1u);
+        const std::uint32_t w = std::clamp(swapRect.width, 1u, renderExtent.width - x);
+        const std::uint32_t h = std::clamp(swapRect.height, 1u, renderExtent.height - y);
+        return SceneViewportRect{x, y, w, h};
+    }
+    const double scaleX = static_cast<double>(renderExtent.width) / static_cast<double>(swapExtent.width);
+    const double scaleY = static_cast<double>(renderExtent.height) / static_cast<double>(swapExtent.height);
+    const std::int64_t x0I = std::llround(static_cast<double>(swapRect.x) * scaleX);
+    const std::int64_t y0I = std::llround(static_cast<double>(swapRect.y) * scaleY);
+    const std::int64_t x1I = std::llround(static_cast<double>(swapRect.x + swapRect.width) * scaleX);
+    const std::int64_t y1I = std::llround(static_cast<double>(swapRect.y + swapRect.height) * scaleY);
+    const std::uint32_t x0 = static_cast<std::uint32_t>(
+        std::clamp<std::int64_t>(x0I, 0, static_cast<std::int64_t>(renderExtent.width - 1u)));
+    const std::uint32_t y0 = static_cast<std::uint32_t>(
+        std::clamp<std::int64_t>(y0I, 0, static_cast<std::int64_t>(renderExtent.height - 1u)));
+    const std::uint32_t x1 = static_cast<std::uint32_t>(
+        std::clamp<std::int64_t>(x1I, static_cast<std::int64_t>(x0 + 1u), static_cast<std::int64_t>(renderExtent.width)));
+    const std::uint32_t y1 = static_cast<std::uint32_t>(
+        std::clamp<std::int64_t>(y1I, static_cast<std::int64_t>(y0 + 1u), static_cast<std::int64_t>(renderExtent.height)));
+    return SceneViewportRect{x0, y0, x1 - x0, y1 - y0};
+}
+
+bool Viewer::updateProjectionAspectRatio(vsg::ProjectionMatrix* projection,
+                                         std::uint32_t width, std::uint32_t height) noexcept {
+    if (!projection || width == 0u || height == 0u) return false;
+    const double aspect = static_cast<double>(width) / static_cast<double>(height);
+    if (!(aspect > 0.0) || !std::isfinite(aspect)) return false;
+    if (auto* ep = dynamic_cast<vsg::EllipsoidPerspective*>(projection)) {
+        ep->aspectRatio = aspect;
+        return true;
+    }
+    if (auto* p = dynamic_cast<vsg::Perspective*>(projection)) {
+        p->aspectRatio = aspect;
+        return true;
+    }
+    if (auto* rp = dynamic_cast<vsg::RelativeProjection*>(projection)) {
+        return updateProjectionAspectRatio(rp->projectionMatrix.get(), width, height);
+    }
+    return false;
+}
+
+void Viewer::applySceneViewport(VkExtent2D swapExtent) noexcept {
+    if (swapExtent.width == 0u || swapExtent.height == 0u) return;
+    activeRenderExtent_ = resolveActiveRenderExtent(swapExtent);
+    activeSceneViewportRect_ = resolveSceneViewportRect(requestedSceneViewportRect_, swapExtent);
+    activeRenderViewportRect_ = mapViewportToRenderExtent(activeSceneViewportRect_, swapExtent, activeRenderExtent_);
+
+    const auto& r = activeRenderViewportRect_;
+    if (r.width > 0u && r.height > 0u) {
+        if (camera_ && camera_->viewportState) {
+            camera_->viewportState->set(static_cast<std::int32_t>(r.x), static_cast<std::int32_t>(r.y), r.width, r.height);
+        }
+        if (camera_ && camera_->projectionMatrix) {
+            updateProjectionAspectRatio(camera_->projectionMatrix.get(), r.width, r.height);
+        }
+        if (prepassCamera_ && prepassCamera_->viewportState && prepassExtent_.width > 0u && prepassExtent_.height > 0u) {
+            // Map active render sub-rect into prepassExtent_ (exact (rx, ry, rw, rh) at native fullscreen and stays
+            // pixel-aligned with prepass sampling in shaders when activeRenderExtent_ != prepassExtent_).
+            const SceneViewportRect prepassRect = mapViewportToRenderExtent(r, activeRenderExtent_, prepassExtent_);
+            prepassCamera_->viewportState->set(static_cast<std::int32_t>(prepassRect.x),
+                                               static_cast<std::int32_t>(prepassRect.y),
+                                               prepassRect.width, prepassRect.height);
+        }
+        if (overGraph_) {
+            overGraph_->renderArea = VkRect2D{
+                VkOffset2D{static_cast<std::int32_t>(r.x), static_cast<std::int32_t>(r.y)},
+                VkExtent2D{r.width, r.height}};
+        }
+    }
+}
+
 void Viewer::setRenderExtent(VkExtent2D extent) noexcept {
     requestedRenderExtent_ = extent;
     if (window_) {
-        activeRenderExtent_ = resolveActiveRenderExtent(window_->extent2D());
+        applySceneViewport(window_->extent2D());
     }
 }
 
 VkExtent2D Viewer::renderExtent() const noexcept {
     if (activeRenderExtent_.width > 0u && activeRenderExtent_.height > 0u) return activeRenderExtent_;
     return window_ ? window_->extent2D() : VkExtent2D{0u, 0u};
+}
+
+void Viewer::setSceneViewportRect(std::uint32_t x, std::uint32_t y, std::uint32_t width, std::uint32_t height) noexcept {
+    requestedSceneViewportRect_ = SceneViewportRect{x, y, width, height};
+    if (window_) {
+        applySceneViewport(window_->extent2D());
+    }
+}
+
+SceneViewportRect Viewer::sceneViewportRect() const noexcept {
+    if (window_) {
+        const VkExtent2D swapExtent = window_->extent2D();
+        if (swapExtent.width > 0u && swapExtent.height > 0u) {
+            return resolveSceneViewportRect(requestedSceneViewportRect_, swapExtent);
+        }
+    }
+    return requestedSceneViewportRect_;
 }
 
 void Viewer::minimizeWindow() {
@@ -567,20 +676,49 @@ void Viewer::selectOverFramebuffer() {
     if (!window_ || !window_->visible()) return;
     const VkExtent2D extent2D = window_->extent2D();
     if (extent2D.width == 0u || extent2D.height == 0u) return;
-    activeRenderExtent_ = resolveActiveRenderExtent(extent2D);
+
+    applySceneViewport(extent2D);
 
     if (renderGraph_) {
+        // Clear the full active render target behind docks to studio obsidian (#0a0e15),
+        // while camera_->viewportState restricts 3-D world draws and scissor strictly to the sub-rect.
         renderGraph_->renderArea = VkRect2D{VkOffset2D{0, 0}, activeRenderExtent_};
         renderGraph_->previous_extent = extent2D;
     }
-    if (camera_ && camera_->viewportState && activeRenderExtent_.width > 0u && activeRenderExtent_.height > 0u) {
-        camera_->viewportState->set(0, 0, activeRenderExtent_.width, activeRenderExtent_.height);
-    }
     if (ImGui::GetCurrentContext()) {
-        // UI always renders at full swapchain / Win32 client pixel extent regardless of 3-D renderRes scaling.
+        // UI always renders at full swapchain / Win32 client pixel extent regardless of 3-D renderRes or sub-rect.
         auto& io = ImGui::GetIO();
         io.DisplaySize = ImVec2(static_cast<float>(extent2D.width), static_cast<float>(extent2D.height));
         io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+        if (!loggedDisplayMetrics_) {
+            loggedDisplayMetrics_ = true;
+            std::uint32_t clientW = extent2D.width;
+            std::uint32_t clientH = extent2D.height;
+            unsigned dpi = 96u;
+#ifdef _WIN32
+            if (auto* win32 = dynamic_cast<vsgWin32::Win32_Window*>(window_.get())) {
+                HWND hwnd = *win32;
+                RECT cr{};
+                if (hwnd && ::IsWindow(hwnd) && ::GetClientRect(hwnd, &cr)) {
+                    clientW = static_cast<std::uint32_t>(std::max<LONG>(0, cr.right - cr.left));
+                    clientH = static_cast<std::uint32_t>(std::max<LONG>(0, cr.bottom - cr.top));
+                }
+                if (HMODULE user32 = ::GetModuleHandleW(L"user32.dll")) {
+                    using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+                    if (auto fn = reinterpret_cast<GetDpiForWindowFn>(
+                            reinterpret_cast<void*>(::GetProcAddress(user32, "GetDpiForWindow")))) {
+                        if (hwnd) dpi = static_cast<unsigned>(fn(hwnd));
+                    }
+                }
+            }
+#endif
+            LOG_INFO("render") << "Display/DPI audit: winExt=" << extent2D.width << "x" << extent2D.height
+                               << ", io.DisplaySize=" << static_cast<int>(io.DisplaySize.x) << "x"
+                               << static_cast<int>(io.DisplaySize.y)
+                               << ", fbScale=" << io.DisplayFramebufferScale.x << "x" << io.DisplayFramebufferScale.y
+                               << ", clientRect=" << clientW << "x" << clientH
+                               << ", dpi=" << dpi << " (" << (dpi * 100u / 96u) << "%)";
+        }
     }
 
     if (!overGraph_ && !uiGraph_) return;
@@ -594,7 +732,10 @@ void Viewer::selectOverFramebuffer() {
         // (made anew with the swapchain: at the start and when the window is resized)
         if (overExtent_.width > 0u && overExtent_.height > 0u && camera_ && camera_->projectionMatrix &&
             (extent2D.width != overExtent_.width || extent2D.height != overExtent_.height)) {
-            camera_->projectionMatrix->changeExtent(overExtent_, extent2D);
+            if (!updateProjectionAspectRatio(camera_->projectionMatrix.get(),
+                                             activeRenderViewportRect_.width, activeRenderViewportRect_.height)) {
+                camera_->projectionMatrix->changeExtent(overExtent_, extent2D);
+            }
         }
         overExtent_ = extent2D;
         overFramebuffers_.clear();
@@ -614,7 +755,14 @@ void Viewer::selectOverFramebuffer() {
     const std::size_t index = window_->imageIndex();
     if (overGraph_) {
         if (index < overFramebuffers_.size()) overGraph_->framebuffer = overFramebuffers_[index];
-        overGraph_->renderArea = VkRect2D{VkOffset2D{0, 0}, activeRenderExtent_};
+        if (activeRenderViewportRect_.width > 0u && activeRenderViewportRect_.height > 0u) {
+            overGraph_->renderArea = VkRect2D{
+                VkOffset2D{static_cast<std::int32_t>(activeRenderViewportRect_.x),
+                           static_cast<std::int32_t>(activeRenderViewportRect_.y)},
+                VkExtent2D{activeRenderViewportRect_.width, activeRenderViewportRect_.height}};
+        } else {
+            overGraph_->renderArea = VkRect2D{VkOffset2D{0, 0}, activeRenderExtent_};
+        }
     }
     if (uiGraph_) {
         if (index < uiFramebuffers_.size()) uiGraph_->framebuffer = uiFramebuffers_[index];
@@ -648,6 +796,14 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
         projection = vsg::Perspective::create(settings_.fieldOfViewDeg, aspect, 1.0, 1.0e6);
     }
     camera_ = vsg::Camera::create(projection, lookAt_, vsg::ViewportState::create(window_->extent2D()));
+
+    const VkFormat swapFmt = window_->surfaceFormat().format;
+    const bool isSrgbSwapchain = (swapFmt == VK_FORMAT_B8G8R8A8_SRGB || swapFmt == VK_FORMAT_R8G8B8A8_SRGB ||
+                                  swapFmt == VK_FORMAT_A8B8G8R8_SRGB_PACK32);
+    // Clear the full render target behind docks to studio dark obsidian (#0a0e15).
+    window_->clearColor() = isSrgbSwapchain
+        ? vsg::vec4(0.003035f, 0.004391f, 0.007499f, 1.0f)
+        : vsg::vec4(10.0f / 255.0f, 14.0f / 255.0f, 21.0f / 255.0f, 1.0f);
 
     auto commandGraph = vsg::CommandGraph::create(window_);
     renderGraph_ = vsg::RenderGraph::create(window_);
@@ -702,10 +858,10 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
             commandGraph->addChild(uiGraph_);
         }
     } else if (imguiOverlay) {
-        activeRenderExtent_ = window_->extent2D();
+        applySceneViewport(window_->extent2D());
         renderGraph_->addChild(imguiOverlay); // same render pass, drawn last
     } else {
-        activeRenderExtent_ = window_->extent2D();
+        applySceneViewport(window_->extent2D());
     }
 
     viewer_->assignRecordAndSubmitTaskAndPresentation({commandGraph});
@@ -787,7 +943,9 @@ vsg::ref_ptr<vsg::Node> Viewer::depthPrepass(vsg::ref_ptr<vsg::ProjectionMatrix>
     VkClearValue clearColour{}, clearDepth{};
     clearDepth.depthStencil = {0.0f, 0}; // reverse depth: nothing nearer than the far plane
     graph->clearValues = {clearColour, clearDepth};
-    auto view = vsg::View::create(vsg::Camera::create(projection, lookAt_, vsg::ViewportState::create(extent)), prepassScene_);
+    prepassGraph_ = graph;
+    prepassCamera_ = vsg::Camera::create(projection, lookAt_, vsg::ViewportState::create(extent));
+    auto view = vsg::View::create(prepassCamera_, prepassScene_);
     view->mask = vsg::MASK_ALL & ~kNotInPrepass;
     graph->addChild(view);
 

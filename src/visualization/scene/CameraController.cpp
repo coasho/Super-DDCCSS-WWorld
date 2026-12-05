@@ -155,6 +155,34 @@ void CameraController::setFreeView(double latitudeDeg, double longitudeDeg, doub
     panRight_ = panUp_ = 0.0;
 }
 
+void CameraController::frameWholeEarth(double centerLatDeg, double centerLonDeg, double altitudeM) {
+    if (!ellipsoid_) return;
+    const double lat = std::isfinite(centerLatDeg) ? std::clamp(centerLatDeg, -90.0, 90.0) : 22.0;
+    const double lon = std::isfinite(centerLonDeg) ? centerLonDeg : 112.0;
+    const double alt = std::isfinite(altitudeM) ? altitudeM : 18500000.0;
+
+    mode_ = Mode::Free;
+    hasTarget_ = false;
+    transActive_ = false;
+    foldedHeadingOnDetach_ = false;
+    savedBodyViewValid_ = false;
+    resetWhileDetached_ = false;
+    heldAltitude_ = false;
+    hasPreHoldDistance_ = false;
+    zoomShare_ = 0.0;
+    panRight_ = panUp_ = 0.0;
+
+    focus_ = ellipsoid_->convertLatLongAltitudeToECEF(vsg::dvec3(lat, lon, 0.0));
+    lastTargetPos_ = focus_;
+    distance_ = targetDistance_ = std::clamp(alt, kMinDistanceDetached, kMaxDistance);
+    azimuth_ = kPi; // North up on screen
+    elevation_ = detachedElevation_;
+
+    if (lookAt_) {
+        update(nullptr, 0.0);
+    }
+}
+
 void CameraController::setChaseOffset(double distanceM, double elevationDeg, double azimuthDeg) {
     // update() holds it off the followed vehicle by that vehicle's size
     defaultDistance_ = distance_ = targetDistance_ = std::clamp(distanceM, kMinDistanceSmallest, kMaxDistance);
@@ -238,17 +266,75 @@ void CameraController::resetView() noexcept {
 /// Vulkan's NDC, whose y points down; anything unprojecting through the
 /// projection matrix has to negate ny first.
 void CameraController::normalised(int x, int y, double& nx, double& ny) const {
+    double vpX = 0.0, vpY = 0.0;
     double w = 1.0, h = 1.0;
     if (inputWidth_ > 1u && inputHeight_ > 1u) {
+        vpX = static_cast<double>(inputX_);
+        vpY = static_cast<double>(inputY_);
         w = static_cast<double>(inputWidth_);
         h = static_cast<double>(inputHeight_);
     } else if (camera_) {
         const VkViewport vp = camera_->getViewport();
-        if (vp.width > 1.0f) w = vp.width;
-        if (vp.height > 1.0f) h = vp.height;
+        if (vp.width > 1.0f) {
+            vpX = static_cast<double>(vp.x);
+            w = static_cast<double>(vp.width);
+        }
+        if (vp.height > 1.0f) {
+            vpY = static_cast<double>(vp.y);
+            h = static_cast<double>(vp.height);
+        }
     }
-    nx = (2.0 * x - w) / w;
-    ny = (h - 2.0 * y) / h;
+    const double localX = static_cast<double>(x) - vpX;
+    const double localY = static_cast<double>(y) - vpY;
+    nx = (2.0 * localX - w) / w;
+    ny = (h - 2.0 * localY) / h;
+}
+
+bool CameraController::isOrbitalGlobeDistance() const noexcept {
+    if (!detached()) return false;
+    const double radius = vsg::length(focus_);
+    return radius > 1.0 && distance_ >= kFrameToRadii * radius;
+}
+
+void CameraController::orbitGlobe(double dxNdc, double dyNdc) {
+    const double radius = vsg::length(focus_);
+    if (radius < 1.0) return;
+    savedBodyViewValid_ = false;
+    resetWhileDetached_ = false;
+
+    double tanHalfX = 0.48, tanHalfY = 0.27;
+    if (camera_ && camera_->projectionMatrix) {
+        const vsg::dmat4 proj = camera_->projectionMatrix->transform();
+        if (std::abs(proj[0][0]) > 1e-4) tanHalfX = std::clamp(1.0 / std::abs(proj[0][0]), 0.1, 4.0);
+        if (std::abs(proj[1][1]) > 1e-4) tanHalfY = std::clamp(1.0 / std::abs(proj[1][1]), 0.1, 4.0);
+    }
+    const double radPerNdcX = std::clamp((distance_ * tanHalfX) / radius, 0.35, 1.8);
+    const double radPerNdcY = std::clamp((distance_ * tanHalfY) / radius, 0.35, 1.8);
+
+    vsg::dvec3 east, north, up;
+    localFrame(focus_, east, north, up);
+    vsg::dvec3 right = viewRight_ - up * vsg::dot(viewRight_, up);
+    vsg::dvec3 screenUp = viewUp_ - up * vsg::dot(viewUp_, up);
+    if (vsg::length(right) < 1e-6) right = east;
+    if (vsg::length(screenUp) < 1e-6) screenUp = north;
+    right = vsg::normalize(right);
+    screenUp = vsg::normalize(screenUp);
+
+    const vsg::dvec3 tangent = -right * (dxNdc * radPerNdcX) - screenUp * (dyNdc * radPerNdcY);
+    const double angle = vsg::length(tangent);
+    if (!(angle > 1e-9)) return;
+
+    const vsg::dvec3 axis = vsg::normalize(vsg::cross(focus_, tangent));
+    vsg::dvec3 rotated = vsg::rotate(angle, axis) * focus_;
+    if (!heldAltitude_ && ellipsoid_) {
+        vsg::dvec3 lla = ellipsoid_->convertECEFToLatLongAltitude(rotated);
+        lla.z = 0.0;
+        if (ground_) {
+            if (auto h = ground_(lla.x * kDeg, lla.y * kDeg)) lla.z = *h;
+        }
+        rotated = ellipsoid_->convertLatLongAltitudeToECEF(lla);
+    }
+    moveFocusTo(rotated, Carry::WithGround);
 }
 
 void CameraController::rotate(double dxNdc, double dyNdc) {
@@ -355,7 +441,10 @@ void CameraController::moveFocus(int x0Px, int y0Px, int x1Px, int y1Px, double 
         vsg::dvec3 right = viewRight_ - up * vsg::dot(viewRight_, up);
         vsg::dvec3 ahead = viewForward_ - up * vsg::dot(viewForward_, up);
         if (vsg::length(right) < 1e-6) right = east;
-        if (vsg::length(ahead) < 1e-6) ahead = north;
+        if (vsg::length(ahead) < 1e-6) {
+            ahead = viewUp_ - up * vsg::dot(viewUp_, up);
+            if (vsg::length(ahead) < 1e-6) ahead = north;
+        }
         right = vsg::normalize(right);
         ahead = vsg::normalize(ahead);
         double tanHalfX = 0.74, tanHalfY = 0.42;
@@ -450,8 +539,12 @@ void CameraController::apply(vsg::MoveEvent& e) {
         // Right drag (or space + left drag) pans horizontally in Free/detached mode.
         if (detached()) moveFocus(prevX, prevY, e.x, e.y, dx, dy);
         e.handled = true;
-    } else if ((leftDown_ && (e.mask & vsg::BUTTON_MASK_1)) || (middleDown_ && (e.mask & vsg::BUTTON_MASK_2))) {
-        rotate(dx, dy); // left drag rotates the view around the focus (the middle button too)
+    } else if (leftDown_ && (e.mask & vsg::BUTTON_MASK_1)) {
+        if (isOrbitalGlobeDistance()) orbitGlobe(dx, dy);
+        else rotate(dx, dy);
+        e.handled = true;
+    } else if (middleDown_ && (e.mask & vsg::BUTTON_MASK_2)) {
+        rotate(dx, dy); // middle drag rotates the view around the focus
         e.handled = true;
     }
 }
@@ -800,7 +893,7 @@ void CameraController::update(const sim::VehicleState* target, double dtSeconds)
 
         if (const double radius = vsg::length(pos); radius > 1.0) {
             const double s = std::clamp((distance_ / radius - kFrameFromRadii) / (kFrameToRadii - kFrameFromRadii), 0.0, 1.0);
-            if (s > 0.0) elevation = std::max(elevation, s * s * (3.0 - 2.0 * s) * kMaxElevation);
+            if (s > 0.0) elevation = std::max(elevation, s * s * (3.0 - 2.0 * s) * (0.5 * kPi));
         }
 
         shownElevation_ = elevation;
@@ -808,12 +901,12 @@ void CameraController::update(const sim::VehicleState* target, double dtSeconds)
         const vsg::dvec3 dir = horizontal * std::cos(elevation) + up * std::sin(elevation);
         dstForward = -dir;
         dstRight = vsg::cross(dstForward, up);
-        if (vsg::length(dstRight) < 1e-6) dstRight = east;
+        if (vsg::length(dstRight) < 1e-6) dstRight = -east * std::cos(az) + north * std::sin(az);
         dstRight = vsg::normalize(dstRight);
         dstScreenUp = vsg::normalize(vsg::cross(dstRight, dstForward));
         dstCenter = pos + dstRight * panRight_ + dstScreenUp * panUp_;
         dstEye = dstCenter + dir * distance_;
-        dstUp = up;
+        dstUp = dstScreenUp;
     }
 
     if (transActive_) {

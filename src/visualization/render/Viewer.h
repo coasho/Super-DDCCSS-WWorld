@@ -12,6 +12,19 @@ class RenderImGui;
 
 namespace fsim::render {
 
+/// Swapchain-pixel sub-rectangle for 3-D scene rendering (all zeros = full swapchain extent).
+struct SceneViewportRect {
+    std::uint32_t x = 0;
+    std::uint32_t y = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+
+    bool operator==(const SceneViewportRect& rhs) const noexcept {
+        return x == rhs.x && y == rhs.y && width == rhs.width && height == rhs.height;
+    }
+    bool operator!=(const SceneViewportRect& rhs) const noexcept { return !(*this == rhs); }
+};
+
 struct ViewerSettings {
     std::string title = "flightsim";
     std::uint32_t width = 1600;
@@ -80,6 +93,18 @@ public:
     void setRenderExtent(VkExtent2D extent) noexcept;
     /// Currently active 3-D render extent (equals swapchain extent at native 4K or when blitting is unavailable).
     VkExtent2D renderExtent() const noexcept;
+    /// Restrict 3-D rendering (VkViewport, VkRect2D scissor, projection aspect, depth prepass, overPass) to a swapchain-pixel
+    /// sub-rectangle. Passing {0, 0, 0, 0} (or zero width/height) resets to the full swapchain extent.
+    void setSceneViewportRect(std::uint32_t x, std::uint32_t y, std::uint32_t width, std::uint32_t height) noexcept;
+    /// Active 3-D scene viewport sub-rectangle in swapchain pixels (full swapchain when unset and window exists).
+    SceneViewportRect sceneViewportRect() const noexcept;
+
+    /// Pure resolution helpers (also unit-testable without a Vulkan window).
+    static SceneViewportRect resolveSceneViewportRect(SceneViewportRect requested, VkExtent2D swapExtent) noexcept;
+    static SceneViewportRect mapViewportToRenderExtent(SceneViewportRect swapRect, VkExtent2D swapExtent,
+                                                       VkExtent2D renderExtent) noexcept;
+    static bool updateProjectionAspectRatio(vsg::ProjectionMatrix* projection,
+                                            std::uint32_t width, std::uint32_t height) noexcept;
 
     /// Also draw `subgraph` (the vehicles) with the scene's camera before the
     /// frame's render pass, into a depth image of its own at the window's size
@@ -152,6 +177,7 @@ public:
 private:
     vsg::ref_ptr<vsg::Node> depthPrepass(vsg::ref_ptr<vsg::ProjectionMatrix> projection);
     VkExtent2D resolveActiveRenderExtent(VkExtent2D swapExtent) const noexcept;
+    void applySceneViewport(VkExtent2D swapExtent) noexcept;
     void selectOverFramebuffer();
 
     ViewerSettings settings_;
@@ -165,6 +191,8 @@ private:
     vsg::ref_ptr<vsg::ImageInfo> prepassDepth_;
     vsg::ref_ptr<vsg::ImageView> prepassColourView_, prepassDepthView_;
     VkExtent2D prepassExtent_{};
+    vsg::ref_ptr<vsg::Camera> prepassCamera_;
+    vsg::ref_ptr<vsg::RenderGraph> prepassGraph_;
     vsg::ref_ptr<vsg::Switch> prepassSwitch_;
     // the pass over the scene: its render pass (the swapchain image and the resolved depth, both loaded), a
     // framebuffer per swapchain image (remade when the swapchain is), the copy of the scene's colour
@@ -181,6 +209,10 @@ private:
     bool blitSupported_ = false;
     VkExtent2D requestedRenderExtent_{0u, 0u};
     VkExtent2D activeRenderExtent_{0u, 0u};
+    SceneViewportRect requestedSceneViewportRect_{};
+    SceneViewportRect activeSceneViewportRect_{};
+    SceneViewportRect activeRenderViewportRect_{};
+    bool loggedDisplayMetrics_ = false;
     vsg::ref_ptr<vsg::RenderGraph> renderGraph_;
     vsg::ref_ptr<vsg::RenderPass> overPass_;
     vsg::ref_ptr<vsg::RenderGraph> overGraph_;

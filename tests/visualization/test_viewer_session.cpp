@@ -13,6 +13,8 @@
 #include "foundation/transport/Recording.h"
 #include "foundation/transport/TacticalOverlaySegmentV1.h"
 #include "foundation/transport/WorldPublisher.h"
+#include "visualization/render/Viewer.h"
+#include "visualization/scene/CameraController.h"
 #include "visualization/ui/ViewerControls.h"
 
 #include <vsg/maths/transform.h>
@@ -519,4 +521,277 @@ TEST_CASE("TacticalHudBuilder enforces zero god-view and skips fake range dots f
     CHECK(arhLabels[1].text.find("red_su27") == std::string::npos);
 
     builder.reset();
+}
+
+TEST_CASE("Viewer SceneViewportRect clamps safely, maps proportionally, and updates projection aspect ratio",
+          "[viewer][camera][viewport]") {
+    // 1. Default windowless Viewer round-trips requested rect and resets cleanly on {0,0,0,0}.
+    render::Viewer headlessViewer;
+    CHECK(headlessViewer.sceneViewportRect() == render::SceneViewportRect{0u, 0u, 0u, 0u});
+    headlessViewer.setSceneViewportRect(1280u, 72u, 1920u, 1740u);
+    CHECK(headlessViewer.sceneViewportRect() == render::SceneViewportRect{1280u, 72u, 1920u, 1740u});
+    headlessViewer.setSceneViewportRect(0u, 0u, 0u, 0u);
+    CHECK(headlessViewer.sceneViewportRect() == render::SceneViewportRect{0u, 0u, 0u, 0u});
+
+    // 2. Full swapchain backward compatibility when unset ({0,0,0,0}) or zero width/height.
+    const VkExtent2D swap4k{3840u, 2160u};
+    CHECK(render::Viewer::resolveSceneViewportRect({0u, 0u, 0u, 0u}, swap4k) ==
+          render::SceneViewportRect{0u, 0u, 3840u, 2160u});
+    CHECK(render::Viewer::resolveSceneViewportRect({1280u, 72u, 1920u, 1740u}, swap4k) ==
+          render::SceneViewportRect{1280u, 72u, 1920u, 1740u});
+
+    // 3. Minimum 64x64 clamping and out-of-bounds clamping stay strictly within swapchain extent.
+    CHECK(render::Viewer::resolveSceneViewportRect({500u, 300u, 12u, 20u}, swap4k) ==
+          render::SceneViewportRect{500u, 300u, 64u, 64u});
+    CHECK(render::Viewer::resolveSceneViewportRect({3810u, 2140u, 200u, 200u}, swap4k) ==
+          render::SceneViewportRect{3776u, 2096u, 64u, 64u});
+    CHECK(render::Viewer::resolveSceneViewportRect({1000u, 100u, 5000u, 5000u}, swap4k) ==
+          render::SceneViewportRect{1000u, 100u, 2840u, 2060u});
+
+    // 4. Proportional mapping into native 4K and scaled 1K internal render extents.
+    const render::SceneViewportRect centerPane{1280u, 72u, 1920u, 1740u};
+    CHECK(render::Viewer::mapViewportToRenderExtent(centerPane, swap4k, swap4k) == centerPane);
+    CHECK(render::Viewer::mapViewportToRenderExtent(centerPane, swap4k, VkExtent2D{1920u, 1080u}) ==
+          render::SceneViewportRect{640u, 36u, 960u, 870u});
+    CHECK(render::Viewer::mapViewportToRenderExtent({0u, 0u, 3840u, 2160u}, swap4k, VkExtent2D{1920u, 1080u}) ==
+          render::SceneViewportRect{0u, 0u, 1920u, 1080u});
+
+    // 5. Projection aspectRatio updates cleanly for both EllipsoidPerspective and Perspective.
+    auto ellipsoid = vsg::EllipsoidModel::create();
+    auto lookAt = vsg::LookAt::create(vsg::dvec3(0.0, -2.5e7, 0.0), vsg::dvec3(0.0, 0.0, 0.0), vsg::dvec3(0.0, 0.0, 1.0));
+    auto ellProj = vsg::EllipsoidPerspective::create(lookAt, ellipsoid, 30.0, 16.0 / 9.0, 1.0e-8, 9000.0);
+    auto stdProj = vsg::Perspective::create(30.0, 16.0 / 9.0, 1.0, 1.0e6);
+    REQUIRE(render::Viewer::updateProjectionAspectRatio(ellProj.get(), 1920u, 1740u));
+    REQUIRE(render::Viewer::updateProjectionAspectRatio(stdProj.get(), 1920u, 1740u));
+    CHECK(ellProj->aspectRatio == Catch::Approx(1920.0 / 1740.0).epsilon(1e-12));
+    CHECK(stdProj->aspectRatio == Catch::Approx(1920.0 / 1740.0).epsilon(1e-12));
+}
+
+TEST_CASE("CameraController setInputViewportRect maps sub-rect orbit, pan, and zoomToMouse accurately",
+          "[viewer][camera][viewport]") {
+    constexpr int kVpX = 1280;
+    constexpr int kVpY = 72;
+    constexpr std::uint32_t kVpW = 1920u;
+    constexpr std::uint32_t kVpH = 1740u;
+
+    auto ellipsoid = vsg::EllipsoidModel::create();
+    auto lookAt = vsg::LookAt::create();
+    auto projection = vsg::EllipsoidPerspective::create(
+        lookAt, ellipsoid, 30.0, static_cast<double>(kVpW) / static_cast<double>(kVpH), 1.0e-8, 9000.0);
+    auto cam = vsg::Camera::create(projection, lookAt, vsg::ViewportState::create(kVpX, kVpY, kVpW, kVpH));
+    auto ctrl = world::CameraController::create(cam, lookAt, ellipsoid);
+
+    ctrl->setInputViewportRect(kVpX, kVpY, kVpW, kVpH);
+    CHECK(ctrl->inputViewportX() == kVpX);
+    CHECK(ctrl->inputViewportY() == kVpY);
+    CHECK(ctrl->inputViewportWidth() == kVpW);
+    CHECK(ctrl->inputViewportHeight() == kVpH);
+
+    ctrl->setFreeView(22.0, 112.0, 0.0, 25000.0, 180.0, 45.0);
+    ctrl->update(nullptr, 1.0 / 60.0);
+
+    // Cursor at exact sub-rect center must ray-intersect the camera focus point directly.
+    const int centerX = kVpX + static_cast<int>(kVpW / 2u);
+    const int centerY = kVpY + static_cast<int>(kVpH / 2u);
+    {
+        auto move = vsg::MoveEvent::create();
+        move->x = centerX;
+        move->y = centerY;
+        ctrl->apply(*move);
+        const auto hit = ctrl->groundUnderCursor();
+        REQUIRE(hit.has_value());
+        CHECK(vsg::length(*hit - ctrl->focus()) < 5.0);
+    }
+
+    // Cursor off-center inside sub-rect must zoom toward that exact surface target.
+    {
+        auto move = vsg::MoveEvent::create();
+        move->x = kVpX + static_cast<int>(kVpW * 3u / 4u);
+        move->y = kVpY + static_cast<int>(kVpH / 4u);
+        ctrl->apply(*move);
+        const auto target = ctrl->groundUnderCursor();
+        REQUIRE(target.has_value());
+        const double distBefore = vsg::length(*target - ctrl->focus());
+        REQUIRE(distBefore > 1000.0);
+
+        for (int i = 0; i < 10; ++i) {
+            auto scroll = vsg::ScrollWheelEvent::create();
+            scroll->delta = vsg::vec3(0.0f, 1.0f, 0.0f);
+            ctrl->apply(*scroll);
+            for (int f = 0; f < 30; ++f) ctrl->update(nullptr, 1.0 / 60.0);
+        }
+        const double distAfter = vsg::length(*target - ctrl->focus());
+        CHECK(distAfter < distBefore * 0.55);
+    }
+
+    // Orbit left-drag scales strictly by sub-rect width kVpW (dragging half-width = 1.0 NDC -> ~57.3 deg).
+    {
+        ctrl->setFreeView(22.0, 112.0, 0.0, 25000.0, 180.0, 45.0);
+        ctrl->update(nullptr, 1.0 / 60.0);
+        const double azBefore = ctrl->azimuthDeg();
+        auto press = vsg::ButtonPressEvent::create();
+        press->x = centerX;
+        press->y = centerY;
+        press->button = 1;
+        ctrl->apply(*press);
+
+        auto move = vsg::MoveEvent::create();
+        move->x = centerX + static_cast<int>(kVpW / 4u); // +0.5 NDC -> +0.5 rad (~28.65 deg)
+        move->y = centerY;
+        move->mask = vsg::BUTTON_MASK_1;
+        ctrl->apply(*move);
+        ctrl->update(nullptr, 1.0 / 60.0);
+
+        auto release = vsg::ButtonReleaseEvent::create();
+        release->button = 1;
+        ctrl->apply(*release);
+
+        double deltaDeg = ctrl->azimuthDeg() - azBefore;
+        while (deltaDeg > 180.0) deltaDeg -= 360.0;
+        while (deltaDeg < -180.0) deltaDeg += 360.0;
+        CHECK(deltaDeg == Catch::Approx(0.5 * 57.29577951308232).margin(0.5));
+    }
+
+    // Right-drag horizontal panning inside sub-rect grabs ground 1:1 relative to (kVpX, kVpY, kVpW, kVpH).
+    {
+        ctrl->setFreeView(22.0, 112.0, 0.0, 25000.0, 180.0, 45.0);
+        ctrl->update(nullptr, 1.0 / 60.0);
+        const vsg::dvec3 focusBefore = ctrl->focus();
+        const int startX = kVpX + static_cast<int>(kVpW / 2u);
+        const int startY = kVpY + static_cast<int>(kVpH / 2u);
+
+        auto press = vsg::ButtonPressEvent::create();
+        press->x = startX;
+        press->y = startY;
+        press->button = 3;
+        ctrl->apply(*press);
+        REQUIRE(press->handled);
+
+        auto move = vsg::MoveEvent::create();
+        move->x = startX + 240;
+        move->y = startY;
+        move->mask = vsg::BUTTON_MASK_3;
+        ctrl->apply(*move);
+        ctrl->update(nullptr, 1.0 / 60.0);
+
+        auto release = vsg::ButtonReleaseEvent::create();
+        release->button = 3;
+        ctrl->apply(*release);
+
+        const double movedM = vsg::length(ctrl->focus() - focusBefore);
+        CHECK(movedM > 1000.0);
+        CHECK(movedM < 10000.0);
+    }
+
+    // Backward-compatible setInputViewport(w, h) resets origin to (0, 0) and maps (w/2, h/2) to focus.
+    {
+        ctrl->setInputViewport(1920u, 1080u);
+        CHECK(ctrl->inputViewportX() == 0);
+        CHECK(ctrl->inputViewportY() == 0);
+        CHECK(ctrl->inputViewportWidth() == 1920u);
+        CHECK(ctrl->inputViewportHeight() == 1080u);
+
+        cam->viewportState->set(0, 0, 1920u, 1080u);
+        projection->aspectRatio = 1920.0 / 1080.0;
+        ctrl->setFreeView(22.0, 112.0, 0.0, 25000.0, 180.0, 45.0);
+        ctrl->update(nullptr, 1.0 / 60.0);
+
+        auto move = vsg::MoveEvent::create();
+        move->x = 960;
+        move->y = 540;
+        ctrl->apply(*move);
+        const auto hit = ctrl->groundUnderCursor();
+        REQUIRE(hit.has_value());
+        CHECK(vsg::length(*hit - ctrl->focus()) < 5.0);
+    }
+}
+
+TEST_CASE("CameraController frameWholeEarth frames WGS-84 globe from orbit and supports drag and sea-level zoom",
+          "[viewer][camera][earth]") {
+    auto ellipsoid = vsg::EllipsoidModel::create();
+    auto lookAt = vsg::LookAt::create();
+    auto projection = vsg::EllipsoidPerspective::create(lookAt, ellipsoid, 30.0, 1920.0 / 1740.0, 1.0e-8, 9000.0);
+    auto cam = vsg::Camera::create(projection, lookAt, vsg::ViewportState::create(1280, 72, 1920u, 1740u));
+    auto ctrl = world::CameraController::create(cam, lookAt, ellipsoid);
+    ctrl->setInputViewportRect(1280, 72, 1920u, 1740u);
+
+    constexpr double kDefaultLat = 22.0;
+    constexpr double kDefaultLon = 112.0;
+    constexpr double kDefaultAltM = 18500000.0;
+    ctrl->frameWholeEarth();
+
+    CHECK(ctrl->mode() == world::CameraController::Mode::Free);
+    CHECK(ctrl->detached());
+    CHECK(ctrl->distance() == Catch::Approx(kDefaultAltM).epsilon(1e-6));
+
+    const auto checkFiniteVec = [](const vsg::dvec3& v) {
+        return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    };
+    REQUIRE(checkFiniteVec(lookAt->eye));
+    REQUIRE(checkFiniteVec(lookAt->center));
+    REQUIRE(checkFiniteVec(lookAt->up));
+
+    // Eye sits at ~R_earth + 18.5e6 m directly above (22 N, 112 E), looking dead-center through the WGS-84 globe center.
+    const vsg::dvec3 surfacePos = ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(kDefaultLat, kDefaultLon, 0.0));
+    const double expectedOrbitalRadius = vsg::length(surfacePos) + kDefaultAltM;
+    CHECK(vsg::length(lookAt->eye) == Catch::Approx(expectedOrbitalRadius).margin(10.0));
+    CHECK(vsg::length(lookAt->center - surfacePos) < 1.0);
+
+    const vsg::dvec3 lookVec = lookAt->center - lookAt->eye;
+    REQUIRE(vsg::length(lookVec) > 1.0e7);
+    const vsg::dvec3 lookDir = vsg::normalize(lookVec);
+    const vsg::dvec3 toGlobeCenter = vsg::normalize(-lookAt->eye);
+    CHECK(vsg::dot(lookDir, toGlobeCenter) > 0.999999);
+
+    // Up vector is unit-length, non-degenerate, and strictly perpendicular to the look direction.
+    const double upLen = vsg::length(lookAt->up);
+    CHECK(upLen == Catch::Approx(1.0).margin(1e-6));
+    CHECK(std::abs(vsg::dot(lookDir, lookAt->up / upLen)) < 1e-6);
+    CHECK(vsg::length(vsg::cross(lookDir, lookAt->up / upLen)) == Catch::Approx(1.0).margin(1e-6));
+
+    // Per-frame update keeps orbital pose stable.
+    ctrl->update(nullptr, 1.0 / 60.0);
+    CHECK(vsg::length(lookAt->eye) == Catch::Approx(expectedOrbitalRadius).margin(10.0));
+
+    // Smooth left-drag rotates the globe across longitude and latitude without NaN or altitude drift.
+    const vsg::dvec3 llaBefore = ellipsoid->convertECEFToLatLongAltitude(ctrl->focus());
+    auto press = vsg::ButtonPressEvent::create();
+    press->x = 2240;
+    press->y = 942;
+    press->button = 1;
+    ctrl->apply(*press);
+    for (int i = 1; i <= 10; ++i) {
+        auto move = vsg::MoveEvent::create();
+        move->x = 2240 + i * 30;
+        move->y = 942 - i * 20;
+        move->mask = vsg::BUTTON_MASK_1;
+        ctrl->apply(*move);
+        ctrl->update(nullptr, 1.0 / 60.0);
+    }
+    auto release = vsg::ButtonReleaseEvent::create();
+    release->button = 1;
+    ctrl->apply(*release);
+
+    const vsg::dvec3 llaAfterDrag = ellipsoid->convertECEFToLatLongAltitude(ctrl->focus());
+    CHECK(std::abs(llaAfterDrag.y - llaBefore.y) > 5.0); // rotated longitude smoothly
+    CHECK(std::abs(llaAfterDrag.x - llaBefore.x) > 3.0); // rotated latitude smoothly
+    CHECK(std::abs(llaAfterDrag.z) < 5.0);               // focus stays cleanly on sea level
+    CHECK(checkFiniteVec(lookAt->eye));
+    CHECK(checkFiniteVec(lookAt->up));
+    CHECK(vsg::length(vsg::cross(vsg::normalize(lookAt->center - lookAt->eye), vsg::normalize(lookAt->up))) > 0.99);
+
+    // Scroll-wheel zoom reaches all the way down to sea level smoothly.
+    for (int notch = 0; notch < 140; ++notch) {
+        auto scroll = vsg::ScrollWheelEvent::create();
+        scroll->delta = vsg::vec3(0.0f, 1.0f, 0.0f);
+        ctrl->apply(*scroll);
+    }
+    for (int f = 0; f < 300; ++f) ctrl->update(nullptr, 1.0 / 60.0);
+    CHECK(ctrl->distance() < 50.0);
+    const vsg::dvec3 eyeLla = ellipsoid->convertECEFToLatLongAltitude(lookAt->eye);
+    CHECK(eyeLla.z > 0.0);
+    CHECK(eyeLla.z < 50.0);
+    CHECK(checkFiniteVec(lookAt->eye));
+    CHECK(checkFiniteVec(lookAt->center));
+    CHECK(checkFiniteVec(lookAt->up));
 }

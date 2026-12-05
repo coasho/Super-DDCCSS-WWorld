@@ -97,6 +97,9 @@ public:
     void setDetachedElevation(double elevationDeg) noexcept;
     /// Detach and look at a geodetic point from a given distance and angles (scripted views, screenshots).
     void setFreeView(double latitudeDeg, double longitudeDeg, double altitudeM, double distanceM, double azimuthDeg = 180.0, double elevationDeg = 45.0);
+    /// Place the detached Free camera at orbital altitude above (centerLatDeg, centerLonDeg) looking directly through the
+    /// WGS-84 Earth center so an empty scenario frames the complete 3-D planet centered in the active viewport sub-rect.
+    void frameWholeEarth(double centerLatDeg = 22.0, double centerLonDeg = 112.0, double altitudeM = 18500000.0);
     void zoom(double factor) noexcept;
     /// Turn round what it looks at, as a sideways drag does (scripted views, screenshots).
     void turn(double radians) noexcept;
@@ -119,11 +122,21 @@ public:
     bool hasTarget() const noexcept { return hasTarget_; }
     const vsg::dvec3& focus() const noexcept { return focus_; }
 
-    /// Set the physical window input extent (pixels) used to normalise mouse events when 3-D render resolution differs from swapchain extent.
-    void setInputViewport(std::uint32_t width, std::uint32_t height) noexcept {
+    /// Set the active 3-D viewport sub-rectangle in physical window pixels used to normalise mouse events.
+    void setInputViewportRect(int x, int y, std::uint32_t width, std::uint32_t height) noexcept {
+        inputX_ = x;
+        inputY_ = y;
         inputWidth_ = width;
         inputHeight_ = height;
     }
+    /// Set the physical window input extent (pixels) used to normalise mouse events when 3-D render resolution differs from swapchain extent.
+    void setInputViewport(std::uint32_t width, std::uint32_t height) noexcept {
+        setInputViewportRect(0, 0, width, height);
+    }
+    int inputViewportX() const noexcept { return inputX_; }
+    int inputViewportY() const noexcept { return inputY_; }
+    std::uint32_t inputViewportWidth() const noexcept { return inputWidth_; }
+    std::uint32_t inputViewportHeight() const noexcept { return inputHeight_; }
 
     /// Per-frame update. `target` is the followed vehicle's latest state, or
     /// null when there is none (the camera then orbits its focus point).
@@ -157,6 +170,8 @@ public:
 private:
     void normalised(int x, int y, double& nx, double& ny) const;
     void rotate(double dxNdc, double dyNdc);
+    void orbitGlobe(double dxNdc, double dyNdc);
+    bool isOrbitalGlobeDistance() const noexcept;
     void moveFocus(int x0Px, int y0Px, int x1Px, int y1Px, double dxNdc, double dyNdc);
     std::optional<vsg::dvec3> horizontalPlanePoint(int x, int y, const vsg::dvec3& planeOrigin,
                                                    const vsg::dvec3& planeNormal) const;
@@ -237,6 +252,7 @@ private:
     double zoomShare_ = 0.0; ///< 0 = no target
 
     int lastX_ = 0, lastY_ = 0;
+    int inputX_ = 0, inputY_ = 0;
     std::uint32_t inputWidth_ = 0, inputHeight_ = 0;
     // Last frame's view vectors, for screen-plane operations.
     vsg::dvec3 viewRight_{1.0, 0.0, 0.0}, viewForward_{0.0, 1.0, 0.0}, viewUp_{0.0, 0.0, 1.0};
