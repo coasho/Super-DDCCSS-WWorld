@@ -9,15 +9,23 @@ namespace fsim::world {
 
 // Upgrades VSG's default PBR ShaderSet for outdoor aviation models without
 // adding descriptors, uniforms, or extra render passes:
-//  1. Replaces the cotangent-frame normal-map helper with a handedness- and
-//     NaN-safe TBN so mirrored atlas projections bevel cleanly without black
-//     pixels.
-//  2. Derives physically based analytical sky/horizon/sun/ground IBL directly
-//     from the already-bound ViewDependentState lightData (ambient, sun, sky,
-//     ground) so metallic titanium nozzles, gold-ITO canopies, and tactical
-//     airframe paint respond realistically to the atmosphere.
-//  3. Enforces LINEAR coordinate space on normalMap, aoMap, and mrMap so packed
-//     ORM and tangent-space normal maps never incur sRGB decoding errors.
+//  1. Patches both vertex and fragment stages to carry exact 1:1 meter-space
+//     object coordinates (`v_fsimModelPos`) and normals (`v_fsimModelNrm`),
+//     synthesizing derivative-antialiased aerospace structural skin panels
+//     (~0.85 m x 1.25 m fuselage frames/stringers & wing rib bays), recessed
+//     panel seams, flush rivet rows, access hatches, per-panel roughness/albedo
+//     micro-variation, and subtle stressed-skin oil-canning across all 35+
+//     aircraft so large tankers/fighters show unmistakable real-world scale.
+//  2. Enhances gold-ITO/smoked cockpit canopies with thin-film Fresnel sheen,
+//     bare titanium/Inconel exhaust nozzles with brushed grain & thermal patina,
+//     and wing-root/intake/belly crevices with self-cavity occlusion.
+//  3. Replaces the cotangent-frame normal-map helper and directional soft-shadow
+//     tangent basis with handedness- and NaN-safe frames and enables 16-tap
+//     Poisson-disk VSG_SHADOWS_SOFT self-shadowing across textured and untextured
+//     airframe parts.
+//  4. Derives physically based analytical sky/horizon/sun/ground IBL directly
+//     from the already-bound ViewDependentState lightData and enforces LINEAR
+//     coordinate space on normalMap, aoMap, and mrMap.
 void addAviationPbrEnvironment(vsg::ShaderSet& shaderSet);
 
 /// Tactical force color assignment for true 3-D Tacview aircraft, ship and weapon meshes.

@@ -154,20 +154,184 @@ void addAviationPbrEnvironment(vsg::ShaderSet& shaderSet) {
         }
     }
 
+    vsg::ref_ptr<vsg::ShaderStage>* vertex = nullptr;
     vsg::ref_ptr<vsg::ShaderStage>* fragment = nullptr;
     for (auto& stage : shaderSet.stages) {
         if (!stage || !stage->module) continue;
-        if (stage->stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
-            fragment = &stage;
-            break;
-        }
+        if (stage->stage == VK_SHADER_STAGE_VERTEX_BIT) vertex = &stage;
+        else if (stage->stage == VK_SHADER_STAGE_FRAGMENT_BIT) fragment = &stage;
     }
     if (!fragment) {
         LOG_WARN("world") << "PBR shader set has no fragment stage; keeping default PBR shading";
         return;
     }
 
+    // ------------------------------------------------------------------------
+    // 1. Patch Vertex Stage to export exact 1:1 meter-space position & normal
+    //    on unused high locations 8 & 9 (texCoord[0..3] occupy locations 4..7).
+    // ------------------------------------------------------------------------
+    bool patchedVertex = false;
+    std::string vertSrc;
+    if (vertex && (*vertex)->module) {
+        vertSrc = (*vertex)->module->source;
+        const std::string vOutAnchor = "layout(location = 4) out vec2 texCoord[VSG_TEXCOORD_COUNT];";
+        const std::string vOutRepl = R"(layout(location = 4) out vec2 texCoord[VSG_TEXCOORD_COUNT];
+layout(location = 8) out vec3 v_fsimModelPos;
+layout(location = 9) out vec3 v_fsimModelNrm;)";
+
+        const std::string vAssignAnchor = R"(    eyePos = (mv * vertex).xyz;
+    viewDir = - (mv * vertex).xyz;
+    normalDir = (mv * normal).xyz;)";
+        const std::string vAssignRepl = R"(    eyePos = (mv * vertex).xyz;
+    viewDir = - (mv * vertex).xyz;
+    normalDir = (mv * normal).xyz;
+    v_fsimModelPos = vertex.xyz;
+    v_fsimModelNrm = normal.xyz;)";
+
+        const auto pVOut = vertSrc.find(vOutAnchor);
+        const auto pVAssign = vertSrc.find(vAssignAnchor);
+        if (pVOut != std::string::npos && pVAssign != std::string::npos) {
+            vertSrc.replace(pVAssign, vAssignAnchor.size(), vAssignRepl);
+            vertSrc.replace(pVOut, vOutAnchor.size(), vOutRepl);
+            patchedVertex = true;
+        } else {
+            LOG_WARN("world") << "VSG PBR vertex shader anchors not found; skipping meter-space procedural skin";
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 2. Patch Fragment Stage:
+    //    - Enable VSG_SHADOWS_SOFT alongside VSG_SHADOWS_HARD
+    //    - NaN-safe TBN for normal maps and directional soft-shadow Poisson disk
+    //    - True 1:1 meter-scale procedural aerospace skin panels, hatches,
+    //      rivets, stressed-skin oil-canning, gold-ITO canopies, and heat-tinted
+    //      titanium exhaust nozzles
+    //    - Balanced outdoor aviation sky/horizon/sun/ground IBL & crevice AO
+    // ------------------------------------------------------------------------
     std::string src = (*fragment)->module->source;
+
+    const std::string shadowDefineAnchor = R"(// define by default for backwards compatibility
+#define VSG_SHADOWS_HARD)";
+    const std::string shadowDefineReplacement = R"(// define by default for backwards compatibility
+#ifndef VSG_SHADOWS_HARD
+#define VSG_SHADOWS_HARD
+#endif
+#ifndef VSG_SHADOWS_SOFT
+#define VSG_SHADOWS_SOFT
+#endif)";
+
+    const std::string fragInAnchor = "layout(location = 4) in vec2 texCoord[VSG_TEXCOORD_COUNT];";
+    const std::string fragInReplacement = R"(layout(location = 4) in vec2 texCoord[VSG_TEXCOORD_COUNT];
+layout(location = 8) in vec3 v_fsimModelPos;
+layout(location = 9) in vec3 v_fsimModelNrm;)";
+
+    const std::string pow5Anchor = R"(float pow5(const in float value)
+{
+    return value * value * value * value * value;
+})";
+
+    const std::string pow5Replacement = R"(float pow5(const in float value)
+{
+    return value * value * value * value * value;
+}
+
+// ----------------------------------------------------------------------------
+// Aerospace 1:1 Real-Meter Procedural Surface Synthesis Helpers (alias-free)
+// ----------------------------------------------------------------------------
+float fsimHash12(vec2 p)
+{
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float fsimNoise2(vec2 p)
+{
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(fsimHash12(i), fsimHash12(i + vec2(1.0, 0.0)), u.x),
+               mix(fsimHash12(i + vec2(0.0, 1.0)), fsimHash12(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+
+// Evaluates real-meter aerospace skin panels (0.85 m x 1.25 m frames/stringers),
+// staggered running-bond butt joints, occasional inspection hatches, close-up
+// flush fastener rows, per-panel hash, and panel-edge bevel gradient.
+void fsimEvalAerospacePanels(vec2 uvM, vec2 panelSizeM, float footM,
+                             out float seamMask, out float panelHash,
+                             out float rivetMask, out vec2 bevelGrad)
+{
+    float detailFade = 1.0 - smoothstep(0.035, 0.24, footM);
+    float microFade  = 1.0 - smoothstep(0.006, 0.048, footM);
+
+    vec2 p = uvM / panelSizeM;
+    float rowIdx = floor(p.y);
+    float stagger = mod(rowIdx, 2.0) * 0.37;
+    vec2 pStag = vec2(p.x + stagger, p.y);
+    vec2 cellId = floor(pStag);
+    vec2 f = fract(pStag);
+
+    // Distance to nearest panel seam in physical metres
+    float dxM = min(f.x, 1.0 - f.x) * panelSizeM.x;
+    float dyM = min(f.y, 1.0 - f.y) * panelSizeM.y;
+    float dMinM = min(dxM, dyM);
+
+    // Razor-thin ~3.5 mm recessed structural panel seam, derivative-antialiased
+    float seamHalfW = max(0.0038, footM * 0.72);
+    float seamRaw = 1.0 - smoothstep(seamHalfW * 0.35, seamHalfW * 1.45, dMinM);
+    seamMask = seamRaw * detailFade;
+
+    // Subtle per-panel hash in [-1, 1] for metallic / roughness / tone variation
+    float h0 = fsimHash12(cellId + vec2(11.3, 27.9));
+    panelHash = (h0 - 0.5) * 2.0;
+
+    // Occasional rectangular maintenance access hatch (~0.36 m x 0.26 m) on ~18% of bays
+    float hatchSeed = fsimHash12(cellId + vec2(53.1, 7.4));
+    if (hatchSeed > 0.82 && detailFade > 0.01)
+    {
+        vec2 localM = (f - vec2(0.5)) * panelSizeM;
+        vec2 hHalf = vec2(0.18, 0.13);
+        vec2 hd = abs(localM) - hHalf;
+        float hEdge = abs(max(hd.x, hd.y));
+        float hSeam = (1.0 - smoothstep(seamHalfW * 0.35, seamHalfW * 1.4, hEdge)) *
+                      step(hd.x, 0.04) * step(hd.y, 0.04);
+        seamMask = max(seamMask, hSeam * 0.92 * detailFade);
+        if (hd.x < 0.0 && hd.y < 0.0)
+        {
+            panelHash = (fsimHash12(cellId + vec2(91.7, 4.2)) - 0.5) * 2.2;
+        }
+    }
+
+    // Panel-edge micro-bevel normal slope (catches grazing sunlight crisply along panel edges)
+    float bevW = max(0.016, footM * 1.6);
+    float bx = (smoothstep(0.0, bevW, f.x * panelSizeM.x) - 1.0) +
+               (1.0 - smoothstep(0.0, bevW, (1.0 - f.x) * panelSizeM.x));
+    float by = (smoothstep(0.0, bevW, f.y * panelSizeM.y) - 1.0) +
+               (1.0 - smoothstep(0.0, bevW, (1.0 - f.y) * panelSizeM.y));
+    bevelGrad = vec2(bx, by) * (0.042 * detailFade);
+
+    // Subtle stressed-skin oil-canning pillowing between 0.55 m structural stringers/frames
+    vec2 bayPhase = uvM * (6.2831853 / vec2(0.58, 0.52));
+    float bayAmp = (0.65 + 0.35 * fsimHash12(floor(uvM / vec2(0.58, 0.52)) + vec2(3.1, 8.7)));
+    vec2 oilCan = vec2(cos(bayPhase.x) * sin(bayPhase.y), sin(bayPhase.x) * cos(bayPhase.y)) *
+                  (0.0085 * bayAmp * detailFade);
+    bevelGrad += oilCan;
+
+    // Close-up flush aerospace rivet / fastener rows inset ~3.2 cm from panel edges (0.085 m pitch)
+    rivetMask = 0.0;
+    if (microFade > 0.01)
+    {
+        float nearEdge = (1.0 - smoothstep(0.020, 0.042, abs(dxM - 0.028))) +
+                         (1.0 - smoothstep(0.020, 0.042, abs(dyM - 0.028)));
+        if (nearEdge > 0.05)
+        {
+            vec2 rCell = fract(uvM / 0.085) - vec2(0.5);
+            float rDist = length(rCell) * 0.085;
+            float rDot = 1.0 - smoothstep(0.0035, 0.0085, rDist);
+            rivetMask = clamp(nearEdge, 0.0, 1.0) * rDot * microFade;
+        }
+    }
+})";
 
     const std::string normalAnchor = R"(    vec3 N = normalize(normalDir);
     vec3 T = normalize(q1 * st2.t - q2 * st1.t);
@@ -193,6 +357,138 @@ void addAviationPbrEnvironment(vsg::ShaderSet& shaderSet) {
         result = N;
     })";
 
+    const std::string postNormalAnchor = R"(    vec3 n = getNormal();
+    vec3 v = normalize(viewDir);    // Vector from surface point to camera)";
+
+    const std::string postNormalReplacement = R"(    vec3 n = getNormal();
+    vec3 v = normalize(viewDir);    // Vector from surface point to camera
+
+    // ------------------------------------------------------------------------
+    // Meter-Scale Procedural Aerospace Skin, Canopy ITO & Titanium Exhaust PBR
+    // ------------------------------------------------------------------------
+    bool fsimIsCanopy = (baseColor.a < 0.96) || (perceptualRoughness <= 0.14 && metallic >= 0.68);
+    bool fsimIsBareMetal = (!fsimIsCanopy) && (metallic >= 0.62) && (perceptualRoughness >= 0.14) && (perceptualRoughness <= 0.54);
+    float fsimMaxC = max(baseColor.r, max(baseColor.g, baseColor.b));
+    bool fsimIsDarkCavity = (!fsimIsCanopy) && (!fsimIsBareMetal) && (fsimMaxC < 0.10) && (metallic < 0.16);
+    bool fsimIsWarmNozzle = fsimIsBareMetal && (baseColor.r > baseColor.b + 0.015) && (baseColor.r < 0.52);
+
+    vec3 fsimMNorm = v_fsimModelNrm;
+    float fsimMNormLen = length(fsimMNorm);
+    fsimMNorm = (fsimMNormLen > 1e-5) ? (fsimMNorm / fsimMNormLen) : vec3(0.0, 1.0, 0.0);
+    vec3 fsimAbsN = abs(fsimMNorm);
+    float fsimFoot3D = max(length(fwidth(v_fsimModelPos)), 1e-4);
+
+    if (fsimIsCanopy)
+    {
+        // Optical armored canopy glazing: razor-smooth finish (thin-film gold-ITO / cyan sheen in IBL below)
+        perceptualRoughness = clamp(perceptualRoughness, 0.04, 0.075);
+    }
+    else if (fsimIsBareMetal)
+    {
+        // Brushed titanium / Inconel exhaust nozzles & metallic struts/fittings
+        float fsimMetalFade = 1.0 - smoothstep(0.03, 0.28, fsimFoot3D);
+        vec2 mUv = (fsimAbsN.y >= fsimAbsN.x && fsimAbsN.y >= fsimAbsN.z)
+                       ? v_fsimModelPos.zx
+                       : ((fsimAbsN.x >= fsimAbsN.z) ? v_fsimModelPos.zy : v_fsimModelPos.xy);
+        float brush = fsimNoise2(vec2(mUv.x * 24.0, mUv.y * 86.0)) * 0.65 +
+                      fsimNoise2(vec2(mUv.x * 6.5,  mUv.y * 19.0)) * 0.35;
+        baseColor.rgb *= mix(1.0, 0.88 + 0.24 * brush, fsimMetalFade);
+        perceptualRoughness = clamp(perceptualRoughness + (brush - 0.5) * 0.14 * fsimMetalFade, 0.14, 0.56);
+        if (fsimIsWarmNozzle)
+        {
+            // Subtle axial feather seams on convergent-divergent afterburner nozzles
+            float feather = abs(fract((mUv.y + mUv.x * 0.12) * 8.5) - 0.5);
+            float fSeam = (1.0 - smoothstep(0.0, max(0.06, fsimFoot3D * 4.5), feather)) * fsimMetalFade;
+            ambientOcclusion *= (1.0 - 0.30 * fSeam);
+            baseColor.rgb *= (1.0 - 0.18 * fSeam);
+        }
+    }
+    else if (!fsimIsDarkCavity)
+    {
+        // Aerospace painted / composite structural skin: exact 1:1 real-meter panel grid!
+        // Choose dominant triplanar plane aligned with fuselage station (z), span (x), height (y).
+        vec2 fsimPanelUv;
+        vec2 fsimPanelSz;
+        if (fsimAbsN.y >= fsimAbsN.x && fsimAbsN.y >= fsimAbsN.z)
+        {
+            // Upper/lower wings & dorsal/ventral fuselage: chord/station (z) x span (x)
+            fsimPanelUv = vec2(v_fsimModelPos.z, v_fsimModelPos.x);
+            fsimPanelSz = vec2(1.18, 0.92);
+        }
+        else if (fsimAbsN.x >= fsimAbsN.z)
+        {
+            // Fuselage flanks & vertical tail fins: station (z) x height (y)
+            fsimPanelUv = vec2(v_fsimModelPos.z, v_fsimModelPos.y);
+            fsimPanelSz = vec2(1.25, 0.85);
+        }
+        else
+        {
+            // Nose bulkheads / intake lips
+            fsimPanelUv = vec2(v_fsimModelPos.x, v_fsimModelPos.y);
+            fsimPanelSz = vec2(0.85, 0.85);
+        }
+
+        float fsimSeam = 0.0;
+        float fsimPHash = 0.0;
+        float fsimRivet = 0.0;
+        vec2 fsimBevGrad = vec2(0.0);
+        fsimEvalAerospacePanels(fsimPanelUv, fsimPanelSz, fsimFoot3D,
+                                fsimSeam, fsimPHash, fsimRivet, fsimBevGrad);
+
+        // Preserve baked livery markings while shattering the flat plastic look on both textured & untextured parts
+#ifdef VSG_DIFFUSE_MAP
+        const float fsimStrength = 0.82;
+#else
+        const float fsimStrength = 1.00;
+#endif
+        float fsimWeather = fsimNoise2(fsimPanelUv * 0.55 + vec2(2.7, 6.1)) * 0.6 +
+                            fsimNoise2(fsimPanelUv * 2.3 + vec2(13.1, 4.9)) * 0.4;
+        float fsimFarFade = 1.0 - smoothstep(0.08, 0.55, fsimFoot3D);
+
+        // Per-panel tone, roughness & slight metallic sheen variation
+        float toneShift = (fsimPHash * 0.038 + (fsimWeather - 0.5) * 0.055) * fsimStrength * fsimFarFade;
+        baseColor.rgb *= (1.0 + toneShift);
+        baseColor.rgb *= (1.0 - 0.16 * fsimSeam * fsimStrength - 0.08 * fsimRivet * fsimStrength);
+
+        perceptualRoughness = clamp(
+            perceptualRoughness + (fsimPHash * 0.058 + (fsimWeather - 0.5) * 0.06 + 0.09 * fsimSeam) * fsimStrength * fsimFarFade,
+            0.12, 0.94);
+        metallic = clamp(metallic + fsimPHash * 0.025 * fsimStrength * fsimFarFade, 0.0, 0.98);
+        ambientOcclusion *= (1.0 - 0.25 * fsimSeam * fsimStrength - 0.14 * fsimRivet * fsimStrength);
+
+        // Geometric crease / wing-root / pylon cavity self-occlusion proxy
+        float fsimCurv = clamp(length(fwidth(fsimMNorm)) / max(fsimFoot3D * 3.0, 0.025), 0.0, 1.0);
+        ambientOcclusion *= (1.0 - 0.14 * fsimCurv * fsimFarFade);
+
+        // Transform panel-edge bevel + stressed-skin oil-canning normal perturbation cleanly to view space
+        vec3 fsimPq1 = dFdx(eyePos);
+        vec3 fsimPq2 = dFdy(eyePos);
+        vec2 fsimPdu1 = dFdx(fsimPanelUv);
+        vec2 fsimPdu2 = dFdy(fsimPanelUv);
+        if (length(fsimPdu1) < 0.75 && length(fsimPdu2) < 0.75)
+        {
+            vec3 fsimPdp2 = cross(fsimPq2, n);
+            vec3 fsimPdp1 = cross(n, fsimPq1);
+            vec3 fsimPt = fsimPdp2 * fsimPdu1.x + fsimPdp1 * fsimPdu2.x;
+            vec3 fsimPb = fsimPdp2 * fsimPdu1.y + fsimPdp1 * fsimPdu2.y;
+            float fsimPmax = max(dot(fsimPt, fsimPt), dot(fsimPb, fsimPb));
+            if (fsimPmax > 1e-10)
+            {
+                float fsimPinv = inversesqrt(fsimPmax);
+                n = normalize(n + (fsimPt * fsimBevGrad.x + fsimPb * fsimBevGrad.y) * (fsimPinv * fsimStrength));
+            }
+        }
+    }
+
+    // Recompute derived PBR lobe terms after procedural aerospace material modulation
+    diffuseColor = baseColor.rgb * (vec3(1.0) - f0) * (1.0 - metallic);
+    alphaRoughness = perceptualRoughness * perceptualRoughness;
+    specularColor = mix(f0, baseColor.rgb, metallic);
+    reflectance = max(max(specularColor.r, specularColor.g), specularColor.b);
+    reflectance90 = clamp(reflectance * 25.0, 0.0, 1.0);
+    specularEnvironmentR0 = specularColor.rgb;
+    specularEnvironmentR90 = vec3(1.0, 1.0, 1.0) * reflectance90;)";
+
     const std::string ambientAnchor = R"(    if (numAmbientLights>0)
     {
         // ambient lights
@@ -206,23 +502,39 @@ void addAviationPbrEnvironment(vsg::ShaderSet& shaderSet) {
     const std::string ambientReplacement = R"(    vec3 fsimAmbientCol = vec3(0.0);
     if (numAmbientLights>0)
     {
-        // ambient lights (energy-conserving split: metals get environment IBL below)
+        // ambient lights (energy-conserving split: metals & canopies get crisp atmospheric IBL below)
         for(int i = 0; i<numAmbientLights; ++i)
         {
             vec4 ambient_color = lightData.values[lightDataIndex++];
             fsimAmbientCol += ambient_color.rgb * ambient_color.a;
         }
-        vec3 fsimAmbAlbedo = diffuseColor * 1.06 + baseColor.rgb * (0.14 * metallic);
+        vec3 fsimAmbAlbedo = diffuseColor * 0.92 + baseColor.rgb * (0.10 * metallic);
         color += fsimAmbAlbedo * fsimAmbientCol * ambientOcclusion;
     })";
 
-    const std::string dirLoopHeaderAnchor = R"(        // directional lights
+    const std::string dirShadowTbnAnchor = R"(        vec3 q1 = dFdx(eyePos);
+        vec3 q2 = dFdy(eyePos);
+        vec2 st1 = dFdx(texCoord[0]);
+        vec2 st2 = dFdy(texCoord[0]);
+
+        vec3 N = normalize(normalDir);
+        vec3 T = normalize(q1 * st2.t - q2 * st1.t);
+        vec3 B = -normalize(cross(N, T));
+
+        // directional lights
         for(int i = 0; i<numDirectionalLights; ++i)
         {
             vec4 lightColor = lightData.values[lightDataIndex++];
             vec3 direction = -lightData.values[lightDataIndex++].xyz;)";
 
-    const std::string dirLoopHeaderReplacement = R"(        vec3 fsimSunDir = vec3(0.0, 0.0, 1.0);
+    const std::string dirShadowTbnReplacement = R"(        // Strictly finite, NaN-safe orthonormal tangent plane for 16-tap SoftShadows Poisson disk
+        // (VSG's default dFdx(texCoord[0]) basis produces NaN on untextured canopy/nozzle/pylon parts!)
+        vec3 N = normalize(normalDir);
+        vec3 fsimShRef = (abs(N.z) < 0.9) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+        vec3 T = normalize(cross(fsimShRef, N));
+        vec3 B = normalize(cross(N, T));
+
+        vec3 fsimSunDir = vec3(0.0, 0.0, 1.0);
         vec3 fsimSunCol = vec3(0.0);
         float fsimSunVis = 1.0;
         vec3 fsimUpDir = vec3(0.0, 1.0, 0.0);
@@ -274,7 +586,7 @@ void addAviationPbrEnvironment(vsg::ShaderSet& shaderSet) {
             color.rgb += BRDF(lightColor.rgb * scale, v, n, l, h, perceptualRoughness, metallic, specularEnvironmentR0, specularEnvironmentR90, alphaRoughness, diffuseColor, specularColor, ambientOcclusion);
         }
 
-        // Analytical aviation sky/horizon/sun/ground IBL (zero extra uniforms or textures)
+        // Analytical aviation sky/horizon/sun/ground IBL + Gold-ITO Canopy & Titanium Exhaust Sheen
         if (fsimHasSky)
         {
             float fsimNdotV = clamp(abs(dot(n, v)), 0.001, 1.0);
@@ -282,54 +594,102 @@ void addAviationPbrEnvironment(vsg::ShaderSet& shaderSet) {
             float fsimRUp = dot(fsimRefl, fsimUpDir);
             float fsimNUp = dot(n, fsimUpDir);
 
-            vec3 fsimZenith = fsimSkyCol * vec3(0.92, 1.15, 1.62) * 2.35;
+            vec3 fsimZenith = fsimSkyCol * vec3(0.88, 1.15, 1.68) * 2.45;
             vec3 fsimHorizon = mix(fsimSkyCol * 2.15, vec3(dot(fsimSkyCol, vec3(0.30, 0.59, 0.11)) * 2.95), 0.45);
-            vec3 fsimGroundEnv = max(fsimGroundCol * 2.35, fsimAmbientCol * vec3(0.38, 0.41, 0.37));
+            vec3 fsimGroundEnv = max(fsimGroundCol * 2.20, fsimAmbientCol * vec3(0.32, 0.36, 0.34));
 
-            float fsimHWidth = mix(0.05, 0.55, perceptualRoughness);
+            float fsimHWidth = mix(0.045, 0.55, perceptualRoughness);
             float fsimSkyMask = smoothstep(-fsimHWidth, fsimHWidth, fsimRUp);
-            float fsimZenithBlend = pow(clamp(fsimRUp, 0.0, 1.0), mix(0.45, 0.85, perceptualRoughness));
+            float fsimZenithBlend = pow(clamp(fsimRUp, 0.0, 1.0), mix(0.42, 0.85, perceptualRoughness));
             vec3 fsimUpperEnv = mix(fsimHorizon, fsimZenith, fsimZenithBlend);
-            vec3 fsimLowerEnv = mix(fsimHorizon * 0.62, fsimGroundEnv, smoothstep(0.0, -0.55, fsimRUp));
+            vec3 fsimLowerEnv = mix(fsimHorizon * 0.55, fsimGroundEnv, smoothstep(0.0, -0.55, fsimRUp));
             vec3 fsimEnvRad = mix(fsimLowerEnv, fsimUpperEnv, fsimSkyMask);
 
-            // Soft solar aureole / glint reflected in smooth canopies and polished metal
+            // Crisp solar aureole / sky glint reflected in canopies, bare titanium, and stressed-skin oil-canning
             float fsimRdotS = max(dot(fsimRefl, fsimSunDir), 0.0);
-            float fsimSunExp = mix(110.0, 6.0, perceptualRoughness * perceptualRoughness);
-            float fsimSunGlint = pow(fsimRdotS, fsimSunExp) * mix(1.35, 0.18, perceptualRoughness);
-            fsimEnvRad += fsimSunCol * (fsimSunGlint * (0.25 + 0.75 * fsimSunVis));
+            float fsimSunExp = mix(150.0, 7.0, perceptualRoughness * perceptualRoughness);
+            float fsimSunGlint = pow(fsimRdotS, fsimSunExp) * mix(1.65, 0.16, perceptualRoughness);
+            fsimEnvRad += fsimSunCol * (fsimSunGlint * (0.20 + 0.80 * fsimSunVis));
 
-            vec3 fsimF90 = max(vec3(1.0 - perceptualRoughness), specularEnvironmentR0);
-            vec3 fsimFresnel = specularEnvironmentR0 + (fsimF90 - specularEnvironmentR0) * pow5(1.0 - fsimNdotV);
-            float fsimSpecWeight = mix(1.0, 0.36, perceptualRoughness * perceptualRoughness);
+            vec3 fsimF0 = specularEnvironmentR0;
+            if (fsimIsCanopy)
+            {
+                // Gold-ITO / radar-absorbing iridescent thin-film Fresnel shift on cockpit canopies
+                float fsimGraz = pow(1.0 - fsimNdotV, 2.2);
+                bool fsimGoldIto = (baseColor.r > baseColor.b + 0.06);
+                vec3 fsimThinFilm = fsimGoldIto
+                                        ? mix(vec3(0.88, 0.66, 0.24), vec3(0.45, 0.86, 0.92), fsimGraz * 0.58)
+                                        : mix(vec3(0.34, 0.48, 0.62), vec3(0.68, 0.84, 0.96), fsimGraz * 0.65);
+                fsimF0 = mix(fsimF0, fsimThinFilm, 0.55);
+            }
+            else if (fsimIsWarmNozzle)
+            {
+                // Heat-tinted brushed titanium / Inconel thermal iridescence on jet exhaust petals
+                float fsimHeatGraz = pow(1.0 - fsimNdotV, 2.0);
+                vec3 fsimHeatTint = mix(vec3(0.62, 0.50, 0.36), vec3(0.46, 0.44, 0.68), fsimHeatGraz * 0.65);
+                fsimF0 = mix(fsimF0, fsimHeatTint, 0.42);
+            }
+
+            vec3 fsimF90 = max(vec3(1.0 - perceptualRoughness), fsimF0);
+            vec3 fsimFresnel = fsimF0 + (fsimF90 - fsimF0) * pow5(1.0 - fsimNdotV);
+            float fsimSpecWeight = mix(1.0, 0.34, perceptualRoughness * perceptualRoughness);
             float fsimSpecAO = clamp(pow(fsimNdotV + ambientOcclusion, exp2(-16.0 * perceptualRoughness - 1.0)) - 1.0 + ambientOcclusion, 0.0, 1.0);
 
-            vec3 fsimHemiDiff = mix(fsimGroundCol * 0.55, fsimSkyCol * 0.48, 0.5 + 0.5 * fsimNUp);
-            color.rgb += (diffuseColor * fsimHemiDiff * (0.28 * ambientOcclusion))
+            // Grounded belly/underside shadow contrast so airframes read with heavy real-world volume
+            float fsimBellyOccl = mix(0.76, 1.0, smoothstep(-0.65, 0.20, fsimNUp));
+            vec3 fsimHemiDiff = mix(fsimGroundCol * 0.48, fsimSkyCol * 0.46, 0.5 + 0.5 * fsimNUp);
+            color.rgb += (diffuseColor * fsimHemiDiff * (0.24 * ambientOcclusion * fsimBellyOccl))
                        + (fsimFresnel * fsimEnvRad * (fsimSpecWeight * fsimSpecAO));
         }
     })";
 
+    const auto pShadowDef = src.find(shadowDefineAnchor);
+    const auto pFragIn = src.find(fragInAnchor);
+    const auto pPow5 = src.find(pow5Anchor);
     const auto pNormal = src.find(normalAnchor);
+    const auto pPostNormal = src.find(postNormalAnchor);
     const auto pAmbient = src.find(ambientAnchor);
-    const auto pDirHead = src.find(dirLoopHeaderAnchor);
+    const auto pDirTbn = src.find(dirShadowTbnAnchor);
     const auto pDirBody = src.find(dirLoopBodyAnchor);
-    if (pNormal == std::string::npos || pAmbient == std::string::npos ||
-        pDirHead == std::string::npos || pDirBody == std::string::npos) {
+
+    if (pShadowDef == std::string::npos || pFragIn == std::string::npos || pPow5 == std::string::npos ||
+        pNormal == std::string::npos || pPostNormal == std::string::npos || pAmbient == std::string::npos ||
+        pDirTbn == std::string::npos || pDirBody == std::string::npos) {
         LOG_WARN("world") << "VSG PBR fragment shader anchors not found; keeping default PBR shading";
         return;
     }
 
-    // Apply replacements from back to front so earlier offsets stay valid.
+    const std::string postNormalFallback = R"(    vec3 n = getNormal();
+    vec3 v = normalize(viewDir);    // Vector from surface point to camera
+    bool fsimIsCanopy = (baseColor.a < 0.96) || (perceptualRoughness <= 0.14 && metallic >= 0.68);
+    bool fsimIsBareMetal = (!fsimIsCanopy) && (metallic >= 0.62) && (perceptualRoughness >= 0.14) && (perceptualRoughness <= 0.54);
+    bool fsimIsWarmNozzle = fsimIsBareMetal && (baseColor.r > baseColor.b + 0.015) && (baseColor.r < 0.52);)";
+
+    // Apply replacements strictly from back to front so earlier offsets remain exact.
     src.replace(pDirBody, dirLoopBodyAnchor.size(), dirLoopBodyReplacement);
-    src.replace(pDirHead, dirLoopHeaderAnchor.size(), dirLoopHeaderReplacement);
+    src.replace(pDirTbn, dirShadowTbnAnchor.size(), dirShadowTbnReplacement);
     src.replace(pAmbient, ambientAnchor.size(), ambientReplacement);
+    if (patchedVertex) {
+        src.replace(pPostNormal, postNormalAnchor.size(), postNormalReplacement);
+    } else {
+        src.replace(pPostNormal, postNormalAnchor.size(), postNormalFallback);
+    }
     src.replace(pNormal, normalAnchor.size(), normalReplacement);
+    if (patchedVertex) {
+        src.replace(pPow5, pow5Anchor.size(), pow5Replacement);
+        src.replace(pFragIn, fragInAnchor.size(), fragInReplacement);
+    }
+    src.replace(pShadowDef, shadowDefineAnchor.size(), shadowDefineReplacement);
 
     shaderSet.variants.clear();
-    auto patched = vsg::ShaderStage::create((*fragment)->stage, (*fragment)->entryPointName, src, (*fragment)->module->hints);
-    patched->specializationConstants = (*fragment)->specializationConstants;
-    *fragment = patched;
+    if (patchedVertex && vertex) {
+        auto patchedV = vsg::ShaderStage::create((*vertex)->stage, (*vertex)->entryPointName, vertSrc, (*vertex)->module->hints);
+        patchedV->specializationConstants = (*vertex)->specializationConstants;
+        *vertex = patchedV;
+    }
+    auto patchedF = vsg::ShaderStage::create((*fragment)->stage, (*fragment)->entryPointName, src, (*fragment)->module->hints);
+    patchedF->specializationConstants = (*fragment)->specializationConstants;
+    *fragment = patchedF;
 }
 
 void tacviewColorsForForce(TacviewForce force,

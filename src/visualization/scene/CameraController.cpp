@@ -26,9 +26,11 @@ constexpr double kFrameFromRadii = 0.25, kFrameToRadii = 1.5;
 constexpr double kRotateRadPerNdc = 1.0;      // osgGA rotateYawPitch: 1 rad per normalised unit (57 deg per half window)
 constexpr double kZoomPerNotch = 0.88;        // 12 % per wheel notch
 constexpr double kZoomTimeConstant = 0.12;    // s, wheel/drag zoom smoothing
-constexpr double kEyeClearanceM = 4.0;        // eye height above the sampled terrain at close range ...
-constexpr double kEyeClearanceRatio = 0.03;   // ... plus 3 % of the distance (the drawn LOD gets coarser with range) ...
-constexpr double kEyeClearanceMaxM = 80.0;    // ... up to this
+constexpr double kEyeClearanceM = 4.0;           // detached eye height above the sampled terrain at close range ...
+constexpr double kEyeClearanceRatio = 0.03;      // ... plus 3 % of the distance (the drawn LOD gets coarser with range) ...
+constexpr double kFollowEyeClearanceM = 1.75;    // human ground-crew eye height (~1.75 m) when orbiting followed aircraft on runway/deck
+constexpr double kFollowEyeClearanceRatio = 0.015;
+constexpr double kEyeClearanceMaxM = 80.0;       // ... up to this
 
 double wrapAngle(double a) {
     while (a > kPi) a -= 2.0 * kPi;
@@ -199,7 +201,13 @@ void CameraController::turn(double radians) noexcept {
 
 double CameraController::minDistance() const noexcept {
     if (detached() && !heldAltitude_) return kMinDistanceDetached;
-    return targetRadius_ > 0.0 ? std::clamp(kMinDistanceRadii * targetRadius_, kMinDistanceSmallest, kMinDistance) : kMinDistance;
+    if (targetRadius_ <= 0.0) return kMinDistance;
+    if (targetRadius_ < 4.0) {
+        return std::clamp(kMinDistanceRadii * targetRadius_, kMinDistanceSmallest, kMinDistance);
+    }
+    // Scale minimum standoff cleanly with full-size airframes (e.g. 41 m KC-135R / 48 m B-52H)
+    // so zooming in never clips inside the fuselage while keeping true monumental scale framing.
+    return std::max(kMinDistance, 1.25 * targetRadius_);
 }
 
 void CameraController::setDetachedElevation(double elevationDeg) noexcept {
@@ -736,8 +744,8 @@ void CameraController::update(const sim::VehicleState* target, double dtSeconds)
         dstEye = dstCenter + dir * distance_;
         // Keep the eye strictly above terrain even during inverted dives or low-altitude rolls.
         if (ground_ && distance_ < 2.0e5) {
-            const double close = targetRadius_ > 0.0 ? std::clamp(targetRadius_, kMinDistanceSmallest, kEyeClearanceM) : kEyeClearanceM;
-            const double clearance = std::min(kEyeClearanceMaxM, close + kEyeClearanceRatio * distance_);
+            const double close = targetRadius_ > 0.0 ? std::clamp(targetRadius_, kMinDistanceSmallest, kFollowEyeClearanceM) : kFollowEyeClearanceM;
+            const double clearance = std::min(kEyeClearanceMaxM, close + kFollowEyeClearanceRatio * distance_);
             const vsg::dvec3 eyeLla = ellipsoid_->convertECEFToLatLongAltitude(dstEye);
             if (auto h = ground_(eyeLla.x * kDeg, eyeLla.y * kDeg); h && eyeLla.z < *h + clearance) {
                 dstEye += localUp(dstEye) * ((*h + clearance) - eyeLla.z);
@@ -771,8 +779,10 @@ void CameraController::update(const sim::VehicleState* target, double dtSeconds)
 
         if (ground_ && distance_ < 2.0e5) {
             const double focusAltitude = ellipsoid_->convertECEFToLatLongAltitude(orbitCentre).z;
-            const double close = followVehicle && targetRadius_ > 0.0 ? std::clamp(targetRadius_, kMinDistanceSmallest, kEyeClearanceM) : kEyeClearanceM;
-            const double clearance = std::min(kEyeClearanceMaxM, close + kEyeClearanceRatio * distance_);
+            const double maxClose = followVehicle ? kFollowEyeClearanceM : kEyeClearanceM;
+            const double clearRatio = followVehicle ? kFollowEyeClearanceRatio : kEyeClearanceRatio;
+            const double close = followVehicle && targetRadius_ > 0.0 ? std::clamp(targetRadius_, kMinDistanceSmallest, maxClose) : maxClose;
+            const double clearance = std::min(kEyeClearanceMaxM, close + clearRatio * distance_);
             double minElevation = (followVehicle || heldAltitude_) ? -kPi / 2.0 : std::asin(std::clamp(clearance / distance_, -1.0, 1.0));
 
             for (int pass = 0; pass < 2; ++pass) {
