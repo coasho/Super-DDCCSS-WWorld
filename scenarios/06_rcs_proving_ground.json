@@ -1,10 +1,16 @@
 {
   "schema": "fsim.scenario.v1",
   "id": "rcs_engineering_proving_ground",
-  "title_zh": "RCS 与航电工程验证靶场 (隐身 / 外挂 / 8发重机)",
+  "title_zh": "RCS 与航电信号级工程靶场",
   "title_en": "RCS & Avionics Engineering Proving Ground",
-  "summary_zh": "F-22A、F-35A、外挂态 F-16C、8发 B-52H 与 E-7A 楔尾预警机同场编队通场，用于 3-D RCS 极瓣对比、X-Ray 质心透视与信号级多普勒验证。",
+  "subtitle_zh": "F-22A / 外挂 F-16C / 8发 B-52H / E-7A 楔尾预警机同场通场，3-D 雷达散射验证",
+  "summary_zh": "F-22A、外挂态 F-16C、8发 B-52H 与 E-7A 楔尾预警机同场编队通场，用于 3-D RCS 极瓣对比、X-Ray 质心透视与信号级多普勒验证。",
+  "category": "special",
   "category_zh": "工程靶场",
+  "location_label": "旧金山工程验证空域 · 37.6°N 122.4°W",
+  "local_solar_hour": 14.2,
+  "weather": "few",
+  "primary_carrier_class": "",
   "difficulty": "standard",
   "recommended_view_mode": "realistic",
   "duration_s": 180.0,
@@ -23,7 +29,7 @@
     "wind_speed_ms": 5.0,
     "precipitation": 0.0,
     "sea_state": 1,
-    "solar_local_hours": 13.0
+    "solar_local_hours": 14.2
   },
   "theatre": {
     "name": "California Engineering Test Range",

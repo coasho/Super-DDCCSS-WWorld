@@ -1,10 +1,16 @@
 {
   "schema": "fsim.scenario.v1",
   "id": "bvr_1v1_fox3",
-  "title_zh": "1v1 超视距空战 (F-16C vs Su-27S)",
+  "title_zh": "1v1 超视距空战 · 主动雷达弹对决",
   "title_en": "1v1 BVR Fox-3 Engagement",
+  "subtitle_zh": "旧金山近海 45 km 对头高空遭遇战，F-16C 与 Su-27S 互射中距主动雷达弹",
   "summary_zh": "旧金山近海 45 km 对头高空遭遇战，蓝方 F-16C 对阵红方 Su-27S，挂载中距主动空空弹并启用火控雷达搜索与超视距拦截。",
+  "category": "combat",
   "category_zh": "超视距空战",
+  "location_label": "加州外海超视距靶区 · 37.6°N 122.7°W",
+  "local_solar_hour": 14.2,
+  "weather": "few",
+  "primary_carrier_class": "",
   "difficulty": "standard",
   "recommended_view_mode": "tacview",
   "duration_s": 180.0,
@@ -15,15 +21,15 @@
     "destruction_mode": "lightweight_debris"
   },
   "environment": {
-    "weather_preset": "scattered",
-    "cloud_cover": 0.35,
-    "cloud_base_m": 2200.0,
-    "visibility_m": 40000.0,
+    "weather_preset": "few",
+    "cloud_cover": 0.22,
+    "cloud_base_m": 2400.0,
+    "visibility_m": 45000.0,
     "wind_direction_deg": 270.0,
     "wind_speed_ms": 8.0,
     "precipitation": 0.0,
     "sea_state": 2,
-    "solar_local_hours": 14.0
+    "solar_local_hours": 14.2
   },
   "theatre": {
     "name": "California Coast BVR Range",

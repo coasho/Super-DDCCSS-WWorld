@@ -1,10 +1,16 @@
 {
   "schema": "fsim.scenario.v1",
   "id": "carrier_case1_ops",
-  "title_zh": "航母甲板起降与 Case I 回收 (CVN + F/A-18C)",
+  "title_zh": "福特号航母 Case I 弹射与阻拦回收 (CVN-78)",
   "title_en": "Carrier Case I Launch & Recovery Operations",
-  "summary_zh": "太平洋三级海况航母打击群，F/A-18C 大黄蜂编队执行 Case I 航母着舰进近、四道阻拦索回收与空中待命护航。",
+  "subtitle_zh": "东太平洋三级海况 · 福特级电磁弹射起飞、3.5° 光学助降与三道阻拦索着舰",
+  "summary_zh": "太平洋三级海况航母打击群，F/A-18C 大黄蜂编队执行 Case I 航母着舰进近、三道 AAG 阻拦索回收与电磁弹射起飞。",
+  "category": "carrier",
   "category_zh": "舰载起降",
+  "location_label": "东太平洋海区 · 37.4°N 123.2°W",
+  "local_solar_hour": 14.2,
+  "weather": "few",
+  "primary_carrier_class": "CVN-78",
   "difficulty": "advanced",
   "recommended_view_mode": "realistic",
   "duration_s": 240.0,
@@ -15,15 +21,15 @@
     "destruction_mode": "lightweight_debris"
   },
   "environment": {
-    "weather_preset": "scattered",
-    "cloud_cover": 0.30,
-    "cloud_base_m": 1800.0,
-    "visibility_m": 35000.0,
+    "weather_preset": "few",
+    "cloud_cover": 0.22,
+    "cloud_base_m": 2200.0,
+    "visibility_m": 42000.0,
     "wind_direction_deg": 300.0,
     "wind_speed_ms": 5.0,
     "precipitation": 0.0,
     "sea_state": 3,
-    "solar_local_hours": 14.5
+    "solar_local_hours": 14.2
   },
   "theatre": {
     "name": "Eastern Pacific Carrier Operating Area",

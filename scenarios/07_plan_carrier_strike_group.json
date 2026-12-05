@@ -1,10 +1,16 @@
 {
   "schema": "fsim.scenario.v1",
   "id": "plan_carrier_strike_group",
-  "title_zh": "中国海军三航母编队起降 (辽宁舰 / 山东舰 / 福建舰)",
+  "title_zh": "中国海军三航母编队起降 (辽宁 / 山东 / 福建舰)",
   "title_en": "PLAN Triple Carrier Strike Group (CV-16 / CV-17 / CV-18)",
-  "summary_zh": "西太平洋三级海况三航母编队：16 辽宁舰（14° 滑跃 STOBAR）、17 山东舰（12° 滑跃 STOBAR）与 18 福建舰（三电磁弹射 CATOBAR）协同执行滑跃起飞、电磁弹射起飞与四道阻拦索回收。",
+  "subtitle_zh": "南海三级海况 · 14°/12° 滑跃起飞、003型三电磁弹射与四道阻拦索协同回收",
+  "summary_zh": "南海三级海况三航母编队：16 辽宁舰（14° 滑跃 STOBAR）、17 山东舰（12° 滑跃 STOBAR）与 18 福建舰（三电磁弹射 CATOBAR）协同执行滑跃起飞、电磁弹射起飞与四道阻拦索回收。",
+  "category": "carrier",
   "category_zh": "舰载起降",
+  "location_label": "南海训练海区 · 22.0°N 115.0°E",
+  "local_solar_hour": 14.2,
+  "weather": "few",
+  "primary_carrier_class": "CV-16 / CV-17 / CV-18",
   "difficulty": "advanced",
   "recommended_view_mode": "realistic",
   "duration_s": 240.0,
@@ -23,7 +29,7 @@
     "wind_speed_ms": 6.0,
     "precipitation": 0.0,
     "sea_state": 3,
-    "solar_local_hours": 14.5
+    "solar_local_hours": 14.2
   },
   "theatre": {
     "name": "South China Sea PLAN Carrier Operating Area",

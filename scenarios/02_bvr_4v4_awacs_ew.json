@@ -1,10 +1,16 @@
 {
   "schema": "fsim.scenario.v1",
   "id": "bvr_4v4_awacs_ew",
-  "title_zh": "4v4 体系空战 (预警机 + 电子战)",
+  "title_zh": "4v4 体系协同空战 · 预警机与电子压制",
   "title_en": "4v4 AWACS + EW Networked BVR",
+  "subtitle_zh": "E-3G 预警机 Link-16 引导 F-22A 与咆哮者，对抗 J-20A / Su-57 隐身编队",
   "summary_zh": "蓝方 E-3G 预警机通过 Link 16 与 C2 指挥链引导 2 架 F-22A 与 1 架 EA-18G 咆哮者电子战机，迎战红方 2 架 J-20A 与 2 架 Su-57 隐身编队。",
+  "category": "combat",
   "category_zh": "体系空战",
+  "location_label": "太平洋体系对抗空域 · 37.5°N 123.0°W",
+  "local_solar_hour": 14.2,
+  "weather": "few",
+  "primary_carrier_class": "",
   "difficulty": "advanced",
   "recommended_view_mode": "tacview",
   "duration_s": 240.0,
@@ -23,7 +29,7 @@
     "wind_speed_ms": 10.0,
     "precipitation": 0.0,
     "sea_state": 2,
-    "solar_local_hours": 13.5
+    "solar_local_hours": 14.2
   },
   "theatre": {
     "name": "Pacific Networked Air Combat Corridor",

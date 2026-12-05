@@ -1,0 +1,187 @@
+{
+  "schema": "fsim.scenario.v1",
+  "id": "usn_nimitz_ford_duel_ops",
+  "title_zh": "美国海军双航母编队起降 (福特号 CVN-78 + 尼米兹号 CVN-68)",
+  "title_en": "USN Dual-Carrier Strike Group Ops (CVN-78 Ford + CVN-68 Nimitz)",
+  "subtitle_zh": "东太平洋双航母并列编队 · 福特号电磁弹射/3道AAG 与尼米兹号蒸汽弹射/4道Mk7 同场作业",
+  "summary_zh": "美国海军双航母打击群编队航行：CVN-78 福特号（4部电磁弹射 + 3道 AAG 阻拦索）与 CVN-68 尼米兹号（4部 C-13 蒸汽弹射 + 4道 Mk 7 阻拦索）同步执行弹射起飞、Case I 阻拦着舰与电子战护航。",
+  "category": "carrier",
+  "category_zh": "舰载起降",
+  "location_label": "东太平洋海区 · 37.4°N 123.2°W",
+  "local_solar_hour": 14.2,
+  "weather": "few",
+  "primary_carrier_class": "CVN-78 / CVN-68",
+  "difficulty": "advanced",
+  "recommended_view_mode": "realistic",
+  "duration_s": 240.0,
+  "world": {
+    "dt": 0.008333333333333333,
+    "frame_skip": 2,
+    "seed": 378,
+    "destruction_mode": "lightweight_debris"
+  },
+  "environment": {
+    "weather_preset": "few",
+    "cloud_cover": 0.20,
+    "cloud_base_m": 2400.0,
+    "visibility_m": 45000.0,
+    "wind_direction_deg": 300.0,
+    "wind_speed_ms": 5.5,
+    "precipitation": 0.0,
+    "sea_state": 3,
+    "solar_local_hours": 14.2
+  },
+  "theatre": {
+    "name": "Eastern Pacific Dual Carrier Strike Group Area",
+    "center_lat_deg": 37.352,
+    "center_lon_deg": -123.148
+  },
+  "teams": [
+    {"id": "blue", "name_zh": "美国海军双航母联队", "color": "#38B6FF"}
+  ],
+  "carriers": [
+    {
+      "id": "cvn-78",
+      "name": "CVN-78 Gerald R. Ford",
+      "side": "blue",
+      "latitude_deg": 37.3500,
+      "longitude_deg": -123.1500,
+      "heading_deg": 300.0,
+      "speed_ms": 12.0,
+      "sea_state": 3
+    },
+    {
+      "id": "cvn-68",
+      "name": "CVN-68 Nimitz",
+      "side": "blue",
+      "latitude_deg": 37.3540,
+      "longitude_deg": -123.1465,
+      "heading_deg": 300.0,
+      "speed_ms": 12.0,
+      "sea_state": 3
+    }
+  ],
+  "datalinks": [
+    {
+      "name": "usn-dual-csg-link16",
+      "side": "blue",
+      "range_m": 280000.0,
+      "members": ["blue-ford-1", "blue-nimitz-2", "blue-ford-3", "blue-nimitz-4", "blue-growler-5"],
+      "dissemination": {"position_period_s": 1.0, "status_period_s": 2.0, "tracks_period_s": 1.0}
+    }
+  ],
+  "c2_roles": [],
+  "aircraft": [
+    {
+      "callsign": "blue-ford-1",
+      "type": "jsbsim:fa18c",
+      "side": "blue",
+      "latitude_deg": 37.3503,
+      "longitude_deg": -123.1506,
+      "altitude_msl_m": 22.2,
+      "heading_deg": 300.0,
+      "airspeed_ms": 0.0,
+      "on_ground": true,
+      "loadout": "",
+      "fuel_fraction": 0.65,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cvn-78",
+        "phase": "catapult",
+        "catapult_index": 0,
+        "fire_delay_s": 1.5,
+        "target_end_airspeed_ms": 76.0,
+        "complete_agl_m": 140.0
+      }
+    },
+    {
+      "callsign": "blue-nimitz-2",
+      "type": "jsbsim:fa18c",
+      "side": "blue",
+      "latitude_deg": 37.3543,
+      "longitude_deg": -123.1471,
+      "altitude_msl_m": 22.2,
+      "heading_deg": 300.0,
+      "airspeed_ms": 0.0,
+      "on_ground": true,
+      "loadout": "",
+      "fuel_fraction": 0.65,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cvn-68",
+        "phase": "catapult",
+        "catapult_index": 0,
+        "fire_delay_s": 2.2,
+        "target_end_airspeed_ms": 76.0,
+        "complete_agl_m": 140.0
+      }
+    },
+    {
+      "callsign": "blue-ford-3",
+      "type": "jsbsim:fa18c",
+      "side": "blue",
+      "latitude_deg": 37.3455,
+      "longitude_deg": -123.1355,
+      "altitude_msl_m": 105.2,
+      "heading_deg": 291.0,
+      "airspeed_ms": 69.0,
+      "loadout": "",
+      "fuel_fraction": 0.35,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cvn-78",
+        "phase": "approach",
+        "range_aft_m": 1350.0,
+        "target_speed_ms": 69.0,
+        "glideslope_deg": 3.5,
+        "hook_down": true
+      }
+    },
+    {
+      "callsign": "blue-nimitz-4",
+      "type": "jsbsim:fa18c",
+      "side": "blue",
+      "latitude_deg": 37.3488,
+      "longitude_deg": -123.1300,
+      "altitude_msl_m": 117.5,
+      "heading_deg": 290.8,
+      "airspeed_ms": 69.0,
+      "loadout": "",
+      "fuel_fraction": 0.35,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cvn-68",
+        "phase": "approach",
+        "range_aft_m": 1550.0,
+        "target_speed_ms": 69.0,
+        "glideslope_deg": 3.5,
+        "hook_down": true
+      }
+    },
+    {
+      "callsign": "blue-growler-5",
+      "type": "jsbsim:ea18g",
+      "side": "blue",
+      "latitude_deg": 37.3300,
+      "longitude_deg": -123.1900,
+      "altitude_msl_m": 1500.0,
+      "heading_deg": 300.0,
+      "airspeed_ms": 175.0,
+      "loadout": "self-protection",
+      "fuel_fraction": 0.72,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cvn-78",
+        "phase": "cap_overhead",
+        "orbit_radius_m": 6000.0,
+        "pattern_altitude_m": 1500.0,
+        "target_speed_ms": 175.0
+      }
+    }
+  ],
+  "criteria": {
+    "win_condition": "complete_carrier_recovery",
+    "max_duration_s": 240.0,
+    "debrief_metrics": ["catapult_launches", "traps_completed", "bolters", "fuel_remaining_kg"]
+  }
+}

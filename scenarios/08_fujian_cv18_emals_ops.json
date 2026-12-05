@@ -1,0 +1,171 @@
+{
+  "schema": "fsim.scenario.v1",
+  "id": "fujian_cv18_emals_ops",
+  "title_zh": "003型 福建舰电磁弹射与阻拦着舰 (CV-18)",
+  "title_en": "PLAN Type 003 Fujian (CV-18) EMALS Launch & Arrested Recovery",
+  "subtitle_zh": "南海三级海况 · 316m 平直甲板三部电磁弹射器连续放飞与四道电磁阻拦索着舰",
+  "summary_zh": "003型福建舰（18号）单航母高强度甲板作业：舰艏1号与斜角甲板3号电磁弹射器先后弹射放飞，着舰机沿 3.5° 光学助降坡道挂索四道电磁阻拦索，同时设置甲板近景驻留与高空护航编队。",
+  "category": "carrier",
+  "category_zh": "舰载起降",
+  "location_label": "南海训练海区 · 22.0°N 115.0°E",
+  "local_solar_hour": 14.2,
+  "weather": "few",
+  "primary_carrier_class": "CV-18",
+  "difficulty": "advanced",
+  "recommended_view_mode": "realistic",
+  "duration_s": 240.0,
+  "world": {
+    "dt": 0.008333333333333333,
+    "frame_skip": 2,
+    "seed": 318,
+    "destruction_mode": "lightweight_debris"
+  },
+  "environment": {
+    "weather_preset": "few",
+    "cloud_cover": 0.20,
+    "cloud_base_m": 2400.0,
+    "visibility_m": 45000.0,
+    "wind_direction_deg": 0.0,
+    "wind_speed_ms": 6.0,
+    "precipitation": 0.0,
+    "sea_state": 3,
+    "solar_local_hours": 14.2
+  },
+  "theatre": {
+    "name": "South China Sea CV-18 Fujian EMALS Proving Area",
+    "center_lat_deg": 22.0,
+    "center_lon_deg": 115.0
+  },
+  "teams": [
+    {"id": "red", "name_zh": "福建舰舰载机联队", "color": "#FF5A4E"}
+  ],
+  "carriers": [
+    {
+      "id": "cv-18",
+      "name": "CV-18 Fujian",
+      "side": "red",
+      "latitude_deg": 22.0000,
+      "longitude_deg": 115.0000,
+      "heading_deg": 0.0,
+      "speed_ms": 13.0,
+      "sea_state": 3
+    }
+  ],
+  "datalinks": [
+    {
+      "name": "fujian-cvw-link",
+      "side": "red",
+      "range_m": 260000.0,
+      "members": ["red-fujian-1", "red-fujian-2", "red-fujian-3", "red-fujian-4", "red-fujian-5"],
+      "dissemination": {"position_period_s": 1.0, "status_period_s": 2.0, "tracks_period_s": 1.0}
+    }
+  ],
+  "c2_roles": [],
+  "aircraft": [
+    {
+      "callsign": "red-fujian-1",
+      "type": "jsbsim:fa18c",
+      "side": "red",
+      "latitude_deg": 22.0005,
+      "longitude_deg": 115.0001,
+      "altitude_msl_m": 21.3,
+      "heading_deg": 0.0,
+      "airspeed_ms": 0.0,
+      "on_ground": true,
+      "loadout": "",
+      "fuel_fraction": 0.65,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cv-18",
+        "phase": "catapult",
+        "catapult_index": 0,
+        "fire_delay_s": 1.5,
+        "target_end_airspeed_ms": 76.0,
+        "complete_agl_m": 140.0
+      }
+    },
+    {
+      "callsign": "red-fujian-2",
+      "type": "jsbsim:fa18c",
+      "side": "red",
+      "latitude_deg": 21.9995,
+      "longitude_deg": 114.9998,
+      "altitude_msl_m": 21.3,
+      "heading_deg": 354.0,
+      "airspeed_ms": 0.0,
+      "on_ground": true,
+      "loadout": "",
+      "fuel_fraction": 0.65,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cv-18",
+        "phase": "catapult",
+        "catapult_index": 2,
+        "fire_delay_s": 5.5,
+        "target_end_airspeed_ms": 76.0,
+        "complete_agl_m": 140.0
+      }
+    },
+    {
+      "callsign": "red-fujian-3",
+      "type": "jsbsim:fa18c",
+      "side": "red",
+      "latitude_deg": 21.9871,
+      "longitude_deg": 115.0019,
+      "altitude_msl_m": 104.4,
+      "heading_deg": 351.5,
+      "airspeed_ms": 69.0,
+      "loadout": "",
+      "fuel_fraction": 0.35,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cv-18",
+        "phase": "approach",
+        "range_aft_m": 1350.0,
+        "target_speed_ms": 69.0,
+        "glideslope_deg": 3.5,
+        "hook_down": true
+      }
+    },
+    {
+      "callsign": "red-fujian-4",
+      "type": "jsbsim:fa18c",
+      "side": "red",
+      "latitude_deg": 21.9998,
+      "longitude_deg": 115.0001,
+      "altitude_msl_m": 21.3,
+      "heading_deg": 12.0,
+      "airspeed_ms": 0.0,
+      "on_ground": true,
+      "loadout": "",
+      "fuel_fraction": 0.55,
+      "behavior": "none",
+      "behavior_params": {}
+    },
+    {
+      "callsign": "red-fujian-5",
+      "type": "jsbsim:ea18g",
+      "side": "red",
+      "latitude_deg": 22.0180,
+      "longitude_deg": 115.0320,
+      "altitude_msl_m": 1450.0,
+      "heading_deg": 0.0,
+      "airspeed_ms": 175.0,
+      "loadout": "self-protection",
+      "fuel_fraction": 0.72,
+      "behavior": "carrier_case1",
+      "behavior_params": {
+        "carrier_id": "cv-18",
+        "phase": "cap_overhead",
+        "orbit_radius_m": 5500.0,
+        "pattern_altitude_m": 1450.0,
+        "target_speed_ms": 175.0
+      }
+    }
+  ],
+  "criteria": {
+    "win_condition": "complete_carrier_recovery",
+    "max_duration_s": 240.0,
+    "debrief_metrics": ["catapult_launches", "traps_completed", "bolters", "fuel_remaining_kg"]
+  }
+}

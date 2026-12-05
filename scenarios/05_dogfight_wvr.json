@@ -1,10 +1,16 @@
 {
   "schema": "fsim.scenario.v1",
   "id": "dogfight_wvr_2v2",
-  "title_zh": "2v2 近距格斗 (F-16C / F/A-18C vs MiG-29A / Su-27S)",
+  "title_zh": "2v2 视距内近距格斗 · 大过载能量机动",
   "title_en": "2v2 WVR Close-In Dogfight",
+  "subtitle_zh": "6 km 交叉迎头进入近距缠斗，F-16C / F/A-18C 对阵 MiG-29A / Su-27S",
   "summary_zh": "6 km 视距内交叉迎头进入大过载格斗，推荐开启 Tacview 模式与「过载 G / 马赫数」着色，直观观察滚转带、垂线幕帘与能量机动。",
+  "category": "combat",
   "category_zh": "近距格斗",
+  "location_label": "加州海岸近距格斗空域 · 37.6°N 122.6°W",
+  "local_solar_hour": 14.2,
+  "weather": "few",
+  "primary_carrier_class": "",
   "difficulty": "standard",
   "recommended_view_mode": "tacview",
   "duration_s": 120.0,
@@ -15,15 +21,15 @@
     "destruction_mode": "lightweight_debris"
   },
   "environment": {
-    "weather_preset": "clear",
-    "cloud_cover": 0.05,
-    "cloud_base_m": 3000.0,
+    "weather_preset": "few",
+    "cloud_cover": 0.18,
+    "cloud_base_m": 2800.0,
     "visibility_m": 50000.0,
     "wind_direction_deg": 270.0,
     "wind_speed_ms": 4.0,
     "precipitation": 0.0,
     "sea_state": 1,
-    "solar_local_hours": 14.0
+    "solar_local_hours": 14.2
   },
   "theatre": {
     "name": "Coastal WVR ACM Arena",
