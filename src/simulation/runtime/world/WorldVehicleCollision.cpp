@@ -6,13 +6,16 @@
 #include "simulation/runtime/world/World.h"
 #include "simulation/runtime/world/WorldDamageInternal.h"
 #include "simulation/mission_systems/damage/Impact.h"
+#include "simulation/mission_systems/refuel/AerialRefuel.h"
 #include "foundation/core/Log.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
+#include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace fsim::session {
@@ -315,10 +318,265 @@ int closestPanelInSection(const ms::damage::Airframe& frame, int secIdx, const V
     return best;
 }
 
+std::mutex& tankerWakeMutex() {
+    static std::mutex m;
+    return m;
+}
+
+std::unordered_set<const sim::FlightModel*>& tankerWakeActiveModels() {
+    static std::unordered_set<const sim::FlightModel*> s;
+    return s;
+}
+
+V3 nedToEcefVec(const sim::VehicleState& st, const V3& ned) noexcept {
+    const double sLat = std::sin(st.latitudeRad);
+    const double cLat = std::cos(st.latitudeRad);
+    const double sLon = std::sin(st.longitudeRad);
+    const double cLon = std::cos(st.longitudeRad);
+    const V3 north{-sLat * cLon, -sLat * sLon, cLat};
+    const V3 east{-sLon, cLon, 0.0};
+    const V3 down{-cLat * cLon, -cLat * sLon, -sLat};
+    return north * ned.x + east * ned.y + down * ned.z;
+}
+
+struct CargoChuteParams {
+    double drogueCdsM2 = 0.0;
+    double mainCdsM2 = 0.0;
+    double drogueDeployS = 1.0;
+    double mainDeployS = 2.5;
+    double mainInflateS = 3.5;
+    bool valid = false;
+};
+
+CargoChuteParams resolveCargoChuteParams(const std::string& storeId,
+                                         const std::string& aircraftId,
+                                         const std::map<std::string, std::shared_ptr<const ms::StoreCard>>& storeCards) {
+    CargoChuteParams p{};
+    if (!storeId.empty()) {
+        if (const auto it = storeCards.find(storeId); it != storeCards.end() && it->second) {
+            const auto& card = *it->second;
+            const auto getVal = [&](const char* key, double def) {
+                const auto pit = card.parameters.find(key);
+                return (pit != card.parameters.end() && std::isfinite(pit->second.value)) ? pit->second.value : def;
+            };
+            const double mainCds = getVal("main_cds_m2", 0.0);
+            if (mainCds > 1.0) {
+                p.drogueCdsM2 = std::max(0.0, getVal("drogue_cds_m2", 6.5));
+                p.mainCdsM2 = mainCds;
+                p.drogueDeployS = std::max(0.1, getVal("drogue_deploy_s", 1.0));
+                p.mainDeployS = std::max(p.drogueDeployS + 0.1, getVal("main_deploy_s", 2.5));
+                p.mainInflateS = std::max(0.5, getVal("main_inflate_s", 3.5));
+                p.valid = true;
+                return p;
+            }
+        }
+    }
+    if (storeId == "cds-a22" || aircraftId == "cdsa22") {
+        // FM 4-20.142: A-22 CDS bundle with static-line drogue + G-12E 64 ft canopy (~285 m^2)
+        p = {6.5, 285.0, 1.0, 2.5, 3.5, true};
+    } else if (storeId == "463l-pallet" || aircraftId == "463lpallet") {
+        // FM 4-20.102: 463L pallet with 15 ft extraction chute + G-11B 100 ft canopy (~750 m^2)
+        p = {16.0, 750.0, 1.0, 3.0, 4.0, true};
+    }
+    return p;
+}
+
+double stagedParachuteCdsM2(const CargoChuteParams& p, double elapsedS) noexcept {
+    if (!p.valid || !(elapsedS > 0.0)) return 0.0;
+    const double drogueStart = 0.5 * p.drogueDeployS;
+    if (elapsedS < drogueStart) return 0.0;
+    if (elapsedS < p.drogueDeployS) {
+        const double u = std::clamp((elapsedS - drogueStart) / std::max(p.drogueDeployS - drogueStart, 1e-3), 0.0, 1.0);
+        return p.drogueCdsM2 * u;
+    }
+    if (elapsedS < p.mainDeployS) {
+        return p.drogueCdsM2;
+    }
+    if (elapsedS < p.mainDeployS + p.mainInflateS) {
+        const double u = std::clamp((elapsedS - p.mainDeployS) / std::max(p.mainInflateS, 1e-3), 0.0, 1.0);
+        const double smooth = u * u * (3.0 - 2.0 * u);
+        return p.drogueCdsM2 + (p.mainCdsM2 - p.drogueCdsM2) * smooth;
+    }
+    return p.mainCdsM2;
+}
+
 } // namespace
 
 void World::stepVehicleCollisions(double dt) {
     if (!(dt > 0.0) || !std::isfinite(dt)) return;
+
+    // 0a. Sync per-vehicle aerial-refueling hardware bindings (exact aircraft type & live CG) so
+    // AerialRefuelModel resolves real .glb UARRSI receptacle / probe-tip geometry with zero guesswork.
+    const auto poolStates = pool_->states();
+    for (std::size_t s = 0; s < poolStates.size(); ++s) {
+        const sim::VehicleState* stPtr = &poolStates[s];
+        Entry* e = (s < entries_.size()) ? entries_[s].get() : nullptr;
+        const bool liveAc = e && e->info.alive && e->info.role == ms::Role::Aircraft &&
+                            !e->destruction.hullRetired && s < afterStates_.size() &&
+                            !afterStates_[s].crashed && !afterStates_[s].diverged;
+        if (liveAc) {
+            auto& model = pool_->vehicle(s);
+            ms::refuel::VehicleRefuelBinding bind{};
+            bind.entityId = e->info.id;
+            bind.aircraftId = e->info.aircraft;
+            model.cgFromOriginBodyM(bind.cgFromOriginBodyM);
+            const double m = model.energy().massKg;
+            bind.massKg = (std::isfinite(m) && m > 50.0) ? m : 0.0;
+            ms::refuel::registerVehicleRefuelBinding(stPtr, bind);
+        } else {
+            ms::refuel::unregisterVehicleRefuelBinding(stPtr);
+            if (s < entries_.size() && entries_[s]) {
+                std::lock_guard<std::mutex> lock(tankerWakeMutex());
+                tankerWakeActiveModels().erase(&pool_->vehicle(s));
+            }
+        }
+    }
+
+    // 0b. Tanker trailing-vortex downwash & jetwash aerodynamic coupling behind airborne heavy tankers
+    // (KC-135R / KC-46A), applying Biot-Savart induced velocity via airmass wind and spanwise roll moment.
+    {
+        const double windDirRad = environment_.windDirectionDeg * (3.14159265358979323846 / 180.0);
+        const double ambWindN = -environment_.windSpeedMs * std::cos(windDirRad);
+        const double ambWindE = -environment_.windSpeedMs * std::sin(windDirRad);
+
+        struct HeavyTanker {
+            std::size_t slot = 0;
+            double massKg = 100000.0;
+            double wingspanM = 40.0;
+        };
+        std::vector<HeavyTanker> tankers;
+        for (std::size_t s = 0; s < entries_.size() && s < afterStates_.size(); ++s) {
+            Entry* e = entries_[s].get();
+            if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
+            const sim::VehicleState& st = afterStates_[s];
+            if (st.onGround || st.crashed || st.diverged || st.airspeedTrueMs < 60.0) continue;
+            if (e->info.aircraft != "kc135r" && e->info.aircraft != "kc46a") continue;
+            const auto* hw = ms::refuel::lookupRefuelHardware(e->info.aircraft);
+            const double massKg = pool_->vehicle(s).energy().massKg;
+            tankers.push_back({s, (std::isfinite(massKg) && massKg > 20000.0) ? massKg : 100000.0,
+                               (hw && hw->wingspanM > 15.0) ? hw->wingspanM : 40.0});
+        }
+
+        for (std::size_t s = 0; s < entries_.size() && s < afterStates_.size(); ++s) {
+            Entry* e = entries_[s].get();
+            if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
+            const sim::VehicleState& rSt = afterStates_[s];
+            auto& rModel = pool_->vehicle(s);
+            if (rSt.onGround || rSt.crashed || rSt.diverged || e->windApplied) {
+                std::lock_guard<std::mutex> lock(tankerWakeMutex());
+                if (tankerWakeActiveModels().erase(&rModel) > 0 && !e->windApplied) {
+                    rModel.setWindNed(ambWindN, ambWindE, 0.0);
+                }
+                continue;
+            }
+            double wakeN = 0.0, wakeE = 0.0, wakeD = 0.0;
+            double rollGradRadS = 0.0;
+            bool inWake = false;
+            for (const auto& tk : tankers) {
+                if (tk.slot == s) continue;
+                const auto sample = ms::refuel::evaluateTankerWake(afterStates_[tk.slot], tk.massKg, tk.wingspanM, rSt);
+                if (!sample.active) continue;
+                inWake = true;
+                wakeN += sample.downwashNedMs[0];
+                wakeE += sample.downwashNedMs[1];
+                wakeD += sample.downwashNedMs[2];
+                rollGradRadS += sample.rollGradientRadS;
+            }
+            if (inWake) {
+                rModel.setWindNed(ambWindN + wakeN, ambWindE + wakeE, wakeD);
+                {
+                    std::lock_guard<std::mutex> lock(tankerWakeMutex());
+                    tankerWakeActiveModels().insert(&rModel);
+                }
+                // Apply spanwise differential downwash rolling-moment impulse L_x * dt around body X axis.
+                if (std::abs(rollGradRadS) > 1e-4 && rSt.airspeedTrueMs > 30.0) {
+                    const auto* recHw = ms::refuel::lookupRefuelHardware(e->info.aircraft);
+                    const double b = (recHw && recHw->wingspanM > 4.0) ? recHw->wingspanM : 11.0;
+                    const double wingAreaM2 = std::clamp(b * b / 4.2, 12.0, 220.0);
+                    const double rho = 1.225 * ms::geom::densityRatio(std::max(rSt.altitudeMslM, 0.0));
+                    const double qBar = 0.5 * rho * rSt.airspeedTrueMs * rSt.airspeedTrueMs;
+                    const double deltaAlphaTip = std::clamp(rollGradRadS * (0.5 * b) / rSt.airspeedTrueMs, -0.08, 0.08);
+                    // Linear strip theory: L_x = (1/4) * q * S * b * (Cl_alpha / 3) * deltaAlphaTip
+                    const double rollMomentNm = 0.25 * qBar * wingAreaM2 * b * 1.45 * deltaAlphaTip;
+                    const double clampedImpulseNmS = std::clamp(rollMomentNm * dt, -3500.0, 3500.0);
+                    const double zeroLin[3] = {0.0, 0.0, 0.0};
+                    const double angImp[3] = {clampedImpulseNmS, 0.0, 0.0};
+                    rModel.applyImpulse(zeroLin, angImp);
+                    pool_->refreshState(s);
+                    afterStates_[s] = pool_->states()[s];
+                }
+            } else {
+                bool wasInWake = false;
+                {
+                    std::lock_guard<std::mutex> lock(tankerWakeMutex());
+                    wasInWake = (tankerWakeActiveModels().erase(&rModel) > 0);
+                }
+                if (wasInWake) {
+                    rModel.setWindNed(ambWindN, ambWindE, 0.0);
+                }
+            }
+        }
+    }
+
+    // 0c. Staged extraction drogue + main cargo parachute drag & wind drift for released cargo bundles
+    // (FM 4-20.142 cds-a22 G-12E 285 m^2; FM 4-20.102 463l-pallet G-11B 750 m^2) via 8-substep Strang splitting.
+    {
+        const double windDirRad = environment_.windDirectionDeg * (3.14159265358979323846 / 180.0);
+        const V3 windNed{-environment_.windSpeedMs * std::cos(windDirRad),
+                         -environment_.windSpeedMs * std::sin(windDirRad), 0.0};
+        for (std::size_t s = 0; s < entries_.size() && s < stepStates_.size() && s < afterStates_.size(); ++s) {
+            Entry* e = entries_[s].get();
+            if (!e || !e->info.alive || e->info.role != ms::Role::Weapon) continue;
+            const sim::VehicleState& st0 = stepStates_[s];
+            const sim::VehicleState& st1 = afterStates_[s];
+            if (st1.onGround || st1.crashed || st1.diverged) continue;
+
+            const CargoChuteParams chute = resolveCargoChuteParams(e->origin.store, e->info.aircraft, storeCards_);
+            if (!chute.valid) continue;
+
+            const double elapsedS = std::max(0.0, simTime_ - e->origin.launchTimeS);
+            const double cdsM2 = stagedParachuteCdsM2(chute, elapsedS);
+            if (!(cdsM2 > 0.05)) continue;
+
+            auto& model = pool_->vehicle(s);
+            const double massKg = std::max(model.energy().massKg, 20.0);
+            const double rho = 1.225 * ms::geom::densityRatio(std::max(st1.altitudeMslM, 0.0));
+            const double kDrag = (0.5 * rho * cdsM2) / massKg; // 1/m
+
+            const V3 v0Ned{st0.velocityNedMs[0], st0.velocityNedMs[1], st0.velocityNedMs[2]};
+            const V3 v1Ned{st1.velocityNedMs[0], st1.velocityNedMs[1], st1.velocityNedMs[2]};
+            const V3 aJsbNed = (v1Ned - v0Ned) * (1.0 / dt);
+
+            // 8-substep unconditionally stable Strang-split quadratic parachute drag in air-relative NED frame.
+            V3 vRel = v0Ned - windNed;
+            constexpr int kSubsteps = 8;
+            const double h = dt / static_cast<double>(kSubsteps);
+            for (int stepIdx = 0; stepIdx < kSubsteps; ++stepIdx) {
+                vRel = vRel + aJsbNed * (0.5 * h);
+                const double spd = length(vRel);
+                if (spd > 1e-6) {
+                    vRel = vRel * (1.0 / (1.0 + kDrag * spd * h));
+                }
+                vRel = vRel + aJsbNed * (0.5 * h);
+            }
+            const V3 vTargetNed = vRel + windNed;
+            const V3 dvNed = vTargetNed - v1Ned;
+            const V3 dvEcef = nedToEcefVec(st1, dvNed);
+            const V3 dvBody = unrotate(st1, dvEcef);
+            const double linImpBody[3] = {massKg * dvBody.x, massKg * dvBody.y, massKg * dvBody.z};
+
+            // Parachute riser pendulum damping: dissipate tumbling angular rates (strictly energy-removing).
+            const double dampFrac = 1.0 - std::exp(-4.0 * dt);
+            const double iEst = massKg * 0.45;
+            const double angImpBody[3] = {
+                -iEst * st1.angularRateBodyRadS[0] * dampFrac,
+                -iEst * st1.angularRateBodyRadS[1] * dampFrac,
+                -iEst * st1.angularRateBodyRadS[2] * dampFrac};
+            model.applyImpulse(linImpBody, angImpBody);
+            pool_->refreshState(s);
+            afterStates_[s] = pool_->states()[s];
+        }
+    }
 
     struct Candidate {
         std::size_t slot = 0;
@@ -559,9 +817,15 @@ void World::stepVehicleCollisions(double dt) {
             if (!(relPtSpeed > 1.0)) continue;
 
             V3 normal = normalized(hit.normalBtoA);
-            // If SAT selected a shallow thin-airfoil Z face nearly orthogonal to high-speed horizontal approach,
-            // align the contact normal with the true leading-edge approach axis (-vRelPt).
-            if (-dot(vRelPt, normal) < 0.20 * relPtSpeed) {
+            const double closingAlongNormal = -dot(vRelPt, normal);
+            if (closingAlongNormal < -0.5) {
+                // Contact points are strictly separating along the SAT axis: never invert into a phantom collision.
+                continue;
+            }
+            // Only when genuine thin-airfoil grazing occurs while CGs are still converging toward each other,
+            // align a shallow SAT Z-face with the true leading-edge approach axis (-vRelPt).
+            if (closingAlongNormal < 0.20 * relPtSpeed) {
+                if (dot(vA - vB, hit.posA - hit.posB) >= 0.0) continue;
                 normal = normalized(vRelPt * (-1.0));
             }
 
@@ -623,31 +887,59 @@ void World::stepVehicleCollisions(double dt) {
             const bool catastrophicB =
                 (coreB && (outcome.closingMs >= 45.0 || specEnergyB >= 800.0)) || (specEnergyB >= 18000.0 && !((shearRatioB >= 1.0) && !coreB));
 
-            const bool willShearA = !catastrophicA && (shearRatioA >= 1.0);
-            const bool willShearB = !catastrophicB && (shearRatioB >= 1.0);
+            const auto canDetachSection = [](const Candidate& c, const LocalObb& obb) {
+                if (obb.sectionIndex < 0 || !c.frame) return false;
+                if (c.entry->damage) {
+                    const auto si = static_cast<std::size_t>(obb.sectionIndex);
+                    if (si >= c.entry->damage->sections().size() || c.entry->damage->sections()[si].separated) return false;
+                }
+                return true;
+            };
+            const bool willShearA = !catastrophicA && (shearRatioA >= 1.0) && canDetachSection(ca, obbA);
+            const bool willShearB = !catastrophicB && (shearRatioB >= 1.0) && canDetachSection(cb, obbB);
 
-            // Structural fuse coupling: when a cantilevered wingtip snaps off, the root transmits only its
-            // ultimate fracture impulse to the parent hull (equal & opposite on A and B so total system
-            // momentum is conserved, with residual impulse carried away by the departing wing chunks!).
-            double alphaA = willShearA ? std::clamp(1.5 / shearRatioA, 0.14, 1.0) : 1.0;
-            double alphaB = willShearB ? std::clamp(1.5 / shearRatioB, 0.14, 1.0) : 1.0;
-            const double parentAlpha = (catastrophicA || catastrophicB) ? 1.0 : std::min(alphaA, alphaB);
-
-            const V3 parentImpulseEcefA = outcome.impulseA * parentAlpha;
-            const V3 parentImpulseEcefB = outcome.impulseB * parentAlpha; // == -parentImpulseEcefA
+            // Structural fuse coupling with EXACT Newtonian linear momentum conservation across all regimes:
+            //   J_A_parent + J_A_wing + J_B_parent + J_B_wing === 0!
+            // - Symmetric shear / non-shear: parent hulls receive equal & opposite parentAlpha * J, detached
+            //   wing chunks receive equal & opposite (1 - parentAlpha) * J.
+            // - Asymmetric shear (only one wing snaps off): shearing hull absorbs alpha * J, its detached wing
+            //   carries away fragAlpha * J, and the intact aircraft receives the exact opposite -(alpha + fragAlpha) * J.
+            const double alphaA = willShearA ? std::clamp(1.5 / shearRatioA, 0.14, 1.0) : 1.0;
+            const double alphaB = willShearB ? std::clamp(1.5 / shearRatioB, 0.14, 1.0) : 1.0;
+            V3 parentImpulseEcefA = outcome.impulseA;
+            V3 parentImpulseEcefB = outcome.impulseB;
+            V3 wingImpulseEcefA{};
+            V3 wingImpulseEcefB{};
+            if (!(catastrophicA || catastrophicB)) {
+                if (willShearA && willShearB) {
+                    const double sharedAlpha = std::min(alphaA, alphaB);
+                    parentImpulseEcefA = outcome.impulseA * sharedAlpha;
+                    parentImpulseEcefB = outcome.impulseB * sharedAlpha;
+                    wingImpulseEcefA = outcome.impulseA * (1.0 - sharedAlpha);
+                    wingImpulseEcefB = outcome.impulseB * (1.0 - sharedAlpha);
+                } else if (willShearA) {
+                    const double fragAlpha = 0.25 * (1.0 - alphaA);
+                    parentImpulseEcefA = outcome.impulseA * alphaA;
+                    wingImpulseEcefA = outcome.impulseA * fragAlpha;
+                    parentImpulseEcefB = outcome.impulseB * (alphaA + fragAlpha);
+                } else if (willShearB) {
+                    const double fragAlpha = 0.25 * (1.0 - alphaB);
+                    parentImpulseEcefB = outcome.impulseB * alphaB;
+                    wingImpulseEcefB = outcome.impulseB * fragAlpha;
+                    parentImpulseEcefA = outcome.impulseA * (alphaB + fragAlpha);
+                }
+            }
 
             // 4. Apply rigid-body collision impulse and route structural damage / debris / fire / Referee telemetry.
             auto applyCollisionToAircraft = [&](Candidate& self, const Candidate& other, const LocalObb& obb,
-                                                const V3& contactOriginBody, const V3& fullImpEcef, const V3& parentImpEcef,
+                                                const V3& contactOriginBody, const V3& wingImpEcef, const V3& parentImpEcef,
                                                 const double toiRot[9], const V3& toiPos, bool willShear, bool catastrophic,
                                                 bool& outSheared, bool& outFuelIgnited) {
                 Entry& e = *self.entry;
                 auto& model = pool_->vehicle(self.slot);
-                sim::VehicleState curState;
-                model.state(curState);
 
-                // Apply parent rigid-body linear & angular impulse in current body axes.
-                const V3 jBody = unrotate(curState, parentImpEcef);
+                // Apply parent rigid-body linear & angular impulse in the exact TOI body frame (matching arm & impulse solve).
+                const V3 jBody = mulMat3T(toiRot, parentImpEcef);
                 const V3 armBody = contactOriginBody - self.cgBody;
                 const V3 lBody = cross(armBody, jBody);
                 const double jArr[3] = {jBody.x, jBody.y, jBody.z};
@@ -810,13 +1102,13 @@ void World::stepVehicleCollisions(double dt) {
 
                         if (e.damage->separate(obb.sectionIndex)) {
                             outSheared = true;
-                            // Route residual impulse (1 - parentAlpha) * fullImp into departing wing chunk for momentum conservation.
+                            // Route exact momentum-conserving wing impulse into departing wing chunk.
                             sim::VehicleState asToi = postState;
                             asToi.positionEcef[0] = toiPos.x;
                             asToi.positionEcef[1] = toiPos.y;
                             asToi.positionEcef[2] = toiPos.z;
                             std::copy_n(toiRot, 9, asToi.rotationBodyToEcef);
-                            const V3 remImpBody = mulMat3T(toiRot, fullImpEcef * (1.0 - parentAlpha));
+                            const V3 remImpBody = mulMat3T(toiRot, wingImpEcef);
                             Thrown thrown;
                             thrown.impulseBody[0] = remImpBody.x;
                             thrown.impulseBody[1] = remImpBody.y;
@@ -881,9 +1173,9 @@ void World::stepVehicleCollisions(double dt) {
 
             bool shearedA = false, shearedB = false;
             bool fuelIgnA = false, fuelIgnB = false;
-            applyCollisionToAircraft(ca, cb, obbA, contactOriginBodyA, outcome.impulseA, parentImpulseEcefA,
+            applyCollisionToAircraft(ca, cb, obbA, contactOriginBodyA, wingImpulseEcefA, parentImpulseEcefA,
                                      hit.rotA, hit.posA, willShearA, catastrophicA, shearedA, fuelIgnA);
-            applyCollisionToAircraft(cb, ca, obbB, contactOriginBodyB, outcome.impulseB, parentImpulseEcefB,
+            applyCollisionToAircraft(cb, ca, obbB, contactOriginBodyB, wingImpulseEcefB, parentImpulseEcefB,
                                      hit.rotB, hit.posB, willShearB, catastrophicB, shearedB, fuelIgnB);
 
             // Emit shared CombatVfx events for GPU renderer & .vfx recording sidecar.

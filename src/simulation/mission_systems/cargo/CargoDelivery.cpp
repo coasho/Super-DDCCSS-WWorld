@@ -78,11 +78,23 @@ public:
             return;
         }
 
-        // Check physical airdrop envelope (AGL and true/calibrated airspeed).
+        // Check physical airdrop envelope: AGL, calibrated airspeed (dynamic-pressure load on ramp & static line),
+        // wings-level bank/pitch attitude limits, and 0.5..1.8 g structural load-factor interlock.
         const double aglM = std::isfinite(own.altitudeAglM) ? own.altitudeAglM : own.altitudeMslM;
+        const double altMslM = std::isfinite(own.altitudeMslM) ? std::max(own.altitudeMslM, 0.0) : 0.0;
         const double tasMs = own.airspeedTrueMs;
+        const double casMs = (std::isfinite(own.airspeedCalibratedMs) && own.airspeedCalibratedMs > 1.0)
+                                 ? own.airspeedCalibratedMs
+                                 : (std::isfinite(tasMs) ? tasMs * std::sqrt(geom::densityRatio(altMslM)) : kNan);
+        const double rollRad = std::isfinite(own.eulerRad[0]) ? own.eulerRad[0] : 0.0;
+        const double pitchRad = std::isfinite(own.eulerRad[1]) ? own.eulerRad[1] : 0.0;
+        const double loadG = std::isfinite(own.loadFactor) ? own.loadFactor : 1.0;
+        constexpr double kMaxBankRad = 20.0 * (geom::kPi / 180.0);
+        constexpr double kMaxPitchRad = 18.0 * (geom::kPi / 180.0);
         envelopeOk_ = std::isfinite(aglM) && aglM >= minAglM_ && aglM <= maxAglM_ &&
-                      std::isfinite(tasMs) && tasMs >= minAirspeedMs_ && tasMs <= maxAirspeedMs_;
+                      std::isfinite(casMs) && casMs >= minAirspeedMs_ && casMs <= maxAirspeedMs_ &&
+                      std::abs(rollRad) <= kMaxBankRad && std::abs(pitchRad) <= kMaxPitchRad &&
+                      loadG >= 0.5 && loadG <= 1.8;
         if (!envelopeOk_) {
             finished_ = Reason::OutOfReach;
             state_ = CargoRampState::Closed;

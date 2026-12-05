@@ -57,10 +57,8 @@ inline std::vector<PropertyHandle> discoverFuelTankHandles(sim::FlightModel& mod
     return handles;
 }
 
-/// Measure total fuel currently stored in a FlightModel's tanks (kg).
-inline double measureFlightModelFuelKg(sim::FlightModel& model) {
-    const double energyFuel = model.energy().fuelKg;
-    if (std::isfinite(energyFuel) && energyFuel >= 0.0) return energyFuel;
+/// Measure total fuel directly drainable from a FlightModel's JSBSim tank properties (kg).
+inline double measureDrainableFuelKg(sim::FlightModel& model) {
     const auto tanks = discoverFuelTankHandles(model);
     double totalLbs = 0.0;
     for (const auto& h : tanks) {
@@ -68,6 +66,13 @@ inline double measureFlightModelFuelKg(sim::FlightModel& model) {
         if (std::isfinite(v) && v > 0.0) totalLbs += v;
     }
     return totalLbs * kRefuelKgPerLb;
+}
+
+/// Measure total fuel currently stored in a FlightModel's tanks (kg).
+inline double measureFlightModelFuelKg(sim::FlightModel& model) {
+    const double energyFuel = model.energy().fuelKg;
+    if (std::isfinite(energyFuel) && energyFuel >= 0.0) return energyFuel;
+    return measureDrainableFuelKg(model);
 }
 
 /// Proportionally drain up to `requestedKg` from a tanker's JSBSim fuel tanks down to `reserveFloorKg`,
@@ -125,7 +130,10 @@ inline FuelTransferResult executeMassConservingFuelTransfer(sim::FlightModel& ta
     }
     if (!std::isfinite(res.tankerFuelBeforeKg)) return res;
 
-    const double availableKg = std::max(0.0, res.tankerFuelBeforeKg - floorKg);
+    // Enforce strict conservation: bound transferable fuel by BOTH energy().fuelKg and
+    // actual drainable JSBSim tank contents so fuel can never be credited without being drained.
+    const double drainableFuelKg = measureDrainableFuelKg(tanker);
+    const double availableKg = std::max(0.0, std::min(res.tankerFuelBeforeKg, drainableFuelKg) - floorKg);
     if (availableKg <= 1e-6) {
         res.tankerReserveHit = true;
         return res;
@@ -141,6 +149,10 @@ inline FuelTransferResult executeMassConservingFuelTransfer(sim::FlightModel& ta
     if (acceptedKg > 1e-9) {
         const double drainedKg = drainFlightModelFuelKg(tanker, acceptedKg, floorKg);
         res.transferredKg = drainedKg;
+        // Guard against any tank-handle/propulsion discrepancy: never leave unbacked fuel in receiver.
+        if (acceptedKg - drainedKg > 1e-4) {
+            drainFlightModelFuelKg(receiver, acceptedKg - drainedKg, 0.0);
+        }
     }
 
     res.tankerFuelAfterKg = measureFlightModelFuelKg(tanker);

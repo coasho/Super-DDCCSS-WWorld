@@ -122,12 +122,24 @@ enum class TightFormationMode : std::uint8_t {
     Custom = 0,
     ParadeWingtip = 1,
     RefuelPreContact = 2,
-    RefuelContact = 3
+    RefuelContact = 3,
+    RefuelObservation = 4,
+    RefuelDroguePreContact = 5,
+    RefuelDrogueContact = 6,
+    RefuelEchelon = 7
 };
 
-/// Canonical tight-formation slot offsets (e.g. KC-135R/KC-46A boom contact box or wingtip parade slot).
+/// Canonical tight-formation slot offsets (e.g. KC-135R/KC-46A boom/drogue contact, observation, echelon).
 FormationSlotOffset resolveTightFormationSlot(TightFormationMode mode,
-                                              FormationSlotOffset custom = {-28.4, 0.0, 7.3}) noexcept;
+                                              FormationSlotOffset custom = {-26.55, 0.0, 6.34}) noexcept;
+
+/// Compute exact receiver-to-tanker CG formation offset so a receiver's authored airframe receptacle/probe
+/// aligns cleanly with a tanker boom nozzle or drogue basket in tanker track coordinates.
+FormationSlotOffset computeRefuelFormationSlot(const double tankerPivotBodyM[3],
+                                               double desiredTipAftFromPivotM,
+                                               double desiredTipBelowPivotM,
+                                               const double receiverPortBodyM[3],
+                                               double pushInSlackM = 0.0) noexcept;
 
 struct TightFormationConfig {
     TightFormationMode mode = TightFormationMode::RefuelContact;
@@ -147,6 +159,7 @@ struct TightFormationConfig {
     double maxHeadingOffsetRad = 0.42;         ///< ~24 deg max intercept angle
     double contactBoxToleranceM = 0.5;         ///< Precision < 0.5 m station-keeping box radius
     double maxContactRelSpeedMs = 0.5;
+    double closureDecelMs2 = 1.6;              ///< Smooth deceleration scheduling for multi-km rendezvous
 };
 
 struct TightFormationStatus {

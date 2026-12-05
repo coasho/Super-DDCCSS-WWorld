@@ -43,14 +43,50 @@ int sectionSlotOfName(const std::string& name) noexcept {
     return -1;
 }
 
+bool solveSym3x3(const double A[9], const ms::damage::V3& b, ms::damage::V3& x) noexcept {
+    // Symmetric positive-definite 3x3 Cholesky solve for full inertia tensor (including off-diagonal Ixz).
+    const double a00 = A[0], a01 = A[1], a02 = A[2];
+    const double a11 = A[4], a12 = A[5];
+    const double a22 = A[8];
+    if (!(a00 > 1e-6)) return false;
+    const double l00 = std::sqrt(a00);
+    const double l10 = a01 / l00;
+    const double l20 = a02 / l00;
+    const double d11 = a11 - l10 * l10;
+    if (!(d11 > 1e-6)) return false;
+    const double l11 = std::sqrt(d11);
+    const double l21 = (a12 - l20 * l10) / l11;
+    const double d22 = a22 - l20 * l20 - l21 * l21;
+    if (!(d22 > 1e-6)) return false;
+    const double l22 = std::sqrt(d22);
+
+    const double y0 = b.x / l00;
+    const double y1 = (b.y - l10 * y0) / l11;
+    const double y2 = (b.z - l20 * y0 - l21 * y1) / l22;
+
+    const double x2 = y2 / l22;
+    const double x1 = (y1 - l21 * x2) / l11;
+    const double x0 = (y0 - l10 * x1 - l20 * x2) / l00;
+    if (!std::isfinite(x0) || !std::isfinite(x1) || !std::isfinite(x2)) return false;
+    x = {x0, x1, x2};
+    return true;
+}
+
 double effectiveMassAtPoint(double massKg, const double inertiaBody[9], const ms::damage::V3& armBody,
                             const ms::damage::V3& dirBody) noexcept {
     if (!(massKg > 0.0) || !std::isfinite(massKg)) return 1000.0;
     const ms::damage::V3 rxd = ms::damage::cross(armBody, dirBody);
-    const double ixx = std::max(inertiaBody[0], 1.0);
-    const double iyy = std::max(inertiaBody[4], 1.0);
-    const double izz = std::max(inertiaBody[8], 1.0);
-    const double invM = (1.0 / massKg) + (rxd.x * rxd.x) / ixx + (rxd.y * rxd.y) / iyy + (rxd.z * rxd.z) / izz;
+    ms::damage::V3 invIRxd{};
+    double rotTerm = 0.0;
+    if (solveSym3x3(inertiaBody, rxd, invIRxd)) {
+        rotTerm = std::max(0.0, ms::damage::dot(rxd, invIRxd));
+    } else {
+        const double ixx = std::max(inertiaBody[0], 1.0);
+        const double iyy = std::max(inertiaBody[4], 1.0);
+        const double izz = std::max(inertiaBody[8], 1.0);
+        rotTerm = (rxd.x * rxd.x) / ixx + (rxd.y * rxd.y) / iyy + (rxd.z * rxd.z) / izz;
+    }
+    const double invM = (1.0 / massKg) + rotTerm;
     return invM > 1e-12 ? (1.0 / invM) : massKg;
 }
 
@@ -945,6 +981,10 @@ void World::stepGroundContacts(double dt) {
             bool impulseApplied = false;
             const double kStruct = std::clamp(massKg * 65.0, 2.0e4, 8.0e6);
             const double cStruct = 2.0 * 0.45 * std::sqrt(kStruct * std::max(0.25 * massKg, 1.0));
+            // Equal-share simultaneous probe impulses so multi-probe ground contact never double-counts on stale state.
+            const double probeShare = 1.0 / static_cast<double>(activeProbes.size());
+            ms::damage::V3 netJBody{};
+            ms::damage::V3 netLBody{};
 
             for (const auto& pc : activeProbes) {
                 auto& pr = cache.probes[pc.probeIndex];
@@ -953,9 +993,12 @@ void World::stepGroundContacts(double dt) {
                 const ms::damage::V3 nBody = ms::damage::normalized(unrotate(after, pc.normalEcef));
                 const double mEffN = effectiveMassAtPoint(massKg, inertiaBody, pc.armBody, nBody);
                 const double fnRaw = std::max(0.0, kStruct * pc.depthM + cStruct * std::max(pc.vNormalMs, 0.0));
-                // Stability-capped normal impulse over dt prevents explicit spring over-rebound.
-                const double jnMax = mEffN * (1.15 * std::max(pc.vNormalMs, 0.0) + std::min(pc.depthM / dt, 4.5));
-                const double jn = std::clamp(fnRaw * dt, 0.0, jnMax);
+                // Physical aluminum-on-runway restitution e = 0.08 plus gentle Baumgarte slop correction
+                // (<= 0.40 m/s beyond 5 mm slop) so static scrapes never fabricate unphysical upward rebound energy!
+                const double vApproach = std::max(pc.vNormalMs, 0.0);
+                const double slopBiasMs = std::min(std::max(pc.depthM - 0.005, 0.0) * 0.20 / dt, 0.40);
+                const double jnMax = mEffN * (1.08 * vApproach + slopBiasMs) * probeShare;
+                const double jn = std::clamp(fnRaw * dt * probeShare, 0.0, jnMax);
                 const double fnEff = jn / dt;
 
                 const double muMetal = kMetalFrictionDry * pc.frictionScale * (pc.wet ? 0.55 : 1.0);
@@ -965,7 +1008,7 @@ void World::stepGroundContacts(double dt) {
                     const ms::damage::V3 tHatEcef = pc.relTangEcef * (1.0 / pc.vTangentMs);
                     const ms::damage::V3 tHatBody = ms::damage::normalized(unrotate(after, tHatEcef));
                     const double mEffT = effectiveMassAtPoint(massKg, inertiaBody, pc.armBody, tHatBody);
-                    jt = std::min(muMetal * jn, mEffT * pc.vTangentMs);
+                    jt = std::min(muMetal * jn, mEffT * pc.vTangentMs * probeShare);
                     jTangEcef = tHatEcef * (-jt);
                 }
 
@@ -973,12 +1016,8 @@ void World::stepGroundContacts(double dt) {
                 const ms::damage::V3 jTotalBody = unrotate(after, jTotalEcef);
                 const ms::damage::V3 lTotalBody = ms::damage::cross(pc.armBody, jTotalBody);
 
-                if (ms::damage::length(jTotalBody) > 1e-3) {
-                    const double jArr[3] = {jTotalBody.x, jTotalBody.y, jTotalBody.z};
-                    const double lArr[3] = {lTotalBody.x, lTotalBody.y, lTotalBody.z};
-                    model.applyImpulse(jArr, lArr);
-                    impulseApplied = true;
-                }
+                netJBody = netJBody + jTotalBody;
+                netLBody = netLBody + lTotalBody;
 
                 // Instantaneous metallic scrape friction power P = mu_m * F_N * v_t (W).
                 const double pScrapeW = (jt / dt) * pc.vTangentMs;
@@ -1055,6 +1094,42 @@ void World::stepGroundContacts(double dt) {
                         e->destruction.tier = ms::damage::DestructionTier::Damaged;
                     }
                     e->destruction.overallDamage = std::min(0.55, std::max(e->destruction.overallDamage, 0.05) + applyArea * 1.5);
+                }
+            }
+
+            if (ms::damage::length(netJBody) > 1e-3 || ms::damage::length(netLBody) > 1e-3) {
+                // Passive contact energy guard: verify net contact impulse does not create unphysical
+                // kinetic energy beyond gentle gravity/slop depenetration work.
+                const ms::damage::V3 v0Body{after.velocityBodyMs[0], after.velocityBodyMs[1], after.velocityBodyMs[2]};
+                const ms::damage::V3 w0Body{after.angularRateBodyRadS[0], after.angularRateBodyRadS[1], after.angularRateBodyRadS[2]};
+                ms::damage::V3 invIL{};
+                double rotQuad = 0.0;
+                if (solveSym3x3(inertiaBody, netLBody, invIL)) {
+                    rotQuad = 0.5 * std::max(0.0, ms::damage::dot(netLBody, invIL));
+                } else {
+                    rotQuad = 0.5 * ((netLBody.x * netLBody.x) / std::max(inertiaBody[0], 1.0) +
+                                     (netLBody.y * netLBody.y) / std::max(inertiaBody[4], 1.0) +
+                                     (netLBody.z * netLBody.z) / std::max(inertiaBody[8], 1.0));
+                }
+                const double dKeLinear = ms::damage::dot(v0Body, netJBody) +
+                                         0.5 * ms::damage::dot(netJBody, netJBody) / std::max(massKg, 1.0);
+                const double dKeRot = ms::damage::dot(w0Body, netLBody) + rotQuad;
+                const double dKeTotal = dKeLinear + dKeRot;
+                // Maximum tiny settling work allowed from 0.40 m/s slop correction: 0.5 * m * 0.40^2.
+                const double maxPassiveWorkJ = 0.5 * std::max(massKg, 1.0) * 0.40 * 0.40;
+                double scale = 1.0;
+                if (dKeTotal > maxPassiveWorkJ) {
+                    const double bTerm = ms::damage::dot(v0Body, netJBody) + ms::damage::dot(w0Body, netLBody);
+                    const double aTerm = std::max(0.5 * ms::damage::dot(netJBody, netJBody) / std::max(massKg, 1.0) + rotQuad, 1e-9);
+                    // Solve aTerm * s^2 + bTerm * s - maxPassiveWorkJ <= 0 for s in [0, 1].
+                    const double disc = std::max(0.0, bTerm * bTerm + 4.0 * aTerm * maxPassiveWorkJ);
+                    scale = std::clamp((-bTerm + std::sqrt(disc)) / (2.0 * aTerm), 0.0, 1.0);
+                }
+                if (scale > 1e-4) {
+                    const double jArr[3] = {netJBody.x * scale, netJBody.y * scale, netJBody.z * scale};
+                    const double lArr[3] = {netLBody.x * scale, netLBody.y * scale, netLBody.z * scale};
+                    model.applyImpulse(jArr, lArr);
+                    impulseApplied = true;
                 }
             }
 

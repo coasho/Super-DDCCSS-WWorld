@@ -255,14 +255,41 @@ FormationSlotOffset resolveTightFormationSlot(TightFormationMode mode, Formation
     case TightFormationMode::ParadeWingtip:
         return FormationSlotOffset{-15.0, 18.0, 0.0};
     case TightFormationMode::RefuelPreContact:
-        return FormationSlotOffset{-42.0, 0.0, 12.0};
+        return FormationSlotOffset{-55.0, 0.0, 14.0};
     case TightFormationMode::RefuelContact:
-        // Centered inside KC-135R/KC-46A RefuelEnvelopeV1 boom contact box (-18.5 - 11.4*cos(30), 0, 1.6 + 11.4*sin(30))
-        return FormationSlotOffset{-28.4, 0.0, 7.3};
+        // Centered inside KC-135R .glb boom contact envelope (pivot -15.0, +0.42; 11.2 m @ -30 deg)
+        return FormationSlotOffset{-24.7, 0.0, 6.02};
+    case TightFormationMode::RefuelObservation:
+        // Left-wing observation waiting slot outside tanker wake core
+        return FormationSlotOffset{-55.0, -50.0, 6.0};
+    case TightFormationMode::RefuelDroguePreContact:
+        // Stabilized astern slot behind KC-46A 15.2 m centerline drogue basket
+        return FormationSlotOffset{-52.0, 0.0, 6.0};
+    case TightFormationMode::RefuelDrogueContact:
+        // Coupled drogue basket with ~0.9 m push-in hose slack
+        return FormationSlotOffset{-33.1, 0.0, 5.5};
+    case TightFormationMode::RefuelEchelon:
+        // Post-refueling starboard echelon reform clear of tanker wake
+        return FormationSlotOffset{-50.0, 55.0, 6.0};
     case TightFormationMode::Custom:
     default:
         return custom;
     }
+}
+
+FormationSlotOffset computeRefuelFormationSlot(const double tankerPivotBodyM[3],
+                                               double desiredTipAftFromPivotM,
+                                               double desiredTipBelowPivotM,
+                                               const double receiverPortBodyM[3],
+                                               double pushInSlackM) noexcept {
+    FormationSlotOffset out{};
+    const double tipX = tankerPivotBodyM[0] - std::max(desiredTipAftFromPivotM - pushInSlackM, 2.0);
+    const double tipY = tankerPivotBodyM[1];
+    const double tipZ = tankerPivotBodyM[2] + desiredTipBelowPivotM;
+    out.aheadM = tipX - receiverPortBodyM[0];
+    out.rightM = tipY - receiverPortBodyM[1];
+    out.belowM = tipZ - receiverPortBodyM[2];
+    return out;
 }
 
 void TightFormationController::reset() noexcept {
@@ -306,20 +333,20 @@ VelocityCommand TightFormationController::update(const sim::VehicleState& follow
     const double relCross = -dVn * sn + dVe * cs;
     const double relVert = (-leader.velocityNedMs[2]) - (-follower.velocityNedMs[2]);
 
-    // Conditional anti-windup integration only inside close-in precision trim zone (prevents approach overshoot)
+    // Conditional anti-windup integration inside precision trim zone (cancels steady tanker wake downwash without overshoot)
     if (effDt > 0.0) {
-        if (std::abs(alongErr) < 2.0 && std::abs(relAlong) < 1.5) {
-            alongInt_ = std::clamp(alongInt_ + alongErr * effDt, -12.0, 12.0);
+        if (std::abs(alongErr) < 10.0 && std::abs(relAlong) < 2.5) {
+            alongInt_ = std::clamp(alongInt_ + alongErr * effDt, -20.0, 20.0);
         } else {
             alongInt_ *= std::exp(-effDt * 0.5);
         }
-        if (std::abs(crossErr) < 2.0 && std::abs(relCross) < 1.5) {
-            crossInt_ = std::clamp(crossInt_ + crossErr * effDt, -12.0, 12.0);
+        if (std::abs(crossErr) < 6.0 && std::abs(relCross) < 2.0) {
+            crossInt_ = std::clamp(crossInt_ + crossErr * effDt, -15.0, 15.0);
         } else {
             crossInt_ *= std::exp(-effDt * 0.5);
         }
-        if (std::abs(altErr) < 1.5 && std::abs(relVert) < 1.2) {
-            altInt_ = std::clamp(altInt_ + altErr * effDt, -8.0, 8.0);
+        if (std::abs(altErr) < 10.0 && std::abs(relVert) < 2.5) {
+            altInt_ = std::clamp(altInt_ + altErr * effDt, -25.0, 25.0);
         } else {
             altInt_ *= std::exp(-effDt * 0.5);
         }
@@ -341,7 +368,15 @@ VelocityCommand TightFormationController::update(const sim::VehicleState& follow
     last_ = st;
     if (statusOut) *statusOut = st;
 
-    const double vAlongCmd = std::clamp(config.kpAlong * alongErr + config.kiAlong * alongInt_ + config.kdAlong * relAlong,
+    // Smooth distance-scheduled rendezvous deceleration profile: for multi-km approaches, cap desired
+    // closing speed to sqrt(2 * a_decel * |alongErr|) so receiver decelerates asymptotically with zero overshoot.
+    const double aDecel = std::clamp(config.closureDecelMs2, 0.4, 5.0);
+    double vAlongDes = config.kpAlong * alongErr;
+    if (std::abs(alongErr) > 20.0) {
+        const double maxDecelSpd = std::sqrt(2.0 * aDecel * std::abs(alongErr));
+        vAlongDes = std::copysign(std::min(std::abs(vAlongDes), maxDecelSpd), alongErr);
+    }
+    const double vAlongCmd = std::clamp(vAlongDes + config.kiAlong * alongInt_ + config.kdAlong * relAlong,
                                         -config.maxSpeedDeltaMs, config.maxSpeedDeltaMs);
     const double vCrossCmd = std::clamp(config.kpCross * crossErr + config.kiCross * crossInt_ + config.kdCross * relCross,
                                         -config.maxLateralSpeedMs, config.maxLateralSpeedMs);

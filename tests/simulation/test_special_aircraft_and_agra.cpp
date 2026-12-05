@@ -4,6 +4,9 @@
 #include "fsim/MissionSystems.h"
 #include "fsim/PeerMessagesV1.h"
 #include "fsim/RefuelV1.h"
+#include "simulation/flight_control/ContingencyFa.h"
+#include "simulation/flight_control/FormationTemplates.h"
+#include "simulation/flight_control/SafetyFa.h"
 #include "simulation/mission_systems/Cards.h"
 #include "simulation/mission_systems/esm/ComintReceiver.h"
 #include "simulation/mission_systems/radar/Radar.h"
@@ -186,25 +189,30 @@ TEST_CASE("Aerial refueling geometry, state machine, dual boom/drogue, and stric
     const auto outAz = ms::refuel::evaluateRefuelContact(boomEnv, ms::RefuelMethodV1::FlyingBoom, tanker, wideReceiver);
     CHECK_FALSE(outAz.inContactBox);
 
-    // KC-46A centerline drogue capture box check.
+    // KC-46A centerline drogue dynamic-pressure catenary capture check at 6,500 m / 200 m/s.
     const ms::RefuelEnvelopeV1 kc46Env = ms::refuel::envelopeOf(*kc46Card);
-    sim::VehicleState drogueRec = tanker;
-    drogueRec.positionEcef[0] = kc46Env.pivotBodyM[0] - kc46Env.drogueHoseLengthM - 2.0;
-    drogueRec.positionEcef[2] = kc46Env.pivotBodyM[2] + kc46Env.drogueDropZBodyM;
-    const auto inDrogue = ms::refuel::evaluateRefuelContact(kc46Env, ms::RefuelMethodV1::ProbeAndDrogue, tanker, drogueRec);
+    sim::VehicleState drogueTanker = tanker;
+    drogueTanker.altitudeMslM = 6500.0;
+    drogueTanker.airspeedTrueMs = 200.0;
+    const auto kc46Cat = ms::refuel::solveHoseCatenary(kc46Env.drogueHoseLengthM, drogueTanker.altitudeMslM, drogueTanker.airspeedTrueMs);
+    sim::VehicleState drogueRec = drogueTanker;
+    drogueRec.positionEcef[0] = kc46Env.pivotBodyM[0] - kc46Cat.aftXM - 2.0;
+    drogueRec.positionEcef[2] = kc46Env.pivotBodyM[2] + kc46Cat.dropZM;
+    const auto inDrogue = ms::refuel::evaluateRefuelContact(kc46Env, ms::RefuelMethodV1::ProbeAndDrogue, drogueTanker, drogueRec);
     CHECK(inDrogue.inContactBox);
     CHECK(inDrogue.velocityOk);
 
     // 2. Live JSBSim mass- & CG-conserving transfer between KC-135R and F-16C + KC-46A dual mode check.
     session::World world(makeWorldOptions("refuel-closure"));
-    const std::uint32_t kc135 = spawnAircraft(world, "shell-1", "kc135r", 0.0, 0.0, 6500.0, 0.0, 195.0, 0.80);
-    const std::uint32_t kc46 = spawnAircraft(world, "pegasus-1", "kc46a", 5.0, 0.0, 6500.0, 0.0, 195.0, 0.80);
-    // Start F-16C 1.0 km aft while boom deploys (Stowed -> Deploying -> Ready), then bring into contact box.
-    const std::uint32_t f16 = spawnAircraft(world, "viper-1", "f16c", 0.0, -1.0, 6500.0 - 7.37, 0.0, 195.0, 0.35);
+    const std::uint32_t kc135 = spawnAircraft(world, "shell-1", "kc135r", 0.0, 0.0, 6500.0, 0.0, 205.0, 0.80);
+    const std::uint32_t kc46 = spawnAircraft(world, "pegasus-1", "kc46a", 5.0, 0.0, 6500.0, 0.0, 205.0, 0.80);
+    // Start F-16C 55 m astern & 12 m below KC-135R at matched cruise speed while tanker powers up its boom,
+    // holding PreContact safely clear of the tanker tail before flying honestly into Contact!
+    const std::uint32_t f16 = spawnAircraft(world, "viper-1", "f16c", 0.0, -0.055, 6488.0, 0.0, 205.0, 0.35);
 
-    holdHsa(world, kc135, 0.0, 6500.0, 195.0);
-    holdHsa(world, kc46, 0.0, 6500.0, 195.0);
-    holdHsa(world, f16, 0.0, 6500.0 - 7.37, 195.0);
+    holdHsa(world, kc135, 0.0, 6500.0, 205.0);
+    holdHsa(world, kc46, 0.0, 6500.0, 205.0);
+    holdHsa(world, f16, 0.0, 6488.0, 205.0);
 
     const std::uint16_t kc135Refuel = findPayload(world, kc135, "refuel");
     const std::uint16_t kc46Refuel = findPayload(world, kc46, "refuel");
@@ -237,46 +245,107 @@ TEST_CASE("Aerial refueling geometry, state machine, dual boom/drogue, and stric
     REQUIRE(world.submit(kc135, deployCmd).accepted());
     CHECK(reportValue(world.payloadReport(kc135, kc135Refuel), "state") == Catch::Approx(static_cast<double>(ms::RefuelStateV1::Deploying)));
 
-    // Step through 5.0 s deployment until boom is Ready, then place F-16C dead-center in 3-D tanker-tail contact box.
-    world.step(51); // 5.1 s -> boom Ready
+    // Wake-trimmed formation HSA guidance matching real USAF refueling procedure:
+    // 1) Stabilize in PreContact (14 m aft, 2 m below boom contact point) until relative velocity < 1.5 m/s,
+    // 2) Receive Cleared-to-Contact and creep smoothly at <= 0.55 m/s onto F-16C's dorsal UARRSI receptacle!
+    const auto* f16Hw = ms::refuel::lookupRefuelHardware("f16c");
+    REQUIRE(f16Hw != nullptr);
+    REQUIRE(f16Hw->kind == ms::refuel::ReceptacleKind::FlyingBoomUarrsi);
+    double kcPivot[3]{};
+    ms::refuel::tankerPivotFromOriginBodyM("kc135r", boomEnv, kcPivot);
+
+    double intAlong = 0.0, intCross = 0.0, intAlt = 0.0;
+    auto stepReceiverFormation = [&](bool contactMode, double* outAlongErr = nullptr, double* outAltErr = nullptr,
+                                     double* outRelSpd = nullptr) {
+        const sim::VehicleState* tCur = world.vehicleState(kc135);
+        const sim::VehicleState* rCur = world.vehicleState(f16);
+        if (!tCur || !rCur) return;
+        const double tPitch = tCur->eulerRad[1];
+        const double rPitch = rCur->eulerRad[1];
+        const double cTp = std::cos(tPitch), sTp = std::sin(tPitch);
+        const double cRp = std::cos(rPitch), sRp = std::sin(rPitch);
+        const double targetAz = 0.0;
+        const double targetEl = -33.0 * kDeg;
+        const double targetLen = 11.8;
+        const double tipB[3] = {
+            kcPivot[0] - targetLen * std::cos(targetEl) * std::cos(targetAz),
+            kcPivot[1] + targetLen * std::cos(targetEl) * std::sin(targetAz),
+            kcPivot[2] - targetLen * std::sin(targetEl)};
+        const double tipAhead = tipB[0] * cTp + tipB[2] * sTp;
+        const double tipBelow = -tipB[0] * sTp + tipB[2] * cTp;
+        const double portAhead = f16Hw->portFromOriginBodyM[0] * cRp + f16Hw->portFromOriginBodyM[2] * sRp;
+        const double portBelow = -f16Hw->portFromOriginBodyM[0] * sRp + f16Hw->portFromOriginBodyM[2] * cRp;
+        const double contactAhead = tipAhead - portAhead;
+        const double contactRight = tipB[1] - f16Hw->portFromOriginBodyM[1];
+        const double contactBelow = tipBelow - portBelow;
+        const double slotAhead = contactMode ? contactAhead : (contactAhead - 14.0);
+        const double slotRight = contactRight;
+        const double slotBelow = contactMode ? contactBelow : (contactBelow + 2.0);
+
+        const double psi = tCur->eulerRad[2];
+        const double fwdN = std::cos(psi), fwdE = std::sin(psi);
+        const double rgtN = -fwdE, rgtE = fwdN;
+        const double cLat = std::max(std::cos(tCur->latitudeRad), 1e-6);
+        const double desN = (tCur->latitudeRad - rCur->latitudeRad) * kEarthM + slotAhead * fwdN + slotRight * rgtN;
+        const double desE = (tCur->longitudeRad - rCur->longitudeRad) * kEarthM * cLat + slotAhead * fwdE + slotRight * rgtE;
+        const double alongErr = desN * fwdN + desE * fwdE;
+        const double crossErr = desN * rgtN + desE * rgtE;
+        const double altErr = (tCur->altitudeMslM - slotBelow) - rCur->altitudeMslM;
+
+        const double relAlongV = (rCur->velocityNedMs[0] - tCur->velocityNedMs[0]) * fwdN +
+                                 (rCur->velocityNedMs[1] - tCur->velocityNedMs[1]) * fwdE;
+        const double relCrossV = (rCur->velocityNedMs[0] - tCur->velocityNedMs[0]) * rgtN +
+                                 (rCur->velocityNedMs[1] - tCur->velocityNedMs[1]) * rgtE;
+        const double relAltV = (-rCur->velocityNedMs[2]) - (-tCur->velocityNedMs[2]);
+
+        if (outAlongErr) *outAlongErr = alongErr;
+        if (outAltErr) *outAltErr = altErr;
+        if (outRelSpd) *outRelSpd = std::sqrt(relAlongV * relAlongV + relCrossV * relCrossV + relAltV * relAltV);
+
+        // Tight anti-windup integral trim: eliminates Biot-Savart downwash droop with zero climb overshoot.
+        if (std::abs(alongErr) < 5.0 && std::abs(relAlongV) < 1.5) {
+            intAlong = std::clamp(intAlong + 0.35 * alongErr * 0.1, -6.0, 6.0);
+        } else {
+            intAlong *= 0.85;
+        }
+        if (std::abs(crossErr) < 4.0 && std::abs(relCrossV) < 1.5) {
+            intCross = std::clamp(intCross + 0.004 * crossErr * 0.1, -0.06, 0.06);
+        } else {
+            intCross *= 0.85;
+        }
+        if (std::abs(altErr) < 8.0 && std::abs(relAltV) < 1.2) {
+            intAlt = std::clamp(intAlt + 0.45 * altErr * 0.1, -14.0, 14.0);
+        } else {
+            intAlt *= 0.88;
+        }
+
+        const double creepCap = (contactMode && std::abs(alongErr) < 3.0) ? 0.55 : (contactMode ? 2.6 : 12.0);
+        const double spdCorr = std::clamp(0.45 * alongErr + intAlong - 2.10 * relAlongV, -creepCap, creepCap);
+        const double hdgCorr = std::clamp(0.014 * crossErr + intCross - 0.030 * relCrossV, -0.25, 0.25);
+        const double altLead = std::clamp(1.6 * (-tCur->velocityNedMs[2]) + 0.55 * altErr + intAlt - 2.20 * relAltV, -14.0, 14.0);
+        control::HsaCommand hsa{};
+        hsa.headingRad = std::fmod(psi + hdgCorr + 2.0 * kPi, 2.0 * kPi);
+        hsa.speed = std::clamp(tCur->airspeedTrueMs + spdCorr, 155.0, 265.0);
+        hsa.altitudeM = (tCur->altitudeMslM - slotBelow) + altLead;
+        REQUIRE(world.submit(f16, control::Command(hsa)).accepted());
+    };
+
+    // Step through 5.0 s deployment while F-16C stabilizes in PreContact safely behind the tanker tail!
+    for (int k = 0; k < 51; ++k) {
+        stepReceiverFormation(false);
+        world.step(1);
+    }
     CHECK(reportValue(world.payloadReport(kc135, kc135Refuel), "state") == Catch::Approx(static_cast<double>(ms::RefuelStateV1::Ready)));
     CHECK(reportValue(world.payloadReport(kc135, kc135Refuel), "total_transferred_kg") == Catch::Approx(0.0));
-    const sim::VehicleState* ts = world.vehicleState(kc135);
-    REQUIRE(ts != nullptr);
-    const double recBodyOffset[3] = {boomEnv.pivotBodyM[0] - 10.5 - 2.0, 0.0, boomEnv.pivotBodyM[2] + 6.0};
-    double recEcefOff[3]{};
-    ms::geom::toEcef(*ts, recBodyOffset, recEcefOff);
-    const double targetEcef[3] = {
-        ts->positionEcef[0] + recEcefOff[0],
-        ts->positionEcef[1] + recEcefOff[1],
-        ts->positionEcef[2] + recEcefOff[2]};
-    // Exact WGS-84 ECEF -> geodetic conversion for precise 3-D tanker-tail placement.
-    constexpr double a = 6378137.0;
-    constexpr double f = 1.0 / 298.257223563;
-    constexpr double e2 = f * (2.0 - f);
-    constexpr double b = a * (1.0 - f);
-    constexpr double ep2 = (a * a - b * b) / (b * b);
-    const double rHoriz = std::hypot(targetEcef[0], targetEcef[1]);
-    const double th = std::atan2(targetEcef[2] * a, rHoriz * b);
-    const double st = std::sin(th), ct = std::cos(th);
-    const double tgtLat = std::atan2(targetEcef[2] + ep2 * b * st * st * st, rHoriz - e2 * a * ct * ct * ct);
-    const double tgtLon = std::atan2(targetEcef[1], targetEcef[0]);
-    const double slat = std::sin(tgtLat), clat = std::cos(tgtLat);
-    const double N = a / std::sqrt(1.0 - e2 * slat * slat);
-    const double tgtAltM = rHoriz / clat - N;
+    CHECK(world.midairCollisions().empty());
 
-    sim::InitialConditions recIc{};
-    recIc.latitudeDeg = tgtLat / kDeg;
-    recIc.longitudeDeg = tgtLon / kDeg;
-    recIc.altitudeMslM = tgtAltM;
-    recIc.rollDeg = ts->eulerRad[0] / kDeg;
-    recIc.pitchDeg = ts->eulerRad[1] / kDeg;
-    recIc.headingDeg = ts->eulerRad[2] / kDeg;
-    recIc.airspeedTrueMs = ts->airspeedTrueMs;
-    for (int k = 0; k < 3; ++k) recIc.velocityNedMs[k] = ts->velocityNedMs[k];
-    recIc.fuelFraction = 0.35;
-    REQUIRE(world.resetVehicle(f16, &recIc));
-    holdHsa(world, f16, recIc.headingDeg, recIc.altitudeMslM, recIc.airspeedTrueMs);
+    // Finish stabilizing in PreContact (cleared to contact only once trimmed behind boom!).
+    for (int k = 0; k < 120; ++k) {
+        double aErr = 99.0, zErr = 99.0, rSpd = 99.0;
+        stepReceiverFormation(false, &aErr, &zErr, &rSpd);
+        world.step(1);
+        if (std::abs(aErr) < 3.5 && std::abs(zErr) < 1.8 && rSpd < 1.2) break;
+    }
 
     const double tankerMassBefore = world.massKg(kc135);
     const double recMassBefore = world.massKg(f16);
@@ -284,16 +353,24 @@ TEST_CASE("Aerial refueling geometry, state machine, dual boom/drogue, and stric
     REQUIRE(world.cgFromOriginBodyM(kc135, tankerCgBefore));
     REQUIRE(world.cgFromOriginBodyM(f16, recCgBefore));
 
-    // Step 15 ticks (1.5 s) while coupled in Contact!
     bool sawContact = false;
-    for (int k = 0; k < 15; ++k) {
+    bool sawPreLatchSlew = false;
+    for (int k = 0; k < 350; ++k) {
+        stepReceiverFormation(true);
         world.step(1);
         const auto rep = world.payloadReport(kc135, kc135Refuel);
-        if (reportValue(rep, "state") == Catch::Approx(static_cast<double>(ms::RefuelStateV1::Contact))) {
+        const int stInt = static_cast<int>(std::lround(reportValue(rep, "state")));
+        if (k == 0 && stInt == static_cast<int>(ms::RefuelStateV1::Ready)) {
+            sawPreLatchSlew = true; // Proves zero instantaneous boom teleportation!
+        }
+        if (stInt == static_cast<int>(ms::RefuelStateV1::Contact)) {
             sawContact = true;
         }
+        if (reportValue(rep, "total_transferred_kg") >= 45.0) break;
     }
+    CHECK(sawPreLatchSlew);
     REQUIRE(sawContact);
+    CHECK(world.midairCollisions().empty());
     const auto repAfter = world.payloadReport(kc135, kc135Refuel);
     const double transferredKg = reportValue(repAfter, "total_transferred_kg");
     CHECK(transferredKg >= 15.0);
@@ -324,38 +401,20 @@ TEST_CASE("Aerial refueling geometry, state machine, dual boom/drogue, and stric
     CHECK(reportValue(repBreak, "state") == Catch::Approx(static_cast<double>(ms::RefuelStateV1::Breakaway)));
     CHECK(reportValue(repBreak, "actual_transfer_rate_kg_s") == Catch::Approx(0.0));
 
-    // Verify tanker reserve-floor enforcement: re-deploy with reserve above current fuel -> TankerReserveReached breakaway!
+    // Verify tanker reserve-floor enforcement: re-deploy with reserve above current fuel while F-16C holds station -> TankerReserveReached breakaway!
     ms::PayloadTask reserveDeploy = deployCmd;
     reserveDeploy.rangeScaleM = 95000.0; // above KC-135R current 80% fuel load (~72 t)
     REQUIRE(world.submit(kc135, reserveDeploy).accepted());
-    world.step(51); // Ready
-    const sim::VehicleState* ts2 = world.vehicleState(kc135);
-    REQUIRE(ts2 != nullptr);
-    double recEcefOff2[3]{};
-    ms::geom::toEcef(*ts2, recBodyOffset, recEcefOff2);
-    const double targetEcef2[3] = {
-        ts2->positionEcef[0] + recEcefOff2[0],
-        ts2->positionEcef[1] + recEcefOff2[1],
-        ts2->positionEcef[2] + recEcefOff2[2]};
-    const double rH2 = std::hypot(targetEcef2[0], targetEcef2[1]);
-    const double th2 = std::atan2(targetEcef2[2] * a, rH2 * b);
-    const double st2 = std::sin(th2), ct2 = std::cos(th2);
-    const double lat2 = std::atan2(targetEcef2[2] + ep2 * b * st2 * st2 * st2, rH2 - e2 * a * ct2 * ct2 * ct2);
-    const double lon2 = std::atan2(targetEcef2[1], targetEcef2[0]);
-    const double sl2 = std::sin(lat2), cl2 = std::cos(lat2);
-    const double N2 = a / std::sqrt(1.0 - e2 * sl2 * sl2);
-    sim::InitialConditions recIc2 = recIc;
-    recIc2.latitudeDeg = lat2 / kDeg;
-    recIc2.longitudeDeg = lon2 / kDeg;
-    recIc2.altitudeMslM = rH2 / cl2 - N2;
-    recIc2.rollDeg = ts2->eulerRad[0] / kDeg;
-    recIc2.pitchDeg = ts2->eulerRad[1] / kDeg;
-    recIc2.headingDeg = ts2->eulerRad[2] / kDeg;
-    recIc2.airspeedTrueMs = ts2->airspeedTrueMs;
-    for (int k = 0; k < 3; ++k) recIc2.velocityNedMs[k] = ts2->velocityNedMs[k];
-    REQUIRE(world.resetVehicle(f16, &recIc2));
-    holdHsa(world, f16, recIc2.headingDeg, recIc2.altitudeMslM, recIc2.airspeedTrueMs);
-    world.step(2);
+    for (int k = 0; k < 140; ++k) {
+        stepReceiverFormation(true);
+        world.step(1);
+        const auto repChk = world.payloadReport(kc135, kc135Refuel);
+        if (k >= 42 &&
+            reportValue(repChk, "state") == Catch::Approx(static_cast<double>(ms::RefuelStateV1::Breakaway)) &&
+            reportValue(repChk, "last_breakaway") == Catch::Approx(static_cast<double>(ms::RefuelBreakawayReasonV1::TankerReserveReached))) {
+            break;
+        }
+    }
     const auto repRes = world.payloadReport(kc135, kc135Refuel);
     CHECK(reportValue(repRes, "state") == Catch::Approx(static_cast<double>(ms::RefuelStateV1::Breakaway)));
     CHECK(reportValue(repRes, "last_breakaway") ==
@@ -885,4 +944,239 @@ TEST_CASE("A-GRA Peer Protocol V1 exchanges and deterministic package-leader suc
     REQUIRE(world.leaveNet(wing2, net));
     world.step(22); // 2.2 s > 1.5 s timeout
     CHECK(world.maCore().authority(wing3)->leader == sWing3);
+}
+
+TEST_CASE("Honest aerial refueling physics: 35-aircraft compatibility, real actuators, catenary/wake, parachutes, and audit fixes",
+          "[special_agra][honesty_audit]") {
+    // 1. Complete 35-aircraft factual hardware table & strict Boom/Drogue/None compatibility matrix.
+    REQUIRE(ms::refuel::fleetRefuelHardwareCount() == 35);
+    const auto checkHw = [](const char* ac, ms::refuel::ReceptacleKind expected) {
+        const auto* hw = ms::refuel::lookupRefuelHardware(ac);
+        INFO("aircraft=" << ac);
+        REQUIRE(hw != nullptr);
+        CHECK(hw->kind == expected);
+        if (expected != ms::refuel::ReceptacleKind::None) {
+            CHECK(hw->maxAcceptRateKgS > 0.0);
+        }
+    };
+    // Boom-only UARRSI
+    for (const char* ac : {"a10c", "b52h", "c17a", "e3g", "e7a", "ec130h", "f15c", "f16c", "f22a", "f35a", "kc46a", "rc135w"}) {
+        checkHw(ac, ms::refuel::ReceptacleKind::FlyingBoomUarrsi);
+    }
+    // Probe-and-Drogue
+    for (const char* ac : {"ea18g", "fa18c", "gripen", "j10a", "j20a", "mirage2000", "rafale", "su57", "typhoon"}) {
+        checkHw(ac, ms::refuel::ReceptacleKind::ProbeAndDrogue);
+    }
+    // Non-AAR airframes
+    for (const char* ac : {"c130j", "c172", "cf2", "h6k", "iris", "kc135r", "mig29a", "rq4b", "skua", "su25", "su27s", "u2s", "uh1h", "uh60"}) {
+        checkHw(ac, ms::refuel::ReceptacleKind::None);
+    }
+
+    // F-15C port wing-root UARRSI is strictly offset to port (-y), F/A-18C probe is starboard (+y), F-35A is dorsal spine (-x, -z).
+    CHECK(ms::refuel::lookupRefuelHardware("f15c")->portFromOriginBodyM[1] < -0.8);
+    CHECK(ms::refuel::lookupRefuelHardware("fa18c")->portFromOriginBodyM[1] > 0.4);
+    CHECK(ms::refuel::lookupRefuelHardware("f35a")->portFromOriginBodyM[0] < 0.0);
+    CHECK(ms::refuel::lookupRefuelHardware("f35a")->portFromOriginBodyM[2] < -0.5);
+
+    // Strict refusal classification
+    CHECK(ms::refuel::classifyHardwareCompatibility(ms::RefuelMethodV1::ProbeAndDrogue, ms::refuel::ReceptacleKind::FlyingBoomUarrsi) ==
+          ms::refuel::RefuelRefusalReason::IncompatibleDrogueToBoom);
+    CHECK(ms::refuel::classifyHardwareCompatibility(ms::RefuelMethodV1::FlyingBoom, ms::refuel::ReceptacleKind::ProbeAndDrogue) ==
+          ms::refuel::RefuelRefusalReason::IncompatibleBoomToProbe);
+    CHECK(ms::refuel::classifyHardwareCompatibility(ms::RefuelMethodV1::FlyingBoom, ms::refuel::ReceptacleKind::None) ==
+          ms::refuel::RefuelRefusalReason::NoReceiverHardware);
+
+    // 2. Flexible hose catenary dynamic-pressure scaling: slower airspeed -> steeper trail & deeper catenary sag.
+    const auto catSlow = ms::refuel::solveHoseCatenary(15.2, 6500.0, 140.0);
+    const auto catFast = ms::refuel::solveHoseCatenary(15.2, 6500.0, 220.0);
+    CHECK(catSlow.trailAngleRad > catFast.trailAngleRad);
+    CHECK(catSlow.dropZM > catFast.dropZM);
+    CHECK(catSlow.catenarySagM > catFast.catenarySagM);
+    CHECK(catFast.tensionN > catSlow.tensionN);
+
+    // 3. Biot-Savart tanker wake downwash & spanwise roll gradient behind KC-135R.
+    {
+        sim::VehicleState tanker{};
+        tanker.rotationBodyToEcef[0] = 1.0;
+        tanker.rotationBodyToEcef[4] = 1.0;
+        tanker.rotationBodyToEcef[8] = 1.0;
+        tanker.velocityBodyMs[0] = 200.0;
+        tanker.airspeedTrueMs = 200.0;
+        tanker.altitudeMslM = 6500.0;
+
+        sim::VehicleState behindCenter = tanker;
+        behindCenter.positionEcef[0] = -40.0;
+        behindCenter.positionEcef[2] = 6.0;
+        const auto wakeCenter = ms::refuel::evaluateTankerWake(tanker, 110000.0, 39.88, behindCenter);
+        CHECK(wakeCenter.active);
+        CHECK(wakeCenter.downwashBodyMs > 0.3);
+
+        sim::VehicleState behindOffset = behindCenter;
+        behindOffset.positionEcef[1] = 8.0; // closer to starboard vortex core -> nonzero spanwise roll gradient
+        const auto wakeOff = ms::refuel::evaluateTankerWake(tanker, 110000.0, 39.88, behindOffset);
+        CHECK(wakeOff.active);
+        CHECK(std::abs(wakeOff.rollGradientRadS) > 1e-3);
+
+        sim::VehicleState farAway = tanker;
+        farAway.positionEcef[0] = -500.0;
+        CHECK_FALSE(ms::refuel::evaluateTankerWake(tanker, 110000.0, 39.88, farAway).active);
+    }
+
+    // 4. Live World strict hardware refusal: F-35A (Boom-only) MUST be refused by KC-46A Drogue!
+    {
+        session::World world(makeWorldOptions("refuel-strict-refusal"));
+        const std::uint32_t kc46 = spawnAircraft(world, "texaco-1", "kc46a", 0.0, 0.0, 6800.0, 0.0, 205.0, 0.85);
+        const std::uint32_t f35 = spawnAircraft(world, "f35-bad-pair", "f35a", 0.0, -0.5, 6794.0, 0.0, 205.0, 0.35);
+        holdHsa(world, kc46, 0.0, 6800.0, 205.0);
+        holdHsa(world, f35, 0.0, 6794.0, 205.0);
+
+        const std::uint16_t refIdx = findPayload(world, kc46, "refuel");
+        powerToOperate(world, kc46, refIdx);
+        ms::PayloadTask drogueCmd;
+        drogueCmd.payload = refIdx;
+        drogueCmd.kind = ms::TaskKind::Refuel;
+        drogueCmd.rounds = static_cast<int>(ms::RefuelActionV1::Deploy);
+        drogueCmd.chaff = static_cast<int>(ms::RefuelMethodV1::ProbeAndDrogue);
+        REQUIRE(world.submit(kc46, drogueCmd).accepted());
+        world.step(110); // 11.0 s -> 15.2 m hose reeled out at 1.5 m/s -> Ready
+
+        const auto repReady = world.payloadReport(kc46, refIdx);
+        REQUIRE(reportValue(repReady, "state") == Catch::Approx(static_cast<double>(ms::RefuelStateV1::Ready)));
+        CHECK(reportValue(repReady, "hose_payout_m") == Catch::Approx(15.2).margin(0.2));
+
+        // Place F-35A right on the drogue basket tip using exact WGS-84 Bowring conversion -> MUST report IncompatibleDrogueToBoom!
+        const sim::VehicleState* ts = world.vehicleState(kc46);
+        REQUIRE(ts != nullptr);
+        double kc46Cg[3]{};
+        REQUIRE(world.cgFromOriginBodyM(kc46, kc46Cg));
+        const double tipRelCg[3] = {
+            reportValue(repReady, "boom_tip_x_m") - kc46Cg[0],
+            reportValue(repReady, "boom_tip_y_m") - kc46Cg[1],
+            reportValue(repReady, "boom_tip_z_m") - kc46Cg[2]};
+        double offEcef[3]{};
+        ms::geom::toEcef(*ts, tipRelCg, offEcef);
+        const double tgtEcef[3] = {ts->positionEcef[0] + offEcef[0], ts->positionEcef[1] + offEcef[1], ts->positionEcef[2] + offEcef[2]};
+        constexpr double wgsA = 6378137.0;
+        constexpr double wgsF = 1.0 / 298.257223563;
+        constexpr double wgsE2 = wgsF * (2.0 - wgsF);
+        constexpr double wgsB = wgsA * (1.0 - wgsF);
+        constexpr double wgsEp2 = (wgsA * wgsA - wgsB * wgsB) / (wgsB * wgsB);
+        const double rH = std::hypot(tgtEcef[0], tgtEcef[1]);
+        const double th = std::atan2(tgtEcef[2] * wgsA, rH * wgsB);
+        const double st = std::sin(th), ct = std::cos(th);
+        const double latR = std::atan2(tgtEcef[2] + wgsEp2 * wgsB * st * st * st, rH - wgsE2 * wgsA * ct * ct * ct);
+        const double lonR = std::atan2(tgtEcef[1], tgtEcef[0]);
+        const double sl = std::sin(latR), cl = std::cos(latR);
+        const double Nw = wgsA / std::sqrt(1.0 - wgsE2 * sl * sl);
+        sim::InitialConditions ic{};
+        ic.latitudeDeg = latR / kDeg;
+        ic.longitudeDeg = lonR / kDeg;
+        ic.altitudeMslM = rH / cl - Nw;
+        ic.headingDeg = ts->eulerRad[2] / kDeg;
+        ic.airspeedTrueMs = ts->airspeedTrueMs;
+        for (int k = 0; k < 3; ++k) ic.velocityNedMs[k] = ts->velocityNedMs[k];
+        ic.fuelFraction = 0.35;
+        REQUIRE(world.resetVehicle(f35, &ic));
+        holdHsa(world, f35, ic.headingDeg, ic.altitudeMslM, ic.airspeedTrueMs);
+
+        world.step(8);
+        const auto repAfter = world.payloadReport(kc46, refIdx);
+        CHECK(reportValue(repAfter, "state") == Catch::Approx(static_cast<double>(ms::RefuelStateV1::Ready)));
+        CHECK(reportValue(repAfter, "compatible_receiver") == Catch::Approx(0.0));
+        CHECK(reportValue(repAfter, "refusal_reason") ==
+              Catch::Approx(static_cast<double>(ms::refuel::RefuelRefusalReason::IncompatibleDrogueToBoom)));
+        CHECK(reportValue(repAfter, "total_transferred_kg") == Catch::Approx(0.0));
+    }
+
+    // 5. Staged cargo parachute deceleration: released cds-a22 deploys G-12E canopy (285 m^2) and settles near ~7.5 m/s!
+    {
+        session::World world(makeWorldOptions("cargo-parachute-physics"));
+        const std::uint32_t c130 = spawnAircraft(world, "herc-1", "c130j", 0.0, 0.0, 1200.0, 90.0, 85.0, 0.70);
+        holdHsa(world, c130, 90.0, 1200.0, 85.0);
+        REQUIRE(world.loadLoadout(c130, "airdrop") == ms::Reason::None);
+        const std::uint16_t cargoIdx = findPayload(world, c130, "cargo_delivery");
+        powerToOperate(world, c130, cargoIdx);
+        ms::PayloadTask dropCmd{};
+        dropCmd.payload = cargoIdx;
+        dropCmd.kind = ms::TaskKind::CargoDrop;
+        dropCmd.rounds = 1;
+        dropCmd.chaff = 1; // cds-a22
+        REQUIRE(world.submit(c130, dropCmd).accepted());
+
+        // Step 12 s (120 ticks): ramp opens (2 s), cds-a22 releases, drogue + G-12E main canopy inflate (6 s), stabilizes!
+        std::uint32_t bundleId = 0;
+        for (int i = 0; i < 120; ++i) {
+            world.step(1);
+            if (bundleId == 0) {
+                std::uint32_t vids[16]{};
+                const std::uint32_t nv = world.vehicles(vids, 16);
+                for (std::uint32_t vi = 0; vi < nv; ++vi) {
+                    if (vids[vi] != c130) {
+                        bundleId = vids[vi];
+                        break;
+                    }
+                }
+            }
+        }
+        REQUIRE(bundleId != 0);
+        const sim::VehicleState* bst = world.vehicleState(bundleId);
+        REQUIRE(bst != nullptr);
+        const double sinkMs = bst->velocityNedMs[2];
+        const double horizMs = std::hypot(bst->velocityNedMs[0], bst->velocityNedMs[1]);
+        // FM 4-20.142 G-12E steady descent ~7.5 m/s (vs >50 m/s unbraked free fall!)
+        CHECK(sinkMs > 4.0);
+        CHECK(sinkMs < 13.0);
+        CHECK(horizMs < 12.0);
+    }
+
+    // 6. ComintReceiver bandwidth/power classification, ContingencyFa zero-fuel glide check, SafetyFa port escape.
+    {
+        CHECK(ms::esm::classifyComintNetwork(1090.0e6, 3.0e6, 200.0) == ms::esm::ComintNetworkClass::Link16Tdma);
+        CHECK(ms::esm::classifyComintNetwork(1090.0e6, 25.0e3, 10.0) == ms::esm::ComintNetworkClass::UhfTactical);
+        CHECK(ms::esm::classifyComintNetwork(6.0e9, 40.0e6, 2.0) == ms::esm::ComintNetworkClass::DirectionalLpi);
+        CHECK(ms::esm::classifyComintNetwork(6.0e9, 40.0e6, 150.0) == ms::esm::ComintNetworkClass::WidebandCdl);
+
+        // Fuel-starved aircraft at 1,500 m MSL CANNOT reach an airfield 120 km away (glide range ~12 km)!
+        sim::VehicleState starved{};
+        starved.latitudeRad = 35.0 * kDeg;
+        starved.longitudeRad = -117.0 * kDeg;
+        starved.altitudeMslM = 1500.0;
+        starved.airspeedTrueMs = 120.0;
+        control::Airfield farField{};
+        farField.id = 1;
+        farField.icao = "KFAR";
+        control::Runway rwy{};
+        rwy.id = 1;
+        rwy.availableLengthM = 3000.0;
+        rwy.landing.threshold.latitudeRad = 36.1 * kDeg; // ~122 km north
+        rwy.landing.threshold.longitudeRad = -117.0 * kDeg;
+        rwy.landing.threshold.altitudeM = 100.0;
+        farField.runways.push_back(rwy);
+        control::DivertAirfieldCandidate cand{};
+        REQUIRE(control::selectEmergencyDivertAirfield(starved, {farField}, cand, 1000.0, 0.0, 0.0));
+        CHECK_FALSE(cand.reachable);
+
+        // SafetyFa: intruder at -40 deg port bearing (left of nose) must command a RIGHT (+1) escape turn!
+        sim::VehicleState own{};
+        own.latitudeRad = 35.0 * kDeg;
+        own.longitudeRad = -117.0 * kDeg;
+        own.altitudeMslM = 5000.0;
+        own.altitudeAglM = 5000.0;
+        own.eulerRad[2] = 0.0; // North
+        own.airspeedTrueMs = 200.0;
+        own.velocityNedMs[0] = 200.0;
+        control::TrafficTarget portIntruder{};
+        portIntruder.id = 99;
+        // 800 m ahead (North), 670 m to Port (West -> bearing ~ -40 deg), converging right-east into our path
+        portIntruder.state.latitudeRad = own.latitudeRad + 800.0 / kEarthM;
+        portIntruder.state.longitudeRad = own.longitudeRad - 670.0 / (kEarthM * std::cos(own.latitudeRad));
+        portIntruder.state.altitudeMslM = 5000.0;
+        portIntruder.state.velocityNedMs[0] = 0.0;
+        portIntruder.state.velocityNedMs[1] = 167.5; // reaches (800, 0) in 4.0 s -> exact CPA collision!
+        const auto ca = control::evaluateCollisionAvoidance(1, own, {portIntruder}, control::CollisionAvoidanceConfig{});
+        REQUIRE(ca.active);
+        // Right turn from North (0 rad) yields commandedHeadingRad in (0, pi/2).
+        CHECK(ca.commandedHeadingRad > 0.1);
+        CHECK(ca.commandedHeadingRad < 0.5 * kPi);
+    }
 }

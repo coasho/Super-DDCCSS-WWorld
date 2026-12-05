@@ -1,9 +1,9 @@
 {
   "schema": "fsim.scenario.v1",
   "id": "tanker_refuel_wing",
-  "title_zh": "空中加油编队协同 (KC-135R / KC-46A + F-15C / F-35A)",
-  "title_en": "Aerial Refueling Tanker Wing Rendezvous",
-  "summary_zh": "KC-135R 硬管加油机与 KC-46A 软管加油机在 6,500 m 高空建立空中加油航线，蓝方低油量 F-15C 与 F-35A 通过 Link 16 协同会合并实施实时空中受油。",
+  "title_zh": "空中加油编队会合 (KC-135R 硬管 + KC-46A 软管)",
+  "title_en": "Aerial Refueling Tanker Wing Rendezvous (Boom & Probe-Drogue)",
+  "summary_zh": "KC-135R 硬管加油机（保障 F-15C / F-35A 机背受油口）与 KC-46A 软管加油机（保障 F/A-18C / EA-18G 受油探管）建立空中加油航线，各受油机从千米外通过 Link 16 真实机动会合并依次实施受油。",
   "category_zh": "特情保障",
   "difficulty": "standard",
   "recommended_view_mode": "realistic",
@@ -35,11 +35,18 @@
   ],
   "datalinks": [
     {
-      "name": "ar-track-link16",
+      "name": "ar-track-shell-link16",
       "side": "blue",
       "range_m": 250000.0,
-      "members": ["blue-shell-1", "blue-texaco-2", "blue-eagle-1", "blue-lightning-2"],
-      "dissemination": {"position_period_s": 0.1, "status_period_s": 1.0, "tracks_period_s": 0.0}
+      "members": ["blue-shell-1", "blue-eagle-1", "blue-lightning-2"],
+      "dissemination": {"position_period_s": 0.2, "status_period_s": 1.0, "tracks_period_s": 0.0}
+    },
+    {
+      "name": "ar-track-texaco-link16",
+      "side": "blue",
+      "range_m": 250000.0,
+      "members": ["blue-texaco-2", "blue-hornet-1", "blue-growler-2"],
+      "dissemination": {"position_period_s": 0.2, "status_period_s": 1.0, "tracks_period_s": 0.0}
     }
   ],
   "c2_roles": [],
@@ -52,7 +59,7 @@
       "longitude_deg": -121.90,
       "altitude_msl_m": 6500.0,
       "heading_deg": 90.0,
-      "airspeed_ms": 220.0,
+      "airspeed_ms": 205.0,
       "loadout": "",
       "fuel_fraction": 0.90,
       "behavior": "tanker_orbit",
@@ -64,7 +71,7 @@
         "orbit_lon_deg": -121.90,
         "orbit_altitude_m": 6500.0,
         "orbit_radius_m": 14000.0,
-        "orbit_speed_ms": 220.0,
+        "orbit_speed_ms": 205.0,
         "boom_ready": true
       }
     },
@@ -76,7 +83,7 @@
       "longitude_deg": -121.92,
       "altitude_msl_m": 6800.0,
       "heading_deg": 90.0,
-      "airspeed_ms": 220.0,
+      "airspeed_ms": 205.0,
       "loadout": "",
       "fuel_fraction": 0.92,
       "behavior": "tanker_orbit",
@@ -88,7 +95,7 @@
         "orbit_lon_deg": -121.92,
         "orbit_altitude_m": 6800.0,
         "orbit_radius_m": 14000.0,
-        "orbit_speed_ms": 220.0,
+        "orbit_speed_ms": 205.0,
         "boom_ready": true
       }
     },
@@ -97,10 +104,10 @@
       "type": "jsbsim:f15c",
       "side": "blue",
       "latitude_deg": 37.55,
-      "longitude_deg": -121.90035,
-      "altitude_msl_m": 6491.0,
+      "longitude_deg": -121.9119,
+      "altitude_msl_m": 6470.0,
       "heading_deg": 90.0,
-      "airspeed_ms": 220.0,
+      "airspeed_ms": 255.0,
       "loadout": "air superiority",
       "fuel_fraction": 0.32,
       "behavior": "tanker_orbit",
@@ -108,32 +115,78 @@
         "role": "receiver",
         "tanker_callsign": "blue-shell-1",
         "refuel_method": "boom",
-        "contact_aft_m": 28.0,
-        "contact_below_m": 8.6,
-        "orbit_altitude_m": 6491.0,
-        "orbit_speed_ms": 220.0
+        "queue_position": 1,
+        "target_transfer_kg": 450.0,
+        "orbit_altitude_m": 6493.0,
+        "orbit_speed_ms": 205.0
       }
     },
     {
       "callsign": "blue-lightning-2",
       "type": "jsbsim:f35a",
       "side": "blue",
-      "latitude_deg": 37.59,
-      "longitude_deg": -121.92043,
-      "altitude_msl_m": 6792.2,
+      "latitude_deg": 37.5527,
+      "longitude_deg": -121.9249,
+      "altitude_msl_m": 6445.0,
       "heading_deg": 90.0,
-      "airspeed_ms": 220.0,
+      "airspeed_ms": 245.0,
       "loadout": "internal air-to-air",
       "fuel_fraction": 0.35,
       "behavior": "tanker_orbit",
       "behavior_params": {
         "role": "receiver",
+        "tanker_callsign": "blue-shell-1",
+        "refuel_method": "boom",
+        "queue_position": 2,
+        "lead_receiver_callsign": "blue-eagle-1",
+        "target_transfer_kg": 450.0,
+        "orbit_altitude_m": 6493.0,
+        "orbit_speed_ms": 205.0
+      }
+    },
+    {
+      "callsign": "blue-hornet-1",
+      "type": "jsbsim:fa18c",
+      "side": "blue",
+      "latitude_deg": 37.59,
+      "longitude_deg": -121.9319,
+      "altitude_msl_m": 6775.0,
+      "heading_deg": 90.0,
+      "airspeed_ms": 255.0,
+      "loadout": "air superiority",
+      "fuel_fraction": 0.34,
+      "behavior": "tanker_orbit",
+      "behavior_params": {
+        "role": "receiver",
         "tanker_callsign": "blue-texaco-2",
         "refuel_method": "drogue",
-        "contact_aft_m": 38.2,
-        "contact_below_m": 7.8,
-        "orbit_altitude_m": 6792.2,
-        "orbit_speed_ms": 220.0
+        "queue_position": 1,
+        "target_transfer_kg": 260.0,
+        "orbit_altitude_m": 6794.0,
+        "orbit_speed_ms": 205.0
+      }
+    },
+    {
+      "callsign": "blue-growler-2",
+      "type": "jsbsim:ea18g",
+      "side": "blue",
+      "latitude_deg": 37.5927,
+      "longitude_deg": -121.9449,
+      "altitude_msl_m": 6745.0,
+      "heading_deg": 90.0,
+      "airspeed_ms": 245.0,
+      "loadout": "jamming pods",
+      "fuel_fraction": 0.38,
+      "behavior": "tanker_orbit",
+      "behavior_params": {
+        "role": "receiver",
+        "tanker_callsign": "blue-texaco-2",
+        "refuel_method": "drogue",
+        "queue_position": 2,
+        "lead_receiver_callsign": "blue-hornet-1",
+        "target_transfer_kg": 260.0,
+        "orbit_altitude_m": 6794.0,
+        "orbit_speed_ms": 205.0
       }
     }
   ],

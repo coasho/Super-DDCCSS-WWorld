@@ -391,12 +391,13 @@ CollisionAvoidanceStatus evaluateCollisionAvoidance(std::uint32_t ownId, const s
                        (own.altitudeAglM < cfg.minTerrainAglM + 80.0);
     const double escVz = climb ? std::abs(cfg.escapeVerticalSpeedMs) : -std::abs(cfg.escapeVerticalSpeedMs);
 
-    // ICAO right-of-way lateral escape: turn right relative to bearing toward intruder
+    // ICAO Annex 2 right-of-way lateral escape:
+    // - Head-on (|relBearing| < 0.2*pi): BOTH aircraft turn RIGHT (+1).
+    // - Intruder to starboard (0 < relBearing <= 0.75*pi): break LEFT (-1) away from intruder.
+    // - Intruder to port (relBearing < 0) or aft: break RIGHT (+1) away from intruder.
     const double bearingToIntruder = std::atan2(worstRelE, worstRelN);
     const double relBearing = geo::wrapPi(bearingToIntruder - ownHdg);
-    // If intruder is ahead or to our left, break right (+); if well to our right, break left (-)
-    const double turnSign = (relBearing >= -0.25 * kPi && relBearing <= 0.65 * kPi) ? -1.0 : +1.0;
-    // Wait: for head-on (relBearing ~ 0), standard ICAO right-of-way says BOTH turn RIGHT (+)!
+    const double turnSign = (relBearing > 0.0 && relBearing <= 0.75 * kPi) ? -1.0 : +1.0;
     const double rightOfWaySign = (std::abs(relBearing) < 0.2 * kPi) ? +1.0 : turnSign;
     const double escHdg = geo::wrapTwoPi(ownHdg + rightOfWaySign * std::abs(cfg.escapeTurnRad));
 
