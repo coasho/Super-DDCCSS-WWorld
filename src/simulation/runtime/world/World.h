@@ -22,6 +22,8 @@
 #include "simulation/mission_systems/damage/Destruction.h"
 #include "simulation/mission_systems/damage/State.h"
 #include "simulation/runtime/world/DebrisField.h"
+#include "simulation/runtime/world/WorldGroundContact.h"
+#include "simulation/runtime/world/WorldVehicleCollision.h"
 #include "simulation/mission_systems/weapon/Guidance.h"
 #include "simulation/mission_systems/weapon/MotionHistory.h"
 #include "simulation/mission_systems/weapon/ContactFuze.h"
@@ -788,6 +790,23 @@ public:
     ipc::CombatVfxFrameV1 combatVfxFrame() const { return collectCombatVfxFrame(); }
     const ms::damage::VehicleDestructionState* destructionState(std::uint32_t id) const noexcept;
 
+    // --- Ground/deck wheel friction, graded scrape & mid-air physical collision (Req #2 / #3) ---
+    /// Register a pluggable moving flight-deck contact provider (e.g. a 6-DOF aircraft carrier deck).
+    /// Pass nullptr to clear. Integrator binds Carrier's flight deck sampler here.
+    void setDeckContactProvider(std::shared_ptr<const DeckContactProvider> provider) noexcept {
+        deckContactProvider_ = std::move(provider);
+    }
+    const std::shared_ptr<const DeckContactProvider>& deckContactProvider() const noexcept {
+        return deckContactProvider_;
+    }
+    /// Override contact surface kind (PavedRunway / CarrierDeck / UnpavedSoil / Rock / Water) for scenarios & tests.
+    void setGroundSurfaceV1(ContactSurfaceKind surface) noexcept { groundSurfaceOverride_ = surface; }
+    void clearGroundSurfaceV1() noexcept { groundSurfaceOverride_.reset(); }
+    /// Read-only wheel spin-up, thermal smoke, and scrape contact telemetry for a live vehicle (null if unknown).
+    const VehicleGroundContactState* groundContactState(std::uint32_t id) const noexcept;
+    /// Chronological list of authoritative aircraft-to-aircraft mid-air physical collisions in this world.
+    const std::vector<MidairCollisionRecord>& midairCollisions() const noexcept { return midairCollisions_; }
+
 private:
     struct Entry {
         ms::track::Fusion fusion;
@@ -869,6 +888,27 @@ private:
         bool crewEjected = false;          ///< VIS-M11: pilot ejection already triggered once for this life
         ms::damage::VehicleDestructionState destruction;
         Rng destructionRng;
+        VehicleGroundContactState groundContact;
+        struct GroundContactCache {
+            bool bound = false;
+            int boundWheelCount = 0;
+            sim::PropertyHandle cgIn[3];
+            sim::PropertyHandle gearForceLbs[3];
+            struct WheelHandles {
+                sim::PropertyHandle xIn, yIn, zIn;
+                sim::PropertyHandle wow;
+                sim::PropertyHandle compVelFps;
+                sim::PropertyHandle muStatic, muDynamic, muRolling;
+            };
+            std::array<WheelHandles, sim::VehicleState::kMaxWheels> wheels;
+            std::vector<AirframeExtremityProbe> probes;
+            double gearDesignSinkMs = 4.5;
+            double gearCollapseSinkMs = 9.5;
+            double extremityCrushM = 0.45;
+            double massKgEstimate = 8000.0;
+            double sizeScale = 1.0;
+            double wreckHalfZ = 1.4;
+        } groundContactCache;
         bool slidePoseActive = false;
         std::uint32_t slideWreckBodyId = 0;
         sim::VehicleState slideState{};
@@ -1366,6 +1406,13 @@ private:
     ipc::CombatVfxFrameV1 collectCombatVfxFrame() const;
     DestructionModeV1 destructionMode_ = DestructionModeV1::LegacyCompatible;
     std::optional<ms::damage::SurfaceKind> impactSurfaceOverride_;
+    std::shared_ptr<const DeckContactProvider> deckContactProvider_;
+    std::optional<ContactSurfaceKind> groundSurfaceOverride_;
+    std::vector<MidairCollisionRecord> midairCollisions_;
+    std::uint64_t nextCollisionSerial_ = 1;
+    std::map<std::pair<std::uint32_t, std::uint32_t>, double> midairPairCooldownUntilS_;
+    void stepGroundContacts(double dt);
+    void stepVehicleCollisions(double dt);
     DebrisField debrisField_;
     Rng debrisRng_;
     struct RetiredDestructionRecord {

@@ -164,6 +164,18 @@ struct SlideSparkSpawn {
     bool burning = false;
 };
 
+struct ScrapeSparkSpawn {
+    std::uint32_t ownerVehicleId = 0;
+    double positionEcef[3] = {};
+    double velocityEcef[3] = {};
+    double normalEcef[3] = {0.0, 0.0, 1.0};
+    double frictionPowerW = 0.0;  ///< Instantaneous metallic friction power (mu * F_N * v_t) or collision energy scale
+    double tangentSpeedMs = 0.0;
+    double sizeScale = 1.0;
+    bool wetSurface = false;
+    bool spawnMetalFlakes = false; ///< True on severe wingtip/tailstrike or mid-air metal-on-metal shear
+};
+
 struct MunitionCraterSpawn {
     std::uint32_t ownerVehicleId = 0;
     double positionEcef[3] = {};
@@ -231,6 +243,9 @@ public:
 
     /// Spawn continuous scrape sparks, billowing dust clouds, and charred ground skid marks during belly-slide.
     void spawnSlideSparks(const SlideSparkSpawn& in, Rng& rng);
+
+    /// Spawn directional metallic sparks and optional sheared aluminum flakes for tailstrike, wingtip scrape, or mid-air collision.
+    void spawnScrapeSparks(const ScrapeSparkSpawn& in, Rng& rng);
 
     /// Spawn a localized burst of metallic skin-perforation sparks & tiny aluminium flakes on non-catastrophic hits (Grade 1-3).
     void spawnHitBurst(const HitBurstSpawn& in, Rng& rng);

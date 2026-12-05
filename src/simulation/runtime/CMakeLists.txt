@@ -14,6 +14,10 @@ add_library(fsim_session STATIC
     world/WorldTacticalOverlays.cpp
     world/DebrisField.h
     world/DebrisField.cpp
+    world/WorldGroundContact.h
+    world/WorldGroundContact.cpp
+    world/WorldVehicleCollision.h
+    world/WorldVehicleCollision.cpp
     world/WorldDamageInternal.h
     world/WorldDamage.cpp
     world/WorldDestruction.cpp

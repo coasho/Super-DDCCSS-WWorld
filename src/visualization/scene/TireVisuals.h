@@ -100,6 +100,18 @@ WheelContactSolution solveWheelContact(double jsbsimCompM,
                                        double uncompressedAxleAglM,
                                        bool onGround) noexcept;
 
+/// Additive contact-patch deformation helper for hard-landing tire burst / strut collapse states:
+/// keeps the deflated rubber carcass collapsed down toward the alloy rim with zero ground penetration.
+WheelContactSolution solveDamagedWheelContact(double jsbsimCompM,
+                                              double wheelRadiusM,
+                                              const TireProfile& profile,
+                                              double maxOleoTravelM,
+                                              bool hasMeasuredAgl,
+                                              double uncompressedAxleAglM,
+                                              bool onGround,
+                                              bool tireBurst,
+                                              bool strutCollapsed) noexcept;
+
 /// Normalize an aircraft model key/path into lowercase stem (e.g. ".../f16c.glb|0,0,0" -> "f16c").
 std::string extractAircraftStem(const std::string& modelKey);
 

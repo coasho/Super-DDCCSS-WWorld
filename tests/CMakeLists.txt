@@ -599,6 +599,7 @@ add_executable(fsim_tests
     simulation/test_damage.cpp
     simulation/test_warhead_model.cpp
     simulation/test_impact.cpp
+    simulation/test_contact_and_collision.cpp
     simulation/test_contact_fuze.cpp
     simulation/test_contact_integration.cpp
     contracts/test_weapon_controls_stream.cpp
@@ -1409,3 +1410,15 @@ if(TARGET fsim_ui)
     add_test(NAME vis_m15_ui COMMAND fsim_vis_m15_ui_test)
     set_tests_properties(vis_m15_ui PROPERTIES LABELS "render;vis-m15;ui;fog-of-war" TIMEOUT 60 RUN_SERIAL TRUE)
 endif()
+
+# Req #2 / #3: Physically grounded takeoff/landing wheel friction plumes, graded scrape & mid-air collision.
+add_executable(fsim_contact_collision_test simulation/test_contact_and_collision.cpp)
+target_link_libraries(fsim_contact_collision_test PRIVATE fsim::session fsim::ms fsim::ipc Catch2::Catch2WithMain)
+target_compile_definitions(fsim_contact_collision_test PRIVATE
+    FSIM_TEST_JSBSIM_ROOT="${FSIM_JSBSIM_DATA_DIR}"
+    FSIM_TEST_AIRCRAFT_DIR="${CMAKE_SOURCE_DIR}/aircraft")
+fsim_set_warnings(fsim_contact_collision_test)
+add_custom_command(TARGET fsim_contact_collision_test POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:libJSBSim> $<TARGET_FILE_DIR:fsim_contact_collision_test>)
+add_test(NAME contact_collision COMMAND fsim_contact_collision_test)
+set_tests_properties(contact_collision PROPERTIES LABELS "contact_collision;damage;debris" TIMEOUT 120 RUN_SERIAL TRUE)

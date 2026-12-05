@@ -41,6 +41,28 @@ struct BodyContactOutcome {
 /// normal point velocity. Separating/tangent contact transfers no impulse.
 BodyContactOutcome inelasticBodyContact(const ContactBody& a, const ContactBody& b, V3 normal) noexcept;
 
+/// 3-D rigid-body collision impulse outcome with normal restitution and Coulomb tangential friction.
+struct RigidCollisionOutcome {
+    bool valid = false;
+    bool approaching = false;
+    V3 impulseA;         ///< Total linear impulse applied to body A (N*s)
+    V3 impulseB;         ///< Total linear impulse applied to body B (-impulseA)
+    V3 angularImpulseA;  ///< Angular impulse applied to body A (r_A x impulseA)
+    V3 angularImpulseB;  ///< Angular impulse applied to body B (r_B x impulseB)
+    V3 normalImpulseA;   ///< Normal component of impulseA
+    V3 tangentImpulseA;  ///< Coulomb friction tangential component of impulseA
+    double closingMs = 0.0;
+    double tangentSpeedMs = 0.0;
+    double effectiveMassKg = 0.0;
+    double dissipatedJ = 0.0; ///< Exact 6-DOF kinetic energy dissipated (>= 0)
+};
+
+/// Solve 3-D rigid-body collision impulse with normal restitution e in [0, 1] and
+/// Coulomb tangential friction mu >= 0. `normal` points from B toward A. Conserves
+/// total linear and angular momentum using the full 3x3 inertia tensors.
+RigidCollisionOutcome solveRigidBodyCollision(const ContactBody& a, const ContactBody& b, V3 normal,
+                                              double restitution = 0.12, double friction = 0.35) noexcept;
+
 /// Conservative non-warhead carrier traversal inputs at an armed direct-contact
 /// TOI. Uses exact TOI weapon mass and post-contact-impulse velocity so neither
 /// warhead mass (charge + case + hardware) nor rigid contact impulse is
@@ -135,5 +157,31 @@ ImpactRegime classifyImpactRegime(const StrikeOutcome& outcome, double massKg) n
 
 /// B-54 early gear-overload / belly-scrape contact trigger (fires before 1.0 m terrain penetration).
 bool exceedsGearOrBellyContact(double verticalSinkMs, double bellyDepthM, double tangentMs) noexcept;
+
+/// Graded physical ground/deck contact severity replacing binary 5 cm instant crash.
+enum class GroundContactGrade : std::uint8_t {
+    None = 0,
+    NormalGearTouchdown = 1, ///< Within landing gear strut design limit; zero structural scrape
+    ExtremityScrape = 2,     ///< Shallow tailstrike / wingtip / ventral pod scrape (restoring force/torque + sparks + abrasion)
+    GearOverloadDamage = 3,  ///< Hard landing exceeding strut design limit but below catastrophic breakup (tire burst / strut collapse)
+    CatastrophicImpact = 4,  ///< Extreme vertical sink, deep hull crush, steep nose-down dive, or high-energy belly/water slam
+};
+
+struct GradedContactInput {
+    double verticalSinkMs = 0.0;     ///< Downward closing speed into surface (> 0 descending)
+    double tangentMs = 0.0;          ///< Tangential ground/deck speed
+    double gearDesignSinkMs = 4.2;   ///< Rated gear strut design vertical limit (m/s)
+    double gearCollapseSinkMs = 9.5; ///< Catastrophic vertical impact speed even with gear extended (m/s)
+    double extremityDepthM = 0.0;    ///< Maximum penetration of non-gear airframe extremity (m)
+    double extremityCrushM = 0.45;   ///< Penetration depth beyond which structural crush becomes catastrophic (m)
+    double bellyDepthM = 0.0;        ///< Fuselage belly penetration depth (m)
+    bool gearContact = false;        ///< True if any landing gear bogey has weight on wheels / deck
+    bool gearExtended = true;        ///< True if landing gear is extended
+    bool onWater = false;            ///< True if contacting open water
+    bool noseDownDive = false;       ///< True if steep nose-in or inverted impact attitude
+};
+
+/// Classify ground/deck contact into physically graded regimes while preserving catastrophic crash arrest.
+GroundContactGrade classifyGroundContact(const GradedContactInput& in) noexcept;
 
 } // namespace fsim::ms::damage

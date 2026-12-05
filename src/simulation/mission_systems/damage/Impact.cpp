@@ -57,6 +57,94 @@ BodyContactOutcome inelasticBodyContact(const ContactBody& a, const ContactBody&
     return out;
 }
 
+RigidCollisionOutcome solveRigidBodyCollision(const ContactBody& a, const ContactBody& b, V3 normal,
+                                              double restitution, double friction) noexcept {
+    RigidCollisionOutcome out;
+    if (!(a.massKg > 0.0) || !(b.massKg > 0.0) || !std::isfinite(a.massKg) || !std::isfinite(b.massKg) ||
+        !finiteVector(a.velocity) || !finiteVector(b.velocity) || !finiteVector(a.angularVelocity) ||
+        !finiteVector(b.angularVelocity) || !finiteVector(a.arm) || !finiteVector(b.arm) ||
+        !finiteVector(normal) || !std::isfinite(restitution) || !std::isfinite(friction)) {
+        return out;
+    }
+    const double norm = std::hypot(normal.x, normal.y, normal.z);
+    if (!(norm > 0.0) || !std::isfinite(norm)) return out;
+    const V3 n = normal * (1.0 / norm);
+    const double e = std::clamp(restitution, 0.0, 1.0);
+    const double mu = std::max(0.0, friction);
+
+    const V3 caN = cross(a.arm, n);
+    const V3 cbN = cross(b.arm, n);
+    V3 iaN{}, ibN{};
+    if (!inertiaSolve(a.inertia, caN, iaN) || !inertiaSolve(b.inertia, cbN, ibN)) return out;
+
+    const double invMassA = 1.0 / a.massKg;
+    const double invMassB = 1.0 / b.massKg;
+    const double kN = invMassA + invMassB + dot(caN, iaN) + dot(cbN, ibN);
+    const V3 vRel = (a.velocity + cross(a.angularVelocity, a.arm)) - (b.velocity + cross(b.angularVelocity, b.arm));
+    if (!(kN > 0.0) || !std::isfinite(kN) || !finiteVector(vRel)) return out;
+
+    out.closingMs = -dot(vRel, n);
+    const V3 vTangInit = vRel + n * out.closingMs;
+    out.tangentSpeedMs = length(vTangInit);
+    if (!std::isfinite(out.closingMs) || !std::isfinite(out.tangentSpeedMs)) return {};
+
+    out.valid = true;
+    out.effectiveMassKg = 1.0 / kN;
+    if (!(out.closingMs > 0.0)) return out;
+
+    const double jN = (1.0 + e) * out.closingMs / kN;
+    if (!std::isfinite(jN) || !(jN > 0.0)) return {};
+    out.approaching = true;
+    out.normalImpulseA = n * jN;
+
+    // Evaluate tangential velocity after normal impulse so Coulomb friction never injects energy
+    // even under strong eccentric angular-linear coupling.
+    const V3 dvAN = out.normalImpulseA * invMassA;
+    const V3 dvBN = out.normalImpulseA * (-invMassB);
+    const V3 dwAN = iaN * jN;
+    const V3 dwBN = ibN * (-jN);
+    const V3 vRelAfterN = vRel + (dvAN + cross(dwAN, a.arm)) - (dvBN + cross(dwBN, b.arm));
+    const V3 vTangAfterN = vRelAfterN - n * dot(vRelAfterN, n);
+    const double vtMag = length(vTangAfterN);
+
+    if (mu > 0.0 && vtMag > 1e-9 && std::isfinite(vtMag)) {
+        const V3 tDir = vTangAfterN * (-1.0 / vtMag);
+        const V3 caT = cross(a.arm, tDir);
+        const V3 cbT = cross(b.arm, tDir);
+        V3 iaT{}, ibT{};
+        if (inertiaSolve(a.inertia, caT, iaT) && inertiaSolve(b.inertia, cbT, ibT)) {
+            const double kT = invMassA + invMassB + dot(caT, iaT) + dot(cbT, ibT);
+            if (kT > 0.0 && std::isfinite(kT)) {
+                const double jT = std::min(vtMag / kT, mu * jN);
+                if (jT > 0.0 && std::isfinite(jT)) {
+                    out.tangentImpulseA = tDir * jT;
+                }
+            }
+        }
+    }
+
+    out.impulseA = out.normalImpulseA + out.tangentImpulseA;
+    out.impulseB = out.impulseA * (-1.0);
+    out.angularImpulseA = cross(a.arm, out.impulseA);
+    out.angularImpulseB = cross(b.arm, out.impulseB);
+    if (!finiteVector(out.impulseA) || !finiteVector(out.angularImpulseA) || !finiteVector(out.angularImpulseB)) {
+        return {};
+    }
+
+    // Exact cancellation-free 6-DOF kinetic energy dissipation:
+    // dE_diss = -vRel . J_A - 0.5 * (|J_A|^2*(1/m_A + 1/m_B) + dw_A . tau_A + dw_B . tau_B)
+    V3 dwA{}, dwB{};
+    if (!inertiaSolve(a.inertia, out.angularImpulseA, dwA) || !inertiaSolve(b.inertia, out.angularImpulseB, dwB)) {
+        return {};
+    }
+    const double j2 = dot(out.impulseA, out.impulseA);
+    const double dE = -dot(vRel, out.impulseA) -
+                      0.5 * (j2 * (invMassA + invMassB) + dot(dwA, out.angularImpulseA) + dot(dwB, out.angularImpulseB));
+    if (!std::isfinite(dE)) return {};
+    out.dissipatedJ = std::max(0.0, dE);
+    return out;
+}
+
 FragmentFieldV1 buildContactCarrierFieldV1(const CarrierTraversalInputV1& in) noexcept {
     FragmentFieldV1 field;
     if (!finiteVector(in.contactPointEcef) || !finiteVector(in.contactNormalEcef) ||
@@ -203,6 +291,59 @@ bool exceedsGearOrBellyContact(double verticalSinkMs, double bellyDepthM, double
     if (!std::isfinite(verticalSinkMs) || !std::isfinite(bellyDepthM) || !std::isfinite(tangentMs)) return false;
     if (verticalSinkMs > kGearMaxSinkMs) return true;
     return bellyDepthM > kBellyScrapeDepthM && (verticalSinkMs > 1.5 || tangentMs > 15.0);
+}
+
+GroundContactGrade classifyGroundContact(const GradedContactInput& in) noexcept {
+    if (!std::isfinite(in.verticalSinkMs) || !std::isfinite(in.tangentMs) ||
+        !std::isfinite(in.gearDesignSinkMs) || !std::isfinite(in.gearCollapseSinkMs) ||
+        !std::isfinite(in.extremityDepthM) || !std::isfinite(in.extremityCrushM) ||
+        !std::isfinite(in.bellyDepthM)) {
+        return GroundContactGrade::None;
+    }
+    const double sink = std::max(0.0, in.verticalSinkMs);
+    const double tangent = std::max(0.0, in.tangentMs);
+    const double extDepth = std::max(0.0, in.extremityDepthM);
+    const double bellyDepth = std::max(0.0, in.bellyDepthM);
+    const double crushM = std::max(0.15, in.extremityCrushM);
+    const double designSink = std::max(1.5, in.gearDesignSinkMs);
+    const double collapseSink = std::max(designSink + 1.5, in.gearCollapseSinkMs);
+
+    if (!in.gearContact && !(extDepth > 0.0) && !(bellyDepth > 0.0)) {
+        return GroundContactGrade::None;
+    }
+
+    if (in.onWater) {
+        if (bellyDepth > kBellyScrapeDepthM || extDepth > 0.20 || sink > 3.5 || tangent > 35.0) {
+            return GroundContactGrade::CatastrophicImpact;
+        }
+        return (extDepth > 0.0 || bellyDepth > 0.0) ? GroundContactGrade::ExtremityScrape
+                                                    : GroundContactGrade::NormalGearTouchdown;
+    }
+
+    // Catastrophic crush, steep nose-down dive, extreme vertical sink, or high-energy gear-up belly slam.
+    if (extDepth >= crushM || bellyDepth >= crushM) {
+        return GroundContactGrade::CatastrophicImpact;
+    }
+    if (in.noseDownDive && (bellyDepth > 0.02 || extDepth > 0.08 || (in.gearContact && sink > designSink))) {
+        return GroundContactGrade::CatastrophicImpact;
+    }
+    if ((in.gearContact || extDepth > 0.0 || bellyDepth > 0.0) && sink > collapseSink) {
+        return GroundContactGrade::CatastrophicImpact;
+    }
+    if (!in.gearExtended && bellyDepth > kBellyScrapeDepthM && (sink > 4.5 || tangent > 95.0)) {
+        return GroundContactGrade::CatastrophicImpact;
+    }
+
+    // Non-catastrophic graded regimes:
+    // 1. Landing gear overload (tire burst / strut collapse) between design limit and catastrophic impact.
+    if (in.gearContact && in.gearExtended && sink > designSink) {
+        return GroundContactGrade::GearOverloadDamage;
+    }
+    // 2. Shallow extremity or belly scrape (tailstrike, wingtip clip, ventral pod rub): survives with sparks & abrasion.
+    if (extDepth > 0.0 || bellyDepth > 0.0) {
+        return GroundContactGrade::ExtremityScrape;
+    }
+    return GroundContactGrade::NormalGearTouchdown;
 }
 
 } // namespace fsim::ms::damage

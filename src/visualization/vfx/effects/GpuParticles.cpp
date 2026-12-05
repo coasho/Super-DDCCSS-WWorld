@@ -733,6 +733,110 @@ void GpuParticles::update(const ipc::CombatVfxFrameV1* vfxFrame, const ipc::Debr
                     }
                     particleIdleUntil_ = std::max(particleIdleUntil_, clock + 6.0);
                 }
+            } else if (kind == ipc::CombatVfxEventKindV1::TireFrictionPlume) {
+                const auto plumeKind = static_cast<ipc::TirePlumeKindV1>(ev.flags);
+                const vsg::dvec3 uAx = orthoVec(dir);
+                const vsg::dvec3 vAx = vsg::cross(dir, uAx);
+                const float powerKw = std::max(ev.magnitude * 1e-3f, 1.0f);
+                const float pScale = std::clamp(std::log10(powerKw + 1.0f) / 2.4f, 0.25f, 1.45f);
+
+                if (plumeKind == ipc::TirePlumeKindV1::WetWaterSpray) {
+                    const float wet = std::clamp(ev.param, 0.25f, 1.0f);
+                    const int nSpray = std::clamp(static_cast<int>(6.0f + 10.0f * pScale * wet), 5, 18);
+                    for (int i = 0; i < nSpray; ++i) {
+                        const double ang = 6.2831853 * static_cast<double>(nextRand());
+                        const double lat = (2.5 + 7.5 * static_cast<double>(pScale)) * static_cast<double>(nextRand());
+                        const double upSpd = (3.5 + 10.5 * static_cast<double>(pScale)) * (0.5 + 0.5 * static_cast<double>(nextRand()));
+                        const vsg::dvec3 pVel = vel * (0.35 + 0.35 * static_cast<double>(nextRand())) +
+                                                dir * upSpd + (uAx * std::cos(ang) + vAx * std::sin(ang)) * lat;
+                        const bool mist = (i % 3 == 0);
+                        queueParticle(pos + dir * (0.18 + 0.30 * static_cast<double>(nextRand())), pVel,
+                                      mist ? (1.0f + 1.1f * nextRand()) : (0.55f + 0.75f * nextRand()),
+                                      vsg::vec3(0.88f, 0.93f, 0.98f),
+                                      (mist ? 0.85f : 0.36f) * (0.7f + 0.6f * pScale) + 0.25f * nextRand(),
+                                      mist ? 5.0f : 4.0f, mist ? 2.4f : 1.6f, mist ? 1.0f : 0.0f);
+                    }
+                    particleIdleUntil_ = std::max(particleIdleUntil_, clock + 2.4);
+                } else if (plumeKind == ipc::TirePlumeKindV1::UnpavedDust) {
+                    const int nDust = std::clamp(static_cast<int>(5.0f + 8.0f * pScale), 4, 14);
+                    for (int i = 0; i < nDust; ++i) {
+                        const double ang = 6.2831853 * static_cast<double>(nextRand());
+                        const double lat = (2.2 + 6.5 * static_cast<double>(pScale)) * static_cast<double>(nextRand());
+                        const double upSpd = (1.8 + 5.2 * static_cast<double>(pScale)) * (0.4 + 0.6 * static_cast<double>(nextRand()));
+                        const vsg::dvec3 pVel = vel * (0.20 + 0.25 * static_cast<double>(nextRand())) +
+                                                dir * upSpd + (uAx * std::cos(ang) + vAx * std::sin(ang)) * lat;
+                        const bool veil = (i % 2 == 0);
+                        queueParticle(pos + dir * (0.20 + 0.25 * static_cast<double>(nextRand())), pVel,
+                                      1.4f + 1.6f * nextRand(), vsg::vec3(0.58f, 0.48f, 0.36f),
+                                      (veil ? 0.95f : 0.55f) * (0.7f + 0.6f * pScale) + 0.30f * nextRand(),
+                                      veil ? 5.0f : 4.0f, 2.2f + 0.8f * nextRand(), veil ? 1.0f : 0.0f);
+                    }
+                    particleIdleUntil_ = std::max(particleIdleUntil_, clock + 3.5);
+                } else {
+                    // DryRubberSmoke: dense white-grey tire spin-up / skid rubber pyrolysis smoke puffs.
+                    const int nSmoke = std::clamp(static_cast<int>(5.0f + 10.0f * pScale), 5, 16);
+                    for (int i = 0; i < nSmoke; ++i) {
+                        const double ang = 6.2831853 * static_cast<double>(nextRand());
+                        const double lat = (1.4 + 4.8 * static_cast<double>(pScale)) * static_cast<double>(nextRand());
+                        const double upSpd = (1.1 + 3.6 * static_cast<double>(pScale)) * (0.4 + 0.6 * static_cast<double>(nextRand()));
+                        const vsg::dvec3 pVel = vel * (0.15 + 0.25 * static_cast<double>(nextRand())) +
+                                                dir * upSpd + (uAx * std::cos(ang) + vAx * std::sin(ang)) * lat;
+                        const bool softVeil = (i % 3 == 0);
+                        const float tint = 0.80f + 0.12f * nextRand();
+                        queueParticle(pos + dir * (0.12 + 0.24 * static_cast<double>(nextRand())), pVel,
+                                      1.4f + 1.8f * nextRand(), vsg::vec3(tint, tint + 0.01f, tint + 0.03f),
+                                      (softVeil ? 0.72f : 0.42f) * (0.75f + 0.55f * pScale) + 0.22f * nextRand(),
+                                      softVeil ? 5.0f : 3.0f, 3.0f + 1.4f * nextRand(), softVeil ? 1.0f : 0.0f);
+                    }
+                    particleIdleUntil_ = std::max(particleIdleUntil_, clock + 3.6);
+                }
+            } else if (kind == ipc::CombatVfxEventKindV1::AirframeScrapeSparks) {
+                const bool isMidair = (ev.flags & ipc::kScrapeFlagMidairCollision) != 0u;
+                const bool isWet = (ev.flags & ipc::kScrapeFlagWetQuench) != 0u;
+                const vsg::dvec3 uAx = orthoVec(dir);
+                const vsg::dvec3 vAx = vsg::cross(dir, uAx);
+                const float energyScale = std::clamp(std::log10(std::max(ev.magnitude * 1e-3f, 1.0f) + 1.0f) / 2.6f, 0.30f, 1.80f);
+                const double refSpd = std::clamp(static_cast<double>(ev.param), 10.0, 240.0);
+
+                if (isWet && !isMidair) {
+                    // Wet surface quenches sparks into steam & spray mist.
+                    const int nSteam = std::clamp(static_cast<int>(5.0f + 6.0f * energyScale), 5, 12);
+                    for (int i = 0; i < nSteam; ++i) {
+                        const double ang = 6.2831853 * static_cast<double>(nextRand());
+                        const vsg::dvec3 v = vel * 0.25 + dir * (2.5 + 5.5 * static_cast<double>(nextRand())) +
+                                             (uAx * std::cos(ang) + vAx * std::sin(ang)) * (3.0 + 6.0 * static_cast<double>(nextRand()));
+                        queueParticle(pos + dir * 0.15, v, 0.85f + 0.85f * nextRand(),
+                                      vsg::vec3(0.90f, 0.94f, 0.98f), 0.55f + 0.45f * nextRand(), 5.0f, 2.5f, 1.0f);
+                    }
+                    particleIdleUntil_ = std::max(particleIdleUntil_, clock + 1.9);
+                } else {
+                    const int nSparks = std::clamp(static_cast<int>((isMidair ? 14.0f : 7.0f) + 12.0f * energyScale), 6, 30);
+                    for (int i = 0; i < nSparks; ++i) {
+                        const vsg::dvec3 sVel =
+                            isMidair
+                                ? (vel * 0.65 + randomUnitVec() * ((18.0 + 0.35 * refSpd) * (0.4 + 0.8 * static_cast<double>(nextRand()))))
+                                : (vel * (0.22 + 0.42 * static_cast<double>(nextRand())) +
+                                   dir * (2.0 + (0.08 + 0.12 * static_cast<double>(nextRand())) * refSpd) +
+                                   (uAx * (static_cast<double>(nextRand()) - 0.5) + vAx * (static_cast<double>(nextRand()) - 0.5)) *
+                                       (6.0 + 0.18 * refSpd));
+                        queueParticle(pos + dir * (isMidair ? 0.0 : 0.08), sVel,
+                                      (isMidair ? 0.35f : 0.22f) + (isMidair ? 0.65f : 0.45f) * nextRand(),
+                                      vsg::vec3(1.0f, 0.72f + 0.14f * nextRand(), 0.20f + 0.12f * nextRand()),
+                                      (isMidair ? 0.045f : 0.028f) + 0.022f * nextRand(), 1.0f,
+                                      isMidair ? (1.8f + 1.0f * nextRand()) : (2.4f + 1.2f * nextRand()),
+                                      isMidair ? 4.2f : 3.4f);
+                    }
+                    if (isMidair) {
+                        const int nVapor = std::clamp(static_cast<int>(5.0f + 6.0f * energyScale), 5, 14);
+                        for (int i = 0; i < nVapor; ++i) {
+                            const vsg::dvec3 d = randomUnitVec();
+                            queueParticle(pos + d * 0.5, vel * 0.55 + d * (8.0 + 22.0 * static_cast<double>(nextRand())),
+                                          0.90f + 1.10f * nextRand(), vsg::vec3(0.60f, 0.62f, 0.65f),
+                                          0.85f + 0.85f * nextRand(), 3.0f, 3.4f, 0.0f);
+                        }
+                    }
+                    particleIdleUntil_ = std::max(particleIdleUntil_, clock + (isMidair ? 2.2 : 1.2));
+                }
             }
         }
 
