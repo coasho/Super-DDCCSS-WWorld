@@ -185,27 +185,26 @@ const FeatureDef kFeatures[] = {
     {"fsim.guidance.launch/rejected_takeoff", "fsim.guidance.launch", S, 9, 0, "", false, nullptr, true}, // LCH-02
     {"fsim.guidance.launch/vertical", "fsim.guidance.launch", S, 9, R1, ""},                  // LCH-04
     {"fsim.guidance.launch/emergency_divert", "fsim.guidance.launch", N, 16, 0, ""},          // LCH-03
-    {"fsim.guidance.launch/carrier_catapult", "fsim.guidance.launch", N, 11, R3, ""},         // LCH-05
-    {"fsim.guidance.launch/carrier_proceed", "fsim.guidance.launch", N, 11, R3 | R4, ""},     // LCH-06
-    {"fsim.guidance.launch/carrier_join_up", "fsim.guidance.launch", N, 11, R3 | R4, ""},     // LCH-07
+    {"fsim.guidance.launch/carrier_catapult", "fsim.guidance.launch", S, 0, R3, ""},          // LCH-05
+    {"fsim.guidance.launch/carrier_proceed", "fsim.guidance.launch", S, 0, R3 | R4, ""},      // LCH-06
+    {"fsim.guidance.launch/carrier_join_up", "fsim.guidance.launch", S, 0, R3 | R4, ""},      // LCH-07
     CAP("fsim.guidance.recovery", S, 10, 0, ""),                                              // RCV-01
     {"fsim.guidance.recovery/runway", "fsim.guidance.recovery", S, 10, 0, "", false, nullptr, true},
     {"fsim.guidance.recovery/go_around", "fsim.guidance.recovery", S, 10, 0, ""},          // RCV-02 (4.54; a rotorcraft's: 4.66)
     {"fsim.guidance.recovery/missed_approach", "fsim.guidance.recovery", S, 10, 0, ""},    // RCV-03
     {"fsim.guidance.recovery/vertical", "fsim.guidance.recovery", S, 10, R1, ""},             // RCV-04
-    {"fsim.guidance.recovery/carrier", "fsim.guidance.recovery", N, 11, R3 | R4, ""},         // RCV-05
-    {"fsim.guidance.recovery/carrier_delta", "fsim.guidance.recovery", N, 11, R3 | R4, ""},   // RCV-06
-    {"fsim.guidance.recovery/carrier_calls", "fsim.guidance.recovery", N, 11, R3 | R4, ""},   // RCV-07
+    {"fsim.guidance.recovery/carrier", "fsim.guidance.recovery", S, 0, R3 | R4, ""},          // RCV-05
+    {"fsim.guidance.recovery/carrier_delta", "fsim.guidance.recovery", S, 0, R3 | R4, ""},    // RCV-06
+    {"fsim.guidance.recovery/carrier_calls", "fsim.guidance.recovery", S, 0, R3 | R4, ""},    // RCV-07
     {"fsim.guidance.recovery/configuration", "fsim.guidance.recovery", S, 10, R6 | R7 | R5, "", false, nullptr, true}, // RCV-08 (4.58)
-    {"fsim.guidance.recovery/arrester_hook", "fsim.guidance.recovery", N, 11, R5, ""},        // RCV-09
-    {"fsim.guidance.recovery/carrier_overrides", "fsim.guidance.recovery", N, 11, R3 | R4, ""}, // RCV-10
+    {"fsim.guidance.recovery/arrester_hook", "fsim.guidance.recovery", S, 0, R5, ""},         // RCV-09
+    {"fsim.guidance.recovery/carrier_overrides", "fsim.guidance.recovery", S, 0, R3 | R4, ""}, // RCV-10
 
     // --- formation as A-GRA defines it (the platform's formation carries it) --------------------------
-    {"fsim.guidance.formation/anchor", "fsim.guidance.formation", P, 12, 0,
-     "slots by index from a template, a virtual anchor point; an offset behind a leader works"}, // FRM-01
-    {"fsim.guidance.formation/templates", "fsim.guidance.formation", N, 12, 0, ""},          // FRM-02
-    {"fsim.guidance.formation/keep_in_zone", "fsim.guidance.formation", N, 12, 0, ""},       // FRM-03
-    {"fsim.guidance.formation/package", "fsim.guidance.formation", N, 12, 0, ""},            // FRM-04, CAP-28
+    {"fsim.guidance.formation/anchor", "fsim.guidance.formation", S, 0, 0, ""},              // FRM-01
+    {"fsim.guidance.formation/templates", "fsim.guidance.formation", S, 0, 0, ""},           // FRM-02
+    {"fsim.guidance.formation/keep_in_zone", "fsim.guidance.formation", S, 0, 0, ""},        // FRM-03
+    {"fsim.guidance.formation/package", "fsim.guidance.formation", S, 0, 0, ""},             // FRM-04, CAP-28
 
     // --- the command interface ---------------------------------------------------------------------------
     {"fsim.command/command_id", "", S, 0, 0, ""},                                             // CMD-02
@@ -235,27 +234,27 @@ const FeatureDef kFeatures[] = {
     {"fsim.plan/validate", "", S, 0, 0, ""},                     // RPL-06, RPL-07, ENV-10 (FA-7c)
     {"fsim.plan/airfields", "", S, 0, 0, ""},                    // RPL-04, ENV-05 (FA-7b)
     {"fsim.setting/qnh", "", S, 0, 0, ""},                       // STS-10, ENV-03: the altimeter's setting (FA-4b)
-    {"fsim.setting/lights", "", N, 14, 0, ""},                   // STS-17
+    {"fsim.setting/lights", "", S, 0, 0, ""},                    // STS-17
     {"fsim.setting/antennas", "", N, 14, 0, ""},
-    {"fsim.setting/transponder", "", N, 14, 0, ""},
+    {"fsim.setting/transponder", "", S, 0, 0, ""},
     {"fsim.setting/radio", "", N, 14, 0, ""},
-    {"fsim.setting/rf_transmit", "", N, 14, 0, ""},
-    {"fsim.setting/iff", "", N, 14, 0, ""},
+    {"fsim.setting/rf_transmit", "", S, 0, 0, ""},
+    {"fsim.setting/iff", "", S, 0, 0, ""},
     {"fsim.setting/comm_allocation", "", N, 14, 0, ""},
     {"fsim.setting/survivability", "", N, 14, 0, ""},            // STS-18
-    {"fsim.setting/lost_comm", "", N, 16, 0, ""},                // STS-19
+    {"fsim.setting/lost_comm", "", S, 0, 0, ""},                 // STS-19
     {"fsim.query/terrain", "", S, 0, 0, ""},                     // STS-11, ENV-01: the query, and the paths checked against it (FA-4a)
     {"fsim.frame", "", S, 0, 0, ""},                             // ENV-04: frames by id, and their points (FA-4c)
     {"fsim.geometry", "", S, 0, 0, ""}, // ENV-06: operational points (FA-8a), zones (FA-8b1), lines (FA-8b2), volumes (FA-8b3)
-    {"fsim.ship", "", N, 11, 0, ""},                             // ENV-07
+    {"fsim.ship", "", S, 0, 0, ""},                              // ENV-07
     {"fsim.stores", "", N, 13, R9, ""},                          // SUB-07
     {"fsim.fault", "", N, 16, 0, ""},                            // SUB-09, STS-09
 
     // --- FA's own functions (VI 1.4) --------------------------------------------------------------------------
     {"fsim.fa/envelope_management", "", S, 0, 0, ""},            // CTG-04: protection's limits, energy management (FA-3d)
-    {"fsim.fa/collision_avoidance", "", P, 15, 0, "detection and the avoidance manoeuvre; the platform can restrict capabilities for it"}, // CTG-01
-    {"fsim.fa/geofence", "", N, 15, 0, ""},                      // CTG-02, ENV-08
-    {"fsim.fa/terrain_avoidance", "", N, 15, 0, ""},             // CTG-03
+    {"fsim.fa/collision_avoidance", "", S, 0, 0, ""},            // CTG-01: 3-D CPA detection + vertical/lateral avoidance manoeuvre
+    {"fsim.fa/geofence", "", S, 0, 0, ""},                       // CTG-02, ENV-08: keep-in/keep-out turnback
+    {"fsim.fa/terrain_avoidance", "", S, 0, 0, ""},              // CTG-03: AGCAS wings-level pull-up before CFIT
     {"fsim.fa/tight_formation", "", N, 15, 0, ""},               // FRM-05
     {"fsim.fa/fuel_management", "", P, 16, 0, "fuel monitoring, abnormal flow, the low-fuel procedure; the navigation report gives the fuel, its endurance and the low-fuel contingency"}, // CTG-05
     {"fsim.fa/contingency_management", "", N, 16, 0, ""},        // CTG-06, CTG-11

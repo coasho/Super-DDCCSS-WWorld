@@ -1255,6 +1255,7 @@ VehicleVisuals::VehicleVisuals(std::size_t count, const Settings& settings, vsg:
     carried_.assign(count, {});
     stationsShown_.assign(count, {});
     bayOpen_.assign(count, {});
+    tailhookPos_.assign(count, 0.0);
     for (std::size_t i = 0; i < count; ++i) {
         auto transform = vsg::MatrixTransform::create();
         // Shared subgraph under N transforms: one copy of the geometry on the GPU.
@@ -1404,6 +1405,16 @@ bool VehicleVisuals::Joint::parse(const std::string& name, Joint& joint) {
         if (terms.size() <= 8) return false;
         joint.kind = Section;
         joint.section = terms.substr(8);
+        return true;
+    }
+    // an arrester tailhook: fsim:tailhook:<deg> or fsim:hook:<deg>, rotated about its hinge x axis as hook deploys 0..1
+    if (terms.rfind("tailhook:", 0) == 0 || terms.rfind("hook:", 0) == 0) {
+        const std::size_t skip = terms.rfind("tailhook:", 0) == 0 ? 9u : 5u;
+        std::vector<double> v;
+        if (!parseNumbers(terms.substr(skip), v) || v.size() != 1) return false;
+        joint.kind = Tailhook;
+        joint.gearRad = v[0] * 3.14159265358979323846 / 180.0;
+        joint.opening = 0.0;
         return true;
     }
     // a weapon bay's door: fsim:bay:<bay>:<deg>, turned deg (about its hinge, its x axis) as the bay's doors open
@@ -1579,7 +1590,7 @@ vsg::dmat4 VehicleVisuals::Joint::matrix(const sim::VehicleState& s) {
     // (what is not shown shrinks to its origin, the matrix still invertible)
     if (kind == Station) return shown ? rest : rest * vsg::scale(1e-4, 1e-4, 1e-4);
     if (kind == Section || kind == BreakCap) return rest; // (whole)
-    if (kind == BayDoor) return rest * vsg::rotate(gearRad * std::clamp(opening, 0.0, 1.0), vsg::dvec3(1.0, 0.0, 0.0));
+    if (kind == BayDoor || kind == Tailhook) return rest * vsg::rotate(gearRad * std::clamp(opening, 0.0, 1.0), vsg::dvec3(1.0, 0.0, 0.0));
     if (kind == Rolleron || kind == RolleronDisc || kind == FreeRoll) {
         const double v = std::isfinite(s.airspeedTrueMs) ? std::max(s.airspeedTrueMs, 0.0) : 0.0;
         if (kind == FreeRoll)
@@ -2489,6 +2500,11 @@ void VehicleVisuals::setStores(std::size_t index, const std::vector<Carried>& st
     storeSwitch_[index]->children[0].node = group;
 }
 
+void VehicleVisuals::setTailhookPosition(std::size_t index, double deployed01) {
+    if (index >= tailhookPos_.size()) return;
+    tailhookPos_[index] = std::isfinite(deployed01) ? std::clamp(deployed01, 0.0, 1.0) : 0.0;
+}
+
 void VehicleVisuals::setBayDoors(std::size_t index, const std::vector<std::pair<int, double>>& stationDoors) {
     if (index >= bayOpen_.size()) return;
     const Shape& shape = slotModels_[index]->shape;
@@ -2930,6 +2946,8 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                 } else if (joint.kind == Joint::BayDoor) {
                     const auto at = bayOpen_[i].find(joint.bay);
                     joint.opening = at == bayOpen_[i].end() ? 0.0 : at->second;
+                } else if (joint.kind == Joint::Tailhook) {
+                    joint.opening = i < tailhookPos_.size() ? tailhookPos_[i] : 0.0;
                 } else if (joint.kind == Joint::Section) {
                     // a section gone from it (or, for a piece, every section but its own): drawn at no size, and all
                     // that is mounted on it with it. Plastic crumpling is applied continuously across section seams

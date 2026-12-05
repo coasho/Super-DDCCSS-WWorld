@@ -690,7 +690,8 @@ add_executable(fsim_tests
     simulation/test_state_data.cpp
     simulation/test_magnetic.cpp
     simulation/test_scenario.cpp
-    simulation/test_comm.cpp)
+    simulation/test_comm.cpp
+    simulation/test_carrier_and_vi.cpp)
 
 target_link_libraries(fsim_tests PRIVATE fsim::env fsim::session fsim::ms fsim::control fsim::effects fsim::comm fsim::ipc fsim::sim fsim::io fsim::core Catch2::Catch2WithMain)
 target_link_libraries(fsim_tests PRIVATE libJSBSim)

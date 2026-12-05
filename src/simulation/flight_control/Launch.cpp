@@ -2,6 +2,8 @@
 // the runway at the NEW, and the "launch" behaviour flies the departure - a wing's line-up, takeoff roll, rotation, climb-out
 // and clean-up; a rotorcraft's lift to a hover.
 #include "simulation/flight_control/CapabilityHost.h"
+#include "simulation/flight_control/CarrierOps.h"
+#include "simulation/flight_control/Features.h"
 #include "simulation/flight_control/Route.h"
 #include "foundation/core/Geodesy.h"
 #include "fsim/ControlStack.h"
@@ -126,6 +128,21 @@ Reason CapabilityHost::prepareLaunch(BehaviorCommand& b, const sim::VehicleState
     // give ('_' to '`', the characters' order)
     if (policyNew_) b.params.erase(b.params.lower_bound("_"), b.params.lower_bound("`"));
     if (b.params.count("_mode") && b.params.count("_start_lat")) return Reason::None; // (FA's own, handed on as resolved: 4.50, 4.52)
+    // Carrier launch modes (fsim.guidance.launch/carrier_{catapult,proceed,join_up}):
+    const int reqCarrierMode = static_cast<int>(std::lround(b.param("carrier_mode", 0.0)));
+    if (reqCarrierMode > 0 || b.param("carrier_id", 0.0) > 0.0 || b.params.count("catapult") > 0) {
+        const int effMode = (reqCarrierMode >= 1 && reqCarrierMode <= 3) ? reqCarrierMode : 1;
+        const char* feat = effMode == 1 ? "fsim.guidance.launch/carrier_catapult"
+                         : effMode == 2 ? "fsim.guidance.launch/carrier_proceed"
+                                        : "fsim.guidance.launch/carrier_join_up";
+        if (support_) {
+            const SupportInfo* row = support_->find(feat);
+            if (row && row->support == Support::NotSupported) return detail.index = -1, Reason::NotSupported;
+            if (row && row->support == Support::NotImplemented) return detail.index = -1, Reason::NotImplemented;
+        }
+        b.params["_carrier_mode"] = static_cast<double>(effMode);
+        return Reason::None;
+    }
     RouteGround line;
     if (const Reason why = takeoffLine(b.param("airfield", 0.0), b.param("runway", 0.0), line, detail); why != Reason::None) return why;
     // a wing on the runway where it starts; FA's own rejection or continuation of a takeoff a policy canceled (4.50) goes on
@@ -158,8 +175,10 @@ ActivityId CapabilityHost::handOver(const BehaviorCommand& next, const sim::Vehi
 }
 
 void LaunchBehavior::reset() {
+    detail::releaseCarrierLaunch(this);
     phase_ = Phase::LineUp;
     failure_ = Reason::None;
+    airfield_ = runway_ = 0.0;
     rotateStartS_ = airborneS_ = lastS_ = rollStartS_ = -1.0;
     crossIntegral_ = settledS_ = pitchIntegral_ = pitchRefRad_ = rotateFromRad_ = accelMs2_ = lastGroundSpeed_ = stoppedS_ = casMs_ = noGoS_ = 0.0;
     lineUpS_ = 0.0;
@@ -170,6 +189,14 @@ void LaunchBehavior::reset() {
 void LaunchBehavior::start(const ControlContext& ctx, const BehaviorCommand& command) {
     reset();
     const auto& s = ctx.sensed;
+    const int cm = static_cast<int>(std::lround(command.param("_carrier_mode", command.param("carrier_mode", 0.0))));
+    if (cm >= 1 && cm <= 3) {
+        airfield_ = -static_cast<double>(cm);
+        detail::attachCarrierLaunch(this, static_cast<CarrierLaunchMode>(cm), ctx, command);
+        onGround_ = s.onGround;
+        casMs_ = s.airspeedCalibratedMs;
+        return;
+    }
     hovers_ = (ctx.features & kFeatureHover) != 0;
     startLat_ = command.param("_start_lat", s.latitudeRad), startLon_ = command.param("_start_lon", s.longitudeRad);
     courseRad_ = command.param("_course", s.eulerRad[2]), lengthM_ = command.param("_length", 3000.0);
@@ -224,6 +251,7 @@ bool LaunchBehavior::canStop(double speedMs) const noexcept {
 }
 
 bool LaunchBehavior::handOver(BehaviorCommand& out) const {
+    if (airfield_ < 0.0) return false;
     // a wing on the runway, not yet flying: stopped where it could still stop (below its decision speed), flown off where
     // it could not; once it flies, or stopped, its axes may go
     if (hovers_ || !onGround_ || phase_ == Phase::Stopped || phase_ == Phase::Climb || phase_ == Phase::Done) return false;
@@ -239,8 +267,18 @@ bool LaunchBehavior::handOver(BehaviorCommand& out) const {
     return true;
 }
 
-Command LaunchBehavior::update(const ControlContext& ctx, const Command&) {
+Command LaunchBehavior::update(const ControlContext& ctx, const Command& in) {
     const auto& s = ctx.sensed;
+    if (airfield_ < 0.0) {
+        Command out;
+        if (detail::updateCarrierLaunch(this, ctx, in, out)) {
+            if (detail::finishedCarrierLaunch(this)) phase_ = Phase::Done;
+            lastS_ = s.simTime;
+            onGround_ = s.onGround;
+            casMs_ = s.airspeedCalibratedMs;
+            return out;
+        }
+    }
     onLine(startLat_, startLon_, courseRad_, s.latitudeRad, s.longitudeRad, alongM_, crossM_);
     Command out;
     switch (phase_) {
@@ -445,6 +483,7 @@ Command LaunchBehavior::lift(const ControlContext& ctx) {
 }
 
 bool LaunchBehavior::progress(ActivityProgress& out) const noexcept {
+    if (airfield_ < 0.0) return detail::progressCarrierLaunch(this, out);
     out.courseRad = out.headingRad = courseRad_;
     out.crossTrackM = hovers_ ? kHold : crossM_;
     switch (phase_) {
