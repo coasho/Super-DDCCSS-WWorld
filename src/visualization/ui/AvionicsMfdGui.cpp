@@ -213,7 +213,7 @@ void AvionicsMfdGui::record(vsg::CommandBuffer&) const {
         float contentTop = controls_->rightDockTopContentTopPx.load(std::memory_order_relaxed);
         if (contentTop <= 1.0f) {
             const float topBarY = controls_->topBarBottomPx.load(std::memory_order_relaxed);
-            contentTop = topBarY + std::round(30.0f * std::max(0.85f, k));
+            contentTop = topBarY + std::round(34.0f * std::max(0.85f, k));
         }
         const float rectX = dockLeft + 1.0f;
         const float rectW = std::max(60.0f, display.x - rectX);
@@ -265,8 +265,8 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
     if (rect.dockedBorderless) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * k, 6.0f * k));
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(13.0f / 255.0f, 18.0f / 255.0f, 27.0f / 255.0f, 1.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * k, 8.0f * k));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, palette::p2DockV4());
     }
     const ImGuiWindowFlags winFlags = rect.dockedBorderless
         ? (ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -298,9 +298,19 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
     static constexpr double kScalesM[3] = {40000.0, 80000.0, 160000.0};
     static constexpr const char* kScaleLabels[3] = {"40 km", "80 km", "160 km"};
     hsdRangeIdx_ = std::clamp(hsdRangeIdx_, 0, 2);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f * k);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7.0f * k, 2.5f * k));
+    ImGui::PushStyleColor(ImGuiCol_Button, tint(22.0f / 255.0f, 30.0f / 255.0f, 45.0f / 255.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(29.0f / 255.0f, 40.0f / 255.0f, 59.0f / 255.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, tint(21.0f / 255.0f, 40.0f / 255.0f, 61.0f / 255.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Border, tint(40.0f / 255.0f, 55.0f / 255.0f, 80.0f / 255.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, tint(226.0f / 255.0f, 232.0f / 255.0f, 240.0f / 255.0f, 1.0f));
     if (ImGui::SmallButton(kScaleLabels[hsdRangeIdx_])) {
         hsdRangeIdx_ = (hsdRangeIdx_ + 1) % 3;
     }
+    ImGui::PopStyleColor(5);
+    ImGui::PopStyleVar(3);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("点击切换 HSD 态势图量程 (40 / 80 / 160 km)");
 
     int link16Count = 0, c2Count = 0, iffCount = 0;
@@ -343,7 +353,7 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
     const bool hasMissionStores = missionValid_ && ownMission_ && ownMission_->storeCount > 0u;
     const float lowerReserve = (hasDlz ? 58.0f : 0.0f) * k +
                                (hasGunOrBombCue ? 20.0f : 0.0f) * k +
-                               (ownSmsCg_ ? 104.0f : (hasMissionStores ? 62.0f : 42.0f)) * k;
+                               (ownSmsCg_ ? 116.0f : (hasMissionStores ? 62.0f : 42.0f)) * k;
 
     // 2. Heading-Up HSD Tactical Situation Scope
     const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -471,7 +481,7 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
                 dl->AddPolyline(dia, 4, colour(255, 112, 232, 240), ImDrawFlags_Closed, 1.5f * k);
             } else {
                 const ImU32 col = (tr.flags & ipc::kTactTrackDesignated) ? colour(255, 208, 66, 250) : colour(112, 224, 255, 230);
-                dl->AddRect(ImVec2(pt.x - 3.8f * k, pt.y - 3.8f * k), ImVec2(pt.x + 3.8f * k, pt.y + 3.8f * k), col, 0.0f, 0, 1.4f * k);
+                dl->AddRect(ImVec2(pt.x - 3.8f * k, pt.y - 3.8f * k), ImVec2(pt.x + 3.8f * k, pt.y + 3.8f * k), col, 0.0f, 1.4f * k, ImDrawFlags_None);
             }
         }
     }
@@ -489,7 +499,7 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
     dl->AddText(ImVec2(p0.x + 6.0f * k, p0.y + 4.0f * k), colour(168, 212, 238, 235), hsdLbl);
 
     dl->PopClipRect();
-    dl->AddRect(p0, p1, colour(56, 108, 146, 175), 4.0f * k);
+    dl->AddRect(p0, p1, colour(36, 52, 77, 255), 4.0f * k, 1.0f, ImDrawFlags_None);
 
     // 3. Fire-Control 5-D DLZ / Gun LCOS / Bomb CCIP (absorbed cleanly from old Weapon panel)
     if (hasDlz || hasGunOrBombCue) {
@@ -534,16 +544,95 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
     ImGui::Separator();
     if (ownSmsCg_) {
         const auto& s = *ownSmsCg_;
-        ImGui::Text("挂载 AAM:%u  AGM:%u  BOMB:%u  副油箱:%u%s",
-                    static_cast<unsigned>(s.aamReadyCount), static_cast<unsigned>(s.agmReadyCount),
-                    static_cast<unsigned>(s.bombReadyCount), static_cast<unsigned>(s.tankCount),
-                    s.bayOpenMask != 0u ? "  [弹舱开]" : "");
+        // Compact inline instrument tags for stores (replaces cramped default text)
+        {
+            ImDrawList* sdl = ImGui::GetWindowDrawList();
+            const float availW = std::max(80.0f, ImGui::GetContentRegionAvail().x);
+            const ImVec2 startP = ImGui::GetCursorScreenPos();
+            const float txtH = ImGui::GetTextLineHeight();
+            const float tagH = std::round(txtH + 5.0f * k);
+            const float tagGapX = std::round(5.0f * k);
+            const float tagGapY = std::round(4.0f * k);
+            float tx = startP.x;
+            float ty = startP.y;
+
+            struct StoreTag { const char* name; unsigned count; };
+            const StoreTag tags[4] = {
+                {"AAM", static_cast<unsigned>(s.aamReadyCount)},
+                {"AGM", static_cast<unsigned>(s.agmReadyCount)},
+                {"BOMB", static_cast<unsigned>(s.bombReadyCount)},
+                {"副油箱", static_cast<unsigned>(s.tankCount)},
+            };
+            const ImU32 tagBg = colour(17, 24, 39, 255);      // #111827
+            const ImU32 tagBdr = colour(30, 45, 66, 255);     // #1e2d42
+            const ImU32 lblCol = colour(148, 163, 184, 255);  // #94a3b8
+            const ImU32 valZero = colour(203, 213, 225, 255); // #cbd5e1
+            const ImU32 valHot = colour(125, 211, 252, 255);  // #7dd3fc
+
+            for (const auto& tg : tags) {
+                char numBuf[16];
+                std::snprintf(numBuf, sizeof numBuf, "%u", tg.count);
+                const ImVec2 lSz = ImGui::CalcTextSize(tg.name);
+                const ImVec2 nSz = ImGui::CalcTextSize(numBuf);
+                const float tw = std::round(lSz.x + 5.0f * k + nSz.x + 12.0f * k);
+                if (tx > startP.x && tx + tw > startP.x + availW) {
+                    tx = startP.x;
+                    ty += tagH + tagGapY;
+                }
+                const ImVec2 lo(tx, ty);
+                const ImVec2 hi(tx + tw, ty + tagH);
+                sdl->AddRectFilled(lo, hi, tagBg, 4.0f * k);
+                sdl->AddRect(lo, hi, tagBdr, 4.0f * k, 1.0f, ImDrawFlags_None);
+                sdl->AddText(ImVec2(tx + 6.0f * k, ty + (tagH - txtH) * 0.5f), lblCol, tg.name);
+                sdl->AddText(ImVec2(tx + 6.0f * k + lSz.x + 5.0f * k, ty + (tagH - txtH) * 0.5f),
+                             tg.count > 0u ? valHot : valZero, numBuf);
+                tx += tw + tagGapX;
+            }
+            if (s.bayOpenMask != 0u) {
+                const char* bayLbl = "弹舱开";
+                const ImVec2 bSz = ImGui::CalcTextSize(bayLbl);
+                const float tw = std::round(bSz.x + 12.0f * k);
+                if (tx > startP.x && tx + tw > startP.x + availW) {
+                    tx = startP.x;
+                    ty += tagH + tagGapY;
+                }
+                sdl->AddRectFilled(ImVec2(tx, ty), ImVec2(tx + tw, ty + tagH), colour(43, 33, 14, 255), 4.0f * k);
+                sdl->AddRect(ImVec2(tx, ty), ImVec2(tx + tw, ty + tagH), colour(110, 82, 27, 255), 4.0f * k, 1.0f, ImDrawFlags_None);
+                sdl->AddText(ImVec2(tx + 6.0f * k, ty + (tagH - txtH) * 0.5f), colour(253, 230, 138, 255), bayLbl);
+            }
+            ImGui::Dummy(ImVec2(availW, (ty - startP.y) + tagH + 2.0f * k));
+        }
+
         if ((s.flags & ipc::kAvSmsHasGun) != 0u && s.gunRoundsCapacity > 0u) {
+            // Custom sleek dark aerospace telemetry bar (replaces neon-yellow ImGui::ProgressBar)
             const float frac = std::clamp(static_cast<float>(s.gunRoundsRemaining) / static_cast<float>(s.gunRoundsCapacity), 0.0f, 1.0f);
-            char gunBuf[48];
-            std::snprintf(gunBuf, sizeof gunBuf, "机炮 %u / %u 发",
+            const float barW = std::max(60.0f, ImGui::GetContentRegionAvail().x);
+            const float txtH = ImGui::GetTextLineHeight();
+            const float barH = std::max(std::round(18.0f * k), std::round(txtH + 5.0f * k));
+            const ImVec2 g0 = ImGui::GetCursorScreenPos();
+            const ImVec2 g1(g0.x + barW, g0.y + barH);
+            ImGui::InvisibleButton("hsd_gun_mag_bar", ImVec2(barW, barH));
+            ImDrawList* gdl = ImGui::GetWindowDrawList();
+            const float rad = 4.0f * k;
+            gdl->AddRectFilled(g0, g1, colour(16, 24, 38, 255), rad); // #101826 recessed track
+            if (frac > 0.005f) {
+                const float fillW = std::max(4.0f * k, barW * frac);
+                const ImVec2 f1(std::min(g1.x, g0.x + fillW), g1.y);
+                gdl->AddRectFilled(g0, f1, colour(84, 64, 22, 255), rad); // #544016 muted aerospace gold-amber
+                const float hiH = std::max(2.0f, std::round(2.0f * k));
+                gdl->AddRectFilled(ImVec2(g0.x + 1.0f, g0.y + 1.0f),
+                                   ImVec2(std::max(g0.x + 2.0f, f1.x - 1.0f), g0.y + 1.0f + hiH),
+                                   colour(234, 179, 8, 255), 1.0f); // #eab308 sleek 2px top highlight
+            }
+            gdl->AddRect(g0, g1, colour(40, 55, 80, 255), rad, 1.0f, ImDrawFlags_None); // #283750 border
+
+            const float textY = g0.y + (barH - txtH) * 0.5f;
+            gdl->AddText(ImVec2(g0.x + 8.0f * k, textY), colour(203, 213, 225, 255), "机炮");
+            char roundsBuf[36];
+            std::snprintf(roundsBuf, sizeof roundsBuf, "%u / %u 发",
                           static_cast<unsigned>(s.gunRoundsRemaining), static_cast<unsigned>(s.gunRoundsCapacity));
-            ImGui::ProgressBar(frac, ImVec2(-1.0f, 14.0f * k), gunBuf);
+            const ImVec2 rSz = ImGui::CalcTextSize(roundsBuf);
+            gdl->AddText(ImVec2(g1.x - 8.0f * k - rSz.x, textY), colour(241, 245, 249, 255), roundsBuf);
         }
         ImGui::TextDisabled("总重 %.0f kg · 油量 %.0f kg · 留空 %.0f min",
                             static_cast<double>(s.massKg), static_cast<double>(s.fuelKg),
@@ -555,14 +644,14 @@ void AvionicsMfdGui::drawHsdSmsPanel(const DockRect& rect, std::uint32_t activeP
             const ImVec2 c0 = ImGui::GetCursorScreenPos();
             ImGui::InvisibleButton("cg_gauge", ImVec2(barW, barH));
             ImDrawList* cdl = ImGui::GetWindowDrawList();
-            cdl->AddRectFilled(c0, ImVec2(c0.x + barW, c0.y + barH), colour(18, 28, 40, 230), 3.0f * k);
+            cdl->AddRectFilled(c0, ImVec2(c0.x + barW, c0.y + barH), colour(16, 24, 38, 255), 3.0f * k);
             const float midX = c0.x + barW * 0.5f;
-            cdl->AddLine(ImVec2(midX, c0.y), ImVec2(midX, c0.y + barH), colour(116, 146, 174, 180), 1.0f);
+            cdl->AddLine(ImVec2(midX, c0.y), ImVec2(midX, c0.y + barH), colour(71, 85, 105, 255), 1.0f);
             const float cgNorm = std::clamp(dx / 0.80f, -0.92f, 0.92f);
             const float cgX = midX + cgNorm * (barW * 0.46f);
             cdl->AddRectFilled(ImVec2(cgX - 3.5f * k, c0.y + 1.0f), ImVec2(cgX + 3.5f * k, c0.y + barH - 1.0f),
-                               colour(76, 232, 162, 255), 2.0f * k);
-            cdl->AddRect(c0, ImVec2(c0.x + barW, c0.y + barH), colour(76, 110, 142, 150), 3.0f * k);
+                               colour(52, 211, 153, 255), 2.0f * k);
+            cdl->AddRect(c0, ImVec2(c0.x + barW, c0.y + barH), colour(40, 55, 80, 255), 3.0f * k, 1.0f, ImDrawFlags_None);
             ImGui::TextDisabled("质心 CG X:%+.2fm Y:%+.2fm (较空机 %+.2fm)",
                                 static_cast<double>(s.cgBodyM[0]), static_cast<double>(s.cgBodyM[1]),
                                 static_cast<double>(dx));

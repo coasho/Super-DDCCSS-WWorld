@@ -296,7 +296,7 @@ void MissionGui::record(vsg::CommandBuffer&) const {
             float topContentY = controls_->rightDockTopContentTopPx.load(std::memory_order_relaxed);
             if (topContentY <= 1.0f) {
                 const float topBarY = controls_->topBarBottomPx.load(std::memory_order_relaxed);
-                topContentY = topBarY + std::round(30.0f * std::max(0.85f, k));
+                topContentY = topBarY + std::round(34.0f * std::max(0.85f, k));
             }
             const float topH = std::max(60.0f, splitY - topContentY);
             const DockRect topRect{rectX, topContentY, rectW, topH, pScale, true};
@@ -308,7 +308,7 @@ void MissionGui::record(vsg::CommandBuffer&) const {
         if (botTab == 0 || botTab == 1) {
             float botContentY = controls_->rightDockBotContentTopPx.load(std::memory_order_relaxed);
             if (botContentY <= 1.0f) {
-                botContentY = splitY + 1.0f + std::round(30.0f * std::max(0.85f, k));
+                botContentY = splitY + 1.0f + std::round(34.0f * std::max(0.85f, k));
             }
             const float botH = std::max(60.0f, display.y - botContentY);
             const DockRect botRect{rectX, botContentY, rectW, botH, pScale, true};
@@ -438,8 +438,8 @@ void MissionGui::drawRadarPanel(const DockRect& rect, std::uint32_t activePanels
     if (rect.dockedBorderless) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * k, 6.0f * k));
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(13.0f / 255.0f, 18.0f / 255.0f, 27.0f / 255.0f, 1.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * k, 8.0f * k));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, palette::p2DockV4());
     }
     const ImGuiWindowFlags winFlags = rect.dockedBorderless
         ? (ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -513,7 +513,7 @@ void MissionGui::drawLiveRadarBody(const ipc::MissionRadar& r) const {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p1(p0.x + size.x, p0.y + size.y);
     dl->AddRectFilled(p0, p1, colour(6, 15, 20, 250), 4.0f * k);
-    dl->AddRect(p0, p1, colour(58, 96, 108, 130), 4.0f * k, 0, 1.0f);
+    dl->AddRect(p0, p1, colour(58, 96, 108, 130), 4.0f * k, 1.0f, ImDrawFlags_None);
 
     const double scale = r.rangeScaleM > 0.0f ? static_cast<double>(r.rangeScaleM)
                                               : (r.instrumentedRangeM > 0.0f ? static_cast<double>(r.instrumentedRangeM) : 50000.0);
@@ -595,7 +595,7 @@ void MissionGui::drawLiveRadarBody(const ipc::MissionRadar& r) const {
             const float x = std::clamp(xOf(tr.azimuthRad), p0.x, p1.x);
             const float y = yOf(tr.rangeM);
             const float hbox = 5.0f * k;
-            dl->AddRect(ImVec2(x - hbox, y - hbox), ImVec2(x + hbox, y + hbox), trackCol, 0.0f, 0, 1.7f * k);
+            dl->AddRect(ImVec2(x - hbox, y - hbox), ImVec2(x + hbox, y + hbox), trackCol, 0.0f, 1.7f * k, ImDrawFlags_None);
             if ((tr.flags & ipc::kMissionTrackDesignated) != 0u) {
                 const float d = 1.8f * hbox;
                 const ImVec2 dia[4] = {{x, y - d}, {x + d, y}, {x, y + d}, {x - d, y}};
@@ -622,7 +622,7 @@ void MissionGui::drawLiveRadarBody(const ipc::MissionRadar& r) const {
             const auto& tr = r.tracks[i];
             if (tr.rangeM > scale) continue;
             const ImVec2 q = at(tr.azimuthRad, tr.rangeM);
-            dl->AddRect(ImVec2(q.x - 4.5f * k, q.y - 4.5f * k), ImVec2(q.x + 4.5f * k, q.y + 4.5f * k), trackCol, 0.0f, 0, 1.6f * k);
+            dl->AddRect(ImVec2(q.x - 4.5f * k, q.y - 4.5f * k), ImVec2(q.x + 4.5f * k, q.y + 4.5f * k), trackCol, 0.0f, 1.6f * k, ImDrawFlags_None);
         }
     }
 
@@ -697,7 +697,7 @@ void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) co
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p1(p0.x + size.x, p0.y + size.y);
     dl->AddRectFilled(p0, p1, colour(6, 15, 20, 250), 4.0f * k);
-    dl->AddRect(p0, p1, colour(58, 96, 108, 130), 4.0f * k, 0, 1.0f);
+    dl->AddRect(p0, p1, colour(58, 96, 108, 130), 4.0f * k, 1.0f, ImDrawFlags_None);
 
     const double scale = std::max(5000.0, static_cast<double>(r.rangeScaleM > 100.0f ? r.rangeScaleM : r.detectionRangeM));
     const ImU32 grid = colour(30, 62, 62, 185);
@@ -801,7 +801,7 @@ void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) co
                 const float ty = yOf(tgtRange);
                 const float hb = 5.0f * k;
                 const ImU32 tCol = colour(112, 224, 255, 255);
-                dl->AddRect(ImVec2(tx - hb, ty - hb), ImVec2(tx + hb, ty + hb), tCol, 0.0f, 0, 1.8f * k);
+                dl->AddRect(ImVec2(tx - hb, ty - hb), ImVec2(tx + hb, ty + hb), tCol, 0.0f, 1.8f * k, ImDrawFlags_None);
                 if (stt || illum) {
                     const float d = 1.9f * hb;
                     const ImVec2 dia[4] = {{tx, ty - d}, {tx + d, ty}, {tx, ty + d}, {tx - d, ty}};
@@ -835,7 +835,7 @@ void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) co
                 } else if (isFalse || (tr.flags & ipc::kTactTrackConfirmed) != 0u) {
                     const float hb = 3.8f * k;
                     const ImU32 c = (tr.flags & ipc::kTactTrackDesignated) ? colour(255, 212, 74, 250) : colour(104, 232, 198, 235);
-                    dl->AddRect(ImVec2(px - hb, py - hb), ImVec2(px + hb, py + hb), c, 0.0f, 0, 1.4f * k);
+                    dl->AddRect(ImVec2(px - hb, py - hb), ImVec2(px + hb, py + hb), c, 0.0f, 1.4f * k, ImDrawFlags_None);
                 }
             }
             if (revealFalseTargets && falseCount > 0u) {
@@ -861,7 +861,7 @@ void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) co
         if (tgtValid && tgtRange <= scale) {
             const ImVec2 q = at(tgtAz, tgtRange);
             dl->AddRect(ImVec2(q.x - 5.0f * k, q.y - 5.0f * k), ImVec2(q.x + 5.0f * k, q.y + 5.0f * k),
-                        colour(112, 224, 255, 255), 0.0f, 0, 1.7f * k);
+                        colour(112, 224, 255, 255), 0.0f, 1.7f * k, ImDrawFlags_None);
         }
         if (!isSeeker && hasOwnState_ && !ownRadarTracks_.empty()) {
             for (const auto& tr : ownRadarTracks_) {
@@ -876,7 +876,7 @@ void MissionGui::drawReplayRadarBody(const ipc::TacticalRadarVolumeWireV1& r) co
                     dl->AddPolyline(dia, 4, colour(255, 114, 238, 245), ImDrawFlags_Closed, 1.5f * k);
                 } else if ((tr.flags & ipc::kTactTrackConfirmed) != 0u) {
                     dl->AddRect(ImVec2(q.x - 3.6f * k, q.y - 3.6f * k), ImVec2(q.x + 3.6f * k, q.y + 3.6f * k),
-                                colour(104, 232, 198, 230), 0.0f, 0, 1.4f * k);
+                                colour(104, 232, 198, 230), 0.0f, 1.4f * k, ImDrawFlags_None);
                 }
             }
         }
@@ -970,11 +970,11 @@ void MissionGui::drawMissileSeekerBody(const ipc::TacticalRadarVolumeWireV1* sk)
             const float x = sq0.x + static_cast<float>((t.centroidColumn + 0.5) / static_cast<double>(t.width)) * side;
             const float y = sq0.y + static_cast<float>((t.centroidRow + 0.5) / static_cast<double>(t.height)) * side;
             const float g = 8.0f * k;
-            dl->AddRect(ImVec2(x - g, y - g), ImVec2(x + g, y + g), colour(52, 255, 212, 255), 0.0f, 0, 1.8f * k);
+            dl->AddRect(ImVec2(x - g, y - g), ImVec2(x + g, y + g), colour(52, 255, 212, 255), 0.0f, 1.8f * k, ImDrawFlags_None);
             dl->AddLine(ImVec2(x - g * 1.5f, y), ImVec2(x + g * 1.5f, y), colour(52, 255, 212, 220), 1.2f * k);
             dl->AddLine(ImVec2(x, y - g * 1.5f), ImVec2(x, y + g * 1.5f), colour(52, 255, 212, 220), 1.2f * k);
         }
-        dl->AddRect(sq0, sq1, colour(92, 168, 146, 220), 3.0f * k, 0, 1.4f);
+        dl->AddRect(sq0, sq1, colour(92, 168, 146, 220), 3.0f * k, 1.4f, ImDrawFlags_None);
         ImGui::TextDisabled("质心 SNR %.1f · 选中团块 #%u", t.centroidSnrAmplitude, static_cast<unsigned>(t.selectedBlob));
         return;
     }
@@ -1075,7 +1075,7 @@ void MissionGui::drawMissileSeekerBody(const ipc::TacticalRadarVolumeWireV1* sk)
     dl->AddCircle(ImVec2(gx, gy), fovR, stt ? colour(255, 88, 74, 240) : ringCol, 32, 1.6f * k);
     const float box = 7.5f * k;
     dl->AddRect(ImVec2(gx - box, gy - box), ImVec2(gx + box, gy + box),
-                stt ? colour(255, 88, 74, 255) : ringCol, 0.0f, 0, 1.8f * k);
+                stt ? colour(255, 88, 74, 255) : ringCol, 0.0f, 1.8f * k, ImDrawFlags_None);
     dl->AddLine(ctr, ImVec2(gx, gy), (ringCol & 0x00FFFFFFu) | 0x80000000u, 1.1f * k);
 
     if (hasTgt && hasOwnState_) {
@@ -1129,8 +1129,8 @@ void MissionGui::drawRangeDopplerPanel(const DockRect& rect, std::uint32_t activ
     if (rect.dockedBorderless) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * k, 6.0f * k));
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(13.0f / 255.0f, 18.0f / 255.0f, 27.0f / 255.0f, 1.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * k, 8.0f * k));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, palette::p2DockV4());
     }
     const ImGuiWindowFlags winFlags = rect.dockedBorderless
         ? (ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -1231,7 +1231,7 @@ void MissionGui::drawNativeRangeDopplerWire(const ipc::AvionicsRangeDopplerWireV
         const float y = yAt(folded);
         dl->AddRect(ImVec2(xAt(-rd.notchMs), y - 2.5f * static_cast<float>(rowBin) * ch),
                     ImVec2(xAt(rd.notchMs), y + 2.5f * static_cast<float>(rowBin) * ch),
-                    notch, 0.0f, 0, 1.0f * k);
+                    notch, 0.0f, 1.0f * k, ImDrawFlags_None);
     }
     for (std::uint16_t i = 0; i < rd.peakCount && i < ipc::kAvionicsRdMaxPeaksV1; ++i) {
         const ImVec2 c(p0.x + (static_cast<float>(rd.peakCol[i]) + 0.5f) * cw,
@@ -1330,7 +1330,7 @@ void MissionGui::drawNativeRangeDoppler(const ipc::MissionRangeDoppler& rd) cons
         const float y = yAt(folded);
         dl->AddRect(ImVec2(xAt(-rd.notchMs), y - 2.5f * static_cast<float>(rd.rowBin) * ch),
                     ImVec2(xAt(rd.notchMs), y + 2.5f * static_cast<float>(rd.rowBin) * ch),
-                    notch, 0.0f, 0, 1.0f * k);
+                    notch, 0.0f, 1.0f * k, ImDrawFlags_None);
     }
     for (std::uint32_t i = 0; i < rd.peakCount && i < ipc::kRangeDopplerPeaks; ++i) {
         const ImVec2 c(p0.x + (static_cast<float>(rd.peakColumn[i]) + 0.5f) * cw,
@@ -1381,8 +1381,8 @@ void MissionGui::drawEwPanel(const DockRect& rect, std::uint32_t activePanels) c
     if (rect.dockedBorderless) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * k, 6.0f * k));
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(13.0f / 255.0f, 18.0f / 255.0f, 27.0f / 255.0f, 1.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * k, 8.0f * k));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, palette::p2DockV4());
     }
     const ImGuiWindowFlags winFlags = rect.dockedBorderless
         ? (ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -1583,8 +1583,8 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
     if (rect.dockedBorderless) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * k, 6.0f * k));
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(13.0f / 255.0f, 18.0f / 255.0f, 27.0f / 255.0f, 1.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * k, 8.0f * k));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, palette::p2DockV4());
     }
     const ImGuiWindowFlags winFlags = rect.dockedBorderless
         ? (ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -1892,32 +1892,60 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
 
         const float pad = 6.0f * k;
         const float txtH = ImGui::GetTextLineHeight();
+        const float boxInnerW = std::max(24.0f, (e1.x - e0.x) - 2.0f * pad);
+        const bool hasFuel = std::isfinite(s.fuelKg) && s.fuelKg > 0.0;
+        char ftxt[32] = {};
+        ImVec2 fsz(0.0f, 0.0f);
+        if (hasFuel) {
+            std::snprintf(ftxt, sizeof ftxt, "油 %.0f kg", s.fuelKg);
+            fsz = ImGui::CalcTextSize(ftxt);
+        }
+
+        const bool isRotorMode = (rotorRpm > 10.0 && (engCount == 0 || n2Arr[0] < 1.0));
         char hdr[48];
-        if (rotorRpm > 10.0 && (engCount == 0 || n2Arr[0] < 1.0)) {
+        ImU32 hdrCol = colour(168, 196, 220, 220);
+        if (isRotorMode) {
             std::snprintf(hdr, sizeof hdr, "旋翼 %.0f RPM", rotorRpm);
-            dl->AddText(ImVec2(e0.x + pad, e0.y + 3.0f * k), colour(84, 232, 162, 250), hdr);
-            const float gY0 = e0.y + txtH + 6.0f * k;
-            const float gY1 = e1.y - txtH - 6.0f * k;
+            hdrCol = colour(84, 232, 162, 250);
+        } else if (engCount > 0) {
+            std::snprintf(hdr, sizeof hdr, "推力 %.1f kN", thrustTotalKn);
+            hdrCol = colour(248, 184, 68, 250);
+        } else {
+            std::snprintf(hdr, sizeof hdr, "无动力 / 滑翔");
+        }
+        const ImVec2 hdrSz = ImGui::CalcTextSize(hdr);
+        const bool stackFuelBelow = hasFuel && (hdrSz.x + fsz.x + 10.0f * k > boxInnerW);
+        const float headerLinesH = stackFuelBelow ? (txtH * 2.0f + 2.0f * k) : txtH;
+
+        dl->AddText(ImVec2(e0.x + pad, e0.y + 3.0f * k), hdrCol, hdr);
+        if (hasFuel) {
+            if (stackFuelBelow) {
+                dl->AddText(ImVec2(e0.x + pad, e0.y + 3.0f * k + txtH + 1.0f * k), colour(82, 224, 194, 240), ftxt);
+            } else {
+                dl->AddText(ImVec2(e1.x - pad - fsz.x, e0.y + 3.0f * k), colour(82, 224, 194, 240), ftxt);
+            }
+        }
+
+        if (isRotorMode) {
+            const float gY0 = e0.y + headerLinesH + 6.0f * k;
+            const float gY1 = std::max(gY0 + 10.0f * k, e1.y - txtH - 6.0f * k);
             const float frac = static_cast<float>(std::clamp(rotorRpm / 420.0, 0.0, 1.0));
             dl->AddRectFilled(ImVec2(e0.x + pad, gY0), ImVec2(e1.x - pad, gY1), colour(18, 28, 40, 235), 3.0f * k);
             dl->AddRectFilled(ImVec2(e0.x + pad, gY0),
                               ImVec2(e0.x + pad + (e1.x - e0.x - 2.0f * pad) * frac, gY1),
                               colour(66, 224, 152, 235), 3.0f * k);
         } else if (engCount > 0) {
-            std::snprintf(hdr, sizeof hdr, "推力 %.1f kN", thrustTotalKn);
-            dl->AddText(ImVec2(e0.x + pad, e0.y + 3.0f * k), colour(248, 184, 68, 250), hdr);
-
-            const float topY = e0.y + txtH + 5.0f * k;
-            const float botY = e1.y - txtH - 4.0f * k;
-            const float barAreaH = std::max(18.0f * k, botY - topY);
-            const float totalBarW = (e1.x - e0.x) - 2.0f * pad;
+            const float topY = e0.y + headerLinesH + 5.0f * k;
+            const float botY = std::max(topY + 14.0f * k, e1.y - txtH - 4.0f * k);
+            const float barAreaH = std::max(14.0f * k, botY - topY);
+            const float totalBarW = boxInnerW;
             const float colGap = std::max(3.0f * k, 5.0f * k / static_cast<float>(std::max(1, engCount - 1)));
             const float colW = std::max(6.0f * k, (totalBarW - colGap * static_cast<float>(engCount - 1)) / static_cast<float>(engCount));
 
             for (int i = 0; i < engCount; ++i) {
                 const float x0 = e0.x + pad + static_cast<float>(i) * (colW + colGap);
                 const float x1 = x0 + colW;
-                dl->AddRectFilled(ImVec2(x0, topY), ImVec2(x1, botY), colour(18, 28, 42, 235), 2.0f * k);
+                dl->AddRectFilled(ImVec2(x0, topY), ImVec2(x1, botY), colour(16, 24, 38, 255), 2.0f * k);
 
                 const float n2Frac = static_cast<float>(std::clamp(n2Arr[i] / 105.0, 0.0, 1.0));
                 const float abFrac = static_cast<float>(std::clamp(abArr[i], 0.0, 1.0));
@@ -1935,21 +1963,12 @@ void MissionGui::drawAeroPanel(const DockRect& rect, std::uint32_t activePanels)
                     const float ny = botY - barAreaH * static_cast<float>(std::clamp(nozArr[i], 0.0, 1.0));
                     dl->AddLine(ImVec2(x0, ny), ImVec2(x1, ny), colour(242, 248, 255, 220), 1.3f * k);
                 }
-                dl->AddRect(ImVec2(x0, topY), ImVec2(x1, botY), colour(68, 102, 134, 155), 2.0f * k);
+                dl->AddRect(ImVec2(x0, topY), ImVec2(x1, botY), colour(40, 55, 80, 255), 2.0f * k, 1.0f, ImDrawFlags_None);
                 char elbl[8];
                 std::snprintf(elbl, sizeof elbl, "E%d", i + 1);
                 const ImVec2 lsz = ImGui::CalcTextSize(elbl);
                 dl->AddText(ImVec2((x0 + x1 - lsz.x) * 0.5f, botY + 1.0f * k), colour(168, 196, 220, 230), elbl);
             }
-        } else {
-            dl->AddText(ImVec2(e0.x + pad, e0.y + 4.0f * k), colour(168, 196, 220, 220), "无动力 / 滑翔");
-        }
-
-        if (std::isfinite(s.fuelKg) && s.fuelKg > 0.0) {
-            char ftxt[32];
-            std::snprintf(ftxt, sizeof ftxt, "油 %.0f kg", s.fuelKg);
-            const ImVec2 fsz = ImGui::CalcTextSize(ftxt);
-            dl->AddText(ImVec2(e1.x - pad - fsz.x, e0.y + 3.0f * k), colour(82, 224, 194, 240), ftxt);
         }
     }
 

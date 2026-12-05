@@ -21,12 +21,12 @@ namespace fsim::ui {
 
 /// Multi-tier DPI-scaled Chinese & monospace code typography atlas handles for the Live Scenario Workbench.
 struct ProductFonts {
-    ImFont* title = nullptr;     ///< 28 px * dpiScale (bold display masthead)
+    ImFont* title = nullptr;     ///< 26 px * dpiScale (bold display masthead)
     ImFont* header = nullptr;    ///< 20 px * dpiScale (bold section / inspector header)
-    ImFont* cardTitle = nullptr; ///< 17 px * dpiScale (bold scenario row title & primary CTA)
-    ImFont* body = nullptr;      ///< 14.5 px * dpiScale (primary body copy & controls)
-    ImFont* micro = nullptr;     ///< 12 px * dpiScale (compact telemetry & metadata)
-    ImFont* code = nullptr;      ///< 14 px * dpiScale monospace (Consolas + merged CJK glyphs for Python scripts)
+    ImFont* cardTitle = nullptr; ///< 16.5 px * dpiScale (bold scenario card title & primary CTA)
+    ImFont* body = nullptr;      ///< 15 px * dpiScale (primary body copy, tabs & controls)
+    ImFont* micro = nullptr;     ///< 13.2 px * dpiScale (secondary captions, badges & metadata)
+    ImFont* code = nullptr;      ///< 14.5 px * dpiScale monospace (Consolas + merged CJK glyphs for scripts)
     float dpiScale = 1.0f;
     bool loaded = false;
 };
@@ -422,6 +422,7 @@ private:
     mutable bool editorDirty_ = false;
     mutable int editorCursorLine_ = 1;
     mutable int editorCursorCol_ = 1;
+    mutable int editorCursorBytePos_ = 0;
     mutable bool consoleExpanded_ = false;
     mutable bool externalSyncFlag_ = false;
     mutable std::string externalSyncScenarioId_;

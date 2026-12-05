@@ -34,6 +34,25 @@ inline ImU32 colour(int r, int g, int b, int a = 255) {
                                                static_cast<float>(a) / 255.0f));
 }
 
+/// Pre-composite a foreground sRGB color over a background sRGB color in perceptual sRGB space and
+/// convert the resulting opaque color cleanly for linear sRGB swapchains. Avoids Vulkan B8G8R8A8_SRGB
+/// linear-blend wash-out where low-alpha white or cyan overlays lift dramatically brighter than intended.
+inline ImU32 srgbMix(int bgR, int bgG, int bgB, int fgR, int fgG, int fgB, float t, int a = 255) {
+    const float u = std::clamp(t, 0.0f, 1.0f);
+    const int r = static_cast<int>(std::lround(static_cast<float>(bgR) + (static_cast<float>(fgR) - static_cast<float>(bgR)) * u));
+    const int g = static_cast<int>(std::lround(static_cast<float>(bgG) + (static_cast<float>(fgG) - static_cast<float>(bgG)) * u));
+    const int b = static_cast<int>(std::lround(static_cast<float>(bgB) + (static_cast<float>(fgB) - static_cast<float>(bgB)) * u));
+    return colour(std::clamp(r, 0, 255), std::clamp(g, 0, 255), std::clamp(b, 0, 255), std::clamp(a, 0, 255));
+}
+
+inline ImVec4 srgbMixV4(int bgR, int bgG, int bgB, int fgR, int fgG, int fgB, float t, float a = 1.0f) {
+    const float u = std::clamp(t, 0.0f, 1.0f);
+    const float r = (static_cast<float>(bgR) + (static_cast<float>(fgR) - static_cast<float>(bgR)) * u) / 255.0f;
+    const float g = (static_cast<float>(bgG) + (static_cast<float>(fgG) - static_cast<float>(bgG)) * u) / 255.0f;
+    const float b = (static_cast<float>(bgB) + (static_cast<float>(fgB) - static_cast<float>(bgB)) * u) / 255.0f;
+    return tint(std::clamp(r, 0.0f, 1.0f), std::clamp(g, 0.0f, 1.0f), std::clamp(b, 0.0f, 1.0f), std::clamp(a, 0.0f, 1.0f));
+}
+
 /// A caution's amber and a warning's red, as text: a state that wants watching, and one that wants acting on.
 inline ImVec4 cautionText() { return tint(1.0f, 0.78f, 0.25f); }
 inline ImVec4 warningText() { return tint(1.0f, 0.38f, 0.32f); }
@@ -63,6 +82,34 @@ inline ImU32 forceRed(int a = 255) { return colour(255, 94, 98, a); }
 inline ImU32 textPrimary(int a = 255) { return colour(242, 247, 255, a); }
 inline ImU32 textSecondary(int a = 255) { return colour(158, 178, 204, a); }
 inline ImU32 textMuted(int a = 255) { return colour(112, 134, 162, a); }
+
+// Plan-2 opaque sRGB obsidian design tokens (alpha = 255 to avoid Vulkan sRGB linear-blend wash-out).
+inline ImU32 p2TopBar() { return colour(9, 12, 18, 255); }               // #090c12
+inline ImU32 p2Base() { return colour(11, 15, 23, 255); }                // #0b0f17
+inline ImU32 p2Dock() { return colour(14, 19, 29, 255); }                // #0e131d
+inline ImU32 p2SubHeader() { return colour(11, 16, 24, 255); }           // #0b1018
+inline ImU32 p2Card() { return colour(17, 23, 34, 255); }                // #111722
+inline ImU32 p2CardHover() { return colour(21, 29, 44, 255); }           // #151d2c
+inline ImU32 p2CardSelected() { return colour(19, 32, 51, 255); }        // #132033
+inline ImU32 p2CardSelectedBorder() { return colour(43, 90, 138, 255); } // #2b5a8a
+inline ImU32 p2Divider() { return colour(28, 38, 56, 255); }             // #1c2638
+inline ImU32 p2DividerStrong() { return colour(40, 55, 80, 255); }       // #283750
+inline ImU32 p2ChipBg() { return colour(22, 30, 45, 255); }              // #161e2d
+inline ImU32 p2ChipHover() { return colour(29, 40, 59, 255); }           // #1d283b
+inline ImU32 p2ChipBorder() { return colour(35, 48, 70, 255); }          // #233046
+inline ImU32 p2PillActiveBg() { return colour(21, 40, 61, 255); }        // #15283d
+inline ImU32 p2PillActiveHover() { return colour(28, 53, 81, 255); }     // #1c3551
+inline ImU32 p2PillActiveBorder() { return colour(44, 91, 130, 255); }   // #2c5b82
+inline ImU32 p2PillActiveText() { return colour(125, 211, 252, 255); }   // #7dd3fc
+inline ImU32 p2PrimaryCta() { return colour(2, 132, 199, 255); }         // #0284c7
+inline ImU32 p2PrimaryCtaHover() { return colour(14, 165, 233, 255); }   // #0ea5e9
+inline ImU32 p2NeutralBtn() { return colour(24, 35, 52, 255); }          // #182334
+inline ImU32 p2NeutralBtnHover() { return colour(35, 52, 77, 255); }     // #23344d
+inline ImU32 p2NeutralBtnBorder() { return colour(45, 66, 96, 255); }    // #2d4260
+inline ImVec4 p2TopBarV4() { return tint(9.0f / 255.0f, 12.0f / 255.0f, 18.0f / 255.0f, 1.0f); }
+inline ImVec4 p2BaseV4() { return tint(11.0f / 255.0f, 15.0f / 255.0f, 23.0f / 255.0f, 1.0f); }
+inline ImVec4 p2DockV4() { return tint(14.0f / 255.0f, 19.0f / 255.0f, 29.0f / 255.0f, 1.0f); }
+inline ImVec4 p2SubHeaderV4() { return tint(11.0f / 255.0f, 16.0f / 255.0f, 24.0f / 255.0f, 1.0f); }
 } // namespace palette
 
 } // namespace fsim::ui

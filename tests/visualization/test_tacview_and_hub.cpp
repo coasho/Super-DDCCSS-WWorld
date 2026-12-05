@@ -7,6 +7,7 @@
 #include "visualization/scene/Sky.h"
 #include "visualization/scene/VehicleVisuals.h"
 #include "visualization/ui/AvionicsMfdGui.h"
+#include "visualization/ui/Colour.h"
 #include "visualization/ui/KeyHandler.h"
 #include "visualization/ui/MissionGui.h"
 #include "visualization/ui/MonitorGui.h"
@@ -1130,6 +1131,207 @@ TEST_CASE("Plan-2 workbench computes exact center viewport sub-rect, docks MFDs 
     CHECK(controls->viewportTopPx.load() == 0.0f);
     CHECK(controls->viewportRightPx.load() == 0.0f);
     CHECK(controls->viewportBottomPx.load() == 0.0f);
+
+    ImGui::DestroyContext();
+}
+
+TEST_CASE("Plan-2 UI craft: srgbMix tokens, 4K font tiers, 2-col thumbnail grid, Python/JSON syntax editor and docked MFD gauges",
+          "[scenario_hub][ui][plan2]") {
+    ImGui::CreateContext();
+    {
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2(3840.0f, 2160.0f);
+        io.DeltaTime = 1.0f / 60.0f;
+
+        // 1. Verify opaque srgbMix pre-compositing (non-linear target path returns exact sRGB bytes with alpha=255).
+        ImGui::GetStyle().Colors[ImGuiCol_WindowBg] = ImVec4(0.06f, 0.06f, 0.06f, 1.0f);
+        const ImU32 mid = ui::srgbMix(10, 20, 30, 110, 120, 130, 0.5f);
+        const ImVec4 midV4 = ImGui::ColorConvertU32ToFloat4(mid);
+        CHECK(std::lround(midV4.x * 255.0f) == 60);
+        CHECK(std::lround(midV4.y * 255.0f) == 70);
+        CHECK(std::lround(midV4.z * 255.0f) == 80);
+        CHECK(std::lround(midV4.w * 255.0f) == 255);
+        CHECK(ImGui::ColorConvertU32ToFloat4(ui::palette::p2TopBar()).w == Catch::Approx(1.0f));
+        CHECK(ImGui::ColorConvertU32ToFloat4(ui::palette::p2PrimaryCta()).w == Catch::Approx(1.0f));
+
+        // 2. Verify updated 4K typography scale tiers & 2.2f upper DPI clamp.
+        const std::filesystem::path msyhPath("C:/Windows/Fonts/msyh.ttc");
+        if (std::filesystem::is_regular_file(msyhPath)) {
+            const auto pf18 = ui::ScenarioHubGui::installProductFonts(io, msyhPath, 1.8f);
+            CHECK(pf18.loaded);
+            CHECK(pf18.dpiScale == Catch::Approx(1.8f));
+            REQUIRE(pf18.title != nullptr);
+            REQUIRE(pf18.header != nullptr);
+            REQUIRE(pf18.cardTitle != nullptr);
+            REQUIRE(pf18.body != nullptr);
+            REQUIRE(pf18.micro != nullptr);
+            REQUIRE(pf18.code != nullptr);
+            CHECK(pf18.title->LegacySize == Catch::Approx(std::round(26.0f * 1.8f)));
+            CHECK(pf18.header->LegacySize == Catch::Approx(std::round(20.0f * 1.8f)));
+            CHECK(pf18.cardTitle->LegacySize == Catch::Approx(std::round(16.5f * 1.8f)));
+            CHECK(pf18.body->LegacySize == Catch::Approx(std::round(15.0f * 1.8f)));
+            CHECK(pf18.micro->LegacySize == Catch::Approx(std::round(13.2f * 1.8f)));
+            CHECK(pf18.code->LegacySize == Catch::Approx(std::round(14.5f * 1.8f)));
+
+            // Verify upper clamp raised to 2.2f cleanly on a fresh atlas.
+            io.Fonts->Clear();
+            const auto pfClamp = ui::ScenarioHubGui::installProductFonts(io, msyhPath, 2.8f);
+            CHECK(pfClamp.dpiScale == Catch::Approx(2.2f));
+            CHECK(pfClamp.body->LegacySize == Catch::Approx(std::round(15.0f * 2.2f)));
+
+            // Reinstall crisp 1.8f fonts for 4K smoke rendering below.
+            io.Fonts->Clear();
+            ui::ScenarioHubGui::installProductFonts(io, msyhPath, 1.8f);
+        }
+        unsigned char* pixels = nullptr;
+        int tw = 0, th = 0;
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &tw, &th);
+        REQUIRE(pixels != nullptr);
+    }
+
+    auto controls = std::make_shared<ui::ViewerControls>();
+    controls->plan2DockMode.store(true, std::memory_order_relaxed);
+    controls->activeWorkspaceTab.store(0, std::memory_order_relaxed);
+
+    auto hub = ui::ScenarioHubGui::create(controls);
+    auto mission = ui::MissionGui::create(controls);
+    auto mfd = ui::AvionicsMfdGui::create(controls);
+
+    // Populate all 5 tactical thumbnail archetypes + rich Python & JSON multi-file content.
+    const std::string richPython =
+        "\"\"\"三航母联合作战\n"
+        "多行文档字符串测试\"\"\"\n"
+        "import math\n"
+        "from fsim.live_scenario import World\n\n"
+        "SCENARIO_META = {\n"
+        "    \"id\": \"plan_carrier_group\",\n"
+        "    \"title\": \"中国海军三航母编队起降\",\n"
+        "    \"sea_state\": 3,\n"
+        "    \"active\": True,\n"
+        "    \"extra\": None,\n"
+        "}\n\n"
+        "def setup(sim):\n"
+        "    # 中文注释：配置舰载机起降与海况参数\n"
+        "    tag = f\"cv-{18:#x}\"\n"
+        "    sim.add_aircraft(callsign=\"j15-lead-1\", speed_ms=215.5, alt_m=1.2e3, notes=\"very_long_horizontal_scroll_payload_0123456789_abcdefghijklmnopqrstuvwxyz_0123456789\")\n"
+        "    return tag\n";
+    const std::string richJson =
+        "{\n"
+        "  \"dt\": 0.01,\n"
+        "  \"sea_state\": 3,\n"
+        "  \"offset\": -12.5,\n"
+        "  \"enabled\": true,\n"
+        "  \"archived\": false,\n"
+        "  \"override\": null,\n"
+        "  \"label\": \"福建舰 EMALS\"\n"
+        "}\n";
+
+    std::vector<ui::LiveScenarioItem> items;
+    auto makeItem = [&](const char* id, const char* title, const char* desc, const char* src, bool live) {
+        ui::LiveScenarioItem it;
+        it.id = id;
+        it.title = title;
+        it.description = desc;
+        it.tags = {"4K", "实时推演"};
+        it.entryFile = "main.py";
+        it.activeFile = "main.py";
+        it.scriptPath = std::string("scenarios/") + id + "/main.py";
+        it.pythonCode = richPython;
+        it.projectFiles = {"main.py", "params.json", "agents/wing.py"};
+        it.fileContents["main.py"] = richPython;
+        it.fileContents["params.json"] = richJson;
+        it.fileContents["agents/wing.py"] = "def update(sim):\n    pass\n";
+        it.sourceLabel = src;
+        it.isRunningLive = live;
+        it.derivedRuns.push_back(ui::ChildReplayRun{"run_001", "scenarios/x/runs/run_001.fsrec", "2026-12-05", 42ull, 18.5});
+        return it;
+    };
+    items.push_back(makeItem("plan_carrier_group", "中国海军三航母编队起降", "辽宁舰、山东舰、福建舰三舰联合起降演练与电磁弹射", "MCP", true));
+    items.push_back(makeItem("honest_aerial_refuel", "硬管/软管远距空中加油", "加油机与受油机编队会合及对接输油物理验证", "", false));
+    items.push_back(makeItem("bvr_4v4_awacs_ew", "预警机协同超视距空战", "4v4 超视距体系空战与电子对抗数据链协同", "", false));
+    items.push_back(makeItem("ksfo_runway_crosswind", "跑道侧风着陆擦烟验证", "强侧风条件下的接地摩擦烟与起落架载荷测试", "", false));
+    items.push_back(makeItem("empty_earth_scene", "空白地球场景", "零实体 WGS-84 全球视图与自由轨道相机", "", false));
+    hub->setScenarios(items);
+
+    ui::VehicleRosterRow vr{};
+    vr.slot = 0;
+    vr.callsign = "j15-lead-1";
+    vr.aircraftType = "J-15";
+    vr.faction = "blue";
+    vr.altitudeMslM = 1520.0;
+    vr.airspeedMs = 232.0;
+    vr.headingDeg = 85.0;
+    vr.statusText = "巡航";
+    vr.alive = true;
+    hub->setActiveVehicleRoster({vr}, 0);
+    hub->setLiveTelemetry(24.0, 120.0, "j15-lead-1", false, "", 42ull, false);
+
+    // Seed own-ship state with twin engines + fuel + SMS gun & stores to exercise docked HSD & PFD gauges.
+    auto ell = vsg::EllipsoidModel::create();
+    sim::VehicleState own = makeBankedJet(*ell, 22.0, 118.0, 1520.0, 8.0, 0.78, 1.3, 24.0);
+    own.engineCount = 2;
+    own.engineN2[0] = 88.0; own.engineN2[1] = 86.0;
+    own.afterburner[0] = 0.25; own.afterburner[1] = 0.20;
+    own.thrustN[0] = 75000.0; own.thrustN[1] = 75000.0;
+    own.fuelKg = 3083.0;
+    std::vector<sim::VehicleState> states{own};
+    std::vector<unsigned char> alive{1u};
+    std::vector<ui::MonitorGui::VehicleMeta> meta{{"j15-lead-1", "jsbsim:j15", true, "HSA"}};
+
+    ipc::AvionicsShowcaseFrameV1 av{};
+    av.simTime = 24.0;
+    ipc::AvionicsSmsCgWireV1 sms{};
+    sms.slot = 0u; sms.vehicleId = 1u;
+    sms.aamReadyCount = 4u; sms.agmReadyCount = 2u; sms.bombReadyCount = 0u; sms.tankCount = 1u;
+    sms.bayOpenMask = 1u;
+    sms.gunRoundsRemaining = 500u; sms.gunRoundsCapacity = 500u;
+    sms.massKg = 18200.0f; sms.fuelKg = 3083.0f; sms.playtimeMinutes = 42.0f;
+    sms.cgBodyM[0] = -0.10f; sms.emptyCgBodyM[0] = -0.25f;
+    sms.flags = ipc::kAvSmsHasGun | ipc::kAvSmsHasCg;
+    av.smsCg.push_back(sms);
+
+    mission->updateReplay(nullptr, &own, 0, "j15-lead-1", "j15", 24.0, &av);
+    mfd->update(nullptr, &av, nullptr, nullptr, &own, &states, &alive, &meta, 0, "j15-lead-1", "j15", 24.0);
+
+    auto* dummyCb = reinterpret_cast<vsg::CommandBuffer*>(alignof(vsg::CommandBuffer));
+    auto pump = [&]() {
+        ImGui::NewFrame();
+        hub->record(*dummyCb);
+        mission->record(*dummyCb);
+        mfd->record(*dummyCb);
+        ImGui::Render();
+        CHECK(ImGui::GetDrawData()->TotalVtxCount > 200);
+    };
+
+    // 3. Render responsive 2-column Scenario List at 4K (3840x2160) & 1-column at compact 1100x720.
+    pump();
+    ImGui::GetIO().DisplaySize = ImVec2(1100.0f, 720.0f);
+    pump();
+    ImGui::GetIO().DisplaySize = ImVec2(3840.0f, 2160.0f);
+
+    // 4. Open workspace tab with Python syntax editor + docked HSD (top) + docked PFD (bottom).
+    controls->rightTopPanelTab.store(0, std::memory_order_relaxed);
+    controls->rightBotPanelTab.store(1, std::memory_order_relaxed);
+    hub->openScenarioWorkspaceTab("plan_carrier_group", true, true);
+    pump();
+
+    // 5. Switch active editor file to JSON to exercise JSON key/value/number/boolean syntax highlighting.
+    ui::LiveScenarioItem jsonItem = items.front();
+    jsonItem.id = "json_syntax_check";
+    jsonItem.entryFile = "params.json";
+    jsonItem.activeFile = "params.json";
+    jsonItem.pythonCode = richJson;
+    jsonItem.fileContents["params.json"] = richJson;
+    items.push_back(jsonItem);
+    hub->setScenarios(items);
+    hub->openScenarioWorkspaceTab("json_syntax_check", true, true);
+    CHECK(hub->activeOpenFilePath() == "params.json");
+    pump();
+
+    // 6. Exercise narrow right dock width (forces PFD thrust/fuel vertical stacking path without overlap/crash).
+    ImGui::GetIO().DisplaySize = ImVec2(1280.0f, 720.0f);
+    pump();
 
     ImGui::DestroyContext();
 }
