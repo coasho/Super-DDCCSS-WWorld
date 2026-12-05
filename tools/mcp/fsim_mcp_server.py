@@ -1,36 +1,67 @@
 #!/usr/bin/env python3
-"""Zero-dependency Model Context Protocol (MCP) JSON-RPC 2.0 stdio server for Super-DDCCSS-WWorld.
+"""Zero-dependency Model Context Protocol (MCP) JSON-RPC 2.0 server & live Viewer bridge
+for Super-DDCCSS-WWorld.
 
-Exposes five structured tools for AI agents:
-  - fsim_list_aircraft      : Query all 35 aircraft with factual roles, payloads, loadouts, and carrier/tanker flags.
-  - fsim_list_scenarios     : List declarative fsim.scenario.v1 scenarios with zh-CN and English metadata.
-  - fsim_author_scenario    : Build, validate, and optionally save a declarative fsim.scenario.v1 scenario JSON.
-  - fsim_run_scenario       : Execute a scenario headlessly via fsim.arena, optionally record .fsrec, and return
-                              structured tactical telemetry (kills, hits, fuel transferred, carrier traps, detections,
-                              C2/Peer events).
-  - fsim_viewer_launch_args : Return exact flightsim-viewer CLI arguments for Realistic or Tacview playback/hub mode.
+Product architecture:
+  - Live Python Scenarios (`scenarios/<scenario_id>/scenario.py`) are the single
+    first-class product entry shared synchronously between humans (built-in /
+    external Python script editor) and AI agents (built-in Viewer MCP server at
+    `http://127.0.0.1:19540/mcp` and this stdio MCP bridge).
+  - Real-time calculation is the only first-class entity; replays are strictly
+    child derivatives nested under `scenarios/<scenario_id>/runs/*.fsrec`.
+    Standalone orphan replays without a parent Live Scenario are never exposed
+    or accepted.
+  - When `flightsim-viewer.exe` is open on `127.0.0.1:19540` (configurable via
+    `FSIM_MCP_PORT` / `FSIM_MCP_URL`), this stdio server transparently proxies
+    live scenario CRUD and live simulation/Viewer controls to the Viewer's
+    built-in Streamable HTTP `/mcp` server so the Viewer UI updates immediately.
+  - When headless (Viewer closed), this server operates directly on the exact
+    same `scenarios/<scenario_id>/scenario.py` filesystem store and runs bounded
+    headless verification ticks when `scenario_run_live` is called.
+
+Tools exposed (12):
+  1.  scenario_list
+  2.  scenario_get
+  3.  scenario_create
+  4.  scenario_update
+  5.  scenario_delete
+  6.  scenario_run_live
+  7.  live_sim_control
+  8.  scenario_replay_child_run
+  9.  scenario_delete_child_run
+  10. catalog_platforms
+  11. catalog_carriers
+  12. get_python_api_guide
 
 Transport:
-  - Standard MCP stdio JSON-RPC 2.0 (supports both newline-delimited JSON and Content-Length framed messages).
+  - Default: Standard MCP stdio JSON-RPC 2.0 (NDJSON + Content-Length framing).
+  - Optional: `--http` Streamable HTTP (`POST /mcp`, `GET /api/status`, `POST /api/command`).
   - Pure Python 3.11+ standard library; zero third-party packages required.
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
-import tempfile
 import traceback
 from typing import Any
+import urllib.error
+import urllib.request
 import xml.etree.ElementTree as ET
 
 SERVER_NAME = "fsim-mcp-server"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "2.0.0"
+DEFAULT_MCP_PORT = 19540
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS = (
     "2025-06-18",
@@ -44,76 +75,252 @@ JSONRPC_METHOD_NOT_FOUND = -32601
 JSONRPC_INVALID_PARAMS = -32602
 JSONRPC_INTERNAL_ERROR = -32603
 
-# Authoritative English titles/roles supplement for flagship scenarios when title_en/summary_en are absent.
-_SCENARIO_EN_FALLBACKS: dict[str, tuple[str, str]] = {
-    "bvr_1v1_fox3": (
-        "1v1 BVR AIM-120C vs R-77M Engagement",
-        "High-altitude head-on BVR duel between F-16C and Su-27S under Link/radar fire control.",
-    ),
-    "bvr_4v4_awacs_ew": (
-        "4v4 BVR Joint Package with AWACS & EA-18G EW",
-        "Large-force BVR engagement with E-3G AWACS relay, EA-18G stand-off jamming, and fighter flights.",
-    ),
-    "carrier_case1_ops": (
-        "CVN-78 Gerald R. Ford Case I Launch & Recovery",
-        "Dynamic sea-surface carrier operations with F/A-18C catapult launch, Case I arrested trap, and EA-18G overhead CAP.",
-    ),
-    "tanker_refuel_wing": (
-        "KC-135R Flying Boom & KC-46A Hose/Drogue Aerial Refueling",
-        "Live aerial refueling track with KC-135R Flying Boom (F-15C) and KC-46A Hose & Drogue (F-35A) over Link 16 PPLI.",
-    ),
-    "dogfight_wvr_2v2": (
-        "2v2 WVR Within-Visual-Range Dogfight",
-        "Close-range high-G merging dogfight with heat-seeking missiles and internal guns.",
-    ),
-    "rcs_engineering_proving_ground": (
-        "RCS & Stealth Engineering Proving Ground",
-        "Controlled radar cross-section comparison range featuring stealth and conventional airframes.",
-    ),
-    "plan_carrier_strike_group": (
-        "PLAN Triple Carrier Strike Group (CV-16 Liaoning / CV-17 Shandong / CV-18 Fujian)",
-        "Three-carrier PLAN task group featuring CV-16 14 deg STOBAR ski-jump, CV-17 12 deg STOBAR ski-jump, and CV-18 3-EMALS CATOBAR operations.",
-    ),
+_SCENARIO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+_RESERVED_NAMES = frozenset({
+    "runs", "con", "prn", "aux", "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+})
+_VALID_WEATHER = frozenset({"clear", "few", "scattered", "broken", "overcast", "rain"})
+_VALID_VIEW_MODES = frozenset({"realistic", "tacview"})
+
+# Factual 35-aircraft primary roles and receiver aerial refueling hardware,
+# synchronized 1:1 with src/simulation/mission_systems/refuel/AerialRefuel.cpp.
+_PLATFORM_FACTS: dict[str, tuple[str, str]] = {
+    "a10c": ("attack", "boom"),
+    "b52h": ("bomber", "boom"),
+    "c130j": ("airlift", "none"),
+    "c172": ("civil", "none"),
+    "c17a": ("airlift", "boom"),
+    "cf2": ("uav_rotorcraft", "none"),
+    "e3g": ("awacs", "boom"),
+    "e7a": ("awacs", "boom"),
+    "ea18g": ("electronic_warfare", "drogue"),
+    "ec130h": ("electronic_warfare", "boom"),
+    "f15c": ("fighter", "boom"),
+    "f16c": ("fighter", "boom"),
+    "f22a": ("fighter", "boom"),
+    "f35a": ("fighter", "boom"),
+    "fa18c": ("fighter", "drogue"),
+    "gripen": ("fighter", "drogue"),
+    "h6k": ("bomber", "none"),
+    "iris": ("uav_rotorcraft", "none"),
+    "j10a": ("fighter", "drogue"),
+    "j20a": ("fighter", "drogue"),
+    "kc135r": ("tanker", "none"),
+    "kc46a": ("tanker", "boom"),
+    "mig29a": ("fighter", "none"),
+    "mirage2000": ("fighter", "drogue"),
+    "rafale": ("fighter", "drogue"),
+    "rc135w": ("isr_recon", "boom"),
+    "rq4b": ("uav_isr", "none"),
+    "skua": ("uav", "none"),
+    "su25": ("attack", "none"),
+    "su27s": ("fighter", "none"),
+    "su57": ("fighter", "drogue"),
+    "typhoon": ("fighter", "drogue"),
+    "u2s": ("isr_recon", "none"),
+    "uh1h": ("rotorcraft", "none"),
+    "uh60": ("rotorcraft", "none"),
 }
 
-# Factual airframe class tags derived alongside payload families and JSBSim XML carrier metadata.
-_AIRFRAME_PRIMARY_ROLE: dict[str, str] = {
-    "a10c": "attack",
-    "b52h": "bomber",
-    "c130j": "airlift",
-    "c172": "civil",
-    "c17a": "airlift",
-    "cf2": "uav_rotorcraft",
-    "e3g": "awacs",
-    "e7a": "awacs",
-    "ea18g": "electronic_warfare",
-    "ec130h": "electronic_warfare",
-    "f15c": "fighter",
-    "f16c": "fighter",
-    "f22a": "fighter",
-    "f35a": "fighter",
-    "fa18c": "fighter",
-    "gripen": "fighter",
-    "h6k": "bomber",
-    "iris": "uav_rotorcraft",
-    "j10a": "fighter",
-    "j20a": "fighter",
-    "kc135r": "tanker",
-    "kc46a": "tanker",
-    "mig29a": "fighter",
-    "mirage2000": "fighter",
-    "rafale": "fighter",
-    "rc135w": "isr_recon",
-    "rq4b": "uav_isr",
-    "skua": "uav",
-    "su25": "attack",
-    "su27s": "fighter",
-    "su57": "fighter",
-    "typhoon": "fighter",
-    "u2s": "isr_recon",
-    "uh1h": "rotorcraft",
-    "uh60": "rotorcraft",
+# Authoritative 6 operational USN & PLAN carrier presets synchronized 1:1 with include/fsim/Carrier.h.
+_CARRIER_CATALOG: tuple[dict[str, Any], ...] = (
+    {
+        "id": "CV-16",
+        "name": "PLAN Liaoning (CV-16)",
+        "navy": "PLAN",
+        "class_name": "Type 001",
+        "launch_system": "stobar_ski_jump",
+        "length_m": 304.5,
+        "waterline_length_m": 270.0,
+        "flight_deck_width_m": 75.0,
+        "deck_height_msl_m": 17.5,
+        "angled_deck_deg": -7.0,
+        "catapult_count": 0,
+        "catapult_stroke_m": 0.0,
+        "max_launch_energy_mj": 0.0,
+        "stobar_spot_count": 3,
+        "ski_jump_exit_angle_deg": 14.0,
+        "wire_count": 4,
+        "elevator_count": 2,
+        "jbd_count": 3,
+        "glideslope_deg": 3.5,
+        "aliases": ["CV-16", "liaoning", "type001", "001"],
+        "summary": "STOBAR 14.0 deg curved bow ski-jump, 3 launch spots (C1/C2 105 m, C3 195 m), 4 arresting wires, 2 starboard elevators",
+    },
+    {
+        "id": "CV-17",
+        "name": "PLAN Shandong (CV-17)",
+        "navy": "PLAN",
+        "class_name": "Type 002",
+        "launch_system": "stobar_ski_jump",
+        "length_m": 308.0,
+        "waterline_length_m": 272.0,
+        "flight_deck_width_m": 75.0,
+        "deck_height_msl_m": 17.5,
+        "angled_deck_deg": -7.0,
+        "catapult_count": 0,
+        "catapult_stroke_m": 0.0,
+        "max_launch_energy_mj": 0.0,
+        "stobar_spot_count": 3,
+        "ski_jump_exit_angle_deg": 12.0,
+        "wire_count": 4,
+        "elevator_count": 2,
+        "jbd_count": 3,
+        "glideslope_deg": 3.5,
+        "aliases": ["CV-17", "shandong", "type002", "002"],
+        "summary": "STOBAR 12.0 deg optimized bow ski-jump, 3 launch spots (C1/C2 105 m, C3 195 m), 4 arresting wires, 2 starboard elevators",
+    },
+    {
+        "id": "CV-18",
+        "name": "PLAN Fujian (CV-18)",
+        "navy": "PLAN",
+        "class_name": "Type 003",
+        "launch_system": "emals",
+        "length_m": 316.0,
+        "waterline_length_m": 300.0,
+        "flight_deck_width_m": 76.5,
+        "deck_height_msl_m": 19.2,
+        "angled_deck_deg": -8.5,
+        "catapult_count": 3,
+        "catapult_stroke_m": 96.0,
+        "max_launch_energy_mj": 120.0,
+        "stobar_spot_count": 0,
+        "ski_jump_exit_angle_deg": 0.0,
+        "wire_count": 4,
+        "elevator_count": 2,
+        "jbd_count": 3,
+        "glideslope_deg": 3.5,
+        "aliases": ["CV-18", "fujian", "type003", "003"],
+        "summary": "CATOBAR flat deck, 3 EMALS catapults (2 bow + 1 waist, 96.0 m stroke, 120 MJ), 4 EM arresting wires, 2 starboard elevators",
+    },
+    {
+        "id": "CVN-68",
+        "name": "USS Nimitz (CVN-68..CVN-75)",
+        "navy": "USN",
+        "class_name": "Nimitz-class (early/mid)",
+        "launch_system": "steam_catapult",
+        "length_m": 332.8,
+        "waterline_length_m": 317.0,
+        "flight_deck_width_m": 76.8,
+        "deck_height_msl_m": 20.1,
+        "angled_deck_deg": -9.15,
+        "catapult_count": 4,
+        "catapult_stroke_m": 94.5,
+        "max_launch_energy_mj": 95.0,
+        "stobar_spot_count": 0,
+        "ski_jump_exit_angle_deg": 0.0,
+        "wire_count": 4,
+        "elevator_count": 4,
+        "jbd_count": 4,
+        "glideslope_deg": 3.5,
+        "aliases": ["CVN-68", "nimitz", "cvn72", "cvn75"],
+        "summary": "CATOBAR flat deck, 4 C-13 steam catapults (94.5 m stroke, 95 MJ), 4 Mk 7 arresting wires, 4 deck-edge elevators",
+    },
+    {
+        "id": "CVN-76",
+        "name": "USS Ronald Reagan (CVN-76/77)",
+        "navy": "USN",
+        "class_name": "Nimitz-class (modernized)",
+        "launch_system": "steam_catapult",
+        "length_m": 332.8,
+        "waterline_length_m": 317.0,
+        "flight_deck_width_m": 76.8,
+        "deck_height_msl_m": 20.1,
+        "angled_deck_deg": -9.15,
+        "catapult_count": 4,
+        "catapult_stroke_m": 94.5,
+        "max_launch_energy_mj": 95.0,
+        "stobar_spot_count": 0,
+        "ski_jump_exit_angle_deg": 0.0,
+        "wire_count": 3,
+        "elevator_count": 4,
+        "jbd_count": 4,
+        "glideslope_deg": 3.5,
+        "aliases": ["CVN-76", "reagan", "bush", "cvn77"],
+        "summary": "CATOBAR flat deck, 4 C-13-2 steam catapults (94.5 m stroke, 95 MJ), 3 Mk 7 arresting wires, 4 deck-edge elevators",
+    },
+    {
+        "id": "CVN-78",
+        "name": "USS Gerald R. Ford (CVN-78/79)",
+        "navy": "USN",
+        "class_name": "Gerald R. Ford-class",
+        "launch_system": "emals",
+        "length_m": 337.0,
+        "waterline_length_m": 317.0,
+        "flight_deck_width_m": 78.0,
+        "deck_height_msl_m": 20.1,
+        "angled_deck_deg": -9.0,
+        "catapult_count": 4,
+        "catapult_stroke_m": 91.4,
+        "max_launch_energy_mj": 122.0,
+        "stobar_spot_count": 0,
+        "ski_jump_exit_angle_deg": 0.0,
+        "wire_count": 3,
+        "elevator_count": 3,
+        "jbd_count": 4,
+        "glideslope_deg": 3.5,
+        "aliases": ["CVN-78", "ford", "kennedy", "cvn79"],
+        "summary": "CATOBAR flat deck, 4 EMALS catapults (91.4 m stroke, 122 MJ), 3 AAG arresting wires, 3 deck-edge elevators",
+    },
+)
+
+_EXAMPLE_SCENARIO_PY = '''"""Example Live Scenario: PLAN CV-18 Fujian EMALS sortie with real-time command hooks."""
+
+SCENARIO_META = {
+    "title": "福建舰电磁弹射实时演练 (CV-18 EMALS)",
+    "description": "实时 6-DOF 物理推演：CV-18 福建舰顶风航行，编队按随机海风与实时指令起降。",
+    "tags": ["carrier", "plan", "cv18", "live"],
+    "origin_lat": 22.0,
+    "origin_lon": 115.0,
+    "local_solar_hour": 14.2,
+    "weather": "few",
+    "sea_state": 3,
+    "default_view": "realistic",
 }
+
+
+def setup(sim):
+    """Build live carriers, aircraft, datalinks, and initial behaviors using sim.rng for seed variance."""
+    wind_ms = 6.0 + sim.rng.uniform(-1.5, 2.5)
+    sim.set_environment(weather=SCENARIO_META["weather"], sea_state=SCENARIO_META["sea_state"], wind_speed_ms=wind_ms)
+
+    sim.add_carrier(
+        "CV-18",
+        lat=22.0,
+        lon=115.0,
+        heading_deg=35.0,
+        speed_ms=13.0,
+        sea_state=SCENARIO_META["sea_state"],
+    )
+    sim.add_aircraft(
+        callsign="shark-1",
+        aircraft_type="jsbsim:fa18c",
+        side="blue",
+        lat=22.001,
+        lon=115.001,
+        alt_m=30.0,
+        heading_deg=35.0,
+        airspeed_ms=72.0,
+        loadout="air superiority",
+    )
+    sim.submit_behavior("shark-1", "carrier_case1", carrier="CV-18")
+
+
+def on_step(sim, t, dt):
+    """Optional closed-loop tick callback executed during live 1x simulation."""
+    pass
+
+
+def on_command(sim, cmd):
+    """Optional live runtime command hook invoked by live_sim_control(action='send_scenario_command')."""
+    if cmd.get("command") == "launch_alert":
+        sim.submit_behavior(cmd.get("entity", "shark-1"), "bvr_patrol")
+        return {"accepted": True, "action": "launch_alert"}
+    return {"accepted": False, "reason": "unknown command"}
+'''
 
 
 def _repo_root(explicit_root: str | Path | None = None) -> Path:
@@ -125,13 +332,231 @@ def _repo_root(explicit_root: str | Path | None = None) -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
-def _import_arena_validator(repo_root: Path):
-    arena_tools = repo_root / "tools" / "arena"
-    if str(arena_tools) not in sys.path:
-        sys.path.insert(0, str(arena_tools))
-    import fsim_arena_cli  # type: ignore[import-not-found]
-    return fsim_arena_cli
+def _resolve_viewer_url(viewer_url: str | None = None, viewer_port: int | None = None) -> str:
+    if viewer_url:
+        return viewer_url.rstrip("/")
+    env_url = os.environ.get("FSIM_MCP_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    port = viewer_port
+    if port is None:
+        raw = os.environ.get("FSIM_MCP_PORT", "").strip()
+        if raw.isdigit() and 1 <= int(raw) <= 65535:
+            port = int(raw)
+        else:
+            port = DEFAULT_MCP_PORT
+    return f"http://127.0.0.1:{port}"
 
+
+def _assert_not_restricted(path: Path) -> Path:
+    resolved = path.resolve()
+    for part in resolved.parts:
+        if part.lower() == ".codex":
+            raise ValueError("Refusing to access restricted .codex directory")
+    return resolved
+
+
+def is_valid_scenario_id(scenario_id: str) -> bool:
+    if not isinstance(scenario_id, str):
+        return False
+    return bool(_SCENARIO_ID_RE.fullmatch(scenario_id)) and scenario_id.lower() not in _RESERVED_NAMES
+
+
+def is_valid_run_id(run_id: str) -> bool:
+    if not isinstance(run_id, str) or ".." in run_id:
+        return False
+    return bool(_RUN_ID_RE.fullmatch(run_id))
+
+
+def validate_scenario_python_code(python_code: str) -> dict[str, Any]:
+    """Validate scenario.py syntax and required hooks via Python AST without executing code."""
+    if not isinstance(python_code, str) or not python_code.strip():
+        raise ValueError("python_code must be a non-empty Python script string")
+    if len(python_code.encode("utf-8")) > 2 * 1024 * 1024:
+        raise ValueError("python_code exceeds maximum allowed size (2 MiB)")
+    if "\x00" in python_code:
+        raise ValueError("python_code must not contain NUL bytes")
+
+    try:
+        tree = ast.parse(python_code, filename="scenario.py")
+    except SyntaxError as exc:
+        raise ValueError(f"SyntaxError at line {exc.lineno}, col {exc.offset}: {exc.msg}") from exc
+
+    has_setup = any(isinstance(node, ast.FunctionDef) and node.name == "setup" for node in tree.body)
+    if not has_setup:
+        raise ValueError("Missing required top-level function: def setup(sim):")
+
+    meta_raw: dict[str, Any] = {}
+    for node in tree.body:
+        target_names: list[str] = []
+        value_node: ast.expr | None = None
+        if isinstance(node, ast.Assign):
+            target_names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            value_node = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            target_names = [node.target.id]
+            value_node = node.value
+        if "SCENARIO_META" in target_names and value_node is not None:
+            try:
+                val = ast.literal_eval(value_node)
+            except Exception as exc:
+                raise ValueError(f"SCENARIO_META must be a static literal dict: {exc}") from exc
+            if not isinstance(val, dict):
+                raise ValueError("SCENARIO_META must evaluate to a dict")
+            meta_raw = val
+            break
+
+    return meta_raw
+
+
+def parse_scenario_meta(python_code: str, fallback_id: str) -> dict[str, Any]:
+    """Safely extract SCENARIO_META from scenario.py via ast.literal_eval without importing/executing."""
+    meta_raw: dict[str, Any] = {}
+    try:
+        tree = ast.parse(python_code, filename="scenario.py")
+        for node in tree.body:
+            target_names: list[str] = []
+            value_node: ast.expr | None = None
+            if isinstance(node, ast.Assign):
+                target_names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+                value_node = node.value
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                target_names = [node.target.id]
+                value_node = node.value
+            if "SCENARIO_META" in target_names and value_node is not None:
+                val = ast.literal_eval(value_node)
+                if isinstance(val, dict):
+                    meta_raw = val
+                break
+    except Exception:
+        meta_raw = {}
+
+    title = str(meta_raw.get("title") or fallback_id).strip() or fallback_id
+    description = str(meta_raw.get("description") or meta_raw.get("summary") or "").strip()
+    raw_tags = meta_raw.get("tags")
+    tags: list[str] = []
+    if isinstance(raw_tags, (list, tuple)):
+        tags = [str(t).strip() for t in raw_tags if str(t).strip()]
+
+    def _num(key: str, default: float) -> float:
+        val = meta_raw.get(key, default)
+        try:
+            f = float(val)
+            return f if math.isfinite(f) else default
+        except (TypeError, ValueError):
+            return default
+
+    weather = str(meta_raw.get("weather") or "few").strip().lower()
+    if weather not in _VALID_WEATHER:
+        weather = "few"
+    default_view = str(meta_raw.get("default_view") or "realistic").strip().lower()
+    if default_view not in _VALID_VIEW_MODES:
+        default_view = "realistic"
+    sea_state = max(0, min(6, int(round(_num("sea_state", 3.0)))))
+
+    return {
+        "id": fallback_id,
+        "title": title,
+        "description": description,
+        "tags": tags,
+        "origin_lat": _num("origin_lat", 37.6),
+        "origin_lon": _num("origin_lon", -122.4),
+        "local_solar_hour": _num("local_solar_hour", 14.2),
+        "weather": weather,
+        "sea_state": sea_state,
+        "default_view": default_view,
+    }
+
+
+def _file_mtime_iso_utc(path: Path) -> str:
+    try:
+        ts = path.stat().st_mtime
+    except OSError:
+        ts = datetime.now(timezone.utc).timestamp()
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _scan_child_runs(scenario_dir: Path, scenario_id: str) -> list[dict[str, Any]]:
+    """Strictly scan derived child replays under scenarios/<id>/runs/*.fsrec."""
+    runs_dir = scenario_dir / "runs"
+    if not runs_dir.is_dir():
+        return []
+
+    rows: list[dict[str, Any]] = []
+    for fsrec in sorted(runs_dir.iterdir()):
+        if not fsrec.is_file() or fsrec.suffix.lower() != ".fsrec":
+            continue
+        stem = fsrec.stem
+        if not is_valid_run_id(stem):
+            continue
+
+        run_info: dict[str, Any] = {
+            "run_id": stem,
+            "scenario_id": scenario_id,
+            "created_at": _file_mtime_iso_utc(fsrec),
+            "seed": 0,
+            "duration_s": 0.0,
+            "fsrec_path": fsrec.resolve().as_posix(),
+        }
+
+        meta_candidates = (runs_dir / f"{stem}.run.json", Path(str(fsrec) + ".run.json"))
+        for meta_path in meta_candidates:
+            if meta_path.is_file():
+                try:
+                    mj = json.loads(meta_path.read_text(encoding="utf-8"))
+                    if isinstance(mj, dict):
+                        declared = mj.get("run_id")
+                        if isinstance(declared, str) and is_valid_run_id(declared):
+                            run_info["run_id"] = declared
+                        if isinstance(mj.get("created_at"), str) and mj["created_at"]:
+                            run_info["created_at"] = mj["created_at"]
+                        if isinstance(mj.get("seed"), (int, float)):
+                            run_info["seed"] = int(mj["seed"])
+                        if isinstance(mj.get("duration_s"), (int, float)):
+                            run_info["duration_s"] = max(0.0, float(mj["duration_s"]))
+                        if isinstance(mj.get("script_sha256"), str) and mj["script_sha256"]:
+                            run_info["script_sha256"] = mj["script_sha256"]
+                except (OSError, ValueError):
+                    pass
+                break
+        rows.append(run_info)
+
+    rows.sort(key=lambda r: (str(r.get("created_at", "")), str(r.get("run_id", ""))), reverse=True)
+    return rows
+
+
+def _scan_live_scenarios(scenarios_dir: Path, active_scenario_id: str = "") -> list[dict[str, Any]]:
+    """Scan scenarios/<id>/scenario.py and strictly nested child runs (zero orphan replays)."""
+    if not scenarios_dir.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for child in sorted(scenarios_dir.iterdir()):
+        if not child.is_dir():
+            continue
+        sid = child.name
+        if not is_valid_scenario_id(sid):
+            continue
+        script_path = child / "scenario.py"
+        if not script_path.is_file():
+            # Enforce rule: directory without scenario.py is NEVER exposed even if it has orphan runs/.
+            continue
+        try:
+            code = script_path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        meta = parse_scenario_meta(code, sid)
+        derived_runs = _scan_child_runs(child, sid)
+        meta["script_path"] = script_path.resolve().as_posix()
+        meta["derived_run_count"] = len(derived_runs)
+        meta["is_currently_running"] = bool(active_scenario_id and sid == active_scenario_id)
+        meta["_derived_runs"] = derived_runs
+        out.append(meta)
+    return out
+
+
+# ----------------------------------------------------------------------
+# Dynamic aircraft platform catalog
+# ----------------------------------------------------------------------
 
 def _load_payload_cards(repo_root: Path) -> dict[str, dict[str, Any]]:
     cards: dict[str, dict[str, Any]] = {}
@@ -147,7 +572,6 @@ def _load_payload_cards(repo_root: Path) -> dict[str, dict[str, Any]]:
 
 
 def _parse_aircraft_carrier_metadata(xml_path: Path) -> tuple[int, str, str]:
-    """Read authoritative fsim/applicability/carrier code and fact-sheet note from JSBSim XML."""
     code = 1
     note = ""
     description = ""
@@ -175,12 +599,11 @@ def _parse_aircraft_carrier_metadata(xml_path: Path) -> tuple[int, str, str]:
                 break
     except (ET.ParseError, OSError):
         pass
-
     carrier_class = {1: "land", 2: "catobar", 3: "vtol_deck"}.get(code, "land")
     return code, carrier_class, note or description
 
 
-def _load_aircraft_catalog(repo_root: Path) -> list[dict[str, Any]]:
+def _load_platform_catalog(repo_root: Path) -> list[dict[str, Any]]:
     aircraft_dir = repo_root / "aircraft"
     if not aircraft_dir.is_dir():
         return []
@@ -204,7 +627,7 @@ def _load_aircraft_catalog(repo_root: Path) -> list[dict[str, Any]]:
 
         payload_rows: list[dict[str, Any]] = []
         families: set[str] = set()
-        refuel_methods: list[str] = []
+        tanker_methods: list[str] = []
         for p in fit.get("payloads", []) or []:
             card_id = str(p.get("card", ""))
             card = payload_cards.get(card_id, {})
@@ -226,10 +649,10 @@ def _load_aircraft_catalog(repo_root: Path) -> list[dict[str, Any]]:
                         or "drogue" in card_id.lower()
                         or bool(params.get("drogue_capable", {}).get("value"))
                     )
-                    if has_boom and "boom" not in refuel_methods:
-                        refuel_methods.append("boom")
-                    if has_drogue and "drogue" not in refuel_methods:
-                        refuel_methods.append("drogue")
+                    if has_boom and "boom" not in tanker_methods:
+                        tanker_methods.append("boom")
+                    if has_drogue and "drogue" not in tanker_methods:
+                        tanker_methods.append("drogue")
             row = {
                 "name": str(p.get("name", "")),
                 "card": card_id,
@@ -240,16 +663,18 @@ def _load_aircraft_catalog(repo_root: Path) -> list[dict[str, Any]]:
                 row["count"] = int(p["count"])
             payload_rows.append(row)
 
-        loadouts = [
-            {
+        all_stores: set[str] = set()
+        loadouts = []
+        for lo in (fit.get("loadouts", []) or []):
+            lo_stores = sorted({str(s.get("store", "")) for s in (lo.get("stations", []) or []) if s.get("store")})
+            all_stores.update(lo_stores)
+            loadouts.append({
                 "name": str(lo.get("name", "")),
                 "station_count": len(lo.get("stations", []) or []),
-                "stores": sorted({str(s.get("store", "")) for s in (lo.get("stations", []) or []) if s.get("store")}),
-            }
-            for lo in (fit.get("loadouts", []) or [])
-        ]
+                "stores": lo_stores,
+            })
 
-        primary_role = _AIRFRAME_PRIMARY_ROLE.get(ac_id, "aircraft")
+        primary_role, refuel_hw = _PLATFORM_FACTS.get(ac_id, ("aircraft", "none"))
         roles: list[str] = [primary_role]
         if code == 2:
             roles.append("carrier_catobar")
@@ -273,12 +698,14 @@ def _load_aircraft_catalog(repo_root: Path) -> list[dict[str, Any]]:
             "carrier_class": carrier_class,
             "carrier_applicability_code": code,
             "carrier_note": carrier_note,
+            "refuel_hardware": refuel_hw,
             "tanker_capable": "refuel" in families,
-            "refuel_methods": refuel_methods,
+            "tanker_methods": tanker_methods,
             "awacs_relay": "comm_relay" in families,
             "airdrop_capable": "cargo_delivery" in families,
             "ew_capable": "electronic_attack" in families,
             "payload_families": sorted(families),
+            "stores": sorted(all_stores),
             "payloads": payload_rows,
             "loadouts": loadouts,
             "has_3d_model": (ac_dir / f"{ac_id}.glb").is_file(),
@@ -288,310 +715,502 @@ def _load_aircraft_catalog(repo_root: Path) -> list[dict[str, Any]]:
     return entries
 
 
-def _try_import_native_arena(repo_root: Path, python_path: str | None = None):
-    candidates: list[Path] = []
-    if python_path:
-        candidates.append(Path(python_path).resolve())
-    env_py = os.environ.get("FSIM_PYTHON_DIR")
-    if env_py:
-        candidates.append(Path(env_py).resolve())
-    candidates.extend([
-        repo_root / "build" / "ucrt64-release" / "python",
-        repo_root / "build" / "ucrt64-headless" / "python",
-    ])
-
-    selected_sdk_dir: Path | None = None
-    for cand in candidates:
-        if (cand / "fsim" / "_native.pyd").is_file() or (cand / "fsim" / "_native.so").is_file():
-            selected_sdk_dir = cand
-            break
-
-    if selected_sdk_dir is not None:
-        if str(selected_sdk_dir) not in sys.path:
-            sys.path.insert(0, str(selected_sdk_dir))
-        for bin_cand in (selected_sdk_dir / "fsim" / "bin", selected_sdk_dir.parent / "bin"):
-            if bin_cand.is_dir() and (bin_cand / "libfsim.dll").is_file() and not os.environ.get("FSIM_DLL_DIR"):
-                os.environ["FSIM_DLL_DIR"] = str(bin_cand)
-                break
-
-    repo_py = repo_root / "python"
-    if repo_py.is_dir() and str(repo_py) not in sys.path:
-        sys.path.append(str(repo_py))
-
-    import fsim  # noqa: E402
-    repo_fsim = repo_root / "python" / "fsim"
-    if repo_fsim.is_dir():
-        pkg_path = getattr(fsim, "__path__", None)
-        if isinstance(pkg_path, list) and str(repo_fsim) not in pkg_path:
-            pkg_path.insert(0, str(repo_fsim))
-    from fsim import arena  # noqa: E402
-    return arena
-
-
-def _detect_viewer_executable(repo_root: Path, preset: str | None = None) -> tuple[str, bool]:
-    presets = [preset] if preset else ["ucrt64-release", "ucrt64-headless"]
-    for p in presets:
-        exe = repo_root / "build" / p / "bin" / "flightsim-viewer.exe"
-        if exe.is_file():
-            return str(exe), True
-        unix_exe = repo_root / "build" / p / "bin" / "flightsim-viewer"
-        if unix_exe.is_file():
-            return str(unix_exe), True
-    default_preset = preset or "ucrt64-release"
-    default_name = "flightsim-viewer.exe" if os.name == "nt" else "flightsim-viewer"
-    return str(repo_root / "build" / default_preset / "bin" / default_name), False
+def _build_python_api_guide(topic: str = "all") -> dict[str, Any]:
+    t = (topic or "all").strip().lower()
+    all_sections = t in ("", "all")
+    guide: dict[str, Any] = {
+        "sdk_module": "fsim.live_scenario",
+        "layout_contract": (
+            "scenarios/<scenario_id>/scenario.py with strictly derived child runs under "
+            "scenarios/<scenario_id>/runs/<run_id>.fsrec"
+        ),
+        "rules": [
+            "Every live scenario is a directory scenarios/<scenario_id>/ containing scenario.py.",
+            "Replays exist ONLY as child runs under scenarios/<scenario_id>/runs/*.fsrec; never create or reference standalone orphan replays.",
+            "Top-level SCENARIO_META must be a static Python dict literal (parseable via ast.literal_eval without importing/executing the script).",
+            "Top-level def setup(sim): is required; def on_step(sim, t, dt): and def on_command(sim, cmd): are optional.",
+            "Use sim.rng (seeded from sim.seed) for physical wind/tactical variance so live runs are genuinely dynamic while recorded seeds are reproducible.",
+            "Factual refueling pairing: USAF Flying Boom receivers (f15c, f16c, f22a, f35a, a10c, b52h, c17a, e3g, e7a, ec130h, kc46a, rc135w) pair with KC-135R/KC-46A boom; Probe-and-Drogue receivers (fa18c, ea18g, j10a, j20a, su57, rafale, typhoon, gripen, mirage2000) pair with KC-46A drogue; others have no refueling hardware.",
+        ],
+    }
+    if all_sections or t == "lifecycle":
+        guide["scenario_meta_fields"] = {
+            "title": "str — Human-readable scenario title (zh-CN or English)",
+            "description": "str — Concise operational summary",
+            "tags": "list[str] — Discovery tags (e.g. ['carrier', 'bvr', 'refuel'])",
+            "origin_lat": "float — Geographic origin latitude (deg)",
+            "origin_lon": "float — Geographic origin longitude (deg)",
+            "local_solar_hour": "float — Local solar time 0..24 (default 14.2)",
+            "weather": "str — 'clear' | 'few' | 'scattered' | 'broken' | 'overcast' | 'rain'",
+            "sea_state": "int — NATO/Douglas sea state 0..6",
+            "default_view": "str — 'realistic' | 'tacview'",
+        }
+        guide["hooks"] = {
+            "setup(sim)": "Required. Spawns carriers, aircraft, datalinks, C2 roles, and initial behaviors.",
+            "on_step(sim, t, dt)": "Optional. Runs closed-loop logic at simulation time t (seconds) with step dt.",
+            "on_command(sim, cmd)": "Optional. Handles interactive commands forwarded from MCP live_sim_control or UI.",
+        }
+    if all_sections or t in ("carriers", "aircraft", "behaviors", "commands"):
+        guide["sim_api"] = {
+            "sim.seed": "int — Active run seed (reproducible when specified, fresh random when omitted).",
+            "sim.rng": "random.Random — Seeded per-run RNG for gusts, tactics, and spawn jitter.",
+            "sim.set_environment(weather, sea_state, wind_speed_ms, wind_from_deg)": "Configure atmospheric and sea-surface state.",
+            "sim.add_carrier(preset, lat, lon, heading_deg, speed_ms, sea_state)": "Spawn dynamic 6-DOF carrier: CV-16, CV-17, CV-18, CVN-68, CVN-76, CVN-78.",
+            "sim.add_aircraft(callsign, aircraft_type, side, lat, lon, alt_m, heading_deg, airspeed_ms, fuel_fraction=0.8, loadout=None, behavior=None)": "Spawn any of the 35 JSBSim aircraft (call catalog_platforms first).",
+            "sim.submit_behavior(callsign, behavior, **kwargs)": "Assign closed-loop behavior: bvr_patrol, awacs_orbit, tanker_orbit, carrier_case1, dogfight, none.",
+            "sim.add_datalink(name, members, ...)": "Bind Link-16 / tactical datalink network across platforms.",
+            "sim.bind_c2_role(callsign, role, strike_policy=...)": "Configure Agent/C2 role (ADMIN, QB, AVC, LRE, OBSERVER).",
+        }
+    if all_sections or t == "example":
+        guide["example_scenario_py"] = _EXAMPLE_SCENARIO_PY
+    return guide
 
 
-def _shell_quote_posix(args: list[str]) -> str:
-    out: list[str] = []
-    for a in args:
-        if re.fullmatch(r"[A-Za-z0-9_./:=+-]+", a):
-            out.append(a)
-        else:
-            out.append("'" + a.replace("'", "'\"'\"'") + "'")
-    return " ".join(out)
+# ----------------------------------------------------------------------
+# Live Viewer HTTP Proxy Client
+# ----------------------------------------------------------------------
+
+class _ViewerProxyClient:
+    """Lightweight stdlib HTTP client talking to flightsim-viewer.exe's embedded MCP server."""
+
+    def __init__(self, base_url: str, timeout_s: float = 6.0) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.timeout_s = timeout_s
+        self._req_seq = 1
+
+    def probe_status(self, timeout_s: float = 0.25) -> dict[str, Any] | None:
+        req = urllib.request.Request(f"{self.base_url}/api/status", method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                if resp.status != 200:
+                    return None
+                data = json.loads(resp.read().decode("utf-8"))
+                return data if isinstance(data, dict) and data.get("online") else None
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            return None
+
+    def call_tool(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        req_id = self._req_seq
+        self._req_seq += 1
+        payload = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/call",
+                "params": {"name": tool_name, "arguments": arguments},
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}/mcp",
+            data=payload,
+            method="POST",
+            headers={
+                "Content-Type": "application/json; charset=utf-8",
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", "replace")
+            raise RuntimeError(f"Viewer MCP HTTP {exc.code}: {body}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise ConnectionError(f"Viewer MCP server unreachable at {self.base_url}: {exc}") from exc
+
+        if "error" in raw and isinstance(raw["error"], dict):
+            raise RuntimeError(str(raw["error"].get("message") or raw["error"]))
+        result = raw.get("result")
+        if not isinstance(result, dict):
+            raise RuntimeError("Malformed MCP response from Viewer")
+        structured = result.get("structuredContent")
+        if result.get("isError"):
+            err_msg = (
+                structured.get("error")
+                if isinstance(structured, dict) and structured.get("error")
+                else json.dumps(structured or result, ensure_ascii=False)
+            )
+            raise RuntimeError(str(err_msg))
+        if isinstance(structured, dict):
+            return structured
+        # Fallback: parse first text content block
+        content = result.get("content")
+        if isinstance(content, list) and content and isinstance(content[0], dict):
+            text = content[0].get("text", "")
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, dict):
+                    return parsed
+            except ValueError:
+                return {"text": text}
+        return {"ok": True}
 
 
-def _shell_quote_powershell(args: list[str]) -> str:
-    if not args:
-        return ""
-    quoted = []
-    for a in args:
-        if re.fullmatch(r"[A-Za-z0-9_./:=+\\-]+", a):
-            quoted.append(a)
-        else:
-            quoted.append("'" + a.replace("'", "''") + "'")
-    return "& " + " ".join(quoted)
-
-
-def _safe_save_path(path_str: str, repo_root: Path) -> Path:
-    path = Path(path_str)
-    if not path.is_absolute():
-        path = (repo_root / path).resolve()
-    else:
-        path = path.resolve()
-    for part in path.parts:
-        if part.lower() == ".codex":
-            raise ValueError("Refusing to write inside restricted .codex directory")
-    return path
-
+# ----------------------------------------------------------------------
+# FsimMcpServer (12-tool Live Scenario + Live Viewer Control MCP Server)
+# ----------------------------------------------------------------------
 
 class FsimMcpServer:
-    """In-process and stdio JSON-RPC 2.0 MCP server for Super-DDCCSS-WWorld."""
+    """In-process, stdio, and HTTP JSON-RPC 2.0 MCP server for Super-DDCCSS-WWorld."""
 
-    def __init__(self, repo_root: str | Path | None = None) -> None:
-        self.repo_root = _repo_root(repo_root)
-        self._aircraft_cache: list[dict[str, Any]] | None = None
+    def __init__(
+        self,
+        repo_root: str | Path | None = None,
+        scenarios_dir: str | Path | None = None,
+        viewer_url: str | None = None,
+        viewer_port: int | None = None,
+        headless_only: bool = False,
+    ) -> None:
+        self.repo_root = _assert_not_restricted(_repo_root(repo_root))
+        self._explicit_scenarios_dir = scenarios_dir is not None
+        self.scenarios_dir = _assert_not_restricted(
+            Path(scenarios_dir) if scenarios_dir else (self.repo_root / "scenarios")
+        )
+        self.headless_only = headless_only or os.environ.get("FSIM_MCP_HEADLESS", "").strip() in ("1", "true", "yes")
+        self.viewer_url = _resolve_viewer_url(viewer_url=viewer_url, viewer_port=viewer_port)
+        self._proxy = _ViewerProxyClient(self.viewer_url)
+        self._platform_cache: list[dict[str, Any]] | None = None
 
-    def _catalog(self) -> list[dict[str, Any]]:
-        if self._aircraft_cache is None:
-            self._aircraft_cache = _load_aircraft_catalog(self.repo_root)
-        return self._aircraft_cache
+    def _platforms(self) -> list[dict[str, Any]]:
+        if self._platform_cache is None:
+            self._platform_cache = _load_platform_catalog(self.repo_root)
+        return self._platform_cache
+
+    def _viewer_status_if_matching(self, require_same_scenarios_dir: bool = True) -> dict[str, Any] | None:
+        if self.headless_only:
+            return None
+        status = self._proxy.probe_status()
+        if status is None:
+            return None
+        if require_same_scenarios_dir:
+            remote_dir = status.get("scenarios_dir")
+            if isinstance(remote_dir, str) and remote_dir:
+                try:
+                    if Path(remote_dir).resolve() != self.scenarios_dir.resolve():
+                        return None
+                except OSError:
+                    pass
+        return status
 
     def tool_definitions(self) -> list[dict[str, Any]]:
         return [
             {
-                "name": "fsim_list_aircraft",
+                "name": "scenario_list",
                 "description": (
-                    "List all 35 aircraft in Super-DDCCSS-WWorld with factual roles, payload fits, "
-                    "loadouts, carrier CATOBAR/VTOL applicability, aerial refueling, AWACS relay, EW, and airdrop capabilities."
+                    "List all executable Python Live Scenarios (scenarios/<id>/scenario.py) with metadata, "
+                    "derived child replay count, and live running flag. Never exposes standalone orphan replays."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "tag": {"type": "string", "description": "Optional tag filter (case-insensitive)."},
+                        "search": {
+                            "type": "string",
+                            "description": "Optional substring filter matching scenario id, title, description, or tags.",
+                        },
+                    },
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "scenario_get",
+                "description": (
+                    "Get full metadata, complete Python source code of scenarios/<scenario_id>/scenario.py, "
+                    "and its strictly nested child derived_runs list."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scenario_id": {
+                            "type": "string",
+                            "description": "Live Scenario identifier (directory slug under scenarios/).",
+                        },
+                    },
+                    "required": ["scenario_id"],
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "scenario_create",
+                "description": (
+                    "Validate Python syntax, create scenarios/<id>/scenario.py, notify the open Viewer so its "
+                    "built-in Live Scenario List updates immediately, and optionally start 1x real-time calculation."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {
+                            "type": "string",
+                            "description": "Unique Live Scenario slug ([A-Za-z0-9][A-Za-z0-9_-]{0,63}).",
+                        },
+                        "python_code": {
+                            "type": "string",
+                            "description": "Complete Python source code for scenarios/<id>/scenario.py (must pass Python AST check and define setup(sim)).",
+                        },
+                        "overwrite": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "Allow overwriting an existing scenario_id (default: false).",
+                        },
+                        "run_immediately": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "Immediately start 1x real-time calculation after creation (default: false).",
+                        },
+                        "seed": {
+                            "type": "integer",
+                            "description": "Optional deterministic seed when run_immediately is true.",
+                        },
+                        "record_derived_replay": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "Record a child derived replay under scenarios/<id>/runs/ when run_immediately is true.",
+                        },
+                        "view_mode": {
+                            "type": "string",
+                            "enum": ["realistic", "tacview"],
+                            "description": "Optional Viewer observation mode when run_immediately is true.",
+                        },
+                    },
+                    "required": ["id", "python_code"],
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "scenario_update",
+                "description": (
+                    "Syntax-validate and update scenarios/<scenario_id>/scenario.py, notify the open Viewer to "
+                    "reload the editor buffer and list, and optionally restart real-time calculation."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scenario_id": {"type": "string", "description": "Existing Live Scenario identifier."},
+                        "python_code": {
+                            "type": "string",
+                            "description": "Updated Python source code for scenarios/<scenario_id>/scenario.py.",
+                        },
+                        "restart_live": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "Immediately restart live 1x calculation after saving (default: false).",
+                        },
+                        "seed": {
+                            "type": "integer",
+                            "description": "Optional deterministic seed when restart_live is true.",
+                        },
+                        "record_derived_replay": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "Record a derived child replay when restart_live is true.",
+                        },
+                        "view_mode": {
+                            "type": "string",
+                            "enum": ["realistic", "tacview"],
+                            "description": "Optional Viewer observation mode when restart_live is true.",
+                        },
+                    },
+                    "required": ["scenario_id", "python_code"],
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "scenario_delete",
+                "description": (
+                    "Delete scenarios/<scenario_id>/ completely (including all derived child runs/ so zero "
+                    "orphan replays remain) and notify the open Viewer."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scenario_id": {
+                            "type": "string",
+                            "description": "Live Scenario identifier to delete along with all derived child runs/.",
+                        },
+                    },
+                    "required": ["scenario_id"],
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "scenario_run_live",
+                "description": (
+                    "Command the open Viewer to immediately start 1x real-time calculation of scenario_id "
+                    "(with optional seed and derived child replay recording). When the Viewer is not open, "
+                    "executes bounded headless verification ticks and reports structured status."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scenario_id": {"type": "string", "description": "Live Scenario identifier to execute."},
+                        "seed": {
+                            "type": "integer",
+                            "description": "Optional integer seed; omit for fresh random seed variance.",
+                        },
+                        "record_derived_replay": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "Record a derived child replay strictly inside scenarios/<scenario_id>/runs/.",
+                        },
+                        "view_mode": {
+                            "type": "string",
+                            "enum": ["realistic", "tacview"],
+                            "description": "Observation mode ('realistic' default or 'tacview').",
+                        },
+                        "headless_steps": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Bounded ticks used only when Viewer is closed (headless verification).",
+                        },
+                        "headless_duration_s": {
+                            "type": "number",
+                            "minimum": 0.05,
+                            "description": "Bounded simulated seconds used only when Viewer is closed.",
+                        },
+                    },
+                    "required": ["scenario_id"],
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "live_sim_control",
+                "description": (
+                    "Inspect status or control the currently running real-time simulation and open Viewer "
+                    "(status/pause/resume/step/stop/restart_new_seed/follow_entity/set_view_mode/set_environment/send_scenario_command)."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": [
+                                "status",
+                                "pause",
+                                "resume",
+                                "step",
+                                "stop",
+                                "restart_new_seed",
+                                "follow_entity",
+                                "set_view_mode",
+                                "set_environment",
+                                "send_scenario_command",
+                            ],
+                            "description": "Live simulation or Viewer control action.",
+                        },
+                        "params": {
+                            "type": "object",
+                            "description": "Optional action parameters.",
+                        },
+                    },
+                    "required": ["action"],
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "scenario_replay_child_run",
+                "description": (
+                    "Play back a specific derived child replay run_id strictly belonging to scenario_id in the open Viewer."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scenario_id": {"type": "string", "description": "Parent Live Scenario identifier."},
+                        "run_id": {
+                            "type": "string",
+                            "description": "Derived child replay run_id under scenarios/<scenario_id>/runs/.",
+                        },
+                        "view_mode": {
+                            "type": "string",
+                            "enum": ["realistic", "tacview"],
+                            "description": "Optional Viewer observation mode.",
+                        },
+                    },
+                    "required": ["scenario_id", "run_id"],
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "scenario_delete_child_run",
+                "description": (
+                    "Delete a specific derived child replay run_id (and its companion sidecars) belonging to "
+                    "scenario_id and notify the open Viewer."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scenario_id": {"type": "string", "description": "Parent Live Scenario identifier."},
+                        "run_id": {
+                            "type": "string",
+                            "description": "Derived child replay run_id to delete from scenarios/<scenario_id>/runs/.",
+                        },
+                    },
+                    "required": ["scenario_id", "run_id"],
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "catalog_platforms",
+                "description": (
+                    "Dynamically inspect aircraft/* for all 35+ aircraft IDs, roles, carrier applicability, "
+                    "factual refueling hardware (boom/drogue/none), tanker delivery methods, payloads, and loadouts."
                 ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "role": {
                             "type": "string",
-                            "description": "Optional role filter (e.g. fighter, tanker, awacs, carrier_catobar, bomber, airlift, electronic_warfare, rotorcraft, uav).",
+                            "description": "Optional role filter (e.g. fighter, tanker, awacs, carrier_catobar, bomber, airlift, electronic_warfare, isr_recon, rotorcraft, uav).",
                         },
-                        "carrier_capable": {
-                            "type": "boolean",
-                            "description": "Optional filter for carrier-capable aircraft (CATOBAR or ship-deck VTOL).",
+                        "carrier_capable": {"type": "boolean", "description": "Filter by carrier capability."},
+                        "tanker_capable": {"type": "boolean", "description": "Filter by aerial refueling tankers."},
+                        "refuel_hardware": {
+                            "type": "string",
+                            "enum": ["boom", "drogue", "none"],
+                            "description": "Filter by factual receiver aerial refueling hardware.",
                         },
-                        "tanker_capable": {
+                        "include_details": {
                             "type": "boolean",
-                            "description": "Optional filter for aerial refueling tankers (KC-135R, KC-46A).",
-                        },
-                        "include_payload_details": {
-                            "type": "boolean",
+                            "default": True,
                             "description": "Include per-payload card details and loadouts (default: true).",
-                            "default": True,
                         },
                     },
                     "additionalProperties": False,
                 },
             },
             {
-                "name": "fsim_list_scenarios",
+                "name": "catalog_carriers",
                 "description": (
-                    "List all declarative fsim.scenario.v1 mission scenarios in scenarios/ with zh-CN and English "
-                    "titles, summaries, recommended view mode (realistic or tacview), aircraft counts, and carrier counts."
+                    "Inspect all 6 operational USN & PLAN aircraft carrier presets (CV-16, CV-17, CV-18, "
+                    "CVN-68, CVN-76, CVN-78) with exact deck geometry, launch systems, and arresting wires."
                 ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "scenarios_dir": {
+                        "navy": {"type": "string", "enum": ["USN", "PLAN"], "description": "Optional navy filter."},
+                        "launch_system": {
                             "type": "string",
-                            "description": "Optional path to a scenarios directory (defaults to repo scenarios/).",
-                        },
-                        "view_mode": {
-                            "type": "string",
-                            "enum": ["realistic", "tacview"],
-                            "description": "Optional filter by recommended_view_mode.",
+                            "enum": ["steam_catapult", "emals", "stobar_ski_jump"],
+                            "description": "Optional launch system filter.",
                         },
                     },
                     "additionalProperties": False,
                 },
             },
             {
-                "name": "fsim_author_scenario",
+                "name": "get_python_api_guide",
                 "description": (
-                    "Construct, validate, and optionally save a declarative fsim.scenario.v1 JSON scenario from "
-                    "structured AI-agent parameters or a raw spec dictionary. Checks schema rules and verifies "
-                    "aircraft types against the 35-aircraft catalog."
+                    "Return the complete fsim.live_scenario Python API cheatsheet, factual refueling/carrier "
+                    "rules, and runnable scenario.py template so AI agents write valid live scenarios on the first try."
                 ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "spec": {
-                            "type": "object",
-                            "description": "Optional complete fsim.scenario.v1 object to validate and optionally save.",
-                        },
-                        "id": {"type": "string", "description": "Scenario identifier slug (e.g. custom_bvr_2v2)."},
-                        "title_zh": {"type": "string", "description": "Simplified Chinese display title for Viewer Scenario Hub."},
-                        "title_en": {"type": "string", "description": "English scenario title."},
-                        "summary_zh": {"type": "string", "description": "Simplified Chinese summary for Viewer Scenario Hub."},
-                        "summary_en": {"type": "string", "description": "English scenario summary."},
-                        "category_zh": {"type": "string", "description": "Optional zh-CN category label."},
-                        "recommended_view_mode": {
+                        "topic": {
                             "type": "string",
-                            "enum": ["realistic", "tacview"],
-                            "default": "realistic",
-                        },
-                        "duration_s": {"type": "number", "default": 120.0},
-                        "seed": {"type": "integer", "default": 42},
-                        "weather_preset": {
-                            "type": "string",
-                            "enum": ["clear", "few", "scattered", "broken", "overcast", "rain"],
-                            "default": "scattered",
-                        },
-                        "sea_state": {"type": "number", "default": 2},
-                        "wind_speed_ms": {"type": "number", "default": 4.0},
-                        "wind_from_deg": {"type": "number", "default": 270.0},
-                        "aircraft": {
-                            "type": "array",
-                            "items": {"type": "object"},
-                            "description": "List of aircraft entries (callsign, type, side, latitude_deg, longitude_deg, altitude_msl_m, airspeed_ms, ...).",
-                        },
-                        "carriers": {
-                            "type": "array",
-                            "items": {"type": "object"},
-                            "description": "Optional list of CVN carrier specs.",
-                        },
-                        "datalinks": {
-                            "type": "array",
-                            "items": {"type": "object"},
-                            "description": "Optional list of tactical datalink networks.",
-                        },
-                        "c2_roles": {
-                            "type": "array",
-                            "items": {"type": "object"},
-                            "description": "Optional list of C2 role bindings.",
-                        },
-                        "save_path": {
-                            "type": "string",
-                            "description": "Optional filesystem path where the validated JSON scenario will be written.",
-                        },
-                    },
-                    "additionalProperties": True,
-                },
-            },
-            {
-                "name": "fsim_run_scenario",
-                "description": (
-                    "Run a fsim.scenario.v1 scenario headlessly via fsim.arena (strict Agent isolation, no GUI), "
-                    "optionally record an .fsrec flight recording (plus .tact and .carriers.json sidecars), and "
-                    "return structured tactical telemetry (kills, hits, fuel transferred, carrier traps, catapult "
-                    "launches, detections, C2/Peer events)."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "scenario": {
-                            "description": "Scenario ID (e.g. bvr_1v1_fox3, carrier_case1_ops, tanker_refuel_wing), path to .json, or inline fsim.scenario.v1 object.",
-                        },
-                        "steps": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "description": "Number of simulation steps to run (takes precedence over duration_s).",
-                        },
-                        "duration_s": {
-                            "type": "number",
-                            "minimum": 0.01,
-                            "description": "Simulated duration in seconds (default 5.0 if steps is omitted).",
-                        },
-                        "record_path": {
-                            "type": "string",
-                            "description": "Optional output path for .fsrec recording (also writes .tact and .carriers.json when applicable).",
-                        },
-                        "weather_override": {
-                            "type": "string",
-                            "enum": ["clear", "few", "scattered", "broken", "overcast", "rain"],
-                        },
-                        "loadout_override": {"type": "string"},
-                        "seed_override": {"type": "integer"},
-                        "scenarios_dir": {"type": "string"},
-                        "python_path": {
-                            "type": "string",
-                            "description": "Optional path to staged build/<preset>/python directory.",
-                        },
-                    },
-                    "required": ["scenario"],
-                    "additionalProperties": False,
-                },
-            },
-            {
-                "name": "fsim_viewer_launch_args",
-                "description": (
-                    "Generate exact CLI arguments and shell commands to open flightsim-viewer in Realistic or "
-                    "Tacview mode on a recorded .fsrec file, a declarative scenario, or the interactive Scenario Hub. "
-                    "Does not launch a GUI process."
-                ),
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "target": {
-                            "type": "string",
-                            "description": "Path to .fsrec replay, scenario .json, or scenario ID. Omit to launch --hub.",
-                        },
-                        "view_mode": {
-                            "type": "string",
-                            "enum": ["realistic", "tacview"],
-                            "default": "realistic",
-                        },
-                        "overlays": {
-                            "type": "string",
-                            "description": "Optional tactical overlays flag (e.g. all, none, radar,weapon,link,missile).",
-                        },
-                        "speed": {
-                            "type": "number",
-                            "default": 1.0,
-                            "description": "Replay speed multiplier (default 1.0 real-time).",
-                        },
-                        "camera": {
-                            "type": "string",
-                            "enum": ["chase", "orbit", "overview", "free"],
-                        },
-                        "fullscreen": {
-                            "type": "boolean",
-                            "default": True,
-                        },
-                        "window": {
-                            "type": "string",
-                            "description": "Optional WxH window size when fullscreen is false (e.g. 1920x1080).",
-                        },
-                        "preset": {
-                            "type": "string",
-                            "description": "Optional CMake preset name (default auto-detects ucrt64-release).",
+                            "enum": ["all", "lifecycle", "carriers", "aircraft", "behaviors", "commands", "example"],
+                            "default": "all",
+                            "description": "Section of the fsim.live_scenario Python authoring reference to return.",
                         },
                     },
                     "additionalProperties": False,
@@ -600,15 +1219,390 @@ class FsimMcpServer:
         ]
 
     # ------------------------------------------------------------------
-    # Tool implementations
+    # Tool implementations (Viewer-proxy first, headless fallback)
     # ------------------------------------------------------------------
 
-    def tool_list_aircraft(self, args: dict[str, Any]) -> dict[str, Any]:
-        catalog = self._catalog()
+    def tool_scenario_list(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._viewer_status_if_matching(require_same_scenarios_dir=True) is not None:
+            return self._proxy.call_tool("scenario_list", args)
+
+        tag_filter = str(args.get("tag") or "").strip().lower()
+        search_filter = str(args.get("search") or "").strip().lower()
+        rows: list[dict[str, Any]] = []
+        for item in _scan_live_scenarios(self.scenarios_dir):
+            if tag_filter and not any(t.lower() == tag_filter for t in item["tags"]):
+                continue
+            if search_filter:
+                hay = " ".join([item["id"], item["title"], item["description"], *item["tags"]]).lower()
+                if search_filter not in hay:
+                    continue
+            public_item = {k: v for k, v in item.items() if not k.startswith("_")}
+            rows.append(public_item)
+
+        return {
+            "count": len(rows),
+            "scenarios_dir": self.scenarios_dir.resolve().as_posix(),
+            "viewer_online": False,
+            "active_scenario_id": "",
+            "scenarios": rows,
+        }
+
+    def tool_scenario_get(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._viewer_status_if_matching(require_same_scenarios_dir=True) is not None:
+            return self._proxy.call_tool("scenario_get", args)
+
+        sid = str(args.get("scenario_id") or args.get("id") or "").strip()
+        if not is_valid_scenario_id(sid):
+            raise ValueError(f"Invalid scenario_id: {sid!r}")
+        sc_dir = _assert_not_restricted(self.scenarios_dir / sid)
+        script_path = sc_dir / "scenario.py"
+        if not script_path.is_file():
+            raise ValueError(f"Live Scenario not found: {sid!r}")
+
+        code = script_path.read_text(encoding="utf-8")
+        meta = parse_scenario_meta(code, sid)
+        derived_runs = _scan_child_runs(sc_dir, sid)
+        meta["script_path"] = script_path.resolve().as_posix()
+        meta["derived_run_count"] = len(derived_runs)
+        meta["is_currently_running"] = False
+
+        return {
+            "scenario_id": sid,
+            "script_path": script_path.resolve().as_posix(),
+            "is_currently_running": False,
+            "metadata": meta,
+            "python_code": code,
+            "derived_run_count": len(derived_runs),
+            "derived_runs": derived_runs,
+        }
+
+    def tool_scenario_create(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._viewer_status_if_matching(require_same_scenarios_dir=True) is not None:
+            return self._proxy.call_tool("scenario_create", args)
+
+        sid = str(args.get("id") or args.get("scenario_id") or "").strip()
+        if not is_valid_scenario_id(sid):
+            raise ValueError(f"Invalid scenario id (must match [A-Za-z0-9][A-Za-z0-9_-]{{0,63}}): {sid!r}")
+
+        python_code = args.get("python_code")
+        if not isinstance(python_code, str):
+            raise ValueError("python_code must be a string")
+        overwrite = bool(args.get("overwrite", False))
+        run_immediately = bool(args.get("run_immediately", False))
+
+        sc_dir = _assert_not_restricted(self.scenarios_dir / sid)
+        script_path = sc_dir / "scenario.py"
+        if not overwrite and script_path.exists():
+            raise ValueError(f"Live Scenario {sid!r} already exists (use scenario_update or overwrite=true)")
+
+        validate_scenario_python_code(python_code)
+
+        sc_dir.mkdir(parents=True, exist_ok=True)
+        (sc_dir / "runs").mkdir(parents=True, exist_ok=True)
+        tmp_path = sc_dir / f".scenario.py.tmp.{os.getpid()}"
+        tmp_path.write_text(python_code, encoding="utf-8")
+        os.replace(tmp_path, script_path)
+
+        meta = parse_scenario_meta(python_code, sid)
+        meta["script_path"] = script_path.resolve().as_posix()
+        meta["derived_run_count"] = len(_scan_child_runs(sc_dir, sid))
+        meta["is_currently_running"] = False
+
+        result: dict[str, Any] = {
+            "created": True,
+            "scenario_id": sid,
+            "script_path": script_path.resolve().as_posix(),
+            "syntax_validator": "python_ast",
+            "metadata": meta,
+            "viewer_notified": False,
+        }
+        if run_immediately:
+            run_args: dict[str, Any] = {"scenario_id": sid}
+            for k in ("seed", "record_derived_replay", "view_mode"):
+                if k in args and args[k] is not None:
+                    run_args[k] = args[k]
+            result["run_result"] = self.tool_scenario_run_live(run_args)
+        return result
+
+    def tool_scenario_update(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._viewer_status_if_matching(require_same_scenarios_dir=True) is not None:
+            return self._proxy.call_tool("scenario_update", args)
+
+        sid = str(args.get("scenario_id") or args.get("id") or "").strip()
+        if not is_valid_scenario_id(sid):
+            raise ValueError(f"Invalid scenario_id: {sid!r}")
+        sc_dir = _assert_not_restricted(self.scenarios_dir / sid)
+        script_path = sc_dir / "scenario.py"
+        if not script_path.is_file():
+            raise ValueError(f"Live Scenario not found: {sid!r}")
+
+        python_code = args.get("python_code")
+        if not isinstance(python_code, str):
+            raise ValueError("python_code must be a string")
+        validate_scenario_python_code(python_code)
+
+        tmp_path = sc_dir / f".scenario.py.tmp.{os.getpid()}"
+        tmp_path.write_text(python_code, encoding="utf-8")
+        os.replace(tmp_path, script_path)
+
+        meta = parse_scenario_meta(python_code, sid)
+        meta["script_path"] = script_path.resolve().as_posix()
+        meta["derived_run_count"] = len(_scan_child_runs(sc_dir, sid))
+        meta["is_currently_running"] = False
+
+        result: dict[str, Any] = {
+            "updated": True,
+            "scenario_id": sid,
+            "script_path": script_path.resolve().as_posix(),
+            "syntax_validator": "python_ast",
+            "metadata": meta,
+            "viewer_notified": False,
+        }
+        if bool(args.get("restart_live", False)):
+            run_args: dict[str, Any] = {"scenario_id": sid}
+            for k in ("seed", "record_derived_replay", "view_mode"):
+                if k in args and args[k] is not None:
+                    run_args[k] = args[k]
+            result["run_result"] = self.tool_scenario_run_live(run_args)
+        return result
+
+    def tool_scenario_delete(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._viewer_status_if_matching(require_same_scenarios_dir=True) is not None:
+            return self._proxy.call_tool("scenario_delete", args)
+
+        sid = str(args.get("scenario_id") or args.get("id") or "").strip()
+        if not is_valid_scenario_id(sid):
+            raise ValueError(f"Invalid scenario_id: {sid!r}")
+        sc_dir = _assert_not_restricted(self.scenarios_dir / sid)
+        script_path = sc_dir / "scenario.py"
+        if not script_path.is_file():
+            raise ValueError(f"Live Scenario not found: {sid!r}")
+
+        deleted_runs = len(_scan_child_runs(sc_dir, sid))
+        shutil.rmtree(sc_dir)
+        return {
+            "deleted": True,
+            "scenario_id": sid,
+            "deleted_child_runs": deleted_runs,
+            "viewer_notified": False,
+        }
+
+    def _run_headless_verification(
+        self,
+        sid: str,
+        script_path: Path,
+        args: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Run bounded headless verification ticks when flightsim-viewer.exe is offline."""
+        runner = self.repo_root / "tools" / "scenario_runner.py"
+        sdk_candidates = [
+            Path(os.environ["FSIM_PYTHON_DIR"]).resolve()
+            for _ in (0,)
+            if os.environ.get("FSIM_PYTHON_DIR")
+        ] + [
+            self.repo_root / "build" / "ucrt64-release" / "python",
+            self.repo_root / "build" / "ucrt64-headless" / "python",
+        ]
+        staged_sdk = next(
+            (c for c in sdk_candidates if (c / "fsim" / "_native.pyd").is_file() or (c / "fsim" / "_native.so").is_file()),
+            None,
+        )
+
+        seed_arg = args.get("seed")
+        record_replay = bool(args.get("record_derived_replay", False))
+        steps = int(args.get("headless_steps", 30)) if args.get("headless_steps") is not None else None
+        duration_s = float(args.get("headless_duration_s", 1.0)) if args.get("headless_duration_s") is not None else 1.0
+
+        if runner.is_file() and staged_sdk is not None:
+            cmd = [sys.executable, "-B", str(runner), str(script_path), "--headless"]
+            if seed_arg is not None:
+                cmd.extend(["--seed", str(int(seed_arg))])
+            if steps is not None:
+                cmd.extend(["--steps", str(max(1, steps))])
+            else:
+                cmd.extend(["--duration", f"{max(0.05, duration_s):g}"])
+
+            recorded_fsrec: Path | None = None
+            if record_replay:
+                runs_dir = script_path.parent / "runs"
+                runs_dir.mkdir(parents=True, exist_ok=True)
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+                seed_tag = f"seed{int(seed_arg)}" if seed_arg is not None else "rand"
+                run_id = f"run_{stamp}_{seed_tag}"
+                recorded_fsrec = runs_dir / f"{run_id}.fsrec"
+                cmd.extend(["--record-run", str(recorded_fsrec)])
+
+            env = os.environ.copy()
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            py_paths = [str(self.repo_root / "python"), str(staged_sdk)]
+            if env.get("PYTHONPATH"):
+                py_paths.append(env["PYTHONPATH"])
+            env["PYTHONPATH"] = os.pathsep.join(py_paths)
+            env.setdefault("FSIM_PYTHON_DIR", str(staged_sdk))
+
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=14, env=env, check=False)
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    f"Headless scenario_runner.py failed (exit {proc.returncode}): "
+                    f"{(proc.stderr or proc.stdout).strip()[:800]}"
+                )
+            return {
+                "started": True,
+                "mode": "headless_verification",
+                "viewer_online": False,
+                "executed_physics": True,
+                "scenario_id": sid,
+                "script_path": script_path.resolve().as_posix(),
+                "record_derived_replay": record_replay,
+                "recorded_fsrec": recorded_fsrec.resolve().as_posix() if recorded_fsrec and recorded_fsrec.is_file() else None,
+                "stdout": proc.stdout.strip()[:2000],
+            }
+
+        return {
+            "started": False,
+            "mode": "headless_validated_only",
+            "viewer_online": False,
+            "executed_physics": False,
+            "syntax_valid": True,
+            "scenario_id": sid,
+            "script_path": script_path.resolve().as_posix(),
+            "expected_viewer_endpoint": f"{self.viewer_url}/mcp",
+            "note": (
+                "Viewer is offline and native headless runner (tools/scenario_runner.py + staged fsim._native) "
+                "is not available in this environment. Open flightsim-viewer.exe for live 1x calculation or "
+                "build python_package for headless physics ticks."
+            ),
+        }
+
+    def tool_scenario_run_live(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._viewer_status_if_matching(require_same_scenarios_dir=True) is not None:
+            proxy_args = {
+                k: v for k, v in args.items()
+                if k in ("scenario_id", "seed", "record_derived_replay", "view_mode") and v is not None
+            }
+            return self._proxy.call_tool("scenario_run_live", proxy_args)
+
+        sid = str(args.get("scenario_id") or args.get("id") or "").strip()
+        if not is_valid_scenario_id(sid):
+            raise ValueError(f"Invalid scenario_id: {sid!r}")
+        sc_dir = _assert_not_restricted(self.scenarios_dir / sid)
+        script_path = sc_dir / "scenario.py"
+        if not script_path.is_file():
+            raise ValueError(f"Live Scenario not found: {sid!r}")
+        if args.get("view_mode") is not None and str(args["view_mode"]).lower() not in _VALID_VIEW_MODES:
+            raise ValueError(f"view_mode must be 'realistic' or 'tacview', got {args['view_mode']!r}")
+
+        code = script_path.read_text(encoding="utf-8")
+        validate_scenario_python_code(code)
+        return self._run_headless_verification(sid, script_path, args)
+
+    def tool_live_sim_control(self, args: dict[str, Any]) -> dict[str, Any]:
+        action = str(args.get("action") or "").strip().lower()
+        if not action:
+            raise ValueError("action is required")
+
+        if self._viewer_status_if_matching(require_same_scenarios_dir=False) is not None:
+            return self._proxy.call_tool("live_sim_control", args)
+
+        if action == "status":
+            return {
+                "viewer_online": False,
+                "mcp_endpoint": f"{self.viewer_url}/mcp",
+                "scenarios_dir": self.scenarios_dir.resolve().as_posix(),
+                "live_status": {
+                    "mode": "offline",
+                    "active_scenario_id": "",
+                    "paused": False,
+                    "sim_time_s": 0.0,
+                },
+            }
+
+        raise RuntimeError(
+            f"Cannot execute live_sim_control({action!r}): flightsim-viewer.exe is not running at {self.viewer_url}"
+        )
+
+    def tool_scenario_replay_child_run(self, args: dict[str, Any]) -> dict[str, Any]:
+        sid = str(args.get("scenario_id") or "").strip()
+        run_id = str(args.get("run_id") or "").strip()
+        if not is_valid_scenario_id(sid):
+            raise ValueError(f"Invalid scenario_id: {sid!r}")
+        if not is_valid_run_id(run_id):
+            raise ValueError(f"Invalid run_id: {run_id!r}")
+
+        if self._viewer_status_if_matching(require_same_scenarios_dir=True) is not None:
+            return self._proxy.call_tool("scenario_replay_child_run", args)
+
+        sc_dir = _assert_not_restricted(self.scenarios_dir / sid)
+        script_path = sc_dir / "scenario.py"
+        fsrec_path = sc_dir / "runs" / f"{run_id}.fsrec"
+        if not script_path.is_file():
+            raise ValueError(f"Parent Live Scenario not found (orphan replays are forbidden): {sid!r}")
+        if not fsrec_path.is_file():
+            raise ValueError(f"Derived child run {run_id!r} not found under scenario {sid!r}")
+
+        raise RuntimeError(
+            f"Derived child run {sid}/{run_id} verified at {fsrec_path.resolve().as_posix()}, "
+            f"but flightsim-viewer.exe is not running at {self.viewer_url} to play it back."
+        )
+
+    def tool_scenario_delete_child_run(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self._viewer_status_if_matching(require_same_scenarios_dir=True) is not None:
+            return self._proxy.call_tool("scenario_delete_child_run", args)
+
+        sid = str(args.get("scenario_id") or "").strip()
+        run_id = str(args.get("run_id") or "").strip()
+        if not is_valid_scenario_id(sid):
+            raise ValueError(f"Invalid scenario_id: {sid!r}")
+        if not is_valid_run_id(run_id):
+            raise ValueError(f"Invalid run_id: {run_id!r}")
+
+        sc_dir = _assert_not_restricted(self.scenarios_dir / sid)
+        script_path = sc_dir / "scenario.py"
+        runs_dir = sc_dir / "runs"
+        fsrec_path = runs_dir / f"{run_id}.fsrec"
+        if not script_path.is_file():
+            raise ValueError(f"Parent Live Scenario not found: {sid!r}")
+        if not fsrec_path.is_file():
+            raise ValueError(f"Derived child run {run_id!r} not found under scenario {sid!r}")
+
+        candidates = (
+            fsrec_path,
+            runs_dir / f"{run_id}.run.json",
+            Path(str(fsrec_path) + ".run.json"),
+            runs_dir / f"{run_id}.carriers.json",
+            Path(str(fsrec_path) + ".carriers.json"),
+            runs_dir / f"{run_id}.tact",
+            Path(str(fsrec_path) + ".tact"),
+            runs_dir / f"{run_id}.vfx",
+            Path(str(fsrec_path) + ".vfx"),
+            runs_dir / f"{run_id}.debris",
+            Path(str(fsrec_path) + ".debris"),
+            runs_dir / f"{run_id}.debrief.json",
+            Path(str(fsrec_path) + ".debrief.json"),
+            runs_dir / f"{run_id}.wdiag",
+            Path(str(fsrec_path) + ".wdiag"),
+        )
+        removed = 0
+        for p in candidates:
+            if p.is_file():
+                p.unlink()
+                removed += 1
+
+        return {
+            "deleted": True,
+            "scenario_id": sid,
+            "run_id": run_id,
+            "removed_files": removed,
+            "viewer_notified": False,
+        }
+
+    def tool_catalog_platforms(self, args: dict[str, Any]) -> dict[str, Any]:
+        catalog = self._platforms()
         role_filter = str(args.get("role") or "").strip().lower()
         carrier_filter = args.get("carrier_capable")
         tanker_filter = args.get("tanker_capable")
-        include_details = bool(args.get("include_payload_details", True))
+        refuel_filter = str(args.get("refuel_hardware") or "").strip().lower()
+        include_details = bool(args.get("include_details", True))
 
         matched: list[dict[str, Any]] = []
         for entry in catalog:
@@ -619,6 +1613,8 @@ class FsimMcpServer:
             if carrier_filter is not None and bool(entry["carrier_capable"]) != bool(carrier_filter):
                 continue
             if tanker_filter is not None and bool(entry["tanker_capable"]) != bool(tanker_filter):
+                continue
+            if refuel_filter and entry["refuel_hardware"] != refuel_filter:
                 continue
             if include_details:
                 matched.append(dict(entry))
@@ -631,331 +1627,26 @@ class FsimMcpServer:
         return {
             "count": len(matched),
             "total_catalog": len(catalog),
-            "aircraft": matched,
+            "platforms": matched,
         }
 
-    def tool_list_scenarios(self, args: dict[str, Any]) -> dict[str, Any]:
-        validator = _import_arena_validator(self.repo_root)
-        raw_dir = args.get("scenarios_dir")
-        sdir = Path(raw_dir).resolve() if raw_dir else (self.repo_root / "scenarios").resolve()
-        if not sdir.is_dir():
-            raise ValueError(f"Scenarios directory not found: {sdir}")
-        view_filter = str(args.get("view_mode") or "").strip().lower()
-
-        rows: list[dict[str, Any]] = []
-        for path in sorted(sdir.glob("*.json")):
-            try:
-                spec = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if validator.validate_spec_standalone(spec):
-                continue
-            vm = str(spec.get("recommended_view_mode", "realistic"))
-            if view_filter and vm.lower() != view_filter:
-                continue
-            sid = str(spec["id"])
-            en_title_fb, en_sum_fb = _SCENARIO_EN_FALLBACKS.get(sid, (sid, ""))
-            aircraft = spec.get("aircraft", []) or []
-            carriers = spec.get("carriers", []) or []
-            ac_types = sorted({str(a.get("type", "")) for a in aircraft})
-            has_tanker = any(
-                "kc135" in str(a.get("type", "")).lower() or "kc46" in str(a.get("type", "")).lower()
-                for a in aircraft
-            )
-            has_awacs = any(
-                "e3g" in str(a.get("type", "")).lower() or "e7a" in str(a.get("type", "")).lower()
-                for a in aircraft
-            )
-            rows.append({
-                "id": sid,
-                "file": path.name,
-                "path": str(path),
-                "title_zh": str(spec.get("title_zh", sid)),
-                "title_en": str(spec.get("title_en") or en_title_fb),
-                "category_zh": str(spec.get("category_zh", "")),
-                "summary_zh": str(spec.get("summary_zh", "")),
-                "summary_en": str(spec.get("summary_en") or en_sum_fb),
-                "recommended_view_mode": vm,
-                "duration_s": float(spec.get("duration_s", 180.0)),
-                "aircraft_count": len(aircraft),
-                "carrier_count": len(carriers),
-                "aircraft_types": ac_types,
-                "has_tanker": has_tanker,
-                "has_awacs": has_awacs,
-            })
-
+    def tool_catalog_carriers(self, args: dict[str, Any]) -> dict[str, Any]:
+        navy_filter = str(args.get("navy") or "").strip().lower()
+        launch_filter = str(args.get("launch_system") or "").strip().lower()
+        rows = [
+            dict(c)
+            for c in _CARRIER_CATALOG
+            if (not navy_filter or c["navy"].lower() == navy_filter)
+            and (not launch_filter or c["launch_system"].lower() == launch_filter)
+        ]
         return {
             "count": len(rows),
-            "scenarios_dir": str(sdir),
-            "scenarios": rows,
+            "total_presets": len(_CARRIER_CATALOG),
+            "carriers": rows,
         }
 
-    def tool_author_scenario(self, args: dict[str, Any]) -> dict[str, Any]:
-        validator = _import_arena_validator(self.repo_root)
-        known_ids = {row["id"] for row in self._catalog()}
-
-        if isinstance(args.get("spec"), dict):
-            spec = json.loads(json.dumps(args["spec"]))
-        else:
-            sid = str(args.get("id") or "custom_scenario").strip()
-            title_en = str(args.get("title_en") or sid).strip()
-            title_zh = str(args.get("title_zh") or title_en).strip()
-            summary_en = str(args.get("summary_en") or "").strip()
-            summary_zh = str(args.get("summary_zh") or summary_en).strip()
-            spec = {
-                "schema": "fsim.scenario.v1",
-                "id": sid,
-                "title_zh": title_zh,
-                "summary_zh": summary_zh,
-                "recommended_view_mode": str(args.get("recommended_view_mode") or "realistic"),
-                "duration_s": float(args.get("duration_s", 120.0)),
-                "seed": int(args.get("seed", 42)),
-                "environment": {
-                    "weather_preset": str(args.get("weather_preset") or "scattered"),
-                    "sea_state": float(args.get("sea_state", 2)),
-                    "wind_speed_ms": float(args.get("wind_speed_ms", 4.0)),
-                    "wind_from_deg": float(args.get("wind_from_deg", 270.0)),
-                },
-                "aircraft": list(args.get("aircraft") or []),
-            }
-            if args.get("title_en"):
-                spec["title_en"] = title_en
-            if args.get("summary_en"):
-                spec["summary_en"] = summary_en
-            if args.get("category_zh"):
-                spec["category_zh"] = str(args["category_zh"])
-            if args.get("carriers"):
-                spec["carriers"] = list(args["carriers"])
-            if args.get("datalinks"):
-                spec["datalinks"] = list(args["datalinks"])
-            if args.get("c2_roles"):
-                spec["c2_roles"] = list(args["c2_roles"])
-
-        # Normalize bare aircraft IDs ("f16c" -> "jsbsim:f16c") for ergonomic AI authoring.
-        if isinstance(spec.get("aircraft"), list):
-            for ac in spec["aircraft"]:
-                if isinstance(ac, dict) and isinstance(ac.get("type"), str):
-                    t = ac["type"].strip()
-                    if t and ":" not in t and t in known_ids:
-                        ac["type"] = f"jsbsim:{t}"
-
-        errors = list(validator.validate_spec_standalone(spec))
-
-        # Cross-check aircraft types against the 35-aircraft catalog.
-        if known_ids and isinstance(spec.get("aircraft"), list):
-            for i, ac in enumerate(spec["aircraft"]):
-                if not isinstance(ac, dict):
-                    continue
-                t = str(ac.get("type", "")).strip()
-                base = t.split(":", 1)[1] if t.startswith("jsbsim:") else t
-                if base and base not in known_ids:
-                    errors.append(f"aircraft[{i}].type {t!r} is not in the 35-aircraft catalog")
-
-        saved_path: str | None = None
-        if not errors and args.get("save_path"):
-            out = _safe_save_path(str(args["save_path"]), self.repo_root)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            saved_path = str(out)
-
-        return {
-            "valid": len(errors) == 0,
-            "errors": errors,
-            "saved_path": saved_path,
-            "spec": spec,
-        }
-
-    def tool_run_scenario(self, args: dict[str, Any]) -> dict[str, Any]:
-        scenario_arg = args.get("scenario")
-        if scenario_arg is None or (isinstance(scenario_arg, str) and not scenario_arg.strip()):
-            raise ValueError("scenario parameter is required")
-
-        try:
-            arena = _try_import_native_arena(self.repo_root, args.get("python_path"))
-        except Exception as exc:
-            raise RuntimeError(
-                f"Native fsim Python SDK is not available ({exc}). "
-                "Build python_package (e.g. fsim --preset ucrt64-release build --target python_package -- -j 3) "
-                "or pass python_path pointing to build/<preset>/python."
-            ) from exc
-
-        sdir = Path(args["scenarios_dir"]).resolve() if args.get("scenarios_dir") else (self.repo_root / "scenarios").resolve()
-        record_path_str = args.get("record_path")
-        record_path: Path | None = None
-        if record_path_str:
-            record_path = _safe_save_path(str(record_path_str), self.repo_root)
-            record_path.parent.mkdir(parents=True, exist_ok=True)
-
-        steps_opt = args.get("steps")
-        duration_opt = args.get("duration_s")
-        if steps_opt is not None:
-            steps = int(steps_opt)
-            if steps < 1:
-                raise ValueError("steps must be >= 1")
-            target_duration: float | None = None
-        else:
-            dur = float(duration_opt if duration_opt is not None else 5.0)
-            if not math.isfinite(dur) or dur <= 0.0:
-                raise ValueError("duration_s must be positive finite")
-            steps = 0
-            target_duration = dur
-
-        temp_spec_file: Path | None = None
-        try:
-            scenario_input: Any = scenario_arg
-            if isinstance(scenario_arg, dict):
-                validator = _import_arena_validator(self.repo_root)
-                errs = validator.validate_spec_standalone(scenario_arg)
-                if errs:
-                    raise ValueError("Invalid inline scenario spec: " + "; ".join(errs))
-                fd, tmp_name = tempfile.mkstemp(prefix="fsim_mcp_scen_", suffix=".json")
-                os.close(fd)
-                temp_spec_file = Path(tmp_name)
-                temp_spec_file.write_text(json.dumps(scenario_arg, ensure_ascii=False, indent=2), encoding="utf-8")
-                scenario_input = temp_spec_file
-
-            with arena.ArenaEnv(
-                scenario_input,
-                world_name="mcp-arena",
-                publish=False,
-                record_path=record_path,
-                weather_override=args.get("weather_override") or None,
-                loadout_override=args.get("loadout_override") or None,
-                seed_override=args.get("seed_override"),
-                scenarios_dir=sdir,
-            ) as env:
-                dt = max(1e-4, float(env.dt))
-                total_steps = steps if steps > 0 else max(1, int(math.ceil((target_duration or 5.0) / dt)))
-                done = False
-                steps_run = 0
-                chunk = min(30, total_steps)
-                while steps_run < total_steps and not done:
-                    batch = min(chunk, total_steps - steps_run)
-                    _obs, _debrief, done, _info = env.step(steps=batch)
-                    steps_run += batch
-                debrief = env.debrief()
-        finally:
-            if temp_spec_file is not None:
-                try:
-                    temp_spec_file.unlink(missing_ok=True)
-                except OSError:
-                    pass
-
-        sidecars: dict[str, str] = {}
-        if record_path is not None:
-            sidecars_candidates = (
-                ("fsrec", (record_path,)),
-                ("tact", (Path(str(record_path) + ".tact"), record_path.with_suffix(".tact"))),
-                ("carriers", (Path(str(record_path) + ".carriers.json"), record_path.with_suffix(".carriers.json"))),
-                ("debrief", (Path(str(record_path) + ".debrief.json"), record_path.with_suffix(".debrief.json"))),
-            )
-            for key, cands in sidecars_candidates:
-                for cand in cands:
-                    if cand.is_file():
-                        sidecars[key] = str(cand)
-                        break
-
-        result: dict[str, Any] = {
-            "scenario_id": debrief.get("scenario_id"),
-            "sim_time": debrief.get("sim_time"),
-            "steps_run": steps_run,
-            "done": bool(done),
-            "recording": bool(record_path is not None),
-            "record_path": str(record_path) if record_path is not None else None,
-            "sidecars": sidecars,
-            "kills": debrief.get("kills", []),
-            "kills_by_side": debrief.get("kills_by_side", {}),
-            "hits": debrief.get("hits", 0),
-            "weapons_released": debrief.get("weapons_released", 0),
-            "detections": debrief.get("detections", 0),
-            "c2_peer_events": debrief.get("c2_peer_events", 0),
-            "fuel_transferred_kg": debrief.get("fuel_transferred_kg", 0.0),
-            "refuel_status": debrief.get("refuel_status", []),
-            "carriers": debrief.get("carriers", []),
-            "traps_completed": debrief.get("traps_completed", 0),
-            "bolters": debrief.get("bolters", 0),
-            "catapult_launches": debrief.get("catapult_launches", 0),
-            "wires_caught": debrief.get("wires_caught", []),
-            "aircraft": debrief.get("aircraft", {}),
-        }
-        if record_path is not None and record_path.is_file():
-            result["viewer_launch_hint"] = self.tool_viewer_launch_args({
-                "target": str(record_path),
-                "view_mode": "realistic",
-            })
-        return result
-
-    def tool_viewer_launch_args(self, args: dict[str, Any]) -> dict[str, Any]:
-        view_mode = str(args.get("view_mode") or "realistic").strip().lower()
-        if view_mode not in ("realistic", "tacview"):
-            raise ValueError(f"view_mode must be 'realistic' or 'tacview', got {view_mode!r}")
-
-        exe, exe_exists = _detect_viewer_executable(self.repo_root, args.get("preset"))
-        argv: list[str] = [exe]
-        target = str(args.get("target") or "").strip()
-        target_kind = "hub"
-        sidecars_detected: dict[str, str] = {}
-
-        if not target:
-            argv.append("--hub")
-        elif target.lower().endswith(".fsrec"):
-            target_kind = "replay"
-            fsrec_path = Path(target)
-            if not fsrec_path.is_absolute():
-                fsrec_path = (self.repo_root / fsrec_path).resolve()
-            argv.extend(["--replay", str(fsrec_path)])
-            speed = float(args.get("speed", 1.0))
-            if speed != 1.0:
-                argv.extend(["--speed", f"{speed:g}"])
-            for key, cands in (
-                ("tact", (Path(str(fsrec_path) + ".tact"), fsrec_path.with_suffix(".tact"))),
-                ("carriers", (Path(str(fsrec_path) + ".carriers.json"), fsrec_path.with_suffix(".carriers.json"))),
-                ("debrief", (Path(str(fsrec_path) + ".debrief.json"), fsrec_path.with_suffix(".debrief.json"))),
-            ):
-                for cand in cands:
-                    if cand.is_file():
-                        sidecars_detected[key] = str(cand)
-                        break
-        else:
-            target_kind = "scenario"
-            scen_path = Path(target)
-            if not scen_path.is_file():
-                # Resolve by scenario ID in repo scenarios/
-                sdir = self.repo_root / "scenarios"
-                matched = None
-                if sdir.is_dir():
-                    for p in sorted(sdir.glob("*.json")):
-                        try:
-                            data = json.loads(p.read_text(encoding="utf-8"))
-                        except (OSError, ValueError):
-                            continue
-                        if data.get("id") == target or p.stem == target:
-                            matched = p.resolve()
-                            break
-                scen_path = matched if matched is not None else scen_path
-            argv.extend(["--scenario", str(scen_path)])
-
-        argv.extend(["--view-mode", view_mode])
-        if args.get("overlays"):
-            argv.extend(["--overlays", str(args["overlays"])])
-        if args.get("camera"):
-            argv.extend(["--camera", str(args["camera"])])
-        fullscreen = bool(args.get("fullscreen", True))
-        if fullscreen:
-            argv.append("--fullscreen")
-        elif args.get("window"):
-            argv.extend(["--window", str(args["window"])])
-
-        return {
-            "executable": exe,
-            "executable_exists": exe_exists,
-            "target_kind": target_kind,
-            "view_mode": view_mode,
-            "argv": argv,
-            "shell_command": _shell_quote_posix(argv),
-            "powershell_command": _shell_quote_powershell(argv),
-            "sidecars_detected": sidecars_detected,
-        }
+    def tool_get_python_api_guide(self, args: dict[str, Any]) -> dict[str, Any]:
+        return _build_python_api_guide(str(args.get("topic") or "all"))
 
     # ------------------------------------------------------------------
     # JSON-RPC 2.0 dispatcher
@@ -983,7 +1674,6 @@ class FsimMcpServer:
                 "error": {"code": JSONRPC_INVALID_REQUEST, "message": "Missing JSON-RPC method"},
             }
 
-        # Notifications do not produce a response.
         if method.startswith("notifications/"):
             return None
 
@@ -995,13 +1685,13 @@ class FsimMcpServer:
                 "id": req_id,
                 "result": {
                     "protocolVersion": proto,
-                    "capabilities": {"tools": {"listChanged": False}},
+                    "capabilities": {"tools": {"listChanged": True}},
                     "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                     "instructions": (
-                        "Super-DDCCSS-WWorld flight simulation MCP server. Use fsim_list_aircraft to inspect all "
-                        "35 JSBSim aircraft, fsim_list_scenarios to browse flagship missions, fsim_author_scenario "
-                        "to build/validate fsim.scenario.v1 specs, fsim_run_scenario to execute headlessly and collect "
-                        "tactical debrief telemetry, and fsim_viewer_launch_args for Realistic/Tacview playback commands."
+                        "Super-DDCCSS-WWorld Live Scenario MCP server & Viewer bridge. "
+                        "Live Python Scenarios (scenarios/<id>/scenario.py) are the single product entry; "
+                        "replays exist ONLY as derived child runs under scenarios/<id>/runs/*.fsrec. "
+                        "Call catalog_platforms, catalog_carriers, and get_python_api_guide before authoring scenarios."
                     ),
                 },
             }
@@ -1021,14 +1711,25 @@ class FsimMcpServer:
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
-                    "error": {"code": JSONRPC_INVALID_PARAMS, "message": "tools/call requires string 'name' and object 'arguments'"},
+                    "error": {
+                        "code": JSONRPC_INVALID_PARAMS,
+                        "message": "tools/call requires string 'name' and object 'arguments'",
+                    },
                 }
+
             dispatch = {
-                "fsim_list_aircraft": self.tool_list_aircraft,
-                "fsim_list_scenarios": self.tool_list_scenarios,
-                "fsim_author_scenario": self.tool_author_scenario,
-                "fsim_run_scenario": self.tool_run_scenario,
-                "fsim_viewer_launch_args": self.tool_viewer_launch_args,
+                "scenario_list": self.tool_scenario_list,
+                "scenario_get": self.tool_scenario_get,
+                "scenario_create": self.tool_scenario_create,
+                "scenario_update": self.tool_scenario_update,
+                "scenario_delete": self.tool_scenario_delete,
+                "scenario_run_live": self.tool_scenario_run_live,
+                "live_sim_control": self.tool_live_sim_control,
+                "scenario_replay_child_run": self.tool_scenario_replay_child_run,
+                "scenario_delete_child_run": self.tool_scenario_delete_child_run,
+                "catalog_platforms": self.tool_catalog_platforms,
+                "catalog_carriers": self.tool_catalog_carriers,
+                "get_python_api_guide": self.tool_get_python_api_guide,
             }
             fn = dispatch.get(tool_name)
             if fn is None:
@@ -1073,9 +1774,7 @@ class FsimMcpServer:
 # Dual-framing stdio transport (NDJSON + Content-Length)
 # ----------------------------------------------------------------------
 
-
 def _read_stdio_message(stdin_buf) -> tuple[bytes | None, str]:
-    """Read one JSON-RPC message from a binary stream. Returns (payload_bytes, framing)."""
     while True:
         line = stdin_buf.readline()
         if not line:
@@ -1083,13 +1782,11 @@ def _read_stdio_message(stdin_buf) -> tuple[bytes | None, str]:
         stripped = line.strip()
         if not stripped:
             continue
-        lower = stripped.lower()
-        if lower.startswith(b"content-length:"):
+        if stripped.lower().startswith(b"content-length:"):
             try:
                 length = int(stripped.split(b":", 1)[1].strip())
             except ValueError:
                 return b"", "content-length"
-            # Consume remaining headers until empty line.
             while True:
                 hdr = stdin_buf.readline()
                 if not hdr or hdr in (b"\r\n", b"\n"):
@@ -1102,8 +1799,7 @@ def _read_stdio_message(stdin_buf) -> tuple[bytes | None, str]:
 def _write_stdio_message(stdout_buf, response: dict[str, Any], framing: str) -> None:
     raw = json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if framing == "content-length":
-        header = f"Content-Length: {len(raw)}\r\n\r\n".encode("ascii")
-        stdout_buf.write(header)
+        stdout_buf.write(f"Content-Length: {len(raw)}\r\n\r\n".encode("ascii"))
         stdout_buf.write(raw)
     else:
         stdout_buf.write(raw + b"\n")
@@ -1143,19 +1839,121 @@ def serve_stdio(server: FsimMcpServer) -> int:
             _write_stdio_message(stdout_buf, reply, framing)
 
 
+def serve_http(server: FsimMcpServer, host: str = "127.0.0.1", port: int = DEFAULT_MCP_PORT) -> int:
+    """Optional standalone Streamable HTTP mode mirroring flightsim-viewer.exe's /mcp endpoint."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:  # noqa: ARG002
+            return
+
+        def _send_json(self, code: int, payload: Any) -> None:
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept, Mcp-Session-Id")
+            self.end_headers()
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path in ("/api/status", "/health"):
+                self._send_json(200, {
+                    "online": True,
+                    "server": SERVER_NAME,
+                    "version": SERVER_VERSION,
+                    "scenarios_dir": server.scenarios_dir.resolve().as_posix(),
+                    "mcp_endpoint": f"http://{host}:{httpd.server_port}/mcp",
+                })
+                return
+            if self.path == "/mcp":
+                self._send_json(200, {
+                    "online": True,
+                    "server": SERVER_NAME,
+                    "version": SERVER_VERSION,
+                    "transport": "streamable-http",
+                    "mcp_endpoint": f"http://{host}:{httpd.server_port}/mcp",
+                })
+                return
+            self._send_json(404, {"error": f"Not found: {self.path}"})
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b""
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except Exception:
+                self._send_json(400, {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": JSONRPC_PARSE_ERROR, "message": "Invalid JSON payload"},
+                })
+                return
+            if self.path == "/mcp":
+                if isinstance(body, list):
+                    replies = [r for item in body if (r := server.handle_message(item)) is not None]
+                    if not replies:
+                        self.send_response(202)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    self._send_json(200, replies)
+                    return
+                reply = server.handle_message(body)
+                if reply is None:
+                    self.send_response(202)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self._send_json(200, reply)
+                return
+            self._send_json(404, {"error": f"Not found: {self.path}"})
+
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Super-DDCCSS-WWorld MCP JSON-RPC 2.0 stdio server")
+    parser = argparse.ArgumentParser(description="Super-DDCCSS-WWorld Live Scenario MCP server & Viewer bridge")
     parser.add_argument("--repo-root", default=None, help="Explicit repository root path")
+    parser.add_argument("--scenarios-dir", default=None, help="Explicit scenarios/ directory path")
+    parser.add_argument("--viewer-url", default=None, help="Live Viewer MCP base URL (default: http://127.0.0.1:19540)")
+    parser.add_argument("--viewer-port", type=int, default=None, help="Live Viewer MCP port (default: FSIM_MCP_PORT or 19540)")
+    parser.add_argument("--headless-only", action="store_true", help="Do not probe/proxy to a running flightsim-viewer.exe")
+    parser.add_argument("--http", action="store_true", help="Serve Streamable HTTP instead of stdio")
+    parser.add_argument("--host", default="127.0.0.1", help="HTTP bind address for --http mode")
+    parser.add_argument("--port", type=int, default=DEFAULT_MCP_PORT, help="HTTP bind port for --http mode")
     parser.add_argument("--describe", action="store_true", help="Print server metadata and tool definitions as JSON and exit")
     args = parser.parse_args(argv)
 
-    server = FsimMcpServer(repo_root=args.repo_root)
+    server = FsimMcpServer(
+        repo_root=args.repo_root,
+        scenarios_dir=args.scenarios_dir,
+        viewer_url=args.viewer_url,
+        viewer_port=args.viewer_port,
+        headless_only=args.headless_only,
+    )
     if args.describe:
         print(json.dumps({
             "server": {"name": SERVER_NAME, "version": SERVER_VERSION},
+            "viewer_url": server.viewer_url,
             "tools": server.tool_definitions(),
         }, ensure_ascii=False, indent=2))
         return 0
+    if args.http:
+        return serve_http(server, host=args.host, port=args.port)
     return serve_stdio(server)
 
 

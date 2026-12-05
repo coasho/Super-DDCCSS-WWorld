@@ -1,42 +1,120 @@
-"""End-to-end JSON-RPC 2.0 stdio tests for tools/mcp/fsim_mcp_server.py."""
+"""End-to-end tests for the built-in Live Scenario MCP system:
+  - tools/mcp/fsim_mcp_server.py (stdio NDJSON + Content-Length + HTTP proxy)
+  - src/applications/viewer/ViewerControlServer.{h,cpp} (compiled & exercised live over HTTP /mcp, /api/status, /api/command)
+
+Covers:
+  - MCP JSON-RPC 2.0 handshake (initialize, notifications/initialized, ping, tools/list, tools/call)
+  - Full Live Scenario CRUD: create -> list -> get -> update -> run_live -> child runs -> replay/delete child run -> delete
+  - Strict zero-orphan replay invariant (orphan .fsrec files without scenario.py are never listed or runnable)
+  - Dynamic 35-aircraft platform catalog (with factual boom/drogue/none refueling hardware) & 6 USN/PLAN carrier presets
+  - fsim.live_scenario Python API guide + AST syntax validation
+  - Embedded C++ ViewerControlServer thread-safe pollPendingCommand / completeCommand round-trip + stdio transparent proxy
+"""
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 from pathlib import Path
+import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import textwrap
+import time
 import unittest
+import urllib.error
+import urllib.request
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 MCP_SERVER = REPO_ROOT / "tools" / "mcp" / "fsim_mcp_server.py"
-SCENARIOS_DIR = REPO_ROOT / "scenarios"
+VIEWER_SERVER_CPP = REPO_ROOT / "src" / "applications" / "viewer" / "ViewerControlServer.cpp"
+JSON_CPP = REPO_ROOT / "src" / "foundation" / "core" / "Json.cpp"
+
+EXPECTED_TOOLS = {
+    "scenario_list",
+    "scenario_get",
+    "scenario_create",
+    "scenario_update",
+    "scenario_delete",
+    "scenario_run_live",
+    "live_sim_control",
+    "scenario_replay_child_run",
+    "scenario_delete_child_run",
+    "catalog_platforms",
+    "catalog_carriers",
+    "get_python_api_guide",
+}
+
+SAMPLE_SCENARIO_V1 = textwrap.dedent(
+    '''\
+    """Unit test Live Scenario."""
+
+    SCENARIO_META = {
+        "title": "福建舰实时弹射测试",
+        "description": "实时 6-DOF 电磁弹射与回收测试想定。",
+        "tags": ["carrier", "cv18", "unittest"],
+        "origin_lat": 22.0,
+        "origin_lon": 115.0,
+        "local_solar_hour": 14.5,
+        "weather": "few",
+        "sea_state": 3,
+        "default_view": "realistic",
+    }
 
 
-def _detect_python_sdk_dir() -> Path | None:
-    candidates: list[Path] = []
-    if os.environ.get("FSIM_PYTHON_DIR"):
-        candidates.append(Path(os.environ["FSIM_PYTHON_DIR"]))
-    candidates.extend([
-        REPO_ROOT / "build" / "ucrt64-release" / "python",
-        REPO_ROOT / "build" / "ucrt64-headless" / "python",
-    ])
-    for c in candidates:
-        if (c / "fsim" / "_native.pyd").is_file() or (c / "fsim" / "_native.so").is_file():
-            return c
-    return None
+    def setup(sim):
+        sim.add_carrier("CV-18", lat=22.0, lon=115.0, heading_deg=30.0, speed_ms=12.0, sea_state=3)
+        sim.add_aircraft("shark-1", "jsbsim:fa18c", "blue", 22.001, 115.001, 30.0, 30.0, 72.0)
 
 
-def _run_mcp_session_ndjson(requests: list[dict], env_extra: dict[str, str] | None = None) -> list[dict]:
+    def on_step(sim, t, dt):
+        pass
+
+
+    def on_command(sim, cmd):
+        return {"ok": True, "cmd": cmd}
+    '''
+)
+
+SAMPLE_SCENARIO_V2 = textwrap.dedent(
+    '''\
+    SCENARIO_META = {
+        "title": "福建舰实时弹射测试 (修订版)",
+        "description": "更新为战术视图与四级海况。",
+        "tags": ("carrier", "cv18", "tacview"),
+        "origin_lat": 21.8,
+        "origin_lon": 115.4,
+        "local_solar_hour": 16.0,
+        "weather": "scattered",
+        "sea_state": 4,
+        "default_view": "tacview",
+    }
+
+
+    def setup(sim):
+        sim.add_carrier("CV-18", lat=21.8, lon=115.4, heading_deg=45.0, speed_ms=13.5, sea_state=4)
+    '''
+)
+
+
+def _run_mcp_session_ndjson(
+    requests: list[dict],
+    extra_args: list[str] | None = None,
+    env_extra: dict[str, str] | None = None,
+) -> list[dict]:
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     if env_extra:
         env.update(env_extra)
     stdin_payload = "".join(json.dumps(req, ensure_ascii=False) + "\n" for req in requests)
+    cmd = [sys.executable, "-B", str(MCP_SERVER), "--repo-root", str(REPO_ROOT)]
+    if extra_args:
+        cmd.extend(extra_args)
     proc = subprocess.run(
-        [sys.executable, "-B", str(MCP_SERVER), "--repo-root", str(REPO_ROOT)],
+        cmd,
         input=stdin_payload.encode("utf-8"),
         capture_output=True,
         check=False,
@@ -49,15 +127,21 @@ def _run_mcp_session_ndjson(requests: list[dict], env_extra: dict[str, str] | No
     return [json.loads(ln) for ln in lines]
 
 
-def _run_mcp_session_content_length(requests: list[dict]) -> list[dict]:
+def _run_mcp_session_content_length(
+    requests: list[dict],
+    extra_args: list[str] | None = None,
+) -> list[dict]:
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     chunks: list[bytes] = []
     for req in requests:
         body = json.dumps(req, ensure_ascii=False).encode("utf-8")
         chunks.append(f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body)
+    cmd = [sys.executable, "-B", str(MCP_SERVER), "--repo-root", str(REPO_ROOT)]
+    if extra_args:
+        cmd.extend(extra_args)
     proc = subprocess.run(
-        [sys.executable, "-B", str(MCP_SERVER), "--repo-root", str(REPO_ROOT)],
+        cmd,
         input=b"".join(chunks),
         capture_output=True,
         check=False,
@@ -86,276 +170,879 @@ def _run_mcp_session_content_length(requests: list[dict]) -> list[dict]:
     return out
 
 
-class TestFsimMcpServer(unittest.TestCase):
-    def test_initialize_tools_list_and_catalog_over_stdio(self) -> None:
-        responses = _run_mcp_session_ndjson([
+def _http_json(url: str, method: str = "GET", payload: Any = None, extra_headers: dict[str, str] | None = None):
+    data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {"Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json; charset=utf-8"
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, dict(resp.headers), (json.loads(raw) if raw.strip() else None)
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", "replace")
+        try:
+            body = json.loads(raw) if raw.strip() else None
+        except ValueError:
+            body = raw
+        return exc.code, dict(exc.headers), body
+
+
+def _plant_child_run(scenarios_dir: Path, scenario_id: str, run_id: str, seed: int = 42, duration_s: float = 18.5) -> Path:
+    runs_dir = scenarios_dir / scenario_id / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    fsrec = runs_dir / f"{run_id}.fsrec"
+    fsrec.write_bytes(b"FSREC_MOCK_DERIVED_RUN")
+    (runs_dir / f"{run_id}.run.json").write_text(
+        json.dumps(
             {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {"protocolVersion": "2024-11-05", "clientInfo": {"name": "unittest", "version": "1.0"}},
+                "scenario_id": scenario_id,
+                "run_id": run_id,
+                "created_at": "2026-12-05T14:40:00Z",
+                "seed": seed,
+                "duration_s": duration_s,
+                "script_sha256": "deadbeef",
             },
-            {"jsonrpc": "2.0", "method": "notifications/initialized"},
-            {"jsonrpc": "2.0", "id": 2, "method": "ping"},
-            {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
-            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "fsim_list_aircraft", "arguments": {}}},
-            {
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "tools/call",
-                "params": {"name": "fsim_list_aircraft", "arguments": {"carrier_capable": True}},
-            },
-            {
-                "jsonrpc": "2.0",
-                "id": 6,
-                "method": "tools/call",
-                "params": {"name": "fsim_list_aircraft", "arguments": {"tanker_capable": True}},
-            },
-            {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "fsim_list_scenarios", "arguments": {}}},
-        ])
-        by_id = {r["id"]: r for r in responses}
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    (runs_dir / f"{run_id}.carriers.json").write_text("{}", encoding="utf-8")
+    (runs_dir / f"{run_id}.tact").write_bytes(b"TACT")
+    return fsrec
 
-        # 1. initialize
-        init_res = by_id[1]["result"]
-        self.assertEqual(init_res["protocolVersion"], "2024-11-05")
-        self.assertEqual(init_res["serverInfo"]["name"], "fsim-mcp-server")
-        self.assertIn("tools", init_res["capabilities"])
 
-        # 2. ping
-        self.assertEqual(by_id[2]["result"], {})
-
-        # 3. tools/list
-        tools = by_id[3]["result"]["tools"]
-        tool_names = {t["name"] for t in tools}
-        self.assertEqual(
-            tool_names,
-            {
-                "fsim_list_aircraft",
-                "fsim_list_scenarios",
-                "fsim_author_scenario",
-                "fsim_run_scenario",
-                "fsim_viewer_launch_args",
-            },
-        )
-
-        # 4. fsim_list_aircraft (all 35 aircraft)
-        ac_res = by_id[4]["result"]
-        self.assertFalse(ac_res["isError"])
-        ac_data = ac_res["structuredContent"]
-        self.assertEqual(ac_data["total_catalog"], 35)
-        self.assertEqual(ac_data["count"], 35)
-        by_ac = {row["id"]: row for row in ac_data["aircraft"]}
-        self.assertTrue(by_ac["fa18c"]["carrier_capable"])
-        self.assertEqual(by_ac["fa18c"]["carrier_class"], "catobar")
-        self.assertTrue(by_ac["ea18g"]["carrier_capable"])
-        self.assertFalse(by_ac["f16c"]["carrier_capable"])
-        self.assertTrue(by_ac["kc135r"]["tanker_capable"])
-        self.assertIn("boom", by_ac["kc135r"]["refuel_methods"])
-        self.assertTrue(by_ac["kc46a"]["tanker_capable"])
-        self.assertIn("boom", by_ac["kc46a"]["refuel_methods"])
-        self.assertIn("drogue", by_ac["kc46a"]["refuel_methods"])
-        self.assertTrue(by_ac["e3g"]["awacs_relay"])
-        self.assertTrue(by_ac["c130j"]["airdrop_capable"])
-
-        # 5. carrier_capable filter
-        carrier_ids = {row["id"] for row in by_id[5]["result"]["structuredContent"]["aircraft"]}
-        self.assertIn("fa18c", carrier_ids)
-        self.assertIn("ea18g", carrier_ids)
-        self.assertNotIn("f16c", carrier_ids)
-
-        # 6. tanker_capable filter
-        tanker_ids = {row["id"] for row in by_id[6]["result"]["structuredContent"]["aircraft"]}
-        self.assertEqual(tanker_ids, {"kc135r", "kc46a"})
-
-        # 7. fsim_list_scenarios
-        sc_data = by_id[7]["result"]["structuredContent"]
-        self.assertEqual(sc_data["count"], 9)
-        sc_by_id = {s["id"]: s for s in sc_data["scenarios"]}
-        self.assertEqual(sc_by_id["carrier_case1_ops"]["carrier_count"], 1)
-        self.assertEqual(sc_by_id["plan_carrier_strike_group"]["carrier_count"], 3)
-        self.assertEqual(sc_by_id["fujian_cv18_emals_ops"]["carrier_count"], 1)
-        self.assertEqual(sc_by_id["usn_nimitz_ford_duel_ops"]["carrier_count"], 2)
-        self.assertTrue(sc_by_id["tanker_refuel_wing"]["has_tanker"])
-        self.assertTrue(sc_by_id["bvr_4v4_awacs_ew"]["has_awacs"])
-        self.assertTrue(sc_by_id["carrier_case1_ops"]["title_zh"])
-        self.assertTrue(sc_by_id["carrier_case1_ops"]["title_en"])
-
-    def test_content_length_framing_and_viewer_args(self) -> None:
-        responses = _run_mcp_session_content_length([
-            {"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
-            {
-                "jsonrpc": "2.0",
-                "id": 11,
-                "method": "tools/call",
-                "params": {
-                    "name": "fsim_viewer_launch_args",
-                    "arguments": {
-                        "target": "recordings/demo.fsrec",
-                        "view_mode": "tacview",
-                        "overlays": "all",
-                        "speed": 1.0,
-                        "fullscreen": True,
-                    },
-                },
-            },
-            {
-                "jsonrpc": "2.0",
-                "id": 12,
-                "method": "tools/call",
-                "params": {
-                    "name": "fsim_viewer_launch_args",
-                    "arguments": {"target": "tanker_refuel_wing", "view_mode": "realistic", "overlays": "none"},
-                },
-            },
-            {
-                "jsonrpc": "2.0",
-                "id": 13,
-                "method": "tools/call",
-                "params": {"name": "fsim_viewer_launch_args", "arguments": {"view_mode": "realistic"}},
-            },
-        ])
-        by_id = {r["id"]: r for r in responses}
-
-        r11 = by_id[11]["result"]["structuredContent"]
-        self.assertEqual(r11["target_kind"], "replay")
-        self.assertEqual(r11["view_mode"], "tacview")
-        self.assertIn("--replay", r11["argv"])
-        self.assertIn("tacview", r11["argv"])
-        self.assertIn("--fullscreen", r11["argv"])
-
-        r12 = by_id[12]["result"]["structuredContent"]
-        self.assertEqual(r12["target_kind"], "scenario")
-        self.assertIn("--scenario", r12["argv"])
-        self.assertTrue(any("04_tanker_refuel_wing.json" in a for a in r12["argv"]))
-
-        r13 = by_id[13]["result"]["structuredContent"]
-        self.assertEqual(r13["target_kind"], "hub")
-        self.assertIn("--hub", r13["argv"])
-
-    def test_author_scenario_valid_and_invalid(self) -> None:
+class TestFsimMcpServerHeadless(unittest.TestCase):
+    def test_initialize_tools_catalogs_and_python_guide_over_stdio(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            out_path = Path(tmp) / "authored_bvr.json"
-            responses = _run_mcp_session_ndjson([
-                {
-                    "jsonrpc": "2.0",
-                    "id": 20,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "fsim_author_scenario",
-                        "arguments": {
-                            "id": "mcp_authored_bvr",
-                            "title_zh": "MCP 自动编排超视距对抗",
-                            "title_en": "MCP Authored BVR Duel",
-                            "summary_zh": "由 MCP AI 代理生成的双机编队测试。",
-                            "recommended_view_mode": "tacview",
-                            "duration_s": 90.0,
-                            "weather_preset": "clear",
-                            "aircraft": [
-                                {
-                                    "callsign": "blue-1",
-                                    "type": "f16c",
-                                    "side": "blue",
-                                    "latitude_deg": 37.6,
-                                    "longitude_deg": -122.5,
-                                    "altitude_msl_m": 8000.0,
-                                    "heading_deg": 90.0,
-                                    "airspeed_ms": 250.0,
-                                    "fuel_fraction": 0.8,
-                                    "behavior": "bvr_patrol",
-                                },
-                                {
-                                    "callsign": "red-1",
-                                    "type": "jsbsim:su27s",
-                                    "side": "red",
-                                    "latitude_deg": 37.6,
-                                    "longitude_deg": -122.1,
-                                    "altitude_msl_m": 8000.0,
-                                    "heading_deg": 270.0,
-                                    "airspeed_ms": 250.0,
-                                    "fuel_fraction": 0.8,
-                                    "behavior": "bvr_patrol",
-                                },
-                            ],
-                            "save_path": str(out_path),
-                        },
-                    },
-                },
-                {
-                    "jsonrpc": "2.0",
-                    "id": 21,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "fsim_author_scenario",
-                        "arguments": {
-                            "id": "bad_aircraft_type",
-                            "aircraft": [
-                                {
-                                    "callsign": "ufo-1",
-                                    "type": "jsbsim:fictional_ufo",
-                                    "side": "blue",
-                                    "latitude_deg": 37.6,
-                                    "longitude_deg": -122.5,
-                                    "altitude_msl_m": 5000.0,
-                                    "airspeed_ms": 200.0,
-                                    "fuel_fraction": 0.8,
-                                    "behavior": "none",
-                                }
-                            ],
-                        },
-                    },
-                },
-            ])
-            by_id = {r["id"]: r for r in responses}
-            ok_data = by_id[20]["result"]["structuredContent"]
-            self.assertTrue(ok_data["valid"], ok_data["errors"])
-            self.assertEqual(ok_data["spec"]["aircraft"][0]["type"], "jsbsim:f16c")
-            self.assertTrue(out_path.is_file())
-            loaded = json.loads(out_path.read_text(encoding="utf-8"))
-            self.assertEqual(loaded["id"], "mcp_authored_bvr")
-
-            bad_data = by_id[21]["result"]["structuredContent"]
-            self.assertFalse(bad_data["valid"])
-            self.assertTrue(any("35-aircraft catalog" in e for e in bad_data["errors"]))
-
-    def test_run_scenario_headless_over_stdio(self) -> None:
-        sdk_dir = _detect_python_sdk_dir()
-        if sdk_dir is None:
-            self.skipTest("Native fsim._native extension not staged in this worktree")
-
-        with tempfile.TemporaryDirectory() as tmp:
-            rec_path = Path(tmp) / "mcp_run_carrier.fsrec"
             responses = _run_mcp_session_ndjson(
                 [
                     {
                         "jsonrpc": "2.0",
-                        "id": 30,
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "unittest", "version": "1.0"}},
+                    },
+                    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                    {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+                    {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+                    {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "catalog_platforms", "arguments": {}}},
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "tools/call",
+                        "params": {"name": "catalog_platforms", "arguments": {"refuel_hardware": "boom"}},
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 6,
+                        "method": "tools/call",
+                        "params": {"name": "catalog_platforms", "arguments": {"refuel_hardware": "drogue"}},
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 7,
+                        "method": "tools/call",
+                        "params": {"name": "catalog_carriers", "arguments": {}},
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 8,
+                        "method": "tools/call",
+                        "params": {"name": "catalog_carriers", "arguments": {"navy": "PLAN"}},
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 9,
+                        "method": "tools/call",
+                        "params": {"name": "get_python_api_guide", "arguments": {"topic": "all"}},
+                    },
+                ],
+                extra_args=["--scenarios-dir", tmp, "--headless-only"],
+            )
+        by_id = {r["id"]: r for r in responses}
+
+        self.assertEqual(by_id[1]["result"]["protocolVersion"], "2025-06-18")
+        self.assertEqual(by_id[1]["result"]["serverInfo"]["name"], "fsim-mcp-server")
+        self.assertEqual(by_id[2]["result"], {})
+
+        tools = by_id[3]["result"]["tools"]
+        self.assertEqual({t["name"] for t in tools}, EXPECTED_TOOLS)
+
+        # Platform catalog: all 35 aircraft with factual refueling hardware & carrier classes.
+        plat_data = by_id[4]["result"]["structuredContent"]
+        self.assertEqual(plat_data["total_catalog"], 35)
+        self.assertEqual(plat_data["count"], 35)
+        by_ac = {row["id"]: row for row in plat_data["platforms"]}
+        self.assertEqual(by_ac["f15c"]["refuel_hardware"], "boom")
+        self.assertEqual(by_ac["f35a"]["refuel_hardware"], "boom")
+        self.assertEqual(by_ac["fa18c"]["refuel_hardware"], "drogue")
+        self.assertEqual(by_ac["j20a"]["refuel_hardware"], "drogue")
+        self.assertEqual(by_ac["su27s"]["refuel_hardware"], "none")
+        self.assertEqual(by_ac["kc135r"]["refuel_hardware"], "none")
+        self.assertTrue(by_ac["kc135r"]["tanker_capable"])
+        self.assertIn("boom", by_ac["kc135r"]["tanker_methods"])
+        self.assertTrue(by_ac["kc46a"]["tanker_capable"])
+        self.assertIn("boom", by_ac["kc46a"]["tanker_methods"])
+        self.assertIn("drogue", by_ac["kc46a"]["tanker_methods"])
+        self.assertTrue(by_ac["fa18c"]["carrier_capable"])
+        self.assertFalse(by_ac["f16c"]["carrier_capable"])
+
+        boom_ids = {row["id"] for row in by_id[5]["result"]["structuredContent"]["platforms"]}
+        drogue_ids = {row["id"] for row in by_id[6]["result"]["structuredContent"]["platforms"]}
+        self.assertIn("f15c", boom_ids)
+        self.assertIn("f35a", boom_ids)
+        self.assertNotIn("fa18c", boom_ids)
+        self.assertIn("fa18c", drogue_ids)
+        self.assertIn("ea18g", drogue_ids)
+        self.assertNotIn("f35a", drogue_ids)
+
+        # All 6 US/Chinese carrier presets.
+        car_data = by_id[7]["result"]["structuredContent"]
+        self.assertEqual(car_data["total_presets"], 6)
+        car_by_id = {c["id"]: c for c in car_data["carriers"]}
+        self.assertEqual(set(car_by_id.keys()), {"CV-16", "CV-17", "CV-18", "CVN-68", "CVN-76", "CVN-78"})
+        self.assertEqual(car_by_id["CV-16"]["ski_jump_exit_angle_deg"], 14.0)
+        self.assertEqual(car_by_id["CV-17"]["ski_jump_exit_angle_deg"], 12.0)
+        self.assertEqual(car_by_id["CV-18"]["catapult_count"], 3)
+        self.assertEqual(car_by_id["CV-18"]["launch_system"], "emals")
+        self.assertEqual(car_by_id["CVN-78"]["catapult_count"], 4)
+        self.assertEqual(car_by_id["CVN-78"]["wire_count"], 3)
+        self.assertEqual(car_by_id["CVN-68"]["wire_count"], 4)
+
+        plan_ids = {c["id"] for c in by_id[8]["result"]["structuredContent"]["carriers"]}
+        self.assertEqual(plan_ids, {"CV-16", "CV-17", "CV-18"})
+
+        # Python API guide + example script.
+        guide = by_id[9]["result"]["structuredContent"]
+        self.assertEqual(guide["sdk_module"], "fsim.live_scenario")
+        self.assertIn("SCENARIO_META", guide["example_scenario_py"])
+        self.assertIn("def setup(sim):", guide["example_scenario_py"])
+
+    def test_full_crud_lifecycle_and_zero_orphan_rule(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sdir = Path(tmp)
+            # Plant orphan replays that MUST NEVER be exposed or runnable.
+            (sdir / "orphan_top.fsrec").write_bytes(b"ORPHAN")
+            orphan_dir = sdir / "orphan_no_script" / "runs"
+            orphan_dir.mkdir(parents=True)
+            (orphan_dir / "stray_run.fsrec").write_bytes(b"ORPHAN")
+
+            # Step 1: Reject bad syntax, missing setup(), traversal id; then create valid scenario.
+            r1 = _run_mcp_session_content_length(
+                [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
                         "method": "tools/call",
                         "params": {
-                            "name": "fsim_run_scenario",
+                            "name": "scenario_create",
+                            "arguments": {"id": "broken_syntax", "python_code": "def setup(sim:\n    pass\n"},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_create",
+                            "arguments": {"id": "missing_setup", "python_code": "SCENARIO_META = {'title': 'No Setup'}\n"},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_create",
+                            "arguments": {"id": "../escape", "python_code": SAMPLE_SCENARIO_V1},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_create",
+                            "arguments": {"id": "fujian_test", "python_code": SAMPLE_SCENARIO_V1},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "tools/call",
+                        "params": {"name": "scenario_list", "arguments": {}},
+                    },
+                ],
+                extra_args=["--scenarios-dir", str(sdir), "--headless-only"],
+            )
+            by_id = {r["id"]: r["result"] for r in r1}
+            self.assertTrue(by_id[1]["isError"])
+            self.assertIn("SyntaxError", by_id[1]["structuredContent"]["error"])
+            self.assertFalse((sdir / "broken_syntax").exists())
+            self.assertTrue(by_id[2]["isError"])
+            self.assertIn("def setup", by_id[2]["structuredContent"]["error"])
+            self.assertTrue(by_id[3]["isError"])
+            self.assertFalse(by_id[4]["isError"])
+            self.assertTrue((sdir / "fujian_test" / "scenario.py").is_file())
+
+            # Zero orphans exposed in scenario_list!
+            sc_list = by_id[5]["structuredContent"]
+            self.assertEqual(sc_list["count"], 1)
+            self.assertEqual(sc_list["scenarios"][0]["id"], "fujian_test")
+            self.assertEqual(sc_list["scenarios"][0]["title"], "福建舰实时弹射测试")
+            self.assertEqual(sc_list["scenarios"][0]["derived_run_count"], 0)
+
+            # Plant two derived child runs strictly under fujian_test/runs/
+            _plant_child_run(sdir, "fujian_test", "run_001", seed=42, duration_s=12.5)
+            _plant_child_run(sdir, "fujian_test", "run_002", seed=99, duration_s=24.0)
+
+            # Step 2: get, reject bad update (preserving original), valid update, run headless,
+            # reject orphan replay, delete one child run, then delete whole scenario (zero orphans left).
+            r2 = _run_mcp_session_ndjson(
+                [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 10,
+                        "method": "tools/call",
+                        "params": {"name": "scenario_get", "arguments": {"scenario_id": "fujian_test"}},
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 11,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_update",
+                            "arguments": {"scenario_id": "fujian_test", "python_code": "def setup(:\n"},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 12,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_update",
+                            "arguments": {"scenario_id": "fujian_test", "python_code": SAMPLE_SCENARIO_V2},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 13,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_run_live",
+                            "arguments": {"scenario_id": "fujian_test", "seed": 101},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 14,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_replay_child_run",
+                            "arguments": {"scenario_id": "orphan_no_script", "run_id": "stray_run"},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 15,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_delete_child_run",
+                            "arguments": {"scenario_id": "fujian_test", "run_id": "run_001"},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 16,
+                        "method": "tools/call",
+                        "params": {"name": "scenario_get", "arguments": {"scenario_id": "fujian_test"}},
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 17,
+                        "method": "tools/call",
+                        "params": {"name": "scenario_delete", "arguments": {"scenario_id": "fujian_test"}},
+                    },
+                ],
+                extra_args=["--scenarios-dir", str(sdir), "--headless-only"],
+            )
+            by_id2 = {r["id"]: r["result"] for r in r2}
+
+            got = by_id2[10]["structuredContent"]
+            self.assertEqual(got["derived_run_count"], 2)
+            self.assertEqual({r["run_id"] for r in got["derived_runs"]}, {"run_001", "run_002"})
+            self.assertIn("def setup(sim):", got["python_code"])
+
+            # Bad update rejected; valid update succeeded.
+            self.assertTrue(by_id2[11]["isError"])
+            self.assertFalse(by_id2[12]["isError"])
+            self.assertEqual(by_id2[12]["structuredContent"]["metadata"]["default_view"], "tacview")
+            self.assertEqual(by_id2[12]["structuredContent"]["metadata"]["sea_state"], 4)
+
+            # Headless run_live returns clean structured result (never errors on valid script).
+            self.assertFalse(by_id2[13]["isError"])
+            self.assertEqual(by_id2[13]["structuredContent"]["scenario_id"], "fujian_test")
+
+            # Orphan replay rejected explicitly.
+            self.assertTrue(by_id2[14]["isError"])
+            self.assertIn("orphan", by_id2[14]["structuredContent"]["error"].lower())
+
+            # Deleting child run removes .fsrec + sidecars while keeping run_002 & scenario.py.
+            self.assertFalse(by_id2[15]["isError"])
+            self.assertGreaterEqual(by_id2[15]["structuredContent"]["removed_files"], 4)
+            self.assertFalse((sdir / "fujian_test" / "runs" / "run_001.fsrec").exists())
+            self.assertFalse((sdir / "fujian_test" / "runs" / "run_001.carriers.json").exists())
+            self.assertEqual(by_id2[16]["structuredContent"]["derived_run_count"], 1)
+
+            # Deleting scenario removes entire folder including remaining child run_002 (zero orphans!).
+            self.assertFalse(by_id2[17]["isError"])
+            self.assertEqual(by_id2[17]["structuredContent"]["deleted_child_runs"], 1)
+            self.assertFalse((sdir / "fujian_test").exists())
+
+    def test_describe_and_offline_live_sim_control(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, "-B", str(MCP_SERVER), "--repo-root", str(REPO_ROOT), "--describe"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        desc = json.loads(proc.stdout)
+        self.assertEqual({t["name"] for t in desc["tools"]}, EXPECTED_TOOLS)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            responses = _run_mcp_session_ndjson(
+                [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": "live_sim_control", "arguments": {"action": "status"}},
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {"name": "live_sim_control", "arguments": {"action": "pause"}},
+                    },
+                ],
+                extra_args=["--scenarios-dir", tmp, "--headless-only"],
+            )
+            by_id = {r["id"]: r["result"] for r in responses}
+            self.assertFalse(by_id[1]["isError"])
+            self.assertFalse(by_id[1]["structuredContent"]["viewer_online"])
+            self.assertEqual(by_id[1]["structuredContent"]["live_status"]["mode"], "offline")
+            self.assertTrue(by_id[2]["isError"])
+            self.assertIn("not running", by_id[2]["structuredContent"]["error"])
+
+
+class TestEmbeddedCppViewerControlServer(unittest.TestCase):
+    """Compiles the real C++ ViewerControlServer.{h,cpp} into a lightweight mock-Viewer host
+    and verifies native Streamable HTTP `/mcp`, `/api/status`, `/api/command`, `pollPendingCommand` /
+    `completeCommand` synchronization, AND transparent stdio proxy from `fsim_mcp_server.py`."""
+
+    @staticmethod
+    def _find_cxx() -> str | None:
+        return shutil.which("g++") or shutil.which("clang++")
+
+    def test_embedded_cpp_server_http_mcp_and_stdio_proxy(self) -> None:
+        cxx = self._find_cxx()
+        if cxx is None:
+            self.skipTest("No C++20 compiler (g++/clang++) in PATH to compile ViewerControlServer harness")
+
+        harness_cpp = textwrap.dedent(
+            r"""
+            #include "applications/viewer/ViewerControlServer.h"
+            #include "foundation/core/Json.h"
+
+            #include <atomic>
+            #include <chrono>
+            #include <csignal>
+            #include <cstdio>
+            #include <filesystem>
+            #include <string>
+            #include <thread>
+
+            namespace {
+            std::atomic<bool> gStop{false};
+            void handleSig(int) { gStop.store(true); }
+            }
+
+            int main(int argc, char** argv) {
+                if (argc < 3) return 2;
+                std::signal(SIGINT, handleSig);
+                std::signal(SIGTERM, handleSig);
+
+                fsim::app::ViewerControlConfig cfg;
+                cfg.port = 0; // ephemeral loopback port
+                cfg.useEnvPortOverride = false;
+                cfg.repoRoot = argv[1];
+                cfg.scenariosDir = argv[2];
+                cfg.commandTimeoutMs = 3000;
+                cfg.notifyTimeoutMs = 1500;
+
+                fsim::app::ViewerControlServer server;
+                std::string err;
+                if (!server.start(cfg, &err)) {
+                    std::fprintf(stderr, "start failed: %s\n", err.c_str());
+                    return 3;
+                }
+
+                fsim::app::LiveRunStatusSnapshot st;
+                st.mode = "idle";
+                st.viewMode = "realistic";
+                st.weather = "few";
+                st.seaState = 3;
+                st.localSolarHour = 14.2;
+                st.entities = {"shark-1", "viper-1"};
+                st.entityCount = 2;
+                server.setLiveRunStatusSnapshot(st);
+
+                std::printf("READY %u\n", static_cast<unsigned>(server.boundPort()));
+                std::fflush(stdout);
+
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(14);
+                int reloadCount = 0;
+                int stepTotal = 0;
+
+                while (!gStop.load() && std::chrono::steady_clock::now() < deadline) {
+                    fsim::app::ViewerControlCommand cmd;
+                    while (server.pollPendingCommand(cmd)) {
+                        fsim::core::Json ack;
+                        ack.set("ok", true).set("kind", fsim::app::viewerCommandKindName(cmd.kind));
+
+                        switch (cmd.kind) {
+                        case fsim::app::ViewerCommandKind::ReloadScenarioRegistry:
+                            ++reloadCount;
+                            server.setScenarioListSnapshot(
+                                fsim::app::ViewerControlServer::scanScenariosDirectory(cfg.scenariosDir, st.activeScenarioId));
+                            ack.set("reload_count", reloadCount).set("scenario_id", cmd.scenarioId);
+                            break;
+                        case fsim::app::ViewerCommandKind::RunLiveScenario:
+                            st.mode = "live";
+                            st.activeScenarioId = cmd.scenarioId;
+                            st.activeScenarioTitle = cmd.scenarioId;
+                            st.activeChildRunId.clear();
+                            st.seed = cmd.seed >= 0 ? cmd.seed : 12345;
+                            st.recordingDerivedReplay = cmd.recordDerivedReplay;
+                            st.paused = false;
+                            st.simTimeS = 0.25;
+                            if (!cmd.viewMode.empty()) st.viewMode = cmd.viewMode;
+                            server.setLiveRunStatusSnapshot(st);
+                            ack.set("mode", "live").set("seed", static_cast<double>(st.seed));
+                            break;
+                        case fsim::app::ViewerCommandKind::ReplayChildRun:
+                            st.mode = "child_replay";
+                            st.activeScenarioId = cmd.scenarioId;
+                            st.activeChildRunId = cmd.childRunId;
+                            st.activeFsrecPath = cmd.fsrecPath;
+                            st.paused = false;
+                            if (!cmd.viewMode.empty()) st.viewMode = cmd.viewMode;
+                            server.setLiveRunStatusSnapshot(st);
+                            ack.set("mode", "child_replay").set("run_id", cmd.childRunId);
+                            break;
+                        case fsim::app::ViewerCommandKind::StopSession:
+                            st.mode = "idle";
+                            st.activeScenarioId.clear();
+                            st.activeChildRunId.clear();
+                            st.activeFsrecPath.clear();
+                            server.setLiveRunStatusSnapshot(st);
+                            ack.set("mode", "idle");
+                            break;
+                        case fsim::app::ViewerCommandKind::PauseResume:
+                            st.paused = (cmd.action == "pause");
+                            server.setLiveRunStatusSnapshot(st);
+                            ack.set("paused", st.paused);
+                            break;
+                        case fsim::app::ViewerCommandKind::StepFrame:
+                            stepTotal += cmd.stepCount;
+                            st.simTimeS += 0.016 * cmd.stepCount;
+                            server.setLiveRunStatusSnapshot(st);
+                            ack.set("step_total", stepTotal);
+                            break;
+                        case fsim::app::ViewerCommandKind::RestartNewSeed:
+                            st.seed = cmd.seed >= 0 ? cmd.seed : (st.seed + 1);
+                            st.simTimeS = 0.0;
+                            server.setLiveRunStatusSnapshot(st);
+                            ack.set("seed", static_cast<double>(st.seed));
+                            break;
+                        case fsim::app::ViewerCommandKind::FollowEntity:
+                            st.followSlot = cmd.followSlot >= 0 ? cmd.followSlot : 0;
+                            st.followEntityName = cmd.followEntity.empty() ? "shark-1" : cmd.followEntity;
+                            server.setLiveRunStatusSnapshot(st);
+                            ack.set("follow_entity", st.followEntityName);
+                            break;
+                        case fsim::app::ViewerCommandKind::SetViewMode:
+                            st.viewMode = cmd.viewMode;
+                            server.setLiveRunStatusSnapshot(st);
+                            ack.set("view_mode", st.viewMode);
+                            break;
+                        case fsim::app::ViewerCommandKind::SetEnvironment:
+                            if (!cmd.weather.empty()) st.weather = cmd.weather;
+                            if (cmd.seaState >= 0) st.seaState = cmd.seaState;
+                            if (cmd.localSolarHour >= 0.0) st.localSolarHour = cmd.localSolarHour;
+                            server.setLiveRunStatusSnapshot(st);
+                            ack.set("weather", st.weather).set("sea_state", st.seaState).set("local_solar_hour", st.localSolarHour);
+                            break;
+                        case fsim::app::ViewerCommandKind::ForwardScenarioCommand:
+                            ack.set("forwarded", cmd.scenarioCommand).set("target_entity", cmd.targetEntity);
+                            break;
+                        default:
+                            break;
+                        }
+                        server.completeCommand(cmd.commandId, ack.dump());
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+
+                server.stop();
+                return 0;
+            }
+            """
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            sdir = tmp_path / "scenarios"
+            sdir.mkdir()
+            harness_src = tmp_path / "harness.cpp"
+            harness_bin = tmp_path / ("viewer_mcp_harness.exe" if os.name == "nt" else "viewer_mcp_harness")
+            harness_src.write_text(harness_cpp, encoding="utf-8")
+
+            compile_cmd = [
+                cxx,
+                "-std=c++20",
+                "-O0",
+                "-Wall",
+                "-Wextra",
+                f"-I{REPO_ROOT / 'include'}",
+                f"-I{REPO_ROOT / 'src'}",
+                str(harness_src),
+                str(VIEWER_SERVER_CPP),
+                str(JSON_CPP),
+                "-o",
+                str(harness_bin),
+            ]
+            if os.name == "nt":
+                compile_cmd.append("-lws2_32")
+            else:
+                compile_cmd.append("-pthread")
+
+            env = os.environ.copy()
+            env.setdefault("TMP", str(tmp_path))
+            env.setdefault("TEMP", str(tmp_path))
+            comp = subprocess.run(compile_cmd, capture_output=True, text=True, timeout=20, env=env, check=False)
+            self.assertEqual(comp.returncode, 0, f"C++ compile failed:\n{comp.stderr}\n{comp.stdout}")
+
+            proc = subprocess.Popen(
+                [str(harness_bin), str(REPO_ROOT), str(sdir)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
+            try:
+                assert proc.stdout is not None
+                ready_line = proc.stdout.readline().strip()
+                self.assertTrue(ready_line.startswith("READY "), f"Unexpected harness output: {ready_line!r}")
+                port = int(ready_line.split()[1])
+                base_url = f"http://127.0.0.1:{port}"
+                mcp_url = f"{base_url}/mcp"
+
+                # 1. GET /api/status, GET /mcp (JSON vs SSE 405), OPTIONS /mcp (204)
+                code, _hdrs, st = _http_json(f"{base_url}/api/status")
+                self.assertEqual(code, 200)
+                self.assertTrue(st["online"])
+                self.assertEqual(st["mcp_endpoint"], mcp_url)
+
+                code, _hdrs, info = _http_json(mcp_url, method="GET")
+                self.assertEqual(code, 200)
+                self.assertEqual(info["transport"], "streamable-http")
+
+                code, _hdrs, _ = _http_json(mcp_url, method="GET", extra_headers={"Accept": "text/event-stream"})
+                self.assertEqual(code, 405)
+
+                code, _hdrs, _ = _http_json(mcp_url, method="OPTIONS")
+                self.assertEqual(code, 204)
+
+                # Plant orphan .fsrec files and verify C++ server never exposes or runs them.
+                (sdir / "stray_top.fsrec").write_bytes(b"ORPHAN")
+                orphan_runs = sdir / "orphan_cpp" / "runs"
+                orphan_runs.mkdir(parents=True)
+                (orphan_runs / "stray.fsrec").write_bytes(b"ORPHAN")
+
+                _, _, cpp_bad_syntax = _http_json(
+                    mcp_url,
+                    method="POST",
+                    payload={
+                        "jsonrpc": "2.0",
+                        "id": 90,
+                        "method": "tools/call",
+                        "params": {"name": "scenario_create", "arguments": {"id": "bad_py", "python_code": "def setup(:\n"}},
+                    },
+                )
+                self.assertTrue(cpp_bad_syntax["result"]["isError"])
+                self.assertFalse((sdir / "bad_py").exists())
+
+                _, _, cpp_orphan_replay = _http_json(
+                    mcp_url,
+                    method="POST",
+                    payload={
+                        "jsonrpc": "2.0",
+                        "id": 91,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_replay_child_run",
+                            "arguments": {"scenario_id": "orphan_cpp", "run_id": "stray"},
+                        },
+                    },
+                )
+                self.assertTrue(cpp_orphan_replay["result"]["isError"])
+                self.assertIn("orphan", cpp_orphan_replay["result"]["structuredContent"]["error"].lower())
+
+                # JSON-RPC batch request on C++ POST /mcp
+                code, _hdrs, batch_resp = _http_json(
+                    mcp_url,
+                    method="POST",
+                    payload=[
+                        {"jsonrpc": "2.0", "id": 92, "method": "ping"},
+                        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                        {"jsonrpc": "2.0", "id": 93, "method": "tools/call", "params": {"name": "scenario_list", "arguments": {}}},
+                    ],
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(len(batch_resp), 2)
+                self.assertEqual(batch_resp[1]["result"]["structuredContent"]["count"], 0)
+
+                # 2. Native Streamable HTTP MCP handshake + notifications/initialized -> 202
+                code, hdrs, init_resp = _http_json(
+                    mcp_url,
+                    method="POST",
+                    payload={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {"protocolVersion": "2025-03-26"},
+                    },
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(init_resp["result"]["protocolVersion"], "2025-03-26")
+                self.assertTrue(any(k.lower() == "mcp-session-id" for k in hdrs))
+
+                code, _hdrs, notif_body = _http_json(
+                    mcp_url,
+                    method="POST",
+                    payload={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                )
+                self.assertEqual(code, 202)
+                self.assertIsNone(notif_body)
+
+                # 3. tools/list + catalog_platforms + catalog_carriers + get_python_api_guide directly from C++!
+                code, _hdrs, list_resp = _http_json(
+                    mcp_url,
+                    method="POST",
+                    payload={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual({t["name"] for t in list_resp["result"]["tools"]}, EXPECTED_TOOLS)
+
+                _, _, plat_resp = _http_json(
+                    mcp_url,
+                    method="POST",
+                    payload={
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "catalog_platforms", "arguments": {"include_details": False}},
+                    },
+                )
+                plat_cpp = plat_resp["result"]["structuredContent"]
+                self.assertEqual(plat_cpp["total_catalog"], 35)
+                cpp_by_ac = {p["id"]: p for p in plat_cpp["platforms"]}
+                self.assertEqual(cpp_by_ac["f35a"]["refuel_hardware"], "boom")
+                self.assertEqual(cpp_by_ac["fa18c"]["refuel_hardware"], "drogue")
+                self.assertEqual(cpp_by_ac["su27s"]["refuel_hardware"], "none")
+
+                _, _, car_resp = _http_json(
+                    mcp_url,
+                    method="POST",
+                    payload={
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools/call",
+                        "params": {"name": "catalog_carriers", "arguments": {}},
+                    },
+                )
+                self.assertEqual(car_resp["result"]["structuredContent"]["total_presets"], 6)
+
+                # 4. Full CRUD + live_sim_control + child replay directly over C++ POST /mcp
+                _, _, create_resp = _http_json(
+                    mcp_url,
+                    method="POST",
+                    payload={
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scenario_create",
                             "arguments": {
-                                "scenario": "carrier_case1_ops",
-                                "steps": 25,
-                                "record_path": str(rec_path),
-                                "weather_override": "clear",
-                                "python_path": str(sdk_dir),
+                                "id": "cpp_live_cv18",
+                                "python_code": SAMPLE_SCENARIO_V1,
+                                "run_immediately": True,
+                                "seed": 77,
+                                "record_derived_replay": True,
+                                "view_mode": "realistic",
                             },
                         },
-                    }
-                ],
-                env_extra={"FSIM_PYTHON_DIR": str(sdk_dir)},
-            )
-            res = responses[0]["result"]
-            self.assertFalse(res["isError"], res["content"])
-            data = res["structuredContent"]
-            self.assertEqual(data["scenario_id"], "carrier_case1_ops")
-            self.assertEqual(data["steps_run"], 25)
-            self.assertGreater(data["sim_time"], 0.2)
-            self.assertEqual(len(data["carriers"]), 1)
-            self.assertEqual(data["carriers"][0]["name"], "CVN-78 Gerald R. Ford")
-            self.assertTrue(rec_path.is_file())
-            self.assertIn("carriers", data["sidecars"])
-            self.assertIn("viewer_launch_hint", data)
-            self.assertIn("--replay", data["viewer_launch_hint"]["argv"])
+                    },
+                )
+                c_data = create_resp["result"]["structuredContent"]
+                self.assertFalse(create_resp["result"]["isError"], c_data)
+                self.assertTrue(c_data["created"])
+                self.assertTrue(c_data["viewer_notified"])
+                self.assertTrue(c_data["run_result"]["started"])
+                self.assertEqual(c_data["run_result"]["live_status"]["mode"], "live")
+                self.assertEqual(c_data["run_result"]["live_status"]["seed"], 77)
+
+                # Exercise live_sim_control actions through C++ promise/future loop
+                for idx, (act, params) in enumerate(
+                    [
+                        ("pause", {}),
+                        ("step", {"steps": 3}),
+                        ("resume", {}),
+                        ("follow_entity", {"entity": "viper-1"}),
+                        ("set_view_mode", {"view_mode": "tacview"}),
+                        ("set_environment", {"weather": "overcast", "sea_state": 5, "local_solar_hour": 17.5}),
+                        ("send_scenario_command", {"command": "launch_alert", "entity": "shark-1"}),
+                        ("restart_new_seed", {"seed": 888}),
+                    ],
+                    start=10,
+                ):
+                    _, _, ctrl_resp = _http_json(
+                        mcp_url,
+                        method="POST",
+                        payload={
+                            "jsonrpc": "2.0",
+                            "id": idx,
+                            "method": "tools/call",
+                            "params": {"name": "live_sim_control", "arguments": {"action": act, "params": params}},
+                        },
+                    )
+                    self.assertFalse(ctrl_resp["result"]["isError"], ctrl_resp)
+
+                # Verify /api/command REST bridge works too
+                code, _, rest_resp = _http_json(
+                    f"{base_url}/api/command",
+                    method="POST",
+                    payload={"action": "status"},
+                )
+                self.assertEqual(code, 200)
+                self.assertTrue(rest_resp["ok"])
+                live_st = rest_resp["result"]["live_status"]
+                self.assertEqual(live_st["view_mode"], "tacview")
+                self.assertEqual(live_st["weather"], "overcast")
+                self.assertEqual(live_st["sea_state"], 5)
+                self.assertEqual(live_st["follow_entity"], "viper-1")
+                self.assertEqual(live_st["seed"], 888)
+
+                # Verify Transfer-Encoding: chunked POST /mcp works on C++ server!
+                chunk_body = json.dumps({"jsonrpc": "2.0", "id": 99, "method": "ping"}).encode("utf-8")
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.putrequest("POST", "/mcp")
+                conn.putheader("Content-Type", "application/json")
+                conn.putheader("Transfer-Encoding", "chunked")
+                conn.endheaders()
+                conn.send(f"{len(chunk_body):x}\r\n".encode("ascii") + chunk_body + b"\r\n0\r\n\r\n")
+                chunk_resp = conn.getresponse()
+                self.assertEqual(chunk_resp.status, 200)
+                self.assertEqual(json.loads(chunk_resp.read().decode("utf-8"))["result"], {})
+                conn.close()
+
+                # Plant a derived child run under cpp_live_cv18/runs/ and proxy EVERYTHING via stdio fsim_mcp_server.py!
+                _plant_child_run(sdir, "cpp_live_cv18", "run_child_a", seed=77, duration_s=15.0)
+                stdio_proxied = _run_mcp_session_ndjson(
+                    [
+                        {"jsonrpc": "2.0", "id": 201, "method": "tools/call", "params": {"name": "scenario_list", "arguments": {}}},
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 202,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "scenario_replay_child_run",
+                                "arguments": {"scenario_id": "cpp_live_cv18", "run_id": "run_child_a", "view_mode": "realistic"},
+                            },
+                        },
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 203,
+                            "method": "tools/call",
+                            "params": {"name": "live_sim_control", "arguments": {"action": "status"}},
+                        },
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 204,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "scenario_update",
+                                "arguments": {
+                                    "scenario_id": "cpp_live_cv18",
+                                    "python_code": SAMPLE_SCENARIO_V2,
+                                    "restart_live": True,
+                                },
+                            },
+                        },
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 205,
+                            "method": "tools/call",
+                            "params": {"name": "scenario_delete", "arguments": {"scenario_id": "cpp_live_cv18"}},
+                        },
+                    ],
+                    extra_args=["--scenarios-dir", str(sdir), "--viewer-url", base_url],
+                )
+                p_by_id = {r["id"]: r["result"] for r in stdio_proxied}
+
+                # Proxied scenario_list reports viewer_online=True and active scenario!
+                self.assertTrue(p_by_id[201]["structuredContent"]["viewer_online"])
+                self.assertEqual(p_by_id[201]["structuredContent"]["active_scenario_id"], "cpp_live_cv18")
+
+                # Proxied scenario_replay_child_run switched Viewer into child_replay mode!
+                self.assertFalse(p_by_id[202]["isError"], p_by_id[202])
+                self.assertTrue(p_by_id[202]["structuredContent"]["replaying"])
+                self.assertEqual(p_by_id[203]["structuredContent"]["live_status"]["mode"], "child_replay")
+                self.assertEqual(p_by_id[203]["structuredContent"]["live_status"]["active_child_run_id"], "run_child_a")
+
+                # Proxied scenario_update(restart_live=True) switched Viewer back to live mode!
+                self.assertFalse(p_by_id[204]["isError"], p_by_id[204])
+                self.assertTrue(p_by_id[204]["structuredContent"]["viewer_notified"])
+                self.assertEqual(p_by_id[204]["structuredContent"]["run_result"]["live_status"]["mode"], "live")
+
+                # Proxied scenario_delete stopped session, deleted folder + child runs, and notified Viewer!
+                self.assertFalse(p_by_id[205]["isError"], p_by_id[205])
+                self.assertTrue(p_by_id[205]["structuredContent"]["viewer_notified"])
+                self.assertEqual(p_by_id[205]["structuredContent"]["deleted_child_runs"], 1)
+                self.assertFalse((sdir / "cpp_live_cv18").exists())
+
+                # DELETE /mcp closes Streamable HTTP session cleanly
+                code, _hdrs, del_resp = _http_json(mcp_url, method="DELETE")
+                self.assertEqual(code, 200)
+                self.assertTrue(del_resp["closed"])
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                if proc.stderr is not None:
+                    proc.stderr.close()
 
 
 if __name__ == "__main__":
