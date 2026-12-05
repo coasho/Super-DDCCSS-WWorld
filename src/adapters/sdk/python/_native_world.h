@@ -303,7 +303,10 @@ PyObject* world_carrier_overlay(PyObject* o, PyObject* const* args, Py_ssize_t n
 PyObject* world_arm_carrier_catapult(PyObject* o, PyObject* const* args, Py_ssize_t n);
 PyObject* world_fire_carrier_catapult(PyObject* o, PyObject* const* args, Py_ssize_t n);
 PyObject* world_set_carrier_hook(PyObject* o, PyObject* const* args, Py_ssize_t n);
+PyObject* world_release_carrier_arrestment(PyObject* o, PyObject* const* args, Py_ssize_t n);
 PyObject* world_carrier_deck_telemetry(PyObject* o, PyObject* const* args, Py_ssize_t n);
+PyObject* world_publish_now(PyObject* o, PyObject* const* args, Py_ssize_t n);
+PyObject* mod_ipc_list_worlds(PyObject* m, PyObject* const* args, Py_ssize_t n);
 PyObject* world_reset_vehicle(PyObject* o, PyObject* const* args, Py_ssize_t n);
 PyObject* world_find_vehicle(PyObject* o, PyObject* const* args, Py_ssize_t n);
 PyObject* world_vehicle_ids(PyObject* o, PyObject* const* args, Py_ssize_t n);

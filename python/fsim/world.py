@@ -24,7 +24,7 @@ from ._simulation import factories as _factories
 # the records World and Agent share: implemented below both wrappers, owned by (and re-exported from) this module
 from ._simulation.values import (ActiveOverride, C2Authority, C2Task, CarrierDeckTelemetry, CarrierOverlay, CarrierState,
                                  CommandStatus, CommsState, ConsentRequest, DmsReceived, DmsTransmission, LinkTrack, NetStats,
-                                 PeerReport, Report, ReportCollection, ReportItem, ReportMeta, StrikeStatus)
+                                 PeerReport, PublishedWorld, Report, ReportCollection, ReportItem, ReportMeta, StrikeStatus)
 
 HOLD = _native.HOLD
 
@@ -3452,6 +3452,10 @@ class World:
         after it. Raises fsim.Error if it is not alive or the world is not published."""
         self._h.focus_viewer(vehicle.id if isinstance(vehicle, Vehicle) else int(vehicle))
 
+    def publish_now(self):
+        """Force an immediate IPC snapshot publish (states, tactical overlays, combat VFX, debris, mission)."""
+        self._h.publish_now()
+
     def set_destruction_mode_v1(self, mode):
         """Select VIS-M11 destruction & breakup mode (DestructionModeV1, int, or 'legacy_compatible'/'lightweight_debris')."""
         if isinstance(mode, str):
@@ -3892,6 +3896,11 @@ class World:
         vid = vehicle.id if isinstance(vehicle, Vehicle) else int(vehicle)
         return bool(self._h.set_carrier_hook(vid, 1 if deploy else 0, 1 if immediate else 0))
 
+    def release_carrier_arrestment(self, vehicle):
+        """Release arresting-gear capture for ``vehicle`` on the carrier flight deck."""
+        vid = vehicle.id if isinstance(vehicle, Vehicle) else int(vehicle)
+        return bool(self._h.release_carrier_arrestment(vid))
+
     def carrier_deck_telemetry(self, vehicle):
         """Read live catapult & arresting-gear telemetry for ``vehicle`` (CarrierDeckTelemetry or None)."""
         vid = vehicle.id if isinstance(vehicle, Vehicle) else int(vehicle)
@@ -4059,3 +4068,8 @@ class Scenario:
     def vehicle_count(self):
         """Vehicle instances it creates (counting "count")."""
         return self._h.vehicle_count()
+
+
+def published_worlds():
+    """List currently live published IPC worlds in ipc::WorldRegistry (newest first)."""
+    return [PublishedWorld(*row) for row in _native.ipc_list_worlds()]

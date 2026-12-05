@@ -591,7 +591,9 @@ static PyMethodDef world_methods[] = {
     FAST("arm_carrier_catapult", world_arm_carrier_catapult, "arm_carrier_catapult(vehicle, cat_index=0, target_end_airspeed_ms=0.0) -> bool"),
     FAST("fire_carrier_catapult", world_fire_carrier_catapult, "fire_carrier_catapult(vehicle) -> bool"),
     FAST("set_carrier_hook", world_set_carrier_hook, "set_carrier_hook(vehicle, deploy, immediate=0) -> bool"),
+    FAST("release_carrier_arrestment", world_release_carrier_arrestment, "release_carrier_arrestment(vehicle) -> bool"),
     FAST("carrier_deck_telemetry", world_carrier_deck_telemetry, "carrier_deck_telemetry(vehicle) -> deck telemetry tuple or None"),
+    FAST("publish_now", world_publish_now, "publish_now(): force an immediate IPC snapshot publish"),
     FAST("borrowed", world_borrowed_flag, "True for a VecEnv's world"),
     FAST("_capsule", world_capsule, "for fsim._vision"),
     {NULL, NULL, 0, NULL}};
@@ -768,6 +770,7 @@ static PyMethodDef module_methods[] = {
     FAST("layout", mod_layout, "C struct sizes and offsets"),
     FAST("magnetic_field", mod_magnetic_field, "magnetic_field(latitude_rad, longitude_rad, height_m, decimal_year): the World Magnetic Model 2025"),
     FAST("decimal_year", mod_decimal_year, "decimal_year(unix_seconds)"),
+    FAST("ipc_list_worlds", mod_ipc_list_worlds, "ipc_list_worlds() -> [(name, pid, created_wall_ns, alive), ...]"),
     {NULL, NULL, 0, NULL}};
 
 static struct PyModuleDef module = {PyModuleDef_HEAD_INIT, "fsim._native", "fsim's native core over the C ABI", -1,

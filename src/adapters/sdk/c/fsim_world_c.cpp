@@ -10,6 +10,7 @@
 #include "simulation/flight_control/Catalog.h"
 #include "fsim/Magnetic.h"
 #include "foundation/core/Log.h"
+#include "foundation/transport/WorldRegistry.h"
 #include "CAbiSupport.h"
 #include "CParameterSupport.h"
 #include "Handles.h"
@@ -738,6 +739,14 @@ FSIM_API int fsim_world_set_carrier_hook(fsim_world* world, uint32_t vehicle_id,
                : fail(FSIM_INVALID_ARGUMENT, "fsim_world_set_carrier_hook: vehicle has no carrier deck effect");
 }
 
+FSIM_API int fsim_world_release_carrier_arrestment(fsim_world* world, uint32_t vehicle_id) {
+    FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
+    if (!world || vehicle_id == 0u) return FSIM_INVALID_ARGUMENT;
+    return world->world.releaseCarrierArrestment(vehicle_id)
+               ? FSIM_OK
+               : fail(FSIM_INVALID_ARGUMENT, "fsim_world_release_carrier_arrestment: vehicle has no carrier deck effect");
+}
+
 FSIM_API int fsim_world_carrier_deck_telemetry(const fsim_world* world, uint32_t vehicle_id, fsim_carrier_deck_telemetry* out) {
     FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
     if (!world || !out || out->struct_size < sizeof(fsim_carrier_deck_telemetry)) return FSIM_INVALID_ARGUMENT;
@@ -760,6 +769,39 @@ FSIM_API int fsim_world_carrier_deck_telemetry(const fsim_world* world, uint32_t
     out->bolter_detected = tel->bolterDetected ? 1 : 0;
     out->on_carrier_deck = tel->onCarrierDeck ? 1 : 0;
     return FSIM_OK;
+}
+
+FSIM_API void fsim_ipc_world_info_init(fsim_ipc_world_info* info) {
+    if (!info) return;
+    std::memset(info, 0, sizeof *info);
+    info->struct_size = sizeof *info;
+}
+
+FSIM_API uint32_t fsim_ipc_list_worlds(fsim_ipc_world_info* out, uint32_t max_count) {
+    const auto worlds = fsim::ipc::WorldRegistry::list();
+    if (out && max_count > 0u) {
+        const std::size_t n = std::min<std::size_t>(worlds.size(), max_count);
+        for (std::size_t i = 0; i < n; ++i) {
+            fsim_ipc_world_info_init(&out[i]);
+            const std::size_t len = std::min<std::size_t>(worlds[i].name.size(), sizeof(out[i].name) - 1u);
+            if (len > 0u) std::memcpy(out[i].name, worlds[i].name.data(), len);
+            out[i].name[len] = '\0';
+            out[i].pid = worlds[i].pid;
+            out[i].created_wall_ns = worlds[i].createdWallNs;
+            out[i].alive = worlds[i].alive ? 1 : 0;
+        }
+    }
+    return static_cast<uint32_t>(worlds.size());
+}
+
+FSIM_API int fsim_world_publish_now(fsim_world* world) {
+    FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
+    if (!world || !world->world.published())
+        return fail(FSIM_INVALID_ARGUMENT, "fsim_world_publish_now: world is not published");
+    return guard("fsim_world_publish_now", [&] {
+        world->world.publishNow();
+        return FSIM_OK;
+    });
 }
 
 } // extern "C"

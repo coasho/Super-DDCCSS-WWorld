@@ -535,6 +535,15 @@ PyObject* world_set_carrier_hook(PyObject* o, PyObject* const* args, Py_ssize_t 
     return PyBool_FromLong(rc == FSIM_OK);
 }
 
+PyObject* world_release_carrier_arrestment(PyObject* o, PyObject* const* args, Py_ssize_t n) {
+    WorldObject* self = (WorldObject*)o;
+    uint32_t id = 0;
+    if (!check_args(n, 1, 1, "release_carrier_arrestment") || !as_u32(args[0], &id) || !WORLD_IDLE(self)) return NULL;
+    const int rc = fsim_world_release_carrier_arrestment(self->world, id);
+    if (rc == FSIM_NOT_ALLOWED) return fail();
+    return PyBool_FromLong(rc == FSIM_OK);
+}
+
 PyObject* world_carrier_deck_telemetry(PyObject* o, PyObject* const* args, Py_ssize_t n) {
     WorldObject* self = (WorldObject*)o;
     uint32_t id = 0;
@@ -550,4 +559,42 @@ PyObject* world_carrier_deck_telemetry(PyObject* o, PyObject* const* args, Py_ss
                          (int)tel.arrest_phase, tel.hook_deployed01, (int)tel.wire_caught,
                          tel.wire_runout_m, tel.wire_cable_tension_n, tel.wire_peak_g, tel.relative_deck_speed_ms,
                          tel.bolter_detected ? Py_True : Py_False, tel.on_carrier_deck ? Py_True : Py_False);
+}
+
+PyObject* world_publish_now(PyObject* o, PyObject* const* args, Py_ssize_t n) {
+    WorldObject* self = (WorldObject*)o;
+    (void)args;
+    if (!check_args(n, 0, 0, "publish_now") || !WORLD_IDLE(self)) return NULL;
+    if (fsim_world_publish_now(self->world) != FSIM_OK) return fail();
+    Py_RETURN_NONE;
+}
+
+PyObject* mod_ipc_list_worlds(PyObject* m, PyObject* const* args, Py_ssize_t n) {
+    (void)m;
+    (void)args;
+    if (!check_args(n, 0, 0, "ipc_list_worlds")) return NULL;
+    const uint32_t total = fsim_ipc_list_worlds(NULL, 0u);
+    PyObject* list = PyList_New(0);
+    if (!list) return NULL;
+    if (total == 0u) return list;
+    fsim_ipc_world_info* buf = (fsim_ipc_world_info*)PyMem_Malloc(sizeof(fsim_ipc_world_info) * (size_t)total);
+    if (!buf) {
+        Py_DECREF(list);
+        return PyErr_NoMemory();
+    }
+    const uint32_t actual = fsim_ipc_list_worlds(buf, total);
+    const uint32_t count = actual < total ? actual : total;
+    for (uint32_t i = 0; i < count; ++i) {
+        PyObject* item = Py_BuildValue("(sKLO)", buf[i].name, (unsigned long long)buf[i].pid,
+                                       (long long)buf[i].created_wall_ns, buf[i].alive ? Py_True : Py_False);
+        if (!item || PyList_Append(list, item) < 0) {
+            Py_XDECREF(item);
+            PyMem_Free(buf);
+            Py_DECREF(list);
+            return NULL;
+        }
+        Py_DECREF(item);
+    }
+    PyMem_Free(buf);
+    return list;
 }

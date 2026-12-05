@@ -91,6 +91,7 @@ from .world import (  # noqa: E402
     CarrierState,
     CarrierOverlay,
     CarrierDeckTelemetry,
+    PublishedWorld,
     EaDeceptionMode,
     PayloadValue,
     RadarStatus,
@@ -305,6 +306,7 @@ from .world import (  # noqa: E402
     World,
     decimal_year,
     magnetic_field,
+    published_worlds,
 )
 from .vecenv import VecEnv  # noqa: E402
 from .agent import Agent, AgentActivity, Referee, StrikeReport  # noqa: E402
@@ -357,6 +359,7 @@ def load_plugin(path):
 
 
 from . import arena  # noqa: E402
+from . import live_scenario  # noqa: E402
 
 
 __all__ = [
@@ -386,6 +389,7 @@ __all__ = [
     "CarrierState",
     "CarrierOverlay",
     "CarrierDeckTelemetry",
+    "PublishedWorld",
     "EaDeceptionMode",
     "PayloadValue",
     "RadarStatus",
@@ -495,8 +499,10 @@ __all__ = [
     "actions",
     "arena",
     "control_inputs_dtype",
+    "live_scenario",
     "load_plugin",
     "observations",
+    "published_worlds",
     "recorded_sample_dtype",
     "set_log_level",
     "tasks",

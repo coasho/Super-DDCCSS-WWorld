@@ -69,3 +69,8 @@ CarrierDeckTelemetry = collections.namedtuple(
     "wire_peak_g relative_deck_speed_ms bolter_detected on_carrier_deck",
     module=_OWNER,
 )
+PublishedWorld = collections.namedtuple(
+    "PublishedWorld",
+    "name pid created_wall_ns alive",
+    module=_OWNER,
+)

@@ -3364,7 +3364,26 @@ FSIM_API int fsim_world_carrier_overlay(const fsim_world* world, uint32_t carrie
 FSIM_API int fsim_world_arm_carrier_catapult(fsim_world* world, uint32_t vehicle_id, int32_t cat_index, double target_end_airspeed_ms);
 FSIM_API int fsim_world_fire_carrier_catapult(fsim_world* world, uint32_t vehicle_id);
 FSIM_API int fsim_world_set_carrier_hook(fsim_world* world, uint32_t vehicle_id, int32_t deploy, int32_t immediate);
+FSIM_API int fsim_world_release_carrier_arrestment(fsim_world* world, uint32_t vehicle_id);
 FSIM_API int fsim_world_carrier_deck_telemetry(const fsim_world* world, uint32_t vehicle_id, fsim_carrier_deck_telemetry* out);
+
+/* ---------------------------------------------------------------------------
+ * Live 60 Hz IPC publication control & WorldRegistry discovery (additive V1).
+ * ------------------------------------------------------------------------- */
+typedef struct fsim_ipc_world_info {
+    uint32_t struct_size;       /* fsim_ipc_world_info_init */
+    char name[64];
+    uint64_t pid;
+    int64_t created_wall_ns;
+    int32_t alive;
+} fsim_ipc_world_info;
+
+FSIM_API void fsim_ipc_world_info_init(fsim_ipc_world_info* info);
+/* Discover currently live published IPC worlds (newest first). Fills up to `max_count` entries and returns total count. */
+FSIM_API uint32_t fsim_ipc_list_worlds(fsim_ipc_world_info* out, uint32_t max_count);
+/* Force an immediate IPC snapshot publish (states, tactical overlays, combat VFX, debris, mission) on a published World.
+ * Range-only: Agent handles are refused (FSIM_NOT_ALLOWED). */
+FSIM_API int fsim_world_publish_now(fsim_world* world);
 
 #ifdef __cplusplus
 }
