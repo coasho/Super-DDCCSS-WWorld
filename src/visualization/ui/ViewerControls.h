@@ -224,8 +224,12 @@ struct ViewerControls {
     std::atomic<bool> manualStripClouds{false};                       ///< Realistic-mode individual cloud strip toggle
     std::atomic<bool> manualStripSmoke{false};                        ///< Realistic-mode individual contrail/smoke strip toggle
     std::atomic<bool> manualFlightRibbons{false};                     ///< Realistic-mode individual 3-D ribbon toggle
-    // AI-Era Interactive Scenario Hub drawer visibility toggle.
+    // AI-Era Interactive Live Scenario Workbench visibility & mode quick-action flags.
     std::atomic<bool> scenarioHubOpen{false};
+    std::atomic<bool> restartLiveRequested{false};  ///< Top Bar "↻ 重启实时推演" button (consumed by viewer loop)
+    std::atomic<bool> switchToLiveRequested{false}; ///< Top Bar "▶ 切回实时计算" button while viewing a derived replay
+    std::atomic<bool> mcpOnline{false};             ///< Embedded local MCP server online indicator
+    std::atomic<int> mcpPort{19540};                ///< Embedded local MCP server TCP port (default 19540)
     // Scheme 3 extensible workspace, plugin panel, and panel size controls.
     std::atomic<int> workspacePreset{static_cast<int>(WorkspacePreset::AirRadar)};
     std::atomic<std::uint32_t> customPanelMask{kPanelRadar | kPanelSignal | kPanelFleet};

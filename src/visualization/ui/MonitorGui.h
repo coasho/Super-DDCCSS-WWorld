@@ -38,6 +38,23 @@ public:
     };
     void setSource(Source source) { source_ = std::move(source); }
 
+    /// Authoritative Live Calculation vs Derived Child Replay context displayed in the Top Bar
+    /// so the user NEVER mistakes a derived replay for real-time live simulation.
+    struct ExecutionContext {
+        bool isDerivedReplay = false;    ///< false = Live Real-Time Calculation; true = Derived Child Replay
+        std::string scenarioId;          ///< Parent Live Scenario ID (e.g. "plan_carrier_group")
+        std::string scenarioTitle;       ///< Human-readable Live Scenario title
+        std::string childRunId;          ///< Derived run ID when isDerivedReplay == true
+        std::uint64_t seed = 0;          ///< Active simulation RNG seed
+        bool hasSeed = false;            ///< True when seed is known/active
+        bool isRecordingDerived = false; ///< True when live run is simultaneously recording a derived replay
+    };
+    void setExecutionContext(ExecutionContext ctx) {
+        execCtx_ = std::move(ctx);
+        debriefTimeline_.setDerivedRunProvenance(execCtx_.scenarioTitle, execCtx_.childRunId, execCtx_.seed);
+    }
+    const ExecutionContext& executionContext() const noexcept { return execCtx_; }
+
     /// Per-slot identity (mirror mode); empty = "v<i>" for every slot.
     struct VehicleMeta {
         std::string name, type;
@@ -131,6 +148,7 @@ private:
     std::string engineeringSummary_;
     std::vector<unsigned char> agentVisibleMask_;
     Source source_;
+    ExecutionContext execCtx_;
     std::vector<VehicleMeta> vehicles_;
     const std::vector<ipc::FlightStatus>* status_ = nullptr;
 };
