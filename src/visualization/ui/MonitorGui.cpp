@@ -60,6 +60,9 @@ enum class StudioIcon : std::uint8_t {
     Plus,
     Tacview,
     ScenarioHub,
+    PlayLive,
+    ReplayHalf,
+    McpNode,
     WinMinimize,
     WinToWindowed,
     WinToFullscreen,
@@ -171,6 +174,23 @@ void drawStudioIcon(ImDrawList* dl, float cx, float cy, float r, StudioIcon icon
         dl->AddRect(P(g, -0.86f), P(0.86f, -g), col, 1.2f * s, 0, lw);
         dl->AddRect(P(-0.86f, g), P(-g, 0.86f), col, 1.2f * s, 0, lw);
         dl->AddRect(P(g, g), P(0.86f, 0.86f), col, 1.2f * s, 0, lw);
+        break;
+    }
+    case StudioIcon::PlayLive: {
+        dl->AddTriangleFilled(P(-0.48f, -0.68f), P(0.76f, 0.0f), P(-0.48f, 0.68f), col);
+        break;
+    }
+    case StudioIcon::ReplayHalf: {
+        // Crisp half-filled circle icon (◐) for Derived Replay mode without Unicode tofu risk
+        dl->AddCircle(ImVec2(cx, cy), r * 0.78f, col, 16, lw);
+        dl->PathClear();
+        dl->PathArcTo(ImVec2(cx, cy), r * 0.76f, 1.5707963f, 4.7123890f, 10);
+        dl->PathFillConvex(col);
+        break;
+    }
+    case StudioIcon::McpNode: {
+        dl->AddCircleFilled(ImVec2(cx, cy), r * 0.56f, col, 12);
+        dl->AddCircle(ImVec2(cx, cy), r * 0.88f, (col & 0x00FFFFFFu) | (120u << 24), 14, lw * 0.85f);
         break;
     }
     case StudioIcon::WinMinimize: {
@@ -1232,7 +1252,7 @@ void MonitorGui::drawMonitor() const {
         return std::round(w);
     };
 
-    // accent: 0 = neutral ghost, 1 = cyan active, 2 = teal active
+    // accent: 0 = neutral ghost, 1 = cyan active, 2 = teal active, 3 = emerald live CTA, 4 = amber replay accent
     auto drawGhostBtn = [&](const char* id, float x, float w, StudioIcon icon, ImU32 iconTint,
                             const char* label, bool hasChevron, int accent) -> bool {
         ImGui::SetCursorPos(ImVec2(x, btnY));
@@ -1249,6 +1269,12 @@ void MonitorGui::drawMonitor() const {
         } else if (accent == 2) {
             dl->AddRectFilled(lo, hi, held ? colour(18, 102, 108, 185) : hovered ? colour(16, 92, 98, 170) : colour(14, 76, 82, 148), rad);
             dl->AddRect(lo, hi, colour(72, 224, 214, 122), rad, 0, 1.0f);
+        } else if (accent == 3) {
+            dl->AddRectFilled(lo, hi, held ? colour(14, 104, 78, 220) : hovered ? colour(18, 126, 94, 205) : colour(14, 86, 66, 180), rad);
+            dl->AddRect(lo, hi, palette::accentEmerald(hovered ? 240 : 175), rad, 0, 1.0f);
+        } else if (accent == 4) {
+            dl->AddRectFilled(lo, hi, held ? colour(116, 76, 18, 220) : hovered ? colour(104, 68, 16, 200) : colour(78, 50, 14, 175), rad);
+            dl->AddRect(lo, hi, palette::accentAmber(hovered ? 245 : 185), rad, 0, 1.0f);
         } else if (held) {
             dl->AddRectFilled(lo, hi, colour(255, 255, 255, 36), rad);
         } else if (hovered) {
@@ -1257,6 +1283,8 @@ void MonitorGui::drawMonitor() const {
 
         const ImU32 fg = accent == 1   ? colour(138, 224, 255, 255)
                        : accent == 2   ? colour(124, 242, 232, 255)
+                       : accent == 3   ? colour(210, 255, 236, 255)
+                       : accent == 4   ? colour(255, 232, 178, 255)
                        : hovered       ? colour(248, 252, 255, 255)
                                        : colour(214, 226, 240, 242);
         const ImU32 icCol = (iconTint != 0u && accent == 0) ? iconTint : fg;
@@ -1356,20 +1384,29 @@ void MonitorGui::drawMonitor() const {
     const StudioIcon fowIcons[3] = {StudioIcon::EyeTruth, StudioIcon::EyeFog, StudioIcon::EyeSplit};
 
     const int curWeather = controls_->weatherPreset.load(std::memory_order_relaxed);
-    char clockText[48];
+    const int curSeaTop = std::clamp(controls_->seaState.load(std::memory_order_relaxed), 0, 6);
+    char clockText[64];
     if (!compact && curWeather >= 0 && curWeather < kWeatherPresetCount) {
-        std::snprintf(clockText, sizeof clockText, "%02d:%02d · %s", dispHr, dispMin, weatherPresetLabelZh(curWeather));
-    } else if (realClock && !compact) {
-        std::snprintf(clockText, sizeof clockText, "实时 %02d:%02d", dispHr, dispMin);
+        std::snprintf(clockText, sizeof clockText, "%02d:%02d · %s · %d级", dispHr, dispMin,
+                      weatherPresetLabelZh(curWeather), curSeaTop);
+    } else if (!compact) {
+        std::snprintf(clockText, sizeof clockText, "%02d:%02d · 光照/海况", dispHr, dispMin);
     } else {
         std::snprintf(clockText, sizeof clockText, "%02d:%02d", dispHr, dispMin);
     }
+
+    const bool mcpOn = controls_->mcpOnline.load(std::memory_order_relaxed);
+    const int mcpPort = controls_->mcpPort.load(std::memory_order_relaxed);
+    char mcpText[32];
+    if (mcpOn) std::snprintf(mcpText, sizeof mcpText, "MCP :%d", mcpPort > 0 ? mcpPort : 19540);
+    else std::snprintf(mcpText, sizeof mcpText, "MCP 离线");
 
     const char* resShortLabels[3] = {"1K", "2K", "4K"};
     const char* settingsText = compact ? "" : resShortLabels[curResPreset];
 
     const float gapTool = 2.0f * s;
     const float sepPad = 6.0f * s;
+    const float mcpW = compact ? 0.0f : measureGhost(StudioIcon::McpNode, mcpText, false);
     const float camW = measureGhost(StudioIcon::Camera, camText, true);
     const float resetW = measureGhost(StudioIcon::Reset, "", false);
     const float layerW = measureGhost(StudioIcon::Layers, layerText, false);
@@ -1379,7 +1416,8 @@ void MonitorGui::drawMonitor() const {
     const float winBtnW = std::round((compact ? 30.0f : 36.0f) * s);
     const float winGroupW = winBtnW * 3.0f;
 
-    const float rightZoneW = viewGroupW + sepPad * 2.0f + camW + gapTool + resetW + sepPad * 2.0f + layerW +
+    const float rightZoneW = (compact ? 0.0f : (mcpW + sepPad * 2.0f)) +
+                             viewGroupW + sepPad * 2.0f + camW + gapTool + resetW + sepPad * 2.0f + layerW +
                              (compact ? 0.0f : (gapTool + fowW)) + sepPad * 2.0f +
                              clockW + gapTool + gearW + sepPad * 2.0f + winGroupW;
     const float rightZoneX = std::max(0.0f, barW - rightZoneW);
@@ -1441,28 +1479,157 @@ void MonitorGui::drawMonitor() const {
         curX += fpsBlockW;
     }
 
-    // Command Center / Scenario Hub quick-entry Studio button ("指挥大厅")
+    // Live Scenario Workbench quick-entry button ("场景工作台 [Esc]")
     {
-        const char* hubTxt = compact ? "" : "指挥大厅";
+        const char* hubTxt = compact ? "工作台" : "场景工作台";
         const float hubW = measureGhost(StudioIcon::ScenarioHub, hubTxt, false);
         if (curX + sepPad * 2.0f + hubW <= leftHardLimitX) {
             curX += sepPad;
             drawStudioHairline(dl, curX, barH, s);
             curX += sepPad;
             if (drawGhostBtn("##scenario_hub_btn", curX, hubW, StudioIcon::ScenarioHub,
-                             colour(96, 212, 255, 240), hubTxt, false, hubOpen ? 1 : 0)) {
+                             colour(96, 212, 255, 245), hubTxt, false, hubOpen ? 1 : 0)) {
                 hubOpen = !hubOpen;
                 controls_->scenarioHubOpen.store(hubOpen, std::memory_order_relaxed);
             }
             if (ImGui::IsItemHovered()) {
-                studioTooltip("打开 / 关闭指挥大厅与任务中心（精选想定 · 自由出击生成器 · 录像回放 · AI 训练接入）");
+                studioTooltip("打开 / 关闭实时场景工作台 [Esc]（Python 实时计算脚本 · 衍生回放 · MCP 同步）");
             }
             curX += hubW;
         }
     }
 
+    // Prominent Execution Mode Pill: Clear distinction between Real-Time Calculation (emerald)
+    // and Derived Child Replay (amber-gold), with 1-click Restart Live / Switch Back to Live buttons!
+    const double rStartTop = controls_->replayStart.load(std::memory_order_relaxed);
+    const double rEndTop = controls_->replayEnd.load(std::memory_order_relaxed);
+    const bool isDerivedReplayMode = execCtx_.isDerivedReplay || (!source_.mirror && (rEndTop > rStartTop));
+    {
+        auto trimToWidth = [&](std::string text, float maxPx) -> std::string {
+            if (maxPx <= 32.0f || ImGui::CalcTextSize(text.c_str()).x <= maxPx) return text;
+            while (text.size() > 3u && ImGui::CalcTextSize((text + "...").c_str()).x > maxPx) {
+                while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0u) == 0x80u) {
+                    text.pop_back();
+                }
+                if (!text.empty()) text.pop_back();
+            }
+            return text + "...";
+        };
+
+        std::string sceneTitle = execCtx_.scenarioTitle;
+        if (sceneTitle.empty()) {
+            if (isDerivedReplayMode) {
+                sceneTitle = aircraft_;
+                const std::string pfx = "回放: ";
+                if (sceneTitle.rfind(pfx, 0) == 0) sceneTitle = sceneTitle.substr(pfx.size());
+            } else if (source_.mirror && source_.attached && !source_.world.empty()) {
+                sceneTitle = source_.world;
+            } else {
+                sceneTitle = aircraft_;
+            }
+        }
+
+        std::string pillLabel;
+        if (isDerivedReplayMode) {
+            pillLabel = "衍生回放";
+            if (!sceneTitle.empty()) {
+                pillLabel += " · 源自: " + sceneTitle;
+                if (!execCtx_.childRunId.empty()) pillLabel += " / " + execCtx_.childRunId;
+            }
+        } else {
+            pillLabel = "实时计算中";
+            if (!sceneTitle.empty()) pillLabel += " · " + sceneTitle;
+            if (execCtx_.hasSeed) {
+                char seedPart[40];
+                std::snprintf(seedPart, sizeof seedPart, " (Seed: %llu)",
+                              static_cast<unsigned long long>(execCtx_.seed));
+                pillLabel += seedPart;
+            }
+            if (execCtx_.isRecordingDerived) {
+                pillLabel += " · 录制中";
+            }
+        }
+
+        const char* actBtnLabel = isDerivedReplayMode ? (compact ? "切回实时" : "切回实时计算")
+                                                      : (compact ? "重启推演" : "重启实时推演");
+        const StudioIcon actBtnIcon = isDerivedReplayMode ? StudioIcon::PlayLive : StudioIcon::Reset;
+        const float actBtnW = measureGhost(actBtnIcon, actBtnLabel, false);
+
+        const float modeAvail = leftHardLimitX - (curX + sepPad * 2.0f);
+        if (modeAvail > 96.0f * s) {
+            curX += sepPad;
+            drawStudioHairline(dl, curX, barH, s);
+            curX += sepPad;
+
+            const bool showActBtn = (modeAvail >= actBtnW + 110.0f * s);
+            const float pillBudget = std::min(compact ? 220.0f * s : 390.0f * s,
+                                              showActBtn ? (modeAvail - actBtnW - 6.0f * s) : modeAvail);
+            const float iconArea = 16.0f * s;
+            const std::string shownPill = trimToWidth(pillLabel, std::max(44.0f * s, pillBudget - padBtnX * 2.0f - iconArea));
+            const float pillW = std::min(pillBudget, std::round(padBtnX * 2.0f + iconArea + ImGui::CalcTextSize(shownPill.c_str()).x));
+
+            ImGui::SetCursorPos(ImVec2(curX, btnY));
+            ImGui::InvisibleButton("##exec_mode_pill", ImVec2(pillW, btnH));
+            const bool pillHov = ImGui::IsItemHovered();
+
+            const ImVec2 pLo(curX, btnY);
+            const ImVec2 pHi(curX + pillW, btnY + btnH);
+            const float pRad = 5.0f * s;
+            const float pCy = btnY + btnH * 0.5f;
+            if (isDerivedReplayMode) {
+                dl->AddRectFilled(pLo, pHi, palette::replayAmberBg(226), pRad);
+                dl->AddRect(pLo, pHi, palette::accentAmber(pillHov ? 255 : 210), pRad, 0, 1.15f);
+                drawStudioIcon(dl, curX + padBtnX + 4.8f * s, pCy, 5.0f * s,
+                               StudioIcon::ReplayHalf, palette::accentAmber(255), s);
+                dl->AddText(ImVec2(curX + padBtnX + iconArea, textY), colour(255, 232, 174, 255), shownPill.c_str());
+                if (pillHov) {
+                    char tip[224];
+                    std::snprintf(tip, sizeof tip, "当前正在播放衍生回放（非实时物理计算）\n%s\n点击右侧「切回实时计算」立即重新启动实时推演",
+                                  pillLabel.c_str());
+                    studioTooltip(tip);
+                }
+            } else {
+                const float pulse = 0.65f + 0.35f * static_cast<float>(std::sin(ImGui::GetTime() * 4.0));
+                const int dotA = static_cast<int>(std::clamp(pulse * 255.0f, 150.0f, 255.0f));
+                dl->AddRectFilled(pLo, pHi, palette::liveEmeraldBg(222), pRad);
+                dl->AddRect(pLo, pHi, palette::accentEmerald(pillHov ? 250 : 190), pRad, 0, 1.15f);
+                dl->AddCircleFilled(ImVec2(curX + padBtnX + 4.5f * s, pCy), 3.6f * s,
+                                    palette::accentEmerald(dotA), 12);
+                dl->AddText(ImVec2(curX + padBtnX + iconArea, textY), colour(198, 255, 228, 255), shownPill.c_str());
+                if (pillHov) {
+                    char tip[224];
+                    std::snprintf(tip, sizeof tip, "当前处于 1x 实时物理计算模式\n%s", pillLabel.c_str());
+                    studioTooltip(tip);
+                }
+            }
+            curX += pillW;
+
+            if (showActBtn) {
+                curX += 5.0f * s;
+                if (isDerivedReplayMode) {
+                    if (drawGhostBtn("##switch_live_btn", curX, actBtnW, StudioIcon::PlayLive,
+                                     palette::accentEmerald(255), actBtnLabel, false, 3)) {
+                        controls_->switchToLiveRequested.store(true, std::memory_order_relaxed);
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        studioTooltip("退出衍生回放，立即切回父实时场景的 1x 实时物理计算");
+                    }
+                } else {
+                    if (drawGhostBtn("##restart_live_btn", curX, actBtnW, StudioIcon::Reset,
+                                     palette::accentEmerald(245), actBtnLabel, false, 0)) {
+                        controls_->restartLiveRequested.store(true, std::memory_order_relaxed);
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        studioTooltip("立即重启当前实时场景物理推演");
+                    }
+                }
+                curX += actBtnW;
+            }
+        }
+    }
+
     // Focus target quick-switch Ghost button with faction tactical silhouette glyph
-    if (batch_ && !batch_->states.empty()) {
+    if (batch_ && !batch_->states.empty() && (curX + sepPad * 2.0f + 78.0f * s <= leftHardLimitX)) {
         const int nVeh = static_cast<int>(batch_->states.size());
         const int sel = std::clamp(controls_->selectedVehicle.load(std::memory_order_relaxed), 0, nVeh - 1);
         const auto& st = batch_->states[static_cast<std::size_t>(sel)];
@@ -1740,9 +1907,47 @@ void MonitorGui::drawMonitor() const {
     }
 
     // =========================================================================
-    // RIGHT ZONE: ViewMode (写实 / Tacview) | Camera | 3-D Layers | Fog-of-War | Solar Clock | Settings | Window Controls
+    // RIGHT ZONE: MCP Status | ViewMode (写实 / Tacview) | Camera | 3-D Layers | Fog-of-War | 光照/海况 | Settings | Window Controls
     // =========================================================================
     float rx = rightZoneX;
+
+    // Compact embedded MCP server badge ("● MCP :19540")
+    if (!compact) {
+        const float mcpAnchorX = rx;
+        if (drawGhostBtn("##mcp_status_btn", rx, mcpW, StudioIcon::McpNode,
+                         mcpOn ? palette::accentEmerald(255) : palette::textMuted(200),
+                         mcpText, false, 0)) {
+            ImGui::OpenPopup("mcp_status_popup");
+        }
+        if (ImGui::IsItemHovered()) {
+            char tip[128];
+            std::snprintf(tip, sizeof tip, "内置 MCP 服务：%s (http://127.0.0.1:%d/mcp)",
+                          mcpOn ? "在线 · AI 与工作台双向同步" : "离线",
+                          mcpPort > 0 ? mcpPort : 19540);
+            studioTooltip(tip);
+        }
+        if (beginStudioPopup("mcp_status_popup", mcpAnchorX, popupY, s)) {
+            char urlBuf[96];
+            std::snprintf(urlBuf, sizeof urlBuf, "http://127.0.0.1:%d/mcp", mcpPort > 0 ? mcpPort : 19540);
+            ImGui::TextColored(mcpOn ? tint(0.28f, 0.88f, 0.62f) : tint(0.60f, 0.68f, 0.78f),
+                               mcpOn ? "● 内置 MCP 服务在线" : "○ 内置 MCP 服务离线");
+            ImGui::TextDisabled("%s", urlBuf);
+            ImGui::Separator();
+            if (ImGui::SmallButton("复制地址")) {
+                ImGui::SetClipboardText(urlBuf);
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("打开场景工作台")) {
+                controls_->scenarioHubOpen.store(true, std::memory_order_relaxed);
+                ImGui::CloseCurrentPopup();
+            }
+            endStudioPopup();
+        }
+        rx += mcpW + sepPad;
+        drawStudioHairline(dl, rx, barH, s);
+        rx += sepPad;
+    }
 
     // Split pill: left half toggles Realistic <-> Tacview [V], right chevron opens Tacview customization popup.
     {
@@ -2009,15 +2214,15 @@ void MonitorGui::drawMonitor() const {
         ImGui::OpenPopup("solar_clock_popup");
     }
     if (ImGui::IsItemHovered()) {
-        char tip[112];
-        std::snprintf(tip, sizeof tip, "光照与天气实时调节（太阳高度角 %+.0f° · 天气 %s）",
-                      sunEl, weatherPresetLabelZh(curWeather));
+        char tip[128];
+        std::snprintf(tip, sizeof tip, "光照 / 天气 / 海况实时调节（太阳高度角 %+.0f° · %s · %d 级海况）",
+                      sunEl, weatherPresetLabelZh(curWeather), curSeaTop);
         studioTooltip(tip);
     }
     rx += clockW + gapTool;
 
     if (beginStudioPopup("solar_clock_popup", std::min(clockAnchorX, std::max(0.0f, barW - 310.0f * s)), popupY, s)) {
-        ImGui::TextColored(tint(0.92f, 0.96f, 1.0f), "光照与天气（实时生效）");
+        ImGui::TextColored(tint(0.92f, 0.96f, 1.0f), "光照 / 天气 / 海况（实时生效）");
         ImGui::SameLine(0.0f, 12.0f * s);
         ImGui::TextColored(sunEl > 5.0 ? tint(1.0f, 0.84f, 0.36f) : tint(0.56f, 0.72f, 0.96f),
                            "太阳高度角 %+.0f°", sunEl);
@@ -2248,8 +2453,8 @@ void MonitorGui::drawReplayBar() const {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * s, 6.0f * s));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * s);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(5.0f * s, 4.0f * s));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(0.043f, 0.063f, 0.094f, 0.92f));
-    ImGui::PushStyleColor(ImGuiCol_Border, tint(0.46f, 0.62f, 0.82f, 0.34f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(0.055f, 0.058f, 0.086f, 0.94f));
+    ImGui::PushStyleColor(ImGuiCol_Border, tint(0.92f, 0.68f, 0.22f, 0.56f));
 
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
@@ -2272,6 +2477,27 @@ void MonitorGui::drawReplayBar() const {
         }
     }
 
+    // Derived Replay amber badge so bottom scrubber is unmistakably distinct from Live Calculation
+    ImGui::PushStyleColor(ImGuiCol_Button, tint(0.42f, 0.27f, 0.07f, 0.92f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(0.48f, 0.32f, 0.09f, 0.94f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, tint(0.42f, 0.27f, 0.07f, 0.92f));
+    ImGui::PushStyleColor(ImGuiCol_Text, tint(1.00f, 0.88f, 0.58f, 1.00f));
+    if (ImGui::Button("衍生回放##rb_badge")) {
+        controls_->scenarioHubOpen.store(true, std::memory_order_relaxed);
+    }
+    ImGui::PopStyleColor(4);
+    if (ImGui::IsItemHovered()) {
+        if (!debriefTimeline_.parentScenarioTitle().empty()) {
+            ImGui::SetTooltip("衍生回放 · 源自实时场景：%s%s%s\n点击打开实时场景工作台",
+                              debriefTimeline_.parentScenarioTitle().c_str(),
+                              debriefTimeline_.derivedRunId().empty() ? "" : " / ",
+                              debriefTimeline_.derivedRunId().c_str());
+        } else {
+            ImGui::SetTooltip("当前为衍生回放时间轴（点击打开实时场景工作台）");
+        }
+    }
+
+    ImGui::SameLine(0.0f, 5.0f * s);
     bool paused = controls_->paused.load(std::memory_order_relaxed);
     ImGui::PushStyleColor(ImGuiCol_Button, tint(0.14f, 0.46f, 0.78f, 0.94f));
     if (ImGui::Button(paused ? "继续" : "暂停")) {

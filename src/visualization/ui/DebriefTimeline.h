@@ -66,6 +66,16 @@ public:
     bool hasChapters() const noexcept { return !chapters_.empty(); }
     void clearChapters() noexcept { chapters_.clear(); }
 
+    /// Optional parent Live Scenario provenance metadata attached to a derived child replay run.
+    void setDerivedRunProvenance(std::string parentScenarioTitle, std::string runId, std::uint64_t seed = 0) {
+        parentScenarioTitle_ = std::move(parentScenarioTitle);
+        derivedRunId_ = std::move(runId);
+        derivedRunSeed_ = seed;
+    }
+    const std::string& parentScenarioTitle() const noexcept { return parentScenarioTitle_; }
+    const std::string& derivedRunId() const noexcept { return derivedRunId_; }
+    std::uint64_t derivedRunSeed() const noexcept { return derivedRunSeed_; }
+
     /// Queue a chapter seek request programmatically or from UI click.
     void requestSeek(const DebriefChapter& chapter) const;
 
@@ -83,6 +93,9 @@ public:
 
 private:
     std::vector<DebriefChapter> chapters_;
+    std::string parentScenarioTitle_;
+    std::string derivedRunId_;
+    std::uint64_t derivedRunSeed_ = 0;
     mutable bool hasPendingSeek_ = false;
     mutable DebriefSeekRequest pendingSeek_{};
 };

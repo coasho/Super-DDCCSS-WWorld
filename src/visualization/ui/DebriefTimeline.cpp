@@ -276,19 +276,19 @@ bool DebriefTimeline::drawChapterBar(double currentSimTimeS, float availWidth, f
         const ImVec2 hi(curX + chipW, startPos.y + chipH);
         const float rad = chipH * 0.5f;
 
-        const ImU32 bgCol = held  ? colour(24, 90, 134, 232)
-                          : isAct ? colour(18, 66, 102, 224)
-                          : hov   ? colour(26, 42, 66, 224)
-                                  : colour(15, 24, 38, 206);
-        const ImU32 bdrCol = isAct ? palette::accentCyan(220)
-                           : hov   ? palette::accentCyan(150)
+        const ImU32 bgCol = held  ? colour(104, 68, 18, 236)
+                          : isAct ? colour(78, 52, 16, 228)
+                          : hov   ? colour(46, 36, 22, 224)
+                                  : colour(22, 24, 34, 210);
+        const ImU32 bdrCol = isAct ? palette::accentAmber(235)
+                           : hov   ? palette::accentAmber(165)
                                    : palette::hairlineBright(155);
-        const ImU32 triCol = isAct ? palette::accentGold(255)
-                           : hov   ? palette::accentCyan(255)
-                                   : palette::accentCyan(205);
+        const ImU32 triCol = isAct ? palette::accentAmber(255)
+                           : hov   ? palette::accentGold(255)
+                                   : palette::accentAmber(205);
         const ImU32 txtCol = isAct ? palette::textPrimary(255)
                            : hov   ? palette::textPrimary(245)
-                                   : colour(198, 214, 234, 240);
+                                   : colour(216, 218, 230, 240);
 
         dl->AddRectFilled(lo, hi, bgCol, rad);
         dl->AddRect(lo, hi, bdrCol, rad, 0, (isAct ? 1.25f : 1.0f));
