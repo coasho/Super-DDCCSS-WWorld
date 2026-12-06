@@ -66,24 +66,24 @@ constexpr std::array<AircraftRefuelHardware, 35> kFleetHardware = {{
     {"rc135w", ReceptacleKind::FlyingBoomUarrsi, {12.50, 0.0, -2.44}, 50.0, 1.75, 39.90,
      "RC-135W Rivet Joint: dorsal forward fuselage centerline UARRSI receptacle above flight deck"},
 
-    // --- Probe-and-Drogue (9 aircraft) ---
-    {"ea18g", ReceptacleKind::ProbeAndDrogue, {6.95, 0.64, -0.60}, 22.0, 0.68, 13.28,
+    // --- Probe-and-Drogue (9 aircraft, GLB-verified extended probe tips with >= +0.14 m MA-2 basket clearance) ---
+    {"ea18g", ReceptacleKind::ProbeAndDrogue, {7.60, 0.95, -0.70}, 22.0, 0.68, 13.28,
      "EA-18G Growler: retractable starboard forward nose refueling probe"},
-    {"fa18c", ReceptacleKind::ProbeAndDrogue, {6.25, 0.62, -0.58}, 22.0, 0.64, 12.01,
+    {"fa18c", ReceptacleKind::ProbeAndDrogue, {6.90, 1.13, -0.68}, 22.0, 0.64, 12.01,
      "F/A-18C Hornet: retractable starboard forward nose refueling probe"},
-    {"gripen", ReceptacleKind::ProbeAndDrogue, {4.20, -0.68, -0.62}, 18.0, 0.55, 8.82,
+    {"gripen", ReceptacleKind::ProbeAndDrogue, {4.85, -1.07, -0.72}, 18.0, 0.55, 8.82,
      "JAS 39 Gripen: retractable port (left) forward shoulder refueling probe"},
-    {"j10a", ReceptacleKind::ProbeAndDrogue, {6.15, 0.66, -0.72}, 20.0, 0.58, 9.71,
+    {"j10a", ReceptacleKind::ProbeAndDrogue, {6.80, 1.13, -0.82}, 20.0, 0.58, 9.71,
      "J-10A: fixed starboard forward nose refueling probe"},
-    {"j20a", ReceptacleKind::ProbeAndDrogue, {7.55, 0.82, -0.82}, 22.0, 0.75, 13.01,
+    {"j20a", ReceptacleKind::ProbeAndDrogue, {8.20, 1.17, -0.92}, 22.0, 0.75, 13.01,
      "J-20A: retractable starboard dorsal-nose refueling probe beside cockpit"},
-    {"mirage2000", ReceptacleKind::ProbeAndDrogue, {5.45, 0.58, -0.56}, 18.0, 0.52, 9.34,
+    {"mirage2000", ReceptacleKind::ProbeAndDrogue, {6.10, 1.09, -0.66}, 18.0, 0.52, 9.34,
      "Mirage 2000: fixed starboard forward nose refueling probe"},
-    {"rafale", ReceptacleKind::ProbeAndDrogue, {5.35, 0.64, -0.62}, 20.0, 0.58, 11.08,
+    {"rafale", ReceptacleKind::ProbeAndDrogue, {6.00, 1.09, -0.72}, 20.0, 0.58, 11.08,
      "Dassault Rafale: fixed starboard forward nose refueling probe"},
-    {"su57", ReceptacleKind::ProbeAndDrogue, {7.35, -0.72, -0.78}, 22.0, 0.78, 14.10,
+    {"su57", ReceptacleKind::ProbeAndDrogue, {8.00, -1.31, -0.88}, 22.0, 0.78, 14.10,
      "Su-57 Felon: retractable port (left) forward nose refueling probe"},
-    {"typhoon", ReceptacleKind::ProbeAndDrogue, {5.85, 0.64, -0.68}, 20.0, 0.60, 11.06,
+    {"typhoon", ReceptacleKind::ProbeAndDrogue, {6.50, 1.11, -0.78}, 20.0, 0.60, 11.06,
      "Eurofighter Typhoon: retractable starboard forward nose refueling probe"},
 
     // --- No Aerial Refueling Hardware (14 aircraft) ---
@@ -591,6 +591,9 @@ public:
         out.push_back({"boom_tip_x_m", tipOriginBodyM_[0], "m"});
         out.push_back({"boom_tip_y_m", tipOriginBodyM_[1], "m"});
         out.push_back({"boom_tip_z_m", tipOriginBodyM_[2], "m"});
+        out.push_back({"tanker_cg_x_m", tankerCgOriginM_[0], "m"});
+        out.push_back({"tanker_cg_y_m", tankerCgOriginM_[1], "m"});
+        out.push_back({"tanker_cg_z_m", tankerCgOriginM_[2], "m"});
         out.push_back({"hose_payout_m", hosePayoutM_, "m"});
         out.push_back({"hose_sag_m", hoseSagM_, "m"});
         out.push_back({"hose_slack_m", hoseSlackM_, "m"});

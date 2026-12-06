@@ -617,7 +617,7 @@ def intake(body, samples_per_m=60):
     return cowl, duct
 
 
-def airframe(aircraft, cell=None, error=None, gear=None, flaps=None, skin=None, free=None):
+def airframe(aircraft, cell=None, error=None, gear=None, flaps=None, skin=None, free=None, stowed_boom=None):
     """The scene of the fixed airframe; gear, a list, gets the landing gear's
     bays and doors (shape/gear.py) - cut into it here; flaps, a list, gets
     the vectoring two-dimensional nozzles' flaps (flap_bays()), each (engine
@@ -625,14 +625,25 @@ def airframe(aircraft, cell=None, error=None, gear=None, flaps=None, skin=None, 
     skin before anything is cut (where the drag devices lie: shape/brakes.py);
     free, a list, gets the free-rolling surfaces (a missile's tail) of each
     rate with the bearing ring they turn on, as (surfaces, scene), left out
-    of the airframe."""
+    of the airframe; stowed_boom, a list, gets a tanker's stowed flying boom
+    + ruddevators as a standalone scene so the viewer hides it whenever the
+    articulated live flying boom deploys."""
     h = cell or cell_size(aircraft)
     cat = getattr(aircraft, "category", "")
     is_missile = cat == "missile"
     is_small = cat in ("missile", "store")
     spm = 160 if is_small else 80
     foils = Foils()
-    structure = [b for b in aircraft.bodies if not is_canopy(b) and b.kind != "intake"]
+    has_ruddevator = any("ruddevator" in st.name.lower() for st in aircraft.struts)
+    split_boom = stowed_boom is not None and has_ruddevator
+    boom_bodies = [
+        b for b in aircraft.bodies
+        if split_boom and b.name.lower() == "boom" and not b.mirror and not getattr(b, "aero", True)
+    ]
+    boom_body_ids = {id(b) for b in boom_bodies}
+    boom_struts = [st for st in aircraft.struts if split_boom and "ruddevator" in st.name.lower()]
+    boom_strut_ids = {id(st) for st in boom_struts}
+    structure = [b for b in aircraft.bodies if not is_canopy(b) and b.kind != "intake" and id(b) not in boom_body_ids]
     canopies = [b for b in aircraft.bodies if is_canopy(b)]
     intake_bodies = [b for b in aircraft.bodies if b.kind == "intake"]
     intakes = [intake(b, samples_per_m=spm) for b in intake_bodies]
@@ -684,7 +695,20 @@ def airframe(aircraft, cell=None, error=None, gear=None, flaps=None, skin=None, 
                                                  "max_triangles": free_tris, "foils": foils.entries,
                                                  "root": union([ring] + [nd for _, nd in items], 0.004)}))
     for st in aircraft.struts:
+        if id(st) in boom_strut_ids:
+            continue
         solid = union([solid, strut(st)], 0.03)
+    if boom_bodies:
+        boom_parts = [loft(b, samples_per_m=spm) for b in boom_bodies] + [strut(st) for st in boom_struts]
+        stowed_boom.append({
+            "cell": h,
+            "error": error or 0.25 * h,
+            "safety": 3.0,
+            "sharp_deg": 48.0,
+            "max_triangles": 8000,
+            "foils": foils.entries,
+            "root": union(boom_parts, 0.03),
+        })
     fairing_objs = list(getattr(aircraft, "fairings", []))
     fairing_specs = list((getattr(aircraft, "spec", None) or {}).get("fairing", []))
     post_fairings = []

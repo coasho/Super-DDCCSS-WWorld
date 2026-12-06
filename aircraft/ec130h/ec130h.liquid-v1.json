@@ -2,20 +2,20 @@
   "boundary_receipt": {
     "authoritative_accessors": {
       "indices": 1,
-      "indices_sha256": "22075b62e9bf96ab9bf5fc517eb42e3399e27d5986e366ea891c6387af6e03ec",
+      "indices_sha256": "d2b4d53243ec28263993feaf24a6b488ea053d5db4dc930a573142cac0169d6b",
       "node": 44,
       "positions": 0,
-      "positions_sha256": "246393ce84937a08e8fdc173a5c2897544dc998379818a68ab12cdef77709e2d",
+      "positions_sha256": "af494f5cb434b6cb9b10a3a486492d77c73da6db26ea9da2b4101677a2a35414",
       "status": "Error.NoError",
       "triangles": 75000,
-      "vertices": 53354
+      "vertices": 54941
     },
     "authority": "original_unsplit_airframe_accessors_v1",
     "boundary": "delivered_original_neutral_polygonal_exterior",
     "structural_nodes": 5,
-    "triangles": 151304,
-    "vertices": 115114,
-    "volume_m3": 362.52045829721214
+    "triangles": 151344,
+    "vertices": 118234,
+    "volume_m3": 367.6673759379966
   },
   "cells": [
     {
@@ -11764,7 +11764,7 @@
     "sections": [
       {
         "assignment_edges": 712,
-        "available_interior_m3": 33.30138983126802,
+        "available_interior_m3": 33.301358401521114,
         "capacity_conserved": true,
         "certified_pool_cells": 356,
         "containment_certified": true,
@@ -11792,7 +11792,7 @@
       },
       {
         "assignment_edges": 714,
-        "available_interior_m3": 33.299713706599654,
+        "available_interior_m3": 33.299698084480674,
         "capacity_conserved": true,
         "certified_pool_cells": 357,
         "containment_certified": true,
@@ -11922,7 +11922,7 @@
     {
       "path": "ec130h.glb",
       "role": "glb",
-      "sha256": "b2fccd4fb61af23410fc448914c491b8e0bd497061f3dba9848e2c6dc0523d91"
+      "sha256": "a8d1f008f7d51c3ac697d92eee3f02d52fcb546d9ff190fee924984388e6cb1d"
     },
     {
       "path": "vulnerability.py",

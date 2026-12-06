@@ -377,6 +377,11 @@ public:
     double tailhookPosition(std::size_t index) const noexcept {
         return index < tailhookPos_.size() ? tailhookPos_[index] : 0.0;
     }
+    /// Hide a tanker's static stowed flying boom (`fsim:stowed_boom`) while the articulated live boom deploys.
+    void setRefuelBoomActive(std::size_t index, bool active);
+    bool refuelBoomActive(std::size_t index) const noexcept {
+        return index < refuelBoomActive_.size() && refuelBoomActive_[index] != 0u;
+    }
     /// The type card's model a store is drawn with: "aim-120c" -> "jsbsim:aim120c".
     static std::string storeType(const std::string& card);
 
@@ -399,7 +404,7 @@ public:
     struct Joint {
         enum Channel { Aileron, Elevator, Rudder, Flaps, Speedbrake }; ///< speedbrake: its opening 0..1, so a gain is radians open
         enum Kind { Surface, Gear, Afterburner, LeadingEdge, Propeller, Nozzle, Oleo, Steer, Wheel, Disc, Blades, Station, BayDoor,
-                    Rolleron, RolleronDisc, FreeRoll, Section, Fin, BreakCap, Tailhook };
+                    Rolleron, RolleronDisc, FreeRoll, Section, Fin, BreakCap, Tailhook, StowedBoom };
         Kind kind = Surface;
         std::uint32_t finId=0;
         double finAngleRad=std::numeric_limits<double>::quiet_NaN();
@@ -577,6 +582,7 @@ private:
     std::vector<std::vector<int>> stationsShown_;
     std::vector<std::map<int, double>> bayOpen_; ///< per slot: each bay's doors' opening
     std::vector<double> tailhookPos_;            ///< per slot: arrester tailhook deployed fraction (0 stowed .. 1 deployed)
+    std::vector<unsigned char> refuelBoomActive_; ///< per slot: 1 while live flying boom deploys (hides fsim:stowed_boom)
 
     vsg::ref_ptr<vsg::Group> root_;
     std::vector<vsg::ref_ptr<vsg::MatrixTransform>> transforms_;

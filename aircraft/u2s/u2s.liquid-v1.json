@@ -2,20 +2,20 @@
   "boundary_receipt": {
     "authoritative_accessors": {
       "indices": 1,
-      "indices_sha256": "48dec2169d5fddb32e92620d2e1dfadacff00746ee35cd6959318016351ad3af",
-      "node": 71,
+      "indices_sha256": "bfd6cd62e7f71d1bde54444b7b1f89c56d52047830a2754193a65989edd056da",
+      "node": 70,
       "positions": 0,
-      "positions_sha256": "5f0732fbf74690530650634fc23dc31b002f36bb21f2e7007f37cc7294fb024e",
+      "positions_sha256": "5e48e088a8c21e4d788c81d3aaf747287302a9f6d6a2b58143f9d8e588cde2b8",
       "status": "Error.NoError",
-      "triangles": 74844,
-      "vertices": 48040
+      "triangles": 74836,
+      "vertices": 47766
     },
     "authority": "original_unsplit_airframe_accessors_v1",
     "boundary": "delivered_original_neutral_polygonal_exterior",
     "structural_nodes": 5,
-    "triangles": 150630,
-    "vertices": 101363,
-    "volume_m3": 44.247685498987174
+    "triangles": 150614,
+    "vertices": 100848,
+    "volume_m3": 44.294578591652915
   },
   "cells": [
     {
@@ -1000428,18 +1000428,18 @@
     "global_aabb_nonoverlap_verified": true,
     "global_aabb_pair_candidates": 5248599,
     "native_owner_interval_certified": true,
-    "screened_cells": 883127,
+    "screened_cells": 883155,
     "sections": [
       {
         "assignment_edges": 101,
-        "available_interior_m3": 30.79971537265521,
+        "available_interior_m3": 30.835190736581513,
         "capacity_conserved": true,
         "certified_pool_cells": 101,
         "containment_certified": true,
         "disjoint_basis": "recursive box partition and consumed clipped slabs",
         "disjoint_certified": true,
         "exclusions_certified": true,
-        "screened_cells": 37776,
+        "screened_cells": 37804,
         "section": "centre",
         "tanks": [
           {
@@ -1000453,7 +1000453,7 @@
       },
       {
         "assignment_edges": 62760,
-        "available_interior_m3": 6.638777671403296,
+        "available_interior_m3": 6.638777671111627,
         "capacity_conserved": true,
         "certified_pool_cells": 31380,
         "containment_certified": true,
@@ -1000481,7 +1000481,7 @@
       },
       {
         "assignment_edges": 62062,
-        "available_interior_m3": 6.634913348290747,
+        "available_interior_m3": 6.634913347904805,
         "capacity_conserved": true,
         "certified_pool_cells": 31031,
         "containment_certified": true,
@@ -1000573,7 +1000573,7 @@
     {
       "path": "u2s.toml",
       "role": "design",
-      "sha256": "15f26865be4182c10a30085ea22a99c396ba41ceacd4cf583d8af0eacf040ff7"
+      "sha256": "919fa6e9da3965b5bc08f9abcebf256319256299a8e0d77d711544b4fa020f8b"
     },
     {
       "path": "liquid.py",
@@ -1000603,7 +1000603,7 @@
     {
       "path": "canonical-design-spec",
       "role": "effective_design_spec",
-      "sha256": "87ebee8e69dff40bfdaf4e529b500834137edcfd3d61d5bb6b0016a57c7176bf"
+      "sha256": "2f9f2c5ebfe0c9e5ca0965c68784c01a4cc43d33d34019793c787c37066da03d"
     },
     {
       "path": "resources.py",
@@ -1000618,7 +1000618,7 @@
     {
       "path": "u2s.glb",
       "role": "glb",
-      "sha256": "fc1c795eb6f2771d30c3e27b2ef5c3545ded2ddfd0a2528877cd4b2ff97a15f5"
+      "sha256": "8bb1b8de9b61933feff8862273a8b5ee1632da11c60c26ca7a6be958bb197730"
     },
     {
       "path": "vulnerability.py",

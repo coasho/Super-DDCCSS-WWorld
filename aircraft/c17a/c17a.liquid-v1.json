@@ -2,20 +2,20 @@
   "boundary_receipt": {
     "authoritative_accessors": {
       "indices": 1,
-      "indices_sha256": "1ed9d45441f3b55df1e26c6f460f1902d1c666b25d085ee5c24b9bf6d292c620",
-      "node": 176,
+      "indices_sha256": "0d91c45ebb86c994bf6bc3266d8c136f7968de2014abb4cf3eb77e4f8b83f79e",
+      "node": 172,
       "positions": 0,
-      "positions_sha256": "90d4bf21b1eda8ec4b41c6eae9b5d097aa9eb6abb4214d39b50966308c645612",
+      "positions_sha256": "3e1a45dcc9e44d85be27af54a352634f7e4fd1dbbe01d9800d3d55873044b276",
       "status": "Error.NoError",
-      "triangles": 74986,
-      "vertices": 67236
+      "triangles": 74988,
+      "vertices": 69040
     },
     "authority": "original_unsplit_airframe_accessors_v1",
     "boundary": "delivered_original_neutral_polygonal_exterior",
     "structural_nodes": 5,
-    "triangles": 150920,
-    "vertices": 145918,
-    "volume_m3": 1694.1038570498067
+    "triangles": 150930,
+    "vertices": 149378,
+    "volume_m3": 1695.3911045503576
   },
   "cells": [
     {
@@ -114647,7 +114647,7 @@
     "sections": [
       {
         "assignment_edges": 78,
-        "available_interior_m3": 1161.1247296669687,
+        "available_interior_m3": 1162.4122627465592,
         "capacity_conserved": true,
         "certified_pool_cells": 78,
         "containment_certified": true,
@@ -114668,7 +114668,7 @@
       },
       {
         "assignment_edges": 7072,
-        "available_interior_m3": 100.46941021665799,
+        "available_interior_m3": 100.46958079436317,
         "capacity_conserved": true,
         "certified_pool_cells": 3536,
         "containment_certified": true,
@@ -114696,7 +114696,7 @@
       },
       {
         "assignment_edges": 7062,
-        "available_interior_m3": 100.46091035783303,
+        "available_interior_m3": 100.46084235426811,
         "capacity_conserved": true,
         "certified_pool_cells": 3531,
         "containment_certified": true,
@@ -114788,7 +114788,7 @@
     {
       "path": "c17a.toml",
       "role": "design",
-      "sha256": "afd07ff6cf568e749fd186bc3cab622e4504ac0b5f2f682ff75d6f4b841cc9d5"
+      "sha256": "b73d275ad662bcb3cb4a6c74855b18939794ca2e82a3d82a25ebb3fd64a64db8"
     },
     {
       "path": "liquid.py",
@@ -114818,7 +114818,7 @@
     {
       "path": "canonical-design-spec",
       "role": "effective_design_spec",
-      "sha256": "c5c80a89af987d7f62a96a5408e67417cc2388d4a55d2b8e36a83559760f4c24"
+      "sha256": "ec498b175f5cfe4c8407c0637362f1a2b668c493d421e1fc141de0fdfc65dc96"
     },
     {
       "path": "resources.py",
@@ -114833,7 +114833,7 @@
     {
       "path": "c17a.glb",
       "role": "glb",
-      "sha256": "57fb9a490f8390fd852d869546c2784e656a9518566fd5a08911d4a56fd10b9a"
+      "sha256": "5ba70b27be970aec6077103be0adf4a8592e319d4f86821b1e0ae74ad03ca319"
     },
     {
       "path": "vulnerability.py",

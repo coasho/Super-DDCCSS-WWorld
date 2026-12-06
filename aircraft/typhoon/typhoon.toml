@@ -101,8 +101,8 @@ stations = [
 name = "intake"
 lip = 0.035
 rake = 0
-duct = 1.2
-duct_rise = 0.35
+duct = 0.56
+duct_rise = 0.16
 duct_taper = 0.85
 stations = [
   { x = 4.650, w = 1.800, top = 0.100, bottom = -0.600, n_top = 4.0, n_bottom = 2.6 },

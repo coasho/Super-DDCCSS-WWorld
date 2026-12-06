@@ -149,8 +149,8 @@ name = "nacelle"
 mirror = true
 lip = 0.04
 rake = 44
-duct = 2.0
-duct_rise = 0.25
+duct = 1.40
+duct_rise = 0.18
 duct_taper = 0.85
 stations = [
   { x = 9.90, y = 1.150, w = 1.060, top = -0.120, bottom = -1.360, n = 4.5 },

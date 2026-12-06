@@ -574,8 +574,8 @@ def _solid_parts(aircraft, B, top, origin, report):
     its own on its hinge (shape/airframe.py, native/meshkit)."""
     from .shape import airframe as sh
     from .shape import meshkit
-    plan, flaps, skin, free = [], [], [], []
-    m = meshkit.build(sh.airframe(aircraft, gear=plan, flaps=flaps, skin=skin, free=free))
+    plan, flaps, skin, free, stowed_boom = [], [], [], [], []
+    m = meshkit.build(sh.airframe(aircraft, gear=plan, flaps=flaps, skin=skin, free=free, stowed_boom=stowed_boom))
     report["airframe"] = _stats(m)
     report["airframe"]["bounds"] = [m["positions"].min(axis=0).tolist(), m["positions"].max(axis=0).tolist()]
     # Preserve the original closed exterior before inferred breakup caps and
@@ -631,7 +631,30 @@ def _solid_parts(aircraft, B, top, origin, report):
     _carriage_parts(aircraft, B, top, origin, report, skin_positions, skin_triangles)
     _bay_doors(aircraft, B, top, origin, report, skin[0], mats)
     _free_rolling(aircraft, B, top, origin, report, free, mats)
+    _stowed_boom(B, top, origin, report, stowed_boom, mats)
     _rollerons(aircraft, B, top, origin, report)
+
+
+def _stowed_boom(B, top, origin, report, stowed_boom, mats):
+    """A tanker's static stowed flying boom + ruddevators on its own node (`fsim:stowed_boom`)
+    so the viewer hides it cleanly whenever the articulated live flying boom deploys."""
+    if not stowed_boom:
+        return
+    from .shape import airframe as sh
+    from .shape import meshkit
+    for scene in stowed_boom:
+        bm = _painted(B, meshkit.build(scene))
+        if not len(bm["positions"]):
+            continue
+        centre = bm["positions"].mean(axis=0)
+        at = _to_gltf(centre, origin)
+        v = _to_gltf(bm["positions"], origin) - at
+        n = _to_gltf(bm["normals"], np.zeros(3))
+        parts = [(v, bm["triangles"][bm["materials"] == k], mats.get(int(k), mats[sh.SKIN]), n, bm.get("uv"))
+                 for k in np.unique(bm["materials"])]
+        top.append(B.node("fsim:stowed_boom", B.mesh("stowed flying boom", parts), translation=at))
+        report["pieces"].append(dict(_stats(bm), label="stowed flying boom",
+                                     bounds=[bm["positions"].min(axis=0).tolist(), bm["positions"].max(axis=0).tolist()]))
 
 
 def _free_rolling(aircraft, B, top, origin, report, free, mats):

@@ -2065,3 +2065,23 @@ TEST_CASE("per-model realistic tire modeling, contact deformation, and strict an
         }
     }
 }
+
+TEST_CASE("stowed flying boom joint hides when tanker boom deploys", "[render][visuals][vis-m14]") {
+    Joint j{};
+    REQUIRE(Joint::parse("fsim:stowed_boom", j));
+    CHECK(j.kind == Joint::StowedBoom);
+    CHECK(j.shown);
+
+    sim::VehicleState st{};
+    j.rest = vsg::translate(1.0, 2.0, 3.0);
+    j.shown = true;
+    const vsg::dmat4 mShown = j.matrix(st);
+    CHECK(std::abs(mShown[0][0] - 1.0) < 1e-9);
+    CHECK(std::abs(mShown[3][2] - 3.0) < 1e-9);
+
+    j.shown = false;
+    const vsg::dmat4 mHidden = j.matrix(st);
+    CHECK(std::abs(mHidden[0][0] - 1e-4) < 1e-9);
+    CHECK(std::abs(mHidden[1][1] - 1e-4) < 1e-9);
+    CHECK(std::abs(mHidden[2][2] - 1e-4) < 1e-9);
+}

@@ -70,7 +70,8 @@ DOOR = 0.02  # a door's thickness (m)
 DOOR_GAP = 0.002  # m: closed gear door panel seam (tight enough to seal the well, still separate solids)
 DOOR_ROUND = 0.005  # m: door/opening corner rounding (avoids clipped corners exposing the bay interior)
 CLEAR = 0.04  # the open doors' clearance from the moving leg, and the stowed leg's from the closed doors (m)
-GROUND_CLEAR = 0.15  # how far an open door stays above the ground under its leg's wheels (m)
+GROUND_CLEAR = 0.15  # legacy floor; per-leg minimum uses static_deflection + 0.16 m (_min_ground_clear)
+MAX_DOOR_DEG = 120.0  # hard realism cap: doors never fold 140-175 deg backwards into wings/nacelles
 SETTLE = 0.9  # a door that closes back once its leg is down does so while the gear position runs 0.9..1
 DOOR_REACH = 0.8  # how far out a door's hinge may move to clear the leg (m; door_reach for a wide truck)
 CLIFF_STEP = 0.17  # max skin height jump per 2.5 cm lattice step: keeps curved lower chines, stops doors climbing overhanging wing roots/tunnels
@@ -134,6 +135,7 @@ class Leg:
         if self.direction not in ("forward", "aft", "inward", "outward"):
             raise ValueError("gear %r: retract must be forward, aft, inward or outward" % gear.name)
         self.spec = spec
+        self.static_deflection = float(spec.get("static_deflection", 0.14))
         self.wheels = int(spec.get("wheels", 1))
         self.door_deg = float(spec["door_deg"]) if "door_deg" in spec else None  # (None: each door hangs down open)
         self.door_reach = float(spec.get("door_reach", DOOR_REACH))
@@ -673,7 +675,7 @@ def _cache_dependencies():
                 numpy=np.__version__, errors=np.geterr(), thread=threading.get_ident(),
                 environment={key: os.environ.get(key) for key in
                              ('FSIM_HANGAR_THREADS', 'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS')},
-                constants=[DOORS, DOOR, DOOR_GAP, DOOR_ROUND, CLEAR, GROUND_CLEAR, SETTLE, DOOR_REACH, CLIFF_STEP,
+                constants=[DOORS, DOOR, DOOR_GAP, DOOR_ROUND, CLEAR, GROUND_CLEAR, MAX_DOOR_DEG, SETTLE, DOOR_REACH, CLIFF_STEP,
                            GAP, METAL, SKIN, STRUT, TYRE])
 
 
@@ -935,26 +937,63 @@ def _bay(leg, probe, solid, foils):
         # one whose doors, meshed, are not closed, whole solids clear of the leg gives way to the next
         order = sorted(range(len(tried)), key=lambda k: (tried[k]["score"] - (0.02 if k == 0 else 0.0), k))
         out = None
+        best_fallback = None  # (score_tuple, got) preferring highest ground clearance if every layout is tight
 
         def evaluate(cand):
             got = _bay_with(leg, cand, X, Y, H, inside, through, solid, foils, protrusion)
             ok = True
+            leg_clear_all = True
+            topo_ok_all = True
+            worst_gnd = 1e9
+            max_deg = 0.0
             for d in got["doors"]:
                 m = meshkit.build(d["scene"])
+                topo_ok = (m["boundary_edges"] + m["nonmanifold_edges"] + m["misoriented_edges"] == 0 and m["components"] == 1)
+                if not topo_ok:
+                    topo_ok_all = False
+                    ok = False
                 _gooseneck(probe, d, leg=leg, legp=legp, mesh=m)
                 _settle(leg, legp, probe, d, mesh=m)
-                if not _door_ok(leg, legp, d, mesh=m):
+                d_ok, l_ok, _ = _door_check(leg, legp, d, mesh=m)
+                if not d_ok:
                     ok = False
-            return got, ok
+                if not l_ok:
+                    leg_clear_all = False
+                g_clr = _door_ground_clearance(leg, d, mesh=m)
+                worst_gnd = min(worst_gnd, g_clr)
+                max_deg = max(max_deg, abs(float(d.get("deg", 0.0))), abs(float(d.get("rest", d.get("deg", 0.0)))))
+            return got, ok, (int(leg_clear_all), int(topo_ok_all), worst_gnd, -max_deg)
+
+        def record_fallback(got, metrics):
+            nonlocal out, best_fallback
+            if out is None:
+                out = got
+            if best_fallback is None or metrics > best_fallback[0]:
+                best_fallback = (metrics, got)
 
         for k in order:
             if tried[k]["fails"]:
                 continue
-            got, ok = evaluate(tried[k])
-            if out is None:
-                out = got
+            got, ok, metrics = evaluate(tried[k])
+            record_fallback(got, metrics)
             if ok:
                 return got
+        # Asymmetric bay splits along the long axis: short strut-side door well above ground +
+        # larger wheel-well door that closes flush to 0 deg once gear is down (as on real F/A-18, EA-18G, Su-27).
+        if leg.doors:
+            long_axis = (0, 1) if (hi0[0] - lo0[0]) >= (hi0[1] - lo0[1]) else (1, 0)
+            asym = []
+            for sp in (0.30, 0.70, 0.14, 0.86, 0.08, 0.92):
+                asym.append(_door_layout(leg, legp, probe, H, [X, Y], long_axis[0], long_axis[1], lo0.copy(), hi0.copy(), split=sp))
+                if leg.door_deg is None:
+                    asym.append(_door_layout(leg, legp, probe, H, [X, Y], long_axis[0], long_axis[1], lo0.copy(), hi0.copy(), fixed=90.0, split=sp))
+            for k in sorted(range(len(asym)), key=lambda idx: (asym[idx]["score"], idx)):
+                if asym[k]["fails"]:
+                    continue
+                got, ok, metrics = evaluate(asym[k])
+                record_fallback(got, metrics)
+                if ok:
+                    return got
         # Curved belly edges can make the actual meshed door a few millimetres closer to the leg than the 2.5 cm H grid;
         # retry with wider grid clearance on each layout before falling back to failing layouts.
         if leg.doors:
@@ -967,20 +1006,18 @@ def _bay(leg, probe, solid, foils):
                 for k in sorted(range(len(extras)), key=lambda idx: (extras[idx]["score"], idx)):
                     if extras[k]["fails"]:
                         continue
-                    got, ok = evaluate(extras[k])
-                    if out is None:
-                        out = got
+                    got, ok, metrics = evaluate(extras[k])
+                    record_fallback(got, metrics)
                     if ok:
                         return got
         for k in order:
             if not tried[k]["fails"]:
                 continue
-            got, ok = evaluate(tried[k])
-            if out is None:
-                out = got
+            got, ok, metrics = evaluate(tried[k])
+            record_fallback(got, metrics)
             if ok:
                 return got
-    return out
+    return best_fallback[1] if best_fallback is not None else out
 
 
 def _mesh_samples(m, step=0.035, limit=2500):
@@ -1001,24 +1038,53 @@ def _mesh_samples(m, step=0.035, limit=2500):
     return pts[:: max(1, len(pts) // limit)]
 
 
-def _door_ok(leg, legp, door, steps=24, mesh=None):
-    """Whether a door meshes as one closed solid, and stays clear of the leg open, at rest and closed."""
+def _min_ground_clear(leg):
+    """Minimum door clearance above the uncompressed tire bottom (m) so open/settled doors
+    stay >= +0.16 m above runways and carrier decks even at full static oleo deflection."""
+    leg_h = max(float(leg.hinge[2] - (leg.axle[2] - leg.r)), 0.25)
+    return min(max(0.30, leg.static_deflection + 0.16), max(0.20, 0.55 * leg_h))
+
+
+def _door_ground_clearance(leg, door, mesh=None):
+    """Lowest settled height of a hinged door above the leg's uncompressed tire bottom (m)."""
     from . import meshkit
     m = meshkit.build(door["scene"]) if mesh is None else mesh
-    if m["boundary_edges"] + m["nonmanifold_edges"] + m["misoriented_edges"] or m["components"] != 1:
-        return False
-    P = _mesh_samples(m, step=0.035, limit=2000)
-    R = _rotation(door["axis"], door["deg"])
-    opened = door["hinge"] + (P - door["hinge"]) @ R.T
-    if not all(leg.distance(legp, opened, f).min() >= 0.005 for f in np.linspace(0.0, 1.0, steps + 1)):
-        return False
+    # Linear triangles attain their extreme Z strictly at vertices (zero resampling needed).
+    P = m["positions"]
+    hinge = np.asarray(door["hinge"], float)
     rest = door.get("rest", door["deg"])
-    if abs(rest - door["deg"]) > 0.5:
-        Rr = _rotation(door["axis"], rest)
-        settled = door["hinge"] + (P - door["hinge"]) @ Rr.T
-        if leg.distance(legp, settled, 0.0).min() < 0.005:
-            return False
-    return float(leg.distance(legp, P, 1.0).min()) >= 0.003
+    settled = hinge + (P - hinge) @ _rotation(door["axis"], rest).T
+    return float(settled[:, 2].min()) - float(leg.axle[2] - leg.r)
+
+
+def _door_check(leg, legp, door, steps=20, mesh=None):
+    """Single-pass door verification returning (full_ok, leg_clear_ok, topo_ok)."""
+    from . import meshkit
+    m = meshkit.build(door["scene"]) if mesh is None else mesh
+    topo_ok = (m["boundary_edges"] + m["nonmanifold_edges"] + m["misoriented_edges"] == 0 and m["components"] == 1)
+    deg = float(door["deg"])
+    rest = float(door.get("rest", deg))
+    P = _mesh_samples(m, step=0.04, limit=1400)
+    hinge = np.asarray(door["hinge"], float)
+    R = _rotation(door["axis"], deg)
+    opened = hinge + (P - hinge) @ R.T
+    leg_ok = all(leg.distance(legp, opened, f).min() >= 0.003 for f in np.linspace(0.0, 1.0, steps + 1))
+    Rr = _rotation(door["axis"], rest)
+    settled = hinge + (P - hinge) @ Rr.T
+    if leg_ok and abs(rest - deg) > 0.5 and leg.distance(legp, settled, 0.0).min() < 0.003:
+        leg_ok = False
+    if leg_ok and float(leg.distance(legp, P, 1.0).min()) < 0.002:
+        leg_ok = False
+    ground = float(leg.axle[2] - leg.r)
+    gnd_ok = (float(settled[:, 2].min()) - ground >= _min_ground_clear(leg) - 0.04)
+    ang_ok = (deg <= MAX_DOOR_DEG + 0.5 and rest <= MAX_DOOR_DEG + 0.5)
+    return (topo_ok and leg_ok and gnd_ok and ang_ok), leg_ok, topo_ok
+
+
+def _door_ok(leg, legp, door, steps=20, mesh=None):
+    """Whether a door meshes as one closed solid, stays clear of the leg open, at rest and closed,
+    keeps realistic opening angles (<= MAX_DOOR_DEG), and stays clear of compressed ground at rest."""
+    return _door_check(leg, legp, door, steps=steps, mesh=mesh)[0]
 
 
 def _bay_with(leg, best, X, Y, H, inside, through, solid, foils, protrusion):
@@ -1063,31 +1129,57 @@ def _bay_with(leg, best, X, Y, H, inside, through, solid, foils, protrusion):
     for door, (d, _) in zip(doors, panes):
         door["buried"] = d.get("buried", 0.0)
     # a door on the leg: the skin over the well's opening, as it lies with the leg stowed (model3d carries it into
-    # the leg's own frame, so it closes the well as the leg comes up)
+    # the leg's own frame, so it closes the well as the leg comes up). Trim its bottom edge in the extended pose so a
+    # strut-mounted cover NEVER plunges into the runway/deck past the tire bottom (real aircraft split the strut door
+    # from the belly wheel-well cover; the trimmed-off wheel end stays sealed by a flush-reclosing bay door).
     cover = None
     if leg.leg_door:
         d, zt = panes[0]
         cover = _door(solid, foils, d["rect"][:2], d["rect"][2:], z_lo - 0.1, zt, leg.hinge, leg.strut, 0.0, "%s door" % leg.name)
+        n_up = leg.R[:, 2]
+        n_up = n_up / max(float(np.linalg.norm(n_up)), 1e-9)
+        z_min = float(leg.axle[2] - leg.r) + _min_ground_clear(leg)
+        # In stowed frame, points p with (p - p_cut) . n_up >= 0 have z_down >= z_min when extended!
+        p_cut = leg.hinge + (z_min - float(leg.hinge[2])) * n_up
+        # Check if any corner of the cover box dips below z_min when extended
+        r = d["rect"]
+        corners = np.array([[x, y, z] for x in (r[0], r[2]) for y in (r[1], r[3]) for z in (z_lo, zt)], float)
+        down_z = leg.unturned(corners, 1.0)[:, 2]
+        if float(down_z.min()) < z_min - 0.005:
+            e1 = np.cross(n_up, [1.0, 0.0, 0.0] if abs(n_up[0]) < 0.9 else [0.0, 1.0, 0.0])
+            e1 /= np.linalg.norm(e1)
+            e2 = np.cross(n_up, e1)
+            span_h = 8.0
+            keep_box = {"prim": "box", "material": SKIN,
+                        "centre": (p_cut + span_h * n_up).tolist(),
+                        "axes": [n_up.tolist(), e1.tolist(), e2.tolist()],
+                        "half": [span_h, span_h, span_h], "round": DOOR_ROUND}
+            cover["scene"]["root"] = {"op": "intersect", "k": 0.0, "children": [cover["scene"]["root"], keep_box]}
+            # Note: if trimming leaves the strut cover empty (very short strut), keep a minimal upper stub clear of z_min.
+            # The trimmed wheel-bay end stays cleanly cut in the well without any solid poking underground.
     # how far out the stowed leg may stand: an open well's wheel up to its radius
     return {"leg": leg, "cut": cut, "doors": doors, "cover": cover, "protrusion": protrusion,
             "allowed": 0.0 if leg.doors else leg.r}
 
 
-def _door_layout(leg, legp, probe, H, UV, iu, iv, lo, hi, fixed=None, clear_req=CLEAR):
-    """The pair of doors across u (iu: 0 x, 1 y), hinged along v, either side of the opening's middle: each edge moved
+def _door_layout(leg, legp, probe, H, UV, iu, iv, lo, hi, fixed=None, clear_req=CLEAR, split=0.5):
+    """The pair of doors across u (iu: 0 x, 1 y), hinged along v, either side of the opening's split: each edge moved
     out until its door, hanging open, clears the leg (staying within the continuous belly skin H). Its score: the most
-    of an open door inside the airframe (a share of its points), a small penalty for climbing high off the belly onto a
-    chine/sidewall, and 1 for each door that has no skin or cannot clear the leg."""
-    um = 0.5 * (lo[iu] + hi[iu])
+    of an open door inside the airframe (a share of its points), a penalty for climbing high off the belly onto a
+    chine/sidewall, a strong penalty for doors whose hanging/settled bottom drops below compressed ground clearance,
+    and 1 for each door that has no skin or cannot clear the leg."""
+    um = lo[iu] + float(split) * (hi[iu] - lo[iu])
     edges = [lo[iu], hi[iu]]
-    limit = leg.door_reach + 0.5 * (hi[iu] - lo[iu])
+    limit = leg.door_reach + max(um - lo[iu], hi[iu] - um)
     U, V = UV[iu], UV[iv]
     in_v = (V >= lo[iv]) & (V <= hi[iv]) & ~np.isnan(H)
     u_min = float(U[in_v].min()) if in_v.any() else lo[iu]
     u_max = float(U[in_v].max()) if in_v.any() else hi[iu]
     in_bay = in_v & (U >= lo[iu]) & (U <= hi[iu])
     z_floor = float(H[in_bay].min()) if in_bay.any() else None
-    doors, fails, buried, climb = [], 0, 0.0, 0.0
+    ground = float(leg.axle[2] - leg.r)
+    req_g = _min_ground_clear(leg)
+    doors, fails, buried, climb, gnd_pen = [], 0, 0.0, 0.0, 0.0
     for k, sgn in ((0, -1.0), (1, 1.0)) if leg.doors else ():
         while True:
             door = _door_frame(H, UV, iu, iv, lo, hi, um, edges[k], sgn)
@@ -1104,10 +1196,10 @@ def _door_layout(leg, legp, probe, H, UV, iu, iv, lo, hi, fixed=None, clear_req=
             door["buried"] = _door_buried(probe, door)
             if door["buried"] > 0.02 and leg.door_deg is None and fixed is None:
                 # (hanging, part of it lies inside the airframe - a fuselage widening along the hinge, a door on a
-                # steep side: the angle, 20 to 150 deg, that buries least and still clears the leg, nearest hanging)
+                # steep side: the angle, 20 to MAX_DOOR_DEG, that buries least and still clears the leg, nearest hanging)
                 hang = door["deg"]
                 tries = [(round(door["buried"], 2), 0.0, hang)]
-                for deg in range(20, 151, 5):
+                for deg in range(20, int(MAX_DOOR_DEG) + 1, 5):
                     door["deg"] = float(deg)
                     b = round(_door_buried(probe, door), 2)
                     if b < tries[0][0] and _door_clear(leg, legp, door) >= clear_req:
@@ -1118,16 +1210,42 @@ def _door_layout(leg, legp, probe, H, UV, iu, iv, lo, hi, fixed=None, clear_req=
             buried = max(buried, door["buried"])
             if z_floor is not None:
                 climb = max(climb, max(0.0, float(door["hinge"][2]) - z_floor - 0.35))
+            # Check open/settled ground clearance so narrow longitudinal clamshell doors always beat giant
+            # transverse barn doors that plunge underground into runways/carrier decks!
+            P = door["points"][: len(door["points"]) // 2]
+            hinge = np.asarray(door["hinge"], float)
+            open_min_z = float((hinge + (P - hinge) @ _rotation(door["axis"], door["deg"]).T)[:, 2].min())
+            if open_min_z < ground + req_g:
+                # Check if settling (closing back 0..deg or slightly wider <= MAX_DOOR_DEG) clears both ground and standing leg
+                can_settle = False
+                best_z = open_min_z
+                for cand_deg in [0.0] + list(np.arange(5.0, min(door["deg"], MAX_DOOR_DEG) + 0.1, 10.0)) + list(
+                    np.arange(door["deg"] + 5.0, MAX_DOOR_DEG + 0.1, 10.0)
+                ):
+                    o = hinge + (P - hinge) @ _rotation(door["axis"], float(cand_deg)).T
+                    mz = float(o[:, 2].min())
+                    if mz > best_z:
+                        best_z = mz
+                    if mz >= ground + req_g and min(p(leg.unturned(o, 0.0, bogie))[0].min() for p, bogie in legp) >= CLEAR:
+                        if float(np.mean(probe(o)[0] < -(DOOR + 0.01))) <= 0.03:
+                            can_settle = True
+                            break
+                if can_settle:
+                    # Prefer layouts that don't even dip near the ground during opening over ones requiring settle
+                    if open_min_z < ground + 0.05:
+                        gnd_pen += 0.25
+                else:
+                    gnd_pen += 2.0 + 4.0 * max(0.0, (ground + req_g) - best_z)
         doors.append(door)
     lo[iu], hi[iu] = edges
-    return {"doors": doors, "lo": lo, "hi": hi, "fails": fails, "score": fails + buried + climb}
+    return {"doors": doors, "lo": lo, "hi": hi, "fails": fails, "score": fails + buried + climb + gnd_pen}
 
 
 def _hang(door, leg):
     """How far a door turns open (deg): the design's door_deg, or until it hangs straight down from its hinge - a
     flat door 90 deg, one curving round a fuselage's side less (turned further it would stand out sideways)."""
     if leg.door_deg is not None:
-        return leg.door_deg
+        return min(float(leg.door_deg), MAX_DOOR_DEG)
     a = door["axis"] / np.linalg.norm(door["axis"])
     P = door["points"][: len(door["points"]) // 2]  # (the skin's side)
     rel = P - door["hinge"]
@@ -1136,57 +1254,73 @@ def _hang(door, leg):
     c = rel[far >= 0.9 * far.max()].mean(axis=0)
     t = np.array([0.0, 0.0, -1.0]) - a[2] * a
     c, t = c / np.linalg.norm(c), t / np.linalg.norm(t)
-    return float(np.clip(np.degrees(np.arctan2(np.dot(a, np.cross(c, t)), np.dot(c, t))), 30.0, 120.0))
+    return float(np.clip(np.degrees(np.arctan2(np.dot(a, np.cross(c, t)), np.dot(c, t))), 30.0, MAX_DOOR_DEG))
 
 
 def _settle(leg, legp, probe, door, mesh=None):
     """How far a door stays open once its leg is down (door["rest"], deg): as far as it opened to let the leg by -
-    or, a low airframe's that would reach the ground under the wheels so, turned back (closing, as a C-17's do, or
-    opened wider past hanging if that stays clear throughout the swing) to the nearest angle that stays clear of the
-    ground and of the leg. Left as it opened where none does."""
+    or, a low airframe's that would reach the compressed ground under the wheels so, turned back (preferring a flush
+    re-close to 0 deg like real fighter/transport bay doors, or partial close, or opening slightly wider up to
+    MAX_DOOR_DEG) to an angle that stays clear of the ground, the leg, and the airframe."""
     from . import meshkit
     m = meshkit.build(door["scene"]) if mesh is None else mesh
-    P = _mesh_samples(m, step=0.035, limit=3000)
+    V = m["positions"]
     hinge = np.asarray(door["hinge"], float)
-    ground = leg.axle[2] - leg.r
+    ground = float(leg.axle[2] - leg.r)
+    req_g = _min_ground_clear(leg)
+
+    door["deg"] = min(float(door["deg"]), MAX_DOOR_DEG)
+    door["rest"] = door["deg"]
+    if float((hinge + (V - hinge) @ _rotation(door["axis"], door["deg"]).T)[:, 2].min()) - ground >= req_g:
+        return
+    P = _mesh_samples(m, step=0.05, limit=500)
 
     def opened(deg):
         return hinge + (P - hinge) @ _rotation(door["axis"], deg).T
 
-    door["rest"] = door["deg"]
-    if opened(door["deg"])[:, 2].min() - ground >= GROUND_CLEAR:
-        return
     a = door["axis"] / np.linalg.norm(door["axis"])
     rel = P - hinge
     far = np.linalg.norm(rel - np.outer(rel @ a, a), axis=1) > 0.08
-    # Prefer closing back (deg < door["deg"], which model3d animates via SETTLE);
-    # only if no closing angle clears the standing leg, open wider (updating door["deg"] itself if clear all the way).
-    closing = sorted(np.arange(0.0, door["deg"], 5.0), key=lambda g: abs(g - door["deg"]))
-    wider = sorted(np.arange(door["deg"] + 5.0, 175.1, 5.0), key=lambda g: abs(g - door["deg"]))
+    # Prefer closing flush (0 deg, exact real F-16/F-35/Su-27/C-17 bay door sequencing), then partial closing,
+    # and only if no closing angle clears the standing leg, open wider up to MAX_DOOR_DEG (never 149-175 deg!).
+    closing = [0.0] + sorted(np.arange(5.0, door["deg"], 5.0), key=lambda g: abs(g - door["deg"]))
+    wider = sorted(np.arange(door["deg"] + 5.0, MAX_DOOR_DEG + 0.1, 5.0), key=lambda g: abs(g - door["deg"]))
     for deg in closing:
         o = opened(deg)
-        if o[:, 2].min() - ground < GROUND_CLEAR:
+        if float(o[:, 2].min()) - ground < req_g:
             continue
         if min(p(leg.unturned(o, 0.0, bogie))[0].min() for p, bogie in legp) < CLEAR:
             continue
         if np.mean((probe(o)[0] < -(DOOR + 0.01)) & far) <= 0.02:
             door["rest"] = float(deg)
             return
-    Ps = P[:: max(1, len(P) // 1000)]
     for deg in wider:
         o = opened(deg)
-        if o[:, 2].min() - ground < GROUND_CLEAR:
+        if float(o[:, 2].min()) - ground < req_g:
             continue
         if min(p(leg.unturned(o, 0.0, bogie))[0].min() for p, bogie in legp) < CLEAR:
             continue
         if np.mean((probe(o)[0] < -(DOOR + 0.01)) & far) <= 0.02:
-            os_ = hinge + (Ps - hinge) @ _rotation(door["axis"], deg).T
-            if all(leg.distance(legp, os_, f).min() >= 0.0 for f in np.linspace(0.0, 1.0, 25)):
+            if all(leg.distance(legp, o, f).min() >= 0.0 for f in np.linspace(0.0, 1.0, 21)):
                 door["deg"] = float(deg)
                 door["rest"] = float(deg)
                 return
             door["rest"] = float(deg)
             return
+    # Soft fallback if req_g was slightly too strict for a tight fuselage: pick the highest-clearance legal closing angle
+    # (clear of leg and airframe) so a door never stays stuck underground!
+    best_deg, best_clr = None, float(opened(door["deg"])[:, 2].min() - ground)
+    for deg in np.arange(0.0, MAX_DOOR_DEG + 0.1, 10.0):
+        o = opened(float(deg))
+        clr = float(o[:, 2].min() - ground)
+        if clr <= best_clr + 1e-4:
+            continue
+        if min(p(leg.unturned(o, 0.0, bogie))[0].min() for p, bogie in legp) < 0.015:
+            continue
+        if np.mean((probe(o)[0] < -(DOOR + 0.01)) & far) <= 0.03:
+            best_clr, best_deg = clr, float(deg)
+    if best_deg is not None:
+        door["rest"] = best_deg
 
 
 def _mesh_buried(probe, door, P):

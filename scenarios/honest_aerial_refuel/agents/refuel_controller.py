@@ -34,12 +34,12 @@ _PORT_BODY_M: dict[str, tuple[str, tuple[float, float, float]]] = {
     "f22a": ("boom", (-1.10, 0.0, -0.98)),
     "f35a": ("boom", (-0.95, 0.0, -1.10)),
     "a10c": ("boom", (6.35, 0.0, -1.08)),
-    "fa18c": ("drogue", (6.25, 0.62, -0.58)),
-    "ea18g": ("drogue", (6.95, 0.64, -0.60)),
-    "rafale": ("drogue", (5.35, 0.64, -0.62)),
-    "typhoon": ("drogue", (5.85, 0.64, -0.68)),
-    "j10a": ("drogue", (6.15, 0.66, -0.72)),
-    "j20a": ("drogue", (7.55, 0.82, -0.82)),
+    "fa18c": ("drogue", (6.90, 1.13, -0.68)),
+    "ea18g": ("drogue", (7.60, 0.95, -0.70)),
+    "rafale": ("drogue", (6.00, 1.09, -0.72)),
+    "typhoon": ("drogue", (6.50, 1.11, -0.78)),
+    "j10a": ("drogue", (6.80, 1.13, -0.82)),
+    "j20a": ("drogue", (8.20, 1.17, -0.92)),
 }
 
 _TANKER_PIVOT_BODY_M: dict[str, tuple[float, float, float]] = {
@@ -198,6 +198,9 @@ class TankerRadioDirector:
         rf_state = int(_clamp(round(rep.get("state", 0.0)), 0, 255))
         rf_method = 1 if self.method == "drogue" else 0
         clr_idx = int(_clamp(self.active_idx, 0, 254))
+        cg_x = float(rep.get("tanker_cg_x_m", 0.0))
+        cg_y = float(rep.get("tanker_cg_y_m", 0.0))
+        cg_z = float(rep.get("tanker_cg_z_m", 0.0))
         payload = struct.pack(
             _DIR_FMT,
             _DIR_MAGIC,
@@ -206,12 +209,12 @@ class TankerRadioDirector:
             clr_idx,
             float(own.time_s),
             float(own.euler_rad[1]),
-            float(rep.get("boom_pivot_x_m", piv_def[0])),
-            float(rep.get("boom_pivot_y_m", piv_def[1])),
-            float(rep.get("boom_pivot_z_m", piv_def[2])),
-            float(rep.get("boom_tip_x_m", piv_def[0] - 10.0)),
-            float(rep.get("boom_tip_y_m", piv_def[1])),
-            float(rep.get("boom_tip_z_m", piv_def[2] + 5.0)),
+            float(rep.get("boom_pivot_x_m", piv_def[0])) - cg_x,
+            float(rep.get("boom_pivot_y_m", piv_def[1])) - cg_y,
+            float(rep.get("boom_pivot_z_m", piv_def[2])) - cg_z,
+            float(rep.get("boom_tip_x_m", piv_def[0] - 10.0)) - cg_x,
+            float(rep.get("boom_tip_y_m", piv_def[1])) - cg_y,
+            float(rep.get("boom_tip_z_m", piv_def[2] + 5.0)) - cg_z,
             float(rep.get("hose_payout_m", 15.2)),
         )
         try:

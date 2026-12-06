@@ -27,13 +27,13 @@ component engine cylinder tail -3.8811 -0.4900 -0.1500 1.9939 0.3683 0.3683 EJ20
 component engine cylinder tail -3.8811 0.4900 -0.1500 1.9939 0.3683 0.3683 EJ200 R
 component fuel box centre 1.2200 0.0000 -0.2063 0.8750 0.7755 0.4240 fuselage 1
 component fuel box centre 1.4200 0.0000 -0.2000 6.8750 0.1478 0.0806 fuselage 2
-component fuel box left-wing -0.5546 -1.8875 0.3000 0.8821 0.4915 0.0496 left wing
+component fuel box left-wing -0.5546 -1.8875 0.3000 0.1642 0.0915 0.0092 left wing
 component fuel box left-wing -1.5916 -3.2625 0.3000 0.5725 0.5093 0.0298 left wing
-component fuel box right-wing -0.5546 1.8875 0.3000 0.8821 0.4915 0.0496 right wing
+component fuel box right-wing -0.5546 1.8875 0.3000 0.1642 0.0915 0.0092 right wing
 component fuel box right-wing -1.5916 3.2625 0.3000 0.5725 0.5093 0.0298 right wing
 component crew box nose 4.9450 0.0000 -1.1000 0.2278 0.1898 0.3417 pilot
-component control box tail -2.0468 -1.0340 0.3000 0.0207 0.0052 0.0052 left wing inner elevon
-component control box tail -2.0468 1.0340 0.3000 0.0207 0.0052 0.0052 right wing inner elevon
+component control box tail -2.0468 -1.0340 0.3000 0.0406 0.0101 0.0101 left wing inner elevon
+component control box tail -2.0468 1.0340 0.3000 0.0406 0.0101 0.0101 right wing inner elevon
 component control box left-wing -2.6005 -2.8995 0.3000 0.1911 0.0478 0.0478 left wing outer elevon
 component control box right-wing -2.6005 2.8995 0.3000 0.1911 0.0478 0.0478 right wing outer elevon
 component control box left-wing 1.5514 -1.2526 0.3000 0.1845 0.0461 0.0461 left wing inner slat

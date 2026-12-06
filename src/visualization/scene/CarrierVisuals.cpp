@@ -2225,11 +2225,23 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
                   boomTip.z + 0.2f, boomTip.z + 1.4f, kRedMark, mMark);
     }
 
-    // ICCS Catapult Control Bubble on CATOBAR classes
+    // Bow ICCS Catapult Control Station (hydraulically retracted flush into flight deck during active bow launch
+    // operations so passing Cat 1/Cat 2 wingspans and stores never clip a raised centerline bubble).
     if (!id.isStobar) {
-        const float bx = id.isPlan ? 52.0f : 69.0f;
-        b.emitFrustum(bx - 1.5f, bx + 1.5f, 0.4f, 2.6f, zDeck - 1.35f,
-                      bx - 2.2f, bx + 2.2f, 0.0f, 3.0f, zDeck, kBridgeGlass, mGlass);
+        const float bx = id.isPlan ? 76.0f : 92.0f;
+        const float by = 1.0f;
+        b.emitFrustum(bx - 1.45f, bx + 1.45f, by - 0.95f, by + 0.95f, zDeck - 0.042f,
+                      bx - 1.65f, bx + 1.65f, by - 1.15f, by + 1.15f, zDeck, kCatwalkSteel, mDarkSteel);
+        b.emitQuadExplicitNormal(vsg::vec3(bx - 1.10f, by - 0.65f, zDeck - 0.046f),
+                                 vsg::vec3(bx + 1.10f, by - 0.65f, zDeck - 0.046f),
+                                 vsg::vec3(bx + 1.10f, by + 0.65f, zDeck - 0.046f),
+                                 vsg::vec3(bx - 1.10f, by + 0.65f, zDeck - 0.046f),
+                                 vsg::vec3(0.0f, 0.0f, -1.0f), kBridgeGlass, mGlass);
+        b.emitQuadExplicitNormal(vsg::vec3(bx - 1.72f, by - 1.22f, zDeck - 0.012f),
+                                 vsg::vec3(bx + 1.72f, by - 1.22f, zDeck - 0.012f),
+                                 vsg::vec3(bx + 1.72f, by + 1.22f, zDeck - 0.012f),
+                                 vsg::vec3(bx - 1.72f, by + 1.22f, zDeck - 0.012f),
+                                 vsg::vec3(0.0f, 0.0f, -1.0f), kYellowMark, mMark);
     }
 
     stats.hullVertices = static_cast<std::uint32_t>(vertices.size());
@@ -2351,17 +2363,21 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
                 b.emitConformingDeckSeg(id, xa, ya, xb, yb, 0.12f, kLift + 0.008f, clCol, mMark);
             }
 
-            // Pop-up hydraulic steel wheel-chock holdbacks (port & starboard main gear + nose gear chocks!)
+            // Flush-recessed hydraulic hold-back wheel-chock deck plates (retracted flush for launch so
+            // STOBAR aircraft tires roll smoothly over the deck with zero block-through-tire clipping).
             const float zSpot = static_cast<float>(deckSurfaceZLocal(id, sp.x0, sp.y0));
+            const vsg::vec4 chockSteel(0.16f, 0.17f, 0.19f, 1.0f);
             for (float latOff : {-2.15f, +2.15f}) {
                 const float cx = sp.x0 + rgt.x * latOff;
                 const float cy = sp.y0 + rgt.y * latOff;
-                b.emitFrustum(cx - 0.55f, cx + 0.65f, cy - 0.55f, cy + 0.55f, zSpot - 0.42f,
-                              cx - 0.85f, cx + 0.75f, cy - 0.65f, cy + 0.65f, zSpot, kYellowMark, mSteel);
+                b.emitFrustum(cx - 0.52f, cx + 0.58f, cy - 0.44f, cy + 0.44f, zSpot - 0.016f,
+                              cx - 0.56f, cx + 0.62f, cy - 0.48f, cy + 0.48f, zSpot, chockSteel, mSteel);
+                b.emitConformingDeckSeg(id, cx - 0.56f, cy - 0.46f, cx + 0.62f, cy - 0.46f, 0.06f, kLift + 0.010f, kYellowMark, mMark);
+                b.emitConformingDeckSeg(id, cx - 0.56f, cy + 0.46f, cx + 0.62f, cy + 0.46f, 0.06f, kLift + 0.010f, kYellowMark, mMark);
             }
             const float nx = sp.x0 + fwd.x * 5.8f, ny = sp.y0 + fwd.y * 5.8f;
-            b.emitFrustum(nx - 0.42f, nx + 0.48f, ny - 0.45f, ny + 0.45f, zSpot - 0.34f,
-                          nx - 0.62f, nx + 0.58f, ny - 0.55f, ny + 0.55f, zSpot, kYellowMark, mSteel);
+            b.emitFrustum(nx - 0.40f, nx + 0.44f, ny - 0.36f, ny + 0.36f, zSpot - 0.014f,
+                          nx - 0.44f, nx + 0.48f, ny - 0.40f, ny + 0.40f, zSpot, chockSteel, mSteel);
 
             // Cooling JBD behind each STOBAR launch spot
             const vsg::vec3 jBase(sp.x0 - fwd.x * 11.5f, sp.y0 - fwd.y * 11.5f, zSpot - kLift);
@@ -2395,12 +2411,15 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
                 }
             }
 
-            // Recessed shuttle block at catapult start
-            const vsg::vec3 sh0 = p0 + fwd * 1.8f;
-            const vsg::vec3 sh1 = p0 + fwd * 3.1f;
-            const vsg::vec3 shTop = up * 0.24f;
-            b.emitQuad(sh0 - rgt * 0.42f + shTop, sh0 + rgt * 0.42f + shTop,
-                       sh1 + rgt * 0.42f + shTop, sh1 - rgt * 0.42f + shTop, kYellowMark, mSteel);
+            // Low-profile recessed catapult shuttle shoe (4.5 cm proud of track slot; never impales nose tire)
+            const vsg::vec3 sh0 = p0 + fwd * 3.85f;
+            const vsg::vec3 sh1 = p0 + fwd * 4.55f;
+            const vsg::vec3 shTop = up * 0.045f;
+            b.emitQuadExplicitNormal(sh0 - rgt * 0.20f + shTop, sh0 + rgt * 0.20f + shTop,
+                                     sh1 + rgt * 0.20f + shTop, sh1 - rgt * 0.20f + shTop, up, kSteelBright, mSteel);
+            b.emitQuadExplicitNormal(sh0 - rgt * 0.14f + shTop + up * 0.004f, sh0 + rgt * 0.14f + shTop + up * 0.004f,
+                                     sh0 + fwd * 0.18f + rgt * 0.14f + shTop + up * 0.004f, sh0 + fwd * 0.18f - rgt * 0.14f + shTop + up * 0.004f,
+                                     up, kYellowMark, mMark);
 
             const vsg::vec3 jBase = p0 - fwd * 10.5f;
             emitJbd(jBase, fwd, rgt, cat.raisedJbd);

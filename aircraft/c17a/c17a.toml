@@ -308,7 +308,7 @@ wheel_diameter = 1.270
 wheel_width = 0.533
 retractable = true
 retract = "aft"
-door_reach = 1.2              # three wheels abreast: the doors swing well clear
+doors = "leg"                 # low sponson (0.37 m off ground): leg-mounted sponson cover matches C-130J convention
 static_deflection = 0.15
 attach = [20.960, 3.900, 2.300]
 
@@ -321,7 +321,7 @@ wheel_diameter = 1.270
 wheel_width = 0.533
 retractable = true
 retract = "aft"
-door_reach = 1.2              # three wheels abreast: the doors swing well clear
+doors = "leg"                 # low sponson (0.37 m off ground): leg-mounted sponson cover matches C-130J convention
 static_deflection = 0.15
 attach = [23.420, 3.900, 2.300]
 

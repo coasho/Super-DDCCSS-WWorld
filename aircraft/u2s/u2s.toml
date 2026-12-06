@@ -213,6 +213,7 @@ max_steer = 15                # estimate
 static_deflection = 0.05
 retractable = true
 retract = "forward"
+doors = "leg"                 # low tailcone (0.30 m twin wheel): strut cover stays clear of compressed ground
 attach = [15.000, 0.0, -0.500]
 
 # High-aspect-ratio (10.6) stability augmentation: the U-2R/S flies direct

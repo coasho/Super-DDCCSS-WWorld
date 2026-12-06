@@ -176,8 +176,8 @@ stations = [
 name = "intake"
 lip = 0.035
 rake = 12
-duct = 1.6
-duct_rise = 0.35
+duct = 0.22
+duct_rise = 0.08
 duct_taper = 0.9
 stations = [
   { x = 4.40, w = 0.96, top = -0.500, bottom = -1.040, chine = -0.760, n_top = 4.0, n_bottom = 2.4 },
@@ -217,7 +217,8 @@ stations = [
   { x = 6.30, w = 0.24, top = 0.720, bottom = 0.600, n = 2.0 },
 ]
 
-# Drawn only: fuller Viper bubble canopy ahead of the aft bow frame and chin boundary-layer diverter
+# Drawn only: authentic low-drag ~31 deg Viper frameless bubble canopy (starting smoothly aft of the radome
+# bulkhead and meeting the aft bow frame flush at x=5.45) and chin boundary-layer diverter
 [[fairing]]
 name = "canopy bubble"
 kind = "pod"
@@ -225,12 +226,13 @@ material = "glass"
 fillet = 0.0
 after_cavities = true
 stations = [
-  { x = 2.42, w = 0.02, top = 0.450, bottom = 0.420, n = 2.0 },
-  { x = 2.85, w = 0.58, top = 0.880, bottom = 0.400, n = 2.0 },
-  { x = 3.45, w = 0.76, top = 1.080, bottom = 0.440, n = 2.0 },
-  { x = 4.10, w = 0.78, top = 1.125, bottom = 0.480, n = 2.0 },
-  { x = 4.80, w = 0.72, top = 1.040, bottom = 0.520, n = 2.0 },
-  { x = 5.36, w = 0.46, top = 0.855, bottom = 0.550, n = 2.0 },
+  { x = 1.95, w = 0.08, top = 0.305, bottom = 0.270, n = 2.0 },
+  { x = 2.35, w = 0.44, top = 0.595, bottom = 0.360, n = 2.0 },
+  { x = 2.85, w = 0.64, top = 0.875, bottom = 0.400, n = 2.0 },
+  { x = 3.45, w = 0.76, top = 1.065, bottom = 0.440, n = 2.0 },
+  { x = 4.10, w = 0.78, top = 1.115, bottom = 0.480, n = 2.0 },
+  { x = 4.80, w = 0.70, top = 1.030, bottom = 0.520, n = 2.0 },
+  { x = 5.45, w = 0.48, top = 0.865, bottom = 0.550, n = 2.0 },
 ]
 
 [[fairing]]

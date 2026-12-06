@@ -1363,6 +1363,7 @@ VehicleVisuals::VehicleVisuals(std::size_t count, const Settings& settings, vsg:
     stationsShown_.assign(count, {});
     bayOpen_.assign(count, {});
     tailhookPos_.assign(count, 0.0);
+    refuelBoomActive_.assign(count, 0u);
     slotForce_.assign(count, TacviewForce::Neutral);
     slotVisualScale_.assign(count, 1.0);
     for (std::size_t i = 0; i < count; ++i) {
@@ -1519,6 +1520,12 @@ bool VehicleVisuals::Joint::parse(const std::string& name, Joint& joint) {
         if (terms.size() <= 8) return false;
         joint.kind = Section;
         joint.section = terms.substr(8);
+        return true;
+    }
+    // a tanker's static stowed flying boom: fsim:stowed_boom (visible while stowed; hidden when live boom deploys)
+    if (terms == "stowed_boom") {
+        joint.kind = StowedBoom;
+        joint.shown = true;
         return true;
     }
     // an arrester tailhook: fsim:tailhook:<deg> or fsim:hook:<deg>, rotated about its hinge x axis as hook deploys 0..1
@@ -1702,7 +1709,7 @@ vsg::dmat4 VehicleVisuals::Joint::matrix(const sim::VehicleState& s) {
         // Approximate authored legacy mixer only when actual data is unavailable.
     }
     // (what is not shown shrinks to its origin, the matrix still invertible)
-    if (kind == Station) return shown ? rest : rest * vsg::scale(1e-4, 1e-4, 1e-4);
+    if (kind == Station || kind == StowedBoom) return shown ? rest : rest * vsg::scale(1e-4, 1e-4, 1e-4);
     if (kind == Section || kind == BreakCap) return rest; // (whole)
     if (kind == BayDoor || kind == Tailhook) return rest * vsg::rotate(gearRad * std::clamp(opening, 0.0, 1.0), vsg::dvec3(1.0, 0.0, 0.0));
     if (kind == Rolleron || kind == RolleronDisc || kind == FreeRoll) {
@@ -2628,6 +2635,11 @@ void VehicleVisuals::setTailhookPosition(std::size_t index, double deployed01) {
     tailhookPos_[index] = std::isfinite(deployed01) ? std::clamp(deployed01, 0.0, 1.0) : 0.0;
 }
 
+void VehicleVisuals::setRefuelBoomActive(std::size_t index, bool active) {
+    if (index >= refuelBoomActive_.size()) return;
+    refuelBoomActive_[index] = active ? 1u : 0u;
+}
+
 void VehicleVisuals::setBayDoors(std::size_t index, const std::vector<std::pair<int, double>>& stationDoors) {
     if (index >= bayOpen_.size()) return;
     const Shape& shape = slotModels_[index]->shape;
@@ -2894,6 +2906,16 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
     const std::size_t n = std::min(states.size(), transforms_.size());
     double clock = std::numeric_limits<double>::quiet_NaN();
     shownFlames_.clear();
+    if (tactical) {
+        std::fill(refuelBoomActive_.begin(), refuelBoomActive_.end(), 0u);
+        for (const auto& rf : tactical->refuels) {
+            if (rf.tankerSlot < refuelBoomActive_.size() &&
+                rf.method == ipc::kTactRefuelMethodBoom &&
+                rf.state != ipc::kTactRefuelStateStowed) {
+                refuelBoomActive_[rf.tankerSlot] = 1u;
+            }
+        }
+    }
     for (std::size_t i = 0; i < n; ++i) {
         const ipc::TacticalPropulsionExtWireV1* propExt = nullptr;
         if (tactical) {
@@ -3045,6 +3067,8 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                     tjnt.opening = at == bayOpen_[i].end() ? 0.0 : at->second;
                 } else if (tjnt.kind == Joint::Tailhook) {
                     tjnt.opening = i < tailhookPos_.size() ? tailhookPos_[i] : 0.0;
+                } else if (tjnt.kind == Joint::StowedBoom) {
+                    tjnt.shown = !(i < refuelBoomActive_.size() && refuelBoomActive_[i] != 0u);
                 } else if (tjnt.kind == Joint::Section) {
                     const auto& gone = sectionsGone_[i];
                     const bool hidden = !sectionOnly_[i].empty()
@@ -3127,6 +3151,8 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                     joint.opening = at == bayOpen_[i].end() ? 0.0 : at->second;
                 } else if (joint.kind == Joint::Tailhook) {
                     joint.opening = i < tailhookPos_.size() ? tailhookPos_[i] : 0.0;
+                } else if (joint.kind == Joint::StowedBoom) {
+                    joint.shown = !(i < refuelBoomActive_.size() && refuelBoomActive_[i] != 0u);
                 } else if (joint.kind == Joint::Section) {
                     // a section gone from it (or, for a piece, every section but its own): drawn at no size, and all
                     // that is mounted on it with it. Plastic crumpling is applied continuously across section seams

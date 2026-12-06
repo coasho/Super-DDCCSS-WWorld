@@ -68,15 +68,15 @@ bool lookupProbeTipBodyM(const std::string& rawType, vsg::dvec3& tipOut) noexcep
     }
     struct ProbeSpec { const char* id; double x, y, z; };
     static constexpr ProbeSpec kProbes[] = {
-        {"ea18g",      6.95,  0.64, -0.60},
-        {"fa18c",      6.25,  0.62, -0.58},
-        {"gripen",     4.20, -0.68, -0.62},
-        {"j10a",       6.15,  0.66, -0.72},
-        {"j20a",       7.55,  0.82, -0.82},
-        {"mirage2000", 5.45,  0.58, -0.56},
-        {"rafale",     5.35,  0.64, -0.62},
-        {"su57",       7.35, -0.72, -0.78},
-        {"typhoon",    5.85,  0.64, -0.68},
+        {"ea18g",      7.60,  0.95, -0.70},
+        {"fa18c",      6.90,  1.13, -0.68},
+        {"gripen",     4.85, -1.07, -0.72},
+        {"j10a",       6.80,  1.13, -0.82},
+        {"j20a",       8.20,  1.17, -0.92},
+        {"mirage2000", 6.10,  1.09, -0.66},
+        {"rafale",     6.00,  1.09, -0.72},
+        {"su57",       8.00, -1.31, -0.88},
+        {"typhoon",    6.50,  1.11, -0.78},
     };
     for (const auto& s : kProbes) {
         if (key == s.id) {
@@ -1639,7 +1639,7 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                     if (rs < vehicleTypes_.size() && lookupProbeTipBodyM(vehicleTypes_[rs], tipBody)) {
                         // Resolved exact .glb probe coordinates for this airframe
                     } else if (isCoupledRec) {
-                        tipBody = vsg::dvec3(6.25, 0.62, -0.58); // F/A-18C fallback if metadata unavailable
+                        tipBody = vsg::dvec3(6.90, 1.13, -0.68); // F/A-18C fallback if metadata unavailable
                     } else {
                         continue;
                     }
@@ -1647,13 +1647,15 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                     const vsg::dvec3 recOrig(rSt.positionEcef[0], rSt.positionEcef[1], rSt.positionEcef[2]);
                     if (!isCoupledRec && vsg::length(recOrig - tip) > 95.0) continue;
 
+                    // Anchor probe root cleanly into the forward nose bay skin and sweep outboard/forward
+                    // to the extended tip so the MA-2 basket always clears the canopy & forward fuselage.
                     const double sideSign = (tipBody.y >= 0.0) ? 1.0 : -1.0;
-                    const vsg::dvec3 bayBody(tipBody.x - 1.50, tipBody.y - sideSign * 0.34, tipBody.z + 0.36);
-                    const vsg::dvec3 elbowBody(tipBody.x - 0.96, tipBody.y, tipBody.z);
+                    const vsg::dvec3 bayBody(tipBody.x - 1.55, tipBody.y - sideSign * 0.62, tipBody.z + 0.34);
+                    const vsg::dvec3 elbowBody(tipBody.x - 0.88, tipBody.y - sideSign * 0.04, tipBody.z + 0.03);
                     const vsg::dvec3 neckBody(tipBody.x - 0.22, tipBody.y, tipBody.z);
                     const vsg::dvec3 ringBody(tipBody.x - 0.15, tipBody.y, tipBody.z);
-                    const vsg::dvec3 strutRootBody(tipBody.x - 1.18, tipBody.y - sideSign * 0.30, tipBody.z + 0.38);
-                    const vsg::dvec3 strutTopBody(tipBody.x - 0.86, tipBody.y - sideSign * 0.02, tipBody.z + 0.04);
+                    const vsg::dvec3 strutRootBody(tipBody.x - 1.22, tipBody.y - sideSign * 0.56, tipBody.z + 0.36);
+                    const vsg::dvec3 strutTopBody(tipBody.x - 0.82, tipBody.y - sideSign * 0.08, tipBody.z + 0.06);
 
                     vsg::dvec3 cgShift(0.0, 0.0, 0.0);
                     if (isCoupledRec) {
@@ -1737,13 +1739,13 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
         pushCylinder(pSealMid, pCollarEnd, 0.215, 0.175, 12, conduitGray,
                      vsg::vec4(9.0f, 0.0f, 0.38f, static_cast<float>(len)), 0.61f, 0.64f);
 
-        // 4. Twin V-ruddervators (angled matte gunship-gray airfoil fins + subtle dark actuator root pods)
+        // 4. Twin V-ruddervators (authentic Boeing KC-135R/KC-46A laterally splayed airfoil fins)
         {
-            const double finSpan = std::clamp(len * 0.19, 1.42, 2.12);
-            const double rootChord = 1.32;
-            const double tipChord = 0.58;
-            const double sweepAft = 0.72;
-            const double dihedralRad = 35.0 * (kPi / 180.0);
+            const double finSpan = std::clamp(len * 0.145, 1.18, 1.62);
+            const double rootChord = 1.04;
+            const double tipChord = 0.50;
+            const double sweepAft = 0.46;
+            const double dihedralRad = 22.0 * (kPi / 180.0);
             const double cD = std::cos(dihedralRad);
             const double sD = std::sin(dihedralRad);
             const vsg::dvec3 finAnchor = pivot + dir * std::max(0.85, outerLen - rootChord - 0.16);
@@ -1761,20 +1763,19 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                 const vsg::dvec3 tTrail = tLead + dir * tipChord;
 
                 // Subtle dark gunmetal ruddervator actuator root fairing anchored to boom tail collar
-                pushCylinder(rLead - dir * 0.08, rTrail + dir * 0.05, 0.050, 0.032, 8, darkGunmetal,
+                pushCylinder(rLead - dir * 0.08, rTrail + dir * 0.05, 0.046, 0.030, 8, darkGunmetal,
                              vsg::vec4(9.0f, 0.0f, 0.45f, static_cast<float>(rootChord)), 0.48f, 0.58f);
                 // Fixed forward matte gunship-gray airfoil section
-                pushAirfoilFin(rLead, rHinge, tLead, tHinge, finNorm, 0.052, finGray, finParams);
+                pushAirfoilFin(rLead, rHinge, tLead, tHinge, finNorm, 0.046, finGray, finParams);
                 // Articulated trailing-edge ruddervator control flap
-                pushAirfoilFin(rHinge, rTrail, tHinge, tTrail, finNorm, 0.034, flapGray, flapParams);
+                pushAirfoilFin(rHinge, rTrail, tHinge, tTrail, finNorm, 0.030, flapGray, flapParams);
             }
         }
 
-        // 5. Brushed stainless/titanium telescoping inner tube (~#8A929A) with ONLY narrow, muted USAF calibration ticks
-        const vsg::vec4 tickCharcoal(0.018f, 0.020f, 0.022f, 1.0f);
-        const vsg::vec4 tickMutedRed(0.195f, 0.038f, 0.030f, 1.0f);
-        const vsg::vec4 tickMutedAmber(0.265f, 0.168f, 0.032f, 1.0f);
-        const vsg::vec4 tickMutedGreen(0.050f, 0.130f, 0.058f, 1.0f);
+        // 5. Brushed stainless/titanium telescoping inner tube with subtle weathered low-contrast calibration ticks
+        const vsg::vec4 tickCharcoal(0.022f, 0.024f, 0.028f, 1.0f);
+        const vsg::vec4 tickWeatheredDark(0.058f, 0.062f, 0.068f, 1.0f);
+        const vsg::vec4 tickWeatheredOlive(0.072f, 0.082f, 0.068f, 1.0f);
         const vsg::vec4 steelParams(9.0f, 0.0f, 0.74f, static_cast<float>(len));
         const vsg::vec4 tickParams(9.0f, 0.0f, 0.14f, static_cast<float>(len));
         struct BoomBand {
@@ -1783,21 +1784,14 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
             bool bareSteel;
         };
         const BoomBand bands[] = {
-            {0.00, 0.19, brushedSteel,   true},
-            {0.19, 0.22, tickMutedRed,   false},
-            {0.22, 0.23, tickCharcoal,   false},
-            {0.23, 0.34, brushedSteel,   true},
-            {0.34, 0.37, tickMutedAmber, false},
-            {0.37, 0.38, tickCharcoal,   false},
-            {0.38, 0.49, brushedSteel,   true},
-            {0.49, 0.55, tickMutedGreen, false},
-            {0.55, 0.56, tickCharcoal,   false},
-            {0.56, 0.67, brushedSteel,   true},
-            {0.67, 0.70, tickMutedAmber, false},
-            {0.70, 0.71, tickCharcoal,   false},
-            {0.71, 0.82, brushedSteel,   true},
-            {0.82, 0.85, tickMutedRed,   false},
-            {0.85, 1.00, brushedSteel,   true},
+            {0.00, 0.22, brushedSteel,       true},
+            {0.22, 0.24, tickCharcoal,       false},
+            {0.24, 0.46, brushedSteel,       true},
+            {0.46, 0.52, tickWeatheredOlive, false},
+            {0.52, 0.54, tickCharcoal,       false},
+            {0.54, 0.76, brushedSteel,       true},
+            {0.76, 0.78, tickWeatheredDark,  false},
+            {0.78, 1.00, brushedSteel,       true},
         };
         const vsg::dvec3 teleSpan = pNozzleStart - pCollarEnd;
         for (const auto& b : bands) {

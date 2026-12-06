@@ -154,8 +154,8 @@ stations = [
 name = "nacelle"
 mirror = true
 lip = 0.040
-duct = 1.500
-duct_rise = -0.050
+duct = 0.500
+duct_rise = -0.020
 duct_taper = 0.85
 stations = [
   { x = 4.520, y = 0.810, w = 0.840, top = -0.280, bottom = -1.120, n = 2.3 },

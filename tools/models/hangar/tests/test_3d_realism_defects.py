@@ -334,6 +334,218 @@ class Realism3DDefectsTest(unittest.TestCase):
                         f"{name} {leg.name} tire clips gear door during retraction: {worst_dr:+.4f} m",
                     )
 
+    def test_all_35_glbs_have_zero_underground_or_overopened_gear_doors(self):
+        root = os.path.join(pipeline.repo_root(), "aircraft")
+        checked = 0
+        for name in sorted(os.listdir(root)):
+            if name.casefold() == ".codex":
+                continue
+            toml = os.path.join(root, name, name + ".toml")
+            glb = os.path.join(root, name, name + ".glb")
+            if not (os.path.isfile(toml) and os.path.isfile(glb)):
+                continue
+            with open(toml, "rb") as f:
+                spec = tomllib.load(f)
+            ac_spec = spec.get("aircraft", {})
+            if ac_spec.get("category", "") in ("missile", "store", "munition") or "card" in ac_spec or "mass" not in spec:
+                continue
+            ac = Aircraft.load(toml)
+            try:
+                cg = np.asarray(MassModel(ac).empty()["cg"], float)
+            except ValueError:
+                continue
+            checked += 1
+            doc, buf, nodes, parent = _load_glb(glb)
+
+            def eval_world(idx, gp):
+                chain, cur = [], idx
+                while cur >= 0:
+                    chain.append(cur)
+                    cur = parent[cur]
+                chain.reverse()
+                M = np.eye(4)
+                for ci in chain:
+                    nd = nodes[ci]
+                    nm = nd.get("name", "")
+                    L = np.eye(4)
+                    if "rotation" in nd:
+                        L[:3, :3] = _qmat(nd["rotation"])
+                    if "translation" in nd:
+                        L[:3, 3] = nd["translation"]
+                    if nm.startswith("fsim:gear:"):
+                        parts = nm.split(":")
+                        deg, f0, f1 = float(parts[2]), float(parts[3]), float(parts[4])
+                        t = np.clip((gp - f0) / (f1 - f0), 0.0, 1.0)
+                        ang = np.radians(deg * t)
+                        c_, s_ = np.cos(ang), np.sin(ang)
+                        L[:3, :3] = L[:3, :3] @ np.array([[1, 0, 0], [0, c_, -s_], [0, s_, c_]])
+                    M = M @ L
+                return M
+
+            def mesh_verts(mi):
+                vs = []
+                for prim in doc["meshes"][mi]["primitives"]:
+                    acc = doc["accessors"][prim["attributes"]["POSITION"]]
+                    bv = doc["bufferViews"][acc["bufferView"]]
+                    off = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+                    vs.append(np.frombuffer(buf, dtype=np.float32, count=acc["count"] * 3, offset=off).reshape(-1, 3))
+                return np.vstack(vs)
+
+            wheel_min_z = {}
+            all_tire_z = []
+            for i, nd in enumerate(nodes):
+                nm = nd.get("name", "")
+                mi = nd.get("mesh")
+                if mi is not None and nm.startswith("fsim:wheel:"):
+                    M = eval_world(i, 1.0)
+                    V = mesh_verts(mi)
+                    dz = cg[2] + (V @ M[:3, :3].T + M[:3, 3])[:, 1]
+                    leg_key = doc["meshes"][mi].get("name", "").rsplit(" wheel", 1)[0]
+                    wheel_min_z[leg_key] = min(wheel_min_z.get(leg_key, 1e9), float(dz.min()))
+                    all_tire_z.append(float(dz.min()))
+            if not all_tire_z:
+                continue
+            gnd_z = min(all_tire_z)
+            def_by_leg = {leg.name: float(leg.spec.get("static_deflection", 0.14)) for leg in sg.legs(ac)}
+            hinge_h_by_leg = {leg.name: float(leg.hinge[2] - (leg.axle[2] - leg.r)) for leg in sg.legs(ac)}
+
+            for i, nd in enumerate(nodes):
+                mi = nd.get("mesh")
+                if mi is None:
+                    continue
+                mname = doc["meshes"][mi].get("name", "")
+                if "door" not in mname.lower() or mname.lower().startswith("bay "):
+                    continue
+                degs = []
+                cur = i
+                while cur >= 0:
+                    cnm = nodes[cur].get("name", "")
+                    if cnm.startswith("fsim:gear:"):
+                        parts = cnm.split(":")
+                        degs.append((float(parts[2]), float(parts[3]), float(parts[4])))
+                    cur = parent[cur]
+                V = mesh_verts(mi)
+                M_rest = eval_world(i, 1.0)
+                z_rest = float((cg[2] + (V @ M_rest[:3, :3].T + M_rest[:3, 3])[:, 1]).min())
+                leg_key = mname.rsplit(" door", 1)[0]
+                lgnd = wheel_min_z.get(leg_key, gnd_z)
+                sdef = def_by_leg.get(leg_key, 0.14)
+                leg_h = hinge_h_by_leg.get(leg_key, 1.2)
+                min_req = min(sdef + 0.08, max(0.14, 0.45 * leg_h))
+                clr_rest = z_rest - lgnd
+                self.assertGreaterEqual(
+                    clr_rest, min_req,
+                    f"{name} {mname} sits too low at rest: clr={clr_rest:+.2f} m < req={min_req:.2f} m (def={sdef:.2f})",
+                )
+                # Hinged belly doors (f0 < 0.5) must never fold backwards > 125 deg into wings/nacelles
+                is_hinged = any(d[1] < 0.5 for d in degs)
+                if is_hinged:
+                    open_deg = sum(d[0] for d in degs if d[1] < 0.5)
+                    rest_deg = sum(d[0] for d in degs)
+                    self.assertLessEqual(abs(open_deg), 125.0, f"{name} {mname} open angle {open_deg:.1f} deg > 125")
+                    self.assertLessEqual(abs(rest_deg), 125.0, f"{name} {mname} rest angle {rest_deg:.1f} deg > 125")
+        self.assertEqual(checked, 31)  # 31 fixed-wing aircraft (4 rotorcraft use skids/non-retractable gear)
+
+    def test_all_35_glbs_have_zero_retracted_gear_inside_open_intakes(self):
+        root = os.path.join(pipeline.repo_root(), "aircraft")
+        checked = 0
+        for name in sorted(os.listdir(root)):
+            if name.casefold() == ".codex":
+                continue
+            toml = os.path.join(root, name, name + ".toml")
+            glb = os.path.join(root, name, name + ".glb")
+            if not (os.path.isfile(toml) and os.path.isfile(glb)):
+                continue
+            with open(toml, "rb") as f:
+                spec = tomllib.load(f)
+            ac_spec = spec.get("aircraft", {})
+            if ac_spec.get("category", "") in ("missile", "store", "munition") or "card" in ac_spec or "mass" not in spec:
+                continue
+            intakes = spec.get("intake", [])
+            if not intakes:
+                continue
+            ac = Aircraft.load(toml)
+            try:
+                cg = np.asarray(MassModel(ac).empty()["cg"], float)
+            except ValueError:
+                continue
+            checked += 1
+            doc, buf, nodes, parent = _load_glb(glb)
+
+            def eval_world_retracted(idx):
+                chain, cur = [], idx
+                while cur >= 0:
+                    chain.append(cur)
+                    cur = parent[cur]
+                chain.reverse()
+                M = np.eye(4)
+                for ci in chain:
+                    nd = nodes[ci]
+                    nm = nd.get("name", "")
+                    L = np.eye(4)
+                    if "rotation" in nd:
+                        L[:3, :3] = _qmat(nd["rotation"])
+                    if "translation" in nd:
+                        L[:3, 3] = nd["translation"]
+                    if nm.startswith("fsim:gear:"):
+                        parts = nm.split(":")
+                        deg, f0, f1 = float(parts[2]), float(parts[3]), float(parts[4])
+                        t = np.clip((0.0 - f0) / (f1 - f0), 0.0, 1.0)
+                        ang = np.radians(deg * t)
+                        c_, s_ = np.cos(ang), np.sin(ang)
+                        L[:3, :3] = L[:3, :3] @ np.array([[1, 0, 0], [0, c_, -s_], [0, s_, c_]])
+                    M = M @ L
+                return M
+
+            for i, nd in enumerate(nodes):
+                mi = nd.get("mesh")
+                nm = nd.get("name", "")
+                if mi is None:
+                    continue
+                mname = doc["meshes"][mi].get("name", "").lower()
+                if not (nm.startswith("fsim:wheel:") or "strut" in mname or "oleo" in mname):
+                    continue
+                M0 = eval_world_retracted(i)
+                vs = []
+                for prim in doc["meshes"][mi]["primitives"]:
+                    acc = doc["accessors"][prim["attributes"]["POSITION"]]
+                    bv = doc["bufferViews"][acc["bufferView"]]
+                    off = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+                    vs.append(np.frombuffer(buf, dtype=np.float32, count=acc["count"] * 3, offset=off).reshape(-1, 3))
+                g = np.vstack(vs) @ M0[:3, :3].T + M0[:3, 3]
+                D = np.column_stack([cg[0] - g[:, 2], cg[1] - g[:, 0], cg[2] + g[:, 1]])
+                for ink in intakes:
+                    st = ink["stations"]
+                    x0 = float(st[0]["x"])
+                    duct = float(ink.get("duct", 1.0))
+                    x1 = x0 + duct
+                    y0 = float(st[0].get("y", 0.0))
+                    lip = float(ink.get("lip", 0.04))
+                    w0 = float(st[0]["w"]) * 0.5 - lip
+                    top0 = float(st[0]["top"]) - lip
+                    bot0 = float(st[0]["bottom"]) + lip
+                    rise = float(ink.get("duct_rise", 0.0))
+                    for yc in ([y0, -y0] if ink.get("mirror", False) else [y0]):
+                        frac_x = np.clip((D[:, 0] - x0) / max(duct, 0.1), 0.0, 1.0)
+                        inside = (
+                            (D[:, 0] >= x0 - 0.02) & (D[:, 0] <= x1 - 0.02) &
+                            (np.abs(D[:, 1] - yc) <= max(w0, 0.04)) &
+                            (D[:, 2] >= bot0 + frac_x * rise) & (D[:, 2] <= top0 + frac_x * rise)
+                        )
+                        self.assertEqual(
+                            int(inside.sum()), 0,
+                            f"{name} retracted {mname} sits inside open intake {ink['name']} ({int(inside.sum())} verts)",
+                        )
+        self.assertGreaterEqual(checked, 20)
+
+    def test_boom_tankers_export_toggleable_stowed_boom_node(self):
+        root = os.path.join(pipeline.repo_root(), "aircraft")
+        for name in ("kc135r", "kc46a"):
+            glb = os.path.join(root, name, name + ".glb")
+            doc, _, nodes, _ = _load_glb(glb)
+            boom_nodes = [nd for nd in nodes if nd.get("name") == "fsim:stowed_boom" and nd.get("mesh") is not None]
+            self.assertEqual(len(boom_nodes), 1, f"{name}.glb must export exactly one fsim:stowed_boom mesh node")
+
 
 if __name__ == "__main__":
     unittest.main()
