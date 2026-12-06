@@ -32,7 +32,7 @@ component fuel box left-wing -1.0575 -2.0001 0.1141 0.8643 0.3858 0.0559 left wi
 component fuel box left-wing -1.6340 -3.0001 0.1712 0.6084 0.3587 0.0357 left wing
 component fuel box right-wing -1.0575 1.9999 0.1141 0.8643 0.3858 0.0559 right wing
 component fuel box right-wing -1.6340 2.9999 0.1712 0.6084 0.3587 0.0357 right wing
-component crew box nose 4.4360 -0.0001 -0.7500 0.2606 0.2171 0.3909 pilot
+component crew box nose 4.4360 -0.0001 -0.7500 0.2485 0.2071 0.3728 pilot
 component control box tail -2.3523 -1.0291 0.0588 0.4559 0.1140 0.1140 left wing inner elevon
 component control box tail -2.3523 1.0289 0.0588 0.4559 0.1140 0.1140 right wing inner elevon
 component control box left-wing -2.6641 -2.9506 0.1686 0.1879 0.0470 0.0470 left wing outer elevon

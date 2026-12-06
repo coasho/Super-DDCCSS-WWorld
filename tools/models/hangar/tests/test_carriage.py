@@ -103,6 +103,58 @@ class Carriage(unittest.TestCase):
         self.assertEqual([float(v) for v in nine[2:5]], [-1.758, 4.75, -0.0])  # the card's place, body axes
         self.assertEqual(nine[5], "0")
 
+    def test_fixed_wing_wingtip_never_spawns_rotorcraft_esss(self):
+        # Vertical fuselage wall inboard of the wingtip (no wing directly over the outboard missile):
+        # fixed-wing aircraft must never fall back to the helicopter ESSS stub-wing + diagonal strut.
+        wall_v = np.array([
+            [5.0, 0.8, -1.5], [18.0, 0.8, -1.5], [18.0, 0.8, 1.5], [5.0, 0.8, 1.5],
+            [5.0, -0.8, -1.5], [18.0, -0.8, -1.5], [18.0, -0.8, 1.5], [5.0, -0.8, 1.5],
+        ], float)
+        wall_t = np.array([[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6]])
+        for name, tips in (("f16c", (1, 9)), ("fa18c", (1, 9)), ("gripen", (1, 8)), ("rafale", (1, 14)), ("su27s", (1, 10))):
+            pieces = dict(carriage.parts(_design(name), wall_v, wall_t))
+            for tip in tips:
+                self.assertNotIn(tip, pieces, f"{name} wingtip station {tip} wrongly generated ESSS carriage")
+
+    def test_rotorcraft_outboard_station_preserves_esss_stub_wing(self):
+        import tomllib
+        uh60_path = os.path.join(pipeline.repo_root(), "aircraft", "uh60", "uh60.toml")
+        with open(uh60_path, "rb") as f:
+            spec = tomllib.load(f)
+        uh60 = type("Rotorcraft", (), {"dir": os.path.dirname(uh60_path), "spec": spec, "name": "uh60"})()
+        st = carriage.stations(uh60)
+        z_lo = min(s["at"][2] for s in st) - 1.5
+        z_hi = max(s["at"][2] for s in st) + 1.5
+        wall_v = np.array([
+            [4.0, 0.9, z_lo], [14.0, 0.9, z_lo], [14.0, 0.9, z_hi], [4.0, 0.9, z_hi],
+            [4.0, -0.9, z_lo], [14.0, -0.9, z_lo], [14.0, -0.9, z_hi], [4.0, -0.9, z_hi],
+        ], float)
+        wall_t = np.array([[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6]])
+        pieces = dict(carriage.parts(uh60, wall_v, wall_t))
+        for st_num in (1, 2, 3, 4):
+            self.assertIn(st_num, pieces, f"UH-60 ESSS station {st_num} missing")
+            self.assertGreaterEqual(len(pieces[st_num]), 3)
+
+    def test_closed_belly_station_never_pierces_dorsal_roof(self):
+        # Closed fuselage slab from z = -1.0 (belly, nz=-1) to z = +0.8 (dorsal roof, nz=+1).
+        # F/A-18C station 5 sits at z_top ~ -0.918 (slightly inside belly z = -0.94):
+        # carriage must emit a compact flush rack, never a pylon stabbing out the dorsal spine.
+        a = _design("fa18c")
+        st = {s["number"]: s for s in carriage.stations(a)}
+        top5 = st[5]["at"][2] + 0.5 * st[5]["diameter"]
+        z_bot, z_roof = top5 - 0.02, top5 + 1.80
+        half = 50.0
+        p = np.array([
+            [-half, -half, z_bot], [half, -half, z_bot], [half, half, z_bot], [-half, half, z_bot],
+            [-half, -half, z_roof], [half, -half, z_roof], [half, half, z_roof], [-half, half, z_roof],
+        ], float)
+        # Bottom face normal -z (CW viewed from +z), top face normal +z (CCW viewed from +z)
+        t = np.array([[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7]])
+        pieces = dict(carriage.parts(a, p, t))
+        self.assertIn(5, pieces)
+        z_max = max(float(v[:, 2].max()) for v, _ in pieces[5])
+        self.assertLess(z_max, z_roof - 0.10, f"Belly station 5 pierced toward dorsal roof: z_max={z_max:.3f}")
+
 
 class Bays(unittest.TestCase):
     def test_bays_from_the_stations(self):

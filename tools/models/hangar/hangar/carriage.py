@@ -315,9 +315,8 @@ def stations(aircraft, origin=None):
     return out
 
 
-def _skin_above(positions, triangles, x, y, z0):
-    """How high the skin is straight above (x, y) from z0 (design frame, m): the lowest surface over it, None if none
-    within 3 m - a vertical ray against the airframe's triangles."""
+def _vertical_hits(positions, triangles, x, y):
+    """Sorted (z, nz) of every airframe triangle crossed by the vertical line through (x, y) (design frame, m)."""
     v = positions[triangles]  # (n, 3, 3)
     a, b, c = v[:, 0, :2], v[:, 1, :2], v[:, 2, :2]
     p = np.array([x, y])
@@ -328,9 +327,46 @@ def _skin_above(positions, triangles, x, y, z0):
     w1 = ((c[:, 1] - a[:, 1]) * (p[0] - c[:, 0]) + (a[:, 0] - c[:, 0]) * (p[1] - c[:, 1])) / d
     w2 = 1.0 - w0 - w1
     inside = ok & (w0 >= 0) & (w1 >= 0) & (w2 >= 0)
-    z = w0 * v[:, 0, 2] + w1 * v[:, 1, 2] + w2 * v[:, 2, 2]
-    z = z[inside & (z > z0) & (z < z0 + 3.0)]
+    idx = np.flatnonzero(inside)
+    if not idx.size:
+        return np.empty(0), np.empty(0)
+    z = w0[idx] * v[idx, 0, 2] + w1[idx] * v[idx, 1, 2] + w2[idx] * v[idx, 2, 2]
+    fn = np.cross(v[idx, 1] - v[idx, 0], v[idx, 2] - v[idx, 0])
+    nz = fn[:, 2] / np.maximum(np.linalg.norm(fn, axis=1), 1e-12)
+    order = np.argsort(z)
+    return z[order], nz[order]
+
+
+def _skin_above(positions, triangles, x, y, z0):
+    """How high the skin is straight above (x, y) from z0 (design frame, m): the lowest surface over it, None if none
+    within 3 m - a vertical ray against the airframe's triangles."""
+    z, _ = _vertical_hits(positions, triangles, x, y)
+    z = z[(z > z0) & (z < z0 + 3.0)]
     return float(z.min()) if z.size else None
+
+
+def _underside_and_roof(positions, triangles, x, y, z0):
+    """The underside skin above z0 (design frame, m) and the local upper roof above that underside (or None for a
+    single-sheet test plate). When z0 already lies slightly inside a closed belly/wing (an underside entry hit sits
+    just below z0 and the first hit above z0 is an upward-facing roof), returns that underside entry height so pylons
+    do not shoot straight through the fuselage out the dorsal spine."""
+    z, nz = _vertical_hits(positions, triangles, x, y)
+    if not z.size:
+        return None, None
+    above = np.flatnonzero((z > z0) & (z < z0 + 3.0))
+    if not above.size:
+        return None, None
+    i0 = int(above[0])
+    # Detect z0 starting inside a closed shell: a downward-facing underside entry lies just below z0 while the first
+    # crossing above z0 is an upward-facing exit surface.
+    below = np.flatnonzero((z <= z0) & (z > z0 - 0.35) & (nz < -0.1))
+    if below.size and nz[i0] > 0.1:
+        ib = int(below[-1])
+        return float(z[ib]), float(z[i0])
+    skin = float(z[i0])
+    roofs = z[(z > skin + 0.015) & (nz > 0.1)]
+    roof = float(roofs[0]) if roofs.size else None
+    return skin, roof
 
 
 def _blade(x0, x1, y, z0, z1, thick, n=12):
@@ -444,9 +480,13 @@ def parts(aircraft, positions, triangles, origin=None):
             length, width, depth = RAIL["length_share"] * L, RAIL["width"], RAIL["depth"]
         else:
             length, width, depth = RACK["length"], RACK["width"], RACK["depth"]
-        skin = _skin_above(positions, triangles, P[0], P[1], top)
+        skin, roof = _underside_and_roof(positions, triangles, P[0], P[1], top)
         if skin is None:
-            # Outboard rotorcraft stub-wing station (no main wing directly above): attach to cabin side via stub wing
+            # Outboard rotorcraft stub-wing station (no main wing directly above): attach to cabin side via stub wing.
+            # Fixed-wing wingtip / outboard stations are carried by the airframe's own launcher rail; never spawn
+            # helicopter ESSS stub-wings or diagonal struts on fixed-wing aircraft.
+            if aircraft.spec.get("aircraft", {}).get("kind") not in ("helicopter", "multirotor"):
+                continue
             z_wing = top + depth + 0.24
             wall = _skin_inboard(positions, triangles, P[0], P[1], z_wing)
             if wall is None:
@@ -473,8 +513,13 @@ def parts(aircraft, positions, triangles, origin=None):
             if s["kind"] == "rail":
                 continue  # held by the airframe's own launcher (a wingtip's)
             # a rack in a tight gap (a fuselage station close under the belly): it fills it, up into the skin
-            bx, bt = _box([P[0] - 0.5 * length, P[1], 0.5 * (top + skin + EMBED)], [P[0] + 0.5 * length, P[1], 0.5 * (top + skin + EMBED)],
-                          width, skin + EMBED - top)
+            z_hi = max(skin + EMBED, top + 0.04)
+            if roof is not None and roof > top + 0.02:
+                z_hi = min(z_hi, roof - 0.012)
+            if z_hi <= top + 0.01:
+                continue
+            bx, bt = _box([P[0] - 0.5 * length, P[1], 0.5 * (top + z_hi)], [P[0] + 0.5 * length, P[1], 0.5 * (top + z_hi)],
+                          width, z_hi - top)
             out.append((s["number"], [(bx, bt)]))
             continue
         pieces = []
@@ -484,9 +529,14 @@ def parts(aircraft, positions, triangles, origin=None):
         # the pylon: up from the launcher to the skin, into it; its chord the skin's lowest over it
         chord = float(np.clip(0.45 * L + 0.4, 0.8, 2.4))
         x0, x1 = P[0] - 0.55 * chord, P[0] + 0.45 * chord
-        hits = [_skin_above(positions, triangles, x, P[1], top) for x in np.linspace(x0, x1, 5)]
-        hits = [h for h in hits if h is not None]
+        samples = [_underside_and_roof(positions, triangles, x, P[1], top) for x in np.linspace(x0, x1, 5)]
+        hits = [h for h, _ in samples if h is not None and h <= skin + 0.35]
+        roofs = [rf for h, rf in samples if h is not None and rf is not None and h <= skin + 0.35]
         z1 = (max(hits) if hits else skin) + EMBED
+        if roofs:
+            cap = min(roofs) - 0.012
+            if cap > top + depth + 0.01:
+                z1 = min(z1, cap)
         pv, pt = _blade(x0, x1, P[1], top + depth - 0.01, z1, PYLON_THICK)
         pieces.append((pv, pt))
         out.append((s["number"], pieces))

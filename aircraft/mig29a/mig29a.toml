@@ -194,6 +194,19 @@ stations = [
   { x = 14.480, y = 1.560, w = 0.240, top = 0.200, bottom = -0.240, n = 2.3 },
 ]
 
+# Drawn only: outer wing-root wheel well blister housing the stowed 840x290 main wheel strictly outboard of the RD-33 nacelle
+[[fairing]]
+name = "wing root gear blister"
+kind = "pod"
+mirror = true
+fillet = 0.08
+stations = [
+  { x = 7.000, y = 1.850, w = 0.240, top = 0.120, bottom = -0.140, n = 2.4 },
+  { x = 7.400, y = 1.920, w = 1.140, top = 0.245, bottom = -0.300, n = 3.4 },
+  { x = 10.600, y = 1.920, w = 1.140, top = 0.245, bottom = -0.300, n = 3.4 },
+  { x = 11.400, y = 1.800, w = 0.000, top = 0.080, bottom = -0.080 },
+]
+
 # The pitot probe on the radome: 17.32 m overall with it
 [[body]]
 name = "probe"
@@ -250,8 +263,8 @@ retractable = true
 static_deflection = 0.16
 attach = [10.080, 1.450, -0.050]
 retract = "forward"
-retract_axis = [0.0, 1.0, 0.0]  # straight forward, level when stowed
-retract_deg = 83
+retract_axis = [0.208, 0.978, 0.0]  # canted 12 deg outboard so wheel stows cleanly in wing root clear of RD-33 nacelle
+retract_deg = 83.5
 wheel_turn = "flat"
 
 [reference]

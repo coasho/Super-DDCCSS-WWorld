@@ -487,14 +487,77 @@ def is_canopy(body):
     return body.kind == "pod" and "canopy" in body.name.lower()
 
 
-def frames(body, samples_per_m=60):
+def is_cockpit_canopy(body, aircraft=None):
+    """A visual aircraft cockpit canopy (body or glass canopy fairing), excluding missile IR seeker domes."""
+    if aircraft is not None and getattr(aircraft, "category", "") in ("missile", "store"):
+        return False
+    nm = body.name.lower()
+    return "canopy" in nm and "seeker" not in nm and "dome" not in nm
+
+
+def canopy_loft(body, fuselage=None, material=GLASS, samples_per_m=60):
+    """Visual 3-D loft of a raised aircraft cockpit canopy seated cleanly into the fuselage cockpit sill.
+
+    Authored canopy pods default to chine = 0.5 with bottom near the fuselage spine, which leaves an elliptical
+    under-pinch hovering above the curved fuselage shoulder. This visual-only loft (leaving aerodynamic Body tables
+    untouched) drops the canopy base into the fuselage, sets the widest chine low near the cockpit longeron sill,
+    keeps a smooth arch above (n_top ~ 2.0-2.2) and sturdy embedded walls below (n_bottom >= 4.0) so the glass meets
+    the fuselage smoothly with zero V-pinch and zero lateral bleed-through. Flush canopies (e.g. B-52) are unchanged.
+    """
+    if fuselage is None:
+        return loft(body, material, samples_per_m=samples_per_m)
+    n = max(40, int(body.length * samples_per_m))
+    xs = np.unique(np.concatenate([np.linspace(body.x[0], body.x[-1], n + 1), body.x]))
+    w, top, bot, yc, _ = body.section(xs)
+    zc0, nu0, nl0 = body.halves(xs)
+    fw, ftop, fbot, _, _ = fuselage.section(xs)
+    fzc, fnu, fnl = fuselage.halves(xs)
+    if float(np.max(top - ftop)) < 0.15:
+        return loft(body, material, samples_per_m=samples_per_m)
+    hw_ratio = np.clip(w / np.maximum(fw, 1e-6), 0.0, 0.995)
+    z_sill = fzc + (ftop - fzc) * np.power(np.maximum(0.0, 1.0 - np.power(hw_ratio, fnu)), 1.0 / fnu)
+    # Safe floor inside the fuselage lower half so embedded glass never protrudes through the fuselage flanks/belly.
+    low_ratio = np.minimum(1.04 * hw_ratio, 0.99)
+    u_low = np.power(np.maximum(0.0, 1.0 - np.power(low_ratio, fnl)), 1.0 / fnl)
+    z_safe = fzc - (fzc - fbot) * u_low
+    z_floor = np.maximum(z_safe + 0.04, fbot + 0.14)
+    bot_target = np.minimum(bot, np.minimum(z_sill - 0.22, ftop - 0.26))
+    bot_new = np.minimum(bot, np.maximum(z_floor, bot_target))
+    bot_new = np.minimum(bot_new, top - 0.02)
+
+    frameless = (not getattr(body, "frames", None)) or ("bubble" in body.name.lower())
+    lift = 0.055 if frameless else 0.025
+    rise_sill = np.maximum(top - z_sill, 0.0)
+    zc_target = np.minimum(ftop + lift, z_sill + 0.40 * rise_sill)
+    zc_target = np.maximum(zc_target, np.minimum(ftop - 0.02, z_sill + 0.62 * rise_sill))
+    zc_new = np.clip(zc_target, bot_new + 0.25 * (top - bot_new), top - 0.38 * (top - bot_new))
+    nu_new = np.clip(nu0, 2.0, 2.2)
+    nl_new = np.maximum(nl0, 4.0)
+    node = {"prim": "loft", "material": material, "mirror": bool(body.mirror), "x": xs, "yc": yc, "zc": zc_new,
+            "hw": 0.5 * w, "hu": np.maximum(top - zc_new, 1e-4), "hl": np.maximum(zc_new - bot_new, 1e-4),
+            "nu": nu_new, "nl": nl_new}
+    k = body.slant(xs)
+    if np.any(k != 0.0):
+        node["lean"] = k
+    return node
+
+
+def frames(body, samples_per_m=60, fuselage=None):
     """A canopy's frames: bands 12 mm proud of the glass round it at each of
     its frames' stations."""
     out = []
+    skin_loft = canopy_loft(body, fuselage=fuselage, material=SKIN, samples_per_m=samples_per_m) \
+        if fuselage is not None else loft(body, SKIN, samples_per_m=samples_per_m)
     for x in body.frames:
         w, top, bot, yc, _ = body.section(x)
+        if fuselage is not None:
+            fw, ftop, _, _, _ = fuselage.section(x)
+            fzc, fnu, _ = fuselage.halves(x)
+            hw_r = float(np.clip(w / max(float(fw), 1e-6), 0.0, 0.995))
+            z_sill = float(fzc) + float(ftop - fzc) * (max(0.0, 1.0 - hw_r ** float(fnu)) ** (1.0 / float(fnu)))
+            bot = min(float(bot), z_sill - 0.04)
         out.append({"op": "intersect", "k": 0.0, "children": [
-            {"op": "offset", "r": 0.012, "child": loft(body, SKIN, samples_per_m=samples_per_m)},
+            {"op": "offset", "r": 0.012, "child": skin_loft},
             {"prim": "box", "material": SKIN, "mirror": bool(body.mirror), "round": 0.004,
              "centre": [x, float(yc), 0.5 * float(top + bot)],
              "half": [0.5 * body.frame_width, 0.5 * float(w) + 0.05, 0.5 * float(top - bot) + 0.05]}]})
@@ -657,9 +720,17 @@ def airframe(aircraft, cell=None, error=None, gear=None, flaps=None, skin=None, 
     paint = nozzle_paint(aircraft)
     if paint:
         solid = painted(solid, paint)
+    fuselages = [b for b in structure if b.kind == "fuselage"]
+    primary_fuselage = fuselages[0] if fuselages else None
     if canopies:
-        solid = union([solid] + [loft(b, GLASS, samples_per_m=spm) for b in canopies]
-                      + [f for b in canopies for f in frames(b, samples_per_m=spm)], 0.0)
+        canopy_nodes = []
+        frame_nodes = []
+        for b in canopies:
+            fus = primary_fuselage if is_cockpit_canopy(b, aircraft) else None
+            canopy_nodes.append(canopy_loft(b, fuselage=fus, material=GLASS, samples_per_m=spm)
+                                if fus is not None else loft(b, GLASS, samples_per_m=spm))
+            frame_nodes.extend(frames(b, samples_per_m=spm, fuselage=fus))
+        solid = union([solid] + canopy_nodes + frame_nodes, 0.0)
     from .gear import bays
     plan = bays(aircraft, solid, foils.entries)  # the skin before the ducts are cut: the doors
     if skin is not None:
@@ -691,7 +762,9 @@ def airframe(aircraft, cell=None, error=None, gear=None, flaps=None, skin=None, 
         solid = {"op": "subtract", "k": 0.0, "a": solid, "b": union(weapon), "cut_material": DARK}
     # visual details placed inside or across intake mouths / canopies / nose sensors (DSI bumps, shock cones, EOTS, IRST)
     for f, mat, fil in post_fairings:
-        solid = union([solid, loft(f, mat, samples_per_m=spm)], fil)
+        fus = primary_fuselage if (mat == GLASS and is_cockpit_canopy(f, aircraft)) else None
+        node = canopy_loft(f, fuselage=fus, material=mat, samples_per_m=spm) if fus is not None else loft(f, mat, samples_per_m=spm)
+        solid = union([solid, node], fil)
     # each control's cut: its region of its own surface - near the surface
     # only (and its fillets), and never through a body (a boom through a flap)
     cuts = [{"op": "intersect", "k": 0.0, "children": [control_regions(s, c, grow=0.5 * GAP),

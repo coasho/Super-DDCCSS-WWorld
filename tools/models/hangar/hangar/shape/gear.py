@@ -73,7 +73,7 @@ CLEAR = 0.04  # the open doors' clearance from the moving leg, and the stowed le
 GROUND_CLEAR = 0.15  # how far an open door stays above the ground under its leg's wheels (m)
 SETTLE = 0.9  # a door that closes back once its leg is down does so while the gear position runs 0.9..1
 DOOR_REACH = 0.8  # how far out a door's hinge may move to clear the leg (m; door_reach for a wide truck)
-CLIFF_STEP = 0.055  # max skin height jump per 2.5 cm lattice step (~65.5 deg): stops doors climbing sidewalls/wing roots
+CLIFF_STEP = 0.17  # max skin height jump per 2.5 cm lattice step: keeps curved lower chines, stops doors climbing overhanging wing roots/tunnels
 
 
 def _rotation(axis, deg):
@@ -253,8 +253,8 @@ class Leg:
         d, _ = probe(stowed.reshape(-1, 3))
         # inside, clear of the closed doors
         out = np.maximum(d.reshape(len(cands), -1).max(axis=1) + DOOR + 0.5 * CLEAR, 0.0)
-        # on its way: a quarter, half and three quarters up
-        mids = np.array([[self._moved(pts, on, a, g, t, f) for f in (0.25, 0.5, 0.75)]
+        # on its way: five mid-sweep frames across the retraction arc
+        mids = np.array([[self._moved(pts, on, a, g, t, f) for f in (0.20, 0.35, 0.50, 0.65, 0.80)]
                          for _, (a, g, t) in cands]).reshape(len(cands), -1, 3)
         dm, _ = probe(mids.reshape(-1, 3))
         dm = dm.reshape(len(cands), -1)
@@ -270,8 +270,31 @@ class Leg:
         ext = [np.where(near, mids[:, :, i], -big).max(axis=1) - np.where(near, mids[:, :, i], big).min(axis=1)
                for i in (0, 1)]
         area = np.where(near.any(axis=1), np.clip(ext[0], 0.0, None) * np.clip(ext[1], 0.0, None), 0.0)
-        # inside (to a centimetre) first, then the smallest opening and the plainest turn
-        score = 100.0 * np.maximum(out - 0.01, 0.0) + area / 0.25 + np.array([p for p, _ in cands])
+        # Among clean-stowing candidates, strongly prefer paths that enter through the flat belly rather than
+        # slicing vertically through intake/nacelle sidewalls or fuselage chines.
+        side_pen = np.zeros(len(cands))
+        feas = np.flatnonzero(out <= float(out.min()) + 0.025)
+        if len(feas):
+            q_pts, q_slices = [], []
+            off = 0
+            for idx in feas:
+                cross = mids[idx][np.abs(dm[idx]) < 0.06]
+                if len(cross):
+                    q_pts.append(cross)
+                    q_slices.append((idx, off, off + len(cross), cross))
+                    off += len(cross)
+            if q_pts:
+                all_q = np.vstack(q_pts)
+                du, _ = probe(all_q + [0.0, 0.0, 0.01])
+                dd, _ = probe(all_q - [0.0, 0.0, 0.01])
+                nz_all = (du - dd) / 0.02
+                for idx, s0, s1, cross in q_slices:
+                    nz = nz_all[s0:s1]
+                    side_frac = float(np.mean(nz > -0.45))
+                    z_climb = max(0.0, float(cross[:, 2].max() - cross[:, 2].min()) - 0.28)
+                    side_pen[idx] = 4.0 * side_frac + 2.5 * z_climb
+        # inside (to a centimetre) first, then clean belly entry, smallest opening and plainest turn
+        score = 100.0 * np.maximum(out - 0.01, 0.0) + side_pen + area / 0.25 + np.array([p for p, _ in cands])
         k = int(np.argmin(score))
         self.set_stow(*cands[k][1])
         self.fitted = True
@@ -859,15 +882,21 @@ def _bay(leg, probe, solid, foils):
         bot = near[nz < -0.25]
         if not len(bot):
             bot = near[nz < 0.1]
-        through = bot if len(bot) else near
+        through_bot = bot if len(bot) else near
     else:
-        through = stowed
-    lo0, hi0 = through[:, :2].min(axis=0) - CLEAR, through[:, :2].max(axis=0) + CLEAR
-    # the lowest skin around it, 2.5 cm apart, with room for the doors to move out either way;
-    # keep the ray start below any overhanging mid/high wing root on side-mounted main bays
+        through_bot = stowed
+        nz = np.empty(0)
+    # Keep the ray start below any overhanging mid/high wing root on side-mounted main bays
     z_top = float(inside[:, 2].max()) + 0.3
     if leg.side != 0:
-        z_top = min(z_top, float(through[:, 2].max()) + 0.20)
+        z_top = min(z_top, float(through_bot[:, 2].max()) + 0.20)
+    # Include lower-chine skin crossings strictly below z_top so the opening never clips rounded lower chines
+    if len(near):
+        lower = near[(nz < 0.05) & (near[:, 2] < z_top - 0.06)]
+        through = lower if len(lower) else through_bot
+    else:
+        through = through_bot
+    lo0, hi0 = through[:, :2].min(axis=0) - CLEAR, through[:, :2].max(axis=0) + CLEAR
     # (on one lattice for every bay, even about the centre line: a bay and its mirror image get mirror-image doors)
     def lattice(a, b):
         return 0.025 * np.arange(np.floor(a / 0.025), np.ceil(b / 0.025) + 1.0)
@@ -878,8 +907,17 @@ def _bay(leg, probe, solid, foils):
     H = _belly_skin(H, X, Y, lo0, hi0)
     within0 = (X >= lo0[0]) & (X <= hi0[0]) & (Y >= lo0[1]) & (Y <= hi0[1]) & ~np.isnan(H)
     if within0.any():
+        raw_lo, raw_hi = lo0.copy(), hi0.copy()
         lo0 = np.array([float(X[within0].min()), float(Y[within0].min())])
         hi0 = np.array([float(X[within0].max()), float(Y[within0].max())])
+        # When a rounded nacelle/chine edge lies inside the final 2.5 cm half-cell before a cliff (e.g. Su-27S nacelle
+        # wall at y=1.71 between lattice 1.70 and wing cliff 1.725), keep half a cell of margin toward raw_lo/raw_hi
+        # so the bay cutout does not leave a razor-thin uncut wall sliver clipping the sweeping tire.
+        for ax in (0, 1):
+            if lo0[ax] > raw_lo[ax] + 1e-6:
+                lo0[ax] = max(raw_lo[ax], lo0[ax] - 0.015)
+            if hi0[ax] < raw_hi[ax] - 1e-6:
+                hi0[ax] = min(raw_hi[ax], hi0[ax] + 0.015)
     # the doors: a pair either side of the middle of the opening, each hinged on its outer edge and hanging down
     # open, each edge moved out until its open door clears the leg all the way. Hinged along x (a pair side by side)
     # or along y (one ahead of the other): the one whose open doors stay out of the airframe and clear the leg - the
@@ -972,15 +1010,15 @@ def _door_ok(leg, legp, door, steps=24, mesh=None):
     P = _mesh_samples(m, step=0.035, limit=2000)
     R = _rotation(door["axis"], door["deg"])
     opened = door["hinge"] + (P - door["hinge"]) @ R.T
-    if not all(leg.distance(legp, opened, f).min() >= 0.0 for f in np.linspace(0.0, 1.0, steps + 1)):
+    if not all(leg.distance(legp, opened, f).min() >= 0.005 for f in np.linspace(0.0, 1.0, steps + 1)):
         return False
     rest = door.get("rest", door["deg"])
     if abs(rest - door["deg"]) > 0.5:
         Rr = _rotation(door["axis"], rest)
         settled = door["hinge"] + (P - door["hinge"]) @ Rr.T
-        if leg.distance(legp, settled, 0.0).min() < 0.0:
+        if leg.distance(legp, settled, 0.0).min() < 0.005:
             return False
-    return float(leg.distance(legp, P, 1.0).min()) >= 0.0
+    return float(leg.distance(legp, P, 1.0).min()) >= 0.003
 
 
 def _bay_with(leg, best, X, Y, H, inside, through, solid, foils, protrusion):
@@ -1254,7 +1292,20 @@ def _door_frame(H, UV, iu, iv, lo, hi, um, edge, sgn):
         if np.dot(along, axis) > np.cos(np.radians(35.0)):
             axis = along / np.linalg.norm(along)
     P = np.stack([UV[0][inpane], UV[1][inpane], H[inpane]], axis=1)
-    P = np.vstack([P, P + [0.0, 0.0, DOOR]])
+    # Include the upper rim of steeply curved chine/nacelle edges (up to the pane's z_top = max(H, hinge_z) + 0.05)
+    # so _door_clear accounts for the actual meshed vertical lip before moving on to meshing.
+    z_rim = max(float(hinge[2]), float(H[inpane].max())) + 0.05
+    v_vals = V[inpane]
+    rim_mask = (np.abs(v_vals - lo[iv]) < 0.03) | (np.abs(v_vals - hi[iv]) < 0.03)
+    pts_list = [P, P + [0.0, 0.0, DOOR]]
+    if rim_mask.any():
+        Pr = P[rim_mask].copy()
+        steep = Pr[:, 2] > float(H[inpane].min()) + 0.08
+        if steep.any():
+            Pr = Pr[steep]
+            Pr[:, 2] = np.maximum(Pr[:, 2] + DOOR, z_rim)
+            pts_list.append(Pr)
+    P = np.vstack(pts_list)
     return {"rect": rect, "hinge": hinge, "axis": axis, "points": P}
 
 
@@ -1265,3 +1316,34 @@ def _door_clear(leg, probes, door, steps=24):
     opened = door["hinge"] + (door["points"] - door["hinge"]) @ R.T
     fs = np.linspace(0.0, 1.0, steps + 1)
     return float(min(p(np.vstack([leg.unturned(opened, f, bogie) for f in fs]))[0].min() for p, bogie in probes))
+
+
+def _box_sdf(pts, centre, half, radius=0.0):
+    q = np.abs(pts - np.asarray(centre, float)) - (np.asarray(half, float) - float(radius))
+    return np.linalg.norm(np.maximum(q, 0.0), axis=1) + np.minimum(np.max(q, axis=1), 0.0) - float(radius)
+
+
+def sweep_opening_margin(leg, probe, cut, steps=25, wheel_only=True):
+    """Worst margin (m; negative = inside the bay opening, positive = clipping uncut skin outside the opening)
+    of the leg's sweeping skin crossings across f in [0..1] against cut's opening cutout boxes."""
+    if wheel_only:
+        pts = _surface_points(leg.part_groups()["wheel"], 0.04)
+        on = np.ones(len(pts), bool) if leg.bogie_turns else np.zeros(len(pts), bool)
+    else:
+        pts, on = leg.surface(step=0.04)
+        keep = np.linalg.norm(pts - leg.hinge, axis=1) > 0.25
+        pts, on = pts[keep], on[keep]
+    moving = swept(leg, pts, steps=steps, bogie=on)
+    dm, _ = probe(moving)
+    near = moving[np.abs(dm) < 0.02]
+    if not len(near):
+        return -1.0
+    du, _ = probe(near + [0.0, 0.0, 0.01])
+    dd, _ = probe(near - [0.0, 0.0, 0.01])
+    cross = near[((du - dd) / 0.02) < 0.25]
+    if not len(cross):
+        return -1.0
+    opening = cut["children"][0] if cut.get("op") == "union" else cut
+    boxes = opening["children"] if opening.get("op") == "union" else [opening]
+    ds = np.min([_box_sdf(cross, b["centre"], b["half"], b.get("round", 0.0)) for b in boxes], axis=0)
+    return float(ds.max())

@@ -20,8 +20,8 @@ station 10 -0.9500 2.8090 0.3000 0
 station 11 -1.3960 4.2800 0.3000 0
 # vulnerable components (MS-7g's presented areas, MS-7h's fires): <kind> <box | cylinder along x> <breakup section> <centre x y z> <half extents x y z> (body axes from the origin, m) <name>
 component engine cylinder centre -2.3510 0.0000 -0.2000 2.7940 0.5842 0.5842 F135-PW-100
-component fuel box centre 0.4000 0.0000 -0.0596 4.2000 0.4666 0.2240 fuselage 1
-component fuel box centre -0.4750 0.0000 -0.0319 3.8250 0.4666 0.2364 fuselage 2
+component fuel box centre 2.6750 0.0000 -0.0596 1.9336 0.6011 0.2886 fuselage 1
+component fuel box centre 0.1500 0.0000 -0.0319 4.4500 0.3645 0.1847 fuselage 2
 component fuel box tail -2.4250 0.0000 -0.0526 0.3250 1.1394 0.5953 fuselage 3
 component fuel box left-wing -0.9242 -2.7250 -0.3000 0.5373 0.2557 0.0379 left wing
 component fuel box left-wing -1.1822 -3.5750 -0.3000 0.4252 0.2594 0.0289 left wing

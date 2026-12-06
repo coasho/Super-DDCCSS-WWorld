@@ -23,14 +23,14 @@ station 11 -1.0170 3.2360 0.4500 0
 # vulnerable components (MS-7g's presented areas, MS-7h's fires): <kind> <box | cylinder along x> <breakup section> <centre x y z> <half extents x y z> (body axes from the origin, m) <name>
 component engine cylinder tail -5.8743 -0.6500 0.1500 1.8791 0.4575 0.4575 F100-PW-220 L
 component engine cylinder tail -5.8743 0.6500 0.1500 1.8791 0.4575 0.4575 F100-PW-220 R
-component fuel box centre 0.4000 0.0000 0.0717 4.1500 0.3949 0.2108 fuselage 1
-component fuel box centre -0.6000 0.0000 0.1000 4.3000 0.3949 0.1846 fuselage 2
+component fuel box centre 1.5250 0.0000 0.0717 2.9750 0.4666 0.2491 fuselage 1
+component fuel box centre -0.5750 0.0000 0.1000 3.0750 0.4666 0.2181 fuselage 2
 component fuel box centre -2.2500 0.0000 0.1000 0.2000 1.1449 0.5331 fuselage 3
 component fuel box left-wing -0.8364 -2.6375 -0.3054 1.0788 0.3492 0.0901 left wing
 component fuel box left-wing -1.3037 -3.4125 -0.2923 0.8936 0.3445 0.0718 left wing
 component fuel box right-wing -0.8364 2.6375 -0.3054 1.0788 0.3492 0.0901 right wing
 component fuel box right-wing -1.3037 3.4125 -0.2923 0.8936 0.3445 0.0718 right wing
-component crew box nose 5.7000 0.0000 -0.9000 0.3000 0.2500 0.4500 pilot
+component crew box nose 5.7000 0.0000 -0.9000 0.2980 0.2484 0.4471 pilot
 component control box left-wing -2.6377 -3.9019 -0.2840 0.2391 0.0598 0.0598 left wing aileron
 component control box right-wing -2.6377 3.9019 -0.2840 0.2391 0.0598 0.0598 right wing aileron
 component control box centre -1.8252 -1.5138 -0.3244 0.4716 0.1179 0.1179 left wing flap

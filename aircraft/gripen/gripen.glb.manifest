@@ -18,8 +18,8 @@ station 7 -2.0080 3.2960 0.4620 0
 station 8 -2.7050 4.2700 -0.1200 0
 # vulnerable components (MS-7g's presented areas, MS-7h's fires): <kind> <box | cylinder along x> <breakup section> <centre x y z> <half extents x y z> (body axes from the origin, m) <name>
 component engine cylinder tail -3.6360 0.0000 -0.3000 1.8595 0.4092 0.4092 RM12
-component fuel box centre 1.5250 0.0000 -0.1915 1.3750 0.3402 0.3352 fuselage 1
-component fuel box centre -0.3000 0.0000 -0.1877 1.4000 0.3402 0.2975 fuselage 2
+component fuel box nose 2.8000 0.0000 -0.1915 1.5445 0.3222 0.3175 fuselage 1
+component fuel box centre -0.2750 0.0000 -0.1877 4.6250 0.0050 0.0044 fuselage 2
 component fuel box left-wing -1.0256 -1.8250 -0.1676 0.5671 0.4657 0.0353 left wing
 component fuel box right-wing -1.0256 1.8250 -0.1676 0.5671 0.4657 0.0353 right wing
 component crew box nose 4.2440 0.0000 -0.7000 0.2414 0.2012 0.3621 pilot
