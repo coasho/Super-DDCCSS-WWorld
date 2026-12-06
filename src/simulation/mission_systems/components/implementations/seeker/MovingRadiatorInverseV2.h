@@ -2,10 +2,21 @@
 #include "ThermalReticleReceiverV1.h"
 #include <functional>
 #include <memory>
+#include <unordered_map>
 
 namespace fsim::ms::components::moving_radiator_v2 {
 struct WorkerPool;
 struct OpticsCache;
+/// Per-call immutable memo of projected ground null waveforms already computed
+/// by fitHorizon() for the exact same (policy, pointing, up). Borrowed only
+/// during the synchronous infer() call; zero state is retained.
+struct ProjectedNullMemoV5 {
+    unsigned count=0;
+    std::vector<double> waves;
+    std::vector<double> dotUnif;
+    std::vector<double> dotTran;
+    std::unordered_map<std::uint64_t,std::size_t> index;
+};
 using V=weapon::V3;
 using Shape=std::array<double,7>; ///< xFirst,yFirst,xLast,yLast,width,height,cutoff.
 struct RayPath {
@@ -32,6 +43,12 @@ struct Optics {
     std::function<std::vector<double>(const std::array<double,4>&)> staticSourceRaw;
     WorkerPool* workerPool=nullptr;
     std::shared_ptr<const OpticsCache> opticsCache{};
+    std::function<bool(V pointing,V up,double cutoff,std::vector<double>& scratchMixed,std::vector<double>& outRawWave)> fastGroundRawWave{};
+    const std::vector<double>* projWeightedWeights=nullptr;
+    const std::vector<double>* projSymWeightedWeights=nullptr;
+    std::function<bool(V pointing,V up,double cutoff,std::vector<double>& scratchMixed,double* outWave,double& outDotUnif,double& outDotTran)> fastGroundProjectedNull{};
+    std::function<bool(V pointing,V up,double low,double high,std::vector<double>& outWaves,std::vector<double>& outDotUnif,std::vector<double>& outDotTran,std::vector<unsigned char>& outOk)> fastCoarseNullTable{};
+    const ProjectedNullMemoV5* nullMemo=nullptr;
 };
 /// Reusable per-receiver worker pool and immutable per-optics V5 sparse/row cache.
 std::shared_ptr<WorkerPool> makeWorkerPoolV5();

@@ -1393,7 +1393,8 @@ void JsbsimModel::stepObservedV1(const ControlInputs& in, NativeStepObserverV1 d
     const bool hasTls = tlsObserver.model == this && tlsObserver.observe != nullptr &&
                         (!hasDirect || tlsObserver.context != directObserver.context ||
                          tlsObserver.observe != directObserver.observe);
-    const bool observed = hasDirect || hasTls;
+    const bool eagerAero = (hasDirect && !directObserver.allowLazyAeroPreFunctions) ||
+                           (hasTls && !tlsObserver.allowLazyAeroPreFunctions);
     struct LazyAeroGuard {
         ~LazyAeroGuard() { JSBSim::FsimSetLazyAeroPreFunctions(false); }
     } lazyGuard;
@@ -1404,12 +1405,12 @@ void JsbsimModel::stepObservedV1(const ControlInputs& in, NativeStepObserverV1 d
             LOG_ERROR("sim") << "invalid native passive-plant state at step " << stepCount_;
             return;
         }
-        // On internal substeps (0 .. substeps-2) when no external step observer
-        // inspects control derivatives mid-tick, evaluate aerodynamics PreFunctions
+        // On internal substeps (0 .. substeps-2) when no step observer inspects
+        // aerodynamics PreFunctions mid-tick, evaluate aerodynamics PreFunctions
         // lazily on first read. Every force/moment dependency is still computed
         // bit-exact, while unused control/operating-point lookup tables run only
         // on the final substep before returning to World.
-        JSBSim::FsimSetLazyAeroPreFunctions(substep + 1 < substeps && !observed);
+        JSBSim::FsimSetLazyAeroPreFunctions(substep + 1 < substeps && !eagerAero);
         fdm_->Run();
         if (hasDirect)
             directObserver.observe(directObserver.context, static_cast<unsigned>(substep + 1), static_cast<unsigned>(substeps));

@@ -960,7 +960,9 @@ void World::prepareEngagements() {
                     secondThermalScene.navigation=navigation;
                     if(auto* detector=dynamic_cast<ms::components::ThermalDualBandSeekerExecutionV1*>(e->seekerProvider.get()))
                         result=detector->sampleThermalDualBandV1(frame,{{thermalScene,secondThermalScene}});
-                } else if(auto* detector=dynamic_cast<ms::components::ThermalSeekerExecutionV1*>(e->seekerProvider.get()))result=detector->sampleThermalV1(frame,thermalScene);
+                } else if(auto* detector=dynamic_cast<ms::components::ThermalSeekerExecutionV1*>(e->seekerProvider.get())) {
+                    result=detector->sampleThermalV1(frame,thermalScene);
+                }
             } else if(radioReceiver) {
                 radioScene.navigation=navigation;
                 // Skip ground-clutter path tracing when no RF detector dwell can run
@@ -2036,7 +2038,9 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
             if(auto* detector=dynamic_cast<ms::components::ThermalDualBandSeekerExecutionV1*>(cached.provider.get()))
                 cached.result=detector->sampleThermalDualBandV1(frame,{{thermalScene,secondThermalScene}});
             else cached.result={};
-        } else if(auto* detector=dynamic_cast<ms::components::ThermalSeekerExecutionV1*>(cached.provider.get()))cached.result=detector->sampleThermalV1(frame,thermalScene);
+        } else if(auto* detector=dynamic_cast<ms::components::ThermalSeekerExecutionV1*>(cached.provider.get())) {
+            cached.result=detector->sampleThermalV1(frame,thermalScene);
+        }
         else cached.result={};
     } else if(!descriptor->bindings.count("receiver_model"))cached.result=sensor->sample(frame);
     else cached.result={};
@@ -2095,8 +2099,10 @@ void World::sampleOnRailSeekers() {
         const Entry* launcher=nullptr;
         std::uint16_t store=0;
         Entry::OnRailSeeker* cached=nullptr;
+        bool isReticle=false;
     };
     std::vector<OnRailJob> jobs;
+    unsigned reticleJobCount=0u;
     bool anyCaptureDue=false;
     bool anyNeedsScene=false;
     for(const auto& launcher:entries_)if(launcher) {
@@ -2115,6 +2121,26 @@ void World::sampleOnRailSeekers() {
         const bool hadExisting=!launcher->onRailSeekers.empty();
         std::vector<std::uint16_t> installed;
         if(hadExisting)installed.reserve(launcher->onRailSeekers.size()+stores.size());
+        // Authentic fighter SMS cools only the priority (first) Loaded rail per IR store card
+        // when StoreStation is Operate, plus any store explicitly PoweringUp/Ready/Releasing
+        // or already observed via seekerTarget(). Spare Loaded rails stay uncooled until
+        // promoted by release or selected for a multi-missile salvo.
+        std::vector<const ms::StoreCard*> activeIrCards;
+        for(const auto& s:stores) {
+            const bool obs=ms::weapon::onRailObservationAvailable(s.status);
+            const bool act=s.status==ms::StoreStatus::PoweringUp||
+                s.status==ms::StoreStatus::Ready||
+                s.status==ms::StoreStatus::Releasing||
+                s.status==ms::StoreStatus::PoweringDown;
+            if(!(obs||act))continue;
+            const auto* c=launcher->ms.storeCard(s.index);
+            if(!c||!infrared(c->seeker))continue;
+            const auto it=launcher->onRailSeekers.find(s.index);
+            if(act||(it!=launcher->onRailSeekers.end()&&it->second.card==c)) {
+                if(std::find(activeIrCards.begin(),activeIrCards.end(),c)==activeIrCards.end())
+                    activeIrCards.push_back(c);
+            }
+        }
         for(const auto& store:stores) {
             const bool observable=ms::weapon::onRailObservationAvailable(store.status);
             const bool storeActive=store.status==ms::StoreStatus::PoweringUp||
@@ -2126,9 +2152,11 @@ void World::sampleOnRailSeekers() {
             const auto* card=launcher->ms.storeCard(store.index);if(!card||!infrared(card->seeker))continue;
             auto existingIt=launcher->onRailSeekers.find(store.index);
             const bool alreadyObserved=existingIt!=launcher->onRailSeekers.end()&&existingIt->second.card==card;
-            // Physically unpowered missiles on a SAFE station (StoreStation::Off, StoreStatus::Loaded)
-            // draw no rail bus power or cooling gas unless explicitly queried via seekerTarget().
-            if(!alreadyObserved&&!storeActive&&!stationOperating(store.payload))continue;
+            if(!alreadyObserved&&!storeActive) {
+                if(!stationOperating(store.payload))continue;
+                if(std::find(activeIrCards.begin(),activeIrCards.end(),card)!=activeIrCards.end())continue;
+                activeIrCards.push_back(card);
+            }
             if(alreadyObserved) {
                 if(!observable&&(!existingIt->second.seekerDescriptor||!existingIt->second.seekerDescriptor->bindings.count("receiver_model")))
                     continue;
@@ -2143,7 +2171,8 @@ void World::sampleOnRailSeekers() {
                     const bool needsScene=due||isReticle;
                     anyCaptureDue=anyCaptureDue||due;
                     anyNeedsScene=anyNeedsScene||needsScene;
-                    jobs.push_back({launcher.get(),store.index,&existingIt->second});
+                    if(isReticle)++reticleJobCount;
+                    jobs.push_back({launcher.get(),store.index,&existingIt->second,isReticle});
                 }
                 continue;
             }
@@ -2162,9 +2191,13 @@ void World::sampleOnRailSeekers() {
             ms::components::ProviderContextV1 context{*card,*profile,*configured,std::nullopt};
             cached.provider=payloadProviders_.seeker.create(*descriptor,context,error);
             if(dynamic_cast<ms::components::SeekerExecutionV2*>(cached.provider.get())) {
+                ms::components::ReceiverConfiguration receiverScratch;
+                const auto* receiver=resolvedReceiver(cached.provider.get(),cached.seekerDescriptor,receiverScratch);
+                const bool isReticle=receiver&&receiver->reticle.has_value();
+                if(isReticle)++reticleJobCount;
                 anyCaptureDue=true;
                 anyNeedsScene=true;
-                jobs.push_back({launcher.get(),store.index,&cached});
+                jobs.push_back({launcher.get(),store.index,&cached,isReticle});
             }
         }
         if(hadExisting) {
@@ -2192,17 +2225,20 @@ void World::sampleOnRailSeekers() {
                 snap.hasThermal=native->nativeThermalSnapshotV1(snap.thermal)&&snap.thermal.ambientAvailable;
         }
     }
+    if(reticleJobCount>0u&&reticleJobCount<jobs.size()) {
+        std::stable_partition(jobs.begin(),jobs.end(),[](const OnRailJob& j){return j.isReticle;});
+    }
     const bool useParallel=anyCaptureDue&&jobs.size()>1u&&pool_->workers()>1u;
     const bool allowDualParallel=useParallel&&pool_->workers()>jobs.size();
-    std::atomic<unsigned> remainingJobs{static_cast<unsigned>(jobs.size())};
+    std::atomic<unsigned> remainingReticleJobs{reticleJobCount};
     const auto runJob=[&](std::size_t ji) {
-        struct JobDoneGuard {
-            std::atomic<unsigned>& counter;
-            ~JobDoneGuard() noexcept { counter.fetch_sub(1u, std::memory_order_relaxed); }
-        } doneGuard{remainingJobs};
-        ms::components::ReticleNestedPoolGuard nestedGuard(useParallel ? &remainingJobs : nullptr, pool_->workers());
-        ms::components::DualBandParallelGuardV1 dualGuard(allowDualParallel);
         const auto& job=jobs[ji];
+        struct JobDoneGuard {
+            std::atomic<unsigned>* counter;
+            ~JobDoneGuard() noexcept { if(counter)counter->fetch_sub(1u, std::memory_order_relaxed); }
+        } doneGuard{job.isReticle ? &remainingReticleJobs : nullptr};
+        ms::components::ReticleNestedPoolGuard nestedGuard((useParallel && job.isReticle && reticleJobCount > 1u) ? &remainingReticleJobs : nullptr, pool_->workers());
+        ms::components::DualBandParallelGuardV1 dualGuard(allowDualParallel);
         evaluateOnRailSeekerV1(*job.launcher,job.store,*job.cached,activeDispensers,thermalSnapshots);
     };
     if(useParallel) {

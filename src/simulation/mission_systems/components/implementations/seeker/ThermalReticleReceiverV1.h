@@ -11,6 +11,7 @@ namespace fsim::ms::components {
 namespace moving_radiator_v2 {
 struct WorkerPool;
 struct OpticsCache;
+struct ProjectedNullMemoV5;
 }
 /// Scoped guard used by outer parallel pools (e.g. World VehiclePool) to avoid
 /// nested OS thread-pool oversubscription inside reticle inverse routines while
@@ -190,9 +191,23 @@ private:
         std::vector<double> rowFullTransientDotPrefix;   ///< (height+1) prefix sum of inner(filtered(rowFullWave), transient)
         std::array<std::vector<double>,5> rowMomentUniformDot;   ///< per-row inner(filtered(rowMomentWave[m]), uniform)
         std::array<std::vector<double>,5> rowMomentTransientDot; ///< per-row inner(filtered(rowMomentWave[m]), transient)
+        std::vector<double> projRowMomentWave6,projRowMomentWave8; ///< even x^6, x^8 projected moments for degree-8 null fast path
+        std::vector<double> rowMomentUniformDot6,rowMomentUniformDot8;
+        std::vector<double> rowMomentTransientDot6,rowMomentTransientDot8;
         std::vector<double> projSymWeightedWeights;      ///< height*symCols*count projected symmetric column-pair basis
         std::vector<double> symUniformDot;               ///< height*symCols inner(filtered(symWeightedWeights), uniform)
         std::vector<double> symTransientDot;             ///< height*symCols inner(filtered(symWeightedWeights), transient)
+        std::vector<double> projSymRowPrefix;            ///< height*(symCols+1)*count column prefix sum of projSymWeightedWeights
+        std::vector<double> symUnifRowPrefix;            ///< height*(symCols+1) column prefix sum of symUniformDot
+        std::vector<double> symTranRowPrefix;            ///< height*(symCols+1) column prefix sum of symTransientDot
+        std::vector<double> pixelUniformDot;             ///< height*width inner(filtered(weightedWeights[i]), uniform)
+        std::vector<double> pixelTransientDot;           ///< height*width inner(filtered(weightedWeights[i]), transient)
+        std::vector<double> pixelUnifRowPrefix;          ///< height*(width+1) row prefix sum of pixelUniformDot
+        std::vector<double> pixelTranRowPrefix;          ///< height*(width+1) row prefix sum of pixelTransientDot
+        std::vector<double> pixelUnifPrefix2D;           ///< (height+1)*(width+1) 2D prefix sum of pixelUniformDot
+        std::vector<double> pixelTranPrefix2D;           ///< (height+1)*(width+1) 2D prefix sum of pixelTransientDot
+        std::vector<double> unifVec,tranVec;             ///< filtered(flat)/pixelArea and (1-alpha)^(j+1)
+        double unifUU=0.,tranTT=0.,unifTranUT=0.,unifTranDet=0.;
         std::vector<double> projRowPrefix;       ///< height*(width+1)*count column prefix sum of projWeightedWeights
         std::vector<double> projColPrefix;       ///< (height+1)*width*count row prefix sum of projWeightedWeights
         std::vector<double> projPrefix2D;        ///< (height+1)*(width+1)*count 2D prefix sum of projWeightedWeights
@@ -213,6 +228,8 @@ private:
         mutable std::once_flag supportNormOnce;
         mutable std::vector<SupportSizeGroup> supportGroups;
         mutable std::vector<SupportRectEntry> supportRects;
+        mutable std::vector<std::uint32_t> supportIdx00,supportIdx01,supportIdx10,supportIdx11;
+        mutable std::vector<double> supportInvNorm2;
         mutable std::once_flag movingOpticsOnce;
         mutable std::shared_ptr<const moving_radiator_v2::OpticsCache> movingOpticsV5;
     };
@@ -242,5 +259,11 @@ private:
     void fitHorizon(ThermalReticleResultV1&,weapon::V3 pointing,weapon::V3 up,bool* backgroundExplained=nullptr,bool nullOnly=false) const;
     void fitHorizonWithMeasuredPriorV2(ThermalReticleResultV1&,weapon::V3 pointing,weapon::V3 up,
         bool* backgroundExplained,bool nullOnly,const ThermalReticleMeasuredPrior*) const;
+    void fitHorizonWithMeasuredPriorMemoV2(ThermalReticleResultV1&,weapon::V3 pointing,weapon::V3 up,
+        bool* backgroundExplained,bool nullOnly,const ThermalReticleMeasuredPrior*,
+        moving_radiator_v2::ProjectedNullMemoV5* nullMemo) const;
+    void inferMovingMeasuredWithPriorMemoV2(ThermalReticleResultV1&,weapon::V3 pointing,weapon::V3 up,
+        const ThermalReticleMeasuredPrior*,ThermalReticleMovingDiagnostic*,
+        const moving_radiator_v2::ProjectedNullMemoV5* nullMemo) const;
 };
 }

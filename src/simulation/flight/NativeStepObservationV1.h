@@ -11,6 +11,7 @@ struct NativeStepObserverV1 {
     const JsbsimModel* model = nullptr;
     void* context = nullptr;
     void (*observe)(void*, unsigned substep, unsigned substeps) noexcept = nullptr;
+    bool allowLazyAeroPreFunctions = false;
 };
 inline thread_local NativeStepObserverV1 nativeStepObserverV1;
 

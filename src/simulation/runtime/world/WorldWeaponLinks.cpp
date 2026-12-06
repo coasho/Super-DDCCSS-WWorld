@@ -317,7 +317,7 @@ sim::NativeStepObserverV1 World::weaponNavigationObserverV2(Entry& weapon,sim::F
             }
             if(!binding.navigationCapturesV2.observe(*binding.strapdownNavigation,input,false))binding.navigationCaptureFailedV2=true;
         } catch(...) {binding.navigationCaptureFailedV2=true;}
-    }};
+    },true};
 }
 std::optional<std::pair<double,double>> World::weaponNavigationControlEpochsV2(std::uint32_t weapon) const {
     const auto* e=entry(weapon);

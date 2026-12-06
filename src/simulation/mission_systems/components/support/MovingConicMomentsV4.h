@@ -127,6 +127,9 @@ public:
     static std::unique_ptr<Bank> prepare(const Request&,Work* = nullptr);
     /// Own one bank per cutoff and allow concurrent V5 field evaluations.
     static std::unique_ptr<Bank> prepareSharedV5(const Request&,Work* = nullptr);
+    /// Process-wide cached shared V5 bank for concurrent work==nullptr callers
+    /// with identical optical policy, pointing, up vector, and horizon cutoff.
+    static std::unique_ptr<Bank> prepareCachedSharedV5(const Request&);
     ~Bank();
     Bank(Bank&&) noexcept;
     Bank& operator=(Bank&&) noexcept;
@@ -158,6 +161,20 @@ public:
         const ColumnWeightsView& weights,
         double* outDots,double* outMaxErrors,
         double* outExtraDots,double* outExtraMaxErrors,bool* outExtraOk) const;
+    /// Multi-bank batched column-major contraction across up to 128 primary banks
+    /// (evaluated on up to 16 masked regions) plus up to 256 extra banks (evaluated
+    /// on optional baseRegion), sharing one optical policy and one sub-exposure's
+    /// reticle weights. Reuses cutoff-independent lower/height profiles, 4-wide
+    /// cut3/cut7 horizontal moments, lower-weight dot products and weight prefixes across
+    /// all banks.
+    static bool evaluateFastContractBatchMultiBanksV5(
+        const std::array<double,4>* regions,unsigned count,
+        const Bank* const* banks,const std::uint16_t* bankSlotMask,unsigned bankCount,
+        const std::array<double,4>* baseRegion,
+        const Bank* const* extraBanks,unsigned extraCount,
+        const ColumnWeightsView& weights,
+        double* outDots,double* outMaxErrors,unsigned char* outOk,
+        double* outExtraDots,double* outExtraMaxErrors,unsigned char* outExtraOk);
     /// Batched column-major contraction of up to 4 (region, weights) pairs sharing
     /// the same bank (e.g. exposure subsamples of one reticle phase), vectorizing
     /// lower profiles and degree-3 cut moments 4-wide and streaming bank columns once.
@@ -172,7 +189,7 @@ public:
     bool ensureColumnV5(unsigned col) const;
 private:
     struct Impl;
-    std::unique_ptr<Impl> implementation_;
-    explicit Bank(std::unique_ptr<Impl>);
+    std::shared_ptr<Impl> implementation_;
+    explicit Bank(std::shared_ptr<Impl>);
 };
 } // namespace fsim::ms::components::conic_moments_v4

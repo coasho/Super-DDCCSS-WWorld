@@ -21,6 +21,7 @@
 #include <exception>
 #include <unordered_map>
 #include <unordered_set>
+#include <deque>
 #if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
 #include <xmmintrin.h>
 #endif
@@ -159,11 +160,32 @@ double dotAvx2FmaV5(const double* __restrict a,const double* __restrict b,unsign
     return sum;
 }
 #endif
+#if FSIM_MOVING_INV_HAS_AVX2
+__attribute__((target("avx2")))
+void waveAddDiffExactAvx2(double* __restrict dst,const double* __restrict hi,const double* __restrict lo,unsigned count) noexcept {
+    unsigned j=0;
+    for(;j+16u<=count;j+=16u) {
+        _mm256_storeu_pd(dst+j,   _mm256_add_pd(_mm256_loadu_pd(dst+j),   _mm256_sub_pd(_mm256_loadu_pd(hi+j),   _mm256_loadu_pd(lo+j))));
+        _mm256_storeu_pd(dst+j+4, _mm256_add_pd(_mm256_loadu_pd(dst+j+4), _mm256_sub_pd(_mm256_loadu_pd(hi+j+4), _mm256_loadu_pd(lo+j+4))));
+        _mm256_storeu_pd(dst+j+8, _mm256_add_pd(_mm256_loadu_pd(dst+j+8), _mm256_sub_pd(_mm256_loadu_pd(hi+j+8), _mm256_loadu_pd(lo+j+8))));
+        _mm256_storeu_pd(dst+j+12,_mm256_add_pd(_mm256_loadu_pd(dst+j+12),_mm256_sub_pd(_mm256_loadu_pd(hi+j+12),_mm256_loadu_pd(lo+j+12))));
+    }
+    for(;j+4u<=count;j+=4u)
+        _mm256_storeu_pd(dst+j,_mm256_add_pd(_mm256_loadu_pd(dst+j),_mm256_sub_pd(_mm256_loadu_pd(hi+j),_mm256_loadu_pd(lo+j))));
+    for(;j<count;++j)dst[j]+=hi[j]-lo[j];
+}
+#endif
 inline void waveAddExactV5(double* dst,const double* src,unsigned count) noexcept {
 #if FSIM_MOVING_INV_HAS_AVX2
     if(movingInvHasAvx2()){waveAddExactAvx2(dst,src,count);return;}
 #endif
     for(unsigned j=0;j<count;++j)dst[j]+=src[j];
+}
+inline void waveAddDiffExactV5(double* dst,const double* hi,const double* lo,unsigned count) noexcept {
+#if FSIM_MOVING_INV_HAS_AVX2
+    if(movingInvHasAvx2()){waveAddDiffExactAvx2(dst,hi,lo,count);return;}
+#endif
+    for(unsigned j=0;j<count;++j)dst[j]+=hi[j]-lo[j];
 }
 inline void waveScaledAddExactV5(double* dst,const double* src,double scale,unsigned count) noexcept {
 #if FSIM_MOVING_INV_HAS_AVX2
@@ -172,14 +194,13 @@ inline void waveScaledAddExactV5(double* dst,const double* src,double scale,unsi
     for(unsigned j=0;j<count;++j)dst[j]+=scale*src[j];
 }
 
-// L1-resident quintic Hermite table for P(z) = z * Phi(z) + phi(z) on [-9.5, 9.5]
-// with h = 1/64 (1217 nodes = 29 KB). Using P, P' = Phi, P'' = phi gives
-// max error <= h^6 / 46080 * max|H4*phi| < 5e-16 (~2 ULP in binary64),
-// with exact libm fallback for z in (-38.5, -9.5).
+// L1-resident branchless quintic Hermite table for P(z) = z * Phi(z) + phi(z) on [-9.5, 9.5]
+// with h = 1/32 (609 nodes = 29.2 KB, 100% L1d-resident, zero libm erfc/exp calls).
+// Max error: P(z) < 2.5e-14, Phi(z) < 5e-12; for z <= -9.5, P(-9.5) = 1.1e-22 -> 0.0.
 struct GaussianPrimQuinticTable {
     static constexpr double kLo=-9.5;
     static constexpr double kHi=9.5;
-    static constexpr double kInvH=64.0;
+    static constexpr double kInvH=32.0;
     static constexpr double kH=1.0/kInvH;
     static constexpr unsigned kNodes=static_cast<unsigned>((kHi-kLo)*kInvH)+1u;
     struct Poly {double c0=0.,c1=0.,c2=0.,c3=0.,c4=0.,c5=0.;};
@@ -216,30 +237,62 @@ struct GaussianPrimQuinticTable {
         return ((((c.c5*t+c.c4)*t+c.c3)*t+c.c2)*t+c.c1)*t+c.c0;
     }
     inline double eval(double z) const noexcept {
+        if(z<=kLo)return 0.0;
         if(z>=kHi)return z;
-        if(z<kLo) {
-            if(z<=-38.5)return 0.0;
-            return z*.5*std::erfc(-z/std::sqrt(2.))+std::exp(-.5*z*z)/std::sqrt(2.*3.14159265358979323846);
-        }
         return evalInRange(z);
     }
-    // 0-ULP exact P(za) - P(zb) for za >= zb: skips libm erfc+exp whenever
-    // P(zb)/P(za) < 0.5*eps (P(-9.5)=1.1e-22, P(-4)=7.1e-6, P(-13)=7e-40).
+    inline double evalCdfInRange(double z) const noexcept {
+        const double u=(z-kLo)*kInvH;
+        const unsigned i=static_cast<unsigned>(u);
+        const double t=u-static_cast<double>(i);
+        const auto& c=polys[i];
+        return ((((5.0*c.c5*t+4.0*c.c4)*t+3.0*c.c3)*t+2.0*c.c2)*t+c.c1)*kInvH;
+    }
+    inline double evalCdf(double z) const noexcept {
+        if(z<=kLo)return 0.0;
+        if(z>=kHi)return 1.0;
+        return evalCdfInRange(z);
+    }
+    inline double evalPdf(double z) const noexcept {
+        if(z<=kLo||z>=kHi)return 0.0;
+        const double u=(z-kLo)*kInvH;
+        const unsigned i=static_cast<unsigned>(u);
+        const double t=u-static_cast<double>(i);
+        const auto& c=polys[i];
+        return (((20.0*c.c5*t+12.0*c.c4)*t+6.0*c.c3)*t+2.0*c.c2)*(kInvH*kInvH);
+    }
+    inline void evalPrimAndCdf(double z,double& outPrim,double& outCdf) const noexcept {
+        if(z<=kLo){outPrim=0.0;outCdf=0.0;return;}
+        if(z>=kHi){outPrim=z;outCdf=1.0;return;}
+        const double u=(z-kLo)*kInvH;
+        const unsigned i=static_cast<unsigned>(u);
+        const double t=u-static_cast<double>(i);
+        const auto& c=polys[i];
+        outPrim=((((c.c5*t+c.c4)*t+c.c3)*t+c.c2)*t+c.c1)*t+c.c0;
+        outCdf=((((5.0*c.c5*t+4.0*c.c4)*t+3.0*c.c3)*t+2.0*c.c2)*t+c.c1)*kInvH;
+    }
     inline double evalDiff(double za,double zb) const noexcept {
-        if(za>=kHi) {
-            if(zb<=kLo)return za;
-            if(zb>=kHi)return za-zb;
-            return za-evalInRange(zb);
-        }
-        if(za>=-4.0&&zb<=kLo)return evalInRange(za);
-        if(za>=kLo&&zb<=-13.0)return evalInRange(za);
-        return eval(za)-eval(zb);
+        if(za<=kLo)return 0.0;
+        const double pa=(za>=kHi)?za:evalInRange(za);
+        if(zb<=kLo)return pa;
+        const double pb=(zb>=kHi)?zb:evalInRange(zb);
+        return pa-pb;
     }
 };
 inline const GaussianPrimQuinticTable& gaussianPrimQuinticV5() noexcept {
     static const GaussianPrimQuinticTable table;
     return table;
 }
+inline double fastAtanV5(double t) noexcept {
+    if(std::abs(t)<=0.125) {
+        const double t2=t*t;
+        return t*(1.0+t2*(-1.0/3.0+t2*(1.0/5.0+t2*(-1.0/7.0+t2*(1.0/9.0+t2*(-1.0/11.0+t2*(1.0/13.0)))))));
+    }
+    return std::atan(t);
+}
+static constexpr double kGl3XV5[3]={-0.77459666924148337704,0.0,0.77459666924148337704};
+static constexpr double kGl3WV5[3]={ 0.55555555555555555556,0.88888888888888888889,0.55555555555555555556};
+
 
 struct LocalProfile {
     using Clock=std::chrono::steady_clock;
@@ -881,7 +934,7 @@ bool certifiedTwoColumnRefusal(const std::vector<double>& y,std::array<std::vect
     return std::isfinite(left)&&left>upperPositive(right,64);
 }
 
-struct Basis {std::array<std::vector<double>,2> raw,projected;bool sourceRelativeGround=false;};
+struct Basis {std::array<std::vector<double>,2> raw,projected;bool sourceRelativeGround=false;double raw0DotUnif=0,raw0DotTran=0;bool hasRaw0Dots=false;};
 struct Fit {double cost=infinity,background=0,source=0;};
 struct SourceWave {std::array<double,6> shape{};unsigned branch=0;std::vector<double> raw;};
 enum class RegionalOperator {LegacyV2,ConicV4,ConicFastV5};
@@ -1046,6 +1099,72 @@ struct ColMajorReticle {
     }
 };
 
+struct SharedGroundSubKeyV5 {
+    const void* colReticlePtr=nullptr;
+    unsigned width=0,height=0,count=0,exposureSamples=0;
+    std::array<std::uint64_t,9> bits{};
+    bool operator==(const SharedGroundSubKeyV5& o) const noexcept {
+        return colReticlePtr==o.colReticlePtr&&width==o.width&&height==o.height&&
+            count==o.count&&exposureSamples==o.exposureSamples&&bits==o.bits;
+    }
+};
+struct SharedGroundSubHashV5 {
+    std::size_t operator()(const SharedGroundSubKeyV5& k) const noexcept {
+        std::uint64_t h=reinterpret_cast<std::uintptr_t>(k.colReticlePtr);
+        h^=(static_cast<std::uint64_t>(k.width)<<32)^k.height;
+        h^=(static_cast<std::uint64_t>(k.count)<<16)^k.exposureSamples;
+        for(const auto b:k.bits) {
+            std::uint64_t x=b+0x9e3779b97f4a7c15ull;
+            x=(x^(x>>30))*0xbf58476d1ce4e5b9ull;
+            x=(x^(x>>27))*0x94d049bb133111ebull;
+            h^=x+(h<<6)+(h>>2);
+        }
+        return static_cast<std::size_t>(h);
+    }
+};
+class SharedGroundSubCacheV5 {
+public:
+    static SharedGroundSubKeyV5 makeKey(const void* colReticlePtr,const ThermalImageConfigV1& p,
+        unsigned count,const V& forward,const V& up,double cutoff) noexcept {
+        SharedGroundSubKeyV5 k;
+        k.colReticlePtr=colReticlePtr;
+        k.width=p.width;k.height=p.height;k.count=count;k.exposureSamples=p.exposureSamples;
+        const double raw[9]={p.pixelPitchRad,p.psfSigmaRad,forward.x,forward.y,forward.z,up.x,up.y,up.z,cutoff};
+        double norm[9];
+        for(unsigned i=0u;i<9u;++i)norm[i]=(raw[i]==0.0)?0.0:raw[i];
+        std::memcpy(k.bits.data(),norm,sizeof(norm));
+        return k;
+    }
+    static bool lookup(const SharedGroundSubKeyV5& key,std::vector<double>& out) {
+        auto& inst=instance();
+        std::lock_guard<std::mutex> lock(inst.mtx_);
+        const auto it=inst.map_.find(key);
+        if(it==inst.map_.end())return false;
+        out=*it->second;
+        return true;
+    }
+    static void store(const SharedGroundSubKeyV5& key,const std::vector<double>& sub) {
+        auto val=std::make_shared<std::vector<double>>(sub);
+        auto& inst=instance();
+        std::lock_guard<std::mutex> lock(inst.mtx_);
+        if(inst.map_.find(key)!=inst.map_.end())return;
+        if(inst.order_.size()>=2048u) {
+            inst.map_.erase(inst.order_.front());
+            inst.order_.pop_front();
+        }
+        inst.order_.push_back(key);
+        inst.map_.emplace(key,std::move(val));
+    }
+private:
+    static SharedGroundSubCacheV5& instance() {
+        static SharedGroundSubCacheV5 cache;
+        return cache;
+    }
+    std::mutex mtx_;
+    std::deque<SharedGroundSubKeyV5> order_;
+    std::unordered_map<SharedGroundSubKeyV5,std::shared_ptr<const std::vector<double>>,SharedGroundSubHashV5> map_;
+};
+
 struct CachedOpticsData {
     const std::vector<double>* solidAnglesPtr=nullptr;
     const std::vector<double>* timeWeightsPtr=nullptr;
@@ -1055,6 +1174,8 @@ struct CachedOpticsData {
     std::vector<std::uint16_t> sparsePixelV5;
     std::vector<double> sparseSolidV5,sparseWeightV5;
     std::vector<double> rowFullWaveV5;
+    std::vector<double> rowFullWavePrefixV5;
+    std::vector<double> rowColPrefixV5;
     std::optional<source_wave_sum_v5::OpticsV5> sourceWaveOpticsV5;
     ColMajorReticle colReticleV5;
 };
@@ -1073,15 +1194,28 @@ void populateCachedOpticsDataV5(const Optics& optics,CachedOpticsData& out) {
     out.powerOfTwoExposureV5=p.exposureSamples>0&&(p.exposureSamples&(p.exposureSamples-1u))==0;
     out.invExposureV5=out.powerOfTwoExposureV5?(1.0/static_cast<double>(p.exposureSamples)):0.0;
     out.rowFullWaveV5.assign(static_cast<std::size_t>(p.height)*count,0.0);
+    out.rowFullWavePrefixV5.assign(static_cast<std::size_t>(p.height+1u)*count,0.0);
+    const std::size_t pCols=static_cast<std::size_t>(p.width)+1u;
+    out.rowColPrefixV5.assign(static_cast<std::size_t>(p.height)*pCols*count,0.0);
     for(unsigned row=0;row<p.height;++row) {
         double* dst=out.rowFullWaveV5.data()+static_cast<std::size_t>(row)*count;
         const std::size_t rowBase=static_cast<std::size_t>(row)*p.width;
+        double* rcRow=out.rowColPrefixV5.data()+static_cast<std::size_t>(row)*pCols*count;
         for(unsigned col=0;col<p.width;++col) {
             const std::size_t i=rowBase+col;
             const double s=optics.solidAngles[i]/pixelArea;
             const double* w=optics.weights.data()+i*count;
-            for(unsigned j=0;j<count;++j)dst[j]+=s*w[j];
+            const double* prevC=rcRow+static_cast<std::size_t>(col)*count;
+            double* nextC=rcRow+static_cast<std::size_t>(col+1u)*count;
+            for(unsigned j=0;j<count;++j) {
+                const double term=s*w[j];
+                dst[j]+=term;
+                nextC[j]=prevC[j]+term;
+            }
         }
+        const double* prevR=out.rowFullWavePrefixV5.data()+static_cast<std::size_t>(row)*count;
+        double* nextR=out.rowFullWavePrefixV5.data()+static_cast<std::size_t>(row+1u)*count;
+        for(unsigned j=0;j<count;++j)nextR[j]=prevR[j]+dst[j];
     }
     if(pixels<=65535u&&
        std::all_of(optics.solidAngles.begin(),optics.solidAngles.end(),[](double v){return std::isfinite(v)&&v>=0;})&&
@@ -1177,8 +1311,13 @@ public:
     unsigned count;std::size_t pixels;
     double alpha,pixelArea,variance,halfX,halfY,low,high,cutStep,angularLattice,cutLattice,first,last;
     std::vector<double> data,uniform,transient,dark;
-    double dataNorm,ut,tt,uu,det;
-    struct Ground {double cutoff=0,cost=infinity,amplitude=0;std::vector<double> raw,wave;bool modeCandidate=false;};
+    double dataNorm,ut,tt,uu,det,remDotUnif=0,remDotTran=0,remSkyCoeff=0;
+    struct Ground {
+        double cutoff=0,cost=infinity,amplitude=0;
+        double dotUnif=0,dotTran=0;
+        std::vector<double> raw,wave;
+        bool modeCandidate=false,hasRaw=false,hasDots=false;
+    };
     std::vector<Ground> grounds;
     std::unordered_map<std::uint64_t,std::size_t> groundIndex;
     struct GroundFieldEntry {double cutoff=0;std::vector<double> field;};
@@ -1225,6 +1364,8 @@ public:
     const std::vector<double>* sparseSolidV5Ptr=nullptr;
     const std::vector<double>* sparseWeightV5Ptr=nullptr;
     const std::vector<double>* rowFullWaveV5Ptr=nullptr;
+    const std::vector<double>* rowFullWavePrefixV5Ptr=nullptr;
+    const std::vector<double>* rowColPrefixV5Ptr=nullptr;
     const source_wave_sum_v5::OpticsV5* sourceWaveOpticsV5=nullptr;
     const ColMajorReticle* colReticleV5Ptr=nullptr;
     std::unique_ptr<conic_moments_v4::GaussianMemo> gaussianMemoV5;
@@ -1266,8 +1407,15 @@ public:
     struct GroundSubCache {
         double cutoff=0;
         std::vector<double> subexposure;
+        std::vector<unsigned char> tiKnown;
+        bool allKnown=false;
     };
     std::vector<GroundSubCache> groundSubCacheV5;
+    struct GroundDerivCache {
+        double cutoff=0;
+        std::vector<double> dWave; // size = count (nuisance projected)
+    };
+    std::vector<GroundDerivCache> groundDerivCacheV5;
     struct JacWorkerScratch {
         Trajectory traj;
         std::vector<double> raw0,u,v;
@@ -1314,6 +1462,8 @@ public:
             sparseSolidV5Ptr=&cachedOpticsV5->sparseSolidV5;
             sparseWeightV5Ptr=&cachedOpticsV5->sparseWeightV5;
             rowFullWaveV5Ptr=&cachedOpticsV5->rowFullWaveV5;
+            rowFullWavePrefixV5Ptr=&cachedOpticsV5->rowFullWavePrefixV5;
+            rowColPrefixV5Ptr=&cachedOpticsV5->rowColPrefixV5;
             sourceWaveOpticsV5=cachedOpticsV5->sourceWaveOpticsV5?&*cachedOpticsV5->sourceWaveOpticsV5:nullptr;
             colReticleV5Ptr=(!exactCalibration&&cachedOpticsV5->colReticleV5.ready)?&cachedOpticsV5->colReticleV5:nullptr;
         }
@@ -1332,6 +1482,17 @@ public:
         const double darkInput=static_cast<double>(pixels)*p.darkCurrentElectronsS*p.integrationTimeS;
         for(unsigned j=0;j<count;++j){transient[j]=std::pow(1-alpha,j+1);state+=alpha*(darkInput-state);dark[j]=state;}
         ut=inner(uniform,transient);tt=inner(transient,transient);uu=inner(uniform,uniform);det=uu*tt-ut*ut;
+        {
+            double ru=0.0,rt=0.0;
+            for(unsigned j=0;j<count;++j) {
+                const double r=measured.measuredElectrons[j]-dark[j];
+                ru+=r*uniform[j];
+                if(tt>0)rt+=r*transient[j];
+            }
+            remDotUnif=ru;remDotTran=rt;
+            remSkyCoeff=(uu>0&&tt>=0&&!(tt>0&&!(det>128*epsilon*uu*tt)))
+                ?(tt>0?(ru*tt-rt*ut)/det:ru/uu):std::numeric_limits<double>::quiet_NaN();
+        }
         const auto coarse=static_cast<std::size_t>(p.height)+1,minima=coarse-coarse/3;
         if(prior&&std::isfinite(prior->captureTimeS)&&prior->captureTimeS>=0&&
            std::isfinite(prior->availableTimeS)&&prior->availableTimeS>=prior->captureTimeS&&
@@ -1408,12 +1569,33 @@ public:
         LocalTimer timer(&profile,LocalProfile::GroundWave);
         return waveStateless(field);
     }
+    template<class Fn>
+    void runPoolOrSerial(unsigned workers,const Fn& fn) {
+        if(workers<=1u)fn(0u);
+        else phasePoolV5.run(workers,fn);
+    }
     std::vector<double> waveStateless(const std::vector<double>& field) const {
         std::vector<double> result(count,0);
         double* dst=result.data();
         if(rowFullWaveV5Ptr&&!rowFullWaveV5Ptr->empty()&&field.size()==pixels) {
             const double* fPtr=field.data();
             const double* rwPtr=rowFullWaveV5Ptr->data();
+            const double* rwPrefPtr=(rowFullWavePrefixV5Ptr&&!rowFullWavePrefixV5Ptr->empty())?rowFullWavePrefixV5Ptr->data():nullptr;
+            const double* rcPrefPtr=(rowColPrefixV5Ptr&&!rowColPrefixV5Ptr->empty())?rowColPrefixV5Ptr->data():nullptr;
+            const std::size_t pCols=static_cast<std::size_t>(p.width)+1u;
+            unsigned onesStart=p.height;
+            const auto flushOnes=[&](unsigned rowEnd) noexcept {
+                if(onesStart<rowEnd) {
+                    if(rwPrefPtr&&rowEnd-onesStart>=2u) {
+                        waveAddDiffExactV5(dst,rwPrefPtr+static_cast<std::size_t>(rowEnd)*count,
+                            rwPrefPtr+static_cast<std::size_t>(onesStart)*count,count);
+                    } else {
+                        for(unsigned r=onesStart;r<rowEnd;++r)
+                            waveAddExactV5(dst,rwPtr+static_cast<std::size_t>(r)*count,count);
+                    }
+                    onesStart=p.height;
+                }
+            };
             for(unsigned row=0;row<p.height;++row) {
                 const std::size_t rowBase=static_cast<std::size_t>(row)*p.width;
                 const double* fRow=fPtr+rowBase;
@@ -1421,21 +1603,37 @@ public:
                 bool allEqual=true;
                 for(unsigned col=1;col<p.width;++col)if(fRow[col]!=f0){allEqual=false;break;}
                 if(allEqual) {
+                    if(f0==1.0) {
+                        if(onesStart==p.height)onesStart=row;
+                        continue;
+                    }
+                    flushOnes(row);
                     if(f0==0.0)continue;
-                    const double* rw=rwPtr+static_cast<std::size_t>(row)*count;
-                    if(f0==1.0)waveAddExactV5(dst,rw,count);
-                    else waveScaledAddExactV5(dst,rw,f0,count);
+                    waveScaledAddExactV5(dst,rwPtr+static_cast<std::size_t>(row)*count,f0,count);
                     continue;
                 }
-                for(unsigned col=0;col<p.width;++col) {
+                flushOnes(row);
+                const std::size_t rcRowOff=static_cast<std::size_t>(row)*pCols;
+                for(unsigned col=0;col<p.width;) {
                     const double f=fRow[col];
-                    if(f==0.0)continue;
+                    if(f==0.0){++col;continue;}
+                    if(f==1.0&&rcPrefPtr) {
+                        unsigned cEnd=col+1u;
+                        while(cEnd<p.width&&fRow[cEnd]==1.0)++cEnd;
+                        if(cEnd-col>=2u) {
+                            waveAddDiffExactV5(dst,rcPrefPtr+(rcRowOff+cEnd)*count,rcPrefPtr+(rcRowOff+col)*count,count);
+                            col=cEnd;
+                            continue;
+                        }
+                    }
                     const std::size_t i=rowBase+col;
                     const double s=f*optics.solidAngles[i]/pixelArea;
                     const double* w=optics.weights.data()+i*count;
                     waveScaledAddExactV5(dst,w,s,count);
+                    ++col;
                 }
             }
+            flushOnes(p.height);
             return filter(std::move(result),alpha);
         }
         for(std::size_t i=0;i<field.size();++i) {
@@ -1449,10 +1647,36 @@ public:
     }
     std::optional<std::array<double,2>> rawSky(const std::vector<double>& component) const {
         if(!(uu>0)||!(tt>=0)||(tt>0&&!(det>128*epsilon*uu*tt)))return std::nullopt;
-        auto remaining=measured.measuredElectrons;
-        for(unsigned j=0;j<count;++j)remaining[j]-=dark[j];
-        const auto coefficient=[&](const std::vector<double>& y){return tt>0?(inner(y,uniform)*tt-inner(y,transient)*ut)/det:inner(y,uniform)/uu;};
-        return std::array<double,2>{{coefficient(remaining),coefficient(component)}};
+        const double compUnif=inner(component,uniform);
+        const double compTran=tt>0?inner(component,transient):0.0;
+        const double compCoeff=tt>0?(compUnif*tt-compTran*ut)/det:compUnif/uu;
+        return std::array<double,2>{{remSkyCoeff,compCoeff}};
+    }
+    std::optional<std::array<double,2>> skyFromDots(double compUnif,double compTran) const noexcept {
+        if(!(uu>0)||!(tt>=0)||(tt>0&&!(det>128*epsilon*uu*tt))||!std::isfinite(remSkyCoeff))return std::nullopt;
+        const double compCoeff=tt>0?(compUnif*tt-compTran*ut)/det:compUnif/uu;
+        return std::array<double,2>{{remSkyCoeff,compCoeff}};
+    }
+    bool ensureGroundRaw(const Ground* gPtr) {
+        if(!gPtr)return false;
+        auto& g=*const_cast<Ground*>(gPtr);
+        if(g.hasRaw&&g.raw.size()==count)return true;
+        bool fastWaveOk=false;
+        if(!exactCalibration&&regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()&&optics.fastGroundRawWave) {
+            thread_local std::vector<double> tlGroundScratch;
+            fastWaveOk=optics.fastGroundRawWave(forward,up,g.cutoff,tlGroundScratch,g.raw);
+        }
+        if(!fastWaveOk) {
+            const auto* field=groundField(g.cutoff);if(!field){diagnostic.refusal=22;return false;}
+            g.raw=wave(*field);
+        }
+        g.hasRaw=true;
+        if(!g.hasDots) {
+            g.dotUnif=inner(g.raw,uniform);
+            g.dotTran=tt>0?inner(g.raw,transient):0.0;
+            g.hasDots=true;
+        }
+        return true;
     }
     static std::uint64_t cutoffBits(double cutoff) noexcept {
         std::uint64_t bits=0;std::memcpy(&bits,&cutoff,sizeof(bits));return bits;
@@ -1467,13 +1691,50 @@ public:
             return &grounds[found->second];
         }}
         if(grounds.size()>=maximumGrounds){diagnostic.refusal=21;return nullptr;}
-        const auto* field=groundField(cutoff);if(!field){diagnostic.refusal=22;return nullptr;}
-        Ground item;item.cutoff=cutoff;item.raw=wave(*field);item.wave=item.raw;project(item.wave,optics.nuisance);
+        Ground item;item.cutoff=cutoff;
+        bool fastProjOk=false;
+        if(!exactCalibration&&regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()) {
+            if(optics.nullMemo&&optics.nullMemo->count==count) {
+                if(const auto it=optics.nullMemo->index.find(key);it!=optics.nullMemo->index.end()) {
+                    const std::size_t idx=it->second;
+                    item.wave.assign(optics.nullMemo->waves.data()+idx*count,
+                        optics.nullMemo->waves.data()+(idx+1u)*count);
+                    item.dotUnif=optics.nullMemo->dotUnif[idx];
+                    item.dotTran=optics.nullMemo->dotTran[idx];
+                    item.hasDots=true;item.hasRaw=false;
+                    fastProjOk=true;
+                }
+            }
+            if(!fastProjOk&&optics.fastGroundProjectedNull) {
+                LocalTimer timer(&profile,LocalProfile::GroundWave);
+                thread_local std::vector<double> tlGroundScratch;
+                item.wave.resize(count);
+                fastProjOk=optics.fastGroundProjectedNull(forward,up,cutoff,tlGroundScratch,item.wave.data(),item.dotUnif,item.dotTran);
+                if(fastProjOk){item.hasDots=true;item.hasRaw=false;}
+            }
+        }
+        if(!fastProjOk) {
+            bool fastWaveOk=false;
+            if(!exactCalibration&&regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()&&optics.fastGroundRawWave) {
+                LocalTimer timer(&profile,LocalProfile::GroundWave);
+                thread_local std::vector<double> tlGroundScratch;
+                fastWaveOk=optics.fastGroundRawWave(forward,up,cutoff,tlGroundScratch,item.raw);
+            }
+            if(!fastWaveOk) {
+                const auto* field=groundField(cutoff);if(!field){diagnostic.refusal=22;return nullptr;}
+                item.raw=wave(*field);
+            }
+            item.hasRaw=true;
+            item.dotUnif=inner(item.raw,uniform);
+            item.dotTran=tt>0?inner(item.raw,transient):0.0;
+            item.hasDots=true;
+            item.wave=item.raw;project(item.wave,optics.nuisance);
+        }
         item.modeCandidate=recordModeCutoff;
         groundIndex.emplace(key,grounds.size());
         grounds.push_back(std::move(item));auto& added=grounds.back();diagnostic.calibrations=grounds.size();
         const double norm2=inner(added.wave,added.wave);
-        if(norm2>128*epsilon)if(const auto sky=rawSky(added.raw)) {
+        if(norm2>128*epsilon)if(const auto sky=skyFromDots(added.dotUnif,added.dotTran)) {
             const auto physical=ThermalReticleReceiverV1::physicalBackgroundAmplitudeV1((*sky)[0],(*sky)[1],inner(data,added.wave)/norm2);
             if(physical) {
                 added.amplitude=*physical;added.cost=0;
@@ -1484,15 +1745,49 @@ public:
         return &added;
     }
     bool evaluateGroundStateless(double cutoff,Ground& out) const {
-        auto field=ThermalReticleReceiverV1::unitGroundFieldV1(p,forward,up,cutoff);
-        if(!field)return false;
         out.cutoff=cutoff;
-        out.raw=waveStateless(*field);
-        out.wave=out.raw;
-        project(out.wave,optics.nuisance);
+        bool fastProjOk=false;
+        if(!exactCalibration&&regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()) {
+            if(optics.nullMemo&&optics.nullMemo->count==count) {
+                const auto key=cutoffBits(cutoff);
+                if(const auto it=optics.nullMemo->index.find(key);it!=optics.nullMemo->index.end()) {
+                    const std::size_t idx=it->second;
+                    out.wave.assign(optics.nullMemo->waves.data()+idx*count,
+                        optics.nullMemo->waves.data()+(idx+1u)*count);
+                    out.dotUnif=optics.nullMemo->dotUnif[idx];
+                    out.dotTran=optics.nullMemo->dotTran[idx];
+                    out.hasDots=true;out.hasRaw=false;
+                    fastProjOk=true;
+                }
+            }
+            if(!fastProjOk&&optics.fastGroundProjectedNull) {
+                thread_local std::vector<double> tlGroundScratch;
+                out.wave.resize(count);
+                fastProjOk=optics.fastGroundProjectedNull(forward,up,cutoff,tlGroundScratch,out.wave.data(),out.dotUnif,out.dotTran);
+                if(fastProjOk){out.hasDots=true;out.hasRaw=false;}
+            }
+        }
+        if(!fastProjOk) {
+            bool fastWaveOk=false;
+            if(!exactCalibration&&regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()&&optics.fastGroundRawWave) {
+                thread_local std::vector<double> tlGroundScratch;
+                fastWaveOk=optics.fastGroundRawWave(forward,up,cutoff,tlGroundScratch,out.raw);
+            }
+            if(!fastWaveOk) {
+                auto field=ThermalReticleReceiverV1::unitGroundFieldV1(p,forward,up,cutoff);
+                if(!field)return false;
+                out.raw=waveStateless(*field);
+            }
+            out.hasRaw=true;
+            out.dotUnif=inner(out.raw,uniform);
+            out.dotTran=tt>0?inner(out.raw,transient):0.0;
+            out.hasDots=true;
+            out.wave=out.raw;
+            project(out.wave,optics.nuisance);
+        }
         out.amplitude=0;out.cost=infinity;
         const double norm2=inner(out.wave,out.wave);
-        if(norm2>128*epsilon)if(const auto sky=rawSky(out.raw)) {
+        if(norm2>128*epsilon)if(const auto sky=skyFromDots(out.dotUnif,out.dotTran)) {
             const auto physical=ThermalReticleReceiverV1::physicalBackgroundAmplitudeV1((*sky)[0],(*sky)[1],inner(data,out.wave)/norm2);
             if(physical) {
                 out.amplitude=*physical;out.cost=0;
@@ -1523,36 +1818,74 @@ public:
         const unsigned nullMaxW=regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()
             ?ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5):1u;
         const bool useParallelNull=(nullMaxW>=2u&&phasePoolV5.syncEnvironment());
-        if(useParallelNull) {
-            const unsigned nCoarse=p.height+1u;
-            std::vector<Ground> coarseEval(nCoarse);
-            std::vector<std::uint8_t> coarseOk(nCoarse,0u);
-            std::atomic<unsigned> nextRow{0u};
-            const unsigned coarseWorkers=std::min(nullMaxW,nCoarse);
-            const auto tCoarse0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
-            const auto coarseWork=[&](unsigned) noexcept {
-                while(true) {
-                    const unsigned row=nextRow.fetch_add(1u,std::memory_order_relaxed);
-                    if(row>=nCoarse)break;
+        const unsigned nCoarse=p.height+1u;
+        bool coarseDoneFromCache=false;
+        if(!exactCalibration&&regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()&&optics.fastCoarseNullTable) {
+            std::vector<double> cWaves,cDotU,cDotT;
+            std::vector<unsigned char> cOk;
+            if(optics.fastCoarseNullTable(forward,up,low,high,cWaves,cDotU,cDotT,cOk)&&
+               cOk.size()==nCoarse&&cWaves.size()==static_cast<std::size_t>(nCoarse)*count) {
+                coarse.reserve(nCoarse);
+                coarseDoneFromCache=true;
+                for(unsigned row=0u;row<nCoarse;++row) {
                     const double cut=low+(high-low)*row/p.height;
-                    coarseOk[row]=evaluateGroundStateless(cut,coarseEval[row])?1u:0u;
+                    const bool keepCoarse=(row%4u==0u||row==p.height);
+                    if(cOk[row]) {
+                        Ground item;item.cutoff=cut;
+                        item.wave.assign(cWaves.data()+static_cast<std::size_t>(row)*count,
+                            cWaves.data()+static_cast<std::size_t>(row+1u)*count);
+                        item.dotUnif=cDotU[row];item.dotTran=cDotT[row];
+                        item.hasDots=true;item.hasRaw=false;
+                        const double norm2=inner(item.wave,item.wave);
+                        if(norm2>128*epsilon)if(const auto sky=skyFromDots(item.dotUnif,item.dotTran)) {
+                            const auto physical=ThermalReticleReceiverV1::physicalBackgroundAmplitudeV1((*sky)[0],(*sky)[1],inner(data,item.wave)/norm2);
+                            if(physical) {
+                                item.amplitude=*physical;item.cost=0.0;
+                                for(unsigned j=0u;j<count;++j){const double r=data[j]-item.amplitude*item.wave[j];item.cost+=r*r;}
+                            }
+                        }
+                        const auto* committed=commitEvaluatedGround(std::move(item),keepCoarse);
+                        if(!committed)return false;
+                        coarse.push_back({committed->cutoff,committed->cost,committed->amplitude});
+                    } else {
+                        const auto* committed=calibration(cut,keepCoarse);
+                        if(!committed)return false;
+                        coarse.push_back({committed->cutoff,committed->cost,committed->amplitude});
+                    }
                 }
-            };
-            phasePoolV5.run(coarseWorkers,coarseWork);
-            if(profile.enabled) {
-                const double us=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-tCoarse0).count();
-                profile.calls[LocalProfile::FullGround]+=nCoarse;
-                profile.calls[LocalProfile::GroundWave]+=nCoarse;
-                profile.micros[LocalProfile::FullGround]+=0.5*us;
-                profile.micros[LocalProfile::GroundWave]+=0.5*us;
             }
-            coarse.reserve(nCoarse);
-            for(unsigned row=0;row<nCoarse;++row) {
-                if(!coarseOk[row]){diagnostic.refusal=22;return false;}
-                const bool keepCoarse=(row%4u==0u||row==p.height);
-                const auto* item=commitEvaluatedGround(std::move(coarseEval[row]),keepCoarse);
-                if(!item)return false;
-                coarse.push_back({item->cutoff,item->cost,item->amplitude});
+        }
+        if(useParallelNull) {
+            if(!coarseDoneFromCache) {
+                std::vector<Ground> coarseEval(nCoarse);
+                std::vector<std::uint8_t> coarseOk(nCoarse,0u);
+                std::atomic<unsigned> nextRow{0u};
+                const unsigned coarseWorkers=std::min(nullMaxW,nCoarse);
+                const auto tCoarse0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
+                const auto coarseWork=[&](unsigned) noexcept {
+                    while(true) {
+                        const unsigned row=nextRow.fetch_add(1u,std::memory_order_relaxed);
+                        if(row>=nCoarse)break;
+                        const double cut=low+(high-low)*row/p.height;
+                        coarseOk[row]=evaluateGroundStateless(cut,coarseEval[row])?1u:0u;
+                    }
+                };
+                phasePoolV5.run(coarseWorkers,coarseWork);
+                if(profile.enabled) {
+                    const double us=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-tCoarse0).count();
+                    profile.calls[LocalProfile::FullGround]+=nCoarse;
+                    profile.calls[LocalProfile::GroundWave]+=nCoarse;
+                    profile.micros[LocalProfile::FullGround]+=0.5*us;
+                    profile.micros[LocalProfile::GroundWave]+=0.5*us;
+                }
+                coarse.reserve(nCoarse);
+                for(unsigned row=0;row<nCoarse;++row) {
+                    if(!coarseOk[row]){diagnostic.refusal=22;return false;}
+                    const bool keepCoarse=(row%4u==0u||row==p.height);
+                    const auto* item=commitEvaluatedGround(std::move(coarseEval[row]),keepCoarse);
+                    if(!item)return false;
+                    coarse.push_back({item->cutoff,item->cost,item->amplitude});
+                }
             }
             std::vector<std::size_t> seedIndices;
             for(std::size_t i=0;i<coarse.size();++i) {
@@ -1617,10 +1950,12 @@ public:
                 }
             }
         } else {
-            for(unsigned row=0;row<=p.height;++row) {
-                const bool keepCoarse=(row%4u==0u||row==p.height);
-                const auto* item=calibration(low+(high-low)*row/p.height,keepCoarse);if(!item)return false;
-                coarse.push_back({item->cutoff,item->cost,item->amplitude});
+            if(!coarseDoneFromCache) {
+                for(unsigned row=0;row<=p.height;++row) {
+                    const bool keepCoarse=(row%4u==0u||row==p.height);
+                    const auto* item=calibration(low+(high-low)*row/p.height,keepCoarse);if(!item)return false;
+                    coarse.push_back({item->cutoff,item->cost,item->amplitude});
+                }
             }
             for(std::size_t i=0;i<coarse.size();++i) {
                 const auto seed=coarse[i];const double left=i?coarse[i-1].cost:infinity,rightCost=i+1<coarse.size()?coarse[i+1].cost:infinity;
@@ -1662,6 +1997,21 @@ public:
         const double error=128*epsilon*(1+std::abs(a)+std::abs(b)+std::abs(d));
         return {{std::nextafter(nlo/(nlo>=0?dhi:dlo)-error,-infinity),std::nextafter(nhi/(nhi>=0?dlo:dhi)+error,infinity)}};
     }
+    inline std::array<double,2> levelBoundsFastV5(double tx,double ty,double x,double y,double width,double height,
+        double tanHw,double tanHh,double a,double b,double d,double errTerm) const noexcept {
+        if(1.0-std::abs(tx)*tanHw<=0.05||1.0-std::abs(ty)*tanHh<=0.05)return levelBounds(x,y,width,height);
+        const double xl=(tx-tanHw)/(1.0+tx*tanHw),xr=(tx+tanHw)/(1.0-tx*tanHw);
+        const double yl=(ty-tanHh)/(1.0+ty*tanHh),yr=(ty+tanHh)/(1.0-ty*tanHh);
+        const double bxl=b*xl,bxr=b*xr,dyl=d*yl,dyr=d*yr;
+        const double nlo=a+(bxl<bxr?bxl:bxr)+(dyl<dyr?dyl:dyr);
+        const double nhi=a+(bxl>bxr?bxl:bxr)+(dyl>dyr?dyl:dyr);
+        const double dx=(xl<=0.0&&xr>=0.0)?0.0:std::min(std::abs(xl),std::abs(xr));
+        const double dy=(yl<=0.0&&yr>=0.0)?0.0:std::min(std::abs(yl),std::abs(yr));
+        const double dlo=std::sqrt(1.0+dx*dx+dy*dy);
+        const double dhi=std::sqrt(1.0+std::max(xl*xl,xr*xr)+std::max(yl*yl,yr*yr));
+        return {{std::nextafter(nlo/(nlo>=0.0?dhi:dlo)-errTerm,-infinity),
+                 std::nextafter(nhi/(nhi>=0.0?dlo:dhi)+errTerm,infinity)}};
+    }
     bool populateTrajectorySerialV5(const std::array<double,6>& key,unsigned branch,const RayPath& ray,
         const SourceWave* cachedSource,Trajectory& item) const {
         item.precomputedRegions.clear();
@@ -1702,17 +2052,25 @@ public:
         };
         const auto fillAxisProb=[&](double* prob,int i0,int i1,unsigned dim,double centre,double extent,double rMin,double rMax) {
             if(i0>i1)return;
+            const double invSigmaPrep=1.0/sigma;
             if(extent==0.0) {
+                bool hasPrev=false;double prevHi=0.0,prevCdf=0.0;
                 const double invSqrt2Sigma=1.0/(std::sqrt(2.)*sigma);
-                bool hasPrev=false;double prevHi=0.0,prevErfc=0.0;
                 for(int idx=i0;idx<=i1;++idx) {
                     const unsigned u=static_cast<unsigned>(idx);
                     const double lo=(u-.5*dim)*p.pixelPitchRad,hi=lo+p.pixelPitchRad;
                     if(lo>rMax||hi<rMin){hasPrev=false;continue;}
-                    const double eLo=(hasPrev&&lo==prevHi)?prevErfc:std::erfc((centre-lo)*invSqrt2Sigma);
-                    const double eHi=std::erfc((centre-hi)*invSqrt2Sigma);
-                    hasPrev=true;prevHi=hi;prevErfc=eHi;
-                    prob[u]=.5*(eHi-eLo);
+                    if(useFastConicV5) {
+                        const double cLo=(hasPrev&&lo==prevHi)?prevCdf:quinticPrepTbl.evalCdf((lo-centre)*invSigmaPrep);
+                        const double cHi=quinticPrepTbl.evalCdf((hi-centre)*invSigmaPrep);
+                        hasPrev=true;prevHi=hi;prevCdf=cHi;
+                        prob[u]=cHi>cLo?(cHi-cLo):0.0;
+                    } else {
+                        const double eLo=(hasPrev&&lo==prevHi)?prevCdf:std::erfc((centre-lo)*invSqrt2Sigma);
+                        const double eHi=std::erfc((centre-hi)*invSqrt2Sigma);
+                        hasPrev=true;prevHi=hi;prevCdf=eHi;
+                        prob[u]=.5*(eHi-eLo);
+                    }
                 }
             } else {
                 const double a=centre-.5*extent,b=centre+.5*extent;
@@ -1738,6 +2096,9 @@ public:
         std::vector<double> xProbVec,yProbVec;
         double* xProb=xProbArr.data();double* yProb=yProbArr.data();
         if(p.width>128u||p.height>128u){xProbVec.assign(p.width,0.0);yProbVec.assign(p.height,0.0);xProb=xProbVec.data();yProb=yProbVec.data();}
+        const double horizA=dot(forward,up),horizB=dot(right,up),horizD=dot(vertical,up);
+        const double lbErr=128*epsilon*(1+std::abs(horizA)+std::abs(horizB)+std::abs(horizD));
+        const double tanHwSer=std::tan(0.5*key[4]),tanHhSer=std::tan(0.5*key[5]);
         for(unsigned j=0;j<count;++j) {
             double rawAcc=0.0;
             for(unsigned k=0;k<p.exposureSamples;++k) {
@@ -1745,9 +2106,13 @@ public:
                 const double time=measured.exposureStartTimeS+(j+.5)/(c.frequencyHz*count)+
                     p.integrationTimeS*((k+.5)/p.exposureSamples-.5)+.5*p.integrationTimeS/p.exposureSamples;
                 const auto direction=photonAtState(ray,time-measured.timeS);if(!(direction.x>0))return false;
-                const double x=std::atan2(direction.y,direction.x),y=std::atan2(direction.z,direction.x);
+                const double invDx=1.0/direction.x,txDir=direction.y*invDx,tyDir=direction.z*invDx;
+                const double x=useFastConicV5?fastAtanV5(txDir):std::atan2(direction.y,direction.x);
+                const double y=useFastConicV5?fastAtanV5(tyDir):std::atan2(direction.z,direction.x);
                 item.x[timeIndex]=x;item.y[timeIndex]=y;
-                const auto levels=levelBounds(x,y,key[4],key[5]);
+                const auto levels=useFastConicV5
+                    ?levelBoundsFastV5(txDir,tyDir,x,y,key[4],key[5],tanHwSer,tanHhSer,horizA,horizB,horizD,lbErr)
+                    :levelBounds(x,y,key[4],key[5]);
                 item.levelMin[timeIndex]=levels[0];item.levelMax[timeIndex]=levels[1];
                 item.minimumLevel=std::min(item.minimumLevel,levels[0]);
                 item.maximumLevel=std::max(item.maximumLevel,levels[1]);
@@ -1807,7 +2172,7 @@ public:
     void prepareModeBatchV5(const std::vector<std::pair<Shape,unsigned>>& requests) {
         if(!modeCache||regionalOperator!=RegionalOperator::ConicFastV5||!certifiedArithmeticV2())return;
         const unsigned maxW=ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5);
-        if(maxW<2u||requests.size()<2u)return;
+        if(requests.size()<2u)return;
         struct BatchJob {
             std::array<double,6> key{};
             unsigned branch=0;
@@ -1837,18 +2202,260 @@ public:
             job.traj=std::make_unique<Trajectory>();
             jobs.push_back(std::move(job));
         }
-        if(jobs.size()<2u||!phasePoolV5.syncEnvironment())return;
+        if(jobs.size()<2u)return;
+        const bool poolOk=(maxW>=2u&&phasePoolV5.syncEnvironment());
+        const unsigned effMaxW=poolOk?maxW:1u;
         const auto t0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
-        std::atomic<std::size_t> nextJob{0u};
-        const unsigned workers=std::min(maxW,static_cast<unsigned>(jobs.size()));
-        const auto work=[&](unsigned) noexcept {
-            while(true) {
-                const std::size_t ji=nextJob.fetch_add(1u,std::memory_order_relaxed);
-                if(ji>=jobs.size())break;
-                jobs[ji].ok=populateTrajectorySerialV5(jobs[ji].key,jobs[ji].branch,jobs[ji].ray,jobs[ji].cachedSource,*jobs[ji].traj);
+        const bool canPhaseBatch=!exactCalibration&&sourceWaveOpticsV5&&sourceWaveOpticsV5->eligibleOptics()&&
+            p.width<=128u&&p.height<=128u;
+        if(canPhaseBatch) {
+            std::vector<std::size_t> dynJobs;
+            dynJobs.reserve(jobs.size());
+            for(std::size_t ji=0u;ji<jobs.size();++ji) {
+                if(jobs[ji].ray.stationary) {
+                    jobs[ji].ok=populateTrajectorySerialV5(jobs[ji].key,jobs[ji].branch,jobs[ji].ray,jobs[ji].cachedSource,*jobs[ji].traj);
+                } else {
+                    dynJobs.push_back(ji);
+                }
             }
-        };
-        phasePoolV5.run(workers,work);
+            const std::size_t samplesPrep=static_cast<std::size_t>(count)*p.exposureSamples;
+            const double sigmaPrep=p.psfSigmaRad,invSigmaPrep=1.0/sigmaPrep;
+            const double pitchPrep=p.pixelPitchRad,invPitchPrep=1.0/pitchPrep;
+            const double horizA=dot(forward,up),horizB=dot(right,up),horizD=dot(vertical,up);
+            const double lbErr=128*epsilon*(1+std::abs(horizA)+std::abs(horizB)+std::abs(horizD));
+            const auto& quinticPrimTbl=gaussianPrimQuinticV5();
+            if(!dynJobs.empty()) {
+                // Group identical (branch, key[0..3]) rays adjacent so photonAtState + fastAtanV5 are shared.
+                std::stable_sort(dynJobs.begin(),dynJobs.end(),[&](std::size_t a,std::size_t b) {
+                    const auto& ja=jobs[a];const auto& jb=jobs[b];
+                    if(ja.branch!=jb.branch)return ja.branch<jb.branch;
+                    for(unsigned i=0u;i<4u;++i){if(ja.key[i]!=jb.key[i])return ja.key[i]<jb.key[i];}
+                    return false;
+                });
+                const std::size_t nDyn=dynJobs.size();
+                std::vector<double> tanHwVec(nDyn,0.0),tanHhVec(nDyn,0.0);
+                std::vector<std::size_t> rayRep(nDyn,0u);
+                for(std::size_t d=0u;d<nDyn;++d) {
+                    auto& job=jobs[dynJobs[d]];
+                    tanHwVec[d]=std::tan(0.5*job.key[4]);
+                    tanHhVec[d]=std::tan(0.5*job.key[5]);
+                    rayRep[d]=d;
+                    if(d>0u) {
+                        const auto& jp=jobs[dynJobs[d-1u]];
+                        if(jp.branch==job.branch&&exactScalar(jp.key[0],job.key[0])&&exactScalar(jp.key[1],job.key[1])&&
+                           exactScalar(jp.key[2],job.key[2])&&exactScalar(jp.key[3],job.key[3]))
+                            rayRep[d]=rayRep[d-1u];
+                    }
+                    auto& tr=*job.traj;
+                    tr.precomputedRegions.clear();
+                    tr.shape=job.key;tr.branch=job.branch;tr.path=job.ray;
+                    tr.minimumLevel=infinity;tr.maximumLevel=-infinity;
+                    tr.x.resize(samplesPrep);tr.y.resize(samplesPrep);
+                    tr.levelMin.resize(samplesPrep);tr.levelMax.resize(samplesPrep);
+                    tr.subexposureSource.assign(samplesPrep,0.0);
+                    if(job.cachedSource)tr.rawSource=job.cachedSource->raw;
+                    else tr.rawSource.assign(count,0.0);
+                }
+                const unsigned workers=std::min(effMaxW,count);
+                std::vector<double> wMinFlat(static_cast<std::size_t>(workers)*nDyn,infinity);
+                std::vector<double> wMaxFlat(static_cast<std::size_t>(workers)*nDyn,-infinity);
+                std::vector<std::atomic<unsigned char>> dFail(nDyn);
+                for(std::size_t d=0u;d<nDyn;++d)dFail[d].store(0u,std::memory_order_relaxed);
+                std::atomic<unsigned> nextJ{0u};
+                constexpr std::size_t kChunkMax=12u;
+                const double invFreqCnt=1.0/(c.frequencyHz*static_cast<double>(count));
+                const double invExpP=1.0/static_cast<double>(p.exposureSamples);
+                const double halfSubDtP=0.5*p.integrationTimeS*invExpP;
+                // Phase-outer parallel sweep: ONE barrier, L1/L2-resident phaseBaseWm[j] + P2D flat collapse + sparse delta!
+                const auto runPhasesBatch=[&](unsigned worker) noexcept {
+                    const auto fillAxisFlat=[&](double* prob,int i0,int i1,unsigned dim,double centre,double extent,
+                        double /*rMin*/,double /*rMax*/,unsigned& outFc0,unsigned& outFc1,double& outFlatV) noexcept {
+                        outFc0=dim;outFc1=0u;outFlatV=0.0;
+                        if(i0>i1)return;
+                        const double stepZ=pitchPrep*invSigmaPrep;
+                        const double startEdge=(static_cast<double>(i0)-0.5*dim)*pitchPrep;
+                        if(extent==0.0) {
+                            double z=(startEdge-centre)*invSigmaPrep;
+                            double prevCdf=quinticPrimTbl.evalCdf(z);
+                            for(int idx=i0;idx<=i1;++idx) {
+                                z+=stepZ;
+                                const double cHi=quinticPrimTbl.evalCdf(z);
+                                prob[static_cast<unsigned>(idx)]=cHi>prevCdf?(cHi-prevCdf):0.0;
+                                prevCdf=cHi;
+                            }
+                        } else {
+                            const double a=centre-.5*extent,b=centre+.5*extent;
+                            const double invExtent=1.0/extent;
+                            const double maxSpan=std::min(extent,pitchPrep);
+                            const double scaleS=sigmaPrep*invExtent;
+                            const double flatProb=maxSpan*invExtent;
+                            outFlatV=flatProb;
+                            double za=(startEdge-a)*invSigmaPrep;
+                            double zb=(startEdge-b)*invSigmaPrep;
+                            double prevInt=quinticPrimTbl.evalDiff(za,zb);
+                            for(int idx=i0;idx<=i1;++idx) {
+                                const unsigned u=static_cast<unsigned>(idx);
+                                const double zaHi=za+stepZ,zbHi=zb+stepZ;
+                                if(za>=9.5&&zbHi<=-9.5) {
+                                    prob[u]=flatProb;
+                                    prevInt=zaHi;
+                                    if(u<outFc0)outFc0=u;
+                                    outFc1=u+1u;
+                                } else {
+                                    const double intHi=quinticPrimTbl.evalDiff(zaHi,zbHi);
+                                    const double diff=(intHi-prevInt)*scaleS;
+                                    prob[u]=diff<=0.0?0.0:(diff>=flatProb?flatProb:diff);
+                                    prevInt=intHi;
+                                }
+                                za=zaHi;zb=zbHi;
+                            }
+                        }
+                    };
+                    alignas(32) double xProbBuf[kChunkMax][128]{};
+                    alignas(32) double yProbBuf[kChunkMax][128]{};
+                    double* lMin=wMinFlat.data()+static_cast<std::size_t>(worker)*nDyn;
+                    double* lMax=wMaxFlat.data()+static_cast<std::size_t>(worker)*nDyn;
+                    while(true) {
+                        const unsigned jStart=nextJ.fetch_add(8u,std::memory_order_relaxed);
+                        if(jStart>=count)break;
+                        const unsigned jEnd=std::min(count,jStart+8u);
+                        for(unsigned j=jStart;j<jEnd;++j) {
+                            const bool usePhaseFast=sourceWaveOpticsV5->hasPhaseDeltaFast(j);
+                            const double jBaseTime=measured.exposureStartTimeS+(static_cast<double>(j)+0.5)*invFreqCnt+halfSubDtP-measured.timeS;
+                            for(std::size_t cBegin=0u;cBegin<nDyn;cBegin+=kChunkMax) {
+                                const std::size_t cLen=std::min(kChunkMax,nDyn-cBegin);
+                                for(unsigned ek=0u;ek<p.exposureSamples;++ek) {
+                                    const std::size_t ti=static_cast<std::size_t>(j)*p.exposureSamples+ek;
+                                    const double relTime=jBaseTime+p.integrationTimeS*((static_cast<double>(ek)+0.5)*invExpP-0.5);
+                                    unsigned batchK[kChunkMax];
+                                    const double* xPtrs[kChunkMax];
+                                    const double* yPtrs[kChunkMax];
+                                    int sCol0[kChunkMax],sCol1[kChunkMax],sRow0[kChunkMax],sRow1[kChunkMax];
+                                    unsigned nAct=0u;
+                                    unsigned uCol0=p.width,uCol1=0u,uRow0=p.height,uRow1=0u;
+                                    double cTx[kChunkMax]{},cTy[kChunkMax]{},cX[kChunkMax]{},cY[kChunkMax]{};
+                                    unsigned char cRayOk[kChunkMax]{};
+                                    for(std::size_t k=0u;k<cLen;++k) {
+                                        const std::size_t d=cBegin+k;
+                                        if(dFail[d].load(std::memory_order_relaxed))continue;
+                                        auto& job=jobs[dynJobs[d]];
+                                        auto& tr=*job.traj;
+                                        double txDir=0.0,tyDir=0.0,x=0.0,y=0.0;
+                                        if(rayRep[d]>=cBegin&&rayRep[d]<d) {
+                                            const std::size_t rk=rayRep[d]-cBegin;
+                                            if(!cRayOk[rk]){dFail[d].store(1u,std::memory_order_relaxed);continue;}
+                                            txDir=cTx[rk];tyDir=cTy[rk];x=cX[rk];y=cY[rk];
+                                        } else {
+                                            const auto dir=photonAtState(tr.path,relTime);
+                                            if(!(dir.x>0)){cRayOk[k]=0u;dFail[d].store(1u,std::memory_order_relaxed);continue;}
+                                            const double invDx=1.0/dir.x;
+                                            txDir=dir.y*invDx;tyDir=dir.z*invDx;
+                                            x=fastAtanV5(txDir);y=fastAtanV5(tyDir);
+                                            cTx[k]=txDir;cTy[k]=tyDir;cX[k]=x;cY[k]=y;cRayOk[k]=1u;
+                                        }
+                                        tr.x[ti]=x;tr.y[ti]=y;
+                                        const auto levels=levelBoundsFastV5(txDir,tyDir,x,y,job.key[4],job.key[5],tanHwVec[d],tanHhVec[d],horizA,horizB,horizD,lbErr);
+                                        tr.levelMin[ti]=levels[0];tr.levelMax[ti]=levels[1];
+                                        if(levels[0]<lMin[d])lMin[d]=levels[0];
+                                        if(levels[1]>lMax[d])lMax[d]=levels[1];
+                                        const double xMin=x-.5*job.key[4]-9*sigmaPrep,xMax=x+.5*job.key[4]+9*sigmaPrep;
+                                        int col0=std::max(0,static_cast<int>(std::floor(xMin*invPitchPrep+.5*p.width))-1);
+                                        int col1=std::min(static_cast<int>(p.width)-1,static_cast<int>(std::ceil(xMax*invPitchPrep+.5*p.width)));
+                                        const double yMin=y-.5*job.key[5]-9*sigmaPrep,yMax=y+.5*job.key[5]+9*sigmaPrep;
+                                        int row0=std::max(0,static_cast<int>(std::floor(yMin*invPitchPrep+.5*p.height))-1);
+                                        int row1=std::min(static_cast<int>(p.height)-1,static_cast<int>(std::ceil(yMax*invPitchPrep+.5*p.height)));
+                                        if(!sourceWaveOpticsV5->intersectActiveBounds(ti,col0,col1,row0,row1)) {
+                                            tr.subexposureSource[ti]=0.0;
+                                            continue;
+                                        }
+                                        unsigned fc0=0u,fc1=0u,fr0=0u,fr1=0u;
+                                        double flatX=0.0,flatY=0.0;
+                                        fillAxisFlat(xProbBuf[k],col0,col1,p.width,x,job.key[4],xMin,xMax,fc0,fc1,flatX);
+                                        fillAxisFlat(yProbBuf[k],row0,row1,p.height,y,job.key[5],yMin,yMax,fr0,fr1,flatY);
+                                        if(usePhaseFast&&((fc1>fc0+6u)&&(fr1>fr0+4u))) {
+                                            double subV=0.0;
+                                            if(!sourceWaveOpticsV5->evalPhaseSubFastV5(j,ek,xProbBuf[k],yProbBuf[k],
+                                                static_cast<unsigned>(col0),static_cast<unsigned>(col1+1),
+                                                static_cast<unsigned>(row0),static_cast<unsigned>(row1+1),
+                                                fc0,fc1,flatX,fr0,fr1,flatY,subV)) {
+                                                dFail[d].store(1u,std::memory_order_relaxed);
+                                            } else {
+                                                tr.subexposureSource[ti]=subV;
+                                            }
+                                            for(int ci=col0;ci<=col1;++ci)xProbBuf[k][static_cast<unsigned>(ci)]=0.0;
+                                            for(int ri=row0;ri<=row1;++ri)yProbBuf[k][static_cast<unsigned>(ri)]=0.0;
+                                            continue;
+                                        }
+                                        batchK[nAct]=static_cast<unsigned>(k);
+                                        xPtrs[nAct]=xProbBuf[k];yPtrs[nAct]=yProbBuf[k];
+                                        sCol0[nAct]=col0;sCol1[nAct]=col1;sRow0[nAct]=row0;sRow1[nAct]=row1;
+                                        ++nAct;
+                                        const unsigned uc0=static_cast<unsigned>(col0),uc1=static_cast<unsigned>(col1+1);
+                                        const unsigned ur0=static_cast<unsigned>(row0),ur1=static_cast<unsigned>(row1+1);
+                                        if(uc0<uCol0)uCol0=uc0;
+                                        if(uc1>uCol1)uCol1=uc1;
+                                        if(ur0<uRow0)uRow0=ur0;
+                                        if(ur1>uRow1)uRow1=ur1;
+                                    }
+                                    if(nAct>0u) {
+                                        double subVals[kChunkMax]{};
+                                        if(!sourceWaveOpticsV5->addSampleRangeBatchFastV5(xPtrs,yPtrs,nAct,uCol0,uCol1,uRow0,uRow1,ti,subVals,sCol0,sCol1)) {
+                                            for(unsigned ai=0u;ai<nAct;++ai)dFail[cBegin+batchK[ai]].store(1u,std::memory_order_relaxed);
+                                        } else {
+                                            for(unsigned ai=0u;ai<nAct;++ai)
+                                                jobs[dynJobs[cBegin+batchK[ai]]].traj->subexposureSource[ti]=subVals[ai];
+                                        }
+                                        for(unsigned ai=0u;ai<nAct;++ai) {
+                                            const unsigned k=batchK[ai];
+                                            for(int ci=sCol0[ai];ci<=sCol1[ai];++ci)xProbBuf[k][static_cast<unsigned>(ci)]=0.0;
+                                            for(int ri=sRow0[ai];ri<=sRow1[ai];++ri)yProbBuf[k][static_cast<unsigned>(ri)]=0.0;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                };
+                runPoolOrSerial(workers,runPhasesBatch);
+                for(std::size_t d=0u;d<nDyn;++d) {
+                    auto& job=jobs[dynJobs[d]];
+                    if(dFail[d].load(std::memory_order_relaxed)){job.ok=false;continue;}
+                    auto& tr=*job.traj;
+                    for(unsigned w=0u;w<workers;++w) {
+                        const double mn=wMinFlat[static_cast<std::size_t>(w)*nDyn+d];
+                        const double mx=wMaxFlat[static_cast<std::size_t>(w)*nDyn+d];
+                        if(mn<tr.minimumLevel)tr.minimumLevel=mn;
+                        if(mx>tr.maximumLevel)tr.maximumLevel=mx;
+                    }
+                    if(!job.cachedSource) {
+                        for(unsigned j=0u;j<count;++j) {
+                            double rawAcc=0.0;
+                            const std::size_t baseTi=static_cast<std::size_t>(j)*p.exposureSamples;
+                            for(unsigned ek=0u;ek<p.exposureSamples;++ek)rawAcc+=tr.subexposureSource[baseTi+ek];
+                            tr.rawSource[j]=rawAcc;
+                        }
+                        double prev=0.0;
+                        for(auto& val:tr.rawSource){prev+=alpha*(val-prev);val=prev;}
+                    }
+                    tr.projectedSource=tr.rawSource;
+                    project(tr.projectedSource,optics.nuisance);
+                    job.ok=true;
+                }
+            }
+        } else if(poolOk) {
+            std::atomic<std::size_t> nextJob{0u};
+            const unsigned workers=std::min(effMaxW,static_cast<unsigned>(jobs.size()));
+            const auto work=[&](unsigned) noexcept {
+                while(true) {
+                    const std::size_t ji=nextJob.fetch_add(1u,std::memory_order_relaxed);
+                    if(ji>=jobs.size())break;
+                    jobs[ji].ok=populateTrajectorySerialV5(jobs[ji].key,jobs[ji].branch,jobs[ji].ray,jobs[ji].cachedSource,*jobs[ji].traj);
+                }
+            };
+            phasePoolV5.run(workers,work);
+        } else {
+            return;
+        }
         if(profile.enabled) {
             profile.calls[LocalProfile::Prepare]+=jobs.size();
             profile.micros[LocalProfile::Prepare]+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-t0).count();
@@ -1918,19 +2525,31 @@ public:
             }
             return z*.5*std::erfc(-z/std::sqrt(2.))+std::exp(-.5*z*z)/std::sqrt(2.*3.14159265358979323846);
         };
-        const auto fillAxisProb=[&](double* prob,int i0,int i1,unsigned dim,double centre,double extent,double rMin,double rMax) {
+        const auto fillAxisProb=[&](double* prob,int i0,int i1,unsigned dim,double centre,double extent,double rMin,double rMax,
+            unsigned* outFlat0=nullptr,unsigned* outFlat1=nullptr,double* outFlatP=nullptr) {
+            if(outFlat0)*outFlat0=dim;
+            if(outFlat1)*outFlat1=0u;
+            if(outFlatP)*outFlatP=0.0;
             if(i0>i1)return;
+            const double invSigmaPrep=1.0/sigma;
             if(extent==0.0) {
+                bool hasPrev=false;double prevHi=0.0,prevCdf=0.0;
                 const double invSqrt2Sigma=1.0/(std::sqrt(2.)*sigma);
-                bool hasPrev=false;double prevHi=0.0,prevErfc=0.0;
                 for(int idx=i0;idx<=i1;++idx) {
                     const unsigned u=static_cast<unsigned>(idx);
                     const double lo=(u-.5*dim)*p.pixelPitchRad,hi=lo+p.pixelPitchRad;
                     if(lo>rMax||hi<rMin){hasPrev=false;continue;}
-                    const double eLo=(hasPrev&&lo==prevHi)?prevErfc:std::erfc((centre-lo)*invSqrt2Sigma);
-                    const double eHi=std::erfc((centre-hi)*invSqrt2Sigma);
-                    hasPrev=true;prevHi=hi;prevErfc=eHi;
-                    prob[u]=.5*(eHi-eLo);
+                    if(useFastConicV5) {
+                        const double cLo=(hasPrev&&lo==prevHi)?prevCdf:quinticPrepTbl.evalCdf((lo-centre)*invSigmaPrep);
+                        const double cHi=quinticPrepTbl.evalCdf((hi-centre)*invSigmaPrep);
+                        hasPrev=true;prevHi=hi;prevCdf=cHi;
+                        prob[u]=cHi>cLo?(cHi-cLo):0.0;
+                    } else {
+                        const double eLo=(hasPrev&&lo==prevHi)?prevCdf:std::erfc((centre-lo)*invSqrt2Sigma);
+                        const double eHi=std::erfc((centre-hi)*invSqrt2Sigma);
+                        hasPrev=true;prevHi=hi;prevCdf=eHi;
+                        prob[u]=.5*(eHi-eLo);
+                    }
                 }
             } else {
                 const double a=centre-.5*extent,b=centre+.5*extent;
@@ -1939,6 +2558,7 @@ public:
                 const bool hasFlat=useFastConicV5&&(extent>19.0*sigma);
                 const double flatLo=a+9.5*sigma,flatHi=b-9.5*sigma;
                 const double flatProb=std::min(extent,pitch)*invExtent;
+                if(outFlatP)*outFlatP=flatProb;
                 const auto integratedCdf=[&](double edge) noexcept -> double {
                     const double za=(edge-a)*invSigma,zb=(edge-b)*invSigma;
                     if(useFastConicV5)return sigma*quinticPrepTbl.evalDiff(za,zb);
@@ -1953,6 +2573,8 @@ public:
                     if(hasFlat&&lo>=flatLo&&hi<=flatHi) {
                         prob[u]=flatProb;
                         hasPrev=false;
+                        if(outFlat0&&u<*outFlat0)*outFlat0=u;
+                        if(outFlat1)*outFlat1=u+1u;
                         continue;
                     }
                     const double intLo=(hasPrev&&lo==prevHi)?prevInt:integratedCdf(lo);
@@ -1964,16 +2586,26 @@ public:
         };
         const bool needSubSource=!cachedSource||!ray->stationary;
         const double invPitchPrep=1.0/p.pixelPitchRad;
+        const double horizA=dot(forward,up),horizB=dot(right,up),horizD=dot(vertical,up);
+        const double lbErr=128*epsilon*(1+std::abs(horizA)+std::abs(horizB)+std::abs(horizD));
+        const double tanHwP=std::tan(0.5*q[4]),tanHhP=std::tan(0.5*q[5]);
         const auto processPhase=[&](unsigned j,double* xProb,double* yProb,double& localMin,double& localMax)->bool {
+            const bool usePhaseFast=useFastConicV5&&needSubSource&&sourceWaveOpticsV5&&
+                sourceWaveOpticsV5->hasPhaseDeltaFast(j)&&p.width<=128u&&p.height<=128u&&
+                (q[4]>24.0*sigma&&q[5]>22.0*sigma);
             double rawAcc=0.0;
             for(unsigned k=0;k<p.exposureSamples;++k) {
                 const auto timeIndex=static_cast<std::size_t>(j)*p.exposureSamples+k;
                 const double time=measured.exposureStartTimeS+(j+.5)/(c.frequencyHz*count)+
                     p.integrationTimeS*((k+.5)/p.exposureSamples-.5)+.5*p.integrationTimeS/p.exposureSamples;
                 const auto direction=photonAtState(*ray,time-measured.timeS);if(!(direction.x>0))return false;
-                const double x=std::atan2(direction.y,direction.x),y=std::atan2(direction.z,direction.x);
+                const double invDx=1.0/direction.x,txDir=direction.y*invDx,tyDir=direction.z*invDx;
+                const double x=useFastConicV5?fastAtanV5(txDir):std::atan2(direction.y,direction.x);
+                const double y=useFastConicV5?fastAtanV5(tyDir):std::atan2(direction.z,direction.x);
                 item.x[timeIndex]=x;item.y[timeIndex]=y;
-                const auto levels=levelBounds(x,y,q[4],q[5]);
+                const auto levels=useFastConicV5
+                    ?levelBoundsFastV5(txDir,tyDir,x,y,q[4],q[5],tanHwP,tanHhP,horizA,horizB,horizD,lbErr)
+                    :levelBounds(x,y,q[4],q[5]);
                 item.levelMin[timeIndex]=levels[0];item.levelMax[timeIndex]=levels[1];
                 localMin=std::min(localMin,levels[0]);localMax=std::max(localMax,levels[1]);
                 if(!needSubSource)continue;
@@ -1987,20 +2619,33 @@ public:
                     item.subexposureSource[timeIndex]=0.0;
                     continue;
                 }
-                fillAxisProb(xProb,col0,col1,p.width,x,q[4],xMin,xMax);
-                fillAxisProb(yProb,row0,row1,p.height,y,q[5],yMin,yMax);
+                unsigned fc0=0u,fc1=0u,fr0=0u,fr1=0u;
+                double flatX=0.0,flatY=0.0;
+                fillAxisProb(xProb,col0,col1,p.width,x,q[4],xMin,xMax,&fc0,&fc1,&flatX);
+                fillAxisProb(yProb,row0,row1,p.height,y,q[5],yMin,yMax,&fr0,&fr1,&flatY);
                 double subVal=0.0;
-                const bool sparseV5=col0<=col1&&row0<=row1&&sourceWaveOpticsV5&&(useFastConicV5
-                    ?sourceWaveOpticsV5->addSampleRangeFastV5(
-                        rawAcc,xProb,yProb,
-                        static_cast<unsigned>(col0),static_cast<unsigned>(col1+1),
-                        static_cast<unsigned>(row0),static_cast<unsigned>(row1+1),
-                        timeIndex,&subVal)
-                    :sourceWaveOpticsV5->addSampleRange(
-                        rawAcc,xProb,yProb,
-                        static_cast<unsigned>(col0),static_cast<unsigned>(col1+1),
-                        static_cast<unsigned>(row0),static_cast<unsigned>(row1+1),
-                        timeIndex,&subVal,useFastSourceSum));
+                bool sparseV5=false;
+                if(col0<=col1&&row0<=row1&&sourceWaveOpticsV5) {
+                    if(usePhaseFast) {
+                        sparseV5=sourceWaveOpticsV5->evalPhaseSubFastV5(j,k,xProb,yProb,
+                            static_cast<unsigned>(col0),static_cast<unsigned>(col1+1),
+                            static_cast<unsigned>(row0),static_cast<unsigned>(row1+1),
+                            fc0,fc1,flatX,fr0,fr1,flatY,subVal);
+                        if(sparseV5)rawAcc+=subVal;
+                    } else if(useFastConicV5) {
+                        sparseV5=sourceWaveOpticsV5->addSampleRangeFastV5(
+                            rawAcc,xProb,yProb,
+                            static_cast<unsigned>(col0),static_cast<unsigned>(col1+1),
+                            static_cast<unsigned>(row0),static_cast<unsigned>(row1+1),
+                            timeIndex,&subVal);
+                    } else {
+                        sparseV5=sourceWaveOpticsV5->addSampleRange(
+                            rawAcc,xProb,yProb,
+                            static_cast<unsigned>(col0),static_cast<unsigned>(col1+1),
+                            static_cast<unsigned>(row0),static_cast<unsigned>(row1+1),
+                            timeIndex,&subVal,useFastSourceSum);
+                    }
+                }
                 if(!sparseV5) {
                     for(int rowI=row0;rowI<=row1;++rowI) {
                         const unsigned row=static_cast<unsigned>(rowI);
@@ -2063,13 +2708,27 @@ public:
                 std::atomic<unsigned> nextJ{0};std::atomic<bool> failed{false};
                 const auto prepWork=[&](unsigned worker) noexcept {
                     double lMin=infinity,lMax=-infinity;
-                    runWorkerPhases(
-                        [&]() -> unsigned {
-                            if(failed.load(std::memory_order_relaxed))return count;
-                            return nextJ.fetch_add(1,std::memory_order_relaxed);
-                        },
-                        lMin,lMax,
-                        [&]() {failed.store(true,std::memory_order_relaxed);});
+                    if(p.width<=128u&&p.height<=128u) {
+                        std::array<double,128> xProb{},yProb{};
+                        while(!failed.load(std::memory_order_relaxed)) {
+                            const unsigned jStart=nextJ.fetch_add(8u,std::memory_order_relaxed);
+                            if(jStart>=count)break;
+                            const unsigned jEnd=std::min(count,jStart+8u);
+                            for(unsigned j=jStart;j<jEnd;++j) {
+                                if(!processPhase(j,xProb.data(),yProb.data(),lMin,lMax)){failed.store(true,std::memory_order_relaxed);break;}
+                            }
+                        }
+                    } else {
+                        std::vector<double> xProb(p.width,0.0),yProb(p.height,0.0);
+                        while(!failed.load(std::memory_order_relaxed)) {
+                            const unsigned jStart=nextJ.fetch_add(8u,std::memory_order_relaxed);
+                            if(jStart>=count)break;
+                            const unsigned jEnd=std::min(count,jStart+8u);
+                            for(unsigned j=jStart;j<jEnd;++j) {
+                                if(!processPhase(j,xProb.data(),yProb.data(),lMin,lMax)){failed.store(true,std::memory_order_relaxed);break;}
+                            }
+                        }
+                    }
                     wMin[worker]=lMin;wMax[worker]=lMax;
                 };
                 phasePoolV5.run(prepWorkers,prepWork);
@@ -2234,7 +2893,7 @@ public:
                                 request.pointing={{forward.x,forward.y,forward.z}};request.up={{up.x,up.y,up.z}};request.cutoff=q[6];
                                 LocalProfile::Clock::time_point started{};
                                 if(profile.enabled)started=LocalProfile::Clock::now();
-                                activeBankV5=std::shared_ptr<conic_moments_v4::Bank>(conic_moments_v4::Bank::prepareSharedV5(request));
+                                activeBankV5=std::shared_ptr<conic_moments_v4::Bank>(conic_moments_v4::Bank::prepareCachedSharedV5(request));
                                 if(phaseBankCacheV5.size()>=activeMaxPhaseBanksV5())phaseBankCacheV5.pop_back();
                                 phaseBankCacheV5.insert(phaseBankCacheV5.begin(),CachedPhaseBank{q[6],activeBankV5});
                                 if(profile.enabled){++profile.conicBanks;profile.conicSetupUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-started).count();}
@@ -2339,6 +2998,121 @@ public:
         }
         regionalKnown[j]=true;regionalPhases[j]=value;return value;
     }
+    void computeGroundSubForTisSerialV5(const std::vector<double>& full,const std::vector<std::size_t>& tis,
+        std::vector<double>& sub,std::vector<unsigned char>& known) const {
+        const std::size_t subexposures=static_cast<std::size_t>(count)*p.exposureSamples;
+        if(sub.size()!=subexposures)sub.assign(subexposures,0.0);
+        if(known.size()!=subexposures)known.assign(subexposures,0u);
+        std::vector<std::size_t> todo;
+        todo.reserve(tis.size());
+        for(const std::size_t ti:tis)if(ti<subexposures&&!known[ti])todo.push_back(ti);
+        if(todo.empty())return;
+        const double* fullPtr=full.data();
+        if(!exactCalibration&&colReticleV5Ptr&&colReticleV5Ptr->ready&&p.width<=128u&&p.height<=128u) {
+            const auto& cr=*colReticleV5Ptr;
+            const unsigned w=p.width,h=p.height;
+            alignas(32) double fullT[128u*128u];
+            std::array<std::uint8_t,128> colS0{},colG0{},colG1{},colS1{};
+            unsigned activeCols[128];
+            unsigned nActCols=0u;
+            for(unsigned col=0u;col<w;++col) {
+                double* dstCol=fullT+static_cast<std::size_t>(col)*h;
+                for(unsigned row=0u;row<h;++row)dstCol[row]=fullPtr[static_cast<std::size_t>(row)*w+col];
+                unsigned s0=0u;while(s0<h&&dstCol[s0]==0.0)++s0;
+                unsigned s1=h;while(s1>s0&&dstCol[s1-1u]==0.0)--s1;
+                if(s0>=s1)continue;
+                unsigned g0=s0;while(g0<s1&&dstCol[g0]==1.0)++g0;
+                unsigned g1=s1;while(g1>g0&&dstCol[g1-1u]==1.0)--g1;
+                colS0[col]=static_cast<std::uint8_t>(s0);colG0[col]=static_cast<std::uint8_t>(g0);
+                colG1[col]=static_cast<std::uint8_t>(g1);colS1[col]=static_cast<std::uint8_t>(s1);
+                activeCols[nActCols++]=col;
+            }
+            const bool useAvx2=movingInvHasAvx2();
+            const double* wBase=cr.weights.data();
+            const double* pBase=cr.colPrefix.data();
+            for(const std::size_t ti:todo) {
+                const std::size_t base=ti*w;
+                double acc=0.0;
+                for(unsigned ci=0u;ci<nActCols;++ci) {
+                    const unsigned col=activeCols[ci];
+                    const unsigned r0=cr.rowBegin[base+col],r1=cr.rowEnd[base+col];
+                    if(r0>=r1)continue;
+                    const unsigned s0=colS0[col],g0=colG0[col],g1=colG1[col],s1=colS1[col];
+                    if(r1<=s0||r0>=s1)continue;
+                    const std::uint32_t off=cr.colOffsets[base+col];
+                    const double* pCol=pBase+off;
+                    const unsigned a0=r0>s0?r0:s0,b0=r1<g0?r1:g0;
+                    if(b0>a0)acc+=pCol[(b0-r0)-1u]-(a0>r0?pCol[(a0-r0)-1u]:0.0);
+                    const unsigned t0=r0>g0?r0:g0,t1=r1<g1?r1:g1;
+                    if(t1>t0) {
+                        const unsigned n=t1-t0;
+                        const double* fCol=fullT+static_cast<std::size_t>(col)*h+t0;
+                        const double* wCol=wBase+off+(t0-r0);
+#if FSIM_MOVING_INV_HAS_AVX2
+                        if(useAvx2)acc+=dotAvx2FmaV5(fCol,wCol,n);
+                        else
+#endif
+                        {
+                            for(unsigned i=0u;i<n;++i)acc+=fCol[i]*wCol[i];
+                        }
+                    }
+                    const unsigned a1=r0>g1?r0:g1,b1=r1<s1?r1:s1;
+                    if(b1>a1)acc+=pCol[(b1-r0)-1u]-(a1>r0?pCol[(a1-r0)-1u]:0.0);
+                }
+                sub[ti]=acc;
+                known[ti]=1u;
+            }
+        } else {
+            const double* solidPtr=optics.solidAngles.data();
+            for(const std::size_t ti:todo) {
+                double acc=0.0;
+                const double* weightsPtr=optics.timeWeights.data()+ti*pixels;
+                for(std::size_t i=0u;i<pixels;++i)acc+=fullPtr[i]*solidPtr[i]*weightsPtr[i]/pixelArea/p.exposureSamples;
+                sub[ti]=acc;
+                known[ti]=1u;
+            }
+        }
+    }
+
+    void prepareGroundFieldsOnlyBatchV5(const std::vector<double>& cutoffs) {
+        if(cutoffs.size()<2u||regionalOperator!=RegionalOperator::ConicFastV5||!certifiedArithmeticV2())return;
+        const unsigned maxW=ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5);
+        if(maxW<2u||!phasePoolV5.syncEnvironment())return;
+        std::vector<double> missField;
+        std::vector<std::uint64_t> seenF;
+        for(const double cut:cutoffs) {
+            const auto key=cutoffBits(cut);
+            bool found=false;
+            for(const auto& e:groundFieldCache)if(exactScalar(e.cutoff,cut)){found=true;break;}
+            if(!found&&std::find(seenF.begin(),seenF.end(),key)==seenF.end()) {
+                seenF.push_back(key);missField.push_back(cut);
+            }
+        }
+        if(missField.size()<2u)return;
+        const auto t0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
+        std::vector<std::optional<std::vector<double>>> fields(missField.size());
+        std::atomic<std::size_t> nextIdx{0u};
+        const unsigned workers=std::min(maxW,static_cast<unsigned>(missField.size()));
+        const auto work=[&](unsigned) noexcept {
+            while(true) {
+                const std::size_t i=nextIdx.fetch_add(1u,std::memory_order_relaxed);
+                if(i>=missField.size())break;
+                fields[i]=ThermalReticleReceiverV1::unitGroundFieldV1(p,forward,up,missField[i]);
+            }
+        };
+        phasePoolV5.run(workers,work);
+        if(profile.enabled) {
+            profile.calls[LocalProfile::FullGround]+=missField.size();
+            profile.micros[LocalProfile::FullGround]+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-t0).count();
+        }
+        const std::size_t maxFields=modeCache?maximumModePhaseBanksV5:256u;
+        for(std::size_t i=0u;i<missField.size();++i) {
+            if(!fields[i])continue;
+            if(groundFieldCache.size()>=maxFields)groundFieldCache.pop_back();
+            groundFieldCache.insert(groundFieldCache.begin(),GroundFieldEntry{missField[i],std::move(*fields[i])});
+        }
+    }
+
     const std::vector<double>& groundSubexposuresV5(double cutoff,const std::vector<double>& full) {
         for(std::size_t idx=0;idx<groundSubCacheV5.size();++idx) {
             if(exactScalar(groundSubCacheV5[idx].cutoff,cutoff)) {
@@ -2346,10 +3120,31 @@ public:
                     const auto offset=static_cast<std::ptrdiff_t>(idx);
                     std::rotate(groundSubCacheV5.begin(),groundSubCacheV5.begin()+offset,groundSubCacheV5.begin()+offset+1);
                 }
-                return groundSubCacheV5.front().subexposure;
+                if(groundSubCacheV5.front().allKnown)return groundSubCacheV5.front().subexposure;
+                const std::size_t subexposures=static_cast<std::size_t>(count)*p.exposureSamples;
+                std::vector<std::size_t> missingTis;
+                missingTis.reserve(subexposures);
+                auto& entry=groundSubCacheV5.front();
+                for(std::size_t ti=0u;ti<subexposures;++ti)if(ti>=entry.tiKnown.size()||!entry.tiKnown[ti])missingTis.push_back(ti);
+                if(!missingTis.empty())computeGroundSubForTisSerialV5(full,missingTis,entry.subexposure,entry.tiKnown);
+                entry.allKnown=true;
+                const bool canShareSub=(!exactCalibration&&colReticleV5Ptr&&colReticleV5Ptr->ready&&p.width<=128u&&p.height<=128u);
+                if(canShareSub)SharedGroundSubCacheV5::store(SharedGroundSubCacheV5::makeKey(colReticleV5Ptr,p,count,forward,up,cutoff),entry.subexposure);
+                return entry.subexposure;
             }
         }
         const std::size_t subexposures=static_cast<std::size_t>(count)*p.exposureSamples;
+        const bool canShareSub=(!exactCalibration&&colReticleV5Ptr&&colReticleV5Ptr->ready&&p.width<=128u&&p.height<=128u);
+        SharedGroundSubKeyV5 shareKey{};
+        if(canShareSub) {
+            shareKey=SharedGroundSubCacheV5::makeKey(colReticleV5Ptr,p,count,forward,up,cutoff);
+            std::vector<double> cachedSub;
+            if(SharedGroundSubCacheV5::lookup(shareKey,cachedSub)&&cachedSub.size()==subexposures) {
+                if(groundSubCacheV5.size()>=activeMaxPhaseBanksV5())groundSubCacheV5.pop_back();
+                groundSubCacheV5.insert(groundSubCacheV5.begin(),GroundSubCache{cutoff,std::move(cachedSub),{},true});
+                return groundSubCacheV5.front().subexposure;
+            }
+        }
         std::vector<double> sub(subexposures,0.0);
         const double* fullPtr=full.data();
         if(!exactCalibration&&colReticleV5Ptr&&colReticleV5Ptr->ready&&p.width<=128u&&p.height<=128u) {
@@ -2450,9 +3245,197 @@ public:
                 sub[ti]=acc;
             }
         }
+        if(canShareSub)SharedGroundSubCacheV5::store(shareKey,sub);
         if(groundSubCacheV5.size()>=activeMaxPhaseBanksV5())groundSubCacheV5.pop_back();
-        groundSubCacheV5.insert(groundSubCacheV5.begin(),GroundSubCache{cutoff,std::move(sub)});
+        groundSubCacheV5.insert(groundSubCacheV5.begin(),GroundSubCache{cutoff,std::move(sub),{},true});
         return groundSubCacheV5.front().subexposure;
+    }
+
+    // Stateless serial groundSubexposuresV5 calculation for parallel per-cutoff batching.
+    void computeGroundSubexposuresSerialV5(const std::vector<double>& full,std::vector<double>& sub) const {
+        const std::size_t subexposures=static_cast<std::size_t>(count)*p.exposureSamples;
+        sub.assign(subexposures,0.0);
+        const double* fullPtr=full.data();
+        if(!exactCalibration&&colReticleV5Ptr&&colReticleV5Ptr->ready&&p.width<=128u&&p.height<=128u) {
+            const auto& cr=*colReticleV5Ptr;
+            const unsigned w=p.width,h=p.height;
+            alignas(32) double fullT[128u*128u];
+            std::array<std::uint8_t,128> colS0{},colG0{},colG1{},colS1{};
+            unsigned activeCols[128];
+            unsigned nActCols=0u;
+            for(unsigned col=0u;col<w;++col) {
+                double* dstCol=fullT+static_cast<std::size_t>(col)*h;
+                for(unsigned row=0u;row<h;++row)dstCol[row]=fullPtr[static_cast<std::size_t>(row)*w+col];
+                unsigned s0=0u;while(s0<h&&dstCol[s0]==0.0)++s0;
+                unsigned s1=h;while(s1>s0&&dstCol[s1-1u]==0.0)--s1;
+                if(s0>=s1)continue;
+                unsigned g0=s0;while(g0<s1&&dstCol[g0]==1.0)++g0;
+                unsigned g1=s1;while(g1>g0&&dstCol[g1-1u]==1.0)--g1;
+                colS0[col]=static_cast<std::uint8_t>(s0);colG0[col]=static_cast<std::uint8_t>(g0);
+                colG1[col]=static_cast<std::uint8_t>(g1);colS1[col]=static_cast<std::uint8_t>(s1);
+                activeCols[nActCols++]=col;
+            }
+            const bool useAvx2=movingInvHasAvx2();
+            const double* wBase=cr.weights.data();
+            const double* pBase=cr.colPrefix.data();
+            for(std::size_t ti=0u;ti<subexposures;++ti) {
+                const std::size_t base=ti*w;
+                double acc=0.0;
+                for(unsigned ci=0u;ci<nActCols;++ci) {
+                    const unsigned col=activeCols[ci];
+                    const unsigned r0=cr.rowBegin[base+col],r1=cr.rowEnd[base+col];
+                    if(r0>=r1)continue;
+                    const unsigned s0=colS0[col],g0=colG0[col],g1=colG1[col],s1=colS1[col];
+                    if(r1<=s0||r0>=s1)continue;
+                    const std::uint32_t off=cr.colOffsets[base+col];
+                    const double* pCol=pBase+off;
+                    const unsigned a0=r0>s0?r0:s0,b0=r1<g0?r1:g0;
+                    if(b0>a0)acc+=pCol[(b0-r0)-1u]-(a0>r0?pCol[(a0-r0)-1u]:0.0);
+                    const unsigned t0=r0>g0?r0:g0,t1=r1<g1?r1:g1;
+                    if(t1>t0) {
+                        const unsigned n=t1-t0;
+                        const double* fCol=fullT+static_cast<std::size_t>(col)*h+t0;
+                        const double* wCol=wBase+off+(t0-r0);
+#if FSIM_MOVING_INV_HAS_AVX2
+                        if(useAvx2)acc+=dotAvx2FmaV5(fCol,wCol,n);
+                        else
+#endif
+                        {
+                            for(unsigned i=0u;i<n;++i)acc+=fCol[i]*wCol[i];
+                        }
+                    }
+                    const unsigned a1=r0>g1?r0:g1,b1=r1<s1?r1:s1;
+                    if(b1>a1)acc+=pCol[(b1-r0)-1u]-(a1>r0?pCol[(a1-r0)-1u]:0.0);
+                }
+                sub[ti]=acc;
+            }
+        } else if(sparseMaskReadyV5&&powerOfTwoExposureV5) {
+            const std::uint16_t* pixPtr=sparsePixelV5Ptr->data();
+            const double* solPtr=sparseSolidV5Ptr->data();
+            const double* wgtPtr=sparseWeightV5Ptr->data();
+            for(std::size_t ti=0u;ti<subexposures;++ti) {
+                double acc=0.0;
+                const std::size_t beginIdx=(*sparseOffsetV5Ptr)[ti],endIdx=(*sparseOffsetV5Ptr)[ti+1];
+                for(std::size_t idx=beginIdx;idx<endIdx;++idx)
+                    acc+=fullPtr[pixPtr[idx]]*solPtr[idx]*wgtPtr[idx]/pixelArea*invExposureV5;
+                sub[ti]=acc;
+            }
+        } else {
+            const double* solidPtr=optics.solidAngles.data();
+            for(std::size_t ti=0u;ti<subexposures;++ti) {
+                double acc=0.0;
+                const double* weightsPtr=optics.timeWeights.data()+ti*pixels;
+                for(std::size_t i=0u;i<pixels;++i)acc+=fullPtr[i]*solidPtr[i]*weightsPtr[i]/pixelArea/p.exposureSamples;
+                sub[ti]=acc;
+            }
+        }
+    }
+
+    // Parallel batch builder for uncached full ground fields and subexposures across cutoffs.
+    void prepareGroundFieldsBatchV5(const std::vector<double>& cutoffs) {
+        if(cutoffs.size()<2u||regionalOperator!=RegionalOperator::ConicFastV5||!certifiedArithmeticV2())return;
+        const unsigned maxW=ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5);
+        if(maxW<2u||!phasePoolV5.syncEnvironment())return;
+        std::vector<double> missField;
+        std::vector<std::uint64_t> seenF;
+        for(const double cut:cutoffs) {
+            const auto key=cutoffBits(cut);
+            bool found=false;
+            for(const auto& e:groundFieldCache)if(exactScalar(e.cutoff,cut)){found=true;break;}
+            if(!found&&std::find(seenF.begin(),seenF.end(),key)==seenF.end()) {
+                seenF.push_back(key);missField.push_back(cut);
+            }
+        }
+        if(missField.size()>=2u) {
+            const auto t0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
+            const bool canShareSub=(!exactCalibration&&colReticleV5Ptr&&colReticleV5Ptr->ready&&p.width<=128u&&p.height<=128u);
+            std::vector<std::optional<std::vector<double>>> fields(missField.size());
+            std::vector<std::vector<double>> subs(missField.size());
+            std::atomic<std::size_t> nextIdx{0u};
+            const unsigned workers=std::min(maxW,static_cast<unsigned>(missField.size()));
+            const auto work=[&](unsigned) noexcept {
+                while(true) {
+                    const std::size_t i=nextIdx.fetch_add(1u,std::memory_order_relaxed);
+                    if(i>=missField.size())break;
+                    fields[i]=ThermalReticleReceiverV1::unitGroundFieldV1(p,forward,up,missField[i]);
+                    if(fields[i]) {
+                        if(canShareSub) {
+                            const auto sk=SharedGroundSubCacheV5::makeKey(colReticleV5Ptr,p,count,forward,up,missField[i]);
+                            if(!SharedGroundSubCacheV5::lookup(sk,subs[i])) {
+                                computeGroundSubexposuresSerialV5(*fields[i],subs[i]);
+                                SharedGroundSubCacheV5::store(sk,subs[i]);
+                            }
+                        } else {
+                            computeGroundSubexposuresSerialV5(*fields[i],subs[i]);
+                        }
+                    }
+                }
+            };
+            phasePoolV5.run(workers,work);
+            if(profile.enabled) {
+                profile.calls[LocalProfile::FullGround]+=missField.size();
+                profile.micros[LocalProfile::FullGround]+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-t0).count();
+            }
+            const std::size_t maxFields=modeCache?maximumModePhaseBanksV5:256u;
+            for(std::size_t i=0u;i<missField.size();++i) {
+                if(!fields[i])continue;
+                if(groundFieldCache.size()>=maxFields)groundFieldCache.pop_back();
+                groundFieldCache.insert(groundFieldCache.begin(),GroundFieldEntry{missField[i],std::move(*fields[i])});
+                bool hasSub=false;
+                for(const auto& e:groundSubCacheV5)if(exactScalar(e.cutoff,missField[i])&&e.allKnown){hasSub=true;break;}
+                if(!hasSub) {
+                    if(groundSubCacheV5.size()>=activeMaxPhaseBanksV5())groundSubCacheV5.pop_back();
+                    groundSubCacheV5.insert(groundSubCacheV5.begin(),GroundSubCache{missField[i],std::move(subs[i]),{},true});
+                }
+            }
+        }
+        // Also batch any cutoffs that already had groundField cached but miss groundSubCacheV5.
+        std::vector<std::pair<double,const std::vector<double>*>> missSub;
+        std::vector<std::uint64_t> seenS;
+        for(const double cut:cutoffs) {
+            const auto key=cutoffBits(cut);
+            bool hasSub=false;
+            for(const auto& e:groundSubCacheV5)if(exactScalar(e.cutoff,cut)&&e.allKnown){hasSub=true;break;}
+            if(!hasSub&&std::find(seenS.begin(),seenS.end(),key)==seenS.end()) {
+                for(const auto& fe:groundFieldCache) {
+                    if(exactScalar(fe.cutoff,cut)){seenS.push_back(key);missSub.emplace_back(cut,&fe.field);break;}
+                }
+            }
+        }
+        if(missSub.size()>=2u) {
+            const bool canShareSub=(!exactCalibration&&colReticleV5Ptr&&colReticleV5Ptr->ready&&p.width<=128u&&p.height<=128u);
+            std::vector<std::vector<double>> subs(missSub.size());
+            std::atomic<std::size_t> nextIdx{0u};
+            const unsigned workers=std::min(maxW,static_cast<unsigned>(missSub.size()));
+            const auto work=[&](unsigned) noexcept {
+                while(true) {
+                    const std::size_t i=nextIdx.fetch_add(1u,std::memory_order_relaxed);
+                    if(i>=missSub.size())break;
+                    if(canShareSub) {
+                        const auto sk=SharedGroundSubCacheV5::makeKey(colReticleV5Ptr,p,count,forward,up,missSub[i].first);
+                        if(!SharedGroundSubCacheV5::lookup(sk,subs[i])) {
+                            computeGroundSubexposuresSerialV5(*missSub[i].second,subs[i]);
+                            SharedGroundSubCacheV5::store(sk,subs[i]);
+                        }
+                    } else {
+                        computeGroundSubexposuresSerialV5(*missSub[i].second,subs[i]);
+                    }
+                }
+            };
+            phasePoolV5.run(workers,work);
+            for(std::size_t i=0u;i<missSub.size();++i) {
+                bool updated=false;
+                for(auto& e:groundSubCacheV5) {
+                    if(exactScalar(e.cutoff,missSub[i].first)) {
+                        e.subexposure=std::move(subs[i]);e.tiKnown.clear();e.allKnown=true;updated=true;break;
+                    }
+                }
+                if(!updated) {
+                    if(groundSubCacheV5.size()>=activeMaxPhaseBanksV5())groundSubCacheV5.pop_back();
+                    groundSubCacheV5.insert(groundSubCacheV5.begin(),GroundSubCache{missSub[i].first,std::move(subs[i]),{},true});
+                }
+            }
+        }
     }
 
     std::optional<bool> parallelRegionalPhasesV5(const Shape& q,unsigned branch,
@@ -2555,7 +3538,7 @@ public:
             request.pixelPitchRad=p.pixelPitchRad;request.psfSigmaRad=p.psfSigmaRad;request.cutoff=q[6];
             request.pointing={{forward.x,forward.y,forward.z}};request.up={{up.x,up.y,up.z}};
             const auto began=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
-            auto newBank=std::shared_ptr<conic_moments_v4::Bank>(conic_moments_v4::Bank::prepareSharedV5(request));
+            auto newBank=std::shared_ptr<conic_moments_v4::Bank>(conic_moments_v4::Bank::prepareCachedSharedV5(request));
             if(phaseBankCacheV5.size()>=activeMaxPhaseBanksV5())phaseBankCacheV5.pop_back();
             phaseBankCacheV5.insert(phaseBankCacheV5.begin(),CachedPhaseBank{q[6],std::move(newBank),0ull,0ull});
             bankEntry=&phaseBankCacheV5.front();
@@ -2790,14 +3773,15 @@ public:
                 const auto parallel=parallelRegionalPhasesV5(q,branch,*source,*full,&map.phases);
                 if(!parallel)return false;
             }
-            const auto rows=map.phases.size();std::vector<double> input(rows),sourceInput(rows);
+            const auto rows=map.phases.size();if(rows==0u||rows>count)continue;
+            std::vector<double> input(rows),sourceInput(rows);
             for(std::size_t row=0;row<rows;++row) {
                 const auto j=map.phases[row];const auto value=regionalPhase(q,branch,j,*source,*full);if(!value)return false;
                 input[row]=alpha*(*value);
                 sourceInput[row]=std::fma(-beta,sourceProjected[j-1],sourceProjected[j]);
             }
             const auto apply=[&](const std::vector<double>& values) {
-                std::vector<double> result(rows,0);
+                std::vector<double> result(rows,0.0);
                 for(std::size_t row=0;row<rows;++row)for(std::size_t col=0;col<rows;++col)result[row]+=map.matrix[row][col]*values[col];
                 return result;
             };
@@ -2834,10 +3818,14 @@ public:
         const std::vector<double>* proj0=nullptr;
         const std::vector<double>* proj1=nullptr;
         bool sourceRelativeGround=false;
+        double raw0DotUnif=0.0,raw0DotTran=0.0;
+        bool hasRaw0Dots=false;
     };
     bool basisView(const Shape& q,unsigned branch,BasisView& out) {
         if(lastBasis&&lastShape&&exactCoordinates(*lastShape,q)&&lastBranch==branch) {
-            out={&lastBasis->raw[0],&lastBasis->raw[1],&lastBasis->projected[0],&lastBasis->projected[1],lastBasis->sourceRelativeGround};
+            out={lastBasis->raw[0].size()==count?&lastBasis->raw[0]:nullptr,&lastBasis->raw[1],
+                 &lastBasis->projected[0],&lastBasis->projected[1],
+                 lastBasis->sourceRelativeGround,lastBasis->raw0DotUnif,lastBasis->raw0DotTran,lastBasis->hasRaw0Dots};
             return true;
         }
         if(!valid(q))return false;
@@ -2846,15 +3834,16 @@ public:
         if(!source->path.stationary&&(q[4]==0||q[5]==0||source->minimumLevel>=q[6]||source->maximumLevel<q[6])) {
             ++diagnostic.basisEvaluations;
             if(profile.enabled)++profile.calls[LocalProfile::BasisWork];
-            out={&ground->raw,&source->rawSource,&ground->wave,&source->projectedSource,
-                q[4]>0&&q[5]>0&&source->maximumLevel<q[6]};
+            out={ground->hasRaw?&ground->raw:nullptr,&source->rawSource,&ground->wave,&source->projectedSource,
+                q[4]>0&&q[5]>0&&source->maximumLevel<q[6],ground->dotUnif,ground->dotTran,ground->hasDots};
             return true;
         }
         if(source->path.stationary&&!exactCalibration) {
             if(q[4]==0||q[5]==0) {
                 ++diagnostic.basisEvaluations;
                 if(profile.enabled)++profile.calls[LocalProfile::BasisWork];
-                out={&ground->raw,&source->rawSource,&ground->wave,&source->projectedSource,false};
+                out={ground->hasRaw?&ground->raw:nullptr,&source->rawSource,&ground->wave,&source->projectedSource,
+                     false,ground->dotUnif,ground->dotTran,ground->hasDots};
                 return true;
             }
             const double marginS=9*p.psfSigmaRad;
@@ -2865,25 +3854,30 @@ public:
             if(!(cr>cl)||!(ct>cb)) {
                 ++diagnostic.basisEvaluations;
                 if(profile.enabled)++profile.calls[LocalProfile::BasisWork];
-                out={&ground->raw,&source->rawSource,&ground->wave,&source->projectedSource,false};
+                out={ground->hasRaw?&ground->raw:nullptr,&source->rawSource,&ground->wave,&source->projectedSource,
+                     false,ground->dotUnif,ground->dotTran,ground->hasDots};
                 return true;
             }
             const auto stLevels=levelBounds(.5*(cl+cr),.5*(cb+ct),cr-cl,ct-cb);
             if(stLevels[0]>=q[6]) {
                 ++diagnostic.basisEvaluations;
                 if(profile.enabled)++profile.calls[LocalProfile::BasisWork];
-                out={&ground->raw,&source->rawSource,&ground->wave,&source->projectedSource,false};
+                out={ground->hasRaw?&ground->raw:nullptr,&source->rawSource,&ground->wave,&source->projectedSource,
+                     false,ground->dotUnif,ground->dotTran,ground->hasDots};
                 return true;
             }
             if(stLevels[1]<q[6]&&x0>=fLS&&x1<=fRS&&y0>=fBS&&y1<=fTS) {
                 ++diagnostic.basisEvaluations;
                 if(profile.enabled)++profile.calls[LocalProfile::BasisWork];
-                out={&ground->raw,&source->rawSource,&ground->wave,&source->projectedSource,true};
+                out={ground->hasRaw?&ground->raw:nullptr,&source->rawSource,&ground->wave,&source->projectedSource,
+                     true,ground->dotUnif,ground->dotTran,ground->hasDots};
                 return true;
             }
         }
         if(!basis(q,branch))return false;
-        out={&lastBasis->raw[0],&lastBasis->raw[1],&lastBasis->projected[0],&lastBasis->projected[1],lastBasis->sourceRelativeGround};
+        out={lastBasis->raw[0].size()==count?&lastBasis->raw[0]:nullptr,&lastBasis->raw[1],
+             &lastBasis->projected[0],&lastBasis->projected[1],lastBasis->sourceRelativeGround,
+             lastBasis->raw0DotUnif,lastBasis->raw0DotTran,lastBasis->hasRaw0Dots};
         return true;
     }
     std::optional<Basis> basis(const Shape& q,unsigned branch) {
@@ -2902,6 +3896,7 @@ public:
         auto* source=prepare(q,branch);if(!source)return std::nullopt;
         ++diagnostic.basisEvaluations;Basis answer;answer.raw[1]=source->rawSource;
         bool usedGroundRaw=false;
+        bool projAlreadyBuilt=false;
         if(source->path.stationary) {
             if(q[4]>0&&q[5]>0) {
                 const std::array<double,4> region{{q[0]-.5*q[4],q[0]+.5*q[4],q[1]-.5*q[5],q[1]+.5*q[5]}};
@@ -2913,19 +3908,39 @@ public:
                     const double cl=std::max(fLS,region[0]),cr=std::min(fRS,region[1]);
                     const double cb=std::max(fBS,region[2]),ct=std::min(fTS,region[3]);
                     if(!(cr>cl)||!(ct>cb)) {
-                        answer.raw[0]=ground->raw;usedGroundRaw=true;handledFast=true;
+                        if(ground->hasRaw)answer.raw[0]=ground->raw;
+                        answer.raw0DotUnif=ground->dotUnif;answer.raw0DotTran=ground->dotTran;answer.hasRaw0Dots=ground->hasDots;
+                        usedGroundRaw=true;handledFast=true;
                     } else {
                         const auto stLevels=levelBounds(.5*(cl+cr),.5*(cb+ct),cr-cl,ct-cb);
                         if(stLevels[0]>=q[6]) {
-                            answer.raw[0]=ground->raw;usedGroundRaw=true;handledFast=true;
+                            if(ground->hasRaw)answer.raw[0]=ground->raw;
+                            answer.raw0DotUnif=ground->dotUnif;answer.raw0DotTran=ground->dotTran;answer.hasRaw0Dots=ground->hasDots;
+                            usedGroundRaw=true;handledFast=true;
                         } else if(stLevels[1]<q[6]&&region[0]>=fLS&&region[1]<=fRS&&region[2]>=fBS&&region[3]<=fTS) {
-                            answer.raw[0]=ground->raw;answer.sourceRelativeGround=true;usedGroundRaw=true;handledFast=true;
+                            if(ground->hasRaw)answer.raw[0]=ground->raw;
+                            answer.raw0DotUnif=ground->dotUnif;answer.raw0DotTran=ground->dotTran;answer.hasRaw0Dots=ground->hasDots;
+                            answer.sourceRelativeGround=true;usedGroundRaw=true;handledFast=true;
                         } else if(stLevels[1]<q[6]) {
                             const double cw=cr-cl,ch=ct-cb;
                             const double clipScale=(cw*ch)/pixelArea;
                             const auto occRaw=optics.staticSourceRaw({{.5*(cl+cr),.5*(cb+ct),cw,ch}});
-                            answer.raw[0]=ground->raw;
-                            for(unsigned j=0;j<count;++j)answer.raw[0][j]-=clipScale*occRaw[j];
+                            if(ground->hasRaw) {
+                                answer.raw[0]=ground->raw;
+                                for(unsigned j=0;j<count;++j)answer.raw[0][j]-=clipScale*occRaw[j];
+                            }
+                            if(ground->hasDots) {
+                                answer.raw0DotUnif=ground->dotUnif-clipScale*inner(occRaw,uniform);
+                                answer.raw0DotTran=ground->dotTran-(tt>0?clipScale*inner(occRaw,transient):0.0);
+                                answer.hasRaw0Dots=true;
+                                std::vector<double> occProj=occRaw;project(occProj,optics.nuisance);
+                                answer.projected[0]=ground->wave;
+                                for(unsigned j=0;j<count;++j)answer.projected[0][j]-=clipScale*occProj[j];
+                                projAlreadyBuilt=true;
+                            } else if(ensureGroundRaw(ground)) {
+                                answer.raw[0]=ground->raw;
+                                for(unsigned j=0;j<count;++j)answer.raw[0][j]-=clipScale*occRaw[j];
+                            }
                             handledFast=true;
                         } else if(regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()) {
                             const double aS=dot(forward,up),bS=dot(right,up),cS=dot(vertical,up);
@@ -2951,10 +3966,24 @@ public:
                                             waveScaledAddExactV5(dst,wBase+idx*count,f*solBase[idx]/pixelArea,count);
                                         }
                                     }
-                                    answer.raw[0]=ground->raw;
-                                    if(anyNz) {
-                                        occRaw=filter(std::move(occRaw),alpha);
-                                        for(unsigned j=0;j<count;++j)answer.raw[0][j]-=occRaw[j];
+                                    if(anyNz)occRaw=filter(std::move(occRaw),alpha);
+                                    if(ground->hasRaw) {
+                                        answer.raw[0]=ground->raw;
+                                        if(anyNz)for(unsigned j=0;j<count;++j)answer.raw[0][j]-=occRaw[j];
+                                    }
+                                    if(ground->hasDots) {
+                                        answer.raw0DotUnif=ground->dotUnif-(anyNz?inner(occRaw,uniform):0.0);
+                                        answer.raw0DotTran=ground->dotTran-((anyNz&&tt>0)?inner(occRaw,transient):0.0);
+                                        answer.hasRaw0Dots=true;
+                                        answer.projected[0]=ground->wave;
+                                        if(anyNz) {
+                                            project(occRaw,optics.nuisance);
+                                            for(unsigned j=0;j<count;++j)answer.projected[0][j]-=occRaw[j];
+                                        }
+                                        projAlreadyBuilt=true;
+                                    } else if(ensureGroundRaw(ground)) {
+                                        answer.raw[0]=ground->raw;
+                                        if(anyNz)for(unsigned j=0;j<count;++j)answer.raw[0][j]-=occRaw[j];
                                     }
                                     handledFast=true;
                                 }
@@ -2970,25 +3999,130 @@ public:
                     const auto* full=groundField(q[6]);if(!full)return std::nullopt;
                     auto field=*full;for(std::size_t i=0;i<pixels;++i)field[i]-=(*occulted)[i];answer.raw[0]=wave(field);
                 }
-            } else {answer.raw[0]=ground->raw;usedGroundRaw=true;}
-        } else if(q[4]==0||q[5]==0||source->minimumLevel>=q[6]){answer.raw[0]=ground->raw;usedGroundRaw=true;}
-        else if(source->maximumLevel<q[6]) {
+            } else {
+                if(ground->hasRaw)answer.raw[0]=ground->raw;
+                answer.raw0DotUnif=ground->dotUnif;answer.raw0DotTran=ground->dotTran;answer.hasRaw0Dots=ground->hasDots;
+                usedGroundRaw=true;
+            }
+        } else if(q[4]==0||q[5]==0||source->minimumLevel>=q[6]) {
+            if(ground->hasRaw)answer.raw[0]=ground->raw;
+            answer.raw0DotUnif=ground->dotUnif;answer.raw0DotTran=ground->dotTran;answer.hasRaw0Dots=ground->hasDots;
+            usedGroundRaw=true;
+        } else if(source->maximumLevel<q[6]) {
             // Exact change of linear coordinates: a wholly ground-backed
             // radiator has contrast relative to ground. No subtraction of
             // separately rounded phase vectors or missing occulted geometry.
-            answer.raw[0]=ground->raw;answer.sourceRelativeGround=true;usedGroundRaw=true;
+            if(ground->hasRaw)answer.raw[0]=ground->raw;
+            answer.raw0DotUnif=ground->dotUnif;answer.raw0DotTran=ground->dotTran;answer.hasRaw0Dots=ground->hasDots;
+            answer.sourceRelativeGround=true;usedGroundRaw=true;
         } else {
-            const auto* full=groundField(q[6]);if(!full)return std::nullopt;
-            answer.raw[0].assign(count,0);
-            const auto parallel=parallelRegionalPhasesV5(q,branch,*source,*full);if(!parallel)return std::nullopt;
-            if(*parallel)answer.raw[0]=regionalPhases;
-            else for(unsigned j=0;j<count;++j) {
-                    const auto value=regionalPhase(q,branch,j,*source,*full);if(!value)return std::nullopt;
-                    answer.raw[0][j]=*value;
+            bool doneZeroBank=false;
+            if(!exactCalibration&&regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()&&
+               colReticleV5Ptr&&colReticleV5Ptr->ready&&p.width<=128u&&p.height<=128u&&ground->hasDots) {
+                const double marginB=9.0*p.psfSigmaRad;
+                const double fLB=std::max(-1.55,-halfX-marginB),fRB=std::min(1.55,halfX+marginB);
+                const double fBB=std::max(-1.55,-halfY-marginB),fTB=std::min(1.55,halfY+marginB);
+                const auto nativeForward=unit(forward),nativeUp=unit(up);
+                auto nativeRight=unit(cross(nativeForward,nativeUp));
+                if(norm(nativeRight)<.5)nativeRight=unit(cross(nativeForward,std::abs(nativeForward.z)<.9?V{0,0,1}:V{0,1,0}));
+                const auto nativeVertical=unit(cross(nativeRight,nativeForward));
+                const double aa=dot(nativeForward,nativeUp),bb=dot(nativeRight,nativeUp),cc=dot(nativeVertical,nativeUp);
+                const double halfW=0.5*q[4],halfH=0.5*q[5];
+                const double areaScale=(q[4]*q[5])/pixelArea;
+                const std::size_t samplesB=static_cast<std::size_t>(count)*p.exposureSamples;
+                const bool haveSubSrc=(source->subexposureSource.size()==samplesB);
+                const double* subSrcPtr=haveSubSrc?source->subexposureSource.data():nullptr;
+                const auto eligibleB=[&](double rL,double rR,double rB,double rT) noexcept {
+                    const double lE=std::max(fLB,rL),rE=std::min(fRB,rR);
+                    const double bE=std::max(fBB,rB),tE=std::min(fTB,rT);
+                    if(!(rE>lE)||!(tE>bE))return true;
+                    const double maxTx=std::max(std::abs(std::tan(lE)),std::abs(std::tan(rE)));
+                    const double maxTy=std::max(std::abs(std::tan(bE)),std::abs(std::tan(tE)));
+                    const double maxN=std::nextafter(std::abs(aa)+std::nextafter(std::abs(bb)*maxTx,infinity),infinity);
+                    return std::nextafter(cc,-infinity)>std::nextafter(maxN*maxTy,infinity);
+                };
+                // Use cached phase bank ONLY if already present in phaseBankCacheV5; otherwise zero-bank direct GL.
+                const CachedPhaseBank* cachedBkEntry=nullptr;
+                for(const auto& item:phaseBankCacheV5)if(exactScalar(item.cutoff,q[6])){cachedBkEntry=&item;break;}
+                const conic_moments_v4::Bank* cachedBk=cachedBkEntry?cachedBkEntry->bank.get():nullptr;
+                std::vector<double> occPhase(count,0.0);
+                std::atomic<unsigned> nextJ{0u};
+                std::atomic<bool> failedB{false};
+                const unsigned maxW=ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5);
+                const unsigned workers=(maxW>=2u&&phasePoolV5.syncEnvironment())?std::min(maxW,count):1u;
+                const auto runOcc=[&](unsigned) noexcept {
+                    while(!failedB.load(std::memory_order_relaxed)) {
+                        const unsigned jStart=nextJ.fetch_add(8u,std::memory_order_relaxed);
+                        if(jStart>=count)break;
+                        const unsigned jEnd=std::min(count,jStart+8u);
+                        for(unsigned j=jStart;j<jEnd;++j) {
+                            double occSum=0.0;
+                            for(unsigned k=0u;k<p.exposureSamples;++k) {
+                                const std::size_t ti=static_cast<std::size_t>(j)*p.exposureSamples+k;
+                                const double lv0=source->levelMin[ti],lv1=source->levelMax[ti];
+                                if(lv0>=q[6])continue;
+                                const double xi=source->x[ti],yi=source->y[ti];
+                                const double x0=xi-halfW,x1=xi+halfW,y0=yi-halfH,y1=yi+halfH;
+                                if(subSrcPtr&&lv1<q[6]) {
+                                    if(x0>=fLB&&x1<=fRB&&y0>=fBB&&y1<=fTB) {
+                                        occSum+=areaScale*subSrcPtr[ti];
+                                        continue;
+                                    }
+                                    const std::array<double,4> regClip{{x0,x1,y0,y1}};
+                                    double clipDot=0.0;
+                                    if(contractPureGroundClippedV5(ti,regClip,fLB,fRB,fBB,fTB,clipDot)) {
+                                        occSum+=clipDot;
+                                        continue;
+                                    }
+                                }
+                                if(!eligibleB(x0,x1,y0,y1)){failedB.store(true,std::memory_order_relaxed);break;}
+                                const auto colW=colReticleV5Ptr->view(ti);
+                                if(cachedBk) {
+                                    const std::array<double,4> reg{{x0,x1,y0,y1}};
+                                    double occDot=0.0,maxErr=0.0;
+                                    if(cachedBk->evaluateFastContractV5(reg,colW,occDot,maxErr)) {
+                                        occSum+=occDot;
+                                        continue;
+                                    }
+                                }
+                                occSum+=evaluateDirectOccDotV5(colW,aa,bb,cc,fLB,fRB,fBB,fTB,x0,x1,y0,y1,q[6]);
+                            }
+                            occPhase[j]=occSum;
+                        }
+                    }
+                };
+                runPoolOrSerial(workers,runOcc);
+                if(!failedB.load(std::memory_order_relaxed)) {
+                    double prev=0.0;
+                    for(unsigned j=0u;j<count;++j){prev+=alpha*(occPhase[j]-prev);occPhase[j]=prev;}
+                    answer.raw0DotUnif=ground->dotUnif-inner(occPhase,uniform);
+                    answer.raw0DotTran=ground->dotTran-(tt>0?inner(occPhase,transient):0.0);
+                    answer.hasRaw0Dots=true;
+                    if(ground->hasRaw) {
+                        answer.raw[0]=ground->raw;
+                        for(unsigned j=0u;j<count;++j)answer.raw[0][j]-=occPhase[j];
+                    }
+                    project(occPhase,optics.nuisance);
+                    answer.projected[0]=ground->wave;
+                    for(unsigned j=0u;j<count;++j)answer.projected[0][j]-=occPhase[j];
+                    projAlreadyBuilt=true;
+                    doneZeroBank=true;
                 }
-            answer.raw[0]=filter(std::move(answer.raw[0]),alpha);
+            }
+            if(!doneZeroBank) {
+                const auto* full=groundField(q[6]);if(!full)return std::nullopt;
+                answer.raw[0].assign(count,0);
+                const auto parallel=parallelRegionalPhasesV5(q,branch,*source,*full);if(!parallel)return std::nullopt;
+                if(*parallel)answer.raw[0]=regionalPhases;
+                else for(unsigned j=0;j<count;++j) {
+                        const auto value=regionalPhase(q,branch,j,*source,*full);if(!value)return std::nullopt;
+                        answer.raw[0][j]=*value;
+                    }
+                answer.raw[0]=filter(std::move(answer.raw[0]),alpha);
+            }
         }
-        if(usedGroundRaw)answer.projected[0]=ground->wave;
+        if(projAlreadyBuilt) {
+        } else if(usedGroundRaw)answer.projected[0]=ground->wave;
         else {answer.projected[0]=answer.raw[0];project(answer.projected[0],optics.nuisance);}
         answer.projected[1]=source->projectedSource;
         lastShape=q;lastBranch=branch;lastBasis=answer;return answer;
@@ -3014,13 +4148,13 @@ public:
         if(!std::isfinite(fit.cost)||!std::isfinite(b)||!std::isfinite(d))return std::nullopt;
         return fit;
     }
-    bool physical(const Shape& q,unsigned branch,const Fit& fit,std::array<double,3>* output=nullptr) {
-        BasisView view;if(!basisView(q,branch,view))return false;
-        const double d=effectiveSource(q,view.sourceRelativeGround,fit);
+    bool physicalFromRaw(const Shape& q,const Fit& fit,bool sourceRelativeGround,
+        const std::vector<double>& raw0,const std::vector<double>& raw1,std::array<double,3>* output=nullptr) const {
+        const double d=effectiveSource(q,sourceRelativeGround,fit);
         if(!(uu>0)||!(tt>=0)||(tt>0&&!(det>128*epsilon*uu*tt)))return false;
         const double* measPtr=measured.measuredElectrons.data();
-        const double* r0Ptr=view.raw0->data();
-        const double* r1Ptr=view.raw1->data();
+        const double* r0Ptr=raw0.data();
+        const double* r1Ptr=raw1.data();
         const double* darkPtr=dark.data();
         const double* unifPtr=uniform.data();
         const double* tranPtr=transient.data();
@@ -3035,6 +4169,38 @@ public:
         const std::array<double,3> budget{{sky,sky+fit.background,area>0?sky+fit.source/area:fit.source}};
         if(output)*output=budget;
         return std::all_of(budget.begin(),budget.end(),[](double x){return std::isfinite(x)&&x>=0;});
+    }
+    bool physicalFromDots(const Shape& q,const Fit& fit,bool sourceRelativeGround,
+        double r0DotUnif,double r0DotTran,const std::vector<double>& raw1,std::array<double,3>* output=nullptr) const {
+        const double d=effectiveSource(q,sourceRelativeGround,fit);
+        if(!(uu>0)||!(tt>=0)||(tt>0&&!(det>128*epsilon*uu*tt)))return false;
+        const double r1U=inner(raw1,uniform);
+        const double r1T=tt>0?inner(raw1,transient):0.0;
+        const double dotUnif=remDotUnif-fit.background*r0DotUnif-d*r1U;
+        const double dotTran=tt>0?(remDotTran-fit.background*r0DotTran-d*r1T):0.0;
+        const double sky=tt>0?(dotUnif*tt-dotTran*ut)/det:dotUnif/uu;
+        const double area=q[4]*q[5]/pixelArea;
+        const std::array<double,3> budget{{sky,sky+fit.background,area>0?sky+fit.source/area:fit.source}};
+        if(output)*output=budget;
+        return std::all_of(budget.begin(),budget.end(),[](double x){return std::isfinite(x)&&x>=0;});
+    }
+    bool physical(const Shape& q,unsigned branch,const Fit& fit,std::array<double,3>* output=nullptr) {
+        BasisView view;if(!basisView(q,branch,view))return false;
+        if(view.hasRaw0Dots) {
+            const double d=effectiveSource(q,view.sourceRelativeGround,fit);
+            if(!(uu>0)||!(tt>=0)||(tt>0&&!(det>128*epsilon*uu*tt)))return false;
+            const double r1U=inner(*view.raw1,uniform);
+            const double r1T=tt>0?inner(*view.raw1,transient):0.0;
+            const double dotUnif=remDotUnif-fit.background*view.raw0DotUnif-d*r1U;
+            const double dotTran=tt>0?(remDotTran-fit.background*view.raw0DotTran-d*r1T):0.0;
+            const double sky=tt>0?(dotUnif*tt-dotTran*ut)/det:dotUnif/uu;
+            const double area=q[4]*q[5]/pixelArea;
+            const std::array<double,3> budget{{sky,sky+fit.background,area>0?sky+fit.source/area:fit.source}};
+            if(output)*output=budget;
+            return std::all_of(budget.begin(),budget.end(),[](double x){return std::isfinite(x)&&x>=0;});
+        }
+        if(!view.raw0)return false;
+        return physicalFromRaw(q,fit,view.sourceRelativeGround,*view.raw0,*view.raw1,output);
     }
     struct Selected {Shape shape{};unsigned branch=0;Fit fit;};
     std::vector<Selected> localModes;
@@ -3102,7 +4268,7 @@ public:
         request.pixelPitchRad=p.pixelPitchRad;request.psfSigmaRad=p.psfSigmaRad;request.cutoff=cutoff;
         request.pointing={{forward.x,forward.y,forward.z}};request.up={{up.x,up.y,up.z}};
         const auto began=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
-        auto newBank=std::shared_ptr<conic_moments_v4::Bank>(conic_moments_v4::Bank::prepareSharedV5(request));
+        auto newBank=std::shared_ptr<conic_moments_v4::Bank>(conic_moments_v4::Bank::prepareCachedSharedV5(request));
         if(phaseBankCacheV5.size()>=activeMaxPhaseBanksV5())phaseBankCacheV5.pop_back();
         phaseBankCacheV5.insert(phaseBankCacheV5.begin(),CachedPhaseBank{cutoff,newBank,0ull,0ull});
         if(profile.enabled) {
@@ -3143,17 +4309,17 @@ public:
         const auto& quinticPrimTbl=gaussianPrimQuinticV5();
         const auto fillAxisProb=[&](double* prob,int i0,int i1,unsigned dim,double centre,double extent,double rMin,double rMax) {
             if(i0>i1)return;
+            const double invSigmaPrep=1.0/sigma;
             if(extent==0.0) {
-                const double invSqrt2Sigma=1.0/(std::sqrt(2.)*sigma);
-                bool hasPrev=false;double prevHi=0.0,prevErfc=0.0;
+                bool hasPrev=false;double prevHi=0.0,prevCdf=0.0;
                 for(int idx=i0;idx<=i1;++idx) {
                     const unsigned u=static_cast<unsigned>(idx);
                     const double lo=(u-.5*dim)*p.pixelPitchRad,hi=lo+p.pixelPitchRad;
                     if(lo>rMax||hi<rMin){hasPrev=false;continue;}
-                    const double eLo=(hasPrev&&lo==prevHi)?prevErfc:std::erfc((centre-lo)*invSqrt2Sigma);
-                    const double eHi=std::erfc((centre-hi)*invSqrt2Sigma);
-                    hasPrev=true;prevHi=hi;prevErfc=eHi;
-                    prob[u]=.5*(eHi-eLo);
+                    const double cLo=(hasPrev&&lo==prevHi)?prevCdf:quinticPrimTbl.evalCdf((lo-centre)*invSigmaPrep);
+                    const double cHi=quinticPrimTbl.evalCdf((hi-centre)*invSigmaPrep);
+                    hasPrev=true;prevHi=hi;prevCdf=cHi;
+                    prob[u]=cHi>cLo?(cHi-cLo):0.0;
                 }
             } else {
                 const double a=centre-.5*extent,b=centre+.5*extent;
@@ -3510,6 +4676,1104 @@ public:
         return std::isfinite(cost)&&std::isfinite(b)&&std::isfinite(sourceAmp);
     }
 
+    // ================= Exact Analytic Jacobian Operators (V5) =================
+    // Exact Fundamental Theorem of Calculus / Leibniz boundary derivatives of the
+    // continuous PSF-convolved moving-box and curved conic-horizon integrals,
+    // plus Golub-Pereyra variable projection for trust-region reduced residuals.
+    static constexpr double kGl5X[5]={
+        -0.90617984593866399280,-0.53846931010568309104,0.0,
+         0.53846931010568309104, 0.90617984593866399280
+    };
+    static constexpr double kGl5W[5]={
+         0.23692688505618908751, 0.47862867049936646804,0.56888888888888888889,
+         0.47862867049936646804, 0.23692688505618908751
+    };
+
+    void fillPixelPhiV5(double loc,unsigned dim,double* out,unsigned& outLo,unsigned& outHi) const noexcept {
+        const double sigma=p.psfSigmaRad,invSigma=1.0/sigma,pitch=p.pixelPitchRad,invPitch=1.0/pitch;
+        const double halfD=0.5*static_cast<double>(dim);
+        const double margin=9.5*sigma;
+        const int i0=std::max(0,static_cast<int>(std::floor((loc-margin)*invPitch+halfD))-1);
+        const int i1=std::min(static_cast<int>(dim)-1,static_cast<int>(std::ceil((loc+margin)*invPitch+halfD)));
+        if(i0>i1){outLo=dim;outHi=0u;return;}
+        const auto& tbl=gaussianPrimQuinticV5();
+        const unsigned u0=static_cast<unsigned>(i0),u1=static_cast<unsigned>(i1)+1u;
+        double prevCdf=tbl.evalCdf(((static_cast<double>(u0)-halfD)*pitch-loc)*invSigma);
+        unsigned rLo=dim,rHi=0u;
+        for(unsigned u=u0;u<u1;++u) {
+            const double hiEdge=(static_cast<double>(u+1u)-halfD)*pitch;
+            const double curCdf=tbl.evalCdf((hiEdge-loc)*invSigma);
+            const double val=curCdf-prevCdf;
+            prevCdf=curCdf;
+            const double clamped=val>0.0?val:0.0;
+            out[u]=clamped;
+            if(clamped!=0.0){if(u<rLo)rLo=u;rHi=u+1u;}
+        }
+        outLo=rLo;outHi=rHi;
+    }
+
+    void fillPixelIntegralAddV5(double a,double b,unsigned dim,double* out,unsigned& outLo,unsigned& outHi,bool accumulate) const noexcept {
+        if(!(b>a)){if(!accumulate){outLo=dim;outHi=0u;}return;}
+        const double sigma=p.psfSigmaRad,invSigma=1.0/sigma,pitch=p.pixelPitchRad,invPitch=1.0/pitch;
+        const double halfD=0.5*static_cast<double>(dim);
+        const double margin=9.5*sigma;
+        const int i0=std::max(0,static_cast<int>(std::floor((a-margin)*invPitch+halfD))-1);
+        const int i1=std::min(static_cast<int>(dim)-1,static_cast<int>(std::ceil((b+margin)*invPitch+halfD)));
+        if(i0>i1){if(!accumulate){outLo=dim;outHi=0u;}return;}
+        const auto& tbl=gaussianPrimQuinticV5();
+        const unsigned u0=static_cast<unsigned>(i0),u1=static_cast<unsigned>(i1)+1u;
+        const double maxSpan=std::min(b-a,pitch);
+        const bool hasFlat=(b-a>19.0*sigma);
+        const double flatLo=a+9.5*sigma,flatHi=b-9.5*sigma;
+        bool hasPrev=false;double prevInt=0.0;
+        unsigned rLo=accumulate?outLo:dim,rHi=accumulate?outHi:0u;
+        for(unsigned u=u0;u<u1;++u) {
+            const double lo=(static_cast<double>(u)-halfD)*pitch,hi=lo+pitch;
+            double val=0.0;
+            if(hasFlat&&lo>=flatLo&&hi<=flatHi) {
+                val=maxSpan;
+                hasPrev=false;
+            } else {
+                const double intLo=hasPrev?prevInt:(sigma*tbl.evalDiff((lo-a)*invSigma,(lo-b)*invSigma));
+                const double intHi=sigma*tbl.evalDiff((hi-a)*invSigma,(hi-b)*invSigma);
+                hasPrev=true;prevInt=intHi;
+                val=std::clamp(intHi-intLo,0.0,maxSpan);
+            }
+            if(accumulate) {
+                if(val!=0.0){out[u]+=val;if(u<rLo)rLo=u;if(u+1u>rHi)rHi=u+1u;}
+            } else {
+                out[u]=val;
+                if(val!=0.0){if(u<rLo)rLo=u;rHi=u+1u;}
+            }
+        }
+        outLo=rLo;outHi=rHi;
+    }
+
+    void fillAxisProbAndDerivV5(double centre,double extent,unsigned dim,
+        double* prob,double* dCentre,double* dSq,unsigned& outLo,unsigned& outHi,
+        unsigned* outFlat0=nullptr,unsigned* outFlat1=nullptr,double* outFlatP=nullptr,double* outFlatDSq=nullptr) const noexcept {
+        if(outFlat0)*outFlat0=dim;
+        if(outFlat1)*outFlat1=0u;
+        if(outFlatP)*outFlatP=0.0;
+        if(outFlatDSq)*outFlatDSq=0.0;
+        const double sigma=p.psfSigmaRad,invSigma=1.0/sigma,pitch=p.pixelPitchRad,invPitch=1.0/pitch;
+        const double halfD=0.5*static_cast<double>(dim);
+        const double a=centre-0.5*extent,b=centre+0.5*extent;
+        const double margin=9.5*sigma;
+        const int i0=std::max(0,static_cast<int>(std::floor((a-margin)*invPitch+halfD))-1);
+        const int i1=std::min(static_cast<int>(dim)-1,static_cast<int>(std::ceil((b+margin)*invPitch+halfD)));
+        if(i0>i1){outLo=dim;outHi=0u;return;}
+        const auto& tbl=gaussianPrimQuinticV5();
+        const unsigned u0=static_cast<unsigned>(i0),u1=static_cast<unsigned>(i1)+1u;
+        if(extent==0.0) {
+            const double invSigma2Over24=(invSigma*invSigma)*(1.0/24.0);
+            double prevZ=((static_cast<double>(u0)-halfD)*pitch-centre)*invSigma;
+            double prevCdf=tbl.evalCdf(prevZ),prevPdf=tbl.evalPdf(prevZ);
+            unsigned rLo=dim,rHi=0u;
+            for(unsigned u=u0;u<u1;++u) {
+                const double zHi=((static_cast<double>(u+1u)-halfD)*pitch-centre)*invSigma;
+                const double cdfHi=tbl.evalCdf(zHi),pdfHi=tbl.evalPdf(zHi);
+                const double pv=cdfHi>prevCdf?(cdfHi-prevCdf):0.0;
+                const double dc=(prevPdf-pdfHi)*invSigma;
+                const double ds=(prevZ*prevPdf-zHi*pdfHi)*invSigma2Over24;
+                prevZ=zHi;prevCdf=cdfHi;prevPdf=pdfHi;
+                prob[u]=pv;dCentre[u]=dc;dSq[u]=ds;
+                if(pv!=0.0||dc!=0.0||ds!=0.0){if(u<rLo)rLo=u;rHi=u+1u;}
+            }
+            outLo=rLo;outHi=rHi;
+            return;
+        }
+        const double invExt=1.0/extent;
+        const double inv2Ext3=1.0/(2.0*extent*extent*extent);
+        const double maxSpan=std::min(extent,pitch);
+        const double flatProb=maxSpan*invExt,flatDSq=-maxSpan*inv2Ext3;
+        if(outFlatP)*outFlatP=flatProb;
+        if(outFlatDSq)*outFlatDSq=flatDSq;
+        const double stepZ=pitch*invSigma;
+        double za=((static_cast<double>(u0)-halfD)*pitch-a)*invSigma;
+        double zb=((static_cast<double>(u0)-halfD)*pitch-b)*invSigma;
+        double pALo=0.0,cALo=0.0,pBLo=0.0,cBLo=0.0;
+        tbl.evalPrimAndCdf(za,pALo,cALo);
+        tbl.evalPrimAndCdf(zb,pBLo,cBLo);
+        double prevInt=sigma*(pALo-pBLo);
+        unsigned rLo=dim,rHi=0u;
+        for(unsigned u=u0;u<u1;++u) {
+            const double zaHi=za+stepZ,zbHi=zb+stepZ;
+            if(za>=9.5&&zbHi<=-9.5) {
+                prob[u]=flatProb;dCentre[u]=0.0;dSq[u]=flatDSq;
+                prevInt=sigma*zaHi;cALo=1.0;cBLo=0.0;
+                if(outFlat0&&u<*outFlat0)*outFlat0=u;
+                if(outFlat1)*outFlat1=u+1u;
+                if(u<rLo)rLo=u;
+                rHi=u+1u;
+                za=zaHi;zb=zbHi;
+                continue;
+            }
+            double pAHi=0.0,cAHi=0.0,pBHi=0.0,cBHi=0.0;
+            tbl.evalPrimAndCdf(zaHi,pAHi,cAHi);
+            tbl.evalPrimAndCdf(zbHi,pBHi,cBHi);
+            const double intHi=sigma*(pAHi-pBHi);
+            const double integral=std::clamp(intHi-prevInt,0.0,maxSpan);
+            const double pl=std::max(0.0,cAHi-cALo);
+            const double pr=std::max(0.0,cBHi-cBLo);
+            const double pv=integral*invExt;
+            const double dc=(pr-pl)*invExt;
+            const double ds=(0.5*(pr+pl)*extent-integral)*inv2Ext3;
+            prob[u]=pv;dCentre[u]=dc;dSq[u]=ds;
+            if(pv!=0.0||dc!=0.0||ds!=0.0){if(u<rLo)rLo=u;rHi=u+1u;}
+            prevInt=intHi;cALo=cAHi;cBLo=cBHi;za=zaHi;zb=zbHi;
+        }
+        outLo=rLo;outHi=rHi;
+    }
+
+    static int solveHorizonYDerivFastV5(double aa,double bb,double cc,double x,double cutoff,
+        double yMin,double yMax,double tyLo,double tyHi,double& outY,double* outDhDc=nullptr) noexcept {
+        const double tx=std::tan(x),tx2=tx*tx,rx2=1.0+tx2,n=aa+bb*tx;
+        const double fLo=(n+cc*tyLo)/std::sqrt(rx2+tyLo*tyLo);
+        if(fLo>=cutoff){outY=yMin;return 0;}
+        const double fHi=(n+cc*tyHi)/std::sqrt(rx2+tyHi*tyHi);
+        if(fHi<cutoff){outY=yMax;return 2;}
+        double ty=0.0;bool found=false;
+        if(cutoff==0.0) {
+            ty=-n/cc;
+            const double y=fastAtanV5(ty);
+            if(y>yMin&&y<yMax){outY=y;found=true;}
+        } else {
+            const double q2=cc*cc-cutoff*cutoff;
+            const double q1=2.0*n*cc;
+            const double q0=n*n-cutoff*cutoff*rx2;
+            const auto checkT=[&](double t) noexcept {
+                const double num=n+cc*t;
+                if((cutoff>0.0&&num<0.0)||(cutoff<0.0&&num>0.0))return;
+                const double y=fastAtanV5(t);
+                if(y>yMin&&y<yMax){outY=y;ty=t;found=true;}
+            };
+            if(std::abs(q2)<1e-14) {
+                if(std::abs(q1)>1e-14)checkT(-q0/q1);
+            } else {
+                const double disc=q1*q1-4.0*q2*q0;
+                if(disc>=0.0) {
+                    const double sq=std::sqrt(disc);
+                    const double inv2=0.5/q2;
+                    checkT((-q1-sq)*inv2);
+                    if(!found)checkT((-q1+sq)*inv2);
+                }
+            }
+        }
+        if(!found){outY=yMax;return 2;}
+        if(outDhDc) {
+            const double d2=rx2+ty*ty;
+            const double denom=(1.0+ty*ty)*(cc*rx2-n*ty);
+            *outDhDc=(denom>0.0)?(d2*std::sqrt(d2)/denom):0.0;
+        }
+        return 1;
+    }
+
+    static int solveHorizonYDerivV5(double aa,double bb,double cc,double x,double cutoff,
+        double yMin,double yMax,double& outY,double* outDhDc=nullptr) noexcept {
+        return solveHorizonYDerivFastV5(aa,bb,cc,x,cutoff,yMin,yMax,std::tan(yMin),std::tan(yMax),outY,outDhDc);
+    }
+
+    static unsigned solveHorizonXIntervalsV5(double aa,double bb,double cc,double yVal,double cutoff,
+        double xLo,double xHi,double outLo[3],double outHi[3]) noexcept {
+        if(!(xHi>xLo))return 0u;
+        const double ty=std::tan(yVal),r2=1.0+ty*ty,A=aa+cc*ty;
+        double pts[4];
+        unsigned nPts=0u;
+        pts[nPts++]=xLo;
+        const auto addRootT=[&](double t) noexcept {
+            if(!std::isfinite(t))return;
+            const double num=A+bb*t;
+            if((cutoff>0.0&&num<0.0)||(cutoff<0.0&&num>0.0))return;
+            const double xr=std::atan(t);
+            if(xr>xLo&&xr<xHi&&nPts<3u)pts[nPts++]=xr;
+        };
+        if(cutoff==0.0) {
+            if(std::abs(bb)>1e-14)addRootT(-A/bb);
+        } else {
+            const double q2=bb*bb-cutoff*cutoff;
+            const double q1=2.0*A*bb;
+            const double q0=A*A-cutoff*cutoff*r2;
+            if(std::abs(q2)<1e-14) {
+                if(std::abs(q1)>1e-14)addRootT(-q0/q1);
+            } else {
+                const double disc=q1*q1-4.0*q2*q0;
+                if(disc>=0.0) {
+                    const double sq=std::sqrt(disc);
+                    const double inv2=0.5/q2;
+                    addRootT((-q1-sq)*inv2);
+                    addRootT((-q1+sq)*inv2);
+                }
+            }
+        }
+        pts[nPts++]=xHi;
+        for(unsigned i=1u;i<nPts;++i) {
+            const double key=pts[i];
+            unsigned j=i;
+            while(j>0u&&pts[j-1u]>key){pts[j]=pts[j-1u];--j;}
+            pts[j]=key;
+        }
+        unsigned nOut=0u;
+        for(unsigned i=0u;i+1u<nPts;++i) {
+            if(!(pts[i+1u]>pts[i]))continue;
+            const double xm=0.5*(pts[i]+pts[i+1u]);
+            const double tx=std::tan(xm);
+            const double lv=(A+bb*tx)/std::sqrt(r2+tx*tx);
+            if(lv<cutoff) {
+                if(nOut>0u&&outHi[nOut-1u]==pts[i])outHi[nOut-1u]=pts[i+1u];
+                else {outLo[nOut]=pts[i];outHi[nOut]=pts[i+1u];++nOut;}
+            }
+        }
+        return nOut;
+    }
+
+    static unsigned subtractIntervalsV5(const double aLo[3],const double aHi[3],unsigned nA,
+        const double bLo[3],const double bHi[3],unsigned nB,double outLo[4],double outHi[4]) noexcept {
+        // Compute (union of A) \ (union of B), where B consists of sorted disjoint intervals.
+        unsigned nOut=0u;
+        for(unsigned i=0u;i<nA;++i) {
+            double curLo=aLo[i],curHi=aHi[i];
+            for(unsigned j=0u;j<nB&&curLo<curHi;++j) {
+                if(bHi[j]<=curLo)continue;
+                if(bLo[j]>=curHi)break;
+                if(bLo[j]>curLo&&nOut<4u){outLo[nOut]=curLo;outHi[nOut]=bLo[j];++nOut;}
+                curLo=std::max(curLo,bHi[j]);
+            }
+            if(curLo<curHi&&nOut<4u){outLo[nOut]=curLo;outHi[nOut]=curHi;++nOut;}
+        }
+        return nOut;
+    }
+
+    static inline double dotRangeV5(const double* a,const double* b,unsigned n) noexcept {
+#if FSIM_MOVING_INV_HAS_AVX2
+        if(n>=8u&&movingInvHasAvx2())return dotAvx2FmaV5(a,b,n);
+#endif
+        double s=0.0;
+        for(unsigned i=0u;i<n;++i)s+=a[i]*b[i];
+        return s;
+    }
+
+    static inline bool colWHasOverlapV5(const conic_moments_v4::ColumnWeightsView& colW,
+        unsigned c0,unsigned c1,unsigned r0,unsigned r1) noexcept {
+        for(unsigned col=c0;col<c1;++col) {
+            if(colW.rowBegin[col]<r1&&colW.rowEnd[col]>r0)return true;
+        }
+        return false;
+    }
+
+    static inline double contractColMajorV5(const conic_moments_v4::ColumnWeightsView& colW,
+        const double* xBuf,unsigned c0,unsigned c1,const double* yBuf,unsigned r0,unsigned r1) noexcept {
+        if(c0>=c1||r0>=r1)return 0.0;
+        double acc=0.0;
+        for(unsigned col=c0;col<c1;++col) {
+            const double xv=xBuf[col];
+            if(xv==0.0)continue;
+            const unsigned wb=colW.rowBegin[col],we=colW.rowEnd[col];
+            const unsigned a0=wb>r0?wb:r0,a1=we<r1?we:r1;
+            if(a0>=a1)continue;
+            acc+=xv*dotRangeV5(colW.weights+colW.colOffsets[col]+(a0-wb),yBuf+a0,a1-a0);
+        }
+        return acc;
+    }
+
+    bool computeGroundDerivSerialV5(double cutoff,GroundDerivCache& out) const {
+        if(p.width>128u||p.height>128u)return false;
+        out.cutoff=cutoff;
+        out.dWave.assign(count,0.0);
+        // Fast path: 2-point central difference via fastGroundProjectedNull
+        // (~8 us vs ~200 us full 2D GL + 1000-pixel contraction, matches FD step).
+        if(!exactCalibration&&optics.fastGroundProjectedNull) {
+            const double dCut=cutStep/1024.0;
+            const double cutP=std::min(high,cutoff+dCut);
+            const double cutM=std::max(low,cutoff-dCut);
+            const double span=cutP-cutM;
+            if(span>0.0) {
+                thread_local std::vector<double> tlScratch,tlWaveP,tlWaveM;
+                if(tlWaveP.size()<count)tlWaveP.resize(count);
+                if(tlWaveM.size()<count)tlWaveM.resize(count);
+                double dUp=0.0,dTp=0.0,dUm=0.0,dTm=0.0;
+                if(optics.fastGroundProjectedNull(forward,up,cutP,tlScratch,tlWaveP.data(),dUp,dTp)&&
+                   optics.fastGroundProjectedNull(forward,up,cutM,tlScratch,tlWaveM.data(),dUm,dTm)) {
+                    const double invSpan=1.0/span;
+                    for(unsigned j=0u;j<count;++j)out.dWave[j]=(tlWaveP[j]-tlWaveM[j])*invSpan;
+                    return true;
+                }
+            }
+        }
+        const double sigma=p.psfSigmaRad,pitch=p.pixelPitchRad,margin=9.0*sigma;
+        const double fLeft=std::max(-1.55,-halfX-margin),fRight=std::min(1.55,halfX+margin);
+        const double fBottom=std::max(-1.55,-halfY-margin),fTop=std::min(1.55,halfY+margin);
+        const auto nativeForward=unit(forward),nativeUp=unit(up);
+        auto nativeRight=unit(cross(nativeForward,nativeUp));
+        if(norm(nativeRight)<.5)nativeRight=unit(cross(nativeForward,std::abs(nativeForward.z)<.9?V{0,0,1}:V{0,1,0}));
+        const auto nativeVertical=unit(cross(nativeRight,nativeForward));
+        const double aa=dot(nativeForward,nativeUp),bb=dot(nativeRight,nativeUp),cc=dot(nativeVertical,nativeUp);
+        const double maxTx=std::max(std::abs(std::tan(fLeft)),std::abs(std::tan(fRight)));
+        const double maxTy=std::max(std::abs(std::tan(fBottom)),std::abs(std::tan(fTop)));
+        const double maxN=std::nextafter(std::abs(aa)+std::nextafter(std::abs(bb)*maxTx,infinity),infinity);
+        if(!(std::nextafter(cc,-infinity)>std::nextafter(maxN*maxTy,infinity)))return false;
+
+        double botLo[3],botHi[3],topLo[3],topHi[3],actLo[4],actHi[4];
+        const unsigned nBot=solveHorizonXIntervalsV5(aa,bb,cc,fBottom,cutoff,fLeft,fRight,botLo,botHi);
+        const unsigned nTop=solveHorizonXIntervalsV5(aa,bb,cc,fTop,cutoff,fLeft,fRight,topLo,topHi);
+        const unsigned nAct=subtractIntervalsV5(botLo,botHi,nBot,topLo,topHi,nTop,actLo,actHi);
+        if(nAct==0u)return true;
+
+        const unsigned w=p.width,h=p.height,symCols=(w+1u)/2u;
+        const bool symX=(std::abs(bb)<=1e-15)&&(fLeft==-fRight);
+        const bool hasProjSym=symX&&optics.projSymWeightedWeights&&
+            optics.projSymWeightedWeights->size()==static_cast<std::size_t>(h)*symCols*count;
+        const bool hasProjW=optics.projWeightedWeights&&
+            optics.projWeightedWeights->size()==pixels*count;
+        const unsigned colSpan=hasProjSym?symCols:w;
+        const double panelCap=std::max(pitch,std::min(2.0*pitch,2.5*sigma));
+        const double invPixelArea=1.0/pixelArea;
+        alignas(32) double dField[128u*128u];
+        std::fill_n(dField,static_cast<std::size_t>(h)*colSpan,0.0);
+        unsigned rowMinC[128],rowMaxC[128];
+        for(unsigned r=0u;r<h;++r){rowMinC[r]=colSpan;rowMaxC[r]=0u;}
+        unsigned gR0=h,gR1=0u;
+        alignas(32) double xPhi[128]{},yPhi[128]{};
+        const bool oddW=((w&1u)!=0u);
+        for(unsigned seg=0u;seg<nAct;++seg) {
+            double sLo=actLo[seg],sHi=actHi[seg];
+            if(hasProjSym) {
+                if(sHi<=0.0)continue;
+                if(sLo<0.0)sLo=0.0;
+            }
+            if(!(sHi>sLo))continue;
+            const unsigned nPanels=std::max(1u,static_cast<unsigned>(std::ceil((sHi-sLo)/panelCap)));
+            const double panelW=(sHi-sLo)/static_cast<double>(nPanels);
+            const double halfPW=0.5*panelW;
+            for(unsigned pi=0u;pi<nPanels;++pi) {
+                const double xm=sLo+(static_cast<double>(pi)+0.5)*panelW;
+                for(unsigned qk=0u;qk<5u;++qk) {
+                    const double xq=xm+halfPW*kGl5X[qk];
+                    double yq=0.0,dhdc=0.0;
+                    if(solveHorizonYDerivV5(aa,bb,cc,xq,cutoff,fBottom,fTop,yq,&dhdc)!=1||!(dhdc>0.0))continue;
+                    unsigned c0=w,c1=0u,r0=h,r1=0u;
+                    fillPixelPhiV5(xq,w,xPhi,c0,c1);
+                    if(c0>=c1)continue;
+                    fillPixelPhiV5(yq,h,yPhi,r0,r1);
+                    if(r0>=r1)continue;
+                    if(r0<gR0)gR0=r0;
+                    if(r1>gR1)gR1=r1;
+                    const double qWeight=halfPW*kGl5W[qk]*dhdc*invPixelArea;
+                    if(hasProjSym) {
+                        for(unsigned col=c0;col<c1;++col) {
+                            const double xv=xPhi[col];
+                            if(xv==0.0)continue;
+                            const unsigned sc=(col<symCols)?col:(w-1u-col);
+                            const double mul=(oddW&&sc==symCols-1u)?2.0:1.0;
+                            const double scaleX=qWeight*xv*mul;
+                            for(unsigned row=r0;row<r1;++row) {
+                                dField[static_cast<std::size_t>(row)*colSpan+sc]+=scaleX*yPhi[row];
+                                if(sc<rowMinC[row])rowMinC[row]=sc;
+                                if(sc+1u>rowMaxC[row])rowMaxC[row]=sc+1u;
+                            }
+                        }
+                    } else {
+                        for(unsigned row=r0;row<r1;++row) {
+                            const double scaleY=qWeight*yPhi[row];
+                            if(scaleY==0.0)continue;
+                            double* dst=dField+static_cast<std::size_t>(row)*colSpan;
+                            for(unsigned col=c0;col<c1;++col)dst[col]+=scaleY*xPhi[col];
+                            if(c0<rowMinC[row])rowMinC[row]=c0;
+                            if(c1>rowMaxC[row])rowMaxC[row]=c1;
+                        }
+                    }
+                }
+            }
+        }
+        if(gR0>=gR1)return true;
+        double* dstWave=out.dWave.data();
+        if(hasProjSym) {
+            const double* symBase=optics.projSymWeightedWeights->data();
+            for(unsigned row=gR0;row<gR1;++row) {
+                const unsigned c0=rowMinC[row],c1=rowMaxC[row];
+                if(c0>=c1)continue;
+                const double* fRow=dField+static_cast<std::size_t>(row)*symCols;
+                const std::size_t rBase=static_cast<std::size_t>(row)*symCols;
+                for(unsigned col=c0;col<c1;++col) {
+                    const double v=fRow[col];
+                    if(v==0.0)continue;
+                    waveScaledAddExactV5(dstWave,symBase+(rBase+col)*count,v,count);
+                }
+            }
+        } else if(hasProjW) {
+            const double* pwBase=optics.projWeightedWeights->data();
+            for(unsigned row=gR0;row<gR1;++row) {
+                const unsigned c0=rowMinC[row],c1=rowMaxC[row];
+                if(c0>=c1)continue;
+                const double* fRow=dField+static_cast<std::size_t>(row)*w;
+                const std::size_t rBase=static_cast<std::size_t>(row)*w;
+                for(unsigned col=c0;col<c1;++col) {
+                    const double v=fRow[col];
+                    if(v==0.0)continue;
+                    waveScaledAddExactV5(dstWave,pwBase+(rBase+col)*count,v,count);
+                }
+            }
+        } else {
+            const double* wBase=optics.weights.data();
+            const double* solBase=optics.solidAngles.data();
+            for(unsigned row=gR0;row<gR1;++row) {
+                const unsigned c0=rowMinC[row],c1=rowMaxC[row];
+                if(c0>=c1)continue;
+                const double* fRow=dField+static_cast<std::size_t>(row)*w;
+                const std::size_t rBase=static_cast<std::size_t>(row)*w;
+                for(unsigned col=c0;col<c1;++col) {
+                    const double v=fRow[col];
+                    if(v==0.0)continue;
+                    const std::size_t idx=rBase+col;
+                    waveScaledAddExactV5(dstWave,wBase+idx*count,v*solBase[idx]*invPixelArea,count);
+                }
+            }
+            double prev=0.0;
+            for(unsigned j=0u;j<count;++j){prev+=alpha*(dstWave[j]-prev);dstWave[j]=prev;}
+            project(out.dWave,optics.nuisance);
+        }
+        return true;
+    }
+
+    const GroundDerivCache* getOrComputeGroundDerivV5(double cutoff) {
+        for(std::size_t idx=0u;idx<groundDerivCacheV5.size();++idx) {
+            if(exactScalar(groundDerivCacheV5[idx].cutoff,cutoff)) {
+                if(idx>0u) {
+                    const auto off=static_cast<std::ptrdiff_t>(idx);
+                    std::rotate(groundDerivCacheV5.begin(),groundDerivCacheV5.begin()+off,groundDerivCacheV5.begin()+off+1);
+                }
+                return &groundDerivCacheV5.front();
+            }
+        }
+        GroundDerivCache entry;
+        if(!computeGroundDerivSerialV5(cutoff,entry))return nullptr;
+        if(groundDerivCacheV5.size()>=activeMaxPhaseBanksV5())groundDerivCacheV5.pop_back();
+        groundDerivCacheV5.insert(groundDerivCacheV5.begin(),std::move(entry));
+        return &groundDerivCacheV5.front();
+    }
+
+    void prepareGroundDerivsBatchV5(const std::vector<double>& cutoffs) {
+        if(cutoffs.size()<2u||!colReticleV5Ptr||!colReticleV5Ptr->ready)return;
+        std::vector<double> miss;
+        std::vector<std::uint64_t> seen;
+        for(const double cut:cutoffs) {
+            bool found=false;
+            for(const auto& e:groundDerivCacheV5)if(exactScalar(e.cutoff,cut)){found=true;break;}
+            if(!found) {
+                const auto key=cutoffBits(cut);
+                if(std::find(seen.begin(),seen.end(),key)==seen.end()){seen.push_back(key);miss.push_back(cut);}
+            }
+        }
+        if(miss.size()<2u)return;
+        const unsigned maxW=ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5);
+        const unsigned workers=(maxW>=2u&&phasePoolV5.syncEnvironment())?std::min(maxW,static_cast<unsigned>(miss.size())):1u;
+        std::vector<GroundDerivCache> built(miss.size());
+        std::vector<unsigned char> okArr(miss.size(),0u);
+        std::atomic<std::size_t> nextI{0u};
+        const auto work=[&](unsigned) noexcept {
+            while(true) {
+                const std::size_t i=nextI.fetch_add(1u,std::memory_order_relaxed);
+                if(i>=miss.size())break;
+                okArr[i]=computeGroundDerivSerialV5(miss[i],built[i])?1u:0u;
+            }
+        };
+        runPoolOrSerial(workers,work);
+        for(std::size_t i=0u;i<miss.size();++i) {
+            if(!okArr[i])continue;
+            if(groundDerivCacheV5.size()>=activeMaxPhaseBanksV5())groundDerivCacheV5.pop_back();
+            groundDerivCacheV5.insert(groundDerivCacheV5.begin(),std::move(built[i]));
+        }
+    }
+
+    struct RayPartialsV5 {
+        std::array<V,4> dReadDir{},dReadDeriv{};
+        std::array<RayPath,8> endpointRays{};
+        std::array<double,4> span{};
+    };
+
+    bool computeRayPartialsV5(const Shape& currentSq,unsigned branch,const Shape& lower,const Shape& upper,
+        bool clampToBox,RayPartialsV5& out) const {
+        for(unsigned coord=0u;coord<4u;++coord) {
+            const double step=p.pixelPitchRad/1024.0;
+            auto plus=currentSq,minus=currentSq;
+            if(clampToBox) {
+                plus[coord]=std::min(upper[coord],currentSq[coord]+step);
+                minus[coord]=std::max(lower[coord],currentSq[coord]-step);
+            } else {
+                plus[coord]+=step;minus[coord]-=step;
+            }
+            const double span=plus[coord]-minus[coord];
+            if(!(span>0.0))return false;
+            const Shape gp=geometry(plus),gm=geometry(minus);
+            if(!valid(gp)||!valid(gm)||(gp[0]==gp[2]&&gp[1]==gp[3])||(gm[0]==gm[2]&&gm[1]==gm[3]))return false;
+            const auto rp=path(gp,branch),rm=path(gm,branch);
+            if(!rp||!rm||rp->stationary||rm->stationary)return false;
+            const double invSpan=1.0/span;
+            out.dReadDir[coord]=scale(subtract(rp->readDirection,rm->readDirection),invSpan);
+            out.dReadDeriv[coord]=scale(subtract(rp->readDerivative,rm->readDerivative),invSpan);
+            out.endpointRays[2u*coord]=*rp;
+            out.endpointRays[2u*coord+1u]=*rm;
+            out.span[coord]=span;
+        }
+        return true;
+    }
+
+    static inline void rayPositionPartialsAtTimeV5(const RayPath& basePath,const RayPartialsV5& rp,
+        double relTime,double halfSubDt,double outDx[4],double outDy[4]) noexcept {
+        const V a=add(basePath.readDirection,scale(basePath.readDerivative,relTime));
+        const double la=norm(a);
+        const double invLa=1.0/la;
+        const V aHat=scale(a,invLa);
+        const V b=subtract(aHat,scale(basePath.readDerivative,halfSubDt));
+        const double lb=norm(b);
+        const double invLb=1.0/lb;
+        const V bHat=scale(b,invLb);
+        const double invBx2By2=1.0/(bHat.x*bHat.x+bHat.y*bHat.y);
+        const double invBx2Bz2=1.0/(bHat.x*bHat.x+bHat.z*bHat.z);
+        for(unsigned coord=0u;coord<4u;++coord) {
+            const V da=add(rp.dReadDir[coord],scale(rp.dReadDeriv[coord],relTime));
+            const V daHat=scale(subtract(da,scale(aHat,dot(aHat,da))),invLa);
+            const V db=subtract(daHat,scale(rp.dReadDeriv[coord],halfSubDt));
+            const V dbHat=scale(subtract(db,scale(bHat,dot(bHat,db))),invLb);
+            outDx[coord]=(bHat.x*dbHat.y-bHat.y*dbHat.x)*invBx2By2;
+            outDy[coord]=(bHat.x*dbHat.z-bHat.z*dbHat.x)*invBx2Bz2;
+        }
+    }
+
+    void computeOccPartialsSingleV5(const conic_moments_v4::ColumnWeightsView& colW,
+        double aa,double bb,double cc,double fLeft,double fRight,double fBottom,double fTop,
+        double x0,double x1,double y0,double y1,double cutoff,bool needCutDeriv,
+        double& dOccDx0,double& dOccDx1,double& dOccDy0,double& dOccDy1,double& dOccDc) const noexcept {
+        dOccDx0=0.0;dOccDx1=0.0;dOccDy0=0.0;dOccDy1=0.0;dOccDc=0.0;
+        const double tx0=std::max(fLeft,x0),tx1=std::min(fRight,x1);
+        const double ty0=std::max(fBottom,y0),ty1=std::min(fTop,y1);
+        if(!(tx1>tx0)||!(ty1>ty0))return;
+        const unsigned w=p.width,h=p.height;
+        const double pitch=p.pixelPitchRad,invPitch=1.0/pitch,sigma=p.psfSigmaRad,invSigma=1.0/sigma;
+        const double tail95=9.5*sigma;
+        const unsigned cBox0=static_cast<unsigned>(std::clamp(static_cast<int>(std::floor((tx0-tail95)*invPitch+0.5*w)),0,static_cast<int>(w)));
+        const unsigned cBox1=static_cast<unsigned>(std::clamp(static_cast<int>(std::ceil((tx1+tail95)*invPitch+0.5*w)),0,static_cast<int>(w)));
+        const unsigned rBox0=static_cast<unsigned>(std::clamp(static_cast<int>(std::floor((ty0-tail95)*invPitch+0.5*h)),0,static_cast<int>(h)));
+        const unsigned rBox1=static_cast<unsigned>(std::clamp(static_cast<int>(std::ceil((ty1+tail95)*invPitch+0.5*h)),0,static_cast<int>(h)));
+        if(cBox0>=cBox1||rBox0>=rBox1||!colWHasOverlapV5(colW,cBox0,cBox1,rBox0,rBox1))return;
+        const double invArea=1.0/pixelArea;
+        const double tanTy0=std::tan(ty0),tanTy1=std::tan(ty1);
+        alignas(32) double xBuf[128]{},yBuf[128]{};
+        if(x0>fLeft&&x0<fRight) {
+            double yTop=ty0;
+            (void)solveHorizonYDerivFastV5(aa,bb,cc,x0,cutoff,ty0,ty1,tanTy0,tanTy1,yTop);
+            if(yTop>ty0) {
+                unsigned c0=w,c1=0u,r0=h,r1=0u;
+                fillPixelPhiV5(x0,w,xBuf,c0,c1);
+                if(c0<c1&&colWHasOverlapV5(colW,c0,c1,rBox0,rBox1)) {
+                    fillPixelIntegralAddV5(ty0,yTop,h,yBuf,r0,r1,false);
+                    if(r0<r1)dOccDx0=-invArea*contractColMajorV5(colW,xBuf,c0,c1,yBuf,r0,r1);
+                }
+            }
+        }
+        if(x1>fLeft&&x1<fRight) {
+            double yTop=ty0;
+            (void)solveHorizonYDerivFastV5(aa,bb,cc,x1,cutoff,ty0,ty1,tanTy0,tanTy1,yTop);
+            if(yTop>ty0) {
+                unsigned c0=w,c1=0u,r0=h,r1=0u;
+                fillPixelPhiV5(x1,w,xBuf,c0,c1);
+                if(c0<c1&&colWHasOverlapV5(colW,c0,c1,rBox0,rBox1)) {
+                    fillPixelIntegralAddV5(ty0,yTop,h,yBuf,r0,r1,false);
+                    if(r0<r1)dOccDx1=+invArea*contractColMajorV5(colW,xBuf,c0,c1,yBuf,r0,r1);
+                }
+            }
+        }
+        double gLo0[3],gHi0[3],gLo1[3],gHi1[3];
+        const unsigned nG0=solveHorizonXIntervalsV5(aa,bb,cc,ty0,cutoff,tx0,tx1,gLo0,gHi0);
+        const unsigned nG1=solveHorizonXIntervalsV5(aa,bb,cc,ty1,cutoff,tx0,tx1,gLo1,gHi1);
+        if(y0>fBottom&&y0<fTop&&nG0>0u) {
+            unsigned c0=w,c1=0u,r0=h,r1=0u;
+            fillPixelPhiV5(y0,h,yBuf,r0,r1);
+            if(r0<r1&&colWHasOverlapV5(colW,cBox0,cBox1,r0,r1)) {
+                if(nG0==1u) {
+                    fillPixelIntegralAddV5(gLo0[0],gHi0[0],w,xBuf,c0,c1,false);
+                } else {
+                    std::fill_n(xBuf,w,0.0);
+                    for(unsigned gi=0u;gi<nG0;++gi)fillPixelIntegralAddV5(gLo0[gi],gHi0[gi],w,xBuf,c0,c1,true);
+                }
+                if(c0<c1)dOccDy0=-invArea*contractColMajorV5(colW,xBuf,c0,c1,yBuf,r0,r1);
+            }
+        }
+        if(y1>fBottom&&y1<fTop&&nG1>0u) {
+            unsigned c0=w,c1=0u,r0=h,r1=0u;
+            fillPixelPhiV5(y1,h,yBuf,r0,r1);
+            if(r0<r1&&colWHasOverlapV5(colW,cBox0,cBox1,r0,r1)) {
+                if(nG1==1u) {
+                    fillPixelIntegralAddV5(gLo1[0],gHi1[0],w,xBuf,c0,c1,false);
+                } else {
+                    std::fill_n(xBuf,w,0.0);
+                    for(unsigned gi=0u;gi<nG1;++gi)fillPixelIntegralAddV5(gLo1[gi],gHi1[gi],w,xBuf,c0,c1,true);
+                }
+                if(c0<c1)dOccDy1=+invArea*contractColMajorV5(colW,xBuf,c0,c1,yBuf,r0,r1);
+            }
+        }
+        if(needCutDeriv&&nG0>0u) {
+            double hLo[4],hHi[4];
+            const unsigned nH=subtractIntervalsV5(gLo0,gHi0,nG0,gLo1,gHi1,nG1,hLo,hHi);
+            const double panelCap=std::max(pitch,2.5*sigma);
+            double accC=0.0;
+            for(unsigned seg=0u;seg<nH;++seg) {
+                const double sLo=hLo[seg],sHi=hHi[seg];
+                const unsigned sC0=static_cast<unsigned>(std::clamp(static_cast<int>(std::floor((sLo-tail95)*invPitch+0.5*w)),0,static_cast<int>(w)));
+                const unsigned sC1=static_cast<unsigned>(std::clamp(static_cast<int>(std::ceil((sHi+tail95)*invPitch+0.5*w)),0,static_cast<int>(w)));
+                if(sC0>=sC1||!colWHasOverlapV5(colW,sC0,sC1,rBox0,rBox1))continue;
+                const unsigned nPanels=std::max(1u,static_cast<unsigned>(std::ceil((sHi-sLo)/panelCap)));
+                const double panelW=(sHi-sLo)/static_cast<double>(nPanels);
+                const double halfPW=0.5*panelW;
+                for(unsigned pi=0u;pi<nPanels;++pi) {
+                    const double xm=sLo+(static_cast<double>(pi)+0.5)*panelW;
+                    for(unsigned qk=0u;qk<3u;++qk) {
+                        const double xq=xm+halfPW*kGl3XV5[qk];
+                        const unsigned qC0=static_cast<unsigned>(std::clamp(static_cast<int>(std::floor((xq-tail95)*invPitch+0.5*w)),0,static_cast<int>(w)));
+                        const unsigned qC1=static_cast<unsigned>(std::clamp(static_cast<int>(std::ceil((xq+tail95)*invPitch+0.5*w)),0,static_cast<int>(w)));
+                        if(qC0>=qC1||!colWHasOverlapV5(colW,qC0,qC1,rBox0,rBox1))continue;
+                        double yq=0.0,dhdc=0.0;
+                        if(solveHorizonYDerivFastV5(aa,bb,cc,xq,cutoff,ty0,ty1,tanTy0,tanTy1,yq,&dhdc)!=1||!(dhdc>0.0))continue;
+                        unsigned c0=w,c1=0u,r0=h,r1=0u;
+                        fillPixelPhiV5(xq,w,xBuf,c0,c1);
+                        if(c0>=c1)continue;
+                        fillPixelPhiV5(yq,h,yBuf,r0,r1);
+                        if(r0>=r1)continue;
+                        accC+=halfPW*kGl3WV5[qk]*dhdc*invArea*contractColMajorV5(colW,xBuf,c0,c1,yBuf,r0,r1);
+                    }
+                }
+            }
+            dOccDc=accC;
+        }
+        (void)invSigma;
+    }
+
+    double evaluateDirectOccDotV5(const conic_moments_v4::ColumnWeightsView& colW,
+        double aa,double bb,double cc,double fLeft,double fRight,double fBottom,double fTop,
+        double x0,double x1,double y0,double y1,double cutoff) const noexcept {
+        const double tx0=std::max(fLeft,x0),tx1=std::min(fRight,x1);
+        const double ty0=std::max(fBottom,y0),ty1=std::min(fTop,y1);
+        if(!(tx1>tx0)||!(ty1>ty0))return 0.0;
+        const unsigned w=p.width,h=p.height;
+        const double pitch=p.pixelPitchRad,invPitch=1.0/pitch,sigma=p.psfSigmaRad,invSigma=1.0/sigma;
+        const double tail95=9.5*sigma;
+        const unsigned cBox0=static_cast<unsigned>(std::clamp(static_cast<int>(std::floor((tx0-tail95)*invPitch+0.5*w)),0,static_cast<int>(w)));
+        const unsigned cBox1=static_cast<unsigned>(std::clamp(static_cast<int>(std::ceil((tx1+tail95)*invPitch+0.5*w)),0,static_cast<int>(w)));
+        const unsigned rBox0=static_cast<unsigned>(std::clamp(static_cast<int>(std::floor((ty0-tail95)*invPitch+0.5*h)),0,static_cast<int>(h)));
+        const unsigned rBox1=static_cast<unsigned>(std::clamp(static_cast<int>(std::ceil((ty1+tail95)*invPitch+0.5*h)),0,static_cast<int>(h)));
+        if(cBox0>=cBox1||rBox0>=rBox1||!colWHasOverlapV5(colW,cBox0,cBox1,rBox0,rBox1))return 0.0;
+        const double invArea=1.0/pixelArea;
+        double gLo0[3],gHi0[3],gLo1[3],gHi1[3];
+        const unsigned nG0=solveHorizonXIntervalsV5(aa,bb,cc,ty0,cutoff,tx0,tx1,gLo0,gHi0);
+        if(nG0==0u)return 0.0;
+        const unsigned nG1=solveHorizonXIntervalsV5(aa,bb,cc,ty1,cutoff,tx0,tx1,gLo1,gHi1);
+        alignas(32) double xBuf[128]{},yBuf[128]{};
+        double acc=0.0;
+        if(nG1>0u) {
+            unsigned r0=h,r1=0u;
+            fillPixelIntegralAddV5(ty0,ty1,h,yBuf,r0,r1,false);
+            if(r0<r1) {
+                unsigned c0=w,c1=0u;
+                if(nG1==1u) {
+                    fillPixelIntegralAddV5(gLo1[0],gHi1[0],w,xBuf,c0,c1,false);
+                } else {
+                    std::fill_n(xBuf,w,0.0);
+                    for(unsigned gi=0u;gi<nG1;++gi)fillPixelIntegralAddV5(gLo1[gi],gHi1[gi],w,xBuf,c0,c1,true);
+                }
+                if(c0<c1)acc+=invArea*contractColMajorV5(colW,xBuf,c0,c1,yBuf,r0,r1);
+            }
+        }
+        double hLo[4],hHi[4];
+        const unsigned nH=subtractIntervalsV5(gLo0,gHi0,nG0,gLo1,gHi1,nG1,hLo,hHi);
+        if(nH>0u) {
+            const double tanTy0=std::tan(ty0),tanTy1=std::tan(ty1);
+            const auto& tbl=gaussianPrimQuinticV5();
+            const double halfH=0.5*static_cast<double>(h);
+            alignas(32) double rowConst[128]{};
+            bool rowConstReady=false;
+            const auto ensureRowConst=[&]() noexcept {
+                if(rowConstReady)return;
+                rowConstReady=true;
+                double edge=(static_cast<double>(rBox0)-halfH)*pitch;
+                double prevP=tbl.eval((edge-ty0)*invSigma);
+                for(unsigned r=rBox0;r<rBox1;++r) {
+                    const double hiE=edge+pitch;
+                    const double nextP=tbl.eval((hiE-ty0)*invSigma);
+                    rowConst[r]=sigma*(nextP-prevP);
+                    edge=hiE;prevP=nextP;
+                }
+            };
+            const double panelCap=std::max(pitch,2.0*sigma);
+            for(unsigned seg=0u;seg<nH;++seg) {
+                const double sLo=hLo[seg],sHi=hHi[seg];
+                const unsigned sC0=static_cast<unsigned>(std::clamp(static_cast<int>(std::floor((sLo-tail95)*invPitch+0.5*w)),0,static_cast<int>(w)));
+                const unsigned sC1=static_cast<unsigned>(std::clamp(static_cast<int>(std::ceil((sHi+tail95)*invPitch+0.5*w)),0,static_cast<int>(w)));
+                if(sC0>=sC1||!colWHasOverlapV5(colW,sC0,sC1,rBox0,rBox1))continue;
+                ensureRowConst();
+                const unsigned nPanels=std::max(1u,static_cast<unsigned>(std::ceil((sHi-sLo)/panelCap)));
+                const double panelW=(sHi-sLo)/static_cast<double>(nPanels);
+                const double halfPW=0.5*panelW;
+                for(unsigned pi=0u;pi<nPanels;++pi) {
+                    const double xm=sLo+(static_cast<double>(pi)+0.5)*panelW;
+                    for(unsigned qk=0u;qk<5u;++qk) {
+                        const double xq=xm+halfPW*kGl5X[qk];
+                        const unsigned qC0=static_cast<unsigned>(std::clamp(static_cast<int>(std::floor((xq-tail95)*invPitch+0.5*w)),0,static_cast<int>(w)));
+                        const unsigned qC1=static_cast<unsigned>(std::clamp(static_cast<int>(std::ceil((xq+tail95)*invPitch+0.5*w)),0,static_cast<int>(w)));
+                        if(qC0>=qC1||!colWHasOverlapV5(colW,qC0,qC1,rBox0,rBox1))continue;
+                        double yTop=ty0;
+                        (void)solveHorizonYDerivFastV5(aa,bb,cc,xq,cutoff,ty0,ty1,tanTy0,tanTy1,yTop);
+                        if(!(yTop>ty0))continue;
+                        unsigned c0=w,c1=0u;
+                        fillPixelPhiV5(xq,w,xBuf,c0,c1);
+                        if(c0>=c1)continue;
+                        const unsigned rB=static_cast<unsigned>(std::clamp(static_cast<int>(std::ceil((yTop+tail95)*invPitch+halfH)),static_cast<int>(rBox0),static_cast<int>(rBox1)));
+                        if(rBox0>=rB||!colWHasOverlapV5(colW,c0,c1,rBox0,rB))continue;
+                        const double maxSpan=std::min(yTop-ty0,pitch);
+                        const bool clampBelow=(yTop-ty0<pitch);
+                        const unsigned rTop0=clampBelow?rBox0:static_cast<unsigned>(std::clamp(static_cast<int>(std::floor((yTop-tail95)*invPitch+halfH)),static_cast<int>(rBox0),static_cast<int>(rB)));
+                        for(unsigned r=rBox0;r<rTop0;++r)yBuf[r]=rowConst[r];
+                        double edge=(static_cast<double>(rTop0)-halfH)*pitch;
+                        double prevP=tbl.eval((edge-yTop)*invSigma);
+                        for(unsigned r=rTop0;r<rB;++r) {
+                            const double hiE=edge+pitch;
+                            const double nextP=tbl.eval((hiE-yTop)*invSigma);
+                            yBuf[r]=std::clamp(rowConst[r]-sigma*(nextP-prevP),0.0,maxSpan);
+                            edge=hiE;prevP=nextP;
+                        }
+                        acc+=halfPW*kGl5W[qk]*invArea*contractColMajorV5(colW,xBuf,c0,c1,yBuf,rBox0,rB);
+                    }
+                }
+            }
+        }
+        return acc;
+    }
+
+    bool evaluateAnalyticJacobianTrustV5(const Shape& current,unsigned branch,const Shape& lower,const Shape& upper,
+        const Fit& curFit,std::array<std::vector<double>,7>& outJacobian) {
+        if(exactCalibration||regionalOperator!=RegionalOperator::ConicFastV5||!certifiedArithmeticV2()||
+           !colReticleV5Ptr||!colReticleV5Ptr->ready||!sourceWaveOpticsV5||!sourceWaveOpticsV5->eligibleOptics()||
+           p.width>128u||p.height>128u)return false;
+        const Shape curGeom=geometry(current);
+        if(!valid(curGeom)||(curGeom[0]==curGeom[2]&&curGeom[1]==curGeom[3]))return false;
+        const double minExtent=p.pixelPitchRad/32.0;
+        const bool pointZero=(curGeom[4]==0.0&&curGeom[5]==0.0);
+        if(!pointZero&&!(curGeom[4]>=minExtent&&curGeom[5]>=minExtent))return false;
+        const Trajectory* curTraj=prepare(curGeom,branch);
+        if(!curTraj||curTraj->path.stationary)return false;
+        const std::size_t samples=static_cast<std::size_t>(count)*p.exposureSamples;
+        if(curTraj->x.size()!=samples||curTraj->subexposureSource.size()!=samples)return false;
+
+        RayPartialsV5 rayPartials{};
+        if(!computeRayPartialsV5(current,branch,lower,upper,true,rayPartials))return false;
+
+        const double cutCur=curGeom[6];
+        const double dCutStep=cutStep/1024.0;
+        const double cutP=std::min(upper[6],cutCur+dCutStep),cutM=std::max(lower[6],cutCur-dCutStep);
+        if(!(cutP>cutM))return false;
+        if(!calibration(cutCur,false))return false;
+        const GroundDerivCache* gDeriv=getOrComputeGroundDerivV5(cutCur);
+        if(!gDeriv||gDeriv->dWave.size()!=count)return false;
+
+        BasisView baseView{};
+        if(!basisView(curGeom,branch,baseView))return false;
+
+        const double sigma=p.psfSigmaRad,margin=9.0*sigma;
+        const double fLeft=std::max(-1.55,-halfX-margin),fRight=std::min(1.55,halfX+margin);
+        const double fBottom=std::max(-1.55,-halfY-margin),fTop=std::min(1.55,halfY+margin);
+        const auto nativeForward=unit(forward),nativeUp=unit(up);
+        auto nativeRight=unit(cross(nativeForward,nativeUp));
+        if(norm(nativeRight)<.5)nativeRight=unit(cross(nativeForward,std::abs(nativeForward.z)<.9?V{0,0,1}:V{0,1,0}));
+        const auto nativeVertical=unit(cross(nativeRight,nativeForward));
+        const double aa=dot(nativeForward,nativeUp),bb=dot(nativeRight,nativeUp),cc=dot(nativeVertical,nativeUp);
+        const auto eligible=[&](double rL,double rR,double rB,double rT) noexcept {
+            const double lE=std::max(fLeft,rL),rE=std::min(fRight,rR);
+            const double bE=std::max(fBottom,rB),tE=std::min(fTop,rT);
+            if(!(rE>lE)||!(tE>bE))return true;
+            const double maxTx=std::max(std::abs(std::tan(lE)),std::abs(std::tan(rE)));
+            const double maxTy=std::max(std::abs(std::tan(bE)),std::abs(std::tan(tE)));
+            const double maxN=std::nextafter(std::abs(aa)+std::nextafter(std::abs(bb)*maxTx,infinity),infinity);
+            return std::nextafter(cc,-infinity)>std::nextafter(maxN*maxTy,infinity);
+        };
+        const double wBox=curGeom[4],hBox=curGeom[5],halfW=0.5*wBox,halfH=0.5*hBox;
+        const double areaScale=(wBox*hBox)/pixelArea;
+        const double inv4W=pointZero?0.0:(1.0/(4.0*wBox)),inv4H=pointZero?0.0:(1.0/(4.0*hBox));
+        const double dAreaDsw=pointZero?0.0:(hBox/(2.0*wBox*pixelArea)),dAreaDsh=pointZero?0.0:(wBox/(2.0*hBox*pixelArea));
+        const double halfSubDt=0.5*p.integrationTimeS/static_cast<double>(p.exposureSamples);
+        const double invFreqCount=1.0/(c.frequencyHz*static_cast<double>(count));
+        const double invExp=1.0/static_cast<double>(p.exposureSamples);
+        const bool allPureSky=pointZero||(curTraj->minimumLevel>=cutCur);
+        bool allPureGroundInside=false;
+        if(!allPureSky&&curTraj->maximumLevel<cutCur) {
+            allPureGroundInside=true;
+            for(std::size_t ti=0u;ti<samples;++ti) {
+                const double xi=curTraj->x[ti],yi=curTraj->y[ti];
+                if(xi-halfW<fLeft||xi+halfW>fRight||yi-halfH<fBottom||yi+halfH>fTop){allPureGroundInside=false;break;}
+            }
+        }
+        const bool hasStraddle=(!allPureSky&&!allPureGroundInside);
+
+        // Store per-subexposure derivatives: 7 for du_occ (0..6) and 6 for dv (0..5) = 13 doubles/ti.
+        if(jacSubPhaseValsV5.size()<13u*samples)jacSubPhaseValsV5.resize(13u*samples);
+        double* subDerivBase=jacSubPhaseValsV5.data();
+        const unsigned maxW=ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5);
+        const unsigned workers=(maxW>=2u&&phasePoolV5.syncEnvironment())?maxW:1u;
+        std::atomic<unsigned> nextJ{0u};
+        std::atomic<bool> failed{false};
+        const auto runTi=[&](unsigned) noexcept {
+            alignas(32) double xP[128]{},dXc[128]{},dXs[128]{};
+            alignas(32) double yP[128]{},dYc[128]{},dYs[128]{};
+            while(!failed.load(std::memory_order_relaxed)) {
+                const unsigned jStart=nextJ.fetch_add(8u,std::memory_order_relaxed);
+                if(jStart>=count)break;
+                const unsigned jEnd=std::min(count,jStart+8u);
+                for(unsigned j=jStart;j<jEnd&&!failed.load(std::memory_order_relaxed);++j) {
+                    const double jBaseTime=measured.exposureStartTimeS+(static_cast<double>(j)+0.5)*invFreqCount+halfSubDt-measured.timeS;
+                    for(unsigned k=0u;k<p.exposureSamples;++k) {
+                        const std::size_t ti=static_cast<std::size_t>(j)*p.exposureSamples+k;
+                        const double relTime=jBaseTime+p.integrationTimeS*((static_cast<double>(k)+0.5)*invExp-0.5);
+                        double dxDq[4],dyDq[4];
+                        rayPositionPartialsAtTimeV5(curTraj->path,rayPartials,relTime,halfSubDt,dxDq,dyDq);
+
+                        const double xi=curTraj->x[ti],yi=curTraj->y[ti];
+                        unsigned xc0=p.width,xc1=0u,yr0=p.height,yr1=0u;
+                        unsigned fc0=p.width,fc1=0u,fr0=p.height,fr1=0u;
+                        double flatX=0.0,flatDXs=0.0,flatY=0.0,flatDYs=0.0;
+                        fillAxisProbAndDerivV5(xi,wBox,p.width,xP,dXc,dXs,xc0,xc1,&fc0,&fc1,&flatX,&flatDXs);
+                        fillAxisProbAndDerivV5(yi,hBox,p.height,yP,dYc,dYs,yr0,yr1,&fr0,&fr1,&flatY,&flatDYs);
+                        double dSdx=0.0,dSdy=0.0,dSdsw=0.0,dSdsh=0.0;
+                        if(xc0<xc1&&yr0<yr1) {
+                            const bool okJ=(fc1>fc0+6u&&fr1>fr0+4u&&sourceWaveOpticsV5->hasPhaseDeltaFast(j))
+                                ?sourceWaveOpticsV5->addPhaseJac4FastV5(j,k,xP,dXc,dXs,yP,dYc,dYs,xc0,xc1,yr0,yr1,
+                                    fc0,fc1,flatX,flatDXs,fr0,fr1,flatY,flatDYs,dSdx,dSdy,dSdsw,dSdsh)
+                                :sourceWaveOpticsV5->addSampleRangeJac4FastV5(xP,dXc,dXs,yP,dYc,dYs,xc0,xc1,yr0,yr1,ti,dSdx,dSdy,dSdsw,dSdsh);
+                            if(!okJ) {
+                                failed.store(true,std::memory_order_relaxed);break;
+                            }
+                            std::fill_n(xP+xc0,xc1-xc0,0.0);std::fill_n(dXc+xc0,xc1-xc0,0.0);std::fill_n(dXs+xc0,xc1-xc0,0.0);
+                            std::fill_n(yP+yr0,yr1-yr0,0.0);std::fill_n(dYc+yr0,yr1-yr0,0.0);std::fill_n(dYs+yr0,yr1-yr0,0.0);
+                        }
+                        for(unsigned pIdx=0u;pIdx<4u;++pIdx)subDerivBase[(7u+pIdx)*samples+ti]=dSdx*dxDq[pIdx]+dSdy*dyDq[pIdx];
+                        subDerivBase[11u*samples+ti]=dSdsw;
+                        subDerivBase[12u*samples+ti]=dSdsh;
+                        if(hasStraddle) {
+                            double dOccDx=0.0,dOccDy=0.0,dOccDsw=0.0,dOccDsh=0.0,dOccDc=0.0;
+                            const double x0=xi-halfW,x1=xi+halfW,y0=yi-halfH,y1=yi+halfH;
+                            const double lv0=curTraj->levelMin[ti],lv1=curTraj->levelMax[ti];
+                            if(lv0>=cutCur) {
+                            } else if(lv1<cutCur&&x0>=fLeft&&x1<=fRight&&y0>=fBottom&&y1<=fTop) {
+                                const double sVal=curTraj->subexposureSource[ti];
+                                dOccDx=areaScale*dSdx;
+                                dOccDy=areaScale*dSdy;
+                                dOccDsw=dAreaDsw*sVal+areaScale*dSdsw;
+                                dOccDsh=dAreaDsh*sVal+areaScale*dSdsh;
+                            } else {
+                                if(!eligible(x0,x1,y0,y1)){failed.store(true,std::memory_order_relaxed);break;}
+                                const auto colW=colReticleV5Ptr->view(ti);
+                                double d0=0.0,d1=0.0,d2=0.0,d3=0.0,dc=0.0;
+                                computeOccPartialsSingleV5(colW,aa,bb,cc,fLeft,fRight,fBottom,fTop,x0,x1,y0,y1,cutCur,true,d0,d1,d2,d3,dc);
+                                dOccDx=d0+d1;
+                                dOccDy=d2+d3;
+                                dOccDsw=(d1-d0)*inv4W;
+                                dOccDsh=(d3-d2)*inv4H;
+                                dOccDc=dc;
+                            }
+                            for(unsigned pIdx=0u;pIdx<4u;++pIdx)subDerivBase[pIdx*samples+ti]=-(dOccDx*dxDq[pIdx]+dOccDy*dyDq[pIdx]);
+                            subDerivBase[4u*samples+ti]=-dOccDsw;
+                            subDerivBase[5u*samples+ti]=-dOccDsh;
+                            subDerivBase[6u*samples+ti]=-dOccDc;
+                        }
+                    }
+                }
+            }
+        };
+        runPoolOrSerial(workers,runTi);
+        if(failed.load(std::memory_order_relaxed))return false;
+
+        std::array<std::vector<double>,6> dv{};
+        for(unsigned k=0u;k<6u;++k) {
+            dv[k].resize(count);
+            const double* src=subDerivBase+(7u+k)*samples;
+            double prev=0.0;
+            for(unsigned j=0u;j<count;++j) {
+                double sum=0.0;
+                const std::size_t bTi=static_cast<std::size_t>(j)*p.exposureSamples;
+                for(unsigned e=0u;e<p.exposureSamples;++e)sum+=src[bTi+e];
+                prev+=alpha*(sum-prev);
+                dv[k][j]=prev;
+            }
+            project(dv[k],optics.nuisance);
+        }
+        std::array<std::vector<double>,7> du{};
+        if(allPureSky) {
+            for(unsigned k=0u;k<6u;++k)du[k].assign(count,0.0);
+            du[6]=gDeriv->dWave;
+        } else if(allPureGroundInside) {
+            const auto& v0Src=*baseView.proj1;
+            for(unsigned k=0u;k<4u;++k) {
+                du[k].resize(count);
+                for(unsigned j=0u;j<count;++j)du[k][j]=-areaScale*dv[k][j];
+            }
+            du[4].resize(count);du[5].resize(count);
+            for(unsigned j=0u;j<count;++j) {
+                du[4][j]=-areaScale*dv[4][j]-dAreaDsw*v0Src[j];
+                du[5][j]=-areaScale*dv[5][j]-dAreaDsh*v0Src[j];
+            }
+            du[6]=gDeriv->dWave;
+        } else {
+            for(unsigned k=0u;k<7u;++k) {
+                du[k].resize(count);
+                const double* src=subDerivBase+k*samples;
+                double prev=0.0;
+                for(unsigned j=0u;j<count;++j) {
+                    double sum=0.0;
+                    const std::size_t bTi=static_cast<std::size_t>(j)*p.exposureSamples;
+                    for(unsigned e=0u;e<p.exposureSamples;++e)sum+=src[bTi+e];
+                    prev+=alpha*(sum-prev);
+                    du[k][j]=prev;
+                }
+                project(du[k],optics.nuisance);
+            }
+            const auto& dgW=gDeriv->dWave;
+            for(unsigned j=0u;j<count;++j)du[6][j]+=dgW[j];
+        }
+        // Build sky-relative u0, v0 and apply exact Golub-Pereyra variable projection.
+        const auto& v0=*baseView.proj1;
+        std::vector<double> u0(count);
+        if(baseView.sourceRelativeGround) {
+            const auto& gW=*baseView.proj0;
+            for(unsigned j=0u;j<count;++j)u0[j]=gW[j]-areaScale*v0[j];
+        } else {
+            u0=*baseView.proj0;
+        }
+        const double uu0=inner(u0,u0),uv0=inner(u0,v0),vv0=inner(v0,v0),det0=uu0*vv0-uv0*uv0;
+        if(!(uu0>0.0)||!(vv0>0.0)||!(det0>128.0*epsilon*uu0*vv0))return false;
+        const double b0=curFit.background,d0=curFit.source;
+        std::vector<double> rRaw(count);
+        for(unsigned j=0u;j<count;++j)rRaw[j]=data[j]-b0*u0[j]-d0*v0[j];
+        const double invStd=1.0/std::sqrt(variance);
+        std::vector<double> wk(count);
+        for(unsigned k=0u;k<7u;++k) {
+            if(k<6u) {
+                for(unsigned j=0u;j<count;++j)wk[j]=b0*du[k][j]+d0*dv[k][j];
+            } else {
+                for(unsigned j=0u;j<count;++j)wk[j]=b0*du[k][j];
+            }
+            const double rhsU=inner(rRaw,du[k])-inner(u0,wk);
+            const double rhsV=(k<6u?inner(rRaw,dv[k]):0.0)-inner(v0,wk);
+            const double db=(rhsU*vv0-rhsV*uv0)/det0;
+            const double dd=(rhsV*uu0-rhsU*uv0)/det0;
+            outJacobian[k].resize(count);
+            for(unsigned j=0u;j<count;++j) {
+                const double val=-invStd*(wk[j]+db*u0[j]+dd*v0[j]);
+                if(!std::isfinite(val))return false;
+                outJacobian[k][j]=val;
+            }
+        }
+        return true;
+    }
+
+    struct Information {double capture=0,first=0,last=0,readRate=0,firstState=0,lastState=0;};
+
+    std::optional<Information> finalizeInformationFromJacobian(
+        const std::vector<double>& baseProj0,const std::vector<double>& baseProj1,
+        std::array<std::vector<double>,7>& jacobian,const std::array<std::array<V,7>,6>& target) const {
+        std::array<std::vector<double>,2> amplitude{{baseProj0,baseProj1}};
+        for(unsigned colIdx=0u;colIdx<2u;++colIdx) {
+            auto& column=amplitude[colIdx];
+            if(colIdx==1u) {
+                for(unsigned pass=0u;pass<2u;++pass) {
+                    const double aVal=inner(column,amplitude[0]);
+                    for(unsigned j=0u;j<count;++j)column[j]-=aVal*amplitude[0][j];
+                }
+            }
+            const double length=std::sqrt(inner(column,column));if(!(length>128*epsilon))return std::nullopt;
+            for(auto& value:column)value/=length;
+        }
+        Shape norms{};
+        for(unsigned coordinate=0u;coordinate<7u;++coordinate) {
+            for(unsigned pass=0u;pass<2u;++pass)for(const auto& column:amplitude) {
+                const double coefficient=inner(jacobian[coordinate],column);
+                for(unsigned j=0u;j<count;++j)jacobian[coordinate][j]-=coefficient*column[j];
+            }
+            double sum2=0.,maxAbs=0.;
+            for(const auto value:jacobian[coordinate]) {
+                const double av=std::abs(value);
+                if(av>maxAbs)maxAbs=av;
+                sum2+=av*av;
+            }
+            if(maxAbs>0.) {
+                if(maxAbs>1e-150&&maxAbs<1e150)norms[coordinate]=std::sqrt(sum2);
+                else {
+                    double scaled=0.;
+                    for(const auto value:jacobian[coordinate]){const double t=value/maxAbs;scaled+=t*t;}
+                    norms[coordinate]=maxAbs*std::sqrt(scaled);
+                }
+            } else norms[coordinate]=0.;
+            if(!std::isfinite(norms[coordinate]))return std::nullopt;
+            if(norms[coordinate]==0)norms[coordinate]=1;
+        }
+        std::array<Shape,7> gram{},vectors{};
+        double trace=0;
+        for(unsigned i=0u;i<7u;++i) {
+            vectors[i][i]=1;
+            for(unsigned j=0u;j<7u;++j)gram[i][j]=inner(jacobian[i],jacobian[j])/(norms[i]*norms[j]);
+            trace+=gram[i][i];
+        }
+        for(unsigned sweep=0u;sweep<64u;++sweep) {
+            bool changed=false;
+            for(unsigned aIdx=0u;aIdx<7u;++aIdx)for(unsigned bIdx=aIdx+1u;bIdx<7u;++bIdx) {
+                const double off=gram[aIdx][bIdx];if(std::abs(off)<=32*epsilon*std::sqrt(std::abs(gram[aIdx][aIdx]*gram[bIdx][bIdx])))continue;
+                const double tau=(gram[bIdx][bIdx]-gram[aIdx][aIdx])/(2*off);
+                const double tangent=std::copysign(1.,tau)/(std::abs(tau)+std::hypot(1.,tau));
+                const double cosine=1/std::sqrt(1+tangent*tangent),sine=tangent*cosine;
+                const double aaG=gram[aIdx][aIdx],bbG=gram[bIdx][bIdx];
+                gram[aIdx][aIdx]=aaG-tangent*off;gram[bIdx][bIdx]=bbG+tangent*off;gram[aIdx][bIdx]=gram[bIdx][aIdx]=0;
+                for(unsigned k=0u;k<7u;++k)if(k!=aIdx&&k!=bIdx) {
+                    const double ka=gram[k][aIdx],kb=gram[k][bIdx];
+                    gram[k][aIdx]=gram[aIdx][k]=cosine*ka-sine*kb;
+                    gram[k][bIdx]=gram[bIdx][k]=sine*ka+cosine*kb;
+                }
+                for(unsigned k=0u;k<7u;++k) {
+                    const double ka=vectors[k][aIdx],kb=vectors[k][bIdx];
+                    vectors[k][aIdx]=cosine*ka-sine*kb;vectors[k][bIdx]=sine*ka+cosine*kb;
+                }
+                changed=true;
+            }
+            if(!changed)break;
+        }
+        const double rankTolerance=128*epsilon*trace;
+        std::array<double,6> values{};
+        for(unsigned modeIdx=0u;modeIdx<7u;++modeIdx) {
+            const double eigenvalue=gram[modeIdx][modeIdx];if(!std::isfinite(eigenvalue)||eigenvalue<-rankTolerance)return std::nullopt;
+            for(unsigned epoch=0u;epoch<6u;++epoch) {
+                V projection{};
+                for(unsigned i=0u;i<7u;++i)projection=add(projection,scale(target[epoch][i],vectors[i][modeIdx]/norms[i]));
+                const double magnitude=dot(projection,projection);
+                if(eigenvalue<=rankTolerance) {if(magnitude!=0)return std::nullopt;}
+                else values[epoch]+=variance*magnitude/eigenvalue;
+            }
+        }
+        for(unsigned epoch=0u;epoch<6u;++epoch)if(epoch!=3u)for(unsigned i=0u;i<4u;++i)
+            values[epoch]+=dot(target[epoch][i],target[epoch][i])*angularLattice*angularLattice/12;
+        if(!std::all_of(values.begin(),values.end(),[](double x){return std::isfinite(x)&&x>=0;})||values[0]<=0)return std::nullopt;
+        return Information{values[0],values[1],values[2],values[3],values[4],values[5]};
+    }
+
+    void buildInfoTargetFromRayPartialsV5(const RayPartialsV5& rp,std::array<std::array<V,7>,6>& target) const noexcept {
+        target={};
+        for(unsigned coord=0u;coord<4u;++coord) {
+            const auto& rPlus=rp.endpointRays[2u*coord];
+            const auto& rMinus=rp.endpointRays[2u*coord+1u];
+            const double invSpan=1.0/rp.span[coord];
+            target[0][coord]=scale(subtract(directionAt(rPlus,measured.measurementTimeS-measured.timeS),directionAt(rMinus,measured.measurementTimeS-measured.timeS)),invSpan);
+            target[1][coord]=scale(subtract(photonAtState(rPlus,first-measured.timeS),photonAtState(rMinus,first-measured.timeS)),invSpan);
+            target[2][coord]=scale(subtract(photonAtState(rPlus,last-measured.timeS),photonAtState(rMinus,last-measured.timeS)),invSpan);
+            target[3][coord]=scale(subtract(rPlus.readDerivative,rMinus.readDerivative),invSpan);
+            target[4][coord]=scale(subtract(directionAt(rPlus,first-measured.timeS),directionAt(rMinus,first-measured.timeS)),invSpan);
+            target[5][coord]=scale(subtract(directionAt(rPlus,last-measured.timeS),directionAt(rMinus,last-measured.timeS)),invSpan);
+        }
+    }
+
     void trust(Selected& selected,Shape initial,unsigned branch) {
         LocalTimer timer(&profile,LocalProfile::Trust);profile.checkpoint("trust.begin",selected.fit.cost/variance);
         Shape current=squared(quantize(initial));std::vector<double> residual;
@@ -3526,9 +5790,21 @@ public:
             if(profile.enabled){++profile.iterations;if(iteration%8==0)profile.checkpoint("trust.progress",local->cost/variance);}
             std::array<std::vector<double>,7> jacobian;bool complete=true;
             bool ranParallelJac=false;
+            static const bool checkAnalyticJac=[](){const char* e=std::getenv("FSIM_CHECK_ANALYTIC_JAC");return e&&e[0]=='1';}();
+            std::array<std::vector<double>,7> analyticJacCheck;
+            bool analyticJacOk=false;
+            if(regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()&&
+               colReticleV5Ptr&&colReticleV5Ptr->ready&&!exactCalibration) {
+                analyticJacOk=evaluateAnalyticJacobianTrustV5(current,branch,lower,upper,*local,
+                    checkAnalyticJac?analyticJacCheck:jacobian);
+                if(analyticJacOk&&!checkAnalyticJac)ranParallelJac=true;
+            }
             const unsigned jacMaxW=regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()
                 ?ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5):1u;
-            if(jacMaxW>=2u&&phasePoolV5.syncEnvironment()) {
+            const bool canUseFastJac=!ranParallelJac&&regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()&&
+                ((jacMaxW>=2u&&phasePoolV5.syncEnvironment())||
+                 (jacMaxW==1u&&colReticleV5Ptr&&colReticleV5Ptr->ready&&!exactCalibration));
+            if(canUseFastJac) {
                 std::array<Shape,14> slotShapes{};
                 std::array<double,7> coordSpan{};
                 bool canParallel=true;
@@ -3551,6 +5827,9 @@ public:
                     const Ground* gCur=curTraj?calibration(cutCur,false):nullptr;
                     const Ground* gP6=gCur?calibration(cutP6,false):nullptr;
                     const Ground* gM6=gP6?calibration(cutM6,false):nullptr;
+                    if(gCur)ensureGroundRaw(gCur);
+                    if(gP6)ensureGroundRaw(gP6);
+                    if(gM6)ensureGroundRaw(gM6);
                     if(!curTraj||!gCur||!gP6||!gM6) {
                         complete=false;
                         ranParallelJac=true;
@@ -3831,7 +6110,7 @@ public:
                                             slotErrors[worker]=std::current_exception();
                                         }
                                     };
-                                    phasePoolV5.run(jacWorkers,runPrep);
+                                    runPoolOrSerial(jacWorkers,runPrep);
                                     for(unsigned s=0u;s<12u;++s) {
                                         if(!prepActive[s])continue;
                                         if(slotFail[s].load(std::memory_order_relaxed)){trajPrepOk[s]=false;continue;}
@@ -3868,7 +6147,7 @@ public:
                                             slotErrors[worker]=std::current_exception();
                                         }
                                     };
-                                    phasePoolV5.run(jacWorkers,runPrep);
+                                    runPoolOrSerial(jacWorkers,runPrep);
                                 }
                                 const auto tJacAfterPrep=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
                                 if(usePhaseBatchPrep&&profile.enabled) {
@@ -4122,7 +6401,7 @@ public:
                                             slotErrors[worker]=std::current_exception();
                                         }
                                     };
-                                    phasePoolV5.run(jacWorkers,runPhases);
+                                    runPoolOrSerial(jacWorkers,runPhases);
                                     for(const auto& err:slotErrors)if(err)std::rethrow_exception(err);
                                     for(unsigned s=0u;s<14u;++s) {
                                         if(slotMode[s]!=2u)continue;
@@ -4205,7 +6484,7 @@ public:
                                         slotErrors[worker]=std::current_exception();
                                     }
                                 };
-                                phasePoolV5.run(jacWorkers,runJac);
+                                runPoolOrSerial(jacWorkers,runJac);
                                 for(unsigned i=0;i<warmEntryCount;++i)warmEntries[i]->markWarmedRange(warmRanges[i].first,warmRanges[i].second);
                                 for(const auto& err:slotErrors)if(err)std::rethrow_exception(err);
                             }
@@ -4267,6 +6546,23 @@ public:
                 }
             }
             if(!complete)break;
+            if(checkAnalyticJac&&analyticJacOk) {
+                static std::atomic<unsigned> printed{0u};
+                if(printed.fetch_add(1u,std::memory_order_relaxed)<16u) {
+                    double rel[7]{};
+                    for(unsigned cIdx=0u;cIdx<7u;++cIdx) {
+                        double err2=0.0,ref2=0.0;
+                        for(unsigned j=0u;j<count;++j) {
+                            const double d=analyticJacCheck[cIdx][j]-jacobian[cIdx][j];
+                            err2+=d*d;ref2+=jacobian[cIdx][j]*jacobian[cIdx][j];
+                        }
+                        rel[cIdx]=ref2>0.0?std::sqrt(err2/ref2):std::sqrt(err2);
+                    }
+                    std::fprintf(stderr,"ANALYTIC_JAC_CHECK iter=%u rel=[%.2e, %.2e, %.2e, %.2e, %.2e, %.2e, %.2e]\n",
+                        iteration,rel[0],rel[1],rel[2],rel[3],rel[4],rel[5],rel[6]);
+                    std::fflush(stderr);
+                }
+            }
             Shape lowerStep{},upperStep{};
             for(unsigned i=0;i<7;++i){lowerStep[i]=lower[i]-current[i];upperStep[i]=upper[i]-current[i];}
             bool accepted=false;
@@ -4276,7 +6572,9 @@ public:
                 Shape delta{};if(!boxStep(jacobian,residual,lowerStep,upperStep,damping,delta,&profile))break;
                 auto candidate=current;for(unsigned i=0;i<7;++i)candidate[i]=std::clamp(current[i]+delta[i],lower[i],upper[i]);
                 candidate=squared(quantize(geometry(candidate)));if(exactCoordinates(candidate,current))break;
-                std::vector<double> candidateResidual;const auto fit=solve(geometry(candidate),branch,&candidateResidual);
+                std::vector<double> candidateResidual;
+                const Shape candGeom=geometry(candidate);
+                const auto fit=solve(candGeom,branch,&candidateResidual);
                 if(fit)record(selected,geometry(candidate),branch,*fit);
                 if(fit&&fit->cost<local->cost) {
                     const double gain=local->cost-fit->cost;
@@ -4379,6 +6677,7 @@ public:
             const auto* ground=calibration(cutoff);if(!ground)break;
             auto residual=data;for(unsigned j=0;j<count;++j)residual[j]-=ground->amplitude*ground->wave[j];
             for(unsigned branch=0;branch<2;++branch) {
+                if(branch==0&&selected.branch==0&&explainedWithinBound())continue;
                 if(branch==1&&!alternateBranchPossible())continue;
                 if(branch==1&&extremeCloseRange&&startIdx>0u&&
                    (!std::isfinite(selected.fit.cost)||selected.fit.cost/variance>15.0*effectiveResidualBound))continue;
@@ -4516,23 +6815,233 @@ public:
                         uniqueResults[uIdx]={true,std::move(raw),norm2};
                     };
                     const auto tRank0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
-                    const unsigned rankWorkers=regionalOperator==RegionalOperator::ConicFastV5&&nearestArith
-                        ?std::min(ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5),static_cast<unsigned>(uniqueShapes.size())):1u;
-                    if(rankWorkers>=2&&phasePoolV5.syncEnvironment()) {
-                        std::atomic<std::size_t> nextU{0};
-                        const auto rankWork=[&](unsigned) noexcept {
-                            if(p.width<=128u&&p.height<=128u) {
-                                std::array<double,128> xP{},yP{};
-                                while(true){const auto u=nextU.fetch_add(1,std::memory_order_relaxed);if(u>=uniqueShapes.size())break;evalUnique(u,xP.data(),yP.data());}
+                    const bool canPhaseBatchRank=!exactCalibration&&regionalOperator==RegionalOperator::ConicFastV5&&
+                        useFastSum&&p.width<=128u&&p.height<=128u;
+                    if(canPhaseBatchRank) {
+                        struct RankDynJob {std::size_t uIdx=0;RayPath ray{};};
+                        std::vector<RankDynJob> dynRank;
+                        dynRank.reserve(uniqueShapes.size());
+                        for(std::size_t u=0u;u<uniqueShapes.size();++u) {
+                            const auto& q=uniqueShapes[u];
+                            const auto ray=path(q,branch);if(!ray)continue;
+                            if(ray->stationary) {
+                                const auto direction=photonAtState(*ray,0.0);if(!(direction.x>0))continue;
+                                auto raw=optics.staticSourceRaw({{q[0],q[1],q[4],q[5]}});
+                                project(raw,optics.nuisance);
+                                const double norm2=inner(raw,raw);
+                                if(norm2>128*epsilon)uniqueResults[u]={true,std::move(raw),norm2};
                             } else {
-                                std::vector<double> xP(p.width,0.0),yP(p.height,0.0);
-                                while(true){const auto u=nextU.fetch_add(1,std::memory_order_relaxed);if(u>=uniqueShapes.size())break;evalUnique(u,xP.data(),yP.data());}
+                                dynRank.push_back({u,*ray});
                             }
-                        };
-                        phasePoolV5.run(rankWorkers,rankWork);
+                        }
+                        if(!dynRank.empty()) {
+                            const double invSigmaR=1.0/sigma,pitchR=p.pixelPitchRad,invPitchR=1.0/pitchR;
+                            const auto& quinticRTbl=gaussianPrimQuinticV5();
+                            const unsigned effMaxW=ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5);
+                            const unsigned workers=(effMaxW>=2u&&phasePoolV5.syncEnvironment())
+                                ?std::min(effMaxW,count):1u;
+                            constexpr std::size_t kRChunk=12u;
+                            // Reorder dynRank so proposals sharing identical (q[0..3]) rays sit adjacent
+                            // inside the same chunk and reuse photonAtState + fastAtanV5.
+                            std::stable_sort(dynRank.begin(),dynRank.end(),[&](const RankDynJob& a,const RankDynJob& b) {
+                                const auto& qa=uniqueShapes[a.uIdx];
+                                const auto& qb=uniqueShapes[b.uIdx];
+                                for(unsigned i=0u;i<4u;++i){if(qa[i]!=qb[i])return qa[i]<qb[i];}
+                                return false;
+                            });
+                            const std::size_t nDynR=dynRank.size();
+                            std::vector<std::size_t> rayRepR(nDynR,0u);
+                            for(std::size_t d=0u;d<nDynR;++d) {
+                                rayRepR[d]=d;
+                                if(d>0u) {
+                                    const auto& qp=uniqueShapes[dynRank[d-1u].uIdx];
+                                    const auto& qc=uniqueShapes[dynRank[d].uIdx];
+                                    if(exactScalar(qp[0],qc[0])&&exactScalar(qp[1],qc[1])&&
+                                       exactScalar(qp[2],qc[2])&&exactScalar(qp[3],qc[3]))
+                                        rayRepR[d]=rayRepR[d-1u];
+                                }
+                            }
+                            std::vector<double> dynRaw(nDynR*count,0.0);
+                            std::vector<std::atomic<unsigned char>> dFailR(nDynR);
+                            for(std::size_t d=0u;d<nDynR;++d)dFailR[d].store(0u,std::memory_order_relaxed);
+                            std::atomic<unsigned> nextJ{0u};
+                            const double invFreqCntR=1.0/(c.frequencyHz*static_cast<double>(count));
+                            const double invExpR=1.0/static_cast<double>(p.exposureSamples);
+                            const double halfSubDtR=0.5*p.integrationTimeS*invExpR;
+                            // Phase-outer parallel sweep: ONE barrier, L1/L2-resident phaseBaseWm[j] + P2D flat collapse + sparse delta!
+                            const auto runRPhases=[&](unsigned) noexcept {
+                                const auto fillAxisR=[&](double* prob,int i0,int i1,unsigned dim,double centre,double extent,
+                                    double /*rMin*/,double /*rMax*/,unsigned& outFc0,unsigned& outFc1,double& outFlatV) noexcept {
+                                    outFc0=dim;outFc1=0u;outFlatV=0.0;
+                                    if(i0>i1)return;
+                                    const double stepZ=pitchR*invSigmaR;
+                                    const double startEdge=(static_cast<double>(i0)-0.5*dim)*pitchR;
+                                    if(extent==0.0) {
+                                        double z=(startEdge-centre)*invSigmaR;
+                                        double prevCdf=quinticRTbl.evalCdf(z);
+                                        for(int idx=i0;idx<=i1;++idx) {
+                                            z+=stepZ;
+                                            const double cHi=quinticRTbl.evalCdf(z);
+                                            prob[static_cast<unsigned>(idx)]=cHi>prevCdf?(cHi-prevCdf):0.0;
+                                            prevCdf=cHi;
+                                        }
+                                    } else {
+                                        const double a=centre-.5*extent,b=centre+.5*extent;
+                                        const double invExt=1.0/extent;
+                                        const double maxSpan=std::min(extent,pitchR);
+                                        const double scaleS=sigma*invExt;
+                                        const double flatProb=maxSpan*invExt;
+                                        outFlatV=flatProb;
+                                        double za=(startEdge-a)*invSigmaR;
+                                        double zb=(startEdge-b)*invSigmaR;
+                                        double prevInt=quinticRTbl.evalDiff(za,zb);
+                                        for(int idx=i0;idx<=i1;++idx) {
+                                            const unsigned u=static_cast<unsigned>(idx);
+                                            const double zaHi=za+stepZ,zbHi=zb+stepZ;
+                                            if(za>=9.5&&zbHi<=-9.5) {
+                                                prob[u]=flatProb;
+                                                prevInt=zaHi;
+                                                if(u<outFc0)outFc0=u;
+                                                outFc1=u+1u;
+                                            } else {
+                                                const double intHi=quinticRTbl.evalDiff(zaHi,zbHi);
+                                                const double diff=(intHi-prevInt)*scaleS;
+                                                prob[u]=diff<=0.0?0.0:(diff>=flatProb?flatProb:diff);
+                                                prevInt=intHi;
+                                            }
+                                            za=zaHi;zb=zbHi;
+                                        }
+                                    }
+                                };
+                                alignas(32) double xPBuf[kRChunk][128]{};
+                                alignas(32) double yPBuf[kRChunk][128]{};
+                                while(true) {
+                                    const unsigned jStart=nextJ.fetch_add(8u,std::memory_order_relaxed);
+                                    if(jStart>=count)break;
+                                    const unsigned jEnd=std::min(count,jStart+8u);
+                                    for(unsigned j=jStart;j<jEnd;++j) {
+                                        const bool usePhaseFast=sourceWaveOpticsV5->hasPhaseDeltaFast(j);
+                                        const double jBaseTime=measured.exposureStartTimeS+(static_cast<double>(j)+0.5)*invFreqCntR+halfSubDtR-measured.timeS;
+                                        for(std::size_t cBegin=0u;cBegin<nDynR;cBegin+=kRChunk) {
+                                            const std::size_t cLen=std::min(kRChunk,nDynR-cBegin);
+                                            double phaseAcc[kRChunk]{};
+                                            for(unsigned ek=0u;ek<p.exposureSamples;++ek) {
+                                                const std::size_t ti=static_cast<std::size_t>(j)*p.exposureSamples+ek;
+                                                const double relTime=jBaseTime+p.integrationTimeS*((static_cast<double>(ek)+0.5)*invExpR-0.5);
+                                                unsigned batchK[kRChunk];
+                                                const double* xPtrs[kRChunk];
+                                                const double* yPtrs[kRChunk];
+                                                int sCol0[kRChunk],sCol1[kRChunk],sRow0[kRChunk],sRow1[kRChunk];
+                                                unsigned nAct=0u;
+                                                unsigned uCol0=p.width,uCol1=0u,uRow0=p.height,uRow1=0u;
+                                                double cachedRx[kRChunk]{},cachedRy[kRChunk]{};
+                                                unsigned char cachedRayOk[kRChunk]{};
+                                                for(std::size_t k=0u;k<cLen;++k) {
+                                                    const std::size_t d=cBegin+k;
+                                                    if(dFailR[d].load(std::memory_order_relaxed))continue;
+                                                    const auto& job=dynRank[d];
+                                                    const auto& q=uniqueShapes[job.uIdx];
+                                                    double rx=0.0,ry=0.0;
+                                                    if(rayRepR[d]>=cBegin&&rayRepR[d]<d) {
+                                                        const std::size_t rk=rayRepR[d]-cBegin;
+                                                        if(!cachedRayOk[rk]){dFailR[d].store(1u,std::memory_order_relaxed);continue;}
+                                                        rx=cachedRx[rk];ry=cachedRy[rk];
+                                                    } else {
+                                                        const auto dir=photonAtState(job.ray,relTime);
+                                                        if(!(dir.x>0)){cachedRayOk[k]=0u;dFailR[d].store(1u,std::memory_order_relaxed);continue;}
+                                                        const double invDx=1.0/dir.x;
+                                                        rx=fastAtanV5(dir.y*invDx);ry=fastAtanV5(dir.z*invDx);
+                                                        cachedRx[k]=rx;cachedRy[k]=ry;cachedRayOk[k]=1u;
+                                                    }
+                                                    const double xMin=rx-.5*q[4]-9*sigma,xMax=rx+.5*q[4]+9*sigma;
+                                                    int col0=std::max(0,static_cast<int>(std::floor(xMin*invPitchR+.5*p.width))-1);
+                                                    int col1=std::min(static_cast<int>(p.width)-1,static_cast<int>(std::ceil(xMax*invPitchR+.5*p.width)));
+                                                    const double yMin=ry-.5*q[5]-9*sigma,yMax=ry+.5*q[5]+9*sigma;
+                                                    int row0=std::max(0,static_cast<int>(std::floor(yMin*invPitchR+.5*p.height))-1);
+                                                    int row1=std::min(static_cast<int>(p.height)-1,static_cast<int>(std::ceil(yMax*invPitchR+.5*p.height)));
+                                                    if(!sourceWaveOpticsV5->intersectActiveBounds(ti,col0,col1,row0,row1))continue;
+                                                    unsigned fc0=0u,fc1=0u,fr0=0u,fr1=0u;
+                                                    double flatX=0.0,flatY=0.0;
+                                                    fillAxisR(xPBuf[k],col0,col1,p.width,rx,q[4],xMin,xMax,fc0,fc1,flatX);
+                                                    fillAxisR(yPBuf[k],row0,row1,p.height,ry,q[5],yMin,yMax,fr0,fr1,flatY);
+                                                    if(usePhaseFast&&((fc1>fc0+6u)&&(fr1>fr0+4u))) {
+                                                        double subV=0.0;
+                                                        if(!sourceWaveOpticsV5->evalPhaseSubFastV5(j,ek,xPBuf[k],yPBuf[k],
+                                                            static_cast<unsigned>(col0),static_cast<unsigned>(col1+1),
+                                                            static_cast<unsigned>(row0),static_cast<unsigned>(row1+1),
+                                                            fc0,fc1,flatX,fr0,fr1,flatY,subV)) {
+                                                            dFailR[d].store(1u,std::memory_order_relaxed);
+                                                        } else {
+                                                            phaseAcc[k]+=subV;
+                                                        }
+                                                        for(int ci=col0;ci<=col1;++ci)xPBuf[k][static_cast<unsigned>(ci)]=0.0;
+                                                        for(int ri=row0;ri<=row1;++ri)yPBuf[k][static_cast<unsigned>(ri)]=0.0;
+                                                        continue;
+                                                    }
+                                                    batchK[nAct]=static_cast<unsigned>(k);
+                                                    xPtrs[nAct]=xPBuf[k];yPtrs[nAct]=yPBuf[k];
+                                                    sCol0[nAct]=col0;sCol1[nAct]=col1;sRow0[nAct]=row0;sRow1[nAct]=row1;
+                                                    ++nAct;
+                                                    const unsigned uc0=static_cast<unsigned>(col0),uc1=static_cast<unsigned>(col1+1);
+                                                    const unsigned ur0=static_cast<unsigned>(row0),ur1=static_cast<unsigned>(row1+1);
+                                                    if(uc0<uCol0)uCol0=uc0;
+                                                    if(uc1>uCol1)uCol1=uc1;
+                                                    if(ur0<uRow0)uRow0=ur0;
+                                                    if(ur1>uRow1)uRow1=ur1;
+                                                }
+                                                if(nAct>0u) {
+                                                    double subVals[kRChunk]{};
+                                                    if(!sourceWaveOpticsV5->addSampleRangeBatchFastV5(xPtrs,yPtrs,nAct,uCol0,uCol1,uRow0,uRow1,ti,subVals,sCol0,sCol1)) {
+                                                        for(unsigned ai=0u;ai<nAct;++ai)dFailR[cBegin+batchK[ai]].store(1u,std::memory_order_relaxed);
+                                                    } else {
+                                                        for(unsigned ai=0u;ai<nAct;++ai)phaseAcc[batchK[ai]]+=subVals[ai];
+                                                    }
+                                                    for(unsigned ai=0u;ai<nAct;++ai) {
+                                                        const unsigned k=batchK[ai];
+                                                        for(int ci=sCol0[ai];ci<=sCol1[ai];++ci)xPBuf[k][static_cast<unsigned>(ci)]=0.0;
+                                                        for(int ri=sRow0[ai];ri<=sRow1[ai];++ri)yPBuf[k][static_cast<unsigned>(ri)]=0.0;
+                                                    }
+                                                }
+                                            }
+                                            for(std::size_t k=0u;k<cLen;++k)dynRaw[(cBegin+k)*count+j]=phaseAcc[k];
+                                        }
+                                    }
+                                }
+                            };
+                            runPoolOrSerial(workers,runRPhases);
+                            for(std::size_t d=0u;d<nDynR;++d) {
+                                if(dFailR[d].load(std::memory_order_relaxed))continue;
+                                const double* src=dynRaw.data()+d*count;
+                                std::vector<double> raw(count,0.0);
+                                double prev=0.0;
+                                for(unsigned j=0u;j<count;++j) {
+                                    prev+=alpha*(src[j]-prev);
+                                    raw[j]=prev;
+                                }
+                                project(raw,optics.nuisance);
+                                const double norm2=inner(raw,raw);
+                                if(norm2>128*epsilon)uniqueResults[dynRank[d].uIdx]={true,std::move(raw),norm2};
+                            }
+                        }
                     } else {
-                        std::vector<double> xP(p.width,0.0),yP(p.height,0.0);
-                        for(std::size_t u=0;u<uniqueShapes.size();++u)evalUnique(u,xP.data(),yP.data());
+                        const unsigned rankWorkers=regionalOperator==RegionalOperator::ConicFastV5&&nearestArith
+                            ?std::min(ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5),static_cast<unsigned>(uniqueShapes.size())):1u;
+                        if(rankWorkers>=2&&phasePoolV5.syncEnvironment()) {
+                            std::atomic<std::size_t> nextU{0};
+                            const auto rankWork=[&](unsigned) noexcept {
+                                if(p.width<=128u&&p.height<=128u) {
+                                    std::array<double,128> xP{},yP{};
+                                    while(true){const auto u=nextU.fetch_add(1,std::memory_order_relaxed);if(u>=uniqueShapes.size())break;evalUnique(u,xP.data(),yP.data());}
+                                } else {
+                                    std::vector<double> xP(p.width,0.0),yP(p.height,0.0);
+                                    while(true){const auto u=nextU.fetch_add(1,std::memory_order_relaxed);if(u>=uniqueShapes.size())break;evalUnique(u,xP.data(),yP.data());}
+                                }
+                            };
+                            phasePoolV5.run(rankWorkers,rankWork);
+                        } else {
+                            std::vector<double> xP(p.width,0.0),yP(p.height,0.0);
+                            for(std::size_t u=0;u<uniqueShapes.size();++u)evalUnique(u,xP.data(),yP.data());
+                        }
                     }
                     if(profile.enabled) {
                         profile.calls[LocalProfile::Prepare]+=uniqueShapes.size();
@@ -4586,7 +7095,6 @@ public:
         }
         return selected;
     }
-    struct Information {double capture=0,first=0,last=0,readRate=0,firstState=0,lastState=0;};
     bool evaluateInfoSlotV5(const Shape& shape,const Trajectory& traj,const Ground& ground,const Fit& fit,
         const std::vector<double>* fullPtrVec,const std::vector<double>* groundSubVec,
         const conic_moments_v4::Bank* bankPtr,conic_moments_v4::FieldWorkspace& workspace,
@@ -4714,10 +7222,11 @@ public:
         return true;
     }
 
-    std::optional<Information> information(const Shape& q,unsigned branch,const Fit& fit) {
-        LocalTimer timer(&profile,LocalProfile::Information);
-        BasisView baseView;if(!basisView(q,branch,baseView))return std::nullopt;
-        std::array<std::vector<double>,2> amplitude{{*baseView.proj0,*baseView.proj1}};
+    std::optional<Information> finalizeInformationFromPreds(
+        const Shape& q,unsigned branch,const std::vector<double>& baseProj0,const std::vector<double>& baseProj1,
+        const std::array<Shape,14>& slotShapes,const std::array<double,7>& coordDivisor,
+        const std::array<const Trajectory*,14>& slotTrajs,const std::array<std::vector<double>,14>& slotPreds) {
+        std::array<std::vector<double>,2> amplitude{{baseProj0,baseProj1}};
         for(unsigned colIdx=0;colIdx<2;++colIdx) {
             auto& column=amplitude[colIdx];
             if(colIdx==1) {
@@ -4729,9 +7238,521 @@ public:
             const double length=std::sqrt(inner(column,column));if(!(length>128*epsilon))return std::nullopt;
             for(auto& value:column)value/=length;
         }
-        const Shape current=squared(q);
         std::array<std::vector<double>,7> jacobian;Shape norms{};
         std::array<std::array<V,7>,6> target{};
+        for(unsigned coordinate=0;coordinate<7;++coordinate) {
+            const auto& gp=slotShapes[2*coordinate];
+            const auto& gm=slotShapes[2*coordinate+1];
+            const double divisor=coordDivisor[coordinate];
+            if(!(divisor>0))return std::nullopt;
+            const double* aPtr=slotPreds[2*coordinate].data();
+            const double* bPtr=slotPreds[2*coordinate+1].data();
+            jacobian[coordinate].resize(count);
+            for(unsigned j=0;j<count;++j)jacobian[coordinate][j]=(aPtr[j]-bPtr[j])/divisor;
+            for(unsigned pass=0;pass<2;++pass)for(const auto& column:amplitude) {
+                const double coefficient=inner(jacobian[coordinate],column);
+                for(unsigned j=0;j<count;++j)jacobian[coordinate][j]-=coefficient*column[j];
+            }
+            double sum2=0.,maxAbs=0.;
+            for(const auto value:jacobian[coordinate]) {
+                const double av=std::abs(value);
+                if(av>maxAbs)maxAbs=av;
+                sum2+=av*av;
+            }
+            if(maxAbs>0.) {
+                if(maxAbs>1e-150&&maxAbs<1e150)norms[coordinate]=std::sqrt(sum2);
+                else {
+                    double scaled=0.;
+                    for(const auto value:jacobian[coordinate]){const double t=value/maxAbs;scaled+=t*t;}
+                    norms[coordinate]=maxAbs*std::sqrt(scaled);
+                }
+            } else norms[coordinate]=0.;
+            if(!std::isfinite(norms[coordinate]))return std::nullopt;
+            if(norms[coordinate]==0)norms[coordinate]=1;
+            if(coordinate<4) {
+                const Trajectory* tp=slotTrajs[2*coordinate];
+                const Trajectory* tm=slotTrajs[2*coordinate+1];
+                std::optional<RayPath> rpOpt,rmOpt;
+                const RayPath* rp=tp?&tp->path:((rpOpt=path(gp,branch))?&*rpOpt:nullptr);
+                const RayPath* rm=tm?&tm->path:((rmOpt=path(gm,branch))?&*rmOpt:nullptr);
+                if(!rp||!rm)return std::nullopt;
+                target[0][coordinate]=scale(subtract(directionAt(*rp,measured.measurementTimeS-measured.timeS),directionAt(*rm,measured.measurementTimeS-measured.timeS)),1/divisor);
+                target[1][coordinate]=scale(subtract(photonAtState(*rp,first-measured.timeS),photonAtState(*rm,first-measured.timeS)),1/divisor);
+                target[2][coordinate]=scale(subtract(photonAtState(*rp,last-measured.timeS),photonAtState(*rm,last-measured.timeS)),1/divisor);
+                target[3][coordinate]=scale(subtract(rp->readDerivative,rm->readDerivative),1/divisor);
+                target[4][coordinate]=scale(subtract(directionAt(*rp,first-measured.timeS),directionAt(*rm,first-measured.timeS)),1/divisor);
+                target[5][coordinate]=scale(subtract(directionAt(*rp,last-measured.timeS),directionAt(*rm,last-measured.timeS)),1/divisor);
+            }
+        }
+        (void)q;
+        std::array<Shape,7> gram{},vectors{};
+        double trace=0;
+        for(unsigned i=0;i<7;++i) {
+            vectors[i][i]=1;
+            for(unsigned j=0;j<7;++j)gram[i][j]=inner(jacobian[i],jacobian[j])/(norms[i]*norms[j]);
+            trace+=gram[i][i];
+        }
+        for(unsigned sweep=0;sweep<64;++sweep) {
+            bool changed=false;
+            for(unsigned a=0;a<7;++a)for(unsigned b=a+1;b<7;++b) {
+                const double off=gram[a][b];if(std::abs(off)<=32*epsilon*std::sqrt(std::abs(gram[a][a]*gram[b][b])))continue;
+                const double tau=(gram[b][b]-gram[a][a])/(2*off);
+                const double tangent=std::copysign(1.,tau)/(std::abs(tau)+std::hypot(1.,tau));
+                const double cosine=1/std::sqrt(1+tangent*tangent),sine=tangent*cosine;
+                const double aa=gram[a][a],bb=gram[b][b];gram[a][a]=aa-tangent*off;gram[b][b]=bb+tangent*off;gram[a][b]=gram[b][a]=0;
+                for(unsigned k=0;k<7;++k)if(k!=a&&k!=b) {
+                    const double ka=gram[k][a],kb=gram[k][b];gram[k][a]=gram[a][k]=cosine*ka-sine*kb;gram[k][b]=gram[b][k]=sine*ka+cosine*kb;
+                }
+                for(unsigned k=0;k<7;++k) {
+                    const double ka=vectors[k][a],kb=vectors[k][b];vectors[k][a]=cosine*ka-sine*kb;vectors[k][b]=sine*ka+cosine*kb;
+                }
+                changed=true;
+            }
+            if(!changed)break;
+        }
+        const double rankTolerance=128*epsilon*trace;
+        std::array<double,6> values{};
+        for(unsigned modeIdx=0;modeIdx<7;++modeIdx) {
+            const double eigenvalue=gram[modeIdx][modeIdx];if(!std::isfinite(eigenvalue)||eigenvalue<-rankTolerance)return std::nullopt;
+            for(unsigned epoch=0;epoch<6;++epoch) {
+                V projection{};
+                for(unsigned i=0;i<7;++i)projection=add(projection,scale(target[epoch][i],vectors[i][modeIdx]/norms[i]));
+                const double magnitude=dot(projection,projection);
+                if(eigenvalue<=rankTolerance) {if(magnitude!=0)return std::nullopt;}
+                else values[epoch]+=variance*magnitude/eigenvalue;
+            }
+        }
+        for(unsigned epoch=0;epoch<6;++epoch)if(epoch!=3)for(unsigned i=0;i<4;++i)
+            values[epoch]+=dot(target[epoch][i],target[epoch][i])*angularLattice*angularLattice/12;
+        if(!std::all_of(values.begin(),values.end(),[](double x){return std::isfinite(x)&&x>=0;})||values[0]<=0)return std::nullopt;
+        return Information{values[0],values[1],values[2],values[3],values[4],values[5]};
+    }
+
+    struct InfoBatchItemV5 {
+        double cutoff=0.0;
+        Fit fit{};
+        const std::vector<double>* baseProj0=nullptr;
+    };
+
+    bool evaluateAnalyticInformationBatchV5(const Shape& geomShape,unsigned branch,const Trajectory* baseTraj,
+        const std::vector<InfoBatchItemV5>& items,
+        std::vector<std::optional<Information>>& outInfos,
+        std::vector<unsigned char>& outHandled) {
+        const std::size_t mCount=items.size();
+        if(mCount==0u||mCount>128u||exactCalibration||regionalOperator!=RegionalOperator::ConicFastV5||
+           !certifiedArithmeticV2()||!baseTraj||baseTraj->path.stationary||
+           !colReticleV5Ptr||!colReticleV5Ptr->ready||!sourceWaveOpticsV5||!sourceWaveOpticsV5->eligibleOptics()||
+           p.width>128u||p.height>128u)return false;
+        const double minExtent=p.pixelPitchRad/32.0;
+        const bool pointZero=(geomShape[4]==0.0&&geomShape[5]==0.0);
+        if(!pointZero&&!(geomShape[4]>=minExtent&&geomShape[5]>=minExtent))return false;
+        const std::size_t samples=static_cast<std::size_t>(count)*p.exposureSamples;
+        if(baseTraj->x.size()!=samples||baseTraj->subexposureSource.size()!=samples)return false;
+
+        const Shape baseSquared=squared(geomShape);
+        const Shape dummyLo{{-halfX,-halfY,-halfX,-halfY,0.0,0.0,low}};
+        const Shape dummyHi{{halfX,halfY,halfX,halfY,4*halfX*halfX,4*halfY*halfY,high}};
+        RayPartialsV5 rayPartials{};
+        if(!computeRayPartialsV5(baseSquared,branch,dummyLo,dummyHi,false,rayPartials))return false;
+        for(unsigned coord=4u;coord<6u;++coord) {
+            const double step=pixelArea/1024.0;
+            auto plus=baseSquared,minus=baseSquared;
+            plus[coord]+=step;minus[coord]=std::max(0.0,minus[coord]-step);
+            if(!(plus[coord]>minus[coord])||!valid(geometry(plus))||!valid(geometry(minus)))return false;
+        }
+        std::array<std::array<V,7>,6> infoTarget{};
+        buildInfoTargetFromRayPartialsV5(rayPartials,infoTarget);
+
+        // Precompute full-frame cutoff derivatives in parallel across all distinct item cutoffs.
+        std::vector<double> cutList;
+        cutList.reserve(mCount);
+        for(std::size_t m=0u;m<mCount;++m)cutList.push_back(items[m].cutoff);
+        prepareGroundDerivsBatchV5(cutList);
+        std::vector<const GroundDerivCache*> gDerivs(mCount,nullptr);
+        std::vector<unsigned char> itemMode(mCount,0u); // 0=sky, 1=pureGroundInside, 2=straddle/clipped, 3=invalid
+        std::vector<std::size_t> straddleItems;
+        straddleItems.reserve(mCount);
+        const double sigma=p.psfSigmaRad,margin=9.0*sigma;
+        const double fLeft=std::max(-1.55,-halfX-margin),fRight=std::min(1.55,halfX+margin);
+        const double fBottom=std::max(-1.55,-halfY-margin),fTop=std::min(1.55,halfY+margin);
+        const double wBox=geomShape[4],hBox=geomShape[5],halfW=0.5*wBox,halfH=0.5*hBox;
+        bool allInsideField=true;
+        if(!pointZero) {
+            for(std::size_t ti=0u;ti<samples;++ti) {
+                const double xi=baseTraj->x[ti],yi=baseTraj->y[ti];
+                if(xi-halfW<fLeft||xi+halfW>fRight||yi-halfH<fBottom||yi+halfH>fTop){allInsideField=false;break;}
+            }
+        }
+        const double dCutStep=cutStep/1024.0;
+        for(std::size_t m=0u;m<mCount;++m) {
+            const double cut=items[m].cutoff;
+            const double cp=std::min(high,cut+dCutStep),cm=std::max(low,cut-dCutStep);
+            if(!(cp>cm)||!items[m].baseProj0){itemMode[m]=3u;continue;}
+            if(!modeCache) {
+                if(!calibration(cut)||!calibration(cp)||!calibration(cm)){itemMode[m]=3u;continue;}
+            }
+            const auto* gd=getOrComputeGroundDerivV5(cut);
+            if(!gd||gd->dWave.size()!=count){itemMode[m]=3u;continue;}
+            gDerivs[m]=gd;
+            if(pointZero||baseTraj->minimumLevel>=cut) {
+                itemMode[m]=0u;
+            } else if(baseTraj->maximumLevel<cut&&allInsideField) {
+                itemMode[m]=1u;
+            } else {
+                itemMode[m]=2u;
+                straddleItems.push_back(m);
+            }
+        }
+        // Re-resolve GroundDerivCache pointers after all LRU insertions.
+        for(std::size_t m=0u;m<mCount;++m) {
+            if(itemMode[m]==3u)continue;
+            gDerivs[m]=nullptr;
+            for(const auto& e:groundDerivCacheV5)if(exactScalar(e.cutoff,items[m].cutoff)){gDerivs[m]=&e;break;}
+            if(!gDerivs[m])itemMode[m]=3u;
+        }
+
+        const auto nativeForward=unit(forward),nativeUp=unit(up);
+        auto nativeRight=unit(cross(nativeForward,nativeUp));
+        if(norm(nativeRight)<.5)nativeRight=unit(cross(nativeForward,std::abs(nativeForward.z)<.9?V{0,0,1}:V{0,1,0}));
+        const auto nativeVertical=unit(cross(nativeRight,nativeForward));
+        const double aa=dot(nativeForward,nativeUp),bb=dot(nativeRight,nativeUp),cc=dot(nativeVertical,nativeUp);
+        const auto eligible=[&](double rL,double rR,double rB,double rT) noexcept {
+            const double lE=std::max(fLeft,rL),rE=std::min(fRight,rR);
+            const double bE=std::max(fBottom,rB),tE=std::min(fTop,rT);
+            if(!(rE>lE)||!(tE>bE))return true;
+            const double maxTx=std::max(std::abs(std::tan(lE)),std::abs(std::tan(rE)));
+            const double maxTy=std::max(std::abs(std::tan(bE)),std::abs(std::tan(tE)));
+            const double maxN=std::nextafter(std::abs(aa)+std::nextafter(std::abs(bb)*maxTx,infinity),infinity);
+            return std::nextafter(cc,-infinity)>std::nextafter(maxN*maxTy,infinity);
+        };
+        const double areaScale=(wBox*hBox)/pixelArea;
+        const double invArea=1.0/pixelArea;
+        const double inv4W=pointZero?0.0:(1.0/(4.0*wBox)),inv4H=pointZero?0.0:(1.0/(4.0*hBox));
+        const double dAreaDsw=pointZero?0.0:(hBox/(2.0*wBox*pixelArea)),dAreaDsh=pointZero?0.0:(wBox/(2.0*hBox*pixelArea));
+        const double halfSubDt=0.5*p.integrationTimeS/static_cast<double>(p.exposureSamples);
+        const double invFreqCount=1.0/(c.frequencyHz*static_cast<double>(count));
+        const double invExp=1.0/static_cast<double>(p.exposureSamples);
+        const double panelCap=std::max(p.pixelPitchRad,2.5*sigma);
+
+        const std::size_t nStrad=straddleItems.size();
+        std::vector<double> subDv(6u*samples,0.0);
+        std::vector<double> subDu(nStrad*7u*samples,0.0);
+        const unsigned maxW=ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5);
+        const unsigned workers=(maxW>=2u&&phasePoolV5.syncEnvironment())?maxW:1u;
+        std::atomic<std::size_t> nextTi{0u};
+        std::atomic<bool> failed{false};
+        const auto runTi=[&](unsigned) noexcept {
+            const unsigned w=p.width,h=p.height;
+            alignas(32) double xP[128]{},dXc[128]{},dXs[128]{};
+            alignas(32) double yP[128]{},dYc[128]{},dYs[128]{};
+            alignas(32) double xPhi0[128]{},xPhi1[128]{},yPhi0[128]{},yPhi1[128]{};
+            alignas(32) double tmpX[128]{},tmpY[128]{};
+            alignas(32) double rowDotX0[128]{},rowDotX1[128]{},colDotY0[128]{},colDotY1[128]{};
+            while(!failed.load(std::memory_order_relaxed)) {
+                const std::size_t tiStart=nextTi.fetch_add(32u,std::memory_order_relaxed);
+                if(tiStart>=samples)break;
+                const std::size_t tiEnd=std::min(samples,tiStart+32u);
+                for(std::size_t ti=tiStart;ti<tiEnd;++ti) {
+                const unsigned j=static_cast<unsigned>(ti/p.exposureSamples);
+                const unsigned k=static_cast<unsigned>(ti%p.exposureSamples);
+                const double relTime=measured.exposureStartTimeS+(static_cast<double>(j)+0.5)*invFreqCount+
+                    p.integrationTimeS*((static_cast<double>(k)+0.5)*invExp-0.5)+halfSubDt-measured.timeS;
+                double dxDq[4],dyDq[4];
+                rayPositionPartialsAtTimeV5(baseTraj->path,rayPartials,relTime,halfSubDt,dxDq,dyDq);
+
+                const double xi=baseTraj->x[ti],yi=baseTraj->y[ti];
+                unsigned xc0=w,xc1=0u,yr0=h,yr1=0u;
+                unsigned fc0=w,fc1=0u,fr0=h,fr1=0u;
+                double flatX=0.0,flatDXs=0.0,flatY=0.0,flatDYs=0.0;
+                fillAxisProbAndDerivV5(xi,wBox,w,xP,dXc,dXs,xc0,xc1,&fc0,&fc1,&flatX,&flatDXs);
+                fillAxisProbAndDerivV5(yi,hBox,h,yP,dYc,dYs,yr0,yr1,&fr0,&fr1,&flatY,&flatDYs);
+                double dSdx=0.0,dSdy=0.0,dSdsw=0.0,dSdsh=0.0;
+                if(xc0<xc1&&yr0<yr1) {
+                    const bool okI=(fc1>fc0+6u&&fr1>fr0+4u&&sourceWaveOpticsV5->hasPhaseDeltaFast(j))
+                        ?sourceWaveOpticsV5->addPhaseJac4FastV5(j,k,xP,dXc,dXs,yP,dYc,dYs,xc0,xc1,yr0,yr1,
+                            fc0,fc1,flatX,flatDXs,fr0,fr1,flatY,flatDYs,dSdx,dSdy,dSdsw,dSdsh)
+                        :sourceWaveOpticsV5->addSampleRangeJac4FastV5(xP,dXc,dXs,yP,dYc,dYs,xc0,xc1,yr0,yr1,ti,dSdx,dSdy,dSdsw,dSdsh);
+                    if(!okI) {
+                        failed.store(true,std::memory_order_relaxed);break;
+                    }
+                    std::fill_n(xP+xc0,xc1-xc0,0.0);std::fill_n(dXc+xc0,xc1-xc0,0.0);std::fill_n(dXs+xc0,xc1-xc0,0.0);
+                    std::fill_n(yP+yr0,yr1-yr0,0.0);std::fill_n(dYc+yr0,yr1-yr0,0.0);std::fill_n(dYs+yr0,yr1-yr0,0.0);
+                }
+                for(unsigned pIdx=0u;pIdx<4u;++pIdx)subDv[pIdx*samples+ti]=dSdx*dxDq[pIdx]+dSdy*dyDq[pIdx];
+                subDv[4u*samples+ti]=dSdsw;
+                subDv[5u*samples+ti]=dSdsh;
+                if(nStrad==0u)continue;
+
+                const double x0=xi-halfW,x1=xi+halfW,y0=yi-halfH,y1=yi+halfH;
+                const double tx0=std::max(fLeft,x0),tx1=std::min(fRight,x1);
+                const double ty0=std::max(fBottom,y0),ty1=std::min(fTop,y1);
+                const double lv0=baseTraj->levelMin[ti],lv1=baseTraj->levelMax[ti];
+                const bool boxInside=(x0>=fLeft&&x1<=fRight&&y0>=fBottom&&y1<=fTop);
+                const bool nonEmpty=(tx1>tx0&&ty1>ty0);
+                const double sVal=baseTraj->subexposureSource[ti];
+                const auto colW=colReticleV5Ptr->view(ti);
+                const double invPitchInf=1.0/p.pixelPitchRad;
+                const double tail95Inf=9.5*sigma;
+                const unsigned cBox0Inf=nonEmpty?static_cast<unsigned>(std::clamp(static_cast<int>(std::floor((tx0-tail95Inf)*invPitchInf+0.5*w)),0,static_cast<int>(w))):w;
+                const unsigned cBox1Inf=nonEmpty?static_cast<unsigned>(std::clamp(static_cast<int>(std::ceil((tx1+tail95Inf)*invPitchInf+0.5*w)),0,static_cast<int>(w))):0u;
+                const unsigned rBox0Inf=nonEmpty?static_cast<unsigned>(std::clamp(static_cast<int>(std::floor((ty0-tail95Inf)*invPitchInf+0.5*h)),0,static_cast<int>(h))):h;
+                const unsigned rBox1Inf=nonEmpty?static_cast<unsigned>(std::clamp(static_cast<int>(std::ceil((ty1+tail95Inf)*invPitchInf+0.5*h)),0,static_cast<int>(h))):0u;
+                const bool colWActiveInf=(cBox0Inf<cBox1Inf&&rBox0Inf<rBox1Inf&&colWHasOverlapV5(colW,cBox0Inf,cBox1Inf,rBox0Inf,rBox1Inf));
+                const double tanTy0Inf=nonEmpty?std::tan(ty0):0.0,tanTy1Inf=nonEmpty?std::tan(ty1):0.0;
+                bool edgeReady=false;
+                bool hasX0=false,hasX1=false,hasY0=false,hasY1=false;
+                unsigned rX0Lo=h,rX0Hi=0u,rX1Lo=h,rX1Hi=0u;
+                unsigned cY0Lo=w,cY0Hi=0u,cY1Lo=w,cY1Hi=0u;
+                const auto ensureEdgeDots=[&]() noexcept {
+                    if(edgeReady)return;
+                    edgeReady=true;
+                    if(x0>fLeft&&x0<fRight) {
+                        unsigned c0=w,c1=0u;
+                        fillPixelPhiV5(x0,w,xPhi0,c0,c1);
+                        if(c0<c1) {
+                            std::fill_n(rowDotX0,h,0.0);
+                            for(unsigned col=c0;col<c1;++col) {
+                                const double xv=xPhi0[col];if(xv==0.0)continue;
+                                const unsigned wb=colW.rowBegin[col],we=colW.rowEnd[col];
+                                if(wb>=we)continue;
+                                const double* wp=colW.weights+colW.colOffsets[col];
+                                for(unsigned row=wb;row<we;++row)rowDotX0[row]+=xv*wp[row-wb];
+                                if(wb<rX0Lo)rX0Lo=wb;
+                                if(we>rX0Hi)rX0Hi=we;
+                            }
+                            hasX0=(rX0Lo<rX0Hi);
+                        }
+                    }
+                    if(x1>fLeft&&x1<fRight) {
+                        unsigned c0=w,c1=0u;
+                        fillPixelPhiV5(x1,w,xPhi1,c0,c1);
+                        if(c0<c1) {
+                            std::fill_n(rowDotX1,h,0.0);
+                            for(unsigned col=c0;col<c1;++col) {
+                                const double xv=xPhi1[col];if(xv==0.0)continue;
+                                const unsigned wb=colW.rowBegin[col],we=colW.rowEnd[col];
+                                if(wb>=we)continue;
+                                const double* wp=colW.weights+colW.colOffsets[col];
+                                for(unsigned row=wb;row<we;++row)rowDotX1[row]+=xv*wp[row-wb];
+                                if(wb<rX1Lo)rX1Lo=wb;
+                                if(we>rX1Hi)rX1Hi=we;
+                            }
+                            hasX1=(rX1Lo<rX1Hi);
+                        }
+                    }
+                    const int boxC0=std::max(0,static_cast<int>(std::floor((tx0-margin)/p.pixelPitchRad+0.5*w))-1);
+                    const int boxC1=std::min(static_cast<int>(w)-1,static_cast<int>(std::ceil((tx1+margin)/p.pixelPitchRad+0.5*w)));
+                    if(boxC0<=boxC1) {
+                        const unsigned uc0=static_cast<unsigned>(boxC0),uc1=static_cast<unsigned>(boxC1)+1u;
+                        if(y0>fBottom&&y0<fTop) {
+                            unsigned r0=h,r1=0u;
+                            fillPixelPhiV5(y0,h,yPhi0,r0,r1);
+                            if(r0<r1) {
+                                for(unsigned col=uc0;col<uc1;++col) {
+                                    const unsigned wb=colW.rowBegin[col],we=colW.rowEnd[col];
+                                    const unsigned a0=wb>r0?wb:r0,a1=we<r1?we:r1;
+                                    const double d=(a0<a1)?dotRangeV5(colW.weights+colW.colOffsets[col]+(a0-wb),yPhi0+a0,a1-a0):0.0;
+                                    colDotY0[col]=d;
+                                    if(d!=0.0){if(col<cY0Lo)cY0Lo=col;cY0Hi=col+1u;}
+                                }
+                                hasY0=(cY0Lo<cY0Hi);
+                            }
+                        }
+                        if(y1>fBottom&&y1<fTop) {
+                            unsigned r0=h,r1=0u;
+                            fillPixelPhiV5(y1,h,yPhi1,r0,r1);
+                            if(r0<r1) {
+                                for(unsigned col=uc0;col<uc1;++col) {
+                                    const unsigned wb=colW.rowBegin[col],we=colW.rowEnd[col];
+                                    const unsigned a0=wb>r0?wb:r0,a1=we<r1?we:r1;
+                                    const double d=(a0<a1)?dotRangeV5(colW.weights+colW.colOffsets[col]+(a0-wb),yPhi1+a0,a1-a0):0.0;
+                                    colDotY1[col]=d;
+                                    if(d!=0.0){if(col<cY1Lo)cY1Lo=col;cY1Hi=col+1u;}
+                                }
+                                hasY1=(cY1Lo<cY1Hi);
+                            }
+                        }
+                    }
+                };
+                for(std::size_t si=0u;si<nStrad;++si) {
+                    const std::size_t m=straddleItems[si];
+                    const double cut=items[m].cutoff;
+                    double dOccDx=0.0,dOccDy=0.0,dOccDsw=0.0,dOccDsh=0.0,dOccDc=0.0;
+                    if(!nonEmpty||lv0>=cut) {
+                        // Pure sky.
+                    } else if(lv1<cut&&boxInside) {
+                        dOccDx=areaScale*dSdx;
+                        dOccDy=areaScale*dSdy;
+                        dOccDsw=dAreaDsw*sVal+areaScale*dSdsw;
+                        dOccDsh=dAreaDsh*sVal+areaScale*dSdsh;
+                    } else if(!colWActiveInf) {
+                        // Opaque reticle on box support at this subexposure: all occulted partials are identically 0.
+                    } else {
+                        if(!eligible(x0,x1,y0,y1)){failed.store(true,std::memory_order_relaxed);break;}
+                        ensureEdgeDots();
+                        double d0=0.0,d1=0.0,d2=0.0,d3=0.0;
+                        if(hasX0) {
+                            double yTop=ty0;
+                            (void)solveHorizonYDerivFastV5(aa,bb,cc,x0,cut,ty0,ty1,tanTy0Inf,tanTy1Inf,yTop);
+                            if(yTop>ty0) {
+                                unsigned r0=h,r1=0u;
+                                fillPixelIntegralAddV5(ty0,yTop,h,tmpY,r0,r1,false);
+                                const unsigned a0=r0>rX0Lo?r0:rX0Lo,a1=r1<rX0Hi?r1:rX0Hi;
+                                if(a0<a1)d0=-invArea*dotRangeV5(rowDotX0+a0,tmpY+a0,a1-a0);
+                            }
+                        }
+                        if(hasX1) {
+                            double yTop=ty0;
+                            (void)solveHorizonYDerivFastV5(aa,bb,cc,x1,cut,ty0,ty1,tanTy0Inf,tanTy1Inf,yTop);
+                            if(yTop>ty0) {
+                                unsigned r0=h,r1=0u;
+                                fillPixelIntegralAddV5(ty0,yTop,h,tmpY,r0,r1,false);
+                                const unsigned a0=r0>rX1Lo?r0:rX1Lo,a1=r1<rX1Hi?r1:rX1Hi;
+                                if(a0<a1)d1=+invArea*dotRangeV5(rowDotX1+a0,tmpY+a0,a1-a0);
+                            }
+                        }
+                        double gLo0[3],gHi0[3],gLo1[3],gHi1[3];
+                        const unsigned nG0=solveHorizonXIntervalsV5(aa,bb,cc,ty0,cut,tx0,tx1,gLo0,gHi0);
+                        const unsigned nG1=solveHorizonXIntervalsV5(aa,bb,cc,ty1,cut,tx0,tx1,gLo1,gHi1);
+                        if(hasY0&&nG0>0u) {
+                            unsigned c0=w,c1=0u;
+                            std::fill_n(tmpX+cY0Lo,cY0Hi-cY0Lo,0.0);
+                            for(unsigned gi=0u;gi<nG0;++gi)fillPixelIntegralAddV5(gLo0[gi],gHi0[gi],w,tmpX,c0,c1,true);
+                            const unsigned a0=c0>cY0Lo?c0:cY0Lo,a1=c1<cY0Hi?c1:cY0Hi;
+                            if(a0<a1)d2=-invArea*dotRangeV5(colDotY0+a0,tmpX+a0,a1-a0);
+                        }
+                        if(hasY1&&nG1>0u) {
+                            unsigned c0=w,c1=0u;
+                            std::fill_n(tmpX+cY1Lo,cY1Hi-cY1Lo,0.0);
+                            for(unsigned gi=0u;gi<nG1;++gi)fillPixelIntegralAddV5(gLo1[gi],gHi1[gi],w,tmpX,c0,c1,true);
+                            const unsigned a0=c0>cY1Lo?c0:cY1Lo,a1=c1<cY1Hi?c1:cY1Hi;
+                            if(a0<a1)d3=+invArea*dotRangeV5(colDotY1+a0,tmpX+a0,a1-a0);
+                        }
+                        if(nG0>0u) {
+                            double hLo[4],hHi[4];
+                            const unsigned nH=subtractIntervalsV5(gLo0,gHi0,nG0,gLo1,gHi1,nG1,hLo,hHi);
+                            double accC=0.0;
+                            for(unsigned seg=0u;seg<nH;++seg) {
+                                const double sLo=hLo[seg],sHi=hHi[seg];
+                                const unsigned sC0=static_cast<unsigned>(std::clamp(static_cast<int>(std::floor((sLo-tail95Inf)*invPitchInf+0.5*w)),0,static_cast<int>(w)));
+                                const unsigned sC1=static_cast<unsigned>(std::clamp(static_cast<int>(std::ceil((sHi+tail95Inf)*invPitchInf+0.5*w)),0,static_cast<int>(w)));
+                                if(sC0>=sC1||!colWHasOverlapV5(colW,sC0,sC1,rBox0Inf,rBox1Inf))continue;
+                                const unsigned nPanels=std::max(1u,static_cast<unsigned>(std::ceil((sHi-sLo)/panelCap)));
+                                const double panelW=(sHi-sLo)/static_cast<double>(nPanels);
+                                const double halfPW=0.5*panelW;
+                                for(unsigned pi=0u;pi<nPanels;++pi) {
+                                    const double xm=sLo+(static_cast<double>(pi)+0.5)*panelW;
+                                    for(unsigned qk=0u;qk<3u;++qk) {
+                                        const double xq=xm+halfPW*kGl3XV5[qk];
+                                        double yq=0.0,dhdc=0.0;
+                                        if(solveHorizonYDerivFastV5(aa,bb,cc,xq,cut,ty0,ty1,tanTy0Inf,tanTy1Inf,yq,&dhdc)!=1||!(dhdc>0.0))continue;
+                                        unsigned c0=w,c1=0u,r0=h,r1=0u;
+                                        fillPixelPhiV5(xq,w,tmpX,c0,c1);
+                                        if(c0>=c1)continue;
+                                        fillPixelPhiV5(yq,h,tmpY,r0,r1);
+                                        if(r0>=r1)continue;
+                                        accC+=halfPW*kGl3WV5[qk]*dhdc*invArea*contractColMajorV5(colW,tmpX,c0,c1,tmpY,r0,r1);
+                                    }
+                                }
+                            }
+                            dOccDc=accC;
+                        }
+                        dOccDx=d0+d1;
+                        dOccDy=d2+d3;
+                        dOccDsw=(d1-d0)*inv4W;
+                        dOccDsh=(d3-d2)*inv4H;
+                    }
+                    double* dstBase=subDu.data()+(si*7u)*samples;
+                    for(unsigned pIdx=0u;pIdx<4u;++pIdx)dstBase[pIdx*samples+ti]=-(dOccDx*dxDq[pIdx]+dOccDy*dyDq[pIdx]);
+                    dstBase[4u*samples+ti]=-dOccDsw;
+                    dstBase[5u*samples+ti]=-dOccDsh;
+                    dstBase[6u*samples+ti]=-dOccDc;
+                }
+                }
+            }
+        };
+        runPoolOrSerial(workers,runTi);
+        if(failed.load(std::memory_order_relaxed))return false;
+
+        std::array<std::vector<double>,6> dv{};
+        for(unsigned k=0u;k<6u;++k) {
+            dv[k].resize(count);
+            const double* src=subDv.data()+k*samples;
+            double prev=0.0;
+            for(unsigned j=0u;j<count;++j) {
+                double sum=0.0;
+                const std::size_t bTi=static_cast<std::size_t>(j)*p.exposureSamples;
+                for(unsigned e=0u;e<p.exposureSamples;++e)sum+=src[bTi+e];
+                prev+=alpha*(sum-prev);
+                dv[k][j]=prev;
+            }
+            project(dv[k],optics.nuisance);
+        }
+
+        std::vector<std::size_t> mToStrad(mCount,static_cast<std::size_t>(-1));
+        for(std::size_t si=0u;si<nStrad;++si)mToStrad[straddleItems[si]]=si;
+        std::array<std::vector<double>,7> jac{};
+        for(unsigned k=0u;k<7u;++k)jac[k].resize(count);
+        std::vector<double> uWork(count);
+        const auto& srcProj=baseTraj->projectedSource;
+        for(std::size_t m=0u;m<mCount;++m) {
+            if(itemMode[m]==3u)continue;
+            const Fit& fit=items[m].fit;
+            const double b0=fit.background,d0=fit.source;
+            if(itemMode[m]==0u) {
+                for(unsigned k=0u;k<6u;++k)for(unsigned j=0u;j<count;++j)jac[k][j]=d0*dv[k][j];
+                const auto& dg=gDerivs[m]->dWave;
+                for(unsigned j=0u;j<count;++j)jac[6][j]=b0*dg[j];
+            } else if(itemMode[m]==1u) {
+                const double coeff=d0-b0*areaScale;
+                for(unsigned k=0u;k<4u;++k)for(unsigned j=0u;j<count;++j)jac[k][j]=coeff*dv[k][j];
+                for(unsigned j=0u;j<count;++j)jac[4][j]=coeff*dv[4][j]-b0*dAreaDsw*srcProj[j];
+                for(unsigned j=0u;j<count;++j)jac[5][j]=coeff*dv[5][j]-b0*dAreaDsh*srcProj[j];
+                const auto& dg=gDerivs[m]->dWave;
+                for(unsigned j=0u;j<count;++j)jac[6][j]=b0*dg[j];
+            } else {
+                const std::size_t si=mToStrad[m];
+                const double* srcBase=subDu.data()+(si*7u)*samples;
+                for(unsigned k=0u;k<7u;++k) {
+                    const double* src=srcBase+k*samples;
+                    double prev=0.0;
+                    for(unsigned j=0u;j<count;++j) {
+                        double sum=0.0;
+                        const std::size_t bTi=static_cast<std::size_t>(j)*p.exposureSamples;
+                        for(unsigned e=0u;e<p.exposureSamples;++e)sum+=src[bTi+e];
+                        prev+=alpha*(sum-prev);
+                        uWork[j]=prev;
+                    }
+                    project(uWork,optics.nuisance);
+                    if(k<6u) {
+                        for(unsigned j=0u;j<count;++j)jac[k][j]=b0*uWork[j]+d0*dv[k][j];
+                    } else {
+                        const auto& dgW=gDerivs[m]->dWave;
+                        for(unsigned j=0u;j<count;++j)jac[k][j]=b0*(dgW[j]+uWork[j]);
+                    }
+                }
+            }
+            outInfos[m]=finalizeInformationFromJacobian(*items[m].baseProj0,srcProj,jac,infoTarget);
+            outHandled[m]=1u;
+        }
+        return true;
+    }
+
+    std::optional<Information> information(const Shape& q,unsigned branch,const Fit& fit) {
+        LocalTimer timer(&profile,LocalProfile::Information);
+        BasisView baseView;if(!basisView(q,branch,baseView))return std::nullopt;
+        if(!exactCalibration&&regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()&&
+           colReticleV5Ptr&&colReticleV5Ptr->ready) {
+            if(const Trajectory* bt=prepare(q,branch);bt&&!bt->path.stationary) {
+                std::vector<InfoBatchItemV5> singleItem{{q[6],fit,baseView.proj0}};
+                std::vector<std::optional<Information>> outInfos(1u);
+                std::vector<unsigned char> outHandled(1u,0u);
+                if(evaluateAnalyticInformationBatchV5(q,branch,bt,singleItem,outInfos,outHandled)&&outHandled[0]) {
+                    return outInfos[0];
+                }
+            }
+        }
+        const Shape current=squared(q);
         std::array<Shape,14> slotShapes{};
         std::array<double,7> coordDivisor{};
         for(unsigned coordinate=0;coordinate<7;++coordinate) {
@@ -4743,12 +7764,15 @@ public:
             slotShapes[2*coordinate]=geometry(plus);
             slotShapes[2*coordinate+1]=geometry(minus);
         }
-        bool ranParallelInfo=false;
+        bool ranFastInfo=false;
         std::array<std::vector<double>,14> slotPreds{};
         std::array<const Trajectory*,14> slotTrajs{};
         const unsigned infoMaxW=regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()
             ?ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5):1u;
-        if(infoMaxW>=2u&&phasePoolV5.syncEnvironment()) {
+        const bool canUseFastInfo=regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()&&
+            ((infoMaxW>=2u&&phasePoolV5.syncEnvironment())||
+             (infoMaxW==1u&&colReticleV5Ptr&&colReticleV5Ptr->ready&&!exactCalibration));
+        if(canUseFastInfo) {
             bool allInputsOk=true;
             for(unsigned coord=0;coord<7u;++coord) {
                 if(!(coordDivisor[coord]>0)||!valid(slotShapes[2*coord])||!valid(slotShapes[2*coord+1])) {
@@ -4853,38 +7877,324 @@ public:
                             std::array<bool,14> slotOk{},slotRefused{},slotFallback{};
                             std::array<JacSlotStats,14> slotStats{};
                             std::array<std::exception_ptr,maximumPhaseWorkersV5> slotErrors{};
-                            std::atomic<std::size_t> nextWarm{0u};
-                            std::atomic<unsigned> nextSlot{0u};
-                            const unsigned infoWorkers=std::min(infoMaxW,14u);
-                            const auto runInfo=[&](unsigned worker) noexcept {
-                                try {
-                                    while(true) {
-                                        const std::size_t wi=nextWarm.fetch_add(1u,std::memory_order_relaxed);
-                                        if(wi>=warmTasks.size())break;
-                                        warmTasks[wi].bank->ensureColumnV5(warmTasks[wi].col);
-                                    }
-                                    auto& ws=phaseWorkspacesV5[worker];
-                                    auto& scratch=jacScratchV5[worker];
-                                    while(true) {
-                                        const unsigned s=nextSlot.fetch_add(1u,std::memory_order_relaxed);
-                                        if(s>=14u)break;
-                                        const bool isP6=(s==12u),isM6=(s==13u);
-                                        const Ground& g=isP6?*gP6:(isM6?*gM6:*gCur);
-                                        const std::vector<double>* fl=isP6?fullP6:(isM6?fullM6:fullCur);
-                                        const std::vector<double>* gs=isP6?subP6:(isM6?subM6:subCur);
-                                        const conic_moments_v4::Bank* bk=isP6?bP6.get():(isM6?bM6.get():bCur.get());
-                                        slotOk[s]=evaluateInfoSlotV5(slotShapes[s],*slotTrajs[s],g,fit,fl,gs,bk,ws,scratch,
-                                            slotPreds[s],slotRefused[s],slotFallback[s],slotStats[s]);
-                                    }
-                                } catch(...) {
-                                    slotErrors[worker]=std::current_exception();
-                                }
-                            };
+                            const bool useBatchedInfo=(colReticleV5Ptr&&colReticleV5Ptr->ready&&!exactCalibration&&
+                                (bCur!=nullptr||(!p6Crosses&&!m6Crosses)));
+                            const unsigned infoWorkers=useBatchedInfo?infoMaxW:std::min(infoMaxW,14u);
                             const auto tInfo0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
-                            phasePoolV5.run(infoWorkers,runInfo);
+                            if(useBatchedInfo) {
+                                std::array<unsigned,14> slotMode{};
+                                std::array<bool,14> slotSourceRel{};
+                                std::array<double,14> slotAreaScale{};
+                                bool anyStraddle=false;
+                                for(unsigned s=0u;s<14u;++s) {
+                                    const auto& qs=slotShapes[s];
+                                    const auto* tr=slotTrajs[s];
+                                    const bool isP6=(s==12u),isM6=(s==13u);
+                                    const Ground& g=isP6?*gP6:(isM6?*gM6:*gCur);
+                                    const std::vector<double>* fl=isP6?fullP6:(isM6?fullM6:fullCur);
+                                    const std::vector<double>* gs=isP6?subP6:(isM6?subM6:subCur);
+                                    const conic_moments_v4::Bank* bk=isP6?bP6.get():(isM6?bM6.get():bCur.get());
+                                    slotAreaScale[s]=(qs[4]*qs[5])/pixelArea;
+                                    if(qs[4]==0||qs[5]==0||tr->minimumLevel>=qs[6]) {
+                                        jacSlotUV5[s]=g.wave;slotMode[s]=0u;slotSourceRel[s]=false;
+                                    } else if(tr->maximumLevel<qs[6]) {
+                                        jacSlotUV5[s]=g.wave;slotMode[s]=1u;slotSourceRel[s]=true;
+                                    } else if(!bk||!fl||!gs) {
+                                        slotFallback[s]=true;slotMode[s]=3u;
+                                    } else {
+                                        jacSlotUV5[s].assign(count,0.0);slotMode[s]=2u;slotSourceRel[s]=false;
+                                        anyStraddle=true;
+                                    }
+                                }
+                                if(anyStraddle) {
+                                    const double sigma=p.psfSigmaRad;
+                                    const double margin=9*sigma,hx=.5*p.width*p.pixelPitchRad,hy=.5*p.height*p.pixelPitchRad;
+                                    const double fLeft=std::max(-1.55,-hx-margin),fRight=std::min(1.55,hx+margin);
+                                    const double fBottom=std::max(-1.55,-hy-margin),fTop=std::min(1.55,hy+margin);
+                                    const auto nativeForward=unit(forward),nativeUp=unit(up);
+                                    auto nativeRight=unit(cross(nativeForward,nativeUp));
+                                    if(norm(nativeRight)<.5)nativeRight=unit(cross(nativeForward,std::abs(nativeForward.z)<.9?V{0,0,1}:V{0,1,0}));
+                                    const auto nativeVertical=unit(cross(nativeRight,nativeForward));
+                                    const double aa=dot(nativeForward,nativeUp),bb=dot(nativeRight,nativeUp),cc=dot(nativeVertical,nativeUp);
+                                    const auto eligible=[&](const std::array<double,4>& region) noexcept {
+                                        const double lE=std::max(fLeft,region[0]),rE=std::min(fRight,region[1]);
+                                        const double bE=std::max(fBottom,region[2]),tE=std::min(fTop,region[3]);
+                                        if(!(rE>lE)||!(tE>bE))return true;
+                                        const double maxTx=std::max(std::abs(std::tan(lE)),std::abs(std::tan(rE)));
+                                        const double maxTy=std::max(std::abs(std::tan(bE)),std::abs(std::tan(tE)));
+                                        const double maxN=std::nextafter(std::abs(aa)+std::nextafter(std::abs(bb)*maxTx,infinity),infinity);
+                                        return std::nextafter(cc,-infinity)>std::nextafter(maxN*maxTy,infinity);
+                                    };
+                                    const double* subCurPtr=subCur?subCur->data():nullptr;
+                                    const double* subP6Ptr=subP6?subP6->data():nullptr;
+                                    const double* subM6Ptr=subM6?subM6->data():nullptr;
+                                    const std::size_t samples=static_cast<std::size_t>(count)*p.exposureSamples;
+                                    if(jacSubPhaseValsV5.size()<14u*samples)jacSubPhaseValsV5.resize(14u*samples);
+                                    std::array<std::array<JacSlotStats,14>,maximumPhaseWorkersV5> wStats{};
+                                    std::array<bool,maximumPhaseWorkersV5> wRefused{};
+                                    std::atomic<std::size_t> nextWarm{0u};
+                                    std::atomic<std::size_t> nextSample{0u};
+                                    std::atomic<bool> stopEarly{false};
+                                    const auto runPhases=[&](unsigned worker) noexcept {
+                                        try {
+                                            while(true) {
+                                                const std::size_t wi=nextWarm.fetch_add(1u,std::memory_order_relaxed);
+                                                if(wi>=warmTasks.size())break;
+                                                warmTasks[wi].bank->ensureColumnV5(warmTasks[wi].col);
+                                            }
+                                            auto& ws=phaseWorkspacesV5[worker];
+                                            auto& stArr=wStats[worker];
+                                            const auto evalSingleSlotFallback=[&](unsigned s,std::size_t ti,const std::array<double,4>& region,
+                                                const conic_moments_v4::ColumnWeightsView& colW,
+                                                const conic_moments_v4::Bank* bk,const std::vector<double>* fl,const double* gsPtr,
+                                                double& phaseVal) -> bool {
+                                                auto& st=stArr[s];
+                                                const double* occPtr=nullptr;
+                                                std::optional<std::vector<double>> fbOcc;
+                                                if(eligible(region)) {
+                                                    const auto began=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
+                                                    double occDot=0.0,maxErr=0.0;
+                                                    if(bk->evaluateFastContractV5(region,colW,occDot,maxErr)) {
+                                                        if(profile.enabled)st.renderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
+                                                        ++st.fields;st.maximumError=std::max(st.maximumError,maxErr);
+                                                        phaseVal+=gsPtr[ti]-occDot;
+                                                        return true;
+                                                    }
+                                                    const bool ok=bk->evaluateFastIntoV5(region,ws);
+                                                    if(profile.enabled)st.renderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
+                                                    if(ok&&ws.field.size()==pixels) {
+                                                        ++st.fields;st.maximumError=std::max(st.maximumError,ws.maxError);
+                                                        occPtr=ws.field.data();
+                                                    }
+                                                }
+                                                if(!occPtr) {
+                                                    ++st.fallbacks;
+                                                    bool acc=false;
+                                                    fbOcc=ThermalReticleReceiverV1::unitGroundFieldFastV2(p,forward,up,slotShapes[s][6],region,[&](){return fl;},&acc);
+                                                    if(acc)++st.accelerated;else ++st.native;
+                                                    if(fbOcc)occPtr=fbOcc->data();
+                                                }
+                                                if(!occPtr){wRefused[worker]=true;stopEarly.store(true,std::memory_order_relaxed);return false;}
+                                                const double* fullPtr=fl->data();
+                                                if(sparseMaskReadyV5&&powerOfTwoExposureV5) {
+                                                    const std::size_t bIdx=(*sparseOffsetV5Ptr)[ti],eIdx=(*sparseOffsetV5Ptr)[ti+1];
+                                                    accumulateSparseDiffV5(phaseVal,fullPtr,occPtr,
+                                                        sparsePixelV5Ptr->data(),sparseSolidV5Ptr->data(),sparseWeightV5Ptr->data(),
+                                                        bIdx,eIdx,pixelArea,invExposureV5);
+                                                } else {
+                                                    const double* weightsPtr=optics.timeWeights.data()+ti*pixels;
+                                                    const double* solidPtr=optics.solidAngles.data();
+                                                    for(std::size_t i=0;i<pixels;++i) {
+                                                        const double fld=fullPtr[i]-occPtr[i];
+                                                        if(fld==0.0)continue;
+                                                        phaseVal+=fld*solidPtr[i]*weightsPtr[i]/pixelArea/p.exposureSamples;
+                                                    }
+                                                }
+                                                return true;
+                                            };
+                                            std::array<unsigned,12> batchSlots{};
+                                            std::array<std::array<double,4>,12> batchRegions{};
+                                            std::array<double,12> batchDots{},batchErrs{};
+                                            std::array<unsigned,2> extraSlots{};
+                                            std::array<const conic_moments_v4::Bank*,2> extraBanks{};
+                                            std::array<const std::vector<double>*,2> extraFulls{};
+                                            std::array<const double*,2> extraSubs{};
+                                            std::array<double,2> extraDots{},extraErrs{};
+                                            std::array<bool,2> extraOk{};
+                                            while(!stopEarly.load(std::memory_order_relaxed)) {
+                                                const std::size_t ti=nextSample.fetch_add(1u,std::memory_order_relaxed);
+                                                if(ti>=samples)break;
+                                                std::array<double,14> tiVals{};
+                                                const auto colW=colReticleV5Ptr->view(ti);
+                                                unsigned nBatch=0u;
+                                                for(unsigned s=0u;s<12u;++s) {
+                                                    if(slotMode[s]!=2u)continue;
+                                                    const auto* tr=slotTrajs[s];
+                                                    const auto& qs=slotShapes[s];
+                                                    if(tr->levelMin[ti]>=cutCur){tiVals[s]=subCurPtr[ti];continue;}
+                                                    if(tr->subexposureSource.size()==samples&&tr->levelMax[ti]<cutCur) {
+                                                        const double xi=tr->x[ti],yi=tr->y[ti],hw=0.5*qs[4],hh=0.5*qs[5];
+                                                        if(xi-hw>=fLeft&&xi+hw<=fRight&&yi-hh>=fBottom&&yi+hh<=fTop) {
+                                                            tiVals[s]=subCurPtr[ti]-slotAreaScale[s]*tr->subexposureSource[ti];
+                                                            continue;
+                                                        }
+                                                        const std::array<double,4> regClip{{xi-hw,xi+hw,yi-hh,yi+hh}};
+                                                        double occDot=0.0;
+                                                        if(contractPureGroundClippedV5(ti,regClip,fLeft,fRight,fBottom,fTop,occDot)) {
+                                                            tiVals[s]=subCurPtr[ti]-occDot;
+                                                            continue;
+                                                        }
+                                                    }
+                                                    ++stArr[s].regions;++stArr[s].requests;
+                                                    const std::array<double,4> region{{tr->x[ti]-0.5*qs[4],tr->x[ti]+0.5*qs[4],tr->y[ti]-0.5*qs[5],tr->y[ti]+0.5*qs[5]}};
+                                                    if(bCur&&eligible(region)) {
+                                                        batchSlots[nBatch]=s;batchRegions[nBatch]=region;++nBatch;
+                                                    } else {
+                                                        if(!evalSingleSlotFallback(s,ti,region,colW,bCur.get(),fullCur,subCurPtr,tiVals[s]))break;
+                                                    }
+                                                }
+                                                unsigned nExtra=0u;
+                                                std::array<double,4> baseRegion{};
+                                                for(unsigned s=12u;s<14u;++s) {
+                                                    if(slotMode[s]!=2u||stopEarly.load(std::memory_order_relaxed))continue;
+                                                    const auto* tr=slotTrajs[s];
+                                                    const auto& qs=slotShapes[s];
+                                                    const double cutS=qs[6];
+                                                    const double* gsPtr=(s==12u)?subP6Ptr:subM6Ptr;
+                                                    if(tr->levelMin[ti]>=cutS){tiVals[s]=gsPtr[ti];continue;}
+                                                    if(tr->subexposureSource.size()==samples&&tr->levelMax[ti]<cutS) {
+                                                        const double xi=tr->x[ti],yi=tr->y[ti],hw=0.5*qs[4],hh=0.5*qs[5];
+                                                        if(xi-hw>=fLeft&&xi+hw<=fRight&&yi-hh>=fBottom&&yi+hh<=fTop) {
+                                                            tiVals[s]=gsPtr[ti]-slotAreaScale[s]*tr->subexposureSource[ti];
+                                                            continue;
+                                                        }
+                                                        const std::array<double,4> regClip{{xi-hw,xi+hw,yi-hh,yi+hh}};
+                                                        double occDot=0.0;
+                                                        if(contractPureGroundClippedV5(ti,regClip,fLeft,fRight,fBottom,fTop,occDot)) {
+                                                            tiVals[s]=gsPtr[ti]-occDot;
+                                                            continue;
+                                                        }
+                                                    }
+                                                    ++stArr[s].regions;++stArr[s].requests;
+                                                    const std::array<double,4> region{{tr->x[ti]-0.5*qs[4],tr->x[ti]+0.5*qs[4],tr->y[ti]-0.5*qs[5],tr->y[ti]+0.5*qs[5]}};
+                                                    const conic_moments_v4::Bank* bk=(s==12u)?bP6.get():bM6.get();
+                                                    const std::vector<double>* fl=(s==12u)?fullP6:fullM6;
+                                                    if(bCur&&bk&&eligible(region)) {
+                                                        baseRegion=region;
+                                                        extraSlots[nExtra]=s;extraBanks[nExtra]=bk;extraFulls[nExtra]=fl;extraSubs[nExtra]=gsPtr;
+                                                        ++nExtra;
+                                                    } else {
+                                                        if(!evalSingleSlotFallback(s,ti,region,colW,bk,fl,gsPtr,tiVals[s]))break;
+                                                    }
+                                                }
+                                                if((nBatch>0u||nExtra>0u)&&!stopEarly.load(std::memory_order_relaxed)) {
+                                                    const auto began=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
+                                                    const bool ok=(nExtra>0u)
+                                                        ?bCur->evaluateFastContractBatchPlusBanksV5(
+                                                            batchRegions.data(),nBatch,baseRegion,
+                                                            extraBanks.data(),nExtra,colW,
+                                                            batchDots.data(),batchErrs.data(),
+                                                            extraDots.data(),extraErrs.data(),extraOk.data())
+                                                        :bCur->evaluateFastContractBatchV5(
+                                                            batchRegions.data(),nBatch,colW,batchDots.data(),batchErrs.data());
+                                                    if(ok) {
+                                                        unsigned okCount=nBatch;
+                                                        for(unsigned ei=0u;ei<nExtra;++ei)if(extraOk[ei])++okCount;
+                                                        const double dtUs=(profile.enabled&&okCount>0u)
+                                                            ?std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count()/static_cast<double>(okCount):0.0;
+                                                        for(unsigned bi=0u;bi<nBatch;++bi) {
+                                                            const unsigned s=batchSlots[bi];
+                                                            tiVals[s]=subCurPtr[ti]-batchDots[bi];
+                                                            ++stArr[s].fields;stArr[s].maximumError=std::max(stArr[s].maximumError,batchErrs[bi]);
+                                                            if(profile.enabled)stArr[s].renderUs+=dtUs;
+                                                        }
+                                                        for(unsigned ei=0u;ei<nExtra;++ei) {
+                                                            const unsigned s=extraSlots[ei];
+                                                            if(extraOk[ei]) {
+                                                                tiVals[s]=extraSubs[ei][ti]-extraDots[ei];
+                                                                ++stArr[s].fields;stArr[s].maximumError=std::max(stArr[s].maximumError,extraErrs[ei]);
+                                                                if(profile.enabled)stArr[s].renderUs+=dtUs;
+                                                            } else {
+                                                                if(!evalSingleSlotFallback(s,ti,baseRegion,colW,extraBanks[ei],extraFulls[ei],extraSubs[ei],tiVals[s]))break;
+                                                            }
+                                                        }
+                                                    } else {
+                                                        for(unsigned bi=0u;bi<nBatch;++bi) {
+                                                            const unsigned s=batchSlots[bi];
+                                                            if(!evalSingleSlotFallback(s,ti,batchRegions[bi],colW,bCur.get(),fullCur,subCurPtr,tiVals[s]))break;
+                                                        }
+                                                        for(unsigned ei=0u;ei<nExtra;++ei) {
+                                                            if(stopEarly.load(std::memory_order_relaxed))break;
+                                                            const unsigned s=extraSlots[ei];
+                                                            if(!evalSingleSlotFallback(s,ti,baseRegion,colW,extraBanks[ei],extraFulls[ei],extraSubs[ei],tiVals[s]))break;
+                                                        }
+                                                    }
+                                                }
+                                                for(unsigned s=0u;s<14u;++s)if(slotMode[s]==2u)jacSubPhaseValsV5[s*samples+ti]=tiVals[s];
+                                            }
+                                        } catch(...) {
+                                            slotErrors[worker]=std::current_exception();
+                                        }
+                                    };
+                                    runPoolOrSerial(infoWorkers,runPhases);
+                                    for(unsigned i=0;i<warmEntryCount;++i)warmEntries[i]->markWarmedRange(warmRanges[i].first,warmRanges[i].second);
+                                    for(const auto& err:slotErrors)if(err)std::rethrow_exception(err);
+                                    for(unsigned s=0u;s<14u;++s) {
+                                        if(slotMode[s]!=2u)continue;
+                                        const double* subSrc=jacSubPhaseValsV5.data()+s*samples;
+                                        for(unsigned j=0u;j<count;++j) {
+                                            double sum=0.0;
+                                            const std::size_t baseTi=static_cast<std::size_t>(j)*p.exposureSamples;
+                                            for(unsigned k=0u;k<p.exposureSamples;++k)sum+=subSrc[baseTi+k];
+                                            jacSlotUV5[s][j]=sum;
+                                        }
+                                    }
+                                    bool anyWRefused=false;
+                                    for(unsigned w=0u;w<infoWorkers;++w) {
+                                        if(wRefused[w])anyWRefused=true;
+                                        for(unsigned s=0u;s<14u;++s) {
+                                            slotStats[s].regions+=wStats[w][s].regions;
+                                            slotStats[s].requests+=wStats[w][s].requests;
+                                            slotStats[s].fields+=wStats[w][s].fields;
+                                            slotStats[s].fallbacks+=wStats[w][s].fallbacks;
+                                            slotStats[s].accelerated+=wStats[w][s].accelerated;
+                                            slotStats[s].native+=wStats[w][s].native;
+                                            slotStats[s].renderUs+=wStats[w][s].renderUs;
+                                            slotStats[s].maximumError=std::max(slotStats[s].maximumError,wStats[w][s].maximumError);
+                                        }
+                                    }
+                                    if(anyWRefused) {
+                                        for(unsigned s=0u;s<14u;++s)if(slotMode[s]==2u){slotRefused[s]=true;slotMode[s]=3u;}
+                                    }
+                                }
+                                for(unsigned s=0u;s<14u;++s) {
+                                    if(slotMode[s]==3u)continue;
+                                    auto& uVec=jacSlotUV5[s];
+                                    if(slotMode[s]==2u) {
+                                        double previous=0.0;
+                                        for(auto& val:uVec){previous+=alpha*(val-previous);val=previous;}
+                                        project(uVec,optics.nuisance);
+                                    }
+                                    const double d=effectiveSource(slotShapes[s],slotSourceRel[s],fit);
+                                    slotPreds[s].resize(count);
+                                    const double* p0=uVec.data();
+                                    const double* p1=slotTrajs[s]->projectedSource.data();
+                                    double* dst=slotPreds[s].data();
+                                    for(unsigned j=0u;j<count;++j)dst[j]=fit.background*p0[j]+d*p1[j];
+                                    slotOk[s]=true;
+                                }
+                            } else {
+                                std::atomic<std::size_t> nextWarm{0u};
+                                std::atomic<unsigned> nextSlot{0u};
+                                const auto runInfo=[&](unsigned worker) noexcept {
+                                    try {
+                                        while(true) {
+                                            const std::size_t wi=nextWarm.fetch_add(1u,std::memory_order_relaxed);
+                                            if(wi>=warmTasks.size())break;
+                                            warmTasks[wi].bank->ensureColumnV5(warmTasks[wi].col);
+                                        }
+                                        auto& ws=phaseWorkspacesV5[worker];
+                                        auto& scratch=jacScratchV5[worker];
+                                        while(true) {
+                                            const unsigned s=nextSlot.fetch_add(1u,std::memory_order_relaxed);
+                                            if(s>=14u)break;
+                                            const bool isP6=(s==12u),isM6=(s==13u);
+                                            const Ground& g=isP6?*gP6:(isM6?*gM6:*gCur);
+                                            const std::vector<double>* fl=isP6?fullP6:(isM6?fullM6:fullCur);
+                                            const std::vector<double>* gs=isP6?subP6:(isM6?subM6:subCur);
+                                            const conic_moments_v4::Bank* bk=isP6?bP6.get():(isM6?bM6.get():bCur.get());
+                                            slotOk[s]=evaluateInfoSlotV5(slotShapes[s],*slotTrajs[s],g,fit,fl,gs,bk,ws,scratch,
+                                                slotPreds[s],slotRefused[s],slotFallback[s],slotStats[s]);
+                                        }
+                                    } catch(...) {
+                                        slotErrors[worker]=std::current_exception();
+                                    }
+                                };
+                                runPoolOrSerial(infoWorkers,runInfo);
+                                for(unsigned i=0;i<warmEntryCount;++i)warmEntries[i]->markWarmedRange(warmRanges[i].first,warmRanges[i].second);
+                                for(const auto& err:slotErrors)if(err)std::rethrow_exception(err);
+                            }
                             const double infoWallUs=profile.enabled?std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-tInfo0).count():0.0;
-                            for(unsigned i=0;i<warmEntryCount;++i)warmEntries[i]->markWarmedRange(warmRanges[i].first,warmRanges[i].second);
-                            for(const auto& err:slotErrors)if(err)std::rethrow_exception(err);
                             bool anyFallback=false,anyRefused=false,allOk=true;
                             for(unsigned s=0;s<14u;++s) {
                                 if(slotFallback[s])anyFallback=true;
@@ -4892,7 +8202,7 @@ public:
                                 if(!slotOk[s])allOk=false;
                             }
                             if(!anyFallback) {
-                                ranParallelInfo=true;
+                                ranFastInfo=true;
                                 for(unsigned s=0;s<14u;++s) {
                                     ++diagnostic.basisEvaluations;
                                     diagnostic.regionalFields+=slotStats[s].regions;
@@ -4922,131 +8232,1315 @@ public:
                 }
             }
         }
-        std::vector<double> predA(count),predB(count);
-        const auto fillPrediction=[&](const Shape& shape,std::vector<double>& out)->bool {
-            BasisView view;if(!basisView(shape,branch,view))return false;
-            const double d=effectiveSource(shape,view.sourceRelativeGround,fit);
-            const double* p0=view.proj0->data();
-            const double* p1=view.proj1->data();
-            double* dst=out.data();
-            for(unsigned j=0;j<count;++j)dst[j]=fit.background*p0[j]+d*p1[j];
-            return true;
-        };
-        for(unsigned coordinate=0;coordinate<7;++coordinate) {
-            const auto& gp=slotShapes[2*coordinate];
-            const auto& gm=slotShapes[2*coordinate+1];
-            const double divisor=coordDivisor[coordinate];
-            if(!(divisor>0))return std::nullopt;
-            const double* aPtr=nullptr;
-            const double* bPtr=nullptr;
-            if(ranParallelInfo) {
-                aPtr=slotPreds[2*coordinate].data();
-                bPtr=slotPreds[2*coordinate+1].data();
-            } else {
-                if(!fillPrediction(gp,predA)||!fillPrediction(gm,predB))return std::nullopt;
-                aPtr=predA.data();
-                bPtr=predB.data();
-            }
-            jacobian[coordinate].resize(count);
-            for(unsigned j=0;j<count;++j)jacobian[coordinate][j]=(aPtr[j]-bPtr[j])/divisor;
-            for(unsigned pass=0;pass<2;++pass)for(const auto& column:amplitude) {
-                const double coefficient=inner(jacobian[coordinate],column);
-                for(unsigned j=0;j<count;++j)jacobian[coordinate][j]-=coefficient*column[j];
-            }
-            double sum2=0.,maxAbs=0.;
-            for(const auto value:jacobian[coordinate]) {
-                const double av=std::abs(value);
-                if(av>maxAbs)maxAbs=av;
-                sum2+=av*av;
-            }
-            if(maxAbs>0.) {
-                if(maxAbs>1e-150&&maxAbs<1e150)norms[coordinate]=std::sqrt(sum2);
-                else {
-                    double scaled=0.;
-                    for(const auto value:jacobian[coordinate]){const double t=value/maxAbs;scaled+=t*t;}
-                    norms[coordinate]=maxAbs*std::sqrt(scaled);
+        if(!ranFastInfo) {
+            const auto fillPrediction=[&](const Shape& shape,std::vector<double>& out)->bool {
+                BasisView view;if(!basisView(shape,branch,view))return false;
+                const double d=effectiveSource(shape,view.sourceRelativeGround,fit);
+                const double* p0=view.proj0->data();
+                const double* p1=view.proj1->data();
+                out.resize(count);
+                double* dst=out.data();
+                for(unsigned j=0;j<count;++j)dst[j]=fit.background*p0[j]+d*p1[j];
+                return true;
+            };
+            for(unsigned coordinate=0;coordinate<7;++coordinate) {
+                if(!(coordDivisor[coordinate]>0))return std::nullopt;
+                if(!fillPrediction(slotShapes[2*coordinate],slotPreds[2*coordinate])||
+                   !fillPrediction(slotShapes[2*coordinate+1],slotPreds[2*coordinate+1]))return std::nullopt;
+                if(coordinate<4&&modeCache) {
+                    slotTrajs[2*coordinate]=prepare(slotShapes[2*coordinate],branch);
+                    slotTrajs[2*coordinate+1]=prepare(slotShapes[2*coordinate+1],branch);
                 }
-            } else norms[coordinate]=0.;
-            if(!std::isfinite(norms[coordinate]))return std::nullopt;
-            if(norms[coordinate]==0)norms[coordinate]=1;
-            if(coordinate<4) {
-                const Trajectory* tp=ranParallelInfo?slotTrajs[2*coordinate]:(modeCache?prepare(gp,branch):nullptr);
-                const Trajectory* tm=ranParallelInfo?slotTrajs[2*coordinate+1]:(modeCache?prepare(gm,branch):nullptr);
-                std::optional<RayPath> rpOpt,rmOpt;
-                const RayPath* rp=tp?&tp->path:((rpOpt=path(gp,branch))?&*rpOpt:nullptr);
-                const RayPath* rm=tm?&tm->path:((rmOpt=path(gm,branch))?&*rmOpt:nullptr);
-                if(!rp||!rm)return std::nullopt;
-                target[0][coordinate]=scale(subtract(directionAt(*rp,measured.measurementTimeS-measured.timeS),directionAt(*rm,measured.measurementTimeS-measured.timeS)),1/divisor);
-                target[1][coordinate]=scale(subtract(photonAtState(*rp,first-measured.timeS),photonAtState(*rm,first-measured.timeS)),1/divisor);
-                target[2][coordinate]=scale(subtract(photonAtState(*rp,last-measured.timeS),photonAtState(*rm,last-measured.timeS)),1/divisor);
-                target[3][coordinate]=scale(subtract(rp->readDerivative,rm->readDerivative),1/divisor);
-                target[4][coordinate]=scale(subtract(directionAt(*rp,first-measured.timeS),directionAt(*rm,first-measured.timeS)),1/divisor);
-                target[5][coordinate]=scale(subtract(directionAt(*rp,last-measured.timeS),directionAt(*rm,last-measured.timeS)),1/divisor);
             }
         }
-        std::array<Shape,7> gram{},vectors{};
-        double trace=0;
-        for(unsigned i=0;i<7;++i) {
-            vectors[i][i]=1;
-            for(unsigned j=0;j<7;++j)gram[i][j]=inner(jacobian[i],jacobian[j])/(norms[i]*norms[j]);
-            trace+=gram[i][i];
-        }
-        // Symmetric Jacobi diagonalization of the scaled7D information.
-        // Null nuisance directions are allowed ONLY if the requested target
-        // differential annihilates them; an endpoint/rate null stays coarse.
-        for(unsigned sweep=0;sweep<64;++sweep) {
-            bool changed=false;
-            for(unsigned a=0;a<7;++a)for(unsigned b=a+1;b<7;++b) {
-                const double off=gram[a][b];if(std::abs(off)<=32*epsilon*std::sqrt(std::abs(gram[a][a]*gram[b][b])))continue;
-                const double tau=(gram[b][b]-gram[a][a])/(2*off);
-                const double tangent=std::copysign(1.,tau)/(std::abs(tau)+std::hypot(1.,tau));
-                const double cosine=1/std::sqrt(1+tangent*tangent),sine=tangent*cosine;
-                const double aa=gram[a][a],bb=gram[b][b];gram[a][a]=aa-tangent*off;gram[b][b]=bb+tangent*off;gram[a][b]=gram[b][a]=0;
-                for(unsigned k=0;k<7;++k)if(k!=a&&k!=b) {
-                    const double ka=gram[k][a],kb=gram[k][b];gram[k][a]=gram[a][k]=cosine*ka-sine*kb;gram[k][b]=gram[b][k]=sine*ka+cosine*kb;
-                }
-                for(unsigned k=0;k<7;++k) {
-                    const double ka=vectors[k][a],kb=vectors[k][b];vectors[k][a]=cosine*ka-sine*kb;vectors[k][b]=sine*ka+cosine*kb;
-                }
-                changed=true;
-            }
-            if(!changed)break;
-        }
-        const double rankTolerance=128*epsilon*trace;
-        std::array<double,6> values{};
-        for(unsigned mode=0;mode<7;++mode) {
-            const double eigenvalue=gram[mode][mode];if(!std::isfinite(eigenvalue)||eigenvalue<-rankTolerance)return std::nullopt;
-            for(unsigned epoch=0;epoch<6;++epoch) {
-                V projection{};
-                for(unsigned i=0;i<7;++i)projection=add(projection,scale(target[epoch][i],vectors[i][mode]/norms[i]));
-                const double magnitude=dot(projection,projection);
-                if(eigenvalue<=rankTolerance) {if(magnitude!=0)return std::nullopt;}
-                else values[epoch]+=variance*magnitude/eigenvalue;
-            }
-        }
-        // Endpoint quantization is propagated to each reported angular epoch;
-        // rate uncertainty is not used to create guidance authority.
-        for(unsigned epoch=0;epoch<6;++epoch)if(epoch!=3)for(unsigned i=0;i<4;++i)
-            values[epoch]+=dot(target[epoch][i],target[epoch][i])*angularLattice*angularLattice/12;
-        if(!std::all_of(values.begin(),values.end(),[](double x){return std::isfinite(x)&&x>=0;})||values[0]<=0)return std::nullopt;
-        return Information{values[0],values[1],values[2],values[3],values[4],values[5]};
+        return finalizeInformationFromPreds(q,branch,*baseView.proj0,*baseView.proj1,slotShapes,coordDivisor,slotTrajs,slotPreds);
     }
+
+    // Cascaded multi-bank certified subset refusal across <= 128 straddling cutoffs
+    // of one trajectory, reusing all evaluated subset subexposures in solveTileBatchV5.
+    void batchSubsetRefusalTileV5(const Shape& geomShape,unsigned branch,const Trajectory* baseTraj,
+        const std::vector<double>& candCuts,double maximumCost,
+        std::vector<unsigned char>& outRefused,std::vector<double>& outSubVals,
+        std::vector<unsigned char>& outPhaseDone) {
+        const std::size_t mCount=candCuts.size();
+        outRefused.assign(mCount,0u);
+        outPhaseDone.assign(count,0u);
+        outSubVals.clear();
+        if(mCount<2u||mCount>128u||!baseTraj||baseTraj->path.stationary||
+           !(geomShape[4]>0.0&&geomShape[5]>0.0)||!(maximumCost>=0.0)||!std::isfinite(maximumCost)||
+           !colReticleV5Ptr||!colReticleV5Ptr->ready||exactCalibration)return;
+        const std::size_t samples=static_cast<std::size_t>(count)*p.exposureSamples;
+        if(baseTraj->x.size()!=samples)return;
+        prepareSubsetMaps();
+        if(subsetMaps.empty())return;
+        LocalTimer timer(&profile,LocalProfile::SubsetWork);
+
+        // Validate every required region once across the trajectory (mirrors certifiedModeRefusal).
+        const double halfW=0.5*geomShape[4],halfH=0.5*geomShape[5];
+        double invalidMinLevel=infinity;
+        for(std::size_t ti=0u;ti<samples;++ti) {
+            const double x0=baseTraj->x[ti]-halfW,x1=baseTraj->x[ti]+halfW;
+            const double y0=baseTraj->y[ti]-halfH,y1=baseTraj->y[ti]+halfH;
+            if(!std::isfinite(x0)||!std::isfinite(x1)||!std::isfinite(y0)||!std::isfinite(y1)||
+               std::abs(x0)>1.55||std::abs(x1)>1.55||std::abs(y0)>1.55||std::abs(y1)>1.55||
+               !(x1>x0)||!(y1>y0)) {
+                if(baseTraj->levelMin[ti]<invalidMinLevel)invalidMinLevel=baseTraj->levelMin[ti];
+            }
+        }
+        std::vector<unsigned char> alive(mCount,0u);
+        std::vector<double> activeCutsForPrep;
+        activeCutsForPrep.reserve(mCount);
+        for(std::size_t m=0u;m<mCount;++m) {
+            const double cut=candCuts[m];
+            Shape q=geomShape;q[6]=cut;
+            if(!valid(q))continue;
+            if(lastBasis&&lastShape&&exactCoordinates(*lastShape,q)&&lastBranch==branch)continue;
+            if(!(baseTraj->minimumLevel<cut&&baseTraj->maximumLevel>=cut))continue;
+            if(invalidMinLevel<cut)continue;
+            if(!calibration(cut))continue;
+            alive[m]=1u;
+            activeCutsForPrep.push_back(cut);
+        }
+        if(activeCutsForPrep.empty())return;
+        prepareGroundFieldsOnlyBatchV5(activeCutsForPrep);
+
+        std::vector<const std::vector<double>*> fullPtrs(mCount,nullptr);
+        std::vector<GroundSubCache*> subEntries(mCount,nullptr);
+        std::vector<std::shared_ptr<conic_moments_v4::Bank>> bankHolders(mCount);
+        std::vector<const conic_moments_v4::Bank*> bankPtrs(mCount,nullptr);
+        const bool canShareSub=(!exactCalibration&&colReticleV5Ptr&&colReticleV5Ptr->ready&&p.width<=128u&&p.height<=128u);
+        for(std::size_t m=0u;m<mCount;++m) {
+            if(!alive[m])continue;
+            const double cut=candCuts[m];
+            const std::vector<double>* fl=groundField(cut);
+            if(!fl){alive[m]=0u;continue;}
+            bool foundSub=false;
+            for(const auto& e:groundSubCacheV5)if(exactScalar(e.cutoff,cut)){foundSub=true;break;}
+            if(!foundSub) {
+                std::vector<double> cachedSub;
+                bool hitShared=false;
+                if(canShareSub) {
+                    const auto sk=SharedGroundSubCacheV5::makeKey(colReticleV5Ptr,p,count,forward,up,cut);
+                    hitShared=SharedGroundSubCacheV5::lookup(sk,cachedSub)&&cachedSub.size()==samples;
+                }
+                if(groundSubCacheV5.size()>=activeMaxPhaseBanksV5())groundSubCacheV5.pop_back();
+                if(hitShared) {
+                    groundSubCacheV5.insert(groundSubCacheV5.begin(),GroundSubCache{cut,std::move(cachedSub),{},true});
+                } else {
+                    groundSubCacheV5.insert(groundSubCacheV5.begin(),GroundSubCache{cut,std::vector<double>(samples,0.0),std::vector<unsigned char>(samples,0u),false});
+                }
+            }
+            // Attach already-cached banks, or create banks up-front for wide boxes (>2*pitch)
+            // where Bank multi-cutoff batching beats zero-bank direct GL even on Stage 0.
+            for(const auto& bItem:phaseBankCacheV5) {
+                if(exactScalar(bItem.cutoff,cut)){bankHolders[m]=bItem.bank;bankPtrs[m]=bItem.bank.get();break;}
+            }
+            if(!bankPtrs[m]&&geomShape[4]>2.0*p.pixelPitchRad) {
+                bankHolders[m]=getOrCreatePhaseBankV5(cut);
+                bankPtrs[m]=bankHolders[m].get();
+            }
+        }
+        std::vector<const std::vector<double>*> subPtrs(mCount,nullptr);
+        for(std::size_t m=0u;m<mCount;++m) {
+            if(!alive[m])continue;
+            const double cut=candCuts[m];
+            for(const auto& e:groundFieldCache)if(exactScalar(e.cutoff,cut)){fullPtrs[m]=&e.field;break;}
+            for(auto& e:groundSubCacheV5)if(exactScalar(e.cutoff,cut)){subEntries[m]=&e;subPtrs[m]=&e.subexposure;break;}
+            if(!fullPtrs[m]||!subPtrs[m])alive[m]=0u;
+        }
+
+        const double sigma=p.psfSigmaRad;
+        const double margin=9*sigma,hx=.5*p.width*p.pixelPitchRad,hy=.5*p.height*p.pixelPitchRad;
+        const double fLeft=std::max(-1.55,-hx-margin),fRight=std::min(1.55,hx+margin);
+        const double fBottom=std::max(-1.55,-hy-margin),fTop=std::min(1.55,hy+margin);
+        const double areaScale=(geomShape[4]*geomShape[5])/pixelArea;
+        const auto nativeForward=unit(forward),nativeUp=unit(up);
+        auto nativeRight=unit(cross(nativeForward,nativeUp));
+        if(norm(nativeRight)<.5)nativeRight=unit(cross(nativeForward,std::abs(nativeForward.z)<.9?V{0,0,1}:V{0,1,0}));
+        const auto nativeVertical=unit(cross(nativeRight,nativeForward));
+        const double aa=dot(nativeForward,nativeUp),bb=dot(nativeRight,nativeUp),cc=dot(nativeVertical,nativeUp);
+        const auto eligible=[&](const std::array<double,4>& region) noexcept {
+            const double lE=std::max(fLeft,region[0]),rE=std::min(fRight,region[1]);
+            const double bE=std::max(fBottom,region[2]),tE=std::min(fTop,region[3]);
+            if(!(rE>lE)||!(tE>bE))return true;
+            const double maxTx=std::max(std::abs(std::tan(lE)),std::abs(std::tan(rE)));
+            const double maxTy=std::max(std::abs(std::tan(bE)),std::abs(std::tan(tE)));
+            const double maxN=std::nextafter(std::abs(aa)+std::nextafter(std::abs(bb)*maxTx,infinity),infinity);
+            return std::nextafter(cc,-infinity)>std::nextafter(maxN*maxTy,infinity);
+        };
+
+        outSubVals.assign(mCount*samples,0.0);
+        const bool hasSubSource=(baseTraj->subexposureSource.size()==samples);
+        const unsigned maxW=ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5);
+        const unsigned workers=(maxW>=2u&&phasePoolV5.syncEnvironment())?maxW:1u;
+        const auto& sourceProjected=baseTraj->projectedSource;
+        const double beta=1-alpha,tiny=std::numeric_limits<double>::denorm_min();
+        const double lop=upperPositive(std::sqrt(1+static_cast<long double>(beta)*beta));
+        const double sourceNorm=vectorUpper(sourceProjected);
+        const auto fullNorm=std::sqrt((static_cast<long double>(maximumCost)+count*tiny)/(1-roundGamma(2*count+8)));
+
+        std::vector<unsigned char> itemFailed(mCount,0u);
+        std::size_t stageIdx=0u;
+        for(const auto& map:subsetMaps) {
+            const bool isStage0=(stageIdx++==0u);
+            std::vector<std::size_t> aliveList;
+            aliveList.reserve(mCount);
+            for(std::size_t m=0u;m<mCount;++m)if(alive[m]&&!itemFailed[m])aliveList.push_back(m);
+            if(aliveList.empty())break;
+            // For Stage 1+ survivors that still have no bank, create their banks now
+            // (or stay zero-bank if box is narrow and direct GL is cheaper).
+            if(!isStage0&&geomShape[4]>1.5*p.pixelPitchRad) {
+                for(const std::size_t m:aliveList) {
+                    if(!bankPtrs[m]) {
+                        bankHolders[m]=getOrCreatePhaseBankV5(candCuts[m]);
+                        bankPtrs[m]=bankHolders[m].get();
+                    }
+                }
+            }
+            std::vector<std::size_t> newTis;
+            newTis.reserve(map.phases.size()*p.exposureSamples);
+            for(const unsigned j:map.phases) {
+                if(j>=count||outPhaseDone[j])continue;
+                for(unsigned k=0u;k<p.exposureSamples;++k)
+                    newTis.push_back(static_cast<std::size_t>(j)*p.exposureSamples+k);
+            }
+            if(!newTis.empty()) {
+                // Lazily compute groundSub[ti] ONLY for this stage's newTis across alive cutoffs!
+                std::vector<std::size_t> needSubM;
+                needSubM.reserve(aliveList.size());
+                for(const std::size_t m:aliveList) {
+                    auto* se=subEntries[m];
+                    if(!se||se->allKnown)continue;
+                    bool anyMiss=false;
+                    for(const std::size_t ti:newTis)if(ti>=se->tiKnown.size()||!se->tiKnown[ti]){anyMiss=true;break;}
+                    if(anyMiss)needSubM.push_back(m);
+                }
+                if(!needSubM.empty()) {
+                    std::atomic<std::size_t> nextSubI{0u};
+                    const unsigned subW=std::min(workers,static_cast<unsigned>(needSubM.size()));
+                    const auto runLazySub=[&](unsigned) noexcept {
+                        while(true) {
+                            const std::size_t idx=nextSubI.fetch_add(1u,std::memory_order_relaxed);
+                            if(idx>=needSubM.size())break;
+                            const std::size_t m=needSubM[idx];
+                            computeGroundSubForTisSerialV5(*fullPtrs[m],newTis,subEntries[m]->subexposure,subEntries[m]->tiKnown);
+                        }
+                    };
+                    runPoolOrSerial(subW,runLazySub);
+                }
+                // Warm only columns touched by this stage's phases across alive banks.
+                double minX=infinity,maxX=-infinity;
+                for(const std::size_t ti:newTis) {
+                    if(baseTraj->x[ti]<minX)minX=baseTraj->x[ti];
+                    if(baseTraj->x[ti]>maxX)maxX=baseTraj->x[ti];
+                }
+                struct WarmTask {const conic_moments_v4::Bank* bank;unsigned col;};
+                std::vector<WarmTask> warmTasks;
+                std::vector<std::tuple<CachedPhaseBank*,unsigned,unsigned>> warmRanges;
+                if(minX<=maxX) {
+                    const double rLeft=std::max(fLeft,minX-halfW),rRight=std::min(fRight,maxX+halfW);
+                    unsigned cBegin=p.width,cEnd=0u;
+                    for(unsigned col=0u;col<p.width;++col) {
+                        const double px0=(col-.5*p.width)*p.pixelPitchRad,px1=px0+p.pixelPitchRad;
+                        const double cL=std::max(rLeft,std::max(-1.55,px0-margin));
+                        const double cR=std::min(rRight,std::min(1.55,px1+margin));
+                        if(cR>cL){if(col<cBegin)cBegin=col;cEnd=col+1u;}
+                    }
+                    if(cBegin<cEnd) {
+                        for(const std::size_t m:aliveList) {
+                            if(!bankPtrs[m])continue;
+                            CachedPhaseBank* entry=nullptr;
+                            for(auto& item:phaseBankCacheV5)if(exactScalar(item.cutoff,candCuts[m])){entry=&item;break;}
+                            for(unsigned col=cBegin;col<cEnd;++col)
+                                if(!entry||!entry->columnWarmed(col))warmTasks.push_back({bankPtrs[m],col});
+                            if(entry)warmRanges.emplace_back(entry,cBegin,cEnd);
+                        }
+                    }
+                }
+                std::vector<std::atomic<unsigned char>> stageFail(mCount);
+                for(std::size_t m=0u;m<mCount;++m)stageFail[m].store(itemFailed[m],std::memory_order_relaxed);
+                std::array<JacSlotStats,maximumPhaseWorkersV5> wStats{};
+                std::array<std::exception_ptr,maximumPhaseWorkersV5> wErrors{};
+                std::atomic<std::size_t> nextWarm{0u};
+                std::atomic<std::size_t> nextIdx{0u};
+                const unsigned stageWorkers=std::min(workers,static_cast<unsigned>(std::max<std::size_t>(1u,newTis.size()+warmTasks.size())));
+                const auto runStage=[&](unsigned worker) noexcept {
+                    try {
+                        while(true) {
+                            const std::size_t wi=nextWarm.fetch_add(1u,std::memory_order_relaxed);
+                            if(wi>=warmTasks.size())break;
+                            warmTasks[wi].bank->ensureColumnV5(warmTasks[wi].col);
+                        }
+                        auto& ws=phaseWorkspacesV5[worker];
+                        auto& st=wStats[worker];
+                        const auto evalFb=[&](std::size_t m,std::size_t ti,const std::array<double,4>& region,
+                            const conic_moments_v4::ColumnWeightsView& colW,double& outVal) -> bool {
+                            const conic_moments_v4::Bank* bk=bankPtrs[m];
+                            const std::vector<double>* fl=fullPtrs[m];
+                            const double* gsPtr=subPtrs[m]->data();
+                            const double* occPtr=nullptr;
+                            std::optional<std::vector<double>> fbOcc;
+                            if(bk&&eligible(region)) {
+                                double occDot=0.0,maxErr=0.0;
+                                if(bk->evaluateFastContractV5(region,colW,occDot,maxErr)) {
+                                    ++st.fields;st.maximumError=std::max(st.maximumError,maxErr);
+                                    outVal=gsPtr[ti]-occDot;return true;
+                                }
+                                if(bk->evaluateFastIntoV5(region,ws)&&ws.field.size()==pixels) {
+                                    ++st.fields;st.maximumError=std::max(st.maximumError,ws.maxError);
+                                    occPtr=ws.field.data();
+                                }
+                            }
+                            if(!occPtr) {
+                                ++st.fallbacks;bool acc=false;
+                                fbOcc=ThermalReticleReceiverV1::unitGroundFieldFastV2(p,forward,up,candCuts[m],region,[&](){return fl;},&acc);
+                                if(acc)++st.accelerated;else ++st.native;
+                                if(fbOcc)occPtr=fbOcc->data();
+                            }
+                            if(!occPtr){stageFail[m].store(1u,std::memory_order_relaxed);return false;}
+                            double val=0.0;const double* fullPtr=fl->data();
+                            if(sparseMaskReadyV5&&powerOfTwoExposureV5) {
+                                const std::size_t bIdx=(*sparseOffsetV5Ptr)[ti],eIdx=(*sparseOffsetV5Ptr)[ti+1];
+                                accumulateSparseDiffV5(val,fullPtr,occPtr,sparsePixelV5Ptr->data(),
+                                    sparseSolidV5Ptr->data(),sparseWeightV5Ptr->data(),bIdx,eIdx,pixelArea,invExposureV5);
+                            } else {
+                                const double* wPtr=optics.timeWeights.data()+ti*pixels;
+                                const double* sPtr=optics.solidAngles.data();
+                                for(std::size_t i=0u;i<pixels;++i) {
+                                    const double fld=fullPtr[i]-occPtr[i];
+                                    if(fld!=0.0)val+=fld*sPtr[i]*wPtr[i]/pixelArea/p.exposureSamples;
+                                }
+                            }
+                            outVal=val;return true;
+                        };
+                        std::array<std::size_t,128> actIdx{};
+                        std::array<const conic_moments_v4::Bank*,128> actBanks{};
+                        std::array<double,128> actDots{},actErrs{};
+                        std::array<unsigned char,128> actOks{};
+                        while(true) {
+                            const std::size_t idx=nextIdx.fetch_add(1u,std::memory_order_relaxed);
+                            if(idx>=newTis.size())break;
+                            const std::size_t ti=newTis[idx];
+                            const double xi=baseTraj->x[ti],yi=baseTraj->y[ti];
+                            const double lv0=baseTraj->levelMin[ti],lv1=baseTraj->levelMax[ti];
+                            const std::array<double,4> baseRegion{{xi-halfW,xi+halfW,yi-halfH,yi+halfH}};
+                            const bool insideField=(xi-halfW>=fLeft&&xi+halfW<=fRight&&yi-halfH>=fBottom&&yi+halfH<=fTop);
+                            bool haveClipDot=false,clipDotOk=false;double clipDotVal=0.0;
+                            const auto colW=colReticleV5Ptr->view(ti);
+                            const bool regElig=eligible(baseRegion);
+                            unsigned nAct=0u;
+                            for(const std::size_t m:aliveList) {
+                                if(stageFail[m].load(std::memory_order_relaxed))continue;
+                                const double cut=candCuts[m];
+                                const double* gsPtr=subPtrs[m]->data();
+                                if(lv0>=cut){outSubVals[m*samples+ti]=gsPtr[ti];continue;}
+                                if(hasSubSource&&lv1<cut) {
+                                    if(insideField){outSubVals[m*samples+ti]=gsPtr[ti]-areaScale*baseTraj->subexposureSource[ti];continue;}
+                                    if(!haveClipDot){clipDotOk=contractPureGroundClippedV5(ti,baseRegion,fLeft,fRight,fBottom,fTop,clipDotVal);haveClipDot=true;}
+                                    if(clipDotOk){outSubVals[m*samples+ti]=gsPtr[ti]-clipDotVal;continue;}
+                                }
+                                ++st.regions;++st.requests;
+                                if(bankPtrs[m]) {
+                                    actIdx[nAct]=m;actBanks[nAct]=bankPtrs[m];++nAct;
+                                } else if(regElig) {
+                                    const double occDot=evaluateDirectOccDotV5(colW,aa,bb,cc,fLeft,fRight,fBottom,fTop,
+                                        baseRegion[0],baseRegion[1],baseRegion[2],baseRegion[3],cut);
+                                    outSubVals[m*samples+ti]=gsPtr[ti]-occDot;
+                                    ++st.fields;
+                                } else {
+                                    double v=0.0;
+                                    if(evalFb(m,ti,baseRegion,colW,v))outSubVals[m*samples+ti]=v;
+                                }
+                            }
+                            if(nAct==0u)continue;
+                            if(regElig) {
+                                const bool ok=conic_moments_v4::Bank::evaluateFastContractBatchMultiBanksV5(
+                                    &baseRegion,1u,actBanks.data(),nullptr,nAct,nullptr,nullptr,0u,colW,
+                                    actDots.data(),actErrs.data(),actOks.data(),nullptr,nullptr,nullptr);
+                                for(unsigned ai=0u;ai<nAct;++ai) {
+                                    const std::size_t m=actIdx[ai];
+                                    if(ok&&actOks[ai]) {
+                                        outSubVals[m*samples+ti]=subPtrs[m]->data()[ti]-actDots[ai];
+                                        ++st.fields;st.maximumError=std::max(st.maximumError,actErrs[ai]);
+                                    } else {
+                                        double v=0.0;
+                                        if(evalFb(m,ti,baseRegion,colW,v))outSubVals[m*samples+ti]=v;
+                                    }
+                                }
+                            } else {
+                                for(unsigned ai=0u;ai<nAct;++ai) {
+                                    const std::size_t m=actIdx[ai];
+                                    double v=0.0;
+                                    if(evalFb(m,ti,baseRegion,colW,v))outSubVals[m*samples+ti]=v;
+                                }
+                            }
+                        }
+                    } catch(...) {
+                        wErrors[worker]=std::current_exception();
+                    }
+                };
+                runPoolOrSerial(stageWorkers,runStage);
+                for(const auto& wr:warmRanges)std::get<0>(wr)->markWarmedRange(std::get<1>(wr),std::get<2>(wr));
+                for(const auto& err:wErrors)if(err)std::rethrow_exception(err);
+                for(std::size_t m=0u;m<mCount;++m)if(stageFail[m].load(std::memory_order_relaxed))itemFailed[m]=1u;
+                for(unsigned w=0u;w<stageWorkers;++w) {
+                    diagnostic.regionalFields+=wStats[w].regions;
+                    if(profile.enabled) {
+                        profile.conicRequests+=wStats[w].requests;profile.conicFields+=wStats[w].fields;
+                        profile.conicFallbacks+=wStats[w].fallbacks;profile.parallelFields+=wStats[w].regions;
+                        profile.regionalAccelerated+=wStats[w].accelerated;profile.regionalNative+=wStats[w].native;
+                        profile.conicMaximumError=std::max(profile.conicMaximumError,wStats[w].maximumError);
+                    }
+                }
+                for(const unsigned j:map.phases)if(j<count)outPhaseDone[j]=1u;
+            }
+            const auto rows=map.phases.size();if(rows==0u||rows>count)continue;
+            std::vector<double> sourceInput(rows);
+            for(std::size_t row=0u;row<rows;++row) {
+                const auto j=map.phases[row];
+                sourceInput[row]=std::fma(-beta,sourceProjected[j-1u],sourceProjected[j]);
+            }
+            const auto apply=[&](const std::vector<double>& values) {
+                std::vector<double> result(rows,0.0);
+                for(std::size_t row=0u;row<rows;++row)
+                    for(std::size_t col=0u;col<rows;++col)result[row]+=map.matrix[row][col]*values[col];
+                return result;
+            };
+            const std::vector<double> colSrc=apply(sourceInput);
+            const double sourceInputNorm=vectorUpper(sourceInput);
+            const double poleError=upperPositive(std::sqrt(static_cast<long double>(rows))*roundGamma(20)*polePhaseBound+16*static_cast<double>(rows)*tiny);
+            const double projectionError=upperPositive(projectionRoundFactor*backgroundNormBound+4*static_cast<double>(count*optics.nuisance.size())*tiny*(1+projectionRoundFactor));
+            const double projectedNorm=upperPositive((1+projectionRoundFactor)*backgroundNormBound);
+            const double sourceError=upperPositive(map.operatorBound*(roundGamma(2)*sourceInputNorm+lop*roundGamma(5)*sourceNorm+static_cast<double>(rows)*tiny)+
+                roundGamma(2*rows+4)*map.matrixNorm*sourceInputNorm+static_cast<double>(rows*rows)*tiny);
+            const double allowed=upperPositive(map.operatorBound*lop*fullNorm);
+            std::vector<double> input(rows);
+            for(const std::size_t m:aliveList) {
+                if(itemFailed[m])continue;
+                if(profile.enabled)++profile.subsetChecks;
+                const double* src=outSubVals.data()+m*samples;
+                for(std::size_t row=0u;row<rows;++row) {
+                    const auto j=map.phases[row];
+                    double sum=0.0;
+                    const std::size_t baseTi=static_cast<std::size_t>(j)*p.exposureSamples;
+                    for(unsigned k=0u;k<p.exposureSamples;++k)sum+=src[baseTi+k];
+                    input[row]=alpha*sum;
+                }
+                const double inputNorm=vectorUpper(input);
+                const double backgroundError=upperPositive(map.operatorBound*(poleError+lop*(projectionError+roundGamma(5)*projectedNorm))+
+                    map.coefficientLeak+roundGamma(2*rows+4)*map.matrixNorm*inputNorm+static_cast<double>(rows*rows)*tiny);
+                std::array<std::vector<double>,2> columns{{apply(input),colSrc}};
+                if(certifiedSubsetRefusalV2(map.target,std::move(columns),map.targetError,{{backgroundError,sourceError}},allowed)) {
+                    if(profile.enabled)++profile.subsetRefusals;
+                    outRefused[m]=1u;
+                    alive[m]=0u;
+                }
+            }
+        }
+        for(std::size_t m=0u;m<mCount;++m) {
+            if(outRefused[m]==0u&&(!alive[m]||itemFailed[m]))outRefused[m]=2u;
+        }
+        if(profile.enabled) {
+            for(std::size_t m=0u;m<mCount;++m)if(alive[m]&&!itemFailed[m])++profile.subsetFallbacks;
+        }
+    }
+
+    struct TileSolveResultV5 {
+        bool valid=false,refused=false;
+        Fit fit{};
+        std::vector<double> raw0,proj0;
+    };
+
+    void solveTileBatchV5(const Shape& geomShape,unsigned branch,const Trajectory* baseTraj,
+        const std::vector<double>& cutoffsIn,std::vector<TileSolveResultV5>& outResults,
+        const std::vector<double>* precompSubVals=nullptr,
+        const std::vector<unsigned char>* precompPhaseDone=nullptr,
+        const std::vector<std::size_t>* precompIdxMap=nullptr) {
+        const std::size_t mCount=cutoffsIn.size();
+        outResults.clear();
+        outResults.resize(mCount);
+        if(mCount==0u||mCount>128u||!baseTraj||baseTraj->path.stationary||
+           !(geomShape[4]>0.0&&geomShape[5]>0.0)||!colReticleV5Ptr||!colReticleV5Ptr->ready||exactCalibration)return;
+        const std::size_t samples=static_cast<std::size_t>(count)*p.exposureSamples;
+        if(baseTraj->x.size()!=samples)return;
+        prepareGroundFieldsBatchV5(cutoffsIn);
+
+        std::vector<const std::vector<double>*> fullPtrs(mCount,nullptr);
+        std::vector<const std::vector<double>*> subPtrs(mCount,nullptr);
+        std::vector<std::shared_ptr<conic_moments_v4::Bank>> bankHolders(mCount);
+        std::vector<const conic_moments_v4::Bank*> bankPtrs(mCount,nullptr);
+        std::vector<unsigned char> itemReady(mCount,0u);
+        for(std::size_t m=0u;m<mCount;++m) {
+            const double cut=cutoffsIn[m];
+            const Ground* g=calibration(cut,false);
+            if(!g)continue;
+            const std::vector<double>* fl=groundField(cut);
+            if(!fl)continue;
+            (void)groundSubexposuresV5(cut,*fl);
+            const auto findFull=[&](double cVal) -> const std::vector<double>* {
+                for(const auto& e:groundFieldCache)if(exactScalar(e.cutoff,cVal))return &e.field;
+                return nullptr;
+            };
+            const auto findSub=[&](double cVal) -> const std::vector<double>* {
+                for(const auto& e:groundSubCacheV5)if(exactScalar(e.cutoff,cVal))return &e.subexposure;
+                return nullptr;
+            };
+            fullPtrs[m]=findFull(cut);
+            subPtrs[m]=findSub(cut);
+            bankHolders[m]=getOrCreatePhaseBankV5(cut);
+            bankPtrs[m]=bankHolders[m].get();
+            if(fullPtrs[m]&&subPtrs[m]&&bankPtrs[m])itemReady[m]=1u;
+        }
+        // Re-resolve pointers after all groundField/groundSubexposuresV5 insertions.
+        for(std::size_t m=0u;m<mCount;++m) {
+            if(!itemReady[m])continue;
+            const double cut=cutoffsIn[m];
+            fullPtrs[m]=nullptr;subPtrs[m]=nullptr;
+            for(const auto& e:groundFieldCache)if(exactScalar(e.cutoff,cut)){fullPtrs[m]=&e.field;break;}
+            for(const auto& e:groundSubCacheV5)if(exactScalar(e.cutoff,cut)){subPtrs[m]=&e.subexposure;break;}
+            if(!fullPtrs[m]||!subPtrs[m])itemReady[m]=0u;
+        }
+
+        const double sigma=p.psfSigmaRad;
+        const double margin=9*sigma,hx=.5*p.width*p.pixelPitchRad,hy=.5*p.height*p.pixelPitchRad;
+        const double fLeft=std::max(-1.55,-hx-margin),fRight=std::min(1.55,hx+margin);
+        const double fBottom=std::max(-1.55,-hy-margin),fTop=std::min(1.55,hy+margin);
+        const double halfW=0.5*geomShape[4],halfH=0.5*geomShape[5];
+        const double areaScale=(geomShape[4]*geomShape[5])/pixelArea;
+
+        struct WarmTask {const conic_moments_v4::Bank* bank;unsigned col;};
+        std::vector<WarmTask> warmTasks;
+        std::vector<std::tuple<CachedPhaseBank*,unsigned,unsigned>> warmRanges;
+        double minX=infinity,maxX=-infinity;
+        for(std::size_t ti=0u;ti<samples;++ti) {
+            if(baseTraj->x[ti]<minX)minX=baseTraj->x[ti];
+            if(baseTraj->x[ti]>maxX)maxX=baseTraj->x[ti];
+        }
+        if(minX<=maxX) {
+            const double rLeft=std::max(fLeft,minX-halfW),rRight=std::min(fRight,maxX+halfW);
+            unsigned cBegin=p.width,cEnd=0u;
+            for(unsigned col=0u;col<p.width;++col) {
+                const double px0=(col-.5*p.width)*p.pixelPitchRad,px1=px0+p.pixelPitchRad;
+                const double cL=std::max(rLeft,std::max(-1.55,px0-margin));
+                const double cR=std::min(rRight,std::min(1.55,px1+margin));
+                if(cR>cL){if(col<cBegin)cBegin=col;cEnd=col+1u;}
+            }
+            if(cBegin<cEnd) {
+                for(std::size_t m=0u;m<mCount;++m) {
+                    if(!itemReady[m])continue;
+                    CachedPhaseBank* entry=nullptr;
+                    for(auto& item:phaseBankCacheV5)if(exactScalar(item.cutoff,cutoffsIn[m])){entry=&item;break;}
+                    for(unsigned col=cBegin;col<cEnd;++col) {
+                        if(!entry||!entry->columnWarmed(col))warmTasks.push_back({bankPtrs[m],col});
+                    }
+                    if(entry)warmRanges.emplace_back(entry,cBegin,cEnd);
+                }
+            }
+        }
+
+        const unsigned maxW=ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5);
+        const unsigned workers=(maxW>=2u&&phasePoolV5.syncEnvironment())?maxW:1u;
+        const auto nativeForward=unit(forward),nativeUp=unit(up);
+        auto nativeRight=unit(cross(nativeForward,nativeUp));
+        if(norm(nativeRight)<.5)nativeRight=unit(cross(nativeForward,std::abs(nativeForward.z)<.9?V{0,0,1}:V{0,1,0}));
+        const auto nativeVertical=unit(cross(nativeRight,nativeForward));
+        const double aa=dot(nativeForward,nativeUp),bb=dot(nativeRight,nativeUp),cc=dot(nativeVertical,nativeUp);
+        const auto eligible=[&](const std::array<double,4>& region) noexcept {
+            const double lE=std::max(fLeft,region[0]),rE=std::min(fRight,region[1]);
+            const double bE=std::max(fBottom,region[2]),tE=std::min(fTop,region[3]);
+            if(!(rE>lE)||!(tE>bE))return true;
+            const double maxTx=std::max(std::abs(std::tan(lE)),std::abs(std::tan(rE)));
+            const double maxTy=std::max(std::abs(std::tan(bE)),std::abs(std::tan(tE)));
+            const double maxN=std::nextafter(std::abs(aa)+std::nextafter(std::abs(bb)*maxTx,infinity),infinity);
+            return std::nextafter(cc,-infinity)>std::nextafter(maxN*maxTy,infinity);
+        };
+
+        std::vector<double> subVals(mCount*samples,0.0);
+        std::vector<std::atomic<unsigned char>> itemRefused(mCount);
+        for(std::size_t m=0u;m<mCount;++m)itemRefused[m].store(0u,std::memory_order_relaxed);
+        std::array<JacSlotStats,maximumPhaseWorkersV5> wStats{};
+        std::array<std::exception_ptr,maximumPhaseWorkersV5> wErrors{};
+        std::atomic<std::size_t> nextWarm{0u};
+        std::atomic<std::size_t> nextTi{0u};
+        const bool hasSubSource=(baseTraj->subexposureSource.size()==samples);
+        const auto tSolve0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
+
+        const auto runSolve=[&](unsigned worker) noexcept {
+            try {
+                while(true) {
+                    const std::size_t wi=nextWarm.fetch_add(1u,std::memory_order_relaxed);
+                    if(wi>=warmTasks.size())break;
+                    warmTasks[wi].bank->ensureColumnV5(warmTasks[wi].col);
+                }
+                auto& ws=phaseWorkspacesV5[worker];
+                auto& st=wStats[worker];
+                const auto evalFallback=[&](std::size_t m,std::size_t ti,const std::array<double,4>& region,
+                    const conic_moments_v4::ColumnWeightsView& colW,double& outVal) -> bool {
+                    const conic_moments_v4::Bank* bk=bankPtrs[m];
+                    const std::vector<double>* fl=fullPtrs[m];
+                    const double* gsPtr=subPtrs[m]->data();
+                    const double* occPtr=nullptr;
+                    std::optional<std::vector<double>> fbOcc;
+                    if(eligible(region)) {
+                        const auto began=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
+                        double occDot=0.0,maxErr=0.0;
+                        if(bk->evaluateFastContractV5(region,colW,occDot,maxErr)) {
+                            if(profile.enabled)st.renderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
+                            ++st.fields;st.maximumError=std::max(st.maximumError,maxErr);
+                            outVal=gsPtr[ti]-occDot;
+                            return true;
+                        }
+                        const bool ok=bk->evaluateFastIntoV5(region,ws);
+                        if(profile.enabled)st.renderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
+                        if(ok&&ws.field.size()==pixels) {
+                            ++st.fields;st.maximumError=std::max(st.maximumError,ws.maxError);
+                            occPtr=ws.field.data();
+                        }
+                    }
+                    if(!occPtr) {
+                        ++st.fallbacks;
+                        bool acc=false;
+                        fbOcc=ThermalReticleReceiverV1::unitGroundFieldFastV2(p,forward,up,cutoffsIn[m],region,[&](){return fl;},&acc);
+                        if(acc)++st.accelerated;else ++st.native;
+                        if(fbOcc)occPtr=fbOcc->data();
+                    }
+                    if(!occPtr){itemRefused[m].store(1u,std::memory_order_relaxed);return false;}
+                    double val=0.0;
+                    const double* fullPtr=fl->data();
+                    if(sparseMaskReadyV5&&powerOfTwoExposureV5) {
+                        const std::size_t bIdx=(*sparseOffsetV5Ptr)[ti],eIdx=(*sparseOffsetV5Ptr)[ti+1];
+                        accumulateSparseDiffV5(val,fullPtr,occPtr,
+                            sparsePixelV5Ptr->data(),sparseSolidV5Ptr->data(),sparseWeightV5Ptr->data(),
+                            bIdx,eIdx,pixelArea,invExposureV5);
+                    } else {
+                        const double* weightsPtr=optics.timeWeights.data()+ti*pixels;
+                        const double* solidPtr=optics.solidAngles.data();
+                        for(std::size_t i=0;i<pixels;++i) {
+                            const double fld=fullPtr[i]-occPtr[i];
+                            if(fld==0.0)continue;
+                            val+=fld*solidPtr[i]*weightsPtr[i]/pixelArea/p.exposureSamples;
+                        }
+                    }
+                    outVal=val;
+                    return true;
+                };
+                std::array<std::size_t,128> actIdx{};
+                std::array<const conic_moments_v4::Bank*,128> actBanks{};
+                std::array<double,128> actDots{},actErrs{};
+                std::array<unsigned char,128> actOks{};
+                const bool hasPrecomp=(precompSubVals&&precompPhaseDone&&precompIdxMap&&
+                    precompPhaseDone->size()==count&&precompIdxMap->size()==mCount);
+                while(true) {
+                    const std::size_t ti=nextTi.fetch_add(1u,std::memory_order_relaxed);
+                    if(ti>=samples)break;
+                    const bool phasePrecomp=hasPrecomp&&(*precompPhaseDone)[ti/p.exposureSamples];
+                    if(phasePrecomp) {
+                        bool allPrecomp=true;
+                        for(std::size_t m=0u;m<mCount;++m) {
+                            if(!itemReady[m])continue;
+                            const std::size_t pm=(*precompIdxMap)[m];
+                            if(pm!=static_cast<std::size_t>(-1)&&pm*samples+ti<precompSubVals->size()) {
+                                subVals[m*samples+ti]=(*precompSubVals)[pm*samples+ti];
+                            } else {
+                                allPrecomp=false;
+                            }
+                        }
+                        if(allPrecomp)continue;
+                    }
+                    const double xi=baseTraj->x[ti],yi=baseTraj->y[ti];
+                    const double lv0=baseTraj->levelMin[ti],lv1=baseTraj->levelMax[ti];
+                    const std::array<double,4> baseRegion{{xi-halfW,xi+halfW,yi-halfH,yi+halfH}};
+                    const bool insideField=(xi-halfW>=fLeft&&xi+halfW<=fRight&&yi-halfH>=fBottom&&yi+halfH<=fTop);
+                    bool haveClipDot=false,clipDotOk=false;
+                    double clipDotVal=0.0;
+                    const auto colW=colReticleV5Ptr->view(ti);
+                    unsigned nAct=0u;
+                    for(std::size_t m=0u;m<mCount;++m) {
+                        if(!itemReady[m]||itemRefused[m].load(std::memory_order_relaxed))continue;
+                        if(phasePrecomp&&(*precompIdxMap)[m]!=static_cast<std::size_t>(-1)&&
+                           (*precompIdxMap)[m]*samples+ti<precompSubVals->size())continue;
+                        const double cut=cutoffsIn[m];
+                        const double* gsPtr=subPtrs[m]->data();
+                        if(lv0>=cut){subVals[m*samples+ti]=gsPtr[ti];continue;}
+                        if(hasSubSource&&lv1<cut) {
+                            if(insideField) {
+                                subVals[m*samples+ti]=gsPtr[ti]-areaScale*baseTraj->subexposureSource[ti];
+                                continue;
+                            }
+                            if(!haveClipDot) {
+                                clipDotOk=contractPureGroundClippedV5(ti,baseRegion,fLeft,fRight,fBottom,fTop,clipDotVal);
+                                haveClipDot=true;
+                            }
+                            if(clipDotOk) {
+                                subVals[m*samples+ti]=gsPtr[ti]-clipDotVal;
+                                continue;
+                            }
+                        }
+                        ++st.regions;++st.requests;
+                        actIdx[nAct]=m;
+                        actBanks[nAct]=bankPtrs[m];
+                        ++nAct;
+                    }
+                    if(nAct==0u)continue;
+                    if(eligible(baseRegion)) {
+                        const auto began=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
+                        const bool ok=conic_moments_v4::Bank::evaluateFastContractBatchMultiBanksV5(
+                            &baseRegion,1u,actBanks.data(),nullptr,nAct,
+                            nullptr,nullptr,0u,colW,
+                            actDots.data(),actErrs.data(),actOks.data(),
+                            nullptr,nullptr,nullptr);
+                        const double dtUs=profile.enabled
+                            ?std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count():0.0;
+                        unsigned okCnt=0u;
+                        if(ok)for(unsigned ai=0u;ai<nAct;++ai)if(actOks[ai])++okCnt;
+                        const double perFieldUs=(profile.enabled&&okCnt>0u)?(dtUs/static_cast<double>(okCnt)):0.0;
+                        for(unsigned ai=0u;ai<nAct;++ai) {
+                            const std::size_t m=actIdx[ai];
+                            if(ok&&actOks[ai]) {
+                                subVals[m*samples+ti]=subPtrs[m]->data()[ti]-actDots[ai];
+                                ++st.fields;st.maximumError=std::max(st.maximumError,actErrs[ai]);
+                                if(profile.enabled)st.renderUs+=perFieldUs;
+                            } else {
+                                double v=0.0;
+                                if(evalFallback(m,ti,baseRegion,colW,v))subVals[m*samples+ti]=v;
+                            }
+                        }
+                    } else {
+                        for(unsigned ai=0u;ai<nAct;++ai) {
+                            const std::size_t m=actIdx[ai];
+                            double v=0.0;
+                            if(evalFallback(m,ti,baseRegion,colW,v))subVals[m*samples+ti]=v;
+                        }
+                    }
+                }
+            } catch(...) {
+                wErrors[worker]=std::current_exception();
+            }
+        };
+        runPoolOrSerial(workers,runSolve);
+        const double wallUs=profile.enabled?std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-tSolve0).count():0.0;
+        for(const auto& wr:warmRanges)std::get<0>(wr)->markWarmedRange(std::get<1>(wr),std::get<2>(wr));
+        for(const auto& err:wErrors)if(err)std::rethrow_exception(err);
+
+        for(unsigned w=0u;w<workers;++w) {
+            diagnostic.regionalFields+=wStats[w].regions;
+            if(profile.enabled) {
+                profile.conicRequests+=wStats[w].requests;
+                profile.conicFields+=wStats[w].fields;
+                profile.conicFallbacks+=wStats[w].fallbacks;
+                profile.parallelFields+=wStats[w].regions;
+                profile.conicRenderUs+=wStats[w].renderUs;
+                profile.regionalAccelerated+=wStats[w].accelerated;
+                profile.regionalNative+=wStats[w].native;
+                profile.conicMaximumError=std::max(profile.conicMaximumError,wStats[w].maximumError);
+            }
+        }
+        if(profile.enabled) {
+            profile.calls[LocalProfile::BasisWork]+=mCount;
+            profile.micros[LocalProfile::BasisWork]+=wallUs;
+            profile.micros[LocalProfile::Regional]+=wallUs;
+            ++profile.parallelBatches;
+            profile.parallelWorkersPeak=std::max<std::size_t>(profile.parallelWorkersPeak,workers);
+        }
+
+        const auto& v=baseTraj->projectedSource;
+        const double vv=inner(v,v);
+        const double yv=inner(data,v);
+        for(std::size_t m=0u;m<mCount;++m) {
+            ++diagnostic.basisEvaluations;
+            if(!itemReady[m])continue;
+            if(itemRefused[m].load(std::memory_order_relaxed)){outResults[m].refused=true;continue;}
+            auto& res=outResults[m];
+            res.raw0.resize(count);
+            const double* src=subVals.data()+m*samples;
+            double prev=0.0;
+            for(unsigned j=0u;j<count;++j) {
+                double sum=0.0;
+                const std::size_t baseTi=static_cast<std::size_t>(j)*p.exposureSamples;
+                for(unsigned k=0u;k<p.exposureSamples;++k)sum+=src[baseTi+k];
+                prev+=alpha*(sum-prev);
+                res.raw0[j]=prev;
+            }
+            res.proj0=res.raw0;
+            project(res.proj0,optics.nuisance);
+            const auto& u=res.proj0;
+            const double uu2=inner(u,u),uv=inner(u,v),determinant=uu2*vv-uv*uv;
+            if(!(uu2>0)||!(vv>0)||!(determinant>128*epsilon*uu2*vv))continue;
+            const double yu=inner(data,u),b=(yu*vv-yv*uv)/determinant,d=(yv*uu2-yu*uv)/determinant;
+            Fit fit;fit.cost=0.0;fit.background=b;fit.source=d;
+            for(unsigned j=0u;j<count;++j) {
+                const double r=data[j]-b*u[j]-d*v[j];
+                fit.cost+=r*r;
+            }
+            if(std::isfinite(fit.cost)&&std::isfinite(b)&&std::isfinite(d)) {
+                res.fit=fit;
+                res.valid=true;
+            }
+        }
+        (void)branch;
+    }
+
+    void informationBatchV5(const Shape& geomShape,unsigned branch,const Trajectory* baseTraj,
+        const std::vector<InfoBatchItemV5>& items,
+        std::vector<std::optional<Information>>& outInfos,
+        std::vector<unsigned char>& outHandled) {
+        const std::size_t mCount=items.size();
+        outInfos.assign(mCount,std::nullopt);
+        outHandled.assign(mCount,0u);
+        if(mCount==0u||mCount>128u||!baseTraj||baseTraj->path.stationary||
+           !(geomShape[4]>0.0&&geomShape[5]>0.0)||!colReticleV5Ptr||!colReticleV5Ptr->ready||exactCalibration)return;
+        LocalTimer timer(&profile,LocalProfile::Information);
+        {
+            if(evaluateAnalyticInformationBatchV5(geomShape,branch,baseTraj,items,outInfos,outHandled)) {
+                return;
+            }
+        }
+
+        const Shape baseSquared=squared(geomShape);
+        std::array<Shape,14> geomSlotShapes{};
+        std::array<double,7> baseDivisor{};
+        for(unsigned coordinate=0u;coordinate<6u;++coordinate) {
+            const double step=coordinate<4u?p.pixelPitchRad/1024:pixelArea/1024;
+            auto plus=baseSquared,minus=baseSquared;
+            plus[coordinate]+=step;minus[coordinate]-=step;
+            if(coordinate==4u||coordinate==5u)minus[coordinate]=std::max(0.,minus[coordinate]);
+            baseDivisor[coordinate]=plus[coordinate]-minus[coordinate];
+            geomSlotShapes[2*coordinate]=geometry(plus);
+            geomSlotShapes[2*coordinate+1]=geometry(minus);
+            if(!(baseDivisor[coordinate]>0)||!valid(geomSlotShapes[2*coordinate])||!valid(geomSlotShapes[2*coordinate+1]))return;
+        }
+        {
+            std::vector<std::pair<Shape,unsigned>> slotBatch;
+            slotBatch.reserve(12u);
+            for(unsigned s=0u;s<12u;++s)slotBatch.emplace_back(geomSlotShapes[s],branch);
+            prepareModeBatchV5(slotBatch);
+        }
+        std::array<const Trajectory*,14> slotTrajs{};
+        std::array<double,14> slotAreaScale{};
+        for(unsigned s=0u;s<12u;++s) {
+            slotTrajs[s]=prepare(geomSlotShapes[s],branch);
+            if(!slotTrajs[s]||slotTrajs[s]->path.stationary)return;
+            slotAreaScale[s]=(geomSlotShapes[s][4]*geomSlotShapes[s][5])/pixelArea;
+        }
+        slotTrajs[12]=baseTraj;slotTrajs[13]=baseTraj;
+        slotAreaScale[12]=(geomShape[4]*geomShape[5])/pixelArea;
+        slotAreaScale[13]=slotAreaScale[12];
+
+        const std::size_t samples=static_cast<std::size_t>(count)*p.exposureSamples;
+        const double dCut=cutStep/1024.0;
+        struct ItemPrep {
+            bool ready=false;
+            double cutCur=0.0,cutP6=0.0,cutM6=0.0,div6=0.0;
+            const Ground* gCur=nullptr;
+            const Ground* gP6=nullptr;
+            const Ground* gM6=nullptr;
+            bool curCrosses=false,p6Crosses=false,m6Crosses=false;
+            const std::vector<double>* fullCur=nullptr;
+            const std::vector<double>* fullP6=nullptr;
+            const std::vector<double>* fullM6=nullptr;
+            const std::vector<double>* subCur=nullptr;
+            const std::vector<double>* subP6=nullptr;
+            const std::vector<double>* subM6=nullptr;
+            std::shared_ptr<conic_moments_v4::Bank> bCur,bP6,bM6;
+            std::array<unsigned,14> slotMode{};
+            std::array<bool,14> slotSourceRel{};
+        };
+        std::vector<ItemPrep> preps(mCount);
+        bool anyStraddleAll=false;
+        // Pre-compute missing calibrations and straddling full fields in parallel before serial commit.
+        {
+            std::vector<double> missCals,straddleFields;
+            std::vector<std::uint64_t> seenCal,seenFld;
+            for(std::size_t m=0u;m<mCount;++m) {
+                auto& ip=preps[m];
+                ip.cutCur=items[m].cutoff;
+                ip.cutP6=std::min(high,ip.cutCur+dCut);
+                ip.cutM6=std::max(low,ip.cutCur-dCut);
+                ip.div6=ip.cutP6-ip.cutM6;
+                if(!(ip.div6>0.0))continue;
+                for(const double cut:{ip.cutCur,ip.cutP6,ip.cutM6}) {
+                    const auto key=cutoffBits(cut);
+                    if(groundIndex.find(key)==groundIndex.end()&&
+                       std::find(seenCal.begin(),seenCal.end(),key)==seenCal.end()) {
+                        seenCal.push_back(key);missCals.push_back(cut);
+                    }
+                }
+                for(unsigned s=0u;s<12u;++s) {
+                    if(geomSlotShapes[s][4]>0.0&&geomSlotShapes[s][5]>0.0&&
+                       slotTrajs[s]->minimumLevel<ip.cutCur&&slotTrajs[s]->maximumLevel>=ip.cutCur) {
+                        ip.curCrosses=true;break;
+                    }
+                }
+                ip.p6Crosses=(baseTraj->minimumLevel<ip.cutP6&&baseTraj->maximumLevel>=ip.cutP6);
+                ip.m6Crosses=(baseTraj->minimumLevel<ip.cutM6&&baseTraj->maximumLevel>=ip.cutM6);
+                const auto queueFld=[&](bool cr,double cut) {
+                    if(!cr)return;
+                    const auto key=cutoffBits(cut);
+                    if(std::find(seenFld.begin(),seenFld.end(),key)==seenFld.end()) {
+                        seenFld.push_back(key);straddleFields.push_back(cut);
+                    }
+                };
+                queueFld(ip.curCrosses,ip.cutCur);
+                queueFld(ip.p6Crosses,ip.cutP6);
+                queueFld(ip.m6Crosses,ip.cutM6);
+            }
+            const unsigned calMaxW=ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5);
+            if(missCals.size()>=2u&&calMaxW>=2u&&grounds.size()+missCals.size()<=maximumGrounds&&phasePoolV5.syncEnvironment()) {
+                std::vector<Ground> calOut(missCals.size());
+                std::vector<unsigned char> calOk(missCals.size(),0u);
+                std::atomic<std::size_t> nextC{0u};
+                const unsigned cw=std::min(calMaxW,static_cast<unsigned>(missCals.size()));
+                const auto tCal0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
+                const auto calWork=[&](unsigned) noexcept {
+                    while(true) {
+                        const std::size_t ci=nextC.fetch_add(1u,std::memory_order_relaxed);
+                        if(ci>=missCals.size())break;
+                        calOk[ci]=evaluateGroundStateless(missCals[ci],calOut[ci])?1u:0u;
+                    }
+                };
+                phasePoolV5.run(cw,calWork);
+                if(profile.enabled) {
+                    profile.calls[LocalProfile::GroundWave]+=missCals.size();
+                    profile.micros[LocalProfile::GroundWave]+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-tCal0).count();
+                }
+                for(std::size_t ci=0u;ci<missCals.size();++ci) {
+                    if(calOk[ci])(void)commitEvaluatedGround(std::move(calOut[ci]),true);
+                }
+            }
+            if(straddleFields.size()>=2u)prepareGroundFieldsBatchV5(straddleFields);
+        }
+        for(std::size_t m=0u;m<mCount;++m) {
+            auto& ip=preps[m];
+            if(!(ip.div6>0.0))continue;
+            ip.gCur=calibration(ip.cutCur);
+            ip.gP6=ip.gCur?calibration(ip.cutP6):nullptr;
+            ip.gM6=ip.gP6?calibration(ip.cutM6):nullptr;
+            if(!ip.gCur||!ip.gP6||!ip.gM6)break; // preserve exact ground-budget refusal order
+            bool fOk=true;
+            if(ip.curCrosses)fOk=fOk&&(groundField(ip.cutCur)!=nullptr);
+            if(ip.p6Crosses)fOk=fOk&&(groundField(ip.cutP6)!=nullptr);
+            if(ip.m6Crosses)fOk=fOk&&(groundField(ip.cutM6)!=nullptr);
+            if(!fOk)continue;
+            const auto findFull=[&](double cVal) -> const std::vector<double>* {
+                for(const auto& e:groundFieldCache)if(exactScalar(e.cutoff,cVal))return &e.field;
+                return nullptr;
+            };
+            if(ip.curCrosses){if(const auto* fl=findFull(ip.cutCur))(void)groundSubexposuresV5(ip.cutCur,*fl);ip.bCur=getOrCreatePhaseBankV5(ip.cutCur);}
+            if(ip.p6Crosses){if(const auto* fl=findFull(ip.cutP6))(void)groundSubexposuresV5(ip.cutP6,*fl);ip.bP6=getOrCreatePhaseBankV5(ip.cutP6);}
+            if(ip.m6Crosses){if(const auto* fl=findFull(ip.cutM6))(void)groundSubexposuresV5(ip.cutM6,*fl);ip.bM6=getOrCreatePhaseBankV5(ip.cutM6);}
+            ip.ready=true;
+        }
+        // Re-resolve vector pointers after all cache mutations.
+        for(std::size_t m=0u;m<mCount;++m) {
+            auto& ip=preps[m];
+            if(!ip.ready)continue;
+            const auto findFull=[&](double cVal) -> const std::vector<double>* {
+                for(const auto& e:groundFieldCache)if(exactScalar(e.cutoff,cVal))return &e.field;
+                return nullptr;
+            };
+            const auto findSub=[&](double cVal) -> const std::vector<double>* {
+                for(const auto& e:groundSubCacheV5)if(exactScalar(e.cutoff,cVal))return &e.subexposure;
+                return nullptr;
+            };
+            if(ip.curCrosses){ip.fullCur=findFull(ip.cutCur);ip.subCur=findSub(ip.cutCur);if(!ip.fullCur||!ip.subCur||!ip.bCur){ip.ready=false;continue;}}
+            if(ip.p6Crosses){ip.fullP6=findFull(ip.cutP6);ip.subP6=findSub(ip.cutP6);if(!ip.fullP6||!ip.subP6||!ip.bP6){ip.ready=false;continue;}}
+            if(ip.m6Crosses){ip.fullM6=findFull(ip.cutM6);ip.subM6=findSub(ip.cutM6);if(!ip.fullM6||!ip.subM6||!ip.bM6){ip.ready=false;continue;}}
+            for(unsigned s=0u;s<14u;++s) {
+                const double cutS=(s==12u)?ip.cutP6:((s==13u)?ip.cutM6:ip.cutCur);
+                const auto& qs=(s<12u)?geomSlotShapes[s]:geomShape;
+                const auto* tr=slotTrajs[s];
+                if(qs[4]==0||qs[5]==0||tr->minimumLevel>=cutS){ip.slotMode[s]=0u;ip.slotSourceRel[s]=false;}
+                else if(tr->maximumLevel<cutS){ip.slotMode[s]=1u;ip.slotSourceRel[s]=true;}
+                else {ip.slotMode[s]=2u;ip.slotSourceRel[s]=false;anyStraddleAll=true;}
+            }
+        }
+
+        const double sigma=p.psfSigmaRad;
+        const double margin=9*sigma,hx=.5*p.width*p.pixelPitchRad,hy=.5*p.height*p.pixelPitchRad;
+        const double fLeft=std::max(-1.55,-hx-margin),fRight=std::min(1.55,hx+margin);
+        const double fBottom=std::max(-1.55,-hy-margin),fTop=std::min(1.55,hy+margin);
+
+        struct WarmTask {const conic_moments_v4::Bank* bank;unsigned col;};
+        std::vector<WarmTask> warmTasks;
+        std::vector<std::tuple<CachedPhaseBank*,unsigned,unsigned>> warmRanges;
+        if(anyStraddleAll) {
+            double minX=infinity,maxX=-infinity;
+            for(std::size_t ti=0u;ti<samples;++ti) {
+                if(baseTraj->x[ti]<minX)minX=baseTraj->x[ti];
+                if(baseTraj->x[ti]>maxX)maxX=baseTraj->x[ti];
+            }
+            if(minX<=maxX) {
+                const double padX=2.0*p.pixelPitchRad/1024.0;
+                const double rLeft=std::max(fLeft,minX-padX-0.5*geomShape[4]-padX);
+                const double rRight=std::min(fRight,maxX+padX+0.5*geomShape[4]+padX);
+                unsigned cBegin=p.width,cEnd=0u;
+                for(unsigned col=0u;col<p.width;++col) {
+                    const double px0=(col-.5*p.width)*p.pixelPitchRad,px1=px0+p.pixelPitchRad;
+                    const double cL=std::max(rLeft,std::max(-1.55,px0-margin));
+                    const double cR=std::min(rRight,std::min(1.55,px1+margin));
+                    if(cR>cL){if(col<cBegin)cBegin=col;cEnd=col+1u;}
+                }
+                const auto addWarm=[&](double cut,const std::shared_ptr<conic_moments_v4::Bank>& bk) {
+                    if(!bk||cBegin>=cEnd)return;
+                    CachedPhaseBank* entry=nullptr;
+                    for(auto& item:phaseBankCacheV5)if(exactScalar(item.cutoff,cut)){entry=&item;break;}
+                    for(unsigned col=cBegin;col<cEnd;++col)
+                        if(!entry||!entry->columnWarmed(col))warmTasks.push_back({bk.get(),col});
+                    if(entry)warmRanges.emplace_back(entry,cBegin,cEnd);
+                };
+                for(std::size_t m=0u;m<mCount;++m) {
+                    if(!preps[m].ready)continue;
+                    if(preps[m].bCur)addWarm(preps[m].cutCur,preps[m].bCur);
+                    if(preps[m].bP6)addWarm(preps[m].cutP6,preps[m].bP6);
+                    if(preps[m].bM6)addWarm(preps[m].cutM6,preps[m].bM6);
+                }
+            }
+        }
+
+        const std::size_t totalSubSlots=mCount*14u;
+        std::vector<double> subVals(anyStraddleAll?(totalSubSlots*samples):0u,0.0);
+        std::vector<std::atomic<unsigned char>> itemRefused(mCount);
+        for(std::size_t m=0u;m<mCount;++m)itemRefused[m].store(0u,std::memory_order_relaxed);
+        const unsigned maxW=ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5);
+        const unsigned workers=(maxW>=2u&&phasePoolV5.syncEnvironment())?maxW:1u;
+        const auto tInfo0=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
+
+        if(anyStraddleAll) {
+            const auto nativeForward=unit(forward),nativeUp=unit(up);
+            auto nativeRight=unit(cross(nativeForward,nativeUp));
+            if(norm(nativeRight)<.5)nativeRight=unit(cross(nativeForward,std::abs(nativeForward.z)<.9?V{0,0,1}:V{0,1,0}));
+            const auto nativeVertical=unit(cross(nativeRight,nativeForward));
+            const double aa=dot(nativeForward,nativeUp),bb=dot(nativeRight,nativeUp),cc=dot(nativeVertical,nativeUp);
+            const auto eligible=[&](const std::array<double,4>& region) noexcept {
+                const double lE=std::max(fLeft,region[0]),rE=std::min(fRight,region[1]);
+                const double bE=std::max(fBottom,region[2]),tE=std::min(fTop,region[3]);
+                if(!(rE>lE)||!(tE>bE))return true;
+                const double maxTx=std::max(std::abs(std::tan(lE)),std::abs(std::tan(rE)));
+                const double maxTy=std::max(std::abs(std::tan(bE)),std::abs(std::tan(tE)));
+                const double maxN=std::nextafter(std::abs(aa)+std::nextafter(std::abs(bb)*maxTx,infinity),infinity);
+                return std::nextafter(cc,-infinity)>std::nextafter(maxN*maxTy,infinity);
+            };
+
+            std::array<JacSlotStats,maximumPhaseWorkersV5> wStats{};
+            std::array<std::exception_ptr,maximumPhaseWorkersV5> wErrors{};
+            std::atomic<std::size_t> nextWarm{0u};
+            std::atomic<std::size_t> nextTi{0u};
+
+            const auto runChunk=[&](unsigned worker) noexcept {
+                try {
+                    while(true) {
+                        const std::size_t wi=nextWarm.fetch_add(1u,std::memory_order_relaxed);
+                        if(wi>=warmTasks.size())break;
+                        warmTasks[wi].bank->ensureColumnV5(warmTasks[wi].col);
+                    }
+                    auto& ws=phaseWorkspacesV5[worker];
+                    auto& st=wStats[worker];
+                    const auto evalFallback=[&](std::size_t m,double cutS,std::size_t ti,const std::array<double,4>& region,
+                        const conic_moments_v4::ColumnWeightsView& colW,
+                        const conic_moments_v4::Bank* bk,const std::vector<double>* fl,const double* gsPtr,double& outVal) -> bool {
+                        const double* occPtr=nullptr;
+                        std::optional<std::vector<double>> fbOcc;
+                        if(eligible(region)) {
+                            const auto began=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
+                            double occDot=0.0,maxErr=0.0;
+                            if(bk->evaluateFastContractV5(region,colW,occDot,maxErr)) {
+                                if(profile.enabled)st.renderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
+                                ++st.fields;st.maximumError=std::max(st.maximumError,maxErr);
+                                outVal=gsPtr[ti]-occDot;
+                                return true;
+                            }
+                            const bool ok=bk->evaluateFastIntoV5(region,ws);
+                            if(profile.enabled)st.renderUs+=std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count();
+                            if(ok&&ws.field.size()==pixels) {
+                                ++st.fields;st.maximumError=std::max(st.maximumError,ws.maxError);
+                                occPtr=ws.field.data();
+                            }
+                        }
+                        if(!occPtr) {
+                            ++st.fallbacks;
+                            bool acc=false;
+                            fbOcc=ThermalReticleReceiverV1::unitGroundFieldFastV2(p,forward,up,cutS,region,[&](){return fl;},&acc);
+                            if(acc)++st.accelerated;else ++st.native;
+                            if(fbOcc)occPtr=fbOcc->data();
+                        }
+                        if(!occPtr){itemRefused[m].store(1u,std::memory_order_relaxed);return false;}
+                        double val=0.0;
+                        const double* fullPtr=fl->data();
+                        if(sparseMaskReadyV5&&powerOfTwoExposureV5) {
+                            const std::size_t bIdx=(*sparseOffsetV5Ptr)[ti],eIdx=(*sparseOffsetV5Ptr)[ti+1];
+                            accumulateSparseDiffV5(val,fullPtr,occPtr,
+                                sparsePixelV5Ptr->data(),sparseSolidV5Ptr->data(),sparseWeightV5Ptr->data(),
+                                bIdx,eIdx,pixelArea,invExposureV5);
+                        } else {
+                            const double* weightsPtr=optics.timeWeights.data()+ti*pixels;
+                            const double* solidPtr=optics.solidAngles.data();
+                            for(std::size_t i=0;i<pixels;++i) {
+                                const double fld=fullPtr[i]-occPtr[i];
+                                if(fld==0.0)continue;
+                                val+=fld*solidPtr[i]*weightsPtr[i]/pixelArea/p.exposureSamples;
+                            }
+                        }
+                        outVal=val;
+                        return true;
+                    };
+
+                    std::array<std::array<double,4>,12> slotRegions{};
+                    std::array<bool,12> slotInsideField{},slotRegEligible{},slotHaveClip{},slotClipOk{};
+                    std::array<double,12> slotClipVal{};
+                    std::array<std::size_t,128> actBankItem{};
+                    std::array<const conic_moments_v4::Bank*,128> actBanks{};
+                    std::array<std::uint16_t,128> actMasks{};
+                    std::vector<double> actDots(128u*12u,0.0),actErrs(128u*12u,0.0);
+                    std::vector<unsigned char> actOks(128u*12u,0u);
+                    std::array<std::size_t,256> extItem{};
+                    std::array<unsigned,256> extSlot{};
+                    std::array<const conic_moments_v4::Bank*,256> extBanks{};
+                    std::array<double,256> extDots{},extErrs{};
+                    std::array<unsigned char,256> extOks{};
+
+                    while(true) {
+                        const std::size_t ti=nextTi.fetch_add(1u,std::memory_order_relaxed);
+                        if(ti>=samples)break;
+                        const auto colW=colReticleV5Ptr->view(ti);
+                        for(unsigned s=0u;s<12u;++s) {
+                            const auto* tr=slotTrajs[s];
+                            const double xi=tr->x[ti],yi=tr->y[ti],hw=0.5*geomSlotShapes[s][4],hh=0.5*geomSlotShapes[s][5];
+                            slotRegions[s]={{xi-hw,xi+hw,yi-hh,yi+hh}};
+                            slotInsideField[s]=(xi-hw>=fLeft&&xi+hw<=fRight&&yi-hh>=fBottom&&yi+hh<=fTop);
+                            slotRegEligible[s]=eligible(slotRegions[s]);
+                            slotHaveClip[s]=false;slotClipOk[s]=false;slotClipVal[s]=0.0;
+                        }
+                        const double bxi=baseTraj->x[ti],byi=baseTraj->y[ti],bhw=0.5*geomShape[4],bhh=0.5*geomShape[5];
+                        const std::array<double,4> baseRegion{{bxi-bhw,bxi+bhw,byi-bhh,byi+bhh}};
+                        const bool baseInside=(bxi-bhw>=fLeft&&bxi+bhw<=fRight&&byi-bhh>=fBottom&&byi+bhh<=fTop);
+                        const bool baseElig=eligible(baseRegion);
+                        bool baseHaveClip=false,baseClipOk=false;double baseClipVal=0.0;
+
+                        unsigned nBanks=0u,nExtra=0u;
+                        for(std::size_t m=0u;m<mCount;++m) {
+                            const auto& ip=preps[m];
+                            if(!ip.ready||itemRefused[m].load(std::memory_order_relaxed))continue;
+                            std::uint16_t mask=0u;
+                            if(ip.curCrosses) {
+                                const double* gsPtr=ip.subCur->data();
+                                for(unsigned s=0u;s<12u;++s) {
+                                    if(ip.slotMode[s]!=2u)continue;
+                                    const auto* tr=slotTrajs[s];
+                                    const std::size_t dstIdx=(m*14u+s)*samples+ti;
+                                    if(tr->levelMin[ti]>=ip.cutCur){subVals[dstIdx]=gsPtr[ti];continue;}
+                                    if(tr->subexposureSource.size()==samples&&tr->levelMax[ti]<ip.cutCur) {
+                                        if(slotInsideField[s]) {
+                                            subVals[dstIdx]=gsPtr[ti]-slotAreaScale[s]*tr->subexposureSource[ti];
+                                            continue;
+                                        }
+                                        if(!slotHaveClip[s]) {
+                                            slotClipOk[s]=contractPureGroundClippedV5(ti,slotRegions[s],fLeft,fRight,fBottom,fTop,slotClipVal[s]);
+                                            slotHaveClip[s]=true;
+                                        }
+                                        if(slotClipOk[s]){subVals[dstIdx]=gsPtr[ti]-slotClipVal[s];continue;}
+                                    }
+                                    ++st.regions;++st.requests;
+                                    if(slotRegEligible[s])mask=static_cast<std::uint16_t>(mask|(1u<<s));
+                                    else {
+                                        double v=0.0;
+                                        if(evalFallback(m,ip.cutCur,ti,slotRegions[s],colW,ip.bCur.get(),ip.fullCur,gsPtr,v))
+                                            subVals[dstIdx]=v;
+                                    }
+                                }
+                                if(mask!=0u) {
+                                    actBankItem[nBanks]=m;actBanks[nBanks]=ip.bCur.get();actMasks[nBanks]=mask;
+                                    ++nBanks;
+                                }
+                            }
+                            for(unsigned s=12u;s<14u;++s) {
+                                if(ip.slotMode[s]!=2u)continue;
+                                const double cutS=(s==12u)?ip.cutP6:ip.cutM6;
+                                const double* gsPtr=(s==12u)?ip.subP6->data():ip.subM6->data();
+                                const std::size_t dstIdx=(m*14u+s)*samples+ti;
+                                if(baseTraj->levelMin[ti]>=cutS){subVals[dstIdx]=gsPtr[ti];continue;}
+                                if(baseTraj->subexposureSource.size()==samples&&baseTraj->levelMax[ti]<cutS) {
+                                    if(baseInside) {
+                                        subVals[dstIdx]=gsPtr[ti]-slotAreaScale[s]*baseTraj->subexposureSource[ti];
+                                        continue;
+                                    }
+                                    if(!baseHaveClip) {
+                                        baseClipOk=contractPureGroundClippedV5(ti,baseRegion,fLeft,fRight,fBottom,fTop,baseClipVal);
+                                        baseHaveClip=true;
+                                    }
+                                    if(baseClipOk){subVals[dstIdx]=gsPtr[ti]-baseClipVal;continue;}
+                                }
+                                ++st.regions;++st.requests;
+                                const conic_moments_v4::Bank* bk=(s==12u)?ip.bP6.get():ip.bM6.get();
+                                const std::vector<double>* fl=(s==12u)?ip.fullP6:ip.fullM6;
+                                if(baseElig) {
+                                    extItem[nExtra]=m;extSlot[nExtra]=s;extBanks[nExtra]=bk;++nExtra;
+                                } else {
+                                    double v=0.0;
+                                    if(evalFallback(m,cutS,ti,baseRegion,colW,bk,fl,gsPtr,v))subVals[dstIdx]=v;
+                                }
+                            }
+                        }
+                        if(nBanks==0u&&nExtra==0u)continue;
+                        const auto began=profile.enabled?LocalProfile::Clock::now():LocalProfile::Clock::time_point{};
+                        const bool ok=conic_moments_v4::Bank::evaluateFastContractBatchMultiBanksV5(
+                            slotRegions.data(),nBanks>0u?12u:0u,
+                            actBanks.data(),actMasks.data(),nBanks,
+                            nExtra>0u?&baseRegion:nullptr,extBanks.data(),nExtra,
+                            colW,actDots.data(),actErrs.data(),actOks.data(),
+                            extDots.data(),extErrs.data(),extOks.data());
+                        const double dtUs=profile.enabled
+                            ?std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-began).count():0.0;
+                        unsigned okCnt=0u;
+                        if(ok) {
+                            for(unsigned bi=0u;bi<nBanks;++bi) {
+                                std::uint16_t rem=actMasks[bi];
+                                while(rem!=0u) {
+                                    const unsigned s=static_cast<unsigned>(__builtin_ctz(rem));
+                                    rem=static_cast<std::uint16_t>(rem&(rem-1u));
+                                    if(actOks[bi*12u+s])++okCnt;
+                                }
+                            }
+                            for(unsigned ei=0u;ei<nExtra;++ei)if(extOks[ei])++okCnt;
+                        }
+                        const double perFieldUs=(profile.enabled&&okCnt>0u)?(dtUs/static_cast<double>(okCnt)):0.0;
+                        for(unsigned bi=0u;bi<nBanks;++bi) {
+                            const std::size_t m=actBankItem[bi];
+                            const auto& ip=preps[m];
+                            const double* gsPtr=ip.subCur->data();
+                            std::uint16_t rem=actMasks[bi];
+                            while(rem!=0u) {
+                                const unsigned s=static_cast<unsigned>(__builtin_ctz(rem));
+                                rem=static_cast<std::uint16_t>(rem&(rem-1u));
+                                const std::size_t dstIdx=(m*14u+s)*samples+ti;
+                                const std::size_t oIdx=bi*12u+s;
+                                if(ok&&actOks[oIdx]) {
+                                    subVals[dstIdx]=gsPtr[ti]-actDots[oIdx];
+                                    ++st.fields;st.maximumError=std::max(st.maximumError,actErrs[oIdx]);
+                                    if(profile.enabled)st.renderUs+=perFieldUs;
+                                } else {
+                                    double v=0.0;
+                                    if(evalFallback(m,ip.cutCur,ti,slotRegions[s],colW,ip.bCur.get(),ip.fullCur,gsPtr,v))
+                                        subVals[dstIdx]=v;
+                                }
+                            }
+                        }
+                        for(unsigned ei=0u;ei<nExtra;++ei) {
+                            const std::size_t m=extItem[ei];
+                            const unsigned s=extSlot[ei];
+                            const auto& ip=preps[m];
+                            const double cutS=(s==12u)?ip.cutP6:ip.cutM6;
+                            const double* gsPtr=(s==12u)?ip.subP6->data():ip.subM6->data();
+                            const std::vector<double>* fl=(s==12u)?ip.fullP6:ip.fullM6;
+                            const std::size_t dstIdx=(m*14u+s)*samples+ti;
+                            if(ok&&extOks[ei]) {
+                                subVals[dstIdx]=gsPtr[ti]-extDots[ei];
+                                ++st.fields;st.maximumError=std::max(st.maximumError,extErrs[ei]);
+                                if(profile.enabled)st.renderUs+=perFieldUs;
+                            } else {
+                                double v=0.0;
+                                if(evalFallback(m,cutS,ti,baseRegion,colW,extBanks[ei],fl,gsPtr,v))
+                                    subVals[dstIdx]=v;
+                            }
+                        }
+                    }
+                } catch(...) {
+                    wErrors[worker]=std::current_exception();
+                }
+            };
+            runPoolOrSerial(workers,runChunk);
+            for(const auto& wr:warmRanges)std::get<0>(wr)->markWarmedRange(std::get<1>(wr),std::get<2>(wr));
+            for(const auto& err:wErrors)if(err)std::rethrow_exception(err);
+            for(unsigned w=0u;w<workers;++w) {
+                diagnostic.regionalFields+=wStats[w].regions;
+                if(profile.enabled) {
+                    profile.conicRequests+=wStats[w].requests;
+                    profile.conicFields+=wStats[w].fields;
+                    profile.conicFallbacks+=wStats[w].fallbacks;
+                    profile.parallelFields+=wStats[w].regions;
+                    profile.conicRenderUs+=wStats[w].renderUs;
+                    profile.regionalAccelerated+=wStats[w].accelerated;
+                    profile.regionalNative+=wStats[w].native;
+                    profile.conicMaximumError=std::max(profile.conicMaximumError,wStats[w].maximumError);
+                }
+            }
+        }
+        const double infoWallUs=profile.enabled?std::chrono::duration<double,std::micro>(LocalProfile::Clock::now()-tInfo0).count():0.0;
+        std::size_t handledCount=0u;
+        std::array<std::vector<double>,14> slotPreds{};
+        std::array<Shape,14> slotShapes=geomSlotShapes;
+        std::array<double,7> coordDivisor=baseDivisor;
+        std::vector<double> uWork(count);
+
+        for(std::size_t m=0u;m<mCount;++m) {
+            const auto& ip=preps[m];
+            if(!ip.ready||!items[m].baseProj0)continue;
+            if(itemRefused[m].load(std::memory_order_relaxed)){diagnostic.refusal=22;outHandled[m]=1u;continue;}
+            outHandled[m]=1u;
+            ++handledCount;
+            diagnostic.basisEvaluations+=14u;
+            Shape q=geomShape;q[6]=ip.cutCur;
+            for(unsigned s=0u;s<12u;++s)slotShapes[s][6]=ip.cutCur;
+            slotShapes[12]=q;slotShapes[12][6]=ip.cutP6;
+            slotShapes[13]=q;slotShapes[13][6]=ip.cutM6;
+            coordDivisor[6]=ip.div6;
+            const Fit& fit=items[m].fit;
+            for(unsigned s=0u;s<14u;++s) {
+                const std::vector<double>* p0Vec=nullptr;
+                if(ip.slotMode[s]==0u||ip.slotMode[s]==1u) {
+                    const Ground& g=(s==12u)?*ip.gP6:((s==13u)?*ip.gM6:*ip.gCur);
+                    p0Vec=&g.wave;
+                } else {
+                    const double* src=subVals.data()+(m*14u+s)*samples;
+                    double prev=0.0;
+                    for(unsigned j=0u;j<count;++j) {
+                        double sum=0.0;
+                        const std::size_t baseTi=static_cast<std::size_t>(j)*p.exposureSamples;
+                        for(unsigned k=0u;k<p.exposureSamples;++k)sum+=src[baseTi+k];
+                        prev+=alpha*(sum-prev);
+                        uWork[j]=prev;
+                    }
+                    project(uWork,optics.nuisance);
+                    p0Vec=&uWork;
+                }
+                const double d=effectiveSource(slotShapes[s],ip.slotSourceRel[s],fit);
+                slotPreds[s].resize(count);
+                const double* p0=p0Vec->data();
+                const double* p1=slotTrajs[s]->projectedSource.data();
+                double* dst=slotPreds[s].data();
+                for(unsigned j=0u;j<count;++j)dst[j]=fit.background*p0[j]+d*p1[j];
+            }
+            outInfos[m]=finalizeInformationFromPreds(q,branch,*items[m].baseProj0,baseTraj->projectedSource,
+                slotShapes,coordDivisor,slotTrajs,slotPreds);
+        }
+        if(profile.enabled&&handledCount>0u) {
+            profile.calls[LocalProfile::BasisWork]+=handledCount*14u;
+            profile.micros[LocalProfile::BasisWork]+=infoWallUs;
+            profile.micros[LocalProfile::Regional]+=infoWallUs;
+            ++profile.parallelBatches;
+            profile.parallelWorkersPeak=std::max<std::size_t>(profile.parallelWorkersPeak,workers);
+        }
+    }
+
     V world(V optical) const {return unit(add(scale(forward,optical.x),add(scale(right,optical.y),scale(vertical,optical.z))));}
+    std::optional<std::array<double,5>> modeFromInfo(const Shape& q,unsigned branch,const Information& info) {
+        const auto route=path(q,branch);if(!route||route->domainBoundary)return std::nullopt;
+        const auto firstPhoton=photonAtState(*route,first-measured.timeS),lastPhoton=photonAtState(*route,last-measured.timeS);
+        const std::vector<std::array<double,5>> firstMode{{{std::atan2(firstPhoton.y,firstPhoton.x),std::atan2(firstPhoton.z,firstPhoton.x),q[4],q[5],info.first}}};
+        const std::vector<std::array<double,5>> lastMode{{{std::atan2(lastPhoton.y,lastPhoton.x),std::atan2(lastPhoton.z,lastPhoton.x),q[4],q[5],info.last}}};
+        if(!ThermalReticleReceiverV1::finiteMirrorEnvelopeV1(c,firstMode)||!ThermalReticleReceiverV1::finiteMirrorEnvelopeV1(c,lastMode))return std::nullopt;
+        if(!ThermalReticleReceiverV1::finiteMirrorEnvelopeV1(c,{{{q[0],q[1],0,0,info.firstState}}})||
+           !ThermalReticleReceiverV1::finiteMirrorEnvelopeV1(c,{{{q[2],q[3],0,0,info.lastState}}}))return std::nullopt;
+        const double speed=norm(route->readDerivative)*p.integrationTimeS;
+        if(!(speed+p.detectionSigma*std::sqrt(info.readRate)*p.integrationTimeS<.5))return std::nullopt;
+        const auto capture=directionAt(*route,measured.measurementTimeS-measured.timeS);
+        if(!(capture.x>0))return std::nullopt;
+        return std::array<double,5>{{std::atan2(capture.y,capture.x),std::atan2(capture.z,capture.x),q[4],q[5],std::pow(std::sqrt(info.capture)+route->endpointRoundoffRad,2)}};
+    }
     std::optional<std::array<double,5>> mode(const Shape& q,unsigned branch,const Fit& fit) {
         LocalTimer timer(&profile,LocalProfile::ModeWork);
         const auto route=path(q,branch);if(!route||route->domainBoundary)return std::nullopt;
         const auto info=information(q,branch,fit);if(!info)return std::nullopt;
-        const auto firstPhoton=photonAtState(*route,first-measured.timeS),lastPhoton=photonAtState(*route,last-measured.timeS);
-        const std::vector<std::array<double,5>> firstMode{{{std::atan2(firstPhoton.y,firstPhoton.x),std::atan2(firstPhoton.z,firstPhoton.x),q[4],q[5],info->first}}};
-        const std::vector<std::array<double,5>> lastMode{{{std::atan2(lastPhoton.y,lastPhoton.x),std::atan2(lastPhoton.z,lastPhoton.x),q[4],q[5],info->last}}};
-        if(!ThermalReticleReceiverV1::finiteMirrorEnvelopeV1(c,firstMode)||!ThermalReticleReceiverV1::finiteMirrorEnvelopeV1(c,lastMode))return std::nullopt;
-        if(!ThermalReticleReceiverV1::finiteMirrorEnvelopeV1(c,{{{q[0],q[1],0,0,info->firstState}}})||
-           !ThermalReticleReceiverV1::finiteMirrorEnvelopeV1(c,{{{q[2],q[3],0,0,info->lastState}}}))return std::nullopt;
-        const double speed=norm(route->readDerivative)*p.integrationTimeS;
-        if(!(speed+p.detectionSigma*std::sqrt(info->readRate)*p.integrationTimeS<.5))return std::nullopt;
-        const auto capture=directionAt(*route,measured.measurementTimeS-measured.timeS);
-        if(!(capture.x>0))return std::nullopt;
-        return std::array<double,5>{{std::atan2(capture.y,capture.x),std::atan2(capture.z,capture.x),q[4],q[5],std::pow(std::sqrt(info->capture)+route->endpointRoundoffRad,2)}};
+        return modeFromInfo(q,branch,*info);
     }
     void run(ThermalReticleResultV1& output) {
         diagnostic.refusal=1;
@@ -5165,33 +9659,51 @@ public:
         // an unresolved family, even if one fitted local covariance is finite.
         // Check these finite endpoint continuations before scanning the full
         // cutoff bank: once unresolved, no mirror envelope can be admitted.
-        const auto profileContinuation=[&](Shape q) {
-            if(unresolved)return;
-            q=quantize(q);
-            for(unsigned branch=0;branch<2&&!unresolved;++branch) {
-                if(certifiedModeRefusal(q,branch,selected.fit.cost+threshold2*variance))continue;
-                const auto alternative=solve(q,branch);
-                if(alternative&&alternative->cost<=selected.fit.cost+threshold2*variance&&physical(q,branch,*alternative))unresolved=true;
-            }
+        // Group and deduplicate candidates by cutoff + (q[0..5], branch) across all seeds.
+        struct ProfileCutGroup {
+            std::uint64_t cutKey=0u;
+            double seedCut=0.0;
+            std::vector<Shape> candidates;
         };
-        for(const auto& seed:profileSeeds) {
-            if(unresolved)break;
-            std::vector<Shape> seedCandidates;
-            seedCandidates.reserve(16);
-            for(unsigned coordinate=0;coordinate<4;++coordinate)for(const double sign:{-1.,1.}) {
-                auto q=seed.shape;q[coordinate]=sign*(coordinate%2?halfY:halfX);
-                if(q[coordinate]!=seed.shape[coordinate])seedCandidates.push_back(quantize(q));
-            }
-            for(unsigned axis=0;axis<2;++axis)for(const double sign:{-1.,1.}) {
-                const double half=axis?halfY:halfX,extent=seed.shape[axis+4];
-                const double firstShift=std::max({-half-seed.shape[axis],-half-seed.shape[axis+2],sign>0?-.5*extent:.5*(extent-2*half)});
-                const double lastShift=std::min({half-seed.shape[axis],half-seed.shape[axis+2],sign>0?.5*(2*half-extent):.5*extent});
-                if(firstShift>lastShift)continue;
-                for(const double shift:{firstShift,lastShift})if(std::abs(shift)>angularLattice) {
-                    auto q=seed.shape;q[axis]+=shift;q[axis+2]+=shift;q[axis+4]+=2*sign*shift;
-                    seedCandidates.push_back(quantize(q));
+        std::vector<ProfileCutGroup> profileGroups;
+        if(!unresolved&&!profileSeeds.empty()) {
+            for(const auto& seed:profileSeeds) {
+                const double sCut=seed.shape[6];
+                const std::uint64_t cKey=cutoffBits(sCut);
+                ProfileCutGroup* grp=nullptr;
+                for(auto& g:profileGroups)if(g.cutKey==cKey){grp=&g;break;}
+                if(!grp) {
+                    profileGroups.push_back({cKey,sCut,{}});
+                    grp=&profileGroups.back();
+                    grp->candidates.reserve(32u);
+                }
+                const auto addCand=[&](const Shape& qRaw) {
+                    const Shape q=quantize(qRaw);
+                    for(const auto& prev:grp->candidates) {
+                        if(exactCoordinates(prev,q))return;
+                    }
+                    grp->candidates.push_back(q);
+                };
+                for(unsigned coordinate=0;coordinate<4;++coordinate)for(const double sign:{-1.,1.}) {
+                    auto q=seed.shape;q[coordinate]=sign*(coordinate%2?halfY:halfX);
+                    if(q[coordinate]!=seed.shape[coordinate])addCand(q);
+                }
+                for(unsigned axis=0;axis<2;++axis)for(const double sign:{-1.,1.}) {
+                    const double half=axis?halfY:halfX,extent=seed.shape[axis+4];
+                    const double firstShift=std::max({-half-seed.shape[axis],-half-seed.shape[axis+2],sign>0?-.5*extent:.5*(extent-2*half)});
+                    const double lastShift=std::min({half-seed.shape[axis],half-seed.shape[axis+2],sign>0?.5*(2*half-extent):.5*extent});
+                    if(firstShift>lastShift)continue;
+                    for(const double shift:{firstShift,lastShift})if(std::abs(shift)>angularLattice) {
+                        auto q=seed.shape;q[axis]+=shift;q[axis+2]+=shift;q[axis+4]+=2*sign*shift;
+                        addCand(q);
+                    }
                 }
             }
+        }
+        for(const auto& grp:profileGroups) {
+            if(unresolved)break;
+            const auto& seedCandidates=grp.candidates;
+            std::vector<unsigned char> batchSeedRefused(seedCandidates.size()*2u,0u);
             if(!seedCandidates.empty()) {
                 std::vector<std::pair<Shape,unsigned>> batchReq;
                 batchReq.reserve(seedCandidates.size()*2u);
@@ -5200,10 +9712,291 @@ public:
                     batchReq.emplace_back(cand,1u);
                 }
                 prepareModeBatchV5(batchReq);
+                // All seedCandidates share the exact same cutoff grp.seedCut: batch
+                // cascaded certified subset refusals across straddling (cand, branch) pairs.
+                const double seedCut=grp.seedCut;
+                const double seedCostLimit=selected.fit.cost+threshold2*variance;
+                if(regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()&&
+                   colReticleV5Ptr&&colReticleV5Ptr->ready&&!exactCalibration&&
+                   seedCostLimit>=0.0&&std::isfinite(seedCostLimit)&&calibration(seedCut)) {
+                    prepareSubsetMaps();
+                    if(!subsetMaps.empty()) {
+                        struct SeedSlot {
+                            std::size_t outIdx=0;
+                            Shape q{};
+                            const Trajectory* tr=nullptr;
+                            double halfW=0,halfH=0,areaScale=0;
+                            bool alive=true;
+                        };
+                        std::vector<SeedSlot> sSlots;
+                        sSlots.reserve(seedCandidates.size()*2u);
+                        const std::size_t samplesSeed=static_cast<std::size_t>(count)*p.exposureSamples;
+                        for(std::size_t ci=0u;ci<seedCandidates.size();++ci) {
+                            const Shape q=quantize(seedCandidates[ci]);
+                            if(!valid(q)||!(q[4]>0.0&&q[5]>0.0)||!exactScalar(q[6],seedCut))continue;
+                            for(unsigned br=0u;br<2u;++br) {
+                                if(lastBasis&&lastShape&&exactCoordinates(*lastShape,q)&&lastBranch==br)continue;
+                                const Trajectory* tr=prepare(q,br);
+                                if(!tr||tr->path.stationary||tr->x.size()!=samplesSeed||
+                                   !(tr->minimumLevel<seedCut&&tr->maximumLevel>=seedCut))continue;
+                                const double hw=0.5*q[4],hh=0.5*q[5];
+                                bool regOk=true;
+                                for(std::size_t ti=0u;ti<samplesSeed;++ti) {
+                                    if(tr->levelMin[ti]>=seedCut)continue;
+                                    const double x0=tr->x[ti]-hw,x1=tr->x[ti]+hw,y0=tr->y[ti]-hh,y1=tr->y[ti]+hh;
+                                    if(!std::isfinite(x0)||!std::isfinite(x1)||!std::isfinite(y0)||!std::isfinite(y1)||
+                                       std::abs(x0)>1.55||std::abs(x1)>1.55||std::abs(y0)>1.55||std::abs(y1)>1.55||
+                                       !(x1>x0)||!(y1>y0)){regOk=false;break;}
+                                }
+                                if(!regOk)continue;
+                                sSlots.push_back({ci*2u+br,q,tr,hw,hh,(q[4]*q[5])/pixelArea,true});
+                            }
+                        }
+                        if(sSlots.size()>=2u) {
+                            const std::vector<double>* fl=groundField(seedCut);
+                            if(fl) {
+                                LocalTimer subTimer(&profile,LocalProfile::SubsetWork);
+                                // Lazy per-stage groundSub entry: only compute subexposures for newTis!
+                                GroundSubCache* seedSubEntry=nullptr;
+                                for(auto& e:groundSubCacheV5)if(exactScalar(e.cutoff,seedCut)){seedSubEntry=&e;break;}
+                                if(!seedSubEntry) {
+                                    std::vector<double> cachedSub;
+                                    const bool canShareSeed=(!exactCalibration&&colReticleV5Ptr&&colReticleV5Ptr->ready&&p.width<=128u&&p.height<=128u);
+                                    bool hitShared=false;
+                                    if(canShareSeed) {
+                                        const auto sk=SharedGroundSubCacheV5::makeKey(colReticleV5Ptr,p,count,forward,up,seedCut);
+                                        hitShared=SharedGroundSubCacheV5::lookup(sk,cachedSub)&&cachedSub.size()==samplesSeed;
+                                    }
+                                    if(groundSubCacheV5.size()>=activeMaxPhaseBanksV5())groundSubCacheV5.pop_back();
+                                    if(hitShared)
+                                        groundSubCacheV5.insert(groundSubCacheV5.begin(),GroundSubCache{seedCut,std::move(cachedSub),{},true});
+                                    else
+                                        groundSubCacheV5.insert(groundSubCacheV5.begin(),GroundSubCache{seedCut,std::vector<double>(samplesSeed,0.0),std::vector<unsigned char>(samplesSeed,0u),false});
+                                    seedSubEntry=&groundSubCacheV5.front();
+                                }
+                                const double* gsPtr=seedSubEntry->subexposure.data();
+                                // All 64-200 seed slots share ONE single seedCut: always build/attach 1 Bank before Stage 0!
+                                std::shared_ptr<conic_moments_v4::Bank> bk=getOrCreatePhaseBankV5(seedCut);
+                                CachedPhaseBank* bkEntry=nullptr;
+                                for(auto& item:phaseBankCacheV5)if(exactScalar(item.cutoff,seedCut)){bkEntry=&item;break;}
+                                const double sigma=p.psfSigmaRad;
+                                const double margin=9*sigma,hx=.5*p.width*p.pixelPitchRad,hy=.5*p.height*p.pixelPitchRad;
+                                const double fLeft=std::max(-1.55,-hx-margin),fRight=std::min(1.55,hx+margin);
+                                const double fBottom=std::max(-1.55,-hy-margin),fTop=std::min(1.55,hy+margin);
+                                const auto nativeForward=unit(forward),nativeUp=unit(up);
+                                auto nativeRight=unit(cross(nativeForward,nativeUp));
+                                if(norm(nativeRight)<.5)nativeRight=unit(cross(nativeForward,std::abs(nativeForward.z)<.9?V{0,0,1}:V{0,1,0}));
+                                const auto nativeVertical=unit(cross(nativeRight,nativeForward));
+                                const double aa=dot(nativeForward,nativeUp),bb=dot(nativeRight,nativeUp),cc=dot(nativeVertical,nativeUp);
+                                const auto eligible=[&](const std::array<double,4>& region) noexcept {
+                                    const double lE=std::max(fLeft,region[0]),rE=std::min(fRight,region[1]);
+                                    const double bE=std::max(fBottom,region[2]),tE=std::min(fTop,region[3]);
+                                    if(!(rE>lE)||!(tE>bE))return true;
+                                    const double maxTx=std::max(std::abs(std::tan(lE)),std::abs(std::tan(rE)));
+                                    const double maxTy=std::max(std::abs(std::tan(bE)),std::abs(std::tan(tE)));
+                                    const double maxN=std::nextafter(std::abs(aa)+std::nextafter(std::abs(bb)*maxTx,infinity),infinity);
+                                    return std::nextafter(cc,-infinity)>std::nextafter(maxN*maxTy,infinity);
+                                };
+                                const unsigned maxW=ReticleNestedPoolGuard::maxWorkers(maximumPhaseWorkersV5);
+                                const unsigned workers=(maxW>=2u&&phasePoolV5.syncEnvironment())?maxW:1u;
+                                std::vector<double> slotSubs(sSlots.size()*samplesSeed,0.0);
+                                std::vector<unsigned char> slotDonePhase(count,0u);
+                                std::vector<unsigned char> slotFail(sSlots.size(),0u);
+                                const double beta=1-alpha,tiny=std::numeric_limits<double>::denorm_min();
+                                const double lop=upperPositive(std::sqrt(1+static_cast<long double>(beta)*beta));
+                                const auto fullNorm=std::sqrt((static_cast<long double>(seedCostLimit)+count*tiny)/(1-roundGamma(2*count+8)));
+                                std::size_t seedStageIdx=0u;
+                                for(const auto& map:subsetMaps) {
+                                    const bool isSeedStage0=(seedStageIdx++==0u);
+                                    std::vector<std::size_t> aliveIdx;
+                                    for(std::size_t si=0u;si<sSlots.size();++si)if(sSlots[si].alive&&!slotFail[si])aliveIdx.push_back(si);
+                                    if(aliveIdx.empty())break;
+                                    if(!isSeedStage0&&!bk) {
+                                        bk=getOrCreatePhaseBankV5(seedCut);
+                                        for(auto& item:phaseBankCacheV5)if(exactScalar(item.cutoff,seedCut)){bkEntry=&item;break;}
+                                    }
+                                    std::vector<std::size_t> newTis;
+                                    for(const unsigned j:map.phases) {
+                                        if(j>=count||slotDonePhase[j])continue;
+                                        for(unsigned k=0u;k<p.exposureSamples;++k)
+                                            newTis.push_back(static_cast<std::size_t>(j)*p.exposureSamples+k);
+                                    }
+                                    if(!newTis.empty()) {
+                                        if(!seedSubEntry->allKnown) {
+                                            bool anyMiss=false;
+                                            for(const std::size_t ti:newTis)if(ti>=seedSubEntry->tiKnown.size()||!seedSubEntry->tiKnown[ti]){anyMiss=true;break;}
+                                            if(anyMiss)computeGroundSubForTisSerialV5(*fl,newTis,seedSubEntry->subexposure,seedSubEntry->tiKnown);
+                                        }
+                                        // Warm only columns touched by aliveIdx in newTis (only if bank exists).
+                                        std::vector<unsigned> warmCols;
+                                        unsigned wColLo=p.width,wColHi=0u;
+                                        if(bk) {
+                                            double minX=infinity,maxX=-infinity;
+                                            for(const std::size_t si:aliveIdx) {
+                                                const auto& sl=sSlots[si];
+                                                for(const std::size_t ti:newTis) {
+                                                    if(sl.tr->levelMin[ti]>=seedCut||sl.tr->levelMax[ti]<seedCut)continue;
+                                                    if(sl.tr->x[ti]-sl.halfW<minX)minX=sl.tr->x[ti]-sl.halfW;
+                                                    if(sl.tr->x[ti]+sl.halfW>maxX)maxX=sl.tr->x[ti]+sl.halfW;
+                                                }
+                                            }
+                                            if(minX<=maxX) {
+                                                const double rL=std::max(fLeft,minX),rR=std::min(fRight,maxX);
+                                                for(unsigned col=0u;col<p.width;++col) {
+                                                    const double px0=(col-.5*p.width)*p.pixelPitchRad,px1=px0+p.pixelPitchRad;
+                                                    if(std::min(rR,std::min(1.55,px1+margin))>std::max(rL,std::max(-1.55,px0-margin))) {
+                                                        if(col<wColLo)wColLo=col;
+                                                        wColHi=col+1u;
+                                                        if(!bkEntry||!bkEntry->columnWarmed(col))warmCols.push_back(col);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        std::vector<std::atomic<unsigned char>> stageFail(sSlots.size());
+                                        for(std::size_t si=0u;si<sSlots.size();++si)stageFail[si].store(slotFail[si],std::memory_order_relaxed);
+                                        std::atomic<std::size_t> nextWarm{0u};
+                                        std::atomic<std::size_t> nextTiIdx{0u};
+                                        const unsigned sw=std::min(workers,static_cast<unsigned>(std::max<std::size_t>(1u,newTis.size()+warmCols.size())));
+                                        const auto runSeedStage=[&](unsigned worker) noexcept {
+                                            while(bk) {
+                                                const std::size_t wi=nextWarm.fetch_add(1u,std::memory_order_relaxed);
+                                                if(wi>=warmCols.size())break;
+                                                bk->ensureColumnV5(warmCols[wi]);
+                                            }
+                                            auto& ws=phaseWorkspacesV5[worker];
+                                            std::array<std::size_t,16> bSlot{};
+                                            std::array<std::array<double,4>,16> bReg{};
+                                            std::array<double,16> bDot{},bErr{};
+                                            while(true) {
+                                                const std::size_t tIdx=nextTiIdx.fetch_add(1u,std::memory_order_relaxed);
+                                                if(tIdx>=newTis.size())break;
+                                                const std::size_t ti=newTis[tIdx];
+                                                const auto colW=colReticleV5Ptr->view(ti);
+                                                std::size_t pos=0u;
+                                                while(pos<aliveIdx.size()) {
+                                                    unsigned nB=0u;
+                                                    while(pos<aliveIdx.size()&&nB<16u) {
+                                                        const std::size_t si=aliveIdx[pos++];
+                                                        if(stageFail[si].load(std::memory_order_relaxed))continue;
+                                                        const auto& sl=sSlots[si];
+                                                        const double lv0=sl.tr->levelMin[ti],lv1=sl.tr->levelMax[ti];
+                                                        if(lv0>=seedCut){slotSubs[si*samplesSeed+ti]=gsPtr[ti];continue;}
+                                                        const double xi=sl.tr->x[ti],yi=sl.tr->y[ti];
+                                                        const std::array<double,4> reg{{xi-sl.halfW,xi+sl.halfW,yi-sl.halfH,yi+sl.halfH}};
+                                                        if(sl.tr->subexposureSource.size()==samplesSeed&&lv1<seedCut) {
+                                                            if(reg[0]>=fLeft&&reg[1]<=fRight&&reg[2]>=fBottom&&reg[3]<=fTop) {
+                                                                slotSubs[si*samplesSeed+ti]=gsPtr[ti]-sl.areaScale*sl.tr->subexposureSource[ti];
+                                                                continue;
+                                                            }
+                                                            double occDot=0.0;
+                                                            if(contractPureGroundClippedV5(ti,reg,fLeft,fRight,fBottom,fTop,occDot)) {
+                                                                slotSubs[si*samplesSeed+ti]=gsPtr[ti]-occDot;
+                                                                continue;
+                                                            }
+                                                        }
+                                                        if(eligible(reg)) {
+                                                            if(!bk) {
+                                                                const double occDot=evaluateDirectOccDotV5(colW,aa,bb,cc,fLeft,fRight,fBottom,fTop,
+                                                                    reg[0],reg[1],reg[2],reg[3],seedCut);
+                                                                slotSubs[si*samplesSeed+ti]=gsPtr[ti]-occDot;
+                                                            } else {
+                                                                bSlot[nB]=si;bReg[nB]=reg;++nB;
+                                                            }
+                                                        } else {
+                                                            stageFail[si].store(1u,std::memory_order_relaxed);
+                                                        }
+                                                    }
+                                                    if(nB==0u)continue;
+                                                    if(bk->evaluateFastContractBatchV5(bReg.data(),nB,colW,bDot.data(),bErr.data())) {
+                                                        for(unsigned bi=0u;bi<nB;++bi)
+                                                            slotSubs[bSlot[bi]*samplesSeed+ti]=gsPtr[ti]-bDot[bi];
+                                                    } else {
+                                                        for(unsigned bi=0u;bi<nB;++bi) {
+                                                            const std::size_t si=bSlot[bi];
+                                                            double occDot=0.0,maxErr=0.0;
+                                                            if(bk->evaluateFastContractV5(bReg[bi],colW,occDot,maxErr)) {
+                                                                slotSubs[si*samplesSeed+ti]=gsPtr[ti]-occDot;
+                                                            } else if(bk->evaluateFastIntoV5(bReg[bi],ws)&&ws.field.size()==pixels) {
+                                                                double val=0.0;const double* fp=fl->data();const double* op=ws.field.data();
+                                                                if(sparseMaskReadyV5&&powerOfTwoExposureV5) {
+                                                                    const std::size_t bIdx=(*sparseOffsetV5Ptr)[ti],eIdx=(*sparseOffsetV5Ptr)[ti+1];
+                                                                    accumulateSparseDiffV5(val,fp,op,sparsePixelV5Ptr->data(),
+                                                                        sparseSolidV5Ptr->data(),sparseWeightV5Ptr->data(),bIdx,eIdx,pixelArea,invExposureV5);
+                                                                } else {
+                                                                    const double* wp=optics.timeWeights.data()+ti*pixels;
+                                                                    const double* sp=optics.solidAngles.data();
+                                                                    for(std::size_t i=0u;i<pixels;++i) {
+                                                                        const double f=fp[i]-op[i];
+                                                                        if(f!=0.0)val+=f*sp[i]*wp[i]/pixelArea/p.exposureSamples;
+                                                                    }
+                                                                }
+                                                                slotSubs[si*samplesSeed+ti]=val;
+                                                            } else {
+                                                                stageFail[si].store(1u,std::memory_order_relaxed);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        };
+                                        runPoolOrSerial(sw,runSeedStage);
+                                        if(bk&&bkEntry&&wColLo<wColHi)bkEntry->markWarmedRange(wColLo,wColHi);
+                                        for(std::size_t si=0u;si<sSlots.size();++si)if(stageFail[si].load(std::memory_order_relaxed))slotFail[si]=1u;
+                                        for(const unsigned j:map.phases)if(j<count)slotDonePhase[j]=1u;
+                                    }
+                                    const auto rows=map.phases.size();if(rows==0u||rows>count)continue;
+                                    const auto apply=[&](const std::vector<double>& values) {
+                                        std::vector<double> result(rows,0.0);
+                                        for(std::size_t row=0u;row<rows;++row)
+                                            for(std::size_t col=0u;col<rows;++col)result[row]+=map.matrix[row][col]*values[col];
+                                        return result;
+                                    };
+                                    const double poleError=upperPositive(std::sqrt(static_cast<long double>(rows))*roundGamma(20)*polePhaseBound+16*static_cast<double>(rows)*tiny);
+                                    const double projectionError=upperPositive(projectionRoundFactor*backgroundNormBound+4*static_cast<double>(count*optics.nuisance.size())*tiny*(1+projectionRoundFactor));
+                                    const double projectedNorm=upperPositive((1+projectionRoundFactor)*backgroundNormBound);
+                                    const double allowed=upperPositive(map.operatorBound*lop*fullNorm);
+                                    std::vector<double> input(rows),sourceInput(rows);
+                                    for(const std::size_t si:aliveIdx) {
+                                        if(slotFail[si])continue;
+                                        if(profile.enabled)++profile.subsetChecks;
+                                        const auto& sl=sSlots[si];
+                                        const auto& srcProj=sl.tr->projectedSource;
+                                        const double sourceNorm=vectorUpper(srcProj);
+                                        const double* subPtr=slotSubs.data()+si*samplesSeed;
+                                        for(std::size_t row=0u;row<rows;++row) {
+                                            const auto j=map.phases[row];
+                                            double sum=0.0;
+                                            const std::size_t baseTi=static_cast<std::size_t>(j)*p.exposureSamples;
+                                            for(unsigned k=0u;k<p.exposureSamples;++k)sum+=subPtr[baseTi+k];
+                                            input[row]=alpha*sum;
+                                            sourceInput[row]=std::fma(-beta,srcProj[j-1u],srcProj[j]);
+                                        }
+                                        const double inputNorm=vectorUpper(input),sourceInputNorm=vectorUpper(sourceInput);
+                                        const double backgroundError=upperPositive(map.operatorBound*(poleError+lop*(projectionError+roundGamma(5)*projectedNorm))+
+                                            map.coefficientLeak+roundGamma(2*rows+4)*map.matrixNorm*inputNorm+static_cast<double>(rows*rows)*tiny);
+                                        const double sourceError=upperPositive(map.operatorBound*(roundGamma(2)*sourceInputNorm+lop*roundGamma(5)*sourceNorm+static_cast<double>(rows)*tiny)+
+                                            roundGamma(2*rows+4)*map.matrixNorm*sourceInputNorm+static_cast<double>(rows*rows)*tiny);
+                                        std::array<std::vector<double>,2> columns{{apply(input),apply(sourceInput)}};
+                                        if(certifiedSubsetRefusalV2(map.target,std::move(columns),map.targetError,{{backgroundError,sourceError}},allowed)) {
+                                            if(profile.enabled)++profile.subsetRefusals;
+                                            batchSeedRefused[sl.outIdx]=1u;
+                                            sSlots[si].alive=false;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            for(const auto& cand:seedCandidates) {
-                if(unresolved)break;
-                profileContinuation(cand);
+            for(std::size_t ci=0u;ci<seedCandidates.size()&&!unresolved;++ci) {
+                Shape q=quantize(seedCandidates[ci]);
+                for(unsigned br=0u;br<2u&&!unresolved;++br) {
+                    if(batchSeedRefused[ci*2u+br])continue;
+                    if(certifiedModeRefusal(q,br,selected.fit.cost+threshold2*variance))continue;
+                    const auto alternative=solve(q,br);
+                    if(alternative&&alternative->cost<=selected.fit.cost+threshold2*variance&&physical(q,br,*alternative))unresolved=true;
+                }
             }
         }
         // Snapshot values are immutable: curvature adds cutoff neighbours but
@@ -5270,19 +10063,164 @@ public:
                 else plainCutoffs.push_back(cutoff);
             }
             std::sort(horizonCutoffs.begin(),horizonCutoffs.end());
-            for(const double cutoff:plainCutoffs) {
-                if(unresolved)break;
-                for(const auto& candidateGeometry:geometries) {
-                    if(unresolved)break;
-                    visitModeCandidate(candidateGeometry,cutoff);
+            const auto canPossiblyPassGeometry=[&](const ModeGeometry& mg) -> bool {
+                if(!mirrorEnv.ok)return false;
+                const auto& q=mg.shape;
+                const auto rt=path(q,mg.branch);
+                if(!rt||rt->domainBoundary)return false;
+                const double w=q[4],h=q[5];
+                if(!std::isfinite(w)||!std::isfinite(h)||w<0.0||h<0.0||w>=halfX||h>=halfY)return false;
+                if(std::abs(q[0])>=halfX||std::abs(q[1])>=halfY||std::abs(q[2])>=halfX||std::abs(q[3])>=halfY)return false;
+                const auto fp=photonAtState(*rt,first-measured.timeS);
+                const auto lp=photonAtState(*rt,last-measured.timeS);
+                if(!(fp.x>0.0)||!(lp.x>0.0))return false;
+                const double fx=std::atan2(fp.y,fp.x),fy=std::atan2(fp.z,fp.x);
+                const double lx=std::atan2(lp.y,lp.x),ly=std::atan2(lp.z,lp.x);
+                if(fx-0.5*w<=-halfX||fx+0.5*w>=halfX||fy-0.5*h<=-halfY||fy+0.5*h>=halfY)return false;
+                if(lx-0.5*w<=-halfX||lx+0.5*w>=halfX||ly-0.5*h<=-halfY||ly+0.5*h>=halfY)return false;
+                if(!(norm(rt->readDerivative)*p.integrationTimeS<0.5))return false;
+                const auto cap=directionAt(*rt,measured.measurementTimeS-measured.timeS);
+                if(!(cap.x>0.0))return false;
+                const double cx=std::atan2(cap.y,cap.x),cy=std::atan2(cap.z,cap.x);
+                if(cx-0.5*w<=-halfX||cx+0.5*w>=halfX||cy-0.5*h<=-halfY||cy+0.5*h>=halfY)return false;
+                if(std::max(mirrorEnv.lowX,cx-0.5*w)>std::min(mirrorEnv.highX,cx+0.5*w))return false;
+                if(std::max(mirrorEnv.lowY,cy-0.5*h)>std::min(mirrorEnv.highY,cy+0.5*h))return false;
+                const auto dir=unit(V{1.0,std::tan(cx),std::tan(cy)});
+                if(!(mirrorEnv.clearance(dir)>0.0))return false;
+                if(mirrorEnv.initialized) {
+                    const double disp=std::nextafter(std::atan2(norm(cross(mirrorEnv.selectedRay,dir)),dot(mirrorEnv.selectedRay,dir)),infinity);
+                    if(!std::isfinite(disp)||!(c.detector.detectionSigma*disp<mirrorEnv.selectedClearance))return false;
                 }
+                return true;
+            };
+            // Check geometries that immediately refute the mirror envelope first (exact
+            // commutativity/associativity of finiteMirrorEnvelopeV1 over modes[1..]).
+            std::vector<unsigned char> geomCanPass(geometries.size(),1u);
+            std::vector<std::size_t> geomOrder;
+            geomOrder.reserve(geometries.size());
+            for(std::size_t gi=0u;gi<geometries.size();++gi) {
+                geomCanPass[gi]=canPossiblyPassGeometry(geometries[gi])?1u:0u;
+                if(!geomCanPass[gi])geomOrder.push_back(gi);
             }
+            for(std::size_t gi=0u;gi<geometries.size();++gi) {
+                if(geomCanPass[gi])geomOrder.push_back(gi);
+            }
+            const bool canMultiBankModes=regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()&&
+                colReticleV5Ptr&&colReticleV5Ptr->ready&&!exactCalibration;
             const bool canPrecomputeRegions=regionalOperator==RegionalOperator::ConicFastV5&&certifiedArithmeticV2()&&
                 !(colReticleV5Ptr&&colReticleV5Ptr->ready);
+            if(!plainCutoffs.empty()) {
+                if(canMultiBankModes) {
+                    const double costLimit=selected.fit.cost+threshold2*variance;
+                    for(const std::size_t gIdx:geomOrder) {
+                        if(unresolved)break;
+                        const auto& candidateGeometry=geometries[gIdx];
+                        Trajectory* baseTr=prepare(candidateGeometry.shape,candidateGeometry.branch);
+                        if(!baseTr||baseTr->path.stationary||!(candidateGeometry.shape[4]>0.0&&candidateGeometry.shape[5]>0.0)) {
+                            for(const double cutoff:plainCutoffs) {
+                                if(unresolved)break;
+                                visitModeCandidate(candidateGeometry,cutoff);
+                            }
+                            continue;
+                        }
+                        const auto& v=baseTr->projectedSource;
+                        const double vv=inner(v,v),yv=inner(data,v);
+                        const double areaScale=(candidateGeometry.shape[4]*candidateGeometry.shape[5])/pixelArea;
+                        std::vector<InfoBatchItemV5> pendingPlain;
+                        pendingPlain.reserve(128u);
+                        const auto flushPlain=[&]() {
+                            if(pendingPlain.empty()||unresolved){pendingPlain.clear();return;}
+                            if(pendingPlain.size()==1u) {
+                                auto q=candidateGeometry.shape;q[6]=pendingPlain[0].cutoff;
+                                if(const auto candidate=mode(q,candidateGeometry.branch,pendingPlain[0].fit)) {
+                                    modes.push_back(*candidate);
+                                    if(!mirrorEnv.add(*candidate))unresolved=true;
+                                } else unresolved=true;
+                                if(profile.enabled)std::fprintf(stderr,
+                                    "MOVING_MODE_ENVELOPE {\"read\":%.17g,\"visited\":%zu,\"admitted\":%zu,\"modes\":%zu,\"unresolved\":%d,\"finite\":%d}\n",
+                                    measured.timeS,profile.modes,profile.admittedModes,modes.size(),unresolved,mirrorEnv.ok?1:0);
+                                pendingPlain.clear();
+                                return;
+                            }
+                            for(auto& item:pendingPlain) {
+                                if(!item.baseProj0) {
+                                    if(const Ground* gResolved=calibration(item.cutoff))item.baseProj0=&gResolved->wave;
+                                }
+                            }
+                            std::vector<std::optional<Information>> batchInfos;
+                            std::vector<unsigned char> batchHandled;
+                            informationBatchV5(candidateGeometry.shape,candidateGeometry.branch,baseTr,
+                                pendingPlain,batchInfos,batchHandled);
+                            for(std::size_t bi=0u;bi<pendingPlain.size()&&!unresolved;++bi) {
+                                auto q=candidateGeometry.shape;q[6]=pendingPlain[bi].cutoff;
+                                std::optional<std::array<double,5>> candidate;
+                                if(batchHandled[bi]) {
+                                    if(batchInfos[bi])candidate=modeFromInfo(q,candidateGeometry.branch,*batchInfos[bi]);
+                                } else {
+                                    candidate=mode(q,candidateGeometry.branch,pendingPlain[bi].fit);
+                                }
+                                if(candidate) {
+                                    modes.push_back(*candidate);
+                                    if(!mirrorEnv.add(*candidate))unresolved=true;
+                                } else unresolved=true;
+                                if(profile.enabled)std::fprintf(stderr,
+                                    "MOVING_MODE_ENVELOPE {\"read\":%.17g,\"visited\":%zu,\"admitted\":%zu,\"modes\":%zu,\"unresolved\":%d,\"finite\":%d}\n",
+                                    measured.timeS,profile.modes,profile.admittedModes,modes.size(),unresolved,mirrorEnv.ok?1:0);
+                            }
+                            pendingPlain.clear();
+                        };
+                        for(const double cutoff:plainCutoffs) {
+                            if(unresolved)break;
+                            auto q=candidateGeometry.shape;q[6]=cutoff;
+                            if(profile.enabled){++profile.modes;if(profile.modes%32==0)profile.checkpoint("modes.progress",selected.fit.cost/variance,unresolved);}
+                            if(candidateGeometry.branch==selected.branch&&exactCoordinates(q,selected.shape))continue;
+                            if(baseTr->minimumLevel<cutoff&&baseTr->maximumLevel>=cutoff) {
+                                flushPlain();
+                                if(unresolved)break;
+                                visitModeCandidate(candidateGeometry,cutoff);
+                                continue;
+                            }
+                            const Ground* g=calibration(cutoff);
+                            if(!g)continue;
+                            ++diagnostic.basisEvaluations;
+                            if(profile.enabled)++profile.calls[LocalProfile::BasisWork];
+                            const auto& u=g->wave;
+                            const double uu2=inner(u,u),uv=inner(u,v),determinant=uu2*vv-uv*uv;
+                            if(!(uu2>0.0)||!(vv>0.0)||!(determinant>128*epsilon*uu2*vv))continue;
+                            const double yu=inner(data,u),b=(yu*vv-yv*uv)/determinant,d=(yv*uu2-yu*uv)/determinant;
+                            const bool sourceRel=(baseTr->maximumLevel<cutoff);
+                            Fit fit;fit.cost=0.0;fit.background=b;fit.source=d+(sourceRel?areaScale*b:0.0);
+                            for(unsigned j=0u;j<count;++j){const double r=data[j]-b*u[j]-d*v[j];fit.cost+=r*r;}
+                            if(!std::isfinite(fit.cost)||!std::isfinite(b)||!std::isfinite(fit.source)||fit.cost>costLimit)continue;
+                            if(profile.enabled)++profile.admittedModes;
+                            std::array<double,3> budget{};
+                            if(!(g->hasDots?physicalFromDots(q,fit,sourceRel,g->dotUnif,g->dotTran,baseTr->rawSource,&budget)
+                                           :physicalFromRaw(q,fit,sourceRel,g->raw,baseTr->rawSource,&budget)))continue;
+                            if(std::any_of(budget.begin(),budget.end(),[](double x){return x<=0.0;})||!geomCanPass[gIdx]) {
+                                flushPlain();
+                                unresolved=true;
+                                break;
+                            }
+                            pendingPlain.push_back({cutoff,fit,nullptr});
+                            if(pendingPlain.size()>=128u)flushPlain();
+                        }
+                        flushPlain();
+                    }
+                } else {
+                    for(const double cutoff:plainCutoffs) {
+                        if(unresolved)break;
+                        for(const std::size_t gIdx:geomOrder) {
+                            if(unresolved)break;
+                            visitModeCandidate(geometries[gIdx],cutoff);
+                        }
+                    }
+                }
+            }
             std::vector<Trajectory*> allPrecomputedTrajs;
-            constexpr std::size_t kCutoffTileSize=40u;
-            for(std::size_t tileBegin=0;tileBegin<horizonCutoffs.size()&&!unresolved;tileBegin+=kCutoffTileSize) {
-                const std::size_t tileEnd=std::min(horizonCutoffs.size(),tileBegin+kCutoffTileSize);
+            std::vector<std::size_t> geomAdmittedCounts(geometries.size(),0u);
+            for(std::size_t tileBegin=0;tileBegin<horizonCutoffs.size()&&!unresolved;) {
+                const std::size_t tileCap=(tileBegin==0u)?16u:((tileBegin<48u)?32u:128u);
+                const std::size_t tileEnd=std::min(horizonCutoffs.size(),tileBegin+tileCap);
                 double tileMin=infinity,tileMax=-infinity;
                 for(std::size_t ci=tileBegin;ci<tileEnd;++ci) {
                     tileMin=std::min(tileMin,horizonCutoffs[ci]);
@@ -5291,8 +10229,197 @@ public:
                 const double cutPad=2.0*(cutStep/1024.0);
                 const std::shared_ptr<conic_moments_v4::Bank> prepBank=canPrecomputeRegions
                     ?getOrCreatePhaseBankV5(horizonCutoffs[tileBegin]):nullptr;
-                for(const auto& candidateGeometry:geometries) {
+                for(const std::size_t gIdx:geomOrder) {
+                    const auto& candidateGeometry=geometries[gIdx];
                     if(unresolved)break;
+                    if(canMultiBankModes&&candidateGeometry.shape[4]>0&&candidateGeometry.shape[5]>0) {
+                        Trajectory* baseTr=prepare(candidateGeometry.shape,candidateGeometry.branch);
+                        if(baseTr&&!baseTr->path.stationary) {
+                            const double costLimit=selected.fit.cost+threshold2*variance;
+                            const std::size_t tileLen=tileEnd-tileBegin;
+                            std::vector<int> tileToSolve(tileLen,-1);
+                            std::vector<std::size_t> candKs;
+                            std::vector<double> candCuts;
+                            candKs.reserve(tileLen);candCuts.reserve(tileLen);
+                            for(std::size_t k=0u;k<tileLen;++k) {
+                                const double cut=horizonCutoffs[tileBegin+k];
+                                auto q=candidateGeometry.shape;q[6]=cut;
+                                if(candidateGeometry.branch==selected.branch&&exactCoordinates(q,selected.shape))continue;
+                                if(baseTr->minimumLevel<cut&&baseTr->maximumLevel>=cut) {
+                                    candKs.push_back(k);
+                                    candCuts.push_back(cut);
+                                }
+                            }
+                            std::vector<unsigned char> subRefused;
+                            std::vector<double> subPrecompVals;
+                            std::vector<unsigned char> subPhaseDone;
+                            if(candCuts.size()>=2u) {
+                                batchSubsetRefusalTileV5(candidateGeometry.shape,candidateGeometry.branch,baseTr,
+                                    candCuts,costLimit,subRefused,subPrecompVals,subPhaseDone);
+                            }
+                            std::vector<double> straddleCuts;
+                            std::vector<std::size_t> solveToPrecomp;
+                            straddleCuts.reserve(candCuts.size());
+                            solveToPrecomp.reserve(candCuts.size());
+                            for(std::size_t ci=0u;ci<candCuts.size();++ci) {
+                                const std::size_t k=candKs[ci];
+                                const double cut=candCuts[ci];
+                                if(ci<subRefused.size()&&subRefused[ci]==1u) {
+                                    tileToSolve[k]=-2;
+                                    continue;
+                                }
+                                if(candCuts.size()<2u) {
+                                    auto q=candidateGeometry.shape;q[6]=cut;
+                                    if(certifiedModeRefusal(q,candidateGeometry.branch,costLimit)) {
+                                        tileToSolve[k]=-2;
+                                        continue;
+                                    }
+                                }
+                                tileToSolve[k]=static_cast<int>(straddleCuts.size());
+                                straddleCuts.push_back(cut);
+                                solveToPrecomp.push_back((ci<subRefused.size()&&subRefused[ci]==0u)?ci:static_cast<std::size_t>(-1));
+                            }
+                            std::vector<TileSolveResultV5> solveRes;
+                            if(straddleCuts.size()>=2u) {
+                                const bool usePre=!subPrecompVals.empty()&&subPhaseDone.size()==count;
+                                solveTileBatchV5(candidateGeometry.shape,candidateGeometry.branch,baseTr,straddleCuts,solveRes,
+                                    usePre?&subPrecompVals:nullptr,usePre?&subPhaseDone:nullptr,usePre?&solveToPrecomp:nullptr);
+                            }
+                            // Walk tile cutoffs in exact order; batch admitted straddling cutoffs
+                            // through multi-bank informationBatchV5 with ramping chunk 1 -> 16 -> 128
+                            // so early-exit unresolved preserves exact cutoff order & ground budgets.
+                            struct PendingInfo {
+                                std::size_t k=0;
+                                double cutoff=0.0;
+                                Fit fit{};
+                                const std::vector<double>* proj0=nullptr;
+                            };
+                            std::vector<PendingInfo> pendingChunk;
+                            pendingChunk.reserve(128u);
+                            const auto flushPendingChunk=[&]() {
+                                if(pendingChunk.empty()||unresolved) {pendingChunk.clear();return;}
+                                if(pendingChunk.size()==1u) {
+                                    auto q=candidateGeometry.shape;q[6]=pendingChunk[0].cutoff;
+                                    if(const auto candidate=mode(q,candidateGeometry.branch,pendingChunk[0].fit)) {
+                                        modes.push_back(*candidate);
+                                        if(!mirrorEnv.add(*candidate))unresolved=true;
+                                        else ++geomAdmittedCounts[gIdx];
+                                    } else unresolved=true;
+                                    if(profile.enabled)std::fprintf(stderr,
+                                        "MOVING_MODE_ENVELOPE {\"read\":%.17g,\"visited\":%zu,\"admitted\":%zu,\"modes\":%zu,\"unresolved\":%d,\"finite\":%d}\n",
+                                        measured.timeS,profile.modes,profile.admittedModes,modes.size(),unresolved,mirrorEnv.ok?1:0);
+                                    pendingChunk.clear();
+                                    return;
+                                }
+                                std::vector<InfoBatchItemV5> batchIn(pendingChunk.size());
+                                for(std::size_t bi=0u;bi<pendingChunk.size();++bi) {
+                                    const std::vector<double>* p0=pendingChunk[bi].proj0;
+                                    if(!p0) {
+                                        if(const Ground* gResolved=calibration(pendingChunk[bi].cutoff))p0=&gResolved->wave;
+                                    }
+                                    batchIn[bi]={pendingChunk[bi].cutoff,pendingChunk[bi].fit,p0};
+                                }
+                                std::vector<std::optional<Information>> batchInfos;
+                                std::vector<unsigned char> batchHandled;
+                                informationBatchV5(candidateGeometry.shape,candidateGeometry.branch,baseTr,
+                                    batchIn,batchInfos,batchHandled);
+                                for(std::size_t bi=0u;bi<pendingChunk.size()&&!unresolved;++bi) {
+                                    auto q=candidateGeometry.shape;q[6]=pendingChunk[bi].cutoff;
+                                    std::optional<std::array<double,5>> candidate;
+                                    if(batchHandled[bi]) {
+                                        if(batchInfos[bi])candidate=modeFromInfo(q,candidateGeometry.branch,*batchInfos[bi]);
+                                    } else {
+                                        candidate=mode(q,candidateGeometry.branch,pendingChunk[bi].fit);
+                                    }
+                                    if(candidate) {
+                                        modes.push_back(*candidate);
+                                        if(!mirrorEnv.add(*candidate))unresolved=true;
+                                        else ++geomAdmittedCounts[gIdx];
+                                    } else unresolved=true;
+                                    if(profile.enabled)std::fprintf(stderr,
+                                        "MOVING_MODE_ENVELOPE {\"read\":%.17g,\"visited\":%zu,\"admitted\":%zu,\"modes\":%zu,\"unresolved\":%d,\"finite\":%d}\n",
+                                        measured.timeS,profile.modes,profile.admittedModes,modes.size(),unresolved,mirrorEnv.ok?1:0);
+                                }
+                                pendingChunk.clear();
+                            };
+                            const auto& baseV=baseTr->projectedSource;
+                            const double baseVV=inner(baseV,baseV),baseYV=inner(data,baseV);
+                            const double baseAreaScale=(candidateGeometry.shape[4]*candidateGeometry.shape[5])/pixelArea;
+                            for(std::size_t k=0u;k<tileLen&&!unresolved;++k) {
+                                const double cut=horizonCutoffs[tileBegin+k];
+                                const int sIdx=tileToSolve[k];
+                                if(sIdx==-2) {
+                                    if(profile.enabled){++profile.modes;if(profile.modes%32==0)profile.checkpoint("modes.progress",selected.fit.cost/variance,unresolved);}
+                                    continue;
+                                }
+                                if(sIdx>=0&&static_cast<std::size_t>(sIdx)<solveRes.size()) {
+                                    const auto& sr=solveRes[static_cast<std::size_t>(sIdx)];
+                                    if(sr.refused) {
+                                        flushPendingChunk();
+                                        if(unresolved)break;
+                                        diagnostic.refusal=22;unresolved=true;break;
+                                    }
+                                    if(sr.valid) {
+                                        if(profile.enabled){++profile.modes;if(profile.modes%32==0)profile.checkpoint("modes.progress",selected.fit.cost/variance,unresolved);}
+                                        if(sr.fit.cost>costLimit)continue;
+                                        if(profile.enabled)++profile.admittedModes;
+                                        auto q=candidateGeometry.shape;q[6]=cut;
+                                        std::array<double,3> budget{};
+                                        if(!physicalFromRaw(q,sr.fit,false,sr.raw0,baseTr->rawSource,&budget))continue;
+                                        if(std::any_of(budget.begin(),budget.end(),[](double x){return x<=0;})||!geomCanPass[gIdx]) {
+                                            flushPendingChunk();
+                                            unresolved=true;
+                                            break;
+                                        }
+                                        const std::size_t chunkCap=(geomAdmittedCounts[gIdx]==0u)?1u:
+                                            (geomAdmittedCounts[gIdx]<17u?16u:128u);
+                                        pendingChunk.push_back({k,cut,sr.fit,&sr.proj0});
+                                        if(pendingChunk.size()>=chunkCap)flushPendingChunk();
+                                        continue;
+                                    }
+                                }
+                                // Handle non-straddling cutoffs in horizonCutoffs inline without shattering pendingChunk!
+                                if(sIdx==-1&&!(baseTr->minimumLevel<cut&&baseTr->maximumLevel>=cut)) {
+                                    auto q=candidateGeometry.shape;q[6]=cut;
+                                    if(profile.enabled){++profile.modes;if(profile.modes%32==0)profile.checkpoint("modes.progress",selected.fit.cost/variance,unresolved);}
+                                    if(candidateGeometry.branch==selected.branch&&exactCoordinates(q,selected.shape))continue;
+                                    const Ground* g=calibration(cut);
+                                    if(!g)continue;
+                                    ++diagnostic.basisEvaluations;
+                                    if(profile.enabled)++profile.calls[LocalProfile::BasisWork];
+                                    const auto& u=g->wave;
+                                    const double uu2=inner(u,u),uv=inner(u,baseV),determinant=uu2*baseVV-uv*uv;
+                                    if(!(uu2>0.0)||!(baseVV>0.0)||!(determinant>128*epsilon*uu2*baseVV))continue;
+                                    const double yu=inner(data,u),b=(yu*baseVV-baseYV*uv)/determinant,d=(baseYV*uu2-yu*uv)/determinant;
+                                    const bool sourceRel=(baseTr->maximumLevel<cut);
+                                    Fit fit;fit.cost=0.0;fit.background=b;fit.source=d+(sourceRel?baseAreaScale*b:0.0);
+                                    for(unsigned j=0u;j<count;++j){const double r=data[j]-b*u[j]-d*baseV[j];fit.cost+=r*r;}
+                                    if(!std::isfinite(fit.cost)||!std::isfinite(b)||!std::isfinite(fit.source)||fit.cost>costLimit)continue;
+                                    if(profile.enabled)++profile.admittedModes;
+                                    std::array<double,3> budget{};
+                                    if(!(g->hasDots?physicalFromDots(q,fit,sourceRel,g->dotUnif,g->dotTran,baseTr->rawSource,&budget)
+                                           :physicalFromRaw(q,fit,sourceRel,g->raw,baseTr->rawSource,&budget)))continue;
+                                    if(std::any_of(budget.begin(),budget.end(),[](double x){return x<=0.0;})||!geomCanPass[gIdx]) {
+                                        flushPendingChunk();
+                                        unresolved=true;
+                                        break;
+                                    }
+                                    const std::size_t chunkCap=(geomAdmittedCounts[gIdx]==0u)?1u:
+                                        (geomAdmittedCounts[gIdx]<17u?16u:128u);
+                                    pendingChunk.push_back({k,cut,fit,nullptr});
+                                    if(pendingChunk.size()>=chunkCap)flushPendingChunk();
+                                    continue;
+                                }
+                                flushPendingChunk();
+                                if(unresolved)break;
+                                const std::size_t beforeModes=modes.size();
+                                visitModeCandidate(candidateGeometry,cut);
+                                if(!unresolved&&modes.size()>beforeModes)++geomAdmittedCounts[gIdx];
+                            }
+                            flushPendingChunk();
+                            continue;
+                        }
+                    }
                     std::vector<Trajectory*> geomTrajs;
                     const auto addUniqueTraj=[&](Trajectory* tr) {
                         if(!tr||tr->path.stationary)return;
@@ -5300,8 +10427,6 @@ public:
                     };
                     if(prepBank&&candidateGeometry.shape[4]>0&&candidateGeometry.shape[5]>0) {
                         Trajectory* baseTr=prepare(candidateGeometry.shape,candidateGeometry.branch);
-                        // Precompute ONLY if at least 2 cutoffs in this tile actually cross
-                        // this geometry; otherwise avoid eager Jacobian trajectory prep overhead.
                         unsigned crossingCutsInTile=0u;
                         if(baseTr&&!baseTr->path.stationary) {
                             for(std::size_t ci=tileBegin;ci<tileEnd;++ci) {
@@ -5364,6 +10489,7 @@ public:
                         visitModeCandidate(candidateGeometry,horizonCutoffs[ci]);
                     }
                 }
+                tileBegin=tileEnd;
             }
             for(Trajectory* tr:allPrecomputedTrajs) {
                 std::vector<conic_moments_v4::RegionMoments>().swap(tr->precomputedRegions);

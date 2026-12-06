@@ -90,7 +90,10 @@ void observedStep(FlightModel& model,ObservedStepSourceV1* direct,const ControlI
                (old.context!=self.primary.context||old.observe!=self.primary.observe))old.observe(old.context,step,steps);
         }
     } fanout{observer,previous};
-    const NativeStepObserverV1 combined=hasPrevious?NativeStepObserverV1{observer.model,&fanout,&Fanout::observe}:observer;
+    const NativeStepObserverV1 combined=hasPrevious
+        ? NativeStepObserverV1{observer.model,&fanout,&Fanout::observe,
+            observer.allowLazyAeroPreFunctions && previous.allowLazyAeroPreFunctions}
+        : observer;
     if(direct) {
         ScopedNativeStepObserverV1 suppress({});
         direct->stepObservedV1(input,combined);
