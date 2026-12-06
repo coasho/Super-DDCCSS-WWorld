@@ -26,9 +26,9 @@ def deploy_receivers(sim, tankers, params):
     sh = tankers["shell_meta"]
     tx = tankers["texaco_meta"]
 
-    # Seed-varied initial astern offset strictly inside 183-212 m operational join envelope
-    eagle_astern_m = float(boom.get("lead_spawn_astern_m", 195.0)) + sim.rng.uniform(-12.0, 12.0)
-    hornet_astern_m = float(drogue.get("lead_spawn_astern_m", 200.0)) + sim.rng.uniform(-12.0, 12.0)
+    # Seed-varied initial operational astern join spacing (74-94 m -> smooth 6-DOF contact in ~14-20 s)
+    eagle_astern_m = float(boom.get("lead_spawn_astern_m", 82.0)) + sim.rng.uniform(-6.0, 6.0)
+    hornet_astern_m = float(drogue.get("lead_spawn_astern_m", 86.0)) + sim.rng.uniform(-6.0, 6.0)
 
     # --- Track 1: KC-135R Flying Boom (blue-eagle-1 lead astern, blue-lightning-2 left-wing echelon) ---
     e1_lat, e1_lon = offset_geodetic_deg(
@@ -40,9 +40,9 @@ def deploy_receivers(sim, tankers, params):
         side="blue",
         latitude_deg=e1_lat,
         longitude_deg=e1_lon,
-        altitude_msl_m=sh["altitude_m"] - 8.5,
+        altitude_msl_m=sh["altitude_m"] - 7.0,
         heading_deg=hdg,
-        airspeed_ms=sh["speed_ms"] + 16.0,
+        airspeed_ms=sh["speed_ms"] + 8.5,
         loadout="air superiority",
         fuel_fraction=0.32,
         behavior="none",
@@ -75,9 +75,9 @@ def deploy_receivers(sim, tankers, params):
         side="blue",
         latitude_deg=h1_lat,
         longitude_deg=h1_lon,
-        altitude_msl_m=tx["altitude_m"] - 7.5,
+        altitude_msl_m=tx["altitude_m"] - 6.5,
         heading_deg=hdg,
-        airspeed_ms=tx["speed_ms"] + 16.0,
+        airspeed_ms=tx["speed_ms"] + 8.5,
         loadout="air superiority",
         fuel_fraction=0.34,
         behavior="none",
@@ -122,8 +122,14 @@ def deploy_receivers(sim, tankers, params):
     # Wire strictly Agent-legal closed-loop 6-DOF refuel coordinator for on_step(sim, t, dt)
     coordinator = DualTrackRefuelCoordinator(
         tankers=[
-            TankerRadioDirector(shell, sh["aircraft_type"], "boom", [eagle, lightning]),
-            TankerRadioDirector(texaco, tx["aircraft_type"], "drogue", [hornet, growler]),
+            TankerRadioDirector(
+                shell, sh["aircraft_type"], "boom", [eagle, lightning],
+                track_heading_deg=hdg, anchor_alt_m=sh["altitude_m"], anchor_speed_ms=sh["speed_ms"],
+            ),
+            TankerRadioDirector(
+                texaco, tx["aircraft_type"], "drogue", [hornet, growler],
+                track_heading_deg=hdg, anchor_alt_m=tx["altitude_m"], anchor_speed_ms=tx["speed_ms"],
+            ),
         ],
         receivers=[
             ReceiverRefuelController(

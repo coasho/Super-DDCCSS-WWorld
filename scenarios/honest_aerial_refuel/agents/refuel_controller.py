@@ -33,7 +33,7 @@ _PORT_BODY_M: dict[str, tuple[str, tuple[float, float, float]]] = {
     "f16c": ("boom", (-0.85, 0.0, -0.70)),
     "f22a": ("boom", (-1.10, 0.0, -0.98)),
     "f35a": ("boom", (-0.95, 0.0, -1.10)),
-    "a10c": ("boom", (6.35, 0.0, -1.08)),
+    "a10c": ("boom", (6.35, 0.0, -1.31)),
     "fa18c": ("drogue", (6.90, 1.13, -0.68)),
     "ea18g": ("drogue", (7.60, 0.95, -0.70)),
     "rafale": ("drogue", (6.00, 1.09, -0.72)),
@@ -45,6 +45,7 @@ _PORT_BODY_M: dict[str, tuple[str, tuple[float, float, float]]] = {
 _TANKER_PIVOT_BODY_M: dict[str, tuple[float, float, float]] = {
     "kc135r": (-15.0, 0.0, 0.42),
     "kc46a": (-19.5, 0.0, 0.96),
+    "kc46a_drogue": (-16.8, 0.0, 1.05),
 }
 
 # Nominal 1g cruise trim pitch (deg) at FL210-220 / 205 m/s so tick-0 attitude starts smoothly
@@ -134,7 +135,8 @@ def offset_geodetic_deg(
 class TankerRadioDirector:
     """Legal tanker agent helper broadcasting boom/drogue director status over modeled RF DMS."""
 
-    def __init__(self, callsign: str, aircraft_type: str, method: str, queue: list[str]):
+    def __init__(self, callsign: str, aircraft_type: str, method: str, queue: list[str],
+                 track_heading_deg: float = 90.0, anchor_alt_m: float = 6500.0, anchor_speed_ms: float = 205.0):
         self.callsign = callsign
         self.aircraft_id = _aircraft_id(aircraft_type)
         self.method = method.lower()
@@ -144,6 +146,12 @@ class TankerRadioDirector:
         self.last_tx_s = -1e9
         self.refuel_payload_name: str | None = None
         self.last_report: dict[str, float] = {}
+        self.track_heading_deg = float(track_heading_deg) % 360.0
+        self.anchor_alt_m = float(anchor_alt_m)
+        self.anchor_speed_ms = float(anchor_speed_ms)
+        self.anchor_turn_started = False
+        self.anchor_turn_start_s = -1.0
+        self.anchor_leg_index = 0
 
     def active_receiver(self) -> str:
         if 0 <= self.active_idx < len(self.queue):
@@ -187,6 +195,29 @@ class TankerRadioDirector:
                 rep = {}
         self.last_report = rep
 
+        # Real USAF/NATO AR Anchor Racetrack turn: hold rock-steady refueling leg while any
+        # receiver is refueling; once all receivers complete and reform in right echelon, execute
+        # a smooth gentle left-hand anchor turn (15-18 deg bank) onto the reciprocal AR leg!
+        if self.active_idx >= len(self.queue) and len(self.queue) > 0:
+            if not self.anchor_turn_started:
+                self.anchor_turn_started = True
+                self.anchor_turn_start_s = t
+                self.anchor_leg_index += 1
+                sim.log(f"{self.callsign} all receivers clear; commencing AR anchor racetrack turn")
+            elapsed_turn = max(0.0, t - self.anchor_turn_start_s)
+            # Standard AR anchor turn rate: ~1.5 deg/s (left-hand 180 deg turn over 120 s)
+            turn_deg = min(180.0, elapsed_turn * 1.5)
+            target_hdg = (self.track_heading_deg - turn_deg) % 360.0
+            try:
+                sim.command_hsa(
+                    self.callsign,
+                    heading_deg=target_hdg,
+                    speed_ms=self.anchor_speed_ms,
+                    altitude_m=self.anchor_alt_m,
+                )
+            except Exception:
+                pass
+
         # Broadcast compact 40-byte binary director packet over modeled Link-16 DMS at 5 Hz
         # (well under 57.6 kbps TDMA share alongside 6.7 Hz PPLI -> zero queue backlog!)
         if t - self.last_tx_s < 0.20:
@@ -194,7 +225,8 @@ class TankerRadioDirector:
         self.last_tx_s = t
 
         own = ag.ownship()
-        piv_def = _TANKER_PIVOT_BODY_M.get(self.aircraft_id, (-15.0, 0.0, 0.42))
+        piv_key = f"{self.aircraft_id}_drogue" if self.method == "drogue" else self.aircraft_id
+        piv_def = _TANKER_PIVOT_BODY_M.get(piv_key, _TANKER_PIVOT_BODY_M.get(self.aircraft_id, (-15.0, 0.0, 0.42)))
         rf_state = int(_clamp(round(rep.get("state", 0.0)), 0, 255))
         rf_method = 1 if self.method == "drogue" else 0
         clr_idx = int(_clamp(self.active_idx, 0, 254))
@@ -415,7 +447,8 @@ class ReceiverRefuelController:
         radio = self.last_tanker_radio
         t_rf_state = int(radio.get("state", _RF_STOWED))
         t_pitch = float(radio.get("pitch_rad", 0.035)) if radio else 0.035
-        piv_def = _TANKER_PIVOT_BODY_M.get(self.tanker_id, (-15.0, 0.0, 0.42))
+        piv_key = f"{self.tanker_id}_drogue" if self.is_drogue else self.tanker_id
+        piv_def = _TANKER_PIVOT_BODY_M.get(piv_key, _TANKER_PIVOT_BODY_M.get(self.tanker_id, (-15.0, 0.0, 0.42)))
         piv_b = tuple(radio.get("pivot_body_m", piv_def)) if radio else piv_def
         c_tp, s_tp = math.cos(t_pitch), math.sin(t_pitch)
         piv_ahead = piv_b[0] * c_tp + piv_b[2] * s_tp

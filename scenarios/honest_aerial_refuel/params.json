@@ -7,22 +7,22 @@
   "boom_track": {
     "tanker_callsign": "blue-shell-1",
     "aircraft_type": "jsbsim:kc135r",
-    "latitude_deg": 37.55,
+    "latitude_deg": 37.550,
     "longitude_deg": -121.90,
     "altitude_m": 6500.0,
     "speed_ms": 205.0,
-    "lead_spawn_astern_m": 195.0,
+    "lead_spawn_astern_m": 82.0,
     "eagle_transfer_kg": 600.0,
     "lightning_transfer_kg": 450.0
   },
   "drogue_track": {
     "tanker_callsign": "blue-texaco-2",
     "aircraft_type": "jsbsim:kc46a",
-    "latitude_deg": 37.59,
-    "longitude_deg": -121.92,
+    "latitude_deg": 37.563,
+    "longitude_deg": -121.905,
     "altitude_m": 6800.0,
     "speed_ms": 205.0,
-    "lead_spawn_astern_m": 200.0,
+    "lead_spawn_astern_m": 86.0,
     "hornet_transfer_kg": 340.0,
     "growler_transfer_kg": 300.0
   }

@@ -663,6 +663,19 @@ struct CarrierState {
 
     CarrierGeometry geometry{};
 
+    // Additive 6-DOF hydrodynamic propulsion, maneuvering & environment telemetry (appended at end)
+    double commandedHeadingRad = 0.0;    ///< helm autopilot ordered course (rad)
+    double commandedSpeedMs = 0.0;       ///< engine-order telegraph target speed (m/s)
+    double rudderAngleRad = 0.0;         ///< live twin/single rudder deflection (+starboard turn, rad)
+    double yawRateRadS = 0.0;            ///< hydrodynamic turning yaw rate (rad/s)
+    double turnHeelRad = 0.0;            ///< steady hydrodynamic outward turn + wind heel (rad)
+    double shaftPowerFraction = 0.0;     ///< live propulsion shaft power fraction (0..1)
+    double displacementTonnes = 100000.0;///< ship full-load displacement (metric tonnes)
+    double windOverDeckHeadMs = 0.0;     ///< live axial headwind over flight deck (m/s, +down bow)
+    double windOverDeckCrossMs = 0.0;    ///< live crosswind over flight deck (m/s, +from starboard)
+    double ambientWindSpeedMs = 0.0;     ///< coupled world ambient wind speed (m/s)
+    double ambientWindFromDeg = 0.0;     ///< coupled world ambient wind FROM direction (deg true)
+
     /// True Base Recovery Course (BRC = ship heading, rad) and angled final course (rad).
     double brcRad() const noexcept { return steadyHeadingRad; }
     double finalApproachCourseRad() const noexcept {

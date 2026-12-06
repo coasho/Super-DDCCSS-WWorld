@@ -343,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
         weather_override=args.weather or None,
         dt=args.dt,
         frame_skip=args.frame_skip,
-        terrain=bool(args.terrain),
+        terrain=True,
         auto_start=False,
     )
 

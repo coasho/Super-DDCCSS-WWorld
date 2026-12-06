@@ -34,6 +34,11 @@ struct Clouds::Params {
     vsg::vec4 ocean, oceanSpectrum, oceanSpectrum2, oceanFoam, oceanEye, oceanRadii, oceanU, oceanV;
     vsg::vec4 cascade[3], cascadePhase[3], oceanHaze, oceanLight, oceanGrid, shore0, shoreEast, shoreNorth;
     vsg::vec4 entityClear0, entityClear1;
+    vsg::vec4 carrierCount;
+    vsg::vec4 carrierPos[4];
+    vsg::vec4 carrierFwd[4];
+    vsg::vec4 carrierRight[4];
+    vsg::vec4 carrierDims[4];
 };
 static_assert(sizeof(Clouds::Params) % 16 == 0);
 
@@ -1397,6 +1402,22 @@ void Clouds::update(const vsg::dmat4& view, const vsg::dmat4& projection, const 
     } else {
         p.entityClear0 = v4(0.0, 0.0, 0.0, 0.0);
         p.entityClear1 = v4(0.0, 1.0, 0.0, 1.0);
+    }
+    p.carrierCount = v4(static_cast<double>(oceanCarrierCount_), 0.0, 0.0, 0.0);
+    for (std::size_t ci = 0; ci < kMaxOceanCarriers; ++ci) {
+        if (ci < oceanCarrierCount_) {
+            const auto& oc = oceanCarriers_[ci];
+            const vsg::dvec3 rel = oc.posEcef - eyeEcef;
+            p.carrierPos[ci]   = v4(rel.x, rel.y, rel.z, oc.speedMs);
+            p.carrierFwd[ci]   = v4(oc.fwdEcef.x, oc.fwdEcef.y, oc.fwdEcef.z, oc.halfLengthM);
+            p.carrierRight[ci] = v4(oc.rightEcef.x, oc.rightEcef.y, oc.rightEcef.z, oc.hullHalfBeamM);
+            p.carrierDims[ci]  = v4(oc.deckHalfBeamM, oc.deckHeightM, oc.islandCenterX, oc.islandCenterY);
+        } else {
+            p.carrierPos[ci]   = v4(0.0, 0.0, 0.0, 0.0);
+            p.carrierFwd[ci]   = v4(1.0, 0.0, 0.0, 160.0);
+            p.carrierRight[ci] = v4(0.0, 1.0, 0.0, 20.0);
+            p.carrierDims[ci]  = v4(38.0, 20.0, -45.0, 27.5);
+        }
     }
     std::memcpy(params_->dataPointer(), &p, sizeof(Params));
     params_->dirty();

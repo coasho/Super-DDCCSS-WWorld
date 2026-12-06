@@ -64,6 +64,12 @@ public:
     /// Clear all cached native snapshots cleanly on session reset / seek / loop / world replace.
     void reset();
 
+    /// Modular inline widget body drawers hosted inside Plan-2's customizable Right Dock.
+    void drawInlineHsdBody(float fontScale = 1.0f) const;
+    void drawInlineWeaponsSmsBody(float fontScale = 1.0f) const;
+    void drawInlineDatalinkC2Body(float fontScale = 1.0f) const;
+    const ipc::AvionicsSmsCgWireV1* ownSmsCg() const noexcept { return ownSmsCg_ ? &(*ownSmsCg_) : nullptr; }
+
     void record(vsg::CommandBuffer&) const override;
 
 private:

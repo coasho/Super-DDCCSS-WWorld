@@ -188,6 +188,7 @@ public:
     static constexpr std::size_t kSteamVertexCount = 4u * 6u * 6u;   // up to 4 cats x 6 ribbon quads x 6 verts
     static constexpr std::size_t kIflolsVertexCount = 14u * 6u;      // datum bars + meatball + wave-off + cut lights
     static constexpr std::size_t kHullNumberMaxVerts = 600u;         // dynamic 2-digit stencil numerals (bow deck, island P/S, bow hull P/S)
+    static constexpr std::size_t kJbdMaxVerts = 3200u;               // dynamic articulated 6-face solid JBDs & 3-D hydraulic rams (up to 4 spots)
 
 private:
     struct CarrierSlot {
@@ -199,6 +200,10 @@ private:
         vsg::ref_ptr<vsg::vec3Array> numNorms;
         vsg::ref_ptr<vsg::vec4Array> numMats;
         vsg::ref_ptr<vsg::vec4Array> numCols;
+        vsg::ref_ptr<vsg::vec3Array> jbdVerts;
+        vsg::ref_ptr<vsg::vec3Array> jbdNorms;
+        vsg::ref_ptr<vsg::vec4Array> jbdMats;
+        vsg::ref_ptr<vsg::vec4Array> jbdCols;
         vsg::ref_ptr<vsg::vec3Array> wireVerts;
         vsg::ref_ptr<vsg::vec4Array> wireColors;
         vsg::ref_ptr<vsg::vec3Array> steamVerts;
@@ -208,6 +213,8 @@ private:
         effects::CarrierId lastId = effects::kNoCarrier;
         CarrierVisualClass activeClass = CarrierVisualClass::FordCvn78;
         std::string activeHullNumber = "78";
+        std::array<float, 4> jbdRaise01{0.0f, 0.0f, 0.0f, 0.0f};
+        double lastSimTimeS = -1.0;
     };
 
     vsg::ref_ptr<vsg::Group> root_;

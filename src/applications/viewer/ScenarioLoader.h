@@ -384,6 +384,36 @@ inline bool parseCarrierFrameNode(const core::Json& fNode, CarrierPlaybackTrack:
             st.steadyHeadingRad = cNode.number("steady_heading_rad", st.yawRad);
             st.steadySpeedMs = cNode.number("speed_ms", cNode.number("steady_speed_ms", 12.0));
             st.seaState = static_cast<int>(cNode.number("sea_state", 0.0));
+            static constexpr double kDefaultHs[7] = {0.0, 0.10, 0.30, 0.88, 1.88, 3.25, 5.00};
+            st.significantWaveHeightM = cNode.number(
+                "significant_wave_height_m", kDefaultHs[std::clamp(st.seaState, 0, 6)]);
+            st.foulDeck = cNode.boolean("foul_deck", false);
+            st.heaveDownM = -st.altitudeMslM;
+            st.commandedHeadingRad = cNode.number("cmd_heading_rad", st.steadyHeadingRad);
+            st.commandedSpeedMs = cNode.number("cmd_speed_ms", st.steadySpeedMs);
+            st.rudderAngleRad = cNode.number("rudder_rad", 0.0);
+            st.yawRateRadS = cNode.number("yaw_rate_rad_s", 0.0);
+            st.turnHeelRad = cNode.number("turn_heel_rad", 0.0);
+            const double defMaxSpd = (st.geometry.carrierClass == effects::CarrierClass::Type001LiaoningCv16 ||
+                                      st.geometry.carrierClass == effects::CarrierClass::Type002ShandongCv17) ? 15.5 : 16.3;
+            const double uRatio = std::clamp(st.steadySpeedMs / defMaxSpd, 0.0, 1.0);
+            st.shaftPowerFraction = cNode.number("shaft_power_frac", uRatio * uRatio * uRatio);
+            double defDisp = 100000.0;
+            if (st.geometry.carrierClass == effects::CarrierClass::FordCvn78) defDisp = 101600.0;
+            else if (st.geometry.carrierClass == effects::CarrierClass::Type003FujianCv18) defDisp = 85000.0;
+            else if (st.geometry.carrierClass == effects::CarrierClass::Type001LiaoningCv16 ||
+                     st.geometry.carrierClass == effects::CarrierClass::Type002ShandongCv17) defDisp = 65000.0;
+            st.displacementTonnes = cNode.number("displacement_t", defDisp);
+            st.ambientWindSpeedMs = cNode.number("wind_speed_ms", 0.0);
+            st.ambientWindFromDeg = cNode.number("wind_from_deg", 0.0);
+            const double wFromRad = st.ambientWindFromDeg * effects::carrier_math::kDegToRad;
+            const double ambN = -st.ambientWindSpeedMs * std::cos(wFromRad);
+            const double ambE = -st.ambientWindSpeedMs * std::sin(wFromRad);
+            const double cH = std::cos(st.steadyHeadingRad), sH = std::sin(st.steadyHeadingRad);
+            const double defaultWodN = ambN - st.steadySpeedMs * cH;
+            const double defaultWodE = ambE - st.steadySpeedMs * sH;
+            st.windOverDeckHeadMs = cNode.number("wod_head_ms", -(defaultWodN * cH + defaultWodE * sH));
+            st.windOverDeckCrossMs = cNode.number("wod_cross_ms", -(-defaultWodN * sH + defaultWodE * cH));
             effects::carrier_math::eulerToRotationShipToNed(st.rollRad, st.pitchRad, st.yawRad, st.rotationShipToNed);
 
             bool hasPosEcef = false;
@@ -757,6 +787,15 @@ inline void CarrierPlaybackTrack::sample(double simTimeS,
         carriersOut[i].rollRad = c0.rollRad * (1.0 - alpha) + c1->rollRad * alpha;
         carriersOut[i].pitchRad = c0.pitchRad * (1.0 - alpha) + c1->pitchRad * alpha;
         carriersOut[i].yawRad = carrier_track_detail::lerpAngleRad(c0.yawRad, c1->yawRad, alpha);
+        carriersOut[i].steadyHeadingRad = carrier_track_detail::lerpAngleRad(c0.steadyHeadingRad, c1->steadyHeadingRad, alpha);
+        carriersOut[i].steadySpeedMs = c0.steadySpeedMs * (1.0 - alpha) + c1->steadySpeedMs * alpha;
+        carriersOut[i].heaveDownM = -carriersOut[i].altitudeMslM;
+        carriersOut[i].rudderAngleRad = c0.rudderAngleRad * (1.0 - alpha) + c1->rudderAngleRad * alpha;
+        carriersOut[i].yawRateRadS = c0.yawRateRadS * (1.0 - alpha) + c1->yawRateRadS * alpha;
+        carriersOut[i].turnHeelRad = c0.turnHeelRad * (1.0 - alpha) + c1->turnHeelRad * alpha;
+        carriersOut[i].shaftPowerFraction = c0.shaftPowerFraction * (1.0 - alpha) + c1->shaftPowerFraction * alpha;
+        carriersOut[i].windOverDeckHeadMs = c0.windOverDeckHeadMs * (1.0 - alpha) + c1->windOverDeckHeadMs * alpha;
+        carriersOut[i].windOverDeckCrossMs = c0.windOverDeckCrossMs * (1.0 - alpha) + c1->windOverDeckCrossMs * alpha;
         effects::carrier_math::eulerToRotationShipToNed(
             carriersOut[i].rollRad, carriersOut[i].pitchRad, carriersOut[i].yawRad,
             carriersOut[i].rotationShipToNed);

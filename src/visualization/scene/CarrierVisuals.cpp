@@ -1179,21 +1179,276 @@ void emitAllHullNumberPlacements(CarrierMeshBuilder& b,
                      vsg::vec3(0.0f, 1.0f, 0.0f), lay.islandNumH, whiteMark, markMat);
 
     // 3. Large Painted Bow Hull-Side Numerals (port & starboard flared bow cheeks)
+    // Conforms exactly to the actual tapered/flared lower hull cheek facet between zmid and zWater-2.6
+    // (accounting for CV-16/17 curved ski-jump height rise and bow horizontal taper -> ZERO hull clipping!).
     {
-        const float xB = lay.hullBowNumX;
-        const float hb = hullHalfBeamForClass(id, xB);
-        float yp = 0, ys = 0;
-        deckEdgesForClass(id, xB, yp, ys);
-        const float zB = zDeck + lay.hullBowNumZOff;
-        const float yStbdSide = hb + (ys - hb) * 0.56f + 0.35f;
-        const float yPortSide = -hb + (yp + hb) * 0.56f - 0.35f;
-        b.emitHullNumber(id.hullNumber, vsg::vec3(xB, yStbdSide, zB),
-                         vsg::vec3(1.0f, 0.0f, 0.0f), vsg::vec3(0.0f, 0.0f, -1.0f),
-                         vsg::vec3(0.0f, 1.0f, 0.0f), lay.hullBowNumH, whiteMark, markMat);
-        b.emitHullNumber(id.hullNumber, vsg::vec3(xB, yPortSide, zB),
-                         vsg::vec3(-1.0f, 0.0f, 0.0f), vsg::vec3(0.0f, 0.0f, -1.0f),
-                         vsg::vec3(0.0f, -1.0f, 0.0f), lay.hullBowNumH, whiteMark, markMat);
+        auto hullCheekY = [&](float x, float z, bool stbd) noexcept -> float {
+            const float zd = static_cast<float>(CarrierVisuals::deckSurfaceZLocal(id, x, 0.0));
+            const float zgal = zd + 4.9f;
+            const float zmid = zgal + 4.8f;
+            const float zBel = -2.6f; // zWater - 2.6f
+            float yp = 0.0f, ys = 0.0f;
+            deckEdgesForClass(id, x, yp, ys);
+            const float hb = hullHalfBeamForClass(id, x);
+            const float yGal = stbd ? (ys + 0.4f) : (yp - 0.4f);
+            const float yMid = stbd ? (hb + (ys - hb) * 0.42f) : (-hb + (yp + hb) * 0.42f);
+            const float yBel = stbd ? hb : -hb;
+            if (z <= zmid) {
+                const float u = std::clamp((z - zgal) / std::max(zmid - zgal, 0.5f), 0.0f, 1.0f);
+                return yGal + (yMid - yGal) * u;
+            }
+            const float u = std::clamp((z - zmid) / std::max(zBel - zmid, 0.5f), 0.0f, 1.0f);
+            return yMid + (yBel - yMid) * u;
+        };
+
+        // Shift bow numeral slightly aft of the sharpest stem taper so both digits sit cleanly on the broad flared bow cheek
+        const float halfLen = static_cast<float>(0.5 * id.lengthM);
+        const float xB = std::min(lay.hullBowNumX, halfLen - 34.0f);
+        const float zd = static_cast<float>(CarrierVisuals::deckSurfaceZLocal(id, xB, 0.0));
+        const float zmid = zd + 9.7f;
+        const float zBel = -2.6f;
+        // Center on the smooth lower flared cheek band (zmid .. zBel) where real USN/PLAN bow numbers are painted
+        const float zB = 0.52f * zmid + 0.48f * zBel;
+        const float hNum = std::min(lay.hullBowNumH, std::max(2.6f, (zBel - zmid) * 0.68f));
+        const float dxSample = 3.5f;
+        const float dzSample = 1.6f;
+
+        for (const bool stbd : {true, false}) {
+            const float yC = hullCheekY(xB, zB, stbd);
+            const float yXp = hullCheekY(xB + dxSample, zB, stbd);
+            const float yXm = hullCheekY(xB - dxSample, zB, stbd);
+            const float yZp = hullCheekY(xB, zB + dzSample, stbd); // deeper (towards water)
+            const float yZm = hullCheekY(xB, zB - dzSample, stbd); // higher (towards deck)
+
+            // Tangent along readable right axis (+x on starboard, -x on port) and along upward hull flare
+            const vsg::vec3 rawRight = stbd
+                ? vsg::vec3(2.0f * dxSample, yXp - yXm, 0.0f)
+                : vsg::vec3(-2.0f * dxSample, yXm - yXp, 0.0f);
+            const vsg::vec3 rightAxis = vsg::normalize(rawRight);
+            const vsg::vec3 rawUp = vsg::vec3(0.0f, yZm - yZp, -2.0f * dzSample);
+            vsg::vec3 normal = vsg::normalize(vsg::cross(rightAxis, rawUp));
+            // Guarantee normal strictly points outward into open air (+y on stbd, -y on port)
+            if ((stbd && normal.y < 0.0f) || (!stbd && normal.y > 0.0f)) normal = -normal;
+            const vsg::vec3 upAxis = vsg::normalize(vsg::cross(normal, rightAxis));
+
+            // Stand cleanly +0.28 m outside the local cheek facet so zero corner clips under curvature
+            const vsg::vec3 ctr = vsg::vec3(xB, yC, zB) + normal * 0.28f;
+            b.emitHullNumber(id.hullNumber, ctr, rightAxis, upAxis, normal, hNum, whiteMark, markMat);
+        }
     }
+}
+
+struct JbdSpotInfo {
+    vsg::vec3 base{0.0f, 0.0f, 0.0f};
+    vsg::vec3 fwd{1.0f, 0.0f, 0.0f};
+    vsg::vec3 rgt{0.0f, 1.0f, 0.0f};
+    float spotStartX = 0.0f;
+    float spotStartY = 0.0f;
+    bool overlapsAngledDeck = false;
+};
+
+std::vector<JbdSpotInfo> jbdSpotsForClass(const CarrierVisuals::ResolvedCarrierIdentity& id,
+                                          const effects::CarrierGeometry& geom) {
+    std::vector<JbdSpotInfo> out;
+    const float kLift = 0.068f;
+    auto checkAngledOverlap = [&](float x, float y) noexcept -> bool {
+        double along = 0.0, cross = 0.0;
+        geom.shipToAngled(static_cast<double>(x), static_cast<double>(y), along, cross);
+        return (along > -10.0 && along < geom.angledDeckLengthM + 15.0 &&
+                std::abs(cross) < geom.angledDeckWidthM * 0.5 + 14.0);
+    };
+    if (id.isStobar) {
+        for (std::size_t spIdx = 0; spIdx < 3u; ++spIdx) {
+            const auto gsp = geom.stobarSpot(spIdx);
+            const float ch = static_cast<float>(std::cos(gsp.headingOffsetRad));
+            const float sh = static_cast<float>(std::sin(gsp.headingOffsetRad));
+            const vsg::vec3 fwd(ch, sh, 0.0f);
+            const vsg::vec3 rgt(-sh, ch, 0.0f);
+            const float sx = static_cast<float>(gsp.startX);
+            const float sy = static_cast<float>(gsp.startY);
+            const float jx = sx - ch * 13.5f;
+            const float jy = sy - sh * 13.5f;
+            const float zSpot = static_cast<float>(CarrierVisuals::deckSurfaceZLocal(id, jx, jy));
+            out.push_back({vsg::vec3(jx, jy, zSpot - kLift), fwd, rgt, sx, sy, checkAngledOverlap(jx, jy)});
+        }
+    } else {
+        const auto cats = catapultDefsForClass(id);
+        const float zDeck = static_cast<float>(-id.deckHeightMslM);
+        for (const auto& cat : cats) {
+            const float hRad = static_cast<float>(cat.headingDeg * kDegToRadD);
+            const float ch = std::cos(hRad), sh = std::sin(hRad);
+            const vsg::vec3 fwd(ch, sh, 0.0f);
+            const vsg::vec3 rgt(-sh, ch, 0.0f);
+            const float jx = cat.startX - ch * 12.5f;
+            const float jy = cat.startY - sh * 12.5f;
+            out.push_back({vsg::vec3(jx, jy, zDeck - kLift), fwd, rgt, cat.startX, cat.startY, checkAngledOverlap(jx, jy)});
+        }
+    }
+    return out;
+}
+
+// Emit 100% closed 6-face solid water-cooled Jet Blast Deflectors (3 segmented heavy panels with solid
+// port/starboard side end-caps, bottom hinge sill, top hazard cap, and true 3-D hexagonal hydraulic rams)
+// animated cleanly from flush (0 deg, recessed in flight deck) to raised (45 deg) ONLY when an aircraft
+// is actively launching on that spot and the angled recovery deck is clear!
+void fillDynamicJbdMesh(const CarrierVisuals::ResolvedCarrierIdentity& id,
+                        const effects::CarrierGeometry& geom,
+                        const std::array<float, 4>& raise01,
+                        vsg::vec3Array& outV, vsg::vec3Array& outN,
+                        vsg::vec4Array& outM, vsg::vec4Array& outC) {
+    std::vector<vsg::vec3> tmpV, tmpN;
+    std::vector<vsg::vec4> tmpM, tmpC;
+    tmpV.reserve(CarrierVisuals::kJbdMaxVerts);
+    tmpN.reserve(CarrierVisuals::kJbdMaxVerts);
+    tmpM.reserve(CarrierVisuals::kJbdMaxVerts);
+    tmpC.reserve(CarrierVisuals::kJbdMaxVerts);
+    CarrierMeshBuilder b{tmpV, tmpN, tmpM, tmpC};
+
+    const vsg::vec4 kJbdPanel(0.27f, 0.29f, 0.32f, 1.0f);
+    const vsg::vec4 kJbdBack(0.15f, 0.16f, 0.18f, 1.0f);
+    const vsg::vec4 kJbdSide(0.18f, 0.20f, 0.22f, 1.0f);
+    const vsg::vec4 kPitDark(0.06f, 0.07f, 0.08f, 1.0f);
+    const vsg::vec4 kYellowMark(0.84f, 0.68f, 0.14f, 1.0f);
+    const vsg::vec4 kSteelBright(0.42f, 0.45f, 0.49f, 1.0f);
+    const vsg::vec4 kHydraulicDark(0.10f, 0.11f, 0.13f, 1.0f);
+    const vsg::vec4 mSteel(kMatSteel, 0.58f, 0.42f, 0.96f);
+    const vsg::vec4 mDarkSteel(kMatSteel, 0.35f, 0.56f, 0.85f);
+    const vsg::vec4 mChrome(kMatSteel, 0.88f, 0.22f, 1.00f);
+    const vsg::vec4 mMark(kMatMarking, 0.02f, 0.62f, 1.00f);
+
+    auto emitSolidOrientedBox = [&](const vsg::vec3& origin,
+                                    const vsg::vec3& axU, float lenU,
+                                    const vsg::vec3& axV, float lenV,
+                                    const vsg::vec3& axW, float lenW,
+                                    const vsg::vec4& colFront, const vsg::vec4& colBack,
+                                    const vsg::vec4& colTop, const vsg::vec4& colSide,
+                                    const vsg::vec4& matFront, const vsg::vec4& matTop) {
+        const vsg::vec3 u = axU * lenU;
+        const vsg::vec3 v = axV * lenV;
+        const vsg::vec3 w = axW * lenW;
+        const vsg::vec3 p000 = origin;
+        const vsg::vec3 p100 = origin + u;
+        const vsg::vec3 p110 = origin + u + v;
+        const vsg::vec3 p010 = origin + v;
+        const vsg::vec3 p001 = origin + w;
+        const vsg::vec3 p101 = origin + u + w;
+        const vsg::vec3 p111 = origin + u + v + w;
+        const vsg::vec3 p011 = origin + v + w;
+        // +W face (front blast face), -W face (rear armor face)
+        b.emitQuadExplicitNormal(p001, p101, p111, p011,  axW, colFront, matFront);
+        b.emitQuadExplicitNormal(p010, p110, p100, p000, -axW, colBack, mDarkSteel);
+        // +U face (top lip / hazard edge), -U face (bottom hinge edge)
+        b.emitQuadExplicitNormal(p100, p110, p111, p101,  axU, colTop, matTop);
+        b.emitQuadExplicitNormal(p001, p011, p010, p000, -axU, colBack, mDarkSteel);
+        // +V face (starboard solid end-cap), -V face (port solid end-cap)
+        b.emitQuadExplicitNormal(p010, p011, p111, p110,  axV, colSide, mDarkSteel);
+        b.emitQuadExplicitNormal(p100, p101, p001, p000, -axV, colSide, mDarkSteel);
+    };
+
+    auto emitHexCylinder = [&](const vsg::vec3& a, const vsg::vec3& c, float r, const vsg::vec4& col, const vsg::vec4& mat) {
+        const vsg::vec3 d = c - a;
+        const float len = vsg::length(d);
+        if (len < 1e-4f) return;
+        const vsg::vec3 ax = d / len;
+        vsg::vec3 ref = (std::abs(ax.z) < 0.9f) ? vsg::vec3(0.0f, 0.0f, -1.0f) : vsg::vec3(1.0f, 0.0f, 0.0f);
+        const vsg::vec3 b0 = vsg::normalize(vsg::cross(ax, ref));
+        const vsg::vec3 b1 = vsg::normalize(vsg::cross(ax, b0));
+        constexpr int kSeg = 6;
+        for (int s = 0; s < kSeg; ++s) {
+            const float th0 = static_cast<float>(s) * (2.0f * static_cast<float>(kPiD) / kSeg);
+            const float th1 = static_cast<float>(s + 1) * (2.0f * static_cast<float>(kPiD) / kSeg);
+            const vsg::vec3 n0 = b0 * std::cos(th0) + b1 * std::sin(th0);
+            const vsg::vec3 n1 = b0 * std::cos(th1) + b1 * std::sin(th1);
+            const vsg::vec3 nm = vsg::normalize(n0 + n1);
+            b.emitQuadExplicitNormal(a + n0 * r, a + n1 * r, c + n1 * r, c + n0 * r, nm, col, mat);
+        }
+    };
+
+    const auto spots = jbdSpotsForClass(id, geom);
+    const vsg::vec3 up(0.0f, 0.0f, -1.0f);
+    const float jHalfW = 4.2f;
+    const float jLen = 4.8f;
+    const float jThick = 0.34f;
+
+    for (std::size_t idx = 0; idx < spots.size() && idx < 4u; ++idx) {
+        const auto& sp = spots[idx];
+        const float r01 = std::clamp(raise01[idx], 0.0f, 1.0f);
+        const vsg::vec3 jBase = sp.base;
+        const vsg::vec3& fwd = sp.fwd;
+        const vsg::vec3& rgt = sp.rgt;
+
+        if (r01 < 0.015f) {
+            // Flush-recessed JBD deck panels (3 flush water-cooled armor grates sitting level with nonskid!)
+            const float segW = (2.0f * jHalfW) / 3.0f;
+            for (int seg = 0; seg < 3; ++seg) {
+                const float y0 = -jHalfW + static_cast<float>(seg) * segW + 0.06f;
+                const float y1 = y0 + segW - 0.12f;
+                const vsg::vec3 p0 = jBase - fwd * jLen + rgt * y0 + up * 0.008f;
+                const vsg::vec3 p1 = jBase - fwd * jLen + rgt * y1 + up * 0.008f;
+                const vsg::vec3 p2 = jBase + rgt * y1 + up * 0.008f;
+                const vsg::vec3 p3 = jBase + rgt * y0 + up * 0.008f;
+                b.emitQuadExplicitNormal(p0, p1, p2, p3, up, kJbdPanel, mSteel);
+            }
+            continue;
+        }
+
+        // Raised JBD: dark recessed pit floor + solid hinge sill + 3 closed 6-face armor panels + 4 true 3-D hydraulic rams
+        b.emitQuadExplicitNormal(jBase - fwd * (jLen + 0.15f) - rgt * (jHalfW + 0.15f) + up * 0.004f,
+                                 jBase - fwd * (jLen + 0.15f) + rgt * (jHalfW + 0.15f) + up * 0.004f,
+                                 jBase + fwd * 0.15f + rgt * (jHalfW + 0.15f) + up * 0.004f,
+                                 jBase + fwd * 0.15f - rgt * (jHalfW + 0.15f) + up * 0.004f,
+                                 up, kPitDark, mDarkSteel);
+
+        const float raiseAngle = r01 * 0.76f; // 0 .. 43.5 deg
+        const vsg::vec3 axAlong = vsg::normalize(-fwd * std::cos(raiseAngle) + up * std::sin(raiseAngle));
+        const vsg::vec3 axFaceN = vsg::normalize(fwd * std::sin(raiseAngle) + up * std::cos(raiseAngle));
+
+        // Solid hinge sill spanning the forward edge so zero open gap ever exists at the base!
+        emitSolidOrientedBox(jBase - fwd * 0.22f - rgt * jHalfW,
+                             fwd, 0.42f, rgt, 2.0f * jHalfW, up, 0.24f,
+                             kJbdBack, kJbdBack, kJbdSide, kJbdSide, mDarkSteel, mDarkSteel);
+
+        // 3 distinct segmented closed 6-face heavy water-cooled blast panels (each 2.7 m wide x 4.8 m tall x 0.34 m thick)
+        const float segW = (2.0f * jHalfW) / 3.0f;
+        for (int seg = 0; seg < 3; ++seg) {
+            const float y0 = -jHalfW + static_cast<float>(seg) * segW + 0.05f;
+            const float wSeg = segW - 0.10f;
+            const vsg::vec3 panelOrig = jBase + rgt * y0 - axFaceN * jThick + up * 0.08f;
+            emitSolidOrientedBox(panelOrig, axAlong, jLen, rgt, wSeg, axFaceN, jThick,
+                                 kJbdPanel, kJbdBack, kYellowMark, kJbdSide, mSteel, mMark);
+        }
+
+        // 4 true 3-D hexagonal telescoping hydraulic cylinder rams (outer dark barrel + chrome piston rod)
+        for (float sy : {-2.85f, -0.95f, 0.95f, 2.85f}) {
+            const vsg::vec3 ramBot = jBase - fwd * 4.15f + rgt * sy + up * 0.04f;
+            const vsg::vec3 ramTop = jBase + axAlong * (jLen * 0.70f) - axFaceN * (jThick + 0.02f) + rgt * sy + up * 0.08f;
+            const vsg::vec3 ramMid = ramBot + (ramTop - ramBot) * 0.56f;
+            emitHexCylinder(ramBot, ramMid, 0.145f, kHydraulicDark, mDarkSteel);
+            emitHexCylinder(ramMid, ramTop, 0.095f, kSteelBright, mChrome);
+        }
+    }
+
+    const std::size_t n = std::min<std::size_t>(tmpV.size(), outV.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        outV[i] = tmpV[i];
+        outN[i] = tmpN[i];
+        outM[i] = tmpM[i];
+        outC[i] = tmpC[i];
+    }
+    const vsg::vec3 zero(0.0f, 0.0f, 0.0f);
+    const vsg::vec3 upN(0.0f, 0.0f, -1.0f);
+    const vsg::vec4 zeroM(kMatSteel, 0.0f, 1.0f, 1.0f);
+    const vsg::vec4 zeroC(0.0f, 0.0f, 0.0f, 0.0f);
+    for (std::size_t i = n; i < outV.size(); ++i) {
+        outV[i] = zero;
+        outN[i] = upN;
+        outM[i] = zeroM;
+        outC[i] = zeroC;
+    }
+    outV.dirty();
+    outN.dirty();
+    outM.dirty();
+    outC.dirty();
 }
 
 void writeQuadRaw(vsg::vec3* outV, vsg::vec4* outC, std::size_t& idx, std::size_t maxV,
@@ -2337,34 +2592,13 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
         vsg::vec3(lay.x1 + 4.0f, lay.y0 - 1.9f, zDeck - kLift), vsg::vec3(lay.x1 + 4.0f, lay.y0 - 2.4f, zDeck - kLift),
         vsg::vec3(0.0f, 0.0f, -1.0f), kYellowMark, mMark);
 
-    // Helper for raised or flush Jet Blast Deflectors (JBDs)
-    auto emitJbd = [&](const vsg::vec3& jBase, const vsg::vec3& fwd, const vsg::vec3& rgt, bool raised) {
+    // Static JBD deck pit safety outline only (actual articulated 6-face JBDs are rendered dynamically per-frame!)
+    auto emitJbdPitOutline = [&](const vsg::vec3& jBase, const vsg::vec3& fwd, const vsg::vec3& rgt) {
         const vsg::vec3 up(0.0f, 0.0f, -1.0f);
-        const float jHalfW = 4.1f;
-        const float jLen = 5.2f;
-        if (raised) {
-            b.emitQuadExplicitNormal(jBase - fwd * jLen - rgt * jHalfW, jBase - fwd * jLen + rgt * jHalfW,
-                                     jBase + rgt * jHalfW, jBase - rgt * jHalfW, up, kDarkStripe, mDarkSteel);
-            const float raiseAngle = 0.62f;
-            const vsg::vec3 jEdge = jBase - fwd * (jLen * std::cos(raiseAngle)) + up * (jLen * std::sin(raiseAngle));
-            const vsg::vec3 jThick = vsg::normalize(fwd * std::sin(raiseAngle) + up * std::cos(raiseAngle)) * 0.28f;
-            b.emitQuad(jEdge - rgt * jHalfW, jEdge + rgt * jHalfW,
-                       jBase + rgt * jHalfW, jBase - rgt * jHalfW, kJbdPanel, mSteel);
-            b.emitQuad(jBase - rgt * jHalfW - jThick, jBase + rgt * jHalfW - jThick,
-                       jEdge + rgt * jHalfW - jThick, jEdge - rgt * jHalfW - jThick, kCatwalkSteel, mDarkSteel);
-            b.emitQuad(jEdge - rgt * jHalfW - jThick, jEdge + rgt * jHalfW - jThick,
-                       jEdge + rgt * jHalfW, jEdge - rgt * jHalfW, kYellowMark, mMark);
-            for (float sy : {-2.8f, -0.95f, 0.95f, 2.8f}) {
-                const vsg::vec3 ramBot = jBase - fwd * 4.3f + rgt * sy;
-                const vsg::vec3 ramTop = jBase - fwd * (jLen * 0.72f * std::cos(raiseAngle))
-                                       + up * (jLen * 0.72f * std::sin(raiseAngle)) + rgt * sy - jThick;
-                const vsg::vec3 rw = rgt * 0.14f;
-                b.emitQuad(ramBot - rw, ramBot + rw, ramTop + rw, ramTop - rw, kSteelBright, mSteel);
-            }
-        } else {
-            b.emitQuadExplicitNormal(jBase - fwd * jLen - rgt * jHalfW, jBase - fwd * jLen + rgt * jHalfW,
-                                     jBase + rgt * jHalfW, jBase - rgt * jHalfW, up, kJbdPanel, mSteel);
-        }
+        const float jHalfW = 4.35f;
+        const float jLen = 5.05f;
+        b.emitQuadExplicitNormal(jBase - fwd * jLen - rgt * jHalfW, jBase - fwd * jLen + rgt * jHalfW,
+                                 jBase + rgt * jHalfW, jBase - rgt * jHalfW, up, kDarkStripe, mDarkSteel);
     };
 
     if (id.isStobar) {
@@ -2421,9 +2655,9 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
             b.emitFrustum(nx - 0.40f, nx + 0.44f, ny - 0.36f, ny + 0.36f, zSpot - 0.014f,
                           nx - 0.44f, nx + 0.48f, ny - 0.40f, ny + 0.40f, zSpot, chockSteel, mSteel);
 
-            // Cooling JBD behind each STOBAR launch spot
-            const vsg::vec3 jBase(sp.x0 - fwd.x * 11.5f, sp.y0 - fwd.y * 11.5f, zSpot - kLift);
-            emitJbd(jBase, fwd, rgt, sp.raisedJbd);
+            // Recessed JBD deck pit behind each STOBAR launch spot (dynamic panels updated per frame!)
+            const vsg::vec3 jBase(sp.x0 - fwd.x * 13.5f, sp.y0 - fwd.y * 13.5f, zSpot - kLift);
+            emitJbdPitOutline(jBase, fwd, rgt);
         }
     } else {
         // CATOBAR classes (USN 4 catapults; PLAN Fujian CV-18 EXACTLY 3 catapults!)
@@ -2468,8 +2702,8 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
                                      sh0 + fwd * 0.18f + rgt * 0.14f + shTop + up * 0.004f, sh0 + fwd * 0.18f - rgt * 0.14f + shTop + up * 0.004f,
                                      up, kYellowMark, mMark);
 
-            const vsg::vec3 jBase = p0 - fwd * 10.5f;
-            emitJbd(jBase, fwd, rgt, cat.raisedJbd);
+            const vsg::vec3 jBase = p0 - fwd * 12.5f;
+            emitJbdPitOutline(jBase, fwd, rgt);
         }
     }
 
@@ -2757,6 +2991,7 @@ CarrierVisuals::CarrierVisuals(vsg::ref_ptr<const vsg::Options> options)
     constexpr auto kSteamCountU32 = static_cast<std::uint32_t>(kSteamVertexCount);
     constexpr auto kIflolsCountU32 = static_cast<std::uint32_t>(kIflolsVertexCount);
     constexpr auto kNumMaxU32 = static_cast<std::uint32_t>(kHullNumberMaxVerts);
+    constexpr auto kJbdMaxU32 = static_cast<std::uint32_t>(kJbdMaxVerts);
     const float aRad = static_cast<float>(defaultGeom.angledDeckRad());
 
     for (std::size_t i = 0; i < kMaxCarriers; ++i) {
@@ -2798,13 +3033,29 @@ CarrierVisuals::CarrierVisuals(vsg::ref_ptr<const vsg::Options> options)
         numDraw->vertexCount = kNumMaxU32;
         numDraw->instanceCount = 1;
 
+        // Per-slot dynamic articulated 6-face solid Jet Blast Deflectors (default FLUSH 0 deg!)
+        slot.jbdVerts = vsg::vec3Array::create(kJbdMaxU32, vsg::vec3(0.0f, 0.0f, 0.0f));
+        slot.jbdNorms = vsg::vec3Array::create(kJbdMaxU32, vsg::vec3(0.0f, 0.0f, -1.0f));
+        slot.jbdMats  = vsg::vec4Array::create(kJbdMaxU32, vsg::vec4(kMatSteel, 0.50f, 0.42f, 1.0f));
+        slot.jbdCols  = vsg::vec4Array::create(kJbdMaxU32, vsg::vec4(0.0f, 0.0f, 0.0f, 0.0f));
+        slot.jbdVerts->properties.dataVariance = vsg::DYNAMIC_DATA;
+        slot.jbdNorms->properties.dataVariance = vsg::DYNAMIC_DATA;
+        slot.jbdMats->properties.dataVariance = vsg::DYNAMIC_DATA;
+        slot.jbdCols->properties.dataVariance = vsg::DYNAMIC_DATA;
+        fillDynamicJbdMesh(defaultId, defaultGeom, slot.jbdRaise01, *slot.jbdVerts, *slot.jbdNorms, *slot.jbdMats, *slot.jbdCols);
+
+        auto jbdDraw = vsg::VertexDraw::create();
+        jbdDraw->assignArrays(vsg::DataList{slot.jbdVerts, slot.jbdNorms, slot.jbdMats, slot.jbdCols});
+        jbdDraw->vertexCount = kJbdMaxU32;
+        jbdDraw->instanceCount = 1;
+
         if (pipes.valid) {
             auto descSet = vsg::DescriptorSet::create(
                 pipes.uboLayout,
                 vsg::Descriptors{vsg::DescriptorBuffer::create(slot.pbrUbo, 0, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)});
             auto bindSet = vsg::BindDescriptorSet::create(VK_PIPELINE_BIND_POINT_GRAPHICS, pipes.pipelineLayout, 0, descSet);
 
-            // 1. Opaque PBR Carrier Class Switch (all 6 classes pre-compiled) + Dynamic Hull Numerals
+            // 1. Opaque PBR Carrier Class Switch (all 6 classes pre-compiled) + Dynamic Hull Numerals + Dynamic Solid JBDs
             auto pbrGroup = vsg::StateGroup::create();
             pbrGroup->add(pipes.bindPbr);
             pbrGroup->add(bindSet);
@@ -2814,14 +3065,13 @@ CarrierVisuals::CarrierVisuals(vsg::ref_ptr<const vsg::Options> options)
             }
             pbrGroup->addChild(slot.classSwitch);
             pbrGroup->addChild(numDraw);
+            pbrGroup->addChild(jbdDraw);
             slot.transform->addChild(pbrGroup);
 
-            // 2. Dynamic ocean-surface Kelvin V-wake, bow spray & twin-screw propeller wash
-            auto wakeGroup = vsg::StateGroup::create();
-            wakeGroup->add(pipes.bindWake);
-            wakeGroup->add(bindSet);
-            wakeGroup->addChild(wakeDraw);
-            slot.transform->addChild(wakeGroup);
+            // Note: Legacy flat z=0 wake quad removed from scene graph because ocean.frag now renders
+            // photorealistic 3-D FFT wave-conforming bow spray, Kelvin 19.5 deg V-wake, aerated turquoise
+            // propwash and carrier shadows directly on the displaced ocean surface (zero wave-poke holes!).
+            (void)wakeDraw;
         } else {
             for (std::size_t c = 0; c < kCarrierClassCount; ++c) {
                 const bool isDef = (c == static_cast<std::size_t>(CarrierVisualClass::FordCvn78));
@@ -2996,6 +3246,82 @@ void CarrierVisuals::update(const std::vector<effects::CarrierState>& carriers,
                 ov = &candidate;
                 break;
             }
+        }
+
+        // Dynamic JBD safety & actuation: default FLUSH (0 deg); smoothly raise ONLY when an aircraft
+        // is actively staged/launching on that spot AND no aircraft occupies/approaches the angled deck!
+        const double dtJbd = (slot.lastSimTimeS >= 0.0 && simTimeS >= slot.lastSimTimeS)
+                                 ? std::clamp(simTimeS - slot.lastSimTimeS, 0.0, 0.25)
+                                 : 0.016;
+        slot.lastSimTimeS = simTimeS;
+        const auto jbdSpots = jbdSpotsForClass(id, classGeom);
+        bool angledDeckBusy = false;
+        const double* Rship = c.rotationShipToEcef;
+        const vsg::dvec3 cPosEcef(c.positionEcef[0], c.positionEcef[1], c.positionEcef[2]);
+        std::vector<vsg::vec3> deckAcShip;
+        deckAcShip.reserve(aircraftCasters_.size());
+        for (const auto& ac : aircraftCasters_) {
+            const vsg::dvec3 d = ac.positionEcef - cPosEcef;
+            if (vsg::length2(d) > 400.0 * 400.0) continue;
+            const vsg::vec3 ps(
+                static_cast<float>(Rship[0] * d.x + Rship[3] * d.y + Rship[6] * d.z),
+                static_cast<float>(Rship[1] * d.x + Rship[4] * d.y + Rship[7] * d.z),
+                static_cast<float>(Rship[2] * d.x + Rship[5] * d.y + Rship[8] * d.z));
+            deckAcShip.push_back(ps);
+            const float zLocalDeck = static_cast<float>(deckSurfaceZLocal(id, ps.x, ps.y));
+            const float altAboveDeck = zLocalDeck - ps.z; // +z is down
+            double along = 0.0, cross = 0.0;
+            classGeom.shipToAngled(static_cast<double>(ps.x), static_cast<double>(ps.y), along, cross);
+            if (along > -65.0 && along < classGeom.angledDeckLengthM + 25.0 &&
+                std::abs(cross) < classGeom.angledDeckWidthM * 0.5 + 16.0 &&
+                altAboveDeck > -3.0f && altAboveDeck < 22.0f) {
+                angledDeckBusy = true;
+            }
+        }
+
+        for (std::size_t ji = 0; ji < 4u; ++ji) {
+            float target = 0.0f;
+            if (ji < jbdSpots.size()) {
+                const auto& sp = jbdSpots[ji];
+                bool stagedOnSpot = (ji < effects::CarrierGeometry::kCatapultCount && ov->catapultFiring[ji]);
+                if (!stagedOnSpot) {
+                    for (const auto& ps : deckAcShip) {
+                        const float zLocalDeck = static_cast<float>(deckSurfaceZLocal(id, ps.x, ps.y));
+                        const float altAboveDeck = zLocalDeck - ps.z;
+                        if (altAboveDeck < -2.0f || altAboveDeck > 5.0f) continue;
+                        const float rx = ps.x - sp.spotStartX;
+                        const float ry = ps.y - sp.spotStartY;
+                        const float alongSpot = rx * sp.fwd.x + ry * sp.fwd.y;
+                        const float crossSpot = rx * sp.rgt.x + ry * sp.rgt.y;
+                        if (alongSpot >= -6.0f && alongSpot <= 22.0f && std::abs(crossSpot) <= 4.8f) {
+                            stagedOnSpot = true;
+                            break;
+                        }
+                    }
+                }
+                if (stagedOnSpot && !(sp.overlapsAngledDeck && angledDeckBusy)) {
+                    target = 1.0f;
+                }
+            }
+            const float maxStep = static_cast<float>(0.65 * dtJbd);
+            const float diff = target - slot.jbdRaise01[ji];
+            slot.jbdRaise01[ji] = (std::abs(diff) <= maxStep) ? target : (slot.jbdRaise01[ji] + std::copysign(maxStep, diff));
+        }
+
+        if (slot.pbrUbo) {
+            // Keep analytical deck shadow boxes 4 & 5 strictly synchronized with live JBD raise state!
+            for (std::size_t jIdx = 0; jIdx < 2u; ++jIdx) {
+                const std::size_t bIdx = 4u + jIdx;
+                const auto& sb = lay.shadowBoxes[bIdx];
+                const bool jUp = slot.jbdRaise01[jIdx] > 0.12f;
+                const float zTop = sb.bmax.z - (sb.bmax.z - sb.bmin.z) * slot.jbdRaise01[jIdx];
+                slot.pbrUbo->set(5u + bIdx, vsg::vec4(sb.bmin.x, sb.bmin.y, zTop, (sb.active && jUp) ? 1.0f : 0.0f));
+                slot.pbrUbo->set(11u + bIdx, vsg::vec4(sb.bmax.x, sb.bmax.y, sb.bmax.z, sb.penumbraScale));
+            }
+            slot.pbrUbo->dirty();
+        }
+        if (slot.jbdVerts && slot.jbdNorms && slot.jbdMats && slot.jbdCols) {
+            fillDynamicJbdMesh(id, classGeom, slot.jbdRaise01, *slot.jbdVerts, *slot.jbdNorms, *slot.jbdMats, *slot.jbdCols);
         }
 
         fillDynamicWireVertices(classGeom, *ov, slot.wireVerts->data(), slot.wireColors->data(),

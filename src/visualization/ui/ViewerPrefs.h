@@ -1,5 +1,6 @@
 #pragma once
 
+#include "visualization/ui/RightDockLayout.h"
 #include "visualization/ui/ViewerControls.h"
 
 #include <cstdint>
@@ -17,7 +18,9 @@ struct ViewerPrefs {
     int workspacePreset = static_cast<int>(WorkspacePreset::AirRadar);
     std::uint32_t customPanelMask = kPanelRadar | kPanelSignal | kPanelFleet;
     float panelScale = 1.0f;
-    float rightDockWidthPx = 370.0f;
+    float rightDockWidthPx = 380.0f;
+    float bottomTrayHeightPx = 220.0f;
+    float bottomSplitFrac = 0.62f;
     double solarLocalHours = 13.5; ///< >= 0.0 fixed local solar hour [0..24), -1.0 real-time UTC
     int fogOfWarMode = static_cast<int>(FogOfWarMode::RefereeTruth);
     bool eoirBlackHot = false;
@@ -30,6 +33,7 @@ struct ViewerPrefs {
     bool manualStripClouds = false;
     bool manualStripSmoke = false;
     bool manualFlightRibbons = false;
+    RightDockLayout rightDockLayout = defaultRightDockLayout();
 
     bool operator==(const ViewerPrefs& other) const noexcept;
     bool operator!=(const ViewerPrefs& other) const noexcept { return !(*this == other); }

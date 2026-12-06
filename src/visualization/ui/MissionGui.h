@@ -63,6 +63,14 @@ public:
     /// Clear cached live/replay mission and focused-tactical state on session reset.
     void reset();
 
+    /// Modular inline widget body drawers hosted inside Plan-2's customizable Right Dock.
+    void drawInlineRadarBody(float fontScale = 1.0f) const;
+    void drawInlineRangeDopplerBody(float fontScale = 1.0f) const;
+    void drawInlineRwrEwBody(float fontScale = 1.0f) const;
+    void drawInlinePfdBody(float fontScale = 1.0f) const;
+    void drawInlinePropulsionBody(float fontScale = 1.0f, const ipc::AvionicsSmsCgWireV1* smsCg = nullptr) const;
+    void drawInlineAirframeGearBody(float fontScale = 1.0f) const;
+
     /// Whether a vehicle type string represents an aircraft carrying a cockpit radar display.
     static bool supportsAirborneRadar(const std::string& aircraftType) noexcept;
 

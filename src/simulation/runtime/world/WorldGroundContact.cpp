@@ -452,6 +452,7 @@ void World::stepGroundContacts(double dt) {
         const double baseWheelMassKg = std::clamp(0.0085 * massKg / static_cast<double>(std::max(wheelCount, 2)), 4.5, 160.0);
 
         bool anyWheelContact = false;
+        bool anyWheelOnDeck = cgOnDeck;
         double maxWheelSinkMs = 0.0;
         double maxWheelTangentMs = 0.0;
         int heaviestWheelIdx = -1;
@@ -547,6 +548,7 @@ void World::stepGroundContacts(double dt) {
             }
 
             anyWheelContact = true;
+            if (onDeckW) anyWheelOnDeck = true;
             double compVelMs = (wh.compVelFps.valid() && std::isfinite(wh.compVelFps.get()))
                                    ? std::max(0.0, wh.compVelFps.get() * kFpsToMs)
                                    : 0.0;
@@ -893,9 +895,16 @@ void World::stepGroundContacts(double dt) {
         gradeIn.extremityDepthM = effectiveExtDepth;
         gradeIn.extremityCrushM = cache.extremityCrushM;
         gradeIn.bellyDepthM = effectiveBellyDepth;
+        // Never classify carrier bow liftoff (main wheels rolling off an 18-25 m carrier deck
+        // right after CG crosses the bow lip) as an open-ocean water ditching!
+        if (anyWheelOnDeck) {
+            surfaceKind = ContactSurfaceKind::CarrierDeck;
+            gc.surface = surfaceKind;
+            gc.onDeck = true;
+        }
         gradeIn.gearContact = anyWheelContact || after.onGround;
         gradeIn.gearExtended = gearExtended;
-        gradeIn.onWater = (surfaceKind == ContactSurfaceKind::Water);
+        gradeIn.onWater = (surfaceKind == ContactSurfaceKind::Water) && !anyWheelOnDeck && (after.altitudeMslM < 6.0);
         gradeIn.noseDownDive = noseDownDive;
 
         const auto grade = ms::damage::classifyGroundContact(gradeIn);

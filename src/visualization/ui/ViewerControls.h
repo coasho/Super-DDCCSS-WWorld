@@ -199,6 +199,7 @@ struct ViewerControls {
     // Replay extent written by the loop for the GUI (both 0 when not replaying).
     std::atomic<double> replayStart{0.0}, replayEnd{0.0};
     std::atomic<int> selectedVehicle{0};
+    std::atomic<std::uint32_t> selectedCarrierId{0u}; ///< Nonzero when camera follows an aircraft carrier
     std::atomic<bool> focusJumpRequested{false}; ///< explicit user click / Tab selection -> jump Free camera focus to entity
     std::atomic<int> attachWorld{-1};    ///< mirror: index into Source::available to attach to (consumed by the loop)
     std::atomic<int> selectStep{0};      ///< +1 / -1: move the selection to the next / previous live vehicle
@@ -234,7 +235,9 @@ struct ViewerControls {
     std::atomic<int> workspacePreset{static_cast<int>(WorkspacePreset::AirRadar)};
     std::atomic<std::uint32_t> customPanelMask{kPanelRadar | kPanelSignal | kPanelFleet};
     std::atomic<float> panelScale{1.0f};       ///< User UI small-panel scale [0.75..1.35] (0.85 compact, 1.0 std, 1.18 large)
-    std::atomic<float> rightDockWidthPx{370.0f}; ///< Right MFD dock base logical width [280..520]
+    std::atomic<float> rightDockWidthPx{380.0f}; ///< Right modular dock base logical width [280..640]
+    std::atomic<float> bottomTrayHeightPx{220.0f}; ///< Resizable bottom dock height [130..440]
+    std::atomic<float> bottomSplitFrac{0.62f};     ///< Resizable bottom Entity|Log vertical split [0.32..0.84]
     std::atomic<int> renderResolution{static_cast<int>(RenderResolutionPreset::Res4K)}; ///< 0=1K, 1=2K, 2=4K (native default)
     std::atomic<std::uint32_t> activeRenderWidth{0u};  ///< Live 3-D render width written by viewer loop
     std::atomic<std::uint32_t> activeRenderHeight{0u}; ///< Live 3-D render height written by viewer loop

@@ -75,6 +75,11 @@ layout(set = 0, binding = 0, std140) uniform CloudsParams {
   vec4 P_shoreNorth;            //   north; the distance a step of its code stands for (m; 128 the shore)
   vec4 P_entityClear0;          // xyz = eye-relative entity-arena centroid (ECEF, m), w = enabled (1 / 0)
   vec4 P_entityClear1;          // x = innerRadiusM, y = outerRadiusM, z = altStartM, w = altFullM
+  vec4 P_carrierCount;          // x = active ocean carrier count (0..4)
+  vec4 P_carrierPos[4];         // xyz = carrier waterline CG relative to eye (ECEF, m), w = speedMs
+  vec4 P_carrierFwd[4];         // xyz = ship +x forward unit axis (ECEF), w = halfLengthM
+  vec4 P_carrierRight[4];       // xyz = ship +y starboard unit axis (ECEF), w = hullHalfBeamM
+  vec4 P_carrierDims[4];        // x = deckHalfBeamM, y = deckHeightM, z = islandCenterX, w = islandCenterY
 };
 
 #define bottomRadius P_altitudeCorrection.w

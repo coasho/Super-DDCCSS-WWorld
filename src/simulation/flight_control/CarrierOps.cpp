@@ -411,26 +411,36 @@ Command CarrierCatapultBehavior::update(const ControlContext& ctx, const Command
         a.gearDown = 1.0;
         a.flaps = 0.5;    // HALF / takeoff flaps
         a.brakeLeft = a.brakeRight = 0.0;
-        a.aileron = clamp1(-2.0 * phi - 0.5 * p);
+        // Static on deck holdback/chocks (Tension or low rollout speed): hold clean static launch
+        // trim instead of fighting sea-state deck roll/pitch waves with aerodynamic control surfaces.
+        const double aeroBlend = (phase_ == Phase::Tension)
+                                     ? 0.0
+                                     : std::clamp((relSpeedMs - 6.0) / 22.0, 0.0, 1.0);
+        a.aileron = aeroBlend * clamp1(-2.0 * phi - 0.5 * p);
         if (isStobar_) {
             // STOBAR unguided deck run: steer nose wheel / rudder cleanly along Spot C1/C2/C3 lane
+            // once actually rolling (relSpeedMs > 3 m/s), quiet while static on wheel chocks.
+            const double steerBlend = (phase_ == Phase::Tension)
+                                          ? 0.0
+                                          : std::clamp((relSpeedMs - 2.0) / 8.0, 0.0, 1.0);
             const double steerCorrRad = std::clamp(-0.025 * laneCrossErrM, -0.08, 0.08);
             const double hdgErr = geo::wrapPi(launchHeadingRad_ + steerCorrRad - psi);
             const double rudderLim = relSpeedMs > 25.0 ? 0.28 : 0.45;
-            a.rudder = std::clamp(-1.4 * hdgErr + 0.35 * r, -rudderLim, rudderLim);
-            // Track the 3-D curved ski-jump ramp cleanly with zero premature rotation tail-strike;
-            // hold ramp attitude as the struts compress and launch off the 12 deg / 14 deg bow lip.
+            a.rudder = steerBlend * std::clamp(-1.4 * hdgErr + 0.35 * r, -rudderLim, rudderLim);
+            // Hold clean neutral/slight launch trim while static; engage ramp pitch authority as airspeed builds.
             const double targetPitch = localRampSlopeRad > 0.01 ? (localRampSlopeRad + 1.0 * kDeg) : (0.5 * kDeg);
             const double pErr = targetPitch - theta;
-            a.elevator = clamp1(-2.6 * pErr + 0.7 * q);
+            const double trimElev = -0.06;
+            a.elevator = trimElev * (1.0 - aeroBlend) + aeroBlend * clamp1(-2.6 * pErr + 0.7 * q);
         } else {
             const double hdgErr = geo::wrapPi(launchHeadingRad_ - psi);
-            a.rudder = clamp1(-2.0 * hdgErr + 0.5 * r);
-            // Hands-off catapult trim: hold ~10-12 deg nose-up rotation command near end of stroke
-            // so the fighter rotates immediately as the launch bar releases at the bow!
+            a.rudder = aeroBlend * clamp1(-2.0 * hdgErr + 0.5 * r);
+            // Hands-off catapult trim: hold clean fixed takeoff trim on tension & early stroke,
+            // then blend pitch rotation authority near end of stroke for clean bow fly-away!
+            const double trimElev = -0.14;
             const double targetPitch = (phase_ == Phase::Stroke && s.airspeedTrueMs > 55.0) ? (12.0 * kDeg) : (1.5 * kDeg);
             const double pErr = targetPitch - theta;
-            a.elevator = clamp1(-3.5 * pErr + 0.8 * q);
+            a.elevator = trimElev * (1.0 - aeroBlend) + aeroBlend * clamp1(-3.5 * pErr + 0.8 * q);
         }
         return a;
     }
@@ -872,7 +882,7 @@ Command CarrierRecoveryBehavior::update(const ControlContext& ctx, const Command
         a.gearDown = 1.0;
         a.flaps = 1.0;
         a.brakeLeft = a.brakeRight = 1.0;
-        a.aileron = clamp1(-2.0 * phi - 0.5 * p);
+        a.aileron = 0.0;
         a.rudder = 0.0;
         a.elevator = 0.0;
         return a;
@@ -959,9 +969,10 @@ Command CarrierRecoveryBehavior::update(const ControlContext& ctx, const Command
         a.gearDown = 1.0;
         a.flaps = 1.0;
         a.brakeLeft = a.brakeRight = (relSpeedMs < 18.0 && wireDecelerating) ? 1.0 : 0.0;
-        a.aileron = clamp1(-2.0 * phi - 0.5 * p);
-        a.rudder = clamp1(-2.2 * geo::wrapPi(finalCourse - psi) + 0.5 * r);
-        a.elevator = clamp1(2.2 * (theta - 0.02) + 0.6 * q);
+        const double surfScale = std::clamp((relSpeedMs - 4.0) / 18.0, 0.0, 1.0);
+        a.aileron = surfScale * clamp1(-2.0 * phi - 0.5 * p);
+        a.rudder = surfScale * clamp1(-2.2 * geo::wrapPi(finalCourse - psi) + 0.5 * r);
+        a.elevator = surfScale * clamp1(2.2 * (theta - 0.02) + 0.6 * q);
         return a;
     }
 

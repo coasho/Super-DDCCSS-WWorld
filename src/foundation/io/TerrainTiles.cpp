@@ -533,6 +533,8 @@ void TerrainTiles::profile(double lat0, double lon0, double lat1, double lon1, i
     // fromAncestor()) - read directly, a source tile at a time
     unsigned sd = ~0u, sx = ~0u, sy = ~0u; // (the source tile in use: d levels up, at sx, sy)
     unsigned rx = ~0u, ry = ~0u;
+    unsigned missX = ~0u, missY = ~0u;
+    bool missValid = false;
     bool tileHasRunway = false;
     Tile t;
     mercatorAlong(lat0, lon0, lat1, lon1, n, tiles, [&](int i, double tx, double ty) {
@@ -542,11 +544,22 @@ void TerrainTiles::profile(double lat0, double lon0, double lat1, double lon1, i
             rx = x, ry = y;
             tileHasRunway = checkRunways && catalog.tileIntersects(z, x, y);
         }
+        if (!t && missValid && x == missX && y == missY) {
+            out[i] = 0.0;
+            return;
+        }
         if (!(t && (x >> sd) == sx && (y >> sd) == sy)) { // (left the source tile: the deepest one holding this point)
             t = nullptr;
             for (unsigned d = 0; d <= z && !t; ++d) {
                 Tile c = source(z - d, x >> d, y >> d);
                 if (c && c->valid()) t = std::move(c), sd = d, sx = x >> d, sy = y >> d;
+            }
+            if (!t) {
+                missValid = true;
+                missX = x;
+                missY = y;
+            } else {
+                missValid = false;
             }
         }
         if (!t) {

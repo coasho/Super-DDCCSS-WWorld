@@ -216,7 +216,8 @@ private:
             const ImGuiWindow* w = ctx->Windows[i];
             if (!w || !w->Active || w->Hidden || !w->Name) continue;
             if (std::strstr(w->Name, "plan2_new_proj_modal") != nullptr ||
-                std::strstr(w->Name, "plan2_new_file_modal") != nullptr) {
+                std::strstr(w->Name, "plan2_new_file_modal") != nullptr ||
+                std::strstr(w->Name, "plan2_rtab_modal") != nullptr) {
                 return true;
             }
         }
@@ -2054,6 +2055,7 @@ int main(int argc, char** argv) {
     }
 
     ui::ViewerPrefs lastObservedPrefs = ui::captureViewerPrefs(*controls, savedPrefs.solarLocalHours);
+    lastObservedPrefs.rightDockLayout = savedPrefs.rightDockLayout;
     bool prefsDirty = false;
     double prefsDirtyWallS = 0.0;
 
@@ -2091,10 +2093,15 @@ int main(int argc, char** argv) {
     imgui->addChild(missionGui);
     auto avionicsMfdGui = ui::AvionicsMfdGui::create(controls);
     imgui->addChild(avionicsMfdGui);
+    scenarioHub->setRightDockProviders(avionicsMfdGui.get(), missionGui.get());
+    scenarioHub->setRightDockLayout(savedPrefs.rightDockLayout);
     auto fogOfWarView = ui::FogOfWarView::create(controls);
     imgui->addChild(fogOfWarView);
     auto weaponDiagnosticsGui = ui::WeaponDiagnosticsGui::create();
-    imgui->addChild(WeaponDiagnosticsLayer::create(weaponDiagnosticsGui));
+    // Only display the standalone floating Weapon Diagnostics overlay when explicitly requested via --weapon-diagnostics.
+    if (!opt.weaponDiagnosticsReplayPath.empty()) {
+        imgui->addChild(WeaponDiagnosticsLayer::create(weaponDiagnosticsGui));
+    }
     configureImGuiStyleAndFonts(viewer.window()->extent2D().height);
 
     viewer.addEventHandler(ViewerImGuiEventBridge::create(controls));
@@ -2358,6 +2365,10 @@ int main(int argc, char** argv) {
     double wallSeconds = 0.0;
     double lastSunUpdate = -1e9;
     double envHumidity = 0.0;
+    sim::EnvironmentState lastEnvState{};
+    bool hasLastEnvState = false;
+    std::uint32_t lastFollowedCarrierId = 0u;
+    std::unordered_map<std::uint32_t, double> refuelTotalKgByTanker;
 
     const auto showEvent = [&](const ipc::EngagementEvent& e) {
         if (strikeCapture) {
@@ -2379,17 +2390,36 @@ int main(int argc, char** argv) {
             combatParticles.addDetonationShockwave(
                 detPos, vsg::dvec3(e.velocityEcef[0], e.velocityEcef[1], e.velocityEcef[2]), e.amountKg, e.simTime);
             cameraDirector.recordDetonation(e);
+            char msg[128];
+            std::snprintf(msg, sizeof msg, "爆炸/毁伤事件: %s (%.1f kg TNT)",
+                          e.name[0] ? e.name : "弹药/目标", e.amountKg);
+            scenarioHub->appendLogLine(e.simTime, msg, 3);
         }
         if (e.kind == static_cast<std::uint8_t>(ipc::EngagementKind::Fire)) {
             airflow.ignite(e.slot, std::string(e.name, ::strnlen(e.name, sizeof e.name)),
                            e.rateKgS, e.simTime, e.massKg - e.rateKgS);
+            char msg[128];
+            std::snprintf(msg, sizeof msg, "机体起火: 槽位 #%u (%s)",
+                          static_cast<unsigned>(e.slot), e.name[0] ? e.name : "燃油");
+            scenarioHub->appendLogLine(e.simTime, msg, 1);
         }
         if (e.kind == static_cast<std::uint8_t>(ipc::EngagementKind::Separated)) {
             visuals.hideSection(e.slot, std::string(e.name, ::strnlen(e.name, sizeof e.name)));
+            char msg[128];
+            std::snprintf(msg, sizeof msg, "结构解体: 槽位 #%u 部件 %s 分离",
+                          static_cast<unsigned>(e.slot), e.name[0] ? e.name : "机身");
+            scenarioHub->appendLogLine(e.simTime, msg, 1);
+        }
+        if (e.kind == static_cast<std::uint8_t>(ipc::EngagementKind::CrewLost)) {
+            char msg[96];
+            std::snprintf(msg, sizeof msg, "飞行员弹射/失能: 槽位 #%u", static_cast<unsigned>(e.slot));
+            scenarioHub->appendLogLine(e.simTime, msg, 2);
         }
     };
 
     const auto applyEnvironment = [&](const sim::EnvironmentState& env, bool hasBatch, double batchSimTime) {
+        lastEnvState = env;
+        hasLastEnvState = true;
         if (std::isfinite(env.humidity)) envHumidity = std::clamp(env.humidity, 0.0, 1.0);
         if (!ownSky) {
             world::Clouds::Weather w;
@@ -2480,6 +2510,10 @@ int main(int argc, char** argv) {
         frameCarriers.clear();
         frameCarrierOverlays.clear();
         frameCarrierHooks.clear();
+        clouds.setOceanCarriers({});
+        controls->selectedCarrierId.store(0u, std::memory_order_relaxed);
+        lastFollowedCarrierId = 0u;
+        refuelTotalKgByTanker.clear();
         hasPolledCarriersMtime = false;
         lastPolledCarriersPath.clear();
         lastPolledCarriersSize = 0u;
@@ -3258,6 +3292,36 @@ int main(int argc, char** argv) {
                 }
                 case ui::WorkbenchAction::Kind::SwitchWorkspaceTab: {
                     if (wbAct.scenarioId.empty()) {
+                        // Exiting/closing the active scenario tab MUST stop live simulation computation immediately!
+                        const bool wasActive = liveRunner.isRunning() || isReplay || isDemo || !activeParentScenarioId.empty();
+                        liveRunner.stop(900);
+                        session->stop();
+                        scenarioLoader.stop();
+                        session = std::make_unique<app::LiveMirrorSessionSource>(
+                            slots, plan2Mode ? "__plan2_idle__" : "", "实时场景工作台");
+                        isReplay = false;
+                        isDemo = false;
+                        activeParentScenarioId.clear();
+                        activeChildFsrecPath.clear();
+                        activeExecCtx = ui::MonitorGui::ExecutionContext{};
+                        gui->setExecutionContext(activeExecCtx);
+                        carrierTrack.clear();
+                        resetForSessionSwap();
+                        runnerReportsEmptyGlobe = false;
+                        scenarioHub->setActiveScenario("", "");
+                        scenarioHub->setSimulationRunning(false);
+                        scenarioHub->setActiveCarriers({});
+                        scenarioHub->setActiveVehicleRoster({}, -1);
+                        scenarioHub->setAerialRefuelTelemetry({});
+                        if (plan2Mode) {
+                            controls->emptyEarthActive.store(true, std::memory_order_relaxed);
+                            emptyEarthFramed = false;
+                        }
+                        if (wasActive) {
+                            scenarioHub->appendLogLine(0.0, "已关闭场景，实时物理计算已停止。", 0);
+                            refreshScenarioRegistry();
+                            publishMcpStatusSnapshot();
+                        }
                         syncWatchedFileBaseline(currentOpenScenarioId(), scenarioHub->activeOpenFilePath());
                         break;
                     }
@@ -3774,7 +3838,7 @@ int main(int argc, char** argv) {
             strikeCapture ? &(*strikeCapture) : nullptr,
             session->liveMirror(),
         };
-        const app::CameraFramePlan camPlan = cameraDirector.evaluateFrame(camCtx);
+        app::CameraFramePlan camPlan = cameraDirector.evaluateFrame(camCtx);
         if (camPlan.acknowledgeFocusSeq) session->acknowledgeFocus(*camPlan.acknowledgeFocusSeq);
         if (camPlan.strikeFailed) strikeFailed = true;
         if (strikeFailed) {
@@ -3948,6 +4012,87 @@ int main(int argc, char** argv) {
             }
         }
 
+        // Sample live carriers even when no aircraft batch is active so carrier follow & ocean shading stay live.
+        if (!frame.hasBatch) {
+            if (!isReplay) pollLiveCarriersIfNeeded();
+            if (!carrierTrack.empty()) {
+                carrierTrack.sample(wallSeconds, frameCarriers, frameCarrierOverlays, frameCarrierHooks);
+            } else {
+                frameCarriers.clear();
+                frameCarrierOverlays.clear();
+                frameCarrierHooks.clear();
+            }
+        }
+
+        // Carrier Camera Follow (#2): when user selects a carrier from the bottom Entity Roster or CarrierDeck widget,
+        // construct a live VehicleState tracking the ship's center/deck frame so Orbit/Chase/Overview/Free follow smoothly!
+        sim::VehicleState carrierFollowState{};
+        std::string activeCarrierFollowName;
+        {
+            const std::uint32_t selCarId = controls->selectedCarrierId.load(std::memory_order_relaxed);
+            const effects::CarrierState* matchedCar = nullptr;
+            if (selCarId != 0u) {
+                for (const auto& c : frameCarriers) {
+                    if (c.id == selCarId) {
+                        matchedCar = &c;
+                        break;
+                    }
+                }
+                if (!matchedCar && !frameCarriers.empty()) {
+                    controls->selectedCarrierId.store(0u, std::memory_order_relaxed);
+                    lastFollowedCarrierId = 0u;
+                }
+            } else {
+                lastFollowedCarrierId = 0u;
+            }
+            if (matchedCar) {
+                const auto& c = *matchedCar;
+                const double* R = c.rotationShipToEcef;
+                // Anchor camera focus at deck centerline height (12 m above waterline) for natural ship framing.
+                const double zOff = -0.65 * c.geometry.deckHeightMslM; // FRD -Z = dorsal up
+                carrierFollowState.positionEcef[0] = c.positionEcef[0] + R[2] * zOff;
+                carrierFollowState.positionEcef[1] = c.positionEcef[1] + R[5] * zOff;
+                carrierFollowState.positionEcef[2] = c.positionEcef[2] + R[8] * zOff;
+                std::memcpy(carrierFollowState.rotationBodyToEcef, c.rotationShipToEcef, sizeof(carrierFollowState.rotationBodyToEcef));
+                carrierFollowState.latitudeRad = c.latitudeRad;
+                carrierFollowState.longitudeRad = c.longitudeRad;
+                carrierFollowState.altitudeMslM = c.geometry.deckHeightMslM;
+                carrierFollowState.eulerRad[0] = c.rollRad;
+                carrierFollowState.eulerRad[1] = c.pitchRad;
+                carrierFollowState.eulerRad[2] = c.yawRad;
+                carrierFollowState.airspeedTrueMs = c.steadySpeedMs;
+                carrierFollowState.velocityBodyMs[0] = c.steadySpeedMs;
+                carrierFollowState.simTime = c.simTimeS;
+
+                activeCarrierFollowName = c.name.empty() ? ("航母 #" + std::to_string(c.id)) : c.name;
+                target = &carrierFollowState;
+                camPlan.target = &carrierFollowState;
+                camPlan.targetPosePending = false;
+                camPlan.targetRadiusM = std::max(55.0, 0.42 * c.geometry.lengthM);
+
+                const bool newlySelectedCar = (selCarId != lastFollowedCarrierId);
+                if (newlySelectedCar) {
+                    if (camMode == world::CameraController::Mode::Free) {
+                        camPlan.holdAtFocus = true;
+                        camPlan.holdAtEcef = vsg::dvec3(
+                            carrierFollowState.positionEcef[0],
+                            carrierFollowState.positionEcef[1],
+                            carrierFollowState.positionEcef[2]);
+                        camera->setChaseOffset(std::max(340.0, 1.15 * c.geometry.lengthM), 20.0, 145.0);
+                        camera->resetView();
+                    } else {
+                        camPlan.beginVehicleTransition = true;
+                        camPlan.transitionDurationS = 0.55;
+                        const double minShipDist = std::max(320.0, 1.10 * c.geometry.lengthM);
+                        if (camera->targetDistance() < minShipDist) {
+                            camera->zoom(minShipDist / std::max(1.0, camera->targetDistance()));
+                        }
+                    }
+                    lastFollowedCarrierId = selCarId;
+                }
+            }
+        }
+
         app::CameraDirector::applyPlan(camPlan, *camera, viewer.frameSeconds());
 
         if (pendingChapterCamera.active && target && selected >= 0) {
@@ -4068,6 +4213,39 @@ int main(int argc, char** argv) {
         }
         clouds.setEntityCloudClearance(computeEntityCloudClearance(
             frame, controls->clearCloudsAboveEntities.load(std::memory_order_relaxed), *ellipsoid));
+
+        // Feed live active aircraft carriers into ocean.frag for analytical sunlit shadows + 3-D wave-conforming wake (#6/#7).
+        {
+            std::vector<world::Clouds::OceanCarrier> oceanCarriers;
+            oceanCarriers.reserve(std::min<std::size_t>(frameCarriers.size(), 4u));
+            for (const auto& c : frameCarriers) {
+                if (oceanCarriers.size() >= 4u) break;
+                const double* R = c.rotationShipToEcef;
+                world::Clouds::OceanCarrier oc{};
+                oc.posEcef       = vsg::dvec3(c.positionEcef[0], c.positionEcef[1], c.positionEcef[2]);
+                oc.fwdEcef       = vsg::dvec3(R[0], R[3], R[6]);
+                oc.rightEcef     = vsg::dvec3(R[1], R[4], R[7]);
+                oc.speedMs       = std::max(0.0, c.steadySpeedMs);
+                oc.halfLengthM   = 0.5 * std::max(120.0, c.geometry.lengthM);
+                oc.hullHalfBeamM = 0.5 * std::max(28.0, c.geometry.hullWaterlineWidthM);
+                oc.deckHalfBeamM = 0.5 * std::max(45.0, c.geometry.flightDeckWidthM);
+                oc.deckHeightM   = std::max(14.0, c.geometry.deckHeightMslM);
+                // Class-accurate island footprint center (matches CarrierVisuals.cpp)
+                if (c.geometry.carrierClass == effects::CarrierClass::FordCvn78) {
+                    oc.islandCenterX = -0.34 * oc.halfLengthM * 2.0 + 18.0; // aft Ford island (~ -68 m)
+                    oc.islandCenterY = oc.deckHalfBeamM - 6.5;
+                } else if (c.geometry.carrierClass == effects::CarrierClass::Type001LiaoningCv16 ||
+                           c.geometry.carrierClass == effects::CarrierClass::Type002ShandongCv17) {
+                    oc.islandCenterX = -12.0;
+                    oc.islandCenterY = oc.deckHalfBeamM - 7.5;
+                } else {
+                    oc.islandCenterX = -34.0;
+                    oc.islandCenterY = oc.deckHalfBeamM - 7.0;
+                }
+                oceanCarriers.push_back(oc);
+            }
+            clouds.setOceanCarriers(oceanCarriers);
+        }
 
         clouds.update(viewer.camera()->viewMatrix->transform(), viewer.camera()->projectionMatrix->transform(),
                       viewer.lookAt()->eye, *ellipsoid, sunDir, groundM, wallSeconds);
@@ -4382,11 +4560,151 @@ int main(int argc, char** argv) {
                 }
             }
             scenarioHub->setActiveVehicleRoster(std::move(rosterRows), selected);
+
+            // Feed live active carriers (6-DOF hydrodynamics + deck ops) into Entity Roster & CarrierDeck widget.
+            {
+                std::vector<ui::CarrierRosterRow> carRows;
+                carRows.reserve(frameCarriers.size());
+                for (std::size_t ci = 0; ci < frameCarriers.size(); ++ci) {
+                    const auto& c = frameCarriers[ci];
+                    ui::CarrierRosterRow cr{};
+                    cr.id = c.id;
+                    cr.name = c.name.empty() ? ("航母 #" + std::to_string(c.id)) : c.name;
+                    switch (c.geometry.carrierClass) {
+                    case effects::CarrierClass::Type001LiaoningCv16: cr.classLabelZh = "001型 滑跃"; cr.isStobar = true; break;
+                    case effects::CarrierClass::Type002ShandongCv17: cr.classLabelZh = "002型 滑跃"; cr.isStobar = true; break;
+                    case effects::CarrierClass::Type003FujianCv18:   cr.classLabelZh = "003型 电弹"; cr.isStobar = false; break;
+                    case effects::CarrierClass::FordCvn78:           cr.classLabelZh = "福特级 电弹"; cr.isStobar = false; break;
+                    case effects::CarrierClass::NimitzReaganCvn76:   cr.classLabelZh = "尼米兹后期型"; cr.isStobar = false; break;
+                    case effects::CarrierClass::NimitzCvn68:         cr.classLabelZh = "尼米兹级 蒸弹"; cr.isStobar = false; break;
+                    default:                                         cr.classLabelZh = "航空母舰"; break;
+                    }
+                    cr.speedMs = c.steadySpeedMs;
+                    cr.headingDeg = c.yawRad * (180.0 / 3.14159265358979323846);
+                    cr.deckHeightM = c.geometry.deckHeightMslM;
+                    cr.displacementTonnes = c.displacementTonnes;
+                    cr.shaftPowerFrac = c.shaftPowerFraction;
+                    cr.rudderDeg = c.rudderAngleRad * (180.0 / 3.14159265358979323846);
+                    cr.yawRateDegS = c.yawRateRadS * (180.0 / 3.14159265358979323846);
+                    cr.turnHeelDeg = c.turnHeelRad * (180.0 / 3.14159265358979323846);
+                    cr.rollDeg = c.rollRad * (180.0 / 3.14159265358979323846);
+                    cr.pitchDeg = c.pitchRad * (180.0 / 3.14159265358979323846);
+                    cr.heaveM = -c.heaveDownM;
+                    cr.seaState = c.seaState;
+                    cr.significantWaveHeightM = c.significantWaveHeightM;
+                    cr.wodHeadMs = c.windOverDeckHeadMs;
+                    cr.wodCrossMs = c.windOverDeckCrossMs;
+                    cr.windSpeedMs = c.ambientWindSpeedMs;
+                    cr.windFromDeg = c.ambientWindFromDeg;
+                    cr.foulDeck = c.foulDeck;
+                    cr.totalCatapultCount = static_cast<int>(
+                        cr.isStobar ? c.geometry.activeStobarSpotCount() : c.geometry.activeCatapultCount());
+                    cr.totalWireCount = static_cast<int>(c.geometry.activeWireCount());
+                    if (ci < frameCarrierOverlays.size()) {
+                        const auto& ov = frameCarrierOverlays[ci];
+                        for (std::size_t k = 0; k < ov.catapultFiring.size(); ++k) {
+                            if (ov.catapultFiring[k]) ++cr.activeCatapultCount;
+                        }
+                        for (std::size_t k = 0; k < ov.wireEngaged.size(); ++k) {
+                            if (ov.wireEngaged[k]) ++cr.engagedWireCount;
+                        }
+                    }
+                    carRows.push_back(std::move(cr));
+                }
+                scenarioHub->setActiveCarriers(std::move(carRows));
+            }
+
+            // Feed live aerial refueling rig telemetry into AerialRefuel widget.
+            {
+                std::vector<ui::RefuelTelemetryRow> rfRows;
+                const double frameDtS = std::clamp(viewer.frameSeconds(), 0.0, 0.2);
+                if (frame.tacticalFrame && !frame.tacticalFrame->refuels.empty()) {
+                    rfRows.reserve(frame.tacticalFrame->refuels.size());
+                    for (const auto& rf : frame.tacticalFrame->refuels) {
+                        ui::RefuelTelemetryRow row{};
+                        if (rf.tankerSlot < meta.size()) row.tankerCallsign = meta[rf.tankerSlot].name;
+                        row.isBoom = (rf.method == ipc::kTactRefuelMethodBoom);
+                        row.deployed = (rf.state >= ipc::kTactRefuelStateDeploying);
+                        row.inContact = (rf.state == ipc::kTactRefuelStateContact);
+                        row.lengthM = static_cast<double>(rf.boomLengthM);
+                        row.maxLengthM = row.isBoom ? 18.0 : 24.0;
+                        row.azDeg = static_cast<double>(rf.boomAzRad) * (180.0 / 3.14159265358979323846);
+                        row.elDeg = static_cast<double>(rf.boomElRad) * (180.0 / 3.14159265358979323846);
+                        row.flowRateKgS = static_cast<double>(rf.transferRateKgS);
+                        if (row.inContact && row.flowRateKgS > 0.0 && !advInput.paused) {
+                            refuelTotalKgByTanker[rf.tankerVehicleId] += row.flowRateKgS * frameDtS;
+                        }
+                        row.transferredKg = refuelTotalKgByTanker[rf.tankerVehicleId];
+                        if (row.inContact && rf.receiverSlot < meta.size()) {
+                            row.receiverCallsign = meta[rf.receiverSlot].name;
+                            if (rf.tankerSlot < frame.drawnStates.size() && rf.receiverSlot < frame.drawnStates.size()) {
+                                const auto& tp = frame.drawnStates[rf.tankerSlot].positionEcef;
+                                const auto& rp = frame.drawnStates[rf.receiverSlot].positionEcef;
+                                row.separationM = std::sqrt((tp[0]-rp[0])*(tp[0]-rp[0]) + (tp[1]-rp[1])*(tp[1]-rp[1]) + (tp[2]-rp[2])*(tp[2]-rp[2]));
+                            }
+                        } else if (rf.tankerSlot < frame.drawnStates.size()) {
+                            // Find closest non-tanker aircraft for approach separation readout
+                            double bestDist = 1e9;
+                            const auto& tp = frame.drawnStates[rf.tankerSlot].positionEcef;
+                            for (std::size_t si = 0; si < frame.drawnStates.size() && si < alive.size(); ++si) {
+                                if (!alive[si] || si == rf.tankerSlot) continue;
+                                const auto& rp = frame.drawnStates[si].positionEcef;
+                                const double d = std::sqrt((tp[0]-rp[0])*(tp[0]-rp[0]) + (tp[1]-rp[1])*(tp[1]-rp[1]) + (tp[2]-rp[2])*(tp[2]-rp[2]));
+                                if (d < bestDist) {
+                                    bestDist = d;
+                                    if (si < meta.size()) row.receiverCallsign = meta[si].name;
+                                }
+                            }
+                            if (bestDist < 1e8) row.separationM = bestDist;
+                        }
+                        rfRows.push_back(std::move(row));
+                    }
+                }
+                scenarioHub->setAerialRefuelTelemetry(std::move(rfRows));
+            }
+
+            // Feed live atmosphere & focused terrain-clearance telemetry into EnvTerrain widget.
+            {
+                ui::EnvTerrainSnapshot envSnap{};
+                envSnap.valid = true;
+                if (hasLastEnvState) {
+                    envSnap.seaLevelTempC = std::isfinite(lastEnvState.temperatureSeaLevelK) ? (lastEnvState.temperatureSeaLevelK - 273.15) : 15.0;
+                    envSnap.seaLevelPressureHpa = std::isfinite(lastEnvState.pressureSeaLevelPa) ? (lastEnvState.pressureSeaLevelPa * 0.01) : 1013.25;
+                    envSnap.windSpeedMs = std::isfinite(lastEnvState.windSpeedMs) ? lastEnvState.windSpeedMs : 0.0;
+                    envSnap.windFromDeg = std::isfinite(lastEnvState.windDirectionDeg) ? lastEnvState.windDirectionDeg : 0.0;
+                    envSnap.humidity = std::isfinite(lastEnvState.humidity) ? lastEnvState.humidity : 0.4;
+                    envSnap.cloudCover = std::isfinite(lastEnvState.cloudCover) ? lastEnvState.cloudCover : clouds.weather().cover;
+                    envSnap.cloudBaseM = std::isfinite(lastEnvState.cloudBaseM) ? lastEnvState.cloudBaseM : clouds.weather().baseM;
+                    envSnap.precipitation = std::isfinite(lastEnvState.precipitation) ? lastEnvState.precipitation : 0.0;
+                } else {
+                    envSnap.cloudCover = clouds.weather().cover;
+                    envSnap.cloudBaseM = clouds.weather().baseM;
+                    envSnap.windSpeedMs = clouds.weather().windMs;
+                    envSnap.windFromDeg = clouds.weather().windFromDeg;
+                }
+                envSnap.seaState = controls->seaState.load(std::memory_order_relaxed);
+                envSnap.solarLocalHours = controls->activeSolarLocalHours.load(std::memory_order_relaxed);
+                envSnap.sunElevationDeg = controls->activeSunElevationDeg.load(std::memory_order_relaxed);
+                if (target && activeCarrierFollowName.empty()) {
+                    envSnap.hasFocusedAircraft = true;
+                    envSnap.focusedCallsign = followName;
+                    envSnap.aircraftAltMslM = target->altitudeMslM;
+                    envSnap.clearanceAglM = std::max(0.0, target->altitudeAglM);
+                    envSnap.terrainElevMslM = target->altitudeMslM - target->altitudeAglM;
+                    envSnap.verticalSpeedMs = -target->velocityNedMs[2];
+                    envSnap.onGround = target->onGround;
+                    envSnap.tawsWarning = !target->onGround && !target->crashed &&
+                                          ((envSnap.clearanceAglM < 120.0 && envSnap.verticalSpeedMs < -6.0) ||
+                                           (envSnap.clearanceAglM < 300.0 && envSnap.verticalSpeedMs < -25.0));
+                }
+                scenarioHub->setEnvironmentTelemetry(std::move(envSnap));
+            }
+
             if (controls->plan2DockMode.load(std::memory_order_relaxed) || !scenarioHub->isOpen()) {
                 scenarioHub->setLiveTelemetry(
                     frame.hasBatch ? frame.displaySimTime : 0.0,
                     viewer.fps(),
-                    followName,
+                    !activeCarrierFollowName.empty() ? activeCarrierFollowName : followName,
                     isReplay,
                     isReplay ? activeExecCtx.childRunId : std::string(),
                     activeExecCtx.hasSeed ? activeExecCtx.seed : 0u,
@@ -4464,7 +4782,8 @@ int main(int argc, char** argv) {
         }
 
         if (persistPrefs) {
-            const ui::ViewerPrefs curPrefs = ui::captureViewerPrefs(*controls, savedPrefs.solarLocalHours);
+            ui::ViewerPrefs curPrefs = ui::captureViewerPrefs(*controls, savedPrefs.solarLocalHours);
+            curPrefs.rightDockLayout = scenarioHub->rightDockLayout();
             if (curPrefs != lastObservedPrefs) {
                 lastObservedPrefs = curPrefs;
                 savedPrefs = curPrefs;

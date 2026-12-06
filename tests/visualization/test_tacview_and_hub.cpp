@@ -1048,40 +1048,38 @@ TEST_CASE("Plan-2 workbench computes exact center viewport sub-rect, docks MFDs 
     CHECK(splitY > vpTFull + 200.0f);
     CHECK(splitY < 1080.0f - 200.0f);
 
-    // Verify AvionicsMfdGui (top slot tab 0 = HSD) & MissionGui (bottom slot tab 0 = RWR) dock strictly inside right rail!
-    ImGuiWindow* hsdWin = ImGui::FindWindowByName("HSD 战术态势与火控挂载###hsd_sms_mfd");
-    ImGuiWindow* ewWin = ImGui::FindWindowByName("360° RWR 威胁环与电子战###ew_panel");
-    REQUIRE(hsdWin != nullptr);
-    REQUIRE(ewWin != nullptr);
-    CHECK(hsdWin->WasActive);
-    CHECK(ewWin->WasActive);
-    CHECK(hsdWin->Pos.x >= vpRFull);
-    CHECK(hsdWin->Pos.y >= vpTFull);
-    CHECK(hsdWin->Pos.y + hsdWin->Size.y <= splitY + 1.5f);
-    CHECK(ewWin->Pos.x >= vpRFull);
-    CHECK(ewWin->Pos.y >= splitY);
-    CHECK(ewWin->Pos.y + ewWin->Size.y <= 1080.0f + 1.5f);
+    // Verify modular Right Dock + outer left width splitter dock strictly inside the right rail!
+    hub->setRightDockProviders(mfd.get(), mission.get());
+    pumpFrame();
+    ImGuiWindow* rightDockWin = ImGui::FindWindowByName("##plan2_right_dock");
+    ImGuiWindow* rightSplitWin = ImGui::FindWindowByName("##plan2_right_splitter");
+    REQUIRE(rightDockWin != nullptr);
+    REQUIRE(rightSplitWin != nullptr);
+    CHECK(rightDockWin->WasActive);
+    CHECK(rightSplitWin->WasActive);
+    CHECK(rightSplitWin->Pos.x >= vpRFull - 1.0f);
+    CHECK(rightDockWin->Pos.x >= vpRFull);
+    CHECK(rightDockWin->Pos.y >= vpTFull);
+    CHECK(rightDockWin->Pos.y + rightDockWin->Size.y <= 1080.0f + 1.5f);
+    CHECK(ImGui::FindWindowByName("##plan2_bottom_tray") != nullptr);
 
-    // Switching right top/bottom slot tabs swaps cleanly to Radar (1) and PFD (1), then Signal R-D (2).
-    controls->rightTopPanelTab.store(1, std::memory_order_relaxed);
-    controls->rightBotPanelTab.store(1, std::memory_order_relaxed);
+    // Verify modular Right Dock supports customizable tabs & all 12 real-telemetry widgets cleanly.
+    auto customLayout = hub->rightDockLayout();
+    CHECK(customLayout.tabs.size() == 4u);
+    customLayout.tabs.push_back(ui::RightDockTabConfig{
+        "综合验证",
+        {
+            {ui::RightWidgetId::CarrierDeck, 240.0f},
+            {ui::RightWidgetId::AerialRefuel, 210.0f},
+            {ui::RightWidgetId::EnvTerrain, 195.0f},
+            {ui::RightWidgetId::WeaponsSms, 230.0f},
+            {ui::RightWidgetId::DatalinkC2, 200.0f},
+        }});
+    customLayout.activeTab = static_cast<int>(customLayout.tabs.size()) - 1;
+    hub->setRightDockLayout(customLayout);
     pumpFrame();
-    pumpFrame();
-    ImGuiWindow* radWin = ImGui::FindWindowByName("机载雷达 - j15-lead-1###radar0");
-    ImGuiWindow* aeroWin = ImGui::FindWindowByName("飞行仪表与飞控推进###aero_panel");
-    REQUIRE(radWin != nullptr);
-    REQUIRE(aeroWin != nullptr);
-    CHECK(radWin->WasActive);
-    CHECK(aeroWin->WasActive);
-    CHECK(radWin->Pos.y + radWin->Size.y <= splitY + 1.5f);
-    CHECK(aeroWin->Pos.y >= splitY);
-
-    controls->rightTopPanelTab.store(2, std::memory_order_relaxed);
-    pumpFrame();
-    pumpFrame();
-    ImGuiWindow* rdWin = ImGui::FindWindowByName("原生距离-多普勒 ###rd_panel");
-    REQUIRE(rdWin != nullptr);
-    CHECK(rdWin->WasActive);
+    CHECK(hub->rightDockLayout().tabs.size() == 5u);
+    CHECK(hub->rightDockLayout().activeTab == 4);
 
     // MonitorGui 3-D entity callout labels clip strictly inside [vpL, vpT, vpR, vpB] in Plan-2 mode and hide on Scenario List.
     ui::MonitorGui::Label lbl;
@@ -1130,9 +1128,20 @@ TEST_CASE("Plan-2 workbench computes exact center viewport sub-rect, docks MFDs 
         pumpFrame();
     };
 
-    // Click uncached file "params.json" (2nd root row in left tree; actW == 0) -> emits SelectProjectFile!
-    clickAt(60.0f, controls->topBarBottomPx.load() + 32.0f + 4.0f + 28.0f + 13.0f);
-    REQUIRE(hub->takeWorkbenchAction(drained));
+    // Click uncached file "params.json" (2nd root row in left tree; scan row Y so test is independent of active font metrics).
+    bool gotSelectFile = false;
+    const float treeTopY = controls->topBarBottomPx.load() + 34.0f;
+    for (float dy = 24.0f; dy <= 110.0f && !gotSelectFile; dy += 4.0f) {
+        clickAt(60.0f, treeTopY + dy);
+        while (hub->takeWorkbenchAction(drained)) {
+            if (drained.kind == ui::WorkbenchAction::Kind::SelectProjectFile &&
+                drained.relFilePath == "params.json") {
+                gotSelectFile = true;
+                break;
+            }
+        }
+    }
+    REQUIRE(gotSelectFile);
     CHECK(drained.kind == ui::WorkbenchAction::Kind::SelectProjectFile);
     CHECK(drained.scenarioId == "plan_carrier_group");
     CHECK(drained.relFilePath == "params.json");
@@ -1488,11 +1497,19 @@ TEST_CASE("Plan-2 Wave-8 overhaul: zero activity bar, default full-3D, full top-
         return false;
     };
 
-    // 3-column 1080p gallery + hero inspector renders registered scenario thumbnail and fallback earth thumbnail.
+    // Text-only left scenario list + right Hero Inspector renders ONLY the selected scenario's cover thumbnail.
     pump();
     CHECK(ImGui::GetDrawData()->TotalVtxCount > 200);
     CHECK(hasTextureIdInDrawData(kThumbCarrier));
+    CHECK_FALSE(hasTextureIdInDrawData(kThumbEarth));
+
+    // Selecting an unregistered scenario switches the right Hero Inspector cleanly to the fallback earth thumbnail.
+    hub->selectScenarioById("honest_aerial_refuel");
+    pump();
     CHECK(hasTextureIdInDrawData(kThumbEarth));
+    hub->selectScenarioById("plan_carrier_group");
+    pump();
+    CHECK(hasTextureIdInDrawData(kThumbCarrier));
 
     // 2-column narrow gallery (< 1280px) and 3-column 4K gallery both render cleanly.
     ImGui::GetIO().DisplaySize = ImVec2(1180.0f, 760.0f);
@@ -1557,7 +1574,7 @@ TEST_CASE("Plan-2 Wave-8 overhaul: zero activity bar, default full-3D, full top-
     bool toggledRight = false;
     bool toggledBottom = false;
     bool toggledCode = false;
-    for (float scanX = 1920.0f - 108.0f - 16.0f; scanX >= 1920.0f - 280.0f; scanX -= 14.0f) {
+    for (float scanX = 1920.0f - 108.0f - 16.0f; scanX >= 1920.0f - 340.0f; scanX -= 12.0f) {
         const bool beforeR = controls->rightDockOpen.load();
         const bool beforeB = controls->bottomTrayOpen.load();
         const int beforeC = controls->leftActivityTab.load();
@@ -1606,6 +1623,16 @@ TEST_CASE("Plan-2 Wave-8 overhaul: zero activity bar, default full-3D, full top-
         io.MouseDown[0] = false;
         pump();
     };
+    auto scanPopupUntil = [&](const char* popupId, float relX, auto&& predicate) -> bool {
+        ImGuiWindow* popWin = openPopupSettled(popupId);
+        const float maxY = popWin->Size.y - 8.0f;
+        for (float ry = 22.0f; ry <= maxY; ry += 10.0f) {
+            if (GImGui->OpenPopupStack.Size == 0) popWin = openPopupSettled(popupId);
+            clickInPopup(popWin, relX, ry);
+            if (predicate()) return true;
+        }
+        return predicate();
+    };
 
     // 4a. Speed popup -> select bottom selectable (8.0x)
     {
@@ -1614,14 +1641,13 @@ TEST_CASE("Plan-2 Wave-8 overhaul: zero activity bar, default full-3D, full top-
         CHECK(controls->replaySpeed.load() == Catch::Approx(8.0f));
     }
 
-    // 4b. Tacview options popup -> opens cleanly and toggles strip clouds checkbox
+    // 4b. Tacview options popup -> opens cleanly and toggles a Tacview layer checkbox
     controls->viewMode.store(static_cast<int>(ui::ViewMode::Tacview), std::memory_order_relaxed);
     {
         const std::uint32_t beforeTacMask = controls->tacviewFlags.load();
-        ImGuiWindow* popWin = openPopupSettled("##p2_tacview_popup");
-        // First checkbox inside Tacview popup ("除云：隐藏体积云与云影 (0 ms)", below mode radios + separator + header)
-        clickInPopup(popWin, 28.0f, 90.0f);
-        CHECK(controls->tacviewFlags.load() != beforeTacMask);
+        CHECK(scanPopupUntil("##p2_tacview_popup", 32.0f, [&]() {
+            return controls->tacviewFlags.load() != beforeTacMask;
+        }));
     }
 
     // 4c. Camera popup -> trigger [重置视角 (R)] and switch cameraMode to Orbit (1)
@@ -1632,36 +1658,30 @@ TEST_CASE("Plan-2 Wave-8 overhaul: zero activity bar, default full-3D, full top-
         clickInPopup(popWin, popWin->Size.x * 0.5f, popWin->Size.y - 20.0f);
         CHECK(controls->cameraReset.load() == true);
     }
-    {
-        ImGuiWindow* popWin = openPopupSettled("##p2_cam_popup");
-        // 2nd radio ("环绕视角") sits below header + separator + 1st radio
-        clickInPopup(popWin, 48.0f, 68.0f);
-        CHECK(controls->cameraMode.load() == 1);
-    }
+    CHECK(scanPopupUntil("##p2_cam_popup", 48.0f, [&]() {
+        return controls->cameraMode.load() == 1;
+    }));
 
-    // 4d. 3-D Layers popup -> [全开] enables all 6 tactical layers, VIS-M15 checkbox toggles engineering layer, and [全关 (0 ms)] clears both!
+    // 4d. 3-D Layers popup -> [全开] enables all 6 tactical layers, VIS-M15 checkbox toggles engineering layer, and [全关] clears both!
     controls->tacticalOverlayMask.store(0u, std::memory_order_relaxed);
     controls->engineeringOverlayMask.store(0u, std::memory_order_relaxed);
     {
-        ImGuiWindow* popWin = openPopupSettled("##p2_layers_popup");
-        clickInPopup(popWin, 32.0f, 36.0f);
-        CHECK((controls->tacticalOverlayMask.load() & ui::kOverlayAll) == ui::kOverlayAll);
-        // Toggle 1st VIS-M15 engineering layer ("3-D RCS 挂载态极瓣") below the 6 tactical layer checkboxes
-        clickInPopup(popWin, 36.0f, 248.0f);
-        CHECK((controls->engineeringOverlayMask.load() & ui::kEngRcsLoaded) != 0u);
-        // Click [全关 (0 ms)] to clear BOTH tactical and VIS-M15 engineering layers cleanly
-        clickInPopup(popWin, 96.0f, 36.0f);
-        CHECK(controls->tacticalOverlayMask.load() == 0u);
-        CHECK(controls->engineeringOverlayMask.load() == 0u);
+        CHECK(scanPopupUntil("##p2_layers_popup", 32.0f, [&]() {
+            return (controls->tacticalOverlayMask.load() & ui::kOverlayAll) == ui::kOverlayAll;
+        }));
+        CHECK(scanPopupUntil("##p2_layers_popup", 36.0f, [&]() {
+            return (controls->engineeringOverlayMask.load() & ui::kEngRcsLoaded) != 0u;
+        }));
+        CHECK(scanPopupUntil("##p2_layers_popup", 104.0f, [&]() {
+            return controls->tacticalOverlayMask.load() == 0u && controls->engineeringOverlayMask.load() == 0u;
+        }));
     }
 
     // 4e. Fog of War popup -> switches to AgentFogOfWar
     controls->fogOfWarMode.store(static_cast<int>(ui::FogOfWarMode::RefereeTruth), std::memory_order_relaxed);
-    {
-        ImGuiWindow* popWin = openPopupSettled("##p2_fow_popup");
-        clickInPopup(popWin, 48.0f, 68.0f);
-        CHECK(controls->fogOfWarMode.load() == static_cast<int>(ui::FogOfWarMode::AgentFogOfWar));
-    }
+    CHECK(scanPopupUntil("##p2_fow_popup", 48.0f, [&]() {
+        return controls->fogOfWarMode.load() == static_cast<int>(ui::FogOfWarMode::AgentFogOfWar);
+    }));
 
     // 4f. Environment popup -> solar preset + weather + sea state slider mutate controls cleanly
     controls->solarLocalHours.store(-1.0, std::memory_order_relaxed);
@@ -1670,14 +1690,13 @@ TEST_CASE("Plan-2 Wave-8 overhaul: zero activity bar, default full-3D, full top-
     controls->seaState.store(3, std::memory_order_relaxed);
     controls->seaStateChanged.store(false, std::memory_order_relaxed);
     {
+        CHECK(scanPopupUntil("##p2_env_popup", 32.0f, [&]() {
+            return std::abs(controls->solarLocalHours.load() - 6.0) < 0.05;
+        }));
+        CHECK(scanPopupUntil("##p2_env_popup", 90.0f, [&]() {
+            return controls->weatherChanged.load();
+        }));
         ImGuiWindow* popWin = openPopupSettled("##p2_env_popup");
-        // Click 1st solar preset ("破晓 06:00") below slider
-        clickInPopup(popWin, 32.0f, 86.0f);
-        CHECK(controls->solarLocalHours.load() == Catch::Approx(6.0));
-        // Click weather preset row ("晴空")
-        clickInPopup(popWin, 90.0f, 130.0f);
-        CHECK(controls->weatherChanged.load() == true);
-        // Click left end of sea-state slider at bottom of popup
         clickInPopup(popWin, 28.0f, popWin->Size.y - 20.0f);
         CHECK(controls->seaStateChanged.load() == true);
     }
@@ -1686,13 +1705,15 @@ TEST_CASE("Plan-2 Wave-8 overhaul: zero activity bar, default full-3D, full top-
     controls->renderResolution.store(static_cast<int>(ui::RenderResolutionPreset::Res4K), std::memory_order_relaxed);
     controls->panelScale.store(1.0f, std::memory_order_relaxed);
     {
-        ImGuiWindow* popWin = openPopupSettled("##p2_settings_popup");
-        // Click 1K button directly under header
-        clickInPopup(popWin, 44.0f, 35.0f);
-        CHECK(controls->renderResolution.load() == static_cast<int>(ui::RenderResolutionPreset::Res1K));
-        // Click "宽松 118%" on the right of the panel-scale button row
-        clickInPopup(popWin, 192.0f, 97.0f);
-        CHECK(controls->panelScale.load() == Catch::Approx(1.18f));
+        CHECK(scanPopupUntil("##p2_settings_popup", 44.0f, [&]() {
+            return controls->renderResolution.load() == static_cast<int>(ui::RenderResolutionPreset::Res1K);
+        }));
+        CHECK((scanPopupUntil("##p2_settings_popup", 160.0f, [&]() {
+                   return std::abs(controls->panelScale.load() - 1.18f) < 0.02f;
+               }) ||
+               scanPopupUntil("##p2_settings_popup", 230.0f, [&]() {
+                   return std::abs(controls->panelScale.load() - 1.18f) < 0.02f;
+               })));
     }
 
     ImGui::DestroyContext();

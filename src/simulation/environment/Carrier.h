@@ -41,8 +41,11 @@ public:
 
     /// Set foul-deck state (forces LSO WAVE OFF on final approach).
     bool setFoulDeck(CarrierId id, bool foul);
-    /// Change steady steaming heading (rad) and speed (0..16 m/s).
+    /// Order new steaming course (rad) and engine speed (0..16.5 m/s) for the ship's 6-DOF hydrodynamic helm/propulsion.
     bool setCourseAndSpeed(CarrierId id, double headingRad, double speedMs);
+    /// Couple live World atmospheric wind & weather into every carrier's 6-DOF hydrodynamics, wind heel, sea state & WOD.
+    void setEnvironment(double windDirectionDeg, double windSpeedMs, double windGustMs = 0.0,
+                        double turbulence = 0.0, double precipitation = 0.0);
 
     // --- ICarrierQuery ---
     std::size_t carrierCount() const noexcept override;
@@ -97,14 +100,42 @@ private:
         double baseLatRad = 0.0;
         double baseLonRad = 0.0;
         double elapsedS = 0.0;
+
+        // 6-DOF hydrodynamic mean-motion & maneuvering state
+        double meanLatRad = 0.0;
+        double meanLonRad = 0.0;
+        double meanHeadingRad = 0.0;
+        double surgeVelMs = 0.0;
+        double swayVelMs = 0.0;
+        double yawRateRadS = 0.0;
+        double rudderAngleRad = 0.0;
+        double shaftPowerFrac = 0.0;
+        double turnHeelRad = 0.0;
+        double turnHeelRateRadS = 0.0;
+        double cmdHeadingRad = 0.0;
+        double cmdSpeedMs = 0.0;
+        int effectiveSeaState = 0;
+        double effectiveWaveDirRad = 0.0;
+    };
+
+    struct EnvState {
+        double windDirectionDeg = 0.0;
+        double windSpeedMs = 0.0;
+        double windGustMs = 0.0;
+        double turbulence = 0.0;
+        double precipitation = 0.0;
+        bool configured = false;
     };
 
     static void initWaveComponents(Entry& e) noexcept;
-    static void evaluateStateAt(Entry& e, double simTimeS) noexcept;
+    static void initEntryDynamics(Entry& e, const EnvState& env) noexcept;
+    static void stepEntryHydrodynamics(Entry& e, double dt, const EnvState& env) noexcept;
+    static void evaluateStateAt(Entry& e, double simTimeS, const EnvState& env) noexcept;
 
     mutable std::mutex mutex_;
     std::vector<Entry> carriers_;
     CarrierId nextId_ = 1;
+    EnvState env_{};
 };
 
 /// GroundProvider adapter that elevates the WGS-84 surface to the exact 6-DOF moving
@@ -117,6 +148,7 @@ public:
 
     double heightAboveEllipsoidM(double latitudeRad, double longitudeRad) const override;
     std::optional<double> knownHeightAboveEllipsoidM(double latitudeRad, double longitudeRad) const override;
+    void profile(double lat0, double lon0, double lat1, double lon1, int n, double spacingM, double* out) const override;
     double pointHeightAboveEllipsoidM(double latitudeRad, double longitudeRad) const override;
     double resolutionM() const noexcept override;
 

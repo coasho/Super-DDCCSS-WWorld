@@ -21,6 +21,7 @@ void KeyHandler::apply(vsg::KeyPressEvent& e) {
         c.singleStep.store(true, std::memory_order_relaxed);
         break;
     case vsg::KEY_Tab:
+        c.selectedCarrierId.store(0u, std::memory_order_relaxed);
         c.selectStep.store(shift ? -1 : 1, std::memory_order_relaxed); // resolved by the loop (live vehicles only)
         c.focusJumpRequested.store(true, std::memory_order_relaxed);
         break;

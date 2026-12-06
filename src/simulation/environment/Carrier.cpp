@@ -54,10 +54,74 @@ void CarrierFleet::seaStateSpectrumParams(int seaState, double& significantWaveH
     peakPeriodS = kTp[idx];
 }
 
+namespace {
+
+struct NavalHullParams {
+    double displacementTonnes = 100000.0;
+    double maxPowerW = 209.0e6;
+    double maxSpeedMs = 16.5;       // ~32 kts flank speed
+    double gmTransverseM = 2.85;    // metacentric height GM_T (m)
+    double rollLeverM = 8.5;        // vertical distance from CB to CG/center of lateral resistance (m)
+    double windFrontAreaM2 = 1750.0;// frontal sail area (hull freeboard + island)
+    double windSideAreaM2 = 7400.0; // broadside sail area (freeboard + hangar + island)
+    double windRollArmM = 14.5;     // vertical wind pressure arm above center of lateral resistance (m)
+};
+
+inline NavalHullParams hullParamsFor(const CarrierGeometry& g) noexcept {
+    NavalHullParams p{};
+    switch (g.carrierClass) {
+    case CarrierClass::FordCvn78:
+        p.displacementTonnes = 101600.0;
+        p.maxPowerW = 224.0e6;
+        p.maxSpeedMs = 16.5;
+        p.gmTransverseM = 3.05;
+        p.windSideAreaM2 = 7200.0;
+        break;
+    case CarrierClass::NimitzReaganCvn76:
+    case CarrierClass::NimitzCvn68:
+        p.displacementTonnes = 100000.0;
+        p.maxPowerW = 209.0e6;
+        p.maxSpeedMs = 16.3;
+        p.gmTransverseM = 2.85;
+        p.windSideAreaM2 = 7400.0;
+        break;
+    case CarrierClass::Type003FujianCv18:
+        p.displacementTonnes = 85000.0;
+        p.maxPowerW = 180.0e6;
+        p.maxSpeedMs = 16.0;
+        p.gmTransverseM = 2.75;
+        p.windFrontAreaM2 = 1620.0;
+        p.windSideAreaM2 = 6800.0;
+        break;
+    case CarrierClass::Type001LiaoningCv16:
+    case CarrierClass::Type002ShandongCv17:
+        p.displacementTonnes = 65000.0;
+        p.maxPowerW = 147.0e6;
+        p.maxSpeedMs = 15.5;
+        p.gmTransverseM = 2.55;
+        p.windFrontAreaM2 = 1450.0;
+        p.windSideAreaM2 = 6100.0;
+        break;
+    }
+    return p;
+}
+
+inline int beaufortSeaStateFromWindMs(double windMs) noexcept {
+    if (windMs < 1.6) return 0;
+    if (windMs < 3.4) return 1;
+    if (windMs < 6.5) return 2;
+    if (windMs < 10.5) return 3;
+    if (windMs < 14.5) return 4;
+    if (windMs < 20.5) return 5;
+    return 6;
+}
+
+} // namespace
+
 void CarrierFleet::initWaveComponents(Entry& e) noexcept {
     double hs = 0.0, tp = 6.0;
-    seaStateSpectrumParams(e.spec.seaState, hs, tp);
-    e.state.seaState = std::clamp(e.spec.seaState, 0, 6);
+    seaStateSpectrumParams(e.effectiveSeaState, hs, tp);
+    e.state.seaState = std::clamp(e.effectiveSeaState, 0, 6);
     e.state.significantWaveHeightM = hs;
 
     if (!(hs > 0.0)) {
@@ -86,7 +150,7 @@ void CarrierFleet::initWaveComponents(Entry& e) noexcept {
         e.waves[i].phaseRad = randUniform01(rng) * kTwoPi;
         // Slight directional spreading (+/- 22 deg) around dominant wave direction
         const double spread = (randUniform01(rng) - 0.5) * 0.76;
-        e.waves[i].dirRad = wrapTwoPi(e.spec.waveDirectionRad + spread);
+        e.waves[i].dirRad = wrapTwoPi(e.effectiveWaveDirRad + spread);
     }
     const double targetVar = (hs * hs) / 16.0;
     const double scale = totalVar > 1e-12 ? std::sqrt(targetVar / totalVar) : 0.0;
@@ -95,21 +159,160 @@ void CarrierFleet::initWaveComponents(Entry& e) noexcept {
     }
 }
 
-void CarrierFleet::evaluateStateAt(Entry& e, double simTimeS) noexcept {
+void CarrierFleet::initEntryDynamics(Entry& e, const EnvState& env) noexcept {
+    const NavalHullParams hp = hullParamsFor(e.spec.geometry);
+    e.meanLatRad = e.baseLatRad;
+    e.meanLonRad = e.baseLonRad;
+    e.meanHeadingRad = wrapTwoPi(e.spec.headingRad);
+    e.cmdHeadingRad = e.meanHeadingRad;
+    e.cmdSpeedMs = std::clamp(e.spec.speedMs, 0.0, hp.maxSpeedMs);
+    e.surgeVelMs = e.cmdSpeedMs;
+    e.swayVelMs = 0.0;
+    e.yawRateRadS = 0.0;
+    e.rudderAngleRad = 0.0;
+    e.turnHeelRad = 0.0;
+    e.turnHeelRateRadS = 0.0;
+    const double uRatio = std::clamp(e.surgeVelMs / std::max(hp.maxSpeedMs, 1.0), 0.0, 1.0);
+    // Cubic admiralty power law: P ~ u^3
+    e.shaftPowerFrac = std::clamp(uRatio * uRatio * uRatio, 0.0, 1.0);
+    const int windSea = env.configured ? beaufortSeaStateFromWindMs(env.windSpeedMs + 0.4 * env.windGustMs) : 0;
+    e.effectiveSeaState = std::clamp(std::max(e.spec.seaState, windSea), 0, 6);
+    e.effectiveWaveDirRad = (env.configured && env.windSpeedMs >= 3.0)
+                                ? wrapTwoPi(env.windDirectionDeg * carrier_math::kDegToRad)
+                                : wrapTwoPi(e.spec.waveDirectionRad);
+    initWaveComponents(e);
+}
+
+void CarrierFleet::stepEntryHydrodynamics(Entry& e, double dt, const EnvState& env) noexcept {
+    if (!(dt > 0.0) || !std::isfinite(dt)) return;
+    const NavalHullParams hp = hullParamsFor(e.spec.geometry);
+    const double massKg = hp.displacementTonnes * 1000.0;
+    const double L = std::max(e.spec.geometry.lengthM, 120.0);
+    const double B = std::max(e.spec.geometry.hullWaterlineWidthM, 24.0);
+    const double mSurge = massKg * 1.06; // +6% surge added mass
+    const double mSway = massKg * 1.85;  // +85% lateral hull added mass
+    const double iYaw = massKg * (0.25 * L) * (0.25 * L) * 1.65; // yaw inertia + added inertia
+
+    // Hull hydrodynamic resistance coefficient calibrated so maxPowerW * etaProp balances drag at maxSpeedMs
+    const double etaProp = 0.68;
+    const double thrustAtFlank = (hp.maxPowerW * etaProp) / std::max(hp.maxSpeedMs, 1.0);
+    const double kHullDrag = thrustAtFlank / (hp.maxSpeedMs * hp.maxSpeedMs);
+
+    // Ambient wind vector in NED (wind blows FROM windDirectionDeg -> velocity TOWARD +180 deg)
+    const double windFromRad = env.configured ? (env.windDirectionDeg * carrier_math::kDegToRad) : 0.0;
+    const double windSpd = env.configured ? std::max(0.0, env.windSpeedMs) : 0.0;
+    const double windN = -windSpd * std::cos(windFromRad);
+    const double windE = -windSpd * std::sin(windFromRad);
+
+    // Sub-step at <= 0.05 s for stiff numerical stability across arbitrary dt
+    const int nSub = std::max(1, static_cast<int>(std::ceil(dt / 0.05)));
+    const double h = dt / static_cast<double>(nSub);
+    constexpr double kAirRho = 1.225;
+    constexpr double kMaxRudderRad = 35.0 * carrier_math::kDegToRad;
+    constexpr double kMaxRudderRateRadS = 3.5 * carrier_math::kDegToRad;
+
+    double hs = 0.0, tp = 6.0;
+    seaStateSpectrumParams(e.effectiveSeaState, hs, tp);
+
+    for (int sub = 0; sub < nSub; ++sub) {
+        const double cPsi = std::cos(e.meanHeadingRad);
+        const double sPsi = std::sin(e.meanHeadingRad);
+
+        // Relative wind in ship body axes (+x bow, +y starboard)
+        const double shipN = e.surgeVelMs * cPsi - e.swayVelMs * sPsi;
+        const double shipE = e.surgeVelMs * sPsi + e.swayVelMs * cPsi;
+        const double relWindN = windN - shipN;
+        const double relWindE = windE - shipE;
+        const double relWx = relWindN * cPsi + relWindE * sPsi;   // +blowing aft->bow (tailwind), -headwind
+        const double relWy = -relWindN * sPsi + relWindE * cPsi;  // +blowing port->stbd
+        const double relWMag = std::hypot(relWx, relWy);
+
+        // Aerodynamic drag on hull freeboard & island superstructure
+        const double fAeroX = (env.configured && windSpd > 0.01) ? (0.5 * kAirRho * 0.90 * hp.windFrontAreaM2 * relWx * relWMag) : 0.0;
+        const double fAeroY = (env.configured && windSpd > 0.01) ? (0.5 * kAirRho * 1.05 * hp.windSideAreaM2 * relWy * relWMag) : 0.0;
+
+        // Wave-added surge resistance (head seas increase drag proportional to Hs^2)
+        const double relWaveAng = wrapPi(e.effectiveWaveDirRad - e.meanHeadingRad);
+        const double fWaveDrag = (hs > 0.05 && e.surgeVelMs > 0.1)
+                                     ? (18000.0 * hs * hs * (0.35 + 0.65 * std::max(0.0, std::cos(relWaveAng))) *
+                                        std::clamp(e.surgeVelMs / 10.0, 0.2, 1.5))
+                                     : 0.0;
+
+        // 1. Propulsion governor + shaft power spool lag (tau = 7.5 s)
+        const double uErr = e.cmdSpeedMs - e.surgeVelMs;
+        const double eqThrust = kHullDrag * e.cmdSpeedMs * std::abs(e.cmdSpeedMs) + fWaveDrag - fAeroX;
+        const double eqPower = std::clamp((eqThrust * std::max(e.cmdSpeedMs, 2.5)) / (hp.maxPowerW * etaProp), 0.0, 1.0);
+        const double cmdPower = std::clamp(eqPower + 0.18 * uErr, 0.0, 1.0);
+        e.shaftPowerFrac += (cmdPower - e.shaftPowerFrac) * std::min(1.0, h / 7.5);
+        const double thrustN = (e.shaftPowerFrac * hp.maxPowerW * etaProp) / std::max(std::abs(e.surgeVelMs), 3.0);
+
+        // 2. Helm PD autopilot -> twin-rudder hydraulic servo (+/-35 deg, 3.5 deg/s)
+        const double hdgErr = wrapPi(e.cmdHeadingRad - e.meanHeadingRad);
+        const double cmdRudder = std::clamp(2.8 * hdgErr - 55.0 * e.yawRateRadS, -kMaxRudderRad, kMaxRudderRad);
+        const double maxDelta = kMaxRudderRateRadS * h;
+        e.rudderAngleRad += std::clamp(cmdRudder - e.rudderAngleRad, -maxDelta, maxDelta);
+
+        // 3. Coupled Nomoto + Abkowitz hydrodynamic surge / sway / yaw ODEs
+        const double uEff = std::max(std::abs(e.surgeVelMs), 1.5);
+        // Rudder lift force scales with dynamic pressure over rudder area (~95 m^2 for CVN) + propwash
+        const double vFlowRudder = std::max(uEff, 4.5 * std::sqrt(std::max(e.shaftPowerFrac, 0.02)));
+        const double fRudderY = 0.5 * 1025.0 * 95.0 * 1.15 * vFlowRudder * vFlowRudder * std::sin(e.rudderAngleRad);
+        const double fRudderDrag = std::abs(fRudderY) * std::abs(std::sin(e.rudderAngleRad)) * 0.45;
+
+        // Hydrodynamic surge acceleration (including sway-yaw Coriolis +m*v*r)
+        const double fHullX = -kHullDrag * e.surgeVelMs * std::abs(e.surgeVelMs);
+        const double uDot = (thrustN + fHullX - fWaveDrag - fRudderDrag + fAeroX + mSway * e.swayVelMs * e.yawRateRadS) / mSurge;
+
+        // Hydrodynamic lateral sway damping & yaw coupling (realistic drift angle ~6-9 deg in hard turn)
+        const double yV = -0.5 * 1025.0 * (L * 11.5) * 0.32 * uEff; // linear lateral hull damping
+        const double yVQuad = -0.5 * 1025.0 * (L * 11.5) * 0.85 * std::abs(e.swayVelMs);
+        const double fSwayY = (yV + yVQuad) * e.swayVelMs - mSurge * e.surgeVelMs * e.yawRateRadS - 0.35 * fRudderY + fAeroY;
+        const double vDot = fSwayY / mSway;
+
+        // Hydrodynamic yaw moment: rudder torque at stern (-0.46 L) minus hull yaw damping (tactical dia ~1,050 m)
+        const double nR = -0.5 * 1025.0 * (L * 11.5) * (0.28 * L * L) * uEff;
+        const double nV = -0.5 * 1025.0 * (L * 11.5) * (0.04 * L) * uEff;
+        const double mYawRudder = 0.46 * L * fRudderY; // positive rudder -> starboard (+yaw) turn
+        const double rDot = (mYawRudder + nR * e.yawRateRadS + nV * e.swayVelMs) / iYaw;
+
+        // 4. Outward turning heel + steady broadside wind heeling moment (2nd-order roll restoring oscillator)
+        // Turning to starboard (+r) creates centrifugal force to port -> outward heel to port (-roll)!
+        const double rollStiff = massKg * kG * hp.gmTransverseM;
+        const double mTurnRoll = -massKg * (e.surgeVelMs * e.yawRateRadS) * hp.rollLeverM;
+        const double mWindRoll = fAeroY * hp.windRollArmM;
+        const double targetHeel = std::clamp((mTurnRoll + mWindRoll) / std::max(rollStiff, 1.0), -0.14, 0.14);
+        const double rollOmega = kTwoPi / (14.0 * std::sqrt(B / 40.8));
+        const double heelAcc = rollOmega * rollOmega * (targetHeel - e.turnHeelRad) - 2.0 * 0.38 * rollOmega * e.turnHeelRateRadS;
+
+        e.surgeVelMs = std::clamp(e.surgeVelMs + uDot * h, 0.0, hp.maxSpeedMs + 0.5);
+        e.swayVelMs = std::clamp(e.swayVelMs + vDot * h, -6.0, 6.0);
+        e.yawRateRadS = std::clamp(e.yawRateRadS + rDot * h, -0.04, 0.04);
+        e.meanHeadingRad = wrapTwoPi(e.meanHeadingRad + e.yawRateRadS * h);
+        e.turnHeelRateRadS += heelAcc * h;
+        e.turnHeelRad = std::clamp(e.turnHeelRad + e.turnHeelRateRadS * h, -0.16, 0.16);
+
+        // Advance geodetic waterline mean position
+        const double nStep = (e.surgeVelMs * std::cos(e.meanHeadingRad) - e.swayVelMs * std::sin(e.meanHeadingRad)) * h;
+        const double eStep = (e.surgeVelMs * std::sin(e.meanHeadingRad) + e.swayVelMs * std::cos(e.meanHeadingRad)) * h;
+        geo::offsetLatLon(e.meanLatRad, e.meanLonRad, nStep, eStep, e.meanLatRad, e.meanLonRad);
+    }
+}
+
+void CarrierFleet::evaluateStateAt(Entry& e, double simTimeS, const EnvState& env) noexcept {
+    const NavalHullParams hp = hullParamsFor(e.spec.geometry);
     CarrierState& st = e.state;
     st.simTimeS = simTimeS;
-    st.steadyHeadingRad = wrapTwoPi(e.spec.headingRad);
-    st.steadySpeedMs = std::clamp(e.spec.speedMs, 0.0, 16.0);
+    st.steadyHeadingRad = e.meanHeadingRad;
+    st.steadySpeedMs = e.surgeVelMs;
     st.geometry = e.spec.geometry;
+    st.seaState = e.effectiveSeaState;
 
-    // 1. Steady ship translation over Earth surface along steadyHeadingRad
-    const double cH = std::cos(st.steadyHeadingRad);
-    const double sH = std::sin(st.steadyHeadingRad);
-    const double steadyNorthMs = st.steadySpeedMs * cH;
-    const double steadyEastMs = st.steadySpeedMs * sH;
+    const double cH = std::cos(e.meanHeadingRad);
+    const double sH = std::sin(e.meanHeadingRad);
+    const double meanNorthMs = e.surgeVelMs * cH - e.swayVelMs * sH;
+    const double meanEastMs = e.surgeVelMs * sH + e.swayVelMs * cH;
 
-    // 2. Deterministic 6-DOF wave-spectrum motion & exact analytic derivatives
-    // Hydrodynamic RAOs scaled by hull length L and waterline beam B:
+    // 6-DOF directional wave-spectrum seakeeping with Doppler encounter frequency
     const double L = std::max(st.geometry.lengthM, 100.0);
     const double B = std::max(st.geometry.hullWaterlineWidthM, 20.0);
     const double rollNatPeriodS = 14.0 * std::sqrt(B / 40.8);
@@ -120,26 +323,22 @@ void CarrierFleet::evaluateStateAt(Entry& e, double simTimeS) noexcept {
     double surge = 0.0, dSurge = 0.0;
     double sway = 0.0, dSway = 0.0;
     double heaveDown = 0.0, dHeaveDown = 0.0;
-    double roll = 0.0, dRoll = 0.0;
+    double roll = e.turnHeelRad, dRoll = e.turnHeelRateRadS;
     double pitch = 0.0, dPitch = 0.0;
-    double yawOff = 0.0, dYawOff = 0.0;
+    double yawOff = 0.0, dYawOff = e.yawRateRadS;
 
     if (st.seaState > 0 && st.significantWaveHeightM > 0.0) {
         for (const WaveComponent& w : e.waves) {
             if (!(w.amplitudeM > 0.0)) continue;
-            const double k = (w.omegaRadS * w.omegaRadS) / kG; // deep-water dispersion k = w^2 / g
-            const double relAngle = wrapPi(w.dirRad - st.steadyHeadingRad);
+            const double k = (w.omegaRadS * w.omegaRadS) / kG;
+            const double relAngle = wrapPi(w.dirRad - e.meanHeadingRad);
             const double cosRel = std::cos(relAngle);
             const double sinRel = std::sin(relAngle);
-            // Encounter frequency (head seas cosRel ~ +1 increase encounter freq)
-            const double omegaE = std::max(0.15, w.omegaRadS + k * st.steadySpeedMs * cosRel);
+            const double omegaE = std::max(0.15, w.omegaRadS + k * e.surgeVelMs * cosRel);
             const double theta = omegaE * simTimeS + w.phaseRad;
             const double sT = std::sin(theta);
             const double cT = std::cos(theta);
 
-            // Hull spatial averaging attenuation factor (100,000-ton CVN hydrodynamic RAO):
-            // Sea State 3 (Hs=0.88m): ~0.12-0.22 m heave, ~0.25-0.45 deg pitch, ~0.4-0.8 deg roll
-            // Sea State 6 (Hs=5.0m):  ~0.75-1.25 m heave, ~1.5-2.2 deg pitch (crosses LSO limit!)
             const double kL = k * L * 0.16;
             const double kB = k * B * 0.22;
             const double heaveRao = 0.42 / (1.0 + 0.14 * kL * kL);
@@ -150,7 +349,7 @@ void CarrierFleet::evaluateStateAt(Entry& e, double simTimeS) noexcept {
                                               0.42 * (omegaE / rollNatOmega));
             const double rollRao = (0.38 * std::abs(sinRel) + 0.14) / (rollDen * (1.0 + 0.12 * kB * kB));
 
-            const double waveSlope = k * w.amplitudeM; // radians
+            const double waveSlope = k * w.amplitudeM;
             const double hAmp = w.amplitudeM * heaveRao;
             const double pAmp = std::min(waveSlope * pitchRao, 0.045);
             const double rAmp = std::min(waveSlope * rollRao, 0.075);
@@ -158,11 +357,10 @@ void CarrierFleet::evaluateStateAt(Entry& e, double simTimeS) noexcept {
             const double swayAmp = 0.28 * hAmp * sinRel;
             const double yawAmp = 0.10 * waveSlope * sinRel * cosRel;
 
-            // Heave (+down in NED), pitch (+bow up), roll (+stbd down)
             heaveDown += -hAmp * sT;
             dHeaveDown += -hAmp * omegaE * cT;
 
-            pitch += pAmp * cT; // 90 deg phase lead wrt heave in head seas
+            pitch += pAmp * cT;
             dPitch += -pAmp * omegaE * sT;
 
             roll += rAmp * std::sin(theta + 0.55);
@@ -184,20 +382,20 @@ void CarrierFleet::evaluateStateAt(Entry& e, double simTimeS) noexcept {
     st.heaveDownM = heaveDown;
     st.rollRad = roll;
     st.pitchRad = pitch;
-    st.yawRad = wrapTwoPi(st.steadyHeadingRad + yawOff);
+    st.yawRad = wrapTwoPi(e.meanHeadingRad + yawOff);
 
-    // Total geodetic position = base + steady translation + wave surge/sway
-    const double totalN = steadyNorthMs * simTimeS + surge * cH - sway * sH;
-    const double totalE = steadyEastMs * simTimeS + surge * sH + sway * cH;
-    geo::offsetLatLon(e.baseLatRad, e.baseLonRad, totalN, totalE, st.latitudeRad, st.longitudeRad);
+    // Total geodetic position = hydrodynamically integrated mean track + wave surge/sway
+    const double waveN = surge * cH - sway * sH;
+    const double waveE = surge * sH + sway * cH;
+    geo::offsetLatLon(e.meanLatRad, e.meanLonRad, waveN, waveE, st.latitudeRad, st.longitudeRad);
     st.altitudeMslM = -heaveDown;
 
     // Linear NED velocity
-    st.velocityNedMs[0] = steadyNorthMs + dSurge * cH - dSway * sH;
-    st.velocityNedMs[1] = steadyEastMs + dSurge * sH + dSway * cH;
+    st.velocityNedMs[0] = meanNorthMs + dSurge * cH - dSway * sH;
+    st.velocityNedMs[1] = meanEastMs + dSurge * sH + dSway * cH;
     st.velocityNedMs[2] = dHeaveDown;
 
-    // Ship body angular rates (p, q, r) from Euler rates (exact inverse kinematic transform)
+    // Ship body angular rates (p, q, r) from Euler rates
     const double sr = std::sin(roll), cr = std::cos(roll);
     const double sp = std::sin(pitch), cp = std::cos(pitch);
     st.angularRateShipRadS[0] = dRoll - dYawOff * sp;
@@ -211,6 +409,25 @@ void CarrierFleet::evaluateStateAt(Entry& e, double simTimeS) noexcept {
     carrier_math::mulMat3(rNedToEcef, st.rotationShipToNed, st.rotationShipToEcef);
     carrier_math::geodeticToEcef(st.latitudeRad, st.longitudeRad, st.altitudeMslM, st.positionEcef);
     carrier_math::mulMat3Vec(rNedToEcef, st.velocityNedMs, st.velocityEcefMs);
+
+    // Additive hydrodynamic & WOD telemetry
+    st.commandedHeadingRad = e.cmdHeadingRad;
+    st.commandedSpeedMs = e.cmdSpeedMs;
+    st.rudderAngleRad = e.rudderAngleRad;
+    st.yawRateRadS = e.yawRateRadS;
+    st.turnHeelRad = e.turnHeelRad;
+    st.shaftPowerFraction = e.shaftPowerFrac;
+    st.displacementTonnes = hp.displacementTonnes;
+    st.ambientWindSpeedMs = env.configured ? env.windSpeedMs : 0.0;
+    st.ambientWindFromDeg = env.configured ? env.windDirectionDeg : 0.0;
+    const double wFromRad = st.ambientWindFromDeg * carrier_math::kDegToRad;
+    const double ambN = -st.ambientWindSpeedMs * std::cos(wFromRad);
+    const double ambE = -st.ambientWindSpeedMs * std::sin(wFromRad);
+    const double wodN = ambN - st.velocityNedMs[0];
+    const double wodE = ambE - st.velocityNedMs[1];
+    // Axial headwind (+blowing from bow toward stern), crosswind (+from starboard toward port)
+    st.windOverDeckHeadMs = -(wodN * cH + wodE * sH);
+    st.windOverDeckCrossMs = -(-wodN * sH + wodE * cH);
 }
 
 CarrierId CarrierFleet::addCarrier(const CarrierSpec& spec) {
@@ -233,15 +450,15 @@ CarrierId CarrierFleet::addCarrier(const CarrierSpec& spec) {
         resolvedClass != CarrierClass::NimitzCvn68) {
         e.spec.geometry = makeCarrierGeometry(resolvedClass);
     }
-    e.spec.speedMs = std::clamp(spec.speedMs, 0.0, 16.0);
+    e.spec.speedMs = std::clamp(spec.speedMs, 0.0, 16.5);
     e.spec.seaState = std::clamp(spec.seaState, 0, 6);
     e.baseLatRad = spec.latitudeRad;
     e.baseLonRad = spec.longitudeRad;
     e.state.id = nextId_++;
     e.state.name = spec.name.empty() ? ("CVN-" + std::to_string(e.state.id)) : spec.name;
     e.overlay.carrierId = e.state.id;
-    initWaveComponents(e);
-    evaluateStateAt(e, 0.0);
+    initEntryDynamics(e, env_);
+    evaluateStateAt(e, 0.0, env_);
     const CarrierId id = e.state.id;
     carriers_.push_back(std::move(e));
     return id;
@@ -265,17 +482,27 @@ void CarrierFleet::step(double dt) {
     if (!(dt >= 0.0) || !std::isfinite(dt)) return;
     std::lock_guard<std::mutex> lock(mutex_);
     for (Entry& e : carriers_) {
+        if (dt > 0.0) stepEntryHydrodynamics(e, dt, env_);
         e.elapsedS += dt;
-        evaluateStateAt(e, e.elapsedS);
+        evaluateStateAt(e, e.elapsedS, env_);
     }
 }
 
 void CarrierFleet::advanceTo(double simTimeS) {
     if (!std::isfinite(simTimeS)) return;
     std::lock_guard<std::mutex> lock(mutex_);
+    const double targetT = std::max(0.0, simTimeS);
     for (Entry& e : carriers_) {
-        e.elapsedS = std::max(0.0, simTimeS);
-        evaluateStateAt(e, e.elapsedS);
+        if (targetT + 1e-9 < e.elapsedS) {
+            e.elapsedS = 0.0;
+            initEntryDynamics(e, env_);
+        }
+        const double delta = targetT - e.elapsedS;
+        if (delta > 0.0) {
+            stepEntryHydrodynamics(e, delta, env_);
+            e.elapsedS = targetT;
+        }
+        evaluateStateAt(e, e.elapsedS, env_);
     }
 }
 
@@ -288,7 +515,8 @@ void CarrierFleet::reset() {
         e.state.foulDeck = false;
         e.overlay = CarrierVisualOverlayState{};
         e.overlay.carrierId = e.state.id;
-        evaluateStateAt(e, 0.0);
+        initEntryDynamics(e, env_);
+        evaluateStateAt(e, 0.0, env_);
     }
 }
 
@@ -308,27 +536,39 @@ bool CarrierFleet::setCourseAndSpeed(CarrierId id, double headingRad, double spe
     std::lock_guard<std::mutex> lock(mutex_);
     for (Entry& e : carriers_) {
         if (e.state.id == id) {
-            // Re-anchor current geodetic position so course/speed change is C0-continuous
-            const double cH = std::cos(e.state.steadyHeadingRad);
-            const double sH = std::sin(e.state.steadyHeadingRad);
-            const double curN = e.state.steadySpeedMs * e.elapsedS * cH;
-            const double curE = e.state.steadySpeedMs * e.elapsedS * sH;
-            double curLat = e.baseLatRad, curLon = e.baseLonRad;
-            geo::offsetLatLon(e.baseLatRad, e.baseLonRad, curN, curE, curLat, curLon);
-
-            e.spec.headingRad = wrapTwoPi(headingRad);
-            e.spec.speedMs = std::clamp(speedMs, 0.0, 16.0);
-            const double nCH = std::cos(e.spec.headingRad);
-            const double nSH = std::sin(e.spec.headingRad);
-            geo::offsetLatLon(curLat, curLon,
-                              -e.spec.speedMs * e.elapsedS * nCH,
-                              -e.spec.speedMs * e.elapsedS * nSH,
-                              e.baseLatRad, e.baseLonRad);
-            evaluateStateAt(e, e.elapsedS);
+            const NavalHullParams hp = hullParamsFor(e.spec.geometry);
+            e.cmdHeadingRad = wrapTwoPi(headingRad);
+            e.cmdSpeedMs = std::clamp(speedMs, 0.0, hp.maxSpeedMs);
+            e.state.commandedHeadingRad = e.cmdHeadingRad;
+            e.state.commandedSpeedMs = e.cmdSpeedMs;
             return true;
         }
     }
     return false;
+}
+
+void CarrierFleet::setEnvironment(double windDirectionDeg, double windSpeedMs, double windGustMs,
+                                  double turbulence, double precipitation) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    env_.windDirectionDeg = std::isfinite(windDirectionDeg) ? windDirectionDeg : 0.0;
+    env_.windSpeedMs = std::isfinite(windSpeedMs) ? std::max(0.0, windSpeedMs) : 0.0;
+    env_.windGustMs = std::isfinite(windGustMs) ? std::max(0.0, windGustMs) : 0.0;
+    env_.turbulence = std::isfinite(turbulence) ? std::clamp(turbulence, 0.0, 1.0) : 0.0;
+    env_.precipitation = std::isfinite(precipitation) ? std::clamp(precipitation, 0.0, 1.0) : 0.0;
+    env_.configured = true;
+    const int windSea = beaufortSeaStateFromWindMs(env_.windSpeedMs + 0.4 * env_.windGustMs);
+    for (Entry& e : carriers_) {
+        const int newSea = std::clamp(std::max(e.spec.seaState, windSea), 0, 6);
+        const double newDir = (env_.windSpeedMs >= 3.0)
+                                  ? wrapTwoPi(env_.windDirectionDeg * carrier_math::kDegToRad)
+                                  : wrapTwoPi(e.spec.waveDirectionRad);
+        if (newSea != e.effectiveSeaState || std::abs(wrapPi(newDir - e.effectiveWaveDirRad)) > 0.05) {
+            e.effectiveSeaState = newSea;
+            e.effectiveWaveDirRad = newDir;
+            initWaveComponents(e);
+        }
+        evaluateStateAt(e, e.elapsedS, env_);
+    }
 }
 
 std::size_t CarrierFleet::carrierCount() const noexcept {
@@ -592,6 +832,16 @@ std::optional<double> CarrierGroundProvider::knownHeightAboveEllipsoidM(double l
     double deckH = 0.0;
     if (fleet_ && fleet_->deckElevationAt(latitudeRad, longitudeRad, deckH)) return deckH;
     return base_->knownHeightAboveEllipsoidM(latitudeRad, longitudeRad);
+}
+
+void CarrierGroundProvider::profile(double lat0, double lon0, double lat1, double lon1,
+                                    int n, double spacingM, double* out) const {
+    base_->profile(lat0, lon0, lat1, lon1, n, spacingM, out);
+    if (!fleet_ || fleet_->carrierCount() == 0 || n <= 0 || !out) return;
+    sim::GroundProvider::greatCircle(lat0, lon0, lat1, lon1, n, [&](int i, double lat, double lon) {
+        double deckH = 0.0;
+        if (fleet_->deckElevationAt(lat, lon, deckH)) out[i] = std::max(out[i], deckH);
+    });
 }
 
 double CarrierGroundProvider::pointHeightAboveEllipsoidM(double latitudeRad, double longitudeRad) const {

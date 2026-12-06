@@ -123,10 +123,23 @@ void CameraController::setMode(Mode mode) {
             elevation_ = std::clamp(85.0 * kDeg, kMinElevation, kMaxElevation);
             azimuth_ = 0.0;
         }
-        if (hasTarget_) {
+        if (hasTarget_ && vsg::length(lastTargetPos_) > 1.0) {
             // Detach right at the followed vehicle's 3-D altitude (never drop 4-10 km onto the ground!).
             focus_ = lastTargetPos_;
             heldAltitude_ = true;
+        } else if (lookAt_ && vsg::length(lookAt_->center) > 1.0) {
+            focus_ = lookAt_->center;
+            const double curDist = vsg::length(lookAt_->eye - lookAt_->center);
+            if (std::isfinite(curDist) && curDist > 1.0) {
+                distance_ = targetDistance_ = std::clamp(curDist, kMinDistance, kMaxDistance);
+            }
+            heldAltitude_ = true;
+        }
+        if (lookAt_ && vsg::length(lookAt_->eye - focus_) > 1.0 && prev != Mode::Overview) {
+            const double curDist = vsg::length(lookAt_->eye - focus_);
+            if (std::isfinite(curDist)) {
+                distance_ = targetDistance_ = std::clamp(curDist, kMinDistance, kMaxDistance);
+            }
         }
         transActive_ = false;
         savedBodyViewValid_ = false;
@@ -396,25 +409,30 @@ void CameraController::moveFocusTo(const vsg::dvec3& newFocus, Carry carry) {
 // looking the way it was: dragging past a pole no longer spins the world.
 std::optional<vsg::dvec3> CameraController::horizontalPlanePoint(
     int x, int y, const vsg::dvec3& planeOrigin, const vsg::dvec3& planeNormal) const {
-    if (!camera_ || !camera_->projectionMatrix || !camera_->viewMatrix || !lookAt_) return std::nullopt;
+    if (!camera_ || !camera_->projectionMatrix || !lookAt_) return std::nullopt;
     double nx = 0.0, ny = 0.0;
     normalised(x, y, nx, ny);
     const vsg::dmat4 proj = camera_->projectionMatrix->transform();
-    const vsg::dmat4 view = camera_->viewMatrix->transform();
     if (!(std::abs(proj[0][0]) > 1e-6 && std::abs(proj[1][1]) > 1e-6)) return std::nullopt;
-    const vsg::dmat4 inverseViewProj = vsg::inverse(proj * view);
-    const vsg::dvec4 nearPoint = inverseViewProj * vsg::dvec4(nx, -ny, 0.0, 1.0);
-    if (std::abs(nearPoint.w) < 1e-12) return std::nullopt;
-    const vsg::dvec3 onNearPlane(nearPoint.x / nearPoint.w, nearPoint.y / nearPoint.w, nearPoint.z / nearPoint.w);
+    // Construct the cursor ray directly in camera space (immune to Reverse-Z z=0 far-plane
+    // singularities and 6.37e6 m ECEF / 1e-8 near-far matrix-inversion conditioning loss).
     const vsg::dvec3 eye = lookAt_->eye;
-    const vsg::dvec3 ray = onNearPlane - eye;
-    const double rLen = vsg::length(ray);
-    if (!(rLen > 1e-9)) return std::nullopt;
-    const vsg::dvec3 dir = ray / rLen;
+    const vsg::dvec3 fwdRaw = lookAt_->center - eye;
+    const double fLen = vsg::length(fwdRaw);
+    if (!(fLen > 1e-9)) return std::nullopt;
+    const vsg::dvec3 fwd = fwdRaw / fLen;
+    vsg::dvec3 right = vsg::cross(fwd, lookAt_->up);
+    if (vsg::length(right) < 1e-9) right = viewRight_;
+    if (vsg::length(right) < 1e-9) return std::nullopt;
+    right = vsg::normalize(right);
+    const vsg::dvec3 screenUp = vsg::normalize(vsg::cross(right, fwd));
+    const double tanHalfX = 1.0 / std::abs(proj[0][0]);
+    const double tanHalfY = 1.0 / std::abs(proj[1][1]);
+    const vsg::dvec3 dir = vsg::normalize(fwd + right * (nx * tanHalfX) + screenUp * (ny * tanHalfY));
     const double denom = vsg::dot(dir, planeNormal);
-    if (std::abs(denom) < 0.08) return std::nullopt; // grazing horizon or parallel
+    if (std::abs(denom) < 0.035) return std::nullopt; // grazing horizon or parallel
     const double t = vsg::dot(planeOrigin - eye, planeNormal) / denom;
-    if (!(t > 1.0 && t < std::max(distance_ * 6.0, 5000.0))) return std::nullopt;
+    if (!(t > 0.5 && t < std::max(distance_ * 12.0, 12000.0))) return std::nullopt;
     return eye + dir * t;
 }
 
@@ -430,7 +448,7 @@ void CameraController::moveFocus(int x0Px, int y0Px, int x1Px, int y1Px, double 
                 vsg::dvec3 raw = *p0 - *p1;
                 raw -= up * vsg::dot(raw, up);
                 const double rawLen = vsg::length(raw);
-                if (std::isfinite(rawLen) && rawLen < distance_ * 2.5) {
+                if (std::isfinite(rawLen) && rawLen < std::max(distance_ * 6.0, 2500.0)) {
                     step = raw;
                     usedRayPlane = true;
                 }
@@ -453,8 +471,9 @@ void CameraController::moveFocus(int x0Px, int y0Px, int x1Px, int y1Px, double 
             if (std::abs(proj[0][0]) > 1e-4) tanHalfX = std::clamp(1.0 / std::abs(proj[0][0]), 0.1, 4.0);
             if (std::abs(proj[1][1]) > 1e-4) tanHalfY = std::clamp(1.0 / std::abs(proj[1][1]), 0.1, 4.0);
         }
-        const double scaleX = distance_ * tanHalfX;
-        const double scaleY = distance_ * tanHalfY / std::max(std::abs(std::sin(shownElevation_)), 0.30);
+        const double effDist = std::max(distance_, 60.0);
+        const double scaleX = effDist * tanHalfX * 1.15;
+        const double scaleY = effDist * tanHalfY / std::max(std::abs(std::sin(shownElevation_)), 0.25);
         step = -right * (dxNdc * scaleX) - ahead * (dyNdc * scaleY);
     }
     const double arc = vsg::length(step);
@@ -550,30 +569,27 @@ void CameraController::apply(vsg::MoveEvent& e) {
 }
 
 std::optional<vsg::dvec3> CameraController::groundUnderCursor() const {
-    if (!camera_ || !camera_->projectionMatrix || !ellipsoid_) return std::nullopt;
+    if (!camera_ || !camera_->projectionMatrix || !lookAt_ || !ellipsoid_) return std::nullopt;
     double nx = 0.0, ny = 0.0;
     normalised(lastX_, lastY_, nx, ny);
 
-    // Unproject the cursor to a ray. The eye is the origin; the near-plane
-    // point gives the direction, which avoids the far plane, where an
-    // ellipsoid-fitted projection is ill-conditioned.
-    //
-    // ny arrives y-up for the benefit of the drag handlers, and Vulkan's NDC
-    // has y down - VSG's perspective matrix carries the flip, the -f in its
-    // second row. Feeding it y-up aimed the ray at the mirror image of where
-    // the pointer was: measured on level ground from 20 km up, the top of the
-    // screen picked ground 14.8 km away and the bottom picked 31.9 km, the
-    // wrong way round. Zoom-to-cursor worked left to right and fought itself
-    // up and down, half of it refused outright by the grazing test.
-    const vsg::dmat4 inverseViewProj =
-        vsg::inverse(camera_->projectionMatrix->transform() * camera_->viewMatrix->transform());
-    const vsg::dvec4 nearPoint = inverseViewProj * vsg::dvec4(nx, -ny, 0.0, 1.0);
-    if (std::abs(nearPoint.w) < 1e-12) return std::nullopt;
-    const vsg::dvec3 onNearPlane(nearPoint.x / nearPoint.w, nearPoint.y / nearPoint.w, nearPoint.z / nearPoint.w);
+    // Construct the cursor ray directly in camera space (avoids Reverse-Z z=0 far-plane
+    // singularities and ECEF/near-far projection-inversion precision loss).
+    const vsg::dmat4 proj = camera_->projectionMatrix->transform();
+    if (!(std::abs(proj[0][0]) > 1e-6 && std::abs(proj[1][1]) > 1e-6)) return std::nullopt;
     const vsg::dvec3 eye = lookAt_->eye;
-    const vsg::dvec3 ray = onNearPlane - eye;
-    if (vsg::length(ray) < 1e-9) return std::nullopt;
-    const vsg::dvec3 direction = vsg::normalize(ray);
+    const vsg::dvec3 fwdRaw = lookAt_->center - eye;
+    const double fLen = vsg::length(fwdRaw);
+    if (!(fLen > 1e-9)) return std::nullopt;
+    const vsg::dvec3 fwd = fwdRaw / fLen;
+    vsg::dvec3 right = vsg::cross(fwd, lookAt_->up);
+    if (vsg::length(right) < 1e-9) right = viewRight_;
+    if (vsg::length(right) < 1e-9) return std::nullopt;
+    right = vsg::normalize(right);
+    const vsg::dvec3 screenUp = vsg::normalize(vsg::cross(right, fwd));
+    const double tanHalfX = 1.0 / std::abs(proj[0][0]);
+    const double tanHalfY = 1.0 / std::abs(proj[1][1]);
+    const vsg::dvec3 direction = vsg::normalize(fwd + right * (nx * tanHalfX) + screenUp * (ny * tanHalfY));
 
     // Ellipsoid intersection, done in the space where it is the unit sphere.
     const double a = ellipsoid_->radiusEquator(), b = ellipsoid_->radiusPolar();
@@ -604,7 +620,7 @@ void CameraController::zoomTowardsCursor(double fromDistance, double toDistance)
     if (focusRadius > 1.0 && (fromDistance > kFrameFromRadii * focusRadius || distance_ > kFrameFromRadii * focusRadius)) return;
 
     std::optional<vsg::dvec3> targetPt;
-    if (heldAltitude_ && ellipsoid_->convertECEFToLatLongAltitude(focus_).z > 20.0 && fromDistance < 2.5e5) {
+    if (heldAltitude_ && ellipsoid_->convertECEFToLatLongAltitude(focus_).z > 5.0 && fromDistance < 2.5e5) {
         // Preserve airborne altitude plane when zooming towards cursor in Free mode after focusing an aircraft.
         targetPt = horizontalPlanePoint(lastX_, lastY_, focus_, localUp(focus_));
     }

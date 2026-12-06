@@ -41,7 +41,7 @@ constexpr double kDrogueMaxTautOverpullM = 0.55;         ///< Mechanical couplin
 // verified against each aircraft's Hangar .glb vertex skin and published public technical references.
 constexpr std::array<AircraftRefuelHardware, 35> kFleetHardware = {{
     // --- Flying Boom UARRSI Receptacle (12 aircraft) ---
-    {"a10c", ReceptacleKind::FlyingBoomUarrsi, {6.35, 0.0, -1.08}, 32.0, 0.62, 17.60,
+    {"a10c", ReceptacleKind::FlyingBoomUarrsi, {6.35, 0.0, -1.31}, 32.0, 0.62, 17.60,
      "A-10C Thunderbolt II: forward nose dorsal centerline UARRSI receptacle ahead of windscreen"},
     {"b52h", ReceptacleKind::FlyingBoomUarrsi, {11.50, 0.0, -1.72}, 55.0, 1.35, 56.40,
      "B-52H Stratofortress: dorsal forward fuselage centerline UARRSI receptacle aft of flight deck"},
@@ -443,6 +443,15 @@ public:
         const bool haveTankerBind = lookupVehicleRefuelBinding(&own, tankerBind);
         if (haveTankerBind) {
             tankerPivotFromOriginBodyM(tankerBind.aircraftId, env_, pivotOriginBodyM_);
+            // On a real Boeing KC-46A Pegasus, the Centerline Drogue System (CDS) HDU exits
+            // from the ventral aft fuselage forward of the stowed flying boom (x = -16.8 m,
+            // flush with kc46a.glb ventral belly z = +1.12 m), while FlyingBoom uses x = -19.5 m.
+            if (activeMethod_ == RefuelMethodV1::ProbeAndDrogue &&
+                normalizeAircraftId(tankerBind.aircraftId) == "kc46a") {
+                pivotOriginBodyM_[0] = -16.8;
+                pivotOriginBodyM_[1] = 0.0;
+                pivotOriginBodyM_[2] = 1.05;
+            }
             tankerCgOriginM_[0] = tankerBind.cgFromOriginBodyM[0];
             tankerCgOriginM_[1] = tankerBind.cgFromOriginBodyM[1];
             tankerCgOriginM_[2] = tankerBind.cgFromOriginBodyM[2];

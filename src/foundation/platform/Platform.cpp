@@ -310,13 +310,33 @@ std::size_t pageSize() noexcept {
 std::filesystem::path mapsDir() {
     std::error_code ec;
     if (const char* env = std::getenv("FSIM_MAPS_DIR"); env && *env) return std::filesystem::path(env);
-    const std::filesystem::path besideModule = moduleDir() / ".." / "maps", besideExe = executableDir() / ".." / "maps";
-    for (const auto& dir : {besideModule, besideExe})
-        if (std::filesystem::is_directory(dir, ec)) return std::filesystem::weakly_canonical(dir, ec);
+    const auto mod = moduleDir();
+    const auto exe = executableDir();
+    const auto cwd = std::filesystem::current_path(ec);
+    const std::filesystem::path candidates[] = {
+        mod / ".." / "maps",
+        mod / ".." / ".." / "maps",
+        mod / ".." / ".." / ".." / "maps",
+        exe / ".." / "maps",
+        exe / ".." / ".." / "maps",
+        cwd / "build" / "ucrt64-release" / "maps",
+        cwd / "maps",
 #ifdef FSIM_SOURCE_MAPS_DIR
-    if (std::filesystem::is_directory(FSIM_SOURCE_MAPS_DIR, ec)) return std::filesystem::path(FSIM_SOURCE_MAPS_DIR);
+        std::filesystem::path(FSIM_SOURCE_MAPS_DIR),
 #endif
-    return std::filesystem::weakly_canonical(besideModule, ec);
+    };
+    // Prefer a maps directory that actually contains cached Terrarium DEM tiles
+    // (`s3.amazonaws.com`) so Python SDK (staged under build/*/python/fsim/bin)
+    // and Viewer share the exact same elevation tiles.
+    for (const auto& dir : candidates) {
+        if (!dir.empty() && std::filesystem::is_directory(dir / "s3.amazonaws.com", ec))
+            return std::filesystem::weakly_canonical(dir, ec);
+    }
+    for (const auto& dir : candidates) {
+        if (!dir.empty() && std::filesystem::is_directory(dir, ec))
+            return std::filesystem::weakly_canonical(dir, ec);
+    }
+    return std::filesystem::weakly_canonical(mod / ".." / "maps", ec);
 }
 
 std::filesystem::path logsDir() {

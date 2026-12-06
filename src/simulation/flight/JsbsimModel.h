@@ -136,6 +136,11 @@ private:
     bool structuralContact_ = false; ///< contiguous STRUCTURE contact, never gear-only landing contact
     TerrainContactLoadV1 contactLoad_{};
     std::uint32_t stepCount_ = 0;
+    double prevLatRad_ = 0.0;
+    double prevLonRad_ = 0.0;
+    double prevAltMslM_ = 0.0;
+    bool hasPrevPos_ = false;
+    bool prevOnGround_ = false;
     struct LastGood {
         double latDeg = 0, lonDeg = 0, altM = 0, aglM = 0, speedMs = 0;
         bool onGround = false;

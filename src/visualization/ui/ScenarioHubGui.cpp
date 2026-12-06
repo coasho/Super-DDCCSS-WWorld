@@ -1,7 +1,9 @@
 #include "visualization/ui/ScenarioHubGui.h"
 
 #include "foundation/core/Json.h"
+#include "visualization/ui/AvionicsMfdGui.h"
 #include "visualization/ui/Colour.h"
+#include "visualization/ui/MissionGui.h"
 
 #include <vsgImGui/imgui.h>
 #include <vsgImGui/imgui_internal.h>
@@ -1144,7 +1146,13 @@ const char* ScenarioHubGui::productGlyphSeedText() noexcept {
            "实体区域上方隐藏云层柔和边缘除云除烟体积尾迹火烟热浪姿态飞行轨迹带高度垂线幕帘地面投影网格标牌"
            "着色方案红蓝阵营马赫数过载保留时长战争迷雾双视界裁判真值纯智能体左右同步分屏对比"
            "当地太阳时系统实时阴天风浪等级渲染分辨率输出窗口面板布局小字号紧凑标准宽松宽度"
-           "代码外部打开运行中空域就绪倍速极慢半速快进双击名称标签路径自动级录停高度速度待机去云雾飘带帘距识选预";
+           "代码外部打开运行中空域就绪倍速极慢半速快进双击名称标签路径自动级录停高度速度待机去云雾飘带帘距识选预"
+           "↑↓日志清空自动滚动标签页增删改编辑小面板库拖拽恢复默认航母水动力甲板风排水量轴功率舵角横倾波高"
+           "弹射阻拦索清场禁飞加油机受油对接输油管长偏角松弛大气温压密湿度近地告警拉起地形余度实体列表上移下移移除添加"
+           "实时运行事件流空空弹空面弹航弹副油箱挂点待发在架已离架离架全机质量留空质心主旋翼总推力起落架放下收起收放接地襟翼减速板"
+           "机身正常坠毁发散角速率航炮余弹友链节点融合航迹属性友方敌方未知精度呼号角色间距干扰漂移锁星惯导标称"
+           "态势与感知飞控与动力武器与链路舰载与环境主飞行仪表动力推力燃油质心舵面机体武器挂载数据链协同指控"
+           "舰载机甲板作业空中加油遥测大气环境地形余度相机跟随已跟随取消跟随波浪纵摇横摇升沉风向顶风侧风拉起告警";
 }
 
 ProductFonts ScenarioHubGui::installProductFonts(ImGuiIO& io,
@@ -1681,6 +1689,39 @@ void ScenarioHubGui::setActiveVehicleRoster(std::vector<VehicleRosterRow> rows, 
     selectedVehicleIdx_ = selectedIndex;
 }
 
+void ScenarioHubGui::setActiveCarriers(std::vector<CarrierRosterRow> carriers) {
+    carrierRoster_ = std::move(carriers);
+}
+
+void ScenarioHubGui::setAerialRefuelTelemetry(std::vector<RefuelTelemetryRow> rows) {
+    refuelTelemetry_ = std::move(rows);
+}
+
+void ScenarioHubGui::setEnvironmentTelemetry(EnvTerrainSnapshot env) {
+    envTelemetry_ = std::move(env);
+}
+
+void ScenarioHubGui::setRightDockLayout(RightDockLayout layout) {
+    rightDockLayout_ = sanitizeRightDockLayout(std::move(layout));
+}
+
+void ScenarioHubGui::appendLogLine(double simTimeS, std::string text, int level) {
+    if (text.empty()) return;
+    if (!runtimeLog_.empty() && runtimeLog_.back().text == text && runtimeLog_.back().level == level &&
+        std::abs(runtimeLog_.back().simTimeS - simTimeS) < 0.05) {
+        return;
+    }
+    runtimeLog_.push_back(RuntimeLogEntry{simTimeS, level, std::move(text)});
+    constexpr std::size_t kMaxLogLines = 300u;
+    while (runtimeLog_.size() > kMaxLogLines) {
+        runtimeLog_.pop_front();
+    }
+}
+
+void ScenarioHubGui::clearRuntimeLog() {
+    runtimeLog_.clear();
+}
+
 void ScenarioHubGui::setLiveTelemetry(double simTimeS, double fps, const std::string& focusedName,
                                       bool isReplay, const std::string& activeRunId,
                                       std::uint64_t seed, bool recordingDerived) {
@@ -1781,6 +1822,19 @@ void ScenarioHubGui::setConsoleOutput(const std::string& text, bool isError) {
     consoleIsError_ = isError;
     if (isError && !text.empty()) {
         consoleExpanded_ = true;
+    }
+    if (!text.empty()) {
+        std::size_t pos = 0u;
+        while (pos < text.size()) {
+            const std::size_t nl = text.find('\n', pos);
+            std::string line = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+            if (!line.empty()) {
+                appendLogLine(liveSimTimeS_, std::move(line), isError ? 2 : 0);
+            }
+            if (nl == std::string::npos) break;
+            pos = nl + 1u;
+        }
     }
 }
 
@@ -2192,24 +2246,25 @@ void ScenarioHubGui::recordPlan2Shell() const {
     const float slotTabH = std::round(38.0f * s);
     const float bottomTabH = std::round(38.0f * s);
     const float curPanelScale = std::clamp(controls_->panelScale.load(std::memory_order_relaxed), 0.75f, 1.35f);
-    const float rightDockPrefW = std::clamp(controls_->rightDockWidthPx.load(std::memory_order_relaxed), 320.0f, 540.0f);
+    const float rightDockPrefW = std::clamp(controls_->rightDockWidthPx.load(std::memory_order_relaxed), 280.0f, 640.0f);
+    const float rightSplitterW = rightOpen ? std::max(5.0f, std::round(5.0f * s)) : 0.0f;
 
     float rightW = rightOpen
-        ? std::round(std::clamp(rightDockPrefW * s * (0.78f + 0.22f * curPanelScale),
-                                std::min(340.0f * s, disp.x * 0.30f),
-                                std::min(500.0f * s, disp.x * 0.36f)))
+        ? std::round(std::clamp(rightDockPrefW * s,
+                                std::min(280.0f * s, disp.x * 0.25f),
+                                std::min(640.0f * s, disp.x * 0.44f)))
         : 0.0f;
     float splitterW = codeDockOpen ? std::max(5.0f, std::round(5.0f * s)) : 0.0f;
     float leftDockW = 0.0f;
     if (codeDockOpen) {
         const float frac = std::clamp(controls_->leftDockWidthFrac.load(std::memory_order_relaxed), 0.22f, 0.56f);
-        const float maxLeftW = std::max(180.0f * s, disp.x - actW - rightW - splitterW - std::min(220.0f * s, disp.x * 0.28f));
+        const float maxLeftW = std::max(180.0f * s, disp.x - actW - rightW - rightSplitterW - splitterW - std::min(220.0f * s, disp.x * 0.28f));
         const float minLeftW = std::min(240.0f * s, maxLeftW);
         leftDockW = std::round(std::clamp(disp.x * frac, minLeftW, maxLeftW));
     }
 
     float vpLeft = actW + leftDockW + splitterW;
-    float vpRight = disp.x - rightW;
+    float vpRight = disp.x - rightW - rightSplitterW;
     if (vpRight < vpLeft + 64.0f) {
         const float deficit = (vpLeft + 64.0f) - vpRight;
         const float trimLeft = std::min(leftDockW, deficit);
@@ -2217,10 +2272,11 @@ void ScenarioHubGui::recordPlan2Shell() const {
         vpLeft = actW + leftDockW + splitterW;
         if (vpRight < vpLeft + 64.0f && rightW > 0.0f) {
             rightW = std::max(0.0f, rightW - ((vpLeft + 64.0f) - vpRight));
-            vpRight = disp.x - rightW;
+            vpRight = disp.x - rightW - rightSplitterW;
         }
     }
-    const float bottomH = bottomOpen ? std::round(std::min(228.0f * s, bodyH * 0.36f)) : 0.0f;
+    const float rawBotH = std::clamp(controls_->bottomTrayHeightPx.load(std::memory_order_relaxed), 130.0f, 440.0f);
+    const float bottomH = bottomOpen ? std::round(std::clamp(rawBotH * s, 120.0f * s, bodyH * 0.50f)) : 0.0f;
     const float vpTop = topBarH;
     const float vpBottom = std::max(vpTop + 64.0f, disp.y - bottomH);
     const float splitY = std::round(topBarH + bodyH * 0.5f);
@@ -2377,7 +2433,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
     };
 
     auto drawRosterTableBody = [&](const char* tableId) {
-        if (vehicleRoster_.empty()) {
+        if (vehicleRoster_.empty() && carrierRoster_.empty()) {
             const ImVec2 avail = ImGui::GetContentRegionAvail();
             const char* emptyTxt = "当前场景无实体";
             const ImVec2 tSz = calcTierText(FontTier::Body, s, emptyTxt);
@@ -2390,7 +2446,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
         }
         const ImGuiTableFlags tFlags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
                                        ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit;
-        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(10.0f * s, 5.5f * s));
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(9.0f * s, 5.0f * s));
         ImGui::PushStyleColor(ImGuiCol_TableHeaderBg, bgSubHdrV4);
         ImGui::PushStyleColor(ImGuiCol_TableRowBg, bgDockV4);
         ImGui::PushStyleColor(ImGuiCol_TableRowBgAlt, tint(18.0f / 255.0f, 24.0f / 255.0f, 34.0f / 255.0f, 1.0f));
@@ -2401,16 +2457,16 @@ void ScenarioHubGui::recordPlan2Shell() const {
 
         if (ImGui::BeginTable(tableId, 6, tFlags)) {
             ImGui::TableSetupScrollFreeze(0, 1);
-            const float availW = std::max(420.0f * s, ImGui::GetContentRegionAvail().x);
-            const float nameW = std::round(std::clamp(availW * 0.24f, 168.0f * s, 260.0f * s));
-            const float typeW = std::round(std::clamp(availW * 0.14f, 108.0f * s, 152.0f * s));
-            const float altW  = std::round(std::clamp(availW * 0.12f, 96.0f * s, 132.0f * s));
-            const float spdW  = std::round(std::clamp(availW * 0.11f, 88.0f * s, 120.0f * s));
-            const float hdgW  = std::round(std::clamp(availW * 0.10f, 78.0f * s, 108.0f * s));
+            const float availW = std::max(340.0f * s, ImGui::GetContentRegionAvail().x);
+            const float nameW = std::round(std::clamp(availW * 0.25f, 128.0f * s, 230.0f * s));
+            const float typeW = std::round(std::clamp(availW * 0.16f, 88.0f * s, 146.0f * s));
+            const float altW  = std::round(std::clamp(availW * 0.12f, 68.0f * s, 118.0f * s));
+            const float spdW  = std::round(std::clamp(availW * 0.13f, 74.0f * s, 118.0f * s));
+            const float hdgW  = std::round(std::clamp(availW * 0.10f, 56.0f * s, 96.0f * s));
             ImGui::TableSetupColumn("名称", ImGuiTableColumnFlags_WidthFixed, nameW);
-            ImGui::TableSetupColumn("机型", ImGuiTableColumnFlags_WidthFixed, typeW);
+            ImGui::TableSetupColumn("类型", ImGuiTableColumnFlags_WidthFixed, typeW);
             ImGui::TableSetupColumn("海高", ImGuiTableColumnFlags_WidthFixed, altW);
-            ImGui::TableSetupColumn("空速", ImGuiTableColumnFlags_WidthFixed, spdW);
+            ImGui::TableSetupColumn("速度", ImGuiTableColumnFlags_WidthFixed, spdW);
             ImGui::TableSetupColumn("航向", ImGuiTableColumnFlags_WidthFixed, hdgW);
             ImGui::TableSetupColumn("状态", ImGuiTableColumnFlags_WidthStretch, 1.0f);
 
@@ -2421,11 +2477,62 @@ void ScenarioHubGui::recordPlan2Shell() const {
             ImGui::PopStyleColor();
             if (hasMicro) ImGui::PopFont();
 
+            const std::uint32_t curSelCarrier = controls_->selectedCarrierId.load(std::memory_order_relaxed);
             const int curSelSlot = controls_->selectedVehicle.load(std::memory_order_relaxed);
+
+            // 1. Clickable Aircraft Carriers (full camera follow support!)
+            for (std::size_t ci = 0; ci < carrierRoster_.size(); ++ci) {
+                const auto& car = carrierRoster_[ci];
+                const bool isSelCar = (curSelCarrier != 0u && curSelCarrier == car.id);
+                ImGui::PushID(static_cast<int>(10000u + ci));
+                ImGui::TableNextRow();
+                if (isSelCar) {
+                    ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, colCardSel);
+                }
+
+                ImGui::TableSetColumnIndex(0);
+                const ImVec2 cellPos = ImGui::GetCursorScreenPos();
+                const float lineH = ImGui::GetTextLineHeight();
+                const float dx = 4.2f * s;
+                const ImVec2 ctr(cellPos.x + 5.5f * s, cellPos.y + lineH * 0.5f);
+                const ImVec2 dia[4] = {{ctr.x, ctr.y - dx}, {ctr.x + dx, ctr.y}, {ctr.x, ctr.y + dx}, {ctr.x - dx, ctr.y}};
+                ImGui::GetWindowDrawList()->AddConvexPolyFilled(dia, 4, colAccentTeal);
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.0f * s);
+                char carLbl[128];
+                std::snprintf(carLbl, sizeof carLbl, "%s##car_row_%u",
+                              car.name.empty() ? "航母" : car.name.c_str(), static_cast<unsigned>(car.id));
+                if (ImGui::Selectable(carLbl, isSelCar, ImGuiSelectableFlags_SpanAllColumns)) {
+                    controls_->selectedCarrierId.store(car.id, std::memory_order_relaxed);
+                    controls_->focusJumpRequested.store(true, std::memory_order_relaxed);
+                }
+
+                ImGui::TableSetColumnIndex(1);
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colAccentTeal), "%s",
+                                   car.classLabelZh.empty() ? "航空母舰" : car.classLabelZh.c_str());
+
+                ImGui::TableSetColumnIndex(2);
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colTextPri), "%.0f m", car.deckHeightM);
+
+                ImGui::TableSetColumnIndex(3);
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colTextPri), "%.0f kt", car.speedMs * 1.943844);
+
+                ImGui::TableSetColumnIndex(4);
+                const double hdgNorm = std::fmod(car.headingDeg + 360.0, 360.0);
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colTextChip), "%03.0f°", hdgNorm);
+
+                ImGui::TableSetColumnIndex(5);
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(car.foulDeck ? colAmber : colEmerald),
+                                   "%s · WOD %.0fkt",
+                                   car.foulDeck ? "甲板占用" : "可起降",
+                                   car.wodHeadMs * 1.943844);
+                ImGui::PopID();
+            }
+
+            // 2. Active Aircraft / Weapon Vehicles
             for (std::size_t i = 0; i < vehicleRoster_.size(); ++i) {
                 const auto& row = vehicleRoster_[i];
                 if (!row.alive) continue;
-                const bool isSel = (row.slot == curSelSlot);
+                const bool isSel = (curSelCarrier == 0u && row.slot == curSelSlot);
                 ImGui::PushID(static_cast<int>(i));
                 ImGui::TableNextRow();
                 if (isSel) {
@@ -2447,6 +2554,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                               row.callsign.empty() ? "entity" : row.callsign.c_str(), row.slot);
                 if (ImGui::Selectable(selLbl, isSel, ImGuiSelectableFlags_SpanAllColumns)) {
                     selectedVehicleIdx_ = row.slot;
+                    controls_->selectedCarrierId.store(0u, std::memory_order_relaxed);
                     controls_->selectedVehicle.store(row.slot, std::memory_order_relaxed);
                     controls_->focusJumpRequested.store(true, std::memory_order_relaxed);
                 }
@@ -3287,7 +3395,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                         ImGui::Separator();
                         ImGui::Text("面板缩放与右侧宽度");
                         float pScaleEdit = std::clamp(controls_->panelScale.load(std::memory_order_relaxed), 0.75f, 1.35f);
-                        float dockWEdit = std::clamp(controls_->rightDockWidthPx.load(std::memory_order_relaxed), 280.0f, 520.0f);
+                        float dockWEdit = std::clamp(controls_->rightDockWidthPx.load(std::memory_order_relaxed), 280.0f, 640.0f);
                         struct SizePreset { const char* label; float sc; float w; };
                         static constexpr SizePreset kSz[3] = {
                             {"紧凑 85%", 0.85f, 320.0f},
@@ -3311,7 +3419,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                             controls_->panelScale.store(pScaleEdit, std::memory_order_relaxed);
                         }
                         ImGui::SetNextItemWidth(240.0f * s);
-                        if (ImGui::SliderFloat("##p2_dock_width", &dockWEdit, 280.0f, 520.0f, "%.0f px")) {
+                        if (ImGui::SliderFloat("##p2_dock_width", &dockWEdit, 280.0f, 640.0f, "%.0f px")) {
                             controls_->rightDockWidthPx.store(dockWEdit, std::memory_order_relaxed);
                         }
 
@@ -4936,9 +5044,19 @@ void ScenarioHubGui::recordPlan2Shell() const {
             ImGui::PopStyleVar(4);
         }
 
-        // Prepare live focused telemetry summary (FPS · focused callsign · alt / speed / heading)
+        // Prepare live focused telemetry summary (FPS · focused carrier or vehicle · alt / speed / heading)
         const double ctlFps = controls_->fps.load(std::memory_order_relaxed);
         const double telemFps = (ctlFps > 0.1) ? ctlFps : liveFps_;
+        const std::uint32_t curSelCarrierTelem = controls_->selectedCarrierId.load(std::memory_order_relaxed);
+        const CarrierRosterRow* focusedCarrier = nullptr;
+        if (curSelCarrierTelem != 0u) {
+            for (const auto& c : carrierRoster_) {
+                if (c.id == curSelCarrierTelem) {
+                    focusedCarrier = &c;
+                    break;
+                }
+            }
+        }
         const int curSelSlotTelem = controls_->selectedVehicle.load(std::memory_order_relaxed);
         const VehicleRosterRow* focusedRow = nullptr;
         for (const auto& r : vehicleRoster_) {
@@ -4961,7 +5079,14 @@ void ScenarioHubGui::recordPlan2Shell() const {
         double telemAltM = 0.0;
         double telemSpdMs = 0.0;
         double telemHdgDeg = 0.0;
-        if (focusedRow) {
+        if (focusedCarrier) {
+            telemCallsign = focusedCarrier->name.empty() ? "航母" : focusedCarrier->name;
+            telemFaction = "carrier";
+            telemHasKin = true;
+            telemAltM = focusedCarrier->deckHeightM;
+            telemSpdMs = focusedCarrier->speedMs;
+            telemHdgDeg = std::fmod(focusedCarrier->headingDeg + 360.0, 360.0);
+        } else if (focusedRow) {
             telemCallsign = focusedRow->callsign.empty() ? "entity" : focusedRow->callsign;
             telemFaction = focusedRow->faction;
             telemHasKin = true;
@@ -5032,9 +5157,11 @@ void ScenarioHubGui::recordPlan2Shell() const {
             return usedW;
         };
 
-        // --- 3C. Bottom Collapsible Fixed Tray (between Left Dock & Right Dock) ---
+        // --- 3C. Bottom Collapsible Resizable Tray: Entity/Carrier Roster (Left) | Live Runtime Log (Right) ---
         if (bottomOpen && bottomH > 32.0f && vpRight > vpLeft + 40.0f) {
             const float trayW = vpRight - vpLeft;
+            const float topSplitH = std::max(5.0f, std::round(5.0f * s));
+
             ImGui::SetNextWindowPos(ImVec2(vpLeft, vpBottom), ImGuiCond_Always);
             ImGui::SetNextWindowSize(ImVec2(trayW, bottomH), ImGuiCond_Always);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
@@ -5046,19 +5173,32 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 dl->AddRectFilled(ImVec2(vpLeft, vpBottom), ImVec2(vpRight, disp.y), colDockBg);
                 dl->AddRectFilled(ImVec2(vpLeft, vpBottom), ImVec2(vpRight, vpBottom + bottomTabH), colSubHdrBg);
-                dl->AddLine(ImVec2(vpLeft, vpBottom + 0.5f), ImVec2(vpRight, vpBottom + 0.5f), colDividerStr, 1.0f);
                 dl->AddLine(ImVec2(vpLeft, vpBottom + bottomTabH), ImVec2(vpRight, vpBottom + bottomTabH), colDivider, 1.0f);
+
+                // Top 5px NS-resize drag bar for bottom dock height
+                ImGui::SetCursorScreenPos(ImVec2(vpLeft, vpBottom));
+                ImGui::InvisibleButton("##p2_bottom_hsplit", ImVec2(trayW, topSplitH));
+                const bool bhHov = ImGui::IsItemHovered();
+                const bool bhAct = ImGui::IsItemActive();
+                if (bhHov || bhAct) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+                if (bhAct) {
+                    const float newLogicalH = std::clamp((disp.y - io.MousePos.y) / std::max(0.5f, s), 130.0f, 440.0f);
+                    controls_->bottomTrayHeightPx.store(newLogicalH, std::memory_order_relaxed);
+                }
+                dl->AddLine(ImVec2(vpLeft, vpBottom + 1.0f), ImVec2(vpRight, vpBottom + 1.0f),
+                            (bhHov || bhAct) ? colAccentSky : colDividerStr, (bhHov || bhAct) ? 2.0f : 1.0f);
 
                 const int curBTab = std::clamp(controls_->bottomTrayTab.load(std::memory_order_relaxed), 0, 1);
                 const std::size_t runCnt = activeWsProj ? activeWsProj->derivedRuns.size() : 0u;
+                const std::size_t entityCnt = carrierRoster_.size() + vehicleRoster_.size();
                 char tab0Lbl[48], tab1Lbl[48];
-                std::snprintf(tab0Lbl, sizeof tab0Lbl, "载具列表 (%zu)", vehicleRoster_.size());
+                std::snprintf(tab0Lbl, sizeof tab0Lbl, "实体列表 (%zu)", entityCnt);
                 std::snprintf(tab1Lbl, sizeof tab1Lbl, "回放记录 (%zu)", runCnt);
                 const char* bLabels[2] = {tab0Lbl, tab1Lbl};
 
                 float bx = vpLeft + 10.0f * s;
-                const float bBtnH = std::round(30.0f * s);
-                const float bBtnY = vpBottom + (bottomTabH - bBtnH) * 0.5f;
+                const float bBtnH = std::round(28.0f * s);
+                const float bBtnY = vpBottom + topSplitH * 0.4f + (bottomTabH - bBtnH) * 0.5f;
                 for (int bi = 0; bi < 2; ++bi) {
                     const bool on = (curBTab == bi);
                     const ImVec2 bSz = calcTierText(FontTier::Micro, s, bLabels[bi]);
@@ -5099,10 +5239,21 @@ void ScenarioHubGui::recordPlan2Shell() const {
                               closeHov ? colTextPri : colTextMut, s);
                 if (closeClicked) controls_->bottomTrayOpen.store(false, std::memory_order_relaxed);
 
-                // Bottom tray content
-                ImGui::SetCursorScreenPos(ImVec2(vpLeft, vpBottom + bottomTabH + 1.0f));
-                if (ImGui::BeginChild("##p2_bottom_body",
-                                      ImVec2(trayW, std::max(24.0f, bottomH - bottomTabH - 1.0f)), false)) {
+                // Side-by-side split inside Bottom Tray: Left = Entity Roster/Replays, Right = Live Runtime Log
+                const float contentY = vpBottom + bottomTabH + 1.0f;
+                const float contentH = std::max(24.0f, bottomH - bottomTabH - 1.0f);
+                const bool showLogPane = (trayW >= 460.0f * s);
+                const float vSplitW = showLogPane ? std::max(5.0f, std::round(5.0f * s)) : 0.0f;
+                const float splitFrac = std::clamp(controls_->bottomSplitFrac.load(std::memory_order_relaxed), 0.32f, 0.84f);
+                const float leftPaneW = showLogPane
+                    ? std::round(std::clamp(trayW * splitFrac, 220.0f * s, std::max(220.0f * s, trayW - 180.0f * s - vSplitW)))
+                    : trayW;
+                const float rightPaneX = vpLeft + leftPaneW + vSplitW;
+                const float rightPaneW = showLogPane ? std::max(120.0f * s, trayW - leftPaneW - vSplitW) : 0.0f;
+
+                // Left pane: Entity/Carrier Roster or Derived Replays
+                ImGui::SetCursorScreenPos(ImVec2(vpLeft, contentY));
+                if (ImGui::BeginChild("##p2_bottom_body", ImVec2(leftPaneW, contentH), false)) {
                     if (curBTab == 0) {
                         drawRosterTableBody("##p2_bottom_roster_tbl");
                     } else {
@@ -5114,7 +5265,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                         } else {
                             const float pad = std::round(12.0f * s);
                             const float availW = std::max(140.0f, ImGui::GetContentRegionAvail().x - pad * 2.0f);
-                            const int cols = std::clamp(static_cast<int>(availW / (260.0f * s)), 1, 3);
+                            const int cols = std::clamp(static_cast<int>(availW / (240.0f * s)), 1, 3);
                             const float gap = std::round(10.0f * s);
                             const float cardW = std::floor((availW - gap * static_cast<float>(cols - 1)) / static_cast<float>(cols));
                             const float cardH = std::round(50.0f * s);
@@ -5192,68 +5343,575 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     }
                 }
                 ImGui::EndChild();
+
+                // Center Vertical Draggable Splitter & Right Live Runtime Log Pane
+                if (showLogPane) {
+                    const float spX = vpLeft + leftPaneW;
+                    ImGui::SetCursorScreenPos(ImVec2(spX, contentY));
+                    ImGui::InvisibleButton("##p2_bottom_vsplit", ImVec2(vSplitW, contentH));
+                    const bool vsHov = ImGui::IsItemHovered();
+                    const bool vsAct = ImGui::IsItemActive();
+                    if (vsHov || vsAct) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                    if (vsAct) {
+                        const float newFrac = std::clamp((io.MousePos.x - vpLeft) / std::max(1.0f, trayW), 0.32f, 0.84f);
+                        controls_->bottomSplitFrac.store(newFrac, std::memory_order_relaxed);
+                    }
+                    const float midX = spX + vSplitW * 0.5f;
+                    dl->AddLine(ImVec2(midX, contentY), ImVec2(midX, disp.y),
+                                (vsHov || vsAct) ? colAccentSky : colDivider, (vsHov || vsAct) ? 2.0f : 1.0f);
+
+                    // Live Runtime Log Pane (right side of bottom tray)
+                    const float logHdrH = std::round(26.0f * s);
+                    dl->AddRectFilled(ImVec2(rightPaneX, contentY), ImVec2(vpRight, contentY + logHdrH), colBaseBg);
+                    dl->AddLine(ImVec2(rightPaneX, contentY + logHdrH), ImVec2(vpRight, contentY + logHdrH), colDivider, 1.0f);
+                    char logHdrLbl[48];
+                    std::snprintf(logHdrLbl, sizeof logHdrLbl, "实时日志 (%zu)", runtimeLog_.size());
+                    const ImVec2 lhSz = calcTierText(FontTier::Micro, s, logHdrLbl);
+                    drawTierText(dl, FontTier::Micro, s,
+                                 ImVec2(rightPaneX + 10.0f * s, contentY + (logHdrH - lhSz.y) * 0.5f),
+                                 colTextChip, logHdrLbl);
+
+                    // Compact right-aligned [自动滚] & [清空] pills
+                    const float clrW = std::round(calcTierText(FontTier::Micro, s, "清空").x + 14.0f * s);
+                    const float autoW = std::round(calcTierText(FontTier::Micro, s, "自动滚动").x + 14.0f * s);
+                    const float pH = std::round(20.0f * s);
+                    const float pY = contentY + (logHdrH - pH) * 0.5f;
+                    const float clrX = vpRight - clrW - 8.0f * s;
+                    const float autoX = clrX - autoW - 5.0f * s;
+
+                    if (autoX > rightPaneX + lhSz.x + 16.0f * s) {
+                        ImGui::SetCursorScreenPos(ImVec2(autoX, pY));
+                        if (ImGui::InvisibleButton("##p2_log_auto", ImVec2(autoW, pH))) {
+                            runtimeLogAutoScroll_ = !runtimeLogAutoScroll_;
+                        }
+                        const bool aHov = ImGui::IsItemHovered();
+                        dl->AddRectFilled(ImVec2(autoX, pY), ImVec2(autoX + autoW, pY + pH),
+                                          runtimeLogAutoScroll_ ? colPillActBg : (aHov ? colChipHover : colChipBg), 4.0f * s);
+                        dl->AddRect(ImVec2(autoX, pY), ImVec2(autoX + autoW, pY + pH),
+                                    runtimeLogAutoScroll_ ? colPillActBdr : colChipBdr, 4.0f * s, 1.0f, ImDrawFlags_None);
+                        const ImVec2 aSz = calcTierText(FontTier::Micro, s, "自动滚动");
+                        drawTierText(dl, FontTier::Micro, s,
+                                     ImVec2(autoX + (autoW - aSz.x) * 0.5f, pY + (pH - aSz.y) * 0.5f),
+                                     runtimeLogAutoScroll_ ? colPillActTxt : colTextSec, "自动滚动");
+                    }
+                    if (clrX > rightPaneX + lhSz.x + 16.0f * s) {
+                        ImGui::SetCursorScreenPos(ImVec2(clrX, pY));
+                        if (ImGui::InvisibleButton("##p2_log_clr", ImVec2(clrW, pH))) {
+                            runtimeLog_.clear();
+                        }
+                        const bool cHov = ImGui::IsItemHovered();
+                        dl->AddRectFilled(ImVec2(clrX, pY), ImVec2(clrX + clrW, pY + pH),
+                                          cHov ? colChipHover : colChipBg, 4.0f * s);
+                        dl->AddRect(ImVec2(clrX, pY), ImVec2(clrX + clrW, pY + pH), colChipBdr, 4.0f * s, 1.0f, ImDrawFlags_None);
+                        const ImVec2 cSz = calcTierText(FontTier::Micro, s, "清空");
+                        drawTierText(dl, FontTier::Micro, s,
+                                     ImVec2(clrX + (clrW - cSz.x) * 0.5f, pY + (pH - cSz.y) * 0.5f),
+                                     cHov ? colTextPri : colTextSec, "清空");
+                    }
+
+                    ImGui::SetCursorScreenPos(ImVec2(rightPaneX, contentY + logHdrH + 1.0f));
+                    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * s, 6.0f * s));
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, bgBaseV4);
+                    if (ImGui::BeginChild("##p2_bottom_log_scroll",
+                                          ImVec2(rightPaneW, std::max(20.0f, contentH - logHdrH - 1.0f)),
+                                          ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_None)) {
+                        const bool pushedCodeFont = gProductFonts.loaded && isFontValidForActiveAtlas(gProductFonts.code);
+                        if (pushedCodeFont) ImGui::PushFont(gProductFonts.code);
+                        ImGui::PushTextWrapPos(0.0f);
+                        if (runtimeLog_.empty()) {
+                            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colTextMut), "等待推演与事件日志...");
+                        } else {
+                            for (const auto& entry : runtimeLog_) {
+                                const ImU32 col = (entry.level == 2) ? colRose
+                                                : (entry.level == 1) ? colAmber
+                                                : (entry.level == 3) ? colAccentSky
+                                                                     : colTextChip;
+                                char tsBuf[20];
+                                std::snprintf(tsBuf, sizeof tsBuf, "[%6.1fs] ", std::max(0.0, entry.simTimeS));
+                                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colTextMut), "%s", tsBuf);
+                                ImGui::SameLine(0.0f, 0.0f);
+                                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(col), "%s", entry.text.c_str());
+                            }
+                            if (runtimeLogAutoScroll_ && ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 24.0f) {
+                                ImGui::SetScrollHereY(1.0f);
+                            }
+                        }
+                        ImGui::PopTextWrapPos();
+                        if (pushedCodeFont) ImGui::PopFont();
+                    }
+                    ImGui::EndChild();
+                    ImGui::PopStyleColor(1);
+                    ImGui::PopStyleVar(1);
+                }
             }
             ImGui::End();
             ImGui::PopStyleColor(1);
             ImGui::PopStyleVar(3);
         }
 
-        // --- 3E. Right Collapsible Fixed Avionics Dock Chrome ---
+        // --- 3E. Modular Customizable Right Dock (Outer Width Splitter + Tab CRUD + Scrollable Widget Stack + Inner Splitters) ---
         if (rightOpen && rightW > 40.0f) {
-            // Paint solid right-rail backdrop + 1px left border + 1px horizontal divider on BackgroundDrawList
-            // so AvionicsMfdGui and MissionGui dock seamlessly into the two slots with zero overlap.
-            ImDrawList* bg = ImGui::GetBackgroundDrawList();
-            bg->AddRectFilled(ImVec2(vpRight, topBarH), ImVec2(disp.x, disp.y), colDockBg);
-            bg->AddLine(ImVec2(vpRight + 0.5f, topBarH), ImVec2(vpRight + 0.5f, disp.y), colDivider, 1.0f);
-            bg->AddLine(ImVec2(vpRight, splitY + 0.5f), ImVec2(disp.x, splitY + 0.5f), colDividerStr, 1.0f);
+            rightDockLayout_ = sanitizeRightDockLayout(std::move(rightDockLayout_));
+            const float rightDockX = vpRight + rightSplitterW;
 
-            auto drawSlotTabBar = [&](const char* winId, float y0, int count, const char* const* labels,
-                                      std::atomic<int>& tabAtomic) {
-                ImGui::SetNextWindowPos(ImVec2(vpRight + 1.0f, y0), ImGuiCond_Always);
-                ImGui::SetNextWindowSize(ImVec2(rightW - 1.0f, slotTabH), ImGuiCond_Always);
+            // 1. Outer Left 5px EW-resize Splitter (drags Right Dock width smoothly in [280..640] px!)
+            if (rightSplitterW > 0.0f) {
+                ImGui::SetNextWindowPos(ImVec2(vpRight, topBarH), ImGuiCond_Always);
+                ImGui::SetNextWindowSize(ImVec2(rightSplitterW, bodyH), ImGuiCond_Always);
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-                ImGui::PushStyleColor(ImGuiCol_WindowBg, bgSubHdrV4);
-                if (ImGui::Begin(winId, nullptr, dockWinFlags)) {
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_WindowBg, bgBaseV4);
+                if (ImGui::Begin("##plan2_right_splitter", nullptr, dockWinFlags)) {
                     ImDrawList* dl = ImGui::GetWindowDrawList();
-                    dl->AddRectFilled(ImVec2(vpRight + 1.0f, y0), ImVec2(disp.x, y0 + slotTabH), colSubHdrBg);
-                    dl->AddLine(ImVec2(vpRight + 1.0f, y0 + slotTabH - 0.5f), ImVec2(disp.x, y0 + slotTabH - 0.5f), colDivider, 1.0f);
-
-                    const int cur = std::clamp(tabAtomic.load(std::memory_order_relaxed), 0, count - 1);
-                    float tx = vpRight + 10.0f * s;
-                    const float btnH = std::round(30.0f * s);
-                    const float btnY = y0 + (slotTabH - btnH) * 0.5f;
-                    for (int i = 0; i < count; ++i) {
-                        const bool on = (cur == i);
-                        const ImVec2 lSz = calcTierText(FontTier::Micro, s, labels[i]);
-                        const float bw = std::round(lSz.x + 16.0f * s);
-                        ImGui::SetCursorScreenPos(ImVec2(tx, btnY));
-                        char bid[32];
-                        std::snprintf(bid, sizeof bid, "##p2_stab_%d", i);
-                        const bool clicked = ImGui::InvisibleButton(bid, ImVec2(bw, btnH));
-                        const bool hov = ImGui::IsItemHovered();
-                        if (on) {
-                            dl->AddRectFilled(ImVec2(tx, btnY), ImVec2(tx + bw, btnY + btnH), colPillActBg, 5.0f * s);
-                            dl->AddRect(ImVec2(tx, btnY), ImVec2(tx + bw, btnY + btnH), colPillActBdr, 5.0f * s, 1.0f, ImDrawFlags_None);
-                        } else if (hov) {
-                            dl->AddRectFilled(ImVec2(tx, btnY), ImVec2(tx + bw, btnY + btnH), colChipBg, 5.0f * s);
-                        }
-                        drawTierText(dl, FontTier::Micro, s, ImVec2(tx + 8.0f * s, btnY + (btnH - lSz.y) * 0.5f),
-                                     on ? colPillActTxt : (hov ? colTextPri : colTextSec), labels[i]);
-                        if (clicked) tabAtomic.store(i, std::memory_order_relaxed);
-                        tx += bw + 5.0f * s;
+                    ImGui::SetCursorScreenPos(ImVec2(vpRight, topBarH));
+                    ImGui::InvisibleButton("##p2_rsplit_drag", ImVec2(rightSplitterW, bodyH));
+                    const bool hov = ImGui::IsItemHovered();
+                    const bool drag = ImGui::IsItemActive();
+                    if (hov || drag) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                    if (drag) {
+                        const float newLogicalW = std::clamp((disp.x - io.MousePos.x - rightSplitterW) / std::max(0.5f, s), 280.0f, 640.0f);
+                        controls_->rightDockWidthPx.store(newLogicalW, std::memory_order_relaxed);
                     }
+                    const float midX = vpRight + rightSplitterW * 0.5f;
+                    dl->AddLine(ImVec2(midX, topBarH), ImVec2(midX, disp.y),
+                                (hov || drag) ? colAccentSky : colDivider, (hov || drag) ? 2.0f : 1.0f);
                 }
                 ImGui::End();
                 ImGui::PopStyleColor(1);
-                ImGui::PopStyleVar(3);
-            };
+                ImGui::PopStyleVar(4);
+            }
 
-            static constexpr const char* kTopTabs[3] = {"HSD 态势", "机载雷达", "R-D 谱"};
-            static constexpr const char* kBotTabs[2] = {"360° RWR", "飞控 PFD"};
-            drawSlotTabBar("##plan2_rtop_bar", topBarH, 3, kTopTabs, controls_->rightTopPanelTab);
-            drawSlotTabBar("##plan2_rbot_bar", splitY + 1.0f, 2, kBotTabs, controls_->rightBotPanelTab);
+            // 2. Unified Modular Right Dock Window (Customizable Tab Bar + Vertically Scrollable Resizable Widget Stack)
+            ImGui::SetNextWindowPos(ImVec2(rightDockX, topBarH), ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(std::max(60.0f, disp.x - rightDockX), bodyH), ImGuiCond_Always);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, bgDockV4);
+
+            if (ImGui::Begin("##plan2_right_dock", nullptr, dockWinFlags)) {
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                const float dockW = std::max(60.0f, disp.x - rightDockX);
+                dl->AddRectFilled(ImVec2(rightDockX, topBarH), ImVec2(disp.x, disp.y), colDockBg);
+                dl->AddRectFilled(ImVec2(rightDockX, topBarH), ImVec2(disp.x, topBarH + slotTabH), colSubHdrBg);
+                dl->AddLine(ImVec2(rightDockX, topBarH + slotTabH), ImVec2(disp.x, topBarH + slotTabH), colDivider, 1.0f);
+
+                // Right-aligned Tab CRUD buttons: [+] New Tab & [编辑] Edit Active Tab
+                const float btnH = std::round(26.0f * s);
+                const float btnY = topBarH + (slotTabH - btnH) * 0.5f;
+                const ImVec2 edSz = calcTierText(FontTier::Micro, s, "编辑");
+                const float editBtnW = std::round(edSz.x + 14.0f * s);
+                const float addBtnW = std::round(24.0f * s);
+                const float editBtnX = disp.x - 8.0f * s - editBtnW;
+                const float addBtnX = editBtnX - 5.0f * s - addBtnW;
+
+                // [+] New Tab button
+                ImGui::SetCursorScreenPos(ImVec2(addBtnX, btnY));
+                const bool addClicked = ImGui::InvisibleButton("##p2_rtab_add", ImVec2(addBtnW, btnH));
+                const bool addHov = ImGui::IsItemHovered();
+                dl->AddRectFilled(ImVec2(addBtnX, btnY), ImVec2(addBtnX + addBtnW, btnY + btnH),
+                                  addHov ? colChipHover : colChipBg, 5.0f * s);
+                dl->AddRect(ImVec2(addBtnX, btnY), ImVec2(addBtnX + addBtnW, btnY + btnH),
+                            addHov ? colDividerStr : colChipBdr, 5.0f * s, 1.0f, ImDrawFlags_None);
+                drawPlusGlyph(dl, addBtnX + addBtnW * 0.5f, btnY + btnH * 0.5f, 4.0f * s,
+                              addHov ? colAccentSky : colTextChip, s);
+                if (addHov) ImGui::SetTooltip("新建自定义面板标签页");
+                if (addClicked) {
+                    rightTabModalOpen_ = true;
+                    rightTabModalFocusInput_ = true;
+                    rightTabModalIsNew_ = true;
+                    rightTabEditIndex_ = -1;
+                    std::snprintf(rightTabNameBuf_, sizeof rightTabNameBuf_, "自定义 %zu", rightDockLayout_.tabs.size() + 1u);
+                    rightTabDraftWidgets_.clear();
+                    rightTabDraftWidgets_.push_back(RightDockWidgetItem{RightWidgetId::Hsd, rightWidgetMeta(RightWidgetId::Hsd).defaultHeightPx});
+                    rightTabDraftWidgets_.push_back(RightDockWidgetItem{RightWidgetId::Pfd, rightWidgetMeta(RightWidgetId::Pfd).defaultHeightPx});
+                }
+
+                // [编辑] Edit Active Tab button
+                ImGui::SetCursorScreenPos(ImVec2(editBtnX, btnY));
+                const bool editClicked = ImGui::InvisibleButton("##p2_rtab_edit", ImVec2(editBtnW, btnH));
+                const bool editHov = ImGui::IsItemHovered();
+                dl->AddRectFilled(ImVec2(editBtnX, btnY), ImVec2(editBtnX + editBtnW, btnY + btnH),
+                                  editHov ? colPillActHov : colChipBg, 5.0f * s);
+                dl->AddRect(ImVec2(editBtnX, btnY), ImVec2(editBtnX + editBtnW, btnY + btnH),
+                            editHov ? colPillActBdr : colChipBdr, 5.0f * s, 1.0f, ImDrawFlags_None);
+                drawTierText(dl, FontTier::Micro, s,
+                             ImVec2(editBtnX + (editBtnW - edSz.x) * 0.5f, btnY + (btnH - edSz.y) * 0.5f),
+                             editHov ? colPillActTxt : colTextChip, "编辑");
+                if (editHov) ImGui::SetTooltip("编辑当前标签页（改名、从小面板库增删、调整顺序或删除标签页）");
+                if (editClicked && !rightDockLayout_.tabs.empty()) {
+                    const int idx = std::clamp(rightDockLayout_.activeTab, 0, static_cast<int>(rightDockLayout_.tabs.size()) - 1);
+                    rightTabModalOpen_ = true;
+                    rightTabModalFocusInput_ = true;
+                    rightTabModalIsNew_ = false;
+                    rightTabEditIndex_ = idx;
+                    std::snprintf(rightTabNameBuf_, sizeof rightTabNameBuf_, "%s",
+                                  rightDockLayout_.tabs[static_cast<std::size_t>(idx)].title.c_str());
+                    rightTabDraftWidgets_ = rightDockLayout_.tabs[static_cast<std::size_t>(idx)].widgets;
+                }
+
+                // Scrollable horizontal tab strip on left side of Right Dock header
+                const float tabsAvailW = std::max(40.0f * s, addBtnX - (rightDockX + 8.0f * s) - 6.0f * s);
+                ImGui::SetCursorScreenPos(ImVec2(rightDockX + 6.0f * s, topBarH));
+                if (ImGui::BeginChild("##p2_rtab_strip", ImVec2(tabsAvailW, slotTabH - 1.0f), false,
+                                      ImGuiWindowFlags_NoScrollbar)) {
+                    ImDrawList* tdl = ImGui::GetWindowDrawList();
+                    float tx = ImGui::GetCursorScreenPos().x + 2.0f * s;
+                    for (std::size_t ti = 0; ti < rightDockLayout_.tabs.size(); ++ti) {
+                        const auto& tab = rightDockLayout_.tabs[ti];
+                        const bool on = (static_cast<int>(ti) == rightDockLayout_.activeTab);
+                        const ImVec2 lSz = calcTierText(FontTier::Micro, s, tab.title.c_str());
+                        const float bw = std::round(lSz.x + 14.0f * s);
+                        ImGui::SetCursorScreenPos(ImVec2(tx, btnY));
+                        char bid[32];
+                        std::snprintf(bid, sizeof bid, "##p2_rtab_%zu", ti);
+                        const bool clicked = ImGui::InvisibleButton(bid, ImVec2(bw, btnH));
+                        const bool hov = ImGui::IsItemHovered();
+                        if (on) {
+                            tdl->AddRectFilled(ImVec2(tx, btnY), ImVec2(tx + bw, btnY + btnH), colPillActBg, 5.0f * s);
+                            tdl->AddRect(ImVec2(tx, btnY), ImVec2(tx + bw, btnY + btnH), colPillActBdr, 5.0f * s, 1.0f, ImDrawFlags_None);
+                        } else if (hov) {
+                            tdl->AddRectFilled(ImVec2(tx, btnY), ImVec2(tx + bw, btnY + btnH), colChipBg, 5.0f * s);
+                        }
+                        drawTierText(tdl, FontTier::Micro, s,
+                                     ImVec2(tx + 7.0f * s, btnY + (btnH - lSz.y) * 0.5f),
+                                     on ? colPillActTxt : (hov ? colTextPri : colTextSec), tab.title.c_str());
+                        if (clicked) rightDockLayout_.activeTab = static_cast<int>(ti);
+                        tx += bw + 4.0f * s;
+                    }
+                    ImGui::SetCursorScreenPos(ImVec2(tx, btnY));
+                    ImGui::Dummy(ImVec2(2.0f * s, btnH));
+                }
+                ImGui::EndChild();
+
+                // 3. Vertically Scrollable Modular Widget Stack (mouse-wheel + scrollbar when widgets overflow!)
+                const float stackY = topBarH + slotTabH + 1.0f;
+                const float stackH = std::max(40.0f, bodyH - slotTabH - 1.0f);
+                ImGui::SetCursorScreenPos(ImVec2(rightDockX, stackY));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * s, 8.0f * s));
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, bgDockV4);
+                if (ImGui::BeginChild("##p2_right_scroll", ImVec2(dockW, stackH), false)) {
+                    auto& activeTabCfg = rightDockLayout_.tabs[static_cast<std::size_t>(rightDockLayout_.activeTab)];
+                    const float cardAvailW = std::max(120.0f, ImGui::GetContentRegionAvail().x);
+                    const float cardHdrH = std::round(27.0f * s);
+                    const float hSplitH = std::max(7.0f, std::round(7.0f * s));
+
+                    // Inline helpers for the 3 domain-native live widgets: CarrierDeck, AerialRefuel, EnvTerrain
+                    auto drawCarrierDeckWidget = [&]() {
+                        if (carrierRoster_.empty()) {
+                            ImGui::TextDisabled("当前场景无航母实体");
+                            return;
+                        }
+                        const std::uint32_t selCarId = controls_->selectedCarrierId.load(std::memory_order_relaxed);
+                        const CarrierRosterRow* car = &carrierRoster_.front();
+                        if (selCarId != 0u) {
+                            for (const auto& c : carrierRoster_) {
+                                if (c.id == selCarId) { car = &c; break; }
+                            }
+                        }
+                        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colAccentTeal), "%s", car->name.c_str());
+                        ImGui::SameLine();
+                        ImGui::TextDisabled("(%s · %.0f t)", car->classLabelZh.c_str(), car->displacementTonnes);
+                        ImGui::SameLine();
+                        const bool followingThis = (selCarId == car->id && selCarId != 0u);
+                        if (ImGui::SmallButton(followingThis ? "取消跟随##car_fol" : "相机跟随##car_fol")) {
+                            if (followingThis) {
+                                controls_->selectedCarrierId.store(0u, std::memory_order_relaxed);
+                            } else {
+                                controls_->selectedCarrierId.store(car->id, std::memory_order_relaxed);
+                                controls_->focusJumpRequested.store(true, std::memory_order_relaxed);
+                            }
+                        }
+                        ImGui::Separator();
+                        if (ImGui::BeginTable("##w_car_dyn", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerH)) {
+                            auto row2 = [](const char* k1, const char* v1, const char* k2, const char* v2) {
+                                ImGui::TableNextRow();
+                                ImGui::TableSetColumnIndex(0);
+                                ImGui::TextDisabled("%s", k1); ImGui::SameLine(); ImGui::TextUnformatted(v1);
+                                ImGui::TableSetColumnIndex(1);
+                                ImGui::TextDisabled("%s", k2); ImGui::SameLine(); ImGui::TextUnformatted(v2);
+                            };
+                            char b1[48], b2[48], b3[48], b4[48];
+                            std::snprintf(b1, sizeof b1, "%.1f kt (%.1f m/s)", car->speedMs * 1.943844, car->speedMs);
+                            std::snprintf(b2, sizeof b2, "%03.0f° (舵 %+.1f°)", std::fmod(car->headingDeg + 360.0, 360.0), car->rudderDeg);
+                            row2("航速:", b1, "航向:", b2);
+
+                            std::snprintf(b1, sizeof b1, "%.0f%%", car->shaftPowerFrac * 100.0);
+                            std::snprintf(b2, sizeof b2, "%+.2f°/s · 倾 %+.1f°", car->yawRateDegS, car->turnHeelDeg);
+                            row2("轴功率:", b1, "转弯:", b2);
+
+                            std::snprintf(b1, sizeof b1, "%+.1f° / %+.1f°", car->rollDeg, car->pitchDeg);
+                            std::snprintf(b2, sizeof b2, "%+.2f m (Hs %.1fm)", car->heaveM, car->significantWaveHeightM);
+                            row2("摇摆:", b1, "升沉:", b2);
+
+                            std::snprintf(b3, sizeof b3, "顶风 %.1f kt · 侧 %+.1f kt", car->wodHeadMs * 1.943844, car->wodCrossMs * 1.943844);
+                            std::snprintf(b4, sizeof b4, "%d 级 · 风 %.0fkt/%03.0f°", car->seaState, car->windSpeedMs * 1.943844, car->windFromDeg);
+                            row2("甲板风:", b3, "海况:", b4);
+                            ImGui::EndTable();
+                        }
+                        ImGui::Separator();
+                        ImGui::TextColored(car->foulDeck ? ImGui::ColorConvertU32ToFloat4(colAmber) : ImGui::ColorConvertU32ToFloat4(colEmerald),
+                                           "甲板: %s", car->foulDeck ? "占用 (FOUL DECK)" : "清空 (CLEAR DECK)");
+                        ImGui::SameLine();
+                        ImGui::TextDisabled("· %s %d/%d · 阻拦索 %d/%d",
+                                            car->isStobar ? "滑跃" : "弹射",
+                                            car->activeCatapultCount, car->totalCatapultCount,
+                                            car->engagedWireCount, car->totalWireCount);
+                    };
+
+                    auto drawAerialRefuelWidget = [&]() {
+                        if (refuelTelemetry_.empty()) {
+                            ImGui::TextDisabled("当前场景无空中加油作业编队");
+                            return;
+                        }
+                        for (std::size_t ri = 0; ri < refuelTelemetry_.size(); ++ri) {
+                            const auto& rf = refuelTelemetry_[ri];
+                            if (ri > 0u) ImGui::Separator();
+                            ImGui::Text("%s -> %s",
+                                        rf.tankerCallsign.empty() ? "加油机" : rf.tankerCallsign.c_str(),
+                                        rf.receiverCallsign.empty() ? "待受油" : rf.receiverCallsign.c_str());
+                            ImGui::SameLine();
+                            const ImU32 stCol = rf.inContact ? colEmerald : (rf.deployed ? colAmber : colTextMut);
+                            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(stCol), "[%s · %s]",
+                                               rf.isBoom ? "硬管" : "软管",
+                                               rf.inContact ? "对接输油" : (rf.deployed ? "已放出" : "收拢"));
+                            ImGui::TextDisabled("管长 %.1f/%.1f m · 偏角 %+.1f°/%+.1f° · 间距 %.0f m",
+                                                rf.lengthM, rf.maxLengthM, rf.azDeg, rf.elDeg, rf.separationM);
+                            if (rf.inContact || rf.transferredKg > 0.5) {
+                                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colAccentSky),
+                                                   "输油率 %.1f kg/s · 累计已加 %.0f kg",
+                                                   rf.flowRateKgS, rf.transferredKg);
+                            }
+                        }
+                    };
+
+                    auto drawEnvTerrainWidget = [&]() {
+                        const auto& e = envTelemetry_;
+                        if (ImGui::BeginTable("##w_env_tbl", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerH)) {
+                            auto r2 = [](const char* k1, const char* v1, const char* k2, const char* v2) {
+                                ImGui::TableNextRow();
+                                ImGui::TableSetColumnIndex(0);
+                                ImGui::TextDisabled("%s", k1); ImGui::SameLine(); ImGui::TextUnformatted(v1);
+                                ImGui::TableSetColumnIndex(1);
+                                ImGui::TextDisabled("%s", k2); ImGui::SameLine(); ImGui::TextUnformatted(v2);
+                            };
+                            char a[48], b[48];
+                            std::snprintf(a, sizeof a, "%.1f °C", e.seaLevelTempC);
+                            std::snprintf(b, sizeof b, "%.1f hPa", e.seaLevelPressureHpa);
+                            r2("气温:", a, "气压:", b);
+                            std::snprintf(a, sizeof a, "%.1f m/s (%.0f kt)", e.windSpeedMs, e.windSpeedMs * 1.943844);
+                            std::snprintf(b, sizeof b, "%03.0f° · 湿度 %.0f%%", std::fmod(e.windFromDeg + 360.0, 360.0), e.humidity * 100.0);
+                            r2("风场:", a, "风向:", b);
+                            std::snprintf(a, sizeof a, "%.0f%% (云底 %.0fm)", e.cloudCover * 100.0, e.cloudBaseM);
+                            std::snprintf(b, sizeof b, "%s (太阳 %+.0f°)", formatSolarClock(e.solarLocalHours).c_str(), e.sunElevationDeg);
+                            r2("云况:", a, "光照:", b);
+                            ImGui::EndTable();
+                        }
+                        ImGui::Separator();
+                        if (e.hasFocusedAircraft) {
+                            ImGui::Text("地形余度 (%s)", e.focusedCallsign.empty() ? "本机" : e.focusedCallsign.c_str());
+                            ImGui::SameLine();
+                            if (e.tawsWarning) {
+                                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colRose), "[近地拉起告警 TAWS!]");
+                            } else if (e.onGround) {
+                                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colAmber), "[接地]");
+                            } else {
+                                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colEmerald), "[安全]");
+                            }
+                            ImGui::TextDisabled("海高 %.0f m · DEM 地形 %.0f m · 净高 AGL %.0f m · 升降 %+.1f m/s",
+                                                e.aircraftAltMslM, e.terrainElevMslM, e.clearanceAglM, e.verticalSpeedMs);
+                        } else {
+                            ImGui::TextDisabled("当前未聚焦飞行器（无近地地形余度采样）");
+                        }
+                    };
+
+                    if (activeTabCfg.widgets.empty()) {
+                        ImGui::Dummy(ImVec2(0.0f, 24.0f * s));
+                        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colTextSec), "当前标签页尚未添加任何小面板");
+                        ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
+                        if (ImGui::Button("+ 从小面板库添加##p2_empty_add")) {
+                            const int idx = std::clamp(rightDockLayout_.activeTab, 0, static_cast<int>(rightDockLayout_.tabs.size()) - 1);
+                            rightTabModalOpen_ = true;
+                            rightTabModalFocusInput_ = false;
+                            rightTabModalIsNew_ = false;
+                            rightTabEditIndex_ = idx;
+                            std::snprintf(rightTabNameBuf_, sizeof rightTabNameBuf_, "%s", activeTabCfg.title.c_str());
+                            rightTabDraftWidgets_ = activeTabCfg.widgets;
+                        }
+                    } else {
+                        int removeIdx = -1;
+                        int swapIdxA = -1, swapIdxB = -1;
+                        for (std::size_t wi = 0; wi < activeTabCfg.widgets.size(); ++wi) {
+                            auto& wItem = activeTabCfg.widgets[wi];
+                            const auto& wMeta = rightWidgetMeta(wItem.id);
+                            const float bodyCardH = std::round(std::clamp(wItem.heightPx, wMeta.minHeightPx, kMaxRightWidgetHeightPx) * s);
+
+                            ImGui::PushID(static_cast<int>(wi * 100u + static_cast<std::size_t>(wItem.id)));
+                            ImDrawList* sdl = ImGui::GetWindowDrawList();
+                            const ImVec2 cardLo = ImGui::GetCursorScreenPos();
+                            const ImVec2 cardHi(cardLo.x + cardAvailW, cardLo.y + cardHdrH + bodyCardH);
+
+                            // Card outer frame + header strip
+                            sdl->AddRectFilled(cardLo, ImVec2(cardHi.x, cardLo.y + cardHdrH), colCardElev, 6.0f * s, ImDrawFlags_RoundCornersTop);
+                            sdl->AddRectFilled(ImVec2(cardLo.x, cardLo.y + cardHdrH), cardHi, colCardBg, 6.0f * s, ImDrawFlags_RoundCornersBottom);
+                            sdl->AddLine(ImVec2(cardLo.x, cardLo.y + cardHdrH), ImVec2(cardHi.x, cardLo.y + cardHdrH), colDivider, 1.0f);
+
+                            const ImU32 catDotCol = (static_cast<int>(wItem.id) <= 3) ? colAccentSky
+                                                  : (static_cast<int>(wItem.id) <= 6) ? colEmerald
+                                                  : (static_cast<int>(wItem.id) <= 8) ? colAmber
+                                                                                      : colAccentTeal;
+                            sdl->AddCircleFilled(ImVec2(cardLo.x + 10.0f * s, cardLo.y + cardHdrH * 0.5f), 3.0f * s, catDotCol, 10);
+                            const ImVec2 wtSz = calcTierText(FontTier::Micro, s, wMeta.titleZh);
+                            drawTierText(sdl, FontTier::Micro, s,
+                                         ImVec2(cardLo.x + 18.0f * s, cardLo.y + (cardHdrH - wtSz.y) * 0.5f),
+                                         colTextPri, wMeta.titleZh);
+
+                            // Quick card header action buttons: [↑] [↓] [×]
+                            const float actBtnW = std::round(20.0f * s);
+                            const float actBtnH = std::round(20.0f * s);
+                            const float actY = cardLo.y + (cardHdrH - actBtnH) * 0.5f;
+                            float actX = cardHi.x - 5.0f * s - actBtnW;
+
+                            ImGui::SetCursorScreenPos(ImVec2(actX, actY));
+                            const bool rmClick = ImGui::InvisibleButton("##w_rm", ImVec2(actBtnW, actBtnH));
+                            const bool rmHov = ImGui::IsItemHovered();
+                            if (rmHov) {
+                                sdl->AddRectFilled(ImVec2(actX, actY), ImVec2(actX + actBtnW, actY + actBtnH), colChipHover, 4.0f * s);
+                                ImGui::SetTooltip("从当前标签页移除");
+                            }
+                            drawCrossIcon(sdl, actX + actBtnW * 0.5f, actY + actBtnH * 0.5f, 3.4f * s, rmHov ? colRose : colTextMut, s * 0.85f);
+                            if (rmClick) removeIdx = static_cast<int>(wi);
+
+                            if (wi + 1u < activeTabCfg.widgets.size()) {
+                                actX -= actBtnW + 2.0f * s;
+                                ImGui::SetCursorScreenPos(ImVec2(actX, actY));
+                                const bool dnClick = ImGui::InvisibleButton("##w_dn", ImVec2(actBtnW, actBtnH));
+                                const bool dnHov = ImGui::IsItemHovered();
+                                if (dnHov) {
+                                    sdl->AddRectFilled(ImVec2(actX, actY), ImVec2(actX + actBtnW, actY + actBtnH), colChipHover, 4.0f * s);
+                                    ImGui::SetTooltip("下移小面板");
+                                }
+                                const ImVec2 dSz = calcTierText(FontTier::Micro, s, "↓");
+                                drawTierText(sdl, FontTier::Micro, s, ImVec2(actX + (actBtnW - dSz.x) * 0.5f, actY + (actBtnH - dSz.y) * 0.5f),
+                                             dnHov ? colTextPri : colTextMut, "↓");
+                                if (dnClick) { swapIdxA = static_cast<int>(wi); swapIdxB = static_cast<int>(wi + 1u); }
+                            }
+                            if (wi > 0u) {
+                                actX -= actBtnW + 2.0f * s;
+                                ImGui::SetCursorScreenPos(ImVec2(actX, actY));
+                                const bool upClick = ImGui::InvisibleButton("##w_up", ImVec2(actBtnW, actBtnH));
+                                const bool upHov = ImGui::IsItemHovered();
+                                if (upHov) {
+                                    sdl->AddRectFilled(ImVec2(actX, actY), ImVec2(actX + actBtnW, actY + actBtnH), colChipHover, 4.0f * s);
+                                    ImGui::SetTooltip("上移小面板");
+                                }
+                                const ImVec2 uSz = calcTierText(FontTier::Micro, s, "↑");
+                                drawTierText(sdl, FontTier::Micro, s, ImVec2(actX + (actBtnW - uSz.x) * 0.5f, actY + (actBtnH - uSz.y) * 0.5f),
+                                             upHov ? colTextPri : colTextMut, "↑");
+                                if (upClick) { swapIdxA = static_cast<int>(wi - 1u); swapIdxB = static_cast<int>(wi); }
+                            }
+
+                            // Card Body Child Window
+                            ImGui::SetCursorScreenPos(ImVec2(cardLo.x + 1.0f, cardLo.y + cardHdrH + 1.0f));
+                            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * s, 6.0f * s));
+                            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f * s, 4.0f * s));
+                            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                            char bodyId[40];
+                            std::snprintf(bodyId, sizeof bodyId, "##w_body_%zu", wi);
+                            if (ImGui::BeginChild(bodyId, ImVec2(cardAvailW - 2.0f, bodyCardH - 2.0f),
+                                                  ImGuiChildFlags_AlwaysUseWindowPadding)) {
+                                ImGui::SetWindowFontScale(curPanelScale);
+                                switch (wItem.id) {
+                                case RightWidgetId::Hsd:
+                                    if (avionicsProvider_) avionicsProvider_->drawInlineHsdBody(curPanelScale);
+                                    break;
+                                case RightWidgetId::Radar:
+                                    if (missionProvider_) missionProvider_->drawInlineRadarBody(curPanelScale);
+                                    break;
+                                case RightWidgetId::RangeDoppler:
+                                    if (missionProvider_) missionProvider_->drawInlineRangeDopplerBody(curPanelScale);
+                                    break;
+                                case RightWidgetId::RwrEw:
+                                    if (missionProvider_) missionProvider_->drawInlineRwrEwBody(curPanelScale);
+                                    break;
+                                case RightWidgetId::Pfd:
+                                    if (missionProvider_) missionProvider_->drawInlinePfdBody(curPanelScale);
+                                    break;
+                                case RightWidgetId::PropulsionFuel:
+                                    if (missionProvider_) {
+                                        missionProvider_->drawInlinePropulsionBody(
+                                            curPanelScale, avionicsProvider_ ? avionicsProvider_->ownSmsCg() : nullptr);
+                                    }
+                                    break;
+                                case RightWidgetId::AirframeGear:
+                                    if (missionProvider_) missionProvider_->drawInlineAirframeGearBody(curPanelScale);
+                                    break;
+                                case RightWidgetId::WeaponsSms:
+                                    if (avionicsProvider_) avionicsProvider_->drawInlineWeaponsSmsBody(curPanelScale);
+                                    break;
+                                case RightWidgetId::DatalinkC2:
+                                    if (avionicsProvider_) avionicsProvider_->drawInlineDatalinkC2Body(curPanelScale);
+                                    break;
+                                case RightWidgetId::CarrierDeck:
+                                    drawCarrierDeckWidget();
+                                    break;
+                                case RightWidgetId::AerialRefuel:
+                                    drawAerialRefuelWidget();
+                                    break;
+                                case RightWidgetId::EnvTerrain:
+                                    drawEnvTerrainWidget();
+                                    break;
+                                case RightWidgetId::Count:
+                                default:
+                                    break;
+                                }
+                            }
+                            ImGui::EndChild();
+                            ImGui::PopStyleColor(1);
+                            ImGui::PopStyleVar(2);
+
+                            sdl->AddRect(cardLo, cardHi, colDivider, 6.0f * s, 1.0f, ImDrawFlags_None);
+
+                            // Interactive 7px NS-resize horizontal splitter beneath EVERY widget card!
+                            ImGui::SetCursorScreenPos(ImVec2(cardLo.x, cardHi.y));
+                            ImGui::InvisibleButton("##w_hsplit", ImVec2(cardAvailW, hSplitH));
+                            const bool hsHov = ImGui::IsItemHovered();
+                            const bool hsAct = ImGui::IsItemActive();
+                            if (hsHov || hsAct) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+                            if (hsAct) {
+                                wItem.heightPx = std::clamp(
+                                    wItem.heightPx + io.MouseDelta.y / std::max(0.5f, s),
+                                    wMeta.minHeightPx, kMaxRightWidgetHeightPx);
+                            }
+                            const float gripY = cardHi.y + hSplitH * 0.5f;
+                            const float gripHalfW = (hsHov || hsAct) ? (cardAvailW * 0.42f) : (22.0f * s);
+                            const float gripMidX = cardLo.x + cardAvailW * 0.5f;
+                            sdl->AddLine(ImVec2(gripMidX - gripHalfW, gripY), ImVec2(gripMidX + gripHalfW, gripY),
+                                         (hsHov || hsAct) ? colAccentSky : colDividerStr, (hsHov || hsAct) ? 2.2f : 1.5f);
+                            if (hsHov && !hsAct) ImGui::SetTooltip("上下拖拽调整此小面板高度");
+
+                            ImGui::PopID();
+                        }
+                        if (removeIdx >= 0 && static_cast<std::size_t>(removeIdx) < activeTabCfg.widgets.size()) {
+                            activeTabCfg.widgets.erase(activeTabCfg.widgets.begin() + removeIdx);
+                        } else if (swapIdxA >= 0 && swapIdxB >= 0 &&
+                                   static_cast<std::size_t>(swapIdxB) < activeTabCfg.widgets.size()) {
+                            std::swap(activeTabCfg.widgets[static_cast<std::size_t>(swapIdxA)],
+                                      activeTabCfg.widgets[static_cast<std::size_t>(swapIdxB)]);
+                        }
+                        ImGui::Dummy(ImVec2(cardAvailW, 12.0f * s));
+                    }
+                }
+                ImGui::EndChild();
+                ImGui::PopStyleColor(1);
+                ImGui::PopStyleVar(2);
+            }
+            ImGui::End();
+            ImGui::PopStyleColor(1);
+            ImGui::PopStyleVar(3);
         }
 
         // --- 3E. Center 3-D Viewport Minimal Overlays (Collapsed telemetry pill, WGS-84 coord line & Replay scrubber pill) ---
@@ -5555,6 +6213,135 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     newFileError_.clear();
                 }
             }
+        }
+        ImGui::End();
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(3);
+    }
+
+    // 4C. Modular Right Dock Tab CRUD & Widget Library Modal
+    if (rightTabModalOpen_) {
+        ImGui::GetForegroundDrawList()->AddRectFilled(ImVec2(0.0f, 0.0f), disp, colour(4, 7, 13, 175));
+        const float mw = std::round(std::min(560.0f * s, disp.x - 36.0f));
+        const float mh = std::round(std::min(620.0f * s, disp.y - 48.0f));
+        ImGui::SetNextWindowPos(ImVec2((disp.x - mw) * 0.5f, (disp.y - mh) * 0.5f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(mw, mh), ImGuiCond_Always);
+        ImGui::SetNextWindowFocus();
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f * s);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f * s, 16.0f * s));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(21.0f / 255.0f, 27.0f / 255.0f, 38.0f / 255.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Border, tint(49.0f / 255.0f, 63.0f / 255.0f, 89.0f / 255.0f, 1.0f));
+        if (ImGui::Begin("配置右侧标签页###plan2_rtab_modal", nullptr, dockWinFlags)) {
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colTextPri),
+                               rightTabModalIsNew_ ? "新建面板标签页" : "编辑面板标签页");
+            ImGui::SameLine();
+            ImGui::TextDisabled("（从小面板库勾选需要挂载的小面板）");
+            ImGui::Dummy(ImVec2(0.0f, 6.0f * s));
+
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * s);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * s, 6.0f * s));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, bgBaseV4);
+            ImGui::PushStyleColor(ImGuiCol_Border, tint(35.0f / 255.0f, 48.0f / 255.0f, 70.0f / 255.0f, 1.0f));
+            if (rightTabModalFocusInput_) {
+                ImGui::SetKeyboardFocusHere();
+                rightTabModalFocusInput_ = false;
+            }
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::InputTextWithHint("##p2_rtab_title_in", "标签页名称（如：空战火控 / 舰载起降）",
+                                     rightTabNameBuf_, sizeof(rightTabNameBuf_));
+            ImGui::PopStyleColor(2);
+            ImGui::PopStyleVar(3);
+            ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
+
+            // Scrollable 12-Widget Library Picker grouped by category
+            const float footerBtnH = std::round(42.0f * s);
+            const float pickerH = std::max(140.0f * s, ImGui::GetContentRegionAvail().y - footerBtnH);
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, bgBaseV4);
+            if (ImGui::BeginChild("##p2_rtab_wlib", ImVec2(-1.0f, pickerH), true)) {
+                const auto& catalog = rightWidgetCatalog();
+                const char* lastCat = nullptr;
+                for (const auto& meta : catalog) {
+                    if (!lastCat || std::strcmp(lastCat, meta.categoryZh) != 0) {
+                        if (lastCat) ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+                        lastCat = meta.categoryZh;
+                        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colAccentSky), "▎ %s", lastCat);
+                        ImGui::Separator();
+                    }
+                    auto it = std::find_if(rightTabDraftWidgets_.begin(), rightTabDraftWidgets_.end(),
+                                           [&](const RightDockWidgetItem& item) { return item.id == meta.id; });
+                    bool checked = (it != rightTabDraftWidgets_.end());
+                    ImGui::PushID(static_cast<int>(meta.id));
+                    if (ImGui::Checkbox(meta.titleZh, &checked)) {
+                        if (checked && it == rightTabDraftWidgets_.end()) {
+                            rightTabDraftWidgets_.push_back(RightDockWidgetItem{meta.id, meta.defaultHeightPx});
+                        } else if (!checked && it != rightTabDraftWidgets_.end()) {
+                            rightTabDraftWidgets_.erase(it);
+                        }
+                    }
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("— %s", meta.descZh);
+                    ImGui::PopID();
+                }
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleColor(1);
+
+            ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
+            const float bh = std::round(30.0f * s);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * s);
+
+            if (!rightTabModalIsNew_ && rightDockLayout_.tabs.size() > 1u &&
+                rightTabEditIndex_ >= 0 && static_cast<std::size_t>(rightTabEditIndex_) < rightDockLayout_.tabs.size()) {
+                ImGui::PushStyleColor(ImGuiCol_Button, tint(138.0f / 255.0f, 26.0f / 255.0f, 36.0f / 255.0f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(185.0f / 255.0f, 32.0f / 255.0f, 44.0f / 255.0f, 1.0f));
+                if (ImGui::Button("删除标签页##p2_rtab_del", ImVec2(96.0f * s, bh))) {
+                    rightDockLayout_.tabs.erase(rightDockLayout_.tabs.begin() + rightTabEditIndex_);
+                    rightDockLayout_ = sanitizeRightDockLayout(std::move(rightDockLayout_));
+                    rightTabModalOpen_ = false;
+                }
+                ImGui::PopStyleColor(2);
+                ImGui::SameLine(0.0f, 6.0f * s);
+            }
+            if (ImGui::Button("恢复默认##p2_rtab_rst", ImVec2(84.0f * s, bh))) {
+                rightDockLayout_ = defaultRightDockLayout();
+                rightTabModalOpen_ = false;
+            }
+
+            const float rightBtnsW = 156.0f * s;
+            const float curX = ImGui::GetCursorPosX();
+            const float targetX = ImGui::GetWindowContentRegionMax().x - rightBtnsW;
+            if (targetX > curX + 8.0f * s) {
+                ImGui::SameLine();
+                ImGui::SetCursorPosX(targetX);
+            } else {
+                ImGui::SameLine(0.0f, 8.0f * s);
+            }
+            const bool cancelClick = ImGui::Button("取消##p2_rtab_cancel", ImVec2(72.0f * s, bh)) ||
+                                     ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+            if (cancelClick) rightTabModalOpen_ = false;
+
+            ImGui::SameLine(0.0f, 8.0f * s);
+            ImGui::PushStyleColor(ImGuiCol_Button, tint(2.0f / 255.0f, 132.0f / 255.0f, 199.0f / 255.0f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(14.0f / 255.0f, 165.0f / 255.0f, 233.0f / 255.0f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, tint(248.0f / 255.0f, 250.0f / 255.0f, 252.0f / 255.0f, 1.0f));
+            if (ImGui::Button("保存##p2_rtab_save", ImVec2(72.0f * s, bh))) {
+                std::string finalName = rightTabNameBuf_;
+                if (finalName.empty()) finalName = "自定义标签";
+                if (rightTabModalIsNew_) {
+                    rightDockLayout_.tabs.push_back(RightDockTabConfig{std::move(finalName), rightTabDraftWidgets_});
+                    rightDockLayout_.activeTab = static_cast<int>(rightDockLayout_.tabs.size()) - 1;
+                } else if (rightTabEditIndex_ >= 0 &&
+                           static_cast<std::size_t>(rightTabEditIndex_) < rightDockLayout_.tabs.size()) {
+                    rightDockLayout_.tabs[static_cast<std::size_t>(rightTabEditIndex_)].title = std::move(finalName);
+                    rightDockLayout_.tabs[static_cast<std::size_t>(rightTabEditIndex_)].widgets = rightTabDraftWidgets_;
+                }
+                rightDockLayout_ = sanitizeRightDockLayout(std::move(rightDockLayout_));
+                rightTabModalOpen_ = false;
+            }
+            ImGui::PopStyleColor(3);
+            ImGui::PopStyleVar(1);
         }
         ImGui::End();
         ImGui::PopStyleColor(2);

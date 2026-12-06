@@ -1188,7 +1188,7 @@ class LiveSimulation:
         weather_override: str | None = None,
         dt: float = 1.0 / 120.0,
         frame_skip: int = 2,
-        terrain: bool = False,
+        terrain: bool = True,
         terrain_offline: bool = True,
         destruction_mode: str = "lightweight_debris",
         capacity: int = 128,
@@ -1363,7 +1363,7 @@ class LiveSimulation:
         weather_override: str | None = None,
         dt: float = 1.0 / 120.0,
         frame_skip: int = 2,
-        terrain: bool = False,
+        terrain: bool = True,
         terrain_offline: bool = True,
         destruction_mode: str = "lightweight_debris",
         auto_start: bool = True,
@@ -2087,6 +2087,8 @@ class LiveSimulation:
             "radar_payload": None,
             "radar_ready": False,
             "stores_payload": None,
+            "gun_payload": None,
+            "last_gun_s": -99.0,
             "esm_payloads": [],
             "cmds_payload": None,
             "jammer_payload": None,
@@ -2124,6 +2126,9 @@ class LiveSimulation:
                 elif want_combat and p.family == "store_station" and st["stores_payload"] is None:
                     _power_on(p)
                     st["stores_payload"] = p.index
+                elif want_combat and p.family == "gun" and st["gun_payload"] is None:
+                    _power_on(p)
+                    st["gun_payload"] = p.name
                 elif want_esm and p.family == "esm":
                     _power_on(p)
                     st["esm_payloads"].append(p.index)
@@ -2478,8 +2483,10 @@ class LiveSimulation:
                         st["stobar_stage"] = "bow_clear"
                         stage = "bow_clear"
                     else:
-                        rud = max(-0.28, min(0.28, -1.2 * hdg_err))
-                        ail = max(-0.5, min(0.5, -1.8 * phi))
+                        aero_blend = max(0.0, min(1.0, (tas - 12.0) / 20.0))
+                        steer_blend = max(0.0, min(1.0, (tas - 3.0) / 8.0))
+                        rud = steer_blend * max(-0.28, min(0.28, -1.2 * hdg_err))
+                        ail = aero_blend * max(-0.5, min(0.5, -1.8 * phi))
                         elev = -0.06 if tas > 45.0 else 0.0
                         agent.submit(
                             Level.ACTUATOR,
@@ -2551,20 +2558,25 @@ class LiveSimulation:
 
                 if st.get("touchdown_seen"):
                     t_since_td = max(0.0, now_s - float(st.get("touchdown_time_s") or 0.0))
+                    gnd_spd = math.hypot(vn, ve)
                     hdg_err = _wrap_angle_rad(rwy_rad - psi)
                     cl_hdg_corr = max(-math.radians(8.0), min(math.radians(8.0), -0.006 * cross - 0.018 * v_cross))
                     eff_hdg_err = _wrap_angle_rad((rwy_rad + cl_hdg_corr) - psi)
-                    rud = max(-0.85, min(0.85, -3.0 * eff_hdg_err + 0.35 * r_rate))
-                    ail = max(-0.5, min(0.5, -2.8 * phi - 0.55 * p_rate))
+                    # Quiet aerodynamic control surfaces cleanly as the aircraft slows and comes to a stop
+                    surf_blend = max(0.0, min(1.0, (gnd_spd - 4.0) / 16.0))
+                    steer_blend = max(0.0, min(1.0, (gnd_spd - 2.0) / 8.0))
+                    rud = steer_blend * max(-0.85, min(0.85, -3.0 * eff_hdg_err + 0.35 * r_rate))
+                    ail = surf_blend * max(-0.5, min(0.5, -2.8 * phi - 0.55 * p_rate))
                     if t_since_td < 1.2 and tas > 45.0:
                         target_pitch = math.radians(max(0.0, 4.0 * (1.0 - t_since_td / 1.2)))
                         elev = max(-0.4, min(0.35, -2.5 * (target_pitch - theta) + 0.6 * q_rate))
                     else:
-                        elev = 0.12
-                    gnd_spd = math.hypot(vn, ve)
+                        elev = surf_blend * 0.12
                     brake_base = float(st.get("brake_level", 0.92))
                     brake = brake_base if gnd_spd > 4.0 else 1.0
-                    diff_b = max(-0.18, min(0.18, 0.012 * cross + 0.035 * v_cross + 1.2 * hdg_err))
+                    diff_b = (
+                        steer_blend * max(-0.18, min(0.18, 0.012 * cross + 0.035 * v_cross + 1.2 * hdg_err))
+                    )
                     bl = max(0.0, min(1.0, brake - diff_b))
                     br = max(0.0, min(1.0, brake + diff_b))
                     agent.submit(
@@ -2681,11 +2693,14 @@ class LiveSimulation:
                         if on_gnd:
                             cl_corr = max(-math.radians(6.0), min(math.radians(6.0), -0.005 * cross - 0.015 * v_cross))
                             hdg_err = _wrap_angle_rad((rwy_rad + cl_corr) - psi)
-                            rud = max(-0.5, min(0.5, -2.2 * hdg_err + 0.35 * r_rate))
+                            steer_blend = max(0.0, min(1.0, (tas - 2.5) / 6.5))
+                            rud = steer_blend * max(-0.5, min(0.5, -2.2 * hdg_err + 0.35 * r_rate))
+                            ail_blend = max(0.0, min(1.0, (tas - 20.0) / 25.0))
+                            ail = ail_blend * max(-0.5, min(0.5, -2.2 * phi - 0.55 * p_rate))
                         else:
                             hdg_err = _wrap_angle_rad(rwy_rad - psi)
                             rud = max(-0.35, min(0.35, -1.2 * hdg_err + 0.35 * r_rate))
-                        ail = max(-0.5, min(0.5, -2.2 * phi - 0.55 * p_rate))
+                            ail = max(-0.5, min(0.5, -2.2 * phi - 0.55 * p_rate))
                         v_rot = float(st.get("v_rotate_ms", 74.0))
                         if tas >= v_rot:
                             elev = max(-0.55, min(0.20, -2.2 * (math.radians(12.0) - theta) + 0.65 * q_rate))
@@ -2959,8 +2974,8 @@ class LiveSimulation:
                 pass
             return
 
-        # 5. WVR Dogfight ACM (head-on merge -> high-G 3-D lead pursuit -> legal Fox-2 & reactive flares)
-        if beh == "dogfight":
+        # 5. WVR Dogfight ACM (1-circle / 2-circle BFM, corner-speed yo-yo, WEZ-gated HOBS Fox-2 & 20/30mm gun bursts)
+        if beh == "dogfight" or st.get("wvr_engaged"):
             try:
                 own = agent.ownship()
                 phi, theta, psi = float(own.euler_rad[0]), float(own.euler_rad[1]), float(own.euler_rad[2])
@@ -2970,37 +2985,64 @@ class LiveSimulation:
                 turn_sign = float(st.get("turn_sign", -1.0 if str(params.get("turn_direction", "left")).lower() == "left" else 1.0))
                 r_idx = st.get("radar_payload")
 
+                # Switch own radar into wide ACM scan (±58 deg, 28 km) once merged so targets stay locked during 7G turns
+                if r_idx is not None and st.get("radar_ready") and not st.get("acm_radar_set"):
+                    try:
+                        agent.amti_search(
+                            r_idx,
+                            AmtiMode.TRACK_WHILE_SCAN,
+                            azimuth_centre_rad=0.0,
+                            azimuth_half_width_rad=math.radians(58.0),
+                            bars=4,
+                            range_scale_m=30000.0,
+                        )
+                        st["acm_radar_set"] = True
+                    except Exception:
+                        pass
+
                 friendlies = _build_friendly_positions(agent, own, now_s, max_age_s=3.0)
                 bandits: list[dict[str, Any]] = []
+                incoming_missile = False
                 if r_idx is not None and st.get("radar_ready"):
                     for trk in agent.amti_tracks(r_idx):
                         assert getattr(trk, "truth", 0) == 0, "Agent track leaked referee truth!"
-                        if _is_near_friendly(float(trk.latitude_rad), float(trk.longitude_rad), float(trk.height_m), friendlies, 450.0):
-                            continue
+                        vx, vy, vz = float(trk.velocity_ned_ms[0]), float(trk.velocity_ned_ms[1]), float(trk.velocity_ned_ms[2])
+                        t_spd = math.sqrt(vx * vx + vy * vy + vz * vz)
                         dn, de = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), float(trk.latitude_rad), float(trk.longitude_rad))
                         dd = alt - float(trk.height_m)
+                        rng = math.sqrt(dn * dn + de * de + dd * dd)
+                        if t_spd > 430.0:
+                            if rng < 9000.0:
+                                incoming_missile = True
+                            continue
+                        if _is_near_friendly(float(trk.latitude_rad), float(trk.longitude_rad), float(trk.height_m), friendlies, 380.0):
+                            continue
                         bandits.append({
                             "kind": "radar",
                             "trk": trk,
-                            "range_m": math.sqrt(dn * dn + de * de + dd * dd),
+                            "range_m": rng,
                             "lat": float(trk.latitude_rad),
                             "lon": float(trk.longitude_rad),
                             "alt": float(trk.height_m),
-                            "vel": (float(trk.velocity_ned_ms[0]), float(trk.velocity_ned_ms[1]), float(trk.velocity_ned_ms[2])),
+                            "vel": (vx, vy, vz),
                             "t_obs": now_s,
                         })
                 for lt in agent.link_tracks():
                     assert getattr(lt, "truth", 0) == 0, "Agent link track leaked referee truth!"
-                    if now_s - float(lt.received_s) > 4.0:
+                    if now_s - float(lt.received_s) > 4.0 or now_s - float(lt.time_s) > 5.0:
+                        continue
+                    vx, vy, vz = float(lt.velocity_ned_ms[0]), float(lt.velocity_ned_ms[1]), float(lt.velocity_ned_ms[2])
+                    l_spd = math.sqrt(vx * vx + vy * vy + vz * vz)
+                    if l_spd > 430.0 or l_spd < 65.0:
                         continue
                     dt_l = max(0.0, min(2.5, now_s - float(lt.time_s)))
                     c_la = max(math.cos(float(lt.latitude_rad)), 1e-6)
-                    lla = float(lt.latitude_rad) + (float(lt.velocity_ned_ms[0]) * dt_l) / _EARTH_MEAN_R
-                    llo = float(lt.longitude_rad) + (float(lt.velocity_ned_ms[1]) * dt_l) / (_EARTH_MEAN_R * c_la)
-                    lalt = float(lt.height_m) - float(lt.velocity_ned_ms[2]) * dt_l
-                    if _is_near_friendly(lla, llo, lalt, friendlies, 450.0):
+                    lla = float(lt.latitude_rad) + (vx * dt_l) / _EARTH_MEAN_R
+                    llo = float(lt.longitude_rad) + (vy * dt_l) / (_EARTH_MEAN_R * c_la)
+                    lalt = float(lt.height_m) - vz * dt_l
+                    if _is_near_friendly(lla, llo, lalt, friendlies, 380.0):
                         continue
-                    if any(math.hypot(*_ne_offset_m(b["lat"], b["lon"], lla, llo)) < 400.0 for b in bandits):
+                    if any(math.hypot(*_ne_offset_m(b["lat"], b["lon"], lla, llo)) < 350.0 for b in bandits):
                         continue
                     dn, de = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), lla, llo)
                     dd = alt - lalt
@@ -3011,20 +3053,25 @@ class LiveSimulation:
                         "lat": lla,
                         "lon": llo,
                         "alt": lalt,
-                        "vel": (float(lt.velocity_ned_ms[0]), float(lt.velocity_ned_ms[1]), float(lt.velocity_ned_ms[2])),
+                        "vel": (vx, vy, vz),
                         "t_obs": now_s,
                     })
 
-                bandits.sort(key=lambda b: b["range_m"])
-                tgt = bandits[0] if bandits else None
+                # Prefer own-radar track if close, otherwise nearest bandit (wingman sorts second target if wide split)
+                bandits.sort(key=lambda b: (b["range_m"] + (0.0 if b["kind"] == "radar" else 350.0)))
+                if callsign.endswith("-2") and len(bandits) >= 2 and bandits[1]["range_m"] < 5500.0 and not st.get("merged"):
+                    tgt = bandits[1]
+                else:
+                    tgt = bandits[0] if bandits else None
+
                 if tgt is not None:
                     st["last_bandit"] = dict(tgt)
                     st["min_sep_m"] = min(float(st.get("min_sep_m", 99999.0)), tgt["range_m"])
-                    if not st.get("merged") and tgt["range_m"] < 950.0:
+                    if not st.get("merged") and tgt["range_m"] < 1050.0:
                         st["merged"] = True
                         st["merge_t"] = now_s
                         self.log(f"{callsign} WVR merge at t={now_s:.1f}s (sep={tgt['range_m']:.0f}m)")
-                elif st.get("last_bandit") is not None and (now_s - float(st["last_bandit"]["t_obs"])) <= 7.0:
+                elif st.get("last_bandit") is not None and (now_s - float(st["last_bandit"]["t_obs"])) <= 8.0:
                     lb = st["last_bandit"]
                     dt_e = now_s - float(lb["t_obs"])
                     c_la = max(math.cos(lb["lat"]), 1e-6)
@@ -3041,65 +3088,73 @@ class LiveSimulation:
                         "alt": ealt,
                         "vel": lb["vel"],
                     }
-                if not st.get("merged") and now_s >= float(params.get("merge_fallback_s", 8.8)):
+                if not st.get("merged") and now_s >= float(params.get("merge_fallback_s", 9.5)):
                     st["merged"] = True
                     st["merge_t"] = now_s
 
-                # Reactive flares: legal RWR threat OR bandit inside close rear hemisphere
-                threatened = False
+                # Reactive flares: incoming missile, RWR lock/seeker, or defensive 6-o'clock bandit
+                threatened = incoming_missile
                 for e_idx in st.get("esm_payloads", ()):
                     for c in agent.contacts(e_idx):
                         assert getattr(c, "truth", 0) == 0, "Agent ESM contact leaked referee truth!"
                         if c.warning or c.mode in (EmitterMode.LOCK, EmitterMode.SEEKER, EmitterMode.ILLUMINATION):
                             threatened = True
-                if tgt is not None and st.get("merged") and tgt["range_m"] < 3500.0:
+                if tgt is not None and st.get("merged") and tgt["range_m"] < 3200.0:
                     dn_t, de_t = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), tgt["lat"], tgt["lon"])
-                    if abs(_wrap_angle_rad(math.atan2(de_t, dn_t) - psi)) > math.radians(105.0):
+                    if abs(_wrap_angle_rad(math.atan2(de_t, dn_t) - psi)) > math.radians(110.0):
                         threatened = True
-                if threatened and (now_s - float(st.get("last_cm_s", -99.0))) >= 1.2:
+                if threatened and (now_s - float(st.get("last_cm_s", -99.0))) >= 1.4:
                     if self._safe_dispense(agent, "flare", allow_fallback=False) is not None:
                         st["last_cm_s"] = now_s
                         st["cm_dispensed"] = int(st.get("cm_dispensed", 0)) + 1
 
-                # Flight control: Pre-merge head-on intercept vs Post-merge 3-D high-G ACM pursuit
+                # Flight control: Pre-merge tactical offset setup vs Post-merge corner-speed 3-D BFM pursuit
                 if not st.get("merged"):
                     if tgt is not None:
                         dn, de = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), tgt["lat"], tgt["lon"])
                         brg = math.atan2(de, dn)
-                        lat_off = math.atan2(170.0 * turn_sign, max(tgt["range_m"], 400.0))
+                        lat_off = math.atan2(220.0 * turn_sign, max(tgt["range_m"], 450.0))
                         agent.submit_hsa(
                             heading_rad=_wrap_angle_rad(brg + lat_off),
-                            speed=245.0,
+                            speed=235.0,
                             speed_reference=SpeedReference.TRUE_AIRSPEED,
-                            altitude_m=max(2500.0, tgt["alt"] + 75.0 * turn_sign),
+                            altitude_m=max(2600.0, tgt["alt"] + 120.0 * turn_sign),
                             altitude_reference=AltitudeReference.MSL,
                         )
                     else:
                         agent.submit_hsa(
                             heading_rad=_wrap_angle_rad(math.radians(meta["initial_heading_deg"])),
-                            speed=245.0,
+                            speed=235.0,
                             speed_reference=SpeedReference.TRUE_AIRSPEED,
                             altitude_m=float(params.get("combat_altitude_m", meta["initial_altitude_m"])),
                             altitude_reference=AltitudeReference.MSL,
                         )
                 else:
-                    if alt < 1900.0 or (alt < 2700.0 and theta < math.radians(-22.0)):
-                        # Hard-deck safety pull-up
-                        p_cmd = max(-2.8, min(2.8, -2.6 * phi))
-                        nz_cmd = 5.5 if abs(phi) < math.radians(35.0) else 2.0
+                    if alt < 2000.0 or (alt < 2900.0 and theta < math.radians(-20.0)):
+                        p_cmd = max(-3.0, min(3.0, -2.8 * phi))
+                        nz_cmd = 6.2 if abs(phi) < math.radians(38.0) else 2.2
                         agent.submit(Level.ACCELERATION, load_factor_g=nz_cmd, roll_rate_rad_s=p_cmd, throttle=1.0)
                     elif tgt is not None:
-                        lead_t = min(1.7, tgt["range_m"] / 380.0)
+                        st["last_tgt_seen_s"] = now_s
+                        # Lead pursuit inside WEZ (< 2200 m), pure/lag high-low yo-yo outside to manage corner energy
+                        lead_t = min(1.35, tgt["range_m"] / 520.0) if tgt["range_m"] < 2600.0 else min(1.8, tgt["range_m"] / 420.0)
                         c_la = max(math.cos(tgt["lat"]), 1e-6)
                         t_la = tgt["lat"] + (tgt["vel"][0] * lead_t) / _EARTH_MEAN_R
                         t_lo = tgt["lon"] + (tgt["vel"][1] * lead_t) / (_EARTH_MEAN_R * c_la)
                         t_alt = tgt["alt"] - tgt["vel"][2] * lead_t
-                        # High/Low Yo-Yo energy-angle trade
-                        if tas > 220.0 and alt < 5800.0:
-                            t_alt += 450.0
-                        elif tas < 185.0 and alt > 2400.0:
-                            t_alt -= 580.0
-                        t_alt = max(2200.0, min(6800.0, t_alt))
+
+                        # Energy-conscious Yo-Yo only when off-boresight is large (never pull nose off an in-plane WEZ shot!)
+                        dn0, de0 = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), t_la, t_lo)
+                        dd0 = alt - t_alt
+                        dmag0 = max(1.0, math.sqrt(dn0 * dn0 + de0 * de0 + dd0 * dd0))
+                        bx0, _, _ = _ned_to_body(phi, theta, psi, dn0 / dmag0, de0 / dmag0, dd0 / dmag0)
+                        ang_raw = math.acos(max(-1.0, min(1.0, bx0)))
+                        if ang_raw > math.radians(38.0):
+                            if tas > 238.0 and alt < 6000.0:
+                                t_alt += 360.0
+                            elif tas < 180.0 and alt > 2600.0:
+                                t_alt -= 420.0
+                        t_alt = max(2300.0, min(6800.0, t_alt))
 
                         dn, de = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), t_la, t_lo)
                         dd = alt - t_alt
@@ -3107,78 +3162,115 @@ class LiveSimulation:
                         bx, by, bz = _ned_to_body(phi, theta, psi, dn / dmag, de / dmag, dd / dmag)
                         ang_off = math.acos(max(-1.0, min(1.0, bx)))
 
-                        if ang_off > math.radians(10.0):
-                            _, gy, gz = _ned_to_body(phi, theta, psi, 0.0, 0.0, -0.22)
+                        if ang_off > math.radians(7.0):
+                            _, gy, gz = _ned_to_body(phi, theta, psi, 0.0, 0.0, -0.18)
                             roll_err = math.atan2(by + gy, -(bz + gz))
                         else:
-                            roll_err = max(-0.8, min(0.8, 1.5 * by - 0.8 * phi))
-                        p_cmd = max(-3.0, min(3.0, 2.8 * roll_err))
+                            roll_err = max(-0.8, min(0.8, 1.8 * by - 0.7 * phi))
+                        p_cmd = max(-3.4, min(3.4, 3.2 * roll_err))
 
-                        # Energy-preserving G envelope: sustain crisp corner speed while pulling 4-7 G!
-                        if tas >= 210.0:
-                            max_g = 6.8
-                        elif tas >= 185.0:
-                            max_g = 5.2
+                        # Corner-speed sustained G envelope (F-16C/Su-27S rate fighters & F/A-18C/MiG-29A nose-authority)
+                        if tas >= 215.0:
+                            max_g = 7.6
+                        elif tas >= 190.0:
+                            max_g = 5.8
                         elif tas >= 165.0:
-                            max_g = 3.2
+                            max_g = 3.6
                         else:
-                            max_g = 1.6
+                            max_g = 1.9
 
-                        if abs(roll_err) < math.radians(55.0):
-                            nz_cmd = max(1.1, min(max_g, 1.0 + 6.5 * ang_off))
+                        if abs(roll_err) < math.radians(50.0):
+                            nz_cmd = max(1.1, min(max_g, 1.0 + 7.2 * ang_off))
                         elif abs(roll_err) < math.radians(95.0):
-                            nz_cmd = max(1.0, min(min(max_g, 3.6), 1.0 + 2.4 * ang_off))
+                            nz_cmd = max(1.0, min(min(max_g, 3.8), 1.0 + 2.6 * ang_off))
                         else:
-                            nz_cmd = 1.1
-                        thr = 1.0 if tas < 265.0 else 0.78
+                            nz_cmd = 1.0
+                        thr = 1.0 if tas < 260.0 else 0.72
                         agent.submit(Level.ACCELERATION, load_factor_g=nz_cmd, roll_rate_rad_s=p_cmd, throttle=thr)
                     else:
-                        des_bank = turn_sign * math.radians(74.0)
-                        p_cmd = max(-2.8, min(2.8, 2.5 * _wrap_angle_rad(des_bank - phi)))
-                        nz_cmd = 5.0 if tas > 195.0 else (3.4 if tas > 170.0 else 1.8)
-                        agent.submit(Level.ACCELERATION, load_factor_g=nz_cmd, roll_rate_rad_s=p_cmd, throttle=1.0)
+                        t_no_tgt = now_s - float(st.get("last_tgt_seen_s", st.get("merge_t", now_s)))
+                        if t_no_tgt >= 6.0:
+                            # Area clear / victory CAP orbit at safe combat altitude and cruise energy
+                            cap_hdg = _wrap_angle_rad(psi + turn_sign * math.radians(18.0))
+                            agent.submit_hsa(
+                                heading_rad=cap_hdg,
+                                speed=235.0,
+                                speed_reference=SpeedReference.TRUE_AIRSPEED,
+                                altitude_m=float(params.get("combat_altitude_m", meta["initial_altitude_m"])),
+                                altitude_reference=AltitudeReference.MSL,
+                            )
+                        else:
+                            des_bank = turn_sign * math.radians(52.0)
+                            p_cmd = max(-2.6, min(2.6, 2.2 * _wrap_angle_rad(des_bank - phi)))
+                            nz_cmd = 2.6 if tas > 205.0 else 1.2
+                            agent.submit(Level.ACCELERATION, load_factor_g=nz_cmd, roll_rate_rad_s=p_cmd, throttle=1.0)
 
-                    # Real Fox-2 Launch Gate (AIM-9X / R-73 on legal radar or Link-16 track)
-                    weapon_store = str(params.get("weapon_store", "") or "")
-                    max_shots = int(params.get("max_shots", 3))
-                    engage_range = float(params.get("engage_range_m", 6000.0))
+                # WEZ-Validated Fox-2 Launch Gate (AIM-9X / R-73 / PL-10) & 20/30mm Internal Gun Tracking Bursts
+                weapon_store = str(params.get("wvr_weapon_store") or params.get("weapon_store") or "")
+                wvr_shots_key = "wvr_shots" if st.get("wvr_engaged") else "shots"
+                max_shots = int(params.get("wvr_max_shots", 2)) if st.get("wvr_engaged") else int(params.get("max_shots", 4))
+                engage_range = min(6500.0, float(params.get("wvr_engage_range_m", 5600.0 if st.get("wvr_engaged") else params.get("engage_range_m", 5200.0))))
+                if tgt is not None:
+                    dn, de = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), tgt["lat"], tgt["lon"])
+                    dd = alt - tgt["alt"]
+                    dmag = max(1.0, math.sqrt(dn * dn + de * de + dd * dd))
+                    bx, _, _ = _ned_to_body(phi, theta, psi, dn / dmag, de / dmag, dd / dmag)
+                    off_bore = math.acos(max(-1.0, min(1.0, bx)))
+                    # Compute target aspect (dot of LOS with target velocity: +1 = chasing target tail, -1 = pure head-on)
+                    tvx, tvy, tvz = tgt["vel"]
+                    tv_mag = max(1.0, math.sqrt(tvx * tvx + tvy * tvy + tvz * tvz))
+                    tail_aspect = (dn * tvx + de * tvy + dd * tvz) / (dmag * tv_mag)
+
+                    # 20 mm / 30 mm internal gun burst inside 900 m & 7.5 deg lead cone
+                    gun_name = st.get("gun_payload")
+                    if (
+                        gun_name is not None
+                        and st.get("merged")
+                        and 160.0 <= tgt["range_m"] <= 920.0
+                        and off_bore <= math.radians(7.5)
+                        and (now_s - float(st.get("last_gun_s", -99.0))) >= 2.2
+                    ):
+                        try:
+                            agent.fire_gun(gun_name, rounds=45)
+                            st["last_gun_s"] = now_s
+                            self.log(f"{callsign} Guns ({gun_name}) burst at {tgt['range_m']:.0f}m (off={math.degrees(off_bore):.1f}deg)")
+                        except Exception:
+                            pass
+
+                    # Fox-2 High-Pk WEZ gate: NEVER waste missiles on impossible <1100 m pure head-on crossing passes!
+                    good_aspect = (tail_aspect > -0.25) or (tgt["range_m"] >= 1650.0)
+                    min_fox2_rng = 850.0 if tail_aspect > 0.25 else 1350.0
                     if (
                         weapon_store
-                        and now_s >= 9.0
-                        and tgt is not None
                         and tgt["kind"] in ("radar", "link")
-                        and st["shots"] < max_shots
-                        and (now_s - float(st.get("last_shot_s", -99.0))) >= 5.5
-                        and 500.0 <= tgt["range_m"] <= engage_range
+                        and int(st.get(wvr_shots_key, 0)) < max_shots
+                        and (now_s - float(st.get("last_shot_s", -99.0))) >= 4.5
+                        and min_fox2_rng <= tgt["range_m"] <= engage_range
+                        and good_aspect
+                        and off_bore <= math.radians(46.0)
                     ):
-                        dn, de = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), tgt["lat"], tgt["lon"])
-                        dd = alt - tgt["alt"]
-                        dmag = max(1.0, math.sqrt(dn * dn + de * de + dd * dd))
-                        bx, _, _ = _ned_to_body(phi, theta, psi, dn / dmag, de / dmag, dd / dmag)
-                        off_bore = math.acos(max(-1.0, min(1.0, bx)))
-                        if off_bore <= math.radians(32.0):
-                            st_idx = st.get("stores_payload")
-                            if st_idx is not None and agent.payloads[st_idx].state == PayloadState.OPERATE:
-                                tid = (
-                                    agent.designate(r_idx, tgt["trk"].id)
-                                    if tgt["kind"] == "radar" and r_idx is not None
-                                    else agent.designate_link(tgt["lt"].source, tgt["lt"].payload, tgt["lt"].track)
-                                )
-                                if tid:
-                                    try:
-                                        agent.strike(store=weapon_store, quantity=1, target=tid, consent=False)
-                                        st["shots"] += 1
-                                        st["last_shot_s"] = now_s
-                                        self.log(
-                                            f"{callsign} Fox-2 ({weapon_store}) via {tgt['kind']} at {tgt['range_m']:.0f}m"
-                                        )
-                                    except Exception:
-                                        pass
+                        st_idx = st.get("stores_payload")
+                        if st_idx is not None and agent.payloads[st_idx].state == PayloadState.OPERATE:
+                            tid = (
+                                agent.designate(r_idx, tgt["trk"].id)
+                                if tgt["kind"] == "radar" and r_idx is not None
+                                else agent.designate_link(tgt["lt"].source, tgt["lt"].payload, tgt["lt"].track)
+                            )
+                            if tid:
+                                try:
+                                    agent.strike(store=weapon_store, quantity=1, target=tid, consent=False)
+                                    st[wvr_shots_key] = int(st.get(wvr_shots_key, 0)) + 1
+                                    st["last_shot_s"] = now_s
+                                    self.log(
+                                        f"{callsign} Fox-2 ({weapon_store}) via {tgt['kind']} at {tgt['range_m']:.0f}m (off={math.degrees(off_bore):.0f}deg)"
+                                    )
+                                except Exception:
+                                    pass
             except Exception:
                 pass
             return
 
-        # 6. BVR Tactical AI (legal radar + Link-16 picture -> commit -> Fox-3 -> F-pole crank -> defensive notch)
+        # 6. BVR Tactical AI (target sorting -> supersonic lofted Fox-3 -> 48 deg F-pole crank -> bounded MAR notch -> recommit -> WVR)
         if beh == "bvr_patrol":
             try:
                 own = agent.ownship()
@@ -3189,35 +3281,53 @@ class LiveSimulation:
 
                 friendlies = _build_friendly_positions(agent, own, now_s, max_age_s=6.0)
                 bandits = []
+                incoming_missiles = []
                 if r_idx is not None and st.get("radar_ready"):
                     for trk in agent.amti_tracks(r_idx):
                         assert getattr(trk, "truth", 0) == 0, "Agent track leaked referee truth!"
-                        if _is_near_friendly(float(trk.latitude_rad), float(trk.longitude_rad), float(trk.height_m), friendlies, 3500.0):
-                            continue
+                        vx, vy, vz = float(trk.velocity_ned_ms[0]), float(trk.velocity_ned_ms[1]), float(trk.velocity_ned_ms[2])
+                        t_spd = math.sqrt(vx * vx + vy * vy + vz * vz)
                         dn, de = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), float(trk.latitude_rad), float(trk.longitude_rad))
+                        rng_m = float(trk.range_m)
                         brg = math.atan2(de, dn)
+                        if t_spd > 460.0:
+                            # Separate in-flight supersonic missiles from fighter bandits!
+                            closing = -(dn * vx + de * vy) / max(math.hypot(dn, de), 1.0)
+                            if closing > 200.0 and rng_m < 22000.0:
+                                incoming_missiles.append({"range_m": rng_m, "brg": brg})
+                            continue
+                        if t_spd < 65.0:
+                            # Ignore slow chaff/clutter returns
+                            continue
+                        if _is_near_friendly(float(trk.latitude_rad), float(trk.longitude_rad), float(trk.height_m), friendlies, 3000.0):
+                            continue
                         bandits.append({
                             "kind": "radar",
                             "trk": trk,
-                            "range_m": float(trk.range_m),
+                            "range_m": rng_m,
                             "brg": brg,
                             "ata": _wrap_angle_rad(brg - psi),
                             "alt_m": float(trk.height_m),
                             "lat": float(trk.latitude_rad),
                             "lon": float(trk.longitude_rad),
+                            "vel": (vx, vy, vz),
                         })
                 for lt in agent.link_tracks():
                     assert getattr(lt, "truth", 0) == 0, "Agent link track leaked referee truth!"
-                    if now_s - float(lt.received_s) > 12.0:
+                    if now_s - float(lt.received_s) > 8.0 or now_s - float(lt.time_s) > 6.5:
                         continue
-                    dt_l = max(0.0, min(6.0, now_s - float(lt.time_s)))
+                    vx, vy, vz = float(lt.velocity_ned_ms[0]), float(lt.velocity_ned_ms[1]), float(lt.velocity_ned_ms[2])
+                    l_spd = math.sqrt(vx * vx + vy * vy + vz * vz)
+                    if l_spd > 460.0 or l_spd < 65.0:
+                        continue
+                    dt_l = max(0.0, min(5.0, now_s - float(lt.time_s)))
                     c_la = max(math.cos(float(lt.latitude_rad)), 1e-6)
-                    lla = float(lt.latitude_rad) + (float(lt.velocity_ned_ms[0]) * dt_l) / _EARTH_MEAN_R
-                    llo = float(lt.longitude_rad) + (float(lt.velocity_ned_ms[1]) * dt_l) / (_EARTH_MEAN_R * c_la)
-                    lalt = float(lt.height_m) - float(lt.velocity_ned_ms[2]) * dt_l
-                    if _is_near_friendly(lla, llo, lalt, friendlies, 3500.0):
+                    lla = float(lt.latitude_rad) + (vx * dt_l) / _EARTH_MEAN_R
+                    llo = float(lt.longitude_rad) + (vy * dt_l) / (_EARTH_MEAN_R * c_la)
+                    lalt = float(lt.height_m) - vz * dt_l
+                    if _is_near_friendly(lla, llo, lalt, friendlies, 3000.0):
                         continue
-                    if any(math.hypot(*_ne_offset_m(b["lat"], b["lon"], lla, llo)) < 3000.0 for b in bandits):
+                    if any(math.hypot(*_ne_offset_m(b["lat"], b["lon"], lla, llo)) < 2500.0 for b in bandits):
                         continue
                     dn, de = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), lla, llo)
                     rng_m = math.sqrt(dn * dn + de * de + (lalt - alt) ** 2)
@@ -3231,6 +3341,7 @@ class LiveSimulation:
                         "alt_m": lalt,
                         "lat": lla,
                         "lon": llo,
+                        "vel": (vx, vy, vz),
                     })
 
                 rwr_spike = False
@@ -3249,16 +3360,28 @@ class LiveSimulation:
                                 threat_brg = _wrap_angle_rad(psi + float(c.azimuth_rad))
 
                 if is_ew:
-                    base_h = float(params.get("patrol_heading_deg", meta["initial_heading_deg"]))
-                    weave_hdg = math.radians(base_h + 38.0 * math.sin(0.10 * now_s))
+                    # Real Stand-Off Jamming (SOJ) North-South racetrack orbit ~48 km behind the front line
+                    anchor_lat = math.radians(float(params.get("orbit_lat_deg", meta["initial_latitude_deg"])))
+                    anchor_lon = math.radians(float(params.get("orbit_lon_deg", meta["initial_longitude_deg"])))
+                    dn_a, de_a = _ne_offset_m(anchor_lat, anchor_lon, float(own.latitude_rad), float(own.longitude_rad))
+                    leg_dir = float(st.get("ew_leg_dir", 1.0))
+                    if dn_a > 9000.0:
+                        leg_dir = -1.0
+                    elif dn_a < -9000.0:
+                        leg_dir = 1.0
+                    st["ew_leg_dir"] = leg_dir
+                    # Gentle east/west corridor correction to hold anchor_lon while orbiting N-S
+                    tgt_n = leg_dir * 12000.0 - dn_a
+                    tgt_e = -de_a
+                    orb_hdg = math.atan2(tgt_e, tgt_n)
                     agent.submit_hsa(
-                        heading_rad=_wrap_angle_rad(weave_hdg),
-                        speed=float(params.get("patrol_speed_ms", 260.0)),
+                        heading_rad=_wrap_angle_rad(orb_hdg),
+                        speed=float(params.get("patrol_speed_ms", 255.0)),
                         speed_reference=SpeedReference.TRUE_AIRSPEED,
                         altitude_m=float(params.get("patrol_altitude_m", 9800.0)),
                         altitude_reference=AltitudeReference.MSL,
                     )
-                    if rwr_spike and (now_s - float(st.get("last_cm_s", -99.0))) >= 2.0:
+                    if (rwr_seeker or incoming_missiles) and (now_s - float(st.get("last_cm_s", -99.0))) >= 1.8:
                         if self._safe_dispense(agent, "chaff", allow_fallback=True) is not None:
                             st["last_cm_s"] = now_s
                             st["cm_dispensed"] = int(st.get("cm_dispensed", 0)) + 1
@@ -3266,66 +3389,99 @@ class LiveSimulation:
 
                 bandits.sort(key=lambda b: b["range_m"])
                 nearest = bandits[0] if bandits else None
-                mar_m = float(params.get("mar_range_m", 28000.0))
-                crank_mag_rad = math.radians(max(35.0, min(60.0, abs(float(params.get("crank_deg", 50.0))))))
+
+                # Transition cleanly into 3-D WVR dogfight if any fresh fighter bandit closes inside 10.5 km!
+                if nearest is not None and nearest["range_m"] < 10500.0 and (
+                    nearest["kind"] == "radar" or nearest["range_m"] < 8000.0
+                ):
+                    st["wvr_engaged"] = True
+                    st["merged"] = nearest["range_m"] < 2500.0
+                    st["acm_radar_set"] = False
+                    self.log(f"{callsign} transitioning BVR -> WVR ACM at {nearest['range_m']/1000.0:.1f}km")
+                    return
+
+                # Target sorting across flight pairs: Lead (-1) takes Northern/nearest, Wingman (-2) takes Southern/2nd
+                sorted_lat = sorted(bandits, key=lambda b: b["lat"], reverse=True)
+                if len(sorted_lat) >= 2 and callsign.endswith("-2"):
+                    assigned = sorted_lat[-1]
+                elif sorted_lat:
+                    assigned = sorted_lat[0]
+                else:
+                    assigned = None
+
+                mar_m = float(params.get("mar_range_m", 24000.0))
+                crank_mag_rad = math.radians(max(38.0, min(56.0, abs(float(params.get("crank_deg", 48.0))))))
                 crank_sign = float(st.get("crank_sign", 1.0))
 
-                # Tactical state transitions: commit -> crank (post-launch) -> defensive notch -> re-commit
+                # Bounded tactical state machine: commit -> crank (post-launch) -> smart defensive notch -> recommit!
                 phase = str(st.get("bvr_phase", "commit"))
-                if rwr_seeker or (nearest is not None and nearest["range_m"] < mar_m and st["shots"] > 0):
+                notch_cd_until = float(st.get("notch_cooldown_until", 0.0))
+                missile_threat = rwr_seeker or bool(incoming_missiles)
+                if missile_threat and now_s >= notch_cd_until:
                     if phase != "notch":
                         st["bvr_phase"] = "notch"
-                        st["bvr_phase_until"] = now_s + 9.0
+                        st["bvr_phase_until"] = now_s + 9.5
+                        st["notch_cooldown_until"] = now_s + 22.0
                         st["notch_count"] = int(st.get("notch_count", 0)) + 1
                         phase = "notch"
+                        self.log(f"{callsign} defensive notch + chaff against incoming Fox-3")
+                elif phase == "crank" and nearest is not None and nearest["range_m"] < mar_m and now_s >= notch_cd_until and st["shots"] >= 2:
+                    st["bvr_phase"] = "notch"
+                    st["bvr_phase_until"] = now_s + 8.5
+                    st["notch_cooldown_until"] = now_s + 22.0
+                    phase = "notch"
                 elif phase in ("crank", "notch") and now_s >= float(st.get("bvr_phase_until", 0.0)):
                     st["bvr_phase"] = "commit"
                     phase = "commit"
 
                 if phase == "notch":
-                    base_brg = threat_brg if threat_brg is not None else (
-                        nearest["brg"] if nearest is not None else math.radians(float(params.get("patrol_heading_deg", meta["initial_heading_deg"])))
+                    base_brg = (
+                        incoming_missiles[0]["brg"] if incoming_missiles
+                        else (threat_brg if threat_brg is not None else (
+                            nearest["brg"] if nearest is not None
+                            else math.radians(float(params.get("patrol_heading_deg", meta["initial_heading_deg"])))
+                        ))
                     )
-                    notch_hdg = _wrap_angle_rad(base_brg + crank_sign * math.radians(102.0))
-                    notch_alt = max(6500.0, alt - 1200.0)
+                    notch_hdg = _wrap_angle_rad(base_brg + crank_sign * math.radians(98.0))
+                    notch_alt = max(6800.0, alt - 1400.0)
                     agent.submit_hsa(
                         heading_rad=notch_hdg,
-                        speed=335.0,
+                        speed=350.0,
                         speed_reference=SpeedReference.TRUE_AIRSPEED,
                         altitude_m=notch_alt,
                         altitude_reference=AltitudeReference.MSL,
                     )
-                    if (now_s - float(st.get("last_cm_s", -99.0))) >= 1.5:
+                    if (now_s - float(st.get("last_cm_s", -99.0))) >= 2.2:
                         if self._safe_dispense(agent, "chaff", allow_fallback=True) is not None:
                             st["last_cm_s"] = now_s
                             st["cm_dispensed"] = int(st.get("cm_dispensed", 0)) + 1
-                elif phase == "crank" and nearest is not None:
-                    crank_hdg = _wrap_angle_rad(nearest["brg"] + crank_sign * crank_mag_rad)
-                    crank_alt = max(9500.0, min(13200.0, nearest["alt_m"] + 400.0 * crank_sign))
+                elif phase == "crank" and assigned is not None:
+                    crank_hdg = _wrap_angle_rad(assigned["brg"] + crank_sign * crank_mag_rad)
+                    crank_alt = max(10200.0, min(13200.0, assigned["alt_m"] + 500.0))
                     agent.submit_hsa(
                         heading_rad=crank_hdg,
-                        speed=325.0,
+                        speed=345.0,
                         speed_reference=SpeedReference.TRUE_AIRSPEED,
                         altitude_m=crank_alt,
                         altitude_reference=AltitudeReference.MSL,
                     )
-                    des_az = max(-math.radians(48.0), min(math.radians(48.0), nearest["ata"]))
-                    if r_idx is not None and st.get("radar_ready") and abs(des_az - float(st.get("last_radar_az", 0.0))) > math.radians(12.0):
+                    des_az = max(-math.radians(50.0), min(math.radians(50.0), assigned["ata"]))
+                    if r_idx is not None and st.get("radar_ready") and abs(des_az - float(st.get("last_radar_az", 0.0))) > math.radians(10.0):
                         agent.amti_search(
                             r_idx,
                             AmtiMode.TRACK_WHILE_SCAN,
                             azimuth_centre_rad=des_az,
-                            azimuth_half_width_rad=math.radians(35.0),
+                            azimuth_half_width_rad=math.radians(38.0),
                             bars=4,
                             range_scale_m=150000.0,
                         )
                         st["last_radar_az"] = des_az
-                elif nearest is not None:
-                    tgt = bandits[1] if (callsign.endswith("-2") and len(bandits) >= 2 and bandits[1]["range_m"] < 75000.0) else nearest
-                    des_alt = max(9800.0, min(13500.0, tgt["alt_m"] + 500.0))
+                elif assigned is not None:
+                    # Commit hot supersonic with altitude advantage (and brief climb loft just prior to Fox-3 launch)
+                    des_alt = max(10800.0, min(13600.0, assigned["alt_m"] + 750.0))
                     agent.submit_hsa(
-                        heading_rad=_wrap_angle_rad(tgt["brg"]),
-                        speed=335.0,
+                        heading_rad=_wrap_angle_rad(assigned["brg"]),
+                        speed=355.0,
                         speed_reference=SpeedReference.TRUE_AIRSPEED,
                         altitude_m=des_alt,
                         altitude_reference=AltitudeReference.MSL,
@@ -3335,44 +3491,44 @@ class LiveSimulation:
                             r_idx,
                             AmtiMode.TRACK_WHILE_SCAN,
                             azimuth_centre_rad=0.0,
-                            azimuth_half_width_rad=math.radians(40.0),
+                            azimuth_half_width_rad=math.radians(42.0),
                             bars=4,
                             range_scale_m=150000.0,
                         )
                         st["last_radar_az"] = 0.0
 
-                # Fox-3 launch gate (own radar OR AWACS Link-16 track, stores OPERATE, legal consent=False)
-                engage_range = float(params.get("engage_range_m", 68000.0))
+                # Realistic Fox-3 R_pi & NEZ launch discipline (opening shot <= 48 km, follow-up NEZ <= 34 km!)
+                engage_range = float(params.get("engage_range_m", 48000.0))
                 weapon_store = str(params.get("weapon_store", "") or "")
-                max_shots = int(params.get("max_shots", 3))
-                shot_interval_s = float(params.get("shot_interval_s", 8.5))
+                max_shots = int(params.get("max_shots", 4))
+                shot_interval_s = float(params.get("shot_interval_s", 14.0))
+                eff_max_range = engage_range if st["shots"] == 0 else min(engage_range, 36000.0)
                 if (
                     engage_range > 0.0
                     and weapon_store
-                    and nearest is not None
+                    and assigned is not None
                     and phase != "notch"
                     and st["shots"] < max_shots
                     and (now_s - float(st.get("last_shot_s", -99.0))) >= shot_interval_s
                 ):
-                    tgt = bandits[1] if (callsign.endswith("-2") and len(bandits) >= 2 and bandits[1]["range_m"] <= engage_range) else nearest
-                    if 8000.0 < tgt["range_m"] <= engage_range and abs(tgt["ata"]) <= math.radians(52.0):
+                    if 9000.0 < assigned["range_m"] <= eff_max_range and abs(assigned["ata"]) <= math.radians(42.0):
                         st_idx = st.get("stores_payload")
                         if st_idx is not None and agent.payloads[st_idx].state == PayloadState.OPERATE:
                             tid = (
-                                agent.designate(r_idx, tgt["trk"].id)
-                                if tgt["kind"] == "radar" and r_idx is not None
-                                else agent.designate_link(tgt["lt"].source, tgt["lt"].payload, tgt["lt"].track)
+                                agent.designate(r_idx, assigned["trk"].id)
+                                if assigned["kind"] == "radar" and r_idx is not None
+                                else agent.designate_link(assigned["lt"].source, assigned["lt"].payload, assigned["lt"].track)
                             )
                             if tid:
                                 agent.strike(store=weapon_store, quantity=1, target=tid, consent=False)
                                 st["shots"] += 1
                                 st["last_shot_s"] = now_s
                                 st["bvr_phase"] = "crank"
-                                st["bvr_phase_until"] = now_s + 9.5
+                                st["bvr_phase_until"] = now_s + 11.0
                                 st["crank_sign"] = -crank_sign
                                 st["crank_count"] = int(st.get("crank_count", 0)) + 1
                                 self.log(
-                                    f"{callsign} Fox-3 ({weapon_store}) via {tgt['kind']} at {tgt['range_m']/1000.0:.1f}km"
+                                    f"{callsign} Fox-3 ({weapon_store}) via {assigned['kind']} at {assigned['range_m']/1000.0:.1f}km"
                                 )
             except Exception:
                 pass
@@ -3528,6 +3684,19 @@ class LiveSimulation:
                 hdg_rad = float(cst.steady_heading_rad)
                 spd_ms = float(cst.steady_speed_ms)
                 vel_ned_ms = [spd_ms * math.cos(hdg_rad), spd_ms * math.sin(hdg_rad), 0.0]
+            hdg_rad = float(cst.steady_heading_rad)
+            spd_ms = float(cst.steady_speed_ms)
+            env_state = getattr(self, "_env", None)
+            amb_w_spd = float(getattr(env_state, "wind_speed_ms", 0.0) or 0.0) if env_state is not None else 0.0
+            amb_w_deg = float(getattr(env_state, "wind_direction_deg", 0.0) or 0.0) if env_state is not None else 0.0
+            w_from_rad = math.radians(amb_w_deg)
+            amb_n = -amb_w_spd * math.cos(w_from_rad)
+            amb_e = -amb_w_spd * math.sin(w_from_rad)
+            wod_n = amb_n - vel_ned_ms[0]
+            wod_e = amb_e - vel_ned_ms[1]
+            c_h, s_h = math.cos(hdg_rad), math.sin(hdg_rad)
+            wod_head = -(wod_n * c_h + wod_e * s_h)
+            wod_cross = -(-wod_n * s_h + wod_e * c_h)
             c_rows.append(
                 {
                     "id": int(cst.id),
@@ -3538,10 +3707,16 @@ class LiveSimulation:
                     "roll_rad": float(cst.roll_rad),
                     "pitch_rad": float(cst.pitch_rad),
                     "yaw_rad": float(cst.yaw_rad),
-                    "steady_heading_rad": float(cst.steady_heading_rad),
-                    "speed_ms": float(cst.steady_speed_ms),
+                    "steady_heading_rad": hdg_rad,
+                    "speed_ms": spd_ms,
                     "vel_ned_ms": vel_ned_ms,
                     "sea_state": int(cst.sea_state),
+                    "significant_wave_height_m": float(getattr(cst, "significant_wave_height_m", 0.0)),
+                    "foul_deck": bool(getattr(cst, "foul_deck", False)),
+                    "wind_speed_ms": amb_w_spd,
+                    "wind_from_deg": amb_w_deg,
+                    "wod_head_ms": wod_head,
+                    "wod_cross_ms": wod_cross,
                     "deck_height_msl_m": float(cst.deck_height_msl_m),
                     "angled_deck_deg": float(cst.angled_deck_deg),
                     "pos_ecef": [float(v) for v in cst.position_ecef],

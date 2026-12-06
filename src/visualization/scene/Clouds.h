@@ -143,6 +143,25 @@ public:
     void setEntityCloudClearance(const EntityCloudClearance& clearance) noexcept { entityClearance_ = clearance; }
     const EntityCloudClearance& entityCloudClearance() const noexcept { return entityClearance_; }
 
+    /// Live aircraft carriers rendered directly on the 3-D FFT ocean surface (shadows + wave-conforming wake).
+    static constexpr std::size_t kMaxOceanCarriers = 4;
+    struct OceanCarrier {
+        vsg::dvec3 posEcef{0.0, 0.0, 0.0};
+        vsg::dvec3 fwdEcef{1.0, 0.0, 0.0};
+        vsg::dvec3 rightEcef{0.0, 1.0, 0.0};
+        double speedMs = 0.0;
+        double halfLengthM = 166.0;
+        double hullHalfBeamM = 20.4;
+        double deckHalfBeamM = 38.4;
+        double deckHeightM = 20.1;
+        double islandCenterX = -45.0;
+        double islandCenterY = 27.5;
+    };
+    void setOceanCarriers(const std::vector<OceanCarrier>& carriers) {
+        oceanCarrierCount_ = std::min(carriers.size(), kMaxOceanCarriers);
+        for (std::size_t i = 0; i < oceanCarrierCount_; ++i) oceanCarriers_[i] = carriers[i];
+    }
+
     /// Each frame: the camera (view and projection matrices, the eye in ECEF), the sun (towards it, ECEF), the
     /// ground's height under the eye, the simulation's time.
     void update(const vsg::dmat4& view, const vsg::dmat4& projection, const vsg::dvec3& eyeEcef, const vsg::EllipsoidModel& ellipsoid,
@@ -206,6 +225,8 @@ private:
     bool shoreValid_ = false;
     EntityCloudClearance entityClearance_;
     bool lastEntityClearEnabled_ = false;
+    std::array<OceanCarrier, kMaxOceanCarriers> oceanCarriers_{};
+    std::size_t oceanCarrierCount_ = 0;
 };
 
 } // namespace fsim::world

@@ -2214,6 +2214,11 @@ void World::setEnvironment(const sim::EnvironmentState& environment) {
     environment_ = environment;
     environment_.revision = appliedEnvironment_ == ~0ull ? 1 : appliedEnvironment_ + 1;
     if (publisher_) publisher_->setEnvironment(environment_);
+    if (carriers_) {
+        carriers_->setEnvironment(environment_.windDirectionDeg, environment_.windSpeedMs,
+                                  environment_.windGustMs, environment_.turbulence,
+                                  environment_.precipitation);
+    }
     for (auto& e : entries_) // (the air every altimeter reads, and a barometric altitude is flown in, from the next step: 4.20)
         if (e) {
             control::Altimeter a = e->host.altimeter();
@@ -3115,6 +3120,12 @@ private:
 
 effects::CarrierId World::addCarrier(const effects::CarrierSpec& spec) {
     if (!carriers_) carriers_ = std::make_shared<effects::CarrierFleet>();
+    if (environment_.windSpeedMs > 0.0 || environment_.windGustMs > 0.0 ||
+        environment_.turbulence > 0.0 || environment_.precipitation > 0.0) {
+        carriers_->setEnvironment(environment_.windDirectionDeg, environment_.windSpeedMs,
+                                  environment_.windGustMs, environment_.turbulence,
+                                  environment_.precipitation);
+    }
     const effects::CarrierId id = carriers_->addCarrier(spec);
     if (id != effects::kNoCarrier) {
         control::bindCarrierQuery(this, carriers_.get(), false);

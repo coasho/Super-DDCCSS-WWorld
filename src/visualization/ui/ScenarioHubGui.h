@@ -1,6 +1,7 @@
 #pragma once
 
 #include "visualization/ui/DebriefTimeline.h"
+#include "visualization/ui/RightDockLayout.h"
 #include "visualization/ui/ViewerControls.h"
 
 #include <vsg/all.h>
@@ -18,6 +19,9 @@ struct ImFont;
 struct ImGuiIO;
 
 namespace fsim::ui {
+
+class AvionicsMfdGui;
+class MissionGui;
 
 /// Multi-tier DPI-scaled Chinese & monospace code typography atlas handles for the Live Scenario Workbench.
 struct ProductFonts {
@@ -53,6 +57,83 @@ struct VehicleRosterRow {
     double mach = 0.0;
     std::string statusText;  ///< Short zh-CN flight/deck status
     bool alive = true;
+};
+
+/// Live aircraft carrier row with full 6-DOF naval hydrodynamics, WOD, catapult & arresting wire state.
+struct CarrierRosterRow {
+    std::uint32_t id = 0u;
+    std::string name;
+    std::string classLabelZh;
+    bool isStobar = false;
+    double speedMs = 0.0;
+    double headingDeg = 0.0;
+    double deckHeightM = 19.0;
+    double displacementTonnes = 65000.0;
+    double shaftPowerFrac = 0.5;
+    double rudderDeg = 0.0;
+    double yawRateDegS = 0.0;
+    double turnHeelDeg = 0.0;
+    double rollDeg = 0.0;
+    double pitchDeg = 0.0;
+    double heaveM = 0.0;
+    int seaState = 3;
+    double significantWaveHeightM = 1.25;
+    double wodHeadMs = 0.0;
+    double wodCrossMs = 0.0;
+    double windSpeedMs = 0.0;
+    double windFromDeg = 0.0;
+    bool foulDeck = false;
+    int activeCatapultCount = 0;
+    int totalCatapultCount = 0;
+    int engagedWireCount = 0;
+    int totalWireCount = 4;
+};
+
+/// Live aerial refueling rig snapshot rendered by the AerialRefuel right-dock widget.
+struct RefuelTelemetryRow {
+    std::string tankerCallsign;
+    std::string receiverCallsign;
+    bool isBoom = true;
+    bool deployed = false;
+    bool inContact = false;
+    double lengthM = 0.0;
+    double maxLengthM = 18.0;
+    double azDeg = 0.0;
+    double elDeg = 0.0;
+    double flowRateKgS = 0.0;
+    double transferredKg = 0.0;
+    double separationM = 0.0;
+};
+
+/// Live atmosphere, solar lighting, and focused-aircraft DEM terrain clearance snapshot.
+struct EnvTerrainSnapshot {
+    bool valid = false;
+    double seaLevelTempC = 15.0;
+    double seaLevelPressureHpa = 1013.25;
+    double windSpeedMs = 0.0;
+    double windFromDeg = 0.0;
+    double humidity = 0.4;
+    double cloudCover = 0.0;
+    double cloudBaseM = 2000.0;
+    double precipitation = 0.0;
+    int seaState = 3;
+    double solarLocalHours = 13.5;
+    double sunElevationDeg = 35.0;
+    bool hasFocusedAircraft = false;
+    std::string focusedCallsign;
+    double aircraftAltMslM = 0.0;
+    double terrainElevMslM = 0.0;
+    double clearanceAglM = 0.0;
+    double verticalSpeedMs = 0.0;
+    bool onGround = false;
+    bool tawsWarning = false;
+};
+
+/// Timestamped live runtime / event log line shown beside the bottom Entity Roster.
+struct RuntimeLogEntry {
+    double simTimeS = 0.0;
+    int level = 0; ///< 0=info, 1=warn, 2=error, 3=combat/event
+    std::string text;
 };
 
 /// One executable Python Live Scenario (`scenarios/<id>/main.py` or `scenario.py`) shared live between Humans and MCP.
@@ -312,6 +393,29 @@ public:
     /// Update the active vehicle roster displayed in Plan 2's bottom tray and left outline.
     void setActiveVehicleRoster(std::vector<VehicleRosterRow> rows, int selectedIndex);
 
+    /// Update active aircraft carriers shown in the bottom Entity Roster & CarrierDeck widget.
+    void setActiveCarriers(std::vector<CarrierRosterRow> carriers);
+
+    /// Update live aerial refueling telemetry rendered in the AerialRefuel widget.
+    void setAerialRefuelTelemetry(std::vector<RefuelTelemetryRow> rows);
+
+    /// Update live atmosphere & focused terrain-clearance telemetry rendered in the EnvTerrain widget.
+    void setEnvironmentTelemetry(EnvTerrainSnapshot env);
+
+    /// Bind inline widget providers (AvionicsMfdGui & MissionGui) hosted inside Plan-2's modular Right Dock.
+    void setRightDockProviders(const AvionicsMfdGui* avionics, const MissionGui* mission) noexcept {
+        avionicsProvider_ = avionics;
+        missionProvider_ = mission;
+    }
+
+    /// Modular Right Dock customizable Tab & Widget configuration (persisted via ViewerPrefs).
+    void setRightDockLayout(RightDockLayout layout);
+    const RightDockLayout& rightDockLayout() const noexcept { return rightDockLayout_; }
+
+    /// Append a line to the live runtime log pane docked beside the bottom Entity Roster.
+    void appendLogLine(double simTimeS, std::string text, int level = 0);
+    void clearRuntimeLog();
+
     /// Update live/replay telemetry displayed in Plan 2's single-row top bar and center replay scrubber pill.
     void setLiveTelemetry(double simTimeS, double fps, const std::string& focusedName,
                           bool isReplay, const std::string& activeRunId,
@@ -402,6 +506,23 @@ private:
     mutable std::string editorLoadedScenarioId_;
     mutable std::string editorLoadedRelPath_;
     mutable std::vector<VehicleRosterRow> vehicleRoster_;
+    mutable std::vector<CarrierRosterRow> carrierRoster_;
+    mutable std::vector<RefuelTelemetryRow> refuelTelemetry_;
+    EnvTerrainSnapshot envTelemetry_{};
+    mutable std::deque<RuntimeLogEntry> runtimeLog_;
+    mutable bool runtimeLogAutoScroll_ = true;
+    const AvionicsMfdGui* avionicsProvider_ = nullptr;
+    const MissionGui* missionProvider_ = nullptr;
+    mutable RightDockLayout rightDockLayout_ = defaultRightDockLayout();
+
+    // Right Dock Tab CRUD modal state
+    mutable bool rightTabModalOpen_ = false;
+    mutable bool rightTabModalFocusInput_ = false;
+    mutable bool rightTabModalIsNew_ = true;
+    mutable int rightTabEditIndex_ = -1;
+    mutable char rightTabNameBuf_[96] = {};
+    mutable std::vector<RightDockWidgetItem> rightTabDraftWidgets_;
+
     mutable int selectedVehicleIdx_ = 0;
     double liveSimTimeS_ = 0.0;
     double liveFps_ = 0.0;

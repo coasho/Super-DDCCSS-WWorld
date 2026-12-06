@@ -294,6 +294,20 @@ public:
 
     const MovingGroundProviderV1* movingProvider() const noexcept { return moving_; }
 
+    /// Query authoritative ground elevation (m MSL, including moving carrier decks when over a deck)
+    /// at an arbitrary geodetic point for swept-segment terrain collision detection.
+    double terrainHeightAtM(double latRad, double lonRad, double altMslM, bool* onMovingDeck = nullptr) const noexcept {
+        if (onMovingDeck) *onMovingDeck = false;
+        if (moving_) {
+            MovingGroundSampleV1 mg{};
+            if (moving_->sampleMovingGroundV1(latRad, lonRad, altMslM, mg) && mg.active) {
+                if (onMovingDeck) *onMovingDeck = true;
+                return mg.heightAboveEllipsoidM;
+            }
+        }
+        return provider_ ? provider_->pointHeightAboveEllipsoidM(latRad, lonRad) : 0.0;
+    }
+
     /// The lowest a point it was asked about stood above the terrain under it, in the last step's queries (feet; + above):
     /// its CG's and every contact point's - the gear's and the structure's.
     double deepestFt() const noexcept { return deepestFt_; }
@@ -480,6 +494,8 @@ bool JsbsimModel::load(const AircraftSpec& aircraft, const InitialConditions& ic
     structuralObservedValid_ = false;
     contactLoad_ = {};
     stepCount_ = 0;
+    hasPrevPos_ = false;
+    prevOnGround_ = ic.onGround;
 
     const SGPath root(aircraft.jsbsimRoot.string());
     fdm_->SetRootDir(root);
@@ -540,6 +556,8 @@ bool JsbsimModel::load(const AircraftSpec& aircraft, const InitialConditions& ic
     }
 
     loaded_ = true;
+    hasPrevPos_ = false;
+    prevOnGround_ = ic.onGround;
     {
         // its empty CG - its model's origin - from what its mass balance sums (W cg = EW base + point masses' moments
         // + tanks' + gas's)
@@ -576,6 +594,8 @@ bool JsbsimModel::reset(const InitialConditions& ic) {
     structuralObservedValid_ = false;
     contactLoad_ = {};
     stepCount_ = 0;
+    hasPrevPos_ = false;
+    prevOnGround_ = ic.onGround;
     try {
         // RunIC() reopens every output file; JSBSim only closes them when a
         // new output is started, so close them first (keeping the null name)
@@ -1405,6 +1425,14 @@ void JsbsimModel::stepObservedV1(const ControlInputs& in, NativeStepObserverV1 d
             LOG_ERROR("sim") << "invalid native passive-plant state at step " << stepCount_;
             return;
         }
+        if (substep == 0 && !hasPrevPos_) {
+            const auto prop0 = fdm_->GetPropagate();
+            prevLatRad_ = prop0->GetGeodLatitudeRad();
+            prevLonRad_ = prop0->GetLongitude();
+            prevAltMslM_ = units::feetToMetres(prop0->GetGeodeticAltitude());
+            prevOnGround_ = fdm_->GetGroundReactions()->GetWOW();
+            hasPrevPos_ = std::isfinite(prevLatRad_) && std::isfinite(prevLonRad_) && std::isfinite(prevAltMslM_);
+        }
         // On internal substeps (0 .. substeps-2) when no step observer inspects
         // aerodynamics PreFunctions mid-tick, evaluate aerodynamics PreFunctions
         // lazily on first read. Every force/moment dependency is still computed
@@ -1475,11 +1503,96 @@ void JsbsimModel::checkTerrainStrike() {
     // is reset (docs/architecture/modules/simulation/flight-autonomy.md, 4.68)
     const auto* ground = static_cast<const ProviderGroundCallback*>(groundCallback_);
     const double depthM = -units::feetToMetres(ground->deepestFt());
-    if (!(depthM > kStrikeDepthM)) return;
-    const double speed = stopOnTerrain(depthM);
-    LOG_WARN("sim") << "vehicle struck the terrain at step " << stepCount_ << ": " << depthM << " m into it at lat "
-                    << crashState_.latitudeRad / units::kDegreesToRadians << " lon " << crashState_.longitudeRad / units::kDegreesToRadians
-                    << ", " << speed << " m/s; stopped there";
+    if (depthM > kStrikeDepthM) {
+        structuralContact_ = true;
+        const double speed = stopOnTerrain(depthM);
+        LOG_WARN("sim") << "vehicle struck the terrain at step " << stepCount_ << ": " << depthM << " m into it at lat "
+                        << crashState_.latitudeRad / units::kDegreesToRadians << " lon " << crashState_.longitudeRad / units::kDegreesToRadians
+                        << ", " << speed << " m/s; stopped there";
+        return;
+    }
+
+    // Continuous swept-segment DEM terrain intersection check:
+    // High-speed aircraft can tunnel across sharp mountain ridges or terrain cells between
+    // discrete JSBSim gear/structure contact queries. Sample 4 points along (prev -> cur)
+    // against authoritative pointHeightAboveEllipsoidM (including Terrarium DEM / carrier decks).
+    const auto prop = fdm_->GetPropagate();
+    const double curLat = prop->GetGeodLatitudeRad();
+    const double curLon = prop->GetLongitude();
+    const double curAlt = units::feetToMetres(prop->GetGeodeticAltitude());
+    const double curAgl = units::feetToMetres(prop->GetDistanceAGL());
+    const bool curWow = fdm_->GetGroundReactions()->GetWOW();
+    if (std::isfinite(curLat) && std::isfinite(curLon) && std::isfinite(curAlt)) {
+        // Earth's highest summit is 8,849 m; skip redundant swept DEM lookups for
+        // high-altitude flights/missiles and when safely > 300 m above local terrain
+        // (JSBSim's GetDistanceAGL already queried the DEM at curLat/curLon).
+        const double estGround = std::isfinite(curAgl) ? (curAlt - curAgl) : 0.0;
+        const bool nearTerrain = std::min(prevAltMslM_, curAlt) <= 9000.0 &&
+                                 (!std::isfinite(curAgl) || curAgl < 300.0 || (prevAltMslM_ - estGround) < 300.0);
+        if (hasPrevPos_ && nearTerrain) {
+            const double vN = units::feetToMetres(prop->GetVel(1));
+            const double vE = units::feetToMetres(prop->GetVel(2));
+            const double vD = units::feetToMetres(prop->GetVel(3));
+            const double speedMs = std::hypot(std::hypot(vN, vE), vD);
+            const bool airborneFast = (!prevOnGround_ && !curWow && speedMs > 15.0) || (vD > 12.0 && speedMs > 20.0);
+            constexpr int kSweepSamples = 4;
+            for (int si = 1; si <= kSweepSamples; ++si) {
+                const double u = static_cast<double>(si) / static_cast<double>(kSweepSamples);
+                const double sLat = prevLatRad_ + u * (curLat - prevLatRad_);
+                const double sLon = prevLonRad_ + u * (curLon - prevLonRad_);
+                const double sAlt = prevAltMslM_ + u * (curAlt - prevAltMslM_);
+                bool onMovingDeck = false;
+                const double terrainH = ground->terrainHeightAtM(sLat, sLon, sAlt, &onMovingDeck);
+                // Moving carrier decks (including curved STOBAR ski-jumps and heaving pitch/roll)
+                // are handled authoritatively by JSBSim FGLGear + CarrierOps; never freeze an
+                // aircraft into static world ECEF via terrain sweep while over a carrier deck.
+                if (onMovingDeck || !std::isfinite(terrainH)) continue;
+                const double penM = terrainH - sAlt;
+                // Trigger on deep penetration (> kStrikeDepthM) for any vehicle, or on direct
+                // hillside/ridge strike (CG >= 0.25 m inside solid terrain) for airborne fast craft.
+                if (penM > kStrikeDepthM || (airborneFast && penM > 0.25)) {
+                    structuralContact_ = true;
+                    state(crashState_);
+                    crashState_.latitudeRad = sLat;
+                    crashState_.longitudeRad = sLon;
+                    crashState_.altitudeMslM = terrainH;
+                    crashState_.altitudeAglM = 0.0;
+                    // Recompute WGS-84 ECEF impact point on terrain surface
+                    constexpr double kA = 6378137.0;
+                    constexpr double kF = 1.0 / 298.257223563;
+                    constexpr double kE2 = kF * (2.0 - kF);
+                    const double sL = std::sin(sLat), cL = std::cos(sLat);
+                    const double sO = std::sin(sLon), cO = std::cos(sLon);
+                    const double N = kA / std::sqrt(1.0 - kE2 * sL * sL);
+                    crashState_.positionEcef[0] = (N + terrainH) * cL * cO;
+                    crashState_.positionEcef[1] = (N + terrainH) * cL * sO;
+                    crashState_.positionEcef[2] = (N * (1.0 - kE2) + terrainH) * sL;
+                    for (int i = 0; i < 3; ++i) {
+                        crashState_.velocityBodyMs[i] = 0.0;
+                        crashState_.velocityNedMs[i] = 0.0;
+                        crashState_.angularRateBodyRadS[i] = 0.0;
+                        crashState_.accelerationBodyMs2[i] = 0.0;
+                    }
+                    crashState_.airspeedTrueMs = crashState_.airspeedCalibratedMs = crashState_.mach = 0.0;
+                    crashState_.alphaRad = crashState_.betaRad = 0.0;
+                    crashState_.loadFactor = 1.0;
+                    for (double& t : crashState_.thrustN) t = 0.0;
+                    crashState_.onGround = crashState_.crashed = true;
+                    crashed_ = true;
+                    LOG_WARN("sim") << "vehicle swept-struck terrain at step " << stepCount_
+                                    << " (pen=" << penM << " m, terrain=" << terrainH << " m) at lat "
+                                    << sLat / units::kDegreesToRadians << " lon "
+                                    << sLon / units::kDegreesToRadians << ", " << speedMs << " m/s; stopped there";
+                    return;
+                }
+            }
+        }
+        prevLatRad_ = curLat;
+        prevLonRad_ = curLon;
+        prevAltMslM_ = curAlt;
+        prevOnGround_ = curWow;
+        hasPrevPos_ = true;
+    }
 }
 
 void JsbsimModel::checkSpawnInTerrain(const InitialConditions& ic) {
