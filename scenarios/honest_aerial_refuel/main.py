@@ -1,4 +1,4 @@
-"""硬管与软管双模远距会合空中加油推演 (KC-135R / KC-46A)."""
+"""Dual-track honest 6-DOF closed-loop aerial refueling scenario (KC-135R boom & KC-46A drogue)."""
 
 import json
 from pathlib import Path
@@ -8,8 +8,8 @@ from agents.tankers import deploy_tankers
 from weather import apply_ar_track_weather
 
 SCENARIO_META = {
-    "title": "硬管与软管双模远距会合空中加油 (KC-135R / KC-46A)",
-    "description": "KC-135R 硬管保障 F-15C/F-35A 与 KC-46A 软管锥套保障 F/A-18C/EA-18G，各受油机从千米外依托 Link-16 真实机动会合、尾流耦合与输油。",
+    "title": "硬管与软管双模真实闭环空中加油 (KC-135R / KC-46A)",
+    "description": "KC-135R 硬管保障 F-15C/F-35A 与 KC-46A 软管锥套保障 F/A-18C/EA-18G，各受油机依托 Link-16 PPLI 与加油机射频指令完成真实六自由度编队稳定、对接输油与换位。",
     "tags": ["refuel", "boom", "drogue", "tanker", "link16", "live"],
     "origin_lat": 37.55,
     "origin_lon": -121.90,
@@ -33,7 +33,9 @@ def setup(sim):
 
 
 def on_step(sim, t, dt):
-    pass
+    coord = sim.user_state.get("refuel_coordinator")
+    if coord is not None:
+        coord.step(sim, t, dt)
 
 
 def on_command(sim, cmd):
@@ -47,5 +49,7 @@ def on_command(sim, cmd):
         sim.log(f"AR track heading updated to {hdg:.0f} deg")
         return {"track_heading_deg": hdg}
     if action == "breakaway":
-        return {"breakaway": True, "entity": entity}
+        coord = sim.user_state.get("refuel_coordinator")
+        handled = coord.command_breakaway(entity) if coord is not None else False
+        return {"breakaway": True, "entity": entity, "handled": handled}
     return None

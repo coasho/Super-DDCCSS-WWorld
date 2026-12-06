@@ -15,6 +15,7 @@ def deploy_tankers(sim, params):
         longitude_deg=float(boom["longitude_deg"]),
         altitude_msl_m=float(boom["altitude_m"]),
         heading_deg=hdg,
+        pitch_deg=0.4,
         airspeed_ms=float(boom["speed_ms"]),
         fuel_fraction=0.90,
         behavior="tanker_orbit",
@@ -47,4 +48,25 @@ def deploy_tankers(sim, params):
             "boom_ready": True,
         },
     )
-    return {"shell": shell, "texaco": texaco}
+    return {
+        "shell": shell,
+        "texaco": texaco,
+        "shell_meta": {
+            "callsign": shell,
+            "aircraft_type": str(boom["aircraft_type"]),
+            "latitude_deg": float(boom["latitude_deg"]),
+            "longitude_deg": float(boom["longitude_deg"]),
+            "altitude_m": float(boom["altitude_m"]),
+            "speed_ms": float(boom["speed_ms"]),
+            "heading_deg": hdg,
+        },
+        "texaco_meta": {
+            "callsign": texaco,
+            "aircraft_type": str(drogue["aircraft_type"]),
+            "latitude_deg": float(drogue["latitude_deg"]),
+            "longitude_deg": float(drogue["longitude_deg"]),
+            "altitude_m": float(drogue["altitude_m"]),
+            "speed_ms": float(drogue["speed_ms"]),
+            "heading_deg": hdg,
+        },
+    }
