@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <mutex>
@@ -328,6 +329,45 @@ std::unordered_set<const sim::FlightModel*>& tankerWakeActiveModels() {
     return s;
 }
 
+std::atomic<std::size_t>& tankerWakeActiveCount() {
+    static std::atomic<std::size_t> n{0};
+    return n;
+}
+
+double airframeMaxOriginRadiusM(const ms::damage::Airframe* frame) noexcept {
+    if (!frame || frame->panels.empty()) return 60.0;
+    struct CacheEntry {
+        const ms::damage::Airframe* ptr = nullptr;
+        const void* panelData = nullptr;
+        std::size_t panelCount = 0;
+        double radiusM = 0.0;
+    };
+    thread_local std::array<CacheEntry, 16> cache{};
+    thread_local std::size_t nextSlot = 0;
+    const std::size_t nPanels = frame->panels.size();
+    const void* panelData = frame->panels.data();
+    for (const auto& entry : cache) {
+        if (entry.ptr == frame && entry.panelData == panelData && entry.panelCount == nPanels) return entry.radiusM;
+    }
+    double maxR2 = 0.0;
+    const auto acc = [&](const V3& p) noexcept {
+        const double r2 = p.x * p.x + p.y * p.y + p.z * p.z;
+        if (r2 > maxR2) maxR2 = r2;
+    };
+    for (const auto& panel : frame->panels) {
+        if (panel.surface) {
+            for (const auto& corner : panel.corners) acc(corner);
+        } else {
+            acc({std::abs(panel.centre.x) + std::abs(panel.half.x),
+                 std::abs(panel.centre.y) + std::abs(panel.half.y),
+                 std::abs(panel.centre.z) + std::abs(panel.half.z)});
+        }
+    }
+    const double r = std::sqrt(maxR2);
+    cache[nextSlot++ & 15u] = {frame, panelData, nPanels, r};
+    return r;
+}
+
 V3 nedToEcefVec(const sim::VehicleState& st, const V3& ned) noexcept {
     const double sLat = std::sin(st.latitudeRad);
     const double cLat = std::cos(st.latitudeRad);
@@ -407,27 +447,48 @@ void World::stepVehicleCollisions(double dt) {
 
     // 0a. Sync per-vehicle aerial-refueling hardware bindings (exact aircraft type & live CG) so
     // AerialRefuelModel resolves real .glb UARRSI receptacle / probe-tip geometry with zero guesswork.
+    // Skip global registry mutex traffic completely when no aircraft carries a Refuel payload.
     const auto poolStates = pool_->states();
-    for (std::size_t s = 0; s < poolStates.size(); ++s) {
-        const sim::VehicleState* stPtr = &poolStates[s];
-        Entry* e = (s < entries_.size()) ? entries_[s].get() : nullptr;
-        const bool liveAc = e && e->info.alive && e->info.role == ms::Role::Aircraft &&
-                            !e->destruction.hullRetired && s < afterStates_.size() &&
-                            !afterStates_[s].crashed && !afterStates_[s].diverged;
-        if (liveAc) {
-            auto& model = pool_->vehicle(s);
-            ms::refuel::VehicleRefuelBinding bind{};
-            bind.entityId = e->info.id;
-            bind.aircraftId = e->info.aircraft;
-            model.cgFromOriginBodyM(bind.cgFromOriginBodyM);
-            const double m = model.energy().massKg;
-            bind.massKg = (std::isfinite(m) && m > 50.0) ? m : 0.0;
-            ms::refuel::registerVehicleRefuelBinding(stPtr, bind);
-        } else {
-            ms::refuel::unregisterVehicleRefuelBinding(stPtr);
-            if (s < entries_.size() && entries_[s]) {
-                std::lock_guard<std::mutex> lock(tankerWakeMutex());
-                tankerWakeActiveModels().erase(&pool_->vehicle(s));
+    bool anyRefuelPayload = false;
+    for (const auto& up : entries_) {
+        if (!up || up->info.role != ms::Role::Aircraft) continue;
+        for (const auto& p : up->ms.payloads()) {
+            if (p.family == ms::Family::Refuel) {
+                anyRefuelPayload = true;
+                break;
+            }
+        }
+        if (anyRefuelPayload) break;
+    }
+    const bool anyActiveWake = tankerWakeActiveCount().load(std::memory_order_relaxed) > 0;
+    if (anyRefuelPayload || anyActiveWake) {
+        for (std::size_t s = 0; s < poolStates.size(); ++s) {
+            const sim::VehicleState* stPtr = &poolStates[s];
+            Entry* e = (s < entries_.size()) ? entries_[s].get() : nullptr;
+            const bool liveAc = e && e->info.alive && e->info.role == ms::Role::Aircraft &&
+                                !e->destruction.hullRetired && s < afterStates_.size() &&
+                                !afterStates_[s].crashed && !afterStates_[s].diverged;
+            if (liveAc) {
+                if (anyRefuelPayload) {
+                    auto& model = pool_->vehicle(s);
+                    ms::refuel::VehicleRefuelBinding bind{};
+                    bind.entityId = e->info.id;
+                    bind.aircraftId = e->info.aircraft;
+                    model.cgFromOriginBodyM(bind.cgFromOriginBodyM);
+                    const double m = model.energy().massKg;
+                    bind.massKg = (std::isfinite(m) && m > 50.0) ? m : 0.0;
+                    ms::refuel::registerVehicleRefuelBinding(stPtr, bind);
+                }
+            } else {
+                if (anyRefuelPayload) {
+                    ms::refuel::unregisterVehicleRefuelBinding(stPtr);
+                }
+                if (anyActiveWake && s < entries_.size() && entries_[s]) {
+                    std::lock_guard<std::mutex> lock(tankerWakeMutex());
+                    if (tankerWakeActiveModels().erase(&pool_->vehicle(s)) > 0) {
+                        tankerWakeActiveCount().store(tankerWakeActiveModels().size(), std::memory_order_relaxed);
+                    }
+                }
             }
         }
     }
@@ -435,10 +496,6 @@ void World::stepVehicleCollisions(double dt) {
     // 0b. Tanker trailing-vortex downwash & jetwash aerodynamic coupling behind airborne heavy tankers
     // (KC-135R / KC-46A), applying Biot-Savart induced velocity via airmass wind and spanwise roll moment.
     {
-        const double windDirRad = environment_.windDirectionDeg * (3.14159265358979323846 / 180.0);
-        const double ambWindN = -environment_.windSpeedMs * std::cos(windDirRad);
-        const double ambWindE = -environment_.windSpeedMs * std::sin(windDirRad);
-
         struct HeavyTanker {
             std::size_t slot = 0;
             double massKg = 100000.0;
@@ -457,62 +514,82 @@ void World::stepVehicleCollisions(double dt) {
                                (hw && hw->wingspanM > 15.0) ? hw->wingspanM : 40.0});
         }
 
-        for (std::size_t s = 0; s < entries_.size() && s < afterStates_.size(); ++s) {
-            Entry* e = entries_[s].get();
-            if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
-            const sim::VehicleState& rSt = afterStates_[s];
-            auto& rModel = pool_->vehicle(s);
-            if (rSt.onGround || rSt.crashed || rSt.diverged || e->windApplied) {
-                std::lock_guard<std::mutex> lock(tankerWakeMutex());
-                if (tankerWakeActiveModels().erase(&rModel) > 0 && !e->windApplied) {
-                    rModel.setWindNed(ambWindN, ambWindE, 0.0);
+        if (!tankers.empty() || tankerWakeActiveCount().load(std::memory_order_relaxed) > 0) {
+            const double windDirRad = environment_.windDirectionDeg * (3.14159265358979323846 / 180.0);
+            const double ambWindN = -environment_.windSpeedMs * std::cos(windDirRad);
+            const double ambWindE = -environment_.windSpeedMs * std::sin(windDirRad);
+
+            for (std::size_t s = 0; s < entries_.size() && s < afterStates_.size(); ++s) {
+                Entry* e = entries_[s].get();
+                if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
+                const sim::VehicleState& rSt = afterStates_[s];
+                auto& rModel = pool_->vehicle(s);
+                if (rSt.onGround || rSt.crashed || rSt.diverged || e->windApplied) {
+                    if (tankerWakeActiveCount().load(std::memory_order_relaxed) > 0) {
+                        bool erased = false;
+                        {
+                            std::lock_guard<std::mutex> lock(tankerWakeMutex());
+                            if (tankerWakeActiveModels().erase(&rModel) > 0) {
+                                tankerWakeActiveCount().store(tankerWakeActiveModels().size(), std::memory_order_relaxed);
+                                erased = true;
+                            }
+                        }
+                        if (erased && !e->windApplied) {
+                            rModel.setWindNed(ambWindN, ambWindE, 0.0);
+                        }
+                    }
+                    continue;
                 }
-                continue;
-            }
-            double wakeN = 0.0, wakeE = 0.0, wakeD = 0.0;
-            double rollGradRadS = 0.0;
-            bool inWake = false;
-            for (const auto& tk : tankers) {
-                if (tk.slot == s) continue;
-                const auto sample = ms::refuel::evaluateTankerWake(afterStates_[tk.slot], tk.massKg, tk.wingspanM, rSt);
-                if (!sample.active) continue;
-                inWake = true;
-                wakeN += sample.downwashNedMs[0];
-                wakeE += sample.downwashNedMs[1];
-                wakeD += sample.downwashNedMs[2];
-                rollGradRadS += sample.rollGradientRadS;
-            }
-            if (inWake) {
-                rModel.setWindNed(ambWindN + wakeN, ambWindE + wakeE, wakeD);
-                {
-                    std::lock_guard<std::mutex> lock(tankerWakeMutex());
-                    tankerWakeActiveModels().insert(&rModel);
+                double wakeN = 0.0, wakeE = 0.0, wakeD = 0.0;
+                double rollGradRadS = 0.0;
+                bool inWake = false;
+                for (const auto& tk : tankers) {
+                    if (tk.slot == s) continue;
+                    const auto sample = ms::refuel::evaluateTankerWake(afterStates_[tk.slot], tk.massKg, tk.wingspanM, rSt);
+                    if (!sample.active) continue;
+                    inWake = true;
+                    wakeN += sample.downwashNedMs[0];
+                    wakeE += sample.downwashNedMs[1];
+                    wakeD += sample.downwashNedMs[2];
+                    rollGradRadS += sample.rollGradientRadS;
                 }
-                // Apply spanwise differential downwash rolling-moment impulse L_x * dt around body X axis.
-                if (std::abs(rollGradRadS) > 1e-4 && rSt.airspeedTrueMs > 30.0) {
-                    const auto* recHw = ms::refuel::lookupRefuelHardware(e->info.aircraft);
-                    const double b = (recHw && recHw->wingspanM > 4.0) ? recHw->wingspanM : 11.0;
-                    const double wingAreaM2 = std::clamp(b * b / 4.2, 12.0, 220.0);
-                    const double rho = 1.225 * ms::geom::densityRatio(std::max(rSt.altitudeMslM, 0.0));
-                    const double qBar = 0.5 * rho * rSt.airspeedTrueMs * rSt.airspeedTrueMs;
-                    const double deltaAlphaTip = std::clamp(rollGradRadS * (0.5 * b) / rSt.airspeedTrueMs, -0.08, 0.08);
-                    // Linear strip theory: L_x = (1/4) * q * S * b * (Cl_alpha / 3) * deltaAlphaTip
-                    const double rollMomentNm = 0.25 * qBar * wingAreaM2 * b * 1.45 * deltaAlphaTip;
-                    const double clampedImpulseNmS = std::clamp(rollMomentNm * dt, -3500.0, 3500.0);
-                    const double zeroLin[3] = {0.0, 0.0, 0.0};
-                    const double angImp[3] = {clampedImpulseNmS, 0.0, 0.0};
-                    rModel.applyImpulse(zeroLin, angImp);
-                    pool_->refreshState(s);
-                    afterStates_[s] = pool_->states()[s];
-                }
-            } else {
-                bool wasInWake = false;
-                {
-                    std::lock_guard<std::mutex> lock(tankerWakeMutex());
-                    wasInWake = (tankerWakeActiveModels().erase(&rModel) > 0);
-                }
-                if (wasInWake) {
-                    rModel.setWindNed(ambWindN, ambWindE, 0.0);
+                if (inWake) {
+                    rModel.setWindNed(ambWindN + wakeN, ambWindE + wakeE, wakeD);
+                    {
+                        std::lock_guard<std::mutex> lock(tankerWakeMutex());
+                        if (tankerWakeActiveModels().insert(&rModel).second) {
+                            tankerWakeActiveCount().store(tankerWakeActiveModels().size(), std::memory_order_relaxed);
+                        }
+                    }
+                    // Apply spanwise differential downwash rolling-moment impulse L_x * dt around body X axis.
+                    if (std::abs(rollGradRadS) > 1e-4 && rSt.airspeedTrueMs > 30.0) {
+                        const auto* recHw = ms::refuel::lookupRefuelHardware(e->info.aircraft);
+                        const double b = (recHw && recHw->wingspanM > 4.0) ? recHw->wingspanM : 11.0;
+                        const double wingAreaM2 = std::clamp(b * b / 4.2, 12.0, 220.0);
+                        const double rho = 1.225 * ms::geom::densityRatio(std::max(rSt.altitudeMslM, 0.0));
+                        const double qBar = 0.5 * rho * rSt.airspeedTrueMs * rSt.airspeedTrueMs;
+                        const double deltaAlphaTip = std::clamp(rollGradRadS * (0.5 * b) / rSt.airspeedTrueMs, -0.08, 0.08);
+                        // Linear strip theory: L_x = (1/4) * q * S * b * (Cl_alpha / 3) * deltaAlphaTip
+                        const double rollMomentNm = 0.25 * qBar * wingAreaM2 * b * 1.45 * deltaAlphaTip;
+                        const double clampedImpulseNmS = std::clamp(rollMomentNm * dt, -3500.0, 3500.0);
+                        const double zeroLin[3] = {0.0, 0.0, 0.0};
+                        const double angImp[3] = {clampedImpulseNmS, 0.0, 0.0};
+                        rModel.applyImpulse(zeroLin, angImp);
+                        pool_->refreshState(s);
+                        afterStates_[s] = pool_->states()[s];
+                    }
+                } else if (tankerWakeActiveCount().load(std::memory_order_relaxed) > 0) {
+                    bool wasInWake = false;
+                    {
+                        std::lock_guard<std::mutex> lock(tankerWakeMutex());
+                        if (tankerWakeActiveModels().erase(&rModel) > 0) {
+                            tankerWakeActiveCount().store(tankerWakeActiveModels().size(), std::memory_order_relaxed);
+                            wasInWake = true;
+                        }
+                    }
+                    if (wasInWake) {
+                        rModel.setWindNed(ambWindN, ambWindE, 0.0);
+                    }
                 }
             }
         }
@@ -586,6 +663,7 @@ void World::stepVehicleCollisions(double dt) {
         V3 w0{}, w1{};
         Quat q0{}, q1{};
         V3 cgBody{};
+        double conservativeBoundRadiusM = 60.0;
         double boundRadiusM = 5.0;
         double massKg = 8000.0;
         double inertiaBody[9] = {};
@@ -593,6 +671,7 @@ void World::stepVehicleCollisions(double dt) {
         AirframeScale scale{};
         const ms::damage::Airframe* frame = nullptr;
         std::vector<LocalObb> obbs;
+        bool detailed = false;
     };
 
     std::vector<Candidate> cands;
@@ -613,10 +692,6 @@ void World::stepVehicleCollisions(double dt) {
         c.p1 = v3(st1.positionEcef);
         c.v0 = rotate(st0, v3(st0.velocityBodyMs));
         c.v1 = rotate(st1, v3(st1.velocityBodyMs));
-        c.w0 = rotate(st0, v3(st0.angularRateBodyRadS));
-        c.w1 = rotate(st1, v3(st1.angularRateBodyRadS));
-        c.q0 = mat3ToQuat(st0.rotationBodyToEcef);
-        c.q1 = mat3ToQuat(st1.rotationBodyToEcef);
 
         double cgArr[3] = {0.0, 0.0, 0.0};
         model.cgFromOriginBodyM(cgArr);
@@ -624,6 +699,29 @@ void World::stepVehicleCollisions(double dt) {
 
         const auto afIt = airframes_.find(e->info.aircraft);
         c.frame = e->damage ? &e->damage->airframe() : (afIt != airframes_.end() ? afIt->second.get() : nullptr);
+        if (c.frame && !c.frame->panels.empty() && !c.frame->sections.empty()) {
+            // Exact triangle-inequality upper bound on exact OBB boundRadiusM (||p - cg|| <= ||p|| + ||cg||),
+            // with generous margin covering degenerate/separated fallback ellipsoids.
+            c.conservativeBoundRadiusM = std::max(airframeMaxOriginRadiusM(c.frame) + length(c.cgBody) + 2.0, 2.0);
+        } else {
+            c.conservativeBoundRadiusM = 80.0;
+        }
+        cands.push_back(std::move(c));
+    }
+
+    if (cands.size() < 2) return;
+
+    const auto ensureDetailed = [&](Candidate& c) {
+        if (c.detailed) return;
+        c.detailed = true;
+        Entry* e = c.entry;
+        const sim::VehicleState& st0 = stepStates_[c.slot];
+        const sim::VehicleState& st1 = afterStates_[c.slot];
+        auto& model = pool_->vehicle(c.slot);
+        c.w0 = rotate(st0, v3(st0.angularRateBodyRadS));
+        c.w1 = rotate(st1, v3(st1.angularRateBodyRadS));
+        c.q0 = mat3ToQuat(st0.rotationBodyToEcef);
+        c.q1 = mat3ToQuat(st1.rotationBodyToEcef);
 
         if (const auto matter = captureMatter(*e, model)) {
             c.massKg = (std::isfinite(matter->rigid.massKg) && matter->rigid.massKg > 0.05) ? matter->rigid.massKg : 8000.0;
@@ -692,10 +790,7 @@ void World::stepVehicleCollisions(double dt) {
             c.obbs.push_back(ell);
         }
         c.boundRadiusM = std::max(maxR + 0.30, 0.5);
-        cands.push_back(std::move(c));
-    }
-
-    if (cands.size() < 2) return;
+    };
 
     // 1. Continuous swept bounding-sphere broadphase + 15-axis OBB SAT narrowphase across all pairs.
     for (std::size_t ia = 0; ia < cands.size(); ++ia) {
@@ -721,6 +816,10 @@ void World::stepVehicleCollisions(double dt) {
             const V3 d1 = ca.p1 - cb.p1;
             const V3 deltaD = d1 - d0;
             double tEnter = 0.0, tExit = 0.0;
+            if (!sweptSphereOverlap(d0, deltaD, ca.conservativeBoundRadiusM + cb.conservativeBoundRadiusM, tEnter, tExit)) continue;
+
+            ensureDetailed(ca);
+            ensureDetailed(cb);
             if (!sweptSphereOverlap(d0, deltaD, ca.boundRadiusM + cb.boundRadiusM, tEnter, tExit)) continue;
 
             // Narrowphase sweep over [tEnter, tExit] with spacing <= 0.35 m so thin wings cannot tunnel at 700+ m/s.

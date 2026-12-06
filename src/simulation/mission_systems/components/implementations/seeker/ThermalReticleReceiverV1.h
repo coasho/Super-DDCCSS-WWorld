@@ -147,6 +147,11 @@ public:
     static std::optional<std::vector<double>> fastBackgroundRadianceV1(
         const ThermalImageConfigV1&,weapon::V3 pointing,weapon::V3 up,
         double skyRadianceWm2Sr,double groundRadianceWm2Sr,double groundHorizonCosine);
+    /// Scratch-buffer variant of fastBackgroundRadianceV1 avoiding per-frame heap allocations.
+    static bool fastBackgroundRadianceIntoV1(
+        const ThermalImageConfigV1&,weapon::V3 pointing,weapon::V3 up,
+        double skyRadianceWm2Sr,double groundRadianceWm2Sr,double groundHorizonCosine,
+        std::vector<double>& out);
     /// V2 synchronous memo provider returns the exact original native unit
     /// background for this policy/pointing/up/cutoff; no authority is retained.
     static std::optional<std::vector<double>> unitGroundFieldMemoV2(const ThermalImageConfigV1&,

@@ -533,7 +533,10 @@ void World::prepareEngagements() {
     bool needThermalSnapshots = false;
     for (auto& e : entries_) if (e && e->guidance && !e->weaponEnded && !e->arrestedBurst) {
         liveWeapons.push_back(e.get());
-        if (e->seekerProvider && infrared(e->guidance->spec().seeker)) needThermalSnapshots = true;
+        if (e->seekerProvider && infrared(e->guidance->spec().seeker)) {
+            const auto* clock = dynamic_cast<const ms::components::SeekerSceneClockV1*>(e->seekerProvider.get());
+            if (!clock || clock->sceneCaptureDueV1(simTime_)) needThermalSnapshots = true;
+        }
     }
     const auto activeDispensers = dispensers();
     std::vector<ms::Emission> activeJammers;
@@ -647,8 +650,18 @@ void World::prepareEngagements() {
             }
         }
         const bool semi=spec.seeker=="semi_active_radar";
-        auto thermalScene=thermalReceiver?thermalBackground(*thermalScenePolicy,s,simTime_):ms::components::ThermalSceneFrameV1{};
-        auto secondThermalScene=dualThermal?thermalBackground(*receiver->secondBandScene,s,simTime_):ms::components::ThermalSceneFrameV1{};
+        const bool buildThermalScene=!thermalReceiver||captureGroundScene;
+        ms::components::ThermalSceneFrameV1 thermalScene;
+        ms::components::ThermalSceneFrameV1 secondThermalScene;
+        if(thermalReceiver) {
+            if(captureGroundScene) {
+                thermalScene=thermalBackground(*thermalScenePolicy,s,simTime_);
+                if(dualThermal)secondThermalScene=thermalBackground(*receiver->secondBandScene,s,simTime_);
+            } else {
+                thermalScene.timeS=simTime_;thermalScene.up=in.up;
+                if(dualThermal){secondThermalScene.timeS=simTime_;secondThermalScene.up=in.up;}
+            }
+        }
         ms::components::RadioSceneFrameV1 radioScene;radioScene.timeS=simTime_;radioScene.up=in.up;
         if(radioReceiver){radioScene.frequencyHz=semi&&illuminator?illuminator->spec().frequencyHz:receiver->radio.frequencyHz;
             radioScene.illuminationAvailable=semi&&in.illuminated&&illuminator&&launcher;
@@ -703,6 +716,7 @@ void World::prepareEngagements() {
         };
         // Seeker observations, not omniscient updates: range, aspect, gimbal and Doppler gates.
         // basis: assumed. IR aspect/afterburner factors, 28 m/s notch and decoy response are game estimates.
+        if (buildThermalScene) {
         for (const auto& candidate : entries_) if (candidate && candidate->info.role==ms::Role::Aircraft &&
                 candidate->info.id!=e->info.launcher && candidate->info.id!=e->info.id) {
             const auto& target=pool_->states()[candidate->slot];
@@ -764,6 +778,7 @@ void World::prepareEngagements() {
                 ? (chaffRcs > 1e-4 ? 1.0 : 0.0)
                 : e->seekerProvider->decoySignal(age,heat);
             if(signal>0){in.visible.push_back({decoy.id,p,v,true,signal});if(scene)sensorScenes.push_back(*scene);}
+        }
         }
         const auto old=e->origin;
         ms::weapon::Output output;
@@ -923,7 +938,7 @@ void World::prepareEngagements() {
                     }
                 }
             }
-            if(thermalReceiver&&!activeDircmBeams.empty()) {
+            if(thermalReceiver&&captureGroundScene&&!activeDircmBeams.empty()) {
                 for(const ms::DircmBeam& beam:activeDircmBeams) {
                     if(beam.entity==e->info.id)continue;
                     std::optional<std::size_t> attr;
@@ -933,7 +948,7 @@ void World::prepareEngagements() {
                     if(dualThermal)appendThermalDircmBeam(secondThermalScene,*receiver->secondBandScene,beam,s,physicalPosition,physicalVelocity,environment_,ground_.get(),attr);
                 }
             }
-            e->seekerAttributionsV3[simTime_]=std::move(attributions);
+            if(buildThermalScene)e->seekerAttributionsV3[simTime_]=std::move(attributions);
             ms::components::SeekerResultV2 result;
             const auto navigation=weaponNavigationPoseV1(*e);
             if(thermalReceiver) {
@@ -1903,8 +1918,9 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
     const auto* thermalScenePolicy=receiver?&receiver->primaryScene():nullptr;
     const bool dualThermal=receiver&&receiver->isDualThermal();
     const bool physicalThermal=receiver&&receiver->isThermal();
-    auto thermalScene=physicalThermal?thermalBackground(*thermalScenePolicy,own,simTime_):ms::components::ThermalSceneFrameV1{};
-    auto secondThermalScene=dualThermal?thermalBackground(*receiver->secondBandScene,own,simTime_):ms::components::ThermalSceneFrameV1{};
+    const auto* sceneClock=dynamic_cast<const ms::components::SeekerSceneClockV1*>(cached.provider.get());
+    const bool captureDue=!sceneClock||sceneClock->sceneCaptureDueV1(simTime_);
+    const bool buildScene=!physicalThermal||captureDue||reticle!=nullptr;
     const bool finiteSensor=config.engineering.version==3;
     frame.receiverSeed=Rng::forVehicle(options_.seed,0x4F4E5241494Cull,(static_cast<std::uint64_t>(launcher.info.id)<<16)|store).next();
     frame.bodyAxes=std::array<V,3>{{{own.rotationBodyToEcef[0],own.rotationBodyToEcef[3],own.rotationBodyToEcef[6]},
@@ -1915,7 +1931,19 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
     frame.boresight={own.rotationBodyToEcef[0],own.rotationBodyToEcef[3],own.rotationBodyToEcef[6]};
     frame.up={std::cos(own.latitudeRad)*std::cos(own.longitudeRad),
               std::cos(own.latitudeRad)*std::sin(own.longitudeRad),std::sin(own.latitudeRad)};
+    ms::components::ThermalSceneFrameV1 thermalScene;
+    ms::components::ThermalSceneFrameV1 secondThermalScene;
+    if(physicalThermal) {
+        if(captureDue) {
+            thermalScene=thermalBackground(*thermalScenePolicy,own,simTime_);
+            if(dualThermal)secondThermalScene=thermalBackground(*receiver->secondBandScene,own,simTime_);
+        } else {
+            thermalScene.timeS=simTime_;thermalScene.up=frame.up;
+            if(dualThermal){secondThermalScene.timeS=simTime_;secondThermalScene.up=frame.up;}
+        }
+    }
     cached.attributions.clear();
+    if(buildScene) {
     for(const auto& candidate:entries_)if(candidate&&candidate->info.role==ms::Role::Aircraft&&candidate.get()!=&launcher) {
         const auto& target=pool_->states()[candidate->slot];if(target.crashed||target.diverged)continue;
         const auto relative=delta(point(target.positionEcef),frame.position);const auto range=length(relative);
@@ -1973,6 +2001,7 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
         frame.samples.push_back(sample);cached.attributions.push_back(decoy.id);
     }
     cached.sceneAttributionsV3[simTime_]=std::move(cached.attributions);
+    }
     if(physicalThermal) {
         ms::components::SeekerNavigationPoseV1 aligned;aligned.valid=true;aligned.timeS=simTime_;
         aligned.position=frame.position;aligned.velocity=frame.velocity;aligned.bodyToEcef=*frame.bodyAxes;
@@ -2068,21 +2097,52 @@ void World::sampleOnRailSeekers() {
         Entry::OnRailSeeker* cached=nullptr;
     };
     std::vector<OnRailJob> jobs;
+    bool anyCaptureDue=false;
+    bool anyNeedsScene=false;
     for(const auto& launcher:entries_)if(launcher) {
-        std::set<std::uint16_t> installed;
-        for(const auto& store:launcher->ms.stores()) {
+        const auto& stores=launcher->ms.stores();
+        if(stores.empty()) {
+            if(!launcher->onRailSeekers.empty())launcher->onRailSeekers.clear();
+            continue;
+        }
+        const auto& payloads=launcher->ms.payloads();
+        const auto stationOperating=[&](std::uint16_t payloadIndex) noexcept -> bool {
+            if(payloadIndex<payloads.size()&&payloads[payloadIndex].index==payloadIndex)
+                return payloads[payloadIndex].state==ms::PayloadState::Operate;
+            for(const auto& p:payloads)if(p.index==payloadIndex)return p.state==ms::PayloadState::Operate;
+            return false;
+        };
+        const bool hadExisting=!launcher->onRailSeekers.empty();
+        std::vector<std::uint16_t> installed;
+        if(hadExisting)installed.reserve(launcher->onRailSeekers.size()+stores.size());
+        for(const auto& store:stores) {
             const bool observable=ms::weapon::onRailObservationAvailable(store.status);
-            const bool attached=observable||store.status==ms::StoreStatus::PoweringUp||
-                store.status==ms::StoreStatus::Releasing||store.status==ms::StoreStatus::PoweringDown;
+            const bool storeActive=store.status==ms::StoreStatus::PoweringUp||
+                store.status==ms::StoreStatus::Ready||
+                store.status==ms::StoreStatus::Releasing||
+                store.status==ms::StoreStatus::PoweringDown;
+            const bool attached=observable||storeActive;
             if(!attached)continue;
             const auto* card=launcher->ms.storeCard(store.index);if(!card||!infrared(card->seeker))continue;
             auto existingIt=launcher->onRailSeekers.find(store.index);
-            if(existingIt!=launcher->onRailSeekers.end()&&existingIt->second.card==card) {
+            const bool alreadyObserved=existingIt!=launcher->onRailSeekers.end()&&existingIt->second.card==card;
+            // Physically unpowered missiles on a SAFE station (StoreStation::Off, StoreStatus::Loaded)
+            // draw no rail bus power or cooling gas unless explicitly queried via seekerTarget().
+            if(!alreadyObserved&&!storeActive&&!stationOperating(store.payload))continue;
+            if(alreadyObserved) {
                 if(!observable&&(!existingIt->second.seekerDescriptor||!existingIt->second.seekerDescriptor->bindings.count("receiver_model")))
                     continue;
-                installed.insert(store.index);
+                if(hadExisting)installed.push_back(store.index);
                 if(existingIt->second.timeS!=simTime_&&
                    dynamic_cast<ms::components::SeekerExecutionV2*>(existingIt->second.provider.get())) {
+                    const auto* clock=dynamic_cast<const ms::components::SeekerSceneClockV1*>(existingIt->second.provider.get());
+                    const bool due=!clock||clock->sceneCaptureDueV1(simTime_);
+                    ms::components::ReceiverConfiguration receiverScratch;
+                    const auto* receiver=resolvedReceiver(existingIt->second.provider.get(),existingIt->second.seekerDescriptor,receiverScratch);
+                    const bool isReticle=receiver&&receiver->reticle.has_value();
+                    const bool needsScene=due||isReticle;
+                    anyCaptureDue=anyCaptureDue||due;
+                    anyNeedsScene=anyNeedsScene||needsScene;
                     jobs.push_back({launcher.get(),store.index,&existingIt->second});
                 }
                 continue;
@@ -2093,7 +2153,7 @@ void World::sampleOnRailSeekers() {
             // Read availability is not component lifetime or processing time.
             // Keep the powered receiver's optical/servo/processing clocks
             // running while preparation gates its public on-rail query.
-            installed.insert(store.index);
+            if(hadExisting)installed.push_back(store.index);
             if(!descriptor||!descriptor->bindings.count("measurement_model"))continue;
             const auto configured=configuredWeaponSpec(*card,error);if(!configured)continue;
             auto& cached=launcher->onRailSeekers[store.index];
@@ -2102,27 +2162,38 @@ void World::sampleOnRailSeekers() {
             ms::components::ProviderContextV1 context{*card,*profile,*configured,std::nullopt};
             cached.provider=payloadProviders_.seeker.create(*descriptor,context,error);
             if(dynamic_cast<ms::components::SeekerExecutionV2*>(cached.provider.get())) {
+                anyCaptureDue=true;
+                anyNeedsScene=true;
                 jobs.push_back({launcher.get(),store.index,&cached});
             }
         }
-        for(auto it=launcher->onRailSeekers.begin();it!=launcher->onRailSeekers.end();)
-            if(!installed.count(it->first))it=launcher->onRailSeekers.erase(it);else ++it;
+        if(hadExisting) {
+            for(auto it=launcher->onRailSeekers.begin();it!=launcher->onRailSeekers.end();) {
+                if(std::find(installed.begin(),installed.end(),it->first)==installed.end())
+                    it=launcher->onRailSeekers.erase(it);
+                else ++it;
+            }
+        }
     }
     if(jobs.empty())return;
-    const auto activeDispensers=dispensers();
-    std::vector<ThermalSnapshotV1> thermalSnapshots(entries_.size());
-    for(std::size_t slot=0;slot<entries_.size();++slot) {
-        const auto& cand=entries_[slot];
-        if(!cand||cand->info.role!=ms::Role::Aircraft)continue;
-        auto& snap=thermalSnapshots[slot];
-        auto& model=pool_->vehicle(slot);
-        if(model.cgFromOriginBodyM(snap.cg)&&std::all_of(snap.cg,snap.cg+3,[](double v){return std::isfinite(v);}))
-            snap.hasCg=true;
-        if(const auto* native=dynamic_cast<const sim::NativeThermalSourceV1*>(&model))
-            snap.hasThermal=native->nativeThermalSnapshotV1(snap.thermal)&&snap.thermal.ambientAvailable;
+    std::vector<ms::countermeasure::Dispenser*> activeDispensers;
+    std::vector<ThermalSnapshotV1> thermalSnapshots;
+    if(anyNeedsScene) {
+        activeDispensers=dispensers();
+        thermalSnapshots.resize(entries_.size());
+        for(std::size_t slot=0;slot<entries_.size();++slot) {
+            const auto& cand=entries_[slot];
+            if(!cand||cand->info.role!=ms::Role::Aircraft)continue;
+            auto& snap=thermalSnapshots[slot];
+            auto& model=pool_->vehicle(slot);
+            if(model.cgFromOriginBodyM(snap.cg)&&std::all_of(snap.cg,snap.cg+3,[](double v){return std::isfinite(v);}))
+                snap.hasCg=true;
+            if(const auto* native=dynamic_cast<const sim::NativeThermalSourceV1*>(&model))
+                snap.hasThermal=native->nativeThermalSnapshotV1(snap.thermal)&&snap.thermal.ambientAvailable;
+        }
     }
-    const bool useParallel=jobs.size()>1u&&pool_->workers()>1u;
-    const bool allowDualParallel=pool_->workers()>jobs.size();
+    const bool useParallel=anyCaptureDue&&jobs.size()>1u&&pool_->workers()>1u;
+    const bool allowDualParallel=useParallel&&pool_->workers()>jobs.size();
     std::atomic<unsigned> remainingJobs{static_cast<unsigned>(jobs.size())};
     const auto runJob=[&](std::size_t ji) {
         struct JobDoneGuard {

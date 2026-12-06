@@ -3,11 +3,69 @@
 #include "foundation/core/Log.h"
 #include "foundation/platform/Threads.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cassert>
+#include <cstdint>
 #include <string>
+#if defined(__SSE2__) || defined(_M_X64) || defined(__x86_64__)
+#include <immintrin.h>
+#endif
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <condition_variable>
+#include <mutex>
+#endif
 
 namespace fsim::sim {
 namespace {
+inline void cpuPause() noexcept {
+#if defined(__SSE2__) || defined(_M_X64) || defined(__x86_64__)
+    _mm_pause();
+#endif
+}
+
+struct WaitChannel {
+#ifdef _WIN32
+    SRWLOCK srw;
+    CONDITION_VARIABLE cv;
+
+    WaitChannel() noexcept {
+        InitializeSRWLock(&srw);
+        InitializeConditionVariable(&cv);
+    }
+    void lock() noexcept { AcquireSRWLockExclusive(&srw); }
+    void unlock() noexcept { ReleaseSRWLockExclusive(&srw); }
+    void notifyOne() noexcept { WakeConditionVariable(&cv); }
+    void wait() noexcept { SleepConditionVariableSRW(&cv, &srw, INFINITE, 0); }
+#else
+    std::mutex m;
+    std::condition_variable cv;
+
+    void lock() { m.lock(); }
+    void unlock() { m.unlock(); }
+    void notifyOne() { cv.notify_one(); }
+    void wait() {
+        std::unique_lock<std::mutex> lk(m, std::adopt_lock);
+        cv.wait(lk);
+        lk.release();
+    }
+#endif
+};
+
+struct alignas(64) HelperSlot {
+    WaitChannel ch;
+    std::atomic<std::uint64_t> workSeq{0};
+    std::atomic<bool> sleeping{false};
+};
+
 void observedStep(FlightModel& model,ObservedStepSourceV1* direct,const ControlInputs& input,NativeStepObserverV1 observer) {
     const auto previous=nativeStepObserverV1;
     const bool hasPrimary=observer.model&&observer.observe;
@@ -41,21 +99,45 @@ void observedStep(FlightModel& model,ObservedStepSourceV1* direct,const ControlI
     ScopedNativeStepObserverV1 scope(combined);
     model.step(input);
 }
-}
+} // namespace
+
+struct VehiclePool::Sync {
+    std::unique_ptr<HelperSlot[]> helpers;
+    std::size_t helperCount = 0;
+    alignas(64) std::atomic<std::size_t> nextIndex{0};
+    alignas(64) std::atomic<std::size_t> remainingHelpers{0};
+    alignas(64) WaitChannel finish;
+    std::atomic<bool> callerWaiting{false};
+    std::atomic<bool> stopping{false};
+    std::uint64_t dispatchSeq = 0;
+    const Job* activeJob = nullptr;
+    std::size_t activeTotal = 0;
+};
 
 VehiclePool::VehiclePool(unsigned workers, bool pinWorkers)
     : workerCount_(workers <= 1 ? 0u : workers), pinWorkers_(pinWorkers) {
-    threads_.reserve(workerCount_);
-    for (unsigned i = 0; i < workerCount_; ++i) threads_.emplace_back([this, i] { workerLoop(i); });
+    // Calling thread participates directly as worker 0; spawn workerCount_ - 1 helpers.
+    const unsigned helperCount = workerCount_ >= 2u ? (workerCount_ - 1u) : 0u;
+    if (helperCount > 0u) {
+        sync_ = std::make_unique<Sync>();
+        sync_->helperCount = helperCount;
+        sync_->helpers = std::make_unique<HelperSlot[]>(helperCount);
+        threads_.reserve(helperCount);
+        for (unsigned i = 0; i < helperCount; ++i) threads_.emplace_back([this, i] { workerLoop(i); });
+    }
     LOG_DEBUG("sim") << "vehicle pool: " << (workerCount_ ? workerCount_ : 1u) << " worker(s)";
 }
 
 VehiclePool::~VehiclePool() {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        stopping_ = true;
+    if (sync_) {
+        sync_->stopping.store(true, std::memory_order_seq_cst);
+        for (std::size_t i = 0; i < sync_->helperCount; ++i) {
+            HelperSlot& slot = sync_->helpers[i];
+            slot.ch.lock();
+            slot.ch.unlock();
+            slot.ch.notifyOne();
+        }
     }
-    wake_.notify_all();
     for (auto& t : threads_) t.join();
 }
 
@@ -66,13 +148,6 @@ std::size_t VehiclePool::add(std::unique_ptr<FlightModel> model) {
     states_.emplace_back();
     active_.push_back(1);
     return models_.size() - 1;
-}
-
-void VehiclePool::rangeFor(unsigned worker, std::size_t n, std::size_t& begin, std::size_t& end) const noexcept {
-    // Contiguous, deterministic partition: worker w owns [w*n/W, (w+1)*n/W).
-    const std::size_t w = workerCount_;
-    begin = (n * worker) / w;
-    end = (n * (worker + 1)) / w;
 }
 
 void VehiclePool::runItem(std::size_t i, const Job& job) {
@@ -102,54 +177,117 @@ void VehiclePool::runRange(std::size_t begin, std::size_t end, const Job& job) {
     for (std::size_t i = begin; i < end; ++i) runItem(i, job);
 }
 
+void VehiclePool::claimAndRun(const Job& job, std::size_t total) {
+    auto& next = sync_->nextIndex;
+    for (;;) {
+        const std::size_t k = next.fetch_add(1, std::memory_order_relaxed);
+        if (k >= total) break;
+        const std::size_t i = job.reverseOrder ? (total - 1u - k) : k;
+        runItem(i, job);
+    }
+}
+
 void VehiclePool::dispatch(const Job& job) {
-    if (workerCount_ == 0) {
-        runRange(0, job.task ? job.count : models_.size(), job);
+    const std::size_t total = job.task ? job.count : models_.size();
+    if (total == 0) return;
+    if (!sync_ || total <= 1) {
+        runRange(0, total, job);
         return;
     }
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        job_ = job;
-        done_ = 0;
-        nextIndex_.store(0, std::memory_order_relaxed);
-        ++generation_;
-    }
-    wake_.notify_all();
+    const std::size_t activeHelpers = std::min<std::size_t>(total - 1, sync_->helperCount);
+    sync_->activeJob = &job;
+    sync_->activeTotal = total;
+    sync_->nextIndex.store(0, std::memory_order_relaxed);
+    sync_->remainingHelpers.store(activeHelpers, std::memory_order_relaxed);
+    sync_->callerWaiting.store(false, std::memory_order_relaxed);
+    const std::uint64_t seq = ++sync_->dispatchSeq;
 
-    std::unique_lock<std::mutex> lock(mutex_);
-    finished_.wait(lock, [this] { return done_ == workerCount_; });
+    // Wake only the exact helpers needed for this batch; unused helpers stay parked.
+    for (std::size_t i = 0; i < activeHelpers; ++i) {
+        HelperSlot& slot = sync_->helpers[i];
+        slot.workSeq.store(seq, std::memory_order_seq_cst);
+        if (slot.sleeping.load(std::memory_order_seq_cst)) {
+            slot.ch.lock();
+            slot.ch.unlock();
+            slot.ch.notifyOne();
+        }
+    }
+
+    // Calling thread participates directly as worker 0 (zero wasted core).
+    claimAndRun(job, total);
+
+    if (sync_->remainingHelpers.load(std::memory_order_acquire) != 0) {
+        for (int spin = 0; spin < 64; ++spin) {
+            if (sync_->remainingHelpers.load(std::memory_order_acquire) == 0) break;
+            cpuPause();
+        }
+        if (sync_->remainingHelpers.load(std::memory_order_acquire) != 0) {
+            sync_->finish.lock();
+            sync_->callerWaiting.store(true, std::memory_order_seq_cst);
+            while (sync_->remainingHelpers.load(std::memory_order_seq_cst) != 0) {
+                sync_->finish.wait();
+            }
+            sync_->callerWaiting.store(false, std::memory_order_relaxed);
+            sync_->finish.unlock();
+        }
+    }
 }
 
 void VehiclePool::workerLoop(unsigned index) {
     platform::setCurrentThreadName("fsim-sim-" + std::to_string(index));
-    // One worker per physical core, starting at core 1 (core 0 is left to the
-    // caller's thread): two workers on SMT siblings would stall the lockstep.
-    if (pinWorkers_) platform::pinCurrentThreadToCore(platform::logicalProcessorOfCore((1 + index) % platform::physicalCoreCount()));
+    // Prefer spreading workers onto distinct physical cores (starting at core 1,
+    // leaving core 0 to the caller). On Windows use soft ideal-processor preference
+    // rather than a hard single-core affinity mask so a temporarily occupied core
+    // (Viewer / OS / background task) never stalls the lockstep barrier.
+    if (pinWorkers_) {
+        const unsigned core = platform::logicalProcessorOfCore((1 + index) % platform::physicalCoreCount());
+#ifdef _WIN32
+        if (core < 64u) SetThreadIdealProcessor(GetCurrentThread(), static_cast<DWORD>(core));
+#else
+        platform::pinCurrentThreadToCore(core);
+#endif
+    }
 
-    std::uint64_t seen = 0;
+    HelperSlot& slot = sync_->helpers[index];
+    std::uint64_t seenSeq = 0;
+    bool didWorkRecently = false;
     for (;;) {
-        Job job;
-        {
-            std::unique_lock<std::mutex> lock(mutex_);
-            wake_.wait(lock, [&] { return stopping_ || generation_ != seen; });
-            if (stopping_) return;
-            seen = generation_;
-            job = job_;
+        std::uint64_t seq = slot.workSeq.load(std::memory_order_acquire);
+        if (seq == seenSeq) {
+            if (didWorkRecently) {
+                for (int spin = 0; spin < 64; ++spin) {
+                    seq = slot.workSeq.load(std::memory_order_acquire);
+                    if (seq != seenSeq || sync_->stopping.load(std::memory_order_acquire)) break;
+                    cpuPause();
+                }
+            }
+            if (!sync_->stopping.load(std::memory_order_acquire) && seq == seenSeq) {
+                didWorkRecently = false;
+                slot.ch.lock();
+                slot.sleeping.store(true, std::memory_order_seq_cst);
+                while (!sync_->stopping.load(std::memory_order_seq_cst) &&
+                       slot.workSeq.load(std::memory_order_seq_cst) == seenSeq) {
+                    slot.ch.wait();
+                }
+                slot.sleeping.store(false, std::memory_order_relaxed);
+                slot.ch.unlock();
+                seq = slot.workSeq.load(std::memory_order_acquire);
+            }
         }
+        if (sync_->stopping.load(std::memory_order_acquire)) return;
+        if (seq == seenSeq) continue;
+        seenSeq = seq;
 
-        const std::size_t total = job.task ? job.count : models_.size();
-        for (;;) {
-            const std::size_t k = nextIndex_.fetch_add(1, std::memory_order_relaxed);
-            if (k >= total) break;
-            const std::size_t i = job.reverseOrder ? (total - 1u - k) : k;
-            runItem(i, job);
-        }
+        didWorkRecently = true;
+        claimAndRun(*sync_->activeJob, sync_->activeTotal);
 
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            ++done_;
+        if (sync_->remainingHelpers.fetch_sub(1, std::memory_order_seq_cst) == 1) {
+            if (sync_->callerWaiting.load(std::memory_order_seq_cst)) {
+                sync_->finish.lock();
+                sync_->finish.unlock();
+                sync_->finish.notifyOne();
+            }
         }
-        finished_.notify_one();
     }
 }
 

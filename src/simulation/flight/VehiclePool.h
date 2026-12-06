@@ -8,12 +8,9 @@
 #include "simulation/flight/NativeStepObservationV1.h"
 #include "simulation/flight/VehicleState.h"
 
-#include <atomic>
-#include <condition_variable>
 #include <cstddef>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -96,8 +93,8 @@ private:
     void workerLoop(unsigned index);
     void runItem(std::size_t i, const Job& job);
     void runRange(std::size_t begin, std::size_t end, const Job& job);
+    void claimAndRun(const Job& job, std::size_t total);
     void dispatch(const Job& job);
-    void rangeFor(unsigned worker, std::size_t n, std::size_t& begin, std::size_t& end) const noexcept;
 
     std::vector<std::unique_ptr<FlightModel>> models_;
     std::vector<ObservedStepSourceV1*> observedSources_;
@@ -110,20 +107,12 @@ private:
     PreStep preStep_;
     NativeObserverFactory nativeObserverFactoryV1_;
 
+    struct Sync;
+
     unsigned workerCount_;
     bool pinWorkers_;
     std::vector<std::thread> threads_;
-
-    // Generation-based dispatch: main bumps `generation_` and workers claim
-    // independent items dynamically via `nextIndex_`, then increment `done_`.
-    std::mutex mutex_;
-    std::condition_variable wake_;
-    std::condition_variable finished_;
-    std::uint64_t generation_ = 0;
-    unsigned done_ = 0;
-    std::atomic<std::size_t> nextIndex_{0};
-    Job job_;
-    bool stopping_ = false;
+    std::unique_ptr<Sync> sync_;
 
     TimingStats stepTiming_;
 };

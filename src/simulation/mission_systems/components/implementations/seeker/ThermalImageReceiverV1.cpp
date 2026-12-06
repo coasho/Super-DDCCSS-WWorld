@@ -200,6 +200,41 @@ FSIM_AVX2_TARGET void annulusBorder4Avx2(const double* meas,const BorderAnnulusE
     oddEvenSortAvx2<0,16>(b);
     bitonicSplit16Avx2(a,b,(n&1u)!=0u,out);
 }
+FSIM_AVX2_TARGET bool storePixelStatsRowAvx2(const double* __restrict measPtr,
+    const double* __restrict bgRow,std::size_t rowBase,unsigned xStart,unsigned xVecEnd,
+    double readAdcVar,double twoN,double detSigma,
+    double* __restrict contrast,double* __restrict variance,double* __restrict significance,
+    double* __restrict outBg,double* __restrict outCtr,double* __restrict outSig,double* __restrict outThr) noexcept {
+    const __m256d vOne=_mm256_set1_pd(1.0);
+    const __m256d vReadAdc=_mm256_set1_pd(readAdcVar);
+    const __m256d vPi=_mm256_set1_pd(pi);
+    const __m256d vTwoN=_mm256_set1_pd(twoN);
+    const __m256d vDetSigma=_mm256_set1_pd(detSigma);
+    const __m256d vAbsMask=_mm256_castsi256_pd(_mm256_set1_epi64x(0x7fffffffffffffffLL));
+    int anySigMask=0;
+    for(unsigned x=xStart;x<xVecEnd;x+=4u) {
+        const std::size_t idx=rowBase+x;
+        const __m256d vm=_mm256_loadu_pd(measPtr+idx);
+        const __m256d vb=_mm256_loadu_pd(bgRow+x);
+        const __m256d vctr=_mm256_sub_pd(vm,vb);
+        const __m256d vmVar=_mm256_max_pd(vOne,_mm256_add_pd(vm,vReadAdc));
+        const __m256d vbVar=_mm256_div_pd(_mm256_mul_pd(_mm256_add_pd(vb,vReadAdc),vPi),vTwoN);
+        const __m256d vvar=_mm256_add_pd(vmVar,vbVar);
+        const __m256d vsig=_mm256_sqrt_pd(vvar);
+        const __m256d vsignif=_mm256_div_pd(vctr,vsig);
+        const __m256d vthr=_mm256_mul_pd(vDetSigma,vsig);
+        _mm256_storeu_pd(contrast+idx,vctr);
+        _mm256_storeu_pd(variance+idx,vvar);
+        _mm256_storeu_pd(significance+idx,vsignif);
+        _mm256_storeu_pd(outBg+idx,vb);
+        _mm256_storeu_pd(outCtr+idx,vctr);
+        _mm256_storeu_pd(outSig+idx,vsig);
+        _mm256_storeu_pd(outThr+idx,vthr);
+        const __m256d vabs=_mm256_and_pd(vsignif,vAbsMask);
+        anySigMask|=_mm256_movemask_pd(_mm256_cmp_pd(vabs,vDetSigma,_CMP_GE_OQ));
+    }
+    return anySigMask!=0;
+}
 bool runtimeHasAvx2V1() noexcept {
 #if defined(__AVX2__)
     return true;
@@ -211,6 +246,198 @@ bool runtimeHasAvx2V1() noexcept {
 #endif
 }
 #endif
+
+struct SolidAngleCacheEntry {
+    unsigned width = 0, height = 0;
+    std::uint64_t pitchBits = 0;
+    int distance = 0;
+    std::shared_ptr<const std::vector<double>> omegas;
+    std::size_t annulusCount = 0;
+    std::array<std::pair<int, int>, 32> annulus{};
+    std::array<std::ptrdiff_t, 32> annulusFlatDelta{};
+    std::shared_ptr<const std::vector<BorderAnnulusEntry>> borderNeighbors;
+};
+
+const SolidAngleCacheEntry& solidAngleCacheFor(const ThermalImageConfigV1& c) {
+    const int distance = static_cast<int>(c.backgroundRadiusPixels);
+    std::uint64_t pitchBits = 0;
+    std::memcpy(&pitchBits, &c.pixelPitchRad, sizeof(pitchBits));
+    thread_local std::array<SolidAngleCacheEntry, 8> tlCache{};
+    thread_local std::size_t tlNext = 0;
+    for (const auto& entry : tlCache) {
+        if (entry.omegas && entry.width == c.width && entry.height == c.height &&
+            entry.pitchBits == pitchBits && entry.distance == distance) {
+            return entry;
+        }
+    }
+    SolidAngleCacheEntry found;
+    {
+        static std::mutex omegaMutex;
+        static std::vector<SolidAngleCacheEntry> omegaCache;
+        std::lock_guard<std::mutex> lock(omegaMutex);
+        for (const auto& entry : omegaCache) {
+            if (entry.width == c.width && entry.height == c.height &&
+                entry.pitchBits == pitchBits && entry.distance == distance) {
+                found = entry;
+                break;
+            }
+        }
+        if (!found.omegas) {
+            const double halfWidth = .5 * c.width, halfHeight = .5 * c.height;
+            const auto pixels = static_cast<std::size_t>(c.width) * c.height;
+            found.width = c.width;
+            found.height = c.height;
+            found.pitchBits = pitchBits;
+            found.distance = distance;
+            auto tbl = std::make_shared<std::vector<double>>(pixels);
+            std::vector<double> tanX0(c.width), tanX1(c.width), tanY0(c.height), tanY1(c.height);
+            for (unsigned x = 0; x < c.width; ++x) {
+                const double x0 = (x - halfWidth) * c.pixelPitchRad;
+                tanX0[x] = std::tan(x0);
+                tanX1[x] = std::tan(x0 + c.pixelPitchRad);
+            }
+            for (unsigned y = 0; y < c.height; ++y) {
+                const double y0 = (y - halfHeight) * c.pixelPitchRad;
+                tanY0[y] = std::tan(y0);
+                tanY1[y] = std::tan(y0 + c.pixelPitchRad);
+            }
+            const auto saPrim = [](double tx, double ty) noexcept {
+                return std::atan(tx * ty / std::sqrt(1 + tx * tx + ty * ty));
+            };
+            for (unsigned y = 0; y < c.height; ++y) {
+                const double ty0 = tanY0[y], ty1 = tanY1[y];
+                for (unsigned x = 0; x < c.width; ++x) {
+                    const double tx0 = tanX0[x], tx1 = tanX1[x];
+                    (*tbl)[static_cast<std::size_t>(y) * c.width + x] =
+                        saPrim(tx1, ty1) - saPrim(tx0, ty1) - saPrim(tx1, ty0) + saPrim(tx0, ty0);
+                }
+            }
+            found.omegas = std::move(tbl);
+            for (unsigned i = 0; i < 32; ++i) {
+                const double phase = 2 * pi * i / 32;
+                const auto offset = std::pair<int, int>{static_cast<int>(std::lround(distance * std::cos(phase))),
+                    static_cast<int>(std::lround(distance * std::sin(phase)))};
+                if (std::find(found.annulus.begin(),
+                              found.annulus.begin() + static_cast<std::ptrdiff_t>(found.annulusCount),
+                              offset) == found.annulus.begin() + static_cast<std::ptrdiff_t>(found.annulusCount)) {
+                    found.annulus[found.annulusCount++] = offset;
+                }
+            }
+            const int wI = static_cast<int>(c.width), hI = static_cast<int>(c.height);
+            for (std::size_t i = 0; i < found.annulusCount; ++i) {
+                found.annulusFlatDelta[i] = static_cast<std::ptrdiff_t>(found.annulus[i].second) * wI + found.annulus[i].first;
+            }
+            if (pixels <= 65535u) {
+                auto bTbl = std::make_shared<std::vector<BorderAnnulusEntry>>(pixels);
+                for (unsigned y = 0; y < c.height; ++y) {
+                    const int yI = static_cast<int>(y);
+                    const bool yIn = yI >= distance && yI + distance < hI;
+                    for (unsigned x = 0; x < c.width; ++x) {
+                        const int xI = static_cast<int>(x);
+                        if (yIn && xI >= distance && xI + distance < wI) continue;
+                        auto& dst = (*bTbl)[static_cast<std::size_t>(y) * c.width + x];
+                        for (std::size_t k = 0; k < found.annulusCount; ++k) {
+                            const auto px = std::clamp(xI + found.annulus[k].first, 0, wI - 1);
+                            const auto py = std::clamp(yI + found.annulus[k].second, 0, hI - 1);
+                            const auto neighbor = static_cast<std::uint16_t>(static_cast<std::size_t>(py) * c.width + static_cast<unsigned>(px));
+                            bool dup = false;
+                            for (std::uint8_t j = 0; j < dst.count; ++j) {
+                                if (dst.indices[j] == neighbor) { dup = true; break; }
+                            }
+                            if (!dup) dst.indices[dst.count++] = neighbor;
+                        }
+                    }
+                }
+                found.borderNeighbors = std::move(bTbl);
+            }
+            if (omegaCache.size() < 64) omegaCache.push_back(found);
+        }
+    }
+    auto& slot = tlCache[tlNext++ & 7u];
+    slot = std::move(found);
+    return slot;
+}
+
+// Exact discrete Poisson sampler: Knuth for lambda < 10 and Hoermann (1993) PTRS
+// transformed rejection for lambda >= 10 (exact PMF, ~87% fast-path without lgamma/log).
+inline std::uint64_t samplePoissonExactPtrs(std::mt19937_64& rng, double lam) noexcept {
+    if (!(lam > 0.0)) return 0u;
+    constexpr double kInv2Pow53 = 1.0 / 9007199254740992.0;
+    const auto nextU = [&]() noexcept -> double {
+        return (static_cast<double>(rng() >> 11) + 0.5) * kInv2Pow53;
+    };
+    if (lam < 10.0) {
+        const double enlam = std::exp(-lam);
+        std::uint64_t x = 0u;
+        double prod = 1.0;
+        for (;;) {
+            prod *= nextU();
+            if (prod > enlam) ++x;
+            else return x;
+        }
+    }
+    const double slam = std::sqrt(lam);
+    const double b = 0.931 + 2.53 * slam;
+    const double a = -0.059 + 0.02483 * b;
+    const double invalpha = 1.1239 + 1.1328 / (b - 3.4);
+    const double vr = 0.9277 - 3.6224 / (b - 2.0);
+    double loglam = 0.0;
+    bool hasLoglam = false;
+    for (;;) {
+        const double u = nextU() - 0.5;
+        const double v = nextU();
+        const double us = 0.5 - std::abs(u);
+        const double kf = std::floor((2.0 * a / us + b) * u + lam + 0.43);
+        if (!(kf >= 0.0 && kf < 4.5e15)) continue;
+        if (us >= 0.07 && v <= vr) return static_cast<std::uint64_t>(kf);
+        if (us < 0.013 && v > us) continue;
+        if (!hasLoglam) {
+            loglam = std::log(lam);
+            hasLoglam = true;
+        }
+        if (std::log(v * invalpha / (a / (us * us) + b)) <= -lam + kf * loglam - std::lgamma(kf + 1.0)) {
+            return static_cast<std::uint64_t>(kf);
+        }
+    }
+}
+
+// Exact N(0, 1) pair generator via Marsaglia polar method (1 log + 1 sqrt per 2 pixels, no trig).
+struct MarsagliaNormal {
+    bool hasSpare = false;
+    double spare = 0.0;
+    inline double operator()(std::mt19937_64& rng) noexcept {
+        if (hasSpare) {
+            hasSpare = false;
+            return spare;
+        }
+        constexpr double kScale = 2.0 / 9007199254740992.0;
+        for (;;) {
+            const double u = (static_cast<double>(rng() >> 11) + 0.5) * kScale - 1.0;
+            const double v = (static_cast<double>(rng() >> 11) + 0.5) * kScale - 1.0;
+            const double s = u * u + v * v;
+            if (s > 0.0 && s < 1.0) {
+                const double m = std::sqrt(-2.0 * std::log(s) / s);
+                spare = v * m;
+                hasSpare = true;
+                return u * m;
+            }
+        }
+    }
+};
+
+struct ThermalImageScratchV1 {
+    std::vector<double> fastBg;
+    std::vector<double> pixelWeights;
+    std::vector<double> contrast;
+    std::vector<double> variance;
+    std::vector<double> significance;
+    std::vector<unsigned char> visited;
+    std::vector<std::size_t> queue;
+    std::vector<double> guard;
+    std::vector<double> guardNoise;
+    std::vector<double> orderedGuard;
+    ThermalImageResultV1 result;
+};
 
 // Convolve the continuous source rectangle with the normalized optical
 // Gaussian, THEN integrate the detector interval. No source position is
@@ -783,7 +1010,7 @@ std::optional<ThermalIncidentFieldV1> ThermalImageReceiverV1::incidentFieldProfi
     const double halfWidth=.5*c.width,halfHeight=.5*c.height;
     const auto pixels=static_cast<std::size_t>(c.width)*c.height;
     std::vector<double> radiance(pixels,0);
-    std::vector<std::vector<double>> sourceContrast(scene.patches.size(),std::vector<double>(pixels,0));
+    std::vector<std::vector<double>> sourceContrast(scene.patches.size());
     std::vector<std::size_t> order(scene.patches.size());std::iota(order.begin(),order.end(),0);
     // Near-to-far exact opaque geometry; disjoint subpixel supports cannot
     // attenuate one another. The canonical tie policy is identity-independent.
@@ -858,6 +1085,9 @@ std::optional<ThermalIncidentFieldV1> ThermalImageReceiverV1::incidentFieldProfi
         }
     }
     auto backgroundRadiance=radiance;
+    if(scene.patches.empty()) {
+        return ThermalIncidentFieldV1{std::move(radiance),std::move(sourceContrast),std::move(order),std::move(backgroundRadiance)};
+    }
     const bool stationaryPatches=c.exposureSamples>1&&!scene.patches.empty()&&
         std::all_of(scene.patches.begin(),scene.patches.end(),[](const auto& patch){
             return patch.directionRate.x==0.&&patch.directionRate.y==0.&&patch.directionRate.z==0.;
@@ -941,6 +1171,7 @@ std::optional<ThermalIncidentFieldV1> ThermalImageReceiverV1::incidentFieldProfi
             for(int x=firstX;x<=lastX;++x)wx[static_cast<unsigned>(x)]=gaussianRectangle(part.left,part.right,(x-halfWidth)*pitch,(x+1-halfWidth)*pitch,c.psfSigmaRad);
             for(int y=firstY;y<=lastY;++y)wy[static_cast<unsigned>(y)]=gaussianRectangle(part.bottom,part.top,(y-halfHeight)*pitch,(y+1-halfHeight)*pitch,c.psfSigmaRad);
             const double denom=pitch*pitch*c.exposureSamples;
+            if(sourceContrast[index].empty())sourceContrast[index].assign(pixels,0.);
             double* scRow=sourceContrast[index].data();
             if(uniformBg) {
                 std::array<double,128> wxBg{},wyBg{};
@@ -1218,7 +1449,7 @@ std::optional<ThermalIncidentFieldV1> ThermalImageReceiverV1::incidentFieldProfi
 #endif
             if(nearestAdd&&!std::signbit(scene.skyRadianceWm2Sr)&&!std::signbit(scene.groundRadianceWm2Sr)) {
                 for(const auto index:order) {
-                    if(!patchTouched[index])continue;
+                    if(!patchTouched[index]||sourceContrast[index].empty())continue;
                     const double* src=sourceContrast[index].data();
                     for(std::size_t i=0;i<pixels;++i)radiance[i]+=src[i];
                 }
@@ -1228,46 +1459,131 @@ std::optional<ThermalIncidentFieldV1> ThermalImageReceiverV1::incidentFieldProfi
     }
     // Sum in canonical geometric order so reordering a scene does not alter
     // floating-point summation, photon draws or measured image features.
-    for(const auto index:order)for(std::size_t i=0;i<pixels;++i)radiance[i]+=sourceContrast[index][i];
+    bool nearestAddFinal=std::fegetround()==FE_TONEAREST;
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+    nearestAddFinal=nearestAddFinal&&(_mm_getcsr()&0x6000u)==0;
+#endif
+    const bool skipZeroAdd=nearestAddFinal&&!std::signbit(scene.skyRadianceWm2Sr)&&!std::signbit(scene.groundRadianceWm2Sr);
+    for(const auto index:order) {
+        if(sourceContrast[index].empty()) {
+            if(!skipZeroAdd)for(std::size_t i=0;i<pixels;++i)radiance[i]+=0.;
+            continue;
+        }
+        const double* src=sourceContrast[index].data();
+        for(std::size_t i=0;i<pixels;++i)radiance[i]+=src[i];
+    }
     return ThermalIncidentFieldV1{std::move(radiance),std::move(sourceContrast),std::move(order),std::move(backgroundRadiance)};
 }
 ThermalImageResultV1 ThermalImageReceiverV1::expose(const ThermalSceneFrameV1& scene,V pointing,
     std::uint64_t seed,bool imaging) {
     return exposeImplV1(scene,pointing,seed,imaging,nullptr,false);
 }
-ThermalImageResultV1 ThermalImageReceiverV1::exposeFastBackgroundV1(const ThermalSceneFrameV1& scene,V pointing,
+const ThermalImageResultV1* ThermalImageReceiverV1::exposeFastBackgroundRefV1(const ThermalSceneFrameV1& scene,V pointing,
     std::uint64_t seed,bool imaging) {
     const auto& c=config_;
-    if(!validConfig(c)||!validScene(scene,c)||scene.timeS<lastTimeS_||!finite(pointing)||!positive(norm(pointing)))return {};
-    if(scene.timeS==lastTimeS_)return cached_;
-    std::optional<std::vector<double>> fastBg;
-    if(scene.skyRadianceWm2Sr!=scene.groundRadianceWm2Sr) {
-        fastBg=ThermalReticleReceiverV1::fastBackgroundRadianceV1(c,pointing,scene.up,
-            scene.skyRadianceWm2Sr,scene.groundRadianceWm2Sr,scene.groundHorizonCosine);
-    }
-    return exposeImplV1(scene,pointing,seed,imaging,fastBg?&*fastBg:nullptr,true);
+    if(!validConfig(c)||!validScene(scene,c)||scene.timeS<lastTimeS_||!finite(pointing)||!positive(norm(pointing)))return nullptr;
+    if(scene.timeS==lastTimeS_)return cached_.valid?&cached_:nullptr;
+    thread_local ThermalImageScratchV1 tlScratch;
+    const bool hasFastBg=ThermalReticleReceiverV1::fastBackgroundRadianceIntoV1(c,pointing,scene.up,
+        scene.skyRadianceWm2Sr,scene.groundRadianceWm2Sr,scene.groundHorizonCosine,tlScratch.fastBg);
+    if(!exposeIntoCachedV1(scene,pointing,seed,imaging,hasFastBg?&tlScratch.fastBg:nullptr,true))return nullptr;
+    return &cached_;
+}
+ThermalImageResultV1 ThermalImageReceiverV1::exposeFastBackgroundV1(const ThermalSceneFrameV1& scene,V pointing,
+    std::uint64_t seed,bool imaging) {
+    const auto* res=exposeFastBackgroundRefV1(scene,pointing,seed,imaging);
+    return res?*res:ThermalImageResultV1{};
 }
 ThermalImageResultV1 ThermalImageReceiverV1::exposeImplV1(const ThermalSceneFrameV1& scene,V pointing,
     std::uint64_t seed,bool imaging,const std::vector<double>* precomputedBackground,bool fastPatchBackground) {
+    if(!exposeIntoCachedV1(scene,pointing,seed,imaging,precomputedBackground,fastPatchBackground))return {};
+    return cached_;
+}
+bool ThermalImageReceiverV1::exposeIntoCachedV1(const ThermalSceneFrameV1& scene,V pointing,
+    std::uint64_t seed,bool imaging,const std::vector<double>* precomputedBackground,bool fastPatchBackground) {
     const auto& c=config_;
-    if(!validConfig(c)||!validScene(scene,c)||scene.timeS<lastTimeS_||!finite(pointing)||!positive(norm(pointing)))return {};
-    if(scene.timeS==lastTimeS_)return cached_;
+    if(!validConfig(c)||!validScene(scene,c)||scene.timeS<lastTimeS_||!finite(pointing)||!positive(norm(pointing)))return false;
+    if(scene.timeS==lastTimeS_)return cached_.valid;
     const auto plane=planeFor(pointing,unit(scene.up));
     const double halfWidth=.5*c.width,halfHeight=.5*c.height,pitch=c.pixelPitchRad;
     const auto pixels=static_cast<std::size_t>(c.width)*c.height;
-    auto field=(precomputedBackground||fastPatchBackground)
-        ?incidentFieldImplV1(scene,pointing,c,precomputedBackground,fastPatchBackground)
-        :incidentFieldV1(scene,pointing,c);
-    if(!field)return {};
-    auto& radiance=field->radiance;auto& sourceContrast=field->sourceContrast;
-    const auto& order=field->sourceOrder;
-    ThermalImageResultV1 result;result.valid=true;result.timeS=scene.timeS;result.width=c.width;result.height=c.height;
+    std::optional<ThermalIncidentFieldV1> field;
+    const double* radiancePtr=nullptr;
+    std::vector<std::vector<double>> emptyContrast;
+    std::vector<std::size_t> emptyOrder;
+    bool bypassIncidentField=false;
+    if(precomputedBackground&&precomputedBackground->size()==pixels) {
+        if(scene.patches.empty()) {
+            bypassIncidentField=true;
+        } else if(fastPatchBackground&&!std::signbit(scene.skyRadianceWm2Sr)&&!std::signbit(scene.groundRadianceWm2Sr)) {
+            bool nearestCheck=std::fegetround()==FE_TONEAREST;
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+            nearestCheck=nearestCheck&&(_mm_getcsr()&0x6000u)==0;
+#endif
+            if(nearestCheck) {
+                const double margin=9*c.psfSigmaRad;
+                const double xBound=std::min(1.55,halfWidth*pitch+margin);
+                const double yBound=std::min(1.55,halfHeight*pitch+margin);
+                bool anyInFov=false;
+                for(const auto& patch:scene.patches) {
+                    const unsigned samples=(patch.directionRate.x==0.&&patch.directionRate.y==0.&&patch.directionRate.z==0.)?1u:c.exposureSamples;
+                    for(unsigned s=0;s<samples;++s) {
+                        const double before=c.integrationTimeS*(1-(s+.5)/c.exposureSamples);
+                        const auto dir=unit(subtract(patch.direction,scale(patch.directionRate,before)));
+                        const double fwd=dot(dir,plane.forward);
+                        if(fwd<=0)continue;
+                        const double ax=std::atan2(dot(dir,plane.right),fwd);
+                        const double ay=std::atan2(dot(dir,plane.up),fwd);
+                        if(ax+.5*patch.widthRad>-xBound&&ax-.5*patch.widthRad<xBound&&
+                           ay+.5*patch.heightRad>-yBound&&ay-.5*patch.heightRad<yBound) {
+                            anyInFov=true;
+                            break;
+                        }
+                    }
+                    if(anyInFov)break;
+                }
+                if(!anyInFov)bypassIncidentField=true;
+            }
+        }
+    }
+    if(bypassIncidentField) {
+        radiancePtr=precomputedBackground->data();
+    } else {
+        field=(precomputedBackground||fastPatchBackground)
+            ?incidentFieldImplV1(scene,pointing,c,precomputedBackground,fastPatchBackground)
+            :incidentFieldV1(scene,pointing,c);
+        if(!field)return false;
+        radiancePtr=field->radiance.data();
+    }
+    auto& sourceContrast=field?field->sourceContrast:emptyContrast;
+    const auto& order=field?field->sourceOrder:emptyOrder;
+    thread_local ThermalImageScratchV1 scratch;
+    auto& result=scratch.result;
+    result.valid=true;result.timeS=scene.timeS;result.width=c.width;result.height=c.height;
     // Keep the exact optical input. Re-normalizing a diagnostic direction and
     // then normalizing it again in planeFor changes subpixel irradiance bits.
     // Optics already normalizes its own basis; replay needs the original input.
     result.pointing=pointing;result.config=c;result.exposureStartTimeS=scene.timeS-c.integrationTimeS;
     result.expectedElectrons.resize(pixels);result.measuredElectrons.resize(pixels);
-    std::vector<double> pixelWeights;
+    result.imageProcessingAvailable=imaging;
+    result.segmentationAvailable=imaging;
+    result.quadrantElectrons={};
+    result.quadrantBackgroundElectrons=0;
+    result.quadrantVarianceElectrons2=0;
+    result.features.clear();
+    if(imaging) {
+        result.backgroundElectrons.resize(pixels);
+        result.contrastElectrons.resize(pixels);
+        result.noiseSigmaElectrons.resize(pixels);
+        result.detectionThresholdElectrons.resize(pixels);
+    } else {
+        result.backgroundElectrons.clear();
+        result.contrastElectrons.clear();
+        result.noiseSigmaElectrons.clear();
+        result.detectionThresholdElectrons.clear();
+        result.segmentation.clear();
+    }
+    auto& pixelWeights=scratch.pixelWeights;
     if(!imaging)pixelWeights.resize(pixels);
     if(!seeded_){rng_.seed(seed^0x544845524d414c31ull);seeded_=true;}
     if(pixelResponse_.size()!=pixels)pixelResponse_.assign(pixels,0);
@@ -1275,103 +1591,10 @@ ThermalImageResultV1 ThermalImageReceiverV1::exposeImplV1(const ThermalSceneFram
     const double response=-std::expm1(-elapsed/c.pixelResponseTimeS);
     const double electronsPerJoule=c.quantumEfficiency*c.effectiveWavelengthM/(planck*light);
     const double adcStep=c.fullWellElectrons/(std::ldexp(1.,static_cast<int>(c.adcBits))-1);
-    // Precompute exact pixel solid angles and clamped/deduped border annulus
-    // neighbor lists once per (width, height, pixelPitchRad, backgroundRadiusPixels)
-    // (100% bit-for-bit identical to the original formulas).
-    struct SolidAngleCacheEntry {
-        unsigned width = 0, height = 0;
-        std::uint64_t pitchBits = 0;
-        int distance = 0;
-        std::shared_ptr<const std::vector<double>> omegas;
-        std::size_t annulusCount = 0;
-        std::array<std::pair<int, int>, 32> annulus{};
-        std::array<std::ptrdiff_t, 32> annulusFlatDelta{};
-        std::shared_ptr<const std::vector<BorderAnnulusEntry>> borderNeighbors;
-    };
-    const auto distance=static_cast<int>(c.backgroundRadiusPixels);
-    std::uint64_t pitchBits = 0;
-    std::memcpy(&pitchBits, &c.pixelPitchRad, sizeof(pitchBits));
-    SolidAngleCacheEntry cachedGeom;
-    {
-        static std::mutex omegaMutex;
-        static std::vector<SolidAngleCacheEntry> omegaCache;
-        std::lock_guard<std::mutex> lock(omegaMutex);
-        for (const auto& entry : omegaCache) {
-            if (entry.width == c.width && entry.height == c.height &&
-                entry.pitchBits == pitchBits && entry.distance == distance) {
-                cachedGeom = entry;
-                break;
-            }
-        }
-        if (!cachedGeom.omegas) {
-            cachedGeom.width = c.width;
-            cachedGeom.height = c.height;
-            cachedGeom.pitchBits = pitchBits;
-            cachedGeom.distance = distance;
-            auto tbl = std::make_shared<std::vector<double>>(pixels);
-            std::vector<double> tanX0(c.width), tanX1(c.width), tanY0(c.height), tanY1(c.height);
-            for (unsigned x = 0; x < c.width; ++x) {
-                const double x0 = (x - halfWidth) * c.pixelPitchRad;
-                tanX0[x] = std::tan(x0);
-                tanX1[x] = std::tan(x0 + c.pixelPitchRad);
-            }
-            for (unsigned y = 0; y < c.height; ++y) {
-                const double y0 = (y - halfHeight) * c.pixelPitchRad;
-                tanY0[y] = std::tan(y0);
-                tanY1[y] = std::tan(y0 + c.pixelPitchRad);
-            }
-            const auto saPrim = [](double tx, double ty) noexcept {
-                return std::atan(tx * ty / std::sqrt(1 + tx * tx + ty * ty));
-            };
-            for (unsigned y = 0; y < c.height; ++y) {
-                const double ty0 = tanY0[y], ty1 = tanY1[y];
-                for (unsigned x = 0; x < c.width; ++x) {
-                    const double tx0 = tanX0[x], tx1 = tanX1[x];
-                    (*tbl)[static_cast<std::size_t>(y) * c.width + x] =
-                        saPrim(tx1, ty1) - saPrim(tx0, ty1) - saPrim(tx1, ty0) + saPrim(tx0, ty0);
-                }
-            }
-            cachedGeom.omegas = std::move(tbl);
-            for (unsigned i = 0; i < 32; ++i) {
-                const double phase = 2 * pi * i / 32;
-                const auto offset = std::pair<int, int>{static_cast<int>(std::lround(distance * std::cos(phase))),
-                    static_cast<int>(std::lround(distance * std::sin(phase)))};
-                if (std::find(cachedGeom.annulus.begin(),
-                              cachedGeom.annulus.begin() + static_cast<std::ptrdiff_t>(cachedGeom.annulusCount),
-                              offset) == cachedGeom.annulus.begin() + static_cast<std::ptrdiff_t>(cachedGeom.annulusCount)) {
-                    cachedGeom.annulus[cachedGeom.annulusCount++] = offset;
-                }
-            }
-            const int wI = static_cast<int>(c.width), hI = static_cast<int>(c.height);
-            for (std::size_t i = 0; i < cachedGeom.annulusCount; ++i) {
-                cachedGeom.annulusFlatDelta[i] = static_cast<std::ptrdiff_t>(cachedGeom.annulus[i].second) * wI + cachedGeom.annulus[i].first;
-            }
-            if (pixels <= 65535u) {
-                auto bTbl = std::make_shared<std::vector<BorderAnnulusEntry>>(pixels);
-                for (unsigned y = 0; y < c.height; ++y) {
-                    const int yI = static_cast<int>(y);
-                    const bool yIn = yI >= distance && yI + distance < hI;
-                    for (unsigned x = 0; x < c.width; ++x) {
-                        const int xI = static_cast<int>(x);
-                        if (yIn && xI >= distance && xI + distance < wI) continue;
-                        auto& dst = (*bTbl)[static_cast<std::size_t>(y) * c.width + x];
-                        for (std::size_t k = 0; k < cachedGeom.annulusCount; ++k) {
-                            const auto px = std::clamp(xI + cachedGeom.annulus[k].first, 0, wI - 1);
-                            const auto py = std::clamp(yI + cachedGeom.annulus[k].second, 0, hI - 1);
-                            const auto neighbor = static_cast<std::uint16_t>(static_cast<std::size_t>(py) * c.width + static_cast<unsigned>(px));
-                            bool dup = false;
-                            for (std::uint8_t j = 0; j < dst.count; ++j) {
-                                if (dst.indices[j] == neighbor) { dup = true; break; }
-                            }
-                            if (!dup) dst.indices[dst.count++] = neighbor;
-                        }
-                    }
-                }
-                cachedGeom.borderNeighbors = std::move(bTbl);
-            }
-            if (omegaCache.size() < 64) omegaCache.push_back(cachedGeom);
-        }
-    }
+    const double invAdcStep=1.0/adcStep;
+    const double invPitch2=1.0/(pitch*pitch);
+    const double commonGain=c.apertureAreaM2*c.opticalTransmission*c.integrationTimeS*electronsPerJoule;
+    const auto& cachedGeom=solidAngleCacheFor(c);
     bool nearestRounding=std::fegetround()==FE_TONEAREST;
 #if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
     nearestRounding=nearestRounding&&(_mm_getcsr()&0x6000u)==0;
@@ -1401,6 +1624,7 @@ ThermalImageResultV1 ThermalImageReceiverV1::exposeImplV1(const ThermalSceneFram
     if(!sourceContrast.empty()) {
         activeContrastSources.reserve(sourceContrast.size());
         for(std::size_t sIdx=0;sIdx<sourceContrast.size();++sIdx) {
+            if(sourceContrast[sIdx].empty())continue;
             const double* sp=sourceContrast[sIdx].data();
             bool anyNz=false;
             for(std::size_t i=0;i<pixels;++i){if(sp[i]!=0.){anyNz=true;break;}}
@@ -1408,167 +1632,209 @@ ThermalImageResultV1 ThermalImageReceiverV1::exposeImplV1(const ThermalSceneFram
         }
     }
     const bool hasContrast=!activeContrastSources.empty();
-    for(unsigned y=0;y<c.height;++y) {
-        const std::size_t rowBase=static_cast<std::size_t>(y)*c.width;
-        for(unsigned x=0;x<c.width;++x) {
-        const auto index=rowBase+x;
-        const double value=std::max(0.,radiance[index]);
-        const double omega=omegaPtr[index];
-        if(!imaging)pixelWeights[index]=omega/(pitch*pitch);
-        const double expected=value*omega*c.apertureAreaM2*c.opticalTransmission*c.integrationTimeS*electronsPerJoule;
-        if(!nonnegative(expected)){reset();return {};}
-        pixelResponse_[index]+=response*(expected-pixelResponse_[index]);
-        if(hasContrast) {
-            const double gain=omega*c.apertureAreaM2*c.opticalTransmission*c.integrationTimeS*electronsPerJoule;
-            for(const std::size_t sIdx:activeContrastSources)sourceContrast[sIdx][index]*=gain;
+    double* expectedPtr=result.expectedElectrons.data();
+    double* measuredPtr=result.measuredElectrons.data();
+    double* pixRespPtr=pixelResponse_.data();
+    double* pixWeightPtr=imaging?nullptr:pixelWeights.data();
+    if(fastPatchBackground) {
+        MarsagliaNormal fastNorm;
+        for(std::size_t index=0;index<pixels;++index) {
+            const double value=std::max(0.,radiancePtr[index]);
+            const double omega=omegaPtr[index];
+            if(!imaging)pixWeightPtr[index]=omega*invPitch2;
+            const double expected=value*omega*c.apertureAreaM2*c.opticalTransmission*c.integrationTimeS*electronsPerJoule;
+            if(!nonnegative(expected)){reset();return false;}
+            pixRespPtr[index]+=response*(expected-pixRespPtr[index]);
+            if(hasContrast) {
+                const double gain=omega*commonGain;
+                for(const std::size_t sIdx:activeContrastSources)sourceContrast[sIdx][index]*=gain;
+            }
+            const double total=pixRespPtr[index]+darkPerFrame;
+            expectedPtr[index]=total;
+            double measured=c.fullWellElectrons;
+            if(total<satThreshold) {
+                measured=std::min(c.fullWellElectrons,static_cast<double>(samplePoissonExactPtrs(rng_,total)));
+            }
+            measured+=fastNorm(rng_)*c.readNoiseElectrons;
+            measuredPtr[index]=std::round(std::clamp(measured,0.,c.fullWellElectrons)*invAdcStep)*adcStep;
         }
-        const double total=pixelResponse_[index]+darkPerFrame;
-        result.expectedElectrons[index]=total;
-        // At >=20 shot-noise standard deviations above full well, saturation
-        // is certain to far below binary64 tail precision; avoid huge draws.
-        double measured=c.fullWellElectrons;
-        if(total<satThreshold) {
-            std::poisson_distribution<std::uint64_t> photons(total);
-            measured=std::min(c.fullWellElectrons,static_cast<double>(photons(rng_)));
-        }
-        measured+=normal()*c.readNoiseElectrons;
-        result.measuredElectrons[index]=std::round(std::clamp(measured,0.,c.fullWellElectrons)/adcStep)*adcStep;
+    } else {
+        for(std::size_t index=0;index<pixels;++index) {
+            const double value=std::max(0.,radiancePtr[index]);
+            const double omega=omegaPtr[index];
+            if(!imaging)pixWeightPtr[index]=omega/(pitch*pitch);
+            const double expected=value*omega*c.apertureAreaM2*c.opticalTransmission*c.integrationTimeS*electronsPerJoule;
+            if(!nonnegative(expected)){reset();return false;}
+            pixRespPtr[index]+=response*(expected-pixRespPtr[index]);
+            if(hasContrast) {
+                const double gain=omega*c.apertureAreaM2*c.opticalTransmission*c.integrationTimeS*electronsPerJoule;
+                for(const std::size_t sIdx:activeContrastSources)sourceContrast[sIdx][index]*=gain;
+            }
+            const double total=pixRespPtr[index]+darkPerFrame;
+            expectedPtr[index]=total;
+            // At >=20 shot-noise standard deviations above full well, saturation
+            // is certain to far below binary64 tail precision; avoid huge draws.
+            double measured=c.fullWellElectrons;
+            if(total<satThreshold) {
+                std::poisson_distribution<std::uint64_t> photons(total);
+                measured=std::min(c.fullWellElectrons,static_cast<double>(photons(rng_)));
+            }
+            measured+=normal()*c.readNoiseElectrons;
+            measuredPtr[index]=std::round(std::clamp(measured,0.,c.fullWellElectrons)/adcStep)*adcStep;
         }
     }
-    std::vector<double> contrast(pixels),variance(pixels),significance(pixels);
-    const std::size_t annulusCount = cachedGeom.annulusCount;
-    const auto& annulus = cachedGeom.annulus;
-    const auto& annulusFlatDelta = cachedGeom.annulusFlatDelta;
-    const auto* borderTable = cachedGeom.borderNeighbors ? cachedGeom.borderNeighbors->data() : nullptr;
-    const int wInt=static_cast<int>(c.width),hInt=static_cast<int>(c.height);
-    std::array<double,32> neighborBuf{};
-    std::array<std::size_t,32> neighborIdxBuf{};
-    const auto medianSlice=[](double* data,std::size_t n) noexcept {
-        if(n==0)return 0.;
-        const std::size_t mid=n/2;
-        std::nth_element(data,data+mid,data+n);
-        return (n&1u)?data[mid]:.5*(data[mid]+*std::max_element(data,data+mid));
-    };
     const double readAdcVar=c.readNoiseElectrons*c.readNoiseElectrons+adcStep*adcStep/12;
     const double* measPtr=result.measuredElectrons.data();
-    // Scene radiance is never subtracted as detector knowledge. A dense unique
-    // circular annulus avoids the four-of-eight square-stencil optical-tail
-    // contamination that otherwise generates artificial cold companion lobes.
-    result.imageProcessingAvailable=imaging;
-    if(imaging){result.backgroundElectrons.resize(pixels);result.contrastElectrons.resize(pixels);
-        result.noiseSigmaElectrons.resize(pixels);result.detectionThresholdElectrons.resize(pixels);}
-    const auto storePixelStats=[&](std::size_t index,double background,std::size_t nCount) noexcept {
-        const double ctr=measPtr[index]-background;
-        const double var=std::max(1.,measPtr[index]+readAdcVar)+
-            (background+readAdcVar)*pi/(2*static_cast<double>(nCount));
-        const double sig=std::sqrt(var);
-        contrast[index]=ctr;
-        variance[index]=var;
-        significance[index]=ctr/sig;
-        if(imaging){result.backgroundElectrons[index]=background;result.contrastElectrons[index]=ctr;
-            result.noiseSigmaElectrons[index]=sig;result.detectionThresholdElectrons[index]=c.detectionSigma*sig;}
-    };
-    const auto runBorderPixel=[&](std::size_t index,int xInt,int yInt) noexcept {
-        std::size_t nCount=0;
-        if(borderTable) {
-            const auto& b=borderTable[index];
-            nCount=b.count;
-            for(std::size_t k=0;k<nCount;++k)neighborBuf[k]=measPtr[b.indices[k]];
-        } else {
-            for(std::size_t k=0;k<annulusCount;++k) {
-                const auto px=std::clamp(xInt+annulus[k].first,0,wInt-1);
-                const auto py=std::clamp(yInt+annulus[k].second,0,hInt-1);
-                const auto neighbor=static_cast<std::size_t>(py)*c.width+static_cast<unsigned>(px);
-                bool dup=false;
-                for(std::size_t j=0;j<nCount;++j)if(neighborIdxBuf[j]==neighbor){dup=true;break;}
-                if(!dup){neighborIdxBuf[nCount]=neighbor;neighborBuf[nCount]=measPtr[neighbor];++nCount;}
-            }
-        }
-        storePixelStats(index,medianSlice(neighborBuf.data(),nCount),nCount);
-    };
-#if FSIM_HAS_RUNTIME_AVX2
-    const bool useAvx2=runtimeHasAvx2V1();
-    std::array<double,256> rowBgBuf{};
-    std::vector<double> rowBgHeap;
-    double* rowBgPtr=(useAvx2&&c.width<=rowBgBuf.size())?rowBgBuf.data():(useAvx2?(rowBgHeap.resize(c.width),rowBgHeap.data()):nullptr);
-#endif
-    for(unsigned y=0;y<c.height;++y) {
-        const int yInt=static_cast<int>(y);
-        const bool yInterior=yInt>=distance&&yInt+distance<hInt;
-        const std::size_t rowBase=static_cast<std::size_t>(y)*c.width;
-        unsigned x=0;
-#if FSIM_HAS_RUNTIME_AVX2
-        if(useAvx2&&yInterior&&annulusCount>0&&annulusCount<=32&&wInt>=2*distance+4) {
-            const unsigned xStart=static_cast<unsigned>(distance);
-            const unsigned xVecEnd=xStart+((static_cast<unsigned>(wInt-2*distance))/4u)*4u;
-            for(;x<xStart;++x)runBorderPixel(rowBase+x,static_cast<int>(x),yInt);
-            annulusInteriorRowAvx2(measPtr,rowBase,xStart,xVecEnd,annulusFlatDelta.data(),annulusCount,rowBgPtr);
-            for(;x<xVecEnd;++x)storePixelStats(rowBase+x,rowBgPtr[x],annulusCount);
-        } else if(useAvx2&&!yInterior&&borderTable&&c.width>=4u) {
-            for(;x+3u<c.width;) {
-                const auto& b0=borderTable[rowBase+x];
-                const auto& b1=borderTable[rowBase+x+1u];
-                const auto& b2=borderTable[rowBase+x+2u];
-                const auto& b3=borderTable[rowBase+x+3u];
-                if(b0.count>0&&b0.count<=32&&b0.count==b1.count&&b0.count==b2.count&&b0.count==b3.count) {
-                    double bg4[4];
-                    annulusBorder4Avx2(measPtr,&b0,&b1,&b2,&b3,b0.count,bg4);
-                    for(unsigned lane=0;lane<4;++lane)storePixelStats(rowBase+x+lane,bg4[lane],b0.count);
-                    x+=4u;
-                } else {
-                    runBorderPixel(rowBase+x,static_cast<int>(x),yInt);
-                    ++x;
-                }
-            }
-        }
-#endif
-        for(;x<c.width;++x) {
-            const int xInt=static_cast<int>(x);
-            const std::size_t index=rowBase+x;
-            if(yInterior&&xInt>=distance&&xInt+distance<wInt) {
-                const std::ptrdiff_t baseIdx=static_cast<std::ptrdiff_t>(index);
-                for(std::size_t k=0;k<annulusCount;++k)
-                    neighborBuf[k]=measPtr[static_cast<std::size_t>(baseIdx+annulusFlatDelta[k])];
-                storePixelStats(index,medianSlice(neighborBuf.data(),annulusCount),annulusCount);
-            } else {
-                runBorderPixel(index,xInt,yInt);
-            }
-        }
-    }
     std::vector<std::vector<std::size_t>> componentPixels;
     if(imaging) {
-        result.segmentationAvailable=true;result.segmentation.assign(pixels,0);
-        std::vector<unsigned char> visited(pixels,0);std::vector<std::size_t> queue;queue.reserve(pixels);
-        for(std::size_t seedPixel=0;seedPixel<pixels;++seedPixel) {
-            if(visited[seedPixel]||std::abs(significance[seedPixel])<c.detectionSigma)continue;
-            const double polarity=contrast[seedPixel]>=0?1.:-1.;queue.clear();queue.push_back(seedPixel);visited[seedPixel]=1;
-            double total=0,xSum=0,ySum=0,noise=0;unsigned lowX=c.width,highX=0,lowY=c.height,highY=0;
-            for(std::size_t at=0;at<queue.size();++at) {
-                const auto index=queue[at];const auto x=static_cast<unsigned>(index%c.width),y=static_cast<unsigned>(index/c.width);
-                const double weight=polarity*contrast[index];total+=weight;xSum+=weight*(x+.5-halfWidth)*c.pixelPitchRad;
-                ySum+=weight*(y+.5-halfHeight)*c.pixelPitchRad;noise+=variance[index];
-                lowX=std::min(lowX,x);highX=std::max(highX,x);lowY=std::min(lowY,y);highY=std::max(highY,y);
-                for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx) {
-                    const int nx=static_cast<int>(x)+dx,ny=static_cast<int>(y)+dy;
-                    if(nx<0||ny<0||nx>=static_cast<int>(c.width)||ny>=static_cast<int>(c.height))continue;
-                    const auto next=static_cast<std::size_t>(ny)*c.width+static_cast<unsigned>(nx);
-                    if(!visited[next]&&polarity*significance[next]>=.5*c.detectionSigma) {visited[next]=1;queue.push_back(next);}
+        auto& contrast=scratch.contrast;
+        auto& variance=scratch.variance;
+        auto& significance=scratch.significance;
+        contrast.resize(pixels);variance.resize(pixels);significance.resize(pixels);
+        const std::size_t annulusCount = cachedGeom.annulusCount;
+        const auto& annulus = cachedGeom.annulus;
+        const auto& annulusFlatDelta = cachedGeom.annulusFlatDelta;
+        const auto* borderTable = cachedGeom.borderNeighbors ? cachedGeom.borderNeighbors->data() : nullptr;
+        const int distance=cachedGeom.distance;
+        const int wInt=static_cast<int>(c.width),hInt=static_cast<int>(c.height);
+        std::array<double,32> neighborBuf{};
+        std::array<std::size_t,32> neighborIdxBuf{};
+        const auto medianSlice=[](double* data,std::size_t n) noexcept {
+            if(n==0)return 0.;
+            const std::size_t mid=n/2;
+            std::nth_element(data,data+mid,data+n);
+            return (n&1u)?data[mid]:.5*(data[mid]+*std::max_element(data,data+mid));
+        };
+        double* ctrPtr=contrast.data();
+        double* varPtr=variance.data();
+        double* sigfPtr=significance.data();
+        double* outBgPtr=result.backgroundElectrons.data();
+        double* outCtrPtr=result.contrastElectrons.data();
+        double* outSigPtr=result.noiseSigmaElectrons.data();
+        double* outThrPtr=result.detectionThresholdElectrons.data();
+        bool anySignificant=false;
+        const auto storePixelStats=[&](std::size_t index,double background,std::size_t nCount) noexcept {
+            const double ctr=measPtr[index]-background;
+            const double var=std::max(1.,measPtr[index]+readAdcVar)+
+                (background+readAdcVar)*pi/(2*static_cast<double>(nCount));
+            const double sig=std::sqrt(var);
+            const double signif=ctr/sig;
+            ctrPtr[index]=ctr;
+            varPtr[index]=var;
+            sigfPtr[index]=signif;
+            outBgPtr[index]=background;
+            outCtrPtr[index]=ctr;
+            outSigPtr[index]=sig;
+            outThrPtr[index]=c.detectionSigma*sig;
+            if(std::abs(signif)>=c.detectionSigma)anySignificant=true;
+        };
+        const auto runBorderPixel=[&](std::size_t index,int xInt,int yInt) noexcept {
+            std::size_t nCount=0;
+            if(borderTable) {
+                const auto& b=borderTable[index];
+                nCount=b.count;
+                for(std::size_t k=0;k<nCount;++k)neighborBuf[k]=measPtr[b.indices[k]];
+            } else {
+                for(std::size_t k=0;k<annulusCount;++k) {
+                    const auto px=std::clamp(xInt+annulus[k].first,0,wInt-1);
+                    const auto py=std::clamp(yInt+annulus[k].second,0,hInt-1);
+                    const auto neighbor=static_cast<std::size_t>(py)*c.width+static_cast<unsigned>(px);
+                    bool dup=false;
+                    for(std::size_t j=0;j<nCount;++j)if(neighborIdxBuf[j]==neighbor){dup=true;break;}
+                    if(!dup){neighborIdxBuf[nCount]=neighbor;neighborBuf[nCount]=measPtr[neighbor];++nCount;}
                 }
             }
-            if(static_cast<double>(queue.size())<c.minimumFeaturePixels||total/std::sqrt(noise)<c.detectionSigma)continue;
-            ThermalImageFeatureV1 feature;feature.direction=plane.ray(xSum/total,ySum/total);
-            feature.centroidColumn=xSum/total/c.pixelPitchRad+halfWidth-.5;
-            feature.centroidRow=ySum/total/c.pixelPitchRad+halfHeight-.5;
-            feature.signalToNoise=total/std::sqrt(noise);feature.signedContrastElectrons=polarity*total;
-            feature.extent={(highX-lowX+1)*c.pixelPitchRad,(highY-lowY+1)*c.pixelPitchRad};
-            feature.angularVarianceRad2=std::max(c.pixelPitchRad*c.pixelPitchRad/12,
-                c.psfSigmaRad*c.psfSigmaRad/(feature.signalToNoise*feature.signalToNoise));
-            if(result.features.size()<32){result.features.push_back(feature);componentPixels.push_back(queue);}
-            else {
-                const auto least=std::min_element(result.features.begin(),result.features.end(),[](const auto& a,const auto& b){
-                    return a.signalToNoise<b.signalToNoise;
-                });
-                if(feature.signalToNoise>least->signalToNoise){componentPixels[static_cast<std::size_t>(least-result.features.begin())]=queue;*least=feature;}
+            storePixelStats(index,medianSlice(neighborBuf.data(),nCount),nCount);
+        };
+#if FSIM_HAS_RUNTIME_AVX2
+        const bool useAvx2=runtimeHasAvx2V1();
+        std::array<double,256> rowBgBuf{};
+        std::vector<double> rowBgHeap;
+        double* rowBgPtr=(useAvx2&&c.width<=rowBgBuf.size())?rowBgBuf.data():(useAvx2?(rowBgHeap.resize(c.width),rowBgHeap.data()):nullptr);
+        const double interiorTwoN=2.0*static_cast<double>(annulusCount);
+#endif
+        for(unsigned y=0;y<c.height;++y) {
+            const int yInt=static_cast<int>(y);
+            const bool yInterior=yInt>=distance&&yInt+distance<hInt;
+            const std::size_t rowBase=static_cast<std::size_t>(y)*c.width;
+            unsigned x=0;
+#if FSIM_HAS_RUNTIME_AVX2
+            if(useAvx2&&yInterior&&annulusCount>0&&annulusCount<=32&&wInt>=2*distance+4) {
+                const unsigned xStart=static_cast<unsigned>(distance);
+                const unsigned xVecEnd=xStart+((static_cast<unsigned>(wInt-2*distance))/4u)*4u;
+                for(;x<xStart;++x)runBorderPixel(rowBase+x,static_cast<int>(x),yInt);
+                annulusInteriorRowAvx2(measPtr,rowBase,xStart,xVecEnd,annulusFlatDelta.data(),annulusCount,rowBgPtr);
+                if(storePixelStatsRowAvx2(measPtr,rowBgPtr,rowBase,xStart,xVecEnd,readAdcVar,interiorTwoN,c.detectionSigma,
+                    ctrPtr,varPtr,sigfPtr,outBgPtr,outCtrPtr,outSigPtr,outThrPtr))anySignificant=true;
+                x=xVecEnd;
+            } else if(useAvx2&&!yInterior&&borderTable&&c.width>=4u) {
+                for(;x+3u<c.width;) {
+                    const auto& b0=borderTable[rowBase+x];
+                    const auto& b1=borderTable[rowBase+x+1u];
+                    const auto& b2=borderTable[rowBase+x+2u];
+                    const auto& b3=borderTable[rowBase+x+3u];
+                    if(b0.count>0&&b0.count<=32&&b0.count==b1.count&&b0.count==b2.count&&b0.count==b3.count) {
+                        double bg4[4];
+                        annulusBorder4Avx2(measPtr,&b0,&b1,&b2,&b3,b0.count,bg4);
+                        for(unsigned lane=0;lane<4;++lane)storePixelStats(rowBase+x+lane,bg4[lane],b0.count);
+                        x+=4u;
+                    } else {
+                        runBorderPixel(rowBase+x,static_cast<int>(x),yInt);
+                        ++x;
+                    }
+                }
+            }
+#endif
+            for(;x<c.width;++x) {
+                const int xInt=static_cast<int>(x);
+                const std::size_t index=rowBase+x;
+                if(yInterior&&xInt>=distance&&xInt+distance<wInt) {
+                    const std::ptrdiff_t baseIdx=static_cast<std::ptrdiff_t>(index);
+                    for(std::size_t k=0;k<annulusCount;++k)
+                        neighborBuf[k]=measPtr[static_cast<std::size_t>(baseIdx+annulusFlatDelta[k])];
+                    storePixelStats(index,medianSlice(neighborBuf.data(),annulusCount),annulusCount);
+                } else {
+                    runBorderPixel(index,xInt,yInt);
+                }
+            }
+        }
+        result.segmentation.assign(pixels,0);
+        if(anySignificant) {
+            auto& visited=scratch.visited;
+            auto& queue=scratch.queue;
+            visited.assign(pixels,0);
+            if(queue.capacity()<pixels)queue.reserve(pixels);
+            for(std::size_t seedPixel=0;seedPixel<pixels;++seedPixel) {
+                if(visited[seedPixel]||std::abs(significance[seedPixel])<c.detectionSigma)continue;
+                const double polarity=contrast[seedPixel]>=0?1.:-1.;queue.clear();queue.push_back(seedPixel);visited[seedPixel]=1;
+                double total=0,xSum=0,ySum=0,noise=0;unsigned lowX=c.width,highX=0,lowY=c.height,highY=0;
+                for(std::size_t at=0;at<queue.size();++at) {
+                    const auto index=queue[at];const auto x=static_cast<unsigned>(index%c.width),y=static_cast<unsigned>(index/c.width);
+                    const double weight=polarity*contrast[index];total+=weight;xSum+=weight*(x+.5-halfWidth)*c.pixelPitchRad;
+                    ySum+=weight*(y+.5-halfHeight)*c.pixelPitchRad;noise+=variance[index];
+                    lowX=std::min(lowX,x);highX=std::max(highX,x);lowY=std::min(lowY,y);highY=std::max(highY,y);
+                    for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx) {
+                        const int nx=static_cast<int>(x)+dx,ny=static_cast<int>(y)+dy;
+                        if(nx<0||ny<0||nx>=static_cast<int>(c.width)||ny>=static_cast<int>(c.height))continue;
+                        const auto next=static_cast<std::size_t>(ny)*c.width+static_cast<unsigned>(nx);
+                        if(!visited[next]&&polarity*significance[next]>=.5*c.detectionSigma) {visited[next]=1;queue.push_back(next);}
+                    }
+                }
+                if(static_cast<double>(queue.size())<c.minimumFeaturePixels||total/std::sqrt(noise)<c.detectionSigma)continue;
+                ThermalImageFeatureV1 feature;feature.direction=plane.ray(xSum/total,ySum/total);
+                feature.centroidColumn=xSum/total/c.pixelPitchRad+halfWidth-.5;
+                feature.centroidRow=ySum/total/c.pixelPitchRad+halfHeight-.5;
+                feature.signalToNoise=total/std::sqrt(noise);feature.signedContrastElectrons=polarity*total;
+                feature.extent={(highX-lowX+1)*c.pixelPitchRad,(highY-lowY+1)*c.pixelPitchRad};
+                feature.angularVarianceRad2=std::max(c.pixelPitchRad*c.pixelPitchRad/12,
+                    c.psfSigmaRad*c.psfSigmaRad/(feature.signalToNoise*feature.signalToNoise));
+                if(result.features.size()<32){result.features.push_back(feature);componentPixels.push_back(queue);}
+                else {
+                    const auto least=std::min_element(result.features.begin(),result.features.end(),[](const auto& a,const auto& b){
+                        return a.signalToNoise<b.signalToNoise;
+                    });
+                    if(feature.signalToNoise>least->signalToNoise){componentPixels[static_cast<std::size_t>(least-result.features.begin())]=queue;*least=feature;}
+                }
             }
         }
     } else {
@@ -1578,10 +1844,12 @@ ThermalImageResultV1 ThermalImageReceiverV1::exposeImplV1(const ThermalSceneFram
         // A guard detector around the active field supplies the measured DC
         // reference; no pixel-shape/connected-component processor enters this
         // nonimaging error. Its common reference noise is included below.
-        std::vector<double> guard,guardNoise;
+        auto& guard=scratch.guard;
+        auto& guardNoise=scratch.guardNoise;
+        guard.clear();guardNoise.clear();
         const double dark=c.darkCurrentElectronsS*c.integrationTimeS;
-        const auto varianceOf=[&](std::size_t i) {
-            return std::max(1.,result.measuredElectrons[i]+c.readNoiseElectrons*c.readNoiseElectrons+adcStep*adcStep/12);
+        const auto varianceOf=[&](std::size_t i) noexcept {
+            return std::max(1.,measPtr[i]+readAdcVar);
         };
         for(unsigned y=0;y<c.height;++y)for(unsigned x=0;x<c.width;++x)
             if(x==0||y==0||x+1==c.width||y+1==c.height) {
@@ -1589,10 +1857,11 @@ ThermalImageResultV1 ThermalImageReceiverV1::exposeImplV1(const ThermalSceneFram
                 // A uniform radiance has unequal corner/centre pixel flux.
                 // Calibrate only the known optical etendue and dark offset;
                 // the background level still comes from measured guards.
-                guard.push_back((result.measuredElectrons[i]-dark)/weight);
+                guard.push_back((measPtr[i]-dark)/weight);
                 guardNoise.push_back(varianceOf(i)/(weight*weight));
             }
-        auto orderedGuard=guard;const double background=median(orderedGuard);
+        auto& orderedGuard=scratch.orderedGuard;
+        orderedGuard=guard;const double background=median(orderedGuard);
         const double referenceNoise=pi*(*std::max_element(guardNoise.begin(),guardNoise.end()))/(2*static_cast<double>(guard.size()));
         const double threshold2=c.detectionSigma*c.detectionSigma+2*std::log(static_cast<double>(guard.size()));
         bool uniformBackground=true;
@@ -1602,7 +1871,7 @@ ThermalImageResultV1 ThermalImageReceiverV1::exposeImplV1(const ThermalSceneFram
         }
         double left=0,right=0,top=0,bottom=0,total=0,noise=0,totalWeight=0;
         for(unsigned y=0;y<c.height;++y)for(unsigned x=0;x<c.width;++x) {
-            const auto i=static_cast<std::size_t>(y)*c.width+x;const auto v=result.measuredElectrons[i]-dark-background*pixelWeights[i];
+            const auto i=static_cast<std::size_t>(y)*c.width+x;const auto v=measPtr[i]-dark-background*pixelWeights[i];
             const double splitX=std::clamp(halfWidth-x,0.,1.),splitY=std::clamp(halfHeight-y,0.,1.);
             left+=splitX*v;right+=(1-splitX)*v;bottom+=splitY*v;top+=(1-splitY)*v;total+=v;
             result.quadrantElectrons[0]+=splitX*(1-splitY)*v;result.quadrantElectrons[1]+=(1-splitX)*(1-splitY)*v;
@@ -1654,67 +1923,76 @@ ThermalImageResultV1 ThermalImageReceiverV1::exposeImplV1(const ThermalSceneFram
     };
     std::vector<std::vector<std::size_t>> sortedComponents;
     if(imaging) {
-        std::vector<std::size_t> permutation(result.features.size());std::iota(permutation.begin(),permutation.end(),0);
-        std::sort(permutation.begin(),permutation.end(),[&](auto a,auto b){return featureLess(result.features[a],result.features[b]);});
-        std::vector<ThermalImageFeatureV1> sorted;sorted.reserve(permutation.size());
-        sortedComponents.resize(permutation.size());
-        for(std::size_t i=0;i<permutation.size();++i) {
-            sorted.push_back(result.features[permutation[i]]);
-            auto& comp=sortedComponents[i];
-            comp=std::move(componentPixels[permutation[i]]);
-            std::sort(comp.begin(),comp.end());
-            for(const auto pixel:comp)result.segmentation[pixel]=static_cast<std::uint16_t>(i+1);
+        if(!result.features.empty()) {
+            std::vector<std::size_t> permutation(result.features.size());std::iota(permutation.begin(),permutation.end(),0);
+            std::sort(permutation.begin(),permutation.end(),[&](auto a,auto b){return featureLess(result.features[a],result.features[b]);});
+            std::vector<ThermalImageFeatureV1> sorted;sorted.reserve(permutation.size());
+            sortedComponents.resize(permutation.size());
+            for(std::size_t i=0;i<permutation.size();++i) {
+                sorted.push_back(result.features[permutation[i]]);
+                auto& comp=sortedComponents[i];
+                comp=std::move(componentPixels[permutation[i]]);
+                std::sort(comp.begin(),comp.end());
+                for(const auto pixel:comp)result.segmentation[pixel]=static_cast<std::uint16_t>(i+1);
+            }
+            result.features=std::move(sorted);
         }
-        result.features=std::move(sorted);
     } else std::sort(result.features.begin(),result.features.end(),featureLess);
     // Referee-only attribution is computed AFTER measurements and follows the
     // actual visible signed detector charge, including its retained response.
     // Fully occluded sources contribute zero regardless of their temperature.
-    if(unattributedResponse_.size()!=pixels)unattributedResponse_.assign(pixels,0);
-    for(auto& value:unattributedResponse_)value*=1-response;
-    // Scene indices name only the current frame. Detector lag is physical,
-    // but its old frame-local slot is not a stable object identity. Retain
-    // that charge as unknown rather than crediting a newly reused slot.
-    for(const auto& [id,charge]:attributionResponse_)
-        for(std::size_t i=0;i<pixels;++i)unattributedResponse_[i]+=(1-response)*charge[i];
-    attributionResponse_.clear();
-    std::vector<std::uint8_t> sourceActiveFlag(sourceContrast.size(),0u);
-    for(const std::size_t sIdx:activeContrastSources)sourceActiveFlag[sIdx]=1u;
-    for(const auto source:order) {
-        if(!sourceActiveFlag[source])continue;
-        auto& charge=scene.refereeAttributionIndices[source]?
-            attributionResponse_[*scene.refereeAttributionIndices[source]]:unattributedResponse_;
-        if(charge.size()!=pixels)charge.assign(pixels,0);
-        const double* src=sourceContrast[source].data();
-        double* dst=charge.data();
-        for(std::size_t i=0;i<pixels;++i)dst[i]+=response*src[i];
-    }
-    for(auto at=attributionResponse_.begin();at!=attributionResponse_.end();) {
-        const double magnitude=std::accumulate(at->second.begin(),at->second.end(),0.,[](double sum,double value){return sum+std::abs(value);});
-        if(magnitude<1e-9)at=attributionResponse_.erase(at);else ++at;
-    }
-    for(std::size_t featureIndex=0;featureIndex<result.features.size();++featureIndex) {
-        auto& feature=result.features[featureIndex];double best=0;
-        const double polarity=feature.signedContrastElectrons>=0?1.:-1.;
-        const auto detectorScore=[&](const auto& charge) {
-            double score=0;
-            if(imaging) {
-                for(const std::size_t i:sortedComponents[featureIndex])
-                    score+=polarity*charge[i]*std::min(1.,c.fullWellElectrons/std::max(1e-300,result.expectedElectrons[i]));
-            } else {
-                for(std::size_t i=0;i<pixels;++i)
-                    score+=polarity*charge[i]*std::min(1.,c.fullWellElectrons/std::max(1e-300,result.expectedElectrons[i]));
+    if(!unattributedResponse_.empty()||!attributionResponse_.empty()||hasContrast) {
+        if(unattributedResponse_.size()!=pixels)unattributedResponse_.assign(pixels,0);
+        const double decay=1-response;
+        for(auto& value:unattributedResponse_)value*=decay;
+        // Scene indices name only the current frame. Detector lag is physical,
+        // but its old frame-local slot is not a stable object identity. Retain
+        // that charge as unknown rather than crediting a newly reused slot.
+        for(const auto& [id,charge]:attributionResponse_)
+            for(std::size_t i=0;i<pixels;++i)unattributedResponse_[i]+=decay*charge[i];
+        attributionResponse_.clear();
+        if(hasContrast) {
+            std::vector<std::uint8_t> sourceActiveFlag(sourceContrast.size(),0u);
+            for(const std::size_t sIdx:activeContrastSources)sourceActiveFlag[sIdx]=1u;
+            for(const auto source:order) {
+                if(!sourceActiveFlag[source])continue;
+                auto& charge=scene.refereeAttributionIndices[source]?
+                    attributionResponse_[*scene.refereeAttributionIndices[source]]:unattributedResponse_;
+                if(charge.size()!=pixels)charge.assign(pixels,0);
+                const double* src=sourceContrast[source].data();
+                double* dst=charge.data();
+                for(std::size_t i=0;i<pixels;++i)dst[i]+=response*src[i];
             }
-            return score;
-        };
-        best=std::max(0.,detectorScore(unattributedResponse_));
-        for(const auto& [id,charge]:attributionResponse_) {
-            const double score=detectorScore(charge);
-            if(score>best){best=score;feature.refereeAttributionIndex=id;}
+            for(auto at=attributionResponse_.begin();at!=attributionResponse_.end();) {
+                const double magnitude=std::accumulate(at->second.begin(),at->second.end(),0.,[](double sum,double value){return sum+std::abs(value);});
+                if(magnitude<1e-9)at=attributionResponse_.erase(at);else ++at;
+            }
+        }
+        for(std::size_t featureIndex=0;featureIndex<result.features.size();++featureIndex) {
+            auto& feature=result.features[featureIndex];double best=0;
+            const double polarity=feature.signedContrastElectrons>=0?1.:-1.;
+            const auto detectorScore=[&](const auto& charge) {
+                if(charge.size()!=pixels)return 0.;
+                double score=0;
+                if(imaging) {
+                    for(const std::size_t i:sortedComponents[featureIndex])
+                        score+=polarity*charge[i]*std::min(1.,c.fullWellElectrons/std::max(1e-300,result.expectedElectrons[i]));
+                } else {
+                    for(std::size_t i=0;i<pixels;++i)
+                        score+=polarity*charge[i]*std::min(1.,c.fullWellElectrons/std::max(1e-300,result.expectedElectrons[i]));
+                }
+                return score;
+            };
+            best=std::max(0.,detectorScore(unattributedResponse_));
+            for(const auto& [id,charge]:attributionResponse_) {
+                const double score=detectorScore(charge);
+                if(score>best){best=score;feature.refereeAttributionIndex=id;}
+            }
         }
     }
-    lastTimeS_=scene.timeS;cached_=result;
-    return result;
+    lastTimeS_=scene.timeS;
+    std::swap(cached_,result);
+    return true;
 }
 
 std::optional<std::size_t> ThermalImageReceiverV1::apertureAttribution(double centreX,double centreY,double radius,double polarity) const {
@@ -1733,7 +2011,7 @@ std::optional<std::size_t> ThermalImageReceiverV1::apertureAttribution(double ce
             weights.push_back({i,inside/16.*std::min(1.,c.fullWellElectrons/std::max(1e-300,cached_.expectedElectrons[i]))});
         }
     }
-    const auto score=[&](const auto& charge){double sum=0;for(const auto& [i,weight]:weights)sum+=weight*charge[i];return polarity*sum;};
+    const auto score=[&](const auto& charge){if(charge.size()!=static_cast<std::size_t>(c.width)*c.height)return 0.;double sum=0;for(const auto& [i,weight]:weights)sum+=weight*charge[i];return polarity*sum;};
     double best=std::max(0.,score(unattributedResponse_));std::optional<std::size_t> selected;
     for(const auto& [id,charge]:attributionResponse_)if(score(charge)>best){best=score(charge);selected=id;}
     return selected;
@@ -1793,7 +2071,8 @@ ThermalDualBandResultV1 ThermalDualBandReceiverV1::exposeImplV1(const ThermalDua
         (cached_.valid&&frame.channels[0].timeS<cached_.timeS))return {};
     if(cached_.valid&&frame.channels[0].timeS==cached_.timeS)return cached_;
     ThermalDualBandResultV1 result;result.timeS=frame.channels[0].timeS;
-    if(fastBackground&&DualBandParallelGuardV1::allowed()) {
+    const std::size_t ch0Pixels=static_cast<std::size_t>(config_.channels[0].width)*config_.channels[0].height;
+    if(fastBackground&&DualBandParallelGuardV1::allowed()&&ch0Pixels>4096u) {
         std::exception_ptr ch1Err;
         std::thread ch1Thread([&]() noexcept {
             try {

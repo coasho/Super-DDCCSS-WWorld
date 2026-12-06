@@ -349,13 +349,16 @@ bool dampedBoxStep(const std::array<std::vector<double>,Dimension>& jacobian,con
         if(!std::isfinite(norms[column]))return false;
         if(norms[column]==0)norms[column]=1;
     }
-    std::vector<std::array<double,Dimension>> design(rows);std::vector<double> target(rows);
+    thread_local std::vector<std::array<double,Dimension>> workA;
+    thread_local std::vector<double> workB,qrReflector;
+    workA.assign(rows,std::array<double,Dimension>{});
+    workB.assign(rows,0.);
     const double regularizer=std::sqrt(damping);
     for(std::size_t row=0;row<count;++row) {
-        target[row]=-residual[row];if(!std::isfinite(target[row]))return false;
-        for(unsigned column=0;column<Dimension;++column)design[row][column]=jacobian[column][row]/norms[column];
+        workB[row]=-residual[row];if(!std::isfinite(workB[row]))return false;
+        for(unsigned column=0;column<Dimension;++column)workA[row][column]=jacobian[column][row]/norms[column];
     }
-    for(unsigned column=0;column<Dimension;++column)design[count+column][column]=regularizer;
+    for(unsigned column=0;column<Dimension;++column)workA[count+column][column]=regularizer;
     std::array<double,Dimension> scaledLow{},scaledHigh{};
     for(unsigned axis=0;axis<Dimension;++axis) {
         scaledLow[axis]=low[axis]*norms[axis];scaledHigh[axis]=high[axis]*norms[axis];
@@ -367,25 +370,23 @@ bool dampedBoxStep(const std::array<std::vector<double>,Dimension>& jacobian,con
     std::array<std::array<double,Dimension>,Dimension> R{};
     std::array<double,Dimension> cTop{};
     {
-        auto workA=design;
-        auto workB=target;
-        std::vector<double> reflector(rows,0.);
+        if(qrReflector.size()<rows)qrReflector.resize(rows,0.);
         for(unsigned col=0;col<Dimension;++col) {
             double colNorm=0;
             for(std::size_t row=col;row<rows;++row)colNorm=std::hypot(colNorm,workA[row][col]);
             if(!(colNorm>0)||!std::isfinite(colNorm))return false;
             const double diagonal=-std::copysign(colNorm,workA[col][col]);
-            for(std::size_t row=col;row<rows;++row)reflector[row]=workA[row][col];
-            reflector[col]-=diagonal;
-            double norm2=0;for(std::size_t row=col;row<rows;++row)norm2+=reflector[row]*reflector[row];
+            for(std::size_t row=col;row<rows;++row)qrReflector[row]=workA[row][col];
+            qrReflector[col]-=diagonal;
+            double norm2=0;for(std::size_t row=col;row<rows;++row)norm2+=qrReflector[row]*qrReflector[row];
             if(!(norm2>0)||!std::isfinite(norm2))return false;
             const double beta=2/norm2;
             for(unsigned dst=col+1;dst<Dimension;++dst) {
-                double d=0;for(std::size_t row=col;row<rows;++row)d+=reflector[row]*workA[row][dst];
-                for(std::size_t row=col;row<rows;++row)workA[row][dst]-=beta*reflector[row]*d;
+                double d=0;for(std::size_t row=col;row<rows;++row)d+=qrReflector[row]*workA[row][dst];
+                for(std::size_t row=col;row<rows;++row)workA[row][dst]-=beta*qrReflector[row]*d;
             }
-            double db=0;for(std::size_t row=col;row<rows;++row)db+=reflector[row]*workB[row];
-            for(std::size_t row=col;row<rows;++row)workB[row]-=beta*reflector[row]*db;
+            double db=0;for(std::size_t row=col;row<rows;++row)db+=qrReflector[row]*workB[row];
+            for(std::size_t row=col;row<rows;++row)workB[row]-=beta*qrReflector[row]*db;
             workA[col][col]=diagonal;
             for(unsigned dst=col;dst<Dimension;++dst)R[col][dst]=workA[col][dst];
             cTop[col]=workB[col];
@@ -723,26 +724,27 @@ std::vector<double> ThermalReticleReceiverV1::spot(double x,double y,double sigm
                         const double* a01=p2d+(static_cast<std::size_t>(row)*pCols+cEnd)*count;
                         const double* a10=p2d+(static_cast<std::size_t>(rEnd)*pCols+col)*count;
                         const double* a11=p2d+(static_cast<std::size_t>(rEnd)*pCols+cEnd)*count;
-                        for(unsigned j=0;j<count;++j)resPtr[j]+=weight*((a11[j]-a01[j])-(a10[j]-a00[j]));
+                        reticleFmaddDiff(resPtr,a11,a01,weight,count);
+                        reticleFmaddDiff(resPtr,a00,a10,weight,count);
                     } else if(cEnd-col>=2u) {
                         for(unsigned r=row;r<rEnd;++r) {
                             const double* s0=rp+(static_cast<std::size_t>(r)*pCols+col)*count;
                             const double* s1=rp+(static_cast<std::size_t>(r)*pCols+cEnd)*count;
-                            for(unsigned j=0;j<count;++j)resPtr[j]+=weight*(s1[j]-s0[j]);
+                            reticleFmaddDiff(resPtr,s1,s0,weight,count);
                         }
                     } else if(rEnd-row>=2u&&!pre.projColPrefix.empty()) {
                         const double* cp=pre.projColPrefix.data();
                         for(unsigned cIdx=col;cIdx<cEnd;++cIdx) {
                             const double* s0=cp+(static_cast<std::size_t>(row)*p.width+cIdx)*count;
                             const double* s1=cp+(static_cast<std::size_t>(rEnd)*p.width+cIdx)*count;
-                            for(unsigned j=0;j<count;++j)resPtr[j]+=weight*(s1[j]-s0[j]);
+                            reticleFmaddDiff(resPtr,s1,s0,weight,count);
                         }
                     } else {
                         for(unsigned r=row;r<rEnd;++r) {
                             const std::size_t rowOffset=static_cast<std::size_t>(r)*p.width;
                             for(unsigned cIdx=col;cIdx<cEnd;++cIdx) {
                                 const double* wRow=wwBase+(rowOffset+cIdx)*count;
-                                for(unsigned j=0;j<count;++j)resPtr[j]+=weight*wRow[j];
+                                reticleFmadd1(resPtr,wRow,weight,count);
                             }
                         }
                     }
@@ -1481,95 +1483,217 @@ struct UnitGroundPrep {
         return true;
     }
 
-    static UnitGroundPrep build(const ThermalImageConfigV1& cfg,V pointing,V up) {
-        UnitGroundPrep g;g.p=cfg;
+    struct ConfigPrecomp {
+        unsigned width=0,height=0;
+        std::uint64_t pitchBits=0,sigmaBits=0;
+        double pitch=0,sigma=0,margin=0,pixelArea=0,halfX=0,halfY=0;
+        double left=0,rightEdge=0,bottom=0,top=0;
+        double maxTx=0,maxTy=0;
+        double g2Offset=0;
+        double g3Offset=0,g3W0=0,g3W1=0;
+        double g5Offset1=0,g5Offset2=0,g5W0=0,g5W1=0,g5W2=0;
+        bool g5Valid=false;
+        bool allColsUncut=true;
+        struct RowStatic {double low=0,high=0,sourceLow=0,sourceHigh=0,full=0,constant=0,ty0=0,ty1=0,minY2=0,maxY2=0;};
+        struct ColStatic {double px0=0,px1=0,mid=0,sx0=0,sx1=0,ix=0,tx0=0,tx1=0,minX2=0,maxX2=0;bool uncut=false;};
+        std::array<RowStatic,128> rows{};
+        std::array<ColStatic,128> cols{};
+        bool valid=false;
+    };
+    static const ConfigPrecomp& configPrecompFor(const ThermalImageConfigV1& cfg) {
+        const auto buildCfg=[&](ConfigPrecomp& cp) {
+            cp.width=cfg.width;cp.height=cfg.height;
+            std::memcpy(&cp.pitchBits,&cfg.pixelPitchRad,sizeof(cp.pitchBits));
+            std::memcpy(&cp.sigmaBits,&cfg.psfSigmaRad,sizeof(cp.sigmaBits));
+            cp.pitch=cfg.pixelPitchRad;cp.sigma=cfg.psfSigmaRad;cp.margin=9*cp.sigma;cp.pixelArea=cp.pitch*cp.pitch;
+            cp.halfX=.5*cfg.width*cp.pitch;cp.halfY=.5*cfg.height*cp.pitch;
+            cp.left=std::max(-1.55,-cp.halfX-cp.margin);cp.rightEdge=std::min(1.55,cp.halfX+cp.margin);
+            cp.bottom=std::max(-1.55,-cp.halfY-cp.margin);cp.top=std::min(1.55,cp.halfY+cp.margin);
+            cp.maxTx=std::max(std::abs(std::tan(cp.left)),std::abs(std::tan(cp.rightEdge)));
+            cp.maxTy=std::max(std::abs(std::tan(cp.bottom)),std::abs(std::tan(cp.top)));
+            const double p2=cp.pitch*cp.pitch,s2=cp.sigma*cp.sigma;
+            const double p4=p2*p2,s4=s2*s2,p6=p4*p2,s6=s4*s2,p8=p4*p4,s8=s4*s4;
+            const double m2=p2/12.0+s2;
+            const double m4=p4/80.0+0.5*p2*s2+3.0*s4;
+            const double m6=p6/448.0+(3.0/16.0)*p4*s2+3.75*p2*s4+15.0*s6;
+            const double m8=p8/2304.0+(1.0/16.0)*p6*s2+2.625*p4*s4+35.0*p2*s6+105.0*s8;
+            cp.g2Offset=std::sqrt(m2);
+            cp.g3Offset=std::sqrt(m4/m2);
+            cp.g3W1=(m2*m2)/(2.0*m4);
+            cp.g3W0=1.0-2.0*cp.g3W1;
+            cp.g5Valid=false;
+            const double hDet=m2*m6-m4*m4;
+            if(hDet>0.0) {
+                const double s1=(m2*m8-m4*m6)/hDet;
+                const double s2q=(m4*m8-m6*m6)/hDet;
+                const double disc=s1*s1-4.0*s2q;
+                if(disc>0.0&&s2q>0.0) {
+                    const double sq=std::sqrt(disc);
+                    const double u1=0.5*(s1-sq),u2=0.5*(s1+sq);
+                    if(u1>0.0&&u2>u1) {
+                        cp.g5Offset1=std::sqrt(u1);
+                        cp.g5Offset2=std::sqrt(u2);
+                        cp.g5W1=(m2*u2-m4)/(2.0*u1*(u2-u1));
+                        cp.g5W2=(m4-m2*u1)/(2.0*u2*(u2-u1));
+                        cp.g5W0=1.0-2.0*cp.g5W1-2.0*cp.g5W2;
+                        cp.g5Valid=std::isfinite(cp.g5Offset2)&&cp.g5W0>0.0&&cp.g5W1>0.0&&cp.g5W2>0.0&&
+                            (-cp.halfX-cp.g5Offset2>cp.left)&&(cp.halfX+cp.g5Offset2<cp.rightEdge);
+                    }
+                }
+            }
+            const auto minSquare=[](double low,double high) noexcept {return low<=0&&high>=0?0.:std::min(low*low,high*high);};
+            for(unsigned row=0;row<cfg.height;++row) {
+                auto& info=cp.rows[row];
+                info={};
+                info.low=(row-.5*cfg.height)*cp.pitch;info.high=info.low+cp.pitch;
+                info.sourceLow=std::max(cp.bottom,info.low-cp.margin);info.sourceHigh=std::min(cp.top,info.high+cp.margin);
+                if(!(info.sourceHigh>info.sourceLow))continue;
+                info.full=ThermalImageReceiverV1::gaussianIntervalV1(info.sourceLow,info.sourceHigh,info.low,info.high,cp.sigma);
+                info.constant=cp.sigma*(gaussianPrimitiveFast((info.high-info.sourceLow)/cp.sigma)-gaussianPrimitiveFast((info.low-info.sourceLow)/cp.sigma));
+                info.ty0=std::tan(info.sourceLow);info.ty1=std::tan(info.sourceHigh);
+                info.minY2=minSquare(info.ty0,info.ty1);info.maxY2=std::max(info.ty0*info.ty0,info.ty1*info.ty1);
+            }
+            cp.allColsUncut=true;
+            for(unsigned col=0;col<cfg.width;++col) {
+                auto& ci=cp.cols[col];
+                ci={};
+                ci.px0=(col-.5*cfg.width)*cp.pitch;ci.px1=ci.px0+cp.pitch;ci.mid=.5*(ci.px0+ci.px1);
+                ci.sx0=std::max(cp.left,ci.px0-cp.margin);ci.sx1=std::min(cp.rightEdge,ci.px1+cp.margin);
+                ci.uncut=(ci.px0-cp.margin>-1.55&&ci.px1+cp.margin<1.55);
+                if(ci.sx1>ci.sx0) {
+                    if(!ci.uncut)cp.allColsUncut=false;
+                    ci.ix=ThermalImageReceiverV1::gaussianIntervalV1(ci.sx0,ci.sx1,ci.px0,ci.px1,cp.sigma);
+                    ci.tx0=std::tan(ci.sx0);ci.tx1=std::tan(ci.sx1);
+                    ci.minX2=minSquare(ci.tx0,ci.tx1);ci.maxX2=std::max(ci.tx0*ci.tx0,ci.tx1*ci.tx1);
+                }
+            }
+            cp.valid=true;
+        };
+        bool nearestRounding=std::fegetround()==FE_TONEAREST;
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+        nearestRounding=nearestRounding&&(_mm_getcsr()&0x6000u)==0;
+#endif
+        thread_local ConfigPrecomp nonNearestScratch;
+        if(!nearestRounding){buildCfg(nonNearestScratch);return nonNearestScratch;}
+        std::uint64_t pitchBits=0,sigmaBits=0;
+        std::memcpy(&pitchBits,&cfg.pixelPitchRad,sizeof(pitchBits));
+        std::memcpy(&sigmaBits,&cfg.psfSigmaRad,sizeof(sigmaBits));
+        thread_local std::array<ConfigPrecomp,8> cache{};
+        thread_local std::size_t nextSlot=0;
+        for(const auto& slot:cache) {
+            if(slot.valid&&slot.width==cfg.width&&slot.height==cfg.height&&
+               slot.pitchBits==pitchBits&&slot.sigmaBits==sigmaBits)return slot;
+        }
+        auto& dst=cache[nextSlot++&7u];
+        buildCfg(dst);
+        return dst;
+    }
+
+    static void buildInto(const ThermalImageConfigV1& cfg,V pointing,V up,UnitGroundPrep& g) {
+        g.p=cfg;g.valid=false;g.monoOk=false;g.waveBoundsReady=false;
         if(!ThermalImageReceiverV1::validConfig(cfg)||!finite(pointing)||norm(pointing)<=0||
-           !finite(up)||std::abs(norm(up)-1)>1e-6)return g;
+           !finite(up)||std::abs(norm(up)-1)>1e-6)return;
         g.forward=unit(pointing);g.nativeUp=unit(up);
         g.right=unit(cross(g.forward,g.nativeUp));
         if(norm(g.right)<.5)g.right=unit(cross(g.forward,std::abs(g.forward.z)<.9?V{0,0,1}:V{0,1,0}));
         g.vertical=unit(cross(g.right,g.forward));
-        g.pitch=cfg.pixelPitchRad;g.sigma=cfg.psfSigmaRad;g.margin=9*g.sigma;g.pixelArea=g.pitch*g.pitch;
-        g.halfX=.5*cfg.width*g.pitch;g.halfY=.5*cfg.height*g.pitch;
-        g.left=std::max(-1.55,-g.halfX-g.margin);g.rightEdge=std::min(1.55,g.halfX+g.margin);
-        g.bottom=std::max(-1.55,-g.halfY-g.margin);g.top=std::min(1.55,g.halfY+g.margin);
+        const auto& cp=configPrecompFor(cfg);
+        g.pitch=cp.pitch;g.sigma=cp.sigma;g.margin=cp.margin;g.pixelArea=cp.pixelArea;
+        g.halfX=cp.halfX;g.halfY=cp.halfY;
+        g.left=cp.left;g.rightEdge=cp.rightEdge;g.bottom=cp.bottom;g.top=cp.top;
         g.a=dot(g.forward,g.nativeUp);g.b=dot(g.right,g.nativeUp);g.c=dot(g.vertical,g.nativeUp);
-        const double maxTx=std::max(std::abs(std::tan(g.left)),std::abs(std::tan(g.rightEdge)));
-        const double maxTy=std::max(std::abs(std::tan(g.bottom)),std::abs(std::tan(g.top)));
-        const double maxN=std::nextafter(std::abs(g.a)+std::nextafter(std::abs(g.b)*maxTx,std::numeric_limits<double>::infinity()),std::numeric_limits<double>::infinity());
+        const double maxN=std::nextafter(std::abs(g.a)+std::nextafter(std::abs(g.b)*cp.maxTx,std::numeric_limits<double>::infinity()),std::numeric_limits<double>::infinity());
         g.monoOk=(g.rightEdge>g.left)&&(g.top>g.bottom)&&
             (std::nextafter(g.c,-std::numeric_limits<double>::infinity())>
-             std::nextafter(maxN*maxTy,std::numeric_limits<double>::infinity()));
+             std::nextafter(maxN*cp.maxTy,std::numeric_limits<double>::infinity()));
         g.symmetricX=(std::abs(g.b)<=1e-15);
-        const double p2=g.pitch*g.pitch,s2=g.sigma*g.sigma;
-        const double p4=p2*p2,s4=s2*s2,p6=p4*p2,s6=s4*s2,p8=p4*p4,s8=s4*s4;
-        const double m2=p2/12.0+s2;
-        const double m4=p4/80.0+0.5*p2*s2+3.0*s4;
-        const double m6=p6/448.0+(3.0/16.0)*p4*s2+3.75*p2*s4+15.0*s6;
-        const double m8=p8/2304.0+(1.0/16.0)*p6*s2+2.625*p4*s4+35.0*p2*s6+105.0*s8;
-        g.g2Offset=std::sqrt(m2);
-        g.g3Offset=std::sqrt(m4/m2);
-        g.g3W1=(m2*m2)/(2.0*m4);
-        g.g3W0=1.0-2.0*g.g3W1;
-        const double hDet=m2*m6-m4*m4;
-        if(hDet>0.0) {
-            const double s1=(m2*m8-m4*m6)/hDet;
-            const double s2q=(m4*m8-m6*m6)/hDet;
-            const double disc=s1*s1-4.0*s2q;
-            if(disc>0.0&&s2q>0.0) {
-                const double sq=std::sqrt(disc);
-                const double u1=0.5*(s1-sq),u2=0.5*(s1+sq);
-                if(u1>0.0&&u2>u1) {
-                    g.g5Offset1=std::sqrt(u1);
-                    g.g5Offset2=std::sqrt(u2);
-                    g.g5W1=(m2*u2-m4)/(2.0*u1*(u2-u1));
-                    g.g5W2=(m4-m2*u1)/(2.0*u2*(u2-u1));
-                    g.g5W0=1.0-2.0*g.g5W1-2.0*g.g5W2;
-                    g.g5Valid=std::isfinite(g.g5Offset2)&&g.g5W0>0.0&&g.g5W1>0.0&&g.g5W2>0.0&&
-                        (-g.halfX-g.g5Offset2>g.left)&&(g.halfX+g.g5Offset2<g.rightEdge);
-                }
+        g.g2Offset=cp.g2Offset;
+        g.g3Offset=cp.g3Offset;g.g3W0=cp.g3W0;g.g3W1=cp.g3W1;
+        g.g5Offset1=cp.g5Offset1;g.g5Offset2=cp.g5Offset2;g.g5W0=cp.g5W0;g.g5W1=cp.g5W1;g.g5W2=cp.g5W2;
+        g.g5Valid=cp.g5Valid;
+        for(unsigned row=0;row<cfg.height;++row) {
+            const auto& sr=cp.rows[row];
+            auto& info=g.rows[row];
+            info.low=sr.low;info.high=sr.high;info.sourceLow=sr.sourceLow;info.sourceHigh=sr.sourceHigh;
+            info.full=sr.full;info.constant=sr.constant;info.minY2=sr.minY2;info.maxY2=sr.maxY2;
+            if(sr.sourceHigh>sr.sourceLow) {
+                const double cy0=g.c*sr.ty0,cy1=g.c*sr.ty1;
+                info.minCy=std::min(cy0,cy1);info.maxCy=std::max(cy0,cy1);
+            } else {
+                info.minCy=0;info.maxCy=0;
             }
         }
-        const auto minSquare=[](double low,double high){return low<=0&&high>=0?0.:std::min(low*low,high*high);};
-        for(unsigned row=0;row<cfg.height;++row) {
-            auto& info=g.rows[row];
-            info.low=(row-.5*cfg.height)*g.pitch;info.high=info.low+g.pitch;
-            info.sourceLow=std::max(g.bottom,info.low-g.margin);info.sourceHigh=std::min(g.top,info.high+g.margin);
-            if(!(info.sourceHigh>info.sourceLow))continue;
-            info.full=ThermalImageReceiverV1::gaussianIntervalV1(info.sourceLow,info.sourceHigh,info.low,info.high,g.sigma);
-            info.constant=g.sigma*(gaussianPrimitiveFast((info.high-info.sourceLow)/g.sigma)-gaussianPrimitiveFast((info.low-info.sourceLow)/g.sigma));
-            const double ty0=std::tan(info.sourceLow),ty1=std::tan(info.sourceHigh);
-            info.minCy=std::min(g.c*ty0,g.c*ty1);info.maxCy=std::max(g.c*ty0,g.c*ty1);
-            info.minY2=minSquare(ty0,ty1);info.maxY2=std::max(ty0*ty0,ty1*ty1);
-        }
         for(unsigned col=0;col<cfg.width;++col) {
+            const auto& sc=cp.cols[col];
             auto& ci=g.cols[col];
-            ci.px0=(col-.5*cfg.width)*g.pitch;ci.px1=ci.px0+g.pitch;ci.mid=.5*(ci.px0+ci.px1);
-            ci.sx0=std::max(g.left,ci.px0-g.margin);ci.sx1=std::min(g.rightEdge,ci.px1+g.margin);
-            ci.uncut=(ci.px0-g.margin>-1.55&&ci.px1+g.margin<1.55);
-            if(ci.sx1>ci.sx0) {
-                ci.ix=ThermalImageReceiverV1::gaussianIntervalV1(ci.sx0,ci.sx1,ci.px0,ci.px1,g.sigma);
-                const double tx0=std::tan(ci.sx0),tx1=std::tan(ci.sx1);
-                ci.xBounds={std::min(g.b*tx0,g.b*tx1),std::max(g.b*tx0,g.b*tx1),minSquare(tx0,tx1),std::max(tx0*tx0,tx1*tx1)};
+            ci.px0=sc.px0;ci.px1=sc.px1;ci.mid=sc.mid;ci.sx0=sc.sx0;ci.sx1=sc.sx1;
+            ci.ix=sc.ix;ci.uncut=sc.uncut;
+            if(sc.sx1>sc.sx0) {
+                const double bx0=g.b*sc.tx0,bx1=g.b*sc.tx1;
+                ci.xBounds={std::min(bx0,bx1),std::max(bx0,bx1),sc.minX2,sc.maxX2};
+            } else {
+                ci.xBounds={};
             }
         }
         g.valid=true;
+    }
+
+    static UnitGroundPrep build(const ThermalImageConfigV1& cfg,V pointing,V up) {
+        UnitGroundPrep g;
+        buildInto(cfg,pointing,up,g);
         return g;
     }
 
-    std::optional<std::vector<double>> evaluateFullFrame(double cutoff,bool allowUnitFallback=true) const {
-        if(!valid||!std::isfinite(cutoff)||std::abs(cutoff)>1)return std::nullopt;
-        const auto fallback=[&]()->std::optional<std::vector<double>> {
-            return allowUnitFallback?ThermalReticleReceiverV1::unitGroundFieldV1(p,forward,nativeUp,cutoff):std::nullopt;
+    bool evaluateFullFrameInto(double cutoff,std::vector<double>& answer,bool allowUnitFallback=true) const {
+        if(!valid||!std::isfinite(cutoff)||std::abs(cutoff)>1)return false;
+        const auto fallback=[&]()->bool {
+            if(!allowUnitFallback)return false;
+            auto fb=ThermalReticleReceiverV1::unitGroundFieldV1(p,forward,nativeUp,cutoff);
+            if(!fb)return false;
+            answer=std::move(*fb);
+            return true;
         };
         if(!monoOk)return fallback();
         const std::size_t pixels=static_cast<std::size_t>(p.width)*p.height;
-        std::vector<double> answer(pixels,0.);
         const auto bounds=[&](const std::array<double,4>& x,const Row& row) noexcept {
             const double n0=a+x[0]+row.minCy,n1=a+x[1]+row.maxCy;
             const double d0=std::sqrt(1+x[2]+row.minY2),d1=std::sqrt(1+x[3]+row.maxY2);
             return std::array<double,2>{std::min({n0/d0,n0/d1,n1/d0,n1/d1}),std::max({n0/d0,n0/d1,n1/d0,n1/d1})};
         };
+        std::array<double,4> allX{
+            std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity(),
+            std::numeric_limits<double>::infinity(),0.};
+        for(unsigned col=0;col<p.width;++col) {
+            const auto& ci=cols[col];
+            if(!(ci.sx1>ci.sx0))continue;
+            if(!ci.uncut)return fallback();
+            allX[0]=std::min(allX[0],ci.xBounds[0]);
+            allX[1]=std::max(allX[1],ci.xBounds[1]);
+            allX[2]=std::min(allX[2],ci.xBounds[2]);
+            allX[3]=std::max(allX[3],ci.xBounds[3]);
+        }
+        answer.assign(pixels,0.);
+        if(!(allX[0]<=allX[1]))return true;
+        std::array<std::uint8_t,128> globalRowState{}; // 0=mixed, 1=all-sky, 2=all-ground
+        unsigned mixedLo=p.height,mixedHi=0,mixedRowsCount=0;
+        const double invPixelArea=1.0/pixelArea;
+        for(unsigned row=0;row<p.height;++row) {
+            const auto& info=rows[row];
+            if(!(info.sourceHigh>info.sourceLow)){globalRowState[row]=1u;continue;}
+            const auto gr=bounds(allX,info);
+            if(gr[0]>=cutoff){globalRowState[row]=1u;continue;}
+            if(gr[1]<cutoff) {
+                globalRowState[row]=2u;
+                const double rf=info.full*invPixelArea;
+                double* rowOut=answer.data()+static_cast<std::size_t>(row)*p.width;
+                for(unsigned col=0;col<p.width;++col)rowOut[col]=cols[col].ix*rf;
+                continue;
+            }
+            if(row<mixedLo)mixedLo=row;
+            mixedHi=row;
+            ++mixedRowsCount;
+        }
+        if(mixedRowsCount==0u)return true;
         const double invSigma=1.0/sigma,invPitch=1.0/pitch;
         const bool flatHorizon=symmetricX&&cutoff==0.0;
         using Values=std::array<double,128>;
@@ -1578,18 +1702,17 @@ struct UnitGroundPrep {
         for(unsigned col=0;col<colLimit;++col) {
             const auto& ci=cols[col];
             if(!(ci.sx1>ci.sx0))continue;
-            if(!ci.uncut)return fallback();
             unsigned activeCount=0,activeLo=p.height,activeHi=0;
-            for(unsigned row=0;row<p.height;++row) {
+            for(unsigned row=mixedLo;row<=mixedHi;++row) {
                 rowActive[row]=false;
+                if(globalRowState[row]!=0u)continue;
                 const auto& info=rows[row];
-                if(!(info.sourceHigh>info.sourceLow))continue;
                 const auto range=bounds(ci.xBounds,info);
                 if(range[0]>=cutoff)continue;
                 if(range[1]<cutoff) {
-                    const double v=ci.ix*info.full/pixelArea;
+                    const double v=ci.ix*info.full*invPixelArea;
                     if(flatHorizon) {
-                        for(unsigned dst=0;dst<p.width;++dst)answer[static_cast<std::size_t>(row)*p.width+dst]=cols[dst].ix*info.full/pixelArea;
+                        for(unsigned dst=0;dst<p.width;++dst)answer[static_cast<std::size_t>(row)*p.width+dst]=cols[dst].ix*info.full*invPixelArea;
                     } else {
                         answer[static_cast<std::size_t>(row)*p.width+col]=v;
                         if(symmetricX)answer[static_cast<std::size_t>(row)*p.width+(p.width-1u-col)]=v;
@@ -1710,34 +1833,92 @@ struct UnitGroundPrep {
                 }
             }
         }
+        return true;
+    }
+
+    std::optional<std::vector<double>> evaluateFullFrame(double cutoff,bool allowUnitFallback=true) const {
+        std::vector<double> answer;
+        if(!evaluateFullFrameInto(cutoff,answer,allowUnitFallback))return std::nullopt;
         return answer;
     }
 
-    std::optional<std::vector<double>> evaluateBackground(double skyRad,double groundRad,double cutoff) const {
-        if(!valid||!monoOk||!std::isfinite(skyRad)||!std::isfinite(groundRad)||skyRad<0||groundRad<0)return std::nullopt;
+    bool evaluateBackgroundInto(double skyRad,double groundRad,double cutoff,std::vector<double>& out) const {
+        if(!valid||!std::isfinite(skyRad)||!std::isfinite(groundRad)||skyRad<0||groundRad<0||
+           !std::isfinite(cutoff)||std::abs(cutoff)>1)return false;
         const std::size_t pixels=static_cast<std::size_t>(p.width)*p.height;
+        const double invPixelArea=1.0/pixelArea;
         if(skyRad==groundRad) {
-            std::vector<double> bg(pixels,0.);
+            out.resize(pixels);
             for(unsigned row=0;row<p.height;++row) {
-                const double rf=rows[row].full/pixelArea;
-                for(unsigned col=0;col<p.width;++col)
-                    bg[static_cast<std::size_t>(row)*p.width+col]=skyRad*cols[col].ix*rf;
+                const double rf=skyRad*(rows[row].full*invPixelArea);
+                double* rowOut=out.data()+static_cast<std::size_t>(row)*p.width;
+                for(unsigned col=0;col<p.width;++col)rowOut[col]=rf*cols[col].ix;
             }
-            return bg;
+            return true;
         }
-        auto ug=evaluateFullFrame(cutoff);
-        if(!ug||ug->size()!=pixels)return std::nullopt;
+        if(!monoOk)return false;
+        // O(1) whole-FOV sky/ground fast path (avoids 16k sqrt/div when horizon is outside FOV).
+        bool allUncut=true;
+        std::array<double,4> allX{
+            std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity(),
+            std::numeric_limits<double>::infinity(),0.};
+        for(unsigned col=0;col<p.width;++col) {
+            const auto& ci=cols[col];
+            if(!(ci.sx1>ci.sx0))continue;
+            if(!ci.uncut){allUncut=false;break;}
+            allX[0]=std::min(allX[0],ci.xBounds[0]);
+            allX[1]=std::max(allX[1],ci.xBounds[1]);
+            allX[2]=std::min(allX[2],ci.xBounds[2]);
+            allX[3]=std::max(allX[3],ci.xBounds[3]);
+        }
+        if(allUncut&&allX[0]<=allX[1]) {
+            double allMinCy=std::numeric_limits<double>::infinity();
+            double allMaxCy=-std::numeric_limits<double>::infinity();
+            double allMinY2=std::numeric_limits<double>::infinity();
+            double allMaxY2=0.;
+            for(unsigned row=0;row<p.height;++row) {
+                const auto& info=rows[row];
+                if(!(info.sourceHigh>info.sourceLow))continue;
+                allMinCy=std::min(allMinCy,info.minCy);
+                allMaxCy=std::max(allMaxCy,info.maxCy);
+                allMinY2=std::min(allMinY2,info.minY2);
+                allMaxY2=std::max(allMaxY2,info.maxY2);
+            }
+            if(allMinCy<=allMaxCy) {
+                const double n0=a+allX[0]+allMinCy,n1=a+allX[1]+allMaxCy;
+                const double d0=std::sqrt(1+allX[2]+allMinY2),d1=std::sqrt(1+allX[3]+allMaxY2);
+                const double gMin=std::min({n0/d0,n0/d1,n1/d0,n1/d1});
+                const double gMax=std::max({n0/d0,n0/d1,n1/d0,n1/d1});
+                if(gMin>=cutoff||gMax<cutoff) {
+                    const double rad=(gMin>=cutoff)?skyRad:groundRad;
+                    out.resize(pixels);
+                    for(unsigned row=0;row<p.height;++row) {
+                        const double rf=rad*(rows[row].full*invPixelArea);
+                        double* rowOut=out.data()+static_cast<std::size_t>(row)*p.width;
+                        for(unsigned col=0;col<p.width;++col)rowOut[col]=rf*cols[col].ix;
+                    }
+                    return true;
+                }
+            }
+        }
+        if(!evaluateFullFrameInto(cutoff,out)||out.size()!=pixels)return false;
         const double maxRad=std::max(skyRad,groundRad);
         const double deltaRad=groundRad-skyRad;
         for(unsigned row=0;row<p.height;++row) {
-            const double rf=rows[row].full/pixelArea;
+            const double rf=rows[row].full*invPixelArea;
+            double* rowOut=out.data()+static_cast<std::size_t>(row)*p.width;
             for(unsigned col=0;col<p.width;++col) {
-                const std::size_t idx=static_cast<std::size_t>(row)*p.width+col;
                 const double fullMass=cols[col].ix*rf;
-                (*ug)[idx]=std::clamp(skyRad*fullMass+deltaRad*(*ug)[idx],0.0,maxRad*fullMass);
+                rowOut[col]=std::clamp(skyRad*fullMass+deltaRad*rowOut[col],0.0,maxRad*fullMass);
             }
         }
-        return ug;
+        return true;
+    }
+
+    std::optional<std::vector<double>> evaluateBackground(double skyRad,double groundRad,double cutoff) const {
+        std::vector<double> bg;
+        if(!evaluateBackgroundInto(skyRad,groundRad,cutoff,bg))return std::nullopt;
+        return bg;
     }
 
     // Direct full-frame raw-waveform evaluation without allocating a 4096-pixel
@@ -2397,12 +2578,23 @@ struct UnitGroundPrep {
 };
 } // namespace
 
+bool ThermalReticleReceiverV1::fastBackgroundRadianceIntoV1(
+    const ThermalImageConfigV1& cfg,V pointing,V up,
+    double skyRadianceWm2Sr,double groundRadianceWm2Sr,double groundHorizonCosine,
+    std::vector<double>& out) {
+    thread_local UnitGroundPrep prep;
+    UnitGroundPrep::buildInto(cfg,pointing,up,prep);
+    if(!prep.valid)return false;
+    return prep.evaluateBackgroundInto(skyRadianceWm2Sr,groundRadianceWm2Sr,groundHorizonCosine,out);
+}
+
 std::optional<std::vector<double>> ThermalReticleReceiverV1::fastBackgroundRadianceV1(
     const ThermalImageConfigV1& cfg,V pointing,V up,
     double skyRadianceWm2Sr,double groundRadianceWm2Sr,double groundHorizonCosine) {
-    const auto prep=UnitGroundPrep::build(cfg,pointing,up);
-    if(!prep.valid||!prep.monoOk)return std::nullopt;
-    return prep.evaluateBackground(skyRadianceWm2Sr,groundRadianceWm2Sr,groundHorizonCosine);
+    std::vector<double> out;
+    if(!fastBackgroundRadianceIntoV1(cfg,pointing,up,skyRadianceWm2Sr,groundRadianceWm2Sr,groundHorizonCosine,out))
+        return std::nullopt;
+    return out;
 }
 
 ThermalReticleResultV1 ThermalReticleReceiverV1::exposeWithMeasuredPriorV2(
@@ -2437,11 +2629,14 @@ ThermalReticleResultV1 ThermalReticleReceiverV1::exposeWithMeasuredPriorV2(
     const double gain=p.apertureAreaM2*p.opticalTransmission*p.integrationTimeS*p.quantumEfficiency*p.effectiveWavelengthM/(6.62607015e-34*299792458.);
     const double alpha=-std::expm1(-1/(c.frequencyHz*c.samplesPerScan*p.pixelResponseTimeS));
     auto optical=p;optical.exposureSamples=1;optical.integrationTimeS=p.integrationTimeS/p.exposureSamples;
-    std::vector<double> background;
-    const auto bgPrep=UnitGroundPrep::build(optical,pointing,scene.up);
+    thread_local std::vector<double> tlBackground;
+    std::vector<double>& background=tlBackground;
+    background.clear();
+    UnitGroundPrep bgPrep;
+    UnitGroundPrep::buildInto(optical,pointing,scene.up,bgPrep);
     if(bgPrep.valid&&bgPrep.monoOk) {
-        if(auto fastBg=bgPrep.evaluateBackground(scene.skyRadianceWm2Sr,scene.groundRadianceWm2Sr,scene.groundHorizonCosine))
-            background=std::move(*fastBg);
+        if(!bgPrep.evaluateBackgroundInto(scene.skyRadianceWm2Sr,scene.groundRadianceWm2Sr,scene.groundHorizonCosine,background))
+            background.clear();
     }
     const std::vector<double>* initialBg=background.empty()?nullptr:&background;
     std::vector<double> phasePhotons(c.samplesPerScan,0.);
@@ -2926,6 +3121,7 @@ ThermalReticleResultV1 ThermalReticleReceiverV1::exposeWithMeasuredPriorV2(
             outPhotons=photons;
             return true;
         };
+        const std::vector<double>* const sharedBackgroundPtr=&background;
         FastDeltaScratch mainScratch;
         if(!computePhasePhotons(0u,mainScratch,initialBg,&background,phasePhotons[0]))return refuse();
         if(c.samplesPerScan>1u) {
@@ -2958,7 +3154,7 @@ ThermalReticleResultV1 ThermalReticleReceiverV1::exposeWithMeasuredPriorV2(
                         while(!failed.load(std::memory_order_relaxed)) {
                             const unsigned j=nextPhase.fetch_add(1u,std::memory_order_relaxed);
                             if(j>=c.samplesPerScan)break;
-                            if(!computePhasePhotons(j,workerScratch,&background,nullptr,phasePhotons[j])) {
+                            if(!computePhasePhotons(j,workerScratch,sharedBackgroundPtr,nullptr,phasePhotons[j])) {
                                 failed.store(true,std::memory_order_relaxed);break;
                             }
                         }
@@ -2969,7 +3165,7 @@ ThermalReticleResultV1 ThermalReticleReceiverV1::exposeWithMeasuredPriorV2(
                 if(failed.load(std::memory_order_relaxed))return refuse();
             } else {
                 for(unsigned j=1u;j<c.samplesPerScan;++j) {
-                    if(!computePhasePhotons(j,mainScratch,&background,nullptr,phasePhotons[j]))return refuse();
+                    if(!computePhasePhotons(j,mainScratch,sharedBackgroundPtr,nullptr,phasePhotons[j]))return refuse();
                 }
             }
         }

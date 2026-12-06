@@ -1,13 +1,20 @@
 #include "EngineeringSeekerV3.h"
 #include "ActiveRadarSeekerV2.h"
 #include <algorithm>
+#include <array>
+#include <cfenv>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <tuple>
 #include <iterator>
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+#include <xmmintrin.h>
+#endif
 #include "simulation/mission_systems/radar/Detection.h"
 
 namespace fsim::ms::components {
@@ -156,6 +163,29 @@ double EngineeringSeekerV3::rfSnr(const weapon::SeekerConfigV1& c,const SeekerSc
 }
 double EngineeringSeekerV3::bandFraction(double temperature,double low,double high) noexcept {
     if(!positive(temperature)||!positive(low)||!positive(high)||high<=low)return 0;
+    bool nearestRounding=std::fegetround()==FE_TONEAREST;
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+    nearestRounding=nearestRounding&&(_mm_getcsr()&0x6000u)==0;
+#endif
+    struct BandCacheSlot {
+        std::uint64_t tBits=0,loBits=0,hiBits=0;
+        double value=0;
+        bool valid=false;
+    };
+    constexpr std::size_t kBandCacheSize=64u;
+    std::uint64_t tBits=0,loBits=0,hiBits=0;
+    std::size_t slotIdx=0;
+    thread_local std::array<BandCacheSlot,kBandCacheSize> cache{};
+    if(nearestRounding) {
+        std::memcpy(&tBits,&temperature,sizeof(tBits));
+        std::memcpy(&loBits,&low,sizeof(loBits));
+        std::memcpy(&hiBits,&high,sizeof(hiBits));
+        std::uint64_t h=tBits^(loBits*0x9e3779b97f4a7c15ull)^(hiBits*0xbf58476d1ce4e5b9ull);
+        h^=h>>33;h*=0xff51afd7ed558ccdull;h^=h>>33;
+        slotIdx=static_cast<std::size_t>(h&(kBandCacheSize-1u));
+        const auto& slot=cache[slotIdx];
+        if(slot.valid&&slot.tBits==tBits&&slot.loBits==loBits&&slot.hiBits==hiBits)return slot.value;
+    }
     // Dimensionless Planck integral. A uniform wavelength grid can completely
     // miss the spectral peak for broad bands. The x>80 tail is <2e-29.
     const double lower=std::min(80.,.01438776877/(high*1e-6*temperature));
@@ -171,7 +201,9 @@ double EngineeringSeekerV3::bandFraction(double temperature,double low,double hi
         integral+=(i==0||i==intervals?1:i%2?4:2)*radiance;
     }
     const double fraction=integral*step/3*15/std::pow(pi,4);
-    return std::isfinite(fraction)?std::clamp(fraction,0.,1.):0;
+    const double out=std::isfinite(fraction)?std::clamp(fraction,0.,1.):0;
+    if(nearestRounding)cache[slotIdx]={tBits,loBits,hiBits,out,true};
+    return out;
 }
 double EngineeringSeekerV3::irSnr(const weapon::SeekerConfigV1& c,const SeekerSceneV3& s,double strength) noexcept {
     const auto& p=c.engineering;
@@ -646,8 +678,9 @@ SeekerResultV2 EngineeringSeekerV3::sampleImpl(const SeekerFrameV2& f,const Ther
                 if(!image.valid)return {};
                 for(const auto& feature:image.features)features.push_back(feature);
             } else {
-                const auto image=thermal_.exposeFastBackgroundV1(*thermalFrame,pointing_,f.receiverSeed,spec_.seeker=="imaging_infrared");
-                if(!image.valid)return {};
+                const auto* imagePtr=thermal_.exposeFastBackgroundRefV1(*thermalFrame,pointing_,f.receiverSeed,spec_.seeker=="imaging_infrared");
+                if(!imagePtr||!imagePtr->valid)return {};
+                const auto& image=*imagePtr;
                 features=image.features;
                 if(spec_.seeker=="infrared"&&features.size()==1) {
                     const auto& feature=features.front();const auto& q=image.quadrantElectrons;

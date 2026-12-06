@@ -64,6 +64,9 @@ public:
     /// horizon background quadrature (< 1e-11 vs adaptive Simpson oracle).
     ThermalImageResultV1 exposeFastBackgroundV1(const ThermalSceneFrameV1&,weapon::V3 pointing,
         std::uint64_t seed,bool imaging);
+    /// Non-copying variant returning the receiver's cached result (nullptr if invalid).
+    const ThermalImageResultV1* exposeFastBackgroundRefV1(const ThermalSceneFrameV1&,weapon::V3 pointing,
+        std::uint64_t seed,bool imaging);
     /// Planck band radiance of a grey surface: epsilon*sigma*T^4*f_band/pi.
     static double bandRadiance(double temperatureK,double emissivity,double lowUm,double highUm) noexcept;
     static std::optional<ThermalIncidentFieldV1> incidentFieldV1(
@@ -73,6 +76,8 @@ private:
     friend class ThermalDualBandReceiverV1;
     friend class ThermalReticleReceiverV1;
     ThermalImageResultV1 exposeImplV1(const ThermalSceneFrameV1&,weapon::V3 pointing,
+        std::uint64_t seed,bool imaging,const std::vector<double>* precomputedBackground,bool fastPatchBackground=false);
+    bool exposeIntoCachedV1(const ThermalSceneFrameV1&,weapon::V3 pointing,
         std::uint64_t seed,bool imaging,const std::vector<double>* precomputedBackground,bool fastPatchBackground=false);
     static std::optional<ThermalIncidentFieldV1> incidentFieldImplV1(
         const ThermalSceneFrameV1&,weapon::V3,const ThermalImageConfigV1&,const std::vector<double>*,bool fastPatchBackground=false);
