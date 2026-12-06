@@ -32,6 +32,9 @@ session::WorldOptions makeWorldOptions(const char* name, std::uint64_t seed = 10
     o.frameSkip = frameSkip;
     o.seed = seed;
     o.terrain = false;
+    // Pin synthetic 0 m MSL flat ground so sea-level contact/deck fixtures at (34.905, -117.884)
+    // do not inherit KEDW's 700.56 m RunwayCatalog elevation from RunwayAwareFlatGround.
+    o.ground = std::make_shared<sim::FlatGround>(0.0);
     o.publish = false;
     return o;
 }
