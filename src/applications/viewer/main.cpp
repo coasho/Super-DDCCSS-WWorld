@@ -68,6 +68,7 @@
 
 #include <vsgImGui/RenderImGui.h>
 #include <vsgImGui/SendEventsToImGui.h>
+#include <vsgImGui/Texture.h>
 #include <vsgImGui/imgui.h>
 #include <vsgImGui/imgui_internal.h>
 
@@ -83,6 +84,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -1307,6 +1309,146 @@ bool loadReplaySourceAndMetadata(const std::filesystem::path& fsrecPath,
     return true;
 }
 
+template <typename T>
+std::uintptr_t imTextureIdToUintptr(T id) noexcept {
+    if constexpr (std::is_pointer_v<T>) {
+        return reinterpret_cast<std::uintptr_t>(id);
+    } else {
+        return static_cast<std::uintptr_t>(id);
+    }
+}
+
+void loadScenarioGalleryThumbnails(render::Viewer& viewer,
+                                   ui::ScenarioHubGui& scenarioHub,
+                                   const std::filesystem::path& repoRoot,
+                                   const std::filesystem::path& viewerBinDir,
+                                   const std::filesystem::path& assetsDir,
+                                   std::vector<vsg::ref_ptr<vsgImGui::Texture>>& texturesOut) {
+    std::vector<std::filesystem::path> candidates;
+    if (!repoRoot.empty()) candidates.push_back(repoRoot / "assets" / "ui" / "thumbs");
+    if (!viewerBinDir.empty()) {
+        candidates.push_back((viewerBinDir / ".." / "share" / "flightsim" / "ui" / "thumbs").lexically_normal());
+    }
+    if (!assetsDir.empty()) candidates.push_back(assetsDir / "ui" / "thumbs");
+
+    std::filesystem::path resolvedDir;
+    std::vector<std::filesystem::path> pngFiles;
+    for (const auto& dir : candidates) {
+        std::error_code ec;
+        if (dir.empty() || !std::filesystem::is_directory(dir, ec) || ec) continue;
+        std::vector<std::filesystem::path> found;
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (ec) break;
+            std::error_code regEc;
+            if (!entry.is_regular_file(regEc) || regEc) continue;
+            if (toLowerAsciiSimple(entry.path().extension().string()) == ".png") {
+                found.push_back(entry.path());
+            }
+        }
+        if (!found.empty()) {
+            resolvedDir = dir;
+            pngFiles = std::move(found);
+            break;
+        }
+    }
+
+    if (pngFiles.empty()) {
+        scenarioHub.setScenarioThumbnails({}, 0u);
+        LOG_INFO("app") << "scenario gallery thumbnails: none found (using atmospheric gradient fallback)";
+        return;
+    }
+
+    auto baseOpts = viewer.options();
+    if (!baseOpts || !viewer.window()) {
+        scenarioHub.setScenarioThumbnails({}, 0u);
+        return;
+    }
+
+    std::sort(pngFiles.begin(), pngFiles.end());
+
+    auto readOpts = vsg::Options::create(*baseOpts);
+    readOpts->fileCache.clear();
+    readOpts->sharedObjects = {};
+
+    auto sampler = vsg::Sampler::create();
+    sampler->magFilter = VK_FILTER_LINEAR;
+    sampler->minFilter = VK_FILTER_LINEAR;
+    sampler->mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    sampler->addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sampler->addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sampler->addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+
+    const std::uint32_t deviceID = viewer.window()->getOrCreateDevice()->deviceID;
+    std::unordered_map<std::string, std::uintptr_t> thumbMap;
+    std::uintptr_t emptyEarthTexId = 0u;
+    texturesOut.reserve(texturesOut.size() + pngFiles.size());
+
+    for (const auto& pngPath : pngFiles) {
+        auto src = vsg::read_cast<vsg::Data>(vsg::Path(pngPath.string()), readOpts);
+        if (!src || src->width() == 0u || src->height() == 0u) {
+            LOG_WARN("app") << "scenario thumbnail decode failed: " << pngPath.string();
+            continue;
+        }
+        const std::uint32_t w = src->width();
+        const std::uint32_t h = src->height();
+        const bool flipY = (src->properties.origin == vsg::BOTTOM_LEFT);
+
+        vsg::Data::Properties props{VK_FORMAT_R8G8B8A8_SRGB};
+        props.origin = vsg::TOP_LEFT;
+        auto pixels = vsg::ubvec4Array2D::create(w, h, vsg::ubvec4(0, 0, 0, 255), props);
+
+        if (auto rgba = src.cast<vsg::ubvec4Array2D>()) {
+            for (std::uint32_t y = 0u; y < h; ++y) {
+                const std::uint32_t srcY = flipY ? (h - 1u - y) : y;
+                for (std::uint32_t x = 0u; x < w; ++x) {
+                    pixels->at(x, y) = rgba->at(x, srcY);
+                }
+            }
+        } else if (auto rgb = src.cast<vsg::ubvec3Array2D>()) {
+            for (std::uint32_t y = 0u; y < h; ++y) {
+                const std::uint32_t srcY = flipY ? (h - 1u - y) : y;
+                for (std::uint32_t x = 0u; x < w; ++x) {
+                    const auto& p = rgb->at(x, srcY);
+                    pixels->at(x, y) = vsg::ubvec4(p.r, p.g, p.b, 255);
+                }
+            }
+        } else if (auto gray = src.cast<vsg::ubyteArray2D>()) {
+            for (std::uint32_t y = 0u; y < h; ++y) {
+                const std::uint32_t srcY = flipY ? (h - 1u - y) : y;
+                for (std::uint32_t x = 0u; x < w; ++x) {
+                    const std::uint8_t v = gray->at(x, srcY);
+                    pixels->at(x, y) = vsg::ubvec4(v, v, v, 255);
+                }
+            }
+        } else {
+            LOG_WARN("app") << "scenario thumbnail unsupported pixel layout: " << pngPath.string();
+            continue;
+        }
+
+        auto tex = vsgImGui::Texture::create(pixels, sampler);
+        if (!viewer.compile(tex)) {
+            LOG_WARN("app") << "scenario thumbnail GPU compile failed: " << pngPath.string();
+            continue;
+        }
+        const std::uintptr_t texId = imTextureIdToUintptr(tex->id(deviceID));
+        if (texId == 0u) {
+            LOG_WARN("app") << "scenario thumbnail returned null ImTextureID: " << pngPath.string();
+            continue;
+        }
+        const std::string stem = pngPath.stem().string();
+        if (stem == "empty_earth") {
+            emptyEarthTexId = texId;
+        }
+        thumbMap[stem] = texId;
+        texturesOut.push_back(std::move(tex));
+    }
+
+    scenarioHub.setScenarioThumbnails(std::move(thumbMap), emptyEarthTexId);
+    LOG_INFO("app") << "loaded " << texturesOut.size() << " scenario gallery thumbnail(s) from "
+                    << resolvedDir.string()
+                    << (emptyEarthTexId != 0u ? " (with empty_earth fallback)" : "");
+}
+
 struct PendingChapterCamera {
     bool active = false;
     int followSlot = -1;
@@ -2071,6 +2213,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    std::vector<vsg::ref_ptr<vsgImGui::Texture>> scenarioThumbTextures;
+    loadScenarioGalleryThumbnails(viewer, *scenarioHub, repoRoot, viewerBinDir, assetsDir, scenarioThumbTextures);
+
     if (isDemo) {
         for (unsigned i = 0; i < opt.vehicles && i < slots; ++i) {
             visuals.setModel(i, {}, "jsbsim:" + opt.aircraft);
@@ -2305,6 +2450,8 @@ int main(int argc, char** argv) {
     bool hasWatchedScriptMtime = false;
     std::filesystem::path lastPolledCarriersPath;
     std::filesystem::file_time_type lastPolledCarriersMtime{};
+    std::uintmax_t lastPolledCarriersSize = 0u;
+    double lastPolledCarriersWallS = -1e9;
     bool hasPolledCarriersMtime = false;
     PendingChapterCamera pendingChapterCamera{};
 
@@ -2335,8 +2482,35 @@ int main(int argc, char** argv) {
         frameCarrierHooks.clear();
         hasPolledCarriersMtime = false;
         lastPolledCarriersPath.clear();
+        lastPolledCarriersSize = 0u;
+        lastPolledCarriersWallS = -1e9;
         pendingChapterCamera = PendingChapterCamera{};
         resetCoordinator.resetAll(app::SessionResetReason::WorldReplace);
+    };
+
+    auto pollLiveCarriersIfNeeded = [&]() {
+        const std::filesystem::path liveCPath = !liveRunner.liveCarriersPath().empty()
+            ? liveRunner.liveCarriersPath()
+            : scenarioLoader.liveCarriersPath();
+        if (liveCPath.empty()) return;
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(liveCPath, ec) || ec) return;
+        const auto mt = std::filesystem::last_write_time(liveCPath, ec);
+        if (ec) return;
+        std::error_code sizeEc;
+        const std::uintmax_t fileSize = std::filesystem::file_size(liveCPath, sizeEc);
+        const bool sizeChanged = !sizeEc && (fileSize != lastPolledCarriersSize);
+        const bool wallDue = (wallSeconds - lastPolledCarriersWallS) >= 0.030;
+        if (!hasPolledCarriersMtime || liveCPath != lastPolledCarriersPath ||
+            mt != lastPolledCarriersMtime || sizeChanged || wallDue) {
+            lastPolledCarriersWallS = wallSeconds;
+            if (carrierTrack.pollLiveCarriers(liveCPath)) {
+                lastPolledCarriersPath = liveCPath;
+                lastPolledCarriersMtime = mt;
+                if (!sizeEc) lastPolledCarriersSize = fileSize;
+                hasPolledCarriersMtime = true;
+            }
+        }
     };
 
     auto refreshScenarioRegistry = [&]() {
@@ -2574,11 +2748,10 @@ int main(int argc, char** argv) {
             "实时 1x Python 物理推演中 · Seed " + std::to_string(liveRunner.seed()) +
                 (recordDerivedReplay ? " · 同步录制衍生回放" : ""));
         if (controls->plan2DockMode.load(std::memory_order_relaxed)) {
+            const int prevActiveTab = controls->activeWorkspaceTab.load(std::memory_order_relaxed);
             const int prevLeftTab = controls->leftActivityTab.load(std::memory_order_relaxed);
-            scenarioHub->openScenarioWorkspaceTab(pyMeta.id, true, prevLeftTab == 1);
-            if (prevLeftTab == 2) {
-                controls->leftActivityTab.store(2, std::memory_order_relaxed);
-            }
+            const bool keepCodeDock = (prevActiveTab > 0 && prevLeftTab == 1);
+            scenarioHub->openScenarioWorkspaceTab(pyMeta.id, true, keepCodeDock);
             const std::string activeFile = scenarioHub->activeOpenFilePath();
             ensureProjectFileLoaded(pyMeta.id, activeFile);
             syncWatchedFileBaseline(pyMeta.id, activeFile);
@@ -2705,11 +2878,10 @@ int main(int argc, char** argv) {
         refreshScenarioRegistry();
         scenarioHub->setActiveScenario("", "衍生回放：" + parentMeta.title + " / " + verifiedRunId);
         if (controls->plan2DockMode.load(std::memory_order_relaxed)) {
+            const int prevActiveTab = controls->activeWorkspaceTab.load(std::memory_order_relaxed);
             const int prevLeftTab = controls->leftActivityTab.load(std::memory_order_relaxed);
-            scenarioHub->openScenarioWorkspaceTab(parentMeta.id, true, prevLeftTab == 1);
-            if (prevLeftTab == 2) {
-                controls->leftActivityTab.store(2, std::memory_order_relaxed);
-            }
+            const bool keepCodeDock = (prevActiveTab > 0 && prevLeftTab == 1);
+            scenarioHub->openScenarioWorkspaceTab(parentMeta.id, true, keepCodeDock);
             const std::string activeFile = scenarioHub->activeOpenFilePath();
             ensureProjectFileLoaded(parentMeta.id, activeFile);
             syncWatchedFileBaseline(parentMeta.id, activeFile);
@@ -3687,22 +3859,7 @@ int main(int argc, char** argv) {
                 visuals.setTacviewMode(effView.isTacview && effView.showBvrGlyphs, tvCam);
             }
             if (!isReplay) {
-                const std::filesystem::path liveCPath = !liveRunner.liveCarriersPath().empty()
-                    ? liveRunner.liveCarriersPath()
-                    : scenarioLoader.liveCarriersPath();
-                if (!liveCPath.empty()) {
-                    std::error_code ec;
-                    if (std::filesystem::is_regular_file(liveCPath, ec)) {
-                        const auto mt = std::filesystem::last_write_time(liveCPath, ec);
-                        if (!ec && (!hasPolledCarriersMtime || liveCPath != lastPolledCarriersPath || mt != lastPolledCarriersMtime)) {
-                            if (carrierTrack.pollLiveCarriers(liveCPath)) {
-                                lastPolledCarriersPath = liveCPath;
-                                lastPolledCarriersMtime = mt;
-                                hasPolledCarriersMtime = true;
-                            }
-                        }
-                    }
-                }
+                pollLiveCarriersIfNeeded();
             }
             if (!carrierTrack.empty()) {
                 carrierTrack.sample(frame.interpMetrics.renderSimTime, frameCarriers, frameCarrierOverlays, frameCarrierHooks);
@@ -3927,22 +4084,7 @@ int main(int argc, char** argv) {
             runways.update(viewer.lookAt()->center, viewer.lookAt()->eye, sunDir, light,
                            static_cast<float>(overcast), frame.hasBatch ? frame.simTime : wallSeconds);
             if (!isReplay && !frame.hasBatch) {
-                const std::filesystem::path liveCPath = !liveRunner.liveCarriersPath().empty()
-                    ? liveRunner.liveCarriersPath()
-                    : scenarioLoader.liveCarriersPath();
-                if (!liveCPath.empty()) {
-                    std::error_code ec;
-                    if (std::filesystem::is_regular_file(liveCPath, ec)) {
-                        const auto mt = std::filesystem::last_write_time(liveCPath, ec);
-                        if (!ec && (!hasPolledCarriersMtime || liveCPath != lastPolledCarriersPath || mt != lastPolledCarriersMtime)) {
-                            if (carrierTrack.pollLiveCarriers(liveCPath)) {
-                                lastPolledCarriersPath = liveCPath;
-                                lastPolledCarriersMtime = mt;
-                                hasPolledCarriersMtime = true;
-                            }
-                        }
-                    }
-                }
+                pollLiveCarriersIfNeeded();
             }
             carrierVisuals.setSunDirection(sunDir);
             if (!carrierTrack.empty()) {

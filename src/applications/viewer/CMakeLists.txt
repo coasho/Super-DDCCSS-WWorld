@@ -42,6 +42,9 @@ fsim_relax_third_party_warnings(flightsim-viewer)
 add_custom_command(TARGET flightsim-viewer POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:libJSBSim> $<TARGET_FILE_DIR:flightsim-viewer>)
 add_dependencies(flightsim-viewer fsim_cloud_assets)
+if(TARGET fsim_ui_assets)
+    add_dependencies(flightsim-viewer fsim_ui_assets)
+endif()
 # The build tree mirrors a package: bin/ beside config/ and share/flightsim/,
 # so <exe>/../config and <exe>/../share/flightsim resolve identically in build and dist.
 configure_file(${CMAKE_SOURCE_DIR}/assets/config/viewer.json ${CMAKE_BINARY_DIR}/config/viewer.json COPYONLY)

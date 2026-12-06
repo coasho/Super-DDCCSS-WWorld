@@ -42,6 +42,14 @@ add_custom_target(fsim_cloud_assets ALL
     COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different ${CMAKE_SOURCE_DIR}/assets/clouds ${FSIM_SHARE_DIR}/clouds
     COMMENT "flightsim: the clouds' files into share/flightsim/clouds")
 
+# Viewer UI 16:9 scenario gallery preview thumbnails (assets/ui/thumbs/*.png -> share/flightsim/ui/thumbs).
+if(EXISTS ${CMAKE_SOURCE_DIR}/assets/ui/thumbs)
+    add_custom_target(fsim_ui_assets ALL
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${FSIM_SHARE_DIR}/ui/thumbs
+        COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different ${CMAKE_SOURCE_DIR}/assets/ui/thumbs ${FSIM_SHARE_DIR}/ui/thumbs
+        COMMENT "flightsim: viewer UI thumbnail assets into share/flightsim/ui/thumbs")
+endif()
+
 # Cards, runway catalog, and authored flight models use the same installed layout in every
 # executable build, including Headless. Python and installation reuse this
 # staging script; source-tree fallback must not hide a missing executable copy.
