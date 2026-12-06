@@ -6,6 +6,8 @@ def deploy_usn_airwing(sim, carriers, params):
     cvn78 = carriers["cvn78"]
     cvn68 = carriers["cvn68"]
 
+    # Staggered authentic deck launch cadence so viewer observes full AB spool-up -> JBD blast -> catapult launch:
+    # CVN-78 EMALS (focused shooter) at 6.5 s, CVN-68 C-13 steam cat at 10.5 s
     ac1 = sim.add_aircraft(
         "blue-ford-1",
         "jsbsim:fa18c",
@@ -13,7 +15,7 @@ def deploy_usn_airwing(sim, carriers, params):
         carrier=cvn78,
         deck_phase="catapult",
         catapult_index=0,
-        fire_delay_s=1.4 + sim.rng.uniform(0.0, 0.5),
+        fire_delay_s=6.5 + sim.rng.uniform(0.0, 0.3),
         target_end_airspeed_ms=76.0,
         fuel_fraction=0.65,
     )
@@ -24,7 +26,7 @@ def deploy_usn_airwing(sim, carriers, params):
         carrier=cvn68,
         deck_phase="catapult",
         catapult_index=0,
-        fire_delay_s=2.1 + sim.rng.uniform(0.0, 0.7),
+        fire_delay_s=10.5 + sim.rng.uniform(0.0, 0.4),
         target_end_airspeed_ms=76.0,
         fuel_fraction=0.65,
     )
@@ -34,8 +36,8 @@ def deploy_usn_airwing(sim, carriers, params):
         side="blue",
         carrier=cvn78,
         deck_phase="approach",
-        range_aft_m=1350.0 + sim.rng.uniform(-60.0, 90.0),
-        airspeed_ms=69.0,
+        range_aft_m=1560.0 + sim.rng.uniform(-30.0, 60.0),
+        airspeed_ms=73.5,
         glideslope_deg=3.5,
         hook_down=True,
         fuel_fraction=0.35,
@@ -46,8 +48,8 @@ def deploy_usn_airwing(sim, carriers, params):
         side="blue",
         carrier=cvn68,
         deck_phase="approach",
-        range_aft_m=1550.0 + sim.rng.uniform(-60.0, 100.0),
-        airspeed_ms=69.0,
+        range_aft_m=1660.0 + sim.rng.uniform(-30.0, 60.0),
+        airspeed_ms=73.5,
         glideslope_deg=3.5,
         hook_down=True,
         fuel_fraction=0.35,

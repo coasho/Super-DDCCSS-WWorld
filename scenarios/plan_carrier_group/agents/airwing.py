@@ -7,9 +7,11 @@ def deploy_plan_airwing(sim, carriers, params):
     cv17 = carriers["cv17"]
     cv18 = carriers["cv18"]
 
-    d1 = 1.1 + sim.rng.uniform(0.0, 0.6)
-    d2 = 0.9 + sim.rng.uniform(0.0, 0.7)
-    d3 = 1.4 + sim.rng.uniform(0.0, 0.8)
+    # Staggered authentic deck launch cadence so viewer observes full AB spool-up -> bow launch -> climbout:
+    # CV-18 EMALS (focused shooter) at 6.5 s, CV-16 STOBAR Su-27S at 10.5 s, CV-17 STOBAR F/A-18C at 14.5 s
+    d3 = 6.5 + sim.rng.uniform(0.0, 0.3)
+    d1 = 10.5 + sim.rng.uniform(0.0, 0.4)
+    d2 = 14.5 + sim.rng.uniform(0.0, 0.4)
 
     ac1 = sim.add_aircraft(
         "red-shark-1",
@@ -48,8 +50,8 @@ def deploy_plan_airwing(sim, carriers, params):
         side="red",
         carrier=cv16,
         deck_phase="approach",
-        range_aft_m=1350.0 + sim.rng.uniform(-80.0, 120.0),
-        airspeed_ms=69.0,
+        range_aft_m=1560.0 + sim.rng.uniform(-30.0, 60.0),
+        airspeed_ms=73.5,
         glideslope_deg=3.5,
         hook_down=True,
         fuel_fraction=0.35,

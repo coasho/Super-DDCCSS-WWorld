@@ -18,15 +18,15 @@ def apply_initial_weather(sim, params):
         sea_state=sea_state,
         wind_direction_deg=wind_dir,
         wind_speed_ms=base_wind,
-        wind_gust_ms=1.8,
-        turbulence=0.08,
+        wind_gust_ms=1.4,
+        turbulence=0.06,
     )
 
 
 def step_sea_breeze(sim, t):
     """Apply stochastic sea-breeze and gust variation during live real-time flight ops."""
     if t >= sim.user_state.get("next_gust_t", 4.0):
-        sim.user_state["next_gust_t"] = t + sim.rng.uniform(3.5, 7.0)
-        spd = max(2.0, sim.user_state["base_wind"] + sim.rng.uniform(-2.0, 3.5))
-        hdg = (sim.user_state["wind_dir"] + sim.rng.uniform(-10.0, 10.0)) % 360.0
-        sim.set_wind(hdg, spd, gust_ms=sim.rng.uniform(1.0, 4.0), turbulence=sim.rng.uniform(0.05, 0.16))
+        sim.user_state["next_gust_t"] = t + sim.rng.uniform(4.0, 7.5)
+        spd = max(2.5, sim.user_state["base_wind"] + sim.rng.uniform(-1.5, 2.2))
+        hdg = (sim.user_state["wind_dir"] + sim.rng.uniform(-8.0, 8.0)) % 360.0
+        sim.set_wind(hdg, spd, gust_ms=sim.rng.uniform(0.8, 2.2), turbulence=sim.rng.uniform(0.04, 0.10))

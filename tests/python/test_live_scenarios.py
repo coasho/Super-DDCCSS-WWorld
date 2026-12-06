@@ -670,6 +670,127 @@ class TestLiveNativeExecution(unittest.TestCase):
             st_doc = json.loads(status_file.read_text(encoding="utf-8"))
             self.assertTrue(st_doc["empty_globe"])
 
+    def test_ksfo_airborne_approach_touchdown_and_delayed_takeoff(self) -> None:
+        with _LIVE.LiveSimulation.from_script(
+            "runway_and_midair_impact", scenarios_dir=SCENARIOS_DIR, seed=101, publish=False
+        ) as sim:
+            init_land = sim.referee_state("blue-touchdown-1")
+            init_to = sim.referee_state("blue-takeoff-2")
+            self.assertFalse(init_land.on_ground, "blue-touchdown-1 must spawn airborne on short final")
+            self.assertGreater(float(init_land.altitude_agl_m), 65.0)
+            self.assertTrue(init_to.on_ground)
+
+            # At t = 5.0 s: landing jet still on final approach, takeoff jet still holding on brakes
+            sim.step(300)
+            mid_land = sim.referee_state("blue-touchdown-1")
+            mid_to = sim.referee_state("blue-takeoff-2")
+            self.assertFalse(mid_land.on_ground)
+            self.assertGreater(float(mid_land.altitude_agl_m), 30.0)
+            self.assertTrue(mid_to.on_ground)
+
+            # Step to t = 23.0 s: F-16C touches down cleanly & decelerates, F/A-18C rotates & climbs out
+            sim.step(1080)
+            end_land = sim.referee_state("blue-touchdown-1")
+            end_to = sim.referee_state("blue-takeoff-2")
+            self.assertTrue(end_land.on_ground, "blue-touchdown-1 must touch down cleanly on KSFO 28R")
+            self.assertFalse(end_land.crashed)
+            self.assertTrue(sim._behavior_state["blue-touchdown-1"].get("touchdown_seen"))
+            self.assertFalse(end_to.on_ground, "blue-takeoff-2 must lift off after 7.0 s hold & roll")
+            self.assertFalse(end_to.crashed)
+            self.assertGreater(float(end_to.altitude_agl_m), 80.0)
+
+    def test_carrier_staggered_launches_and_clean_case1_traps(self) -> None:
+        # PLAN three-carrier group: staggered EMALS + STOBAR launches & Case-I wire trap (zero crashes)
+        with _LIVE.LiveSimulation.from_script(
+            "plan_carrier_group", scenarios_dir=SCENARIOS_DIR, seed=101, publish=False
+        ) as sim:
+            # At t = 5.0 s all three deck shooters still holding for engine spool-up
+            sim.step(300)
+            for cs in ("red-shark-1", "red-shark-2", "red-shark-3"):
+                self.assertTrue(sim.referee_state(cs).on_ground, f"{cs} launched prematurely before t=5s")
+
+            # Step to t = 31.0 s: all 3 shooters airborne cleanly, Case-I approach trapped on wire
+            sim.step(1560)
+            for cs in ("red-shark-1", "red-shark-2", "red-shark-3"):
+                st = sim.referee_state(cs)
+                self.assertFalse(st.on_ground, f"{cs} failed to launch cleanly")
+                self.assertFalse(st.crashed, f"{cs} crashed during launch")
+                self.assertGreater(float(st.altitude_msl_m), 100.0)
+            s4 = sim.referee_state("red-shark-4")
+            tel4 = sim._world.carrier_deck_telemetry(sim._vehicle_ids["red-shark-4"])
+            self.assertFalse(s4.crashed, "red-shark-4 crashed during Case-I recovery")
+            self.assertIsNotNone(tel4)
+            self.assertGreater(int(tel4.wire_caught), 0, "red-shark-4 failed to catch arresting wire")
+
+        # USN dual carriers: staggered EMALS/steam launches & dual Case-I traps (zero crashes)
+        with _LIVE.LiveSimulation.from_script(
+            "usn_dual_carriers", scenarios_dir=SCENARIOS_DIR, seed=101, publish=False
+        ) as sim:
+            sim.step(300)
+            for cs in ("blue-ford-1", "blue-nimitz-2"):
+                self.assertTrue(sim.referee_state(cs).on_ground, f"{cs} launched prematurely before t=5s")
+
+            sim.step(1680)  # t = 33.0 s
+            for cs in ("blue-ford-1", "blue-nimitz-2"):
+                st = sim.referee_state(cs)
+                self.assertFalse(st.on_ground)
+                self.assertFalse(st.crashed)
+                self.assertGreater(float(st.altitude_msl_m), 100.0)
+            for cs in ("blue-ford-3", "blue-nimitz-4"):
+                st = sim.referee_state(cs)
+                tel = sim._world.carrier_deck_telemetry(sim._vehicle_ids[cs])
+                self.assertFalse(st.crashed, f"{cs} crashed during Case-I recovery")
+                self.assertIsNotNone(tel)
+                self.assertGreater(int(tel.wire_caught), 0, f"{cs} failed to catch arresting wire")
+
+    def test_bvr_awacs_real_fox3_launches_and_tactics(self) -> None:
+        with _LIVE.LiveSimulation.from_script(
+            "bvr_awacs_combat", scenarios_dir=SCENARIOS_DIR, seed=101, publish=False
+        ) as sim:
+            # Step 20 s: AWACS radar + Growler jammer operate, both sides acquire legal tracks & fire Fox-3s
+            sim.step(1200)
+            self.assertTrue(sim._behavior_state["blue-magic-1"].get("radar_ready"))
+            self.assertTrue(sim._behavior_state["blue-growler-1"].get("jam_active"))
+
+            weapons = sim.referee.weapons()
+            stores = {w.store for w in weapons}
+            self.assertGreaterEqual(len(weapons), 4, f"expected real BVR Fox-3 launches, got {len(weapons)}")
+            self.assertIn("aim-120d", stores)
+            self.assertTrue("pl-15" in stores or "r-77m" in stores, f"expected Red Fox-3 launch, got {stores}")
+            total_cranks = sum(int(s.get("crank_count", 0)) for s in sim._behavior_state.values())
+            self.assertGreater(total_cranks, 0, "expected F-pole cranks after Fox-3 launch")
+
+            # Strict Agent truth isolation check across radar, Link-16, and ESM contacts
+            for ag in sim.agents.values():
+                for p in ag.payloads:
+                    if p.family == "air_radar":
+                        for trk in ag.amti_tracks(p.index):
+                            self.assertEqual(getattr(trk, "truth", 0), 0)
+                    elif p.family == "esm":
+                        for c in ag.contacts(p.index):
+                            self.assertEqual(getattr(c, "truth", 0), 0)
+                for lt in ag.link_tracks():
+                    self.assertEqual(getattr(lt, "truth", 0), 0)
+
+    def test_wvr_dogfight_merge_high_g_and_fox2_launches(self) -> None:
+        with _LIVE.LiveSimulation.from_script(
+            "wvr_dogfight_acm", scenarios_dir=SCENARIOS_DIR, seed=101, publish=False
+        ) as sim:
+            # Step 11.5 s: head-on merge (~7-9 s) -> high-G 3-D pursuit -> real Fox-2 launches (~10 s)
+            sim.step(690)
+            merged_count = sum(1 for s in sim._behavior_state.values() if s.get("merged"))
+            self.assertEqual(merged_count, 4, "all 4 WVR fighters must complete head-on merge")
+            peak_g = max(float(s.get("max_g", 0.0)) for s in sim._behavior_state.values())
+            self.assertGreaterEqual(peak_g, 4.0, f"expected real >= 4G ACM maneuvering, got {peak_g:.1f}G")
+
+            weapons = sim.referee.weapons()
+            stores = {w.store for w in weapons}
+            self.assertGreaterEqual(len(weapons), 2, f"expected real WVR Fox-2 launches, got {len(weapons)}")
+            self.assertIn("aim-9x", stores)
+            self.assertIn("r-73", stores)
+            for cs in sim.agents:
+                self.assertFalse(sim.referee_state(cs).crashed, f"{cs} crashed during WVR ACM")
+
 
 if __name__ == "__main__":
     unittest.main()

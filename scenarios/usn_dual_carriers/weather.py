@@ -18,15 +18,15 @@ def apply_pacific_weather(sim, params):
         sea_state=sea_state,
         wind_direction_deg=wind_dir,
         wind_speed_ms=base_wind,
-        wind_gust_ms=1.5,
-        turbulence=0.07,
+        wind_gust_ms=1.4,
+        turbulence=0.06,
     )
 
 
 def step_deck_gusts(sim, t):
     """Apply periodic stochastic flight-deck gusts."""
     if t >= sim.user_state.get("next_gust_t", 5.0):
-        sim.user_state["next_gust_t"] = t + sim.rng.uniform(4.0, 8.0)
-        spd = max(2.5, sim.user_state["base_wind"] + sim.rng.uniform(-1.8, 3.0))
-        hdg = (sim.user_state["wind_dir"] + sim.rng.uniform(-8.0, 8.0)) % 360.0
-        sim.set_wind(hdg, spd, gust_ms=sim.rng.uniform(0.8, 3.5), turbulence=sim.rng.uniform(0.05, 0.14))
+        sim.user_state["next_gust_t"] = t + sim.rng.uniform(4.5, 8.0)
+        spd = max(2.5, sim.user_state["base_wind"] + sim.rng.uniform(-1.5, 2.2))
+        hdg = (sim.user_state["wind_dir"] + sim.rng.uniform(-7.0, 7.0)) % 360.0
+        sim.set_wind(hdg, spd, gust_ms=sim.rng.uniform(0.8, 2.2), turbulence=sim.rng.uniform(0.04, 0.10))
