@@ -287,7 +287,7 @@ void MissionGui::record(vsg::CommandBuffer&) const {
         if (dockLeft <= 1.0f || dockLeft >= display.x - 16.0f || splitY <= 16.0f) {
             return;
         }
-        const float pScale = std::clamp(controls_->panelScale.load(std::memory_order_relaxed) * 0.88f, 0.75f, 1.35f);
+        const float pScale = std::clamp(controls_->panelScale.load(std::memory_order_relaxed), 0.75f, 1.35f);
         const float rectX = dockLeft + 1.0f;
         const float rectW = std::max(60.0f, display.x - rectX);
 

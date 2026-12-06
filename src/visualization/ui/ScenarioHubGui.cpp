@@ -52,38 +52,32 @@ bool isFontValidForActiveAtlas(const ImFont* f) noexcept {
 
 float activeLayoutScale() noexcept {
     if (gProductFonts.loaded && isFontValidForActiveAtlas(gProductFonts.body)) {
-        return std::max(0.85f, gProductFonts.body->LegacySize / 15.0f);
+        return std::max(0.85f, gProductFonts.dpiScale);
     }
     return std::max(0.85f, uiScale());
 }
 
 void resolveTierFont(FontTier tier, float u, ImFont*& outFont, float& outPx) noexcept {
     ImFont* cand = nullptr;
-    float fallbackPx = 15.0f * u;
+    const float fallbackPx = 21.0f * u;
     switch (tier) {
     case FontTier::Title:
         cand = gProductFonts.title;
-        fallbackPx = 26.0f * u;
         break;
     case FontTier::Header:
         cand = gProductFonts.header;
-        fallbackPx = 20.0f * u;
         break;
     case FontTier::CardTitle:
         cand = gProductFonts.cardTitle;
-        fallbackPx = 16.5f * u;
         break;
     case FontTier::Body:
         cand = gProductFonts.body;
-        fallbackPx = 15.0f * u;
         break;
     case FontTier::Micro:
         cand = gProductFonts.micro;
-        fallbackPx = 13.2f * u;
         break;
     case FontTier::Code:
         cand = gProductFonts.code ? gProductFonts.code : gProductFonts.body;
-        fallbackPx = 14.5f * u;
         break;
     }
     if (isFontValidForActiveAtlas(cand)) {
@@ -1205,20 +1199,24 @@ ProductFonts ScenarioHubGui::installProductFonts(ImGuiIO& io,
                                             &cfg, sGlyphRanges.Data);
     };
 
-    out.title     = addTier(boldPath,    26.0f, 1);
-    out.header    = addTier(boldPath,    20.0f, 1);
-    out.cardTitle = addTier(boldPath,    16.5f, 1);
-    out.body      = addTier(regularPath, 15.0f, 2);
-    out.micro     = addTier(regularPath, 13.2f, 2);
+    // Unified font size matching the classic Viewer base HUD font (21.0f * dpi).
+    constexpr float kUnifiedFontLogicalPx = 21.0f;
+    ImFont* boldUnified    = addTier(boldPath,    kUnifiedFontLogicalPx, 1);
+    ImFont* regularUnified = addTier(regularPath, kUnifiedFontLogicalPx, 2);
+    out.title     = boldUnified;
+    out.header    = boldUnified;
+    out.cardTitle = boldUnified;
+    out.body      = regularUnified;
+    out.micro     = regularUnified;
 
-    // Monospace code font (Consolas for razor-sharp Python ASCII + merged non-ASCII CJK glyphs for Chinese comments)
+    // Monospace code font at the exact same unified 21.0f * dpi size (Consolas ASCII + merged CJK)
     const std::filesystem::path consolaPath("C:/Windows/Fonts/consola.ttf");
     if (std::filesystem::is_regular_file(consolaPath, ec)) {
         ImFontConfig monoCfg;
         monoCfg.OversampleH = 2;
         monoCfg.OversampleV = 1;
         monoCfg.PixelSnapH = true;
-        out.code = io.Fonts->AddFontFromFileTTF(consolaPath.string().c_str(), std::round(14.5f * dpi),
+        out.code = io.Fonts->AddFontFromFileTTF(consolaPath.string().c_str(), std::round(kUnifiedFontLogicalPx * dpi),
                                                 &monoCfg, io.Fonts->GetGlyphRangesDefault());
         if (out.code) {
             // Build non-ASCII CJK range (>= 0x0100) so ASCII remains strictly Consolas monospace!
@@ -1239,7 +1237,7 @@ ProductFonts ScenarioHubGui::installProductFonts(ImGuiIO& io,
                 mergeCfg.OversampleH = 1;
                 mergeCfg.OversampleV = 1;
                 mergeCfg.PixelSnapH = true;
-                io.Fonts->AddFontFromFileTTF(regularPath.string().c_str(), std::round(14.5f * dpi),
+                io.Fonts->AddFontFromFileTTF(regularPath.string().c_str(), std::round(kUnifiedFontLogicalPx * dpi),
                                              &mergeCfg, sCjkOnlyRanges.Data);
             }
         }
@@ -2142,7 +2140,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
     const ImGuiIO& io = ImGui::GetIO();
     const ImVec2 disp(std::max(320.0f, io.DisplaySize.x), std::max(240.0f, io.DisplaySize.y));
 
-    const float topBarH = std::round(44.0f * s);
+    const float topBarH = std::round(50.0f * s);
     const float bodyH = std::max(1.0f, disp.y - topBarH);
 
     // Ensure openProjectTabs_ only holds live scenarios; auto-seed if activeWorkspaceTab >= 1 with empty tabs.
@@ -2191,15 +2189,15 @@ void ScenarioHubGui::recordPlan2Shell() const {
     const bool codeDockOpen = (rawLeftTab == 1);
     const bool rightOpen = controls_->rightDockOpen.load(std::memory_order_relaxed);
     const bool bottomOpen = controls_->bottomTrayOpen.load(std::memory_order_relaxed);
-    const float slotTabH = std::round(32.0f * s);
-    const float bottomTabH = std::round(30.0f * s);
+    const float slotTabH = std::round(38.0f * s);
+    const float bottomTabH = std::round(38.0f * s);
     const float curPanelScale = std::clamp(controls_->panelScale.load(std::memory_order_relaxed), 0.75f, 1.35f);
-    const float rightDockPrefW = std::clamp(controls_->rightDockWidthPx.load(std::memory_order_relaxed), 280.0f, 520.0f);
+    const float rightDockPrefW = std::clamp(controls_->rightDockWidthPx.load(std::memory_order_relaxed), 320.0f, 540.0f);
 
     float rightW = rightOpen
-        ? std::round(std::clamp(rightDockPrefW * s * (0.72f + 0.28f * curPanelScale),
-                                std::min(280.0f * s, disp.x * 0.28f),
-                                std::min(460.0f * s, disp.x * 0.34f)))
+        ? std::round(std::clamp(rightDockPrefW * s * (0.78f + 0.22f * curPanelScale),
+                                std::min(340.0f * s, disp.x * 0.30f),
+                                std::min(500.0f * s, disp.x * 0.36f)))
         : 0.0f;
     float splitterW = codeDockOpen ? std::max(5.0f, std::round(5.0f * s)) : 0.0f;
     float leftDockW = 0.0f;
@@ -2222,7 +2220,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
             vpRight = disp.x - rightW;
         }
     }
-    const float bottomH = bottomOpen ? std::round(std::min(188.0f * s, bodyH * 0.36f)) : 0.0f;
+    const float bottomH = bottomOpen ? std::round(std::min(228.0f * s, bodyH * 0.36f)) : 0.0f;
     const float vpTop = topBarH;
     const float vpBottom = std::max(vpTop + 64.0f, disp.y - bottomH);
     const float splitY = std::round(topBarH + bodyH * 0.5f);
@@ -2534,14 +2532,14 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 }
             }
 
-            const float ctlH = std::round(27.0f * s);
+            const float ctlH = std::round(34.0f * s);
             const float ctlY = std::round((topBarH - ctlH) * 0.5f);
             const float ctlCy = ctlY + ctlH * 0.5f;
             const float popupY = topBarH + 3.0f * s;
 
             if (!isListView) {
                 // Gather ALL MonitorGui control states once for deterministic width layout
-                const bool compactBar = (disp.x / s) < 1540.0f;
+                const bool compactBar = (disp.x / s) < 1920.0f;
                 const bool paused = controls_->paused.load(std::memory_order_relaxed);
                 const float rawSpd = controls_->replaySpeed.load(std::memory_order_relaxed);
                 const float curSpeed = std::isfinite(rawSpd) ? std::clamp(rawSpd, 0.05f, 8.0f) : 1.0f;
@@ -3388,7 +3386,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
             drawAerospaceEmblem(dl, tx + embR, topBarH * 0.5f, embR, s);
             tx += embR * 2.0f + 10.0f * s;
 
-            const float tabH = std::round(34.0f * s);
+            const float tabH = std::round(38.0f * s);
             const float tabY = topBarH - tabH;
             const float tabAccentH = std::max(2.0f, std::round(2.0f * s));
             const ImU32 tabHoverBg = srgbMix(16, 21, 30, 255, 255, 255, 0.06f);
@@ -3547,8 +3545,8 @@ void ScenarioHubGui::recordPlan2Shell() const {
 
         if (ImGui::Begin("##plan2_scenario_list", nullptr, dockWinFlags)) {
             ImDrawList* dl = ImGui::GetWindowDrawList();
-            const float inspectorW = std::round(std::clamp(disp.x * 0.36f, std::min(360.0f * s, disp.x * 0.42f), disp.x * 0.36f));
-            const float masterW = std::max(240.0f, disp.x - inspectorW);
+            const float inspectorW = std::round(std::clamp(disp.x * 0.42f, std::min(440.0f * s, disp.x * 0.46f), disp.x * 0.44f));
+            const float masterW = std::max(260.0f, disp.x - inspectorW);
 
             // Solid studio graphite split canvas + crisp 1px #232d40 divider
             dl->AddRectFilled(ImVec2(0.0f, topBarH), ImVec2(masterW, disp.y), colBaseBg);
@@ -3574,13 +3572,13 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 if (matched) filtered.push_back(&item);
             }
 
-            // --- Left ~64% Media Gallery ---
+            // --- Left ~58% Text-Only Scenario List (Cover Preview lives ONLY on the Right Inspector) ---
             const float listPad = std::round(22.0f * s);
-            const float listHdrH = std::round(52.0f * s);
+            const float listHdrH = std::round(58.0f * s);
             dl->AddRectFilled(ImVec2(0.0f, topBarH), ImVec2(masterW - 0.5f, topBarH + listHdrH), colTopBarBg);
             dl->AddLine(ImVec2(0.0f, topBarH + listHdrH), ImVec2(masterW, topBarH + listHdrH), colDivider, 1.0f);
             {
-                const float btnH = std::round(30.0f * s);
+                const float btnH = std::round(36.0f * s);
                 const float btnY = topBarH + std::round((listHdrH - btnH) * 0.5f);
                 const float btnCy = btnY + btnH * 0.5f;
                 const float bodyHLine = calcTierText(FontTier::Body, s, "A").y;
@@ -3697,33 +3695,27 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 ImGui::PopStyleVar(3);
             }
 
-            // Responsive 3-Column 16:9 Visual Card Grid (2 cols on narrow windows < 1280px, 3 cols on 1080p/2K/4K!)
-            ImGui::SetCursorScreenPos(ImVec2(listPad, topBarH + listHdrH + 16.0f * s));
+            // Clean Single-Column Text-Only Scenario List (zero duplicate cover images on the left)
+            ImGui::SetCursorScreenPos(ImVec2(listPad, topBarH + listHdrH + 14.0f * s));
             if (ImGui::BeginChild("##p2_master_scroll",
-                                  ImVec2(masterW - listPad * 2.0f, std::max(60.0f, bodyH - listHdrH - 24.0f * s)),
+                                  ImVec2(masterW - listPad * 2.0f, std::max(60.0f, bodyH - listHdrH - 22.0f * s)),
                                   false)) {
                 ImDrawList* mdl = ImGui::GetWindowDrawList();
-                const float availW = std::max(180.0f, ImGui::GetContentRegionAvail().x - 6.0f * s);
-                const float cardGap = std::round(16.0f * s);
-                const int gridCols = (disp.x >= 1280.0f) ? 3 : ((availW >= 420.0f * s) ? 2 : 1);
-                const float cardW = std::floor((availW - cardGap * static_cast<float>(gridCols - 1)) / static_cast<float>(gridCols));
-                const float imgH = std::round(cardW * 9.0f / 16.0f);
+                const float availW = std::max(220.0f, ImGui::GetContentRegionAvail().x - 6.0f * s);
+                const float rowGap = std::round(10.0f * s);
                 const float titleH = calcTierText(FontTier::CardTitle, s, "A").y;
-                const float microH = calcTierText(FontTier::Micro, s, "A").y;
-                const float cardBodyH = std::round(std::max(106.0f * s, titleH + microH * 3.5f + 34.0f * s));
-                const float cardH = imgH + cardBodyH;
-                const float cardRad = 10.0f * s;
+                const float bodyHLine = calcTierText(FontTier::Body, s, "A").y;
+                const float padX = std::round(18.0f * s);
+                const float padY = std::round(14.0f * s);
+                const float rowH = std::round(padY * 2.0f + titleH + bodyHLine + 10.0f * s);
+                const float rowRad = 8.0f * s;
                 const LiveScenarioItem* curSel = findSelectedScenario();
-                const ImVec2 gridOrigin = ImGui::GetCursorScreenPos();
+                const ImVec2 listOrigin = ImGui::GetCursorScreenPos();
 
                 for (std::size_t idx = 0; idx < filtered.size(); ++idx) {
                     const LiveScenarioItem* item = filtered[idx];
-                    const int colIdx = static_cast<int>(idx) % gridCols;
-                    const int rowIdx = static_cast<int>(idx) / gridCols;
-                    const ImVec2 rLo(gridOrigin.x + static_cast<float>(colIdx) * (cardW + cardGap),
-                                     gridOrigin.y + static_cast<float>(rowIdx) * (cardH + cardGap));
-                    const ImVec2 rHi(rLo.x + cardW, rLo.y + cardH);
-                    const ImVec2 imgHi(rHi.x, rLo.y + imgH);
+                    const ImVec2 rLo(listOrigin.x, listOrigin.y + static_cast<float>(idx) * (rowH + rowGap));
+                    const ImVec2 rHi(rLo.x + availW, rLo.y + rowH);
 
                     const bool isSel = (curSel && curSel->id == item->id);
                     const std::string title = item->title.empty() ? item->id : item->title;
@@ -3731,114 +3723,112 @@ void ScenarioHubGui::recordPlan2Shell() const {
 
                     ImGui::PushID(item->id.c_str());
                     ImGui::SetCursorScreenPos(rLo);
-                    const bool cardClicked = ImGui::InvisibleButton("##p2_card_btn", ImVec2(cardW, cardH));
-                    const bool cardDbl = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-                    const bool cardHov = ImGui::IsItemHovered();
+                    const bool rowClicked = ImGui::InvisibleButton("##p2_list_row", ImVec2(availW, rowH));
+                    const bool rowDbl = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+                    const bool rowHov = ImGui::IsItemHovered();
 
-                    // Card slate container
-                    const ImU32 bodyBg = cardHov ? colCardHover : (isSel ? colCardSel : colCardBg);
-                    mdl->AddRectFilled(rLo, rHi, bodyBg, cardRad);
+                    // Row background + left selection accent bar
+                    const ImU32 rowBg = rowHov ? colCardHover : (isSel ? colCardSel : colCardBg);
+                    mdl->AddRectFilled(rLo, rHi, rowBg, rowRad);
+                    if (isSel) {
+                        mdl->AddRectFilled(ImVec2(rLo.x + 1.0f, rLo.y + 6.0f * s),
+                                           ImVec2(rLo.x + std::max(3.5f, 3.5f * s), rHi.y - 6.0f * s),
+                                           colCardSelBdr, 2.0f * s);
+                        mdl->AddRect(rLo, rHi, colCardSelBdr, rowRad, std::max(1.5f, 1.5f * std::min(s, 1.25f)), ImDrawFlags_None);
+                    } else if (rowHov) {
+                        mdl->AddRect(rLo, rHi, srgbMix(35, 45, 64, 56, 189, 248, 0.65f), rowRad, 1.2f, ImDrawFlags_None);
+                    } else {
+                        mdl->AddRect(rLo, rHi, colDivider, rowRad, 1.0f, ImDrawFlags_None);
+                    }
 
-                    // Top ~60%: Full-bleed rounded 16:9 REAL scene preview image + cinematic dark scrim
-                    drawScenePreviewBanner(mdl, rLo, imgHi, resolveScenarioThumbnail(item->id), *item,
-                                           cardRad, ImDrawFlags_RoundCornersTop, s, false);
+                    const float line1Y = rLo.y + padY;
+                    const float line2Y = line1Y + titleH + 8.0f * s;
+                    float rightX1 = rHi.x - padX;
+                    float rightX2 = rHi.x - padX;
 
-                    // Top-left frosted badge: ● 实时运行中 (emerald) OR first tag
+                    // Line 1 right-side pills: weather/sea + category tag + running status
                     {
-                        const float padBadge = 9.0f * s;
-                        const float bx = rLo.x + padBadge;
-                        const float by = rLo.y + padBadge;
-                        const float bh = std::round(microH + 7.0f * s);
+                        const float pillH = std::round(titleH + 6.0f * s);
+                        const float pillY = line1Y - 3.0f * s;
+                        const int wCode = weatherPresetFromCode(item->weather);
+                        if (wCode >= 0) {
+                            char wBuf[48];
+                            std::snprintf(wBuf, sizeof wBuf, "%s · %d级海况",
+                                          weatherPresetLabelZh(wCode), std::clamp(item->seaState, 0, 6));
+                            const ImVec2 wSz = calcTierText(FontTier::Micro, s, wBuf);
+                            const float bw = std::round(wSz.x + 16.0f * s);
+                            if (rightX1 - bw > rLo.x + availW * 0.45f) {
+                                rightX1 -= bw;
+                                mdl->AddRectFilled(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH), colChipBg, 5.0f * s);
+                                mdl->AddRect(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH), colChipBdr, 5.0f * s, 1.0f, ImDrawFlags_None);
+                                drawTierText(mdl, FontTier::Micro, s,
+                                             ImVec2(rightX1 + 8.0f * s, pillY + (pillH - wSz.y) * 0.5f),
+                                             colTextChip, wBuf);
+                                rightX1 -= 8.0f * s;
+                            }
+                        }
+                        if (!item->tags.empty() && !item->tags.front().empty()) {
+                            const std::string tagStr = item->tags.front();
+                            const ImVec2 tSz = calcTierText(FontTier::Micro, s, tagStr.c_str());
+                            const float bw = std::round(tSz.x + 16.0f * s);
+                            if (rightX1 - bw > rLo.x + availW * 0.42f) {
+                                rightX1 -= bw;
+                                mdl->AddRectFilled(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH), colPillActBg, 5.0f * s);
+                                mdl->AddRect(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH), colPillActBdr, 5.0f * s, 1.0f, ImDrawFlags_None);
+                                drawTierText(mdl, FontTier::Micro, s,
+                                             ImVec2(rightX1 + 8.0f * s, pillY + (pillH - tSz.y) * 0.5f),
+                                             colPillActTxt, tagStr.c_str());
+                                rightX1 -= 8.0f * s;
+                            }
+                        }
                         if (item->isRunningLive) {
                             const char* runTxt = "实时运行中";
-                            const ImVec2 tSz = calcTierText(FontTier::Micro, s, runTxt);
-                            const float bw = std::round(tSz.x + 22.0f * s);
-                            mdl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), colour(10, 34, 28, 226), bh * 0.5f);
-                            mdl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), colour(42, 178, 128, 220), bh * 0.5f, 1.0f, ImDrawFlags_None);
-                            mdl->AddCircleFilled(ImVec2(bx + 9.0f * s, by + bh * 0.5f), 3.0f * s, colEmerald, 10);
-                            drawTierText(mdl, FontTier::Micro, s, ImVec2(bx + 15.5f * s, by + (bh - microH) * 0.5f),
-                                         colour(176, 250, 222, 255), runTxt);
-                        } else if (!item->tags.empty() && !item->tags.front().empty()) {
-                            const std::string tagTrim = truncateUtf8(FontTier::Micro, s, item->tags.front(), cardW * 0.44f);
-                            const ImVec2 tSz = calcTierText(FontTier::Micro, s, tagTrim.c_str());
-                            const float bw = std::round(tSz.x + 14.0f * s);
-                            mdl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), colour(12, 18, 28, 208), 5.0f * s);
-                            mdl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), colour(62, 82, 112, 185), 5.0f * s, 1.0f, ImDrawFlags_None);
-                            drawTierText(mdl, FontTier::Micro, s, ImVec2(bx + 7.0f * s, by + (bh - microH) * 0.5f),
-                                         colTextChip, tagTrim.c_str());
+                            const ImVec2 rSz = calcTierText(FontTier::Micro, s, runTxt);
+                            const float bw = std::round(rSz.x + 26.0f * s);
+                            if (rightX1 - bw > rLo.x + availW * 0.35f) {
+                                rightX1 -= bw;
+                                mdl->AddRectFilled(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH), colour(10, 34, 28, 226), pillH * 0.5f);
+                                mdl->AddRect(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH), colour(42, 178, 128, 220), pillH * 0.5f, 1.0f, ImDrawFlags_None);
+                                mdl->AddCircleFilled(ImVec2(rightX1 + 10.0f * s, pillY + pillH * 0.5f), 3.4f * s, colEmerald, 10);
+                                drawTierText(mdl, FontTier::Micro, s,
+                                             ImVec2(rightX1 + 18.0f * s, pillY + (pillH - rSz.y) * 0.5f),
+                                             colour(176, 250, 222, 255), runTxt);
+                                rightX1 -= 8.0f * s;
+                            }
                         }
                     }
 
-                    // Top-right subtle metadata pill (weather/sea or file count)
+                    // Line 1 left: Bold scenario title
+                    const float titleAvailW = std::max(80.0f, rightX1 - (rLo.x + padX) - 10.0f * s);
+                    const std::string titleTrim = truncateUtf8(FontTier::CardTitle, s, title, titleAvailW);
+                    drawTierText(mdl, FontTier::CardTitle, s, ImVec2(rLo.x + padX, line1Y), colTextPri, titleTrim.c_str());
+
+                    // Line 2 right: hover cue or file/replay count
                     {
-                        const int wCode = weatherPresetFromCode(item->weather);
-                        char trBuf[48];
-                        if (wCode >= 0) {
-                            std::snprintf(trBuf, sizeof trBuf, "%s · %d级海况",
-                                          weatherPresetLabelZh(wCode), std::clamp(item->seaState, 0, 6));
+                        char metaBuf[64];
+                        const ImU32 metaCol = rowHov ? colAccentSky : colTextMut;
+                        if (rowHov) {
+                            std::snprintf(metaBuf, sizeof metaBuf, "双击运行 · %zu 文件 · %zu 回放", fileCnt, item->derivedRuns.size());
                         } else {
-                            std::snprintf(trBuf, sizeof trBuf, "%zu 文件", fileCnt);
+                            std::snprintf(metaBuf, sizeof metaBuf, "%zu 文件 · %zu 回放", fileCnt, item->derivedRuns.size());
                         }
-                        const ImVec2 trSz = calcTierText(FontTier::Micro, s, trBuf);
-                        const float bw = std::round(trSz.x + 14.0f * s);
-                        const float bh = std::round(microH + 7.0f * s);
-                        const float bx = rHi.x - 9.0f * s - bw;
-                        const float by = rLo.y + 9.0f * s;
-                        if (bx > rLo.x + cardW * 0.46f) {
-                            mdl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), colour(12, 18, 28, 198), 5.0f * s);
-                            mdl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), colour(52, 68, 94, 170), 5.0f * s, 1.0f, ImDrawFlags_None);
-                            drawTierText(mdl, FontTier::Micro, s, ImVec2(bx + 7.0f * s, by + (bh - microH) * 0.5f),
-                                         colTextChip, trBuf);
-                        }
+                        const ImVec2 mSz = calcTierText(FontTier::Micro, s, metaBuf);
+                        rightX2 -= mSz.x;
+                        drawTierText(mdl, FontTier::Micro, s, ImVec2(rightX2, line2Y), metaCol, metaBuf);
+                        rightX2 -= 14.0f * s;
                     }
 
-                    // Bottom ~40%: Dark slate surface (#141a24 / #1a2230 hover), bold title, 2-line description, clean footer
-                    const float innerX = rLo.x + 14.0f * s;
-                    const float innerW = std::max(40.0f, cardW - 28.0f * s);
-                    float ty = imgHi.y + 10.0f * s;
-
-                    const std::string titleTrim = truncateUtf8(FontTier::CardTitle, s, title, innerW);
-                    drawTierText(mdl, FontTier::CardTitle, s, ImVec2(innerX, ty), colTextPri, titleTrim.c_str());
-                    ty += titleH + 5.0f * s;
-
-                    const float footerY = rHi.y - 11.0f * s - microH;
+                    // Line 2 left: clean single-line description
                     if (!item->description.empty()) {
-                        const float descH = std::max(microH, std::min(microH * 2.15f, footerY - 6.0f * s - ty));
-                        mdl->PushClipRect(ImVec2(innerX, ty), ImVec2(innerX + innerW, ty + descH), true);
-                        drawTierText(mdl, FontTier::Micro, s, ImVec2(innerX, ty), colTextSec,
-                                     item->description.c_str(), innerW);
-                        mdl->PopClipRect();
+                        const float descAvailW = std::max(60.0f, rightX2 - (rLo.x + padX));
+                        const std::string descTrim = truncateUtf8(FontTier::Body, s, item->description, descAvailW);
+                        drawTierText(mdl, FontTier::Body, s, ImVec2(rLo.x + padX, line2Y), colTextSec, descTrim.c_str());
                     }
 
-                    // Subtle card footer: N 文件 · M 回放 (left) + hover cue / MCP tag (right)
-                    char footBuf[64];
-                    std::snprintf(footBuf, sizeof footBuf, "%zu 文件 · %zu 回放", fileCnt, item->derivedRuns.size());
-                    drawTierText(mdl, FontTier::Micro, s, ImVec2(innerX, footerY), colTextMut, footBuf);
-
-                    if (cardHov) {
-                        const char* hintTxt = "双击运行";
-                        const ImVec2 hSz = calcTierText(FontTier::Micro, s, hintTxt);
-                        drawTierText(mdl, FontTier::Micro, s, ImVec2(rHi.x - 14.0f * s - hSz.x, footerY),
-                                     colAccentSky, hintTxt);
-                    } else if (!item->sourceLabel.empty()) {
-                        const ImVec2 sSz = calcTierText(FontTier::Micro, s, item->sourceLabel.c_str());
-                        drawTierText(mdl, FontTier::Micro, s, ImVec2(rHi.x - 14.0f * s - sSz.x, footerY),
-                                     colEmerald, item->sourceLabel.c_str());
-                    }
-
-                    // Elevated border: 2px sky-blue ring when selected, luminous sky accent when hovered, crisp 1px hairline at rest
-                    if (isSel) {
-                        mdl->AddRect(rLo, rHi, colCardSelBdr, cardRad, std::max(2.0f, 2.0f * std::min(s, 1.25f)), ImDrawFlags_None);
-                    } else if (cardHov) {
-                        mdl->AddRect(rLo, rHi, srgbMix(35, 45, 64, 56, 189, 248, 0.72f), cardRad, 1.5f, ImDrawFlags_None);
-                    } else {
-                        mdl->AddRect(rLo, rHi, colDivider, cardRad, 1.0f, ImDrawFlags_None);
-                    }
-
-                    if (cardDbl) {
+                    if (rowDbl) {
                         confirmDeleteId_.clear();
                         openProjectAction(item->id, false, true, {}, true);
-                    } else if (cardClicked) {
+                    } else if (rowClicked) {
                         confirmDeleteId_.clear();
                         externalSyncFlag_ = false;
                         loadSelectedCodeIntoEditor(item);
@@ -3847,8 +3837,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 }
 
                 if (!filtered.empty()) {
-                    const int totalRows = (static_cast<int>(filtered.size()) + gridCols - 1) / gridCols;
-                    ImGui::SetCursorScreenPos(ImVec2(gridOrigin.x, gridOrigin.y + static_cast<float>(totalRows) * (cardH + cardGap)));
+                    ImGui::SetCursorScreenPos(ImVec2(listOrigin.x, listOrigin.y + static_cast<float>(filtered.size()) * (rowH + rowGap)));
                     ImGui::Dummy(ImVec2(availW, 12.0f * s));
                 } else {
                     const ImVec2 ep = ImGui::GetCursorScreenPos();
@@ -3954,8 +3943,8 @@ void ScenarioHubGui::recordPlan2Shell() const {
 
                     // 2. Primary Action Row: [▶ 运行实时计算] [分屏编辑] + Compact Secondary [克隆] [目录] [删除]
                     {
-                        const float btnH = std::round(36.0f * s);
-                        const float secH = std::round(30.0f * s);
+                        const float btnH = std::round(42.0f * s);
+                        const float secH = std::round(36.0f * s);
                         const float gap = std::round(8.0f * s);
                         const ImVec2 row0 = ImGui::GetCursorScreenPos();
 
@@ -4066,7 +4055,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     // 3. Clean Run Options Bar: [✓ 同步录制衍生回放] + [随机种子]
                     {
                         const ImVec2 optLo = ImGui::GetCursorScreenPos();
-                        const float optH = std::round(36.0f * s);
+                        const float optH = std::round(42.0f * s);
                         const ImVec2 optHi(optLo.x + icw, optLo.y + optH);
                         idl->AddRectFilled(optLo, optHi, colCardElev, 8.0f * s);
                         idl->AddRect(optLo, optHi, colDivider, 8.0f * s, 1.0f, ImDrawFlags_None);
@@ -4108,9 +4097,9 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     {
                         const std::string entryName = resolveEntryFileName(*insp);
                         const auto files = sortedProjectFileList(*insp);
-                        const float cardPad = 10.0f * s;
-                        const float hdrBarH = std::round(30.0f * s);
-                        const float fRowH = std::round(32.0f * s);
+                        const float cardPad = 12.0f * s;
+                        const float hdrBarH = std::round(36.0f * s);
+                        const float fRowH = std::round(38.0f * s);
                         const float boxH = hdrBarH + static_cast<float>(files.size()) * fRowH + 4.0f * s;
                         const ImVec2 boxLo = ImGui::GetCursorScreenPos();
                         const ImVec2 boxHi(boxLo.x + icw, boxLo.y + boxH);
@@ -4145,8 +4134,8 @@ void ScenarioHubGui::recordPlan2Shell() const {
                             const char* extLbl = isJson ? "{}" : (isPy ? "py" : "tx");
                             const ImU32 badgeBg = isJson ? colAmberPillBg : (isPy ? colPillActBg : colChipBg);
                             const ImU32 badgeFg = isJson ? colAmber : (isPy ? colAccentSky : colTextSec);
-                            const float badgeW = std::round(26.0f * s);
-                            const float badgeH = std::round(19.0f * s);
+                            const float badgeW = std::round(34.0f * s);
+                            const float badgeH = std::round(26.0f * s);
                             const float badgeX = fLo.x + 7.0f * s;
                             const float badgeY = fLo.y + ((fHi.y - fLo.y) - badgeH) * 0.5f;
                             idl->AddRectFilled(ImVec2(badgeX, badgeY), ImVec2(badgeX + badgeW, badgeY + badgeH), badgeBg, 4.0f * s);
@@ -4186,11 +4175,11 @@ void ScenarioHubGui::recordPlan2Shell() const {
 
                     // 5. Nested Derived Replays Card (下属回放 runs/)
                     {
-                        const float cardPad = 10.0f * s;
-                        const float hdrBarH = std::round(30.0f * s);
-                        const float rRowH = std::round(48.0f * s);
+                        const float cardPad = 12.0f * s;
+                        const float hdrBarH = std::round(36.0f * s);
+                        const float rRowH = std::round(56.0f * s);
                         const float bodyBoxH = insp->derivedRuns.empty()
-                            ? std::round(38.0f * s)
+                            ? std::round(44.0f * s)
                             : (static_cast<float>(insp->derivedRuns.size()) * (rRowH + 4.0f * s) + 6.0f * s);
                         const float boxH = hdrBarH + bodyBoxH;
                         const ImVec2 boxLo = ImGui::GetCursorScreenPos();
@@ -5068,7 +5057,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 const char* bLabels[2] = {tab0Lbl, tab1Lbl};
 
                 float bx = vpLeft + 10.0f * s;
-                const float bBtnH = std::round(24.0f * s);
+                const float bBtnH = std::round(30.0f * s);
                 const float bBtnY = vpBottom + (bottomTabH - bBtnH) * 0.5f;
                 for (int bi = 0; bi < 2; ++bi) {
                     const bool on = (curBTab == bi);
@@ -5233,7 +5222,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
 
                     const int cur = std::clamp(tabAtomic.load(std::memory_order_relaxed), 0, count - 1);
                     float tx = vpRight + 10.0f * s;
-                    const float btnH = std::round(24.0f * s);
+                    const float btnH = std::round(30.0f * s);
                     const float btnY = y0 + (slotTabH - btnH) * 0.5f;
                     for (int i = 0; i < count; ++i) {
                         const bool on = (cur == i);

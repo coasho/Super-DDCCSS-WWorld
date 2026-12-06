@@ -203,9 +203,9 @@ layout(location = 9) out vec3 v_fsimModelNrm;)";
     // 2. Patch Fragment Stage:
     //    - Enable VSG_SHADOWS_SOFT alongside VSG_SHADOWS_HARD
     //    - NaN-safe TBN for normal maps and directional soft-shadow Poisson disk
-    //    - True 1:1 meter-scale procedural aerospace skin panels, hatches,
-    //      rivets, stressed-skin oil-canning, gold-ITO canopies, and heat-tinted
-    //      titanium exhaust nozzles
+    //    - Respect each aircraft's authored GLB baseColor/ORM/normal maps directly
+    //      (zero invented shader panel grids, hatches, or procedural noise),
+    //      with optical canopy glazing and brushed metallic exhaust shading
     //    - Balanced outdoor aviation sky/horizon/sun/ground IBL & crevice AO
     // ------------------------------------------------------------------------
     std::string src = (*fragment)->module->source;
@@ -254,83 +254,13 @@ float fsimNoise2(vec2 p)
                mix(fsimHash12(i + vec2(0.0, 1.0)), fsimHash12(i + vec2(1.0, 1.0)), u.x), u.y);
 }
 
-// Evaluates real-meter aerospace skin panels (0.85 m x 1.25 m frames/stringers),
-// staggered running-bond butt joints, occasional inspection hatches, close-up
-// flush fastener rows, per-panel hash, and panel-edge bevel gradient.
-void fsimEvalAerospacePanels(vec2 uvM, vec2 panelSizeM, float footM,
-                             out float seamMask, out float panelHash,
-                             out float rivetMask, out vec2 bevelGrad)
+// Real 3-D geometric crease self-occlusion (derived strictly from actual mesh
+// normals — zero invented surface grid lines, hatches, or procedural noise).
+float fsimEvalAerospaceSkin(vec3 modelNrm, float footM)
 {
-    float detailFade = 1.0 - smoothstep(0.035, 0.24, footM);
-    float microFade  = 1.0 - smoothstep(0.006, 0.048, footM);
-
-    vec2 p = uvM / panelSizeM;
-    float rowIdx = floor(p.y);
-    float stagger = mod(rowIdx, 2.0) * 0.37;
-    vec2 pStag = vec2(p.x + stagger, p.y);
-    vec2 cellId = floor(pStag);
-    vec2 f = fract(pStag);
-
-    // Distance to nearest panel seam in physical metres
-    float dxM = min(f.x, 1.0 - f.x) * panelSizeM.x;
-    float dyM = min(f.y, 1.0 - f.y) * panelSizeM.y;
-    float dMinM = min(dxM, dyM);
-
-    // Razor-thin ~3.5 mm recessed structural panel seam, derivative-antialiased
-    float seamHalfW = max(0.0038, footM * 0.72);
-    float seamRaw = 1.0 - smoothstep(seamHalfW * 0.35, seamHalfW * 1.45, dMinM);
-    seamMask = seamRaw * detailFade;
-
-    // Subtle per-panel hash in [-1, 1] for metallic / roughness / tone variation
-    float h0 = fsimHash12(cellId + vec2(11.3, 27.9));
-    panelHash = (h0 - 0.5) * 2.0;
-
-    // Occasional rectangular maintenance access hatch (~0.36 m x 0.26 m) on ~18% of bays
-    float hatchSeed = fsimHash12(cellId + vec2(53.1, 7.4));
-    if (hatchSeed > 0.82 && detailFade > 0.01)
-    {
-        vec2 localM = (f - vec2(0.5)) * panelSizeM;
-        vec2 hHalf = vec2(0.18, 0.13);
-        vec2 hd = abs(localM) - hHalf;
-        float hEdge = abs(max(hd.x, hd.y));
-        float hSeam = (1.0 - smoothstep(seamHalfW * 0.35, seamHalfW * 1.4, hEdge)) *
-                      step(hd.x, 0.04) * step(hd.y, 0.04);
-        seamMask = max(seamMask, hSeam * 0.92 * detailFade);
-        if (hd.x < 0.0 && hd.y < 0.0)
-        {
-            panelHash = (fsimHash12(cellId + vec2(91.7, 4.2)) - 0.5) * 2.2;
-        }
-    }
-
-    // Panel-edge micro-bevel normal slope (catches grazing sunlight crisply along panel edges)
-    float bevW = max(0.016, footM * 1.6);
-    float bx = (smoothstep(0.0, bevW, f.x * panelSizeM.x) - 1.0) +
-               (1.0 - smoothstep(0.0, bevW, (1.0 - f.x) * panelSizeM.x));
-    float by = (smoothstep(0.0, bevW, f.y * panelSizeM.y) - 1.0) +
-               (1.0 - smoothstep(0.0, bevW, (1.0 - f.y) * panelSizeM.y));
-    bevelGrad = vec2(bx, by) * (0.042 * detailFade);
-
-    // Subtle stressed-skin oil-canning pillowing between 0.55 m structural stringers/frames
-    vec2 bayPhase = uvM * (6.2831853 / vec2(0.58, 0.52));
-    float bayAmp = (0.65 + 0.35 * fsimHash12(floor(uvM / vec2(0.58, 0.52)) + vec2(3.1, 8.7)));
-    vec2 oilCan = vec2(cos(bayPhase.x) * sin(bayPhase.y), sin(bayPhase.x) * cos(bayPhase.y)) *
-                  (0.0085 * bayAmp * detailFade);
-    bevelGrad += oilCan;
-
-    // Close-up flush aerospace rivet / fastener rows inset ~3.2 cm from panel edges (0.085 m pitch)
-    rivetMask = 0.0;
-    if (microFade > 0.01)
-    {
-        float nearEdge = (1.0 - smoothstep(0.020, 0.042, abs(dxM - 0.028))) +
-                         (1.0 - smoothstep(0.020, 0.042, abs(dyM - 0.028)));
-        if (nearEdge > 0.05)
-        {
-            vec2 rCell = fract(uvM / 0.085) - vec2(0.5);
-            float rDist = length(rCell) * 0.085;
-            float rDot = 1.0 - smoothstep(0.0035, 0.0085, rDist);
-            rivetMask = clamp(nearEdge, 0.0, 1.0) * rDot * microFade;
-        }
-    }
+    float farFade = 1.0 - smoothstep(0.08, 0.55, footM);
+    float curv = clamp(length(fwidth(modelNrm)) / max(footM * 3.0, 0.025), 0.0, 1.0);
+    return curv * farFade;
 })";
 
     const std::string normalAnchor = R"(    vec3 N = normalize(normalDir);
@@ -405,79 +335,9 @@ void fsimEvalAerospacePanels(vec2 uvM, vec2 panelSizeM, float footM,
     }
     else if (!fsimIsDarkCavity)
     {
-        // Aerospace painted / composite structural skin: exact 1:1 real-meter panel grid!
-        // Choose dominant triplanar plane aligned with fuselage station (z), span (x), height (y).
-        vec2 fsimPanelUv;
-        vec2 fsimPanelSz;
-        if (fsimAbsN.y >= fsimAbsN.x && fsimAbsN.y >= fsimAbsN.z)
-        {
-            // Upper/lower wings & dorsal/ventral fuselage: chord/station (z) x span (x)
-            fsimPanelUv = vec2(v_fsimModelPos.z, v_fsimModelPos.x);
-            fsimPanelSz = vec2(1.18, 0.92);
-        }
-        else if (fsimAbsN.x >= fsimAbsN.z)
-        {
-            // Fuselage flanks & vertical tail fins: station (z) x height (y)
-            fsimPanelUv = vec2(v_fsimModelPos.z, v_fsimModelPos.y);
-            fsimPanelSz = vec2(1.25, 0.85);
-        }
-        else
-        {
-            // Nose bulkheads / intake lips
-            fsimPanelUv = vec2(v_fsimModelPos.x, v_fsimModelPos.y);
-            fsimPanelSz = vec2(0.85, 0.85);
-        }
-
-        float fsimSeam = 0.0;
-        float fsimPHash = 0.0;
-        float fsimRivet = 0.0;
-        vec2 fsimBevGrad = vec2(0.0);
-        fsimEvalAerospacePanels(fsimPanelUv, fsimPanelSz, fsimFoot3D,
-                                fsimSeam, fsimPHash, fsimRivet, fsimBevGrad);
-
-        // Preserve baked livery markings while shattering the flat plastic look on both textured & untextured parts
-#ifdef VSG_DIFFUSE_MAP
-        const float fsimStrength = 0.82;
-#else
-        const float fsimStrength = 1.00;
-#endif
-        float fsimWeather = fsimNoise2(fsimPanelUv * 0.55 + vec2(2.7, 6.1)) * 0.6 +
-                            fsimNoise2(fsimPanelUv * 2.3 + vec2(13.1, 4.9)) * 0.4;
-        float fsimFarFade = 1.0 - smoothstep(0.08, 0.55, fsimFoot3D);
-
-        // Per-panel tone, roughness & slight metallic sheen variation
-        float toneShift = (fsimPHash * 0.038 + (fsimWeather - 0.5) * 0.055) * fsimStrength * fsimFarFade;
-        baseColor.rgb *= (1.0 + toneShift);
-        baseColor.rgb *= (1.0 - 0.16 * fsimSeam * fsimStrength - 0.08 * fsimRivet * fsimStrength);
-
-        perceptualRoughness = clamp(
-            perceptualRoughness + (fsimPHash * 0.058 + (fsimWeather - 0.5) * 0.06 + 0.09 * fsimSeam) * fsimStrength * fsimFarFade,
-            0.12, 0.94);
-        metallic = clamp(metallic + fsimPHash * 0.025 * fsimStrength * fsimFarFade, 0.0, 0.98);
-        ambientOcclusion *= (1.0 - 0.25 * fsimSeam * fsimStrength - 0.14 * fsimRivet * fsimStrength);
-
-        // Geometric crease / wing-root / pylon cavity self-occlusion proxy
-        float fsimCurv = clamp(length(fwidth(fsimMNorm)) / max(fsimFoot3D * 3.0, 0.025), 0.0, 1.0);
-        ambientOcclusion *= (1.0 - 0.14 * fsimCurv * fsimFarFade);
-
-        // Transform panel-edge bevel + stressed-skin oil-canning normal perturbation cleanly to view space
-        vec3 fsimPq1 = dFdx(eyePos);
-        vec3 fsimPq2 = dFdy(eyePos);
-        vec2 fsimPdu1 = dFdx(fsimPanelUv);
-        vec2 fsimPdu2 = dFdy(fsimPanelUv);
-        if (length(fsimPdu1) < 0.75 && length(fsimPdu2) < 0.75)
-        {
-            vec3 fsimPdp2 = cross(fsimPq2, n);
-            vec3 fsimPdp1 = cross(n, fsimPq1);
-            vec3 fsimPt = fsimPdp2 * fsimPdu1.x + fsimPdp1 * fsimPdu2.x;
-            vec3 fsimPb = fsimPdp2 * fsimPdu1.y + fsimPdp1 * fsimPdu2.y;
-            float fsimPmax = max(dot(fsimPt, fsimPt), dot(fsimPb, fsimPb));
-            if (fsimPmax > 1e-10)
-            {
-                float fsimPinv = inversesqrt(fsimPmax);
-                n = normalize(n + (fsimPt * fsimBevGrad.x + fsimPb * fsimBevGrad.y) * (fsimPinv * fsimStrength));
-            }
-        }
+        // Preserve each aircraft's authored GLB baseColor/ORM/normal maps untouched;
+        // apply only real 3-D geometric crease self-occlusion (wing roots, canopy sills, control gaps).
+        ambientOcclusion *= (1.0 - 0.10 * fsimEvalAerospaceSkin(fsimMNorm, fsimFoot3D));
     }
 
     // Recompute derived PBR lobe terms after procedural aerospace material modulation

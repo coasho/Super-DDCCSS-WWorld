@@ -821,7 +821,8 @@ TEST_CASE("AviationPbr meter-scale skin, 4-cascade SoftShadows, enhanced RunwayV
     CHECK(vertStage->module->source.find("v_fsimModelPos") != std::string::npos);
     CHECK(vertStage->module->source.find("v_fsimModelNrm") != std::string::npos);
     CHECK(fragStage->module->source.find("VSG_SHADOWS_SOFT") != std::string::npos);
-    CHECK(fragStage->module->source.find("fsimEvalAerospacePanels") != std::string::npos);
+    CHECK(fragStage->module->source.find("fsimEvalAerospaceSkin") != std::string::npos);
+    CHECK(fragStage->module->source.find("fsimEvalAerospacePanels") == std::string::npos);
 
     auto compiler = vsg::ShaderCompiler::create();
     REQUIRE(compiler != nullptr);
@@ -1169,18 +1170,18 @@ TEST_CASE("Plan-2 UI craft: srgbMix tokens, 4K font tiers, 2-col thumbnail grid,
             REQUIRE(pf18.body != nullptr);
             REQUIRE(pf18.micro != nullptr);
             REQUIRE(pf18.code != nullptr);
-            CHECK(pf18.title->LegacySize == Catch::Approx(std::round(26.0f * 1.8f)));
-            CHECK(pf18.header->LegacySize == Catch::Approx(std::round(20.0f * 1.8f)));
-            CHECK(pf18.cardTitle->LegacySize == Catch::Approx(std::round(16.5f * 1.8f)));
-            CHECK(pf18.body->LegacySize == Catch::Approx(std::round(15.0f * 1.8f)));
-            CHECK(pf18.micro->LegacySize == Catch::Approx(std::round(13.2f * 1.8f)));
-            CHECK(pf18.code->LegacySize == Catch::Approx(std::round(14.5f * 1.8f)));
+            CHECK(pf18.title->LegacySize == Catch::Approx(std::round(21.0f * 1.8f)));
+            CHECK(pf18.header->LegacySize == Catch::Approx(std::round(21.0f * 1.8f)));
+            CHECK(pf18.cardTitle->LegacySize == Catch::Approx(std::round(21.0f * 1.8f)));
+            CHECK(pf18.body->LegacySize == Catch::Approx(std::round(21.0f * 1.8f)));
+            CHECK(pf18.micro->LegacySize == Catch::Approx(std::round(21.0f * 1.8f)));
+            CHECK(pf18.code->LegacySize == Catch::Approx(std::round(21.0f * 1.8f)));
 
             // Verify upper clamp raised to 2.2f cleanly on a fresh atlas.
             io.Fonts->Clear();
             const auto pfClamp = ui::ScenarioHubGui::installProductFonts(io, msyhPath, 2.8f);
             CHECK(pfClamp.dpiScale == Catch::Approx(2.2f));
-            CHECK(pfClamp.body->LegacySize == Catch::Approx(std::round(15.0f * 2.2f)));
+            CHECK(pfClamp.body->LegacySize == Catch::Approx(std::round(21.0f * 2.2f)));
 
             // Reinstall crisp 1.8f fonts for 4K smoke rendering below.
             io.Fonts->Clear();
