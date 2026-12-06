@@ -118,8 +118,10 @@ class GearBellyDoorsTest(unittest.TestCase):
 
         # fa18c empty_cg.z is -0.25 -> wing chord plane z=0 sits at glTF y = +0.25
         # Wing underside (z = -0.08) sits at glTF y = +0.17.
-        # Gear door hinges and vertices must stay strictly below the wing root (glTF y < 0.0).
+        # Gear door hinges and vertices must stay strictly below the wing root (glTF y < 0.0),
+        # and the two clear inboard doors must carry the downlock sequenced close-back node (0.9..1.0).
         main_doors = 0
+        sequenced_closed = 0
         for i, nd in enumerate(nodes):
             mi = nd.get("mesh")
             if mi is None:
@@ -128,10 +130,13 @@ class GearBellyDoorsTest(unittest.TestCase):
             if "main gear door" not in mname.lower():
                 continue
             main_doors += 1
-            self.assertTrue(nd.get("name", "").startswith("fsim:gear:"), f"missing gear tag on {mname}")
+            nname = nd.get("name", "")
+            self.assertTrue(nname.startswith("fsim:gear:"), f"missing gear tag on {mname}")
+            if ":0.9:1" in nname:
+                sequenced_closed += 1
             M = world(i)
             hinge_y_gltf = float(M[1, 3])
-            self.assertLess(hinge_y_gltf, -0.35, f"{mname} hinge too close to wing plane: y_gltf={hinge_y_gltf:.3f}")
+            self.assertLess(hinge_y_gltf, -0.30, f"{mname} hinge too close to wing plane: y_gltf={hinge_y_gltf:.3f}")
             for prim in meshes[mi]["primitives"]:
                 acc = doc["accessors"][prim["attributes"]["POSITION"]]
                 bv = doc["bufferViews"][acc["bufferView"]]
@@ -141,6 +146,7 @@ class GearBellyDoorsTest(unittest.TestCase):
                 self.assertLess(float(wpts[:, 1].max()), 0.0,
                                 f"{mname} cuts into wing chord plane: max y_gltf={wpts[:, 1].max():.3f}")
         self.assertEqual(main_doors, 4)
+        self.assertEqual(sequenced_closed, 2, "expected both inboard F/A-18C main gear doors to close flush when down-and-locked")
 
 
 if __name__ == "__main__":

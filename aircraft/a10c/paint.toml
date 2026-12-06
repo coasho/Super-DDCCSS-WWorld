@@ -1,10 +1,15 @@
-# The A-10C's two greys in broad patches (FS 36118 gunship grey over FS
-# 36270), wrapped all round
+# Modern USAF A-10C Compass Ghost Gray clean two-tone (FS 36320 upper / FS 36375 lower),
+# matte nose anti-glare panel & signature FS 36118 tactical underside false canopy
 [paint]
-scheme = "camo"
-colours = ["#7d858b", "#5a5e62"]
-scale = 3.0
+scheme = "two-tone"
+colours = ["#78828a", "#a3acb4"]
+underside = "#a3acb4"
+boundary = 0.05
+anti_glare = "#32373c"
+anti_glare_x = [0.80, 2.30]
+anti_glare_y = 0.34
+false_canopy = { x = [1.85, 4.65], y = 0.44, colour = "#424850" }
 canopy = "clear"
-panel_lines = 0.09
-wear = 0.07
-gloss = 0.2
+panel_lines = 0.05
+wear = 0.06
+gloss = 0.22

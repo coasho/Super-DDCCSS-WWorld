@@ -179,13 +179,13 @@ stations = [
 [[body]]
 name = "tip rail"
 kind = "pod"
-mirror = true
 aero = false
+mirror = true
 stations = [
-  { x = 13.70, y = 7.280, w = 0.000, top = -0.100, bottom = -0.200 },
-  { x = 14.10, y = 7.280, w = 0.120, top = 0.020, bottom = -0.300, n = 2.4 },
-  { x = 17.00, y = 7.280, w = 0.120, top = 0.020, bottom = -0.300, n = 2.4 },
-  { x = 17.30, y = 7.280, w = 0.000, top = -0.080, bottom = -0.200 },
+  { x = 13.70, y = 7.31, w = 0.00, top = -0.06, bottom = -0.22 },
+  { x = 14.00, y = 7.31, w = 0.14, top = 0.02, bottom = -0.28, n = 2.6 },
+  { x = 17.00, y = 7.31, w = 0.14, top = 0.02, bottom = -0.28, n = 2.6 },
+  { x = 17.30, y = 7.31, w = 0.00, top = -0.06, bottom = -0.22 },
 ]
 
 # The framed windscreen and the big bubble canopy behind it
@@ -231,6 +231,19 @@ stations = [
   { x = 19.200, y = 1.980, w = 0.360, top = 0.140, bottom = -0.520, n = 2.4 },
 ]
 
+# Drawn only: blended wing-root wheel-well bay fairing outboard of the AL-31F nacelle housing the flat-stowed 1030x350 main wheel
+[[fairing]]
+name = "wing root gear bay"
+kind = "pod"
+mirror = true
+fillet = 0.10
+stations = [
+  { x = 10.600, y = 2.200, w = 0.280, top = 0.140, bottom = -0.220, n = 2.4 },
+  { x = 11.200, y = 2.380, w = 1.280, top = 0.240, bottom = -0.560, n = 3.2 },
+  { x = 13.800, y = 2.380, w = 1.280, top = 0.240, bottom = -0.560, n = 3.2 },
+  { x = 14.500, y = 2.150, w = 0.000, top = 0.100, bottom = -0.200 },
+]
+
 [[engine]]
 name = "AL-31F"
 type = "turbofan"
@@ -271,10 +284,13 @@ position = [13.770, 2.170, -2.267]
 wheel_diameter = 1.03
 wheel_width = 0.35
 retractable = true
+doors = "leg"
 retract = "forward"
+retract_axis = [0.120, 0.993, 0.0]  # canted 7 deg outboard so flat-stowed tire clears AL-31F nacelle throughout sweep
+retract_deg = 110.0
 wheel_turn = "flat"
 static_deflection = 0.18
-attach = [13.400, 1.500, -0.450]
+attach = [13.400, 1.880, -0.350]
 
 [reference]
 aero_point = [12.830, 0.0, 0.0]    # 0.30 MAC
@@ -390,3 +406,14 @@ aerobatic = "Sukhoi data: +9 g (fsim/envelope/clean/n_max)"
 [integration]
 version = 2
 mode = "derived"
+
+# Dorsal spine hydraulic airbrake fairing behind canopy
+[[fairing]]
+name = "dorsal airbrake"
+fillet = 0.02
+stations = [
+  { x = 8.95, y = 0.0, w = 0.00, top = 1.10, bottom = 0.96 },
+  { x = 9.35, y = 0.0, w = 0.84, top = 1.15, bottom = 0.94, n = 3.2 },
+  { x = 11.20, y = 0.0, w = 0.78, top = 1.06, bottom = 0.86, n = 3.2 },
+  { x = 11.55, y = 0.0, w = 0.00, top = 0.96, bottom = 0.84 },
+]

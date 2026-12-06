@@ -228,6 +228,7 @@ TEST_CASE("Req #2: Touchdown wheel spin-up smoke spikes, decays naturally, and s
         double finalStepPowerW = 0.0;
         double spinupMaxRimMs = 0.0;
         bool sawDrySmokeVfx = false;
+        int smokeEventsLateRollout = 0;
 
         for (int step = 0; step < 90; ++step) { // 1.8 s at 50 Hz
             applyControls(w, id, 0.15, 1.0, 0.0);
@@ -256,6 +257,7 @@ TEST_CASE("Req #2: Touchdown wheel spin-up smoke spikes, decays naturally, and s
                 if (ev.kind == static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::TireFrictionPlume) &&
                     ev.flags == static_cast<std::uint8_t>(ipc::TirePlumeKindV1::DryRubberSmoke)) {
                     sawDrySmokeVfx = true;
+                    if (step >= 65) ++smokeEventsLateRollout; // > 1.3 s after start: spin-up already complete
                 }
             }
         }
@@ -268,8 +270,10 @@ TEST_CASE("Req #2: Touchdown wheel spin-up smoke spikes, decays naturally, and s
         CHECK(gc->drySmokeEvents > 0);
         CHECK(sawDrySmokeVfx);
         CHECK(spinupMaxRimMs > 40.0);
-        // Spin-up slip power naturally drops once wheel rim speed catches up to runway speed.
+        // Spin-up slip power naturally drops once wheel rim speed catches up to runway speed,
+        // and tire smoke MUST cease cleanly after spin-up (zero continuous rollout smoking).
         CHECK(finalStepPowerW < 0.35 * peakStepPowerW);
+        CHECK(smokeEventsLateRollout == 0);
     }
 
     // 2. Slow taxi negative control: wheels start spun up at taxi speed -> ZERO smoke!

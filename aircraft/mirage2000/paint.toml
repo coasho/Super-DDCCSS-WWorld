@@ -1,13 +1,14 @@
-# The Mirage 2000C's air-defence blues: two blue-greys above, light grey below
+# French Air Force Mirage 2000C RDI two-tone French Intermediate Blue / Light Ghost Gray camo
+# with signature dark charcoal dielectric radome
 [paint]
 scheme = "camo"
-colours = ["#8796a4", "#5d7182"]
-underside = "#b6c1ca"
-boundary = -0.3
-scale = 3.2
-radome = "#8796a4"
-radome_x = 1.6
+colours = ["#9aa6b0", "#4e6a82"]
+underside = "#b4c0ca"
+boundary = -0.30
+scale = 4.0
+radome = "#2c3138"
+radome_x = 1.75
 canopy = "clear"
-panel_lines = 0.09
+panel_lines = 0.05
 wear = 0.05
-gloss = 0.3
+gloss = 0.30

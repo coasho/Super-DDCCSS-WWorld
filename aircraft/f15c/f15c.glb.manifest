@@ -26,19 +26,19 @@ component engine cylinder tail -5.8743 0.6500 0.1500 1.8791 0.4575 0.4575 F100-P
 component fuel box centre 1.5250 0.0000 0.0717 2.9750 0.4666 0.2491 fuselage 1
 component fuel box centre -0.5750 0.0000 0.1000 3.0750 0.4666 0.2181 fuselage 2
 component fuel box centre -2.2500 0.0000 0.1000 0.2000 1.1449 0.5331 fuselage 3
-component fuel box left-wing -0.8364 -2.6375 -0.3054 1.0788 0.3492 0.0901 left wing
-component fuel box left-wing -1.3037 -3.4125 -0.2923 0.8936 0.3445 0.0718 left wing
-component fuel box right-wing -0.8364 2.6375 -0.3054 1.0788 0.3492 0.0901 right wing
-component fuel box right-wing -1.3037 3.4125 -0.2923 0.8936 0.3445 0.0718 right wing
+component fuel box left-wing -0.8364 -2.6375 -0.3054 1.0935 0.3539 0.0913 left wing
+component fuel box left-wing -1.3037 -3.4125 -0.2923 0.9082 0.3502 0.0729 left wing
+component fuel box right-wing -0.8364 2.6375 -0.3054 1.0935 0.3539 0.0913 right wing
+component fuel box right-wing -1.3037 3.4125 -0.2923 0.9082 0.3502 0.0729 right wing
 component crew box nose 5.7000 0.0000 -0.9000 0.2980 0.2484 0.4471 pilot
-component control box left-wing -2.6377 -3.9019 -0.2840 0.2391 0.0598 0.0598 left wing aileron
-component control box right-wing -2.6377 3.9019 -0.2840 0.2391 0.0598 0.0598 right wing aileron
+component control box left-wing -2.6377 -3.9019 -0.2840 0.2476 0.0619 0.0619 left wing aileron
+component control box right-wing -2.6377 3.9019 -0.2840 0.2476 0.0619 0.0619 right wing aileron
 component control box centre -1.8252 -1.5138 -0.3244 0.4716 0.1179 0.1179 left wing flap
 component control box centre -1.8252 1.5138 -0.3244 0.4716 0.1179 0.1179 right wing flap
 component control box tail -5.9224 -0.9880 -0.1000 0.2466 0.0616 0.0616 left htail stabilator
 component control box tail -5.9224 0.9880 -0.1000 0.2466 0.0616 0.0616 right htail stabilator
-component control box tail -6.0943 -1.5500 -1.2320 0.1733 0.0433 0.0433 left fin rudder
-component control box tail -6.0943 1.5500 -1.2320 0.1733 0.0433 0.0433 right fin rudder
+component control box tail -6.0943 -1.5500 -1.2320 0.1759 0.0440 0.0440 left fin rudder
+component control box tail -6.0943 1.5500 -1.2320 0.1759 0.0440 0.0440 right fin rudder
 # chaff and flare dispensers (MS-9a, MS-7h), placed from public sources (hangar/dispensers.py TYPES): <section> <place x y z> <direction x y z> (body axes from the origin, m) <name>
 dispenser centre -1.7500 -0.7263 0.8199 0.0000 -0.3420 0.9397 left aft belly
 dispenser centre -1.7500 0.7263 0.8199 0.0000 0.3420 0.9397 right aft belly

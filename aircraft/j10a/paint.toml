@@ -1,10 +1,17 @@
-# The J-10A's light grey
+# PLAAF J-10A operational two-tone air-superiority gray, dark charcoal radome,
+# matte anti-glare nose strip & dark dielectric vertical fin tip cap
 [paint]
-scheme = "single"
-colours = ["#a3abb1"]
-radome = "#959da3"
-radome_x = 1.8
-canopy = "gold"
-panel_lines = 0.09
+scheme = "two-tone"
+colours = ["#838d97", "#b8c2ca"]
+underside = "#b8c2ca"
+boundary = 0.05
+radome = "#3e444b"
+radome_x = 1.80
+anti_glare = "#2a2e33"
+anti_glare_x = [1.80, 1.98]
+anti_glare_y = 0.30
+fin_tip = { x_min = 14.2, z_min = 3.65, colour = "#434950" }
+canopy = "clear"
+panel_lines = 0.06
 wear = 0.05
-gloss = 0.3
+gloss = 0.30

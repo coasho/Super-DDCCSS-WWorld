@@ -149,18 +149,7 @@ stations = [
   { x = 19.50, y = 2.100, w = 0.000, top = 0.100, bottom = -0.200 },
 ]
 
-# The nose probe: 21.2 m overall with it
-[[body]]
-name = "probe"
-kind = "pod"
-aero = false
-stations = [
-  { x = -1.550, w = 0.000, top = -0.040, bottom = -0.060 },
-  { x = -1.500, w = 0.040, top = -0.030, bottom = -0.070 },
-  { x = -0.100, w = 0.060, top = -0.020, bottom = -0.080 },
-  { x = 0.200, w = 0.200, top = 0.000, bottom = -0.150 },
-]
-
+# Production PLAAF J-20A omits prototype nose pitot probe
 [[body]]
 name = "canopy"
 kind = "pod"

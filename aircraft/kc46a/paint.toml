@@ -2,7 +2,9 @@
 # cockpit windows painted
 [paint]
 scheme = "single"
-colours = ["#62696c"]
+colours = ["#62696f"]
+radome = "#424850"
+radome_x = 1.90
 windows = "#1b2127"
 windows_from_boxes_only = true
 windows_x = [2.42, 4.20]
@@ -16,7 +18,7 @@ region_overrides = [
   { box = [2.30, 4.40, 1.23, 2.35, 5.36, 6.08], ny_min = 0.15, region = "side" },
   { box = [4.50, 52.00, 0.00, 1.40, 5.25, 6.25], nx_max = -0.20, region = "side" },
 ]
-panel_lines = 0.06
+panel_lines = 0.04
 wear = 0.04
-gloss = 0.35
+gloss = 0.30
 front = "forward"

@@ -1,10 +1,12 @@
-# The Typhoon's light grey
+# RAF Eurofighter Typhoon Tranche 2 Camouflage Grey (BS 381C 626),
+# warm composite radome & dark charcoal DASS/VHF fin-tip dielectric cap
 [paint]
 scheme = "single"
-colours = ["#9da5aa"]
-radome = "#8f979c"
-radome_x = 1.6
+colours = ["#8b9399"]
+radome = "#989fa3"
+radome_x = 1.65
+fin_tip = { x_min = 14.3, z_min = 3.55, colour = "#363b42" }
 canopy = "clear"
-panel_lines = 0.09
-wear = 0.05
-gloss = 0.3
+panel_lines = 0.04
+wear = 0.04
+gloss = 0.30

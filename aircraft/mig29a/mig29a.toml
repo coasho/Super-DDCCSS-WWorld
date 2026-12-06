@@ -132,9 +132,9 @@ kind = "pod"
 mirror = true
 aero = false
 stations = [
-  { x = 7.00, y = 1.520, w = 0.300, top = 0.100, bottom = -0.100, n = 2.4 },
-  { x = 7.60, y = 1.520, w = 1.100, top = 0.220, bottom = -0.300, n = 3.4 },
-  { x = 10.60, y = 1.520, w = 1.100, top = 0.220, bottom = -0.300, n = 3.4 },
+  { x = 7.00, y = 1.520, w = 0.300, top = 0.120, bottom = -0.120, n = 2.4 },
+  { x = 7.60, y = 1.520, w = 1.100, top = 0.255, bottom = -0.340, n = 3.4 },
+  { x = 10.60, y = 1.520, w = 1.100, top = 0.255, bottom = -0.340, n = 3.4 },
   { x = 11.60, y = 1.520, w = 0.000, top = 0.080, bottom = -0.080 },
 ]
 
@@ -201,9 +201,9 @@ kind = "pod"
 mirror = true
 fillet = 0.08
 stations = [
-  { x = 7.000, y = 1.850, w = 0.240, top = 0.120, bottom = -0.140, n = 2.4 },
-  { x = 7.400, y = 1.920, w = 1.140, top = 0.245, bottom = -0.300, n = 3.4 },
-  { x = 10.600, y = 1.920, w = 1.140, top = 0.245, bottom = -0.300, n = 3.4 },
+  { x = 7.000, y = 1.850, w = 0.240, top = 0.140, bottom = -0.140, n = 2.4 },
+  { x = 7.400, y = 1.920, w = 1.140, top = 0.280, bottom = -0.340, n = 3.4 },
+  { x = 10.600, y = 1.920, w = 1.140, top = 0.280, bottom = -0.340, n = 3.4 },
   { x = 11.400, y = 1.800, w = 0.000, top = 0.080, bottom = -0.080 },
 ]
 
@@ -248,6 +248,7 @@ max_steer = 30
 wheel_diameter = 0.57
 wheel_width = 0.14
 retractable = true
+close_doors_when_down = false
 retract = "aft"
 static_deflection = 0.14
 attach = [6.100, 0.0, -0.300]
@@ -260,11 +261,12 @@ position = [9.760, 1.545, -2.340]
 wheel_diameter = 0.84
 wheel_width = 0.29
 retractable = true
+close_doors_when_down = true
 static_deflection = 0.16
-attach = [10.080, 1.450, -0.050]
+attach = [10.080, 1.720, -0.100]
 retract = "forward"
 retract_axis = [0.208, 0.978, 0.0]  # canted 12 deg outboard so wheel stows cleanly in wing root clear of RD-33 nacelle
-retract_deg = 83.5
+retract_deg = 81.0
 wheel_turn = "flat"
 
 [reference]
@@ -384,3 +386,17 @@ aerobatic = "Mikoyan data: +9 g (fsim/envelope/clean/n_max)"
 [integration]
 version = 2
 mode = "derived"
+
+# Iconic MiG-29A (9.12) upper-LERX louvered auxiliary FOD intake door bays
+[[fairing]]
+name = "lerx fod louvers"
+mirror = true
+material = "dark"
+after_cavities = true
+fillet = 0.015
+stations = [
+  { x = 5.45, y = 1.12, w = 0.00, top = 0.11, bottom = 0.02 },
+  { x = 5.65, y = 1.12, w = 0.42, top = 0.15, bottom = 0.02, n = 3.4 },
+  { x = 6.75, y = 1.12, w = 0.44, top = 0.14, bottom = 0.02, n = 3.4 },
+  { x = 6.95, y = 1.12, w = 0.00, top = 0.10, bottom = 0.02 },
+]

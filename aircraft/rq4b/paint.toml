@@ -1,7 +1,9 @@
-# The Global Hawk's light grey all over (photographs; estimate): no windows
+# USAF RQ-4B Global Hawk matte two-tone tactical gray (FS 36118 Gunship Gray upper / FS 36270 lower)
 [paint]
-scheme = "single"
-colours = ["#aeb3b6"]
-panel_lines = 0.05
+scheme = "two-tone"
+colours = ["#464e56", "#889098"]
+underside = "#889098"
+boundary = 0.15
+panel_lines = 0.03
 wear = 0.04
-gloss = 0.3
+gloss = 0.16

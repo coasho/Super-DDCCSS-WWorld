@@ -187,18 +187,17 @@ stations = [
   { x = 9.80, w = 0.40, top = -0.540, bottom = -0.850, n = 2.5 },
 ]
 
-# The wingtip launcher rails every F-16 carries (LAU-129): they set its
-# 31 ft span
+# The wingtip launcher rails every F-16 carries (LAU-129): anchored flush into the 4.572 m wingtip (9.48 m across clean rails)
 [[body]]
 name = "tip launcher"
 kind = "pod"
+aero = false
 mirror = true
-aero = false                  # part of the wing tip: the tables leave it out
 stations = [
-  { x = 7.950, y = 4.635, w = 0.000, top = 0.000, bottom = -0.040 },
-  { x = 8.350, y = 4.635, w = 0.150, top = 0.070, bottom = -0.110, n = 3.0 },
-  { x = 10.450, y = 4.635, w = 0.150, top = 0.070, bottom = -0.110, n = 3.0 },
-  { x = 10.750, y = 4.635, w = 0.060, top = 0.030, bottom = -0.060, n = 2.5 },
+  { x = 7.95, y = 4.60, w = 0.00, top = 0.00, bottom = -0.04 },
+  { x = 8.20, y = 4.62, w = 0.24, top = 0.07, bottom = -0.11, n = 2.8 },
+  { x = 10.50, y = 4.62, w = 0.24, top = 0.07, bottom = -0.11, n = 2.8 },
+  { x = 10.75, y = 4.60, w = 0.00, top = 0.00, bottom = -0.04 },
 ]
 
 # The one-piece bubble; its only frame the bow behind the seat
@@ -275,6 +274,7 @@ max_steer = 32
 wheel_diameter = 0.455
 wheel_width = 0.170
 retractable = true
+close_doors_when_down = false
 retract = "aft"
 wheel_turn = "flat"
 static_deflection = 0.12
@@ -287,6 +287,7 @@ position = [8.780, 1.181, -2.000]
 wheel_diameter = 0.705
 wheel_width = 0.222
 retractable = true
+close_doors_when_down = false
 retract = "forward"
 wheel_turn = "flat"
 static_deflection = 0.14
@@ -431,3 +432,14 @@ aerobatic = "USAF F-16 fact sheet: +9 g (fsim/envelope/clean/n_max)"
 [integration]
 version = 2
 mode = "derived"
+
+# Vertical ECS ram-air cooling scoop atop the NSI smallmouth intake trunk
+[[fairing]]
+name = "ecs intake scoop"
+fillet = 0.02
+stations = [
+  { x = 4.50, y = 0.0, w = 0.00, top = -0.38, bottom = -0.52 },
+  { x = 4.72, y = 0.0, w = 0.28, top = -0.34, bottom = -0.52, n = 3.0 },
+  { x = 5.15, y = 0.0, w = 0.26, top = -0.38, bottom = -0.52, n = 3.0 },
+  { x = 5.40, y = 0.0, w = 0.00, top = -0.44, bottom = -0.52 },
+]

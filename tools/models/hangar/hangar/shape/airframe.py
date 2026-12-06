@@ -94,6 +94,16 @@ def rooted(surface, bodies_scene):
     return [_Root(root, span * shift)] + secs
 
 
+_THIN_XS = np.linspace(0.0, 1.0, 21)
+
+
+def _surface_inflate(surface, h):
+    """Protect thin supersonic fins/wings (<= 7.5% t/c) from Marching Cubes sawtooth fringes
+    without over-inflating thick subsonic transport wings."""
+    min_tc = min(float(np.max(sec.airfoil.upper(_THIN_XS) - sec.airfoil.lower(_THIN_XS))) for sec in surface.sections)
+    return (0.55 * h) if min_tc <= 0.075 else (0.35 * h)
+
+
 def segments(surface, foils, material=SKIN, inflate=0.0, mirror=None, sections=None):
     """The surface's segments between its defined sections."""
     out = []
@@ -658,7 +668,6 @@ def airframe(aircraft, cell=None, error=None, gear=None, flaps=None, skin=None, 
         solid = cowl if solid is None else union([solid, cowl], r_cowl)
     structure = structure + [b for b in aircraft.bodies if b.kind == "intake"]
     body_solid = solid
-    inflate = 0.35 * h
     bodies = {"root": solid} if solid is not None else None
     own = {}
     rolling = []
@@ -667,7 +676,7 @@ def airframe(aircraft, cell=None, error=None, gear=None, flaps=None, skin=None, 
         if getattr(s, "lattice", None):  # a grid fin, its lattice in place of its plate
             node = lattice(s, SKIN)
         else:
-            node = union(segments(s, foils, inflate=inflate, sections=rooted(s, bodies)))
+            node = union(segments(s, foils, inflate=_surface_inflate(s, h), sections=rooted(s, bodies)))
         if getattr(s, "free_rolling", 0.0):
             # turning on its own about the body: not joined to it (model3d's fsim:freeroll node)
             rolling.append((s, node))
@@ -827,7 +836,7 @@ def control_pieces(aircraft, cell=None, error=None):
                 from .lattice import lattice
                 wing = lattice(s, CONTROL, mirror=False)
             else:
-                wing = union(segments(s, foils, CONTROL, inflate=0.35 * h, mirror=False))
+                wing = union(segments(s, foils, CONTROL, inflate=_surface_inflate(s, h), mirror=False))
             piece = {"op": "intersect", "k": 0.0,
                      "children": [wing, control_regions(s, c, mirror=False, grow=-0.5 * GAP)]}
             sides = (1, -1) if s.mirror else (0,)
@@ -842,7 +851,7 @@ def control_pieces(aircraft, cell=None, error=None):
                 else:
                     ctrl_tris = 4000
                     ctrl_err = error or 0.12 * h
-                out.append((s, c, side, {"cell": h * 0.8, "error": ctrl_err, "safety": 3.0,
+                out.append((s, c, side, {"cell": h * 0.68, "error": ctrl_err, "safety": 3.0,
                                          "sharp_deg": 48.0, "max_triangles": ctrl_tris, "foils": foils.entries,
                                          "root": root}))
     return out

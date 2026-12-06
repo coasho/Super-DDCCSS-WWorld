@@ -3,9 +3,12 @@
 # windows, the cockpit doors' upper and lower panes, the cabin doors' pair
 [paint]
 scheme = "single"
-colours = ["#515638"]
-metal_colour = "#363a3c"
-strut_colour = "#4c5136"
+colours = ["#424429"]
+anti_glare = "#161816"
+anti_glare_x = [-0.24, 0.36]
+anti_glare_y = 0.56
+metal_colour = "#303436"
+strut_colour = "#3e4028"
 windows = "#1c2227"
 windows_from_boxes_only = true
 windows_x = [0.09, 0.96]           # kept for reference; boxes below govern each face cleanly
@@ -28,7 +31,7 @@ region_overrides = [
   { box = [1.02, 3.80, 0.80, 1.40, 0.90, 1.92], ny_min = 0.20, region = "side" },
   { box = [1.05, 13.00, 0.00, 1.40, 0.00, 3.50], nx_max = -0.35, region = "side" },
 ]
-panel_lines = 0.08
+panel_lines = 0.04
 wear = 0.06
 gloss = 0.12
 canopy = "dark"

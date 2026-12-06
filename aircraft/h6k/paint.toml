@@ -2,9 +2,9 @@
 # windows painted (photographs; estimate)
 [paint]
 scheme = "single"
-colours = ["#8f989d"]
-radome = "#7c8488"
-radome_x = 2.9
+colours = ["#a5aeb6"]
+radome = "#22262c"
+radome_x = 2.95
 windows = "#1b2127"
 windows_from_boxes_only = true
 windows_x = [4.22, 5.45]
@@ -18,7 +18,7 @@ region_overrides = [
   { box = [4.08, 5.65, 0.77, 1.35, 0.90, 1.40], ny_min = 0.10, region = "side" },
   { box = [5.70, 36.00, 0.00, 0.95, 0.85, 1.48], nx_max = -0.20, region = "side" },
 ]
-panel_lines = 0.07
+panel_lines = 0.04
 wear = 0.05
-gloss = 0.3
+gloss = 0.30
 front = "forward"

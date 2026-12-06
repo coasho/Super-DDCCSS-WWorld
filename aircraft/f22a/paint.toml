@@ -1,10 +1,14 @@
-# The F-22A's two greys (FS 36170 and FS 36320) in broad patches, with the
-# sheen of its coatings, the gold-tinted canopy
+# USAF F-22A Raptor: symmetric FS 36251 / FS 36176 metallic RAM low-observable camo,
+# lighter FS 36375 LO composite radome & crisp sawtooth RAM edge tapes
 [paint]
 scheme = "camo"
-colours = ["#727b82", "#575f65"]
-scale = 5.0
+symmetric = true
+colours = ["#77818a", "#48515a"]
+scale = 3.4
+radome = "#929ca4"
+radome_x = 2.45
+ram_sawtooth = true
 canopy = "gold"
-panel_lines = 0.05
+panel_lines = 0.03
 wear = 0.03
-gloss = 0.45
+gloss = 0.48

@@ -1,8 +1,11 @@
-# The J-20A's dark silver-grey coating
+# PLAAF J-20A Mighty Dragon operational asymmetric geometric stealth splinter + RAM sawtooth edge bands
 [paint]
-scheme = "single"
-colours = ["#6d767d"]
+scheme = "splinter"
+colours = ["#768089", "#4a535c"]
+scale = 2.6
+splinter_deg = 36.0
+ram_sawtooth = true
 canopy = "gold"
-panel_lines = 0.05
+panel_lines = 0.03
 wear = 0.03
-gloss = 0.5
+gloss = 0.48

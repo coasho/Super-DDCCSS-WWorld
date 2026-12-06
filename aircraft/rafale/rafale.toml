@@ -169,13 +169,13 @@ stations = [
 [[body]]
 name = "tip rail"
 kind = "pod"
-mirror = true
 aero = false
+mirror = true
 stations = [
-  { x = 10.340, y = 5.320, w = 0.000, top = -0.280, bottom = -0.320 },
-  { x = 10.600, y = 5.320, w = 0.200, top = -0.220, bottom = -0.380, n = 2.4 },
-  { x = 12.700, y = 5.320, w = 0.200, top = -0.220, bottom = -0.380, n = 2.4 },
-  { x = 12.940, y = 5.320, w = 0.000, top = -0.280, bottom = -0.320 },
+  { x = 10.34, y = 5.38, w = 0.00, top = -0.26, bottom = -0.34 },
+  { x = 10.65, y = 5.39, w = 0.18, top = -0.22, bottom = -0.38, n = 2.4 },
+  { x = 12.65, y = 5.39, w = 0.18, top = -0.22, bottom = -0.38, n = 2.4 },
+  { x = 12.94, y = 5.38, w = 0.00, top = -0.26, bottom = -0.34 },
 ]
 
 # The fixed refuelling probe on the right of the nose
@@ -361,3 +361,16 @@ aerobatic = "Dassault Aviation: +9 g (fsim/envelope/clean/n_max)"
 [integration]
 version = 2
 mode = "derived"
+
+# Dassault Rafale OSF dual electro-optical / IRST fairing ahead of windscreen
+[[fairing]]
+name = "osf sensor"
+material = "dark"
+after_cavities = true
+fillet = 0.015
+stations = [
+  { x = 1.92, y = 0.0, w = 0.00, top = 0.56, bottom = 0.46 },
+  { x = 2.08, y = 0.0, w = 0.22, top = 0.68, bottom = 0.46, n = 2.2 },
+  { x = 2.34, y = 0.0, w = 0.22, top = 0.68, bottom = 0.46, n = 2.2 },
+  { x = 2.45, y = 0.0, w = 0.00, top = 0.58, bottom = 0.46 },
+]

@@ -1,13 +1,19 @@
-# The MiG-29A's two greys, the lighter one below, the pale radome
+# VVS MiG-29A (9.12) high-contrast gray-green tactical camo over pale blue-gray underside,
+# pale gray-green radome, dark anti-glare nose panel & dielectric vertical fin tips
 [paint]
 scheme = "camo"
-colours = ["#a3abab", "#727f7e"]
-underside = "#b9c4c9"
-boundary = -0.3
-scale = 2.8
-radome = "#d9dcd4"
-radome_x = 1.6
+colours = ["#9fa8a0", "#4f6156"]
+underside = "#b4c3cc"
+boundary = -0.30
+scale = 2.6
+seed = 7
+radome = "#cfd5cd"
+radome_x = 1.65
+anti_glare = "#3a433e"
+anti_glare_x = [1.65, 2.95]
+anti_glare_y = 0.34
+fin_tip = { x_min = 13.4, z_min = 2.22, colour = "#cfd5cd" }
 canopy = "clear"
-panel_lines = 0.10
+panel_lines = 0.07
 wear = 0.06
-gloss = 0.3
+gloss = 0.28

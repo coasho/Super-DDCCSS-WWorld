@@ -1,10 +1,13 @@
-# The F-15C's "Mod Eagle" greys: FS 36176 patches over FS 36251, wrapped all
-# round
+# USAF T.O. 1-1-4 Mod Eagle symmetric scheme: FS 36251 Aggressor Gray base,
+# FS 36176 Dark Gull Gray upper patches & weathered dark dielectric radome
 [paint]
 scheme = "camo"
-colours = ["#8a959c", "#5e6970"]
-scale = 3.5
+symmetric = true
+colours = ["#7e8890", "#4b545d"]
+scale = 4.6
+radome = "#4c555e"
+radome_x = 2.60
 canopy = "clear"
-panel_lines = 0.09
+panel_lines = 0.06
 wear = 0.05
 gloss = 0.25

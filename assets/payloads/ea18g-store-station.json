@@ -74,9 +74,9 @@
       "number": 5,
       "name": "left fuselage",
       "position_m": [
-        -0.3,
-        -1.28,
-        1.28
+        1.55,
+        -1.44,
+        0.78
       ],
       "carriage": "ejector",
       "launcher": "conformal launcher",
@@ -113,9 +113,9 @@
       "number": 7,
       "name": "right fuselage",
       "position_m": [
-        -0.3,
-        1.28,
-        1.28
+        1.55,
+        1.44,
+        0.78
       ],
       "carriage": "ejector",
       "launcher": "conformal launcher",

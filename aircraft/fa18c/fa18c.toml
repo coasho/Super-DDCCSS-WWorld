@@ -105,17 +105,18 @@ stations = [
 [[body]]
 name = "spine"
 kind = "pod"
-aero = false                  # part of the fuselage's top: the tables leave it out
+aero = false                  # broad flattened Hornet aft dorsal deck (never a narrow cylindrical pipe)
 stations = [
-  { x = 6.300, w = 0.000, top = 0.850, bottom = 0.400 },
-  { x = 7.000, w = 1.000, top = 0.920, bottom = 0.350, n = 2.6 },
-  { x = 9.500, w = 1.100, top = 0.880, bottom = 0.300, n = 2.8 },
-  { x = 11.000, w = 1.000, top = 0.780, bottom = 0.300, n = 2.8 },
-  { x = 12.500, w = 0.860, top = 0.660, bottom = 0.250, n = 2.6 },
-  { x = 14.000, w = 0.600, top = 0.480, bottom = 0.200, n = 2.4 },
-  { x = 15.000, w = 0.000, top = 0.380, bottom = 0.200 },
+  { x = 6.300, w = 0.000, top = 0.740, bottom = 0.420 },
+  { x = 7.100, w = 1.180, top = 0.780, bottom = 0.360, n = 3.2 },
+  { x = 9.500, w = 1.480, top = 0.720, bottom = 0.300, n = 3.4 },
+  { x = 11.200, w = 1.440, top = 0.640, bottom = 0.260, n = 3.4 },
+  { x = 12.800, w = 1.240, top = 0.540, bottom = 0.220, n = 3.0 },
+  { x = 14.300, w = 0.920, top = 0.420, bottom = 0.180, n = 2.6 },
+  { x = 15.200, w = 0.000, top = 0.340, bottom = 0.180 },
 ]
 
+# Legacy F/A-18C rounded D-shaped inlets under the LEX
 [[intake]]
 name = "intake"
 mirror = true
@@ -125,10 +126,10 @@ duct = 1.5
 duct_rise = 0.2
 duct_taper = 0.85
 stations = [
-  { x = 6.90, y = 0.980, w = 0.560, top = -0.120, bottom = -0.820, chine = -0.470, n_top = 3.0, n_bottom = 2.4 },
-  { x = 8.30, y = 1.000, w = 0.600, top = -0.120, bottom = -0.900, chine = -0.510, n_top = 3.0, n_bottom = 2.6 },
-  { x = 10.00, y = 0.950, w = 0.560, top = -0.150, bottom = -0.950, n_top = 3.0, n_bottom = 2.8 },
-  { x = 11.50, y = 0.800, w = 0.400, top = -0.200, bottom = -0.880, n = 2.6 },
+  { x = 6.90, y = 0.980, w = 0.560, top = -0.120, bottom = -0.820, chine = -0.460, n_top = 2.0, n_bottom = 2.0 },
+  { x = 8.30, y = 1.000, w = 0.600, top = -0.120, bottom = -0.900, chine = -0.500, n_top = 2.1, n_bottom = 2.1 },
+  { x = 10.00, y = 0.950, w = 0.560, top = -0.150, bottom = -0.950, n_top = 2.3, n_bottom = 2.3 },
+  { x = 11.50, y = 0.800, w = 0.400, top = -0.200, bottom = -0.880, n = 2.4 },
 ]
 
 # A framed windscreen ahead of the bubble
@@ -308,3 +309,27 @@ aerobatic = "US Navy F/A-18 fact sheet: +7.5 g (fsim/envelope/clean/n_max)"
 [integration]
 version = 2
 mode = "derived"
+
+# Wingtip LAU-7 Sidewinder launch rails (anchored into wingtip at y=5.715; visual span ~11.72 m)
+[[fairing]]
+name = "wingtip lau7 rail"
+mirror = true
+fillet = 0.02
+stations = [
+  { x = 10.65, y = 5.74, w = 0.00, top = -0.05, bottom = -0.15 },
+  { x = 10.85, y = 5.755, w = 0.20, top = -0.02, bottom = -0.18, n = 2.6 },
+  { x = 12.85, y = 5.755, w = 0.20, top = -0.02, bottom = -0.18, n = 2.6 },
+  { x = 13.05, y = 5.74, w = 0.00, top = -0.06, bottom = -0.14 },
+]
+
+# Dorsal vertical-tail root strake fairings
+[[fairing]]
+name = "fin root strake"
+mirror = true
+fillet = 0.04
+stations = [
+  { x = 10.80, y = 1.06, w = 0.00, top = 0.48, bottom = 0.36 },
+  { x = 11.45, y = 1.08, w = 0.24, top = 0.68, bottom = 0.36, n = 2.2 },
+  { x = 12.15, y = 1.10, w = 0.26, top = 0.74, bottom = 0.36, n = 2.2 },
+  { x = 12.60, y = 1.10, w = 0.00, top = 0.54, bottom = 0.36 },
+]

@@ -116,6 +116,18 @@ stations = [
   { x = 14.510, w = 0.160, top = 0.520, bottom = 0.340, n = 2.0 },
 ]
 
+# Belly EO/IR & MP-RTIP SAR sensor canoe aft of the nose gear bay
+[[fairing]]
+name = "sensor canoe"
+kind = "pod"
+fillet = 0.05
+stations = [
+  { x = 3.950, w = 0.240, top = -0.680, bottom = -0.860, n = 2.0 },
+  { x = 4.650, w = 0.900, top = -0.620, bottom = -1.040, n = 2.4 },
+  { x = 6.550, w = 0.880, top = -0.580, bottom = -1.020, n = 2.4 },
+  { x = 7.350, w = 0.240, top = -0.540, bottom = -0.760, n = 2.0 },
+]
+
 # The engine's nacelle on the back: its intake 0.96 m wide and 0.97 m tall
 # at the lip (the side view), round the AE3007H's 1.1 m casing, ending at
 # the nozzle between the V-tail's roots
@@ -167,6 +179,7 @@ wheel_diameter = 0.500
 wheel_width = 0.160
 retractable = true
 retract = "forward"
+close_doors_when_down = false
 static_deflection = 0.06
 attach = [3.250, 0.0, -0.400]
 

@@ -6,6 +6,7 @@
 #include "simulation/runtime/world/WorldDamageInternal.h"
 #include "simulation/mission_systems/damage/Debris.h"
 #include "foundation/core/Log.h"
+#include "foundation/core/RunwayCatalog.h"
 #include "foundation/core/Units.h"
 
 #include <algorithm>
@@ -356,16 +357,27 @@ void World::stepGroundContacts(double dt) {
             case ms::damage::SurfaceKind::Soil: surfaceKind = ContactSurfaceKind::UnpavedSoil; break;
             }
         } else {
-            const auto surf = detectImpactSurface(after, &terrainN);
-            if (surf == ms::damage::SurfaceKind::Water) {
-                surfaceKind = ContactSurfaceKind::Water;
-            } else if (surf == ms::damage::SurfaceKind::Rock) {
-                surfaceKind = ContactSurfaceKind::Rock;
-            } else if (terrain_) {
-                const double cosSlope = std::clamp(ms::damage::dot(terrainN, terrainUp), 0.0, 1.0);
-                surfaceKind = (cosSlope < 0.9985) ? ContactSurfaceKind::UnpavedSoil : ContactSurfaceKind::PavedRunway;
+            // Check authoritative RunwayCatalog before coarse DEM slope so paved airport runways
+            // (e.g. coastal KSFO 28R) are never misclassified as dirt/soil by Terrarium tile quantization.
+            core::RunwayFlattenSample rwySample{};
+            const bool onCatalogRunway =
+                core::RunwayCatalog::global().evaluate(after.latitudeRad, after.longitudeRad, rwySample) &&
+                rwySample.primary != nullptr && rwySample.recessWeight > 0.10;
+            if (onCatalogRunway) {
+                surfaceKind = rwySample.primary->paved ? ContactSurfaceKind::PavedRunway
+                                                       : ContactSurfaceKind::UnpavedSoil;
             } else {
-                surfaceKind = ContactSurfaceKind::PavedRunway;
+                const auto surf = detectImpactSurface(after, &terrainN);
+                if (surf == ms::damage::SurfaceKind::Water) {
+                    surfaceKind = ContactSurfaceKind::Water;
+                } else if (surf == ms::damage::SurfaceKind::Rock) {
+                    surfaceKind = ContactSurfaceKind::Rock;
+                } else if (terrain_) {
+                    const double cosSlope = std::clamp(ms::damage::dot(terrainN, terrainUp), 0.0, 1.0);
+                    surfaceKind = (cosSlope < 0.996) ? ContactSurfaceKind::UnpavedSoil : ContactSurfaceKind::PavedRunway;
+                } else {
+                    surfaceKind = ContactSurfaceKind::PavedRunway;
+                }
             }
         }
         gc.surface = surfaceKind;
@@ -566,10 +578,17 @@ void World::stepGroundContacts(double dt) {
                 else brakeCmd = 0.5 * (std::clamp(e->inputs.brakeLeft, 0.0, 1.0) + std::clamp(e->inputs.brakeRight, 0.0, 1.0));
             }
             const double refStaticLoadN = (0.42 * massKg * kG) / static_cast<double>(mainWheelCount);
+            // Authentic hydro-mechanical / digital anti-skid modulation: intact tires under normal-to-heavy
+            // rollout braking (brakeCmd < 0.96) modulate torque just below lockup (~0.82*mu0*Fn) so wheels keep
+            // rolling without continuous locked-tire skidding; full pedal override (>= 0.96) or burst/collapsed
+            // gear bypasses anti-skid and produces sustained locked-wheel rubber skid smoke.
+            const bool bypassAntiSkid = w.tireBurst || w.strutCollapsed || (brakeCmd >= 0.96);
             const double brakeTorqueMaxNm =
                 (w.tireBurst || w.strutCollapsed)
                     ? (w.radiusM * std::max(fnN, refStaticLoadN) * 1.4)
-                    : (brakeCmd * w.radiusM * 1.15 * mu0 * std::max(fnN, refStaticLoadN));
+                    : (bypassAntiSkid
+                           ? (brakeCmd * w.radiusM * 1.15 * mu0 * std::max(fnN, refStaticLoadN))
+                           : (brakeCmd * w.radiusM * 0.82 * mu0 * fnN));
 
             // Sub-step wheel spin ODE and sacrificial rubber contact-patch flash temperature.
             constexpr int kSub = 8;
@@ -600,7 +619,15 @@ void World::stepGroundContacts(double dt) {
                                                                           : (driveTorque >= 0.0 ? 1.0 : -1.0);
                         const double maxStopTorque =
                             std::abs(w.omegaRadS) * w.inertiaKgM2 / std::max(h, 1e-6) + std::abs(driveTorque);
-                        const double appliedBrake = std::min(brakeTorqueMaxNm, maxStopTorque);
+                        double appliedBrake = std::min(brakeTorqueMaxNm, maxStopTorque);
+                        // Active anti-skid releases brake pressure whenever wheel speed approaches slip threshold (~12% slip)
+                        // so normal heavy rollout braking decelerates cleanly without locking up tires in crosswinds.
+                        if (!bypassAntiSkid && vLong > 4.0) {
+                            const double antiSkidFloorOmega = 0.88 * (vLong / w.radiusM);
+                            if (w.omegaRadS <= antiSkidFloorOmega) {
+                                appliedBrake = 0.0;
+                            }
+                        }
                         netTorque = driveTorque - dir * appliedBrake;
                     }
                 }
@@ -611,6 +638,8 @@ void World::stepGroundContacts(double dt) {
                 if (brakeTorqueMaxNm <= 1e-6 &&
                     ((w.omegaRadS - targetOmega) * (nextOmega - targetOmega) < 0.0)) {
                     w.omegaRadS = targetOmega;
+                } else if (!bypassAntiSkid && vLong > 4.0 && w.omegaRadS >= 0.88 * targetOmega && nextOmega < 0.88 * targetOmega) {
+                    w.omegaRadS = 0.88 * targetOmega;
                 } else if (brakeTorqueMaxNm > 0.0 && w.omegaRadS * nextOmega < 0.0) {
                     w.omegaRadS = 0.0;
                 } else {
@@ -634,6 +663,8 @@ void World::stepGroundContacts(double dt) {
             w.peakTreadTempK = std::max(w.peakTreadTempK, w.treadTempK);
 
             // Emit physically grounded tire plumes (dry rubber smoke, wet water spray, or unpaved dust).
+            // Non-rolling contacts (helicopter skids / multirotor legs have rolling_friction > 0.15) never emit tire rubber smoke.
+            const bool hasRubberTire = !(wh.muRolling.valid() && std::isfinite(wh.muRolling.get()) && wh.muRolling.get() > 0.15);
             w.plumeCooldownS += dt;
             if (w.plumeCooldownS >= kPlumeEmitIntervalS) {
                 bool emitPlume = false;
@@ -652,11 +683,14 @@ void World::stepGroundContacts(double dt) {
                     plumeKind = ipc::TirePlumeKindV1::UnpavedDust;
                     plumeMag = std::max(w.slipPowerW, 0.14 * fnN * vGround);
                     plumeParam = vGround;
-                } else if (!w.tireBurst && w.treadTempK >= kTreadSmokeTempK &&
-                           (w.slipPowerW >= 6000.0 || w.treadTempK >= kTreadSmokeTempK + 12.0)) {
+                } else if (hasRubberTire && !w.tireBurst && w.treadTempK >= kTreadSmokeTempK &&
+                           w.slipSpeedMs >= 8.5 && w.slipPowerW >= 40000.0) {
+                    // Real aviation spin-up physics: visible rubber pyrolysis smoke emits ONLY during intense
+                    // touchdown spin-up (~0.25-0.55 s transient as stationary tire matches runway speed), severe
+                    // crab scrub, or locked-wheel emergency braking — ceasing immediately once anti-skid rolling begins.
                     emitPlume = true;
                     plumeKind = ipc::TirePlumeKindV1::DryRubberSmoke;
-                    plumeMag = std::max(w.slipPowerW, 12000.0 * (w.treadTempK - (kTreadSmokeTempK - 5.0)) / 100.0);
+                    plumeMag = w.slipPowerW;
                     plumeParam = w.treadTempK;
                 }
 
@@ -666,9 +700,10 @@ void World::stepGroundContacts(double dt) {
                     ev.positionEcef[0] = wheelPosEcef[static_cast<std::size_t>(i)].x;
                     ev.positionEcef[1] = wheelPosEcef[static_cast<std::size_t>(i)].y;
                     ev.positionEcef[2] = wheelPosEcef[static_cast<std::size_t>(i)].z;
-                    ev.velocityEcef[0] = surfVelEcef.x + vTangEcef.x * 0.25;
-                    ev.velocityEcef[1] = surfVelEcef.y + vTangEcef.y * 0.25;
-                    ev.velocityEcef[2] = surfVelEcef.z + vTangEcef.z * 0.25;
+                    // Pass true ground-relative tangential velocity so GpuParticles sweeps plumes strictly aft behind the tire.
+                    ev.velocityEcef[0] = surfVelEcef.x + vTangEcef.x;
+                    ev.velocityEcef[1] = surfVelEcef.y + vTangEcef.y;
+                    ev.velocityEcef[2] = surfVelEcef.z + vTangEcef.z;
                     ev.dirEcef[0] = static_cast<float>(surfN.x);
                     ev.dirEcef[1] = static_cast<float>(surfN.y);
                     ev.dirEcef[2] = static_cast<float>(surfN.z);

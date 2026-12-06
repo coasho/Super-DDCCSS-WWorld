@@ -134,16 +134,14 @@ stations = [
 [[body]]
 name = "spine"
 kind = "pod"
-aero = false                  # part of the fuselage's top: the tables leave it out
+aero = false
 stations = [
-  { x = 6.900, w = 0.400, top = 0.960, bottom = 0.460, n = 2.4 },
-  { x = 7.600, w = 0.960, top = 1.000, bottom = 0.420, n = 2.6 },
-  { x = 8.800, w = 1.100, top = 0.720, bottom = 0.380, n = 2.8 },
-  { x = 10.000, w = 1.100, top = 0.660, bottom = 0.360, n = 2.8 },
-  { x = 11.800, w = 1.000, top = 0.520, bottom = 0.320, n = 2.8 },
-  { x = 12.800, w = 0.860, top = 0.450, bottom = 0.300, n = 2.6 },
-  { x = 14.500, w = 0.500, top = 0.300, bottom = 0.200, n = 2.4 },
-  { x = 15.300, w = 0.100, top = 0.120, bottom = 0.020, n = 2.0 },   # its end inside the fuselage
+  { x = 6.900, w = 0.000, top = 0.800, bottom = 0.420 },
+  { x = 7.700, w = 1.240, top = 0.840, bottom = 0.340, n = 3.2 },
+  { x = 10.200, w = 1.540, top = 0.780, bottom = 0.260, n = 3.4 },
+  { x = 12.200, w = 1.460, top = 0.680, bottom = 0.220, n = 3.2 },
+  { x = 13.800, w = 1.160, top = 0.540, bottom = 0.160, n = 2.8 },
+  { x = 15.300, w = 0.000, top = 0.360, bottom = 0.100 },
 ]
 
 # The fixed caret intakes under the LEX: the lip plane swept 30 deg (its
@@ -384,3 +382,27 @@ aerobatic = "US Navy F/A-18E/F data: +7.5 g (fsim/envelope/clean/n_max), a fight
 [integration]
 version = 2
 mode = "derived"
+
+# Wingtip AN/ALQ-218 receiver outer antenna fairing (aligns total visual span to Boeing 13.62 m)
+[[fairing]]
+name = "alq218 wingtip receiver"
+mirror = true
+fillet = 0.02
+stations = [
+  { x = 10.40, y = 6.55, w = 0.00, top = -0.02, bottom = -0.22 },
+  { x = 10.90, y = 6.66, w = 0.30, top = 0.04, bottom = -0.28, n = 2.2 },
+  { x = 13.50, y = 6.66, w = 0.30, top = 0.04, bottom = -0.28, n = 2.2 },
+  { x = 13.95, y = 6.55, w = 0.00, top = -0.04, bottom = -0.20 },
+]
+
+# Growler-specific LEX wing-fence / aerodynamic tripper fairing
+[[fairing]]
+name = "growler lex fence"
+mirror = true
+fillet = 0.02
+stations = [
+  { x = 8.40, y = 1.62, w = 0.00, top = 0.22, bottom = 0.02 },
+  { x = 8.65, y = 1.62, w = 0.07, top = 0.26, bottom = 0.02, n = 2.0 },
+  { x = 9.35, y = 1.62, w = 0.07, top = 0.20, bottom = 0.02, n = 2.0 },
+  { x = 9.55, y = 1.62, w = 0.00, top = 0.12, bottom = 0.02 },
+]

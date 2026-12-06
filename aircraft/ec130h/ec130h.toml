@@ -188,6 +188,31 @@ to = [27.600, 2.400, 2.700]
 chord = 0.300
 thickness = 0.100
 
+# Compass Call aft cheek dipole EW antenna blade & dorsal SATCOM canoe
+[[fairing]]
+name = "compass call cheek blade"
+kind = "pod"
+mirror = true
+material = "dark"
+fillet = 0.05
+stations = [
+  { x = 19.350, y = 2.020, w = 0.240, top = 3.550, bottom = 2.950, n = 2.0 },
+  { x = 19.750, y = 2.120, w = 0.300, top = 4.220, bottom = 2.400, n = 2.4 },
+  { x = 21.350, y = 2.080, w = 0.300, top = 4.220, bottom = 2.550, n = 2.4 },
+  { x = 21.800, y = 1.980, w = 0.240, top = 3.550, bottom = 3.050, n = 2.0 },
+]
+
+[[fairing]]
+name = "dorsal satcom"
+kind = "pod"
+fillet = 0.05
+stations = [
+  { x = 7.400, w = 0.220, top = 4.620, bottom = 4.440, n = 2.0 },
+  { x = 8.100, w = 0.920, top = 4.980, bottom = 4.400, n = 2.2 },
+  { x = 10.200, w = 0.920, top = 4.980, bottom = 4.400, n = 2.2 },
+  { x = 10.900, w = 0.220, top = 4.620, bottom = 4.440, n = 2.0 },
+]
+
 [[engine]]
 name = "T56-A-15 inboard"
 type = "turboprop"

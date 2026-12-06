@@ -1,13 +1,13 @@
-# The Growler's tactical greys, as the Super Hornets': FS 36320 above, FS 36375
-# on the sides and belly
+# US Navy EA-18G Growler TPS: FS 36320 Dark Ghost Gray upper, FS 36375 Light Ghost Gray underside,
+# warm fiberglass tan radome, matte black nose anti-glare panel
 [paint]
 scheme = "two-tone"
-colours = ["#7f8990", "#a8b0b6"]
-underside = "#a8b0b6"
+colours = ["#727e88", "#a5afb7"]
+underside = "#a5afb7"
 boundary = 0.0
-radome = "#8b949b"
-radome_x = 1.75
+radome = "#9a9180"
+radome_x = 1.80
 canopy = "clear"
-panel_lines = 0.10
+panel_lines = 0.05
 wear = 0.05
 gloss = 0.25

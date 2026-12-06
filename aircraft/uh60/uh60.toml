@@ -273,11 +273,11 @@ kind = "pod"
 mirror = true
 stations = [
   { x = 6.040, y = 1.194, w = 0.000, top = 5.550, bottom = 5.550 },
-  { x = 6.122, y = 1.194, w = 0.305, top = 5.714, bottom = 5.385, n = 2.4 },
-  { x = 6.843, y = 1.194, w = 0.305, top = 5.797, bottom = 5.282, n = 2.4 },
-  { x = 7.667, y = 1.194, w = 0.305, top = 5.797, bottom = 5.241, n = 2.4 },
-  { x = 8.903, y = 1.194, w = 0.305, top = 5.756, bottom = 5.220, n = 2.4 },
-  { x = 9.727, y = 1.194, w = 0.305, top = 5.611, bottom = 5.241, n = 2.4 },
+  { x = 6.122, y = 1.194, w = 0.260, top = 5.714, bottom = 5.450, n = 2.4 },
+  { x = 6.843, y = 1.194, w = 0.260, top = 5.797, bottom = 5.450, n = 2.4 },
+  { x = 7.667, y = 1.194, w = 0.260, top = 5.797, bottom = 5.450, n = 2.4 },
+  { x = 8.903, y = 1.194, w = 0.260, top = 5.756, bottom = 5.450, n = 2.4 },
+  { x = 9.727, y = 1.194, w = 0.260, top = 5.611, bottom = 5.380, n = 2.4 },
   { x = 10.551, y = 1.194, w = 0.000, top = 5.364, bottom = 5.364 },
 ]
 
@@ -323,7 +323,7 @@ controls = [{ name = "stabilator", channel = "elevator", span = [0.0, 1.0], chor
 # the main landing gear: trailing drag beams from the sponsons to the axles
 [[strut]]
 name = "drag beam"
-from = [6.100, 1.194, 5.330]
+from = [6.100, 1.100, 5.330]
 to = [7.380, 1.194, 5.000]
 chord = 0.10
 thickness = 0.08
@@ -392,6 +392,21 @@ material = "dark"
 a = [10.033, 0.0, 7.340]
 b = [10.033, 0.0, 7.650]
 r = 0.15
+
+# Twin HIRSS (Hover Infrared Suppressor Subsystem) shrouds framing the T700 exhausts
+[[fairing]]
+name = "hirss shroud"
+kind = "pod"
+mirror = true
+material = "dark"
+fillet = 0.025
+after_cavities = true
+stations = [
+  { x = 10.620, y = 1.060, w = 0.180, top = 7.260, bottom = 6.960, n = 2.4 },
+  { x = 10.900, y = 1.140, w = 0.340, top = 7.350, bottom = 6.900, n = 3.2 },
+  { x = 11.520, y = 1.240, w = 0.360, top = 7.360, bottom = 6.910, n = 3.2 },
+  { x = 11.740, y = 1.260, w = 0.220, top = 7.280, bottom = 6.980, n = 2.6 },
+]
 
 [dimensions]
 # the operator's manual's (TM 1-1520-237-10): the model stage checks the model against them

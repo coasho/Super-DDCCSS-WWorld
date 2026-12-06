@@ -725,6 +725,8 @@ TEST_CASE("CarrierVisuals dispatches all 6 US & Chinese carrier classes with fac
     // 3. Build every class static PBR mesh and validate finite vertices & unit normals
     const effects::CarrierGeometry geom{};
     const std::vector<world::CarrierVisuals::ResolvedCarrierIdentity> allClasses{cvn68, cvn76, cvn78, cv16, cv17, cv18};
+    float usnMaxHullLuma = 0.0f;
+    float planMinHullLuma = 1.0f;
     for (const auto& id : allClasses) {
         std::vector<vsg::vec3> pos, norm;
         std::vector<vsg::vec4> mat, col;
@@ -734,13 +736,63 @@ TEST_CASE("CarrierVisuals dispatches all 6 US & Chinese carrier classes with fac
         REQUIRE(norm.size() == pos.size());
         REQUIRE(mat.size() == pos.size());
         REQUIRE(col.size() == pos.size());
+        // Carrier local mesh is NED (+X bow, +Y starboard, +Z DOWN; flight deck at zDeck = -id.deckHeightMslM)
+        // Material vec4 layout is (matId, metallic, roughness, ao).
+        const float zDeck = -static_cast<float>(id.deckHeightMslM);
+        float hullLumaSum = 0.0f;
+        std::size_t hullLumaCount = 0u;
+        std::size_t yellowCraneVerts = 0u;
+        float maxBowXUnderwater = -1e9f;
+        bool dbrAftFace = false, dbrStbdFwdFace = false, dbrPortFwdFace = false;
         for (std::size_t i = 0; i < pos.size(); ++i) {
             REQUIRE(std::isfinite(pos[i].x));
             REQUIRE(std::isfinite(pos[i].y));
             REQUIRE(std::isfinite(pos[i].z));
             CHECK(vsg::length(norm[i]) == Catch::Approx(1.0f).margin(0.05f));
+            // Hull side steel (matId == 1, below flight deck and above waterline, excluding white hull stencils)
+            if (std::abs(mat[i].x - 1.0f) < 0.2f && pos[i].z > zDeck + 1.0f && pos[i].z < -1.0f && col[i].r < 0.72f) {
+                hullLumaSum += (col[i].r + col[i].g + col[i].b) / 3.0f;
+                ++hullLumaCount;
+            }
+            // Bright yellow Tilly crane parked starboard beside island (y near 26.8 m, aft of bow ski-jump)
+            if (pos[i].z < zDeck - 0.8f && pos[i].x < 40.0f && std::abs(pos[i].y - 26.8f) < 5.5f &&
+                col[i].r > 0.85f && col[i].g > 0.65f && col[i].b < 0.22f) {
+                ++yellowCraneVerts;
+            }
+            // Underwater bow region (below sea level z > 1.5f)
+            if (pos[i].z > 1.5f) {
+                maxBowXUnderwater = std::max(maxBowXUnderwater, pos[i].x);
+            }
+            // CVN-78 Dual Band Radar (DBR) 3-face / 6-panel 120-deg AESA arrays (matId == 5 = kMatSpyRadar)
+            if (id.visualClass == VC::FordCvn78 && pos[i].z < zDeck - 18.0f &&
+                std::abs(mat[i].x - 5.0f) < 0.2f) {
+                if (norm[i].x < -0.55f) dbrAftFace = true;
+                if (norm[i].x > 0.25f && norm[i].y > 0.55f) dbrStbdFwdFace = true;
+                if (norm[i].x > 0.25f && norm[i].y < -0.55f) dbrPortFwdFace = true;
+            }
+        }
+        REQUIRE(hullLumaCount > 10u);
+        const float avgHullLuma = hullLumaSum / static_cast<float>(hullLumaCount);
+        if (id.isPlan) {
+            planMinHullLuma = std::min(planMinHullLuma, avgHullLuma);
+            CHECK(yellowCraneVerts == 0u);
+        } else {
+            usnMaxHullLuma = std::max(usnMaxHullLuma, avgHullLuma);
+            CHECK(yellowCraneVerts > 20u);
+        }
+        if (id.visualClass == VC::NimitzCvn68) {
+            CHECK(maxBowXUnderwater < static_cast<float>(0.5 * id.lengthM) + 2.5f);
+        } else if (id.visualClass == VC::NimitzReaganCvn76 ||
+                   id.visualClass == VC::FordCvn78) {
+            CHECK(maxBowXUnderwater > static_cast<float>(0.5 * id.lengthM) + 3.0f);
+        }
+        if (id.visualClass == VC::FordCvn78) {
+            CHECK(dbrAftFace);
+            CHECK(dbrStbdFwdFace);
+            CHECK(dbrPortFwdFace);
         }
     }
+    CHECK(planMinHullLuma > usnMaxHullLuma + 0.05f);
 
     // 4. End-to-end multi-class dispatch, dynamic hull switching, and analytical aircraft shadow casters
     auto options = vsg::Options::create();

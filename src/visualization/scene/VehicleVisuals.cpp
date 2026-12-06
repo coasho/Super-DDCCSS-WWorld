@@ -1329,8 +1329,16 @@ VehicleVisuals::VehicleVisuals(std::size_t count, const Settings& settings, vsg:
         default_.wheelProfiles[j] = prof;
         if (jt.wheel >= 0 && jt.wheel < sim::VehicleState::kMaxWheels) {
             default_.maxOleoTravelM[static_cast<std::size_t>(jt.wheel)] =
-                std::clamp(std::max(0.28, 0.95 * jt.wheelRadius), 0.12, 0.85);
+                std::clamp(0.85 * jt.wheelRadius, 0.025, 0.45);
         }
+    }
+    for (const auto& jt : default_.rig.joints) {
+        if (jt.kind != Joint::Oleo || jt.wheel < 0 || jt.wheel >= sim::VehicleState::kMaxWheels) continue;
+        const vsg::dvec3 t(jt.rest[3][0], jt.rest[3][1], jt.rest[3][2]);
+        const double strutVert = vsg::length(t) / std::max(std::abs(jt.gain), 0.25);
+        const double physLimit = std::clamp(0.36 * strutVert, 0.005, 0.45);
+        auto& slot = default_.maxOleoTravelM[static_cast<std::size_t>(jt.wheel)];
+        slot = std::min(slot, physLimit);
     }
     default_.shape = measure(default_.normal, default_.rig, settings);
     default_.shape.valid = loaded;
@@ -2218,8 +2226,16 @@ const VehicleVisuals::Model& VehicleVisuals::modelFor(const std::string& key) {
                 m.wheelProfiles[j] = prof;
                 if (jt.wheel >= 0 && jt.wheel < sim::VehicleState::kMaxWheels) {
                     m.maxOleoTravelM[static_cast<std::size_t>(jt.wheel)] =
-                        std::clamp(std::max(0.28, 0.95 * jt.wheelRadius), 0.12, 0.85);
+                        std::clamp(0.85 * jt.wheelRadius, 0.025, 0.45);
                 }
+            }
+            for (const auto& jt : m.rig.joints) {
+                if (jt.kind != Joint::Oleo || jt.wheel < 0 || jt.wheel >= sim::VehicleState::kMaxWheels) continue;
+                const vsg::dvec3 t(jt.rest[3][0], jt.rest[3][1], jt.rest[3][2]);
+                const double strutVert = vsg::length(t) / std::max(std::abs(jt.gain), 0.25);
+                const double physLimit = std::clamp(0.36 * strutVert, 0.005, 0.45);
+                auto& slot = m.maxOleoTravelM[static_cast<std::size_t>(jt.wheel)];
+                slot = std::min(slot, physLimit);
             }
             m.shape = measure(m.normal, m.rig, s);
             m.shape.valid = true;

@@ -1,9 +1,9 @@
-# The Crazyflie 2.0: its battery's foil grey (the livery's); the board black, the motor mounts'
-# clear white plastic and the motors' metal are their parts' own
+# The Crazyflie 2.0: dark charcoal-silver LiPo battery pouch over the black
+# 155-vertex PCB X-frame, translucent white motor mounts, and brushed motors
 [paint]
 scheme = "single"
-colours = ["#a7abb0"]
+colours = ["#2c3035"]
 panel_lines = 0.0
-wear = 0.02
-gloss = 0.3
+wear = 0.01
+gloss = 0.38
 seed = 2

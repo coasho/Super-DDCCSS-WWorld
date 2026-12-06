@@ -241,7 +241,7 @@ retractable = true
 retract = "forward"
 wheel_turn = "flat"
 static_deflection = 0.18
-attach = [12.400, 1.600, -0.500]
+attach = [12.400, 1.600, -0.410]
 
 [reference]
 aero_point = [11.426, 0.0, 0.0]    # 0.23 MAC, at the CG

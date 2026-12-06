@@ -171,6 +171,21 @@ stations = [
   { x = 34.770, w = 0.000, top = 6.380, bottom = 6.380 },
 ]
 
+# Signature black AN/APY-2 radar antenna face band wrapping the rotodome chord
+[[fairing]]
+name = "rotodome stripe"
+kind = "pod"
+material = "dark"
+fillet = 0.02
+after_cavities = true
+stations = [
+  { x = 28.920, w = 8.680, top = 7.015, bottom = 5.245, n = 2.0 },
+  { x = 29.057, w = 8.920, top = 7.048, bottom = 5.218, n = 2.0 },
+  { x = 30.200, w = 9.200, top = 7.125, bottom = 5.235, n = 2.0 },
+  { x = 31.343, w = 8.920, top = 7.145, bottom = 5.318, n = 2.0 },
+  { x = 31.480, w = 8.680, top = 7.115, bottom = 5.345, n = 2.0 },
+]
+
 # The fin's dorsal fillet, along the spine into its leading edge
 [[body]]
 name = "dorsal fillet"

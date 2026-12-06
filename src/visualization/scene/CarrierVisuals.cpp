@@ -282,19 +282,12 @@ void main() {
     // Procedural Human-Scale Material Micro-Detail Synthesis
     // ------------------------------------------------------------------------
     if (matId == 0) {
-        // Flight deck nonskid asphalt grain + 3 m x 3 m 5-point-star tie-down padeyes + rubber scuffs!
+        // Authentic MIL-PRF-24667 continuous rolled non-skid epoxy grit + flush tie-down padeyes + rubber scuffs
+        // (zero fabricated 6m x 4m checkerboard tile grids on continuous non-skid coating).
         vec2 xy = v_posLocal.xy;
         float foot = max(length(fwidth(xy)), 0.004);
-        float macroWear = fbm3(xy * 0.032 + vec2(4.1, 9.2));
-        float fineGrit = vnoise(xy * 4.0) * 0.65 + vnoise(xy * 12.0) * 0.35;
-
-        // 6 m x 4 m deck plate welded expansion grid
-        vec2 cell = fract(xy / vec2(6.0, 4.0));
-        float seamX = 1.0 - smoothstep(0.0, max(0.018, foot * 0.25), min(cell.x, 1.0 - cell.x));
-        float seamY = 1.0 - smoothstep(0.0, max(0.022, foot * 0.35), min(cell.y, 1.0 - cell.y));
-        float seamFade = 1.0 - smoothstep(0.18, 0.85, foot);
-        float seam = max(seamX, seamY) * 0.24 * seamFade;
-        float panelTone = (hash12(floor(xy / vec2(6.0, 4.0))) - 0.5) * 0.095;
+        float macroWear = fbm3(xy * 0.028 + vec2(4.1, 9.2));
+        float fineGrit = vnoise(xy * 4.2) * 0.62 + vnoise(xy * 13.5) * 0.38;
 
         // Angled landing strip coordinates for realistic heavy rubber tire touchdown streaks
         vec2 dAng = xy - ubo.angledParams.xy;
@@ -314,49 +307,43 @@ void main() {
 
         // Jet-blast soot darkening aft of bow launch spots/catapults
         float bowBlast = smoothstep(26.0, 58.0, xy.x) * (1.0 - smoothstep(95.0, 145.0, xy.x)) *
-                         (exp(-0.5 * pow((xy.y - 9.0) / 3.0, 2.0)) + exp(-0.5 * pow((xy.y + 6.0) / 3.0, 2.0))) * 0.30;
+                         (exp(-0.5 * pow((xy.y - 9.0) / 3.0, 2.0)) + exp(-0.5 * pow((xy.y + 6.0) / 3.0, 2.0))) * 0.28;
 
-        baseCol *= (0.85 + 0.26 * macroWear + panelTone);
-        baseCol *= mix(1.0, 0.87 + 0.26 * fineGrit, nearDetail);
-        baseCol *= (1.0 - seam);
-        baseCol = mix(baseCol, vec3(0.025, 0.028, 0.032), rubberScuff * 0.76);
+        baseCol *= (0.88 + 0.22 * macroWear);
+        baseCol *= mix(1.0, 0.88 + 0.24 * fineGrit, nearDetail);
+        baseCol = mix(baseCol, vec3(0.025, 0.028, 0.032), rubberScuff * 0.74);
         baseCol *= (1.0 - bowBlast);
-        roughness = clamp(roughness + (fineGrit - 0.5) * 0.14 * nearDetail - rubberScuff * 0.20, 0.40, 0.94);
+        roughness = clamp(roughness + (fineGrit - 0.5) * 0.14 * nearDetail - rubberScuff * 0.18, 0.44, 0.95);
 
-        // 3.0 m x 3.0 m human-scale recessed 5-point-star tie-down padeye grid!
-        float padFade = 1.0 - smoothstep(0.055, 0.26, foot);
+        // 3.0 m x 3.0 m flush recessed 5-point-star tie-down padeye array (subtle close-up scale cue)
+        float padFade = 1.0 - smoothstep(0.040, 0.18, foot);
         if (padFade > 0.01) {
             vec2 padLocal = mod(xy + vec2(1.5), vec2(3.0)) - vec2(1.5);
             float padR = length(padLocal);
-            if (padR < 0.24) {
+            if (padR < 0.20) {
                 float ang = atan(padLocal.y, padLocal.x);
-                float starR = 0.108 + 0.042 * cos(5.0 * ang);
-                float rimMask = smoothstep(0.175, 0.150, padR) * smoothstep(starR - 0.012, starR + 0.014, padR);
-                float holeMask = 1.0 - smoothstep(starR - 0.012, starR + 0.012, padR);
-                baseCol = mix(baseCol, vec3(0.016, 0.018, 0.022), holeMask * 0.88 * padFade);
-                baseCol = mix(baseCol, vec3(0.28, 0.30, 0.33), rimMask * 0.48 * padFade);
-                roughness = mix(roughness, 0.36, rimMask * 0.65 * padFade);
-                ao *= (1.0 - 0.45 * holeMask * padFade);
+                float starR = 0.088 + 0.034 * cos(5.0 * ang);
+                float rimMask = smoothstep(0.145, 0.122, padR) * smoothstep(starR - 0.010, starR + 0.012, padR);
+                float holeMask = 1.0 - smoothstep(starR - 0.010, starR + 0.010, padR);
+                baseCol = mix(baseCol, vec3(0.028, 0.031, 0.036), holeMask * 0.68 * padFade);
+                baseCol = mix(baseCol, vec3(0.22, 0.24, 0.26), rimMask * 0.34 * padFade);
+                roughness = mix(roughness, 0.44, rimMask * 0.55 * padFade);
+                ao *= (1.0 - 0.30 * holeMask * padFade);
             }
         }
 
-        // Subtle analytical micro-normal grit perturbation for sun grazing sparkle
-        float gx = (vnoise(xy * 5.2 + vec2(0.15, 0.0)) - vnoise(xy * 5.2 - vec2(0.15, 0.0))) * 0.14 * nearDetail;
-        float gy = (vnoise(xy * 5.2 + vec2(0.0, 0.15)) - vnoise(xy * 5.2 - vec2(0.0, 0.15))) * 0.14 * nearDetail;
+        // Subtle analytical micro-normal non-skid grit perturbation
+        float gx = (vnoise(xy * 5.6 + vec2(0.15, 0.0)) - vnoise(xy * 5.6 - vec2(0.15, 0.0))) * 0.14 * nearDetail;
+        float gy = (vnoise(xy * 5.6 + vec2(0.0, 0.15)) - vnoise(xy * 5.6 - vec2(0.0, 0.15))) * 0.14 * nearDetail;
         N = normalize(N + vec3(gx, gy, 0.0));
     } else if (matId == 1) {
-        // Naval steel hull, island & sponsons: welded plate strakes + salt weathering + wet waterline
+        // Painted butt-welded naval steel hull & island: smooth painted bulkheads with subtle marine salt weathering
+        // and waterline splash wetness (zero fabricated 9m x 2.4m brick-wall plate grid seams).
         vec2 uvSide = vec2(v_posLocal.x + v_posLocal.y * 0.45, v_posLocal.z);
-        float strakeY = fract(uvSide.y / 2.4);
-        float buttX = fract(uvSide.x / 9.0);
-        float weldH = 1.0 - smoothstep(0.0, 0.03, min(strakeY, 1.0 - strakeY));
-        float weldV = 1.0 - smoothstep(0.0, 0.015, min(buttX, 1.0 - buttX));
-        float plateVar = (hash12(floor(vec2(uvSide.x / 9.0, uvSide.y / 2.4))) - 0.5) * 0.075;
-        float weather = fbm3(uvSide * 0.08 + vec2(1.7, 5.1));
-        float runoff = smoothstep(0.55, 0.85, fbm3(vec2(uvSide.x * 0.45, uvSide.y * 0.05))) * 0.10;
+        float weather = fbm3(uvSide * 0.07 + vec2(1.7, 5.1));
+        float runoff = smoothstep(0.58, 0.88, fbm3(vec2(uvSide.x * 0.40, uvSide.y * 0.045))) * 0.075;
 
-        baseCol *= (0.93 + 0.14 * weather + plateVar - runoff);
-        baseCol *= (1.0 - max(weldH * 0.13, weldV * 0.09) * nearDetail);
+        baseCol *= (0.95 + 0.10 * weather - runoff);
 
         // Waterline splash wetness band (z near 0.0, where ship +z is down)
         float wetBand = smoothstep(-3.2, 0.4, v_posLocal.z);
@@ -1559,14 +1546,14 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
 
     CarrierMeshBuilder b{vertices, normals, matParams, colors};
 
-    // Authentic USN Haze Gray vs PLAN Medium Blue-Grey naval palettes (linear-space PBR)
-    const vsg::vec4 kHullHaze = id.isPlan ? vsg::vec4(0.39f, 0.44f, 0.49f, 1.0f)
-                                          : vsg::vec4(0.35f, 0.39f, 0.43f, 1.0f);
-    const vsg::vec4 kHullSponson = id.isPlan ? vsg::vec4(0.28f, 0.32f, 0.37f, 1.0f)
-                                             : vsg::vec4(0.25f, 0.28f, 0.32f, 1.0f);
-    const vsg::vec4 kIslandHaze = id.isPlan ? vsg::vec4(0.44f, 0.49f, 0.54f, 1.0f)
-                                            : vsg::vec4(0.40f, 0.44f, 0.48f, 1.0f);
-    const vsg::vec4 kMastGrey = id.isPlan ? vsg::vec4(0.35f, 0.39f, 0.44f, 1.0f)
+    // Authentic USN Haze Gray (FS 26270) vs lighter PLAN Naval Light Gray (~FS 36495) linear PBR palettes
+    const vsg::vec4 kHullHaze = id.isPlan ? vsg::vec4(0.47f, 0.50f, 0.53f, 1.0f)
+                                          : vsg::vec4(0.34f, 0.38f, 0.42f, 1.0f);
+    const vsg::vec4 kHullSponson = id.isPlan ? vsg::vec4(0.35f, 0.38f, 0.41f, 1.0f)
+                                             : vsg::vec4(0.24f, 0.27f, 0.31f, 1.0f);
+    const vsg::vec4 kIslandHaze = id.isPlan ? vsg::vec4(0.52f, 0.55f, 0.58f, 1.0f)
+                                            : vsg::vec4(0.39f, 0.43f, 0.47f, 1.0f);
+    const vsg::vec4 kMastGrey = id.isPlan ? vsg::vec4(0.42f, 0.45f, 0.48f, 1.0f)
                                           : vsg::vec4(0.31f, 0.34f, 0.38f, 1.0f);
     const vsg::vec4 kBootRed(0.42f, 0.085f, 0.075f, 1.0f);
     const vsg::vec4 kDeckNonskid = id.isPlan ? vsg::vec4(0.125f, 0.135f, 0.148f, 1.0f)
@@ -1801,14 +1788,16 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
                    vsg::vec3(halfLen, ys, zBowGal), vsg::vec3(halfLen, yp, zBowGal), kHullHaze, mHull);
         b.emitQuad(vsg::vec3(halfLen, yp, zBowGal), vsg::vec3(halfLen, ys, zBowGal),
                    vsg::vec3(halfLen, hbf, zWater + 0.6f), vsg::vec3(halfLen, -hbf, zWater + 0.6f), kHullHaze, mHull);
-        // Clipper flared bow bullnose + submerged bulbous bow (pronounced on CVN-76/77/78 & PLAN)
+        // Clipper flared bow bullnose + submerged bulbous bow (pronounced on CVN-76/77/78 & PLAN; traditional forefoot on CVN-68..75)
         const float stemOut = id.isStobar ? 5.2f : 3.6f;
         b.emitFrustum(halfLen - 0.2f, halfLen + stemOut, -2.0f, 2.0f, zBowTop + 0.35f,
                       halfLen - 0.2f, halfLen + 1.8f, -hbf, hbf, zWater + 0.6f, kHullHaze, mHull);
-        const float bulbLen = (id.visualClass == CarrierVisualClass::NimitzReaganCvn76 ||
-                               id.visualClass == CarrierVisualClass::FordCvn78 || id.isPlan) ? 6.2f : 4.5f;
-        b.emitFrustum(halfLen - 1.0f, halfLen + bulbLen, -2.7f, 2.7f, zWater + 1.2f,
-                      halfLen - 3.0f, halfLen + bulbLen - 1.2f, -3.5f, 3.5f, zKeel - 1.5f, kBootRed, mBoot);
+        if (id.visualClass != CarrierVisualClass::NimitzCvn68) {
+            const float bulbLen = (id.visualClass == CarrierVisualClass::NimitzReaganCvn76 ||
+                                   id.visualClass == CarrierVisualClass::FordCvn78) ? 6.4f : 5.4f;
+            b.emitFrustum(halfLen - 1.0f, halfLen + bulbLen, -2.7f, 2.7f, zWater + 1.2f,
+                          halfLen - 3.0f, halfLen + bulbLen - 1.2f, -3.5f, 3.5f, zKeel - 1.5f, kBootRed, mBoot);
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -2078,13 +2067,19 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
             b.emitBox(mx - 0.18f, mx + 0.18f, 19.55f, 20.8f, zDeck - 18.5f, zDeck - 15.5f, kIslandHaze, mIsland);
         }
 
-        // AN/SPY-6 / DBR Phased-Array Radar Tower + 4 canted octagonal panels (cleanly proud of frustum!)
+        // Dual Band Radar (DBR) Tower: authentic CVN-78 3-face / 6-panel 120-deg layout
+        // (Starboard-Forward, Port-Forward, and Aft facets; each with lower large AN/SPY-4 S-band + upper smaller AN/SPY-3 X-band)
         b.emitFrustum(-88.5f, -68.5f, 24.2f, 32.4f, zDeck - 28.8f,
                       -90.5f, -66.5f, 23.2f, 33.2f, zDeck - 19.6f, kIslandHaze, mIsland);
-        emitAesaPanel(-67.15f, 23.35f, zDeck - 24.4f, +1.0f, -1.0f, 2.20f, 2.20f, true);
-        emitAesaPanel(-67.15f, 33.15f, zDeck - 24.4f, +1.0f, +1.0f, 2.20f, 2.20f, true);
-        emitAesaPanel(-89.85f, 23.35f, zDeck - 24.4f, -1.0f, -1.0f, 2.20f, 2.20f, true);
-        emitAesaPanel(-89.85f, 33.15f, zDeck - 24.4f, -1.0f, +1.0f, 2.20f, 2.20f, true);
+        // Starboard-Forward facet (+60 deg from bow): SPY-4 lower + SPY-3 upper
+        emitAesaPanel(-71.2f, 32.90f, zDeck - 22.8f, +0.50f, +0.866f, 2.15f, 2.15f, true);
+        emitAesaPanel(-71.8f, 32.45f, zDeck - 26.8f, +0.50f, +0.866f, 1.15f, 1.05f, true);
+        // Port-Forward facet (-60 deg from bow): SPY-4 lower + SPY-3 upper
+        emitAesaPanel(-71.2f, 23.50f, zDeck - 22.8f, +0.50f, -0.866f, 2.15f, 2.15f, true);
+        emitAesaPanel(-71.8f, 23.95f, zDeck - 26.8f, +0.50f, -0.866f, 1.15f, 1.05f, true);
+        // Aft facet (180 deg stern): SPY-4 lower + SPY-3 upper
+        emitAesaPanel(-89.8f, 28.25f, zDeck - 22.8f, -1.00f,  0.000f, 2.15f, 2.15f, true);
+        emitAesaPanel(-89.2f, 28.25f, zDeck - 26.8f, -1.00f,  0.000f, 1.15f, 1.05f, true);
 
         // Tapered composite stealth mainmast + yardarms + SATCOM + TACAN
         b.emitFrustum(-80.2f, -76.2f, 27.0f, 29.8f, zDeck - 43.2f,
@@ -2106,11 +2101,11 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
     }
 
     // ------------------------------------------------------------------------
-    // 4. Weapons Sponsons (USN Phalanx/SeaRAM vs PLAN Type 1130 CIWS & HQ-10),
-    //    LSO Glass Booth, Optical Landing Box, Life-Raft Canisters & "Tilly" Crane!
+    // 4. Weapons Sponsons (USN Phalanx + RIM-116 RAM + Mk 29 ESSM vs PLAN Type 1130 CIWS + HQ-10),
+    //    LSO Glass Booth, Optical Landing Box, Life-Raft Canisters & Shipboard Crash Crane
     // ------------------------------------------------------------------------
     if (id.isPlan) {
-        // PLAN Type 1130 30mm 11-barrel CIWS turrets + HQ-10 18-cell box missile launchers
+        // PLAN Type 1130 30mm 11-barrel CIWS turrets + HQ-10 18/24-cell box missile launchers
         auto emitType1130 = [&](float sx, float sy, bool starboard) {
             const float out = starboard ? 1.0f : -1.0f;
             const float zBase = static_cast<float>(deckSurfaceZLocal(id, sx, sy)) + 1.8f;
@@ -2130,16 +2125,33 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
             b.emitBox(sx - 3.6f, sx + 3.6f, std::min(sy, sy + out * 5.0f), std::max(sy, sy + out * 5.0f),
                       zBase, zBase + 2.6f, kHullHaze, mHull);
             const float cy = sy + out * 2.8f;
-            // Pedestal + tilted 18-cell rectangular HQ-10 missile launcher box
+            // Pedestal + tilted 18/24-cell rectangular HQ-10 missile launcher box
             b.emitOctCylinder(sx, cy, 0.75f, 0.90f, zBase - 1.1f, zBase, 8, kCatwalkSteel, mDarkSteel);
             b.emitFrustum(sx - 1.4f, sx + 1.4f, cy - 0.95f, cy + 0.95f, zBase - 2.6f,
                           sx - 1.1f, sx + 1.1f, cy - 0.85f, cy + 0.85f, zBase - 1.1f, kIslandHaze, mIsland);
         };
-        emitType1130(halfLen - 48.0f,  +24.5f, true);
-        emitHq10(halfLen - 58.0f,     -25.0f, false);
-        emitType1130(-halfLen + 22.0f, -29.0f, false);
-        emitHq10(-halfLen + 18.0f,     +27.5f, true);
+        if (id.visualClass == CarrierVisualClass::Type003FujianCv18) {
+            // Type 003 Fujian (CV-18): 4x Type 1130 CIWS + 4x HQ-10 on four staggered stealth hull sponsons
+            emitType1130(halfLen - 54.0f,  +27.0f, true);   // Fwd-Stbd
+            emitHq10(halfLen - 64.0f,      +29.5f, true);   // Fwd-Stbd paired
+            emitType1130(halfLen - 62.0f,  -28.5f, false);  // Fwd-Port
+            emitHq10(halfLen - 72.0f,      -31.0f, false);  // Fwd-Port paired
+            emitType1130(-halfLen + 20.0f, -29.0f, false);  // Aft-Port
+            emitHq10(-halfLen + 30.0f,     -31.0f, false);  // Aft-Port paired
+            emitType1130(-halfLen + 18.0f, +28.5f, true);   // Aft-Stbd
+            emitHq10(-halfLen + 28.0f,     +30.5f, true);   // Aft-Stbd paired
+        } else {
+            // Type 001 Liaoning (CV-16) & Type 002 Shandong (CV-17):
+            // 3x Type 1130 CIWS + 3x HQ-10 paired on Stern, Port, and Starboard sponsons (ZERO bow mounts!)
+            emitType1130(+10.0f,           +33.0f, true);   // Starboard mid sponson
+            emitHq10(-2.0f,                +33.0f, true);   // Starboard paired HQ-10
+            emitType1130(-18.0f,           -41.0f, false);  // Port mid sponson
+            emitHq10(-30.0f,               -41.0f, false);  // Port paired HQ-10
+            emitType1130(-halfLen + 12.0f, -26.5f, false);  // Stern port-quarter sponson
+            emitHq10(-halfLen + 12.0f,     +26.5f, true);   // Stern stbd-quarter sponson
+        }
     } else {
+        // USN Nimitz/Ford layered defense: Mk 15 Phalanx CIWS + 2x Mk 49 RIM-116 RAM + 2x Mk 29 ESSM
         auto emitCiwsSponson = [&](float sx, float sy, bool starboard) {
             const float out = starboard ? 1.0f : -1.0f;
             b.emitBox(sx - 3.6f, sx + 3.6f, std::min(sy, sy + out * 5.2f), std::max(sy, sy + out * 5.2f),
@@ -2149,9 +2161,38 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
             b.emitOctCylinder(sx, cy, 0.15f, 0.72f, zDeck - 2.0f, zDeck - 1.2f, 8, kRadomeWhite, mRadome);
             b.emitBox(sx - 0.35f, sx + 0.35f, cy - 1.2f, cy + 1.2f, zDeck + 0.2f, zDeck + 1.4f, kCatwalkSteel, mDarkSteel);
         };
-        emitCiwsSponson(halfLen - 54.0f, +27.5f, true);
-        emitCiwsSponson(-halfLen + 28.0f, -31.0f, false);
-        emitCiwsSponson(-halfLen + 18.0f, +29.8f, true);
+        auto emitRamLauncher = [&](float sx, float sy, bool starboard) {
+            // Mk 49 21-cell RIM-116 Rolling Airframe Missile box launcher
+            const float out = starboard ? 1.0f : -1.0f;
+            b.emitBox(sx - 3.8f, sx + 3.8f, std::min(sy, sy + out * 5.4f), std::max(sy, sy + out * 5.4f),
+                      zDeck + 1.8f, zDeck + 4.4f, kHullHaze, mHull);
+            const float cy = sy + out * 3.0f;
+            b.emitOctCylinder(sx, cy, 0.75f, 0.90f, zDeck + 0.4f, zDeck + 1.8f, 8, kCatwalkSteel, mDarkSteel);
+            b.emitFrustum(sx - 1.55f, sx + 1.55f, cy - 0.95f, cy + 0.95f, zDeck - 1.35f,
+                          sx - 1.35f, sx + 1.35f, cy - 0.85f, cy + 0.85f, zDeck + 0.4f, kIslandHaze, mIsland);
+        };
+        auto emitEssmLauncher = [&](float sx, float sy, bool starboard) {
+            // Mk 29 8-cell Evolved Sea Sparrow Missile (ESSM) armored box launcher
+            const float out = starboard ? 1.0f : -1.0f;
+            b.emitBox(sx - 4.4f, sx + 4.4f, std::min(sy, sy + out * 5.8f), std::max(sy, sy + out * 5.8f),
+                      zDeck + 2.0f, zDeck + 4.8f, kHullHaze, mHull);
+            const float cy = sy + out * 3.3f;
+            b.emitOctCylinder(sx, cy, 0.95f, 1.15f, zDeck + 0.4f, zDeck + 2.0f, 8, kCatwalkSteel, mDarkSteel);
+            b.emitFrustum(sx - 2.10f, sx + 2.10f, cy - 1.25f, cy + 1.25f, zDeck - 1.75f,
+                          sx - 1.80f, sx + 1.80f, cy - 1.10f, cy + 1.10f, zDeck + 0.4f, kHullHaze, mHull);
+        };
+        // Opposing diagonal Phalanx CIWS
+        emitCiwsSponson(halfLen - 54.0f, +27.5f, true);    // Fwd-Stbd
+        emitCiwsSponson(-halfLen + 28.0f, -31.0f, false);  // Aft-Port
+        if (id.visualClass == CarrierVisualClass::NimitzCvn68) {
+            emitCiwsSponson(-halfLen + 18.0f, +29.8f, true); // Additional Aft-Stbd CIWS on early Nimitz
+        }
+        // 2x Mk 49 RIM-116 RAM (Fwd-Port & Aft-Stbd)
+        emitRamLauncher(halfLen - 64.0f, -28.0f, false);
+        emitRamLauncher(-halfLen + 30.0f, +30.0f, true);
+        // 2x Mk 29 ESSM (Fwd-Stbd & Aft-Port)
+        emitEssmLauncher(halfLen - 42.0f, +25.0f, true);
+        emitEssmLauncher(-halfLen + 14.0f, -29.0f, false);
     }
 
     // Port-Aft LSO Platform with armored glass windbreak booth + deck status housing
@@ -2199,15 +2240,16 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
         }
     }
 
-    // Iconic "Tilly" Aircraft Crash & Salvage Crane parked beside the Island (unmistakable 4.2 m vehicle scale anchor!)
+    // Deck Crash & Salvage Crane beside the Island (USN yellow A/S 32A-35 "Tilly" vs PLAN off-white/light-gray crane)
     {
         const float tx = (id.visualClass == CarrierVisualClass::FordCvn78) ? (lay.x1 + 9.0f) : (lay.x0 - 11.0f);
         const float ty = 26.8f;
-        // Heavy yellow industrial chassis & rear counterweight
-        b.emitBox(tx - 4.2f, tx + 3.6f, ty - 1.75f, ty + 1.75f, zDeck - 1.85f, zDeck - 0.55f, kYellowMark, mSteel);
-        b.emitBox(tx - 4.8f, tx - 2.6f, ty - 1.85f, ty + 1.85f, zDeck - 2.65f, zDeck - 0.65f, kRedMark, mMark);
+        const vsg::vec4 craneBody = id.isPlan ? vsg::vec4(0.80f, 0.82f, 0.84f, 1.0f) : kYellowMark;
+        const vsg::vec4 craneAccent = id.isPlan ? vsg::vec4(0.24f, 0.27f, 0.30f, 1.0f) : kRedMark;
+        b.emitBox(tx - 4.2f, tx + 3.6f, ty - 1.75f, ty + 1.75f, zDeck - 1.85f, zDeck - 0.55f, craneBody, mSteel);
+        b.emitBox(tx - 4.8f, tx - 2.6f, ty - 1.85f, ty + 1.85f, zDeck - 2.65f, zDeck - 0.65f, craneAccent, mMark);
         // Glazed operator cab (forward starboard)
-        b.emitBox(tx + 0.8f, tx + 3.2f, ty - 1.45f, ty + 0.35f, zDeck - 3.35f, zDeck - 1.85f, kYellowMark, mSteel);
+        b.emitBox(tx + 0.8f, tx + 3.2f, ty - 1.45f, ty + 0.35f, zDeck - 3.35f, zDeck - 1.85f, craneBody, mSteel);
         b.emitBox(tx + 1.0f, tx + 3.3f, ty - 1.50f, ty + 0.40f, zDeck - 3.20f, zDeck - 2.15f, kBridgeGlass, mGlass);
         // 4 Oversized black rubber crane wheels contacting deck cleanly
         for (float wx : {tx - 2.6f, tx + 2.2f}) {
@@ -2219,10 +2261,10 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
         // Raised articulated telescoping salvage crane boom + hook block
         const vsg::vec3 boomBase(tx - 2.0f, ty, zDeck - 2.4f);
         const vsg::vec3 boomTip(tx + 6.8f, ty - 1.2f, zDeck - 7.8f);
-        b.emitRod(boomBase, boomTip, 0.42f, kYellowMark, mSteel);
+        b.emitRod(boomBase, boomTip, 0.42f, craneBody, mSteel);
         b.emitRod(boomBase + vsg::vec3(1.2f, 0.0f, 0.6f), (boomBase + boomTip) * 0.5f, 0.16f, kSteelBright, mSteel);
         b.emitBox(boomTip.x - 0.4f, boomTip.x + 0.4f, boomTip.y - 0.35f, boomTip.y + 0.35f,
-                  boomTip.z + 0.2f, boomTip.z + 1.4f, kRedMark, mMark);
+                  boomTip.z + 0.2f, boomTip.z + 1.4f, craneAccent, mMark);
     }
 
     // Bow ICCS Catapult Control Station (hydraulically retracted flush into flight deck during active bow launch
@@ -2393,7 +2435,12 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
             const vsg::vec3 fwd(ch, sh, 0.0f);
             const vsg::vec3 rgt(-sh, ch, 0.0f);
             const vsg::vec3 p0(cat.startX, cat.startY, zDeck - kLift);
-            const vsg::vec3 p1 = p0 + fwd * cat.strokeM;
+            // Satellite imagery (CSIS/TWZ) measures Type 003 Fujian EMALS deck troughs at ~108 m
+            // (including water-brake/retraction runout beyond the 96 m active power stroke).
+            const float troughLen = (id.visualClass == CarrierVisualClass::Type003FujianCv18)
+                ? std::min(108.0f, std::max(cat.strokeM, (halfLen - 2.0f - cat.startX) / std::max(ch, 0.5f)))
+                : cat.strokeM;
+            const vsg::vec3 p1 = p0 + fwd * troughLen;
 
             b.emitQuadExplicitNormal(p0 - rgt * 0.56f, p0 + rgt * 0.56f, p1 + rgt * 0.56f, p1 - rgt * 0.56f, up, kSteelBright, mSteel);
             b.emitQuadExplicitNormal(p0 - rgt * 0.14f + up * 0.01f, p0 + rgt * 0.14f + up * 0.01f,
@@ -2403,9 +2450,9 @@ CarrierVisuals::MeshStats CarrierVisuals::buildDetailedCarrierMeshForClass(
 
             // PLAN Fujian also paints crisp red/white safety tramlines outside its 3 EMALS tracks
             if (id.isPlan) {
-                for (float s = 4.0f; s < cat.strokeM - 4.0f; s += 8.0f) {
+                for (float s = 4.0f; s < troughLen - 4.0f; s += 8.0f) {
                     const vsg::vec3 da = p0 + fwd * s;
-                    const vsg::vec3 db = p0 + fwd * std::min(s + 4.0f, cat.strokeM);
+                    const vsg::vec3 db = p0 + fwd * std::min(s + 4.0f, troughLen);
                     b.emitQuadExplicitNormal(da + rgt * 2.55f, da + rgt * 2.82f, db + rgt * 2.82f, db + rgt * 2.55f, up, kRedMark, mMark);
                     b.emitQuadExplicitNormal(da - rgt * 2.82f, da - rgt * 2.55f, db - rgt * 2.55f, db - rgt * 2.82f, up, kRedMark, mMark);
                 }

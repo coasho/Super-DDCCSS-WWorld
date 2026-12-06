@@ -1,8 +1,12 @@
-# The Rafale C's dark blue-grey
+# French Air Force Rafale C: Celomer 1620 satin medium blue-gray, darker matte dielectric radome,
+# dark charcoal SPECTRA fin-tip cap & gold radar-shielding canopy
 [paint]
 scheme = "single"
-colours = ["#6e7880"]
+colours = ["#76808a"]
+radome = "#5c656e"
+radome_x = 1.70
+fin_tip = { x_min = 13.0, z_min = 2.45, colour = "#3a4047" }
 canopy = "gold"
-panel_lines = 0.08
+panel_lines = 0.04
 wear = 0.04
 gloss = 0.35

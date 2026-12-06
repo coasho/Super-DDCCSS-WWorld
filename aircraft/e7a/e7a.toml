@@ -220,6 +220,18 @@ stations = [
   { x = 23.700, w = 0.240, top = 2.560, bottom = 2.280, n = 2.0 },
 ]
 
+# Forward ventral EWSP/SATCOM radome canoe aft of the nose gear bay
+[[fairing]]
+name = "ventral ewsp canoe"
+kind = "pod"
+fillet = 0.05
+stations = [
+  { x = 5.450, w = 0.240, top = -1.960, bottom = -2.120, n = 2.0 },
+  { x = 6.150, w = 0.880, top = -1.860, bottom = -2.380, n = 2.2 },
+  { x = 8.050, w = 0.880, top = -1.820, bottom = -2.360, n = 2.2 },
+  { x = 8.850, w = 0.240, top = -1.920, bottom = -2.100, n = 2.0 },
+]
+
 # The electronic support measures pods in place of the winglets
 [[body]]
 name = "ESM pod"

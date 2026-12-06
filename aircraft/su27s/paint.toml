@@ -1,14 +1,15 @@
-# The Su-27S's air-superiority blues: darker blue-grey patches over a light
-# blue-grey, pale blue below, the off-white radome
+# Russian VKS Su-27S Flanker-B 3-tone Haze Blue camouflage (FS 35550/35450/35526),
+# pale greenish-gray Russian dielectric radome & white dielectric vertical fin tips
 [paint]
 scheme = "camo"
-colours = ["#9fb0bb", "#62798b"]
-underside = "#bccad3"
+colours = ["#95bbd0", "#618ba6", "#3e5b73"]
+underside = "#a5c8dc"
 boundary = -0.35
-scale = 3.0
-radome = "#dfe2dc"
-radome_x = 2.0
+scale = 3.8
+radome = "#cdd6cc"
+radome_x = 2.05
+fin_tip = { x_min = 16.5, z_min = 3.35, colour = "#e5e8e3" }
 canopy = "clear"
-panel_lines = 0.10
-wear = 0.06
-gloss = 0.3
+panel_lines = 0.06
+wear = 0.05
+gloss = 0.30

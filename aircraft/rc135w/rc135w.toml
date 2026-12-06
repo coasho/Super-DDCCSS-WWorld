@@ -168,6 +168,44 @@ stations = [
   { x = 12.200, y = 1.450, w = 0.100, top = 1.300, bottom = 0.300, n = 2.0 },
 ]
 
+# Dorsal SATCOM radome canoe & ventral SIGINT blade antenna array (Rivet Joint)
+[[fairing]]
+name = "dorsal satcom"
+kind = "pod"
+fillet = 0.08
+stations = [
+  { x = 13.800, w = 0.240, top = 3.440, bottom = 3.220, n = 2.0 },
+  { x = 15.000, w = 1.080, top = 3.920, bottom = 3.180, n = 2.2 },
+  { x = 19.600, w = 1.080, top = 3.920, bottom = 3.180, n = 2.2 },
+  { x = 20.800, w = 0.240, top = 3.440, bottom = 3.220, n = 2.0 },
+]
+
+[[fairing]]
+name = "sigint blade fwd"
+kind = "pod"
+material = "dark"
+fillet = 0.02
+after_cavities = true
+stations = [
+  { x = 11.000, w = 0.080, top = -0.780, bottom = -0.960, n = 2.0 },
+  { x = 11.450, w = 0.120, top = -0.780, bottom = -1.520, n = 2.2 },
+  { x = 12.550, w = 0.120, top = -0.780, bottom = -1.520, n = 2.2 },
+  { x = 13.000, w = 0.080, top = -0.780, bottom = -0.960, n = 2.0 },
+]
+
+[[fairing]]
+name = "sigint blade mid"
+kind = "pod"
+material = "dark"
+fillet = 0.02
+after_cavities = true
+stations = [
+  { x = 23.600, w = 0.080, top = -0.760, bottom = -0.940, n = 2.0 },
+  { x = 24.050, w = 0.120, top = -0.760, bottom = -1.480, n = 2.2 },
+  { x = 25.150, w = 0.120, top = -0.700, bottom = -1.420, n = 2.2 },
+  { x = 25.600, w = 0.080, top = -0.680, bottom = -0.880, n = 2.0 },
+]
+
 # The F108 nacelles: short fan cowls 2.0 m across (the 1.73 m fan inside),
 # each hung ahead of the wing's leading edge with its fan exit just ahead of
 # it, the core cowl under the wing (photographs, scaled by the fuselage's

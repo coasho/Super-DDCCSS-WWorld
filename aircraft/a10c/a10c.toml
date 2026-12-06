@@ -168,6 +168,19 @@ stations = [
   { x = 2.100, y = 0.400, w = 0.060, top = -0.380, bottom = -0.500, n = 2.0 },
 ]
 
+# Drooped Hoerner outer wingtip caps completing the published 17.53 m span
+[[fairing]]
+name = "hoerner wingtip"
+kind = "pod"
+mirror = true
+fillet = 0.025
+stations = [
+  { x = 7.900, y = 8.640, w = 0.160, top = 0.560, bottom = 0.440, n = 2.2 },
+  { x = 8.350, y = 8.695, w = 0.140, top = 0.540, bottom = 0.360, n = 2.2 },
+  { x = 9.150, y = 8.695, w = 0.140, top = 0.510, bottom = 0.360, n = 2.2 },
+  { x = 9.580, y = 8.650, w = 0.080, top = 0.470, bottom = 0.400, n = 2.0 },
+]
+
 # The canopy: a bubble on a bulletproof windscreen, its frame the arch at the
 # windscreen's back (three-view)
 [[body]]
@@ -308,6 +321,7 @@ wheel_diameter = 0.610
 wheel_width = 0.195
 retractable = true
 retract = "forward"
+close_doors_when_down = false
 static_deflection = 0.09
 attach = [3.600, 0.220, -0.350]
 

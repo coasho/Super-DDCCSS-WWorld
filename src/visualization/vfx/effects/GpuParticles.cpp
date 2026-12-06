@@ -762,60 +762,81 @@ void GpuParticles::update(const ipc::CombatVfxFrameV1* vfxFrame, const ipc::Debr
                 }
             } else if (kind == ipc::CombatVfxEventKindV1::TireFrictionPlume) {
                 const auto plumeKind = static_cast<ipc::TirePlumeKindV1>(ev.flags);
-                const vsg::dvec3 uAx = orthoVec(dir);
-                const vsg::dvec3 vAx = vsg::cross(dir, uAx);
+                // Decompose runway/deck tangent plane into forward travel axis (eFwd) and lateral wake axis (eSide)
+                // so tire smoke / spray / dust strictly sweep AFT from the rear-bottom contact patch (zero forward blast).
+                const vsg::dvec3 vTang = vel - dir * vsg::dot(vel, dir);
+                const double vTangLen = vsg::length(vTang);
+                const vsg::dvec3 eFwd = (vTangLen > 0.5) ? (vTang / vTangLen) : orthoVec(dir);
+                const vsg::dvec3 eSide = vsg::normalize(vsg::cross(dir, eFwd));
                 const float powerKw = std::max(ev.magnitude * 1e-3f, 1.0f);
-                const float pScale = std::clamp(std::log10(powerKw + 1.0f) / 2.4f, 0.25f, 1.45f);
+                const float pScale = std::clamp(std::log10(powerKw + 1.0f) / 3.0f, 0.22f, 1.25f);
+
+                // Continuous ground-track sweep length across the ~60 ms event interval so fast aircraft
+                // (50-90 m/s) emit seamless aerodynamic wake streaks instead of discrete spaced polka-dot puffs.
+                const double sweepLen = std::clamp(vTangLen * 0.068, 0.35, 6.2);
 
                 if (plumeKind == ipc::TirePlumeKindV1::WetWaterSpray) {
+                    // Low aft-swept rooster-tail water spray behind high-speed rolling tires (pulled back down by gravity).
                     const float wet = std::clamp(ev.param, 0.25f, 1.0f);
-                    const int nSpray = std::clamp(static_cast<int>(6.0f + 10.0f * pScale * wet), 5, 18);
+                    const int nSpray = std::clamp(static_cast<int>(10.0f + 12.0f * pScale * wet), 8, 22);
                     for (int i = 0; i < nSpray; ++i) {
-                        const double ang = 6.2831853 * static_cast<double>(nextRand());
-                        const double lat = (2.5 + 7.5 * static_cast<double>(pScale)) * static_cast<double>(nextRand());
-                        const double upSpd = (3.5 + 10.5 * static_cast<double>(pScale)) * (0.5 + 0.5 * static_cast<double>(nextRand()));
-                        const vsg::dvec3 pVel = vel * (0.35 + 0.35 * static_cast<double>(nextRand())) +
-                                                dir * upSpd + (uAx * std::cos(ang) + vAx * std::sin(ang)) * lat;
+                        const double u = (static_cast<double>(i) + static_cast<double>(nextRand())) / static_cast<double>(nSpray);
+                        const double sideSign = (nextRand() < 0.5f) ? -1.0 : 1.0;
+                        const double lat = sideSign * (0.45 + 1.85 * static_cast<double>(pScale)) * (0.20 + 0.80 * static_cast<double>(nextRand()));
+                        const double upSpd = (0.55 + 1.65 * static_cast<double>(pScale)) * (0.35 + 0.65 * static_cast<double>(nextRand()));
+                        const double fwdCarry = (0.14 + 0.22 * static_cast<double>(nextRand()));
+                        const vsg::dvec3 pVel = vel * fwdCarry + dir * upSpd + eSide * lat;
                         const bool mist = (i % 3 == 0);
-                        queueParticle(pos + dir * (0.18 + 0.30 * static_cast<double>(nextRand())), pVel,
-                                      mist ? (1.0f + 1.1f * nextRand()) : (0.55f + 0.75f * nextRand()),
+                        const vsg::dvec3 spawnPos = pos - eFwd * (0.10 + u * sweepLen) +
+                                                    eSide * (sideSign * (0.04 + 0.14 * u + 0.10 * static_cast<double>(nextRand()))) +
+                                                    dir * (0.04 + 0.14 * u + 0.10 * static_cast<double>(nextRand()));
+                        queueParticle(spawnPos, pVel,
+                                      mist ? (0.80f + 0.65f * nextRand()) : (0.45f + 0.45f * nextRand()),
                                       vsg::vec3(0.88f, 0.93f, 0.98f),
-                                      (mist ? 0.85f : 0.36f) * (0.7f + 0.6f * pScale) + 0.25f * nextRand(),
-                                      mist ? 5.0f : 4.0f, mist ? 2.4f : 1.6f, mist ? 1.0f : 0.0f);
+                                      (mist ? 0.38f : 0.18f) * (0.68f + 0.52f * pScale) + 0.08f * nextRand(),
+                                      5.0f, mist ? 2.2f : 1.6f, 0.16f);
                     }
-                    particleIdleUntil_ = std::max(particleIdleUntil_, clock + 2.4);
+                    particleIdleUntil_ = std::max(particleIdleUntil_, clock + 1.8);
                 } else if (plumeKind == ipc::TirePlumeKindV1::UnpavedDust) {
-                    const int nDust = std::clamp(static_cast<int>(5.0f + 8.0f * pScale), 4, 14);
+                    // Continuous low ground-hugging dry-soil dust trail behind tires on genuine unpaved strips.
+                    const int nDust = std::clamp(static_cast<int>(10.0f + 10.0f * pScale), 8, 20);
                     for (int i = 0; i < nDust; ++i) {
-                        const double ang = 6.2831853 * static_cast<double>(nextRand());
-                        const double lat = (2.2 + 6.5 * static_cast<double>(pScale)) * static_cast<double>(nextRand());
-                        const double upSpd = (1.8 + 5.2 * static_cast<double>(pScale)) * (0.4 + 0.6 * static_cast<double>(nextRand()));
-                        const vsg::dvec3 pVel = vel * (0.20 + 0.25 * static_cast<double>(nextRand())) +
-                                                dir * upSpd + (uAx * std::cos(ang) + vAx * std::sin(ang)) * lat;
-                        const bool veil = (i % 2 == 0);
-                        queueParticle(pos + dir * (0.20 + 0.25 * static_cast<double>(nextRand())), pVel,
-                                      1.4f + 1.6f * nextRand(), vsg::vec3(0.58f, 0.48f, 0.36f),
-                                      (veil ? 0.95f : 0.55f) * (0.7f + 0.6f * pScale) + 0.30f * nextRand(),
-                                      veil ? 5.0f : 4.0f, 2.2f + 0.8f * nextRand(), veil ? 1.0f : 0.0f);
+                        const double u = (static_cast<double>(i) + static_cast<double>(nextRand())) / static_cast<double>(nDust);
+                        const double sideSign = (nextRand() < 0.5f) ? -1.0 : 1.0;
+                        const double lat = sideSign * (0.45 + 1.55 * static_cast<double>(pScale)) * (0.20 + 0.80 * static_cast<double>(nextRand()));
+                        const double upSpd = (0.25 + 0.85 * static_cast<double>(pScale)) * (0.30 + 0.70 * static_cast<double>(nextRand()));
+                        const double fwdCarry = (0.06 + 0.14 * static_cast<double>(nextRand()));
+                        const vsg::dvec3 pVel = vel * fwdCarry + dir * upSpd + eSide * lat;
+                        const vsg::dvec3 spawnPos = pos - eFwd * (0.10 + u * sweepLen) +
+                                                    eSide * (sideSign * (0.05 + 0.16 * u + 0.12 * static_cast<double>(nextRand()))) +
+                                                    dir * (0.05 + 0.12 * u + 0.10 * static_cast<double>(nextRand()));
+                        queueParticle(spawnPos, pVel,
+                                      1.45f + 1.15f * nextRand(), vsg::vec3(0.60f, 0.52f, 0.41f),
+                                      (0.28f + 0.22f * pScale) + 0.10f * nextRand(),
+                                      5.0f, 2.0f + 0.8f * nextRand(), 0.46f);
                     }
-                    particleIdleUntil_ = std::max(particleIdleUntil_, clock + 3.5);
+                    particleIdleUntil_ = std::max(particleIdleUntil_, clock + 3.0);
                 } else {
-                    // DryRubberSmoke: dense white-grey tire spin-up / skid rubber pyrolysis smoke puffs.
-                    const int nSmoke = std::clamp(static_cast<int>(5.0f + 10.0f * pScale), 5, 16);
+                    // DryRubberSmoke: seamless ground-hugging wispy blue-white rubber vapor ribbon sweeping aft from
+                    // the rear tire contact patch across the swept track segment, curling gently in the wake & crosswind.
+                    const int nSmoke = std::clamp(static_cast<int>(12.0f + 12.0f * pScale), 12, 24);
                     for (int i = 0; i < nSmoke; ++i) {
-                        const double ang = 6.2831853 * static_cast<double>(nextRand());
-                        const double lat = (1.4 + 4.8 * static_cast<double>(pScale)) * static_cast<double>(nextRand());
-                        const double upSpd = (1.1 + 3.6 * static_cast<double>(pScale)) * (0.4 + 0.6 * static_cast<double>(nextRand()));
-                        const vsg::dvec3 pVel = vel * (0.15 + 0.25 * static_cast<double>(nextRand())) +
-                                                dir * upSpd + (uAx * std::cos(ang) + vAx * std::sin(ang)) * lat;
-                        const bool softVeil = (i % 3 == 0);
-                        const float tint = 0.80f + 0.12f * nextRand();
-                        queueParticle(pos + dir * (0.12 + 0.24 * static_cast<double>(nextRand())), pVel,
-                                      1.4f + 1.8f * nextRand(), vsg::vec3(tint, tint + 0.01f, tint + 0.03f),
-                                      (softVeil ? 0.72f : 0.42f) * (0.75f + 0.55f * pScale) + 0.22f * nextRand(),
-                                      softVeil ? 5.0f : 3.0f, 3.0f + 1.4f * nextRand(), softVeil ? 1.0f : 0.0f);
+                        const double u = (static_cast<double>(i) + static_cast<double>(nextRand())) / static_cast<double>(nSmoke);
+                        const double sideSign = (nextRand() < 0.5f) ? -1.0 : 1.0;
+                        const double lat = sideSign * (0.30 + 1.15 * static_cast<double>(pScale)) * (0.20 + 0.80 * static_cast<double>(nextRand()));
+                        const double upSpd = (0.08 + 0.30 * static_cast<double>(pScale)) * (0.25 + 0.75 * static_cast<double>(nextRand()));
+                        const double fwdCarry = (0.06 + 0.14 * static_cast<double>(nextRand()));
+                        const vsg::dvec3 pVel = vel * fwdCarry + dir * upSpd + eSide * lat;
+                        const vsg::dvec3 spawnPos = pos - eFwd * (0.08 + u * sweepLen) +
+                                                    eSide * (sideSign * (0.03 + 0.18 * u + 0.10 * static_cast<double>(nextRand()))) +
+                                                    dir * (0.04 + 0.12 * u + 0.08 * static_cast<double>(nextRand()));
+                        const float tint = 0.83f + 0.08f * nextRand();
+                        queueParticle(spawnPos, pVel,
+                                      1.45f + 1.20f * nextRand(), vsg::vec3(tint, tint + 0.02f, std::min(tint + 0.05f, 0.96f)),
+                                      (0.20f + 0.16f * pScale + 0.10f * static_cast<float>(u)) + 0.08f * nextRand(),
+                                      5.0f, 1.8f + 0.9f * nextRand(), 0.30f);
                     }
-                    particleIdleUntil_ = std::max(particleIdleUntil_, clock + 3.6);
+                    particleIdleUntil_ = std::max(particleIdleUntil_, clock + 3.0);
                 }
             } else if (kind == ipc::CombatVfxEventKindV1::AirframeScrapeSparks) {
                 const bool isMidair = (ev.flags & ipc::kScrapeFlagMidairCollision) != 0u;

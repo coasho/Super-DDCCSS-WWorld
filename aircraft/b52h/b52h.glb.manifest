@@ -43,9 +43,9 @@ component engine cylinder centre -0.5028 -17.3300 1.0600 1.8072 0.4636 0.4636 TF
 component engine cylinder centre -0.5028 17.3300 1.0600 1.8072 0.4636 0.4636 TF33 3 R
 component engine cylinder centre -0.5028 -18.7700 1.0600 1.8072 0.4636 0.4636 TF33 4 L
 component engine cylinder centre -0.5028 18.7700 1.0600 1.8072 0.4636 0.4636 TF33 4 R
-component fuel box centre 9.0250 0.0000 0.3903 11.8250 0.1806 0.2400 forward body
+component fuel box centre 9.2250 0.0000 0.3903 11.6250 0.1806 0.2400 forward body
 component fuel box centre 4.7500 0.0000 0.4584 1.8500 1.1301 1.5150 center wing
-component fuel box centre 3.1250 0.0000 0.5074 5.9250 0.3924 0.5346 mid body
+component fuel box centre 3.2250 0.0000 0.5074 5.5750 0.3924 0.5346 mid body
 component fuel box centre -12.8250 0.0000 0.5933 7.1054 0.4856 0.7127 aft body
 component fuel box left-wing 4.2414 -4.1100 -1.2690 0.5915 0.1714 0.1235 left inboard wing
 component fuel box left-wing 3.3760 -5.4300 -1.1933 0.5786 0.1735 0.1184 left inboard wing

@@ -1,8 +1,15 @@
-# The B-52H's gunship grey (FS 36118) all over, the dark cockpit glass
+# USAF B-52H Global Strike Command FS 36118 Gunship Gray overall, matte black nose radome,
+# matte black cockpit anti-glare & signature B-52 thin-aluminum stressed-skin oil-canning
 [paint]
 scheme = "single"
-colours = ["#5a5e62"]
+colours = ["#464e56"]
+radome = "#1d2025"
+radome_x = 1.50
+anti_glare = "#1d2025"
+anti_glare_x = [1.50, 2.35]
+anti_glare_y = 0.65
+oil_canning = true
 canopy = "dark"
-panel_lines = 0.08
-wear = 0.06
-gloss = 0.25
+panel_lines = 0.05
+wear = 0.07
+gloss = 0.20

@@ -2,8 +2,8 @@
 # are their parts' own
 [paint]
 scheme = "single"
-colours = ["#232527"]
+colours = ["#1e2022"]
 panel_lines = 0.0
 wear = 0.02
-gloss = 0.35
+gloss = 0.28
 seed = 3

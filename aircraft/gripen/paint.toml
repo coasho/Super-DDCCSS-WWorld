@@ -1,10 +1,12 @@
-# The Gripen C's medium grey, the radome a shade darker
+# Swedish Air Force (Flygvapnet) JAS 39C Gripen crisp two-tone gray (FS 36173 upper / FS 36375 lower)
 [paint]
-scheme = "single"
-colours = ["#8b949b"]
-radome = "#7a838a"
-radome_x = 1.5
+scheme = "two-tone"
+colours = ["#5b646d", "#a5afb7"]
+underside = "#a5afb7"
+boundary = -0.05
+radome = "#4c545c"
+radome_x = 1.55
 canopy = "clear"
-panel_lines = 0.09
-wear = 0.05
-gloss = 0.3
+panel_lines = 0.05
+wear = 0.04
+gloss = 0.30

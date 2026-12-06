@@ -446,6 +446,160 @@ class Realism3DDefectsTest(unittest.TestCase):
                     self.assertLessEqual(abs(rest_deg), 125.0, f"{name} {mname} rest angle {rest_deg:.1f} deg > 125")
         self.assertEqual(checked, 31)  # 31 fixed-wing aircraft (4 rotorcraft use skids/non-retractable gear)
 
+    def test_all_35_glbs_have_zero_hard_landing_ground_and_door_clipping(self):
+        """Guard against hard-landing ground-clip and compressed wheel/oleo-in-door penetration across all 35 GLBs."""
+        root = os.path.join(pipeline.repo_root(), "aircraft")
+
+        def points_inside_mesh(pts, v, tris):
+            if len(pts) == 0 or len(tris) == 0:
+                return 0
+            lo, hi = v.min(axis=0) - 1e-4, v.max(axis=0) + 1e-4
+            cand = pts[np.all((pts >= lo) & (pts <= hi), axis=1)]
+            if len(cand) == 0:
+                return 0
+            v0, v1, v2 = v[tris[:, 0]], v[tris[:, 1]], v[tris[:, 2]]
+            e1, e2 = v1 - v0, v2 - v0
+            d = np.array([0.81373347, 0.48824008, 0.31750636], dtype=np.float64)
+            pvec = np.cross(d[None, :], e2)
+            det = np.einsum("ij,ij->i", e1, pvec)
+            valid = np.abs(det) > 1e-10
+            v0, e1, e2, pvec, inv_det = v0[valid], e1[valid], e2[valid], pvec[valid], 1.0 / det[valid]
+            tvec = cand[:, None, :] - v0[None, :, :]
+            u = np.einsum("ijk,jk->ij", tvec, pvec) * inv_det[None, :]
+            qvec = np.cross(tvec, e1[None, :, :])
+            w = np.einsum("ijk,k->ij", qvec, d) * inv_det[None, :]
+            t = np.einsum("ijk,jk->ij", qvec, e2) * inv_det[None, :]
+            hits = (u >= 0.0) & (w >= 0.0) & (u + w <= 1.0) & (t > 1e-6)
+            return int(np.sum((hits.sum(axis=1) % 2) == 1))
+
+        checked = 0
+        for name in sorted(os.listdir(root)):
+            if name.casefold() == ".codex":
+                continue
+            toml = os.path.join(root, name, name + ".toml")
+            glb = os.path.join(root, name, name + ".glb")
+            if not (os.path.isfile(toml) and os.path.isfile(glb)):
+                continue
+            with open(toml, "rb") as f:
+                spec = tomllib.load(f)
+            ac_spec = spec.get("aircraft", {})
+            if ac_spec.get("category", "") in ("missile", "store", "munition") or "card" in ac_spec:
+                continue
+            checked += 1
+            doc, buf, nodes, parent = _load_glb(glb)
+            sdef_max = max((float(g.get("static_deflection", 0.05)) for g in spec.get("gear", [])), default=0.05)
+
+            # Match VehicleVisuals.cpp physical oleo travel limits per wheel index
+            wheel_r = {}
+            for nd in nodes:
+                nm = nd.get("name", "")
+                if nm.startswith("fsim:wheel:"):
+                    parts = nm.split(":")
+                    wi = int(parts[2])
+                    wheel_r[wi] = max(wheel_r.get(wi, 0.0), float(parts[3]) if len(parts) > 3 else 0.30)
+            per_oleo = {}
+            for nd in nodes:
+                nm = nd.get("name", "")
+                if nm.startswith("fsim:oleo:"):
+                    parts = nm.split(":")
+                    wi = int(parts[2])
+                    gain = max(abs(float(parts[3])) if len(parts) > 3 else 1.0, 0.25)
+                    r = wheel_r.get(wi, 0.30)
+                    rad_cap = min(max(0.85 * r, 0.025), 0.45)
+                    t_norm = float(np.linalg.norm(nd.get("translation", [0.0, 0.0, 0.0])))
+                    phys_cap = min(max(0.36 * t_norm / gain, 0.005), 0.45) if t_norm > 0.02 else rad_cap
+                    demand = min(0.45, max(2.0 * sdef_max, sdef_max + 0.08))
+                    per_oleo[wi] = min(demand, rad_cap, phys_cap)
+
+            def eval_world(idx, use_oleo=True):
+                chain, cur = [], idx
+                while cur >= 0:
+                    chain.append(cur)
+                    cur = parent[cur]
+                chain.reverse()
+                M = np.eye(4)
+                for ci in chain:
+                    nd = nodes[ci]
+                    nm = nd.get("name", "")
+                    L = np.eye(4)
+                    if "rotation" in nd:
+                        L[:3, :3] = _qmat(nd["rotation"])
+                    if "translation" in nd:
+                        L[:3, 3] = nd["translation"]
+                    if nm.startswith("fsim:gear:"):
+                        parts = nm.split(":")
+                        deg, f0, f1 = float(parts[2]), float(parts[3]), float(parts[4])
+                        t = 0.0 if f1 <= f0 else float(np.clip((1.0 - f0) / (f1 - f0), 0.0, 1.0))
+                        ang = np.radians(deg * t)
+                        c_, s_ = np.cos(ang), np.sin(ang)
+                        L[:3, :3] = L[:3, :3] @ np.array([[1, 0, 0], [0, c_, -s_], [0, s_, c_]])
+                    elif use_oleo and nm.startswith("fsim:oleo:"):
+                        parts = nm.split(":")
+                        wi = int(parts[2])
+                        gain = float(parts[3]) if len(parts) > 3 else 1.0
+                        L[:3, 3] = L[:3, 3] + L[:3, :3] @ np.array([gain * per_oleo.get(wi, 0.0), 0.0, 0.0])
+                    M = M @ L
+                return M
+
+            def mesh_vt(mi):
+                vs, ts, off_v = [], [], 0
+                for prim in doc["meshes"][mi]["primitives"]:
+                    acc = doc["accessors"][prim["attributes"]["POSITION"]]
+                    bv = doc["bufferViews"][acc["bufferView"]]
+                    off = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+                    pts = np.frombuffer(buf, dtype=np.float32, count=acc["count"] * 3, offset=off).reshape(-1, 3)
+                    vs.append(pts)
+                    if "indices" in prim:
+                        iacc = doc["accessors"][prim["indices"]]
+                        ibv = doc["bufferViews"][iacc["bufferView"]]
+                        ioff = ibv.get("byteOffset", 0) + iacc.get("byteOffset", 0)
+                        dtype = np.uint16 if iacc["componentType"] == 5123 else np.uint32
+                        idx = np.frombuffer(buf, dtype=dtype, count=iacc["count"], offset=ioff).astype(np.int64).reshape(-1, 3)
+                        ts.append(idx + off_v)
+                    off_v += len(pts)
+                return np.vstack(vs), (np.vstack(ts) if ts else np.zeros((0, 3), dtype=np.int64))
+
+            wheel_y_hard = []
+            doors = []
+            sliding = []
+            for i, nd in enumerate(nodes):
+                mi = nd.get("mesh")
+                if mi is None:
+                    continue
+                nm = nd.get("name", "")
+                mname = doc["meshes"][mi].get("name", "")
+                ml = mname.lower()
+                if nm.startswith("fsim:wheel:") or ("oleo" in ml and "gear" in ml):
+                    M = eval_world(i, use_oleo=True)
+                    V, _ = mesh_vt(mi)
+                    W = V @ M[:3, :3].T + M[:3, 3]
+                    if nm.startswith("fsim:wheel:"):
+                        wheel_y_hard.append(float(W[:, 1].min()))
+                    # Downsample to <=260 points for fast ray-casting (<3s for all 35 aircraft)
+                    step = max(1, len(W) // 260)
+                    sliding.append((mname, W[::step]))
+                elif "door" in ml and not ml.startswith("bay "):
+                    M = eval_world(i, use_oleo=True)
+                    V, T = mesh_vt(mi)
+                    W = V @ M[:3, :3].T + M[:3, 3]
+                    doors.append((mname, W, T))
+
+            if wheel_y_hard and doors:
+                gnd_hard = min(wheel_y_hard)
+                for dname, dw, dt in doors:
+                    clr = float(dw[:, 1].min()) - gnd_hard
+                    self.assertGreaterEqual(
+                        clr, -0.02,
+                        f"{name} {dname} clips ground under hard-landing oleo compression: clr={clr:+.3f} m",
+                    )
+                    for sname, spts in sliding:
+                        n_in = points_inside_mesh(spts, dw, dt)
+                        self.assertEqual(
+                            n_in, 0,
+                            f"{name} compressed {sname} penetrates {dname} ({n_in}/{len(spts)} pts)",
+                        )
+        self.assertEqual(checked, 35)
+
     def test_all_35_glbs_have_zero_retracted_gear_inside_open_intakes(self):
         root = os.path.join(pipeline.repo_root(), "aircraft")
         checked = 0

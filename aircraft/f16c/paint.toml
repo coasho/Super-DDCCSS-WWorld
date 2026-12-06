@@ -1,15 +1,17 @@
-# The F-16C's two greys (FS 36270 above, FS 36375 on the sides and belly), a
-# darker radome, the anti-glare panel ahead of the gold-tinted canopy
+# USAF F-16C Block 52 Hill Gray II: FS 36118 Gunship Gray upper spine/wings/tail behind windscreen,
+# FS 36270 Neutral Gray nose cheeks & fuselage sides, FS 36375 Light Ghost Gray underside, gold ITO canopy
 [paint]
 scheme = "two-tone"
-colours = ["#848d95", "#a9b0b6"]
-underside = "#a9b0b6"
+colours = ["#47515b", "#838b93"]
+underside = "#9fa8b0"
 boundary = 0.05
-radome = "#6f777e"
+upper_x_start = 2.40
+radome = "#3e454d"
 radome_x = 1.55
-anti_glare = "#4a4e52"
-anti_glare_x = [1.55, 2.55]
+anti_glare = "#262a2f"
+anti_glare_x = [1.55, 2.40]
+anti_glare_y = 0.32
 canopy = "gold"
-panel_lines = 0.10
-wear = 0.05
-gloss = 0.25
+panel_lines = 0.05
+wear = 0.04
+gloss = 0.28

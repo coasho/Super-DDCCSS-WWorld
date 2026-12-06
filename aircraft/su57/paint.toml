@@ -1,12 +1,13 @@
-# The Su-57's splinter blues: small dark patches over a mid blue-grey, a
-# pale belly
+# Russian VKS production Su-57 Felon digital pixel camouflage:
+# dark slate-blue central core breaking into pale ice-blue outer wings/edges & integrated radome
 [paint]
-scheme = "camo"
-colours = ["#7f8e9d", "#4f5e6d"]
-underside = "#b4c1cc"
-boundary = -0.3
-scale = 1.6
+scheme = "splinter"
+pixel_core = true
+colours = ["#9eb2c2", "#384654"]
+underside = "#8fb8d0"
+boundary = -0.30
+scale = 2.2
 canopy = "gold"
-panel_lines = 0.06
+panel_lines = 0.07
 wear = 0.04
-gloss = 0.35
+gloss = 0.34

@@ -129,6 +129,21 @@ stations = [
   { x = 0.900, y = 0.240, w = 0.080, top = -0.810, bottom = -0.890, n = 2.0 },
 ]
 
+# Sloped Klen-PS laser rangefinder/designator optical window in the chiseled nose
+[[fairing]]
+name = "klen-ps window"
+kind = "pod"
+mirror = false
+material = "glass"
+fillet = 0.015
+after_cavities = true
+stations = [
+  { x = 0.060, w = 0.160, top = -0.840, bottom = -1.020, n = 2.2 },
+  { x = 0.240, w = 0.320, top = -0.770, bottom = -1.040, n = 2.4 },
+  { x = 0.480, w = 0.340, top = -0.720, bottom = -0.960, n = 2.4 },
+  { x = 0.620, w = 0.140, top = -0.700, bottom = -0.860, n = 2.0 },
+]
+
 # The canopy: a flat armoured windscreen and the hood, heavily framed, level
 # with the spine behind it (three-view)
 [[body]]
@@ -213,6 +228,7 @@ wheel_diameter = 0.660
 wheel_width = 0.200
 retractable = true
 retract = "forward"
+close_doors_when_down = false
 static_deflection = 0.10
 attach = [3.950, 0.100, -1.100]
 

@@ -1,0 +1,10 @@
+# Skua: hypothetical 23 kg composite twin-boom test UAV — matte white fiberglass
+# airframe with a high-visibility international-orange flight-test beltline stripe
+[paint]
+scheme = "stripes"
+colours = ["#e4e7ea", "#d65824"]
+boundary = 0.02
+panel_lines = 0.02
+wear = 0.02
+gloss = 0.45
+seed = 11

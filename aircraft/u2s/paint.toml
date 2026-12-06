@@ -1,8 +1,8 @@
-# The U-2S's near-black ("black velvet", about FS 37038) all over
+# USAF U-2S Dragon Lady ultra-matte FS 37038 "Black Velvet" Flat Black RAM finish
 [paint]
 scheme = "single"
-colours = ["#2c2f33"]
+colours = ["#111316"]
 canopy = "clear"
-panel_lines = 0.12
-wear = 0.05
-gloss = 0.15
+panel_lines = 0.02
+wear = 0.03
+gloss = 0.04

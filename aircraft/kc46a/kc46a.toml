@@ -203,6 +203,19 @@ to = [29.200, 20.200, 5.250]
 chord = 2.400
 thickness = 0.180
 
+# Boeing 767-2C raked wingtip extensions bringing visual span to the published 48.10 m
+[[fairing]]
+name = "raked wingtip"
+kind = "pod"
+mirror = true
+fillet = 0.03
+stations = [
+  { x = 30.720, y = 23.760, w = 0.240, top = 5.560, bottom = 5.440, n = 2.0 },
+  { x = 31.350, y = 23.860, w = 0.340, top = 5.610, bottom = 5.470, n = 2.2 },
+  { x = 32.350, y = 23.980, w = 0.260, top = 5.640, bottom = 5.520, n = 2.2 },
+  { x = 33.100, y = 24.040, w = 0.080, top = 5.640, bottom = 5.580, n = 2.0 },
+]
+
 # The fly-by-wire boom, stowed under the tail: its hinge fairing under the
 # tail cone, the tube to the aircraft's 50.5 m length (165 ft 6 in with the
 # boom), its V of ruddevators near the aft end (the USAF silhouette); tube

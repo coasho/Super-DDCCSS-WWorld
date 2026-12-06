@@ -4,9 +4,12 @@
 # and the cabin doors' windows, and the engines' dark inlets seen from ahead
 [paint]
 scheme = "single"
-colours = ["#3c4236"]
-metal_colour = "#34383a"
-strut_colour = "#3c4236"
+colours = ["#2d3124"]
+anti_glare = "#161816"
+anti_glare_x = [4.05, 4.95]
+anti_glare_y = 0.65
+metal_colour = "#2c3032"
+strut_colour = "#2d3124"
 windows = "#1c2227"
 windows_from_boxes_only = true
 windows_x = [4.97, 5.57]           # kept for reference; boxes below govern each face cleanly
@@ -36,7 +39,7 @@ region_overrides = [
   { box = [8.25, 11.60, 0.70, 1.28, 6.85, 7.42], nx_max = -0.35, region = "side" },
   { box = [5.70, 19.60, 0.00, 0.72, 5.80, 6.88], nx_max = -0.35, region = "side" },
 ]
-panel_lines = 0.08
+panel_lines = 0.04
 wear = 0.05
 gloss = 0.12
 canopy = "dark"

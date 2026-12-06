@@ -50,8 +50,9 @@ TOP, BOTTOM, SIDE, FRONT = range(4)
 SIZE = 2048
 PBR_SIZE = 1024
 
-# Designs with radar-absorbent metallic topcoats and low-observable RAM edge bands
-_STEALTH_DESIGNS = frozenset({"f22a", "f35a", "j20a", "su57", "b2", "b21", "rq170", "x47b"})
+# Designs with smooth radar-absorbent metallic topcoats and low-observable RAM edge bands
+# (Su-57 intentionally excluded: real Su-57 uses conventional visible flush panels & splinter camo, not smooth RAM tape)
+_STEALTH_DESIGNS = frozenset({"f22a", "f35a", "j20a", "b2", "b21", "rq170", "x47b"})
 
 
 def _rgb(c):
@@ -62,7 +63,7 @@ def _rgb(c):
 
 
 def _smoothstep(edge0, edge1, x):
-    t = np.clip((x - edge0) / max(edge1 - edge0, 1e-6), 0.0, 1.0)
+    t = np.clip((x - edge0) / np.maximum(edge1 - edge0, 1e-6), 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
 
 
@@ -102,8 +103,8 @@ class Livery:
         self.spec = spec
         self.aircraft = aircraft
         self.scheme = spec.get("scheme", "single")
-        if self.scheme not in ("single", "two-tone", "camo", "stripes"):
-            raise ValueError("%s: paint scheme must be single, two-tone, camo or stripes" % path)
+        if self.scheme not in ("single", "two-tone", "camo", "stripes", "splinter"):
+            raise ValueError("%s: paint scheme must be single, two-tone, camo, stripes or splinter" % path)
         cols = [_rgb(c) for c in spec.get("colours", ["#a4abb3"])]
         self.base = cols[0]
         self.pattern = cols[1] if len(cols) > 1 else cols[0] * 0.8
@@ -287,27 +288,26 @@ class Livery:
                     continue
                 covered |= inside
 
-                # Subtle leading-edge (and trailing-edge on stealth) RAM / anti-erosion strip
-                le_strip = inside & (f < 0.055)
-                leading_edge = np.maximum(leading_edge, np.where(le_strip, 1.0 - _smoothstep(0.032, 0.055, f), 0.0))
+                # Leading-edge anti-erosion strip (and trailing-edge + sawtooth RAM bands on 5th-gen stealth)
+                saw = 0.0
+                if self._is_stealth() and bool(self.spec.get("ram_sawtooth", True)):
+                    # Authentic sawtooth zig-zag RAM edge tape along wing/tail leading & trailing edges
+                    saw_period = max(0.35, 0.14 * abs(k1 - k0))
+                    tri = np.abs(((span - k0) / saw_period) % 1.0 - 0.5) * 2.0
+                    saw = 0.032 * tri
+                le_frac = 0.085 if bool(self.spec.get("deice_boots", False)) else 0.055
+                le_strip = inside & (f < (le_frac + saw))
+                leading_edge = np.maximum(leading_edge, np.where(le_strip, 1.0 - _smoothstep(0.55 * le_frac + saw, le_frac + saw, f), 0.0))
                 if self._is_stealth():
-                    te_strip = inside & (f > 0.945)
-                    leading_edge = np.maximum(leading_edge, np.where(te_strip, _smoothstep(0.945, 0.968, f), 0.0))
+                    te_strip = inside & (f > (0.945 - saw))
+                    leading_edge = np.maximum(leading_edge, np.where(te_strip, _smoothstep(0.945 - saw, 0.970 - saw, f), 0.0))
 
-                # Only major aerodynamic hinge/spar lines (front flap/slat line & rear control hinge)
-                spar_specs = ((0.16, 0.55), (0.70, 0.85)) if self._is_stealth() else ((0.16, 0.85), (0.68, 1.0))
+                # Only authentic aerodynamic control hinge/spar lines (leading-edge flap/slat & trailing-edge control hinge)
+                spar_specs = ((0.16, 0.50), (0.70, 0.80)) if self._is_stealth() else ((0.16, 0.80), (0.68, 0.95))
                 for c, strength in spar_specs:
                     d_spar = (f - c) * chord
                     g = line_profile(d_spar, hw * 0.85) * strength
                     groove = np.maximum(groove, np.where(inside, g, 0.0))
-
-                # Sparse wing-skin panel breaks only on conventional aircraft (never dense ribs on stealth)
-                if not self._is_stealth() and not is_fin:
-                    rib_pos = (span - k0) / rib_step
-                    d_rib = (np.abs(rib_pos % 1.0 - 0.5) - 0.5) * rib_step
-                    g_rib = line_profile(d_rib, hw * 0.70)
-                    between_spars = inside & (f > 0.16) & (f < 0.68)
-                    groove = np.maximum(groove, np.where(between_spars, g_rib * 0.45, 0.0))
 
                 # Wing/tail root crease occlusion (soft realistic darkening where surface meets fuselage)
                 if not use_z and k0 < 2.2:
@@ -337,12 +337,12 @@ class Livery:
         elif reg == SIDE:
             body_mask = ~covered
 
-        # Conventional aircraft only: sparse, faint major fuselage section breaks (no dense grid,
-        # no longitudinal sausage stripes, and flush seamless skins on 5th-gen stealth fighters)
-        if not self._is_stealth():
-            d_frame = (np.abs(((X - self.x0) / frame_step) % 1.0 - 0.5) - 0.5) * frame_step
-            g_frame = line_profile(d_frame, hw * 0.75) * 0.55
-            groove = np.where(body_mask & (~covered), np.maximum(groove, g_frame), groove)
+        # Zero arbitrary fuselage/wing grid cuts: real aircraft skins only show authentic control hinges,
+        # radome seams, and root creases (never invented uniform sausage rings or graph-paper ribs).
+        # Mask leading/trailing-edge RAM tapes and rubber de-icing boots strictly outside fuselage/nacelle bodies
+        # so internal aerodynamic lift-carrythrough root sections (y = 0) NEVER paint stripes across fuselage bellies/spines!
+        if reg in (TOP, BOTTOM):
+            leading_edge = np.where(body_mask, 0.0, leading_edge)
 
         return groove, rivet, hatch_edge, leading_edge, root_ao, panel_u, panel_v
 
@@ -421,7 +421,7 @@ class Livery:
                 base_rough = 0.36
                 base_metal = 0.12
         else:
-            base_metal = 0.14 if self.gloss >= 0.45 else 0.10
+            base_metal = 0.03 if self.gloss < 0.15 else (0.14 if self.gloss >= 0.45 else 0.10)
 
         for reg, (cu, cv) in self.cells.items():
             w_m = self.L if reg != FRONT else self.S
@@ -451,18 +451,102 @@ class Livery:
                 cell[:] = self.under if self.scheme != "two-tone" else lower
             elif self.scheme == "two-tone":
                 cell[:] = self.base
+                if reg == TOP and Y is not None and "crown_half_w" in spec:
+                    # Airliner / AWACS white upper fuselage crown over Aircraft Gray wings & tailplanes (E-3G, RC-135W)
+                    chw = float(spec["crown_half_w"])
+                    fe_c = max(0.06, 2.0 * px_m)
+                    m_wing = _smoothstep(chw - fe_c, chw + fe_c, np.abs(Y))
+                    for ccx, ccy, ccr in spec.get("crown_keep_circles", []):
+                        in_c = 1.0 - _smoothstep(float(ccr) - fe_c, float(ccr) + fe_c, np.hypot(X - float(ccx), Y - float(ccy)))
+                        m_wing = m_wing * (1.0 - in_c)
+                    m_wing3 = m_wing[:, :, None]
+                    cell = cell * (1.0 - m_wing3) + lower * m_wing3
+                if reg == SIDE and X is not None and Z is not None and "crown_z_max" in spec:
+                    # Keep vertical tail fin above fuselage crown in Aircraft Gray (E-3G, RC-135W) while tailcone spine stays white
+                    fe_c = max(0.06, 2.0 * px_m)
+                    m_fin = _smoothstep(float(spec["crown_z_max"]) - fe_c, float(spec["crown_z_max"]) + fe_c, Z)
+                    if "crown_x_end" in spec:
+                        m_fin = m_fin * _smoothstep(float(spec["crown_x_end"]) - fe_c, float(spec["crown_x_end"]) + fe_c, X)
+                    cell = cell * (1.0 - m_fin[:, :, None]) + lower * m_fin[:, :, None]
+                if "upper_x_start" in spec and X is not None and reg in (TOP, SIDE):
+                    # USAF Hill Gray II stepped forward nose cheeks (F-16C: lighter FS 36270 ahead of windscreen)
+                    ux0 = float(spec["upper_x_start"])
+                    fe_u = max(0.05, 1.8 * px_m)
+                    m_fwd = (1.0 - _smoothstep(ux0 - fe_u, ux0 + fe_u, X))[:, :, None]
+                    cell = cell * (1.0 - m_fwd) + self.pattern * m_fwd
                 if below is not None:
                     # Crisp feathered paint line instead of jagged 1-px stairsteps
                     m_low = (1.0 - _smoothstep(boundary - 1.5 * px_m, boundary + 1.5 * px_m, Z))[:, :, None]
                     cell = cell * (1.0 - m_low) + lower * m_low
+                if reg == SIDE and X is not None and Z is not None and spec.get("cheatline"):
+                    cl = spec["cheatline"]
+                    cz = float(cl["z"])
+                    ch = float(cl.get("half_h", 0.12))
+                    cx1 = float(cl.get("x_end", self.x1))
+                    cx0 = float(cl.get("x_start", radome_x if radome is not None else self.x0))
+                    ccol = _rgb(cl.get("colour", "#1d2b3e")).astype(np.float32)
+                    m_cl = _box_mask(X, Z, cx0, cx1, cz - ch, cz + ch, max(1.5 * px_m, 0.012), corner=0.0)
+                    cell = cell * (1.0 - m_cl[:, :, None]) + ccol * m_cl[:, :, None]
             else:
                 cell[:] = self.base
                 if self.scheme == "camo":
                     f = (self._noise((h, w), (w_m / scale, h_m / scale), rng)
                          + 0.35 * self._noise((h, w), (2.5 * w_m / scale, 2.5 * h_m / scale), rng))
-                    m_pat = _smoothstep(0.705, 0.735, f)[:, :, None]
+                    if bool(spec.get("symmetric", False)) and reg in (TOP, BOTTOM):
+                        f = 0.5 * (f + f[::-1, :])
+                    m_pat = _smoothstep(0.67, 0.71, f)[:, :, None]
                     cell = cell * (1.0 - m_pat) + self.pattern * m_pat
                     c_rough += 0.04 * m_pat[:, :, 0]
+                    if len(spec.get("colours", [])) >= 3:
+                        c3 = _rgb(spec["colours"][2]).astype(np.float32)
+                        m3 = _smoothstep(0.84, 0.88, f)[:, :, None]
+                        cell = cell * (1.0 - m3) + c3 * m3
+                elif self.scheme == "splinter":
+                    if bool(spec.get("pixel_core", False)):
+                        # Production Russian VKS Su-57 digital pixel scheme: dark slate core + pale ice-blue outer edges
+                        u_c = X if X is not None else Y
+                        v_c = Y if Y is not None else Z
+                        q_step = max(0.16, float(scale) * 0.18)
+                        qu = np.floor(u_c / q_step) * q_step
+                        qv = np.floor(v_c / q_step) * q_step
+                        if reg in (TOP, BOTTOM):
+                            cx_core = self.x0 + 0.54 * self.L
+                            dx_n = np.abs(qu - cx_core) / max(0.36 * self.L, 1.0)
+                            dy_n = np.abs(qv) / max(0.30 * self.S, 1.0)
+                            core_r = np.hypot(dx_n, dy_n)
+                        else:
+                            cx_core = self.x0 + 0.54 * self.L
+                            dx_n = np.abs(qu - cx_core) / max(0.42 * self.L, 1.0)
+                            dz_n = np.maximum(0.0, (qv - (self.z0 + 0.45 * self.H)) / max(0.50 * self.H, 0.5))
+                            core_r = np.hypot(dx_n, dz_n)
+                        h_pix = _hash2(np.floor(qu / q_step).astype(np.int32),
+                                       np.floor(qv / q_step).astype(np.int32), self.seed + 37)
+                        # Pixelated transition zone: dark core inside core_r < 0.85, fragmented blocks 0.72..1.18
+                        m_pat = ((core_r + 0.34 * (h_pix - 0.5)) < 0.92).astype(np.float32)[:, :, None]
+                        cell = cell * (1.0 - m_pat) + self.pattern * m_pat
+                        c_rough += 0.03 * m_pat[:, :, 0]
+                    else:
+                        # Crisp asymmetric hard-edged geometric stealth splinter (PLAAF J-20A)
+                        u_c = X if X is not None else Y
+                        v_c = Y if Y is not None else Z
+                        ang = np.radians(float(spec.get("splinter_deg", 32.0)))
+                        ca, sa = np.cos(ang), np.sin(ang)
+                        ru = u_c * ca + v_c * sa
+                        rv = -u_c * sa + v_c * ca
+                        step_u = max(0.35, float(scale))
+                        step_v = max(0.28, float(scale) * 0.65)
+                        q_step = max(0.18, step_u * 0.22)
+                        qu = np.floor(ru / q_step) * q_step
+                        qv = np.floor(rv / q_step) * q_step
+                        iu = np.floor(qu / step_u).astype(np.int32)
+                        iv = np.floor(qv / step_v).astype(np.int32)
+                        h_blk = _hash2(iu, iv, self.seed + 17)
+                        iu2 = np.floor((u_c * 0.82 - v_c * 0.57) / (step_u * 1.45)).astype(np.int32)
+                        iv2 = np.floor((u_c * 0.57 + v_c * 0.82) / (step_v * 1.35)).astype(np.int32)
+                        h_blk2 = _hash2(iu2, iv2, self.seed + 91)
+                        m_pat = (((h_blk > 0.54) | (h_blk2 > 0.68)).astype(np.float32))[:, :, None]
+                        cell = cell * (1.0 - m_pat) + self.pattern * m_pat
+                        c_rough += 0.03 * m_pat[:, :, 0]
                 elif self.scheme == "stripes" and Z is not None:
                     m_st = (_smoothstep(boundary - 0.12 - px_m, boundary - 0.12 + px_m, Z)
                             * (1.0 - _smoothstep(boundary - px_m, boundary + px_m, Z)))[:, :, None]
@@ -538,10 +622,78 @@ class Livery:
 
             # -- Anti-glare matte panel ahead of windscreen -------------------------------------
             if glare is not None and X is not None and reg == TOP:
-                mg = _box_mask(X, Y, glare_x[0], glare_x[1], -0.35, 0.35, max(2.0 * px_m, 0.015), corner=0.08)
+                ag_hw = float(spec.get("anti_glare_y", 0.35))
+                mg = _box_mask(X, Y, glare_x[0], glare_x[1], -ag_hw, ag_hw, max(2.0 * px_m, 0.015), corner=0.08)
                 cell = cell * (1.0 - mg[:, :, None]) + _rgb(glare).astype(np.float32) * mg[:, :, None]
                 c_metal = c_metal * (1.0 - mg) + 0.02 * mg
-                c_rough = c_rough * (1.0 - mg) + 0.82 * mg
+                c_rough = c_rough * (1.0 - mg) + 0.84 * mg
+
+            # -- Authentic aircraft-specific surface markings (opt-in via paint.toml) -----------
+            # 1. Dark non-skid LEX/wing-root walkways (F/A-18C, EA-18G)
+            if reg == TOP and X is not None and Y is not None and spec.get("walkways"):
+                wcol = _rgb(spec.get("walkway_colour", "#34393e")).astype(np.float32)
+                for x0w, x1w, y0w, y1w in spec["walkways"]:
+                    mw = _box_mask(X, np.abs(Y), x0w, x1w, y0w, y1w, max(1.8 * px_m, 0.015), corner=0.04)
+                    cell = cell * (1.0 - mw[:, :, None]) + wcol * mw[:, :, None]
+                    c_rough = c_rough * (1.0 - mw) + 0.88 * mw
+                    c_metal = c_metal * (1.0 - mw) + 0.04 * mw
+
+            # 2. Tactical underside false canopy (A-10C Thunderbolt II)
+            if reg == BOTTOM and X is not None and Y is not None and spec.get("false_canopy"):
+                fc = spec["false_canopy"]
+                fx0, fx1 = float(fc["x"][0]), float(fc["x"][1])
+                fy = float(fc.get("y", 0.42))
+                fcol = _rgb(fc.get("colour", "#454a50")).astype(np.float32)
+                dx = (X - 0.5 * (fx0 + fx1)) / max(0.5 * (fx1 - fx0), 0.1)
+                dy = Y / max(fy, 0.05)
+                m_fc = (1.0 - _smoothstep(0.92, 1.04, np.hypot(dx, dy))).astype(np.float32)
+                cell = cell * (1.0 - m_fc[:, :, None]) + fcol * m_fc[:, :, None]
+                c_rough = c_rough * (1.0 - m_fc) + 0.78 * m_fc
+
+            # 3. AWACS rotodome black identification stripe (E-3G Sentry)
+            if reg in (TOP, BOTTOM) and X is not None and Y is not None and spec.get("rotodome_stripe"):
+                rs = spec["rotodome_stripe"]
+                rcx = float(rs["cx"])
+                rr = float(rs["radius"])
+                rsw = float(rs.get("half_width", 1.35))
+                rcol = _rgb(rs.get("colour", "#1b1f24")).astype(np.float32)
+                in_dome = 1.0 - _smoothstep(rr - 0.12, rr + 0.08, np.hypot(X - rcx, Y))
+                in_bar = 1.0 - _smoothstep(rsw - 0.06, rsw + 0.06, np.abs(X - rcx))
+                m_rd = (in_dome * in_bar).astype(np.float32)
+                cell = cell * (1.0 - m_rd[:, :, None]) + rcol * m_rd[:, :, None]
+                c_rough = c_rough * (1.0 - m_rd) + 0.52 * m_rd
+
+            # 4. E-7A MESA phased-array contrasting antenna face panels
+            if reg == SIDE and X is not None and Z is not None and spec.get("mesa_face"):
+                mf = spec["mesa_face"]
+                mcol = _rgb(mf.get("colour", "#586066")).astype(np.float32)
+                mm = _box_mask(X, Z, float(mf["x"][0]), float(mf["x"][1]),
+                               float(mf["z"][0]), float(mf["z"][1]), max(1.8 * px_m, 0.02), corner=0.05)
+                cell = cell * (1.0 - mm[:, :, None]) + mcol * mm[:, :, None]
+                c_rough = c_rough * (1.0 - mm) + 0.55 * mm
+
+            # 5. Over-wing turboprop exhaust carbon soot trails (C-130J, EC-130H)
+            if reg == TOP and X is not None and Y is not None and spec.get("exhaust_soot"):
+                scol = np.array([0.11, 0.115, 0.12], np.float32)
+                for sx0, sx1, sy_c, sy_hw in spec["exhaust_soot"]:
+                    t_x = np.clip((X - sx0) / max(sx1 - sx0, 0.1), 0.0, 1.0)
+                    in_x = _smoothstep(sx0 - 0.15, sx0 + 0.25, X) * (1.0 - _smoothstep(sx1 - 0.6, sx1 + 0.2, X))
+                    lat = np.exp(-0.5 * ((np.abs(Y) - sy_c) / np.maximum(sy_hw * (0.75 + 0.55 * t_x), 0.1)) ** 2)
+                    m_soot = (in_x * lat * (1.0 - 0.65 * t_x) * 0.42).astype(np.float32)
+                    cell = cell * (1.0 - m_soot[:, :, None]) + scol * m_soot[:, :, None]
+                    c_rough = np.clip(c_rough + 0.22 * m_soot, 0.15, 0.96)
+
+            # 6. Authentic dielectric vertical-fin tip antenna caps (Su-27S, MiG-29A, J-10A, Typhoon, Rafale)
+            if reg == SIDE and X is not None and Z is not None and spec.get("fin_tip"):
+                ft = spec["fin_tip"]
+                fcol = _rgb(ft["colour"]).astype(np.float32)
+                fe_f = max(1.5 * px_m, 0.012)
+                mf = _smoothstep(float(ft["x_min"]) - fe_f, float(ft["x_min"]) + fe_f, X) * _smoothstep(
+                    float(ft["z_min"]) - fe_f, float(ft["z_min"]) + fe_f, Z
+                )
+                cell = cell * (1.0 - mf[:, :, None]) + fcol * mf[:, :, None]
+                c_metal = c_metal * (1.0 - mf) + 0.04 * mf
+                c_rough = c_rough * (1.0 - mf) + 0.44 * mf
 
             # -- Subtle hairline panel joints, RAM edge bands, and structural root AO -----------
             if is_ordnance and reg != FRONT:
@@ -568,11 +720,18 @@ class Livery:
 
                 # Stealth 5th-gen refined pale-gray RAM leading/trailing-edge strips
                 if is_stealth:
-                    ram_tape = np.clip(le_mask * 0.70, 0.0, 1.0) * no_rad
-                    tape_col = np.clip(cell * 1.12 + 0.022, 0.0, 1.0)
-                    cell = cell * (1.0 - 0.36 * ram_tape[:, :, None]) + tape_col * (0.36 * ram_tape[:, :, None])
-                    c_rough = c_rough * (1.0 - ram_tape) + 0.58 * ram_tape
+                    ram_tape = np.clip(le_mask * 0.85, 0.0, 1.0) * no_rad
+                    tape_col = np.clip(cell * 1.24 + 0.045, 0.0, 1.0)
+                    cell = cell * (1.0 - 0.52 * ram_tape[:, :, None]) + tape_col * (0.52 * ram_tape[:, :, None])
+                    c_rough = c_rough * (1.0 - ram_tape) + 0.56 * ram_tape
                     c_metal = c_metal * (1.0 - ram_tape) + 0.08 * ram_tape
+                elif bool(spec.get("deice_boots", False)):
+                    # Authentic matte black rubber leading-edge pneumatic de-icing boots (C-130J, EC-130H)
+                    boot_m = np.clip(le_mask * 0.95, 0.0, 1.0) * no_rad
+                    boot_col = np.array([0.095, 0.105, 0.118], np.float32)
+                    cell = cell * (1.0 - boot_m[:, :, None]) + boot_col * boot_m[:, :, None]
+                    c_metal = c_metal * (1.0 - boot_m) + 0.03 * boot_m
+                    c_rough = c_rough * (1.0 - boot_m) + 0.80 * boot_m
                 else:
                     # Metallic leading-edge anti-erosion strips on conventional aircraft
                     le_m = le_mask * no_rad
@@ -589,9 +748,9 @@ class Livery:
                 c_rough = np.clip(c_rough + 0.06 * g_eff, 0.15, 0.94)
                 c_height -= h_gain * g_eff
 
-                # Very subtle stressed-skin micro-waviness on conventional aluminum airframes
-                if not is_stealth:
-                    oil = (self._noise((h, w), (w_m / 0.75, h_m / 0.75), rng) - 0.5) * 0.10 * no_rad
+                # Stressed-skin thin-aluminum structural waviness ("beauty wrinkles") only when opted-in (B-52H)
+                if bool(spec.get("oil_canning", False)):
+                    oil = (self._noise((h, w), (w_m / 0.85, h_m / 0.55), rng) - 0.5) * 0.22 * no_rad
                     c_height += oil
 
             # -- Multi-scale paint weathering & organic Have Glass / airflow patina -------------

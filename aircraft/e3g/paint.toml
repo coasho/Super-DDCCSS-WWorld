@@ -1,7 +1,17 @@
-# The E-3G's light grey all over, its cockpit windows painted
+# USAF E-3G Sentry white upper crown & rotodome over FS 16473 ADC Gray lower fuselage
+# (the iconic black AN/APY-2 antenna face band is modeled as a 3D fairing on the rotodome)
 [paint]
-scheme = "single"
-colours = ["#b9bfc3"]
+scheme = "two-tone"
+colours = ["#e6eaec", "#a2aab0"]
+underside = "#a2aab0"
+boundary = 0.25
+crown_half_w = 1.92
+crown_x_end = 36.50
+crown_z_max = 1.92
+crown_keep_circles = [[27.95, 0.0, 4.75]]
+cheatline = { z = 0.25, half_h = 0.14, x_end = 44.50, colour = "#1c2a3e" }
+radome = "#20242a"
+radome_x = 1.40
 windows = "#1b2127"
 windows_from_boxes_only = true
 windows_x = [2.92, 4.65]
@@ -15,7 +25,7 @@ region_overrides = [
   { box = [2.78, 4.85, 1.06, 1.95, 0.44, 1.08], ny_min = 0.15, region = "side" },
   { box = [4.90, 48.00, 0.00, 1.25, 0.35, 1.25], nx_max = -0.20, region = "side" },
 ]
-panel_lines = 0.06
+panel_lines = 0.04
 wear = 0.04
-gloss = 0.35
+gloss = 0.42
 front = "forward"

@@ -189,14 +189,50 @@ void main() {
         return;
     }
 
-    // --- Kind 5: Detonation condensation shock mist puff (extra=0) or subtle rotor downwash veil (extra>0.5) ---
-    if (extra > 0.5) {
+    // --- Kind 5: Detonation shock mist (extra<0.1), Tire plumes (0.1..0.55), Rotor downwash veil (extra>0.75) ---
+    if (extra > 0.75) {
         float wisp = pow(clamp(1.0 - r, 0.0, 1.0), 1.85) * (0.55 + 0.45 * n);
         float softIn = smoothstep(0.0, 0.18, ageNorm);
         float softOut = 1.0 - smoothstep(0.30, 1.0, ageNorm);
         float alpha = clamp(wisp * 0.17 * softIn * softOut * softFade, 0.0, 0.18);
         if (alpha < 1e-3) discard;
         vec3 dustCol = v_color.rgb * daylight * (0.62 + 0.38 * v_lighting.x);
+        outColor = vec4(dustCol * alpha, alpha);
+        return;
+    }
+    if (extra > 0.22 && extra <= 0.38) {
+        // DryRubberSmoke: photorealistic soft wispy translucent blue-white rubber vapor (never opaque shaving-cream blobs)
+        float radial = pow(clamp(1.0 - r, 0.0, 1.0), 1.65);
+        float wisp = radial * (0.35 + 0.65 * smoothstep(0.16, 0.84, n));
+        float inFade = smoothstep(0.0, 0.04, ageNorm);
+        float outFade = pow(1.0 - ageNorm, 1.45);
+        float alpha = clamp(wisp * 0.20 * inFade * outFade * softFade, 0.0, 0.24);
+        if (alpha < 1e-3) discard;
+        vec3 shadowCol = vec3(0.62, 0.67, 0.74);
+        vec3 litCol = vec3(0.92, 0.94, 0.97);
+        vec3 smokeCol = mix(shadowCol, litCol, clamp(v_lighting.x * 0.78 + 0.22 * n, 0.0, 1.0)) * daylight;
+        outColor = vec4(smokeCol * alpha, alpha);
+        return;
+    }
+    if (extra > 0.10 && extra <= 0.22) {
+        // WetWaterSpray: fine translucent cool white-blue spray mist sheet behind wet tires
+        float spray = pow(clamp(1.0 - r, 0.0, 1.0), 1.45) * (0.48 + 0.52 * n);
+        float inFade = smoothstep(0.0, 0.05, ageNorm);
+        float outFade = 1.0 - smoothstep(0.25, 1.0, ageNorm);
+        float alpha = clamp(spray * 0.24 * inFade * outFade * softFade, 0.0, 0.28);
+        if (alpha < 1e-3) discard;
+        vec3 sprayCol = mix(vec3(0.72, 0.79, 0.86), v_color.rgb, clamp(v_lighting.x * 0.85 + 0.15 * n, 0.0, 1.0)) * daylight;
+        outColor = vec4(sprayCol * alpha, alpha);
+        return;
+    }
+    if (extra > 0.38 && extra <= 0.55) {
+        // UnpavedDust: natural low trailing earthy dust on unpaved soil/gravel strips
+        float dust = smoothstep(0.96, 0.18, r + (n - 0.5) * 0.44);
+        float inFade = smoothstep(0.0, 0.08, ageNorm);
+        float outFade = 1.0 - smoothstep(0.30, 1.0, ageNorm);
+        float alpha = clamp(dust * 0.34 * inFade * outFade * softFade, 0.0, 0.38);
+        if (alpha < 1e-3) discard;
+        vec3 dustCol = v_color.rgb * daylight * (0.58 + 0.42 * v_lighting.x + 0.10 * n);
         outColor = vec4(dustCol * alpha, alpha);
         return;
     }

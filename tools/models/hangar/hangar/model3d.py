@@ -921,7 +921,7 @@ def _gear_parts(aircraft, B, top, origin, report, plan, mats):
         lower = [{"name": "fsim:wheel:%d:%.6g" % (k, leg.r), "point": p, "axis": [0.0, -1.0, 0.0],
                   "mesh": ("%s %s" % (leg.name, part), pieces[part])} for part, p in zip(leg.wheel_parts(), leg.axle_points())]
         if leg.bogie_turns:  # the bogie turns on its pivot, at the oleo's foot, as the leg swings
-            lower = [{"name": "fsim:gear:%.6g:1:%.6g" % (leg.bogie_deg, sg.DOORS), "point": leg.foot(),
+            lower = [{"name": "fsim:gear:%.6g:%.6g:%.6g" % (leg.bogie_deg, sg.LEG_DONE, sg.DOORS), "point": leg.foot(),
                       "axis": [0.0, 1.0, 0.0], "mesh": ("%s bogie" % leg.name, pieces["bogie"]), "children": lower}]
         if leg.steerable:  # about the strut, pointing down: a positive turn steers right
             lower = [{"name": "fsim:steer:%d" % k, "point": leg.axle, "axis": -leg.strut,
@@ -932,7 +932,7 @@ def _gear_parts(aircraft, B, top, origin, report, plan, mats):
                     "mesh": ("%s oleo" % leg.name, pieces["oleo"]), "children": lower}
         strut = ("%s strut" % leg.name, pieces["strut"])
         if leg.retractable:
-            chain = {"name": "fsim:gear:%.6g:1:%.6g" % (leg.twist_deg, sg.DOORS), "point": leg.hinge, "axis": leg.strut,
+            chain = {"name": "fsim:gear:%.6g:%.6g:%.6g" % (leg.twist_deg, sg.LEG_DONE, sg.DOORS), "point": leg.hinge, "axis": leg.strut,
                      "mesh": strut, "children": [oleo]}
             cover = doors[leg.name].get("cover")
             if cover is not None:
@@ -943,7 +943,7 @@ def _gear_parts(aircraft, B, top, origin, report, plan, mats):
                 down["positions"] = leg.unturned(cm["positions"], 1.0)
                 down["normals"] = leg.unturned(cm["positions"] + cm["normals"], 1.0) - down["positions"]
                 chain["children"].append({"name": cover["label"], "point": leg.hinge, "axis": leg.strut, "mesh": (cover["label"], down)})
-            top.append(_tree(B, mats, origin, {"name": "fsim:gear:%.6g:1:%.6g" % (leg.swing_deg, sg.DOORS),
+            top.append(_tree(B, mats, origin, {"name": "fsim:gear:%.6g:%.6g:%.6g" % (leg.swing_deg, sg.LEG_DONE, sg.DOORS),
                                                "point": leg.hinge, "axis": leg.swing_axis, "children": [chain]}))
             report["gear"][-len(pieces)]["protrusion"] = doors[leg.name]["protrusion"]  # on the strut's entry
             report["gear"][-len(pieces)]["allowed"] = doors[leg.name]["allowed"]
@@ -955,7 +955,7 @@ def _gear_parts(aircraft, B, top, origin, report, plan, mats):
                 # (open while the leg moves; one that would reach the ground so closes back once it is down - a
                 # second turn about the same hinge)
                 settle = d.get("rest", d["deg"]) - d["deg"]
-                inner = ("fsim:gear:%.6g:%.6g:1" % (settle, sg.SETTLE), d["axis"]) if settle < -0.5 else None
+                inner = ("fsim:gear:%.6g:%.6g:1" % (settle, sg.SETTLE), d["axis"]) if abs(settle) > 0.5 else None
                 top.append(_hinged(B, "fsim:gear:%.6g:0:%.6g" % (d["deg"], sg.DOORS), d["label"], dm, mats,
                                    d["hinge"], d["axis"], origin, inner=inner))
                 report["gear"].append(dict(_stats(dm), label=d["label"]))
@@ -1078,12 +1078,30 @@ def _propellers(aircraft, B, top, origin):
             # each blade's chord leans from the way it moves towards the thrust
             axis = np.array([-1.0, 0.0, 0.0]) if sense == "cw" else np.array([1.0, 0.0, 0.0])
             pitch = np.radians(22.0)
+            scimitar = bool((e.prop_spec or {}).get("scimitar", False))
             for k in range(e.prop_blades):
                 th = 2.0 * np.pi * k / e.prop_blades
                 span = np.array([0.0, np.cos(th), np.sin(th)])
-                chord = np.cos(pitch) * np.cross(axis, span) + np.sin(pitch) * np.array([-1.0, 0.0, 0.0])
-                nodes.append({"prim": "ellipsoid", "material": sh.TYRE, "centre": hub + span * 0.55 * R,
-                              "axes": [span, chord, np.cross(span, chord)], "radii": [0.46 * R, 0.075 * R, 0.013 * R]})
+                tang = np.cross(axis, span)
+                if scimitar:
+                    # Dowty R391 6-blade composite scimitar geometry: straight inboard root transitioning
+                    # into a 35-deg swept-aft outer tip segment (trailing behind rotation direction).
+                    in_chord = np.cos(np.radians(28.0)) * tang + np.sin(np.radians(28.0)) * np.array([-1.0, 0.0, 0.0])
+                    out_span = span * np.cos(np.radians(32.0)) - tang * np.sin(np.radians(32.0))
+                    out_span /= np.linalg.norm(out_span)
+                    out_chord = np.cos(np.radians(17.0)) * tang + np.sin(np.radians(17.0)) * np.array([-1.0, 0.0, 0.0])
+                    nodes.append({"prim": "ellipsoid", "material": sh.TYRE,
+                                  "centre": hub + span * 0.38 * R,
+                                  "axes": [span, in_chord, np.cross(span, in_chord)],
+                                  "radii": [0.30 * R, 0.072 * R, 0.013 * R]})
+                    nodes.append({"prim": "ellipsoid", "material": sh.TYRE,
+                                  "centre": hub + span * 0.74 * R - tang * 0.095 * R,
+                                  "axes": [out_span, out_chord, np.cross(out_span, out_chord)],
+                                  "radii": [0.29 * R, 0.056 * R, 0.010 * R]})
+                else:
+                    chord = np.cos(pitch) * tang + np.sin(pitch) * np.array([-1.0, 0.0, 0.0])
+                    nodes.append({"prim": "ellipsoid", "material": sh.TYRE, "centre": hub + span * 0.55 * R,
+                                  "axes": [span, chord, np.cross(span, chord)], "radii": [0.46 * R, 0.075 * R, 0.013 * R]})
             cell = float(np.clip(R / 90.0, 0.001, 0.01))
             m = meshkit.build({"cell": cell, "error": 0.1 * cell, "safety": 3.0, "sharp_deg": 50.0,
                                "max_triangles": 3000, "root": {"op": "union", "k": 0.02 * R, "children": nodes}})

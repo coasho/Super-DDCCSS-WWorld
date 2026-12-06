@@ -147,10 +147,10 @@ name = "chute housing"
 kind = "pod"
 aero = false
 stations = [
-  { x = 13.600, w = 0.00, top = 1.220, bottom = 1.200 },
-  { x = 14.000, w = 0.26, top = 1.720, bottom = 1.160, n = 2.4 },
-  { x = 15.550, w = 0.30, top = 1.800, bottom = 1.160, n = 2.4 },
-  { x = 15.800, w = 0.00, top = 1.490, bottom = 1.470 },
+  { x = 13.60, w = 0.00, top = 1.62, bottom = 1.24 },
+  { x = 14.10, w = 0.28, top = 1.76, bottom = 1.18, n = 2.2 },
+  { x = 15.10, w = 0.24, top = 1.66, bottom = 1.20, n = 2.2 },
+  { x = 15.35, w = 0.00, top = 1.54, bottom = 1.24 },
 ]
 
 # The nose probe: 17.0 m overall with it
@@ -159,12 +159,10 @@ name = "probe"
 kind = "pod"
 aero = false
 stations = [
-  { x = -0.864, w = 0.000, top = 0.515, bottom = 0.485 },
-  { x = -0.840, w = 0.045, top = 0.522, bottom = 0.478 },
-  { x = -0.520, w = 0.050, top = 0.525, bottom = 0.475 },
-  { x = -0.500, w = 0.095, top = 0.572, bottom = 0.478 },
-  { x = -0.050, w = 0.100, top = 0.575, bottom = 0.475 },
-  { x = 0.150, w = 0.200, top = 0.640, bottom = 0.430 },
+  { x = -0.52, w = 0.00, top = 0.54, bottom = 0.52 },
+  { x = -0.46, w = 0.05, top = 0.56, bottom = 0.50, n = 2.0 },
+  { x = 0.00, w = 0.14, top = 0.60, bottom = 0.46, n = 2.0 },
+  { x = 0.15, w = 0.20, top = 0.64, bottom = 0.43, n = 2.0 },
 ]
 
 # The framed windscreen and the bubble canopy behind it
@@ -227,6 +225,7 @@ wheel_diameter = 0.39
 wheel_width = 0.14
 wheels = 2
 retractable = true
+close_doors_when_down = false
 retract = "aft"
 static_deflection = 0.12
 attach = [4.780, 0.000, -0.150]
@@ -238,6 +237,7 @@ position = [9.430, 1.335, -1.740]
 wheel_diameter = 0.73
 wheel_width = 0.24
 retractable = true
+close_doors_when_down = false
 retract = "forward"
 static_deflection = 0.16
 attach = [9.300, 0.620, -0.080]
@@ -365,3 +365,16 @@ aerobatic = "Jane's: +9 g (fsim/envelope/clean/n_max)"
 [integration]
 version = 2
 mode = "derived"
+
+# Iconic J-10A diagonal bracing struts between rectangular chin intake splitter & lower nose
+[[fairing]]
+name = "intake diverter brace"
+mirror = true
+after_cavities = true
+fillet = 0.015
+stations = [
+  { x = 3.55, y = 0.34, w = 0.00, top = 0.46, bottom = 0.28 },
+  { x = 3.65, y = 0.34, w = 0.07, top = 0.48, bottom = 0.26, n = 2.2 },
+  { x = 3.92, y = 0.34, w = 0.07, top = 0.48, bottom = 0.26, n = 2.2 },
+  { x = 4.02, y = 0.34, w = 0.00, top = 0.46, bottom = 0.28 },
+]

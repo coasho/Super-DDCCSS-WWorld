@@ -21,24 +21,24 @@ station 8 3.0000 1.4000 0.3000 3
 station 9 -1.9480 1.9200 0.5500 0
 station 10 -3.8730 5.2040 0.5500 0
 # vulnerable components (MS-7g's presented areas, MS-7h's fires): <kind> <box | cylinder along x> <breakup section> <centre x y z> <half extents x y z> (body axes from the origin, m) <name>
-component engine cylinder tail -4.9200 -0.7500 0.0000 2.2149 0.5190 0.5190 WS-10C L
-component engine cylinder tail -4.9200 0.7500 0.0000 2.2149 0.5190 0.5190 WS-10C R
+component engine cylinder tail -4.9200 -0.7500 0.0000 2.2150 0.5191 0.5191 WS-10C L
+component engine cylinder tail -4.9200 0.7500 0.0000 2.2150 0.5191 0.5191 WS-10C R
 component fuel box centre -0.7000 0.0000 0.0718 6.0500 0.2004 0.1342 fuselage 1
 component fuel box centre -0.7000 0.0000 0.1074 6.0500 0.1729 0.0986 fuselage 2
 component fuel box centre -0.7000 0.0000 0.1239 6.0500 0.1424 0.0820 fuselage 3
-component fuel box left-wing -2.1851 -2.0625 -0.2308 1.3645 0.3906 0.0921 left wing
-component fuel box left-wing -2.6807 -2.9875 -0.1778 1.0867 0.3773 0.0684 left wing
-component fuel box right-wing -2.1851 2.0625 -0.2308 1.3645 0.3906 0.0921 right wing
-component fuel box right-wing -2.6807 2.9875 -0.1778 1.0867 0.3773 0.0684 right wing
+component fuel box left-wing -2.1851 -2.0625 -0.2308 1.3804 0.3952 0.0932 left wing
+component fuel box left-wing -2.6807 -2.9875 -0.1778 1.1030 0.3830 0.0694 left wing
+component fuel box right-wing -2.1851 2.0625 -0.2308 1.3804 0.3952 0.0932 right wing
+component fuel box right-wing -2.6807 2.9875 -0.1778 1.1030 0.3830 0.0694 right wing
 component crew box nose 7.2050 0.0000 -0.9000 0.3000 0.2500 0.4500 pilot
 component control box left-wing -4.3035 -1.9125 -0.2397 0.5413 0.1353 0.1353 left wing flaperon
 component control box right-wing -4.3035 1.9125 -0.2397 0.5413 0.1353 0.1353 right wing flaperon
-component control box left-wing -4.4840 -4.1242 -0.1122 0.2081 0.0520 0.0520 left wing elevon
-component control box right-wing -4.4840 4.1242 -0.1122 0.2081 0.0520 0.0520 right wing elevon
+component control box left-wing -4.4840 -4.1242 -0.1122 0.2155 0.0539 0.0539 left wing elevon
+component control box right-wing -4.4840 4.1242 -0.1122 0.2155 0.0539 0.0539 right wing elevon
 component control box left-wing -0.9278 -2.5044 -0.2056 0.1947 0.0487 0.0487 left wing leading-edge flap
 component control box right-wing -0.9278 2.5044 -0.2056 0.1947 0.0487 0.0487 right wing leading-edge flap
-component control box nose 4.3170 -1.2497 -0.3686 0.0538 0.0134 0.0134 left canard canard
-component control box nose 4.3170 1.2497 -0.3686 0.0538 0.0134 0.0134 right canard canard
+component control box nose 4.3170 -1.2497 -0.3686 0.0497 0.0124 0.0124 left canard canard
+component control box nose 4.3170 1.2497 -0.3686 0.0497 0.0124 0.0124 right canard canard
 component control box tail -6.0890 -2.2200 -0.6350 0.0415 0.0104 0.0104 left fin fin
 component control box tail -6.0890 2.2200 -0.6350 0.0415 0.0104 0.0104 right fin fin
 # chaff and flare dispensers (MS-9a, MS-7h), the rule's estimate (nothing public places them): <section> <place x y z> <direction x y z> (body axes from the origin, m) <name>

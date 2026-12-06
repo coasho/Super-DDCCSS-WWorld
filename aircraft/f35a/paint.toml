@@ -1,8 +1,9 @@
-# The F-35A's dark grey (about FS 36170), the gold-tinted canopy
+# USAF F-35A Lightning II: Have Glass V FS 36170 dark metallic charcoal RAM topcoat + sawtooth RAM edge bands
 [paint]
 scheme = "single"
-colours = ["#5d646a"]
+colours = ["#464c52"]
+ram_sawtooth = true
 canopy = "gold"
-panel_lines = 0.05
+panel_lines = 0.03
 wear = 0.03
-gloss = 0.35
+gloss = 0.42

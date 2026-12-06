@@ -95,20 +95,28 @@ void main() {
         softRange = 0.30;
         alpha = chaffFade;
     } else {
-        // Alpha volumetric puffs (Kind 0 FlareSmoke, 2 ChaffHaze, 3 MuzzleSmoke, 4 SurfaceEjecta, 5 ShockMist)
+        // Alpha volumetric puffs (Kind 0 FlareSmoke, 2 ChaffHaze, 3 MuzzleSmoke, 4 SurfaceEjecta, 5 Mist/TirePlume)
         float growth = 2.6;
+        float softScale = 0.72;
+        float softFloor = 0.45;
         if (kind < 0.5) growth = 3.6;       // Flare MgO turbulent white smoke expands naturally into a ~2 m plume
         else if (kind < 2.5) growth = 3.0;  // Chaff dipole cloud blooms softly
         else if (kind < 3.5) growth = 2.0;  // Muzzle gas / HEI puff
         else if (kind < 4.5) growth = 3.0;  // Soil / water ejecta plume
-        else growth = 2.2;
+        else {
+            float ex = p.params.w;
+            if (ex > 0.10 && ex <= 0.22) { growth = 2.0; softScale = 0.38; softFloor = 0.12; }      // Wet tire spray
+            else if (ex > 0.22 && ex <= 0.38) { growth = 2.9; softScale = 0.45; softFloor = 0.12; } // Dry rubber smoke
+            else if (ex > 0.38 && ex <= 0.55) { growth = 2.8; softScale = 0.45; softFloor = 0.18; } // Unpaved dust
+            else { growth = 2.2; }
+        }
         radius = baseR * (1.0 + growth * sqrt(ageNorm));
         float spin = (fract(seed * 13.7) - 0.5) * 3.2;
         float ang = seed * 6.2831853 + ageNorm * spin;
         float ca = cos(ang), sa = sin(ang);
         vec2 rot = vec2(corner.x * ca - corner.y * sa, corner.x * sa + corner.y * ca);
         offset = right * (rot.x * radius) + up * (rot.y * radius);
-        softRange = max(radius * 0.72, 0.45);
+        softRange = max(radius * softScale, softFloor);
         alpha = 1.0;
     }
 

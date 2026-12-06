@@ -109,8 +109,18 @@ void main() {
             // Kind 4: Ground/water bullet impact ejecta — ballistic gravity arc
             accel = -up * (g * 0.85);
         } else if (kind < 5.5) {
-            // Kind 5: Detonation shock mist puff — nearly ballistic outward expansion
-            accel = up * 0.6;
+            // Kind 5: Detonation shock mist (extra<0.1), wet tire spray (0.16), dry tire smoke (0.30),
+            // unpaved dust (0.46), or rotor downwash veil (extra>0.75).
+            float ex = p.params.w;
+            if (ex > 0.10 && ex <= 0.22) {
+                accel = -up * (g * 0.42);   // Wet water spray settles rapidly in low rooster-tail arc
+            } else if (ex > 0.22 && ex <= 0.38) {
+                accel = up * 0.12;          // Dry rubber touchdown vapor hugs runway boundary layer
+            } else if (ex > 0.38 && ex <= 0.55) {
+                accel = -up * 0.55;         // Unpaved soil dust settles gently behind tires
+            } else {
+                accel = up * 0.6;
+            }
         } else {
             // Kind 6: Chaff metallic dipole glints — flutter gently downward
             vec3 uAxis = orthoBasisU(up);

@@ -1,9 +1,31 @@
-# The Skyhawk's gloss white with a blue cheat line along the cabin
+# Cessna 172P Skyhawk gloss white with navy-blue beltline cheatline,
+# wraparound windscreen, cabin side windows & cowling cooling intakes
 [paint]
 scheme = "stripes"
-colours = ["#f1f1ee", "#23508c"]
-boundary = -0.25
+colours = ["#f2f3ef", "#1f4d8a"]
+boundary = 0.72
+windows = "#1a222b"
+windows_from_boxes_only = true
+windows_x = [0.72, 2.52]
+windows_z = [0.96, 1.38]
+windscreen_x = [0.02, 0.72]
+windscreen_y = 0.44
+window_boxes = [
+  [0.72, 1.66, 0.96, 1.38],        # cabin front door window
+  [1.76, 2.48, 0.98, 1.36],        # rear passenger & Omni-Vision window
+]
+front_boxes = [
+  [0.00, 0.44, 1.12, 1.44],        # wraparound Skyhawk windscreen
+  [0.10, 0.28, 0.58, 0.80],        # twin nose cowling cooling intakes
+]
+region_overrides = [
+  { box = [-0.04, 0.74, 0.00, 0.48, 1.06, 1.48], nx_max = -0.05, region = "front" },
+  { box = [-1.05, -0.58, 0.00, 0.34, 0.52, 0.86], nx_max = -0.10, region = "front" },
+  { box = [0.68, 2.58, 0.42, 0.62, 0.88, 1.44], ny_min = 0.15, region = "side" },
+  { box = [2.60, 7.30, 0.00, 0.60, 0.00, 1.50], nx_max = -0.20, region = "side" },
+]
 canopy = "clear"
-panel_lines = 0.06
+panel_lines = 0.03
 wear = 0.02
-gloss = 0.6
+gloss = 0.62
+front = "forward"

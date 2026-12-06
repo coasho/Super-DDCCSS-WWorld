@@ -351,3 +351,14 @@ aerobatic = "USAF F-15 fact sheet and Jane's: +9 g (fsim/envelope/clean/n_max)"
 [integration]
 version = 2
 mode = "derived"
+
+# Dorsal spine hydraulic speedbrake panel fairing behind canopy
+[[fairing]]
+name = "dorsal speedbrake"
+fillet = 0.02
+stations = [
+  { x = 8.20, y = 0.0, w = 0.00, top = 0.68, bottom = 0.56 },
+  { x = 8.55, y = 0.0, w = 0.92, top = 0.72, bottom = 0.54, n = 3.6 },
+  { x = 10.85, y = 0.0, w = 0.88, top = 0.68, bottom = 0.50, n = 3.6 },
+  { x = 11.20, y = 0.0, w = 0.00, top = 0.58, bottom = 0.48 },
+]

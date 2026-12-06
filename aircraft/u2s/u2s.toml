@@ -172,6 +172,31 @@ stations = [
   { x = 5.850, w = 0.00, top = 0.830, bottom = 0.800 },
 ]
 
+# Dorsal Senior Span SATCOM canoe fairing over the wing center section (clear of aft speed brakes at x=12.48)
+[[fairing]]
+name = "senior span canoe"
+kind = "pod"
+fillet = 0.06
+stations = [
+  { x = 5.950, w = 0.220, top = 0.920, bottom = 0.720, n = 2.0 },
+  { x = 6.900, w = 0.880, top = 1.460, bottom = 0.680, n = 2.2 },
+  { x = 10.100, w = 0.880, top = 1.440, bottom = 0.660, n = 2.2 },
+  { x = 11.150, w = 0.220, top = 0.860, bottom = 0.660, n = 2.0 },
+]
+
+# Twin underwing mission sensor superpods (slung cleanly beneath the wing at y = ±4.50 m, clear of aft speed brakes)
+[[fairing]]
+name = "wing superpod"
+kind = "pod"
+mirror = true
+fillet = 0.05
+stations = [
+  { x = 6.300, y = 4.500, w = 0.160, top = 0.060, bottom = -0.060, n = 2.0 },
+  { x = 6.950, y = 4.500, w = 0.660, top = 0.280, bottom = -0.360, n = 2.2 },
+  { x = 11.450, y = 4.500, w = 0.660, top = 0.280, bottom = -0.360, n = 2.2 },
+  { x = 12.100, y = 4.500, w = 0.160, top = 0.060, bottom = -0.060, n = 2.0 },
+]
+
 [[engine]]
 name = "F118-GE-101"
 type = "turbofan"
@@ -200,6 +225,7 @@ brake = "center"
 static_deflection = 0.10
 retractable = true
 retract = "forward"
+close_doors_when_down = false
 attach = [8.300, 0.0, -0.400]
 
 [[gear]]

@@ -133,13 +133,13 @@ stations = [
 [[body]]
 name = "tip pod"
 kind = "pod"
-mirror = true
 aero = false
+mirror = true
 stations = [
-  { x = 11.100, y = 5.400, w = 0.000, top = 0.050, bottom = 0.030 },
-  { x = 11.500, y = 5.400, w = 0.240, top = 0.200, bottom = -0.120, n = 2.2 },
-  { x = 12.900, y = 5.400, w = 0.260, top = 0.220, bottom = -0.130, n = 2.2 },
-  { x = 13.200, y = 5.400, w = 0.100, top = 0.100, bottom = -0.020, n = 2.2 },
+  { x = 11.10, y = 5.44, w = 0.00, top = 0.04, bottom = -0.04 },
+  { x = 11.45, y = 5.44, w = 0.24, top = 0.20, bottom = -0.12, n = 2.2 },
+  { x = 12.85, y = 5.44, w = 0.24, top = 0.20, bottom = -0.12, n = 2.2 },
+  { x = 13.20, y = 5.44, w = 0.00, top = 0.04, bottom = -0.04 },
 ]
 
 # The framed windscreen and the bubble canopy behind it
@@ -338,3 +338,15 @@ aerobatic = "Eurofighter GmbH: +9 g (fsim/envelope/clean/n_max)"
 [integration]
 version = 2
 mode = "derived"
+
+# Eurofighter Typhoon central vertical splitter vane inside chin box intake
+[[fairing]]
+name = "intake central splitter"
+after_cavities = true
+fillet = 0.015
+stations = [
+  { x = 4.65, y = 0.0, w = 0.00, top = 0.12, bottom = -0.60 },
+  { x = 4.72, y = 0.0, w = 0.09, top = 0.12, bottom = -0.60, n = 3.0 },
+  { x = 5.20, y = 0.0, w = 0.09, top = 0.12, bottom = -0.58, n = 3.0 },
+  { x = 5.30, y = 0.0, w = 0.00, top = 0.10, bottom = -0.56 },
+]
