@@ -160,6 +160,7 @@ std::vector<wchar_t> buildChildEnvironmentBlock(const std::filesystem::path& bui
     upsert(L"PYTHONDONTWRITEBYTECODE", L"1");
     upsert(L"PYTHONUNBUFFERED", L"1");
     upsert(L"PYTHONIOENCODING", L"utf-8");
+    upsert(L"PYTHONFAULTHANDLER", L"1");
 
     std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
         return toUpperWide(a.first) < toUpperWide(b.first);

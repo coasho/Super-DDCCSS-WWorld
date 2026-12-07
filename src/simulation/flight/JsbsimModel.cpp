@@ -285,7 +285,7 @@ public:
         const double cosLat = std::cos(lat);
         normal = JSBSim::FGColumnVector3(cosLat * std::cos(lon), cosLat * std::sin(lon), std::sin(lat));
 
-        const double terrainFt = units::metresToFeet(provider_->heightAboveEllipsoidM(lat, lon));
+        const double terrainFt = units::metresToFeet(provider_->pointHeightAboveEllipsoidM(lat, lon));
         contact.SetEllipse(a_, b_);
         contact.SetPositionGeodetic(lon, lat, terrainFt);
         deepestFt_ = std::min(deepestFt_, alt - terrainFt);
@@ -472,6 +472,12 @@ void JsbsimModel::clearNativeBindingsV1() {
 JsbsimModel::~JsbsimModel() = default;
 
 bool JsbsimModel::load(const AircraftSpec& aircraft, const InitialConditions& ic) {
+    // Upstream JSBSim LoadModel touches process-global static state (e.g. FGXMLElement::convert,
+    // FGJSBBase::debug_lvl, expat/XML tables). Serialize the XML/model load phase so background
+    // standby preloaders never race with main-thread vehicle spawns (0xC0000005 on high-core CPUs).
+    static std::mutex s_loadMutex;
+    std::lock_guard<std::mutex> loadGuard(s_loadMutex);
+
     // Upstream LoadModel reuses a property tree and re-allocates model owners
     // without the destructor's Unbind phase. A complete new load therefore
     // owns a fresh exec; reset() deliberately keeps its existing contract.

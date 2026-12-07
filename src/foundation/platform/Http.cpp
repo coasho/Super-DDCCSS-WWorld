@@ -73,17 +73,17 @@ bool httpGet(const std::string& url, std::vector<std::uint8_t>& body, std::strin
     bool isHttps = false;
     if (!crackUrl(url, host, path, port, isHttps, error)) return false;
 
-    // One session per process: connection reuse across tiles.
-    static Handle session;
+    // One session per process: C++11 thread-safe initialization; never mutate session timeouts concurrently.
+    static Handle session = []() {
+        Handle h;
+        h.h = WinHttpOpen(L"flightsim/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                          WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        return h;
+    }();
     if (!session.h) {
-        session.h = WinHttpOpen(L"flightsim/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-        if (!session.h) {
-            fail(error, "WinHttpOpen");
-            return false;
-        }
+        fail(error, "WinHttpOpen");
+        return false;
     }
-    const int t = static_cast<int>(timeoutMs);
-    WinHttpSetTimeouts(session.h, t, t, t, t);
 
     Handle connection;
     connection.h = WinHttpConnect(session.h, host.c_str(), port, 0);
@@ -98,6 +98,8 @@ bool httpGet(const std::string& url, std::vector<std::uint8_t>& body, std::strin
         fail(error, "WinHttpOpenRequest");
         return false;
     }
+    const int t = static_cast<int>(timeoutMs);
+    WinHttpSetTimeouts(request.h, t, t, t, t);
     if (!WinHttpSendRequest(request.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) || !WinHttpReceiveResponse(request.h, nullptr)) {
         fail(error, "request failed");
         return false;

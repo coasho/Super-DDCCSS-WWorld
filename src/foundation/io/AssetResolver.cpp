@@ -68,6 +68,18 @@ std::vector<fs::path> environmentAircraftDirs() {
 std::vector<fs::path> AssetResolver::aircraftDirs() const {
     std::vector<fs::path> out = environmentAircraftDirs();
     std::error_code ec;
+    // Detect standalone packaged installation (<pkg>/config/version.json present, no .git):
+    // a packaged install must use its own bundled share/flightsim/aircraft exclusively and
+    // never load stale files from a coincidental build-host source directory on disk.
+    const fs::path module = platform::moduleDir(), exe = platform::executableDir();
+    const bool standalonePkg =
+        (fs::is_regular_file(module / ".." / "config" / "version.json", ec) && !fs::exists(module / ".." / ".git", ec)) ||
+        (fs::is_regular_file(exe / ".." / "config" / "version.json", ec) && !fs::exists(exe / ".." / ".git", ec));
+    if (standalonePkg) {
+        for (const auto& base : paths_)
+            if (fs::is_directory(base / "aircraft", ec)) out.push_back(base / "aircraft");
+        return out;
+    }
 #ifdef FSIM_AIRCRAFT_DIR
     // The source tree before any packaged copy: a development build stages
     // the designs into its Python package, and a design rebuilt with hangar

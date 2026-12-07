@@ -316,7 +316,7 @@ AgcasStatus evaluateTerrainAvoidance(const sim::VehicleState& state, const Agcas
     }
     return evaluateTerrainAvoidance(
         state, cfg,
-        [ground](double lat, double lon) { return ground->heightAboveEllipsoidM(lat, lon); },
+        [ground](double lat, double lon) { return ground->pointHeightAboveEllipsoidM(lat, lon); },
         previouslyActive);
 }
 

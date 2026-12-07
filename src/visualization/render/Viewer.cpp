@@ -21,6 +21,35 @@
 
 namespace fsim::render {
 
+namespace {
+#ifdef _WIN32
+constexpr WORD kAppIconResourceId = 101u;
+
+void applyWin32WindowIcon(const vsg::ref_ptr<vsg::Window>& window) {
+    auto* win32 = dynamic_cast<vsgWin32::Win32_Window*>(window.get());
+    if (!win32) return;
+    HWND hwnd = *win32;
+    if (!hwnd || !::IsWindow(hwnd)) return;
+    HINSTANCE hInst = ::GetModuleHandleW(nullptr);
+    if (!hInst) return;
+    const int bigW = ::GetSystemMetrics(SM_CXICON);
+    const int bigH = ::GetSystemMetrics(SM_CYICON);
+    const int smW = ::GetSystemMetrics(SM_CXSMICON);
+    const int smH = ::GetSystemMetrics(SM_CYSMICON);
+    if (HANDLE hBig = ::LoadImageW(hInst, MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON,
+                                   bigW > 0 ? bigW : 32, bigH > 0 ? bigH : 32,
+                                   LR_DEFAULTCOLOR | LR_SHARED)) {
+        ::SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(hBig));
+    }
+    if (HANDLE hSmall = ::LoadImageW(hInst, MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON,
+                                     smW > 0 ? smW : 16, smH > 0 ? smH : 16,
+                                     LR_DEFAULTCOLOR | LR_SHARED)) {
+        ::SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hSmall));
+    }
+}
+#endif
+} // namespace
+
 void Viewer::quiesce(double graceSeconds) {
     if (!viewer_) return;
     viewer_->close(); // the window goes now, not after the scene has been freed
@@ -81,6 +110,9 @@ bool Viewer::create(const ViewerSettings& settings) {
         LOG_ERROR("render") << "could not create a Vulkan window (is a Vulkan 1.1 driver installed?)";
         return false;
     }
+#ifdef _WIN32
+    applyWin32WindowIcon(window_);
+#endif
     viewer_->addWindow(window_);
 
     const auto& physical = window_->getOrCreatePhysicalDevice();
@@ -731,6 +763,7 @@ void Viewer::toggleWindowedFullscreen() {
         ::SetWindowLongPtrW(hwnd, GWL_STYLE, style);
         ::SetWindowPos(hwnd, HWND_NOTOPMOST, savedWinLeft_, savedWinTop_, savedWinWidth_, savedWinHeight_,
                        SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        applyWin32WindowIcon(window_);
         if (window_->traits()) window_->traits()->fullscreen = false;
         isFullscreen_ = false;
     } else {

@@ -299,9 +299,12 @@ def stage_online_package(stage_dir: Path, *, version: str, release_id: str, buil
         "1. 解压本压缩包到任意目录（建议使用不含中文/空格的路径）。\n"
         "2. 双击根目录 run-viewer.cmd（或 bin\\flightsim-viewer.exe）即可启动。\n"
         "3. 目标电脑无需安装 Python、MSYS2 或任何开发运行库。\n\n"
-        "【在线地图说明】\n"
+        "【在线地图与可选离线地图包】\n"
         "- 默认配置为在线流式加载 ArcGIS 高清卫星影像与 AWS Terrarium 3D 高程地形。\n"
-        "- 浏览过的瓦片会自动缓存到本地 maps\\ 目录，后续访问更流畅。\n\n"
+        "- 浏览过的瓦片会自动缓存到本地 maps\\ 目录，后续访问更流畅。\n"
+        "- 如需免联网/秒加载完整预设区域高清卫星图与 3D 地形，可自行下载可选离线地图包：\n"
+        "  https://45.62.126.137:8444/fsim/Super-DDCCSS-WWorld-offline-maps-pack.zip\n"
+        "  下载后直接解压覆盖到本软件根目录（与 bin\\、run-viewer.cmd 同级，使 maps\\ 目录合并）即可。\n\n"
         "【自动检查更新与手动热更新】\n"
         "- 启动软件后会自动联网检查最新版本；如有更新，顶栏右侧会高亮提示「● 更新 vX.Y.Z」。\n"
         "- 点击版本号按钮可查看更新日志，点击「立即热更新」将自动下载增量包、校验 SHA-256 并平滑重启升级。\n"
@@ -492,6 +495,8 @@ def main() -> int:
         "latestReleaseId": release_id,
         "releases": [release_entry] + existing_releases[:14],
     }
+    if "offlineMapsPack" in remote_manifest:
+        new_manifest["offlineMapsPack"] = remote_manifest["offlineMapsPack"]
     manifest_local = rel_out_dir / "manifest.json"
     manifest_local.write_text(json.dumps(new_manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 

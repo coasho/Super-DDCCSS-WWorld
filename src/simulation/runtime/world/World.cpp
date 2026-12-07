@@ -356,8 +356,9 @@ void World::requestStandbyModels(const std::string& aircraft, std::size_t desire
         standby_.queuedOrLoading[aircraft] += toQueue;
         needSpawn = standby_.threads.empty();
         if (needSpawn) {
-            const unsigned hw = std::thread::hardware_concurrency();
-            const unsigned nThreads = options_.publish ? std::clamp(hw / 4u, 2u, 4u) : 1u;
+            // Single clean background preloader thread avoids multi-thread JSBSim load contention
+            // while still warming standby weapon/store instances ahead of release.
+            const unsigned nThreads = 1u;
             const double dt = options_.dt;
             const auto ground = ground_;
             standby_.threads.reserve(nThreads);
@@ -498,10 +499,22 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
             break;
         }
     // Terrain under and around the spawn point must be known before JSBSim
-    // trims (on-ground spawns) or the first steps sample it.
-    if (terrain_)
-        terrain_->prefetch(units::degreesToRadians(spec.initial.latitudeDeg), units::degreesToRadians(spec.initial.longitudeDeg),
-                           options_.terrainPrefetchRadiusM);
+    // trims (on-ground spawns) or the first steps sample it. In online mode,
+    // synchronously fetch only the exact tile under ground/low-altitude spawns
+    // (radius=0 -> 1 tile) and warm the neighborhood asynchronously so cold-cache
+    // multi-aircraft spawns never stall.
+    if (terrain_) {
+        const double latRad = units::degreesToRadians(spec.initial.latitudeDeg);
+        const double lonRad = units::degreesToRadians(spec.initial.longitudeDeg);
+        if (options_.terrainOffline) {
+            terrain_->prefetch(latRad, lonRad, options_.terrainPrefetchRadiusM);
+        } else {
+            if (spec.initial.onGround || spec.initial.altitudeMslM < 1500.0) {
+                terrain_->prefetch(latRad, lonRad, 0.0, 1u);
+            }
+            terrain_->requestAround(latRad, lonRad);
+        }
+    }
     if (slot == static_cast<std::size_t>(-1)) {
         const sim::AircraftSpec files{aircraft, jsbsimRoot_,
                                       spec.aircraftDir.empty() ? io::AssetResolver{}.findAircraft(aircraft, jsbsimRoot_) : spec.aircraftDir};
@@ -748,8 +761,16 @@ bool World::resetVehicle(std::uint32_t id, const sim::InitialConditions* ic, std
     Entry* e = entry(id);
     if (!e) return false;
     if (ic) e->info.initial = *ic;
-    if (terrain_ && ic)
-        terrain_->prefetch(units::degreesToRadians(ic->latitudeDeg), units::degreesToRadians(ic->longitudeDeg), options_.terrainPrefetchRadiusM);
+    if (terrain_ && ic) {
+        const double latRad = units::degreesToRadians(ic->latitudeDeg);
+        const double lonRad = units::degreesToRadians(ic->longitudeDeg);
+        if (options_.terrainOffline) {
+            terrain_->prefetch(latRad, lonRad, options_.terrainPrefetchRadiusM);
+        } else {
+            if (ic->onGround || ic->altitudeMslM < 1500.0) terrain_->prefetch(latRad, lonRad, 0.0, 1u);
+            terrain_->requestAround(latRad, lonRad);
+        }
+    }
     sim::FlightModel& model = pool_->vehicle(e->slot);
     if (!model.reset(e->info.initial)) return false;
     if (seed) { // its random stream from `seed`, as a new vehicle's from the world's

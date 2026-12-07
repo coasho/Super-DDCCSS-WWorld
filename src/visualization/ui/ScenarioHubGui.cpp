@@ -1153,7 +1153,7 @@ const char* ScenarioHubGui::productGlyphSeedText() noexcept {
            "机身正常坠毁发散角速率航炮余弹友链节点融合航迹属性友方敌方未知精度呼号角色间距干扰漂移锁星惯导标称"
            "态势与感知飞控与动力武器与链路舰载与环境主飞行仪表动力推力燃油质心舵面机体武器挂载数据链协同指控"
            "舰载机甲板作业空中加油遥测大气环境地形余度相机跟随已跟随取消跟随波浪纵摇横摇升沉风向顶风侧风拉起告警"
-           "软件版本热更新检查新立即下载增量完整包校验性安全解压应用重启发布时间说明进度已是最原独立构建源码开发服务器保留本地在线地图缓存配置发现就绪失败诊断上报能卡顿监控帧峰值中位进程内存一键上传号打开目录崩溃异常严重选填描述现象掉次功";
+           "软件版本热更新检查新立即下载增量完整包校验性安全解压应用重启发布时间说明进度已是最原独立构建源码开发服务器保留本地在线地图缓存配置发现就绪失败诊断上报能卡顿监控帧峰值中位进程内存一键上传号打开目录崩溃异常严重选填描述现象掉次功无边框模式";
 }
 
 ProductFonts ScenarioHubGui::installProductFonts(ImGuiIO& io,
@@ -1861,19 +1861,30 @@ void ScenarioHubGui::updateScenarioCodeExternal(const std::string& id, const std
 }
 
 void ScenarioHubGui::setConsoleOutput(const std::string& text, bool isError) {
+    // Only append newly arrived lines when `text` extends the previously displayed console buffer.
+    std::size_t startPos = 0u;
+    if (!consoleOutput_.empty() && text.size() >= consoleOutput_.size() &&
+        text.compare(0u, consoleOutput_.size(), consoleOutput_) == 0) {
+        startPos = consoleOutput_.size();
+    }
     consoleOutput_ = text;
     consoleIsError_ = isError;
     if (isError && !text.empty()) {
         consoleExpanded_ = true;
     }
-    if (!text.empty()) {
-        std::size_t pos = 0u;
+    if (startPos < text.size()) {
+        std::size_t pos = startPos;
         while (pos < text.size()) {
             const std::size_t nl = text.find('\n', pos);
             std::string line = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
             while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
             if (!line.empty()) {
-                appendLogLine(liveSimTimeS_, std::move(line), isError ? 2 : 0);
+                const bool lineErr = isError && (line.find("Traceback") != std::string::npos ||
+                                                 line.find("error") != std::string::npos ||
+                                                 line.find("Error") != std::string::npos ||
+                                                 line.find("exit=") != std::string::npos);
+                const int lvl = lineErr ? 2 : (line.rfind("[warn]", 0) == 0 ? 1 : 0);
+                appendLogLine(liveSimTimeS_, std::move(line), lvl);
             }
             if (nl == std::string::npos) break;
             pos = nl + 1u;
@@ -2647,46 +2658,66 @@ void ScenarioHubGui::recordPlan2Shell() const {
             dl->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(disp.x, topBarH), colTopBarBg);
             dl->AddLine(ImVec2(0.0f, topBarH - 0.5f), ImVec2(disp.x, topBarH - 0.5f), colDivider, 1.0f);
 
-            const float winBtnW = std::round(36.0f * s);
-            const float winGroupW = winBtnW * 3.0f;
-            const float osStartX = disp.x - winGroupW;
-            float rightZoneStartX = osStartX;
-
-            // Flush top-right OS window buttons: Minimize | Fullscreen/Windowed | Close
             const bool isFs = controls_->windowIsFullscreen.load(std::memory_order_relaxed);
-            const ImU32 winHoverBg = srgbMix(16, 21, 30, 255, 255, 255, 0.09f);
-            const ImU32 winActBg   = srgbMix(16, 21, 30, 255, 255, 255, 0.16f);
-            for (int wi = 0; wi < 3; ++wi) {
-                const float bx = osStartX + static_cast<float>(wi) * winBtnW;
-                ImGui::SetCursorScreenPos(ImVec2(bx, 0.0f));
-                char wid[24];
-                std::snprintf(wid, sizeof wid, "##p2_wcap_%d", wi);
-                const bool clicked = ImGui::InvisibleButton(wid, ImVec2(winBtnW, topBarH - 1.0f));
-                const bool hov = ImGui::IsItemHovered();
-                const bool act = ImGui::IsItemActive();
-                if (wi == 2) {
-                    if (act) dl->AddRectFilled(ImVec2(bx, 0.0f), ImVec2(bx + winBtnW, topBarH - 1.0f), colour(185, 28, 38, 255));
-                    else if (hov) dl->AddRectFilled(ImVec2(bx, 0.0f), ImVec2(bx + winBtnW, topBarH - 1.0f), colour(220, 38, 48, 255));
-                } else {
-                    if (act) dl->AddRectFilled(ImVec2(bx, 0.0f), ImVec2(bx + winBtnW, topBarH - 1.0f), winActBg);
-                    else if (hov) dl->AddRectFilled(ImVec2(bx, 0.0f), ImVec2(bx + winBtnW, topBarH - 1.0f), winHoverBg);
-                }
-                const ImU32 ic = (wi == 2 && hov) ? colTextPri : (hov ? colTextPri : colTextSec);
-                drawWinCaptionIcon(dl, bx + winBtnW * 0.5f, topBarH * 0.5f, 5.2f * s, wi, isFs, ic, s);
-                if (clicked) {
-                    if (wi == 0) controls_->windowMinimizeRequested.store(true, std::memory_order_relaxed);
-                    else if (wi == 1) controls_->windowToggleModeRequested.store(true, std::memory_order_relaxed);
-                    else controls_->quit.store(true, std::memory_order_relaxed);
-                }
-                if (hov) {
-                    ImGui::SetTooltip("%s", wi == 0 ? "最小化" : wi == 1 ? (isFs ? "窗口化" : "全屏") : "关闭");
-                }
-            }
-
             const float ctlH = std::round(34.0f * s);
             const float ctlY = std::round((topBarH - ctlH) * 0.5f);
             const float ctlCy = ctlY + ctlH * 0.5f;
             const float popupY = topBarH + 3.0f * s;
+
+            const float winBtnW = std::round(36.0f * s);
+            const float fsOnlyBtnW = std::round(calcTierText(FontTier::Micro, s, "全屏").x + 18.0f * s);
+            const float winGroupW = isFs ? (winBtnW * 3.0f) : (fsOnlyBtnW + std::round(8.0f * s));
+            const float osStartX = disp.x - winGroupW;
+            float rightZoneStartX = osStartX;
+
+            // Borderless fullscreen has no native OS titlebar: draw Minimize | Windowed | Close.
+            // In windowed mode, Windows already draws native — ❐ × on the OS titlebar, so NEVER
+            // render duplicate window buttons — show only a single compact [全屏] toggle pill.
+            const ImU32 winHoverBg = srgbMix(16, 21, 30, 255, 255, 255, 0.09f);
+            const ImU32 winActBg   = srgbMix(16, 21, 30, 255, 255, 255, 0.16f);
+            if (isFs) {
+                for (int wi = 0; wi < 3; ++wi) {
+                    const float bx = osStartX + static_cast<float>(wi) * winBtnW;
+                    ImGui::SetCursorScreenPos(ImVec2(bx, 0.0f));
+                    char wid[24];
+                    std::snprintf(wid, sizeof wid, "##p2_wcap_%d", wi);
+                    const bool clicked = ImGui::InvisibleButton(wid, ImVec2(winBtnW, topBarH - 1.0f));
+                    const bool hov = ImGui::IsItemHovered();
+                    const bool act = ImGui::IsItemActive();
+                    if (wi == 2) {
+                        if (act) dl->AddRectFilled(ImVec2(bx, 0.0f), ImVec2(bx + winBtnW, topBarH - 1.0f), colour(185, 28, 38, 255));
+                        else if (hov) dl->AddRectFilled(ImVec2(bx, 0.0f), ImVec2(bx + winBtnW, topBarH - 1.0f), colour(220, 38, 48, 255));
+                    } else {
+                        if (act) dl->AddRectFilled(ImVec2(bx, 0.0f), ImVec2(bx + winBtnW, topBarH - 1.0f), winActBg);
+                        else if (hov) dl->AddRectFilled(ImVec2(bx, 0.0f), ImVec2(bx + winBtnW, topBarH - 1.0f), winHoverBg);
+                    }
+                    const ImU32 ic = (wi == 2 && hov) ? colTextPri : (hov ? colTextPri : colTextSec);
+                    drawWinCaptionIcon(dl, bx + winBtnW * 0.5f, topBarH * 0.5f, 5.2f * s, wi, isFs, ic, s);
+                    if (clicked) {
+                        if (wi == 0) controls_->windowMinimizeRequested.store(true, std::memory_order_relaxed);
+                        else if (wi == 1) controls_->windowToggleModeRequested.store(true, std::memory_order_relaxed);
+                        else controls_->quit.store(true, std::memory_order_relaxed);
+                    }
+                    if (hov) {
+                        ImGui::SetTooltip("%s", wi == 0 ? "最小化" : wi == 1 ? "窗口化" : "关闭");
+                    }
+                }
+            } else {
+                const float bx = osStartX;
+                ImGui::SetCursorScreenPos(ImVec2(bx, ctlY));
+                const bool clicked = ImGui::InvisibleButton("##p2_enter_fs", ImVec2(fsOnlyBtnW, ctlH));
+                const bool hov = ImGui::IsItemHovered();
+                const ImU32 bg = hov ? colChipHover : colChipBg;
+                const ImU32 bdr = hov ? colDividerStr : colChipBdr;
+                dl->AddRectFilled(ImVec2(bx, ctlY), ImVec2(bx + fsOnlyBtnW, ctlY + ctlH), bg, 6.0f * s);
+                dl->AddRect(ImVec2(bx, ctlY), ImVec2(bx + fsOnlyBtnW, ctlY + ctlH), bdr, 6.0f * s, 1.0f, ImDrawFlags_None);
+                const ImVec2 fSz = calcTierText(FontTier::Micro, s, "全屏");
+                drawTierText(dl, FontTier::Micro, s,
+                             ImVec2(bx + (fsOnlyBtnW - fSz.x) * 0.5f, ctlCy - fSz.y * 0.5f),
+                             hov ? colTextPri : colTextChip, "全屏");
+                if (hov) ImGui::SetTooltip("切换为无边框全屏模式");
+                if (clicked) controls_->windowToggleModeRequested.store(true, std::memory_order_relaxed);
+            }
 
             // Helper for sleek studio pill buttons with optional active accent
             // accent: 0=neutral, 1=sky active, 2=teal/tacview active, 3=amber warning/FoW active, 4=emerald update ready

@@ -261,8 +261,9 @@ TerrainTiles::Tile TerrainTiles::load(unsigned x, unsigned y) const {
             ok = fetch_(options_.zoom, x, y, png);
         } else {
             std::string error;
-            for (int attempt = 0; attempt < 3 && !ok; ++attempt) ok = platform::httpGet(url(x, y), png, &error);
-            if (!ok) LOG_WARN("io") << "elevation tile " << url(x, y) << ": " << error;
+            for (int attempt = 0; attempt < 2 && !ok && !stopLoaders_.load(); ++attempt)
+                ok = platform::httpGet(url(x, y), png, &error, 4000);
+            if (!ok && !stopLoaders_.load()) LOG_WARN("io") << "elevation tile " << url(x, y) << ": " << error;
         }
         if (!ok) {
             failures_.fetch_add(1);
@@ -290,8 +291,24 @@ TerrainTiles::Tile TerrainTiles::load(unsigned x, unsigned y) const {
     if (!fromDisk && !fetch_) {
         std::error_code ec;
         std::filesystem::create_directories(path.parent_path(), ec);
-        std::ofstream out(path, std::ios::binary);
-        if (out) out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+        // Atomic write-then-rename so concurrent prefetch/loader threads never leave truncated PNGs.
+        static std::atomic<std::uint64_t> tmpSeq{0};
+        const auto tmpPath = path.parent_path() /
+                             (path.filename().string() + "." + std::to_string(tmpSeq.fetch_add(1, std::memory_order_relaxed)) + ".tmp");
+        {
+            std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+            if (out) out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+        }
+        std::filesystem::rename(tmpPath, path, ec);
+        if (ec) {
+            std::filesystem::remove(tmpPath, ec);
+        } else if (sources_) {
+            const std::uint64_t srcKey = (static_cast<std::uint64_t>(options_.zoom) << 48) | (static_cast<std::uint64_t>(x) << 24) | y;
+            const std::size_t shardIdx =
+                static_cast<std::size_t>((srcKey ^ (srcKey >> 11) ^ (srcKey >> 24) ^ (srcKey >> 48)) & (Sources::kShards - 1));
+            std::lock_guard<std::mutex> lock(sources_->shards[shardIdx].mutex);
+            sources_->shards[shardIdx].missing.erase(srcKey);
+        }
     }
     return decoded;
 }
@@ -353,7 +370,7 @@ float TerrainTiles::ancestorTexel(const ElevationTile& raw, unsigned qx, unsigne
 
 double TerrainTiles::pointHeightAboveEllipsoidM(double latitudeRad, double longitudeRad) const {
     const bool centres = options_.meshDimension == 0;
-    if (!options_.offline || fetch_ || !centres) return heightAboveEllipsoidM(latitudeRad, longitudeRad); // (a tile fetched, or the camera's)
+    if (fetch_ || !centres) return heightAboveEllipsoidM(latitudeRad, longitudeRad); // (mock/test fetcher, or the camera's)
     double tx, ty;
     mercatorTile(latitudeRad, longitudeRad, options_.zoom, tx, ty);
     const double tiles = static_cast<double>(1u << options_.zoom);
@@ -363,12 +380,36 @@ double TerrainTiles::pointHeightAboveEllipsoidM(double latitudeRad, double longi
                    ? core::RunwayCatalog::global().flattenHeightM(latitudeRad, longitudeRad, rawH, false)
                    : rawH;
     };
-    // Sharded source lookup (64 independent shards, 2048-tile LRU): avoids global cache_ lock contention!
-    if (const Tile own = source(options_.zoom, x, y)) {
-        return own->valid() ? finish(sample(*own, tx, ty, centres)) : heightAboveEllipsoidM(latitudeRad, longitudeRad);
+    // 1. Check in-memory LRU tile cache first (populated by prefetch & async loaders)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (auto it = cache_.find(Key{x, y}); it != cache_.end() && it->second.first && it->second.first->valid()) {
+            return finish(sample(*it->second.first, tx, ty, centres));
+        }
     }
-    // missing: the tile fromAncestor() would make here - the nearest ancestor on disk - read at the four texels the point
-    // takes (none: no ground, sea level, as heightAboveEllipsoidM reads a tile it cannot load)
+    // 2. Sharded on-disk source lookup (64 independent shards, 2048-tile LRU): avoids global cache_ lock contention!
+    if (const Tile own = source(options_.zoom, x, y)) {
+        return own->valid() ? finish(sample(*own, tx, ty, centres)) : 0.0;
+    }
+    // 3. In online mode, never block live simulation / flight-plan validation on synchronous HTTPS;
+    //    enqueue a bounded background fetch so subsequent steps seamlessly receive full zoom-15 DEM.
+    if (!options_.offline && !stopLoaders_.load()) {
+        bool wake = false;
+        {
+            std::lock_guard<std::mutex> lock(queueMutex_);
+            const std::uint64_t id = (static_cast<std::uint64_t>(x) << 32) | y;
+            if (queue_.size() < 64u && !queued_.count(id)) {
+                queued_.insert(id);
+                queue_.push_back(Key{x, y});
+                wake = true;
+            }
+        }
+        if (wake) {
+            ensureLoaders();
+            queueCv_.notify_one();
+        }
+    }
+    // 4. Nearest cached ancestor on disk (or 0.0 sea level until background download lands)
     for (unsigned d = 1; d <= options_.zoom; ++d) {
         const Tile src = source(options_.zoom - d, x >> d, y >> d);
         if (!src) continue;
@@ -513,7 +554,7 @@ void TerrainTiles::profile(double lat0, double lon0, double lat1, double lon1, i
         const double latRad = std::atan(std::sinh(kPi * (1.0 - 2.0 * ty / tiles)));
         return catalog.flattenHeightM(latRad, lonRad, rawH, false);
     };
-    if (!options_.offline || fetch_) { // (this level's own tiles, fetched where missing: a tile at a time)
+    if (fetch_) { // (explicit mock/test fetcher: deterministic synchronous tile-by-tile fetch)
         unsigned cx = ~0u, cy = ~0u;
         bool tileHasRunway = false;
         Tile t;
@@ -529,8 +570,27 @@ void TerrainTiles::profile(double lat0, double lon0, double lat1, double lon1, i
         });
         return;
     }
-    // Offline: the deepest level on disk at each point - the source this level's tile there is made from (load(),
-    // fromAncestor()) - read directly, a source tile at a time
+    // Both offline AND online live-simulation LOS profiles read from local/cached tiles without
+    // blocking the simulation loop on 100+ synchronous HTTPS downloads across a 130 km radar ray!
+    // In online mode, missing tiles are also enqueued asynchronously for background download (bounded).
+    auto enqueueOnlineMiss = [&](unsigned mx, unsigned my) {
+        if (options_.offline) return;
+        bool wake = false;
+        {
+            std::lock_guard<std::mutex> lock(queueMutex_);
+            const std::uint64_t id = (static_cast<std::uint64_t>(mx) << 32) | my;
+            if (queue_.size() < 64u && !queued_.count(id)) {
+                queued_.insert(id);
+                queue_.push_back(Key{mx, my});
+                wake = true;
+            }
+        }
+        if (wake) {
+            ensureLoaders();
+            queueCv_.notify_one();
+        }
+    };
+    // Deepest cached level on disk at each point - read directly, a source tile at a time
     unsigned sd = ~0u, sx = ~0u, sy = ~0u; // (the source tile in use: d levels up, at sx, sy)
     unsigned rx = ~0u, ry = ~0u;
     unsigned missX = ~0u, missY = ~0u;
@@ -550,6 +610,16 @@ void TerrainTiles::profile(double lat0, double lon0, double lat1, double lon1, i
         }
         if (!(t && (x >> sd) == sx && (y >> sd) == sy)) { // (left the source tile: the deepest one holding this point)
             t = nullptr;
+            // Fast path: check in-memory LRU tile cache first (populated by prefetch & async loaders)
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (auto it = cache_.find(Key{x, y}); it != cache_.end() && it->second.first && it->second.first->valid()) {
+                    t = it->second.first;
+                    sd = 0;
+                    sx = x;
+                    sy = y;
+                }
+            }
             for (unsigned d = 0; d <= z && !t; ++d) {
                 Tile c = source(z - d, x >> d, y >> d);
                 if (c && c->valid()) t = std::move(c), sd = d, sx = x >> d, sy = y >> d;
@@ -558,6 +628,7 @@ void TerrainTiles::profile(double lat0, double lon0, double lat1, double lon1, i
                 missValid = true;
                 missX = x;
                 missY = y;
+                enqueueOnlineMiss(x, y);
             } else {
                 missValid = false;
             }
@@ -665,13 +736,13 @@ void TerrainTiles::requestAround(double latitudeRad, double longitudeRad) {
     }
 }
 
-void TerrainTiles::ensureLoaders() {
+void TerrainTiles::ensureLoaders() const {
     std::lock_guard<std::mutex> lock(queueMutex_);
     if (!loaders_.empty()) return;
     for (unsigned i = 0; i < std::max(1u, options_.loaderThreads); ++i) loaders_.emplace_back([this] { loaderLoop(); });
 }
 
-void TerrainTiles::loaderLoop() {
+void TerrainTiles::loaderLoop() const {
     for (;;) {
         Key k;
         {

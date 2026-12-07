@@ -42,6 +42,28 @@ target_link_libraries(flightsim-viewer PRIVATE fsim::ui fsim::world fsim::render
 # A GUI application: no console window when double-clicked. When started
 # from a terminal it attaches to that console (platform::attachParentConsole).
 set_target_properties(flightsim-viewer PROPERTIES WIN32_EXECUTABLE TRUE)
+if(WIN32 AND EXISTS "${CMAKE_SOURCE_DIR}/assets/ui/app_icon.rc")
+    set(_fsim_icon_rc "${CMAKE_SOURCE_DIR}/assets/ui/app_icon.rc")
+    set(_fsim_icon_ico "${CMAKE_SOURCE_DIR}/assets/ui/app_icon.ico")
+    if(MSVC)
+        set(_fsim_icon_obj "${CMAKE_CURRENT_BINARY_DIR}/viewer_icon.res")
+        add_custom_command(
+            OUTPUT "${_fsim_icon_obj}"
+            COMMAND "${CMAKE_RC_COMPILER}" /nologo /I "${CMAKE_SOURCE_DIR}/assets/ui" /fo "${_fsim_icon_obj}" "${_fsim_icon_rc}"
+            DEPENDS "${_fsim_icon_rc}" "${_fsim_icon_ico}"
+            COMMENT "Compiling flightsim-viewer Win32 icon resource")
+    else()
+        set(_fsim_icon_obj "${CMAKE_CURRENT_BINARY_DIR}/viewer_icon.rc.obj")
+        add_custom_command(
+            OUTPUT "${_fsim_icon_obj}"
+            COMMAND "${CMAKE_RC_COMPILER}" -O coff -I "${CMAKE_SOURCE_DIR}/assets/ui" -i "${_fsim_icon_rc}" -o "${_fsim_icon_obj}"
+            DEPENDS "${_fsim_icon_rc}" "${_fsim_icon_ico}"
+            COMMENT "Compiling flightsim-viewer Win32 icon resource")
+    endif()
+    add_custom_target(flightsim_viewer_icon DEPENDS "${_fsim_icon_obj}")
+    add_dependencies(flightsim-viewer flightsim_viewer_icon)
+    target_link_options(flightsim-viewer PRIVATE "${_fsim_icon_obj}")
+endif()
 fsim_set_warnings(flightsim-viewer)
 fsim_relax_third_party_warnings(flightsim-viewer)
 add_custom_command(TARGET flightsim-viewer POST_BUILD

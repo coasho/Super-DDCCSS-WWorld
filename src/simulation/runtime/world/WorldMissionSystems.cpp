@@ -447,10 +447,14 @@ void World::flyReleases() {
                 for (int k = 0; k < 3; ++k) launch.offsetBodyM[k] -= cg[k];
                 VehicleSpec spec;
                 if (!buildWeaponLaunchSpec(*le, launch, spec)) continue;
-                if (terrain_)
-                    terrain_->prefetch(units::degreesToRadians(spec.initial.latitudeDeg),
-                                       units::degreesToRadians(spec.initial.longitudeDeg),
-                                       options_.terrainPrefetchRadiusM);
+                if (terrain_) {
+                    const double latRad = units::degreesToRadians(spec.initial.latitudeDeg);
+                    const double lonRad = units::degreesToRadians(spec.initial.longitudeDeg);
+                    if (options_.terrainOffline)
+                        terrain_->prefetch(latRad, lonRad, options_.terrainPrefetchRadiusM);
+                    else
+                        terrain_->requestAround(latRad, lonRad);
+                }
                 PreloadJob job;
                 job.batchIdx = bi;
                 job.relIdx = ri;

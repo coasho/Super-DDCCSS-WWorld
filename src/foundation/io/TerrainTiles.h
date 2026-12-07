@@ -151,8 +151,8 @@ private:
     /// Texel (i, j) of the tile fromAncestor() makes for physics from `raw`, its ancestor `d` levels up (the tile's
     /// place within it qx, qy; share 2^-d): this level's tile's share of the ancestor's raster at its texel centres.
     static float ancestorTexel(const ElevationTile& raw, unsigned qx, unsigned qy, double share, std::uint32_t i, std::uint32_t j) noexcept;
-    void ensureLoaders();
-    void loaderLoop();
+    void ensureLoaders() const;
+    void loaderLoop() const;
 
     Options options_;
     Fetch fetch_;
@@ -161,11 +161,11 @@ private:
     mutable std::list<Key> lru_;
     mutable std::atomic<std::size_t> misses_{0}, failures_{0};
 
-    std::mutex queueMutex_;
-    std::condition_variable queueCv_;
-    std::deque<Key> queue_;
-    std::unordered_set<std::uint64_t> queued_;
-    std::vector<std::thread> loaders_;
+    mutable std::mutex queueMutex_;
+    mutable std::condition_variable queueCv_;
+    mutable std::deque<Key> queue_;
+    mutable std::unordered_set<std::uint64_t> queued_;
+    mutable std::vector<std::thread> loaders_;
     std::atomic<bool> stopLoaders_{false};
 
     std::shared_ptr<Sources> sources_ = std::make_shared<Sources>();

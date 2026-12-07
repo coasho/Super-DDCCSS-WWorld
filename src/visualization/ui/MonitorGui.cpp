@@ -1443,7 +1443,7 @@ void MonitorGui::drawMonitor() const {
     const float clockW = measureGhost(sunEl >= -2.0 ? StudioIcon::Sun : StudioIcon::Moon, clockText, true);
     const float gearW = measureGhost(StudioIcon::Gear, settingsText, false);
     const float winBtnW = std::round((compact ? 30.0f : 36.0f) * s);
-    const float winGroupW = winBtnW * 3.0f;
+    const float winGroupW = isFullscreen ? (winBtnW * 3.0f) : winBtnW;
 
     const float rightZoneW = (compact ? 0.0f : (mcpW + sepPad * 2.0f)) +
                              viewGroupW + sepPad * 2.0f + camW + gapTool + resetW + sepPad * 2.0f + layerW +
@@ -2412,10 +2412,12 @@ void MonitorGui::drawMonitor() const {
         return clicked;
     };
 
-    if (drawWindowControl("##win_min", rx, StudioIcon::WinMinimize, false, "最小化窗口")) {
-        controls_->windowMinimizeRequested.store(true, std::memory_order_relaxed);
+    if (isFullscreen) {
+        if (drawWindowControl("##win_min", rx, StudioIcon::WinMinimize, false, "最小化窗口")) {
+            controls_->windowMinimizeRequested.store(true, std::memory_order_relaxed);
+        }
+        rx += winBtnW;
     }
-    rx += winBtnW;
 
     if (drawWindowControl("##win_mode", rx,
                           isFullscreen ? StudioIcon::WinToWindowed : StudioIcon::WinToFullscreen,
@@ -2424,8 +2426,10 @@ void MonitorGui::drawMonitor() const {
     }
     rx += winBtnW;
 
-    if (drawWindowControl("##win_close", rx, StudioIcon::WinClose, true, "关闭视图 [Shift+Esc]")) {
-        controls_->quit.store(true, std::memory_order_relaxed);
+    if (isFullscreen) {
+        if (drawWindowControl("##win_close", rx, StudioIcon::WinClose, true, "关闭视图 [Shift+Esc]")) {
+            controls_->quit.store(true, std::memory_order_relaxed);
+        }
     }
 
     const ImVec2 winPos = ImGui::GetWindowPos();
