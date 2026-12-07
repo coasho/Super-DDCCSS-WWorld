@@ -1398,6 +1398,9 @@ class LiveSimulation:
             return
         from .world import World
 
+        eff_terrain_offline = (
+            False if os.environ.get("FSIM_TERRAIN_ONLINE") == "1" else self._terrain_offline
+        )
         world_kwargs: dict[str, Any] = {
             "name": self.ipc_name,
             "dt": self._dt,
@@ -1407,7 +1410,7 @@ class LiveSimulation:
             "publish": self._publish,
             "publish_interval_s": self._publish_interval_s,
             "terrain": self._terrain,
-            "terrain_offline": self._terrain_offline,
+            "terrain_offline": eff_terrain_offline,
             "destruction_mode": self._destruction_mode,
         }
         if self._workers > 0:

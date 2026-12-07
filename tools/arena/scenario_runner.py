@@ -43,6 +43,7 @@ def _configure_python_sdk_path(extra_path: str | None) -> None:
         candidates.append(Path(env_dir).resolve())
     root = _repo_root()
     candidates.extend([
+        root / "python",
         root / "build" / "ucrt64-release" / "python",
         root / "build" / "ucrt64-headless" / "python",
     ])

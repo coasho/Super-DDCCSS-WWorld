@@ -33,14 +33,17 @@ _dll_directories = []
 if _sys.platform == "win32":
     _env_dll_dir = _os.environ.get("FSIM_DLL_DIR")
     _pkg_bin = _os.path.join(_HERE, "bin")
+    _dist_bin = _os.path.abspath(_os.path.join(_HERE, "..", "..", "bin"))
     if _env_dll_dir and _os.path.isdir(_env_dll_dir):
         # Honor an explicit development FSIM_DLL_DIR exclusively when it supplies libfsim.dll,
         # so a stale staged copy under python/fsim/bin never shadows a fresh native build.
         _dll_directories.append(_os.add_dll_directory(_env_dll_dir))
         if not _os.path.isfile(_os.path.join(_env_dll_dir, "libfsim.dll")) and _os.path.isdir(_pkg_bin):
             _dll_directories.append(_os.add_dll_directory(_pkg_bin))
-    elif _os.path.isdir(_pkg_bin):
+    elif _os.path.isdir(_pkg_bin) and _os.path.isfile(_os.path.join(_pkg_bin, "libfsim.dll")):
         _dll_directories.append(_os.add_dll_directory(_pkg_bin))
+    elif _os.path.isdir(_dist_bin) and _os.path.isfile(_os.path.join(_dist_bin, "libfsim.dll")):
+        _dll_directories.append(_os.add_dll_directory(_dist_bin))
 
 from . import _native  # noqa: E402
 

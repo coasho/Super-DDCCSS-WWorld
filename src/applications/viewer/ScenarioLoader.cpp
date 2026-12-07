@@ -39,7 +39,11 @@ bool directoryHasLiveScenarios(const std::filesystem::path& dir) {
     std::error_code ec;
     if (dir.empty() || !std::filesystem::is_directory(dir, ec)) return false;
     for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-        if (entry.is_directory(ec) && std::filesystem::is_regular_file(entry.path() / "scenario.py", ec)) return true;
+        if (entry.is_directory(ec) &&
+            (std::filesystem::is_regular_file(entry.path() / "main.py", ec) ||
+             std::filesystem::is_regular_file(entry.path() / "scenario.py", ec))) {
+            return true;
+        }
     }
     return false;
 }

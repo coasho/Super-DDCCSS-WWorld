@@ -369,6 +369,18 @@ std::filesystem::path LivePythonRunner::resolvePythonExecutable() {
         std::filesystem::path p(envPy);
         if (acceptFile(p)) return p;
     }
+    // Standalone packaged portable Python runtime (<pkg>/runtime/python/python.exe) takes
+    // precedence over build-host hints and host PATH so packaged binaries work with zero setup.
+    const auto exeDir = platform::executableDir();
+    if (!exeDir.empty()) {
+        const std::filesystem::path bundled[] = {
+            exeDir.parent_path() / "runtime" / "python" / "python.exe",
+            exeDir.parent_path() / "python-runtime" / "python.exe",
+        };
+        for (const auto& bp : bundled) {
+            if (acceptFile(bp)) return bp;
+        }
+    }
 #ifdef FSIM_PYTHON_EXECUTABLE_HINT
     {
         std::filesystem::path hint(FSIM_PYTHON_EXECUTABLE_HINT);

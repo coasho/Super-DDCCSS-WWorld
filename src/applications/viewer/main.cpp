@@ -1462,6 +1462,23 @@ struct PendingChapterCamera {
 
 int main(int argc, char** argv) {
     platform::installCrashHandler();
+    // Standalone packages bundle MSYS2/OpenSSL CA certificates at <pkg>/config/ca-bundle.crt so
+    // online HTTPS map tiles (vsgXchange::curl) verify cleanly on clean Windows hosts.
+    {
+        std::error_code caEc;
+        const auto exeDir = platform::executableDir();
+        const auto caPath = exeDir.empty() ? std::filesystem::path{} : (exeDir.parent_path() / "config" / "ca-bundle.crt");
+        if (!caPath.empty() && std::filesystem::is_regular_file(caPath, caEc)) {
+            const std::string caStr = caPath.string();
+#ifdef _WIN32
+            if (!std::getenv("CURL_CA_BUNDLE")) _putenv_s("CURL_CA_BUNDLE", caStr.c_str());
+            if (!std::getenv("SSL_CERT_FILE")) _putenv_s("SSL_CERT_FILE", caStr.c_str());
+#else
+            setenv("CURL_CA_BUNDLE", caStr.c_str(), 0);
+            setenv("SSL_CERT_FILE", caStr.c_str(), 0);
+#endif
+        }
+    }
     if (!platform::attachParentConsole()) {
         const auto logPath = platform::logsDir() / "viewer.log";
         FILE* f = nullptr;
@@ -1595,6 +1612,15 @@ int main(int argc, char** argv) {
         }
         opt.earth.offlineRoot = opt.tileCache;
         LOG_INFO("app") << "offline: tiles read from " << opt.tileCache.string() << ", nothing is fetched";
+    } else {
+        std::error_code mkEc;
+        std::filesystem::create_directories(opt.tileCache, mkEc);
+#ifdef _WIN32
+        _putenv_s("FSIM_TERRAIN_ONLINE", "1");
+#else
+        setenv("FSIM_TERRAIN_ONLINE", "1", 1);
+#endif
+        LOG_INFO("app") << "online: streaming imagery and elevation tiles (cache: " << opt.tileCache.string() << ")";
     }
     if (!viewer.create(opt.window)) return 1;
 
