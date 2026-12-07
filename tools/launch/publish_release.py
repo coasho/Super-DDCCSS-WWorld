@@ -69,7 +69,7 @@ HOTPATCH_ALWAYS_PREFIXES = (
     "share/flightsim/equipment_models.json",
     "config/version.json",
     "config/ca-bundle.crt",
-    "run-viewer.cmd",
+    "Super-DDCCSS-WWorld.exe",
     "README.txt",
 )
 
@@ -180,6 +180,9 @@ def stage_online_package(stage_dir: Path, *, version: str, release_id: str, buil
         copy_tree_filtered(ROOT / "examples" / "simulation" / "scenarios", share_dst / "scenarios")
     if (ROOT / "assets" / "ui" / "thumbs").is_dir():
         copy_tree_filtered(ROOT / "assets" / "ui" / "thumbs", share_dst / "ui" / "thumbs")
+    if (ROOT / "assets" / "ui" / "app_icon.ico").is_file():
+        (share_dst / "ui").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "assets" / "ui" / "app_icon.ico", share_dst / "ui" / "app_icon.ico")
     print(f"  [2/7] share/flightsim/: {dir_size_mb(share_dst):.1f} MB")
 
     # 3. Online maps/ (ocean mask + cloud texture only, omitting 2.25 GB offline tiles)
@@ -284,20 +287,17 @@ def stage_online_package(stage_dir: Path, *, version: str, release_id: str, buil
         copy_tree_filtered(PY_SRC / "Lib" / "site-packages" / "numpy.libs", sp_dst / "numpy.libs")
     print(f"  [6/7] runtime/python/: {dir_size_mb(py_rt):.1f} MB")
 
-    # 7. Launcher & Chinese README
-    (stage_dir / "run-viewer.cmd").write_text(
-        "@echo off\r\n"
-        "setlocal\r\n"
-        "cd /d \"%~dp0\"\r\n"
-        "start \"\" \"%~dp0bin\\flightsim-viewer.exe\" %*\r\n",
-        encoding="utf-8",
-    )
+    # 7. Native Root EXE Launcher & Chinese README (no .cmd launcher!)
+    launcher_bin = BUILD / "bin" / "Super-DDCCSS-WWorld.exe"
+    if not launcher_bin.is_file():
+        raise FileNotFoundError(f"Missing native root launcher executable: {launcher_bin}")
+    shutil.copy2(launcher_bin, stage_dir / "Super-DDCCSS-WWorld.exe")
     (stage_dir / "README.txt").write_text(
         f"Super-DDCCSS-WWorld 独立绿色版（在线地图 + 热更新版） v{version}\n"
         "=============================================================\n\n"
         "【快速启动】\n"
         "1. 解压本压缩包到任意目录（建议使用不含中文/空格的路径）。\n"
-        "2. 双击根目录 run-viewer.cmd（或 bin\\flightsim-viewer.exe）即可启动。\n"
+        "2. 直接双击根目录 Super-DDCCSS-WWorld.exe 即可启动（无需命令行）。\n"
         "3. 目标电脑无需安装 Python、MSYS2 或任何开发运行库。\n\n"
         "【在线地图与软件内一键下载离线地图包】\n"
         "- 默认配置为在线流式加载 ArcGIS 高清卫星影像与 AWS Terrarium 3D 高程地形。\n"

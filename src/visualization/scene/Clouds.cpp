@@ -2,19 +2,23 @@
 
 #include "foundation/core/Log.h"
 #include "foundation/io/TerrainTiles.h"
+#include "foundation/platform/Paths.h"
 #include "foundation/platform/Threads.h"
 #include "visualization/scene/Sky.h"
 #include "visualization/scene/Terrain.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace fsim::world {
 
@@ -145,6 +149,156 @@ vsg::ref_ptr<vsg::ShaderStage> shaderFile(const std::filesystem::path& root, con
         src.insert(at + 13, "#define MODE " + std::to_string(mode) + "\n");
     }
     return vsg::ShaderStage::create(kind, "main", src);
+}
+
+std::string shaderStageCacheKey(const vsg::ShaderStage& stage) {
+    // 128-bit dual-seed FNV-1a hash over stage kind + entry point + exact preprocessed GLSL source.
+    std::uint64_t h1 = 0xcbf29ce484222325ULL;
+    std::uint64_t h2 = 0x84222325cbf29ce4ULL;
+    auto mix = [&](const void* ptr, std::size_t len) {
+        const auto* p = static_cast<const std::uint8_t*>(ptr);
+        for (std::size_t i = 0; i < len; ++i) {
+            h1 ^= p[i];
+            h1 *= 0x100000001b3ULL;
+            h2 ^= static_cast<std::uint8_t>(p[i] ^ 0x5Au);
+            h2 *= 0x00000100000001b3ULL;
+            h2 = (h2 << 7) | (h2 >> 57);
+        }
+    };
+    const std::uint32_t kind = static_cast<std::uint32_t>(stage.stage);
+    mix(&kind, sizeof kind);
+    mix(stage.entryPointName.data(), stage.entryPointName.size());
+    if (stage.module) mix(stage.module->source.data(), stage.module->source.size());
+    char buf[40];
+    std::snprintf(buf, sizeof buf, "%016llx%016llx_v1.spv",
+                  static_cast<unsigned long long>(h1), static_cast<unsigned long long>(h2));
+    return std::string(buf);
+}
+
+std::filesystem::path shaderSpirvCacheDir() {
+    std::error_code ec;
+    const auto exeDir = platform::executableDir();
+    if (!exeDir.empty()) {
+        const auto dir = (exeDir.parent_path() / "cache" / "shaders").lexically_normal();
+        std::filesystem::create_directories(dir, ec);
+        if (!ec) return dir;
+    }
+    return {};
+}
+
+bool tryLoadSpirvFromCache(const std::filesystem::path& path, vsg::ShaderStage& stage) {
+    if (path.empty() || !stage.module) return false;
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return false;
+    const std::streamoff sz = in.tellg();
+    if (sz < 20 || (sz % 4) != 0 || sz > 16 * 1024 * 1024) return false;
+    in.seekg(0, std::ios::beg);
+    vsg::ShaderModule::SPIRV words(static_cast<std::size_t>(sz / 4));
+    if (!in.read(reinterpret_cast<char*>(words.data()), sz)) return false;
+    if (words.empty() || words[0] != 0x07230203u) return false; // SPIR-V magic number
+    stage.module->code = std::move(words);
+    stage.module->source.clear();
+    return true;
+}
+
+void saveSpirvToCache(const std::filesystem::path& path, const vsg::ShaderStage& stage) {
+    if (path.empty() || !stage.module || stage.module->code.empty()) return;
+    std::error_code ec;
+    static std::atomic<std::uint64_t> tmpSeq{0};
+    const auto tmp = path.parent_path() /
+                     (path.filename().string() + "." + std::to_string(tmpSeq.fetch_add(1, std::memory_order_relaxed)) + ".tmp");
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return;
+        out.write(reinterpret_cast<const char*>(stage.module->code.data()),
+                  static_cast<std::streamsize>(stage.module->code.size() * sizeof(std::uint32_t)));
+        if (!out.good()) {
+            out.close();
+            std::filesystem::remove(tmp, ec);
+            return;
+        }
+    }
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) std::filesystem::remove(tmp, ec);
+}
+
+/// Compile a list of ShaderStage groups with persistent SPIR-V disk cache + parallel glslang workers.
+bool compileShaderGroupsCached(const std::vector<vsg::ShaderStages>& groups) {
+    const auto cacheDir = shaderSpirvCacheDir();
+    struct PendingJob {
+        vsg::ShaderStages stages;
+        std::vector<std::filesystem::path> cachePaths;
+    };
+    std::vector<PendingJob> jobs;
+    std::size_t cacheHits = 0;
+
+    for (const auto& group : groups) {
+        bool allCached = true;
+        std::vector<std::filesystem::path> paths;
+        paths.reserve(group.size());
+        for (const auto& s : group) {
+            if (!s || !s->module) return false;
+            const auto p = cacheDir.empty() ? std::filesystem::path{} : (cacheDir / shaderStageCacheKey(*s));
+            paths.push_back(p);
+            if (!s->module->code.empty()) continue;
+            if (tryLoadSpirvFromCache(p, *s)) {
+                ++cacheHits;
+            } else {
+                allCached = false;
+            }
+        }
+        if (!allCached) {
+            jobs.push_back(PendingJob{group, std::move(paths)});
+        }
+    }
+
+    if (jobs.empty()) {
+        LOG_INFO("world") << "cloud/sea shaders loaded from SPIR-V cache (" << cacheHits << " stages, 0 glslang compiles)";
+        return true;
+    }
+
+    std::atomic<std::size_t> next{0};
+    std::atomic<bool> ok{true};
+    const std::size_t hw = std::max<std::size_t>(1u, std::thread::hardware_concurrency());
+    const std::size_t numThreads = std::min<std::size_t>(jobs.size(), std::clamp<std::size_t>(hw, 2u, 6u));
+    auto worker = [&]() {
+        auto compiler = vsg::ShaderCompiler::create();
+        if (!compiler || !compiler->supported()) {
+            ok.store(false, std::memory_order_relaxed);
+            return;
+        }
+        for (;;) {
+            if (!ok.load(std::memory_order_relaxed)) return;
+            const std::size_t idx = next.fetch_add(1u, std::memory_order_relaxed);
+            if (idx >= jobs.size()) return;
+            auto& job = jobs[idx];
+            vsg::ShaderStages uncached;
+            for (const auto& s : job.stages) {
+                if (s->module->code.empty()) uncached.push_back(s);
+            }
+            if (uncached.empty()) continue;
+            if (!compiler->compile(uncached)) {
+                ok.store(false, std::memory_order_relaxed);
+                return;
+            }
+            for (std::size_t i = 0; i < job.stages.size(); ++i) {
+                if (!job.cachePaths[i].empty() && !job.stages[i]->module->code.empty()) {
+                    saveSpirvToCache(job.cachePaths[i], *job.stages[i]);
+                }
+            }
+        }
+    };
+    if (numThreads <= 1u) {
+        worker();
+    } else {
+        std::vector<std::thread> pool;
+        pool.reserve(numThreads);
+        for (std::size_t i = 0; i < numThreads; ++i) pool.emplace_back(worker);
+        for (auto& t : pool) t.join();
+    }
+    LOG_INFO("world") << "cloud/sea shaders compiled (" << jobs.size() << " uncached group(s) on "
+                      << numThreads << " thread(s), " << cacheHits << " cache hit(s))";
+    return ok.load(std::memory_order_relaxed);
 }
 
 bool readBytes(const std::filesystem::path& path, std::vector<std::uint8_t>& bytes, std::size_t expected) {
@@ -531,7 +685,14 @@ void Clouds::setScreen(std::uint32_t width, std::uint32_t height) {
 
 void Clouds::build(std::uint32_t width, std::uint32_t height, Compiler compiler) {
     if (built_) return;
+    prepareCpu(width, height);
+    finalizeGpu(std::move(compiler));
+}
+
+void Clouds::prepareCpu(std::uint32_t width, std::uint32_t height) {
+    if (cpuPrepared_ || built_) return;
     if (dir_.empty()) throw std::runtime_error("Required cloud assets directory is empty");
+    const auto tPrep0 = std::chrono::steady_clock::now();
     const auto root = dir_ / "shaders";
     auto shadowShader = shaderFile(root, "shadow.comp", VK_SHADER_STAGE_COMPUTE_BIT);
     auto shadowResolveShader = shaderFile(root, "shadowResolve.comp", VK_SHADER_STAGE_COMPUTE_BIT);
@@ -547,31 +708,64 @@ void main() {
 )");
     vsg::ref_ptr<vsg::ShaderStage> fragments[3];
     for (int m = 0; m < 3; ++m) fragments[m] = shaderFile(root, "composite.frag", VK_SHADER_STAGE_FRAGMENT_BIT, m);
-    auto shaders = vsg::ShaderCompiler::create();
-    bool ok = shaders->supported() && shadowShader && shadowResolveShader && marchShader && resolveShader;
-    for (const auto& s : {shadowShader, shadowResolveShader, marchShader, resolveShader}) {
-        if (!ok) break;
-        vsg::ShaderStages one{s};
-        ok = shaders->compile(one);
-    }
-    for (const auto& f : fragments) {
-        if (!ok || !f) {
-            ok = false;
-            break;
-        }
-        vsg::ShaderStages two{vertex, f};
-        ok = shaders->compile(two);
-    }
-    if (!ok) {
-        throw std::runtime_error("Required cloud shaders did not build: " + root.string());
+
+    const char* seaComputeNames[] = {"ocean/spectrum.comp", "ocean/modulate.comp", "ocean/fft.comp",
+                                     "ocean/transpose.comp", "ocean/unpack.comp", "ocean/downsample.comp"};
+    vsg::ref_ptr<vsg::ShaderStage> seaStages[6];
+    vsg::ref_ptr<vsg::ShaderStage> seaVertex, seaFragment;
+    if (seaMap_) {
+        for (int i = 0; i < 6; ++i) seaStages[i] = shaderFile(root, seaComputeNames[i], VK_SHADER_STAGE_COMPUTE_BIT);
+        seaVertex = shaderFile(root, "ocean/ocean.vert", VK_SHADER_STAGE_VERTEX_BIT);
+        seaFragment = shaderFile(root, "ocean/ocean.frag", VK_SHADER_STAGE_FRAGMENT_BIT);
     }
 
-    // takram's textures and the atmosphere's tables
-    auto stbn = r8Volume(dir_ / "stbn.bin", 128, 128, 64);
-    auto shape = r8VolumeMips(dir_ / "shape.bin", 128);
-    auto detail = r8VolumeMips(dir_ / "shape_detail.bin", 32);
-    auto weatherMap = rgbaPng(dir_ / "local_weather.png");
-    auto turbulence = rgbaPng(dir_ / "turbulence.png");
+    // Overlap 3-D volume/PNG disk reads with parallel SPIR-V shader loading/compilation.
+    auto texFuture = std::async(std::launch::async, [&]() {
+        struct LoadedTex {
+            vsg::ref_ptr<vsg::Data> stbn, shape, detail, weatherMap, turbulence;
+        } out;
+        out.stbn = r8Volume(dir_ / "stbn.bin", 128, 128, 64);
+        out.shape = r8VolumeMips(dir_ / "shape.bin", 128);
+        out.detail = r8VolumeMips(dir_ / "shape_detail.bin", 32);
+        out.weatherMap = rgbaPng(dir_ / "local_weather.png");
+        out.turbulence = rgbaPng(dir_ / "turbulence.png");
+        return out;
+    });
+
+    std::vector<vsg::ShaderStages> shaderGroups;
+    shaderGroups.reserve(15);
+    bool ok = shadowShader && shadowResolveShader && marchShader && resolveShader &&
+              fragments[0] && fragments[1] && fragments[2];
+    if (ok) {
+        shaderGroups.push_back({shadowShader});
+        shaderGroups.push_back({shadowResolveShader});
+        shaderGroups.push_back({marchShader});
+        shaderGroups.push_back({resolveShader});
+        shaderGroups.push_back({vertex});
+        for (int m = 0; m < 3; ++m) shaderGroups.push_back({fragments[m]});
+    }
+    if (ok && seaMap_) {
+        for (int i = 0; i < 6; ++i) {
+            if (!seaStages[i]) ok = false;
+            else shaderGroups.push_back({seaStages[i]});
+        }
+        if (!seaVertex || !seaFragment) ok = false;
+        else {
+            shaderGroups.push_back({seaVertex});
+            shaderGroups.push_back({seaFragment});
+        }
+    }
+    if (!ok || !compileShaderGroupsCached(shaderGroups)) {
+        (void)texFuture.get();
+        throw std::runtime_error("Required cloud/sea shaders did not build: " + root.string());
+    }
+
+    const auto loadedTex = texFuture.get();
+    auto stbn = loadedTex.stbn;
+    auto shape = loadedTex.shape;
+    auto detail = loadedTex.detail;
+    auto weatherMap = loadedTex.weatherMap;
+    auto turbulence = loadedTex.turbulence;
     if (!stbn || !shape || !detail || !weatherMap || !turbulence || !atmosphere_.valid()) {
         throw std::runtime_error("Required cloud textures or atmosphere tables are missing: " + dir_.string());
     }
@@ -651,6 +845,22 @@ void main() {
         a.insert(a.end(), b.begin(), b.end());
         return a;
     };
+    const auto bindSetWithLayout = [](VkPipelineBindPoint point, const vsg::ref_ptr<vsg::PipelineLayout>& layout,
+                                      const std::vector<Bound>& bound) {
+        vsg::Descriptors descriptors;
+        descriptors.reserve(bound.size());
+        for (const auto& b : bound) descriptors.push_back(b.descriptor);
+        return vsg::BindDescriptorSet::create(point, layout, 0, vsg::DescriptorSet::create(layout->setLayouts[0], descriptors));
+    };
+    const auto dispatchWithPipeline = [](vsg::ref_ptr<vsg::BindComputePipeline> bindPipe, vsg::ref_ptr<vsg::BindDescriptorSet> set,
+                                         std::uint32_t x, std::uint32_t y, std::uint32_t z, vsg::ref_ptr<vsg::Dispatch>& d) {
+        auto g = vsg::StateGroup::create();
+        g->add(std::move(bindPipe));
+        g->add(std::move(set));
+        d = vsg::Dispatch::create(x, y, z);
+        g->addChild(d);
+        return g;
+    };
     const auto dispatch = [](vsg::ref_ptr<vsg::ShaderStage> s, vsg::ref_ptr<vsg::PipelineLayout> layout, vsg::ref_ptr<vsg::BindDescriptorSet> set,
                              std::uint32_t x, std::uint32_t y, std::uint32_t z, vsg::ref_ptr<vsg::Dispatch>& d) {
         auto g = vsg::StateGroup::create();
@@ -693,79 +903,111 @@ void main() {
         shadowGroup->addChild(computeDone(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT));
     }
     shadowResolveSwitch_ = vsg::Switch::create();
-    for (int k = 0; k < 2; ++k) {
-        vsg::ref_ptr<vsg::PipelineLayout> layout;
-        auto set = bindSet(VK_PIPELINE_BIND_POINT_COMPUTE, cs,
-                           {params, sampled(shadowCurrent, nearest, 15), sampled(shadowVelocity, nearest, 16),
-                            sampled(shadowResolved[1 - k], clampLinear, 17), storage(shadowResolved[k], 18)},
-                           false, layout);
-        shadowResolveSwitch_->addChild(k == 0, dispatch(shadowResolveShader, layout, set, shadowGroups, shadowGroups, kCascades, d));
+    {
+        vsg::ref_ptr<vsg::PipelineLayout> sharedLayout;
+        vsg::ref_ptr<vsg::BindComputePipeline> sharedPipe;
+        for (int k = 0; k < 2; ++k) {
+            const std::vector<Bound> bound{params, sampled(shadowCurrent, nearest, 15), sampled(shadowVelocity, nearest, 16),
+                                           sampled(shadowResolved[1 - k], clampLinear, 17), storage(shadowResolved[k], 18)};
+            vsg::ref_ptr<vsg::BindDescriptorSet> set;
+            if (!sharedLayout) {
+                set = bindSet(VK_PIPELINE_BIND_POINT_COMPUTE, cs, bound, false, sharedLayout);
+                sharedPipe = vsg::BindComputePipeline::create(vsg::ComputePipeline::create(sharedLayout, shadowResolveShader));
+            } else {
+                set = bindSetWithLayout(VK_PIPELINE_BIND_POINT_COMPUTE, sharedLayout, bound);
+            }
+            shadowResolveSwitch_->addChild(k == 0, dispatchWithPipeline(sharedPipe, set, shadowGroups, shadowGroups, kCascades, d));
+        }
     }
     shadowGroup->addChild(shadowResolveSwitch_);
     shadowGroup->addChild(computeDone(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT));
     shadowPassSwitch_ = vsg::Switch::create();
     shadowPassSwitch_->addChild(true, shadowGroup);
     passes->addChild(shadowPassSwitch_);
-    // the march, reading this frame's shadow
+    // the march, reading this frame's shadow (shared single ComputePipeline across both temporal parities!)
     marchSwitch_ = vsg::Switch::create();
-    for (int k = 0; k < 2; ++k) {
-        vsg::ref_ptr<vsg::PipelineLayout> layout;
-        auto bound = textures;
-        bound.insert(bound.begin(), params);
-        bound.push_back(sampled(shadowResolved[k], clampLinear, 9));
-        bound.push_back(storage(color, 12));
-        bound.push_back(storage(depthVelocity, 13));
-        auto set = bindSet(VK_PIPELINE_BIND_POINT_COMPUTE, cs, bound, false, layout);
-        marchSwitch_->addChild(k == 0, dispatch(marchShader, layout, set, (lowAlloc_.x + 7) / 8, (lowAlloc_.y + 7) / 8, 1, d));
-        lowDispatches_.push_back(d);
+    {
+        vsg::ref_ptr<vsg::PipelineLayout> sharedLayout;
+        vsg::ref_ptr<vsg::BindComputePipeline> sharedPipe;
+        for (int k = 0; k < 2; ++k) {
+            auto bound = textures;
+            bound.insert(bound.begin(), params);
+            bound.push_back(sampled(shadowResolved[k], clampLinear, 9));
+            bound.push_back(storage(color, 12));
+            bound.push_back(storage(depthVelocity, 13));
+            vsg::ref_ptr<vsg::BindDescriptorSet> set;
+            if (!sharedLayout) {
+                set = bindSet(VK_PIPELINE_BIND_POINT_COMPUTE, cs, bound, false, sharedLayout);
+                sharedPipe = vsg::BindComputePipeline::create(vsg::ComputePipeline::create(sharedLayout, marchShader));
+            } else {
+                set = bindSetWithLayout(VK_PIPELINE_BIND_POINT_COMPUTE, sharedLayout, bound);
+            }
+            marchSwitch_->addChild(k == 0, dispatchWithPipeline(sharedPipe, set, (lowAlloc_.x + 7) / 8, (lowAlloc_.y + 7) / 8, 1, d));
+            lowDispatches_.push_back(d);
+        }
     }
     passes->addChild(marchSwitch_);
     passes->addChild(computeDone(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT));
-    // the resolve, into this frame's half of the pair from the other
+    // the resolve, into this frame's half of the pair from the other (shared single ComputePipeline!)
     resolveSwitch_ = vsg::Switch::create();
-    for (int k = 0; k < 2; ++k) {
-        vsg::ref_ptr<vsg::PipelineLayout> layout;
-        auto set = bindSet(VK_PIPELINE_BIND_POINT_COMPUTE, cs,
-                           {params, sampled(color, clampLinear, 15), sampled(depthVelocity, nearest, 16), sampled(resolved[1 - k], clampLinear, 17),
-                            storage(resolved[k], 18)},
-                           false, layout);
-        resolveSwitch_->addChild(k == 0, dispatch(resolveShader, layout, set, (fullAlloc_.x + 7) / 8, (fullAlloc_.y + 7) / 8, 1, d));
-        fullDispatches_.push_back(d);
+    {
+        vsg::ref_ptr<vsg::PipelineLayout> sharedLayout;
+        vsg::ref_ptr<vsg::BindComputePipeline> sharedPipe;
+        for (int k = 0; k < 2; ++k) {
+            const std::vector<Bound> bound{params, sampled(color, clampLinear, 15), sampled(depthVelocity, nearest, 16),
+                                           sampled(resolved[1 - k], clampLinear, 17), storage(resolved[k], 18)};
+            vsg::ref_ptr<vsg::BindDescriptorSet> set;
+            if (!sharedLayout) {
+                set = bindSet(VK_PIPELINE_BIND_POINT_COMPUTE, cs, bound, false, sharedLayout);
+                sharedPipe = vsg::BindComputePipeline::create(vsg::ComputePipeline::create(sharedLayout, resolveShader));
+            } else {
+                set = bindSetWithLayout(VK_PIPELINE_BIND_POINT_COMPUTE, sharedLayout, bound);
+            }
+            resolveSwitch_->addChild(k == 0, dispatchWithPipeline(sharedPipe, set, (fullAlloc_.x + 7) / 8, (fullAlloc_.y + 7) / 8, 1, d));
+            fullDispatches_.push_back(d);
+        }
     }
     passes->addChild(resolveSwitch_);
     passes->addChild(computeDone(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT));
     computeSwitch_ = vsg::Switch::create();
     computeSwitch_->addChild(true, passes);
 
-    // the draws
+    // the draws (share one compiled GraphicsPipeline per mode across temporal parities k = 0, 1!)
     const VkShaderStageFlags fs = VK_SHADER_STAGE_FRAGMENT_BIT;
+    vsg::ref_ptr<vsg::PipelineLayout> drawLayouts[3];
+    vsg::ref_ptr<vsg::BindGraphicsPipeline> drawPipes[3];
     const auto draw = [&](int mode, int k) {
-        vsg::ref_ptr<vsg::PipelineLayout> layout;
-        auto set = bindSet(VK_PIPELINE_BIND_POINT_GRAPHICS, fs,
-                           {params, sampled(shadowResolved[k], clampLinear, 9), sampled(color, nearest, 14),
-                            sampled(resolved[k], nearest, 15), sampled(depthVelocity, nearest, 16)},
-                           true, layout);
-        auto raster = vsg::RasterizationState::create();
-        raster->cullMode = VK_CULL_MODE_NONE;
-        auto depth = vsg::DepthStencilState::create();
-        depth->depthWriteEnable = mode == 2 ? VK_TRUE : VK_FALSE;
-        depth->depthTestEnable = mode == 0 ? VK_FALSE : VK_TRUE;
-        depth->depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
-        auto blend = vsg::ColorBlendState::create();
-        const VkColorComponentFlags rgba = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        if (mode == 0) // multiplied in
-            blend->attachments = {VkPipelineColorBlendAttachmentState{VK_TRUE, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_OP_ADD,
-                                                                      VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD, rgba}};
-        else if (mode == 2) // depth alone
-            blend->attachments = {VkPipelineColorBlendAttachmentState{VK_FALSE, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD,
-                                                                      VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, 0}};
-        else // premultiplied over
-            blend->attachments = {VkPipelineColorBlendAttachmentState{VK_TRUE, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD,
-                                                                      VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, rgba}};
-        vsg::GraphicsPipelineStates states{vsg::VertexInputState::create(), vsg::InputAssemblyState::create(), raster, vsg::MultisampleState::create(),
-                                           blend, depth};
+        const std::vector<Bound> bound{params, sampled(shadowResolved[k], clampLinear, 9), sampled(color, nearest, 14),
+                                       sampled(resolved[k], nearest, 15), sampled(depthVelocity, nearest, 16)};
+        vsg::ref_ptr<vsg::BindDescriptorSet> set;
+        if (!drawLayouts[mode]) {
+            set = bindSet(VK_PIPELINE_BIND_POINT_GRAPHICS, fs, bound, true, drawLayouts[mode]);
+            auto raster = vsg::RasterizationState::create();
+            raster->cullMode = VK_CULL_MODE_NONE;
+            auto depth = vsg::DepthStencilState::create();
+            depth->depthWriteEnable = mode == 2 ? VK_TRUE : VK_FALSE;
+            depth->depthTestEnable = mode == 0 ? VK_FALSE : VK_TRUE;
+            depth->depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+            auto blend = vsg::ColorBlendState::create();
+            const VkColorComponentFlags rgba = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+            if (mode == 0) // multiplied in
+                blend->attachments = {VkPipelineColorBlendAttachmentState{VK_TRUE, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_OP_ADD,
+                                                                          VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD, rgba}};
+            else if (mode == 2) // depth alone
+                blend->attachments = {VkPipelineColorBlendAttachmentState{VK_FALSE, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD,
+                                                                          VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, 0}};
+            else // premultiplied over
+                blend->attachments = {VkPipelineColorBlendAttachmentState{VK_TRUE, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD,
+                                                                          VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_OP_ADD, rgba}};
+            vsg::GraphicsPipelineStates states{vsg::VertexInputState::create(), vsg::InputAssemblyState::create(), raster, vsg::MultisampleState::create(),
+                                               blend, depth};
+            drawPipes[mode] = vsg::BindGraphicsPipeline::create(
+                vsg::GraphicsPipeline::create(drawLayouts[mode], vsg::ShaderStages{vertex, fragments[mode]}, states));
+        } else {
+            set = bindSetWithLayout(VK_PIPELINE_BIND_POINT_GRAPHICS, drawLayouts[mode], bound);
+        }
         auto g = vsg::StateGroup::create();
-        g->add(vsg::BindGraphicsPipeline::create(vsg::GraphicsPipeline::create(layout, vsg::ShaderStages{vertex, fragments[mode]}, states)));
+        g->add(drawPipes[mode]);
         g->add(set);
         g->addChild(vsg::Draw::create(3, 1, 0, 0));
         return g;
@@ -776,26 +1018,9 @@ void main() {
     for (int k = 0; k < 2; ++k)
         for (int mode = 1; mode < 3; ++mode) overSwitch_->addChild(k == 0, draw(mode, k));
 
-    // the sea: its passes (each frame: the spectrum carried to the moment, the inverse FFT, the slopes and foam
-    // unpacked and their levels made; the spectrum itself only when the wind changes) and its draws (one with each
-    // half of the clouds' shadow pair)
+    // the sea: its passes (shaders already compiled in parallel & cached above!)
     if (seaMap_) [&] {
-        const char* names[] = {"ocean/spectrum.comp", "ocean/modulate.comp", "ocean/fft.comp", "ocean/transpose.comp", "ocean/unpack.comp",
-                               "ocean/downsample.comp"};
-        vsg::ref_ptr<vsg::ShaderStage> stages[6];
-        for (int i = 0; i < 6; ++i) {
-            stages[i] = shaderFile(root, names[i], VK_SHADER_STAGE_COMPUTE_BIT);
-            vsg::ShaderStages one{stages[i]};
-            if (!stages[i] || !shaders->compile(one)) {
-                throw std::runtime_error("Required sea shader did not build: " + (root / names[i]).string());
-            }
-        }
-        auto seaVertex = shaderFile(root, "ocean/ocean.vert", VK_SHADER_STAGE_VERTEX_BIT);
-        auto seaFragment = shaderFile(root, "ocean/ocean.frag", VK_SHADER_STAGE_FRAGMENT_BIT);
-        vsg::ShaderStages two{seaVertex, seaFragment};
-        if (!seaVertex || !seaFragment || !shaders->compile(two)) {
-            throw std::runtime_error("Required sea vertex/fragment shaders did not build: " + root.string());
-        }
+        const auto& stages = seaStages;
         auto spectrum = makeImage(VK_FORMAT_R16G16B16A16_SFLOAT, kSeaMap, kSeaMap, kSeaCascades);
         auto slopes = makeImage(VK_FORMAT_R16G16B16A16_SFLOAT, kSeaMap, kSeaMap, kSeaCascades);
         auto foam = makeImage(VK_FORMAT_R16G16B16A16_SFLOAT, kSeaMap, kSeaMap, kSeaCascades);
@@ -852,11 +1077,12 @@ void main() {
             vsg::ref_ptr<vsg::PipelineLayout> fftLayout, transposeLayout;
             auto fftSet = bindSet(VK_PIPELINE_BIND_POINT_COMPUTE, cs, {params, fftBuffer, butterflies}, false, fftLayout);
             auto transposeSet = bindSet(VK_PIPELINE_BIND_POINT_COMPUTE, cs, {params, fftBuffer}, false, transposeLayout);
-            sea->addChild(dispatch(stages[2], fftLayout, fftSet, 1, kSeaMap, spectra, d));
+            auto fftPipe = vsg::BindComputePipeline::create(vsg::ComputePipeline::create(fftLayout, stages[2]));
+            sea->addChild(dispatchWithPipeline(fftPipe, fftSet, 1, kSeaMap, spectra, d));
             sea->addChild(step());
             sea->addChild(dispatch(stages[3], transposeLayout, transposeSet, kSeaMap / 32, kSeaMap / 32, spectra, d));
             sea->addChild(step());
-            sea->addChild(dispatch(stages[2], fftLayout, fftSet, 1, kSeaMap, spectra, d));
+            sea->addChild(dispatchWithPipeline(fftPipe, fftSet, 1, kSeaMap, spectra, d));
             sea->addChild(step());
         }
         {
@@ -865,14 +1091,24 @@ void main() {
             sea->addChild(dispatch(stages[4], layout, set, tiles, tiles, kSeaCascades, d));
             sea->addChild(step());
         }
-        for (std::uint32_t l = 1; l < kSeaLevels; ++l) {
-            const std::uint32_t size = kSeaMap >> l, groups = (size + 7) / 8;
-            auto set = bindSet(VK_PIPELINE_BIND_POINT_COMPUTE, cs,
-                               {level(slopes, l - 1, 1), level(slopes, l, 2), level(foam, l - 1, 3), level(foam, l, 4), level(displacement, l - 1, 5),
-                                level(displacement, l, 6)},
-                               false, layout);
-            sea->addChild(dispatch(stages[5], layout, set, groups, groups, kSeaCascades, d));
-            sea->addChild(l + 1 < kSeaLevels ? step() : computeDone(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT));
+        {
+            vsg::ref_ptr<vsg::PipelineLayout> dsLayout;
+            vsg::ref_ptr<vsg::BindComputePipeline> dsPipe;
+            for (std::uint32_t l = 1; l < kSeaLevels; ++l) {
+                const std::uint32_t size = kSeaMap >> l, groups = (size + 7) / 8;
+                const std::vector<Bound> bound{
+                    level(slopes, l - 1, 1), level(slopes, l, 2), level(foam, l - 1, 3), level(foam, l, 4),
+                    level(displacement, l - 1, 5), level(displacement, l, 6)};
+                vsg::ref_ptr<vsg::BindDescriptorSet> set;
+                if (!dsLayout) {
+                    set = bindSet(VK_PIPELINE_BIND_POINT_COMPUTE, cs, bound, false, dsLayout);
+                    dsPipe = vsg::BindComputePipeline::create(vsg::ComputePipeline::create(dsLayout, stages[5]));
+                } else {
+                    set = bindSetWithLayout(VK_PIPELINE_BIND_POINT_COMPUTE, dsLayout, bound);
+                }
+                sea->addChild(dispatchWithPipeline(dsPipe, set, groups, groups, kSeaCascades, d));
+                sea->addChild(l + 1 < kSeaLevels ? step() : computeDone(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT));
+            }
         }
         seaComputeSwitch_ = vsg::Switch::create();
         seaComputeSwitch_->addChild(true, sea);
@@ -953,6 +1189,17 @@ void main() {
         seaBuilt_ = true;
     }();
 
+    preparedWidth_ = width;
+    preparedHeight_ = height;
+    cpuPrepared_ = true;
+    const double prepMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tPrep0).count();
+    LOG_INFO("world") << "cloud/sea CPU prep ready in " << static_cast<int>(prepMs) << " ms";
+}
+
+void Clouds::finalizeGpu(Compiler compiler) {
+    if (built_) return;
+    if (!cpuPrepared_) throw std::runtime_error("Clouds::finalizeGpu called before prepareCpu");
+    const auto tGpu0 = std::chrono::steady_clock::now();
     bool compiled = true;
     for (auto node : std::initializer_list<vsg::ref_ptr<vsg::Node>>{computeSwitch_, underSwitch_, overSwitch_})
         compiled = (!compiler || compiler(node)) && compiled;
@@ -969,9 +1216,10 @@ void main() {
         compute_->addChild(seaComputeSwitch_);
         under_->addChild(seaDrawSwitch_);
     }
-    setScreen(width, height);
+    setScreen(preparedWidth_, preparedHeight_);
     built_ = true;
-    LOG_INFO("world") << "required cloud pipelines ready; sea=" << (seaBuilt_ ? "ready" : "not supplied");
+    const double gpuMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tGpu0).count();
+    LOG_INFO("world") << "required cloud pipelines ready in " << static_cast<int>(gpuMs) << " ms; sea=" << (seaBuilt_ ? "ready" : "not supplied");
 }
 
 void Clouds::update(const vsg::dmat4& view, const vsg::dmat4& projection, const vsg::dvec3& eyeEcef, const vsg::EllipsoidModel& ellipsoid,

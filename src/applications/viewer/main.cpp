@@ -1898,32 +1898,35 @@ int main(int argc, char** argv) {
     } else if (opt.sunLocalHours >= 0.0) {
         hours = app::ScenarioLoader::localSolarToUtcHours(opt.sunLocalHours, activeOriginLonDeg);
     }
+    // Decode the two large global PNGs (10800x5400 sea bathymetry & 8192x4096 cloud cover) in parallel
+    // while SkyDome, Earth, Atmosphere, RunwayVisuals and CarrierVisuals initialize on the main thread.
+    const auto seaMapPath = opt.tileCache / "ocean" / "gebco-ocean-2arcmin.png";
+    const auto earthCloudsPath = opt.tileCache / "clouds" / "earth-clouds-8192.png";
+    auto seaMapFuture = std::async(std::launch::async, [seaMapPath]() -> vsg::ref_ptr<vsg::Data> {
+        std::vector<std::uint8_t> pixels;
+        std::uint32_t w = 0, h = 0;
+        if (!io::readRgbaPng(seaMapPath, pixels, w, h)) return {};
+        auto map = vsg::ubvec2Array2D::create(w, h, vsg::Data::Properties{VK_FORMAT_R8G8_UNORM});
+        auto* texels = map->data();
+        for (std::size_t i = 0, n = std::size_t{w} * h; i < n; ++i) {
+            texels[i] = vsg::ubvec2(pixels[i * 4], pixels[i * 4 + 3]);
+        }
+        return map;
+    });
+    auto earthCloudsFuture = std::async(std::launch::async, [earthCloudsPath]() -> vsg::ref_ptr<vsg::Data> {
+        std::vector<std::uint8_t> pixels;
+        std::uint32_t w = 0, h = 0;
+        if (!io::readGreyPng(earthCloudsPath, pixels, w, h)) return {};
+        auto map = vsg::ubyteArray2D::create(w, h, vsg::Data::Properties{VK_FORMAT_R8_UNORM});
+        std::copy(pixels.begin(), pixels.end(), map->data());
+        return map;
+    });
+
     vsg::dvec3 sunDir = world::sunDirectionEcef(day, hours);
     world::SkyDome sky(viewer.options(), sunDir);
     addBackdrop(sky.node());
     vsg::ref_ptr<vsg::Node> sunLight = world::createSunLight(day, hours);
     scene->addChild(sunLight);
-
-    vsg::ref_ptr<vsg::Data> seaMap;
-    {
-        const auto path = opt.tileCache / "ocean" / "gebco-ocean-2arcmin.png";
-        std::vector<std::uint8_t> pixels;
-        std::uint32_t w = 0, h = 0;
-        if (io::readRgbaPng(path, pixels, w, h)) {
-            auto map = vsg::ubvec2Array2D::create(w, h, vsg::Data::Properties{VK_FORMAT_R8G8_UNORM});
-            auto* texels = map->data();
-            for (std::size_t i = 0, n = std::size_t{w} * h; i < n; ++i) {
-                texels[i] = vsg::ubvec2(pixels[i * 4], pixels[i * 4 + 3]);
-            }
-            seaMap = map;
-            world::setSeaFloorDepth(-25.0f);
-            LOG_INFO("app") << "the sea: " << path.string() << " (" << w << " x " << h << ")";
-        } else {
-            LOG_ERROR("app") << "required sea map missing or invalid: " << path.string()
-                             << " (tools/data/ocean_map/make_ocean_map.py)";
-            return 1;
-        }
-    }
 
     std::unique_ptr<world::Atmosphere> atmosphere;
     if (auto earth = world::createEarth(opt.earth, viewer.options(), ellipsoid)) {
@@ -1932,29 +1935,16 @@ int main(int argc, char** argv) {
         atmosphere = std::make_unique<world::Atmosphere>(viewer.options(), ellipsoid, sunDir);
     }
     if (!atmosphere) {
+        (void)seaMapFuture.get();
+        (void)earthCloudsFuture.get();
         LOG_ERROR("app") << "required Earth/atmosphere renderer could not be created";
         return 1;
     }
 
-    vsg::ref_ptr<vsg::Data> earthClouds;
-    {
-        const auto path = opt.tileCache / "clouds" / "earth-clouds-8192.png";
-        std::vector<std::uint8_t> pixels;
-        std::uint32_t w = 0, h = 0;
-        if (io::readGreyPng(path, pixels, w, h)) {
-            auto map = vsg::ubyteArray2D::create(w, h, vsg::Data::Properties{VK_FORMAT_R8_UNORM});
-            std::copy(pixels.begin(), pixels.end(), map->data());
-            earthClouds = map;
-            LOG_INFO("app") << "the Earth's clouds: " << path.string() << " (" << w << " x " << h << ")";
-        } else {
-            LOG_ERROR("app") << "required Earth cloud map missing or invalid: " << path.string()
-                             << " (tools/data/cloud_map/make_cloud_map.py)";
-            return 1;
-        }
-    }
-
     const auto cloudFiles = assets.find("clouds");
     if (!cloudFiles) {
+        (void)seaMapFuture.get();
+        (void)earthCloudsFuture.get();
         LOG_ERROR("app") << "required cloud/effect assets are missing: share/flightsim/clouds";
         return 1;
     }
@@ -1973,6 +1963,26 @@ int main(int argc, char** argv) {
     std::vector<effects::CarrierState> frameCarriers;
     std::vector<effects::CarrierVisualOverlayState> frameCarrierOverlays;
     std::vector<app::CarrierPlaybackTrack::HookSample> frameCarrierHooks;
+
+    vsg::ref_ptr<vsg::Data> seaMap = seaMapFuture.get();
+    if (seaMap) {
+        world::setSeaFloorDepth(-25.0f);
+        LOG_INFO("app") << "the sea: " << seaMapPath.string() << " (" << seaMap->width() << " x " << seaMap->height() << ")";
+    } else {
+        (void)earthCloudsFuture.get();
+        LOG_ERROR("app") << "required sea map missing or invalid: " << seaMapPath.string()
+                         << " (tools/data/ocean_map/make_ocean_map.py)";
+        return 1;
+    }
+    vsg::ref_ptr<vsg::Data> earthClouds = earthCloudsFuture.get();
+    if (earthClouds) {
+        LOG_INFO("app") << "the Earth's clouds: " << earthCloudsPath.string()
+                        << " (" << earthClouds->width() << " x " << earthClouds->height() << ")";
+    } else {
+        LOG_ERROR("app") << "required Earth cloud map missing or invalid: " << earthCloudsPath.string()
+                         << " (tools/data/cloud_map/make_cloud_map.py)";
+        return 1;
+    }
 
     world::Clouds clouds(viewer.options(), *cloudFiles, earthClouds, seaMap);
     std::optional<world::Clouds::Weather> ownSky;
@@ -2321,12 +2331,23 @@ int main(int argc, char** argv) {
     combatParticles.compiled();
     tacticalVolumes.compiled();
     engineeringOverlay.compiled();
-    try {
-        clouds.build(winExt.width, winExt.height, [&viewer](vsg::ref_ptr<vsg::Node> node) { return viewer.compile(node); });
-    } catch (const std::exception& error) {
-        LOG_ERROR("viewer") << "complete scene initialization failed: " << error.what();
-        viewer.quiesce();
-        return 1;
+    std::future<void> cloudsPrepFuture;
+    bool cloudsPrepPending = false;
+    if (zeroArgStartup) {
+        // Defer volumetric cloud/FFT ocean shader+texture prep to a background thread so
+        // the 2-D [场景列表] desktop shell presents immediately instead of stalling 10+ seconds!
+        cloudsPrepPending = true;
+        cloudsPrepFuture = std::async(std::launch::async, [&clouds, w = winExt.width, h = winExt.height]() {
+            clouds.prepareCpu(w, h);
+        });
+    } else {
+        try {
+            clouds.build(winExt.width, winExt.height, [&viewer](vsg::ref_ptr<vsg::Node> node) { return viewer.compile(node); });
+        } catch (const std::exception& error) {
+            LOG_ERROR("viewer") << "complete scene initialization failed: " << error.what();
+            viewer.quiesce();
+            return 1;
+        }
     }
 
     std::vector<vsg::ref_ptr<vsgImGui::Texture>> scenarioThumbTextures;
@@ -3067,6 +3088,7 @@ int main(int argc, char** argv) {
     publishMcpStatusSnapshot();
 
     bool applyHotUpdateOnExit = false;
+    std::uint64_t renderedFrameCount = 0;
     double lastDiagCtxSyncWallS = -10.0;
     double lastSysUiSyncWallS = -10.0;
     std::string lastPythonConsoleText;
@@ -3112,6 +3134,24 @@ int main(int argc, char** argv) {
 
     while (viewer.active() && !controls->quit.load(std::memory_order_relaxed)) {
         wallSeconds += viewer.frameSeconds();
+
+        // Finalize deferred background cloud/ocean GPU compilation once the Hub UI has presented
+        // cleanly (or immediately when entering any 3-D scenario tab).
+        if (cloudsPrepPending) {
+            const bool needNow = (controls->activeWorkspaceTab.load(std::memory_order_relaxed) > 0);
+            const bool bgDone = cloudsPrepFuture.valid() &&
+                (cloudsPrepFuture.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+            if (needNow || (renderedFrameCount >= 2u && bgDone)) {
+                try {
+                    if (cloudsPrepFuture.valid()) cloudsPrepFuture.get();
+                    clouds.finalizeGpu([&viewer](vsg::ref_ptr<vsg::Node> node) { return viewer.compile(node); });
+                } catch (const std::exception& error) {
+                    LOG_ERROR("viewer") << "deferred cloud/sea initialization failed: " << error.what();
+                }
+                cloudsPrepPending = false;
+            }
+        }
+        ++renderedFrameCount;
 
         // 0. Live Python Runner Console, Status File Empty-Globe Poll, External Disk Sync, Workbench Actions & MCP
         {
@@ -5118,6 +5158,12 @@ int main(int argc, char** argv) {
     if (strikeCapture && (!hadAnyBatch || !strikeCapture->completed(lastBatchSimTime))) {
         LOG_ERROR("strike") << "native strike ended before complete acceptance";
         screenshotFailed = true;
+    }
+
+    if (cloudsPrepFuture.valid()) {
+        try {
+            cloudsPrepFuture.wait();
+        } catch (...) {}
     }
 
     mcpServer.stop();

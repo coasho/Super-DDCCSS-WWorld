@@ -353,11 +353,16 @@ void DiagnosticUploader::recordFrameSample(double wallSeconds,
             }
 
             // Automatic stutter diagnostic trigger:
-            // >= 5 severe hitches (>250ms) within 30s OR a single >1500ms main-thread stall.
-            if (status_.autoUploadEnabled &&
+            // >= 5 severe hitches (>250ms) within 30s OR a single 1500..10000ms main-thread stall
+            // during active 3-D simulation (ignoring OS sleep/minimize/modal titlebar drag >10s
+            // and idle 2-D Scenario Hub frames).
+            const bool activeSim = (entityCount > 0u || simTimeS > 0.05);
+            const bool genuineStall = (frameMs >= 1500.0 && frameMs < 10000.0);
+            if (activeSim &&
+                status_.autoUploadEnabled &&
                 status_.autoUploadCount < kMaxAutoUploadsPerSession &&
                 (wallSeconds - lastAutoStutterUploadWallS_) >= 900.0 &&
-                (recentSevereHitchWallS_.size() >= 5u || frameMs >= 1500.0)) {
+                (recentSevereHitchWallS_.size() >= 5u || genuineStall)) {
                 lastAutoStutterUploadWallS_ = wallSeconds;
                 triggerAutoStutter = true;
             }

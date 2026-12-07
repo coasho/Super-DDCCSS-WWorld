@@ -106,6 +106,12 @@ public:
     /// Build it for a window of this size; what it makes is compiled with `compiler`.
     using Compiler = std::function<bool(vsg::ref_ptr<vsg::Node>)>;
     void build(std::uint32_t width, std::uint32_t height, Compiler compiler);
+    /// CPU-only preparation (SPIR-V disk cache / parallel GLSL compile, texture load, VSG graph assembly).
+    /// Safe to run on a background thread before calling `finalizeGpu()` on the Vulkan main thread.
+    void prepareCpu(std::uint32_t width, std::uint32_t height);
+    /// Upload textures and compile Vulkan pipelines prepared by `prepareCpu()`.
+    void finalizeGpu(Compiler compiler);
+    bool built() const noexcept { return built_; }
 
     /// The world's weather, or a sky of the viewer's own. None given yet (a viewer waiting for its world), the sky
     /// near the eye is the global cloud map's, as it is seen from far off.
@@ -179,7 +185,8 @@ private:
     vsg::ref_ptr<vsg::ubyteArray> params_;
     Weather weather_, given_;
     bool weatherGiven_ = false;
-    bool visible_ = true, shown_ = false, built_ = false;
+    bool visible_ = true, shown_ = false, built_ = false, cpuPrepared_ = false;
+    std::uint32_t preparedWidth_ = 1, preparedHeight_ = 1;
     std::uint64_t frame_ = 0, shownFrames_ = 0;
     vsg::vec2 screen_{1.0f, 1.0f};
     vsg::uivec2 lowAlloc_{1, 1}, fullAlloc_{1, 1};

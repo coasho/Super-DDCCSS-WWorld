@@ -25,27 +25,86 @@ namespace {
 #ifdef _WIN32
 constexpr WORD kAppIconResourceId = 101u;
 
-void applyWin32WindowIcon(const vsg::ref_ptr<vsg::Window>& window) {
+void applyWin32WindowIcon(const vsg::ref_ptr<vsg::Window>& window, bool recreateTaskbarButton) {
     auto* win32 = dynamic_cast<vsgWin32::Win32_Window*>(window.get());
     if (!win32) return;
     HWND hwnd = *win32;
     if (!hwnd || !::IsWindow(hwnd)) return;
     HINSTANCE hInst = ::GetModuleHandleW(nullptr);
-    if (!hInst) return;
-    const int bigW = ::GetSystemMetrics(SM_CXICON);
-    const int bigH = ::GetSystemMetrics(SM_CYICON);
-    const int smW = ::GetSystemMetrics(SM_CXSMICON);
-    const int smH = ::GetSystemMetrics(SM_CYSMICON);
-    if (HANDLE hBig = ::LoadImageW(hInst, MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON,
-                                   bigW > 0 ? bigW : 32, bigH > 0 ? bigH : 32,
-                                   LR_DEFAULTCOLOR | LR_SHARED)) {
-        ::SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(hBig));
+    const int bigW = std::max(32, ::GetSystemMetrics(SM_CXICON));
+    const int bigH = std::max(32, ::GetSystemMetrics(SM_CYICON));
+    const int smW = std::max(16, ::GetSystemMetrics(SM_CXSMICON));
+    const int smH = std::max(16, ::GetSystemMetrics(SM_CYSMICON));
+
+    HANDLE hBig = hInst ? ::LoadImageW(hInst, MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON,
+                                       bigW, bigH, LR_DEFAULTCOLOR | LR_SHARED)
+                        : nullptr;
+    HANDLE hSmall = hInst ? ::LoadImageW(hInst, MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON,
+                                         smW, smH, LR_DEFAULTCOLOR | LR_SHARED)
+                          : nullptr;
+    // Fallback: load from packaged share/flightsim/ui/app_icon.ico if exe resource is absent.
+    if (!hBig || !hSmall) {
+        std::error_code ec;
+        const auto exeDir = platform::executableDir();
+        const std::filesystem::path icoCandidates[] = {
+            exeDir / ".." / "share" / "flightsim" / "ui" / "app_icon.ico",
+            exeDir / ".." / ".." / "assets" / "ui" / "app_icon.ico",
+        };
+        for (const auto& cand : icoCandidates) {
+            if (!std::filesystem::is_regular_file(cand, ec)) continue;
+            if (!hBig) hBig = ::LoadImageW(nullptr, cand.wstring().c_str(), IMAGE_ICON, bigW, bigH, LR_LOADFROMFILE);
+            if (!hSmall) hSmall = ::LoadImageW(nullptr, cand.wstring().c_str(), IMAGE_ICON, smW, smH, LR_LOADFROMFILE);
+            if (hBig && hSmall) break;
+        }
     }
-    if (HANDLE hSmall = ::LoadImageW(hInst, MAKEINTRESOURCEW(kAppIconResourceId), IMAGE_ICON,
-                                     smW > 0 ? smW : 16, smH > 0 ? smH : 16,
-                                     LR_DEFAULTCOLOR | LR_SHARED)) {
-        ::SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hSmall));
+    if (!hBig && !hSmall) {
+        LOG_WARN("render") << "Win32 window icon could not be loaded (resource id=" << kAppIconResourceId << ")";
+        return;
     }
+
+    // VSG's Win32_Window registers its class with IDI_APPLICATION and calls ShowWindow(SW_SHOW)
+    // before Window::create() returns, which causes Windows 11's Taskbar to cache the default blank
+    // app icon on HSHELL_WINDOWCREATED. Hiding briefly, updating both class & window icons, and
+    // re-showing forces Explorer to recreate the taskbar button with our custom aerospace icon.
+    const bool wasVisible = (::IsWindowVisible(hwnd) != FALSE);
+    const bool doRehide = recreateTaskbarButton && wasVisible;
+    if (doRehide) {
+        ::ShowWindow(hwnd, SW_HIDE);
+    }
+
+    const bool unicodeWin = (::IsWindowUnicode(hwnd) != FALSE);
+    if (hBig) {
+        if (unicodeWin) {
+            ::SetClassLongPtrW(hwnd, GCLP_HICON, reinterpret_cast<LONG_PTR>(hBig));
+            ::SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(hBig));
+        } else {
+            ::SetClassLongPtrA(hwnd, GCLP_HICON, reinterpret_cast<LONG_PTR>(hBig));
+            ::SendMessageA(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(hBig));
+        }
+    }
+    if (hSmall) {
+        if (unicodeWin) {
+            ::SetClassLongPtrW(hwnd, GCLP_HICONSM, reinterpret_cast<LONG_PTR>(hSmall));
+            ::SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hSmall));
+        } else {
+            ::SetClassLongPtrA(hwnd, GCLP_HICONSM, reinterpret_cast<LONG_PTR>(hSmall));
+            ::SendMessageA(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(hSmall));
+        }
+    }
+    ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+
+    if (doRehide) {
+        ::ShowWindow(hwnd, SW_SHOW);
+        ::SetForegroundWindow(hwnd);
+        MSG msg{};
+        while (::PeekMessageW(&msg, hwnd, WM_GETICON, WM_GETICON, PM_REMOVE)) {
+            ::DispatchMessageW(&msg);
+        }
+    }
+    LOG_INFO("render") << "Win32 window icon applied: big=" << (hBig ? "ok" : "none")
+                       << " small=" << (hSmall ? "ok" : "none")
+                       << " rehide=" << (doRehide ? "yes" : "no");
 }
 #endif
 } // namespace
@@ -111,7 +170,7 @@ bool Viewer::create(const ViewerSettings& settings) {
         return false;
     }
 #ifdef _WIN32
-    applyWin32WindowIcon(window_);
+    applyWin32WindowIcon(window_, /*recreateTaskbarButton=*/true);
 #endif
     viewer_->addWindow(window_);
 
@@ -763,7 +822,7 @@ void Viewer::toggleWindowedFullscreen() {
         ::SetWindowLongPtrW(hwnd, GWL_STYLE, style);
         ::SetWindowPos(hwnd, HWND_NOTOPMOST, savedWinLeft_, savedWinTop_, savedWinWidth_, savedWinHeight_,
                        SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
-        applyWin32WindowIcon(window_);
+        applyWin32WindowIcon(window_, /*recreateTaskbarButton=*/false);
         if (window_->traits()) window_->traits()->fullscreen = false;
         isFullscreen_ = false;
     } else {
