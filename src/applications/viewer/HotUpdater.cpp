@@ -129,6 +129,12 @@ bool readFileText(const std::filesystem::path& p, std::string& out) {
     std::ifstream in(p, std::ios::binary);
     if (!in) return false;
     out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    if (out.size() >= 3u &&
+        static_cast<unsigned char>(out[0]) == 0xEFu &&
+        static_cast<unsigned char>(out[1]) == 0xBBu &&
+        static_cast<unsigned char>(out[2]) == 0xBFu) {
+        out.erase(0, 3);
+    }
     return true;
 }
 
@@ -749,7 +755,7 @@ bool HotUpdater::launchApplyScript(std::uint32_t currentPid, bool relaunchViewer
           << "    if (-not $copied) { throw ('Failed to overwrite locked file: ' + $relNorm) }\n"
           << "  }\n"
           << "  $flag = @{ fromVersion = $FromVer; toVersion = $ToVer; toReleaseId = $ToRelId; updatedAtUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } | ConvertTo-Json\n"
-          << "  Set-Content -LiteralPath (Join-Path $InstallRoot '.update\\just_updated.json') -Value $flag -Encoding UTF8\n"
+          << "  [System.IO.File]::WriteAllText((Join-Path $InstallRoot '.update\\just_updated.json'), $flag, (New-Object System.Text.UTF8Encoding($false)))\n"
           << "  Remove-Item -LiteralPath (Join-Path $InstallRoot '.update\\staging') -Recurse -Force -ErrorAction SilentlyContinue\n"
           << "  Remove-Item -LiteralPath $BackupRoot -Recurse -Force -ErrorAction SilentlyContinue\n"
           << "  Write-Log ('SUCCESS: applied ' + $files.Count + ' files')\n"
@@ -771,16 +777,23 @@ bool HotUpdater::launchApplyScript(std::uint32_t currentPid, bool relaunchViewer
           << "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\n";
     }
 
-    std::wstring cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" +
+    wchar_t sysDirBuf[MAX_PATH] = {};
+    std::filesystem::path psExe = L"powershell.exe";
+    if (GetSystemDirectoryW(sysDirBuf, MAX_PATH) > 0) {
+        const auto fullPs = std::filesystem::path(sysDirBuf) / L"WindowsPowerShell" / L"v1.0" / L"powershell.exe";
+        if (std::filesystem::is_regular_file(fullPs, ec)) psExe = fullPs;
+    }
+    std::wstring cmd = L"\"" + psExe.wstring() + L"\" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" +
                        scriptPath.wstring() + L"\"";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
+    // Never combine DETACHED_PROCESS with CREATE_NO_WINDOW (forbidden by CreateProcessW on Windows).
+    const DWORD flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
     if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
-                        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
-                        nullptr, nullptr, &si, &pi)) {
+                        flags, nullptr, nullptr, &si, &pi)) {
         if (error) *error = "failed to launch applier (" + std::to_string(GetLastError()) + ")";
         return false;
     }
