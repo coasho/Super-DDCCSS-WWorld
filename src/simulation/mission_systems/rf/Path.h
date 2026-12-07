@@ -55,6 +55,9 @@ struct PathOptions {
     double surfaceRefractivity = 301.0;
     double permittivity = 15.0;
     double conductivity = 0.005;
+    /// When true, return immediately after clearance/terrainMasked evaluation if the terrain masks the straight ray,
+    /// skipping P.528/ITM and Bullington loss calculations that callers discard on masked paths.
+    bool skipLossIfMasked = false;
 };
 
 /// Build what a path at this frequency needs before it is first asked (P.676's layer tables: tens of ms): a payload's
@@ -82,6 +85,12 @@ struct PathResult {
 
 /// The path from `a` to `b` (reciprocal: the same loss either way).
 PathResult computePath(const Terminal& a, const Terminal& b, const PathOptions& options);
+
+/// Same physics as computePath(), consuming an already-sampled terrain profile `heightsM[0..n-1]` (m above ellipsoid,
+/// spaced `spacingM` m along the great circle from `a` to `b`). Pass `heightsM == nullptr` for constant-height flat
+/// ground at `flatHeightM` over `n` intervals.
+PathResult computePathFromProfile(const Terminal& a, const Terminal& b, const PathOptions& options,
+                                  const double* heightsM, int n, double spacingM, double flatHeightM = 0.0);
 
 // --- Its parts, for the tests and the payloads ---------------------------------
 

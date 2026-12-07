@@ -121,23 +121,23 @@ void main() {
     float ndhFill = max(dot(N, Hfill), 0.0);
     vec3 specFill = ggxD(ndhFill, max(a2 * 2.2, 0.02)) * F0 * (0.14 * ndlFill);
 
-    // Subtle fuselage/wing directional modulation (brighter top, deeper underside for crisp roll read)
-    vec3 bodyShade = baseCol * (ubo.flags.w + 0.78 * wrapKey + 0.30 * wrapFill + 0.16 * hemiUp);
-    bodyShade += baseCol * (0.22 * ndlKick);
+    // Subtle fuselage/wing directional modulation (brighter top, deeper underside for crisp 3-D roll & wing relief)
+    vec3 bodyShade = baseCol * (ubo.flags.w + 0.62 * wrapKey + 0.22 * wrapFill + 0.12 * hemiUp);
+    bodyShade += baseCol * (0.14 * ndlKick);
 
-    // Crisp view-space Fresnel rim glow (classic high-contrast Tacview 3-D hologram-metallic edge)
-    float fresnelBroad = pow(1.0 - ndv, 2.05);
-    float fresnelRazor = pow(1.0 - ndv, 4.40);
-    vec3 rimGlow = rimCol * ((0.58 * fresnelBroad + 0.62 * fresnelRazor) * rimBoost);
+    // Crisp view-space Fresnel rim glow (classic high-contrast Tacview 3-D hologram-metallic edge without blowing out body)
+    float fresnelBroad = pow(1.0 - ndv, 2.35);
+    float fresnelRazor = pow(1.0 - ndv, 4.60);
+    vec3 rimGlow = rimCol * ((0.42 * fresnelBroad + 0.56 * fresnelRazor) * rimBoost);
 
-    // Selection accent adds crisp inner gold sheen without erasing the entity's team color
-    vec3 color = bodyShade * (1.0 - 0.35 * metallic) + specKey + specFill + rimGlow;
+    // Keep rich saturated team color across the full airframe; selection highlights rim in Imperial Gold
+    vec3 color = bodyShade * (1.0 - 0.28 * metallic) + specKey * 0.72 + specFill * 0.65 + rimGlow;
     if (selected > 0.5) {
-        color += rimCol * (0.12 * ndlKey + 0.16 * fresnelBroad);
+        color += rimCol * (0.10 * fresnelBroad);
     }
 
     // Clamp extreme specular spikes while keeping vibrant HDR rim pop under ACES tonemapping
-    color = min(color, vec3(3.2));
+    color = min(color, vec3(2.8));
     outColor = vec4(color, 1.0);
 }
 )GLSL";
@@ -558,34 +558,34 @@ void tacviewColorsForForce(TacviewForce force,
                            vsg::vec4& outRimColor) noexcept {
     switch (force) {
     case TacviewForce::Blue:
-        // Deep Sapphire/Cobalt Blue body + vibrant electric cyan Fresnel rim
-        outBaseColor = vsg::vec4(0.055f, 0.30f, 0.94f, 0.48f);
-        outRimColor  = vsg::vec4(0.32f, 0.86f, 1.58f, 1.05f);
+        // Rich Saturated Electric Royal-Blue body (linear RGB) + crisp cyan Fresnel rim (pops off both dark sea & bright sky)
+        outBaseColor = vsg::vec4(0.018f, 0.24f, 0.94f, 0.38f);
+        outRimColor  = vsg::vec4(0.20f, 0.88f, 1.58f, 1.10f);
         break;
     case TacviewForce::Red:
-        // Bold Tacview Crimson/Scarlet Red body + luminous coral-red Fresnel rim
-        outBaseColor = vsg::vec4(0.90f, 0.085f, 0.095f, 0.48f);
-        outRimColor  = vsg::vec4(1.62f, 0.42f, 0.26f, 1.05f);
+        // Rich Vivid Scarlet-Crimson body (linear RGB) + luminous coral-red Fresnel rim
+        outBaseColor = vsg::vec4(0.84f, 0.038f, 0.038f, 0.38f);
+        outRimColor  = vsg::vec4(1.68f, 0.34f, 0.18f, 1.12f);
         break;
     case TacviewForce::Weapon:
-        // High-visibility Solar Amber-Gold body + hot white-gold Fresnel rim
-        outBaseColor = vsg::vec4(0.96f, 0.56f, 0.05f, 0.52f);
-        outRimColor  = vsg::vec4(1.75f, 1.32f, 0.36f, 1.15f);
+        // High-visibility Solar Amber-Gold body (linear RGB) + incandescent gold Fresnel rim
+        outBaseColor = vsg::vec4(0.95f, 0.44f, 0.018f, 0.32f);
+        outRimColor  = vsg::vec4(1.92f, 1.32f, 0.28f, 1.24f);
         break;
     case TacviewForce::Neutral:
     default:
         // Crisp tactical steel-teal body + cool ice-silver rim
-        outBaseColor = vsg::vec4(0.34f, 0.52f, 0.62f, 0.46f);
-        outRimColor  = vsg::vec4(0.84f, 0.98f, 1.14f, 1.00f);
+        outBaseColor = vsg::vec4(0.24f, 0.46f, 0.58f, 0.36f);
+        outRimColor  = vsg::vec4(0.76f, 0.96f, 1.14f, 1.05f);
         break;
     }
 
     if (selected) {
-        // Keep team base color recognizable while lighting the silhouette in Imperial Gold
-        outBaseColor.x = std::min(outBaseColor.x * 1.15f, 1.15f);
-        outBaseColor.y = std::min(outBaseColor.y * 1.15f, 1.15f);
-        outBaseColor.z = std::min(outBaseColor.z * 1.15f, 1.15f);
-        outRimColor    = vsg::vec4(1.98f, 1.56f, 0.24f, 1.42f);
+        // Keep deep team body color recognizable while lighting silhouette edges in Imperial Gold
+        outBaseColor.x = std::min(outBaseColor.x * 1.06f, 1.05f);
+        outBaseColor.y = std::min(outBaseColor.y * 1.06f, 1.05f);
+        outBaseColor.z = std::min(outBaseColor.z * 1.06f, 1.05f);
+        outRimColor    = vsg::vec4(1.78f, 1.34f, 0.18f, 1.22f);
     }
 }
 
@@ -648,9 +648,9 @@ void TacviewEntityShaderLibrary::writeEntityUbo(vsg::vec4Array& ubo,
     if (ubo.size() < 4) return;
     vsg::vec4 baseCol, rimCol;
     tacviewColorsForForce(force, selected, baseCol, rimCol);
-    const float clampedScale = std::clamp(scaleFactor, 1.0f, 120.0f);
+    const float clampedScale = std::clamp(scaleFactor, 1.0f, 600.0f);
     // Slightly crisper crease accent when magnified at BVR ranges so silhouettes pop unmistakably
-    const float creaseW = std::clamp(0.16f + 0.14f * std::min((clampedScale - 1.0f) / 12.0f, 1.0f), 0.16f, 0.30f);
+    const float creaseW = std::clamp(0.18f + 0.14f * std::min((clampedScale - 1.0f) / 12.0f, 1.0f), 0.18f, 0.32f);
     ubo.set(0, baseCol);
     ubo.set(1, rimCol);
     ubo.set(2, vsg::vec4(selected ? 1.0f : 0.0f, clampedScale, creaseW, 0.24f));

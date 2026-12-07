@@ -3,7 +3,7 @@
     "authoritative_accessors": {
       "indices": 1,
       "indices_sha256": "f910b276c0ab52ace98865dbea4970d6a053cd20cc01a35f8310c02adedaecca",
-      "node": 92,
+      "node": 96,
       "positions": 0,
       "positions_sha256": "d9039a3699a3da2f3aa18cb535a5497bfd4f7c34bbecaf58a8ee88c270af5ae4",
       "status": "Error.NoError",
@@ -7344,7 +7344,7 @@
     {
       "path": "h6k.glb",
       "role": "glb",
-      "sha256": "da109796b190e37bf61252c7f4690e1127e75920ce608c51d343012e67262bf4"
+      "sha256": "30f5769fbffe01a05364d846e6c4938256f94ef6c3337cd7d56fb176a61a87fd"
     },
     {
       "path": "vulnerability.py",

@@ -37,7 +37,9 @@
 #include "foundation/core/RunwayCatalog.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -261,7 +263,11 @@ World::World(const WorldOptions& options)
     ground_ = std::make_shared<effects::CarrierGroundProvider>(carriers_, ground_);
 
     const unsigned physical = platform::physicalCoreCount();
-    const unsigned workers = options_.workers ? options_.workers : std::max(1u, physical > 2 ? physical - 2 : 1u);
+    const unsigned logical = std::max(physical, std::thread::hardware_concurrency());
+    const unsigned autoWorkers = logical > physical
+        ? std::min(12u, std::max(physical, logical > 4u ? logical - 4u : physical))
+        : std::max(1u, physical > 2u ? physical - 2u : 1u);
+    const unsigned workers = options_.workers ? options_.workers : autoWorkers;
     pool_ = std::make_unique<sim::VehiclePool>(workers, options_.pinWorkers && workers < physical);
     pool_->setPreStep([this](std::size_t slot, int subStep, sim::FlightModel& model, sim::ControlInputs& inputs) {
         preStep(slot, subStep, model, inputs);

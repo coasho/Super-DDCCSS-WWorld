@@ -74,16 +74,51 @@ int binomial(int n, int k) noexcept {
 // ends, so the taps index it straight
 void windowed(const C* in, C* out, int m) noexcept {
     constexpr int pad = Window::kTaps - 1;
-    thread_local std::vector<C> ext;
-    ext.resize(static_cast<std::size_t>(m + 2 * pad));
-    for (int k = 0; k < m; ++k) ext[static_cast<std::size_t>(k + pad)] = in[k];
+    C stackExt[256 + 2 * pad];
+    thread_local std::vector<C> heapExt;
+    C* extPtr = stackExt;
+    if (m > 256) {
+        heapExt.resize(static_cast<std::size_t>(m + 2 * pad));
+        extPtr = heapExt.data();
+    }
+    for (int k = 0; k < m; ++k) extPtr[k + pad] = in[k];
     for (int k = 0; k < pad; ++k) {
-        ext[static_cast<std::size_t>(k)] = in[m - pad + k];
-        ext[static_cast<std::size_t>(m + pad + k)] = in[k];
+        extPtr[k] = in[m - pad + k];
+        extPtr[m + pad + k] = in[k];
     }
     const double a0 = Window::a[0], h1 = -0.5 * Window::a[1], h2 = 0.5 * Window::a[2], h3 = -0.5 * Window::a[3];
-    const C* e = ext.data() + pad;
-    for (int k = 0; k < m; ++k) out[k] = a0 * e[k] + h1 * (e[k - 1] + e[k + 1]) + h2 * (e[k - 2] + e[k + 2]) + h3 * (e[k - 3] + e[k + 3]);
+    const C* e = extPtr + pad;
+    for (int k = 0; k < m; ++k) {
+        const double re = a0 * e[k].real()
+                        + h1 * (e[k - 1].real() + e[k + 1].real())
+                        + h2 * (e[k - 2].real() + e[k + 2].real())
+                        + h3 * (e[k - 3].real() + e[k + 3].real());
+        const double im = a0 * e[k].imag()
+                        + h1 * (e[k - 1].imag() + e[k + 1].imag())
+                        + h2 * (e[k - 2].imag() + e[k + 2].imag())
+                        + h3 * (e[k - 3].imag() + e[k + 3].imag());
+        out[k] = C(re, im);
+    }
+}
+
+inline double normalFast(Stream& stream, const Ziggurat& z) noexcept {
+    const auto hz = static_cast<std::int32_t>(static_cast<std::uint32_t>(stream.next() >> 32));
+    const std::uint32_t iz = static_cast<std::uint32_t>(hz) & 127u;
+    const std::uint32_t mag = static_cast<std::uint32_t>(hz < 0 ? -static_cast<std::int64_t>(hz) : hz);
+    if (__builtin_expect(mag < z.kn[iz], 1)) return hz * z.wn[iz];
+    // Rare tail/wedge fallback (~1.1%): finish using the exact same draw `hz`.
+    constexpr double r = 3.442619855899;
+    double x = hz * z.wn[iz];
+    if (iz == 0) {
+        double xt, y;
+        do {
+            xt = -std::log(1.0 - stream.uniform()) / r;
+            y = -std::log(1.0 - stream.uniform());
+        } while (y + y < xt * xt);
+        return hz > 0 ? r + xt : -r - xt;
+    }
+    if (z.fn[iz] + stream.uniform() * (z.fn[iz - 1] - z.fn[iz]) < std::exp(-0.5 * x * x)) return x;
+    return stream.normal();
 }
 
 } // namespace
@@ -234,24 +269,35 @@ static std::vector<Hit> dwellImpl(const Waveform& waveform, const std::vector<Ec
         thread_local std::vector<std::uint8_t> rowHasClutter;
         rowHasClutter.assign(static_cast<std::size_t>(rows), 0u);
         const double sdWhole = std::sqrt(0.5 * m);
+        const Ziggurat& zRef = zig();
         for (int r = 0; r < rows; ++r) {
             const double heard = m * share[static_cast<std::size_t>(r)];
             const double sdRow = share[static_cast<std::size_t>(r)] < 1.0 ? std::sqrt(0.5 * heard) : sdWhole;
             if (cl) {
                 const double* c = cl + static_cast<std::size_t>(r) * static_cast<std::size_t>(m);
                 std::uint8_t hasClutter = 0u;
+                double prevCk = 0.0;
+                double prevS = sdRow;
                 for (int k = 0; k < m; ++k) {
                     const double ck = c[k];
                     double s = sdRow;
                     if (ck != 0.0) {
                         hasClutter = 1u;
-                        s = std::sqrt(0.5 * (heard + ck));
+                        if (ck == prevCk) {
+                            s = prevS;
+                        } else {
+                            s = std::sqrt(0.5 * (heard + ck));
+                            prevCk = ck;
+                            prevS = s;
+                        }
                     }
-                    noise[static_cast<std::size_t>(k)] = C(s * stream.normal(), s * stream.normal());
+                    noise[static_cast<std::size_t>(k)] = C(s * normalFast(stream, zRef), s * normalFast(stream, zRef));
                 }
                 rowHasClutter[static_cast<std::size_t>(r)] = hasClutter;
             } else {
-                for (int k = 0; k < m; ++k) noise[static_cast<std::size_t>(k)] = C(sdRow * stream.normal(), sdRow * stream.normal());
+                for (int k = 0; k < m; ++k) {
+                    noise[static_cast<std::size_t>(k)] = C(sdRow * normalFast(stream, zRef), sdRow * normalFast(stream, zRef));
+                }
             }
             windowed(noise.data(), grid.data() + static_cast<std::size_t>(r) * static_cast<std::size_t>(m), m);
         }
@@ -307,7 +353,12 @@ static std::vector<Hit> dwellImpl(const Waveform& waveform, const std::vector<Ec
         }
         // the processor: power, CA-CFAR along range in each filter, a peak the largest of its neighbours
         power.resize(grid.size());
-        for (std::size_t c = 0; c < grid.size(); ++c) power[c] = std::norm(grid[c]);
+        const C* gridData = grid.data();
+        double* powerMut = power.data();
+        for (std::size_t c = 0; c < grid.size(); ++c) {
+            const double re = gridData[c].real(), im = gridData[c].imag();
+            powerMut[c] = re * re + im * im;
+        }
         const bool shown = snapshot && snapshot->interval == i;
         const bool diagnosticShown=diagnostics&&shown;
         if (shown) { // (a display's copy: the cells over a filter's noise)
@@ -346,8 +397,19 @@ static std::vector<Hit> dwellImpl(const Waveform& waveform, const std::vector<Ec
         const double* powerData = power.data();
         const double* shareData = share.data();
         const std::uint8_t* rowClutterData = rowHasClutter.data();
-        thread_local std::vector<double> prefix;
-        prefix.resize(static_cast<std::size_t>(rows) + 1);
+        // Build 2-D row-major prefix sums across range so both prefix accumulation and CA-CFAR scanning
+        // stream contiguously through memory (eliminating column-strided cache misses while keeping exact
+        // bit-for-bit summation order along range and canonical (k, r) peak RNG draw order).
+        thread_local std::vector<double> prefix2d;
+        const std::size_t strideM = static_cast<std::size_t>(m);
+        prefix2d.resize(static_cast<std::size_t>(rows + 1) * strideM);
+        std::fill_n(prefix2d.data(), strideM, 0.0);
+        for (int r = 0; r < rows; ++r) {
+            const double* prevRow = prefix2d.data() + static_cast<std::size_t>(r) * strideM;
+            const double* pRow = powerData + static_cast<std::size_t>(r) * strideM;
+            double* curRow = prefix2d.data() + static_cast<std::size_t>(r + 1) * strideM;
+            for (int k = 0; k < m; ++k) curRow[k] = prevRow[k] + pRow[k];
+        }
         // the processor's notches: filters (as fractions of the PRF's band) it does not test
         const double filterRate = lambda * iv.prfHz / (2.0 * m); // (a filter's width in range rate)
         auto nearRate = [&](int k, double rate) {                // filter k within the notch of a range rate
@@ -359,69 +421,75 @@ static std::vector<Hit> dwellImpl(const Waveform& waveform, const std::vector<Ec
         const bool altitude = std::isfinite(settings.altitudeM) && settings.notchMs > 0.0;
         const double altitudeGate = altitude ? std::fmod(settings.altitudeM, iv.ambiguousRangeM) / waveform.gateM - g0 : -1e9;
         const double normalization = 1.0 / (m * noiseGain);
+        thread_local std::vector<std::uint8_t> filterMainNotch, filterZeroNotch;
+        filterMainNotch.resize(strideM);
+        filterZeroNotch.resize(strideM);
         for (int k = 0; k < m; ++k) {
-            if (mainBeam && nearRate(k, settings.mainBeamRateMs)) continue;
-            const bool zeroRate = altitude && nearRate(k, 0.0);
-            // the filter's powers summed along range: a reference window's sum two lookups
-            double acc = 0.0;
-            prefix[0] = 0.0;
-            for (int r = 0; r < rows; ++r) {
-                acc += powerData[static_cast<std::size_t>(r) * static_cast<std::size_t>(m) + static_cast<std::size_t>(k)];
-                prefix[static_cast<std::size_t>(r) + 1] = acc;
-            }
-            for (int r = 0; r < rows; ++r) {
-                if (zeroRate && std::fabs(r - altitudeGate) <= 2.0) continue;
-                double mean=0,threshold=0;
-                if(settings.knownNoiseThreshold) {
-                    mean=m*shareData[r]*noiseGain;
-                    threshold=negLogPfa;
-                } else {
-                    const int lo0 = std::max(0, r - guard - half), lo1 = std::max(0, r - guard);
-                    const int hi0 = std::min(rows, r + guard + 1), hi1 = std::min(rows, r + guard + half + 1);
-                    const double sum = (prefix[static_cast<std::size_t>(lo1)] - prefix[static_cast<std::size_t>(lo0)]) +
-                                       (hi1 > hi0 ? prefix[static_cast<std::size_t>(hi1)] - prefix[static_cast<std::size_t>(hi0)] : 0.0);
-                    const int count = (lo1 - lo0) + std::max(0, hi1 - hi0);
-                    if (count < 4) continue;
-                    mean=sum/count;threshold=alpha[count];
+            filterMainNotch[static_cast<std::size_t>(k)] = (mainBeam && nearRate(k, settings.mainBeamRateMs)) ? 1u : 0u;
+            filterZeroNotch[static_cast<std::size_t>(k)] = (altitude && nearRate(k, 0.0)) ? 1u : 0u;
+        }
+        struct PeakCandidate {
+            int k, r;
+            double here, mean;
+        };
+        thread_local std::vector<PeakCandidate> candidates;
+        candidates.clear();
+        for (int r = 0; r < rows; ++r) {
+            const bool nearAltGate = altitude && std::fabs(r - altitudeGate) <= 2.0;
+            const int lo0 = std::max(0, r - guard - half), lo1 = std::max(0, r - guard);
+            const int hi0 = std::min(rows, r + guard + 1), hi1 = std::min(rows, r + guard + half + 1);
+            const int count = (lo1 - lo0) + std::max(0, hi1 - hi0);
+            if (!settings.knownNoiseThreshold && count < 4) continue;
+            const double invCount = count > 0 ? 1.0 / static_cast<double>(count) : 0.0;
+            const double rowThreshold = settings.knownNoiseThreshold ? negLogPfa : alpha[count];
+            const double knownMean = m * shareData[r] * noiseGain;
+            const double* pRow = powerData + static_cast<std::size_t>(r) * strideM;
+            const double* preLo0 = prefix2d.data() + static_cast<std::size_t>(lo0) * strideM;
+            const double* preLo1 = prefix2d.data() + static_cast<std::size_t>(lo1) * strideM;
+            const double* preHi0 = prefix2d.data() + static_cast<std::size_t>(hi0) * strideM;
+            const double* preHi1 = prefix2d.data() + static_cast<std::size_t>(hi1) * strideM;
+            const bool hasHi = hi1 > hi0;
+            const bool rowClut = cl && rowClutterData[r];
+            const double* cRow = rowClut ? (cl + static_cast<std::size_t>(r) * strideM) : nullptr;
+            for (int k = 0; k < m; ++k) {
+                if (filterMainNotch[static_cast<std::size_t>(k)]) continue;
+                if (nearAltGate && filterZeroNotch[static_cast<std::size_t>(k)]) continue;
+                double mean = knownMean;
+                if (!settings.knownNoiseThreshold) {
+                    const double sum = (preLo1[k] - preLo0[k]) + (hasHi ? (preHi1[k] - preHi0[k]) : 0.0);
+                    mean = sum * invCount;
                 }
-                const std::size_t cell = static_cast<std::size_t>(r) * static_cast<std::size_t>(m) + static_cast<std::size_t>(k);
-                if(diagnosticShown) {
-                    const double thermal=m*shareData[r]*noiseGain;
-                    double clutterPower=0;
-                    if(cl && rowClutterData[r]) {
-                        const double* expected=cl+static_cast<std::size_t>(r)*static_cast<std::size_t>(m);
-                        for(int tapIndex=-kTapRadius;tapIndex<=kTapRadius;++tapIndex) {
+                const std::size_t cell = static_cast<std::size_t>(r) * strideM + static_cast<std::size_t>(k);
+                if (diagnosticShown) {
+                    double clutterPower = 0.0;
+                    if (cRow) {
+                        for (int tapIndex = -kTapRadius; tapIndex <= kTapRadius; ++tapIndex) {
                             int kk = k - tapIndex;
                             if (kk < 0) kk += m;
                             else if (kk >= m) kk -= m;
-                            clutterPower+=tapSq[tapIndex + kTapRadius]*expected[kk];
+                            clutterPower += tapSq[tapIndex + kTapRadius] * cRow[kk];
                         }
                     }
-                    const double cfar=threshold*mean;
-                    const double clutterThreshold=clutterPower>.1*thermal?negLogPfa*(thermal+clutterPower):0;
-                    diagnostics->tested[cell]=1;
-                    diagnostics->thermalNoiseRelative[cell]=static_cast<float>(thermal*normalization);
-                    diagnostics->localNoiseRelative[cell]=static_cast<float>(mean*normalization);
-                    diagnostics->cfarThresholdRelative[cell]=static_cast<float>(cfar*normalization);
-                    diagnostics->clutterThresholdRelative[cell]=static_cast<float>(clutterThreshold*normalization);
-                    diagnostics->decisionThresholdRelative[cell]=static_cast<float>(std::max(cfar,clutterThreshold)*normalization);
+                    const double cfar = rowThreshold * mean;
+                    const double clutterThreshold = clutterPower > 0.1 * knownMean ? negLogPfa * (knownMean + clutterPower) : 0.0;
+                    diagnostics->tested[cell] = 1;
+                    diagnostics->thermalNoiseRelative[cell] = static_cast<float>(knownMean * normalization);
+                    diagnostics->localNoiseRelative[cell] = static_cast<float>(mean * normalization);
+                    diagnostics->cfarThresholdRelative[cell] = static_cast<float>(cfar * normalization);
+                    diagnostics->clutterThresholdRelative[cell] = static_cast<float>(clutterThreshold * normalization);
+                    diagnostics->decisionThresholdRelative[cell] = static_cast<float>(std::max(cfar, clutterThreshold) * normalization);
                 }
-                const double here = powerData[cell];
-                if (!(here > threshold * mean)) continue;
-                // where the ground's clutter is (above a tenth of the noise), the clutter map's threshold too: the
-                // cell's expected power - the noise's and the clutter's through the window's taps - times -ln(p) (an
-                // exponential of known mean crosses it with probability p, however the clutter varies around it)
-                if (cl && rowClutterData[r]) {
-                    const double* c = cl + static_cast<std::size_t>(r) * static_cast<std::size_t>(m);
+                const double here = pRow[k];
+                if (!(here > rowThreshold * mean)) continue;
+                if (cRow) {
                     double clutterPart = 0.0;
                     for (int t = -kTapRadius; t <= kTapRadius; ++t) {
                         int kk = k - t;
                         if (kk < 0) kk += m;
                         else if (kk >= m) kk -= m;
-                        clutterPart += tapSq[t + kTapRadius] * c[kk];
+                        clutterPart += tapSq[t + kTapRadius] * cRow[kk];
                     }
-                    const double noisePart = m * shareData[r] * noiseGain;
-                    if (clutterPart > 0.1 * noisePart && !(here > negLogPfa * (noisePart + clutterPart))) continue;
+                    if (clutterPart > 0.1 * knownMean && !(here > negLogPfa * (knownMean + clutterPart))) continue;
                 }
                 bool largest = true;
                 for (int dr = -1; dr <= 1 && largest; ++dr)
@@ -433,41 +501,50 @@ static std::vector<Hit> dwellImpl(const Waveform& waveform, const std::vector<Ec
                         }
                     }
                 if (!largest) continue;
-                // measured: range and Doppler interpolated, monopulse at the cell, the SNR over the reference
-                const double a0 = std::sqrt(here);
-                const double up = r + 1 < rows ? std::sqrt(at(r + 1, k)) : 0.0, down = r > 0 ? std::sqrt(at(r - 1, k)) : 0.0;
-                const double dg = up >= down ? up / (a0 + up) : -down / (a0 + down);
-                const double km = std::sqrt(at(r, k - 1)), kp = std::sqrt(at(r, k + 1));
-                const double den = km - 2.0 * a0 + kp;
-                const double dk = std::fabs(den) > 1e-30 ? std::clamp(0.5 * (km - kp) / den, -0.5, 0.5) : 0.0;
-                double nu = (k + dk) / m;
-                nu -= std::floor(nu + 0.5); // [-1/2, 1/2)
-                Peak pk;
-                pk.interval = i;
-                pk.rangeM = (g0 + r + dg) * waveform.gateM;
-                pk.rateMs = -nu * iv.prfHz * lambda / 2.0;
-                pk.snr = std::max(0.0, here / mean - 1.0) * noiseGain / (Window::a[0] * Window::a[0]);
-                // the difference channels: the echoes' sum-channel parts times their ratio, and their own noise
-                const C sum0 = grid[cell];
-                C dAz(0.0, 0.0), dEl(0.0, 0.0);
-                double strongest = mean; // (an echo must outweigh the noise to own the cell)
-                pk.truth = 0;
-                for (std::size_t e = 0; e < ne; ++e)
-                    for (int s = 0; s < 2; ++s) {
-                        if (echoGate[e * 2 + static_cast<std::size_t>(s)] != g0 + r) continue;
-                        const C part = echoAmp[e * 2 + static_cast<std::size_t>(s)] * echoSpectra[e * static_cast<std::size_t>(m) + static_cast<std::size_t>(k)];
-                        dAz += part * echoes[e].monopulseAz;
-                        dEl += part * echoes[e].monopulseEl;
-                        if (std::norm(part) > strongest) strongest = std::norm(part), pk.truth = echoes[e].truth;
-                    }
-                const double nd = std::sqrt(0.5 * m * share[static_cast<std::size_t>(r)] * noiseGain);
-                dAz += C(nd * stream.normal(), nd * stream.normal());
-                dEl += C(nd * stream.normal(), nd * stream.normal());
-                pk.monoAz = std::norm(sum0) > 0.0 ? (dAz / sum0).real() : 0.0;
-                pk.monoEl = std::norm(sum0) > 0.0 ? (dEl / sum0).real() : 0.0;
-                peaks.push_back(pk);
-                if (shown) snapshot->peaks.emplace_back(r, k);
+                candidates.push_back({k, r, here, mean});
             }
+        }
+        std::sort(candidates.begin(), candidates.end(), [](const PeakCandidate& a, const PeakCandidate& b) {
+            return a.k != b.k ? a.k < b.k : a.r < b.r;
+        });
+        for (const auto& cand : candidates) {
+            const int k = cand.k, r = cand.r;
+            const double here = cand.here, mean = cand.mean;
+            const std::size_t cell = static_cast<std::size_t>(r) * strideM + static_cast<std::size_t>(k);
+            // measured: range and Doppler interpolated, monopulse at the cell, the SNR over the reference
+            const double a0 = std::sqrt(here);
+            const double up = r + 1 < rows ? std::sqrt(at(r + 1, k)) : 0.0, down = r > 0 ? std::sqrt(at(r - 1, k)) : 0.0;
+            const double dg = up >= down ? up / (a0 + up) : -down / (a0 + down);
+            const double km = std::sqrt(at(r, k - 1)), kp = std::sqrt(at(r, k + 1));
+            const double den = km - 2.0 * a0 + kp;
+            const double dk = std::fabs(den) > 1e-30 ? std::clamp(0.5 * (km - kp) / den, -0.5, 0.5) : 0.0;
+            double nu = (k + dk) / m;
+            nu -= std::floor(nu + 0.5); // [-1/2, 1/2)
+            Peak pk;
+            pk.interval = i;
+            pk.rangeM = (g0 + r + dg) * waveform.gateM;
+            pk.rateMs = -nu * iv.prfHz * lambda / 2.0;
+            pk.snr = std::max(0.0, here / mean - 1.0) * noiseGain / (Window::a[0] * Window::a[0]);
+            // the difference channels: the echoes' sum-channel parts times their ratio, and their own noise
+            const C sum0 = grid[cell];
+            C dAz(0.0, 0.0), dEl(0.0, 0.0);
+            double strongest = mean; // (an echo must outweigh the noise to own the cell)
+            pk.truth = 0;
+            for (std::size_t e = 0; e < ne; ++e)
+                for (int s = 0; s < 2; ++s) {
+                    if (echoGate[e * 2 + static_cast<std::size_t>(s)] != g0 + r) continue;
+                    const C part = echoAmp[e * 2 + static_cast<std::size_t>(s)] * echoSpectra[e * strideM + static_cast<std::size_t>(k)];
+                    dAz += part * echoes[e].monopulseAz;
+                    dEl += part * echoes[e].monopulseEl;
+                    if (std::norm(part) > strongest) strongest = std::norm(part), pk.truth = echoes[e].truth;
+                }
+            const double nd = std::sqrt(0.5 * m * share[static_cast<std::size_t>(r)] * noiseGain);
+            dAz += C(nd * stream.normal(), nd * stream.normal());
+            dEl += C(nd * stream.normal(), nd * stream.normal());
+            pk.monoAz = std::norm(sum0) > 0.0 ? (dAz / sum0).real() : 0.0;
+            pk.monoEl = std::norm(sum0) > 0.0 ? (dEl / sum0).real() : 0.0;
+            peaks.push_back(pk);
+            if (shown) snapshot->peaks.emplace_back(r, k);
         }
     }
 

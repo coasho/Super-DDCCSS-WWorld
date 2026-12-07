@@ -239,7 +239,11 @@ void preparePath(double frequencyHz) {
     if (frequencyHz > 0.0) ntia::prepare(std::clamp(frequencyHz / 1e6, 100.0, 30000.0)); // (as computePath hands P.528 its frequency)
 }
 
-PathResult computePath(const Terminal& a, const Terminal& b, const PathOptions& o) {
+namespace {
+
+PathResult computePathCore(const Terminal& a, const Terminal& b, const PathOptions& o,
+                           const double* externalProfile, int externalN, double externalSpacing,
+                           bool useExternalFlat, double externalFlatH) {
     PathResult r;
     const double lambda = kLight / o.frequencyHz;
     double pa[3], pb[3];
@@ -257,25 +261,32 @@ PathResult computePath(const Terminal& a, const Terminal& b, const PathOptions& 
 
     // The terrain profile along the great circle (sea level without a ground).
     const double d = r.groundRangeM;
-    double spacing = o.profileSpacingM > 0.0 ? o.profileSpacingM : 30.0;
-    if (o.profileSpacingM <= 0.0 && o.ground) spacing = std::max(30.0, std::min(o.ground->resolutionM(), 1000.0));
-    const int n = std::clamp(static_cast<int>(std::ceil(d / spacing)) + 1, 3, 2001);
-    spacing = d / (n - 1);
+    int n = 3;
+    double spacing = 0.0;
+    if (externalProfile || useExternalFlat) {
+        n = std::clamp(externalN, 3, 2001);
+        spacing = externalSpacing > 0.0 ? externalSpacing : (d / (n - 1));
+    } else {
+        spacing = o.profileSpacingM > 0.0 ? o.profileSpacingM : 30.0;
+        if (o.profileSpacingM <= 0.0 && o.ground) spacing = std::max(30.0, std::min(o.ground->resolutionM(), 1000.0));
+        n = std::clamp(static_cast<int>(std::ceil(d / spacing)) + 1, 3, 2001);
+        spacing = d / (n - 1);
+    }
     const double rise = (b.heightM - a.heightM) / std::max(d, 1e-9), bulge = 1.0 / (2.0 * kEffectiveRadiusM);
     double stackProfile[2001];
     bool hasProfile = false;
+    bool profileAllEqual = false;
     double flatGroundH = 0.0;
     double s0 = 0.0, s1 = 0.0, groundA = a.heightM, groundB = b.heightM;
-    if (o.ground && d > 0.0 && std::isfinite(o.ground->resolutionM())) {
+    if (externalProfile && d > 0.0) {
         hasProfile = true;
-        std::fill_n(stackProfile, n, 0.0);
-        o.ground->profile(a.latitudeRad, a.longitudeRad, b.latitudeRad, b.longitudeRad, n, spacing, stackProfile);
-        // One pass: the sea's surface under the ground, the straight ray's clearance of the terrain in the 4/3 earth, and the
-        // least-squares line's sums (smoothSurface's, in its order)
         double sy = 0.0, sxy = 0.0;
+        const double hFirst = std::max(0.0, externalProfile[0]);
+        bool allEq = true;
         for (int i = 0; i < n; ++i) {
-            double& h = stackProfile[i];
-            h = std::max(0.0, h);
+            const double h = std::max(0.0, externalProfile[i]);
+            stackProfile[i] = h;
+            if (h != hFirst) allEq = false;
             if (i > 0 && i < n - 1) {
                 const double di = spacing * i;
                 const double ray = a.heightM + rise * di - di * (d - di) * bulge;
@@ -283,20 +294,70 @@ PathResult computePath(const Terminal& a, const Terminal& b, const PathOptions& 
             }
             sy += h, sxy += static_cast<double>(i) * h;
         }
-        // The terminals over the profile's smooth surface (P.526-15 4.5.4) - P.528's heights.
-        const double nn = static_cast<double>(n);
-        const double sx = nn * (nn - 1.0) / 2.0, sxx = (nn - 1.0) * nn * (2.0 * nn - 1.0) / 6.0; // (sums of i and i^2: exact)
-        const double den = nn * sxx - sx * sx;
-        const double slope = den > 0.0 ? (nn * sxy - sx * sy) / den : 0.0;
-        const double intercept = (sy - slope * sx) / nn;
-        s0 = std::min(intercept, stackProfile[0]);
-        s1 = std::min(intercept + slope * (nn - 1.0), stackProfile[n - 1]); // (no terminal below the surface's ground)
-        groundA = a.heightM - stackProfile[0];
-        groundB = b.heightM - stackProfile[n - 1];
+        profileAllEqual = allEq;
+        if (allEq) {
+            flatGroundH = hFirst;
+            s0 = s1 = hFirst;
+            groundA = a.heightM - hFirst;
+            groundB = b.heightM - hFirst;
+        } else {
+            const double nn = static_cast<double>(n);
+            const double sx = nn * (nn - 1.0) / 2.0, sxx = (nn - 1.0) * nn * (2.0 * nn - 1.0) / 6.0;
+            const double den = nn * sxx - sx * sx;
+            const double slope = den > 0.0 ? (nn * sxy - sx * sy) / den : 0.0;
+            const double intercept = (sy - slope * sx) / nn;
+            s0 = std::min(intercept, stackProfile[0]);
+            s1 = std::min(intercept + slope * (nn - 1.0), stackProfile[n - 1]);
+            groundA = a.heightM - stackProfile[0];
+            groundB = b.heightM - stackProfile[n - 1];
+        }
+    } else if (!useExternalFlat && o.ground && d > 0.0 && std::isfinite(o.ground->resolutionM())) {
+        hasProfile = true;
+        std::fill_n(stackProfile, n, 0.0);
+        o.ground->profile(a.latitudeRad, a.longitudeRad, b.latitudeRad, b.longitudeRad, n, spacing, stackProfile);
+        // One pass: the sea's surface under the ground, the straight ray's clearance of the terrain in the 4/3 earth, and the
+        // least-squares line's sums (smoothSurface's, in its order)
+        double sy = 0.0, sxy = 0.0;
+        const double hFirst = std::max(0.0, stackProfile[0]);
+        bool allEq = true;
+        for (int i = 0; i < n; ++i) {
+            double& h = stackProfile[i];
+            h = std::max(0.0, h);
+            if (h != hFirst) allEq = false;
+            if (i > 0 && i < n - 1) {
+                const double di = spacing * i;
+                const double ray = a.heightM + rise * di - di * (d - di) * bulge;
+                r.clearanceM = std::min(r.clearanceM, ray - h);
+            }
+            sy += h, sxy += static_cast<double>(i) * h;
+        }
+        profileAllEqual = allEq;
+        if (allEq) {
+            flatGroundH = hFirst;
+            s0 = s1 = hFirst;
+            groundA = a.heightM - hFirst;
+            groundB = b.heightM - hFirst;
+        } else {
+            // The terminals over the profile's smooth surface (P.526-15 4.5.4) - P.528's heights.
+            const double nn = static_cast<double>(n);
+            const double sx = nn * (nn - 1.0) / 2.0, sxx = (nn - 1.0) * nn * (2.0 * nn - 1.0) / 6.0; // (sums of i and i^2: exact)
+            const double den = nn * sxx - sx * sx;
+            const double slope = den > 0.0 ? (nn * sxy - sx * sy) / den : 0.0;
+            const double intercept = (sy - slope * sx) / nn;
+            s0 = std::min(intercept, stackProfile[0]);
+            s1 = std::min(intercept + slope * (nn - 1.0), stackProfile[n - 1]); // (no terminal below the surface's ground)
+            groundA = a.heightM - stackProfile[0];
+            groundB = b.heightM - stackProfile[n - 1];
+        }
     } else {
         // Constant-height flat ground (or sea level without a ground): ray(di) - flatH is strictly convex in di.
         // Exact discrete minimum over i in [1, n - 2] lies at an endpoint or adjacent to xStar = 0.5 * (d - rise / bulge).
-        if (o.ground && d > 0.0) {
+        if (useExternalFlat) {
+            flatGroundH = std::max(0.0, externalFlatH);
+            s0 = s1 = flatGroundH;
+            groundA = a.heightM - flatGroundH;
+            groundB = b.heightM - flatGroundH;
+        } else if (o.ground && d > 0.0) {
             flatGroundH = std::max(0.0, o.ground->pointHeightAboveEllipsoidM(a.latitudeRad, a.longitudeRad));
             s0 = s1 = flatGroundH;
             groundA = a.heightM - flatGroundH;
@@ -315,6 +376,9 @@ PathResult computePath(const Terminal& a, const Terminal& b, const PathOptions& 
         }
     }
     r.terrainMasked = r.clearanceM < 0.0;
+    if (o.skipLossIfMasked && r.terrainMasked) {
+        return r;
+    }
     const double hte = std::max(a.heightM - s0, kP528MinM), hre = std::max(b.heightM - s1, kP528MinM);
 
     const double fMhz = o.frequencyHz / 1e6;
@@ -347,7 +411,7 @@ PathResult computePath(const Terminal& a, const Terminal& b, const PathOptions& 
             r.basicDb = r.freeSpaceDb + r.gasDb;
         }
         // The terrain's excess over the smooth earth: delta-Bullington (P.526-15 4.5.4)
-        if (!hasProfile) {
+        if (!hasProfile || profileAllEqual) {
             if (groundA == hte && groundB == hre) {
                 r.terrainDb = 0.0;
             } else {
@@ -373,6 +437,17 @@ PathResult computePath(const Terminal& a, const Terminal& b, const PathOptions& 
     }
     r.totalDb = r.basicDb + r.terrainDb + r.rainDb;
     return r;
+}
+
+} // namespace
+
+PathResult computePath(const Terminal& a, const Terminal& b, const PathOptions& o) {
+    return computePathCore(a, b, o, nullptr, 0, 0.0, false, 0.0);
+}
+
+PathResult computePathFromProfile(const Terminal& a, const Terminal& b, const PathOptions& o,
+                                  const double* heightsM, int n, double spacingM, double flatHeightM) {
+    return computePathCore(a, b, o, heightsM, n, spacingM, heightsM == nullptr, flatHeightM);
 }
 
 } // namespace fsim::ms::rf

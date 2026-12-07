@@ -903,7 +903,7 @@ void MonitorGui::drawLabels() const {
     entityCores.reserve(labels_.size());
     for (const Label& l : labels_) {
         if (!l.offscreen && l.tacviewGlyph) {
-            const float coreR = (l.iconKind == 3u ? 12.0f : 20.0f) * k;
+            const float coreR = (l.iconKind == 3u ? 14.0f : 24.0f) * k;
             entityCores.push_back({l.x - coreR, l.y - coreR, l.x + coreR, l.y + coreR});
         }
     }
@@ -912,7 +912,29 @@ void MonitorGui::drawLabels() const {
         return a.x0 < b.x1 + gap && a.x1 + gap > b.x0 && a.y0 < b.y1 + gap && a.y1 + gap > b.y0;
     };
 
-    for (const Label& l : labels_) {
+    // Priority placement order: selected entity first, aircraft second, missiles/stores last,
+    // so dense BVR missile salvos never displace primary aircraft callouts.
+    std::vector<std::size_t> drawOrder(labels_.size());
+    for (std::size_t i = 0; i < labels_.size(); ++i) drawOrder[i] = i;
+    std::stable_sort(drawOrder.begin(), drawOrder.end(), [&](std::size_t a, std::size_t b) {
+        const Label& la = labels_[a];
+        const Label& lb = labels_[b];
+        auto rank = [](const Label& x) noexcept {
+            if (x.selected) return 0;
+            if (!x.offscreen && x.iconKind != 3u) return 1;
+            if (!x.offscreen && x.iconKind == 3u) return 2;
+            return (x.iconKind != 3u) ? 3 : 4;
+        };
+        const int ra = rank(la), rb = rank(lb);
+        if (ra != rb) return ra < rb;
+        return la.rangeKm < lb.rangeKm;
+    });
+
+    ImFont* labelFont = ImGui::GetFont();
+    const float baseFontSize = ImGui::GetFontSize();
+
+    for (std::size_t idx : drawOrder) {
+        const Label& l = labels_[idx];
         ImU32 bg = 0, border = 0, fg = 0, accent = 0;
         badgeColors(l, bg, border, fg, accent);
 
@@ -921,24 +943,25 @@ void MonitorGui::drawLabels() const {
                 // True 3-D Tacview mode: NEVER draw a cheap 2-D circle-airplane icon on top of
                 // the live 3-D force-colored GLB aircraft/missile! Keep the center 100% unobstructed.
                 const bool isWpn = (l.iconKind == 3u);
-                const float clearR = (isWpn ? 13.0f : 22.0f) * k;
+                const float clearR = (isWpn ? 14.0f : 24.0f) * k;
 
                 // Projected 3-D velocity vector starts outside the 3-D model clearance ring
                 if (l.hasVelocityVec) {
                     const float vx = l.velTipX - l.x;
                     const float vy = l.velTipY - l.y;
                     const float vlen = std::hypot(vx, vy);
-                    if (vlen > clearR + 8.0f * k) {
+                    if (vlen > clearR + 7.0f * k) {
                         const float ux = vx / vlen;
                         const float uy = vy / vlen;
                         const float nx = -uy;
                         const float ny = ux;
                         const ImVec2 p0(l.x + ux * clearR, l.y + uy * clearR);
                         const ImVec2 p1(l.velTipX, l.velTipY);
-                        dl->AddLine(p0, p1, colour(6, 12, 20, 175), 3.0f * k);
-                        dl->AddLine(p0, p1, border, 1.55f * k);
-                        const float headLen = 6.2f * k;
-                        const float headW = 3.0f * k;
+                        const float lineW = (isWpn && !l.selected) ? 1.15f * k : 1.55f * k;
+                        dl->AddLine(p0, p1, colour(6, 12, 20, isWpn ? 130 : 175), lineW + 1.3f * k);
+                        dl->AddLine(p0, p1, border, lineW);
+                        const float headLen = (isWpn && !l.selected ? 4.8f : 6.2f) * k;
+                        const float headW = (isWpn && !l.selected ? 2.3f : 3.0f) * k;
                         const ImVec2 h0(p1.x - ux * headLen + nx * headW, p1.y - uy * headLen + ny * headW);
                         const ImVec2 h1(p1.x - ux * headLen - nx * headW, p1.y - uy * headLen - ny * headW);
                         dl->AddTriangleFilled(p1, h0, h1, border);
@@ -947,18 +970,18 @@ void MonitorGui::drawLabels() const {
 
                 // Minimalist open Imperial Gold corner reticle ONLY on the selected 3-D target
                 if (l.selected) {
-                    const float br = 28.0f * k;
-                    const float arm = 7.5f * k;
-                    const ImU32 goldCol = colour(255, 220, 96, 232);
-                    const ImU32 shadowCol = colour(6, 10, 18, 165);
+                    const float br = 30.0f * k;
+                    const float arm = 8.0f * k;
+                    const ImU32 goldCol = colour(255, 224, 102, 240);
+                    const ImU32 shadowCol = colour(6, 10, 18, 175);
                     auto drawCorner = [&](float sx, float sy) {
                         const ImVec2 c(l.x + sx * br, l.y + sy * br);
                         const ImVec2 hx(c.x - sx * arm, c.y);
                         const ImVec2 hy(c.x, c.y - sy * arm);
                         dl->AddLine(hx, c, shadowCol, 3.0f * k);
                         dl->AddLine(c, hy, shadowCol, 3.0f * k);
-                        dl->AddLine(hx, c, goldCol, 1.6f * k);
-                        dl->AddLine(c, hy, goldCol, 1.6f * k);
+                        dl->AddLine(hx, c, goldCol, 1.65f * k);
+                        dl->AddLine(c, hy, goldCol, 1.65f * k);
                     };
                     drawCorner(-1.0f, -1.0f);
                     drawCorner(+1.0f, -1.0f);
@@ -966,16 +989,20 @@ void MonitorGui::drawLabels() const {
                     drawCorner(+1.0f, +1.0f);
                 }
 
-                // Sleek translucent glassmorphic telemetry pill offset diagonally from the 3-D model
-                const ImVec2 size = ImGui::CalcTextSize(l.text.c_str());
-                const float accentBarW = 3.0f * k;
-                const float padX = 7.0f * k;
-                const float padY = 3.0f * k;
+                // Compact translucent glassmorphic telemetry pill offset diagonally from the 3-D model
+                const float fontScale = l.selected ? 0.90f : (isWpn ? 0.72f : 0.80f);
+                const float fontSize = std::max(9.0f, baseFontSize * fontScale);
+                const ImVec2 size = labelFont
+                    ? labelFont->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, l.text.c_str())
+                    : ImGui::CalcTextSize(l.text.c_str());
+                const float accentBarW = (isWpn && !l.selected ? 2.0f : 2.5f) * k;
+                const float padX = (isWpn && !l.selected ? 4.0f : 5.0f) * k;
+                const float padY = (isWpn && !l.selected ? 1.5f : 2.0f) * k;
                 const float boxW = accentBarW + size.x + padX * 2.0f;
-                const float boxH = std::max(size.y + padY * 2.0f, 18.5f * k);
-                const float offX = (isWpn ? 20.0f : 28.0f) * k;
-                const float offY = (isWpn ? 18.0f : 26.0f) * k;
-                const float gap = 6.0f * k;
+                const float boxH = size.y + padY * 2.0f;
+                const float offX = (isWpn ? 14.0f : 24.0f) * k;
+                const float offY = (isWpn ? 12.0f : 20.0f) * k;
+                const float gap = 3.5f * k;
 
                 // Evaluate 4 clean diagonal quadrants (UR, UL, LR, LL) and pick the clearest spot
                 const Box candidates[4] = {
@@ -993,13 +1020,13 @@ void MonitorGui::drawLabels() const {
                         if (boxesOverlap(clamped, b, gap)) penalty += 1000.0f;
                     }
                     for (const auto& c : entityCores) {
-                        if (boxesOverlap(clamped, c, 2.0f * k)) penalty += 450.0f;
+                        if (boxesOverlap(clamped, c, 2.0f * k)) penalty += 520.0f;
                     }
                     // Mild preference away from the entity's own velocity arrow tip
                     if (l.hasVelocityVec) {
                         const float bcx = 0.5f * (clamped.x0 + clamped.x1);
                         const float bcy = 0.5f * (clamped.y0 + clamped.y1);
-                        if (std::hypot(bcx - l.velTipX, bcy - l.velTipY) < 42.0f * k) penalty += 120.0f;
+                        if (std::hypot(bcx - l.velTipX, bcy - l.velTipY) < 36.0f * k) penalty += 120.0f;
                     }
                     return penalty;
                 };
@@ -1040,33 +1067,40 @@ void MonitorGui::drawLabels() const {
                 const float anchorEdgeX = (lo.x >= l.x) ? lo.x : hi.x;
                 const float anchorEdgeY = (lo.y + hi.y) * 0.5f;
 
-                // Thin diagonal leader tick starting cleanly OUTSIDE the 3-D model silhouette
+                // Subtle diagonal leader tick starting cleanly OUTSIDE the 3-D model silhouette
                 const float ldx = anchorEdgeX - l.x;
                 const float ldy = anchorEdgeY - l.y;
                 const float ldist = std::hypot(ldx, ldy);
-                const float leadStart = (isWpn ? 12.0f : 19.0f) * k;
+                const float leadStart = (isWpn ? 12.0f : 21.0f) * k;
                 if (ldist > leadStart + 3.0f * k) {
                     const ImVec2 lp0(l.x + (ldx / ldist) * leadStart, l.y + (ldy / ldist) * leadStart);
                     const ImVec2 lp1(anchorEdgeX, anchorEdgeY);
-                    const ImU32 leadCol = (border & 0x00FFFFFFu) | (185u << 24);
-                    dl->AddLine(lp0, lp1, colour(6, 12, 20, 140), 2.2f * k);
-                    dl->AddLine(lp0, lp1, leadCol, 1.05f * k);
-                    dl->AddCircleFilled(lp0, 1.8f * k, leadCol, 8);
+                    const std::uint32_t leadAlpha = (isWpn && !l.selected) ? 130u : 175u;
+                    const ImU32 leadCol = (border & 0x00FFFFFFu) | (leadAlpha << 24);
+                    dl->AddLine(lp0, lp1, colour(6, 12, 20, (isWpn && !l.selected) ? 95 : 130), (isWpn && !l.selected ? 1.5f : 2.0f) * k);
+                    dl->AddLine(lp0, lp1, leadCol, (isWpn && !l.selected ? 0.80f : 1.0f) * k);
+                    dl->AddCircleFilled(lp0, (isWpn && !l.selected ? 1.3f : 1.7f) * k, leadCol, 8);
                 }
 
-                // Translucent glassmorphic telemetry pill with crisp left force accent stripe
-                const ImU32 glassBg = l.severity >= 2 ? colour(158, 28, 26, 212)
-                                    : l.severity == 1 ? colour(198, 144, 22, 212)
-                                    : l.selected      ? colour(24, 34, 52, 208)
-                                    : isWpn           ? colour(36, 26, 10, 192)
-                                    : l.iconKind == 2 ? colour(48, 14, 18, 192)
-                                    : l.iconKind == 1 ? colour(10, 24, 44, 192)
-                                                      : colour(14, 22, 34, 188);
-                const ImU32 glassBorder = (border & 0x00FFFFFFu) | ((l.selected ? 235u : 175u) << 24);
-                dl->AddRectFilled(lo, hi, glassBg, 4.0f * k);
-                dl->AddRectFilled(lo, ImVec2(lo.x + accentBarW, hi.y), border, 4.0f * k, ImDrawFlags_RoundCornersLeft);
-                dl->AddRect(lo, hi, glassBorder, 4.0f * k, 0, (l.selected ? 1.35f : 0.95f) * k);
-                dl->AddText(ImVec2(lo.x + accentBarW + padX, lo.y + (boxH - size.y) * 0.5f), fg, l.text.c_str());
+                // Compact translucent glassmorphic telemetry pill with crisp left force accent stripe
+                const ImU32 glassBg = l.severity >= 2 ? colour(158, 28, 26, 204)
+                                    : l.severity == 1 ? colour(198, 144, 22, 204)
+                                    : l.selected      ? colour(20, 30, 48, 205)
+                                    : isWpn           ? colour(32, 24, 10, 165)
+                                    : l.iconKind == 2 ? colour(46, 12, 16, 182)
+                                    : l.iconKind == 1 ? colour(10, 24, 46, 182)
+                                                      : colour(14, 22, 34, 175);
+                const ImU32 glassBorder = (border & 0x00FFFFFFu) | ((l.selected ? 235u : (isWpn ? 148u : 172u)) << 24);
+                const float roundR = 3.0f * k;
+                dl->AddRectFilled(lo, hi, glassBg, roundR);
+                dl->AddRectFilled(lo, ImVec2(lo.x + accentBarW, hi.y), border, roundR, ImDrawFlags_RoundCornersLeft);
+                dl->AddRect(lo, hi, glassBorder, roundR, 0, (l.selected ? 1.25f : 0.85f) * k);
+                const ImVec2 textPos(lo.x + accentBarW + padX, lo.y + (boxH - size.y) * 0.5f);
+                if (labelFont) {
+                    dl->AddText(labelFont, fontSize, textPos, fg, l.text.c_str());
+                } else {
+                    dl->AddText(textPos, fg, l.text.c_str());
+                }
                 continue;
             }
 

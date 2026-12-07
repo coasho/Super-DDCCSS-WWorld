@@ -6,6 +6,8 @@
 #include "simulation/runtime/services/AgentRules.h"
 #include "simulation/mission_systems/weapon/NavigationConfigurationV2.h"
 #include "simulation/flight/JsbsimModel.h"
+#include "foundation/core/Geodesy.h"
+#include <algorithm>
 #include <stdexcept>
 #include <atomic>
 #include <cmath>
@@ -220,21 +222,77 @@ void World::evaluateWeaponGnssJamming() {
             const double ov1=ms::ea::spectralOverlap(em->frequencyHz,em->bandwidthHz,kGpsL1Hz,kGpsBwHz);
             const double ov2=ms::ea::spectralOverlap(em->frequencyHz,em->bandwidthHz,kGpsL2Hz,kGpsBwHz);
             const double txGain=em->gainTowardsDbi(ws.positionEcef);
-            if(ov1>0.0) {
-                ms::rf::PathOptions po;po.frequencyHz=kGpsL1Hz;po.ground=ground_.get();
-                const auto p=ms::rf::computePath(
-                    {em->state->latitudeRad,em->state->longitudeRad,em->state->altitudeMslM},
-                    {ws.latitudeRad,ws.longitudeRad,ws.altitudeMslM},po);
-                if(!p.terrainMasked&&std::isfinite(p.totalDb))
-                    j0L1+=ms::ea::receivedJammerDensityWHz(em->powerW,txGain,0.0,p.totalDb,em->bandwidthHz,ov1);
-            }
-            if(ov2>0.0) {
-                ms::rf::PathOptions po;po.frequencyHz=kGpsL2Hz;po.ground=ground_.get();
-                const auto p=ms::rf::computePath(
-                    {em->state->latitudeRad,em->state->longitudeRad,em->state->altitudeMslM},
-                    {ws.latitudeRad,ws.longitudeRad,ws.altitudeMslM},po);
-                if(!p.terrainMasked&&std::isfinite(p.totalDb))
-                    j0L2+=ms::ea::receivedJammerDensityWHz(em->powerW,txGain,0.0,p.totalDb,em->bandwidthHz,ov2);
+            if(ov1>0.0||ov2>0.0) {
+                const double dx=ws.positionEcef[0]-em->state->positionEcef[0];
+                const double dy=ws.positionEcef[1]-em->state->positionEcef[1];
+                const double dz=ws.positionEcef[2]-em->state->positionEcef[2];
+                const double slant=std::max(1.0,std::sqrt(dx*dx+dy*dy+dz*dz));
+                const bool highAlt=(em->state->altitudeAglM>500.0&&ws.altitudeAglM>500.0);
+                const std::uint32_t idLo=std::min(em->entity,w->info.id),idHi=std::max(em->entity,w->info.id);
+                const double kTtlS=highAlt?0.25:0.0;
+                bool hit1=false,hit2=false,masked1=false,masked2=false;
+                double excess1=0.0,excess2=0.0;
+                if(kTtlS>0.0) {
+                    std::lock_guard<std::mutex> lk(pathExcessMutex_);
+                    if(ov1>0.0) {
+                        if(auto it=pathExcess_.find({idLo,idHi,kGpsL1Hz});it!=pathExcess_.end()&&simTime_-it->second.timeS<kTtlS)
+                            hit1=true,excess1=it->second.excessDb,masked1=it->second.terrainMasked;
+                    }
+                    if(ov2>0.0) {
+                        if(auto it=pathExcess_.find({idLo,idHi,kGpsL2Hz});it!=pathExcess_.end()&&simTime_-it->second.timeS<kTtlS)
+                            hit2=true,excess2=it->second.excessDb,masked2=it->second.terrainMasked;
+                    }
+                }
+                const bool need1=(ov1>0.0&&!hit1),need2=(ov2>0.0&&!hit2);
+                if(need1||need2) {
+                    const ms::rf::Terminal txTerm{em->state->latitudeRad,em->state->longitudeRad,em->state->altitudeMslM};
+                    const ms::rf::Terminal rxTerm{ws.latitudeRad,ws.longitudeRad,ws.altitudeMslM};
+                    const double dGround=geo::distanceM(txTerm.latitudeRad,txTerm.longitudeRad,rxTerm.latitudeRad,rxTerm.longitudeRad);
+                    double stackProf[2001];
+                    const double* profPtr=nullptr;
+                    int profN=3;
+                    double profSpacing=1.0;
+                    double flatH=0.0;
+                    if(ground_&&dGround>0.0&&std::isfinite(ground_->resolutionM())) {
+                        const double step=std::max(30.0,std::min(ground_->resolutionM(),1000.0));
+                        profN=std::clamp(static_cast<int>(std::ceil(dGround/step))+1,3,2001);
+                        profSpacing=dGround/static_cast<double>(profN-1);
+                        std::fill_n(stackProf,profN,0.0);
+                        ground_->profile(txTerm.latitudeRad,txTerm.longitudeRad,rxTerm.latitudeRad,rxTerm.longitudeRad,profN,profSpacing,stackProf);
+                        profPtr=stackProf;
+                    } else if(ground_&&dGround>0.0) {
+                        flatH=std::max(0.0,ground_->pointHeightAboveEllipsoidM(txTerm.latitudeRad,txTerm.longitudeRad));
+                        profN=std::clamp(static_cast<int>(std::ceil(dGround/30.0))+1,3,2001);
+                        profSpacing=dGround/static_cast<double>(profN-1);
+                    }
+                    if(need1) {
+                        ms::rf::PathOptions po;po.frequencyHz=kGpsL1Hz;po.ground=ground_.get();po.skipLossIfMasked=true;
+                        const auto p=ms::rf::computePathFromProfile(txTerm,rxTerm,po,profPtr,profN,profSpacing,flatH);
+                        masked1=p.terrainMasked||!std::isfinite(p.totalDb)||!std::isfinite(p.freeSpaceDb);
+                        excess1=masked1?0.0:std::max(0.0,p.totalDb-p.freeSpaceDb);
+                        if(kTtlS>0.0){std::lock_guard<std::mutex> lk(pathExcessMutex_);pathExcess_[{idLo,idHi,kGpsL1Hz}]={simTime_,excess1,masked1};}
+                    }
+                    if(need2) {
+                        if(need1&&masked1) {
+                            masked2=true;excess2=0.0;
+                        } else {
+                            ms::rf::PathOptions po;po.frequencyHz=kGpsL2Hz;po.ground=ground_.get();po.skipLossIfMasked=true;
+                            const auto p=ms::rf::computePathFromProfile(txTerm,rxTerm,po,profPtr,profN,profSpacing,flatH);
+                            masked2=p.terrainMasked||!std::isfinite(p.totalDb)||!std::isfinite(p.freeSpaceDb);
+                            excess2=masked2?0.0:std::max(0.0,p.totalDb-p.freeSpaceDb);
+                        }
+                        if(kTtlS>0.0){std::lock_guard<std::mutex> lk(pathExcessMutex_);pathExcess_[{idLo,idHi,kGpsL2Hz}]={simTime_,excess2,masked2};}
+                    }
+                }
+                constexpr double kFourPiOverC=4.0*3.14159265358979323846/299792458.0;
+                if(ov1>0.0&&!masked1) {
+                    const double totalDb=20.0*std::log10(kFourPiOverC*slant*kGpsL1Hz)+excess1;
+                    j0L1+=ms::ea::receivedJammerDensityWHz(em->powerW,txGain,0.0,totalDb,em->bandwidthHz,ov1);
+                }
+                if(ov2>0.0&&!masked2) {
+                    const double totalDb=20.0*std::log10(kFourPiOverC*slant*kGpsL2Hz)+excess2;
+                    j0L2+=ms::ea::receivedJammerDensityWHz(em->powerW,txGain,0.0,totalDb,em->bandwidthHz,ov2);
+                }
             }
         }
         const double cn0=ms::pnt::effectiveGnssCn0DbHz(kCarrierDbw,kNoiseFigureDb,std::min(j0L1,j0L2),kAntiJamDb);

@@ -134,6 +134,7 @@ private:
     static void evaluateStateAt(Entry& e, double simTimeS, const EnvState& env) noexcept;
 
     mutable std::mutex mutex_;
+    std::atomic<std::size_t> carrierCount_{0};
     std::vector<Entry> carriers_;
     CarrierId nextId_ = 1;
     EnvState env_{};

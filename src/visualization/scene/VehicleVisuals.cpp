@@ -3470,18 +3470,19 @@ double VehicleVisuals::computeTacviewScale(double distanceM,
     const double safeH = std::clamp(std::isfinite(viewportHeightPx) ? viewportHeightPx : 1080.0, 240.0, 8640.0);
     const double safeR = std::max(std::isfinite(refRadiusM) ? refRadiusM : 7.5, 1.35);
 
-    // DPI-consistent visual span: 56 px on 1080p (~112 px on 4K) for fighters,
-    // 68 px for heavy AWACS/tankers (refRadiusM > 14 m), 36 px for missiles, with gentle
-    // perspective range cue so closer entities read naturally larger than distant horizon contacts.
-    double baseTargetPx = isMissile ? 36.0 : (safeR > 14.0 ? 68.0 : 56.0);
-    const double rangeFrac = std::clamp((distanceM - 2000.0) / 55000.0, 0.0, 1.0);
-    const double depthCue = 1.08 - 0.20 * rangeFrac;
+    // DPI-consistent visual span: 68 px on 1080p (~136 px on 4K) for fighters,
+    // 84 px for heavy AWACS/tankers (refRadiusM > 14 m), 44 px for missiles, with gentle
+    // perspective range cue and high BVR scale cap so silhouettes stay bold & unmistakable at 60-150 km.
+    double baseTargetPx = isMissile ? 44.0 : (safeR > 14.0 ? 84.0 : 68.0);
+    const double rangeFrac = std::clamp((distanceM - 2000.0) / 80000.0, 0.0, 1.0);
+    const double depthCue = 1.08 - 0.16 * rangeFrac;
     const double dpiScale = std::clamp(safeH / 1080.0, 0.75, 2.5);
     const double targetFrac = (baseTargetPx * depthCue * dpiScale) / safeH;
 
     // Projected span = (2 * R * s) / (2 * d * tan(fovY / 2)) = targetFrac => s = d * tan(fovY/2) * targetFrac / R
     const double rawScale = (distanceM * std::tan(0.5 * safeFov) * targetFrac) / safeR;
-    const double clamped = std::clamp(rawScale, 1.0, 120.0);
+    const double maxScale = isMissile ? 580.0 : 420.0;
+    const double clamped = std::clamp(rawScale, 1.0, maxScale);
 
     // Smooth C1 ramp from 240 m to 480 m so carrier deck & close formation stay strictly 1:1
     const double u = std::clamp((distanceM - 240.0) / 240.0, 0.0, 1.0);

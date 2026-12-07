@@ -14,24 +14,24 @@ component engine cylinder centre 2.7150 -8.2800 1.1500 1.2150 0.5664 0.5664 F108
 component engine cylinder centre 2.7150 8.2800 1.1500 1.2150 0.5664 0.5664 F108 inboard R
 component engine cylinder centre -1.7850 -14.0500 0.6000 1.2150 0.5664 0.5664 F108 outboard L
 component engine cylinder centre -1.7850 14.0500 0.6000 1.2150 0.5664 0.5664 F108 outboard R
-component fuel box left-wing 2.6817 -3.8667 0.3239 1.3918 0.4340 0.2431 left inboard wing
-component fuel box left-wing 1.9397 -5.0000 0.1868 1.3502 0.4406 0.2300 left inboard wing
-component fuel box left-wing 1.1957 -6.1333 0.0493 1.2527 0.4288 0.2080 left inboard wing
-component fuel box right-wing 2.6817 3.8667 0.3239 1.3918 0.4340 0.2431 right inboard wing
-component fuel box right-wing 1.9397 5.0000 0.1868 1.3502 0.4406 0.2300 right inboard wing
-component fuel box right-wing 1.1957 6.1333 0.0493 1.2527 0.4288 0.2080 right inboard wing
-component fuel box left-wing -0.6512 -8.8625 -0.2919 1.0490 0.4427 0.1659 left outboard wing
-component fuel box left-wing -1.4518 -10.0875 -0.4398 0.9503 0.4267 0.1487 left outboard wing
-component fuel box left-wing -2.2540 -11.3125 -0.5879 0.8549 0.4102 0.1324 left outboard wing
-component fuel box left-wing -3.0573 -12.5375 -0.7362 0.7628 0.3929 0.1168 left outboard wing
-component fuel box right-wing -0.6512 8.8625 -0.2919 1.0490 0.4427 0.1659 right outboard wing
-component fuel box right-wing -1.4518 10.0875 -0.4398 0.9503 0.4267 0.1487 right outboard wing
-component fuel box right-wing -2.2540 11.3125 -0.5879 0.8549 0.4102 0.1324 right outboard wing
-component fuel box right-wing -3.0573 12.5375 -0.7362 0.7628 0.3929 0.1168 right outboard wing
-component fuel box left-wing -5.0438 -15.5000 -1.1030 0.6060 0.3090 0.0904 left reserve
-component fuel box left-wing -5.6989 -16.5000 -1.2240 0.5313 0.2921 0.0786 left reserve
-component fuel box right-wing -5.0438 15.5000 -1.1030 0.6060 0.3090 0.0904 right reserve
-component fuel box right-wing -5.6989 16.5000 -1.2240 0.5313 0.2921 0.0786 right reserve
+component fuel box left-wing 2.6817 -3.8667 0.3239 1.3806 0.4305 0.2411 left inboard wing
+component fuel box left-wing 1.9397 -5.0000 0.1868 1.3381 0.4367 0.2279 left inboard wing
+component fuel box left-wing 1.1957 -6.1333 0.0493 1.2402 0.4246 0.2059 left inboard wing
+component fuel box right-wing 2.6817 3.8667 0.3239 1.3806 0.4305 0.2411 right inboard wing
+component fuel box right-wing 1.9397 5.0000 0.1868 1.3381 0.4367 0.2279 right inboard wing
+component fuel box right-wing 1.1957 6.1333 0.0493 1.2402 0.4246 0.2059 right inboard wing
+component fuel box left-wing -0.6512 -8.8625 -0.2919 1.0362 0.4373 0.1639 left outboard wing
+component fuel box left-wing -1.4518 -10.0875 -0.4398 0.9374 0.4209 0.1467 left outboard wing
+component fuel box left-wing -2.2540 -11.3125 -0.5879 0.8419 0.4040 0.1304 left outboard wing
+component fuel box left-wing -3.0573 -12.5375 -0.7362 0.7496 0.3862 0.1148 left outboard wing
+component fuel box right-wing -0.6512 8.8625 -0.2919 1.0362 0.4373 0.1639 right outboard wing
+component fuel box right-wing -1.4518 10.0875 -0.4398 0.9374 0.4209 0.1467 right outboard wing
+component fuel box right-wing -2.2540 11.3125 -0.5879 0.8419 0.4040 0.1304 right outboard wing
+component fuel box right-wing -3.0573 12.5375 -0.7362 0.7496 0.3862 0.1148 right outboard wing
+component fuel box left-wing -5.0438 -15.5000 -1.1030 0.5903 0.3010 0.0881 left reserve
+component fuel box left-wing -5.6989 -16.5000 -1.2240 0.5156 0.2835 0.0763 left reserve
+component fuel box right-wing -5.0438 15.5000 -1.1030 0.5903 0.3010 0.0881 right reserve
+component fuel box right-wing -5.6989 16.5000 -1.2240 0.5156 0.2835 0.0763 right reserve
 component fuel box centre 4.4000 0.0000 -0.4200 1.7000 1.3308 1.5353 centre body
 component fuel box nose 9.9750 0.0000 -0.4200 1.4750 1.3308 1.5353 forward body
 component fuel box centre -4.7250 0.0000 -0.4200 1.5250 1.3295 1.4983 aft body
@@ -45,8 +45,8 @@ component control box left-wing -1.5094 -7.4376 -0.1135 0.4800 0.1200 0.1200 lef
 component control box right-wing -1.5094 7.4376 -0.1135 0.4800 0.1200 0.1200 right wing inboard aileron
 component control box left-wing -2.5191 -9.4714 -0.3632 0.4358 0.1090 0.1090 left wing outboard flap
 component control box right-wing -2.5191 9.4715 -0.3632 0.4358 0.1090 0.1090 right wing outboard flap
-component control box left-wing -5.2632 -13.7287 -0.8857 0.2751 0.0688 0.0688 left wing outboard aileron
-component control box right-wing -5.2632 13.7287 -0.8857 0.2751 0.0688 0.0688 right wing outboard aileron
-component control box tail -18.8643 -1.3903 -1.4207 0.0002 0.0000 0.0000 left htail elevator
-component control box tail -18.8643 1.3904 -1.4207 0.0002 0.0000 0.0000 right htail elevator
+component control box left-wing -5.2632 -13.7287 -0.8857 0.2637 0.0659 0.0659 left wing outboard aileron
+component control box right-wing -5.2632 13.7287 -0.8857 0.2637 0.0659 0.0659 right wing outboard aileron
+component control box tail -18.8643 -1.3903 -1.4407 0.0388 0.0097 0.0097 left htail elevator
+component control box tail -18.8643 1.3904 -1.4407 0.0388 0.0097 0.0097 right htail elevator
 component control box tail -17.4243 0.0000 -3.0833 0.4337 0.1084 0.1084 fin rudder

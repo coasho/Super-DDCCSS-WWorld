@@ -61,11 +61,13 @@ std::string formatShortTypeCode(const std::string& rawType) {
     if (s == "ah64") return "AH-64";
     if (s == "ch47") return "CH-47";
     if (s == "aim120c") return "AIM-120C";
+    if (s == "aim120d") return "AIM-120D";
     if (s == "aim9x") return "AIM-9X";
     if (s == "aim54c") return "AIM-54C";
     if (s == "pl15") return "PL-15";
     if (s == "pl10") return "PL-10";
     if (s == "r77") return "R-77";
+    if (s == "r77m") return "R-77M";
     if (s == "r73") return "R-73";
     if (s == "agm88") return "AGM-88";
     if (s == "gbu31") return "GBU-31";
@@ -75,6 +77,35 @@ std::string formatShortTypeCode(const std::string& rawType) {
         out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(s[i]))));
     }
     return out;
+}
+
+/// Strips redundant team prefix ("blue-", "red-") in Tacview tags where badge color already identifies force.
+std::string compactTacviewCallsign(const std::string& callsign) {
+    auto startsWithICase = [](const std::string& s, const char* prefix) {
+        const std::size_t n = std::char_traits<char>::length(prefix);
+        if (s.size() <= n) return false;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (std::tolower(static_cast<unsigned char>(s[i])) != prefix[i]) return false;
+        }
+        return true;
+    };
+    if (startsWithICase(callsign, "blue-")) return callsign.substr(5);
+    if (startsWithICase(callsign, "blue_")) return callsign.substr(5);
+    if (startsWithICase(callsign, "red-"))  return callsign.substr(4);
+    if (startsWithICase(callsign, "red_"))  return callsign.substr(4);
+    return callsign;
+}
+
+/// Extracts trailing numeric launch serial (e.g. "red-dragon-1-pl15-14" -> "#14") if present.
+std::string extractTrailingSerial(const std::string& callsign) {
+    if (callsign.empty() || !std::isdigit(static_cast<unsigned char>(callsign.back()))) return {};
+    std::size_t end = callsign.size();
+    std::size_t start = end;
+    while (start > 0 && std::isdigit(static_cast<unsigned char>(callsign[start - 1]))) --start;
+    if (start > 0 && (callsign[start - 1] == '-' || callsign[start - 1] == '#' || callsign[start - 1] == '_')) {
+        return "#" + callsign.substr(start, end - start);
+    }
+    return {};
 }
 
 } // namespace
@@ -438,23 +469,40 @@ std::vector<ui::MonitorGui::Label> TacticalHudBuilder::buildTacviewLabels(
         const double altM = std::isfinite(st.altitudeMslM) ? st.altitudeMslM : 0.0;
         const double loadG = std::isfinite(st.loadFactor) ? st.loadFactor : 1.0;
 
-        char altBuf[24];
-        if (std::abs(altM) >= 1000.0) std::snprintf(altBuf, sizeof altBuf, "%.1fkm", altM * 1e-3);
+        char altBuf[20];
+        if (std::abs(altM) >= 1000.0) std::snprintf(altBuf, sizeof altBuf, "%.1fk", altM * 1e-3);
         else std::snprintf(altBuf, sizeof altBuf, "%.0fm", altM);
 
-        char tag[160];
-        if (!typeCode.empty()) {
-            if (l.iconKind == 3u) {
-                std::snprintf(tag, sizeof tag, "%s · %s | M%.2f · %s",
-                              callsign.c_str(), typeCode.c_str(), mach, altBuf);
+        const std::string shortCall = compactTacviewCallsign(callsign);
+        char tag[128];
+        if (l.iconKind == 3u) {
+            // Compact weapon callout: never repeat full launcher callsign when 10-20 missiles are airborne.
+            const std::string wpnName = !typeCode.empty() ? typeCode : shortCall;
+            if (l.selected) {
+                const std::string serial = extractTrailingSerial(callsign);
+                if (!serial.empty()) {
+                    std::snprintf(tag, sizeof tag, "%s %s M%.1f %s", wpnName.c_str(), serial.c_str(), mach, altBuf);
+                } else {
+                    std::snprintf(tag, sizeof tag, "%s M%.1f %s", wpnName.c_str(), mach, altBuf);
+                }
             } else {
-                std::snprintf(tag, sizeof tag, "%s · %s | M%.2f · %s · %.1fG",
-                              callsign.c_str(), typeCode.c_str(), mach, altBuf, loadG);
+                std::snprintf(tag, sizeof tag, "%s M%.1f", wpnName.c_str(), mach);
             }
-        } else if (l.iconKind == 3u) {
-            std::snprintf(tag, sizeof tag, "%s | M%.2f · %s", callsign.c_str(), mach, altBuf);
         } else {
-            std::snprintf(tag, sizeof tag, "%s | M%.2f · %s · %.1fG", callsign.c_str(), mach, altBuf, loadG);
+            const bool showG = l.selected || std::abs(loadG) >= 3.5;
+            if (!typeCode.empty()) {
+                if (showG) {
+                    std::snprintf(tag, sizeof tag, "%s %s M%.1f %s %.1fG",
+                                  shortCall.c_str(), typeCode.c_str(), mach, altBuf, loadG);
+                } else {
+                    std::snprintf(tag, sizeof tag, "%s %s M%.1f %s",
+                                  shortCall.c_str(), typeCode.c_str(), mach, altBuf);
+                }
+            } else if (showG) {
+                std::snprintf(tag, sizeof tag, "%s M%.1f %s %.1fG", shortCall.c_str(), mach, altBuf, loadG);
+            } else {
+                std::snprintf(tag, sizeof tag, "%s M%.1f %s", shortCall.c_str(), mach, altBuf);
+            }
         }
         l.text = tag;
         if (st.diverged) l.text += " !";

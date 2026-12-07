@@ -701,7 +701,7 @@ void TacviewRibbon::rewriteSlot(Slot& s, double simTime, const vsg::dvec3& eyeEc
         // Spine centerline vertex
         if (showRibbon_ && sOut < maxSpineVerts_) {
             s.spineVerts->set(sOut, toLocal(pt.posEcef));
-            const float spineAlpha = std::min(1.0f, (selected ? 0.98f : 0.88f) * fade);
+            const float spineAlpha = std::min(1.0f, (selected ? 0.96f : (isWeapon ? 0.70f : 0.86f)) * fade);
             s.spineCols->set(sOut, vsg::vec4(std::min(1.0f, baseCol.r + 0.18f),
                                              std::min(1.0f, baseCol.g + 0.18f),
                                              std::min(1.0f, baseCol.b + 0.18f),
@@ -722,8 +722,9 @@ void TacviewRibbon::rewriteSlot(Slot& s, double simTime, const vsg::dvec3& eyeEc
                 const vsg::vec3 l1 = toLocal(nxt.posEcef - nxt.rightEcef * halfSpan);
                 const vsg::vec3 r1 = toLocal(nxt.posEcef + nxt.rightEcef * halfSpan);
 
-                const float a0 = (selected ? 0.44f : 0.34f) * fade;
-                const float a1 = (selected ? 0.44f : 0.34f) * fadeNext;
+                const float ribBase = selected ? 0.40f : (isWeapon ? 0.19f : 0.29f);
+                const float a0 = ribBase * fade;
+                const float a1 = ribBase * fadeNext;
                 const vsg::vec4 c0(baseCol.r, baseCol.g, baseCol.b, a0);
                 const vsg::vec4 c1(nxtCol.r, nxtCol.g, nxtCol.b, a1);
 
@@ -742,10 +743,12 @@ void TacviewRibbon::rewriteSlot(Slot& s, double simTime, const vsg::dvec3& eyeEc
                 const vsg::vec3 t1 = toLocal(nxt.posEcef);
                 const vsg::vec3 b1 = toLocal(nxt.groundEcef);
 
-                const vsg::vec4 ct0(baseCol.r, baseCol.g, baseCol.b, 0.16f * fade);
-                const vsg::vec4 cb0(baseCol.r, baseCol.g, baseCol.b, 0.02f * fade);
-                const vsg::vec4 ct1(nxtCol.r, nxtCol.g, nxtCol.b, 0.16f * fadeNext);
-                const vsg::vec4 cb1(nxtCol.r, nxtCol.g, nxtCol.b, 0.02f * fadeNext);
+                const float curtTop = selected ? 0.15f : (isWeapon ? 0.07f : 0.12f);
+                const float curtBot = isWeapon ? 0.008f : 0.018f;
+                const vsg::vec4 ct0(baseCol.r, baseCol.g, baseCol.b, curtTop * fade);
+                const vsg::vec4 cb0(baseCol.r, baseCol.g, baseCol.b, curtBot * fade);
+                const vsg::vec4 ct1(nxtCol.r, nxtCol.g, nxtCol.b, curtTop * fadeNext);
+                const vsg::vec4 cb1(nxtCol.r, nxtCol.g, nxtCol.b, curtBot * fadeNext);
 
                 s.curtainVerts->set(cOut + 0, t0); s.curtainCols->set(cOut + 0, ct0);
                 s.curtainVerts->set(cOut + 1, b0); s.curtainCols->set(cOut + 1, cb0);
@@ -762,8 +765,8 @@ void TacviewRibbon::rewriteSlot(Slot& s, double simTime, const vsg::dvec3& eyeEc
         if (showCurtain_ && (isLast || (pt.simTime - lastDropT >= dropStepS))) {
             lastDropT = pt.simTime;
             if (dOut + 2 <= maxDropVerts_) {
-                const float topA = isLast ? (selected ? 0.90f : 0.72f) : (0.36f * fade);
-                const float botA = isLast ? 0.55f : (0.14f * fade);
+                const float topA = isLast ? (selected ? 0.88f : (isWeapon ? 0.54f : 0.70f)) : ((isWeapon ? 0.18f : 0.30f) * fade);
+                const float botA = isLast ? (isWeapon ? 0.34f : 0.50f) : ((isWeapon ? 0.06f : 0.12f) * fade);
                 s.dropVerts->set(dOut + 0, toLocal(pt.posEcef));
                 s.dropCols->set(dOut + 0, vsg::vec4(baseCol.r, baseCol.g, baseCol.b, topA));
                 s.dropVerts->set(dOut + 1, toLocal(pt.groundEcef));

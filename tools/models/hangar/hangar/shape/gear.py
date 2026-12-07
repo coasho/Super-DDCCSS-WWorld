@@ -1232,12 +1232,176 @@ def _bay_with(leg, best, X, Y, H, inside, through, solid, foils, protrusion, all
             e1 = np.cross(n_up, [1.0, 0.0, 0.0] if abs(n_up[0]) < 0.9 else [0.0, 1.0, 0.0])
             e1 /= np.linalg.norm(e1)
             e2 = np.cross(n_up, e1)
-            span_h = 8.0
+            rect_w = float(d["rect"][2] - d["rect"][0])
+            rect_l = float(d["rect"][3] - d["rect"][1])
+            rect_h = float(zt - (z_lo - 0.1))
+            span_h = max(rect_w, rect_l, rect_h, 0.6) + 0.35
+            orig_root = copy.deepcopy(cover["scene"]["root"])
             keep_box = {"prim": "box", "material": SKIN,
-                        "centre": (p_cut + span_h * n_up).tolist(),
+                        "centre": (p_cut + (span_h + 0.5 * DOOR_GAP) * n_up).tolist(),
                         "axes": [n_up.tolist(), e1.tolist(), e2.tolist()],
                         "half": [span_h, span_h, span_h], "round": DOOR_ROUND}
-            cover["scene"]["root"] = {"op": "intersect", "k": 0.0, "children": [cover["scene"]["root"], keep_box]}
+            bay_box = {"prim": "box", "material": SKIN,
+                       "centre": (p_cut - (span_h + 0.5 * DOOR_GAP) * n_up).tolist(),
+                       "axes": [n_up.tolist(), e1.tolist(), e2.tolist()],
+                       "half": [span_h, span_h, span_h], "round": DOOR_ROUND}
+            cover["scene"]["root"] = {"op": "intersect", "k": 0.0, "children": [orig_root, keep_box]}
+            # Generate complementary flush-closing hinged wheel-well bay door(s) for the trimmed-off wheel end
+            # so retracted cruise flight NEVER exposes tires in an open belly bay (real B707/E-3G/KC-135/C-17/B-52/
+            # C-130J/H-6K/Su-27S/Su-25 sequenced wheel-well doors). Evaluate single-panel and swing-normal 2-panel
+            # clamshell layouts using fast coarse probing, then keep crisp final door scenes for model3d.
+            bay_scene = copy.deepcopy(cover["scene"])
+            bay_scene["root"] = {"op": "intersect", "k": 0.0, "children": [copy.deepcopy(orig_root), bay_box]}
+            def _probe_build(sc_in):
+                sc_p = copy.deepcopy(sc_in)
+                sc_p["cell"] = max(float(sc_p.get("cell", 0.005)), 0.022)
+                sc_p["error"] = max(float(sc_p.get("error", 0.002)), 0.008)
+                return meshkit.build(sc_p)
+            bm = _probe_build(bay_scene)
+            bv = bm["positions"]
+            if len(bv) >= 4 and len(bm["triangles"]) >= 2:
+                z_gnd_bay = float(leg.axle[2] - leg.r)
+                lateral_swing = abs(float(n_up[1])) >= abs(float(n_up[0]))
+                bm_pts = _mesh_samples(bm, step=0.065, limit=320)
+                bv_lo = bv.min(axis=0)
+                bv_hi = bv.max(axis=0)
+                bv_mid = 0.5 * (bv_lo + bv_hi)
+                bv_half = 0.5 * (bv_hi - bv_lo) + 0.12
+
+                def _make_panel(scene_obj, mesh_obj, sample_pts, edge_axis, side_sign, deg_val, label_str):
+                    pv = mesh_obj["positions"]
+                    if len(pv) < 4 or len(mesh_obj["triangles"]) < 2:
+                        return None
+                    if edge_axis == 1:
+                        val = float(pv[:, 1].min()) if side_sign < 0 else float(pv[:, 1].max())
+                        ep = pv[np.abs(pv[:, 1] - val) <= 0.08]
+                        if len(ep) == 0:
+                            ep = pv
+                        hpt = np.array([float(ep[:, 0].mean()), val, float(ep[:, 2].min())])
+                        avec = np.array([float(side_sign), 0.0, 0.0])
+                    else:
+                        val = float(pv[:, 0].min()) if side_sign < 0 else float(pv[:, 0].max())
+                        ep = pv[np.abs(pv[:, 0] - val) <= 0.08]
+                        if len(ep) == 0:
+                            ep = pv
+                        hpt = np.array([val, float(ep[:, 1].mean()), float(ep[:, 2].min())])
+                        avec = np.array([0.0, float(-side_sign), 0.0])
+                    return {
+                        "scene": scene_obj,
+                        "mesh": mesh_obj,
+                        "pts": sample_pts,
+                        "hinge": hpt,
+                        "axis": avec,
+                        "deg": float(deg_val),
+                        "rest": float(deg_val),
+                        "buried": 0.0,
+                        "label": label_str,
+                    }
+
+                def _split_scene(axis_idx, cut_val, keep_high):
+                    sc_h = copy.deepcopy(bay_scene)
+                    c_h = bv_mid.tolist()
+                    h_h = bv_half.tolist()
+                    h_ax = float(bv_half[axis_idx]) + 0.10
+                    h_h[axis_idx] = h_ax
+                    c_h[axis_idx] = (cut_val + h_ax + 0.5 * DOOR_GAP) if keep_high else (cut_val - h_ax - 0.5 * DOOR_GAP)
+                    half_box = {"prim": "box", "material": SKIN, "centre": c_h,
+                                "half": h_h, "round": DOOR_ROUND}
+                    sc_h["root"] = {"op": "intersect", "k": 0.0, "children": [copy.deepcopy(bay_scene["root"]), half_box]}
+                    m_h = _probe_build(sc_h)
+                    pts_h = _mesh_samples(m_h, step=0.065, limit=240) if len(m_h["triangles"]) >= 2 else np.empty((0, 3))
+                    return sc_h, m_h, pts_h
+
+                cand_layouts = []
+                # Layout 1: Swing-normal 2-panel clamshell (clears full swing arc + cuts ground drop in half!)
+                norm_ax = 0 if lateral_swing else 1
+                lo_n, hi_n = float(bv_lo[norm_ax]), float(bv_hi[norm_ax])
+                if hi_n - lo_n >= 0.35:
+                    mid_n = 0.5 * (lo_n + hi_n)
+                    sc_lo, m_lo, pts_lo = _split_scene(norm_ax, mid_n, False)
+                    sc_hi, m_hi, pts_hi = _split_scene(norm_ax, mid_n, True)
+                    for deg_try in (95.0, 108.0, 118.0):
+                        pa = _make_panel(sc_lo, m_lo, pts_lo, norm_ax, -1, deg_try, "%s bay door 1" % leg.name)
+                        pb = _make_panel(sc_hi, m_hi, pts_hi, norm_ax, +1, deg_try, "%s bay door 2" % leg.name)
+                        if pa is not None and pb is not None:
+                            cand_layouts.append([pa, pb])
+                # Layout 2: Single panel hinged on edge opposite n_up (inboard keel for lateral, far end for fore/aft)
+                if lateral_swing:
+                    s_opp = -1 if float(n_up[1]) >= 0.0 else 1
+                    for deg_try in (95.0, 108.0, 118.0):
+                        p1 = _make_panel(bay_scene, bm, bm_pts, 1, s_opp, deg_try, "%s bay door" % leg.name)
+                        if p1 is not None:
+                            cand_layouts.append([p1])
+                else:
+                    s_opp = -1 if float(n_up[0]) >= 0.0 else 1
+                    for deg_try in (95.0, 108.0, 118.0):
+                        p1 = _make_panel(bay_scene, bm, bm_pts, 0, s_opp, deg_try, "%s bay door" % leg.name)
+                        if p1 is not None:
+                            cand_layouts.append([p1])
+                # Layout 3: Single swing-normal panel on either outer edge (helpful for narrow bays)
+                for s_n in (-1, +1):
+                    for deg_try in (100.0, 115.0):
+                        pn = _make_panel(bay_scene, bm, bm_pts, norm_ax, s_n, deg_try, "%s bay door" % leg.name)
+                        if pn is not None:
+                            cand_layouts.append([pn])
+
+                best_choice = None
+                with leg.probes() as bay_legp:
+                    for layout in cand_layouts:
+                        worst_open = np.inf
+                        worst_gnd = np.inf
+                        topo_all = True
+                        settled_list = []
+                        for p in layout:
+                            pm = p["mesh"]
+                            if pm["boundary_edges"] + pm["nonmanifold_edges"] + pm["misoriented_edges"] != 0 or pm["components"] != 1:
+                                topo_all = False
+                            pts_s = p["pts"]
+                            hp = p["hinge"]
+                            R_op = _rotation(p["axis"], p["deg"])
+                            op_pts = hp + (pts_s - hp) @ R_op.T
+                            for frac in np.linspace(0.0, 1.0, 17):
+                                d_f = float(leg.distance(bay_legp, op_pts, float(frac)).min())
+                                if d_f < worst_open:
+                                    worst_open = d_f
+                            rest_val = p["deg"]
+                            if getattr(leg, "close_doors_when_down", True):
+                                d_shut_down = float(leg.distance_down(bay_legp, pts_s, sprobe).min())
+                                if d_shut_down >= 0.008:
+                                    sweep_ok = True
+                                    for sdeg in np.linspace(0.0, p["deg"], 7):
+                                        sw = hp + (pts_s - hp) @ _rotation(p["axis"], float(sdeg)).T
+                                        if float(leg.distance(bay_legp, sw, 0.0).min()) < 0.006:
+                                            sweep_ok = False
+                                            break
+                                    if sweep_ok:
+                                        rest_val = 0.0
+                            R_rs = _rotation(p["axis"], rest_val)
+                            rs_pts = hp + (pts_s - hp) @ R_rs.T
+                            d_rs = float(leg.distance_down(bay_legp, rs_pts, sprobe).min())
+                            if d_rs < worst_open:
+                                worst_open = d_rs
+                            g_clr = min(float(op_pts[:, 2].min()), float(rs_pts[:, 2].min())) - z_gnd_bay
+                            if g_clr < worst_gnd:
+                                worst_gnd = g_clr
+                            settled_list.append(rest_val)
+                        # Require 40 mm coarse-probe margin so fine-mesh door_clearance stays strictly positive
+                        open_ok = worst_open >= 0.040
+                        gnd_ok = worst_gnd >= 0.05
+                        key = (int(topo_all), int(open_ok), int(gnd_ok),
+                               round(min(worst_open, 0.25), 4), round(min(worst_gnd, 0.5), 3),
+                               -len(layout), -max(p["deg"] for p in layout))
+                        if best_choice is None or key > best_choice[0]:
+                            best_choice = (key, layout, settled_list)
+                if best_choice is not None:
+                    _, chosen_layout, chosen_rests = best_choice
+                    for p, rval in zip(chosen_layout, chosen_rests):
+                        p_out = {k: v for k, v in p.items() if k not in ("mesh", "pts")}
+                        p_out["rest"] = float(rval)
+                        doors.append(p_out)
+            cm_keep = _probe_build(cover["scene"])
+            if len(cm_keep["positions"]) < 4 or len(cm_keep["triangles"]) < 2:
+                cover = None
     # how far out the stowed leg may stand: an open well's wheel up to its radius
     return {"leg": leg, "cut": cut, "doors": doors, "cover": cover, "protrusion": protrusion,
             "allowed": 0.0 if leg.doors else leg.r}

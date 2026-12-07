@@ -285,7 +285,8 @@ RadioReceiverResultV1 RadioReceiverV1::expose(const RadioSceneFrameV1& scene,V p
         e.truth=static_cast<std::uint32_t>(original.size()+1);echoes.push_back(e);original.push_back(index);
     }
     const auto clutterStarted=std::chrono::steady_clock::now();
-    radar::signal::ClutterMap clutter(waveform.intervals.size());
+    thread_local radar::signal::ClutterMap clutter;
+    clutter.resize(waveform.intervals.size());
     const double actualBandwidth=(observed||usingTerminalShortPulse)?light/(2*waveform.gateM):c.bandwidthHz;
     const double thermalNoise=boltzmann*c.temperatureK*linear(c.noiseFigureDb)*actualBandwidth;
     // Aperture-weighted in-band noise jammer power (evaluated against the actual
@@ -328,7 +329,7 @@ RadioReceiverResultV1 RadioReceiverV1::expose(const RadioSceneFrameV1& scene,V p
         const auto& patch=scene.groundPatches[index];
         const double snr=energySnr(activeConfig,patch,gain(patch.direction),scene.frequencyHz,dwell,semi);
         if(!std::isfinite(snr)||snr>1e25)return {};
-        if(!(snr>0))continue;
+        if(!(snr>1e-16))continue; // strictly below 1 ULP of thermal noise variance in binary64
         for(std::size_t j=0;j<waveform.intervals.size();++j) {
             const auto& iv=waveform.intervals[j];const int m=iv.pulses;
             const double range=std::fmod(patch.delayRangeM,iv.ambiguousRangeM)/waveform.gateM;
@@ -342,6 +343,7 @@ RadioReceiverResultV1 RadioReceiverV1::expose(const RadioSceneFrameV1& scene,V p
                 std::fill(profile.begin(),profile.end(),0.);
                 const int images=static_cast<int>(std::ceil(8*sigma/m));
                 const double denom=std::sqrt(2.)*sigma;
+                const double invDenom=1.0/denom;
                 // In binary64, std::erf(x) == +-1 identically for |x| >= 6.5, so erf(right) - erf(left) == 0 outside this band.
                 const double halfSpan=6.5*denom;
                 activeLo=m;activeHi=-1;
@@ -352,9 +354,9 @@ RadioReceiverResultV1 RadioReceiverV1::expose(const RadioSceneFrameV1& scene,V p
                     if(kLo>kHi)continue;
                     if(kLo<activeLo)activeLo=kLo;
                     if(kHi>activeHi)activeHi=kHi;
-                    double prevErf=std::erf((kLo-.5-centre+image*m)/denom);
+                    double prevErf=std::erf((kLo-.5-shift)*invDenom);
                     for(int k=kLo;k<=kHi;++k) {
-                        const double curErf=std::erf((k+.5-centre+image*m)/denom);
+                        const double curErf=std::erf((k+.5-shift)*invDenom);
                         profile[static_cast<std::size_t>(k)]+=.5*(curErf-prevErf);
                         prevErf=curErf;
                     }

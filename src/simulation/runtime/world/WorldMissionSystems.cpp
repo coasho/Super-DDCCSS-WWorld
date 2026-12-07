@@ -1080,7 +1080,7 @@ void World::sense() {
             {
                 std::lock_guard<std::mutex> lock(world.pathExcessMutex_);
                 PathExcess& x = world.pathExcess_[key];
-                x.timeS = world.simTime_, x.excessDb = excess;
+                x.timeS = world.simTime_, x.excessDb = excess, x.terrainMasked = p.terrainMasked;
             }
             return freeSpace + excess;
         }

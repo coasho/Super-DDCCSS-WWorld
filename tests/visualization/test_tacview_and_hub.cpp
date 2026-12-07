@@ -495,7 +495,7 @@ TEST_CASE("True 3-D Tacview shader palettes, adaptive screen-space auto-scaling 
     CHECK(selR.x > 1.5f);            // Selected Imperial Gold Fresnel rim glow
     CHECK(selR.y > 1.2f);
 
-    // 2. Adaptive 3-D mesh scaling math: strictly 1:1 close up, smooth growth across BVR, clamped <= 120x
+    // 2. Adaptive 3-D mesh scaling math: strictly 1:1 close up, smooth growth across BVR, clamped <= 420x (aircraft) / 580x (missiles)
     const double fovY = 45.0 * kDegToRad;
     CHECK(world::VehicleVisuals::computeTacviewScale(50.0, fovY, 2160.0, 9.5, false) == Catch::Approx(1.0));
     CHECK(world::VehicleVisuals::computeTacviewScale(240.0, fovY, 2160.0, 9.5, false) == Catch::Approx(1.0));
@@ -506,8 +506,8 @@ TEST_CASE("True 3-D Tacview shader palettes, adaptive screen-space auto-scaling 
     CHECK(s360 >= 1.0);
     CHECK(s5km > 8.0);
     CHECK(s25km > s5km * 3.0);
-    CHECK(s25km <= 120.0);
-    CHECK(s200km == Catch::Approx(120.0));
+    CHECK(s25km <= 420.0);
+    CHECK(s200km == Catch::Approx(420.0));
 
     // Missile target size stays proportionally smaller than a fighter at the same range
     const double msl5km = world::VehicleVisuals::computeTacviewScale(5000.0, fovY, 2160.0, 1.85, true);

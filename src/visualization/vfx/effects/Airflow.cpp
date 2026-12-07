@@ -340,9 +340,15 @@ Airflow::Drawn Airflow::drawn(const Sample& s, const cocip::AirAt& air, double n
     // 1999) - until the wake has dissolved into the plume
     const cocip::Air flight = air(s.flightAltitude);
     const bool supersaturated = flight.specificHumidity >= cocip::qSatIce(flight.temperature, flight.pressure);
+    // Secondary wake (Sussmann & Gierens 1999) is ice detrained from the descending vortex pair after roll-up,
+    // never a plume emitted out of the centerline fuselage immediately behind wing-mounted engines.
+    const double secondaryRamp =
+        (s.rollUp > 0.0 ? smoothstep(s.rollUp * 0.8, s.rollUp * 2.5, age) : 1.0) *
+        smoothstep(2.0 * tube, std::max(2.0 * tube + 1.0, 0.35 * b0), descent);
+    const double secShare = kSecondaryShare * secondaryRamp;
     Drawn w;
-    w.primaryE = std::max(E, 0.0) * young * (1.0 - kSecondaryShare);
-    w.secondaryE = (supersaturated ? youngE * condensed : std::max(E, 0.0)) * young * kSecondaryShare;
+    w.primaryE = std::max(E, 0.0) * young * (1.0 - secShare);
+    w.secondaryE = (supersaturated ? youngE * condensed : std::max(E, 0.0)) * young * secShare;
     w.plumeE = std::max(E, 0.0) * (1.0 - young);
     w.plumeSyy = 0.125 * s.plume.width * s.plume.width;
     w.plumeSzz = 0.125 * s.plume.depth * s.plume.depth;
@@ -659,7 +665,9 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
     // Any slot no longer alive/visible stops forming immediately so a despawned or reused slot never stretches a chord.
     for (auto& s : sources_) {
         if (s.slot >= 0 && s.slot < kFireKey) {
-            const std::size_t idx = static_cast<std::size_t>(s.slot);
+            const std::size_t idx = (s.slot >= kSubPairKey)
+                ? static_cast<std::size_t>((s.slot - kSubPairKey) / 8)
+                : static_cast<std::size_t>(s.slot);
             if (idx >= n || !alive[idx] || !visuals.visible(idx) || states[idx].diverged) {
                 s.forming = false;
             }
@@ -676,31 +684,58 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
         if (shape.jets.empty()) continue;
         const double V = finite(st.airspeedTrueMs);
         const double altitude = finite(st.altitudeMslM);
-        // the jets: their middle, how wide they lie and how wide each is
+        // the jets: group laterally symmetric wing-pod pairs (e.g. E-3G / KC-135R / C-17A / B-52H inner & outer pairs)
+        // so every engine nacelle trails its own contrail before wingtip-vortex roll-up, while single/close-twin fighters
+        // remain one cluster.
         const ipc::TacticalPropulsionExtWireV1* propExt = nullptr;
         if (tactical) {
             for (const auto& pe : tactical->propulsion)
                 if (pe.slot == static_cast<std::uint32_t>(i)) { propExt = &pe; break; }
         }
         const Exhaust* exhaustPtr = visuals.exhaustData();
-        vsg::dvec3 mid(0.0, 0.0, 0.0);
-        double lo = 1e9, hi = -1e9, radius = 0.0, thrust = 0.0;
-        for (const auto& jet : shape.jets) {
+        struct JetCluster {
+            vsg::dvec3 mid{0.0, 0.0, 0.0};
+            double loY = 1e9, hiY = -1e9, radius = 0.0, thrust = 0.0, burnt = 0.0, meanAbsY = 0.0;
+            std::size_t count = 0;
+        };
+        std::vector<std::size_t> jetOrder(shape.jets.size());
+        for (std::size_t j = 0; j < shape.jets.size(); ++j) jetOrder[j] = j;
+        std::sort(jetOrder.begin(), jetOrder.end(), [&](std::size_t a, std::size_t b) {
+            return std::abs(shape.jets[a].exit.y) < std::abs(shape.jets[b].exit.y);
+        });
+        std::vector<JetCluster> clusters;
+        double thrust = 0.0, burnt = 0.0;
+        for (std::size_t jIdx : jetOrder) {
+            const auto& jet = shape.jets[jIdx];
+            const double absY = std::abs(jet.exit.y);
+            if (clusters.empty() || (clusters.size() < 4 && std::abs(absY - clusters.back().meanAbsY) > 2.2)) {
+                clusters.push_back(JetCluster{});
+            }
+            JetCluster& cl = clusters.back();
             vsg::dvec3 anchorBody(0.0, 0.0, 0.0);
             double anchorR = 0.0;
             if (exhaustPtr && exhaustPtr->smokeAnchorBody(i, jet.engine, anchorBody, anchorR)) {
-                mid += anchorBody;
+                cl.mid += anchorBody;
             } else {
-                mid += jet.exit + jet.direction * 0.5;
+                cl.mid += jet.exit + jet.direction * 0.5;
             }
-            lo = std::min(lo, jet.exit.y);
-            hi = std::max(hi, jet.exit.y);
-            radius = std::max(radius, jet.radius);
+            cl.loY = std::min(cl.loY, jet.exit.y);
+            cl.hiY = std::max(cl.hiY, jet.exit.y);
+            cl.radius = std::max(cl.radius, jet.radius);
+            cl.meanAbsY = (cl.meanAbsY * static_cast<double>(cl.count) + absY) / static_cast<double>(cl.count + 1);
+            cl.count += 1;
             const int e = jet.engine;
-            if (!propExt && e >= 0 && e < st.engineCount && e < sim::VehicleState::kMaxEngines)
-                thrust += std::max(finite(st.thrustN[e]), 0.0);
+            if (propExt && e >= 0 && static_cast<std::uint32_t>(e) < std::min<std::uint32_t>(propExt->engineCount, ipc::kTacticalMaxEnginesV1)) {
+                const double et = std::max(finite(propExt->thrustN[e]), 0.0);
+                const double ef = std::max(finite(propExt->fuelFlowKgS[e]), 0.0);
+                cl.thrust += et;
+                cl.burnt += ef;
+            } else if (!propExt && e >= 0 && e < st.engineCount && e < sim::VehicleState::kMaxEngines) {
+                const double et = std::max(finite(st.thrustN[e]), 0.0);
+                cl.thrust += et;
+                thrust += et;
+            }
         }
-        double burnt = 0.0;
         if (propExt && propExt->engineCount > 0u) {
             // B-57: exact per-engine thrust and fuel flow across all 8 engines (e.g. B-52H 8x TF33).
             for (std::uint32_t e = 0; e < std::min<std::uint32_t>(propExt->engineCount, ipc::kTacticalMaxEnginesV1); ++e) {
@@ -708,7 +743,6 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
                 burnt += std::max(finite(propExt->fuelFlowKgS[e]), 0.0);
             }
         }
-        mid = mid / static_cast<double>(shape.jets.size());
         // the fuel flow: what its engines burn as the simulation has it; not told (a recording from before it was),
         // the thrust's power over the fuel's energy at pycontrails' engine efficiency
         if (burnt <= 0.0 && i < flows_.size()) {
@@ -717,7 +751,7 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
             // (engines past the state's four burn as the four do when extended propulsion sidecar is absent)
             if (st.engineCount > sim::VehicleState::kMaxEngines) burnt *= static_cast<double>(st.engineCount) / sim::VehicleState::kMaxEngines;
         }
-        const double fuelFlow = burnt > 0.0 ? burnt : thrust * V / (kEngineEfficiency * kQFuel);
+        const double totalFuelFlow = burnt > 0.0 ? burnt : thrust * V / (kEngineEfficiency * kQFuel);
         const vsg::dvec2 known = i < aircraft_.size() ? aircraft_[i] : vsg::dvec2(0.0, 0.0);
         const double span = known.x > 0.0 ? known.x : std::max(2.0 * std::abs(shape.tip.y), 2.0);
         const double mass = (known.y > 0.0 ? known.y : 120.0 * span * span) + std::max(finite(st.fuelKg), 0.0);
@@ -730,44 +764,58 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
             across = std::abs(t.x * wind.y - t.y * wind.x);
         }
         const cocip::Shear shear{kShear, kShear * across};
-        const cocip::Aircraft ac{span, mass, V, fuelFlow};
         // (the criterion at the efficiency it flies at: its thrust's power over what it burns, where that is told)
         const auto sac = cocip::formation(air(altitude), engineEfficiency(thrust, V, burnt));
-        const bool forms = sac.forms && fuelFlow > 0.0 && V > 30.0;
-        Source* src = source(static_cast<int>(i), forms);
-        if (!src) continue;
-        src->used = true;
-        const vsg::dvec3 at = bodyToEcef(st) * mid;
+        const vsg::dmat4 toEcef = bodyToEcef(st);
         const vsg::dvec3 up = -bodyAxisEcef(st, 2);
-        if (!src->samples.empty()) {
-            const double jumpM = vsg::length(at - src->samples.back().at);
-            const double maxJumpM = std::max(800.0, 4.0 * std::max(V, 120.0) * std::clamp(std::abs(now - src->lastCommit), 0.25, 3.0));
-            if (jumpM > maxJumpM) src->forming = false;
-        }
-        if (forms && (!src->forming || now - src->lastCommit >= kInterval)) {
-            if (src->samples.size() >= kSamples - 1) { // (one left for the head)
-                // full: the oldest half thinned in-place to every other sample (their stretch of trail drawn coarser)
-                const std::size_t half = src->samples.size() / 2;
-                std::size_t write = 0;
-                for (std::size_t k = 0; k < src->samples.size(); ++k)
-                    if (k >= half || k % 2 == 0) {
-                        if (write != k) src->samples[write] = src->samples[k];
-                        ++write;
-                    }
-                src->samples.resize(write);
+        double clusterThrustSum = 0.0;
+        for (const auto& cl : clusters) clusterThrustSum += cl.thrust;
+
+        for (std::size_t ci = 0; ci < clusters.size(); ++ci) {
+            const JetCluster& cl = clusters[ci];
+            const double frac = (cl.burnt > 0.0 && burnt > 0.0)
+                ? (cl.burnt / burnt)
+                : ((clusterThrustSum > 1e-3) ? (cl.thrust / clusterThrustSum)
+                                             : (static_cast<double>(cl.count) / static_cast<double>(shape.jets.size())));
+            const double fuelFlow = totalFuelFlow * frac;
+            const bool forms = sac.forms && fuelFlow > 0.0 && V > 30.0;
+            const int slotKey = (ci == 0) ? static_cast<int>(i) : (kSubPairKey + static_cast<int>(i) * 8 + static_cast<int>(ci));
+            Source* src = source(slotKey, forms);
+            if (!src) continue;
+            src->used = true;
+            const vsg::dvec3 mid = cl.mid / static_cast<double>(cl.count);
+            const vsg::dvec3 at = toEcef * mid;
+            if (!src->samples.empty()) {
+                const double jumpM = vsg::length(at - src->samples.back().at);
+                const double maxJumpM = std::max(800.0, 4.0 * std::max(V, 120.0) * std::clamp(std::abs(now - src->lastCommit), 0.25, 3.0));
+                if (jumpM > maxJumpM) src->forming = false;
             }
-            Sample s = lay(Emitter{ac, altitude, 0.5 * (hi - lo), radius, shear}, air, at, now);
-            s.flown = src->samples.empty() ? 0.0 : src->samples.back().flown + vsg::length(at - src->samples.back().at);
-            if (src->samples.empty()) src->phase = static_cast<double>(i % 7) * 0.9;
-            s.gapBefore = !src->forming;
-            s.up = up;
-            src->samples.push_back(s);
-            src->lastCommit = now;
+            if (forms && (!src->forming || now - src->lastCommit >= kInterval)) {
+                if (src->samples.size() >= kSamples - 1) { // (one left for the head)
+                    // full: the oldest half thinned in-place to every other sample (their stretch of trail drawn coarser)
+                    const std::size_t half = src->samples.size() / 2;
+                    std::size_t write = 0;
+                    for (std::size_t k = 0; k < src->samples.size(); ++k)
+                        if (k >= half || k % 2 == 0) {
+                            if (write != k) src->samples[write] = src->samples[k];
+                            ++write;
+                        }
+                    src->samples.resize(write);
+                }
+                const cocip::Aircraft ac{span, mass, V, fuelFlow};
+                Sample s = lay(Emitter{ac, altitude, 0.5 * (cl.hiY - cl.loY), cl.radius, shear}, air, at, now);
+                s.flown = src->samples.empty() ? 0.0 : src->samples.back().flown + vsg::length(at - src->samples.back().at);
+                if (src->samples.empty()) src->phase = static_cast<double>((i * 3 + ci) % 7) * 0.9;
+                s.gapBefore = !src->forming;
+                s.up = up;
+                src->samples.push_back(s);
+                src->lastCommit = now;
+            }
+            src->forming = forms;
+            src->headAt = at;
+            src->headUp = up;
+            src->headAltitude = altitude;
         }
-        src->forming = forms;
-        src->headAt = at;
-        src->headUp = up;
-        src->headAltitude = altitude;
     }
 
     // the fires: each a trail of its own from where its component is on the vehicle - while it burns in flight

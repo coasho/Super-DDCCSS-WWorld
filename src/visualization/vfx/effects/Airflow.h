@@ -103,7 +103,7 @@ public:
                 const ipc::TacticalOverlayFrameV1* tactical = nullptr);
 
     /// Samples kept per trail (the oldest half thinned when full), trails kept.
-    static constexpr std::size_t kSamples = 384, kSources = 32;
+    static constexpr std::size_t kSamples = 384, kSources = 48;
     /// The ages (s) the young trail is drawn at, between the samples laid (Airflow::update)
     static constexpr double kYoungAges[] = {0.04, 0.09, 0.15, 0.22, 0.30, 0.42, 0.58, 0.80, 1.10, 1.50};
     /// Samples drawn per trail: those laid, the head, young ages, and curvature-subdivided high-G segments
@@ -271,6 +271,7 @@ private:
     };
     std::vector<Fire> fires_;
     double fireHandOver_ = 0.0;              ///< the components on fire, each its own trail (source kFireKey + index)
+    static constexpr int kSubPairKey = 1 << 16; ///< extra lateral engine-pair contrail slots (e.g. 4-engine wing pods)
     static constexpr int kFireKey = 1 << 20;
     /// A missile's slot: its motor's smoke laid while it burns (update's, for a vehicle whose model names a rocket).
     void smokeFrom(std::size_t slot, const sim::VehicleState& state, const VehicleVisuals::Shape& shape, const Exhaust* exhaust,

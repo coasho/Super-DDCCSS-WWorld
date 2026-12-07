@@ -127,6 +127,10 @@ private:
         std::unordered_map<std::uint64_t, std::pair<Tile, std::list<std::uint64_t>::iterator>> decoded;
         std::list<std::uint64_t> lru;
         std::unordered_set<std::uint64_t> missing;
+        /// Negative cache for tiles whose full ancestor chain (d = 0..zoom) has no file on disk,
+        /// invalidated automatically when `diskWriteGen_` advances after a background download lands.
+        std::unordered_set<std::uint64_t> missingTree;
+        std::uint64_t missingTreeGen = 0;
         std::size_t capacity = 32; ///< 64 shards * 32 = 2048 tiles max
     };
     struct Sources {
@@ -134,6 +138,11 @@ private:
         std::array<SourceShard, kShards> shards;
     };
     Tile source(unsigned z, unsigned x, unsigned y) const;
+    /// Resolve deepest on-disk/resident source tile covering (options_.zoom, x, y) across lock-striped shards.
+    /// Returns true if a valid tile was found (setting outTile, outSd, outSx, outSy); sets outWasNewMiss true
+    /// only when a missing ancestor tree was freshly discovered (not already cached in missingTree).
+    bool resolveSource(unsigned x, unsigned y, Tile& outTile, unsigned& outSd, unsigned& outSx, unsigned& outSy,
+                       bool* outWasNewMiss = nullptr) const;
 
     Tile tile(unsigned x, unsigned y) const;
     Tile load(unsigned x, unsigned y) const;
@@ -169,6 +178,8 @@ private:
     std::atomic<bool> stopLoaders_{false};
 
     std::shared_ptr<Sources> sources_ = std::make_shared<Sources>();
+    mutable std::atomic<std::uint64_t> diskWriteGen_{0};
+    std::uint64_t instanceId_ = 0;
 };
 
 } // namespace fsim::io

@@ -1269,6 +1269,7 @@ private:
     };
     struct PathExcess {
         double timeS = -1e300, excessDb = 0.0;
+        bool terrainMasked = false;
     };
     mutable std::unordered_map<PathKey, PathExcess, PathKeyHash> pathExcess_;
     mutable std::mutex pathExcessMutex_; ///< (the radars look in parallel)

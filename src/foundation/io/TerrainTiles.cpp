@@ -78,6 +78,8 @@ ElevationTile decodeTerrariumPng(const std::vector<std::uint8_t>& png) {
 }
 
 TerrainTiles::TerrainTiles(Options options, Fetch fetch) : options_(std::move(options)), fetch_(std::move(fetch)) {
+    static std::atomic<std::uint64_t> nextInstanceId{1};
+    instanceId_ = nextInstanceId.fetch_add(1, std::memory_order_relaxed);
     options_.zoom = std::min(options_.zoom, 22u);
     options_.cacheTiles = std::max<std::size_t>(options_.cacheTiles, 8);
     if (options_.cacheDir.empty()) options_.cacheDir = platform::mapsDir();
@@ -169,6 +171,55 @@ TerrainTiles::Tile TerrainTiles::source(unsigned z, unsigned x, unsigned y) cons
         s.lru.pop_back();
     }
     return raw;
+}
+
+bool TerrainTiles::resolveSource(unsigned x, unsigned y, Tile& outTile, unsigned& outSd, unsigned& outSx, unsigned& outSy,
+                                 bool* outWasNewMiss) const {
+    if (outWasNewMiss) *outWasNewMiss = false;
+    const unsigned z = options_.zoom;
+    const std::uint64_t key0 = (static_cast<std::uint64_t>(z) << 48) | (static_cast<std::uint64_t>(x) << 24) | y;
+    const std::size_t shard0 = static_cast<std::size_t>((key0 ^ (key0 >> 11) ^ (key0 >> 24) ^ (key0 >> 48)) & (Sources::kShards - 1));
+    const std::uint64_t curGen = diskWriteGen_.load(std::memory_order_acquire);
+    {
+        SourceShard& s = sources_->shards[shard0];
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (auto it = s.decoded.find(key0); it != s.decoded.end() && it->second.first && it->second.first->valid()) {
+            if (it->second.second != s.lru.begin()) s.lru.splice(s.lru.begin(), s.lru, it->second.second);
+            outTile = it->second.first;
+            outSd = 0;
+            outSx = x;
+            outSy = y;
+            return true;
+        }
+        if (s.missingTreeGen == curGen && s.missingTree.count(key0)) {
+            outTile = nullptr;
+            return false;
+        }
+    }
+    for (unsigned d = 0; d <= z; ++d) {
+        Tile c = source(z - d, x >> d, y >> d);
+        if (c && c->valid()) {
+            outTile = std::move(c);
+            outSd = d;
+            outSx = x >> d;
+            outSy = y >> d;
+            return true;
+        }
+    }
+    {
+        SourceShard& s = sources_->shards[shard0];
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (s.missingTreeGen != curGen) {
+            s.missingTree.clear();
+            s.missingTreeGen = curGen;
+        } else if (s.missingTree.size() > 8192) {
+            s.missingTree.clear();
+        }
+        s.missingTree.insert(key0);
+    }
+    if (outWasNewMiss) *outWasNewMiss = true;
+    outTile = nullptr;
+    return false;
 }
 
 TerrainTiles::Tile TerrainTiles::fromAncestor(unsigned x, unsigned y) const {
@@ -306,8 +357,21 @@ TerrainTiles::Tile TerrainTiles::load(unsigned x, unsigned y) const {
             const std::uint64_t srcKey = (static_cast<std::uint64_t>(options_.zoom) << 48) | (static_cast<std::uint64_t>(x) << 24) | y;
             const std::size_t shardIdx =
                 static_cast<std::size_t>((srcKey ^ (srcKey >> 11) ^ (srcKey >> 24) ^ (srcKey >> 48)) & (Sources::kShards - 1));
-            std::lock_guard<std::mutex> lock(sources_->shards[shardIdx].mutex);
-            sources_->shards[shardIdx].missing.erase(srcKey);
+            {
+                SourceShard& sh = sources_->shards[shardIdx];
+                std::lock_guard<std::mutex> lock(sh.mutex);
+                sh.missing.erase(srcKey);
+                sh.missingTree.erase(srcKey);
+                if (options_.meshDimension == 0 && sh.decoded.find(srcKey) == sh.decoded.end()) {
+                    sh.lru.push_front(srcKey);
+                    sh.decoded.emplace(srcKey, std::make_pair(decoded, sh.lru.begin()));
+                    while (sh.decoded.size() > sh.capacity) {
+                        sh.decoded.erase(sh.lru.back());
+                        sh.lru.pop_back();
+                    }
+                }
+            }
+            diskWriteGen_.fetch_add(1, std::memory_order_release);
         }
     }
     return decoded;
@@ -380,48 +444,61 @@ double TerrainTiles::pointHeightAboveEllipsoidM(double latitudeRad, double longi
                    ? core::RunwayCatalog::global().flattenHeightM(latitudeRad, longitudeRad, rawH, false)
                    : rawH;
     };
-    // 1. Check in-memory LRU tile cache first (populated by prefetch & async loaders)
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (auto it = cache_.find(Key{x, y}); it != cache_.end() && it->second.first && it->second.first->valid()) {
-            return finish(sample(*it->second.first, tx, ty, centres));
-        }
-    }
-    // 2. Sharded on-disk source lookup (64 independent shards, 2048-tile LRU): avoids global cache_ lock contention!
-    if (const Tile own = source(options_.zoom, x, y)) {
-        return own->valid() ? finish(sample(*own, tx, ty, centres)) : 0.0;
-    }
-    // 3. In online mode, never block live simulation / flight-plan validation on synchronous HTTPS;
-    //    enqueue a bounded background fetch so subsequent steps seamlessly receive full zoom-15 DEM.
-    if (!options_.offline && !stopLoaders_.load()) {
-        bool wake = false;
-        {
-            std::lock_guard<std::mutex> lock(queueMutex_);
-            const std::uint64_t id = (static_cast<std::uint64_t>(x) << 32) | y;
-            if (queue_.size() < 64u && !queued_.count(id)) {
-                queued_.insert(id);
-                queue_.push_back(Key{x, y});
-                wake = true;
+    // 1. Thread-local 1-tile hot cache: JSBSim steps and seeker loops query the same tile hundreds of times/s
+    //    with zero cross-thread lock contention. Invalidated immediately if a background download lands.
+    const std::uint64_t curGen = diskWriteGen_.load(std::memory_order_acquire);
+    struct TlsPointTile {
+        std::uint64_t instanceId = 0;
+        std::uint64_t gen = 0;
+        unsigned x = ~0u, y = ~0u;
+        unsigned sd = 0;
+        Tile tile;
+        bool valid = false;
+    };
+    thread_local TlsPointTile tls;
+    Tile resolved;
+    unsigned sd = 0, sx = 0, sy = 0;
+    bool hit = false;
+    if (tls.valid && tls.instanceId == instanceId_ && tls.gen == curGen && tls.x == x && tls.y == y) {
+        resolved = tls.tile;
+        sd = tls.sd;
+        hit = static_cast<bool>(resolved);
+    } else {
+        bool wasNewMiss = false;
+        hit = resolveSource(x, y, resolved, sd, sx, sy, &wasNewMiss);
+        tls.instanceId = instanceId_;
+        tls.gen = curGen;
+        tls.x = x;
+        tls.y = y;
+        tls.sd = sd;
+        tls.tile = resolved;
+        tls.valid = true;
+        // In online mode, never block live simulation on synchronous HTTPS; enqueue background fetch on new miss.
+        if (!hit && wasNewMiss && !options_.offline && !stopLoaders_.load()) {
+            bool wake = false;
+            {
+                std::lock_guard<std::mutex> lock(queueMutex_);
+                const std::uint64_t id = (static_cast<std::uint64_t>(x) << 32) | y;
+                if (queue_.size() < 64u && !queued_.count(id)) {
+                    queued_.insert(id);
+                    queue_.push_back(Key{x, y});
+                    wake = true;
+                }
+            }
+            if (wake) {
+                ensureLoaders();
+                queueCv_.notify_one();
             }
         }
-        if (wake) {
-            ensureLoaders();
-            queueCv_.notify_one();
-        }
     }
-    // 4. Nearest cached ancestor on disk (or 0.0 sea level until background download lands)
-    for (unsigned d = 1; d <= options_.zoom; ++d) {
-        const Tile src = source(options_.zoom - d, x >> d, y >> d);
-        if (!src) continue;
-        if (!src->valid()) return 0.0;
-        const unsigned mask = (1u << d) - 1u, qx = x & mask, qy = y & mask;
-        const double share = 1.0 / static_cast<double>(1u << d);
-        const double rawH = bilinear(src->size, tx, ty, centres, [&](std::uint32_t i, std::uint32_t j) {
-            return static_cast<double>(ancestorTexel(*src, qx, qy, share, i, j));
-        });
-        return finish(rawH);
-    }
-    return 0.0;
+    if (!hit || !resolved || !resolved->valid()) return finish(0.0);
+    if (sd == 0) return finish(sample(*resolved, tx, ty, centres));
+    const unsigned mask = (1u << sd) - 1u, qx = x & mask, qy = y & mask;
+    const double share = 1.0 / static_cast<double>(1u << sd);
+    const double rawH = bilinear(resolved->size, tx, ty, centres, [&](std::uint32_t i, std::uint32_t j) {
+        return static_cast<double>(ancestorTexel(*resolved, qx, qy, share, i, j));
+    });
+    return finish(rawH);
 }
 
 double TerrainTiles::heightAboveEllipsoidM(double latitudeRad, double longitudeRad) const {
@@ -609,28 +686,14 @@ void TerrainTiles::profile(double lat0, double lon0, double lat1, double lon1, i
             return;
         }
         if (!(t && (x >> sd) == sx && (y >> sd) == sy)) { // (left the source tile: the deepest one holding this point)
-            t = nullptr;
-            // Fast path: check in-memory LRU tile cache first (populated by prefetch & async loaders)
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (auto it = cache_.find(Key{x, y}); it != cache_.end() && it->second.first && it->second.first->valid()) {
-                    t = it->second.first;
-                    sd = 0;
-                    sx = x;
-                    sy = y;
-                }
-            }
-            for (unsigned d = 0; d <= z && !t; ++d) {
-                Tile c = source(z - d, x >> d, y >> d);
-                if (c && c->valid()) t = std::move(c), sd = d, sx = x >> d, sy = y >> d;
-            }
-            if (!t) {
+            bool wasNewMiss = false;
+            if (resolveSource(x, y, t, sd, sx, sy, &wasNewMiss)) {
+                missValid = false;
+            } else {
                 missValid = true;
                 missX = x;
                 missY = y;
-                enqueueOnlineMiss(x, y);
-            } else {
-                missValid = false;
+                if (wasNewMiss) enqueueOnlineMiss(x, y);
             }
         }
         if (!t) {

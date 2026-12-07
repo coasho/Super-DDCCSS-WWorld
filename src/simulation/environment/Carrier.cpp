@@ -461,6 +461,7 @@ CarrierId CarrierFleet::addCarrier(const CarrierSpec& spec) {
     evaluateStateAt(e, 0.0, env_);
     const CarrierId id = e.state.id;
     carriers_.push_back(std::move(e));
+    carrierCount_.store(carriers_.size(), std::memory_order_release);
     return id;
 }
 
@@ -470,12 +471,14 @@ bool CarrierFleet::removeCarrier(CarrierId id) {
                                  [id](const Entry& e) { return e.state.id == id; });
     if (it == carriers_.end()) return false;
     carriers_.erase(it);
+    carrierCount_.store(carriers_.size(), std::memory_order_release);
     return true;
 }
 
 void CarrierFleet::clear() {
     std::lock_guard<std::mutex> lock(mutex_);
     carriers_.clear();
+    carrierCount_.store(0u, std::memory_order_release);
 }
 
 void CarrierFleet::step(double dt) {
@@ -572,11 +575,11 @@ void CarrierFleet::setEnvironment(double windDirectionDeg, double windSpeedMs, d
 }
 
 std::size_t CarrierFleet::carrierCount() const noexcept {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return carriers_.size();
+    return carrierCount_.load(std::memory_order_acquire);
 }
 
 bool CarrierFleet::carrierState(CarrierId id, CarrierState& out) const noexcept {
+    if (carrierCount_.load(std::memory_order_acquire) == 0u) return false;
     std::lock_guard<std::mutex> lock(mutex_);
     for (const Entry& e : carriers_) {
         if (e.state.id == id) {
@@ -588,6 +591,7 @@ bool CarrierFleet::carrierState(CarrierId id, CarrierState& out) const noexcept 
 }
 
 bool CarrierFleet::primaryCarrierState(CarrierState& out) const noexcept {
+    if (carrierCount_.load(std::memory_order_acquire) == 0u) return false;
     std::lock_guard<std::mutex> lock(mutex_);
     if (carriers_.empty()) return false;
     out = carriers_.front().state;
@@ -596,6 +600,7 @@ bool CarrierFleet::primaryCarrierState(CarrierState& out) const noexcept {
 
 bool CarrierFleet::nearestCarrierState(const double posEcef[3], double latRad, double lonRad,
                                        CarrierState& out) const noexcept {
+    if (carrierCount_.load(std::memory_order_acquire) == 0u) return false;
     std::lock_guard<std::mutex> lock(mutex_);
     if (carriers_.empty()) return false;
     if (carriers_.size() == 1u) {
@@ -634,6 +639,10 @@ bool CarrierFleet::nearestCarrierState(const double posEcef[3], double latRad, d
 
 bool CarrierFleet::sampleDeckContact(double latRad, double lonRad, double altMslM,
                                      DeckContactSample& out) const noexcept {
+    if (carrierCount_.load(std::memory_order_acquire) == 0u) {
+        out = DeckContactSample{};
+        return false;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     for (const Entry& e : carriers_) {
         DeckContactSample s = carrier_math::sampleDeckContactGeodetic(e.state, latRad, lonRad, altMslM);
@@ -652,6 +661,7 @@ bool CarrierFleet::sampleDeckContactEcef(const double /*posEcef*/[3], double lat
 }
 
 bool CarrierFleet::deckElevationAt(double latRad, double lonRad, double& deckMslOut) const noexcept {
+    if (carrierCount_.load(std::memory_order_acquire) == 0u) return false;
     std::lock_guard<std::mutex> lock(mutex_);
     for (const Entry& e : carriers_) {
         const DeckContactSample s = carrier_math::sampleDeckContactGeodetic(
