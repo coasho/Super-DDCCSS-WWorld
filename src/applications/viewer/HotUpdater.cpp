@@ -1,0 +1,804 @@
+#include "applications/viewer/HotUpdater.h"
+
+#include "foundation/core/Json.h"
+#include "foundation/core/Log.h"
+#include "foundation/platform/Http.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <vector>
+
+#ifdef _WIN32
+#    ifndef WIN32_LEAN_AND_MEAN
+#        define WIN32_LEAN_AND_MEAN
+#    endif
+#    include <windows.h>
+#endif
+
+namespace fsim::app {
+
+namespace {
+
+// =============================================================================
+// Pure C++17 RFC 6234 SHA-256 (zero external runtime dependencies)
+// =============================================================================
+
+struct Sha256 {
+    static constexpr std::array<std::uint32_t, 64> K = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
+    };
+
+    std::uint32_t state[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
+    };
+    std::uint64_t bitLen = 0;
+    std::uint8_t buf[64] = {};
+    std::size_t bufLen = 0;
+
+    static constexpr std::uint32_t rotr(std::uint32_t x, unsigned n) noexcept {
+        return (x >> n) | (x << (32u - n));
+    }
+
+    void transform(const std::uint8_t block[64]) noexcept {
+        std::uint32_t w[64];
+        for (int i = 0; i < 16; ++i) {
+            w[i] = (static_cast<std::uint32_t>(block[i * 4]) << 24) |
+                   (static_cast<std::uint32_t>(block[i * 4 + 1]) << 16) |
+                   (static_cast<std::uint32_t>(block[i * 4 + 2]) << 8) |
+                   static_cast<std::uint32_t>(block[i * 4 + 3]);
+        }
+        for (int i = 16; i < 64; ++i) {
+            const std::uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            const std::uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        std::uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+        std::uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
+        for (int i = 0; i < 64; ++i) {
+            const std::uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+            const std::uint32_t ch = (e & f) ^ ((~e) & g);
+            const std::uint32_t temp1 = h + S1 + ch + K[static_cast<std::size_t>(i)] + w[i];
+            const std::uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+            const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            const std::uint32_t temp2 = S0 + maj;
+            h = g; g = f; f = e; e = d + temp1;
+            d = c; c = b; b = a; a = temp1 + temp2;
+        }
+        state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+        state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+    }
+
+    void update(const std::uint8_t* data, std::size_t len) noexcept {
+        for (std::size_t i = 0; i < len; ++i) {
+            buf[bufLen++] = data[i];
+            if (bufLen == 64) {
+                transform(buf);
+                bitLen += 512;
+                bufLen = 0;
+            }
+        }
+    }
+
+    std::string finalHex() noexcept {
+        bitLen += static_cast<std::uint64_t>(bufLen) * 8u;
+        buf[bufLen++] = 0x80u;
+        if (bufLen > 56) {
+            while (bufLen < 64) buf[bufLen++] = 0;
+            transform(buf);
+            bufLen = 0;
+        }
+        while (bufLen < 56) buf[bufLen++] = 0;
+        for (int i = 7; i >= 0; --i) {
+            buf[56 + (7 - i)] = static_cast<std::uint8_t>((bitLen >> (i * 8)) & 0xFFu);
+        }
+        transform(buf);
+
+        static constexpr char kHex[] = "0123456789ABCDEF";
+        std::string out(64, '0');
+        for (int i = 0; i < 8; ++i) {
+            for (int j = 0; j < 8; ++j) {
+                out[static_cast<std::size_t>(i * 8 + j)] = kHex[(state[i] >> ((7 - j) * 4)) & 0xFu];
+            }
+        }
+        return out;
+    }
+};
+
+std::string toUpperAscii(std::string s) {
+    for (char& ch : s) {
+        ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    }
+    return s;
+}
+
+bool readFileText(const std::filesystem::path& p, std::string& out) {
+    std::ifstream in(p, std::ios::binary);
+    if (!in) return false;
+    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return true;
+}
+
+#ifdef _WIN32
+std::string quotePsSingle(const std::string& s) {
+    std::string out = "'";
+    for (char c : s) {
+        if (c == '\'') out += "''";
+        else out.push_back(c);
+    }
+    out += "'";
+    return out;
+}
+
+bool runHiddenProcess(const std::wstring& cmdLine, DWORD timeoutMs, DWORD* exitCodeOut, std::string* error) {
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    std::wstring mutableCmd = cmdLine;
+    if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        if (error) *error = "CreateProcessW failed (" + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+    const DWORD waitRes = WaitForSingleObject(pi.hProcess, timeoutMs);
+    DWORD code = 1;
+    if (waitRes == WAIT_OBJECT_0) {
+        GetExitCodeProcess(pi.hProcess, &code);
+    } else {
+        TerminateProcess(pi.hProcess, 1);
+        if (error) *error = "extraction process timed out";
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (exitCodeOut) *exitCodeOut = code;
+    return waitRes == WAIT_OBJECT_0 && code == 0;
+}
+
+bool extractZipSafely(const std::filesystem::path& zipPath,
+                      const std::filesystem::path& destDir,
+                      const std::filesystem::path& pythonExe,
+                      std::string* error) {
+    std::error_code ec;
+    std::filesystem::remove_all(destDir, ec);
+    std::filesystem::create_directories(destDir, ec);
+
+    // Prefer bundled portable Python zipfile with strict Zip-Slip traversal checks.
+    if (!pythonExe.empty() && std::filesystem::is_regular_file(pythonExe, ec)) {
+        const auto pyHelper = destDir.parent_path() / "extract_stage.py";
+        {
+            std::ofstream f(pyHelper, std::ios::binary | std::ios::trunc);
+            f << "import sys, zipfile\n"
+                 "from pathlib import Path\n"
+                 "zf_path = Path(sys.argv[1]).resolve()\n"
+                 "out_dir = Path(sys.argv[2]).resolve()\n"
+                 "with zipfile.ZipFile(zf_path, 'r') as zf:\n"
+                 "    for info in zf.infolist():\n"
+                 "        name = info.filename.replace('\\\\', '/')\n"
+                 "        if not name or name.startswith('/') or '..' in Path(name).parts:\n"
+                 "            raise RuntimeError(f'unsafe zip entry: {name}')\n"
+                 "        target = (out_dir / name).resolve()\n"
+                 "        if target != out_dir and out_dir not in target.parents:\n"
+                 "            raise RuntimeError(f'zip-slip blocked: {name}')\n"
+                 "    zf.extractall(out_dir)\n";
+        }
+        const std::wstring cmd =
+            L"\"" + pythonExe.wstring() + L"\" \"" + pyHelper.wstring() + L"\" \"" +
+            zipPath.wstring() + L"\" \"" + destDir.wstring() + L"\"";
+        DWORD code = 0;
+        const bool ok = runHiddenProcess(cmd, 180000, &code, error);
+        std::filesystem::remove(pyHelper, ec);
+        if (ok) return true;
+        if (error && error->empty()) *error = "python unzip exited with " + std::to_string(code);
+        return false;
+    }
+
+    // Fallback: PowerShell + .NET ZipFile with Zip-Slip path containment check.
+    const auto psHelper = destDir.parent_path() / "extract_stage.ps1";
+    {
+        std::ofstream f(psHelper, std::ios::binary | std::ios::trunc);
+        f << "\xEF\xBB\xBF"
+          << "$ErrorActionPreference = 'Stop'\n"
+          << "Add-Type -AssemblyName System.IO.Compression.FileSystem\n"
+          << "$zipPath = " << quotePsSingle(zipPath.string()) << "\n"
+          << "$dest = [System.IO.Path]::GetFullPath(" << quotePsSingle(destDir.string()) << ")\n"
+          << "$zf = [System.IO.Compression.ZipFile]::OpenRead($zipPath)\n"
+          << "try {\n"
+          << "  foreach ($e in $zf.Entries) {\n"
+          << "    $full = [System.IO.Path]::GetFullPath((Join-Path $dest $e.FullName))\n"
+          << "    if (-not $full.StartsWith($dest, [System.StringComparison]::OrdinalIgnoreCase)) { throw ('unsafe zip path: ' + $e.FullName) }\n"
+          << "    if ($e.FullName.EndsWith('/') -or $e.FullName.EndsWith('\\\\')) { New-Item -ItemType Directory -Path $full -Force | Out-Null; continue }\n"
+          << "    $parent = Split-Path -Parent $full\n"
+          << "    if ($parent) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }\n"
+          << "    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, $full, $true)\n"
+          << "  }\n"
+          << "} finally { $zf.Dispose() }\n";
+    }
+    const std::wstring cmd =
+        L"powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + psHelper.wstring() + L"\"";
+    DWORD code = 0;
+    const bool ok = runHiddenProcess(cmd, 180000, &code, error);
+    std::filesystem::remove(psHelper, ec);
+    if (!ok && error && error->empty()) *error = "powershell unzip exited with " + std::to_string(code);
+    return ok;
+}
+#endif
+
+std::filesystem::path unwrapExtractedRoot(const std::filesystem::path& extractedDir) {
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(extractedDir / "config" / "version.json", ec) ||
+        std::filesystem::is_directory(extractedDir / "bin", ec)) {
+        return extractedDir;
+    }
+    std::vector<std::filesystem::path> entries;
+    for (const auto& entry : std::filesystem::directory_iterator(extractedDir, ec)) {
+        entries.push_back(entry.path());
+    }
+    if (entries.size() == 1 && std::filesystem::is_directory(entries[0], ec)) {
+        if (std::filesystem::is_regular_file(entries[0] / "config" / "version.json", ec) ||
+            std::filesystem::is_directory(entries[0] / "bin", ec)) {
+            return entries[0];
+        }
+    }
+    return extractedDir;
+}
+
+} // namespace
+
+HotUpdater::HotUpdater() = default;
+
+HotUpdater::~HotUpdater() {
+    cancelFlag_.store(true, std::memory_order_relaxed);
+    joinWorker();
+}
+
+void HotUpdater::joinWorker() {
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+}
+
+std::string HotUpdater::sha256BytesHex(const void* data, std::size_t size) {
+    Sha256 ctx;
+    if (data && size > 0) {
+        ctx.update(static_cast<const std::uint8_t*>(data), size);
+    }
+    return ctx.finalHex();
+}
+
+bool HotUpdater::sha256FileHex(const std::filesystem::path& path, std::string& hexOut, std::string* error) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        if (error) *error = "cannot open file for SHA-256: " + path.string();
+        return false;
+    }
+    Sha256 ctx;
+    std::vector<char> buf(64u * 1024u);
+    while (in) {
+        in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+        const std::streamsize got = in.gcount();
+        if (got > 0) {
+            ctx.update(reinterpret_cast<const std::uint8_t*>(buf.data()), static_cast<std::size_t>(got));
+        }
+    }
+    hexOut = ctx.finalHex();
+    return true;
+}
+
+bool HotUpdater::isRemoteNewer(std::int64_t localBuild, const std::string& localReleaseId,
+                               std::int64_t remoteBuild, const std::string& remoteReleaseId) {
+    if (remoteReleaseId.empty() && remoteBuild <= 0) return false;
+    if (remoteBuild > localBuild) return true;
+    if (remoteBuild == localBuild && !remoteReleaseId.empty() &&
+        !localReleaseId.empty() && remoteReleaseId != localReleaseId) {
+        return true;
+    }
+    return false;
+}
+
+std::string HotUpdater::resolveUrl(const std::string& manifestUrl, const std::string& relativeOrAbsPath) {
+    if (relativeOrAbsPath.rfind("https://", 0) == 0 || relativeOrAbsPath.rfind("http://", 0) == 0) {
+        return relativeOrAbsPath;
+    }
+    const std::size_t slash = manifestUrl.rfind('/');
+    std::string base = (slash == std::string::npos) ? manifestUrl : manifestUrl.substr(0, slash + 1);
+    std::string rel = relativeOrAbsPath;
+    while (!rel.empty() && rel.front() == '/') rel.erase(rel.begin());
+    return base + rel;
+}
+
+void HotUpdater::configure(const HotUpdaterConfig& cfg) {
+    std::lock_guard<std::mutex> lock(mu_);
+    cfg_ = cfg;
+    snap_.manifestUrl = cfg_.manifestUrl;
+    snap_.autoCheck = cfg_.autoCheck;
+    snap_.localVersion = cfg_.compiledVersion.empty() ? "1.0.0" : cfg_.compiledVersion;
+    loadLocalVersionLocked();
+}
+
+void HotUpdater::loadLocalVersionLocked() {
+    std::error_code ec;
+    const auto versionFile = cfg_.installRoot / "config" / "version.json";
+    const bool hasGit = std::filesystem::exists(cfg_.installRoot / ".git", ec);
+    const bool hasVersionFile = std::filesystem::is_regular_file(versionFile, ec);
+    snap_.isStandaloneInstall = hasVersionFile && !hasGit;
+
+    if (hasVersionFile) {
+        std::string txt;
+        if (readFileText(versionFile, txt)) {
+            try {
+                const auto doc = core::Json::parse(txt, versionFile.string());
+                snap_.localVersion = doc.string("version", snap_.localVersion);
+                snap_.localReleaseId = doc.string("releaseId", "");
+                snap_.localBuildNumber = static_cast<std::int64_t>(doc.number("buildNumber", 0));
+                snap_.localGitCommit = doc.string("gitCommit", "");
+                const std::string mUrl = doc.string("manifestUrl", "");
+                if (!mUrl.empty() && cfg_.manifestUrl.empty()) {
+                    cfg_.manifestUrl = mUrl;
+                    snap_.manifestUrl = mUrl;
+                }
+            } catch (const std::exception& e) {
+                LOG_WARN("updater") << "ignoring malformed version.json: " << e.what();
+            }
+        }
+    }
+
+    // Check if the previous run just finished a hot-update relaunch.
+    const auto justUpdated = cfg_.installRoot / ".update" / "just_updated.json";
+    if (std::filesystem::is_regular_file(justUpdated, ec)) {
+        std::string txt;
+        if (readFileText(justUpdated, txt)) {
+            try {
+                const auto doc = core::Json::parse(txt, justUpdated.string());
+                const std::string toVer = doc.string("toVersion", snap_.localVersion);
+                const std::string fromVer = doc.string("fromVersion", "");
+                if (!fromVer.empty()) {
+                    snap_.justUpdatedBanner = "已热更新至 v" + toVer + "（原 v" + fromVer + "）";
+                } else {
+                    snap_.justUpdatedBanner = "已热更新至 v" + toVer;
+                }
+            } catch (...) {
+                snap_.justUpdatedBanner = "热更新已完成";
+            }
+        }
+        std::filesystem::remove(justUpdated, ec);
+    }
+}
+
+void HotUpdater::checkForUpdatesAsync(bool isAuto) {
+    if (busy_.exchange(true, std::memory_order_acq_rel)) return;
+    joinWorker();
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        snap_.state = HotUpdateState::Checking;
+        snap_.errorMessage.clear();
+        snap_.statusMessage = isAuto ? "启动自动检查更新..." : "正在检查新版本...";
+    }
+    worker_ = std::thread([this, isAuto]() { checkWorker(isAuto); });
+}
+
+void HotUpdater::checkWorker(bool isAuto) {
+    std::string url;
+    std::int64_t localBuild = 0;
+    std::string localReleaseId;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        url = cfg_.manifestUrl;
+        localBuild = snap_.localBuildNumber;
+        localReleaseId = snap_.localReleaseId;
+    }
+
+    if (isAuto) {
+        // Brief startup delay so Vulkan/ImGui finishes first frame cleanly before network I/O.
+        for (int i = 0; i < 12; ++i) {
+            if (cancelFlag_.load(std::memory_order_relaxed)) {
+                busy_.store(false, std::memory_order_release);
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    }
+
+    std::vector<std::uint8_t> body;
+    std::string err;
+    if (!platform::httpGet(url, body, &err, 10000)) {
+        std::lock_guard<std::mutex> lock(mu_);
+        snap_.state = HotUpdateState::Error;
+        snap_.errorMessage = "检查更新失败: " + err;
+        snap_.statusMessage = "无法连接更新服务器";
+        LOG_WARN("updater") << "update check failed (" << url << "): " << err;
+        busy_.store(false, std::memory_order_release);
+        return;
+    }
+
+    try {
+        const std::string text(reinterpret_cast<const char*>(body.data()), body.size());
+        const auto doc = core::Json::parse(text, "manifest.json");
+        const auto& releases = doc.child("releases");
+        const auto* arr = releases.isArray() ? &releases.asArray() : nullptr;
+        if (!arr || arr->empty()) {
+            std::lock_guard<std::mutex> lock(mu_);
+            snap_.state = HotUpdateState::UpToDate;
+            snap_.statusMessage = "服务端暂无已发布版本";
+            busy_.store(false, std::memory_order_release);
+            return;
+        }
+
+        const std::string latestId = doc.string("latestReleaseId", "");
+        const core::Json* latest = &(*arr)[0];
+        if (!latestId.empty()) {
+            for (const auto& item : *arr) {
+                if (item.string("releaseId", "") == latestId) {
+                    latest = &item;
+                    break;
+                }
+            }
+        }
+
+        const std::string rVer = latest->string("version", "0.0.0");
+        const std::string rId = latest->string("releaseId", "");
+        const std::int64_t rBuild = static_cast<std::int64_t>(latest->number("buildNumber", 0));
+        const std::string rCommit = latest->string("gitCommit", "");
+        const std::string rPub = latest->string("publishedAtUtc", "");
+        const std::string rNotes = latest->string("notes", "");
+        const std::int64_t minHotpatchBuild = static_cast<std::int64_t>(latest->number("minHotpatchBuild", 0));
+
+        const auto& hotObj = latest->child("hotpatch");
+        const auto& fullObj = latest->child("full");
+        const bool hasHot = hotObj.isObject() && !hotObj.string("path", "").empty();
+        const bool hasFull = fullObj.isObject() && !fullObj.string("path", "").empty();
+        const bool useHot = hasHot && (localBuild > 0 && localBuild >= minHotpatchBuild);
+        const core::Json& chosen = useHot ? hotObj : (hasFull ? fullObj : hotObj);
+
+        const std::string pkgPath = chosen.string("path", "");
+        const std::string pkgSha = toUpperAscii(chosen.string("sha256", ""));
+        const std::uint64_t pkgBytes = static_cast<std::uint64_t>(std::max(0.0, chosen.number("bytes", 0.0)));
+        const std::string pkgUrl = pkgPath.empty() ? std::string() : resolveUrl(url, pkgPath);
+
+        const bool newer = isRemoteNewer(localBuild, localReleaseId, rBuild, rId);
+
+        std::lock_guard<std::mutex> lock(mu_);
+        snap_.remoteVersion = rVer;
+        snap_.remoteReleaseId = rId;
+        snap_.remoteBuildNumber = rBuild;
+        snap_.remoteGitCommit = rCommit;
+        snap_.remotePublishedAtUtc = rPub;
+        snap_.remoteNotes = rNotes;
+        snap_.usingHotpatch = useHot;
+        snap_.packageBytes = pkgBytes;
+        snap_.packageSha256 = pkgSha;
+        snap_.packageUrl = pkgUrl;
+        snap_.errorMessage.clear();
+
+        if (newer && !pkgUrl.empty()) {
+            snap_.state = HotUpdateState::UpdateAvailable;
+            snap_.statusMessage = "发现新版本 v" + rVer;
+            LOG_INFO("updater") << "update available: local=" << snap_.localVersion << " (" << localBuild
+                                << ") -> remote=" << rVer << " (" << rBuild << ", "
+                                << (useHot ? "hotpatch" : "full") << ", " << pkgBytes << " B)";
+        } else {
+            snap_.state = HotUpdateState::UpToDate;
+            snap_.statusMessage = "当前已是最新版本";
+            LOG_INFO("updater") << "up to date: v" << snap_.localVersion << " (" << snap_.localReleaseId << ")";
+        }
+    } catch (const std::exception& e) {
+        std::lock_guard<std::mutex> lock(mu_);
+        snap_.state = HotUpdateState::Error;
+        snap_.errorMessage = std::string("解析版本清单失败: ") + e.what();
+        snap_.statusMessage = "版本清单格式错误";
+        LOG_WARN("updater") << "manifest parse failed: " << e.what();
+    }
+
+    busy_.store(false, std::memory_order_release);
+}
+
+bool HotUpdater::startDownloadAndStageAsync() {
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (snap_.packageUrl.empty() || !snap_.isStandaloneInstall) {
+            snap_.errorMessage = snap_.isStandaloneInstall
+                ? "无可用更新包地址"
+                : "当前为源码开发构建，请通过独立安装包使用热更新";
+            return false;
+        }
+    }
+    if (busy_.exchange(true, std::memory_order_acq_rel)) return false;
+    joinWorker();
+    cancelFlag_.store(false, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        snap_.state = HotUpdateState::Downloading;
+        snap_.downloadedBytes = 0;
+        snap_.totalBytes = snap_.packageBytes;
+        snap_.speedBytesPerSec = 0.0;
+        snap_.errorMessage.clear();
+        snap_.statusMessage = snap_.usingHotpatch ? "正在下载增量热更新包..." : "正在下载完整更新包...";
+    }
+    worker_ = std::thread([this]() { downloadWorker(); });
+    return true;
+}
+
+void HotUpdater::cancelDownload() {
+    cancelFlag_.store(true, std::memory_order_relaxed);
+}
+
+void HotUpdater::downloadWorker() {
+    std::string pkgUrl, expectedSha, releaseId;
+    std::filesystem::path installRoot, pythonExe;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        pkgUrl = snap_.packageUrl;
+        expectedSha = snap_.packageSha256;
+        releaseId = snap_.remoteReleaseId.empty() ? "latest" : snap_.remoteReleaseId;
+        installRoot = cfg_.installRoot;
+        pythonExe = cfg_.pythonExecutable;
+    }
+
+    const auto stagingDir = installRoot / ".update" / "staging";
+    const auto zipDest = stagingDir / (releaseId + ".zip");
+    const auto extractDir = stagingDir / "extracted";
+
+    const auto tStart = std::chrono::steady_clock::now();
+    std::string err;
+    const bool dlOk = platform::httpDownloadToFile(
+        pkgUrl,
+        zipDest,
+        [&](std::uint64_t got, std::uint64_t total) {
+            const double sec = std::max(0.05, std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count());
+            std::lock_guard<std::mutex> lock(mu_);
+            snap_.downloadedBytes = got;
+            if (total > 0) snap_.totalBytes = total;
+            snap_.speedBytesPerSec = static_cast<double>(got) / sec;
+        },
+        &cancelFlag_,
+        &err,
+        15000,
+        45000);
+
+    if (!dlOk) {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (cancelFlag_.load(std::memory_order_relaxed)) {
+            snap_.state = HotUpdateState::UpdateAvailable;
+            snap_.statusMessage = "已取消下载";
+            snap_.errorMessage.clear();
+        } else {
+            snap_.state = HotUpdateState::Error;
+            snap_.statusMessage = "下载更新包失败";
+            snap_.errorMessage = err;
+            LOG_ERROR("updater") << "download failed (" << pkgUrl << "): " << err;
+        }
+        busy_.store(false, std::memory_order_release);
+        return;
+    }
+
+    // Strict SHA-256 verification before touching anything
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        snap_.state = HotUpdateState::Verifying;
+        snap_.statusMessage = "正在校验 SHA-256 完整性...";
+    }
+    std::string actualSha;
+    if (!sha256FileHex(zipDest, actualSha, &err)) {
+        std::lock_guard<std::mutex> lock(mu_);
+        snap_.state = HotUpdateState::Error;
+        snap_.statusMessage = "校验失败";
+        snap_.errorMessage = err;
+        busy_.store(false, std::memory_order_release);
+        return;
+    }
+    if (!expectedSha.empty() && toUpperAscii(actualSha) != toUpperAscii(expectedSha)) {
+        std::error_code ec;
+        std::filesystem::remove(zipDest, ec);
+        std::lock_guard<std::mutex> lock(mu_);
+        snap_.state = HotUpdateState::Error;
+        snap_.statusMessage = "SHA-256 校验不匹配，已中止更新";
+        snap_.errorMessage = "expected " + expectedSha.substr(0, 16) + "... got " + actualSha.substr(0, 16) + "...";
+        LOG_ERROR("updater") << "SHA-256 mismatch! expected=" << expectedSha << " actual=" << actualSha;
+        busy_.store(false, std::memory_order_release);
+        return;
+    }
+
+    // Extract safely to staging
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        snap_.state = HotUpdateState::Extracting;
+        snap_.statusMessage = "正在安全解压更新包...";
+    }
+#ifdef _WIN32
+    if (!extractZipSafely(zipDest, extractDir, pythonExe, &err)) {
+        std::lock_guard<std::mutex> lock(mu_);
+        snap_.state = HotUpdateState::Error;
+        snap_.statusMessage = "解压更新包失败";
+        snap_.errorMessage = err;
+        LOG_ERROR("updater") << "extract failed: " << err;
+        busy_.store(false, std::memory_order_release);
+        return;
+    }
+#else
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        snap_.state = HotUpdateState::Error;
+        snap_.statusMessage = "仅支持 Windows 热更新";
+        busy_.store(false, std::memory_order_release);
+        return;
+    }
+#endif
+
+    const auto payloadRoot = unwrapExtractedRoot(extractDir);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(payloadRoot / "config" / "version.json", ec)) {
+        std::lock_guard<std::mutex> lock(mu_);
+        snap_.state = HotUpdateState::Error;
+        snap_.statusMessage = "更新包缺少 version.json，已拒绝应用";
+        snap_.errorMessage = "invalid package layout";
+        busy_.store(false, std::memory_order_release);
+        return;
+    }
+
+    // Delete zip archive now that extracted tree is verified to save disk space
+    std::filesystem::remove(zipDest, ec);
+
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        stagedExtractedRoot_ = payloadRoot;
+        snap_.state = HotUpdateState::ReadyToApply;
+        snap_.statusMessage = "更新包校验就绪，点击重启并应用更新";
+        snap_.errorMessage.clear();
+    }
+    LOG_INFO("updater") << "update staged & verified at " << payloadRoot.string();
+    busy_.store(false, std::memory_order_release);
+}
+
+bool HotUpdater::launchApplyScript(std::uint32_t currentPid, bool relaunchViewer, std::string* error) {
+#ifdef _WIN32
+    std::filesystem::path installRoot, stageRoot;
+    std::string fromVer, toVer, toRelId;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (snap_.state != HotUpdateState::ReadyToApply || stagedExtractedRoot_.empty()) {
+            if (error) *error = "no verified update is staged";
+            return false;
+        }
+        installRoot = cfg_.installRoot;
+        stageRoot = stagedExtractedRoot_;
+        fromVer = snap_.localVersion;
+        toVer = snap_.remoteVersion;
+        toRelId = snap_.remoteReleaseId;
+        snap_.state = HotUpdateState::Applying;
+        snap_.statusMessage = "正在应用更新并重启...";
+    }
+
+    std::error_code ec;
+    const auto tempDir = std::filesystem::temp_directory_path(ec);
+    const auto scriptPath = tempDir / ("fsim_apply_update_" + std::to_string(currentPid) + ".ps1");
+
+    {
+        std::ofstream f(scriptPath, std::ios::binary | std::ios::trunc);
+        if (!f) {
+            if (error) *error = "cannot create applier script: " + scriptPath.string();
+            return false;
+        }
+        // UTF-8 BOM so Windows PowerShell 5.1 handles non-ASCII install paths cleanly.
+        f << "\xEF\xBB\xBF"
+          << "$ErrorActionPreference = 'Stop'\n"
+          << "$ViewerPid = " << currentPid << "\n"
+          << "$InstallRoot = [System.IO.Path]::GetFullPath(" << quotePsSingle(installRoot.string()) << ")\n"
+          << "$StageRoot = [System.IO.Path]::GetFullPath(" << quotePsSingle(stageRoot.string()) << ")\n"
+          << "$BackupRoot = Join-Path $InstallRoot '.update\\backup'\n"
+          << "$LogFile = Join-Path $InstallRoot '.update\\last_update.log'\n"
+          << "$FromVer = " << quotePsSingle(fromVer) << "\n"
+          << "$ToVer = " << quotePsSingle(toVer) << "\n"
+          << "$ToRelId = " << quotePsSingle(toRelId) << "\n"
+          << "$Relaunch = " << (relaunchViewer ? "$true" : "$false") << "\n"
+          << "New-Item -ItemType Directory -Path (Split-Path -Parent $LogFile) -Force | Out-Null\n"
+          << "function Write-Log([string]$m) { Add-Content -LiteralPath $LogFile -Value ('[' + (Get-Date -Format 's') + '] ' + $m) -Encoding UTF8 }\n"
+          << "Set-Content -LiteralPath $LogFile -Value ('[' + (Get-Date -Format 's') + '] Starting hot-update ' + $FromVer + ' -> ' + $ToVer + ' (' + $ToRelId + ')') -Encoding UTF8\n"
+          << "for ($i = 0; $i -lt 120; $i++) {\n"
+          << "  if (-not (Get-Process -Id $ViewerPid -ErrorAction SilentlyContinue)) { break }\n"
+          << "  Start-Sleep -Milliseconds 250\n"
+          << "}\n"
+          << "# Wait/clean any child python.exe still running inside $InstallRoot\n"
+          << "for ($w = 0; $w -lt 20; $w++) {\n"
+          << "  $kids = Get-CimInstance Win32_Process -Filter \"Name='python.exe' OR Name='flightsim-demo.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($InstallRoot, [System.StringComparison]::OrdinalIgnoreCase) }\n"
+          << "  if (-not $kids) { break }\n"
+          << "  if ($w -ge 8) { foreach ($k in $kids) { Stop-Process -Id $k.ProcessId -Force -ErrorAction SilentlyContinue } }\n"
+          << "  Start-Sleep -Milliseconds 250\n"
+          << "}\n"
+          << "if (Test-Path -LiteralPath $BackupRoot) { Remove-Item -LiteralPath $BackupRoot -Recurse -Force -ErrorAction SilentlyContinue }\n"
+          << "New-Item -ItemType Directory -Path $BackupRoot -Force | Out-Null\n"
+          << "$backedUp = New-Object System.Collections.Generic.List[string]\n"
+          << "try {\n"
+          << "  $files = Get-ChildItem -LiteralPath $StageRoot -Recurse -File\n"
+          << "  $prefixLen = $StageRoot.TrimEnd('\\').Length + 1\n"
+          << "  foreach ($src in $files) {\n"
+          << "    $rel = $src.FullName.Substring($prefixLen)\n"
+          << "    $relNorm = $rel.Replace('/', '\\')\n"
+          << "    # Preserve user runtime caches, recordings, logs, and existing viewer.json preferences\n"
+          << "    if ($relNorm -like 'maps\\server.arcgisonline.com\\*' -or $relNorm -like 'maps\\s3.amazonaws.com\\*' -or $relNorm -like 'logs\\*' -or $relNorm -like '.update\\*') { continue }\n"
+          << "    if ($relNorm -match '^scenarios\\\\[^\\\\]+\\\\runs\\\\') { continue }\n"
+          << "    $dst = Join-Path $InstallRoot $relNorm\n"
+          << "    if ($relNorm -ieq 'config\\viewer.json' -and (Test-Path -LiteralPath $dst)) { continue }\n"
+          << "    $dstDir = Split-Path -Parent $dst\n"
+          << "    if ($dstDir -and -not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Path $dstDir -Force | Out-Null }\n"
+          << "    if (Test-Path -LiteralPath $dst) {\n"
+          << "      $bak = Join-Path $BackupRoot $relNorm\n"
+          << "      $bakDir = Split-Path -Parent $bak\n"
+          << "      if ($bakDir) { New-Item -ItemType Directory -Path $bakDir -Force | Out-Null }\n"
+          << "      Copy-Item -LiteralPath $dst -Destination $bak -Force\n"
+          << "      $backedUp.Add($relNorm)\n"
+          << "    }\n"
+          << "    $copied = $false\n"
+          << "    for ($try = 0; $try -lt 16; $try++) {\n"
+          << "      try { Copy-Item -LiteralPath $src.FullName -Destination $dst -Force; $copied = $true; break }\n"
+          << "      catch { Start-Sleep -Milliseconds 250 }\n"
+          << "    }\n"
+          << "    if (-not $copied) { throw ('Failed to overwrite locked file: ' + $relNorm) }\n"
+          << "  }\n"
+          << "  $flag = @{ fromVersion = $FromVer; toVersion = $ToVer; toReleaseId = $ToRelId; updatedAtUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } | ConvertTo-Json\n"
+          << "  Set-Content -LiteralPath (Join-Path $InstallRoot '.update\\just_updated.json') -Value $flag -Encoding UTF8\n"
+          << "  Remove-Item -LiteralPath (Join-Path $InstallRoot '.update\\staging') -Recurse -Force -ErrorAction SilentlyContinue\n"
+          << "  Remove-Item -LiteralPath $BackupRoot -Recurse -Force -ErrorAction SilentlyContinue\n"
+          << "  Write-Log ('SUCCESS: applied ' + $files.Count + ' files')\n"
+          << "} catch {\n"
+          << "  Write-Log ('ERROR: ' + $_.Exception.Message + ' - rolling back ' + $backedUp.Count + ' files')\n"
+          << "  foreach ($relNorm in $backedUp) {\n"
+          << "    $bak = Join-Path $BackupRoot $relNorm\n"
+          << "    $dst = Join-Path $InstallRoot $relNorm\n"
+          << "    if (Test-Path -LiteralPath $bak) { Copy-Item -LiteralPath $bak -Destination $dst -Force -ErrorAction SilentlyContinue }\n"
+          << "  }\n"
+          << "  exit 1\n"
+          << "}\n"
+          << "if ($Relaunch) {\n"
+          << "  $exe = Join-Path $InstallRoot 'bin\\flightsim-viewer.exe'\n"
+          << "  if (Test-Path -LiteralPath $exe) {\n"
+          << "    Start-Process -FilePath $exe -WorkingDirectory $InstallRoot\n"
+          << "  }\n"
+          << "}\n"
+          << "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\n";
+    }
+
+    std::wstring cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" +
+                       scriptPath.wstring() + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
+                        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+                        nullptr, nullptr, &si, &pi)) {
+        if (error) *error = "failed to launch applier (" + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    LOG_INFO("updater") << "detached applier spawned: " << scriptPath.string();
+    return true;
+#else
+    (void)currentPid;
+    (void)relaunchViewer;
+    if (error) *error = "hot-update apply is only implemented on Windows";
+    return false;
+#endif
+}
+
+HotUpdateSnapshot HotUpdater::snapshot() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return snap_;
+}
+
+} // namespace fsim::app

@@ -1152,7 +1152,8 @@ const char* ScenarioHubGui::productGlyphSeedText() noexcept {
            "实时运行事件流空空弹空面弹航弹副油箱挂点待发在架已离架离架全机质量留空质心主旋翼总推力起落架放下收起收放接地襟翼减速板"
            "机身正常坠毁发散角速率航炮余弹友链节点融合航迹属性友方敌方未知精度呼号角色间距干扰漂移锁星惯导标称"
            "态势与感知飞控与动力武器与链路舰载与环境主飞行仪表动力推力燃油质心舵面机体武器挂载数据链协同指控"
-           "舰载机甲板作业空中加油遥测大气环境地形余度相机跟随已跟随取消跟随波浪纵摇横摇升沉风向顶风侧风拉起告警";
+           "舰载机甲板作业空中加油遥测大气环境地形余度相机跟随已跟随取消跟随波浪纵摇横摇升沉风向顶风侧风拉起告警"
+           "软件版本热更新检查新立即下载增量完整包校验性安全解压应用重启发布时间说明进度已是最原独立构建源码开发服务器保留本地在线地图缓存配置发现就绪失败诊断上报能卡顿监控帧峰值中位进程内存一键上传号打开目录崩溃异常严重选填描述现象掉次功";
 }
 
 ProductFonts ScenarioHubGui::installProductFonts(ImGuiIO& io,
@@ -1720,6 +1721,48 @@ void ScenarioHubGui::appendLogLine(double simTimeS, std::string text, int level)
 
 void ScenarioHubGui::clearRuntimeLog() {
     runtimeLog_.clear();
+}
+
+void ScenarioHubGui::setUpdateUiState(UpdateUiState state) {
+    updateUi_ = std::move(state);
+}
+
+void ScenarioHubGui::setDiagnosticUiState(DiagnosticUiState state) {
+    diagUi_ = std::move(state);
+}
+
+std::vector<std::string> ScenarioHubGui::recentRuntimeLogLines(std::size_t maxLines) const {
+    std::vector<std::string> out;
+    const std::size_t count = std::min(maxLines, runtimeLog_.size());
+    out.reserve(count);
+    const std::size_t start = runtimeLog_.size() - count;
+    for (std::size_t i = start; i < runtimeLog_.size(); ++i) {
+        const auto& e = runtimeLog_[i];
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "[T+%.1fs][L%d] ", e.simTimeS, e.level);
+        out.push_back(std::string(buf) + e.text);
+    }
+    return out;
+}
+
+std::vector<std::string> ScenarioHubGui::activeEntitySummaryLines() const {
+    std::vector<std::string> out;
+    out.reserve(vehicleRoster_.size() + carrierRoster_.size());
+    for (const auto& v : vehicleRoster_) {
+        char buf[192];
+        std::snprintf(buf, sizeof buf, "%s (%s/%s): alt=%.0fm spd=%.1fm/s M=%.2f hdg=%.0f %s",
+                      v.callsign.c_str(), v.aircraftType.c_str(), v.faction.c_str(),
+                      v.altitudeMslM, v.airspeedMs, v.mach, v.headingDeg, v.statusText.c_str());
+        out.emplace_back(buf);
+    }
+    for (const auto& c : carrierRoster_) {
+        char buf[192];
+        std::snprintf(buf, sizeof buf, "CARRIER %s (%s): spd=%.1fm/s hdg=%.0f roll=%.1f pitch=%.1f SS=%d",
+                      c.name.c_str(), c.classLabelZh.c_str(), c.speedMs, c.headingDeg,
+                      c.rollDeg, c.pitchDeg, c.seaState);
+        out.emplace_back(buf);
+    }
+    return out;
 }
 
 void ScenarioHubGui::setLiveTelemetry(double simTimeS, double fps, const std::string& focusedName,
@@ -2645,6 +2688,319 @@ void ScenarioHubGui::recordPlan2Shell() const {
             const float ctlCy = ctlY + ctlH * 0.5f;
             const float popupY = topBarH + 3.0f * s;
 
+            // Helper for sleek studio pill buttons with optional active accent
+            // accent: 0=neutral, 1=sky active, 2=teal/tacview active, 3=amber warning/FoW active, 4=emerald update ready
+            auto drawPillChrome = [&](float x, float w, bool hov, int accent,
+                                      float rad = 6.0f, ImDrawFlags rFlags = ImDrawFlags_None) {
+                ImU32 bg = hov ? colChipHover : colChipBg;
+                ImU32 bdr = hov ? colDividerStr : colChipBdr;
+                if (accent == 1) {
+                    bg = hov ? colPillActHov : colPillActBg;
+                    bdr = colPillActBdr;
+                } else if (accent == 2) {
+                    bg = hov ? colour(18, 66, 72, 255) : colour(14, 52, 58, 255);
+                    bdr = colour(38, 128, 134, 255);
+                } else if (accent == 3) {
+                    bg = hov ? colAmberPillHv : colAmberPillBg;
+                    bdr = colAmberPillBd;
+                } else if (accent == 4) {
+                    bg = hov ? colour(16, 78, 56, 255) : colour(12, 62, 44, 255);
+                    bdr = colour(46, 178, 126, 255);
+                }
+                dl->AddRectFilled(ImVec2(x, ctlY), ImVec2(x + w, ctlY + ctlH), bg, rad * s, rFlags);
+                dl->AddRect(ImVec2(x, ctlY), ImVec2(x + w, ctlY + ctlH), bdr, rad * s, 1.0f, rFlags);
+            };
+
+            auto pillFg = [&](bool hov, int accent) -> ImU32 {
+                if (accent == 1) return colPillActTxt;
+                if (accent == 2) return colour(110, 240, 228, 255);
+                if (accent == 3) return colAmberText;
+                if (accent == 4) return colour(120, 245, 192, 255);
+                return hov ? colTextPri : colTextChip;
+            };
+
+            // -----------------------------------------------------------------
+            // ALWAYS-VISIBLE SYSTEM GROUP (left of OS window buttons): [日志] + [v1.0.x / 更新]
+            // -----------------------------------------------------------------
+            float sysStartX = osStartX;
+            {
+                const int uState = updateUi_.state;
+                const bool uAvail = (uState == 3);
+                const bool uBusy = (uState == 1 || uState == 4 || uState == 5 || uState == 6 || uState == 8);
+                const bool uReady = (uState == 7);
+
+                char updLbl[64];
+                if (uState == 1) {
+                    std::snprintf(updLbl, sizeof updLbl, "检查中...");
+                } else if (uAvail) {
+                    std::snprintf(updLbl, sizeof updLbl, "更新 v%s",
+                                  updateUi_.remoteVersion.empty() ? "新" : updateUi_.remoteVersion.c_str());
+                } else if (uState == 4) {
+                    const int pct = (updateUi_.totalBytes > 0)
+                        ? static_cast<int>(std::clamp(100.0 * static_cast<double>(updateUi_.downloadedBytes) /
+                                                      static_cast<double>(updateUi_.totalBytes), 0.0, 100.0))
+                        : 0;
+                    std::snprintf(updLbl, sizeof updLbl, "更新 %d%%", pct);
+                } else if (uState == 5) {
+                    std::snprintf(updLbl, sizeof updLbl, "校验中...");
+                } else if (uState == 6) {
+                    std::snprintf(updLbl, sizeof updLbl, "解压中...");
+                } else if (uReady) {
+                    std::snprintf(updLbl, sizeof updLbl, "重启更新");
+                } else if (uState == 8) {
+                    std::snprintf(updLbl, sizeof updLbl, "应用中...");
+                } else {
+                    std::snprintf(updLbl, sizeof updLbl, "v%s",
+                                  updateUi_.localVersion.empty() ? "1.0.0" : updateUi_.localVersion.c_str());
+                }
+
+                const char* diagLbl = diagUi_.uploading ? "上传中..." : "日志";
+                const float diagBtnW = std::round(calcTierText(FontTier::Micro, s, diagLbl).x + 22.0f * s);
+                const float updBtnW = std::round(calcTierText(FontTier::Micro, s, updLbl).x + (uAvail || uReady ? 26.0f : 18.0f) * s);
+                const float sysGap = std::round(5.0f * s);
+                const float sysRightPad = std::round(8.0f * s);
+                const float sysGroupW = diagBtnW + sysGap + updBtnW + sysRightPad;
+
+                sysStartX = std::max(140.0f * s, osStartX - sysGroupW);
+                rightZoneStartX = sysStartX;
+
+                // [日志] Diagnostic Log Upload Pill
+                {
+                    const float dx = sysStartX;
+                    const int dAccent = diagUi_.uploading ? 1 : (diagUi_.hitchCount250ms > 0u ? 3 : 0);
+                    ImGui::SetCursorScreenPos(ImVec2(dx, ctlY));
+                    const bool clicked = ImGui::InvisibleButton("##p2_diag_btn", ImVec2(diagBtnW, ctlH));
+                    const bool hov = ImGui::IsItemHovered();
+                    drawPillChrome(dx, diagBtnW, hov, dAccent);
+                    const ImU32 dDotCol = diagUi_.uploading ? colAccentSky
+                        : (diagUi_.hitchCount250ms > 0u ? colAmber
+                        : (diagUi_.lastUploadOk ? colEmerald : colTextSec));
+                    dl->AddCircleFilled(ImVec2(dx + 9.0f * s, ctlCy), 2.8f * s, dDotCol, 10);
+                    const ImVec2 dSz = calcTierText(FontTier::Micro, s, diagLbl);
+                    drawTierText(dl, FontTier::Micro, s, ImVec2(dx + 16.0f * s, ctlCy - dSz.y * 0.5f),
+                                 pillFg(hov, dAccent), diagLbl);
+                    if (hov) ImGui::SetTooltip("完整诊断日志上传与性能/卡顿监控（支持一键上传与自动上报）");
+                    if (clicked) ImGui::OpenPopup("##p2_diag_popup");
+
+                    if (beginP2Popup("##p2_diag_popup", dx, popupY, disp.x, 380.0f * s, s)) {
+                        ImGui::Text("诊断日志与性能上报");
+                        ImGui::SameLine();
+                        ImGui::TextDisabled("· v%s", updateUi_.localVersion.c_str());
+                        ImGui::Separator();
+
+                        // Live performance & stutter health summary
+                        if (diagUi_.fpsP50 > 0.1 || diagUi_.fpsNow > 0.1) {
+                            ImGui::Text("帧率: %.0f FPS  |  中位 P50: %.0f  |  1%% Low: %.0f",
+                                        diagUi_.fpsNow, diagUi_.fpsP50, diagUi_.fpsP1);
+                            ImGui::Text("P99 帧时: %.1f ms  |  峰值: %.1f ms  |  内存: %.0f MB",
+                                        diagUi_.frameMsP99, diagUi_.frameMsMax, diagUi_.rssMb);
+                            ImGui::TextColored(
+                                diagUi_.hitchCount250ms > 0u ? tint(0.96f, 0.72f, 0.25f) : tint(0.58f, 0.74f, 0.68f),
+                                "卡顿统计: >100ms %u 次 · >250ms %u 次",
+                                static_cast<unsigned>(diagUi_.hitchCount100ms),
+                                static_cast<unsigned>(diagUi_.hitchCount250ms));
+                        } else {
+                            ImGui::TextDisabled("内存: %.0f MB · 进入场景后实时采集帧时与卡顿分布", diagUi_.rssMb);
+                        }
+
+                        ImGui::Separator();
+                        ImGui::TextDisabled("上传内容：性能帧时、卡顿事件、程序完整日志、脚本控制台、场景实体状态与配置");
+                        ImGui::SetNextItemWidth(345.0f * s);
+                        ImGui::InputTextWithHint("##p2_diag_note", "选填：描述问题（如：航母降落卡顿/F-16着陆异常）",
+                                                 diagNoteBuf_, sizeof diagNoteBuf_);
+
+                        ImGui::BeginDisabled(diagUi_.uploading);
+                        ImGui::PushStyleColor(ImGuiCol_Button, tint(0.10f, 0.50f, 0.80f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(0.14f, 0.58f, 0.90f, 1.0f));
+                        if (ImGui::Button(diagUi_.uploading ? "正在打包并上传..." : "一键上传完整日志",
+                                          ImVec2(178.0f * s, 0.0f))) {
+                            WorkbenchAction act{};
+                            act.kind = WorkbenchAction::Kind::UploadDiagnosticLog;
+                            act.note = diagNoteBuf_;
+                            queueAction(std::move(act));
+                        }
+                        ImGui::PopStyleColor(2);
+                        ImGui::EndDisabled();
+
+                        ImGui::SameLine();
+                        if (ImGui::Button("打开本地日志目录")) {
+                            WorkbenchAction act{};
+                            act.kind = WorkbenchAction::Kind::OpenLocalLogsDir;
+                            queueAction(std::move(act));
+                        }
+
+                        bool autoUp = diagUi_.autoUploadEnabled;
+                        if (ImGui::Checkbox("崩溃 / 脚本异常 / 严重卡顿时自动上传完整日志", &autoUp)) {
+                            WorkbenchAction act{};
+                            act.kind = WorkbenchAction::Kind::ToggleAutoUploadLogs;
+                            act.flag = autoUp;
+                            queueAction(std::move(act));
+                        }
+
+                        if (!diagUi_.lastStatusMessage.empty()) {
+                            ImGui::Separator();
+                            const ImVec4 stCol = diagUi_.uploading ? tint(0.45f, 0.78f, 0.98f)
+                                : (diagUi_.lastUploadOk ? tint(0.32f, 0.90f, 0.64f) : tint(0.96f, 0.44f, 0.44f));
+                            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 345.0f * s);
+                            ImGui::TextColored(stCol, "%s", diagUi_.lastStatusMessage.c_str());
+                            if (!diagUi_.lastErrorMessage.empty()) {
+                                ImGui::TextColored(tint(0.95f, 0.52f, 0.48f), "%s", diagUi_.lastErrorMessage.c_str());
+                            }
+                            ImGui::PopTextWrapPos();
+                        }
+                        if (!diagUi_.lastBundleId.empty()) {
+                            const bool copiedNow = (ImGui::GetTime() < diagCopiedFeedbackUntilS_);
+                            if (ImGui::SmallButton(copiedNow ? "已复制编号" : "复制日志编号")) {
+                                ImGui::SetClipboardText(diagUi_.lastBundleId.c_str());
+                                diagCopiedFeedbackUntilS_ = ImGui::GetTime() + 2.0;
+                            }
+                            ImGui::SameLine();
+                            ImGui::TextDisabled("%s", diagUi_.lastBundleId.c_str());
+                        }
+                        endP2Popup();
+                    }
+                }
+
+                // [v1.0.x / ● 更新 v1.0.y] Hot-Update Pill
+                {
+                    const float ux = sysStartX + diagBtnW + sysGap;
+                    const int uAccent = (uAvail || uReady) ? 4 : (uBusy ? 1 : (uState == 9 ? 3 : 0));
+                    ImGui::SetCursorScreenPos(ImVec2(ux, ctlY));
+                    const bool clicked = ImGui::InvisibleButton("##p2_update_btn", ImVec2(updBtnW, ctlH));
+                    const bool hov = ImGui::IsItemHovered();
+                    drawPillChrome(ux, updBtnW, hov, uAccent);
+                    const ImVec2 uSz = calcTierText(FontTier::Micro, s, updLbl);
+                    if (uAvail || uReady) {
+                        dl->AddCircleFilled(ImVec2(ux + 9.0f * s, ctlCy), 3.0f * s, colEmerald, 10);
+                        drawTierText(dl, FontTier::Micro, s, ImVec2(ux + 16.5f * s, ctlCy - uSz.y * 0.5f),
+                                     pillFg(hov, uAccent), updLbl);
+                    } else {
+                        drawTierText(dl, FontTier::Micro, s,
+                                     ImVec2(ux + (updBtnW - uSz.x) * 0.5f, ctlCy - uSz.y * 0.5f),
+                                     pillFg(hov, uAccent), updLbl);
+                    }
+                    if (hov) {
+                        ImGui::SetTooltip("%s", uAvail ? "发现新版本，点击查看说明并手动热更新"
+                                                       : (uReady ? "热更新包已校验就绪，点击重启并应用"
+                                                                 : "查看当前软件版本与检查热更新"));
+                    }
+                    if (clicked) ImGui::OpenPopup("##p2_update_popup");
+
+                    if (beginP2Popup("##p2_update_popup", ux, popupY, disp.x, 385.0f * s, s)) {
+                        ImGui::Text("软件版本与热更新");
+                        ImGui::SameLine();
+                        ImGui::TextDisabled("(%s)", updateUi_.isStandaloneInstall ? "独立安装包" : "源码开发构建");
+                        ImGui::Separator();
+
+                        if (!updateUi_.justUpdatedBanner.empty()) {
+                            ImGui::TextColored(tint(0.32f, 0.92f, 0.65f), "● %s", updateUi_.justUpdatedBanner.c_str());
+                            ImGui::Separator();
+                        }
+
+                        ImGui::Text("当前版本: v%s", updateUi_.localVersion.c_str());
+                        if (!updateUi_.localReleaseId.empty()) {
+                            ImGui::TextDisabled("本地构建: %s", updateUi_.localReleaseId.c_str());
+                        }
+                        if (!updateUi_.remoteVersion.empty()) {
+                            ImGui::Text("最新版本: v%s", updateUi_.remoteVersion.c_str());
+                            if (!updateUi_.remotePublishedAtUtc.empty()) {
+                                ImGui::SameLine();
+                                ImGui::TextDisabled("· %s", updateUi_.remotePublishedAtUtc.c_str());
+                            }
+                            if (updateUi_.packageBytes > 0) {
+                                const double mb = static_cast<double>(updateUi_.packageBytes) / (1024.0 * 1024.0);
+                                ImGui::TextDisabled("更新包类型: %s (%.1f MB)",
+                                                    updateUi_.usingHotpatch ? "增量热更新包" : "完整更新包", mb);
+                            }
+                            if (!updateUi_.remoteNotes.empty()) {
+                                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 350.0f * s);
+                                ImGui::TextColored(tint(0.84f, 0.90f, 0.96f), "更新说明: %s", updateUi_.remoteNotes.c_str());
+                                ImGui::PopTextWrapPos();
+                            }
+                        }
+
+                        // Progress bar while downloading/verifying/extracting
+                        if (uState == 4) {
+                            const float frac = (updateUi_.totalBytes > 0)
+                                ? static_cast<float>(std::clamp(static_cast<double>(updateUi_.downloadedBytes) /
+                                                                static_cast<double>(updateUi_.totalBytes), 0.0, 1.0))
+                                : 0.0f;
+                            char progTxt[96];
+                            std::snprintf(progTxt, sizeof progTxt, "%.1f / %.1f MB · %.1f MB/s",
+                                          static_cast<double>(updateUi_.downloadedBytes) / (1024.0 * 1024.0),
+                                          static_cast<double>(updateUi_.totalBytes) / (1024.0 * 1024.0),
+                                          updateUi_.speedBytesPerSec / (1024.0 * 1024.0));
+                            ImGui::ProgressBar(frac, ImVec2(350.0f * s, 0.0f), progTxt);
+                        } else if (uState == 5 || uState == 6 || uState == 8) {
+                            ImGui::ProgressBar(-1.0f * static_cast<float>(ImGui::GetTime()), ImVec2(350.0f * s, 0.0f),
+                                               updateUi_.statusMessage.c_str());
+                        }
+
+                        if (!updateUi_.statusMessage.empty()) {
+                            const ImVec4 msgCol = (uState == 9) ? tint(0.96f, 0.44f, 0.44f)
+                                : ((uAvail || uReady) ? tint(0.32f, 0.92f, 0.65f) : tint(0.76f, 0.84f, 0.92f));
+                            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 350.0f * s);
+                            ImGui::TextColored(msgCol, "%s", updateUi_.statusMessage.c_str());
+                            if (!updateUi_.errorMessage.empty()) {
+                                ImGui::TextColored(tint(0.96f, 0.50f, 0.46f), "%s", updateUi_.errorMessage.c_str());
+                            }
+                            ImGui::PopTextWrapPos();
+                        }
+
+                        ImGui::Separator();
+
+                        // Primary actions
+                        ImGui::BeginDisabled(uBusy);
+                        if (ImGui::Button("立即检查更新")) {
+                            WorkbenchAction act{};
+                            act.kind = WorkbenchAction::Kind::CheckForUpdates;
+                            queueAction(std::move(act));
+                        }
+                        ImGui::EndDisabled();
+
+                        if (uAvail || (uState == 9 && !updateUi_.remoteVersion.empty())) {
+                            ImGui::SameLine();
+                            ImGui::BeginDisabled(!updateUi_.isStandaloneInstall || uBusy);
+                            ImGui::PushStyleColor(ImGuiCol_Button, tint(0.08f, 0.56f, 0.42f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(0.11f, 0.66f, 0.50f, 1.0f));
+                            if (ImGui::Button("立即热更新")) {
+                                WorkbenchAction act{};
+                                act.kind = WorkbenchAction::Kind::StartHotUpdateDownload;
+                                queueAction(std::move(act));
+                            }
+                            ImGui::PopStyleColor(2);
+                            ImGui::EndDisabled();
+                        } else if (uState == 4) {
+                            ImGui::SameLine();
+                            if (ImGui::Button("取消下载")) {
+                                WorkbenchAction act{};
+                                act.kind = WorkbenchAction::Kind::CancelHotUpdateDownload;
+                                queueAction(std::move(act));
+                            }
+                        } else if (uReady) {
+                            ImGui::SameLine();
+                            ImGui::PushStyleColor(ImGuiCol_Button, tint(0.10f, 0.62f, 0.44f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(0.14f, 0.72f, 0.52f, 1.0f));
+                            if (ImGui::Button("立即重启并应用更新")) {
+                                WorkbenchAction act{};
+                                act.kind = WorkbenchAction::Kind::ApplyHotUpdateAndRestart;
+                                queueAction(std::move(act));
+                            }
+                            ImGui::PopStyleColor(2);
+                        }
+
+                        if (!updateUi_.isStandaloneInstall && uAvail) {
+                            ImGui::TextDisabled("提示：当前为源码构建目录，请运行独立安装包执行一键热更新");
+                        }
+                        ImGui::TextDisabled("热更新自动保留本地在线地图缓存、录像与个人配置");
+                        if (!updateUi_.manifestUrl.empty()) {
+                            ImGui::TextDisabled("更新源: %s", updateUi_.manifestUrl.c_str());
+                        }
+                        endP2Popup();
+                    }
+                }
+            }
+
             if (!isListView) {
                 // Gather ALL MonitorGui control states once for deterministic width layout
                 const bool compactBar = (disp.x / s) < 1920.0f;
@@ -2763,39 +3119,12 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     vmGroupW + gGap + camGroupW + gGap + lyrBtnW + gGap + fowBtnW + gGap + envBtnW + sepW +
                     gearBtnW + gGap + dockGrpW + sepW;
 
-                rightZoneStartX = std::max(140.0f * s, osStartX - totalRightW);
+                rightZoneStartX = std::max(140.0f * s, sysStartX - totalRightW);
                 float cx = rightZoneStartX;
 
                 auto drawBarDivider = [&](float x) {
                     const float sx = std::round(x + sepW * 0.5f) + 0.5f;
                     dl->AddLine(ImVec2(sx, topBarH * 0.25f), ImVec2(sx, topBarH * 0.75f), colDivider, 1.0f);
-                };
-
-                // Helper for sleek studio pill buttons with optional active accent & dropdown chevron
-                // accent: 0=neutral, 1=sky active, 2=teal/tacview active, 3=amber warning/FoW active
-                auto drawPillChrome = [&](float x, float w, bool hov, int accent,
-                                          float rad = 6.0f, ImDrawFlags rFlags = ImDrawFlags_None) {
-                    ImU32 bg = hov ? colChipHover : colChipBg;
-                    ImU32 bdr = hov ? colDividerStr : colChipBdr;
-                    if (accent == 1) {
-                        bg = hov ? colPillActHov : colPillActBg;
-                        bdr = colPillActBdr;
-                    } else if (accent == 2) {
-                        bg = hov ? colour(18, 66, 72, 255) : colour(14, 52, 58, 255);
-                        bdr = colour(38, 128, 134, 255);
-                    } else if (accent == 3) {
-                        bg = hov ? colAmberPillHv : colAmberPillBg;
-                        bdr = colAmberPillBd;
-                    }
-                    dl->AddRectFilled(ImVec2(x, ctlY), ImVec2(x + w, ctlY + ctlH), bg, rad * s, rFlags);
-                    dl->AddRect(ImVec2(x, ctlY), ImVec2(x + w, ctlY + ctlH), bdr, rad * s, 1.0f, rFlags);
-                };
-
-                auto pillFg = [&](bool hov, int accent) -> ImU32 {
-                    if (accent == 1) return colPillActTxt;
-                    if (accent == 2) return colour(110, 240, 228, 255);
-                    if (accent == 3) return colAmberText;
-                    return hov ? colTextPri : colTextChip;
                 };
 
                 // -------------------------------------------------------------

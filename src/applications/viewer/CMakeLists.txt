@@ -27,8 +27,13 @@ add_executable(flightsim-viewer
     LivePythonRunner.cpp
     ViewerControlServer.h
     ViewerControlServer.cpp
+    HotUpdater.h
+    HotUpdater.cpp
+    DiagnosticUploader.h
+    DiagnosticUploader.cpp
     StrikeCapture.h)
 fsim_include_view(flightsim-viewer)
+target_compile_definitions(flightsim-viewer PRIVATE FSIM_VERSION_STRING="${PROJECT_VERSION}")
 if(FSIM_PYTHON_EXECUTABLE)
     target_compile_definitions(flightsim-viewer PRIVATE FSIM_PYTHON_EXECUTABLE_HINT="${FSIM_PYTHON_EXECUTABLE}")
 endif()

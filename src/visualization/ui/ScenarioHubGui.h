@@ -129,6 +129,48 @@ struct EnvTerrainSnapshot {
     bool tawsWarning = false;
 };
 
+/// Live OTA hot-update state displayed in Plan 2's top bar and update popup.
+struct UpdateUiState {
+    int state = 0; ///< 0=Idle,1=Checking,2=UpToDate,3=UpdateAvailable,4=Downloading,5=Verifying,6=Extracting,7=ReadyToApply,8=Applying,9=Error
+    std::string localVersion = "1.0.0";
+    std::string localReleaseId;
+    std::string localGitCommit;
+    bool isStandaloneInstall = false;
+    std::string remoteVersion;
+    std::string remoteReleaseId;
+    std::string remotePublishedAtUtc;
+    std::string remoteNotes;
+    bool usingHotpatch = false;
+    std::uint64_t packageBytes = 0;
+    std::uint64_t downloadedBytes = 0;
+    std::uint64_t totalBytes = 0;
+    double speedBytesPerSec = 0.0;
+    std::string manifestUrl;
+    std::string statusMessage;
+    std::string errorMessage;
+    std::string justUpdatedBanner;
+};
+
+/// Live diagnostic log & performance health snapshot displayed in Plan 2's diagnostic popup.
+struct DiagnosticUiState {
+    bool uploading = false;
+    bool autoUploadEnabled = true;
+    bool lastUploadOk = false;
+    std::string lastBundleId;
+    std::string lastStatusMessage;
+    std::string lastErrorMessage;
+    std::string lastLocalArchivePath;
+    int autoUploadCount = 0;
+    double fpsNow = 0.0;
+    double fpsP50 = 0.0;
+    double fpsP1 = 0.0;
+    double frameMsP99 = 0.0;
+    double frameMsMax = 0.0;
+    std::uint32_t hitchCount100ms = 0;
+    std::uint32_t hitchCount250ms = 0;
+    double rssMb = 0.0;
+};
+
 /// Timestamped live runtime / event log line shown beside the bottom Entity Roster.
 struct RuntimeLogEntry {
     double simTimeS = 0.0;
@@ -178,6 +220,13 @@ struct WorkbenchAction {
         SelectProjectFile,
         ToggleRecordDerived,
         SwitchWorkspaceTab,
+        CheckForUpdates,
+        StartHotUpdateDownload,
+        CancelHotUpdateDownload,
+        ApplyHotUpdateAndRestart,
+        UploadDiagnosticLog,
+        ToggleAutoUploadLogs,
+        OpenLocalLogsDir,
     };
 
     Kind kind = Kind::None;
@@ -187,6 +236,8 @@ struct WorkbenchAction {
     std::string pythonCode;
     std::string childRunId;
     std::string fsrecPath;
+    std::string note;
+    bool flag = false;
     bool recordDerivedReplay = false;
     std::int64_t seed = -1;
 };
@@ -416,6 +467,14 @@ public:
     void appendLogLine(double simTimeS, std::string text, int level = 0);
     void clearRuntimeLog();
 
+    /// Update OTA hot-update & diagnostic log status displayed in Plan 2's top bar.
+    void setUpdateUiState(UpdateUiState state);
+    void setDiagnosticUiState(DiagnosticUiState state);
+
+    /// Read recent runtime log & active entity summary lines for diagnostic bundle packaging.
+    std::vector<std::string> recentRuntimeLogLines(std::size_t maxLines = 400) const;
+    std::vector<std::string> activeEntitySummaryLines() const;
+
     /// Update live/replay telemetry displayed in Plan 2's single-row top bar and center replay scrubber pill.
     void setLiveTelemetry(double simTimeS, double fps, const std::string& focusedName,
                           bool isReplay, const std::string& activeRunId,
@@ -561,6 +620,10 @@ private:
     mutable std::string externalSyncScenarioId_;
     mutable std::string confirmDeleteId_;
     mutable double mcpCopiedFeedbackUntilS_ = -1.0;
+    UpdateUiState updateUi_{};
+    DiagnosticUiState diagUi_{};
+    mutable char diagNoteBuf_[256] = {};
+    mutable double diagCopiedFeedbackUntilS_ = -1.0;
 
     // Pending actions consumed by viewer loop (FIFO queue prevents dropping paired actions)
     mutable std::deque<WorkbenchAction> pendingWorkbenchActions_;

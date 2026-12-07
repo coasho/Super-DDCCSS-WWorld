@@ -8,6 +8,8 @@
 #include "applications/viewer/CameraDirector.h"
 #include "applications/viewer/DemoLink.h"
 #include "applications/viewer/DemoSessionSource.h"
+#include "applications/viewer/DiagnosticUploader.h"
+#include "applications/viewer/HotUpdater.h"
 #include "applications/viewer/LiveMirrorSessionSource.h"
 #include "applications/viewer/LivePythonRunner.h"
 #include "applications/viewer/ReplaySessionSource.h"
@@ -87,6 +89,18 @@
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
+
+#ifdef _WIN32
+#    ifndef WIN32_LEAN_AND_MEAN
+#        define WIN32_LEAN_AND_MEAN
+#    endif
+#    include <windows.h>
+#    include <shellapi.h>
+#endif
+
+#ifndef FSIM_VERSION_STRING
+#    define FSIM_VERSION_STRING "1.0.0"
+#endif
 
 using namespace fsim;
 
@@ -308,6 +322,11 @@ struct ViewerOptions {
     bool cloudsSet = false;
     double seaWindMs = -1.0;
     bool zoomToCursor = true;
+    std::string updateManifestUrl = "https://45.62.126.137:8444/fsim/manifest.json";
+    bool updateAutoCheck = true;
+    std::string diagUploadUrl = "https://45.62.126.137:8444/fsim/upload-log";
+    std::string diagUploadToken = "fsim_diag_v1_9a4e2c8b6f1d3a7e5c0b4d8f2a6e1c9d";
+    bool diagAutoUpload = true;
     double sunUtcHours = -1.0;
     double sunLocalHours = 13.5;
     std::string modelPath;
@@ -553,6 +572,21 @@ bool applyConfig(ViewerOptions& o, const std::filesystem::path& file) {
     o.offline = map.boolean("offline", o.offline);
     o.zoomToCursor = doc.child("camera").boolean("zoomToCursor", o.zoomToCursor);
     o.clouds = doc.string("clouds", o.clouds);
+
+    const auto& upd = doc.child("update");
+    if (upd.isObject()) {
+        const std::string mUrl = upd.string("manifestUrl", "");
+        if (!mUrl.empty()) o.updateManifestUrl = mUrl;
+        o.updateAutoCheck = upd.boolean("autoCheck", o.updateAutoCheck);
+    }
+    const auto& diag = doc.child("diagnostics");
+    if (diag.isObject()) {
+        const std::string dUrl = diag.string("uploadUrl", "");
+        if (!dUrl.empty()) o.diagUploadUrl = dUrl;
+        const std::string dTok = diag.string("uploadToken", "");
+        if (!dTok.empty()) o.diagUploadToken = dTok;
+        o.diagAutoUpload = diag.boolean("autoUpload", o.diagAutoUpload);
+    }
     return true;
 }
 
@@ -1548,8 +1582,39 @@ int main(int argc, char** argv) {
     const std::filesystem::path buildPythonDir = app::LivePythonRunner::resolveBuildPythonDir(repoRoot);
     const std::filesystem::path runnerScript = app::LivePythonRunner::resolveRunnerScript(repoRoot);
     const std::filesystem::path viewerBinDir = platform::executableDir();
+    const std::filesystem::path installRoot = viewerBinDir.empty() ? repoRoot : viewerBinDir.parent_path();
     const std::filesystem::path aircraftDir = repoRoot / "aircraft";
     const std::filesystem::path assetsDir = repoRoot / "assets";
+
+    // Initialize native OTA HotUpdater & complete DiagnosticUploader (log tee + stutter profiler).
+    const bool interactiveProductMode = zeroArgStartup ||
+        (!opt.probe && !(opt.stats > 0.0) && opt.screenshot.empty() && opt.strikeEvidence.empty());
+    app::HotUpdater hotUpdater;
+    {
+        app::HotUpdaterConfig uCfg{};
+        uCfg.installRoot = installRoot;
+        uCfg.pythonExecutable = pythonExe;
+        uCfg.manifestUrl = opt.updateManifestUrl;
+        uCfg.compiledVersion = FSIM_VERSION_STRING;
+        uCfg.autoCheck = opt.updateAutoCheck;
+        hotUpdater.configure(uCfg);
+    }
+    app::DiagnosticUploader diagUploader;
+    {
+        app::DiagnosticConfig dCfg{};
+        dCfg.installRoot = installRoot;
+        dCfg.logsDir = platform::logsDir();
+        dCfg.crashDir = platform::crashDumpDir();
+        dCfg.pythonExecutable = pythonExe;
+        dCfg.uploadUrl = opt.diagUploadUrl;
+        dCfg.uploadToken = opt.diagUploadToken;
+        dCfg.autoUpload = opt.diagAutoUpload;
+        diagUploader.initialize(dCfg);
+    }
+    if (interactiveProductMode) {
+        if (opt.updateAutoCheck) hotUpdater.checkForUpdatesAsync(true);
+        diagUploader.checkPreviousCrashAsync();
+    }
 
     // Start built-in local HTTP + MCP control server (127.0.0.1:19540/mcp) for interactive Viewer sessions.
     app::ViewerControlServer mcpServer;
@@ -1623,6 +1688,10 @@ int main(int argc, char** argv) {
         LOG_INFO("app") << "online: streaming imagery and elevation tiles (cache: " << opt.tileCache.string() << ")";
     }
     if (!viewer.create(opt.window)) return 1;
+    std::string gpuDeviceName;
+    if (viewer.window() && viewer.window()->getOrCreatePhysicalDevice()) {
+        gpuDeviceName = viewer.window()->getOrCreatePhysicalDevice()->getProperties().deviceName;
+    }
 
     io::AssetResolver assets;
     for (auto it = opt.assetDirs.rbegin(); it != opt.assetDirs.rend(); ++it) assets.addSearchPath(*it);
@@ -2983,6 +3052,50 @@ int main(int argc, char** argv) {
     syncWatchedFileBaseline(currentOpenScenarioId(), scenarioHub->activeOpenFilePath());
     publishMcpStatusSnapshot();
 
+    bool applyHotUpdateOnExit = false;
+    double lastDiagCtxSyncWallS = -10.0;
+    double lastSysUiSyncWallS = -10.0;
+    std::string lastPythonConsoleText;
+
+    auto syncDiagRuntimeContext = [&](double simTimeNow, std::size_t entCount, std::size_t carCount,
+                                      const std::string& focusedLabel, double camDistNow) {
+        const auto uSnap = hotUpdater.snapshot();
+        app::DiagnosticRuntimeContext dCtx{};
+        dCtx.version = uSnap.localVersion;
+        dCtx.releaseId = uSnap.localReleaseId;
+        dCtx.buildNumber = uSnap.localBuildNumber;
+        dCtx.gitCommit = uSnap.localGitCommit;
+        dCtx.isStandaloneInstall = uSnap.isStandaloneInstall;
+        dCtx.gpuName = gpuDeviceName;
+        const VkExtent2D rExt = viewer.renderExtent();
+        dCtx.renderWidth = rExt.width;
+        dCtx.renderHeight = rExt.height;
+        dCtx.activeScenarioId = currentOpenScenarioId();
+        if (!dCtx.activeScenarioId.empty()) {
+            for (const auto& s : scenarioHub->liveScenarios()) {
+                if (s.id == dCtx.activeScenarioId) {
+                    dCtx.activeScenarioTitle = s.title;
+                    break;
+                }
+            }
+        }
+        dCtx.simTimeS = simTimeNow;
+        dCtx.seed = activeExecCtx.hasSeed ? activeExecCtx.seed : 0u;
+        dCtx.viewMode = (controls->viewMode.load(std::memory_order_relaxed) == static_cast<int>(ui::ViewMode::Tacview))
+            ? "tacview" : "realistic";
+        const int wp = controls->weatherPreset.load(std::memory_order_relaxed);
+        dCtx.weather = (wp < 0) ? activeDefaultWeather : std::string(ui::weatherPresetCode(wp));
+        dCtx.seaState = controls->seaState.load(std::memory_order_relaxed);
+        dCtx.entityCount = entCount;
+        dCtx.carrierCount = carCount;
+        dCtx.focusedEntity = focusedLabel;
+        dCtx.cameraDistM = camDistNow;
+        dCtx.pythonConsoleText = lastPythonConsoleText;
+        dCtx.runtimeEventLines = scenarioHub->recentRuntimeLogLines(400);
+        dCtx.entitySummaryLines = scenarioHub->activeEntitySummaryLines();
+        diagUploader.updateContext(dCtx);
+    };
+
     while (viewer.active() && !controls->quit.load(std::memory_order_relaxed)) {
         wallSeconds += viewer.frameSeconds();
 
@@ -2991,12 +3104,22 @@ int main(int argc, char** argv) {
             std::string consoleText;
             bool consoleErr = false;
             if (liveRunner.pollConsole(seenConsoleRevision, consoleText, consoleErr)) {
+                lastPythonConsoleText = consoleText;
                 scenarioHub->setConsoleOutput(consoleText, consoleErr);
+                if (consoleErr || consoleText.find("Traceback (most recent call last):") != std::string::npos) {
+                    syncDiagRuntimeContext(controls->simTime.load(std::memory_order_relaxed), 0, 0, "", 0.0);
+                    diagUploader.notifyPythonScenarioError("live scenario console traceback/error");
+                }
             }
             int runnerExitCode = 0;
             if (liveRunner.checkExited(&runnerExitCode)) {
                 if (liveRunner.pollConsole(seenConsoleRevision, consoleText, consoleErr)) {
+                    lastPythonConsoleText = consoleText;
                     scenarioHub->setConsoleOutput(consoleText, consoleErr);
+                }
+                if (runnerExitCode != 0) {
+                    syncDiagRuntimeContext(controls->simTime.load(std::memory_order_relaxed), 0, 0, "", 0.0);
+                    diagUploader.notifyPythonScenarioError("live runner exited with code " + std::to_string(runnerExitCode));
                 }
                 refreshScenarioRegistry();
                 publishMcpStatusSnapshot();
@@ -3402,6 +3525,41 @@ int main(int argc, char** argv) {
                         scenarioHub->setStatusMessage("回放失败：" + repErr, true);
                         if (!plan2Mode) scenarioHub->setOpen(true);
                     }
+                    break;
+                }
+                case ui::WorkbenchAction::Kind::CheckForUpdates: {
+                    hotUpdater.checkForUpdatesAsync(false);
+                    break;
+                }
+                case ui::WorkbenchAction::Kind::StartHotUpdateDownload: {
+                    (void)hotUpdater.startDownloadAndStageAsync();
+                    break;
+                }
+                case ui::WorkbenchAction::Kind::CancelHotUpdateDownload: {
+                    hotUpdater.cancelDownload();
+                    break;
+                }
+                case ui::WorkbenchAction::Kind::ApplyHotUpdateAndRestart: {
+                    applyHotUpdateOnExit = true;
+                    controls->quit.store(true, std::memory_order_relaxed);
+                    break;
+                }
+                case ui::WorkbenchAction::Kind::UploadDiagnosticLog: {
+                    syncDiagRuntimeContext(controls->simTime.load(std::memory_order_relaxed), 0, 0, "", 0.0);
+                    (void)diagUploader.uploadBundleAsync("manual", wbAct.note);
+                    break;
+                }
+                case ui::WorkbenchAction::Kind::ToggleAutoUploadLogs: {
+                    diagUploader.setAutoUploadEnabled(wbAct.flag);
+                    break;
+                }
+                case ui::WorkbenchAction::Kind::OpenLocalLogsDir: {
+#ifdef _WIN32
+                    const std::filesystem::path logDir = platform::logsDir();
+                    std::error_code mkEc;
+                    std::filesystem::create_directories(logDir, mkEc);
+                    ShellExecuteW(nullptr, L"open", logDir.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#endif
                     break;
                 }
                 case ui::WorkbenchAction::Kind::None:
@@ -4751,6 +4909,69 @@ int main(int argc, char** argv) {
         controls->fps.store(viewer.fps(), std::memory_order_relaxed);
         controls->frameMs.store(viewer.frameSeconds() * 1e3, std::memory_order_relaxed);
 
+        // Feed lightweight frame-time & stutter sample + periodic context into DiagnosticUploader & Update/Diag UI.
+        {
+            const std::size_t liveEntCount = frame.hasBatch
+                ? static_cast<std::size_t>(std::count(alive.begin(), alive.end(), true))
+                : 0u;
+            const std::string focusLbl = !activeCarrierFollowName.empty()
+                ? activeCarrierFollowName
+                : ((selected >= 0 && static_cast<std::size_t>(selected) < meta.size()) ? meta[static_cast<std::size_t>(selected)].name : std::string());
+            const double camDistNow = camera ? camera->distance() : 0.0;
+            const double simNow = frame.hasBatch ? frame.displaySimTime : 0.0;
+            diagUploader.recordFrameSample(wallSeconds, simNow, viewer.frameSeconds() * 1e3, viewer.fps(),
+                                           liveEntCount, frameCarriers.size(), camDistNow,
+                                           currentOpenScenarioId(), focusLbl);
+            if (wallSeconds - lastDiagCtxSyncWallS >= 0.6) {
+                lastDiagCtxSyncWallS = wallSeconds;
+                syncDiagRuntimeContext(simNow, liveEntCount, frameCarriers.size(), focusLbl, camDistNow);
+            }
+            if (wallSeconds - lastSysUiSyncWallS >= 0.12) {
+                lastSysUiSyncWallS = wallSeconds;
+                const auto uSnap = hotUpdater.snapshot();
+                ui::UpdateUiState uUi{};
+                uUi.state = static_cast<int>(uSnap.state);
+                uUi.localVersion = uSnap.localVersion;
+                uUi.localReleaseId = uSnap.localReleaseId;
+                uUi.localGitCommit = uSnap.localGitCommit;
+                uUi.isStandaloneInstall = uSnap.isStandaloneInstall;
+                uUi.remoteVersion = uSnap.remoteVersion;
+                uUi.remoteReleaseId = uSnap.remoteReleaseId;
+                uUi.remotePublishedAtUtc = uSnap.remotePublishedAtUtc;
+                uUi.remoteNotes = uSnap.remoteNotes;
+                uUi.usingHotpatch = uSnap.usingHotpatch;
+                uUi.packageBytes = uSnap.packageBytes;
+                uUi.downloadedBytes = uSnap.downloadedBytes;
+                uUi.totalBytes = uSnap.totalBytes;
+                uUi.speedBytesPerSec = uSnap.speedBytesPerSec;
+                uUi.manifestUrl = uSnap.manifestUrl;
+                uUi.statusMessage = uSnap.statusMessage;
+                uUi.errorMessage = uSnap.errorMessage;
+                uUi.justUpdatedBanner = uSnap.justUpdatedBanner;
+                scenarioHub->setUpdateUiState(std::move(uUi));
+
+                const auto dSnap = diagUploader.snapshot();
+                ui::DiagnosticUiState dUi{};
+                dUi.uploading = dSnap.uploading;
+                dUi.autoUploadEnabled = dSnap.autoUploadEnabled;
+                dUi.lastUploadOk = dSnap.lastUploadOk;
+                dUi.lastBundleId = dSnap.lastBundleId;
+                dUi.lastStatusMessage = dSnap.lastStatusMessage;
+                dUi.lastErrorMessage = dSnap.lastErrorMessage;
+                dUi.lastLocalArchivePath = dSnap.lastLocalArchivePath;
+                dUi.autoUploadCount = dSnap.autoUploadCount;
+                dUi.fpsNow = dSnap.fpsNow;
+                dUi.fpsP50 = dSnap.fpsP50;
+                dUi.fpsP1 = dSnap.fpsP1;
+                dUi.frameMsP99 = dSnap.frameMsP99;
+                dUi.frameMsMax = dSnap.frameMsMax;
+                dUi.hitchCount100ms = dSnap.hitchCount100ms;
+                dUi.hitchCount250ms = dSnap.hitchCount250ms;
+                dUi.rssMb = dSnap.rssMb;
+                scenarioHub->setDiagnosticUiState(std::move(dUi));
+            }
+        }
+
         // 10. Telemetry, Present & Scripted Captures
         telemetry.maybePrintVehicleTrace(frame);
         const std::size_t perfWritePool = wantGpuTimer ? gpuTimer.currentPool() : 0;
@@ -4846,6 +5067,15 @@ int main(int argc, char** argv) {
     scenarioLoader.stop();
     viewer.quiesce();
     telemetry.close();
+    diagUploader.shutdown();
     std::fflush(nullptr);
+    if (applyHotUpdateOnExit) {
+#ifdef _WIN32
+        std::string updErr;
+        if (!hotUpdater.launchApplyScript(static_cast<std::uint32_t>(GetCurrentProcessId()), true, &updErr)) {
+            LOG_ERROR("updater") << "failed to launch hot-update applier: " << updErr;
+        }
+#endif
+    }
     std::_Exit(screenshotFailed ? 1 : 0);
 }
