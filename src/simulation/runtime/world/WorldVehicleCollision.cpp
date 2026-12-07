@@ -482,6 +482,7 @@ void World::stepVehicleCollisions(double dt) {
             } else {
                 if (anyRefuelPayload) {
                     ms::refuel::unregisterVehicleRefuelBinding(stPtr);
+                    ms::refuel::unregisterRefuelCouplingByTanker(stPtr);
                 }
                 if (anyActiveWake && s < entries_.size() && entries_[s]) {
                     std::lock_guard<std::mutex> lock(tankerWakeMutex());
@@ -592,6 +593,46 @@ void World::stepVehicleCollisions(double dt) {
                     }
                 }
             }
+        }
+    }
+
+    // 0b2. Physical aerial-refueling mechanical coupling forces & moments (boom gimbal / drogue hose tension)
+    // applied back onto coupled receiver aircraft (Newton's 3rd law, strictly episode-isolated by VehicleState*).
+    if (anyRefuelPayload) {
+        for (std::size_t s = 0; s < entries_.size() && s < afterStates_.size() && s < poolStates.size(); ++s) {
+            Entry* e = entries_[s].get();
+            if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
+            const sim::VehicleState& rSt = afterStates_[s];
+            if (rSt.onGround || rSt.crashed || rSt.diverged) continue;
+
+            ms::refuel::RefuelCouplingForce cf{};
+            if (!ms::refuel::sumRefuelCouplingForReceiver(&poolStates[s], cf) || !cf.active) continue;
+
+            // Rotate ECEF coupling force into receiver body axes: F_body = R_bodyToEcef^T * F_ecef
+            const double* R = rSt.rotationBodyToEcef;
+            const double fx = R[0] * cf.forceEcefN[0] + R[3] * cf.forceEcefN[1] + R[6] * cf.forceEcefN[2];
+            const double fy = R[1] * cf.forceEcefN[0] + R[4] * cf.forceEcefN[1] + R[7] * cf.forceEcefN[2];
+            const double fz = R[2] * cf.forceEcefN[0] + R[5] * cf.forceEcefN[1] + R[8] * cf.forceEcefN[2];
+
+            // Moment about receiver CG: M_body = arm_body x F_body (damped conservatively for multi-step stability)
+            const double mx = cf.armBodyM[1] * fz - cf.armBodyM[2] * fy;
+            const double my = cf.armBodyM[2] * fx - cf.armBodyM[0] * fz;
+            const double mz = cf.armBodyM[0] * fy - cf.armBodyM[1] * fx;
+
+            const double linImp[3] = {
+                std::clamp(fx * dt, -250.0, 250.0),
+                std::clamp(fy * dt, -250.0, 250.0),
+                std::clamp(fz * dt, -250.0, 250.0)
+            };
+            const double angImp[3] = {
+                std::clamp(0.45 * mx * dt, -350.0, 350.0),
+                std::clamp(0.45 * my * dt, -350.0, 350.0),
+                std::clamp(0.45 * mz * dt, -350.0, 350.0)
+            };
+            auto& rModel = pool_->vehicle(s);
+            rModel.applyImpulse(linImp, angImp);
+            pool_->refreshState(s);
+            afterStates_[s] = pool_->states()[s];
         }
     }
 

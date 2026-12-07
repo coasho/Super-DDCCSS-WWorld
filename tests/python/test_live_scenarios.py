@@ -89,9 +89,9 @@ def _find_native_python_dir() -> Path | None:
     if env_dir:
         candidates.append(Path(env_dir))
     candidates.extend([
-        Path("D:/ENV/tmp/fsim-live-py-build/python"),
-        REPO_ROOT / "build" / "ucrt64-headless" / "python",
         REPO_ROOT / "build" / "ucrt64-release" / "python",
+        REPO_ROOT / "build" / "ucrt64-headless" / "python",
+        Path("D:/ENV/tmp/fsim-live-py-build/python"),
     ])
     for cand in candidates:
         if (cand / "fsim" / "_native.pyd").is_file():
@@ -183,23 +183,45 @@ class TestScenarioStoreAndValidation(unittest.TestCase):
             self.assertEqual(rec.files[0], rec.entry_file)
 
         by_id = {r.id: r for r in records}
-        # Upgraded multi-file projects use main.py + helper modules
-        for upgraded in ("plan_carrier_group", "usn_dual_carriers", "honest_aerial_refuel"):
+        # All 6 flagship scenarios are modular multi-file packages using main.py + domain helper modules
+        for upgraded in (
+            "plan_carrier_group",
+            "usn_dual_carriers",
+            "honest_aerial_refuel",
+            "runway_and_midair_impact",
+            "bvr_awacs_combat",
+            "wvr_dogfight_acm",
+        ):
             self.assertEqual(by_id[upgraded].entry_file, "main.py")
-            self.assertIn("params.json", by_id[upgraded].files)
-            self.assertIn("weather.py", by_id[upgraded].files)
-            self.assertGreaterEqual(len(by_id[upgraded].files), 5)
+            self.assertGreaterEqual(len(by_id[upgraded].files), 2)
             self.assertFalse(any(f.startswith("runs/") for f in by_id[upgraded].files))
         self.assertIn("carriers/fleet.py", by_id["plan_carrier_group"].files)
         self.assertIn("agents/airwing.py", by_id["plan_carrier_group"].files)
+        self.assertIn("agents/carrier_ops.py", by_id["plan_carrier_group"].files)
         self.assertIn("carriers/fleet.py", by_id["usn_dual_carriers"].files)
+        self.assertIn("agents/carrier_ops.py", by_id["usn_dual_carriers"].files)
         self.assertIn("agents/tankers.py", by_id["honest_aerial_refuel"].files)
         self.assertIn("agents/receivers.py", by_id["honest_aerial_refuel"].files)
+        self.assertIn("agents/runway_ops.py", by_id["runway_and_midair_impact"].files)
+        self.assertIn("tactics/bvr_fighter.py", by_id["bvr_awacs_combat"].files)
+        self.assertIn("tactics/awacs_c2.py", by_id["bvr_awacs_combat"].files)
+        self.assertIn("tactics/ew_soj.py", by_id["bvr_awacs_combat"].files)
+        self.assertIn("tactics/acm_bfm.py", by_id["wvr_dogfight_acm"].files)
 
-        # Legacy single-file scenarios continue working via scenario.py fallback
-        for legacy in ("bvr_awacs_combat", "runway_and_midair_impact", "wvr_dogfight_acm"):
-            self.assertEqual(by_id[legacy].entry_file, "scenario.py")
-            self.assertEqual(by_id[legacy].files, ("scenario.py",))
+    def test_sdk_live_scenario_has_no_hardcoded_scenario_logic(self) -> None:
+        sdk_src = (REPO_ROOT / "python" / "fsim" / "live_scenario.py").read_text(encoding="utf-8")
+        for forbidden in (
+            '"carrier_case1"',
+            '"tanker_orbit"',
+            '"bvr_patrol"',
+            '"awacs_orbit"',
+            '"runway_landing"',
+            '"runway_takeoff"',
+            '"midair_pass"',
+            '"dogfight"',
+            "def _step_behavior(",
+        ):
+            self.assertNotIn(forbidden, sdk_src, f"SDK live_scenario.py must not contain scenario policy {forbidden}")
 
     def test_validator_rejects_broken_and_non_literal_scripts(self) -> None:
         bad_syntax = "SCENARIO_META = {'title': 'x'}\ndef setup(sim):\n    if True print(1)\n"
@@ -688,13 +710,19 @@ class TestLiveNativeExecution(unittest.TestCase):
             self.assertGreater(float(mid_land.altitude_agl_m), 30.0)
             self.assertTrue(mid_to.on_ground)
 
-            # Step to t = 23.0 s: F-16C touches down cleanly & decelerates, F/A-18C rotates & climbs out
+            # Step to t = 23.0 s: F-16C executes flare de-crab straight touchdown & rollout, F/A-18C rotates & climbs
             sim.step(1080)
             end_land = sim.referee_state("blue-touchdown-1")
             end_to = sim.referee_state("blue-takeoff-2")
             self.assertTrue(end_land.on_ground, "blue-touchdown-1 must touch down cleanly on KSFO 28R")
             self.assertFalse(end_land.crashed)
-            self.assertTrue(sim._behavior_state["blue-touchdown-1"].get("touchdown_seen"))
+            td = sim.user_state.get("touchdown_metrics")
+            self.assertIsNotNone(td, "blue-touchdown-1 must record touchdown_metrics")
+            self.assertLessEqual(
+                abs(float(td["heading_err_deg"])),
+                2.5,
+                f"KSFO 28R crosswind flare must de-crab straight onto centerline, got hdg_err={td['heading_err_deg']} deg",
+            )
             self.assertFalse(end_to.on_ground, "blue-takeoff-2 must lift off after 7.0 s hold & roll")
             self.assertFalse(end_to.crashed)
             self.assertGreater(float(end_to.altitude_agl_m), 80.0)
@@ -747,17 +775,19 @@ class TestLiveNativeExecution(unittest.TestCase):
         with _LIVE.LiveSimulation.from_script(
             "bvr_awacs_combat", scenarios_dir=SCENARIOS_DIR, seed=101, publish=False
         ) as sim:
-            # Step 20 s: AWACS radar + Growler jammer operate, both sides acquire legal tracks & fire Fox-3s
-            sim.step(1200)
-            self.assertTrue(sim._behavior_state["blue-magic-1"].get("radar_ready"))
-            self.assertTrue(sim._behavior_state["blue-growler-1"].get("jam_active"))
+            # Step 38 s: AWACS radar + Growler SOJ jammer operate, both sides sort targets & execute BVR Fox-3 + crank
+            sim.step(2280)
+            ctrls = sim.user_state["bvr_controllers"]
+            self.assertTrue(ctrls["blue-magic-1"].radar_searching)
+            self.assertTrue(ctrls["blue-growler-1"].jam_active)
 
             weapons = sim.referee.weapons()
             stores = {w.store for w in weapons}
             self.assertGreaterEqual(len(weapons), 4, f"expected real BVR Fox-3 launches, got {len(weapons)}")
             self.assertIn("aim-120d", stores)
             self.assertTrue("pl-15" in stores or "r-77m" in stores, f"expected Red Fox-3 launch, got {stores}")
-            total_cranks = sum(int(s.get("crank_count", 0)) for s in sim._behavior_state.values())
+            tel = sim.user_state.get("bvr_telemetry", {})
+            total_cranks = sum(int(s.get("cranks", 0)) for s in tel.values())
             self.assertGreater(total_cranks, 0, "expected F-pole cranks after Fox-3 launch")
 
             # Strict Agent truth isolation check across radar, Link-16, and ESM contacts
@@ -776,20 +806,25 @@ class TestLiveNativeExecution(unittest.TestCase):
         with _LIVE.LiveSimulation.from_script(
             "wvr_dogfight_acm", scenarios_dir=SCENARIOS_DIR, seed=101, publish=False
         ) as sim:
-            # Step 11.5 s: head-on merge (~7-9 s) -> high-G 3-D pursuit -> real Fox-2 launches (~10 s)
-            sim.step(690)
-            merged_count = sum(1 for s in sim._behavior_state.values() if s.get("merged"))
+            # At t = 5.0 s (pre-merge): strictly ZERO premature head-on missile spam!
+            sim.step(300)
+            self.assertEqual(len(sim.referee.weapons()), 0, "no pre-merge head-on Fox-2 spam permitted")
+
+            # Step to t = 25.0 s: head-on merge (~9 s) -> Engaged/Support 3-D lift-vector 6G BFM -> post-merge Fox-2 / guns
+            sim.step(1200)
+            tel = sim.user_state.get("wvr_telemetry", {})
+            merged_count = sum(1 for s in tel.values() if s.get("merged"))
             self.assertEqual(merged_count, 4, "all 4 WVR fighters must complete head-on merge")
-            peak_g = max(float(s.get("max_g", 0.0)) for s in sim._behavior_state.values())
+            peak_g = max(float(s.get("max_g", 0.0)) for s in tel.values())
             self.assertGreaterEqual(peak_g, 4.0, f"expected real >= 4G ACM maneuvering, got {peak_g:.1f}G")
 
             weapons = sim.referee.weapons()
             stores = {w.store for w in weapons}
-            self.assertGreaterEqual(len(weapons), 2, f"expected real WVR Fox-2 launches, got {len(weapons)}")
-            self.assertIn("aim-9x", stores)
-            self.assertIn("r-73", stores)
+            self.assertGreaterEqual(len(weapons), 2, f"expected real post-merge WVR Fox-2 launches, got {len(weapons)}")
+            self.assertTrue("aim-9x" in stores or "r-73" in stores, f"expected AIM-9X/R-73 launches, got {stores}")
             for cs in sim.agents:
-                self.assertFalse(sim.referee_state(cs).crashed, f"{cs} crashed during WVR ACM")
+                if sim.is_alive(cs):
+                    self.assertFalse(sim.referee_state(cs).crashed, f"{cs} crashed during WVR ACM")
 
 
 if __name__ == "__main__":

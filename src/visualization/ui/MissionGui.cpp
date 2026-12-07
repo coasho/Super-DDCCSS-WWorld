@@ -2297,94 +2297,177 @@ void MissionGui::drawInlinePropulsionBody(float fontScale, const ipc::AvionicsSm
 
     const bool isRotorMode = (rotorRpm > 10.0 && (engCount == 0 || n2Arr[0] < 1.0));
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float cgReserve = (smsCg && (smsCg->flags & ipc::kAvSmsHasCg) != 0u) ? (46.0f * k) : (22.0f * k);
-    const float gaugeH = std::max(72.0f * k, avail.y - cgReserve);
-    const ImVec2 e0 = ImGui::GetCursorScreenPos();
-    const ImVec2 e1(e0.x + std::max(100.0f, avail.x), e0.y + gaugeH);
-    ImGui::InvisibleButton("##inline_prop_bars", ImVec2(e1.x - e0.x, gaugeH));
+    const float totalW = std::max(140.0f, avail.x);
+    const float totalH = std::max(118.0f * k, avail.y - 2.0f * k);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + totalW, p0.y + totalH);
+    ImGui::InvisibleButton("##inline_prop_glass", ImVec2(totalW, totalH));
     ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    constexpr float kPiF = 3.14159265f;
+    const float pad = 6.0f * k;
+    const float txtH = ImGui::GetTextLineHeight();
+    const float fuelStripH = std::clamp(totalH * 0.34f, 38.0f * k, 58.0f * k);
+    const float engAreaH = std::max(64.0f * k, totalH - fuelStripH - 5.0f * k);
+
+    // 1. Engine Glass-Cockpit Arc Dials + Variable Nozzle Aperture + AB Flame Glow
+    const ImVec2 e0 = p0;
+    const ImVec2 e1(p1.x, p0.y + engAreaH);
     dl->AddRectFilled(e0, e1, colour(9, 13, 20, 255), 5.0f * k);
     dl->AddRect(e0, e1, palette::p2Divider(), 5.0f * k, 1.0f, ImDrawFlags_None);
 
-    const float pad = 7.0f * k;
-    const float txtH = ImGui::GetTextLineHeight();
     char hdr[64];
     if (isRotorMode) std::snprintf(hdr, sizeof hdr, "主旋翼 %.0f RPM", rotorRpm);
-    else if (engCount > 0) std::snprintf(hdr, sizeof hdr, "总推力 %.1f kN (%d 发)", thrustTotalKn, engCount);
-    else std::snprintf(hdr, sizeof hdr, "无动力 / 滑翔");
-    dl->AddText(ImVec2(e0.x + pad, e0.y + 4.0f * k),
-                isRotorMode ? colour(84, 232, 162, 250) : colour(248, 184, 68, 250), hdr);
-    if (std::isfinite(s.fuelKg) && s.fuelKg > 0.0) {
-        char ftxt[40];
-        std::snprintf(ftxt, sizeof ftxt, "燃油 %.0f kg", s.fuelKg);
-        const ImVec2 fsz = ImGui::CalcTextSize(ftxt);
-        dl->AddText(ImVec2(e1.x - pad - fsz.x, e0.y + 4.0f * k), colour(82, 224, 194, 245), ftxt);
-    }
+    else if (engCount > 0) std::snprintf(hdr, sizeof hdr, "总推力 %.1f kN · Ma %.2f", thrustTotalKn, s.mach);
+    else std::snprintf(hdr, sizeof hdr, "无动力滑翔 · Ma %.2f", s.mach);
+    dl->AddText(ImVec2(e0.x + pad, e0.y + 3.0f * k),
+                isRotorMode ? colour(84, 232, 162, 250) : colour(248, 196, 86, 250), hdr);
+
+    auto drawArcBand = [&](ImVec2 c, float r, float a0, float a1, ImU32 col, float thick) {
+        if (a1 <= a0 + 1e-4f) return;
+        dl->PathClear();
+        dl->PathArcTo(c, r, a0, a1, 24);
+        dl->PathStroke(col, ImDrawFlags_None, thick);
+    };
+
+    const float dialTop = e0.y + txtH + 5.0f * k;
+    const float dialBot = e1.y - 4.0f * k;
+    const float dialH = std::max(36.0f * k, dialBot - dialTop);
 
     if (isRotorMode) {
-        const float gY0 = e0.y + txtH + 10.0f * k;
-        const float gY1 = std::max(gY0 + 14.0f * k, e1.y - 10.0f * k);
+        const float r = std::min(dialH * 0.46f, totalW * 0.20f);
+        const ImVec2 c((e0.x + e1.x) * 0.5f, dialTop + dialH * 0.54f);
+        const float aStart = kPiF * 0.75f;
+        const float aSpan = kPiF * 1.50f;
         const float frac = static_cast<float>(std::clamp(rotorRpm / 420.0, 0.0, 1.0));
-        dl->AddRectFilled(ImVec2(e0.x + pad, gY0), ImVec2(e1.x - pad, gY1), colour(18, 28, 40, 235), 3.0f * k);
-        dl->AddRectFilled(ImVec2(e0.x + pad, gY0), ImVec2(e0.x + pad + (e1.x - e0.x - 2.0f * pad) * frac, gY1),
-                          colour(66, 224, 152, 235), 3.0f * k);
+        drawArcBand(c, r, aStart, aStart + aSpan, colour(28, 42, 58, 220), 4.5f * k);
+        drawArcBand(c, r, aStart, aStart + aSpan * frac, colour(56, 224, 152, 250), 4.5f * k);
+        char rb[24];
+        std::snprintf(rb, sizeof rb, "%.0f", rotorRpm);
+        const ImVec2 rsz = ImGui::CalcTextSize(rb);
+        dl->AddText(ImVec2(c.x - rsz.x * 0.5f, c.y - rsz.y * 0.5f), colour(236, 246, 255, 255), rb);
     } else if (engCount > 0) {
-        const float topY = e0.y + txtH + 8.0f * k;
-        const float botY = std::max(topY + 18.0f * k, e1.y - txtH - 5.0f * k);
-        const float barAreaH = std::max(16.0f * k, botY - topY);
-        const float totalBarW = std::max(24.0f, (e1.x - e0.x) - 2.0f * pad);
-        const float colGap = std::max(5.0f * k, 8.0f * k / static_cast<float>(std::max(1, engCount - 1)));
-        const float colW = std::max(10.0f * k, (totalBarW - colGap * static_cast<float>(engCount - 1)) / static_cast<float>(engCount));
-        for (int i = 0; i < engCount; ++i) {
-            const float x0 = e0.x + pad + static_cast<float>(i) * (colW + colGap);
-            const float x1 = x0 + colW;
-            dl->AddRectFilled(ImVec2(x0, topY), ImVec2(x1, botY), palette::p2Base(), 2.0f * k);
-            const float n2Frac = static_cast<float>(std::clamp(n2Arr[i] / 105.0, 0.0, 1.0));
+        const int visEng = std::min(engCount, 4);
+        const float slotW = (e1.x - e0.x - 2.0f * pad) / static_cast<float>(visEng);
+        for (int i = 0; i < visEng; ++i) {
+            const float sx0 = e0.x + pad + static_cast<float>(i) * slotW;
+            const float cx = sx0 + slotW * 0.5f;
+            const float r = std::clamp(std::min(slotW * 0.38f, dialH * 0.43f), 14.0f * k, 36.0f * k);
+            const ImVec2 c(cx, dialTop + dialH * 0.48f);
+            const float aStart = kPiF * 0.78f;
+            const float aSpan = kPiF * 1.44f;
+            const float n2Frac = static_cast<float>(std::clamp(n2Arr[i] / 108.0, 0.0, 1.0));
             const float abFrac = static_cast<float>(std::clamp(abArr[i], 0.0, 1.0));
-            const float n2H = barAreaH * 0.72f * n2Frac;
-            dl->AddRectFilled(ImVec2(x0 + 1.0f, botY - n2H), ImVec2(x1 - 1.0f, botY), colour(60, 184, 252, 240), 1.5f * k);
-            if (abFrac > 0.01f) {
-                const float abBase = botY - barAreaH * 0.72f;
-                const float abH = barAreaH * 0.28f * abFrac;
-                dl->AddRectFilled(ImVec2(x0 + 1.0f, abBase - abH), ImVec2(x1 - 1.0f, abBase), colour(255, 128, 42, 250), 1.5f * k);
+            const float nozFrac = static_cast<float>(std::clamp(nozArr[i], 0.0, 1.0));
+
+            // Background dial track + redline tick
+            drawArcBand(c, r, aStart, aStart + aSpan, colour(26, 38, 54, 235), 4.0f * k);
+            drawArcBand(c, r, aStart + aSpan * 0.88f, aStart + aSpan, colour(224, 68, 68, 170), 4.0f * k);
+
+            // Live N2 arc (sky -> emerald -> amber/orange in AB)
+            const ImU32 n2Col = (abFrac > 0.05f) ? colour(255, 138, 42, 255)
+                              : (n2Arr[i] > 94.0) ? colour(250, 204, 21, 250)
+                                                  : colour(56, 189, 248, 250);
+            drawArcBand(c, r, aStart, aStart + aSpan * n2Frac, n2Col, 4.2f * k);
+
+            // Inner variable nozzle iris ring + glowing AB core
+            const float nozR = r * (0.28f + 0.24f * nozFrac);
+            if (abFrac > 0.02f) {
+                dl->AddCircleFilled(c, nozR * (0.85f + 0.25f * abFrac),
+                                    colour(255, 124, 34, static_cast<int>(70.0f + 130.0f * abFrac)), 18);
+                dl->AddCircleFilled(c, nozR * 0.48f,
+                                    colour(255, 224, 148, static_cast<int>(90.0f + 140.0f * abFrac)), 14);
             }
-            if (nozArr[i] > 0.01) {
-                const float ny = botY - barAreaH * static_cast<float>(std::clamp(nozArr[i], 0.0, 1.0));
-                dl->AddLine(ImVec2(x0, ny), ImVec2(x1, ny), colour(242, 248, 255, 220), 1.3f * k);
-            }
-            dl->AddRect(ImVec2(x0, topY), ImVec2(x1, botY), palette::p2Divider(), 2.0f * k, 1.0f, ImDrawFlags_None);
-            char elbl[24];
-            std::snprintf(elbl, sizeof elbl, "E%d %.0f%%", i + 1, n2Arr[i]);
-            const ImVec2 lsz = ImGui::CalcTextSize(elbl);
-            dl->AddText(ImVec2((x0 + x1 - lsz.x) * 0.5f, botY + 1.0f * k), colour(168, 196, 220, 235), elbl);
+            dl->AddCircle(c, nozR, abFrac > 0.05f ? colour(255, 178, 72, 240) : colour(120, 148, 176, 185), 16, 1.4f * k);
+
+            // Crisp needle pointer on N2 dial
+            const float ang = aStart + aSpan * n2Frac;
+            dl->AddLine(ImVec2(c.x + std::cos(ang) * (r * 0.56f), c.y + std::sin(ang) * (r * 0.56f)),
+                        ImVec2(c.x + std::cos(ang) * (r + 1.5f * k), c.y + std::sin(ang) * (r + 1.5f * k)),
+                        colour(244, 248, 255, 255), 1.8f * k);
+
+            // Center N2 % + bottom E# & thrust kN pill
+            char nb[16];
+            std::snprintf(nb, sizeof nb, "%.0f%%", n2Arr[i]);
+            const ImVec2 nsz = ImGui::CalcTextSize(nb);
+            dl->AddText(ImVec2(c.x - nsz.x * 0.5f, c.y - nsz.y * 0.5f), colour(241, 245, 249, 255), nb);
+
+            char tb[28];
+            if (abFrac > 0.05f) std::snprintf(tb, sizeof tb, "E%d AB %.0fkN", i + 1, thrustArr[i]);
+            else std::snprintf(tb, sizeof tb, "E%d %.0fkN", i + 1, thrustArr[i]);
+            const ImVec2 tsz = ImGui::CalcTextSize(tb);
+            dl->AddText(ImVec2(c.x - tsz.x * 0.5f, std::min(e1.y - txtH - 1.0f * k, c.y + r * 0.62f)),
+                        abFrac > 0.05f ? colour(255, 172, 74, 255) : colour(148, 176, 204, 240), tb);
         }
     }
 
-    if (smsCg) {
-        ImGui::TextDisabled("全机质量 %.0f kg · 油量 %.0f kg · 留空 %.0f min",
-                            static_cast<double>(smsCg->massKg), static_cast<double>(smsCg->fuelKg),
-                            static_cast<double>(smsCg->playtimeMinutes));
-        if ((smsCg->flags & ipc::kAvSmsHasCg) != 0u) {
-            const float dx = smsCg->cgBodyM[0] - smsCg->emptyCgBodyM[0];
-            const float barW = std::max(60.0f, ImGui::GetContentRegionAvail().x);
-            const float barH = 11.0f * k;
-            const ImVec2 c0 = ImGui::GetCursorScreenPos();
-            ImGui::InvisibleButton("##inline_cg_bar", ImVec2(barW, barH));
-            ImDrawList* cdl = ImGui::GetWindowDrawList();
-            cdl->AddRectFilled(c0, ImVec2(c0.x + barW, c0.y + barH), palette::p2Base(), 3.0f * k);
-            const float midX = c0.x + barW * 0.5f;
-            cdl->AddLine(ImVec2(midX, c0.y), ImVec2(midX, c0.y + barH), colour(71, 85, 105, 255), 1.0f);
-            const float cgNorm = std::clamp(dx / 0.80f, -0.92f, 0.92f);
-            const float cgX = midX + cgNorm * (barW * 0.46f);
-            cdl->AddRectFilled(ImVec2(cgX - 3.5f * k, c0.y + 1.0f), ImVec2(cgX + 3.5f * k, c0.y + barH - 1.0f),
-                               colour(52, 211, 153, 255), 2.0f * k);
-            cdl->AddRect(c0, ImVec2(c0.x + barW, c0.y + barH), palette::p2Divider(), 3.0f * k, 1.0f, ImDrawFlags_None);
-            ImGui::TextDisabled("质心 CG X:%+.2fm Y:%+.2fm (较空机 %+.2fm)",
-                                static_cast<double>(smsCg->cgBodyM[0]), static_cast<double>(smsCg->cgBodyM[1]),
-                                static_cast<double>(dx));
-        }
+    // 2. Fuel Tank Schematic + Endurance Bar + CG Envelope Indicator
+    const ImVec2 f0(p0.x, e1.y + 5.0f * k);
+    const ImVec2 f1 = p1;
+    dl->AddRectFilled(f0, f1, colour(9, 13, 20, 255), 5.0f * k);
+    dl->AddRect(f0, f1, palette::p2Divider(), 5.0f * k, 1.0f, ImDrawFlags_None);
+
+    const double fuelKg = (smsCg && smsCg->fuelKg > 0.0f) ? static_cast<double>(smsCg->fuelKg) : s.fuelKg;
+    const double massKg = (smsCg && smsCg->massKg > 0.0f) ? static_cast<double>(smsCg->massKg) : 0.0;
+    const float fuelRefMax = (massKg > 1000.0) ? static_cast<float>(std::max(fuelKg, massKg * 0.34)) : static_cast<float>(std::max(fuelKg, 5000.0));
+    const float fuelFrac = std::clamp(static_cast<float>(fuelKg) / std::max(fuelRefMax, 1.0f), 0.0f, 1.0f);
+    const ImU32 fuelCol = (fuelFrac < 0.16f) ? colour(248, 86, 86, 245)
+                        : (fuelFrac < 0.30f) ? colour(250, 192, 42, 245)
+                                             : colour(45, 212, 166, 240);
+
+    // Mini wing+fuselage tank silhouette on left of bottom strip
+    const float tankBoxW = std::clamp((f1.x - f0.x) * 0.22f, 34.0f * k, 58.0f * k);
+    const ImVec2 tc(f0.x + pad + tankBoxW * 0.5f, (f0.y + f1.y) * 0.5f);
+    const float ts = std::min(tankBoxW * 0.44f, (f1.y - f0.y) * 0.42f);
+    const ImVec2 fus0(tc.x - ts * 0.24f, tc.y - ts * 0.92f);
+    const ImVec2 fus1(tc.x + ts * 0.24f, tc.y + ts * 0.92f);
+    const ImVec2 wng0(tc.x - ts * 0.98f, tc.y - ts * 0.12f);
+    const ImVec2 wng1(tc.x + ts * 0.98f, tc.y + ts * 0.32f);
+    dl->AddRectFilled(wng0, wng1, colour(22, 34, 48, 240), 2.0f * k);
+    dl->AddRectFilled(fus0, fus1, colour(22, 34, 48, 240), 2.5f * k);
+    // Fill tank level proportionally from bottom
+    const float fillY = fus1.y - (fus1.y - fus0.y) * fuelFrac;
+    dl->AddRectFilled(ImVec2(fus0.x + 1.0f, fillY), ImVec2(fus1.x - 1.0f, fus1.y - 1.0f), fuelCol, 1.5f * k);
+    if (fillY < wng1.y) {
+        dl->AddRectFilled(ImVec2(wng0.x + 1.0f, std::max(wng0.y + 1.0f, fillY)), ImVec2(wng1.x - 1.0f, wng1.y - 1.0f), fuelCol, 1.5f * k);
+    }
+    dl->AddRect(wng0, wng1, colour(110, 148, 180, 195), 2.0f * k, 1.0f, ImDrawFlags_None);
+    dl->AddRect(fus0, fus1, colour(138, 178, 212, 225), 2.5f * k, 1.0f, ImDrawFlags_None);
+
+    // Right side of bottom strip: Fuel Bar + CG Balance Marker
+    const float rx0 = f0.x + pad + tankBoxW + 8.0f * k;
+    const float rx1 = f1.x - pad;
+    const float rw = std::max(40.0f, rx1 - rx0);
+    const float row1Y = f0.y + 4.0f * k;
+    char fHdr[64];
+    if (smsCg && smsCg->playtimeMinutes > 0.5f) {
+        std::snprintf(fHdr, sizeof fHdr, "油量 %.0f kg · 留空 %.0f min", fuelKg, static_cast<double>(smsCg->playtimeMinutes));
     } else {
-        ImGui::TextDisabled("燃油 %.0f kg · Ma %.2f · 过载 %.1f G", s.fuelKg, s.mach, s.loadFactor);
+        std::snprintf(fHdr, sizeof fHdr, "燃油 %.0f kg · 质量 %.0f t", fuelKg, massKg * 1e-3);
+    }
+    dl->AddText(ImVec2(rx0, row1Y), colour(226, 236, 246, 250), fHdr);
+
+    const float barY0 = row1Y + txtH + 3.0f * k;
+    const float barH = 7.0f * k;
+    dl->AddRectFilled(ImVec2(rx0, barY0), ImVec2(rx1, barY0 + barH), colour(20, 30, 44, 245), 3.0f * k);
+    dl->AddRectFilled(ImVec2(rx0, barY0), ImVec2(rx0 + rw * fuelFrac, barY0 + barH), fuelCol, 3.0f * k);
+    // Bingo fuel marker tick at 20%
+    const float bingoX = rx0 + rw * 0.20f;
+    dl->AddLine(ImVec2(bingoX, barY0 - 1.0f), ImVec2(bingoX, barY0 + barH + 1.0f), colour(250, 204, 21, 220), 1.5f * k);
+
+    // Longitudinal CG envelope bar below fuel bar (when available)
+    const float cgY0 = barY0 + barH + 5.0f * k;
+    if (smsCg && (smsCg->flags & ipc::kAvSmsHasCg) != 0u && cgY0 + 8.0f * k <= f1.y - 2.0f * k) {
+        const float cgH = std::min(8.0f * k, f1.y - cgY0 - 3.0f * k);
+        const float dx = smsCg->cgBodyM[0] - smsCg->emptyCgBodyM[0];
+        dl->AddRectFilled(ImVec2(rx0, cgY0), ImVec2(rx1, cgY0 + cgH), colour(18, 26, 38, 240), 2.5f * k);
+        // Safe MAC center band
+        dl->AddRectFilled(ImVec2(rx0 + rw * 0.30f, cgY0 + 1.0f), ImVec2(rx0 + rw * 0.70f, cgY0 + cgH - 1.0f),
+                          colour(24, 72, 58, 165), 1.5f * k);
+        const float midX = rx0 + rw * 0.5f;
+        dl->AddLine(ImVec2(midX, cgY0), ImVec2(midX, cgY0 + cgH), colour(94, 114, 138, 220), 1.0f);
+        const float cgX = midX + std::clamp(dx / 0.80f, -0.92f, 0.92f) * (rw * 0.46f);
+        dl->AddCircleFilled(ImVec2(cgX, cgY0 + cgH * 0.5f), std::max(3.0f * k, cgH * 0.48f), colour(52, 232, 164, 255), 12);
     }
 }
 
@@ -2396,19 +2479,23 @@ void MissionGui::drawInlineAirframeGearBody(float fontScale) const {
     }
     const auto& s = ownState_;
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float boxH = std::max(84.0f * k, avail.y - 2.3f * ImGui::GetTextLineHeightWithSpacing());
+    const float totalW = std::max(140.0f, avail.x);
+    const float totalH = std::max(122.0f * k, avail.y - 2.0f * k);
     const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    const ImVec2 sz(std::max(100.0f, avail.x), boxH);
-    ImGui::InvisibleButton("##inline_fcs_box", sz);
+    const ImVec2 p1(p0.x + totalW, p0.y + totalH);
+    ImGui::InvisibleButton("##inline_fcs_glass", ImVec2(totalW, totalH));
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    constexpr float kPiF = 3.14159265f;
+    const float txtH = ImGui::GetTextLineHeight();
 
-    const float schemW = std::clamp(sz.x * 0.50f, 110.0f * k, 190.0f * k);
+    // 1. Left Box: High-Detail FCS Planform + Live Control Surfaces + 3-Gear Oleo Compression Indicators
+    const float leftW = std::clamp(totalW * 0.48f, 108.0f * k, 186.0f * k);
     const ImVec2 f0 = p0;
-    const ImVec2 f1(p0.x + schemW, p0.y + sz.y);
+    const ImVec2 f1(p0.x + leftW, p1.y);
     dl->AddRectFilled(f0, f1, colour(9, 13, 20, 255), 5.0f * k);
     dl->AddRect(f0, f1, palette::p2Divider(), 5.0f * k, 1.0f, ImDrawFlags_None);
 
-    const ImVec2 fc((f0.x + f1.x) * 0.5f, (f0.y + f1.y) * 0.52f);
+    const ImVec2 fc((f0.x + f1.x) * 0.5f, (f0.y + f1.y) * 0.50f);
     const float sc = std::min((f1.x - f0.x) * 0.42f, (f1.y - f0.y) * 0.40f);
     const ImVec2 plan[13] = {
         {fc.x,              fc.y - sc * 1.02f}, {fc.x + sc * 0.16f, fc.y - sc * 0.34f},
@@ -2419,10 +2506,10 @@ void MissionGui::drawInlineAirframeGearBody(float fontScale) const {
         {fc.x - sc * 0.96f, fc.y + sc * 0.30f}, {fc.x - sc * 0.96f, fc.y + sc * 0.14f},
         {fc.x - sc * 0.16f, fc.y - sc * 0.34f},
     };
-    dl->AddPolyline(plan, 13, colour(104, 152, 188, 210), 1.3f * k, ImDrawFlags_Closed);
+    dl->AddPolyline(plan, 13, colour(114, 162, 198, 220), 1.4f * k, ImDrawFlags_Closed);
 
     auto drawDeflectBar = [&](ImVec2 anchor, float width, float norm, ImU32 posCol, ImU32 negCol) {
-        const float hBar = std::clamp(norm, -1.0f, 1.0f) * (sc * 0.32f);
+        const float hBar = std::clamp(norm, -1.0f, 1.0f) * (sc * 0.28f);
         const ImU32 col = (norm >= 0.0f) ? posCol : negCol;
         const float yA = anchor.y;
         const float yB = anchor.y + hBar;
@@ -2434,55 +2521,144 @@ void MissionGui::drawInlineAirframeGearBody(float fontScale) const {
     const float elvNorm = static_cast<float>(std::clamp(units::radiansToDegrees(s.elevatorRad) / 25.0, -1.0, 1.0));
     const float rudNorm = static_cast<float>(std::clamp(units::radiansToDegrees(s.rudderRad) / 30.0, -1.0, 1.0));
     const float flpNorm = static_cast<float>(std::clamp(units::radiansToDegrees(s.flapsRad) / 35.0, 0.0, 1.0));
-    drawDeflectBar(ImVec2(fc.x - sc * 0.68f, fc.y + sc * 0.28f), sc * 0.34f, -ailNorm, colour(64, 218, 255, 240), colour(255, 178, 56, 240));
-    drawDeflectBar(ImVec2(fc.x + sc * 0.68f, fc.y + sc * 0.28f), sc * 0.34f, +ailNorm, colour(64, 218, 255, 240), colour(255, 178, 56, 240));
+    const float lefNorm = static_cast<float>(std::clamp(units::radiansToDegrees(s.leadingEdgeFlapRad) / 30.0, 0.0, 1.0));
+
+    // Leading-edge flaps (LEF) highlighted along swept wing leading edge
+    if (lefNorm > 0.03f) {
+        const ImU32 lefCol = colour(56, 224, 212, static_cast<int>(100.0f + 150.0f * lefNorm));
+        dl->AddLine(ImVec2(fc.x - sc * 0.22f, fc.y - sc * 0.28f), ImVec2(fc.x - sc * 0.90f, fc.y + sc * 0.10f), lefCol, 2.4f * k);
+        dl->AddLine(ImVec2(fc.x + sc * 0.22f, fc.y - sc * 0.28f), ImVec2(fc.x + sc * 0.90f, fc.y + sc * 0.10f), lefCol, 2.4f * k);
+    }
+    drawDeflectBar(ImVec2(fc.x - sc * 0.68f, fc.y + sc * 0.28f), sc * 0.32f, -ailNorm, colour(64, 218, 255, 240), colour(255, 178, 56, 240));
+    drawDeflectBar(ImVec2(fc.x + sc * 0.68f, fc.y + sc * 0.28f), sc * 0.32f, +ailNorm, colour(64, 218, 255, 240), colour(255, 178, 56, 240));
     if (flpNorm > 0.02f) {
-        drawDeflectBar(ImVec2(fc.x - sc * 0.36f, fc.y + sc * 0.32f), sc * 0.22f, flpNorm, colour(86, 232, 146, 230), colour(86, 232, 146, 230));
-        drawDeflectBar(ImVec2(fc.x + sc * 0.36f, fc.y + sc * 0.32f), sc * 0.22f, flpNorm, colour(86, 232, 146, 230), colour(86, 232, 146, 230));
+        drawDeflectBar(ImVec2(fc.x - sc * 0.36f, fc.y + sc * 0.32f), sc * 0.22f, flpNorm, colour(86, 232, 146, 235), colour(86, 232, 146, 235));
+        drawDeflectBar(ImVec2(fc.x + sc * 0.36f, fc.y + sc * 0.32f), sc * 0.22f, flpNorm, colour(86, 232, 146, 235), colour(86, 232, 146, 235));
     }
     drawDeflectBar(ImVec2(fc.x - sc * 0.36f, fc.y + sc * 0.72f), sc * 0.26f, elvNorm, colour(178, 134, 255, 240), colour(255, 128, 176, 240));
     drawDeflectBar(ImVec2(fc.x + sc * 0.36f, fc.y + sc * 0.72f), sc * 0.26f, elvNorm, colour(178, 134, 255, 240), colour(255, 128, 176, 240));
     dl->AddLine(ImVec2(fc.x, fc.y + sc * 0.56f), ImVec2(fc.x + rudNorm * sc * 0.34f, fc.y + sc * 0.88f),
-                colour(72, 242, 178, 250), 2.2f * k);
+                colour(72, 242, 178, 255), 2.4f * k);
     if (s.speedbrakePosition > 0.05f) {
         const float sbW = sc * 0.26f * std::clamp(s.speedbrakePosition, 0.0f, 1.0f);
         dl->AddRectFilled(ImVec2(fc.x - sbW, fc.y - sc * 0.08f), ImVec2(fc.x + sbW, fc.y + sc * 0.14f),
                           colour(255, 168, 48, 235), 2.0f * k);
     }
 
-    // Right column: real-time numeric telemetry inside box
-    const ImVec2 t0(f1.x + 6.0f * k, p0.y);
-    const ImVec2 t1(p0.x + sz.x, p0.y + sz.y);
+    // 3-Gear Landing Lights + Live Oleo Strut Compression Micro-Bars directly on planform
+    const ImU32 gearLightCol = (s.gearPosition > 0.95) ? colour(52, 236, 134, 255)
+                             : (s.gearPosition > 0.05) ? colour(250, 198, 46, 255)
+                                                       : colour(71, 85, 105, 165);
+    const ImVec2 gearPts[3] = {
+        {fc.x,              fc.y - sc * 0.56f},
+        {fc.x - sc * 0.30f, fc.y + sc * 0.12f},
+        {fc.x + sc * 0.30f, fc.y + sc * 0.12f},
+    };
+    for (int wi = 0; wi < 3; ++wi) {
+        const float comp = (wi < s.wheelCount) ? static_cast<float>(std::clamp(s.wheelCompressionM[wi] / 0.35, 0.0, 1.0)) : 0.0f;
+        const float rL = 3.2f * k;
+        dl->AddCircleFilled(gearPts[wi], rL, gearLightCol, 12);
+        if (comp > 0.02f) {
+            // Glowing emerald oleo load ring around compressed gear tire
+            dl->AddCircle(gearPts[wi], rL + 2.5f * k * comp, colour(110, 248, 192, 240), 12, 1.5f * k);
+        }
+    }
+    const char* statusTag = s.crashed ? "触地毁伤" : (s.onGround ? "甲板/跑道接地" : "空中正常");
+    const ImU32 statusCol = s.crashed ? colour(255, 86, 82, 255) : (s.onGround ? colour(250, 204, 21, 245) : colour(52, 211, 153, 240));
+    const ImVec2 stSz = ImGui::CalcTextSize(statusTag);
+    dl->AddText(ImVec2((f0.x + f1.x - stSz.x) * 0.5f, f1.y - txtH - 3.0f * k), statusCol, statusTag);
+
+    // 2. Right Box: Dual Curved Arc Gauges (AoA α + Load Factor G) + Slip Ball + P/Q/R Rate Bars
+    const ImVec2 t0(f1.x + 5.0f * k, p0.y);
+    const ImVec2 t1 = p1;
     dl->AddRectFilled(t0, t1, colour(9, 13, 20, 255), 5.0f * k);
     dl->AddRect(t0, t1, palette::p2Divider(), 5.0f * k, 1.0f, ImDrawFlags_None);
-    const float lh = ImGui::GetTextLineHeight() + 2.0f * k;
-    float ty = t0.y + 5.0f * k;
-    const float tx = t0.x + 7.0f * k;
-    char line[64];
-    const ImU32 gearCol = (s.gearPosition > 0.95) ? colour(62, 236, 128, 250)
-                        : (s.gearPosition > 0.05) ? colour(255, 198, 56, 250)
-                                                  : colour(148, 163, 184, 230);
-    std::snprintf(line, sizeof line, "起落架: %s (%.0f%%)",
-                  s.gearPosition > 0.95 ? "放下" : (s.gearPosition > 0.05 ? "收放中" : "收起"),
-                  s.gearPosition * 100.0);
-    dl->AddText(ImVec2(tx, ty), gearCol, line); ty += lh;
-    std::snprintf(line, sizeof line, "接地: %s · 襟翼 %.0f°",
-                  s.onGround ? "是" : "空中", units::radiansToDegrees(s.flapsRad));
-    dl->AddText(ImVec2(tx, ty), colour(203, 213, 225, 245), line); ty += lh;
-    std::snprintf(line, sizeof line, "减速板: %.0f%%", std::clamp(s.speedbrakePosition, 0.0f, 1.0f) * 100.0);
-    dl->AddText(ImVec2(tx, ty), s.speedbrakePosition > 0.05f ? colour(255, 184, 68, 245) : colour(148, 163, 184, 220), line); ty += lh;
-    std::snprintf(line, sizeof line, "状态: %s",
-                  s.crashed ? "已坠毁/触地" : (s.diverged ? "数值发散" : "机体正常"));
-    dl->AddText(ImVec2(tx, ty), (s.crashed || s.diverged) ? colour(255, 86, 82, 255) : colour(52, 211, 153, 245), line);
 
-    ImGui::TextDisabled("副翼 %+.1f° · 升降 %+.1f° · 方向 %+.1f°",
-                        units::radiansToDegrees(s.aileronRad),
-                        units::radiansToDegrees(s.elevatorRad),
-                        units::radiansToDegrees(s.rudderRad));
-    ImGui::TextDisabled("角速率 P %+.1f · Q %+.1f · R %+.1f °/s",
-                        units::radiansToDegrees(s.angularRateBodyRadS[0]),
-                        units::radiansToDegrees(s.angularRateBodyRadS[1]),
-                        units::radiansToDegrees(s.angularRateBodyRadS[2]));
+    const float rw = t1.x - t0.x;
+    const float rh = t1.y - t0.y;
+    const float gaugeAreaH = std::max(46.0f * k, rh * 0.56f);
+    const float gRad = std::clamp(std::min(rw * 0.21f, gaugeAreaH * 0.44f), 14.0f * k, 32.0f * k);
+
+    auto drawMiniArc = [&](ImVec2 c, float r, float frac, float greenLo, float greenHi, float warnHi,
+                           const char* label, const char* valTxt, ImU32 valCol) {
+        const float a0 = kPiF * 0.80f;
+        const float aSp = kPiF * 1.40f;
+        dl->PathClear(); dl->PathArcTo(c, r, a0, a0 + aSp, 20); dl->PathStroke(colour(28, 40, 56, 230), ImDrawFlags_None, 3.6f * k);
+        dl->PathClear(); dl->PathArcTo(c, r, a0 + aSp * greenLo, a0 + aSp * greenHi, 12); dl->PathStroke(colour(45, 212, 136, 175), ImDrawFlags_None, 3.6f * k);
+        dl->PathClear(); dl->PathArcTo(c, r, a0 + aSp * warnHi, a0 + aSp, 10); dl->PathStroke(colour(244, 68, 68, 195), ImDrawFlags_None, 3.6f * k);
+        const float fCl = std::clamp(frac, 0.0f, 1.0f);
+        dl->PathClear(); dl->PathArcTo(c, r, a0, a0 + aSp * fCl, 20); dl->PathStroke(valCol, ImDrawFlags_None, 3.8f * k);
+        const float ang = a0 + aSp * fCl;
+        dl->AddLine(ImVec2(c.x + std::cos(ang) * (r * 0.48f), c.y + std::sin(ang) * (r * 0.48f)),
+                    ImVec2(c.x + std::cos(ang) * (r + 1.5f * k), c.y + std::sin(ang) * (r + 1.5f * k)),
+                    colour(248, 250, 252, 255), 1.6f * k);
+        const ImVec2 vsz = ImGui::CalcTextSize(valTxt);
+        dl->AddText(ImVec2(c.x - vsz.x * 0.5f, c.y - vsz.y * 0.5f), valCol, valTxt);
+        const ImVec2 lsz = ImGui::CalcTextSize(label);
+        dl->AddText(ImVec2(c.x - lsz.x * 0.5f, c.y + r * 0.58f), colour(148, 163, 184, 235), label);
+    };
+
+    const double aoaDeg = units::radiansToDegrees(s.alphaRad);
+    const double gVal = s.loadFactor;
+    char aoaBuf[16], gBuf[16];
+    std::snprintf(aoaBuf, sizeof aoaBuf, "%.1f°", aoaDeg);
+    std::snprintf(gBuf, sizeof gBuf, "%.1fG", gVal);
+    const ImU32 aoaCol = (aoaDeg > 20.0) ? colour(255, 86, 82, 255)
+                       : (aoaDeg >= 6.5 && aoaDeg <= 10.5) ? colour(52, 236, 134, 255)
+                                                           : colour(56, 189, 248, 255);
+    const ImU32 gCol = (gVal > 7.5 || gVal < -1.5) ? colour(255, 86, 82, 255)
+                     : (gVal > 5.0) ? colour(250, 198, 46, 255)
+                                    : colour(125, 211, 252, 255);
+
+    const float dialCy = t0.y + 6.0f * k + gRad;
+    drawMiniArc(ImVec2(t0.x + rw * 0.27f, dialCy), gRad, static_cast<float>((aoaDeg + 5.0) / 35.0),
+                11.5f / 35.0f, 15.5f / 35.0f, 25.0f / 35.0f, "迎角", aoaBuf, aoaCol);
+    drawMiniArc(ImVec2(t0.x + rw * 0.73f, dialCy), gRad, static_cast<float>((gVal + 3.0) / 12.0),
+                3.5f / 12.0f, 6.0f / 12.0f, 10.5f / 12.0f, "过载", gBuf, gCol);
+
+    // Turn-and-Slip Ball Inclinometer (betaRad)
+    const float slipY = std::min(t1.y - 34.0f * k, dialCy + gRad + txtH + 4.0f * k);
+    const float slipX0 = t0.x + 8.0f * k;
+    const float slipX1 = t1.x - 8.0f * k;
+    const float slipH = 10.0f * k;
+    if (slipY + slipH < t1.y - 16.0f * k) {
+        dl->AddRectFilled(ImVec2(slipX0, slipY), ImVec2(slipX1, slipY + slipH), colour(18, 26, 38, 240), slipH * 0.5f);
+        const float midX = (slipX0 + slipX1) * 0.5f;
+        const float betaNorm = static_cast<float>(std::clamp(units::radiansToDegrees(s.betaRad) / 12.0, -0.92, 0.92));
+        const float ballX = midX - betaNorm * ((slipX1 - slipX0) * 0.44f);
+        dl->AddCircleFilled(ImVec2(ballX, slipY + slipH * 0.5f), slipH * 0.40f, colour(236, 244, 252, 250), 12);
+        // Center cage marks
+        dl->AddLine(ImVec2(midX - slipH * 0.55f, slipY), ImVec2(midX - slipH * 0.55f, slipY + slipH), colour(148, 163, 184, 210), 1.3f * k);
+        dl->AddLine(ImVec2(midX + slipH * 0.55f, slipY), ImVec2(midX + slipH * 0.55f, slipY + slipH), colour(148, 163, 184, 210), 1.3f * k);
+    }
+
+    // Bipolar P / Q / R Angular-Rate Micro-Bars along bottom of right box
+    const float rateY0 = slipY + slipH + 5.0f * k;
+    const float rateAreaH = t1.y - rateY0 - 4.0f * k;
+    if (rateAreaH >= 12.0f * k) {
+        const char* rLbls[3] = {"P", "Q", "R"};
+        const double rDeg[3] = {
+            units::radiansToDegrees(s.angularRateBodyRadS[0]),
+            units::radiansToDegrees(s.angularRateBodyRadS[1]),
+            units::radiansToDegrees(s.angularRateBodyRadS[2]),
+        };
+        const ImU32 rCols[3] = {colour(56, 189, 248, 235), colour(192, 132, 252, 235), colour(52, 211, 153, 235)};
+        const float barStep = std::min(10.0f * k, rateAreaH / 3.0f);
+        const float barX0 = t0.x + 20.0f * k;
+        const float barX1 = t1.x - 8.0f * k;
+        const float barMid = (barX0 + barX1) * 0.5f;
+        const float halfBw = std::max(10.0f, (barX1 - barX0) * 0.5f);
+        for (int ri = 0; ri < 3; ++ri) {
+            const float ry = rateY0 + static_cast<float>(ri) * barStep;
+            const float bh = std::max(3.5f * k, barStep - 3.0f * k);
+            dl->AddText(ImVec2(t0.x + 7.0f * k, ry - 2.0f * k), colour(148, 163, 184, 235), rLbls[ri]);
+            dl->AddRectFilled(ImVec2(barX0, ry), ImVec2(barX1, ry + bh), colour(20, 30, 44, 230), 2.0f * k);
+            dl->AddLine(ImVec2(barMid, ry), ImVec2(barMid, ry + bh), colour(94, 114, 138, 200), 1.0f);
+            const float norm = static_cast<float>(std::clamp(rDeg[ri] / (ri == 0 ? 120.0 : 45.0), -1.0, 1.0));
+            const float xE = barMid + norm * halfBw;
+            dl->AddRectFilled(ImVec2(std::min(barMid, xE), ry + 0.5f), ImVec2(std::max(barMid, xE), ry + bh - 0.5f), rCols[ri], 1.5f * k);
+        }
+    }
 }
 
 } // namespace fsim::ui

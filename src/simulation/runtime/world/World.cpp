@@ -688,7 +688,8 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
     for (auto& factory : worldEffects_) e->effects.push_back(factory());
     if (carriers_ && e->profile &&
         e->profile->applicability.carrier == control::CarrierOperations::CatapultArrested) {
-        auto deckFx = std::make_unique<effects::CarrierDeckEffect>(carriers_);
+        auto deckFx = std::make_unique<effects::CarrierDeckEffect>(
+            carriers_, effects::CarrierDeckEffectConfig::forAircraft(aircraft));
         e->carrierDeckEffect = deckFx.get();
         e->effects.push_back(std::move(deckFx));
     }

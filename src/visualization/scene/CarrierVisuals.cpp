@@ -2741,26 +2741,28 @@ void CarrierVisuals::fillDynamicWireVertices(const effects::CarrierGeometry& geo
                                              std::size_t maxVerts,
                                              std::size_t activeWireCount) noexcept {
     std::size_t idx = 0;
-    const vsg::vec4 kCableIdle(0.72f, 0.76f, 0.80f, 1.0f);
-    const vsg::vec4 kCableTaut(1.00f, 0.80f, 0.24f, 1.0f);
+    // Authentic braided oiled-steel cross-deck pendant (dark gunmetal steel idle, slightly lighter tensioned steel
+    // sheen under arresting load — never glowing neon yellow tape!) raised ~12 cm above deck on wire leaf-springs.
+    const vsg::vec4 kCableIdle(0.18f, 0.20f, 0.23f, 1.0f);
+    const vsg::vec4 kCableTaut(0.32f, 0.34f, 0.37f, 1.0f);
     const std::size_t wireLim = std::min<std::size_t>(activeWireCount, effects::CarrierGeometry::kWireCount);
 
     for (std::size_t w = 0; w < wireLim; ++w) {
         const auto ep = geom.wireEndpoints(w);
-        const float zWire = static_cast<float>(ep.portZ - 0.04);
+        const float zWire = static_cast<float>(ep.portZ - 0.12);
         const vsg::vec3 port(static_cast<float>(ep.portX), static_cast<float>(ep.portY), zWire);
         const vsg::vec3 stbd(static_cast<float>(ep.stbdX), static_cast<float>(ep.stbdY), zWire);
         vsg::vec3 mid = (port + stbd) * 0.5f;
         vsg::vec4 col = kCableIdle;
-        float hw = 0.16f;
+        float hw = 0.045f;
 
         if (overlay.wireEngaged[w]) {
             mid = vsg::vec3(static_cast<float>(overlay.wireHookShipLocal[w][0]),
                             static_cast<float>(overlay.wireHookShipLocal[w][1]),
                             static_cast<float>(std::min(overlay.wireHookShipLocal[w][2], static_cast<double>(zWire))));
-            const float load01 = static_cast<float>(std::clamp(overlay.wireTensionN[w] / 420000.0, 0.25, 1.0));
+            const float load01 = static_cast<float>(std::clamp(overlay.wireTensionN[w] / 420000.0, 0.20, 1.0));
             col = kCableIdle * (1.0f - load01) + kCableTaut * load01;
-            hw = 0.21f;
+            hw = 0.055f;
         }
         writeRibbonSegment(outVerts, outColors, idx, maxVerts, port, mid, hw, col);
         writeRibbonSegment(outVerts, outColors, idx, maxVerts, mid, stbd, hw, col);

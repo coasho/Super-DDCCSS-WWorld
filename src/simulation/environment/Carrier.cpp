@@ -881,6 +881,55 @@ bool CarrierGroundProvider::sampleMovingGroundV1(double latitudeRad, double long
 // CarrierDeckEffect
 // ============================================================================
 
+CarrierDeckEffectConfig CarrierDeckEffectConfig::forAircraft(std::string_view aircraftId) noexcept {
+    CarrierDeckEffectConfig cfg{};
+    // Strip optional "jsbsim:" prefix and normalize lowercase alphanumeric stem
+    if (const auto colon = aircraftId.rfind(':'); colon != std::string_view::npos) {
+        aircraftId = aircraftId.substr(colon + 1);
+    }
+    char buf[32]{};
+    std::size_t n = 0;
+    for (char c : aircraftId) {
+        if (n + 1 >= sizeof(buf)) break;
+        if (c >= 'A' && c <= 'Z') buf[n++] = static_cast<char>(c - 'A' + 'a');
+        else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) buf[n++] = c;
+    }
+    const std::string_view key(buf, n);
+    constexpr double kDeg = 3.14159265358979323846 / 180.0;
+    if (key == "fa18c" || key == "ea18g") {
+        cfg.hookPivotBodyM[0] = -4.65; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.56;
+        cfg.hookLengthM = 2.55;
+        cfg.hookMaxDeployRad = 54.0 * kDeg;
+        cfg.referenceMassKg = (key == "ea18g") ? 21500.0 : 16000.0;
+    } else if (key == "su27s" || key == "su33" || key == "j15") {
+        cfg.hookPivotBodyM[0] = -5.50; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.56;
+        cfg.hookLengthM = 2.80;
+        cfg.hookMaxDeployRad = 55.0 * kDeg;
+        cfg.referenceMassKg = 24500.0;
+    } else if (key == "f14d") {
+        cfg.hookPivotBodyM[0] = -5.30; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.65;
+        cfg.hookLengthM = 2.60;
+        cfg.hookMaxDeployRad = 55.0 * kDeg;
+        cfg.referenceMassKg = 25000.0;
+    } else if (key == "rafale") {
+        cfg.hookPivotBodyM[0] = -4.40; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.58;
+        cfg.hookLengthM = 2.20;
+        cfg.hookMaxDeployRad = 52.0 * kDeg;
+        cfg.referenceMassKg = 15500.0;
+    } else if (key == "f35a" || key == "f35c") {
+        cfg.hookPivotBodyM[0] = -4.50; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.60;
+        cfg.hookLengthM = 2.35;
+        cfg.hookMaxDeployRad = 52.0 * kDeg;
+        cfg.referenceMassKg = 22000.0;
+    } else if (key == "j20a") {
+        cfg.hookPivotBodyM[0] = -5.60; cfg.hookPivotBodyM[1] = 0.0; cfg.hookPivotBodyM[2] = 0.62;
+        cfg.hookLengthM = 2.55;
+        cfg.hookMaxDeployRad = 52.0 * kDeg;
+        cfg.referenceMassKg = 24000.0;
+    }
+    return cfg;
+}
+
 CarrierDeckEffect::CarrierDeckEffect(std::shared_ptr<CarrierFleet> fleet,
                                      const CarrierDeckEffectConfig& config)
     : fleet_(std::move(fleet)), cfg_(config) {}
@@ -889,6 +938,9 @@ void CarrierDeckEffect::onReset() {
     std::lock_guard<std::mutex> lock(mutex_);
     tel_ = CarrierDeckTelemetry{};
     hookCommanded_ = false;
+    hookCmdAngleRad_ = 0.0;
+    hookAngleRad_ = 0.0;
+    hookAngleRateRadS_ = 0.0;
     fireRequested_ = false;
     tensionTimerS_ = 0.0;
     holdbackChargeTimerS_ = 0.0;
@@ -958,6 +1010,9 @@ void CarrierDeckEffect::setHookCommand(bool deploy, bool immediate) {
     hookCommanded_ = deploy;
     if (immediate) {
         tel_.hookDeployed01 = deploy ? 1.0 : 0.0;
+        hookCmdAngleRad_ = deploy ? cfg_.hookMaxDeployRad : 0.0;
+        hookAngleRad_ = hookCmdAngleRad_;
+        hookAngleRateRadS_ = 0.0;
     }
     if (deploy) {
         if (tel_.arrestPhase == ArrestPhase::Stowed || tel_.arrestPhase == ArrestPhase::Released ||
@@ -1293,20 +1348,119 @@ void CarrierDeckEffect::apply(EffectContext& ctx) {
     }
 
     // ------------------------------------------------------------------------
-    // 3. Tailhook & 3/4-Wire Hydraulic / AAG / EM Arrestment Physics
+    // 3. Genuine 2nd-Order Tailhook Arm ODE, Deck Contact/Friction/Bounce &
+    //    Strict Physical 3/4-Wire Mk 7 / AAG Arrestment Physics
     // ------------------------------------------------------------------------
-    const double hookTarget = hookCommanded_ ? 1.0 : 0.0;
-    if (tel_.hookDeployed01 < hookTarget) {
-        tel_.hookDeployed01 = std::min(hookTarget, tel_.hookDeployed01 + cfg_.hookDeployRatePerS * dt);
-    } else if (tel_.hookDeployed01 > hookTarget) {
-        tel_.hookDeployed01 = std::max(hookTarget, tel_.hookDeployed01 - cfg_.hookDeployRatePerS * dt);
+    const double maxAng = std::max(cfg_.hookMaxDeployRad, 0.25);
+    const double cmdRateRadS = cfg_.hookDeployRatePerS * maxAng;
+    const double desiredAngleRad = hookCommanded_ ? maxAng : 0.0;
+    if (hookCmdAngleRad_ < desiredAngleRad) {
+        hookCmdAngleRad_ = std::min(desiredAngleRad, hookCmdAngleRad_ + cmdRateRadS * dt);
+    } else if (hookCmdAngleRad_ > desiredAngleRad) {
+        hookCmdAngleRad_ = std::max(desiredAngleRad, hookCmdAngleRad_ - cmdRateRadS * dt);
     }
 
-    // Compute live tailhook tip in carrier ship-body frame
-    double hookShip[3];
+    // 2nd-order hydraulic hold-down actuator, directional rebound snubber & steel deck contact ODE:
+    // Models forged steel shank inertia (I_hook ~ 18 kg*m^2), pressurized nitrogen/hydraulic
+    // hold-down spring-damper pressing the shoe onto the non-skid steel deck, directional rebound
+    // check-valve snubber (MIL-A-18717 anti-hook-skip damping), realistic low-restitution steel-on-deck
+    // contact normal reaction (skipping only on extreme pancake impacts), and Coulomb deck friction.
+    constexpr double kHookInertiaKgM2 = 18.0;
+    constexpr double kHoldOmega = 9.0;          // rad/s hold-down actuator frequency
+    constexpr double kHoldZeta = 0.92;          // damped hydraulic hold-down actuator
+    const double kHold = kHookInertiaKgM2 * kHoldOmega * kHoldOmega;
+    const double cHold = 2.0 * kHoldZeta * kHoldOmega * kHookInertiaKgM2;
+    constexpr double cReboundSnubber = 880.0;   // N*m*s/rad hydraulic upward-recoil snubber orifice
+    const double kDeckContact = 16000.0;        // N*m/rad steel-on-deck unilateral normal contact stiffness
+    const double cDeckContact = 1650.0;         // N*m*s/rad inelastic steel-deck impact damping
+
+    const int nHookSub = std::max(2, static_cast<int>(std::ceil(dt / 0.005)));
+    const double subDt = dt / static_cast<double>(nHookSub);
+    double deckNormalAccumN = 0.0;
+    double hookShip[3] = {0.0, 0.0, 0.0};
+    double prevSubHDeck = 0.0;
+    bool prevSubHValid = false;
+    for (int sub = 0; sub < nHookSub; ++sub) {
+        const double depFrac = std::clamp(hookAngleRad_ / maxAng, 0.0, 1.0);
+        carrier_math::tailhookTipInCarrierFrame(s, carrier, cfg_.hookPivotBodyM, cfg_.hookLengthM,
+                                                depFrac, maxAng, hookShip);
+        const double hDeck = -carrier.geometry.deckHeightMslM - hookShip[2];
+        const double effArm = std::max(cfg_.hookLengthM * std::cos(hookAngleRad_), 0.35);
+        double tauNet = kHold * (hookCmdAngleRad_ - hookAngleRad_) - cHold * hookAngleRateRadS_;
+        // Directional hydraulic snubber damps upward bounce when hook is commanded deployed
+        if (hookCommanded_ && hookAngleRateRadS_ < 0.0) {
+            tauNet -= cReboundSnubber * hookAngleRateRadS_;
+        }
+        // Unilateral steel flight-deck contact normal reaction when shoe touches non-skid deck
+        const bool overDeck = carrier.geometry.isPointOnDeck(hookShip[0], hookShip[1]);
+        if (overDeck && hDeck < 0.0 && hookAngleRad_ > 0.04) {
+            const double penM = -hDeck;
+            const double penAng = penM / effArm;
+            const double penRateRadS = prevSubHValid
+                                           ? std::clamp((prevSubHDeck - hDeck) / (subDt * effArm), -12.0, 12.0)
+                                           : std::max(0.0, hookAngleRateRadS_);
+            const double tauContact = -(kDeckContact * penAng + cDeckContact * std::max(0.0, penRateRadS));
+            tauNet += tauContact;
+            deckNormalAccumN += std::clamp(-tauContact / std::max(cfg_.hookLengthM, 0.5), 0.0, 18000.0);
+        }
+        prevSubHDeck = hDeck;
+        prevSubHValid = true;
+        const double angAcc = std::clamp(tauNet / kHookInertiaKgM2, -90.0, 90.0);
+        hookAngleRateRadS_ = std::clamp(hookAngleRateRadS_ + angAcc * subDt, -10.0, 10.0);
+        hookAngleRad_ += hookAngleRateRadS_ * subDt;
+        // Enforce unilateral steel deck geometric barrier with low steel-on-steel restitution (~0.10)
+        if (overDeck && hookAngleRad_ > 0.04) {
+            const double depAfter = std::clamp(hookAngleRad_ / maxAng, 0.0, 1.0);
+            double chkShip[3] = {0.0, 0.0, 0.0};
+            carrier_math::tailhookTipInCarrierFrame(s, carrier, cfg_.hookPivotBodyM, cfg_.hookLengthM,
+                                                    depAfter, maxAng, chkShip);
+            const double hAfter = -carrier.geometry.deckHeightMslM - chkShip[2];
+            if (hAfter < 0.0) {
+                const double corrAng = (-hAfter) / std::max(cfg_.hookLengthM * std::cos(hookAngleRad_), 0.35);
+                hookAngleRad_ = std::max(0.0, hookAngleRad_ - corrAng);
+                // Low-restitution inelastic deck contact: preserve small skip only on hard slams
+                if (hookAngleRateRadS_ > 0.0) {
+                    hookAngleRateRadS_ = -0.10 * hookAngleRateRadS_;
+                } else {
+                    hookAngleRateRadS_ = std::max(hookAngleRateRadS_, -0.35);
+                }
+            }
+        }
+        if (hookAngleRad_ < 0.0) {
+            hookAngleRad_ = 0.0;
+            if (hookAngleRateRadS_ < 0.0) hookAngleRateRadS_ = 0.0;
+        } else if (hookAngleRad_ > maxAng) {
+            hookAngleRad_ = maxAng;
+            if (hookAngleRateRadS_ > 0.0) hookAngleRateRadS_ = 0.0;
+        }
+    }
+    tel_.hookDeployed01 = std::clamp(hookAngleRad_ / maxAng, 0.0, 1.0);
+
+    // Final post-contact live tailhook shoe position in carrier ship-body frame (never penetrates below deck)
     carrier_math::tailhookTipInCarrierFrame(s, carrier, cfg_.hookPivotBodyM, cfg_.hookLengthM,
-                                            tel_.hookDeployed01, cfg_.hookMaxDeployRad, hookShip);
+                                            tel_.hookDeployed01, maxAng, hookShip);
+    if (carrier.geometry.isPointOnDeck(hookShip[0], hookShip[1])) {
+        const double deckZ = -carrier.geometry.deckHeightMslM;
+        if (hookShip[2] > deckZ) hookShip[2] = deckZ;
+    }
     for (int k = 0; k < 3; ++k) tel_.hookTipShipLocal[k] = hookShip[k];
+
+    // Physical Coulomb steel-on-non-skid sliding friction drag & nose-down moment while hook drags on deck
+    const double meanDeckNormalN = deckNormalAccumN / static_cast<double>(nHookSub);
+    if (meanDeckNormalN > 50.0 && tel_.relativeDeckSpeedMs > 1.0) {
+        const double dragN = std::clamp(0.28 * meanDeckNormalN, 0.0, 6500.0);
+        const double vMag = std::max(tel_.relativeDeckSpeedMs, 1.0);
+        const double fFricNed[3] = {
+            -dragN * (vRelNed[0] / vMag),
+            -dragN * (vRelNed[1] / vMag),
+            0.0
+        };
+        double fFricBody[3];
+        addNedForceAsBody(fFricNed, fFricBody);
+        double mFricBody[3];
+        carrier_math::cross3(cfg_.hookPivotBodyM, fFricBody, mFricBody);
+        ctx.addMomentBody(0.15 * mFricBody[0], 0.15 * mFricBody[1], 0.25 * mFricBody[2]);
+    }
 
     double hookAlongM = 0.0, hookCrossM = 0.0;
     carrier.geometry.shipToAngled(hookShip[0], hookShip[1], hookAlongM, hookCrossM);
@@ -1320,20 +1474,25 @@ void CarrierDeckEffect::apply(EffectContext& ctx) {
 
     const std::size_t nWires = carrier.geometry.activeWireCount();
 
-    // Continuous swept segment test against active wires (3 on CVN-76..79, 4 on CVN-68..75 & PLAN)
-    if (tel_.arrestPhase == ArrestPhase::Deployed && tel_.hookDeployed01 >= 0.75 &&
+    // Continuous swept segment test against active cross-deck pendants (raised ~0.12 m on wire supports;
+    // strictly requires actuator commanded deployed, hook clear of stowed recess, AND physical shoe
+    // intersection heightAtWire <= 0.24 m — ZERO midair capture! Note: when dragging on deck at high
+    // landing pitch, the steel deck supports the shank at a shallow ~8..25 deg angle so hookDeployed01
+    // naturally drops below 0.45 while hookCmdAngleRad_ remains fully deployed).
+    if (tel_.arrestPhase == ArrestPhase::Deployed &&
+        hookCmdAngleRad_ >= 0.60 * maxAng && hookAngleRad_ >= 0.05 &&
         tel_.catapultPhase == CatapultPhase::Idle && prevHookValid_ &&
         s.simTime > prevSimTimeS_ && (s.simTime - prevSimTimeS_) < 0.25 &&
         vAlongAngled > 10.0) {
         for (std::size_t w = 0; w < nWires; ++w) {
             const double sWire = carrier.geometry.wireStationAlongM(w);
-            if (prevHookAlongM_ <= sWire + 0.35 && hookAlongM >= sWire - 0.15 &&
+            if (prevHookAlongM_ <= sWire + 0.25 && hookAlongM >= sWire - 0.12 &&
                 hookAlongM > prevHookAlongM_ + 1e-4) {
                 const double frac = std::clamp((sWire - prevHookAlongM_) / (hookAlongM - prevHookAlongM_), 0.0, 1.0);
                 const double crossAtWire = prevHookCrossM_ + frac * (hookCrossM - prevHookCrossM_);
                 const double heightAtWire = prevHookHeightM_ + frac * (hookHeightAboveDeckM - prevHookHeightM_);
                 if (std::abs(crossAtWire) <= carrier.geometry.wireHalfSpanM &&
-                    heightAtWire <= 0.70 && deck.heightAboveDeckM >= -0.5) {
+                    heightAtWire >= -0.20 && heightAtWire <= 0.24 && deck.heightAboveDeckM >= -0.5) {
                     tel_.arrestPhase = ArrestPhase::Engaged;
                     tel_.wireCaught = static_cast<int>(w) + 1;
                     tel_.wireRunoutM = std::max(0.0, hookAlongM - sWire);

@@ -1211,9 +1211,10 @@ def _plumes(aircraft, B, top, origin):
         v1, t1 = _revolve_mesh([0.0, 0.15 * L, 0.5 * L, 0.85 * L, L], [0.9 * r, 1.0 * r, 0.8 * r, 0.35 * r, 0.02 * r])
         v2, t2 = _revolve_mesh([0.0, 0.1 * L, 0.3 * L, 0.55 * L], [0.7 * r, 0.72 * r, 0.45 * r, 0.02 * r])
         if (e.prop_spec or {}).get("shape", "round") == "2d":
-            # a two-dimensional nozzle's flat exit (shape.airframe.nozzles: 0.9 r wide, 0.52 r high): its flame as
-            # flat - the mesh's y turns onto up, its z across
-            v1, v2 = v1 * np.array([1.0, 0.58, 1.0]), v2 * np.array([1.0, 0.58, 1.0])
+            # Two-dimensional F119-PW-100 rectangular exit (0.72*r half-width, 0.28*r half-height at exit + 0.34 m):
+            # keep flame strictly inside the rectangular nozzle slot clear of the booms and central stinger.
+            v1, v2 = v1 * np.array([1.0, 0.30, 0.72]), v2 * np.array([1.0, 0.30, 0.72])
+            exit_ = exit_ + np.array([0.32, 0.0, 0.0])
         # the mesh is built along +x; the node turns +x onto the jet's direction
         top.append(B.node("fsim:afterburner:%d" % _engine_joint(i), B.mesh(name + " afterburner", [(v1 @ np.eye(3), t1, outer), (v2, t2, core)]),
                           translation=_to_gltf(exit_, origin), rotation=q))

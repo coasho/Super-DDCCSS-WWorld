@@ -36,6 +36,87 @@ vsg::ref_ptr<vsg::Node> box(vsg::Builder& builder, const vsg::vec3& centre, cons
     return builder.createBox(geom, state);
 }
 
+struct TailhookGeomSpec {
+    vsg::dvec3 pivotBodyM{0.0, 0.0, 0.0};
+    double lengthM = 0.0;
+    double maxDeployDeg = 54.0;
+    bool carrierCapable = false;
+};
+
+TailhookGeomSpec resolveTailhookGeomSpec(const std::string& stem) {
+    TailhookGeomSpec s{};
+    if (stem == "fa18c" || stem == "ea18g") {
+        s = {vsg::dvec3(-4.65, 0.0, 0.56), 2.55, 54.0, true};
+    } else if (stem == "su27s" || stem == "su33" || stem == "j15") {
+        s = {vsg::dvec3(-5.50, 0.0, 0.56), 2.80, 55.0, true};
+    } else if (stem == "f14d") {
+        s = {vsg::dvec3(-5.30, 0.0, 0.65), 2.60, 55.0, true};
+    } else if (stem == "rafale") {
+        s = {vsg::dvec3(-4.40, 0.0, 0.58), 2.20, 52.0, true};
+    } else if (stem == "f35a" || stem == "f35c") {
+        s = {vsg::dvec3(-4.50, 0.0, 0.60), 2.35, 52.0, true};
+    } else if (stem == "j20a") {
+        s = {vsg::dvec3(-5.60, 0.0, 0.62), 2.55, 52.0, true};
+    }
+    return s;
+}
+
+/// Build an articulated 3-D forged-steel arresting tailhook matching CarrierDeckEffectConfig::forAircraft
+/// (A-frame hinge yoke + hydraulic damper rod + zebra-striped steel shank + forged J-hook shoe).
+/// Local joint frame: +X = body +Y (hinge axis), +Y = body -X (aft along shank), +Z = body +Z (down).
+/// Rotating by +angle about local +X swings the shoe along (-L*cos(a), 0, +L*sin(a)) — bit-exact with
+/// carrier_math::tailhookTipBodyM!
+vsg::ref_ptr<vsg::MatrixTransform> buildArticulatedTailhookNode(
+    const TailhookGeomSpec& spec, const vsg::dmat4& rootMatrix) {
+    vsg::Builder builder;
+    auto hookMt = vsg::MatrixTransform::create();
+    std::ostringstream nm;
+    nm << "fsim:tailhook:" << spec.maxDeployDeg;
+    hookMt->setValue("name", nm.str());
+
+    // Local-to-body matrix: col0 = (0,1,0), col1 = (-1,0,0), col2 = (0,0,1), col3 = pivotBodyM
+    const vsg::dmat4 localToBody(
+        0.0,  1.0, 0.0, 0.0,
+       -1.0,  0.0, 0.0, 0.0,
+        0.0,  0.0, 1.0, 0.0,
+        spec.pivotBodyM.x, spec.pivotBodyM.y, spec.pivotBodyM.z, 1.0);
+    hookMt->matrix = vsg::inverse(rootMatrix) * localToBody;
+
+    const float L = static_cast<float>(spec.lengthM);
+    const vsg::vec4 gunmetal(0.14f, 0.15f, 0.17f, 1.0f);
+    const vsg::vec4 darkSteel(0.08f, 0.09f, 0.10f, 1.0f);
+    const vsg::vec4 stripeWhite(0.76f, 0.78f, 0.80f, 1.0f);
+    const vsg::vec4 stripeBlack(0.04f, 0.045f, 0.05f, 1.0f);
+
+    // 1. A-frame pivot yoke & hinge trunnion crossbar at origin
+    hookMt->addChild(box(builder, vsg::vec3(0.0f, 0.04f, 0.0f), vsg::vec3(0.38f, 0.10f, 0.08f), gunmetal));
+    hookMt->addChild(box(builder, vsg::vec3(-0.14f, 0.24f, 0.0f), vsg::vec3(0.055f, 0.44f, 0.06f), gunmetal));
+    hookMt->addChild(box(builder, vsg::vec3( 0.14f, 0.24f, 0.0f), vsg::vec3(0.055f, 0.44f, 0.06f), gunmetal));
+    // Hold-down hydraulic damper collar just aft of the yoke
+    hookMt->addChild(box(builder, vsg::vec3(0.0f, 0.48f, -0.02f), vsg::vec3(0.14f, 0.16f, 0.11f), darkSteel));
+
+    // 2. Tapered forged steel shank with alternating black/white USN/PLAN hazard stripes
+    const float shankStart = 0.46f;
+    const float shankEnd = std::max(L - 0.26f, shankStart + 0.50f);
+    constexpr int kBands = 8;
+    const float bandLen = (shankEnd - shankStart) / static_cast<float>(kBands);
+    for (int b = 0; b < kBands; ++b) {
+        const float yMid = shankStart + (static_cast<float>(b) + 0.5f) * bandLen;
+        const float frac = static_cast<float>(b) / static_cast<float>(kBands);
+        const float w = 0.085f - 0.022f * frac;
+        const float h = 0.095f - 0.024f * frac;
+        const vsg::vec4& col = (b % 2 == 0) ? stripeWhite : stripeBlack;
+        hookMt->addChild(box(builder, vsg::vec3(0.0f, yMid, 0.0f), vsg::vec3(w, bandLen * 1.02f, h), col));
+    }
+
+    // 3. Forged gunmetal arresting hook head & J-throat shoe centered right at y = L
+    hookMt->addChild(box(builder, vsg::vec3(0.0f, L - 0.16f, 0.03f), vsg::vec3(0.075f, 0.28f, 0.10f), darkSteel));
+    // Downward curved throat & aft barb catching the cross-deck pendant
+    hookMt->addChild(box(builder, vsg::vec3(0.0f, L - 0.02f, 0.08f), vsg::vec3(0.085f, 0.10f, 0.17f), gunmetal));
+    hookMt->addChild(box(builder, vsg::vec3(0.0f, L - 0.10f, 0.14f), vsg::vec3(0.085f, 0.20f, 0.065f), gunmetal));
+    return hookMt;
+}
+
 bool isJointName(const std::string& name) { return name.rfind("fsim:", 0) == 0; }
 
 bool isExhaustNode(const vsg::Node& node) {
@@ -2208,10 +2289,23 @@ const VehicleVisuals::Model& VehicleVisuals::modelFor(const std::string& key) {
         Model m;
         m.normal = loadModel(s, options_);
         if (m.normal) {
+            m.aircraftStem = extractAircraftStem(key);
+            // Attach a real articulated 3-D forged-steel arresting tailhook on carrier-capable aircraft
+            // when the GLB lacks a native fsim:tailhook joint so Rig::find / Rig::copy drives it live.
+            if (auto rootMt = m.normal.cast<vsg::MatrixTransform>()) {
+                const TailhookGeomSpec hookSpec = resolveTailhookGeomSpec(m.aircraftStem);
+                if (hookSpec.carrierCapable) {
+                    const Rig preRig = Rig::find(m.normal);
+                    const bool hasHook = std::any_of(preRig.joints.begin(), preRig.joints.end(),
+                                                     [](const Joint& j) { return j.kind == Joint::Tailhook; });
+                    if (!hasHook) {
+                        rootMt->addChild(buildArticulatedTailhookNode(hookSpec, rootMt->matrix));
+                    }
+                }
+            }
             prepareLoadedModel(*m.normal);
             m.highlighted = m.normal;
             m.rig = Rig::find(m.normal);
-            m.aircraftStem = extractAircraftStem(key);
             m.maxOleoTravelM.fill(0.45);
             m.wheelMeshes.resize(m.rig.joints.size());
             m.wheelProfiles.resize(m.rig.joints.size());
@@ -3183,9 +3277,22 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                     }
                 }
                 vsg::dmat4 jm;
+                double wheelSpinRad = 0.0;
+                const bool useGpuTireSpin = (joint.kind == Joint::Wheel && j < pose.wheelUbos.size() && pose.wheelUbos[j]);
                 if (joint.kind == Joint::Oleo && gearNearGround && joint.wheel >= 0 &&
                     joint.wheel < states[i].wheelCount && joint.wheel < sim::VehicleState::kMaxWheels) {
                     jm = joint.rest * vsg::translate(joint.gain * legOleoLiftM[static_cast<std::size_t>(joint.wheel)], 0.0, 0.0);
+                } else if (useGpuTireSpin) {
+                    // Keep the VSG wheel transform in its NON-SPINNING axle-centered rest frame and apply
+                    // exact axial spin inside kTireVertGlsl so ground flattening & lighting never wobble
+                    // from multi-frame GPU UBO latency even at 250 rad/s catapult speeds.
+                    const bool wheelOk = joint.wheel >= 0 && joint.wheel < states[i].wheelCount;
+                    const double v = wheelOk && std::isfinite(states[i].wheelSpeedMs[joint.wheel])
+                                         ? states[i].wheelSpeedMs[joint.wheel]
+                                         : 0.0;
+                    const double perSecond = v / (2.0 * 3.14159265358979323846 * std::max(joint.wheelRadius, 0.01));
+                    wheelSpinRad = 2.0 * 3.14159265358979323846 * joint.turn(perSecond, states[i].simTime);
+                    jm = joint.rest;
                 } else {
                     jm = joint.matrix(states[i]);
                 }
@@ -3204,8 +3311,8 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                                                   : joint.preJoint;
                 liveInModel[j] = parentLive * jm;
 
-                // Update per-wheel GPU tire contact-patch flattening & aviation PBR lighting UBO
-                if (joint.kind == Joint::Wheel && j < pose.wheelUbos.size() && pose.wheelUbos[j]) {
+                // Update per-wheel GPU tire spin, contact-patch flattening & aviation PBR lighting UBO
+                if (useGpuTireSpin) {
                     const vsg::dmat4 wheelToEcef = m * liveInModel[j];
                     const vsg::dvec3 c0(wheelToEcef[0][0], wheelToEcef[0][1], wheelToEcef[0][2]);
                     const vsg::dvec3 c1(wheelToEcef[1][0], wheelToEcef[1][1], wheelToEcef[1][2]);
@@ -3259,6 +3366,7 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                                           static_cast<float>(deflM), prof.bulgeFactor));
                     ubo->set(2, vsg::vec4(sL.x, sL.y, sL.z, daylight_));
                     ubo->set(3, vsg::vec4(uL.x, uL.y, uL.z, 1.0f));
+                    ubo->set(4, vsg::vec4(static_cast<float>(wheelSpinRad), static_cast<float>(maxDefl), 0.0f, 0.0f));
                     ubo->dirty();
                 }
                 continue;

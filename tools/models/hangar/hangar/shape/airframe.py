@@ -226,9 +226,11 @@ def flap_bays(aircraft, grow=0.0):
             continue
         d, length = nozzle_size(e)
         r = 0.5 * d
-        w = 0.8 * r                                     # the opening's half width at the hinge
+        # Keep the moving upper/lower vectoring paddles strictly inside the fixed AMNS sidewalls
+        # (cavities half-width is 0.72*r, outer shroud is 0.86*r -> crisp 0.14*r solid side fairings stay fixed).
+        w = 0.715 * r                                   # paddle half-width between fixed AMNS sidewalls
         R = float(spec.get("flap_radius", 1.05 * r))
-        aft = FLAP_FRONT * length + 0.3                  # to past the exit
+        aft = FLAP_FRONT * length + 0.42                # cleanly past the 2-D paddle trailing edge (+0.34 m)
         for name, _, nozzle, _ in e.copies():
             pivot = np.asarray(nozzle, float) + [-FLAP_FRONT * length, 0.0, 0.0]
             box = {"prim": "box", "material": METAL, "centre": pivot + [0.5 * aft, 0.0, 0.0],
@@ -265,20 +267,22 @@ def nozzles(aircraft):
         mirror = bool(e.mirror)
         shape = (e.prop_spec or {}).get("shape", "round")
         if shape == "2d":
-            # a two-dimensional nozzle: the round case turning into a flat exit
-            # (the F-22's), as a boxy loft
-            xs = exit_[0] + np.array([-length - 0.4, -length, -0.5 * length, 0.0])
-            hw = np.array([1.05 * r, 1.05 * r, 0.95 * r, 0.9 * r])
-            hh = np.array([1.0 * r, 0.95 * r, 0.62 * r, 0.52 * r])
-            n = np.array([2.2, 2.4, 5.0, 8.0])
-            solids.append({"prim": "loft", "material": METAL, "mirror": mirror, "x": xs, "yc": np.full(4, exit_[1]),
-                           "zc": np.full(4, exit_[2]), "hw": hw, "hu": hh, "hl": hh, "nu": n, "nl": n})
-            xi = exit_[0] + np.array([-1.2 * length, -0.5 * length, 0.0, 0.3])
+            # Two-dimensional thrust-vectoring nozzle (Pratt & Whitney F119-PW-100 on F-22A):
+            # thick watertight outer shroud/wedge paddles transitioning from round engine case to a
+            # crisp rectangular exhaust slot framed by fixed AMNS sidewalls (>= 10 mesh cells thick
+            # vertically on both upper/lower paddles so boolean cavity subtraction never punches through).
+            xs = exit_[0] + np.array([-length - 0.40, -length, -0.5 * length, 0.0, 0.34])
+            hw = np.array([1.02 * r, 0.98 * r, 0.90 * r, 0.86 * r, 0.84 * r])
+            hh = np.array([0.96 * r, 0.92 * r, 0.76 * r, 0.62 * r, 0.50 * r])
+            n = np.array([2.2, 2.6, 5.0, 8.0, 8.0])
+            solids.append({"prim": "loft", "material": NOZZLE, "mirror": mirror, "x": xs, "yc": np.full(5, exit_[1]),
+                           "zc": np.full(5, exit_[2]), "hw": hw, "hu": hh, "hl": hh, "nu": n, "nl": n})
+            xi = exit_[0] + np.array([-1.2 * length, -0.5 * length, 0.0, 0.48])
             cavities.append({"prim": "loft", "material": LINER, "mirror": mirror, "x": xi, "yc": np.full(4, exit_[1]),
-                             "zc": np.full(4, exit_[2]), "hw": np.array([0.7, 0.8, 0.9, 0.9]) * r - wall,
-                             "hu": np.array([0.6, 0.55, 0.52, 0.52]) * r - wall,
-                             "hl": np.array([0.6, 0.55, 0.52, 0.52]) * r - wall,
-                             "nu": np.array([2.2, 4.0, 8.0, 8.0]), "nl": np.array([2.2, 4.0, 8.0, 8.0])})
+                             "zc": np.full(4, exit_[2]), "hw": np.array([0.62, 0.70, 0.72, 0.72]) * r,
+                             "hu": np.array([0.52, 0.36, 0.28, 0.28]) * r,
+                             "hl": np.array([0.52, 0.36, 0.28, 0.28]) * r,
+                             "nu": np.array([2.2, 4.5, 8.0, 8.0]), "nl": np.array([2.2, 4.5, 8.0, 8.0])})
             continue
         # round: the case to the petals' hinge (the petals close the boattail)
         solids.append({"prim": "revolve", "material": METAL, "mirror": mirror, "origin": exit_, "axis": [1.0, 0.0, 0.0],
@@ -391,7 +395,21 @@ def nozzle_paint(aircraft):
     round the nozzle."""
     out = []
     for e in aircraft.engines:
-        if e.type != "turbofan" or (e.prop_spec or {}).get("shape", "round") != "round":
+        if e.type != "turbofan":
+            continue
+        shape = (e.prop_spec or {}).get("shape", "round")
+        if shape == "2d":
+            d, length = nozzle_size(e)
+            r = 0.5 * d
+            exit_ = np.asarray(e.prop_position, float)
+            # Paint the exposed 2-D vectoring paddles and aft nozzle collar in burnt titanium NOZZLE
+            # finish while leaving the surrounding fuselage skin, booms and central stinger clean.
+            box = {"prim": "box", "material": NOZZLE, "mirror": bool(e.mirror),
+                   "centre": exit_ + [-0.15 * length, 0.0, 0.0],
+                   "half": [0.65 * length + 0.40, 0.86 * r, 0.82 * r]}
+            out.append((NOZZLE, box))
+            continue
+        if shape != "round":
             continue
         exit_, d, length, _, hinge = _round(e)
         r = 0.5 * d

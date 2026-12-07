@@ -1,5 +1,7 @@
 """PLAN carrier airwing launch, Case-I recovery, overhead CAP, and datalink setup."""
 
+from agents.carrier_ops import PlanCarrierAirboss
+
 
 def deploy_plan_airwing(sim, carriers, params):
     """Deploy STOBAR launches, EMALS catapult sortie, Case-I approach, and CAP escort."""
@@ -22,6 +24,7 @@ def deploy_plan_airwing(sim, carriers, params):
         stobar_spot=0,
         fire_delay_s=d1,
         fuel_fraction=0.35,
+        behavior="none",
     )
     ac2 = sim.add_aircraft(
         "red-shark-2",
@@ -32,6 +35,7 @@ def deploy_plan_airwing(sim, carriers, params):
         stobar_spot=2,
         fire_delay_s=d2,
         fuel_fraction=0.60,
+        behavior="none",
     )
     ac3 = sim.add_aircraft(
         "red-shark-3",
@@ -43,6 +47,7 @@ def deploy_plan_airwing(sim, carriers, params):
         fire_delay_s=d3,
         target_end_airspeed_ms=76.0,
         fuel_fraction=0.65,
+        behavior="none",
     )
     ac4 = sim.add_aircraft(
         "red-shark-4",
@@ -55,6 +60,7 @@ def deploy_plan_airwing(sim, carriers, params):
         glideslope_deg=3.5,
         hook_down=True,
         fuel_fraction=0.35,
+        behavior="none",
     )
     ac5 = sim.add_aircraft(
         "red-shark-5",
@@ -67,14 +73,17 @@ def deploy_plan_airwing(sim, carriers, params):
         airspeed_ms=175.0,
         loadout="self-protection",
         fuel_fraction=0.72,
-        behavior="carrier_case1",
-        behavior_params={
-            "carrier_id": cv16,
-            "phase": "cap_overhead",
-            "orbit_radius_m": 6000.0,
-            "pattern_altitude_m": 1500.0,
-            "target_speed_ms": 175.0,
-        },
+        behavior="none",
+    )
+
+    sim.user_state["carrier_airboss"] = PlanCarrierAirboss(
+        [
+            {"callsign": ac1, "role": "stobar_skijump", "carrier": cv16, "slot_index": 0, "fire_delay_s": d1, "complete_agl_m": 140.0},
+            {"callsign": ac2, "role": "stobar_deck", "carrier": cv17, "slot_index": 2, "fire_delay_s": d2, "complete_agl_m": 140.0},
+            {"callsign": ac3, "role": "catapult", "carrier": cv18, "slot_index": 0, "fire_delay_s": d3, "complete_agl_m": 140.0},
+            {"callsign": ac4, "role": "approach", "carrier": cv16, "hook_down": True, "approach_speed_ms": 73.5, "glideslope_deg": 3.5},
+            {"callsign": ac5, "role": "cap_orbit", "carrier": cv16, "orbit_radius_m": 6000.0, "orbit_altitude_m": 1500.0, "orbit_speed_ms": 175.0},
+        ]
     )
 
     dl = params.get("datalink", {})

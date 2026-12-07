@@ -496,6 +496,8 @@ bool JsbsimModel::load(const AircraftSpec& aircraft, const InitialConditions& ic
     stepCount_ = 0;
     hasPrevPos_ = false;
     prevOnGround_ = ic.onGround;
+    gndSurfInit_ = false;
+    gndMask_ = gndAileronRad_ = gndElevatorRad_ = gndRudderRad_ = gndLefRad_ = 0.0;
 
     const SGPath root(aircraft.jsbsimRoot.string());
     fdm_->SetRootDir(root);
@@ -596,6 +598,8 @@ bool JsbsimModel::reset(const InitialConditions& ic) {
     stepCount_ = 0;
     hasPrevPos_ = false;
     prevOnGround_ = ic.onGround;
+    gndSurfInit_ = false;
+    gndMask_ = gndAileronRad_ = gndElevatorRad_ = gndRudderRad_ = gndLefRad_ = 0.0;
     try {
         // RunIC() reopens every output file; JSBSim only closes them when a
         // new output is started, so close them first (keeping the null name)
@@ -1486,6 +1490,84 @@ void JsbsimModel::stepObservedV1(const ControlInputs& in, NativeStepObserverV1 d
         if (checkDivergence(substep + 1 == substeps)) checkTerrainStrike();
         if (crashed_ || diverged_) break;
     }
+    updateGroundSurfaceFilter(dt_);
+}
+
+double JsbsimModel::groundRelSpeedMs() const noexcept {
+    if (!loaded_ || !fdm_) return 0.0;
+    const auto prop = fdm_->GetPropagate();
+    const auto ned = prop->GetTb2l() * prop->GetUVW();
+    double vN = units::feetToMetres(ned(1));
+    double vE = units::feetToMetres(ned(2));
+    if (groundCallback_) {
+        const auto* cb = static_cast<const ProviderGroundCallback*>(groundCallback_);
+        if (const auto* moving = cb->movingProvider()) {
+            MovingGroundSampleV1 mg{};
+            const double latRad = prop->GetGeodLatitudeRad();
+            const double lonRad = prop->GetLongitude();
+            const double altMslM = units::feetToMetres(prop->GetAltitudeASL());
+            if (moving->sampleMovingGroundV1(latRad, lonRad, altMslM, mg) && mg.active) {
+                vN -= mg.velocityNedMs[0];
+                vE -= mg.velocityNedMs[1];
+            }
+        }
+    }
+    return std::hypot(vN, vE);
+}
+
+void JsbsimModel::updateGroundSurfaceFilter(double dt) noexcept {
+    if (!loaded_ || !fdm_) return;
+    const auto fcs = fdm_->GetFCS();
+    const bool onGnd = fdm_->GetGroundReactions()->GetWOW();
+    const double rawDa = fcs->GetDaLPos(JSBSim::ofRad);
+    const double rawDe = fcs->GetDePos(JSBSim::ofRad);
+    const double rawDr = fcs->GetDrPos(JSBSim::ofRad);
+    const double rawLef = lefPosDeg_.valid() ? lefPosDeg_.get() * 3.14159265358979323846 / 180.0 : 0.0;
+
+    // Weight-on-Wheels (WOW) Ground Direct-Link Mode:
+    // Full suppression of low-qbar aero rate/AoA feedback jitter below 18 m/s relative surface speed,
+    // smoothly handing off back to full aerodynamic FBW between 18..34 m/s during takeoff/rollout.
+    double targetMask = 0.0;
+    if (onGnd) {
+        const double vRel = groundRelSpeedMs();
+        const double u = std::clamp((34.0 - vRel) / 16.0, 0.0, 1.0);
+        targetMask = u * u * (3.0 - 2.0 * u);
+    }
+
+    auto deadband = [](double v, double db) noexcept {
+        return std::abs(v) <= db ? 0.0 : v;
+    };
+    const double cmdDa = deadband(aileronCmd_.valid() ? aileronCmd_.get() : 0.0, 0.03);
+    const double cmdDe = deadband(elevatorCmd_.valid() ? elevatorCmd_.get() : 0.0, 0.03);
+    const double cmdDr = deadband(rudderCmd_.valid() ? rudderCmd_.get() : 0.0, 0.03);
+    // Direct pilot/trim surface target (rad) with zero aero alpha/q/beta wave oscillation
+    const double directDa = std::clamp(cmdDa * 0.35, -0.40, 0.40);
+    const double directDe = std::clamp(cmdDe * 0.35, -0.40, 0.40);
+    const double directDr = std::clamp(cmdDr * 0.40, -0.45, 0.45);
+    const double directLef = 0.0;
+
+    const double tgtDa = rawDa * (1.0 - targetMask) + directDa * targetMask;
+    const double tgtDe = rawDe * (1.0 - targetMask) + directDe * targetMask;
+    const double tgtDr = rawDr * (1.0 - targetMask) + directDr * targetMask;
+    const double tgtLef = rawLef * (1.0 - targetMask) + directLef * targetMask;
+
+    if (!gndSurfInit_ || !(dt > 0.0)) {
+        gndMask_ = targetMask;
+        gndAileronRad_ = tgtDa;
+        gndElevatorRad_ = tgtDe;
+        gndRudderRad_ = tgtDr;
+        gndLefRad_ = tgtLef;
+        gndSurfInit_ = true;
+        return;
+    }
+    // Smooth hydraulic actuator lag (tau = 0.10 s) prevents abrupt jumps on WOW transition
+    const double alphaMask = 1.0 - std::exp(-dt / 0.14);
+    const double alphaSurf = 1.0 - std::exp(-dt / 0.10);
+    gndMask_ += alphaMask * (targetMask - gndMask_);
+    gndAileronRad_ += alphaSurf * (tgtDa - gndAileronRad_);
+    gndElevatorRad_ += alphaSurf * (tgtDe - gndElevatorRad_);
+    gndRudderRad_ += alphaSurf * (tgtDr - gndRudderRad_);
+    gndLefRad_ += alphaSurf * (tgtLef - gndLefRad_);
 }
 
 bool JsbsimModel::terrainStrikeSnapshotV1(TerrainStrikeSnapshotV1& incoming) const noexcept {
@@ -1748,9 +1830,32 @@ void JsbsimModel::state(VehicleState& out) const {
     out.betaRad = aux->Getbeta();
     out.loadFactor = aux->GetNlf();
 
-    out.aileronRad = fcs->GetDaLPos(JSBSim::ofRad);
-    out.elevatorRad = fcs->GetDePos(JSBSim::ofRad);
-    out.rudderRad = fcs->GetDrPos(JSBSim::ofRad);
+    out.onGround = fdm_->GetGroundReactions()->GetWOW();
+
+    const double rawDa = fcs->GetDaLPos(JSBSim::ofRad);
+    const double rawDe = fcs->GetDePos(JSBSim::ofRad);
+    const double rawDr = fcs->GetDrPos(JSBSim::ofRad);
+    const double rawLef = lefPosDeg_.valid() ? lefPosDeg_.get() * 3.14159265358979323846 / 180.0 : 0.0;
+    if (gndSurfInit_ && gndMask_ > 1e-4) {
+        out.aileronRad = rawDa * (1.0 - gndMask_) + gndAileronRad_ * gndMask_;
+        out.elevatorRad = rawDe * (1.0 - gndMask_) + gndElevatorRad_ * gndMask_;
+        out.rudderRad = rawDr * (1.0 - gndMask_) + gndRudderRad_ * gndMask_;
+        out.leadingEdgeFlapRad = rawLef * (1.0 - gndMask_) + gndLefRad_ * gndMask_;
+    } else if (out.onGround && groundRelSpeedMs() < 18.0) {
+        // Initial pre-step spawn on ground/carrier deck: start strictly calm before step 1!
+        const double cmdDa = aileronCmd_.valid() ? aileronCmd_.get() : 0.0;
+        const double cmdDe = elevatorCmd_.valid() ? elevatorCmd_.get() : 0.0;
+        const double cmdDr = rudderCmd_.valid() ? rudderCmd_.get() : 0.0;
+        out.aileronRad = std::abs(cmdDa) <= 0.03 ? 0.0 : std::clamp(cmdDa * 0.35, -0.40, 0.40);
+        out.elevatorRad = std::abs(cmdDe) <= 0.03 ? 0.0 : std::clamp(cmdDe * 0.35, -0.40, 0.40);
+        out.rudderRad = std::abs(cmdDr) <= 0.03 ? 0.0 : std::clamp(cmdDr * 0.40, -0.45, 0.45);
+        out.leadingEdgeFlapRad = 0.0;
+    } else {
+        out.aileronRad = rawDa;
+        out.elevatorRad = rawDe;
+        out.rudderRad = rawDr;
+        out.leadingEdgeFlapRad = rawLef;
+    }
     out.flapsRad = fcs->GetDfPos(JSBSim::ofRad);
     out.gearPosition = fcs->GetGearPos();
     out.speedbrakePosition = static_cast<float>(fcs->GetDsbPos(JSBSim::ofNorm)); // (fcs/speedbrake-pos-norm)
@@ -1775,8 +1880,8 @@ void JsbsimModel::state(VehicleState& out) const {
             if (turbine->GetAugmentation()) out.afterburner[i] = std::min(std::max(turbine->GetNozzle(), 0.0), 1.0);
         }
     }
-    out.leadingEdgeFlapRad = lefPosDeg_.valid() ? lefPosDeg_.get() * 3.14159265358979323846 / 180.0 : 0.0;
     // the wheels: each strut's compression, its steering, the wheel's roll
+    const bool parkedOnSurface = out.onGround && groundRelSpeedMs() < 0.35;
     const auto& ground = fdm_->GetGroundReactions();
     out.wheelCount = 0;
     for (int i = 0; i < ground->GetNumGearUnits() && out.wheelCount < VehicleState::kMaxWheels; ++i) {
@@ -1785,13 +1890,11 @@ void JsbsimModel::state(VehicleState& out) const {
         const int k = out.wheelCount++;
         out.wheelCompressionM[k] = feetToMetres(unit->GetCompLen());
         out.wheelSteerRad[k] = unit->GetSteerAngleDeg() * 3.14159265358979323846 / 180.0;
-        out.wheelSpeedMs[k] = feetToMetres(unit->GetWheelRollVel());
+        out.wheelSpeedMs[k] = parkedOnSurface ? 0.0 : feetToMetres(unit->GetWheelRollVel());
     }
     for (int k = out.wheelCount; k < VehicleState::kMaxWheels; ++k)
         out.wheelCompressionM[k] = out.wheelSteerRad[k] = out.wheelSpeedMs[k] = 0.0;
     out.fuelKg = propulsion->GetTanksWeight() * 0.45359237; // tank contents, lbs -> kg
-
-    out.onGround = fdm_->GetGroundReactions()->GetWOW();
 
     const JSBSim::FGMatrix33& tb2ec = prop->GetTb2ec(); // body -> ECEF
     for (unsigned r = 1; r <= 3; ++r)

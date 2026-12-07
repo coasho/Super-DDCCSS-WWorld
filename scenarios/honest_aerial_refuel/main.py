@@ -26,10 +26,17 @@ def _load_params():
 
 
 def setup(sim):
+    sim.control_substeps = 1  # Full 60 Hz closed-loop 6-DOF formation & mechanical coupling control
     params = _load_params()
     apply_ar_track_weather(sim, params)
     tankers = deploy_tankers(sim, params)
     deploy_receivers(sim, tankers, params)
+
+
+def on_start(sim):
+    coord = sim.user_state.get("refuel_coordinator")
+    if coord is not None:
+        coord.step(sim, 0.0, 0.0)
 
 
 def on_step(sim, t, dt):

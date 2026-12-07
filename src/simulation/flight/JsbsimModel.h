@@ -182,6 +182,18 @@ private:
     bool changing_ = false;
     /// its own base inertia as loaded (slug ft^2, row by row) and as damage has left it; restored by a reset
     std::vector<double> loadedBaseJ_, baseJ_;
+
+    // Weight-on-Wheels (WOW) low-speed Ground Direct-Link Mode surface stabilizer:
+    // suppresses JSBSim's internal low-qbar aero alpha/rate feedback hunting while parked,
+    // in catapult/STOBAR holdback, or stopped/arrested on carrier decks & runways (zero .xml edits).
+    double groundRelSpeedMs() const noexcept;
+    void updateGroundSurfaceFilter(double dt) noexcept;
+    bool gndSurfInit_ = false;
+    double gndMask_ = 0.0;
+    double gndAileronRad_ = 0.0;
+    double gndElevatorRad_ = 0.0;
+    double gndRudderRad_ = 0.0;
+    double gndLefRad_ = 0.0;
 };
 
 } // namespace fsim::sim

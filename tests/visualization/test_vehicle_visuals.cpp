@@ -2085,3 +2085,135 @@ TEST_CASE("stowed flying boom joint hides when tanker boom deploys", "[render][v
     CHECK(std::abs(mHidden[1][1] - 1e-4) < 1e-9);
     CHECK(std::abs(mHidden[2][2] - 1e-4) < 1e-9);
 }
+
+TEST_CASE("every wheel spins strictly around its geometric tire center and rolls forward", "[render][visuals][wheel_axis_audit]") {
+    const std::filesystem::path dir = FSIM_TEST_AIRCRAFT_DIR;
+    world::VehicleVisuals::Settings settings;
+    settings.modelDirs.push_back(dir);
+    auto opts = vsg::Options::create(vsgXchange::all::create());
+
+    struct CollectVerts : public vsg::ConstVisitor {
+        vsg::dmat4 mat;
+        std::vector<vsg::dvec3> pts;
+        void apply(const vsg::Object& o) override { o.traverse(*this); }
+        void apply(const vsg::Transform& t) override {
+            const vsg::dmat4 prev = mat;
+            mat = t.transform(mat);
+            t.traverse(*this);
+            mat = prev;
+        }
+        void addArr(const vsg::BufferInfoList& arrays) {
+            if (arrays.empty() || !arrays[0] || !arrays[0]->data) return;
+            auto v = arrays[0]->data.cast<vsg::vec3Array>();
+            if (!v) return;
+            for (const auto& p : *v) pts.push_back(mat * vsg::dvec3(p.x, p.y, p.z));
+        }
+        void apply(const vsg::VertexIndexDraw& d) override { addArr(d.arrays); }
+        void apply(const vsg::VertexDraw& d) override { addArr(d.arrays); }
+        void apply(const vsg::Geometry& g) override { addArr(g.arrays); }
+    };
+
+    // Discover ALL aircraft GLB models in aircraft/*/
+    std::vector<std::string> allTypes;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        if (!entry.is_directory()) continue;
+        const std::string stem = entry.path().filename().string();
+        if (std::filesystem::exists(entry.path() / (stem + ".glb"))) allTypes.push_back(stem);
+    }
+    std::sort(allTypes.begin(), allTypes.end());
+    REQUIRE(allTypes.size() >= 30u);
+
+    for (const std::string& type : allTypes) {
+        world::VehicleVisuals visuals(1, settings, opts);
+        visuals.setModel(0, {}, "jsbsim:" + type);
+        const auto& pose = visuals.pose(0);
+        sim::VehicleState st{};
+        st.gearPosition = 1.0;
+        st.onGround = true;
+        st.altitudeAglM = 2.0;
+        st.wheelCount = sim::VehicleState::kMaxWheels;
+        for (int w = 0; w < sim::VehicleState::kMaxWheels; ++w) {
+            st.wheelSpeedMs[w] = 12.0;
+            st.wheelCompressionM[w] = 0.12;
+            st.wheelSteerRad[w] = (w == 0) ? 0.35 : 0.0;
+        }
+
+        // First sample at t = 0
+        st.simTime = 0.0;
+        visuals.update(Span<const sim::VehicleState>(&st, 1));
+        std::vector<vsg::dvec3> baseCenters(pose.joints.size());
+        std::vector<vsg::dvec3> baseAxles(pose.joints.size());
+        std::vector<vsg::dmat4> baseMats(pose.joints.size());
+        std::vector<double> maxDrift(pose.joints.size(), 0.0);
+
+        auto wheelCenterInBody = [&](std::size_t j) {
+            CollectVerts cv;
+            cv.mat = matrixTo(pose.normal, pose.transforms[j].get());
+            for (const auto& ch : pose.transforms[j]->children)
+                if (ch) ch->accept(cv);
+            vsg::dbox box;
+            for (const auto& p : cv.pts) box.add(p);
+            return std::pair{0.5 * (box.min + box.max), cv.mat};
+        };
+
+        for (std::size_t j = 0; j < pose.joints.size(); ++j) {
+            if (pose.joints[j].kind != Joint::Wheel) continue;
+            const auto [c, M] = wheelCenterInBody(j);
+            baseCenters[j] = c;
+            baseAxles[j] = M * vsg::dvec3(0.0, 0.0, 0.0);
+            baseMats[j] = M;
+            const vsg::dvec3 spinAxis = vsg::normalize(M * vsg::dvec3(1.0, 0.0, 0.0) - baseAxles[j]);
+            const vsg::dvec3 delta = c - baseAxles[j];
+            const vsg::dvec3 radial = delta - spinAxis * vsg::dot(delta, spinAxis);
+            INFO("aircraft=" << type << " joint=" << j << " wheel=" << pose.joints[j].wheel
+                 << " R=" << pose.joints[j].wheelRadius
+                 << " spinAxis=(" << spinAxis.x << "," << spinAxis.y << "," << spinAxis.z << ")"
+                 << " radialOff=" << vsg::length(radial)
+                 << " center=(" << c.x << "," << c.y << "," << c.z << ")"
+                 << " axle=(" << baseAxles[j].x << "," << baseAxles[j].y << "," << baseAxles[j].z << ")");
+            CHECK(vsg::length(radial) < 1e-3);
+        }
+
+        // Advance time through 8 spin phases (dt=0.005s keeps even small-wheel UAVs < 60 deg/step).
+        for (int step = 1; step <= 8; ++step) {
+            st.simTime = 0.005 * step;
+            visuals.update(Span<const sim::VehicleState>(&st, 1));
+            for (std::size_t j = 0; j < pose.joints.size(); ++j) {
+                if (pose.joints[j].kind != Joint::Wheel) continue;
+                const bool gpuSpin = (j < pose.wheelUbos.size() && pose.wheelUbos[j] && pose.wheelUbos[j]->size() >= 5u);
+                const auto [c, M] = wheelCenterInBody(j);
+                maxDrift[j] = std::max(maxDrift[j], vsg::length(c - baseCenters[j]));
+                // Effective spin transform in body frame: either GPU UBO spin around local +X or CPU joint matrix.
+                const double spinRad = gpuSpin ? static_cast<double>((*pose.wheelUbos[j])[4].x) : 0.0;
+                const vsg::dmat4 effM = gpuSpin ? (M * vsg::rotate(spinRad, vsg::dvec3(1.0, 0.0, 0.0))) : M;
+                if (gpuSpin) {
+                    // GPU-spun wheel node stays strictly in its non-spinning axle-centered rest frame.
+                    CHECK(vsg::length(c - baseCenters[j]) < 1e-6);
+                    // Rotating tire vertices by spinRad around local +X must preserve geometric center.
+                    CollectVerts cv;
+                    cv.mat = effM;
+                    for (const auto& ch : pose.transforms[j]->children)
+                        if (ch) ch->accept(cv);
+                    vsg::dbox box;
+                    for (const auto& p : cv.pts) box.add(p);
+                    const vsg::dvec3 spunCenter = 0.5 * (box.min + box.max);
+                    maxDrift[j] = std::max(maxDrift[j], vsg::length(spunCenter - baseCenters[j]));
+                }
+                // Verify forward rolling direction on step 1 for non-steered wheels (top point moves +X forward)
+                if (step == 1 && pose.joints[j].wheel > 0) {
+                    const vsg::dvec3 localTop = vsg::inverse(baseMats[j]) * (baseAxles[j] + vsg::dvec3(0.0, 0.0, -pose.joints[j].wheelRadius));
+                    const vsg::dvec3 movedTop = effM * localTop;
+                    const double dx = movedTop.x - baseAxles[j].x;
+                    INFO("aircraft=" << type << " wheel=" << pose.joints[j].wheel << " gpuSpin=" << gpuSpin
+                         << " spinRad=" << spinRad << " topDx=" << dx);
+                    CHECK(dx > 0.005);
+                }
+            }
+        }
+        for (std::size_t j = 0; j < pose.joints.size(); ++j) {
+            if (pose.joints[j].kind != Joint::Wheel) continue;
+            INFO("aircraft=" << type << " joint=" << j << " wheel=" << pose.joints[j].wheel << " maxDriftM=" << maxDrift[j]);
+            CHECK(maxDrift[j] < 1e-3);
+        }
+    }
+}

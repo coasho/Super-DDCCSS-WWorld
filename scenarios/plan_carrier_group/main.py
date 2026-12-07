@@ -32,15 +32,25 @@ def setup(sim):
     deploy_plan_airwing(sim, carriers, params)
 
 
+def on_start(sim):
+    airboss = sim.user_state.get("carrier_airboss")
+    if airboss is not None:
+        airboss.start(sim)
+
+
 def on_step(sim, t, dt):
     step_sea_breeze(sim, t)
+    airboss = sim.user_state.get("carrier_airboss")
+    if airboss is not None:
+        airboss.step(sim, t, dt)
 
 
 def on_command(sim, cmd):
     action = cmd.get("command", "")
     entity = cmd.get("entity") or "red-shark-3"
     if action in ("launch", "launch_now"):
-        fired = sim.fire_catapult(entity)
+        airboss = sim.user_state.get("carrier_airboss")
+        fired = airboss.fire_now(sim, entity) if airboss is not None else sim.fire_catapult(entity)
         return {"launched": fired, "entity": entity}
     if action == "wave_off":
         sim.set_carrier_hook(entity, deploy=False)

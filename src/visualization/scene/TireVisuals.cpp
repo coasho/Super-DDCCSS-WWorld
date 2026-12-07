@@ -24,10 +24,11 @@ layout(push_constant) uniform PushConstants {
 } pc;
 
 layout(std140, set = 0, binding = 0) uniform TireUbo {
-    vec4 groundPlaneLocal; // xyz = unit ground-up normal in spinning wheel-local frame, w = axle height above ground (m)
+    vec4 groundPlaneLocal; // xyz = unit ground-up normal in NON-SPINNING wheel-rest frame, w = axle height above ground (m)
     vec4 tireDeform;       // x = tireRadius (m), y = rimRadius (m), z = deflectionM (m), w = bulgeFactor
-    vec4 sunDirLocal;      // xyz = sun direction in wheel-local frame, w = daylight (0..1)
-    vec4 skyUpLocal;       // xyz = sky-up direction in wheel-local frame, w = sunIntensity
+    vec4 sunDirLocal;      // xyz = sun direction in NON-SPINNING wheel-rest frame, w = daylight (0..1)
+    vec4 skyUpLocal;       // xyz = sky-up direction in NON-SPINNING wheel-rest frame, w = sunIntensity
+    vec4 spinParams;       // x = spinAngleRad around exact geometric local +X axle, y = maxDeflM, zw = reserved
 } ubo;
 
 layout(location = 0) in vec3 inPos;
@@ -42,8 +43,13 @@ layout(location = 3) out vec4 v_matParams; // x = metallic, y = roughness, z = i
 layout(location = 4) out vec3 v_posLocal;
 
 void main() {
-    vec3 p = inPos;
-    vec3 n = normalize(inNormal);
+    // 1) Spin strictly around exact geometric tire center (y = 0, z = 0) along local +X axle in the
+    //    NON-SPINNING rest frame so ground deformation & lighting are 100% immune to multi-frame UBO races.
+    float spin = ubo.spinParams.x;
+    float cs = cos(spin);
+    float sn = sin(spin);
+    vec3 p = vec3(inPos.x, cs * inPos.y - sn * inPos.z, sn * inPos.y + cs * inPos.z);
+    vec3 n = normalize(vec3(inNormal.x, cs * inNormal.y - sn * inNormal.z, sn * inNormal.y + cs * inNormal.z));
     float isRubber = (inUv.y >= 0.0) ? 1.0 : 0.0;
     float metallic = 0.02;
     float roughness = 0.85;
@@ -64,6 +70,7 @@ void main() {
         float rimR = clamp(ubo.tireDeform.y, 0.01, R * 0.85);
         float bulgeK = ubo.tireDeform.w;
         float sideH = max(R - rimR, 0.015);
+        float maxDefl = max(ubo.spinParams.y, defl);
 
         float h = dot(gN, p) + gD;
         float rad = length(p.yz);
@@ -71,19 +78,19 @@ void main() {
         vec3 radDir = (rad > 1e-4) ? vec3(0.0, p.y / rad, p.z / rad) : -gN;
         float downness = clamp(-dot(radDir, gN), 0.0, 1.0);
 
-        // 1) Smooth C1 transition into flat ground contact patch + strict anti-penetration floor clamp!
+        // 2) Smooth C1 transition into flat ground contact patch + bounded anti-penetration floor clamp
         float softBand = max(1.85 * defl, 0.014);
         if (h < softBand) {
             float t = clamp(1.0 - h / softBand, 0.0, 1.0);
             float smoothLift = 0.24 * defl * t * t * rimFrac;
             float hAfter = h + smoothLift;
-            float floorLift = max(0.0015 - hAfter, 0.0);
+            float floorLift = clamp(0.0015 - hAfter, 0.0, maxDefl * 1.15);
             p += gN * (smoothLift + floorLift);
             float patchMask = clamp((0.012 - h) / 0.018, 0.0, 1.0);
             n = normalize(mix(n, -gN, patchMask * 0.88));
         }
 
-        // 2) Volume-conserving lateral sidewall bulge around THIS tire's axial center (inUv.x)
+        // 3) Volume-conserving lateral sidewall bulge around THIS tire's axial center (inUv.x)
         float dx = p.x - inUv.x;
         float wallBell = sin(3.14159265 * pow(rimFrac, 0.85));
         float bulgeAmp = bulgeK * defl * wallBell * pow(downness, 2.2);
@@ -93,13 +100,13 @@ void main() {
     }
 
     vec4 viewPos = pc.modelView * vec4(p, 1.0);
-    // Transform camera eye direction into wheel-local space via transpose of orthonormal upper 3x3 of modelView
+    // Transform camera eye direction into wheel-rest space via transpose of orthonormal upper 3x3 of modelView
     mat3 mv3 = mat3(pc.modelView);
     v_viewDirLocal = normalize(transpose(mv3) * (-viewPos.xyz));
     v_normalLocal = n;
     v_colorAo = inColor;
     v_matParams = vec4(metallic, roughness, isRubber, contactAO);
-    v_posLocal = p;
+    v_posLocal = inPos; // material-locked coordinates so rubber grain spins naturally with the tire
     gl_Position = pc.projection * viewPos;
 }
 )GLSL";
@@ -109,8 +116,9 @@ const char* kTireFragGlsl = R"GLSL(#version 450
 layout(std140, set = 0, binding = 0) uniform TireUbo {
     vec4 groundPlaneLocal;
     vec4 tireDeform;
-    vec4 sunDirLocal;      // xyz = sun direction in wheel-local frame, w = daylight (0..1)
-    vec4 skyUpLocal;       // xyz = sky-up direction in wheel-local frame, w = sunIntensity
+    vec4 sunDirLocal;      // xyz = sun direction in NON-SPINNING wheel-rest frame, w = daylight (0..1)
+    vec4 skyUpLocal;       // xyz = sky-up direction in NON-SPINNING wheel-rest frame, w = sunIntensity
+    vec4 spinParams;       // x = spinAngleRad, y = maxDeflM
 } ubo;
 
 layout(location = 0) in vec3 v_normalLocal;
@@ -774,8 +782,8 @@ vsg::ref_ptr<vsg::VertexIndexDraw> buildDetailedWheelMesh(const MeasuredWheelAxl
         // 2) Machined Recessed Wheel Rim Flange, Deep Barrel, Brake Heat-Pack & Hubcap (100% rigid metal!)
         const float rimLipX = beadX + 0.04f * W;
         const float recessX = beadX * 0.42f;
-        const float hubX = beadX * 0.84f;
-        const float hubR = rimR * 0.34f;
+        const float hubX = beadX * 0.66f;
+        const float hubR = rimR * 0.30f;
         const float brakeR = rimR * 0.74f;
         const float flangeR = rimR * 1.04f;
 
@@ -786,10 +794,10 @@ vsg::ref_ptr<vsg::VertexIndexDraw> buildDetailedWheelMesh(const MeasuredWheelAxl
                 {side * rimLipX, rimR * 0.89f,  side, -0.3f, profile.rimColor, 0.92f, matRim},
                 {side * recessX, rimR * 0.84f,  0.0f, -1.0f, profile.rimColor * 0.85f, 0.58f, matRim},
                 {side * recessX, brakeR,        side,  0.0f, brakeCol,         0.52f, matBrake},
-                {side * (recessX * 1.18f), hubR * 1.35f, side, 0.0f, profile.rimColor, 0.78f, matRim},
+                {side * (recessX * 1.16f), hubR * 1.32f, side, 0.0f, profile.rimColor, 0.78f, matRim},
                 {side * hubX,    hubR,          side,  0.4f, steelCol,         0.92f, matSteel},
-                {side * (hubX + side * 0.015f * W), hubR * 0.52f, side, 0.2f, steelCol * 0.82f, 0.95f, matSteel},
-                {side * (hubX + side * 0.015f * W), 0.002f,       side, 0.0f, steelCol * 0.75f, 0.88f, matSteel},
+                {side * (hubX + 0.012f * W), hubR * 0.52f, side, 0.2f, steelCol * 0.82f, 0.95f, matSteel},
+                {side * (hubX + 0.012f * W), 0.002f,       side, 0.0f, steelCol * 0.75f, 0.88f, matSteel},
             };
             if (side < 0.0f) std::reverse(rimProf.begin(), rimProf.end());
             emitLatheStrip(rimProf, std::max(24, segs / 2), t.centerX, pos, norm, uv, col, idx);
@@ -896,11 +904,12 @@ vsg::ref_ptr<vsg::StateGroup> TireShaderLibrary::createWheelInstance(
     vsg::ref_ptr<vsg::VertexIndexDraw> mesh,
     vsg::ref_ptr<vsg::vec4Array>& outUbo) const {
     if (!valid_ || !mesh) return {};
-    outUbo = vsg::vec4Array::create(4, vsg::vec4(0.0f, 0.0f, 1.0f, 100.0f));
+    outUbo = vsg::vec4Array::create(5, vsg::vec4(0.0f, 0.0f, 1.0f, 100.0f));
     outUbo->set(0, vsg::vec4(0.0f, 0.0f, 1.0f, 100.0f)); // groundPlaneLocal (far above ground by default)
     outUbo->set(1, vsg::vec4(0.35f, 0.18f, 0.0f, 0.48f));
     outUbo->set(2, vsg::vec4(0.0f, 0.0f, 1.0f, 1.0f));
     outUbo->set(3, vsg::vec4(0.0f, 0.0f, 1.0f, 1.0f));
+    outUbo->set(4, vsg::vec4(0.0f, 0.08f, 0.0f, 0.0f));  // spinParams: x = spinAngleRad, y = maxDeflM
     outUbo->properties.dataVariance = vsg::DYNAMIC_DATA;
 
     auto descSet = vsg::DescriptorSet::create(

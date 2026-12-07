@@ -392,8 +392,11 @@ public:
         hosePayoutM_ = 0.0;
         hoseSagM_ = 0.0;
         hoseSlackM_ = 0.0;
+        hoseTensionN_ = 0.0;
         bowWaveLatM_ = 0.0;
         bowWaveVertM_ = 0.0;
+        basketInit_ = false;
+        basketVel_[0] = basketVel_[1] = basketVel_[2] = 0.0;
         deployProgressPct_ = 0.0;
         syncTipFromActuators();
         finished_ = Reason::None;
@@ -412,12 +415,22 @@ public:
         hosePayoutM_ = 0.0;
         hoseSagM_ = 0.0;
         hoseSlackM_ = 0.0;
+        hoseTensionN_ = 0.0;
         bowWaveLatM_ = 0.0;
         bowWaveVertM_ = 0.0;
+        basketInit_ = false;
+        basketVel_[0] = basketVel_[1] = basketVel_[2] = 0.0;
         deployProgressPct_ = 0.0;
         syncTipFromActuators();
         selfEnded_ = false;
         finished_ = Reason::None;
+    }
+
+    ~AerialRefuelModel() override {
+        if (lastTankerState_) {
+            unregisterRefuelCouplingByTanker(lastTankerState_);
+            lastTankerState_ = nullptr;
+        }
     }
 
     Reason finished() const override { return finished_; }
@@ -432,6 +445,12 @@ public:
     void step(double now, const sim::VehicleState& own, const Scene& scene, Rng& rng) override {
         (void)rng;
         demand_ = {};
+        if (lastTankerState_ && lastTankerState_ != &own) {
+            unregisterRefuelCouplingByTanker(lastTankerState_);
+        }
+        lastTankerState_ = &own;
+        unregisterRefuelCouplingByTanker(&own);
+        hoseTensionN_ = 0.0;
         double dt = 0.0;
         if (std::isfinite(lastStepTimeS_) && now >= lastStepTimeS_) {
             dt = std::clamp(now - lastStepTimeS_, 0.0, 0.5);
@@ -488,7 +507,13 @@ public:
                 const double dur = effectiveDeployDurationS();
                 const double pctTime = (dur > 1e-3) ? (100.0 * (1.0 - std::max(0.0, deployReadyAt_ - now) / dur)) : 100.0;
                 deployProgressPct_ = std::clamp(std::min(pctLen, pctTime), 0.0, 100.0);
-                setDrogueTipFromRel(-cat.aftXM, bowWaveLatM_, cat.dropZM + bowWaveVertM_, cat.trailAngleRad);
+                basketRel_[0] = -cat.aftXM;
+                basketRel_[1] = bowWaveLatM_;
+                basketRel_[2] = cat.dropZM + bowWaveVertM_;
+                basketVel_[0] = basketVel_[1] = basketVel_[2] = 0.0;
+                basketInit_ = true;
+                hoseTensionN_ = cat.tensionN;
+                setDrogueTipFromRel(basketRel_[0], basketRel_[1], basketRel_[2], cat.trailAngleRad);
                 if (hosePayoutM_ >= env_.drogueHoseLengthM - 0.05 && now + 1e-9 >= deployReadyAt_) {
                     hosePayoutM_ = env_.drogueHoseLengthM;
                     state_ = RefuelStateV1::Ready;
@@ -513,11 +538,12 @@ public:
         } else if (state_ == RefuelStateV1::Breakaway) {
             if (activeMethod_ == RefuelMethodV1::ProbeAndDrogue) {
                 hoseSlackM_ = 0.0;
-                bowWaveLatM_ *= std::exp(-dt * 2.5);
-                bowWaveVertM_ *= std::exp(-dt * 2.5);
                 const auto cat = solveHoseCatenary(std::max(hosePayoutM_, 1.0), tankerAltM, tankerTas);
                 hoseSagM_ = cat.catenarySagM;
-                setDrogueTipFromRel(-cat.aftXM, bowWaveLatM_, cat.dropZM + bowWaveVertM_, cat.trailAngleRad);
+                double eqRel[3]{};
+                drogueEquilibriumRelPivotBody(own, cat, eqRel);
+                stepBasketPendulum(dt, eqRel, cat, tankerTas, nullptr, 0.0, 0.0, nullptr);
+                setDrogueTipFromRel(basketRel_[0], basketRel_[1], basketRel_[2], cat.trailAngleRad);
             } else {
                 boomAzRad_ = moveToward(boomAzRad_, 0.0, kBoomMaxSlewRadS * dt);
                 boomElRad_ = moveToward(boomElRad_, kBoomBreakawayElRad, kBoomMaxSlewRadS * dt);
@@ -606,6 +632,7 @@ public:
         out.push_back({"hose_payout_m", hosePayoutM_, "m"});
         out.push_back({"hose_sag_m", hoseSagM_, "m"});
         out.push_back({"hose_slack_m", hoseSlackM_, "m"});
+        out.push_back({"hose_tension_n", hoseTensionN_, "N"});
         out.push_back({"bow_wave_lat_m", bowWaveLatM_, "m"});
         out.push_back({"bow_wave_vert_m", bowWaveVertM_, "m"});
     }
@@ -623,6 +650,122 @@ private:
         demand_ = {};
         actualRateKgS_ = 0.0;
         hoseSlackM_ = 0.0;
+        hoseTensionN_ = 0.0;
+        if (lastTankerState_) unregisterRefuelCouplingByTanker(lastTankerState_);
+    }
+
+    /// Integrate the 2nd-order hose-and-drogue basket pendulum ODE (mass m_b = 18 kg,
+    /// aerodynamic drag + catenary gravity restoring stiffness, forebody bow-wave wash,
+    /// and optional mechanical probe ball-socket latch compliance during Contact).
+    /// Writes Newton's 3rd law hose/drogue reaction force ON the receiver (tanker body frame)
+    /// into `outReceiverForceTankerBody` when `probeRelPivot` is non-null.
+    void stepBasketPendulum(double dt, const double eqRel[3], const HoseDrogueSolution& cat,
+                            double tankerTas, const double* probeRelPivot,
+                            double bowForceLatN, double bowForceVertN,
+                            double* outReceiverForceTankerBody) noexcept {
+        if (!basketInit_) {
+            basketRel_[0] = eqRel[0];
+            basketRel_[1] = eqRel[1];
+            basketRel_[2] = eqRel[2];
+            basketVel_[0] = basketVel_[1] = basketVel_[2] = 0.0;
+            basketInit_ = true;
+        }
+        const double L = std::max(hosePayoutM_, 2.0);
+        const double baseT = std::max(cat.tensionN, 350.0);
+        constexpr double kBasketMassKg = 18.0;
+        // Transverse catenary-pendulum restoring stiffness (T/L) + quadratic aero damping
+        const double kTrans = std::max(baseT / L, 35.0);
+        const double cTrans = 2.0 * 0.62 * std::sqrt(kTrans * kBasketMassKg);
+        // Longitudinal take-up reel stiffness (taut hose is stiff; slack push-in loop is compliant)
+        const double kAxialTaut = 1800.0;
+        const double kAxialSlack = 210.0;
+        const double cAxial = 2.0 * 0.72 * std::sqrt(kAxialSlack * kBasketMassKg);
+        // Mechanical ball-socket latch stiffness/damping when probe is seated inside reception cone
+        constexpr double kLatch = 7200.0;
+        constexpr double cLatch = 520.0;
+
+        const double hStep = (dt > 0.0) ? dt : 0.0;
+        const int nSub = (hStep > 0.0) ? std::max(4, static_cast<int>(std::ceil(hStep / 0.005))) : 1;
+        const double subDt = hStep / static_cast<double>(nSub);
+
+        double fRecSum[3] = {0.0, 0.0, 0.0};
+        double lastTension = baseT;
+        for (int s = 0; s < nSub; ++s) {
+            const double dxEq = basketRel_[0] - eqRel[0];
+            const double dyEq = basketRel_[1] - eqRel[1];
+            const double dzEq = basketRel_[2] - eqRel[2];
+            const double curLen = geom::norm3(basketRel_);
+            const double overPull = std::max(0.0, curLen - hosePayoutM_);
+            const double kAx = (dxEq < 0.0 || overPull > 0.0) ? kAxialTaut : kAxialSlack;
+
+            // Hose + aerodynamic drag restoring force on basket (tanker body frame)
+            double fHose[3] = {
+                -kAx * dxEq - cAxial * basketVel_[0],
+                -kTrans * dyEq - cTrans * basketVel_[1] + bowForceLatN,
+                -kTrans * dzEq - cTrans * basketVel_[2] + bowForceVertN
+            };
+            if (overPull > 1e-4 && curLen > 1e-3) {
+                const double extraT = 3600.0 * overPull;
+                fHose[0] -= extraT * (basketRel_[0] / curLen);
+                fHose[1] -= extraT * (basketRel_[1] / curLen);
+                fHose[2] -= extraT * (basketRel_[2] / curLen);
+            }
+            // Add realistic high-speed aerodynamic buffeting damping proportional to TAS
+            const double aeroDragDamp = 0.14 * std::clamp(tankerTas / 160.0, 0.4, 2.0);
+            fHose[1] -= aeroDragDamp * basketVel_[1];
+            fHose[2] -= aeroDragDamp * basketVel_[2];
+
+            double fLatchOnBasket[3] = {0.0, 0.0, 0.0};
+            if (probeRelPivot != nullptr) {
+                const double ex = probeRelPivot[0] - basketRel_[0];
+                const double ey = probeRelPivot[1] - basketRel_[1];
+                const double ez = probeRelPivot[2] - basketRel_[2];
+                fLatchOnBasket[0] = kLatch * ex - cLatch * basketVel_[0];
+                fLatchOnBasket[1] = kLatch * ey - cLatch * basketVel_[1];
+                fLatchOnBasket[2] = kLatch * ez - cLatch * basketVel_[2];
+                // Newton's 3rd law: force on receiver is -fLatchOnBasket (the hose/drogue pull felt by the probe!)
+                fRecSum[0] -= fLatchOnBasket[0];
+                fRecSum[1] -= fLatchOnBasket[1];
+                fRecSum[2] -= fLatchOnBasket[2];
+                lastTension = std::clamp(baseT + geom::norm3(fHose), 0.0, 6500.0);
+            } else {
+                lastTension = std::clamp(baseT + 0.5 * geom::norm3(fHose), 0.0, 4500.0);
+            }
+
+            if (subDt > 0.0) {
+                for (int k = 0; k < 3; ++k) {
+                    const double acc = std::clamp((fHose[k] + fLatchOnBasket[k]) / kBasketMassKg, -250.0, 250.0);
+                    basketVel_[k] = std::clamp(basketVel_[k] + acc * subDt, -25.0, 25.0);
+                    basketRel_[k] += basketVel_[k] * subDt;
+                }
+            }
+            // Enforce taut hose kinematic radius ceiling smoothly
+            const double maxLen = hosePayoutM_ + kDrogueMaxTautOverpullM + 0.35;
+            const double rNow = geom::norm3(basketRel_);
+            if (rNow > maxLen && rNow > 1e-3) {
+                const double sc = maxLen / rNow;
+                for (int k = 0; k < 3; ++k) basketRel_[k] *= sc;
+            }
+            basketRel_[0] = std::min(basketRel_[0], -1.5);
+        }
+        hoseTensionN_ = lastTension;
+        bowWaveLatM_ = basketRel_[1] - eqRel[1];
+        bowWaveVertM_ = basketRel_[2] - eqRel[2];
+        if (outReceiverForceTankerBody != nullptr) {
+            const double invN = 1.0 / static_cast<double>(nSub);
+            // Clamp total physical coupling force to realistic MA-2 shear coupling limit (5200 N)
+            double fx = fRecSum[0] * invN;
+            double fy = fRecSum[1] * invN;
+            double fz = fRecSum[2] * invN;
+            const double fMag = std::sqrt(fx * fx + fy * fy + fz * fz);
+            if (fMag > 5200.0) {
+                const double sc = 5200.0 / fMag;
+                fx *= sc; fy *= sc; fz *= sc;
+            }
+            outReceiverForceTankerBody[0] = fx;
+            outReceiverForceTankerBody[1] = fy;
+            outReceiverForceTankerBody[2] = fz;
+        }
     }
 
     void triggerBreakaway(RefuelBreakawayReasonV1 reason, double now) noexcept {
@@ -776,6 +919,29 @@ private:
                 triggerBreakaway(RefuelBreakawayReasonV1::ExcessRelativeVelocity, now);
                 return;
             }
+
+            // Physical flying-boom gimbal & toggle-latch compliance force on receiver UARRSI receptacle:
+            // Restoring pull whenever the receiver drifts against the boom nozzle + slight aerodynamic drag load.
+            double fBoomTankerBody[3] = {
+                -2600.0 * errVec[0] - 180.0,
+                -2600.0 * errVec[1],
+                -2600.0 * errVec[2]
+            };
+            const double fBoomMag = geom::norm3(fBoomTankerBody);
+            if (fBoomMag > 4500.0) {
+                const double sc = 4500.0 / fBoomMag;
+                for (int k = 0; k < 3; ++k) fBoomTankerBody[k] *= sc;
+            }
+            hoseTensionN_ = std::min(fBoomMag, 4500.0);
+            RefuelCouplingForce cf{};
+            cf.active = true;
+            cf.receiverState = recSt;
+            geom::toEcef(own, fBoomTankerBody, cf.forceEcefN);
+            cf.armBodyM[0] = recHw->portFromOriginBodyM[0] - recCg[0];
+            cf.armBodyM[1] = recHw->portFromOriginBodyM[1] - recCg[1];
+            cf.armBodyM[2] = recHw->portFromOriginBodyM[2] - recCg[2];
+            cf.tensionN = hoseTensionN_;
+            registerRefuelCouplingForce(&own, cf);
 
             refusalReason_ = RefuelRefusalReason::None;
             demand_.active = true;
@@ -1030,11 +1196,36 @@ private:
                 return;
             }
 
-            // Coupled basket rides on receiver probe nozzle; slack push-in loop (0.5-1.5 m sweet spot) adds catenary sag.
+            // Genuine 2nd-order coupled basket dynamics: probe-in-basket ball-socket latch couples the
+            // physical basket ODE to the receiver probe (ZERO instant snapping!) and applies Newton's 3rd law
+            // hose-tension & drag reaction force back onto the receiver aircraft in World.
             hoseSlackM_ = std::clamp(slackM, 0.0, kDrogueMaxPushInM);
             hoseSagM_ = cat.catenarySagM + 0.38 * std::sqrt(hoseSlackM_ * std::max(chordLen, 1.0));
-            setDrogueTipFromRel(deltaBody[0], deltaBody[1], deltaBody[2], std::atan2(std::max(down, 0.0), std::max(aft, 0.5)));
-            tipErrM_ = 0.0;
+            double eqRel[3]{};
+            drogueEquilibriumRelPivotBody(own, cat, eqRel);
+            double fRecTankerBody[3] = {0.0, 0.0, 0.0};
+            stepBasketPendulum(dt, eqRel, cat, tankerTas, deltaBody, 0.0, 0.0, fRecTankerBody);
+            setDrogueTipFromRel(basketRel_[0], basketRel_[1], basketRel_[2],
+                                std::atan2(std::max(basketRel_[2], 0.0), std::max(-basketRel_[0], 0.5)));
+            const double latchErrVec[3] = {
+                deltaBody[0] - basketRel_[0],
+                deltaBody[1] - basketRel_[1],
+                deltaBody[2] - basketRel_[2]};
+            tipErrM_ = geom::norm3(latchErrVec);
+            if (tipErrM_ > 0.70) {
+                refusalReason_ = RefuelRefusalReason::ExcessClosureRate;
+                triggerBreakaway(RefuelBreakawayReasonV1::ExcessRelativeVelocity, now);
+                return;
+            }
+            RefuelCouplingForce cf{};
+            cf.active = true;
+            cf.receiverState = recSt;
+            geom::toEcef(own, fRecTankerBody, cf.forceEcefN);
+            cf.armBodyM[0] = recHw->portFromOriginBodyM[0] - recCg[0];
+            cf.armBodyM[1] = recHw->portFromOriginBodyM[1] - recCg[1];
+            cf.armBodyM[2] = recHw->portFromOriginBodyM[2] - recCg[2];
+            cf.tensionN = hoseTensionN_;
+            registerRefuelCouplingForce(&own, cf);
             refusalReason_ = RefuelRefusalReason::None;
 
             // Valve flow factor: seats at contact and reaches 100% flow across the 0.5-1.5 m push-in slack zone.
@@ -1056,7 +1247,11 @@ private:
         double eqBasket[3]{};
         drogueEquilibriumRelPivotBody(own, cat, eqBasket);
 
-        // Accumulate aerodynamic forebody bow-wave deflection from any approaching aircraft nose within 10 m.
+        // Evaluate aerodynamic forebody bow-wave wash force at the LIVE basket position (not static eq!).
+        const double curBasket[3] = {
+            basketInit_ ? basketRel_[0] : eqBasket[0],
+            basketInit_ ? basketRel_[1] : eqBasket[1],
+            basketInit_ ? basketRel_[2] : eqBasket[2]};
         double targetBowLatM = 0.0;
         double targetBowVertM = 0.0;
         for (std::size_t i = 0; i < n; ++i) {
@@ -1077,9 +1272,9 @@ private:
             double noseRelPivot[3]{};
             computePivotAndPortDeltaBody(own, *st, pivotOriginBodyM_, tankerCgOriginM_, noseOriginBody, recCg, noseRelPivot);
 
-            const double dx = eqBasket[0] - noseRelPivot[0];
-            const double dy = eqBasket[1] - noseRelPivot[1];
-            const double dz = eqBasket[2] - noseRelPivot[2];
+            const double dx = curBasket[0] - noseRelPivot[0];
+            const double dy = curBasket[1] - noseRelPivot[1];
+            const double dz = curBasket[2] - noseRelPivot[2];
             const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
             if (r > 10.0 || dx < -2.5) continue;
 
@@ -1100,12 +1295,12 @@ private:
         targetBowLatM = std::clamp(targetBowLatM, -0.75, 0.75);
         targetBowVertM = std::clamp(targetBowVertM, -0.75, 0.75);
 
-        // First-order damped hose-pendulum response (tau ~ 0.45 s) to forebody bow wave.
-        const double bowAlpha = (dt > 0.0) ? (1.0 - std::exp(-dt / 0.45)) : 0.0;
-        bowWaveLatM_ += bowAlpha * (targetBowLatM - bowWaveLatM_);
-        bowWaveVertM_ += bowAlpha * (targetBowVertM - bowWaveVertM_);
+        // Convert bow-wave equilibrium deflection into aerodynamic transverse force acting on the 2nd-order basket ODE.
+        const double kTransRef = std::max(std::max(cat.tensionN, 350.0) / std::max(hosePayoutM_, 2.0), 35.0);
+        stepBasketPendulum(dt, eqBasket, cat, tankerTas, nullptr,
+                           kTransRef * targetBowLatM, kTransRef * targetBowVertM, nullptr);
 
-        const double basketRel[3] = {eqBasket[0], eqBasket[1] + bowWaveLatM_, eqBasket[2] + bowWaveVertM_};
+        const double basketRel[3] = {basketRel_[0], basketRel_[1], basketRel_[2]};
         setDrogueTipFromRel(basketRel[0], basketRel[1], basketRel[2], cat.trailAngleRad);
 
         // Evaluate receivers for strict ProbeAndDrogue hardware compatibility and basket reception cone capture.
@@ -1231,12 +1426,17 @@ private:
     double boomElRad_ = kBoomStowedElRad;
     double boomExtM_ = 0.0;
 
-    // Real physical flexible hose-and-drogue state
+    // Real physical flexible hose-and-drogue 2nd-order pendulum ODE state
     double hosePayoutM_ = 0.0;
     double hoseSagM_ = 0.0;
     double hoseSlackM_ = 0.0;
+    double hoseTensionN_ = 0.0;
     double bowWaveLatM_ = 0.0;
     double bowWaveVertM_ = 0.0;
+    bool basketInit_ = false;
+    double basketRel_[3] = {-18.0, 0.0, 4.0};
+    double basketVel_[3] = {0.0, 0.0, 0.0};
+    const sim::VehicleState* lastTankerState_ = nullptr;
 
     // Authoritative physical pivot and nozzle/basket tip exported to WorldTacticalOverlays (zero snap!)
     double pivotOriginBodyM_[3] = {-15.0, 0.0, 0.42};
@@ -1623,6 +1823,62 @@ RefuelGeometryEvalV1 evaluateRefuelContact(const RefuelEnvelopeV1& envelope,
     const double zeroCg[3] = {0.0, 0.0, 0.0};
     return evaluateRefuelContact(envelope, method, tanker, receiver, synth,
                                  envelope.pivotBodyM, zeroCg, zeroCg, nullptr);
+}
+
+namespace {
+std::mutex& couplingForceMutex() {
+    static std::mutex m;
+    return m;
+}
+std::unordered_map<const sim::VehicleState*, RefuelCouplingForce>& couplingForceMap() {
+    static std::unordered_map<const sim::VehicleState*, RefuelCouplingForce> map;
+    return map;
+}
+} // namespace
+
+void registerRefuelCouplingForce(const sim::VehicleState* tankerState, const RefuelCouplingForce& force) {
+    if (!tankerState) return;
+    std::lock_guard<std::mutex> lock(couplingForceMutex());
+    if (!force.active || !force.receiverState) {
+        couplingForceMap().erase(tankerState);
+    } else {
+        couplingForceMap()[tankerState] = force;
+    }
+}
+
+void unregisterRefuelCouplingByTanker(const sim::VehicleState* tankerState) noexcept {
+    if (!tankerState) return;
+    std::lock_guard<std::mutex> lock(couplingForceMutex());
+    couplingForceMap().erase(tankerState);
+}
+
+bool sumRefuelCouplingForReceiver(const sim::VehicleState* receiverState, RefuelCouplingForce& out) noexcept {
+    out = RefuelCouplingForce{};
+    if (!receiverState) return false;
+    std::lock_guard<std::mutex> lock(couplingForceMutex());
+    if (couplingForceMap().empty()) return false;
+    double wSum = 0.0;
+    for (const auto& [tankerPtr, f] : couplingForceMap()) {
+        (void)tankerPtr;
+        if (!f.active || f.receiverState != receiverState) continue;
+        out.active = true;
+        out.receiverState = receiverState;
+        out.forceEcefN[0] += f.forceEcefN[0];
+        out.forceEcefN[1] += f.forceEcefN[1];
+        out.forceEcefN[2] += f.forceEcefN[2];
+        out.tensionN += f.tensionN;
+        const double w = std::max(f.tensionN, 1.0);
+        out.armBodyM[0] += f.armBodyM[0] * w;
+        out.armBodyM[1] += f.armBodyM[1] * w;
+        out.armBodyM[2] += f.armBodyM[2] * w;
+        wSum += w;
+    }
+    if (out.active && wSum > 0.0) {
+        out.armBodyM[0] /= wSum;
+        out.armBodyM[1] /= wSum;
+        out.armBodyM[2] /= wSum;
+    }
+    return out.active;
 }
 
 std::unique_ptr<Model> makeAerialRefuel(const Card& card, std::uint16_t count) {

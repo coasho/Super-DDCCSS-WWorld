@@ -185,8 +185,8 @@ constexpr std::size_t kInstances = 8;      ///< vapours drawn at once: the neare
 // round each pixel - the same rays, so the same cost and the same detail for the same view, whatever the window's
 // size. (Where it costs, it fills the screen and its features span many pixels; an airframe's edge is marched pixel
 // by pixel.)
-constexpr double kRayBudget = 120000.0;
-constexpr double kMaxScale = 4.0;
+constexpr double kRayBudget = 360000.0;
+constexpr double kMaxScale = 2.0;
 constexpr double kRange = 4000.0;          ///< m from the eye
 // An airframe's edge pixels, marched one by one: so many listed at most (past them, the texel's own march is used)
 constexpr std::uint32_t kMaxEdges = 1u << 17;
@@ -1491,7 +1491,7 @@ vec3 conePart(vec3 p) {
     float shock = f_coneShock + r * CONE_SHOCK_LEAN / f_bodyLength;
     float shockX = (shock + f_coneShockWidth + 0.02) * f_bodyLength - f_nose + f_coneTail;
     float outside = max(r - f_coneBound, max(-f_nose - p.x, p.x - shockX)) * BOUND_SAFETY;
-    float stepEst = clamp(f_coneBound / 14.0, 0.1, 1.5);
+    float stepEst = clamp(f_coneBound / 32.0, 0.03, 0.35);
     if (xi <= 0.0 || r >= f_coneBound) return vec3(0.0, outside, stepEst);
     float along = clamp(xi, 1e-3, 1.0 - 1e-3);
     float radius = f_bodyRadius * pow(max(along * (1.0 - along) * 4.0, 1e-3), 0.75);
@@ -2008,7 +2008,7 @@ void main() {
             mMax = max(mMax, m);
         }
     }
-    bool edge = zMax > 0.0 && (zMin <= 0.0 || mMax - mMin > 1.5);
+    bool edge = zMax > 0.0 && (zMin <= 0.0 || mMax - mMin > 0.25);
     if (edge) {
         uint n = uint(span.x * span.y), at = atomicAdd(edges[0], n);
         if (at + n <= uint(MAX_EDGES)) {
@@ -2025,7 +2025,8 @@ void main() {
     }
     float front;
     vec3 haze;
-    vec4 color = shade((vec2(c) + 0.5) * scale, zMax, front, haze);
+    float zCenter = solidAt(ivec2(clamp(centerPx, vec2(0.0), screen.xy - 1.0)));
+    vec4 color = shade(centerPx, zCenter, front, haze);
     imageStore(colorOut, c, color);
     imageStore(frontOut, c, vec4(front));
     imageStore(hazeOut, c, vec4(haze, 0.0));
@@ -2174,8 +2175,10 @@ void main() {
                         hot = min(hot, hz.z);
                     }
                 }
-                if (start == 0.0 || start >= solidM) continue; // no cloud, or it starts behind the vehicle here
-                sum += w * texelFetch(colorTex, t, 0);
+                if (start == 0.0) continue; // no cloud
+                float depthVis = solidM > 1e29 ? 1.0 : smoothstep(solidM + 0.16, solidM - 0.16, start);
+                if (depthVis <= 1e-4) continue; // cloud lies behind the vehicle here
+                sum += (w * depthVis) * texelFetch(colorTex, t, 0);
                 front = min(front, start);
             }
         }

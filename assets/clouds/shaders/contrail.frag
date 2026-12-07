@@ -32,7 +32,7 @@ layout(location = 21) flat in vec2 v_flicker;
 layout(location = 22) flat in vec3 v_solar;
 layout(location = 0) out vec4 outColor;
 
-const int STEPS[4] = int[4](10, 10, 6, 10); // per part: the tubes, the curtain, the plume
+const int STEPS[4] = int[4](12, 12, 8, 16); // per part: the tubes, the curtain, the plume
 const float STRETCH = 3.0;                  // the eddies' length along the trail against their width (shear)
 
 // three.js r180 tonemapping_pars_fragment: AgX (as the clouds' composite.frag)
@@ -257,15 +257,24 @@ void main() {
       continue;
     }
     bool mediumLod = (!isFirePart && projectedPx < 12.0);
-    int maxN = mediumLod ? max(STEPS[k] / 2, 3) : STEPS[k];
-    // Reduce per-segment march steps when looking nearly lengthwise along a trail (50-150 segments stack on the same pixels).
+    int maxN = mediumLod ? max(STEPS[k] / 2, 4) : STEPS[k];
+    // Reduce per-segment march steps at long distance along axial trails, while preserving high step density
+    // close to camera (< 120 m) so young smoke/mist/contrail cones never stratify into concentric rings.
     float axialView = smoothstep(0.70, 0.96, abs(b));
-    int axialCap = isFirePart ? maxN : int(mix(float(maxN), 3.0, axialView));
-    int n = clamp(int(ceil((e1 - e0) / max(0.70 * partRadius, F_eye.w * sc))), 2, min(maxN, axialCap));
+    int nearMinSteps = (sc < 120.0) ? 8 : 3;
+    int axialCap = isFirePart ? maxN : max(nearMinSteps, int(mix(float(maxN), 3.0, axialView)));
+    float stepTarget = (sc < 80.0) ? (0.35 * partRadius) : (0.70 * partRadius);
+    int n = clamp(int(ceil((e1 - e0) / max(stepTarget, F_eye.w * sc))), 3, min(maxN, axialCap));
     float ds = (e1 - e0) / float(n);
+    // Per-pixel spatio-temporal jitter breaks discrete slab/ring stratification along expanding cones.
+    uvec3 jq = uvec3(uvec2(gl_FragCoord.xy), uint(F_sun.w * 60.0) + uint(k * 97));
+    jq = jq * 1664525u + 1013904223u;
+    jq.x += jq.y * jq.z; jq.y += jq.z * jq.x; jq.z += jq.x * jq.y;
+    jq ^= jq >> 16u;
+    float rayJitter = float((jq.x + jq.y * jq.z) & 0xffffffu) / 16777216.0;
     float transmittance = 1.0;
     for (int j = 0; j < n; ++j) {
-      float s = e0 + (float(j) + 0.5) * ds;
+      float s = e0 + (float(j) + rayJitter) * ds;
       vec3 x = d * s;
       float f = clamp(dot(x - v_a, T) / L, 0.0, 1.0);
       Part q = partAt(k, f);

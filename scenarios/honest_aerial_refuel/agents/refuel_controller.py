@@ -19,7 +19,7 @@ import math
 import struct
 from typing import Any
 
-from fsim.world import HOLD, Level, TOPIC_FREE_FORM
+from fsim.world import HOLD, Level, PayloadState, RefuelAction, RefuelMethod, TaskKind, TOPIC_FREE_FORM
 
 _WGS84_A = 6378137.0
 _WGS84_F = 1.0 / 298.257223563
@@ -145,6 +145,8 @@ class TankerRadioDirector:
         self.cleared_callsigns: set[str] = set()
         self.last_tx_s = -1e9
         self.refuel_payload_name: str | None = None
+        self.refuel_payload_idx: int | None = None
+        self.refuel_deployed: bool = False
         self.last_report: dict[str, float] = {}
         self.track_heading_deg = float(track_heading_deg) % 360.0
         self.anchor_alt_m = float(anchor_alt_m)
@@ -180,12 +182,34 @@ class TankerRadioDirector:
                             if nxt:
                                 sim.log(f"{self.callsign} cleared {nxt} astern for {self.method} refueling")
 
-        # 2. Read own tanker navigation + own refuel payload report (strictly Agent-legal)
+        # 2. Power on tanker refuel payload, deploy boom/drogue, and read legal payload report
         if self.refuel_payload_name is None:
             for p in ag.payloads:
                 if p.family == "refuel" or p.name == "refuel" or "refuel" in p.card or "boom" in p.card:
                     self.refuel_payload_name = p.name
+                    self.refuel_payload_idx = p.index
+                    if p.state not in (PayloadState.OPERATE, PayloadState.STARTING):
+                        try:
+                            ag.set_payload_state(p.index, PayloadState.OPERATE)
+                        except Exception:
+                            pass
                     break
+
+        if self.refuel_payload_name is not None and not self.refuel_deployed:
+            try:
+                p_info = ag.payloads[self.refuel_payload_idx] if self.refuel_payload_idx is not None else None
+                if p_info is not None and p_info.state == PayloadState.OPERATE:
+                    m_enum = RefuelMethod.PROBE_AND_DROGUE if self.method == "drogue" else RefuelMethod.FLYING_BOOM
+                    ag.submit_task(
+                        self.refuel_payload_name,
+                        TaskKind.REFUEL,
+                        rounds=int(RefuelAction.DEPLOY),
+                        chaff=int(m_enum),
+                    )
+                    self.refuel_deployed = True
+                    sim.log(f"{self.callsign} {self.method} refueling rig deployed")
+            except Exception:
+                pass
 
         rep: dict[str, float] = {}
         if self.refuel_payload_name is not None:

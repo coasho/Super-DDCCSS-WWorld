@@ -768,8 +768,11 @@ vec4 marchFlame(int which, vec3 origin, vec3 dir, float tier, float budgetIn, ve
         if (max(max(Tr.x, Tr.y), Tr.z) < PLUME_OPAQUE) break;
         t += here;
     }
-    // up the nozzle from astern: the turbine and the pipe glowing dry, the burner's flame filling the pipe lit
-    if (max(glow, pipeFlame) > 0.0 && dir.x < -EPS) {
+    // up the nozzle from astern: the turbine and the pipe glowing dry, the burner's flame filling the pipe lit.
+    // Gate smoothly by aft aspect (dir.x < -0.18) so top-down/side views over shrouded 2-D paddles never see a
+    // flat orange bar bleeding out through the nozzle exit plane.
+    float aftView = smoothstep(-0.18, -0.42, dir.x);
+    if (max(glow, pipeFlame) > 0.0 && aftView > 0.0) {
         float er = max(exitRadius, EPS);
         float toExit = origin.x / -dir.x;
         float toTurbine = (origin.x + er * TURBINE_DEPTH) / -dir.x;
@@ -777,7 +780,7 @@ vec4 marchFlame(int which, vec3 origin, vec3 dir, float tier, float budgetIn, ve
         float atTurbine = frameAt(vec3(0.0, origin.yz + dir.yz * toTurbine), time).radial / er;
         // (seen where the ray passes the exit before anything solid: the nozzle's inside lit by its gas, as the material
         // has it; an airframe outside the exit stands in front of it)
-        float throughLip = (1.0 - smoothstep(0.97, 1.0, atExit)) * step(0.0, toExit) * step(toExit, solid);
+        float throughLip = (1.0 - smoothstep(0.97, 1.0, atExit)) * step(0.0, toExit) * step(toExit, solid) * aftView;
         float blades = smoothstep(0.25, 0.5, atTurbine) * 0.5 + 0.5;
         float turbine = (1.0 - smoothstep(0.85, 1.0, atTurbine)) * blades;
         float deep = clamp((1.0 - atExit) / max(atTurbine - atExit, EPS), 0.0, 1.0);

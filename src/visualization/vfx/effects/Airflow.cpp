@@ -277,9 +277,9 @@ Airflow::Drawn Airflow::drawn(const Sample& s, const cocip::AirAt& air, double n
         // orifice or glowing rocket flame tail) up to full CoCiP plume width so plumes never pop in
         // as flat-cut cylinders inside the airframe or split away from the curved flame.
         double smokeWidth = s.plume.width, smokeDepth = s.plume.depth;
-        if (s.mist && age < 0.16) {
-            const double leakW = std::min(s.plume.width, 0.14);
-            const double grow = smoothstep(0.0, 0.16, age);
+        if (s.mist && age < 0.45) {
+            const double leakW = std::min(s.plume.width, 0.09);
+            const double grow = smoothstep(0.0, 0.45, age);
             smokeWidth = leakW + (s.plume.width - leakW) * grow;
             smokeDepth = leakW + (s.plume.depth - leakW) * grow;
         } else if (!s.fire && !s.mist && age < 0.12) {
@@ -607,8 +607,8 @@ void Airflow::clear() {
 
 void Airflow::setScreen(std::uint32_t width, std::uint32_t height) {
     screen_ = vsg::vec2(static_cast<float>(std::max<std::uint32_t>(width, 1)), static_cast<float>(std::max<std::uint32_t>(height, 1)));
-    // a fragment to 2 x 2 pixels from 2 million pixels up (at 1600 x 900 each its own)
-    coarse_ = shadingRate_ && static_cast<double>(width) * static_cast<double>(height) >= 2.0e6 ? 2u : 1u;
+    // Keep full 1x1 native shading resolution so close-up fuel-mist, fire and contrail silhouettes never pixelate.
+    coarse_ = 1u;
     if (shadingRate_) static_cast<ShadingRate*>(shadingRate_.get())->size = coarse_;
 }
 
@@ -790,9 +790,16 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
             if (!misting) mist->forming = false;
             else {
                 const auto& st = states[i];
-                // Release leaking fuel mist from the aft-ventral boundary of the punctured component
-                // rather than from inside the mid-fuselage spine so it trails cleanly past the airframe.
-                const vsg::dvec3 leakBody = part->at + vsg::dvec3(-part->half.x, 0.0, part->half.z);
+                const auto& shp = visuals.shape(i);
+                // Release leaking fuel mist from the aft-ventral boundary clear of the dorsal spine so ventral
+                // fuselage leaks trail cleanly below and behind the hull instead of poking through upper skin.
+                vsg::dvec3 leakBody = part->at + vsg::dvec3(-part->half.x, 0.0, part->half.z + 0.18);
+                if (std::abs(part->at.y) < 1.2) {
+                    const double bellyZ = (shp.valid && std::isfinite(shp.hi.z)) ? (shp.hi.z + 0.15) : (part->at.z + part->half.z + 0.30);
+                    leakBody.z = std::max(leakBody.z, bellyZ);
+                    if (shp.valid && std::isfinite(shp.lo.x))
+                        leakBody.x = std::min(leakBody.x, shp.lo.x + 1.4);
+                }
                 const vsg::dvec3 at = bodyToEcef(st) * leakBody;
                 const double V = airspeed, altitude = finite(st.altitudeMslM);
                 const double movedM = mist->samples.empty() ? 1e9 : vsg::length(at - mist->samples.back().at);
@@ -800,10 +807,9 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
                     const cocip::Shear shear{kShear, kShear * 2.0 / 3.14159265358979323846};
                     Sample m = layFire(std::max(fire.rateKgS, fire.mistKgS), V, altitude, shear, air, at, now);
                     m.fire = false, m.mist = true, m.albedo = 1.0; // (white: droplets that scatter)
-                    // Pure un-ignited fuel leaks (Grade 1) form a tight, streamlined vaporizing kerosene ribbon rather than
-                    // an oversized cloud blob swallowing the fuselage.
-                    m.smokePrimaryE = fire.mistKgS * kMistExtinction * (!burning ? 1.55 : 1.0) / std::max(V, 20.0) * smoothstep(20.0, 35.0, V);
-                    const double mistWidthScale = !burning ? 0.36 : 1.0;
+                    // Pure un-ignited fuel leaks (Grade 1) form a realistic translucent vaporizing kerosene ribbon.
+                    m.smokePrimaryE = fire.mistKgS * kMistExtinction * (!burning ? 0.72 : 0.85) / std::max(V, 20.0) * smoothstep(20.0, 35.0, V);
+                    const double mistWidthScale = !burning ? 0.28 : 0.85;
                     m.plume.width = m.plume.depth = kFireWidth * mistWidthScale * fireScale(std::max(fire.rateKgS + fire.mistKgS, 0.25));
                     m.flown = mist->samples.empty() ? 0.0 : mist->samples.back().flown + vsg::length(at - mist->samples.back().at);
                     m.gapBefore = !mist->forming;

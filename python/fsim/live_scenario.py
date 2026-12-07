@@ -1130,46 +1130,12 @@ def _ned_to_body(phi: float, theta: float, psi: float, vn: float, ve: float, vd:
     return bx, by, bz
 
 
-def _build_friendly_positions(agent: Any, own: Any, now_s: float, max_age_s: float = 6.0) -> list[tuple[float, float, float]]:
-    """Build strictly legal friendly 3-D positions from ownship + datalink PPLI (`agent.peers()`)."""
-    friendlies: list[tuple[float, float, float]] = [
-        (float(own.latitude_rad), float(own.longitude_rad), float(own.altitude_msl_m))
-    ]
-    for peer in agent.peers():
-        if not getattr(peer, "has_position", False):
-            continue
-        dt_p = max(0.0, min(max_age_s, now_s - float(peer.time_s)))
-        p_lat = float(peer.latitude_rad)
-        p_lon = float(peer.longitude_rad)
-        c_lat = max(math.cos(p_lat), 1e-6)
-        p_vn, p_ve, p_vd = float(peer.velocity_ned_ms[0]), float(peer.velocity_ned_ms[1]), float(peer.velocity_ned_ms[2])
-        friendlies.append((
-            p_lat + (p_vn * dt_p) / _EARTH_MEAN_R,
-            p_lon + (p_ve * dt_p) / (_EARTH_MEAN_R * c_lat),
-            float(peer.altitude_msl_m) - p_vd * dt_p,
-        ))
-    return friendlies
-
-
-def _is_near_friendly(
-    lat_rad: float,
-    lon_rad: float,
-    alt_m: float,
-    friendlies: Sequence[tuple[float, float, float]],
-    threshold_m: float,
-) -> bool:
-    for fla, flo, falt in friendlies:
-        dn, de = _ne_offset_m(fla, flo, lat_rad, lon_rad)
-        dz = alt_m - falt
-        if math.sqrt(dn * dn + de * de + dz * dz) < threshold_m:
-            return True
-    return False
-
-
 class LiveSimulation:
     """Real-time executable Python scenario runtime over native `fsim.World` + strict `fsim.Agent` handles.
 
-    Passed as `sim` into `setup(sim)`, `on_step(sim, t, dt)`, and `on_command(sim, cmd)`.
+    Passed as `sim` into `setup(sim)`, optional `on_start(sim)`, `on_step(sim, t, dt)`, and `on_command(sim, cmd)`.
+    Contains only generic scenario-agnostic SDK infrastructure; all mission tactics, carrier launch/recovery
+    orchestration, refueling directors, and flight controllers live inside each `scenarios/<id>/` package.
     """
 
     def __init__(
@@ -1269,8 +1235,10 @@ class LiveSimulation:
             "sea_state": float(self.meta.get("sea_state", 3)),
         }
         self._events: list[dict[str, Any]] = []
+        self._on_start_hook: Callable[..., Any] | None = None
         self._on_step_hook: Callable[..., Any] | None = None
         self._on_command_hook: Callable[..., Any] | None = None
+        self.control_substeps: int = 2
         self._started = False
         self._closed = False
         self._stop_requested = False
@@ -1391,6 +1359,7 @@ class LiveSimulation:
             destruction_mode=destruction_mode,
         )
         sim._setup_hook = getattr(module, "setup")
+        sim._on_start_hook = getattr(module, "on_start", None)
         sim._on_step_hook = getattr(module, "on_step", None)
         sim._on_command_hook = getattr(module, "on_command", None)
         if auto_start:
@@ -1478,9 +1447,12 @@ class LiveSimulation:
             self.close()
             raise
 
-        # Initialize all aircraft behaviors strictly through their Agent handles
+        # Initialize generic SDK behaviors (`none`, `hsa`, `orbit`, `actuator`, or native C++ behavior pass-through)
         for cs, agent in self._agents.items():
             self._init_behavior(cs, agent)
+
+        if self._on_start_hook is not None:
+            self._on_start_hook(self)
 
         if self._focus_callsign and self._focus_callsign in self._vehicle_ids and self._world.published:
             try:
@@ -1656,7 +1628,7 @@ class LiveSimulation:
         loadout = "" if loadout is None else str(loadout)
 
         bparams = dict(behavior_params or {})
-        beh = str(behavior) if behavior is not None else ("carrier_case1" if (carrier and deck_phase) else "none")
+        beh = str(behavior) if behavior is not None else "none"
         lat_in = latitude_deg if latitude_deg is not None else lat
         lon_in = longitude_deg if longitude_deg is not None else lon
         alt_in = altitude_msl_m if altitude_msl_m is not None else alt_m
@@ -1674,8 +1646,6 @@ class LiveSimulation:
         c_key = str(carrier or bparams.get("carrier_id", ""))
         if c_key:
             cid_for_ac = self._carrier_ids.get(c_key, next(iter(self._carrier_ids.values()), 0))
-        elif beh == "carrier_case1" and self._carrier_ids:
-            cid_for_ac = next(iter(self._carrier_ids.values()), 0)
 
         if cid_for_ac and phase in ("catapult", "stobar", "approach"):
             cst = world.carrier_state(cid_for_ac)
@@ -1771,15 +1741,8 @@ class LiveSimulation:
             idx_lim = 3 if is_stobar else max(1, len(c_geom["catapult_tracks"]) if c_geom else 4)
             cat_idx = (int(stobar_spot) if is_stobar else int(catapult_index)) % idx_lim
             end_spd = 0.0 if is_stobar else float(target_end_airspeed_ms)
-            if has_carrier_deck and world.arm_carrier_catapult(v, cat_idx, end_spd):
-                self._pending_catapults.append(
-                    {
-                        "callsign": cs,
-                        "vehicle_id": int(v.id),
-                        "fire_delay_s": float(fire_delay_s),
-                        "fired": False,
-                    }
-                )
+            if has_carrier_deck:
+                world.arm_carrier_catapult(v, cat_idx, end_spd)
         elif cid_for_ac and phase == "approach" and hook_down:
             has_carrier_deck = world.carrier_deck_telemetry(v) is not None
             if has_carrier_deck:
@@ -1794,7 +1757,12 @@ class LiveSimulation:
             "type": ac_type,
             "behavior": beh,
             "behavior_params": bparams,
+            "carrier_key": c_key,
             "carrier_native_id": cid_for_ac,
+            "deck_phase": phase,
+            "catapult_index": int(catapult_index),
+            "stobar_spot": int(stobar_spot),
+            "fire_delay_s": float(fire_delay_s),
             "has_carrier_deck": has_carrier_deck,
             "initial_latitude_deg": lat_deg,
             "initial_longitude_deg": lon_deg,
@@ -1941,39 +1909,69 @@ class LiveSimulation:
         ag.dispense(k)
         return True
 
+    def is_alive(self, callsign: str) -> bool:
+        """Return True when `callsign` still exists in the live simulation world."""
+        if self._referee is None:
+            return str(callsign) in self._vehicle_ids
+        vid = self._vehicle_ids.get(str(callsign))
+        if vid is None:
+            return False
+        return vid in set(self._referee.vehicles())
+
+    def agent_meta(self, callsign: str) -> dict[str, Any]:
+        """Return a shallow copy of the spawn/setup metadata for `callsign`."""
+        return dict(self._agent_meta[str(callsign)])
+
+    def carrier_native_id(self, carrier_key_or_id: str | int) -> int:
+        if isinstance(carrier_key_or_id, int):
+            return int(carrier_key_or_id)
+        return int(self._carrier_ids.get(str(carrier_key_or_id), 0))
+
+    def carrier_deck_telemetry(self, callsign: str) -> Any:
+        """Return native carrier-deck telemetry for `callsign`, or None if unavailable."""
+        cs = str(callsign)
+        if self._world is None or cs not in self._vehicle_ids:
+            return None
+        return self._world.carrier_deck_telemetry(self._vehicle_ids[cs])
+
+    def command_orbit(
+        self,
+        callsign: str,
+        *,
+        latitude_deg: float,
+        longitude_deg: float,
+        altitude_m: float,
+        radius_m: float = 10000.0,
+        speed_ms: float = 180.0,
+        clockwise: bool = True,
+    ) -> None:
+        from .world import PatternKind, SpeedReference
+
+        self._agents[str(callsign)].submit_pattern(
+            pattern=PatternKind.ORBIT,
+            latitude_rad=math.radians(float(latitude_deg)),
+            longitude_rad=math.radians(float(longitude_deg)),
+            altitude_m=float(altitude_m),
+            radius_m=float(radius_m),
+            clockwise=bool(clockwise),
+            speed=float(speed_ms),
+            speed_reference=SpeedReference.TRUE_AIRSPEED,
+        )
+
+    def command_behavior(self, callsign: str, behavior_name: str, **params: float) -> None:
+        """Submit a native C++ flight behavior directly through `callsign`'s Agent handle."""
+        num_params = {k: float(v) for k, v in params.items() if isinstance(v, (int, float, bool))}
+        self._agents[str(callsign)].submit_behavior(str(behavior_name), **num_params)
+
     def fire_catapult(self, callsign: str) -> bool:
         """Immediately release holdback and fire the armed carrier catapult/STOBAR launch for `callsign`."""
         cs = str(callsign)
         if self._world is None or cs not in self._vehicle_ids:
             return False
-        vid = self._vehicle_ids[cs]
-        st = self._behavior_state.get(cs)
-        ag = self._agents.get(cs)
-        if st is not None and ag is not None:
-            if st.get("cat_hold_mode") and st.get("cat_hold_stage") == "spool":
-                try:
-                    ag.submit_behavior(
-                        "launch",
-                        carrier_mode=1.0,
-                        carrier_id=float(st.get("cat_cid", 0)),
-                        catapult=float(st.get("cat_idx", 0)),
-                        complete_agl_m=float(st.get("cat_complete_agl_m", 140.0)),
-                    )
-                except Exception:
-                    pass
-                st["cat_hold_stage"] = "launched"
-                st["cat_hold_mode"] = False
-            elif st.get("stobar_actuator_mode") and st.get("stobar_stage") == "spool":
-                st["stobar_stage"] = "roll"
-                self.log(f"STOBAR holdback released for {cs}")
-                return True
-        for cat in self._pending_catapults:
-            if cat["callsign"] == cs:
-                cat["fired"] = True
         meta = self._agent_meta.get(cs, {})
         if not meta.get("has_carrier_deck", True):
             return False
-        ok = bool(self._world.fire_carrier_catapult(vid))
+        ok = bool(self._world.fire_carrier_catapult(self._vehicle_ids[cs]))
         if ok:
             self.log(f"catapult fired for {cs}")
         return ok
@@ -1994,256 +1992,31 @@ class LiveSimulation:
         return ok
 
     # ------------------------------------------------------------------
-    # Closed-loop autonomous behaviors (strictly via Agent handles)
+    # Generic SDK primitive behavior initialization (zero scenario logic)
     # ------------------------------------------------------------------
-    def _ensure_sensors_active(
-        self,
-        callsign: str,
-        agent: Any,
-        st: dict[str, Any],
-        beh: str,
-        params: Mapping[str, Any],
-    ) -> None:
-        from .world import AmtiMode, PayloadState
-
-        r_idx = st.get("radar_payload")
-        if r_idx is not None and not st.get("radar_ready"):
-            try:
-                p_info = agent.payloads[r_idx]
-                if p_info.state == PayloadState.OPERATE:
-                    rs = agent.radar_status(r_idx)
-                    if rs is not None and getattr(rs, "rotodome", False):
-                        agent.amti_search(r_idx, AmtiMode.SURVEILLANCE, range_scale_m=320000.0)
-                    elif beh == "bvr_patrol":
-                        agent.amti_search(
-                            r_idx,
-                            AmtiMode.TRACK_WHILE_SCAN,
-                            azimuth_half_width_rad=math.radians(40.0),
-                            bars=4,
-                            range_scale_m=150000.0,
-                        )
-                    elif beh == "dogfight":
-                        agent.amti_search(
-                            r_idx,
-                            AmtiMode.RANGE_WHILE_SEARCH,
-                            azimuth_half_width_rad=math.radians(55.0),
-                            bars=4,
-                            range_scale_m=25000.0,
-                        )
-                    else:
-                        agent.amti_search(r_idx, AmtiMode.RANGE_WHILE_SEARCH)
-                    st["radar_ready"] = True
-            except Exception:
-                pass
-
-        j_idx = st.get("jammer_payload")
-        if j_idx is not None and not st.get("jam_active"):
-            try:
-                p_info = agent.payloads[j_idx]
-                if p_info.state == PayloadState.OPERATE:
-                    agent.jam(j_idx, azimuth_centre_rad=0.0, azimuth_half_width_rad=math.radians(45.0))
-                    st["jam_active"] = True
-                    self.log(f"{callsign} EA jammer active")
-            except Exception:
-                pass
-
-    def _safe_dispense(self, agent: Any, preferred: str, *, allow_fallback: bool = False) -> str | None:
-        try:
-            cm = agent.countermeasures()
-            chaff = int(getattr(cm, "chaff", 0))
-            flare = int(getattr(cm, "flare", 0))
-        except Exception:
-            return None
-        if preferred == "chaff":
-            if chaff > 0:
-                agent.dispense("chaff")
-                return "chaff"
-            if allow_fallback and flare > 0:
-                agent.dispense("flare")
-                return "flare"
-        else:
-            if flare > 0:
-                agent.dispense("flare")
-                return "flare"
-            if allow_fallback and chaff > 0:
-                agent.dispense("chaff")
-                return "chaff"
-        return None
-
     def _init_behavior(self, callsign: str, agent: Any) -> None:
-        from . import arena as _arena
-        from .world import AltitudeReference, Level, PatternKind, PayloadState, SpeedReference
+        from .world import AltitudeReference, Level, PatternKind, SpeedReference
 
         meta = self._agent_meta[callsign]
-        beh = meta["behavior"]
-        params = meta["behavior_params"]
-        st: dict[str, Any] = {
-            "initialized": True,
-            "last_action_s": -1e9,
-            "shots": 0,
-            "last_shot_s": -99.0,
-            "last_cm_s": -99.0,
-            "cm_dispensed": 0,
-            "radar_payload": None,
-            "radar_ready": False,
-            "stores_payload": None,
-            "gun_payload": None,
-            "last_gun_s": -99.0,
-            "esm_payloads": [],
-            "cmds_payload": None,
-            "jammer_payload": None,
-            "jam_active": False,
-            "dogfight_phase": 0,
-            "refuel_payload": None,
-            "refuel_deployed": False,
-            "tanker_system": 0,
-        }
-        self._behavior_state[callsign] = st
-        if beh == "none":
+        beh = str(meta.get("behavior") or "none").strip()
+        params = meta.get("behavior_params") or {}
+        self._behavior_state[callsign] = {"initialized": True, "behavior": beh}
+        if not beh or beh == "none":
             return
 
-        def _power_on(p_obj: Any) -> None:
-            if p_obj.state not in (PayloadState.OPERATE, PayloadState.STARTING):
-                agent.set_payload_state(p_obj.index, PayloadState.OPERATE)
-
-        want_radar = bool(params.get("radar_search", beh in ("bvr_patrol", "awacs_orbit", "dogfight")))
-        want_combat = beh in ("bvr_patrol", "dogfight") or bool(params.get("weapon_store"))
-        want_esm = beh in ("bvr_patrol", "dogfight", "awacs_orbit")
-        want_relay = bool(params.get("relay_enabled", False))
-        want_jam = bool(params.get("jamming_support", False))
-        want_refuel = beh == "tanker_orbit" and params.get("role") != "receiver" and bool(params.get("boom_ready", True))
-
         try:
-            payloads = list(agent.payloads)
-        except Exception:
-            payloads = []
-
-        for p in payloads:
-            try:
-                if want_radar and p.family == "air_radar" and st["radar_payload"] is None:
-                    _power_on(p)
-                    st["radar_payload"] = p.index
-                elif want_combat and p.family == "store_station" and st["stores_payload"] is None:
-                    _power_on(p)
-                    st["stores_payload"] = p.index
-                elif want_combat and p.family == "gun" and st["gun_payload"] is None:
-                    _power_on(p)
-                    st["gun_payload"] = p.name
-                elif want_esm and p.family == "esm":
-                    _power_on(p)
-                    st["esm_payloads"].append(p.index)
-                elif want_combat and p.family == "countermeasures" and st["cmds_payload"] is None:
-                    _power_on(p)
-                    st["cmds_payload"] = p.index
-                elif want_relay and (p.family == "comm_relay" or "relay" in p.name or "relay" in p.card) and "relay_payload" not in st:
-                    _power_on(p)
-                    st["relay_payload"] = p.name
-                elif want_jam and p.family == "electronic_attack" and st["jammer_payload"] is None:
-                    _power_on(p)
-                    st["jammer_payload"] = p.index
-                elif want_refuel and (p.family == "refuel" or p.name == "refuel" or "boom" in p.card or "refuel" in p.card) and st["refuel_payload"] is None:
-                    _power_on(p)
-                    st["refuel_payload"] = p.name
-                    st["refuel_payload_idx"] = p.index
-            except Exception:
-                pass
-
-        # Fallback for custom jammer cards if no explicit electronic_attack family was found
-        if want_jam and st["jammer_payload"] is None:
-            for p in payloads:
-                if p.family != "esm" and ("jam" in p.name or "jam" in p.card):
-                    try:
-                        _power_on(p)
-                        st["jammer_payload"] = p.index
-                        break
-                    except Exception:
-                        pass
-
-        self._ensure_sensors_active(callsign, agent, st, beh, params)
-
-        if beh == "tanker_orbit" and params.get("role") == "receiver":
-            t_cs = str(params.get("tanker_callsign", ""))
-            if t_cs in self._agents:
-                st["tanker_system"] = int(self._agents[t_cs].system)
-            st["refuel_phase"] = "observation" if int(params.get("queue_position", 1)) > 1 else "astern"
-            st["precontact_stable_s"] = 0.0
-            st["contact_seen"] = False
-            try:
-                st["initial_fuel_kg"] = float(agent.ownship().fuel_kg)
-            except Exception:
-                st["initial_fuel_kg"] = 0.0
-
-        try:
-            if beh == "carrier_case1":
-                cid = int(meta.get("carrier_native_id", 0))
-                phase = str(params.get("phase", "")).lower()
-                if phase == "approach" and cid > 0:
-                    agent.submit_behavior(
-                        "recovery",
-                        carrier_mode=1.0,
-                        carrier_id=float(cid),
-                        hook_down=1.0 if bool(params.get("hook_down", True)) else 0.0,
-                        approach_speed_ms=float(params.get("target_speed_ms", 73.5)),
-                        glideslope_deg=float(params.get("glideslope_deg", 3.5)),
-                    )
-                elif phase in ("catapult", "stobar") and cid > 0:
-                    idx_val = int(params.get("stobar_spot", params.get("catapult_index", 0))) if phase == "stobar" else int(params.get("catapult_index", 0))
-                    fire_delay = float(params.get("fire_delay_s", 6.5))
-                    complete_agl = float(params.get("complete_agl_m", 140.0))
-                    ac_id = _arena._aircraft_id_from_type(meta["type"])
-                    has_deck = bool(meta.get("has_carrier_deck", False))
-                    if ac_id == "su27s" or not has_deck:
-                        # Honest STOBAR ski-jump actuator rollout (never submit unsupported catapult behavior)
-                        st["stobar_actuator_mode"] = True
-                        st["stobar_stage"] = "spool"
-                        st["stobar_launch_hdg_rad"] = math.radians(meta["initial_heading_deg"])
-                        st["stobar_fire_delay_s"] = fire_delay
-                        agent.submit(
-                            Level.ACTUATOR,
-                            aileron=0.0, elevator=0.0, rudder=0.0,
-                            throttle=0.35, flaps=0.5, gear_down=1.0,
-                            brake_left=1.0, brake_right=1.0,
-                        )
-                    elif fire_delay <= 0.40:
-                        agent.submit_behavior(
-                            "launch",
-                            carrier_mode=1.0,
-                            carrier_id=float(cid),
-                            catapult=float(idx_val % 4),
-                            complete_agl_m=complete_agl,
-                        )
-                    else:
-                        # Hold on deck behind JBD with visible engine spool-up until fire_delay_s
-                        st["cat_hold_mode"] = True
-                        st["cat_hold_stage"] = "spool"
-                        st["cat_fire_delay_s"] = fire_delay
-                        st["cat_cid"] = cid
-                        st["cat_idx"] = idx_val % 4
-                        st["cat_complete_agl_m"] = complete_agl
-                        agent.submit(
-                            Level.ACTUATOR,
-                            aileron=0.0, elevator=0.0, rudder=0.0,
-                            throttle=0.45, flaps=0.5, gear_down=1.0,
-                            brake_left=1.0, brake_right=1.0,
-                        )
-                else:
-                    c_lat = float(params.get("orbit_lat_deg", meta["initial_latitude_deg"]))
-                    c_lon = float(params.get("orbit_lon_deg", meta["initial_longitude_deg"]))
-                    c_spec = self._carrier_specs.get(str(params.get("carrier_id", "")))
-                    if c_spec:
-                        c_lat = float(c_spec.get("latitude_deg", c_lat))
-                        c_lon = float(c_spec.get("longitude_deg", c_lon))
-                    agent.submit_pattern(
-                        pattern=PatternKind.ORBIT,
-                        latitude_rad=math.radians(c_lat),
-                        longitude_rad=math.radians(c_lon),
-                        altitude_m=float(params.get("pattern_altitude_m", meta["initial_altitude_m"])),
-                        radius_m=float(params.get("orbit_radius_m", 6000.0)),
-                        clockwise=True,
-                        speed=float(params.get("target_speed_ms", meta["initial_speed_ms"])),
-                        speed_reference=SpeedReference.TRUE_AIRSPEED,
-                    )
-            elif beh in ("awacs_orbit", "orbit"):
+            if beh == "hsa":
+                hdg_deg = float(params.get("heading_deg", meta["initial_heading_deg"]))
+                alt_m = float(params.get("altitude_m", meta["initial_altitude_m"]))
+                spd_ms = float(params.get("speed_ms", meta["initial_speed_ms"]))
+                agent.submit_hsa(
+                    heading_rad=_wrap_angle_rad(math.radians(hdg_deg)),
+                    speed=spd_ms,
+                    speed_reference=SpeedReference.TRUE_AIRSPEED,
+                    altitude_m=alt_m,
+                    altitude_reference=AltitudeReference.MSL,
+                )
+            elif beh == "orbit":
                 own = agent.ownship()
                 lat_rad = math.radians(float(params.get("orbit_lat_deg", math.degrees(own.latitude_rad))))
                 lon_rad = math.radians(float(params.get("orbit_lon_deg", math.degrees(own.longitude_rad))))
@@ -2252,75 +2025,11 @@ class LiveSimulation:
                     latitude_rad=lat_rad,
                     longitude_rad=lon_rad,
                     altitude_m=float(params.get("orbit_altitude_m", meta["initial_altitude_m"])),
-                    radius_m=float(params.get("orbit_radius_m", 15000.0)),
+                    radius_m=float(params.get("orbit_radius_m", 12000.0)),
                     clockwise=bool(params.get("clockwise", True)),
                     speed=float(params.get("orbit_speed_ms", meta["initial_speed_ms"])),
                     speed_reference=SpeedReference.TRUE_AIRSPEED,
                 )
-            elif beh == "tanker_orbit" and params.get("role") != "receiver":
-                hdg_deg = float(params.get("track_heading_deg", meta["initial_heading_deg"]))
-                alt_m = float(params.get("orbit_altitude_m", meta["initial_altitude_m"]))
-                spd_ms = float(params.get("orbit_speed_ms", meta["initial_speed_ms"]))
-                agent.submit_hsa(
-                    heading_rad=_wrap_angle_rad(math.radians(hdg_deg)),
-                    speed=spd_ms,
-                    speed_reference=SpeedReference.TRUE_AIRSPEED,
-                    altitude_m=alt_m,
-                    altitude_reference=AltitudeReference.MSL,
-                )
-            elif beh == "runway_landing":
-                st["runway_hdg_rad"] = math.radians(float(params.get("runway_heading_deg", meta["initial_heading_deg"])))
-                st["threshold_lat_rad"] = math.radians(float(params.get("threshold_lat_deg", meta["initial_latitude_deg"])))
-                st["threshold_lon_rad"] = math.radians(float(params.get("threshold_lon_deg", meta["initial_longitude_deg"])))
-                st["glideslope_deg"] = float(params.get("glideslope_deg", 3.2))
-                st["aimpoint_along_m"] = float(params.get("aimpoint_along_m", 160.0))
-                st["approach_speed_ms"] = float(params.get("approach_speed_ms", 76.0))
-                st["brake_level"] = float(params.get("brake_level", 0.92))
-                st["int_thr"] = 0.0
-                init_gnd = bool(meta.get("initial_on_ground", False))
-                st["touchdown_seen"] = init_gnd
-                st["touchdown_time_s"] = 0.0 if init_gnd else None
-                if not init_gnd:
-                    agent.submit_support("gear", down=1.0)
-                    agent.submit_support("flaps", position=0.65)
-                    agent.submit(
-                        Level.ATTITUDE,
-                        roll_rad=0.0,
-                        pitch_rad=math.radians(5.0),
-                        max_bank_rad=math.radians(22.0),
-                        throttle=0.58,
-                    )
-                else:
-                    agent.submit(
-                        Level.ACTUATOR,
-                        aileron=0.0, elevator=0.08, rudder=0.0,
-                        throttle=0.0, flaps=0.65, gear_down=1.0,
-                        brake_left=st["brake_level"], brake_right=st["brake_level"],
-                    )
-            elif beh == "runway_takeoff":
-                st["runway_hdg_rad"] = math.radians(float(params.get("runway_heading_deg", meta["initial_heading_deg"])))
-                st["origin_lat_rad"] = math.radians(meta["initial_latitude_deg"])
-                st["origin_lon_rad"] = math.radians(meta["initial_longitude_deg"])
-                st["v_rotate_ms"] = float(params.get("v_rotate_ms", 74.0))
-                st["climb_alt_m"] = float(params.get("climb_altitude_m", 600.0))
-                delay_s = float(params.get("takeoff_delay_s", 0.0))
-                st["takeoff_delay_s"] = delay_s
-                st["takeoff_stage"] = "spool" if delay_s > 0.05 else "roll"
-                st["liftoff_time_s"] = None
-                if st["takeoff_stage"] == "spool":
-                    agent.submit(
-                        Level.ACTUATOR,
-                        aileron=0.0, elevator=0.0, rudder=0.0,
-                        throttle=0.35, flaps=0.35, gear_down=1.0,
-                        brake_left=1.0, brake_right=1.0,
-                    )
-                else:
-                    agent.submit(
-                        Level.ACTUATOR,
-                        aileron=0.0, elevator=0.0, rudder=0.0,
-                        throttle=1.0, flaps=0.35, gear_down=1.0,
-                        brake_left=0.0, brake_right=0.0,
-                    )
             elif beh == "actuator":
                 agent.submit(
                     Level.ACTUATOR,
@@ -2333,1244 +2042,26 @@ class LiveSimulation:
                     brake_left=float(params.get("brake_left", 0.0)),
                     brake_right=float(params.get("brake_right", 0.0)),
                 )
-            elif beh == "midair_pass":
-                hdg_deg = float(params.get("heading_deg", meta["initial_heading_deg"]))
-                alt_m = float(params.get("altitude_m", meta["initial_altitude_m"]))
-                spd_ms = float(params.get("speed_ms", meta["initial_speed_ms"]))
-                agent.submit_hsa(
-                    heading_rad=_wrap_angle_rad(math.radians(hdg_deg)),
-                    speed=spd_ms,
-                    speed_reference=SpeedReference.TRUE_AIRSPEED,
-                    altitude_m=alt_m,
-                    altitude_reference=AltitudeReference.MSL,
-                )
-            elif beh == "dogfight":
-                st["turn_sign"] = -1.0 if str(params.get("turn_direction", "left")).lower() == "left" else 1.0
-                st["merged"] = False
-                st["merge_t"] = None
-                st["last_bandit"] = None
-                st["max_g"] = 0.0
-                st["min_sep_m"] = 99999.0
-                hdg_deg = float(params.get("heading_deg", meta["initial_heading_deg"]))
-                alt_m = float(params.get("combat_altitude_m", meta["initial_altitude_m"]))
-                spd_ms = float(params.get("combat_speed_ms", meta["initial_speed_ms"]))
-                agent.submit_hsa(
-                    heading_rad=_wrap_angle_rad(math.radians(hdg_deg)),
-                    speed=spd_ms,
-                    speed_reference=SpeedReference.TRUE_AIRSPEED,
-                    altitude_m=alt_m,
-                    altitude_reference=AltitudeReference.MSL,
-                )
             else:
-                st["bvr_phase"] = "commit"
-                st["bvr_phase_until"] = 0.0
-                st["crank_sign"] = 1.0 if float(params.get("crank_deg", 50.0)) >= 0.0 else -1.0
-                st["last_radar_az"] = 0.0
-                st["crank_count"] = 0
-                st["notch_count"] = 0
-                hdg_deg = float(params.get("patrol_heading_deg", params.get("heading_deg", meta["initial_heading_deg"])))
-                alt_m = float(params.get("patrol_altitude_m", params.get("combat_altitude_m", params.get("altitude_m", meta["initial_altitude_m"]))))
-                spd_ms = float(params.get("patrol_speed_ms", params.get("combat_speed_ms", params.get("speed_ms", meta["initial_speed_ms"]))))
-                agent.submit_hsa(
-                    heading_rad=_wrap_angle_rad(math.radians(hdg_deg)),
-                    speed=spd_ms,
-                    speed_reference=SpeedReference.TRUE_AIRSPEED,
-                    altitude_m=alt_m,
-                    altitude_reference=AltitudeReference.MSL,
-                )
+                # Direct pass-through to native C++ Behavior (e.g. launch, recovery, transit, intercept)
+                num_params = {k: float(v) for k, v in params.items() if isinstance(v, (int, float, bool))}
+                agent.submit_behavior(beh, **num_params)
         except Exception:
             pass
-
-    def _step_behavior(self, callsign: str, agent: Any, now_s: float) -> None:
-        from . import arena as _arena
-        from .world import (
-            AltitudeReference,
-            AmtiMode,
-            EmitterMode,
-            Level,
-            PayloadState,
-            RefuelAction,
-            RefuelMethod,
-            SpeedReference,
-            TaskKind,
-        )
-
-        meta = self._agent_meta[callsign]
-        beh = meta["behavior"]
-        if beh in ("none", "hsa", "orbit", "actuator", "midair_pass"):
-            return
-        st = self._behavior_state[callsign]
-        params = meta["behavior_params"]
-        if beh in ("runway_landing", "runway_takeoff"):
-            cadence_s = 1.0 / 30.0
-        elif st.get("cat_hold_mode") or st.get("stobar_actuator_mode"):
-            cadence_s = 0.05
-        elif beh == "tanker_orbit":
-            cadence_s = 0.12
-        elif beh == "dogfight":
-            cadence_s = 0.15
-        elif beh == "bvr_patrol":
-            cadence_s = 0.50
-        else:
-            cadence_s = 0.50
-        if now_s - st["last_action_s"] < cadence_s - 1e-6:
-            return
-        st["last_action_s"] = now_s
-
-        # 1a. Carrier CATOBAR / deck-equipped STOBAR spool-up hold before fire_delay_s
-        if st.get("cat_hold_mode"):
-            if st.get("cat_hold_stage") == "spool":
-                dly = float(st.get("cat_fire_delay_s", 6.5))
-                if now_s >= dly - 0.35:
-                    try:
-                        agent.submit_behavior(
-                            "launch",
-                            carrier_mode=1.0,
-                            carrier_id=float(st.get("cat_cid", 0)),
-                            catapult=float(st.get("cat_idx", 0)),
-                            complete_agl_m=float(st.get("cat_complete_agl_m", 140.0)),
-                        )
-                    except Exception:
-                        pass
-                    st["cat_hold_stage"] = "launched"
-                    st["cat_hold_mode"] = False
-                else:
-                    # Ramp engine spool visibly in final 2.5 s while remaining safely below 0.88 auto-fire threshold
-                    thr = 0.45 if now_s < dly - 2.5 else min(0.80, 0.45 + 0.35 * ((now_s - (dly - 2.5)) / 2.15))
-                    try:
-                        agent.submit(
-                            Level.ACTUATOR,
-                            aileron=0.0, elevator=0.0, rudder=0.0,
-                            throttle=thr, flaps=0.5, gear_down=1.0,
-                            brake_left=1.0, brake_right=1.0,
-                        )
-                    except Exception:
-                        pass
-            return
-
-        # 1b. STOBAR ski-jump rollout for non-catapult airframes (e.g. Su-27S / J-15)
-        if st.get("stobar_actuator_mode"):
-            stage = st.get("stobar_stage", "spool")
-            if stage == "climb":
-                return
-            try:
-                own = agent.ownship()
-                launch_hdg = float(st.get("stobar_launch_hdg_rad", 0.0))
-                phi = float(own.euler_rad[0])
-                theta = float(own.euler_rad[1])
-                psi = float(own.euler_rad[2])
-                hdg_err = _wrap_angle_rad(launch_hdg - psi)
-                alt_msl = float(own.altitude_msl_m)
-                tas = float(own.airspeed_true_ms)
-                on_gnd = bool(getattr(own, "on_ground", alt_msl < 28.0))
-                dly = float(st.get("stobar_fire_delay_s", 10.5))
-                if stage == "spool":
-                    if now_s >= dly:
-                        st["stobar_stage"] = "roll"
-                        stage = "roll"
-                    else:
-                        # Keep throttle below wheel-brake slip threshold until last 0.8 s before release
-                        thr = 0.35 if now_s < dly - 0.8 else min(1.0, 0.35 + 0.65 * ((now_s - (dly - 0.8)) / 0.8))
-                        agent.submit(
-                            Level.ACTUATOR,
-                            aileron=0.0, elevator=0.0, rudder=0.0,
-                            throttle=thr, flaps=0.5, gear_down=1.0,
-                            brake_left=1.0, brake_right=1.0,
-                        )
-                        return
-                if stage == "roll":
-                    if (not on_gnd and tas > 44.0) or alt_msl > 30.0:
-                        st["stobar_stage"] = "bow_clear"
-                        stage = "bow_clear"
-                    else:
-                        aero_blend = max(0.0, min(1.0, (tas - 12.0) / 20.0))
-                        steer_blend = max(0.0, min(1.0, (tas - 3.0) / 8.0))
-                        rud = steer_blend * max(-0.28, min(0.28, -1.2 * hdg_err))
-                        ail = aero_blend * max(-0.5, min(0.5, -1.8 * phi))
-                        elev = -0.06 if tas > 45.0 else 0.0
-                        agent.submit(
-                            Level.ACTUATOR,
-                            aileron=ail, elevator=elev, rudder=rud,
-                            throttle=1.0, flaps=0.5, gear_down=1.0,
-                            brake_left=0.0, brake_right=0.0,
-                        )
-                        return
-                if stage == "bow_clear":
-                    if alt_msl >= 55.0 and tas >= 75.0:
-                        st["stobar_stage"] = "climb"
-                        st["stobar_actuator_mode"] = False
-                        agent.submit_hsa(
-                            heading_rad=_wrap_angle_rad(launch_hdg),
-                            speed=175.0,
-                            speed_reference=SpeedReference.TRUE_AIRSPEED,
-                            altitude_m=max(450.0, float(params.get("complete_agl_m", 140.0)) + 260.0),
-                            altitude_reference=AltitudeReference.MSL,
-                        )
-                    else:
-                        pitch_err = math.radians(15.0) - theta
-                        elev = max(-0.45, min(0.20, -1.6 * pitch_err))
-                        ail = max(-0.5, min(0.5, -2.0 * phi))
-                        gear_cmd = 0.0 if alt_msl > 38.0 else 1.0
-                        agent.submit(
-                            Level.ACTUATOR,
-                            aileron=ail, elevator=elev, rudder=0.0,
-                            throttle=1.0, flaps=0.5, gear_down=gear_cmd,
-                            brake_left=0.0, brake_right=0.0,
-                        )
-            except Exception:
-                pass
-            return
-
-        # 2. Paved runway short-final glideslope + crosswind flare + touchdown + heavy braking rollout
-        if beh == "runway_landing":
-            try:
-                own = agent.ownship()
-                rwy_rad = float(st.get("runway_hdg_rad", 0.0))
-                u_n, u_e = math.cos(rwy_rad), math.sin(rwy_rad)
-                r_n, r_e = -u_e, u_n
-                thr_lat = float(st.get("threshold_lat_rad", own.latitude_rad))
-                thr_lon = float(st.get("threshold_lon_rad", own.longitude_rad))
-                c_lat = max(math.cos(thr_lat), 1e-6)
-                dn = (float(own.latitude_rad) - thr_lat) * _EARTH_MEAN_R
-                de = (float(own.longitude_rad) - thr_lon) * _EARTH_MEAN_R * c_lat
-                along = dn * u_n + de * u_e
-                cross = dn * r_n + de * r_e
-                vn, ve, vd = float(own.velocity_ned_ms[0]), float(own.velocity_ned_ms[1]), float(own.velocity_ned_ms[2])
-                v_along = vn * u_n + ve * u_e
-                v_cross = vn * r_n + ve * r_e
-                vz = -vd
-                agl = float(own.altitude_agl_m)
-                tas = float(own.airspeed_true_ms)
-                phi, theta, psi = float(own.euler_rad[0]), float(own.euler_rad[1]), float(own.euler_rad[2])
-                p_rate, q_rate, r_rate = (
-                    float(own.angular_rate_body_rad_s[0]),
-                    float(own.angular_rate_body_rad_s[1]),
-                    float(own.angular_rate_body_rad_s[2]),
-                )
-                on_gnd = bool(getattr(own, "on_ground", False))
-
-                if (on_gnd or (agl < 2.15 and along > -20.0)) and not st.get("touchdown_seen"):
-                    st["touchdown_seen"] = True
-                    st["touchdown_time_s"] = now_s
-                    self.log(
-                        f"{callsign} touchdown at t={now_s:.1f}s (along={along:.0f}m, cross={cross:+.1f}m, vz={vz:.2f}m/s)"
-                    )
-
-                if st.get("touchdown_seen"):
-                    t_since_td = max(0.0, now_s - float(st.get("touchdown_time_s") or 0.0))
-                    gnd_spd = math.hypot(vn, ve)
-                    hdg_err = _wrap_angle_rad(rwy_rad - psi)
-                    cl_hdg_corr = max(-math.radians(8.0), min(math.radians(8.0), -0.006 * cross - 0.018 * v_cross))
-                    eff_hdg_err = _wrap_angle_rad((rwy_rad + cl_hdg_corr) - psi)
-                    # Quiet aerodynamic control surfaces cleanly as the aircraft slows and comes to a stop
-                    surf_blend = max(0.0, min(1.0, (gnd_spd - 4.0) / 16.0))
-                    steer_blend = max(0.0, min(1.0, (gnd_spd - 2.0) / 8.0))
-                    rud = steer_blend * max(-0.85, min(0.85, -3.0 * eff_hdg_err + 0.35 * r_rate))
-                    ail = surf_blend * max(-0.5, min(0.5, -2.8 * phi - 0.55 * p_rate))
-                    if t_since_td < 1.2 and tas > 45.0:
-                        target_pitch = math.radians(max(0.0, 4.0 * (1.0 - t_since_td / 1.2)))
-                        elev = max(-0.4, min(0.35, -2.5 * (target_pitch - theta) + 0.6 * q_rate))
-                    else:
-                        elev = surf_blend * 0.12
-                    brake_base = float(st.get("brake_level", 0.92))
-                    brake = brake_base if gnd_spd > 4.0 else 1.0
-                    diff_b = (
-                        steer_blend * max(-0.18, min(0.18, 0.012 * cross + 0.035 * v_cross + 1.2 * hdg_err))
-                    )
-                    bl = max(0.0, min(1.0, brake - diff_b))
-                    br = max(0.0, min(1.0, brake + diff_b))
-                    agent.submit(
-                        Level.ACTUATOR,
-                        aileron=ail, elevator=elev, rudder=rud,
-                        throttle=0.0, flaps=0.65, gear_down=1.0,
-                        brake_left=bl, brake_right=br,
-                    )
-                else:
-                    gs_deg = float(st.get("glideslope_deg", 3.2))
-                    aim_along = float(st.get("aimpoint_along_m", 160.0))
-                    dist_to_aim = max(0.0, aim_along - along)
-                    h_gs = 2.0 + dist_to_aim * math.tan(math.radians(gs_deg))
-                    in_flare = (agl < 13.0 and along > -40.0) or (agl < 7.5 and along > -120.0)
-                    if in_flare:
-                        vz_des = -max(1.15, min(2.6, 0.18 * max(0.0, agl - 1.8) + 0.85))
-                        vz_err = vz_des - vz
-                        v_target = float(st.get("approach_speed_ms", 76.0)) - 3.0
-                        v_err = v_target - tas
-                        pitch_cmd = max(math.radians(5.0), min(math.radians(10.8), math.radians(8.2) + 0.045 * vz_err))
-                        thr_cmd = 0.05 if agl < 3.5 else max(0.20, min(0.75, 0.40 + 0.035 * v_err + 0.05 * vz_err))
-                    else:
-                        v_target = float(st.get("approach_speed_ms", 76.0))
-                        h_err = h_gs - agl
-                        vz_nom = -max(50.0, v_along) * math.tan(math.radians(gs_deg))
-                        vz_des = max(-5.0, min(3.0, vz_nom + 0.40 * h_err))
-                        vz_err = vz_des - vz
-                        v_err = v_target - tas
-                        e_err = (vz_err / 9.0) + (v_err / 13.0)
-                        int_thr = max(-0.20, min(0.45, float(st.get("int_thr", 0.0)) + 0.18 * e_err * cadence_s))
-                        st["int_thr"] = int_thr
-                        thr_cmd = max(0.15, min(0.95, 0.56 + 0.50 * e_err + int_thr))
-                        gamma_des = math.asin(max(-0.14, min(0.14, vz_des / max(tas, 55.0))))
-                        pitch_cmd = max(math.radians(-1.0), min(math.radians(10.5), gamma_des + math.radians(6.2) + 0.040 * vz_err))
-
-                    if agl > 8.0:
-                        trk_corr = max(-math.radians(20.0), min(math.radians(20.0), -0.0055 * cross - 0.024 * v_cross))
-                        des_trk = _wrap_angle_rad(rwy_rad + trk_corr)
-                        cur_trk = math.atan2(ve, vn) if math.hypot(vn, ve) > 10.0 else psi
-                        trk_err = _wrap_angle_rad(des_trk - cur_trk)
-                        roll_cmd = max(-math.radians(18.0), min(math.radians(18.0), 1.8 * trk_err))
-                    else:
-                        roll_cmd = max(-math.radians(3.0), min(math.radians(3.0), -0.002 * cross - 0.015 * v_cross))
-
-                    agent.submit(
-                        Level.ATTITUDE,
-                        roll_rad=roll_cmd,
-                        pitch_rad=pitch_cmd,
-                        max_bank_rad=math.radians(22.0),
-                        throttle=thr_cmd,
-                    )
-            except Exception:
-                pass
-            return
-
-        # 3. Paved runway crosswind takeoff (optional brake-hold engine spool -> roll -> rotate -> climb)
-        if beh == "runway_takeoff":
-            stage = st.get("takeoff_stage", "roll")
-            if stage == "climb":
-                return
-            try:
-                own = agent.ownship()
-                rwy_rad = float(st.get("runway_hdg_rad", 0.0))
-                u_n, u_e = math.cos(rwy_rad), math.sin(rwy_rad)
-                r_n, r_e = -u_e, u_n
-                phi, theta, psi = float(own.euler_rad[0]), float(own.euler_rad[1]), float(own.euler_rad[2])
-                p_rate, q_rate, r_rate = (
-                    float(own.angular_rate_body_rad_s[0]),
-                    float(own.angular_rate_body_rad_s[1]),
-                    float(own.angular_rate_body_rad_s[2]),
-                )
-                tas = float(own.airspeed_true_ms)
-                agl = float(own.altitude_agl_m)
-                on_gnd = bool(getattr(own, "on_ground", False))
-                orig_lat = float(st.get("origin_lat_rad", own.latitude_rad))
-                orig_lon = float(st.get("origin_lon_rad", own.longitude_rad))
-                c_lat = max(math.cos(orig_lat), 1e-6)
-                dn = (float(own.latitude_rad) - orig_lat) * _EARTH_MEAN_R
-                de = (float(own.longitude_rad) - orig_lon) * _EARTH_MEAN_R * c_lat
-                cross = dn * r_n + de * r_e
-                v_cross = float(own.velocity_ned_ms[0]) * r_n + float(own.velocity_ned_ms[1]) * r_e
-
-                if stage == "spool":
-                    dly = float(st.get("takeoff_delay_s", 0.0))
-                    if now_s >= dly:
-                        st["takeoff_stage"] = "roll"
-                        stage = "roll"
-                        self.log(f"{callsign} brakes released for takeoff roll at t={now_s:.1f}s")
-                    else:
-                        # Hold stationary on wheel brakes until last 0.6 s, then spool up for brake release
-                        spool_thr = 0.35 if now_s < dly - 0.6 else min(0.85, 0.35 + 0.50 * ((now_s - (dly - 0.6)) / 0.6))
-                        agent.submit(
-                            Level.ACTUATOR,
-                            aileron=0.0, elevator=0.0, rudder=0.0,
-                            throttle=spool_thr, flaps=0.35, gear_down=1.0,
-                            brake_left=1.0, brake_right=1.0,
-                        )
-                        return
-
-                if stage == "roll":
-                    if not on_gnd and agl > 4.0 and st.get("liftoff_time_s") is None:
-                        st["liftoff_time_s"] = now_s
-                        self.log(f"{callsign} liftoff at t={now_s:.1f}s (tas={tas:.1f}m/s)")
-                    if agl >= 65.0 and tas >= 95.0:
-                        st["takeoff_stage"] = "climb"
-                        agent.submit_hsa(
-                            heading_rad=_wrap_angle_rad(rwy_rad),
-                            speed=180.0,
-                            speed_reference=SpeedReference.TRUE_AIRSPEED,
-                            altitude_m=float(st.get("climb_alt_m", 600.0)),
-                            altitude_reference=AltitudeReference.MSL,
-                        )
-                    else:
-                        if on_gnd:
-                            cl_corr = max(-math.radians(6.0), min(math.radians(6.0), -0.005 * cross - 0.015 * v_cross))
-                            hdg_err = _wrap_angle_rad((rwy_rad + cl_corr) - psi)
-                            steer_blend = max(0.0, min(1.0, (tas - 2.5) / 6.5))
-                            rud = steer_blend * max(-0.5, min(0.5, -2.2 * hdg_err + 0.35 * r_rate))
-                            ail_blend = max(0.0, min(1.0, (tas - 20.0) / 25.0))
-                            ail = ail_blend * max(-0.5, min(0.5, -2.2 * phi - 0.55 * p_rate))
-                        else:
-                            hdg_err = _wrap_angle_rad(rwy_rad - psi)
-                            rud = max(-0.35, min(0.35, -1.2 * hdg_err + 0.35 * r_rate))
-                            ail = max(-0.5, min(0.5, -2.2 * phi - 0.55 * p_rate))
-                        v_rot = float(st.get("v_rotate_ms", 74.0))
-                        if tas >= v_rot:
-                            elev = max(-0.55, min(0.20, -2.2 * (math.radians(12.0) - theta) + 0.65 * q_rate))
-                        else:
-                            elev = 0.0
-                        gear_cmd = 0.0 if agl > 22.0 else 1.0
-                        flaps_cmd = 0.0 if agl > 50.0 else 0.35
-                        agent.submit(
-                            Level.ACTUATOR,
-                            aileron=ail, elevator=elev, rudder=rud,
-                            throttle=1.0, flaps=flaps_cmd, gear_down=gear_cmd,
-                            brake_left=0.0, brake_right=0.0,
-                        )
-            except Exception:
-                pass
-            return
-
-        # Ensure radar & EA jammers start operating as soon as native warmup completes
-        self._ensure_sensors_active(callsign, agent, st, beh, params)
-
-        # Auto-approve pending C2 release consent through Agent handle
-        try:
-            for req in agent.consent_requests():
-                agent.answer_consent(req.system, req.request_id, True)
-        except Exception:
-            pass
-
-        if beh == "awacs_orbit":
-            return
-
-        # 4. Tanker & honest long-range PPLI aerial refueling rendezvous
-        if beh == "tanker_orbit":
-            if params.get("role") != "receiver":
-                r_name = st.get("refuel_payload")
-                if r_name is not None:
-                    try:
-                        p_info = agent.payload(r_name)
-                        if p_info is not None and p_info.state == PayloadState.OPERATE:
-                            if not st.get("refuel_deployed"):
-                                method_name = str(params.get("refuel_method", "boom")).lower()
-                                ch_method = int(RefuelMethod.PROBE_AND_DROGUE if method_name == "drogue" else RefuelMethod.FLYING_BOOM)
-                                agent.submit_task(r_name, TaskKind.REFUEL, rounds=int(RefuelAction.DEPLOY), chaff=ch_method)
-                                st["refuel_deployed"] = True
-                            rep = {kv.name: float(kv.value) for kv in agent.payload_report(r_name)}
-                            t_own = agent.ownship()
-                            st["tanker_radio_status"] = {
-                                "state": int(round(rep.get("state", 0.0))),
-                                "method": int(round(rep.get("method", 0.0))),
-                                "pitch_rad": float(t_own.euler_rad[1]),
-                                "pivot_body_m": (
-                                    rep.get("boom_pivot_x_m", -15.0),
-                                    rep.get("boom_pivot_y_m", 0.0),
-                                    rep.get("boom_pivot_z_m", 0.42),
-                                ),
-                                "tip_body_m": (
-                                    rep.get("boom_tip_x_m", -24.7),
-                                    rep.get("boom_tip_y_m", 0.0),
-                                    rep.get("boom_tip_z_m", 6.02),
-                                ),
-                            }
-                    except Exception:
-                        pass
-                return
-
-            t_sys = int(st.get("tanker_system", 0))
-            if t_sys <= 0:
-                return
-            try:
-                own = agent.ownship()
-                peer = next((p for p in agent.peers() if int(p.system) == t_sys and bool(p.has_position)), None)
-                if peer is None:
-                    return
-                dt_age = max(0.0, min(5.0, float(own.time_s) - float(peer.time_s)))
-                p_vn, p_ve, p_vd = float(peer.velocity_ned_ms[0]), float(peer.velocity_ned_ms[1]), float(peer.velocity_ned_ms[2])
-                c_lat = max(math.cos(float(peer.latitude_rad)), 1e-6)
-                t_lat = float(peer.latitude_rad) + (p_vn * dt_age) / _EARTH_MEAN_R
-                t_lon = float(peer.longitude_rad) + (p_ve * dt_age) / (_EARTH_MEAN_R * c_lat)
-                t_alt = float(peer.altitude_msl_m) - p_vd * dt_age
-                t_hdg = float(peer.heading_rad)
-                t_tas = float(peer.airspeed_true_ms)
-                t_vs = -p_vd
-
-                tanker_cs = str(params.get("tanker_callsign", ""))
-                t_radio = self._behavior_state.get(tanker_cs, {}).get("tanker_radio_status") or {}
-                t_refuel_state = int(t_radio.get("state", 0))
-
-                ac_id = _arena._aircraft_id_from_type(meta["type"])
-                t_ac_id = _arena._aircraft_id_from_type(self._agent_meta.get(tanker_cs, {}).get("type", "kc135r"))
-                hw_kind, port_body = _arena._REFUEL_PORT_BODY_M.get(ac_id, ("boom", (0.0, 0.0, 0.0)))
-                is_drogue = str(params.get("refuel_method", hw_kind)).lower() == "drogue"
-                pivot_body = tuple(t_radio.get("pivot_body_m", _arena._TANKER_PIVOT_BODY_M.get(t_ac_id, (-15.0, 0.0, 0.42))))
-
-                fwd_n, fwd_e = math.cos(t_hdg), math.sin(t_hdg)
-                rgt_n, rgt_e = -fwd_e, fwd_n
-                rel_n = (float(own.latitude_rad) - t_lat) * _EARTH_MEAN_R
-                rel_e = (float(own.longitude_rad) - t_lon) * _EARTH_MEAN_R * c_lat
-                own_ahead = rel_n * fwd_n + rel_e * fwd_e
-                own_right = rel_n * rgt_n + rel_e * rgt_e
-                own_below = t_alt - float(own.altitude_msl_m)
-                range_to_tanker = math.sqrt(own_ahead * own_ahead + own_right * own_right + own_below * own_below)
-
-                t_pitch = float(t_radio.get("pitch_rad", 0.035)) if range_to_tanker < 120.0 else 0.035
-                c_tp, s_tp = math.cos(t_pitch), math.sin(t_pitch)
-                piv_ahead = pivot_body[0] * c_tp + pivot_body[2] * s_tp
-                piv_below = -pivot_body[0] * s_tp + pivot_body[2] * c_tp
-
-                if is_drogue:
-                    hose_aft, hose_drop = _arena._solve_hose_catenary(15.2, t_alt, t_tas)
-                    tip_ahead, tip_right, tip_below = piv_ahead - hose_aft, pivot_body[1], piv_below + hose_drop
-                    if range_to_tanker < 85.0 and "tip_body_m" in t_radio and t_refuel_state in (2, 3):
-                        tb = t_radio["tip_body_m"]
-                        if t_refuel_state == 2:
-                            tip_ahead = tb[0] * c_tp + tb[2] * s_tp + 0.45
-                            tip_right = tb[1]
-                            tip_below = -tb[0] * s_tp + tb[2] * c_tp
-                            st["drogue_latch_tip"] = (tb[0] * c_tp + tb[2] * s_tp, tip_right, tip_below)
-                        else:
-                            c_el = max(0.0, now_s - float(st.get("contact_start_s", now_s)))
-                            push_in_m = min(0.95, 0.15 + 0.30 * c_el)
-                            blend = min(1.0, c_el / 2.2)
-                            l_ah, l_rg, l_bl = st.get("drogue_latch_tip", (tip_ahead, tip_right, tip_below))
-                            tip_ahead = l_ah + ((piv_ahead - (hose_aft - push_in_m)) - l_ah) * blend
-                            tip_right = l_rg + (pivot_body[1] - l_rg) * blend
-                            tip_below = l_bl + ((piv_below + hose_drop) - l_bl) * blend
-                else:
-                    boom_tip_b = (
-                        pivot_body[0] - 11.2 * math.cos(math.radians(30.0)),
-                        pivot_body[1],
-                        pivot_body[2] + 11.2 * math.sin(math.radians(30.0)),
-                    )
-                    tip_ahead = boom_tip_b[0] * c_tp + boom_tip_b[2] * s_tp
-                    tip_right = boom_tip_b[1]
-                    tip_below = -boom_tip_b[0] * s_tp + boom_tip_b[2] * c_tp
-
-                r_pitch = float(own.euler_rad[1])
-                c_rp, s_rp = math.cos(r_pitch), math.sin(r_pitch)
-                port_ahead = port_body[0] * c_rp + port_body[2] * s_rp
-                port_below = -port_body[0] * s_rp + port_body[2] * c_rp
-                contact_ahead = tip_ahead - port_ahead
-                contact_right = tip_right - port_body[1]
-                contact_below = tip_below - port_below
-
-                phase = str(st.get("refuel_phase", "astern"))
-                lead_cs = str(params.get("lead_receiver_callsign", "") or "")
-                lead_done = True
-                if lead_cs:
-                    lead_done = str(self._behavior_state.get(lead_cs, {}).get("refuel_phase", "astern")) in ("disconnect", "echelon")
-                target_transfer_kg = float(params.get("target_transfer_kg", 400.0))
-                fuel_gained_kg = float(own.fuel_kg) - float(st.get("initial_fuel_kg", float(own.fuel_kg)))
-                if t_refuel_state == 3 and range_to_tanker < 65.0 and not st.get("contact_seen"):
-                    st["contact_seen"] = True
-                    st["contact_start_s"] = now_s
-
-                if phase == "observation":
-                    slot_ahead, slot_right, slot_below = -65.0, -55.0, 12.0
-                    if lead_done and range_to_tanker < 220.0:
-                        phase = "pre_contact"
-                elif phase == "astern":
-                    slot_ahead = -58.0 if is_drogue else -54.0
-                    slot_right, slot_below = contact_right, contact_below + 5.5
-                    if abs(own_ahead - slot_ahead) < 28.0 and abs(own_right - slot_right) < 15.0:
-                        phase = "pre_contact"
-                elif phase == "pre_contact":
-                    slot_ahead = (contact_ahead - 11.0) if is_drogue else (contact_ahead - 14.0)
-                    slot_right = contact_right
-                    slot_below = contact_below if is_drogue else (contact_below + 2.0)
-                elif phase in ("cleared", "contact"):
-                    slot_ahead, slot_right, slot_below = contact_ahead, contact_right, contact_below
-                    if st.get("contact_seen") and fuel_gained_kg >= target_transfer_kg:
-                        phase = "disconnect"
-                        st["int_along"] = 0.0
-                    elif phase == "contact" and t_refuel_state == 4:
-                        phase = "disconnect" if fuel_gained_kg >= 0.85 * target_transfer_kg else "pre_contact"
-                        st["int_along"] = 0.0
-                        st["precontact_stable_s"] = 0.0
-                elif phase == "disconnect":
-                    slot_ahead, slot_right, slot_below = contact_ahead - 17.0, contact_right, contact_below + 6.5
-                    if own_ahead <= contact_ahead - 12.0 and own_below >= contact_below + 4.8:
-                        phase = "echelon"
-                else:
-                    slot_ahead, slot_right, slot_below = -55.0, 60.0, 8.0
-
-                des_n = (t_lat - float(own.latitude_rad)) * _EARTH_MEAN_R + slot_ahead * fwd_n + slot_right * rgt_n
-                des_e = (t_lon - float(own.longitude_rad)) * _EARTH_MEAN_R * c_lat + slot_ahead * fwd_e + slot_right * rgt_e
-                along_err = des_n * fwd_n + des_e * fwd_e
-                cross_err = des_n * rgt_n + des_e * rgt_e
-                alt_err = (t_alt - slot_below) - float(own.altitude_msl_m)
-
-                own_vn, own_ve, own_vd = float(own.velocity_ned_ms[0]), float(own.velocity_ned_ms[1]), float(own.velocity_ned_ms[2])
-                rel_along_v = (own_vn - p_vn) * fwd_n + (own_ve - p_ve) * fwd_e
-                rel_cross_v = (own_vn - p_vn) * rgt_n + (own_ve - p_ve) * rgt_e
-                rel_alt_v = (-own_vd) - t_vs
-                rel_spd = math.sqrt(rel_along_v * rel_along_v + rel_cross_v * rel_cross_v + rel_alt_v * rel_alt_v)
-
-                dt_ctl = max(0.05, min(0.25, cadence_s))
-                if phase == "pre_contact":
-                    err_mag = math.sqrt(along_err * along_err + cross_err * cross_err + alt_err * alt_err)
-                    alt_ready = (abs(alt_err) < 1.0) if is_drogue else (abs(alt_err) < 3.0)
-                    if err_mag < 9.0 and alt_ready and rel_spd < 3.5 and t_refuel_state >= 2:
-                        st["precontact_stable_s"] = float(st.get("precontact_stable_s", 0.0)) + dt_ctl
-                    else:
-                        st["precontact_stable_s"] = 0.0
-                    if st["precontact_stable_s"] >= 0.8 and t_refuel_state == 2:
-                        phase = "cleared"
-                elif phase == "cleared" and t_refuel_state == 3:
-                    phase = "contact"
-                    st["contact_start_s"] = now_s
-                st["refuel_phase"] = phase
-
-                int_along = float(st.get("int_along", 0.0))
-                if phase in ("astern", "observation") and abs(along_err) > 15.0:
-                    v_des = math.copysign(min(55.0, math.sqrt(2.0 * 0.90 * abs(along_err))), along_err)
-                    int_along *= 0.85
-                    spd_corr = max(-30.0, min(55.0, v_des - 0.85 * (rel_along_v - v_des)))
-                elif phase == "pre_contact" and abs(along_err) > 18.0:
-                    v_des = math.copysign(min(40.0, math.sqrt(2.0 * 0.85 * abs(along_err))), along_err)
-                    int_along *= 0.85
-                    spd_corr = max(-25.0, min(40.0, v_des - 0.85 * (rel_along_v - v_des)))
-                elif phase == "cleared":
-                    v_cap = (0.90 if is_drogue else 0.65) if abs(along_err) < 3.5 else 3.8
-                    v_des = max(-v_cap, min(v_cap, 0.45 * along_err))
-                    vel_err = v_des - rel_along_v
-                    int_along = max(-5.0, min(5.0, int_along + 0.55 * vel_err * dt_ctl))
-                    spd_corr = max(-8.0, min(8.0, v_des + int_along + 1.55 * vel_err))
-                elif phase == "contact":
-                    v_des = max(-0.55, min(0.55, 0.35 * along_err))
-                    vel_err = v_des - rel_along_v
-                    int_along = max(-5.0, min(5.0, int_along + 0.45 * vel_err * dt_ctl))
-                    spd_corr = max(-6.0, min(6.0, v_des + int_along + 1.65 * vel_err))
-                elif phase == "disconnect":
-                    v_des = max(-5.5, min(0.2, 0.45 * along_err))
-                    vel_err = v_des - rel_along_v
-                    int_along *= 0.70
-                    spd_corr = max(-8.0, min(1.0, v_des + int_along + 1.35 * vel_err))
-                else:
-                    v_des = max(-14.0, min(14.0, 0.48 * along_err))
-                    vel_err = v_des - rel_along_v
-                    int_along = max(-5.0, min(5.0, int_along + 0.45 * vel_err * dt_ctl))
-                    spd_corr = max(-18.0, min(18.0, v_des + int_along + 1.50 * vel_err))
-                st["int_along"] = int_along
-
-                int_cross = float(st.get("int_cross", 0.0))
-                if abs(cross_err) < 5.0 and abs(rel_cross_v) < 1.8:
-                    int_cross = max(-0.08, min(0.08, int_cross + 0.004 * cross_err * dt_ctl))
-                else:
-                    int_cross *= 0.85
-                st["int_cross"] = int_cross
-
-                int_alt = float(st.get("int_alt", 0.0))
-                if abs(alt_err) < 14.0 and abs(rel_alt_v) < 2.5:
-                    int_alt = max(-22.0, min(22.0, int_alt + 0.65 * alt_err * dt_ctl))
-                else:
-                    int_alt *= 0.90
-                st["int_alt"] = int_alt
-
-                if phase == "contact":
-                    hdg_corr = max(-0.10, min(0.10, 0.011 * cross_err + int_cross - 0.032 * rel_cross_v))
-                    alt_lead = max(-18.0, min(18.0, 1.5 * t_vs + 0.58 * alt_err + int_alt - 1.70 * rel_alt_v))
-                else:
-                    hdg_corr = max(-0.30, min(0.30, 0.014 * cross_err + int_cross - 0.028 * rel_cross_v))
-                    alt_lead = max(-28.0, min(28.0, 1.8 * t_vs + 0.72 * alt_err + int_alt - 1.55 * rel_alt_v))
-
-                agent.submit_hsa(
-                    heading_rad=_wrap_angle_rad(t_hdg + hdg_corr),
-                    speed=max(155.0, min(275.0, t_tas + spd_corr)),
-                    speed_reference=SpeedReference.TRUE_AIRSPEED,
-                    altitude_m=max(500.0, (t_alt - slot_below) + alt_lead),
-                    altitude_reference=AltitudeReference.MSL,
-                )
-            except Exception:
-                pass
-            return
-
-        # 5. WVR Dogfight ACM (1-circle / 2-circle BFM, corner-speed yo-yo, WEZ-gated HOBS Fox-2 & 20/30mm gun bursts)
-        if beh == "dogfight" or st.get("wvr_engaged"):
-            try:
-                own = agent.ownship()
-                phi, theta, psi = float(own.euler_rad[0]), float(own.euler_rad[1]), float(own.euler_rad[2])
-                tas = float(own.airspeed_true_ms)
-                alt = float(own.altitude_msl_m)
-                st["max_g"] = max(float(st.get("max_g", 0.0)), abs(float(own.load_factor)))
-                turn_sign = float(st.get("turn_sign", -1.0 if str(params.get("turn_direction", "left")).lower() == "left" else 1.0))
-                r_idx = st.get("radar_payload")
-
-                # Switch own radar into wide ACM scan (±58 deg, 28 km) once merged so targets stay locked during 7G turns
-                if r_idx is not None and st.get("radar_ready") and not st.get("acm_radar_set"):
-                    try:
-                        agent.amti_search(
-                            r_idx,
-                            AmtiMode.TRACK_WHILE_SCAN,
-                            azimuth_centre_rad=0.0,
-                            azimuth_half_width_rad=math.radians(58.0),
-                            bars=4,
-                            range_scale_m=30000.0,
-                        )
-                        st["acm_radar_set"] = True
-                    except Exception:
-                        pass
-
-                friendlies = _build_friendly_positions(agent, own, now_s, max_age_s=3.0)
-                bandits: list[dict[str, Any]] = []
-                incoming_missile = False
-                if r_idx is not None and st.get("radar_ready"):
-                    for trk in agent.amti_tracks(r_idx):
-                        assert getattr(trk, "truth", 0) == 0, "Agent track leaked referee truth!"
-                        vx, vy, vz = float(trk.velocity_ned_ms[0]), float(trk.velocity_ned_ms[1]), float(trk.velocity_ned_ms[2])
-                        t_spd = math.sqrt(vx * vx + vy * vy + vz * vz)
-                        dn, de = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), float(trk.latitude_rad), float(trk.longitude_rad))
-                        dd = alt - float(trk.height_m)
-                        rng = math.sqrt(dn * dn + de * de + dd * dd)
-                        if t_spd > 430.0:
-                            if rng < 9000.0:
-                                incoming_missile = True
-                            continue
-                        if _is_near_friendly(float(trk.latitude_rad), float(trk.longitude_rad), float(trk.height_m), friendlies, 380.0):
-                            continue
-                        bandits.append({
-                            "kind": "radar",
-                            "trk": trk,
-                            "range_m": rng,
-                            "lat": float(trk.latitude_rad),
-                            "lon": float(trk.longitude_rad),
-                            "alt": float(trk.height_m),
-                            "vel": (vx, vy, vz),
-                            "t_obs": now_s,
-                        })
-                for lt in agent.link_tracks():
-                    assert getattr(lt, "truth", 0) == 0, "Agent link track leaked referee truth!"
-                    if now_s - float(lt.received_s) > 4.0 or now_s - float(lt.time_s) > 5.0:
-                        continue
-                    vx, vy, vz = float(lt.velocity_ned_ms[0]), float(lt.velocity_ned_ms[1]), float(lt.velocity_ned_ms[2])
-                    l_spd = math.sqrt(vx * vx + vy * vy + vz * vz)
-                    if l_spd > 430.0 or l_spd < 65.0:
-                        continue
-                    dt_l = max(0.0, min(2.5, now_s - float(lt.time_s)))
-                    c_la = max(math.cos(float(lt.latitude_rad)), 1e-6)
-                    lla = float(lt.latitude_rad) + (vx * dt_l) / _EARTH_MEAN_R
-                    llo = float(lt.longitude_rad) + (vy * dt_l) / (_EARTH_MEAN_R * c_la)
-                    lalt = float(lt.height_m) - vz * dt_l
-                    if _is_near_friendly(lla, llo, lalt, friendlies, 380.0):
-                        continue
-                    if any(math.hypot(*_ne_offset_m(b["lat"], b["lon"], lla, llo)) < 350.0 for b in bandits):
-                        continue
-                    dn, de = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), lla, llo)
-                    dd = alt - lalt
-                    bandits.append({
-                        "kind": "link",
-                        "lt": lt,
-                        "range_m": math.sqrt(dn * dn + de * de + dd * dd),
-                        "lat": lla,
-                        "lon": llo,
-                        "alt": lalt,
-                        "vel": (vx, vy, vz),
-                        "t_obs": now_s,
-                    })
-
-                # Prefer own-radar track if close, otherwise nearest bandit (wingman sorts second target if wide split)
-                bandits.sort(key=lambda b: (b["range_m"] + (0.0 if b["kind"] == "radar" else 350.0)))
-                if callsign.endswith("-2") and len(bandits) >= 2 and bandits[1]["range_m"] < 5500.0 and not st.get("merged"):
-                    tgt = bandits[1]
-                else:
-                    tgt = bandits[0] if bandits else None
-
-                if tgt is not None:
-                    st["last_bandit"] = dict(tgt)
-                    st["min_sep_m"] = min(float(st.get("min_sep_m", 99999.0)), tgt["range_m"])
-                    if not st.get("merged") and tgt["range_m"] < 1050.0:
-                        st["merged"] = True
-                        st["merge_t"] = now_s
-                        self.log(f"{callsign} WVR merge at t={now_s:.1f}s (sep={tgt['range_m']:.0f}m)")
-                elif st.get("last_bandit") is not None and (now_s - float(st["last_bandit"]["t_obs"])) <= 8.0:
-                    lb = st["last_bandit"]
-                    dt_e = now_s - float(lb["t_obs"])
-                    c_la = max(math.cos(lb["lat"]), 1e-6)
-                    ela = lb["lat"] + (lb["vel"][0] * dt_e) / _EARTH_MEAN_R
-                    elo = lb["lon"] + (lb["vel"][1] * dt_e) / (_EARTH_MEAN_R * c_la)
-                    ealt = lb["alt"] - lb["vel"][2] * dt_e
-                    dn, de = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), ela, elo)
-                    dd = alt - ealt
-                    tgt = {
-                        "kind": "mem",
-                        "range_m": math.sqrt(dn * dn + de * de + dd * dd),
-                        "lat": ela,
-                        "lon": elo,
-                        "alt": ealt,
-                        "vel": lb["vel"],
-                    }
-                if not st.get("merged") and now_s >= float(params.get("merge_fallback_s", 9.5)):
-                    st["merged"] = True
-                    st["merge_t"] = now_s
-
-                # Reactive flares: incoming missile, RWR lock/seeker, or defensive 6-o'clock bandit
-                threatened = incoming_missile
-                for e_idx in st.get("esm_payloads", ()):
-                    for c in agent.contacts(e_idx):
-                        assert getattr(c, "truth", 0) == 0, "Agent ESM contact leaked referee truth!"
-                        if c.warning or c.mode in (EmitterMode.LOCK, EmitterMode.SEEKER, EmitterMode.ILLUMINATION):
-                            threatened = True
-                if tgt is not None and st.get("merged") and tgt["range_m"] < 3200.0:
-                    dn_t, de_t = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), tgt["lat"], tgt["lon"])
-                    if abs(_wrap_angle_rad(math.atan2(de_t, dn_t) - psi)) > math.radians(110.0):
-                        threatened = True
-                if threatened and (now_s - float(st.get("last_cm_s", -99.0))) >= 1.4:
-                    if self._safe_dispense(agent, "flare", allow_fallback=False) is not None:
-                        st["last_cm_s"] = now_s
-                        st["cm_dispensed"] = int(st.get("cm_dispensed", 0)) + 1
-
-                # Flight control: Pre-merge tactical offset setup vs Post-merge corner-speed 3-D BFM pursuit
-                if not st.get("merged"):
-                    if tgt is not None:
-                        dn, de = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), tgt["lat"], tgt["lon"])
-                        brg = math.atan2(de, dn)
-                        lat_off = math.atan2(220.0 * turn_sign, max(tgt["range_m"], 450.0))
-                        agent.submit_hsa(
-                            heading_rad=_wrap_angle_rad(brg + lat_off),
-                            speed=235.0,
-                            speed_reference=SpeedReference.TRUE_AIRSPEED,
-                            altitude_m=max(2600.0, tgt["alt"] + 120.0 * turn_sign),
-                            altitude_reference=AltitudeReference.MSL,
-                        )
-                    else:
-                        agent.submit_hsa(
-                            heading_rad=_wrap_angle_rad(math.radians(meta["initial_heading_deg"])),
-                            speed=235.0,
-                            speed_reference=SpeedReference.TRUE_AIRSPEED,
-                            altitude_m=float(params.get("combat_altitude_m", meta["initial_altitude_m"])),
-                            altitude_reference=AltitudeReference.MSL,
-                        )
-                else:
-                    if alt < 2000.0 or (alt < 2900.0 and theta < math.radians(-20.0)):
-                        p_cmd = max(-3.0, min(3.0, -2.8 * phi))
-                        nz_cmd = 6.2 if abs(phi) < math.radians(38.0) else 2.2
-                        agent.submit(Level.ACCELERATION, load_factor_g=nz_cmd, roll_rate_rad_s=p_cmd, throttle=1.0)
-                    elif tgt is not None:
-                        st["last_tgt_seen_s"] = now_s
-                        # Lead pursuit inside WEZ (< 2200 m), pure/lag high-low yo-yo outside to manage corner energy
-                        lead_t = min(1.35, tgt["range_m"] / 520.0) if tgt["range_m"] < 2600.0 else min(1.8, tgt["range_m"] / 420.0)
-                        c_la = max(math.cos(tgt["lat"]), 1e-6)
-                        t_la = tgt["lat"] + (tgt["vel"][0] * lead_t) / _EARTH_MEAN_R
-                        t_lo = tgt["lon"] + (tgt["vel"][1] * lead_t) / (_EARTH_MEAN_R * c_la)
-                        t_alt = tgt["alt"] - tgt["vel"][2] * lead_t
-
-                        # Energy-conscious Yo-Yo only when off-boresight is large (never pull nose off an in-plane WEZ shot!)
-                        dn0, de0 = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), t_la, t_lo)
-                        dd0 = alt - t_alt
-                        dmag0 = max(1.0, math.sqrt(dn0 * dn0 + de0 * de0 + dd0 * dd0))
-                        bx0, _, _ = _ned_to_body(phi, theta, psi, dn0 / dmag0, de0 / dmag0, dd0 / dmag0)
-                        ang_raw = math.acos(max(-1.0, min(1.0, bx0)))
-                        if ang_raw > math.radians(38.0):
-                            if tas > 238.0 and alt < 6000.0:
-                                t_alt += 360.0
-                            elif tas < 180.0 and alt > 2600.0:
-                                t_alt -= 420.0
-                        t_alt = max(2300.0, min(6800.0, t_alt))
-
-                        dn, de = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), t_la, t_lo)
-                        dd = alt - t_alt
-                        dmag = max(1.0, math.sqrt(dn * dn + de * de + dd * dd))
-                        bx, by, bz = _ned_to_body(phi, theta, psi, dn / dmag, de / dmag, dd / dmag)
-                        ang_off = math.acos(max(-1.0, min(1.0, bx)))
-
-                        if ang_off > math.radians(7.0):
-                            _, gy, gz = _ned_to_body(phi, theta, psi, 0.0, 0.0, -0.18)
-                            roll_err = math.atan2(by + gy, -(bz + gz))
-                        else:
-                            roll_err = max(-0.8, min(0.8, 1.8 * by - 0.7 * phi))
-                        p_cmd = max(-3.4, min(3.4, 3.2 * roll_err))
-
-                        # Corner-speed sustained G envelope (F-16C/Su-27S rate fighters & F/A-18C/MiG-29A nose-authority)
-                        if tas >= 215.0:
-                            max_g = 7.6
-                        elif tas >= 190.0:
-                            max_g = 5.8
-                        elif tas >= 165.0:
-                            max_g = 3.6
-                        else:
-                            max_g = 1.9
-
-                        if abs(roll_err) < math.radians(50.0):
-                            nz_cmd = max(1.1, min(max_g, 1.0 + 7.2 * ang_off))
-                        elif abs(roll_err) < math.radians(95.0):
-                            nz_cmd = max(1.0, min(min(max_g, 3.8), 1.0 + 2.6 * ang_off))
-                        else:
-                            nz_cmd = 1.0
-                        thr = 1.0 if tas < 260.0 else 0.72
-                        agent.submit(Level.ACCELERATION, load_factor_g=nz_cmd, roll_rate_rad_s=p_cmd, throttle=thr)
-                    else:
-                        t_no_tgt = now_s - float(st.get("last_tgt_seen_s", st.get("merge_t", now_s)))
-                        if t_no_tgt >= 6.0:
-                            # Area clear / victory CAP orbit at safe combat altitude and cruise energy
-                            cap_hdg = _wrap_angle_rad(psi + turn_sign * math.radians(18.0))
-                            agent.submit_hsa(
-                                heading_rad=cap_hdg,
-                                speed=235.0,
-                                speed_reference=SpeedReference.TRUE_AIRSPEED,
-                                altitude_m=float(params.get("combat_altitude_m", meta["initial_altitude_m"])),
-                                altitude_reference=AltitudeReference.MSL,
-                            )
-                        else:
-                            des_bank = turn_sign * math.radians(52.0)
-                            p_cmd = max(-2.6, min(2.6, 2.2 * _wrap_angle_rad(des_bank - phi)))
-                            nz_cmd = 2.6 if tas > 205.0 else 1.2
-                            agent.submit(Level.ACCELERATION, load_factor_g=nz_cmd, roll_rate_rad_s=p_cmd, throttle=1.0)
-
-                # WEZ-Validated Fox-2 Launch Gate (AIM-9X / R-73 / PL-10) & 20/30mm Internal Gun Tracking Bursts
-                weapon_store = str(params.get("wvr_weapon_store") or params.get("weapon_store") or "")
-                wvr_shots_key = "wvr_shots" if st.get("wvr_engaged") else "shots"
-                max_shots = int(params.get("wvr_max_shots", 2)) if st.get("wvr_engaged") else int(params.get("max_shots", 4))
-                engage_range = min(6500.0, float(params.get("wvr_engage_range_m", 5600.0 if st.get("wvr_engaged") else params.get("engage_range_m", 5200.0))))
-                if tgt is not None:
-                    dn, de = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), tgt["lat"], tgt["lon"])
-                    dd = alt - tgt["alt"]
-                    dmag = max(1.0, math.sqrt(dn * dn + de * de + dd * dd))
-                    bx, _, _ = _ned_to_body(phi, theta, psi, dn / dmag, de / dmag, dd / dmag)
-                    off_bore = math.acos(max(-1.0, min(1.0, bx)))
-                    # Compute target aspect (dot of LOS with target velocity: +1 = chasing target tail, -1 = pure head-on)
-                    tvx, tvy, tvz = tgt["vel"]
-                    tv_mag = max(1.0, math.sqrt(tvx * tvx + tvy * tvy + tvz * tvz))
-                    tail_aspect = (dn * tvx + de * tvy + dd * tvz) / (dmag * tv_mag)
-
-                    # 20 mm / 30 mm internal gun burst inside 900 m & 7.5 deg lead cone
-                    gun_name = st.get("gun_payload")
-                    if (
-                        gun_name is not None
-                        and st.get("merged")
-                        and 160.0 <= tgt["range_m"] <= 920.0
-                        and off_bore <= math.radians(7.5)
-                        and (now_s - float(st.get("last_gun_s", -99.0))) >= 2.2
-                    ):
-                        try:
-                            agent.fire_gun(gun_name, rounds=45)
-                            st["last_gun_s"] = now_s
-                            self.log(f"{callsign} Guns ({gun_name}) burst at {tgt['range_m']:.0f}m (off={math.degrees(off_bore):.1f}deg)")
-                        except Exception:
-                            pass
-
-                    # Fox-2 High-Pk WEZ gate: NEVER waste missiles on impossible <1100 m pure head-on crossing passes!
-                    good_aspect = (tail_aspect > -0.25) or (tgt["range_m"] >= 1650.0)
-                    min_fox2_rng = 850.0 if tail_aspect > 0.25 else 1350.0
-                    if (
-                        weapon_store
-                        and tgt["kind"] in ("radar", "link")
-                        and int(st.get(wvr_shots_key, 0)) < max_shots
-                        and (now_s - float(st.get("last_shot_s", -99.0))) >= 4.5
-                        and min_fox2_rng <= tgt["range_m"] <= engage_range
-                        and good_aspect
-                        and off_bore <= math.radians(46.0)
-                    ):
-                        st_idx = st.get("stores_payload")
-                        if st_idx is not None and agent.payloads[st_idx].state == PayloadState.OPERATE:
-                            tid = (
-                                agent.designate(r_idx, tgt["trk"].id)
-                                if tgt["kind"] == "radar" and r_idx is not None
-                                else agent.designate_link(tgt["lt"].source, tgt["lt"].payload, tgt["lt"].track)
-                            )
-                            if tid:
-                                try:
-                                    agent.strike(store=weapon_store, quantity=1, target=tid, consent=False)
-                                    st[wvr_shots_key] = int(st.get(wvr_shots_key, 0)) + 1
-                                    st["last_shot_s"] = now_s
-                                    self.log(
-                                        f"{callsign} Fox-2 ({weapon_store}) via {tgt['kind']} at {tgt['range_m']:.0f}m (off={math.degrees(off_bore):.0f}deg)"
-                                    )
-                                except Exception:
-                                    pass
-            except Exception:
-                pass
-            return
-
-        # 6. BVR Tactical AI (target sorting -> supersonic lofted Fox-3 -> 48 deg F-pole crank -> bounded MAR notch -> recommit -> WVR)
-        if beh == "bvr_patrol":
-            try:
-                own = agent.ownship()
-                psi = float(own.euler_rad[2])
-                alt = float(own.altitude_msl_m)
-                r_idx = st.get("radar_payload")
-                is_ew = bool(params.get("jamming_support", False))
-
-                friendlies = _build_friendly_positions(agent, own, now_s, max_age_s=6.0)
-                bandits = []
-                incoming_missiles = []
-                if r_idx is not None and st.get("radar_ready"):
-                    for trk in agent.amti_tracks(r_idx):
-                        assert getattr(trk, "truth", 0) == 0, "Agent track leaked referee truth!"
-                        vx, vy, vz = float(trk.velocity_ned_ms[0]), float(trk.velocity_ned_ms[1]), float(trk.velocity_ned_ms[2])
-                        t_spd = math.sqrt(vx * vx + vy * vy + vz * vz)
-                        dn, de = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), float(trk.latitude_rad), float(trk.longitude_rad))
-                        rng_m = float(trk.range_m)
-                        brg = math.atan2(de, dn)
-                        if t_spd > 460.0:
-                            # Separate in-flight supersonic missiles from fighter bandits!
-                            closing = -(dn * vx + de * vy) / max(math.hypot(dn, de), 1.0)
-                            if closing > 200.0 and rng_m < 22000.0:
-                                incoming_missiles.append({"range_m": rng_m, "brg": brg})
-                            continue
-                        if t_spd < 65.0:
-                            # Ignore slow chaff/clutter returns
-                            continue
-                        if _is_near_friendly(float(trk.latitude_rad), float(trk.longitude_rad), float(trk.height_m), friendlies, 3000.0):
-                            continue
-                        bandits.append({
-                            "kind": "radar",
-                            "trk": trk,
-                            "range_m": rng_m,
-                            "brg": brg,
-                            "ata": _wrap_angle_rad(brg - psi),
-                            "alt_m": float(trk.height_m),
-                            "lat": float(trk.latitude_rad),
-                            "lon": float(trk.longitude_rad),
-                            "vel": (vx, vy, vz),
-                        })
-                for lt in agent.link_tracks():
-                    assert getattr(lt, "truth", 0) == 0, "Agent link track leaked referee truth!"
-                    if now_s - float(lt.received_s) > 8.0 or now_s - float(lt.time_s) > 6.5:
-                        continue
-                    vx, vy, vz = float(lt.velocity_ned_ms[0]), float(lt.velocity_ned_ms[1]), float(lt.velocity_ned_ms[2])
-                    l_spd = math.sqrt(vx * vx + vy * vy + vz * vz)
-                    if l_spd > 460.0 or l_spd < 65.0:
-                        continue
-                    dt_l = max(0.0, min(5.0, now_s - float(lt.time_s)))
-                    c_la = max(math.cos(float(lt.latitude_rad)), 1e-6)
-                    lla = float(lt.latitude_rad) + (vx * dt_l) / _EARTH_MEAN_R
-                    llo = float(lt.longitude_rad) + (vy * dt_l) / (_EARTH_MEAN_R * c_la)
-                    lalt = float(lt.height_m) - vz * dt_l
-                    if _is_near_friendly(lla, llo, lalt, friendlies, 3000.0):
-                        continue
-                    if any(math.hypot(*_ne_offset_m(b["lat"], b["lon"], lla, llo)) < 2500.0 for b in bandits):
-                        continue
-                    dn, de = _ne_offset_m(float(own.latitude_rad), float(own.longitude_rad), lla, llo)
-                    rng_m = math.sqrt(dn * dn + de * de + (lalt - alt) ** 2)
-                    brg = math.atan2(de, dn)
-                    bandits.append({
-                        "kind": "link",
-                        "lt": lt,
-                        "range_m": rng_m,
-                        "brg": brg,
-                        "ata": _wrap_angle_rad(brg - psi),
-                        "alt_m": lalt,
-                        "lat": lla,
-                        "lon": llo,
-                        "vel": (vx, vy, vz),
-                    })
-
-                rwr_spike = False
-                rwr_seeker = False
-                threat_brg: float | None = None
-                for e_idx in st.get("esm_payloads", ()):
-                    for c in agent.contacts(e_idx):
-                        assert getattr(c, "truth", 0) == 0, "Agent ESM contact leaked referee truth!"
-                        if c.mode == EmitterMode.SEEKER:
-                            rwr_seeker = True
-                            rwr_spike = True
-                            threat_brg = _wrap_angle_rad(psi + float(c.azimuth_rad))
-                        elif c.warning or c.mode in (EmitterMode.LOCK, EmitterMode.ILLUMINATION):
-                            rwr_spike = True
-                            if threat_brg is None:
-                                threat_brg = _wrap_angle_rad(psi + float(c.azimuth_rad))
-
-                if is_ew:
-                    # Real Stand-Off Jamming (SOJ) North-South racetrack orbit ~48 km behind the front line
-                    anchor_lat = math.radians(float(params.get("orbit_lat_deg", meta["initial_latitude_deg"])))
-                    anchor_lon = math.radians(float(params.get("orbit_lon_deg", meta["initial_longitude_deg"])))
-                    dn_a, de_a = _ne_offset_m(anchor_lat, anchor_lon, float(own.latitude_rad), float(own.longitude_rad))
-                    leg_dir = float(st.get("ew_leg_dir", 1.0))
-                    if dn_a > 9000.0:
-                        leg_dir = -1.0
-                    elif dn_a < -9000.0:
-                        leg_dir = 1.0
-                    st["ew_leg_dir"] = leg_dir
-                    # Gentle east/west corridor correction to hold anchor_lon while orbiting N-S
-                    tgt_n = leg_dir * 12000.0 - dn_a
-                    tgt_e = -de_a
-                    orb_hdg = math.atan2(tgt_e, tgt_n)
-                    agent.submit_hsa(
-                        heading_rad=_wrap_angle_rad(orb_hdg),
-                        speed=float(params.get("patrol_speed_ms", 255.0)),
-                        speed_reference=SpeedReference.TRUE_AIRSPEED,
-                        altitude_m=float(params.get("patrol_altitude_m", 9800.0)),
-                        altitude_reference=AltitudeReference.MSL,
-                    )
-                    if (rwr_seeker or incoming_missiles) and (now_s - float(st.get("last_cm_s", -99.0))) >= 1.8:
-                        if self._safe_dispense(agent, "chaff", allow_fallback=True) is not None:
-                            st["last_cm_s"] = now_s
-                            st["cm_dispensed"] = int(st.get("cm_dispensed", 0)) + 1
-                    return
-
-                bandits.sort(key=lambda b: b["range_m"])
-                nearest = bandits[0] if bandits else None
-
-                # Transition cleanly into 3-D WVR dogfight if any fresh fighter bandit closes inside 10.5 km!
-                if nearest is not None and nearest["range_m"] < 10500.0 and (
-                    nearest["kind"] == "radar" or nearest["range_m"] < 8000.0
-                ):
-                    st["wvr_engaged"] = True
-                    st["merged"] = nearest["range_m"] < 2500.0
-                    st["acm_radar_set"] = False
-                    self.log(f"{callsign} transitioning BVR -> WVR ACM at {nearest['range_m']/1000.0:.1f}km")
-                    return
-
-                # Target sorting across flight pairs: Lead (-1) takes Northern/nearest, Wingman (-2) takes Southern/2nd
-                sorted_lat = sorted(bandits, key=lambda b: b["lat"], reverse=True)
-                if len(sorted_lat) >= 2 and callsign.endswith("-2"):
-                    assigned = sorted_lat[-1]
-                elif sorted_lat:
-                    assigned = sorted_lat[0]
-                else:
-                    assigned = None
-
-                mar_m = float(params.get("mar_range_m", 24000.0))
-                crank_mag_rad = math.radians(max(38.0, min(56.0, abs(float(params.get("crank_deg", 48.0))))))
-                crank_sign = float(st.get("crank_sign", 1.0))
-
-                # Bounded tactical state machine: commit -> crank (post-launch) -> smart defensive notch -> recommit!
-                phase = str(st.get("bvr_phase", "commit"))
-                notch_cd_until = float(st.get("notch_cooldown_until", 0.0))
-                missile_threat = rwr_seeker or bool(incoming_missiles)
-                if missile_threat and now_s >= notch_cd_until:
-                    if phase != "notch":
-                        st["bvr_phase"] = "notch"
-                        st["bvr_phase_until"] = now_s + 9.5
-                        st["notch_cooldown_until"] = now_s + 22.0
-                        st["notch_count"] = int(st.get("notch_count", 0)) + 1
-                        phase = "notch"
-                        self.log(f"{callsign} defensive notch + chaff against incoming Fox-3")
-                elif phase == "crank" and nearest is not None and nearest["range_m"] < mar_m and now_s >= notch_cd_until and st["shots"] >= 2:
-                    st["bvr_phase"] = "notch"
-                    st["bvr_phase_until"] = now_s + 8.5
-                    st["notch_cooldown_until"] = now_s + 22.0
-                    phase = "notch"
-                elif phase in ("crank", "notch") and now_s >= float(st.get("bvr_phase_until", 0.0)):
-                    st["bvr_phase"] = "commit"
-                    phase = "commit"
-
-                if phase == "notch":
-                    base_brg = (
-                        incoming_missiles[0]["brg"] if incoming_missiles
-                        else (threat_brg if threat_brg is not None else (
-                            nearest["brg"] if nearest is not None
-                            else math.radians(float(params.get("patrol_heading_deg", meta["initial_heading_deg"])))
-                        ))
-                    )
-                    notch_hdg = _wrap_angle_rad(base_brg + crank_sign * math.radians(98.0))
-                    notch_alt = max(6800.0, alt - 1400.0)
-                    agent.submit_hsa(
-                        heading_rad=notch_hdg,
-                        speed=350.0,
-                        speed_reference=SpeedReference.TRUE_AIRSPEED,
-                        altitude_m=notch_alt,
-                        altitude_reference=AltitudeReference.MSL,
-                    )
-                    if (now_s - float(st.get("last_cm_s", -99.0))) >= 2.2:
-                        if self._safe_dispense(agent, "chaff", allow_fallback=True) is not None:
-                            st["last_cm_s"] = now_s
-                            st["cm_dispensed"] = int(st.get("cm_dispensed", 0)) + 1
-                elif phase == "crank" and assigned is not None:
-                    crank_hdg = _wrap_angle_rad(assigned["brg"] + crank_sign * crank_mag_rad)
-                    crank_alt = max(10200.0, min(13200.0, assigned["alt_m"] + 500.0))
-                    agent.submit_hsa(
-                        heading_rad=crank_hdg,
-                        speed=345.0,
-                        speed_reference=SpeedReference.TRUE_AIRSPEED,
-                        altitude_m=crank_alt,
-                        altitude_reference=AltitudeReference.MSL,
-                    )
-                    des_az = max(-math.radians(50.0), min(math.radians(50.0), assigned["ata"]))
-                    if r_idx is not None and st.get("radar_ready") and abs(des_az - float(st.get("last_radar_az", 0.0))) > math.radians(10.0):
-                        agent.amti_search(
-                            r_idx,
-                            AmtiMode.TRACK_WHILE_SCAN,
-                            azimuth_centre_rad=des_az,
-                            azimuth_half_width_rad=math.radians(38.0),
-                            bars=4,
-                            range_scale_m=150000.0,
-                        )
-                        st["last_radar_az"] = des_az
-                elif assigned is not None:
-                    # Commit hot supersonic with altitude advantage (and brief climb loft just prior to Fox-3 launch)
-                    des_alt = max(10800.0, min(13600.0, assigned["alt_m"] + 750.0))
-                    agent.submit_hsa(
-                        heading_rad=_wrap_angle_rad(assigned["brg"]),
-                        speed=355.0,
-                        speed_reference=SpeedReference.TRUE_AIRSPEED,
-                        altitude_m=des_alt,
-                        altitude_reference=AltitudeReference.MSL,
-                    )
-                    if r_idx is not None and st.get("radar_ready") and abs(float(st.get("last_radar_az", 0.0))) > math.radians(10.0):
-                        agent.amti_search(
-                            r_idx,
-                            AmtiMode.TRACK_WHILE_SCAN,
-                            azimuth_centre_rad=0.0,
-                            azimuth_half_width_rad=math.radians(42.0),
-                            bars=4,
-                            range_scale_m=150000.0,
-                        )
-                        st["last_radar_az"] = 0.0
-
-                # Realistic Fox-3 R_pi & NEZ launch discipline (opening shot <= 48 km, follow-up NEZ <= 34 km!)
-                engage_range = float(params.get("engage_range_m", 48000.0))
-                weapon_store = str(params.get("weapon_store", "") or "")
-                max_shots = int(params.get("max_shots", 4))
-                shot_interval_s = float(params.get("shot_interval_s", 14.0))
-                eff_max_range = engage_range if st["shots"] == 0 else min(engage_range, 36000.0)
-                if (
-                    engage_range > 0.0
-                    and weapon_store
-                    and assigned is not None
-                    and phase != "notch"
-                    and st["shots"] < max_shots
-                    and (now_s - float(st.get("last_shot_s", -99.0))) >= shot_interval_s
-                ):
-                    if 9000.0 < assigned["range_m"] <= eff_max_range and abs(assigned["ata"]) <= math.radians(42.0):
-                        st_idx = st.get("stores_payload")
-                        if st_idx is not None and agent.payloads[st_idx].state == PayloadState.OPERATE:
-                            tid = (
-                                agent.designate(r_idx, assigned["trk"].id)
-                                if assigned["kind"] == "radar" and r_idx is not None
-                                else agent.designate_link(assigned["lt"].source, assigned["lt"].payload, assigned["lt"].track)
-                            )
-                            if tid:
-                                agent.strike(store=weapon_store, quantity=1, target=tid, consent=False)
-                                st["shots"] += 1
-                                st["last_shot_s"] = now_s
-                                st["bvr_phase"] = "crank"
-                                st["bvr_phase_until"] = now_s + 11.0
-                                st["crank_sign"] = -crank_sign
-                                st["crank_count"] = int(st.get("crank_count", 0)) + 1
-                                self.log(
-                                    f"{callsign} Fox-3 ({weapon_store}) via {assigned['kind']} at {assigned['range_m']/1000.0:.1f}km"
-                                )
-            except Exception:
-                pass
 
     # ------------------------------------------------------------------
     # Stepping, live carrier export, and interactive commands
     # ------------------------------------------------------------------
     def step(self, steps: int = 1) -> dict[str, Any]:
-        """Advance native physics by `steps` world ticks, invoking behaviors & `on_step(sim, t, dt)`."""
+        """Advance native physics by `steps` world ticks, invoking scenario `on_step(sim, t, dt)`."""
         if not self._started or self._world is None:
             raise RuntimeError("LiveSimulation is not started")
 
+        sub_max = max(1, int(self.control_substeps))
         remaining = max(1, int(steps))
         while remaining > 0 and not self._stop_requested:
-            now_s = float(self._world.time)
-            live_ids = set(self._referee.vehicles()) if self._referee is not None else None
-            for cat in self._pending_catapults:
-                if not cat["fired"] and now_s >= cat["fire_delay_s"]:
-                    if live_ids is None or cat["vehicle_id"] in live_ids:
-                        try:
-                            self._world.fire_carrier_catapult(cat["vehicle_id"])
-                        except Exception:
-                            pass
-                    cat["fired"] = True
-
-            high_rate = False
-            for cs, ag in self._agents.items():
-                if live_ids is not None and self._vehicle_ids.get(cs) not in live_ids:
-                    continue
-                beh_name = self._agent_meta[cs]["behavior"]
-                st_cur = self._behavior_state.get(cs) or {}
-                if (
-                    beh_name in ("runway_landing", "runway_takeoff")
-                    or st_cur.get("cat_hold_mode")
-                    or st_cur.get("stobar_actuator_mode")
-                ):
-                    high_rate = True
-                self._step_behavior(cs, ag, now_s)
-
-            sub_max = 2 if high_rate else 4
+            t_before = float(self._world.time)
             batch = min(sub_max, remaining)
-            t_before = now_s
             self._world.step(batch)
             t_after = float(self._world.time)
             dt_step = max(0.0, t_after - t_before)
@@ -3635,11 +2126,6 @@ class LiveSimulation:
         elif action == "submit_behavior" and entity and entity in self._agent_meta:
             beh = str(params.pop("behavior", "hsa"))
             self.submit_behavior(entity, beh, **params)
-            handled_builtin = True
-        elif action == "breakaway" and entity and entity in self._behavior_state:
-            self._behavior_state[entity]["refuel_phase"] = "disconnect"
-            self._behavior_state[entity]["int_along"] = 0.0
-            self.log(f"breakaway commanded for {entity}")
             handled_builtin = True
         elif action == "stop":
             self.stop("stopped_by_command")

@@ -18,14 +18,11 @@ def deploy_tankers(sim, params):
         pitch_deg=0.4,
         airspeed_ms=float(boom["speed_ms"]),
         fuel_fraction=0.90,
-        behavior="tanker_orbit",
+        behavior="hsa",
         behavior_params={
-            "role": "tanker",
-            "refuel_method": "boom",
-            "track_heading_deg": hdg,
-            "orbit_altitude_m": float(boom["altitude_m"]),
-            "orbit_speed_ms": float(boom["speed_ms"]),
-            "boom_ready": True,
+            "heading_deg": hdg,
+            "altitude_m": float(boom["altitude_m"]),
+            "speed_ms": float(boom["speed_ms"]),
         },
     )
     texaco = sim.add_aircraft(
@@ -38,14 +35,11 @@ def deploy_tankers(sim, params):
         heading_deg=hdg,
         airspeed_ms=float(drogue["speed_ms"]),
         fuel_fraction=0.92,
-        behavior="tanker_orbit",
+        behavior="hsa",
         behavior_params={
-            "role": "tanker",
-            "refuel_method": "drogue",
-            "track_heading_deg": hdg,
-            "orbit_altitude_m": float(drogue["altitude_m"]),
-            "orbit_speed_ms": float(drogue["speed_ms"]),
-            "boom_ready": True,
+            "heading_deg": hdg,
+            "altitude_m": float(drogue["altitude_m"]),
+            "speed_ms": float(drogue["speed_ms"]),
         },
     )
     return {

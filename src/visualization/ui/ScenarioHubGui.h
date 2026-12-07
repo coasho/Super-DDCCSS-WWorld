@@ -509,6 +509,9 @@ private:
     mutable std::vector<CarrierRosterRow> carrierRoster_;
     mutable std::vector<RefuelTelemetryRow> refuelTelemetry_;
     EnvTerrainSnapshot envTelemetry_{};
+    mutable std::deque<std::pair<float, float>> envTerrainHistory_;
+    mutable double envTerrainLastSampleS_ = -1.0;
+    mutable std::string envTerrainLastCallsign_;
     mutable std::deque<RuntimeLogEntry> runtimeLog_;
     mutable bool runtimeLogAutoScroll_ = true;
     const AvionicsMfdGui* avionicsProvider_ = nullptr;

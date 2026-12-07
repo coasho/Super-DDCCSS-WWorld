@@ -1528,23 +1528,8 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                     tip += tVel * dtLag;
                 }
             }
-            // When physically latched in Contact in native physics, resolve the exact live interpolated
-            // receiver receptacle/probe position so zero IPC timestamp lag appears at the mating joint.
-            if (isContact && rf.receiverSlot < states.size() && rf.receiverSlot < alive.size() &&
-                alive[rf.receiverSlot] && rf.receiverSlot < vehicleTypes_.size()) {
-                vsg::dvec3 recPortBody;
-                const bool havePort = isDrogue
-                                          ? lookupProbeTipBodyM(vehicleTypes_[rf.receiverSlot], recPortBody)
-                                          : lookupBoomReceptacleBodyM(vehicleTypes_[rf.receiverSlot], recPortBody);
-                if (havePort) {
-                    const sim::VehicleState& rs = states[rf.receiverSlot];
-                    const vsg::dvec3 recOrig(rs.positionEcef[0], rs.positionEcef[1], rs.positionEcef[2]);
-                    const vsg::dvec3 liveRecPort = recOrig + bodyToEcef(rs, recPortBody);
-                    if (vsg::length(liveRecPort - tip) < 2.2) {
-                        tip = liveRecPort;
-                    }
-                }
-            }
+            // Render the boom nozzle and drogue basket at their exact simulated physical tip coordinates
+            // (zero visual snapping or warping onto the receiver port).
         }
         const vsg::dvec3 spanVec = tip - pivot;
         const double len = vsg::length(spanVec);

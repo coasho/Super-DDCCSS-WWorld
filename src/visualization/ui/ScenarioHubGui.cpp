@@ -5599,7 +5599,8 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     const float cardHdrH = std::round(27.0f * s);
                     const float hSplitH = std::max(7.0f, std::round(7.0f * s));
 
-                    // Inline helpers for the 3 domain-native live widgets: CarrierDeck, AerialRefuel, EnvTerrain
+                    // Inline helpers for the 3 domain-native live glass-cockpit vector widgets:
+                    // CarrierDeck, AerialRefuel, EnvTerrain
                     auto drawCarrierDeckWidget = [&]() {
                         if (carrierRoster_.empty()) {
                             ImGui::TextDisabled("当前场景无航母实体");
@@ -5614,10 +5615,10 @@ void ScenarioHubGui::recordPlan2Shell() const {
                         }
                         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colAccentTeal), "%s", car->name.c_str());
                         ImGui::SameLine();
-                        ImGui::TextDisabled("(%s · %.0f t)", car->classLabelZh.c_str(), car->displacementTonnes);
+                        ImGui::TextDisabled("%.1fkt", car->speedMs * 1.943844);
                         ImGui::SameLine();
                         const bool followingThis = (selCarId == car->id && selCarId != 0u);
-                        if (ImGui::SmallButton(followingThis ? "取消跟随##car_fol" : "相机跟随##car_fol")) {
+                        if (ImGui::SmallButton(followingThis ? "取消跟随##car_fol" : "跟随##car_fol")) {
                             if (followingThis) {
                                 controls_->selectedCarrierId.store(0u, std::memory_order_relaxed);
                             } else {
@@ -5625,41 +5626,175 @@ void ScenarioHubGui::recordPlan2Shell() const {
                                 controls_->focusJumpRequested.store(true, std::memory_order_relaxed);
                             }
                         }
-                        ImGui::Separator();
-                        if (ImGui::BeginTable("##w_car_dyn", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerH)) {
-                            auto row2 = [](const char* k1, const char* v1, const char* k2, const char* v2) {
-                                ImGui::TableNextRow();
-                                ImGui::TableSetColumnIndex(0);
-                                ImGui::TextDisabled("%s", k1); ImGui::SameLine(); ImGui::TextUnformatted(v1);
-                                ImGui::TableSetColumnIndex(1);
-                                ImGui::TextDisabled("%s", k2); ImGui::SameLine(); ImGui::TextUnformatted(v2);
-                            };
-                            char b1[48], b2[48], b3[48], b4[48];
-                            std::snprintf(b1, sizeof b1, "%.1f kt (%.1f m/s)", car->speedMs * 1.943844, car->speedMs);
-                            std::snprintf(b2, sizeof b2, "%03.0f° (舵 %+.1f°)", std::fmod(car->headingDeg + 360.0, 360.0), car->rudderDeg);
-                            row2("航速:", b1, "航向:", b2);
 
-                            std::snprintf(b1, sizeof b1, "%.0f%%", car->shaftPowerFrac * 100.0);
-                            std::snprintf(b2, sizeof b2, "%+.2f°/s · 倾 %+.1f°", car->yawRateDegS, car->turnHeelDeg);
-                            row2("轴功率:", b1, "转弯:", b2);
+                        const ImVec2 avail = ImGui::GetContentRegionAvail();
+                        const float totalW = std::max(140.0f, avail.x);
+                        const float totalH = std::max(118.0f * s, avail.y - 2.0f * s);
+                        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+                        const ImVec2 p1(p0.x + totalW, p0.y + totalH);
+                        ImGui::InvisibleButton("##w_car_glass", ImVec2(totalW, totalH));
+                        ImDrawList* wdl = ImGui::GetWindowDrawList();
+                        const float txtH = ImGui::GetTextLineHeight();
+                        constexpr float kPiF = 3.14159265f;
 
-                            std::snprintf(b1, sizeof b1, "%+.1f° / %+.1f°", car->rollDeg, car->pitchDeg);
-                            std::snprintf(b2, sizeof b2, "%+.2f m (Hs %.1fm)", car->heaveM, car->significantWaveHeightM);
-                            row2("摇摆:", b1, "升沉:", b2);
+                        // Left (~58%): Top-Down Dynamic Carrier Flight Deck Schematic + Arresting Wires + WOD Vector
+                        const float leftW = std::clamp(totalW * 0.58f, 118.0f * s, totalW - 96.0f * s);
+                        const ImVec2 d0 = p0;
+                        const ImVec2 d1(p0.x + leftW, p1.y);
+                        wdl->AddRectFilled(d0, d1, IM_COL32(8, 14, 24, 255), 5.0f * s);
+                        wdl->AddRect(d0, d1, colDivider, 5.0f * s, ImDrawFlags_None, 1.0f);
 
-                            std::snprintf(b3, sizeof b3, "顶风 %.1f kt · 侧 %+.1f kt", car->wodHeadMs * 1.943844, car->wodCrossMs * 1.943844);
-                            std::snprintf(b4, sizeof b4, "%d 级 · 风 %.0fkt/%03.0f°", car->seaState, car->windSpeedMs * 1.943844, car->windFromDeg);
-                            row2("甲板风:", b3, "海况:", b4);
-                            ImGui::EndTable();
+                        // Subtle sea-wave horizontal background lines
+                        for (int wi = 1; wi <= 4; ++wi) {
+                            const float wy = d0.y + (d1.y - d0.y) * (static_cast<float>(wi) / 5.0f);
+                            wdl->AddLine(ImVec2(d0.x + 4.0f * s, wy), ImVec2(d1.x - 4.0f * s, wy), IM_COL32(22, 42, 66, 90), 1.0f);
                         }
-                        ImGui::Separator();
-                        ImGui::TextColored(car->foulDeck ? ImGui::ColorConvertU32ToFloat4(colAmber) : ImGui::ColorConvertU32ToFloat4(colEmerald),
-                                           "甲板: %s", car->foulDeck ? "占用 (FOUL DECK)" : "清空 (CLEAR DECK)");
-                        ImGui::SameLine();
-                        ImGui::TextDisabled("· %s %d/%d · 阻拦索 %d/%d",
-                                            car->isStobar ? "滑跃" : "弹射",
-                                            car->activeCatapultCount, car->totalCatapultCount,
-                                            car->engagedWireCount, car->totalWireCount);
+
+                        const ImVec2 dc((d0.x + d1.x) * 0.50f, (d0.y + d1.y) * 0.52f);
+                        const float deckL = std::min((d1.y - d0.y) * 0.80f, (d1.x - d0.x) * 1.45f);
+                        const float deckW = std::min((d1.x - d0.x) * 0.36f, deckL * 0.30f);
+                        const float bowY = dc.y - deckL * 0.50f;
+                        const float sternY = dc.y + deckL * 0.50f;
+
+                        // Authentic carrier hull/flight deck polygon (port angled sponson + starboard waist)
+                        const ImVec2 deckPoly[8] = {
+                            {dc.x - deckW * 0.42f, bowY},
+                            {dc.x + deckW * 0.42f, bowY},
+                            {dc.x + deckW * 0.68f, bowY + deckL * 0.30f},
+                            {dc.x + deckW * 0.66f, sternY - deckL * 0.14f},
+                            {dc.x + deckW * 0.44f, sternY},
+                            {dc.x - deckW * 0.48f, sternY},
+                            {dc.x - deckW * 0.92f, bowY + deckL * 0.56f},
+                            {dc.x - deckW * 0.80f, bowY + deckL * 0.24f},
+                        };
+                        wdl->AddConvexPolyFilled(deckPoly, 8, IM_COL32(36, 46, 58, 245));
+                        wdl->AddPolyline(deckPoly, 8, IM_COL32(128, 152, 178, 220), ImDrawFlags_Closed, 1.3f * s);
+
+                        // Starboard Island superstructure + Foul/Clear Deck status beacon
+                        const ImVec2 isl0(dc.x + deckW * 0.44f, bowY + deckL * 0.52f);
+                        const ImVec2 isl1(dc.x + deckW * 0.72f, bowY + deckL * 0.72f);
+                        wdl->AddRectFilled(isl0, isl1, IM_COL32(64, 78, 96, 250), 2.0f * s);
+                        wdl->AddCircleFilled(ImVec2(isl1.x + 5.0f * s, (isl0.y + isl1.y) * 0.5f), 3.6f * s,
+                                            car->foulDeck ? colAmber : colEmerald, 12);
+
+                        // Angled landing strip centerline (port canted)
+                        const ImVec2 angA(dc.x + deckW * 0.04f, sternY - 2.0f * s);
+                        const ImVec2 angB(dc.x - deckW * 0.64f, bowY + deckL * 0.28f);
+                        wdl->AddLine(angA, angB, IM_COL32(238, 242, 248, 165), 1.3f * s);
+
+                        // Arresting wires (3 or 4 wires across angled landing zone)
+                        const int nWires = std::clamp(car->totalWireCount, 3, 4);
+                        for (int wi = 0; wi < nWires; ++wi) {
+                            const float tW = 0.14f + static_cast<float>(wi) * 0.095f;
+                            const float wx = angA.x + (angB.x - angA.x) * tW;
+                            const float wy = angA.y + (angB.y - angA.y) * tW;
+                            const bool engaged = (car->engagedWireCount > 0 && wi == std::min(1, nWires - 1));
+                            const ImVec2 wL(wx - deckW * 0.36f, wy - deckW * 0.06f);
+                            const ImVec2 wR(wx + deckW * 0.34f, wy + deckW * 0.06f);
+                            if (engaged) {
+                                // Live V-deflection chevron showing arrested hook pull!
+                                const ImVec2 apex(wx - deckW * 0.12f, wy - deckL * 0.13f);
+                                wdl->AddLine(wL, apex, colAmber, 2.2f * s);
+                                wdl->AddLine(wR, apex, colAmber, 2.2f * s);
+                                wdl->AddCircleFilled(apex, 3.0f * s, colEmerald, 10);
+                            } else {
+                                wdl->AddLine(wL, wR, IM_COL32(180, 198, 218, 200), 1.2f * s);
+                            }
+                        }
+
+                        // Bow Launch Tracks: STOBAR Ski-Jump chevrons OR CATOBAR Catapult slots
+                        if (car->isStobar) {
+                            for (int si = 0; si < 3; ++si) {
+                                const float sy = bowY + (0.06f + static_cast<float>(si) * 0.055f) * deckL;
+                                wdl->AddLine(ImVec2(dc.x - deckW * 0.34f, sy + 4.0f * s), ImVec2(dc.x, sy), colAccentSky, 1.4f * s);
+                                wdl->AddLine(ImVec2(dc.x + deckW * 0.34f, sy + 4.0f * s), ImVec2(dc.x, sy), colAccentSky, 1.4f * s);
+                            }
+                        } else {
+                            const int nCat = std::clamp(car->totalCatapultCount, 2, 4);
+                            for (int ci = 0; ci < nCat; ++ci) {
+                                const bool firing = (ci < car->activeCatapultCount);
+                                const ImU32 cCol = firing ? colAccentSky : IM_COL32(148, 172, 198, 155);
+                                const float cx = (ci < 2) ? (dc.x + (ci == 0 ? -0.18f : 0.18f) * deckW)
+                                                          : (dc.x - (0.30f + 0.20f * static_cast<float>(ci - 2)) * deckW);
+                                const float cy0 = (ci < 2) ? (bowY + deckL * 0.36f) : (bowY + deckL * 0.62f);
+                                const float cy1 = (ci < 2) ? (bowY + deckL * 0.04f) : (bowY + deckL * 0.30f);
+                                wdl->AddLine(ImVec2(cx, cy0), ImVec2(cx, cy1), cCol, firing ? 2.4f * s : 1.4f * s);
+                                if (firing) wdl->AddCircleFilled(ImVec2(cx, cy1 + 4.0f * s), 3.0f * s, colAccentSky, 10);
+                            }
+                        }
+
+                        // Live WOD (Wind-Over-Deck) Vector Arrow at top-left of deck canvas
+                        const double wodKt = std::hypot(car->wodHeadMs, car->wodCrossMs) * 1.943844;
+                        const float wodAng = static_cast<float>(std::atan2(-car->wodCrossMs, std::max(car->wodHeadMs, 0.1)));
+                        const ImVec2 wCen(d0.x + 22.0f * s, d0.y + 22.0f * s);
+                        const float wLen = 13.0f * s;
+                        const ImVec2 wTail(wCen.x - std::sin(wodAng) * wLen * 0.6f, wCen.y - std::cos(wodAng) * wLen * 0.6f);
+                        const ImVec2 wTip(wCen.x + std::sin(wodAng) * wLen * 0.7f, wCen.y + std::cos(wodAng) * wLen * 0.7f);
+                        wdl->AddCircle(wCen, 14.0f * s, IM_COL32(38, 62, 88, 175), 20, 1.0f);
+                        wdl->AddLine(wTail, wTip, colAccentSky, 2.0f * s);
+                        wdl->AddCircleFilled(wTip, 2.6f * s, colAccentSky, 8);
+                        char wodTxt[24];
+                        std::snprintf(wodTxt, sizeof wodTxt, "WOD %.0fkt", wodKt);
+                        wdl->AddText(ImVec2(d0.x + 5.0f * s, d1.y - txtH - 2.0f * s), colAccentSky, wodTxt);
+                        const char* deckTag = car->foulDeck ? "FOUL" : "CLEAR";
+                        const ImVec2 dsz = ImGui::CalcTextSize(deckTag);
+                        wdl->AddText(ImVec2(d1.x - dsz.x - 5.0f * s, d1.y - txtH - 2.0f * s),
+                                    car->foulDeck ? colAmber : colEmerald, deckTag);
+
+                        // Right (~42%): Ship Roll/Pitch Clinometer Horizon + Wave Heave + Shaft/Rudder Bars
+                        const ImVec2 r0(d1.x + 5.0f * s, p0.y);
+                        const ImVec2 r1 = p1;
+                        wdl->AddRectFilled(r0, r1, IM_COL32(9, 13, 20, 255), 5.0f * s);
+                        wdl->AddRect(r0, r1, colDivider, 5.0f * s, ImDrawFlags_None, 1.0f);
+
+                        const float rw = r1.x - r0.x;
+                        const float rh = r1.y - r0.y;
+                        const float cRad = std::clamp(std::min(rw * 0.32f, rh * 0.30f), 16.0f * s, 32.0f * s);
+                        const ImVec2 hc(r0.x + rw * 0.42f, r0.y + cRad + 8.0f * s);
+                        wdl->AddCircleFilled(hc, cRad, IM_COL32(12, 22, 36, 255), 24);
+                        // Tilted sea horizon line representing live ship Roll & Pitch
+                        const float rollR = static_cast<float>(car->rollDeg * kPiF / 180.0);
+                        const float pitchOff = static_cast<float>(std::clamp(car->pitchDeg / 6.0, -0.75, 0.75)) * cRad;
+                        const float cosR = std::cos(rollR), sinR = std::sin(rollR);
+                        wdl->AddLine(ImVec2(hc.x - cosR * cRad * 0.90f, hc.y + pitchOff - sinR * cRad * 0.90f),
+                                    ImVec2(hc.x + cosR * cRad * 0.90f, hc.y + pitchOff + sinR * cRad * 0.90f),
+                                    colAccentTeal, 2.0f * s);
+                        // Fixed deck silhouette reticle at center
+                        wdl->AddLine(ImVec2(hc.x - cRad * 0.45f, hc.y), ImVec2(hc.x + cRad * 0.45f, hc.y), IM_COL32(236, 244, 252, 220), 1.4f * s);
+                        wdl->AddCircle(hc, cRad, (std::abs(car->rollDeg) > 3.0 || std::abs(car->pitchDeg) > 1.5) ? colAmber : colDivider, 24, 1.3f * s);
+
+                        // Vertical Wave Heave Bar right of clinometer
+                        const float hx0 = r1.x - 16.0f * s;
+                        const float hx1 = r1.x - 6.0f * s;
+                        const float hy0 = hc.y - cRad;
+                        const float hy1 = hc.y + cRad;
+                        const float hMid = (hy0 + hy1) * 0.5f;
+                        wdl->AddRectFilled(ImVec2(hx0, hy0), ImVec2(hx1, hy1), IM_COL32(18, 28, 42, 240), 2.5f * s);
+                        wdl->AddLine(ImVec2(hx0, hMid), ImVec2(hx1, hMid), IM_COL32(94, 118, 144, 210), 1.0f);
+                        const float hScale = static_cast<float>(std::max(car->significantWaveHeightM, 1.0));
+                        const float hFrac = static_cast<float>(std::clamp(car->heaveM / hScale, -1.0, 1.0));
+                        const float hyVal = hMid - hFrac * (cRad * 0.92f);
+                        wdl->AddRectFilled(ImVec2(hx0 + 1.0f, std::min(hMid, hyVal)), ImVec2(hx1 - 1.0f, std::max(hMid, hyVal)), colAccentSky, 1.5f * s);
+
+                        // Live numeric readouts + Shaft Power & Rudder bars at bottom of right box
+                        const float infoY = hc.y + cRad + 4.0f * s;
+                        char attBuf[32];
+                        std::snprintf(attBuf, sizeof attBuf, "倾%+.1f° 纵%+.1f°", car->rollDeg, car->pitchDeg);
+                        wdl->AddText(ImVec2(r0.x + 5.0f * s, infoY), IM_COL32(204, 220, 236, 245), attBuf);
+
+                        const float barY = std::min(r1.y - 16.0f * s, infoY + txtH + 4.0f * s);
+                        const float bx0 = r0.x + 6.0f * s, bx1 = r1.x - 6.0f * s;
+                        if (barY + 12.0f * s <= r1.y) {
+                            const float bw = std::max(20.0f, bx1 - bx0);
+                            wdl->AddRectFilled(ImVec2(bx0, barY), ImVec2(bx1, barY + 5.0f * s), IM_COL32(20, 30, 44, 240), 2.0f * s);
+                            wdl->AddRectFilled(ImVec2(bx0, barY), ImVec2(bx0 + bw * static_cast<float>(std::clamp(car->shaftPowerFrac, 0.0, 1.0)), barY + 5.0f * s), colEmerald, 2.0f * s);
+                            const float rudY = barY + 7.5f * s;
+                            const float rMid = (bx0 + bx1) * 0.5f;
+                            const float rudX = rMid + static_cast<float>(std::clamp(car->rudderDeg / 35.0, -1.0, 1.0)) * (bw * 0.48f);
+                            wdl->AddRectFilled(ImVec2(bx0, rudY), ImVec2(bx1, rudY + 4.5f * s), IM_COL32(20, 30, 44, 240), 2.0f * s);
+                            wdl->AddLine(ImVec2(rMid, rudY), ImVec2(rMid, rudY + 4.5f * s), IM_COL32(110, 130, 152, 200), 1.0f);
+                            wdl->AddRectFilled(ImVec2(std::min(rMid, rudX), rudY), ImVec2(std::max(rMid, rudX), rudY + 4.5f * s), colAmber, 1.5f * s);
+                        }
                     };
 
                     auto drawAerialRefuelWidget = [&]() {
@@ -5667,65 +5802,286 @@ void ScenarioHubGui::recordPlan2Shell() const {
                             ImGui::TextDisabled("当前场景无空中加油作业编队");
                             return;
                         }
-                        for (std::size_t ri = 0; ri < refuelTelemetry_.size(); ++ri) {
+                        const ImVec2 avail = ImGui::GetContentRegionAvail();
+                        const float totalW = std::max(140.0f, avail.x);
+                        const std::size_t nRigs = std::min<std::size_t>(refuelTelemetry_.size(), 2u);
+                        const float gapY = 5.0f * s;
+                        const float cardH = std::max(72.0f * s, (avail.y - gapY * static_cast<float>(nRigs - 1u) - 2.0f * s) / static_cast<float>(nRigs));
+                        const float txtH = ImGui::GetTextLineHeight();
+                        constexpr float kPiF = 3.14159265f;
+
+                        for (std::size_t ri = 0; ri < nRigs; ++ri) {
                             const auto& rf = refuelTelemetry_[ri];
-                            if (ri > 0u) ImGui::Separator();
-                            ImGui::Text("%s -> %s",
-                                        rf.tankerCallsign.empty() ? "加油机" : rf.tankerCallsign.c_str(),
-                                        rf.receiverCallsign.empty() ? "待受油" : rf.receiverCallsign.c_str());
-                            ImGui::SameLine();
+                            const ImVec2 c0 = ImGui::GetCursorScreenPos();
+                            const ImVec2 c1(c0.x + totalW, c0.y + cardH);
+                            char btnId[32];
+                            std::snprintf(btnId, sizeof btnId, "##w_rf_glass_%zu", ri);
+                            ImGui::InvisibleButton(btnId, ImVec2(totalW, cardH));
+                            ImDrawList* wdl = ImGui::GetWindowDrawList();
+
+                            wdl->AddRectFilled(c0, c1, IM_COL32(9, 13, 20, 255), 5.0f * s);
+                            wdl->AddRect(c0, c1, rf.inContact ? colEmerald : colDivider, 5.0f * s, ImDrawFlags_None, rf.inContact ? 1.4f : 1.0f);
+
+                            // Header line: Tanker -> Receiver (clipped cleanly before status badge!)
+                            const char* stBadge = rf.inContact ? (rf.isBoom ? "硬管输油" : "软管输油")
+                                                : (rf.deployed ? (rf.isBoom ? "硬管待接" : "锥套放出") : "收拢");
                             const ImU32 stCol = rf.inContact ? colEmerald : (rf.deployed ? colAmber : colTextMut);
-                            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(stCol), "[%s · %s]",
-                                               rf.isBoom ? "硬管" : "软管",
-                                               rf.inContact ? "对接输油" : (rf.deployed ? "已放出" : "收拢"));
-                            ImGui::TextDisabled("管长 %.1f/%.1f m · 偏角 %+.1f°/%+.1f° · 间距 %.0f m",
-                                                rf.lengthM, rf.maxLengthM, rf.azDeg, rf.elDeg, rf.separationM);
-                            if (rf.inContact || rf.transferredKg > 0.5) {
-                                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colAccentSky),
-                                                   "输油率 %.1f kg/s · 累计已加 %.0f kg",
-                                                   rf.flowRateKgS, rf.transferredKg);
+                            const ImVec2 bsz = ImGui::CalcTextSize(stBadge);
+                            const float badgeX = c1.x - 6.0f * s - bsz.x;
+                            wdl->AddText(ImVec2(badgeX, c0.y + 3.0f * s), stCol, stBadge);
+                            char hdr[80];
+                            std::snprintf(hdr, sizeof hdr, "%s -> %s",
+                                          rf.tankerCallsign.empty() ? "加油机" : rf.tankerCallsign.c_str(),
+                                          rf.receiverCallsign.empty() ? "待位" : rf.receiverCallsign.c_str());
+                            wdl->PushClipRect(c0, ImVec2(std::max(c0.x + 12.0f * s, badgeX - 5.0f * s), c0.y + txtH + 6.0f * s), true);
+                            wdl->AddText(ImVec2(c0.x + 6.0f * s, c0.y + 3.0f * s), IM_COL32(226, 236, 246, 250), hdr);
+                            wdl->PopClipRect();
+
+                            const float bodyY0 = c0.y + txtH + 6.0f * s;
+                            const float bodyY1 = c1.y - 4.0f * s;
+                            const float rfBodyH = std::max(36.0f * s, bodyY1 - bodyY0);
+
+                            // 1. Left (~24%): Illuminated Belly PDL (Pilot Director Lights: UP/DN + FWD/AFT)
+                            const float pdlW = std::clamp(totalW * 0.24f, 44.0f * s, 72.0f * s);
+                            const ImVec2 pd0(c0.x + 5.0f * s, bodyY0);
+                            const ImVec2 pd1(pd0.x + pdlW, bodyY1);
+                            wdl->AddRectFilled(pd0, pd1, IM_COL32(14, 20, 30, 245), 3.0f * s);
+                            const float lenFrac = static_cast<float>(std::clamp(rf.lengthM / std::max(rf.maxLengthM, 1.0), 0.0, 1.0));
+                            // Ideal boom/hose elevation ~ -28..-32 deg, length fraction ~ 0.65..0.75
+                            const float elErrNorm = static_cast<float>(std::clamp((rf.elDeg - (-30.0)) / 14.0, -1.0, 1.0));
+                            const float lenErrNorm = std::clamp((lenFrac - 0.70f) / 0.28f, -1.0f, 1.0f);
+                            const int upIdx = std::clamp(static_cast<int>(std::lround((1.0f - elErrNorm) * 2.0f)), 0, 4);
+                            const int fwIdx = std::clamp(static_cast<int>(std::lround((lenErrNorm + 1.0f) * 2.0f)), 0, 4);
+                            const float ledX0 = pd0.x + 6.0f * s, ledX1 = pd0.x + pdlW * 0.46f;
+                            const float ledX2 = pd0.x + pdlW * 0.54f, ledX3 = pd1.x - 6.0f * s;
+                            for (int li = 0; li < 5; ++li) {
+                                const float ly0 = pd0.y + 3.0f * s + static_cast<float>(li) * ((rfBodyH - 6.0f * s) / 5.0f);
+                                const float ly1 = ly0 + std::max(3.0f * s, (rfBodyH - 14.0f * s) / 5.0f);
+                                const bool activeU = rf.deployed && (li == upIdx);
+                                const bool activeF = rf.deployed && (li == fwIdx);
+                                const ImU32 uCol = (li == 2) ? colEmerald : (li == 0 || li == 4 ? colRose : colAmber);
+                                wdl->AddRectFilled(ImVec2(ledX0, ly0), ImVec2(ledX1, ly1), activeU ? uCol : IM_COL32(28, 38, 52, 180), 1.5f * s);
+                                wdl->AddRectFilled(ImVec2(ledX2, ly0), ImVec2(ledX3, ly1), activeF ? uCol : IM_COL32(28, 38, 52, 180), 1.5f * s);
                             }
+
+                            // 2. Center (~48%): Side-Profile Mechanical Refueling Envelope Box + Live Boom/Drogue Geometry
+                            const float flowW = std::clamp(totalW * 0.26f, 52.0f * s, 84.0f * s);
+                            const ImVec2 env0(pd1.x + 5.0f * s, bodyY0);
+                            const ImVec2 env1(c1.x - flowW - 10.0f * s, bodyY1);
+                            wdl->AddRectFilled(env0, env1, IM_COL32(10, 18, 28, 250), 3.0f * s);
+                            wdl->PushClipRect(env0, env1, true);
+                            const float ew = std::max(30.0f, env1.x - env0.x);
+                            const float eh = std::max(24.0f, env1.y - env0.y);
+                            // Tanker tail pivot at top-right (flying right -> receiver trails aft-left & below!)
+                            const ImVec2 piv(env1.x - 10.0f * s, env0.y + 8.0f * s);
+                            // Green safe contact envelope zone + amber outer margin
+                            const ImVec2 safe0(env0.x + ew * 0.14f, env0.y + eh * 0.34f);
+                            const ImVec2 safe1(env0.x + ew * 0.56f, env0.y + eh * 0.84f);
+                            wdl->AddRectFilled(safe0, safe1, IM_COL32(18, 72, 52, 95), 2.0f * s);
+                            wdl->AddRect(safe0, safe1, IM_COL32(52, 211, 153, 175), 2.0f * s, ImDrawFlags_None, 1.0f);
+
+                            // Live tip coordinates from actual lengthM & elDeg
+                            const float elRad = static_cast<float>(std::clamp(-rf.elDeg, 5.0, 55.0) * kPiF / 180.0);
+                            const float pxLen = std::max(10.0f * s, lenFrac * std::min(ew * 0.82f, eh * 1.35f));
+                            const ImVec2 tip(piv.x - std::cos(elRad) * pxLen, piv.y + std::sin(elRad) * pxLen);
+                            if (rf.deployed) {
+                                if (rf.isBoom) {
+                                    // Rigid telescoping flying boom + ruddervator V-tail tick
+                                    wdl->AddLine(piv, tip, rf.inContact ? colEmerald : colAccentSky, 2.4f * s);
+                                    const ImVec2 mid((piv.x + tip.x) * 0.55f, (piv.y + tip.y) * 0.55f);
+                                    wdl->AddLine(ImVec2(mid.x - 3.0f * s, mid.y - 4.0f * s), ImVec2(mid.x + 3.0f * s, mid.y + 4.0f * s), colAmber, 1.6f * s);
+                                } else {
+                                    // Smooth trailing drogue catenary curve + conical basket
+                                    const ImVec2 ctrl((piv.x + tip.x) * 0.5f, std::max(piv.y, tip.y) + eh * 0.14f);
+                                    wdl->AddBezierQuadratic(piv, ctrl, tip, rf.inContact ? colEmerald : IM_COL32(204, 218, 232, 235), 1.8f * s, 16);
+                                    wdl->AddTriangleFilled(tip, ImVec2(tip.x - 6.0f * s, tip.y - 4.0f * s), ImVec2(tip.x - 6.0f * s, tip.y + 4.0f * s),
+                                                          rf.inContact ? colEmerald : colAmber);
+                                }
+                                wdl->AddCircleFilled(tip, 2.8f * s, rf.inContact ? colEmerald : colAmber, 10);
+                                if (rf.inContact) {
+                                    wdl->AddCircle(tip, 6.2f * s, colEmerald, 14, 1.4f * s);
+                                }
+                            }
+                            wdl->AddCircleFilled(piv, 2.5f * s, IM_COL32(180, 200, 222, 230), 8);
+                            char geomBuf[40];
+                            std::snprintf(geomBuf, sizeof geomBuf, "%.1fm · %+.0f°", rf.lengthM, rf.elDeg);
+                            wdl->AddText(ImVec2(env0.x + 4.0f * s, env0.y + 2.0f * s), IM_COL32(148, 176, 204, 230), geomBuf);
+                            wdl->PopClipRect();
+
+                            // 3. Right (~26%): Circular Fuel Flowmeter Ring + Cumulative Transferred kg
+                            const ImVec2 fl0(env1.x + 5.0f * s, bodyY0);
+                            const ImVec2 fl1(c1.x - 5.0f * s, bodyY1);
+                            wdl->AddRectFilled(fl0, fl1, IM_COL32(12, 18, 28, 245), 3.0f * s);
+                            const float fRad = std::clamp(std::min((fl1.x - fl0.x) * 0.36f, (fl1.y - fl0.y) * 0.34f), 11.0f * s, 22.0f * s);
+                            const ImVec2 fc((fl0.x + fl1.x) * 0.5f, fl0.y + fRad + 5.0f * s);
+                            const float fFrac = static_cast<float>(std::clamp(rf.flowRateKgS / (rf.isBoom ? 45.0 : 22.0), 0.0, 1.0));
+                            wdl->AddCircle(fc, fRad, IM_COL32(28, 42, 58, 230), 20, 3.2f * s);
+                            if (fFrac > 0.01f) {
+                                wdl->PathClear();
+                                wdl->PathArcTo(fc, fRad, -kPiF * 0.5f, -kPiF * 0.5f + 2.0f * kPiF * fFrac, 24);
+                                wdl->PathStroke(colEmerald, ImDrawFlags_None, 3.4f * s);
+                            }
+                            char fVal[16];
+                            std::snprintf(fVal, sizeof fVal, "%.0f", rf.flowRateKgS);
+                            const ImVec2 fvsz = ImGui::CalcTextSize(fVal);
+                            wdl->AddText(ImVec2(fc.x - fvsz.x * 0.5f, fc.y - fvsz.y * 0.5f),
+                                        rf.inContact ? colEmerald : IM_COL32(180, 198, 218, 230), fVal);
+                            char xferBuf[24];
+                            std::snprintf(xferBuf, sizeof xferBuf, "%.0fkg", rf.transferredKg);
+                            const ImVec2 xsz = ImGui::CalcTextSize(xferBuf);
+                            wdl->AddText(ImVec2(fc.x - xsz.x * 0.5f, fl1.y - txtH - 1.0f * s), colAccentSky, xferBuf);
+
+                            if (ri + 1u < nRigs) ImGui::Dummy(ImVec2(0.0f, gapY));
                         }
                     };
 
                     auto drawEnvTerrainWidget = [&]() {
                         const auto& e = envTelemetry_;
-                        if (ImGui::BeginTable("##w_env_tbl", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerH)) {
-                            auto r2 = [](const char* k1, const char* v1, const char* k2, const char* v2) {
-                                ImGui::TableNextRow();
-                                ImGui::TableSetColumnIndex(0);
-                                ImGui::TextDisabled("%s", k1); ImGui::SameLine(); ImGui::TextUnformatted(v1);
-                                ImGui::TableSetColumnIndex(1);
-                                ImGui::TextDisabled("%s", k2); ImGui::SameLine(); ImGui::TextUnformatted(v2);
-                            };
-                            char a[48], b[48];
-                            std::snprintf(a, sizeof a, "%.1f °C", e.seaLevelTempC);
-                            std::snprintf(b, sizeof b, "%.1f hPa", e.seaLevelPressureHpa);
-                            r2("气温:", a, "气压:", b);
-                            std::snprintf(a, sizeof a, "%.1f m/s (%.0f kt)", e.windSpeedMs, e.windSpeedMs * 1.943844);
-                            std::snprintf(b, sizeof b, "%03.0f° · 湿度 %.0f%%", std::fmod(e.windFromDeg + 360.0, 360.0), e.humidity * 100.0);
-                            r2("风场:", a, "风向:", b);
-                            std::snprintf(a, sizeof a, "%.0f%% (云底 %.0fm)", e.cloudCover * 100.0, e.cloudBaseM);
-                            std::snprintf(b, sizeof b, "%s (太阳 %+.0f°)", formatSolarClock(e.solarLocalHours).c_str(), e.sunElevationDeg);
-                            r2("云况:", a, "光照:", b);
-                            ImGui::EndTable();
-                        }
-                        ImGui::Separator();
+                        // Update rolling 48-sample terrain-clearance history sparkline (~4 Hz)
                         if (e.hasFocusedAircraft) {
-                            ImGui::Text("地形余度 (%s)", e.focusedCallsign.empty() ? "本机" : e.focusedCallsign.c_str());
-                            ImGui::SameLine();
-                            if (e.tawsWarning) {
-                                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colRose), "[近地拉起告警 TAWS!]");
-                            } else if (e.onGround) {
-                                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colAmber), "[接地]");
-                            } else {
-                                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colEmerald), "[安全]");
+                            if (envTerrainLastCallsign_ != e.focusedCallsign || liveSimTimeS_ + 0.5 < envTerrainLastSampleS_) {
+                                envTerrainHistory_.clear();
+                                envTerrainLastCallsign_ = e.focusedCallsign;
+                                envTerrainLastSampleS_ = -1.0;
                             }
-                            ImGui::TextDisabled("海高 %.0f m · DEM 地形 %.0f m · 净高 AGL %.0f m · 升降 %+.1f m/s",
-                                                e.aircraftAltMslM, e.terrainElevMslM, e.clearanceAglM, e.verticalSpeedMs);
+                            if (envTerrainHistory_.empty() || (liveSimTimeS_ - envTerrainLastSampleS_) >= 0.25) {
+                                envTerrainHistory_.emplace_back(static_cast<float>(e.aircraftAltMslM), static_cast<float>(e.terrainElevMslM));
+                                while (envTerrainHistory_.size() > 48u) envTerrainHistory_.pop_front();
+                                envTerrainLastSampleS_ = liveSimTimeS_;
+                            }
                         } else {
-                            ImGui::TextDisabled("当前未聚焦飞行器（无近地地形余度采样）");
+                            envTerrainHistory_.clear();
                         }
+
+                        const ImVec2 avail = ImGui::GetContentRegionAvail();
+                        const float totalW = std::max(140.0f, avail.x);
+                        const float totalH = std::max(120.0f * s, avail.y - 2.0f * s);
+                        const ImVec2 p0 = ImGui::GetCursorScreenPos();
+                        const ImVec2 p1(p0.x + totalW, p0.y + totalH);
+                        ImGui::InvisibleButton("##w_env_glass", ImVec2(totalW, totalH));
+                        ImDrawList* wdl = ImGui::GetWindowDrawList();
+                        const float txtH = ImGui::GetTextLineHeight();
+                        constexpr float kPiF = 3.14159265f;
+
+                        const float stripH = std::clamp(totalH * 0.24f, 24.0f * s, 34.0f * s);
+                        const float topH = std::max(72.0f * s, totalH - stripH - 5.0f * s);
+
+                        // 1. Top-Left (~56%): Live TAWS Terrain-Clearance Vertical Cross-Section
+                        const float tawsW = std::clamp(totalW * 0.56f, 114.0f * s, totalW - 96.0f * s);
+                        const ImVec2 t0 = p0;
+                        const ImVec2 t1(p0.x + tawsW, p0.y + topH);
+                        wdl->AddRectFilled(t0, t1, IM_COL32(8, 13, 21, 255), 5.0f * s);
+                        wdl->PushClipRect(t0, t1, true);
+
+                        const char* tawsLbl = !e.hasFocusedAircraft ? "地形剖面 (待聚焦)"
+                                            : e.tawsWarning         ? "TAWS 拉起告警!"
+                                            : e.onGround            ? "接地滑行"
+                                                                    : "TAWS 净空安全";
+                        const ImU32 tawsCol = !e.hasFocusedAircraft ? colTextMut
+                                            : e.tawsWarning         ? colRose
+                                            : e.onGround            ? colAmber
+                                                                    : colEmerald;
+                        wdl->AddText(ImVec2(t0.x + 6.0f * s, t0.y + 3.0f * s), tawsCol, tawsLbl);
+
+                        const float gx0 = t0.x + 5.0f * s, gx1 = t1.x - 5.0f * s;
+                        const float gy0 = t0.y + txtH + 6.0f * s, gy1 = t1.y - txtH - 4.0f * s;
+                        if (e.hasFocusedAircraft && !envTerrainHistory_.empty() && gy1 > gy0 + 16.0f * s) {
+                            float minZ = envTerrainHistory_.front().second;
+                            float maxZ = envTerrainHistory_.front().first;
+                            for (const auto& pt : envTerrainHistory_) {
+                                minZ = std::min({minZ, pt.first, pt.second});
+                                maxZ = std::max({maxZ, pt.first, pt.second});
+                            }
+                            minZ = std::max(0.0f, minZ - 40.0f);
+                            maxZ = std::max(minZ + 220.0f, maxZ + 80.0f);
+                            auto yOf = [&](float z) {
+                                return gy1 - std::clamp((z - minZ) / (maxZ - minZ), 0.0f, 1.0f) * (gy1 - gy0);
+                            };
+                            const std::size_t n = envTerrainHistory_.size();
+                            const float stepX = (n > 1u) ? ((gx1 - gx0) / static_cast<float>(n - 1u)) : 0.0f;
+
+                            // Filled DEM terrain silhouette + GPWS caution band (+120 m above DEM)
+                            for (std::size_t i = 0; i + 1u < n; ++i) {
+                                const float xA = gx0 + static_cast<float>(i) * stepX;
+                                const float xB = gx0 + static_cast<float>(i + 1u) * stepX;
+                                const float yTA = yOf(envTerrainHistory_[i].second);
+                                const float yTB = yOf(envTerrainHistory_[i + 1u].second);
+                                const float yGA = yOf(envTerrainHistory_[i].second + 120.0f);
+                                const float yGB = yOf(envTerrainHistory_[i + 1u].second + 120.0f);
+                                wdl->AddQuadFilled(ImVec2(xA, yTA), ImVec2(xB, yTB), ImVec2(xB, gy1), ImVec2(xA, gy1), IM_COL32(34, 68, 48, 175));
+                                wdl->AddLine(ImVec2(xA, yTA), ImVec2(xB, yTB), IM_COL32(82, 196, 124, 225), 1.5f * s);
+                                wdl->AddLine(ImVec2(xA, yGA), ImVec2(xB, yGB), IM_COL32(245, 168, 42, 115), 1.0f);
+                                // Aircraft flight-path track line
+                                const float yAA = yOf(envTerrainHistory_[i].first);
+                                const float yAB = yOf(envTerrainHistory_[i + 1u].first);
+                                wdl->AddLine(ImVec2(xA, yAA), ImVec2(xB, yAB), colAccentSky, 1.8f * s);
+                            }
+                            const float curX = (n > 1u) ? gx1 : (gx0 + gx1) * 0.5f;
+                            const float curY = yOf(static_cast<float>(e.aircraftAltMslM));
+                            wdl->AddCircleFilled(ImVec2(curX, curY), 3.2f * s, e.tawsWarning ? colRose : colAccentSky, 10);
+                            // Vertical flight-path velocity tick
+                            const float vzDy = static_cast<float>(std::clamp(-e.verticalSpeedMs * 0.45, -14.0, 14.0)) * s;
+                            wdl->AddLine(ImVec2(curX, curY), ImVec2(curX - 8.0f * s, curY - vzDy), IM_COL32(236, 246, 255, 220), 1.4f * s);
+
+                            char aglBuf[40];
+                            std::snprintf(aglBuf, sizeof aglBuf, "AGL %.0fm · 地形 %.0fm",
+                                          e.clearanceAglM, e.terrainElevMslM);
+                            wdl->AddText(ImVec2(t0.x + 6.0f * s, t1.y - txtH - 2.0f * s), IM_COL32(186, 212, 234, 240), aglBuf);
+                        } else {
+                            wdl->AddText(ImVec2(t0.x + 8.0f * s, (t0.y + t1.y) * 0.5f), colTextMut, "无聚焦载具采样");
+                        }
+                        wdl->PopClipRect();
+                        wdl->AddRect(t0, t1, e.tawsWarning ? colRose : colDivider, 5.0f * s, ImDrawFlags_None, e.tawsWarning ? 1.5f : 1.0f);
+
+                        // 2. Top-Right (~44%): 360-Deg Vector Wind-Rose Compass & Sun Elevation Indicator
+                        const ImVec2 w0(t1.x + 5.0f * s, p0.y);
+                        const ImVec2 w1(p1.x, p0.y + topH);
+                        wdl->AddRectFilled(w0, w1, IM_COL32(9, 13, 20, 255), 5.0f * s);
+                        wdl->AddRect(w0, w1, colDivider, 5.0f * s, ImDrawFlags_None, 1.0f);
+
+                        const float cRad = std::clamp(std::min((w1.x - w0.x) * 0.34f, (w1.y - w0.y - txtH) * 0.38f), 16.0f * s, 34.0f * s);
+                        const ImVec2 wc((w0.x + w1.x) * 0.5f, w0.y + cRad + 8.0f * s);
+                        wdl->AddCircleFilled(wc, cRad, IM_COL32(12, 20, 32, 255), 28);
+                        wdl->AddCircle(wc, cRad, IM_COL32(52, 78, 108, 220), 28, 1.3f * s);
+                        for (int deg = 0; deg < 360; deg += 45) {
+                            const float a = static_cast<float>(deg) * kPiF / 180.0f - kPiF * 0.5f;
+                            const float rIn = (deg % 90 == 0) ? (cRad * 0.78f) : (cRad * 0.88f);
+                            wdl->AddLine(ImVec2(wc.x + std::cos(a) * rIn, wc.y + std::sin(a) * rIn),
+                                        ImVec2(wc.x + std::cos(a) * cRad, wc.y + std::sin(a) * cRad),
+                                        IM_COL32(110, 140, 172, 200), (deg % 90 == 0) ? 1.5f * s : 1.0f);
+                        }
+                        wdl->AddText(ImVec2(wc.x - 3.5f * s, wc.y - cRad - 2.0f * s), IM_COL32(180, 210, 238, 235), "N");
+
+                        // Meteorological Wind Vector Arrow pointing FROM windFromDeg toward center
+                        const float wFromRad = static_cast<float>(e.windFromDeg * kPiF / 180.0) - kPiF * 0.5f;
+                        const ImVec2 arrowStart(wc.x + std::cos(wFromRad) * (cRad * 0.84f), wc.y + std::sin(wFromRad) * (cRad * 0.84f));
+                        const ImVec2 arrowEnd(wc.x - std::cos(wFromRad) * (cRad * 0.52f), wc.y - std::sin(wFromRad) * (cRad * 0.52f));
+                        wdl->AddLine(arrowStart, arrowEnd, colAccentSky, 2.2f * s);
+                        wdl->AddCircleFilled(arrowEnd, 3.0f * s, colAccentSky, 10);
+                        // Sun dot on horizon ring scaled by solar local hour
+                        const float sunAng = static_cast<float>((e.solarLocalHours - 6.0) / 12.0 * kPiF) - kPiF;
+                        if (e.sunElevationDeg > -5.0) {
+                            wdl->AddCircleFilled(ImVec2(wc.x + std::cos(sunAng) * (cRad + 2.0f * s),
+                                                       wc.y + std::sin(sunAng) * (cRad + 2.0f * s)),
+                                                3.2f * s, colAmber, 10);
+                        }
+
+                        char windTxt[36];
+                        std::snprintf(windTxt, sizeof windTxt, "%03.0f° %.0fkt (%.0fm/s)",
+                                      std::fmod(e.windFromDeg + 360.0, 360.0), e.windSpeedMs * 1.943844, e.windSpeedMs);
+                        const ImVec2 wsz = ImGui::CalcTextSize(windTxt);
+                        wdl->AddText(ImVec2(wc.x - wsz.x * 0.5f, w1.y - txtH - 2.0f * s), colAccentSky, windTxt);
+
+                        // 3. Bottom Strip: ISA Atmosphere, Cloud Cover Bar & Sea State
+                        const ImVec2 b0(p0.x, t1.y + 5.0f * s);
+                        const ImVec2 b1 = p1;
+                        wdl->AddRectFilled(b0, b1, IM_COL32(9, 13, 20, 255), 5.0f * s);
+                        wdl->AddRect(b0, b1, colDivider, 5.0f * s, ImDrawFlags_None, 1.0f);
+                        char isaBuf[80];
+                        std::snprintf(isaBuf, sizeof isaBuf, "%.0fhPa · %.1f°C · 云%.0f%% · %s · SS%d",
+                                      e.seaLevelPressureHpa, e.seaLevelTempC, e.cloudCover * 100.0,
+                                      formatSolarClock(e.solarLocalHours).c_str(), e.seaState);
+                        wdl->AddText(ImVec2(b0.x + 7.0f * s, b0.y + (stripH - txtH) * 0.5f), IM_COL32(198, 218, 238, 245), isaBuf);
                     };
 
                     if (activeTabCfg.widgets.empty()) {

@@ -152,6 +152,21 @@ TankerWakeSample evaluateTankerWake(const sim::VehicleState& tanker,
                                     double tankerWingspanM,
                                     const sim::VehicleState& receiver) noexcept;
 
+/// Physical mechanical coupling force & moment arm exchanged between a coupled tanker boom/drogue
+/// and its receiver aircraft during Contact (Newton's 3rd law, keyed strictly per World state pointer).
+struct RefuelCouplingForce {
+    bool active = false;
+    const sim::VehicleState* receiverState = nullptr;
+    double forceEcefN[3] = {0.0, 0.0, 0.0}; ///< Mechanical reaction force applied ON receiver (N, ECEF)
+    double armBodyM[3] = {0.0, 0.0, 0.0};   ///< Receptacle / probe moment arm from receiver CG (m, body)
+    double tensionN = 0.0;                  ///< Scalar hose/boom tension magnitude (N)
+};
+
+/// Publish, clear, or sum active mechanical refueling coupling forces (episode-isolated by VehicleState*).
+void registerRefuelCouplingForce(const sim::VehicleState* tankerState, const RefuelCouplingForce& force);
+void unregisterRefuelCouplingByTanker(const sim::VehicleState* tankerState) noexcept;
+bool sumRefuelCouplingForReceiver(const sim::VehicleState* receiverState, RefuelCouplingForce& out) noexcept;
+
 /// Construct an AerialRefuelModel for a Family::Refuel payload card (nullptr if not Family::Refuel).
 std::unique_ptr<Model> makeAerialRefuel(const Card& card, std::uint16_t count);
 

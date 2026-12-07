@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <vector>
 
 namespace fsim::effects {
@@ -162,18 +163,21 @@ private:
     const sim::MovingGroundProviderV1* baseMoving_ = nullptr;
 };
 
-/// Configuration of one aircraft's physical carrier-deck interaction (F/A-18C defaults).
+/// Configuration of one aircraft's physical carrier-deck interaction (factual per-airframe tailhook geometry).
 struct CarrierDeckEffectConfig {
     CarrierId carrierId = kNoCarrier;             ///< 0 = auto-select nearest/primary carrier
-    double hookPivotBodyM[3] = {-4.85, 0.0, 0.62};///< tailhook hinge in JSBSim body frame (x fwd, y right, z down)
-    double hookLengthM = 2.65;                    ///< F/A-18C tailhook shank length (m)
-    double hookMaxDeployRad = 52.0 * (3.14159265358979323846 / 180.0); ///< deployed angle below aft fuselage
+    double hookPivotBodyM[3] = {-4.65, 0.0, 0.56};///< tailhook hinge in JSBSim body frame (x fwd, y right, z down)
+    double hookLengthM = 2.55;                    ///< tailhook shank length from hinge to forged shoe (m)
+    double hookMaxDeployRad = 54.0 * (3.14159265358979323846 / 180.0); ///< deployed angle below aft fuselage
     double hookDeployRatePerS = 1.25;             ///< deploy/stow angular rate (0..1 per s)
     double targetCatapultEndAirspeedMs = 76.0;    ///< nominal end-of-stroke airspeed (m/s, mass-calibrated)
     double referenceMassKg = 16000.0;             ///< reference F/A-18C launch mass for speed scaling
     double targetWireRunoutM = 92.0;              ///< Mk 7 Mod 3 constant-runout target distance (m, ~300 ft)
     bool enableBurble = true;                     ///< enable stern ramp burble airwake downdraft
     bool enableMovingDeckCoupling = true;         ///< couple wheels cleanly to moving carrier deck velocity
+
+    /// Factual per-airframe tailhook hinge, shank length, and launch reference mass (verified vs. Hangar .glb).
+    static CarrierDeckEffectConfig forAircraft(std::string_view aircraftId) noexcept;
 };
 
 /// Vehicle simulation Effect implementing physical 6-DOF carrier deck interactions:
@@ -220,6 +224,9 @@ private:
 
     // Internal step state
     bool hookCommanded_ = false;
+    double hookCmdAngleRad_ = 0.0;       ///< Hydraulic actuator target angle (rad)
+    double hookAngleRad_ = 0.0;          ///< Live 2nd-order dynamic tailhook arm angle (rad, 0 stowed .. maxDeploy)
+    double hookAngleRateRadS_ = 0.0;     ///< Live tailhook arm angular velocity (rad/s)
     bool fireRequested_ = false;
     double tensionTimerS_ = 0.0;
     double holdbackChargeTimerS_ = 0.0;

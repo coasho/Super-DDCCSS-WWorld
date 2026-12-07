@@ -1102,9 +1102,22 @@ TEST_CASE("carrier: native FGLGear 30-kt moving-deck brake hold, Steam vs EMALS 
         REQUIRE(w.submit(id, parkCmd).accepted());
 
         const double stepDt = w.dt() * w.frameSkip();
+        double maxSurfDeflRad = 0.0;
+        double maxParkedWheelSpd = 0.0;
         for (unsigned step = 0; step < stepsFor(w, 5.0); ++step) {
             fleet->step(stepDt);
             w.step();
+            if (step >= stepsFor(w, 1.0)) {
+                const sim::VehicleState* cur = w.vehicleState(id);
+                REQUIRE(cur != nullptr);
+                maxSurfDeflRad = std::max(maxSurfDeflRad, std::abs(cur->aileronRad));
+                maxSurfDeflRad = std::max(maxSurfDeflRad, std::abs(cur->elevatorRad));
+                maxSurfDeflRad = std::max(maxSurfDeflRad, std::abs(cur->rudderRad));
+                maxSurfDeflRad = std::max(maxSurfDeflRad, std::abs(cur->leadingEdgeFlapRad));
+                for (int k = 0; k < cur->wheelCount; ++k) {
+                    maxParkedWheelSpd = std::max(maxParkedWheelSpd, std::abs(cur->wheelSpeedMs[k]));
+                }
+            }
         }
 
         const sim::VehicleState* vs = w.vehicleState(id);
@@ -1117,11 +1130,14 @@ TEST_CASE("carrier: native FGLGear 30-kt moving-deck brake hold, Steam vs EMALS 
         const double relSpd = std::hypot(vs->velocityNedMs[0] - stEnd.velocityNedMs[0],
                                          vs->velocityNedMs[1] - stEnd.velocityNedMs[1]);
         INFO("30-kt Sea-State 4 native brake hold: shipTraveled~77m, deckDrift=" << driftM
-                                                                                << " m, relSpd=" << relSpd << " m/s");
+             << " m, relSpd=" << relSpd << " m/s, maxSurfDeflRad=" << maxSurfDeflRad
+             << ", maxParkedWheelSpd=" << maxParkedWheelSpd);
         CHECK(vs->onGround);
         CHECK(!vs->crashed);
         CHECK(driftM < 2.0);
         CHECK(relSpd < 0.8);
+        CHECK(maxSurfDeflRad < 0.02);
+        CHECK(maxParkedWheelSpd < 0.5);
     }
 
     // --- Part B: Open-loop physical Steam C-13 (CVN-68) vs EMALS (CVN-78) vs Fujian 3-EMALS Waist (CV-18) ---
@@ -1626,6 +1642,8 @@ TEST_CASE("carrier: STOBAR hydraulic wheel-chock holdbacks and 3-D curved ski-ju
 
         const double stepDt = w.dt() * w.frameSkip();
         int wireCaught = 0;
+        double minHookHOverWires = 999.0;
+        double atWirePitchDeg = 0.0, atWireCgH = 0.0, atWireCross = 0.0, atWireDep = 0.0;
         for (unsigned step = 0; step < stepsFor(w, 34.0); ++step) {
             const sim::VehicleState* vs = w.vehicleState(id);
             REQUIRE(vs != nullptr);
@@ -1640,6 +1658,21 @@ TEST_CASE("carrier: STOBAR hydraulic wheel-chock holdbacks and 3-D curved ski-ju
             fleet->step(stepDt);
             w.step();
             const CarrierDeckTelemetry tel = fx->telemetry();
+            CarrierState curSt{};
+            fleet->carrierState(cv16, curSt);
+            double hAlong = 0, hCross = 0;
+            curSt.geometry.shipToAngled(tel.hookTipShipLocal[0], tel.hookTipShipLocal[1], hAlong, hCross);
+            const double hH = -curSt.geometry.deckHeightMslM - tel.hookTipShipLocal[2];
+            if (hAlong >= curSt.geometry.wireStationAlongM(0) - 5.0 &&
+                hAlong <= curSt.geometry.wireStationAlongM(3) + 5.0) {
+                if (hH < minHookHOverWires) {
+                    minHookHOverWires = hH;
+                    atWirePitchDeg = vs->eulerRad[1] * kRad2Deg;
+                    atWireCgH = vs->altitudeMslM - curSt.geometry.deckHeightMslM;
+                    atWireCross = hCross;
+                    atWireDep = tel.hookDeployed01;
+                }
+            }
             if (tel.wireCaught >= 1) wireCaught = tel.wireCaught;
             if (tel.arrestPhase == ArrestPhase::Arrested && tel.relativeDeckSpeedMs < 1.2) break;
         }
@@ -1647,7 +1680,9 @@ TEST_CASE("carrier: STOBAR hydraulic wheel-chock holdbacks and 3-D curved ski-ju
         const sim::VehicleState* endVs = w.vehicleState(id);
         REQUIRE(endVs != nullptr);
         INFO("Liaoning CV-16 su27s trap: wireCaught=#" << wireCaught << ", runout=" << tel.wireRunoutM
-                                                        << " m, relSpd=" << tel.relativeDeckSpeedMs << " m/s");
+             << " m, relSpd=" << tel.relativeDeckSpeedMs << " m/s, minHookH=" << minHookHOverWires
+             << " m, cgH=" << atWireCgH << " m, pitch=" << atWirePitchDeg << " deg, cross=" << atWireCross
+             << " m, dep=" << atWireDep);
         CHECK(wireCaught >= 1);
         CHECK(wireCaught <= 4);
         CHECK(tel.arrestPhase == ArrestPhase::Arrested);

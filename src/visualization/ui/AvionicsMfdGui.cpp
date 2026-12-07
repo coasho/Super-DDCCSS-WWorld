@@ -849,160 +849,198 @@ void AvionicsMfdGui::drawInlineWeaponsSmsBody(float fontScale) const {
         return;
     }
 
-    // 1. 5-D Fire-Control DLZ / Gun LCOS / Bomb CCIP
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float totalW = std::max(140.0f, avail.x);
+    const float totalH = std::max(130.0f * k, avail.y - 2.0f * k);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + totalW, p0.y + totalH);
+    ImGui::InvisibleButton("##inline_sms_glass", ImVec2(totalW, totalH));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    constexpr float kPiF = 3.14159265f;
+    const float txtH = ImGui::GetTextLineHeight();
+    const float pad = 6.0f * k;
+
+    const float botH = std::clamp(totalH * 0.40f, 48.0f * k, 72.0f * k);
+    const float topH = std::max(68.0f * k, totalH - botH - 5.0f * k);
+
+    // 1. Top Panel: Vector Fighter Wing/Fuselage SMS Stores Pylon Schematic
+    const ImVec2 s0 = p0;
+    const ImVec2 s1(p1.x, p0.y + topH);
+    dl->AddRectFilled(s0, s1, colour(9, 13, 20, 255), 5.0f * k);
+    dl->AddRect(s0, s1, palette::p2Divider(), 5.0f * k, 1.0f, ImDrawFlags_None);
+
+    // Header badges inside top card
+    if (ownSmsCg_) {
+        const auto& sms = *ownSmsCg_;
+        char hdr[80];
+        std::snprintf(hdr, sizeof hdr, "空空 %u · 空面 %u · 航弹 %u · 副油箱 %u",
+                      static_cast<unsigned>(sms.aamReadyCount),
+                      static_cast<unsigned>(sms.agmReadyCount),
+                      static_cast<unsigned>(sms.bombReadyCount),
+                      static_cast<unsigned>(sms.tankCount));
+        dl->AddText(ImVec2(s0.x + pad, s0.y + 3.0f * k), colour(186, 214, 236, 245), hdr);
+        if (sms.bayOpenMask != 0u) {
+            const char* bayTxt = "弹舱开启";
+            const ImVec2 bsz = ImGui::CalcTextSize(bayTxt);
+            const ImVec2 b0(s1.x - pad - bsz.x - 8.0f * k, s0.y + 2.0f * k);
+            const ImVec2 b1(s1.x - pad, s0.y + txtH + 4.0f * k);
+            dl->AddRectFilled(b0, b1, colour(78, 52, 14, 240), 3.0f * k);
+            dl->AddRect(b0, b1, colour(245, 178, 42, 235), 3.0f * k, 1.0f, ImDrawFlags_None);
+            dl->AddText(ImVec2(b0.x + 4.0f * k, b0.y + 1.0f * k), colour(254, 230, 138, 255), bayTxt);
+        }
+    } else {
+        dl->AddText(ImVec2(s0.x + pad, s0.y + 3.0f * k), colour(148, 163, 184, 220), "外挂管理系统 SMS");
+    }
+
+    // Sleek wing-planform silhouette with live pylon store icons
+    const float diagTop = s0.y + txtH + 6.0f * k;
+    const float diagH = std::max(36.0f * k, s1.y - diagTop - 4.0f * k);
+    const ImVec2 sc((s0.x + s1.x) * 0.5f, diagTop + diagH * 0.44f);
+    const float halfSpan = std::min((s1.x - s0.x) * 0.43f, diagH * 1.85f);
+    const float noseY = diagTop + 3.0f * k;
+    const float wingY = sc.y + diagH * 0.04f;
+    const float tailY = s1.y - 6.0f * k;
+    const ImVec2 wingOutline[9] = {
+        {sc.x,                    noseY},
+        {sc.x + halfSpan * 0.14f, wingY - diagH * 0.18f},
+        {sc.x + halfSpan,         wingY + diagH * 0.04f},
+        {sc.x + halfSpan,         wingY + diagH * 0.16f},
+        {sc.x + halfSpan * 0.16f, tailY},
+        {sc.x - halfSpan * 0.16f, tailY},
+        {sc.x - halfSpan,         wingY + diagH * 0.16f},
+        {sc.x - halfSpan,         wingY + diagH * 0.04f},
+        {sc.x - halfSpan * 0.14f, wingY - diagH * 0.18f},
+    };
+    dl->AddConvexPolyFilled(wingOutline, 9, colour(18, 28, 42, 160));
+    dl->AddPolyline(wingOutline, 9, colour(94, 136, 174, 200), 1.3f * k, ImDrawFlags_Closed);
+
+    const std::uint32_t storeN = (missionValid_ && ownMission_)
+                                     ? std::min<std::uint32_t>(ownMission_->storeCount, std::min<std::uint32_t>(ipc::kMissionStores, 11u))
+                                     : 0u;
+    if (storeN > 0u) {
+        const float spanStart = sc.x - halfSpan * 0.92f;
+        const float spanWidth = halfSpan * 1.84f;
+        for (std::uint32_t i = 0; i < storeN; ++i) {
+            const auto& st = ownMission_->stores[i];
+            const float u = (storeN == 1u) ? 0.5f : (static_cast<float>(i) / static_cast<float>(storeN - 1u));
+            const float px = spanStart + u * spanWidth;
+            const float distC = std::abs(u - 0.5f) * 2.0f; // 0 center .. 1 wingtip
+            const float py = wingY + distC * (diagH * 0.10f);
+            const bool gone = (st.status == 4 || st.status == 5 || st.status == 7);
+            const bool ready = (st.status == 2);
+            const ImU32 mCol = ready ? colour(52, 236, 134, 255)
+                             : gone  ? colour(71, 85, 105, 145)
+                                     : colour(56, 189, 248, 240);
+
+            // Pylon tick + mini missile/store silhouette
+            dl->AddLine(ImVec2(px, py - 4.0f * k), ImVec2(px, py + 2.0f * k), colour(120, 148, 176, 180), 1.2f * k);
+            const float mLen = 13.0f * k;
+            const float mHalfW = 2.1f * k;
+            if (gone) {
+                dl->AddRect(ImVec2(px - mHalfW, py + 2.0f * k), ImVec2(px + mHalfW, py + 2.0f * k + mLen), mCol, 1.0f * k, 1.0f, ImDrawFlags_None);
+            } else {
+                // Nose cone + cylindrical missile body + tail fins
+                dl->AddTriangleFilled(ImVec2(px, py - 1.5f * k), ImVec2(px - mHalfW, py + 2.5f * k), ImVec2(px + mHalfW, py + 2.5f * k), mCol);
+                dl->AddRectFilled(ImVec2(px - mHalfW, py + 2.5f * k), ImVec2(px + mHalfW, py + 2.5f * k + mLen * 0.78f), mCol, 0.5f);
+                dl->AddLine(ImVec2(px - mHalfW * 1.9f, py + 2.5f * k + mLen * 0.72f),
+                            ImVec2(px + mHalfW * 1.9f, py + 2.5f * k + mLen * 0.72f), mCol, 1.4f * k);
+                if (ready) {
+                    dl->AddRect(ImVec2(px - mHalfW - 2.5f * k, py - 3.0f * k),
+                                ImVec2(px + mHalfW + 2.5f * k, py + 3.5f * k + mLen * 0.85f),
+                                colour(52, 236, 134, 210), 2.0f * k, 1.2f, ImDrawFlags_None);
+                }
+            }
+            // Compact pylon label (auto-abbreviate when spacing is tight so labels never collide)
+            const float pylonSpacing = (storeN > 1u) ? (spanWidth / static_cast<float>(storeN - 1u)) : spanWidth;
+            if (pylonSpacing >= 18.0f * k || (i % 2u == 0u) || ready) {
+                char shortTag[8];
+                if (pylonSpacing >= 34.0f * k && st.mnemonic[0]) {
+                    std::snprintf(shortTag, sizeof shortTag, "%.5s", st.mnemonic);
+                } else {
+                    std::snprintf(shortTag, sizeof shortTag, "#%u", static_cast<unsigned>(st.station));
+                }
+                const ImVec2 lsz = ImGui::CalcTextSize(shortTag);
+                dl->AddText(ImVec2(px - lsz.x * 0.5f, std::min(s1.y - txtH - 1.0f * k, py + mLen + 3.0f * k)),
+                            gone ? colour(94, 108, 126, 165) : (ready ? colour(110, 248, 178, 250) : colour(186, 210, 232, 225)),
+                            shortTag);
+            }
+        }
+    } else {
+        const char* cleanTxt = "洁净构型 / 无外挂武器";
+        const ImVec2 csz = ImGui::CalcTextSize(cleanTxt);
+        dl->AddText(ImVec2(sc.x - csz.x * 0.5f, s1.y - txtH - 4.0f * k), colour(120, 144, 170, 210), cleanTxt);
+    }
+
+    // 2. Bottom Split: Left = DLZ Fire-Control Shoot-Cue Gauge, Right = Rotary Gun Ammo Drum Ring
+    const float gunBoxW = std::clamp(totalW * 0.34f, 68.0f * k, 106.0f * k);
+    const ImVec2 d0(p0.x, s1.y + 5.0f * k);
+    const ImVec2 d1(p1.x - gunBoxW - 5.0f * k, p1.y);
+    dl->AddRectFilled(d0, d1, colour(9, 13, 20, 255), 5.0f * k);
+    dl->AddRect(d0, d1, palette::p2Divider(), 5.0f * k, 1.0f, ImDrawFlags_None);
+
     const bool hasDlz = !ownWeapons_.empty() &&
                         ((ownWeapons_[0].flags & ipc::kTactWeaponHasDlz) != 0u && ownWeapons_[0].rMaxM > 100.0f);
-    const bool hasGunOrBombCue = !ownWeapons_.empty() &&
-                                 ((ownWeapons_[0].flags & (ipc::kTactWeaponHasLcos | ipc::kTactWeaponHasCcip)) != 0u);
-    if (hasDlz || hasGunOrBombCue) {
+    if (hasDlz) {
         const auto& w = ownWeapons_[0];
-        if (hasDlz) {
-            const bool inNez = (w.flags & ipc::kTactWeaponInNez) != 0u;
-            ImGui::Text("%s", w.storeName[0] ? w.storeName : "火控武器");
-            ImGui::SameLine();
-            ImGui::TextColored(inNez ? tint(0.32f, 0.94f, 0.56f) : cautionText(),
-                               inNez ? "[不可逃逸区 · 可发射]" : "[射程包线解算中]");
-            const float barW = std::max(60.0f, ImGui::GetContentRegionAvail().x);
-            const float barH = 15.0f * k;
-            const ImVec2 b0 = ImGui::GetCursorScreenPos();
-            ImGui::InvisibleButton("##inline_dlz_bar", ImVec2(barW, barH));
-            ImDrawList* bdl = ImGui::GetWindowDrawList();
-            const double span = std::max({static_cast<double>(w.rAeroM), static_cast<double>(w.rMaxM), 1000.0});
-            auto xOf = [&](double m) { return b0.x + static_cast<float>(std::clamp(m / span, 0.0, 1.0)) * barW; };
-            bdl->AddRectFilled(b0, ImVec2(b0.x + barW, b0.y + barH), palette::p2Base(), 3.0f * k);
-            bdl->AddRectFilled(b0, ImVec2(xOf(w.rMinM), b0.y + barH), colour(224, 58, 62, 195), 3.0f * k);
-            bdl->AddRectFilled(ImVec2(xOf(w.rMinM), b0.y), ImVec2(xOf(w.rNeM), b0.y + barH), colour(36, 208, 118, 210));
-            bdl->AddRectFilled(ImVec2(xOf(w.rNeM), b0.y), ImVec2(xOf(w.rMaxM), b0.y + barH), colour(232, 176, 46, 175));
-            if (!ownRadars_.empty() && (ownRadars_[0].flags & ipc::kTactRadarHasTarget) != 0u) {
-                const float tx = xOf(ownRadars_[0].targetRangeM);
-                bdl->AddLine(ImVec2(tx, b0.y - 2.0f), ImVec2(tx, b0.y + barH + 2.0f), colour(255, 255, 255, 255), 2.0f * k);
-            }
-            bdl->AddRect(b0, ImVec2(b0.x + barW, b0.y + barH), palette::p2Divider(), 3.0f * k, 1.0f, ImDrawFlags_None);
-            ImGui::TextDisabled("Rmin %.1f · NEZ %.1f · Rmax %.1f · Raero %.1f km",
-                                static_cast<double>(w.rMinM) * 1e-3, static_cast<double>(w.rNeM) * 1e-3,
-                                static_cast<double>(w.rMaxM) * 1e-3, static_cast<double>(w.rAeroM) * 1e-3);
+        const bool inNez = (w.flags & ipc::kTactWeaponInNez) != 0u;
+        char wHdr[48];
+        std::snprintf(wHdr, sizeof wHdr, "%s %s", w.storeName[0] ? w.storeName : "火控", inNez ? "SHOOT" : "DLZ");
+        dl->AddText(ImVec2(d0.x + pad, d0.y + 3.0f * k),
+                    inNez ? colour(52, 236, 134, 255) : colour(250, 204, 21, 245), wHdr);
+        const float bx0 = d0.x + pad;
+        const float bx1 = d1.x - pad;
+        const float bw = std::max(30.0f, bx1 - bx0);
+        const float by0 = d0.y + txtH + 6.0f * k;
+        const float by1 = std::min(d1.y - txtH - 4.0f * k, by0 + 14.0f * k);
+        const double span = std::max({static_cast<double>(w.rAeroM), static_cast<double>(w.rMaxM), 1000.0});
+        auto xOf = [&](double m) { return bx0 + static_cast<float>(std::clamp(m / span, 0.0, 1.0)) * bw; };
+        dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), colour(22, 32, 46, 245), 3.0f * k);
+        dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(xOf(w.rMinM), by1), colour(224, 62, 68, 210), 3.0f * k);
+        dl->AddRectFilled(ImVec2(xOf(w.rMinM), by0), ImVec2(xOf(w.rNeM), by1), colour(36, 218, 126, 230));
+        dl->AddRectFilled(ImVec2(xOf(w.rNeM), by0), ImVec2(xOf(w.rMaxM), by1), colour(242, 184, 42, 195));
+        if (!ownRadars_.empty() && (ownRadars_[0].flags & ipc::kTactRadarHasTarget) != 0u) {
+            const float tx = xOf(ownRadars_[0].targetRangeM);
+            const float cy = (by0 + by1) * 0.5f;
+            dl->AddQuadFilled(ImVec2(tx, by0 - 2.5f * k), ImVec2(tx + 4.5f * k, cy),
+                              ImVec2(tx, by1 + 2.5f * k), ImVec2(tx - 4.5f * k, cy), colour(255, 255, 255, 255));
         }
-        if ((w.flags & ipc::kTactWeaponHasLcos) != 0u) {
-            ImGui::TextDisabled("机炮 LCOS: 初速 %.0f m/s", static_cast<double>(w.gunMuzzleSpeedMs));
-        }
-        if ((w.flags & ipc::kTactWeaponHasCcip) != 0u) {
-            ImGui::TextDisabled("炸弹 CCIP 落点预测已激活");
-        }
-        ImGui::Separator();
+        dl->AddRect(ImVec2(bx0, by0), ImVec2(bx1, by1), palette::p2Divider(), 3.0f * k, 1.0f, ImDrawFlags_None);
+        char rngLbl[56];
+        std::snprintf(rngLbl, sizeof rngLbl, "NEZ %.0f · Rmax %.0f km",
+                      static_cast<double>(w.rNeM) * 1e-3, static_cast<double>(w.rMaxM) * 1e-3);
+        dl->AddText(ImVec2(bx0, d1.y - txtH - 2.0f * k), colour(148, 176, 204, 235), rngLbl);
     } else {
-        ImGui::TextDisabled("火控解算: 待机（未锁定有效交战目标）");
+        dl->AddText(ImVec2(d0.x + pad, d0.y + 4.0f * k), colour(148, 163, 184, 235), "DLZ 射程包线");
+        const float bx0 = d0.x + pad, bx1 = d1.x - pad;
+        const float by0 = d0.y + txtH + 8.0f * k;
+        dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by0 + 10.0f * k), colour(20, 30, 44, 230), 3.0f * k);
+        dl->AddText(ImVec2(bx0, d1.y - txtH - 3.0f * k), colour(110, 130, 152, 220), "未锁定目标 · 待机");
     }
 
-    // 2. SMS Mounted Store Pills & Gun Magazine
-    if (ownSmsCg_) {
-        const auto& s = *ownSmsCg_;
-        ImDrawList* sdl = ImGui::GetWindowDrawList();
-        const float availW = std::max(80.0f, ImGui::GetContentRegionAvail().x);
-        const ImVec2 startP = ImGui::GetCursorScreenPos();
-        const float txtH = ImGui::GetTextLineHeight();
-        const float tagH = std::round(txtH + 5.0f * k);
-        const float tagGapX = std::round(5.0f * k);
-        const float tagGapY = std::round(4.0f * k);
-        float tx = startP.x;
-        float ty = startP.y;
+    // Circular Rotary Gun Drum Ring
+    const ImVec2 g0(d1.x + 5.0f * k, d0.y);
+    const ImVec2 g1 = p1;
+    dl->AddRectFilled(g0, g1, colour(9, 13, 20, 255), 5.0f * k);
+    dl->AddRect(g0, g1, palette::p2Divider(), 5.0f * k, 1.0f, ImDrawFlags_None);
 
-        struct StoreTag { const char* name; unsigned count; };
-        const StoreTag tags[4] = {
-            {"空空弹", static_cast<unsigned>(s.aamReadyCount)},
-            {"空面弹", static_cast<unsigned>(s.agmReadyCount)},
-            {"航弹", static_cast<unsigned>(s.bombReadyCount)},
-            {"副油箱", static_cast<unsigned>(s.tankCount)},
-        };
-        for (const auto& tg : tags) {
-            char numBuf[16];
-            std::snprintf(numBuf, sizeof numBuf, "%u", tg.count);
-            const ImVec2 lSz = ImGui::CalcTextSize(tg.name);
-            const ImVec2 nSz = ImGui::CalcTextSize(numBuf);
-            const float tw = std::round(lSz.x + 5.0f * k + nSz.x + 12.0f * k);
-            if (tx > startP.x && tx + tw > startP.x + availW) {
-                tx = startP.x;
-                ty += tagH + tagGapY;
-            }
-            sdl->AddRectFilled(ImVec2(tx, ty), ImVec2(tx + tw, ty + tagH), palette::p2Card(), 4.0f * k);
-            sdl->AddRect(ImVec2(tx, ty), ImVec2(tx + tw, ty + tagH), palette::p2Divider(), 4.0f * k, 1.0f, ImDrawFlags_None);
-            sdl->AddText(ImVec2(tx + 6.0f * k, ty + (tagH - txtH) * 0.5f), colour(148, 163, 184, 255), tg.name);
-            sdl->AddText(ImVec2(tx + 6.0f * k + lSz.x + 5.0f * k, ty + (tagH - txtH) * 0.5f),
-                         tg.count > 0u ? colour(125, 211, 252, 255) : colour(203, 213, 225, 255), numBuf);
-            tx += tw + tagGapX;
-        }
-        if (s.bayOpenMask != 0u) {
-            const char* bayLbl = "弹舱开";
-            const ImVec2 bSz = ImGui::CalcTextSize(bayLbl);
-            const float tw = std::round(bSz.x + 12.0f * k);
-            if (tx > startP.x && tx + tw > startP.x + availW) {
-                tx = startP.x;
-                ty += tagH + tagGapY;
-            }
-            sdl->AddRectFilled(ImVec2(tx, ty), ImVec2(tx + tw, ty + tagH), colour(43, 33, 14, 255), 4.0f * k);
-            sdl->AddRect(ImVec2(tx, ty), ImVec2(tx + tw, ty + tagH), colour(110, 82, 27, 255), 4.0f * k, 1.0f, ImDrawFlags_None);
-            sdl->AddText(ImVec2(tx + 6.0f * k, ty + (tagH - txtH) * 0.5f), colour(253, 230, 138, 255), bayLbl);
-        }
-        ImGui::Dummy(ImVec2(availW, (ty - startP.y) + tagH + 3.0f * k));
-
-        if ((s.flags & ipc::kAvSmsHasGun) != 0u && s.gunRoundsCapacity > 0u) {
-            const float frac = std::clamp(static_cast<float>(s.gunRoundsRemaining) / static_cast<float>(s.gunRoundsCapacity), 0.0f, 1.0f);
-            const float barW = std::max(60.0f, ImGui::GetContentRegionAvail().x);
-            const float barH = std::max(std::round(18.0f * k), std::round(txtH + 5.0f * k));
-            const ImVec2 g0 = ImGui::GetCursorScreenPos();
-            const ImVec2 g1(g0.x + barW, g0.y + barH);
-            ImGui::InvisibleButton("##inline_gun_bar", ImVec2(barW, barH));
-            ImDrawList* gdl = ImGui::GetWindowDrawList();
-            const float rad = 4.0f * k;
-            gdl->AddRectFilled(g0, g1, palette::p2Base(), rad);
-            if (frac > 0.005f) {
-                const float fillW = std::max(4.0f * k, barW * frac);
-                const ImVec2 f1(std::min(g1.x, g0.x + fillW), g1.y);
-                gdl->AddRectFilled(g0, f1, colour(84, 64, 22, 255), rad);
-                gdl->AddRectFilled(ImVec2(g0.x + 1.0f, g0.y + 1.0f),
-                                   ImVec2(std::max(g0.x + 2.0f, f1.x - 1.0f), g0.y + 3.0f),
-                                   colour(234, 179, 8, 255), 1.0f);
-            }
-            gdl->AddRect(g0, g1, palette::p2Divider(), rad, 1.0f, ImDrawFlags_None);
-            const float textY = g0.y + (barH - txtH) * 0.5f;
-            gdl->AddText(ImVec2(g0.x + 8.0f * k, textY), colour(203, 213, 225, 255), "航炮余弹");
-            char roundsBuf[36];
-            std::snprintf(roundsBuf, sizeof roundsBuf, "%u / %u 发",
-                          static_cast<unsigned>(s.gunRoundsRemaining), static_cast<unsigned>(s.gunRoundsCapacity));
-            const ImVec2 rSz = ImGui::CalcTextSize(roundsBuf);
-            gdl->AddText(ImVec2(g1.x - 8.0f * k - rSz.x, textY), colour(241, 245, 249, 255), roundsBuf);
-        }
+    const bool hasGun = ownSmsCg_ && (ownSmsCg_->flags & ipc::kAvSmsHasGun) != 0u && ownSmsCg_->gunRoundsCapacity > 0u;
+    const float gRad = std::clamp(std::min((g1.x - g0.x) * 0.30f, (g1.y - g0.y - txtH - 6.0f * k) * 0.44f), 11.0f * k, 22.0f * k);
+    const ImVec2 gc((g0.x + g1.x) * 0.5f, g0.y + gRad + 4.0f * k);
+    const float gFrac = hasGun ? std::clamp(static_cast<float>(ownSmsCg_->gunRoundsRemaining) / static_cast<float>(ownSmsCg_->gunRoundsCapacity), 0.0f, 1.0f) : 0.0f;
+    dl->AddCircle(gc, gRad, colour(28, 40, 56, 235), 24, 4.0f * k);
+    if (gFrac > 0.01f) {
+        dl->PathClear();
+        dl->PathArcTo(gc, gRad, -kPiF * 0.5f, -kPiF * 0.5f + 2.0f * kPiF * gFrac, 28);
+        dl->PathStroke(gFrac > 0.25f ? colour(245, 192, 42, 250) : colour(248, 86, 86, 250), ImDrawFlags_None, 4.2f * k);
     }
-
-    // 3. Detailed Pylon Station Table from Live MissionRecord
-    if (missionValid_ && ownMission_ && ownMission_->storeCount > 0u) {
-        ImGui::Separator();
-        if (ImGui::BeginTable("##inline_sms_pylons", 3,
-                              ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("挂点", ImGuiTableColumnFlags_WidthFixed, 40.0f * k);
-            ImGui::TableSetupColumn("挂载名称", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-            ImGui::TableSetupColumn("状态", ImGuiTableColumnFlags_WidthFixed, 56.0f * k);
-            ImGui::TableHeadersRow();
-            for (std::uint32_t i = 0; i < ownMission_->storeCount && i < ipc::kMissionStores; ++i) {
-                const auto& st = ownMission_->stores[i];
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::TextDisabled("#%u", static_cast<unsigned>(st.station));
-                ImGui::TableSetColumnIndex(1);
-                const bool gone = (st.status == 4 || st.status == 5 || st.status == 7);
-                if (gone) ImGui::TextDisabled("%s", st.mnemonic[0] ? st.mnemonic : "--");
-                else ImGui::Text("%s", st.mnemonic[0] ? st.mnemonic : "--");
-                ImGui::TableSetColumnIndex(2);
-                const char* stLbl = (st.status == 2) ? "待发" : (st.status == 1) ? "在架" : (gone ? "已离架" : "锁定");
-                ImGui::TextColored(st.status == 2 ? tint(0.32f, 0.94f, 0.56f)
-                                   : gone         ? tint(0.45f, 0.52f, 0.62f)
-                                                  : tint(0.84f, 0.90f, 0.96f),
-                                   "%s", stLbl);
-            }
-            ImGui::EndTable();
-        }
-    } else if (!ownSmsCg_) {
-        ImGui::TextDisabled("本平台当前无挂点武器数据");
-    }
+    char gTxt[16];
+    if (hasGun) std::snprintf(gTxt, sizeof gTxt, "%u", static_cast<unsigned>(ownSmsCg_->gunRoundsRemaining));
+    else std::snprintf(gTxt, sizeof gTxt, "无炮");
+    const ImVec2 gsz = ImGui::CalcTextSize(gTxt);
+    dl->AddText(ImVec2(gc.x - gsz.x * 0.5f, gc.y - gsz.y * 0.5f), hasGun ? colour(254, 240, 180, 255) : colour(110, 128, 148, 210), gTxt);
+    const char* gSub = "航炮";
+    const ImVec2 gssz = ImGui::CalcTextSize(gSub);
+    dl->AddText(ImVec2(gc.x - gssz.x * 0.5f, g1.y - txtH - 1.0f * k), colour(148, 163, 184, 220), gSub);
 }
 
 void AvionicsMfdGui::drawInlineDatalinkC2Body(float fontScale) const {
@@ -1028,83 +1066,181 @@ void AvionicsMfdGui::drawInlineDatalinkC2Body(float fontScale) const {
         }
     }
 
-    ImGui::Text("Link 16: %d 帧 · C2: %d · Mode 5 IFF: %d", link16Count, c2Count, iffCount);
-    if (hasPnt) {
-        ImGui::TextColored(pntJammed ? warningText() : tint(0.36f, 0.94f, 0.58f),
-                           pntJammed ? "PNT/GNSS 受干扰 · 漂移 %.0f m" : (pntLocked ? "PNT/GNSS 锁星正常 (%.1f m)" : "惯导推算 · 漂移 %.0f m"),
-                           pntErrM);
-    } else {
-        ImGui::TextDisabled("PNT/GNSS: 本机惯导/卫导标称正常");
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float totalW = std::max(140.0f, avail.x);
+    const float totalH = std::max(126.0f * k, avail.y - 2.0f * k);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + totalW, p0.y + totalH);
+    ImGui::InvisibleButton("##inline_dl_mesh", ImVec2(totalW, totalH));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float txtH = ImGui::GetTextLineHeight();
+    const float pad = 6.0f * k;
+
+    const bool hasC2Banner = ownSmsCg_ && (ownSmsCg_->flags & ipc::kAvSmsC2Pending) != 0u && ownSmsCg_->c2PendingCount > 0u;
+    const float stripH = (hasC2Banner ? 40.0f : 26.0f) * k;
+    const float mapH = std::max(74.0f * k, totalH - stripH - 5.0f * k);
+
+    // 1. Live Link-16 & Fused Picture Network Topology Canvas
+    const ImVec2 m0 = p0;
+    const ImVec2 m1(p1.x, p0.y + mapH);
+    dl->AddRectFilled(m0, m1, colour(7, 12, 20, 255), 5.0f * k);
+    dl->PushClipRect(m0, m1, true);
+
+    const ImVec2 mc((m0.x + m1.x) * 0.5f, (m0.y + m1.y) * 0.52f);
+    const float mapRad = std::max(24.0f * k, std::min((m1.x - m0.x) * 0.44f, (m1.y - m0.y) * 0.42f));
+
+    // Auto-scale scope radius to encompass peers & fused tracks cleanly (20..160 km)
+    double maxDistM = 20000.0;
+    for (const auto& peer : ownPeers_) {
+        maxDistM = std::max(maxDistM, std::hypot(peer.relEastM, peer.relNorthM) * 1.18);
+    }
+    if (fusionValid_ && ownFusion_) {
+        for (std::uint32_t i = 0; i < ownFusion_->count && i < 12u; ++i) {
+            const auto& fe = ownFusion_->entities[i];
+            if (fe.state >= 2u) continue;
+            double eM = 0.0, nM = 0.0;
+            ecefDeltaToLocalEn(ownState_, fe.stateEcef, eM, nM);
+            maxDistM = std::max(maxDistM, std::hypot(eM, nM) * 1.15);
+        }
+    }
+    const double scaleM = std::clamp(maxDistM, 20000.0, 160000.0);
+    auto toScreen = [&](double eM, double nM) -> ImVec2 {
+        return ImVec2(mc.x + static_cast<float>((eM / scaleM) * mapRad),
+                      mc.y - static_cast<float>((nM / scaleM) * mapRad));
+    };
+
+    // Subtle concentric range rings + crosshairs
+    dl->AddCircle(mc, mapRad * 0.50f, colour(28, 46, 66, 155), 32, 1.0f);
+    dl->AddCircle(mc, mapRad, colour(34, 58, 84, 185), 40, 1.0f);
+    dl->AddLine(ImVec2(mc.x - mapRad, mc.y), ImVec2(mc.x + mapRad, mc.y), colour(24, 42, 62, 130), 1.0f);
+    dl->AddLine(ImVec2(mc.x, mc.y - mapRad), ImVec2(mc.x, mc.y + mapRad), colour(24, 42, 62, 130), 1.0f);
+
+    // Draw Peer Link-16 nodes & active RF mesh links to ownship
+    for (std::size_t i = 0; i < std::min<std::size_t>(ownPeers_.size(), 10u); ++i) {
+        const auto& peer = ownPeers_[i];
+        const ImVec2 pt = toScreen(peer.relEastM, peer.relNorthM);
+        const ImU32 linkCol = peer.isC2 ? colour(250, 204, 21, 165) : colour(56, 189, 248, 150);
+        dl->AddLine(mc, pt, linkCol, peer.isC2 ? 1.6f * k : 1.1f * k);
+        if (peer.isC2) {
+            // AWACS / C2 gold diamond + surveillance ring
+            const float rC2 = 4.8f * k;
+            dl->AddQuadFilled(ImVec2(pt.x, pt.y - rC2), ImVec2(pt.x + rC2, pt.y),
+                              ImVec2(pt.x, pt.y + rC2), ImVec2(pt.x - rC2, pt.y), colour(250, 204, 21, 250));
+            dl->AddCircle(pt, rC2 + 3.0f * k, colour(250, 204, 21, 140), 16, 1.0f);
+        } else {
+            dl->AddCircleFilled(pt, 3.6f * k, colour(56, 189, 248, 245), 12);
+        }
+        if (!peer.name.empty()) {
+            const char* lbl = peer.name.c_str();
+            const char* tail = std::strrchr(lbl, '-');
+            dl->AddText(ImVec2(pt.x + 5.0f * k, pt.y - txtH * 0.5f),
+                        peer.isC2 ? colour(254, 230, 138, 245) : colour(165, 224, 252, 230),
+                        tail ? (tail + 1) : lbl);
+        }
     }
 
-    if (ownSmsCg_ && (ownSmsCg_->flags & ipc::kAvSmsC2Pending) != 0u && ownSmsCg_->c2PendingCount > 0u) {
-        ImGui::PushStyleColor(ImGuiCol_Text, tint(1.0f, 0.88f, 0.34f));
-        ImGui::TextWrapped("C2 待授权 (%u): %s", static_cast<unsigned>(ownSmsCg_->c2PendingCount),
-                           ownSmsCg_->c2Banner[0] ? ownSmsCg_->c2Banner : "ROLE_QB 武器释放许可请求");
-        ImGui::PopStyleColor();
+    // Draw Fused Tracks with 1-sigma uncertainty ellipses (hostile red diamonds / unknown amber squares)
+    unsigned trackVisCount = 0u;
+    if (fusionValid_ && ownFusion_) {
+        for (std::uint32_t i = 0; i < ownFusion_->count && i < 12u; ++i) {
+            const auto& fe = ownFusion_->entities[i];
+            if (fe.state >= 2u) continue;
+            double eM = 0.0, nM = 0.0;
+            ecefDeltaToLocalEn(ownState_, fe.stateEcef, eM, nM);
+            const ImVec2 pt = toScreen(eM, nM);
+            const double sigM = std::sqrt(std::max(0.0, fe.covarianceEcef[0] + fe.covarianceEcef[7] + fe.covarianceEcef[14]));
+            const float sigPx = std::clamp(static_cast<float>((sigM / scaleM) * mapRad), 3.0f * k, 14.0f * k);
+            const bool isHostile = (fe.identityKnown == 1u && fe.standardIdentity == 3u);
+            const bool isFriendly = (fe.identityKnown == 1u && fe.standardIdentity == 2u);
+            const ImU32 tCol = isHostile ? colour(255, 86, 86, 250)
+                             : isFriendly ? colour(52, 232, 164, 240)
+                                          : colour(250, 198, 46, 245);
+            dl->AddCircle(pt, sigPx, (tCol & 0x00FFFFFFu) | 0x55000000u, 14, 1.0f);
+            const float rT = 4.0f * k;
+            if (isHostile) {
+                dl->AddQuadFilled(ImVec2(pt.x, pt.y - rT), ImVec2(pt.x + rT, pt.y),
+                                  ImVec2(pt.x, pt.y + rT), ImVec2(pt.x - rT, pt.y), tCol);
+            } else if (isFriendly) {
+                dl->AddCircleFilled(pt, rT * 0.85f, tCol, 12);
+            } else {
+                dl->AddRectFilled(ImVec2(pt.x - rT * 0.75f, pt.y - rT * 0.75f),
+                                  ImVec2(pt.x + rT * 0.75f, pt.y + rT * 0.75f), tCol, 1.0f);
+            }
+            ++trackVisCount;
+        }
     }
 
-    ImGui::Separator();
-    ImGui::TextDisabled("友链节点 (%zu) · 融合/雷达航迹 (%u)",
-                        ownPeers_.size(),
-                        (fusionValid_ && ownFusion_) ? static_cast<unsigned>(ownFusion_->count)
-                                                     : static_cast<unsigned>(ownRadarTracks_.size()));
+    // Ownship heading chevron at topology center
+    const float hdg = static_cast<float>(ownState_.eulerRad[2]);
+    const float sH = std::sin(hdg), cH = std::cos(hdg);
+    auto rotOwn = [&](float x, float y) -> ImVec2 {
+        return ImVec2(mc.x + x * cH + y * sH, mc.y - (-x * sH + y * cH));
+    };
+    dl->AddTriangleFilled(rotOwn(0.0f, 6.0f * k), rotOwn(-4.2f * k, -4.5f * k), rotOwn(4.2f * k, -4.5f * k),
+                          colour(241, 248, 255, 255));
 
-    if (fusionValid_ && ownFusion_ && ownFusion_->count > 0u) {
-        if (ImGui::BeginTable("##inline_dl_fusion", 4,
-                              ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("航迹", ImGuiTableColumnFlags_WidthFixed, 44.0f * k);
-            ImGui::TableSetupColumn("属性", ImGuiTableColumnFlags_WidthFixed, 44.0f * k);
-            ImGui::TableSetupColumn("距离", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-            ImGui::TableSetupColumn("1σ 精度", ImGuiTableColumnFlags_WidthFixed, 64.0f * k);
-            ImGui::TableHeadersRow();
-            for (std::uint32_t i = 0; i < ownFusion_->count && i < 6u; ++i) {
-                const auto& fe = ownFusion_->entities[i];
-                if (fe.state >= 2u) continue;
-                double eM = 0.0, nM = 0.0;
-                ecefDeltaToLocalEn(ownState_, fe.stateEcef, eM, nM);
-                const double rngKm = std::hypot(eM, nM) * 1e-3;
-                const double sigM = std::sqrt(std::max(0.0, fe.covarianceEcef[0] + fe.covarianceEcef[7] + fe.covarianceEcef[14]));
-                const char* idLbl = (fe.identityKnown == 1u && fe.standardIdentity == 2u) ? "友方"
-                                  : (fe.identityKnown == 1u && fe.standardIdentity == 3u) ? "敌方"
-                                                                                          : "未知";
-                const ImVec4 idCol = (fe.identityKnown == 1u && fe.standardIdentity == 2u) ? tint(0.32f, 0.92f, 0.66f)
-                                   : (fe.identityKnown == 1u && fe.standardIdentity == 3u) ? tint(1.0f, 0.44f, 0.44f)
-                                                                                           : tint(0.98f, 0.80f, 0.34f);
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::Text("T%llu", static_cast<unsigned long long>(fe.id));
-                ImGui::TableSetColumnIndex(1);
-                ImGui::TextColored(idCol, "%s", idLbl);
-                ImGui::TableSetColumnIndex(2);
-                ImGui::Text("%.1f km", rngKm);
-                ImGui::TableSetColumnIndex(3);
-                ImGui::TextDisabled("±%.0f m", sigM);
-            }
-            ImGui::EndTable();
+    // Corner range scale & node count overlays
+    char scaleLbl[32];
+    std::snprintf(scaleLbl, sizeof scaleLbl, "R %.0f km", scaleM * 1e-3);
+    dl->AddText(ImVec2(m0.x + pad, m0.y + 3.0f * k), colour(125, 168, 204, 225), scaleLbl);
+    char cntLbl[40];
+    std::snprintf(cntLbl, sizeof cntLbl, "友链 %zu · 航迹 %u", ownPeers_.size(),
+                  trackVisCount > 0u ? trackVisCount : static_cast<unsigned>(ownRadarTracks_.size()));
+    const ImVec2 csz = ImGui::CalcTextSize(cntLbl);
+    dl->AddText(ImVec2(m1.x - pad - csz.x, m0.y + 3.0f * k), colour(148, 186, 218, 230), cntLbl);
+
+    dl->PopClipRect();
+    dl->AddRect(m0, m1, palette::p2Divider(), 5.0f * k, 1.0f, ImDrawFlags_None);
+
+    // 2. Bottom Status Strip: Link-16/C2/IFF LEDs + PNT Signal Bars + Pending C2 Consent Alert
+    const ImVec2 b0(p0.x, m1.y + 5.0f * k);
+    const ImVec2 b1 = p1;
+    dl->AddRectFilled(b0, b1, colour(9, 13, 20, 255), 5.0f * k);
+    dl->AddRect(b0, b1, palette::p2Divider(), 5.0f * k, 1.0f, ImDrawFlags_None);
+
+    auto drawLedPill = [&](float x, float y, const char* tag, bool active, ImU32 actCol) -> float {
+        const ImVec2 tsz = ImGui::CalcTextSize(tag);
+        const float w = tsz.x + 15.0f * k;
+        const float h = txtH + 3.0f * k;
+        dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), colour(18, 28, 42, 240), 3.0f * k);
+        dl->AddCircleFilled(ImVec2(x + 6.0f * k, y + h * 0.5f), 2.6f * k, active ? actCol : colour(71, 85, 105, 180), 10);
+        dl->AddText(ImVec2(x + 11.5f * k, y + 1.5f * k), active ? colour(232, 242, 252, 250) : colour(120, 136, 156, 210), tag);
+        return x + w + 4.0f * k;
+    };
+
+    float lx = b0.x + pad;
+    const float ly = b0.y + 4.0f * k;
+    lx = drawLedPill(lx, ly, "L16", link16Count > 0 || !ownPeers_.empty(), colour(56, 189, 248, 255));
+    lx = drawLedPill(lx, ly, "C2", c2Count > 0 || hasC2Banner, colour(250, 204, 21, 255));
+    lx = drawLedPill(lx, ly, "IFF", iffCount > 0, colour(52, 232, 164, 255));
+
+    // PNT / GNSS 4-bar signal meter on right side of bottom strip
+    const int pntBars = pntJammed ? 1 : ((!hasPnt || pntLocked) ? 4 : 2);
+    const ImU32 pntCol = pntJammed ? colour(255, 86, 82, 255)
+                       : (!hasPnt || pntLocked) ? colour(52, 232, 164, 245)
+                                                : colour(250, 198, 46, 245);
+    char pntTxt[24];
+    if (pntJammed) std::snprintf(pntTxt, sizeof pntTxt, "GNSS扰 %.0fm", pntErrM);
+    else if (hasPnt) std::snprintf(pntTxt, sizeof pntTxt, "PNT %.0fm", pntErrM);
+    else std::snprintf(pntTxt, sizeof pntTxt, "PNT正常");
+    const ImVec2 psz = ImGui::CalcTextSize(pntTxt);
+    const float barsW = 18.0f * k;
+    const float px0 = b1.x - pad - psz.x - barsW - 4.0f * k;
+    if (px0 > lx) {
+        for (int bi = 0; bi < 4; ++bi) {
+            const float bh = (4.0f + 2.5f * static_cast<float>(bi)) * k;
+            const float bx = px0 + static_cast<float>(bi) * 4.2f * k;
+            dl->AddRectFilled(ImVec2(bx, ly + txtH - bh + 2.0f * k), ImVec2(bx + 2.8f * k, ly + txtH + 2.0f * k),
+                              bi < pntBars ? pntCol : colour(38, 52, 68, 200), 1.0f);
         }
-    } else if (!ownPeers_.empty()) {
-        if (ImGui::BeginTable("##inline_dl_peers", 3,
-                              ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("友机呼号", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-            ImGui::TableSetupColumn("角色", ImGuiTableColumnFlags_WidthFixed, 44.0f * k);
-            ImGui::TableSetupColumn("间距", ImGuiTableColumnFlags_WidthFixed, 64.0f * k);
-            ImGui::TableHeadersRow();
-            for (std::size_t i = 0; i < std::min<std::size_t>(ownPeers_.size(), 6u); ++i) {
-                const auto& p = ownPeers_[i];
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                ImGui::Text("%s", p.name.empty() ? "友机" : p.name.c_str());
-                ImGui::TableSetColumnIndex(1);
-                ImGui::TextColored(p.isC2 ? tint(1.0f, 0.82f, 0.32f) : tint(0.36f, 0.84f, 0.98f),
-                                   p.isC2 ? "C2" : "L16");
-                ImGui::TableSetColumnIndex(2);
-                ImGui::Text("%.1f km", std::hypot(p.relEastM, p.relNorthM) * 1e-3);
-            }
-            ImGui::EndTable();
-        }
-    } else {
-        ImGui::TextDisabled("当前未建立协同数据链或融合航迹");
+        dl->AddText(ImVec2(px0 + barsW + 2.0f * k, ly + 1.5f * k), pntCol, pntTxt);
+    }
+
+    if (hasC2Banner) {
+        char c2Buf[96];
+        std::snprintf(c2Buf, sizeof c2Buf, "C2待授权(%u): %s", static_cast<unsigned>(ownSmsCg_->c2PendingCount),
+                      ownSmsCg_->c2Banner[0] ? ownSmsCg_->c2Banner : "ROLE_QB 武器释放许可");
+        dl->AddText(ImVec2(b0.x + pad, b1.y - txtH - 2.0f * k), colour(254, 224, 96, 255), c2Buf);
     }
 }
 

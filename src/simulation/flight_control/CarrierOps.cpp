@@ -1011,9 +1011,9 @@ Command CarrierRecoveryBehavior::update(const ControlContext& ctx, const Command
 
     const double closingFwd = std::max(relFwdMs, 35.0);
     const double vzFeedforward = -closingFwd * std::tan(glideslopeRad_);
-    // Continue the 3.5 deg glideslope straight through Wire #3 onto the steel deck (no flare, no flat float!).
+    // Continue the 3.5 deg glideslope straight through the target wire onto the steel deck (no flare!).
     // Critically damped outer loop gain (0.24/s << 1/tau_vz) + bounded correction eliminates vertical phugoid
-    // and stern-burble ballooning, planting the Hornet smoothly at ~-3.3 m/s right onto Wire #3.
+    // and stern-burble ballooning, planting aircraft smoothly right onto the touchdown zone.
     const double targetMsl = aimDeckMsl + 2.65 + std::max(rangeToAim, -40.0) * std::tan(glideslopeRad_);
     const double altErr = targetMsl - s.altitudeMslM;
     const double maxCorr = (rangeToAim < 250.0) ? 2.0 : 3.0;
