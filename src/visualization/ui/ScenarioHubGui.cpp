@@ -1153,7 +1153,9 @@ const char* ScenarioHubGui::productGlyphSeedText() noexcept {
            "机身正常坠毁发散角速率航炮余弹友链节点融合航迹属性友方敌方未知精度呼号角色间距干扰漂移锁星惯导标称"
            "态势与感知飞控与动力武器与链路舰载与环境主飞行仪表动力推力燃油质心舵面机体武器挂载数据链协同指控"
            "舰载机甲板作业空中加油遥测大气环境地形余度相机跟随已跟随取消跟随波浪纵摇横摇升沉风向顶风侧风拉起告警"
-           "软件版本热更新检查新立即下载增量完整包校验性安全解压应用重启发布时间说明进度已是最原独立构建源码开发服务器保留本地在线地图缓存配置发现就绪失败诊断上报能卡顿监控帧峰值中位进程内存一键上传号打开目录崩溃异常严重选填描述现象掉次功无边框模式";
+           "软件版本热更新检查新立即下载增量完整包校验性安全解压应用重启发布时间说明进度已是最原独立构建源码开发服务器保留本地在线地图缓存配置发现就绪失败诊断上报能卡顿监控帧峰值中位进程内存一键上传号打开目录崩溃异常严重选填描述现象掉次功无边框模式"
+           "离线高清资源卫星影像全球海陆掩膜云层体积包含文件瓦片磁盘可用空间剩余约分秒装完成删临时压包优先补齐联网未覆区重试清单刷修护"
+           "不个为于仍供匹坏备容并情或所持按损提支有析盖看缩至获设详读足需链接直";
 }
 
 ProductFonts ScenarioHubGui::installProductFonts(ImGuiIO& io,
@@ -1729,6 +1731,10 @@ void ScenarioHubGui::setUpdateUiState(UpdateUiState state) {
 
 void ScenarioHubGui::setDiagnosticUiState(DiagnosticUiState state) {
     diagUi_ = std::move(state);
+}
+
+void ScenarioHubGui::setOfflineMapsUiState(OfflineMapsUiState state) {
+    mapsUi_ = std::move(state);
 }
 
 std::vector<std::string> ScenarioHubGui::recentRuntimeLogLines(std::size_t maxLines) const {
@@ -2751,10 +2757,44 @@ void ScenarioHubGui::recordPlan2Shell() const {
             };
 
             // -----------------------------------------------------------------
-            // ALWAYS-VISIBLE SYSTEM GROUP (left of OS window buttons): [日志] + [v1.0.x / 更新]
+            // ALWAYS-VISIBLE SYSTEM GROUP (left of OS window buttons): [离线地图] + [日志] + [v1.0.x / 更新]
             // -----------------------------------------------------------------
             float sysStartX = osStartX;
             {
+                const int mState = mapsUi_.state;
+                const bool mBusy = (mState == 1 || mState == 5 || mState == 6 || mState == 7);
+                const bool mInstalled = (mState == 3);
+                const bool mCanGet = (mState == 2 || mState == 4);
+
+                char mapLbl[48];
+                if (mState == 1) {
+                    std::snprintf(mapLbl, sizeof mapLbl, "检查地图...");
+                } else if (mState == 5) {
+                    const int pct = (mapsUi_.totalBytes > 0)
+                        ? static_cast<int>(std::clamp(100.0 * static_cast<double>(mapsUi_.downloadedBytes) /
+                                                      static_cast<double>(mapsUi_.totalBytes), 0.0, 100.0))
+                        : 0;
+                    std::snprintf(mapLbl, sizeof mapLbl, "地图 %d%%", pct);
+                } else if (mState == 6) {
+                    const int pct = (mapsUi_.totalBytes > 0)
+                        ? static_cast<int>(std::clamp(100.0 * static_cast<double>(mapsUi_.verifiedBytes) /
+                                                      static_cast<double>(mapsUi_.totalBytes), 0.0, 100.0))
+                        : 0;
+                    std::snprintf(mapLbl, sizeof mapLbl, "校验 %d%%", pct);
+                } else if (mState == 7) {
+                    const int pct = (mapsUi_.totalFiles > 0)
+                        ? static_cast<int>(std::clamp(100.0 * static_cast<double>(mapsUi_.extractedFiles) /
+                                                      static_cast<double>(mapsUi_.totalFiles), 0.0, 100.0))
+                        : 0;
+                    std::snprintf(mapLbl, sizeof mapLbl, "解压 %d%%", pct);
+                } else if (mState == 8) {
+                    std::snprintf(mapLbl, sizeof mapLbl, "地图重试");
+                } else if (mInstalled) {
+                    std::snprintf(mapLbl, sizeof mapLbl, "离线地图");
+                } else {
+                    std::snprintf(mapLbl, sizeof mapLbl, "下载地图");
+                }
+
                 const int uState = updateUi_.state;
                 const bool uAvail = (uState == 3);
                 const bool uBusy = (uState == 1 || uState == 4 || uState == 5 || uState == 6 || uState == 8);
@@ -2786,18 +2826,220 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 }
 
                 const char* diagLbl = diagUi_.uploading ? "上传中..." : "日志";
+                const float mapBtnW = std::round(calcTierText(FontTier::Micro, s, mapLbl).x + 24.0f * s);
                 const float diagBtnW = std::round(calcTierText(FontTier::Micro, s, diagLbl).x + 22.0f * s);
                 const float updBtnW = std::round(calcTierText(FontTier::Micro, s, updLbl).x + (uAvail || uReady ? 26.0f : 18.0f) * s);
                 const float sysGap = std::round(5.0f * s);
                 const float sysRightPad = std::round(8.0f * s);
-                const float sysGroupW = diagBtnW + sysGap + updBtnW + sysRightPad;
+                const float sysGroupW = mapBtnW + sysGap + diagBtnW + sysGap + updBtnW + sysRightPad;
 
                 sysStartX = std::max(140.0f * s, osStartX - sysGroupW);
                 rightZoneStartX = sysStartX;
 
+                // [下载地图 / 离线地图] Offline HD Maps Resource Pack Pill
+                {
+                    const float mx = sysStartX;
+                    const int mAccent = mBusy ? 1 : (mState == 8 ? 3 : (mCanGet ? 2 : 0));
+                    ImGui::SetCursorScreenPos(ImVec2(mx, ctlY));
+                    const bool clicked = ImGui::InvisibleButton("##p2_maps_btn", ImVec2(mapBtnW, ctlH));
+                    const bool hov = ImGui::IsItemHovered();
+                    drawPillChrome(mx, mapBtnW, hov, mAccent);
+                    const ImU32 mDotCol = mBusy ? colAccentSky
+                        : (mState == 8 ? colAmber
+                        : (mInstalled ? colEmerald : colAccentTeal));
+                    dl->AddCircleFilled(ImVec2(mx + 9.0f * s, ctlCy), 2.8f * s, mDotCol, 10);
+                    const ImVec2 mSz = calcTierText(FontTier::Micro, s, mapLbl);
+                    drawTierText(dl, FontTier::Micro, s, ImVec2(mx + 16.0f * s, ctlCy - mSz.y * 0.5f),
+                                 pillFg(hov, mAccent), mapLbl);
+                    if (hov) {
+                        ImGui::SetTooltip("%s", mInstalled
+                            ? "离线高清卫星与 3D 地形地图已就绪，点击查看详情或重新校验"
+                            : "下载并安装 2.27 GB 离线高清卫星影像与 3D 地形包（支持一键安装与自动清理）");
+                    }
+                    if (clicked) ImGui::OpenPopup("##p2_maps_popup");
+
+                    if (beginP2Popup("##p2_maps_popup", mx, popupY, disp.x, 440.0f * s, s)) {
+                        const char* stBadge = "在线模式";
+                        ImVec4 stBadgeCol = tint(0.68f, 0.78f, 0.88f);
+                        if (mState == 1) { stBadge = "检查中"; stBadgeCol = tint(0.45f, 0.78f, 0.98f); }
+                        else if (mState == 2) { stBadge = "未安装"; stBadgeCol = tint(0.44f, 0.88f, 0.86f); }
+                        else if (mState == 3) { stBadge = "已安装"; stBadgeCol = tint(0.32f, 0.92f, 0.65f); }
+                        else if (mState == 4) { stBadge = "有更新"; stBadgeCol = tint(0.96f, 0.76f, 0.28f); }
+                        else if (mState == 5) { stBadge = "下载中"; stBadgeCol = tint(0.45f, 0.78f, 0.98f); }
+                        else if (mState == 6) { stBadge = "校验中"; stBadgeCol = tint(0.45f, 0.78f, 0.98f); }
+                        else if (mState == 7) { stBadge = "解压中"; stBadgeCol = tint(0.45f, 0.78f, 0.98f); }
+                        else if (mState == 8) { stBadge = "异常"; stBadgeCol = tint(0.96f, 0.44f, 0.44f); }
+
+                        ImGui::Text("离线高清地图资源包");
+                        ImGui::SameLine();
+                        ImGui::TextColored(stBadgeCol, "· %s", stBadge);
+                        ImGui::Separator();
+
+                        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 385.0f * s);
+                        ImGui::TextColored(tint(0.84f, 0.90f, 0.96f),
+                                           "内容：ArcGIS 高清卫星影像 + AWS Terrarium 3D 高程地形 + 全球海陆掩膜与云层");
+                        ImGui::PopTextWrapPos();
+
+                        const double packGb = mapsUi_.remoteBytes > 0
+                            ? static_cast<double>(mapsUi_.remoteBytes) / (1024.0 * 1024.0 * 1024.0)
+                            : 2.27;
+                        if (mapsUi_.hasRemotePack) {
+                            if (mapsUi_.remoteFileCount > 0) {
+                                ImGui::Text("资源大小: %.2f GB  ·  包含 %llu 个瓦片文件",
+                                            packGb, static_cast<unsigned long long>(mapsUi_.remoteFileCount));
+                            } else {
+                                ImGui::Text("资源大小: %.2f GB", packGb);
+                            }
+                            if (!mapsUi_.remoteUpdatedAtUtc.empty()) {
+                                ImGui::TextDisabled("发布时间: %s", mapsUi_.remoteUpdatedAtUtc.c_str());
+                            }
+                        } else {
+                            ImGui::TextDisabled("资源大小: 约 2.27 GB（点击「刷新清单」获取最新地址）");
+                        }
+
+                        if (mapsUi_.freeDiskBytes > 0) {
+                            const double freeGb = static_cast<double>(mapsUi_.freeDiskBytes) / (1024.0 * 1024.0 * 1024.0);
+                            const bool lowDisk = freeGb < (packGb * 2.0 + 0.3);
+                            ImGui::TextColored(lowDisk ? tint(0.96f, 0.62f, 0.32f) : tint(0.68f, 0.76f, 0.84f),
+                                               "磁盘可用空间: %.1f GB（下载+解压临时需约 %.1f GB）",
+                                               freeGb, packGb * 2.0 + 0.3);
+                        }
+                        if (!mapsUi_.mapsDir.empty()) {
+                            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 385.0f * s);
+                            ImGui::TextDisabled("缓存目录: %s", mapsUi_.mapsDir.c_str());
+                            ImGui::PopTextWrapPos();
+                        }
+                        if (mapsUi_.installedLocally && !mapsUi_.installedAtUtc.empty()) {
+                            ImGui::TextColored(tint(0.32f, 0.90f, 0.64f), "● 已于 %s 安装（%llu 个瓦片）",
+                                               mapsUi_.installedAtUtc.c_str(),
+                                               static_cast<unsigned long long>(mapsUi_.installedFileCount));
+                        }
+
+                        // Live progress bar for Downloading / Verifying / Extracting
+                        if (mState == 5) {
+                            const float frac = (mapsUi_.totalBytes > 0)
+                                ? static_cast<float>(std::clamp(static_cast<double>(mapsUi_.downloadedBytes) /
+                                                                static_cast<double>(mapsUi_.totalBytes), 0.0, 1.0))
+                                : 0.0f;
+                            const double dlMb = static_cast<double>(mapsUi_.downloadedBytes) / (1024.0 * 1024.0);
+                            const double totMb = static_cast<double>(mapsUi_.totalBytes) / (1024.0 * 1024.0);
+                            const double spdMb = mapsUi_.speedBytesPerSec / (1024.0 * 1024.0);
+                            char progTxt[128];
+                            if (mapsUi_.speedBytesPerSec > 1024.0 && mapsUi_.totalBytes > mapsUi_.downloadedBytes) {
+                                const double etaS = static_cast<double>(mapsUi_.totalBytes - mapsUi_.downloadedBytes) /
+                                                    mapsUi_.speedBytesPerSec;
+                                const int etaMin = static_cast<int>(etaS) / 60;
+                                const int etaSec = static_cast<int>(etaS) % 60;
+                                if (etaMin > 0) {
+                                    std::snprintf(progTxt, sizeof progTxt, "%.0f/%.0f MB · %.1f MB/s · 剩余 %d分%02d秒",
+                                                  dlMb, totMb, spdMb, etaMin, etaSec);
+                                } else {
+                                    std::snprintf(progTxt, sizeof progTxt, "%.0f/%.0f MB · %.1f MB/s · 剩余 %d秒",
+                                                  dlMb, totMb, spdMb, etaSec);
+                                }
+                            } else {
+                                std::snprintf(progTxt, sizeof progTxt, "%.1f / %.1f MB · %.1f MB/s", dlMb, totMb, spdMb);
+                            }
+                            ImGui::ProgressBar(frac, ImVec2(385.0f * s, 0.0f), progTxt);
+                        } else if (mState == 6) {
+                            const float frac = (mapsUi_.totalBytes > 0)
+                                ? static_cast<float>(std::clamp(static_cast<double>(mapsUi_.verifiedBytes) /
+                                                                static_cast<double>(mapsUi_.totalBytes), 0.0, 1.0))
+                                : 0.0f;
+                            char progTxt[96];
+                            std::snprintf(progTxt, sizeof progTxt, "SHA-256 校验 %.0f%%", frac * 100.0f);
+                            ImGui::ProgressBar(frac, ImVec2(385.0f * s, 0.0f), progTxt);
+                        } else if (mState == 7) {
+                            const float frac = (mapsUi_.totalFiles > 0)
+                                ? static_cast<float>(std::clamp(static_cast<double>(mapsUi_.extractedFiles) /
+                                                                static_cast<double>(mapsUi_.totalFiles), 0.0, 1.0))
+                                : 0.0f;
+                            char progTxt[112];
+                            std::snprintf(progTxt, sizeof progTxt, "解压瓦片 %llu / %llu (%.0f%%)",
+                                          static_cast<unsigned long long>(mapsUi_.extractedFiles),
+                                          static_cast<unsigned long long>(mapsUi_.totalFiles),
+                                          frac * 100.0f);
+                            ImGui::ProgressBar(frac, ImVec2(385.0f * s, 0.0f), progTxt);
+                        }
+
+                        if (!mapsUi_.statusMessage.empty()) {
+                            const ImVec4 msgCol = (mState == 8) ? tint(0.96f, 0.44f, 0.44f)
+                                : (mInstalled ? tint(0.32f, 0.92f, 0.65f) : tint(0.76f, 0.84f, 0.92f));
+                            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 385.0f * s);
+                            ImGui::TextColored(msgCol, "%s", mapsUi_.statusMessage.c_str());
+                            if (!mapsUi_.errorMessage.empty()) {
+                                ImGui::TextColored(tint(0.96f, 0.50f, 0.46f), "%s", mapsUi_.errorMessage.c_str());
+                            }
+                            ImGui::PopTextWrapPos();
+                        }
+
+                        ImGui::Separator();
+
+                        if (mState == 5 || mState == 6 || mState == 7) {
+                            ImGui::PushStyleColor(ImGuiCol_Button, tint(0.64f, 0.20f, 0.22f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(0.76f, 0.25f, 0.28f, 1.0f));
+                            if (ImGui::Button(mState == 5 ? "取消下载" : "取消安装", ImVec2(120.0f * s, 0.0f))) {
+                                WorkbenchAction act{};
+                                act.kind = WorkbenchAction::Kind::CancelOfflineMapsDownload;
+                                queueAction(std::move(act));
+                            }
+                            ImGui::PopStyleColor(2);
+                        } else {
+                            char ctaLbl[64];
+                            if (mState == 4) {
+                                std::snprintf(ctaLbl, sizeof ctaLbl, "更新离线地图包 (%.2f GB)", packGb);
+                            } else if (mInstalled) {
+                                std::snprintf(ctaLbl, sizeof ctaLbl, "重新下载并校验 (%.2f GB)", packGb);
+                            } else {
+                                std::snprintf(ctaLbl, sizeof ctaLbl, "一键下载并安装 (%.2f GB)", packGb);
+                            }
+                            ImGui::BeginDisabled(mState == 1);
+                            if (!mInstalled) {
+                                ImGui::PushStyleColor(ImGuiCol_Button, tint(0.08f, 0.54f, 0.58f, 1.0f));
+                                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(0.11f, 0.64f, 0.68f, 1.0f));
+                            }
+                            if (ImGui::Button(ctaLbl)) {
+                                WorkbenchAction act{};
+                                act.kind = WorkbenchAction::Kind::StartOfflineMapsDownload;
+                                queueAction(std::move(act));
+                            }
+                            if (!mInstalled) ImGui::PopStyleColor(2);
+                            ImGui::EndDisabled();
+
+                            ImGui::SameLine();
+                            ImGui::BeginDisabled(mState == 1);
+                            if (ImGui::Button("刷新清单")) {
+                                WorkbenchAction act{};
+                                act.kind = WorkbenchAction::Kind::CheckOfflineMapsPack;
+                                queueAction(std::move(act));
+                            }
+                            ImGui::EndDisabled();
+                        }
+
+                        ImGui::SameLine();
+                        if (ImGui::Button("打开 maps 目录")) {
+                            WorkbenchAction act{};
+                            act.kind = WorkbenchAction::Kind::OpenLocalMapsDir;
+                            queueAction(std::move(act));
+                        }
+                        if (!mapsUi_.remoteUrl.empty()) {
+                            const bool urlCopied = (ImGui::GetTime() < mapsUrlCopiedFeedbackUntilS_);
+                            if (ImGui::SmallButton(urlCopied ? "已复制下载链接" : "复制直链 (供外部工具下载)")) {
+                                ImGui::SetClipboardText(mapsUi_.remoteUrl.c_str());
+                                mapsUrlCopiedFeedbackUntilS_ = ImGui::GetTime() + 2.0;
+                            }
+                        }
+
+                        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 385.0f * s);
+                        ImGui::TextDisabled("安装完成后自动删除临时压缩包；所有预设场景优先秒读本地缓存，未覆盖区域仍自动联网补齐。");
+                        ImGui::PopTextWrapPos();
+                        endP2Popup();
+                    }
+                }
+
                 // [日志] Diagnostic Log Upload Pill
                 {
-                    const float dx = sysStartX;
+                    const float dx = sysStartX + mapBtnW + sysGap;
                     const int dAccent = diagUi_.uploading ? 1 : (diagUi_.hitchCount250ms > 0u ? 3 : 0);
                     ImGui::SetCursorScreenPos(ImVec2(dx, ctlY));
                     const bool clicked = ImGui::InvisibleButton("##p2_diag_btn", ImVec2(diagBtnW, ctlH));
@@ -2894,7 +3136,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
 
                 // [v1.0.x / ● 更新 v1.0.y] Hot-Update Pill
                 {
-                    const float ux = sysStartX + diagBtnW + sysGap;
+                    const float ux = sysStartX + mapBtnW + sysGap + diagBtnW + sysGap;
                     const int uAccent = (uAvail || uReady) ? 4 : (uBusy ? 1 : (uState == 9 ? 3 : 0));
                     ImGui::SetCursorScreenPos(ImVec2(ux, ctlY));
                     const bool clicked = ImGui::InvisibleButton("##p2_update_btn", ImVec2(updBtnW, ctlH));

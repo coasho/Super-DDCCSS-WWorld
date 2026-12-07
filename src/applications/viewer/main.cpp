@@ -12,6 +12,7 @@
 #include "applications/viewer/HotUpdater.h"
 #include "applications/viewer/LiveMirrorSessionSource.h"
 #include "applications/viewer/LivePythonRunner.h"
+#include "applications/viewer/OfflineMapsManager.h"
 #include "applications/viewer/ReplaySessionSource.h"
 #include "applications/viewer/ScenarioLoader.h"
 #include "applications/viewer/SessionSnapshot.h"
@@ -1599,6 +1600,16 @@ int main(int argc, char** argv) {
         uCfg.autoCheck = opt.updateAutoCheck;
         hotUpdater.configure(uCfg);
     }
+    const std::filesystem::path resolvedMapsDir = opt.tileCache.empty() ? platform::mapsDir() : opt.tileCache;
+    app::OfflineMapsManager offlineMaps;
+    {
+        app::OfflineMapsConfig mCfg{};
+        mCfg.mapsDir = resolvedMapsDir;
+        mCfg.pythonExecutable = pythonExe;
+        mCfg.manifestUrl = opt.updateManifestUrl;
+        mCfg.autoCheck = opt.updateAutoCheck;
+        offlineMaps.configure(mCfg);
+    }
     app::DiagnosticUploader diagUploader;
     {
         app::DiagnosticConfig dCfg{};
@@ -1612,7 +1623,10 @@ int main(int argc, char** argv) {
         diagUploader.initialize(dCfg);
     }
     if (interactiveProductMode) {
-        if (opt.updateAutoCheck) hotUpdater.checkForUpdatesAsync(true);
+        if (opt.updateAutoCheck) {
+            hotUpdater.checkForUpdatesAsync(true);
+            offlineMaps.checkPackAsync(true);
+        }
         diagUploader.checkPreviousCrashAsync();
     }
 
@@ -3562,6 +3576,26 @@ int main(int argc, char** argv) {
 #endif
                     break;
                 }
+                case ui::WorkbenchAction::Kind::CheckOfflineMapsPack: {
+                    offlineMaps.checkPackAsync(false);
+                    break;
+                }
+                case ui::WorkbenchAction::Kind::StartOfflineMapsDownload: {
+                    (void)offlineMaps.startDownloadAndInstallAsync();
+                    break;
+                }
+                case ui::WorkbenchAction::Kind::CancelOfflineMapsDownload: {
+                    offlineMaps.cancelActiveTask();
+                    break;
+                }
+                case ui::WorkbenchAction::Kind::OpenLocalMapsDir: {
+#ifdef _WIN32
+                    std::error_code mkEc;
+                    std::filesystem::create_directories(resolvedMapsDir, mkEc);
+                    ShellExecuteW(nullptr, L"open", resolvedMapsDir.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#endif
+                    break;
+                }
                 case ui::WorkbenchAction::Kind::None:
                 default:
                     break;
@@ -4969,6 +5003,31 @@ int main(int argc, char** argv) {
                 dUi.hitchCount250ms = dSnap.hitchCount250ms;
                 dUi.rssMb = dSnap.rssMb;
                 scenarioHub->setDiagnosticUiState(std::move(dUi));
+
+                const auto mSnap = offlineMaps.snapshot();
+                ui::OfflineMapsUiState mUi{};
+                mUi.state = static_cast<int>(mSnap.state);
+                mUi.mapsDir = mSnap.mapsDir;
+                mUi.freeDiskBytes = mSnap.freeDiskBytes;
+                mUi.hasRemotePack = mSnap.hasRemotePack;
+                mUi.remoteUrl = mSnap.remoteUrl;
+                mUi.remoteSha256 = mSnap.remoteSha256;
+                mUi.remoteBytes = mSnap.remoteBytes;
+                mUi.remoteFileCount = mSnap.remoteFileCount;
+                mUi.remoteUpdatedAtUtc = mSnap.remoteUpdatedAtUtc;
+                mUi.installedLocally = mSnap.installedLocally;
+                mUi.installedMarkerMatch = mSnap.installedMarkerMatch;
+                mUi.installedAtUtc = mSnap.installedAtUtc;
+                mUi.installedFileCount = mSnap.installedFileCount;
+                mUi.downloadedBytes = mSnap.downloadedBytes;
+                mUi.totalBytes = mSnap.totalBytes;
+                mUi.speedBytesPerSec = mSnap.speedBytesPerSec;
+                mUi.verifiedBytes = mSnap.verifiedBytes;
+                mUi.extractedFiles = mSnap.extractedFiles;
+                mUi.totalFiles = mSnap.totalFiles;
+                mUi.statusMessage = mSnap.statusMessage;
+                mUi.errorMessage = mSnap.errorMessage;
+                scenarioHub->setOfflineMapsUiState(std::move(mUi));
             }
         }
 

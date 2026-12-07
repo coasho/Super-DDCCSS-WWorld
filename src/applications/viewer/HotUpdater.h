@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -98,6 +99,11 @@ public:
     /// Pure C++17 RFC 6234 SHA-256 utilities (uppercase hex).
     static std::string sha256BytesHex(const void* data, std::size_t size);
     static bool sha256FileHex(const std::filesystem::path& path, std::string& hexOut, std::string* error = nullptr);
+    static bool sha256FileHexWithProgress(const std::filesystem::path& path,
+                                          std::string& hexOut,
+                                          const std::function<void(std::uint64_t, std::uint64_t)>& progress,
+                                          const std::atomic<bool>* cancelFlag = nullptr,
+                                          std::string* error = nullptr);
 
     /// Deterministic version comparison: true when remote is strictly newer than local.
     static bool isRemoteNewer(std::int64_t localBuild, const std::string& localReleaseId,

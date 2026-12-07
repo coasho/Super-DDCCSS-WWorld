@@ -287,18 +287,35 @@ std::string HotUpdater::sha256BytesHex(const void* data, std::size_t size) {
 }
 
 bool HotUpdater::sha256FileHex(const std::filesystem::path& path, std::string& hexOut, std::string* error) {
+    return sha256FileHexWithProgress(path, hexOut, {}, nullptr, error);
+}
+
+bool HotUpdater::sha256FileHexWithProgress(const std::filesystem::path& path,
+                                           std::string& hexOut,
+                                           const std::function<void(std::uint64_t, std::uint64_t)>& progress,
+                                           const std::atomic<bool>* cancelFlag,
+                                           std::string* error) {
+    std::error_code ec;
+    const std::uint64_t totalSize = std::filesystem::file_size(path, ec);
     std::ifstream in(path, std::ios::binary);
     if (!in) {
         if (error) *error = "cannot open file for SHA-256: " + path.string();
         return false;
     }
     Sha256 ctx;
-    std::vector<char> buf(64u * 1024u);
+    std::vector<char> buf(512u * 1024u);
+    std::uint64_t processed = 0;
     while (in) {
+        if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+            if (error) *error = "cancelled";
+            return false;
+        }
         in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
         const std::streamsize got = in.gcount();
         if (got > 0) {
             ctx.update(reinterpret_cast<const std::uint8_t*>(buf.data()), static_cast<std::size_t>(got));
+            processed += static_cast<std::uint64_t>(got);
+            if (progress) progress(processed, totalSize);
         }
     }
     hexOut = ctx.finalHex();

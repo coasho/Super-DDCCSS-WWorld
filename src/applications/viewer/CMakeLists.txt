@@ -29,6 +29,8 @@ add_executable(flightsim-viewer
     ViewerControlServer.cpp
     HotUpdater.h
     HotUpdater.cpp
+    OfflineMapsManager.h
+    OfflineMapsManager.cpp
     DiagnosticUploader.h
     DiagnosticUploader.cpp
     StrikeCapture.h)

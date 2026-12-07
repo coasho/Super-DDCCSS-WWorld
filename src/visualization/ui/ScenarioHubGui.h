@@ -171,6 +171,31 @@ struct DiagnosticUiState {
     double rssMb = 0.0;
 };
 
+/// Live offline HD maps pack download/install state displayed in Plan 2's top bar and maps popup.
+struct OfflineMapsUiState {
+    int state = 0; ///< 0=Idle,1=Checking,2=NotInstalled,3=Installed,4=UpdateAvailable,5=Downloading,6=Verifying,7=Extracting,8=Error
+    std::string mapsDir;
+    std::uint64_t freeDiskBytes = 0;
+    bool hasRemotePack = false;
+    std::string remoteUrl;
+    std::string remoteSha256;
+    std::uint64_t remoteBytes = 0;
+    std::uint64_t remoteFileCount = 0;
+    std::string remoteUpdatedAtUtc;
+    bool installedLocally = false;
+    bool installedMarkerMatch = false;
+    std::string installedAtUtc;
+    std::uint64_t installedFileCount = 0;
+    std::uint64_t downloadedBytes = 0;
+    std::uint64_t totalBytes = 0;
+    double speedBytesPerSec = 0.0;
+    std::uint64_t verifiedBytes = 0;
+    std::uint64_t extractedFiles = 0;
+    std::uint64_t totalFiles = 0;
+    std::string statusMessage;
+    std::string errorMessage;
+};
+
 /// Timestamped live runtime / event log line shown beside the bottom Entity Roster.
 struct RuntimeLogEntry {
     double simTimeS = 0.0;
@@ -227,6 +252,10 @@ struct WorkbenchAction {
         UploadDiagnosticLog,
         ToggleAutoUploadLogs,
         OpenLocalLogsDir,
+        CheckOfflineMapsPack,
+        StartOfflineMapsDownload,
+        CancelOfflineMapsDownload,
+        OpenLocalMapsDir,
     };
 
     Kind kind = Kind::None;
@@ -467,9 +496,10 @@ public:
     void appendLogLine(double simTimeS, std::string text, int level = 0);
     void clearRuntimeLog();
 
-    /// Update OTA hot-update & diagnostic log status displayed in Plan 2's top bar.
+    /// Update OTA hot-update, offline maps pack & diagnostic log status displayed in Plan 2's top bar.
     void setUpdateUiState(UpdateUiState state);
     void setDiagnosticUiState(DiagnosticUiState state);
+    void setOfflineMapsUiState(OfflineMapsUiState state);
 
     /// Read recent runtime log & active entity summary lines for diagnostic bundle packaging.
     std::vector<std::string> recentRuntimeLogLines(std::size_t maxLines = 400) const;
@@ -622,8 +652,10 @@ private:
     mutable double mcpCopiedFeedbackUntilS_ = -1.0;
     UpdateUiState updateUi_{};
     DiagnosticUiState diagUi_{};
+    OfflineMapsUiState mapsUi_{};
     mutable char diagNoteBuf_[256] = {};
     mutable double diagCopiedFeedbackUntilS_ = -1.0;
+    mutable double mapsUrlCopiedFeedbackUntilS_ = -1.0;
 
     // Pending actions consumed by viewer loop (FIFO queue prevents dropping paired actions)
     mutable std::deque<WorkbenchAction> pendingWorkbenchActions_;
