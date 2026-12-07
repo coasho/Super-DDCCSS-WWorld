@@ -25,6 +25,8 @@ def apply_initial_weather(sim, params):
 
 def step_sea_breeze(sim, t):
     """Apply stochastic sea-breeze and gust variation during live real-time flight ops."""
+    if getattr(sim, "manual_wind_override", False) or sim.user_state.get("manual_wind_override", False):
+        return
     if t >= sim.user_state.get("next_gust_t", 4.0):
         sim.user_state["next_gust_t"] = t + sim.rng.uniform(4.0, 7.5)
         spd = max(2.5, sim.user_state["base_wind"] + sim.rng.uniform(-1.5, 2.2))

@@ -24,7 +24,13 @@ def apply_ksfo_weather(sim: Any, rwy_hdg_deg: float) -> dict[str, Any]:
 
 
 def step_ksfo_gusts(sim: Any, t: float) -> None:
-    """Apply realistic intermittent bay-breeze crosswind gusts across KSFO."""
+    """Apply realistic intermittent bay-breeze crosswind gusts across KSFO.
+
+    Honors interactive manual wind/sea-state overrides (especially calm level 0):
+    never overwrites user-selected zero wind or custom wind speeds.
+    """
+    if getattr(sim, "manual_wind_override", False) or sim.user_state.get("manual_wind_override", False):
+        return
     if t >= sim.user_state.get("next_gust_t", 4.0):
         sim.user_state["next_gust_t"] = t + sim.rng.uniform(3.5, 6.5)
         spd = max(4.0, sim.user_state["xwind_spd"] + sim.rng.uniform(-1.8, 2.5))

@@ -7,7 +7,7 @@ from typing import Any
 
 from fsim.world import AltitudeReference, Level, SpeedReference
 
-_EARTH_R = 6371000.0
+_EARTH_R = 6371008.8
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
@@ -23,14 +23,19 @@ def _wrap_2pi(rad: float) -> float:
 
 
 class RunwayLandingPilot:
-    """Authentic 3-phase crosswind runway landing controller:
+    """Authentic 3-phase crosswind & calm-wind runway landing controller (F-16C):
 
-    1. Short Final (`agl > 13 m`): crab into crosswind tracking extended centerline & 3.2 deg glideslope.
-    2. Flare & Active De-Crab (`agl <= 13 m`, airborne): switch to 3-axis `Level.ACTUATOR`,
-       kick nose straight onto runway heading via rudder (`|hdg_err| < 1.5 deg`), hold slight upwind
-       wing-low sideslip (`<= 4.5 deg`) to arrest lateral drift, and flare gently to `-0.9 m/s` sink.
-    3. Centerline Braking Rollout (`on_ground`): idle power, gentle nose-down, symmetric wheel brakes,
-       centerline steering fading strictly to neutral aero surfaces (`0.0`) below 12 m/s (zero waggle).
+    1. Short Final (`agl > 15 m`): stabilized 161 kt (83 m/s) approach on 3.0 deg glideslope aimed
+       past the KSFO 28R displaced threshold (along ~340 m). Flies dead-straight with zero crab in
+       calm wind (`wind = 0`), or tracks centerline with exact crab angle in crosswind.
+    2. Exponential Flare & Active De-Crab (`agl <= 15 m`, airborne): preserves flare airspeed
+       (tapers thrust smoothly to idle only below 5 m AGL), executes an exponential sink arrest down
+       to `-0.85..-1.5 m/s` with pitch strictly capped <= 8.6 deg (protecting F-16C ventral fins from
+       tailstrike sparks and preventing gear overload), while rudder de-crab + gentle upwind wing-low
+       aligns nose straight onto runway heading (`|hdg_err| < 1.2 deg`).
+    3. Centerline Braking Rollout (`on_ground`): smooth nosewheel derotation, idle power, anti-skid
+       symmetric wheel brakes, straight centerline steering fading strictly to neutral (`0.0`) below
+       12 m/s (zero surface waggle on rollout and full stop).
     """
 
     def __init__(
@@ -40,10 +45,10 @@ class RunwayLandingPilot:
         runway_heading_deg: float,
         threshold_lat_deg: float,
         threshold_lon_deg: float,
-        glideslope_deg: float = 3.2,
-        aimpoint_along_m: float = 160.0,
-        approach_speed_ms: float = 75.0,
-        brake_level: float = 0.92,
+        glideslope_deg: float = 3.0,
+        aimpoint_along_m: float = 340.0,
+        approach_speed_ms: float = 83.0,
+        brake_level: float = 0.84,
     ) -> None:
         self.callsign = str(callsign)
         self.rwy_hdg_deg = float(runway_heading_deg) % 360.0
@@ -57,12 +62,15 @@ class RunwayLandingPilot:
 
         self.int_thr = 0.0
         self.int_yaw = 0.0
+        self.int_vz = 0.0
         self.stage = "final"
         self.touchdown_seen = False
         self.touchdown_time_s: float | None = None
         self.touchdown_heading_err_deg: float | None = None
         self.touchdown_cross_m: float | None = None
+        self.touchdown_along_m: float | None = None
         self.touchdown_sink_ms: float | None = None
+        self.touchdown_pitch_deg: float | None = None
         self.stopped = False
 
     def start(self, sim: Any) -> None:
@@ -74,9 +82,9 @@ class RunwayLandingPilot:
         ag.submit(
             Level.ATTITUDE,
             roll_rad=0.0,
-            pitch_rad=math.radians(5.0),
-            max_bank_rad=math.radians(20.0),
-            throttle=0.55,
+            pitch_rad=math.radians(4.2),
+            max_bank_rad=math.radians(18.0),
+            throttle=0.52,
         )
 
     def step(self, sim: Any, t: float, dt: float) -> None:
@@ -112,18 +120,22 @@ class RunwayLandingPilot:
             self.touchdown_time_s = t
             self.touchdown_heading_err_deg = math.degrees(hdg_err)
             self.touchdown_cross_m = cross
+            self.touchdown_along_m = along
             self.touchdown_sink_ms = max(0.0, -vz)
+            self.touchdown_pitch_deg = math.degrees(theta)
             self.stage = "rollout"
             sim.user_state["touchdown_metrics"] = {
                 "time_s": round(t, 3),
                 "heading_err_deg": round(self.touchdown_heading_err_deg, 2),
                 "cross_track_m": round(cross, 2),
+                "along_m": round(along, 1),
                 "sink_rate_ms": round(self.touchdown_sink_ms, 2),
+                "pitch_deg": round(self.touchdown_pitch_deg, 2),
                 "groundspeed_ms": round(v_along, 2),
             }
             sim.log(
-                f"{self.callsign} KSFO 28R touchdown: hdg_err={self.touchdown_heading_err_deg:+.2f} deg, "
-                f"cross={cross:+.1f} m, sink={self.touchdown_sink_ms:.2f} m/s"
+                f"{self.callsign} KSFO 28R touchdown: along={along:.0f} m, hdg_err={self.touchdown_heading_err_deg:+.2f} deg, "
+                f"cross={cross:+.1f} m, sink={self.touchdown_sink_ms:.2f} m/s, pitch={self.touchdown_pitch_deg:.1f} deg"
             )
 
         # --- Phase 3: Centerline Braking Rollout (and quiet parked stop) ---
@@ -131,16 +143,19 @@ class RunwayLandingPilot:
             if v_along < 1.0:
                 self.stopped = True
                 self.stage = "stopped"
+            dt_td = max(0.0, t - (self.touchdown_time_s or 0.0))
             # Fade control surfaces strictly to zero as airspeed drops below 14 m/s (zero waggle on runway!)
             aero_fade = _clamp((v_along - 12.0) / 22.0, 0.0, 1.0)
-            steer_fade = _clamp((v_along - 2.0) / 8.0, 0.0, 1.0)
-            des_hdg_corr = _clamp(-cross * 0.008 - v_cross * 0.015, -0.10, 0.10)
+            steer_fade = _clamp((v_along - 1.5) / 8.0, 0.0, 1.0)
+            des_hdg_corr = _clamp(-cross * 0.008 - v_cross * 0.015, -0.09, 0.09)
             yaw_err = _wrap_pi(self.rwy_hdg_rad + des_hdg_corr - psi)
             # JSBSim convention: negative rudder = yaw right (+r), positive rudder = yaw left (-r)
-            rud = steer_fade * _clamp(-2.4 * yaw_err + 0.55 * r_rate, -0.55, 0.55)
-            ail = aero_fade * _clamp(-1.8 * phi - 0.35 * p_rate, -0.35, 0.35)
-            elev = aero_fade * _clamp(0.10 + 1.1 * (theta - math.radians(1.0)) + 0.25 * q_rate, -0.12, 0.22)
-            brk = self.brake_level if (t - (self.touchdown_time_s or 0.0)) >= 0.25 else 0.35
+            rud = steer_fade * _clamp(-2.5 * yaw_err + 0.55 * r_rate, -0.55, 0.55)
+            ail = aero_fade * _clamp(-2.0 * phi - 0.35 * p_rate, -0.35, 0.35)
+            # Smooth nosewheel derotation over 0.9 s after main-wheel contact
+            derot_tgt = math.radians(max(0.0, (self.touchdown_pitch_deg or 6.0) * (1.0 - dt_td / 0.9)))
+            elev = aero_fade * _clamp(-1.8 * (derot_tgt - theta) + 0.45 * q_rate, -0.25, 0.20)
+            brk = self.brake_level if dt_td >= 0.45 else 0.25
             ag.submit(
                 Level.ACTUATOR,
                 aileron=ail,
@@ -154,32 +169,39 @@ class RunwayLandingPilot:
             )
             return
 
-        # --- Phase 2: Crosswind Flare & Active Rudder De-Crab (agl <= 22 m) ---
-        # Kick nose straight down 297.90 deg runway heading using rudder while applying gentle
-        # upwind wing-low sideslip and arresting sink rate cleanly to ~-1.1 m/s so aircraft
-        # touches down dead-straight on centerline!
-        if agl <= 22.0:
+        # --- Phase 2: Exponential Flare & Active Rudder De-Crab (agl <= 17.5 m) ---
+        # Main wheel contact occurs near agl = 2.05 m. Hold approach energy into the flare, arrest sink
+        # exponentially down to ~-0.65..-1.5 m/s with critically damped pitch control capped <= 8.5 deg
+        # (generous F-16C ventral-fin margin -> zero tailstrike sparks), while active rudder de-crab
+        # aligns fuselage dead-straight with KSFO 28R centerline!
+        if agl <= 17.5:
             self.stage = "decrab_flare"
-            # Smoothly transition vertical speed from glideslope (-3.6 m/s) to gentle touchdown (-1.05 m/s)
-            flare_frac = _clamp((22.0 - agl) / 18.5, 0.0, 1.0)
-            vz_tgt = -3.4 * (1.0 - flare_frac) + (-1.05) * flare_frac
+            h_wheel = max(0.0, agl - 2.05)
+            vz_tgt = _clamp(-0.65 - 0.23 * h_wheel, -4.1, -0.65)
+            vz_err = vz_tgt - vz
+            self.int_vz = _clamp(self.int_vz + 0.048 * vz_err * max(dt, 0.01), -math.radians(1.6), math.radians(3.6))
             theta_des = _clamp(
-                math.radians(6.5 + 3.2 * flare_frac) + 0.075 * (vz_tgt - vz),
-                math.radians(5.0),
-                math.radians(10.4),
+                math.radians(5.2) + 0.052 * vz_err + self.int_vz,
+                math.radians(2.8),
+                math.radians(8.5),
             )
-            elev = _clamp(-3.8 * (theta_des - theta) + 0.95 * q_rate, -0.68, 0.40)
+            # Critically damped pitch tracker (high q_rate damping prevents flare pitch hunting/overshoot)
+            elev = _clamp(-2.8 * (theta_des - theta) + 1.65 * q_rate, -0.68, 0.42)
 
-            # Upwind wing-low bank angle opposes lateral drift while nose aligns straight onto runway!
-            des_bank = _clamp(-0.045 * v_cross - 0.010 * cross, -math.radians(5.0), math.radians(5.0))
-            ail = _clamp(2.5 * (des_bank - phi) - 0.58 * p_rate, -0.50, 0.50)
+            # Upwind wing-low bank opposes lateral drift while nose aligns straight onto runway
+            des_bank = _clamp(-0.042 * v_cross - 0.012 * cross, -math.radians(4.5), math.radians(4.5))
+            ail = _clamp(2.6 * (des_bank - phi) - 0.65 * p_rate, -0.55, 0.55)
 
-            # Active Rudder De-Crab: eliminate crab angle cleanly so |hdg_err| < 1.5 deg at touchdown!
-            # JSBSim rudder sign: negative = right yaw (+r); hdg_err > 0 needs right yaw -> negative rudder.
-            self.int_yaw = _clamp(self.int_yaw + hdg_err * max(dt, 0.01), -0.14, 0.14)
-            rud = _clamp(-6.8 * hdg_err - 3.2 * self.int_yaw + 1.15 * r_rate, -0.95, 0.95)
+            # Active Rudder De-Crab: eliminate crab angle cleanly so |hdg_err| < 1.2 deg at touchdown
+            decrab_gain = _clamp((17.5 - agl) / 6.0, 0.30, 1.0)
+            self.int_yaw = _clamp(self.int_yaw + decrab_gain * hdg_err * max(dt, 0.01), -0.48, 0.48)
+            rud = _clamp(-8.8 * decrab_gain * hdg_err - 7.5 * self.int_yaw + 1.30 * r_rate, -0.96, 0.96)
 
-            thr = _clamp(0.42 * (1.0 - 0.72 * flare_frac), 0.05, 0.42)
+            # Preserve flare airspeed (~81-84 m/s) down to ~4.5 m AGL, then smoothly close throttle to idle
+            v_flare_tgt = 80.5 + 4.0 * _clamp(h_wheel / 11.0, 0.0, 1.0)
+            thr_hold = _clamp(0.46 + 0.032 * (v_flare_tgt - tas) + self.int_thr, 0.16, 0.74)
+            idle_blend = _clamp((2.8 - h_wheel) / 2.5, 0.0, 1.0)
+            thr = thr_hold * (1.0 - idle_blend) + 0.04 * idle_blend
             ag.submit(
                 Level.ACTUATOR,
                 aileron=ail,
@@ -193,28 +215,28 @@ class RunwayLandingPilot:
             )
             return
 
-        # --- Phase 1: Short Final Stabilized Crab Approach (agl > 14 m) ---
+        # --- Phase 1: Short Final Stabilized Approach (agl > 15.0 m) ---
         self.stage = "final"
         dist_aim = max(self.aimpoint_along_m - along, 0.0)
         gs_tan = math.tan(math.radians(self.glideslope_deg))
-        alt_target = max(1.8, 2.2 + dist_aim * gs_tan)
-        vz_gs = -max(v_along, 45.0) * gs_tan
-        vz_des = _clamp(vz_gs + 0.32 * (alt_target - agl), -5.2, -1.2)
-        pitch_cmd = _clamp(math.radians(5.8) + 0.045 * (vz_des - vz), math.radians(1.5), math.radians(10.0))
+        alt_target = max(2.0, 2.05 + dist_aim * gs_tan)
+        vz_gs = -max(v_along, 55.0) * gs_tan
+        vz_des = _clamp(vz_gs + 0.30 * (alt_target - agl), -5.4, -1.5)
+        pitch_cmd = _clamp(math.radians(4.5) + 0.055 * (vz_des - vz), math.radians(0.8), math.radians(8.2))
 
-        # Crab cleanly into crosswind to keep ground track locked on KSFO 28R centerline
-        des_v_cross = _clamp(-0.24 * cross, -10.0, 10.0)
-        roll_cmd = _clamp(0.065 * (des_v_cross - v_cross), -math.radians(16.0), math.radians(16.0))
+        # Track KSFO 28R centerline: zero bank/crab in calm wind, exact wind-correction crab in crosswind
+        des_v_cross = _clamp(-0.22 * cross, -10.0, 10.0)
+        roll_cmd = _clamp(0.060 * (des_v_cross - v_cross), -math.radians(15.0), math.radians(15.0))
 
         spd_err = self.approach_speed_ms - tas
-        self.int_thr = _clamp(self.int_thr + 0.025 * spd_err * max(dt, 0.01), -0.25, 0.25)
-        thr_cmd = _clamp(0.46 + 0.026 * spd_err + self.int_thr, 0.14, 0.85)
+        self.int_thr = _clamp(self.int_thr + 0.030 * spd_err * max(dt, 0.01), -0.25, 0.25)
+        thr_cmd = _clamp(0.48 + 0.032 * spd_err + self.int_thr, 0.16, 0.88)
 
         ag.submit(
             Level.ATTITUDE,
             roll_rad=roll_cmd,
             pitch_rad=pitch_cmd,
-            max_bank_rad=math.radians(20.0),
+            max_bank_rad=math.radians(18.0),
             throttle=thr_cmd,
         )
 

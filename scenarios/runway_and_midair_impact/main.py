@@ -18,36 +18,45 @@ SCENARIO_META = {
     "duration_s": 120.0,
 }
 
-_KSFO_28R_LAT = 37.613538
-_KSFO_28R_LON = -122.357160
-_KSFO_28R_HDG = 297.90
-_DLAT_PER_M = 1.0 / 111320.0
-_DLON_PER_M = 1.0 / (111320.0 * math.cos(math.radians(_KSFO_28R_LAT)))
+_KSFO_28R_LAT = 37.6135380
+_KSFO_28R_LON = -122.3571600
+_KSFO_28R_HDG = 297.9025
+_KSFO_28L_LAT = 37.6117200
+_KSFO_28L_LON = -122.3583670
+_KSFO_28L_HDG = 297.9021
+_EARTH_R = 6371008.8
+
+
+def _offset_from(lat_deg, lon_deg, hdg_deg, along_m, right_m):
+    hdg = math.radians(hdg_deg)
+    dn = along_m * math.cos(hdg) - right_m * math.sin(hdg)
+    de = along_m * math.sin(hdg) + right_m * math.cos(hdg)
+    dlat = math.degrees(dn / _EARTH_R)
+    dlon = math.degrees(de / (_EARTH_R * math.cos(math.radians(lat_deg))))
+    return lat_deg + dlat, lon_deg + dlon
 
 
 def _offset_rwy(along_m, right_m):
-    hdg = math.radians(_KSFO_28R_HDG)
-    dn = along_m * math.cos(hdg) - right_m * math.sin(hdg)
-    de = along_m * math.sin(hdg) + right_m * math.cos(hdg)
-    return _KSFO_28R_LAT + dn * _DLAT_PER_M, _KSFO_28R_LON + de * _DLON_PER_M
+    return _offset_from(_KSFO_28R_LAT, _KSFO_28R_LON, _KSFO_28R_HDG, along_m, right_m)
 
 
 def setup(sim):
     sim.control_substeps = 1  # Full 60 Hz closed-loop flare de-crab & rollout precision
     wx = apply_ksfo_weather(sim, _KSFO_28R_HDG)
 
-    # 1. KSFO 28R short final (~1,200 m aft, 73 m AGL on 3.2 deg glideslope) -> active flare de-crab straight touchdown!
-    lat1, lon1 = _offset_rwy(-1200.0, 0.0)
+    # 1. KSFO 28R short final (~1,020 m aft of threshold, 78.5 m MSL on 3.0 deg glideslope to aiming point
+    #    past the 91.4 m displaced threshold) -> authentic F-16C 165 kt approach, smooth flare & de-crab!
+    lat1, lon1 = _offset_rwy(-1020.0, 0.0)
     ac_land = sim.add_aircraft(
         "blue-touchdown-1",
         "jsbsim:f16c",
         side="blue",
         latitude_deg=lat1,
         longitude_deg=lon1,
-        altitude_msl_m=73.0,
+        altitude_msl_m=78.5,
         heading_deg=_KSFO_28R_HDG,
-        pitch_deg=5.0,
-        airspeed_ms=74.0,
+        pitch_deg=4.0,
+        airspeed_ms=85.0,
         on_ground=False,
         fuel_fraction=0.35,
         behavior="none",
@@ -57,14 +66,14 @@ def setup(sim):
         runway_heading_deg=_KSFO_28R_HDG,
         threshold_lat_deg=_KSFO_28R_LAT,
         threshold_lon_deg=_KSFO_28R_LON,
-        glideslope_deg=3.2,
-        aimpoint_along_m=160.0,
-        approach_speed_ms=75.0,
-        brake_level=0.92,
+        glideslope_deg=3.0,
+        aimpoint_along_m=330.0,
+        approach_speed_ms=85.0,
+        brake_level=0.84,
     )
 
-    # 2. Parallel KSFO 28L crosswind takeoff: hold brakes quietly for 7.0 s -> full AB rollout & rotation
-    lat2, lon2 = _offset_rwy(0.0, -230.0)
+    # 2. Parallel KSFO 28L crosswind takeoff: lined up past 28L displaced threshold, hold brakes 7.0 s -> AB takeoff
+    lat2, lon2 = _offset_from(_KSFO_28L_LAT, _KSFO_28L_LON, _KSFO_28L_HDG, 110.0, 0.0)
     ac_to = sim.add_aircraft(
         "blue-takeoff-2",
         "jsbsim:fa18c",
@@ -72,7 +81,7 @@ def setup(sim):
         latitude_deg=lat2,
         longitude_deg=lon2,
         altitude_msl_m=5.5,
-        heading_deg=_KSFO_28R_HDG,
+        heading_deg=_KSFO_28L_HDG,
         airspeed_ms=0.0,
         on_ground=True,
         fuel_fraction=0.55,
@@ -80,7 +89,7 @@ def setup(sim):
     )
     takeoff_pilot = RunwayTakeoffPilot(
         callsign=ac_to,
-        runway_heading_deg=_KSFO_28R_HDG,
+        runway_heading_deg=_KSFO_28L_HDG,
         origin_lat_deg=lat2,
         origin_lon_deg=lon2,
         takeoff_delay_s=7.0,

@@ -994,7 +994,7 @@ std::unique_ptr<app::IViewerSessionSource> createSessionSource(const ViewerOptio
 }
 
 double seaWindMsForSeaState(int seaState) noexcept {
-    static constexpr double kWindBySeaState[7] = {2.0, 3.5, 6.0, 9.5, 13.5, 18.5, 24.5};
+    static constexpr double kWindBySeaState[7] = {0.0, 2.5, 5.5, 8.5, 12.5, 17.5, 23.5};
     return kWindBySeaState[std::clamp(seaState, 0, 6)];
 }
 
@@ -3424,10 +3424,16 @@ int main(int argc, char** argv) {
         }
         if (controls->seaStateChanged.exchange(false, std::memory_order_relaxed)) {
             activeSeaState = std::clamp(controls->seaState.load(std::memory_order_relaxed), 0, 6);
-            clouds.setSeaWind(seaWindMsForSeaState(activeSeaState));
+            const double wMs = seaWindMsForSeaState(activeSeaState);
+            clouds.setSeaWind(wMs);
             if (!isReplay && liveRunner.isRunning()) {
-                (void)liveRunner.sendControlJson(
-                    std::string(R"({"cmd":"set_environment","sea_state":)") + std::to_string(activeSeaState) + "}");
+                std::string envJson = std::string(R"({"cmd":"set_environment","sea_state":)") +
+                    std::to_string(activeSeaState) + ",\"wind_speed_ms\":" + std::to_string(wMs);
+                if (activeSeaState == 0) {
+                    envJson += ",\"wind_gust_ms\":0.0,\"turbulence\":0.0";
+                }
+                envJson += "}";
+                (void)liveRunner.sendControlJson(envJson);
             }
         }
         // Sync Viewer UI pause/resume & single-step directly to the live Python runner
@@ -3641,7 +3647,12 @@ int main(int argc, char** argv) {
                         envJson += std::string(R"(,"weather":")") + jsonEscapeString(cmd.weather) + "\"";
                     }
                     if (cmd.seaState >= 0 && cmd.seaState <= 6) {
-                        envJson += ",\"sea_state\":" + std::to_string(cmd.seaState);
+                        const double wMs = seaWindMsForSeaState(cmd.seaState);
+                        envJson += ",\"sea_state\":" + std::to_string(cmd.seaState) +
+                                   ",\"wind_speed_ms\":" + std::to_string(wMs);
+                        if (cmd.seaState == 0) {
+                            envJson += ",\"wind_gust_ms\":0.0,\"turbulence\":0.0";
+                        }
                     }
                     if (cmd.localSolarHour >= 0.0 && cmd.localSolarHour <= 24.0) {
                         envJson += ",\"local_solar_hour\":" + std::to_string(cmd.localSolarHour);

@@ -25,6 +25,8 @@ def apply_pacific_weather(sim, params):
 
 def step_deck_gusts(sim, t):
     """Apply periodic stochastic flight-deck gusts."""
+    if getattr(sim, "manual_wind_override", False) or sim.user_state.get("manual_wind_override", False):
+        return
     if t >= sim.user_state.get("next_gust_t", 5.0):
         sim.user_state["next_gust_t"] = t + sim.rng.uniform(4.5, 8.0)
         spd = max(2.5, sim.user_state["base_wind"] + sim.rng.uniform(-1.5, 2.2))

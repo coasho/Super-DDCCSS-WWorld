@@ -710,22 +710,89 @@ class TestLiveNativeExecution(unittest.TestCase):
             self.assertGreater(float(mid_land.altitude_agl_m), 30.0)
             self.assertTrue(mid_to.on_ground)
 
-            # Step to t = 23.0 s: F-16C executes flare de-crab straight touchdown & rollout, F/A-18C rotates & climbs
-            sim.step(1080)
+            # Step to t = 24.0 s: F-16C executes gentle flare de-crab touchdown inside KSFO 28R TDZ, F/A-18C rotates & climbs
+            sim.step(1140)
             end_land = sim.referee_state("blue-touchdown-1")
             end_to = sim.referee_state("blue-takeoff-2")
             self.assertTrue(end_land.on_ground, "blue-touchdown-1 must touch down cleanly on KSFO 28R")
             self.assertFalse(end_land.crashed)
             td = sim.user_state.get("touchdown_metrics")
             self.assertIsNotNone(td, "blue-touchdown-1 must record touchdown_metrics")
+            self.assertGreaterEqual(
+                float(td["along_m"]),
+                120.0,
+                f"KSFO 28R touchdown must be past 91.4 m displaced threshold, got along={td['along_m']} m",
+            )
+            self.assertLessEqual(
+                float(td["sink_rate_ms"]),
+                2.6,
+                f"KSFO 28R flare must arrest sink safely (< 2.6 m/s, zero tire burst/tailstrike), got {td['sink_rate_ms']} m/s",
+            )
+            self.assertLessEqual(
+                float(td["pitch_deg"]),
+                9.2,
+                f"F-16C touchdown pitch must preserve ventral-fin clearance, got {td['pitch_deg']} deg",
+            )
             self.assertLessEqual(
                 abs(float(td["heading_err_deg"])),
-                2.5,
+                1.8,
                 f"KSFO 28R crosswind flare must de-crab straight onto centerline, got hdg_err={td['heading_err_deg']} deg",
             )
             self.assertFalse(end_to.on_ground, "blue-takeoff-2 must lift off after 7.0 s hold & roll")
             self.assertFalse(end_to.crashed)
             self.assertGreater(float(end_to.altitude_agl_m), 80.0)
+
+            # Continue rollout to t = 40.0 s: decelerates cleanly on runway centerline to near-stop without crash
+            sim.step(960)
+            stop_land = sim.referee_state("blue-touchdown-1")
+            self.assertTrue(stop_land.on_ground)
+            self.assertFalse(stop_land.crashed)
+            self.assertLess(
+                float(stop_land.airspeed_true_ms),
+                20.0,
+                "blue-touchdown-1 must decelerate cleanly on KSFO 28R rollout",
+            )
+
+    def test_ksfo_manual_zero_wind_viewer_command_flies_straight(self) -> None:
+        # Exact top-level JSON command sent by Viewer UI when user drags sea/wind level to 0
+        with _LIVE.LiveSimulation.from_script(
+            "runway_and_midair_impact", scenarios_dir=SCENARIOS_DIR, seed=101, publish=False
+        ) as sim:
+            ack = sim.handle_command({"cmd": "set_environment", "sea_state": 0})
+            self.assertTrue(ack["ok"])
+            self.assertEqual(ack["sea_state"], 0)
+            self.assertAlmostEqual(float(ack["wind_speed_ms"]), 0.0, places=4)
+            self.assertTrue(sim.manual_wind_override)
+
+            # Advance past multiple gust intervals (t = 24.0 s): gusts MUST NOT overwrite user wind=0!
+            for _ in range(48):
+                sim.step(30)
+                self.assertAlmostEqual(
+                    sim.wind_speed_ms,
+                    0.0,
+                    places=4,
+                    msg="step_ksfo_gusts must never overwrite manual sea_state=0 / zero-wind override",
+                )
+            st = sim.referee_state("blue-touchdown-1")
+            self.assertTrue(st.on_ground)
+            self.assertFalse(st.crashed)
+            td = sim.user_state.get("touchdown_metrics")
+            self.assertIsNotNone(td)
+            self.assertLessEqual(
+                abs(float(td["heading_err_deg"])),
+                0.35,
+                f"Zero-wind landing must be dead-straight (< 0.35 deg), got {td['heading_err_deg']} deg",
+            )
+            self.assertLessEqual(
+                abs(float(td["cross_track_m"])),
+                1.5,
+                f"Zero-wind landing must stay dead-center (< 1.5 m), got {td['cross_track_m']} m",
+            )
+            self.assertLessEqual(
+                float(td["sink_rate_ms"]),
+                2.2,
+                f"Zero-wind flare must touch down gently (< 2.2 m/s), got {td['sink_rate_ms']} m/s",
+            )
 
     def test_carrier_staggered_launches_and_clean_case1_traps(self) -> None:
         # PLAN three-carrier group: staggered EMALS + STOBAR launches & Case-I wire trap (zero crashes)

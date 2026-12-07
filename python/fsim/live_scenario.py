@@ -65,6 +65,17 @@ _WEATHER_TABLE: dict[str, dict[str, float]] = {
     "rain": {"cloud_cover": 1.0, "cloud_base_m": 600.0, "visibility_m": 8000.0, "precipitation": 0.8},
 }
 
+# Douglas sea-state / Beaufort surface wind scale (0 = dead calm glassy sea, 0.0 m/s wind).
+_SEA_STATE_WIND_TABLE: tuple[tuple[float, float, float], ...] = (
+    (0.0, 0.0, 0.0),    # 0: calm / zero wind
+    (2.5, 0.4, 0.02),   # 1: light air
+    (5.5, 1.0, 0.05),   # 2: light breeze
+    (8.5, 1.8, 0.08),   # 3: gentle-moderate breeze
+    (12.5, 2.8, 0.13),  # 4: moderate-fresh breeze
+    (17.5, 4.0, 0.18),  # 5: strong breeze
+    (23.5, 5.5, 0.25),  # 6: near gale
+)
+
 _EARTH_MEAN_R = 6371008.8
 
 DEFAULT_SCENARIO_META: dict[str, Any] = {
@@ -1232,8 +1243,11 @@ class LiveSimulation:
         self._env_cache: dict[str, float] = {
             "wind_direction_deg": 0.0,
             "wind_speed_ms": 0.0,
+            "wind_gust_ms": 0.0,
+            "turbulence": 0.0,
             "sea_state": float(self.meta.get("sea_state", 3)),
         }
+        self._manual_wind_override: bool = False
         self._events: list[dict[str, Any]] = []
         self._on_start_hook: Callable[..., Any] | None = None
         self._on_step_hook: Callable[..., Any] | None = None
@@ -1257,6 +1271,18 @@ class LiveSimulation:
     def time(self) -> float:
         w = self._active_world()
         return 0.0 if w is None else float(w.time)
+
+    @property
+    def wind_speed_ms(self) -> float:
+        return float(self._env_cache.get("wind_speed_ms", 0.0))
+
+    @property
+    def sea_state(self) -> int:
+        return int(round(self._env_cache.get("sea_state", 0.0)))
+
+    @property
+    def manual_wind_override(self) -> bool:
+        return bool(self._manual_wind_override)
 
     @property
     def sim_time(self) -> float:
@@ -1494,6 +1520,14 @@ class LiveSimulation:
         eff_weather = self._weather_override if (not self._started and self._weather_override) else weather
         if eff_weather and eff_weather in _WEATHER_TABLE:
             payload.update(_WEATHER_TABLE[eff_weather])
+        if sea_state is not None:
+            ss = max(0, min(6, int(round(float(sea_state)))))
+            self._env_cache["sea_state"] = float(ss)
+            if "wind_speed_ms" not in changes and (self._started or ss == 0):
+                w_spd, w_gust, w_turb = _SEA_STATE_WIND_TABLE[ss]
+                payload["wind_speed_ms"] = w_spd
+                payload["wind_gust_ms"] = w_gust
+                payload["turbulence"] = w_turb
         for k, v in changes.items():
             if v is not None:
                 if k == "wind_from_deg":
@@ -1502,11 +1536,13 @@ class LiveSimulation:
                     self._env_cache["local_solar_hour"] = float(v)
                 else:
                     payload[k] = float(v)
+        if "wind_speed_ms" in payload and payload["wind_speed_ms"] <= 1e-6:
+            payload["wind_speed_ms"] = 0.0
+            payload.setdefault("wind_gust_ms", 0.0)
+            payload.setdefault("turbulence", 0.0)
         if payload:
             w.set_environment(**payload)
             self._env_cache.update(payload)
-        if sea_state is not None:
-            self._env_cache["sea_state"] = float(int(sea_state))
         if self._started and w.published:
             try:
                 w.publish_now()
@@ -2080,21 +2116,35 @@ class LiveSimulation:
             return {"ok": False, "error": "command must be a JSON object"}
         action = str(cmd.get("command") or cmd.get("cmd") or "").strip().lower()
         entity = str(cmd.get("entity") or cmd.get("callsign") or "").strip()
-        params = dict(cmd.get("params") or {}) if isinstance(cmd.get("params"), Mapping) else {}
+        params: dict[str, Any] = {}
+        _META_KEYS = {"cmd", "command", "entity", "callsign", "params", "seq", "action", "sub_command", "target_cmd"}
+        for k, v in cmd.items():
+            if k not in _META_KEYS:
+                params[k] = v
+        if isinstance(cmd.get("params"), Mapping):
+            params.update(cmd["params"])
 
         result: dict[str, Any] = {"ok": True, "command": action, "entity": entity, "sim_time": self.time}
         handled_builtin = False
 
         if action == "set_environment":
+            if any(k in params for k in ("sea_state", "wind_speed_ms", "wind_direction_deg", "wind_from_deg", "wind_gust_ms", "turbulence")):
+                self._manual_wind_override = True
+                self._user_state["manual_wind_override"] = True
             self.set_environment(**params)
+            result["wind_speed_ms"] = self.wind_speed_ms
+            result["sea_state"] = self.sea_state
             handled_builtin = True
         elif action == "set_wind":
+            self._manual_wind_override = True
+            self._user_state["manual_wind_override"] = True
             self.set_wind(
                 float(params.get("direction_deg", self._env_cache.get("wind_direction_deg", 0.0))),
                 float(params.get("speed_ms", self._env_cache.get("wind_speed_ms", 0.0))),
                 float(params.get("gust_ms", 0.0)),
                 float(params.get("turbulence", 0.0)),
             )
+            result["wind_speed_ms"] = self.wind_speed_ms
             handled_builtin = True
         elif action == "focus" and entity:
             self.focus_camera(entity)
