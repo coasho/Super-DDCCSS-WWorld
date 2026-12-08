@@ -19,21 +19,28 @@ SCENARIO_META = {
 
 
 def setup(sim):
-    # Realistic ~78 km initial BVR separation with Lead/Wingman tactical spread & seeded crank polarity
-    blue_crank = sim.rng.choice([-48.0, 48.0])
-    red_crank = sim.rng.choice([-48.0, 48.0])
-    alt_jit = sim.rng.uniform(-300.0, 300.0)
+    # Realistic ~70-86 km randomized initial BVR separation with Lead/Wingman tactical spread & seeded crank polarity
+    blue_crank = sim.rng.choice([-1.0, 1.0]) * sim.rng.uniform(44.0, 52.0)
+    red_crank = sim.rng.choice([-1.0, 1.0]) * sim.rng.uniform(44.0, 52.0)
+    alt_jit = sim.rng.uniform(-450.0, 450.0)
+    sep_jit_lon = sim.rng.uniform(-0.04, 0.04)
+    spd_jit_b = sim.rng.uniform(-12.0, 14.0)
+    spd_jit_r = sim.rng.uniform(-12.0, 14.0)
+    lat_jit_r = sim.rng.uniform(-0.04, 0.04)
+    weather = sim.rng.choice(["clear", "few", "scattered"])
+    solar_hr = sim.rng.uniform(8.0, 17.0)
     sim.user_state.update({"blue_crank": blue_crank, "red_crank": red_crank})
     sim.set_environment(
-        weather="few",
-        sea_state=2,
-        wind_direction_deg=280.0,
-        wind_speed_ms=9.0 + sim.rng.uniform(-2.0, 4.0),
+        weather=weather,
+        sea_state=sim.rng.randint(1, 3),
+        wind_direction_deg=sim.rng.uniform(0.0, 360.0),
+        wind_speed_ms=sim.rng.uniform(4.0, 15.0),
+        local_solar_hour=solar_hr,
     )
 
     aim120d_bay = {4: "aim-120d", 5: "aim-120d", 6: "aim-120d", 7: "aim-120d", 8: "aim-120d", 9: "aim-120d"}
 
-    # Blue Force: E-3G AWACS + EA-18G SOJ + 2x F-22A (Shooter/Cover tactical spread, ~64 km from Red Lead)
+    # Blue Force: E-3G AWACS + EA-18G SOJ + 2x F-22A (Shooter/Cover tactical spread)
     magic = sim.add_aircraft(
         "blue-magic-1", "jsbsim:e3g", side="blue",
         latitude_deg=37.50, longitude_deg=-123.95, altitude_msl_m=10200.0,
@@ -46,40 +53,40 @@ def setup(sim):
     )
     r1 = sim.add_aircraft(
         "blue-raptor-1", "jsbsim:f22a", side="blue",
-        latitude_deg=37.57, longitude_deg=-123.30, altitude_msl_m=12400.0 + alt_jit,
-        heading_deg=90.0, airspeed_ms=365.0, loadout="air superiority", stores=aim120d_bay,
+        latitude_deg=37.57, longitude_deg=-123.30 - sep_jit_lon, altitude_msl_m=12400.0 + alt_jit,
+        heading_deg=90.0, airspeed_ms=365.0 + spd_jit_b, loadout="air superiority", stores=aim120d_bay,
         fuel_fraction=0.80, behavior="none",
     )
     r2 = sim.add_aircraft(
         "blue-raptor-2", "jsbsim:f22a", side="blue",
-        latitude_deg=37.43, longitude_deg=-123.34, altitude_msl_m=11800.0 - 0.5 * alt_jit,
-        heading_deg=90.0, airspeed_ms=360.0, loadout="air superiority", stores=aim120d_bay,
+        latitude_deg=37.43, longitude_deg=-123.34 - sep_jit_lon, altitude_msl_m=11800.0 - 0.5 * alt_jit,
+        heading_deg=90.0, airspeed_ms=360.0 + spd_jit_b, loadout="air superiority", stores=aim120d_bay,
         fuel_fraction=0.80, behavior="none",
     )
 
-    # Red Force: 2x J-20A lead element + 2x Su-57 trailing cover element (~64 km east of Blue Lead)
+    # Red Force: 2x J-20A lead element + 2x Su-57 trailing cover element
     d1 = sim.add_aircraft(
         "red-dragon-1", "jsbsim:j20a", side="red",
-        latitude_deg=37.57, longitude_deg=-122.57, altitude_msl_m=12300.0 - alt_jit,
-        heading_deg=270.0, airspeed_ms=365.0, loadout="internal air-to-air",
+        latitude_deg=37.57 + lat_jit_r, longitude_deg=-122.57 + sep_jit_lon, altitude_msl_m=12300.0 - alt_jit,
+        heading_deg=270.0, airspeed_ms=365.0 + spd_jit_r, loadout="internal air-to-air",
         fuel_fraction=0.80, behavior="none",
     )
     d2 = sim.add_aircraft(
         "red-dragon-2", "jsbsim:j20a", side="red",
-        latitude_deg=37.43, longitude_deg=-122.53, altitude_msl_m=11700.0 + 0.5 * alt_jit,
-        heading_deg=270.0, airspeed_ms=360.0, loadout="internal air-to-air",
+        latitude_deg=37.43 + lat_jit_r, longitude_deg=-122.53 + sep_jit_lon, altitude_msl_m=11700.0 + 0.5 * alt_jit,
+        heading_deg=270.0, airspeed_ms=360.0 + spd_jit_r, loadout="internal air-to-air",
         fuel_fraction=0.80, behavior="none",
     )
     f1 = sim.add_aircraft(
         "red-felon-1", "jsbsim:su57", side="red",
-        latitude_deg=37.63, longitude_deg=-122.46, altitude_msl_m=11300.0,
-        heading_deg=270.0, airspeed_ms=350.0, loadout="internal air-to-air",
+        latitude_deg=37.63 + lat_jit_r, longitude_deg=-122.46 + sep_jit_lon, altitude_msl_m=11300.0,
+        heading_deg=270.0, airspeed_ms=350.0 + spd_jit_r, loadout="internal air-to-air",
         fuel_fraction=0.80, behavior="none",
     )
     f2 = sim.add_aircraft(
         "red-felon-2", "jsbsim:su57", side="red",
-        latitude_deg=37.37, longitude_deg=-122.46, altitude_msl_m=10900.0,
-        heading_deg=270.0, airspeed_ms=350.0, loadout="internal air-to-air",
+        latitude_deg=37.37 + lat_jit_r, longitude_deg=-122.46 + sep_jit_lon, altitude_msl_m=10900.0,
+        heading_deg=270.0, airspeed_ms=350.0 + spd_jit_r, loadout="internal air-to-air",
         fuel_fraction=0.80, behavior="none",
     )
 

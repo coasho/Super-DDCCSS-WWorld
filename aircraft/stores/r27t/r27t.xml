@@ -610,7 +610,7 @@
         <property value="709120736">fsim/components/aerodynamics/profile-fingerprint</property>
         <property value="3">fsim/components/seeker/schema-version</property>
         <property value="1">fsim/components/seeker/implementation-code</property>
-        <property value="2154321216">fsim/components/seeker/profile-fingerprint</property>
+        <property value="1916321411">fsim/components/seeker/profile-fingerprint</property>
         <property value="2">fsim/integration-v1/version</property>
         <property value="59">fsim/integration-v1/substeps</property>
         <property value="4">fsim/integration-v1/rotational-rate-method</property>

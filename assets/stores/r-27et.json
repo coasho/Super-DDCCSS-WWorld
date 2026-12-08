@@ -74,7 +74,7 @@
       "uncertainty": 0.5,
       "basis": "published",
       "source": "ru-r27",
-      "note": "小泻芯褉芯褋褌褜 褉邪泻械褌褘 4,5 袦"
+      "note": "\u5c0f\u6cfb\u82af\u8909\u82af\u890b\u890c\u891c \u8909\u90aa\u6cfb\u68b0\u890c\u8918 4,5 \u88a6"
     },
     "power_up_s": {
       "value": 1.0,
@@ -422,7 +422,7 @@
       "note": "Transcribed existing simulator assumption unchanged. Uncertainty is unquantified; zero does not claim measurement accuracy. V3 execution retains the original value with an explicit50 percent screening interval (absolute1e-8 for zero), not hardware calibration."
     },
     "component_seeker_association_cosine": {
-      "value": 0.999390827019096,
+      "value": 0.9975640502598242,
       "unit": "1",
       "uncertainty": 0.499695413509548,
       "basis": "assumed",
@@ -655,7 +655,7 @@
       "note": "Shared engineering assumption with 50 percent screening uncertainty, not fitted equipment. Method: docs/sdk/weapon-sensing-engineering.md."
     },
     "sensor_v3_track_lag_s": {
-      "value": 0.075,
+      "value": 0.055,
       "unit": "s",
       "uncertainty": 0.0375,
       "basis": "assumed",
@@ -1311,7 +1311,7 @@
     },
     "ru-r27": {
       "evidence_kind": "secondary_reference",
-      "title": "袪-27 (邪胁懈邪褑懈芯薪薪邪褟 褉邪泻械褌邪)",
+      "title": "\u88aa-27 (\u90aa\u80c1\u61c8\u90aa\u8911\u61c8\u82af\u85aa\u85aa\u90aa\u891f \u8909\u90aa\u6cfb\u68b0\u890c\u90aa)",
       "publisher": "Wikipedia, ru (revision 154454224)",
       "url": "https://ru.wikipedia.org/w/index.php?title=%D0%A0-27_%28%D0%B0%D0%B2%D0%B8%D0%B0%D1%86%D0%B8%D0%BE%D0%BD%D0%BD%D0%B0%D1%8F_%D1%80%D0%B0%D0%BA%D0%B5%D1%82%D0%B0%29&oldid=154454224",
       "date": "2026-08-15"

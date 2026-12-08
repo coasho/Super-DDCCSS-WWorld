@@ -419,27 +419,44 @@ SeekerResultV2 EngineeringSeekerV3::sampleImpl(const SeekerFrameV2& f,const Ther
         }
     }
     const bool hasFreshTrack=cached_.track&&f.timeS-cached_.track->sampleTimeS<=p.memoryS;
-    const auto applyArhCuedSearch=[&](const V& centerDir) -> V {
+    const auto applyArhCuedSearch=[&](const V& centerDir,bool supportedCue,double cueSampleTimeS) -> V {
         if(!radioFrame||spec_.seeker!="active_radar"||!cached_.active||!radioActiveSinceS_||!f.bodyAxes)
             return centerDir;
         const double activeElapsed=f.timeS-*radioActiveSinceS_;
-        if(activeElapsed<0.15)return centerDir;
         const V c=unit(centerDir);
         const double bw=std::max(detectorHalfAngle,0.03);
-        const double azHalf=std::min(0.75*config().gimbalRad,std::max(1.5*spec_.cueRad,0.38));
-        const double elStep=std::min(0.45*config().gimbalRad,1.5*bw);
-        if(!(azHalf>bw))return centerDir;
+        const double cueAge=std::max(0.0,f.timeS-cueSampleTimeS);
+        // Hold cued boresight briefly for initial pulse integration before scanning.
+        const double initialHoldS=supportedCue?0.18:0.35;
+        if(activeElapsed<initialHoldS)return c;
+        // Start with a nimble +/-14 deg basket (covers turning/notching targets across
+        // 2-4 s TWS/datalink intervals) and widen smoothly on long unsupported coasts.
+        const double baseAz=std::max(spec_.cueRad,0.24);
+        const double maxAz=std::min(0.75*config().gimbalRad,std::max(1.6*spec_.cueRad,0.44));
+        const double azHalf=std::min(maxAz,supportedCue
+            ?std::clamp(baseAz+0.010*cueAge,baseAz,0.34)
+            :std::clamp(baseAz+0.014*cueAge,baseAz,maxAz));
+        const double elStep=std::min(0.26*config().gimbalRad,supportedCue?1.35*bw:1.7*bw);
+        if(!(azHalf>bw))return c;
         const double rate=std::max(0.5,std::min(p.searchRateRadS,p.gimbalRateRadS));
         const double cycleSpan=4.0*azHalf;
-        const double travel=(activeElapsed-0.15)*rate;
+        const double travel=(activeElapsed-initialHoldS)*rate;
         const double cycle=std::floor(travel/cycleSpan);
         const double u=std::fmod(travel,cycleSpan)/azHalf; // 0..4: 0 -> +1 -> 0 -> -1 -> 0
         double az=0.0;
         if(u<1.0)az=azHalf*u;
         else if(u<3.0)az=azHalf*(2.0-u);
         else az=azHalf*(u-4.0);
-        const int bar=static_cast<int>(std::fmod(cycle,4.0));
-        const double el=bar==1?elStep:(bar==3?-elStep:0.0);
+        double el=0.0;
+        if(supportedCue||cueAge<10.0) {
+            static constexpr double kTightBars[4]={0.0, 1.0, 0.0, -1.0};
+            const int bar=static_cast<int>(std::fmod(cycle,4.0));
+            el=kTightBars[std::clamp(bar,0,3)]*elStep;
+        } else {
+            static constexpr double kWideBars[6]={0.0, 1.0, -1.0, 0.0, 2.0, -2.0};
+            const int bar=static_cast<int>(std::fmod(cycle,6.0));
+            el=kWideBars[std::clamp(bar,0,5)]*elStep;
+        }
         const V upRef=unit(f.up);
         const V orthoRef=std::abs(dot(c,upRef))<0.95?upRef:(*f.bodyAxes)[1];
         const V right=unit(cross(c,orthoRef));
@@ -451,7 +468,8 @@ SeekerResultV2 EngineeringSeekerV3::sampleImpl(const SeekerFrameV2& f,const Ther
         scale(cached_.track->directionRate,std::max(0.,f.timeS-cached_.track->sampleTimeS))));navigationCue=true;}
     else if(spec_.launcherUpdates&&f.supported&&f.launcherEstimate) {
         desired=applyArhCuedSearch(unit(subtract(add(f.launcherEstimate->position,
-            scale(f.launcherEstimate->velocity,f.timeS-f.launcherEstimate->sampleTimeS)),ownPosition)));
+            scale(f.launcherEstimate->velocity,f.timeS-f.launcherEstimate->sampleTimeS)),ownPosition)),
+            true,f.launcherEstimate->sampleTimeS);
         navigationCue=true;
     } else if(f.onRailCueDirection&&finite(*f.onRailCueDirection)&&positive(norm(*f.onRailCueDirection))) {
         V cueDir=unit(*f.onRailCueDirection);
@@ -470,7 +488,10 @@ SeekerResultV2 EngineeringSeekerV3::sampleImpl(const SeekerFrameV2& f,const Ther
                 add(scale(right,std::sin(rad)*std::cos(phase)),scale(localUp,std::sin(rad)*std::sin(phase)))));
         }
         desired=cueDir;navigationCue=true;
-    } else if(useMidcourseCue) {desired=applyArhCuedSearch(midcourseDesired);navigationCue=true;}
+    } else if(useMidcourseCue) {
+        desired=applyArhCuedSearch(midcourseDesired,false,cached_.midcourseEstimate->sampleTimeS);
+        navigationCue=true;
+    }
     else if(cached_.valid&&(!reticleConfig_||cached_.measurementTimeS.has_value())&&f.bodyAxes&&dt>0&&config().gimbalRad>detectorHalfAngle) {
         // Interleaved central raster: row spacing <= one detector diameter,
         // center revisited every two sweeps. Geometry derives the bar count;
@@ -982,7 +1003,11 @@ SeekerResultV2 EngineeringSeekerV3::sampleImpl(const SeekerFrameV2& f,const Ther
                             measured.velocity=add(navigation->velocity,add(scale(track.direction,*track.rangeRateMs),
                                 scale(track.directionRate,*track.rangeM)));
                             measured.sampleTimeS=track.sampleTimeS;
-                            if(finite(measured.position)&&finite(measured.velocity)) {
+                            const auto upAxis=unit(f.up);
+                            const bool kinematicOk=supportPrior||
+                                (norm(measured.velocity)<=1150.0&&
+                                 (!positive(norm(upAxis))||std::abs(dot(measured.velocity,upAxis))<=320.0));
+                            if(finite(measured.position)&&finite(measured.velocity)&&kinematicOk) {
                                 radarNavigation_=measured;radarNavigationSupportPrior_=supportPrior;
                                 if(supportPrior)radarSupportEpochS_=supportPrior->sampleTimeS;
                             }
@@ -997,7 +1022,9 @@ SeekerResultV2 EngineeringSeekerV3::sampleImpl(const SeekerFrameV2& f,const Ther
             if(radioFrame&&!semi&&spec_.inertialMidcourse&&radarNavigation_) {
                 const bool supersededByDatalink=!result.tracking&&!filtered_&&spec_.launcherUpdates&&f.supported&&
                     f.launcherEstimate&&f.launcherEstimate->sampleTimeS>radarNavigation_->sampleTimeS;
-                if(supersededByDatalink) {
+                const bool staleUnsupportedCoast=!result.tracking&&!filtered_&&!radarNavigationSupportPrior_&&
+                    (f.timeS-radarNavigation_->sampleTimeS>6.5);
+                if(supersededByDatalink||staleUnsupportedCoast) {
                     radarNavigation_.reset();radarNavigationSupportPrior_.reset();
                 } else {
                     result.midcourseEstimate=radarNavigation_;

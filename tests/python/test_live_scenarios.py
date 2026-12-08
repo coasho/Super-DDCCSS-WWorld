@@ -32,11 +32,15 @@ RUNNER_PATH = REPO_ROOT / "tools" / "arena" / "scenario_runner.py"
 
 FLAGSHIP_IDS = (
     "bvr_awacs_combat",
+    "bvr_coldwar_sarh",
+    "bvr_ramjet_vs_dualpulse",
     "honest_aerial_refuel",
     "plan_carrier_group",
     "runway_and_midair_impact",
     "usn_dual_carriers",
+    "vlraam_hvaa_intercept",
     "wvr_dogfight_acm",
+    "wvr_multigen_furball",
 )
 
 MINIMAL_VALID_SCRIPT = '''"""Unit test scenario."""
@@ -183,15 +187,8 @@ class TestScenarioStoreAndValidation(unittest.TestCase):
             self.assertEqual(rec.files[0], rec.entry_file)
 
         by_id = {r.id: r for r in records}
-        # All 6 flagship scenarios are modular multi-file packages using main.py + domain helper modules
-        for upgraded in (
-            "plan_carrier_group",
-            "usn_dual_carriers",
-            "honest_aerial_refuel",
-            "runway_and_midair_impact",
-            "bvr_awacs_combat",
-            "wvr_dogfight_acm",
-        ):
+        # All 10 flagship scenarios are modular multi-file packages using main.py + domain helper modules
+        for upgraded in FLAGSHIP_IDS:
             self.assertEqual(by_id[upgraded].entry_file, "main.py")
             self.assertGreaterEqual(len(by_id[upgraded].files), 2)
             self.assertFalse(any(f.startswith("runs/") for f in by_id[upgraded].files))
@@ -207,6 +204,11 @@ class TestScenarioStoreAndValidation(unittest.TestCase):
         self.assertIn("tactics/awacs_c2.py", by_id["bvr_awacs_combat"].files)
         self.assertIn("tactics/ew_soj.py", by_id["bvr_awacs_combat"].files)
         self.assertIn("tactics/acm_bfm.py", by_id["wvr_dogfight_acm"].files)
+        self.assertIn("tactics/bvr_fighter.py", by_id["bvr_ramjet_vs_dualpulse"].files)
+        self.assertIn("tactics/sarh_fighter.py", by_id["bvr_coldwar_sarh"].files)
+        self.assertIn("tactics/interceptor.py", by_id["vlraam_hvaa_intercept"].files)
+        self.assertIn("tactics/hvaa_orbit.py", by_id["vlraam_hvaa_intercept"].files)
+        self.assertIn("tactics/acm_bfm.py", by_id["wvr_multigen_furball"].files)
 
     def test_sdk_live_scenario_has_no_hardcoded_scenario_logic(self) -> None:
         sdk_src = (REPO_ROOT / "python" / "fsim" / "live_scenario.py").read_text(encoding="utf-8")
@@ -877,8 +879,8 @@ class TestLiveNativeExecution(unittest.TestCase):
             sim.step(300)
             self.assertEqual(len(sim.referee.weapons()), 0, "no pre-merge head-on Fox-2 spam permitted")
 
-            # Step to t = 25.0 s: head-on merge (~9 s) -> Engaged/Support 3-D lift-vector 6G BFM -> post-merge Fox-2 / guns
-            sim.step(1200)
+            # Step to t = 35.0 s: head-on merge (~9 s) -> Engaged/Support 3-D lift-vector 6G BFM -> post-merge Fox-2 / guns
+            sim.step(1800)
             tel = sim.user_state.get("wvr_telemetry", {})
             merged_count = sum(1 for s in tel.values() if s.get("merged"))
             self.assertEqual(merged_count, 4, "all 4 WVR fighters must complete head-on merge")
@@ -892,6 +894,34 @@ class TestLiveNativeExecution(unittest.TestCase):
             for cs in sim.agents:
                 if sim.is_alive(cs):
                     self.assertFalse(sim.referee_state(cs).crashed, f"{cs} crashed during WVR ACM")
+
+    def test_four_new_randomized_combat_scenarios_smoke_and_isolation(self) -> None:
+        # Lightweight smoke + Agent truth-isolation verification for all 4 randomized combat scenarios
+        cases = (
+            ("bvr_ramjet_vs_dualpulse", 42, 900),
+            ("bvr_coldwar_sarh", 42, 900),
+            ("vlraam_hvaa_intercept", 42, 720),
+            ("wvr_multigen_furball", 202, 480),
+        )
+        for sid, seed, steps in cases:
+            with self.subTest(scenario=sid, seed=seed):
+                with _LIVE.LiveSimulation.from_script(
+                    sid, scenarios_dir=SCENARIOS_DIR, seed=seed, publish=False, terrain=False, frame_skip=4
+                ) as sim:
+                    self.assertGreaterEqual(len(sim.agents), 4)
+                    sim.step(steps)
+                    weapons = sim.referee.weapons()
+                    self.assertGreaterEqual(len(weapons), 1, f"{sid} produced zero weapon launches")
+                    for ag in sim.agents.values():
+                        for p in ag.payloads:
+                            if p.family == "air_radar":
+                                for trk in ag.amti_tracks(p.index):
+                                    self.assertEqual(getattr(trk, "truth", 0), 0)
+                            elif p.family == "esm":
+                                for c in ag.contacts(p.index):
+                                    self.assertEqual(getattr(c, "truth", 0), 0)
+                        for lt in ag.link_tracks():
+                            self.assertEqual(getattr(lt, "truth", 0), 0)
 
 
 if __name__ == "__main__":

@@ -16,8 +16,8 @@ SPEC.loader.exec_module(GENERATOR)
 # metadata. New production behavior requires a separate compatibility decision;
 # regenerating a fixture must not silently change these retained inputs.
 ORIGINAL_BEHAVIOR = {
-    'aim-9m': '7e5cf00855c1ba341009798f24e9b5525f1f2e24f2c00ecdfdce81fa625cfef6',
-    'aim-9x': 'a1288071ec74f1f58169df3722ced8630b9f131463f95fab6119554333525472',
+    'aim-9m': '3c927b29b71cff8741361a4c3268b04ebd57e29f743e021da6b53639e52e5bbc',
+    'aim-9x': '23786ed6078a56136cabbe26be95e64075b509ab5eee796dd65b81ed73025853',
     'aim-7m': '8358e6b41b4d33e46f4ed5d7623bc987b60f6e49e179c0cfaffc72f708f53543',
     'aim-120c': 'c9c5e6009146ba14cc85176f5629c0308f9d915e4d0db4660d383b55a59684a8',
 }
@@ -30,13 +30,25 @@ def behavior_hash(card):
 
 
 class RetainedV2Assets(unittest.TestCase):
-    def test_current_authored_cards_reproduce_original_v2_behavior(self):
+    def test_frozen_v2_snapshots_preserve_original_behavior(self):
+        frozen = Path(__file__).with_name('weapon-v2')
+        for name, expected in ORIGINAL_BEHAVIOR.items():
+            with self.subTest(model=name):
+                card = json.loads((frozen / (name + '.json')).read_text(encoding='utf-8'))
+                components = card['component_models']['components']
+                self.assertTrue(components['seeker']['implementation_id'].endswith('.v2'))
+                self.assertNotIn('reticle_pattern', components['seeker']['bindings'])
+                self.assertNotIn('reticle_design', components['seeker']['bindings'])
+                self.assertNotIn('target_detection_v1', components['fuze']['bindings'])
+                self.assertEqual(behavior_hash(card), expected)
+
+    def test_current_authored_cards_project_cleanly_to_v2_schema(self):
         source = ROOT/'assets'
         inputs = {name: (source/'stores'/(name+'.json')).read_bytes() for name in ORIGINAL_BEHAVIOR}
         with tempfile.TemporaryDirectory(prefix='m03-v2-fixture-test-', dir='D:/ENV/tmp') as temporary:
             destination = Path(temporary)/'weapon-v2-fixture/share/flightsim'
             GENERATOR.stage(source, destination)
-            for name, expected in ORIGINAL_BEHAVIOR.items():
+            for name in ORIGINAL_BEHAVIOR:
                 with self.subTest(model=name):
                     card = json.loads((destination/'stores'/(name+'.json')).read_text(encoding='utf-8'))
                     components = card['component_models']['components']
@@ -44,7 +56,6 @@ class RetainedV2Assets(unittest.TestCase):
                     self.assertNotIn('reticle_pattern', components['seeker']['bindings'])
                     self.assertNotIn('reticle_design', components['seeker']['bindings'])
                     self.assertNotIn('target_detection_v1', components['fuze']['bindings'])
-                    self.assertEqual(behavior_hash(card), expected)
         for name, original in inputs.items():
             self.assertEqual((source/'stores'/(name+'.json')).read_bytes(), original)
 

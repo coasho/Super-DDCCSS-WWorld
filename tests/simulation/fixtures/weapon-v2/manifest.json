@@ -7,16 +7,16 @@
   "files": [
     {
       "input": "assets/stores/aim-9m.json",
-      "input_sha256": "378e527b8de05fe9b2ffb48d854da1f2975b0f5815409c801c7a8a23d294ce0f",
+      "input_sha256": "de1237f6c3e1e1f46defbe28c638e8dd8696c2bcbcaad14eac1ab5b426ef47b7",
       "fixture": "tests/simulation/fixtures/weapon-v2/aim-9m.json",
-      "fixture_sha256": "3243e28b4c4d2c063f7c6c9614d88f52689a2ec5375a4e70bdff21fc767a8604",
+      "fixture_sha256": "1ccaeaa8c7ce287c75d824224dcd4a8f894f7755c8a1fd079142740a84985f04",
       "selected_seeker": "fsim.seeker.nonimaging_ir.v2"
     },
     {
       "input": "assets/stores/aim-9x.json",
-      "input_sha256": "1b629364554cd9df12ef01d4baeda50b2239748920e9ff650fbb3ffdd7105746",
+      "input_sha256": "5ae0af939b463b97a149a5e87b38a3347852ccbbc5bafa4432b44ed253589fa6",
       "fixture": "tests/simulation/fixtures/weapon-v2/aim-9x.json",
-      "fixture_sha256": "faf8f77a5f8a9b580796f3b0b48f027ccc9692ca914d85edca835c3a07325c1d",
+      "fixture_sha256": "15d79fc1476f37215b40a4b700514c87d47d03da1692235bd31d6cba0c6312cd",
       "selected_seeker": "fsim.seeker.imaging_ir.v2"
     },
     {
@@ -28,7 +28,7 @@
     },
     {
       "input": "assets/stores/aim-120c.json",
-      "input_sha256": "dafdcfd251e601726ef20ed9bf9460f75a14391228cf577c8ec5d8166b7af2ef",
+      "input_sha256": "834f8e3698a0a94bad20ad2c1ba202d230a686644b68fab6935aed98669dd53e",
       "fixture": "tests/simulation/fixtures/weapon-v2/aim-120c.json",
       "fixture_sha256": "c91749742d95595569e109e2a4224d1c7f55116499be5da6fdf3f0a76c83b71e",
       "selected_seeker": "fsim.seeker.active_radar.v2"

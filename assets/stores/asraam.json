@@ -458,7 +458,7 @@
       "note": "Transcribed existing simulator assumption unchanged. Uncertainty is unquantified; zero does not claim measurement accuracy. V3 execution retains the original value with an explicit50 percent screening interval (absolute1e-8 for zero), not hardware calibration."
     },
     "component_guidance_navigation_gain": {
-      "value": 3.0,
+      "value": 4.0,
       "unit": "1",
       "uncertainty": 0,
       "basis": "assumed",

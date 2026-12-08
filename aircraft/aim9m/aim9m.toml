@@ -110,7 +110,7 @@ cone_length = 0.0726
 smoke = "reduced"
 [[motor.phase]]
 duration_s = 5
-thrust_kn = 8.2
+thrust_kn = 11.6
 
 [mass]
 empty = 85.5                 # kg, the card, motor full

@@ -618,7 +618,7 @@
       "note": "Shared engineering assumption with 50 percent screening uncertainty, not fitted equipment. Method: docs/sdk/weapon-sensing-engineering.md."
     },
     "sensor_v3_track_lag_s": {
-      "value": 0.1,
+      "value": 0.048,
       "unit": "s",
       "uncertainty": 0.02,
       "basis": "assumed",
