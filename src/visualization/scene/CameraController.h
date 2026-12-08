@@ -105,6 +105,33 @@ public:
     void turn(double radians) noexcept;
     void resetView() noexcept;
 
+    /// Snapshot of user camera state preserved across same-scenario restarts.
+    struct ViewSnapshot {
+        bool valid = false;
+        Mode mode = Mode::Orbit;
+        bool alignWithNose = false;
+        double azimuth = 3.14159265358979323846;
+        double elevation = 0.244;
+        double shownElevation = 0.244;
+        double distance = 40.0;
+        double targetDistance = 40.0;
+        double defaultAzimuth = 3.14159265358979323846;
+        double defaultElevation = 0.244;
+        double defaultDistance = 40.0;
+        double panRight = 0.0;
+        double panUp = 0.0;
+        vsg::dvec3 focus{6378137.0, 0.0, 0.0};
+        vsg::dvec3 lastTargetPos{0.0, 0.0, 0.0};
+        bool heldAltitude = false;
+        double smoothedHeading = 0.0;
+        bool haveHeading = false;
+    };
+
+    /// Capture complete camera mode, distance, angles, pan, and free-focus pose.
+    ViewSnapshot captureViewSnapshot() const noexcept;
+    /// Restore a previously captured camera state verbatim (no reset/zoom snap).
+    void restoreViewSnapshot(const ViewSnapshot& snap) noexcept;
+
     /// Where the camera looks while no vehicle is followed (Free mode / no vehicle).
     void setFocus(const vsg::dvec3& ecef) noexcept { focus_ = ecef; }
     /// Hold the detached camera at an exact 3-D ECEF point (preserving altitude, e.g. final moment of a destroyed aircraft).

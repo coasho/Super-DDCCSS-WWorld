@@ -272,6 +272,60 @@ void CameraController::resetView() noexcept {
     panRight_ = panUp_ = 0.0;
 }
 
+CameraController::ViewSnapshot CameraController::captureViewSnapshot() const noexcept {
+    ViewSnapshot s{};
+    s.valid = true;
+    s.mode = mode_;
+    s.alignWithNose = alignWithNose_;
+    s.azimuth = azimuth_;
+    s.elevation = elevation_;
+    s.shownElevation = shownElevation_;
+    s.distance = distance_;
+    s.targetDistance = targetDistance_;
+    s.defaultAzimuth = defaultAzimuth_;
+    s.defaultElevation = defaultElevation_;
+    s.defaultDistance = defaultDistance_;
+    s.panRight = panRight_;
+    s.panUp = panUp_;
+    s.focus = focus_;
+    s.lastTargetPos = lastTargetPos_;
+    s.heldAltitude = heldAltitude_;
+    s.smoothedHeading = smoothedHeading_;
+    s.haveHeading = haveHeading_;
+    return s;
+}
+
+void CameraController::restoreViewSnapshot(const ViewSnapshot& snap) noexcept {
+    if (!snap.valid) return;
+    mode_ = snap.mode;
+    alignWithNose_ = snap.alignWithNose;
+    azimuth_ = wrapAngle(snap.azimuth);
+    elevation_ = std::clamp(snap.elevation, kMinElevation, kMaxElevation);
+    shownElevation_ = std::clamp(snap.shownElevation, kMinElevation, kMaxElevation);
+    distance_ = std::clamp(snap.distance, kMinDistanceSmallest, kMaxDistance);
+    targetDistance_ = std::clamp(snap.targetDistance, kMinDistanceSmallest, kMaxDistance);
+    defaultAzimuth_ = wrapAngle(snap.defaultAzimuth);
+    defaultElevation_ = std::clamp(snap.defaultElevation, kMinElevation, kMaxElevation);
+    defaultDistance_ = std::clamp(snap.defaultDistance, kMinDistanceSmallest, kMaxDistance);
+    panRight_ = snap.panRight;
+    panUp_ = snap.panUp;
+    if (vsg::length(snap.focus) > 1.0) focus_ = snap.focus;
+    if (vsg::length(snap.lastTargetPos) > 1.0) lastTargetPos_ = snap.lastTargetPos;
+    heldAltitude_ = snap.heldAltitude;
+    smoothedHeading_ = snap.smoothedHeading;
+    haveHeading_ = snap.haveHeading;
+    haveAttitude_ = false;
+    transActive_ = false;
+    hasPreHoldDistance_ = false;
+    foldedHeadingOnDetach_ = false;
+    savedBodyViewValid_ = false;
+    resetWhileDetached_ = false;
+    zoomShare_ = 0.0;
+    if (mode_ == Mode::Free && lookAt_) {
+        update(nullptr, 0.0);
+    }
+}
+
 // Window pixels -> normalised device coordinates in [-1, 1] (x right, y up),
 // as osgGA does, so the response is independent of window size and DPI.
 /// Cursor in normalised coordinates with **y up**, the osgGA convention the

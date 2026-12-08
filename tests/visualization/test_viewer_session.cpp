@@ -16,9 +16,11 @@
 #include "foundation/transport/WorldPublisher.h"
 #include "visualization/render/Viewer.h"
 #include "visualization/scene/CameraController.h"
+#include "visualization/scene/WeaponFollowPolicy.h"
 #include "visualization/ui/FogOfWarView.h"
 #include "visualization/ui/TacticalOverlays.h"
 #include "visualization/ui/ViewerControls.h"
+#include "visualization/ui/ViewerPrefs.h"
 
 #include <vsg/maths/transform.h>
 #include <vsgImGui/imgui.h>
@@ -1207,6 +1209,206 @@ TEST_CASE("CarrierPlaybackTrack merges live frames monotonically, dead-reckons s
     REQUIRE(carriers.size() == 1u);
     CHECK(carriers[0].name == "CV-18");
     CHECK(carriers[0].simTimeS == Catch::Approx(0.025));
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE("Free camera never hijacks or locks onto launched missiles in CameraDirector", "[viewer][camera][free_camera]") {
+    // 1. Direct policy check
+    std::vector<world::FocusVehicleInfo> rows(2);
+    rows[0].alive = true;
+    rows[0].isWeapon = false;
+    rows[0].name = "blue-raptor-1";
+    rows[1].alive = true;
+    rows[1].isWeapon = true;
+    rows[1].name = "blue-raptor-1-aim120d-1";
+
+    CHECK(world::decideWeaponFocusSwitch(rows, 1u, 0, true, true, 200.0, false) == world::WeaponFocusDecision::Switch);
+    CHECK(world::decideWeaponFocusSwitch(rows, 1u, 0, true, true, 200.0, true) == world::WeaponFocusDecision::Ignore);
+    CHECK(world::decideWeaponFocusSwitch(rows, 1u, 0, false, true, 200.0, true) == world::WeaponFocusDecision::Ignore);
+
+    // 2. Full CameraDirector Path A (pendingFocus) + Path B (auto spawn detection) while in Free Camera mode
+    CameraDirectorConfig cfg{};
+    cfg.capacity = 4;
+    CameraDirector director(cfg);
+
+    ui::ViewerControls controls;
+    controls.cameraMode.store(static_cast<int>(world::CameraController::Mode::Free), std::memory_order_relaxed);
+    controls.followLaunchedWeapon.store(true, std::memory_order_relaxed);
+    controls.selectedVehicle.store(0, std::memory_order_relaxed);
+
+    std::vector<unsigned char> alive(4, 0u);
+    std::vector<VehicleSlotDescriptor> slotDescs(4);
+    std::vector<ui::MonitorGui::VehicleMeta> meta(4);
+    sim::SnapshotBatch batch{};
+    batch.simTime = 1.0;
+    batch.states.resize(4);
+
+    auto makeSlot = [](std::uint32_t id, const char* name, const char* type) {
+        VehicleSlotDescriptor d{};
+        d.id = id;
+        d.generation = 1u;
+        d.alive = true;
+        d.name = name;
+        d.type = type;
+        return d;
+    };
+
+    alive[0] = 1u;
+    slotDescs[0] = makeSlot(10u, "blue-raptor-1", "jsbsim:f22a");
+    meta[0] = ui::MonitorGui::VehicleMeta{"blue-raptor-1", "jsbsim:f22a"};
+    batch.states[0] = makeState(1.0, 6378000.0, 0.0, 8000.0);
+
+    SessionFrame frame{};
+    frame.hasBatch = true;
+    frame.simTime = 1.0;
+    frame.alive = &alive;
+    frame.slots = &slotDescs;
+    frame.vehicleMeta = &meta;
+    frame.rawBatch = &batch;
+    frame.drawnStates = batch.states;
+
+    CameraFrameContext ctx{
+        frame, controls, world::CameraController::Mode::Free,
+        120.0, 120.0, false, vsg::dvec3(6378000.0, 0.0, 8000.0), vsg::dvec3(6378000.0, 0.0, 8000.0),
+        [&](std::size_t s) { return s == 1u || s == 2u; },
+        [](std::size_t) { return 12.0; }, {}, nullptr, nullptr, nullptr};
+
+    // Prime frame with aircraft only
+    (void)director.evaluateFrame(ctx);
+    REQUIRE(controls.cameraMode.load() == static_cast<int>(world::CameraController::Mode::Free));
+
+    // Path A: Publisher sends focusViewer request for launched missile in slot 1
+    alive[1] = 1u;
+    slotDescs[1] = makeSlot(11u, "blue-raptor-1-aim120d-1", "aim-120d");
+    meta[1] = ui::MonitorGui::VehicleMeta{"blue-raptor-1-aim120d-1", "aim-120d"};
+    batch.states[1] = makeState(1.5, 6378050.0, 0.0, 8000.0, 900.0);
+    frame.simTime = 1.5;
+    frame.drawnStates = batch.states;
+    frame.pendingFocus = app::FocusRequest{1u, 11u};
+
+    auto planA = director.evaluateFrame(ctx);
+    CHECK(planA.acknowledgeFocusSeq == 1u);
+    CHECK(controls.cameraMode.load() == static_cast<int>(world::CameraController::Mode::Free));
+    CHECK(controls.selectedVehicle.load() == 0);
+
+    // Path B: Second missile spawns in slot 2 without pendingFocus
+    frame.pendingFocus.reset();
+    alive[2] = 1u;
+    slotDescs[2] = makeSlot(12u, "blue-raptor-1-aim120d-2", "aim-120d");
+    meta[2] = ui::MonitorGui::VehicleMeta{"blue-raptor-1-aim120d-2", "aim-120d"};
+    batch.states[2] = makeState(2.0, 6378080.0, 0.0, 8000.0, 920.0);
+    frame.simTime = 2.0;
+    frame.drawnStates = batch.states;
+
+    (void)director.evaluateFrame(ctx);
+    CHECK(controls.cameraMode.load() == static_cast<int>(world::CameraController::Mode::Free));
+    CHECK(controls.selectedVehicle.load() == 0);
+}
+
+TEST_CASE("CameraController ViewSnapshot and CameraDirector suppressInitialFocus preserve view across restart",
+          "[viewer][camera][restart]") {
+    auto ellipsoid = vsg::EllipsoidModel::create();
+    auto lookAt = vsg::LookAt::create(vsg::dvec3(6379000.0, 0.0, 0.0), vsg::dvec3(6378137.0, 0.0, 0.0), vsg::dvec3(0.0, 0.0, 1.0));
+    auto proj = vsg::Perspective::create(45.0, 16.0 / 9.0, 1.0, 1e8);
+    auto camera = vsg::Camera::create(proj, lookAt, vsg::ViewportState::create(VkExtent2D{1920u, 1080u}));
+    auto ctrl = world::CameraController::create(camera, lookAt, ellipsoid);
+
+    // Configure an explicit Free camera pose, zoom & angle
+    ctrl->setFreeView(22.5, 118.4, 8500.0, 4200.0, 123.0, 27.5);
+    const auto snap = ctrl->captureViewSnapshot();
+    REQUIRE(snap.valid);
+    CHECK(snap.mode == world::CameraController::Mode::Free);
+
+    // Clobber camera to Orbit & close distance (as an unpreserved restart used to do)
+    ctrl->setMode(world::CameraController::Mode::Orbit);
+    ctrl->setChaseOffset(45.0, 14.0, 148.0);
+    ctrl->resetView();
+    CHECK(ctrl->mode() == world::CameraController::Mode::Orbit);
+    CHECK(ctrl->distance() == Catch::Approx(45.0).margin(1e-3));
+
+    // Restore snapshot -> exact mode, distance, angles, and focus return verbatim
+    ctrl->restoreViewSnapshot(snap);
+    CHECK(ctrl->mode() == world::CameraController::Mode::Free);
+    CHECK(ctrl->distance() == Catch::Approx(4200.0).margin(1e-3));
+    CHECK(ctrl->targetDistance() == Catch::Approx(4200.0).margin(1e-3));
+    CHECK(ctrl->azimuthDeg() == Catch::Approx(123.0).margin(1e-3));
+    CHECK(ctrl->elevationDeg() == Catch::Approx(27.5).margin(1e-3));
+
+    // Verify CameraDirector suppresses initial scenario focus_camera on restart,
+    // even when SessionResetReason::WorldAttach fires as the restarted worker attaches!
+    CameraDirectorConfig cfg{};
+    cfg.capacity = 4;
+    CameraDirector director(cfg);
+    director.setSuppressInitialFocus(true);
+    director.reset(SessionResetReason::WorldAttach);
+
+    ui::ViewerControls controls;
+    controls.cameraMode.store(static_cast<int>(world::CameraController::Mode::Free), std::memory_order_relaxed);
+    controls.selectedVehicle.store(1, std::memory_order_relaxed);
+
+    auto makeSlot = [](std::uint32_t id, const char* name, const char* type) {
+        VehicleSlotDescriptor d{};
+        d.id = id;
+        d.generation = 1u;
+        d.alive = true;
+        d.name = name;
+        d.type = type;
+        return d;
+    };
+
+    std::vector<unsigned char> alive = {1u, 1u, 0u, 0u};
+    std::vector<VehicleSlotDescriptor> slotDescs(4);
+    slotDescs[0] = makeSlot(1u, "blue-lead-1", "jsbsim:f22a");
+    slotDescs[1] = makeSlot(2u, "red-lead-1", "jsbsim:j20a");
+    std::vector<ui::MonitorGui::VehicleMeta> meta = {{"blue-lead-1", "jsbsim:f22a"}, {"red-lead-1", "jsbsim:j20a"}, {}, {}};
+    sim::SnapshotBatch batch{};
+    batch.simTime = 0.05;
+    batch.states.resize(4);
+    batch.states[0] = makeState(0.05, 6378000.0, 0.0, 8000.0);
+    batch.states[1] = makeState(0.05, 6378000.0, 5000.0, 8000.0);
+
+    SessionFrame frame{};
+    frame.hasBatch = true;
+    frame.simTime = 0.05;
+    frame.alive = &alive;
+    frame.slots = &slotDescs;
+    frame.vehicleMeta = &meta;
+    frame.rawBatch = &batch;
+    frame.drawnStates = batch.states;
+    frame.pendingFocus = app::FocusRequest{7u, 1u}; // Script setup() trying to hijack to slot 0
+
+    CameraFrameContext ctx{
+        frame, controls, world::CameraController::Mode::Free,
+        4200.0, 4200.0, false, snap.focus, snap.focus,
+        [](std::size_t) { return false; },
+        [](std::size_t) { return 12.0; }, {}, nullptr, nullptr, nullptr};
+
+    const auto plan = director.evaluateFrame(ctx);
+    CHECK(plan.acknowledgeFocusSeq == 7u);
+    CHECK(controls.selectedVehicle.load() == 1);
+    CHECK(controls.cameraMode.load() == static_cast<int>(world::CameraController::Mode::Free));
+}
+
+TEST_CASE("ViewerPrefs persists externalEditorPath and externalEditorArgs cleanly", "[viewer][prefs][editor]") {
+    const auto dir = std::filesystem::temp_directory_path() /
+                     ("fsim_viewer_prefs_editor_" + std::to_string(platform::currentProcessId()));
+    std::filesystem::create_directories(dir);
+    const auto prefsFile = dir / "viewer_prefs.json";
+
+    ui::ViewerPrefs orig{};
+    orig.cameraMode = static_cast<int>(world::CameraController::Mode::Free);
+    orig.externalEditorPath = R"(C:\Program Files\Microsoft VS Code\Code.exe)";
+    orig.externalEditorArgs = "{dir} -g {file}:{line}";
+    REQUIRE(ui::saveViewerPrefs(prefsFile, orig));
+
+    ui::ViewerPrefs loaded{};
+    REQUIRE(ui::loadViewerPrefs(prefsFile, loaded));
+    CHECK(loaded.cameraMode == orig.cameraMode);
+    CHECK(loaded.externalEditorPath == orig.externalEditorPath);
+    CHECK(loaded.externalEditorArgs == orig.externalEditorArgs);
+    CHECK(loaded == orig);
 
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);

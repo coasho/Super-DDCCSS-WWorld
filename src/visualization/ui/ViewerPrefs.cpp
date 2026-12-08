@@ -70,7 +70,9 @@ bool ViewerPrefs::operator==(const ViewerPrefs& o) const noexcept {
            manualStripClouds == o.manualStripClouds &&
            manualStripSmoke == o.manualStripSmoke &&
            manualFlightRibbons == o.manualFlightRibbons &&
-           rightDockLayout == o.rightDockLayout;
+           rightDockLayout == o.rightDockLayout &&
+           externalEditorPath == o.externalEditorPath &&
+           externalEditorArgs == o.externalEditorArgs;
 }
 
 ViewerPrefs sanitizeViewerPrefs(ViewerPrefs p) noexcept {
@@ -99,6 +101,18 @@ ViewerPrefs sanitizeViewerPrefs(ViewerPrefs p) noexcept {
     }
     try {
         p.rightDockLayout = sanitizeRightDockLayout(std::move(p.rightDockLayout));
+    } catch (...) {
+    }
+    auto trimCap = [](std::string& str, std::size_t maxLen) {
+        std::size_t a = 0;
+        while (a < str.size() && (str[a] == ' ' || str[a] == '\t' || str[a] == '\r' || str[a] == '\n')) ++a;
+        std::size_t b = str.size();
+        while (b > a && (str[b - 1] == ' ' || str[b - 1] == '\t' || str[b - 1] == '\r' || str[b - 1] == '\n')) --b;
+        str = str.substr(a, std::min(maxLen, b - a));
+    };
+    try {
+        trimCap(p.externalEditorPath, 1024u);
+        trimCap(p.externalEditorArgs, 512u);
     } catch (...) {
     }
     return p;
@@ -257,6 +271,12 @@ bool loadViewerPrefs(const std::filesystem::path& path, ViewerPrefs& out) noexce
         if (doc.has("manualFlightRibbons")) {
             p.manualFlightRibbons = doc.boolean("manualFlightRibbons", p.manualFlightRibbons);
         }
+        if (doc.has("externalEditorPath")) {
+            p.externalEditorPath = doc.string("externalEditorPath", p.externalEditorPath);
+        }
+        if (doc.has("externalEditorArgs")) {
+            p.externalEditorArgs = doc.string("externalEditorArgs", p.externalEditorArgs);
+        }
 
         out = sanitizeViewerPrefs(p);
         return true;
@@ -345,7 +365,10 @@ bool saveViewerPrefs(const std::filesystem::path& path, const ViewerPrefs& prefs
             }
             payload += (ti + 1u < s.rightDockLayout.tabs.size()) ? "]},\n" : "]}\n";
         }
-        payload += "    ]\n  }\n}\n";
+        payload += "    ]\n  },\n";
+        payload += "  \"externalEditorPath\": \"" + jsonEscape(s.externalEditorPath) + "\",\n";
+        payload += "  \"externalEditorArgs\": \"" + jsonEscape(s.externalEditorArgs) + "\"\n";
+        payload += "}\n";
 
         std::filesystem::path tmp = path;
         tmp += ".tmp";

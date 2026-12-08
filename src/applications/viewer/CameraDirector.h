@@ -81,6 +81,11 @@ public:
     /// Reset all transient camera, auto-follow, death-glide, and detonation memory cleanly.
     void reset(SessionResetReason reason);
 
+    /// Suppress publisher-initiated `World::focusViewer` hijacks during the initial spawn window
+    /// of a restarted scenario (preserves user's camera mode, distance, angles, and followed entity).
+    void setSuppressInitialFocus(bool suppress) noexcept { suppressInitialFocus_ = suppress; }
+    bool suppressInitialFocus() const noexcept { return suppressInitialFocus_; }
+
     /// Evaluate camera focus, unified auto-follow, transitions, and death glide for one frame.
     CameraFramePlan evaluateFrame(const CameraFrameContext& ctx);
 
@@ -124,6 +129,7 @@ private:
     int strikeSelected_ = -1;
 
     int focusDeferFrames_ = 0;
+    bool suppressInitialFocus_ = false;
     bool autoFollowPrimed_ = false;
     int autoFollowDeferFrames_ = 0;
     std::vector<std::uint32_t> autoFollowSeenVehicleId_;

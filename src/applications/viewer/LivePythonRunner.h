@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace fsim::app {
 
@@ -26,6 +27,13 @@ struct LivePythonLaunchConfig {
     std::int64_t seed = -1; ///< < 0 allocates a fresh random positive 31-bit seed
     bool recordDerivedReplay = false;
     std::string weather;
+};
+
+struct DetectedExternalEditor {
+    std::string id;
+    std::string displayName;
+    std::string executablePath;
+    std::string defaultArgs;
 };
 
 class LivePythonRunner {
@@ -50,13 +58,26 @@ public:
     /// Discover `tools/arena/scenario_runner.py` under `repoRoot`.
     static std::filesystem::path resolveRunnerScript(const std::filesystem::path& repoRoot);
 
-    /// Launch `targetPath` in a non-blocking external editor.
-    /// When `targetPath` is a scenario project directory (`scenarios/<id>/`), opens the full
-    /// directory in VS Code / Cursor, or falls back to opening its entry script (`main.py` or
-    /// `scenario.py`) in Notepad++ / Notepad.
+    /// Probe PATH and standard Windows install roots for installed code editors.
+    static std::vector<DetectedExternalEditor> detectInstalledEditors();
+
+    /// Open a native Windows file-picker dialog to select an external editor executable (.exe/.cmd/.bat).
+    static bool browseExternalEditorExecutable(std::string& outPath);
+
+    /// Launch `targetPath` in a non-blocking external editor (auto-detected).
     static bool openExternalEditor(const std::filesystem::path& targetPath,
                                    std::string& launchedEditorOut,
                                    std::string& errorOut);
+
+    /// Launch `targetDir` / `activeFile` using an explicit user-configured editor executable and
+    /// optional argument template (`{dir}`, `{file}`, `{line}` placeholders; empty = auto-detect).
+    static bool openExternalEditorConfigured(const std::filesystem::path& targetDir,
+                                             const std::filesystem::path& activeFile,
+                                             int lineNumber,
+                                             const std::string& customEditorPath,
+                                             const std::string& customEditorArgs,
+                                             std::string& launchedEditorOut,
+                                             std::string& errorOut);
 
     /// Start a real-time 60 Hz Python calculation subprocess. Stops any prior runner gracefully first.
     bool start(const LivePythonLaunchConfig& config, std::string& errorOut);

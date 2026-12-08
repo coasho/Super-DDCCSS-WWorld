@@ -33,6 +33,8 @@ add_executable(flightsim-viewer
     OfflineMapsManager.cpp
     DiagnosticUploader.h
     DiagnosticUploader.cpp
+    StartupSplash.h
+    StartupSplash.cpp
     StrikeCapture.h)
 fsim_include_view(flightsim-viewer)
 target_compile_definitions(flightsim-viewer PRIVATE FSIM_VERSION_STRING="${PROJECT_VERSION}")
@@ -41,6 +43,9 @@ if(FSIM_PYTHON_EXECUTABLE)
 endif()
 target_link_libraries(flightsim-viewer PRIVATE fsim::ui fsim::world fsim::render fsim::ipc fsim::io fsim::core
     fsim::platform)
+if(WIN32)
+    target_link_libraries(flightsim-viewer PRIVATE gdiplus comdlg32)
+endif()
 # A GUI application: no console window when double-clicked. When started
 # from a terminal it attaches to that console (platform::attachParentConsole).
 set_target_properties(flightsim-viewer PROPERTIES WIN32_EXECUTABLE TRUE)

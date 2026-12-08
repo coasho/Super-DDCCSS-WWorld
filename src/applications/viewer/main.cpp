@@ -17,6 +17,7 @@
 #include "applications/viewer/ScenarioLoader.h"
 #include "applications/viewer/SessionSnapshot.h"
 #include "applications/viewer/SessionSource.h"
+#include "applications/viewer/StartupSplash.h"
 #include "applications/viewer/StrikeCapture.h"
 #include "applications/viewer/TacticalHudBuilder.h"
 #include "applications/viewer/ViewerControlServer.h"
@@ -1545,6 +1546,38 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    // Present the aerospace brand splash screen IMMEDIATELY (< 25 ms from launch) in interactive modes
+    // while Vulkan, Earth/Ocean maps, shaders, and scenarios initialize on the main thread.
+    const auto bootStartTp = std::chrono::steady_clock::now();
+    auto bootMs = [&]() {
+        return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - bootStartTp).count());
+    };
+    const bool showStartupSplash =
+        opt.screenshot.empty() && opt.strikeEvidence.empty() && !opt.probe && !(opt.stats > 0.0);
+    app::StartupSplash startupSplash;
+    if (showStartupSplash) {
+        platform::enableHighDpiAwareness();
+        std::string splashVer = std::string("v") + FSIM_VERSION_STRING;
+        {
+            const auto exeDir = platform::executableDir();
+            const auto relMan = exeDir.empty() ? std::filesystem::path{}
+                                               : (exeDir.parent_path() / "config" / "release_manifest.json");
+            std::string manText;
+            if (!relMan.empty() && readTextFileUtf8(relMan, manText)) {
+                try {
+                    const core::Json doc = core::Json::parse(manText, relMan.string());
+                    const std::string v = doc.string("version", "");
+                    if (!v.empty()) splashVer = (v[0] == 'v' || v[0] == 'V') ? v : ("v" + v);
+                } catch (...) {
+                }
+            }
+        }
+        startupSplash.start(splashVer, 1.5);
+        startupSplash.setProgress(0.12f, "正在初始化 Vulkan 图形管线与窗口...");
+        LOG_INFO("boot") << "splash started at +" << bootMs() << " ms (" << splashVer << ")";
+    }
+
     std::optional<app::StrikeCapture> strikeCapture;
     bool strikeFailed = false;
     if (!opt.strikeEvidence.empty()) {
@@ -1702,6 +1735,10 @@ int main(int argc, char** argv) {
         LOG_INFO("app") << "online: streaming imagery and elevation tiles (cache: " << opt.tileCache.string() << ")";
     }
     if (!viewer.create(opt.window)) return 1;
+    if (showStartupSplash) {
+        LOG_INFO("boot") << "viewer.create done at +" << bootMs() << " ms";
+        startupSplash.setProgress(0.32f, "正在并行加载全球海洋测深与气象云图...");
+    }
     std::string gpuDeviceName;
     if (viewer.window() && viewer.window()->getOrCreatePhysicalDevice()) {
         gpuDeviceName = viewer.window()->getOrCreatePhysicalDevice()->getProperties().deviceName;
@@ -2044,6 +2081,9 @@ int main(int argc, char** argv) {
     }
 
     world::VehicleVisuals visuals(slots, visualSettings, viewer.options());
+    if (showStartupSplash) {
+        startupSplash.setProgress(0.56f, "正在构建载具 3-D 模型与物理特效管线...");
+    }
     visuals.setCompiler([&viewer](vsg::ref_ptr<vsg::Node> node) { return viewer.compile(node); });
     scene->addChild(visuals.node());
 
@@ -2175,6 +2215,8 @@ int main(int argc, char** argv) {
 
     ui::ViewerPrefs lastObservedPrefs = ui::captureViewerPrefs(*controls, savedPrefs.solarLocalHours);
     lastObservedPrefs.rightDockLayout = savedPrefs.rightDockLayout;
+    lastObservedPrefs.externalEditorPath = savedPrefs.externalEditorPath;
+    lastObservedPrefs.externalEditorArgs = savedPrefs.externalEditorArgs;
     bool prefsDirty = false;
     double prefsDirtyWallS = 0.0;
 
@@ -2185,6 +2227,15 @@ int main(int argc, char** argv) {
         gui->setReplayChapters(initialReplayChapters);
     }
     auto scenarioHub = ui::ScenarioHubGui::create(controls);
+    {
+        const auto detected = app::LivePythonRunner::detectInstalledEditors();
+        std::vector<ui::ExternalEditorPreset> presets;
+        presets.reserve(detected.size());
+        for (const auto& ed : detected) {
+            presets.push_back(ui::ExternalEditorPreset{ed.id, ed.displayName, ed.executablePath, ed.defaultArgs});
+        }
+        scenarioHub->setExternalEditorConfig(savedPrefs.externalEditorPath, savedPrefs.externalEditorArgs, std::move(presets));
+    }
     scenarioHub->setMcpEndpoint(mcpServer.endpointUrl(), mcpServer.isRunning());
     {
         auto initialSnaps = app::ViewerControlServer::scanScenariosDirectory(resolvedScenariosDir, initialScenarioId);
@@ -2324,6 +2375,9 @@ int main(int argc, char** argv) {
     overGroup->addChild(engineeringOverlay.node());
     if (wantGpuTimer) overGroup->addChild(gpuTimer.mark("engineering 3d"));
 
+    if (showStartupSplash) {
+        startupSplash.setProgress(0.78f, "正在编译 Vulkan 渲染与航电着色器...");
+    }
     if (!viewer.setScene(scene, ellipsoid, imgui, beforePass, overGroup, betweenPass)) return 1;
     vapour.compiled();
     flow->compiled();
@@ -2350,6 +2404,9 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (showStartupSplash) {
+        startupSplash.setProgress(0.92f, "正在加载实战推演场景库与缩略图...");
+    }
     std::vector<vsg::ref_ptr<vsgImGui::Texture>> scenarioThumbTextures;
     loadScenarioGalleryThumbnails(viewer, *scenarioHub, repoRoot, viewerBinDir, assetsDir, scenarioThumbTextures);
 
@@ -2781,13 +2838,74 @@ int main(int argc, char** argv) {
         lastMcpStatusWallS = wallSeconds;
     };
 
+    // Restart view/camera/panel preservation & 3-D scene initialization loading curtain state.
+    std::string activeFollowedCallsign;
+    bool pendingRestartCameraRestore = false;
+    std::string pendingRestartFollowCallsign;
+    int pendingRestartFallbackSlot = 0;
+    std::uint32_t pendingRestartCarrierId = 0u;
+    world::CameraController::ViewSnapshot pendingRestartCamSnap{};
+    bool pendingRestartEnvSync = false;
+    std::string pendingRestartWeatherCode;
+    int pendingRestartSeaStateVal = -1;
+    double pendingRestartSolarVal = -10.0;
+
+    struct SceneLoadingTracker {
+        bool active = false;
+        bool fadingOut = false;
+        double startWallS = 0.0;
+        double fadeStartWallS = 0.0;
+        bool isRestart = false;
+        bool isReplay = false;
+        bool expectEmptyEarth = false;
+        int stableReadyFrames = 0;
+        std::string scenarioId;
+        std::string scenarioTitle;
+    } sceneLoaderCurtain{};
+
+    auto beginSceneLoadingCurtain = [&](const std::string& sid, const std::string& title,
+                                        bool isRestartFlag, bool isReplayFlag, bool expectEmptyFlag) {
+        if (!interactiveProductMode || !controls->plan2DockMode.load(std::memory_order_relaxed)) return;
+        sceneLoaderCurtain.active = true;
+        sceneLoaderCurtain.fadingOut = false;
+        sceneLoaderCurtain.startWallS = wallSeconds;
+        sceneLoaderCurtain.fadeStartWallS = 0.0;
+        sceneLoaderCurtain.isRestart = isRestartFlag;
+        sceneLoaderCurtain.isReplay = isReplayFlag;
+        sceneLoaderCurtain.expectEmptyEarth = expectEmptyFlag;
+        sceneLoaderCurtain.stableReadyFrames = 0;
+        sceneLoaderCurtain.scenarioId = sid;
+        sceneLoaderCurtain.scenarioTitle = title.empty() ? sid : title;
+
+        ui::SceneLoadingState st{};
+        st.active = true;
+        st.alpha = 1.0f;
+        st.progress01 = 0.14f;
+        st.isRestart = isRestartFlag;
+        st.isReplay = isReplayFlag;
+        st.cloudsReady = !cloudsPrepPending;
+        st.scenarioId = sid;
+        st.scenarioTitle = sceneLoaderCurtain.scenarioTitle;
+        st.phaseText = isReplayFlag ? "正在加载回放数据流..."
+                     : (isRestartFlag ? "正在重启物理推演并保留当前视角..." : "正在启动 6-DOF 物理推演引擎...");
+        scenarioHub->setSceneLoadingState(std::move(st));
+    };
+
+    auto clearSceneLoadingCurtain = [&]() {
+        sceneLoaderCurtain.active = false;
+        sceneLoaderCurtain.fadingOut = false;
+        sceneLoaderCurtain.stableReadyFrames = 0;
+        scenarioHub->setSceneLoadingState(ui::SceneLoadingState{});
+    };
+
     auto launchLivePythonScenario = [&](const std::string& scenarioId,
                                         std::int64_t requestedSeed,
                                         bool recordDerivedReplay,
                                         const std::string& viewModeOverride,
                                         bool keepWorkbenchOpen,
                                         std::string& errOut,
-                                        bool expectEmptyEarth = false) -> bool {
+                                        bool expectEmptyEarth = false,
+                                        bool preserveSessionView = false) -> bool {
         errOut.clear();
         if (!app::ViewerControlServer::isValidScenarioId(scenarioId)) {
             errOut = "invalid scenario_id: '" + scenarioId + "'";
@@ -2812,6 +2930,24 @@ int main(int argc, char** argv) {
         pyMeta.files = app::ViewerControlServer::listProjectFiles(projectDir);
         app::ViewerControlServer::parseScenarioMetaFromSource(pySource, scenarioId, pyMeta);
 
+        // Snapshot complete user camera, followed callsign, view mode, environment & panel states BEFORE swap!
+        const bool doPreserve = preserveSessionView && !expectEmptyEarth;
+        world::CameraController::ViewSnapshot savedCamSnap{};
+        int savedCameraMode = controls->cameraMode.load(std::memory_order_relaxed);
+        int savedViewMode = controls->viewMode.load(std::memory_order_relaxed);
+        int savedSelectedSlot = controls->selectedVehicle.load(std::memory_order_relaxed);
+        std::uint32_t savedCarrierId = controls->selectedCarrierId.load(std::memory_order_relaxed);
+        std::string savedCallsign = activeFollowedCallsign;
+        int savedWeatherPreset = controls->weatherPreset.load(std::memory_order_relaxed);
+        int savedSeaState = controls->seaState.load(std::memory_order_relaxed);
+        double savedSolarHours = controls->solarLocalHours.load(std::memory_order_relaxed);
+        if (doPreserve && camera) {
+            savedCamSnap = camera->captureViewSnapshot();
+            savedCamSnap.mode = static_cast<world::CameraController::Mode>(
+                std::clamp(savedCameraMode, 0, world::CameraController::kModeCount - 1));
+            savedCamSnap.alignWithNose = controls->alignCameraWithNose.load(std::memory_order_relaxed);
+        }
+
         const bool prevWasRecording = liveRunner.recordingDerivedReplay();
         session->stop();
         scenarioLoader.stop();
@@ -2831,6 +2967,9 @@ int main(int argc, char** argv) {
         cfg.binDir = viewerBinDir;
         cfg.seed = requestedSeed;
         cfg.recordDerivedReplay = recordDerivedReplay;
+        if (doPreserve && savedWeatherPreset >= 0) {
+            cfg.weather = ui::weatherPresetCode(savedWeatherPreset);
+        }
 
         if (!liveRunner.start(cfg, errOut)) {
             return false;
@@ -2849,52 +2988,99 @@ int main(int argc, char** argv) {
         controls->replayEnd.store(0.0, std::memory_order_relaxed);
         controls->paused.store(false, std::memory_order_relaxed);
         lastSentRunnerPaused = false;
-        controls->selectedVehicle.store(0, std::memory_order_relaxed);
-
-        const std::string effViewStr = !viewModeOverride.empty()
-            ? toLowerAsciiSimple(viewModeOverride)
-            : toLowerAsciiSimple(pyMeta.defaultView);
-        const int targetViewMode = (effViewStr == "tacview")
-            ? static_cast<int>(ui::ViewMode::Tacview)
-            : static_cast<int>(ui::ViewMode::Realistic);
-        controls->viewMode.store(targetViewMode, std::memory_order_relaxed);
 
         activeOriginLonDeg = pyMeta.originLonDeg;
         hasActiveOriginLon = true;
-        applySolarImmediately(pyMeta.localSolarHour, activeOriginLonDeg);
-
         activeDefaultWeather = !pyMeta.weather.empty() ? pyMeta.weather : "few";
-        applyWeatherPreset(activeDefaultWeather);
-        controls->weatherPreset.store(ui::weatherPresetFromCode(activeDefaultWeather), std::memory_order_relaxed);
 
-        activeSeaState = std::clamp(pyMeta.seaState, 0, 6);
-        controls->seaState.store(activeSeaState, std::memory_order_relaxed);
-        clouds.setSeaWind(seaWindMsForSeaState(activeSeaState));
-
-        if (expectEmptyEarth) {
-            controls->emptyEarthActive.store(true, std::memory_order_relaxed);
-            controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Free), std::memory_order_relaxed);
-            camera->frameWholeEarth(22.0, 112.0, 26500000.0);
-            emptyEarthFramed = true;
-            pendingRealisticHeroFrame = false;
-        } else {
+        if (doPreserve) {
+            // Preserve user's view mode, camera mode/distance/angles/free-focus, followed entity, environment & ALL UI panels!
+            controls->viewMode.store(savedViewMode, std::memory_order_relaxed);
+            controls->cameraMode.store(savedCameraMode, std::memory_order_relaxed);
+            controls->selectedVehicle.store(savedSelectedSlot, std::memory_order_relaxed);
+            controls->selectedCarrierId.store(savedCarrierId, std::memory_order_relaxed);
             controls->emptyEarthActive.store(false, std::memory_order_relaxed);
             emptyEarthFramed = false;
-            camera->setFocus(ellipsoid->convertLatLongAltitudeToECEF(
-                vsg::dvec3(pyMeta.originLatDeg, pyMeta.originLonDeg, 0.0)));
-            if (targetViewMode == static_cast<int>(ui::ViewMode::Realistic)) {
-                const int curCam = controls->cameraMode.load(std::memory_order_relaxed);
-                if (curCam == static_cast<int>(world::CameraController::Mode::Overview) ||
-                    curCam == static_cast<int>(world::CameraController::Mode::Free)) {
-                    controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Orbit), std::memory_order_relaxed);
-                }
-                pendingRealisticHeroFrame = true;
+            pendingRealisticHeroFrame = false;
+
+            const std::string effWx = (savedWeatherPreset >= 0)
+                ? std::string(ui::weatherPresetCode(savedWeatherPreset))
+                : activeDefaultWeather;
+            applyWeatherPreset(effWx);
+            controls->weatherPreset.store(savedWeatherPreset, std::memory_order_relaxed);
+            activeSeaState = std::clamp(savedSeaState, 0, 6);
+            controls->seaState.store(activeSeaState, std::memory_order_relaxed);
+            clouds.setSeaWind(seaWindMsForSeaState(activeSeaState));
+            if (savedSolarHours >= 0.0) {
+                applySolarImmediately(savedSolarHours, activeOriginLonDeg);
             } else {
+                controls->solarLocalHours.store(savedSolarHours, std::memory_order_relaxed);
+            }
+
+            if (savedCamSnap.valid) {
+                camera->restoreViewSnapshot(savedCamSnap);
+            }
+            pendingRestartCameraRestore = true;
+            pendingRestartFollowCallsign = savedCallsign;
+            pendingRestartFallbackSlot = savedSelectedSlot;
+            pendingRestartCarrierId = savedCarrierId;
+            pendingRestartCamSnap = savedCamSnap;
+            pendingRestartEnvSync = true;
+            pendingRestartWeatherCode = effWx;
+            pendingRestartSeaStateVal = activeSeaState;
+            pendingRestartSolarVal = savedSolarHours;
+            cameraDirector.setSuppressInitialFocus(true);
+        } else {
+            pendingRestartCameraRestore = false;
+            pendingRestartFollowCallsign.clear();
+            pendingRestartEnvSync = false;
+            cameraDirector.setSuppressInitialFocus(false);
+            controls->selectedVehicle.store(0, std::memory_order_relaxed);
+            controls->selectedCarrierId.store(0u, std::memory_order_relaxed);
+
+            const std::string effViewStr = !viewModeOverride.empty()
+                ? toLowerAsciiSimple(viewModeOverride)
+                : toLowerAsciiSimple(pyMeta.defaultView);
+            const int targetViewMode = (effViewStr == "tacview")
+                ? static_cast<int>(ui::ViewMode::Tacview)
+                : static_cast<int>(ui::ViewMode::Realistic);
+            controls->viewMode.store(targetViewMode, std::memory_order_relaxed);
+
+            applySolarImmediately(pyMeta.localSolarHour, activeOriginLonDeg);
+            applyWeatherPreset(activeDefaultWeather);
+            controls->weatherPreset.store(ui::weatherPresetFromCode(activeDefaultWeather), std::memory_order_relaxed);
+
+            activeSeaState = std::clamp(pyMeta.seaState, 0, 6);
+            controls->seaState.store(activeSeaState, std::memory_order_relaxed);
+            clouds.setSeaWind(seaWindMsForSeaState(activeSeaState));
+
+            if (expectEmptyEarth) {
+                controls->emptyEarthActive.store(true, std::memory_order_relaxed);
+                controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Free), std::memory_order_relaxed);
+                camera->frameWholeEarth(22.0, 112.0, 26500000.0);
+                emptyEarthFramed = true;
                 pendingRealisticHeroFrame = false;
-                camera->setChaseOffset(opt.chaseDistance, 14.0, 180.0);
-                camera->zoom(300.0);
+            } else {
+                controls->emptyEarthActive.store(false, std::memory_order_relaxed);
+                emptyEarthFramed = false;
+                camera->setFocus(ellipsoid->convertLatLongAltitudeToECEF(
+                    vsg::dvec3(pyMeta.originLatDeg, pyMeta.originLonDeg, 0.0)));
+                if (targetViewMode == static_cast<int>(ui::ViewMode::Realistic)) {
+                    const int curCam = controls->cameraMode.load(std::memory_order_relaxed);
+                    if (curCam == static_cast<int>(world::CameraController::Mode::Overview) ||
+                        curCam == static_cast<int>(world::CameraController::Mode::Free)) {
+                        controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Orbit), std::memory_order_relaxed);
+                    }
+                    pendingRealisticHeroFrame = true;
+                } else {
+                    pendingRealisticHeroFrame = false;
+                    camera->setChaseOffset(opt.chaseDistance, 14.0, 180.0);
+                    camera->zoom(300.0);
+                }
             }
         }
+
+        beginSceneLoadingCurtain(pyMeta.id, pyMeta.title, doPreserve, false, expectEmptyEarth);
 
         activeParentScenarioId = pyMeta.id;
         activeChildFsrecPath.clear();
@@ -3029,6 +3215,11 @@ int main(int argc, char** argv) {
             camera->zoom(300.0);
         }
 
+        pendingRestartCameraRestore = false;
+        pendingRestartFollowCallsign.clear();
+        pendingRestartEnvSync = false;
+        cameraDirector.setSuppressInitialFocus(false);
+        beginSceneLoadingCurtain(parentMeta.id, parentMeta.title, false, true, false);
         activeParentScenarioId = parentMeta.id;
         activeChildFsrecPath = verifiedFsrec.string();
         activeExecCtx.isDerivedReplay = true;
@@ -3073,14 +3264,14 @@ int main(int argc, char** argv) {
         if (curRec && !wantRec) {
             liveRunner.stop(1200);
             refreshScenarioRegistry();
-            if (!launchLivePythonScenario(targetId, -1, false, "", true, launchErr)) {
+            if (!launchLivePythonScenario(targetId, -1, false, "", true, launchErr, false, true)) {
                 scenarioHub->setConsoleOutput("[error] 停止录制并恢复实时推演失败: " + launchErr, true);
                 scenarioHub->setStatusMessage("恢复实时推演失败：" + launchErr, true);
             } else {
                 scenarioHub->setConsoleOutput("[workbench] 已停止录制并将衍生回放写入 scenarios/" + targetId + "/runs/", false);
             }
         } else if (wantRec) {
-            if (!launchLivePythonScenario(targetId, -1, true, "", true, launchErr)) {
+            if (!launchLivePythonScenario(targetId, -1, true, "", true, launchErr, false, true)) {
                 scenarioHub->setConsoleOutput("[error] 开启衍生回放录制失败: " + launchErr, true);
                 scenarioHub->setStatusMessage("开启录制失败：" + launchErr, true);
             } else {
@@ -3093,6 +3284,7 @@ int main(int argc, char** argv) {
     publishMcpStatusSnapshot();
 
     bool applyHotUpdateOnExit = false;
+    bool splashMarkedReady = false;
     std::uint64_t renderedFrameCount = 0;
     double lastDiagCtxSyncWallS = -10.0;
     double lastSysUiSyncWallS = -10.0;
@@ -3140,13 +3332,13 @@ int main(int argc, char** argv) {
     while (viewer.active() && !controls->quit.load(std::memory_order_relaxed)) {
         wallSeconds += viewer.frameSeconds();
 
-        // Finalize deferred background cloud/ocean GPU compilation once the Hub UI has presented
-        // cleanly (or immediately when entering any 3-D scenario tab).
+        // Finalize deferred background cloud/ocean GPU compilation once the background CPU prep is ready
+        // (never blocks the UI thread so the Scene Loading Curtain paints immediately and stays animated!).
         if (cloudsPrepPending) {
             const bool needNow = (controls->activeWorkspaceTab.load(std::memory_order_relaxed) > 0);
-            const bool bgDone = cloudsPrepFuture.valid() &&
+            const bool bgDone = !cloudsPrepFuture.valid() ||
                 (cloudsPrepFuture.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
-            if (needNow || (renderedFrameCount >= 2u && bgDone)) {
+            if (bgDone && (needNow || renderedFrameCount >= 2u)) {
                 try {
                     if (cloudsPrepFuture.valid()) cloudsPrepFuture.get();
                     clouds.finalizeGpu([&viewer](vsg::ref_ptr<vsg::Node> node) { return viewer.compile(node); });
@@ -3481,15 +3673,67 @@ int main(int argc, char** argv) {
                 case ui::WorkbenchAction::Kind::OpenExternalEditor: {
                     if (app::ViewerControlServer::isValidScenarioId(wbAct.scenarioId)) {
                         const std::filesystem::path projectDir = resolvedScenariosDir / wbAct.scenarioId;
+                        std::filesystem::path activeFilePath;
+                        if (!wbAct.relFilePath.empty()) {
+                            std::string normRel;
+                            if (app::ViewerControlServer::isSafeProjectRelativePath(wbAct.relFilePath, normRel)) {
+                                activeFilePath = projectDir / std::filesystem::path(normRel);
+                            }
+                        }
                         std::string editorName, edErr;
-                        if (app::LivePythonRunner::openExternalEditor(projectDir, editorName, edErr)) {
+                        if (app::LivePythonRunner::openExternalEditorConfigured(
+                                projectDir, activeFilePath, std::max(1, wbAct.editorLine),
+                                scenarioHub->externalEditorPath(), scenarioHub->externalEditorArgs(),
+                                editorName, edErr)) {
                             syncWatchedFileBaseline(wbAct.scenarioId, scenarioHub->activeOpenFilePath());
-                            scenarioHub->setStatusMessage("已使用 " + editorName + " 打开项目目录（保存后自动同步）", false);
-                            scenarioHub->setConsoleOutput("[editor] 已通过 " + editorName + " 打开 " + projectDir.string(), false);
+                            scenarioHub->setStatusMessage("已使用 " + editorName + " 打开项目（保存后自动同步）", false);
+                            scenarioHub->setConsoleOutput("[editor] 已通过 " + editorName + " 打开 " +
+                                (activeFilePath.empty() ? projectDir.string() : activeFilePath.string()), false);
                         } else {
                             scenarioHub->setStatusMessage("外部编辑器打开失败：" + edErr, true);
                             scenarioHub->setConsoleOutput("[error] " + edErr, true);
                         }
+                    }
+                    break;
+                }
+                case ui::WorkbenchAction::Kind::BrowseExternalEditor: {
+                    std::string pickedPath;
+                    if (app::LivePythonRunner::browseExternalEditorExecutable(pickedPath)) {
+                        scenarioHub->setExternalEditorDraftPath(pickedPath);
+                    }
+                    break;
+                }
+                case ui::WorkbenchAction::Kind::SaveExternalEditorConfig: {
+                    savedPrefs.externalEditorPath = wbAct.editorPath;
+                    savedPrefs.externalEditorArgs = wbAct.editorArgs;
+                    lastObservedPrefs.externalEditorPath = wbAct.editorPath;
+                    lastObservedPrefs.externalEditorArgs = wbAct.editorArgs;
+                    if (persistPrefs) {
+                        (void)ui::saveViewerPrefs(prefsPath, savedPrefs);
+                        prefsDirty = false;
+                    }
+                    scenarioHub->setStatusMessage(
+                        wbAct.editorPath.empty() ? "外部编辑器已恢复自动检测" : ("已配置外部编辑器：" + wbAct.editorPath), false);
+                    break;
+                }
+                case ui::WorkbenchAction::Kind::CancelSceneLoading: {
+                    clearSceneLoadingCurtain();
+                    liveRunner.stop(600);
+                    session->stop();
+                    scenarioLoader.stop();
+                    session = std::make_unique<app::LiveMirrorSessionSource>(
+                        slots, plan2Mode ? "__plan2_idle__" : "", "实时场景工作台");
+                    isReplay = false;
+                    isDemo = false;
+                    activeParentScenarioId.clear();
+                    activeChildFsrecPath.clear();
+                    activeExecCtx = ui::MonitorGui::ExecutionContext{};
+                    gui->setExecutionContext(activeExecCtx);
+                    resetForSessionSwap();
+                    scenarioHub->setActiveScenario("", "已取消加载");
+                    scenarioHub->setSimulationRunning(false);
+                    if (plan2Mode) {
+                        controls->activeWorkspaceTab.store(0, std::memory_order_relaxed);
                     }
                     break;
                 }
@@ -3500,6 +3744,7 @@ int main(int argc, char** argv) {
                 }
                 case ui::WorkbenchAction::Kind::SwitchWorkspaceTab: {
                     if (wbAct.scenarioId.empty()) {
+                        clearSceneLoadingCurtain();
                         // Exiting/closing the active scenario tab MUST stop live simulation computation immediately!
                         const bool wasActive = liveRunner.isRunning() || isReplay || isDemo || !activeParentScenarioId.empty();
                         liveRunner.stop(900);
@@ -3570,7 +3815,12 @@ int main(int argc, char** argv) {
                         }
                     }
                     std::string launchErr;
-                    if (!launchLivePythonScenario(wbAct.scenarioId, wbAct.seed, wbAct.recordDerivedReplay, "", false, launchErr)) {
+                    const bool isSameActiveScenarioReload =
+                        !activeParentScenarioId.empty() &&
+                        wbAct.scenarioId == activeParentScenarioId &&
+                        controls->activeWorkspaceTab.load(std::memory_order_relaxed) > 0;
+                    if (!launchLivePythonScenario(wbAct.scenarioId, wbAct.seed, wbAct.recordDerivedReplay, "", false, launchErr,
+                                                  false, isSameActiveScenarioReload)) {
                         scenarioHub->setConsoleOutput("[error] 启动实时计算失败: " + launchErr, true);
                         scenarioHub->setStatusMessage("启动失败：" + launchErr, true);
                         if (!plan2Mode) scenarioHub->setOpen(true);
@@ -3656,7 +3906,7 @@ int main(int argc, char** argv) {
                 : currentOpenScenarioId();
             if (!targetId.empty()) {
                 std::string launchErr;
-                if (!launchLivePythonScenario(targetId, -1, activeExecCtx.isRecordingDerived, "", false, launchErr)) {
+                if (!launchLivePythonScenario(targetId, -1, activeExecCtx.isRecordingDerived, "", false, launchErr, false, true)) {
                     scenarioHub->setConsoleOutput("[error] 重启实时推演失败: " + launchErr, true);
                     scenarioHub->setStatusMessage("重启失败：" + launchErr, true);
                     if (!controls->plan2DockMode.load(std::memory_order_relaxed)) scenarioHub->setOpen(true);
@@ -3669,7 +3919,8 @@ int main(int argc, char** argv) {
                 : currentOpenScenarioId();
             if (!targetId.empty()) {
                 std::string launchErr;
-                if (!launchLivePythonScenario(targetId, -1, false, "", false, launchErr)) {
+                const bool sameScenario = (targetId == activeParentScenarioId);
+                if (!launchLivePythonScenario(targetId, -1, false, "", false, launchErr, false, sameScenario)) {
                     scenarioHub->setConsoleOutput("[error] 切回实时计算失败: " + launchErr, true);
                     scenarioHub->setStatusMessage("切回实时计算失败：" + launchErr, true);
                     if (!controls->plan2DockMode.load(std::memory_order_relaxed)) scenarioHub->setOpen(true);
@@ -3824,8 +4075,9 @@ int main(int argc, char** argv) {
             case app::ViewerCommandKind::RestartNewSeed: {
                 const std::string targetId = !cmd.scenarioId.empty() ? cmd.scenarioId
                     : (!activeParentScenarioId.empty() ? activeParentScenarioId : scenarioHub->selectedScenarioId());
+                const bool preserveSame = (targetId == activeParentScenarioId && cmd.viewMode.empty());
                 std::string err;
-                if (launchLivePythonScenario(targetId, cmd.seed, cmd.recordDerivedReplay, cmd.viewMode, false, err)) {
+                if (launchLivePythonScenario(targetId, cmd.seed, cmd.recordDerivedReplay, cmd.viewMode, false, err, false, preserveSame)) {
                     std::string reply = std::string(R"({"ok":true,"mode":"live","scenario_id":")") +
                         jsonEscapeString(targetId) + R"(","seed":)" + std::to_string(liveRunner.seed()) +
                         R"(,"ipc_name":")" + jsonEscapeString(liveRunner.ipcName()) + R"("})";
@@ -4052,6 +4304,60 @@ int main(int argc, char** argv) {
             hadAnyBatch = true;
             lastBatchSimTime = frame.simTime;
             controls->snapshotSequence.store(frame.sequence, std::memory_order_relaxed);
+            // Re-resolve preserved callsign & camera framing cleanly on the first valid batch after scenario restart.
+            if (pendingRestartCameraRestore && frame.alive && frame.vehicleMeta) {
+                const auto& va = *frame.alive;
+                const auto& vm = *frame.vehicleMeta;
+                const bool anyEntityAlive = std::any_of(va.begin(), va.end(), [](unsigned char a) { return a != 0u; });
+                if (anyEntityAlive || runnerReportsEmptyGlobe) {
+                    int resolvedSlot = -1;
+                    if (!pendingRestartFollowCallsign.empty()) {
+                        const std::string needle = toLowerAsciiSimple(pendingRestartFollowCallsign);
+                        for (std::size_t i = 0; i < va.size() && i < vm.size(); ++i) {
+                            if (va[i] && toLowerAsciiSimple(vm[i].name) == needle) {
+                                resolvedSlot = static_cast<int>(i);
+                                break;
+                            }
+                        }
+                    }
+                    if (resolvedSlot < 0 && pendingRestartFallbackSlot >= 0 &&
+                        static_cast<std::size_t>(pendingRestartFallbackSlot) < va.size() &&
+                        va[static_cast<std::size_t>(pendingRestartFallbackSlot)]) {
+                        resolvedSlot = pendingRestartFallbackSlot;
+                    }
+                    if (resolvedSlot >= 0) {
+                        controls->selectedVehicle.store(resolvedSlot, std::memory_order_relaxed);
+                    }
+                    if (pendingRestartCarrierId != 0u) {
+                        controls->selectedCarrierId.store(pendingRestartCarrierId, std::memory_order_relaxed);
+                    }
+                    if (pendingRestartCamSnap.valid) {
+                        controls->cameraMode.store(static_cast<int>(pendingRestartCamSnap.mode), std::memory_order_relaxed);
+                        controls->alignCameraWithNose.store(pendingRestartCamSnap.alignWithNose, std::memory_order_relaxed);
+                        camera->restoreViewSnapshot(pendingRestartCamSnap);
+                    }
+                    cameraDirector.setSuppressInitialFocus(true);
+                    if (pendingRestartEnvSync && !isReplay && liveRunner.isRunning()) {
+                        std::string envJson = R"({"cmd":"set_environment")";
+                        if (!pendingRestartWeatherCode.empty()) {
+                            envJson += std::string(R"(,"weather":")") + jsonEscapeString(pendingRestartWeatherCode) + "\"";
+                        }
+                        if (pendingRestartSeaStateVal >= 0 && pendingRestartSeaStateVal <= 6) {
+                            const double wMs = seaWindMsForSeaState(pendingRestartSeaStateVal);
+                            envJson += ",\"sea_state\":" + std::to_string(pendingRestartSeaStateVal) +
+                                       ",\"wind_speed_ms\":" + std::to_string(wMs);
+                        }
+                        if (pendingRestartSolarVal >= 0.0 && pendingRestartSolarVal <= 24.0) {
+                            envJson += ",\"local_solar_hour\":" + std::to_string(pendingRestartSolarVal);
+                        }
+                        envJson += "}";
+                        (void)liveRunner.sendControlJson(envJson);
+                        pendingRestartEnvSync = false;
+                    }
+                    pendingRestartCameraRestore = false;
+                    pendingRealisticHeroFrame = false;
+                }
+            }
         }
 
         // 4. Per-frame 3-D Sub-Rect Viewport, Camera Selection, Unified Auto-Follow & Transitions
@@ -4124,6 +4430,10 @@ int main(int argc, char** argv) {
         }
         const int selected = camPlan.selectedSlot;
         const sim::VehicleState* target = camPlan.target;
+        if (selected >= 0 && frame.vehicleMeta && static_cast<std::size_t>(selected) < frame.vehicleMeta->size() &&
+            !(*frame.vehicleMeta)[static_cast<std::size_t>(selected)].name.empty()) {
+            activeFollowedCallsign = (*frame.vehicleMeta)[static_cast<std::size_t>(selected)].name;
+        }
 
         // 5. Update vehicles, trails & Tacview 3-D ribbons before camera & VFX passes
         const ui::EffectiveViewState effView = ui::resolveEffectiveViewState(*controls);
@@ -4263,7 +4573,7 @@ int main(int argc, char** argv) {
                 }
             } else {
                 const bool wasEmptyEarth = controls->emptyEarthActive.exchange(false, std::memory_order_relaxed);
-                if (wasEmptyEarth || emptyEarthFramed) {
+                if ((wasEmptyEarth || emptyEarthFramed) && !pendingRestartCameraRestore) {
                     emptyEarthFramed = false;
                     runnerReportsEmptyGlobe = false;
                     if (liveEntityCount > 0u) {
@@ -5186,12 +5496,106 @@ int main(int argc, char** argv) {
             }
         }
 
+        // Update 3-D Scene Initialization Loading Curtain readiness gates & smooth fade-out.
+        if (sceneLoaderCurtain.active || sceneLoaderCurtain.fadingOut) {
+            const double elapsedLoadS = std::max(0.0, wallSeconds - sceneLoaderCurtain.startWallS);
+            const bool cloudsOk = !cloudsPrepPending;
+            const bool runnerOk = sceneLoaderCurtain.isReplay
+                ? frame.hasBatch
+                : (liveRunner.isRunning() && (frame.hasBatch || runnerReportsEmptyGlobe));
+
+            int aliveCnt = 0;
+            int validPoseCnt = 0;
+            if (frame.hasBatch) {
+                for (std::size_t i = 0; i < slots && i < alive.size(); ++i) {
+                    if (!alive[i]) continue;
+                    ++aliveCnt;
+                    if (i < frame.drawnStates.size() && app::isValidEcefPosition(frame.drawnStates[i].positionEcef)) {
+                        ++validPoseCnt;
+                    }
+                }
+            }
+            const bool entitiesOk = (sceneLoaderCurtain.expectEmptyEarth || runnerReportsEmptyGlobe)
+                ? (frame.hasBatch || runnerReportsEmptyGlobe)
+                : (frame.hasBatch && !frame.tableChanged &&
+                   ((aliveCnt > 0 && validPoseCnt == aliveCnt) || !frameCarriers.empty()));
+            const bool cameraOk = !pendingRealisticHeroFrame && !pendingRestartCameraRestore && !pendingChapterCamera.active;
+            const bool runnerFailedEarly = !sceneLoaderCurtain.isReplay && !liveRunner.isRunning() && elapsedLoadS > 0.6;
+            const bool timeoutFallback = (elapsedLoadS >= 12.0) || runnerFailedEarly;
+
+            ui::SceneLoadingState st{};
+            st.isRestart = sceneLoaderCurtain.isRestart;
+            st.isReplay = sceneLoaderCurtain.isReplay;
+            st.cloudsReady = cloudsOk;
+            st.runnerReady = runnerOk;
+            st.entitiesReady = entitiesOk;
+            st.cameraReady = cameraOk;
+            st.entityCount = aliveCnt;
+            st.elapsedSeconds = elapsedLoadS;
+            st.scenarioId = sceneLoaderCurtain.scenarioId;
+            st.scenarioTitle = sceneLoaderCurtain.scenarioTitle;
+
+            if (sceneLoaderCurtain.active) {
+                const bool minSettleOk = (elapsedLoadS >= 0.45);
+                if ((cloudsOk && runnerOk && entitiesOk && cameraOk && minSettleOk) || timeoutFallback) {
+                    ++sceneLoaderCurtain.stableReadyFrames;
+                    if (sceneLoaderCurtain.stableReadyFrames >= 3 || timeoutFallback) {
+                        sceneLoaderCurtain.active = false;
+                        sceneLoaderCurtain.fadingOut = true;
+                        sceneLoaderCurtain.fadeStartWallS = wallSeconds;
+                    }
+                } else {
+                    sceneLoaderCurtain.stableReadyFrames = 0;
+                }
+                float prog = 0.14f;
+                if (runnerOk) prog += 0.28f;
+                if (cloudsOk) prog += 0.24f;
+                if (entitiesOk) prog += 0.22f;
+                if (cameraOk) prog += 0.12f;
+                prog = std::max(prog, static_cast<float>(std::min(0.86, 0.14 + elapsedLoadS * 0.18)));
+                st.active = sceneLoaderCurtain.active;
+                st.fadingOut = sceneLoaderCurtain.fadingOut;
+                st.alpha = 1.0f;
+                st.progress01 = sceneLoaderCurtain.fadingOut ? 1.0f : std::clamp(prog, 0.14f, 0.96f);
+                if (!runnerOk) {
+                    st.phaseText = sceneLoaderCurtain.isReplay ? "正在读取回放帧数据..." : "正在启动物理推演引擎并建立 IPC...";
+                } else if (!cloudsOk) {
+                    st.phaseText = "正在编译全球海洋与体积云管线...";
+                } else if (!entitiesOk) {
+                    st.phaseText = "正在初始化场景载具、气动与 3-D 模型...";
+                } else if (!cameraOk) {
+                    st.phaseText = sceneLoaderCurtain.isRestart ? "正在恢复上次视角与相机位置..." : "正在校准初始视角与场景光照...";
+                } else {
+                    st.phaseText = "场景已准备就绪";
+                }
+            } else if (sceneLoaderCurtain.fadingOut) {
+                constexpr double kCurtainFadeS = 0.30;
+                const double ft = std::clamp((wallSeconds - sceneLoaderCurtain.fadeStartWallS) / kCurtainFadeS, 0.0, 1.0);
+                const float eased = static_cast<float>(1.0 - std::pow(1.0 - ft, 3.0));
+                st.active = false;
+                st.fadingOut = (ft < 1.0);
+                st.alpha = std::clamp(1.0f - eased, 0.0f, 1.0f);
+                st.progress01 = 1.0f;
+                st.phaseText = "场景已准备就绪";
+                if (ft >= 1.0) {
+                    sceneLoaderCurtain.fadingOut = false;
+                    st.alpha = 0.0f;
+                }
+            }
+            scenarioHub->setSceneLoadingState(std::move(st));
+        }
+
         // 10. Telemetry, Present & Scripted Captures
         telemetry.maybePrintVehicleTrace(frame);
         const std::size_t perfWritePool = wantGpuTimer ? gpuTimer.currentPool() : 0;
         telemetry.recordPreFrame(frame, selected, target, visuals, vapour, *camera, viewer, *ellipsoid, sunDir, perfWritePool);
 
         if (!viewer.frame()) break;
+        if (showStartupSplash && !splashMarkedReady) {
+            splashMarkedReady = true;
+            LOG_INFO("boot") << "first viewer frame presented at +" << bootMs() << " ms; marking splash ready";
+            startupSplash.markViewerReady();
+        }
 
         if (controls->windowMinimizeRequested.exchange(false, std::memory_order_relaxed)) {
             viewer.minimizeWindow();
@@ -5256,6 +5660,8 @@ int main(int argc, char** argv) {
         if (persistPrefs) {
             ui::ViewerPrefs curPrefs = ui::captureViewerPrefs(*controls, savedPrefs.solarLocalHours);
             curPrefs.rightDockLayout = scenarioHub->rightDockLayout();
+            curPrefs.externalEditorPath = scenarioHub->externalEditorPath();
+            curPrefs.externalEditorArgs = scenarioHub->externalEditorArgs();
             if (curPrefs != lastObservedPrefs) {
                 lastObservedPrefs = curPrefs;
                 savedPrefs = curPrefs;

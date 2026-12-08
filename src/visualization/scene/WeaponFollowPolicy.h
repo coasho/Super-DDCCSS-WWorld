@@ -25,9 +25,10 @@ enum class WeaponFocusDecision {
 };
 
 /// Decide whether a `World::focusViewer` request for `requestedSlot` should switch the viewer camera.
-/// Non-weapon focus requests always switch. Weapon focus requests require `followLaunchedWeapon` and — once
-/// the viewer is following a live vehicle — only switch when currently following that weapon's launching
-/// aircraft (matched by native `<carrier>-...` name prefix or, as fallback, nearest live aircraft within
+/// Non-weapon focus requests always switch. Weapon focus requests require `followLaunchedWeapon`,
+/// never hijack an active Free camera (`isFreeCamera == true`), and — once the viewer is following
+/// a live vehicle — only switch when currently following that weapon's launching aircraft (matched
+/// by native `<carrier>-...` name prefix or, as fallback, nearest live aircraft within
 /// `proximityFallbackM`).
 inline WeaponFocusDecision decideWeaponFocusSwitch(
     const std::vector<FocusVehicleInfo>& vehicles,
@@ -35,10 +36,14 @@ inline WeaponFocusDecision decideWeaponFocusSwitch(
     int currentSlot,
     bool hadFollowedVehicle,
     bool followLaunchedWeapon,
-    double proximityFallbackM = 200.0) noexcept {
+    double proximityFallbackM = 200.0,
+    bool isFreeCamera = false) noexcept {
     if (requestedSlot >= vehicles.size() || !vehicles[requestedSlot].alive) return WeaponFocusDecision::Ignore;
     const auto& req = vehicles[requestedSlot];
     if (!req.isWeapon) return WeaponFocusDecision::Switch;
+
+    // Never lock or hijack Free Camera mode onto a newly launched missile/weapon.
+    if (isFreeCamera) return WeaponFocusDecision::Ignore;
 
     if (!hadFollowedVehicle) return WeaponFocusDecision::Switch;
     if (!followLaunchedWeapon) return WeaponFocusDecision::Ignore;

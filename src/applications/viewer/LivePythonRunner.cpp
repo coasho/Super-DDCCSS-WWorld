@@ -14,6 +14,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <commdlg.h>
 #endif
 
 #include <algorithm>
@@ -45,6 +46,123 @@ std::wstring utf8ToWide(const std::string& s) {
     if (n <= 0) return {};
     std::wstring out(static_cast<std::size_t>(n), L'\0');
     ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
+    return out;
+}
+
+std::string wideToUtf8(const std::wstring& w) {
+    if (w.empty()) return {};
+    const int n = ::WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string out(static_cast<std::size_t>(n), '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+std::wstring envVarWide(const wchar_t* name) {
+    const DWORD n = ::GetEnvironmentVariableW(name, nullptr, 0u);
+    if (n == 0u) return {};
+    std::wstring out(n, L'\0');
+    const DWORD got = ::GetEnvironmentVariableW(name, out.data(), n);
+    if (got == 0u) return {};
+    out.resize(got);
+    return out;
+}
+
+std::string toLowerAsciiStr(std::string s) {
+    for (char& ch : s) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return s;
+}
+
+bool endsWithIgnoreCaseW(const std::wstring& s, const std::wstring& suffix) {
+    if (s.size() < suffix.size()) return false;
+    const std::size_t off = s.size() - suffix.size();
+    for (std::size_t i = 0; i < suffix.size(); ++i) {
+        wchar_t a = s[off + i];
+        wchar_t b = suffix[i];
+        if (a >= L'A' && a <= L'Z') a = static_cast<wchar_t>(a - L'A' + L'a');
+        if (b >= L'A' && b <= L'Z') b = static_cast<wchar_t>(b - L'A' + L'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
+std::string inferDefaultArgsForExe(const std::filesystem::path& exePath, bool hasDir, bool hasFile) {
+    const std::string stem = toLowerAsciiStr(exePath.stem().string());
+    if (stem == "code" || stem == "code-insiders" || stem == "cursor" ||
+        stem == "antigravity" || stem == "windsurf") {
+        if (hasDir && hasFile) return "{dir} -g {file}:{line}";
+        if (hasFile) return "-g {file}:{line}";
+        return "{dir}";
+    }
+    if (stem.find("pycharm") != std::string::npos || stem.find("idea") != std::string::npos) {
+        if (hasDir && hasFile) return "{dir} --line {line} {file}";
+        if (hasFile) return "--line {line} {file}";
+        return "{dir}";
+    }
+    if (stem == "subl" || stem == "sublime_text") {
+        if (hasDir && hasFile) return "{dir} {file}:{line}";
+        if (hasFile) return "{file}:{line}";
+        return "{dir}";
+    }
+    if (stem == "zed") {
+        if (hasDir && hasFile) return "{dir} {file}:{line}";
+        if (hasFile) return "{file}:{line}";
+        return "{dir}";
+    }
+    if (stem == "notepad++") {
+        return hasFile ? "-n{line} {file}" : "{dir}";
+    }
+    return hasFile ? "{file}" : "{dir}";
+}
+
+std::vector<std::wstring> expandArgTemplateW(const std::string& tmpl,
+                                             const std::wstring& dirW,
+                                             const std::wstring& fileW,
+                                             int lineNumber) {
+    const std::wstring lineW = std::to_wstring(std::max(1, lineNumber));
+    const std::wstring wTmpl = utf8ToWide(tmpl);
+
+    // Split template into argument tokens (honoring double quotes)
+    std::vector<std::wstring> tokens;
+    std::wstring cur;
+    bool inQuote = false;
+    for (std::size_t i = 0; i < wTmpl.size(); ++i) {
+        const wchar_t c = wTmpl[i];
+        if (c == L'"') {
+            inQuote = !inQuote;
+            continue;
+        }
+        if (!inQuote && (c == L' ' || c == L'\t')) {
+            if (!cur.empty()) {
+                tokens.push_back(std::move(cur));
+                cur.clear();
+            }
+            continue;
+        }
+        cur.push_back(c);
+    }
+    if (!cur.empty()) tokens.push_back(std::move(cur));
+
+    auto replaceAll = [](std::wstring& s, const std::wstring& from, const std::wstring& to) {
+        std::size_t pos = 0;
+        while ((pos = s.find(from, pos)) != std::wstring::npos) {
+            s.replace(pos, from.size(), to);
+            pos += to.size();
+        }
+    };
+
+    std::vector<std::wstring> out;
+    out.reserve(tokens.size());
+    for (auto& tok : tokens) {
+        if (tok.find(L"{file}") != std::wstring::npos && fileW.empty()) continue;
+        if (tok.find(L"{dir}") != std::wstring::npos && dirW.empty()) continue;
+        replaceAll(tok, L"{dir}", dirW);
+        replaceAll(tok, L"{file}", fileW);
+        replaceAll(tok, L"{line}", lineW);
+        if (!tok.empty()) out.push_back(std::move(tok));
+    }
     return out;
 }
 
@@ -436,73 +554,206 @@ std::filesystem::path LivePythonRunner::resolveRunnerScript(const std::filesyste
     return repoRoot / "tools" / "arena" / "scenario_runner.py";
 }
 
+std::vector<DetectedExternalEditor> LivePythonRunner::detectInstalledEditors() {
+    std::vector<DetectedExternalEditor> out;
+#ifdef _WIN32
+    std::error_code ec;
+    const std::wstring localAppData = envVarWide(L"LOCALAPPDATA");
+    const std::wstring programFiles = envVarWide(L"ProgramFiles");
+    const std::wstring programFilesX86 = envVarWide(L"ProgramFiles(x86)");
+
+    auto addIfFound = [&](const char* id, const char* name, const char* defaultArgs,
+                          const std::vector<std::wstring>& pathNames,
+                          const std::vector<std::filesystem::path>& absCandidates) {
+        std::wstring resolved;
+        for (const auto& pn : pathNames) {
+            resolved = searchOnPathW(pn.c_str());
+            if (!resolved.empty()) break;
+        }
+        if (resolved.empty()) {
+            for (const auto& c : absCandidates) {
+                ec.clear();
+                if (!c.empty() && std::filesystem::is_regular_file(c, ec)) {
+                    resolved = c.wstring();
+                    break;
+                }
+            }
+        }
+        if (!resolved.empty()) {
+            out.push_back(DetectedExternalEditor{id, name, wideToUtf8(resolved), defaultArgs});
+        }
+    };
+
+    const std::filesystem::path lad(localAppData);
+    const std::filesystem::path pf(programFiles);
+    const std::filesystem::path pf86(programFilesX86);
+
+    addIfFound("vscode", "Visual Studio Code", "{dir} -g {file}:{line}",
+               {L"code.cmd", L"code.exe"},
+               {lad / L"Programs" / L"Microsoft VS Code" / L"Code.exe",
+                pf / L"Microsoft VS Code" / L"Code.exe"});
+    addIfFound("cursor", "Cursor", "{dir} -g {file}:{line}",
+               {L"cursor.cmd", L"cursor.exe"},
+               {lad / L"Programs" / L"cursor" / L"Cursor.exe"});
+    addIfFound("antigravity", "Antigravity", "{dir} -g {file}:{line}",
+               {L"antigravity.cmd", L"antigravity.exe"},
+               {lad / L"Programs" / L"Antigravity" / L"Antigravity.exe"});
+    addIfFound("windsurf", "Windsurf", "{dir} -g {file}:{line}",
+               {L"windsurf.cmd", L"windsurf.exe"},
+               {lad / L"Programs" / L"Windsurf" / L"Windsurf.exe"});
+
+    // PyCharm (check PATH + JetBrains install folders)
+    {
+        std::vector<std::filesystem::path> pycCandidates;
+        for (const auto& root : {pf / L"JetBrains", lad / L"Programs"}) {
+            ec.clear();
+            if (!root.empty() && std::filesystem::is_directory(root, ec)) {
+                for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
+                    if (ec) break;
+                    const std::string fn = toLowerAsciiStr(entry.path().filename().string());
+                    if (fn.find("pycharm") != std::string::npos) {
+                        pycCandidates.push_back(entry.path() / L"bin" / L"pycharm64.exe");
+                    }
+                }
+            }
+        }
+        addIfFound("pycharm", "PyCharm", "{dir} --line {line} {file}",
+                   {L"pycharm64.exe", L"pycharm.cmd"}, pycCandidates);
+    }
+
+    addIfFound("sublime", "Sublime Text", "{dir} {file}:{line}",
+               {L"subl.exe", L"sublime_text.exe"},
+               {pf / L"Sublime Text" / L"sublime_text.exe",
+                pf / L"Sublime Text 3" / L"sublime_text.exe"});
+    addIfFound("zed", "Zed", "{dir} {file}:{line}",
+               {L"zed.exe"},
+               {lad / L"Programs" / L"Zed" / L"Zed.exe"});
+    addIfFound("notepadpp", "Notepad++", "-n{line} {file}",
+               {L"notepad++.exe"},
+               {pf / L"Notepad++" / L"notepad++.exe",
+                pf86 / L"Notepad++" / L"notepad++.exe"});
+    addIfFound("notepad", "记事本 (Notepad)", "{file}",
+               {L"notepad.exe"},
+               {std::filesystem::path(L"C:\\Windows\\System32\\notepad.exe")});
+#endif
+    return out;
+}
+
+bool LivePythonRunner::browseExternalEditorExecutable(std::string& outPath) {
+#ifdef _WIN32
+    wchar_t fileBuf[2048] = {};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = ::GetActiveWindow();
+    ofn.lpstrFilter = L"可执行程序 (*.exe;*.cmd;*.bat)\0*.exe;*.cmd;*.bat\0所有文件 (*.*)\0*.*\0\0";
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = static_cast<DWORD>(sizeof(fileBuf) / sizeof(fileBuf[0]));
+    ofn.lpstrTitle = L"选择外部代码编辑器可执行文件";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (::GetOpenFileNameW(&ofn)) {
+        outPath = wideToUtf8(fileBuf);
+        return !outPath.empty();
+    }
+    return false;
+#else
+    (void)outPath;
+    return false;
+#endif
+}
+
 bool LivePythonRunner::openExternalEditor(const std::filesystem::path& targetPath,
                                           std::string& launchedEditorOut,
                                           std::string& errorOut) {
+    std::error_code ec;
+    const bool isDir = std::filesystem::is_directory(targetPath, ec);
+    const std::filesystem::path dir = isDir ? targetPath : targetPath.parent_path();
+    const std::filesystem::path file = isDir ? std::filesystem::path{} : targetPath;
+    return openExternalEditorConfigured(dir, file, 1, "", "", launchedEditorOut, errorOut);
+}
+
+bool LivePythonRunner::openExternalEditorConfigured(const std::filesystem::path& targetDir,
+                                                    const std::filesystem::path& activeFile,
+                                                    int lineNumber,
+                                                    const std::string& customEditorPath,
+                                                    const std::string& customEditorArgs,
+                                                    std::string& launchedEditorOut,
+                                                    std::string& errorOut) {
     launchedEditorOut.clear();
     errorOut.clear();
     std::error_code ec;
-    if (targetPath.empty()) {
-        errorOut = "scenario path is empty";
-        return false;
-    }
-    const bool isDir = std::filesystem::is_directory(targetPath, ec);
-    ec.clear();
-    const bool isFile = !isDir && std::filesystem::is_regular_file(targetPath, ec);
-    if (!isDir && !isFile) {
-        errorOut = "scenario path not found on disk: " + targetPath.string();
-        return false;
-    }
-
-    // Resolve entry script for single-file editors (Notepad++ / Notepad) when targetPath is a project directory.
-    std::filesystem::path fileFallback = targetPath;
-    if (isDir) {
-        fileFallback.clear();
-        const std::filesystem::path mainPy = targetPath / "main.py";
-        const std::filesystem::path legacyPy = targetPath / "scenario.py";
+    const bool hasDir = !targetDir.empty() && std::filesystem::is_directory(targetDir, ec);
+    std::filesystem::path resolvedFile = activeFile;
+    if (resolvedFile.empty() && hasDir) {
+        const std::filesystem::path mainPy = targetDir / "main.py";
+        const std::filesystem::path legacyPy = targetDir / "scenario.py";
         ec.clear();
-        if (std::filesystem::is_regular_file(mainPy, ec)) {
-            fileFallback = mainPy;
-        } else {
+        if (std::filesystem::is_regular_file(mainPy, ec)) resolvedFile = mainPy;
+        else {
             ec.clear();
-            if (std::filesystem::is_regular_file(legacyPy, ec)) {
-                fileFallback = legacyPy;
-            }
+            if (std::filesystem::is_regular_file(legacyPy, ec)) resolvedFile = legacyPy;
         }
+    }
+    ec.clear();
+    const bool hasFile = !resolvedFile.empty() && std::filesystem::is_regular_file(resolvedFile, ec);
+    if (!hasDir && !hasFile) {
+        errorOut = "scenario path not found on disk: " + (targetDir.empty() ? activeFile.string() : targetDir.string());
+        return false;
     }
 
 #ifdef _WIN32
-    const std::wstring targetW = targetPath.wstring();
-    std::wstring cmdLine;
-    DWORD flags = 0u;
-
-    if (const std::wstring codeCmd = searchOnPathW(L"code.cmd"); !codeCmd.empty()) {
-        cmdLine = L"cmd.exe /C " + quoteWinArg(codeCmd) + L" " + quoteWinArg(targetW);
-        flags = CREATE_NO_WINDOW;
-        launchedEditorOut = "VS Code";
-    } else if (const std::wstring codeExe = searchOnPathW(L"code.exe"); !codeExe.empty()) {
-        cmdLine = quoteWinArg(codeExe) + L" " + quoteWinArg(targetW);
-        launchedEditorOut = "VS Code";
-    } else if (const std::wstring cursorCmd = searchOnPathW(L"cursor.cmd"); !cursorCmd.empty()) {
-        cmdLine = L"cmd.exe /C " + quoteWinArg(cursorCmd) + L" " + quoteWinArg(targetW);
-        flags = CREATE_NO_WINDOW;
-        launchedEditorOut = "Cursor";
-    } else if (const std::wstring cursorExe = searchOnPathW(L"cursor.exe"); !cursorExe.empty()) {
-        cmdLine = quoteWinArg(cursorExe) + L" " + quoteWinArg(targetW);
-        launchedEditorOut = "Cursor";
-    } else {
-        if (fileFallback.empty()) {
-            errorOut = "no entry script (main.py / scenario.py) found inside scenario directory: " + targetPath.string();
+    std::wstring exeW;
+    std::string argsTemplate = customEditorArgs;
+    if (!customEditorPath.empty()) {
+        const std::wstring rawW = utf8ToWide(customEditorPath);
+        const std::filesystem::path p(rawW);
+        ec.clear();
+        if (std::filesystem::is_regular_file(p, ec)) {
+            exeW = p.wstring();
+        } else {
+            exeW = searchOnPathW(rawW.c_str());
+        }
+        if (exeW.empty()) {
+            errorOut = "configured external editor not found: " + customEditorPath;
             return false;
         }
-        const std::wstring fileW = fileFallback.wstring();
-        if (const std::wstring npp = searchOnPathW(L"notepad++.exe"); !npp.empty()) {
-            cmdLine = quoteWinArg(npp) + L" " + quoteWinArg(fileW);
-            launchedEditorOut = "Notepad++";
-        } else {
-            cmdLine = L"notepad.exe " + quoteWinArg(fileW);
-            launchedEditorOut = "记事本 (notepad.exe)";
+        launchedEditorOut = std::filesystem::path(exeW).stem().string();
+        if (argsTemplate.empty()) {
+            argsTemplate = inferDefaultArgsForExe(std::filesystem::path(exeW), hasDir, hasFile);
         }
+    } else {
+        const auto detected = detectInstalledEditors();
+        if (detected.empty()) {
+            errorOut = "no installed external editor found";
+            return false;
+        }
+        const auto& chosen = detected.front();
+        exeW = utf8ToWide(chosen.executablePath);
+        launchedEditorOut = chosen.displayName;
+        if (argsTemplate.empty()) {
+            argsTemplate = chosen.defaultArgs;
+        }
+    }
+
+    const std::wstring dirW = hasDir ? targetDir.wstring() : std::wstring{};
+    const std::wstring fileW = hasFile ? resolvedFile.wstring() : std::wstring{};
+    const auto argVec = expandArgTemplateW(argsTemplate, dirW, fileW, std::max(1, lineNumber));
+
+    std::wstring argsJoined;
+    for (std::size_t i = 0; i < argVec.size(); ++i) {
+        if (i > 0u) argsJoined.push_back(L' ');
+        argsJoined += quoteWinArg(argVec[i]);
+    }
+
+    const bool isBatch = endsWithIgnoreCaseW(exeW, L".cmd") || endsWithIgnoreCaseW(exeW, L".bat");
+    DWORD flags = 0u;
+    std::wstring cmdLine;
+    if (isBatch) {
+        cmdLine = L"cmd.exe /C " + quoteWinArg(exeW);
+        if (!argsJoined.empty()) cmdLine += L" " + argsJoined;
+        flags = CREATE_NO_WINDOW;
+    } else {
+        cmdLine = quoteWinArg(exeW);
+        if (!argsJoined.empty()) cmdLine += L" " + argsJoined;
     }
 
     STARTUPINFOW si{};
@@ -518,6 +769,9 @@ bool LivePythonRunner::openExternalEditor(const std::filesystem::path& targetPat
     ::CloseHandle(pi.hProcess);
     return true;
 #else
+    (void)lineNumber;
+    (void)customEditorPath;
+    (void)customEditorArgs;
     errorOut = "external editor launcher is only implemented on Windows";
     return false;
 #endif

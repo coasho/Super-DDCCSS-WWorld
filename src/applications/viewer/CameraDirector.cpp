@@ -46,6 +46,9 @@ void CameraDirector::reset(SessionResetReason reason) {
     lastFollowedVehicleId_ = 0;
     strikeSelected_ = -1;
     focusDeferFrames_ = 0;
+    if (reason == SessionResetReason::Initial) {
+        suppressInitialFocus_ = false;
+    }
     autoFollowPrimed_ = false;
     autoFollowDeferFrames_ = 0;
     lastLiveVelEcef_ = vsg::dvec3(0.0, 0.0, 0.0);
@@ -152,6 +155,12 @@ CameraFramePlan CameraDirector::evaluateFrame(const CameraFrameContext& ctx) {
     // --- 1. Unified Focus & Weapon-Launch Auto-Follow (LiveMirror and Replay share one policy!) ---
     if (!config_.isDemo && frame.hasBatch) {
         const bool followWeaponOn = ctx.controls.followLaunchedWeapon.load(std::memory_order_relaxed);
+        const bool isFreeCam = (ctx.cameraMode == world::CameraController::Mode::Free) ||
+                               (ctx.controls.cameraMode.load(std::memory_order_relaxed) ==
+                                static_cast<int>(world::CameraController::Mode::Free));
+        if (suppressInitialFocus_ && frame.simTime > 2.0) {
+            suppressInitialFocus_ = false;
+        }
         std::vector<world::FocusVehicleInfo> focusRows;
         auto ensureFocusRows = [&]() -> const std::vector<world::FocusVehicleInfo>& {
             if (focusRows.empty()) focusRows = buildFocusRows();
@@ -170,27 +179,38 @@ CameraFramePlan CameraDirector::evaluateFrame(const CameraFrameContext& ctx) {
             }
             if (requestedSlot >= 0) {
                 const auto& rows = ensureFocusRows();
-                const int curSel = ctx.controls.selectedVehicle.load(std::memory_order_relaxed);
-                const auto decision = world::decideWeaponFocusSwitch(
-                    rows, static_cast<std::size_t>(requestedSlot), curSel, hadFollowedVehicle_, followWeaponOn);
-                if (decision == world::WeaponFocusDecision::Defer && focusDeferFrames_ < 20) {
-                    ++focusDeferFrames_;
-                } else {
+                const bool reqIsWeapon = rows[static_cast<std::size_t>(requestedSlot)].isWeapon;
+                if (suppressInitialFocus_ && !reqIsWeapon) {
+                    // Restart with preserved user view: acknowledge and ignore scenario's initial setup() focus_camera.
                     focusDeferFrames_ = 0;
                     plan.acknowledgeFocusSeq = req.sequence;
-                    if (decision == world::WeaponFocusDecision::Switch) {
-                        ctx.controls.selectedVehicle.store(requestedSlot, std::memory_order_relaxed);
-                        if (ctx.controls.cameraMode.load(std::memory_order_relaxed) == 3) {
-                            ctx.controls.cameraMode.store(0, std::memory_order_relaxed);
-                        }
-                        // Non-weapon focus from regional globe view pulls in; aircraft -> missile preserves framing.
-                        closeInPending_ = !rows[static_cast<std::size_t>(requestedSlot)].isWeapon &&
-                                          std::max(ctx.cameraDistanceM, ctx.cameraTargetDistanceM) >
-                                              20.0 * config_.defaultChaseDistanceM;
-                    }
-                    // Mark seen so Path B never double-evaluates the exact same weapon spawn.
                     if (static_cast<std::size_t>(requestedSlot) < autoFollowSeenVehicleId_.size()) {
                         autoFollowSeenVehicleId_[static_cast<std::size_t>(requestedSlot)] = req.vehicleId;
+                    }
+                } else {
+                    const int curSel = ctx.controls.selectedVehicle.load(std::memory_order_relaxed);
+                    const auto decision = world::decideWeaponFocusSwitch(
+                        rows, static_cast<std::size_t>(requestedSlot), curSel, hadFollowedVehicle_,
+                        followWeaponOn, 200.0, isFreeCam);
+                    if (decision == world::WeaponFocusDecision::Defer && focusDeferFrames_ < 20) {
+                        ++focusDeferFrames_;
+                    } else {
+                        focusDeferFrames_ = 0;
+                        plan.acknowledgeFocusSeq = req.sequence;
+                        if (decision == world::WeaponFocusDecision::Switch) {
+                            ctx.controls.selectedVehicle.store(requestedSlot, std::memory_order_relaxed);
+                            if (!reqIsWeapon && ctx.controls.cameraMode.load(std::memory_order_relaxed) == 3) {
+                                ctx.controls.cameraMode.store(0, std::memory_order_relaxed);
+                            }
+                            // Non-weapon focus from regional globe view pulls in; aircraft -> missile preserves framing.
+                            closeInPending_ = !reqIsWeapon &&
+                                              std::max(ctx.cameraDistanceM, ctx.cameraTargetDistanceM) >
+                                                  20.0 * config_.defaultChaseDistanceM;
+                        }
+                        // Mark seen so Path B never double-evaluates the exact same weapon spawn.
+                        if (static_cast<std::size_t>(requestedSlot) < autoFollowSeenVehicleId_.size()) {
+                            autoFollowSeenVehicleId_[static_cast<std::size_t>(requestedSlot)] = req.vehicleId;
+                        }
                     }
                 }
             }
@@ -219,10 +239,11 @@ CameraFramePlan CameraDirector::evaluateFrame(const CameraFrameContext& ctx) {
                 if (vid == 0u || vid == autoFollowSeenVehicleId_[i]) continue;
 
                 const bool isNewWeapon = isWeaponSlot(frame, i, ctx.isRocketVisual, false);
-                if (isNewWeapon && followWeaponOn && hadFollowedVehicle_ && !followPending_) {
+                // Never lock/switch Free Camera onto a newly launched missile!
+                if (isNewWeapon && !isFreeCam && followWeaponOn && hadFollowedVehicle_ && !followPending_) {
                     const auto& rows = ensureFocusRows();
                     const auto decision = world::decideWeaponFocusSwitch(
-                        rows, i, curSel, hadFollowedVehicle_, followWeaponOn);
+                        rows, i, curSel, hadFollowedVehicle_, followWeaponOn, 200.0, isFreeCam);
                     if (decision == world::WeaponFocusDecision::Defer && autoFollowDeferFrames_ < 20) {
                         ++autoFollowDeferFrames_;
                         anyDeferred = true;
@@ -230,9 +251,6 @@ CameraFramePlan CameraDirector::evaluateFrame(const CameraFrameContext& ctx) {
                     }
                     if (decision == world::WeaponFocusDecision::Switch) {
                         ctx.controls.selectedVehicle.store(static_cast<int>(i), std::memory_order_relaxed);
-                        if (ctx.controls.cameraMode.load(std::memory_order_relaxed) == 3) {
-                            ctx.controls.cameraMode.store(0, std::memory_order_relaxed);
-                        }
                     }
                 }
                 autoFollowSeenVehicleId_[i] = vid;

@@ -411,15 +411,16 @@ void drawSunMoonIcon(ImDrawList* dl, float cx, float cy, float r, bool isSun, Im
 }
 
 void drawGearGlyphIcon(ImDrawList* dl, float cx, float cy, float r, ImU32 col, float u) {
-    const float lw = std::max(1.1f, 1.2f * u);
+    const float lw = std::max(1.25f, 1.35f * u);
     auto P = [&](float dx, float dy) { return ImVec2(cx + dx * r, cy + dy * r); };
-    dl->AddCircle(ImVec2(cx, cy), r * 0.40f, col, 14, lw);
-    dl->AddCircle(ImVec2(cx, cy), r * 0.70f, col, 14, lw * 0.85f);
+    // Crisp mechanical gear silhouette: bold outer ring, hollow axle center, 8 protruding teeth.
+    dl->AddCircle(ImVec2(cx, cy), r * 0.62f, col, 16, lw * 1.15f);
+    dl->AddCircle(ImVec2(cx, cy), r * 0.26f, col, 12, lw * 0.85f);
     constexpr float kPi4 = 0.785398163f;
     for (int i = 0; i < 8; ++i) {
         const float a = static_cast<float>(i) * kPi4;
         const float ca = std::cos(a), sa = std::sin(a);
-        dl->AddLine(P(ca * 0.68f, sa * 0.68f), P(ca * 0.98f, sa * 0.98f), col, lw * 1.1f);
+        dl->AddLine(P(ca * 0.64f, sa * 0.64f), P(ca * 1.14f, sa * 1.14f), col, lw * 1.30f);
     }
 }
 
@@ -483,6 +484,143 @@ void drawFolderChevronDown(ImDrawList* dl, float cx, float cy, float r, ImU32 co
     dl->AddTriangleFilled(ImVec2(cx - r, cy - r * 0.52f),
                           ImVec2(cx + r, cy - r * 0.52f),
                           ImVec2(cx, cy + r * 0.68f), col);
+}
+
+void drawSearchIcon(ImDrawList* dl, float cx, float cy, float r, ImU32 col, float u) {
+    const float lw = std::max(1.2f, 1.35f * u);
+    const ImVec2 c(cx - r * 0.16f, cy - r * 0.16f);
+    const float cr = r * 0.62f;
+    dl->AddCircle(c, cr, col, 16, lw);
+    dl->AddLine(ImVec2(c.x + cr * 0.72f, c.y + cr * 0.72f),
+                ImVec2(cx + r * 0.92f, cy + r * 0.92f), col, lw * 1.15f);
+}
+
+void drawCloneIcon(ImDrawList* dl, float cx, float cy, float r, ImU32 col, float u) {
+    const float lw = std::max(1.1f, 1.2f * u);
+    const float off = r * 0.28f;
+    dl->AddRect(ImVec2(cx - r * 0.78f, cy - r * 0.44f), ImVec2(cx + r * 0.36f, cy + r * 0.80f), col, 1.5f * u, lw, ImDrawFlags_None);
+    const ImVec2 back[4] = {
+        ImVec2(cx - r * 0.36f, cy - r * 0.44f),
+        ImVec2(cx - r * 0.36f, cy - r * 0.80f),
+        ImVec2(cx + r * 0.78f, cy - r * 0.80f),
+        ImVec2(cx + r * 0.78f, cy + r * 0.44f),
+    };
+    dl->AddPolyline(back, 4, col, lw, ImDrawFlags_None);
+    dl->AddLine(back[3], ImVec2(cx + r * 0.36f + off * 0.0f, cy + r * 0.44f), col, lw);
+}
+
+void drawTrashIcon(ImDrawList* dl, float cx, float cy, float r, ImU32 col, float u) {
+    const float lw = std::max(1.1f, 1.2f * u);
+    dl->AddLine(ImVec2(cx - r * 0.82f, cy - r * 0.54f), ImVec2(cx + r * 0.82f, cy - r * 0.54f), col, lw);
+    dl->AddLine(ImVec2(cx - r * 0.32f, cy - r * 0.82f), ImVec2(cx + r * 0.32f, cy - r * 0.82f), col, lw);
+    const ImVec2 body[4] = {
+        ImVec2(cx - r * 0.62f, cy - r * 0.52f),
+        ImVec2(cx - r * 0.50f, cy + r * 0.82f),
+        ImVec2(cx + r * 0.50f, cy + r * 0.82f),
+        ImVec2(cx + r * 0.62f, cy - r * 0.52f),
+    };
+    dl->AddPolyline(body, 4, col, lw, ImDrawFlags_None);
+    dl->AddLine(ImVec2(cx - r * 0.20f, cy - r * 0.22f), ImVec2(cx - r * 0.16f, cy + r * 0.54f), col, lw * 0.9f);
+    dl->AddLine(ImVec2(cx + r * 0.20f, cy - r * 0.22f), ImVec2(cx + r * 0.16f, cy + r * 0.54f), col, lw * 0.9f);
+}
+
+void drawFolderIcon(ImDrawList* dl, float cx, float cy, float r, ImU32 col, float u) {
+    const float lw = std::max(1.1f, 1.2f * u);
+    const ImVec2 pts[6] = {
+        ImVec2(cx - r * 0.88f, cy - r * 0.64f),
+        ImVec2(cx - r * 0.22f, cy - r * 0.64f),
+        ImVec2(cx - r * 0.04f, cy - r * 0.36f),
+        ImVec2(cx + r * 0.88f, cy - r * 0.36f),
+        ImVec2(cx + r * 0.88f, cy + r * 0.68f),
+        ImVec2(cx - r * 0.88f, cy + r * 0.68f),
+    };
+    dl->AddPolyline(pts, 6, col, lw, ImDrawFlags_Closed);
+}
+
+void drawSaveFloppyIcon(ImDrawList* dl, float cx, float cy, float r, ImU32 col, float u) {
+    const float lw = std::max(1.1f, 1.2f * u);
+    const ImVec2 pts[5] = {
+        ImVec2(cx - r * 0.78f, cy - r * 0.78f),
+        ImVec2(cx + r * 0.44f, cy - r * 0.78f),
+        ImVec2(cx + r * 0.78f, cy - r * 0.44f),
+        ImVec2(cx + r * 0.78f, cy + r * 0.78f),
+        ImVec2(cx - r * 0.78f, cy + r * 0.78f),
+    };
+    dl->AddPolyline(pts, 5, col, lw, ImDrawFlags_Closed);
+    dl->AddRect(ImVec2(cx - r * 0.42f, cy - r * 0.78f), ImVec2(cx + r * 0.26f, cy - r * 0.26f), col, 0.0f, lw, ImDrawFlags_None);
+    dl->AddRect(ImVec2(cx - r * 0.46f, cy + r * 0.14f), ImVec2(cx + r * 0.46f, cy + r * 0.78f), col, 0.0f, lw, ImDrawFlags_None);
+}
+
+/// Draw a sleek vertical gradient button/surface clipped cleanly to a rounded rect.
+void drawRoundedGradientV(ImDrawList* dl, ImVec2 lo, ImVec2 hi, ImU32 topCol, ImU32 botCol, float rounding) {
+    dl->AddRectFilled(lo, hi, botCol, rounding);
+    dl->PushClipRect(ImVec2(lo.x + 1.0f, lo.y + 1.0f), ImVec2(hi.x - 1.0f, hi.y - 1.0f), true);
+    dl->AddRectFilledMultiColor(lo, hi, topCol, topCol, botCol, botCol);
+    dl->PopClipRect();
+}
+
+/// Draw a sleek horizontal gradient surface clipped cleanly inside a rounded rect.
+void drawRoundedGradientH(ImDrawList* dl, ImVec2 lo, ImVec2 hi, ImU32 leftCol, ImU32 rightCol, float rounding) {
+    dl->AddRectFilled(lo, hi, rightCol, rounding);
+    dl->PushClipRect(ImVec2(lo.x + 1.0f, lo.y + 1.0f), ImVec2(hi.x - 1.0f, hi.y - 1.0f), true);
+    dl->AddRectFilledMultiColor(lo, hi, leftCol, rightCol, rightCol, leftCol);
+    dl->PopClipRect();
+}
+
+/// Modern pill toggle switch (returns true when toggled).
+bool drawModernToggleSwitch(ImDrawList* dl, const char* id, ImVec2 pos, float s, bool& value) {
+    const float w = std::round(34.0f * s);
+    const float h = std::round(19.0f * s);
+    ImGui::SetCursorScreenPos(pos);
+    const bool clicked = ImGui::InvisibleButton(id, ImVec2(w, h));
+    const bool hov = ImGui::IsItemHovered();
+    if (clicked) value = !value;
+    const ImU32 trackBg = value ? (hov ? colour(14, 165, 233, 255) : colour(2, 132, 199, 255))
+                                : (hov ? colour(36, 48, 68, 255) : colour(26, 35, 52, 255));
+    const ImU32 trackBdr = value ? colour(56, 189, 248, 220) : colour(52, 68, 96, 210);
+    dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), trackBg, h * 0.5f);
+    dl->AddRect(pos, ImVec2(pos.x + w, pos.y + h), trackBdr, h * 0.5f, 1.0f, ImDrawFlags_None);
+    const float knobR = std::round((h - 5.0f * s) * 0.5f);
+    const float knobX = value ? (pos.x + w - knobR - 2.6f * s) : (pos.x + knobR + 2.6f * s);
+    const float knobY = pos.y + h * 0.5f;
+    dl->AddCircleFilled(ImVec2(knobX, knobY), knobR, value ? colour(248, 250, 252, 255) : colour(186, 200, 220, 255), 16);
+    return clicked;
+}
+
+struct ScenarioCategoryVisual {
+    std::string labelZh;
+    ImU32 accentBar;
+    ImU32 pillBg;
+    ImU32 pillBorder;
+    ImU32 pillText;
+};
+
+ScenarioCategoryVisual classifyScenarioCategory(const LiveScenarioItem& item) {
+    std::string primary;
+    if (!item.tags.empty() && !item.tags.front().empty()) {
+        primary = toLowerAscii(item.tags.front());
+    }
+    const std::string idLow = toLowerAscii(item.id);
+    if (primary == "vlraam" || idLow.find("vlraam") != std::string::npos || idLow.find("hvaa") != std::string::npos) {
+        return {"超远程拦截", colour(168, 85, 247, 255), colour(34, 22, 58, 255), colour(108, 64, 178, 255), colour(216, 180, 254, 255)};
+    }
+    if (primary == "bvr" || idLow.find("bvr") != std::string::npos) {
+        return {"超视距 BVR", colour(56, 189, 248, 255), colour(14, 38, 62, 255), colour(34, 108, 164, 255), colour(125, 211, 252, 255)};
+    }
+    if (primary == "wvr" || idLow.find("wvr") != std::string::npos || idLow.find("furball") != std::string::npos) {
+        return {"近距格斗 WVR", colour(251, 113, 133, 255), colour(52, 20, 32, 255), colour(148, 48, 72, 255), colour(253, 164, 175, 255)};
+    }
+    if (primary == "carrier" || idLow.find("carrier") != std::string::npos) {
+        return {"航母起降", colour(99, 102, 241, 255), colour(22, 28, 64, 255), colour(72, 86, 176, 255), colour(165, 180, 252, 255)};
+    }
+    if (primary == "refuel" || idLow.find("refuel") != std::string::npos) {
+        return {"空中加油", colour(52, 211, 153, 255), colour(13, 44, 36, 255), colour(32, 126, 98, 255), colour(110, 231, 183, 255)};
+    }
+    if (primary == "runway" || idLow.find("runway") != std::string::npos) {
+        return {"跑道验证", colour(251, 191, 36, 255), colour(48, 35, 14, 255), colour(142, 102, 32, 255), colour(253, 224, 71, 255)};
+    }
+    const std::string fallbackLbl = !item.tags.empty() && !item.tags.front().empty() ? item.tags.front() : "自定义场景";
+    return {fallbackLbl, colour(45, 212, 191, 255), colour(16, 38, 46, 255), colour(42, 108, 122, 255), colour(94, 234, 212, 255)};
 }
 
 /// Render a full-bleed 16:9 scene preview image (when a valid GPU texture ID is registered)
@@ -693,19 +831,36 @@ char scanPythonTripleQuoteStateUpTo(const std::string& buf, std::size_t stopByte
     return inTriple;
 }
 
+bool isPythonBuiltinToken(const char* ptr, std::size_t len) noexcept {
+    static constexpr const char* kBuiltins[] = {
+        "self", "cls", "sim", "len", "range", "min", "max", "abs", "sum", "int", "float",
+        "str", "bool", "list", "dict", "set", "tuple", "print", "enumerate", "zip", "sorted",
+        "isinstance", "getattr", "hasattr", "round", "math", "random", "json", "os", "sys",
+        "SCENARIO_META",
+    };
+    for (const char* b : kBuiltins) {
+        if (std::strlen(b) == len && std::memcmp(ptr, b, len) == 0) return true;
+    }
+    return false;
+}
+
 void tokenizeCodeLine(const std::string& buf, std::size_t lineStart, std::size_t lineEnd,
                       CodeSyntaxLang lang, char& inTripleQuote,
                       std::vector<CodeTokenSpan>& outSpans) {
     outSpans.clear();
     if (lineStart >= lineEnd) return;
 
-    const ImU32 colKeyword = colour(192, 132, 252, 255); // #c084fc soft violet
-    const ImU32 colFunc    = colour(125, 211, 252, 255); // #7dd3fc sky blue
-    const ImU32 colString  = colour(134, 239, 172, 255); // #86efac mint green
-    const ImU32 colJsonKey = colour(147, 197, 253, 255); // #93c5fd light blue
-    const ImU32 colNumber  = colour(253, 186, 116, 255); // #fdba74 warm amber
-    const ImU32 colComment = colour(100, 116, 139, 255); // #64748b muted slate
-    const ImU32 colDefault = colour(226, 232, 240, 255); // #e2e8f0 crisp slate
+    // Refined One-Dark-Pro / Aerospace Dark syntax palette
+    const ImU32 colKeyword   = colour(198, 120, 221, 255); // #c678dd vibrant lavender
+    const ImU32 colFunc      = colour(97, 175, 239, 255);  // #61afef crisp sky-cobalt
+    const ImU32 colBuiltin   = colour(229, 192, 123, 255); // #e5c07b warm champagne gold
+    const ImU32 colDecorator = colour(86, 182, 194, 255);  // #56b6c2 aerospace teal
+    const ImU32 colString    = colour(152, 195, 121, 255); // #98c379 fresh sage green
+    const ImU32 colJsonKey   = colour(125, 211, 252, 255); // #7dd3fc sky blue
+    const ImU32 colNumber    = colour(209, 154, 102, 255); // #d19a66 warm copper-amber
+    const ImU32 colPunct     = colour(132, 152, 180, 255); // #8498b4 subtle operator/bracket
+    const ImU32 colComment   = colour(92, 107, 128, 255);  // #5c6b80 muted slate
+    const ImU32 colDefault   = colour(226, 232, 240, 255); // #e2e8f0 crisp ice-slate
 
     auto emit = [&](std::size_t a, std::size_t b, ImU32 c) {
         if (a >= b) return;
@@ -805,6 +960,13 @@ void tokenizeCodeLine(const std::string& buf, std::size_t lineStart, std::size_t
             emit(i, lineEnd, colComment);
             break;
         }
+        if (ch == '@') {
+            const std::size_t dStart = i++;
+            while (i < lineEnd && (isPyIdentChar(static_cast<unsigned char>(buf[i])) || buf[i] == '.')) ++i;
+            emit(dStart, i, colDecorator);
+            prevWasDefOrClass = false;
+            continue;
+        }
 
         // Check string literal (optionally prefixed with 1-2 string prefix chars like f"", r"", rf"", b"")
         std::size_t qPos = std::string::npos;
@@ -888,7 +1050,10 @@ void tokenizeCodeLine(const std::string& buf, std::size_t lineStart, std::size_t
                 std::size_t look = i;
                 while (look < lineEnd && buf[look] == ' ') ++look;
                 const bool isCallOrDef = prevWasDefOrClass || (look < lineEnd && buf[look] == '(');
-                emit(idStart, i, isCallOrDef ? colFunc : colDefault);
+                const ImU32 tokCol = isCallOrDef
+                    ? colFunc
+                    : (isPythonBuiltinToken(buf.data() + idStart, idLen) ? colBuiltin : colDefault);
+                emit(idStart, i, tokCol);
                 prevWasDefOrClass = false;
             }
             continue;
@@ -897,7 +1062,10 @@ void tokenizeCodeLine(const std::string& buf, std::size_t lineStart, std::size_t
         if (ch != ' ' && ch != '\t') {
             prevWasDefOrClass = false;
         }
-        emit(i, i + 1u, colDefault);
+        const bool isOp = (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}' ||
+                           ch == ':' || ch == ',' || ch == '=' || ch == '+' || ch == '-' || ch == '*' ||
+                           ch == '/' || ch == '%' || ch == '<' || ch == '>' || ch == '!' || ch == '.');
+        emit(i, i + 1u, isOp ? colPunct : colDefault);
         ++i;
     }
 }
@@ -1084,6 +1252,9 @@ struct CodeEditorCallbackCtx {
     int* cursorLine = nullptr;
     int* cursorCol = nullptr;
     int* cursorBytePos = nullptr;
+    int* pendingJumpByte = nullptr;
+    int* pendingJumpSelEnd = nullptr;
+    bool convertTabToSpaces = true;
 };
 
 int codeEditorInputCallback(ImGuiInputTextCallbackData* data) {
@@ -1093,7 +1264,66 @@ int codeEditorInputCallback(ImGuiInputTextCallbackData* data) {
     if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
         ctx->str->resize(static_cast<std::size_t>(data->BufTextLen));
         data->Buf = ctx->str->data();
+    } else if (data->EventFlag == ImGuiInputTextFlags_CallbackCharFilter) {
+        // Intercept raw Tab so we insert 4 clean spaces in CallbackAlways/text handling
+        if (ctx->convertTabToSpaces && data->EventChar == '\t') {
+            return 1;
+        }
     } else if (data->EventFlag == ImGuiInputTextFlags_CallbackAlways) {
+        // Apply programmatic jump / find-match selection cleanly inside ImGui's own edit state
+        if (ctx->pendingJumpByte && *ctx->pendingJumpByte >= 0) {
+            const int jb = std::clamp(*ctx->pendingJumpByte, 0, data->BufTextLen);
+            const int je = (ctx->pendingJumpSelEnd && *ctx->pendingJumpSelEnd >= jb)
+                               ? std::clamp(*ctx->pendingJumpSelEnd, jb, data->BufTextLen)
+                               : jb;
+            data->CursorPos = je;
+            data->SelectionStart = jb;
+            data->SelectionEnd = je;
+            *ctx->pendingJumpByte = -1;
+            if (ctx->pendingJumpSelEnd) *ctx->pendingJumpSelEnd = -1;
+        }
+        // Smart 4-space Tab insertion when Tab pressed in focused code editor
+        if (ctx->convertTabToSpaces && ImGui::IsKeyPressed(ImGuiKey_Tab, true) && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyAlt) {
+            if (ImGui::GetIO().KeyShift) {
+                // Shift+Tab: unindent current line by up to 4 spaces
+                int ls = std::clamp(data->CursorPos, 0, data->BufTextLen);
+                while (ls > 0 && data->Buf[ls - 1] != '\n') --ls;
+                int rm = 0;
+                while (rm < 4 && ls + rm < data->BufTextLen && data->Buf[ls + rm] == ' ') ++rm;
+                if (rm > 0) {
+                    data->DeleteChars(ls, rm);
+                }
+            } else {
+                if (data->HasSelection()) {
+                    const int s0 = std::min(data->SelectionStart, data->SelectionEnd);
+                    const int s1 = std::max(data->SelectionStart, data->SelectionEnd);
+                    data->DeleteChars(s0, s1 - s0);
+                }
+                data->InsertChars(data->CursorPos, "    ");
+            }
+        }
+        // Smart Python auto-indentation on Enter (preserves leading spaces + adds 4 spaces after ':')
+        if (ImGui::IsKeyPressed(ImGuiKey_Enter, true) && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyAlt) {
+            const int posNow = std::clamp(data->CursorPos, 0, data->BufTextLen);
+            if (posNow > 0 && data->Buf[posNow - 1] == '\n') {
+                // Find previous line bounds
+                int prevEnd = posNow - 1;
+                int prevStart = prevEnd;
+                while (prevStart > 0 && data->Buf[prevStart - 1] != '\n') --prevStart;
+                int spaces = 0;
+                while (prevStart + spaces < prevEnd && data->Buf[prevStart + spaces] == ' ') ++spaces;
+                int trimmedEnd = prevEnd;
+                while (trimmedEnd > prevStart && (data->Buf[trimmedEnd - 1] == ' ' || data->Buf[trimmedEnd - 1] == '\r')) {
+                    --trimmedEnd;
+                }
+                const bool endsWithColon = (trimmedEnd > prevStart && data->Buf[trimmedEnd - 1] == ':');
+                const int totalIndent = std::min(64, spaces + (endsWithColon ? 4 : 0));
+                if (totalIndent > 0) {
+                    std::string indentStr(static_cast<std::size_t>(totalIndent), ' ');
+                    data->InsertChars(posNow, indentStr.c_str());
+                }
+            }
+        }
         const int pos = std::clamp(data->CursorPos, 0, data->BufTextLen);
         if (ctx->cursorBytePos) {
             *ctx->cursorBytePos = pos;
@@ -1155,7 +1385,9 @@ const char* ScenarioHubGui::productGlyphSeedText() noexcept {
            "舰载机甲板作业空中加油遥测大气环境地形余度相机跟随已跟随取消跟随波浪纵摇横摇升沉风向顶风侧风拉起告警"
            "软件版本热更新检查新立即下载增量完整包校验性安全解压应用重启发布时间说明进度已是最原独立构建源码开发服务器保留本地在线地图缓存配置发现就绪失败诊断上报能卡顿监控帧峰值中位进程内存一键上传号打开目录崩溃异常严重选填描述现象掉次功无边框模式"
            "离线高清资源卫星影像全球海陆掩膜云层体积包含文件瓦片磁盘可用空间剩余约分秒装完成删临时压包优先补齐联网未覆区重试清单刷修护"
-           "不个为于仍供匹坏备容并情或所持按损提支有析盖看缩至获设详读足需链接直";
+           "不个为于仍供匹坏备容并情或所持按损提支有析盖看缩至获设详读足需链接直"
+           "超远程拦截自定义查找替换跳行全部上一个下一个区分大小写匹配无匹配外部编辑器配置浏览可执行程序启动参数模板光标行号"
+           "推荐恢复检测记事本初始化引擎进程大气云海实体模型初始视角取消返回推演加载请稍候正在准备就绪缩进空格";
 }
 
 ProductFonts ScenarioHubGui::installProductFonts(ImGuiIO& io,
@@ -1735,6 +1967,28 @@ void ScenarioHubGui::setDiagnosticUiState(DiagnosticUiState state) {
 
 void ScenarioHubGui::setOfflineMapsUiState(OfflineMapsUiState state) {
     mapsUi_ = std::move(state);
+}
+
+void ScenarioHubGui::setSceneLoadingState(SceneLoadingState state) {
+    sceneLoading_ = std::move(state);
+}
+
+void ScenarioHubGui::setExternalEditorConfig(std::string path, std::string args,
+                                             std::vector<ExternalEditorPreset> detectedPresets) {
+    extEditorPath_ = std::move(path);
+    extEditorArgs_ = std::move(args);
+    if (!detectedPresets.empty() || detectedEditors_.empty()) {
+        detectedEditors_ = std::move(detectedPresets);
+    }
+    if (!extEditorModalOpen_) {
+        std::snprintf(extEditorPathBuf_, sizeof extEditorPathBuf_, "%s", extEditorPath_.c_str());
+        std::snprintf(extEditorArgsBuf_, sizeof extEditorArgsBuf_, "%s", extEditorArgs_.c_str());
+    }
+}
+
+void ScenarioHubGui::setExternalEditorDraftPath(const std::string& path) {
+    std::snprintf(extEditorPathBuf_, sizeof extEditorPathBuf_, "%s", path.c_str());
+    extEditorStatusMsg_.clear();
 }
 
 std::vector<std::string> ScenarioHubGui::recentRuntimeLogLines(std::size_t maxLines) const {
@@ -2374,14 +2628,12 @@ void ScenarioHubGui::recordPlan2Shell() const {
     const ImU32 colBaseBg      = palette::p2Base();               // #0b0e14
     const ImU32 colEditorBg    = palette::p2Base();               // #0b0e14
     const ImU32 colGutterBg    = colour(9, 12, 18, 255);          // #090c12
-    const ImU32 colActiveLnBg  = colour(19, 27, 40, 255);         // #131b28
     const ImU32 colDockBg      = palette::p2Dock();               // #0d121a
     const ImU32 colSubHdrBg    = palette::p2SubHeader();          // #10151e
     const ImU32 colCardBg      = palette::p2Card();               // #141a24
     const ImU32 colCardElev    = palette::p2CardElevated();       // #151b26
     const ImU32 colCardHover   = palette::p2CardHover();          // #1a2230
     const ImU32 colCardSel     = palette::p2CardSelected();       // #162234
-    const ImU32 colCardSelBdr  = palette::p2CardSelectedBorder(); // #38bdf8
     const ImU32 colDivider     = palette::p2Divider();            // #232d40
     const ImU32 colDividerStr  = palette::p2DividerStrong();      // #313f59
     const ImU32 colChipBg      = palette::p2ChipBg();             // #171e2b
@@ -2391,8 +2643,6 @@ void ScenarioHubGui::recordPlan2Shell() const {
     const ImU32 colPillActHov  = palette::p2PillActiveHover();    // #1a3857
     const ImU32 colPillActBdr  = palette::p2PillActiveBorder();   // #2e6ca0
     const ImU32 colPillActTxt  = palette::p2PillActiveText();     // #7dd3fc
-    const ImU32 colCtaBg       = palette::p2PrimaryCta();         // #0284c7
-    const ImU32 colCtaHover    = palette::p2PrimaryCtaHover();    // #0ea5e9
     const ImU32 colCtaText     = colour(248, 250, 252, 255);      // #f8fafc
     const ImU32 colNeuBtnBg    = palette::p2NeutralBtn();         // #192231
     const ImU32 colNeuBtnHov   = palette::p2NeutralBtnHover();    // #233045
@@ -2406,7 +2656,6 @@ void ScenarioHubGui::recordPlan2Shell() const {
     const ImU32 colAmberPillHv = colour(59, 45, 18, 255);         // #3b2d12
     const ImU32 colAmberPillBd = colour(110, 82, 27, 255);        // #6e521b
     const ImU32 colAmberText   = colour(253, 230, 138, 255);      // #fde68a
-    const ImU32 colMcpPillBg   = colour(15, 41, 34, 255);         // #0f2922
     const ImU32 colMcpPillBd   = colour(29, 87, 69, 255);         // #1d5745
     const ImU32 colTextPri     = colour(241, 245, 249, 255);      // #f1f5f9
     const ImU32 colTextChip    = colour(203, 213, 225, 255);      // #cbd5e1
@@ -4258,10 +4507,17 @@ void ScenarioHubGui::recordPlan2Shell() const {
             const float inspectorW = std::round(std::clamp(disp.x * 0.42f, std::min(440.0f * s, disp.x * 0.46f), disp.x * 0.44f));
             const float masterW = std::max(260.0f, disp.x - inspectorW);
 
-            // Solid studio graphite split canvas + crisp 1px #232d40 divider
-            dl->AddRectFilled(ImVec2(0.0f, topBarH), ImVec2(masterW, disp.y), colBaseBg);
-            dl->AddRectFilled(ImVec2(masterW, topBarH), ImVec2(disp.x, disp.y), colDockBg);
-            dl->AddLine(ImVec2(masterW, topBarH), ImVec2(masterW, disp.y), colDivider, 1.0f);
+            // Layered aerospace obsidian split canvas with refined depth contrast & crisp vertical divider
+            const ImU32 colListCanvasBg = colour(9, 13, 20, 255);    // #090d14 deep obsidian
+            const ImU32 colInspCanvasBg = colour(12, 17, 26, 255);   // #0c111a elevated inspector
+            const ImU32 colSubtleLine   = colour(29, 40, 58, 255);   // #1d283a soft hairline
+            dl->AddRectFilled(ImVec2(0.0f, topBarH), ImVec2(masterW, disp.y), colListCanvasBg);
+            dl->AddRectFilled(ImVec2(masterW, topBarH), ImVec2(disp.x, disp.y), colInspCanvasBg);
+            // Soft ambient glow behind the top of the right inspector
+            dl->AddRectFilledMultiColor(ImVec2(masterW, topBarH), ImVec2(disp.x, topBarH + 220.0f * s),
+                                        colour(16, 26, 44, 180), colour(14, 22, 36, 120),
+                                        colour(12, 17, 26, 0), colour(12, 17, 26, 0));
+            dl->AddLine(ImVec2(masterW, topBarH), ImVec2(masterW, disp.y), colSubtleLine, 1.0f);
 
             const std::string needle = toLowerAscii(searchBuf_);
             std::vector<const LiveScenarioItem*> filtered;
@@ -4282,39 +4538,43 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 if (matched) filtered.push_back(&item);
             }
 
-            // --- Left ~58% Text-Only Scenario List (Cover Preview lives ONLY on the Right Inspector) ---
+            // --- Left ~58% Text-Only Scenario List (Layout Preserved; Elevated Visual Craft) ---
             const float listPad = std::round(22.0f * s);
-            const float listHdrH = std::round(58.0f * s);
-            dl->AddRectFilled(ImVec2(0.0f, topBarH), ImVec2(masterW - 0.5f, topBarH + listHdrH), colTopBarBg);
-            dl->AddLine(ImVec2(0.0f, topBarH + listHdrH), ImVec2(masterW, topBarH + listHdrH), colDivider, 1.0f);
+            const float listHdrH = std::round(60.0f * s);
+            dl->AddRectFilledMultiColor(ImVec2(0.0f, topBarH), ImVec2(masterW - 0.5f, topBarH + listHdrH),
+                                        colour(16, 23, 36, 255), colour(14, 20, 32, 255),
+                                        colour(11, 16, 26, 255), colour(11, 16, 26, 255));
+            dl->AddLine(ImVec2(0.0f, topBarH + listHdrH), ImVec2(masterW, topBarH + listHdrH), colSubtleLine, 1.0f);
             {
-                const float btnH = std::round(36.0f * s);
+                const float btnH = std::round(34.0f * s);
                 const float btnY = topBarH + std::round((listHdrH - btnH) * 0.5f);
                 const float btnCy = btnY + btnH * 0.5f;
                 const float bodyHLine = calcTierText(FontTier::Body, s, "A").y;
                 const float microH = calcTierText(FontTier::Micro, s, "A").y;
 
-                // Left: Crisp gallery title + count pill
+                // Left: Crisp gallery title + glowing sky-tinted count pill
                 const char* galTitle = "场景库";
                 const ImVec2 hSz = calcTierText(FontTier::Header, s, galTitle);
                 drawTierText(dl, FontTier::Header, s,
-                             ImVec2(listPad, topBarH + (listHdrH - hSz.y) * 0.5f), colTextPri, galTitle);
+                             ImVec2(listPad, topBarH + (listHdrH - hSz.y) * 0.5f), colour(244, 248, 255, 255), galTitle);
                 char cntStr[24];
                 std::snprintf(cntStr, sizeof cntStr, "%zu", filtered.size());
                 const ImVec2 cSz = calcTierText(FontTier::Micro, s, cntStr);
                 const float cntX = listPad + hSz.x + 10.0f * s;
-                const float cntW = std::round(cSz.x + 12.0f * s);
-                const float cntH = std::round(microH + 4.0f * s);
+                const float cntW = std::round(std::max(26.0f * s, cSz.x + 14.0f * s));
+                const float cntH = std::round(microH + 5.0f * s);
                 const float cntY = topBarH + (listHdrH - cntH) * 0.5f;
-                dl->AddRectFilled(ImVec2(cntX, cntY), ImVec2(cntX + cntW, cntY + cntH), colChipBg, cntH * 0.5f);
-                dl->AddRect(ImVec2(cntX, cntY), ImVec2(cntX + cntW, cntY + cntH), colChipBdr, cntH * 0.5f, 1.0f, ImDrawFlags_None);
-                drawTierText(dl, FontTier::Micro, s, ImVec2(cntX + 6.0f * s, cntY + (cntH - microH) * 0.5f), colTextSec, cntStr);
+                dl->AddRectFilled(ImVec2(cntX, cntY), ImVec2(cntX + cntW, cntY + cntH), colour(16, 38, 62, 255), cntH * 0.5f);
+                dl->AddRect(ImVec2(cntX, cntY), ImVec2(cntX + cntW, cntY + cntH), colour(38, 96, 148, 255), cntH * 0.5f, 1.0f, ImDrawFlags_None);
+                drawTierText(dl, FontTier::Micro, s,
+                             ImVec2(cntX + (cntW - cSz.x) * 0.5f, cntY + (cntH - microH) * 0.5f),
+                             colAccentSky, cntStr);
                 const float leftTitleEndX = cntX + cntW + 14.0f * s;
 
                 // Right-to-left clean header actions: [● MCP :19540] [刷新] [+ 新建场景] [Search]
                 float hx = masterW - listPad;
 
-                // Subtle MCP online pill
+                // Subtle MCP online glass pill
                 {
                     const double nowS = ImGui::GetTime();
                     const bool copied = (mcpCopiedFeedbackUntilS_ > nowS);
@@ -4324,7 +4584,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     else if (mcpOnline_) std::snprintf(mcpBuf, sizeof mcpBuf, "MCP :%d", port > 0 ? port : 19540);
                     else std::snprintf(mcpBuf, sizeof mcpBuf, "MCP 离线");
                     const ImVec2 mSz = calcTierText(FontTier::Micro, s, mcpBuf);
-                    const float mcpW = std::round(mSz.x + 24.0f * s);
+                    const float mcpW = std::round(mSz.x + 26.0f * s);
                     hx -= mcpW;
                     ImGui::SetCursorScreenPos(ImVec2(hx, btnY));
                     if (ImGui::InvisibleButton("##p2_mcp_pill", ImVec2(mcpW, btnH))) {
@@ -4332,53 +4592,64 @@ void ScenarioHubGui::recordPlan2Shell() const {
                         mcpCopiedFeedbackUntilS_ = nowS + 2.0;
                     }
                     const bool hov = ImGui::IsItemHovered();
-                    dl->AddRectFilled(ImVec2(hx, btnY), ImVec2(hx + mcpW, btnY + btnH),
-                                      copied ? colMcpPillBg : (hov ? colChipHover : colChipBg), 6.0f * s);
+                    drawRoundedGradientV(dl, ImVec2(hx, btnY), ImVec2(hx + mcpW, btnY + btnH),
+                                         copied ? colour(16, 52, 42, 255) : (hov ? colour(28, 38, 56, 255) : colour(20, 28, 42, 255)),
+                                         copied ? colour(12, 38, 30, 255) : (hov ? colour(22, 30, 46, 255) : colour(15, 22, 34, 255)),
+                                         7.0f * s);
                     dl->AddRect(ImVec2(hx, btnY), ImVec2(hx + mcpW, btnY + btnH),
-                                copied ? colMcpPillBd : (hov ? colDividerStr : colChipBdr), 6.0f * s, 1.0f, ImDrawFlags_None);
-                    dl->AddCircleFilled(ImVec2(hx + 9.5f * s, btnCy), 3.1f * s,
+                                copied ? colMcpPillBd : (hov ? colDividerStr : colSubtleLine), 7.0f * s, 1.0f, ImDrawFlags_None);
+                    if (mcpOnline_) {
+                        dl->AddCircleFilled(ImVec2(hx + 10.5f * s, btnCy), 5.2f * s, colour(52, 211, 153, 45), 12);
+                    }
+                    dl->AddCircleFilled(ImVec2(hx + 10.5f * s, btnCy), 3.0f * s,
                                         mcpOnline_ ? colEmerald : colTextMut, 10);
-                    drawTierText(dl, FontTier::Micro, s, ImVec2(hx + 17.0f * s, btnCy - mSz.y * 0.5f),
+                    drawTierText(dl, FontTier::Micro, s, ImVec2(hx + 18.5f * s, btnCy - mSz.y * 0.5f),
                                  copied ? colEmerald : (hov ? colTextPri : colTextChip), mcpBuf);
                     if (hov) ImGui::SetTooltip("点击复制内置 MCP 地址：%s", mcpEndpointUrl_.c_str());
                     hx -= 8.0f * s;
                 }
 
-                // [刷新] button
+                // [刷新] glass button
                 {
                     const char* refLbl = "刷新";
                     const ImVec2 rSz = calcTierText(FontTier::Micro, s, refLbl);
-                    const float refW = std::round(rSz.x + 26.0f * s);
+                    const float refW = std::round(rSz.x + 28.0f * s);
                     hx -= refW;
                     ImGui::SetCursorScreenPos(ImVec2(hx, btnY));
                     const bool refClicked = ImGui::InvisibleButton("##p2_list_refresh", ImVec2(refW, btnH));
                     const bool refHov = ImGui::IsItemHovered();
-                    dl->AddRectFilled(ImVec2(hx, btnY), ImVec2(hx + refW, btnY + btnH),
-                                      refHov ? colChipHover : colChipBg, 6.0f * s);
+                    drawRoundedGradientV(dl, ImVec2(hx, btnY), ImVec2(hx + refW, btnY + btnH),
+                                         refHov ? colour(30, 42, 62, 255) : colour(21, 29, 44, 255),
+                                         refHov ? colour(23, 33, 50, 255) : colour(16, 23, 36, 255),
+                                         7.0f * s);
                     dl->AddRect(ImVec2(hx, btnY), ImVec2(hx + refW, btnY + btnH),
-                                refHov ? colDividerStr : colChipBdr, 6.0f * s, 1.0f, ImDrawFlags_None);
-                    drawResetArcIcon(dl, hx + 11.0f * s, btnCy, 4.4f * s, refHov ? colTextPri : colTextSec, s);
-                    drawTierText(dl, FontTier::Micro, s, ImVec2(hx + 19.5f * s, btnCy - rSz.y * 0.5f),
+                                refHov ? colDividerStr : colSubtleLine, 7.0f * s, 1.0f, ImDrawFlags_None);
+                    drawResetArcIcon(dl, hx + 11.5f * s, btnCy, 4.3f * s, refHov ? colAccentSky : colTextSec, s);
+                    drawTierText(dl, FontTier::Micro, s, ImVec2(hx + 20.5f * s, btnCy - rSz.y * 0.5f),
                                  refHov ? colTextPri : colTextChip, refLbl);
                     if (refHov) ImGui::SetTooltip("重新扫描 scenarios/ 目录与衍生回放");
                     if (refClicked) hasPendingRefresh_ = true;
                     hx -= 8.0f * s;
                 }
 
-                // [+ 新建场景] primary sky-blue CTA
+                // [+ 新建场景] refined sky-glass accent pill (harmonious secondary CTA, never fights Hero Run CTA)
                 {
                     const char* newLbl = "新建场景";
-                    const ImVec2 nlSz = calcTierText(FontTier::Body, s, newLbl);
+                    const ImVec2 nlSz = calcTierText(FontTier::Micro, s, newLbl);
                     const float newBtnW = std::round(nlSz.x + 30.0f * s);
                     hx -= newBtnW;
                     ImGui::SetCursorScreenPos(ImVec2(hx, btnY));
                     const bool newClicked = ImGui::InvisibleButton("##p2_list_new", ImVec2(newBtnW, btnH));
                     const bool newHov = ImGui::IsItemHovered();
-                    dl->AddRectFilled(ImVec2(hx, btnY), ImVec2(hx + newBtnW, btnY + btnH),
-                                      newHov ? colCtaHover : colCtaBg, 6.0f * s);
-                    drawPlusGlyph(dl, hx + 13.0f * s, btnCy, 4.4f * s, colCtaText, s);
-                    drawTierText(dl, FontTier::Body, s, ImVec2(hx + 22.0f * s, btnCy - nlSz.y * 0.5f),
-                                 colCtaText, newLbl);
+                    drawRoundedGradientV(dl, ImVec2(hx, btnY), ImVec2(hx + newBtnW, btnY + btnH),
+                                         newHov ? colour(24, 66, 106, 255) : colour(18, 48, 78, 255),
+                                         newHov ? colour(16, 48, 82, 255) : colour(13, 35, 58, 255),
+                                         7.0f * s);
+                    dl->AddRect(ImVec2(hx, btnY), ImVec2(hx + newBtnW, btnY + btnH),
+                                newHov ? colAccentSky : colour(42, 114, 174, 255), 7.0f * s, 1.0f, ImDrawFlags_None);
+                    drawPlusGlyph(dl, hx + 13.0f * s, btnCy, 4.2f * s, newHov ? colCtaText : colAccentSky, s);
+                    drawTierText(dl, FontTier::Micro, s, ImVec2(hx + 22.0f * s, btnCy - nlSz.y * 0.5f),
+                                 newHov ? colCtaText : colour(186, 230, 253, 255), newLbl);
                     if (newClicked) {
                         newProjTitleBuf_[0] = '\0';
                         newProjDescBuf_[0] = '\0';
@@ -4388,37 +4659,56 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     hx -= 10.0f * s;
                 }
 
-                // Clean search input filling remaining header width up to 280*s
-                const float searchMaxW = std::max(100.0f * s, hx - leftTitleEndX);
-                const float searchW = std::min(280.0f * s, searchMaxW);
+                // Refined search input with vector magnifying glass & instant clear button
+                const float searchMaxW = std::max(110.0f * s, hx - leftTitleEndX);
+                const float searchW = std::min(290.0f * s, searchMaxW);
                 const float searchX = hx - searchW;
                 const float padY = std::max(3.0f * s, std::round((btnH - bodyHLine) * 0.5f));
-                ImGui::SetCursorScreenPos(ImVec2(searchX, btnY));
-                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * s);
-                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * s, padY));
-                ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-                ImGui::PushStyleColor(ImGuiCol_FrameBg, bgBaseV4);
-                ImGui::PushStyleColor(ImGuiCol_Border, tint(38.0f / 255.0f, 50.0f / 255.0f, 71.0f / 255.0f, 1.0f));
-                ImGui::SetNextItemWidth(searchW);
+                const bool hasSearchText = (searchBuf_[0] != '\0');
+                const float clrSz = hasSearchText ? std::round(22.0f * s) : 0.0f;
+                const float iconPadL = std::round(28.0f * s);
+
+                dl->AddRectFilled(ImVec2(searchX, btnY), ImVec2(searchX + searchW, btnY + btnH), colour(8, 12, 20, 255), 7.0f * s);
+                dl->AddRect(ImVec2(searchX, btnY), ImVec2(searchX + searchW, btnY + btnH), colour(34, 46, 68, 255), 7.0f * s, 1.0f, ImDrawFlags_None);
+                drawSearchIcon(dl, searchX + 14.0f * s, btnCy, 5.2f * s, hasSearchText ? colAccentSky : colTextMut, s);
+
+                ImGui::SetCursorScreenPos(ImVec2(searchX + iconPadL - 6.0f * s, btnY));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 7.0f * s);
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f * s, padY));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                ImGui::SetNextItemWidth(std::max(40.0f, searchW - iconPadL - clrSz));
                 ImGui::InputTextWithHint("##p2_search", "搜索场景名称、标签...", searchBuf_, sizeof(searchBuf_));
-                ImGui::PopStyleColor(2);
+                ImGui::PopStyleColor(1);
                 ImGui::PopStyleVar(3);
+
+                if (hasSearchText) {
+                    const float cx = searchX + searchW - clrSz - 4.0f * s;
+                    const float cy = btnY + (btnH - clrSz) * 0.5f;
+                    ImGui::SetCursorScreenPos(ImVec2(cx, cy));
+                    if (ImGui::InvisibleButton("##p2_search_clr", ImVec2(clrSz, clrSz))) {
+                        searchBuf_[0] = '\0';
+                    }
+                    const bool cHov = ImGui::IsItemHovered();
+                    if (cHov) dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + clrSz, cy + clrSz), colChipHover, 4.0f * s);
+                    drawCrossIcon(dl, cx + clrSz * 0.5f, cy + clrSz * 0.5f, 3.4f * s, cHov ? colTextPri : colTextMut, s * 0.85f);
+                }
             }
 
-            // Clean Single-Column Text-Only Scenario List (zero duplicate cover images on the left)
+            // Clean Single-Column Text-Only Scenario List (EXACT layout preserved, elevated visual craft)
             ImGui::SetCursorScreenPos(ImVec2(listPad, topBarH + listHdrH + 14.0f * s));
             if (ImGui::BeginChild("##p2_master_scroll",
                                   ImVec2(masterW - listPad * 2.0f, std::max(60.0f, bodyH - listHdrH - 22.0f * s)),
                                   false)) {
                 ImDrawList* mdl = ImGui::GetWindowDrawList();
                 const float availW = std::max(220.0f, ImGui::GetContentRegionAvail().x - 6.0f * s);
-                const float rowGap = std::round(10.0f * s);
+                const float rowGap = std::round(9.0f * s);
                 const float titleH = calcTierText(FontTier::CardTitle, s, "A").y;
                 const float bodyHLine = calcTierText(FontTier::Body, s, "A").y;
-                const float padX = std::round(18.0f * s);
-                const float padY = std::round(14.0f * s);
-                const float rowH = std::round(padY * 2.0f + titleH + bodyHLine + 10.0f * s);
-                const float rowRad = 8.0f * s;
+                const float padX = std::round(20.0f * s);
+                const float padY = std::round(13.0f * s);
+                const float rowH = std::round(padY * 2.0f + titleH + bodyHLine + 9.0f * s);
+                const float rowRad = 9.0f * s;
                 const LiveScenarioItem* curSel = findSelectedScenario();
                 const ImVec2 listOrigin = ImGui::GetCursorScreenPos();
 
@@ -4430,6 +4720,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     const bool isSel = (curSel && curSel->id == item->id);
                     const std::string title = item->title.empty() ? item->id : item->title;
                     const std::size_t fileCnt = std::max<std::size_t>(1u, item->projectFiles.size());
+                    const ScenarioCategoryVisual catVis = classifyScenarioCategory(*item);
 
                     ImGui::PushID(item->id.c_str());
                     ImGui::SetCursorScreenPos(rLo);
@@ -4437,29 +4728,40 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     const bool rowDbl = ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
                     const bool rowHov = ImGui::IsItemHovered();
 
-                    // Row background + left selection accent bar
-                    const ImU32 rowBg = rowHov ? colCardHover : (isSel ? colCardSel : colCardBg);
-                    mdl->AddRectFilled(rLo, rHi, rowBg, rowRad);
+                    // Layered card gradient surface + mission category accent bar + subtle specular top edge
                     if (isSel) {
-                        mdl->AddRectFilled(ImVec2(rLo.x + 1.0f, rLo.y + 6.0f * s),
-                                           ImVec2(rLo.x + std::max(3.5f, 3.5f * s), rHi.y - 6.0f * s),
-                                           colCardSelBdr, 2.0f * s);
-                        mdl->AddRect(rLo, rHi, colCardSelBdr, rowRad, std::max(1.5f, 1.5f * std::min(s, 1.25f)), ImDrawFlags_None);
+                        drawRoundedGradientH(mdl, rLo, rHi, colour(22, 42, 68, 255), colour(16, 26, 42, 255), rowRad);
+                        mdl->AddLine(ImVec2(rLo.x + rowRad, rLo.y + 1.0f), ImVec2(rHi.x - rowRad, rLo.y + 1.0f),
+                                     colour(125, 211, 252, 54), 1.0f);
+                        mdl->AddRectFilled(ImVec2(rLo.x + 2.0f * s, rLo.y + 8.0f * s),
+                                           ImVec2(rLo.x + 5.5f * s, rHi.y - 8.0f * s),
+                                           colAccentSky, 2.0f * s);
+                        mdl->AddRect(rLo, rHi, colour(48, 146, 206, 235), rowRad, 1.25f, ImDrawFlags_None);
                     } else if (rowHov) {
-                        mdl->AddRect(rLo, rHi, srgbMix(35, 45, 64, 56, 189, 248, 0.65f), rowRad, 1.2f, ImDrawFlags_None);
+                        drawRoundedGradientV(mdl, rLo, rHi, colour(25, 35, 52, 255), colour(19, 27, 42, 255), rowRad);
+                        mdl->AddLine(ImVec2(rLo.x + rowRad, rLo.y + 1.0f), ImVec2(rHi.x - rowRad, rLo.y + 1.0f),
+                                     colour(148, 163, 184, 30), 1.0f);
+                        mdl->AddRectFilled(ImVec2(rLo.x + 2.0f * s, rLo.y + 10.0f * s),
+                                           ImVec2(rLo.x + 4.8f * s, rHi.y - 10.0f * s),
+                                           catVis.accentBar, 1.5f * s);
+                        mdl->AddRect(rLo, rHi, colour(54, 82, 118, 235), rowRad, 1.0f, ImDrawFlags_None);
                     } else {
-                        mdl->AddRect(rLo, rHi, colDivider, rowRad, 1.0f, ImDrawFlags_None);
+                        drawRoundedGradientV(mdl, rLo, rHi, colour(18, 25, 38, 255), colour(14, 20, 31, 255), rowRad);
+                        mdl->AddRectFilled(ImVec2(rLo.x + 2.0f * s, rLo.y + 12.0f * s),
+                                           ImVec2(rLo.x + 4.4f * s, rHi.y - 12.0f * s),
+                                           catVis.accentBar, 1.5f * s);
+                        mdl->AddRect(rLo, rHi, colour(28, 39, 57, 255), rowRad, 1.0f, ImDrawFlags_None);
                     }
 
                     const float line1Y = rLo.y + padY;
-                    const float line2Y = line1Y + titleH + 8.0f * s;
+                    const float line2Y = line1Y + titleH + 7.5f * s;
                     float rightX1 = rHi.x - padX;
                     float rightX2 = rHi.x - padX;
 
-                    // Line 1 right-side pills: weather/sea + category tag + running status
+                    // Line 1 right-side pills: environment chip + localized color-coded category pill + live status
                     {
-                        const float pillH = std::round(titleH + 6.0f * s);
-                        const float pillY = line1Y - 3.0f * s;
+                        const float pillH = std::round(titleH + 4.0f * s);
+                        const float pillY = line1Y - 2.0f * s;
                         const int wCode = weatherPresetFromCode(item->weather);
                         if (wCode >= 0) {
                             char wBuf[48];
@@ -4467,28 +4769,32 @@ void ScenarioHubGui::recordPlan2Shell() const {
                                           weatherPresetLabelZh(wCode), std::clamp(item->seaState, 0, 6));
                             const ImVec2 wSz = calcTierText(FontTier::Micro, s, wBuf);
                             const float bw = std::round(wSz.x + 16.0f * s);
-                            if (rightX1 - bw > rLo.x + availW * 0.45f) {
+                            if (rightX1 - bw > rLo.x + availW * 0.46f) {
                                 rightX1 -= bw;
-                                mdl->AddRectFilled(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH), colChipBg, 5.0f * s);
-                                mdl->AddRect(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH), colChipBdr, 5.0f * s, 1.0f, ImDrawFlags_None);
+                                mdl->AddRectFilled(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH),
+                                                   colour(15, 22, 34, 255), pillH * 0.5f);
+                                mdl->AddRect(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH),
+                                             colour(46, 62, 88, 255), pillH * 0.5f, 1.0f, ImDrawFlags_None);
                                 drawTierText(mdl, FontTier::Micro, s,
                                              ImVec2(rightX1 + 8.0f * s, pillY + (pillH - wSz.y) * 0.5f),
-                                             colTextChip, wBuf);
-                                rightX1 -= 8.0f * s;
+                                             colour(178, 194, 216, 255), wBuf);
+                                rightX1 -= 7.0f * s;
                             }
                         }
-                        if (!item->tags.empty() && !item->tags.front().empty()) {
-                            const std::string tagStr = item->tags.front();
-                            const ImVec2 tSz = calcTierText(FontTier::Micro, s, tagStr.c_str());
-                            const float bw = std::round(tSz.x + 16.0f * s);
+                        {
+                            const ImVec2 tSz = calcTierText(FontTier::Micro, s, catVis.labelZh.c_str());
+                            const float bw = std::round(tSz.x + 28.0f * s);
                             if (rightX1 - bw > rLo.x + availW * 0.42f) {
                                 rightX1 -= bw;
-                                mdl->AddRectFilled(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH), colPillActBg, 5.0f * s);
-                                mdl->AddRect(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH), colPillActBdr, 5.0f * s, 1.0f, ImDrawFlags_None);
+                                mdl->AddRectFilled(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH),
+                                                   catVis.pillBg, pillH * 0.5f);
+                                mdl->AddRect(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH),
+                                             catVis.pillBorder, pillH * 0.5f, 1.0f, ImDrawFlags_None);
+                                mdl->AddCircleFilled(ImVec2(rightX1 + 10.5f * s, pillY + pillH * 0.5f), 2.7f * s, catVis.accentBar, 10);
                                 drawTierText(mdl, FontTier::Micro, s,
-                                             ImVec2(rightX1 + 8.0f * s, pillY + (pillH - tSz.y) * 0.5f),
-                                             colPillActTxt, tagStr.c_str());
-                                rightX1 -= 8.0f * s;
+                                             ImVec2(rightX1 + 18.5f * s, pillY + (pillH - tSz.y) * 0.5f),
+                                             catVis.pillText, catVis.labelZh.c_str());
+                                rightX1 -= 7.0f * s;
                             }
                         }
                         if (item->isRunningLive) {
@@ -4497,26 +4803,29 @@ void ScenarioHubGui::recordPlan2Shell() const {
                             const float bw = std::round(rSz.x + 26.0f * s);
                             if (rightX1 - bw > rLo.x + availW * 0.35f) {
                                 rightX1 -= bw;
-                                mdl->AddRectFilled(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH), colour(10, 34, 28, 226), pillH * 0.5f);
-                                mdl->AddRect(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH), colour(42, 178, 128, 220), pillH * 0.5f, 1.0f, ImDrawFlags_None);
-                                mdl->AddCircleFilled(ImVec2(rightX1 + 10.0f * s, pillY + pillH * 0.5f), 3.4f * s, colEmerald, 10);
+                                mdl->AddRectFilled(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH), colour(10, 42, 34, 245), pillH * 0.5f);
+                                mdl->AddRect(ImVec2(rightX1, pillY), ImVec2(rightX1 + bw, pillY + pillH), colour(42, 186, 134, 235), pillH * 0.5f, 1.0f, ImDrawFlags_None);
+                                mdl->AddCircleFilled(ImVec2(rightX1 + 10.0f * s, pillY + pillH * 0.5f), 3.2f * s, colEmerald, 10);
                                 drawTierText(mdl, FontTier::Micro, s,
                                              ImVec2(rightX1 + 18.0f * s, pillY + (pillH - rSz.y) * 0.5f),
                                              colour(176, 250, 222, 255), runTxt);
-                                rightX1 -= 8.0f * s;
+                                rightX1 -= 7.0f * s;
                             }
                         }
                     }
 
-                    // Line 1 left: Bold scenario title
-                    const float titleAvailW = std::max(80.0f, rightX1 - (rLo.x + padX) - 10.0f * s);
+                    // Line 1 left: Bold crisp scenario title
+                    const float titleX = rLo.x + padX;
+                    const float titleAvailW = std::max(80.0f, rightX1 - titleX - 10.0f * s);
                     const std::string titleTrim = truncateUtf8(FontTier::CardTitle, s, title, titleAvailW);
-                    drawTierText(mdl, FontTier::CardTitle, s, ImVec2(rLo.x + padX, line1Y), colTextPri, titleTrim.c_str());
+                    drawTierText(mdl, FontTier::CardTitle, s, ImVec2(titleX, line1Y),
+                                 (isSel || rowHov) ? colour(248, 250, 255, 255) : colour(226, 234, 246, 255),
+                                 titleTrim.c_str());
 
-                    // Line 2 right: hover cue or file/replay count
+                    // Line 2 right: hover launch cue (vector play triangle) or file/replay count
                     {
-                        char metaBuf[64];
-                        const ImU32 metaCol = rowHov ? colAccentSky : colTextMut;
+                        char metaBuf[72];
+                        const ImU32 metaCol = rowHov ? colAccentSky : colour(114, 132, 158, 255);
                         if (rowHov) {
                             std::snprintf(metaBuf, sizeof metaBuf, "双击运行 · %zu 文件 · %zu 回放", fileCnt, item->derivedRuns.size());
                         } else {
@@ -4524,15 +4833,21 @@ void ScenarioHubGui::recordPlan2Shell() const {
                         }
                         const ImVec2 mSz = calcTierText(FontTier::Micro, s, metaBuf);
                         rightX2 -= mSz.x;
-                        drawTierText(mdl, FontTier::Micro, s, ImVec2(rightX2, line2Y), metaCol, metaBuf);
+                        drawTierText(mdl, FontTier::Micro, s, ImVec2(rightX2, line2Y + 1.0f * s), metaCol, metaBuf);
+                        if (rowHov) {
+                            rightX2 -= 11.0f * s;
+                            drawPlayTriangle(mdl, rightX2, line2Y + 1.0f * s + mSz.y * 0.5f, 5.5f * s, 6.8f * s, colAccentSky);
+                        }
                         rightX2 -= 14.0f * s;
                     }
 
                     // Line 2 left: clean single-line description
                     if (!item->description.empty()) {
-                        const float descAvailW = std::max(60.0f, rightX2 - (rLo.x + padX));
+                        const float descAvailW = std::max(60.0f, rightX2 - titleX);
                         const std::string descTrim = truncateUtf8(FontTier::Body, s, item->description, descAvailW);
-                        drawTierText(mdl, FontTier::Body, s, ImVec2(rLo.x + padX, line2Y), colTextSec, descTrim.c_str());
+                        drawTierText(mdl, FontTier::Body, s, ImVec2(titleX, line2Y),
+                                     isSel ? colour(176, 194, 218, 255) : colour(138, 156, 182, 255),
+                                     descTrim.c_str());
                     }
 
                     if (rowDbl) {
@@ -4557,7 +4872,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
             }
             ImGui::EndChild();
 
-            // --- Right ~36% Hero-Banner Inspector ---
+            // --- Right ~42% Hero-Banner Inspector (Layout Preserved; Elevated Visual Craft) ---
             const LiveScenarioItem* insp = findSelectedScenario();
             if (insp) {
                 const float inspPad = std::round(20.0f * s);
@@ -4572,35 +4887,54 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     const std::string dirLabel = "scenarios/" + insp->id + "/";
                     const float bodyHLine = calcTierText(FontTier::Body, s, "A").y;
                     const float microH = calcTierText(FontTier::Micro, s, "A").y;
+                    const ScenarioCategoryVisual inspCat = classifyScenarioCategory(*insp);
 
-                    // 1. Full-width 16:9 Hero Preview Banner with scrim + overlaid bold title & path caption
+                    // 1. Full-width 16:9 Hero Preview Banner with deep cinematic scrim + overlaid title & badges
                     {
-                        const float heroH = std::round(std::min(icw * 9.0f / 16.0f, std::max(168.0f * s, bodyH * 0.34f)));
+                        const float heroH = std::round(std::min(icw * 9.0f / 16.0f, std::max(176.0f * s, bodyH * 0.35f)));
                         const ImVec2 hLo = ImGui::GetCursorScreenPos();
                         const ImVec2 hHi(hLo.x + icw, hLo.y + heroH);
-                        const float heroRad = 10.0f * s;
+                        const float heroRad = 11.0f * s;
 
                         drawScenePreviewBanner(idl, hLo, hHi, resolveScenarioThumbnail(insp->id), *insp,
                                                heroRad, ImDrawFlags_RoundCornersAll, s, true);
-                        idl->AddRect(hLo, hHi, colDividerStr, heroRad, 1.0f, ImDrawFlags_None);
+                        // Crisp dark glass outer frame + delicate top specular reflection
+                        idl->AddRect(hLo, hHi, colour(56, 78, 110, 225), heroRad, 1.0f, ImDrawFlags_None);
+                        idl->AddLine(ImVec2(hLo.x + heroRad, hLo.y + 1.0f), ImVec2(hHi.x - heroRad, hLo.y + 1.0f),
+                                     colour(210, 232, 255, 42), 1.0f);
 
                         // Top badges on Hero Banner
                         const float bPad = 12.0f * s;
                         const float bH = std::round(microH + 7.0f * s);
+                        float leftBadgeX = hLo.x + bPad;
+                        {
+                            // Mission Category pill on top-left
+                            const ImVec2 cSz = calcTierText(FontTier::Micro, s, inspCat.labelZh.c_str());
+                            const float cW = std::round(cSz.x + 28.0f * s);
+                            idl->AddRectFilled(ImVec2(leftBadgeX, hLo.y + bPad), ImVec2(leftBadgeX + cW, hLo.y + bPad + bH),
+                                               inspCat.pillBg, bH * 0.5f);
+                            idl->AddRect(ImVec2(leftBadgeX, hLo.y + bPad), ImVec2(leftBadgeX + cW, hLo.y + bPad + bH),
+                                         inspCat.pillBorder, bH * 0.5f, 1.0f, ImDrawFlags_None);
+                            idl->AddCircleFilled(ImVec2(leftBadgeX + 10.5f * s, hLo.y + bPad + bH * 0.5f), 2.7f * s, inspCat.accentBar, 10);
+                            drawTierText(idl, FontTier::Micro, s,
+                                         ImVec2(leftBadgeX + 18.5f * s, hLo.y + bPad + (bH - microH) * 0.5f),
+                                         inspCat.pillText, inspCat.labelZh.c_str());
+                            leftBadgeX += cW + 7.0f * s;
+                        }
                         if (insp->isRunningLive) {
                             const char* runLbl = "实时运行中";
                             const ImVec2 rSz = calcTierText(FontTier::Micro, s, runLbl);
                             const float rW = std::round(rSz.x + 22.0f * s);
-                            idl->AddRectFilled(ImVec2(hLo.x + bPad, hLo.y + bPad),
-                                               ImVec2(hLo.x + bPad + rW, hLo.y + bPad + bH),
-                                               colour(10, 34, 28, 226), bH * 0.5f);
-                            idl->AddRect(ImVec2(hLo.x + bPad, hLo.y + bPad),
-                                         ImVec2(hLo.x + bPad + rW, hLo.y + bPad + bH),
-                                         colour(42, 178, 128, 220), bH * 0.5f, 1.0f, ImDrawFlags_None);
-                            idl->AddCircleFilled(ImVec2(hLo.x + bPad + 9.0f * s, hLo.y + bPad + bH * 0.5f),
+                            idl->AddRectFilled(ImVec2(leftBadgeX, hLo.y + bPad),
+                                               ImVec2(leftBadgeX + rW, hLo.y + bPad + bH),
+                                               colour(10, 40, 32, 235), bH * 0.5f);
+                            idl->AddRect(ImVec2(leftBadgeX, hLo.y + bPad),
+                                         ImVec2(leftBadgeX + rW, hLo.y + bPad + bH),
+                                         colour(42, 186, 134, 228), bH * 0.5f, 1.0f, ImDrawFlags_None);
+                            idl->AddCircleFilled(ImVec2(leftBadgeX + 9.0f * s, hLo.y + bPad + bH * 0.5f),
                                                  3.1f * s, colEmerald, 10);
                             drawTierText(idl, FontTier::Micro, s,
-                                         ImVec2(hLo.x + bPad + 15.5f * s, hLo.y + bPad + (bH - microH) * 0.5f),
+                                         ImVec2(leftBadgeX + 15.5f * s, hLo.y + bPad + (bH - microH) * 0.5f),
                                          colour(176, 250, 222, 255), runLbl);
                         }
                         {
@@ -4611,16 +4945,16 @@ void ScenarioHubGui::recordPlan2Shell() const {
                                           wCode >= 0 ? weatherPresetLabelZh(wCode) : "场景默认",
                                           std::clamp(insp->seaState, 0, 6));
                             const ImVec2 eSz = calcTierText(FontTier::Micro, s, envPill);
-                            const float eW = std::round(eSz.x + 14.0f * s);
+                            const float eW = std::round(eSz.x + 16.0f * s);
                             const float eX = hHi.x - bPad - eW;
-                            if (eX > hLo.x + icw * 0.35f) {
+                            if (eX > leftBadgeX + 6.0f * s) {
                                 idl->AddRectFilled(ImVec2(eX, hLo.y + bPad), ImVec2(eX + eW, hLo.y + bPad + bH),
-                                                   colour(11, 16, 25, 206), 5.0f * s);
+                                                   colour(9, 14, 24, 218), bH * 0.5f);
                                 idl->AddRect(ImVec2(eX, hLo.y + bPad), ImVec2(eX + eW, hLo.y + bPad + bH),
-                                             colour(58, 76, 104, 180), 5.0f * s, 1.0f, ImDrawFlags_None);
+                                             colour(66, 88, 122, 195), bH * 0.5f, 1.0f, ImDrawFlags_None);
                                 drawTierText(idl, FontTier::Micro, s,
-                                             ImVec2(eX + 7.0f * s, hLo.y + bPad + (bH - microH) * 0.5f),
-                                             colTextChip, envPill);
+                                             ImVec2(eX + 8.0f * s, hLo.y + bPad + (bH - microH) * 0.5f),
+                                             colour(220, 232, 248, 255), envPill);
                             }
                         }
 
@@ -4632,7 +4966,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                         const float pathY = hHi.y - 12.0f * s - pathH;
                         const float titleY = pathY - 4.0f * s - heroTitleH;
                         const float textAvail = std::max(80.0f, icw - textPadX * 2.0f);
-                        drawTierText(idl, heroTier, s, ImVec2(hLo.x + textPadX, titleY), colour(248, 250, 252, 255),
+                        drawTierText(idl, heroTier, s, ImVec2(hLo.x + textPadX, titleY), colour(248, 251, 255, 255),
                                      truncateUtf8(heroTier, s, title, textAvail).c_str());
                         drawTierText(idl, FontTier::Code, s, ImVec2(hLo.x + textPadX, pathY), colAccentSky,
                                      truncateUtf8(FontTier::Code, s, dirLabel, textAvail).c_str());
@@ -4640,90 +4974,145 @@ void ScenarioHubGui::recordPlan2Shell() const {
                         ImGui::Dummy(ImVec2(icw, heroH + 12.0f * s));
                     }
 
-                    // Description + subtle tag pills
+                    // Description
                     if (!insp->description.empty()) {
                         const ImVec2 dp = ImGui::GetCursorScreenPos();
                         const ImVec2 dSz = calcTierText(FontTier::Body, s, insp->description.c_str(), icw);
                         const float clampedH = std::min(dSz.y, bodyHLine * 3.15f);
                         idl->PushClipRect(dp, ImVec2(dp.x + icw, dp.y + clampedH + 2.0f), true);
-                        drawTierText(idl, FontTier::Body, s, dp, colTextChip, insp->description.c_str(), icw);
+                        drawTierText(idl, FontTier::Body, s, dp, colour(188, 204, 224, 255), insp->description.c_str(), icw);
                         idl->PopClipRect();
-                        ImGui::Dummy(ImVec2(icw, clampedH + 10.0f * s));
+                        ImGui::Dummy(ImVec2(icw, clampedH + 12.0f * s));
                     }
 
-                    // 2. Primary Action Row: [▶ 运行实时计算] [分屏编辑] + Compact Secondary [克隆] [目录] [删除]
+                    // 2. Primary Action Row: [▶ 运行实时计算] [</> 分屏编辑] + Secondary Row: [↗ 外部编辑] [⚙] [克隆] [删除]
                     {
                         const float btnH = std::round(42.0f * s);
-                        const float secH = std::round(36.0f * s);
+                        const float secH = std::round(34.0f * s);
                         const float gap = std::round(8.0f * s);
                         const ImVec2 row0 = ImGui::GetCursorScreenPos();
 
-                        const float splitW = std::round(std::clamp(icw * 0.36f, 96.0f * s, 148.0f * s));
+                        const float splitW = std::round(std::clamp(icw * 0.35f, 102.0f * s, 152.0f * s));
                         const float runW = std::max(120.0f * s, icw - splitW - gap);
 
-                        // Luminous sky-blue [▶ 运行实时计算] -> opens workspace with unobstructed 3-D (code dock CLOSED!)
+                        // Luminous gradient [▶ 运行实时计算] Hero CTA
                         ImGui::SetCursorScreenPos(row0);
                         const bool runClicked = ImGui::InvisibleButton("##p2_insp_run", ImVec2(runW, btnH));
                         const bool runHov = ImGui::IsItemHovered();
-                        idl->AddRectFilled(row0, ImVec2(row0.x + runW, row0.y + btnH),
-                                           runHov ? colCtaHover : colCtaBg, 7.0f * s);
+                        const bool runAct = ImGui::IsItemActive();
+                        drawRoundedGradientV(idl, row0, ImVec2(row0.x + runW, row0.y + btnH),
+                                             runAct ? colour(2, 132, 199, 255) : (runHov ? colour(56, 189, 248, 255) : colour(14, 165, 233, 255)),
+                                             runAct ? colour(3, 94, 146, 255)  : (runHov ? colour(2, 132, 199, 255)  : colour(3, 105, 161, 255)),
+                                             8.0f * s);
+                        idl->AddLine(ImVec2(row0.x + 10.0f * s, row0.y + 1.0f), ImVec2(row0.x + runW - 10.0f * s, row0.y + 1.0f),
+                                     colour(224, 242, 254, runHov ? 115 : 82), 1.0f);
+                        idl->AddRect(row0, ImVec2(row0.x + runW, row0.y + btnH),
+                                     runHov ? colour(125, 211, 252, 240) : colour(56, 189, 248, 210), 8.0f * s, 1.0f, ImDrawFlags_None);
                         const char* runLbl = "运行实时计算";
                         const ImVec2 rlSz = calcTierText(FontTier::CardTitle, s, runLbl);
-                        const float rContentW = 13.0f * s + rlSz.x;
+                        const float rContentW = 14.0f * s + rlSz.x;
                         const float rStartX = row0.x + std::max(8.0f * s, (runW - rContentW) * 0.5f);
                         drawPlayTriangle(idl, rStartX, row0.y + btnH * 0.5f, 7.2f * s, 8.8f * s, colCtaText);
                         drawTierText(idl, FontTier::CardTitle, s,
-                                     ImVec2(rStartX + 13.0f * s, row0.y + (btnH - rlSz.y) * 0.5f),
+                                     ImVec2(rStartX + 14.0f * s, row0.y + (btnH - rlSz.y) * 0.5f),
                                      colCtaText, runLbl);
                         if (runClicked) {
                             confirmDeleteId_.clear();
                             openProjectAction(insp->id, false, true, {}, true);
                         }
 
-                        // Refined dark-glass [分屏编辑] -> opens workspace with code dock OPEN!
+                        // Refined dark-glass [</> 分屏编辑] button
                         const ImVec2 spLo(row0.x + runW + gap, row0.y);
                         ImGui::SetCursorScreenPos(spLo);
                         const bool splitClicked = ImGui::InvisibleButton("##p2_insp_split", ImVec2(splitW, btnH));
                         const bool splitHov = ImGui::IsItemHovered();
-                        idl->AddRectFilled(spLo, ImVec2(spLo.x + splitW, spLo.y + btnH),
-                                           splitHov ? colNeuBtnHov : colNeuBtnBg, 7.0f * s);
+                        drawRoundedGradientV(idl, spLo, ImVec2(spLo.x + splitW, spLo.y + btnH),
+                                             splitHov ? colour(34, 48, 72, 255) : colour(24, 34, 52, 255),
+                                             splitHov ? colour(24, 35, 54, 255) : colour(18, 26, 40, 255),
+                                             8.0f * s);
                         idl->AddRect(spLo, ImVec2(spLo.x + splitW, spLo.y + btnH),
-                                     splitHov ? colAccentSky : colNeuBtnBdr, 7.0f * s, 1.0f, ImDrawFlags_None);
+                                     splitHov ? colAccentSky : colour(48, 66, 94, 255), 8.0f * s, 1.0f, ImDrawFlags_None);
                         const ImVec2 spSz = calcTierText(FontTier::Body, s, "分屏编辑");
-                        const float spTotalW = 14.0f * s + spSz.x;
+                        const float spTotalW = 15.0f * s + spSz.x;
                         const float spStartX = spLo.x + std::max(6.0f * s, (splitW - spTotalW) * 0.5f);
                         drawCodeBracketsIcon(idl, spStartX + 4.8f * s, spLo.y + btnH * 0.5f, 4.8f * s,
-                                             splitHov ? colAccentSky : colTextChip, s);
+                                             splitHov ? colAccentSky : colour(148, 198, 238, 255), s);
                         drawTierText(idl, FontTier::Body, s,
-                                     ImVec2(spStartX + 14.0f * s, spLo.y + (btnH - spSz.y) * 0.5f),
+                                     ImVec2(spStartX + 15.0f * s, spLo.y + (btnH - spSz.y) * 0.5f),
                                      colTextPri, "分屏编辑");
                         if (splitClicked) {
                             confirmDeleteId_.clear();
                             openProjectAction(insp->id, true, false);
                         }
 
-                        // Compact secondary action row: [克隆] [目录] [删除 / 确认删除]
+                        // Compact secondary action row with crisp vector icons: [↗ 外部编辑] [⚙] [❐ 克隆] [🗑 删除]
                         const ImVec2 row1(row0.x, row0.y + btnH + 8.0f * s);
                         const bool confirmingDel = (confirmDeleteId_ == insp->id);
-                        const float secW = std::floor((icw - gap * 2.0f) / 3.0f);
+                        const float gearW = secH;
+                        const float remW = std::max(120.0f, icw - gearW - gap * 3.0f);
+                        const float extW = std::floor(remW * 0.40f);
+                        const float cloneW = std::floor(remW * 0.30f);
+                        const float delRemW = std::max(44.0f, remW - extW - cloneW);
 
-                        auto drawSecBtn = [&](const char* id, float bx, float bw, const char* lbl, bool danger) -> bool {
+                        auto drawIconSecBtn = [&](const char* id, float bx, float bw, const char* lbl,
+                                                  int iconKind, bool danger, const char* tip = nullptr) -> bool {
                             ImGui::SetCursorScreenPos(ImVec2(bx, row1.y));
                             const bool clk = ImGui::InvisibleButton(id, ImVec2(bw, secH));
                             const bool hv = ImGui::IsItemHovered();
-                            const ImU32 bg = danger ? (hv ? colour(185, 32, 44, 255) : colour(138, 26, 36, 255))
-                                                    : (hv ? colChipHover : colChipBg);
-                            const ImU32 bdr = danger ? colour(220, 62, 74, 255) : (hv ? colDividerStr : colChipBdr);
-                            const ImU32 fg = danger ? colTextPri : (hv ? colTextPri : colTextChip);
-                            idl->AddRectFilled(ImVec2(bx, row1.y), ImVec2(bx + bw, row1.y + secH), bg, 6.0f * s);
-                            idl->AddRect(ImVec2(bx, row1.y), ImVec2(bx + bw, row1.y + secH), bdr, 6.0f * s, 1.0f, ImDrawFlags_None);
-                            const ImVec2 tSz = calcTierText(FontTier::Micro, s, lbl);
-                            drawTierText(idl, FontTier::Micro, s,
-                                         ImVec2(bx + (bw - tSz.x) * 0.5f, row1.y + (secH - tSz.y) * 0.5f), fg, lbl);
+                            const ImU32 topBg = danger ? (hv ? colour(198, 42, 56, 255) : colour(146, 28, 40, 255))
+                                                       : (hv ? colour(31, 42, 62, 255) : colour(21, 29, 44, 255));
+                            const ImU32 botBg = danger ? (hv ? colour(156, 28, 40, 255) : colour(114, 20, 30, 255))
+                                                       : (hv ? colour(23, 32, 48, 255) : colour(16, 22, 35, 255));
+                            const ImU32 bdr = danger ? colour(228, 72, 86, 255)
+                                                     : (hv ? (iconKind == 3 ? colour(168, 56, 72, 220) : colour(58, 82, 118, 255))
+                                                           : colour(34, 46, 66, 255));
+                            const ImU32 fg = danger ? colTextPri
+                                                    : (hv ? (iconKind == 3 ? colRose : colTextPri) : colTextChip);
+                            drawRoundedGradientV(idl, ImVec2(bx, row1.y), ImVec2(bx + bw, row1.y + secH), topBg, botBg, 7.0f * s);
+                            idl->AddRect(ImVec2(bx, row1.y), ImVec2(bx + bw, row1.y + secH), bdr, 7.0f * s, 1.0f, ImDrawFlags_None);
+
+                            const float cy = row1.y + secH * 0.5f;
+                            if (!lbl || !lbl[0]) {
+                                // Icon-only button (gear)
+                                drawGearGlyphIcon(idl, bx + bw * 0.5f, cy, 5.6f * s, hv ? colAccentSky : colTextChip, s);
+                            } else {
+                                const ImVec2 tSz = calcTierText(FontTier::Micro, s, lbl);
+                                const float iconW = (iconKind > 0) ? (13.0f * s) : 0.0f;
+                                const float startX = bx + std::max(5.0f * s, (bw - (iconW + tSz.x)) * 0.5f);
+                                if (iconKind == 1) {
+                                    drawExternalArrowIcon(idl, startX + 4.5f * s, cy, 4.4f * s, hv ? colAccentSky : colTextSec, s);
+                                } else if (iconKind == 2) {
+                                    drawCloneIcon(idl, startX + 4.5f * s, cy, 4.6f * s, hv ? colAccentSky : colTextSec, s);
+                                } else if (iconKind == 3) {
+                                    drawTrashIcon(idl, startX + 4.5f * s, cy, 4.6f * s, hv ? colRose : colTextSec, s);
+                                }
+                                drawTierText(idl, FontTier::Micro, s,
+                                             ImVec2(startX + iconW, cy - tSz.y * 0.5f), fg, lbl);
+                            }
+                            if (hv && tip && tip[0]) ImGui::SetTooltip("%s", tip);
                             return clk;
                         };
 
-                        if (drawSecBtn("##p2_insp_clone", row1.x, secW, "克隆", false)) {
+                        std::string extTip = extEditorPath_.empty()
+                            ? "在外部编辑器中打开项目目录（当前：自动检测）"
+                            : ("在外部编辑器中打开项目目录（当前：" + extEditorPath_ + "）");
+                        if (drawIconSecBtn("##p2_insp_ext", row1.x, extW, "外部编辑", 1, false, extTip.c_str())) {
+                            WorkbenchAction act{};
+                            act.kind = WorkbenchAction::Kind::OpenProjectExternalDir;
+                            act.scenarioId = insp->id;
+                            act.relFilePath = resolveEntryFileName(*insp);
+                            act.editorLine = 1;
+                            queueAction(std::move(act));
+                        }
+                        const float gearX = row1.x + extW + gap;
+                        if (drawIconSecBtn("##p2_insp_ext_cfg", gearX, gearW, "", 0, false, "配置外部代码编辑器路径与启动参数")) {
+                            std::snprintf(extEditorPathBuf_, sizeof extEditorPathBuf_, "%s", extEditorPath_.c_str());
+                            std::snprintf(extEditorArgsBuf_, sizeof extEditorArgsBuf_, "%s", extEditorArgs_.c_str());
+                            extEditorStatusMsg_.clear();
+                            extEditorModalOpen_ = true;
+                        }
+                        const float cloneX = gearX + gearW + gap;
+                        if (drawIconSecBtn("##p2_insp_clone", cloneX, cloneW, "克隆", 2, false, "复制该场景项目为独立副本")) {
                             confirmDeleteId_.clear();
                             const std::string cloneId = makeUniqueScenarioId(insp->id + "_copy");
                             WorkbenchAction act{};
@@ -4733,28 +5122,21 @@ void ScenarioHubGui::recordPlan2Shell() const {
                             act.pythonCode = insp->pythonCode;
                             queueAction(std::move(act));
                         }
-                        if (drawSecBtn("##p2_insp_ext", row1.x + secW + gap, secW, "目录", false)) {
-                            WorkbenchAction act{};
-                            act.kind = WorkbenchAction::Kind::OpenProjectExternalDir;
-                            act.scenarioId = insp->id;
-                            queueAction(std::move(act));
-                        }
-                        const float delX = row1.x + (secW + gap) * 2.0f;
-                        const float delRemW = std::max(40.0f, icw - (secW + gap) * 2.0f);
+                        const float delX = cloneX + cloneW + gap;
                         if (confirmingDel) {
-                            const float okW = std::floor((delRemW - 4.0f * s) * 0.60f);
+                            const float okW = std::floor((delRemW - 4.0f * s) * 0.58f);
                             const float caW = std::max(24.0f, delRemW - 4.0f * s - okW);
-                            if (drawSecBtn("##p2_insp_del_ok", delX, okW, "确认", true)) {
+                            if (drawIconSecBtn("##p2_insp_del_ok", delX, okW, "确认", 0, true)) {
                                 WorkbenchAction act{};
                                 act.kind = WorkbenchAction::Kind::DeleteScenario;
                                 act.scenarioId = insp->id;
                                 queueAction(std::move(act));
                                 confirmDeleteId_.clear();
                             }
-                            if (drawSecBtn("##p2_insp_del_no", delX + okW + 4.0f * s, caW, "取消", false)) {
+                            if (drawIconSecBtn("##p2_insp_del_no", delX + okW + 4.0f * s, caW, "取消", 0, false)) {
                                 confirmDeleteId_.clear();
                             }
-                        } else if (drawSecBtn("##p2_insp_del", delX, delRemW, "删除", false)) {
+                        } else if (drawIconSecBtn("##p2_insp_del", delX, delRemW, "删除", 3, false, "删除该场景及其所有衍生回放")) {
                             confirmDeleteId_ = insp->id;
                         }
 
@@ -4762,36 +5144,36 @@ void ScenarioHubGui::recordPlan2Shell() const {
                         ImGui::Dummy(ImVec2(icw, 0.0f));
                     }
 
-                    // 3. Clean Run Options Bar: [✓ 同步录制衍生回放] + [随机种子]
+                    // 3. Clean Run Options Bar with sleek modern pill toggle switch + Seed input
                     {
                         const ImVec2 optLo = ImGui::GetCursorScreenPos();
-                        const float optH = std::round(42.0f * s);
+                        const float optH = std::round(44.0f * s);
                         const ImVec2 optHi(optLo.x + icw, optLo.y + optH);
-                        idl->AddRectFilled(optLo, optHi, colCardElev, 8.0f * s);
-                        idl->AddRect(optLo, optHi, colDivider, 8.0f * s, 1.0f, ImDrawFlags_None);
+                        drawRoundedGradientV(idl, optLo, optHi, colour(19, 27, 41, 255), colour(15, 22, 34, 255), 9.0f * s);
+                        idl->AddRect(optLo, optHi, colSubtleLine, 9.0f * s, 1.0f, ImDrawFlags_None);
 
-                        const float innerY = optLo.y + std::round((optH - ImGui::GetFrameHeight()) * 0.5f);
-                        ImGui::SetCursorScreenPos(ImVec2(optLo.x + 10.0f * s, innerY));
-                        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f * s);
-                        ImGui::PushStyleColor(ImGuiCol_FrameBg, bgBaseV4);
-                        ImGui::PushStyleColor(ImGuiCol_CheckMark, tint(56.0f / 255.0f, 189.0f / 255.0f, 248.0f / 255.0f, 1.0f));
-                        ImGui::Checkbox("同步录制衍生回放##p2_insp_rec", &recordDerivedReplay_);
-                        ImGui::PopStyleColor(2);
-                        ImGui::PopStyleVar(1);
+                        const float swH = std::round(19.0f * s);
+                        const float swY = optLo.y + std::round((optH - swH) * 0.5f);
+                        drawModernToggleSwitch(idl, "##p2_insp_rec_sw", ImVec2(optLo.x + 12.0f * s, swY), s, recordDerivedReplay_);
+                        const float lblX = optLo.x + 54.0f * s;
+                        drawTierText(idl, FontTier::Body, s,
+                                     ImVec2(lblX, optLo.y + (optH - bodyHLine) * 0.5f),
+                                     recordDerivedReplay_ ? colTextPri : colTextChip, "同步录制衍生回放");
 
-                        const float seedBoxW = std::round(std::min(92.0f * s, std::max(64.0f * s, icw * 0.24f)));
+                        const float seedBoxW = std::round(std::min(96.0f * s, std::max(66.0f * s, icw * 0.24f)));
                         const char* seedLbl = "种子";
                         const ImVec2 slSz = calcTierText(FontTier::Micro, s, seedLbl);
                         const float seedInputX = optHi.x - 10.0f * s - seedBoxW;
-                        const float seedLblX = seedInputX - 6.0f * s - slSz.x;
-                        if (seedLblX > optLo.x + 170.0f * s) {
+                        const float seedLblX = seedInputX - 7.0f * s - slSz.x;
+                        if (seedLblX > lblX + 120.0f * s) {
                             drawTierText(idl, FontTier::Micro, s, ImVec2(seedLblX, optLo.y + (optH - microH) * 0.5f),
                                          colTextSec, seedLbl);
+                            const float innerY = optLo.y + std::round((optH - ImGui::GetFrameHeight()) * 0.5f);
                             ImGui::SetCursorScreenPos(ImVec2(seedInputX, innerY));
-                            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f * s);
+                            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * s);
                             ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-                            ImGui::PushStyleColor(ImGuiCol_FrameBg, bgBaseV4);
-                            ImGui::PushStyleColor(ImGuiCol_Border, tint(38.0f / 255.0f, 50.0f / 255.0f, 71.0f / 255.0f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_FrameBg, tint(9.0f / 255.0f, 13.0f / 255.0f, 21.0f / 255.0f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_Border, tint(38.0f / 255.0f, 52.0f / 255.0f, 76.0f / 255.0f, 1.0f));
                             ImGui::SetNextItemWidth(seedBoxW);
                             ImGui::InputTextWithHint("##p2_insp_seed", "自动", seedBuf_, sizeof(seedBuf_),
                                                      ImGuiInputTextFlags_CharsDecimal);
@@ -4810,51 +5192,55 @@ void ScenarioHubGui::recordPlan2Shell() const {
                         const float cardPad = 12.0f * s;
                         const float hdrBarH = std::round(36.0f * s);
                         const float fRowH = std::round(38.0f * s);
-                        const float boxH = hdrBarH + static_cast<float>(files.size()) * fRowH + 4.0f * s;
+                        const float boxH = hdrBarH + static_cast<float>(files.size()) * fRowH + 6.0f * s;
                         const ImVec2 boxLo = ImGui::GetCursorScreenPos();
                         const ImVec2 boxHi(boxLo.x + icw, boxLo.y + boxH);
 
-                        idl->AddRectFilled(boxLo, boxHi, colCardElev, 9.0f * s);
-                        idl->AddRect(boxLo, boxHi, colDivider, 9.0f * s, 1.0f, ImDrawFlags_None);
-                        idl->AddLine(ImVec2(boxLo.x, boxLo.y + hdrBarH), ImVec2(boxHi.x, boxLo.y + hdrBarH), colDivider, 1.0f);
+                        idl->AddRectFilled(boxLo, boxHi, colour(16, 22, 34, 255), 9.0f * s);
+                        idl->AddRectFilled(boxLo, ImVec2(boxHi.x, boxLo.y + hdrBarH), colour(21, 30, 46, 255), 9.0f * s, ImDrawFlags_RoundCornersTop);
+                        idl->AddRect(boxLo, boxHi, colSubtleLine, 9.0f * s, 1.0f, ImDrawFlags_None);
+                        idl->AddLine(ImVec2(boxLo.x, boxLo.y + hdrBarH), ImVec2(boxHi.x, boxLo.y + hdrBarH), colSubtleLine, 1.0f);
 
                         char fHdr[64];
                         std::snprintf(fHdr, sizeof fHdr, "目录文件 (%zu)", files.size());
+                        drawFolderIcon(idl, boxLo.x + cardPad + 5.0f * s, boxLo.y + hdrBarH * 0.5f, 5.0f * s, colAccentSky, s);
                         drawTierText(idl, FontTier::Micro, s,
-                                     ImVec2(boxLo.x + cardPad, boxLo.y + (hdrBarH - microH) * 0.5f),
-                                     colTextSec, fHdr);
+                                     ImVec2(boxLo.x + cardPad + 16.0f * s, boxLo.y + (hdrBarH - microH) * 0.5f),
+                                     colTextChip, fHdr);
 
-                        float fy = boxLo.y + hdrBarH + 2.0f * s;
+                        float fy = boxLo.y + hdrBarH + 3.0f * s;
                         for (std::size_t fi = 0; fi < files.size(); ++fi) {
                             const auto& fn = files[fi];
                             const bool isEntry = (fn == entryName);
                             const bool isJson = (fn.size() >= 5u && fn.compare(fn.size() - 5u, 5u, ".json") == 0);
                             const bool isPy   = (fn.size() >= 3u && fn.compare(fn.size() - 3u, 3u, ".py") == 0);
-                            const ImVec2 fLo(boxLo.x + 4.0f * s, fy);
-                            const ImVec2 fHi(boxHi.x - 4.0f * s, fy + fRowH - 2.0f * s);
+                            const ImVec2 fLo(boxLo.x + 6.0f * s, fy);
+                            const ImVec2 fHi(boxHi.x - 6.0f * s, fy + fRowH - 2.0f * s);
 
                             ImGui::PushID(fn.c_str());
                             ImGui::SetCursorScreenPos(fLo);
                             const bool fClicked = ImGui::InvisibleButton("##p2_insp_file", ImVec2(fHi.x - fLo.x, fHi.y - fLo.y));
                             const bool fHov = ImGui::IsItemHovered();
                             if (fHov) {
-                                idl->AddRectFilled(fLo, fHi, colCardHover, 6.0f * s);
+                                idl->AddRectFilled(fLo, fHi, colour(25, 36, 54, 255), 6.0f * s);
                             }
 
                             const char* extLbl = isJson ? "{}" : (isPy ? "py" : "tx");
-                            const ImU32 badgeBg = isJson ? colAmberPillBg : (isPy ? colPillActBg : colChipBg);
+                            const ImU32 badgeBg = isJson ? colour(46, 34, 14, 255) : (isPy ? colour(15, 39, 64, 255) : colour(24, 32, 46, 255));
+                            const ImU32 badgeBd = isJson ? colour(124, 88, 28, 220) : (isPy ? colour(36, 100, 152, 220) : colour(48, 62, 84, 200));
                             const ImU32 badgeFg = isJson ? colAmber : (isPy ? colAccentSky : colTextSec);
-                            const float badgeW = std::round(34.0f * s);
-                            const float badgeH = std::round(26.0f * s);
+                            const float badgeW = std::round(32.0f * s);
+                            const float badgeH = std::round(24.0f * s);
                             const float badgeX = fLo.x + 7.0f * s;
                             const float badgeY = fLo.y + ((fHi.y - fLo.y) - badgeH) * 0.5f;
-                            idl->AddRectFilled(ImVec2(badgeX, badgeY), ImVec2(badgeX + badgeW, badgeY + badgeH), badgeBg, 4.0f * s);
+                            idl->AddRectFilled(ImVec2(badgeX, badgeY), ImVec2(badgeX + badgeW, badgeY + badgeH), badgeBg, 5.0f * s);
+                            idl->AddRect(ImVec2(badgeX, badgeY), ImVec2(badgeX + badgeW, badgeY + badgeH), badgeBd, 5.0f * s, 1.0f, ImDrawFlags_None);
                             const ImVec2 ebSz = calcTierText(FontTier::Micro, s, extLbl);
                             drawTierText(idl, FontTier::Micro, s,
                                          ImVec2(badgeX + (badgeW - ebSz.x) * 0.5f, badgeY + (badgeH - ebSz.y) * 0.5f),
                                          badgeFg, extLbl);
 
-                            const float entryPillW = isEntry ? std::round(calcTierText(FontTier::Micro, s, "入口").x + 12.0f * s) : 0.0f;
+                            const float entryPillW = isEntry ? std::round(calcTierText(FontTier::Micro, s, "入口").x + 14.0f * s) : 0.0f;
                             const float nameX = badgeX + badgeW + 9.0f * s;
                             const float nameMaxW = std::max(40.0f, fHi.x - 8.0f * s - (isEntry ? (entryPillW + 8.0f * s) : 0.0f) - nameX);
                             drawTierText(idl, FontTier::Body, s,
@@ -4865,8 +5251,8 @@ void ScenarioHubGui::recordPlan2Shell() const {
                             if (isEntry) {
                                 const float epX = fHi.x - 7.0f * s - entryPillW;
                                 const float epY = fLo.y + ((fHi.y - fLo.y) - badgeH) * 0.5f;
-                                idl->AddRectFilled(ImVec2(epX, epY), ImVec2(epX + entryPillW, epY + badgeH), colPillActBg, 4.0f * s);
-                                idl->AddRect(ImVec2(epX, epY), ImVec2(epX + entryPillW, epY + badgeH), colPillActBdr, 4.0f * s, 1.0f, ImDrawFlags_None);
+                                idl->AddRectFilled(ImVec2(epX, epY), ImVec2(epX + entryPillW, epY + badgeH), colour(16, 40, 66, 255), badgeH * 0.5f);
+                                idl->AddRect(ImVec2(epX, epY), ImVec2(epX + entryPillW, epY + badgeH), colour(42, 108, 162, 255), badgeH * 0.5f, 1.0f, ImDrawFlags_None);
                                 const ImVec2 enSz = calcTierText(FontTier::Micro, s, "入口");
                                 drawTierText(idl, FontTier::Micro, s,
                                              ImVec2(epX + (entryPillW - enSz.x) * 0.5f, epY + (badgeH - enSz.y) * 0.5f),
@@ -4889,42 +5275,44 @@ void ScenarioHubGui::recordPlan2Shell() const {
                         const float hdrBarH = std::round(36.0f * s);
                         const float rRowH = std::round(56.0f * s);
                         const float bodyBoxH = insp->derivedRuns.empty()
-                            ? std::round(44.0f * s)
-                            : (static_cast<float>(insp->derivedRuns.size()) * (rRowH + 4.0f * s) + 6.0f * s);
+                            ? std::round(46.0f * s)
+                            : (static_cast<float>(insp->derivedRuns.size()) * (rRowH + 5.0f * s) + 8.0f * s);
                         const float boxH = hdrBarH + bodyBoxH;
                         const ImVec2 boxLo = ImGui::GetCursorScreenPos();
                         const ImVec2 boxHi(boxLo.x + icw, boxLo.y + boxH);
 
-                        idl->AddRectFilled(boxLo, boxHi, colCardElev, 9.0f * s);
-                        idl->AddRect(boxLo, boxHi, colDivider, 9.0f * s, 1.0f, ImDrawFlags_None);
-                        idl->AddLine(ImVec2(boxLo.x, boxLo.y + hdrBarH), ImVec2(boxHi.x, boxLo.y + hdrBarH), colDivider, 1.0f);
+                        idl->AddRectFilled(boxLo, boxHi, colour(16, 22, 34, 255), 9.0f * s);
+                        idl->AddRectFilled(boxLo, ImVec2(boxHi.x, boxLo.y + hdrBarH), colour(21, 30, 46, 255), 9.0f * s, ImDrawFlags_RoundCornersTop);
+                        idl->AddRect(boxLo, boxHi, colSubtleLine, 9.0f * s, 1.0f, ImDrawFlags_None);
+                        idl->AddLine(ImVec2(boxLo.x, boxLo.y + hdrBarH), ImVec2(boxHi.x, boxLo.y + hdrBarH), colSubtleLine, 1.0f);
 
                         char rHdr[64];
                         std::snprintf(rHdr, sizeof rHdr, "下属回放 runs/ (%zu)", insp->derivedRuns.size());
+                        drawReplayHalfCircle(idl, boxLo.x + cardPad + 5.0f * s, boxLo.y + hdrBarH * 0.5f, 4.6f * s, colAmber, s);
                         drawTierText(idl, FontTier::Micro, s,
-                                     ImVec2(boxLo.x + cardPad, boxLo.y + (hdrBarH - microH) * 0.5f),
-                                     colTextSec, rHdr);
+                                     ImVec2(boxLo.x + cardPad + 16.0f * s, boxLo.y + (hdrBarH - microH) * 0.5f),
+                                     colTextChip, rHdr);
 
                         if (insp->derivedRuns.empty()) {
                             drawTierText(idl, FontTier::Micro, s,
                                          ImVec2(boxLo.x + cardPad, boxLo.y + hdrBarH + (bodyBoxH - microH) * 0.5f),
-                                         colTextMut, "暂无衍生回放记录");
+                                         colTextMut, "暂无衍生回放记录（开启上方「同步录制衍生回放」即可自动归档）");
                         } else {
-                            float ry = boxLo.y + hdrBarH + 5.0f * s;
+                            float ry = boxLo.y + hdrBarH + 6.0f * s;
                             for (const auto& run : insp->derivedRuns) {
                                 ImGui::PushID(run.runId.c_str());
-                                const ImVec2 rLo(boxLo.x + 6.0f * s, ry);
-                                const ImVec2 rHi(boxHi.x - 6.0f * s, ry + rRowH);
+                                const ImVec2 rLo(boxLo.x + 7.0f * s, ry);
+                                const ImVec2 rHi(boxHi.x - 7.0f * s, ry + rRowH);
 
                                 const float delW = std::round(26.0f * s);
-                                const float playW = std::round(54.0f * s);
+                                const float playW = std::round(56.0f * s);
                                 const float bH = std::round(26.0f * s);
                                 const float bY = rLo.y + (rRowH - bH) * 0.5f;
                                 const float delX = rHi.x - 8.0f * s - delW;
                                 const float playX = delX - 6.0f * s - playW;
 
-                                idl->AddRectFilled(rLo, rHi, colCardBg, 7.0f * s);
-                                idl->AddRect(rLo, rHi, colDivider, 7.0f * s, 1.0f, ImDrawFlags_None);
+                                drawRoundedGradientV(idl, rLo, rHi, colour(21, 29, 44, 255), colour(17, 23, 36, 255), 7.0f * s);
+                                idl->AddRect(rLo, rHi, colour(34, 46, 66, 255), 7.0f * s, 1.0f, ImDrawFlags_None);
 
                                 const float txtW = std::max(40.0f, playX - rLo.x - 14.0f * s);
                                 drawTierText(idl, FontTier::Body, s, ImVec2(rLo.x + 10.0f * s, rLo.y + 6.0f * s),
@@ -4938,10 +5326,12 @@ void ScenarioHubGui::recordPlan2Shell() const {
                                 ImGui::SetCursorScreenPos(ImVec2(playX, bY));
                                 const bool playClicked = ImGui::InvisibleButton("##p2_insp_play_run", ImVec2(playW, bH));
                                 const bool playHov = ImGui::IsItemHovered();
-                                idl->AddRectFilled(ImVec2(playX, bY), ImVec2(playX + playW, bY + bH),
-                                                   playHov ? colAmberPillHv : colAmberPillBg, 6.0f * s);
+                                drawRoundedGradientV(idl, ImVec2(playX, bY), ImVec2(playX + playW, bY + bH),
+                                                     playHov ? colour(74, 54, 20, 255) : colour(52, 39, 16, 255),
+                                                     playHov ? colour(56, 40, 14, 255) : colour(38, 28, 12, 255),
+                                                     6.0f * s);
                                 idl->AddRect(ImVec2(playX, bY), ImVec2(playX + playW, bY + bH),
-                                             colAmberPillBd, 6.0f * s, 1.0f, ImDrawFlags_None);
+                                             playHov ? colAmber : colAmberPillBd, 6.0f * s, 1.0f, ImDrawFlags_None);
                                 const ImVec2 pSz = calcTierText(FontTier::Micro, s, "播放");
                                 drawTierText(idl, FontTier::Micro, s,
                                              ImVec2(playX + (playW - pSz.x) * 0.5f, bY + (bH - pSz.y) * 0.5f),
@@ -4971,7 +5361,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                                     queueAction(std::move(act));
                                 }
                                 ImGui::PopID();
-                                ry += rRowH + 4.0f * s;
+                                ry += rRowH + 5.0f * s;
                             }
                         }
 
@@ -5019,16 +5409,20 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 dl->AddRectFilled(ImVec2(actW, topBarH), ImVec2(edX, topBarH + hdrH), colSubHdrBg);
                 dl->AddLine(ImVec2(actW, topBarH + hdrH), ImVec2(edX, topBarH + hdrH), colDivider, 1.0f);
                 {
+                    // Crisp small [外部] + [⚙] + [+] buttons in file-tree header bar
                     const float pBtn = std::round(22.0f * s);
                     const float pX = edX - pBtn - 5.0f * s;
                     const float pY = topBarH + (hdrH - pBtn) * 0.5f;
 
-                    // Crisp small [外部打开] button in file-tree header bar (replaces boxy bottom-left footer!)
-                    const char* extLbl = "外部打开";
+                    const float cfgBtn = std::round(22.0f * s);
+                    const float cfgX = pX - cfgBtn - 3.0f * s;
+                    const float cfgY = topBarH + (hdrH - cfgBtn) * 0.5f;
+
+                    const char* extLbl = "外部";
                     const ImVec2 extTxtSz = calcTierText(FontTier::Micro, s, extLbl);
                     const float extBtnW = std::round(extTxtSz.x + 20.0f * s);
                     const float extBtnH = std::round(22.0f * s);
-                    const float extBtnX = pX - extBtnW - 4.0f * s;
+                    const float extBtnX = cfgX - extBtnW - 3.0f * s;
                     const float extBtnY = topBarH + (hdrH - extBtnH) * 0.5f;
 
                     const std::string dirHdr = activeWsProj->id + "/";
@@ -5046,16 +5440,36 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     dl->AddRect(ImVec2(extBtnX, extBtnY), ImVec2(extBtnX + extBtnW, extBtnY + extBtnH),
                                 extHov ? colDividerStr : colChipBdr, 5.0f * s, 1.0f, ImDrawFlags_None);
                     drawExternalArrowIcon(dl, extBtnX + 9.0f * s, extBtnY + extBtnH * 0.5f, 3.8f * s,
-                                          extHov ? colTextPri : colTextChip, s * 0.88f);
+                                          extHov ? colAccentSky : colTextChip, s * 0.88f);
                     drawTierText(dl, FontTier::Micro, s,
                                  ImVec2(extBtnX + 16.0f * s, extBtnY + (extBtnH - extTxtSz.y) * 0.5f),
                                  extHov ? colTextPri : colTextChip, extLbl);
-                    if (extHov) ImGui::SetTooltip("在外部编辑器中打开场景目录");
+                    if (extHov) {
+                        ImGui::SetTooltip("在外部编辑器中打开项目与当前文件第 %d 行", editorCursorLine_);
+                    }
                     if (extClicked) {
                         WorkbenchAction act{};
                         act.kind = WorkbenchAction::Kind::OpenProjectExternalDir;
                         act.scenarioId = activeWsProj->id;
+                        act.relFilePath = activeOpenFilePath();
+                        act.editorLine = std::max(1, editorCursorLine_);
                         queueAction(std::move(act));
+                    }
+
+                    ImGui::SetCursorScreenPos(ImVec2(cfgX, cfgY));
+                    const bool cfgClicked = ImGui::InvisibleButton("##p2_tree_ext_cfg", ImVec2(cfgBtn, cfgBtn));
+                    const bool cfgHov = ImGui::IsItemHovered();
+                    if (cfgHov) {
+                        dl->AddRectFilled(ImVec2(cfgX, cfgY), ImVec2(cfgX + cfgBtn, cfgY + cfgBtn), colChipHover, 5.0f * s);
+                        ImGui::SetTooltip("配置外部代码编辑器");
+                    }
+                    drawGearGlyphIcon(dl, cfgX + cfgBtn * 0.5f, cfgY + cfgBtn * 0.5f, 4.9f * s,
+                                      cfgHov ? colAccentSky : colTextChip, s * 0.95f);
+                    if (cfgClicked) {
+                        std::snprintf(extEditorPathBuf_, sizeof extEditorPathBuf_, "%s", extEditorPath_.c_str());
+                        std::snprintf(extEditorArgsBuf_, sizeof extEditorArgsBuf_, "%s", extEditorArgs_.c_str());
+                        extEditorStatusMsg_.clear();
+                        extEditorModalOpen_ = true;
                     }
 
                     ImGui::SetCursorScreenPos(ImVec2(pX, pY));
@@ -5129,10 +5543,17 @@ void ScenarioHubGui::recordPlan2Shell() const {
                         const bool isPy   = (fullPath.size() >= 3u && fullPath.compare(fullPath.size() - 3u, 3u, ".py") == 0);
                         const char* extTag = isJson ? "{}" : (isPy ? "py" : "tx");
                         const ImU32 extCol = isJson ? colAmber : (isPy ? colAccentSky : colTextMut);
+                        const ImU32 extPillBg = isJson ? colour(54, 42, 18, 170) : (isPy ? colour(18, 42, 66, 185) : colour(28, 36, 48, 170));
+                        const float badgeW = std::round(20.0f * s);
+                        const float badgeH = std::round(13.5f * s);
+                        const float badgeX = rx0 + 6.0f * s;
+                        const float badgeY = pos.y + (rowH - badgeH) * 0.5f;
+                        tdl->AddRectFilled(ImVec2(badgeX, badgeY), ImVec2(badgeX + badgeW, badgeY + badgeH), extPillBg, 3.5f * s);
+                        const ImVec2 extSz = calcTierText(FontTier::Micro, s, extTag);
                         drawTierText(tdl, FontTier::Micro, s,
-                                     ImVec2(rx0 + 7.0f * s, pos.y + (rowH - microH) * 0.5f),
+                                     ImVec2(badgeX + (badgeW - extSz.x) * 0.5f, badgeY + (badgeH - extSz.y) * 0.5f - 0.5f * s),
                                      extCol, extTag);
-                        const float nameX = rx0 + 26.0f * s;
+                        const float nameX = badgeX + badgeW + 7.0f * s;
                         const float nameMaxW = std::max(24.0f, (rx0 + rw - (canDelete ? delSz + 6.0f * s : 6.0f * s)) - nameX);
                         drawTierText(tdl, FontTier::Body, s,
                                      ImVec2(nameX, pos.y + (rowH - bodyHLine) * 0.5f),
@@ -5231,7 +5652,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 ImGui::EndChild();
                 ImGui::PopStyleVar(1);
 
-                // -- Right Sub-Column: Multi-Tab Syntax-Highlighted Code Editor --
+                // -- Right Sub-Column: Upgraded Multi-Tab IDE Code Editor --
                 dl->AddRectFilled(ImVec2(edX + 1.0f, topBarH), ImVec2(actW + leftDockW, topBarH + hdrH), colSubHdrBg);
                 dl->AddLine(ImVec2(edX, topBarH + hdrH), ImVec2(actW + leftDockW, topBarH + hdrH), colDivider, 1.0f);
 
@@ -5242,49 +5663,91 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     openFiles.push_back(curFile);
                 }
 
-                // Save & Reload CTA on right of editor tab bar (subtle slate-sky pill)
+                // Right of tab bar: [保存] + [保存重载]
                 const ImVec2 srSz = calcTierText(FontTier::Micro, s, "保存重载");
-                const float saveBtnW = std::round(std::max(72.0f * s, srSz.x + 18.0f * s));
+                const float saveRelW = std::round(std::max(70.0f * s, srSz.x + 18.0f * s));
                 const float saveBtnH = std::round(24.0f * s);
-                const float saveBtnX = actW + leftDockW - saveBtnW - 6.0f * s;
+                const float saveRelX = actW + leftDockW - saveRelW - 6.0f * s;
                 const float saveBtnY = topBarH + (hdrH - saveBtnH) * 0.5f;
-                ImGui::SetCursorScreenPos(ImVec2(saveBtnX, saveBtnY));
-                const bool saveRelClicked = ImGui::InvisibleButton("##p2_save_reload", ImVec2(saveBtnW, saveBtnH));
-                const bool saveRelHov = ImGui::IsItemHovered();
-                dl->AddRectFilled(ImVec2(saveBtnX, saveBtnY), ImVec2(saveBtnX + saveBtnW, saveBtnY + saveBtnH),
-                                  saveRelHov ? colPillActHov : colPillActBg, 5.0f * s);
-                dl->AddRect(ImVec2(saveBtnX, saveBtnY), ImVec2(saveBtnX + saveBtnW, saveBtnY + saveBtnH),
-                            colPillActBdr, 5.0f * s, 1.0f, ImDrawFlags_None);
+
+                const ImVec2 svSz = calcTierText(FontTier::Micro, s, "保存");
+                const float svOnlyW = std::round(std::max(48.0f * s, svSz.x + 22.0f * s));
+                const float svOnlyX = saveRelX - svOnlyW - 5.0f * s;
+
+                ImGui::SetCursorScreenPos(ImVec2(svOnlyX, saveBtnY));
+                const bool saveOnlyClicked = ImGui::InvisibleButton("##p2_save_only", ImVec2(svOnlyW, saveBtnH));
+                const bool saveOnlyHov = ImGui::IsItemHovered();
+                dl->AddRectFilled(ImVec2(svOnlyX, saveBtnY), ImVec2(svOnlyX + svOnlyW, saveBtnY + saveBtnH),
+                                  editorDirty_ ? (saveOnlyHov ? colour(54, 42, 16, 255) : colour(40, 31, 13, 255))
+                                               : (saveOnlyHov ? colChipHover : colChipBg), 5.0f * s);
+                dl->AddRect(ImVec2(svOnlyX, saveBtnY), ImVec2(svOnlyX + svOnlyW, saveBtnY + saveBtnH),
+                            editorDirty_ ? colAmberPillBd : (saveOnlyHov ? colDividerStr : colChipBdr), 5.0f * s, 1.0f, ImDrawFlags_None);
+                drawSaveFloppyIcon(dl, svOnlyX + 10.0f * s, saveBtnY + saveBtnH * 0.5f, 3.8f * s,
+                                   editorDirty_ ? colAmber : (saveOnlyHov ? colTextPri : colTextSec), s);
                 drawTierText(dl, FontTier::Micro, s,
-                             ImVec2(saveBtnX + (saveBtnW - srSz.x) * 0.5f, saveBtnY + (saveBtnH - srSz.y) * 0.5f),
-                             colPillActTxt, "保存重载");
+                             ImVec2(svOnlyX + 17.5f * s, saveBtnY + (saveBtnH - svSz.y) * 0.5f),
+                             editorDirty_ ? colAmberText : (saveOnlyHov ? colTextPri : colTextChip), "保存");
+                if (saveOnlyHov) ImGui::SetTooltip("保存当前文件 (Ctrl+S)");
+                if (saveOnlyClicked) triggerSaveFile(activeWsProj, false);
+
+                ImGui::SetCursorScreenPos(ImVec2(saveRelX, saveBtnY));
+                const bool saveRelClicked = ImGui::InvisibleButton("##p2_save_reload", ImVec2(saveRelW, saveBtnH));
+                const bool saveRelHov = ImGui::IsItemHovered();
+                drawRoundedGradientV(dl, ImVec2(saveRelX, saveBtnY), ImVec2(saveRelX + saveRelW, saveBtnY + saveBtnH),
+                                     saveRelHov ? colour(22, 148, 214, 255) : colour(18, 56, 92, 255),
+                                     saveRelHov ? colour(6, 114, 174, 255)  : colour(14, 42, 70, 255), 5.0f * s);
+                dl->AddRect(ImVec2(saveRelX, saveBtnY), ImVec2(saveRelX + saveRelW, saveBtnY + saveBtnH),
+                            saveRelHov ? colAccentSky : colPillActBdr, 5.0f * s, 1.0f, ImDrawFlags_None);
+                drawTierText(dl, FontTier::Micro, s,
+                             ImVec2(saveRelX + (saveRelW - srSz.x) * 0.5f, saveBtnY + (saveBtnH - srSz.y) * 0.5f),
+                             saveRelHov ? colCtaText : colPillActTxt, "保存重载");
+                if (saveRelHov) ImGui::SetTooltip("保存修改并重启当前场景（保留视角与面板布局）");
                 if (saveRelClicked) {
                     triggerSaveFile(activeWsProj, true);
                 }
 
-                // Ctrl+S saves current file cleanly
+                // Keyboard shortcuts for code editor (Ctrl+S, Ctrl+F, Ctrl+H, Ctrl+G, Ctrl+=/Ctrl+-)
                 if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
                     triggerSaveFile(activeWsProj, false);
                 }
+                if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false)) {
+                    editorFindOpen_ = true;
+                    editorFindFocus_ = true;
+                }
+                if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_H, false)) {
+                    editorFindOpen_ = true;
+                    editorReplaceOpen_ = true;
+                    editorFindFocus_ = true;
+                }
+                if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_G, false)) {
+                    editorGotoOpen_ = !editorGotoOpen_;
+                    editorGotoFocus_ = editorGotoOpen_;
+                }
+                if (io.KeyCtrl && (ImGui::IsKeyPressed(ImGuiKey_Equal, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadAdd, false))) {
+                    editorFontScale_ = std::clamp(editorFontScale_ + 0.08f, 0.78f, 1.45f);
+                }
+                if (io.KeyCtrl && (ImGui::IsKeyPressed(ImGuiKey_Minus, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract, false))) {
+                    editorFontScale_ = std::clamp(editorFontScale_ - 0.08f, 0.78f, 1.45f);
+                }
 
-                // Open file tabs
+                // Open file tabs (VS Code style top sky accent bar + amber unsaved dot)
                 float ftx = edX + 6.0f * s;
-                const float ftxLimit = saveBtnX - 8.0f * s;
+                const float ftxLimit = svOnlyX - 8.0f * s;
                 std::string closeFileTarget;
                 for (std::size_t fi = 0; fi < openFiles.size(); ++fi) {
                     const std::string& fn = openFiles[fi];
                     const bool isCur = (fn == curFile);
                     const bool isDirtyTab = (isCur && editorDirty_) ||
                                             unsavedFileBuffers_.count(unsavedBufferKey(activeWsProj->id, fn)) > 0u;
-                    const std::string tabLabel = isDirtyTab ? (fn + " *") : fn;
-                    const ImVec2 fSz = calcTierText(FontTier::Micro, s, tabLabel.c_str());
+                    const ImVec2 fSz = calcTierText(FontTier::Micro, s, fn.c_str());
+                    const float dotW = isDirtyTab ? std::round(10.0f * s) : 0.0f;
                     const bool showX = (openFiles.size() > 1u);
                     const float xBtnW = showX ? std::round(15.0f * s) : 0.0f;
-                    const float tabW = std::round(fSz.x + 16.0f * s + xBtnW);
+                    const float tabW = std::round(fSz.x + 16.0f * s + dotW + xBtnW);
                     if (ftx + tabW > ftxLimit) break;
 
-                    const float fty = topBarH + std::round(4.0f * s);
-                    const float fth = hdrH - std::round(8.0f * s);
+                    const float fty = topBarH + std::round(3.0f * s);
+                    const float fth = hdrH - std::round(3.0f * s);
                     ImGui::PushID(static_cast<int>(fi));
 
                     bool xClicked = false;
@@ -5300,13 +5763,20 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     const bool tHov = ImGui::IsItemHovered() || xHov;
 
                     if (isCur) {
-                        dl->AddRectFilled(ImVec2(ftx, fty), ImVec2(ftx + tabW, fty + fth), colCardHover, 5.0f * s);
-                        dl->AddRect(ImVec2(ftx, fty), ImVec2(ftx + tabW, fty + fth), colDividerStr, 5.0f * s, 1.0f, ImDrawFlags_None);
+                        dl->AddRectFilled(ImVec2(ftx, fty), ImVec2(ftx + tabW, fty + fth), colEditorBg, 5.0f * s, ImDrawFlags_RoundCornersTop);
+                        dl->AddRectFilled(ImVec2(ftx + 2.0f * s, fty), ImVec2(ftx + tabW - 2.0f * s, fty + 2.2f * s), colAccentSky, 1.0f * s);
+                        dl->AddLine(ImVec2(ftx, fty), ImVec2(ftx, fty + fth), colDivider, 1.0f);
+                        dl->AddLine(ImVec2(ftx + tabW, fty), ImVec2(ftx + tabW, fty + fth), colDivider, 1.0f);
                     } else if (tHov) {
-                        dl->AddRectFilled(ImVec2(ftx, fty), ImVec2(ftx + tabW, fty + fth), colChipBg, 5.0f * s);
+                        dl->AddRectFilled(ImVec2(ftx, fty), ImVec2(ftx + tabW, fty + fth), colChipBg, 5.0f * s, ImDrawFlags_RoundCornersTop);
                     }
-                    drawTierText(dl, FontTier::Micro, s, ImVec2(ftx + 8.0f * s, fty + (fth - fSz.y) * 0.5f),
-                                 isCur ? colTextPri : (tHov ? colTextChip : colTextMut), tabLabel.c_str());
+                    float labelX = ftx + 8.0f * s;
+                    if (isDirtyTab) {
+                        dl->AddCircleFilled(ImVec2(labelX + 3.0f * s, fty + fth * 0.5f), 2.8f * s, colAmber, 10);
+                        labelX += dotW;
+                    }
+                    drawTierText(dl, FontTier::Micro, s, ImVec2(labelX, fty + (fth - fSz.y) * 0.5f),
+                                 isCur ? colTextPri : (tHov ? colTextChip : colTextMut), fn.c_str());
                     if (showX) {
                         drawCrossIcon(dl, ftx + tabW - xBtnW * 0.5f - 3.0f * s, fty + fth * 0.5f, 3.2f * s,
                                       xHov ? colTextPri : colTextMut, s * 0.8f);
@@ -5319,7 +5789,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     }
 
                     ImGui::PopID();
-                    ftx += tabW + 4.0f * s;
+                    ftx += tabW + 3.0f * s;
                 }
                 if (!closeFileTarget.empty() && openFiles.size() > 1u) {
                     openFiles.erase(std::remove(openFiles.begin(), openFiles.end(), closeFileTarget), openFiles.end());
@@ -5328,12 +5798,342 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     }
                 }
 
-                // Code Editor Body with synced line-number gutter, VS Code Dark+ syntax highlighting & sleek 22px status bar
-                const float statusH = std::round(22.0f * s);
+                // Compact Developer Toolbar directly beneath file tabs: [查找] [跳行] [A- 100% A+] | [外部打开此行] [⚙]
+                const float toolH = std::round(30.0f * s);
+                const float toolY = topBarH + hdrH + 1.0f;
+                dl->AddRectFilled(ImVec2(edX + 1.0f, toolY), ImVec2(actW + leftDockW, toolY + toolH), colour(13, 18, 28, 255));
+                dl->AddLine(ImVec2(edX + 1.0f, toolY + toolH), ImVec2(actW + leftDockW, toolY + toolH), colDivider, 1.0f);
+                {
+                    const float tbH = std::round(22.0f * s);
+                    const float tbY = toolY + (toolH - tbH) * 0.5f;
+                    float tx = edX + 8.0f * s;
+
+                    auto drawToolPill = [&](const char* id, float x, float w, const char* txt, bool active, const char* tip) -> bool {
+                        ImGui::SetCursorScreenPos(ImVec2(x, tbY));
+                        const bool clk = ImGui::InvisibleButton(id, ImVec2(w, tbH));
+                        const bool hv = ImGui::IsItemHovered();
+                        dl->AddRectFilled(ImVec2(x, tbY), ImVec2(x + w, tbY + tbH),
+                                          active ? colPillActBg : (hv ? colChipHover : colChipBg), 4.5f * s);
+                        dl->AddRect(ImVec2(x, tbY), ImVec2(x + w, tbY + tbH),
+                                    active ? colPillActBdr : (hv ? colDividerStr : colChipBdr), 4.5f * s, 1.0f, ImDrawFlags_None);
+                        const ImVec2 ts = calcTierText(FontTier::Micro, s, txt);
+                        drawTierText(dl, FontTier::Micro, s, ImVec2(x + (w - ts.x) * 0.5f, tbY + (tbH - ts.y) * 0.5f),
+                                     active ? colPillActTxt : (hv ? colTextPri : colTextChip), txt);
+                        if (hv && tip) ImGui::SetTooltip("%s", tip);
+                        return clk;
+                    };
+
+                    // [查找]
+                    const float findW = std::round(calcTierText(FontTier::Micro, s, "查找").x + 16.0f * s);
+                    if (drawToolPill("##p2_ed_find_btn", tx, findW, "查找", editorFindOpen_, "查找与替换 (Ctrl+F / Ctrl+H)")) {
+                        editorFindOpen_ = !editorFindOpen_;
+                        if (editorFindOpen_) editorFindFocus_ = true;
+                    }
+                    tx += findW + 5.0f * s;
+
+                    // [跳行]
+                    const float gotoW = std::round(calcTierText(FontTier::Micro, s, "跳行").x + 16.0f * s);
+                    if (drawToolPill("##p2_ed_goto_btn", tx, gotoW, "跳行", editorGotoOpen_, "跳转到指定行号 (Ctrl+G)")) {
+                        editorGotoOpen_ = !editorGotoOpen_;
+                        if (editorGotoOpen_) editorGotoFocus_ = true;
+                    }
+                    tx += gotoW + 8.0f * s;
+
+                    // Font zoom [A-] 100% [A+]
+                    const float zmBtnW = std::round(24.0f * s);
+                    if (drawToolPill("##p2_ed_zm_out", tx, zmBtnW, "A-", false, "缩小代码字号 (Ctrl+-)")) {
+                        editorFontScale_ = std::clamp(editorFontScale_ - 0.08f, 0.78f, 1.45f);
+                    }
+                    tx += zmBtnW + 3.0f * s;
+                    char pctLbl[16];
+                    std::snprintf(pctLbl, sizeof pctLbl, "%d%%", static_cast<int>(std::lround(editorFontScale_ * 100.0f)));
+                    const ImVec2 pSz = calcTierText(FontTier::Micro, s, pctLbl);
+                    drawTierText(dl, FontTier::Micro, s, ImVec2(tx + 2.0f * s, tbY + (tbH - pSz.y) * 0.5f), colTextSec, pctLbl);
+                    tx += pSz.x + 6.0f * s;
+                    if (drawToolPill("##p2_ed_zm_in", tx, zmBtnW, "A+", false, "放大代码字号 (Ctrl+=)")) {
+                        editorFontScale_ = std::clamp(editorFontScale_ + 0.08f, 0.78f, 1.45f);
+                    }
+
+                    // Right side: [外部编辑] + [⚙]
+                    float rx = actW + leftDockW - 6.0f * s;
+                    const float gBtnW = tbH;
+                    rx -= gBtnW;
+                    ImGui::SetCursorScreenPos(ImVec2(rx, tbY));
+                    const bool edCfgClk = ImGui::InvisibleButton("##p2_ed_cfg_btn", ImVec2(gBtnW, tbH));
+                    const bool edCfgHov = ImGui::IsItemHovered();
+                    dl->AddRectFilled(ImVec2(rx, tbY), ImVec2(rx + gBtnW, tbY + tbH), edCfgHov ? colChipHover : colChipBg, 4.5f * s);
+                    dl->AddRect(ImVec2(rx, tbY), ImVec2(rx + gBtnW, tbY + tbH), edCfgHov ? colDividerStr : colChipBdr, 4.5f * s, 1.0f, ImDrawFlags_None);
+                    drawGearGlyphIcon(dl, rx + gBtnW * 0.5f, tbY + tbH * 0.5f, 4.8f * s, edCfgHov ? colAccentSky : colTextChip, s * 0.95f);
+                    if (edCfgHov) ImGui::SetTooltip("配置外部代码编辑器（路径与参数模板）");
+                    if (edCfgClk) {
+                        std::snprintf(extEditorPathBuf_, sizeof extEditorPathBuf_, "%s", extEditorPath_.c_str());
+                        std::snprintf(extEditorArgsBuf_, sizeof extEditorArgsBuf_, "%s", extEditorArgs_.c_str());
+                        extEditorStatusMsg_.clear();
+                        extEditorModalOpen_ = true;
+                    }
+                    rx -= 4.0f * s;
+
+                    const char* eoLbl = "外部打开";
+                    const ImVec2 eoSz = calcTierText(FontTier::Micro, s, eoLbl);
+                    const float eoW = std::round(eoSz.x + 22.0f * s);
+                    if (rx - eoW > tx + 32.0f * s) {
+                        rx -= eoW;
+                        ImGui::SetCursorScreenPos(ImVec2(rx, tbY));
+                        const bool eoClk = ImGui::InvisibleButton("##p2_ed_ext_open", ImVec2(eoW, tbH));
+                        const bool eoHov = ImGui::IsItemHovered();
+                        dl->AddRectFilled(ImVec2(rx, tbY), ImVec2(rx + eoW, tbY + tbH), eoHov ? colChipHover : colChipBg, 4.5f * s);
+                        dl->AddRect(ImVec2(rx, tbY), ImVec2(rx + eoW, tbY + tbH), eoHov ? colAccentSky : colChipBdr, 4.5f * s, 1.0f, ImDrawFlags_None);
+                        drawExternalArrowIcon(dl, rx + 9.0f * s, tbY + tbH * 0.5f, 3.8f * s, eoHov ? colAccentSky : colTextSec, s * 0.88f);
+                        drawTierText(dl, FontTier::Micro, s, ImVec2(rx + 17.0f * s, tbY + (tbH - eoSz.y) * 0.5f),
+                                     eoHov ? colTextPri : colTextChip, eoLbl);
+                        if (eoHov) {
+                            ImGui::SetTooltip("在外部编辑器中定位到 %s 第 %d 行", curFile.c_str(), editorCursorLine_);
+                        }
+                        if (eoClk) {
+                            WorkbenchAction act{};
+                            act.kind = WorkbenchAction::Kind::OpenExternalEditor;
+                            act.scenarioId = activeWsProj->id;
+                            act.relFilePath = curFile;
+                            act.editorLine = std::max(1, editorCursorLine_);
+                            queueAction(std::move(act));
+                        }
+                    }
+                }
+
+                // Precompute line starts AND active find matches BEFORE drawing inline bars & editor
+                std::vector<std::size_t> lineStarts;
+                lineStarts.reserve(128u);
+                lineStarts.push_back(0u);
+                for (std::size_t bi = 0; bi < editorBuffer_.size(); ++bi) {
+                    if (editorBuffer_[bi] == '\n') lineStarts.push_back(bi + 1u);
+                }
+
+                std::vector<std::pair<std::size_t, std::size_t>> findMatches;
+                const std::string findNeedleRaw = editorFindBuf_;
+                if (editorFindOpen_ && !findNeedleRaw.empty()) {
+                    const std::string hayCmp = editorFindCaseSensitive_ ? editorBuffer_ : toLowerAscii(editorBuffer_);
+                    const std::string ndlCmp = editorFindCaseSensitive_ ? findNeedleRaw : toLowerAscii(findNeedleRaw);
+                    std::size_t pos = 0;
+                    while ((pos = hayCmp.find(ndlCmp, pos)) != std::string::npos && findMatches.size() < 2000u) {
+                        findMatches.emplace_back(pos, pos + ndlCmp.size());
+                        pos += std::max<std::size_t>(1u, ndlCmp.size());
+                    }
+                    if (!findMatches.empty()) {
+                        editorActiveMatchIdx_ = ((editorActiveMatchIdx_ % static_cast<int>(findMatches.size())) +
+                                                 static_cast<int>(findMatches.size())) % static_cast<int>(findMatches.size());
+                    } else {
+                        editorActiveMatchIdx_ = 0;
+                    }
+                }
+
+                int requestScrollToLine = -1;
+                auto jumpToByteOffset = [&](std::size_t bytePos, std::size_t selEndByte) {
+                    editorPendingJumpByte_ = static_cast<int>(bytePos);
+                    editorPendingJumpSelEnd_ = static_cast<int>(selEndByte);
+                    // Compute 0-based line index
+                    auto it = std::upper_bound(lineStarts.begin(), lineStarts.end(), bytePos);
+                    const int lnIdx = (it == lineStarts.begin()) ? 0 : static_cast<int>(std::distance(lineStarts.begin(), it) - 1);
+                    requestScrollToLine = lnIdx;
+                };
+
+                // Optional Inline Find & Replace Bar + Optional Go-to-Line Bar
+                float extraTopY = toolY + toolH + 1.0f;
+                if (editorFindOpen_) {
+                    const float rowH = std::round(30.0f * s);
+                    const float barH = editorReplaceOpen_ ? (rowH * 2.0f + 4.0f * s) : rowH;
+                    dl->AddRectFilled(ImVec2(edX + 1.0f, extraTopY), ImVec2(actW + leftDockW, extraTopY + barH), colour(16, 23, 36, 255));
+                    dl->AddLine(ImVec2(edX + 1.0f, extraTopY + barH), ImVec2(actW + leftDockW, extraTopY + barH), colDivider, 1.0f);
+
+                    const float iy = extraTopY + 3.0f * s;
+                    const float ih = rowH - 6.0f * s;
+                    float fx = edX + 8.0f * s;
+
+                    // Toggle replace arrow (crisp vector triangle - avoids unmapped Unicode glyphs)
+                    const float togW = std::round(20.0f * s);
+                    ImGui::SetCursorScreenPos(ImVec2(fx, iy));
+                    if (ImGui::InvisibleButton("##p2_find_repltog", ImVec2(togW, ih))) {
+                        editorReplaceOpen_ = !editorReplaceOpen_;
+                    }
+                    const bool togHov = ImGui::IsItemHovered();
+                    const ImU32 togCol = togHov ? colTextPri : colTextSec;
+                    const float tCx = fx + togW * 0.5f;
+                    const float tCy = iy + ih * 0.5f;
+                    if (editorReplaceOpen_) {
+                        const float tr = 3.6f * s;
+                        dl->AddTriangleFilled(ImVec2(tCx - tr, tCy - tr * 0.55f),
+                                              ImVec2(tCx + tr, tCy - tr * 0.55f),
+                                              ImVec2(tCx,      tCy + tr * 0.75f), togCol);
+                    } else {
+                        drawPlayTriangle(dl, tCx - 2.6f * s, tCy, 5.8f * s, 7.2f * s, togCol);
+                    }
+                    fx += togW + 3.0f * s;
+
+                    const float rightCtrlsW = std::round(166.0f * s);
+                    const float inpW = std::max(70.0f * s, (actW + leftDockW - 8.0f * s - rightCtrlsW) - fx);
+                    ImGui::SetCursorScreenPos(ImVec2(fx, iy));
+                    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.5f * s);
+                    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7.0f * s, std::max(2.0f, (ih - microH) * 0.5f)));
+                    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+                    ImGui::PushStyleColor(ImGuiCol_FrameBg, bgBaseV4);
+                    ImGui::PushStyleColor(ImGuiCol_Border, tint(44.0f / 255.0f, 64.0f / 255.0f, 94.0f / 255.0f, 1.0f));
+                    if (editorFindFocus_) {
+                        ImGui::SetKeyboardFocusHere();
+                        editorFindFocus_ = false;
+                    }
+                    ImGui::SetNextItemWidth(inpW);
+                    const bool enterFind = ImGui::InputTextWithHint("##p2_find_in", "查找文本...",
+                                                                    editorFindBuf_, sizeof(editorFindBuf_),
+                                                                    ImGuiInputTextFlags_EnterReturnsTrue);
+                    ImGui::PopStyleColor(2);
+                    ImGui::PopStyleVar(3);
+                    fx += inpW + 5.0f * s;
+
+                    if (enterFind && !findMatches.empty()) {
+                        editorActiveMatchIdx_ = io.KeyShift
+                            ? ((editorActiveMatchIdx_ - 1 + static_cast<int>(findMatches.size())) % static_cast<int>(findMatches.size()))
+                            : ((editorActiveMatchIdx_ + 1) % static_cast<int>(findMatches.size()));
+                        const auto& m = findMatches[static_cast<std::size_t>(editorActiveMatchIdx_)];
+                        jumpToByteOffset(m.first, m.second);
+                    }
+
+                    // Match counter
+                    char mCntBuf[28];
+                    if (findNeedleRaw.empty()) std::snprintf(mCntBuf, sizeof mCntBuf, "0/0");
+                    else if (findMatches.empty()) std::snprintf(mCntBuf, sizeof mCntBuf, "无匹配");
+                    else std::snprintf(mCntBuf, sizeof mCntBuf, "%d/%zu", editorActiveMatchIdx_ + 1, findMatches.size());
+                    const float cntW = std::round(50.0f * s);
+                    drawTierText(dl, FontTier::Micro, s, ImVec2(fx + 2.0f * s, iy + (ih - microH) * 0.5f),
+                                 findMatches.empty() && !findNeedleRaw.empty() ? colRose : colTextSec, mCntBuf);
+                    fx += cntW + 2.0f * s;
+
+                    // [Aa] case sensitivity
+                    const float smallW = std::round(24.0f * s);
+                    auto drawFindBtn = [&](const char* id, float bx, float bw, const char* lbl, bool on, const char* tip) -> bool {
+                        ImGui::SetCursorScreenPos(ImVec2(bx, iy));
+                        const bool c = ImGui::InvisibleButton(id, ImVec2(bw, ih));
+                        const bool h = ImGui::IsItemHovered();
+                        dl->AddRectFilled(ImVec2(bx, iy), ImVec2(bx + bw, iy + ih),
+                                          on ? colPillActBg : (h ? colChipHover : colChipBg), 4.0f * s);
+                        dl->AddRect(ImVec2(bx, iy), ImVec2(bx + bw, iy + ih),
+                                    on ? colPillActBdr : colChipBdr, 4.0f * s, 1.0f, ImDrawFlags_None);
+                        const ImVec2 ls = calcTierText(FontTier::Micro, s, lbl);
+                        drawTierText(dl, FontTier::Micro, s, ImVec2(bx + (bw - ls.x) * 0.5f, iy + (ih - ls.y) * 0.5f),
+                                     on ? colPillActTxt : (h ? colTextPri : colTextChip), lbl);
+                        if (h && tip) ImGui::SetTooltip("%s", tip);
+                        return c;
+                    };
+                    if (drawFindBtn("##p2_find_aa", fx, smallW, "Aa", editorFindCaseSensitive_, "区分大小写")) {
+                        editorFindCaseSensitive_ = !editorFindCaseSensitive_;
+                    }
+                    fx += smallW + 3.0f * s;
+                    if (drawFindBtn("##p2_find_prev", fx, smallW, "↑", false, "上一个匹配") && !findMatches.empty()) {
+                        editorActiveMatchIdx_ = (editorActiveMatchIdx_ - 1 + static_cast<int>(findMatches.size())) % static_cast<int>(findMatches.size());
+                        const auto& m = findMatches[static_cast<std::size_t>(editorActiveMatchIdx_)];
+                        jumpToByteOffset(m.first, m.second);
+                    }
+                    fx += smallW + 3.0f * s;
+                    if (drawFindBtn("##p2_find_next", fx, smallW, "↓", false, "下一个匹配") && !findMatches.empty()) {
+                        editorActiveMatchIdx_ = (editorActiveMatchIdx_ + 1) % static_cast<int>(findMatches.size());
+                        const auto& m = findMatches[static_cast<std::size_t>(editorActiveMatchIdx_)];
+                        jumpToByteOffset(m.first, m.second);
+                    }
+                    fx += smallW + 3.0f * s;
+                    if (drawFindBtn("##p2_find_cls", fx, smallW, "×", false, "关闭查找 (Esc)") ||
+                        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+                        editorFindOpen_ = false;
+                        editorReplaceOpen_ = false;
+                    }
+
+                    // Second row: Replace input + [替换] + [全部]
+                    if (editorReplaceOpen_) {
+                        const float ry = extraTopY + rowH + 2.0f * s;
+                        const float rx0 = edX + 8.0f * s + togW + 3.0f * s;
+                        ImGui::SetCursorScreenPos(ImVec2(rx0, ry));
+                        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.5f * s);
+                        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7.0f * s, std::max(2.0f, (ih - microH) * 0.5f)));
+                        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+                        ImGui::PushStyleColor(ImGuiCol_FrameBg, bgBaseV4);
+                        ImGui::PushStyleColor(ImGuiCol_Border, tint(44.0f / 255.0f, 64.0f / 255.0f, 94.0f / 255.0f, 1.0f));
+                        ImGui::SetNextItemWidth(inpW);
+                        ImGui::InputTextWithHint("##p2_repl_in", "替换为...", editorReplaceBuf_, sizeof(editorReplaceBuf_));
+                        ImGui::PopStyleColor(2);
+                        ImGui::PopStyleVar(3);
+
+                        float rbx = rx0 + inpW + 5.0f * s;
+                        const float r1W = std::round(48.0f * s);
+                        const float r2W = std::round(48.0f * s);
+                        ImGui::SetCursorScreenPos(ImVec2(rbx, ry));
+                        const bool replOne = ImGui::InvisibleButton("##p2_repl_one", ImVec2(r1W, ih));
+                        const bool r1h = ImGui::IsItemHovered();
+                        dl->AddRectFilled(ImVec2(rbx, ry), ImVec2(rbx + r1W, ry + ih), r1h ? colChipHover : colChipBg, 4.0f * s);
+                        dl->AddRect(ImVec2(rbx, ry), ImVec2(rbx + r1W, ry + ih), colChipBdr, 4.0f * s, 1.0f, ImDrawFlags_None);
+                        const ImVec2 r1s = calcTierText(FontTier::Micro, s, "替换");
+                        drawTierText(dl, FontTier::Micro, s, ImVec2(rbx + (r1W - r1s.x) * 0.5f, ry + (ih - r1s.y) * 0.5f), colTextChip, "替换");
+                        if (replOne && !findMatches.empty()) {
+                            const auto& m = findMatches[static_cast<std::size_t>(editorActiveMatchIdx_)];
+                            const std::string rep = editorReplaceBuf_;
+                            editorBuffer_.replace(m.first, m.second - m.first, rep);
+                            editorDirty_ = (editorBuffer_ != loadedEditorCode_);
+                            jumpToByteOffset(m.first, m.first + rep.size());
+                        }
+                        rbx += r1W + 4.0f * s;
+                        ImGui::SetCursorScreenPos(ImVec2(rbx, ry));
+                        const bool replAll = ImGui::InvisibleButton("##p2_repl_all", ImVec2(r2W, ih));
+                        const bool r2h = ImGui::IsItemHovered();
+                        dl->AddRectFilled(ImVec2(rbx, ry), ImVec2(rbx + r2W, ry + ih), r2h ? colPillActHov : colPillActBg, 4.0f * s);
+                        dl->AddRect(ImVec2(rbx, ry), ImVec2(rbx + r2W, ry + ih), colPillActBdr, 4.0f * s, 1.0f, ImDrawFlags_None);
+                        const ImVec2 r2s = calcTierText(FontTier::Micro, s, "全部");
+                        drawTierText(dl, FontTier::Micro, s, ImVec2(rbx + (r2W - r2s.x) * 0.5f, ry + (ih - r2s.y) * 0.5f), colPillActTxt, "全部");
+                        if (replAll && !findMatches.empty()) {
+                            const std::string rep = editorReplaceBuf_;
+                            for (int mi = static_cast<int>(findMatches.size()) - 1; mi >= 0; --mi) {
+                                const auto& m = findMatches[static_cast<std::size_t>(mi)];
+                                editorBuffer_.replace(m.first, m.second - m.first, rep);
+                            }
+                            editorDirty_ = (editorBuffer_ != loadedEditorCode_);
+                        }
+                    }
+                    extraTopY += barH + 1.0f;
+                }
+                if (editorGotoOpen_) {
+                    const float gH = std::round(30.0f * s);
+                    dl->AddRectFilled(ImVec2(edX + 1.0f, extraTopY), ImVec2(actW + leftDockW, extraTopY + gH), colour(16, 23, 36, 255));
+                    dl->AddLine(ImVec2(edX + 1.0f, extraTopY + gH), ImVec2(actW + leftDockW, extraTopY + gH), colDivider, 1.0f);
+                    const float iy = extraTopY + 3.0f * s;
+                    const float ih = gH - 6.0f * s;
+                    drawTierText(dl, FontTier::Micro, s, ImVec2(edX + 10.0f * s, iy + (ih - microH) * 0.5f), colTextSec, "跳转行号:");
+                    const float gx = edX + 74.0f * s;
+                    ImGui::SetCursorScreenPos(ImVec2(gx, iy));
+                    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.5f * s);
+                    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7.0f * s, std::max(2.0f, (ih - microH) * 0.5f)));
+                    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+                    ImGui::PushStyleColor(ImGuiCol_FrameBg, bgBaseV4);
+                    ImGui::PushStyleColor(ImGuiCol_Border, tint(44.0f / 255.0f, 64.0f / 255.0f, 94.0f / 255.0f, 1.0f));
+                    if (editorGotoFocus_) {
+                        ImGui::SetKeyboardFocusHere();
+                        editorGotoFocus_ = false;
+                    }
+                    ImGui::SetNextItemWidth(std::round(96.0f * s));
+                    const bool enterGoto = ImGui::InputTextWithHint("##p2_goto_in", "1..N",
+                                                                    editorGotoBuf_, sizeof(editorGotoBuf_),
+                                                                    ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_EnterReturnsTrue);
+                    ImGui::PopStyleColor(2);
+                    ImGui::PopStyleVar(3);
+                    if (enterGoto && editorGotoBuf_[0] != '\0') {
+                        const int targetLn = std::clamp(std::atoi(editorGotoBuf_), 1, std::max(1, static_cast<int>(lineStarts.size())));
+                        const std::size_t bOff = lineStarts[static_cast<std::size_t>(targetLn - 1)];
+                        jumpToByteOffset(bOff, bOff);
+                        editorGotoOpen_ = false;
+                    }
+                    extraTopY += gH + 1.0f;
+                }
+
+                // Code Editor Body with synced line-number gutter, One-Dark-Pro syntax highlighting, indent guides & match highlights
+                const float statusH = std::round(24.0f * s);
                 const float conH = (consoleExpanded_ && !consoleOutput_.empty()) ? std::round(96.0f * s) : 0.0f;
-                const float codeTopY = topBarH + hdrH + 1.0f;
+                const float codeTopY = extraTopY;
                 const float codeH = std::max(80.0f * s, disp.y - codeTopY - statusH - conH);
-                const float gutterW = std::round(44.0f * s);
+                const float gutterW = std::round(46.0f * s);
                 const float inputW = std::max(60.0f, edW - gutterW - 1.0f);
 
                 const ImVec2 edLo(edX + 1.0f, codeTopY);
@@ -5347,22 +6147,16 @@ void ScenarioHubGui::recordPlan2Shell() const {
 
                 const float codePadX = std::round(10.0f * s);
                 const float codePadY = std::round(8.0f * s);
-                const float codeLineH = ImGui::GetTextLineHeight();
                 float edScrollY = 0.0f;
-
-                // Precompute line start byte offsets once for both syntax rendering and synced gutter.
-                std::vector<std::size_t> lineStarts;
-                lineStarts.reserve(128u);
-                lineStarts.push_back(0u);
-                for (std::size_t bi = 0; bi < editorBuffer_.size(); ++bi) {
-                    if (editorBuffer_[bi] == '\n') lineStarts.push_back(bi + 1u);
-                }
+                float effectiveCodeLineH = ImGui::GetTextLineHeight() * editorFontScale_;
 
                 ImGui::SetCursorScreenPos(ImVec2(edLo.x + gutterW + 1.0f, edLo.y));
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
                 if (ImGui::BeginChild("##p2_code_host", ImVec2(inputW, codeH), false,
                                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+                    ImGui::SetWindowFontScale(editorFontScale_);
+                    effectiveCodeLineH = ImGui::GetTextLineHeight();
                     ImDrawList* hostDl = ImGui::GetWindowDrawList();
                     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(codePadX, codePadY));
                     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
@@ -5370,16 +6164,19 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
                     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
                     ImGui::PushStyleColor(ImGuiCol_TextSelectedBg,
-                                          tint(56.0f / 255.0f, 189.0f / 255.0f, 248.0f / 255.0f, 70.0f / 255.0f));
+                                          tint(56.0f / 255.0f, 189.0f / 255.0f, 248.0f / 255.0f, 75.0f / 255.0f));
                     ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, bgBaseV4);
-                    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, tint(31.0f / 255.0f, 45.0f / 255.0f, 66.0f / 255.0f, 1.0f));
-                    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, tint(45.0f / 255.0f, 66.0f / 255.0f, 96.0f / 255.0f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, tint(34.0f / 255.0f, 48.0f / 255.0f, 72.0f / 255.0f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, tint(48.0f / 255.0f, 70.0f / 255.0f, 104.0f / 255.0f, 1.0f));
                     ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive, tint(56.0f / 255.0f, 189.0f / 255.0f, 248.0f / 255.0f, 1.0f));
 
                     if (editorBuffer_.capacity() < 512u) editorBuffer_.reserve(512u);
-                    CodeEditorCallbackCtx cbCtx{&editorBuffer_, &editorCursorLine_, &editorCursorCol_, &editorCursorBytePos_};
+                    CodeEditorCallbackCtx cbCtx{
+                        &editorBuffer_, &editorCursorLine_, &editorCursorCol_, &editorCursorBytePos_,
+                        &editorPendingJumpByte_, &editorPendingJumpSelEnd_, true};
                     const ImGuiInputTextFlags edFlags = ImGuiInputTextFlags_AllowTabInput |
                                                         ImGuiInputTextFlags_CallbackResize |
+                                                        ImGuiInputTextFlags_CallbackCharFilter |
                                                         ImGuiInputTextFlags_CallbackAlways;
                     if (ImGui::InputTextMultiline("##p2_code_multiline",
                                                   editorBuffer_.data(),
@@ -5390,7 +6187,6 @@ void ScenarioHubGui::recordPlan2Shell() const {
                                                   &cbCtx)) {
                         editorDirty_ = (editorBuffer_ != loadedEditorCode_);
                         externalSyncFlag_ = false;
-                        // Refresh line starts immediately after edit so syntax overlay matches this frame's edit!
                         lineStarts.clear();
                         lineStarts.push_back(0u);
                         for (std::size_t bi = 0; bi < editorBuffer_.size(); ++bi) {
@@ -5405,6 +6201,10 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     ImGuiWindow* innerChild = (hostWin && !hostWin->DC.ChildWindows.empty())
                                                   ? hostWin->DC.ChildWindows.back()
                                                   : nullptr;
+                    if (innerChild && requestScrollToLine >= 0) {
+                        const float targetY = std::max(0.0f, static_cast<float>(requestScrollToLine) * effectiveCodeLineH - codeH * 0.35f);
+                        innerChild->Scroll.y = targetY;
+                    }
                     float edScrollX = 0.0f;
                     if (innerChild) {
                         edScrollY = innerChild->Scroll.y;
@@ -5423,35 +6223,34 @@ void ScenarioHubGui::recordPlan2Shell() const {
                                             : edHi.y;
                     const ImVec2 codeViewHi(clipR, clipB);
 
-                    // Active-line highlight strip (#121a29) drawn on hostDl strictly BEHIND innerChild's selection & text!
+                    // Active-line highlight strip drawn strictly BEHIND selection & text
                     const int curLineIdx = std::clamp(editorCursorLine_ - 1, 0, std::max(0, static_cast<int>(lineStarts.size()) - 1));
-                    const float curLineY = edLo.y + codePadY + static_cast<float>(curLineIdx) * codeLineH - edScrollY;
-                    if (curLineY + codeLineH >= codeViewLo.y && curLineY <= codeViewHi.y) {
+                    const float curLineY = edLo.y + codePadY + static_cast<float>(curLineIdx) * effectiveCodeLineH - edScrollY;
+                    if (curLineY + effectiveCodeLineH >= codeViewLo.y && curLineY <= codeViewHi.y) {
                         hostDl->PushClipRect(codeViewLo, codeViewHi, true);
                         hostDl->AddRectFilled(ImVec2(codeViewLo.x, curLineY),
-                                              ImVec2(codeViewHi.x, curLineY + codeLineH),
-                                              colActiveLnBg);
+                                              ImVec2(codeViewHi.x, curLineY + effectiveCodeLineH),
+                                              colour(20, 30, 46, 255));
                         hostDl->PopClipRect();
                     }
 
-                    // Visible-lines-only syntax-highlighted text & blinking #38bdf8 caret on innerChild->DrawList
-                    // (strictly ON TOP of selection highlight and clipped inside InnerClipRect so scrollbars stay clear!)
                     ImDrawList* synDl = (innerChild && innerChild->DrawList && innerChild->WasActive)
                                             ? innerChild->DrawList
                                             : hostDl;
                     ImFont* cFont = ImGui::GetFont();
                     const float cPx = ImGui::GetFontSize();
+                    const float fourSpaceW = cFont->CalcTextSizeA(cPx, FLT_MAX, 0.0f, "    ").x;
                     const int numLinesNow = static_cast<int>(lineStarts.size());
-                    const int firstVis = std::max(0, static_cast<int>(std::floor((edScrollY - codePadY) / std::max(1.0f, codeLineH))));
+                    const int firstVis = std::max(0, static_cast<int>(std::floor((edScrollY - codePadY) / std::max(1.0f, effectiveCodeLineH))));
                     const int lastVis = std::min(numLinesNow - 1,
-                                                 static_cast<int>(std::ceil((edScrollY + codeH) / std::max(1.0f, codeLineH))) + 1);
+                                                 static_cast<int>(std::ceil((edScrollY + codeH) / std::max(1.0f, effectiveCodeLineH))) + 1);
                     const CodeSyntaxLang synLang = detectCodeSyntaxLang(curFile);
                     char inTriple = (synLang == CodeSyntaxLang::Python && firstVis > 0 && firstVis < numLinesNow)
                                         ? scanPythonTripleQuoteStateUpTo(editorBuffer_, lineStarts[static_cast<std::size_t>(firstVis)])
                                         : 0;
 
                     std::vector<CodeTokenSpan> spans;
-                    spans.reserve(24u);
+                    spans.reserve(32u);
                     const char* bufPtr = editorBuffer_.data();
 
                     synDl->PushClipRect(codeViewLo, codeViewHi, false);
@@ -5463,9 +6262,49 @@ void ScenarioHubGui::recordPlan2Shell() const {
                         if (lEnd > lStart && editorBuffer_[lEnd - 1u] == '\r') --lEnd;
                         if (lEnd <= lStart) continue;
 
-                        tokenizeCodeLine(editorBuffer_, lStart, lEnd, synLang, inTriple, spans);
-                        const float ly = edLo.y + codePadY + static_cast<float>(ln) * codeLineH - edScrollY;
+                        const float ly = edLo.y + codePadY + static_cast<float>(ln) * effectiveCodeLineH - edScrollY;
                         const float lineOriginX = codeViewLo.x + codePadX - edScrollX;
+
+                        // Subtle 4-space vertical indent guide lines
+                        if (fourSpaceW > 4.0f) {
+                            int leadSpaces = 0;
+                            while (lStart + static_cast<std::size_t>(leadSpaces) < lEnd &&
+                                   editorBuffer_[lStart + static_cast<std::size_t>(leadSpaces)] == ' ') {
+                                ++leadSpaces;
+                            }
+                            const int guideLevels = leadSpaces / 4;
+                            for (int gl = 1; gl <= guideLevels && gl <= 12; ++gl) {
+                                const float gx = std::round(lineOriginX + static_cast<float>(gl) * fourSpaceW);
+                                if (gx >= codeViewLo.x && gx <= codeViewHi.x) {
+                                    synDl->AddLine(ImVec2(gx, ly), ImVec2(gx, ly + effectiveCodeLineH),
+                                                   colour(42, 56, 78, 125), 1.0f);
+                                }
+                            }
+                        }
+
+                        // Highlight all Find matches intersecting this visible line
+                        if (!findMatches.empty()) {
+                            for (std::size_t mi = 0; mi < findMatches.size(); ++mi) {
+                                const auto& m = findMatches[mi];
+                                if (m.second <= lStart) continue;
+                                if (m.first >= lEnd) break;
+                                const std::size_t m0 = std::max(m.first, lStart);
+                                const std::size_t m1 = std::min(m.second, lEnd);
+                                const float mx0 = lineOriginX + (m0 > lStart
+                                    ? cFont->CalcTextSizeA(cPx, FLT_MAX, 0.0f, bufPtr + lStart, bufPtr + m0).x : 0.0f);
+                                const float mx1 = lineOriginX +
+                                    cFont->CalcTextSizeA(cPx, FLT_MAX, 0.0f, bufPtr + lStart, bufPtr + m1).x;
+                                const bool isActMatch = (static_cast<int>(mi) == editorActiveMatchIdx_);
+                                synDl->AddRectFilled(ImVec2(mx0, ly + 1.0f), ImVec2(mx1, ly + effectiveCodeLineH - 1.0f),
+                                                     isActMatch ? colour(217, 119, 6, 145) : colour(251, 191, 36, 58), 2.5f);
+                                if (isActMatch) {
+                                    synDl->AddRect(ImVec2(mx0, ly + 1.0f), ImVec2(mx1, ly + effectiveCodeLineH - 1.0f),
+                                                   colour(251, 191, 36, 235), 2.5f, 1.0f, ImDrawFlags_None);
+                                }
+                            }
+                        }
+
+                        tokenizeCodeLine(editorBuffer_, lStart, lEnd, synLang, inTriple, spans);
                         const bool usePrefixMeasure = ((lEnd - lStart) <= 512u);
                         float runningX = lineOriginX;
 
@@ -5491,7 +6330,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                         }
                     }
 
-                    // Crisp blinking 1.8px #38bdf8 caret at exact UTF-8 byte offset when focused!
+                    // Crisp blinking #38bdf8 caret at exact UTF-8 byte offset when focused
                     if (codeFocused && !lineStarts.empty()) {
                         const bool blinkOn = (!inputState) || (inputState->CursorAnim <= 0.0f) ||
                                              (std::fmod(inputState->CursorAnim, 1.20f) < 0.65f);
@@ -5509,10 +6348,10 @@ void ScenarioHubGui::recordPlan2Shell() const {
                                                                                bufPtr + lStart, bufPtr + caretByte).x
                                                         : 0.0f;
                             const float caretX = std::round(codeViewLo.x + codePadX - edScrollX + caretOffX);
-                            const float caretY = edLo.y + codePadY + static_cast<float>(cLn) * codeLineH - edScrollY;
+                            const float caretY = edLo.y + codePadY + static_cast<float>(cLn) * effectiveCodeLineH - edScrollY;
                             const float caretW = std::max(1.8f, 1.8f * std::min(s, 1.35f));
                             synDl->AddRectFilled(ImVec2(caretX, caretY + 1.0f),
-                                                 ImVec2(caretX + caretW, caretY + codeLineH - 1.0f),
+                                                 ImVec2(caretX + caretW, caretY + effectiveCodeLineH - 1.0f),
                                                  colAccentSky);
                         }
                     }
@@ -5525,24 +6364,26 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 ImGui::PopStyleColor(1);
                 ImGui::PopStyleVar(1);
 
-                // Pixel-synced line-number gutter
+                // Pixel-synced line-number gutter with active-line sky accent tick
                 const int finalTotalLines = std::max(1, static_cast<int>(lineStarts.size()));
                 {
                     ImFont* gFont = ImGui::GetFont();
-                    const float gPx = ImGui::GetFontSize();
+                    const float gPx = ImGui::GetFontSize() * editorFontScale_;
                     dl->PushClipRect(edLo, ImVec2(edLo.x + gutterW - 1.0f, edHi.y), true);
-                    const int firstVis = std::max(0, static_cast<int>(std::floor((edScrollY - codePadY) / std::max(1.0f, codeLineH))));
+                    const int firstVis = std::max(0, static_cast<int>(std::floor((edScrollY - codePadY) / std::max(1.0f, effectiveCodeLineH))));
                     const int lastVis = std::min(finalTotalLines - 1,
-                                                 static_cast<int>(std::ceil((edScrollY + codeH) / std::max(1.0f, codeLineH))) + 1);
+                                                 static_cast<int>(std::ceil((edScrollY + codeH) / std::max(1.0f, effectiveCodeLineH))) + 1);
                     for (int ln = firstVis; ln <= lastVis; ++ln) {
-                        const float ly = edLo.y + codePadY + static_cast<float>(ln) * codeLineH - edScrollY;
+                        const float ly = edLo.y + codePadY + static_cast<float>(ln) * effectiveCodeLineH - edScrollY;
                         char numBuf[16];
                         std::snprintf(numBuf, sizeof numBuf, "%d", ln + 1);
                         const ImVec2 nSz = gFont->CalcTextSizeA(gPx, FLT_MAX, 0.0f, numBuf);
                         const bool isCurLn = (ln + 1 == editorCursorLine_);
                         if (isCurLn) {
-                            dl->AddRectFilled(ImVec2(edLo.x, ly), ImVec2(edLo.x + gutterW - 1.0f, ly + codeLineH),
-                                              colActiveLnBg);
+                            dl->AddRectFilled(ImVec2(edLo.x, ly), ImVec2(edLo.x + gutterW - 1.0f, ly + effectiveCodeLineH),
+                                              colour(20, 30, 46, 255));
+                            dl->AddRectFilled(ImVec2(edLo.x, ly + 1.0f), ImVec2(edLo.x + 2.5f * s, ly + effectiveCodeLineH - 1.0f),
+                                              colAccentSky);
                         }
                         dl->AddText(gFont, gPx, ImVec2(edLo.x + gutterW - 9.0f * s - nSz.x, ly),
                                     isCurLn ? colAccentSky : colTextMut, numBuf);
@@ -5551,12 +6392,11 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 }
                 if (pushedCode) ImGui::PopFont();
 
-                // Sleek 22px studio status bar (activeFile · 行 L, 列 C · UTF-8)
+                // Sleek 24px studio status bar (activeFile · 行 L, 列 C · 空格:4 · UTF-8 + hoverable syntax diagnostic)
                 const float stY = edHi.y;
                 dl->AddRectFilled(ImVec2(edX + 1.0f, stY), ImVec2(actW + leftDockW, stY + statusH), colSubHdrBg);
                 dl->AddLine(ImVec2(edX + 1.0f, stY), ImVec2(actW + leftDockW, stY), colDivider, 1.0f);
 
-                // Optional console toggle & syntax pill on right of status strip
                 float stRightX = actW + leftDockW - 10.0f * s;
                 if (!consoleOutput_.empty()) {
                     const char* conLbl = consoleExpanded_ ? "控制台 ▼" : "控制台 ▲";
@@ -5575,10 +6415,15 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 if (isPyFile) {
                     std::string synMsg;
                     const bool synOk = quickCheckPythonSyntax(editorBuffer_, synMsg);
-                    const char* synLbl = synOk ? "语法通过" : "语法错误";
+                    const char* synLbl = synOk ? "● 语法通过" : "● 语法错误";
                     const ImVec2 sSz = calcTierText(FontTier::Micro, s, synLbl);
                     if (stRightX - sSz.x > edX + 140.0f * s) {
                         stRightX -= sSz.x;
+                        ImGui::SetCursorScreenPos(ImVec2(stRightX, stY + 1.0f));
+                        ImGui::InvisibleButton("##p2_syn_pill", ImVec2(sSz.x, statusH - 2.0f));
+                        if (ImGui::IsItemHovered() && !synMsg.empty()) {
+                            ImGui::SetTooltip("%s", synMsg.c_str());
+                        }
                         drawTierText(dl, FontTier::Micro, s, ImVec2(stRightX, stY + (statusH - microH) * 0.5f),
                                      synOk ? colEmerald : colRose, synLbl);
                         stRightX -= 10.0f * s;
@@ -5586,7 +6431,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 }
 
                 char stBuf[160];
-                std::snprintf(stBuf, sizeof stBuf, "%s · 行 %d, 列 %d · UTF-8",
+                std::snprintf(stBuf, sizeof stBuf, "%s · 行 %d, 列 %d · 空格:4 · UTF-8",
                               curFile.c_str(), editorCursorLine_, editorCursorCol_);
                 const float stLeftMaxW = std::max(40.0f * s, stRightX - (edX + 10.0f * s));
                 drawTierText(dl, FontTier::Micro, s, ImVec2(edX + 10.0f * s, stY + (statusH - microH) * 0.5f),
@@ -7078,13 +7923,177 @@ void ScenarioHubGui::recordPlan2Shell() const {
             ImGui::PopStyleColor(2);
             ImGui::PopStyleVar(3);
         }
+        // --- 3F. Scene Initialization Loading Curtain (strictly covers center 3-D viewport until entities/clouds/camera settle) ---
+        if ((sceneLoading_.active || sceneLoading_.fadingOut) && sceneLoading_.alpha > 0.01f &&
+            vpRight > vpLeft + 80.0f && vpBottom > vpTop + 80.0f) {
+            const float curA = std::clamp(sceneLoading_.alpha, 0.0f, 1.0f);
+            const int bgA = static_cast<int>(std::lround(255.0f * curA));
+            const float cW = vpRight - vpLeft;
+            const float cH = vpBottom - vpTop;
+
+            ImGui::SetNextWindowPos(ImVec2(vpLeft, vpTop), ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(cW, cH), ImGuiCond_Always);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+
+            const ImGuiWindowFlags curtainFlags = dockWinFlags | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                (sceneLoading_.fadingOut ? ImGuiWindowFlags_NoInputs : ImGuiWindowFlags_None);
+            if (ImGui::Begin("##plan2_scene_loading_curtain", nullptr, curtainFlags)) {
+                ImDrawList* cdl = ImGui::GetWindowDrawList();
+                const ImVec2 p0(vpLeft, vpTop);
+                const ImVec2 p1(vpRight, vpBottom);
+
+                // Solid obsidian base + subtle dimmed scenario cover backdrop so zero half-initialized 3-D flashes through
+                cdl->AddRectFilled(p0, p1, colour(8, 12, 20, bgA));
+                const std::uintptr_t bgTex = resolveScenarioThumbnail(sceneLoading_.scenarioId);
+                if (bgTex != 0u) {
+                    const int imgA = static_cast<int>(std::lround(44.0f * curA));
+                    cdl->AddImage(static_cast<ImTextureID>(bgTex), p0, p1,
+                                  ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), IM_COL32(255, 255, 255, imgA));
+                }
+                cdl->AddRectFilledMultiColor(p0, p1,
+                                             colour(7, 11, 19, static_cast<int>(std::lround(220.0f * curA))),
+                                             colour(7, 11, 19, static_cast<int>(std::lround(215.0f * curA))),
+                                             colour(5, 8, 15, static_cast<int>(std::lround(244.0f * curA))),
+                                             colour(5, 8, 15, static_cast<int>(std::lround(244.0f * curA))));
+
+                // Centered aerospace loading glass card
+                const float cardW = std::round(std::min(460.0f * s, cW - 36.0f * s));
+                const float cardH = std::round(std::min(226.0f * s, cH - 36.0f * s));
+                const ImVec2 cl(std::round(vpLeft + (cW - cardW) * 0.5f), std::round(vpTop + (cH - cardH) * 0.5f));
+                const ImVec2 ch(cl.x + cardW, cl.y + cardH);
+                const float rad = 12.0f * s;
+
+                cdl->AddRectFilled(cl, ch, colour(14, 21, 34, static_cast<int>(std::lround(245.0f * curA))), rad);
+                cdl->AddRect(cl, ch, colour(48, 76, 114, static_cast<int>(std::lround(215.0f * curA))), rad, 1.2f, ImDrawFlags_None);
+                cdl->AddLine(ImVec2(cl.x + rad, cl.y + 1.0f), ImVec2(ch.x - rad, cl.y + 1.0f),
+                             colour(125, 211, 252, static_cast<int>(std::lround(90.0f * curA))), 1.2f);
+
+                // Animated radar spinner on upper-left of card
+                const float nowT = static_cast<float>(ImGui::GetTime());
+                const float spR = 16.0f * s;
+                const ImVec2 spC(cl.x + 34.0f * s, cl.y + 40.0f * s);
+                cdl->AddCircleFilled(spC, spR, colour(10, 24, 42, static_cast<int>(std::lround(240.0f * curA))), 24);
+                cdl->AddCircle(spC, spR, colour(42, 92, 142, static_cast<int>(std::lround(210.0f * curA))), 24, 1.5f * s);
+                cdl->PathClear();
+                const float a0 = std::fmod(nowT * 3.8f, 6.2831853f);
+                cdl->PathArcTo(spC, spR - 2.0f * s, a0, a0 + 1.85f, 18);
+                cdl->PathStroke(colour(56, 189, 248, bgA), ImDrawFlags_None, 2.4f * s);
+                cdl->AddCircleFilled(spC, 3.0f * s, colour(52, 211, 153, bgA), 10);
+
+                // Mode badge + Title
+                const char* modeTag = sceneLoading_.isRestart ? "重启推演"
+                                    : (sceneLoading_.isReplay ? "加载回放" : "场景初始化");
+                const float tx = cl.x + 62.0f * s;
+                const float titleMaxW = std::max(80.0f, ch.x - 24.0f * s - tx);
+                const std::string dispTitle = sceneLoading_.scenarioTitle.empty() ? sceneLoading_.scenarioId : sceneLoading_.scenarioTitle;
+                drawTierText(cdl, FontTier::Micro, s, ImVec2(tx, cl.y + 20.0f * s),
+                             colour(56, 189, 248, bgA), modeTag);
+                drawTierText(cdl, FontTier::Header, s, ImVec2(tx, cl.y + 37.0f * s),
+                             colour(244, 248, 255, bgA),
+                             truncateUtf8(FontTier::Header, s, dispTitle, titleMaxW).c_str());
+
+                // Progress bar + phase text
+                const float barX = cl.x + 24.0f * s;
+                const float barW = cardW - 48.0f * s;
+                const float barY = cl.y + 102.0f * s;
+                const float barH = 7.0f * s;
+                const std::string phaseStr = sceneLoading_.phaseText.empty() ? "正在初始化场景与实体模型，请稍候..." : sceneLoading_.phaseText;
+                drawTierText(cdl, FontTier::Micro, s, ImVec2(barX, barY - 22.0f * s),
+                             colour(184, 202, 224, bgA),
+                             truncateUtf8(FontTier::Micro, s, phaseStr, barW - 48.0f * s).c_str());
+
+                const float prog = std::clamp(sceneLoading_.progress01, 0.04f, 1.0f);
+                char pctBuf[16];
+                std::snprintf(pctBuf, sizeof pctBuf, "%d%%", static_cast<int>(std::lround(prog * 100.0f)));
+                const ImVec2 pctSz = calcTierText(FontTier::Micro, s, pctBuf);
+                drawTierText(cdl, FontTier::Micro, s, ImVec2(barX + barW - pctSz.x, barY - 22.0f * s),
+                             colour(125, 211, 252, bgA), pctBuf);
+
+                cdl->AddRectFilled(ImVec2(barX, barY), ImVec2(barX + barW, barY + barH),
+                                   colour(22, 32, 48, bgA), barH * 0.5f);
+                const float fillW = std::max(barH, barW * prog);
+                drawRoundedGradientH(cdl, ImVec2(barX, barY), ImVec2(barX + fillW, barY + barH),
+                                     colour(14, 165, 233, bgA), colour(52, 211, 153, bgA), barH * 0.5f);
+
+                // 4-Stage live readiness checklist
+                const float chkY = barY + 22.0f * s;
+                struct StageItem { const char* lbl; bool done; };
+                const StageItem stages[4] = {
+                    {"推演引擎", sceneLoading_.runnerReady},
+                    {"大气云海", sceneLoading_.cloudsReady},
+                    {"实体模型", sceneLoading_.entitiesReady},
+                    {"初始视角", sceneLoading_.cameraReady},
+                };
+                const float colStep = barW * 0.25f;
+                for (int si = 0; si < 4; ++si) {
+                    const float sx = barX + static_cast<float>(si) * colStep;
+                    const ImU32 dotCol = stages[si].done ? colour(52, 211, 153, bgA) : colour(72, 92, 122, bgA);
+                    cdl->AddCircleFilled(ImVec2(sx + 5.0f * s, chkY + 8.0f * s), 3.4f * s, dotCol, 10);
+                    drawTierText(cdl, FontTier::Micro, s, ImVec2(sx + 13.0f * s, chkY),
+                                 stages[si].done ? colour(224, 240, 252, bgA) : colour(124, 142, 168, bgA),
+                                 stages[si].lbl);
+                }
+
+                // Subtle bottom Cancel button so user is never stuck if a custom script errors
+                if (!sceneLoading_.fadingOut) {
+                    const char* cancelLbl = "取消返回";
+                    const ImVec2 cSz = calcTierText(FontTier::Micro, s, cancelLbl);
+                    const float cbW = std::round(cSz.x + 24.0f * s);
+                    const float cbH = std::round(26.0f * s);
+                    const float cbX = ch.x - 24.0f * s - cbW;
+                    const float cbY = ch.y - 18.0f * s - cbH;
+                    ImGui::SetCursorScreenPos(ImVec2(cbX, cbY));
+                    const bool cClk = ImGui::InvisibleButton("##p2_load_cancel", ImVec2(cbW, cbH));
+                    const bool cHov = ImGui::IsItemHovered();
+                    cdl->AddRectFilled(ImVec2(cbX, cbY), ImVec2(cbX + cbW, cbY + cbH),
+                                       cHov ? colChipHover : colChipBg, 6.0f * s);
+                    cdl->AddRect(ImVec2(cbX, cbY), ImVec2(cbX + cbW, cbY + cbH),
+                                 cHov ? colDividerStr : colChipBdr, 6.0f * s, 1.0f, ImDrawFlags_None);
+                    drawTierText(cdl, FontTier::Micro, s,
+                                 ImVec2(cbX + (cbW - cSz.x) * 0.5f, cbY + (cbH - cSz.y) * 0.5f),
+                                 cHov ? colTextPri : colTextSec, cancelLbl);
+                    if (cClk) {
+                        WorkbenchAction act{};
+                        act.kind = WorkbenchAction::Kind::CancelSceneLoading;
+                        act.scenarioId = sceneLoading_.scenarioId;
+                        queueAction(std::move(act));
+                    }
+                    if (sceneLoading_.elapsedSeconds >= 0.1) {
+                        char elBuf[48];
+                        std::snprintf(elBuf, sizeof elBuf, "已耗时 %.1fs", sceneLoading_.elapsedSeconds);
+                        drawTierText(cdl, FontTier::Micro, s, ImVec2(barX, cbY + (cbH - cSz.y) * 0.5f),
+                                     colour(104, 122, 148, bgA), elBuf);
+                    }
+                }
+            }
+            ImGui::End();
+            ImGui::PopStyleColor(1);
+            ImGui::PopStyleVar(3);
+        }
     }
 
     // =========================================================================
-    // 4. MINIMAL MODALS (新建场景 & 新建文件)
+    // 4. MINIMAL MODALS (新建场景 & 新建文件 & 外部编辑器配置)
     // =========================================================================
+    auto drawModalBackdrop = [&]() {
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(disp, ImGuiCond_Always);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(4.0f / 255.0f, 7.0f / 255.0f, 13.0f / 255.0f, 0.68f));
+        ImGui::Begin("##plan2_modal_dim", nullptr,
+                     dockWinFlags | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+        ImGui::End();
+        ImGui::PopStyleColor(1);
+        ImGui::PopStyleVar(3);
+    };
+
     if (newProjModalOpen_) {
-        ImGui::GetForegroundDrawList()->AddRectFilled(ImVec2(0.0f, 0.0f), disp, colour(4, 7, 13, 175));
+        drawModalBackdrop();
         const float mw = std::round(std::min(390.0f * s, disp.x - 32.0f));
         const float mh = std::round(212.0f * s);
         ImGui::SetNextWindowPos(ImVec2((disp.x - mw) * 0.5f, (disp.y - mh) * 0.5f), ImGuiCond_Always);
@@ -7178,7 +8187,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
 
     const LiveScenarioItem* newFileProj = (!isListView && !activeWsId.empty()) ? findScenarioById(activeWsId) : nullptr;
     if (newFileModalOpen_ && newFileProj) {
-        ImGui::GetForegroundDrawList()->AddRectFilled(ImVec2(0.0f, 0.0f), disp, colour(4, 7, 13, 175));
+        drawModalBackdrop();
         const float mw = std::round(std::min(390.0f * s, disp.x - 32.0f));
         const float mh = std::round((newFileError_.empty() ? 168.0f : 192.0f) * s);
         ImGui::SetNextWindowPos(ImVec2((disp.x - mw) * 0.5f, (disp.y - mh) * 0.5f), ImGuiCond_Always);
@@ -7275,7 +8284,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
 
     // 4C. Modular Right Dock Tab CRUD & Widget Library Modal
     if (rightTabModalOpen_) {
-        ImGui::GetForegroundDrawList()->AddRectFilled(ImVec2(0.0f, 0.0f), disp, colour(4, 7, 13, 175));
+        drawModalBackdrop();
         const float mw = std::round(std::min(560.0f * s, disp.x - 36.0f));
         const float mh = std::round(std::min(620.0f * s, disp.y - 48.0f));
         ImGui::SetNextWindowPos(ImVec2((disp.x - mw) * 0.5f, (disp.y - mh) * 0.5f), ImGuiCond_Always);
@@ -7393,6 +8402,164 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 }
                 rightDockLayout_ = sanitizeRightDockLayout(std::move(rightDockLayout_));
                 rightTabModalOpen_ = false;
+            }
+            ImGui::PopStyleColor(3);
+            ImGui::PopStyleVar(1);
+        }
+        ImGui::End();
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(3);
+    }
+
+    // 4D. Configurable External Code Editor Modal
+    if (extEditorModalOpen_) {
+        drawModalBackdrop();
+        const float mw = std::round(std::min(580.0f * s, disp.x - 36.0f));
+        const float mh = std::round(std::min(430.0f * s, disp.y - 48.0f));
+        ImGui::SetNextWindowPos(ImVec2((disp.x - mw) * 0.5f, (disp.y - mh) * 0.5f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(mw, mh), ImGuiCond_Always);
+        ImGui::SetNextWindowFocus();
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 11.0f * s);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20.0f * s, 18.0f * s));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(17.0f / 255.0f, 23.0f / 255.0f, 35.0f / 255.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Border, tint(52.0f / 255.0f, 74.0f / 255.0f, 108.0f / 255.0f, 1.0f));
+        if (ImGui::Begin("外部编辑器配置###plan2_ext_ed_modal", nullptr, dockWinFlags)) {
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colTextPri), "外部代码编辑器配置");
+            ImGui::SameLine();
+            ImGui::TextDisabled("（保存后持久化到 viewer_prefs.json）");
+            ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
+
+            // 1-Click Presets from auto-detected local editors
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colAccentSky), "已检测到的本地编辑器（点击一键填充）:");
+            ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+            {
+                const float availW = ImGui::GetContentRegionAvail().x;
+                float usedX = 0.0f;
+                const float chipH = std::round(26.0f * s);
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * s);
+                auto drawPresetChip = [&](const char* id, const char* label, bool isSel) -> bool {
+                    const float w = std::round(ImGui::CalcTextSize(label).x + 18.0f * s);
+                    if (usedX > 0.0f && usedX + w > availW) {
+                        usedX = 0.0f;
+                    } else if (usedX > 0.0f) {
+                        ImGui::SameLine(0.0f, 6.0f * s);
+                    }
+                    usedX += w + 6.0f * s;
+                    ImGui::PushStyleColor(ImGuiCol_Button, isSel ? tint(18.0f / 255.0f, 52.0f / 255.0f, 84.0f / 255.0f, 1.0f)
+                                                                 : tint(22.0f / 255.0f, 30.0f / 255.0f, 46.0f / 255.0f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(28.0f / 255.0f, 68.0f / 255.0f, 108.0f / 255.0f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_Text, isSel ? tint(125.0f / 255.0f, 211.0f / 255.0f, 252.0f / 255.0f, 1.0f)
+                                                               : tint(206.0f / 255.0f, 218.0f / 255.0f, 234.0f / 255.0f, 1.0f));
+                    const bool clk = ImGui::Button((std::string(label) + "##" + id).c_str(), ImVec2(w, chipH));
+                    ImGui::PopStyleColor(3);
+                    return clk;
+                };
+
+                if (drawPresetChip("auto", "自动检测 (推荐)", extEditorPathBuf_[0] == '\0')) {
+                    extEditorPathBuf_[0] = '\0';
+                    extEditorArgsBuf_[0] = '\0';
+                    extEditorStatusMsg_.clear();
+                }
+                for (std::size_t di = 0; di < detectedEditors_.size(); ++di) {
+                    const auto& ed = detectedEditors_[di];
+                    const bool sel = (std::string(extEditorPathBuf_) == ed.executablePath);
+                    if (drawPresetChip(ed.id.c_str(), ed.displayName.c_str(), sel)) {
+                        std::snprintf(extEditorPathBuf_, sizeof extEditorPathBuf_, "%s", ed.executablePath.c_str());
+                        std::snprintf(extEditorArgsBuf_, sizeof extEditorArgsBuf_, "%s", ed.defaultArgs.c_str());
+                        extEditorStatusMsg_.clear();
+                    }
+                }
+                ImGui::PopStyleVar(1);
+            }
+
+            ImGui::Dummy(ImVec2(0.0f, 10.0f * s));
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colTextChip), "编辑器可执行文件路径（留空则自动检测）：");
+            ImGui::Dummy(ImVec2(0.0f, 3.0f * s));
+            {
+                const float browseW = std::round(78.0f * s);
+                const float inpW = std::max(120.0f, ImGui::GetContentRegionAvail().x - browseW - 8.0f * s);
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * s);
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * s, 6.0f * s));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, bgBaseV4);
+                ImGui::PushStyleColor(ImGuiCol_Border, tint(42.0f / 255.0f, 58.0f / 255.0f, 84.0f / 255.0f, 1.0f));
+                ImGui::SetNextItemWidth(inpW);
+                ImGui::InputTextWithHint("##p2_ext_path", "例如：C:\\Program Files\\Microsoft VS Code\\Code.exe",
+                                         extEditorPathBuf_, sizeof(extEditorPathBuf_));
+                ImGui::PopStyleColor(2);
+                ImGui::PopStyleVar(3);
+
+                ImGui::SameLine(0.0f, 8.0f * s);
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * s);
+                ImGui::PushStyleColor(ImGuiCol_Button, tint(25.0f / 255.0f, 36.0f / 255.0f, 54.0f / 255.0f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(36.0f / 255.0f, 52.0f / 255.0f, 78.0f / 255.0f, 1.0f));
+                if (ImGui::Button("浏览...##p2_ext_browse", ImVec2(browseW, ImGui::GetFrameHeight()))) {
+                    WorkbenchAction act{};
+                    act.kind = WorkbenchAction::Kind::BrowseExternalEditor;
+                    queueAction(std::move(act));
+                }
+                ImGui::PopStyleColor(2);
+                ImGui::PopStyleVar(1);
+            }
+
+            ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colTextChip), "启动参数模板（可选，留空自动匹配）：");
+            ImGui::Dummy(ImVec2(0.0f, 3.0f * s));
+            {
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * s);
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * s, 6.0f * s));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, bgBaseV4);
+                ImGui::PushStyleColor(ImGuiCol_Border, tint(42.0f / 255.0f, 58.0f / 255.0f, 84.0f / 255.0f, 1.0f));
+                ImGui::SetNextItemWidth(-1.0f);
+                ImGui::InputTextWithHint("##p2_ext_args", "{dir} -g {file}:{line}",
+                                         extEditorArgsBuf_, sizeof(extEditorArgsBuf_));
+                ImGui::PopStyleColor(2);
+                ImGui::PopStyleVar(3);
+                ImGui::TextDisabled("可用变量：{dir} 场景目录 · {file} 当前文件 · {line} 光标行号");
+            }
+
+            if (!extEditorStatusMsg_.empty()) {
+                ImGui::Dummy(ImVec2(0.0f, 4.0f * s));
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(colEmerald), "%s", extEditorStatusMsg_.c_str());
+            }
+
+            // Bottom action buttons
+            const float bh = std::round(32.0f * s);
+            const float bottomY = ImGui::GetWindowHeight() - bh - 18.0f * s;
+            if (ImGui::GetCursorPosY() < bottomY) ImGui::SetCursorPosY(bottomY);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * s);
+            if (ImGui::Button("恢复自动##p2_ext_reset", ImVec2(88.0f * s, bh))) {
+                extEditorPathBuf_[0] = '\0';
+                extEditorArgsBuf_[0] = '\0';
+            }
+
+            const float rightBtnsW = 176.0f * s;
+            const float targetX = ImGui::GetWindowContentRegionMax().x - rightBtnsW;
+            if (targetX > ImGui::GetCursorPosX() + 8.0f * s) {
+                ImGui::SameLine();
+                ImGui::SetCursorPosX(targetX);
+            } else {
+                ImGui::SameLine(0.0f, 8.0f * s);
+            }
+            const bool cancelClick = ImGui::Button("取消##p2_ext_cancel", ImVec2(76.0f * s, bh)) ||
+                                     ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+            if (cancelClick) extEditorModalOpen_ = false;
+
+            ImGui::SameLine(0.0f, 8.0f * s);
+            ImGui::PushStyleColor(ImGuiCol_Button, tint(2.0f / 255.0f, 132.0f / 255.0f, 199.0f / 255.0f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, tint(14.0f / 255.0f, 165.0f / 255.0f, 233.0f / 255.0f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, tint(248.0f / 255.0f, 250.0f / 255.0f, 252.0f / 255.0f, 1.0f));
+            if (ImGui::Button("保存配置##p2_ext_save", ImVec2(92.0f * s, bh))) {
+                extEditorPath_ = extEditorPathBuf_;
+                extEditorArgs_ = extEditorArgsBuf_;
+                WorkbenchAction act{};
+                act.kind = WorkbenchAction::Kind::SaveExternalEditorConfig;
+                act.editorPath = extEditorPath_;
+                act.editorArgs = extEditorArgs_;
+                queueAction(std::move(act));
+                extEditorModalOpen_ = false;
             }
             ImGui::PopStyleColor(3);
             ImGui::PopStyleVar(1);

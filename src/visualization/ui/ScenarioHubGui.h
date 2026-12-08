@@ -203,6 +203,34 @@ struct RuntimeLogEntry {
     std::string text;
 };
 
+/// Live 3-D viewport loading curtain state covering scenario boot/restart/replay until all
+/// entities, 3-D models, clouds/ocean GPU resources, and camera framing are settled.
+struct SceneLoadingState {
+    bool active = false;
+    bool fadingOut = false;
+    float alpha = 0.0f;       ///< [0..1] opacity of curtain (1 = opaque, fades smoothly to 0)
+    float progress01 = 0.0f;  ///< [0..1] visual readiness progress
+    bool isRestart = false;
+    bool isReplay = false;
+    bool cloudsReady = false;
+    bool runnerReady = false;
+    bool entitiesReady = false;
+    bool cameraReady = false;
+    int entityCount = 0;
+    double elapsedSeconds = 0.0;
+    std::string scenarioId;
+    std::string scenarioTitle;
+    std::string phaseText;
+};
+
+/// Auto-detected external code editor preset shown in the External Editor Settings modal.
+struct ExternalEditorPreset {
+    std::string id;
+    std::string displayName;
+    std::string executablePath;
+    std::string defaultArgs;
+};
+
 /// One executable Python Live Scenario (`scenarios/<id>/main.py` or `scenario.py`) shared live between Humans and MCP.
 struct LiveScenarioItem {
     std::string id;
@@ -256,6 +284,9 @@ struct WorkbenchAction {
         StartOfflineMapsDownload,
         CancelOfflineMapsDownload,
         OpenLocalMapsDir,
+        CancelSceneLoading,
+        BrowseExternalEditor,
+        SaveExternalEditorConfig,
     };
 
     Kind kind = Kind::None;
@@ -266,6 +297,9 @@ struct WorkbenchAction {
     std::string childRunId;
     std::string fsrecPath;
     std::string note;
+    std::string editorPath;
+    std::string editorArgs;
+    int editorLine = 1;
     bool flag = false;
     bool recordDerivedReplay = false;
     std::int64_t seed = -1;
@@ -501,6 +535,18 @@ public:
     void setDiagnosticUiState(DiagnosticUiState state);
     void setOfflineMapsUiState(OfflineMapsUiState state);
 
+    /// Update 3-D scene initialization loading curtain state (hides uninitialized 3-D world until ready).
+    void setSceneLoadingState(SceneLoadingState state);
+    const SceneLoadingState& sceneLoadingState() const noexcept { return sceneLoading_; }
+
+    /// Configure external editor settings and auto-detected installed editor presets.
+    void setExternalEditorConfig(std::string path, std::string args,
+                                 std::vector<ExternalEditorPreset> detectedPresets = {});
+    /// Update the live draft path buffer inside the External Editor modal (e.g. after native Browse dialog).
+    void setExternalEditorDraftPath(const std::string& path);
+    const std::string& externalEditorPath() const noexcept { return extEditorPath_; }
+    const std::string& externalEditorArgs() const noexcept { return extEditorArgs_; }
+
     /// Read recent runtime log & active entity summary lines for diagnostic bundle packaging.
     std::vector<std::string> recentRuntimeLogLines(std::size_t maxLines = 400) const;
     std::vector<std::string> activeEntitySummaryLines() const;
@@ -653,9 +699,35 @@ private:
     UpdateUiState updateUi_{};
     DiagnosticUiState diagUi_{};
     OfflineMapsUiState mapsUi_{};
+    SceneLoadingState sceneLoading_{};
     mutable char diagNoteBuf_[256] = {};
     mutable double diagCopiedFeedbackUntilS_ = -1.0;
     mutable double mapsUrlCopiedFeedbackUntilS_ = -1.0;
+
+    // Built-in code editor upgrades (Find/Replace, Go-to-Line, zoom, smart indent) & External Editor modal
+    mutable bool editorFindOpen_ = false;
+    mutable bool editorReplaceOpen_ = false;
+    mutable bool editorFindFocus_ = false;
+    mutable bool editorFindCaseSensitive_ = false;
+    mutable char editorFindBuf_[160] = {};
+    mutable char editorReplaceBuf_[160] = {};
+    mutable int editorActiveMatchIdx_ = 0;
+    mutable bool editorGotoOpen_ = false;
+    mutable bool editorGotoFocus_ = false;
+    mutable char editorGotoBuf_[24] = {};
+    mutable int editorPendingJumpByte_ = -1;
+    mutable int editorPendingJumpSelEnd_ = -1;
+    mutable float editorFontScale_ = 1.0f;
+    mutable bool editorRequestIndentAction_ = false;
+    mutable bool editorRequestAutoNewline_ = false;
+
+    mutable std::string extEditorPath_;
+    mutable std::string extEditorArgs_;
+    std::vector<ExternalEditorPreset> detectedEditors_;
+    mutable bool extEditorModalOpen_ = false;
+    mutable char extEditorPathBuf_[1024] = {};
+    mutable char extEditorArgsBuf_[512] = {};
+    mutable std::string extEditorStatusMsg_;
 
     // Pending actions consumed by viewer loop (FIFO queue prevents dropping paired actions)
     mutable std::deque<WorkbenchAction> pendingWorkbenchActions_;

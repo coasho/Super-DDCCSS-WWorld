@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <string>
 
 namespace fsim::ui {
 
@@ -34,6 +35,8 @@ struct ViewerPrefs {
     bool manualStripSmoke = false;
     bool manualFlightRibbons = false;
     RightDockLayout rightDockLayout = defaultRightDockLayout();
+    std::string externalEditorPath; ///< Empty = auto-detect installed external code editor
+    std::string externalEditorArgs; ///< Optional launch arg template ({dir}, {file}, {line})
 
     bool operator==(const ViewerPrefs& other) const noexcept;
     bool operator!=(const ViewerPrefs& other) const noexcept { return !(*this == other); }

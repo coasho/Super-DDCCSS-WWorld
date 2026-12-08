@@ -1039,7 +1039,11 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
     }
 
     viewer_->assignRecordAndSubmitTaskAndPresentation({commandGraph});
-    viewer_->addEventHandler(vsg::CloseHandler::create(viewer_));
+    auto closeHandler = vsg::CloseHandler::create(viewer_);
+    // Disable VSG's unconditional Escape-to-quit so Escape cleanly closes ImGui modals/find bars
+    // (window close button, Alt+F4, and Shift+Esc in KeyHandler still quit cleanly).
+    closeHandler->closeKey = vsg::KEY_Undefined;
+    viewer_->addEventHandler(closeHandler);
 
     const auto result = viewer_->compile();
     if (!result) {
