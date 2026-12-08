@@ -744,6 +744,44 @@ private:
     mutable float editorStandaloneW_ = 0.0f;
     mutable float editorStandaloneH_ = 0.0f;
 
+    // Live real-time tactical situation preview cache (parsed directly from scenario source/params)
+    struct TacticalPreviewEntity {
+        int kind = 0;            ///< 0=Fighter, 1=Awacs, 2=Ew, 3=Tanker, 4=Carrier, 5=Runway
+        int side = 0;            ///< 0=blue, 1=red, 2=infra/neutral
+        std::string label;
+        std::string typeShort;
+        float eastKm = 0.0f;
+        float northKm = 0.0f;
+        float headingDeg = 90.0f;
+        float altM = 8000.0f;
+        float speedMs = 280.0f;
+        float lengthKm = 0.0f;   ///< runway strip length or orbit span
+    };
+    struct TacticalPreviewPlot {
+        std::size_t sourceHash = 0;
+        double originLat = 37.5;
+        double originLon = -123.0;
+        float centerEastKm = 0.0f;
+        float centerNorthKm = 0.0f;
+        float halfSpanKm = 50.0f;
+        float separationKm = 0.0f;
+        float sepMinKm = 0.0f;
+        float sepMaxKm = 0.0f;
+        bool hasDatalink = false;
+        bool isRandomized = false;
+        bool isWvrMerge = false;
+        bool isCarrierOps = false;
+        bool isRefuelOps = false;
+        bool isRunwayOps = false;
+        int blueCount = 0;
+        int redCount = 0;
+        int carrierCount = 0;
+        std::string oobSummary;
+        std::vector<TacticalPreviewEntity> entities;
+    };
+    mutable std::unordered_map<std::string, TacticalPreviewPlot> tacticalPlotCache_;
+    const TacticalPreviewPlot& getOrBuildTacticalPlot(const LiveScenarioItem& item) const;
+
     mutable std::string extEditorPath_;
     mutable std::string extEditorArgs_;
     std::vector<ExternalEditorPreset> detectedEditors_;

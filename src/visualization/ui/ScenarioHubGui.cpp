@@ -122,6 +122,39 @@ std::string truncateUtf8(FontTier tier, float u, const std::string& raw, float m
     return s + "...";
 }
 
+// Scenario-List-only restrained typographic sizing helpers (keeps 3-D HUD & Code Editor fonts strictly unchanged).
+ImVec2 calcSizedText(FontTier tier, float u, float pxSize, const char* text, float wrapW = 0.0f) {
+    if (!text || !text[0]) return ImVec2(0.0f, 0.0f);
+    ImFont* font = nullptr;
+    float basePx = 14.0f;
+    resolveTierFont(tier, u, font, basePx);
+    if (!font) return ImGui::CalcTextSize(text);
+    const float sz = std::max(12.0f, pxSize);
+    return font->CalcTextSizeA(sz, FLT_MAX, wrapW, text);
+}
+
+void drawSizedText(ImDrawList* dl, FontTier tier, float u, float pxSize, ImVec2 pos, ImU32 col,
+                   const char* text, float wrapW = 0.0f) {
+    if (!dl || !text || !text[0]) return;
+    ImFont* font = nullptr;
+    float basePx = 14.0f;
+    resolveTierFont(tier, u, font, basePx);
+    dl->AddText(font, std::max(12.0f, pxSize), pos, col, text, nullptr, wrapW);
+}
+
+std::string truncateSizedUtf8(FontTier tier, float u, float pxSize, const std::string& raw, float maxW) {
+    if (raw.empty() || maxW <= 24.0f) return raw;
+    if (calcSizedText(tier, u, pxSize, raw.c_str()).x <= maxW) return raw;
+    std::string s = raw;
+    while (s.size() > 3u && calcSizedText(tier, u, pxSize, (s + "...").c_str()).x > maxW) {
+        while (!s.empty() && (static_cast<unsigned char>(s.back()) & 0xC0u) == 0x80u) {
+            s.pop_back();
+        }
+        if (!s.empty()) s.pop_back();
+    }
+    return s + "...";
+}
+
 std::string toLowerAscii(std::string s) {
     for (char& ch : s) {
         ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
@@ -625,6 +658,7 @@ bool drawModernToggleSwitch(ImDrawList* dl, const char* id, ImVec2 pos, float s,
 
 struct ScenarioCategoryVisual {
     std::string labelZh;
+    const char* code; ///< crisp 3-letter monospace tactical discipline code (BVR/INT/WVR/CVN/AAR/RWY/SIM)
     ImU32 accentBar;
     ImU32 pillBg;
     ImU32 pillBorder;
@@ -641,140 +675,156 @@ ScenarioCategoryVisual classifyScenarioCategory(const LiveScenarioItem& item) {
     }
     const std::string idLow = toLowerAscii(item.id);
     if (primary == "vlraam" || idLow.find("vlraam") != std::string::npos || idLow.find("hvaa") != std::string::npos) {
-        return {"超远程拦截", colour(168, 85, 247, 255), colour(34, 22, 58, 255), colour(108, 64, 178, 255), colour(216, 180, 254, 255), 3, 1, 168, 85, 247};
+        return {"超远程拦截", "INT", colour(158, 122, 232, 255), colour(28, 22, 46, 255), colour(96, 72, 152, 255), colour(202, 182, 246, 255), 3, 1, 158, 122, 232};
     }
     if (primary == "bvr" || idLow.find("bvr") != std::string::npos) {
-        return {"超视距 BVR", colour(56, 189, 248, 255), colour(14, 38, 62, 255), colour(34, 108, 164, 255), colour(125, 211, 252, 255), 1, 0, 56, 189, 248};
+        return {"超视距 BVR", "BVR", colour(78, 161, 243, 255), colour(16, 30, 48, 255), colour(46, 94, 146, 255), colour(142, 198, 250, 255), 1, 0, 78, 161, 243};
     }
     if (primary == "wvr" || idLow.find("wvr") != std::string::npos || idLow.find("furball") != std::string::npos) {
-        return {"近距格斗 WVR", colour(251, 113, 133, 255), colour(52, 20, 32, 255), colour(148, 48, 72, 255), colour(253, 164, 175, 255), 2, 2, 251, 113, 133};
+        return {"近距格斗 WVR", "WVR", colour(224, 91, 105, 255), colour(44, 18, 26, 255), colour(134, 48, 62, 255), colour(242, 148, 158, 255), 2, 2, 224, 91, 105};
     }
     if (primary == "carrier" || idLow.find("carrier") != std::string::npos) {
-        return {"航母起降", colour(99, 102, 241, 255), colour(22, 28, 64, 255), colour(72, 86, 176, 255), colour(165, 180, 252, 255), 4, 3, 129, 140, 248};
+        return {"航母起降", "CVN", colour(94, 178, 198, 255), colour(16, 32, 40, 255), colour(54, 114, 132, 255), colour(146, 212, 226, 255), 4, 3, 94, 178, 198};
     }
     if (primary == "refuel" || idLow.find("refuel") != std::string::npos) {
-        return {"空中加油", colour(52, 211, 153, 255), colour(13, 44, 36, 255), colour(32, 126, 98, 255), colour(110, 231, 183, 255), 5, 4, 52, 211, 153};
+        return {"空中加油", "AAR", colour(72, 194, 148, 255), colour(14, 36, 30, 255), colour(44, 120, 92, 255), colour(132, 224, 188, 255), 5, 4, 72, 194, 148};
     }
     if (primary == "runway" || idLow.find("runway") != std::string::npos) {
-        return {"跑道验证", colour(251, 191, 36, 255), colour(48, 35, 14, 255), colour(142, 102, 32, 255), colour(253, 224, 71, 255), 6, 5, 251, 191, 36};
+        return {"跑道验证", "RWY", colour(216, 158, 72, 255), colour(40, 30, 14, 255), colour(126, 92, 36, 255), colour(236, 194, 122, 255), 6, 5, 216, 158, 72};
     }
     const std::string fallbackLbl = !item.tags.empty() && !item.tags.front().empty() ? item.tags.front() : "自定义场景";
-    return {fallbackLbl, colour(45, 212, 191, 255), colour(16, 38, 46, 255), colour(42, 108, 122, 255), colour(94, 234, 212, 255), 0, 6, 45, 212, 191};
+    return {fallbackLbl, "SIM", colour(112, 176, 186, 255), colour(18, 32, 38, 255), colour(58, 104, 114, 255), colour(164, 214, 222, 255), 0, 6, 112, 176, 186};
 }
 
-/// Crisp vector mission glyph for a scenario category (no bitmap cover art in the list).
-void drawScenarioGlyph(ImDrawList* dl, float cx, float cy, float r, int glyph, ImU32 col, ImU32 dimCol, float u) {
-    const float lw = std::max(1.3f, 1.55f * u);
-    auto P = [&](float dx, float dy) { return ImVec2(cx + dx * r, cy + dy * r); };
-    switch (glyph) {
-    case 1: { // BVR: radar wavefronts reaching out from a fighter
-        dl->AddTriangleFilled(P(-0.22f, 0.0f), P(-0.92f, -0.34f), P(-0.92f, 0.34f), col);
-        for (int k = 0; k < 3; ++k) {
-            dl->PathClear();
-            dl->PathArcTo(P(-0.62f, 0.0f), r * (0.52f + 0.30f * static_cast<float>(k)), -0.66f, 0.66f, 16);
-            dl->PathStroke(k == 0 ? col : dimCol, lw, ImDrawFlags_None);
+void drawDashedLine(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float thickness, float dashLen, float gapLen) {
+    const float dx = b.x - a.x;
+    const float dy = b.y - a.y;
+    const float dist = std::hypot(dx, dy);
+    if (dist < 1.0f) return;
+    const float ux = dx / dist;
+    const float uy = dy / dist;
+    const float step = std::max(2.0f, dashLen + gapLen);
+    for (float t = 0.0f; t < dist; t += step) {
+        const float t1 = std::min(dist, t + dashLen);
+        dl->AddLine(ImVec2(a.x + ux * t, a.y + uy * t), ImVec2(a.x + ux * t1, a.y + uy * t1), col, thickness);
+    }
+}
+
+void drawDashedCircle(ImDrawList* dl, ImVec2 center, float radius, ImU32 col, float thickness, int dashCount) {
+    if (radius < 4.0f || dashCount < 4) return;
+    constexpr float kTwoPi = 6.28318530718f;
+    const float arcStep = kTwoPi / static_cast<float>(dashCount);
+    const float dashArc = arcStep * 0.52f;
+    for (int i = 0; i < dashCount; ++i) {
+        const float a0 = static_cast<float>(i) * arcStep;
+        dl->PathClear();
+        dl->PathArcTo(center, radius, a0, a0 + dashArc, 4);
+        dl->PathStroke(col, thickness, ImDrawFlags_None);
+    }
+}
+
+std::string prettyAircraftShortName(const std::string& rawIn) {
+    std::string s = toLowerAscii(rawIn);
+    const std::size_t colon = s.rfind(':');
+    if (colon != std::string::npos) s = s.substr(colon + 1u);
+    if (s == "f22a" || s == "f-22a") return "F-22A";
+    if (s == "f35a" || s == "f-35a") return "F-35A";
+    if (s == "f35c" || s == "f-35c") return "F-35C";
+    if (s == "f15c" || s == "f-15c") return "F-15C";
+    if (s == "f16c" || s == "f-16c") return "F-16C";
+    if (s == "fa18c" || s == "f/a-18c") return "F/A-18C";
+    if (s == "fa18e" || s == "f/a-18e") return "F/A-18E";
+    if (s == "ea18g" || s == "ea-18g") return "EA-18G";
+    if (s == "e3g" || s == "e-3g") return "E-3G";
+    if (s == "e2d" || s == "e-2d") return "E-2D";
+    if (s == "kc135r" || s == "kc-135r") return "KC-135R";
+    if (s == "kc46a" || s == "kc-46a") return "KC-46A";
+    if (s == "j20a" || s == "j-20a") return "J-20A";
+    if (s == "j35" || s == "j-35") return "J-35";
+    if (s == "j15" || s == "j-15") return "J-15";
+    if (s == "j15t" || s == "j-15t") return "J-15T";
+    if (s == "j10a" || s == "j-10a") return "J-10A";
+    if (s == "j16" || s == "j-16") return "J-16";
+    if (s == "kj500" || s == "kj-500") return "KJ-500";
+    if (s == "su57" || s == "su-57") return "Su-57";
+    if (s == "su27s" || s == "su-27s") return "Su-27S";
+    if (s == "su35" || s == "su-35") return "Su-35";
+    if (s == "mig29a" || s == "mig-29a") return "MiG-29A";
+    if (s == "typhoon") return "Typhoon";
+    if (s == "rafale") return "Rafale";
+    if (s == "gripen") return "Gripen";
+    if (s == "mirage2000") return "M2000";
+    if (s.empty()) return "AC";
+    for (char& ch : s) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    return s;
+}
+
+int classifyAirPreviewKind(const std::string& rawIn) {
+    const std::string s = toLowerAscii(rawIn);
+    if (s.find("e3g") != std::string::npos || s.find("kj500") != std::string::npos ||
+        s.find("e2d") != std::string::npos || s.find("a50") != std::string::npos ||
+        s.find("awacs") != std::string::npos) {
+        return 1; // AWACS
+    }
+    if (s.find("ea18") != std::string::npos || s.find("growler") != std::string::npos) {
+        return 2; // EW
+    }
+    if (s.find("kc135") != std::string::npos || s.find("kc46") != std::string::npos ||
+        s.find("yy20") != std::string::npos || s.find("il78") != std::string::npos ||
+        s.find("tanker") != std::string::npos) {
+        return 3; // Tanker
+    }
+    return 0; // Fighter
+}
+
+bool parseLeadingNumber(const std::string& src, std::size_t pos, double& outVal) {
+    while (pos < src.size() && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '(')) ++pos;
+    if (pos >= src.size()) return false;
+    const char c = src[pos];
+    if (!(std::isdigit(static_cast<unsigned char>(c)) || c == '-' || c == '+' || c == '.')) return false;
+    char* end = nullptr;
+    const double v = std::strtod(src.c_str() + pos, &end);
+    if (end == src.c_str() + pos || !std::isfinite(v)) return false;
+    outVal = v;
+    return true;
+}
+
+bool parsePythonQuotedAt(const std::string& src, std::size_t pos, std::string& outStr, std::size_t& nextPos) {
+    while (pos < src.size() && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\r' || src[pos] == '\n')) ++pos;
+    if (pos < src.size() && (src[pos] == 'f' || src[pos] == 'r') && pos + 1u < src.size() &&
+        (src[pos + 1u] == '"' || src[pos + 1u] == '\'')) {
+        ++pos;
+    }
+    if (pos >= src.size() || (src[pos] != '"' && src[pos] != '\'')) return false;
+    const char q = src[pos++];
+    std::string res;
+    while (pos < src.size() && src[pos] != q) {
+        if (src[pos] == '\\' && pos + 1u < src.size()) {
+            res.push_back(src[pos + 1u]);
+            pos += 2u;
+        } else {
+            res.push_back(src[pos++]);
         }
-        break;
     }
-    case 2: { // WVR: gun/IR crosshair
-        dl->AddCircle(P(0.0f, 0.0f), r * 0.60f, col, 32, lw);
-        dl->AddLine(P(0.0f, -0.98f), P(0.0f, -0.34f), col, lw);
-        dl->AddLine(P(0.0f, 0.34f), P(0.0f, 0.98f), col, lw);
-        dl->AddLine(P(-0.98f, 0.0f), P(-0.34f, 0.0f), col, lw);
-        dl->AddLine(P(0.34f, 0.0f), P(0.98f, 0.0f), col, lw);
-        dl->AddCircleFilled(P(0.0f, 0.0f), r * 0.13f, col, 12);
-        break;
-    }
-    case 3: { // VLRAAM intercept: long-range shot into a high-value target
-        dl->AddCircle(P(0.34f, -0.34f), r * 0.54f, dimCol, 28, lw);
-        dl->AddCircle(P(0.34f, -0.34f), r * 0.22f, col, 18, lw);
-        dl->AddLine(P(-0.90f, 0.90f), P(0.06f, -0.06f), col, lw * 1.25f);
-        dl->AddTriangleFilled(P(0.22f, -0.22f), P(-0.06f, -0.16f), P(0.16f, 0.06f), col);
-        break;
-    }
-    case 4: { // Carrier: flight deck hull, island and swell
-        const ImVec2 hull[4] = {P(-0.96f, 0.0f), P(0.96f, 0.0f), P(0.70f, 0.38f), P(-0.62f, 0.38f)};
-        dl->AddConvexPolyFilled(hull, 4, col);
-        dl->AddRectFilled(P(0.20f, -0.44f), P(0.46f, 0.0f), col, 1.0f * u);
-        dl->AddLine(P(0.30f, -0.70f), P(0.30f, -0.44f), col, lw);
-        for (int k = 0; k < 3; ++k) {
-            dl->PathClear();
-            dl->PathArcTo(P(-0.58f + 0.58f * static_cast<float>(k), 0.76f), r * 0.17f, 3.14159f, 6.28318f, 10);
-            dl->PathStroke(dimCol, lw * 0.9f, ImDrawFlags_None);
-        }
-        break;
-    }
-    case 5: { // Aerial refuelling: fuel drop with drogue ring
-        dl->AddCircleFilled(P(0.0f, 0.24f), r * 0.54f, col, 28);
-        dl->AddTriangleFilled(P(0.0f, -0.92f), P(-0.47f, 0.02f), P(0.47f, 0.02f), col);
-        dl->AddCircle(P(0.0f, 0.26f), r * 0.24f, dimCol, 16, lw);
-        break;
-    }
-    case 6: { // Runway: perspective strip with centreline dashes
-        const ImVec2 rw[4] = {P(-0.30f, -0.92f), P(0.30f, -0.92f), P(0.80f, 0.92f), P(-0.80f, 0.92f)};
-        dl->AddPolyline(rw, 4, col, lw, ImDrawFlags_Closed);
-        for (int k = 0; k < 4; ++k) {
-            const float y0 = -0.72f + 0.42f * static_cast<float>(k);
-            dl->AddLine(P(0.0f, y0), P(0.0f, y0 + 0.20f), dimCol, lw * 1.2f);
-        }
-        break;
-    }
-    default: { // Custom: hexagonal node
-        ImVec2 hex[6];
-        for (int k = 0; k < 6; ++k) {
-            const float a = 0.5235988f + 1.0471976f * static_cast<float>(k);
-            hex[k] = P(0.86f * std::cos(a), 0.86f * std::sin(a));
-        }
-        dl->AddPolyline(hex, 6, col, lw, ImDrawFlags_Closed);
-        dl->AddCircleFilled(P(0.0f, 0.0f), r * 0.20f, col, 12);
-        break;
-    }
-    }
+    if (pos >= src.size()) return false;
+    nextPos = pos + 1u;
+    outStr = std::move(res);
+    return true;
 }
 
-/// Rounded mission tile: perceptual category tint, hairline ring and crisp vector glyph.
-void drawScenarioCategoryTile(ImDrawList* dl, ImVec2 lo, ImVec2 hi, const ScenarioCategoryVisual& cat, bool active,
-                              float s) {
-    const float rad = std::round(11.0f * s);
-    drawRoundedGradientV(dl, lo, hi,
-                         srgbMix(15, 21, 32, cat.ar, cat.ag, cat.ab, active ? 0.30f : 0.18f),
-                         srgbMix(12, 17, 26, cat.ar, cat.ag, cat.ab, active ? 0.14f : 0.07f), rad);
-    dl->AddRect(lo, hi, srgbMix(20, 28, 42, cat.ar, cat.ag, cat.ab, active ? 0.70f : 0.36f), rad, 1.0f, ImDrawFlags_None);
-    dl->AddLine(ImVec2(lo.x + rad, lo.y + 1.0f), ImVec2(hi.x - rad, lo.y + 1.0f),
-                srgbMix(20, 28, 42, 255, 255, 255, active ? 0.22f : 0.10f), 1.0f);
-    const float cx = (lo.x + hi.x) * 0.5f;
-    const float cy = (lo.y + hi.y) * 0.5f;
-    const float r = (hi.x - lo.x) * 0.29f;
-    const ImU32 full = srgbMix(cat.ar, cat.ag, cat.ab, 255, 255, 255, active ? 0.35f : 0.12f);
-    const ImU32 dim = srgbMix(14, 20, 30, cat.ar, cat.ag, cat.ab, active ? 0.78f : 0.55f);
-    drawScenarioGlyph(dl, cx, cy, r, cat.glyph, full, dim, s);
+bool extractKwNumber(const std::string& block, const char* key, double& outVal) {
+    const std::string pat = std::string(key) + "=";
+    const std::size_t p = block.find(pat);
+    if (p == std::string::npos) return false;
+    return parseLeadingNumber(block, p + pat.size(), outVal);
 }
 
-/// Small metadata glyphs for list rows, stat tiles and status bars.
-void drawClockIcon(ImDrawList* dl, float cx, float cy, float r, ImU32 col, float u) {
-    const float lw = std::max(1.1f, 1.25f * u);
-    dl->AddCircle(ImVec2(cx, cy), r, col, 20, lw);
-    dl->AddLine(ImVec2(cx, cy), ImVec2(cx, cy - r * 0.62f), col, lw);
-    dl->AddLine(ImVec2(cx, cy), ImVec2(cx + r * 0.46f, cy + r * 0.20f), col, lw);
-}
-
-void drawPinIcon(ImDrawList* dl, float cx, float cy, float r, ImU32 col, float u) {
-    const float lw = std::max(1.1f, 1.25f * u);
-    const ImVec2 c(cx, cy - r * 0.22f);
-    dl->PathClear();
-    dl->PathArcTo(c, r * 0.66f, 2.55f, 7.0f, 18);
-    dl->PathLineTo(ImVec2(cx, cy + r * 1.0f));
-    dl->PathStroke(col, lw, ImDrawFlags_Closed);
-    dl->AddCircleFilled(c, r * 0.22f, col, 10);
-}
-
-void drawCloudIcon(ImDrawList* dl, float cx, float cy, float r, ImU32 col, float u) {
-    const float lw = std::max(1.1f, 1.25f * u);
-    dl->PathClear();
-    dl->PathArcTo(ImVec2(cx - r * 0.42f, cy + r * 0.08f), r * 0.40f, 1.5708f, 4.3f, 10);
-    dl->PathArcTo(ImVec2(cx + r * 0.06f, cy - r * 0.16f), r * 0.52f, 3.6f, 5.9f, 12);
-    dl->PathArcTo(ImVec2(cx + r * 0.56f, cy + r * 0.14f), r * 0.34f, 5.0f, 7.85f, 10);
-    dl->PathStroke(col, lw, ImDrawFlags_Closed);
+bool extractKwString(const std::string& block, const char* key, std::string& outVal) {
+    const std::string pat = std::string(key) + "=";
+    const std::size_t p = block.find(pat);
+    if (p == std::string::npos) return false;
+    std::size_t np = 0u;
+    return parsePythonQuotedAt(block, p + pat.size(), outVal, np);
 }
 
 void drawDocIcon(ImDrawList* dl, float cx, float cy, float r, ImU32 col, float u) {
@@ -794,14 +844,14 @@ void drawFileTypeIcon(ImDrawList* dl, float cx, float cy, float r, const std::st
     const bool isJson = path.size() >= 5u && path.compare(path.size() - 5u, 5u, ".json") == 0;
     if (isPy) {
         const float h = r * 0.98f;
-        const float rr = std::max(1.0f, r * 0.34f);
+        const float rr = std::max(1.0f, r * 0.30f);
         dl->AddRectFilled(ImVec2(cx - h, cy - h), ImVec2(cx + h * 0.30f, cy + h * 0.16f), colour(75, 139, 190, 255), rr);
-        dl->AddRectFilled(ImVec2(cx - h * 0.30f, cy - h * 0.16f), ImVec2(cx + h, cy + h), colour(255, 212, 59, 255), rr);
-        dl->AddCircleFilled(ImVec2(cx - h * 0.56f, cy - h * 0.58f), std::max(1.0f, r * 0.13f), colour(13, 18, 26, 255), 8);
-        dl->AddCircleFilled(ImVec2(cx + h * 0.56f, cy + h * 0.58f), std::max(1.0f, r * 0.13f), colour(13, 18, 26, 255), 8);
+        dl->AddRectFilled(ImVec2(cx - h * 0.30f, cy - h * 0.16f), ImVec2(cx + h, cy + h), colour(232, 194, 72, 255), rr);
+        dl->AddCircleFilled(ImVec2(cx - h * 0.56f, cy - h * 0.58f), std::max(1.0f, r * 0.13f), colour(13, 16, 22, 255), 8);
+        dl->AddCircleFilled(ImVec2(cx + h * 0.56f, cy + h * 0.58f), std::max(1.0f, r * 0.13f), colour(13, 16, 22, 255), 8);
     } else if (isJson) {
         const float lw = std::max(1.2f, 1.35f * u);
-        const ImU32 c = colour(251, 191, 36, 255);
+        const ImU32 c = colour(216, 158, 72, 255);
         for (int side = -1; side <= 1; side += 2) {
             const float sx = static_cast<float>(side);
             const ImVec2 b[5] = {ImVec2(cx + sx * r * 0.30f, cy - r * 0.92f), ImVec2(cx + sx * r * 0.62f, cy - r * 0.62f),
@@ -812,7 +862,7 @@ void drawFileTypeIcon(ImDrawList* dl, float cx, float cy, float r, const std::st
             dl->AddLine(ImVec2(cx + sx * r * 0.62f, cy + r * 0.62f), ImVec2(cx + sx * r * 0.30f, cy + r * 0.92f), c, lw);
         }
     } else {
-        drawDocIcon(dl, cx, cy, r, colour(148, 163, 184, 255), u);
+        drawDocIcon(dl, cx, cy, r, colour(134, 148, 170, 255), u);
     }
 }
 
@@ -843,86 +893,238 @@ std::string formatDurationZh(double seconds) {
 
 std::string formatLatLonZh(double latDeg, double lonDeg) {
     char buf[64];
-    std::snprintf(buf, sizeof buf, "%.2f°%s  %.2f°%s", std::abs(latDeg), latDeg >= 0.0 ? "N" : "S",
+    std::snprintf(buf, sizeof buf, "%.2f°%s %.2f°%s", std::abs(latDeg), latDeg >= 0.0 ? "N" : "S",
                   std::abs(lonDeg), lonDeg >= 0.0 ? "E" : "W");
     return buf;
 }
 
-/// Render a full-bleed 16:9 scene preview image (when a valid GPU texture ID is registered)
-/// or a refined multi-stop atmospheric gradient (headless unit tests / unmapped custom scenarios),
-/// overlaid with a subtle top vignette and smooth cinematic bottom scrim.
-void drawScenePreviewBanner(ImDrawList* dl, ImVec2 lo, ImVec2 hi, std::uintptr_t texId,
-                            const LiveScenarioItem& item, float rounding, ImDrawFlags roundFlags,
-                            float s, bool isHero) {
-    const float h = std::max(1.0f, hi.y - lo.y);
-    const ImU32 baseFill = isHero ? palette::p2Dock() : palette::p2Card();
-    dl->AddRectFilled(lo, hi, baseFill, rounding, roundFlags);
+/// TACTICAL OS / aerospace hardware 45-degree chamfered rectangle fill & optional crisp 1px stroke.
+void drawChamferRectFilled(ImDrawList* dl, ImVec2 lo, ImVec2 hi, float chamfer, ImU32 fillCol, ImU32 borderCol = 0u) {
+    const float c = std::clamp(chamfer, 0.0f, std::min(hi.x - lo.x, hi.y - lo.y) * 0.45f);
+    const ImVec2 pts[6] = {
+        ImVec2(lo.x + c, lo.y),
+        ImVec2(hi.x, lo.y),
+        ImVec2(hi.x, hi.y - c),
+        ImVec2(hi.x - c, hi.y),
+        ImVec2(lo.x, hi.y),
+        ImVec2(lo.x, lo.y + c),
+    };
+    dl->AddConvexPolyFilled(pts, 6, fillCol);
+    if ((borderCol >> 24) != 0u) {
+        dl->AddPolyline(pts, 6, borderCol, 1.0f, ImDrawFlags_Closed);
+    }
+}
 
-    if (texId != 0u) {
-        dl->AddImageRounded(static_cast<ImTextureID>(texId), lo, hi,
-                            ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
-                            IM_COL32_WHITE, rounding, roundFlags);
-    } else {
-        // Refined multi-stop atmospheric gradient tailored to scenario solar hour & environment
-        const double hr = std::fmod(std::max(0.0, item.localSolarHour) + 24.0, 24.0);
-        const bool isDusk  = (hr >= 16.8 && hr <= 19.8) || (hr >= 5.2 && hr <= 7.2);
-        const bool isNight = (hr > 19.8 || hr < 5.2);
+/// Real regional vector coastlines (California / SF Bay & South China Sea / Guangdong) projected
+/// through the live scenario tactical transform so the chart carries authentic CMO / Sea Power geography.
+void drawTacticalCoastlines(ImDrawList* dl, ImVec2 pLo, ImVec2 pHi,
+                            double originLat, double originLon,
+                            float centerEastKm, float centerNorthKm, float pxPerKm,
+                            ImVec2 plotCenter, ImU32 landFill, ImU32 seaFill, ImU32 coastStroke, float s) {
+    constexpr double kDegToRad = 0.017453292519943295;
+    const double cosLat = std::max(0.15, std::cos(originLat * kDegToRad));
+    auto llToScreen = [&](double lat, double lon) -> ImVec2 {
+        const float ek = static_cast<float>((lon - originLon) * 111.195 * cosLat);
+        const float nk = static_cast<float>((lat - originLat) * 111.195);
+        return ImVec2(plotCenter.x + (ek - centerEastKm) * pxPerKm,
+                      plotCenter.y - (nk - centerNorthKm) * pxPerKm);
+    };
 
-        ImU32 topL, topR, midL, midR, botL, botR;
-        if (isDusk) {
-            topL = colour(16, 28, 52, 255);
-            topR = colour(26, 38, 66, 255);
-            midL = colour(54, 62, 86, 255);
-            midR = colour(98, 74, 68, 255);
-            botL = colour(18, 26, 40, 255);
-            botR = colour(28, 34, 48, 255);
-        } else if (isNight) {
-            topL = colour(8, 14, 28, 255);
-            topR = colour(14, 22, 42, 255);
-            midL = colour(16, 30, 54, 255);
-            midR = colour(22, 40, 68, 255);
-            botL = colour(10, 16, 26, 255);
-            botR = colour(13, 21, 34, 255);
-        } else {
-            topL = colour(15, 36, 66, 255);
-            topR = colour(22, 54, 92, 255);
-            midL = colour(30, 72, 114, 255);
-            midR = colour(44, 94, 138, 255);
-            botL = colour(15, 29, 48, 255);
-            botR = colour(20, 40, 64, 255);
+    const float strokeW = std::max(1.1f, 1.2f * s);
+    // 1. California Pacific coastline (monotonic North -> South; landmass extends East to pHi.x)
+    if (originLat >= 32.0 && originLat <= 41.0 && originLon >= -127.0 && originLon <= -118.0) {
+        static constexpr double kCaCoast[][2] = {
+            {39.20, -123.78}, {38.60, -123.36}, {38.30, -123.07}, {38.00, -123.02},
+            {37.88, -122.64}, {37.78, -122.51}, {37.64, -122.49}, {37.46, -122.44},
+            {37.24, -122.41}, {36.96, -122.04}, {36.80, -121.79}, {36.60, -121.94},
+            {36.30, -121.88}, {36.00, -121.52}, {35.65, -121.22}, {35.36, -120.86},
+            {35.15, -120.72}, {34.85, -120.62}, {34.45, -120.47}, {34.41, -119.70},
+            {34.02, -118.80}, {33.50, -117.75},
+        };
+        constexpr int kN = static_cast<int>(sizeof(kCaCoast) / sizeof(kCaCoast[0]));
+        ImVec2 pts[kN];
+        for (int i = 0; i < kN; ++i) pts[i] = llToScreen(kCaCoast[i][0], kCaCoast[i][1]);
+        for (int i = 0; i + 1 < kN; ++i) {
+            const ImVec2 a = pts[i];
+            const ImVec2 b = pts[i + 1];
+            if (std::max(a.y, b.y) < pLo.y - 40.0f || std::min(a.y, b.y) > pHi.y + 40.0f) continue;
+            const float rightX = std::max({pHi.x + 24.0f, a.x + 24.0f, b.x + 24.0f});
+            const ImVec2 quad[4] = {a, ImVec2(rightX, a.y), ImVec2(rightX, b.y), b};
+            dl->AddConvexPolyFilled(quad, 4, landFill);
         }
+        dl->AddPolyline(pts, kN, coastStroke, strokeW, ImDrawFlags_None);
 
-        const float horY = lo.y + h * 0.62f;
-        dl->PushClipRect(lo, hi, true);
-        dl->AddRectFilledMultiColor(lo, ImVec2(hi.x, horY), topL, topR, midR, midL);
-        dl->AddRectFilledMultiColor(ImVec2(lo.x, horY), hi, midL, midR, botR, botL);
-        // Subtle luminous horizon sheen
-        const float glowBand = std::max(8.0f * s, h * 0.08f);
-        const ImU32 glowCol = isDusk ? colour(245, 170, 96, 42) : colour(92, 196, 255, 34);
-        dl->AddRectFilledMultiColor(ImVec2(lo.x, horY - glowBand), ImVec2(hi.x, horY),
-                                    colour(0, 0, 0, 0), colour(0, 0, 0, 0), glowCol, glowCol);
-        dl->AddRectFilledMultiColor(ImVec2(lo.x, horY), ImVec2(hi.x, horY + glowBand),
-                                    glowCol, glowCol, colour(0, 0, 0, 0), colour(0, 0, 0, 0));
-        dl->PopClipRect();
+        // San Francisco Bay interior water basin (east of SF Peninsula / KSFO 28R-28L)
+        static constexpr double kSfBay[][2] = {
+            {37.82, -122.47}, {37.93, -122.46}, {37.98, -122.36}, {37.84, -122.29},
+            {37.68, -122.17}, {37.47, -122.07}, {37.44, -122.14}, {37.54, -122.25},
+            {37.61, -122.36}, {37.67, -122.38}, {37.76, -122.38}, {37.80, -122.44},
+        };
+        constexpr int kBN = static_cast<int>(sizeof(kSfBay) / sizeof(kSfBay[0]));
+        ImVec2 bPts[kBN];
+        for (int i = 0; i < kBN; ++i) bPts[i] = llToScreen(kSfBay[i][0], kSfBay[i][1]);
+        dl->AddConvexPolyFilled(bPts, kBN, seaFill);
+        dl->AddPolyline(bPts, kBN, coastStroke, strokeW * 0.9f, ImDrawFlags_Closed);
+
+        // Subtle inland topographic contour offset east of shoreline
+        ImVec2 iso[kN];
+        for (int i = 0; i < kN; ++i) iso[i] = ImVec2(pts[i].x + 26.0f * s, pts[i].y);
+        dl->AddPolyline(iso, kN, colour(255, 255, 255, 11), 1.0f, ImDrawFlags_None);
+    }
+    // 2. South China Sea / Guangdong coastline (monotonic West -> East; landmass extends North to pLo.y)
+    else if (originLat >= 18.0 && originLat <= 25.0 && originLon >= 110.0 && originLon <= 119.0) {
+        static constexpr double kScsCoast[][2] = {
+            {21.55, 111.80}, {21.82, 112.60}, {22.12, 113.35}, {22.32, 113.58},
+            {22.46, 113.86}, {22.28, 114.18}, {22.48, 114.52}, {22.62, 114.88},
+            {22.74, 115.36}, {22.86, 115.96}, {23.22, 116.65}, {23.62, 117.35},
+        };
+        constexpr int kN = static_cast<int>(sizeof(kScsCoast) / sizeof(kScsCoast[0]));
+        ImVec2 pts[kN];
+        for (int i = 0; i < kN; ++i) pts[i] = llToScreen(kScsCoast[i][0], kScsCoast[i][1]);
+        for (int i = 0; i + 1 < kN; ++i) {
+            const ImVec2 a = pts[i];
+            const ImVec2 b = pts[i + 1];
+            if (std::max(a.x, b.x) < pLo.x - 40.0f || std::min(a.x, b.x) > pHi.x + 40.0f) continue;
+            const float topY = std::min({pLo.y - 24.0f, a.y - 24.0f, b.y - 24.0f});
+            const ImVec2 quad[4] = {ImVec2(a.x, topY), ImVec2(b.x, topY), b, a};
+            dl->AddConvexPolyFilled(quad, 4, landFill);
+        }
+        dl->AddPolyline(pts, kN, coastStroke, strokeW, ImDrawFlags_None);
+    }
+}
+
+/// True MIL-STD-2525D / APP-6D air track symbology (Friendly open-bottom arch / Hostile pointed rooftop)
+/// with center datum dot and role amplifier — authentic CMO / AFSIM / Sea Power visual language.
+void drawMil2525AirUnit(ImDrawList* dl, ImVec2 p, float hdgDeg, float sz, int kind, int side, ImU32 col, float s) {
+    (void)hdgDeg;
+    const float lw = std::max(1.4f, 1.55f * s);
+    const ImU32 fillTint = (col & 0x00FFFFFFu) | (34u << 24);
+    const float hw = sz * 0.88f;
+    const float hh = sz * 0.96f;
+
+    if (side == 1) {
+        // MIL-STD-2525D Hostile Air: open-bottom pointed diamond-top frame
+        const ImVec2 poly[5] = {
+            ImVec2(p.x - hw, p.y + hh * 0.55f),
+            ImVec2(p.x - hw, p.y - hh * 0.12f),
+            ImVec2(p.x, p.y - hh),
+            ImVec2(p.x + hw, p.y - hh * 0.12f),
+            ImVec2(p.x + hw, p.y + hh * 0.55f),
+        };
+        dl->AddConvexPolyFilled(poly, 5, fillTint);
+        dl->AddPolyline(poly, 5, col, lw, ImDrawFlags_None);
+    } else {
+        // MIL-STD-2525D Friendly Air: open-bottom arched frame
+        const float archR = hw;
+        const float archCy = p.y - hh * 0.12f;
+        const float botY = p.y + hh * 0.58f;
+        dl->PathClear();
+        dl->PathLineTo(ImVec2(p.x - hw, botY));
+        dl->PathArcTo(ImVec2(p.x, archCy), archR, 3.14159265f, 6.2831853f, 14);
+        dl->PathLineTo(ImVec2(p.x + hw, botY));
+        dl->PathFillConvex(fillTint);
+
+        dl->PathClear();
+        dl->PathLineTo(ImVec2(p.x - hw, botY));
+        dl->PathArcTo(ImVec2(p.x, archCy), archR, 3.14159265f, 6.2831853f, 14);
+        dl->PathLineTo(ImVec2(p.x + hw, botY));
+        dl->PathStroke(col, lw, ImDrawFlags_None);
     }
 
-    // Subtle top vignette + smooth two-stage dark bottom scrim for crisp badge/title legibility
-    dl->PushClipRect(lo, hi, true);
-    const float topVigH = h * 0.24f;
-    dl->AddRectFilledMultiColor(lo, ImVec2(hi.x, lo.y + topVigH),
-                                colour(7, 10, 16, 92), colour(7, 10, 16, 92),
-                                colour(7, 10, 16, 0), colour(7, 10, 16, 0));
+    // Center datum dot + role modifier glyph inside frame
+    dl->AddCircleFilled(p, std::max(1.8f, 2.0f * s), col, 10);
+    if (kind == 1) {
+        // AWACS rotodome bar across upper arch
+        dl->AddLine(ImVec2(p.x - hw * 0.55f, p.y - hh * 0.36f), ImVec2(p.x + hw * 0.55f, p.y - hh * 0.36f), col, lw);
+    } else if (kind == 2) {
+        // EW outer wave cue
+        dl->AddCircle(p, hw * 0.48f, col, 14, std::max(1.0f, 1.1f * s));
+    } else if (kind == 3) {
+        // Tanker horizontal boom bar
+        dl->AddLine(ImVec2(p.x - hw * 0.58f, p.y + hh * 0.28f), ImVec2(p.x + hw * 0.58f, p.y + hh * 0.28f), col, lw);
+    }
+}
 
-    const float scrimTopY = hi.y - h * (isHero ? 0.62f : 0.42f);
-    const float scrimMidY = hi.y - h * (isHero ? 0.28f : 0.16f);
-    const ImU32 scClear = colour(11, 14, 20, 0);
-    const ImU32 scMid   = colour(11, 14, 20, isHero ? 148 : 108);
-    const ImU32 scBot   = isHero ? colour(11, 14, 20, 240) : colour(20, 26, 36, 232);
-    dl->AddRectFilledMultiColor(ImVec2(lo.x, scrimTopY), ImVec2(hi.x, scrimMidY),
-                                scClear, scClear, scMid, scMid);
-    dl->AddRectFilledMultiColor(ImVec2(lo.x, scrimMidY), hi,
-                                scMid, scMid, scBot, scBot);
-    dl->PopClipRect();
+/// Crisp rotated top-down aircraft carrier flight-deck hull + animated sea-wake chevrons.
+void drawTacticalCarrierUnit(ImDrawList* dl, ImVec2 p, float hdgDeg, float deckLenPx, ImU32 col, float timeS, float s) {
+    constexpr float kDeg2Rad = 0.01745329252f;
+    const float rad = hdgDeg * kDeg2Rad;
+    const float fx = std::sin(rad);
+    const float fy = -std::cos(rad);
+    const float rx = std::cos(rad);
+    const float ry = std::sin(rad);
+    const float hl = std::max(14.0f * s, deckLenPx * 0.5f);
+    const float hw = hl * 0.28f;
+    auto L = [&](float fwd, float rgt) -> ImVec2 {
+        return ImVec2(p.x + fx * fwd * hl + rx * rgt * hw, p.y + fy * fwd * hl + ry * rgt * hw);
+    };
+
+    // Animated trailing sea wake chevrons behind the stern
+    const float wakePhase = std::fmod(timeS * 0.55f, 1.0f);
+    for (int wi = 0; wi < 4; ++wi) {
+        const float u = std::fmod(wakePhase + static_cast<float>(wi) * 0.25f, 1.0f);
+        const float aft = -1.15f - u * 2.4f;
+        const float spread = 0.65f + u * 1.45f;
+        const int alpha = static_cast<int>(std::lround((1.0f - u) * 78.0f));
+        const ImU32 wCol = colour(140, 185, 220, alpha);
+        const ImVec2 wPts[3] = {L(aft - 0.35f, -spread), L(aft, 0.0f), L(aft - 0.35f, spread)};
+        dl->AddPolyline(wPts, 3, wCol, std::max(1.0f, 1.05f * s), ImDrawFlags_None);
+    }
+
+    // Angled recovery glideslope axis behind port quarter (~9 deg left of ship heading)
+    {
+        const float angRad = (hdgDeg - 9.0f) * kDeg2Rad;
+        const float afx = std::sin(angRad);
+        const float afy = -std::cos(angRad);
+        const ImVec2 sternPt = L(-0.92f, -0.18f);
+        const ImVec2 grooveEnd(sternPt.x - afx * hl * 3.8f, sternPt.y - afy * hl * 3.8f);
+        drawDashedLine(dl, sternPt, grooveEnd, (col & 0x00FFFFFFu) | (95u << 24), 1.0f, 5.0f * s, 4.0f * s);
+    }
+
+    // Carrier flight deck polygon (starboard waist + port angled sponson)
+    const ImVec2 deck[7] = {
+        L(1.00f, -0.45f), L(1.00f, 0.45f), L(0.45f, 0.88f), L(-0.85f, 0.82f),
+        L(-1.00f, 0.46f), L(-1.00f, -0.52f), L(-0.10f, -1.12f),
+    };
+    const ImU32 fillCol = (col & 0x00FFFFFFu) | (52u << 24);
+    dl->AddConvexPolyFilled(deck, 7, fillCol);
+    dl->AddPolyline(deck, 7, col, std::max(1.3f, 1.4f * s), ImDrawFlags_Closed);
+
+    // Centerline catapult track + starboard island dot
+    dl->AddLine(L(-0.80f, 0.05f), L(0.92f, 0.05f), (col & 0x00FFFFFFu) | (135u << 24), 1.0f);
+    dl->AddCircleFilled(L(-0.18f, 0.64f), std::max(2.0f, 2.2f * s), col, 10);
+
+    // Bow course vector arrow
+    const ImVec2 bowTip = L(1.85f, 0.0f);
+    dl->AddLine(L(1.05f, 0.0f), bowTip, (col & 0x00FFFFFFu) | (150u << 24), std::max(1.0f, 1.1f * s));
+}
+
+/// Crisp top-down airfield runway strip with threshold markings, centerline dashes and approach funnel.
+void drawTacticalRunwayStrip(ImDrawList* dl, ImVec2 threshPt, float hdgDeg, float lenPx, float widthPx, float s) {
+    constexpr float kDeg2Rad = 0.01745329252f;
+    const float rad = hdgDeg * kDeg2Rad;
+    const float fx = std::sin(rad);
+    const float fy = -std::cos(rad);
+    const float rx = std::cos(rad);
+    const float ry = std::sin(rad);
+    const float hw = std::max(4.5f * s, widthPx * 0.5f);
+    auto L = [&](float along, float right) -> ImVec2 {
+        return ImVec2(threshPt.x + fx * along + rx * right, threshPt.y + fy * along + ry * right);
+    };
+
+    // Extended dashed approach centerline behind threshold
+    drawDashedLine(dl, L(-lenPx * 0.65f, 0.0f), L(-3.0f * s, 0.0f), colour(216, 158, 72, 115), 1.0f, 5.0f * s, 4.0f * s);
+    // Subtle glideslope funnel edges
+    drawDashedLine(dl, L(-lenPx * 0.60f, -hw * 2.8f), L(0.0f, -hw * 0.9f), colour(216, 158, 72, 55), 1.0f, 4.0f * s, 5.0f * s);
+    drawDashedLine(dl, L(-lenPx * 0.60f, hw * 2.8f), L(0.0f, hw * 0.9f), colour(216, 158, 72, 55), 1.0f, 4.0f * s, 5.0f * s);
+
+    const ImVec2 poly[4] = {L(0.0f, -hw), L(lenPx, -hw), L(lenPx, hw), L(0.0f, hw)};
+    dl->AddConvexPolyFilled(poly, 4, colour(28, 34, 46, 235));
+    dl->AddPolyline(poly, 4, colour(156, 172, 194, 210), std::max(1.1f, 1.15f * s), ImDrawFlags_Closed);
+
+    // Threshold piano keys + dashed runway centerline
+    dl->AddLine(L(2.5f * s, -hw * 0.72f), L(2.5f * s, hw * 0.72f), colour(226, 234, 244, 210), std::max(1.5f, 1.8f * s));
+    drawDashedLine(dl, L(8.0f * s, 0.0f), L(lenPx - 6.0f * s, 0.0f), colour(204, 216, 232, 145), 1.0f, 6.0f * s, 5.0f * s);
 }
 
 unsigned countBitsU32(std::uint32_t v) noexcept {
@@ -2302,6 +2504,545 @@ std::uintptr_t ScenarioHubGui::resolveScenarioThumbnail(const std::string& scena
     return fallbackEarthThumbnail_;
 }
 
+const ScenarioHubGui::TacticalPreviewPlot& ScenarioHubGui::getOrBuildTacticalPlot(const LiveScenarioItem& item) const {
+    std::string paramsText;
+    if (auto pIt = item.fileContents.find("params.json"); pIt != item.fileContents.end()) {
+        paramsText = pIt->second;
+    }
+    std::size_t h = std::hash<std::string>{}(item.pythonCode);
+    h ^= std::hash<std::string>{}(paramsText) + 0x9e3779b9u + (h << 6) + (h >> 2);
+    h ^= std::hash<int>{}(static_cast<int>(std::lround(item.originLatDeg * 1000.0))) + 0x9e3779b9u;
+    h ^= std::hash<int>{}(static_cast<int>(std::lround(item.originLonDeg * 1000.0))) + 0x517cc1b7u;
+
+    auto& cached = tacticalPlotCache_[item.id];
+    if (cached.sourceHash == h && cached.sourceHash != 0u) {
+        return cached;
+    }
+    // Load sibling params.json once on cache miss (modular carrier & aerial-refuel scenarios keep initial geometry there)
+    if (paramsText.empty() && !item.scriptPath.empty()) {
+        std::error_code ec;
+        const auto pPath = std::filesystem::path(item.scriptPath).parent_path() / "params.json";
+        if (std::filesystem::is_regular_file(pPath, ec)) {
+            std::ifstream ifs(pPath, std::ios::binary);
+            if (ifs) {
+                paramsText.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+            }
+        }
+    }
+
+    TacticalPreviewPlot plot{};
+    plot.sourceHash = (h != 0u) ? h : 1u;
+    plot.originLat = item.originLatDeg;
+    plot.originLon = item.originLonDeg;
+
+    constexpr double kDegToRad = 0.017453292519943295;
+    const double cosLat = std::max(0.15, std::cos(plot.originLat * kDegToRad));
+    auto toLocalKm = [&](double lat, double lon) -> std::pair<float, float> {
+        const float east = static_cast<float>((lon - plot.originLon) * 111.195 * cosLat);
+        const float north = static_cast<float>((lat - plot.originLat) * 111.195);
+        return {east, north};
+    };
+
+    const std::string& src = item.pythonCode;
+    for (const auto& tg : item.tags) {
+        const std::string t = toLowerAscii(tg);
+        if (t == "link16" || t == "awacs" || t == "c2") plot.hasDatalink = true;
+        if (t == "randomized") plot.isRandomized = true;
+        if (t == "wvr" || t == "dogfight") plot.isWvrMerge = true;
+    }
+
+    // Pass A: params.json carriers and aerial refueling tracks
+    if (!paramsText.empty()) {
+        try {
+            const auto doc = fsim::core::Json::parse(paramsText, "params.json");
+            if (const auto* carriers = doc.find("carriers"); carriers && carriers->isObject()) {
+                plot.isCarrierOps = true;
+                plot.hasDatalink = true;
+                for (const auto& kv : carriers->asObject()) {
+                    const auto& c = kv.second;
+                    if (!c.isObject()) continue;
+                    const double lat = c.number("latitude_deg", plot.originLat);
+                    const double lon = c.number("longitude_deg", plot.originLon);
+                    const double hdg = c.number("heading_deg", 0.0);
+                    const double spd = c.number("speed_ms", 12.0);
+                    const std::string sideStr = toLowerAscii(c.string("side", "blue"));
+                    const std::string cid = c.string("carrier_id", kv.first);
+                    std::string shortLbl = cid;
+                    for (char& ch : shortLbl) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+                    const auto [ek, nk] = toLocalKm(lat, lon);
+
+                    TacticalPreviewEntity car{};
+                    car.kind = 4; // Carrier
+                    car.side = (sideStr == "red") ? 1 : 0;
+                    car.label = shortLbl;
+                    car.typeShort = shortLbl;
+                    car.eastKm = ek;
+                    car.northKm = nk;
+                    car.headingDeg = static_cast<float>(hdg);
+                    car.altM = 20.0f;
+                    car.speedMs = static_cast<float>(spd);
+                    car.lengthKm = 0.33f;
+                    plot.entities.push_back(car);
+
+                    // Add embarked recovery aircraft on angled deck groove & bow launch jet
+                    const double radH = hdg * kDegToRad;
+                    const double radAng = (hdg - 9.0) * kDegToRad;
+                    TacticalPreviewEntity app{};
+                    app.kind = 0;
+                    app.side = car.side;
+                    app.typeShort = (car.side == 1) ? "J-15T" : "F/A-18E";
+                    app.label = app.typeShort;
+                    app.eastKm = ek - static_cast<float>(std::sin(radAng) * 0.42);
+                    app.northKm = nk - static_cast<float>(std::cos(radAng) * 0.42);
+                    app.headingDeg = static_cast<float>(hdg - 9.0);
+                    app.altM = 140.0f;
+                    app.speedMs = 74.0f;
+                    plot.entities.push_back(app);
+
+                    if (plot.entities.size() <= 4u) {
+                        TacticalPreviewEntity lnch{};
+                        lnch.kind = 0;
+                        lnch.side = car.side;
+                        lnch.typeShort = (car.side == 1) ? "J-35" : "F-35C";
+                        lnch.label = lnch.typeShort;
+                        lnch.eastKm = ek + static_cast<float>(std::sin(radH) * 0.28);
+                        lnch.northKm = nk + static_cast<float>(std::cos(radH) * 0.28);
+                        lnch.headingDeg = static_cast<float>(hdg);
+                        lnch.altM = 95.0f;
+                        lnch.speedMs = 95.0f;
+                        plot.entities.push_back(lnch);
+                    }
+                }
+            }
+            if (doc.has("boom_track") || doc.has("drogue_track")) {
+                plot.isRefuelOps = true;
+                plot.hasDatalink = true;
+                const double trackHdg = doc.number("track_heading_deg", 90.0);
+                const double radH = trackHdg * kDegToRad;
+                const float fx = static_cast<float>(std::sin(radH));
+                const float fn = static_cast<float>(std::cos(radH));
+                const float rx = fn;
+                const float rn = -fx;
+
+                auto addTrack = [&](const char* key, const char* r1Type, const char* r2Type) {
+                    const auto* tr = doc.find(key);
+                    if (!tr || !tr->isObject()) return;
+                    const double lat = tr->number("latitude_deg", plot.originLat);
+                    const double lon = tr->number("longitude_deg", plot.originLon);
+                    const double alt = tr->number("altitude_m", 6500.0);
+                    const double spd = tr->number("speed_ms", 205.0);
+                    const std::string ac = tr->string("aircraft_type", "kc135r");
+                    const auto [ek, nk] = toLocalKm(lat, lon);
+
+                    TacticalPreviewEntity tk{};
+                    tk.kind = 3; // Tanker
+                    tk.side = 0;
+                    tk.typeShort = prettyAircraftShortName(ac);
+                    tk.label = tk.typeShort;
+                    tk.eastKm = ek;
+                    tk.northKm = nk;
+                    tk.headingDeg = static_cast<float>(trackHdg);
+                    tk.altM = static_cast<float>(alt);
+                    tk.speedMs = static_cast<float>(spd);
+                    tk.lengthKm = 1.6f;
+                    plot.entities.push_back(tk);
+
+                    TacticalPreviewEntity rc1{};
+                    rc1.kind = 0;
+                    rc1.side = 0;
+                    rc1.typeShort = r1Type;
+                    rc1.label = r1Type;
+                    rc1.eastKm = ek - fx * 0.34f - rx * 0.08f;
+                    rc1.northKm = nk - fn * 0.34f - rn * 0.08f;
+                    rc1.headingDeg = static_cast<float>(trackHdg);
+                    rc1.altM = static_cast<float>(alt - 20.0);
+                    rc1.speedMs = static_cast<float>(spd);
+                    plot.entities.push_back(rc1);
+
+                    TacticalPreviewEntity rc2{};
+                    rc2.kind = (std::string(r2Type) == "EA-18G") ? 2 : 0;
+                    rc2.side = 0;
+                    rc2.typeShort = r2Type;
+                    rc2.label = r2Type;
+                    rc2.eastKm = ek - fx * 0.56f + rx * 0.22f;
+                    rc2.northKm = nk - fn * 0.56f + rn * 0.22f;
+                    rc2.headingDeg = static_cast<float>(trackHdg);
+                    rc2.altM = static_cast<float>(alt - 45.0);
+                    rc2.speedMs = static_cast<float>(spd);
+                    plot.entities.push_back(rc2);
+                };
+                addTrack("boom_track", "F-15C", "F-35A");
+                addTrack("drogue_track", "F/A-18C", "EA-18G");
+            }
+        } catch (...) {
+        }
+    }
+
+    // Pass B: Runway constants (e.g. KSFO 28R / 28L or generic threshold_lat_deg)
+    auto findPyConst = [&](const char* name, double& outV) -> bool {
+        const std::size_t p = src.find(name);
+        if (p == std::string::npos) return false;
+        const std::size_t eq = src.find('=', p + std::strlen(name));
+        if (eq == std::string::npos || eq > p + std::strlen(name) + 12u) return false;
+        return parseLeadingNumber(src, eq + 1u, outV);
+    };
+    {
+        double latR = 0.0, lonR = 0.0, hdgR = 0.0;
+        if (findPyConst("_KSFO_28R_LAT", latR) && findPyConst("_KSFO_28R_LON", lonR) && findPyConst("_KSFO_28R_HDG", hdgR)) {
+            plot.isRunwayOps = true;
+            const auto [ekR, nkR] = toLocalKm(latR, lonR);
+            TacticalPreviewEntity rwR{};
+            rwR.kind = 5;
+            rwR.side = 2;
+            rwR.label = "28R";
+            rwR.typeShort = "KSFO 28R";
+            rwR.eastKm = ekR;
+            rwR.northKm = nkR;
+            rwR.headingDeg = static_cast<float>(hdgR);
+            rwR.lengthKm = 3.2f;
+            plot.entities.push_back(rwR);
+
+            // Short-final F-16C on 28R
+            const double rad = hdgR * kDegToRad;
+            TacticalPreviewEntity land{};
+            land.kind = 0;
+            land.side = 0;
+            land.typeShort = "F-16C";
+            land.label = "F-16C";
+            land.eastKm = ekR - static_cast<float>(std::sin(rad) * 1.05);
+            land.northKm = nkR - static_cast<float>(std::cos(rad) * 1.05);
+            land.headingDeg = static_cast<float>(hdgR);
+            land.altM = 78.0f;
+            land.speedMs = 85.0f;
+            plot.entities.push_back(land);
+
+            double latL = 0.0, lonL = 0.0, hdgL = hdgR;
+            if (findPyConst("_KSFO_28L_LAT", latL) && findPyConst("_KSFO_28L_LON", lonL)) {
+                findPyConst("_KSFO_28L_HDG", hdgL);
+                const auto [ekL, nkL] = toLocalKm(latL, lonL);
+                TacticalPreviewEntity rwL{};
+                rwL.kind = 5;
+                rwL.side = 2;
+                rwL.label = "28L";
+                rwL.typeShort = "KSFO 28L";
+                rwL.eastKm = ekL;
+                rwL.northKm = nkL;
+                rwL.headingDeg = static_cast<float>(hdgL);
+                rwL.lengthKm = 3.2f;
+                plot.entities.push_back(rwL);
+
+                TacticalPreviewEntity toAc{};
+                toAc.kind = 0;
+                toAc.side = 0;
+                toAc.typeShort = "F/A-18C";
+                toAc.label = "F/A-18C";
+                toAc.eastKm = ekL + static_cast<float>(std::sin(hdgL * kDegToRad) * 0.35);
+                toAc.northKm = nkL + static_cast<float>(std::cos(hdgL * kDegToRad) * 0.35);
+                toAc.headingDeg = static_cast<float>(hdgL);
+                toAc.altM = 5.0f;
+                toAc.speedMs = 68.0f;
+                plot.entities.push_back(toAc);
+            }
+        }
+    }
+
+    // Pass C: Direct literal sim.add_aircraft(...) calls in main.py
+    if (plot.entities.empty()) {
+        std::size_t pos = 0u;
+        while ((pos = src.find("add_aircraft(", pos)) != std::string::npos) {
+            const std::size_t openParen = pos + std::strlen("add_aircraft(");
+            int depth = 1;
+            std::size_t cur = openParen;
+            while (cur < src.size() && depth > 0) {
+                if (src[cur] == '(') ++depth;
+                else if (src[cur] == ')') --depth;
+                ++cur;
+            }
+            const std::string call = src.substr(openParen, cur > openParen ? (cur - openParen - 1u) : 0u);
+            pos = cur;
+
+            double lat = 0.0, lon = 0.0;
+            if (!extractKwNumber(call, "latitude_deg", lat) || !extractKwNumber(call, "longitude_deg", lon)) {
+                continue;
+            }
+            if (std::abs(lat - plot.originLat) > 15.0 || std::abs(lon - plot.originLon) > 15.0) continue;
+
+            std::string cs, model, sideStr;
+            std::size_t np = 0u;
+            if (parsePythonQuotedAt(call, 0u, cs, np)) {
+                while (np < call.size() && (call[np] == ',' || call[np] == ' ' || call[np] == '\t' || call[np] == '\n' || call[np] == '\r')) ++np;
+                std::size_t np2 = np;
+                parsePythonQuotedAt(call, np, model, np2);
+            }
+            extractKwString(call, "side", sideStr);
+            const std::string sideLow = toLowerAscii(sideStr);
+            int side = (sideLow == "red") ? 1 : 0;
+            if (sideStr.empty() && toLowerAscii(cs).rfind("red", 0) == 0) side = 1;
+
+            double hdg = (side == 0) ? 90.0 : 270.0;
+            double alt = 9000.0;
+            double spd = 300.0;
+            extractKwNumber(call, "heading_deg", hdg);
+            extractKwNumber(call, "altitude_msl_m", alt);
+            extractKwNumber(call, "airspeed_ms", spd);
+
+            const auto [ek, nk] = toLocalKm(lat, lon);
+            TacticalPreviewEntity ent{};
+            ent.kind = classifyAirPreviewKind(model.empty() ? cs : model);
+            ent.side = side;
+            ent.typeShort = prettyAircraftShortName(model.empty() ? cs : model);
+            ent.label = ent.typeShort;
+            ent.eastKm = ek;
+            ent.northKm = nk;
+            ent.headingDeg = static_cast<float>(hdg);
+            ent.altM = static_cast<float>(alt);
+            ent.speedMs = static_cast<float>(spd);
+            plot.entities.push_back(ent);
+            if (ent.kind == 1) plot.hasDatalink = true;
+        }
+    }
+
+    // Pass D: Parameterized / randomized BVR, VLRAAM & WVR loop-spawned scenarios
+    if (plot.entities.empty()) {
+        double sepMin = 0.0, sepMax = 0.0;
+        auto parseRangePair = [&](const char* key) -> bool {
+            const std::size_t p = src.find(key);
+            if (p == std::string::npos) return false;
+            const std::size_t u = src.find("uniform(", p);
+            if (u == std::string::npos || u > p + 48u) return false;
+            double a = 0.0, b = 0.0;
+            if (!parseLeadingNumber(src, u + 8u, a)) return false;
+            const std::size_t comma = src.find(',', u + 8u);
+            if (comma == std::string::npos || comma > u + 40u) return false;
+            if (!parseLeadingNumber(src, comma + 1u, b)) return false;
+            sepMin = std::min(a, b);
+            sepMax = std::max(a, b);
+            return sepMax > 0.1;
+        };
+        const bool hasSepRange = parseRangePair("sep_km") || parseRangePair("range_km") || parseRangePair("hvaa_range_km");
+        if (hasSepRange) {
+            plot.isRandomized = true;
+            plot.sepMinKm = static_cast<float>(sepMin);
+            plot.sepMaxKm = static_cast<float>(sepMax);
+        }
+
+        const std::string idLow = toLowerAscii(item.id);
+        const bool isVlraam = (idLow.find("vlraam") != std::string::npos || idLow.find("hvaa") != std::string::npos);
+
+        // Helper: scan quoted "jsbsim:<type>" tokens inside a named Python list section
+        auto extractTypesInList = [&](const char* listName) -> std::vector<std::string> {
+            std::vector<std::string> out;
+            const std::size_t start = src.find(listName);
+            if (start == std::string::npos) return out;
+            const std::size_t openBr = src.find('[', start);
+            if (openBr == std::string::npos || openBr > start + 80u) return out;
+            int depth = 1;
+            std::size_t cur = openBr + 1u;
+            while (cur < src.size() && depth > 0) {
+                if (src[cur] == '[') ++depth;
+                else if (src[cur] == ']') --depth;
+                ++cur;
+            }
+            const std::string body = src.substr(openBr, cur - openBr);
+            std::size_t p = 0u;
+            while ((p = body.find("jsbsim:", p)) != std::string::npos) {
+                std::size_t e = p + 7u;
+                while (e < body.size() && (std::isalnum(static_cast<unsigned char>(body[e])) || body[e] == '_' || body[e] == '-')) ++e;
+                if (e > p + 7u) out.push_back(body.substr(p + 7u, e - (p + 7u)));
+                p = e;
+            }
+            if (out.empty()) {
+                // Tuple pools like _BLUE_POOL = [("typhoon", ...), ("gripen", ...)]
+                std::size_t tp = 0u;
+                while ((tp = body.find("(\"", tp)) != std::string::npos && out.size() < 2u) {
+                    std::string tok;
+                    std::size_t np = 0u;
+                    if (parsePythonQuotedAt(body, tp + 1u, tok, np) && !tok.empty()) {
+                        out.push_back(tok);
+                    }
+                    tp = (np > tp) ? np : (tp + 2u);
+                }
+            }
+            return out;
+        };
+
+        if (isVlraam) {
+            plot.hasDatalink = true;
+            plot.isRandomized = true;
+            const float sep = hasSepRange ? static_cast<float>(0.5 * (sepMin + sepMax)) : 155.0f;
+            if (!hasSepRange) { plot.sepMinKm = 125.0f; plot.sepMaxKm = 185.0f; }
+            const float half = sep * 0.5f;
+            TacticalPreviewEntity hvaa{};
+            hvaa.kind = 1; hvaa.side = 0; hvaa.typeShort = "E-3G"; hvaa.label = "E-3G";
+            hvaa.eastKm = -half; hvaa.northKm = 0.0f; hvaa.headingDeg = 0.0f; hvaa.altM = 10200.0f; hvaa.speedMs = 215.0f;
+            plot.entities.push_back(hvaa);
+
+            for (int k = 0; k < 2; ++k) {
+                TacticalPreviewEntity esc{};
+                esc.kind = 0; esc.side = 0; esc.typeShort = "F-15C"; esc.label = "F-15C";
+                esc.eastKm = -half + 32.0f - static_cast<float>(k) * 5.0f;
+                esc.northKm = (k == 0 ? 11.0f : -11.0f);
+                esc.headingDeg = 90.0f; esc.altM = 11500.0f; esc.speedMs = 355.0f;
+                plot.entities.push_back(esc);
+
+                TacticalPreviewEntity hunt{};
+                hunt.kind = 0; hunt.side = 1; hunt.typeShort = "Su-57"; hunt.label = "Su-57";
+                hunt.eastKm = half + static_cast<float>(k) * 6.0f;
+                hunt.northKm = (k == 0 ? 9.0f : -9.0f);
+                hunt.headingDeg = 270.0f; hunt.altM = 14500.0f; hunt.speedMs = 480.0f;
+                plot.entities.push_back(hunt);
+            }
+        } else {
+            auto bTypes = extractTypesInList("blue_defs");
+            auto rTypes = extractTypesInList("red_defs");
+            if (bTypes.empty()) bTypes = extractTypesInList("blue_specs");
+            if (rTypes.empty()) rTypes = extractTypesInList("red_specs");
+            if (bTypes.empty()) bTypes = extractTypesInList("_BLUE_POOL");
+            if (rTypes.empty()) rTypes = extractTypesInList("_RED_POOL");
+            if (!bTypes.empty() || !rTypes.empty()) {
+                const float sep = hasSepRange
+                    ? static_cast<float>(0.5 * (sepMin + sepMax))
+                    : (plot.isWvrMerge ? 4.4f : 72.0f);
+                const float half = sep * 0.5f;
+                const float latUnit = plot.isWvrMerge ? 0.65f : std::clamp(sep * 0.11f, 4.0f, 12.0f);
+                const float stagUnit = plot.isWvrMerge ? 0.35f : std::clamp(sep * 0.05f, 1.5f, 5.5f);
+                const float latPattern[4] = {0.75f, -0.75f, 1.45f, -1.45f};
+                const float stagPattern[4] = {0.0f, -0.5f, -1.0f, -1.3f};
+
+                for (std::size_t i = 0; i < bTypes.size() && i < 4u; ++i) {
+                    TacticalPreviewEntity e{};
+                    e.kind = classifyAirPreviewKind(bTypes[i]);
+                    e.side = 0;
+                    e.typeShort = prettyAircraftShortName(bTypes[i]);
+                    e.label = e.typeShort;
+                    e.eastKm = -half + stagPattern[i] * stagUnit;
+                    e.northKm = latPattern[i] * latUnit;
+                    e.headingDeg = 90.0f;
+                    e.altM = plot.isWvrMerge ? 4800.0f : 10200.0f;
+                    e.speedMs = plot.isWvrMerge ? 240.0f : 330.0f;
+                    plot.entities.push_back(e);
+                }
+                for (std::size_t i = 0; i < rTypes.size() && i < 4u; ++i) {
+                    TacticalPreviewEntity e{};
+                    e.kind = classifyAirPreviewKind(rTypes[i]);
+                    e.side = 1;
+                    e.typeShort = prettyAircraftShortName(rTypes[i]);
+                    e.label = e.typeShort;
+                    e.eastKm = half - stagPattern[i] * stagUnit;
+                    e.northKm = latPattern[i] * latUnit;
+                    e.headingDeg = 270.0f;
+                    e.altM = plot.isWvrMerge ? 4800.0f : 10200.0f;
+                    e.speedMs = plot.isWvrMerge ? 240.0f : 330.0f;
+                    plot.entities.push_back(e);
+                }
+            }
+        }
+    }
+
+    // Finalize force counts, opposing separation and tight view framing
+    float minE = 1e9f, maxE = -1e9f, minN = 1e9f, maxN = -1e9f;
+    float blueSumE = 0.0f, blueSumN = 0.0f, redSumE = 0.0f, redSumN = 0.0f;
+    int blueAir = 0, redAir = 0;
+    for (const auto& e : plot.entities) {
+        if (e.kind == 4) {
+            ++plot.carrierCount;
+        } else if (e.kind != 5) {
+            if (e.side == 0) {
+                ++plot.blueCount;
+                blueSumE += e.eastKm;
+                blueSumN += e.northKm;
+                ++blueAir;
+            } else if (e.side == 1) {
+                ++plot.redCount;
+                redSumE += e.eastKm;
+                redSumN += e.northKm;
+                ++redAir;
+            }
+        }
+        minE = std::min(minE, e.eastKm);
+        maxE = std::max(maxE, e.eastKm);
+        minN = std::min(minN, e.northKm);
+        maxN = std::max(maxN, e.northKm);
+        if (e.kind == 5 && e.lengthKm > 0.01f) {
+            const double rad = static_cast<double>(e.headingDeg) * kDegToRad;
+            const float endE = e.eastKm + static_cast<float>(std::sin(rad) * e.lengthKm);
+            const float endN = e.northKm + static_cast<float>(std::cos(rad) * e.lengthKm);
+            minE = std::min(minE, endE); maxE = std::max(maxE, endE);
+            minN = std::min(minN, endN); maxN = std::max(maxN, endN);
+        }
+    }
+    if (blueAir > 0 && redAir > 0) {
+        const float de = (redSumE / static_cast<float>(redAir)) - (blueSumE / static_cast<float>(blueAir));
+        const float dn = (redSumN / static_cast<float>(redAir)) - (blueSumN / static_cast<float>(blueAir));
+        plot.separationKm = std::hypot(de, dn);
+        if (plot.separationKm > 0.1f && plot.separationKm < 12.0f) plot.isWvrMerge = true;
+    }
+    if (!plot.entities.empty() && maxE >= minE) {
+        plot.centerEastKm = 0.5f * (minE + maxE);
+        plot.centerNorthKm = 0.5f * (minN + maxN);
+        const float spanE = std::max(0.6f, maxE - minE);
+        const float spanN = std::max(0.4f, maxN - minN);
+        plot.halfSpanKm = std::max(0.55f, std::max(spanE * 0.72f, spanN * 1.05f));
+    } else {
+        plot.centerEastKm = 0.0f;
+        plot.centerNorthKm = 0.0f;
+        plot.halfSpanKm = 30.0f;
+    }
+
+    // Synthesize concise Order-of-Battle (OOB) briefing line for the left mission list (zero chopped paragraphs!)
+    {
+        auto appendUnique = [](std::vector<std::string>& dst, const std::string& val) {
+            if (val.empty()) return;
+            if (std::find(dst.begin(), dst.end(), val) == dst.end()) dst.push_back(val);
+        };
+        auto joinDot = [](const std::vector<std::string>& v, const char* sep) {
+            std::string out;
+            for (std::size_t i = 0; i < v.size(); ++i) {
+                if (i > 0) out += sep;
+                out += v[i];
+            }
+            return out;
+        };
+        std::vector<std::string> blueTypes, redTypes, carriers, tankers, runways;
+        for (const auto& e : plot.entities) {
+            if (e.kind == 4) appendUnique(carriers, e.typeShort);
+            else if (e.kind == 5) appendUnique(runways, e.label);
+            else if (e.kind == 3) appendUnique(tankers, e.typeShort);
+            else if (e.side == 0) appendUnique(blueTypes, e.typeShort);
+            else if (e.side == 1) appendUnique(redTypes, e.typeShort);
+        }
+        std::string sepStr;
+        if (plot.sepMaxKm > plot.sepMinKm + 0.5f) {
+            char b[32];
+            std::snprintf(b, sizeof b, "%.0f-%.0f km", plot.sepMinKm, plot.sepMaxKm);
+            sepStr = b;
+        } else if (plot.separationKm > 0.1f) {
+            char b[32];
+            if (plot.separationKm < 10.0f) std::snprintf(b, sizeof b, "%.1f km", plot.separationKm);
+            else std::snprintf(b, sizeof b, "%.0f km", plot.separationKm);
+            sepStr = b;
+        }
+
+        if (!carriers.empty()) {
+            std::vector<std::string> air = !blueTypes.empty() ? blueTypes : redTypes;
+            plot.oobSummary = joinDot(carriers, " · ");
+            if (!air.empty()) plot.oobSummary += "   /   " + joinDot(air, " · ");
+        } else if (!runways.empty()) {
+            plot.oobSummary = "KSFO " + joinDot(runways, " / ");
+            if (!blueTypes.empty()) plot.oobSummary += "   /   " + joinDot(blueTypes, " · ");
+        } else if (!tankers.empty()) {
+            plot.oobSummary = joinDot(tankers, " · ");
+            if (!blueTypes.empty()) plot.oobSummary += "   /   " + joinDot(blueTypes, " · ");
+        } else if (!blueTypes.empty() && !redTypes.empty()) {
+            plot.oobSummary = joinDot(blueTypes, " · ") + "   vs   " + joinDot(redTypes, " · ");
+            if (!sepStr.empty()) plot.oobSummary += "   ·   " + sepStr;
+        }
+    }
+
+    cached = std::move(plot);
+    return cached;
+}
+
 void ScenarioHubGui::openScenarioWorkspaceTab(const std::string& scenarioId, bool focusTab, bool showCodeDock) {
     if (scenarioId.empty()) return;
     auto it = std::find(openProjectTabs_.begin(), openProjectTabs_.end(), scenarioId);
@@ -2893,7 +3634,6 @@ void ScenarioHubGui::recordPlan2Shell() const {
     const ImU32 colAmberPillHv = colour(59, 45, 18, 255);         // #3b2d12
     const ImU32 colAmberPillBd = colour(110, 82, 27, 255);        // #6e521b
     const ImU32 colAmberText   = colour(253, 230, 138, 255);      // #fde68a
-    const ImU32 colMcpPillBd   = colour(29, 87, 69, 255);         // #1d5745
     const ImU32 colTextPri     = colour(241, 245, 249, 255);      // #f1f5f9
     const ImU32 colTextChip    = colour(203, 213, 225, 255);      // #cbd5e1
     const ImU32 colTextSec     = colour(148, 163, 184, 255);      // #94a3b8
@@ -6133,7 +6873,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
     };
 
 
-    // 2. [场景列表] TRIPLE-A 16:9 MEDIA GALLERY + HERO INSPECTOR (activeTab == 0)
+    // 2. [场景列表] CMO / SEA POWER / TACTICAL OS ACHROMATIC CARBON BRIEFING ROOM (activeTab == 0)
     // =========================================================================
     if (isListView) {
         ImGui::SetNextWindowPos(ImVec2(0.0f, topBarH), ImGuiCond_Always);
@@ -6141,24 +6881,57 @@ void ScenarioHubGui::recordPlan2Shell() const {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, bgBaseV4);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(18.0f / 255.0f, 20.0f / 255.0f, 23.0f / 255.0f, 1.0f));
 
         if (ImGui::Begin("##plan2_scenario_list", nullptr, dockWinFlags)) {
             ImDrawList* dl = ImGui::GetWindowDrawList();
-            const float inspectorW = std::round(std::clamp(disp.x * 0.42f, std::min(440.0f * s, disp.x * 0.46f), disp.x * 0.44f));
-            const float masterW = std::max(260.0f, disp.x - inspectorW);
+            const float minMasterW = std::min(620.0f * s, disp.x * 0.48f);
+            const float masterW = std::max(280.0f, std::max(minMasterW, std::round(disp.x * 0.382f)));
+            const float inspectorW = std::max(280.0f, disp.x - masterW);
 
-            // Layered aerospace obsidian split canvas with refined depth contrast & crisp vertical divider
-            const ImU32 colListCanvasBg = colour(9, 13, 20, 255);    // #090d14 deep obsidian
-            const ImU32 colInspCanvasBg = colour(12, 17, 26, 255);   // #0c111a elevated inspector
-            const ImU32 colSubtleLine   = colour(29, 40, 58, 255);   // #1d283a soft hairline
-            dl->AddRectFilled(ImVec2(0.0f, topBarH), ImVec2(masterW, disp.y), colListCanvasBg);
-            dl->AddRectFilled(ImVec2(masterW, topBarH), ImVec2(disp.x, disp.y), colInspCanvasBg);
-            // Soft ambient glow behind the top of the right inspector
-            dl->AddRectFilledMultiColor(ImVec2(masterW, topBarH), ImVec2(disp.x, topBarH + 220.0f * s),
-                                        colour(16, 26, 44, 180), colour(14, 22, 36, 120),
-                                        colour(12, 17, 26, 0), colour(12, 17, 26, 0));
-            dl->AddLine(ImVec2(masterW, topBarH), ImVec2(masterW, disp.y), colSubtleLine, 1.0f);
+            // Scenario-List-only restrained typographic scale (24 / 19.5 / 17 / 15; zero tiny text; HUD/Editor untouched)
+            const float pxHero = std::round(24.0f * s);
+            const float pxRow  = std::round(19.5f * s);
+            const float pxBody = std::round(17.0f * s);
+            const float pxMeta = std::round(15.0f * s);
+            const float hHero  = calcSizedText(FontTier::Title, s, pxHero, "A").y;
+            const float hRow   = calcSizedText(FontTier::CardTitle, s, pxRow, "A").y;
+            const float hBody  = calcSizedText(FontTier::Body, s, pxBody, "A").y;
+            const float hMeta  = calcSizedText(FontTier::Micro, s, pxMeta, "A").y;
+            const float hMono  = calcSizedText(FontTier::Code, s, pxMeta, "A").y;
+
+            // Strictly achromatic Carbon-Charcoal hardware chassis with clear Left/Right tonal plane separation
+            // Left recessed well (#0F1115, uniform no-zebra rows) vs Right elevated briefing chassis (#1B1E24)
+            const ImU32 colChassis    = colour(27, 30, 36, 255);    // #1b1e24 elevated right briefing chassis
+            const ImU32 colListWell   = colour(15, 17, 21, 255);    // #0f1115 deep matte left mission well
+            const ImU32 colListHdrBg  = colour(18, 20, 25, 255);    // #121419 quiet left roster header
+            const ImU32 colRowHov     = colour(24, 28, 34, 255);    // #181c22 clean neutral hover
+            const ImU32 colRowSel     = colour(31, 41, 52, 255);    // #1f2934 CMO flat desaturated steel selection
+            const ImU32 colRecessWell = colour(20, 23, 28, 255);    // #14171c recessed parameter well on right panel
+            const ImU32 colArmorBtn   = colour(38, 42, 51, 255);    // #262a33 armor grey secondary button
+            const ImU32 colArmorHov   = colour(50, 55, 67, 255);    // #323743
+            const ImU32 colGhostHov   = colour(38, 42, 50, 255);
+            const ImU32 colSeaBg      = colour(13, 18, 24, 255);    // #0d1218 maritime chart sea
+            const ImU32 colLandFill   = colour(26, 31, 38, 255);    // #1a1f26 matte landmass
+            const ImU32 colCoastLine  = colour(58, 73, 92, 255);    // #3a495c crisp 1px coastline
+            const ImU32 colRuleMain   = colour(48, 53, 64, 255);    // #303540 continuous structural 1px divider
+            const ImU32 colRuleRow    = colour(255, 255, 255, 16);  // continuous edge-to-edge row hairline
+            const ImU32 colRuleBox    = colour(56, 62, 74, 255);    // sharp 0px hardware border
+            const ImU32 colInkHero    = colour(242, 245, 248, 255); // crisp tactical off-white
+            const ImU32 colInkTitle   = colour(222, 227, 234, 255);
+            const ImU32 colInkBody    = colour(156, 164, 176, 255); // neutral cool silver
+            const ImU32 colInkDim     = colour(112, 120, 132, 255); // quiet neutral graphite
+            const ImU32 colTacOrange  = colour(216, 108, 32, 255);  // TACTICAL OS / cockpit safety amber-orange
+            const ImU32 colTacOrgHov  = colour(234, 124, 44, 255);
+            const ImU32 colTacOrgAct  = colour(188, 90, 22, 255);
+            const ImU32 colFriendBlue = colour(56, 182, 255, 255);  // MIL-STD-2525 Friendly cyan-blue
+            const ImU32 colHostileRed = colour(240, 78, 84, 255);   // MIL-STD-2525 Hostile crimson
+            const ImU32 colReadyGreen = colour(47, 179, 121, 255);  // readiness emerald
+            const ImU32 colWarnAmber  = colour(228, 172, 64, 255);  // caution / ECM / replay amber
+
+            dl->AddRectFilled(ImVec2(0.0f, topBarH), ImVec2(masterW, disp.y), colListWell);
+            dl->AddRectFilled(ImVec2(masterW, topBarH), ImVec2(disp.x, disp.y), colChassis);
+            dl->AddLine(ImVec2(masterW, topBarH), ImVec2(masterW, disp.y), colRuleMain, 1.0f);
 
             const std::string needle = toLowerAscii(searchBuf_);
             std::vector<const LiveScenarioItem*> filtered;
@@ -6179,43 +6952,36 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 if (matched) filtered.push_back(&item);
             }
 
-            // --- Left ~58% Text-Only Scenario List (Layout Preserved; Elevated Visual Craft) ---
-            const float listPad = std::round(22.0f * s);
-            const float listHdrH = std::round(60.0f * s);
-            dl->AddRectFilledMultiColor(ImVec2(0.0f, topBarH), ImVec2(masterW - 0.5f, topBarH + listHdrH),
-                                        colour(16, 23, 36, 255), colour(14, 20, 32, 255),
-                                        colour(11, 16, 26, 255), colour(11, 16, 26, 255));
-            dl->AddLine(ImVec2(0.0f, topBarH + listHdrH), ImVec2(masterW, topBarH + listHdrH), colSubtleLine, 1.0f);
+            // =================================================================
+            // LEFT ~38%: FLUSH CONTINUOUS CMO / DCS MISSION ROSTER
+            // (Zero floating cards, zero rounded borders, zero broken lines, zero double-click!)
+            // =================================================================
+            const float listPadX = std::round(24.0f * s);
+            const float listHdrH = std::round(52.0f * s);
+            dl->AddRectFilled(ImVec2(0.0f, topBarH), ImVec2(masterW, topBarH + listHdrH), colListHdrBg);
+            dl->AddLine(ImVec2(0.0f, topBarH + listHdrH), ImVec2(masterW, topBarH + listHdrH), colRuleMain, 1.0f);
             {
-                const float btnH = std::round(34.0f * s);
+                const float btnH = std::round(30.0f * s);
                 const float btnY = topBarH + std::round((listHdrH - btnH) * 0.5f);
                 const float btnCy = btnY + btnH * 0.5f;
-                const float bodyHLine = calcTierText(FontTier::Body, s, "A").y;
-                const float microH = calcTierText(FontTier::Micro, s, "A").y;
 
-                // Left: Crisp gallery title + glowing sky-tinted count pill
-                const char* galTitle = "场景库";
-                const ImVec2 hSz = calcTierText(FontTier::Header, s, galTitle);
-                drawTierText(dl, FontTier::Header, s,
-                             ImVec2(listPad, topBarH + (listHdrH - hSz.y) * 0.5f), colour(244, 248, 255, 255), galTitle);
+                // Left: carbon hardware header with 2px amber left accent + mission count
+                dl->AddRectFilled(ImVec2(listPadX, topBarH + 14.0f * s),
+                                  ImVec2(listPadX + std::round(2.5f * s), topBarH + listHdrH - 14.0f * s), colTacOrange);
+                const char* galTitle = "任务想定";
+                const ImVec2 hSz = calcSizedText(FontTier::Header, s, pxRow, galTitle);
+                drawSizedText(dl, FontTier::Header, s, pxRow,
+                              ImVec2(listPadX + 11.0f * s, topBarH + (listHdrH - hSz.y) * 0.5f), colInkHero, galTitle);
                 char cntStr[24];
-                std::snprintf(cntStr, sizeof cntStr, "%zu", filtered.size());
-                const ImVec2 cSz = calcTierText(FontTier::Micro, s, cntStr);
-                const float cntX = listPad + hSz.x + 10.0f * s;
-                const float cntW = std::round(std::max(26.0f * s, cSz.x + 14.0f * s));
-                const float cntH = std::round(microH + 5.0f * s);
-                const float cntY = topBarH + (listHdrH - cntH) * 0.5f;
-                dl->AddRectFilled(ImVec2(cntX, cntY), ImVec2(cntX + cntW, cntY + cntH), colour(16, 38, 62, 255), cntH * 0.5f);
-                dl->AddRect(ImVec2(cntX, cntY), ImVec2(cntX + cntW, cntY + cntH), colour(38, 96, 148, 255), cntH * 0.5f, 1.0f, ImDrawFlags_None);
-                drawTierText(dl, FontTier::Micro, s,
-                             ImVec2(cntX + (cntW - cSz.x) * 0.5f, cntY + (cntH - microH) * 0.5f),
-                             colAccentSky, cntStr);
-                const float leftTitleEndX = cntX + cntW + 14.0f * s;
+                std::snprintf(cntStr, sizeof cntStr, "%02zu", filtered.size());
+                const float cntX = listPadX + 11.0f * s + hSz.x + 12.0f * s;
+                drawSizedText(dl, FontTier::Code, s, pxMeta,
+                              ImVec2(cntX, topBarH + (listHdrH - hMono) * 0.5f + 1.0f * s), colInkDim, cntStr);
+                const float leftTitleEndX = cntX + calcSizedText(FontTier::Code, s, pxMeta, cntStr).x + 20.0f * s;
 
-                // Right-to-left clean header actions: [● MCP :19540] [刷新] [+ 新建场景] [Search]
-                float hx = masterW - listPad;
+                float hx = masterW - listPadX;
 
-                // Subtle MCP online glass pill
+                // Quiet monochrome MCP status trigger
                 {
                     const double nowS = ImGui::GetTime();
                     const bool copied = (mcpCopiedFeedbackUntilS_ > nowS);
@@ -6224,8 +6990,8 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     if (copied) std::snprintf(mcpBuf, sizeof mcpBuf, "已复制");
                     else if (mcpOnline_) std::snprintf(mcpBuf, sizeof mcpBuf, "MCP :%d", port > 0 ? port : 19540);
                     else std::snprintf(mcpBuf, sizeof mcpBuf, "MCP 离线");
-                    const ImVec2 mSz = calcTierText(FontTier::Micro, s, mcpBuf);
-                    const float mcpW = std::round(mSz.x + 26.0f * s);
+                    const ImVec2 mSz = calcSizedText(FontTier::Code, s, pxMeta, mcpBuf);
+                    const float mcpW = std::round(mSz.x + 22.0f * s);
                     hx -= mcpW;
                     ImGui::SetCursorScreenPos(ImVec2(hx, btnY));
                     if (ImGui::InvisibleButton("##p2_mcp_pill", ImVec2(mcpW, btnH))) {
@@ -6233,302 +6999,189 @@ void ScenarioHubGui::recordPlan2Shell() const {
                         mcpCopiedFeedbackUntilS_ = nowS + 2.0;
                     }
                     const bool hov = ImGui::IsItemHovered();
-                    drawRoundedGradientV(dl, ImVec2(hx, btnY), ImVec2(hx + mcpW, btnY + btnH),
-                                         copied ? colour(16, 52, 42, 255) : (hov ? colour(28, 38, 56, 255) : colour(20, 28, 42, 255)),
-                                         copied ? colour(12, 38, 30, 255) : (hov ? colour(22, 30, 46, 255) : colour(15, 22, 34, 255)),
-                                         7.0f * s);
-                    dl->AddRect(ImVec2(hx, btnY), ImVec2(hx + mcpW, btnY + btnH),
-                                copied ? colMcpPillBd : (hov ? colDividerStr : colSubtleLine), 7.0f * s, 1.0f, ImDrawFlags_None);
-                    if (mcpOnline_) {
-                        dl->AddCircleFilled(ImVec2(hx + 10.5f * s, btnCy), 5.2f * s, colour(52, 211, 153, 45), 12);
-                    }
-                    dl->AddCircleFilled(ImVec2(hx + 10.5f * s, btnCy), 3.0f * s,
-                                        mcpOnline_ ? colEmerald : colTextMut, 10);
-                    drawTierText(dl, FontTier::Micro, s, ImVec2(hx + 18.5f * s, btnCy - mSz.y * 0.5f),
-                                 copied ? colEmerald : (hov ? colTextPri : colTextChip), mcpBuf);
+                    if (hov || copied) dl->AddRectFilled(ImVec2(hx, btnY), ImVec2(hx + mcpW, btnY + btnH), colGhostHov);
+                    dl->AddCircleFilled(ImVec2(hx + 8.5f * s, btnCy), 2.7f * s, mcpOnline_ ? colReadyGreen : colInkDim, 10);
+                    drawSizedText(dl, FontTier::Code, s, pxMeta, ImVec2(hx + 16.0f * s, btnCy - mSz.y * 0.5f),
+                                  copied ? colReadyGreen : (hov ? colInkHero : colInkDim), mcpBuf);
                     if (hov) ImGui::SetTooltip("点击复制内置 MCP 地址：%s", mcpEndpointUrl_.c_str());
-                    hx -= 8.0f * s;
+                    hx -= 6.0f * s;
                 }
 
-                // [刷新] glass button
+                // [刷新]
                 {
                     const char* refLbl = "刷新";
-                    const ImVec2 rSz = calcTierText(FontTier::Micro, s, refLbl);
-                    const float refW = std::round(rSz.x + 28.0f * s);
+                    const ImVec2 rSz = calcSizedText(FontTier::Micro, s, pxMeta, refLbl);
+                    const float refW = std::round(rSz.x + 24.0f * s);
                     hx -= refW;
                     ImGui::SetCursorScreenPos(ImVec2(hx, btnY));
                     const bool refClicked = ImGui::InvisibleButton("##p2_list_refresh", ImVec2(refW, btnH));
                     const bool refHov = ImGui::IsItemHovered();
-                    drawRoundedGradientV(dl, ImVec2(hx, btnY), ImVec2(hx + refW, btnY + btnH),
-                                         refHov ? colour(30, 42, 62, 255) : colour(21, 29, 44, 255),
-                                         refHov ? colour(23, 33, 50, 255) : colour(16, 23, 36, 255),
-                                         7.0f * s);
-                    dl->AddRect(ImVec2(hx, btnY), ImVec2(hx + refW, btnY + btnH),
-                                refHov ? colDividerStr : colSubtleLine, 7.0f * s, 1.0f, ImDrawFlags_None);
-                    drawResetArcIcon(dl, hx + 11.5f * s, btnCy, 4.3f * s, refHov ? colAccentSky : colTextSec, s);
-                    drawTierText(dl, FontTier::Micro, s, ImVec2(hx + 20.5f * s, btnCy - rSz.y * 0.5f),
-                                 refHov ? colTextPri : colTextChip, refLbl);
+                    if (refHov) dl->AddRectFilled(ImVec2(hx, btnY), ImVec2(hx + refW, btnY + btnH), colGhostHov);
+                    drawResetArcIcon(dl, hx + 10.0f * s, btnCy, 3.9f * s, refHov ? colInkHero : colInkBody, s);
+                    drawSizedText(dl, FontTier::Micro, s, pxMeta, ImVec2(hx + 18.0f * s, btnCy - rSz.y * 0.5f),
+                                  refHov ? colInkHero : colInkBody, refLbl);
                     if (refHov) ImGui::SetTooltip("重新扫描 scenarios/ 目录与衍生回放");
                     if (refClicked) hasPendingRefresh_ = true;
-                    hx -= 8.0f * s;
+                    hx -= 6.0f * s;
                 }
 
-                // [+ 新建场景] refined sky-glass accent pill (harmonious secondary CTA, never fights Hero Run CTA)
+                // [+ 新建场景]
                 {
                     const char* newLbl = "新建场景";
-                    const ImVec2 nlSz = calcTierText(FontTier::Micro, s, newLbl);
-                    const float newBtnW = std::round(nlSz.x + 30.0f * s);
+                    const ImVec2 nlSz = calcSizedText(FontTier::Micro, s, pxMeta, newLbl);
+                    const float newBtnW = std::round(nlSz.x + 24.0f * s);
                     hx -= newBtnW;
                     ImGui::SetCursorScreenPos(ImVec2(hx, btnY));
                     const bool newClicked = ImGui::InvisibleButton("##p2_list_new", ImVec2(newBtnW, btnH));
                     const bool newHov = ImGui::IsItemHovered();
-                    drawRoundedGradientV(dl, ImVec2(hx, btnY), ImVec2(hx + newBtnW, btnY + btnH),
-                                         newHov ? colour(24, 66, 106, 255) : colour(18, 48, 78, 255),
-                                         newHov ? colour(16, 48, 82, 255) : colour(13, 35, 58, 255),
-                                         7.0f * s);
-                    dl->AddRect(ImVec2(hx, btnY), ImVec2(hx + newBtnW, btnY + btnH),
-                                newHov ? colAccentSky : colour(42, 114, 174, 255), 7.0f * s, 1.0f, ImDrawFlags_None);
-                    drawPlusGlyph(dl, hx + 13.0f * s, btnCy, 4.2f * s, newHov ? colCtaText : colAccentSky, s);
-                    drawTierText(dl, FontTier::Micro, s, ImVec2(hx + 22.0f * s, btnCy - nlSz.y * 0.5f),
-                                 newHov ? colCtaText : colour(186, 230, 253, 255), newLbl);
+                    if (newHov) dl->AddRectFilled(ImVec2(hx, btnY), ImVec2(hx + newBtnW, btnY + btnH), colGhostHov);
+                    drawPlusGlyph(dl, hx + 10.0f * s, btnCy, 3.8f * s, newHov ? colInkHero : colTacOrange, s);
+                    drawSizedText(dl, FontTier::Micro, s, pxMeta, ImVec2(hx + 18.5f * s, btnCy - nlSz.y * 0.5f),
+                                  newHov ? colInkHero : colInkTitle, newLbl);
                     if (newClicked) {
                         newProjTitleBuf_[0] = '\0';
                         newProjDescBuf_[0] = '\0';
                         newProjModalOpen_ = true;
                         newProjFocusInput_ = true;
                     }
-                    hx -= 10.0f * s;
+                    hx -= 14.0f * s;
                 }
 
-                // Refined search input with vector magnifying glass & instant clear button
-                const float searchMaxW = std::max(110.0f * s, hx - leftTitleEndX);
-                const float searchW = std::min(290.0f * s, searchMaxW);
+                // Recessed sharp 0px search input (no rounded pill)
+                const float searchMaxW = std::max(110.0f * s, hx - leftTitleEndX - 4.0f * s);
+                const float searchW = std::min(265.0f * s, searchMaxW);
                 const float searchX = hx - searchW;
-                const float padY = std::max(3.0f * s, std::round((btnH - bodyHLine) * 0.5f));
+                const float padY = std::max(2.0f * s, std::round((btnH - calcTierText(FontTier::Body, s, "A").y) * 0.5f));
                 const bool hasSearchText = (searchBuf_[0] != '\0');
                 const float clrSz = hasSearchText ? std::round(22.0f * s) : 0.0f;
-                const float iconPadL = std::round(28.0f * s);
+                const float iconPadL = std::round(24.0f * s);
 
-                dl->AddRectFilled(ImVec2(searchX, btnY), ImVec2(searchX + searchW, btnY + btnH), colour(8, 12, 20, 255), 7.0f * s);
-                dl->AddRect(ImVec2(searchX, btnY), ImVec2(searchX + searchW, btnY + btnH), colour(34, 46, 68, 255), 7.0f * s, 1.0f, ImDrawFlags_None);
-                drawSearchIcon(dl, searchX + 14.0f * s, btnCy, 5.2f * s, hasSearchText ? colAccentSky : colTextMut, s);
-
-                ImGui::SetCursorScreenPos(ImVec2(searchX + iconPadL - 6.0f * s, btnY));
-                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 7.0f * s);
-                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f * s, padY));
+                dl->AddRectFilled(ImVec2(searchX, btnY), ImVec2(searchX + searchW, btnY + btnH), colRecessWell);
+                ImGui::SetCursorScreenPos(ImVec2(searchX + iconPadL - 4.0f * s, btnY));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f * s, padY));
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
                 ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
                 ImGui::SetNextItemWidth(std::max(40.0f, searchW - iconPadL - clrSz));
-                ImGui::InputTextWithHint("##p2_search", "搜索场景名称、标签...", searchBuf_, sizeof(searchBuf_));
+                ImGui::InputTextWithHint("##p2_search", "检索任务 / 机型...", searchBuf_, sizeof(searchBuf_));
+                const bool searchFocused = ImGui::IsItemActive();
                 ImGui::PopStyleColor(1);
                 ImGui::PopStyleVar(3);
 
+                dl->AddRect(ImVec2(searchX, btnY), ImVec2(searchX + searchW, btnY + btnH),
+                            searchFocused ? colTacOrange : colRuleBox, 0.0f, 1.0f, ImDrawFlags_None);
+                drawSearchIcon(dl, searchX + 11.0f * s, btnCy, 4.4f * s,
+                               (searchFocused || hasSearchText) ? colTacOrange : colInkDim, s);
                 if (hasSearchText) {
-                    const float cx = searchX + searchW - clrSz - 4.0f * s;
+                    const float cx = searchX + searchW - clrSz;
                     const float cy = btnY + (btnH - clrSz) * 0.5f;
                     ImGui::SetCursorScreenPos(ImVec2(cx, cy));
-                    if (ImGui::InvisibleButton("##p2_search_clr", ImVec2(clrSz, clrSz))) {
-                        searchBuf_[0] = '\0';
-                    }
+                    if (ImGui::InvisibleButton("##p2_search_clr", ImVec2(clrSz, clrSz))) searchBuf_[0] = '\0';
                     const bool cHov = ImGui::IsItemHovered();
-                    if (cHov) dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + clrSz, cy + clrSz), colChipHover, 4.0f * s);
-                    drawCrossIcon(dl, cx + clrSz * 0.5f, cy + clrSz * 0.5f, 3.4f * s, cHov ? colTextPri : colTextMut, s * 0.85f);
+                    drawCrossIcon(dl, cx + clrSz * 0.5f, cy + clrSz * 0.5f, 3.2f * s, cHov ? colInkHero : colInkDim, s * 0.85f);
                 }
             }
 
-            // Grouped single-column scenario library (layout preserved): mission category sections,
-            // vector mission tiles and a structured three-line row - title | brief | real SCENARIO_META facts.
-            ImGui::SetCursorScreenPos(ImVec2(listPad, topBarH + listHdrH + 10.0f * s));
+            // Flush full-width continuous rows inside recessed well (zero floating cards, zero broken lines!)
+            const float scrollTopY = topBarH + listHdrH + 1.0f;
+            ImGui::SetCursorScreenPos(ImVec2(0.0f, scrollTopY));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, std::round(6.0f * s));
             if (ImGui::BeginChild("##p2_master_scroll",
-                                  ImVec2(masterW - listPad * 2.0f, std::max(60.0f, bodyH - listHdrH - 18.0f * s)),
+                                  ImVec2(masterW - 1.0f, std::max(60.0f, disp.y - scrollTopY)),
                                   false)) {
                 ImDrawList* mdl = ImGui::GetWindowDrawList();
-                const float availW = std::max(220.0f, ImGui::GetContentRegionAvail().x - 6.0f * s);
-                const float rowGap = std::round(8.0f * s);
-                const float lineH = calcTierText(FontTier::Body, s, "A").y;
-                const float padX = std::round(16.0f * s);
-                const float padY = std::round(13.0f * s);
-                const float lineGap = std::round(4.0f * s);
-                const float rowH = std::round(padY * 2.0f + lineH * 3.0f + lineGap * 2.0f);
-                const float tileSz = std::round(std::min(rowH - padY * 2.0f, 62.0f * s));
-                const float rowRad = std::round(10.0f * s);
-                const float secH = std::round(lineH + 16.0f * s);
+                const float availW = std::max(240.0f, ImGui::GetContentRegionAvail().x);
+                const float padY   = std::round(17.0f * s);
+                const float lineGap = std::round(6.0f * s);
+                const float rowH   = std::round(padY * 2.0f + hRow + hMono + lineGap);
+                const float idxColW = std::round(std::max(54.0f * s, calcSizedText(FontTier::Code, s, pxMeta, "WVR").x + 22.0f * s));
+                const float durColW = std::round(std::max(84.0f * s, calcSizedText(FontTier::Micro, s, pxMeta, "3 分 30 秒").x + 14.0f * s));
                 const LiveScenarioItem* curSel = findSelectedScenario();
-                const ImU32 metaIconCol = colour(92, 110, 136, 255);
-                const ImU32 metaTextCol = colour(126, 144, 170, 255);
-
-                // Stable grouping by mission category (first-seen order preserved inside each group).
-                std::vector<std::pair<const LiveScenarioItem*, ScenarioCategoryVisual>> rows;
-                rows.reserve(filtered.size());
-                for (const LiveScenarioItem* it : filtered) rows.emplace_back(it, classifyScenarioCategory(*it));
-                std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
-                    return a.second.groupOrder < b.second.groupOrder;
-                });
 
                 const float x0 = ImGui::GetCursorScreenPos().x;
                 float cy = ImGui::GetCursorScreenPos().y;
-                for (std::size_t idx = 0; idx < rows.size(); ++idx) {
-                    const LiveScenarioItem* item = rows[idx].first;
-                    const ScenarioCategoryVisual& catVis = rows[idx].second;
 
-                    // Category section header: accent dot, bold label, count and a quiet hairline.
-                    if (idx == 0 || rows[idx - 1].second.labelZh != catVis.labelZh) {
-                        std::size_t groupCnt = 0;
-                        for (std::size_t j = idx; j < rows.size() && rows[j].second.labelZh == catVis.labelZh; ++j) ++groupCnt;
-                        const float hy = cy + (idx == 0 ? 0.0f : 10.0f * s);
-                        const float ty = hy + (secH - lineH) * 0.5f - 3.0f * s;
-                        mdl->AddCircleFilled(ImVec2(x0 + 6.0f * s, ty + lineH * 0.5f), 3.6f * s, catVis.accentBar, 12);
-                        drawTierText(mdl, FontTier::CardTitle, s, ImVec2(x0 + 18.0f * s, ty), catVis.pillText,
-                                     catVis.labelZh.c_str());
-                        const float lblW = calcTierText(FontTier::CardTitle, s, catVis.labelZh.c_str()).x;
-                        char gc[16];
-                        std::snprintf(gc, sizeof gc, "%zu", groupCnt);
-                        const float gcX = x0 + 18.0f * s + lblW + 10.0f * s;
-                        drawTierText(mdl, FontTier::Micro, s, ImVec2(gcX, ty), colour(86, 102, 126, 255), gc);
-                        const float gcW = calcTierText(FontTier::Micro, s, gc).x;
-                        const float hairY = std::round(ty + lineH * 0.5f);
-                        mdl->AddLine(ImVec2(gcX + gcW + 14.0f * s, hairY), ImVec2(x0 + availW, hairY), colour(27, 36, 52, 255), 1.0f);
-                        cy = hy + secH;
-                    }
+                for (std::size_t idx = 0; idx < filtered.size(); ++idx) {
+                    const LiveScenarioItem* item = filtered[idx];
+                    const ScenarioCategoryVisual catVis = classifyScenarioCategory(*item);
+                    const TacticalPreviewPlot& rowPlot = getOrBuildTacticalPlot(*item);
+                    const bool isSel = (curSel && curSel->id == item->id);
 
                     const ImVec2 rLo(x0, cy);
                     const ImVec2 rHi(x0 + availW, cy + rowH);
-                    cy += rowH + rowGap;
+                    cy += rowH;
 
-                    const bool isSel = (curSel && curSel->id == item->id);
                     const std::string title = item->title.empty() ? item->id : item->title;
-                    const std::size_t fileCnt = std::max<std::size_t>(1u, item->projectFiles.size());
 
                     ImGui::PushID(item->id.c_str());
                     ImGui::SetCursorScreenPos(rLo);
                     const bool rowClicked = ImGui::InvisibleButton("##p2_list_row", ImVec2(availW, rowH));
                     const bool rowHov = ImGui::IsItemHovered();
-                    const bool rowDbl = rowHov && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
 
-                    // Elevated card surface: category-tinted selection with soft shadow and accent spine.
+                    // Uniform calm left-well rows (no alternating zebra stripes!) + solid CMO selection + continuous 1px rule
                     if (isSel) {
-                        drawSoftShadow(mdl, rLo, rHi, rowRad, s, 150);
-                        drawRoundedGradientH(mdl, rLo, rHi,
-                                             srgbMix(17, 24, 37, catVis.ar, catVis.ag, catVis.ab, 0.17f),
-                                             srgbMix(16, 23, 35, catVis.ar, catVis.ag, catVis.ab, 0.03f), rowRad);
-                        mdl->AddRect(rLo, rHi, srgbMix(30, 42, 60, catVis.ar, catVis.ag, catVis.ab, 0.60f), rowRad, 1.25f,
-                                     ImDrawFlags_None);
-                        mdl->AddRectFilled(ImVec2(rLo.x, rLo.y + 16.0f * s), ImVec2(rLo.x + 3.5f * s, rHi.y - 16.0f * s),
-                                           catVis.accentBar, 2.0f * s);
+                        mdl->AddRectFilled(rLo, rHi, colRowSel);
+                        mdl->AddRectFilled(rLo, ImVec2(rLo.x + std::round(3.5f * s), rHi.y), colTacOrange);
                     } else if (rowHov) {
-                        drawRoundedGradientV(mdl, rLo, rHi, colour(24, 32, 47, 255), colour(19, 26, 39, 255), rowRad);
-                        mdl->AddRect(rLo, rHi, colour(48, 63, 88, 255), rowRad, 1.0f, ImDrawFlags_None);
-                    } else {
-                        drawRoundedGradientV(mdl, rLo, rHi, colour(16, 22, 33, 255), colour(13, 18, 28, 255), rowRad);
-                        mdl->AddRect(rLo, rHi, colour(25, 34, 49, 255), rowRad, 1.0f, ImDrawFlags_None);
+                        mdl->AddRectFilled(rLo, rHi, colRowHov);
                     }
-                    mdl->AddLine(ImVec2(rLo.x + rowRad, rLo.y + 1.0f), ImVec2(rHi.x - rowRad, rLo.y + 1.0f),
-                                 isSel ? srgbMix(30, 42, 60, 255, 255, 255, 0.12f) : srgbMix(20, 27, 40, 255, 255, 255, 0.05f), 1.0f);
+                    // Continuous full-width bottom rule (zero gaps, zero broken segments!)
+                    mdl->AddLine(ImVec2(rLo.x, rHi.y - 0.5f), ImVec2(rHi.x, rHi.y - 0.5f), colRuleRow, 1.0f);
 
-                    // Mission tile
-                    const float tileX = rLo.x + padX + 4.0f * s;
-                    const float tileY = rLo.y + std::round((rowH - tileSz) * 0.5f);
-                    drawScenarioCategoryTile(mdl, ImVec2(tileX, tileY), ImVec2(tileX + tileSz, tileY + tileSz), catVis,
-                                             isSel || rowHov, s);
-
-                    const float textX = tileX + tileSz + 18.0f * s;
-                    const float textR = rHi.x - padX;
                     const float line1Y = rLo.y + padY;
-                    const float line2Y = line1Y + lineH + lineGap;
-                    const float line3Y = line2Y + lineH + lineGap;
+                    const float line2Y = line1Y + hRow + lineGap;
+                    const float innerL = rLo.x + listPadX;
+                    const float innerR = rHi.x - listPadX;
 
-                    // Line 1 right: live status pill, or a quiet double-click launch cue on hover.
-                    float titleR = textR;
+                    // Left mission index (01..10) + crisp discipline code
+                    char idxBuf[12];
+                    std::snprintf(idxBuf, sizeof idxBuf, "%02zu", idx + 1u);
+                    drawSizedText(mdl, FontTier::Code, s, pxMeta,
+                                  ImVec2(innerL, line1Y + (hRow - hMono) * 0.5f),
+                                  isSel ? colTacOrange : colInkDim, idxBuf);
+                    drawSizedText(mdl, FontTier::Code, s, pxMeta,
+                                  ImVec2(innerL, line2Y),
+                                  isSel ? colInkTitle : colInkDim, catVis.code);
+
+                    // Far right: ONLY duration (or live emerald indicator) + replay badge when > 0
                     if (item->isRunningLive) {
-                        const char* runTxt = "实时运行中";
-                        const ImVec2 rSz = calcTierText(FontTier::Micro, s, runTxt);
-                        const float pillH = std::round(lineH + 4.0f * s);
-                        const float bw = std::round(rSz.x + 28.0f * s);
-                        const float px = titleR - bw;
-                        const float py = line1Y - 2.0f * s;
-                        mdl->AddRectFilled(ImVec2(px, py), ImVec2(px + bw, py + pillH), colour(10, 42, 34, 255), pillH * 0.5f);
-                        mdl->AddRect(ImVec2(px, py), ImVec2(px + bw, py + pillH), colour(36, 150, 112, 255), pillH * 0.5f, 1.0f, ImDrawFlags_None);
-                        mdl->AddCircleFilled(ImVec2(px + 11.0f * s, py + pillH * 0.5f), 3.2f * s, colEmerald, 10);
-                        drawTierText(mdl, FontTier::Micro, s, ImVec2(px + 19.0f * s, py + (pillH - rSz.y) * 0.5f),
-                                     colour(176, 250, 222, 255), runTxt);
-                        titleR = px - 10.0f * s;
-                    } else if (rowHov) {
-                        const char* cue = "双击运行";
-                        const ImVec2 cSz = calcTierText(FontTier::Micro, s, cue);
-                        const float cx = titleR - cSz.x;
-                        drawTierText(mdl, FontTier::Micro, s, ImVec2(cx, line1Y), colAccentSky, cue);
-                        drawPlayTriangle(mdl, cx - 13.0f * s, line1Y + lineH * 0.5f, 6.0f * s, 7.4f * s, colAccentSky);
-                        titleR = cx - 22.0f * s;
+                        const char* runTxt = "运行中";
+                        const float rw = calcSizedText(FontTier::Micro, s, pxMeta, runTxt).x;
+                        mdl->AddCircleFilled(ImVec2(innerR - rw - 8.0f * s, line1Y + hRow * 0.5f), 3.0f * s, colReadyGreen, 10);
+                        drawSizedText(mdl, FontTier::Micro, s, pxMeta,
+                                      ImVec2(innerR - rw, line1Y + (hRow - hMeta) * 0.5f), colReadyGreen, runTxt);
+                    } else {
+                        const std::string durStr = formatDurationZh(parseScenarioDurationS(*item));
+                        const float dw = calcSizedText(FontTier::Micro, s, pxMeta, durStr.c_str()).x;
+                        drawSizedText(mdl, FontTier::Micro, s, pxMeta,
+                                      ImVec2(innerR - dw, line1Y + (hRow - hMeta) * 0.5f),
+                                      isSel ? colInkHero : colInkDim, durStr.c_str());
                     }
-
-                    // Line 1: bold title
-                    drawTierText(mdl, FontTier::CardTitle, s, ImVec2(textX, line1Y),
-                                 (isSel || rowHov) ? colour(250, 252, 255, 255) : colour(224, 232, 244, 255),
-                                 truncateUtf8(FontTier::CardTitle, s, title, std::max(80.0f, titleR - textX)).c_str());
-
-                    // Line 2: one-line brief
-                    if (!item->description.empty()) {
-                        drawTierText(mdl, FontTier::Body, s, ImVec2(textX, line2Y),
-                                     isSel ? colour(168, 186, 210, 255) : colour(128, 146, 172, 255),
-                                     truncateUtf8(FontTier::Body, s, item->description, std::max(60.0f, textR - textX)).c_str());
-                    }
-
-                    // Line 3: real scenario facts (SCENARIO_META) with quiet vector glyphs
-                    {
-                        const float icy = line3Y + lineH * 0.5f;
-                        const float icR = 6.2f * s;
-                        auto metaWidth = [&](const std::string& txt) {
-                            return icR * 2.0f + 7.0f * s + calcTierText(FontTier::Micro, s, txt.c_str()).x;
-                        };
-                        auto drawMeta = [&](float x, int icon, const std::string& txt, ImU32 tc) -> float {
-                            const float icx = x + icR;
-                            switch (icon) {
-                            case 0: drawClockIcon(mdl, icx, icy, icR * 0.92f, metaIconCol, s); break;
-                            case 1: drawPinIcon(mdl, icx, icy - 1.0f * s, icR * 0.86f, metaIconCol, s); break;
-                            case 2: {
-                                const double hr = std::fmod(std::max(0.0, item->localSolarHour) + 24.0, 24.0);
-                                drawSunMoonIcon(mdl, icx, icy, icR * 0.9f, hr >= 6.0 && hr < 18.5, metaIconCol, s);
-                                break;
-                            }
-                            case 3: drawCloudIcon(mdl, icx, icy, icR * 1.05f, metaIconCol, s); break;
-                            case 4: drawDocIcon(mdl, icx, icy, icR * 0.9f, metaIconCol, s); break;
-                            default: drawReplayHalfCircle(mdl, icx, icy, icR * 0.8f, metaIconCol, s); break;
-                            }
-                            const float tx = x + icR * 2.0f + 7.0f * s;
-                            drawTierText(mdl, FontTier::Micro, s, ImVec2(tx, line3Y), tc, txt.c_str());
-                            return tx + calcTierText(FontTier::Micro, s, txt.c_str()).x;
-                        };
-
-                        // Right cluster: files + replays
-                        char fBuf[24];
+                    if (!item->derivedRuns.empty()) {
                         char rBuf[24];
-                        std::snprintf(fBuf, sizeof fBuf, "%zu 文件", fileCnt);
                         std::snprintf(rBuf, sizeof rBuf, "%zu 回放", item->derivedRuns.size());
-                        const float itemGap = 20.0f * s;
-                        const float rightClusterW = metaWidth(fBuf) + itemGap + metaWidth(rBuf);
-                        const float rightX = textR - rightClusterW;
-                        drawMeta(drawMeta(rightX, 4, fBuf, metaTextCol) + itemGap, 5, rBuf,
-                                 item->derivedRuns.empty() ? metaTextCol : colAmberText);
-
-                        // Left cluster: duration, origin, local time, weather (dropped right-to-left when narrow)
-                        const int wCode = weatherPresetFromCode(item->weather);
-                        char wxBuf[64];
-                        std::snprintf(wxBuf, sizeof wxBuf, "%s · %d级海况", wCode >= 0 ? weatherPresetLabelZh(wCode) : "默认气象",
-                                      std::clamp(item->seaState, 0, 6));
-                        const std::string facts[4] = {formatDurationZh(parseScenarioDurationS(*item)),
-                                                      formatLatLonZh(item->originLatDeg, item->originLonDeg),
-                                                      formatSolarClock(item->localSolarHour), wxBuf};
-                        float mx = textX;
-                        for (int k = 0; k < 4; ++k) {
-                            if (mx + metaWidth(facts[k]) > rightX - itemGap) break;
-                            mx = drawMeta(mx, k, facts[k], metaTextCol) + itemGap;
-                        }
+                        const float rw = calcSizedText(FontTier::Micro, s, pxMeta, rBuf).x;
+                        drawSizedText(mdl, FontTier::Micro, s, pxMeta, ImVec2(innerR - rw, line2Y), colWarnAmber, rBuf);
                     }
 
-                    if (rowDbl) {
-                        confirmDeleteId_.clear();
-                        openProjectAction(item->id, false, true, {}, true);
-                    } else if (rowClicked) {
+                    // Main Content: Bold Title + Structured Order-of-Battle (OOB) line (zero chopped paragraphs!)
+                    const float textX = innerL + idxColW;
+                    const float textMaxW = std::max(100.0f, innerR - durColW - 18.0f * s - textX);
+                    drawSizedText(mdl, FontTier::CardTitle, s, pxRow, ImVec2(textX, line1Y),
+                                  isSel ? colour(255, 255, 255, 255) : (rowHov ? colInkHero : colInkTitle),
+                                  truncateSizedUtf8(FontTier::CardTitle, s, pxRow, title, textMaxW).c_str());
+                    const std::string& subLine = !rowPlot.oobSummary.empty() ? rowPlot.oobSummary : item->description;
+                    if (!subLine.empty()) {
+                        const FontTier subTier = !rowPlot.oobSummary.empty() ? FontTier::Code : FontTier::Body;
+                        const float subPx = !rowPlot.oobSummary.empty() ? pxMeta : pxBody;
+                        drawSizedText(mdl, subTier, s, subPx, ImVec2(textX, line2Y),
+                                      isSel ? colour(178, 190, 206, 255) : colInkBody,
+                                      truncateSizedUtf8(subTier, s, subPx, subLine, textMaxW).c_str());
+                    }
+
+                    // Single click selects ONLY — double-click launch disabled
+                    if (rowClicked) {
                         confirmDeleteId_.clear();
                         externalSyncFlag_ = false;
                         loadSelectedCodeIntoEditor(item);
@@ -6536,311 +7189,609 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     ImGui::PopID();
                 }
 
-                if (!rows.empty()) {
+                if (!filtered.empty()) {
                     ImGui::SetCursorScreenPos(ImVec2(x0, cy));
-                    ImGui::Dummy(ImVec2(availW, 10.0f * s));
+                    ImGui::Dummy(ImVec2(availW, 12.0f * s));
                 } else {
                     const ImVec2 ep = ImGui::GetCursorScreenPos();
-                    const char* emptyTxt = liveScenarios_.empty() ? "暂无场景，点击上方「新建场景」创建。" : "未找到匹配的场景";
-                    const ImVec2 eSz = calcTierText(FontTier::Body, s, emptyTxt);
+                    const char* emptyTxt = liveScenarios_.empty() ? "暂无场景，点击上方「新建场景」创建。" : "未找到匹配的任务想定";
+                    const ImVec2 eSz = calcSizedText(FontTier::Body, s, pxBody, emptyTxt);
                     const float ecx = ep.x + availW * 0.5f;
-                    drawSearchIcon(mdl, ecx, ep.y + 70.0f * s, 16.0f * s, colour(60, 76, 100, 255), s * 1.4f);
-                    drawTierText(mdl, FontTier::Body, s, ImVec2(ecx - eSz.x * 0.5f, ep.y + 102.0f * s), colTextMut, emptyTxt);
+                    drawSearchIcon(mdl, ecx, ep.y + 72.0f * s, 14.0f * s, colInkDim, s * 1.2f);
+                    drawSizedText(mdl, FontTier::Body, s, pxBody, ImVec2(ecx - eSz.x * 0.5f, ep.y + 102.0f * s), colInkDim, emptyTxt);
                 }
             }
             ImGui::EndChild();
+            ImGui::PopStyleVar(2);
 
-            // --- Right ~42% Hero-Banner Inspector (Layout Preserved; Elevated Visual Craft) ---
+            // =================================================================
+            // RIGHT ~62%: CMO / SEA POWER GEOSPATIAL TACTICAL DISPLAY + CARBON BRIEFING SHEET
+            // =================================================================
             const LiveScenarioItem* insp = findSelectedScenario();
             if (insp) {
-                const float inspPad = std::round(20.0f * s);
-                ImGui::SetCursorScreenPos(ImVec2(masterW + inspPad, topBarH + inspPad));
+                int inspRank = 1;
+                for (std::size_t ri = 0; ri < filtered.size(); ++ri) {
+                    if (filtered[ri]->id == insp->id) { inspRank = static_cast<int>(ri) + 1; break; }
+                }
+
+                ImGui::SetCursorScreenPos(ImVec2(masterW + 1.0f, topBarH));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+                ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, std::round(6.0f * s));
                 if (ImGui::BeginChild("##p2_insp_scroll",
-                                      ImVec2(std::max(120.0f, inspectorW - inspPad * 2.0f),
-                                             std::max(60.0f, bodyH - inspPad * 2.0f)),
+                                      ImVec2(std::max(160.0f, inspectorW - 1.0f), std::max(60.0f, bodyH)),
                                       false)) {
                     ImDrawList* idl = ImGui::GetWindowDrawList();
-                    const float icw = std::max(140.0f, ImGui::GetContentRegionAvail().x - 4.0f * s);
+                    const float fullW = std::max(180.0f, ImGui::GetContentRegionAvail().x);
+                    const float padX = std::round(26.0f * s);
+                    const float icw = std::max(140.0f, fullW - padX * 2.0f);
                     const std::string title = insp->title.empty() ? insp->id : insp->title;
                     const std::string dirLabel = "scenarios/" + insp->id + "/";
-                    const float bodyHLine = calcTierText(FontTier::Body, s, "A").y;
-                    const float microH = calcTierText(FontTier::Micro, s, "A").y;
                     const ScenarioCategoryVisual inspCat = classifyScenarioCategory(*insp);
 
-                    // 1. Full-width 16:9 Hero Preview Banner with deep cinematic scrim + overlaid title & badges
+                    // ---------------------------------------------------------
+                    // A. CMO / SEA POWER LIVE GEOSPATIAL TACTICAL DISPLAY
+                    // (Real vector coastlines + MIL-STD-2525D symbology + 1px wireframe sensor arcs)
+                    // ---------------------------------------------------------
                     {
-                        const float heroH = std::round(std::min(icw * 9.0f / 16.0f, std::max(176.0f * s, bodyH * 0.33f)));
-                        const ImVec2 hLo = ImGui::GetCursorScreenPos();
-                        const ImVec2 hHi(hLo.x + icw, hLo.y + heroH);
-                        const float heroRad = 11.0f * s;
+                        const TacticalPreviewPlot& plot = getOrBuildTacticalPlot(*insp);
+                        const float chartHdrH = std::round(34.0f * s);
+                        const float chartFtrH = std::round(30.0f * s);
+                        const float mapAreaH = std::round(std::clamp(bodyH * 0.43f, 250.0f * s, 520.0f * s));
+                        const ImVec2 hdrLo = ImGui::GetCursorScreenPos();
+                        const ImVec2 pLo(hdrLo.x, hdrLo.y + chartHdrH);
+                        const ImVec2 pHi(hdrLo.x + fullW, pLo.y + mapAreaH);
+                        const ImVec2 ftrHi(hdrLo.x + fullW, pHi.y + chartFtrH);
+                        const float pW = pHi.x - pLo.x;
+                        const float pH = pHi.y - pLo.y;
+                        const float nowT = static_cast<float>(ImGui::GetTime());
 
-                        drawScenePreviewBanner(idl, hLo, hHi, resolveScenarioThumbnail(insp->id), *insp,
-                                               heroRad, ImDrawFlags_RoundCornersAll, s, true);
-                        // Crisp dark glass outer frame + delicate top specular reflection
-                        idl->AddRect(hLo, hHi, colour(56, 78, 110, 225), heroRad, 1.0f, ImDrawFlags_None);
-                        idl->AddLine(ImVec2(hLo.x + heroRad, hLo.y + 1.0f), ImVec2(hHi.x - heroRad, hLo.y + 1.0f),
-                                     colour(210, 232, 255, 42), 1.0f);
+                        // Framing transform
+                        const float safePadX = std::round(44.0f * s);
+                        const float safePadY = std::round(30.0f * s);
+                        const float safeW = std::max(80.0f, pW - safePadX * 2.0f);
+                        const float safeH = std::max(60.0f, pH - safePadY * 2.0f);
+                        const ImVec2 plotCenter(pLo.x + pW * 0.5f, pLo.y + pH * 0.5f);
+                        const float pxPerKm = std::min(safeW / std::max(0.4f, plot.halfSpanKm * 1.92f),
+                                                       safeH / std::max(0.4f, plot.halfSpanKm * 1.48f));
+                        auto kmToScreen = [&](float ek, float nk) -> ImVec2 {
+                            return ImVec2(plotCenter.x + (ek - plot.centerEastKm) * pxPerKm,
+                                          plotCenter.y - (nk - plot.centerNorthKm) * pxPerKm);
+                        };
 
-                        // Top badges on Hero Banner
-                        const float bPad = 12.0f * s;
-                        const float bH = std::round(microH + 7.0f * s);
-                        float leftBadgeX = hLo.x + bPad;
-                        {
-                            // Mission Category pill on top-left
-                            const ImVec2 cSz = calcTierText(FontTier::Micro, s, inspCat.labelZh.c_str());
-                            const float cW = std::round(cSz.x + 28.0f * s);
-                            idl->AddRectFilled(ImVec2(leftBadgeX, hLo.y + bPad), ImVec2(leftBadgeX + cW, hLo.y + bPad + bH),
-                                               inspCat.pillBg, bH * 0.5f);
-                            idl->AddRect(ImVec2(leftBadgeX, hLo.y + bPad), ImVec2(leftBadgeX + cW, hLo.y + bPad + bH),
-                                         inspCat.pillBorder, bH * 0.5f, 1.0f, ImDrawFlags_None);
-                            idl->AddCircleFilled(ImVec2(leftBadgeX + 10.5f * s, hLo.y + bPad + bH * 0.5f), 2.7f * s, inspCat.accentBar, 10);
-                            drawTierText(idl, FontTier::Micro, s,
-                                         ImVec2(leftBadgeX + 18.5f * s, hLo.y + bPad + (bH - microH) * 0.5f),
-                                         inspCat.pillText, inspCat.labelZh.c_str());
-                            leftBadgeX += cW + 7.0f * s;
+                        static constexpr float kNiceKm[] = {0.25f, 0.5f, 1.0f, 2.0f, 5.0f, 10.0f, 20.0f, 25.0f, 40.0f, 50.0f, 75.0f, 100.0f, 150.0f};
+                        const float targetRingKm = std::max(0.25f, (std::min(safeW, safeH) * 0.28f) / std::max(0.01f, pxPerKm));
+                        float ringStepKm = kNiceKm[0];
+                        for (float cand : kNiceKm) {
+                            ringStepKm = cand;
+                            if (cand >= targetRingKm * 0.85f) break;
                         }
-                        if (insp->isRunningLive) {
-                            const char* runLbl = "实时运行中";
-                            const ImVec2 rSz = calcTierText(FontTier::Micro, s, runLbl);
-                            const float rW = std::round(rSz.x + 22.0f * s);
-                            idl->AddRectFilled(ImVec2(leftBadgeX, hLo.y + bPad),
-                                               ImVec2(leftBadgeX + rW, hLo.y + bPad + bH),
-                                               colour(10, 40, 32, 235), bH * 0.5f);
-                            idl->AddRect(ImVec2(leftBadgeX, hLo.y + bPad),
-                                         ImVec2(leftBadgeX + rW, hLo.y + bPad + bH),
-                                         colour(42, 186, 134, 228), bH * 0.5f, 1.0f, ImDrawFlags_None);
-                            idl->AddCircleFilled(ImVec2(leftBadgeX + 9.0f * s, hLo.y + bPad + bH * 0.5f),
-                                                 3.1f * s, colEmerald, 10);
-                            drawTierText(idl, FontTier::Micro, s,
-                                         ImVec2(leftBadgeX + 15.5f * s, hLo.y + bPad + (bH - microH) * 0.5f),
-                                         colour(176, 250, 222, 255), runLbl);
-                        }
+                        const float ringR1 = ringStepKm * pxPerKm;
+                        const float ringR2 = ringR1 * 2.0f;
+
+                        // Top Chart Header Bar (Sea Power / CMO style — continuous 1px bottom rule)
+                        idl->AddRectFilled(hdrLo, ImVec2(hdrLo.x + fullW, hdrLo.y + chartHdrH), colChassis);
+                        idl->AddLine(ImVec2(hdrLo.x, hdrLo.y + chartHdrH), ImVec2(hdrLo.x + fullW, hdrLo.y + chartHdrH), colRuleMain, 1.0f);
                         {
-                            const int wCode = weatherPresetFromCode(insp->weather);
-                            char envPill[64];
-                            std::snprintf(envPill, sizeof envPill, "%s · %s · %d级海况",
-                                          formatSolarClock(insp->localSolarHour).c_str(),
-                                          wCode >= 0 ? weatherPresetLabelZh(wCode) : "场景默认",
-                                          std::clamp(insp->seaState, 0, 6));
-                            const ImVec2 eSz = calcTierText(FontTier::Micro, s, envPill);
-                            const float eW = std::round(eSz.x + 16.0f * s);
-                            const float eX = hHi.x - bPad - eW;
-                            if (eX > leftBadgeX + 6.0f * s) {
-                                idl->AddRectFilled(ImVec2(eX, hLo.y + bPad), ImVec2(eX + eW, hLo.y + bPad + bH),
-                                                   colour(9, 14, 24, 218), bH * 0.5f);
-                                idl->AddRect(ImVec2(eX, hLo.y + bPad), ImVec2(eX + eW, hLo.y + bPad + bH),
-                                             colour(66, 88, 122, 195), bH * 0.5f, 1.0f, ImDrawFlags_None);
-                                drawTierText(idl, FontTier::Micro, s,
-                                             ImVec2(eX + 8.0f * s, hLo.y + bPad + (bH - microH) * 0.5f),
-                                             colour(220, 232, 248, 255), envPill);
+                            const float tx = hdrLo.x + 18.0f * s;
+                            const float ty = hdrLo.y + (chartHdrH - hMeta) * 0.5f;
+                            const float pulseA = 0.55f + 0.45f * std::sin(nowT * 3.0f);
+                            idl->AddCircleFilled(ImVec2(tx + 3.5f * s, hdrLo.y + chartHdrH * 0.5f), 2.8f * s,
+                                                 colour(47, 179, 121, static_cast<int>(std::lround(pulseA * 255.0f))), 10);
+                            char topLeftBuf[128];
+                            if (plot.isCarrierOps && plot.carrierCount > 0) {
+                                std::snprintf(topLeftBuf, sizeof topLeftBuf, "实时战术态势  ·  %d 艘航母编队", plot.carrierCount);
+                            } else if (plot.isRefuelOps) {
+                                std::snprintf(topLeftBuf, sizeof topLeftBuf, "实时战术态势  ·  双模空中加油编队");
+                            } else if (plot.isRunwayOps) {
+                                std::snprintf(topLeftBuf, sizeof topLeftBuf, "实时战术态势  ·  双跑道起降空域");
+                            } else if (plot.blueCount > 0 && plot.redCount > 0) {
+                                std::snprintf(topLeftBuf, sizeof topLeftBuf, "实时战术态势  ·  蓝方 %d  VS  红方 %d", plot.blueCount, plot.redCount);
+                            } else {
+                                std::snprintf(topLeftBuf, sizeof topLeftBuf, "实时战术态势  ·  %s", inspCat.labelZh.c_str());
+                            }
+                            drawSizedText(idl, FontTier::Micro, s, pxMeta, ImVec2(tx + 12.0f * s, ty), colInkTitle, topLeftBuf);
+
+                            // Right: crisp chart scale bar + North indicator
+                            char scBuf[32];
+                            if (ringStepKm < 1.0f) std::snprintf(scBuf, sizeof scBuf, "%.0f m", ringStepKm * 1000.0f);
+                            else std::snprintf(scBuf, sizeof scBuf, "%.0f km", ringStepKm);
+                            const float scTxtW = calcSizedText(FontTier::Code, s, pxMeta, scBuf).x;
+                            const float nTxtW = calcSizedText(FontTier::Code, s, pxMeta, "N").x;
+                            const float barPx = std::clamp(ringR1, 42.0f * s, 92.0f * s);
+                            const float nX = hdrLo.x + fullW - 18.0f * s - nTxtW;
+                            drawSizedText(idl, FontTier::Code, s, pxMeta, ImVec2(nX, hdrLo.y + (chartHdrH - hMono) * 0.5f), colTacOrange, "N");
+                            const float scX = nX - 16.0f * s - scTxtW;
+                            drawSizedText(idl, FontTier::Code, s, pxMeta, ImVec2(scX, hdrLo.y + (chartHdrH - hMono) * 0.5f), colInkBody, scBuf);
+                            const float barR = scX - 8.0f * s;
+                            const float barL = barR - barPx;
+                            const float barY = hdrLo.y + chartHdrH * 0.5f;
+                            if (barL > tx + 240.0f * s) {
+                                idl->AddLine(ImVec2(barL, barY), ImVec2(barR, barY), colInkDim, 1.15f);
+                                idl->AddLine(ImVec2(barL, barY - 3.0f * s), ImVec2(barL, barY + 3.0f * s), colInkDim, 1.15f);
+                                idl->AddLine(ImVec2(barR, barY - 3.0f * s), ImVec2(barR, barY + 3.0f * s), colInkDim, 1.15f);
                             }
                         }
 
-                        // Overlaid bold title on the Hero bottom scrim (project path lives in the files card)
-                        const FontTier heroTier = (icw >= 410.0f * s) ? FontTier::Title : FontTier::Header;
-                        const float heroTitleH = calcTierText(heroTier, s, "A").y;
-                        const float textPadX = 18.0f * s;
-                        const float titleY = hHi.y - 16.0f * s - heroTitleH;
-                        const float textAvail = std::max(80.0f, icw - textPadX * 2.0f);
-                        idl->AddRectFilled(ImVec2(hLo.x + textPadX, titleY - 10.0f * s),
-                                           ImVec2(hLo.x + textPadX + 34.0f * s, titleY - 7.0f * s), inspCat.accentBar, 1.5f * s);
-                        drawTierText(idl, heroTier, s, ImVec2(hLo.x + textPadX, titleY), colour(248, 251, 255, 255),
-                                     truncateUtf8(heroTier, s, title, textAvail).c_str());
+                        // Map Canvas Body
+                        idl->PushClipRect(pLo, pHi, true);
+                        idl->AddRectFilled(pLo, pHi, colSeaBg);
 
-                        ImGui::Dummy(ImVec2(icw, heroH + 14.0f * s));
+                        // 1. Real regional vector coastlines & landmass (California / SF Bay & South China Sea)
+                        drawTacticalCoastlines(idl, pLo, pHi, plot.originLat, plot.originLon,
+                                               plot.centerEastKm, plot.centerNorthKm, pxPerKm,
+                                               plotCenter, colLandFill, colSeaBg, colCoastLine, s);
+
+                        // 2. Cartographic lat/lon graticule grid
+                        const ImU32 gridCol = colour(168, 192, 218, 14);
+                        for (int gi = 1; gi < 6; ++gi) {
+                            const float gx = std::round(pLo.x + pW * static_cast<float>(gi) / 6.0f);
+                            idl->AddLine(ImVec2(gx, pLo.y), ImVec2(gx, pHi.y), gridCol, 1.0f);
+                        }
+                        for (int gi = 1; gi < 4; ++gi) {
+                            const float gy = std::round(pLo.y + pH * static_cast<float>(gi) / 4.0f);
+                            idl->AddLine(ImVec2(pLo.x, gy), ImVec2(pHi.x, gy), gridCol, 1.0f);
+                        }
+
+                        // 3. Concentric 1px tactical range rings (CMO crisp thin circles, zero murkiness)
+                        if (ringR1 >= 26.0f * s && ringR1 <= pW * 0.58f) {
+                            idl->AddCircle(plotCenter, ringR1, colour(156, 178, 204, 34), 72, 1.0f);
+                            char r1Buf[24];
+                            if (ringStepKm < 1.0f) std::snprintf(r1Buf, sizeof r1Buf, "%.0fm", ringStepKm * 1000.0f);
+                            else std::snprintf(r1Buf, sizeof r1Buf, "%.0fkm", ringStepKm);
+                            const float r1W = calcSizedText(FontTier::Code, s, pxMeta * 0.88f, r1Buf).x;
+                            const float r1Y = plotCenter.y - ringR1 - hMono * 0.45f;
+                            if (r1Y > pLo.y + 6.0f * s) {
+                                idl->AddRectFilled(ImVec2(plotCenter.x - r1W * 0.5f - 3.0f * s, r1Y),
+                                                   ImVec2(plotCenter.x + r1W * 0.5f + 3.0f * s, r1Y + hMono * 0.9f),
+                                                   colour(13, 18, 24, 210));
+                                drawSizedText(idl, FontTier::Code, s, pxMeta * 0.88f,
+                                              ImVec2(plotCenter.x - r1W * 0.5f, r1Y), colour(116, 134, 156, 200), r1Buf);
+                            }
+                        }
+                        if (ringR2 >= 50.0f * s && ringR2 <= pW * 0.88f) {
+                            drawDashedCircle(idl, plotCenter, ringR2, colour(156, 178, 204, 26), 1.0f, 56);
+                        }
+
+                        // Precompute live animated positions
+                        constexpr float kDeg2Rad = 0.01745329252f;
+                        const float glidePhase = std::fmod(nowT * 0.12f, 1.0f);
+                        std::vector<ImVec2> entScreenPos(plot.entities.size());
+                        ImVec2 blueCent(0.0f, 0.0f), redCent(0.0f, 0.0f);
+                        int blueCentN = 0, redCentN = 0;
+
+                        for (std::size_t ei = 0; ei < plot.entities.size(); ++ei) {
+                            const auto& e = plot.entities[ei];
+                            ImVec2 sp = kmToScreen(e.eastKm, e.northKm);
+                            if (e.kind <= 3) {
+                                const float rad = e.headingDeg * kDeg2Rad;
+                                const float maxDriftPx = std::min(13.0f * s, std::max(4.0f * s, plot.isWvrMerge ? 9.0f * s : 11.0f * s));
+                                const float drift = (glidePhase - 0.35f) * maxDriftPx;
+                                sp.x += std::sin(rad) * drift;
+                                sp.y -= std::cos(rad) * drift;
+                                if (e.side == 0) { blueCent.x += sp.x; blueCent.y += sp.y; ++blueCentN; }
+                                else if (e.side == 1) { redCent.x += sp.x; redCent.y += sp.y; ++redCentN; }
+                            }
+                            entScreenPos[ei] = sp;
+                        }
+                        if (blueCentN > 0) { blueCent.x /= static_cast<float>(blueCentN); blueCent.y /= static_cast<float>(blueCentN); }
+                        if (redCentN > 0)  { redCent.x /= static_cast<float>(redCentN);   redCent.y /= static_cast<float>(redCentN); }
+
+                        // 4. Crisp 1px Wireframe Sensor / WEZ Arcs (CMO / AFSIM clinical precision — NO cartoon filled flashlights!)
+                        if (!plot.isCarrierOps && !plot.isRefuelOps && !plot.isRunwayOps) {
+                            const float fConeR = std::clamp(pW * 0.14f, 44.0f * s, 82.0f * s);
+                            const float halfCone = 0.42f;
+                            for (std::size_t ei = 0; ei < plot.entities.size(); ++ei) {
+                                const auto& e = plot.entities[ei];
+                                if (e.kind != 0) continue;
+                                const ImVec2 sp = entScreenPos[ei];
+                                const float scAng = (e.headingDeg - 90.0f) * kDeg2Rad;
+                                const ImU32 fArc  = (e.side == 1) ? colour(240, 78, 84, 72) : colour(56, 182, 255, 72);
+                                const ImU32 fRay  = (e.side == 1) ? colour(240, 78, 84, 34) : colour(56, 182, 255, 34);
+                                const ImVec2 c1(sp.x + std::cos(scAng - halfCone) * fConeR, sp.y + std::sin(scAng - halfCone) * fConeR);
+                                const ImVec2 c2(sp.x + std::cos(scAng + halfCone) * fConeR, sp.y + std::sin(scAng + halfCone) * fConeR);
+                                idl->AddLine(sp, c1, fRay, 1.0f);
+                                idl->AddLine(sp, c2, fRay, 1.0f);
+                                idl->PathClear();
+                                idl->PathArcTo(sp, fConeR, scAng - halfCone, scAng + halfCone, 14);
+                                idl->PathStroke(fArc, 1.0f, ImDrawFlags_None);
+                            }
+                        }
+
+                        // Link-16 datalink mesh
+                        if (plot.hasDatalink && !plot.isCarrierOps) {
+                            std::vector<std::size_t> linkNodes;
+                            for (std::size_t ei = 0; ei < plot.entities.size(); ++ei) {
+                                if (plot.entities[ei].kind <= 3 && plot.entities[ei].side == 0) linkNodes.push_back(ei);
+                            }
+                            if (linkNodes.size() >= 2u) {
+                                const std::size_t hub = linkNodes.front();
+                                const ImVec2 hp = entScreenPos[hub];
+                                for (std::size_t li = 1u; li < linkNodes.size(); ++li) {
+                                    const ImVec2 tp = entScreenPos[linkNodes[li]];
+                                    drawDashedLine(idl, hp, tp, colour(56, 182, 255, 64), 1.0f, 4.0f * s, 5.0f * s);
+                                    const float pulse = std::fmod(nowT * 0.42f + static_cast<float>(li) * 0.27f, 1.0f);
+                                    const ImVec2 dotP(hp.x + (tp.x - hp.x) * pulse, hp.y + (tp.y - hp.y) * pulse);
+                                    idl->AddCircleFilled(dotP, 2.0f * s, colour(138, 212, 255, 190), 8);
+                                }
+                            }
+                        }
+
+                        // AWACS clinical 1px radar ring & sweep ray + EW dashed ECM strobe + Tanker track
+                        for (std::size_t ei = 0; ei < plot.entities.size(); ++ei) {
+                            const auto& e = plot.entities[ei];
+                            const ImVec2 sp = entScreenPos[ei];
+                            if (e.kind == 1) {
+                                const float sweepR = std::min(pH * 0.42f, 128.0f * s);
+                                const float ang = std::fmod(nowT * 0.85f, 6.2831853f);
+                                drawDashedCircle(idl, sp, sweepR, colour(56, 182, 255, 62), 1.0f, 48);
+                                idl->AddLine(sp, ImVec2(sp.x + std::cos(ang) * sweepR, sp.y + std::sin(ang) * sweepR),
+                                             colour(96, 198, 255, 150), 1.15f);
+                                // Subtle 6-slice thin trailing sweep fade
+                                for (int si = 0; si < 6; ++si) {
+                                    const float a0 = ang - 0.30f * (static_cast<float>(si) / 6.0f);
+                                    const float a1 = ang - 0.30f * (static_cast<float>(si + 1) / 6.0f);
+                                    const int aAlpha = static_cast<int>(std::lround((1.0f - static_cast<float>(si) / 6.0f) * 20.0f));
+                                    idl->AddTriangleFilled(sp,
+                                                           ImVec2(sp.x + std::cos(a0) * sweepR, sp.y + std::sin(a0) * sweepR),
+                                                           ImVec2(sp.x + std::cos(a1) * sweepR, sp.y + std::sin(a1) * sweepR),
+                                                           colour(56, 182, 255, aAlpha));
+                                }
+                            } else if (e.kind == 2 && redCentN > 0) {
+                                const float dir = std::atan2(redCent.y - sp.y, redCent.x - sp.x);
+                                const float coneR = std::min(pW * 0.34f, 138.0f * s);
+                                const float halfSpread = 0.22f;
+                                drawDashedLine(idl, sp, ImVec2(sp.x + std::cos(dir - halfSpread) * coneR, sp.y + std::sin(dir - halfSpread) * coneR),
+                                               colour(228, 172, 64, 72), 1.0f, 4.0f * s, 5.0f * s);
+                                drawDashedLine(idl, sp, ImVec2(sp.x + std::cos(dir + halfSpread) * coneR, sp.y + std::sin(dir + halfSpread) * coneR),
+                                               colour(228, 172, 64, 72), 1.0f, 4.0f * s, 5.0f * s);
+                                for (int ji = 0; ji < 3; ++ji) {
+                                    const float ju = std::fmod(nowT * 0.40f + static_cast<float>(ji) * 0.33f, 1.0f);
+                                    idl->PathClear();
+                                    idl->PathArcTo(sp, 14.0f * s + ju * (coneR - 14.0f * s), dir - halfSpread, dir + halfSpread, 12);
+                                    idl->PathStroke(colour(228, 172, 64, static_cast<int>(std::lround((1.0f - ju) * 105.0f))),
+                                                    1.0f, ImDrawFlags_None);
+                                }
+                            } else if (e.kind == 3) {
+                                const float rad = e.headingDeg * kDeg2Rad;
+                                const float fx = std::sin(rad), fy = -std::cos(rad);
+                                drawDashedLine(idl, ImVec2(sp.x - fx * 105.0f * s, sp.y - fy * 105.0f * s),
+                                               ImVec2(sp.x + fx * 75.0f * s, sp.y + fy * 75.0f * s),
+                                               colour(47, 179, 121, 90), 1.0f, 5.0f * s, 5.0f * s);
+                            }
+                        }
+
+                        if (plot.isWvrMerge && blueCentN > 0 && redCentN > 0) {
+                            const float arcR = std::clamp(std::hypot(redCent.x - blueCent.x, redCent.y - blueCent.y) * 0.36f,
+                                                          26.0f * s, 72.0f * s);
+                            idl->PathClear();
+                            idl->PathArcTo(ImVec2(plotCenter.x, plotCenter.y - arcR * 0.55f), arcR, 0.35f, 2.75f, 24);
+                            idl->PathStroke(colour(56, 182, 255, 68), 1.0f, ImDrawFlags_None);
+                            idl->PathClear();
+                            idl->PathArcTo(ImVec2(plotCenter.x, plotCenter.y + arcR * 0.55f), arcR, 3.48f, 5.90f, 24);
+                            idl->PathStroke(colour(240, 78, 84, 68), 1.0f, ImDrawFlags_None);
+                        }
+
+                        // Opposing force dashed range line + crisp amber distance readout
+                        if (blueCentN > 0 && redCentN > 0 && plot.separationKm > 0.1f) {
+                            drawDashedLine(idl, blueCent, redCent, colour(255, 255, 255, 48), 1.0f, 5.0f * s, 5.0f * s);
+                            char sepBuf[48];
+                            if (plot.sepMaxKm > plot.sepMinKm + 0.5f) {
+                                std::snprintf(sepBuf, sizeof sepBuf, "%.0f-%.0f km", plot.sepMinKm, plot.sepMaxKm);
+                            } else if (plot.separationKm < 10.0f) {
+                                std::snprintf(sepBuf, sizeof sepBuf, "%.1f km", plot.separationKm);
+                            } else {
+                                std::snprintf(sepBuf, sizeof sepBuf, "%.0f km", plot.separationKm);
+                            }
+                            const ImVec2 sSz = calcSizedText(FontTier::Code, s, pxMeta, sepBuf);
+                            const ImVec2 mid((blueCent.x + redCent.x) * 0.5f, (blueCent.y + redCent.y) * 0.5f);
+                            idl->AddRectFilled(ImVec2(mid.x - sSz.x * 0.5f - 6.0f * s, mid.y - sSz.y * 0.5f - 2.0f * s),
+                                               ImVec2(mid.x + sSz.x * 0.5f + 6.0f * s, mid.y + sSz.y * 0.5f + 2.0f * s),
+                                               colour(13, 18, 24, 236));
+                            idl->AddRect(ImVec2(mid.x - sSz.x * 0.5f - 6.0f * s, mid.y - sSz.y * 0.5f - 2.0f * s),
+                                         ImVec2(mid.x + sSz.x * 0.5f + 6.0f * s, mid.y + sSz.y * 0.5f + 2.0f * s),
+                                         colour(228, 172, 64, 90), 0.0f, 1.0f, ImDrawFlags_None);
+                            drawSizedText(idl, FontTier::Code, s, pxMeta,
+                                          ImVec2(mid.x - sSz.x * 0.5f, mid.y - sSz.y * 0.5f), colWarnAmber, sepBuf);
+                        }
+
+                        // 5. Render Runways, Carriers, and MIL-STD-2525D Air Units + compact CMO data blocks
+                        std::vector<ImVec4> placedLabels;
+                        if (blueCentN > 0 && redCentN > 0 && plot.separationKm > 0.1f) {
+                            const ImVec2 mid((blueCent.x + redCent.x) * 0.5f, (blueCent.y + redCent.y) * 0.5f);
+                            placedLabels.push_back(ImVec4(mid.x - 46.0f * s, mid.y - 18.0f * s, mid.x + 46.0f * s, mid.y + 18.0f * s));
+                        }
+
+                        auto tryPlaceDataBlock = [&](ImVec2 anchor, const std::string& text, ImU32 col, int preferSide) {
+                            if (text.empty()) return;
+                            const ImVec2 sz = calcSizedText(FontTier::Code, s, pxMeta, text.c_str());
+                            const float offX = 16.0f * s;
+                            const float offY = 14.0f * s;
+                            ImVec2 cands[6];
+                            if (preferSide == 0) {
+                                cands[0] = ImVec2(anchor.x - offX - sz.x, anchor.y - sz.y * 0.5f);
+                                cands[1] = ImVec2(anchor.x - sz.x * 0.5f, anchor.y - offY - sz.y);
+                                cands[2] = ImVec2(anchor.x - sz.x * 0.5f, anchor.y + offY);
+                                cands[3] = ImVec2(anchor.x + offX, anchor.y - sz.y * 0.5f);
+                                cands[4] = ImVec2(anchor.x - offX - sz.x, anchor.y - offY - sz.y);
+                                cands[5] = ImVec2(anchor.x - offX - sz.x, anchor.y + offY);
+                            } else {
+                                cands[0] = ImVec2(anchor.x + offX, anchor.y - sz.y * 0.5f);
+                                cands[1] = ImVec2(anchor.x - sz.x * 0.5f, anchor.y - offY - sz.y);
+                                cands[2] = ImVec2(anchor.x - sz.x * 0.5f, anchor.y + offY);
+                                cands[3] = ImVec2(anchor.x - offX - sz.x, anchor.y - sz.y * 0.5f);
+                                cands[4] = ImVec2(anchor.x + offX, anchor.y - offY - sz.y);
+                                cands[5] = ImVec2(anchor.x + offX, anchor.y + offY);
+                            }
+                            const float pad = 4.0f * s;
+                            for (const ImVec2& c : cands) {
+                                if (c.x < pLo.x + 10.0f * s || c.x + sz.x > pHi.x - 10.0f * s) continue;
+                                if (c.y < pLo.y + 8.0f * s || c.y + sz.y > pHi.y - 8.0f * s) continue;
+                                const ImVec4 r(c.x - pad, c.y - pad, c.x + sz.x + pad, c.y + sz.y + pad);
+                                bool collides = false;
+                                for (const ImVec4& o : placedLabels) {
+                                    if (!(r.z <= o.x || r.x >= o.z || r.w <= o.y || r.y >= o.w)) {
+                                        collides = true;
+                                        break;
+                                    }
+                                }
+                                if (!collides) {
+                                    placedLabels.push_back(r);
+                                    const ImVec2 edgePt(std::clamp(anchor.x, c.x, c.x + sz.x),
+                                                        std::clamp(anchor.y, c.y, c.y + sz.y));
+                                    idl->AddLine(anchor, edgePt, (col & 0x00FFFFFFu) | (86u << 24), 1.0f);
+                                    idl->AddRectFilled(ImVec2(c.x - 3.0f * s, c.y - 1.0f),
+                                                       ImVec2(c.x + sz.x + 3.0f * s, c.y + sz.y + 1.0f),
+                                                       colour(13, 18, 24, 200));
+                                    drawSizedText(idl, FontTier::Code, s, pxMeta, c, col, text.c_str());
+                                    return;
+                                }
+                            }
+                        };
+
+                        for (std::size_t ei = 0; ei < plot.entities.size(); ++ei) {
+                            const auto& e = plot.entities[ei];
+                            const ImVec2 sp = entScreenPos[ei];
+                            if (e.kind == 5) {
+                                const float lenPx = std::clamp(e.lengthKm * pxPerKm, 78.0f * s, pW * 0.48f);
+                                drawTacticalRunwayStrip(idl, sp, e.headingDeg, lenPx, 9.5f * s, s);
+                                tryPlaceDataBlock(sp, e.label, colWarnAmber, 1);
+                            } else if (e.kind == 4) {
+                                const ImU32 cCol = (e.side == 1) ? colHostileRed : colFriendBlue;
+                                const float deckPx = std::clamp(e.lengthKm * pxPerKm, 30.0f * s, 58.0f * s);
+                                drawTacticalCarrierUnit(idl, sp, e.headingDeg, deckPx, cCol, nowT, s);
+                                tryPlaceDataBlock(sp, e.label, (e.side == 1) ? colour(252, 152, 158, 255) : colour(156, 214, 255, 255), e.side);
+                            }
+                        }
+
+                        for (std::size_t ei = 0; ei < plot.entities.size(); ++ei) {
+                            const auto& e = plot.entities[ei];
+                            if (e.kind > 3) continue;
+                            const ImVec2 sp = entScreenPos[ei];
+                            const ImU32 uCol = (e.kind == 3) ? colReadyGreen
+                                             : (e.kind == 2) ? colWarnAmber
+                                             : (e.side == 1) ? colHostileRed
+                                                             : colFriendBlue;
+                            const float rad = e.headingDeg * kDeg2Rad;
+                            const float fx = std::sin(rad), fy = -std::cos(rad);
+                            const float vecLen = std::clamp((e.speedMs / 240.0f) * 24.0f * s, 14.0f * s, 32.0f * s);
+                            // Crisp heading/velocity leader projecting out from MIL-STD-2525 datum
+                            idl->AddLine(sp, ImVec2(sp.x + fx * vecLen, sp.y + fy * vecLen), uCol, std::max(1.2f, 1.3f * s));
+                            const float uSz = (e.kind == 1 || e.kind == 3) ? (9.0f * s) : (7.8f * s);
+                            drawMil2525AirUnit(idl, sp, e.headingDeg, uSz, e.kind, e.side, uCol, s);
+
+                            // Compact CMO tag: "F-22A 12k" when altitude > 500m
+                            std::string tagTxt = e.label;
+                            if (e.altM >= 500.0f) {
+                                char altB[20];
+                                std::snprintf(altB, sizeof altB, " %.0fk", e.altM * 0.001f);
+                                tagTxt += altB;
+                            }
+                            const ImU32 lblCol = (e.kind == 3) ? colour(142, 226, 190, 245)
+                                               : (e.kind == 2) ? colour(242, 202, 122, 245)
+                                               : (e.side == 1) ? colour(252, 152, 158, 245)
+                                                               : colour(156, 214, 255, 245);
+                            tryPlaceDataBlock(sp, tagTxt, lblCol, e.side);
+                        }
+
+                        if (plot.entities.empty()) {
+                            const float swR = std::min(safeW, safeH) * 0.36f;
+                            const float ang = std::fmod(nowT * 0.9f, 6.2831853f);
+                            idl->AddLine(plotCenter, ImVec2(plotCenter.x + std::cos(ang) * swR, plotCenter.y + std::sin(ang) * swR),
+                                         colour(56, 182, 255, 120), 1.15f);
+                            const char* waitLbl = "等待脚本实体部署";
+                            const ImVec2 wSz = calcSizedText(FontTier::Micro, s, pxMeta, waitLbl);
+                            drawSizedText(idl, FontTier::Micro, s, pxMeta,
+                                          ImVec2(plotCenter.x - wSz.x * 0.5f, plotCenter.y + 16.0f * s), colInkDim, waitLbl);
+                        }
+
+                        idl->PopClipRect();
+
+                        // Bottom Chart Status Bar (continuous 1px top & bottom rules)
+                        idl->AddRectFilled(ImVec2(pLo.x, pHi.y), ftrHi, colRecessWell);
+                        idl->AddLine(ImVec2(pLo.x, pHi.y), ImVec2(pHi.x, pHi.y), colRuleMain, 1.0f);
+                        idl->AddLine(ImVec2(pLo.x, ftrHi.y), ImVec2(pHi.x, ftrHi.y), colRuleMain, 1.0f);
+                        {
+                            const int wCodeT = weatherPresetFromCode(insp->weather);
+                            char blBuf[112];
+                            std::snprintf(blBuf, sizeof blBuf, "%s   ·   %sL   ·   %s / %d级海况",
+                                          formatLatLonZh(insp->originLatDeg, insp->originLonDeg).c_str(),
+                                          formatSolarClock(insp->localSolarHour).c_str(),
+                                          wCodeT >= 0 ? weatherPresetLabelZh(wCodeT) : "场景默认",
+                                          std::clamp(insp->seaState, 0, 6));
+                            const float by = pHi.y + (chartFtrH - hMeta) * 0.5f;
+                            drawSizedText(idl, FontTier::Code, s, pxMeta, ImVec2(pLo.x + 18.0f * s, by), colInkBody, blBuf);
+
+                            const char* brTxt = plot.isRandomized ? "随机初始态势" : "地理实景映射";
+                            const float brW = calcSizedText(FontTier::Micro, s, pxMeta, brTxt).x;
+                            drawSizedText(idl, FontTier::Micro, s, pxMeta, ImVec2(pHi.x - 18.0f * s - brW, by), colInkDim, brTxt);
+                        }
+
+                        ImGui::SetCursorScreenPos(ImVec2(hdrLo.x + padX, ftrHi.y + 22.0f * s));
                     }
 
-                    // Description
+                    // ---------------------------------------------------------
+                    // B. ACHROMATIC CARBON MISSION BRIEFING (TACTICAL OS + CMO + Nexora)
+                    // ---------------------------------------------------------
+                    {
+                        const ImVec2 eb = ImGui::GetCursorScreenPos();
+                        char mTag[32];
+                        std::snprintf(mTag, sizeof mTag, "MISSION %02d", inspRank);
+                        drawSizedText(idl, FontTier::Code, s, pxMeta, eb, colTacOrange, mTag);
+                        const float mW = calcSizedText(FontTier::Code, s, pxMeta, mTag).x;
+                        const std::string catPart = "   ·   " + inspCat.labelZh;
+                        drawSizedText(idl, FontTier::Micro, s, pxMeta, ImVec2(eb.x + mW, eb.y), colInkBody, catPart.c_str());
+                        const float cW = calcSizedText(FontTier::Micro, s, pxMeta, catPart.c_str()).x;
+                        const std::string idPart = "   ·   " + insp->id;
+                        drawSizedText(idl, FontTier::Code, s, pxMeta, ImVec2(eb.x + mW + cW, eb.y), colInkDim, idPart.c_str());
+
+                        if (insp->isRunningLive) {
+                            const char* runLbl = "实时运行中";
+                            const float rw = calcSizedText(FontTier::Micro, s, pxMeta, runLbl).x;
+                            const float rx = eb.x + icw - rw;
+                            idl->AddCircleFilled(ImVec2(rx - 9.0f * s, eb.y + hMeta * 0.5f), 3.0f * s, colReadyGreen, 10);
+                            drawSizedText(idl, FontTier::Micro, s, pxMeta, ImVec2(rx, eb.y), colReadyGreen, runLbl);
+                        }
+                        ImGui::SetCursorScreenPos(ImVec2(eb.x, eb.y + hMeta + 8.0f * s));
+                    }
+
+                    // Bold 24px Mission Title with crisp 2.5px vertical Tactical Orange prefix bar
+                    {
+                        const ImVec2 tp = ImGui::GetCursorScreenPos();
+                        const ImVec2 tSz = calcSizedText(FontTier::Title, s, pxHero, title.c_str(), icw - 14.0f * s);
+                        const float clampedH = std::min(tSz.y, hHero * 2.15f);
+                        idl->AddRectFilled(ImVec2(tp.x, tp.y + 3.0f * s),
+                                           ImVec2(tp.x + std::round(3.0f * s), tp.y + clampedH - 3.0f * s), colTacOrange);
+                        idl->PushClipRect(ImVec2(tp.x + 12.0f * s, tp.y), ImVec2(tp.x + icw, tp.y + clampedH + 2.0f), true);
+                        drawSizedText(idl, FontTier::Title, s, pxHero, ImVec2(tp.x + 12.0f * s, tp.y), colInkHero, title.c_str(), icw - 14.0f * s);
+                        idl->PopClipRect();
+                        ImGui::SetCursorScreenPos(ImVec2(tp.x, tp.y + clampedH + 10.0f * s));
+                    }
+
                     if (!insp->description.empty()) {
                         const ImVec2 dp = ImGui::GetCursorScreenPos();
-                        const ImVec2 dSz = calcTierText(FontTier::Body, s, insp->description.c_str(), icw);
-                        const float clampedH = std::min(dSz.y, bodyHLine * 3.15f);
+                        const ImVec2 dSz = calcSizedText(FontTier::Body, s, pxBody, insp->description.c_str(), icw);
+                        const float clampedH = std::min(dSz.y, hBody * 3.15f);
                         idl->PushClipRect(dp, ImVec2(dp.x + icw, dp.y + clampedH + 2.0f), true);
-                        drawTierText(idl, FontTier::Body, s, dp, colour(184, 200, 222, 255), insp->description.c_str(), icw);
+                        drawSizedText(idl, FontTier::Body, s, pxBody, dp, colInkBody, insp->description.c_str(), icw);
                         idl->PopClipRect();
-                        ImGui::Dummy(ImVec2(icw, clampedH + 12.0f * s));
+                        ImGui::SetCursorScreenPos(ImVec2(dp.x, dp.y + clampedH + 16.0f * s));
                     }
 
-                    // Scenario tags as quiet hashtag chips
-                    if (!insp->tags.empty()) {
-                        const ImVec2 t0 = ImGui::GetCursorScreenPos();
-                        const float chipH = std::round(microH + 8.0f * s);
-                        float tx = t0.x;
-                        for (const auto& tg : insp->tags) {
-                            if (tg.empty()) continue;
-                            const std::string lbl = "#" + tg;
-                            const float w = std::round(calcTierText(FontTier::Micro, s, lbl.c_str()).x + 20.0f * s);
-                            if (tx + w > t0.x + icw) break;
-                            idl->AddRectFilled(ImVec2(tx, t0.y), ImVec2(tx + w, t0.y + chipH), colour(18, 26, 39, 255), chipH * 0.5f);
-                            idl->AddRect(ImVec2(tx, t0.y), ImVec2(tx + w, t0.y + chipH), colour(34, 47, 68, 255), chipH * 0.5f, 1.0f,
-                                         ImDrawFlags_None);
-                            drawTierText(idl, FontTier::Micro, s, ImVec2(tx + 10.0f * s, t0.y + (chipH - microH) * 0.5f),
-                                         colour(140, 162, 192, 255), lbl.c_str());
-                            tx += w + 6.0f * s;
-                        }
-                        ImGui::Dummy(ImVec2(icw, chipH + 14.0f * s));
-                    }
-
-                    // Real SCENARIO_META facts as a 2x2 stat grid
+                    // CMO / Nexora Recessed Sharp-Corner Parameter Block (0px hardware geometry, 1px hairline perimeter)
                     {
-                        const float gap = std::round(8.0f * s);
-                        const float tileW = std::floor((icw - gap) * 0.5f);
-                        const float tileH = std::round(bodyHLine * 2.0f + 24.0f * s);
                         const ImVec2 g0 = ImGui::GetCursorScreenPos();
                         const int wCodeG = weatherPresetFromCode(insp->weather);
                         char wxBuf[64];
-                        std::snprintf(wxBuf, sizeof wxBuf, "%s · %d 级海况", wCodeG >= 0 ? weatherPresetLabelZh(wCodeG) : "场景默认",
+                        std::snprintf(wxBuf, sizeof wxBuf, "%s · %d级", wCodeG >= 0 ? weatherPresetLabelZh(wCodeG) : "默认",
                                       std::clamp(insp->seaState, 0, 6));
                         const double hr = std::fmod(std::max(0.0, insp->localSolarHour) + 24.0, 24.0);
                         const bool isDay = hr >= 6.0 && hr < 18.5;
-                        const char* statLabels[4] = {"推演时长", "初始位置", "当地时间", "气象海况"};
+                        const char* statLabels[4] = {"推演时长", "战场坐标", "当地时间", "气象海况"};
                         const std::string statValues[4] = {
                             formatDurationZh(parseScenarioDurationS(*insp)),
                             formatLatLonZh(insp->originLatDeg, insp->originLonDeg),
-                            formatSolarClock(insp->localSolarHour) + (isDay ? "  昼间" : "  夜间"),
+                            formatSolarClock(insp->localSolarHour) + (isDay ? " 昼" : " 夜"),
                             wxBuf};
-                        for (int k = 0; k < 4; ++k) {
-                            const float tx0 = g0.x + static_cast<float>(k % 2) * (tileW + gap);
-                            const float ty0 = g0.y + static_cast<float>(k / 2) * (tileH + gap);
-                            const ImVec2 tLo(tx0, ty0);
-                            const ImVec2 tHi(tx0 + tileW, ty0 + tileH);
-                            drawRoundedGradientV(idl, tLo, tHi, colour(18, 25, 38, 255), colour(14, 20, 31, 255), 10.0f * s);
-                            idl->AddRect(tLo, tHi, colour(29, 40, 58, 255), 10.0f * s, 1.0f, ImDrawFlags_None);
-                            const float icR = 16.0f * s;
-                            const ImVec2 icC(tLo.x + 14.0f * s + icR, tLo.y + tileH * 0.5f);
-                            idl->AddCircleFilled(icC, icR, srgbMix(15, 21, 32, inspCat.ar, inspCat.ag, inspCat.ab, 0.18f), 28);
-                            const ImU32 icCol = srgbMix(inspCat.ar, inspCat.ag, inspCat.ab, 255, 255, 255, 0.18f);
-                            switch (k) {
-                            case 0: drawClockIcon(idl, icC.x, icC.y, 7.0f * s, icCol, s); break;
-                            case 1: drawPinIcon(idl, icC.x, icC.y - 1.0f * s, 6.6f * s, icCol, s); break;
-                            case 2: drawSunMoonIcon(idl, icC.x, icC.y, 7.0f * s, isDay, icCol, s); break;
-                            default: drawCloudIcon(idl, icC.x, icC.y, 8.0f * s, icCol, s); break;
+
+                        const bool fourCol = (icw >= 540.0f * s);
+                        const float rowStepH = std::round(hMeta + hBody + 22.0f * s);
+                        const float stripH = fourCol ? rowStepH : (rowStepH * 2.0f);
+                        idl->AddRectFilled(g0, ImVec2(g0.x + icw, g0.y + stripH), colRecessWell);
+                        idl->AddRect(g0, ImVec2(g0.x + icw, g0.y + stripH), colRuleBox, 0.0f, 1.0f, ImDrawFlags_None);
+
+                        if (fourCol) {
+                            const float colW = icw * 0.25f;
+                            for (int k = 0; k < 4; ++k) {
+                                const float cx = g0.x + static_cast<float>(k) * colW;
+                                const float tx = cx + 14.0f * s;
+                                const float tw = std::max(30.0f, colW - 22.0f * s);
+                                drawSizedText(idl, FontTier::Micro, s, pxMeta, ImVec2(tx, g0.y + 9.0f * s), colInkDim, statLabels[k]);
+                                drawSizedText(idl, FontTier::Body, s, pxBody, ImVec2(tx, g0.y + 11.0f * s + hMeta), colInkTitle,
+                                              truncateSizedUtf8(FontTier::Body, s, pxBody, statValues[k], tw).c_str());
                             }
-                            const float txX = icC.x + icR + 12.0f * s;
-                            const float txW = std::max(30.0f, tHi.x - 10.0f * s - txX);
-                            const float ly = tLo.y + (tileH - bodyHLine * 2.0f - 2.0f * s) * 0.5f;
-                            drawTierText(idl, FontTier::Micro, s, ImVec2(txX, ly), colour(108, 124, 148, 255), statLabels[k]);
-                            drawTierText(idl, FontTier::Body, s, ImVec2(txX, ly + bodyHLine + 2.0f * s), colour(228, 236, 248, 255),
-                                         truncateUtf8(FontTier::Body, s, statValues[k], txW).c_str());
+                        } else {
+                            const float colW = icw * 0.5f;
+                            idl->AddLine(ImVec2(g0.x, g0.y + rowStepH), ImVec2(g0.x + icw, g0.y + rowStepH), colRuleMain, 1.0f);
+                            for (int k = 0; k < 4; ++k) {
+                                const float cx = g0.x + static_cast<float>(k % 2) * colW;
+                                const float cy0 = g0.y + static_cast<float>(k / 2) * rowStepH;
+                                const float tx = cx + 14.0f * s;
+                                const float tw = std::max(30.0f, colW - 22.0f * s);
+                                drawSizedText(idl, FontTier::Micro, s, pxMeta, ImVec2(tx, cy0 + 9.0f * s), colInkDim, statLabels[k]);
+                                drawSizedText(idl, FontTier::Body, s, pxBody, ImVec2(tx, cy0 + 11.0f * s + hMeta), colInkTitle,
+                                              truncateSizedUtf8(FontTier::Body, s, pxBody, statValues[k], tw).c_str());
+                            }
                         }
-                        ImGui::SetCursorScreenPos(ImVec2(g0.x, g0.y + tileH * 2.0f + gap + 16.0f * s));
-                        ImGui::Dummy(ImVec2(icw, 0.0f));
+                        ImGui::SetCursorScreenPos(ImVec2(g0.x, g0.y + stripH + 18.0f * s));
                     }
 
-                    // 2. Primary Action Row: [▶ 运行实时计算] [</> 分屏编辑] + Secondary Row: [↗ 外部编辑] [⚙] [克隆] [删除]
+                    // ---------------------------------------------------------
+                    // C. TACTICAL OS 45°-CHAMFERED LAUNCH DECK
+                    // ---------------------------------------------------------
                     {
                         const float btnH = std::round(42.0f * s);
-                        const float secH = std::round(34.0f * s);
                         const float gap = std::round(8.0f * s);
+                        const float chamfer = std::round(9.0f * s);
                         const ImVec2 row0 = ImGui::GetCursorScreenPos();
 
-                        const float splitW = std::round(std::clamp(icw * 0.35f, 102.0f * s, 152.0f * s));
-                        const float runW = std::max(120.0f * s, icw - splitW - gap);
+                        const float sideBtnW = std::round(std::clamp(icw * 0.21f, 100.0f * s, 200.0f * s));
+                        const float runW = std::max(120.0f * s, icw - sideBtnW * 2.0f - gap * 2.0f);
 
-                        // Luminous gradient [▶ 运行实时计算] Hero CTA
+                        // Primary Deploy CTA: 45-degree chamfered hardware geometry in Tactical Amber-Orange
                         ImGui::SetCursorScreenPos(row0);
                         const bool runClicked = ImGui::InvisibleButton("##p2_insp_run", ImVec2(runW, btnH));
                         const bool runHov = ImGui::IsItemHovered();
                         const bool runAct = ImGui::IsItemActive();
-                        drawRoundedGradientV(idl, row0, ImVec2(row0.x + runW, row0.y + btnH),
-                                             runAct ? colour(2, 132, 199, 255) : (runHov ? colour(56, 189, 248, 255) : colour(14, 165, 233, 255)),
-                                             runAct ? colour(3, 94, 146, 255)  : (runHov ? colour(2, 132, 199, 255)  : colour(3, 105, 161, 255)),
-                                             8.0f * s);
-                        idl->AddLine(ImVec2(row0.x + 10.0f * s, row0.y + 1.0f), ImVec2(row0.x + runW - 10.0f * s, row0.y + 1.0f),
-                                     colour(224, 242, 254, runHov ? 115 : 82), 1.0f);
-                        idl->AddRect(row0, ImVec2(row0.x + runW, row0.y + btnH),
-                                     runHov ? colour(125, 211, 252, 240) : colour(56, 189, 248, 210), 8.0f * s, 1.0f, ImDrawFlags_None);
-                        const char* runLbl = "运行实时计算";
-                        const ImVec2 rlSz = calcTierText(FontTier::CardTitle, s, runLbl);
-                        const float rContentW = 14.0f * s + rlSz.x;
-                        const float rStartX = row0.x + std::max(8.0f * s, (runW - rContentW) * 0.5f);
-                        drawPlayTriangle(idl, rStartX, row0.y + btnH * 0.5f, 7.2f * s, 8.8f * s, colCtaText);
-                        drawTierText(idl, FontTier::CardTitle, s,
-                                     ImVec2(rStartX + 14.0f * s, row0.y + (btnH - rlSz.y) * 0.5f),
-                                     colCtaText, runLbl);
+                        const ImU32 runBg = runAct ? colTacOrgAct : (runHov ? colTacOrgHov : colTacOrange);
+                        drawChamferRectFilled(idl, row0, ImVec2(row0.x + runW, row0.y + btnH), chamfer, runBg);
+                        const char* runLbl = "启动实时推演";
+                        const float pxCta = std::round(18.5f * s);
+                        const ImVec2 rlSz = calcSizedText(FontTier::CardTitle, s, pxCta, runLbl);
+                        const float rStartX = row0.x + std::max(10.0f * s, (runW - (14.0f * s + rlSz.x)) * 0.5f);
+                        drawPlayTriangle(idl, rStartX, row0.y + btnH * 0.5f, 6.4f * s, 7.8f * s, colour(255, 255, 255, 255));
+                        drawSizedText(idl, FontTier::CardTitle, s, pxCta,
+                                      ImVec2(rStartX + 14.0f * s, row0.y + (btnH - rlSz.y) * 0.5f), colour(255, 255, 255, 255), runLbl);
                         if (runClicked) {
                             confirmDeleteId_.clear();
                             openProjectAction(insp->id, false, true, {}, true);
                         }
 
-                        // Refined dark-glass [</> 分屏编辑] button
+                        // [分屏编辑] sharp 0px armor-grey hardware button
                         const ImVec2 spLo(row0.x + runW + gap, row0.y);
                         ImGui::SetCursorScreenPos(spLo);
-                        const bool splitClicked = ImGui::InvisibleButton("##p2_insp_split", ImVec2(splitW, btnH));
+                        const bool splitClicked = ImGui::InvisibleButton("##p2_insp_split", ImVec2(sideBtnW, btnH));
                         const bool splitHov = ImGui::IsItemHovered();
-                        drawRoundedGradientV(idl, spLo, ImVec2(spLo.x + splitW, spLo.y + btnH),
-                                             splitHov ? colour(34, 48, 72, 255) : colour(24, 34, 52, 255),
-                                             splitHov ? colour(24, 35, 54, 255) : colour(18, 26, 40, 255),
-                                             8.0f * s);
-                        idl->AddRect(spLo, ImVec2(spLo.x + splitW, spLo.y + btnH),
-                                     splitHov ? colAccentSky : colour(48, 66, 94, 255), 8.0f * s, 1.0f, ImDrawFlags_None);
-                        const ImVec2 spSz = calcTierText(FontTier::Body, s, "分屏编辑");
-                        const float spTotalW = 15.0f * s + spSz.x;
-                        const float spStartX = spLo.x + std::max(6.0f * s, (splitW - spTotalW) * 0.5f);
-                        drawCodeBracketsIcon(idl, spStartX + 4.8f * s, spLo.y + btnH * 0.5f, 4.8f * s,
-                                             splitHov ? colAccentSky : colour(148, 198, 238, 255), s);
-                        drawTierText(idl, FontTier::Body, s,
-                                     ImVec2(spStartX + 15.0f * s, spLo.y + (btnH - spSz.y) * 0.5f),
-                                     colTextPri, "分屏编辑");
+                        idl->AddRectFilled(spLo, ImVec2(spLo.x + sideBtnW, spLo.y + btnH), splitHov ? colArmorHov : colArmorBtn);
+                        idl->AddRect(spLo, ImVec2(spLo.x + sideBtnW, spLo.y + btnH), colRuleBox, 0.0f, 1.0f, ImDrawFlags_None);
+                        const ImVec2 spSz = calcSizedText(FontTier::Body, s, pxBody, "分屏编辑");
+                        const float spStartX = spLo.x + std::max(6.0f * s, (sideBtnW - (14.0f * s + spSz.x)) * 0.5f);
+                        drawCodeBracketsIcon(idl, spStartX + 4.4f * s, spLo.y + btnH * 0.5f, 4.4f * s,
+                                             splitHov ? colInkHero : colInkBody, s);
+                        drawSizedText(idl, FontTier::Body, s, pxBody,
+                                      ImVec2(spStartX + 14.0f * s, spLo.y + (btnH - spSz.y) * 0.5f),
+                                      splitHov ? colInkHero : colInkTitle, "分屏编辑");
                         if (splitClicked) {
                             confirmDeleteId_.clear();
                             editorStandaloneOpen_ = false;
                             openProjectAction(insp->id, true, false);
                         }
 
-                        // Compact secondary action row with crisp vector icons: [独立窗口] [↗ 外部编辑] [⚙] [❐ 克隆] [🗑 删除]
-                        const ImVec2 row1(row0.x, row0.y + btnH + 8.0f * s);
-                        const bool confirmingDel = (confirmDeleteId_ == insp->id);
-                        const float gearW = secH;
-                        const float remW = std::max(140.0f, icw - gearW - gap * 4.0f);
-                        const float winW = std::floor(remW * 0.28f);
-                        const float extW = std::floor(remW * 0.28f);
-                        const float cloneW = std::floor(remW * 0.22f);
-                        const float delRemW = std::max(44.0f, remW - winW - extW - cloneW);
-
-                        auto drawIconSecBtn = [&](const char* id, float bx, float bw, const char* lbl,
-                                                  int iconKind, bool danger, const char* tip = nullptr) -> bool {
-                            ImGui::SetCursorScreenPos(ImVec2(bx, row1.y));
-                            const bool clk = ImGui::InvisibleButton(id, ImVec2(bw, secH));
-                            const bool hv = ImGui::IsItemHovered();
-                            const ImU32 topBg = danger ? (hv ? colour(198, 42, 56, 255) : colour(146, 28, 40, 255))
-                                                       : (hv ? colour(31, 42, 62, 255) : colour(21, 29, 44, 255));
-                            const ImU32 botBg = danger ? (hv ? colour(156, 28, 40, 255) : colour(114, 20, 30, 255))
-                                                       : (hv ? colour(23, 32, 48, 255) : colour(16, 22, 35, 255));
-                            const ImU32 bdr = danger ? colour(228, 72, 86, 255)
-                                                     : (hv ? (iconKind == 3 ? colour(168, 56, 72, 220) : colour(58, 82, 118, 255))
-                                                           : colour(34, 46, 66, 255));
-                            const ImU32 fg = danger ? colTextPri
-                                                    : (hv ? (iconKind == 3 ? colRose : colTextPri) : colTextChip);
-                            drawRoundedGradientV(idl, ImVec2(bx, row1.y), ImVec2(bx + bw, row1.y + secH), topBg, botBg, 7.0f * s);
-                            idl->AddRect(ImVec2(bx, row1.y), ImVec2(bx + bw, row1.y + secH), bdr, 7.0f * s, 1.0f, ImDrawFlags_None);
-
-                            const float cy = row1.y + secH * 0.5f;
-                            if (!lbl || !lbl[0]) {
-                                // Icon-only button (gear)
-                                drawGearGlyphIcon(idl, bx + bw * 0.5f, cy, 5.6f * s, hv ? colAccentSky : colTextChip, s);
-                            } else {
-                                const ImVec2 tSz = calcTierText(FontTier::Micro, s, lbl);
-                                const float iconW = (iconKind > 0) ? (14.0f * s) : 0.0f;
-                                const float startX = bx + std::max(4.0f * s, (bw - (iconW + tSz.x)) * 0.5f);
-                                if (iconKind == 1) {
-                                    drawExternalArrowIcon(idl, startX + 4.5f * s, cy, 4.4f * s, hv ? colAccentSky : colTextSec, s);
-                                } else if (iconKind == 2) {
-                                    drawCloneIcon(idl, startX + 4.5f * s, cy, 4.6f * s, hv ? colAccentSky : colTextSec, s);
-                                } else if (iconKind == 3) {
-                                    drawTrashIcon(idl, startX + 4.5f * s, cy, 4.6f * s, hv ? colRose : colTextSec, s);
-                                } else if (iconKind == 4) {
-                                    drawDetachWindowIcon(idl, startX + 5.0f * s, cy, 4.8f * s, hv ? colAccentSky : colTextSec, s);
-                                }
-                                drawTierText(idl, FontTier::Micro, s,
-                                             ImVec2(startX + iconW, cy - tSz.y * 0.5f), fg, lbl);
-                            }
-                            if (hv && tip && tip[0]) ImGui::SetTooltip("%s", tip);
-                            return clk;
-                        };
-
-                        if (drawIconSecBtn("##p2_insp_standalone", row1.x, winW, "独立窗口", 4, false,
-                                           "在可自由拖拽/缩放/最大化的内置独立编辑器窗口中编辑代码（无需先启动 3-D 推演）")) {
+                        // [独立窗口] sharp 0px armor-grey hardware button
+                        const ImVec2 stLo(spLo.x + sideBtnW + gap, row0.y);
+                        ImGui::SetCursorScreenPos(stLo);
+                        const bool stClicked = ImGui::InvisibleButton("##p2_insp_standalone", ImVec2(sideBtnW, btnH));
+                        const bool stHov = ImGui::IsItemHovered();
+                        idl->AddRectFilled(stLo, ImVec2(stLo.x + sideBtnW, stLo.y + btnH), stHov ? colArmorHov : colArmorBtn);
+                        idl->AddRect(stLo, ImVec2(stLo.x + sideBtnW, stLo.y + btnH), colRuleBox, 0.0f, 1.0f, ImDrawFlags_None);
+                        const ImVec2 stSz = calcSizedText(FontTier::Body, s, pxBody, "独立窗口");
+                        const float stStartX = stLo.x + std::max(6.0f * s, (sideBtnW - (14.0f * s + stSz.x)) * 0.5f);
+                        drawDetachWindowIcon(idl, stStartX + 4.4f * s, stLo.y + btnH * 0.5f, 4.5f * s,
+                                             stHov ? colTacOrange : colInkBody, s);
+                        drawSizedText(idl, FontTier::Body, s, pxBody,
+                                      ImVec2(stStartX + 14.0f * s, stLo.y + (btnH - stSz.y) * 0.5f),
+                                      stHov ? colInkHero : colInkTitle, "独立窗口");
+                        if (stHov) ImGui::SetTooltip("在可自由拖拽/缩放/最大化的独立窗口中编辑代码（无需先启动 3-D 推演）");
+                        if (stClicked) {
                             confirmDeleteId_.clear();
                             if (editorLoadedScenarioId_ != insp->id) {
                                 loadSelectedCodeIntoEditor(insp);
@@ -6850,11 +7801,46 @@ void ScenarioHubGui::recordPlan2Shell() const {
                             editorStandaloneBringToFront_ = true;
                             controls_->leftActivityTab.store(0, std::memory_order_relaxed);
                         }
-                        const float extX = row1.x + winW + gap;
+
+                        // Row 2: Neutral monochrome ghost utilities + inline record toggle & seed input
+                        const float utilY = row0.y + btnH + 10.0f * s;
+                        const float utilH = std::round(30.0f * s);
+                        const float utilCy = utilY + utilH * 0.5f;
+                        const bool confirmingDel = (confirmDeleteId_ == insp->id);
+                        float ux = row0.x;
+
+                        auto drawGhostUtil = [&](const char* id, const char* lbl, int iconKind, bool danger, const char* tip) -> bool {
+                            const float txtW = (lbl && lbl[0]) ? calcSizedText(FontTier::Micro, s, pxMeta, lbl).x : 0.0f;
+                            const float icoW = (iconKind > 0) ? 13.0f * s : 0.0f;
+                            const float bw = (lbl && lbl[0]) ? std::round(txtW + icoW + 12.0f * s) : std::round(26.0f * s);
+                            ImGui::SetCursorScreenPos(ImVec2(ux, utilY));
+                            const bool clk = ImGui::InvisibleButton(id, ImVec2(bw, utilH));
+                            const bool hv = ImGui::IsItemHovered();
+                            if (danger) {
+                                idl->AddRectFilled(ImVec2(ux, utilY), ImVec2(ux + bw, utilY + utilH),
+                                                   hv ? colour(198, 52, 60, 255) : colour(152, 36, 44, 255));
+                            } else if (hv) {
+                                idl->AddRectFilled(ImVec2(ux, utilY), ImVec2(ux + bw, utilY + utilH), colGhostHov);
+                            }
+                            const ImU32 fg = danger ? colInkHero : (hv ? (iconKind == 3 ? colHostileRed : colInkHero) : colInkBody);
+                            if (!lbl || !lbl[0]) {
+                                drawGearGlyphIcon(idl, ux + bw * 0.5f, utilCy, 4.7f * s, hv ? colInkHero : colInkBody, s);
+                            } else {
+                                const float sx = ux + 6.0f * s;
+                                if (iconKind == 1) drawExternalArrowIcon(idl, sx + 4.0f * s, utilCy, 3.9f * s, fg, s);
+                                else if (iconKind == 2) drawCloneIcon(idl, sx + 4.0f * s, utilCy, 4.0f * s, fg, s);
+                                else if (iconKind == 3) drawTrashIcon(idl, sx + 4.0f * s, utilCy, 4.0f * s, fg, s);
+                                drawSizedText(idl, FontTier::Micro, s, pxMeta, ImVec2(sx + icoW, utilCy - hMeta * 0.5f), fg, lbl);
+                            }
+                            if (hv && tip && tip[0]) ImGui::SetTooltip("%s", tip);
+                            ux += bw + 4.0f * s;
+                            return clk;
+                        };
+
                         std::string extTip = extEditorPath_.empty()
                             ? "在外部编辑器中打开项目目录（当前：自动检测）"
                             : ("在外部编辑器中打开项目目录（当前：" + extEditorPath_ + "）");
-                        if (drawIconSecBtn("##p2_insp_ext", extX, extW, "外部编辑", 1, false, extTip.c_str())) {
+                        if (drawGhostUtil("##p2_insp_ext", "外部编辑", 1, false, extTip.c_str())) {
                             WorkbenchAction act{};
                             act.kind = WorkbenchAction::Kind::OpenProjectExternalDir;
                             act.scenarioId = insp->id;
@@ -6862,15 +7848,13 @@ void ScenarioHubGui::recordPlan2Shell() const {
                             act.editorLine = 1;
                             queueAction(std::move(act));
                         }
-                        const float gearX = extX + extW + gap;
-                        if (drawIconSecBtn("##p2_insp_ext_cfg", gearX, gearW, "", 0, false, "配置外部代码编辑器路径与启动参数")) {
+                        if (drawGhostUtil("##p2_insp_ext_cfg", "", 0, false, "配置外部代码编辑器路径与启动参数")) {
                             std::snprintf(extEditorPathBuf_, sizeof extEditorPathBuf_, "%s", extEditorPath_.c_str());
                             std::snprintf(extEditorArgsBuf_, sizeof extEditorArgsBuf_, "%s", extEditorArgs_.c_str());
                             extEditorStatusMsg_.clear();
                             extEditorModalOpen_ = true;
                         }
-                        const float cloneX = gearX + gearW + gap;
-                        if (drawIconSecBtn("##p2_insp_clone", cloneX, cloneW, "克隆", 2, false, "复制该场景项目为独立副本")) {
+                        if (drawGhostUtil("##p2_insp_clone", "克隆", 2, false, "复制该场景项目为独立副本")) {
                             confirmDeleteId_.clear();
                             const std::string cloneId = makeUniqueScenarioId(insp->id + "_copy");
                             WorkbenchAction act{};
@@ -6880,229 +7864,165 @@ void ScenarioHubGui::recordPlan2Shell() const {
                             act.pythonCode = insp->pythonCode;
                             queueAction(std::move(act));
                         }
-                        const float delX = cloneX + cloneW + gap;
                         if (confirmingDel) {
-                            const float okW = std::floor((delRemW - 4.0f * s) * 0.58f);
-                            const float caW = std::max(24.0f, delRemW - 4.0f * s - okW);
-                            if (drawIconSecBtn("##p2_insp_del_ok", delX, okW, "确认", 0, true)) {
+                            if (drawGhostUtil("##p2_insp_del_ok", "确认删除", 0, true, nullptr)) {
                                 WorkbenchAction act{};
                                 act.kind = WorkbenchAction::Kind::DeleteScenario;
                                 act.scenarioId = insp->id;
                                 queueAction(std::move(act));
                                 confirmDeleteId_.clear();
                             }
-                            if (drawIconSecBtn("##p2_insp_del_no", delX + okW + 4.0f * s, caW, "取消", 0, false)) {
+                            if (drawGhostUtil("##p2_insp_del_no", "取消", 0, false, nullptr)) {
                                 confirmDeleteId_.clear();
                             }
-                        } else if (drawIconSecBtn("##p2_insp_del", delX, delRemW, "删除", 3, false, "删除该场景及其所有衍生回放")) {
+                        } else if (drawGhostUtil("##p2_insp_del", "删除", 3, false, "删除该场景及其所有衍生回放")) {
                             confirmDeleteId_ = insp->id;
                         }
 
-                        ImGui::SetCursorScreenPos(ImVec2(row0.x, row1.y + secH + 12.0f * s));
-                        ImGui::Dummy(ImVec2(icw, 0.0f));
+                        const char* recLbl = "录制回放";
+                        const float recTxtW = calcSizedText(FontTier::Micro, s, pxMeta, recLbl).x;
+                        const float swW = std::round(30.0f * s);
+                        const float swH = std::round(16.0f * s);
+                        const float seedLblW = calcSizedText(FontTier::Micro, s, pxMeta, "种子").x;
+                        const float seedBoxW = std::round(60.0f * s);
+                        const float optTotalW = swW + 8.0f * s + recTxtW + 16.0f * s + seedLblW + 6.0f * s + seedBoxW;
+                        const bool inlineOpts = (row0.x + icw - optTotalW >= ux + 8.0f * s);
+                        const float optY = inlineOpts ? utilY : (utilY + utilH + 6.0f * s);
+                        const float optCy = optY + utilH * 0.5f;
+                        const float optStartX = inlineOpts ? (row0.x + icw - optTotalW) : row0.x;
+
+                        drawModernToggleSwitch(idl, "##p2_insp_rec_sw", ImVec2(optStartX, optCy - swH * 0.5f), s * 0.85f, recordDerivedReplay_);
+                        drawSizedText(idl, FontTier::Micro, s, pxMeta, ImVec2(optStartX + swW + 6.0f * s, optCy - hMeta * 0.5f),
+                                      recordDerivedReplay_ ? colInkHero : colInkBody, recLbl);
+
+                        const float sdLblX = optStartX + swW + 6.0f * s + recTxtW + 16.0f * s;
+                        drawSizedText(idl, FontTier::Micro, s, pxMeta, ImVec2(sdLblX, optCy - hMeta * 0.5f), colInkDim, "种子");
+                        const float sdInX = sdLblX + seedLblW + 6.0f * s;
+                        const float sdPadY = std::max(1.0f * s, std::round((utilH - calcTierText(FontTier::Body, s, "A").y) * 0.5f));
+                        ImGui::SetCursorScreenPos(ImVec2(sdInX, optY));
+                        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
+                        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f * s, sdPadY));
+                        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+                        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                        ImGui::SetNextItemWidth(seedBoxW);
+                        ImGui::InputTextWithHint("##p2_insp_seed", "自动", seedBuf_, sizeof(seedBuf_),
+                                                 ImGuiInputTextFlags_CharsDecimal);
+                        const bool sdFoc = ImGui::IsItemActive();
+                        ImGui::PopStyleColor(1);
+                        ImGui::PopStyleVar(3);
+                        idl->AddLine(ImVec2(sdInX, optY + utilH - 2.0f), ImVec2(sdInX + seedBoxW, optY + utilH - 2.0f),
+                                     sdFoc ? colTacOrange : colRuleBox, sdFoc ? 1.5f : 1.0f);
+
+                        ImGui::SetCursorScreenPos(ImVec2(row0.x, optY + utilH + 16.0f * s));
                     }
 
-                    // 3. Clean Run Options Bar with sleek modern pill toggle switch + Seed input
-                    {
-                        const ImVec2 optLo = ImGui::GetCursorScreenPos();
-                        const float optH = std::round(44.0f * s);
-                        const ImVec2 optHi(optLo.x + icw, optLo.y + optH);
-                        drawRoundedGradientV(idl, optLo, optHi, colour(19, 27, 41, 255), colour(15, 22, 34, 255), 9.0f * s);
-                        idl->AddRect(optLo, optHi, colSubtleLine, 9.0f * s, 1.0f, ImDrawFlags_None);
-
-                        const float swH = std::round(19.0f * s);
-                        const float swY = optLo.y + std::round((optH - swH) * 0.5f);
-                        drawModernToggleSwitch(idl, "##p2_insp_rec_sw", ImVec2(optLo.x + 12.0f * s, swY), s, recordDerivedReplay_);
-                        const float lblX = optLo.x + 54.0f * s;
-                        drawTierText(idl, FontTier::Body, s,
-                                     ImVec2(lblX, optLo.y + (optH - bodyHLine) * 0.5f),
-                                     recordDerivedReplay_ ? colTextPri : colTextChip, "同步录制衍生回放");
-
-                        const float seedBoxW = std::round(std::min(96.0f * s, std::max(66.0f * s, icw * 0.24f)));
-                        const char* seedLbl = "种子";
-                        const ImVec2 slSz = calcTierText(FontTier::Micro, s, seedLbl);
-                        const float seedInputX = optHi.x - 10.0f * s - seedBoxW;
-                        const float seedLblX = seedInputX - 7.0f * s - slSz.x;
-                        if (seedLblX > lblX + 120.0f * s) {
-                            drawTierText(idl, FontTier::Micro, s, ImVec2(seedLblX, optLo.y + (optH - microH) * 0.5f),
-                                         colTextSec, seedLbl);
-                            const float innerY = optLo.y + std::round((optH - ImGui::GetFrameHeight()) * 0.5f);
-                            ImGui::SetCursorScreenPos(ImVec2(seedInputX, innerY));
-                            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * s);
-                            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-                            ImGui::PushStyleColor(ImGuiCol_FrameBg, tint(9.0f / 255.0f, 13.0f / 255.0f, 21.0f / 255.0f, 1.0f));
-                            ImGui::PushStyleColor(ImGuiCol_Border, tint(38.0f / 255.0f, 52.0f / 255.0f, 76.0f / 255.0f, 1.0f));
-                            ImGui::SetNextItemWidth(seedBoxW);
-                            ImGui::InputTextWithHint("##p2_insp_seed", "自动", seedBuf_, sizeof(seedBuf_),
-                                                     ImGuiInputTextFlags_CharsDecimal);
-                            ImGui::PopStyleColor(2);
-                            ImGui::PopStyleVar(2);
-                        }
-
-                        ImGui::SetCursorScreenPos(ImVec2(optLo.x, optHi.y + 12.0f * s));
-                        ImGui::Dummy(ImVec2(icw, 0.0f));
-                    }
-
-                    // 4. Sleek Grouped Project Files Card (clicking any file opens it in split code editor!)
+                    // ---------------------------------------------------------
+                    // D. FLUSH PROJECT FILES & DERIVED REPLAYS
+                    // ---------------------------------------------------------
                     {
                         const std::string entryName = resolveEntryFileName(*insp);
                         const auto files = sortedProjectFileList(*insp);
-                        const float cardPad = 12.0f * s;
-                        const float hdrBarH = std::round(36.0f * s);
-                        const float fRowH = std::round(38.0f * s);
-                        const float boxH = hdrBarH + static_cast<float>(files.size()) * fRowH + 6.0f * s;
-                        const ImVec2 boxLo = ImGui::GetCursorScreenPos();
-                        const ImVec2 boxHi(boxLo.x + icw, boxLo.y + boxH);
+                        const ImVec2 f0 = ImGui::GetCursorScreenPos();
+                        const float hdrH = std::round(30.0f * s);
+                        const float fRowH = std::round(32.0f * s);
 
-                        idl->AddRectFilled(boxLo, boxHi, colour(16, 22, 34, 255), 9.0f * s);
-                        idl->AddRectFilled(boxLo, ImVec2(boxHi.x, boxLo.y + hdrBarH), colour(21, 30, 46, 255), 9.0f * s, ImDrawFlags_RoundCornersTop);
-                        idl->AddRect(boxLo, boxHi, colSubtleLine, 9.0f * s, 1.0f, ImDrawFlags_None);
-                        idl->AddLine(ImVec2(boxLo.x, boxLo.y + hdrBarH), ImVec2(boxHi.x, boxLo.y + hdrBarH), colSubtleLine, 1.0f);
-
+                        idl->AddLine(f0, ImVec2(f0.x + icw, f0.y), colRuleMain, 1.0f);
                         char fHdr[64];
-                        std::snprintf(fHdr, sizeof fHdr, "目录文件 (%zu)", files.size());
-                        drawFolderIcon(idl, boxLo.x + cardPad + 5.0f * s, boxLo.y + hdrBarH * 0.5f, 5.0f * s, colAccentSky, s);
-                        drawTierText(idl, FontTier::Micro, s,
-                                     ImVec2(boxLo.x + cardPad + 16.0f * s, boxLo.y + (hdrBarH - microH) * 0.5f),
-                                     colTextChip, fHdr);
+                        std::snprintf(fHdr, sizeof fHdr, "目录文件  %zu", files.size());
+                        drawSizedText(idl, FontTier::Micro, s, pxMeta, ImVec2(f0.x, f0.y + (hdrH - hMeta) * 0.5f + 2.0f * s), colInkDim, fHdr);
                         {
-                            const float hdrTxtW = calcTierText(FontTier::Micro, s, fHdr).x;
-                            const float pathMaxW = icw - cardPad * 2.0f - 28.0f * s - hdrTxtW;
-                            const std::string pathTrim = truncateUtf8(FontTier::Code, s, dirLabel, pathMaxW);
-                            const float pw = calcTierText(FontTier::Code, s, pathTrim.c_str()).x;
+                            const float hdrTxtW = calcSizedText(FontTier::Micro, s, pxMeta, fHdr).x;
+                            const float pathMaxW = icw - hdrTxtW - 18.0f * s;
                             if (pathMaxW > 60.0f * s) {
-                                drawTierText(idl, FontTier::Code, s,
-                                             ImVec2(boxHi.x - cardPad - pw, boxLo.y + (hdrBarH - calcTierText(FontTier::Code, s, "A").y) * 0.5f),
-                                             colour(92, 110, 136, 255), pathTrim.c_str());
+                                const std::string pathTrim = truncateSizedUtf8(FontTier::Code, s, pxMeta, dirLabel, pathMaxW);
+                                const float pw = calcSizedText(FontTier::Code, s, pxMeta, pathTrim.c_str()).x;
+                                drawSizedText(idl, FontTier::Code, s, pxMeta,
+                                              ImVec2(f0.x + icw - pw, f0.y + (hdrH - hMono) * 0.5f + 2.0f * s),
+                                              colour(96, 104, 116, 255), pathTrim.c_str());
                             }
                         }
 
-                        float fy = boxLo.y + hdrBarH + 3.0f * s;
+                        float fy = f0.y + hdrH + 4.0f * s;
                         for (std::size_t fi = 0; fi < files.size(); ++fi) {
                             const auto& fn = files[fi];
                             const bool isEntry = (fn == entryName);
-                            const bool isJson = (fn.size() >= 5u && fn.compare(fn.size() - 5u, 5u, ".json") == 0);
-                            const bool isPy   = (fn.size() >= 3u && fn.compare(fn.size() - 3u, 3u, ".py") == 0);
-                            const ImVec2 fLo(boxLo.x + 6.0f * s, fy);
-                            const ImVec2 fHi(boxHi.x - 6.0f * s, fy + fRowH - 2.0f * s);
+                            const ImVec2 rLo(f0.x - 8.0f * s, fy);
+                            const ImVec2 rHi(f0.x + icw + 8.0f * s, fy + fRowH);
 
                             ImGui::PushID(fn.c_str());
-                            ImGui::SetCursorScreenPos(fLo);
-                            const bool fClicked = ImGui::InvisibleButton("##p2_insp_file", ImVec2(fHi.x - fLo.x, fHi.y - fLo.y));
+                            ImGui::SetCursorScreenPos(rLo);
+                            const bool fClicked = ImGui::InvisibleButton("##p2_insp_file", ImVec2(rHi.x - rLo.x, fRowH));
                             const bool fHov = ImGui::IsItemHovered();
-                            if (fHov) {
-                                idl->AddRectFilled(fLo, fHi, colour(25, 36, 54, 255), 6.0f * s);
-                            }
+                            if (fHov) idl->AddRectFilled(rLo, rHi, colGhostHov);
 
-                            const float badgeW = std::round(32.0f * s);
-                            const float badgeH = std::round(24.0f * s);
-                            const float badgeX = fLo.x + 7.0f * s;
-                            (void)isJson;
-                            (void)isPy;
-                            drawFileTypeIcon(idl, badgeX + badgeW * 0.5f, fLo.y + (fHi.y - fLo.y) * 0.5f, 8.0f * s, fn, s);
-
-                            const float entryPillW = isEntry ? std::round(calcTierText(FontTier::Micro, s, "入口").x + 14.0f * s) : 0.0f;
-                            const float nameX = badgeX + badgeW + 9.0f * s;
-                            const float nameMaxW = std::max(40.0f, fHi.x - 8.0f * s - (isEntry ? (entryPillW + 8.0f * s) : 0.0f) - nameX);
-                            drawTierText(idl, FontTier::Body, s,
-                                         ImVec2(nameX, fLo.y + ((fHi.y - fLo.y) - bodyHLine) * 0.5f),
-                                         fHov ? colTextPri : colTextChip,
-                                         truncateUtf8(FontTier::Body, s, fn, nameMaxW).c_str());
-
+                            drawFileTypeIcon(idl, f0.x + 7.0f * s, fy + fRowH * 0.5f, 6.8f * s, fn, s);
+                            const float entryW = isEntry ? (calcSizedText(FontTier::Micro, s, pxMeta, "入口").x + 12.0f * s) : 0.0f;
+                            const float nameX = f0.x + 22.0f * s;
+                            const float nameMaxW = std::max(40.0f, f0.x + icw - entryW - nameX);
+                            drawSizedText(idl, FontTier::Body, s, pxBody, ImVec2(nameX, fy + (fRowH - hBody) * 0.5f),
+                                          fHov ? colInkHero : colInkTitle,
+                                          truncateSizedUtf8(FontTier::Body, s, pxBody, fn, nameMaxW).c_str());
                             if (isEntry) {
-                                const float epX = fHi.x - 7.0f * s - entryPillW;
-                                const float epY = fLo.y + ((fHi.y - fLo.y) - badgeH) * 0.5f;
-                                idl->AddRectFilled(ImVec2(epX, epY), ImVec2(epX + entryPillW, epY + badgeH), colour(16, 40, 66, 255), badgeH * 0.5f);
-                                idl->AddRect(ImVec2(epX, epY), ImVec2(epX + entryPillW, epY + badgeH), colour(42, 108, 162, 255), badgeH * 0.5f, 1.0f, ImDrawFlags_None);
-                                const ImVec2 enSz = calcTierText(FontTier::Micro, s, "入口");
-                                drawTierText(idl, FontTier::Micro, s,
-                                             ImVec2(epX + (entryPillW - enSz.x) * 0.5f, epY + (badgeH - enSz.y) * 0.5f),
-                                             colPillActTxt, "入口");
+                                const float ew = calcSizedText(FontTier::Micro, s, pxMeta, "入口").x;
+                                drawSizedText(idl, FontTier::Micro, s, pxMeta, ImVec2(f0.x + icw - ew, fy + (fRowH - hMeta) * 0.5f),
+                                              colTacOrange, "入口");
                             }
-                            if (fClicked) {
-                                openProjectAction(insp->id, true, false, fn);
-                            }
+                            if (fClicked) openProjectAction(insp->id, true, false, fn);
                             ImGui::PopID();
                             fy += fRowH;
                         }
-
-                        ImGui::SetCursorScreenPos(ImVec2(boxLo.x, boxHi.y + 12.0f * s));
-                        ImGui::Dummy(ImVec2(icw, 0.0f));
+                        ImGui::SetCursorScreenPos(ImVec2(f0.x, fy + 14.0f * s));
                     }
 
-                    // 5. Nested Derived Replays Card (下属回放 runs/)
                     {
-                        const float cardPad = 12.0f * s;
-                        const float hdrBarH = std::round(36.0f * s);
-                        const float rRowH = std::round(56.0f * s);
-                        const float bodyBoxH = insp->derivedRuns.empty()
-                            ? std::round(46.0f * s)
-                            : (static_cast<float>(insp->derivedRuns.size()) * (rRowH + 5.0f * s) + 8.0f * s);
-                        const float boxH = hdrBarH + bodyBoxH;
-                        const ImVec2 boxLo = ImGui::GetCursorScreenPos();
-                        const ImVec2 boxHi(boxLo.x + icw, boxLo.y + boxH);
+                        const ImVec2 r0 = ImGui::GetCursorScreenPos();
+                        const float hdrH = std::round(30.0f * s);
+                        const float rRowH = std::round(42.0f * s);
 
-                        idl->AddRectFilled(boxLo, boxHi, colour(16, 22, 34, 255), 9.0f * s);
-                        idl->AddRectFilled(boxLo, ImVec2(boxHi.x, boxLo.y + hdrBarH), colour(21, 30, 46, 255), 9.0f * s, ImDrawFlags_RoundCornersTop);
-                        idl->AddRect(boxLo, boxHi, colSubtleLine, 9.0f * s, 1.0f, ImDrawFlags_None);
-                        idl->AddLine(ImVec2(boxLo.x, boxLo.y + hdrBarH), ImVec2(boxHi.x, boxLo.y + hdrBarH), colSubtleLine, 1.0f);
-
+                        idl->AddLine(r0, ImVec2(r0.x + icw, r0.y), colRuleMain, 1.0f);
                         char rHdr[64];
-                        std::snprintf(rHdr, sizeof rHdr, "下属回放 runs/ (%zu)", insp->derivedRuns.size());
-                        drawReplayHalfCircle(idl, boxLo.x + cardPad + 5.0f * s, boxLo.y + hdrBarH * 0.5f, 4.6f * s, colAmber, s);
-                        drawTierText(idl, FontTier::Micro, s,
-                                     ImVec2(boxLo.x + cardPad + 16.0f * s, boxLo.y + (hdrBarH - microH) * 0.5f),
-                                     colTextChip, rHdr);
+                        std::snprintf(rHdr, sizeof rHdr, "下属回放  %zu", insp->derivedRuns.size());
+                        drawSizedText(idl, FontTier::Micro, s, pxMeta, ImVec2(r0.x, r0.y + (hdrH - hMeta) * 0.5f + 2.0f * s),
+                                      insp->derivedRuns.empty() ? colInkDim : colWarnAmber, rHdr);
 
+                        float ry = r0.y + hdrH + 4.0f * s;
                         if (insp->derivedRuns.empty()) {
-                            drawTierText(idl, FontTier::Micro, s,
-                                         ImVec2(boxLo.x + cardPad, boxLo.y + hdrBarH + (bodyBoxH - microH) * 0.5f),
-                                         colTextMut, "暂无衍生回放记录（开启上方「同步录制衍生回放」即可自动归档）");
+                            drawSizedText(idl, FontTier::Micro, s, pxMeta, ImVec2(r0.x, ry + 4.0f * s),
+                                          colour(96, 104, 116, 255), "暂无回放记录（开启上方「录制回放」即可自动归档）");
+                            ry += hMeta + 20.0f * s;
                         } else {
-                            float ry = boxLo.y + hdrBarH + 6.0f * s;
                             for (const auto& run : insp->derivedRuns) {
                                 ImGui::PushID(run.runId.c_str());
-                                const ImVec2 rLo(boxLo.x + 7.0f * s, ry);
-                                const ImVec2 rHi(boxHi.x - 7.0f * s, ry + rRowH);
+                                const float delW = std::round(24.0f * s);
+                                const float playW = std::round(46.0f * s);
+                                const float bH = std::round(24.0f * s);
+                                const float bY = ry + (rRowH - bH) * 0.5f;
+                                const float delX = r0.x + icw - delW;
+                                const float playX = delX - 4.0f * s - playW;
 
-                                const float delW = std::round(26.0f * s);
-                                const float playW = std::round(56.0f * s);
-                                const float bH = std::round(26.0f * s);
-                                const float bY = rLo.y + (rRowH - bH) * 0.5f;
-                                const float delX = rHi.x - 8.0f * s - delW;
-                                const float playX = delX - 6.0f * s - playW;
-
-                                drawRoundedGradientV(idl, rLo, rHi, colour(21, 29, 44, 255), colour(17, 23, 36, 255), 7.0f * s);
-                                idl->AddRect(rLo, rHi, colour(34, 46, 66, 255), 7.0f * s, 1.0f, ImDrawFlags_None);
-
-                                const float txtW = std::max(40.0f, playX - rLo.x - 14.0f * s);
-                                drawTierText(idl, FontTier::Body, s, ImVec2(rLo.x + 10.0f * s, rLo.y + 6.0f * s),
-                                             colTextPri, truncateUtf8(FontTier::Body, s, run.runId, txtW).c_str());
+                                const float txtW = std::max(40.0f, playX - r0.x - 10.0f * s);
+                                drawSizedText(idl, FontTier::Body, s, pxBody, ImVec2(r0.x, ry + 2.0f * s),
+                                              colInkTitle, truncateSizedUtf8(FontTier::Body, s, pxBody, run.runId, txtW).c_str());
                                 char metaBuf[96];
-                                std::snprintf(metaBuf, sizeof metaBuf, "Seed %llu · %.1f s",
+                                std::snprintf(metaBuf, sizeof metaBuf, "Seed %llu  ·  %.1f s",
                                               static_cast<unsigned long long>(run.seed), run.durationS);
-                                drawTierText(idl, FontTier::Micro, s, ImVec2(rLo.x + 10.0f * s, rLo.y + 7.0f * s + bodyHLine),
-                                             colTextMut, truncateUtf8(FontTier::Micro, s, metaBuf, txtW).c_str());
+                                drawSizedText(idl, FontTier::Code, s, pxMeta, ImVec2(r0.x, ry + 4.0f * s + hBody),
+                                              colInkDim, truncateSizedUtf8(FontTier::Code, s, pxMeta, metaBuf, txtW).c_str());
 
                                 ImGui::SetCursorScreenPos(ImVec2(playX, bY));
                                 const bool playClicked = ImGui::InvisibleButton("##p2_insp_play_run", ImVec2(playW, bH));
                                 const bool playHov = ImGui::IsItemHovered();
-                                drawRoundedGradientV(idl, ImVec2(playX, bY), ImVec2(playX + playW, bY + bH),
-                                                     playHov ? colour(74, 54, 20, 255) : colour(52, 39, 16, 255),
-                                                     playHov ? colour(56, 40, 14, 255) : colour(38, 28, 12, 255),
-                                                     6.0f * s);
-                                idl->AddRect(ImVec2(playX, bY), ImVec2(playX + playW, bY + bH),
-                                             playHov ? colAmber : colAmberPillBd, 6.0f * s, 1.0f, ImDrawFlags_None);
-                                const ImVec2 pSz = calcTierText(FontTier::Micro, s, "播放");
-                                drawTierText(idl, FontTier::Micro, s,
-                                             ImVec2(playX + (playW - pSz.x) * 0.5f, bY + (bH - pSz.y) * 0.5f),
-                                             colAmberText, "播放");
+                                if (playHov) idl->AddRectFilled(ImVec2(playX, bY), ImVec2(playX + playW, bY + bH), colGhostHov);
+                                const ImVec2 pSz = calcSizedText(FontTier::Micro, s, pxMeta, "播放");
+                                drawSizedText(idl, FontTier::Micro, s, pxMeta,
+                                              ImVec2(playX + (playW - pSz.x) * 0.5f, bY + (bH - pSz.y) * 0.5f),
+                                              playHov ? colInkHero : colWarnAmber, "播放");
 
                                 ImGui::SetCursorScreenPos(ImVec2(delX, bY));
                                 const bool delClicked = ImGui::InvisibleButton("##p2_insp_del_run", ImVec2(delW, bH));
                                 const bool delHov = ImGui::IsItemHovered();
-                                if (delHov) idl->AddRectFilled(ImVec2(delX, bY), ImVec2(delX + delW, bY + bH), colChipHover, 6.0f * s);
-                                drawCrossIcon(idl, delX + delW * 0.5f, bY + bH * 0.5f, 3.8f * s, delHov ? colRose : colTextMut, s);
+                                if (delHov) idl->AddRectFilled(ImVec2(delX, bY), ImVec2(delX + delW, bY + bH), colGhostHov);
+                                drawCrossIcon(idl, delX + delW * 0.5f, bY + bH * 0.5f, 3.4f * s, delHov ? colHostileRed : colInkDim, s);
 
                                 if (playClicked) {
                                     openProjectAction(insp->id, false, false);
@@ -7122,15 +8042,16 @@ void ScenarioHubGui::recordPlan2Shell() const {
                                     queueAction(std::move(act));
                                 }
                                 ImGui::PopID();
-                                ry += rRowH + 5.0f * s;
+                                ry += rRowH + 4.0f * s;
                             }
                         }
 
-                        ImGui::SetCursorScreenPos(ImVec2(boxLo.x, boxHi.y + 8.0f * s));
+                        ImGui::SetCursorScreenPos(ImVec2(r0.x, ry + 14.0f * s));
                         ImGui::Dummy(ImVec2(icw, 0.0f));
                     }
                 }
                 ImGui::EndChild();
+                ImGui::PopStyleVar(2);
             }
         }
         ImGui::End();
