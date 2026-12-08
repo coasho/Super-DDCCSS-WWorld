@@ -1042,26 +1042,32 @@ FSIM_API int fsim_vehicle_load_store(fsim_world* world, uint32_t id, uint32_t pa
                                      int32_t* reason) {
     FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
     if (!world || payload > 0xFFFFu) return fail(FSIM_INVALID_ARGUMENT, "fsim_vehicle_load_store: bad arguments");
-    const auto r = world->world.loadStore(id, static_cast<std::uint16_t>(payload), station, store ? store : "", count);
-    if (reason) *reason = static_cast<int32_t>(r);
-    return FSIM_OK;
+    return guard("fsim_vehicle_load_store", [&]() -> int {
+        const auto r = world->world.loadStore(id, static_cast<std::uint16_t>(payload), station, store ? store : "", count);
+        if (reason) *reason = static_cast<int32_t>(r);
+        return FSIM_OK;
+    });
 }
 
 FSIM_API int fsim_vehicle_load_store_mass(fsim_world* world, uint32_t id, uint32_t payload, int32_t station, const char* store, int32_t count,
                                           double mass_kg, int32_t* reason) {
     FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
     if (!world || payload > 0xFFFFu) return fail(FSIM_INVALID_ARGUMENT, "fsim_vehicle_load_store_mass: bad arguments");
-    const auto r = world->world.loadStore(id, static_cast<std::uint16_t>(payload), station, store ? store : "", count, mass_kg);
-    if (reason) *reason = static_cast<int32_t>(r);
-    return FSIM_OK;
+    return guard("fsim_vehicle_load_store_mass", [&]() -> int {
+        const auto r = world->world.loadStore(id, static_cast<std::uint16_t>(payload), station, store ? store : "", count, mass_kg);
+        if (reason) *reason = static_cast<int32_t>(r);
+        return FSIM_OK;
+    });
 }
 
 FSIM_API int fsim_vehicle_load_loadout(fsim_world* world, uint32_t id, const char* loadout, int32_t* reason) {
     FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
     if (!world || !loadout) return fail(FSIM_INVALID_ARGUMENT, "fsim_vehicle_load_loadout: bad arguments");
-    const auto r = world->world.loadLoadout(id, loadout);
-    if (reason) *reason = static_cast<int32_t>(r);
-    return FSIM_OK;
+    return guard("fsim_vehicle_load_loadout", [&]() -> int {
+        const auto r = world->world.loadLoadout(id, loadout);
+        if (reason) *reason = static_cast<int32_t>(r);
+        return FSIM_OK;
+    });
 }
 
 FSIM_API int fsim_vehicle_strike(fsim_world* world, uint32_t id, const fsim_strike_command* command, const fsim_ms_options* options,
@@ -1070,17 +1076,19 @@ FSIM_API int fsim_vehicle_strike(fsim_world* world, uint32_t id, const fsim_stri
     FSIM_AGENT_AS(world, options, FSIM_NOT_ALLOWED);
     if (!world || !command || command->struct_size < sizeof(fsim_strike_command) || command->payload > 0xFFFFu)
         return fail(FSIM_INVALID_ARGUMENT, "fsim_vehicle_strike: bad arguments");
-    fsim::ms::StrikeCommand c;
-    c.payload = static_cast<std::uint16_t>(command->payload);
-    c.store = command->store ? command->store : "";
-    c.quantity = command->quantity;
-    bool ok = true;
-    c.stores = storeList(command->stores, command->store_count, ok);
-    if (!ok) return fail(FSIM_INVALID_ARGUMENT, "fsim_vehicle_strike: a store index out of range");
-    c.target = command->target;
-    c.consent = command->consent != 0;
-    c.rippleS = command->ripple_s;
-    return msResult(world->world.submit(id, c, msOptions(world, options)), result);
+    return guard("fsim_vehicle_strike", [&]() -> int {
+        fsim::ms::StrikeCommand c;
+        c.payload = static_cast<std::uint16_t>(command->payload);
+        c.store = command->store ? command->store : "";
+        c.quantity = command->quantity;
+        bool ok = true;
+        c.stores = storeList(command->stores, command->store_count, ok);
+        if (!ok) return fail(FSIM_INVALID_ARGUMENT, "fsim_vehicle_strike: a store index out of range");
+        c.target = command->target;
+        c.consent = command->consent != 0;
+        c.rippleS = command->ripple_s;
+        return msResult(world->world.submit(id, c, msOptions(world, options)), result);
+    });
 }
 
 FSIM_API int fsim_vehicle_jettison(fsim_world* world, uint32_t id, const fsim_jettison_command* command, const fsim_ms_options* options,
@@ -1089,21 +1097,25 @@ FSIM_API int fsim_vehicle_jettison(fsim_world* world, uint32_t id, const fsim_je
     FSIM_AGENT_AS(world, options, FSIM_NOT_ALLOWED);
     if (!world || !command || command->struct_size < sizeof(fsim_jettison_command) || command->payload > 0xFFFFu)
         return fail(FSIM_INVALID_ARGUMENT, "fsim_vehicle_jettison: bad arguments");
-    fsim::ms::JettisonCommand c;
-    c.payload = static_cast<std::uint16_t>(command->payload);
-    bool ok = true;
-    c.stores = storeList(command->stores, command->store_count, ok);
-    if (!ok) return fail(FSIM_INVALID_ARGUMENT, "fsim_vehicle_jettison: a store index out of range");
-    c.emergency = command->emergency != 0;
-    return msResult(world->world.submit(id, c, msOptions(world, options)), result);
+    return guard("fsim_vehicle_jettison", [&]() -> int {
+        fsim::ms::JettisonCommand c;
+        c.payload = static_cast<std::uint16_t>(command->payload);
+        bool ok = true;
+        c.stores = storeList(command->stores, command->store_count, ok);
+        if (!ok) return fail(FSIM_INVALID_ARGUMENT, "fsim_vehicle_jettison: a store index out of range");
+        c.emergency = command->emergency != 0;
+        return msResult(world->world.submit(id, c, msOptions(world, options)), result);
+    });
 }
 
 FSIM_API int fsim_strike_consent(fsim_world* world, uint64_t activity, int32_t granted, int32_t* reason) {
     FSIM_NOT_AGENT(world, FSIM_NOT_ALLOWED);
     if (!world) return fail(FSIM_INVALID_ARGUMENT, "fsim_strike_consent: bad arguments");
-    const auto r = world->world.strikeConsent(activity, granted != 0);
-    if (reason) *reason = static_cast<int32_t>(r);
-    return FSIM_OK;
+    return guard("fsim_strike_consent", [&]() -> int {
+        const auto r = world->world.strikeConsent(activity, granted != 0);
+        if (reason) *reason = static_cast<int32_t>(r);
+        return FSIM_OK;
+    });
 }
 
 FSIM_API int fsim_strike_status_get(const fsim_world* world, uint64_t activity, fsim_strike_status* out, uint32_t* stores, uint32_t max_stores,

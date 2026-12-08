@@ -58,6 +58,7 @@ HOTPATCH_ALWAYS_PREFIXES = (
     "bin/flightsim-demo.exe",
     "bin/libfsim.dll",
     "bin/libfsim_vision.dll",
+    "bin/libJSBSim.dll",
     "python/fsim/",
     "scenarios/",
     "tools/arena/",
@@ -327,15 +328,17 @@ def stage_online_package(stage_dir: Path, *, version: str, release_id: str, buil
     return file_index
 
 
-def is_hotpatch_file(rel_posix: str, prev_index: dict[str, str], cur_index: dict[str, str]) -> bool:
+def is_hotpatch_file(rel_posix: str, baseline_indexes: list[dict[str, str]], cur_index: dict[str, str]) -> bool:
     for pref in HOTPATCH_ALWAYS_PREFIXES:
         if pref.endswith("/"):
             if rel_posix.startswith(pref):
                 return True
         elif rel_posix == pref:
             return True
-    if prev_index and prev_index.get(rel_posix) != cur_index.get(rel_posix):
-        return True
+    cur_sha = cur_index.get(rel_posix)
+    for idx in baseline_indexes:
+        if idx.get(rel_posix) != cur_sha:
+            return True
     return False
 
 
@@ -349,7 +352,7 @@ def build_zip_full(stage_dir: Path, zip_path: Path) -> None:
                 zf.write(f, arc)
 
 
-def build_zip_hotpatch(stage_dir: Path, zip_path: Path, prev_index: dict[str, str],
+def build_zip_hotpatch(stage_dir: Path, zip_path: Path, baseline_indexes: list[dict[str, str]],
                        cur_index: dict[str, str]) -> int:
     if zip_path.exists():
         zip_path.unlink()
@@ -359,36 +362,71 @@ def build_zip_hotpatch(stage_dir: Path, zip_path: Path, prev_index: dict[str, st
             if not f.is_file():
                 continue
             rel = f.relative_to(stage_dir).as_posix()
-            if is_hotpatch_file(rel, prev_index, cur_index):
+            if is_hotpatch_file(rel, baseline_indexes, cur_index):
                 zf.write(f, rel)
                 count += 1
     return count
 
 
-def fetch_remote_manifest(ssh_target: str, remote_dir: str) -> tuple[dict, dict[str, str]]:
+def fetch_remote_manifest(ssh_target: str, remote_dir: str) -> dict:
     res = subprocess.run(
         ["ssh", "-o", "BatchMode=yes", ssh_target, f"cat {remote_dir}/manifest.json 2>/dev/null || true"],
         capture_output=True, text=True, check=False,
     )
     manifest: dict = {"schemaVersion": 1, "product": "Super-DDCCSS-WWorld", "channel": "stable", "releases": []}
-    prev_index: dict[str, str] = {}
     if res.returncode == 0 and res.stdout.strip():
         try:
             manifest = json.loads(res.stdout)
-            latest_id = manifest.get("latestReleaseId") or (
-                manifest["releases"][0]["releaseId"] if manifest.get("releases") else ""
-            )
-            if latest_id:
-                idx_res = subprocess.run(
-                    ["ssh", "-o", "BatchMode=yes", ssh_target,
-                     f"cat {remote_dir}/releases/{latest_id}/file-index.json 2>/dev/null || true"],
-                    capture_output=True, text=True, check=False,
-                )
-                if idx_res.returncode == 0 and idx_res.stdout.strip():
-                    prev_index = json.loads(idx_res.stdout)
         except Exception as exc:
             print(f"[warn] could not parse existing remote manifest: {exc}")
-    return manifest, prev_index
+    return manifest
+
+
+def fetch_eligible_baseline_indexes(
+    ssh_target: str,
+    remote_dir: str,
+    manifest: dict,
+    min_hotpatch_build: int,
+) -> tuple[list[dict[str, str]], str]:
+    """Fetch file-index.json for EVERY release eligible to hotpatch to the new version
+    (all releases with buildNumber >= min_hotpatch_build plus the persisted baseline).
+    Diffing against the union of all eligible prior releases guarantees that skipping
+    intermediate versions NEVER drops new/updated aircraft, VLM, store, or DLL files.
+    """
+    ordered_ids: list[str] = []
+    oldest_eligible_id = ""
+    oldest_eligible_build: int | None = None
+
+    for r in manifest.get("releases", []):
+        rid = str(r.get("releaseId") or "")
+        bnum = int(r.get("buildNumber", 0))
+        if not rid or bnum < min_hotpatch_build:
+            continue
+        if rid not in ordered_ids:
+            ordered_ids.append(rid)
+        if oldest_eligible_build is None or bnum < oldest_eligible_build:
+            oldest_eligible_build = bnum
+            oldest_eligible_id = rid
+
+    saved_base = str(manifest.get("hotpatchBaselineReleaseId") or "")
+    if saved_base and saved_base not in ordered_ids:
+        ordered_ids.append(saved_base)
+    if saved_base:
+        oldest_eligible_id = saved_base
+
+    indexes: list[dict[str, str]] = []
+    for rid in ordered_ids:
+        idx_res = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", ssh_target,
+             f"cat {remote_dir}/releases/{rid}/file-index.json 2>/dev/null || true"],
+            capture_output=True, text=True, check=False,
+        )
+        if idx_res.returncode == 0 and idx_res.stdout.strip():
+            try:
+                indexes.append(json.loads(idx_res.stdout))
+            except Exception as exc:
+                print(f"[warn] could not parse file-index.json for {rid}: {exc}")
+    return indexes, oldest_eligible_id
 
 
 def main() -> int:
@@ -413,10 +451,9 @@ def main() -> int:
     git_commit = git_short_commit()
 
     remote_manifest: dict = {"schemaVersion": 1, "product": "Super-DDCCSS-WWorld", "channel": "stable", "releases": []}
-    prev_index: dict[str, str] = {}
     if not args.local_only:
         print(f"=== Fetching existing manifest from {ssh_target}:{args.remote_dir} ===")
-        remote_manifest, prev_index = fetch_remote_manifest(ssh_target, args.remote_dir)
+        remote_manifest = fetch_remote_manifest(ssh_target, args.remote_dir)
 
     prev_max_build = 0
     prev_min_hot = 0
@@ -428,6 +465,17 @@ def main() -> int:
     build_number = args.build_number if args.build_number > 0 else max(default_build, prev_max_build + 1)
     min_hotpatch_build = build_number if args.require_full else (prev_min_hot if prev_min_hot > 0 else (default_build - 1))
     release_id = f"{args.version}-{now_utc.strftime('%Y%m%d-%H%M%S')}-{git_commit}"
+
+    baseline_indexes: list[dict[str, str]] = []
+    hotpatch_baseline_id = release_id
+    if not args.local_only and not args.require_full:
+        baseline_indexes, detected_base_id = fetch_eligible_baseline_indexes(
+            ssh_target, args.remote_dir, remote_manifest, min_hotpatch_build
+        )
+        if detected_base_id:
+            hotpatch_baseline_id = detected_base_id
+        print(f"  Cumulative hotpatch diffing against {len(baseline_indexes)} eligible prior release(s) "
+              f"(minHotpatchBuild={min_hotpatch_build}, baseline={hotpatch_baseline_id})")
 
     out_root = BUILD / "package"
     stage_dir = out_root / PKG_NAME
@@ -451,9 +499,9 @@ def main() -> int:
     index_json = rel_out_dir / "file-index.json"
     index_json.write_text(json.dumps(cur_index, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    print("=== Building full standalone ZIP & incremental hotpatch ZIP ===")
+    print("=== Building full standalone ZIP & cumulative hotpatch ZIP ===")
     build_zip_full(stage_dir, full_zip)
-    hot_count = build_zip_hotpatch(stage_dir, hot_zip, prev_index, cur_index)
+    hot_count = build_zip_hotpatch(stage_dir, hot_zip, baseline_indexes, cur_index)
 
     # Keep convenience latest local ZIP beside stage_dir
     shutil.copy2(full_zip, out_root / f"{PKG_NAME}.zip")
@@ -493,6 +541,7 @@ def main() -> int:
         "channel": "stable",
         "updatedAtUtc": published_utc,
         "latestReleaseId": release_id,
+        "hotpatchBaselineReleaseId": hotpatch_baseline_id,
         "releases": [release_entry] + existing_releases[:14],
     }
     if "offlineMapsPack" in remote_manifest:
