@@ -136,6 +136,8 @@ public:
     void setFocus(const vsg::dvec3& ecef) noexcept { focus_ = ecef; }
     /// Hold the detached camera at an exact 3-D ECEF point (preserving altitude, e.g. final moment of a destroyed aircraft).
     void holdAt(const vsg::dvec3& ecef) noexcept { focus_ = ecef; lastTargetPos_ = ecef; heldAltitude_ = true; }
+    /// Jump the detached Free camera cleanly to an entity/track 3-D ECEF point, clearing pan offset and clamping distant zoom.
+    void jumpFreeFocusTo(const vsg::dvec3& ecef, double maxFramingDistanceM = 0.0) noexcept;
     /// Freeze the camera at an exact 3-D detonation point and smoothly widen framing distance so the explosion stays visible.
     /// Restores the prior chase distance automatically once a live vehicle is followed again (unless the user zooms manually).
     void holdAtExplosion(const vsg::dvec3& ecef, double minDistanceM = 0.0) noexcept;

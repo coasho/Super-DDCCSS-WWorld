@@ -194,6 +194,11 @@ std::vector<ui::MonitorGui::Label> TacticalHudBuilder::buildLabels(const Session
         l.iconKind = iconForSlot(selIdx);
         l.glyph = glyphForSlot(selIdx);
         l.rangeKm = static_cast<float>(vsg::length(ownPos - eyeEcef) * 1e-3);
+        l.vehicleSlot = selectedSlot;
+        l.hasWorldPos = true;
+        l.worldPosEcef[0] = ownPos.x;
+        l.worldPosEcef[1] = ownPos.y;
+        l.worldPosEcef[2] = ownPos.z;
         if (frame.flightStatus && selIdx < frame.flightStatus->size() && !own.onGround) {
             const char* word = "";
             l.severity = ui::MonitorGui::severity((*frame.flightStatus)[selIdx], &word);
@@ -220,6 +225,11 @@ std::vector<ui::MonitorGui::Label> TacticalHudBuilder::buildLabels(const Session
         l.iconKind = iconForSlot(i);
         l.glyph = glyphForSlot(i);
         l.rangeKm = static_cast<float>(vsg::length(pos - ownPos) * 1e-3);
+        l.vehicleSlot = static_cast<int>(i);
+        l.hasWorldPos = true;
+        l.worldPosEcef[0] = pos.x;
+        l.worldPosEcef[1] = pos.y;
+        l.worldPosEcef[2] = pos.z;
         labels.push_back(std::move(l));
         emittedPos.push_back(pos);
     }
@@ -275,6 +285,10 @@ std::vector<ui::MonitorGui::Label> TacticalHudBuilder::buildLabels(const Session
                     l.iconKind = 4u;
                     l.glyph = desig ? ui::MonitorGui::LabelGlyph::RadarLock : ui::MonitorGui::LabelGlyph::RadarTrack;
                     l.rangeKm = tr.rangeM * 1e-3f;
+                    l.hasWorldPos = true;
+                    l.worldPosEcef[0] = pos.x;
+                    l.worldPosEcef[1] = pos.y;
+                    l.worldPosEcef[2] = pos.z;
                     labels.push_back(std::move(l));
                     emittedPos.push_back(pos);
                     emittedOwnTrack = true;
@@ -292,6 +306,10 @@ std::vector<ui::MonitorGui::Label> TacticalHudBuilder::buildLabels(const Session
                     l.iconKind = 4u;
                     l.glyph = ui::MonitorGui::LabelGlyph::RadarEcho;
                     l.rangeKm = det.rangeM * 1e-3f;
+                    l.hasWorldPos = true;
+                    l.worldPosEcef[0] = pos.x;
+                    l.worldPosEcef[1] = pos.y;
+                    l.worldPosEcef[2] = pos.z;
                     labels.push_back(std::move(l));
                     emittedPos.push_back(pos);
                     emittedOwnTrack = true;
@@ -323,6 +341,10 @@ std::vector<ui::MonitorGui::Label> TacticalHudBuilder::buildLabels(const Session
                 l.glyph = linkOnly ? ui::MonitorGui::LabelGlyph::LinkTrack : ui::MonitorGui::LabelGlyph::FusedTrack;
                 l.text = buf;
                 l.rangeKm = static_cast<float>(vsg::length(pos - ownPos) * 1e-3);
+                l.hasWorldPos = true;
+                l.worldPosEcef[0] = pos.x;
+                l.worldPosEcef[1] = pos.y;
+                l.worldPosEcef[2] = pos.z;
                 labels.push_back(std::move(l));
                 emittedPos.push_back(pos);
                 emittedOwnTrack = true;
@@ -344,6 +366,10 @@ std::vector<ui::MonitorGui::Label> TacticalHudBuilder::buildLabels(const Session
             l.iconKind = 4u;
             l.glyph = desig ? ui::MonitorGui::LabelGlyph::RadarLock : ui::MonitorGui::LabelGlyph::RadarTrack;
             l.rangeKm = rt.rangeM > 1.0f ? rt.rangeM * 1e-3f : static_cast<float>(vsg::length(pos - ownPos) * 1e-3);
+            l.hasWorldPos = true;
+            l.worldPosEcef[0] = pos.x;
+            l.worldPosEcef[1] = pos.y;
+            l.worldPosEcef[2] = pos.z;
             labels.push_back(std::move(l));
             emittedPos.push_back(pos);
             emittedOwnTrack = true;
@@ -359,6 +385,10 @@ std::vector<ui::MonitorGui::Label> TacticalHudBuilder::buildLabels(const Session
             l.iconKind = 4u;
             l.glyph = ui::MonitorGui::LabelGlyph::RadarEcho;
             l.rangeKm = rt.rangeM > 1.0f ? rt.rangeM * 1e-3f : static_cast<float>(vsg::length(pos - ownPos) * 1e-3);
+            l.hasWorldPos = true;
+            l.worldPosEcef[0] = pos.x;
+            l.worldPosEcef[1] = pos.y;
+            l.worldPosEcef[2] = pos.z;
             labels.push_back(std::move(l));
             emittedPos.push_back(pos);
             emittedOwnTrack = true;
@@ -388,6 +418,10 @@ std::vector<ui::MonitorGui::Label> TacticalHudBuilder::buildLabels(const Session
             }
             l.iconKind = 4u;
             l.rangeKm = r.targetRangeM > 1.0f ? r.targetRangeM * 1e-3f : static_cast<float>(vsg::length(pos - ownPos) * 1e-3);
+            l.hasWorldPos = true;
+            l.worldPosEcef[0] = pos.x;
+            l.worldPosEcef[1] = pos.y;
+            l.worldPosEcef[2] = pos.z;
             labels.push_back(std::move(l));
             emittedPos.push_back(pos);
         }
@@ -456,6 +490,11 @@ std::vector<ui::MonitorGui::Label> TacticalHudBuilder::buildTacviewLabels(
         l.glyph = glyphForSlot(i);
         l.tacviewGlyph = true;
         l.rangeKm = static_cast<float>(vsg::length(pos - (l.selected ? eyeEcef : refPos)) * 1e-3);
+        l.vehicleSlot = static_cast<int>(i);
+        l.hasWorldPos = true;
+        l.worldPosEcef[0] = pos.x;
+        l.worldPosEcef[1] = pos.y;
+        l.worldPosEcef[2] = pos.z;
 
         const std::string callsign = (i < meta.size() && !meta[i].name.empty())
             ? meta[i].name

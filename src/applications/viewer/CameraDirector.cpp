@@ -338,10 +338,39 @@ CameraFramePlan CameraDirector::evaluateFrame(const CameraFrameContext& ctx) {
         targetPosePending = true;
     }
 
-    if (ctx.controls.focusJumpRequested.exchange(false, std::memory_order_relaxed) && target &&
+    if (ctx.controls.selectedCarrierId.load(std::memory_order_relaxed) == 0u &&
+        ctx.controls.focusJumpRequested.exchange(false, std::memory_order_relaxed) && target &&
         ctx.cameraMode == world::CameraController::Mode::Free) {
+        const vsg::dvec3 dstPos(target->positionEcef[0], target->positionEcef[1], target->positionEcef[2]);
         plan.holdAtFocus = true;
-        plan.holdAtEcef = vsg::dvec3(target->positionEcef[0], target->positionEcef[1], target->positionEcef[2]);
+        plan.jumpFreeFocus = true;
+        plan.holdAtEcef = dstPos;
+        const double radM = (selected >= 0 && ctx.targetReachM) ? ctx.targetReachM(static_cast<std::size_t>(selected)) : 0.0;
+        const bool isWpn = (selected >= 0 && ctx.isRocketVisual) ? ctx.isRocketVisual(static_cast<std::size_t>(selected)) : false;
+        plan.jumpMaxDistanceM = isWpn ? 55.0 : std::clamp(radM > 1.0 ? radM * 5.5 : 120.0, 75.0, 260.0);
+        if (vsg::length(dstPos - ctx.cameraCenterEcef) < 60000.0) {
+            plan.beginVehicleTransition = true;
+            plan.transitionDurationS = 0.45;
+            plan.transitionCarryVelEcef = lastLiveVelEcef_;
+        }
+    }
+    if (ctx.controls.focusJumpPointRequested.exchange(false, std::memory_order_relaxed) &&
+        ctx.cameraMode == world::CameraController::Mode::Free) {
+        const vsg::dvec3 dstPt(
+            ctx.controls.focusJumpPointEcefX.load(std::memory_order_relaxed),
+            ctx.controls.focusJumpPointEcefY.load(std::memory_order_relaxed),
+            ctx.controls.focusJumpPointEcefZ.load(std::memory_order_relaxed));
+        if (std::isfinite(dstPt.x) && std::isfinite(dstPt.y) && std::isfinite(dstPt.z) && vsg::length2(dstPt) > 1e10) {
+            plan.holdAtFocus = true;
+            plan.jumpFreeFocus = true;
+            plan.holdAtEcef = dstPt;
+            plan.jumpMaxDistanceM = 350.0;
+            if (vsg::length(dstPt - ctx.cameraCenterEcef) < 60000.0) {
+                plan.beginVehicleTransition = true;
+                plan.transitionDurationS = 0.45;
+                plan.transitionCarryVelEcef = vsg::dvec3(0.0, 0.0, 0.0);
+            }
+        }
     }
 
     const double clockS = frame.renderTime;
@@ -527,11 +556,13 @@ CameraFramePlan CameraDirector::evaluateFrame(const CameraFrameContext& ctx) {
 }
 
 void CameraDirector::applyPlan(const CameraFramePlan& plan, world::CameraController& camera, double frameSeconds) {
-    if (plan.holdAtFocus) {
-        camera.holdAt(plan.holdAtEcef);
-    }
     if (plan.beginVehicleTransition) {
         camera.beginVehicleTransition(plan.transitionDurationS, plan.transitionCarryVelEcef);
+    }
+    if (plan.jumpFreeFocus) {
+        camera.jumpFreeFocusTo(plan.holdAtEcef, plan.jumpMaxDistanceM);
+    } else if (plan.holdAtFocus) {
+        camera.holdAt(plan.holdAtEcef);
     }
     if (!plan.targetPosePending) {
         camera.setTargetRadius(plan.targetRadiusM);

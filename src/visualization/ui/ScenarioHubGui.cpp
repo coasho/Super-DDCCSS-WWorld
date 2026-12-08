@@ -622,11 +622,6 @@ void drawRoundedGradientV(ImDrawList* dl, ImVec2 lo, ImVec2 hi, ImU32 topCol, Im
     drawRoundedGradient(dl, lo, hi, topCol, botCol, rounding, true);
 }
 
-/// Draw a sleek horizontal gradient surface with genuinely rounded corners.
-void drawRoundedGradientH(ImDrawList* dl, ImVec2 lo, ImVec2 hi, ImU32 leftCol, ImU32 rightCol, float rounding) {
-    drawRoundedGradient(dl, lo, hi, leftCol, rightCol, rounding, false);
-}
-
 /// Soft layered drop shadow beneath an elevated rounded surface (opaque-safe: pure black at low alpha).
 void drawSoftShadow(ImDrawList* dl, ImVec2 lo, ImVec2 hi, float rounding, float s, int baseAlpha) {
     for (int i = 4; i >= 1; --i) {
@@ -9549,7 +9544,6 @@ void ScenarioHubGui::recordPlan2Shell() const {
         if ((sceneLoading_.active || sceneLoading_.fadingOut) && sceneLoading_.alpha > 0.01f &&
             vpRight > vpLeft + 80.0f && vpBottom > vpTop + 80.0f) {
             const float curA = std::clamp(sceneLoading_.alpha, 0.0f, 1.0f);
-            const int bgA = static_cast<int>(std::lround(255.0f * curA));
             const float cW = vpRight - vpLeft;
             const float cH = vpBottom - vpTop;
 
@@ -9567,81 +9561,115 @@ void ScenarioHubGui::recordPlan2Shell() const {
                 const ImVec2 p0(vpLeft, vpTop);
                 const ImVec2 p1(vpRight, vpBottom);
 
-                // Solid obsidian base + subtle dimmed scenario cover backdrop so zero half-initialized 3-D flashes through
-                cdl->AddRectFilled(p0, p1, colour(8, 12, 20, bgA));
-                const std::uintptr_t bgTex = resolveScenarioThumbnail(sceneLoading_.scenarioId);
-                if (bgTex != 0u) {
-                    const int imgA = static_cast<int>(std::lround(44.0f * curA));
-                    cdl->AddImage(static_cast<ImTextureID>(bgTex), p0, p1,
-                                  ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), IM_COL32(255, 255, 255, imgA));
+                // Clean deep matte carbon backdrop (#0F1115 + subtle cartographic graticule; ZERO blurry static cover bitmap!)
+                const auto aCol = [&](int r, int g, int b, int a = 255) -> ImU32 {
+                    return colour(r, g, b, static_cast<int>(std::lround(static_cast<float>(a) * curA)));
+                };
+                cdl->AddRectFilled(p0, p1, aCol(15, 17, 21, 255));
+                const float gStep = std::round(48.0f * s);
+                for (float gx = vpLeft + gStep; gx < vpRight; gx += gStep) {
+                    cdl->AddLine(ImVec2(gx, vpTop), ImVec2(gx, vpBottom), aCol(168, 192, 218, 12), 1.0f);
                 }
-                cdl->AddRectFilledMultiColor(p0, p1,
-                                             colour(7, 11, 19, static_cast<int>(std::lround(220.0f * curA))),
-                                             colour(7, 11, 19, static_cast<int>(std::lround(215.0f * curA))),
-                                             colour(5, 8, 15, static_cast<int>(std::lround(244.0f * curA))),
-                                             colour(5, 8, 15, static_cast<int>(std::lround(244.0f * curA))));
+                for (float gy = vpTop + gStep; gy < vpBottom; gy += gStep) {
+                    cdl->AddLine(ImVec2(vpLeft, gy), ImVec2(vpRight, gy), aCol(168, 192, 218, 12), 1.0f);
+                }
 
-                // Centered aerospace loading glass card
-                const float cardW = std::round(std::min(460.0f * s, cW - 36.0f * s));
-                const float cardH = std::round(std::min(226.0f * s, cH - 36.0f * s));
+                // Centered sharp 0px CMO / Sea Power / TACTICAL OS Carbon Hardware Loading Chassis
+                const float cardW = std::round(std::min(516.0f * s, cW - 36.0f * s));
+                const float cardH = std::round(std::min(266.0f * s, cH - 36.0f * s));
                 const ImVec2 cl(std::round(vpLeft + (cW - cardW) * 0.5f), std::round(vpTop + (cH - cardH) * 0.5f));
                 const ImVec2 ch(cl.x + cardW, cl.y + cardH);
-                const float rad = 12.0f * s;
-
-                cdl->AddRectFilled(cl, ch, colour(14, 21, 34, static_cast<int>(std::lround(245.0f * curA))), rad);
-                cdl->AddRect(cl, ch, colour(48, 76, 114, static_cast<int>(std::lround(215.0f * curA))), rad, 1.2f, ImDrawFlags_None);
-                cdl->AddLine(ImVec2(cl.x + rad, cl.y + 1.0f), ImVec2(ch.x - rad, cl.y + 1.0f),
-                             colour(125, 211, 252, static_cast<int>(std::lround(90.0f * curA))), 1.2f);
-
-                // Animated radar spinner on upper-left of card
+                const float hdrH = std::round(36.0f * s);
+                const float padX = std::round(24.0f * s);
+                const float barX = cl.x + padX;
+                const float barW = std::max(80.0f, cardW - padX * 2.0f);
                 const float nowT = static_cast<float>(ImGui::GetTime());
-                const float spR = 16.0f * s;
-                const ImVec2 spC(cl.x + 34.0f * s, cl.y + 40.0f * s);
-                cdl->AddCircleFilled(spC, spR, colour(10, 24, 42, static_cast<int>(std::lround(240.0f * curA))), 24);
-                cdl->AddCircle(spC, spR, colour(42, 92, 142, static_cast<int>(std::lround(210.0f * curA))), 24, 1.5f * s);
-                cdl->PathClear();
-                const float a0 = std::fmod(nowT * 3.8f, 6.2831853f);
-                cdl->PathArcTo(spC, spR - 2.0f * s, a0, a0 + 1.85f, 18);
-                cdl->PathStroke(colour(56, 189, 248, bgA), ImDrawFlags_None, 2.4f * s);
-                cdl->AddCircleFilled(spC, 3.0f * s, colour(52, 211, 153, bgA), 10);
 
-                // Mode badge + Title
+                // Subtle drop shadow + sharp 0px elevated carbon chassis (#1B1E24) + quiet top header (#121419)
+                cdl->AddRectFilled(ImVec2(cl.x - 4.0f * s, cl.y + 4.0f * s), ImVec2(ch.x + 4.0f * s, ch.y + 10.0f * s), aCol(0, 0, 0, 88));
+                cdl->AddRectFilled(cl, ch, aCol(27, 30, 36, 255));
+                cdl->AddRectFilled(cl, ImVec2(ch.x, cl.y + hdrH), aCol(18, 20, 25, 255));
+                cdl->AddLine(ImVec2(cl.x, cl.y + hdrH), ImVec2(ch.x, cl.y + hdrH), aCol(48, 53, 64, 255), 1.0f);
+                cdl->AddRect(cl, ch, aCol(48, 53, 64, 255), 0.0f, 1.0f, ImDrawFlags_None);
+
+                // Top Header Bar: 2.5px Tactical Amber-Orange accent + mode eyebrow + elapsed timer
+                const char* modeCode = sceneLoading_.isRestart ? "RESTART"
+                                     : (sceneLoading_.isReplay ? "REPLAY" : "SCENE INIT");
                 const char* modeTag = sceneLoading_.isRestart ? "重启推演"
                                     : (sceneLoading_.isReplay ? "加载回放" : "场景初始化");
-                const float tx = cl.x + 62.0f * s;
-                const float titleMaxW = std::max(80.0f, ch.x - 24.0f * s - tx);
+                const float hdrCy = cl.y + hdrH * 0.5f;
+                cdl->AddRectFilled(ImVec2(barX, cl.y + 10.0f * s),
+                                   ImVec2(barX + std::round(2.5f * s), cl.y + hdrH - 10.0f * s), aCol(216, 108, 32, 255));
+                const ImVec2 mcSz = calcTierText(FontTier::Micro, s, modeCode);
+                drawTierText(cdl, FontTier::Micro, s, ImVec2(barX + 10.0f * s, hdrCy - mcSz.y * 0.5f),
+                             aCol(216, 108, 32, 255), modeCode);
+                const std::string tagPart = std::string("  ·  ") + modeTag;
+                drawTierText(cdl, FontTier::Micro, s, ImVec2(barX + 10.0f * s + mcSz.x, hdrCy - mcSz.y * 0.5f),
+                             aCol(156, 164, 176, 255), tagPart.c_str());
+
+                if (sceneLoading_.elapsedSeconds >= 0.1) {
+                    char elBuf[48];
+                    std::snprintf(elBuf, sizeof elBuf, "已耗时 %.1fs", sceneLoading_.elapsedSeconds);
+                    const ImVec2 elSz = calcTierText(FontTier::Micro, s, elBuf);
+                    drawTierText(cdl, FontTier::Micro, s, ImVec2(ch.x - padX - elSz.x, hdrCy - elSz.y * 0.5f),
+                                 aCol(112, 120, 132, 255), elBuf);
+                }
+
+                // Title Row: 3px Tactical Amber-Orange left bar + Bold Scenario Title + clinical 1px radar reticle on right
+                const float titleY = cl.y + hdrH + 18.0f * s;
+                const float spR = 14.0f * s;
+                const ImVec2 spC(ch.x - padX - spR, titleY + spR);
+                const float titleMaxW = std::max(80.0f, (spC.x - spR - 14.0f * s) - (barX + 12.0f * s));
                 const std::string dispTitle = sceneLoading_.scenarioTitle.empty() ? sceneLoading_.scenarioId : sceneLoading_.scenarioTitle;
-                drawTierText(cdl, FontTier::Micro, s, ImVec2(tx, cl.y + 20.0f * s),
-                             colour(56, 189, 248, bgA), modeTag);
-                drawTierText(cdl, FontTier::Header, s, ImVec2(tx, cl.y + 37.0f * s),
-                             colour(244, 248, 255, bgA),
+                const ImVec2 tSz = calcTierText(FontTier::Header, s, dispTitle.c_str());
+                cdl->AddRectFilled(ImVec2(barX, titleY + 2.0f * s),
+                                   ImVec2(barX + std::round(3.0f * s), titleY + std::max(22.0f * s, tSz.y) - 2.0f * s),
+                                   aCol(216, 108, 32, 255));
+                drawTierText(cdl, FontTier::Header, s, ImVec2(barX + 12.0f * s, titleY),
+                             aCol(242, 245, 248, 255),
                              truncateUtf8(FontTier::Header, s, dispTitle, titleMaxW).c_str());
 
-                // Progress bar + phase text
-                const float barX = cl.x + 24.0f * s;
-                const float barW = cardW - 48.0f * s;
-                const float barY = cl.y + 102.0f * s;
-                const float barH = 7.0f * s;
+                // Clinical 1px tactical scope spinner
+                cdl->AddCircleFilled(spC, spR, aCol(15, 17, 21, 255), 24);
+                cdl->AddCircle(spC, spR, aCol(56, 62, 74, 255), 24, 1.0f);
+                cdl->AddCircle(spC, spR * 0.55f, aCol(156, 178, 204, 38), 20, 1.0f);
+                const float a0 = std::fmod(nowT * 3.2f, 6.2831853f);
+                cdl->AddLine(spC, ImVec2(spC.x + std::cos(a0) * (spR - 1.5f * s), spC.y + std::sin(a0) * (spR - 1.5f * s)),
+                             aCol(56, 182, 255, 220), 1.3f * s);
+                cdl->PathClear();
+                cdl->PathArcTo(spC, spR - 1.5f * s, a0 - 1.25f, a0, 14);
+                cdl->PathStroke(aCol(216, 108, 32, 235), 1.8f * s, ImDrawFlags_None);
+                cdl->AddCircleFilled(spC, 2.2f * s, aCol(47, 179, 121, 255), 10);
+
+                // Progress bar + phase text (sharp 0px recessed track + Tactical Amber-Orange fill)
+                const float barY = cl.y + hdrH + 86.0f * s;
+                const float barH = std::round(8.0f * s);
                 const std::string phaseStr = sceneLoading_.phaseText.empty() ? "正在初始化场景与实体模型，请稍候..." : sceneLoading_.phaseText;
-                drawTierText(cdl, FontTier::Micro, s, ImVec2(barX, barY - 22.0f * s),
-                             colour(184, 202, 224, bgA),
-                             truncateUtf8(FontTier::Micro, s, phaseStr, barW - 48.0f * s).c_str());
+                const ImVec2 phSz = calcTierText(FontTier::Micro, s, phaseStr.c_str());
+                drawTierText(cdl, FontTier::Micro, s, ImVec2(barX, barY - phSz.y - 7.0f * s),
+                             aCol(156, 164, 176, 255),
+                             truncateUtf8(FontTier::Micro, s, phaseStr, barW - 52.0f * s).c_str());
 
                 const float prog = std::clamp(sceneLoading_.progress01, 0.04f, 1.0f);
                 char pctBuf[16];
                 std::snprintf(pctBuf, sizeof pctBuf, "%d%%", static_cast<int>(std::lround(prog * 100.0f)));
                 const ImVec2 pctSz = calcTierText(FontTier::Micro, s, pctBuf);
-                drawTierText(cdl, FontTier::Micro, s, ImVec2(barX + barW - pctSz.x, barY - 22.0f * s),
-                             colour(125, 211, 252, bgA), pctBuf);
+                drawTierText(cdl, FontTier::Micro, s, ImVec2(barX + barW - pctSz.x, barY - pctSz.y - 7.0f * s),
+                             aCol(216, 108, 32, 255), pctBuf);
 
-                cdl->AddRectFilled(ImVec2(barX, barY), ImVec2(barX + barW, barY + barH),
-                                   colour(22, 32, 48, bgA), barH * 0.5f);
-                const float fillW = std::max(barH, barW * prog);
-                drawRoundedGradientH(cdl, ImVec2(barX, barY), ImVec2(barX + fillW, barY + barH),
-                                     colour(14, 165, 233, bgA), colour(52, 211, 153, bgA), barH * 0.5f);
+                cdl->AddRectFilled(ImVec2(barX, barY), ImVec2(barX + barW, barY + barH), aCol(15, 17, 21, 255));
+                cdl->AddRect(ImVec2(barX, barY), ImVec2(barX + barW, barY + barH), aCol(56, 62, 74, 255), 0.0f, 1.0f, ImDrawFlags_None);
+                const float fillW = std::max(6.0f * s, (barW - 2.0f) * prog);
+                cdl->AddRectFilled(ImVec2(barX + 1.0f, barY + 1.0f), ImVec2(barX + 1.0f + fillW, barY + barH - 1.0f),
+                                   aCol(216, 108, 32, 255));
+                cdl->AddRectFilled(ImVec2(barX + 1.0f + std::max(0.0f, fillW - 3.0f * s), barY + 1.0f),
+                                   ImVec2(barX + 1.0f + fillW, barY + barH - 1.0f), aCol(234, 124, 44, 255));
 
-                // 4-Stage live readiness checklist
-                const float chkY = barY + 22.0f * s;
+                // 4-Stage Readiness Matrix in Recessed 0px Hardware Well (#14171C + 1px #383E4A border)
+                const float chkBoxY = barY + barH + 16.0f * s;
+                const float chkBoxH = std::round(44.0f * s);
+                cdl->AddRectFilled(ImVec2(barX, chkBoxY), ImVec2(barX + barW, chkBoxY + chkBoxH), aCol(20, 23, 28, 255));
+                cdl->AddRect(ImVec2(barX, chkBoxY), ImVec2(barX + barW, chkBoxY + chkBoxH), aCol(56, 62, 74, 255), 0.0f, 1.0f, ImDrawFlags_None);
                 struct StageItem { const char* lbl; bool done; };
                 const StageItem stages[4] = {
                     {"推演引擎", sceneLoading_.runnerReady},
@@ -9650,45 +9678,48 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     {"初始视角", sceneLoading_.cameraReady},
                 };
                 const float colStep = barW * 0.25f;
+                const float chkMidY = chkBoxY + chkBoxH * 0.5f;
                 for (int si = 0; si < 4; ++si) {
                     const float sx = barX + static_cast<float>(si) * colStep;
-                    const ImU32 dotCol = stages[si].done ? colour(52, 211, 153, bgA) : colour(72, 92, 122, bgA);
-                    cdl->AddCircleFilled(ImVec2(sx + 5.0f * s, chkY + 8.0f * s), 3.4f * s, dotCol, 10);
-                    drawTierText(cdl, FontTier::Micro, s, ImVec2(sx + 13.0f * s, chkY),
-                                 stages[si].done ? colour(224, 240, 252, bgA) : colour(124, 142, 168, bgA),
+                    if (si > 0) {
+                        cdl->AddLine(ImVec2(sx, chkBoxY + 9.0f * s), ImVec2(sx, chkBoxY + chkBoxH - 9.0f * s),
+                                     aCol(42, 47, 56, 255), 1.0f);
+                    }
+                    const ImU32 dotCol = stages[si].done ? aCol(47, 179, 121, 255) : aCol(112, 120, 132, 200);
+                    cdl->AddCircleFilled(ImVec2(sx + 14.0f * s, chkMidY), 3.1f * s, dotCol, 10);
+                    const ImVec2 lSz = calcTierText(FontTier::Micro, s, stages[si].lbl);
+                    drawTierText(cdl, FontTier::Micro, s, ImVec2(sx + 23.0f * s, chkMidY - lSz.y * 0.5f),
+                                 stages[si].done ? aCol(222, 227, 234, 255) : aCol(112, 120, 132, 255),
                                  stages[si].lbl);
                 }
 
-                // Subtle bottom Cancel button so user is never stuck if a custom script errors
+                // Bottom Cancel Button: sharp 0px armor-grey hardware button
                 if (!sceneLoading_.fadingOut) {
                     const char* cancelLbl = "取消返回";
                     const ImVec2 cSz = calcTierText(FontTier::Micro, s, cancelLbl);
-                    const float cbW = std::round(cSz.x + 24.0f * s);
-                    const float cbH = std::round(26.0f * s);
-                    const float cbX = ch.x - 24.0f * s - cbW;
-                    const float cbY = ch.y - 18.0f * s - cbH;
+                    const float cbW = std::round(cSz.x + 28.0f * s);
+                    const float cbH = std::round(28.0f * s);
+                    const float cbX = ch.x - padX - cbW;
+                    const float cbY = ch.y - 16.0f * s - cbH;
                     ImGui::SetCursorScreenPos(ImVec2(cbX, cbY));
                     const bool cClk = ImGui::InvisibleButton("##p2_load_cancel", ImVec2(cbW, cbH));
                     const bool cHov = ImGui::IsItemHovered();
                     cdl->AddRectFilled(ImVec2(cbX, cbY), ImVec2(cbX + cbW, cbY + cbH),
-                                       cHov ? colChipHover : colChipBg, 6.0f * s);
+                                       cHov ? aCol(50, 55, 67, 255) : aCol(38, 42, 51, 255));
                     cdl->AddRect(ImVec2(cbX, cbY), ImVec2(cbX + cbW, cbY + cbH),
-                                 cHov ? colDividerStr : colChipBdr, 6.0f * s, 1.0f, ImDrawFlags_None);
+                                 aCol(56, 62, 74, 255), 0.0f, 1.0f, ImDrawFlags_None);
                     drawTierText(cdl, FontTier::Micro, s,
                                  ImVec2(cbX + (cbW - cSz.x) * 0.5f, cbY + (cbH - cSz.y) * 0.5f),
-                                 cHov ? colTextPri : colTextSec, cancelLbl);
+                                 cHov ? aCol(242, 245, 248, 255) : aCol(156, 164, 176, 255), cancelLbl);
                     if (cClk) {
                         WorkbenchAction act{};
                         act.kind = WorkbenchAction::Kind::CancelSceneLoading;
                         act.scenarioId = sceneLoading_.scenarioId;
                         queueAction(std::move(act));
                     }
-                    if (sceneLoading_.elapsedSeconds >= 0.1) {
-                        char elBuf[48];
-                        std::snprintf(elBuf, sizeof elBuf, "已耗时 %.1fs", sceneLoading_.elapsedSeconds);
-                        drawTierText(cdl, FontTier::Micro, s, ImVec2(barX, cbY + (cbH - cSz.y) * 0.5f),
-                                     colour(104, 122, 148, bgA), elBuf);
-                    }
+                    const char* footHint = "双击 3-D 实体标签可快速锁定 / 跳转视角";
+                    drawTierText(cdl, FontTier::Micro, s, ImVec2(barX, cbY + (cbH - cSz.y) * 0.5f),
+                                 aCol(112, 120, 132, 255), footHint);
                 }
             }
             ImGui::End();

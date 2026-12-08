@@ -234,6 +234,25 @@ void CameraController::holdAtExplosion(const vsg::dvec3& ecef, double minDistanc
     }
 }
 
+void CameraController::jumpFreeFocusTo(const vsg::dvec3& ecef, double maxFramingDistanceM) noexcept {
+    focus_ = ecef;
+    lastTargetPos_ = ecef;
+    heldAltitude_ = true;
+    hasPreHoldDistance_ = false;
+    zoomShare_ = 0.0;
+    panRight_ = 0.0;
+    panUp_ = 0.0;
+    if (distance_ > 2.0e5 || elevation_ > 1.25) {
+        elevation_ = std::clamp(0.32, kMinElevation, kMaxElevation);
+    }
+    if (maxFramingDistanceM > 0.0) {
+        const double clampedMax = std::clamp(maxFramingDistanceM, minDistance(), kMaxDistance);
+        if (targetDistance_ > clampedMax || distance_ > clampedMax) {
+            distance_ = targetDistance_ = clampedMax;
+        }
+    }
+}
+
 void CameraController::turn(double radians) noexcept {
     savedBodyViewValid_ = false;
     resetWhileDetached_ = false;

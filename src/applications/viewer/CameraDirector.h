@@ -62,6 +62,8 @@ struct CameraFramePlan {
     vsg::dvec3 transitionCarryVelEcef{0.0, 0.0, 0.0};
 
     bool holdAtFocus = false;
+    bool jumpFreeFocus = false;
+    double jumpMaxDistanceM = 0.0;
     vsg::dvec3 holdAtEcef{0.0, 0.0, 0.0};
 
     bool driftFocus = false;

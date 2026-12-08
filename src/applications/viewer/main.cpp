@@ -1561,15 +1561,22 @@ int main(int argc, char** argv) {
         std::string splashVer = std::string("v") + FSIM_VERSION_STRING;
         {
             const auto exeDir = platform::executableDir();
-            const auto relMan = exeDir.empty() ? std::filesystem::path{}
-                                               : (exeDir.parent_path() / "config" / "release_manifest.json");
-            std::string manText;
-            if (!relMan.empty() && readTextFileUtf8(relMan, manText)) {
-                try {
-                    const core::Json doc = core::Json::parse(manText, relMan.string());
-                    const std::string v = doc.string("version", "");
-                    if (!v.empty()) splashVer = (v[0] == 'v' || v[0] == 'V') ? v : ("v" + v);
-                } catch (...) {
+            const std::filesystem::path verFiles[2] = {
+                exeDir.empty() ? std::filesystem::path{} : (exeDir.parent_path() / "config" / "version.json"),
+                exeDir.empty() ? std::filesystem::path{} : (exeDir.parent_path() / "config" / "release_manifest.json"),
+            };
+            for (const auto& vf : verFiles) {
+                std::string manText;
+                if (!vf.empty() && readTextFileUtf8(vf, manText)) {
+                    try {
+                        const core::Json doc = core::Json::parse(manText, vf.string());
+                        const std::string v = doc.string("version", "");
+                        if (!v.empty()) {
+                            splashVer = (v[0] == 'v' || v[0] == 'V') ? v : ("v" + v);
+                            break;
+                        }
+                    } catch (...) {
+                    }
                 }
             }
         }
@@ -4658,22 +4665,33 @@ int main(int argc, char** argv) {
                 camPlan.targetRadiusM = std::max(55.0, 0.42 * c.geometry.lengthM);
 
                 const bool newlySelectedCar = (selCarId != lastFollowedCarrierId);
-                if (newlySelectedCar) {
+                const bool carJumpReq = controls->focusJumpRequested.load(std::memory_order_relaxed);
+                if (newlySelectedCar || (carJumpReq && camMode == world::CameraController::Mode::Free)) {
                     if (camMode == world::CameraController::Mode::Free) {
-                        camPlan.holdAtFocus = true;
-                        camPlan.holdAtEcef = vsg::dvec3(
+                        controls->focusJumpRequested.store(false, std::memory_order_relaxed);
+                        const vsg::dvec3 dstCarPos(
                             carrierFollowState.positionEcef[0],
                             carrierFollowState.positionEcef[1],
                             carrierFollowState.positionEcef[2]);
-                        camera->setChaseOffset(std::max(340.0, 1.15 * c.geometry.lengthM), 20.0, 145.0);
-                        camera->resetView();
-                    } else {
+                        camPlan.holdAtFocus = true;
+                        camPlan.jumpFreeFocus = true;
+                        camPlan.holdAtEcef = dstCarPos;
+                        camPlan.jumpMaxDistanceM = std::max(340.0, 1.15 * c.geometry.lengthM);
+                        if (vsg::length(dstCarPos - viewer.lookAt()->center) < 60000.0) {
+                            camPlan.beginVehicleTransition = true;
+                            camPlan.transitionDurationS = 0.45;
+                            camPlan.transitionCarryVelEcef = vsg::dvec3(0.0, 0.0, 0.0);
+                        }
+                    } else if (newlySelectedCar) {
+                        controls->focusJumpRequested.store(false, std::memory_order_relaxed);
                         camPlan.beginVehicleTransition = true;
                         camPlan.transitionDurationS = 0.55;
                         const double minShipDist = std::max(320.0, 1.10 * c.geometry.lengthM);
                         if (camera->targetDistance() < minShipDist) {
                             camera->zoom(minShipDist / std::max(1.0, camera->targetDistance()));
                         }
+                    } else {
+                        controls->focusJumpRequested.store(false, std::memory_order_relaxed);
                     }
                     lastFollowedCarrierId = selCarId;
                 }

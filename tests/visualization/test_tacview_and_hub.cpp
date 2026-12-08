@@ -1718,3 +1718,133 @@ TEST_CASE("Plan-2 Wave-8 overhaul: zero activity bar, default full-3D, full top-
 
     ImGui::DestroyContext();
 }
+
+TEST_CASE("Double-clicking 3-D entity labels locks camera or jumps Free camera cleanly without UI bleed-through",
+          "[tacview][ui][label_jump]") {
+    initHeadlessImGui(1920.0f, 1080.0f);
+    auto controls = std::make_shared<ui::ViewerControls>();
+    controls->plan2DockMode.store(true, std::memory_order_relaxed);
+    controls->activeWorkspaceTab.store(1, std::memory_order_relaxed);
+    controls->viewportLeftPx.store(0.0f, std::memory_order_relaxed);
+    controls->viewportTopPx.store(44.0f, std::memory_order_relaxed);
+    controls->viewportRightPx.store(1540.0f, std::memory_order_relaxed);
+    controls->viewportBottomPx.store(860.0f, std::memory_order_relaxed);
+    controls->viewMode.store(static_cast<int>(ui::ViewMode::Tacview), std::memory_order_relaxed);
+    controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Orbit), std::memory_order_relaxed);
+    controls->selectedVehicle.store(0, std::memory_order_relaxed);
+    controls->selectedCarrierId.store(0u, std::memory_order_relaxed);
+
+    auto gui = ui::MonitorGui::create(controls, "f22a");
+    auto makeLabels = [&](int selSlot) {
+        std::vector<ui::MonitorGui::Label> labels;
+        ui::MonitorGui::Label l0;
+        l0.x = 400.0f; l0.y = 400.0f;
+        l0.text = "raptor-1 F-22A M1.0 10.0k";
+        l0.selected = (selSlot == 0);
+        l0.iconKind = 1u;
+        l0.glyph = ui::MonitorGui::LabelGlyph::Fighter;
+        l0.tacviewGlyph = true;
+        l0.vehicleSlot = 0;
+        l0.hasWorldPos = true;
+        l0.worldPosEcef[0] = 6380000.0;
+        labels.push_back(l0);
+
+        ui::MonitorGui::Label l2;
+        l2.x = 760.0f; l2.y = 440.0f;
+        l2.text = "dragon-1 J-20A M1.2 11.5k";
+        l2.selected = (selSlot == 2);
+        l2.iconKind = 2u;
+        l2.glyph = ui::MonitorGui::LabelGlyph::Fighter;
+        l2.tacviewGlyph = true;
+        l2.vehicleSlot = 2;
+        l2.hasWorldPos = true;
+        l2.worldPosEcef[0] = 6385000.0; l2.worldPosEcef[1] = 12000.0; l2.worldPosEcef[2] = 9500.0;
+        labels.push_back(l2);
+
+        ui::MonitorGui::Label track;
+        track.x = 1040.0f; track.y = 520.0f;
+        track.text = "雷达航迹 T#9";
+        track.iconKind = 4u;
+        track.glyph = ui::MonitorGui::LabelGlyph::RadarTrack;
+        track.tacviewGlyph = false;
+        track.vehicleSlot = -1;
+        track.hasWorldPos = true;
+        track.worldPosEcef[0] = 6391000.0; track.worldPosEcef[1] = -8000.0; track.worldPosEcef[2] = 11000.0;
+        labels.push_back(track);
+        return labels;
+    };
+
+    auto* dummyCb = reinterpret_cast<vsg::CommandBuffer*>(alignof(vsg::CommandBuffer));
+    ImGuiIO& io = ImGui::GetIO();
+    auto stepGui = [&](ImVec2 pos, bool down, float dt = 0.016f) {
+        io.DeltaTime = dt;
+        io.MousePos = pos;
+        io.MouseDown[0] = down;
+        ImGui::NewFrame();
+        gui->record(*dummyCb);
+        ImGui::Render();
+    };
+    auto doubleClickAt = [&](ImVec2 pos) {
+        stepGui(pos, false, 0.50f); // settle past previous click chain so each double-click starts fresh
+        stepGui(pos, true, 0.016f);
+        stepGui(pos, false, 0.016f);
+        stepGui(pos, true, 0.05f);
+        stepGui(pos, false, 0.016f);
+    };
+
+    // 1. Orbit mode: double-clicking unselected entity label locks onto slot 2
+    gui->setLabels(makeLabels(0));
+    doubleClickAt(ImVec2(760.0f + 56.0f, 440.0f - 28.0f));
+    CHECK(controls->selectedVehicle.load() == 2);
+    CHECK(controls->selectedCarrierId.load() == 0u);
+    CHECK(controls->cameraMode.load() == static_cast<int>(world::CameraController::Mode::Orbit));
+
+    // 2. Orbit mode: double-clicking already-locked entity resets observation angle
+    controls->cameraReset.store(false, std::memory_order_relaxed);
+    gui->setLabels(makeLabels(2));
+    doubleClickAt(ImVec2(760.0f + 56.0f, 440.0f - 28.0f));
+    CHECK(controls->cameraReset.load());
+
+    // 3. Free mode: double-clicking entity label selects slot 0 and requests Free-camera focus jump
+    controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Free), std::memory_order_relaxed);
+    controls->focusJumpRequested.store(false, std::memory_order_relaxed);
+    gui->setLabels(makeLabels(2));
+    doubleClickAt(ImVec2(400.0f + 56.0f, 400.0f - 28.0f));
+    CHECK(controls->cameraMode.load() == static_cast<int>(world::CameraController::Mode::Free));
+    CHECK(controls->selectedVehicle.load() == 0);
+    CHECK(controls->focusJumpRequested.load());
+
+    // 4. Free mode: double-clicking sensor-only track badge jumps to track ECEF without switching selectedVehicle
+    controls->focusJumpRequested.store(false, std::memory_order_relaxed);
+    controls->focusJumpPointRequested.store(false, std::memory_order_relaxed);
+    gui->setLabels(makeLabels(0));
+    doubleClickAt(ImVec2(1040.0f + 44.0f, 520.0f));
+    CHECK(controls->selectedVehicle.load() == 0);
+    CHECK(controls->focusJumpPointRequested.load());
+    CHECK(controls->focusJumpPointEcefX.load() == Catch::Approx(6391000.0));
+    CHECK(controls->focusJumpPointEcefY.load() == Catch::Approx(-8000.0));
+    CHECK(controls->focusJumpPointEcefZ.load() == Catch::Approx(11000.0));
+
+    // 5. Redesigned carbon scene-loading curtain renders cleanly with non-zero draw geometry
+    auto hub = ui::ScenarioHubGui::create(controls);
+    ui::SceneLoadingState ls{};
+    ls.active = true;
+    ls.alpha = 1.0f;
+    ls.scenarioId = "bvr_awacs_combat";
+    ls.scenarioTitle = "预警机指挥 4v4 超视距体系空战";
+    ls.phaseText = "正在加载三维实体与传感器参数...";
+    ls.progress01 = 0.62f;
+    ls.runnerReady = true;
+    ls.cloudsReady = true;
+    ls.elapsedSeconds = 1.4;
+    hub->setSceneLoadingState(ls);
+    io.DeltaTime = 0.016f;
+    io.MousePos = ImVec2(100.0f, 100.0f);
+    io.MouseDown[0] = false;
+    ImGui::NewFrame();
+    hub->record(*dummyCb);
+    ImGui::Render();
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 0);
+
+    ImGui::DestroyContext();
+}

@@ -36,19 +36,6 @@ std::wstring utf8ToWide(const std::string& s) {
     return out;
 }
 
-void addRoundedRectPath(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float r) {
-    const float d = std::min({r * 2.0f, w, h});
-    if (d <= 0.5f) {
-        path.AddRectangle(Gdiplus::RectF(x, y, w, h));
-        return;
-    }
-    path.AddArc(x, y, d, d, 180.0f, 90.0f);
-    path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
-    path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
-    path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
-    path.CloseFigure();
-}
-
 float queryPrimaryDpiScale() {
     HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
     if (user32) {
@@ -102,9 +89,9 @@ struct StartupSplash::Impl {
         }
 
         const float dpi = queryPrimaryDpiScale();
-        const int pad = static_cast<int>(std::lround(26.0f * dpi));
-        const int cardW = static_cast<int>(std::lround(640.0f * dpi));
-        const int cardH = static_cast<int>(std::lround(360.0f * dpi));
+        const int pad = static_cast<int>(std::lround(22.0f * dpi));
+        const int cardW = static_cast<int>(std::lround(672.0f * dpi));
+        const int cardH = static_cast<int>(std::lround(356.0f * dpi));
         const int winW = cardW + pad * 2;
         const int winH = cardH + pad * 2;
 
@@ -169,204 +156,56 @@ struct StartupSplash::Impl {
             const float cy0 = static_cast<float>(pad);
             const float cw = static_cast<float>(cardW);
             const float ch = static_cast<float>(cardH);
-            const float rad = 18.0f * dpi;
 
-            // 1. Multi-layer soft ambient drop shadow
-            for (int si = 5; si >= 1; --si) {
-                const float expand = static_cast<float>(si) * 3.8f * dpi;
-                const float dy = static_cast<float>(si) * 1.6f * dpi;
-                Gdiplus::GraphicsPath sp;
-                addRoundedRectPath(sp, cx0 - expand * 0.55f, cy0 - expand * 0.35f + dy,
-                                   cw + expand * 1.1f, ch + expand * 0.9f, rad + expand * 0.35f);
-                const BYTE a = static_cast<BYTE>(std::clamp(22 - si * 3, 4, 24));
-                Gdiplus::SolidBrush sb(Gdiplus::Color(a, 2, 6, 14));
-                g.FillPath(&sb, &sp);
+            // Unified Scenario-List Achromatic Carbon Hardware palette (CMO / Sea Power / TACTICAL OS)
+            const Gdiplus::Color colChassis(255, 27, 30, 36);    // #1b1e24 elevated right briefing chassis
+            const Gdiplus::Color colLeftWell(255, 15, 17, 21);   // #0f1115 deep matte left tactical well
+            const Gdiplus::Color colHdrBg(255, 18, 20, 25);      // #121419 quiet top header strip
+            const Gdiplus::Color colRecess(255, 20, 23, 28);     // #14171c recessed telemetry well
+            const Gdiplus::Color colLand(255, 26, 31, 38);       // #1a1f26 matte landmass
+            const Gdiplus::Color colCoast(255, 58, 73, 92);      // #3a495c 1px coastline
+            const Gdiplus::Color colRuleMain(255, 48, 53, 64);   // #303540 1px structural divider
+            const Gdiplus::Color colRuleBox(255, 56, 62, 74);    // #383e4a 1px hardware border
+            const Gdiplus::Color colInkHero(255, 242, 245, 248); // #f2f5f8 crisp tactical off-white
+            const Gdiplus::Color colInkTitle(255, 222, 227, 234);
+            const Gdiplus::Color colInkBody(255, 156, 164, 176); // #9ca4b0 neutral cool silver
+            const Gdiplus::Color colInkDim(255, 112, 120, 132);  // #707884 quiet graphite
+            const Gdiplus::Color colTacOrg(255, 216, 108, 32);   // #d86c20 tactical amber-orange
+            const Gdiplus::Color colTacOrgHi(255, 234, 124, 44);
+            const Gdiplus::Color colBlue(255, 56, 182, 255);     // #38b6ff MIL-STD-2525 friendly cyan-blue
+            const Gdiplus::Color colRed(255, 240, 78, 84);       // #f04e54 MIL-STD-2525 hostile crimson
+            const Gdiplus::Color colReady(255, 47, 179, 121);    // #2fb379 readiness emerald
+
+            // 1. Subtle matte architectural drop shadow (sharp 0px geometry, zero neon aura)
+            for (int si = 4; si >= 1; --si) {
+                const float expand = static_cast<float>(si) * 3.2f * dpi;
+                const float dy = static_cast<float>(si) * 1.8f * dpi;
+                const BYTE a = static_cast<BYTE>(std::clamp(26 - si * 5, 5, 24));
+                Gdiplus::SolidBrush sb(Gdiplus::Color(a, 0, 0, 0));
+                g.FillRectangle(&sb, cx0 - expand * 0.45f, cy0 - expand * 0.25f + dy,
+                                cw + expand * 0.90f, ch + expand * 0.80f);
             }
 
-            // 2. Main aerospace obsidian-navy glass card with deep vertical gradient
-            Gdiplus::GraphicsPath cardPath;
-            addRoundedRectPath(cardPath, cx0, cy0, cw, ch, rad);
-            {
-                Gdiplus::LinearGradientBrush bgBrush(
-                    Gdiplus::PointF(cx0, cy0), Gdiplus::PointF(cx0, cy0 + ch),
-                    Gdiplus::Color(250, 10, 16, 28),
-                    Gdiplus::Color(252, 6, 10, 19));
-                g.FillPath(&bgBrush, &cardPath);
-            }
+            // 2. Two-plane Achromatic Carbon Frame: Top Header + Left 36% Recessed Tactical Well + Right 64% Briefing Chassis
+            const float hdrH = std::round(38.0f * dpi);
+            const float leftW = std::round(cw * 0.36f);
+            const float bodyY = cy0 + hdrH;
+            const float bodyH = ch - hdrH;
+            const float seamX = cx0 + leftW;
 
-            // Clip inner atmospheric & HUD graphics cleanly inside cardPath
             const Gdiplus::GraphicsState saved = g.Save();
-            g.SetClip(&cardPath);
+            g.SetClip(Gdiplus::RectF(cx0, cy0, cw, ch));
 
-            // Subtle radial sky-cyan ambient glow behind the emblem
-            const float emCx = cx0 + 132.0f * dpi;
-            const float emCy = cy0 + 148.0f * dpi;
             {
-                const float glowR = 165.0f * dpi;
-                Gdiplus::GraphicsPath gp;
-                gp.AddEllipse(emCx - glowR, emCy - glowR, glowR * 2.0f, glowR * 2.0f);
-                Gdiplus::PathGradientBrush pgb(&gp);
-                pgb.SetCenterColor(Gdiplus::Color(58, 38, 172, 244));
-                int cnt = 1;
-                Gdiplus::Color surr(0, 10, 16, 28);
-                pgb.SetSurroundColors(&surr, &cnt);
-                g.FillPath(&pgb, &gp);
-            }
-            // Secondary subtle emerald horizon glow on bottom-right
-            {
-                const float gx = cx0 + cw - 90.0f * dpi;
-                const float gy = cy0 + ch - 40.0f * dpi;
-                const float gr = 180.0f * dpi;
-                Gdiplus::GraphicsPath gp;
-                gp.AddEllipse(gx - gr, gy - gr, gr * 2.0f, gr * 2.0f);
-                Gdiplus::PathGradientBrush pgb(&gp);
-                pgb.SetCenterColor(Gdiplus::Color(28, 45, 212, 191));
-                int cnt = 1;
-                Gdiplus::Color surr(0, 6, 10, 19);
-                pgb.SetSurroundColors(&surr, &cnt);
-                g.FillPath(&pgb, &gp);
+                Gdiplus::SolidBrush hdrBr(colHdrBg);
+                Gdiplus::SolidBrush leftBr(colLeftWell);
+                Gdiplus::SolidBrush rightBr(colChassis);
+                g.FillRectangle(&hdrBr, cx0, cy0, cw, hdrH);
+                g.FillRectangle(&leftBr, cx0, bodyY, leftW, bodyH);
+                g.FillRectangle(&rightBr, seamX, bodyY, cw - leftW, bodyH);
             }
 
-            // Subtle tactical telemetry grid lines in background
-            {
-                Gdiplus::Pen gridPen(Gdiplus::Color(16, 125, 211, 252), 1.0f);
-                const float step = 36.0f * dpi;
-                for (float gx = cx0 + step; gx < cx0 + cw; gx += step) {
-                    g.DrawLine(&gridPen, gx, cy0, gx, cy0 + ch);
-                }
-                for (float gy = cy0 + step; gy < cy0 + ch; gy += step) {
-                    g.DrawLine(&gridPen, cx0, gy, cx0 + cw, gy);
-                }
-            }
-
-            // Top luminous edge hairline highlight
-            {
-                Gdiplus::LinearGradientBrush topLineBrush(
-                    Gdiplus::PointF(cx0, cy0), Gdiplus::PointF(cx0 + cw, cy0),
-                    Gdiplus::Color(18, 56, 189, 248),
-                    Gdiplus::Color(115, 56, 189, 248));
-                Gdiplus::Color colors[3] = {
-                    Gdiplus::Color(18, 56, 189, 248),
-                    Gdiplus::Color(150, 125, 211, 252),
-                    Gdiplus::Color(18, 45, 212, 191),
-                };
-                Gdiplus::REAL pos[3] = {0.0f, 0.35f, 1.0f};
-                topLineBrush.SetInterpolationColors(colors, pos, 3);
-                Gdiplus::Pen topPen(&topLineBrush, std::max(1.5f, 1.6f * dpi));
-                g.DrawLine(&topPen, cx0 + rad, cy0 + 0.8f * dpi, cx0 + cw - rad, cy0 + 0.8f * dpi);
-            }
-
-            // 3. Animated Aerospace Brand Emblem (harmonized with app_icon.png)
-            {
-                const float boxR = 68.0f * dpi;
-                Gdiplus::GraphicsPath emblemBox;
-                addRoundedRectPath(emblemBox, emCx - boxR, emCy - boxR, boxR * 2.0f, boxR * 2.0f, 26.0f * dpi);
-                Gdiplus::LinearGradientBrush ebBg(
-                    Gdiplus::PointF(emCx - boxR, emCy - boxR), Gdiplus::PointF(emCx + boxR, emCy + boxR),
-                    Gdiplus::Color(255, 13, 27, 50), Gdiplus::Color(255, 6, 13, 26));
-                g.FillPath(&ebBg, &emblemBox);
-
-                Gdiplus::Pen ebBorder(Gdiplus::Color(225, 48, 136, 196), 2.4f * dpi);
-                g.DrawPath(&ebBorder, &emblemBox);
-
-                // Radar scope concentric rings + cardinal ticks
-                const float rOuter = 50.0f * dpi;
-                const float rInner = 27.0f * dpi;
-                Gdiplus::Pen ringOuterPen(Gdiplus::Color(165, 56, 152, 206), 1.7f * dpi);
-                Gdiplus::Pen ringInnerPen(Gdiplus::Color(85, 56, 152, 206), 1.1f * dpi);
-                g.DrawEllipse(&ringOuterPen, emCx - rOuter, emCy - rOuter, rOuter * 2.0f, rOuter * 2.0f);
-                g.DrawEllipse(&ringInnerPen, emCx - rInner, emCy - rInner, rInner * 2.0f, rInner * 2.0f);
-
-                const float tk = 5.0f * dpi;
-                g.DrawLine(&ringOuterPen, emCx, emCy - rOuter - tk, emCx, emCy - rOuter + tk);
-                g.DrawLine(&ringOuterPen, emCx, emCy + rOuter - tk, emCx, emCy + rOuter + tk);
-                g.DrawLine(&ringOuterPen, emCx - rOuter - tk, emCy, emCx - rOuter + tk, emCy);
-                g.DrawLine(&ringOuterPen, emCx + rOuter - tk, emCy, emCx + rOuter + tk, emCy);
-
-                // Animated rotating emerald radar sweep arc
-                const float sweepAngle = static_cast<float>(std::fmod(elapsedS * 110.0, 360.0)) - 95.0f;
-                {
-                    Gdiplus::Pen sweepPen(Gdiplus::Color(225, 52, 211, 153), 3.0f * dpi);
-                    sweepPen.SetStartCap(Gdiplus::LineCapRound);
-                    sweepPen.SetEndCap(Gdiplus::LineCapRound);
-                    g.DrawArc(&sweepPen, emCx - rOuter, emCy - rOuter, rOuter * 2.0f, rOuter * 2.0f,
-                              sweepAngle, 78.0f);
-                }
-                // Subtle translucent sweep wedge
-                {
-                    Gdiplus::GraphicsPath wedge;
-                    wedge.AddPie(emCx - rOuter, emCy - rOuter, rOuter * 2.0f, rOuter * 2.0f, sweepAngle + 28.0f, 50.0f);
-                    Gdiplus::SolidBrush wb(Gdiplus::Color(32, 52, 211, 153));
-                    g.FillPath(&wb, &wedge);
-                }
-
-                // Pulsing emerald lock blip on upper-left quadrant
-                const float blipPulse = 0.55f + 0.45f * std::sin(static_cast<float>(elapsedS * 5.2));
-                const float bx = emCx - 29.0f * dpi;
-                const float by = emCy - 33.0f * dpi;
-                const float br = (5.0f + 2.2f * blipPulse) * dpi;
-                Gdiplus::Pen blipRing(Gdiplus::Color(static_cast<BYTE>(120 + 95 * blipPulse), 52, 211, 153), 1.4f * dpi);
-                g.DrawEllipse(&blipRing, bx - br, by - br, br * 2.0f, br * 2.0f);
-                Gdiplus::SolidBrush blipDot(Gdiplus::Color(240, 52, 211, 153));
-                g.FillEllipse(&blipDot, bx - 3.0f * dpi, by - 3.0f * dpi, 6.0f * dpi, 6.0f * dpi);
-
-                // Afterburner exhaust streak (cyan + warm amber core)
-                {
-                    const auto savedJ = g.Save();
-                    g.TranslateTransform(emCx, emCy);
-                    g.RotateTransform(-45.0f);
-                    const float flick = 0.90f + 0.10f * std::sin(static_cast<float>(elapsedS * 16.0));
-                    Gdiplus::LinearGradientBrush abBlue(
-                        Gdiplus::PointF(-20.0f * dpi, 0.0f), Gdiplus::PointF(-54.0f * dpi * flick, 0.0f),
-                        Gdiplus::Color(235, 56, 189, 248), Gdiplus::Color(0, 56, 189, 248));
-                    g.FillRectangle(&abBlue, -54.0f * dpi * flick, -4.8f * dpi, 34.0f * dpi * flick, 4.8f * dpi);
-
-                    Gdiplus::LinearGradientBrush abGold(
-                        Gdiplus::PointF(-18.0f * dpi, 0.0f), Gdiplus::PointF(-47.0f * dpi * flick, 0.0f),
-                        Gdiplus::Color(245, 251, 191, 36), Gdiplus::Color(0, 245, 158, 11));
-                    g.FillRectangle(&abGold, -47.0f * dpi * flick, 0.0f, 29.0f * dpi * flick, 4.8f * dpi);
-
-                    // Faceted stealth fighter upper (bright ice) & lower (aerospace sky) halves
-                    Gdiplus::PointF upperHalf[7] = {
-                        { 45.0f * dpi,  0.0f},
-                        { 12.0f * dpi, -10.5f * dpi},
-                        { -9.0f * dpi, -37.0f * dpi},
-                        {-23.0f * dpi, -28.0f * dpi},
-                        {-16.0f * dpi, -11.0f * dpi},
-                        {-32.0f * dpi, -15.5f * dpi},
-                        {-28.0f * dpi,  0.0f},
-                    };
-                    Gdiplus::PointF lowerHalf[7] = {
-                        { 45.0f * dpi,  0.0f},
-                        { 12.0f * dpi,  10.5f * dpi},
-                        { -9.0f * dpi,  37.0f * dpi},
-                        {-23.0f * dpi,  28.0f * dpi},
-                        {-16.0f * dpi,  11.0f * dpi},
-                        {-32.0f * dpi,  15.5f * dpi},
-                        {-28.0f * dpi,  0.0f},
-                    };
-                    Gdiplus::SolidBrush jetTop(Gdiplus::Color(255, 236, 245, 255));
-                    Gdiplus::SolidBrush jetBot(Gdiplus::Color(255, 162, 206, 244));
-                    g.FillPolygon(&jetTop, upperHalf, 7);
-                    g.FillPolygon(&jetBot, lowerHalf, 7);
-
-                    // Sleek dark canopy
-                    Gdiplus::PointF canopy[4] = {
-                        { 24.0f * dpi,  0.0f},
-                        { 11.0f * dpi, -4.4f * dpi},
-                        {  1.0f * dpi,  0.0f},
-                        { 11.0f * dpi,  4.4f * dpi},
-                    };
-                    Gdiplus::SolidBrush canopyBrush(Gdiplus::Color(255, 15, 36, 68));
-                    Gdiplus::Pen canopyRim(Gdiplus::Color(220, 125, 211, 252), 1.2f * dpi);
-                    g.FillPolygon(&canopyBrush, canopy, 4);
-                    g.DrawPolygon(&canopyRim, canopy, 4);
-
-                    g.Restore(savedJ);
-                }
-            }
-
-            // 4. Right-Side Brand Typography & Telemetry Pills
+            // Snapshot text state once per frame
             std::string verCopy;
             std::string stageCopy;
             {
@@ -374,141 +213,310 @@ struct StartupSplash::Impl {
                 verCopy = versionText;
                 stageCopy = stageText;
             }
-            const float textX = cx0 + 232.0f * dpi;
-            const float textMaxW = (cx0 + cw - 34.0f * dpi) - textX;
+            const std::wstring verW = utf8ToWide(verCopy.empty() ? "v1.1.4" : verCopy);
 
             Gdiplus::FontFamily yahei(L"Microsoft YaHei UI");
             Gdiplus::FontFamily segoe(L"Segoe UI");
+            Gdiplus::FontFamily consolas(L"Consolas");
             const Gdiplus::FontFamily& uiFam = (yahei.GetLastStatus() == Gdiplus::Ok) ? yahei : segoe;
             const Gdiplus::FontFamily& latinFam = (segoe.GetLastStatus() == Gdiplus::Ok) ? segoe : uiFam;
+            const Gdiplus::FontFamily& monoFam = (consolas.GetLastStatus() == Gdiplus::Ok) ? consolas : latinFam;
 
-            // Eyebrow tag: AEROSPACE COMBAT & FLIGHT SIMULATION
+            // 3. Top Header Bar (matches Scenario List left header bar)
             {
-                Gdiplus::Font eyebrowFont(&latinFam, 9.2f * dpi, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-                Gdiplus::SolidBrush eyebrowBrush(Gdiplus::Color(220, 56, 189, 248));
-                g.DrawString(L"AEROSPACE FLIGHT & TACTICAL SIMULATION", -1, &eyebrowFont,
-                             Gdiplus::PointF(textX, cy0 + 82.0f * dpi), &eyebrowBrush);
+                Gdiplus::SolidBrush accentBr(colTacOrg);
+                g.FillRectangle(&accentBr, cx0 + 18.0f * dpi, cy0 + 11.0f * dpi, 2.5f * dpi, hdrH - 22.0f * dpi);
+
+                Gdiplus::Font hdrMono(&monoFam, 11.0f * dpi, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+                Gdiplus::Font hdrZh(&uiFam, 11.5f * dpi, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+                Gdiplus::SolidBrush heroBr(colInkHero);
+                Gdiplus::SolidBrush dimBr(colInkDim);
+                Gdiplus::SolidBrush bodyBr(colInkBody);
+
+                Gdiplus::RectF bootBnd;
+                g.MeasureString(L"SYSTEM BOOT", -1, &hdrMono, Gdiplus::PointF(0, 0), &bootBnd);
+                g.DrawString(L"SYSTEM BOOT", -1, &hdrMono, Gdiplus::PointF(cx0 + 28.0f * dpi, cy0 + 12.5f * dpi), &heroBr);
+                g.DrawString(L"·  系统冷启动与引擎初始化", -1, &hdrZh,
+                             Gdiplus::PointF(cx0 + 28.0f * dpi + bootBnd.Width + 6.0f * dpi, cy0 + 11.5f * dpi), &dimBr);
+
+                // Right header: pulsing readiness indicator + version
+                const bool ready = viewerReady.load(std::memory_order_acquire);
+                const float pulseA = 0.55f + 0.45f * std::sin(static_cast<float>(elapsedS * 3.4));
+                const std::wstring rightMeta = ready ? (L"READY  ·  " + verW) : (L"INIT  ·  " + verW);
+                Gdiplus::RectF rBnd;
+                g.MeasureString(rightMeta.c_str(), -1, &hdrMono, Gdiplus::PointF(0, 0), &rBnd);
+                const float rx = cx0 + cw - 18.0f * dpi - rBnd.Width;
+                g.DrawString(rightMeta.c_str(), -1, &hdrMono, Gdiplus::PointF(rx, cy0 + 12.5f * dpi), ready ? &heroBr : &bodyBr);
+                Gdiplus::SolidBrush dotBr(ready
+                    ? colReady
+                    : Gdiplus::Color(static_cast<BYTE>(std::lround(pulseA * 240.0f)), 216, 108, 32));
+                g.FillEllipse(&dotBr, rx - 12.0f * dpi, cy0 + hdrH * 0.5f - 2.8f * dpi, 5.6f * dpi, 5.6f * dpi);
             }
-            // Main Brand Title
+
+            // 4. Left 36% Recessed Tactical Geospatial Scope (echoes Scenario List's live MIL-STD-2525D chart)
             {
-                Gdiplus::Font titleFont(&latinFam, 28.0f * dpi, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-                Gdiplus::SolidBrush titleBrush(Gdiplus::Color(255, 244, 248, 255));
-                g.DrawString(L"Super-DDCCSS-WWorld", -1, &titleFont,
-                             Gdiplus::PointF(textX - 1.5f * dpi, cy0 + 100.0f * dpi), &titleBrush);
-            }
-            // Chinese Product Subtitle
-            {
-                Gdiplus::Font subFont(&uiFam, 15.5f * dpi, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-                Gdiplus::SolidBrush subBrush(Gdiplus::Color(235, 168, 194, 224));
-                g.DrawString(L"多域航空物理仿真与实战推演平台", -1, &subFont,
-                             Gdiplus::PointF(textX, cy0 + 142.0f * dpi), &subBrush);
-            }
-            // Engine capability pill badges
-            {
-                const std::wstring verW = utf8ToWide(verCopy.empty() ? "v1.1.0" : verCopy);
-                const std::wstring pills[3] = {
-                    verW,
-                    L"Vulkan 3-D",
-                    L"JSBSim 6-DOF",
+                const Gdiplus::GraphicsState leftClip = g.Save();
+                g.SetClip(Gdiplus::RectF(cx0, bodyY, leftW, bodyH));
+
+                // Subtle landmass polygon along the right coastline edge
+                Gdiplus::PointF coastPoly[6] = {
+                    {seamX - 62.0f * dpi, bodyY},
+                    {seamX,               bodyY},
+                    {seamX,               bodyY + bodyH},
+                    {seamX - 24.0f * dpi, bodyY + bodyH},
+                    {seamX - 36.0f * dpi, bodyY + bodyH * 0.62f},
+                    {seamX - 48.0f * dpi, bodyY + bodyH * 0.30f},
                 };
-                Gdiplus::Font pillFont(&latinFam, 11.0f * dpi, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-                float px = textX;
-                const float py = cy0 + 178.0f * dpi;
-                const float ph = 24.0f * dpi;
-                for (int pi = 0; pi < 3; ++pi) {
-                    Gdiplus::RectF bounds;
-                    g.MeasureString(pills[pi].c_str(), -1, &pillFont, Gdiplus::PointF(0, 0), &bounds);
-                    const float pw = bounds.Width + 16.0f * dpi;
-                    if (px + pw > textX + textMaxW + 8.0f * dpi) break;
-                    Gdiplus::GraphicsPath pp;
-                    addRoundedRectPath(pp, px, py, pw, ph, ph * 0.5f);
-                    Gdiplus::SolidBrush pBg(pi == 0 ? Gdiplus::Color(215, 16, 48, 76)
-                                                    : Gdiplus::Color(185, 20, 30, 48));
-                    Gdiplus::Pen pBdr(pi == 0 ? Gdiplus::Color(200, 56, 189, 248)
-                                              : Gdiplus::Color(145, 56, 78, 112), 1.0f * dpi);
-                    g.FillPath(&pBg, &pp);
-                    g.DrawPath(&pBdr, &pp);
-                    Gdiplus::SolidBrush pTxt(pi == 0 ? Gdiplus::Color(255, 125, 211, 252)
-                                                     : Gdiplus::Color(235, 188, 206, 228));
-                    g.DrawString(pills[pi].c_str(), -1, &pillFont,
-                                 Gdiplus::PointF(px + 8.0f * dpi, py + (ph - bounds.Height) * 0.5f), &pTxt);
-                    px += pw + 8.0f * dpi;
+                Gdiplus::SolidBrush landBr(colLand);
+                g.FillPolygon(&landBr, coastPoly, 6);
+                Gdiplus::Pen coastPen(colCoast, 1.0f);
+                g.DrawLines(&coastPen, coastPoly, 6);
+
+                // Cartographic graticule grid
+                Gdiplus::Pen gridPen(Gdiplus::Color(15, 168, 192, 218), 1.0f);
+                const float gStep = 40.0f * dpi;
+                for (float gx = cx0 + gStep; gx < seamX; gx += gStep) {
+                    g.DrawLine(&gridPen, gx, bodyY, gx, bodyY + bodyH);
+                }
+                for (float gy = bodyY + gStep; gy < bodyY + bodyH; gy += gStep) {
+                    g.DrawLine(&gridPen, cx0, gy, seamX, gy);
+                }
+
+                // Concentric 1px CMO range rings + cardinal ticks
+                const float emCx = cx0 + leftW * 0.50f;
+                const float emCy = bodyY + bodyH * 0.48f;
+                const float rOuter = 82.0f * dpi;
+                const float rInner = 44.0f * dpi;
+                Gdiplus::Pen ringPen1(Gdiplus::Color(44, 156, 178, 204), 1.0f);
+                Gdiplus::Pen ringPen2(Gdiplus::Color(30, 156, 178, 204), 1.0f);
+                ringPen2.SetDashStyle(Gdiplus::DashStyleDash);
+                g.DrawEllipse(&ringPen1, emCx - rInner, emCy - rInner, rInner * 2.0f, rInner * 2.0f);
+                g.DrawEllipse(&ringPen2, emCx - rOuter, emCy - rOuter, rOuter * 2.0f, rOuter * 2.0f);
+
+                // Crosshair axis hairlines + North orange marker
+                Gdiplus::Pen axisPen(Gdiplus::Color(24, 156, 178, 204), 1.0f);
+                g.DrawLine(&axisPen, emCx - rOuter - 8.0f * dpi, emCy, emCx + rOuter + 8.0f * dpi, emCy);
+                g.DrawLine(&axisPen, emCx, emCy - rOuter - 8.0f * dpi, emCx, emCy + rOuter + 8.0f * dpi);
+                Gdiplus::Font microMono(&monoFam, 9.5f * dpi, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+                Gdiplus::SolidBrush orgBr(colTacOrg);
+                Gdiplus::SolidBrush dimBr(colInkDim);
+                g.DrawString(L"N", -1, &microMono, Gdiplus::PointF(emCx - 3.5f * dpi, emCy - rOuter - 20.0f * dpi), &orgBr);
+
+                // Clinical 1px rotating radar sweep ray + 6-slice subtle trailing fade
+                const float sweepDeg = static_cast<float>(std::fmod(elapsedS * 68.0, 360.0)) - 90.0f;
+                const float sweepRad = sweepDeg * 0.01745329252f;
+                for (int si = 0; si < 6; ++si) {
+                    const float a0 = sweepDeg - 28.0f * (static_cast<float>(si) / 6.0f);
+                    const float da = -28.0f / 6.0f;
+                    const BYTE aAlpha = static_cast<BYTE>(std::lround((1.0f - static_cast<float>(si) / 6.0f) * 20.0f));
+                    Gdiplus::GraphicsPath w;
+                    w.AddPie(emCx - rOuter, emCy - rOuter, rOuter * 2.0f, rOuter * 2.0f, a0, da);
+                    Gdiplus::SolidBrush wb(Gdiplus::Color(aAlpha, 56, 182, 255));
+                    g.FillPath(&wb, &w);
+                }
+                Gdiplus::Pen rayPen(Gdiplus::Color(165, 96, 198, 255), std::max(1.0f, 1.15f * dpi));
+                g.DrawLine(&rayPen, emCx, emCy, emCx + std::cos(sweepRad) * rOuter, emCy + std::sin(sweepRad) * rOuter);
+
+                // Center MIL-STD-2525D Friendly Arch + Clean Matte Fighter Silhouette
+                {
+                    const float archR = 15.0f * dpi;
+                    Gdiplus::Pen archPen(colBlue, std::max(1.3f, 1.5f * dpi));
+                    g.DrawArc(&archPen, emCx - archR, emCy - archR, archR * 2.0f, archR * 2.0f, 180.0f, 180.0f);
+                    g.DrawLine(&archPen, emCx - archR, emCy, emCx - archR, emCy + 6.5f * dpi);
+                    g.DrawLine(&archPen, emCx + archR, emCy, emCx + archR, emCy + 6.5f * dpi);
+
+                    const auto savedJ = g.Save();
+                    g.TranslateTransform(emCx, emCy + 1.0f * dpi);
+                    g.RotateTransform(-45.0f);
+                    const float sc = 0.34f * dpi;
+                    Gdiplus::PointF jetPts[12] = {
+                        { 34.0f * sc,   0.0f},
+                        {  9.0f * sc,  -7.5f * sc},
+                        { -7.0f * sc, -26.0f * sc},
+                        {-17.0f * sc, -19.5f * sc},
+                        {-12.0f * sc,  -7.5f * sc},
+                        {-24.0f * sc, -11.0f * sc},
+                        {-20.0f * sc,   0.0f},
+                        {-24.0f * sc,  11.0f * sc},
+                        {-12.0f * sc,   7.5f * sc},
+                        {-17.0f * sc,  19.5f * sc},
+                        { -7.0f * sc,  26.0f * sc},
+                        {  9.0f * sc,   7.5f * sc},
+                    };
+                    Gdiplus::SolidBrush jetBr(colInkHero);
+                    g.FillPolygon(&jetBr, jetPts, 12);
+                    g.Restore(savedJ);
+                }
+
+                // Distant MIL-STD-2525D Hostile rooftop contact (upper-right quadrant) + subtle range line
+                {
+                    const float hx = emCx + 42.0f * dpi;
+                    const float hy = emCy - 36.0f * dpi;
+                    Gdiplus::Pen rngPen(Gdiplus::Color(48, 255, 255, 255), 1.0f);
+                    rngPen.SetDashStyle(Gdiplus::DashStyleDash);
+                    g.DrawLine(&rngPen, emCx + 15.0f * dpi, emCy - 13.0f * dpi, hx - 8.0f * dpi, hy + 7.0f * dpi);
+
+                    const float hr = 7.5f * dpi;
+                    Gdiplus::PointF roof[4] = {
+                        {hx - hr, hy + 2.0f * dpi},
+                        {hx - hr, hy - 1.5f * dpi},
+                        {hx,      hy - hr},
+                        {hx + hr, hy - 1.5f * dpi},
+                    };
+                    Gdiplus::Pen hostPen(colRed, std::max(1.2f, 1.35f * dpi));
+                    g.DrawLines(&hostPen, roof, 4);
+                    g.DrawLine(&hostPen, hx + hr, hy - 1.5f * dpi, hx + hr, hy + 2.0f * dpi);
+                    Gdiplus::SolidBrush hostDot(colRed);
+                    g.FillEllipse(&hostDot, hx - 2.0f * dpi, hy - 2.0f * dpi, 4.0f * dpi, 4.0f * dpi);
+                }
+
+                // Bottom-left quiet geospatial telemetry line
+                Gdiplus::Font capMono(&monoFam, 9.5f * dpi, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+                g.DrawString(L"MIL-STD-2525D  ·  WGS-84", -1, &capMono,
+                             Gdiplus::PointF(cx0 + 14.0f * dpi, cy0 + ch - 22.0f * dpi), &dimBr);
+
+                g.Restore(leftClip);
+            }
+
+            // Continuous 1px structural dividers (top header rule + left/right tonal seam)
+            {
+                Gdiplus::Pen rulePen(colRuleMain, 1.0f);
+                g.DrawLine(&rulePen, cx0, bodyY, cx0 + cw, bodyY);
+                g.DrawLine(&rulePen, seamX, bodyY, seamX, cy0 + ch);
+            }
+
+            // 5. Right 64% Elevated Carbon Briefing & Telemetry Chassis
+            const float padX = 24.0f * dpi;
+            const float rx0 = seamX + padX;
+            const float rcw = (cw - leftW) - padX * 2.0f;
+
+            // Eyebrow line
+            {
+                Gdiplus::Font eyeMono(&monoFam, 10.5f * dpi, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+                Gdiplus::Font eyeZh(&uiFam, 10.5f * dpi, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+                Gdiplus::SolidBrush orgBr(colTacOrg);
+                Gdiplus::SolidBrush dimBr(colInkDim);
+                Gdiplus::RectF eyeBnd;
+                g.MeasureString(L"TACTICAL SIMULATION", -1, &eyeMono, Gdiplus::PointF(0, 0), &eyeBnd);
+                g.DrawString(L"TACTICAL SIMULATION", -1, &eyeMono, Gdiplus::PointF(rx0, bodyY + 22.0f * dpi), &orgBr);
+                g.DrawString(L"·  多域联合仿真工作台", -1, &eyeZh,
+                             Gdiplus::PointF(rx0 + eyeBnd.Width + 6.0f * dpi, bodyY + 21.0f * dpi), &dimBr);
+            }
+
+            // Bold Brand Title with 3px Tactical Amber-Orange left prefix bar (exact match to Scenario List!)
+            {
+                const float ty = bodyY + 46.0f * dpi;
+                Gdiplus::SolidBrush barBr(colTacOrg);
+                g.FillRectangle(&barBr, rx0, ty + 3.0f * dpi, 3.0f * dpi, 24.0f * dpi);
+
+                Gdiplus::Font titleFont(&latinFam, 24.5f * dpi, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+                Gdiplus::SolidBrush heroBr(colInkHero);
+                g.DrawString(L"Super-DDCCSS-WWorld", -1, &titleFont, Gdiplus::PointF(rx0 + 11.0f * dpi, ty), &heroBr);
+
+                Gdiplus::Font subFont(&uiFam, 13.5f * dpi, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+                Gdiplus::SolidBrush bodyBr(colInkBody);
+                g.DrawString(L"多域航空物理仿真与实战推演平台", -1, &subFont,
+                             Gdiplus::PointF(rx0, ty + 35.0f * dpi), &bodyBr);
+            }
+
+            // Recessed 0px 3-Column Hardware Spec Block (exact twin of Scenario List 4-col telemetry well!)
+            {
+                const float sy = bodyY + 114.0f * dpi;
+                const float sh = 52.0f * dpi;
+                Gdiplus::SolidBrush wellBr(colRecess);
+                Gdiplus::Pen wellPen(colRuleBox, 1.0f);
+                g.FillRectangle(&wellBr, rx0, sy, rcw, sh);
+                g.DrawRectangle(&wellPen, rx0, sy, rcw, sh);
+
+                const wchar_t* lbls[3] = {L"图形管线", L"飞行力学", L"当前版本"};
+                const std::wstring vals[3] = {L"Vulkan 3-D", L"JSBSim 6-DOF", verW};
+                Gdiplus::Font lFont(&uiFam, 10.5f * dpi, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+                Gdiplus::Font vFont(&monoFam, 12.5f * dpi, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+                Gdiplus::SolidBrush dimBr(colInkDim);
+                Gdiplus::SolidBrush valBr(colInkTitle);
+
+                const float colW = rcw / 3.0f;
+                for (int ci = 0; ci < 3; ++ci) {
+                    const float xCell = rx0 + static_cast<float>(ci) * colW;
+                    if (ci > 0) {
+                        Gdiplus::Pen sepPen(Gdiplus::Color(255, 42, 47, 56), 1.0f);
+                        g.DrawLine(&sepPen, xCell, sy + 10.0f * dpi, xCell, sy + sh - 10.0f * dpi);
+                    }
+                    g.DrawString(lbls[ci], -1, &lFont, Gdiplus::PointF(xCell + 12.0f * dpi, sy + 9.0f * dpi), &dimBr);
+                    g.DrawString(vals[ci].c_str(), -1, &vFont, Gdiplus::PointF(xCell + 12.0f * dpi, sy + 27.0f * dpi), &valBr);
                 }
             }
 
-            // 5. Bottom Progress Track, Animated Sheen & Live Stage Label
-            const float barX = cx0 + 40.0f * dpi;
-            const float barW = cw - 80.0f * dpi;
-            const float barY = cy0 + ch - 56.0f * dpi;
-            const float barH = 6.5f * dpi;
+            // 6. Bottom Progress Track (Sharp 0px Recessed Track + Tactical Amber-Orange Fill)
             {
-                // Stage text (left) & numeric percentage (right)
-                Gdiplus::Font stFont(&uiFam, 12.5f * dpi, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-                Gdiplus::SolidBrush stBrush(Gdiplus::Color(230, 174, 198, 224));
+                const float barY = cy0 + ch - 62.0f * dpi;
+                const float barH = 8.0f * dpi;
+
+                Gdiplus::Font stFont(&uiFam, 12.0f * dpi, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+                Gdiplus::SolidBrush stBrush(colInkBody);
                 const std::wstring stageW = utf8ToWide(stageCopy);
-                g.DrawString(stageW.c_str(), -1, &stFont, Gdiplus::PointF(barX, barY - 24.0f * dpi), &stBrush);
+                g.DrawString(stageW.c_str(), -1, &stFont, Gdiplus::PointF(rx0, barY - 22.0f * dpi), &stBrush);
 
                 const int pct = std::clamp(static_cast<int>(std::lround(shownProgress * 100.0f)), 0, 100);
                 wchar_t pctBuf[16];
                 swprintf(pctBuf, 16, L"%d%%", pct);
-                Gdiplus::Font pctFont(&latinFam, 12.0f * dpi, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+                Gdiplus::Font pctFont(&monoFam, 12.5f * dpi, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
                 Gdiplus::RectF pb;
                 g.MeasureString(pctBuf, -1, &pctFont, Gdiplus::PointF(0, 0), &pb);
-                Gdiplus::SolidBrush pctBrush(Gdiplus::Color(240, 125, 211, 252));
-                g.DrawString(pctBuf, -1, &pctFont, Gdiplus::PointF(barX + barW - pb.Width, barY - 23.0f * dpi), &pctBrush);
+                Gdiplus::SolidBrush pctBrush(colTacOrg);
+                g.DrawString(pctBuf, -1, &pctFont, Gdiplus::PointF(rx0 + rcw - pb.Width, barY - 22.0f * dpi), &pctBrush);
 
-                // Track background
-                Gdiplus::GraphicsPath trackPath;
-                addRoundedRectPath(trackPath, barX, barY, barW, barH, barH * 0.5f);
-                Gdiplus::SolidBrush trBg(Gdiplus::Color(220, 20, 30, 48));
-                g.FillPath(&trBg, &trackPath);
+                // Sharp 0px track background
+                Gdiplus::SolidBrush trBg(colLeftWell);
+                Gdiplus::Pen trBdr(colRuleBox, 1.0f);
+                g.FillRectangle(&trBg, rx0, barY, rcw, barH);
+                g.DrawRectangle(&trBdr, rx0, barY, rcw, barH);
 
-                // Luminous progress fill
-                const float fillW = std::max(barH, barW * std::clamp(shownProgress, 0.02f, 1.0f));
-                Gdiplus::GraphicsPath fillPath;
-                addRoundedRectPath(fillPath, barX, barY, fillW, barH, barH * 0.5f);
-                Gdiplus::LinearGradientBrush fillBrush(
-                    Gdiplus::PointF(barX, barY), Gdiplus::PointF(barX + barW, barY),
-                    Gdiplus::Color(255, 14, 165, 233),
-                    Gdiplus::Color(255, 52, 211, 153));
-                g.FillPath(&fillBrush, &fillPath);
+                // Tactical Amber-Orange progress bar with chamfered leading edge
+                const float fillW = std::max(6.0f * dpi, (rcw - 2.0f) * std::clamp(shownProgress, 0.02f, 1.0f));
+                Gdiplus::SolidBrush fillBr(colTacOrg);
+                g.FillRectangle(&fillBr, rx0 + 1.0f, barY + 1.0f, fillW, barH - 2.0f);
 
-                // Moving bright sheen pulse along active fill
-                const float pulsePos = static_cast<float>(std::fmod(elapsedS * 0.72, 1.35)) - 0.2f;
-                const float sheenX = barX + pulsePos * fillW;
-                const float sheenW = 48.0f * dpi;
-                if (fillW > 20.0f * dpi) {
+                // Subtle moving amber highlight sweep along filled bar
+                const float pulsePos = static_cast<float>(std::fmod(elapsedS * 0.68, 1.35)) - 0.2f;
+                const float sheenX = rx0 + 1.0f + pulsePos * fillW;
+                const float sheenW = 36.0f * dpi;
+                if (fillW > 18.0f * dpi) {
                     const auto savedBar = g.Save();
-                    g.SetClip(&fillPath);
+                    g.SetClip(Gdiplus::RectF(rx0 + 1.0f, barY + 1.0f, fillW, barH - 2.0f));
                     Gdiplus::LinearGradientBrush shBrush(
                         Gdiplus::PointF(sheenX - sheenW, barY), Gdiplus::PointF(sheenX + sheenW, barY),
-                        Gdiplus::Color(0, 255, 255, 255), Gdiplus::Color(0, 255, 255, 255));
+                        Gdiplus::Color(0, 255, 210, 160), Gdiplus::Color(0, 255, 210, 160));
                     Gdiplus::Color shCols[3] = {
-                        Gdiplus::Color(0, 255, 255, 255),
-                        Gdiplus::Color(150, 255, 255, 255),
-                        Gdiplus::Color(0, 255, 255, 255),
+                        Gdiplus::Color(0, 255, 210, 160),
+                        Gdiplus::Color(115, 255, 210, 160),
+                        Gdiplus::Color(0, 255, 210, 160),
                     };
                     Gdiplus::REAL shPos[3] = {0.0f, 0.5f, 1.0f};
                     shBrush.SetInterpolationColors(shCols, shPos, 3);
-                    g.FillRectangle(&shBrush, sheenX - sheenW, barY, sheenW * 2.0f, barH);
+                    g.FillRectangle(&shBrush, sheenX - sheenW, barY + 1.0f, sheenW * 2.0f, barH - 2.0f);
                     g.Restore(savedBar);
                 }
+
+                // Bright leading tick on active fill edge
+                Gdiplus::SolidBrush leadBr(colTacOrgHi);
+                g.FillRectangle(&leadBr, rx0 + 1.0f + std::max(0.0f, fillW - 3.0f * dpi), barY + 1.0f, 3.0f * dpi, barH - 2.0f);
             }
 
-            // Subtle bottom footer line
+            // Quiet footer line
             {
                 Gdiplus::Font footFont(&uiFam, 10.5f * dpi, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-                Gdiplus::SolidBrush footBrush(Gdiplus::Color(150, 120, 142, 174));
+                Gdiplus::SolidBrush footBrush(colInkDim);
                 g.DrawString(L"实时 6-DOF 飞行力学 · 机载传感器与导弹物理引擎 · 舰载与多域协同", -1, &footFont,
-                             Gdiplus::PointF(barX, cy0 + ch - 30.0f * dpi), &footBrush);
+                             Gdiplus::PointF(rx0, cy0 + ch - 28.0f * dpi), &footBrush);
             }
 
             g.Restore(saved);
 
-            // Outer crisp glass rim stroke
+            // Outer crisp 1px sharp hardware perimeter
             {
-                Gdiplus::Pen rimPen(Gdiplus::Color(190, 48, 72, 106), std::max(1.0f, 1.2f * dpi));
-                g.DrawPath(&rimPen, &cardPath);
+                Gdiplus::Pen rimPen(colRuleMain, 1.0f);
+                g.DrawRectangle(&rimPen, cx0, cy0, cw, ch);
             }
 
             POINT dstPt{winX, winY};

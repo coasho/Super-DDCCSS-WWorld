@@ -114,6 +114,10 @@ public:
         bool tacviewGlyph = false; ///< Tacview BVR constant-screen-pixel silhouette centered at (x, y)
         bool hasVelocityVec = false; ///< Projected 3-D velocity leader vector from (x, y) -> (velTipX, velTipY)
         float velTipX = 0.0f, velTipY = 0.0f;
+        int vehicleSlot = -1;            ///< Backed live vehicle slot (>= 0) for interactive double-click lock/jump
+        std::uint32_t carrierId = 0u;    ///< Backed live carrier ID (> 0) for interactive double-click lock/jump
+        bool hasWorldPos = false;        ///< True when worldPosEcef holds a valid 3-D ECEF point (e.g. sensor track Free jump)
+        double worldPosEcef[3] = {0.0, 0.0, 0.0};
     };
     /// Project a 3-D ECEF position into a Label's on-screen coordinates or off-screen edge direction.
     static void projectLabel(const vsg::dvec3& posEcef, const vsg::dmat4& view, const vsg::dmat4& proj,
@@ -151,6 +155,14 @@ private:
     ExecutionContext execCtx_;
     std::vector<VehicleMeta> vehicles_;
     const std::vector<ipc::FlightStatus>* status_ = nullptr;
+    // Cached first-click target so fast-moving entity labels still trigger double-click reliably even if the pill shifts slightly.
+    mutable double lastLabelClickWallS_ = -10.0;
+    mutable float lastLabelClickX_ = 0.0f;
+    mutable float lastLabelClickY_ = 0.0f;
+    mutable int lastLabelClickSlot_ = -1;
+    mutable std::uint32_t lastLabelClickCarrierId_ = 0u;
+    mutable bool lastLabelClickHasPos_ = false;
+    mutable double lastLabelClickWorldPos_[3] = {0.0, 0.0, 0.0};
 };
 
 } // namespace fsim::ui

@@ -1413,3 +1413,103 @@ TEST_CASE("ViewerPrefs persists externalEditorPath and externalEditorArgs cleanl
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
 }
+
+TEST_CASE("CameraDirector and CameraController jump Free camera focus cleanly on entity and track double-click",
+          "[viewer][camera][label_jump]") {
+    auto ellipsoid = vsg::EllipsoidModel::create();
+    auto lookAt = vsg::LookAt::create();
+    auto cam = vsg::Camera::create();
+    cam->viewMatrix = lookAt;
+    auto ctrl = world::CameraController::create(cam, lookAt, ellipsoid);
+    ctrl->setMode(world::CameraController::Mode::Free);
+    ctrl->setFreeView(37.5, -123.0, 9000.0, 35000.0, 180.0, 82.0);
+    ctrl->update(nullptr, 0.0);
+    REQUIRE(ctrl->mode() == world::CameraController::Mode::Free);
+    REQUIRE(ctrl->distance() == Catch::Approx(35000.0).margin(1.0));
+
+    CameraDirectorConfig cfg{};
+    cfg.capacity = 4;
+    CameraDirector director(cfg);
+
+    ui::ViewerControls controls;
+    controls.cameraMode.store(static_cast<int>(world::CameraController::Mode::Free), std::memory_order_relaxed);
+    controls.selectedVehicle.store(1, std::memory_order_relaxed);
+    controls.selectedCarrierId.store(0u, std::memory_order_relaxed);
+    controls.focusJumpRequested.store(true, std::memory_order_relaxed);
+
+    auto makeSlot = [](std::uint32_t id, const char* name, const char* type) {
+        VehicleSlotDescriptor d{};
+        d.id = id;
+        d.generation = 1u;
+        d.alive = true;
+        d.name = name;
+        d.type = type;
+        return d;
+    };
+
+    const vsg::dvec3 p0 = ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(37.50, -123.00, 9000.0));
+    const vsg::dvec3 p1 = ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(37.62, -122.88, 11500.0));
+    std::vector<unsigned char> alive = {1u, 1u, 0u, 0u};
+    std::vector<VehicleSlotDescriptor> slotDescs(4);
+    slotDescs[0] = makeSlot(1u, "blue-lead-1", "jsbsim:f22a");
+    slotDescs[1] = makeSlot(2u, "red-dragon-1", "jsbsim:j20a");
+    std::vector<ui::MonitorGui::VehicleMeta> meta = {{"blue-lead-1", "jsbsim:f22a"}, {"red-dragon-1", "jsbsim:j20a"}, {}, {}};
+    sim::SnapshotBatch batch{};
+    batch.simTime = 1.0;
+    batch.states.resize(4);
+    batch.states[0] = makeState(1.0, p0.x, p0.y, p0.z);
+    batch.states[1] = makeState(1.0, p1.x, p1.y, p1.z);
+
+    SessionFrame frame{};
+    frame.hasBatch = true;
+    frame.simTime = 1.0;
+    frame.alive = &alive;
+    frame.slots = &slotDescs;
+    frame.vehicleMeta = &meta;
+    frame.rawBatch = &batch;
+    frame.drawnStates = batch.states;
+
+    CameraFrameContext ctx{
+        frame, controls, world::CameraController::Mode::Free,
+        ctrl->distance(), ctrl->targetDistance(), ctrl->hasTarget(),
+        lookAt->center, ctrl->focus(),
+        [](std::size_t) { return false; },
+        [](std::size_t) { return 14.0; }, {}, ellipsoid.get(), nullptr, nullptr};
+
+    // 1. Entity jump in Free camera mode: keeps Free mode, jumps focus to p1, pulls distant zoom in, eases elevation
+    const auto plan = director.evaluateFrame(ctx);
+    CHECK(plan.jumpFreeFocus);
+    CHECK(plan.holdAtFocus);
+    CHECK(plan.beginVehicleTransition);
+    CHECK(vsg::length(plan.holdAtEcef - p1) < 1e-3);
+    CHECK(plan.jumpMaxDistanceM <= 260.0);
+    CHECK_FALSE(controls.focusJumpRequested.load());
+
+    CameraDirector::applyPlan(plan, *ctrl, 0.5);
+    CHECK(ctrl->mode() == world::CameraController::Mode::Free);
+    CHECK(vsg::length(ctrl->focus() - p1) < 1e-3);
+    CHECK(ctrl->distance() <= 260.0);
+    CHECK(ctrl->elevationDeg() < 30.0);
+
+    // 2. Arbitrary 3-D sensor track jump in Free mode: moves focus without mutating selectedVehicle
+    const vsg::dvec3 pTrack = ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(37.70, -122.75, 10200.0));
+    controls.focusJumpPointEcefX.store(pTrack.x, std::memory_order_relaxed);
+    controls.focusJumpPointEcefY.store(pTrack.y, std::memory_order_relaxed);
+    controls.focusJumpPointEcefZ.store(pTrack.z, std::memory_order_relaxed);
+    controls.focusJumpPointRequested.store(true, std::memory_order_relaxed);
+
+    const auto ptPlan = director.evaluateFrame(ctx);
+    CHECK(ptPlan.jumpFreeFocus);
+    CHECK(vsg::length(ptPlan.holdAtEcef - pTrack) < 1e-3);
+    CHECK(controls.selectedVehicle.load() == 1);
+    CameraDirector::applyPlan(ptPlan, *ctrl, 0.5);
+    CHECK(ctrl->mode() == world::CameraController::Mode::Free);
+    CHECK(vsg::length(ctrl->focus() - pTrack) < 1e-3);
+
+    // 3. When a carrier is selected, CameraDirector leaves focusJumpRequested untouched for main.cpp carrier handling
+    controls.selectedCarrierId.store(78u, std::memory_order_relaxed);
+    controls.focusJumpRequested.store(true, std::memory_order_relaxed);
+    const auto carPlan = director.evaluateFrame(ctx);
+    CHECK_FALSE(carPlan.jumpFreeFocus);
+    CHECK(controls.focusJumpRequested.load());
+}

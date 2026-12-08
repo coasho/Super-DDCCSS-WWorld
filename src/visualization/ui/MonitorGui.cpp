@@ -933,6 +933,15 @@ void MonitorGui::drawLabels() const {
     ImFont* labelFont = ImGui::GetFont();
     const float baseFontSize = ImGui::GetFontSize();
 
+    struct LabelHitEntry {
+        std::size_t idx = 0u;
+        ImVec2 lo{0.0f, 0.0f};
+        ImVec2 hi{0.0f, 0.0f};
+        float rounding = 0.0f;
+    };
+    std::vector<LabelHitEntry> hitEntries;
+    hitEntries.reserve(labels_.size());
+
     for (std::size_t idx : drawOrder) {
         const Label& l = labels_[idx];
         ImU32 bg = 0, border = 0, fg = 0, accent = 0;
@@ -1101,6 +1110,7 @@ void MonitorGui::drawLabels() const {
                 } else {
                     dl->AddText(textPos, fg, l.text.c_str());
                 }
+                hitEntries.push_back({idx, lo, hi, roundR});
                 continue;
             }
 
@@ -1143,6 +1153,7 @@ void MonitorGui::drawLabels() const {
 
             drawTacticalGlyph(dl, lo.x + padX + 7.2f * k, lo.y + boxH * 0.5f, 6.6f * k, l.glyph, l.iconKind, fg, accent, k);
             dl->AddText(ImVec2(lo.x + padX + iconSpace, lo.y + (boxH - size.y) * 0.5f), fg, l.text.c_str());
+            hitEntries.push_back({idx, lo, hi, 3.5f * k});
             continue;
         }
 
@@ -1231,9 +1242,134 @@ void MonitorGui::drawLabels() const {
 
         drawTacticalGlyph(dl, lo.x + padX + 6.8f * k, bcy, 6.2f * k, l.glyph, l.iconKind, fg, accent, k);
         dl->AddText(ImVec2(lo.x + padX + iconSpace, lo.y + (boxH - size.y) * 0.5f), fg, edgeText.c_str());
+        hitEntries.push_back({idx, lo, hi, 4.5f * k});
     }
+
+    // Interactive double-click on any entity/track label:
+    //  - Non-Free camera (Chase / Orbit / Overview): lock camera onto the clicked entity (or reset view if already locked).
+    //  - Free camera: jump Free camera focus directly to that entity / track 3-D viewpoint while remaining in Free mode.
+    const LabelHitEntry* hoveredHit = nullptr;
+    bool hoveredIsFreeCam = false;
+    bool hoveredIsEntity = false;
+    bool hoveredAlreadySel = false;
+    if (controls_ && !hitEntries.empty()) {
+        const ImGuiIO& io = ImGui::GetIO();
+        const ImVec2 mp = io.MousePos;
+        const bool mouseValid = std::isfinite(mp.x) && std::isfinite(mp.y) && mp.x > -1e5f && mp.y > -1e5f;
+        const bool inVp = !plan2 || (mp.x >= clipL && mp.x <= clipR && mp.y >= clipT && mp.y <= clipB);
+        const bool uiOwnsMouse = io.WantCaptureMouse || ImGui::IsAnyItemHovered() ||
+                                 ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow | ImGuiHoveredFlags_AllowWhenBlockedByPopup);
+        const int camModeInt = controls_->cameraMode.load(std::memory_order_relaxed);
+        const bool isFreeCam = (camModeInt == static_cast<int>(world::CameraController::Mode::Free));
+        hoveredIsFreeCam = isFreeCam;
+
+        if (mouseValid && inVp && !uiOwnsMouse) {
+            const float hitPad = 4.0f * k;
+            for (auto it = hitEntries.rbegin(); it != hitEntries.rend(); ++it) {
+                const Label& lbl = labels_[it->idx];
+                const bool hasEntity = (lbl.vehicleSlot >= 0 || lbl.carrierId != 0u);
+                const bool interactive = hasEntity || (isFreeCam && lbl.hasWorldPos);
+                if (!interactive) continue;
+                if (mp.x >= it->lo.x - hitPad && mp.x <= it->hi.x + hitPad &&
+                    mp.y >= it->lo.y - hitPad && mp.y <= it->hi.y + hitPad) {
+                    hoveredHit = &(*it);
+                    hoveredIsEntity = hasEntity;
+                    hoveredAlreadySel = lbl.selected;
+                    break;
+                }
+            }
+
+            if (hoveredHit) {
+                dl->AddRectFilled(hoveredHit->lo, hoveredHit->hi, colour(255, 255, 255, 24), hoveredHit->rounding);
+                dl->AddRect(hoveredHit->lo, hoveredHit->hi, colour(255, 224, 128, 242), hoveredHit->rounding, 1.75f * k, ImDrawFlags_None);
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    const Label& lbl = labels_[hoveredHit->idx];
+                    lastLabelClickWallS_ = ImGui::GetTime();
+                    lastLabelClickX_ = mp.x;
+                    lastLabelClickY_ = mp.y;
+                    lastLabelClickSlot_ = lbl.vehicleSlot;
+                    lastLabelClickCarrierId_ = lbl.carrierId;
+                    lastLabelClickHasPos_ = lbl.hasWorldPos;
+                    lastLabelClickWorldPos_[0] = lbl.worldPosEcef[0];
+                    lastLabelClickWorldPos_[1] = lbl.worldPosEcef[1];
+                    lastLabelClickWorldPos_[2] = lbl.worldPosEcef[2];
+                }
+            }
+
+            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                int targetSlot = -1;
+                std::uint32_t targetCarrierId = 0u;
+                bool targetHasPos = false;
+                double targetWorldPos[3] = {0.0, 0.0, 0.0};
+                if (hoveredHit) {
+                    const Label& lbl = labels_[hoveredHit->idx];
+                    targetSlot = lbl.vehicleSlot;
+                    targetCarrierId = lbl.carrierId;
+                    targetHasPos = lbl.hasWorldPos;
+                    targetWorldPos[0] = lbl.worldPosEcef[0];
+                    targetWorldPos[1] = lbl.worldPosEcef[1];
+                    targetWorldPos[2] = lbl.worldPosEcef[2];
+                } else {
+                    const double nowS = ImGui::GetTime();
+                    const float dragDist = std::hypot(mp.x - lastLabelClickX_, mp.y - lastLabelClickY_);
+                    if (nowS - lastLabelClickWallS_ <= 0.55 && dragDist <= 26.0f * k) {
+                        targetSlot = lastLabelClickSlot_;
+                        targetCarrierId = lastLabelClickCarrierId_;
+                        targetHasPos = lastLabelClickHasPos_;
+                        targetWorldPos[0] = lastLabelClickWorldPos_[0];
+                        targetWorldPos[1] = lastLabelClickWorldPos_[1];
+                        targetWorldPos[2] = lastLabelClickWorldPos_[2];
+                    }
+                }
+
+                if (targetCarrierId != 0u) {
+                    const bool sameCar = (controls_->selectedCarrierId.load(std::memory_order_relaxed) == targetCarrierId);
+                    controls_->selectedCarrierId.store(targetCarrierId, std::memory_order_relaxed);
+                    controls_->focusJumpRequested.store(true, std::memory_order_relaxed);
+                    if (!isFreeCam && sameCar) {
+                        controls_->cameraReset.store(true, std::memory_order_relaxed);
+                    }
+                    lastLabelClickWallS_ = -10.0;
+                } else if (targetSlot >= 0) {
+                    const int prevSlot = controls_->selectedVehicle.load(std::memory_order_relaxed);
+                    const std::uint32_t prevCar = controls_->selectedCarrierId.load(std::memory_order_relaxed);
+                    controls_->selectedCarrierId.store(0u, std::memory_order_relaxed);
+                    controls_->selectedVehicle.store(targetSlot, std::memory_order_relaxed);
+                    controls_->focusJumpRequested.store(true, std::memory_order_relaxed);
+                    if (!isFreeCam && prevCar == 0u && prevSlot == targetSlot) {
+                        controls_->cameraReset.store(true, std::memory_order_relaxed);
+                    }
+                    lastLabelClickWallS_ = -10.0;
+                } else if (isFreeCam && targetHasPos) {
+                    controls_->focusJumpPointEcefX.store(targetWorldPos[0], std::memory_order_relaxed);
+                    controls_->focusJumpPointEcefY.store(targetWorldPos[1], std::memory_order_relaxed);
+                    controls_->focusJumpPointEcefZ.store(targetWorldPos[2], std::memory_order_relaxed);
+                    controls_->focusJumpPointRequested.store(true, std::memory_order_relaxed);
+                    lastLabelClickWallS_ = -10.0;
+                }
+            }
+        }
+    }
+
     if (plan2) {
         dl->PopClipRect();
+    }
+
+    if (hoveredHit) {
+        const char* hint = hoveredIsFreeCam
+            ? (hoveredIsEntity ? "双击跳转自由视角至此目标" : "双击跳转自由视角至此航迹")
+            : (hoveredAlreadySel ? "已锁定此视角（双击重置观察角）" : "双击锁定此实体视角");
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(9.0f * k, 5.0f * k));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, tint(27.0f / 255.0f, 30.0f / 255.0f, 36.0f / 255.0f, 0.96f));
+        ImGui::PushStyleColor(ImGuiCol_Border, tint(56.0f / 255.0f, 62.0f / 255.0f, 74.0f / 255.0f, 1.0f));
+        ImGui::BeginTooltip();
+        ImGui::TextUnformatted(hint);
+        ImGui::EndTooltip();
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(2);
     }
 }
 
