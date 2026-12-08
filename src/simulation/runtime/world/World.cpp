@@ -25,6 +25,7 @@
 #include "simulation/mission_systems/gun/Gun.h"
 #include "simulation/mission_systems/radar/Radar.h"
 #include "simulation/mission_systems/rcs/StoreRcs.h"
+#include "simulation/mission_systems/refuel/AerialRefuel.h"
 #include "simulation/mission_systems/rf/Path.h"
 #include "simulation/mission_systems/weapon/LaunchEligibility.h"
 #include "simulation/mission_systems/weapon/TrackKinematics.h"
@@ -630,6 +631,12 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
     if(const auto liquid=liquidMaterials_.find(aircraft);liquid!=liquidMaterials_.end())e->liquidMaterials=liquid->second;
     e->slot = slot;
     e->rng = Rng::forVehicle(options_.seed, 0, id);
+    e->refuelVisualRng = Rng::forVehicle(options_.seed, 0x52465649ull, id);
+    if (ms::refuel::aircraftHasFixedRefuelProbe(aircraft)) {
+        e->refuelProbeCommanded = true;
+        e->refuelProbeExplicit = true;
+        e->refuelProbePos01 = 1.0;
+    }
     e->controlDivider = std::max(1u, spec.controlDivider);
     // Neutral defaults until the first command: cruise power airborne, idle on the ground.
     e->inputs.setThrottleAll(spec.initial.onGround ? 0.0 : 0.65);
@@ -788,6 +795,17 @@ bool World::resetVehicle(std::uint32_t id, const sim::InitialConditions* ic, std
     // A flight model's reset returns its air to calm and standard: the world's, as a new vehicle's (design 7.2)
     applyEnvironment(model);
     e->storeFlight.invalidateMasses();
+    e->refuelProbeDamaged = false;
+    e->refuelVisualHistory.clear();
+    e->refuelVisualJitterM[0] = e->refuelVisualJitterM[1] = e->refuelVisualJitterM[2] = 0.0;
+    if (ms::refuel::aircraftHasFixedRefuelProbe(e->info.aircraft)) {
+        e->refuelProbeCommanded = true;
+        e->refuelProbePos01 = 1.0;
+    } else {
+        e->refuelProbeCommanded = false;
+        e->refuelProbeExplicit = false;
+        e->refuelProbePos01 = 0.0;
+    }
     applyStoreMasses(*e);
     // Write retained inventory BEFORE reconciling the reset plant's derived
     // mass/CG/J. An empty supported transaction applies no physical impulse
@@ -3264,6 +3282,54 @@ bool World::releaseCarrierArrestment(std::uint32_t vehicleId) {
     if (!e || !e->carrierDeckEffect) return false;
     e->carrierDeckEffect->releaseArrestment();
     return true;
+}
+
+bool World::setRefuelProbe(std::uint32_t vehicleId, bool deploy, bool immediate) {
+    Entry* e = entry(vehicleId);
+    if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft) return false;
+    const auto* hw = ms::refuel::lookupRefuelHardware(e->info.aircraft);
+    if (!hw || hw->kind == ms::refuel::ReceptacleKind::None) return false;
+    if (ms::refuel::aircraftHasFixedRefuelProbe(e->info.aircraft)) {
+        e->refuelProbeCommanded = true;
+        e->refuelProbeExplicit = true;
+        e->refuelProbePos01 = 1.0;
+        return true;
+    }
+    if (e->refuelProbeDamaged) return false;
+    e->refuelProbeCommanded = deploy;
+    e->refuelProbeExplicit = true;
+    if (immediate) e->refuelProbePos01 = deploy ? 1.0 : 0.0;
+    return true;
+}
+
+double World::refuelProbePosition(std::uint32_t vehicleId) const noexcept {
+    const Entry* e = entry(vehicleId);
+    if (!e || !e->info.alive) return 0.0;
+    return e->refuelProbePos01;
+}
+
+bool World::refuelProbeDamaged(std::uint32_t vehicleId) const noexcept {
+    const Entry* e = entry(vehicleId);
+    if (!e || !e->info.alive) return false;
+    return e->refuelProbeDamaged;
+}
+
+ms::RefuelVisualCueV1 World::refuelVisualCue(std::uint32_t vehicleId) const {
+    ms::RefuelVisualCueV1 out{};
+    const Entry* e = entry(vehicleId);
+    if (!e || !e->info.alive || e->refuelVisualHistory.empty()) return out;
+    // Realistic human/optical VisNav visual-processing & neuromuscular transport latency (0.16 s)
+    constexpr double kVisualTransportDelayS = 0.16;
+    const double targetTime = simTime_ - kVisualTransportDelayS;
+    const ms::RefuelVisualCueV1* chosen = &e->refuelVisualHistory.front();
+    for (const auto& sample : e->refuelVisualHistory) {
+        if (sample.sampleTimeS <= targetTime + 1e-6) {
+            chosen = &sample;
+        } else {
+            break;
+        }
+    }
+    return *chosen;
 }
 
 } // namespace fsim::session

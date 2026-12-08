@@ -3385,6 +3385,34 @@ FSIM_API uint32_t fsim_ipc_list_worlds(fsim_ipc_world_info* out, uint32_t max_co
  * Range-only: Agent handles are refused (FSIM_NOT_ALLOWED). */
 FSIM_API int fsim_world_publish_now(fsim_world* world);
 
+/* ---------------------------------------------------------------------------
+ * Aerial refueling receiver probe / UARRSI slipway door & cockpit optical AAR
+ * perception cue (additive V1; legal for both Range and own-vehicle Agent handles).
+ * ------------------------------------------------------------------------- */
+typedef struct fsim_refuel_visual_cue_v1 {
+    uint32_t struct_size;               /* fsim_refuel_visual_cue_v1_init */
+    int32_t visible;                    /* 1 when tanker rig is inside optical range (< 140 m) & cockpit FOV */
+    int32_t method;                     /* 0 flying_boom, 1 probe_and_drogue, 2 boom_and_drogue */
+    int32_t rig_state;                  /* 0 stowed, 1 deploying, 2 ready, 3 contact, 4 breakaway */
+    double sample_time_s;               /* delayed optical observation timestamp (s) */
+    double tanker_pivot_rel_body_m[3];  /* noisy optically observed tanker ventral pivot in receiver body frame (m) */
+    double target_rel_body_m[3];        /* noisy optically observed drogue basket or boom nozzle in receiver body frame (m) */
+    double tanker_heading_rel_rad;      /* visually estimated tanker heading minus receiver heading (rad) */
+    double range_m;                     /* noisy optical range to basket/nozzle (m) */
+    int32_t pdl_up_down;                /* tanker belly PDL elevation cue (-2 red UP .. 0 green .. +2 red DN) */
+    int32_t pdl_fwd_aft;                /* tanker belly PDL extension cue (-2 red AFT .. 0 green .. +2 red FWD) */
+    int32_t pdl_visible;                /* 1 when belly PDL strip visible (FlyingBoom inside < 95 m) */
+    int32_t rim_strike_warning;         /* 1 when basket is visibly whipping from rim impact / hose-whip */
+} fsim_refuel_visual_cue_v1;
+
+FSIM_API void fsim_refuel_visual_cue_v1_init(fsim_refuel_visual_cue_v1* cue);
+/* Command receiver aerial refueling probe or dorsal UARRSI slipway door (extend != 0 extends, 0 retracts). */
+FSIM_API int fsim_vehicle_set_refuel_probe(fsim_world* world, uint32_t id, int32_t extend);
+/* Read current hydraulic probe/door position [0..1] and rim-strike shear/jam damage flag. */
+FSIM_API int fsim_vehicle_refuel_probe_status(const fsim_world* world, uint32_t id, double* out_position01, int32_t* out_damaged);
+/* Read own cockpit optical AAR visual cue (noisy, 0.16 s delayed, forward FOV < 140 m, zero entity IDs). */
+FSIM_API int fsim_vehicle_refuel_visual_cue_v1(const fsim_world* world, uint32_t id, fsim_refuel_visual_cue_v1* out);
+
 #ifdef __cplusplus
 }
 

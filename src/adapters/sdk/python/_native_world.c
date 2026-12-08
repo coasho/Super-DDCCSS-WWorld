@@ -569,6 +569,58 @@ PyObject* world_publish_now(PyObject* o, PyObject* const* args, Py_ssize_t n) {
     Py_RETURN_NONE;
 }
 
+PyObject* world_set_refuel_probe(PyObject* o, PyObject* const* args, Py_ssize_t n) {
+    WorldObject* self = (WorldObject*)o;
+    uint32_t id = 0;
+    int extend = 1;
+    if (!check_args(n, 2, 2, "set_refuel_probe") || !as_u32(args[0], &id) || !as_int(args[1], &extend) || !WORLD_IDLE(self))
+        return NULL;
+    const int rc = fsim_vehicle_set_refuel_probe(self->world, id, extend);
+    if (rc == FSIM_NOT_ALLOWED) return fail();
+    return PyBool_FromLong(rc == FSIM_OK);
+}
+
+PyObject* world_refuel_probe_status(PyObject* o, PyObject* const* args, Py_ssize_t n) {
+    WorldObject* self = (WorldObject*)o;
+    uint32_t id = 0;
+    if (!check_args(n, 1, 1, "refuel_probe_status") || !as_u32(args[0], &id)) return NULL;
+    double pos = 0.0;
+    int32_t damaged = 0;
+    const int rc = fsim_vehicle_refuel_probe_status(self->world, id, &pos, &damaged);
+    if (rc != FSIM_OK) return fail();
+    return Py_BuildValue("(dO)", pos, damaged ? Py_True : Py_False);
+}
+
+PyObject* world_refuel_visual_cue(PyObject* o, PyObject* const* args, Py_ssize_t n) {
+    WorldObject* self = (WorldObject*)o;
+    uint32_t id = 0;
+    if (!check_args(n, 1, 1, "refuel_visual_cue") || !as_u32(args[0], &id)) return NULL;
+    fsim_refuel_visual_cue_v1 cue;
+    fsim_refuel_visual_cue_v1_init(&cue);
+    const int rc = fsim_vehicle_refuel_visual_cue_v1(self->world, id, &cue);
+    if (rc != FSIM_OK) return fail();
+    PyObject* pivot = double_tuple(cue.tanker_pivot_rel_body_m, 3);
+    PyObject* target = double_tuple(cue.target_rel_body_m, 3);
+    if (!pivot || !target) {
+        Py_XDECREF(pivot);
+        Py_XDECREF(target);
+        return NULL;
+    }
+    return Py_BuildValue("(OiidNNddiiOO)",
+                         cue.visible ? Py_True : Py_False,
+                         (int)cue.method,
+                         (int)cue.rig_state,
+                         cue.sample_time_s,
+                         pivot,
+                         target,
+                         cue.tanker_heading_rel_rad,
+                         cue.range_m,
+                         (int)cue.pdl_up_down,
+                         (int)cue.pdl_fwd_aft,
+                         cue.pdl_visible ? Py_True : Py_False,
+                         cue.rim_strike_warning ? Py_True : Py_False);
+}
+
 PyObject* mod_ipc_list_worlds(PyObject* m, PyObject* const* args, Py_ssize_t n) {
     (void)m;
     (void)args;

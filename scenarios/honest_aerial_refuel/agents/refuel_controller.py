@@ -1,16 +1,20 @@
-"""Critically damped 6-DOF closed-loop aerial refueling controller (100% Agent-legal).
+"""Honest 6-DOF closed-loop aerial refueling controller (100% Agent-legal, ZERO cheats).
 
-Zero kinematic overrides, zero fuel injection, zero referee/truth reads (`truth_reads == 0`).
-Every control input comes exclusively from legal `Agent` perceptions:
+Zero kinematic overrides, zero fuel injection, zero referee/truth reads (`truth_reads == 0`),
+and ZERO Link-16 basket/boom coordinate smuggling. Every control input comes exclusively from
+legal `Agent` perceptions:
   - Ownship INS/GPS/air-data (`agent.ownship()`),
-  - Modeled Link-16 PPLI peer tracks (`agent.peers()`),
-  - Modeled RF DMS radio/boom-director broadcasts (`agent.send()` / `agent.receive()`).
+  - Realistic ~3 Hz Link-16 PPLI peer tracks (`agent.peers()`) for coarse rendezvous & echelon,
+  - Compact 8-byte RF voice/C2 radio clearance packets (`agent.send()` / `agent.receive()`)
+    carrying ONLY rig state, method, and cleared queue index — NEVER basket/boom coordinates,
+  - Native delayed (0.16 s), noisy, cockpit-FOV-scoped optical AAR visual perception
+    (`agent.refuel_visual_cue()`) plus discrete 5-band tanker belly Pilot Director Lights (PDL),
+  - Explicit hydraulic refueling probe / dorsal UARRSI slipway door actuation
+    (`agent.set_refuel_probe(True/False)`, `agent.refuel_probe_position()`, `agent.refuel_probe_damaged()`).
 
-Drives native 6-DOF JSBSim aerodynamics directly via `Level.ATTITUDE`
-(`roll_rad`, `pitch_rad`, `airspeed_ms`, `heading_rad=HOLD`, `throttle=HOLD`) at full
-scenario step rate, using a live load-factor-compensated trim-pitch estimator to absorb
-Biot-Savart tanker wake downwash and fuel-transfer weight changes without the double-integrator
-vertical porpoising of outer-HSA altitude loops.
+Under realistic upper-air turbulence, Crow wake meandering, and 3-D Rankine bow-wave wash,
+receivers legitimately experience missed stabs, basket rim bounces / hose-whip wave-offs,
+gust-induced breakaways, re-attempts, and (on severe overspeed rim strikes) damaged-probe aborts.
 """
 
 from __future__ import annotations
@@ -19,15 +23,24 @@ import math
 import struct
 from typing import Any
 
-from fsim.world import HOLD, Level, PayloadState, RefuelAction, RefuelMethod, TaskKind, TOPIC_FREE_FORM
+from fsim.world import (
+    HOLD,
+    Level,
+    PayloadState,
+    RefuelAction,
+    RefuelMethod,
+    RefuelState,
+    TaskKind,
+    TOPIC_FREE_FORM,
+)
 
 _WGS84_A = 6378137.0
 _WGS84_F = 1.0 / 298.257223563
 _WGS84_E2 = _WGS84_F * (2.0 - _WGS84_F)
 _G = 9.80665
 
-# Factual .glb-verified aircraft refueling receptacle / probe coordinates in model-origin body frame (m)
-# synchronized with src/simulation/mission_systems/refuel/AerialRefuel.cpp (static public aircraft specs).
+# Public airframe geometry: receiver's OWN probe tip or dorsal UARRSI receptacle in own body frame (m)
+# (what the pilot knows about their own aircraft; synchronized with AerialRefuel.cpp).
 _PORT_BODY_M: dict[str, tuple[str, tuple[float, float, float]]] = {
     "f15c": ("boom", (1.85, -1.12, -0.68)),
     "f16c": ("boom", (-0.85, 0.0, -0.70)),
@@ -42,12 +55,6 @@ _PORT_BODY_M: dict[str, tuple[str, tuple[float, float, float]]] = {
     "j20a": ("drogue", (8.20, 1.17, -0.92)),
 }
 
-_TANKER_PIVOT_BODY_M: dict[str, tuple[float, float, float]] = {
-    "kc135r": (-14.8, 0.0, -0.06),
-    "kc46a": (-19.5, 0.0, 0.18),
-    "kc46a_drogue": (-16.8, 0.0, 0.78),
-}
-
 # Nominal 1g cruise trim pitch (deg) at FL210-220 / 205 m/s so tick-0 attitude starts smoothly
 # on trim; continuously refined online from legal ownship INS/airdata (pitch, gamma, load_factor).
 _NOMINAL_TRIM_PITCH_DEG: dict[str, float] = {
@@ -59,18 +66,18 @@ _NOMINAL_TRIM_PITCH_DEG: dict[str, float] = {
     "f22a": 2.90,
 }
 
-# Compact 36-byte binary RF DMS packets (fits cleanly within Link-16 57.6 kbps TDMA share with zero queuing!)
-# Tanker director packet: magic=0xA1, state(u8), method(u8), cleared_idx(u8), t(f32), pitch(f32),
-#                         piv_x/y/z(3*f32), tip_x/y/z(3*f32), hose_payout(f32) -> 4 + 9*4 = 40 bytes!
-_DIR_FMT = "<BBBBfffffffff"
+# Authentic 8-byte RF voice/C2 clearance packet:
+#   magic=0xA1, state(u8), method(u8), cleared_idx(u8), tx_time_s(f32)
+# STRICTLY ZERO boom/basket coordinates, ZERO tanker pitch, ZERO hose payout!
+_DIR_FMT = "<BBBBf"
 _DIR_MAGIC = 0xA1
 _CLR_FMT = "<BB"
 _CLR_MAGIC = 0xA2
-_RF_STOWED = 0
-_RF_DEPLOYING = 1
-_RF_READY = 2
-_RF_CONTACT = 3
-_RF_BREAKAWAY = 4
+_RF_STOWED = int(RefuelState.STOWED)
+_RF_DEPLOYING = int(RefuelState.DEPLOYING)
+_RF_READY = int(RefuelState.READY)
+_RF_CONTACT = int(RefuelState.CONTACT)
+_RF_BREAKAWAY = int(RefuelState.BREAKAWAY)
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
@@ -97,17 +104,15 @@ def _wgs84_radii(lat_rad: float) -> tuple[float, float]:
     return r_m, r_n
 
 
-def _solve_hose_catenary(payout_m: float, alt_m: float, tas_ms: float) -> tuple[float, float]:
-    """Static hose-and-drogue catenary equilibrium (aft_m, drop_m) matching AerialRefuel.cpp."""
-    length = max(float(payout_m), 0.1)
-    h_km = max(float(alt_m), 0.0) * 1e-3
-    rho = 1.225 * math.exp(-h_km / 8.5) if h_km <= 11.0 else 0.3639 * math.exp(-(h_km - 11.0) / 6.34)
-    v = max(float(tas_ms) if math.isfinite(tas_ms) else 180.0, 35.0)
-    q = 0.5 * rho * v * v
-    tension = max(q * 0.28 + 0.25 * q * 0.03 * math.pi * 0.08 * length, 250.0)
-    weight = 38.0 * _G + 0.5 * 11.5 * _G * length
-    ang = _clamp(math.atan2(weight, tension), math.radians(4.0), math.radians(55.0))
-    return length * math.cos(ang), length * math.sin(ang)
+def _body_to_ned(roll: float, pitch: float, yaw: float, bx: float, by: float, bz: float) -> tuple[float, float, float]:
+    """Rotate a receiver body-frame vector (+x fwd, +y right, +z down) into local NED (N, E, D)."""
+    cp, sp = math.cos(roll), math.sin(roll)
+    ct, st = math.cos(pitch), math.sin(pitch)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    vn = (ct * cy) * bx + (sp * st * cy - cp * sy) * by + (cp * st * cy + sp * sy) * bz
+    ve = (ct * sy) * bx + (sp * st * sy + cp * cy) * by + (cp * st * sy - sp * cy) * bz
+    vd = (-st) * bx + (sp * ct) * by + (cp * ct) * bz
+    return vn, ve, vd
 
 
 def offset_geodetic_deg(
@@ -133,10 +138,18 @@ def offset_geodetic_deg(
 
 
 class TankerRadioDirector:
-    """Legal tanker agent helper broadcasting boom/drogue director status over modeled RF DMS."""
+    """Legal tanker agent helper broadcasting ONLY voice/C2 clearance state (ZERO rig coordinates!)."""
 
-    def __init__(self, callsign: str, aircraft_type: str, method: str, queue: list[str],
-                 track_heading_deg: float = 90.0, anchor_alt_m: float = 6500.0, anchor_speed_ms: float = 205.0):
+    def __init__(
+        self,
+        callsign: str,
+        aircraft_type: str,
+        method: str,
+        queue: list[str],
+        track_heading_deg: float = 90.0,
+        anchor_alt_m: float = 6500.0,
+        anchor_speed_ms: float = 205.0,
+    ):
         self.callsign = callsign
         self.aircraft_id = _aircraft_id(aircraft_type)
         self.method = method.lower()
@@ -165,7 +178,7 @@ class TankerRadioDirector:
         if ag is None:
             return
 
-        # 1. Process legal DMS radio calls from receivers ("CLEAR" when #1 completes & breaks away)
+        # 1. Process legal DMS radio calls from receivers ("CLEAR" when #1 completes or aborts)
         for msg in ag.receive():
             if int(msg.topic) != int(TOPIC_FREE_FORM):
                 continue
@@ -182,7 +195,7 @@ class TankerRadioDirector:
                             if nxt:
                                 sim.log(f"{self.callsign} cleared {nxt} astern for {self.method} refueling")
 
-        # 2. Power on tanker refuel payload, deploy boom/drogue, and read legal payload report
+        # 2. Power on tanker refuel payload, deploy boom/drogue, and read legal own payload report
         if self.refuel_payload_name is None:
             for p in ag.payloads:
                 if p.family == "refuel" or p.name == "refuel" or "refuel" in p.card or "boom" in p.card:
@@ -219,9 +232,7 @@ class TankerRadioDirector:
                 rep = {}
         self.last_report = rep
 
-        # Real USAF/NATO AR Anchor Racetrack turn: hold rock-steady refueling leg while any
-        # receiver is refueling; once all receivers complete and reform in right echelon, execute
-        # a smooth gentle left-hand anchor turn (15-18 deg bank) onto the reciprocal AR leg!
+        # Execute authentic USAF/NATO AR Anchor Racetrack turn once all queued receivers are clear
         if self.active_idx >= len(self.queue) and len(self.queue) > 0:
             if not self.anchor_turn_started:
                 self.anchor_turn_started = True
@@ -229,7 +240,6 @@ class TankerRadioDirector:
                 self.anchor_leg_index += 1
                 sim.log(f"{self.callsign} all receivers clear; commencing AR anchor racetrack turn")
             elapsed_turn = max(0.0, t - self.anchor_turn_start_s)
-            # Standard USAF/NATO AR anchor turn rate: 1.15 deg/s (~22 deg bank at 205 m/s, 180 deg turn over 156 s)
             turn_deg = min(180.0, elapsed_turn * 1.15)
             target_hdg = (self.track_heading_deg - turn_deg) % 360.0
             try:
@@ -242,37 +252,16 @@ class TankerRadioDirector:
             except Exception:
                 pass
 
-        # Broadcast compact 40-byte binary director packet over modeled Link-16 DMS at 5 Hz
-        # (well under 57.6 kbps TDMA share alongside 6.7 Hz PPLI -> zero queue backlog!)
-        if t - self.last_tx_s < 0.20:
+        # Broadcast authentic 8-byte radio clearance packet at 2 Hz (ONLY rig state, method & cleared index!)
+        if t - self.last_tx_s < 0.50:
             return
         self.last_tx_s = t
 
         own = ag.ownship()
-        piv_key = f"{self.aircraft_id}_drogue" if self.method == "drogue" else self.aircraft_id
-        piv_def = _TANKER_PIVOT_BODY_M.get(piv_key, _TANKER_PIVOT_BODY_M.get(self.aircraft_id, (-15.0, 0.0, 0.42)))
         rf_state = int(_clamp(round(rep.get("state", 0.0)), 0, 255))
         rf_method = 1 if self.method == "drogue" else 0
         clr_idx = int(_clamp(self.active_idx, 0, 254))
-        cg_x = float(rep.get("tanker_cg_x_m", 0.0))
-        cg_y = float(rep.get("tanker_cg_y_m", 0.0))
-        cg_z = float(rep.get("tanker_cg_z_m", 0.0))
-        payload = struct.pack(
-            _DIR_FMT,
-            _DIR_MAGIC,
-            rf_state,
-            rf_method,
-            clr_idx,
-            float(own.time_s),
-            float(own.euler_rad[1]),
-            float(rep.get("boom_pivot_x_m", piv_def[0])) - cg_x,
-            float(rep.get("boom_pivot_y_m", piv_def[1])) - cg_y,
-            float(rep.get("boom_pivot_z_m", piv_def[2])) - cg_z,
-            float(rep.get("boom_tip_x_m", piv_def[0] - 10.0)) - cg_x,
-            float(rep.get("boom_tip_y_m", piv_def[1])) - cg_y,
-            float(rep.get("boom_tip_z_m", piv_def[2] + 5.0)) - cg_z,
-            float(rep.get("hose_payout_m", 15.2)),
-        )
+        payload = struct.pack(_DIR_FMT, _DIR_MAGIC, rf_state, rf_method, clr_idx, float(own.time_s))
         try:
             ag.send(TOPIC_FREE_FORM, payload)
         except Exception:
@@ -280,7 +269,7 @@ class TankerRadioDirector:
 
 
 class ReceiverRefuelController:
-    """Critically damped 3-axis closed-loop 6-DOF refueling controller for one receiver aircraft."""
+    """Honest optical-vision + hydraulic-probe 6-DOF aerial refueling pilot controller."""
 
     def __init__(
         self,
@@ -309,24 +298,45 @@ class ReceiverRefuelController:
         _, self.port_body = _PORT_BODY_M.get(self.aircraft_id, ("boom", (0.0, 0.0, 0.0)))
         self.tanker_system: int = 0
 
-        # Explicit realistic AAR state machine:
-        #   OBSERVATION -> ASTERN_JOIN -> PRE_CONTACT -> CLOSURE -> CONTACT_HOLD -> DISCONNECT_BREAKAWAY -> ECHELON_RIGHT
+        # Authentic AAR state machine with explicit missed-stab / rim-bounce / breakaway recovery:
+        #   OBSERVATION -> ASTERN_JOIN -> PRE_CONTACT -> CLOSURE <-> WAVE_OFF
+        #                                              -> CONTACT_HOLD -> DISCONNECT_BREAKAWAY -> ECHELON_RIGHT
         self.phase: str = "OBSERVATION" if self.queue_position > 1 else "ASTERN_JOIN"
         self.cleared_to_refuel: bool = self.queue_position == 1
         self.clear_sent: bool = False
+        self.probe_extended_cmd: bool = False
+        self.aborted_damaged: bool = False
 
-        # Fuel & contact tracking (strictly from ownship fuel gauge + tanker RF director packets)
+        # Fuel, contact & multi-attempt statistics (strictly ownship gauge + optical cue)
         self.initialized: bool = False
         self.initial_fuel_kg: float = 0.0
         self.contact_start_fuel_kg: float = 0.0
         self.contact_start_s: float = -1.0
         self.contact_total_s: float = 0.0
         self.contact_seen: bool = False
+        self.attempts: int = 0
+        self.waveoffs: int = 0
+        self.rim_warnings_seen: int = 0
+        self.breakaways_seen: int = 0
         self.precontact_stable_s: float = 0.0
         self.breakaway_start_s: float = -1.0
         self.closure_start_s: float = -1.0
+        self.waveoff_start_s: float = -1.0
         self.last_tanker_radio: dict[str, Any] = {}
-        self.drogue_latch_slot: tuple[float, float, float] | None = None
+        self.drogue_latch_piv_rel: tuple[float, float, float] | None = None
+
+        # Pilot visual low-pass filter on noisy 0.16s-delayed optical measurements (adds authentic human/VisNav bandwidth)
+        self.opt_filt_valid: bool = False
+        self.opt_tip_along: float = 0.0
+        self.opt_tip_cross: float = 0.0
+        self.opt_tip_alt: float = 0.0
+        self.opt_piv_along: float = 0.0
+        self.opt_piv_cross: float = 0.0
+        self.opt_piv_alt: float = 0.0
+        self.opt_vel_along: float = 0.0
+        self.opt_vel_cross: float = 0.0
+        self.opt_vel_alt: float = 0.0
+        self.prev_rim_warn: bool = False
 
         # Anti-windup integral trim states & live wake-compensating level pitch trim (rad)
         self.theta_trim: float = math.radians(_NOMINAL_TRIM_PITCH_DEG.get(self.aircraft_id, 3.15))
@@ -339,7 +349,7 @@ class ReceiverRefuelController:
         self.prev_peer_hdg_rad: float = self.track_heading_rad
         self.tanker_omega_z: float = 0.0
 
-        # Filtered relative derivatives & telemetry diagnostics
+        # Telemetry diagnostics
         self.last_step_t: float = -1.0
         self.last_alt_err_m: float = 0.0
         self.last_along_err_m: float = 0.0
@@ -366,15 +376,11 @@ class ReceiverRefuelController:
                 continue
             raw = bytes(msg.data)
             if len(raw) == dir_sz and raw[0] == _DIR_MAGIC:
-                _, rf_state, rf_method, clr_idx, ts, pitch, px, py, pz, tx, ty, tz, hose = struct.unpack(_DIR_FMT, raw)
+                _, rf_state, rf_method, clr_idx, ts = struct.unpack(_DIR_FMT, raw)
                 self.last_tanker_radio = {
                     "t": ts,
                     "state": int(rf_state),
                     "method": "drogue" if rf_method == 1 else "boom",
-                    "pitch_rad": pitch,
-                    "pivot_body_m": (px, py, pz),
-                    "tip_body_m": (tx, ty, tz),
-                    "hose_payout_m": hose,
                     "cleared_idx": int(clr_idx),
                 }
                 if (
@@ -383,13 +389,24 @@ class ReceiverRefuelController:
                 ):
                     self.cleared_to_refuel = True
 
-    def _broadcast_clear(self, ag: Any, t: float) -> None:
+    def _broadcast_clear(self, ag: Any) -> None:
         if self.clear_sent:
             return
         payload = struct.pack(_CLR_FMT, _CLR_MAGIC, max(0, self.queue_position - 1))
         try:
             ag.send(TOPIC_FREE_FORM, payload)
             self.clear_sent = True
+        except Exception:
+            pass
+
+    def _set_probe(self, sim: Any, ag: Any, extend: bool) -> None:
+        if extend == self.probe_extended_cmd:
+            return
+        try:
+            ag.set_refuel_probe(bool(extend))
+            self.probe_extended_cmd = bool(extend)
+            hw = "refueling probe" if self.is_drogue else "UARRSI slipway door"
+            sim.log(f"{self.callsign} {'extending/opening' if extend else 'retracting/closing'} {hw}")
         except Exception:
             pass
 
@@ -413,13 +430,27 @@ class ReceiverRefuelController:
 
         self._poll_dms_radio(ag)
 
-        # Locate tanker via legal Link-16 PPLI track (ZERO referee/truth access!)
+        # Read own hydraulic probe/door status & delayed noisy cockpit optical AAR cue
+        probe_pos = float(ag.refuel_probe_position())
+        probe_damaged = bool(ag.refuel_probe_damaged())
+        cue = ag.refuel_visual_cue()
+
+        # Check for severe rim-strike probe shear/jam damage -> authentic emergency abort to right echelon!
+        if probe_damaged and not self.aborted_damaged:
+            self.aborted_damaged = True
+            self.cleared_to_refuel = False
+            self.phase = "DISCONNECT_BREAKAWAY"
+            self.breakaway_start_s = t
+            self.int_x = 0.0
+            self._set_probe(sim, ag, False)
+            sim.log(f"{self.callsign} refueling probe DAMAGED by rim strike; aborting AAR to right echelon!")
+
+        # Locate tanker via realistic ~3 Hz Link-16 PPLI for coarse rendezvous & relative velocity
         peer = next(
             (p for p in ag.peers() if int(p.system) == self.tanker_system and bool(p.has_position)),
             None,
         )
         if peer is None:
-            # First ~0.05 s before initial PPLI packet arrives: hold wings-level cruise trim attitude
             ag.submit(
                 Level.ATTITUDE,
                 roll_rad=0.0,
@@ -431,7 +462,7 @@ class ReceiverRefuelController:
             )
             return
 
-        # Exact WGS-84 curved-arc dead-reckoning of tanker PPLI over link latency/age
+        # Curved-arc dead-reckoning of tanker PPLI over link latency/age
         peer_t = float(peer.time_s)
         peer_hdg_raw = float(peer.heading_rad)
         if self.prev_peer_time_s >= 0.0:
@@ -457,7 +488,6 @@ class ReceiverRefuelController:
         d_hdg_age = omega_z * dt_age
         c_da, s_da = math.cos(d_hdg_age), math.sin(d_hdg_age)
         c_dm, s_dm = math.cos(0.5 * d_hdg_age), math.sin(0.5 * d_hdg_age)
-        # Rotate horizontal tanker velocity smoothly along the turning arc over PPLI age
         t_vn_mid = p_vn * c_dm - p_ve * s_dm
         t_ve_mid = p_vn * s_dm + p_ve * c_dm
         t_vn = p_vn * c_da - p_ve * s_da
@@ -473,11 +503,11 @@ class ReceiverRefuelController:
         t_tas = float(peer.airspeed_true_ms)
         t_vz = -p_vd
 
-        # Tanker body horizontal axes (north/east unit vectors along tanker nose & starboard wing)
+        # Tanker track-aligned horizontal basis
         fwd_n, fwd_e = math.cos(t_hdg), math.sin(t_hdg)
         rgt_n, rgt_e = -fwd_e, fwd_n
 
-        # Ownship relative position in tanker track-aligned local tangent frame
+        # Coarse PPLI relative position (used for observation, echelon, astern join & breakaway)
         own_lat = float(own.latitude_rad)
         own_lon = float(own.longitude_rad)
         own_alt = float(own.altitude_msl_m)
@@ -498,152 +528,250 @@ class ReceiverRefuelController:
         rel_vz = own_vz - t_vz
         rel_spd = math.sqrt(rel_along_v * rel_along_v + rel_cross_v * rel_cross_v + rel_vz * rel_vz)
 
-        # Tanker boom/drogue director state strictly from modeled RF DMS packet
-        radio = self.last_tanker_radio
-        t_rf_state = int(radio.get("state", _RF_STOWED))
-        t_pitch = float(radio.get("pitch_rad", 0.035)) if radio else 0.035
-        piv_key = f"{self.tanker_id}_drogue" if self.is_drogue else self.tanker_id
-        piv_def = _TANKER_PIVOT_BODY_M.get(piv_key, _TANKER_PIVOT_BODY_M.get(self.tanker_id, (-15.0, 0.0, 0.42)))
-        piv_b = tuple(radio.get("pivot_body_m", piv_def)) if radio else piv_def
-        c_tp, s_tp = math.cos(t_pitch), math.sin(t_pitch)
-        piv_ahead = piv_b[0] * c_tp + piv_b[2] * s_tp
-        piv_right = float(piv_b[1])
-        piv_below = -piv_b[0] * s_tp + piv_b[2] * c_tp
-
-        # Compute exact target contact point placing receiver's .glb receptacle/probe onto boom/drogue tip
-        if self.is_drogue:
-            hose_len = float(radio.get("hose_payout_m", 15.2)) if radio else 15.2
-            hose_aft, hose_drop = _solve_hose_catenary(max(hose_len, 15.0), t_alt, t_tas)
-            tip_ahead = piv_ahead - hose_aft
-            tip_right = piv_right
-            tip_below = piv_below + hose_drop
-
-            # Inside visual sight range (< 85 m), optically track live drogue basket including bow-wave shift
-            if range_to_tanker < 85.0 and "tip_body_m" in radio and t_rf_state in (_RF_READY, _RF_CONTACT):
-                tb = radio["tip_body_m"]
-                live_ah = float(tb[0]) * c_tp + float(tb[2]) * s_tp
-                live_rg = float(tb[1])
-                live_bl = -float(tb[0]) * s_tp + float(tb[2]) * c_tp
-                if t_rf_state == _RF_READY:
-                    # Authentic probe-and-drogue closure: align laterally & vertically dead-on with the
-                    # live basket and fly steadily through the basket plane at ~0.65 m/s until physical
-                    # coupling latches (compensates PPLI 1-tick lag, fuel CG shift, and bow-wave push).
-                    lead_stab = 2.4 if self.phase == "CLOSURE" else 0.0
-                    tip_ahead = live_ah + lead_stab
-                    tip_right = live_rg
-                    tip_below = live_bl
-                else:
-                    tip_ahead = live_ah
-                    tip_right = live_rg
-                    tip_below = live_bl
+        # Transform delayed, noisy cockpit optical cues from own body frame into tanker track axes!
+        own_roll = float(own.euler_rad[0])
+        own_pitch = float(own.euler_rad[1])
+        own_yaw = float(own.euler_rad[2])
+        px_own, py_own, pz_own = self.port_body
+        cue_matches_method = bool(cue.visible) and (
+            (self.is_drogue and cue.method == RefuelMethod.PROBE_AND_DROGUE)
+            or ((not self.is_drogue) and cue.method != RefuelMethod.PROBE_AND_DROGUE)
+        )
+        if cue_matches_method:
+            tx_b, ty_b, tz_b = cue.target_rel_body_m
+            pv_x, pv_y, pv_z = cue.tanker_pivot_rel_body_m
+            # Probe/receptacle -> optically observed basket/nozzle vector in NED
+            tn, te, td = _body_to_ned(own_roll, own_pitch, own_yaw, tx_b - px_own, ty_b - py_own, tz_b - pz_own)
+            raw_tip_along = tn * fwd_n + te * fwd_e
+            raw_tip_cross = tn * rgt_n + te * rgt_e
+            raw_tip_alt = -td
+            # Probe/receptacle -> optically observed tanker ventral boom/HDU pivot in NED
+            pn, pe, pd = _body_to_ned(own_roll, own_pitch, own_yaw, pv_x - px_own, pv_y - py_own, pv_z - pz_own)
+            raw_piv_along = pn * fwd_n + pe * fwd_e
+            raw_piv_cross = pn * rgt_n + pe * rgt_e
+            raw_piv_alt = -pd
+            # Realistic human/VisNav smoothing filter (tau = 0.14 s) + optical flow closure-rate estimator!
+            # Differentiating the visually tracked tanker pivot / basket eliminates 0.35 s PPLI velocity lag.
+            if not self.opt_filt_valid:
+                self.opt_tip_along, self.opt_tip_cross, self.opt_tip_alt = raw_tip_along, raw_tip_cross, raw_tip_alt
+                self.opt_piv_along, self.opt_piv_cross, self.opt_piv_alt = raw_piv_along, raw_piv_cross, raw_piv_alt
+                self.opt_vel_along, self.opt_vel_cross, self.opt_vel_alt = rel_along_v, rel_cross_v, rel_vz
+                self.opt_filt_valid = True
+            else:
+                prev_pa, prev_pc, prev_ph = self.opt_piv_along, self.opt_piv_cross, self.opt_piv_alt
+                a_opt = 1.0 - math.exp(-eff_dt / 0.14)
+                self.opt_tip_along += a_opt * (raw_tip_along - self.opt_tip_along)
+                self.opt_tip_cross += a_opt * (raw_tip_cross - self.opt_tip_cross)
+                self.opt_tip_alt += a_opt * (raw_tip_alt - self.opt_tip_alt)
+                self.opt_piv_along += a_opt * (raw_piv_along - self.opt_piv_along)
+                self.opt_piv_cross += a_opt * (raw_piv_cross - self.opt_piv_cross)
+                self.opt_piv_alt += a_opt * (raw_piv_alt - self.opt_piv_alt)
+                # Visual optical flow relative velocity = -d(tanker_pivot_ahead/right/above)/dt
+                raw_va = _clamp(-(self.opt_piv_along - prev_pa) / eff_dt, -15.0, 15.0)
+                raw_vc = _clamp(-(self.opt_piv_cross - prev_pc) / eff_dt, -15.0, 15.0)
+                raw_vh = _clamp(-(self.opt_piv_alt - prev_ph) / eff_dt, -10.0, 10.0)
+                a_v = 1.0 - math.exp(-eff_dt / 0.24)
+                self.opt_vel_along += a_v * (raw_va - self.opt_vel_along)
+                self.opt_vel_cross += a_v * (raw_vc - self.opt_vel_cross)
+                self.opt_vel_alt += a_v * (raw_vh - self.opt_vel_alt)
         else:
-            # Flying boom mid-envelope sweet spot: L = 10.8 m (centered with PPLI latency -> ~11.8 m physical),
-            # el = -33.5 deg, az = 0.0 deg -> huge margin inside length [8.2..14.3 m], el [-50..-18 deg].
-            el_nom = math.radians(33.5)
-            l_nom = 10.8
-            bt_x = float(piv_b[0]) - l_nom * math.cos(el_nom)
-            bt_y = float(piv_b[1])
-            bt_z = float(piv_b[2]) + l_nom * math.sin(el_nom)
-            tip_ahead = bt_x * c_tp + bt_z * s_tp
-            tip_right = bt_y
-            tip_below = -bt_x * s_tp + bt_z * c_tp
+            self.opt_filt_valid = False
 
-        r_pitch = float(own.euler_rad[1])
-        c_rp, s_rp = math.cos(r_pitch), math.sin(r_pitch)
-        port_ahead = self.port_body[0] * c_rp + self.port_body[2] * s_rp
-        port_right = self.port_body[1]
-        port_below = -self.port_body[0] * s_rp + self.port_body[2] * c_rp
+        rim_warn_now = bool(cue_matches_method and cue.rim_strike_warning)
+        if rim_warn_now and not self.prev_rim_warn and self.phase in ("CLOSURE", "CONTACT_HOLD"):
+            self.rim_warnings_seen += 1
+        self.prev_rim_warn = rim_warn_now
 
-        contact_ahead = tip_ahead - port_ahead
-        contact_right = tip_right - port_right
-        contact_below = tip_below - port_below
+        # Determine tanker rig state: prefer direct cockpit optical observation when in sight, else radio call
+        radio = self.last_tanker_radio
+        t_rf_state = int(cue.rig_state) if cue_matches_method else int(radio.get("state", _RF_STOWED))
 
-        # Ownship fuel gained since start & since contact
+        # Coarse PPLI-only approximate contact reference (ONLY used outside optical range / in astern join)
+        approx_contact_ahead = (-32.0 if self.is_drogue else -25.0) - px_own
+        approx_contact_right = -py_own
+        approx_contact_below = (4.5 if self.is_drogue else 6.0) + pz_own
+
+        # Ownship fuel gauge tracking
         fuel_now = float(own.fuel_kg)
         fuel_gained_contact = fuel_now - self.contact_start_fuel_kg
 
-        # Detect live physical coupling strictly when we are the cleared active receiver in close range
+        # Detect live physical coupling strictly from legal cockpit visual cue / radio state
         is_our_contact = (
             self.cleared_to_refuel
-            and self.phase not in ("DISCONNECT_BREAKAWAY", "ECHELON_RIGHT")
+            and (not self.aborted_damaged)
+            and self.phase in ("CLOSURE", "CONTACT_HOLD")
             and t_rf_state == _RF_CONTACT
-            and range_to_tanker < 60.0
-            and abs(own_ahead - contact_ahead) < 8.0
-            and abs(own_right - contact_right) < 6.0
+            and cue_matches_method
+            and float(cue.range_m) < 35.0
         )
         if is_our_contact:
             if self.phase != "CONTACT_HOLD":
                 self.phase = "CONTACT_HOLD"
                 self.contact_start_s = t
-                if self.is_drogue:
-                    self.drogue_latch_slot = (own_ahead, own_right, own_below)
+                if self.is_drogue and self.opt_filt_valid:
+                    self.drogue_latch_piv_rel = (self.opt_piv_along, self.opt_piv_cross, self.opt_piv_alt)
                 if not self.contact_seen:
                     self.contact_seen = True
                     self.contact_start_fuel_kg = fuel_now
-                    sim.log(f"{self.callsign} CONTACT established with {self.tanker_callsign} ({self.method})")
+                    sim.log(
+                        f"{self.callsign} CONTACT established with {self.tanker_callsign} "
+                        f"({self.method}, attempt #{max(1, self.attempts)})"
+                    )
+                else:
+                    sim.log(f"{self.callsign} RE-CONTACT established with {self.tanker_callsign} ({self.method})")
             self.contact_total_s += eff_dt
 
-        # --- Explicit AAR State Machine & Slot Selection ---
+        # Manage hydraulic probe / dorsal UARRSI slipway door explicitly per AAR checklist!
+        if self.phase in ("ASTERN_JOIN", "PRE_CONTACT", "CLOSURE", "WAVE_OFF", "CONTACT_HOLD") and not self.aborted_damaged:
+            self._set_probe(sim, ag, True)
+        elif self.phase == "ECHELON_RIGHT":
+            self._set_probe(sim, ag, False)
+
+        # --- Explicit Honest AAR State Machine & Optical/PPLI Error Computation ---
+        use_optical = False
+        slot_ahead, slot_right, slot_below = approx_contact_ahead, approx_contact_right, approx_contact_below
+        along_err = 0.0
+        cross_err = 0.0
+        alt_err = 0.0
+
         if self.phase == "OBSERVATION":
             obs_step = max(0, self.queue_position - 2)
-            slot_ahead = -54.0 - 35.0 * obs_step
-            slot_right = -56.0 - 40.0 * obs_step
-            slot_below = 9.0 + 5.0 * obs_step
-            if self.cleared_to_refuel:
+            slot_ahead = -48.0 - 30.0 * obs_step
+            slot_right = -52.0 - 36.0 * obs_step
+            slot_below = 8.5 + 4.5 * obs_step
+            if self.cleared_to_refuel and not self.aborted_damaged:
                 self.phase = "ASTERN_JOIN"
                 self.precontact_stable_s = 0.0
                 sim.log(f"{self.callsign} sliding astern from observation echelon behind {self.tanker_callsign}")
         elif self.phase == "ASTERN_JOIN":
-            pre_aft = 9.0 if self.is_drogue else 11.0
-            pre_drop = 0.0 if self.is_drogue else 0.7
-            # Authentic AAR staging: when sliding in laterally from left observation echelon,
-            # align behind centerline ~20 m aft first before closing forward to Pre-Contact.
-            if abs(own_right - contact_right) > 8.0:
-                slot_ahead = contact_ahead - 20.0
-                slot_right = contact_right
-                slot_below = contact_below + pre_drop + 1.5
-            else:
-                slot_ahead = contact_ahead - pre_aft
-                slot_right = contact_right
-                slot_below = contact_below + pre_drop
-                if (
-                    abs(own_ahead - slot_ahead) < 10.0
-                    and abs(own_right - slot_right) < 3.0
-                    and abs(own_below - slot_below) < 0.85
-                    and abs(rel_vz) < 0.65
-                ):
+            if cue_matches_method and self.opt_filt_valid and abs(own_right - approx_contact_right) <= 10.0:
+                use_optical = True
+                if self.is_drogue:
+                    along_err = self.opt_tip_along - 9.0
+                    cross_err = self.opt_tip_cross
+                    alt_err = self.opt_tip_alt
+                else:
+                    along_err = self.opt_piv_along - 20.0
+                    cross_err = self.opt_piv_cross
+                    alt_err = self.opt_piv_alt - 6.5
+                if abs(along_err) < 4.5 and abs(cross_err) < 2.6 and abs(alt_err) < 1.3 and abs(rel_vz) < 0.9:
                     self.phase = "PRE_CONTACT"
                     self.precontact_stable_s = 0.0
-                    sim.log(f"{self.callsign} entering PRE_CONTACT behind {self.tanker_callsign}")
+                    sim.log(f"{self.callsign} stabilized visually; entering PRE_CONTACT behind {self.tanker_callsign}")
+            else:
+                # Coarse PPLI intercept behind tanker centerline before acquiring visual sight
+                if abs(own_right - approx_contact_right) > 8.0:
+                    slot_ahead = approx_contact_ahead - 22.0
+                    slot_right = approx_contact_right
+                    slot_below = approx_contact_below + 2.0
+                else:
+                    slot_ahead = approx_contact_ahead - 11.0
+                    slot_right = approx_contact_right
+                    slot_below = approx_contact_below + 0.8
         elif self.phase == "PRE_CONTACT":
-            slot_ahead = contact_ahead - (9.0 if self.is_drogue else 11.0)
-            slot_right = contact_right
-            slot_below = contact_below if self.is_drogue else (contact_below + 0.7)
+            if cue_matches_method and self.opt_filt_valid:
+                use_optical = True
+                if self.is_drogue:
+                    along_err = self.opt_tip_along - 8.5
+                    cross_err = self.opt_tip_cross
+                    alt_err = self.opt_tip_alt
+                else:
+                    along_err = self.opt_piv_along - 19.5
+                    cross_err = self.opt_piv_cross
+                    alt_err = self.opt_piv_alt - 6.4
+            else:
+                slot_ahead = approx_contact_ahead - 10.0
+                slot_right = approx_contact_right
+                slot_below = approx_contact_below + 0.8
+        elif self.phase == "WAVE_OFF":
+            # Authentic wave-off back to Pre-Contact aft/below basket after a missed stab, rim strike, or breakaway
+            if cue_matches_method and self.opt_filt_valid:
+                use_optical = True
+                if self.is_drogue:
+                    along_err = self.opt_tip_along - 11.0
+                    cross_err = self.opt_tip_cross
+                    alt_err = self.opt_tip_alt - 1.4
+                else:
+                    along_err = self.opt_piv_along - 22.0
+                    cross_err = self.opt_piv_cross
+                    alt_err = self.opt_piv_alt - 7.8
+            else:
+                slot_ahead = approx_contact_ahead - 12.5
+                slot_right = approx_contact_right
+                slot_below = approx_contact_below + 2.0
+            wo_el = max(0.0, t - self.waveoff_start_s)
+            backed_out = (along_err > -2.5) if use_optical else (own_ahead <= approx_contact_ahead - 8.5)
+            if wo_el > 2.2 and (backed_out or wo_el > 6.5) and t_rf_state == _RF_READY and not rim_warn_now:
+                self.phase = "PRE_CONTACT"
+                self.precontact_stable_s = 0.0
+                sim.log(f"{self.callsign} wave-off complete; re-stabilizing in PRE_CONTACT")
         elif self.phase == "CLOSURE":
-            slot_ahead = contact_ahead
-            slot_right = contact_right
-            # Smooth glide-slope vertical transition from Pre-Contact to Contact (zero step jump!)
-            if self.is_drogue:
-                slot_below = contact_below
-                # Missed-basket safety reset: if probe flew past full lead without coupling, back out cleanly
-                if (contact_ahead - own_ahead) < 0.15 and self.closure_start_s >= 0.0 and (t - self.closure_start_s) > 4.0:
-                    self.phase = "PRE_CONTACT"
-                    self.precontact_stable_s = 0.0
-                    sim.log(f"{self.callsign} missed drogue stab; resetting to PRE_CONTACT")
+            c_el = max(0.0, t - self.closure_start_s) if self.closure_start_s >= 0.0 else 0.0
+            if cue_matches_method and self.opt_filt_valid:
+                use_optical = True
+                if self.is_drogue:
+                    # Pure visual tracking of the swinging, bow-wave-pushed MA-2 basket!
+                    # Deliberate realistic stab with +1.6 m follow-through at ~0.95 m/s.
+                    along_err = self.opt_tip_along + 1.6
+                    cross_err = self.opt_tip_cross
+                    alt_err = self.opt_tip_alt
+                    # Detect missed stab (flew past basket plane without latching) or rim bounce / whip wave-off!
+                    missed_plane = (self.opt_tip_along < -0.35 and c_el > 2.5)
+                    rim_bounced = (rim_warn_now and self.opt_tip_along < 2.8 and c_el > 1.2)
+                    timed_out = c_el > 22.0
+                    if missed_plane or rim_bounced or timed_out:
+                        self.phase = "WAVE_OFF"
+                        self.waveoff_start_s = t
+                        self.waveoffs += 1
+                        self.int_x *= 0.25
+                        why = "basket rim bounce / hose whip" if rim_bounced else ("missed basket stab" if missed_plane else "closure timeout")
+                        sim.log(f"{self.callsign} {why} on attempt #{self.attempts}; waving off to PRE_CONTACT")
+                else:
+                    # Flying boom closure: sight tanker ventral belly pivot + obey discrete Belly PDL lights!
+                    # Sweet spot: pivot 9.65 m ahead, 5.68 m above receptacle (L = 11.2 m @ -30.5 deg).
+                    along_err = self.opt_piv_along - 9.65
+                    cross_err = self.opt_piv_cross
+                    alt_err = self.opt_piv_alt - 5.68
+                    if cue.pdl_visible and abs(along_err) < 4.0:
+                        along_err += 0.45 * float(cue.pdl_fwd_aft)
+                        alt_err -= 0.40 * float(cue.pdl_up_down)
+                    if t_rf_state == _RF_BREAKAWAY or c_el > 25.0:
+                        self.phase = "WAVE_OFF"
+                        self.waveoff_start_s = t
+                        self.waveoffs += 1
+                        if t_rf_state == _RF_BREAKAWAY:
+                            self.breakaways_seen += 1
+                        self.int_x *= 0.25
+                        sim.log(f"{self.callsign} boom breakaway/timeout on attempt #{self.attempts}; waving off")
             else:
-                frac = _clamp((contact_ahead - own_ahead) / 11.0, 0.0, 1.0)
-                slot_below = contact_below + 0.7 * frac
+                # Lost visual sight during closure -> immediate safety wave-off!
+                self.phase = "WAVE_OFF"
+                self.waveoff_start_s = t
+                self.waveoffs += 1
+                self.int_x *= 0.25
+                sim.log(f"{self.callsign} lost optical sight of rig during closure; waving off")
         elif self.phase == "CONTACT_HOLD":
-            if self.is_drogue and self.drogue_latch_slot is not None:
-                # Hold relative to the exact physical coupling position and smoothly ease +0.85 m
-                # forward into the flexible hose slack sweet spot (0.5-1.5 m -> 100% valve flow).
-                c_el = max(0.0, t - self.contact_start_s)
-                push_in = min(0.85, 0.08 + 0.35 * c_el)
-                slot_ahead = self.drogue_latch_slot[0] + push_in
-                slot_right = self.drogue_latch_slot[1]
-                slot_below = self.drogue_latch_slot[2]
+            if cue_matches_method and self.opt_filt_valid:
+                use_optical = True
+                if self.is_drogue:
+                    # Real Navy technique: once plugged in, shift eyes to tanker HDU belly pod and ease
+                    # +0.85 m forward into the flexible hose slack sweet spot (do NOT chase the coupled hose!)
+                    if self.drogue_latch_piv_rel is None:
+                        self.drogue_latch_piv_rel = (self.opt_piv_along, self.opt_piv_cross, self.opt_piv_alt)
+                    c_el = max(0.0, t - self.contact_start_s)
+                    push_in = min(1.30, 0.25 + 0.45 * c_el)
+                    lp_a, lp_c, lp_h = self.drogue_latch_piv_rel
+                    along_err = self.opt_piv_along - (lp_a - push_in)
+                    cross_err = self.opt_piv_cross - lp_c
+                    alt_err = self.opt_piv_alt - lp_h
+                else:
+                    # Flying boom contact hold: hold tanker belly reference + track discrete 5-band Belly PDL lights!
+                    along_err = (self.opt_piv_along - 9.65) + (0.55 * float(cue.pdl_fwd_aft) if cue.pdl_visible else 0.0)
+                    cross_err = self.opt_piv_cross
+                    alt_err = (self.opt_piv_alt - 5.68) - (0.45 * float(cue.pdl_up_down) if cue.pdl_visible else 0.0)
             else:
-                slot_ahead, slot_right, slot_below = contact_ahead, contact_right, contact_below
+                slot_ahead, slot_right, slot_below = approx_contact_ahead, approx_contact_right, approx_contact_below
+
             # Disconnect cleanly once real JSBSim ownship fuel gain meets mission quota
             if self.contact_seen and fuel_gained_contact >= self.target_transfer_kg:
                 self.phase = "DISCONNECT_BREAKAWAY"
@@ -653,56 +781,88 @@ class ReceiverRefuelController:
                 sim.log(
                     f"{self.callsign} transfer complete (+{fuel_gained_contact:.0f} kg net); disconnecting from {self.tanker_callsign}"
                 )
-            elif t_rf_state in (_RF_BREAKAWAY, _RF_READY) and (t - self.contact_start_s) > 1.0:
+            elif t_rf_state in (_RF_BREAKAWAY, _RF_READY) and (t - self.contact_start_s) > 0.8:
+                # Gust-induced or envelope breakaway during fuel transfer -> honest re-attempt or wrap-up!
+                self.breakaways_seen += 1
                 if fuel_gained_contact >= 0.85 * self.target_transfer_kg:
                     self.phase = "DISCONNECT_BREAKAWAY"
                     self.cleared_to_refuel = False
                     self.breakaway_start_s = t
                     self.int_x = 0.0
+                    sim.log(
+                        f"{self.callsign} disconnected near quota (+{fuel_gained_contact:.0f} kg); clearing to right echelon"
+                    )
                 else:
-                    self.phase = "PRE_CONTACT"
-                    self.precontact_stable_s = 0.0
-                    self.int_x *= 0.4
+                    self.phase = "WAVE_OFF"
+                    self.waveoff_start_s = t
+                    self.waveoffs += 1
+                    self.drogue_latch_piv_rel = None
+                    self.int_x *= 0.3
+                    sim.log(
+                        f"{self.callsign} inadvertent breakaway (+{fuel_gained_contact:.0f}/{self.target_transfer_kg:.0f} kg); "
+                        f"waving off for re-contact"
+                    )
         elif self.phase == "DISCONNECT_BREAKAWAY":
-            slot_ahead = contact_ahead - 18.0
-            slot_right = contact_right + 14.0
-            slot_below = contact_below + 6.5
-            # Clear aft and down before sliding out to right-wing echelon and releasing tanker queue
-            if (own_ahead <= contact_ahead - 11.0 and own_below >= contact_below + 3.5) or (
-                self.breakaway_start_s >= 0.0 and (t - self.breakaway_start_s) > 7.0
+            slot_ahead = approx_contact_ahead - 18.0
+            slot_right = approx_contact_right + 14.0
+            slot_below = approx_contact_below + 6.5
+            if (own_ahead <= approx_contact_ahead - 11.0 and own_below >= approx_contact_below + 3.2) or (
+                self.breakaway_start_s >= 0.0 and (t - self.breakaway_start_s) > 6.5
             ):
-                self._broadcast_clear(ag, t)
+                self._broadcast_clear(ag)
                 self.phase = "ECHELON_RIGHT"
                 sim.log(f"{self.callsign} clear right in reform echelon")
-        else:  # ECHELON_RIGHT (authentic staggered starboard reform echelon separated by queue position)
+        else:  # ECHELON_RIGHT
             ech_step = max(0, self.queue_position - 1)
-            slot_ahead = -48.0 - 42.0 * ech_step
-            slot_right = 58.0 + 44.0 * ech_step
-            slot_below = 8.0 + 6.0 * ech_step
-            self._broadcast_clear(ag, t)
+            slot_ahead = -46.0 - 38.0 * ech_step
+            slot_right = 54.0 + 40.0 * ech_step
+            slot_below = 8.0 + 5.5 * ech_step
+            self._broadcast_clear(ag)
 
-        # Compute 3-axis tracking errors relative to target slot
-        along_err = slot_ahead - own_ahead
-        cross_err = slot_right - own_right
-        target_alt = t_alt - slot_below
-        alt_err = target_alt - own_alt
+        # If not using direct optical sightline error, compute PPLI slot tracking errors
+        if not use_optical:
+            along_err = slot_ahead - own_ahead
+            cross_err = slot_right - own_right
+            target_alt = t_alt - slot_below
+            alt_err = target_alt - own_alt
+        else:
+            # Blend optical-flow sightline rate with PPLI velocity so control damping tracks the tanker's
+            # live turbulent motion instead of fighting 0.35 s stale PPLI velocity!
+            rel_along_v = 0.72 * self.opt_vel_along + 0.28 * rel_along_v
+            rel_cross_v = 0.72 * self.opt_vel_cross + 0.28 * rel_cross_v
+            rel_vz = 0.72 * self.opt_vel_alt + 0.28 * rel_vz
+            rel_spd = math.sqrt(rel_along_v * rel_along_v + rel_cross_v * rel_cross_v + rel_vz * rel_vz)
 
-        # PreContact stability gate -> Cleared to Close
+        # Pre-Contact stability & hydraulic probe/door readiness gate -> Cleared to Close!
         if self.phase == "PRE_CONTACT":
-            alt_ok = abs(alt_err) < (0.85 if self.is_drogue else 1.15)
+            probe_ready = (probe_pos >= 0.98) and (not probe_damaged)
+            alt_ok = abs(alt_err) < (0.85 if self.is_drogue else 1.20)
             cross_ok = abs(cross_err) < 1.25
-            along_ok = abs(along_err) < 2.2
-            spd_ok = rel_spd < 1.35
-            if alt_ok and cross_ok and along_ok and spd_ok and t_rf_state == _RF_READY:
+            along_ok = abs(along_err) < 2.4
+            spd_ok = rel_spd < 1.45
+            basket_calm = (not rim_warn_now)
+            if (
+                use_optical
+                and probe_ready
+                and alt_ok
+                and cross_ok
+                and along_ok
+                and spd_ok
+                and basket_calm
+                and t_rf_state == _RF_READY
+            ):
                 self.precontact_stable_s += eff_dt
             else:
-                self.precontact_stable_s = max(0.0, self.precontact_stable_s - 2.0 * eff_dt)
-            if self.precontact_stable_s >= 1.0 and t_rf_state == _RF_READY:
+                self.precontact_stable_s = max(0.0, self.precontact_stable_s - 1.5 * eff_dt)
+            if self.precontact_stable_s >= 0.9 and t_rf_state == _RF_READY and probe_ready:
                 self.phase = "CLOSURE"
                 self.closure_start_s = t
-                sim.log(f"{self.callsign} stabilized in PRE_CONTACT; closing to contact")
+                self.attempts += 1
+                sim.log(
+                    f"{self.callsign} probe extended ({probe_pos * 100:.0f}%) & visually stabilized; "
+                    f"closing to contact (attempt #{self.attempts})"
+                )
 
-        # Track close-formation vertical stability metric
         if self.phase in ("PRE_CONTACT", "CLOSURE", "CONTACT_HOLD"):
             self.max_abs_alt_err_close_m = max(self.max_abs_alt_err_close_m, abs(alt_err))
 
@@ -710,40 +870,33 @@ class ReceiverRefuelController:
         # CRITICALLY DAMPED CASCADED 3-AXIS CONTROL LAWS (Level.ATTITUDE -> 6-DOF)
         # =====================================================================
         own_tas = max(float(own.airspeed_true_ms), 110.0)
-        roll_now = float(own.euler_rad[0])
-        pitch_now = float(own.euler_rad[1])
         gamma_now = math.asin(_clamp(own_vz / own_tas, -0.45, 0.45))
         nz_now = float(own.load_factor)
-        nz_eq = math.cos(gamma_now) / max(math.cos(roll_now), 0.5)
+        nz_eq = math.cos(gamma_now) / max(math.cos(own_roll), 0.5)
 
-        # Live ownship-legal wake-compensating trim-pitch estimator:
-        #   theta_level = alpha_1g + w_downwash / V = (theta - gamma) - (nz - nz_eq) / n_alpha
-        # Invariant to maneuvering load factor; immediately senses Biot-Savart tanker downwash
-        # and fuel-weight changes during transfer!
+        # Live ownship-legal wake & drag trim-pitch estimator (senses probe drag, wake downwash, fuel CG shift)
         if t > 0.35 and own_tas > 125.0:
             theta_trim_meas = _clamp(
-                (pitch_now - gamma_now) - (nz_now - nz_eq) / 17.0,
+                (own_pitch - gamma_now) - (nz_now - nz_eq) / 17.0,
                 math.radians(-3.0),
                 math.radians(10.0),
             )
             alpha_trim = 1.0 - math.exp(-eff_dt / 0.95)
             self.theta_trim += alpha_trim * (theta_trim_meas - self.theta_trim)
 
-        # 1. VERTICAL AXIS: alt_err -> bounded vz_des -> damped pitch_cmd via fast 120 Hz AttitudeLoop
-        #    Effective vz lag tau_vz = tau_gamma / (1 + kp_vz) ~ 0.50 s -> with kp_z = 0.60,
-        #    zeta = 1 / (2*sqrt(0.60*0.50)) = 0.91 (critically damped, zero porpoising!).
+        # 1. VERTICAL AXIS
         if self.phase == "CONTACT_HOLD":
-            kp_z, ki_z, kp_vz = 0.65, 0.14, 1.55
+            kp_z, ki_z, kp_vz = 0.62, 0.14, 1.55
             vz_cap = 2.0
-        elif self.phase in ("PRE_CONTACT", "CLOSURE"):
-            kp_z, ki_z, kp_vz = 0.60, 0.12, 1.50
+        elif self.phase in ("PRE_CONTACT", "CLOSURE", "WAVE_OFF"):
+            kp_z, ki_z, kp_vz = 0.58, 0.11, 1.48
             vz_cap = 2.8
         else:
             kp_z, ki_z, kp_vz = 0.48, 0.06, 1.35
             vz_cap = 6.0
 
         if abs(alt_err) < 6.0 and abs(rel_vz) < 2.5:
-            self.int_z = _clamp(self.int_z + ki_z * alt_err * eff_dt, -1.2, 1.2)
+            self.int_z = _clamp(self.int_z + ki_z * alt_err * eff_dt, -1.3, 1.3)
         else:
             self.int_z *= math.exp(-eff_dt * 0.8)
 
@@ -757,16 +910,16 @@ class ReceiverRefuelController:
             self.theta_trim + math.radians(8.5),
         )
 
-        # 2. LATERAL AXIS: rotating-frame slot velocity + coordinated turn feedforward -> damped roll angle
-        v_slot_along = -omega_z * slot_right
-        v_slot_cross = omega_z * slot_ahead
+        # 2. LATERAL AXIS
+        v_slot_along = -omega_z * slot_right if not use_optical else 0.0
+        v_slot_cross = omega_z * slot_ahead if not use_optical else 0.0
         slot_rel_along_v = rel_along_v - v_slot_along
         slot_rel_cross_v = rel_cross_v - v_slot_cross
 
         if self.phase == "CONTACT_HOLD":
-            kp_y, k_vy, v_y_cap = 0.28, 0.85, 1.4
+            kp_y, k_vy, v_y_cap = 0.28, 0.85, 1.5
             max_bank_rad = math.radians(10.0)
-        elif self.phase in ("PRE_CONTACT", "CLOSURE"):
+        elif self.phase in ("PRE_CONTACT", "CLOSURE", "WAVE_OFF"):
             kp_y, k_vy, v_y_cap = 0.30, 0.85, 2.8
             max_bank_rad = math.radians(12.0)
         else:
@@ -780,58 +933,56 @@ class ReceiverRefuelController:
         else:
             self.int_y *= math.exp(-eff_dt * 0.6)
 
-        # Coordinated turn-rate feedforward (omega_z * V - omega_z^2 * slot_right) keeps receivers
-        # tightly tucked in staggered echelon throughout the full 180 deg AR anchor racetrack turn!
-        a_y_ff = omega_z * own_tas - (omega_z * omega_z) * slot_right
+        a_y_ff = (omega_z * own_tas - (omega_z * omega_z) * slot_right) if not use_optical else (omega_z * own_tas)
         a_y_cmd = a_y_ff + k_vy * cross_v_err + self.int_y
         roll_cmd = _clamp(math.atan2(a_y_cmd, _G), -max_bank_rad, max_bank_rad)
 
-        # 3. LONGITUDINAL AXIS: along_err -> smooth braking / bounded closure rate -> airspeed PI + trim
+        # 3. LONGITUDINAL AXIS
         if self.phase in ("ASTERN_JOIN", "OBSERVATION", "ECHELON_RIGHT"):
             if abs(along_err) > 12.0:
                 v_x_des = math.copysign(min(24.0, math.sqrt(2.0 * 0.72 * abs(along_err))), along_err)
                 self.int_x *= math.exp(-eff_dt * 0.5)
                 spd_corr = _clamp(v_slot_along + v_x_des + 0.85 * (v_x_des - slot_rel_along_v), -20.0, 28.0)
             else:
-                v_x_des = _clamp(0.32 * along_err, -5.0, 5.0)
+                v_x_des = _clamp(0.34 * along_err, -5.0, 5.0)
                 vel_err = v_x_des - slot_rel_along_v
-                self.int_x = _clamp(self.int_x + 0.32 * vel_err * eff_dt, -6.0, 6.0)
+                self.int_x = _clamp(self.int_x + 0.34 * vel_err * eff_dt, -6.0, 6.0)
                 spd_corr = _clamp(v_slot_along + v_x_des + 1.15 * vel_err + self.int_x, -12.0, 12.0)
-        elif self.phase == "PRE_CONTACT":
-            v_x_des = _clamp(0.34 * along_err, -3.5, 3.5)
+        elif self.phase in ("PRE_CONTACT", "WAVE_OFF"):
+            v_x_des = _clamp(0.36 * along_err, -3.8, 3.2)
             vel_err = v_x_des - rel_along_v
             self.int_x = _clamp(self.int_x + 0.40 * vel_err * eff_dt, -6.0, 6.0)
-            spd_corr = _clamp(v_x_des + 1.25 * vel_err + self.int_x, -7.0, 7.0)
+            spd_corr = _clamp(v_x_des + 1.25 * vel_err + self.int_x, -7.5, 6.5)
         elif self.phase == "CLOSURE":
             if self.is_drogue:
-                # Smooth, unhurried probe-and-drogue stab strictly below the 1.20 m/s basket latch limit
-                # across the entire final 9 m closure so the probe seats cleanly on the very first pass.
+                # Authentic Navy/USMC probe-and-drogue stab: ~0.95 m/s into basket so probe overcomes bow wave
+                # while keeping genuine exposure to gusts, basket dodge, missed stabs & rim strikes!
                 if abs(along_err) < 4.5:
-                    v_x_des = _clamp(0.45 * along_err, -0.62, 0.62)
+                    v_x_des = _clamp(0.48 * along_err, -0.75, 0.96)
                 else:
-                    v_x_des = _clamp(0.28 * along_err, -0.90, 0.90)
+                    v_x_des = _clamp(0.30 * along_err, -1.0, 1.15)
             else:
-                if abs(along_err) < 3.5:
-                    v_x_des = _clamp(0.38 * along_err, -0.55, 0.55)
+                # Smooth USAF flying-boom closure: decelerate below 0.70 m/s well ahead of contact box
+                if abs(along_err) < 6.0:
+                    v_x_des = _clamp(0.32 * along_err, -0.55, 0.68)
                 else:
-                    v_x_des = _clamp(0.32 * along_err, -2.2, 2.2)
+                    v_x_des = _clamp(0.28 * along_err, -1.8, 1.8)
             vel_err = v_x_des - rel_along_v
             self.int_x = _clamp(self.int_x + 0.45 * vel_err * eff_dt, -6.0, 6.0)
             spd_corr = _clamp(v_x_des + 1.35 * vel_err + self.int_x, -5.5, 5.5)
         elif self.phase == "CONTACT_HOLD":
-            v_x_des = _clamp(0.32 * along_err, -0.45, 0.45)
+            v_x_des = _clamp(0.34 * along_err, -0.50, 0.50)
             vel_err = v_x_des - rel_along_v
-            self.int_x = _clamp(self.int_x + 0.42 * vel_err * eff_dt, -6.0, 6.0)
+            self.int_x = _clamp(self.int_x + 0.44 * vel_err * eff_dt, -6.0, 6.0)
             spd_corr = _clamp(v_x_des + 1.40 * vel_err + self.int_x, -4.5, 4.5)
         else:  # DISCONNECT_BREAKAWAY
-            v_x_des = _clamp(0.35 * along_err, -4.5, 0.0)
+            v_x_des = _clamp(0.38 * along_err, -4.8, 0.0)
             vel_err = v_x_des - rel_along_v
             self.int_x *= math.exp(-eff_dt * 1.5)
-            spd_corr = _clamp(v_x_des + 1.15 * vel_err, -7.5, 0.5)
+            spd_corr = _clamp(v_x_des + 1.15 * vel_err, -7.8, 0.5)
 
         tas_cmd = _clamp(t_tas + spd_corr, 165.0, 260.0)
 
-        # Save telemetry diagnostics (strictly from legal perceptions)
         self.last_alt_err_m = alt_err
         self.last_along_err_m = along_err
         self.last_cross_err_m = cross_err
@@ -841,7 +992,6 @@ class ReceiverRefuelController:
         self.last_vz_cmd_ms = vz_des
         self.last_tas_cmd_ms = tas_cmd
 
-        # Submit high-rate Level.ATTITUDE setpoint directly into native 120 Hz 6-DOF JSBSim flight-control stack
         ag.submit(
             Level.ATTITUDE,
             roll_rad=roll_cmd,

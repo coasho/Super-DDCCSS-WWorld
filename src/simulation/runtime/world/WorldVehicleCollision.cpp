@@ -445,9 +445,51 @@ double stagedParachuteCdsM2(const CargoChuteParams& p, double elapsedS) noexcept
 void World::stepVehicleCollisions(double dt) {
     if (!(dt > 0.0) || !std::isfinite(dt)) return;
 
-    // 0a. Sync per-vehicle aerial-refueling hardware bindings (exact aircraft type & live CG) so
-    // AerialRefuelModel resolves real .glb UARRSI receptacle / probe-tip geometry with zero guesswork.
-    // Skip global registry mutex traffic completely when no aircraft carries a Refuel payload.
+    // 0a0. Real hydraulic refueling probe / UARRSI slipway door actuation & parasitic aerodynamic drag
+    // (3.5 s hydraulic probe transit, 2.0 s dorsal slipway door, real Delta(Cd*S) drag + asymmetric yaw moment).
+    for (std::size_t s = 0; s < entries_.size() && s < afterStates_.size(); ++s) {
+        Entry* e = entries_[s].get();
+        if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
+        const sim::VehicleState& st = afterStates_[s];
+        if (st.crashed || st.diverged) continue;
+        const auto* hw = ms::refuel::lookupRefuelHardware(e->info.aircraft);
+        if (!hw || hw->kind == ms::refuel::ReceptacleKind::None) {
+            e->refuelProbePos01 = 0.0;
+            continue;
+        }
+        const bool fixedProbe = ms::refuel::aircraftHasFixedRefuelProbe(e->info.aircraft);
+        if (fixedProbe) {
+            e->refuelProbePos01 = 1.0;
+        } else if (!e->refuelProbeDamaged) {
+            const double target = e->refuelProbeCommanded ? 1.0 : 0.0;
+            const double transitS = (hw->kind == ms::refuel::ReceptacleKind::ProbeAndDrogue) ? 3.5 : 2.0;
+            const double stepMax = dt / transitS;
+            const double delta = target - e->refuelProbePos01;
+            if (std::fabs(delta) <= stepMax) e->refuelProbePos01 = target;
+            else e->refuelProbePos01 += std::copysign(stepMax, delta);
+        }
+        if (e->refuelProbePos01 > 0.01 && !st.onGround && st.airspeedTrueMs > 30.0) {
+            const double rho = 1.225 * ms::geom::densityRatio(std::max(st.altitudeMslM, 0.0));
+            const double qBar = 0.5 * rho * st.airspeedTrueMs * st.airspeedTrueMs;
+            // Protruding nose refueling probe ~0.085 m^2 drag area; flush dorsal UARRSI slipway door ~0.025 m^2
+            const double cdS = (hw->kind == ms::refuel::ReceptacleKind::ProbeAndDrogue) ? 0.085 : 0.025;
+            const double dragN = qBar * cdS * e->refuelProbePos01;
+            const double linImp[3] = {-std::clamp(dragN * dt, 0.0, 180.0), 0.0, 0.0};
+            // Subtle asymmetric yaw/pitch trim moment from outboard starboard/port probe drag arm
+            const double yawMomNm = dragN * hw->portFromOriginBodyM[1];
+            const double pitchMomNm = -dragN * hw->portFromOriginBodyM[2] * 0.5;
+            const double angImp[3] = {
+                0.0,
+                std::clamp(pitchMomNm * dt, -120.0, 120.0),
+                std::clamp(yawMomNm * dt, -120.0, 120.0)};
+            pool_->vehicle(s).applyImpulse(linImp, angImp);
+            pool_->refreshState(s);
+            afterStates_[s] = pool_->states()[s];
+        }
+    }
+
+    // 0a. Sync per-vehicle aerial-refueling hardware bindings (exact aircraft type, live CG, hydraulic probe/door
+    // extension, and ambient turbulence) so AerialRefuelModel resolves real .glb geometry with zero guesswork.
     const auto poolStates = pool_->states();
     bool anyRefuelPayload = false;
     for (const auto& up : entries_) {
@@ -477,12 +519,17 @@ void World::stepVehicleCollisions(double dt) {
                     model.cgFromOriginBodyM(bind.cgFromOriginBodyM);
                     const double m = model.energy().massKg;
                     bind.massKg = (std::isfinite(m) && m > 50.0) ? m : 0.0;
+                    bind.probePosition01 = e->refuelProbePos01;
+                    bind.probeExplicit = e->refuelProbeExplicit;
+                    bind.probeDamaged = e->refuelProbeDamaged;
+                    bind.turbulence01 = std::clamp(environment_.turbulence, 0.0, 1.0);
                     ms::refuel::registerVehicleRefuelBinding(stPtr, bind);
                 }
             } else {
                 if (anyRefuelPayload) {
                     ms::refuel::unregisterVehicleRefuelBinding(stPtr);
                     ms::refuel::unregisterRefuelCouplingByTanker(stPtr);
+                    ms::refuel::unregisterRefuelRigVisual(stPtr);
                 }
                 if (anyActiveWake && s < entries_.size() && entries_[s]) {
                     std::lock_guard<std::mutex> lock(tankerWakeMutex());
@@ -494,8 +541,8 @@ void World::stepVehicleCollisions(double dt) {
         }
     }
 
-    // 0b. Tanker trailing-vortex downwash & jetwash aerodynamic coupling behind airborne heavy tankers
-    // (KC-135R / KC-46A), applying Biot-Savart induced velocity via airmass wind and spanwise roll moment.
+    // 0b. Tanker trailing-vortex downwash, unsteady vortex meandering gusts & jetwash aerodynamic coupling
+    // behind airborne heavy tankers (KC-135R / KC-46A), applying Biot-Savart induced velocity + gusts.
     {
         struct HeavyTanker {
             std::size_t slot = 0;
@@ -519,6 +566,7 @@ void World::stepVehicleCollisions(double dt) {
             const double windDirRad = environment_.windDirectionDeg * (3.14159265358979323846 / 180.0);
             const double ambWindN = -environment_.windSpeedMs * std::cos(windDirRad);
             const double ambWindE = -environment_.windSpeedMs * std::sin(windDirRad);
+            const double turb01 = std::clamp(environment_.turbulence, 0.0, 1.0);
 
             for (std::size_t s = 0; s < entries_.size() && s < afterStates_.size(); ++s) {
                 Entry* e = entries_[s].get();
@@ -555,22 +603,29 @@ void World::stepVehicleCollisions(double dt) {
                     rollGradRadS += sample.rollGradientRadS;
                 }
                 if (inWake) {
-                    rModel.setWindNed(ambWindN + wakeN, ambWindE + wakeE, wakeD);
+                    // Add unsteady wake-vortex Crow meandering & local eddy shear on top of JSBSim MIL-SPEC Dryden turbulence
+                    const double ph = static_cast<double>(e->info.id) * 1.37;
+                    const double gustMag = 0.12 + 1.35 * turb01;
+                    const double gN = gustMag * (0.60 * std::sin(simTime_ * 1.43 + ph) + 0.40 * std::cos(simTime_ * 3.17 + ph * 1.7));
+                    const double gE = gustMag * (0.55 * std::cos(simTime_ * 1.61 + ph * 0.8) + 0.45 * std::sin(simTime_ * 3.53 + ph));
+                    const double gD = gustMag * (0.55 * std::sin(simTime_ * 1.89 + ph * 1.3) + 0.45 * std::cos(simTime_ * 4.11 + ph * 0.5));
+                    const double gRoll = (0.008 + 0.055 * turb01) * std::sin(simTime_ * 2.71 + ph * 2.1);
+
+                    rModel.setWindNed(ambWindN + wakeN + gN, ambWindE + wakeE + gE, wakeD + gD);
                     {
                         std::lock_guard<std::mutex> lock(tankerWakeMutex());
                         if (tankerWakeActiveModels().insert(&rModel).second) {
                             tankerWakeActiveCount().store(tankerWakeActiveModels().size(), std::memory_order_relaxed);
                         }
                     }
-                    // Apply spanwise differential downwash rolling-moment impulse L_x * dt around body X axis.
-                    if (std::abs(rollGradRadS) > 1e-4 && rSt.airspeedTrueMs > 30.0) {
+                    const double netRollGrad = rollGradRadS + gRoll;
+                    if (std::abs(netRollGrad) > 1e-4 && rSt.airspeedTrueMs > 30.0) {
                         const auto* recHw = ms::refuel::lookupRefuelHardware(e->info.aircraft);
                         const double b = (recHw && recHw->wingspanM > 4.0) ? recHw->wingspanM : 11.0;
                         const double wingAreaM2 = std::clamp(b * b / 4.2, 12.0, 220.0);
                         const double rho = 1.225 * ms::geom::densityRatio(std::max(rSt.altitudeMslM, 0.0));
                         const double qBar = 0.5 * rho * rSt.airspeedTrueMs * rSt.airspeedTrueMs;
-                        const double deltaAlphaTip = std::clamp(rollGradRadS * (0.5 * b) / rSt.airspeedTrueMs, -0.08, 0.08);
-                        // Linear strip theory: L_x = (1/4) * q * S * b * (Cl_alpha / 3) * deltaAlphaTip
+                        const double deltaAlphaTip = std::clamp(netRollGrad * (0.5 * b) / rSt.airspeedTrueMs, -0.09, 0.09);
                         const double rollMomentNm = 0.25 * qBar * wingAreaM2 * b * 1.45 * deltaAlphaTip;
                         const double clampedImpulseNmS = std::clamp(rollMomentNm * dt, -3500.0, 3500.0);
                         const double zeroLin[3] = {0.0, 0.0, 0.0};
@@ -596,43 +651,246 @@ void World::stepVehicleCollisions(double dt) {
         }
     }
 
-    // 0b2. Physical aerial-refueling mechanical coupling forces & moments (boom gimbal / drogue hose tension)
-    // applied back onto coupled receiver aircraft (Newton's 3rd law, strictly episode-isolated by VehicleState*).
+    // 0b2. Bidirectional Newton's 3rd Law aerial-refueling coupling forces, tanker paradrogue/boom drag,
+    // physical rim-strike / boom-tube collision responses, and delayed noisy cockpit optical AAR visual cues.
     if (anyRefuelPayload) {
+        auto applyBodyForceImpulse = [&](std::size_t slot, const sim::VehicleState& st,
+                                         const double forceEcefN[3], const double armBodyM[3],
+                                         double linCapNs, double angCapNms) {
+            const double* R = st.rotationBodyToEcef;
+            const double fx = R[0] * forceEcefN[0] + R[3] * forceEcefN[1] + R[6] * forceEcefN[2];
+            const double fy = R[1] * forceEcefN[0] + R[4] * forceEcefN[1] + R[7] * forceEcefN[2];
+            const double fz = R[2] * forceEcefN[0] + R[5] * forceEcefN[1] + R[8] * forceEcefN[2];
+            const double mx = armBodyM[1] * fz - armBodyM[2] * fy;
+            const double my = armBodyM[2] * fx - armBodyM[0] * fz;
+            const double mz = armBodyM[0] * fy - armBodyM[1] * fx;
+            const double linImp[3] = {
+                std::clamp(fx * dt, -linCapNs, linCapNs),
+                std::clamp(fy * dt, -linCapNs, linCapNs),
+                std::clamp(fz * dt, -linCapNs, linCapNs)};
+            const double angImp[3] = {
+                std::clamp(0.45 * mx * dt, -angCapNms, angCapNms),
+                std::clamp(0.45 * my * dt, -angCapNms, angCapNms),
+                std::clamp(0.45 * mz * dt, -angCapNms, angCapNms)};
+            pool_->vehicle(slot).applyImpulse(linImp, angImp);
+            pool_->refreshState(slot);
+            afterStates_[slot] = pool_->states()[slot];
+        };
+
+        // 1) Receiver-side coupling reaction forces & tanker-side equal-and-opposite reaction + paradrogue/boom drag
         for (std::size_t s = 0; s < entries_.size() && s < afterStates_.size() && s < poolStates.size(); ++s) {
             Entry* e = entries_[s].get();
             if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
+            const sim::VehicleState& st = afterStates_[s];
+            if (st.onGround || st.crashed || st.diverged) continue;
+
+            ms::refuel::RefuelCouplingForce cfRec{};
+            if (ms::refuel::sumRefuelCouplingForReceiver(&poolStates[s], cfRec) && cfRec.active) {
+                applyBodyForceImpulse(s, st, cfRec.forceEcefN, cfRec.armBodyM, 280.0, 380.0);
+            }
+
+            ms::refuel::RefuelCouplingForce cfTk{};
+            if (ms::refuel::lookupRefuelCouplingForTanker(&poolStates[s], cfTk) && cfTk.active) {
+                // Equal-and-opposite coupling pull (-cfTk.forceEcefN) + deployed paradrogue/boom aero drag
+                const double netTankerEcef[3] = {
+                    cfTk.tankerDragForceEcefN[0] - (cfTk.receiverState ? cfTk.forceEcefN[0] : 0.0),
+                    cfTk.tankerDragForceEcefN[1] - (cfTk.receiverState ? cfTk.forceEcefN[1] : 0.0),
+                    cfTk.tankerDragForceEcefN[2] - (cfTk.receiverState ? cfTk.forceEcefN[2] : 0.0)};
+                applyBodyForceImpulse(s, afterStates_[s], netTankerEcef, cfTk.tankerArmBodyM, 450.0, 900.0);
+            }
+        }
+
+        // 2) Physical basket rim-strike & rigid boom-tube collision events (impulses, metallic sparks, probe shear & panel damage!)
+        std::vector<ms::refuel::RefuelImpactEvent> impacts;
+        for (std::size_t ts = 0; ts < entries_.size() && ts < poolStates.size(); ++ts) {
+            ms::refuel::drainRefuelImpactEventsForTanker(&poolStates[ts], impacts);
+            for (const auto& imp : impacts) {
+                std::size_t recSlot = entries_.size();
+                for (std::size_t rs = 0; rs < entries_.size() && rs < poolStates.size(); ++rs) {
+                    if (&poolStates[rs] == imp.receiverState) {
+                        recSlot = rs;
+                        break;
+                    }
+                }
+                if (recSlot >= entries_.size() || !entries_[recSlot] || !entries_[recSlot]->info.alive) continue;
+                Entry& recE = *entries_[recSlot];
+                const sim::VehicleState& rSt = afterStates_[recSlot];
+                const double* R = rSt.rotationBodyToEcef;
+                const double jx = R[0] * imp.receiverImpulseEcefNs[0] + R[3] * imp.receiverImpulseEcefNs[1] + R[6] * imp.receiverImpulseEcefNs[2];
+                const double jy = R[1] * imp.receiverImpulseEcefNs[0] + R[4] * imp.receiverImpulseEcefNs[1] + R[7] * imp.receiverImpulseEcefNs[2];
+                const double jz = R[2] * imp.receiverImpulseEcefNs[0] + R[5] * imp.receiverImpulseEcefNs[1] + R[8] * imp.receiverImpulseEcefNs[2];
+                const double linImp[3] = {std::clamp(jx, -3000.0, 3000.0), std::clamp(jy, -3000.0, 3000.0), std::clamp(jz, -3000.0, 3000.0)};
+                const double angImp[3] = {
+                    std::clamp((imp.receiverArmBodyM[1] * jz - imp.receiverArmBodyM[2] * jy) * 0.5, -2400.0, 2400.0),
+                    std::clamp((imp.receiverArmBodyM[2] * jx - imp.receiverArmBodyM[0] * jz) * 0.5, -2400.0, 2400.0),
+                    std::clamp((imp.receiverArmBodyM[0] * jy - imp.receiverArmBodyM[1] * jx) * 0.5, -2400.0, 2400.0)};
+                pool_->vehicle(recSlot).applyImpulse(linImp, angImp);
+                pool_->refreshState(recSlot);
+                afterStates_[recSlot] = pool_->states()[recSlot];
+
+                if (imp.probeSheared) {
+                    recE.refuelProbeDamaged = true;
+                }
+                if ((imp.isBoomStrike || imp.probeSheared) && ensureDamage(recE)) {
+                    const auto& af = recE.damage->airframe();
+                    if (!af.panels.empty()) {
+                        ms::damage::Impact dImp;
+                        ms::damage::Impact::PanelHits ph;
+                        ph.panel = 0;
+                        ph.hits = imp.isBoomStrike ? 2 : 1;
+                        ph.perforations = (imp.closingSpeedMs > 3.2) ? 1 : 0;
+                        ph.holeAreaM2 = imp.isBoomStrike ? 0.04 : 0.015;
+                        ph.impulsePas = std::clamp(imp.closingSpeedMs * 650.0, 400.0, 4500.0);
+                        dImp.panels.push_back(ph);
+                        const double impactEnergyJ = std::clamp(0.5 * 140.0 * imp.closingSpeedMs * imp.closingSpeedMs, 180.0, 4500.0);
+                        (void)recE.damage->apply(dImp, impactEnergyJ, recE.damageRng);
+                    }
+                    if (recE.destruction.tier < ms::damage::DestructionTier::Damaged) {
+                        recE.destruction.tier = ms::damage::DestructionTier::Damaged;
+                    }
+                    recE.destruction.overallDamage = std::max(recE.destruction.overallDamage, imp.isBoomStrike ? 0.18 : 0.08);
+                }
+
+                // Spawn metallic collision sparks & aluminum flakes at the exact rim/boom strike point!
+                double vRecEcef[3]{};
+                ms::geom::velocityEcef(rSt, vRecEcef);
+                ScrapeSparkSpawn sp;
+                sp.ownerVehicleId = recE.info.id;
+                std::copy_n(imp.contactEcef, 3, sp.positionEcef);
+                std::copy_n(vRecEcef, 3, sp.velocityEcef);
+                std::copy_n(imp.normalEcef, 3, sp.normalEcef);
+                sp.frictionPowerW = imp.isBoomStrike ? 140000.0 : 45000.0;
+                sp.tangentSpeedMs = std::max(imp.closingSpeedMs * 8.0, 25.0);
+                sp.sizeScale = imp.isBoomStrike ? 1.15 : 0.72;
+                sp.wetSurface = false;
+                sp.spawnMetalFlakes = true;
+                debrisField_.spawnScrapeSparks(sp, debrisRng_);
+
+                ipc::CombatVfxEventWireV1 spEv{};
+                std::copy_n(imp.contactEcef, 3, spEv.positionEcef);
+                std::copy_n(vRecEcef, 3, spEv.velocityEcef);
+                spEv.dirEcef[0] = static_cast<float>(imp.normalEcef[0]);
+                spEv.dirEcef[1] = static_cast<float>(imp.normalEcef[1]);
+                spEv.dirEcef[2] = static_cast<float>(imp.normalEcef[2]);
+                spEv.magnitude = static_cast<float>(imp.isBoomStrike ? 85000.0 : 22000.0);
+                spEv.param = static_cast<float>(imp.closingSpeedMs);
+                spEv.sourceVehicleId = recE.info.id;
+                spEv.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::AirframeScrapeSparks);
+                spEv.flags = ipc::kScrapeFlagMidairCollision;
+                pushCombatVfxEvent(spEv);
+
+                LOG_INFO("session") << (imp.isBoomStrike ? "refuel boom-tube strike: " : "refuel basket rim strike: ")
+                                    << recE.info.name << " closing=" << imp.closingSpeedMs << " m/s"
+                                    << (imp.probeSheared ? " [PROBE DAMAGED]" : "");
+            }
+        }
+
+        // 3) Synthesize legal, noisy, cockpit-FOV-scoped optical AAR visual cues (0.16 s delay ring buffer)
+        //    so receiver Agents visually track the swinging basket / belly PDL lights WITHOUT Link-16 basket cheats!
+        struct ActiveRig {
+            std::size_t slot = 0;
+            ms::refuel::RefuelRigVisualSnapshot snap{};
+        };
+        std::vector<ActiveRig> rigs;
+        for (std::size_t ts = 0; ts < entries_.size() && ts < poolStates.size(); ++ts) {
+            ms::refuel::RefuelRigVisualSnapshot snap{};
+            if (ms::refuel::lookupRefuelRigVisual(&poolStates[ts], snap) && snap.active) {
+                rigs.push_back({ts, snap});
+            }
+        }
+        const double turb01 = std::clamp(environment_.turbulence, 0.0, 1.0);
+        for (std::size_t s = 0; s < entries_.size() && s < afterStates_.size(); ++s) {
+            Entry* e = entries_[s].get();
+            if (!e || !e->info.alive || e->info.role != ms::Role::Aircraft || e->destruction.hullRetired) continue;
             const sim::VehicleState& rSt = afterStates_[s];
-            if (rSt.onGround || rSt.crashed || rSt.diverged) continue;
-
-            ms::refuel::RefuelCouplingForce cf{};
-            if (!ms::refuel::sumRefuelCouplingForReceiver(&poolStates[s], cf) || !cf.active) continue;
-
-            // Rotate ECEF coupling force into receiver body axes: F_body = R_bodyToEcef^T * F_ecef
+            if (rSt.onGround || rSt.crashed || rSt.diverged) {
+                e->refuelVisualHistory.clear();
+                continue;
+            }
+            ms::RefuelVisualCueV1 bestCue{};
+            bestCue.sampleTimeS = simTime_;
+            double bestRange = 140.0;
             const double* R = rSt.rotationBodyToEcef;
-            const double fx = R[0] * cf.forceEcefN[0] + R[3] * cf.forceEcefN[1] + R[6] * cf.forceEcefN[2];
-            const double fy = R[1] * cf.forceEcefN[0] + R[4] * cf.forceEcefN[1] + R[7] * cf.forceEcefN[2];
-            const double fz = R[2] * cf.forceEcefN[0] + R[5] * cf.forceEcefN[1] + R[8] * cf.forceEcefN[2];
+            const double rHdg = std::isfinite(rSt.eulerRad[2]) ? rSt.eulerRad[2] : 0.0;
 
-            // Moment about receiver CG: M_body = arm_body x F_body (damped conservatively for multi-step stability)
-            const double mx = cf.armBodyM[1] * fz - cf.armBodyM[2] * fy;
-            const double my = cf.armBodyM[2] * fx - cf.armBodyM[0] * fz;
-            const double mz = cf.armBodyM[0] * fy - cf.armBodyM[1] * fx;
+            for (const auto& rg : rigs) {
+                if (rg.slot == s) continue;
+                const double dpTip[3] = {
+                    rg.snap.tipEcef[0] - rSt.positionEcef[0],
+                    rg.snap.tipEcef[1] - rSt.positionEcef[1],
+                    rg.snap.tipEcef[2] - rSt.positionEcef[2]};
+                const double dpPiv[3] = {
+                    rg.snap.pivotEcef[0] - rSt.positionEcef[0],
+                    rg.snap.pivotEcef[1] - rSt.positionEcef[1],
+                    rg.snap.pivotEcef[2] - rSt.positionEcef[2]};
+                const double tipRange = std::sqrt(dpTip[0] * dpTip[0] + dpTip[1] * dpTip[1] + dpTip[2] * dpTip[2]);
+                const double pivRange = std::sqrt(dpPiv[0] * dpPiv[0] + dpPiv[1] * dpPiv[1] + dpPiv[2] * dpPiv[2]);
+                const bool isBoomRig = (rg.snap.method != ms::RefuelMethodV1::ProbeAndDrogue);
+                const double sightRange = isBoomRig ? pivRange : tipRange;
+                if (!(sightRange > 0.5 && sightRange < bestRange)) continue;
 
-            const double linImp[3] = {
-                std::clamp(fx * dt, -250.0, 250.0),
-                std::clamp(fy * dt, -250.0, 250.0),
-                std::clamp(fz * dt, -250.0, 250.0)
-            };
-            const double angImp[3] = {
-                std::clamp(0.45 * mx * dt, -350.0, 350.0),
-                std::clamp(0.45 * my * dt, -350.0, 350.0),
-                std::clamp(0.45 * mz * dt, -350.0, 350.0)
-            };
-            auto& rModel = pool_->vehicle(s);
-            rModel.applyImpulse(linImp, angImp);
-            pool_->refreshState(s);
-            afterStates_[s] = pool_->states()[s];
+                // Transform target & pivot into receiver structural airframe body frame (+x fwd, +y right, +z down)
+                // anchored at model origin (adds recCgFromOrigin so optical cues match structural probe/port coords
+                // with zero fuel-burn CG drift!).
+                double recCg[3] = {0.0, 0.0, 0.0};
+                pool_->vehicle(s).cgFromOriginBodyM(recCg);
+                const double tipBody[3] = {
+                    R[0] * dpTip[0] + R[3] * dpTip[1] + R[6] * dpTip[2] + recCg[0],
+                    R[1] * dpTip[0] + R[4] * dpTip[1] + R[7] * dpTip[2] + recCg[1],
+                    R[2] * dpTip[0] + R[5] * dpTip[1] + R[8] * dpTip[2] + recCg[2]};
+                const double pivBody[3] = {
+                    R[0] * dpPiv[0] + R[3] * dpPiv[1] + R[6] * dpPiv[2] + recCg[0],
+                    R[1] * dpPiv[0] + R[4] * dpPiv[1] + R[7] * dpPiv[2] + recCg[1],
+                    R[2] * dpPiv[0] + R[5] * dpPiv[1] + R[8] * dpPiv[2] + recCg[2]};
+
+                // Cockpit forward optical FOV cone:
+                //   - Probe-and-Drogue pilot sights the trailing MA-2 basket directly ahead of the nose (`tipBody`)
+                //   - Flying-Boom pilot sights the tanker ventral belly & PDL strip ahead/above the canopy (`pivBody`),
+                //     since the boom nozzle plugs behind the cockpit on dorsal UARRSI aircraft (F-16C/F-35A)!
+                const double* sightBody = isBoomRig ? pivBody : tipBody;
+                if (sightBody[0] < 1.5) continue;
+                const double az = std::atan2(sightBody[1], sightBody[0]);
+                const double el = std::atan2(-sightBody[2], std::hypot(sightBody[0], sightBody[1]));
+                if (std::fabs(az) > 1.08 || el < -0.42 || el > 1.08) continue;
+
+                // Realistic NASA Dryden / VisNav binocular optical & human-eye tracking noise:
+                //   range depth sigma = 0.04 + 0.008*R, angular sigma = 0.0028 rad + correlated AR(1) optical jitter
+                const double alphaJ = std::exp(-dt / 0.35);
+                const double jSig = (0.025 + 0.075 * turb01) * std::clamp(sightRange / 18.0, 0.4, 2.5);
+                for (int k = 0; k < 3; ++k) {
+                    const double u = (e->refuelVisualRng.uniform(-1.0, 1.0) + e->refuelVisualRng.uniform(-1.0, 1.0)) * 0.707;
+                    e->refuelVisualJitterM[k] = alphaJ * e->refuelVisualJitterM[k] + std::sqrt(1.0 - alphaJ * alphaJ) * jSig * u;
+                }
+                const double sigDepth = 0.04 + 0.008 * sightRange;
+                const double sigAngM = 0.0028 * sightRange;
+                const double nx = e->refuelVisualJitterM[0] + sigDepth * (e->refuelVisualRng.uniform(-1.0, 1.0) * 0.65);
+                const double ny = e->refuelVisualJitterM[1] + sigAngM * (e->refuelVisualRng.uniform(-1.0, 1.0) * 0.65);
+                const double nz = e->refuelVisualJitterM[2] + sigAngM * (e->refuelVisualRng.uniform(-1.0, 1.0) * 0.65);
+
+                bestRange = sightRange;
+                bestCue.visible = true;
+                bestCue.method = rg.snap.method;
+                bestCue.rigState = rg.snap.state;
+                bestCue.sampleTimeS = simTime_;
+                bestCue.tankerPivotRelBodyM[0] = pivBody[0] + nx;
+                bestCue.tankerPivotRelBodyM[1] = pivBody[1] + ny;
+                bestCue.tankerPivotRelBodyM[2] = pivBody[2] + nz;
+                bestCue.targetRelBodyM[0] = tipBody[0] + nx;
+                bestCue.targetRelBodyM[1] = tipBody[1] + ny;
+                bestCue.targetRelBodyM[2] = tipBody[2] + nz;
+                double dHdg = rg.snap.tankerHeadingRad - rHdg;
+                bestCue.tankerHeadingRelRad = std::atan2(std::sin(dHdg), std::cos(dHdg));
+                bestCue.rangeM = std::max(0.5, sightRange + nx);
+                bestCue.pdlVisible = isBoomRig && (sightRange < 95.0);
+                bestCue.pdlUpDown = bestCue.pdlVisible ? rg.snap.pdlUpDown : 0;
+                bestCue.pdlFwdAft = bestCue.pdlVisible ? rg.snap.pdlFwdAft : 0;
+                bestCue.rimStrikeWarning = rg.snap.whipActive;
+            }
+            e->refuelVisualHistory.push_back(bestCue);
+            while (e->refuelVisualHistory.size() > 32u &&
+                   (simTime_ - e->refuelVisualHistory.front().sampleTimeS) > 0.35) {
+                e->refuelVisualHistory.pop_front();
+            }
         }
     }
 

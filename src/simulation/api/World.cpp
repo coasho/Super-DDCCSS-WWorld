@@ -389,6 +389,12 @@ std::optional<ms::StrikeStatus> Vehicle::strikeStatus(ms::ActivityId activity) c
 }
 
 double Vehicle::massKg() const { return world_ ? world_->impl_->massKg(id_) : std::numeric_limits<double>::quiet_NaN(); }
+bool Vehicle::setRefuelProbe(bool extend) { return world_ && world_->impl_->setRefuelProbe(id_, extend); }
+double Vehicle::refuelProbePosition() const { return world_ ? world_->impl_->refuelProbePosition(id_) : 0.0; }
+bool Vehicle::refuelProbeDamaged() const { return world_ && world_->impl_->refuelProbeDamaged(id_); }
+ms::RefuelVisualCueV1 Vehicle::refuelVisualCue() const {
+    return world_ ? world_->impl_->refuelVisualCue(id_) : ms::RefuelVisualCueV1{};
+}
 std::array<double, 3> Vehicle::cgFromModelOriginM() const {
     std::array<double, 3> cg{0.0, 0.0, 0.0};
     if (world_) world_->impl_->cgFromOriginBodyM(id_, cg.data());

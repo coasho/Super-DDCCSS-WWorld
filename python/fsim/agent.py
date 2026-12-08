@@ -145,6 +145,22 @@ class Agent:
         """Versioned signal-capable acquisition command; existing callable lists unchanged."""
         return self._vehicle.amti_acquire_v1(*args, **kwargs)
 
+    def set_refuel_probe(self, extend=True):
+        """Command own aerial refueling probe / UARRSI slipway door; existing callable lists unchanged."""
+        return self._vehicle.set_refuel_probe(extend)
+
+    def refuel_probe_position(self):
+        """Own hydraulic refueling probe / UARRSI door extension [0.0, 1.0]; existing callable lists unchanged."""
+        return self._vehicle.refuel_probe_position()
+
+    def refuel_probe_damaged(self):
+        """True if own refueling probe was sheared/jammed by a rim strike; existing callable lists unchanged."""
+        return self._vehicle.refuel_probe_damaged()
+
+    def refuel_visual_cue(self):
+        """Own cockpit optical AAR visual perception cue (noisy, delayed, FOV-gated, zero entity IDs)."""
+        return self._vehicle.refuel_visual_cue()
+
     def __init__(self, range_world, vehicle, name=""):
         vid = vehicle.id if isinstance(vehicle, Vehicle) else int(vehicle)
         handle = range_world._h.create_agent(vid, name)

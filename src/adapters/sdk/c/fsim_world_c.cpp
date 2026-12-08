@@ -804,4 +804,48 @@ FSIM_API int fsim_world_publish_now(fsim_world* world) {
     });
 }
 
+FSIM_API void fsim_refuel_visual_cue_v1_init(fsim_refuel_visual_cue_v1* cue) {
+    if (!cue) return;
+    std::memset(cue, 0, sizeof *cue);
+    cue->struct_size = sizeof *cue;
+}
+
+FSIM_API int fsim_vehicle_set_refuel_probe(fsim_world* world, uint32_t id, int32_t extend) {
+    FSIM_AGENT_VEHICLE(world, id, FSIM_NOT_ALLOWED);
+    if (!world || id == 0u) return FSIM_INVALID_ARGUMENT;
+    return world->world.setRefuelProbe(id, extend != 0)
+               ? FSIM_OK
+               : fail(FSIM_INVALID_ARGUMENT, "fsim_vehicle_set_refuel_probe: unknown or non-aircraft vehicle");
+}
+
+FSIM_API int fsim_vehicle_refuel_probe_status(const fsim_world* world, uint32_t id, double* out_position01, int32_t* out_damaged) {
+    FSIM_AGENT_VEHICLE(world, id, FSIM_NOT_ALLOWED);
+    if (!world || id == 0u || !world->world.vehicleState(id)) return FSIM_INVALID_ARGUMENT;
+    if (out_position01) *out_position01 = world->world.refuelProbePosition(id);
+    if (out_damaged) *out_damaged = world->world.refuelProbeDamaged(id) ? 1 : 0;
+    return FSIM_OK;
+}
+
+FSIM_API int fsim_vehicle_refuel_visual_cue_v1(const fsim_world* world, uint32_t id, fsim_refuel_visual_cue_v1* out) {
+    FSIM_AGENT_VEHICLE(world, id, FSIM_NOT_ALLOWED);
+    if (!world || !out || id == 0u || out->struct_size < sizeof(fsim_refuel_visual_cue_v1) || !world->world.vehicleState(id))
+        return FSIM_INVALID_ARGUMENT;
+    const fsim::ms::RefuelVisualCueV1 cue = world->world.refuelVisualCue(id);
+    out->visible = cue.visible ? 1 : 0;
+    out->method = static_cast<int32_t>(cue.method);
+    out->rig_state = static_cast<int32_t>(cue.rigState);
+    out->sample_time_s = cue.sampleTimeS;
+    for (int i = 0; i < 3; ++i) {
+        out->tanker_pivot_rel_body_m[i] = cue.tankerPivotRelBodyM[i];
+        out->target_rel_body_m[i] = cue.targetRelBodyM[i];
+    }
+    out->tanker_heading_rel_rad = cue.tankerHeadingRelRad;
+    out->range_m = cue.rangeM;
+    out->pdl_up_down = cue.pdlUpDown;
+    out->pdl_fwd_aft = cue.pdlFwdAft;
+    out->pdl_visible = cue.pdlVisible ? 1 : 0;
+    out->rim_strike_warning = cue.rimStrikeWarning ? 1 : 0;
+    return FSIM_OK;
+}
+
 } // extern "C"

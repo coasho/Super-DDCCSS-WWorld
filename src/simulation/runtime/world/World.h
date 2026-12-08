@@ -52,6 +52,7 @@
 #include "fsim/EnvironmentState.h"
 #include "fsim/Frames.h"
 #include "fsim/InitialConditions.h"
+#include "fsim/RefuelV1.h"
 #include "fsim/Rng.h"
 #include "contracts/simulation/WorldOptions.h"
 #include "foundation/io/TerrainTiles.h"
@@ -821,6 +822,12 @@ public:
     bool setCarrierHook(std::uint32_t vehicleId, bool deploy, bool immediate = false);
     bool releaseCarrierArrestment(std::uint32_t vehicleId);
 
+    // --- Receiver aerial refueling probe / UARRSI slipway door & cockpit optical AAR visual cue ---
+    bool setRefuelProbe(std::uint32_t vehicleId, bool deploy, bool immediate = false);
+    double refuelProbePosition(std::uint32_t vehicleId) const noexcept;
+    bool refuelProbeDamaged(std::uint32_t vehicleId) const noexcept;
+    ms::RefuelVisualCueV1 refuelVisualCue(std::uint32_t vehicleId) const;
+
 private:
     struct Entry {
         ms::track::Fusion fusion;
@@ -905,6 +912,13 @@ private:
         VehicleGroundContactState groundContact;
         effects::CarrierDeckEffect* carrierDeckEffect = nullptr; ///< non-owning view into `effects` for CatapultArrested aircraft
         bool lastSyncedHookCmd = false;
+        bool refuelProbeCommanded = false;
+        bool refuelProbeExplicit = false;
+        bool refuelProbeDamaged = false;
+        double refuelProbePos01 = 0.0; ///< Live hydraulic probe / UARRSI slipway door extension [0..1]
+        Rng refuelVisualRng;
+        double refuelVisualJitterM[3] = {0.0, 0.0, 0.0}; ///< Correlated optical tracking jitter (AR(1), m)
+        std::deque<ms::RefuelVisualCueV1> refuelVisualHistory; ///< 0.16 s optical/neuromuscular transport lag buffer
         struct GroundContactCache {
             bool bound = false;
             int boundWheelCount = 0;

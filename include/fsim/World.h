@@ -17,6 +17,7 @@
 #include "fsim/EnvironmentState.h"
 #include "fsim/Export.h"
 #include "fsim/MissionSystems.h"
+#include "fsim/RefuelV1.h"
 #include "fsim/Frames.h"
 #include "fsim/Fusion.h"
 #include "fsim/GroundProvider.h"
@@ -430,6 +431,15 @@ public:
     std::optional<ms::StrikeStatus> strikeStatus(ms::ActivityId activity) const;
     /// Its whole mass as its flight model last worked it out (kg; fuel and stores among it).
     double massKg() const;
+    /// Command the receiver aerial refueling probe or dorsal UARRSI slipway door (extends/retracts hydraulically
+    /// with real aerodynamic parasitic drag; fixed external probes remain permanently extended).
+    bool setRefuelProbe(bool extend);
+    /// Current hydraulic refueling probe / UARRSI slipway door extension (0 = stowed, 1 = fully extended).
+    double refuelProbePosition() const;
+    /// True if the refueling probe was sheared/jammed by an excessive-closure basket rim strike.
+    bool refuelProbeDamaged() const;
+    /// Agent-safe cockpit optical/visual AAR perception sample (noisy, 0.16 s delayed, forward FOV < 140 m, zero entity IDs).
+    ms::RefuelVisualCueV1 refuelVisualCue() const;
     /// Where its centre of gravity is now from its model's origin - its empty CG, what its picture, its stations and
     /// its parts are measured from - in body axes (x forward, y right, z down; m). Its state's position is its CG's,
     /// which moves in the airframe as its fuel burns and its stores leave: a picture of it is hung this far back from

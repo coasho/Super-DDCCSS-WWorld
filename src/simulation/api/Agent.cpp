@@ -115,6 +115,22 @@ double Agent::massKg() const {
     FSIM_AGENT_AUDIT;
     return FSIM_AGENT_VEHICLE_OF.massKg();
 }
+bool Agent::setRefuelProbe(bool extend) {
+    FSIM_AGENT_AUDIT;
+    return world_ && FSIM_AGENT_VEHICLE_OF.setRefuelProbe(extend);
+}
+double Agent::refuelProbePosition() const {
+    FSIM_AGENT_AUDIT;
+    return world_ ? FSIM_AGENT_VEHICLE_OF.refuelProbePosition() : 0.0;
+}
+bool Agent::refuelProbeDamaged() const {
+    FSIM_AGENT_AUDIT;
+    return world_ && FSIM_AGENT_VEHICLE_OF.refuelProbeDamaged();
+}
+ms::RefuelVisualCueV1 Agent::refuelVisualCue() const {
+    FSIM_AGENT_AUDIT;
+    return world_ ? FSIM_AGENT_VEHICLE_OF.refuelVisualCue() : ms::RefuelVisualCueV1{};
+}
 std::optional<double> Agent::terrainHeightM(double latitudeRad, double longitudeRad) const {
     FSIM_AGENT_AUDIT;
     return world_ ? world_->terrainHeightM(latitudeRad, longitudeRad) : std::nullopt;

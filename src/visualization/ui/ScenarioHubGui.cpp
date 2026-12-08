@@ -8981,9 +8981,14 @@ void ScenarioHubGui::recordPlan2Shell() const {
                             wdl->AddRect(c0, c1, rf.inContact ? colEmerald : colDivider, 5.0f * s, ImDrawFlags_None, rf.inContact ? 1.4f : 1.0f);
 
                             // Header line: Tanker -> Receiver (clipped cleanly before status badge!)
-                            const char* stBadge = rf.inContact ? (rf.isBoom ? "硬管输油" : "软管输油")
+                            const char* stBadge = rf.impactWarning ? "撞击/脱开!"
+                                                : rf.hoseWhipActive ? "软管甩鞭!"
+                                                : rf.inContact ? (rf.isBoom ? "硬管输油" : "软管输油")
                                                 : (rf.deployed ? (rf.isBoom ? "硬管待接" : "锥套放出") : "收拢");
-                            const ImU32 stCol = rf.inContact ? colEmerald : (rf.deployed ? colAmber : colTextMut);
+                            const ImU32 stCol = rf.impactWarning ? colRose
+                                              : rf.hoseWhipActive ? colAmber
+                                              : rf.inContact ? colEmerald
+                                              : (rf.deployed ? colAmber : colTextMut);
                             const ImVec2 bsz = ImGui::CalcTextSize(stBadge);
                             const float badgeX = c1.x - 6.0f * s - bsz.x;
                             wdl->AddText(ImVec2(badgeX, c0.y + 3.0f * s), stCol, stBadge);
@@ -9005,11 +9010,18 @@ void ScenarioHubGui::recordPlan2Shell() const {
                             const ImVec2 pd1(pd0.x + pdlW, bodyY1);
                             wdl->AddRectFilled(pd0, pd1, IM_COL32(14, 20, 30, 245), 3.0f * s);
                             const float lenFrac = static_cast<float>(std::clamp(rf.lengthM / std::max(rf.maxLengthM, 1.0), 0.0, 1.0));
-                            // Ideal boom/hose elevation ~ -28..-32 deg, length fraction ~ 0.65..0.75
-                            const float elErrNorm = static_cast<float>(std::clamp((rf.elDeg - (-30.0)) / 14.0, -1.0, 1.0));
-                            const float lenErrNorm = std::clamp((lenFrac - 0.70f) / 0.28f, -1.0f, 1.0f);
-                            const int upIdx = std::clamp(static_cast<int>(std::lround((1.0f - elErrNorm) * 2.0f)), 0, 4);
-                            const int fwIdx = std::clamp(static_cast<int>(std::lround((lenErrNorm + 1.0f) * 2.0f)), 0, 4);
+                            int upIdx = 2;
+                            int fwIdx = 2;
+                            if (rf.hasNativePdl) {
+                                upIdx = std::clamp(rf.pdlUpDown + 2, 0, 4);
+                                fwIdx = std::clamp(rf.pdlFwdAft + 2, 0, 4);
+                            } else {
+                                // Legacy fallback only when viewing pre-extension recordings without native PDL bands
+                                const float elErrNorm = static_cast<float>(std::clamp((rf.elDeg - (-30.0)) / 14.0, -1.0, 1.0));
+                                const float lenErrNorm = std::clamp((lenFrac - 0.70f) / 0.28f, -1.0f, 1.0f);
+                                upIdx = std::clamp(static_cast<int>(std::lround((1.0f - elErrNorm) * 2.0f)), 0, 4);
+                                fwIdx = std::clamp(static_cast<int>(std::lround((lenErrNorm + 1.0f) * 2.0f)), 0, 4);
+                            }
                             const float ledX0 = pd0.x + 6.0f * s, ledX1 = pd0.x + pdlW * 0.46f;
                             const float ledX2 = pd0.x + pdlW * 0.54f, ledX3 = pd1.x - 6.0f * s;
                             for (int li = 0; li < 5; ++li) {
@@ -9049,11 +9061,15 @@ void ScenarioHubGui::recordPlan2Shell() const {
                                     const ImVec2 mid((piv.x + tip.x) * 0.55f, (piv.y + tip.y) * 0.55f);
                                     wdl->AddLine(ImVec2(mid.x - 3.0f * s, mid.y - 4.0f * s), ImVec2(mid.x + 3.0f * s, mid.y + 4.0f * s), colAmber, 1.6f * s);
                                 } else {
-                                    // Smooth trailing drogue catenary curve + conical basket
-                                    const ImVec2 ctrl((piv.x + tip.x) * 0.5f, std::max(piv.y, tip.y) + eh * 0.14f);
-                                    wdl->AddBezierQuadratic(piv, ctrl, tip, rf.inContact ? colEmerald : IM_COL32(204, 218, 232, 235), 1.8f * s, 16);
+                                    // Side-profile drogue curve driven strictly by native simulated Mode 1 vertical sag!
+                                    const float sagPx = static_cast<float>(std::clamp(rf.hoseMode1VertM, -1.2, 3.0)) * (eh * 0.16f);
+                                    const ImVec2 ctrl((piv.x + tip.x) * 0.5f, (piv.y + tip.y) * 0.5f + sagPx);
+                                    const ImU32 hoseCol = rf.impactWarning ? colRose
+                                                        : rf.hoseWhipActive ? colAmber
+                                                        : rf.inContact ? colEmerald : IM_COL32(204, 218, 232, 235);
+                                    wdl->AddBezierQuadratic(piv, ctrl, tip, hoseCol, 1.8f * s, 16);
                                     wdl->AddTriangleFilled(tip, ImVec2(tip.x - 6.0f * s, tip.y - 4.0f * s), ImVec2(tip.x - 6.0f * s, tip.y + 4.0f * s),
-                                                          rf.inContact ? colEmerald : colAmber);
+                                                          rf.inContact ? colEmerald : (rf.impactWarning ? colRose : colAmber));
                                 }
                                 wdl->AddCircleFilled(tip, 2.8f * s, rf.inContact ? colEmerald : colAmber, 10);
                                 if (rf.inContact) {

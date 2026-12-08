@@ -1,29 +1,32 @@
 {
   "weather": "few",
-  "sea_state": 2,
+  "sea_state": 3,
   "track_heading_deg": 90.0,
-  "wind_dir_deg": 260.0,
-  "wind_speed_ms": 5.5,
+  "wind_dir_deg": 245.0,
+  "wind_speed_ms": 9.5,
+  "wind_gust_ms": 2.6,
+  "turbulence_min": 0.14,
+  "turbulence_max": 0.24,
   "boom_track": {
     "tanker_callsign": "blue-shell-1",
     "aircraft_type": "jsbsim:kc135r",
     "latitude_deg": 37.550,
-    "longitude_deg": -121.90,
+    "longitude_deg": -121.900,
     "altitude_m": 6500.0,
     "speed_ms": 205.0,
-    "lead_spawn_astern_m": 82.0,
-    "eagle_transfer_kg": 600.0,
-    "lightning_transfer_kg": 450.0
+    "lead_spawn_astern_m": 68.0,
+    "eagle_transfer_kg": 550.0,
+    "lightning_transfer_kg": 420.0
   },
   "drogue_track": {
     "tanker_callsign": "blue-texaco-2",
     "aircraft_type": "jsbsim:kc46a",
-    "latitude_deg": 37.563,
-    "longitude_deg": -121.905,
+    "latitude_deg": 37.555,
+    "longitude_deg": -121.902,
     "altitude_m": 6800.0,
     "speed_ms": 205.0,
-    "lead_spawn_astern_m": 86.0,
-    "hornet_transfer_kg": 340.0,
-    "growler_transfer_kg": 300.0
+    "lead_spawn_astern_m": 72.0,
+    "hornet_transfer_kg": 320.0,
+    "growler_transfer_kg": 280.0
   }
 }

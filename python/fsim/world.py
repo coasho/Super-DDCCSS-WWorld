@@ -24,7 +24,8 @@ from ._simulation import factories as _factories
 # the records World and Agent share: implemented below both wrappers, owned by (and re-exported from) this module
 from ._simulation.values import (ActiveOverride, C2Authority, C2Task, CarrierDeckTelemetry, CarrierOverlay, CarrierState,
                                  CommandStatus, CommsState, ConsentRequest, DmsReceived, DmsTransmission, LinkTrack, NetStats,
-                                 PeerReport, PublishedWorld, Report, ReportCollection, ReportItem, ReportMeta, StrikeStatus)
+                                 PeerReport, PublishedWorld, RefuelVisualCue, Report, ReportCollection, ReportItem, ReportMeta,
+                                 StrikeStatus)
 
 HOLD = _native.HOLD
 
@@ -3193,6 +3194,26 @@ class Vehicle:
         """Its whole mass as its flight model last worked it out (kg): its fuel and stores among it (a load shows after
         the next step)."""
         return self._h.mass_kg(self.id)
+
+    def set_refuel_probe(self, extend=True):
+        """Command the receiver aerial refueling probe or dorsal UARRSI slipway door (hydraulic transit with real drag)."""
+        return bool(self._h.set_refuel_probe(self.id, 1 if extend else 0))
+
+    def refuel_probe_position(self):
+        """Current hydraulic refueling probe / UARRSI slipway door extension in [0.0, 1.0]."""
+        return float(self._h.refuel_probe_status(self.id)[0])
+
+    def refuel_probe_damaged(self):
+        """True if the refueling probe was sheared/jammed by an excessive-closure basket rim strike."""
+        return bool(self._h.refuel_probe_status(self.id)[1])
+
+    def refuel_visual_cue(self):
+        """Cockpit optical AAR perception sample (noisy, 0.16 s delayed, forward FOV < 140 m, zero entity IDs)."""
+        t = self._h.refuel_visual_cue(self.id)
+        return RefuelVisualCue(
+            bool(t[0]), RefuelMethod(t[1]), RefuelState(t[2]), float(t[3]),
+            t[4], t[5], float(t[6]), float(t[7]), int(t[8]), int(t[9]), bool(t[10]), bool(t[11]),
+        )
 
     def fail_payload(self, payload, failed=True):
         """The platform fails a payload (a contingency: its capabilities faulted, its live activity failed), or repairs it (off)."""

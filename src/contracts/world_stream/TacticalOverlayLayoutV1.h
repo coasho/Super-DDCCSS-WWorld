@@ -93,6 +93,7 @@ inline constexpr std::uint8_t kTactSwathJammed = 1u << 0;
 inline constexpr std::uint8_t kTactPropRotorcraft = 1u << 0;
 inline constexpr std::uint8_t kTactPropPropeller = 1u << 1;
 inline constexpr std::uint8_t kTactPropOverWater = 1u << 2;
+inline constexpr std::uint8_t kTactPropRefuelProbeDamaged = 1u << 3; ///< Receiver AAR probe sheared/jammed by rim strike
 
 /// Native radar scan volume, active beam, RCS-aware detection envelope & burn-through range (96 B, align 8).
 struct TacticalRadarVolumeWireV1 {
@@ -210,9 +211,10 @@ struct alignas(8) TacticalPropulsionExtWireV1 {
     float rotorRpm = 0.0f;         ///< Main rotor / propeller RPM
     float rotorRadiusM = 0.0f;     ///< Main rotor / propeller radius (m)
     float diskLoadingPa = 0.0f;    ///< Rotor disk loading / thrust density (Pa)
-    std::uint8_t engineCount = 0;  ///< Actual native engine count (up to 8)
-    std::uint8_t flags = 0;        ///< kTactProp*
-    std::uint8_t reserved[10] = {};
+    std::uint8_t engineCount = 0;       ///< Actual native engine count (up to 8)
+    std::uint8_t flags = 0;             ///< kTactProp*
+    std::uint8_t refuelProbePos255 = 0; ///< Native hydraulic AAR probe / UARRSI slipway door extension [0..255 -> 0..1]
+    std::uint8_t reserved[9] = {};
 };
 
 struct alignas(64) TacticalOverlayHeaderV1 {
@@ -408,6 +410,11 @@ inline constexpr std::uint8_t kTactRefuelStateBreakaway = 4u;
 inline constexpr std::uint8_t kTactRefuelMethodBoom = 0u;
 inline constexpr std::uint8_t kTactRefuelMethodDrogue = 1u;
 
+// TacticalRefuelWireV1::flags (additive; 0 remains valid for legacy frames)
+inline constexpr std::uint8_t kTactRefuelFlagHasExt    = 1u << 0; ///< Extended physics telemetry fields below are valid
+inline constexpr std::uint8_t kTactRefuelFlagHoseWhip  = 1u << 1; ///< Unilateral hose-whip / S-wave oscillation active
+inline constexpr std::uint8_t kTactRefuelFlagRimStrike = 1u << 2; ///< Recent basket rim-strike or boom-tube impact active
+
 /// Native aerial refueling flying boom / centerline hose & drogue 3-D geometry (96 B, align 8).
 struct alignas(8) TacticalRefuelWireV1 {
     double pivotEcef[3] = {};            ///< Tanker ventral tail boom/hose attach pivot ECEF (m)
@@ -423,17 +430,26 @@ struct alignas(8) TacticalRefuelWireV1 {
     float boomElRad = 0.0f;              ///< Boom elevation relative to tanker body (rad; negative down)
     std::uint8_t state = 0;              ///< kTactRefuelState* (1..4; Stowed is omitted)
     std::uint8_t method = 0;             ///< kTactRefuelMethod* (0=FlyingBoom, 1=ProbeAndDrogue)
-    std::uint8_t flags = 0;              ///< Reserved flags (0)
-    std::uint8_t reserved[9] = {};
+    std::uint8_t flags = 0;              ///< kTactRefuelFlag*
+    std::int8_t mode1Vert25mm = 0;       ///< Drogue Mode 1 vertical sag sin(pi*u) (0.025 m/LSB, +down)
+    std::int8_t mode1Lat20mm = 0;        ///< Drogue Mode 1 lateral bow sin(pi*u) (0.020 m/LSB, +right)
+    std::int8_t mode2VertOrElev = 0;     ///< Drogue Mode 2 vert whip (0.020 m/LSB) / Boom ruddervator elev (0.25 deg/LSB)
+    std::int8_t mode2LatOrRud = 0;       ///< Drogue Mode 2 lat whip (0.020 m/LSB) / Boom ruddervator rud (0.25 deg/LSB)
+    std::int8_t basketPitchOrPdl = 0;    ///< Drogue basket pitch (0.5 deg/LSB) / Boom packed PDL (upDn+2 | (fwdAft+2)<<4)
+    std::int8_t basketYaw = 0;           ///< Drogue basket yaw (0.5 deg/LSB) / Boom 0
+    std::uint8_t maxLengthDm = 0;        ///< Native max rig length in 0.1 m units (143=14.3m, 152=15.2m; 0=unset)
+    std::uint16_t totalTransferredHalfKg = 0; ///< Native cumulative fuel transferred in 0.5 kg units (0..32767.5 kg)
 };
 static_assert(std::is_trivially_copyable_v<TacticalRefuelWireV1>, "refuel wire must be trivially copyable");
 static_assert(sizeof(TacticalRefuelWireV1) == 96 && alignof(TacticalRefuelWireV1) == 8, "TacticalRefuelWireV1 stride frozen");
+static_assert(offsetof(TacticalRefuelWireV1, totalTransferredHalfKg) == 94, "TacticalRefuelWireV1 tail packing frozen");
 
 inline bool validTacticalRefuelV1(const TacticalRefuelWireV1& r) noexcept {
+    constexpr std::uint8_t kAllowedFlags =
+        kTactRefuelFlagHasExt | kTactRefuelFlagHoseWhip | kTactRefuelFlagRimStrike;
     if (!r.tankerVehicleId || r.state == 0u || r.state > kTactRefuelStateBreakaway ||
-        r.method > kTactRefuelMethodDrogue || r.flags != 0u)
+        r.method > kTactRefuelMethodDrogue || (r.flags & ~kAllowedFlags) != 0u)
         return false;
-    for (std::uint8_t b : r.reserved) if (b != 0u) return false;
     for (double v : r.pivotEcef) if (!std::isfinite(v)) return false;
     for (double v : r.tipEcef) if (!std::isfinite(v)) return false;
     return std::isfinite(r.boomLengthM) && r.boomLengthM > 0.0f &&

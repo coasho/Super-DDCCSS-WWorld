@@ -74,3 +74,9 @@ PublishedWorld = collections.namedtuple(
     "name pid created_wall_ns alive",
     module=_OWNER,
 )
+RefuelVisualCue = collections.namedtuple(
+    "RefuelVisualCue",
+    "visible method rig_state sample_time_s tanker_pivot_rel_body_m target_rel_body_m "
+    "tanker_heading_rel_rad range_m pdl_up_down pdl_fwd_aft pdl_visible rim_strike_warning",
+    module=_OWNER,
+)

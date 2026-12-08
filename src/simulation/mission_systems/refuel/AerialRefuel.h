@@ -25,6 +25,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace fsim::ms::refuel {
 
@@ -47,6 +48,7 @@ enum class RefuelRefusalReason : std::uint8_t {
     ExcessClosureRate = 5,        ///< Relative speed exceeds safe latch / contact threshold
     HeadingMismatch = 6,          ///< Receiver heading/attitude misaligned with tanker
     TipNotAligned = 7,            ///< Physical boom nozzle / drogue basket not yet within capture radius
+    ProbeRetracted = 8,           ///< Receiver refueling probe or UARRSI slipway door is stowed/damaged
 };
 
 const char* refuelRefusalReasonName(RefuelRefusalReason reason) noexcept;
@@ -84,12 +86,19 @@ void tankerPivotFromOriginBodyM(std::string_view tankerAircraftOrType,
                                 const RefuelEnvelopeV1& fallbackEnv,
                                 double outBodyM[3]) noexcept;
 
+/// Return true if an aircraft carries a permanently fixed external refueling probe (e.g. J-10A, Mirage 2000, Rafale).
+bool aircraftHasFixedRefuelProbe(std::string_view aircraftOrType) noexcept;
+
 /// Live World-side vehicle binding keyed by the immutable StableArray VehicleState pointer.
 struct VehicleRefuelBinding {
     std::uint32_t entityId = 0;
     std::string aircraftId;
     double cgFromOriginBodyM[3] = {0.0, 0.0, 0.0}; ///< Live CG minus model origin in body axes (m)
     double massKg = 0.0;
+    double probePosition01 = 0.0;                  ///< Live hydraulic probe / UARRSI slipway door extension [0..1]
+    bool probeExplicit = false;                    ///< True once probe/door has been explicitly commanded
+    bool probeDamaged = false;                     ///< True if refueling probe was sheared/jammed by rim/boom strike
+    double turbulence01 = 0.0;                     ///< Ambient atmospheric turbulence intensity [0..1]
 };
 
 /// Register/update or unregister a live vehicle's airframe identity and CG offset for honest refuel geometry.
@@ -157,15 +166,53 @@ TankerWakeSample evaluateTankerWake(const sim::VehicleState& tanker,
 struct RefuelCouplingForce {
     bool active = false;
     const sim::VehicleState* receiverState = nullptr;
-    double forceEcefN[3] = {0.0, 0.0, 0.0}; ///< Mechanical reaction force applied ON receiver (N, ECEF)
-    double armBodyM[3] = {0.0, 0.0, 0.0};   ///< Receptacle / probe moment arm from receiver CG (m, body)
-    double tensionN = 0.0;                  ///< Scalar hose/boom tension magnitude (N)
+    double forceEcefN[3] = {0.0, 0.0, 0.0};         ///< Mechanical reaction force applied ON receiver (N, ECEF)
+    double armBodyM[3] = {0.0, 0.0, 0.0};           ///< Receptacle / probe moment arm from receiver CG (m, body)
+    double tankerArmBodyM[3] = {0.0, 0.0, 0.0};     ///< Boom/HDU pivot moment arm from tanker CG (m, body)
+    double tankerDragForceEcefN[3] = {0.0, 0.0, 0.0}; ///< Deployed boom/paradrogue aerodynamic drag ON tanker (N, ECEF)
+    double tensionN = 0.0;                          ///< Scalar hose/boom tension magnitude (N)
+};
+
+/// Physical boom-tube collision or drogue basket rim-strike event drained by WorldVehicleCollision.
+struct RefuelImpactEvent {
+    const sim::VehicleState* tankerState = nullptr;
+    const sim::VehicleState* receiverState = nullptr;
+    double contactEcef[3] = {0.0, 0.0, 0.0};
+    double normalEcef[3] = {0.0, 0.0, 0.0};
+    double receiverImpulseEcefNs[3] = {0.0, 0.0, 0.0}; ///< Impact impulse on receiver (equal & opposite on tanker)
+    double receiverArmBodyM[3] = {0.0, 0.0, 0.0};
+    double closingSpeedMs = 0.0;
+    bool isBoomStrike = false;   ///< True: airframe struck rigid boom barrel; false: probe struck basket outer rim
+    bool probeSheared = false;   ///< True: high-energy strike damaged/jammed receiver refueling probe
+};
+
+/// Live physical rig geometry snapshot published by active tankers for cockpit optical visual-cue sensing.
+struct RefuelRigVisualSnapshot {
+    bool active = false;
+    RefuelMethodV1 method = RefuelMethodV1::FlyingBoom;
+    RefuelStateV1 state = RefuelStateV1::Stowed;
+    double pivotEcef[3] = {0.0, 0.0, 0.0};
+    double tipEcef[3] = {0.0, 0.0, 0.0};
+    double tankerHeadingRad = 0.0;
+    int pdlUpDown = 0;
+    int pdlFwdAft = 0;
+    bool whipActive = false;
 };
 
 /// Publish, clear, or sum active mechanical refueling coupling forces (episode-isolated by VehicleState*).
 void registerRefuelCouplingForce(const sim::VehicleState* tankerState, const RefuelCouplingForce& force);
 void unregisterRefuelCouplingByTanker(const sim::VehicleState* tankerState) noexcept;
 bool sumRefuelCouplingForReceiver(const sim::VehicleState* receiverState, RefuelCouplingForce& out) noexcept;
+bool lookupRefuelCouplingForTanker(const sim::VehicleState* tankerState, RefuelCouplingForce& out) noexcept;
+
+/// Enqueue or drain physical rim-strike / boom-tube collision events keyed by tanker state pointer.
+void pushRefuelImpactEvent(const RefuelImpactEvent& ev);
+void drainRefuelImpactEventsForTanker(const sim::VehicleState* tankerState, std::vector<RefuelImpactEvent>& out);
+
+/// Register/query active tanker rig visual geometry for legal cockpit optical sensing.
+void registerRefuelRigVisual(const sim::VehicleState* tankerState, const RefuelRigVisualSnapshot& snap);
+void unregisterRefuelRigVisual(const sim::VehicleState* tankerState) noexcept;
+bool lookupRefuelRigVisual(const sim::VehicleState* tankerState, RefuelRigVisualSnapshot& out) noexcept;
 
 /// Construct an AerialRefuelModel for a Family::Refuel payload card (nullptr if not Family::Refuel).
 std::unique_ptr<Model> makeAerialRefuel(const Card& card, std::uint16_t count);

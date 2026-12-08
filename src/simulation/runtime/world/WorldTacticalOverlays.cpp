@@ -1027,12 +1027,15 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
 
         const std::uint8_t nEng = haveExt ? static_cast<std::uint8_t>(std::clamp(ext.engineCount, 0, static_cast<int>(ipc::kTacticalMaxEnginesV1)))
                                           : static_cast<std::uint8_t>(std::clamp(own.engineCount, 0, sim::VehicleState::kMaxEngines));
-        if (nEng <= sim::VehicleState::kMaxEngines && !isRotor && !isProp) continue;
+        const bool hasActiveRefuelProbe = (e->refuelProbePos01 > 0.004 || e->refuelProbeCommanded || e->refuelProbeDamaged);
+        if (nEng <= sim::VehicleState::kMaxEngines && !isRotor && !isProp && !hasActiveRefuelProbe) continue;
 
         ipc::TacticalPropulsionExtWireV1 pr{};
         pr.slot = static_cast<std::uint32_t>(s);
         pr.vehicleId = e->info.id;
         pr.engineCount = nEng;
+        pr.refuelProbePos255 = static_cast<std::uint8_t>(std::clamp(std::lround(std::clamp(e->refuelProbePos01, 0.0, 1.0) * 255.0), 0L, 255L));
+        if (e->refuelProbeDamaged) pr.flags |= ipc::kTactPropRefuelProbeDamaged;
         if (haveExt) {
             for (std::uint32_t k = 0; k < nEng; ++k) {
                 pr.throttle[k] = static_cast<float>(std::isfinite(ext.throttlePosition[k]) ? ext.throttlePosition[k] : 0.0);
@@ -1178,6 +1181,43 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
                     rf.receiverSlot = static_cast<std::uint32_t>(rec->slot);
                     rf.receiverVehicleId = rec->info.id;
                 }
+            }
+
+            // Pack strictly simulation-authored extended physics telemetry (zero visual approximation!)
+            auto packI8 = [](double val, double lsb) noexcept -> std::int8_t {
+                if (!std::isfinite(val)) return 0;
+                return static_cast<std::int8_t>(std::clamp(std::lround(val / lsb), -127L, 127L));
+            };
+            constexpr double kRadToDeg = 180.0 / kPi;
+            rf.flags = ipc::kTactRefuelFlagHasExt;
+            if (findReportVal(rep, "hose_whip_active", 0.0) > 0.5) rf.flags |= ipc::kTactRefuelFlagHoseWhip;
+            if (findReportVal(rep, "impact_warning", 0.0) > 0.5) rf.flags |= ipc::kTactRefuelFlagRimStrike;
+
+            const double totalKg = std::max(0.0, findReportVal(rep, "total_transferred_kg", 0.0));
+            rf.totalTransferredHalfKg = static_cast<std::uint16_t>(
+                std::clamp(std::lround(totalKg * 2.0), 0L, 65535L));
+
+            if (isDrogue) {
+                const double maxHoseM = std::max(1.0, findReportVal(rep, "drogue_hose_length_m", env.drogueHoseLengthM));
+                rf.maxLengthDm = static_cast<std::uint8_t>(std::clamp(std::lround(maxHoseM * 10.0), 1L, 255L));
+                rf.mode1Vert25mm = packI8(findReportVal(rep, "hose_mode1_vert_m", 0.0), 0.025);
+                rf.mode1Lat20mm = packI8(findReportVal(rep, "hose_mode1_lat_m", 0.0), 0.020);
+                rf.mode2VertOrElev = packI8(findReportVal(rep, "hose_mode2_vert_m", 0.0), 0.020);
+                rf.mode2LatOrRud = packI8(findReportVal(rep, "hose_mode2_lat_m", 0.0), 0.020);
+                rf.basketPitchOrPdl = packI8(findReportVal(rep, "basket_pitch_rad", 0.0) * kRadToDeg, 0.5);
+                rf.basketYaw = packI8(findReportVal(rep, "basket_yaw_rad", 0.0) * kRadToDeg, 0.5);
+            } else {
+                const double maxBoomM = std::max(1.0, findReportVal(rep, "boom_max_length_m", env.boomMaxLengthM));
+                rf.maxLengthDm = static_cast<std::uint8_t>(std::clamp(std::lround(maxBoomM * 10.0), 1L, 255L));
+                rf.mode1Vert25mm = 0;
+                rf.mode1Lat20mm = 0;
+                rf.mode2VertOrElev = packI8(findReportVal(rep, "ruddervator_elev_rad", 0.0) * kRadToDeg, 0.25);
+                rf.mode2LatOrRud = packI8(findReportVal(rep, "ruddervator_rud_rad", 0.0) * kRadToDeg, 0.25);
+                const int upDn = std::clamp(static_cast<int>(std::lround(findReportVal(rep, "pdl_up_down", 0.0))), -2, 2);
+                const int fwdAft = std::clamp(static_cast<int>(std::lround(findReportVal(rep, "pdl_fwd_aft", 0.0))), -2, 2);
+                const std::uint8_t packedPdl = static_cast<std::uint8_t>(((upDn + 2) & 0x0F) | (((fwdAft + 2) & 0x0F) << 4));
+                rf.basketPitchOrPdl = static_cast<std::int8_t>(packedPdl);
+                rf.basketYaw = 0;
             }
 
             if (ipc::validTacticalRefuelV1(rf)) out.refuels.push_back(rf);

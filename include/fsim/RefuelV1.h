@@ -134,4 +134,23 @@ struct RefuelStatusV1 {
     double tankerFuelKg = std::numeric_limits<double>::quiet_NaN();
 };
 
+/// Agent-safe cockpit optical/visual aerial refueling perception sample (additive V1 contract).
+/// Strictly zero referee vehicle IDs or internal tanker truth: reports only what a pilot or
+/// forward optical/VisNav tracker can see inside visual range (< 140 m) and cockpit FOV, with
+/// realistic stereo depth/angular measurement noise and neuromuscular/optical transport latency.
+struct RefuelVisualCueV1 {
+    bool visible = false;                    ///< Tanker refueling rig currently within optical range & cockpit FOV
+    RefuelMethodV1 method = RefuelMethodV1::FlyingBoom;
+    RefuelStateV1 rigState = RefuelStateV1::Stowed;
+    double sampleTimeS = 0.0;                ///< Delayed observation timestamp (s)
+    double tankerPivotRelBodyM[3] = {};      ///< Noisy optically observed tanker ventral pivot in receiver body frame (m)
+    double targetRelBodyM[3] = {};           ///< Noisy optically observed drogue basket or boom nozzle in receiver body frame (m)
+    double tankerHeadingRelRad = 0.0;        ///< Visually estimated tanker heading minus receiver heading (rad)
+    double rangeM = 0.0;                     ///< Noisy optical range to basket/nozzle (m)
+    int pdlUpDown = 0;                       ///< Tanker belly PDL elevation cue (-2 red UP .. 0 green .. +2 red DN)
+    int pdlFwdAft = 0;                       ///< Tanker belly PDL extension cue (-2 red AFT .. 0 green .. +2 red FWD)
+    bool pdlVisible = false;                 ///< Belly PDL strip visible (FlyingBoom tankers inside < 95 m)
+    bool rimStrikeWarning = false;           ///< Basket visibly whipping from recent rim impact / hose-whip transient
+};
+
 } // namespace fsim::ms

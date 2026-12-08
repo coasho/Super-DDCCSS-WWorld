@@ -22,6 +22,7 @@
 #include "fsim/MAReports.h"
 #include "fsim/MAService.h"
 #include "fsim/MissionSystems.h"
+#include "fsim/RefuelV1.h"
 #include "fsim/PerformanceProfile.h"
 #include "fsim/Span.h"
 #include "fsim/VehicleState.h"
@@ -128,6 +129,14 @@ public:
     double qnh() const;
     control::StateData stateData() const;
     double massKg() const;
+    /// Command own aerial refueling probe / UARRSI slipway door (hydraulic extension with real aerodynamic drag).
+    bool setRefuelProbe(bool extend);
+    /// Own aerial refueling probe / UARRSI door extension (0 = stowed, 1 = extended).
+    double refuelProbePosition() const;
+    /// True if own refueling probe was sheared/jammed by a basket rim strike.
+    bool refuelProbeDamaged() const;
+    /// Own cockpit optical AAR visual perception cue (noisy, delayed, forward FOV < 140 m, zero entity IDs).
+    ms::RefuelVisualCueV1 refuelVisualCue() const;
     /// The on-board terrain database (VI 1.2.6.9, A-GRA's elevation request).
     std::optional<double> terrainHeightM(double latitudeRad, double longitudeRad) const;
 

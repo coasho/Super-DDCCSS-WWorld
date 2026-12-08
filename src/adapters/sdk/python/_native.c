@@ -594,6 +594,9 @@ static PyMethodDef world_methods[] = {
     FAST("release_carrier_arrestment", world_release_carrier_arrestment, "release_carrier_arrestment(vehicle) -> bool"),
     FAST("carrier_deck_telemetry", world_carrier_deck_telemetry, "carrier_deck_telemetry(vehicle) -> deck telemetry tuple or None"),
     FAST("publish_now", world_publish_now, "publish_now(): force an immediate IPC snapshot publish"),
+    FAST("set_refuel_probe", world_set_refuel_probe, "set_refuel_probe(id, extend) -> bool: command receiver refueling probe / UARRSI slipway door"),
+    FAST("refuel_probe_status", world_refuel_probe_status, "refuel_probe_status(id) -> (position01, damaged)"),
+    FAST("refuel_visual_cue", world_refuel_visual_cue, "refuel_visual_cue(id) -> cockpit optical AAR cue tuple"),
     FAST("borrowed", world_borrowed_flag, "True for a VecEnv's world"),
     FAST("_capsule", world_capsule, "for fsim._vision"),
     {NULL, NULL, 0, NULL}};

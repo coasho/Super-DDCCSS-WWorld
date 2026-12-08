@@ -26,13 +26,18 @@ def deploy_receivers(sim, tankers, params):
     sh = tankers["shell_meta"]
     tx = tankers["texaco_meta"]
 
-    # Seed-varied initial operational astern join spacing (74-94 m -> smooth 6-DOF contact in ~14-20 s)
-    eagle_astern_m = float(boom.get("lead_spawn_astern_m", 82.0)) + sim.rng.uniform(-6.0, 6.0)
-    hornet_astern_m = float(drogue.get("lead_spawn_astern_m", 86.0)) + sim.rng.uniform(-6.0, 6.0)
+    # Seed-varied initial operational astern join spacing + realistic cross-track/vertical offsets
+    # so every seed presents a genuinely distinct turbulence & approach geometry (never identical rails!).
+    eagle_astern_m = float(boom.get("lead_spawn_astern_m", 68.0)) + sim.rng.uniform(-6.0, 8.0)
+    eagle_lat_off_m = sim.rng.uniform(-4.5, 4.5)
+    eagle_alt_off_m = sim.rng.uniform(-2.0, 1.5)
+    hornet_astern_m = float(drogue.get("lead_spawn_astern_m", 72.0)) + sim.rng.uniform(-6.0, 8.0)
+    hornet_lat_off_m = sim.rng.uniform(-4.5, 4.5)
+    hornet_alt_off_m = sim.rng.uniform(-2.0, 1.5)
 
     # --- Track 1: KC-135R Flying Boom (blue-eagle-1 lead astern, blue-lightning-2 left-wing echelon) ---
     e1_lat, e1_lon = offset_geodetic_deg(
-        sh["latitude_deg"], sh["longitude_deg"], sh["altitude_m"], hdg, -eagle_astern_m, 0.0
+        sh["latitude_deg"], sh["longitude_deg"], sh["altitude_m"], hdg, -eagle_astern_m, eagle_lat_off_m
     )
     eagle = sim.add_aircraft(
         "blue-eagle-1",
@@ -40,9 +45,9 @@ def deploy_receivers(sim, tankers, params):
         side="blue",
         latitude_deg=e1_lat,
         longitude_deg=e1_lon,
-        altitude_msl_m=sh["altitude_m"] - 7.0,
+        altitude_msl_m=sh["altitude_m"] - 7.0 + eagle_alt_off_m,
         heading_deg=hdg,
-        airspeed_ms=sh["speed_ms"] + 8.5,
+        airspeed_ms=sh["speed_ms"] + 7.5,
         loadout="air superiority",
         fuel_fraction=0.32,
         behavior="none",
@@ -67,7 +72,7 @@ def deploy_receivers(sim, tankers, params):
 
     # --- Track 2: KC-46A Hose & Drogue (blue-hornet-1 lead astern, blue-growler-2 left-wing echelon) ---
     h1_lat, h1_lon = offset_geodetic_deg(
-        tx["latitude_deg"], tx["longitude_deg"], tx["altitude_m"], hdg, -hornet_astern_m, 0.0
+        tx["latitude_deg"], tx["longitude_deg"], tx["altitude_m"], hdg, -hornet_astern_m, hornet_lat_off_m
     )
     hornet = sim.add_aircraft(
         "blue-hornet-1",
@@ -75,9 +80,9 @@ def deploy_receivers(sim, tankers, params):
         side="blue",
         latitude_deg=h1_lat,
         longitude_deg=h1_lon,
-        altitude_msl_m=tx["altitude_m"] - 6.5,
+        altitude_msl_m=tx["altitude_m"] - 6.5 + hornet_alt_off_m,
         heading_deg=hdg,
-        airspeed_ms=tx["speed_ms"] + 8.5,
+        airspeed_ms=tx["speed_ms"] + 7.5,
         loadout="air superiority",
         fuel_fraction=0.34,
         behavior="none",
@@ -100,13 +105,13 @@ def deploy_receivers(sim, tankers, params):
         behavior="none",
     )
 
-    # Modeled Link-16 relative-navigation PPLI & RF DMS nets sized cleanly within 57.6 kbps TDMA share
-    # (6.7 Hz PPLI + 5 Hz compact 40-byte tanker director packet -> zero queue backlog, ~0.15 s latency!)
+    # Realistic Link-16 PPLI cadence (~3 Hz, coarse rendezvous & echelon only — ZERO basket coordinates!).
+    # Close-in pre-contact, closure & coupling run strictly on native cockpit optical cues (`refuel_visual_cue()`).
     sim.add_datalink(
         "ar-track-shell-link16",
         [shell, eagle, lightning],
         range_m=250000.0,
-        position_period_s=0.15,
+        position_period_s=0.35,
         status_period_s=1.0,
         tracks_period_s=0.0,
     )
@@ -114,7 +119,7 @@ def deploy_receivers(sim, tankers, params):
         "ar-track-texaco-link16",
         [texaco, hornet, growler],
         range_m=250000.0,
-        position_period_s=0.15,
+        position_period_s=0.35,
         status_period_s=1.0,
         tracks_period_s=0.0,
     )

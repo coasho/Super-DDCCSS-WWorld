@@ -742,8 +742,37 @@ TEST_CASE("VIS-M14 Aerial refueling TacticalRefuelWireV1 SHM/.tact round-trip an
     ipc::TacticalRefuelWireV1 brk = boom;
     brk.state = ipc::kTactRefuelStateBreakaway;
     brk.transferRateKgS = 0.0f;
+    brk.flags = ipc::kTactRefuelFlagHasExt | ipc::kTactRefuelFlagRimStrike;
+    brk.mode2VertOrElev = 32;  // +8.0 deg ruddervator elevator deflection
+    brk.mode2LatOrRud = -24;   // -6.0 deg ruddervator rudder deflection
+    brk.basketPitchOrPdl = static_cast<std::int8_t>((2 + 1) | ((2 - 1) << 4)); // PDL: DN+1, AFT-1
+    brk.maxLengthDm = 143u;    // 14.3 m native KC-135R max length
+    brk.totalTransferredHalfKg = 1125u; // 562.5 kg native transferred total
+    REQUIRE(ipc::validTacticalRefuelV1(brk));
     breakawayFrame.refuels.push_back(brk);
     vols.update(/*overlayMask=*/0u, &breakawayFrame, states, alive, sides, /*selectedSlot=*/-1,
                 proj, camEye, 1920u, 1080u, 1.0f, 13.5, 13.5, -down, 1500.0, camFwd);
     CHECK(vols.lastVertexCount() >= 150u);
+
+    // 4. Pure-visualization probe check: ZERO fake distance pop-out!
+    //    When receiver probe is stowed (refuelProbePos255 == 0), TacticalVolumes draws ZERO probe vertices;
+    //    when simulation commands probe extended (refuelProbePos255 == 255), probe geometry renders directly from IPC!
+    ipc::TacticalOverlayFrameV1 probeFrame{};
+    probeFrame.simTime = 14.0;
+    ipc::TacticalPropulsionExtWireV1 recProp{};
+    recProp.slot = 0u;
+    recProp.vehicleId = 42u;
+    recProp.engineCount = 2u;
+    recProp.refuelProbePos255 = 0u;
+    REQUIRE(ipc::validTacticalPropulsionExtV1(recProp));
+    probeFrame.propulsion.push_back(recProp);
+    vols.setVehicleTypes({"jsbsim:fa18c"});
+    vols.update(/*overlayMask=*/0u, &probeFrame, states, alive, sides, /*selectedSlot=*/-1,
+                proj, camEye, 1920u, 1080u, 1.0f, 14.0, 14.0, -down, 1500.0, camFwd);
+    CHECK(vols.lastVertexCount() == 0u);
+
+    probeFrame.propulsion[0].refuelProbePos255 = 255u;
+    vols.update(/*overlayMask=*/0u, &probeFrame, states, alive, sides, /*selectedSlot=*/-1,
+                proj, camEye, 1920u, 1080u, 1.0f, 14.1, 14.1, -down, 1500.0, camFwd);
+    CHECK(vols.lastVertexCount() >= 80u);
 }

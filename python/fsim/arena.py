@@ -102,15 +102,15 @@ _REFUEL_PORT_BODY_M: dict[str, tuple[str, tuple[float, float, float]]] = {
     "f35a": ("boom", (-0.95, 0.0, -1.10)),
     "kc46a": ("boom", (16.50, 0.0, -3.20)),
     "rc135w": ("boom", (12.50, 0.0, -2.44)),
-    "ea18g": ("drogue", (6.95, 0.64, -0.60)),
-    "fa18c": ("drogue", (6.25, 0.62, -0.58)),
+    "ea18g": ("drogue", (7.60, 0.95, -0.70)),
+    "fa18c": ("drogue", (6.90, 1.13, -0.68)),
     "gripen": ("drogue", (4.20, -0.68, -0.62)),
-    "j10a": ("drogue", (6.15, 0.66, -0.72)),
-    "j20a": ("drogue", (7.55, 0.82, -0.82)),
+    "j10a": ("drogue", (6.80, 1.13, -0.82)),
+    "j20a": ("drogue", (8.20, 1.17, -0.92)),
     "mirage2000": ("drogue", (5.45, 0.58, -0.56)),
-    "rafale": ("drogue", (5.35, 0.64, -0.62)),
+    "rafale": ("drogue", (6.00, 1.09, -0.72)),
     "su57": ("drogue", (7.35, -0.72, -0.78)),
-    "typhoon": ("drogue", (5.85, 0.64, -0.68)),
+    "typhoon": ("drogue", (6.50, 1.11, -0.78)),
 }
 
 _TANKER_PIVOT_BODY_M: dict[str, tuple[float, float, float]] = {
@@ -1149,24 +1149,11 @@ class ArenaEnv:
                                     chaff=chaff_method,
                                 )
                                 st["refuel_deployed"] = True
-                            # Tanker broadcasts own legal refuel status & director-light/basket geometry
-                            # for visually acquired close-in receivers (strictly ownship Agent data, zero truth).
+                            # Tanker broadcasts ONLY own legal RF clearance status (ZERO rig/basket coordinates!).
                             rep = {kv.name: float(kv.value) for kv in agent.payload_report(r_name)}
-                            t_own = agent.ownship()
                             st["tanker_radio_status"] = {
                                 "state": int(round(rep.get("state", 0.0))),
                                 "method": int(round(rep.get("method", 0.0))),
-                                "pitch_rad": float(t_own.euler_rad[1]) if hasattr(t_own, "euler_rad") else 0.0,
-                                "pivot_body_m": (
-                                    rep.get("boom_pivot_x_m", -15.0),
-                                    rep.get("boom_pivot_y_m", 0.0),
-                                    rep.get("boom_pivot_z_m", 0.42),
-                                ),
-                                "tip_body_m": (
-                                    rep.get("boom_tip_x_m", -24.7),
-                                    rep.get("boom_tip_y_m", 0.0),
-                                    rep.get("boom_tip_z_m", 6.02),
-                                ),
                             }
                     except Exception:
                         pass
@@ -1214,9 +1201,29 @@ class ArenaEnv:
                 own_below = t_alt - float(own.altitude_msl_m)
                 range_to_tanker = math.sqrt(own_ahead * own_ahead + own_right * own_right + own_below * own_below)
 
-                # Compute exact target contact CG offset aligning THIS aircraft's authored .glb receptacle/probe
-                # with the tanker's real boom contact sweet-spot or gravity-aligned drogue basket.
-                t_pitch = float(t_radio.get("pitch_rad", 0.035)) if range_to_tanker < 120.0 else 0.035
+                # Compute coarse PPLI contact geometry + legal cockpit optical AAR cue (ZERO radio tip cheat!)
+                phase = str(st.get("refuel_phase", "astern"))
+                want_probe = phase in ("astern", "pre_contact", "cleared", "contact")
+                if bool(st.get("probe_cmd", False)) != want_probe:
+                    try:
+                        agent.set_refuel_probe(want_probe)
+                        st["probe_cmd"] = want_probe
+                    except Exception:
+                        pass
+                probe_pos = 1.0
+                try:
+                    probe_pos = float(agent.refuel_probe_position())
+                except Exception:
+                    probe_pos = 1.0
+                cue = None
+                try:
+                    cue = agent.refuel_visual_cue()
+                except Exception:
+                    cue = None
+                if cue is not None and bool(cue.visible):
+                    t_refuel_state = int(cue.rig_state)
+
+                t_pitch = 0.035
                 c_tp, s_tp = math.cos(t_pitch), math.sin(t_pitch)
                 piv_ahead = pivot_body[0] * c_tp + pivot_body[2] * s_tp
                 piv_below = -pivot_body[0] * s_tp + pivot_body[2] * c_tp
@@ -1226,30 +1233,7 @@ class ArenaEnv:
                     tip_ahead = piv_ahead - hose_aft
                     tip_right = pivot_body[1]
                     tip_below = piv_below + hose_drop
-                    # Inside visual sight range (< 85 m), optically track live basket including bow-wave deflection
-                    if range_to_tanker < 85.0 and "tip_body_m" in t_radio and t_refuel_state in (2, 3):
-                        tb = t_radio["tip_body_m"]
-                        if t_refuel_state == 2:
-                            tip_ahead = tb[0] * c_tp + tb[2] * s_tp + 0.45
-                            tip_right = tb[1]
-                            tip_below = -tb[0] * s_tp + tb[2] * c_tp
-                            st["drogue_latch_tip"] = (tb[0] * c_tp + tb[2] * s_tp, tip_right, tip_below)
-                        else:
-                            # Coupled in Contact: smoothly ramp 0.90 m forward into flexible hose slack loop
-                            # (zero step jump on latch so relative speed stays well below 1.5 m/s breakaway cap!)
-                            c_t0 = float(st.get("contact_start_s", now_s))
-                            c_el = max(0.0, now_s - c_t0)
-                            push_in_m = min(0.95, 0.15 + 0.30 * c_el)
-                            blend = min(1.0, c_el / 2.2)
-                            l_ah, l_rg, l_bl = st.get("drogue_latch_tip", (piv_ahead - hose_aft, pivot_body[1], piv_below + hose_drop))
-                            nom_ah = piv_ahead - (hose_aft - push_in_m)
-                            nom_rg = pivot_body[1]
-                            nom_bl = piv_below + hose_drop
-                            tip_ahead = l_ah + (nom_ah - l_ah) * blend
-                            tip_right = l_rg + (nom_rg - l_rg) * blend
-                            tip_below = l_bl + (nom_bl - l_bl) * blend
                 else:
-                    # Flying boom nominal sweet-spot: 11.2 m length @ -30 deg in tanker body axes
                     boom_tip_b = (pivot_body[0] - 11.2 * math.cos(math.radians(30.0)),
                                   pivot_body[1],
                                   pivot_body[2] + 11.2 * math.sin(math.radians(30.0)))
@@ -1267,7 +1251,6 @@ class ArenaEnv:
                 contact_below = tip_below - port_below
 
                 # Multi-phase rendezvous state machine
-                phase = str(st.get("refuel_phase", "astern"))
                 lead_cs = str(params.get("lead_receiver_callsign", "") or "")
                 lead_done = True
                 if lead_cs:
@@ -1288,7 +1271,7 @@ class ArenaEnv:
                 elif phase == "astern":
                     slot_ahead = -58.0 if is_drogue else -54.0
                     slot_right = contact_right
-                    slot_below = contact_below + 5.5
+                    slot_below = contact_below + (2.0 if is_drogue else 5.5)
                     if abs(own_ahead - slot_ahead) < 28.0 and abs(own_right - slot_right) < 15.0:
                         phase = "pre_contact"
                 elif phase == "pre_contact":
@@ -1322,6 +1305,42 @@ class ArenaEnv:
                 cross_err = des_n * rgt_n + des_e * rgt_e
                 alt_err = (t_alt - slot_below) - float(own.altitude_msl_m)
 
+                # Inside optical sight range, track the live basket / tanker belly pivot via native refuel_visual_cue()!
+                use_optical_alt = False
+                if cue is not None and bool(cue.visible) and phase in ("pre_contact", "cleared", "contact"):
+                    use_optical_alt = True
+                    er, ep, ey = float(own.euler_rad[0]), float(own.euler_rad[1]), float(own.euler_rad[2])
+                    cp_, sp_ = math.cos(er), math.sin(er)
+                    ct_, st_ = math.cos(ep), math.sin(ep)
+                    cy_, sy_ = math.cos(ey), math.sin(ey)
+                    ref_b = cue.target_rel_body_m if is_drogue else cue.tanker_pivot_rel_body_m
+                    bx, by, bz = ref_b[0] - port_body[0], ref_b[1] - port_body[1], ref_b[2] - port_body[2]
+                    rn = (ct_ * cy_) * bx + (sp_ * st_ * cy_ - cp_ * sy_) * by + (cp_ * st_ * cy_ + sp_ * sy_) * bz
+                    re = (ct_ * sy_) * bx + (sp_ * st_ * sy_ + cp_ * cy_) * by + (cp_ * st_ * sy_ - sp_ * cy_) * bz
+                    rd = (-st_) * bx + (sp_ * ct_) * by + (cp_ * ct_) * bz
+                    o_along = rn * fwd_n + re * fwd_e
+                    o_cross = rn * rgt_n + re * rgt_e
+                    o_alt = -rd
+                    if is_drogue:
+                        if phase == "pre_contact":
+                            along_err, cross_err, alt_err = o_along - 6.5, o_cross, o_alt
+                        elif phase == "cleared":
+                            along_err, cross_err, alt_err = o_along + 0.55, o_cross, o_alt
+                            if o_along < -0.60 or bool(cue.rim_strike_warning):
+                                phase = "pre_contact"
+                                st["precontact_stable_s"] = 0.0
+                                st["int_along"] = 0.0
+                                along_err = o_along - 6.5
+                        else:
+                            along_err, cross_err, alt_err = o_along + 1.15, o_cross, o_alt
+                    else:
+                        if phase == "pre_contact":
+                            along_err, cross_err, alt_err = o_along - 20.0, o_cross, o_alt - 6.6
+                        else:
+                            along_err = (o_along - 9.65) + (0.45 * float(cue.pdl_fwd_aft) if cue.pdl_visible else 0.0)
+                            cross_err = o_cross
+                            alt_err = (o_alt - 5.68) - (0.40 * float(cue.pdl_up_down) if cue.pdl_visible else 0.0)
+
                 own_vn, own_ve, own_vd = float(own.velocity_ned_ms[0]), float(own.velocity_ned_ms[1]), float(own.velocity_ned_ms[2])
                 rel_along_v = (own_vn - p_vn) * fwd_n + (own_ve - p_ve) * fwd_e
                 rel_cross_v = (own_vn - p_vn) * rgt_n + (own_ve - p_ve) * rgt_e
@@ -1331,12 +1350,12 @@ class ArenaEnv:
                 dt_ctl = max(0.05, min(0.25, cadence_s))
                 if phase == "pre_contact":
                     err_mag = math.sqrt(along_err * along_err + cross_err * cross_err + alt_err * alt_err)
-                    alt_ready = (abs(alt_err) < 1.0) if is_drogue else (abs(alt_err) < 3.0)
-                    if err_mag < 9.0 and alt_ready and rel_spd < 3.5 and t_refuel_state >= 2:
+                    alt_ready = (abs(alt_err) < 0.85 and abs(rel_alt_v) < 0.65) if is_drogue else (abs(alt_err) < 3.0)
+                    if err_mag < 9.0 and alt_ready and rel_spd < 3.5 and t_refuel_state >= 2 and probe_pos >= 0.95:
                         st["precontact_stable_s"] = float(st.get("precontact_stable_s", 0.0)) + dt_ctl
                     else:
                         st["precontact_stable_s"] = 0.0
-                    if st["precontact_stable_s"] >= 0.8 and t_refuel_state == 2:
+                    if st["precontact_stable_s"] >= 0.8 and t_refuel_state == 2 and probe_pos >= 0.95:
                         phase = "cleared"
                 elif phase == "cleared" and t_refuel_state == 3:
                     phase = "contact"
@@ -1357,10 +1376,10 @@ class ArenaEnv:
                     int_along *= 0.85
                     spd_corr = max(-25.0, min(40.0, v_des - 0.85 * (rel_along_v - v_des)))
                 elif phase == "cleared":
-                    # Controlled final closure: crisp 0.90 m/s stab for drogue (<= 1.20 cap), <= 0.65 m/s for boom (<= 0.80 cap)
-                    close_cap = 0.90 if is_drogue else 0.65
-                    v_cap = close_cap if abs(along_err) < 3.5 else 3.8
-                    v_des = max(-v_cap, min(v_cap, 0.45 * along_err))
+                    # Controlled final closure: crisp 0.90 m/s stab for drogue (<= 1.35 cap), <= 0.60 m/s for boom
+                    close_cap = 0.90 if is_drogue else 0.60
+                    v_cap = close_cap if abs(along_err) < 9.5 else 2.2
+                    v_des = max(-v_cap, min(v_cap, 0.35 * along_err))
                     vel_err = v_des - rel_along_v
                     int_along = max(-5.0, min(5.0, int_along + 0.55 * vel_err * dt_ctl))
                     spd_corr = max(-8.0, min(8.0, v_des + int_along + 1.55 * vel_err))
@@ -1391,22 +1410,31 @@ class ArenaEnv:
                 st["int_cross"] = int_cross
 
                 int_alt = float(st.get("int_alt", 0.0))
-                if abs(alt_err) < 14.0 and abs(rel_alt_v) < 2.5:
-                    int_alt = max(-22.0, min(22.0, int_alt + 0.65 * alt_err * dt_ctl))
+                if use_optical_alt:
+                    if abs(alt_err) < 7.0 and abs(rel_alt_v) < 0.90:
+                        int_alt = max(-14.0, min(14.0, int_alt + 0.40 * alt_err * dt_ctl))
+                    else:
+                        int_alt *= 0.94
+                elif abs(alt_err) < 14.0 and abs(rel_alt_v) < 2.5:
+                    int_alt = max(-18.0, min(18.0, int_alt + 0.45 * alt_err * dt_ctl))
                 else:
                     int_alt *= 0.90
                 st["int_alt"] = int_alt
 
                 if phase == "contact":
                     hdg_corr = max(-0.10, min(0.10, 0.011 * cross_err + int_cross - 0.032 * rel_cross_v))
-                    alt_lead = max(-18.0, min(18.0, 1.5 * t_vs + 0.58 * alt_err + int_alt - 1.70 * rel_alt_v))
+                    alt_lead = max(-18.0, min(18.0, 1.2 * t_vs + 0.35 * alt_err + int_alt - 1.85 * rel_alt_v))
+                elif use_optical_alt:
+                    hdg_corr = max(-0.22, min(0.22, 0.014 * cross_err + int_cross - 0.030 * rel_cross_v))
+                    alt_lead = max(-20.0, min(20.0, 1.2 * t_vs + 0.38 * alt_err + int_alt - 1.85 * rel_alt_v))
                 else:
                     hdg_corr = max(-0.30, min(0.30, 0.014 * cross_err + int_cross - 0.028 * rel_cross_v))
-                    alt_lead = max(-28.0, min(28.0, 1.8 * t_vs + 0.72 * alt_err + int_alt - 1.55 * rel_alt_v))
+                    alt_lead = max(-24.0, min(24.0, 1.5 * t_vs + 0.55 * alt_err + int_alt - 1.55 * rel_alt_v))
 
                 cmd_tas = max(155.0, min(275.0, t_tas + spd_corr))
                 cmd_hdg = _wrap_angle_rad(t_hdg + hdg_corr)
-                cmd_alt = max(500.0, (t_alt - slot_below) + alt_lead)
+                base_alt = (float(own.altitude_msl_m) + alt_err) if use_optical_alt else (t_alt - slot_below)
+                cmd_alt = max(500.0, base_alt + alt_lead)
                 agent.submit_hsa(
                     heading_rad=cmd_hdg,
                     speed=cmd_tas,

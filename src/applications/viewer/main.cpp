@@ -2562,7 +2562,6 @@ int main(int argc, char** argv) {
     sim::EnvironmentState lastEnvState{};
     bool hasLastEnvState = false;
     std::uint32_t lastFollowedCarrierId = 0u;
-    std::unordered_map<std::uint32_t, double> refuelTotalKgByTanker;
 
     const auto showEvent = [&](const ipc::EngagementEvent& e) {
         if (strikeCapture) {
@@ -2712,7 +2711,6 @@ int main(int argc, char** argv) {
         clouds.setOceanCarriers({});
         controls->selectedCarrierId.store(0u, std::memory_order_relaxed);
         lastFollowedCarrierId = 0u;
-        refuelTotalKgByTanker.clear();
         hasPolledCarriersMtime = false;
         lastPolledCarriersPath.clear();
         lastPolledCarriersSize = 0u;
@@ -5219,27 +5217,38 @@ int main(int argc, char** argv) {
                 scenarioHub->setActiveCarriers(std::move(carRows));
             }
 
-            // Feed live aerial refueling rig telemetry into AerialRefuel widget.
+            // Feed live aerial refueling rig telemetry into AerialRefuel widget (100% native simulation truth — zero client integration!).
             {
                 std::vector<ui::RefuelTelemetryRow> rfRows;
-                const double frameDtS = std::clamp(viewer.frameSeconds(), 0.0, 0.2);
                 if (frame.tacticalFrame && !frame.tacticalFrame->refuels.empty()) {
                     rfRows.reserve(frame.tacticalFrame->refuels.size());
                     for (const auto& rf : frame.tacticalFrame->refuels) {
                         ui::RefuelTelemetryRow row{};
+                        const bool hasExt = (rf.flags & ipc::kTactRefuelFlagHasExt) != 0u;
                         if (rf.tankerSlot < meta.size()) row.tankerCallsign = meta[rf.tankerSlot].name;
                         row.isBoom = (rf.method == ipc::kTactRefuelMethodBoom);
                         row.deployed = (rf.state >= ipc::kTactRefuelStateDeploying);
                         row.inContact = (rf.state == ipc::kTactRefuelStateContact);
                         row.lengthM = static_cast<double>(rf.boomLengthM);
-                        row.maxLengthM = row.isBoom ? 18.0 : 24.0;
+                        row.maxLengthM = (hasExt && rf.maxLengthDm > 0u)
+                                             ? static_cast<double>(rf.maxLengthDm) * 0.1
+                                             : (row.isBoom ? 14.3 : 15.2);
                         row.azDeg = static_cast<double>(rf.boomAzRad) * (180.0 / 3.14159265358979323846);
                         row.elDeg = static_cast<double>(rf.boomElRad) * (180.0 / 3.14159265358979323846);
                         row.flowRateKgS = static_cast<double>(rf.transferRateKgS);
-                        if (row.inContact && row.flowRateKgS > 0.0 && !advInput.paused) {
-                            refuelTotalKgByTanker[rf.tankerVehicleId] += row.flowRateKgS * frameDtS;
+                        row.transferredKg = hasExt ? static_cast<double>(rf.totalTransferredHalfKg) * 0.5 : 0.0;
+                        row.hoseWhipActive = hasExt && ((rf.flags & ipc::kTactRefuelFlagHoseWhip) != 0u);
+                        row.impactWarning = hasExt && ((rf.flags & ipc::kTactRefuelFlagRimStrike) != 0u);
+                        if (hasExt) {
+                            if (row.isBoom) {
+                                const std::uint8_t packed = static_cast<std::uint8_t>(rf.basketPitchOrPdl);
+                                row.pdlUpDown = static_cast<int>(packed & 0x0Fu) - 2;
+                                row.pdlFwdAft = static_cast<int>((packed >> 4) & 0x0Fu) - 2;
+                                row.hasNativePdl = true;
+                            } else {
+                                row.hoseMode1VertM = static_cast<double>(rf.mode1Vert25mm) * 0.025;
+                            }
                         }
-                        row.transferredKg = refuelTotalKgByTanker[rf.tankerVehicleId];
                         if (row.inContact && rf.receiverSlot < meta.size()) {
                             row.receiverCallsign = meta[rf.receiverSlot].name;
                             if (rf.tankerSlot < frame.drawnStates.size() && rf.receiverSlot < frame.drawnStates.size()) {

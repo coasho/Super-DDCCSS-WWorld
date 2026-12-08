@@ -1479,6 +1479,7 @@ void TacticalVolumes::emitSwaths(const ipc::TacticalOverlayFrameV1& frame, int s
 
 void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span<const sim::VehicleState> states,
                                   const std::vector<unsigned char>& alive, double simTime, double wallTime) {
+    (void)wallTime; // Pure visualization: ZERO wall-clock fake oscillation!
     const double dtLag = std::isfinite(simTime) && std::isfinite(frame.simTime)
                              ? std::clamp(simTime - frame.simTime, -0.25, 0.25)
                              : 0.0;
@@ -1562,7 +1563,7 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
             if (vsg::dot(bUp, refUp) < 0.0) bUp = -bUp;
         }
 
-        const bool isDeploying = (rf.state == ipc::kTactRefuelStateDeploying);
+        const bool hasExt = (rf.flags & ipc::kTactRefuelFlagHasExt) != 0u;
 
         // Photorealistic linear-space PBR military aerospace hardware palette
         // (Style 9, aux1 = 0.0f everywhere: strictly directional-sun + sky-hemisphere lit matte/metallic,
@@ -1577,19 +1578,25 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
         const vsg::vec4 machinedAlum(0.315f, 0.350f, 0.390f, 1.0f);   // Machined aluminum coupler / UARRSI tip
 
         if (rf.method == ipc::kTactRefuelMethodDrogue) {
-            // --- Hose & Drogue (KC-46A / buddy pod): 28-seg braided rubber catenary hose + 16-gore MA-2 basket ---
+            // --- Hose & Drogue (KC-46A / buddy pod): 100% simulation-driven 28-seg hose + 16-gore MA-2 basket ---
+            // Reconstruct the exact 10-segment Ro & Kamman lumped-mass flexible hose curve directly from
+            // native IPC Mode 1 (sin(pi*t) sag/bow) & Mode 2 (sin(2*pi*t) S-wave whip) projections.
+            // ZERO visual-side sag constants and ZERO wallTime fake oscillation!
             constexpr int kHoseSegs = 28;
-            const double depFrac = std::clamp(static_cast<double>(rf.deployProgress01), 0.1, 1.0);
-            const double sagAmpM = isContact ? 0.42 : (isDeploying ? 0.50 * depFrac : 0.88);
-            const double swayAmpM = isContact ? 0.0 : 0.032;
+            const double m1VertM = hasExt ? static_cast<double>(rf.mode1Vert25mm) * 0.025 : 0.0;
+            const double m1LatM  = hasExt ? static_cast<double>(rf.mode1Lat20mm) * 0.020 : 0.0;
+            const double m2VertM = hasExt ? static_cast<double>(rf.mode2VertOrElev) * 0.020 : 0.0;
+            const double m2LatM  = hasExt ? static_cast<double>(rf.mode2LatOrRud) * 0.020 : 0.0;
+            const vsg::dvec3 hoseDown = haveTankerBasis ? (-refUp) : (-bUp);
+            const vsg::dvec3 hoseRight = haveTankerBasis ? refRight : bRight;
             vsg::dvec3 pts[kHoseSegs + 1];
             for (int i = 0; i <= kHoseSegs; ++i) {
                 const double t = static_cast<double>(i) / static_cast<double>(kHoseSegs);
-                const double sag = sagAmpM * std::sin(kPi * t) * (1.0 - 0.25 * t);
-                // Taper hose sway to exact zero at both endpoints (t=0 pivot and t=1 coupler tip)
-                // so the braided hose never detaches from the MA-2 basket coupler.
-                const double sway = swayAmpM * std::sin(kPi * t) * std::sin(wallTime * 3.8 - t * 5.0);
-                pts[i] = pivot + dir * (len * t) - bUp * sag + bRight * sway;
+                const double s1 = std::sin(kPi * t);
+                const double s2 = std::sin(2.0 * kPi * t);
+                const double dzM = m1VertM * s1 + m2VertM * s2;
+                const double dyM = m1LatM * s1 + m2LatM * s2;
+                pts[i] = pivot + dir * (len * t) + hoseDown * dzM + hoseRight * dyM;
             }
 
             // Tanker ventral Hose Drum Unit (HDU) pod exit fairing anchored flush inside aft fuselage belly
@@ -1625,11 +1632,20 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                 }
             }
 
-            // Aerodynamic freestream alignment of MA-2 shuttlecock basket:
+            // Aerodynamic attitude of MA-2 shuttlecock basket driven strictly by native simulation
+            // (`basketPitchOrPdl` & `basketYaw` from aft hose tangent + shuttlecock flow):
             //   - Narrow machined reception coupler forward attached to hose end (`tip`)
             //   - Wide 16-gore weathered orange & off-white canopy opening aft (`+basketAxis`)
             vsg::dvec3 basketAxis = haveTankerBasis ? (-refFwd) : dir;
-            if (isContact && rf.receiverSlot < states.size() && rf.receiverSlot < alive.size() && alive[rf.receiverSlot]) {
+            if (hasExt && haveTankerBasis) {
+                const double bPitchRad = static_cast<double>(rf.basketPitchOrPdl) * (0.5 * kPi / 180.0);
+                const double bYawRad   = static_cast<double>(rf.basketYaw) * (0.5 * kPi / 180.0);
+                const double cP = std::cos(bPitchRad);
+                const vsg::dvec3 rawAxis = -refFwd * (cP * std::cos(bYawRad)) +
+                                            refRight * (cP * std::sin(bYawRad)) -
+                                            refUp * std::sin(bPitchRad);
+                if (vsg::length(rawAxis) > 0.2) basketAxis = vsg::normalize(rawAxis);
+            } else if (isContact && rf.receiverSlot < states.size() && rf.receiverSlot < alive.size() && alive[rf.receiverSlot]) {
                 const vsg::dvec3 recFwd = bodyToEcef(states[rf.receiverSlot], vsg::dvec3(1.0, 0.0, 0.0));
                 if (vsg::length(recFwd) > 0.5) basketAxis = -vsg::normalize(recFwd);
             }
@@ -1694,69 +1710,6 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                 pushCylinder(pF0, pB0, 0.012, 0.012, 4, brushedSteel,
                              vsg::vec4(9.0f, 0.0f, 0.65f, static_cast<float>(basketLen)), 0.0f, 1.0f);
             }
-
-            // --- Matte Dark Metallic Receiver Refueling Probe Mast & NATO MA-2 Nozzle ---
-            // Drawn when within 95 m of trailing basket or coupled; seated cleanly into basket cup on contact.
-            if (rf.state >= ipc::kTactRefuelStateReady) {
-                const vsg::vec4 bayDark(0.020f, 0.023f, 0.028f, 1.0f);
-                const vsg::vec4 probeDarkMetal(0.075f, 0.084f, 0.096f, 1.0f);
-                const vsg::vec4 probeIndex(0.200f, 0.042f, 0.032f, 1.0f); // Subtle weathered dark-rust index ring
-                const vsg::vec4 probeParams(9.0f, 0.0f, 0.36f, 1.5f);
-                for (std::size_t rs = 0; rs < states.size() && rs < alive.size(); ++rs) {
-                    if (!alive[rs] || rs == rf.tankerSlot) continue;
-                    const bool isCoupledRec = isContact && (rs == rf.receiverSlot);
-                    vsg::dvec3 tipBody;
-                    if (rs < vehicleTypes_.size() && lookupProbeTipBodyM(vehicleTypes_[rs], tipBody)) {
-                        // Resolved exact .glb probe coordinates for this airframe
-                    } else if (isCoupledRec) {
-                        tipBody = vsg::dvec3(6.90, 1.13, -0.68); // F/A-18C fallback if metadata unavailable
-                    } else {
-                        continue;
-                    }
-                    const sim::VehicleState& rSt = states[rs];
-                    const vsg::dvec3 recOrig(rSt.positionEcef[0], rSt.positionEcef[1], rSt.positionEcef[2]);
-                    const double distToBasket = vsg::length(recOrig - tip);
-                    if (!isCoupledRec && distToBasket > 115.0) continue;
-                    // Smooth distance-based probe deployment (115 m -> 75 m) instead of abrupt 1-frame pop-in.
-                    const double rawExt = isCoupledRec ? 1.0 : std::clamp((115.0 - distToBasket) / 40.0, 0.0, 1.0);
-                    const double ext01 = rawExt * rawExt * (3.0 - 2.0 * rawExt);
-                    if (ext01 < 0.02) continue;
-
-                    // Anchor probe root cleanly inside the forward nose bay skin and smoothly deploy outboard/forward
-                    // to the extended tip so the MA-2 basket always clears the canopy & forward fuselage.
-                    const double sideSign = (tipBody.y >= 0.0) ? 1.0 : -1.0;
-                    const vsg::dvec3 bayBody(tipBody.x - 1.55, tipBody.y - sideSign * 0.62, tipBody.z + 0.34);
-                    const vsg::dvec3 elbowFull(tipBody.x - 0.88, tipBody.y - sideSign * 0.04, tipBody.z + 0.03);
-                    const vsg::dvec3 neckFull(tipBody.x - 0.22, tipBody.y, tipBody.z);
-                    const vsg::dvec3 ringFull(tipBody.x - 0.15, tipBody.y, tipBody.z);
-                    const vsg::dvec3 strutRootBody(tipBody.x - 1.22, tipBody.y - sideSign * 0.56, tipBody.z + 0.36);
-                    const vsg::dvec3 strutTopFull(tipBody.x - 0.82, tipBody.y - sideSign * 0.08, tipBody.z + 0.06);
-
-                    const auto lerpBody = [&](const vsg::dvec3& dst) noexcept {
-                        return bayBody + (dst - bayBody) * ext01;
-                    };
-                    const vsg::dvec3 pBay = recOrig + bodyToEcef(rSt, bayBody);
-                    const vsg::dvec3 pElbow = recOrig + bodyToEcef(rSt, lerpBody(elbowFull));
-                    const vsg::dvec3 pNeck = recOrig + bodyToEcef(rSt, lerpBody(neckFull));
-                    const vsg::dvec3 pRing = recOrig + bodyToEcef(rSt, lerpBody(ringFull));
-                    const vsg::dvec3 pTip = recOrig + bodyToEcef(rSt, lerpBody(tipBody));
-                    const vsg::dvec3 pStrutRoot = recOrig + bodyToEcef(rSt, strutRootBody);
-                    const vsg::dvec3 pStrutTop = recOrig + bodyToEcef(rSt, strutRootBody + (strutTopFull - strutRootBody) * ext01);
-
-                    // Recessed bay door collar + matte dark metallic forged mast + actuation strut
-                    pushCylinder(pBay, pBay + (pElbow - pBay) * 0.35, 0.090, 0.068, 8, bayDark,
-                                 vsg::vec4(9.0f, 0.0f, 0.22f, 0.5f), 0.0f, 0.25f);
-                    pushCylinder(pBay, pElbow, 0.052, 0.045, 8, probeDarkMetal, probeParams, 0.0f, 0.45f);
-                    pushCylinder(pStrutRoot, pStrutTop, 0.022, 0.018, 6, darkGunmetal,
-                                 vsg::vec4(9.0f, 0.0f, 0.48f, 0.6f), 0.1f, 0.4f);
-                    // Forward metallic probe tube + subtle index band + machined NATO MA-2 nozzle tip
-                    pushCylinder(pElbow, pNeck, 0.045, 0.041, 8, probeDarkMetal, probeParams, 0.45f, 0.85f);
-                    pushCylinder(pNeck, pRing, 0.043, 0.043, 8, probeIndex,
-                                 vsg::vec4(9.0f, 0.0f, 0.14f, 0.08f), 0.85f, 0.92f);
-                    pushCylinder(pRing, pTip, 0.041, 0.026, 8, brushedSteel,
-                                 vsg::vec4(9.0f, 0.0f, 0.74f, 0.18f), 0.92f, 1.0f);
-                }
-            }
             continue;
         }
 
@@ -1811,6 +1764,7 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                      vsg::vec4(9.0f, 0.0f, 0.38f, static_cast<float>(len)), 0.61f, 0.64f);
 
         // 4. Twin V-ruddervators (authentic Boeing KC-135R/KC-46A laterally splayed airfoil fins)
+        //    Trailing-edge control flaps articulate live from native 2nd-order aerodynamic servo deflections!
         {
             const double finSpan = std::clamp(len * 0.145, 1.18, 1.62);
             const double rootChord = 1.04;
@@ -1819,6 +1773,8 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
             const double dihedralRad = 22.0 * (kPi / 180.0);
             const double cD = std::cos(dihedralRad);
             const double sD = std::sin(dihedralRad);
+            const double boomElevFlapRad = hasExt ? static_cast<double>(rf.mode2VertOrElev) * (0.25 * kPi / 180.0) : 0.0;
+            const double boomRudFlapRad  = hasExt ? static_cast<double>(rf.mode2LatOrRud) * (0.25 * kPi / 180.0) : 0.0;
             const vsg::dvec3 finAnchor = pivot + dir * std::max(0.85, outerLen - rootChord - 0.16);
             const vsg::vec4 finParams(9.0f, 0.0f, 0.20f, static_cast<float>(finSpan));
             const vsg::vec4 flapParams(9.0f, 0.0f, 0.18f, static_cast<float>(finSpan));
@@ -1827,19 +1783,26 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                 const vsg::dvec3 finNorm = vsg::normalize(vsg::cross(dir, wingAxis));
                 const vsg::dvec3 rLead = finAnchor + wingAxis * 0.17;
                 const vsg::dvec3 rHinge = rLead + dir * (rootChord * 0.68);
-                const vsg::dvec3 rTrail = rLead + dir * rootChord;
-
                 const vsg::dvec3 tLead = rLead + wingAxis * finSpan + dir * sweepAft;
                 const vsg::dvec3 tHinge = tLead + dir * (tipChord * 0.68);
-                const vsg::dvec3 tTrail = tLead + dir * tipChord;
+
+                // Symmetric elevator + differential rudder mixing on V-tail ruddervators
+                const double flapDefl = std::clamp(boomElevFlapRad + side * boomRudFlapRad,
+                                                   -28.0 * kPi / 180.0, 28.0 * kPi / 180.0);
+                const double cF = std::cos(flapDefl);
+                const double sF = std::sin(flapDefl);
+                const vsg::dvec3 flapDir = dir * cF + finNorm * sF;
+                const vsg::dvec3 flapNorm = vsg::normalize(finNorm * cF - dir * sF);
+                const vsg::dvec3 rTrail = rHinge + flapDir * (rootChord * 0.32);
+                const vsg::dvec3 tTrail = tHinge + flapDir * (tipChord * 0.32);
 
                 // Subtle dark gunmetal ruddervator actuator root fairing anchored to boom tail collar
-                pushCylinder(rLead - dir * 0.08, rTrail + dir * 0.05, 0.046, 0.030, 8, darkGunmetal,
+                pushCylinder(rLead - dir * 0.08, rHinge + dir * (rootChord * 0.37), 0.046, 0.030, 8, darkGunmetal,
                              vsg::vec4(9.0f, 0.0f, 0.45f, static_cast<float>(rootChord)), 0.48f, 0.58f);
                 // Fixed forward matte gunship-gray airfoil section
                 pushAirfoilFin(rLead, rHinge, tLead, tHinge, finNorm, 0.046, finGray, finParams);
-                // Articulated trailing-edge ruddervator control flap
-                pushAirfoilFin(rHinge, rTrail, tHinge, tTrail, finNorm, 0.030, flapGray, flapParams);
+                // Articulated trailing-edge ruddervator control flap driven strictly by simulation
+                pushAirfoilFin(rHinge, rTrail, tHinge, tTrail, flapNorm, 0.030, flapGray, flapParams);
             }
         }
 
@@ -1884,36 +1847,95 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                      vsg::vec4(9.0f, 0.0f, 0.48f, static_cast<float>(len)), 0.97f, 0.99f);
         pushCylinder(pFlangeEnd, tip, 0.102, 0.070, 12, machinedAlum,
                      vsg::vec4(9.0f, 0.0f, 0.78f, static_cast<float>(len)), 0.99f, 1.00f);
+    }
 
-        // 7. Receiver-side dorsal/wing-root UARRSI slipway door & coupler socket flush on receiver skin
-        if (rf.state >= ipc::kTactRefuelStateReady) {
-            const vsg::vec4 slipwayFrame(0.025f, 0.028f, 0.034f, 1.0f);
-            const vsg::vec4 slipwayMark(0.46f, 0.45f, 0.40f, 1.0f);
-            for (std::size_t rs = 0; rs < states.size() && rs < alive.size() && rs < vehicleTypes_.size(); ++rs) {
-                if (!alive[rs] || rs == rf.tankerSlot) continue;
-                vsg::dvec3 portBody;
-                if (!lookupBoomReceptacleBodyM(vehicleTypes_[rs], portBody)) continue;
-                const sim::VehicleState& rSt = states[rs];
-                const vsg::dvec3 recOrig(rSt.positionEcef[0], rSt.positionEcef[1], rSt.positionEcef[2]);
-                const vsg::dvec3 pPort = recOrig + bodyToEcef(rSt, portBody);
-                if (vsg::length(pPort - tip) > 85.0) continue;
-                const vsg::dvec3 rFwd = vsg::normalize(bodyToEcef(rSt, vsg::dvec3(1.0, 0.0, 0.0)));
-                const vsg::dvec3 rRight = vsg::normalize(bodyToEcef(rSt, vsg::dvec3(0.0, 1.0, 0.0)));
-                const vsg::dvec3 rUp = vsg::normalize(bodyToEcef(rSt, vsg::dvec3(0.0, 0.0, -1.0)));
-                const vsg::dvec3 pLift = pPort + rUp * 0.022;
-                // Recessed UARRSI slipway plate + white alignment index stripes + dark receptacle bore
-                pushQuad(pLift - rFwd * 0.45 - rRight * 0.24, 0.0f, rUp, -1.0f,
-                         pLift - rFwd * 0.45 + rRight * 0.24, 0.0f, rUp,  1.0f,
-                         pLift + rFwd * 0.55 + rRight * 0.20, 1.0f, rUp,  1.0f,
-                         pLift + rFwd * 0.55 - rRight * 0.20, 1.0f, rUp, -1.0f,
-                         slipwayFrame, vsg::vec4(9.0f, 0.0f, 0.28f, 1.0f));
-                for (const double side : {-1.0, 1.0}) {
-                    const vsg::dvec3 s0 = pLift + rUp * 0.008 - rFwd * 0.40 + rRight * (side * 0.21);
-                    const vsg::dvec3 s1 = pLift + rUp * 0.008 + rFwd * 0.48 + rRight * (side * 0.17);
-                    pushCylinder(s0, s1, 0.018, 0.018, 6, slipwayMark,
-                                 vsg::vec4(9.0f, 0.0f, 0.14f, 0.9f), 0.0f, 1.0f);
-                }
-                pushCylinder(pPort - rUp * 0.06, pPort + rUp * 0.035, 0.095, 0.095, 10, darkGunmetal,
+    // --- Pure Simulation-Driven Receiver AAR Hardware (Hydraulic Probe Mast & Dorsal UARRSI Slipway Door) ---
+    // Rendered strictly from native `TacticalPropulsionExtWireV1::refuelProbePos255` & `kTactPropRefuelProbeDamaged`!
+    // ZERO distance heuristics, ZERO fake proximity pop-out: if the aircraft did not command its probe/door open
+    // in the simulation, it remains stowed and invisible even 1 m behind the tanker!
+    const vsg::vec4 bayDark(0.020f, 0.023f, 0.028f, 1.0f);
+    const vsg::vec4 probeDarkMetal(0.075f, 0.084f, 0.096f, 1.0f);
+    const vsg::vec4 probeIndex(0.200f, 0.042f, 0.032f, 1.0f);
+    const vsg::vec4 darkGunmetalRec(0.030f, 0.036f, 0.044f, 1.0f);
+    const vsg::vec4 brushedSteelRec(0.255f, 0.285f, 0.320f, 1.0f);
+    const vsg::vec4 slipwayFrame(0.025f, 0.028f, 0.034f, 1.0f);
+    const vsg::vec4 slipwayMark(0.46f, 0.45f, 0.40f, 1.0f);
+    const vsg::vec4 probeParams(9.0f, 0.0f, 0.36f, 1.5f);
+
+    for (const auto& pr : frame.propulsion) {
+        if (pr.refuelProbePos255 <= 2u) continue;
+        const std::size_t rs = static_cast<std::size_t>(pr.slot);
+        if (rs >= states.size() || rs >= alive.size() || !alive[rs] || rs >= vehicleTypes_.size()) continue;
+
+        const double ext01 = std::clamp(static_cast<double>(pr.refuelProbePos255) / 255.0, 0.0, 1.0);
+        const bool damaged = (pr.flags & ipc::kTactPropRefuelProbeDamaged) != 0u;
+        const sim::VehicleState& rSt = states[rs];
+        const vsg::dvec3 recOrig(rSt.positionEcef[0], rSt.positionEcef[1], rSt.positionEcef[2]);
+
+        vsg::dvec3 tipBody;
+        if (lookupProbeTipBodyM(vehicleTypes_[rs], tipBody)) {
+            const double sideSign = (tipBody.y >= 0.0) ? 1.0 : -1.0;
+            const vsg::dvec3 bayBody(tipBody.x - 1.55, tipBody.y - sideSign * 0.62, tipBody.z + 0.34);
+            const vsg::dvec3 elbowFull(tipBody.x - 0.88, tipBody.y - sideSign * 0.04, tipBody.z + 0.03);
+            const vsg::dvec3 neckFull(tipBody.x - 0.22, tipBody.y, tipBody.z);
+            const vsg::dvec3 ringFull(tipBody.x - 0.15, tipBody.y, tipBody.z);
+            const vsg::dvec3 strutRootBody(tipBody.x - 1.22, tipBody.y - sideSign * 0.56, tipBody.z + 0.36);
+            const vsg::dvec3 strutTopFull(tipBody.x - 0.82, tipBody.y - sideSign * 0.08, tipBody.z + 0.06);
+
+            const auto lerpBody = [&](const vsg::dvec3& dst) noexcept {
+                return bayBody + (dst - bayBody) * ext01;
+            };
+            const vsg::dvec3 pBay = recOrig + bodyToEcef(rSt, bayBody);
+            const vsg::dvec3 pElbow = recOrig + bodyToEcef(rSt, lerpBody(elbowFull));
+            const vsg::dvec3 pStrutRoot = recOrig + bodyToEcef(rSt, strutRootBody);
+            const vsg::dvec3 pStrutTop = recOrig + bodyToEcef(rSt, strutRootBody + (strutTopFull - strutRootBody) * ext01);
+
+            pushCylinder(pBay, pBay + (pElbow - pBay) * 0.35, 0.090, 0.068, 8, bayDark,
+                         vsg::vec4(9.0f, 0.0f, 0.22f, 0.5f), 0.0f, 0.25f);
+            pushCylinder(pBay, pElbow, 0.052, 0.045, 8, probeDarkMetal, probeParams, 0.0f, 0.45f);
+            pushCylinder(pStrutRoot, pStrutTop, 0.022, 0.018, 6, darkGunmetalRec,
+                         vsg::vec4(9.0f, 0.0f, 0.48f, 0.6f), 0.1f, 0.4f);
+
+            if (damaged) {
+                // Sheared/bent probe mast after a high-speed basket rim strike: nozzle broken off!
+                const vsg::dvec3 bentTipBody = lerpBody(elbowFull) + vsg::dvec3(0.32, sideSign * 0.14, 0.08);
+                const vsg::dvec3 pBent = recOrig + bodyToEcef(rSt, bentTipBody);
+                pushCylinder(pElbow, pBent, 0.044, 0.036, 8, darkGunmetalRec, probeParams, 0.45f, 0.78f);
+            } else {
+                const vsg::dvec3 pNeck = recOrig + bodyToEcef(rSt, lerpBody(neckFull));
+                const vsg::dvec3 pRing = recOrig + bodyToEcef(rSt, lerpBody(ringFull));
+                const vsg::dvec3 pTip = recOrig + bodyToEcef(rSt, lerpBody(tipBody));
+                pushCylinder(pElbow, pNeck, 0.045, 0.041, 8, probeDarkMetal, probeParams, 0.45f, 0.85f);
+                pushCylinder(pNeck, pRing, 0.043, 0.043, 8, probeIndex,
+                             vsg::vec4(9.0f, 0.0f, 0.14f, 0.08f), 0.85f, 0.92f);
+                pushCylinder(pRing, pTip, 0.041, 0.026, 8, brushedSteelRec,
+                             vsg::vec4(9.0f, 0.0f, 0.74f, 0.18f), 0.92f, 1.0f);
+            }
+            continue;
+        }
+
+        vsg::dvec3 portBody;
+        if (lookupBoomReceptacleBodyM(vehicleTypes_[rs], portBody)) {
+            const vsg::dvec3 pPort = recOrig + bodyToEcef(rSt, portBody);
+            const vsg::dvec3 rFwd = vsg::normalize(bodyToEcef(rSt, vsg::dvec3(1.0, 0.0, 0.0)));
+            const vsg::dvec3 rRight = vsg::normalize(bodyToEcef(rSt, vsg::dvec3(0.0, 1.0, 0.0)));
+            const vsg::dvec3 rUp = vsg::normalize(bodyToEcef(rSt, vsg::dvec3(0.0, 0.0, -1.0)));
+            const vsg::dvec3 pLift = pPort + rUp * (0.012 + 0.014 * ext01);
+            const double openW = 0.10 + 0.14 * ext01;
+            // Recessed UARRSI slipway plate + white alignment index stripes + dark receptacle bore (scales with door open ext01!)
+            pushQuad(pLift - rFwd * 0.45 - rRight * openW, 0.0f, rUp, -1.0f,
+                     pLift - rFwd * 0.45 + rRight * openW, 0.0f, rUp,  1.0f,
+                     pLift + rFwd * 0.55 + rRight * (openW * 0.85), 1.0f, rUp,  1.0f,
+                     pLift + rFwd * 0.55 - rRight * (openW * 0.85), 1.0f, rUp, -1.0f,
+                     slipwayFrame, vsg::vec4(9.0f, 0.0f, 0.28f, 1.0f));
+            for (const double side : {-1.0, 1.0}) {
+                const vsg::dvec3 s0 = pLift + rUp * 0.008 - rFwd * 0.40 + rRight * (side * openW * 0.90);
+                const vsg::dvec3 s1 = pLift + rUp * 0.008 + rFwd * 0.48 + rRight * (side * openW * 0.72);
+                pushCylinder(s0, s1, 0.018, 0.018, 6, slipwayMark,
+                             vsg::vec4(9.0f, 0.0f, 0.14f, 0.9f), 0.0f, 1.0f);
+            }
+            if (ext01 > 0.35) {
+                pushCylinder(pPort - rUp * 0.06, pPort + rUp * 0.035, 0.095 * ext01, 0.095 * ext01, 10, darkGunmetalRec,
                              vsg::vec4(9.0f, 0.0f, 0.55f, 0.12f), 0.0f, 1.0f);
             }
         }
@@ -1937,8 +1959,13 @@ void TacticalVolumes::update(std::uint32_t overlayMask,
                              double cloudBaseM,
                              const vsg::dvec3& camFwdEcef) {
     lastVertexCount_ = 0u;
-    const bool hasRefuels = frame && !frame->refuels.empty();
-    if (!built_ || !frame || (overlayMask == 0u && !hasRefuels)) {
+    bool hasRefuelHardware = frame && !frame->refuels.empty();
+    if (!hasRefuelHardware && frame) {
+        for (const auto& pr : frame->propulsion) {
+            if (pr.refuelProbePos255 > 2u) { hasRefuelHardware = true; break; }
+        }
+    }
+    if (!built_ || !frame || (overlayMask == 0u && !hasRefuelHardware)) {
         if (switch_) switch_->setAllChildren(false);
         if (draw_) draw_->vertexCount = 0u;
         return;
@@ -1950,9 +1977,9 @@ void TacticalVolumes::update(std::uint32_t overlayMask,
     camFwdEcef_ = hasCamFwd_ ? (camFwdEcef / fwdLen) : vsg::dvec3(0.0, 0.0, 0.0);
     cursor_ = 0u;
 
-    // Physical 3-D aerial refueling booms & drogues are always drawn whenever a tanker deploys them
-    // (both Realistic & Tacview modes, even when tactical overlays are OFF).
-    if (hasRefuels) emitRefuels(*frame, states, alive, simTime, wallTime);
+    // Physical 3-D aerial refueling booms, drogues & extended receiver probes/UARRSI doors are always drawn
+    // directly from simulation state (both Realistic & Tacview modes, even when tactical overlays are OFF).
+    if (hasRefuelHardware) emitRefuels(*frame, states, alive, simTime, wallTime);
 
     if (overlayMask != 0u && selectedSlot >= 0) {
         if (overlayMask & kMaskSwaths)  emitSwaths(*frame, selectedSlot);

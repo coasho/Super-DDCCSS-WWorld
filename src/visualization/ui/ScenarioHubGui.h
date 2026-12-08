@@ -103,6 +103,12 @@ struct RefuelTelemetryRow {
     double flowRateKgS = 0.0;
     double transferredKg = 0.0;
     double separationM = 0.0;
+    int pdlUpDown = 0;            ///< Native discrete 5-band PDL elevation (-2..+2)
+    int pdlFwdAft = 0;            ///< Native discrete 5-band PDL extension (-2..+2)
+    bool hasNativePdl = false;    ///< True when PDL lights came directly from simulation
+    bool hoseWhipActive = false;  ///< True when unilateral hose-whip S-wave is active
+    bool impactWarning = false;   ///< True when basket rim-strike or boom-tube impact occurred recently
+    double hoseMode1VertM = 0.0;  ///< Native Mode 1 vertical sag (m) for honest side-profile curve
 };
 
 /// Live atmosphere, solar lighting, and focused-aircraft DEM terrain clearance snapshot.

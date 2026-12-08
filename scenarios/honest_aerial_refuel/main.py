@@ -9,15 +9,15 @@ from weather import apply_ar_track_weather
 
 SCENARIO_META = {
     "title": "硬管与软管双模真实闭环空中加油 (KC-135R / KC-46A)",
-    "description": "KC-135R 硬管保障 F-15C/F-35A 与 KC-46A 软管锥套保障 F/A-18C/EA-18G，各受油机依托 Link-16 PPLI 与加油机射频指令完成真实六自由度编队稳定、对接输油与换位。",
+    "description": "KC-135R 气动舵面硬管保障 F-15C/F-35A 与 KC-46A 十段柔性软管锥套保障 F/A-18C/EA-18G；受油机在中高空真实湍流与尾涡扰动下仅凭座舱延迟含噪光学视觉/机腹 PDL 灯光与液压受油探管/滑道门完成真实六自由度对接，包含脱靶重接、撞套甩鞭与断离复飞。",
     "tags": ["refuel", "boom", "drogue", "tanker", "link16", "live"],
     "origin_lat": 37.55,
     "origin_lon": -121.90,
     "local_solar_hour": 14.2,
     "weather": "few",
-    "sea_state": 2,
+    "sea_state": 3,
     "default_view": "realistic",
-    "duration_s": 240.0,
+    "duration_s": 180.0,
 }
 
 

@@ -330,14 +330,24 @@ TEST_CASE("Aerial refueling geometry, state machine, dual boom/drogue, and stric
         REQUIRE(world.submit(f16, control::Command(hsa)).accepted());
     };
 
-    // Step through 5.0 s deployment while F-16C stabilizes in PreContact safely behind the tanker tail!
+    // Step through 5.0 s deployment while F-16C stabilizes in PreContact safely behind the tanker tail
+    // and explicitly opens its dorsal UARRSI slipway door (zero hidden bypass!).
+    REQUIRE(world.refuelProbePosition(f16) == Catch::Approx(0.0));
+    REQUIRE(world.setRefuelProbe(f16, true));
     for (int k = 0; k < 51; ++k) {
         stepReceiverFormation(false);
         world.step(1);
     }
+    CHECK(world.refuelProbePosition(f16) >= 0.99);
     CHECK(reportValue(world.payloadReport(kc135, kc135Refuel), "state") == Catch::Approx(static_cast<double>(ms::RefuelStateV1::Ready)));
     CHECK(reportValue(world.payloadReport(kc135, kc135Refuel), "total_transferred_kg") == Catch::Approx(0.0));
     CHECK(world.midairCollisions().empty());
+    // Verify delayed, noisy cockpit optical AAR cue sees the KC-135R belly & PDL strip inside visual range!
+    const ms::RefuelVisualCueV1 visCue = world.refuelVisualCue(f16);
+    CHECK(visCue.visible);
+    CHECK(visCue.method == ms::RefuelMethodV1::FlyingBoom);
+    CHECK(visCue.pdlVisible);
+    CHECK(visCue.sampleTimeS <= world.simTime() - 0.10);
 
     // Finish stabilizing in PreContact (cleared to contact only once trimmed behind boom!).
     for (int k = 0; k < 120; ++k) {
@@ -426,6 +436,102 @@ TEST_CASE("Aerial refueling geometry, state machine, dual boom/drogue, and stric
         CHECK(std::string(kv.name).find("truth") == std::string::npos);
         CHECK(std::string(kv.name).find("entity") == std::string::npos);
     }
+}
+
+TEST_CASE("AAR hydraulic probe drag, ProbeRetracted refusal, delayed optical cue, and 10-segment hose-whip physics",
+          "[special_agra][refuel][physics]") {
+    session::World world(makeWorldOptions("refuel-physics-fidelity"));
+    // 1. Fixed probe (J-10A) stays permanently extended; retractable probe (F/A-18C) transits hydraulically & adds real drag.
+    const std::uint32_t j10 = spawnAircraft(world, "j10-fixed", "j10a", 0.0, 2.0, 6000.0, 0.0, 205.0, 0.50);
+    const std::uint32_t f18Clean = spawnAircraft(world, "f18-clean", "fa18c", 1.0, 0.0, 6000.0, 0.0, 205.0, 0.50);
+    const std::uint32_t f18Probe = spawnAircraft(world, "f18-probe", "fa18c", 2.0, 0.0, 6000.0, 0.0, 205.0, 0.50);
+    CHECK(world.refuelProbePosition(j10) == Catch::Approx(1.0));
+    REQUIRE(world.setRefuelProbe(j10, false));
+    CHECK(world.refuelProbePosition(j10) == Catch::Approx(1.0)); // Fixed external probe cannot retract!
+
+    CHECK(world.refuelProbePosition(f18Clean) == Catch::Approx(0.0));
+    CHECK(world.refuelProbePosition(f18Probe) == Catch::Approx(0.0));
+    REQUIRE(world.setRefuelProbe(f18Probe, true));
+
+    // Hold fixed throttle / level pitch attitude on both identical F/A-18Cs so parasitic probe drag decelerates f18Probe!
+    control::AttitudeCommand att{};
+    att.rollRad = 0.0;
+    att.pitchRad = 3.3 * kDeg;
+    att.throttle = 0.55;
+    REQUIRE(world.submit(f18Clean, control::Command(att)).accepted());
+    REQUIRE(world.submit(f18Probe, control::Command(att)).accepted());
+    holdHsa(world, j10, 0.0, 6000.0, 205.0);
+
+    world.step(15); // 1.5 s -> partial hydraulic extension (~0.43)
+    const double midPos = world.refuelProbePosition(f18Probe);
+    CHECK(midPos > 0.25);
+    CHECK(midPos < 0.70);
+
+    world.step(40); // total 5.5 s -> fully extended (1.0) and measurable drag deceleration!
+    CHECK(world.refuelProbePosition(f18Probe) == Catch::Approx(1.0));
+    CHECK(world.refuelProbePosition(f18Clean) == Catch::Approx(0.0));
+    const double tasClean = world.vehicleState(f18Clean)->airspeedTrueMs;
+    const double tasProbe = world.vehicleState(f18Probe)->airspeedTrueMs;
+    CHECK(tasProbe < tasClean - 0.15); // Real aerodynamic drag slows the extended-probe fighter!
+
+    // 2. KC-46A 10-segment flexible hose-and-drogue: verify Mode 1 vertical sag > 0, delayed noisy optical cue,
+    //    and strict ProbeRetracted refusal when F/A-18C approaches with probe stowed!
+    const std::uint32_t kc46 = spawnAircraft(world, "texaco-phys", "kc46a", 5.0, 0.0, 6800.0, 0.0, 205.0, 0.85);
+    holdHsa(world, kc46, 0.0, 6800.0, 205.0);
+    const std::uint16_t kc46Refuel = findPayload(world, kc46, "refuel");
+    powerToOperate(world, kc46, kc46Refuel);
+    ms::PayloadTask drogueDeploy;
+    drogueDeploy.payload = kc46Refuel;
+    drogueDeploy.kind = ms::TaskKind::Refuel;
+    drogueDeploy.rounds = static_cast<int>(ms::RefuelActionV1::Deploy);
+    drogueDeploy.chaff = static_cast<int>(ms::RefuelMethodV1::ProbeAndDrogue);
+    REQUIRE(world.submit(kc46, drogueDeploy).accepted());
+
+    // Step through hose payout (~10.5 s) -> Ready
+    world.step(120);
+    const auto repReady = world.payloadReport(kc46, kc46Refuel);
+    REQUIRE(reportValue(repReady, "state") == Catch::Approx(static_cast<double>(ms::RefuelStateV1::Ready)));
+    CHECK(reportValue(repReady, "hose_mode1_vert_m") > 0.10); // Real multi-segment catenary sag!
+    CHECK(reportValue(repReady, "hose_tension_n") > 500.0);   // Real aerodynamic paradrogue tension!
+
+    // Spawn an F/A-18C with probe RETRACTED right inside the basket envelope -> MUST refuse with ProbeRetracted!
+    const sim::VehicleState* tSt = world.vehicleState(kc46);
+    REQUIRE(tSt != nullptr);
+    const double tipX = reportValue(repReady, "boom_tip_x_m") - reportValue(repReady, "tanker_cg_x_m");
+    const double tipY = reportValue(repReady, "boom_tip_y_m") - reportValue(repReady, "tanker_cg_y_m");
+    const double tipZ = reportValue(repReady, "boom_tip_z_m") - reportValue(repReady, "tanker_cg_z_m");
+    const auto* f18Hw = ms::refuel::lookupRefuelHardware("fa18c");
+    REQUIRE(f18Hw != nullptr);
+    // Offset CG so F/A-18C probe bay sits right on the basket tip (heading 0 deg = North)
+    const double dNorthM = tipX - f18Hw->portFromOriginBodyM[0];
+    const double dEastM = tipY - f18Hw->portFromOriginBodyM[1];
+    const double dAltM = -(tipZ - f18Hw->portFromOriginBodyM[2]);
+    session::VehicleSpec stowedSpec;
+    stowedSpec.name = "hornet-stowed";
+    stowedSpec.type = "jsbsim:fa18c";
+    stowedSpec.initial.latitudeDeg = tSt->latitudeRad / kDeg + (dNorthM / kEarthM) / kDeg;
+    stowedSpec.initial.longitudeDeg = tSt->longitudeRad / kDeg + (dEastM / (kEarthM * std::cos(tSt->latitudeRad))) / kDeg;
+    stowedSpec.initial.altitudeMslM = tSt->altitudeMslM + dAltM;
+    stowedSpec.initial.headingDeg = 0.0;
+    stowedSpec.initial.airspeedTrueMs = tSt->airspeedTrueMs;
+    stowedSpec.initial.fuelFraction = 0.35;
+    const std::uint32_t f18Stowed = world.createVehicle(stowedSpec);
+    REQUIRE(f18Stowed != 0);
+    holdHsa(world, f18Stowed, 0.0, stowedSpec.initial.altitudeMslM, tSt->airspeedTrueMs);
+
+    world.step(5);
+    const auto repRefused = world.payloadReport(kc46, kc46Refuel);
+    CHECK(reportValue(repRefused, "state") == Catch::Approx(static_cast<double>(ms::RefuelStateV1::Ready)));
+    CHECK(reportValue(repRefused, "refusal_reason") ==
+          Catch::Approx(static_cast<double>(ms::refuel::RefuelRefusalReason::ProbeRetracted)));
+    CHECK(reportValue(repRefused, "total_transferred_kg") == Catch::Approx(0.0));
+
+    // Optical visual cue from hornet-stowed MUST be visible, delayed (~0.16 s), and forward-pointing!
+    const ms::RefuelVisualCueV1 cueDrogue = world.refuelVisualCue(f18Stowed);
+    CHECK(cueDrogue.visible);
+    CHECK(cueDrogue.method == ms::RefuelMethodV1::ProbeAndDrogue);
+    CHECK(cueDrogue.targetRelBodyM[0] > 1.5);
+    CHECK(cueDrogue.sampleTimeS <= world.simTime() - 0.10);
 }
 
 TEST_CASE("Airborne CommRelay enables 2-hop RF DMS across Earth horizon and fails closed when OFF or jammed",
