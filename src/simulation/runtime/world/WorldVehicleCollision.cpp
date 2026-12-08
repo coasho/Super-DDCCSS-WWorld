@@ -751,33 +751,40 @@ void World::stepVehicleCollisions(double dt) {
                     recE.destruction.overallDamage = std::max(recE.destruction.overallDamage, imp.isBoomStrike ? 0.18 : 0.08);
                 }
 
-                // Spawn metallic collision sparks & aluminum flakes at the exact rim/boom strike point!
-                double vRecEcef[3]{};
-                ms::geom::velocityEcef(rSt, vRecEcef);
-                ScrapeSparkSpawn sp;
-                sp.ownerVehicleId = recE.info.id;
-                std::copy_n(imp.contactEcef, 3, sp.positionEcef);
-                std::copy_n(vRecEcef, 3, sp.velocityEcef);
-                std::copy_n(imp.normalEcef, 3, sp.normalEcef);
-                sp.frictionPowerW = imp.isBoomStrike ? 140000.0 : 45000.0;
-                sp.tangentSpeedMs = std::max(imp.closingSpeedMs * 8.0, 25.0);
-                sp.sizeScale = imp.isBoomStrike ? 1.15 : 0.72;
-                sp.wetSurface = false;
-                sp.spawnMetalFlakes = true;
-                debrisField_.spawnScrapeSparks(sp, debrisRng_);
+                // Real gentle paradrogue basket rim bumps slap the 18 kg basket & whip the hose without
+                // producing giant airframe-crash white vapor clouds! Only hard boom-tube strikes, sheared
+                // probes, or high-energy metal-on-metal impacts (> 2.4 m/s) emit crisp localized metallic
+                // sparks — and NEVER with kScrapeFlagMidairCollision (which spawns 1.7 m white crash clouds!).
+                if (imp.isBoomStrike || imp.probeSheared || imp.closingSpeedMs > 2.4) {
+                    double vRecEcef[3]{};
+                    ms::geom::velocityEcef(rSt, vRecEcef);
+                    if (imp.isBoomStrike || imp.probeSheared) {
+                        ScrapeSparkSpawn sp;
+                        sp.ownerVehicleId = recE.info.id;
+                        std::copy_n(imp.contactEcef, 3, sp.positionEcef);
+                        std::copy_n(vRecEcef, 3, sp.velocityEcef);
+                        std::copy_n(imp.normalEcef, 3, sp.normalEcef);
+                        sp.frictionPowerW = imp.isBoomStrike ? 90000.0 : 35000.0;
+                        sp.tangentSpeedMs = std::max(imp.closingSpeedMs * 6.0, 18.0);
+                        sp.sizeScale = imp.isBoomStrike ? 0.85 : 0.48;
+                        sp.wetSurface = false;
+                        sp.spawnMetalFlakes = true;
+                        debrisField_.spawnScrapeSparks(sp, debrisRng_);
+                    }
 
-                ipc::CombatVfxEventWireV1 spEv{};
-                std::copy_n(imp.contactEcef, 3, spEv.positionEcef);
-                std::copy_n(vRecEcef, 3, spEv.velocityEcef);
-                spEv.dirEcef[0] = static_cast<float>(imp.normalEcef[0]);
-                spEv.dirEcef[1] = static_cast<float>(imp.normalEcef[1]);
-                spEv.dirEcef[2] = static_cast<float>(imp.normalEcef[2]);
-                spEv.magnitude = static_cast<float>(imp.isBoomStrike ? 85000.0 : 22000.0);
-                spEv.param = static_cast<float>(imp.closingSpeedMs);
-                spEv.sourceVehicleId = recE.info.id;
-                spEv.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::AirframeScrapeSparks);
-                spEv.flags = ipc::kScrapeFlagMidairCollision;
-                pushCombatVfxEvent(spEv);
+                    ipc::CombatVfxEventWireV1 spEv{};
+                    std::copy_n(imp.contactEcef, 3, spEv.positionEcef);
+                    std::copy_n(vRecEcef, 3, spEv.velocityEcef);
+                    spEv.dirEcef[0] = static_cast<float>(imp.normalEcef[0]);
+                    spEv.dirEcef[1] = static_cast<float>(imp.normalEcef[1]);
+                    spEv.dirEcef[2] = static_cast<float>(imp.normalEcef[2]);
+                    spEv.magnitude = static_cast<float>(imp.isBoomStrike ? 45000.0 : 12000.0);
+                    spEv.param = static_cast<float>(imp.closingSpeedMs);
+                    spEv.sourceVehicleId = recE.info.id;
+                    spEv.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::AirframeScrapeSparks);
+                    spEv.flags = 0u; // Strictly crisp dry metallic sparks ONLY (zero midair white vapor clouds!)
+                    pushCombatVfxEvent(spEv);
+                }
 
                 LOG_INFO("session") << (imp.isBoomStrike ? "refuel boom-tube strike: " : "refuel basket rim strike: ")
                                     << recE.info.name << " closing=" << imp.closingSpeedMs << " m/s"

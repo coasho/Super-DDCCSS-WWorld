@@ -134,6 +134,7 @@ private:
     vsg::ref_ptr<vsg::Group> root_;
     vsg::ref_ptr<vsg::Switch> switch_;
     vsg::ref_ptr<vsg::MatrixTransform> transform_;
+    vsg::ref_ptr<vsg::Draw> refuelDraw_;
     vsg::ref_ptr<vsg::Draw> draw_;
     vsg::ref_ptr<vsg::vec4Array> vertexStaging_;
     vsg::ref_ptr<vsg::vec4Array> frameUbo_;

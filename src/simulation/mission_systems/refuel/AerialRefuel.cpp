@@ -23,15 +23,16 @@ constexpr double kBoomTrailElRad = -30.0 * kDegToRad;    ///< Nominal ready trai
 constexpr double kBoomTrailExtM = 2.6;                   ///< Mid-stroke operational trail extension when Ready (~10.8 m total)
 constexpr double kBoomMaxSlewRadS = 12.0 * kDegToRad;    ///< Ruddevator aerodynamic slew rate cap (12 deg/s)
 constexpr double kBoomMaxExtRateMs = 1.2;                ///< Telescoping tube actuator rate cap (1.2 m/s)
-constexpr double kBoomCaptureRadiusM = 0.28;             ///< Physical nozzle-to-UARRSI slipway latch capture radius (m)
-constexpr double kBoomLatchMaxRelSpeedMs = 0.80;         ///< Max relative closure speed for boom latch (m/s)
+constexpr double kBoomCaptureRadiusM = 0.065;            ///< Physical 4-inch UARRSI socket bore radius (m) — zero teleport snap!
+constexpr double kBoomLatchMaxRelSpeedMs = 0.85;         ///< Max relative closure speed for boom latch (m/s)
 constexpr double kBoomBreakawayElRad = -18.0 * kDegToRad;
 
 constexpr double kHoseReelRateMs = 1.5;                  ///< Hose-drum payout/retraction rate (~1.5 m/s)
 constexpr double kHoseReelTakeupRateMs = 0.95;           ///< Active constant-tension HDU take-up motor rate cap (m/s)
-constexpr double kDrogueCaptureRadiusM = 0.40;           ///< Factual 32-in (0.81 m dia) NATO MA-2 basket funnel capture radius (m)
-constexpr double kDrogueRimOuterRadiusM = 0.50;          ///< Factual 32-in outer stabilization hoop + probe collar impact radius (m)
-constexpr double kDrogueLatchMaxRelSpeedMs = 1.35;       ///< Safe probe-to-drogue stab closure cap (m/s)
+constexpr double kDrogueCaptureRadiusM = 0.085;          ///< Physical MA-2 aluminum throat coupler bore radius (m) — zero teleport!
+constexpr double kDrogueFunnelMouthRadiusM = 0.40;       ///< Factual 32-in (0.81 m dia) NATO MA-2 conical funnel mouth radius (m)
+constexpr double kDrogueRimOuterRadiusM = 0.51;          ///< Factual 32-in outer stabilization hoop + probe collar impact radius (m)
+constexpr double kDrogueLatchMaxRelSpeedMs = 1.50;       ///< Safe probe-to-drogue stab closure cap matching 3 kt (1.5 m/s) NATOPS envelope
 constexpr double kDrogueRimShearSpeedMs = 2.60;          ///< High-energy rim strike threshold that shears/jams probe (m/s)
 constexpr double kDrogueAzLimitRad = 22.0 * kDegToRad;   ///< Lateral hose cone breakaway limit
 constexpr double kDrogueElMinRad = -44.0 * kDegToRad;    ///< Lower hose cone breakaway limit
@@ -47,30 +48,30 @@ constexpr double kBoomTubeStrikeRadiusM = 0.65;          ///< Rigid outer boom b
 // All portFromOriginBodyM coordinates are in airframe model-origin body frame (+x fwd, +y right/starboard, +z down),
 // verified against each aircraft's Hangar .glb vertex skin and published public technical references.
 constexpr std::array<AircraftRefuelHardware, 35> kFleetHardware = {{
-    // --- Flying Boom UARRSI Receptacle (12 aircraft) ---
-    {"a10c", ReceptacleKind::FlyingBoomUarrsi, {6.35, 0.0, -1.31}, 32.0, 0.62, 17.60,
+    // --- Flying Boom UARRSI Receptacle (12 aircraft, exact .glb triangle-raycasted top skin) ---
+    {"a10c", ReceptacleKind::FlyingBoomUarrsi, {6.35, 0.0, -0.843}, 32.0, 0.62, 17.60,
      "A-10C Thunderbolt II: forward nose dorsal centerline UARRSI receptacle ahead of windscreen"},
-    {"b52h", ReceptacleKind::FlyingBoomUarrsi, {11.50, 0.0, -1.72}, 55.0, 1.35, 56.40,
+    {"b52h", ReceptacleKind::FlyingBoomUarrsi, {11.50, 0.0, -1.634}, 55.0, 1.35, 56.40,
      "B-52H Stratofortress: dorsal forward fuselage centerline UARRSI receptacle aft of flight deck"},
-    {"c17a", ReceptacleKind::FlyingBoomUarrsi, {13.50, 0.0, -2.62}, 55.0, 2.20, 51.80,
+    {"c17a", ReceptacleKind::FlyingBoomUarrsi, {13.50, 0.0, -2.599}, 55.0, 2.20, 51.80,
      "C-17A Globemaster III: dorsal forward fuselage centerline UARRSI receptacle aft of flight deck"},
-    {"e3g", ReceptacleKind::FlyingBoomUarrsi, {13.50, 0.0, -1.72}, 50.0, 1.75, 44.44,
+    {"e3g", ReceptacleKind::FlyingBoomUarrsi, {13.50, 0.0, -1.703}, 50.0, 1.75, 44.44,
      "E-3G Sentry: dorsal forward fuselage centerline UARRSI receptacle aft of flight deck"},
-    {"e7a", ReceptacleKind::FlyingBoomUarrsi, {9.00, 0.0, -1.80}, 50.0, 1.70, 34.56,
+    {"e7a", ReceptacleKind::FlyingBoomUarrsi, {9.00, 0.0, -1.761}, 50.0, 1.70, 34.56,
      "E-7A Wedgetail: dorsal forward fuselage centerline UARRSI receptacle forward of MESA array"},
-    {"ec130h", ReceptacleKind::FlyingBoomUarrsi, {7.00, 0.0, -1.24}, 42.0, 1.85, 40.42,
+    {"ec130h", ReceptacleKind::FlyingBoomUarrsi, {7.00, 0.0, -1.220}, 42.0, 1.85, 40.42,
      "EC-130H Compass Call: dorsal forward fuselage centerline UARRSI receptacle above flight deck"},
-    {"f15c", ReceptacleKind::FlyingBoomUarrsi, {1.85, -1.12, -0.68}, 45.0, 0.72, 13.05,
+    {"f15c", ReceptacleKind::FlyingBoomUarrsi, {1.85, -1.12, -0.601}, 45.0, 0.72, 13.05,
      "F-15C Eagle: port (left) wing-root glove UARRSI receptacle"},
-    {"f16c", ReceptacleKind::FlyingBoomUarrsi, {-0.85, 0.0, -0.70}, 35.0, 0.58, 9.78,
+    {"f16c", ReceptacleKind::FlyingBoomUarrsi, {-0.85, 0.0, -0.658}, 35.0, 0.58, 9.78,
      "F-16C Fighting Falcon: dorsal spine centerline UARRSI receptacle aft of canopy"},
-    {"f22a", ReceptacleKind::FlyingBoomUarrsi, {-1.10, 0.0, -0.98}, 45.0, 0.72, 13.57,
+    {"f22a", ReceptacleKind::FlyingBoomUarrsi, {-1.10, 0.0, -0.982}, 45.0, 0.72, 13.57,
      "F-22A Raptor: dorsal spine centerline UARRSI receptacle behind flush doors"},
-    {"f35a", ReceptacleKind::FlyingBoomUarrsi, {-0.95, 0.0, -1.10}, 42.0, 0.68, 10.70,
+    {"f35a", ReceptacleKind::FlyingBoomUarrsi, {-0.95, 0.0, -1.093}, 42.0, 0.68, 10.70,
      "F-35A Lightning II (CTOL): dorsal spine centerline UARRSI receptacle ONLY (no probe)"},
-    {"kc46a", ReceptacleKind::FlyingBoomUarrsi, {16.50, 0.0, -3.20}, 55.0, 2.15, 47.58,
+    {"kc46a", ReceptacleKind::FlyingBoomUarrsi, {16.50, 0.0, -3.208}, 55.0, 2.15, 47.58,
      "KC-46A Pegasus: flush forward dorsal centerline UARRSI receiver receptacle"},
-    {"rc135w", ReceptacleKind::FlyingBoomUarrsi, {12.50, 0.0, -2.44}, 50.0, 1.75, 39.90,
+    {"rc135w", ReceptacleKind::FlyingBoomUarrsi, {12.50, 0.0, -2.427}, 50.0, 1.75, 39.90,
      "RC-135W Rivet Joint: dorsal forward fuselage centerline UARRSI receptacle above flight deck"},
 
     // --- Probe-and-Drogue (9 aircraft, GLB-verified extended probe tips with >= +0.14 m MA-2 basket clearance) ---
@@ -663,6 +664,10 @@ private:
         boomElRateRadS_ = 0.0;
         boomExtM_ = 0.0;
         boomExtRateMs_ = 0.0;
+        boomAzInt_ = 0.0;
+        boomElInt_ = 0.0;
+        boomExtInt_ = 0.0;
+        lastTrackId_ = 0;
         ruddervatorElevRad_ = 0.0;
         ruddervatorRudRad_ = 0.0;
         pdlUpDown_ = 0;
@@ -761,18 +766,24 @@ private:
     }
 
     /// 2nd-order aerodynamic flying boom ruddervator flight dynamics + 1st-order hydraulic telescoping tube.
-    /// Replaces instantaneous kinematic snapping with real dynamic-pressure-scaled V-ruddervator authority,
-    /// aerodynamic damping, gust buffeting, and articulated control surface deflections.
+    /// Includes smooth target rate feedforward & bounded gust-trim integration (strictly within real +-22 deg
+    /// V-ruddervator deflection, 0.08 s flap lag, 12 deg/s slew cap & 1.2 m/s telescoping hydraulic rate cap)
+    /// so the physical nozzle flies continuously all the way into the 6.5 cm UARRSI socket bore with ZERO snap!
     void stepBoomRuddervator(double now, double dt, double cmdAz, double cmdEl, double cmdExt,
-                             double tankerAltM, double tankerTas, double turb01, bool coupled) noexcept {
+                             double tankerAltM, double tankerTas, double turb01, bool coupled,
+                             double cmdAzRate = 0.0, double cmdElRate = 0.0, double cmdExtRate = 0.0,
+                             bool fineAlign = false) noexcept {
         if (!(dt > 0.0)) return;
         const double rho = 1.225 * geom::densityRatio(std::max(tankerAltM, 0.0));
         const double qInf = 0.5 * rho * tankerTas * tankerTas;
         const double qScale = std::clamp(qInf / 11500.0, 0.35, 1.85);
-        const double wn = (coupled ? 4.4 : 3.7) * std::sqrt(qScale);
-        const double zeta = coupled ? 0.84 : 0.80;
+        const double wn = (coupled ? 4.8 : (fineAlign ? 5.2 : 3.8)) * std::sqrt(qScale);
+        const double zeta = (coupled || fineAlign) ? 0.72 : 0.78;
         const double maxSlew = coupled ? (1.35 * kBoomMaxSlewRadS) : kBoomMaxSlewRadS;
         const double maxExtRate = coupled ? (1.45 * kBoomMaxExtRateMs) : kBoomMaxExtRateMs;
+        const double ffAz = std::clamp(cmdAzRate, -maxSlew * 0.85, maxSlew * 0.85);
+        const double ffEl = std::clamp(cmdElRate, -maxSlew * 0.85, maxSlew * 0.85);
+        const double ffExt = std::clamp(cmdExtRate, -maxExtRate * 0.85, maxExtRate * 0.85);
 
         // Multi-frequency aerodynamic wake buffeting torque on outer boom barrel (scaled by turbulence)
         const double gustAmp = (0.012 + 0.095 * turb01) * qScale;
@@ -781,20 +792,40 @@ private:
 
         const int nSub = std::max(2, static_cast<int>(std::ceil(dt / 0.005)));
         const double h = dt / static_cast<double>(nSub);
+        constexpr double kDefl = 2.4;
         for (int s = 0; s < nSub; ++s) {
             const double azErr = cmdAz - boomAzRad_;
             const double elErr = cmdEl - boomElRad_;
-            // Boomer commands V-ruddervator surfaces (deflection proportional to PD demand, clamped +-22 deg)
-            const double rudDes = std::clamp(2.4 * azErr - 0.52 * boomAzRateRadS_, -kBoomMaxRuddervatorRad, kBoomMaxRuddervatorRad);
-            const double elevDes = std::clamp(2.4 * elErr - 0.52 * boomElRateRadS_, -kBoomMaxRuddervatorRad, kBoomMaxRuddervatorRad);
+            const double extErr = std::clamp(cmdExt, 0.0, boomMaxExtM_) - boomExtM_;
+            if (fineAlign && std::fabs(azErr) < 0.08 && std::fabs(elErr) < 0.08) {
+                boomAzInt_ = std::clamp(boomAzInt_ + azErr * h * 1.8, -0.045, 0.045);
+                boomElInt_ = std::clamp(boomElInt_ + elErr * h * 1.8, -0.045, 0.045);
+                boomExtInt_ = std::clamp(boomExtInt_ + extErr * h * 1.6, -0.35, 0.35);
+            } else {
+                const double decay = std::max(0.0, 1.0 - 2.5 * h);
+                boomAzInt_ *= decay;
+                boomElInt_ *= decay;
+                boomExtInt_ *= decay;
+            }
+
+            // Boomer commands V-ruddervator surfaces with rate feedforward & gust-trim (clamped +-22 deg)
+            const double invWn = 1.0 / std::max(wn, 1.0);
+            const double rudDes = std::clamp(
+                kDefl * (azErr + boomAzInt_) + (kDefl * 0.36 * invWn) * (ffAz - boomAzRateRadS_) +
+                    (kDefl * 2.0 * zeta * invWn) * ffAz,
+                -kBoomMaxRuddervatorRad, kBoomMaxRuddervatorRad);
+            const double elevDes = std::clamp(
+                kDefl * (elErr + boomElInt_) + (kDefl * 0.36 * invWn) * (ffEl - boomElRateRadS_) +
+                    (kDefl * 2.0 * zeta * invWn) * ffEl,
+                -kBoomMaxRuddervatorRad, kBoomMaxRuddervatorRad);
             // 1st-order ruddervator actuator lag (tau = 0.08 s)
             const double actAlpha = std::min(1.0, h / 0.08);
             ruddervatorRudRad_ += actAlpha * (rudDes - ruddervatorRudRad_);
             ruddervatorElevRad_ += actAlpha * (elevDes - ruddervatorElevRad_);
 
             // Aerodynamic moment from ruddervator deflection + pitch/yaw aero damping + gust buffeting
-            const double azAcc = (wn * wn / 2.4) * ruddervatorRudRad_ - 2.0 * zeta * wn * boomAzRateRadS_ + gustAz;
-            const double elAcc = (wn * wn / 2.4) * ruddervatorElevRad_ - 2.0 * zeta * wn * boomElRateRadS_ + gustEl;
+            const double azAcc = (wn * wn / kDefl) * ruddervatorRudRad_ - 2.0 * zeta * wn * boomAzRateRadS_ + gustAz;
+            const double elAcc = (wn * wn / kDefl) * ruddervatorElevRad_ - 2.0 * zeta * wn * boomElRateRadS_ + gustEl;
 
             boomAzRateRadS_ = std::clamp(boomAzRateRadS_ + azAcc * h, -maxSlew, maxSlew);
             boomElRateRadS_ = std::clamp(boomElRateRadS_ + elAcc * h, -maxSlew, maxSlew);
@@ -808,10 +839,9 @@ private:
             if (boomElRad_ < elMin) { boomElRad_ = elMin; boomElRateRadS_ = std::max(0.0, boomElRateRadS_); }
             if (boomElRad_ > elMax) { boomElRad_ = elMax; boomElRateRadS_ = std::min(0.0, boomElRateRadS_); }
 
-            // 1st-order hydraulic telescoping inner-tube servo
-            const double extErr = std::clamp(cmdExt, 0.0, boomMaxExtM_) - boomExtM_;
-            const double extRateCmd = std::clamp(extErr / 0.16, -maxExtRate, maxExtRate);
-            boomExtRateMs_ += std::min(1.0, h / 0.09) * (extRateCmd - boomExtRateMs_);
+            // 1st-order hydraulic telescoping inner-tube servo with velocity feedforward
+            const double extRateCmd = std::clamp(ffExt + (extErr + boomExtInt_) / (fineAlign ? 0.14 : 0.18), -maxExtRate, maxExtRate);
+            boomExtRateMs_ += std::min(1.0, h / 0.085) * (extRateCmd - boomExtRateMs_);
             boomExtM_ = std::clamp(boomExtM_ + boomExtRateMs_ * h, 0.0, boomMaxExtM_);
         }
     }
@@ -824,6 +854,7 @@ private:
 
     void disconnect() noexcept {
         connectedReceiver_ = 0;
+        lastTrackId_ = 0;
         demand_ = {};
         actualRateKgS_ = 0.0;
         hoseSlackM_ = 0.0;
@@ -849,7 +880,8 @@ private:
                                    const double bowVelAftBodyMs[3],
                                    bool coupledContact,
                                    double* outReceiverForceTankerBody,
-                                   double* outTankerDragBody) noexcept {
+                                   double* outTankerDragBody,
+                                   const double* approachProbeVelBody = nullptr) noexcept {
         const double Lnom = std::max(activeHoseLenM_, 1.0);
         const HoseDrogueSolution cat = solveHoseCatenary(Lnom, tankerAltM, tankerTas);
         double eqTip[3]{};
@@ -1024,15 +1056,57 @@ private:
                 }
             }
 
-            // 4. Mechanical probe-in-MA-2 ball-socket lock when coupled:
-            //    Node 10 (MA-2 coupler) is physically locked onto the steel probe nozzle (0.00 m air gap!),
-            //    while interior hose nodes 1..9 evolve freely (real slack loops, Mode 1 sag, Mode 2 S-waves)
-            //    and the exact Lagrange reaction force fNode[10] (segment 9 tension + bending + basket drag + gravity)
-            //    is transferred 1:1 via Newton's 3rd law into the receiver nose probe!
+            // 4. Physical Probe-to-Basket Coupling & Conical Funnel Wall Contact:
+            //    - Coupled Contact: Node 10 (MA-2 coupler) is mechanically locked onto the steel probe nozzle
+            //      (0.00 m air gap) and transfers the exact Lagrange reaction force via Newton's 3rd law.
+            //    - Free-Trail Approach inside the 32-in MA-2 conical funnel (0.82 m cone, rRim = 0.40 m -> rThroat = 0.085 m):
+            //      when an advancing steel probe enters the open aft cone wall, unilateral radial normal contact force
+            //      smoothly glides the light 18 kg basket over the probe shaft down to the 8.5 cm throat coupler —
+            //      ZERO instantaneous 40 cm teleport snap!
             if (coupledContact && probeRelPivot != nullptr) {
                 fRecSum[0] += fNode[kHoseSegments][0];
                 fRecSum[1] += fNode[kHoseSegments][1];
                 fRecSum[2] += fNode[kHoseSegments][2];
+            } else if (!coupledContact && probeRelPivot != nullptr) {
+                const double tauRel = tSub - now; // linear interpolation of probe motion across [now - hStep, now]
+                const double vpx = approachProbeVelBody ? approachProbeVelBody[0] : 0.0;
+                const double vpy = approachProbeVelBody ? approachProbeVelBody[1] : 0.0;
+                const double vpz = approachProbeVelBody ? approachProbeVelBody[2] : 0.0;
+                const double px = probeRelPivot[0] + vpx * tauRel;
+                const double py = probeRelPivot[1] + vpy * tauRel;
+                const double pz = probeRelPivot[2] + vpz * tauRel;
+
+                const double sAft = nodePos_[kHoseSegments][0] - px; // +0.82 m at open aft rim, 0.0 m at coupler throat
+                const double dy = py - nodePos_[kHoseSegments][1];
+                const double dz = pz - nodePos_[kHoseSegments][2];
+                const double rTrans = std::hypot(dy, dz);
+                if (sAft >= -0.08 && sAft <= 0.84 && rTrans <= kDrogueFunnelMouthRadiusM + 0.005) {
+                    // Exact physical tapered inner wall of the 32-in MA-2 cone (0.38 m aft mouth -> 0.04 m throat bore):
+                    // as the rigid 16-ton fighter's steel probe advances forward through the cone, contact against
+                    // the sloped inner wall physically cams the light 18 kg basket radially onto the probe axis!
+                    const double sFrac = std::clamp(sAft / 0.82, 0.0, 1.0);
+                    const double rWall = 0.040 + (kDrogueFunnelMouthRadiusM - 0.060) * sFrac;
+                    if (rTrans > rWall && rTrans > 1e-4) {
+                        const double uy = dy / rTrans;
+                        const double uz = dz / rTrans;
+                        const double pen = rTrans - rWall;
+                        const double vRad = (nodeVel_[kHoseSegments][1] - vpy) * uy +
+                                            (nodeVel_[kHoseSegments][2] - vpz) * uz;
+                        const double fWall = std::clamp(9500.0 * pen - 520.0 * vRad, 0.0, 4200.0);
+                        fNode[kHoseSegments][1] += fWall * uy;
+                        fNode[kHoseSegments][2] += fWall * uz;
+                    }
+                    // Solid aluminum MA-2 throat coupler bulkhead prevents the advancing steel probe from
+                    // tunneling through the coupler between outer 10 Hz steps before latches click shut!
+                    if (sAft < 0.025 && rTrans < 0.13) {
+                        const double penX = 0.025 - sAft;
+                        const double vRelX = nodeVel_[kHoseSegments][0] - vpx;
+                        const double fAxial = std::clamp(9000.0 * penX - 480.0 * vRelX, 0.0, 3800.0);
+                        fNode[kHoseSegments][0] += fAxial;
+                        fNode[kHoseSegments][1] -= 220.0 * (nodeVel_[kHoseSegments][1] - vpy);
+                        fNode[kHoseSegments][2] -= 220.0 * (nodeVel_[kHoseSegments][2] - vpz);
+                    }
+                }
             }
 
             // 5. Symplectic Euler integration + physical braided-hose inextensibility projection
@@ -1584,6 +1658,7 @@ private:
         }
 
         if (!trackSt || !trackHw) {
+            lastTrackId_ = 0;
             const double targetExt = std::min(kBoomTrailExtM, boomMaxExtM_);
             stepBoomRuddervator(now, dt, 0.0, kBoomTrailElRad, targetExt, tankerAltM, tankerTas, turb01, false);
             syncTipFromActuators();
@@ -1613,7 +1688,19 @@ private:
                                   ? std::clamp(trackEval.boomLengthM - boomStowedLenM_, 0.0, boomMaxExtM_)
                                   : std::min(kBoomTrailExtM, boomMaxExtM_);
 
-        stepBoomRuddervator(now, dt, cmdAz, cmdEl, cmdExt, tankerAltM, tankerTas, turb01, false);
+        double cmdAzRate = 0.0, cmdElRate = 0.0, cmdExtRate = 0.0;
+        if (lastTrackId_ == trackId && dt > 1e-4) {
+            cmdAzRate = std::clamp((cmdAz - lastTrackAzRad_) / dt, -kBoomMaxSlewRadS, kBoomMaxSlewRadS);
+            cmdElRate = std::clamp((cmdEl - lastTrackElRad_) / dt, -kBoomMaxSlewRadS, kBoomMaxSlewRadS);
+            cmdExtRate = std::clamp((cmdExt - lastTrackExtM_) / dt, -kBoomMaxExtRateMs, kBoomMaxExtRateMs);
+        }
+        lastTrackId_ = trackId;
+        lastTrackAzRad_ = cmdAz;
+        lastTrackElRad_ = cmdEl;
+        lastTrackExtM_ = cmdExt;
+
+        stepBoomRuddervator(now, dt, cmdAz, cmdEl, cmdExt, tankerAltM, tankerTas, turb01, false,
+                            cmdAzRate, cmdElRate, cmdExtRate, /*fineAlign=*/inExtendZone);
         syncTipFromActuators();
         updatePdlBands();
         publishTankerAeroDragOnly(&own, own, boomDragBody);
@@ -1655,7 +1742,8 @@ private:
             return;
         }
 
-        // Physical nozzle arrived within 0.28 m and <= 0.80 m/s closure of open UARRSI receptacle: LATCH & SEAT!
+        // Physical nozzle smoothly flew inside the 6.5 cm UARRSI socket bore at safe closure speed:
+        // toggle latches click shut cleanly (<= 6.5 cm continuous slipway seating — ZERO teleport snap!).
         boomAzRad_ = std::clamp(trackEval.boomAzRad, -env_.boomAzLimitRad, env_.boomAzLimitRad);
         boomElRad_ = std::clamp(trackEval.boomElRad, env_.boomElMinRad, env_.boomElMaxRad);
         boomExtM_ = std::clamp(trackEval.boomLengthM - boomStowedLenM_, 0.0, boomMaxExtM_);
@@ -1683,6 +1771,10 @@ private:
         boomElRateRadS_ = 0.0;
         boomExtM_ = 0.0;
         boomExtRateMs_ = 0.0;
+        boomAzInt_ = 0.0;
+        boomElInt_ = 0.0;
+        boomExtInt_ = 0.0;
+        lastTrackId_ = 0;
         ruddervatorElevRad_ = 0.0;
         ruddervatorRudRad_ = 0.0;
         pdlUpDown_ = 0;
@@ -1841,12 +1933,18 @@ private:
         // State == Ready: smoothly return active hose length to full operational trail length
         activeHoseLenM_ = moveToward(activeHoseLenM_, env_.drogueHoseLengthM, kHoseReelRateMs * dt);
 
-        // Evaluate 3-D Rankine half-body forebody bow-wave airmass perturbation velocity at LIVE basket position!
+        // Evaluate 3-D Rankine half-body forebody bow-wave airmass perturbation velocity at LIVE basket position,
+        // AND identify any compatible extended probe inside the 32-in MA-2 conical funnel volume so the 400 Hz
+        // multibody solver computes genuine physical funnel-wall self-centering contact (ZERO 40 cm snap!).
         const double curBasket[3] = {
             hoseInit_ ? nodePos_[kHoseSegments][0] : -env_.drogueHoseLengthM,
             hoseInit_ ? nodePos_[kHoseSegments][1] : 0.0,
             hoseInit_ ? nodePos_[kHoseSegments][2] : env_.drogueDropZBodyM};
         double bowVelBodyMs[3] = {0.0, 0.0, 0.0};
+        bool hasApproachProbe = false;
+        double approachProbeRel[3] = {0.0, 0.0, 0.0};
+        double approachProbeVel[3] = {0.0, 0.0, 0.0};
+        double bestApproachDist = 2.5;
         for (std::size_t i = 0; i < n; ++i) {
             const std::uint32_t id = ids[i];
             const sim::VehicleState* st = states[i];
@@ -1855,7 +1953,8 @@ private:
 
             const AircraftRefuelHardware* hw = nullptr;
             double recCg[3]{};
-            resolveReceiverHardware(st, hw, recCg);
+            VehicleRefuelBinding recBind{};
+            resolveReceiverHardware(st, hw, recCg, &recBind);
             const double noseRadM = hw ? hw->noseRadiusM : 0.65;
             const double noseOriginBody[3] = {
                 hw ? std::max(hw->portFromOriginBodyM[0] + 0.85, 4.5) : 5.5,
@@ -1868,26 +1967,50 @@ private:
             const double dy = curBasket[1] - noseRelPivot[1];
             const double dz = curBasket[2] - noseRelPivot[2];
             const double r = std::sqrt(dx * dx + dy * dy + dz * dz);
-            if (r > 9.5 || dx < -2.0) continue;
+            if (r <= 9.5 && dx >= -2.0) {
+                // Physical 3-D Rankine half-body forebody bow-wave + canopy upwash calibrated to NASA Dryden F/A-18
+                // flight tests (AIAA 2004-4939): ~0.18-0.32 m outboard and slight upward basket deflection!
+                const double rEff = std::max(r, std::max(noseRadM, 0.55));
+                const double vScale = 0.13 * tankerTas * std::pow(noseRadM / rEff, 2.20);
+                const double rTrans = std::hypot(dy, dz);
+                bowVelBodyMs[0] += std::clamp(0.35 * vScale * (dx / rEff), -8.0, 8.0);
+                if (rTrans > 0.08) {
+                    bowVelBodyMs[1] += std::clamp(vScale * (dy / rTrans), -10.0, 10.0);
+                    bowVelBodyMs[2] += std::clamp(0.75 * vScale * (dz / rTrans) - 0.25 * vScale, -10.0, 10.0);
+                } else {
+                    bowVelBodyMs[1] += std::clamp(0.28 * vScale, -8.0, 8.0);
+                    bowVelBodyMs[2] -= std::clamp(0.38 * vScale, -8.0, 8.0);
+                }
+            }
 
-            // Physical 3-D Rankine half-body forebody bow-wave + canopy upwash calibrated to NASA Dryden F/A-18
-            // flight tests (AIAA 2004-4939): ~0.18-0.32 m outboard and slight upward basket deflection!
-            const double rEff = std::max(r, std::max(noseRadM, 0.55));
-            const double vScale = 0.13 * tankerTas * std::pow(noseRadM / rEff, 2.20);
-            const double rTrans = std::hypot(dy, dz);
-            bowVelBodyMs[0] += std::clamp(0.35 * vScale * (dx / rEff), -8.0, 8.0);
-            if (rTrans > 0.08) {
-                bowVelBodyMs[1] += std::clamp(vScale * (dy / rTrans), -10.0, 10.0);
-                bowVelBodyMs[2] += std::clamp(0.75 * vScale * (dz / rTrans) - 0.25 * vScale, -10.0, 10.0);
-            } else {
-                bowVelBodyMs[1] += std::clamp(0.28 * vScale, -8.0, 8.0);
-                bowVelBodyMs[2] -= std::clamp(0.38 * vScale, -8.0, 8.0);
+            if (hw && hw->kind == ReceptacleKind::ProbeAndDrogue &&
+                !recBind.probeDamaged && recBind.probePosition01 >= 0.85) {
+                double probeRel[3]{};
+                computePivotAndPortDeltaBody(own, *st, pivotOriginBodyM_, tankerCgOriginM_,
+                                             hw->portFromOriginBodyM, recCg, probeRel);
+                const double pd[3] = {
+                    probeRel[0] - curBasket[0], probeRel[1] - curBasket[1], probeRel[2] - curBasket[2]};
+                const double pDist = geom::norm3(pd);
+                if (pDist < bestApproachDist) {
+                    bestApproachDist = pDist;
+                    hasApproachProbe = true;
+                    approachProbeRel[0] = probeRel[0];
+                    approachProbeRel[1] = probeRel[1];
+                    approachProbeRel[2] = probeRel[2];
+                    double vT[3]{}, vR[3]{};
+                    geom::velocityEcef(own, vT);
+                    geom::velocityEcef(*st, vR);
+                    const double dvEcef[3] = {vR[0] - vT[0], vR[1] - vT[1], vR[2] - vT[2]};
+                    geom::toBody(own, dvEcef, approachProbeVel);
+                }
             }
         }
 
         double tankerDragBody[3] = {0.0, 0.0, 0.0};
         stepFlexibleHoseMultibody(now, dt, own, tankerAltM, tankerTas, turb01,
-                                  nullptr, bowVelBodyMs, false, nullptr, tankerDragBody);
+                                  hasApproachProbe ? approachProbeRel : nullptr,
+                                  bowVelBodyMs, false, nullptr, tankerDragBody,
+                                  hasApproachProbe ? approachProbeVel : nullptr);
         publishTankerAeroDragOnly(&own, own, tankerDragBody);
 
         const double basketRel[3] = {
@@ -1939,12 +2062,13 @@ private:
                 continue;
             }
 
-            // Physical Basket Rim Strike check: extended probe crosses basket plane outside 0.45 m capture
-            // throat and impacts the 1.24 m outer metallic stabilization hoop (0.45 m < rTrans <= 0.82 m)!
+            // Physical Basket Rim Strike check: extended probe crosses the 0.82 m cone / aft stabilization hoop
+            // outside the 0.40 m funnel mouth (0.40 m < rTrans <= 0.51 m) -> slaps basket away & whips hose!
             const bool probeOut = !recBind.probeDamaged && (recBind.probePosition01 >= 0.85);
+            const double sAft = basketRel[0] - deltaBody[0];
             const double rTrans = std::hypot(dBasket[1], dBasket[2]);
-            if (probeOut && std::fabs(dBasket[0]) < 0.55 &&
-                rTrans > kDrogueCaptureRadiusM && rTrans <= kDrogueRimOuterRadiusM &&
+            if (probeOut && sAft >= -0.12 && sAft <= 0.92 &&
+                rTrans > kDrogueFunnelMouthRadiusM && rTrans <= kDrogueRimOuterRadiusM &&
                 (now - lastRimStrikeS_) > 0.65) {
                 double vT[3]{}, vR[3]{};
                 geom::velocityEcef(own, vT);
@@ -2054,8 +2178,8 @@ private:
             return;
         }
 
-        // Extended probe physically stabbed inside the factual 32-in MA-2 reception cone at safe closure speed:
-        // smoothly seat the coupler & aft hose nodes onto the probe nozzle (eliminating artificial segment-9 jump stretch!)
+        // Extended probe physically traveled down the 32-in MA-2 conical funnel and reached the 8.5 cm
+        // aluminum throat coupler bore at safe closure speed: toggle latches click shut cleanly (<= 8.5 cm, ZERO snap!).
         const double seatDelta[3] = {
             bestDeltaBody[0] - nodePos_[kHoseSegments][0],
             bestDeltaBody[1] - nodePos_[kHoseSegments][1],
@@ -2110,6 +2234,13 @@ private:
     double boomElRateRadS_ = 0.0;
     double boomExtM_ = 0.0;
     double boomExtRateMs_ = 0.0;
+    double boomAzInt_ = 0.0;
+    double boomElInt_ = 0.0;
+    double boomExtInt_ = 0.0;
+    std::uint32_t lastTrackId_ = 0;
+    double lastTrackAzRad_ = 0.0;
+    double lastTrackElRad_ = 0.0;
+    double lastTrackExtM_ = 0.0;
     double ruddervatorElevRad_ = 0.0;
     double ruddervatorRudRad_ = 0.0;
     int pdlUpDown_ = 0;

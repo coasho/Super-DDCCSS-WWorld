@@ -42,11 +42,11 @@ _G = 9.80665
 # Public airframe geometry: receiver's OWN probe tip or dorsal UARRSI receptacle in own body frame (m)
 # (what the pilot knows about their own aircraft; synchronized with AerialRefuel.cpp).
 _PORT_BODY_M: dict[str, tuple[str, tuple[float, float, float]]] = {
-    "f15c": ("boom", (1.85, -1.12, -0.68)),
-    "f16c": ("boom", (-0.85, 0.0, -0.70)),
-    "f22a": ("boom", (-1.10, 0.0, -0.98)),
-    "f35a": ("boom", (-0.95, 0.0, -1.10)),
-    "a10c": ("boom", (6.35, 0.0, -1.31)),
+    "f15c": ("boom", (1.85, -1.12, -0.601)),
+    "f16c": ("boom", (-0.85, 0.0, -0.658)),
+    "f22a": ("boom", (-1.10, 0.0, -0.982)),
+    "f35a": ("boom", (-0.95, 0.0, -1.093)),
+    "a10c": ("boom", (6.35, 0.0, -0.843)),
     "fa18c": ("drogue", (6.90, 1.13, -0.68)),
     "ea18g": ("drogue", (7.60, 0.95, -0.70)),
     "rafale": ("drogue", (6.00, 1.09, -0.72)),

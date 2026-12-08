@@ -100,27 +100,29 @@ std::string normalizeRefuelTypeKey(const std::string& rawType) {
     return key;
 }
 
-// Exact .glb-verified Flying-Boom dorsal/wing-root UARRSI receptacle coordinates (model-origin body frame).
-bool lookupBoomReceptacleBodyM(const std::string& rawType, vsg::dvec3& portOut) noexcept {
+// Exact .glb-raycasted Flying-Boom dorsal/wing-root UARRSI receptacle coordinates AND outward
+// body-frame surface normals (model-origin body frame: +x fwd, +y right, +z down).
+bool lookupBoomReceptacleBodyM(const std::string& rawType, vsg::dvec3& portOut, vsg::dvec3& normalOut) noexcept {
     const std::string key = normalizeRefuelTypeKey(rawType);
-    struct BoomPortSpec { const char* id; double x, y, z; };
+    struct BoomPortSpec { const char* id; double x, y, z, nx, ny, nz; };
     static constexpr BoomPortSpec kPorts[] = {
-        {"a10c",   6.35,  0.00, -1.31},
-        {"b52h",  11.50,  0.00, -1.72},
-        {"c17a",  13.50,  0.00, -2.62},
-        {"e3g",   13.50,  0.00, -1.72},
-        {"e7a",    9.00,  0.00, -1.80},
-        {"ec130h", 7.00,  0.00, -1.24},
-        {"f15c",   1.85, -1.12, -0.68},
-        {"f16c",  -0.85,  0.00, -0.70},
-        {"f22a",  -1.10,  0.00, -0.98},
-        {"f35a",  -0.95,  0.00, -1.10},
-        {"kc46a", 16.50,  0.00, -3.20},
-        {"rc135w",12.50,  0.00, -2.44},
+        {"a10c",   6.35,  0.00, -0.843,  0.659, -0.064, -0.750},
+        {"b52h",  11.50,  0.00, -1.634,  0.004,  0.018, -1.000},
+        {"c17a",  13.50,  0.00, -2.599,  0.028,  0.008, -1.000},
+        {"e3g",   13.50,  0.00, -1.703,  0.018, -0.069, -0.997},
+        {"e7a",    9.00,  0.00, -1.761,  0.052, -0.003, -0.999},
+        {"ec130h", 7.00,  0.00, -1.220,  0.000,  0.001, -1.000},
+        {"f15c",   1.85, -1.12, -0.601,  0.035, -0.245, -0.969},
+        {"f16c",  -0.85,  0.00, -0.658,  0.038, -0.040, -0.998},
+        {"f22a",  -1.10,  0.00, -0.982, -0.008, -0.025, -1.000},
+        {"f35a",  -0.95,  0.00, -1.093, -0.029, -0.018, -0.999},
+        {"kc46a", 16.50,  0.00, -3.208,  0.041,  0.036, -0.998},
+        {"rc135w",12.50,  0.00, -2.427,  0.002,  0.046, -0.999},
     };
     for (const auto& s : kPorts) {
         if (key == s.id) {
             portOut = vsg::dvec3(s.x, s.y, s.z);
+            normalOut = vsg::normalize(vsg::dvec3(s.nx, s.ny, s.nz));
             return true;
         }
     }
@@ -267,6 +269,25 @@ bool TacticalVolumes::build(vsg::ref_ptr<vsg::ImageInfo> sceneDepth,
     assembly->topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     auto raster = vsg::RasterizationState::create();
     raster->cullMode = VK_CULL_MODE_NONE;
+
+    // 1. Opaque hardware reverse-Z pass strictly for solid 3-D refueling hardware (Style 9):
+    //    real depth test & write (GREATER_OR_EQUAL) against live scene+aircraft depth buffer!
+    //    Eliminates backwards painter's-order Z inversion between basket/probe & nozzle/UARRSI.
+    auto refuelDepth = vsg::DepthStencilState::create();
+    refuelDepth->depthTestEnable = VK_TRUE;
+    refuelDepth->depthWriteEnable = VK_TRUE;
+    refuelDepth->depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+    auto refuelBlend = vsg::ColorBlendState::create();
+    refuelBlend->configureAttachments(false);
+    vsg::GraphicsPipelineStates refuelStates{vsg::VertexInputState::create(), assembly, raster,
+                                             vsg::MultisampleState::create(), refuelBlend, refuelDepth};
+    auto refuelSg = vsg::StateGroup::create();
+    refuelSg->add(vsg::BindGraphicsPipeline::create(vsg::GraphicsPipeline::create(pipeLayout, stages, refuelStates)));
+    refuelSg->add(vsg::BindDescriptorSet::create(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout, 0, descSet));
+    refuelDraw_ = vsg::Draw::create(0, 1, 0, 0);
+    refuelSg->addChild(refuelDraw_);
+
+    // 2. Translucent tactical overlay pass (Styles 0..8): soft fragment depth testing against sceneDepthTex.
     auto depth = vsg::DepthStencilState::create();
     depth->depthTestEnable = VK_FALSE; // Soft reverse-Z depth tested against sceneDepthTex in fragment shader
     depth->depthWriteEnable = VK_FALSE;
@@ -285,6 +306,7 @@ bool TacticalVolumes::build(vsg::ref_ptr<vsg::ImageInfo> sceneDepth,
     sg->addChild(draw_);
 
     transform_ = vsg::MatrixTransform::create();
+    transform_->addChild(refuelSg);
     transform_->addChild(sg);
 
     switch_->children.clear();
@@ -1665,18 +1687,20 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
 
             // 12-gore weathered matte international-orange & off-white factual 32-inch NATO MA-2 basket
             // (0.82 m diameter = 0.41 m rim radius, 0.82 m canopy length — guaranteed >= +0.13 m fuselage clearance
-            //  on F/A-18C/EA-18G/J-10A/J-20A/Rafale/Typhoon/Su-57 & 25% lower GPU vertex cost!)
+            //  on F/A-18C/EA-18G/J-10A/J-20A/Rafale/Typhoon/Su-57 & sleek flush webbing ribs!)
             constexpr int kBasketSegs = 12;
             const double basketLen = 0.82;
             const double rFront = 0.140;
             const double rRim = 0.41;
+            const double wallInset = 0.006; // 6 mm physical wall thickness prevents reverse-Z coplanar fighting!
             const vsg::dvec3 cFront = tip + basketAxis * 0.07;
             const vsg::dvec3 cBack = cFront + basketAxis * basketLen;
-            const vsg::vec4 orangeGore(0.420f, 0.078f, 0.022f, 0.99f);   // Weathered matte international orange
-            const vsg::vec4 whiteGore(0.480f, 0.460f, 0.415f, 0.99f);    // Weathered matte off-white canvas
-            const vsg::vec4 innerOrange(0.115f, 0.024f, 0.009f, 0.99f);  // Shaded dark interior cup (orange gore)
-            const vsg::vec4 innerCanvas(0.082f, 0.080f, 0.074f, 0.99f);  // Shaded dark interior cup (canvas gore)
-            const vsg::vec4 hoopCol(0.320f, 0.330f, 0.345f, 1.0f);       // Matte weathered webbing/alloy rim hoop
+            const vsg::vec4 orangeGore(0.420f, 0.078f, 0.022f, 1.0f);    // Weathered matte international orange
+            const vsg::vec4 whiteGore(0.480f, 0.460f, 0.415f, 1.0f);     // Weathered matte off-white canvas
+            const vsg::vec4 innerOrange(0.115f, 0.024f, 0.009f, 1.0f);   // Shaded dark interior cup (orange gore)
+            const vsg::vec4 innerCanvas(0.082f, 0.080f, 0.074f, 1.0f);   // Shaded dark interior cup (canvas gore)
+            const vsg::vec4 hoopCol(0.115f, 0.122f, 0.132f, 1.0f);       // Sleek anodized weathered rim hoop
+            const vsg::vec4 ribCol(0.045f, 0.050f, 0.058f, 1.0f);        // Flush dark-anodized canopy webbing struts
             const vsg::vec4 canopyParams(9.0f, 0.0f, 0.10f, static_cast<float>(basketLen));
             const double slope = (rFront - rRim) / basketLen;
             for (int si = 0; si < kBasketSegs; ++si) {
@@ -1692,24 +1716,28 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                 const vsg::dvec3 pF1 = cFront + d1 * rFront;
                 const vsg::dvec3 pB0 = cBack + d0 * rRim;
                 const vsg::dvec3 pB1 = cBack + d1 * rRim;
-                // Outer 16-gore weathered canopy
+                const vsg::dvec3 iF0 = cFront + d0 * (rFront - wallInset);
+                const vsg::dvec3 iF1 = cFront + d1 * (rFront - wallInset);
+                const vsg::dvec3 iB0 = cBack + d0 * (rRim - wallInset);
+                const vsg::dvec3 iB1 = cBack + d1 * (rRim - wallInset);
+                // Outer 12-gore weathered canopy
                 pushQuad(pF0, 0.0f, n0, -1.0f,
                          pF1, 0.0f, n1,  1.0f,
                          pB1, 1.0f, n1,  1.0f,
                          pB0, 1.0f, n0, -1.0f,
                          panelCol, canopyParams);
-                // Shaded dark interior funnel cone
-                pushQuad(pF1, 0.0f, -n1,  1.0f,
-                         pF0, 0.0f, -n0, -1.0f,
-                         pB0, 1.0f, -n0, -1.0f,
-                         pB1, 1.0f, -n1,  1.0f,
+                // Shaded dark interior funnel wall (6 mm radial thickness inset for crisp hardware reverse-Z!)
+                pushQuad(iF1, 0.0f, -n1,  1.0f,
+                         iF0, 0.0f, -n0, -1.0f,
+                         iB0, 1.0f, -n0, -1.0f,
+                         iB1, 1.0f, -n1,  1.0f,
                          innerCol, canopyParams);
-                // Aft stabilization webbing hoop
-                pushCylinder(pB0, pB1, 0.024, 0.024, 6, hoopCol,
+                // Sleek aft stabilization rim hoop
+                pushCylinder(pB0, pB1, 0.014, 0.014, 6, hoopCol,
                              vsg::vec4(9.0f, 0.0f, 0.24f, 0.25f), 0.95f, 1.0f);
-                // 16 thin metallic structural ribs anchoring coupler collar to aft stabilization hoop
-                pushCylinder(pF0, pB0, 0.012, 0.012, 4, brushedSteel,
-                             vsg::vec4(9.0f, 0.0f, 0.65f, static_cast<float>(basketLen)), 0.0f, 1.0f);
+                // Subtle flush dark-anodized webbing strut seated cleanly inside canopy seam
+                pushCylinder(iF0, iB0, 0.0055, 0.0055, 4, ribCol,
+                             vsg::vec4(9.0f, 0.0f, 0.25f, static_cast<float>(basketLen)), 0.0f, 1.0f);
             }
             continue;
         }
@@ -1876,12 +1904,16 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
         vsg::dvec3 tipBody;
         if (lookupProbeTipBodyM(vehicleTypes_[rs], tipBody)) {
             const double sideSign = (tipBody.y >= 0.0) ? 1.0 : -1.0;
-            const vsg::dvec3 bayBody(tipBody.x - 1.55, tipBody.y - sideSign * 0.62, tipBody.z + 0.34);
-            const vsg::dvec3 elbowFull(tipBody.x - 0.88, tipBody.y - sideSign * 0.04, tipBody.z + 0.03);
-            const vsg::dvec3 neckFull(tipBody.x - 0.22, tipBody.y, tipBody.z);
-            const vsg::dvec3 ringFull(tipBody.x - 0.15, tipBody.y, tipBody.z);
-            const vsg::dvec3 strutRootBody(tipBody.x - 1.22, tipBody.y - sideSign * 0.56, tipBody.z + 0.36);
-            const vsg::dvec3 strutTopFull(tipBody.x - 0.82, tipBody.y - sideSign * 0.08, tipBody.z + 0.06);
+            // Bay anchor buried deeply INSIDE the fuselage hull (verified inside all 9 probe .glb hulls;
+            // hardware reverse-Z clips the root seam cleanly right at the fuselage skin with zero bleed-through!).
+            // Elbow sits 1.18 m aft of probe tip (+29 cm cleanly behind the 0.89 m MA-2 basket aft rim!),
+            // with a straight coaxial 1.18 m forward lance extending down the basket centerline.
+            const vsg::dvec3 bayBody(tipBody.x - 1.95, tipBody.y - sideSign * 0.68, tipBody.z + 0.36);
+            const vsg::dvec3 elbowFull(tipBody.x - 1.18, tipBody.y, tipBody.z);
+            const vsg::dvec3 neckFull(tipBody.x - 0.20, tipBody.y, tipBody.z);
+            const vsg::dvec3 ringFull(tipBody.x - 0.14, tipBody.y, tipBody.z);
+            const vsg::dvec3 strutRootBody(tipBody.x - 1.62, tipBody.y - sideSign * 0.66, tipBody.z + 0.34);
+            const vsg::dvec3 strutTopFull(tipBody.x - 1.18, tipBody.y - sideSign * 0.04, tipBody.z + 0.03);
 
             const auto lerpBody = [&](const vsg::dvec3& dst) noexcept {
                 return bayBody + (dst - bayBody) * ext01;
@@ -1891,53 +1923,95 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
             const vsg::dvec3 pStrutRoot = recOrig + bodyToEcef(rSt, strutRootBody);
             const vsg::dvec3 pStrutTop = recOrig + bodyToEcef(rSt, strutRootBody + (strutTopFull - strutRootBody) * ext01);
 
-            pushCylinder(pBay, pBay + (pElbow - pBay) * 0.35, 0.090, 0.068, 8, bayDark,
-                         vsg::vec4(9.0f, 0.0f, 0.22f, 0.5f), 0.0f, 0.25f);
-            pushCylinder(pBay, pElbow, 0.052, 0.045, 8, probeDarkMetal, probeParams, 0.0f, 0.45f);
-            pushCylinder(pStrutRoot, pStrutTop, 0.022, 0.018, 6, darkGunmetalRec,
+            pushCylinder(pBay, pElbow, 0.044, 0.040, 8, probeDarkMetal, probeParams, 0.0f, 0.45f);
+            pushCylinder(pStrutRoot, pStrutTop, 0.018, 0.015, 6, darkGunmetalRec,
                          vsg::vec4(9.0f, 0.0f, 0.48f, 0.6f), 0.1f, 0.4f);
 
             if (damaged) {
                 // Sheared/bent probe mast after a high-speed basket rim strike: nozzle broken off!
-                const vsg::dvec3 bentTipBody = lerpBody(elbowFull) + vsg::dvec3(0.32, sideSign * 0.14, 0.08);
+                const vsg::dvec3 bentTipBody = lerpBody(elbowFull) + vsg::dvec3(0.36, sideSign * 0.14, 0.08);
                 const vsg::dvec3 pBent = recOrig + bodyToEcef(rSt, bentTipBody);
-                pushCylinder(pElbow, pBent, 0.044, 0.036, 8, darkGunmetalRec, probeParams, 0.45f, 0.78f);
+                pushCylinder(pElbow, pBent, 0.038, 0.032, 8, darkGunmetalRec, probeParams, 0.45f, 0.78f);
             } else {
                 const vsg::dvec3 pNeck = recOrig + bodyToEcef(rSt, lerpBody(neckFull));
                 const vsg::dvec3 pRing = recOrig + bodyToEcef(rSt, lerpBody(ringFull));
                 const vsg::dvec3 pTip = recOrig + bodyToEcef(rSt, lerpBody(tipBody));
-                pushCylinder(pElbow, pNeck, 0.045, 0.041, 8, probeDarkMetal, probeParams, 0.45f, 0.85f);
-                pushCylinder(pNeck, pRing, 0.043, 0.043, 8, probeIndex,
+                pushCylinder(pElbow, pNeck, 0.040, 0.036, 8, probeDarkMetal, probeParams, 0.45f, 0.85f);
+                pushCylinder(pNeck, pRing, 0.038, 0.038, 8, probeIndex,
                              vsg::vec4(9.0f, 0.0f, 0.14f, 0.08f), 0.85f, 0.92f);
-                pushCylinder(pRing, pTip, 0.041, 0.026, 8, brushedSteelRec,
+                pushCylinder(pRing, pTip, 0.036, 0.024, 8, brushedSteelRec,
                              vsg::vec4(9.0f, 0.0f, 0.74f, 0.18f), 0.92f, 1.0f);
             }
             continue;
         }
 
-        vsg::dvec3 portBody;
-        if (lookupBoomReceptacleBodyM(vehicleTypes_[rs], portBody)) {
+        vsg::dvec3 portBody, normalBody;
+        if (lookupBoomReceptacleBodyM(vehicleTypes_[rs], portBody, normalBody)) {
+            // Compact, sleek UARRSI slipway bezel aligned strictly tangent to the exact .glb-raycasted
+            // curved skin height & outward surface normal, with a flush skirt tucked -3.0 cm into the
+            // wing/fuselage hull (ZERO floating mushroom table, ZERO protruding stem!).
             const vsg::dvec3 pPort = recOrig + bodyToEcef(rSt, portBody);
             const vsg::dvec3 rFwd = vsg::normalize(bodyToEcef(rSt, vsg::dvec3(1.0, 0.0, 0.0)));
-            const vsg::dvec3 rRight = vsg::normalize(bodyToEcef(rSt, vsg::dvec3(0.0, 1.0, 0.0)));
-            const vsg::dvec3 rUp = vsg::normalize(bodyToEcef(rSt, vsg::dvec3(0.0, 0.0, -1.0)));
-            const vsg::dvec3 pLift = pPort + rUp * (0.012 + 0.014 * ext01);
-            const double openW = 0.10 + 0.14 * ext01;
-            // Recessed UARRSI slipway plate + white alignment index stripes + dark receptacle bore (scales with door open ext01!)
-            pushQuad(pLift - rFwd * 0.45 - rRight * openW, 0.0f, rUp, -1.0f,
-                     pLift - rFwd * 0.45 + rRight * openW, 0.0f, rUp,  1.0f,
-                     pLift + rFwd * 0.55 + rRight * (openW * 0.85), 1.0f, rUp,  1.0f,
-                     pLift + rFwd * 0.55 - rRight * (openW * 0.85), 1.0f, rUp, -1.0f,
-                     slipwayFrame, vsg::vec4(9.0f, 0.0f, 0.28f, 1.0f));
-            for (const double side : {-1.0, 1.0}) {
-                const vsg::dvec3 s0 = pLift + rUp * 0.008 - rFwd * 0.40 + rRight * (side * openW * 0.90);
-                const vsg::dvec3 s1 = pLift + rUp * 0.008 + rFwd * 0.48 + rRight * (side * openW * 0.72);
-                pushCylinder(s0, s1, 0.018, 0.018, 6, slipwayMark,
-                             vsg::vec4(9.0f, 0.0f, 0.14f, 0.9f), 0.0f, 1.0f);
+            const vsg::dvec3 surfN = vsg::normalize(bodyToEcef(rSt, normalBody));
+            vsg::dvec3 surfFwd = rFwd - surfN * vsg::dot(rFwd, surfN);
+            surfFwd = (vsg::length(surfFwd) > 1e-4) ? vsg::normalize(surfFwd) : rFwd;
+            const vsg::dvec3 surfRight = vsg::normalize(vsg::cross(surfFwd, surfN));
+
+            const double halfL = 0.27;
+            const double halfW = 0.065 + 0.060 * ext01; // 0.25 m max width when door open
+            const vsg::dvec3 pTop = pPort + surfN * 0.009;
+            const vsg::dvec3 pBot = pPort - surfN * 0.030;
+            const vsg::vec4 bezelParams(9.0f, 0.0f, 0.28f, 0.6f);
+
+            const vsg::dvec3 t0 = pTop - surfFwd * halfL - surfRight * halfW;
+            const vsg::dvec3 t1 = pTop - surfFwd * halfL + surfRight * halfW;
+            const vsg::dvec3 t2 = pTop + surfFwd * halfL + surfRight * (halfW * 0.88);
+            const vsg::dvec3 t3 = pTop + surfFwd * halfL - surfRight * (halfW * 0.88);
+            const vsg::dvec3 b0 = pBot - surfFwd * (halfL + 0.015) - surfRight * (halfW + 0.015);
+            const vsg::dvec3 b1 = pBot - surfFwd * (halfL + 0.015) + surfRight * (halfW + 0.015);
+            const vsg::dvec3 b2 = pBot + surfFwd * (halfL + 0.015) + surfRight * (halfW * 0.88 + 0.015);
+            const vsg::dvec3 b3 = pBot + surfFwd * (halfL + 0.015) - surfRight * (halfW * 0.88 + 0.015);
+
+            // Flush top slipway plate
+            pushQuad(t0, 0.0f, surfN, -1.0f, t1, 0.0f, surfN, 1.0f,
+                     t2, 1.0f, surfN,  1.0f, t3, 1.0f, surfN, -1.0f,
+                     slipwayFrame, bezelParams);
+            // Flush chamfered perimeter skirt tucked down into the wing/fuselage skin (zero air gap!)
+            const vsg::dvec3 tRing[4] = {t0, t1, t2, t3};
+            const vsg::dvec3 bRing[4] = {b0, b1, b2, b3};
+            const vsg::dvec3 sNorm[4] = {-surfFwd, surfRight, surfFwd, -surfRight};
+            for (int e = 0; e < 4; ++e) {
+                const int ne = (e + 1) & 3;
+                pushQuad(bRing[e], 0.0f, sNorm[e], -1.0f, bRing[ne], 1.0f, sNorm[e], 1.0f,
+                         tRing[ne], 1.0f, sNorm[e], 1.0f, tRing[e], 0.0f, sNorm[e], -1.0f,
+                         darkGunmetalRec, bezelParams);
             }
+            // Thin flush white guide stripes painted directly onto the slipway face (flat quads, not chunky pipes)
+            for (const double side : {-1.0, 1.0}) {
+                const double wA = side * (halfW * 0.80);
+                const double wB = side * (halfW * 0.68);
+                const double sw = 0.010;
+                const vsg::dvec3 mBase = pTop + surfN * 0.0025;
+                pushQuad(mBase - surfFwd * 0.23 + surfRight * (wA - sw), 0.0f, surfN, -1.0f,
+                         mBase - surfFwd * 0.23 + surfRight * (wA + sw), 0.0f, surfN,  1.0f,
+                         mBase + surfFwd * 0.23 + surfRight * (wB + sw), 1.0f, surfN,  1.0f,
+                         mBase + surfFwd * 0.23 + surfRight * (wB - sw), 1.0f, surfN, -1.0f,
+                         slipwayMark, vsg::vec4(9.0f, 0.0f, 0.14f, 0.5f));
+            }
+            // Flush dark-recessed UARRSI latch bore collar (only 12 mm tall rim flush on plate, zero stem below!)
             if (ext01 > 0.35) {
-                pushCylinder(pPort - rUp * 0.06, pPort + rUp * 0.035, 0.095 * ext01, 0.095 * ext01, 10, darkGunmetalRec,
-                             vsg::vec4(9.0f, 0.0f, 0.55f, 0.12f), 0.0f, 1.0f);
+                const double boreR = 0.082 * ext01;
+                pushCylinder(pTop, pTop + surfN * 0.012, boreR, boreR * 0.92, 12, darkGunmetalRec,
+                             vsg::vec4(9.0f, 0.0f, 0.55f, 0.10f), 0.0f, 1.0f);
+                const vsg::dvec3 boreCtr = pTop + surfN * 0.004;
+                for (int si = 0; si < 10; ++si) {
+                    const double a0 = 2.0 * kPi * static_cast<double>(si) / 10.0;
+                    const double a1 = 2.0 * kPi * static_cast<double>(si + 1) / 10.0;
+                    const vsg::dvec3 p0 = boreCtr + (surfFwd * std::cos(a0) + surfRight * std::sin(a0)) * (boreR * 0.84);
+                    const vsg::dvec3 p1 = boreCtr + (surfFwd * std::cos(a1) + surfRight * std::sin(a1)) * (boreR * 0.84);
+                    pushTri(boreCtr, 0.0f, surfN, 0.0f, p0, 1.0f, surfN, -1.0f, p1, 1.0f, surfN, 1.0f,
+                            bayDark, vsg::vec4(9.0f, 0.0f, 0.10f, 0.10f));
+                }
             }
         }
     }
@@ -1968,7 +2042,8 @@ void TacticalVolumes::update(std::uint32_t overlayMask,
     }
     if (!built_ || !frame || (overlayMask == 0u && !hasRefuelHardware)) {
         if (switch_) switch_->setAllChildren(false);
-        if (draw_) draw_->vertexCount = 0u;
+        if (refuelDraw_) { refuelDraw_->firstVertex = 0u; refuelDraw_->vertexCount = 0u; }
+        if (draw_) { draw_->firstVertex = 0u; draw_->vertexCount = 0u; }
         return;
     }
 
@@ -1978,10 +2053,12 @@ void TacticalVolumes::update(std::uint32_t overlayMask,
     camFwdEcef_ = hasCamFwd_ ? (camFwdEcef / fwdLen) : vsg::dvec3(0.0, 0.0, 0.0);
     cursor_ = 0u;
 
-    // Physical 3-D aerial refueling booms, drogues & extended receiver probes/UARRSI doors are always drawn
-    // directly from simulation state (both Realistic & Tacview modes, even when tactical overlays are OFF).
+    // 1. Opaque hardware reverse-Z pass: physical 3-D aerial refueling booms, drogues & extended
+    //    receiver probes/UARRSI doors always draw directly from simulation state (even when overlays are OFF).
     if (hasRefuelHardware) emitRefuels(*frame, states, alive, simTime, wallTime);
+    const std::uint32_t refuelVertexCount = cursor_;
 
+    // 2. Translucent tactical overlay pass (Styles 0..8).
     if (overlayMask != 0u && selectedSlot >= 0) {
         if (overlayMask & kMaskSwaths)  emitSwaths(*frame, selectedSlot);
         if (overlayMask & kMaskRadar)   emitRadars(*frame, states, alive, sides, selectedSlot);
@@ -1994,7 +2071,8 @@ void TacticalVolumes::update(std::uint32_t overlayMask,
     lastVertexCount_ = cursor_;
     if (cursor_ == 0u) {
         if (switch_) switch_->setAllChildren(false);
-        if (draw_) draw_->vertexCount = 0u;
+        if (refuelDraw_) { refuelDraw_->firstVertex = 0u; refuelDraw_->vertexCount = 0u; }
+        if (draw_) { draw_->firstVertex = 0u; draw_->vertexCount = 0u; }
         return;
     }
 
@@ -2043,7 +2121,14 @@ void TacticalVolumes::update(std::uint32_t overlayMask,
     frameUbo_->dirty();
     vertexStaging_->dirty();
 
-    if (draw_) draw_->vertexCount = cursor_;
+    if (refuelDraw_) {
+        refuelDraw_->firstVertex = 0u;
+        refuelDraw_->vertexCount = refuelVertexCount;
+    }
+    if (draw_) {
+        draw_->firstVertex = refuelVertexCount;
+        draw_->vertexCount = cursor_ - refuelVertexCount;
+    }
     if (switch_) switch_->setAllChildren(true);
 }
 

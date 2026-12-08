@@ -95,6 +95,56 @@ void main() {
     float rNorm = clamp(v_posR.w, 0.0, 1.0);
     float uCoord = v_normU.w;
 
+    // -------------------------------------------------------------------------
+    // Style 9: Solid 3-D Hardware (Aerial Refueling Boom, V-Ruddervators,
+    //   Flexible Hose, MA-2 Basket, Receiver Probe & Flush UARRSI Door).
+    //   Rendered in a dedicated opaque hardware reverse-Z pass (depthTest=ON,
+    //   depthWrite=ON, GREATER_OR_EQUAL, blend=OFF) directly against the live
+    //   scene+aircraft depth buffer: ZERO painter's-order Z inversion, ZERO
+    //   15 cm aircraft-occlusion fudge, and zero redundant depth texelFetches!
+    // -------------------------------------------------------------------------
+    if (style >= 8.5) {
+        vec3 baseCol = v_color.rgb;
+        vec3 viewDir = normalize(-v_posR.xyz);
+        vec3 nrm = normalize(v_normU.xyz + vec3(1e-7));
+        float facing = dot(nrm, viewDir);
+        vec3 surfN = (facing >= 0.0) ? nrm : -nrm;
+        vec3 upAxis = normalize(frame.upDir.xyz + vec3(0.0, 0.0, 1e-6));
+        vec3 keyDir = normalize(frame.keyLight.xyz + vec3(0.0, 0.0, 1e-6));
+
+        float daylight = clamp(frame.timeMeta.z, 0.18, 1.0);
+        float nDotL = max(dot(surfN, keyDir), 0.0);
+        float hemi = 0.5 + 0.5 * dot(surfN, upAxis);
+        vec3 skyAmb = mix(vec3(0.18, 0.21, 0.26), vec3(0.42, 0.50, 0.62), hemi);
+        vec3 halfVec = normalize(keyDir + viewDir);
+        float specPow = mix(14.0, 56.0, clamp(aux2, 0.0, 1.0));
+        float spec = pow(max(dot(surfN, halfVec), 0.0), specPow) * mix(0.18, 0.85, clamp(aux2, 0.0, 1.0));
+        float rim = pow(clamp(1.0 - abs(dot(surfN, viewDir)), 0.0, 1.0), 2.5);
+
+        if (aux1 > 0.5 && aux1 < 1.5) {
+            float pulse = 1.0;
+            if (aux2 > 0.1) {
+                float wave = 0.5 + 0.5 * sin(frame.timeMeta.y * aux2 * 6.2831853);
+                pulse = (aux2 > 3.0) ? mix(0.22, 1.35, step(0.42, wave)) : mix(0.74, 1.18, wave);
+            }
+            vec3 hotCore = mix(baseCol, vec3(1.0, 0.99, 0.95), 0.36 + 0.28 * abs(dot(surfN, viewDir)));
+            vec3 col = clamp(hotCore * pulse + baseCol * rim * 0.45, 0.0, 1.5);
+            outColor = vec4(col, 1.0);
+            return;
+        }
+
+        vec3 lit = baseCol * (skyAmb * (0.48 + 0.32 * daylight) + vec3(0.95, 0.93, 0.88) * nDotL * (0.68 + 0.35 * daylight))
+                 + vec3(0.95, 0.97, 1.0) * spec * (0.45 + 0.55 * daylight)
+                 + baseCol * rim * 0.14;
+        if (aux1 >= 1.5) {
+            float flowSpeed = max(aux2, 0.6);
+            float flowWave = pow(0.5 + 0.5 * sin((rNorm * 8.0 - frame.timeMeta.y * flowSpeed * 2.2) * 6.2831853), 5.0);
+            lit = mix(lit, vec3(0.16, 1.00, 0.54) * 1.15, flowWave * 0.62);
+        }
+        outColor = vec4(lit, 1.0);
+        return;
+    }
+
     float screenH = max(1.0 / max(frame.projDepth.w, 1e-6), 720.0);
     float dpiScale = clamp(screenH / 1440.0, 0.90, 2.00);
 
@@ -644,51 +694,6 @@ void main() {
         return;
     }
 
-    // -------------------------------------------------------------------------
-    // Style 9: Solid 3-D Metallic & Emissive Hardware (Aerial Refueling Boom,
-    //   V-Ruddervators, Status Director Nozzle, Catenary Hose & Drogue Basket)
-    //   aux1 = 0: metallic/matte aircraft surface (aux2 = gloss/metallic 0..1)
-    //   aux1 = 1: glowing emissive status light / beacon (aux2 = strobe Hz)
-    //   aux1 = 2: metallic tube with live emerald fuel-flow pulse (aux2 = flow speed)
-    // -------------------------------------------------------------------------
-    vec3 surfN = (facing >= 0.0) ? nrm : -nrm;
-    float daylight = clamp(frame.timeMeta.z, 0.18, 1.0);
-    float nDotL = max(dot(surfN, keyDir), 0.0);
-    float hemi = 0.5 + 0.5 * dot(surfN, upAxis);
-    vec3 skyAmb = mix(vec3(0.18, 0.21, 0.26), vec3(0.42, 0.50, 0.62), hemi);
-    vec3 halfVec = normalize(keyDir + viewDir);
-    float specPow = mix(14.0, 56.0, clamp(aux2, 0.0, 1.0));
-    float spec = pow(max(dot(surfN, halfVec), 0.0), specPow) * mix(0.18, 0.85, clamp(aux2, 0.0, 1.0));
-    float rim = pow(clamp(1.0 - abs(dot(surfN, viewDir)), 0.0, 1.0), 2.5);
-
-    if (aux1 > 0.5 && aux1 < 1.5) {
-        // Emissive status director light / nozzle ring / breakaway beacon
-        float pulse = 1.0;
-        if (aux2 > 0.1) {
-            float wave = 0.5 + 0.5 * sin(frame.timeMeta.y * aux2 * 6.2831853);
-            pulse = (aux2 > 3.0) ? mix(0.22, 1.35, step(0.42, wave)) : mix(0.74, 1.18, wave);
-        }
-        vec3 hotCore = mix(baseCol, vec3(1.0, 0.99, 0.95), 0.36 + 0.28 * abs(dot(surfN, viewDir)));
-        vec3 col = clamp(hotCore * pulse + baseCol * rim * 0.45, 0.0, 1.5);
-        float alpha = clamp(baseAlpha * softClip, 0.0, 0.99);
-        if (alpha < 0.004) discard;
-        outColor = vec4(col, alpha);
-        return;
-    }
-
-    vec3 lit = baseCol * (skyAmb * (0.48 + 0.32 * daylight) + vec3(0.95, 0.93, 0.88) * nDotL * (0.68 + 0.35 * daylight))
-             + vec3(0.95, 0.97, 1.0) * spec * (0.45 + 0.55 * daylight)
-             + baseCol * rim * 0.14;
-
-    if (aux1 >= 1.5) {
-        // Active fuel-transfer emerald flow highlight streaming down the telescoping boom / hose
-        float flowSpeed = max(aux2, 0.6);
-        float flowWave = pow(0.5 + 0.5 * sin((rNorm * 8.0 - frame.timeMeta.y * flowSpeed * 2.2) * 6.2831853), 5.0);
-        vec3 fuelGlow = vec3(0.16, 1.00, 0.54);
-        lit = mix(lit, fuelGlow * 1.15, flowWave * 0.62);
-    }
-
-    float alpha = clamp(baseAlpha * softClip, 0.0, 0.99);
-    if (alpha < 0.004) discard;
-    outColor = vec4(lit, alpha);
+    // Fallback unreachable (all styles 0..8 and >= 8.5 handled above).
+    discard;
 }
