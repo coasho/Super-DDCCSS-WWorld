@@ -2574,6 +2574,27 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
     frame.boresight={own.rotationBodyToEcef[0],own.rotationBodyToEcef[3],own.rotationBodyToEcef[6]};
     frame.up={std::cos(own.latitudeRad)*std::cos(own.longitudeRad),
               std::cos(own.latitudeRad)*std::sin(own.longitudeRad),std::sin(own.latitudeRad)};
+    // Legal pylon-umbilical gimbal slaving from launcher's own radar/link designation
+    // (never ground truth). Actual detection still requires physical IR receiver lock.
+    {
+        const double minCueCos=std::cos(config.launchFovRad);
+        auto tryCueDesignation=[&](const Designation* d) -> bool {
+            if(!d||d->owner!=launcher.info.id||!d->valid||d->retiredV1)return false;
+            const auto rel=delta(point(d->estimate.positionEcef),frame.position);
+            const double rng=length(rel);
+            if(!(rng>1.0))return false;
+            const auto ray=ms::components::measured::unit(rel);
+            if(dot(ray,frame.boresight)<minCueCos)return false;
+            frame.onRailCueDirection=ray;
+            return true;
+        };
+        const std::uint32_t strikeTarget=launcher.ms.strikeTargetForStore(store);
+        if(!tryCueDesignation(strikeTarget?designation(strikeTarget):nullptr)) {
+            for(auto it=designations_.rbegin();it!=designations_.rend();++it) {
+                if(tryCueDesignation(&*it))break;
+            }
+        }
+    }
     ms::components::ThermalSceneFrameV1 thermalScene;
     ms::components::ThermalSceneFrameV1 secondThermalScene;
     if(physicalThermal) {

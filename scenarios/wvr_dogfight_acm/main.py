@@ -28,25 +28,25 @@ def setup(sim):
     v1 = sim.add_aircraft(
         "blue-viper-1", "jsbsim:f16c", side="blue",
         latitude_deg=37.603, longitude_deg=-122.578, altitude_msl_m=alt_base,
-        heading_deg=90.0, airspeed_ms=232.0, loadout="air superiority",
+        heading_deg=90.0, airspeed_ms=238.0, loadout="air superiority",
         fuel_fraction=0.58, behavior="none",
     )
     h2 = sim.add_aircraft(
         "blue-hornet-2", "jsbsim:fa18c", side="blue",
         latitude_deg=37.593, longitude_deg=-122.583, altitude_msl_m=alt_base + 220.0,
-        heading_deg=90.0, airspeed_ms=228.0, loadout="air-to-air", stores={1: "aim-9x", 9: "aim-9x"},
+        heading_deg=90.0, airspeed_ms=234.0, loadout="air-to-air", stores={1: "aim-9x", 9: "aim-9x"},
         fuel_fraction=0.58, behavior="none",
     )
     m1 = sim.add_aircraft(
         "red-fulcrum-1", "jsbsim:mig29a", side="red",
         latitude_deg=37.601, longitude_deg=-122.522, altitude_msl_m=alt_base + 50.0,
-        heading_deg=270.0, airspeed_ms=232.0, loadout="air-to-air",
+        heading_deg=270.0, airspeed_ms=238.0, loadout="air-to-air",
         fuel_fraction=0.58, behavior="none",
     )
     s2 = sim.add_aircraft(
         "red-flanker-2", "jsbsim:su27s", side="red",
         latitude_deg=37.591, longitude_deg=-122.517, altitude_msl_m=alt_base + 250.0,
-        heading_deg=270.0, airspeed_ms=228.0, loadout="air-to-air",
+        heading_deg=270.0, airspeed_ms=234.0, loadout="air-to-air",
         fuel_fraction=0.58, behavior="none",
     )
 
@@ -56,22 +56,22 @@ def setup(sim):
     ctrls = [
         AcmFighterController(
             callsign=v1, side="blue", role="engaged", turn_direction=b_turn,
-            initial_heading_deg=90.0, combat_altitude_m=alt_base, corner_speed_ms=232.0,
+            initial_heading_deg=90.0, combat_altitude_m=alt_base, corner_speed_ms=238.0,
             weapon_store="aim-9x", max_shots=4,
         ),
         AcmFighterController(
             callsign=h2, side="blue", role="support", turn_direction="right" if b_turn == "left" else "left",
-            initial_heading_deg=90.0, combat_altitude_m=alt_base + 220.0, corner_speed_ms=225.0,
+            initial_heading_deg=90.0, combat_altitude_m=alt_base + 220.0, corner_speed_ms=234.0,
             weapon_store="aim-9x", max_shots=4,
         ),
         AcmFighterController(
             callsign=m1, side="red", role="engaged", turn_direction=r_turn,
-            initial_heading_deg=270.0, combat_altitude_m=alt_base + 50.0, corner_speed_ms=232.0,
+            initial_heading_deg=270.0, combat_altitude_m=alt_base + 50.0, corner_speed_ms=238.0,
             weapon_store="r-73", max_shots=4,
         ),
         AcmFighterController(
             callsign=s2, side="red", role="support", turn_direction="right" if r_turn == "left" else "left",
-            initial_heading_deg=270.0, combat_altitude_m=alt_base + 250.0, corner_speed_ms=225.0,
+            initial_heading_deg=270.0, combat_altitude_m=alt_base + 250.0, corner_speed_ms=234.0,
             weapon_store="r-73", max_shots=4,
         ),
     ]

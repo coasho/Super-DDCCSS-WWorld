@@ -418,11 +418,59 @@ SeekerResultV2 EngineeringSeekerV3::sampleImpl(const SeekerFrameV2& f,const Ther
             useMidcourseCue=!cached_.active||(dot(physCue,unit(f.boresight))>=std::cos(config().gimbalRad));
         }
     }
-    if(cached_.track&&f.timeS-cached_.track->sampleTimeS<=p.memoryS) {desired=unit(add(cached_.track->direction,
+    const bool hasFreshTrack=cached_.track&&f.timeS-cached_.track->sampleTimeS<=p.memoryS;
+    const auto applyArhCuedSearch=[&](const V& centerDir) -> V {
+        if(!radioFrame||spec_.seeker!="active_radar"||!cached_.active||!radioActiveSinceS_||!f.bodyAxes)
+            return centerDir;
+        const double activeElapsed=f.timeS-*radioActiveSinceS_;
+        if(activeElapsed<0.15)return centerDir;
+        const V c=unit(centerDir);
+        const double bw=std::max(detectorHalfAngle,0.03);
+        const double azHalf=std::min(0.75*config().gimbalRad,std::max(1.5*spec_.cueRad,0.38));
+        const double elStep=std::min(0.45*config().gimbalRad,1.5*bw);
+        if(!(azHalf>bw))return centerDir;
+        const double rate=std::max(0.5,std::min(p.searchRateRadS,p.gimbalRateRadS));
+        const double cycleSpan=4.0*azHalf;
+        const double travel=(activeElapsed-0.15)*rate;
+        const double cycle=std::floor(travel/cycleSpan);
+        const double u=std::fmod(travel,cycleSpan)/azHalf; // 0..4: 0 -> +1 -> 0 -> -1 -> 0
+        double az=0.0;
+        if(u<1.0)az=azHalf*u;
+        else if(u<3.0)az=azHalf*(2.0-u);
+        else az=azHalf*(u-4.0);
+        const int bar=static_cast<int>(std::fmod(cycle,4.0));
+        const double el=bar==1?elStep:(bar==3?-elStep:0.0);
+        const V upRef=unit(f.up);
+        const V orthoRef=std::abs(dot(c,upRef))<0.95?upRef:(*f.bodyAxes)[1];
+        const V right=unit(cross(c,orthoRef));
+        const V localUp=unit(cross(right,c));
+        return unit(add(scale(c,std::cos(az)*std::cos(el)),
+            add(scale(right,std::sin(az)*std::cos(el)),scale(localUp,std::sin(el)))));
+    };
+    if(hasFreshTrack) {desired=unit(add(cached_.track->direction,
         scale(cached_.track->directionRate,std::max(0.,f.timeS-cached_.track->sampleTimeS))));navigationCue=true;}
-    else if(spec_.launcherUpdates&&f.supported&&f.launcherEstimate) {desired=unit(subtract(add(f.launcherEstimate->position,
-        scale(f.launcherEstimate->velocity,f.timeS-f.launcherEstimate->sampleTimeS)),ownPosition));navigationCue=true;}
-    else if(useMidcourseCue) {desired=midcourseDesired;navigationCue=true;}
+    else if(spec_.launcherUpdates&&f.supported&&f.launcherEstimate) {
+        desired=applyArhCuedSearch(unit(subtract(add(f.launcherEstimate->position,
+            scale(f.launcherEstimate->velocity,f.timeS-f.launcherEstimate->sampleTimeS)),ownPosition)));
+        navigationCue=true;
+    } else if(f.onRailCueDirection&&finite(*f.onRailCueDirection)&&positive(norm(*f.onRailCueDirection))) {
+        V cueDir=unit(*f.onRailCueDirection);
+        // Physical on-rail rosette/nutation scan around launcher cue when a
+        // narrow-FOV seeker has not yet locked (absorbs 2-3 deg radar lag in high-G turns).
+        if(reticleConfig_&&f.bodyAxes&&f.ageS>0.12) {
+            const double ditherRad=std::min(0.075,1.4*reticleConfig_->stopRadiusRad);
+            const double omega=std::max(1.5,p.searchRateRadS)/std::max(ditherRad,0.02);
+            const double phase=(f.ageS-0.12)*omega;
+            const double rad=ditherRad*(0.35+0.65*std::abs(std::sin(0.35*phase)));
+            const V upRef=unit(f.up);
+            const V orthoRef=std::abs(dot(cueDir,upRef))<0.95?upRef:(*f.bodyAxes)[1];
+            const V right=unit(cross(cueDir,orthoRef));
+            const V localUp=unit(cross(right,cueDir));
+            cueDir=unit(add(scale(cueDir,std::cos(rad)),
+                add(scale(right,std::sin(rad)*std::cos(phase)),scale(localUp,std::sin(rad)*std::sin(phase)))));
+        }
+        desired=cueDir;navigationCue=true;
+    } else if(useMidcourseCue) {desired=applyArhCuedSearch(midcourseDesired);navigationCue=true;}
     else if(cached_.valid&&(!reticleConfig_||cached_.measurementTimeS.has_value())&&f.bodyAxes&&dt>0&&config().gimbalRad>detectorHalfAngle) {
         // Interleaved central raster: row spacing <= one detector diameter,
         // center revisited every two sweeps. Geometry derives the bar count;
@@ -946,8 +994,15 @@ SeekerResultV2 EngineeringSeekerV3::sampleImpl(const SeekerFrameV2& f,const Ther
                     result.covarianceAvailable=true;
                 }
             }
-            if(radioFrame&&!semi&&spec_.inertialMidcourse&&radarNavigation_)
-                result.midcourseEstimate=radarNavigation_;
+            if(radioFrame&&!semi&&spec_.inertialMidcourse&&radarNavigation_) {
+                const bool supersededByDatalink=!result.tracking&&!filtered_&&spec_.launcherUpdates&&f.supported&&
+                    f.launcherEstimate&&f.launcherEstimate->sampleTimeS>radarNavigation_->sampleTimeS;
+                if(supersededByDatalink) {
+                    radarNavigation_.reset();radarNavigationSupportPrior_.reset();
+                } else {
+                    result.midcourseEstimate=radarNavigation_;
+                }
+            }
             if(radioFrame&&!semi&&!radioReady) {
                 // Native phase/navigation decision, not a nonexistent RF
                 // exposure. Standby/warm-up consumes no receiver noise or

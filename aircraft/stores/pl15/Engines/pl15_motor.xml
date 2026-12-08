@@ -1,18 +1,18 @@
 <?xml version="1.0"?>
 <!-- Written by hangar (storemodels.py) from the design of pl15: its motor's phases there (assumed: none is published),
-     96.2 kg of propellant at 245 s (assumed), burning 24.5 s. Do not edit. -->
+     82.9 kg of propellant at 245 s (assumed), burning 24.0 s. Do not edit. -->
 <rocket_engine name="pl15 motor">
     <isp> 245.0 </isp>
     <builduptime> 0.05 </builduptime>
     <thrust_table name="fsim/commanded-dual-pulse-v1" type="internal">
         <tableData>
-            0 7193.8861791907357
-            4.5181690113816204 7193.8861791907357
+            0 6519.4593498916047
+            4.5181690113816204 6519.4593498916047
             4.5181690113816213 0.449617886199421
             18.518169011381616 0.449617886199421
-            18.51816901138162 3259.7296749458023
-            24.518169011381616 3259.7296749458023
-            24.51816901138162 0
+            18.51816901138162 2810.1117887463811
+            24.018169011381616 2810.1117887463811
+            24.01816901138162 0
         </tableData>
     </thrust_table>
 </rocket_engine>

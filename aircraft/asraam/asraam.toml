@@ -82,11 +82,11 @@ throat_diameter = 0.0388
 cone_length = 0.095
 smoke = "reduced"
 [[motor.phase]]
-duration_s = 2
-thrust_kn = 16.5
+duration_s = 2.2
+thrust_kn = 20.5
 [[motor.phase]]
-duration_s = 4.5
-thrust_kn = 4.2
+duration_s = 4.3
+thrust_kn = 5.8
 
 [mass]
 empty = 88                 # kg, the card, motor full

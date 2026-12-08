@@ -323,6 +323,15 @@ void Host::awaitingConsent(std::vector<ActivityId>& out) const {
         if (s.phase == StrikePhase::AwaitingConsent && !s.jettison) out.push_back(s.id);
 }
 
+std::uint32_t Host::strikeTargetForStore(std::uint16_t store) const noexcept {
+    if (store >= stores_.size()) return 0;
+    const ActivityId act = stores_[store].activity;
+    if (act == 0) return 0;
+    for (const auto& s : strikes_)
+        if (s.id == act) return s.jettison ? 0u : s.target;
+    return 0;
+}
+
 std::optional<StrikeStatus> Host::strikeStatus(ActivityId activity) const {
     for (const auto& s : strikes_)
         if (s.id == activity) {

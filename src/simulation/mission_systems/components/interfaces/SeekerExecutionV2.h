@@ -42,6 +42,7 @@ struct SeekerFrameV2 {
     std::vector<SeekerSampleV2> samples;
     std::uint64_t receiverSeed=0; ///< Stable per-release stream identity.
     std::optional<std::array<weapon::V3,3>> bodyAxes; ///< ECEF body x/y/z axes.
+    std::optional<weapon::V3> onRailCueDirection; ///< Legal launcher track LOS cue while carried on rail.
 };
 struct SeekerTrackV2 {
     std::uint32_t localId=0;

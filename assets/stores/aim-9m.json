@@ -605,7 +605,7 @@
       "note": "Shared engineering assumption with 50 percent screening uncertainty, not fitted equipment. Method: docs/sdk/weapon-sensing-engineering.md."
     },
     "sensor_v3_track_lag_s": {
-      "value": 0.07,
+      "value": 0.045,
       "unit": "s",
       "uncertainty": 0.035,
       "basis": "assumed",
@@ -1045,7 +1045,7 @@
       "note": "Explicit physical receiver/scene engineering policy. Software grid/waveform settings are selected model inputs; 50 percent screening intervals on physical assumptions are not measured equipment confidence bounds. See docs/sdk/weapon-thermal-image.md and weapon-radio-receiver.md. No scene outcome was used to fit this value."
     },
     "receiver_association_gate_rad": {
-      "value": 0.035,
+      "value": 0.07,
       "unit": "rad",
       "uncertainty": 0.0175,
       "basis": "assumed",

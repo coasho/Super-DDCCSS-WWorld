@@ -96,14 +96,14 @@ throat_diameter = 0.0889
 cone_length = 0.2174
 smoke = "aluminised"
 [[motor.phase]]
-duration_s = 7
-thrust_kn = 74
+duration_s = 6
+thrust_kn = 62
 [[motor.phase]]
 duration_s = 18
 thrust_kn = 0.0
 [[motor.phase]]
-duration_s = 11.5
-thrust_kn = 23
+duration_s = 10
+thrust_kn = 18.5
 
 [mass]
 empty = 510                 # kg, the card, motor full

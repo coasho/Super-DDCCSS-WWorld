@@ -224,7 +224,7 @@
       "note": "Transcribed existing consumed simulator input; uncertainty is not quantified, zero does not assert measurement accuracy."
     },
     "plant_motor_phase_0_thrust_kn": {
-      "value": 14.0,
+      "value": 19.0,
       "unit": "kN",
       "uncertainty": 0,
       "basis": "assumed",
@@ -399,7 +399,7 @@
       "note": "Transcribed existing simulator assumption unchanged. Uncertainty is unquantified; zero does not claim measurement accuracy. V3 execution retains the original value with an explicit50 percent screening interval (absolute1e-8 for zero), not hardware calibration."
     },
     "component_seeker_association_cosine": {
-      "value": 0.999390827019096,
+      "value": 0.9975640502598242,
       "unit": "1",
       "uncertainty": 0.499695413509548,
       "basis": "assumed",
@@ -476,7 +476,7 @@
       "note": "Transcribed existing simulator assumption unchanged. Uncertainty is unquantified; zero does not claim measurement accuracy."
     },
     "component_guidance_life_s": {
-      "value": 60,
+      "value": 40,
       "unit": "s",
       "uncertainty": 0,
       "basis": "assumed",
@@ -596,7 +596,7 @@
       "note": "Shared engineering assumption with 50 percent screening uncertainty, not fitted equipment. Method: docs/sdk/weapon-sensing-engineering.md."
     },
     "sensor_v3_track_lag_s": {
-      "value": 0.055,
+      "value": 0.032,
       "unit": "s",
       "uncertainty": 0.0275,
       "basis": "assumed",
@@ -1004,7 +1004,7 @@
       "note": "Explicit physical receiver/scene engineering policy. Software grid/waveform settings are selected model inputs; 50 percent screening intervals on physical assumptions are not measured equipment confidence bounds. See docs/sdk/weapon-thermal-image.md and weapon-radio-receiver.md. No scene outcome was used to fit this value."
     },
     "receiver_association_gate_rad": {
-      "value": 0.035,
+      "value": 0.07,
       "unit": "rad",
       "uncertainty": 0.0175,
       "basis": "assumed",
@@ -1312,7 +1312,7 @@
       "note": "Transcribed existing consumed simulator input; uncertainty is not quantified, zero does not assert measurement accuracy."
     },
     "plant_motor_phase_1_thrust_kn": {
-      "value": 4.5,
+      "value": 6.2,
       "unit": "kN",
       "uncertainty": 0,
       "basis": "assumed",

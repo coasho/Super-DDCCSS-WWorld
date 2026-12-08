@@ -113,8 +113,8 @@ kind = "ducted_rocket"
 duration_s = 2.5
 thrust_kn = 29
 [[motor.phase]]
-duration_s = 40
-thrust_kn = 3.3
+duration_s = 24
+thrust_kn = 3
 
 [mass]
 empty = 190                 # kg, the card, motor full

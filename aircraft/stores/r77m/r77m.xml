@@ -29,12 +29,12 @@
         </location>
     </metrics>
     <mass_balance negated_crossproduct_inertia="false">
-        <ixx unit="SLUG*FT2"> 0.42160 </ixx>
-        <iyy unit="SLUG*FT2"> 100.23657 </iyy>
-        <izz unit="SLUG*FT2"> 100.23657 </izz>
-        <emptywt unit="LBS"> 247.2637389265627 </emptywt>
+        <ixx unit="SLUG*FT2"> 0.45849 </ixx>
+        <iyy unit="SLUG*FT2"> 100.61691 </iyy>
+        <izz unit="SLUG*FT2"> 100.61691 </izz>
+        <emptywt unit="LBS"> 270.93749701624648 </emptywt>
         <location name="CG" unit="IN">
-            <x> 56.86063151305602 </x>
+            <x> 57.571645740166204 </x>
             <y> 0 </y>
             <z> 0 </z>
         </location>
@@ -48,9 +48,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 37091 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 1236 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 1236 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 37796 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 1260 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 1260 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="tail fin lower left rear">
             <location unit="M">
@@ -60,9 +60,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 4682 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 156 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 156 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 5031 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 168 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 168 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="tail fin lower right rear">
             <location unit="M">
@@ -72,9 +72,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 4682 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 156 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 156 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 5031 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 168 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 168 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="tail fin upper left rear">
             <location unit="M">
@@ -84,9 +84,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 4682 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 156 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 156 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 5031 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 168 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 168 </damping_coeff_rebound>
         </contact>
         <contact type="STRUCTURE" name="tail fin upper right rear">
             <location unit="M">
@@ -96,9 +96,9 @@
             </location>
             <static_friction> 0.8 </static_friction>
             <dynamic_friction> 0.6 </dynamic_friction>
-            <spring_coeff unit="N/M"> 4682 </spring_coeff>
-            <damping_coeff unit="N/M/SEC"> 156 </damping_coeff>
-            <damping_coeff_rebound unit="N/M/SEC"> 156 </damping_coeff_rebound>
+            <spring_coeff unit="N/M"> 5031 </spring_coeff>
+            <damping_coeff unit="N/M/SEC"> 168 </damping_coeff>
+            <damping_coeff_rebound unit="N/M/SEC"> 168 </damping_coeff_rebound>
         </contact>
     </ground_reactions>
     <propulsion>
@@ -119,17 +119,17 @@
         </engine>
         <tank type="FUEL">
             <location unit="IN">
-                <x> 99.896 </x>
+                <x> 105.480 </x>
                 <y> 0 </y>
                 <z> 0 </z>
             </location>
             <radius unit="IN"> 3.5433 </radius>
             <grain_config type="CYLINDRICAL">
-                <length unit="IN"> 80.9644 </length>
+                <length unit="IN"> 69.7956 </length>
                 <bore_diameter unit="IN"> 2.7446 </bore_diameter>
             </grain_config>
-            <capacity unit="LBS"> 171.61455922470469 </capacity>
-            <contents unit="LBS"> 171.61455922470469 </contents>
+            <capacity unit="LBS"> 147.94080113502091 </capacity>
+            <contents unit="LBS"> 147.94080113502091 </contents>
         </tank>
     </propulsion>
     <flight_control name="Finite missile controls (engineering estimates)">
@@ -522,15 +522,15 @@
         <property value="1821248080">fsim/components/actuator/profile-fingerprint</property>
         <property value="1">fsim/components/propulsion/schema-version</property>
         <property value="1">fsim/components/propulsion/implementation-code</property>
-        <property value="149948530">fsim/components/propulsion/profile-fingerprint</property>
+        <property value="3816324464">fsim/components/propulsion/profile-fingerprint</property>
         <property value="1">fsim/components/aerodynamics/schema-version</property>
         <property value="1">fsim/components/aerodynamics/implementation-code</property>
         <property value="2211342068">fsim/components/aerodynamics/profile-fingerprint</property>
         <property value="3">fsim/components/seeker/schema-version</property>
         <property value="3">fsim/components/seeker/implementation-code</property>
-        <property value="3587747115">fsim/components/seeker/profile-fingerprint</property>
+        <property value="3494188210">fsim/components/seeker/profile-fingerprint</property>
         <property value="2">fsim/integration-v1/version</property>
-        <property value="57">fsim/integration-v1/substeps</property>
+        <property value="56">fsim/integration-v1/substeps</property>
         <property value="4">fsim/integration-v1/rotational-rate-method</property>
     </flight_control>
     <aerodynamics>

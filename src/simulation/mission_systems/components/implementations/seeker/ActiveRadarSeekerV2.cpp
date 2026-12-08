@@ -81,11 +81,36 @@ SeekerResultV2 ActiveRadarSeekerV2::sample(const SeekerFrameV2& f) {
         }
     }
     if(prediction&&(!track_||!cached_.tracking)&&active) {
-        selected.reset();double best=std::cos(spec_.cueRad);
-        const auto cue=unit(subtract(prediction->position,f.position));
-        for(auto i:candidates) {
-            const auto alignment=dot(cue,unit(f.samples[i].direction));
-            if(alignment>=best) {selected=i;best=alignment;}
+        const auto rel=subtract(prediction->position,f.position);
+        const double predRange=norm(rel);
+        const auto cue=unit(rel);
+        const auto boresight=unit(f.boresight);
+        const bool cueAhead=predRange>1e-3&&dot(cue,boresight)>=std::cos(config().gimbalRad);
+        if(cueAhead) {
+            selected.reset();
+            const double coastS=estimate?std::max(0.0,f.timeS-estimate->sampleTimeS):0.0;
+            const double effCueRad=std::min(config().gimbalRad,
+                std::max(spec_.cueRad,spec_.cueRad+std::atan2(220.0*coastS,std::max(predRange,1.0))));
+            const double minCos=std::cos(effCueRad);
+            const double rangeTol=std::max(4500.0,0.35*predRange+320.0*coastS);
+            double bestCost=std::numeric_limits<double>::infinity();
+            double bestAlign=-2.0;
+            for(auto i:candidates) {
+                const auto& s=f.samples[i];
+                const double alignment=dot(cue,unit(s.direction));
+                if(alignment<minCos)continue;
+                double rangeErr=0.0;
+                if(s.rangeM&&!s.homeOnJam) {
+                    const double dr=std::abs(*s.rangeM-predRange);
+                    if(dr>rangeTol)continue;
+                    rangeErr=dr/rangeTol;
+                }
+                const double angErr=std::acos(std::clamp(alignment,-1.0,1.0))/std::max(effCueRad,1e-4);
+                const double cost=angErr+0.6*rangeErr;
+                if(cost<bestCost||(cost==bestCost&&alignment>bestAlign)) {
+                    selected=i;bestCost=cost;bestAlign=alignment;
+                }
+            }
         }
     }
     auto result=finish(f,selected);if(!result.valid)return {};

@@ -161,6 +161,8 @@ public:
     Reason strikeConsent(ActivityId activity, bool granted, double simTime);
     /// A strike's or jettison's progress (while live, and after: its stores and weapons).
     std::optional<StrikeStatus> strikeStatus(ActivityId activity) const;
+    /// Active non-jettison strike target designation currently assigned to `store`, or 0.
+    std::uint32_t strikeTargetForStore(std::uint16_t store) const noexcept;
     /// Its strikes asking for release consent now (ADR-31, AB-5b: what its MA core asks C2 for), appended to `out`.
     void awaitingConsent(std::vector<ActivityId>& out) const;
     /// A store leaving its station: the world flies it (launchWeapon), then says which entity it became (released).

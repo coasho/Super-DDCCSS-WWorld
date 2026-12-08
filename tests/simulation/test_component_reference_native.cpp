@@ -606,7 +606,7 @@ A midcourse(const SeekerFrameV2& f,const LauncherEstimateV2& e,const Spec& s,boo
             const double targetLoft=std::clamp(s.loftRad,0.,.7);
             const double flightPitch=std::asin(std::clamp(inner(h,u),-1.,1.));
             const double pitchFactor=std::clamp((targetLoft-flightPitch)/std::max(targetLoft,0.05),0.,1.);
-            const double tgoFactor=std::isfinite(timeToGoS)?std::clamp((timeToGoS-6.)/8.,0.,1.):1.;
+            const double tgoFactor=std::isfinite(timeToGoS)?std::clamp((timeToGoS-6.)/8.,0.,1.):0.;
             const double a=std::sin(targetLoft)*s.loftAccelerationG*9.80665*pitchFactor*tgoFactor;
             if(a>0)steering=plus(steering,times(plus(u,times(h,-inner(u,h))),a));
         }

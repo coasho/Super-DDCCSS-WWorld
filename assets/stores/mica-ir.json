@@ -409,7 +409,7 @@
       "note": "Transcribed existing simulator assumption unchanged. Uncertainty is unquantified; zero does not claim measurement accuracy. V3 execution retains the original value with an explicit50 percent screening interval (absolute1e-8 for zero), not hardware calibration."
     },
     "component_seeker_association_cosine": {
-      "value": 0.999390827019096,
+      "value": 0.9975640502598242,
       "unit": "1",
       "uncertainty": 0.499695413509548,
       "basis": "assumed",
@@ -622,7 +622,7 @@
       "note": "Shared engineering assumption with 50 percent screening uncertainty, not fitted equipment. Method: docs/sdk/weapon-sensing-engineering.md."
     },
     "sensor_v3_track_lag_s": {
-      "value": 0.05,
+      "value": 0.035,
       "unit": "s",
       "uncertainty": 0.025,
       "basis": "assumed",
@@ -1016,7 +1016,7 @@
       "note": "Explicit physical receiver/scene engineering policy. Software grid/waveform settings are selected model inputs; 50 percent screening intervals on physical assumptions are not measured equipment confidence bounds. See docs/sdk/weapon-thermal-image.md and weapon-radio-receiver.md. No scene outcome was used to fit this value."
     },
     "receiver_association_gate_rad": {
-      "value": 0.035,
+      "value": 0.07,
       "unit": "rad",
       "uncertainty": 0.0175,
       "basis": "assumed",
@@ -1203,7 +1203,7 @@
       "source": "mbda-mica-dual-waveband"
     },
     "receiver_band2_read_noise_electrons": {
-      "value": 14.0,
+      "value": 45.0,
       "unit": "electron",
       "uncertainty": 7.0,
       "basis": "assumed",
@@ -1251,7 +1251,7 @@
       "source": "mbda-mica-dual-waveband"
     },
     "receiver_band2_association_gate_rad": {
-      "value": 0.035,
+      "value": 0.07,
       "unit": "rad",
       "uncertainty": 0.0175,
       "basis": "assumed",

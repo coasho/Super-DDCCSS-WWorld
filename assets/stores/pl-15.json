@@ -226,7 +226,7 @@
       "note": "Transcribed existing consumed simulator input; uncertainty is not quantified, zero does not assert measurement accuracy."
     },
     "plant_motor_phase_0_thrust_kn": {
-      "value": 32.0,
+      "value": 29.0,
       "unit": "kN",
       "uncertainty": 0,
       "basis": "assumed",
@@ -247,14 +247,14 @@
       "note": "Transcribed existing consumed simulator input; uncertainty is not quantified, zero does not assert measurement accuracy."
     },
     "plant_motor_phase_2_duration_s": {
-      "value": 6.0,
+      "value": 5.5,
       "unit": "s",
       "uncertainty": 0,
       "basis": "assumed",
       "note": "Transcribed existing consumed simulator input; uncertainty is not quantified, zero does not assert measurement accuracy."
     },
     "plant_motor_phase_2_thrust_kn": {
-      "value": 14.5,
+      "value": 12.5,
       "unit": "kN",
       "uncertainty": 0,
       "basis": "assumed",
@@ -506,7 +506,7 @@
       "note": "Transcribed existing simulator assumption unchanged. Uncertainty is unquantified; zero does not claim measurement accuracy."
     },
     "component_guidance_life_s": {
-      "value": 210,
+      "value": 175,
       "unit": "s",
       "uncertainty": 0,
       "basis": "assumed",
@@ -626,7 +626,7 @@
       "note": "Shared engineering assumption with 50 percent screening uncertainty, not fitted equipment. Method: docs/sdk/weapon-sensing-engineering.md."
     },
     "sensor_v3_track_lag_s": {
-      "value": 0.04,
+      "value": 0.1,
       "unit": "s",
       "uncertainty": 0.02,
       "basis": "assumed",
@@ -1389,7 +1389,7 @@
         "basis": "simulated",
         "tool": "Hangar shared aircraft VLM",
         "version": "0.1.0",
-        "design_sha256": "3a7bdc76a60c88ebe926afa13122b51adf2fad31051eb9f7f1a5b84069abe357",
+        "design_sha256": "139c0531fa95e4208f7da0858a6d094c93497d2f7c93e2113fa2f92925a88c73",
         "card_inputs": {
           "length_m": 4.0,
           "diameter_m": 0.203,

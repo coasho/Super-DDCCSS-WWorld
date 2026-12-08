@@ -103,7 +103,7 @@ weapon::Output MeasuredPnGuidanceV2::updateMeasured(const SeekerFrameV2& f,const
             const double targetLoft=std::clamp(spec_.loftRad,0.,.7);
             const double flightPitch=std::asin(std::clamp(dot(heading,up),-1.,1.));
             const double pitchFactor=std::clamp((targetLoft-flightPitch)/std::max(targetLoft,0.05),0.,1.);
-            const double tgoFactor=std::isfinite(out.timeToGoS)?std::clamp((out.timeToGoS-6.)/8.,0.,1.):1.;
+            const double tgoFactor=std::isfinite(out.timeToGoS)?std::clamp((out.timeToGoS-6.)/8.,0.,1.):0.;
             const double loft=std::sin(targetLoft)*spec_.loftAccelerationG*9.80665*pitchFactor*tgoFactor;
             if(loft>0)steering=add(steering,scale(subtract(up,scale(heading,dot(up,heading))),loft));
         }

@@ -179,6 +179,9 @@ class BvrFighterController:
             vn = float(vel[0]) if vel is not None else 0.0
             ve = float(vel[1]) if vel is not None else 0.0
             spd = math.hypot(vn, ve)
+            # Ignore in-flight supersonic AAM tracks (> 520 m/s = > Mach 1.75) when sorting aircraft targets
+            if spd > 520.0:
+                return
             # Closing rate (positive when closing)
             own_vn, own_ve = float(own.velocity_ned_ms[0]), float(own.velocity_ned_ms[1])
             horiz = max(math.hypot(dn, de), 1.0)
@@ -204,6 +207,9 @@ class BvrFighterController:
         if self.radar_idx is not None:
             try:
                 for trk in ag.amti_tracks(self.radar_idx):
+                    obs_t = float(getattr(trk, "last_update_s", getattr(trk, "time_s", t)))
+                    if (t - obs_t) > 8.0:
+                        continue
                     _add_candidate("radar", trk, float(trk.latitude_rad), float(trk.longitude_rad),
                                    float(trk.height_m), trk.velocity_ned_ms)
             except Exception:
@@ -250,11 +256,19 @@ class BvrFighterController:
                 pass
         return missile_warn, stt_lock, threat_brg
 
-    def _steer_radar(self, ag: Any, az_center_rad: float, half_width_deg: float = 42.0, range_scale_m: float = 160000.0) -> None:
+    def _steer_radar(
+        self,
+        ag: Any,
+        az_center_rad: float,
+        half_width_deg: float = 42.0,
+        range_scale_m: float = 160000.0,
+        bars: int = 4,
+    ) -> None:
         if self.radar_idx is None or not self.radar_ready:
             return
         az = _clamp(az_center_rad, -math.radians(52.0), math.radians(52.0))
-        if abs(az - self.last_radar_az) < math.radians(7.0):
+        prev_hw = getattr(self, "_last_radar_hw", None)
+        if abs(az - self.last_radar_az) < math.radians(7.0) and prev_hw == (half_width_deg, bars):
             return
         try:
             ag.amti_search(
@@ -262,10 +276,11 @@ class BvrFighterController:
                 AmtiMode.TRACK_WHILE_SCAN,
                 azimuth_centre_rad=az,
                 azimuth_half_width_rad=math.radians(half_width_deg),
-                bars=4,
+                bars=bars,
                 range_scale_m=range_scale_m,
             )
             self.last_radar_az = az
+            self._last_radar_hw = (half_width_deg, bars)
         except Exception:
             pass
 
@@ -350,8 +365,9 @@ class BvrFighterController:
                 altitude_m=crank_alt,
                 altitude_reference=AltitudeReference.MSL,
             )
-            # Steer AESA TWS scan center back onto the bandit inside +/-52 deg gimbal!
-            self._steer_radar(ag, _wrap_pi(target["brg"] - crank_hdg), half_width_deg=35.0)
+            # Steer AESA TWS scan center once onto crank offset (avoid re-issuing amti_search during missile power-up!)
+            if (t - self.last_shot_s) >= 2.2:
+                self._steer_radar(ag, _wrap_pi(target["brg"] - crank_hdg), half_width_deg=35.0, bars=4)
             if stt_lock and (t - self.last_cm_s) >= 3.5:
                 if sim.dispense(self.callsign, "chaff"):
                     self.last_cm_s = t
@@ -466,13 +482,14 @@ class BvrFighterController:
                 self.last_cm_s = t
                 self.flare_count += 1
 
-        # HOBS Fox-2 launch inside 4.2 km
+        # HOBS Fox-2 launch inside 4.2 km (true 3-D off-boresight)
+        wvr_ob = off_nose if alt_m >= 2200.0 else abs(ata)
         if (
             self.wvr_weapon_store
             and self.wvr_shots < 2
             and (t - self.last_shot_s) >= 7.0
             and 750.0 <= rng <= 4200.0
-            and abs(ata) <= math.radians(42.0)
+            and wvr_ob <= math.radians(45.0)
             and self.stores_idx is not None
             and ag.payloads[self.stores_idx].state == PayloadState.OPERATE
         ):
