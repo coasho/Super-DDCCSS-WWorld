@@ -158,6 +158,8 @@ public:
     bool sampleMovingGroundV1(double latitudeRad, double longitudeRad, double altMslM,
                               sim::MovingGroundSampleV1& out) const noexcept override;
 
+    const sim::GroundProvider* baseGround() const noexcept { return base_.get(); }
+
 private:
     std::shared_ptr<const CarrierFleet> fleet_;
     std::shared_ptr<const sim::GroundProvider> base_;

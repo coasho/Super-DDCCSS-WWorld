@@ -10,9 +10,30 @@ namespace fsim::ms::components {
 using namespace measured;
 namespace {
 constexpr double pi=3.14159265358979323846,light=299792458.,boltzmann=1.380649e-23;
+constexpr double kFourPiCubed=(4.*pi)*(4.*pi)*(4.*pi);
+constexpr double kLn10Over10=0.23025850929940456840179914546844;
 bool positive(double x){return std::isfinite(x)&&x>0;}
 bool nonnegative(double x){return std::isfinite(x)&&x>=0;}
-double linear(double db){return std::pow(10.,db/10.);}
+double linear(double db){return std::exp(db*kLn10Over10);}
+void resetResultPreserveCapacity(RadioReceiverResultV1& r) noexcept {
+    r.valid=false;r.semiActive=false;r.homeOnJam=false;r.timeS=0;
+    r.totalInterferencePowerW=0;
+    r.observationStartTimeS=0;r.observationEndTimeS=0;r.integratedTimeS=0;
+    r.coincidenceFirstTimeS=0;r.coincidenceLastTimeS=0;r.coincidenceIntervals=0;
+    r.programIntervals.clear();r.intervalStartTimeS.clear();
+    r.intervalEndTimeS.clear();r.intervalEnergyFraction.clear();
+    r.pointing={};r.waveform={};r.config={};r.stats={};
+    r.spectrum.interval=0;r.spectrum.kept=false;r.spectrum.rows=0;r.spectrum.filters=0;r.spectrum.firstGate=0;
+    r.spectrum.prfHz=0;r.spectrum.gateM=0;r.spectrum.ambiguousRangeM=0;r.spectrum.ambiguousRateMs=0;
+    r.spectrum.mainBeamRateMs=std::numeric_limits<double>::quiet_NaN();
+    r.spectrum.notchMs=0;
+    r.spectrum.altitudeM=std::numeric_limits<double>::quiet_NaN();
+    r.spectrum.power.clear();r.spectrum.peaks.clear();
+    r.cells.kept=false;r.cells.interval=0;r.cells.rows=0;r.cells.filters=0;
+    r.cells.tested.clear();r.cells.thermalNoiseRelative.clear();r.cells.localNoiseRelative.clear();
+    r.cells.cfarThresholdRelative.clear();r.cells.clutterThresholdRelative.clear();r.cells.decisionThresholdRelative.clear();
+    r.hits.clear();r.measurements.clear();
+}
 bool close(double a,double b){return std::abs(a-b)<=1e-6*std::max(std::abs(b),1.);}
 struct Beam {V forward,right,down;};
 Beam beamFor(V pointing,const std::array<V,3>& axes) {
@@ -147,7 +168,7 @@ double RadioReceiverV1::energySnr(const RadioReceiverConfigV1& c,const RadioEcho
     const double wavelength=light/frequency;
     const double loss=c.systemLossDb+e.receiverExcessLossDb+(semi?e.transmitterExcessLossDb:e.receiverExcessLossDb);
     const double value=power*txGain*receiveGain*e.rcsM2*wavelength*wavelength*dwell/
-        (std::pow(4*pi,3)*txRange*txRange*e.receiverRangeM*e.receiverRangeM*linear(loss)*
+        (kFourPiCubed*txRange*txRange*e.receiverRangeM*e.receiverRangeM*linear(loss)*
          boltzmann*c.temperatureK*linear(c.noiseFigureDb));
     return nonnegative(value)?value:std::numeric_limits<double>::quiet_NaN();
 }
@@ -159,7 +180,7 @@ bool RadioReceiverV1::configure(const RadioReceiverConfigV1& c,std::string& erro
     config_=c;pattern_=std::move(pattern);patternFrequencyHz_=c.frequencyHz;reset();return true;
 }
 void RadioReceiverV1::reset() noexcept {
-    lastTimeS_=-1;seeded_=false;cached_={};temporal_.reset();illuminationProgram_.reset();illuminationClock_.reset();
+    lastTimeS_=-1;seeded_=false;cached_={};scratch_={};temporal_.reset();illuminationProgram_.reset();illuminationClock_.reset();
     firstIlluminationS_=lastIlluminationS_=-1;
     terminalShortPulse_=false;lastTerminalRangeTimeS_=-1;
 }
@@ -185,22 +206,28 @@ void RadioReceiverV1::observeIlluminationV1(const RadioSceneFrameV1& scene) {
 }
 RadioReceiverResultV1 RadioReceiverV1::expose(const RadioSceneFrameV1& scene,V pointing,
     const std::array<V,3>& axes,std::uint64_t seed,bool semi) {
+    const auto* res=exposeInPlace(scene,pointing,axes,seed,semi);
+    return res?*res:RadioReceiverResultV1{};
+}
+const RadioReceiverResultV1* RadioReceiverV1::exposeInPlace(const RadioSceneFrameV1& scene,V pointing,
+    const std::array<V,3>& axes,std::uint64_t seed,bool semi) {
     const auto& c=config_;
-    if(!validConfig(c)||!validScene(scene,c,semi)||scene.timeS<lastTimeS_||!finite(pointing)||!positive(norm(pointing)))return {};
-    for(const auto axis:axes)if(!finite(axis)||std::abs(norm(axis)-1)>1e-6)return {};
-    if(std::abs(dot(axes[0],axes[1]))>1e-6||norm(subtract(cross(axes[0],axes[1]),axes[2]))>1e-6)return {};
-    if(scene.timeS==lastTimeS_)return cached_;
+    if(!validConfig(c)||!validScene(scene,c,semi)||scene.timeS<lastTimeS_||!finite(pointing)||!positive(norm(pointing)))return nullptr;
+    for(const auto axis:axes)if(!finite(axis)||std::abs(norm(axis)-1)>1e-6)return nullptr;
+    if(std::abs(dot(axes[0],axes[1]))>1e-6||norm(subtract(cross(axes[0],axes[1]),axes[2]))>1e-6)return nullptr;
+    if(scene.timeS==lastTimeS_)return &cached_;
     if(semi)observeIlluminationV1(scene);
     if(patternFrequencyHz_!=scene.frequencyHz){pattern_=rf::Pattern(c.aperture,scene.frequencyHz);patternFrequencyHz_=scene.frequencyHz;}
     std::optional<RadioPulseWindowV1> observed;
     if(semi&&scene.illuminationAvailable) {
         observed=radioPulseWindowV1(*scene.illuminationWaveform,*scene.illuminationClock,firstIlluminationS_,scene.timeS,c.observationWindowS);
-        if(!observed)return {};
+        if(!observed)return nullptr;
         if(observed->waveform.intervals.empty()) {
-            RadioReceiverResultV1 result;result.valid=true;result.semiActive=true;result.timeS=scene.timeS;
-            result.pointing=pointing;result.config=c;result.waveform=observed->waveform;
-            result.observationStartTimeS=observed->observationStartTimeS;result.observationEndTimeS=scene.timeS;
-            lastTimeS_=scene.timeS;cached_=result;return result;
+            resetResultPreserveCapacity(scratch_);
+            scratch_.valid=true;scratch_.semiActive=true;scratch_.timeS=scene.timeS;
+            scratch_.pointing=pointing;scratch_.config=c;scratch_.waveform=observed->waveform;
+            scratch_.observationStartTimeS=observed->observationStartTimeS;scratch_.observationEndTimeS=scene.timeS;
+            lastTimeS_=scene.timeS;std::swap(cached_,scratch_);return &cached_;
         }
     }
     auto waveform=observed?observed->waveform:c.waveform;
@@ -247,7 +274,7 @@ RadioReceiverResultV1 RadioReceiverV1::expose(const RadioSceneFrameV1& scene,V p
     // Validate its cells with a feasible local count; M is enforced by the
     // measured temporal processor, never silently reduced for homing.
     auto shape=waveform;shape.m=std::min(shape.m,static_cast<int>(shape.intervals.size()));
-    if(observed?!validObservedWaveform(shape,activeConfig.processing):!validWaveform(shape,activeConfig.processing))return {};
+    if(observed?!validObservedWaveform(shape,activeConfig.processing):!validWaveform(shape,activeConfig.processing))return nullptr;
     if(observed)waveform.m=c.waveform.m;
     // A passive bistatic SARH receiver has no local transmitter or T/R duplexer,
     // so the illuminator's monostatic transmit blanking does not gate its front end.
@@ -258,24 +285,40 @@ RadioReceiverResultV1 RadioReceiverV1::expose(const RadioSceneFrameV1& scene,V p
             iv.blankedGates=0;
             passiveCells+=static_cast<std::uint64_t>(iv.gates)*static_cast<std::uint64_t>(iv.pulses);
         }
-        if(passiveCells>131072)return {};
+        if(passiveCells>131072)return nullptr;
     }
     const double dwell=durationS(waveform);const auto beam=beamFor(pointing,axes);
     const double bwAz=pattern_.beamwidthRad(false),bwEl=pattern_.beamwidthRad(true);
-    if(bwAz>=pi/2||bwEl>=pi/2)return {};
+    if(bwAz>=pi/2||bwEl>=pi/2)return nullptr;
     const auto gain=[&](V direction){
         const double face[3]={dot(direction,c.aperture.electronic?axes[0]:beam.forward),
             dot(direction,c.aperture.electronic?axes[1]:beam.right),dot(direction,c.aperture.electronic?axes[2]:beam.down)};
         return pattern_.gain(face,c.aperture.electronic?dot(beam.forward,axes[1]):0,
             c.aperture.electronic?dot(beam.forward,axes[2]):0);
     };
-    std::vector<std::size_t> order(scene.echoes.size());std::iota(order.begin(),order.end(),0);
+    const double noiseFigureLin=linear(activeConfig.noiseFigureDb);
+    const double energyFactor=(wavelength*wavelength*dwell)/(kFourPiCubed*boltzmann*activeConfig.temperatureK*noiseFigureLin);
+    const auto fastEnergySnr=[&](const RadioEchoSceneV1& e,double receiveGain) noexcept -> double {
+        if(!positive(receiveGain)||!positive(e.receiverRangeM)||!positive(e.rcsM2))return 0;
+        const double txRange=semi?e.transmitterRangeM:e.receiverRangeM;
+        const double txGain=semi?e.transmitterGainLinear:receiveGain;
+        const double power=semi?e.transmitterPowerW:activeConfig.transmitAveragePowerW;
+        if(!positive(txRange)||!positive(txGain)||!positive(power))return 0;
+        const double loss=activeConfig.systemLossDb+e.receiverExcessLossDb+(semi?e.transmitterExcessLossDb:e.receiverExcessLossDb);
+        const double value=power*txGain*receiveGain*e.rcsM2*energyFactor/
+            (txRange*txRange*e.receiverRangeM*e.receiverRangeM*linear(loss));
+        return nonnegative(value)?value:std::numeric_limits<double>::quiet_NaN();
+    };
+    thread_local std::vector<std::size_t> order;
+    order.resize(scene.echoes.size());std::iota(order.begin(),order.end(),0);
     std::sort(order.begin(),order.end(),[&](auto a,auto b){return physicalKey(scene.echoes[a])<physicalKey(scene.echoes[b]);});
-    std::vector<radar::signal::Echo> echoes;std::vector<std::size_t> original;
+    thread_local std::vector<radar::signal::Echo> echoes;
+    thread_local std::vector<std::size_t> original;
+    echoes.clear();original.clear();
     if(!semi||scene.illuminationAvailable)for(const auto index:order) {
         const auto& source=scene.echoes[index];
-        const double snr=energySnr(activeConfig,source,gain(source.direction),scene.frequencyHz,dwell,semi);
-        if(!std::isfinite(snr)||snr>1e25)return {};
+        const double snr=fastEnergySnr(source,gain(source.direction));
+        if(!std::isfinite(snr)||snr>1e25)return nullptr;
         if(!(snr>0))continue;
         radar::signal::Echo e;e.rangeM=source.delayRangeM;e.rangeRateMs=-source.dopplerHz*wavelength/2;e.snr=snr;
         e.fluctuation=static_cast<int>(source.fluctuation);
@@ -288,11 +331,12 @@ RadioReceiverResultV1 RadioReceiverV1::expose(const RadioSceneFrameV1& scene,V p
     thread_local radar::signal::ClutterMap clutter;
     clutter.resize(waveform.intervals.size());
     const double actualBandwidth=(observed||usingTerminalShortPulse)?light/(2*waveform.gateM):c.bandwidthHz;
-    const double thermalNoise=boltzmann*c.temperatureK*linear(c.noiseFigureDb)*actualBandwidth;
+    const double thermalNoise=boltzmann*c.temperatureK*noiseFigureLin*actualBandwidth;
     // Aperture-weighted in-band noise jammer power (evaluated against the actual
     // steered antenna pattern) plus any direct external scene.interferencePowerW.
     double jammerPowerW=0;
-    std::vector<std::size_t> jammerOrder(scene.jammers.size());
+    thread_local std::vector<std::size_t> jammerOrder;
+    jammerOrder.resize(scene.jammers.size());
     std::iota(jammerOrder.begin(),jammerOrder.end(),0);
     std::sort(jammerOrder.begin(),jammerOrder.end(),[&](auto a,auto b){return jammerKey(scene.jammers[a])<jammerKey(scene.jammers[b]);});
     std::optional<std::size_t> bestHojIdx;
@@ -316,19 +360,24 @@ RadioReceiverResultV1 RadioReceiverV1::expose(const RadioSceneFrameV1& scene,V p
     for(std::size_t j=0;j<waveform.intervals.size();++j) {
         const auto& iv=waveform.intervals[j];const int rows=iv.gates-iv.blankedGates;
         auto& map=clutter[j];map.resize(static_cast<std::size_t>(rows)*static_cast<std::size_t>(iv.pulses));
-        const double chips=iv.pulseS*light/(2*waveform.gateM),period=iv.ambiguousRangeM/waveform.gateM;
-        for(int row=0;row<rows;++row) {
-            const double value=iv.pulses*(passiveBistatic?1.:radar::signal::noiseShare(row+iv.blankedGates,chips,period))*jamRatio;
-            for(int k=0;k<iv.pulses;++k)map[static_cast<std::size_t>(row)*static_cast<std::size_t>(iv.pulses)+static_cast<std::size_t>(k)]=value;
+        if(jamRatio==0.) {
+            std::fill(map.begin(),map.end(),0.);
+        } else {
+            const double chips=iv.pulseS*light/(2*waveform.gateM),period=iv.ambiguousRangeM/waveform.gateM;
+            for(int row=0;row<rows;++row) {
+                const double value=iv.pulses*(passiveBistatic?1.:radar::signal::noiseShare(row+iv.blankedGates,chips,period))*jamRatio;
+                std::fill_n(map.data()+static_cast<std::size_t>(row)*static_cast<std::size_t>(iv.pulses),iv.pulses,value);
+            }
         }
     }
-    std::vector<std::size_t> groundOrder(scene.groundPatches.size());std::iota(groundOrder.begin(),groundOrder.end(),0);
+    thread_local std::vector<std::size_t> groundOrder;
+    groundOrder.resize(scene.groundPatches.size());std::iota(groundOrder.begin(),groundOrder.end(),0);
     std::sort(groundOrder.begin(),groundOrder.end(),[&](auto a,auto b){return physicalKey(scene.groundPatches[a])<physicalKey(scene.groundPatches[b]);});
-    std::vector<double> profile;
+    thread_local std::vector<double> profile;
     if(!semi||scene.illuminationAvailable)for(const auto index:groundOrder) {
         const auto& patch=scene.groundPatches[index];
-        const double snr=energySnr(activeConfig,patch,gain(patch.direction),scene.frequencyHz,dwell,semi);
-        if(!std::isfinite(snr)||snr>1e25)return {};
+        const double snr=fastEnergySnr(patch,gain(patch.direction));
+        if(!std::isfinite(snr)||snr>1e25)return nullptr;
         if(!(snr>1e-16))continue; // strictly below 1 ULP of thermal noise variance in binary64
         for(std::size_t j=0;j<waveform.intervals.size();++j) {
             const auto& iv=waveform.intervals[j];const int m=iv.pulses;
@@ -412,7 +461,9 @@ RadioReceiverResultV1 RadioReceiverV1::expose(const RadioSceneFrameV1& scene,V p
     settings.altitudeM=scene.altitudeM.value_or(std::numeric_limits<double>::quiet_NaN());
     const auto streamBefore=stream_;const bool seededBefore=seeded_;
     if(!seeded_){stream_.reseed(seed^0x52465349474e414cull);seeded_=true;}
-    RadioReceiverResultV1 result;result.valid=true;result.semiActive=semi;result.timeS=scene.timeS;
+    resetResultPreserveCapacity(scratch_);
+    auto& result=scratch_;
+    result.valid=true;result.semiActive=semi;result.timeS=scene.timeS;
     result.totalInterferencePowerW=totalInterferencePowerW;
     result.pointing=pointing;result.waveform=waveform;
     result.config=activeConfig;result.config.bandwidthHz=actualBandwidth;
@@ -460,7 +511,7 @@ RadioReceiverResultV1 RadioReceiverV1::expose(const RadioSceneFrameV1& scene,V p
         radar::signal::DwellObservationV1 measured;
         measured.intervalEnergyFraction=observed->energyFraction;measured.intervalTimeS.assign(waveform.intervals.size(),scene.timeS);
         if(!radar::signal::dwellObservedV1(waveform,echoes,settings,stream_,&result.stats,&clutter,&result.spectrum,&result.cells,measured)) {
-            stream_=streamBefore;seeded_=seededBefore;return {};
+            stream_=streamBefore;seeded_=seededBefore;return nullptr;
         }
         const auto coincidenceStarted=std::chrono::steady_clock::now();
         std::vector<RadioTemporalSegmentV1> segments;
@@ -482,7 +533,7 @@ RadioReceiverResultV1 RadioReceiverV1::expose(const RadioSceneFrameV1& scene,V p
         }
         std::vector<RadioTemporalDetectionV1> detections;
         if(!temporal_.update(scene.timeS,c.temporalMemoryS,c.associationGateRad,static_cast<unsigned>(c.waveform.m),
-            settings,waveform.gateM,segments,detections)){stream_=streamBefore;seeded_=seededBefore;return {};}
+            settings,waveform.gateM,segments,detections)){stream_=streamBefore;seeded_=seededBefore;return nullptr;}
         result.coincidenceFirstTimeS=scene.timeS;result.coincidenceLastTimeS=scene.timeS;
         for(const auto& detection:detections) {
             RadioMeasurementV1 m;m.direction=detection.direction;m.navigationReconstructed=true;
@@ -499,7 +550,7 @@ RadioReceiverResultV1 RadioReceiverV1::expose(const RadioSceneFrameV1& scene,V p
         }
         tryEmitHomeOnJam(true);
         result.stats.processS+=std::chrono::duration<double>(std::chrono::steady_clock::now()-coincidenceStarted).count();
-        result.stats.hits=result.hits.size();lastTimeS_=scene.timeS;cached_=result;return result;
+        result.stats.hits=result.hits.size();lastTimeS_=scene.timeS;std::swap(cached_,scratch_);return &cached_;
     }
     result.hits=radar::signal::dwellWithDiagnosticsV1(waveform,echoes,settings,stream_,&result.stats,&clutter,&result.spectrum,&result.cells);
     for(const auto& hit:result.hits) {
@@ -534,6 +585,6 @@ RadioReceiverResultV1 RadioReceiverV1::expose(const RadioSceneFrameV1& scene,V p
             terminalShortPulse_=false;lastTerminalRangeTimeS_=-1;
         }
     }
-    lastTimeS_=scene.timeS;cached_=result;return result;
+    lastTimeS_=scene.timeS;std::swap(cached_,scratch_);return &cached_;
 }
 } // namespace fsim::ms::components

@@ -464,12 +464,13 @@ public:
             tankerPivotFromOriginBodyM(tankerBind.aircraftId, env_, pivotOriginBodyM_);
             // On a real Boeing KC-46A Pegasus, the Centerline Drogue System (CDS) HDU exits
             // from the ventral aft fuselage forward of the stowed flying boom (x = -16.8 m,
-            // flush with kc46a.glb ventral belly z = +1.12 m), while FlyingBoom uses x = -19.5 m.
+            // tucked flush into kc46a.glb ventral belly z_belly = +0.85 m -> z = +0.78 m),
+            // while FlyingBoom uses x = -19.5 m, z = +0.18 m (z_belly = +0.24 m).
             if (activeMethod_ == RefuelMethodV1::ProbeAndDrogue &&
                 normalizeAircraftId(tankerBind.aircraftId) == "kc46a") {
                 pivotOriginBodyM_[0] = -16.8;
                 pivotOriginBodyM_[1] = 0.0;
-                pivotOriginBodyM_[2] = 1.05;
+                pivotOriginBodyM_[2] = 0.78;
             }
             tankerCgOriginM_[0] = tankerBind.cgFromOriginBodyM[0];
             tankerCgOriginM_[1] = tankerBind.cgFromOriginBodyM[1];
@@ -1520,17 +1521,17 @@ void tankerPivotFromOriginBodyM(std::string_view tankerAircraftOrType,
                                 double outBodyM[3]) noexcept {
     const std::string key = normalizeAircraftId(tankerAircraftOrType);
     if (key == "kc135r") {
-        // Flush into kc135r.glb lower aft ventral tailcone (verified z_belly = +0.53 m at x = -15.0 m).
-        outBodyM[0] = -15.0;
+        // Flush into kc135r.glb lower aft ventral tailcone (measured z_belly = -0.01 m at x = -15.0 m).
+        outBodyM[0] = -14.8;
         outBodyM[1] = 0.0;
-        outBodyM[2] = 0.42;
+        outBodyM[2] = -0.06;
         return;
     }
     if (key == "kc46a") {
-        // Flush into kc46a.glb lower aft ventral tailcone (verified z_belly = +1.08 m at x = -19.5 m).
+        // Flush into kc46a.glb lower aft ventral tailcone (measured z_belly = +0.24 m at x = -19.5 m).
         outBodyM[0] = -19.5;
         outBodyM[1] = 0.0;
-        outBodyM[2] = 0.96;
+        outBodyM[2] = 0.18;
         return;
     }
     outBodyM[0] = fallbackEnv.pivotBodyM[0];

@@ -13,6 +13,9 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#ifndef _WIN32
+#include <shared_mutex>
+#endif
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -106,6 +109,7 @@ public:
     void requestAround(double latitudeRad, double longitudeRad);
 
     unsigned zoom() const noexcept { return options_.zoom; }
+    bool isRealEarth() const noexcept { return !fetch_; }
     std::size_t cachedTiles() const;
     std::size_t misses() const noexcept { return misses_.load(); }
     std::size_t failures() const noexcept { return failures_.load(); }
@@ -119,29 +123,102 @@ private:
         std::size_t operator()(const Key& k) const noexcept { return (static_cast<std::size_t>(k.x) << 32) ^ k.y; }
     };
     using Tile = std::shared_ptr<const ElevationTile>;
+    /// Lossless compact source tile: constant/ocean tiles hold 0 bytes of raster
+    /// storage; land tiles with relief <= 255.996 m use bit-exact 1/256 m uint16
+    /// deltas (0 ULP vs Terrarium float32 at half the RAM); steep alpine tiles
+    /// retain full float32.
+    struct CompactTile {
+        enum class Kind : std::uint8_t { Empty = 0, Constant = 1, Quant8 = 2, Quant16 = 3, Float32 = 4 };
+        Kind kind = Kind::Empty;
+        std::uint32_t size = 0;
+        float baseM = 0.0f; ///< exact constant height (Constant) or tile min height (Quant8/Quant16)
+        std::vector<std::uint8_t> q8;
+        std::vector<std::uint16_t> q16;
+        std::vector<float> f32;
+        bool valid() const noexcept {
+            if (size < 2) return false;
+            const std::size_t expected = static_cast<std::size_t>(size) * size;
+            switch (kind) {
+            case Kind::Constant: return true;
+            case Kind::Quant8: return q8.size() == expected;
+            case Kind::Quant16: return q16.size() == expected;
+            case Kind::Float32: return f32.size() == expected;
+            default: return false;
+            }
+        }
+        float at(std::size_t idx) const noexcept {
+            switch (kind) {
+            case Kind::Constant: return baseM;
+            case Kind::Quant8: return baseM + static_cast<float>(q8[idx]) * (1.0f / 256.0f);
+            case Kind::Quant16: return baseM + static_cast<float>(q16[idx]) * (1.0f / 256.0f);
+            case Kind::Float32: return f32[idx];
+            default: return 0.0f;
+            }
+        }
+    };
+    using CompactTilePtr = std::shared_ptr<const CompactTile>;
     /// Decoded tiles of the map set, by level and position, sharded across 64
-    /// independent LRU buckets to eliminate cross-worker lock contention while
-    /// keeping every active radar/clutter tile resident in memory.
+    /// independent shared-lock buckets to eliminate cross-worker lock contention
+    /// while keeping every active radar/clutter tile resident in memory.
+    /// Fast reader-writer lock: native Windows SRWLOCK (single pointer-sized atomic word,
+    /// lock-free reader fast path, avoiding winpthreads' contended pthread_rwlock_t).
+    struct FastRwLock {
+#ifdef _WIN32
+        void* srw = nullptr;
+        void lock_shared() noexcept;
+        void unlock_shared() noexcept;
+        void lock() noexcept;
+        void unlock() noexcept;
+#else
+        std::shared_mutex m;
+        void lock_shared() { m.lock_shared(); }
+        void unlock_shared() { m.unlock_shared(); }
+        void lock() { m.lock(); }
+        void unlock() { m.unlock(); }
+#endif
+    };
+    struct SharedReadGuard {
+        FastRwLock& lk;
+        explicit SharedReadGuard(FastRwLock& l) noexcept : lk(l) { lk.lock_shared(); }
+        ~SharedReadGuard() { lk.unlock_shared(); }
+    };
+    struct UniqueWriteGuard {
+        FastRwLock& lk;
+        explicit UniqueWriteGuard(FastRwLock& l) noexcept : lk(l) { lk.lock(); }
+        ~UniqueWriteGuard() { lk.unlock(); }
+    };
     struct SourceShard {
-        std::mutex mutex;
-        std::unordered_map<std::uint64_t, std::pair<Tile, std::list<std::uint64_t>::iterator>> decoded;
-        std::list<std::uint64_t> lru;
+        mutable FastRwLock mutex;
+        std::unordered_map<std::uint64_t, CompactTilePtr> decoded;
+        std::deque<std::uint64_t> fifo;
+        /// Constant-elevation tiles (68%+ of coastal/ocean z=15 tiles) stored as
+        /// compact entries so flat ocean never evicts real terrain from `decoded`.
+        struct ConstantEntry {
+            std::uint32_t size = 256;
+            float heightM = 0.0f;
+        };
+        std::unordered_map<std::uint64_t, ConstantEntry> constant;
         std::unordered_set<std::uint64_t> missing;
         /// Negative cache for tiles whose full ancestor chain (d = 0..zoom) has no file on disk,
         /// invalidated automatically when `diskWriteGen_` advances after a background download lands.
         std::unordered_set<std::uint64_t> missingTree;
+        /// Cached resolved ancestor depth `sd` (> 0) for tiles missing `options_.zoom` on disk.
+        std::unordered_map<std::uint64_t, std::uint8_t> resolvedAncestor;
         std::uint64_t missingTreeGen = 0;
-        std::size_t capacity = 32; ///< 64 shards * 32 = 2048 tiles max
+        std::size_t capacity = 256; ///< 64 shards * 256 = 16384 non-flat terrain tiles max
     };
     struct Sources {
         static constexpr std::size_t kShards = 64;
         std::array<SourceShard, kShards> shards;
     };
-    Tile source(unsigned z, unsigned x, unsigned y) const;
+    static CompactTilePtr compactFromElevation(const ElevationTile& tile);
+    static CompactTilePtr decodeCompactTerrariumPng(const std::vector<std::uint8_t>& png);
+    static CompactTilePtr constantCompactTile(std::uint32_t size, float heightM);
+    CompactTilePtr source(unsigned z, unsigned x, unsigned y) const;
     /// Resolve deepest on-disk/resident source tile covering (options_.zoom, x, y) across lock-striped shards.
     /// Returns true if a valid tile was found (setting outTile, outSd, outSx, outSy); sets outWasNewMiss true
     /// only when a missing ancestor tree was freshly discovered (not already cached in missingTree).
-    bool resolveSource(unsigned x, unsigned y, Tile& outTile, unsigned& outSd, unsigned& outSx, unsigned& outSy,
+    bool resolveSource(unsigned x, unsigned y, CompactTilePtr& outTile, unsigned& outSd, unsigned& outSx, unsigned& outSy,
                        bool* outWasNewMiss = nullptr) const;
 
     Tile tile(unsigned x, unsigned y) const;
@@ -157,9 +234,11 @@ private:
     /// outer half pixel extrapolated from the edge, as the viewer's upsampler reads it; else a vertex grid (sample k
     /// at k / (size - 1)), as the mesh is built.
     static double sample(const ElevationTile& t, double tx, double ty, bool centres) noexcept;
+    static double sampleCompact(const CompactTile& t, double tx, double ty, bool centres) noexcept;
     /// Texel (i, j) of the tile fromAncestor() makes for physics from `raw`, its ancestor `d` levels up (the tile's
     /// place within it qx, qy; share 2^-d): this level's tile's share of the ancestor's raster at its texel centres.
     static float ancestorTexel(const ElevationTile& raw, unsigned qx, unsigned qy, double share, std::uint32_t i, std::uint32_t j) noexcept;
+    static float ancestorTexelCompact(const CompactTile& raw, unsigned qx, unsigned qy, double share, std::uint32_t i, std::uint32_t j) noexcept;
     void ensureLoaders() const;
     void loaderLoop() const;
 

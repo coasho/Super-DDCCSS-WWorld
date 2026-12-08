@@ -1772,7 +1772,7 @@ void World::advanceDetonationEffects() {
             event.entity=primary.correlation.id;event.launcher=primary.correlation.launcher;
             event.target=victim->info.id;event.destroyed=victim->crewLost;
             std::copy_n(primary.source.positionEcef,3,event.positionEcef);std::copy_n(primary.source.velocityEcef,3,event.velocityEcef);
-            recordWeaponEventGenerationV1(event,primary.sourceGeneration,victim->info.generation);combatEvents_.push_back(std::move(event));
+            recordWeaponEventGenerationV1(event,primary.sourceGeneration,victim->info.generation,combatEvents_.size());combatEvents_.push_back(std::move(event));
         }
         // One optional group receipt, rather than quadratically repeating
         // the full contributor list in each donor's file. Each original donor

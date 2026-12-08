@@ -2564,18 +2564,23 @@ void VehicleVisuals::applyPlasticMeshDeformation(std::size_t index) {
         }
         if (auto mt = node.cast<vsg::MatrixTransform>()) {
             std::string name;
-            const bool isCoverOrBurn = mt->getValue("name", name) &&
-                                       (name.rfind("fsim:cover:", 0) == 0 || name.rfind("fsim:afterburner", 0) == 0);
+            const bool isRigidOrSpinning =
+                mt->getValue("name", name) &&
+                (name.rfind("fsim:cover:", 0) == 0 || name.rfind("fsim:afterburner", 0) == 0 ||
+                 name.rfind("fsim:wheel:", 0) == 0 || name.rfind("fsim:propeller:", 0) == 0 ||
+                 name.rfind("fsim:blades:", 0) == 0 || name.rfind("fsim:disc:", 0) == 0 ||
+                 name.rfind("fsim:rolleron:", 0) == 0 || name.rfind("fsim:freeroll:", 0) == 0);
             auto copy = vsg::MatrixTransform::create(mt->matrix);
             copyMeta(*mt, *copy);
             const vsg::dmat4 nextMat = curMat * mt->matrix;
-            for (const auto& ch : mt->children) copy->addChild(cloneTree(ch, nextMat, skipDeform || isCoverOrBurn));
+            for (const auto& ch : mt->children) copy->addChild(cloneTree(ch, nextMat, skipDeform || isRigidOrSpinning));
             if (const auto it = xfSlots.find(mt.get()); it != xfSlots.end()) {
                 for (const std::size_t j : it->second) pose.transforms[j] = copy;
             }
             return copy;
         }
         if (auto sg = node.cast<vsg::StateGroup>()) {
+            if (skipDeform) return node;
             auto copy = vsg::StateGroup::create();
             copyMeta(*sg, *copy);
             copy->stateCommands = sg->stateCommands;
@@ -3314,9 +3319,14 @@ void VehicleVisuals::update(Span<const sim::VehicleState> states, const ipc::Tac
                 // Update per-wheel GPU tire spin, contact-patch flattening & aviation PBR lighting UBO
                 if (useGpuTireSpin) {
                     const vsg::dmat4 wheelToEcef = m * liveInModel[j];
-                    const vsg::dvec3 c0(wheelToEcef[0][0], wheelToEcef[0][1], wheelToEcef[0][2]);
-                    const vsg::dvec3 c1(wheelToEcef[1][0], wheelToEcef[1][1], wheelToEcef[1][2]);
-                    const vsg::dvec3 c2(wheelToEcef[2][0], wheelToEcef[2][1], wheelToEcef[2][2]);
+                    auto unitCol = [](const vsg::dmat4& mat, std::size_t col, const vsg::dvec3& fb) noexcept {
+                        const vsg::dvec3 c(mat[col][0], mat[col][1], mat[col][2]);
+                        const double l = vsg::length(c);
+                        return l > 1e-9 ? (c / l) : fb;
+                    };
+                    const vsg::dvec3 c0 = unitCol(wheelToEcef, 0u, vsg::dvec3(1.0, 0.0, 0.0));
+                    const vsg::dvec3 c1 = unitCol(wheelToEcef, 1u, vsg::dvec3(0.0, 1.0, 0.0));
+                    const vsg::dvec3 c2 = unitCol(wheelToEcef, 2u, vsg::dvec3(0.0, 0.0, 1.0));
                     const vsg::dvec3 axleEcef(wheelToEcef[3][0], wheelToEcef[3][1], wheelToEcef[3][2]);
                     const vsg::dvec3 upEcef = vsg::length2(axleEcef) > 1.0 ? vsg::normalize(axleEcef) : vsg::dvec3(0.0, 0.0, 1.0);
                     const vsg::dvec3 sunEcef = vsg::length2(sunDirEcef_) > 1e-6 ? vsg::normalize(sunDirEcef_) : upEcef;

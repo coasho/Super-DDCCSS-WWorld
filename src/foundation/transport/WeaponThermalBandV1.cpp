@@ -64,7 +64,7 @@ void WeaponThermalBandV1::close() noexcept {
 bool WeaponThermalBandV1::valid() const noexcept {
     return shared_&&shared_->ready.load(std::memory_order_acquire)==1&&
         shared_->magicValue.load(std::memory_order_relaxed)==magic&&shared_->version.load(std::memory_order_relaxed)==1&&
-        shared_->pid.load(std::memory_order_relaxed)==pid_&&shared_->incarnation.load(std::memory_order_relaxed)==incarnation_&&platform::processAlive(pid_);
+        shared_->pid.load(std::memory_order_relaxed)==pid_&&shared_->incarnation.load(std::memory_order_relaxed)==incarnation_&&(owner_||platform::processAlive(pid_));
 }
 bool WeaponThermalBandV1::create(const std::string& world,std::uint64_t pid,std::uint32_t incarnation) {
     close();if(!validWorld(world)||pid!=platform::currentProcessId()||!incarnation)return false;

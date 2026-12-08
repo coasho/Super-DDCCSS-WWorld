@@ -25,15 +25,24 @@ void stamp(WeaponDiagnosticStampV1& out,const WeaponDiagnosticFrameV1& frame,dou
     out.validUntilS=frame.simTimeS;text(out.cause,cause);
 }
 }
-void World::recordWeaponEventGenerationV1(const ms::EngagementEvent& event,std::uint64_t source,std::uint64_t target) {
+void World::recordWeaponEventGenerationV1(const ms::EngagementEvent& event,std::uint64_t source,std::uint64_t target,std::size_t combatIndex) {
     if(!options_.publish||!event.serial)return;
     weaponEventGenerationsV1_[event.serial]={source,target};
     while(weaponEventGenerationsV1_.size()>8192)weaponEventGenerationsV1_.erase(weaponEventGenerationsV1_.begin());
+    auto appendIndex=[&](std::uint32_t entityId,std::uint64_t gen) {
+        if(!entityId||!gen)return;
+        auto& q=weaponEventIndicesV1_[{entityId,gen}];
+        q.push_back(combatIndex);
+        while(q.size()>ipc::kWeaponDiagnosticEventsV1)q.pop_front();
+    };
+    appendIndex(event.entity,source);
+    if(!(event.target==event.entity&&target==source))appendIndex(event.target,target);
 }
 void World::publishWeaponDiagnosticsV1() {
     if(!publisher_||!publisher_->active())return;
-    std::uint64_t pid=0,frame=0;std::uint32_t incarnation=0;
-    if(!ipc::weaponDiagnosticWorldIdentityV1(options_.name,pid,incarnation,frame)||!frame)return;
+    const std::uint64_t pid=publisher_->publisherPid(),frame=publisher_->publishSequence();
+    const std::uint32_t incarnation=publisher_->incarnation();
+    if(!pid||!incarnation||!frame)return;
     if(!weaponDiagnosticsV1_) {
         auto sidecar=std::make_unique<ipc::WeaponDiagnosticsV1>();
         if(!sidecar->create(options_.name,pid,incarnation))return;
@@ -50,24 +59,89 @@ void World::publishWeaponDiagnosticsV1() {
     // Bounded retained displays survive source removal, preserving their
     // original generation and sensor epoch. No slot is rebound by index.
     for(auto it=weaponDiagnosticHistoryV1_.begin();it!=weaponDiagnosticHistoryV1_.end();) {
-        if(!entry(it->first)&&simTime_>it->second->simTimeS+30)it=weaponDiagnosticHistoryV1_.erase(it);else ++it;
+        if(!entry(it->first)&&simTime_>it->second->simTimeS+30) {
+            weaponDiagnosticHistoryCacheV1_.erase(it->first);
+            it=weaponDiagnosticHistoryV1_.erase(it);
+        } else ++it;
     }
     ipc::WeaponDiagnosticSelectionV1 request;const bool requested=weaponDiagnosticsV1_->selection(frame,request);
     Entry* selected=nullptr;
     if(requested&&request.entity)selected=entry(request.entity);
     if(selected&&(selected->info.role!=ms::Role::Weapon||selected->info.generation!=request.generation))selected=nullptr;
     if(!requested)for(auto& e:entries_)if(e&&e->info.role==ms::Role::Weapon&&(!selected||e->info.id>selected->info.id))selected=e.get();
-    auto out=std::make_unique<ipc::WeaponDiagnosticFrameV1>();
+
+    // Reuse persistent 2 MB frame buffers in place (avoiding per-tick VirtualAlloc/VirtualFree
+    // and avoiding redundant 1.9 MB thermal/RF copies when native capture epochs are unchanged).
+    auto resetFrameNonSensor=[](ipc::WeaponDiagnosticFrameV1& f) {
+        f.version=ipc::kWeaponDiagnosticsVersionV1;f.publisherIncarnation=0;f.publisherPid=0;
+        f.worldFrame=0;f.selectionRequest=0;f.simTimeS=0;f.entity=0;f.rosterCount=0;
+        f.totalWeaponCount=0;f.eventCount=0;f.generation=0;
+        f.selectionStatus=Status::Unavailable;f.reserved=0;
+        std::memset(f.store,0,sizeof(f.store));std::memset(f.name,0,sizeof(f.name));
+        std::fill(std::begin(f.roster),std::end(f.roster),ipc::WeaponDiagnosticRosterEntryV1{});
+        f.navigation={};f.guidance={};f.link={};f.control={};f.propulsion={};f.effects={};
+        std::fill(std::begin(f.events),std::end(f.events),ipc::WeaponDiagnosticEventV1{});
+    };
+    auto resetFrameFull=[](ipc::WeaponDiagnosticFrameV1& f) {
+        f.~WeaponDiagnosticFrameV1();
+        ::new(static_cast<void*>(&f))ipc::WeaponDiagnosticFrameV1{};
+    };
+
+    ipc::WeaponDiagnosticFrameV1* out=nullptr;
+    WeaponSensorCacheV1* sensorCache=nullptr;
     if(selected) {
-        const auto retained=weaponDiagnosticHistoryV1_.find(selected->info.id);
-        if(retained!=weaponDiagnosticHistoryV1_.end()&&retained->second->generation==selected->info.generation)*out=*retained->second;
+        auto it=weaponDiagnosticHistoryV1_.find(selected->info.id);
+        if(it==weaponDiagnosticHistoryV1_.end()) {
+            std::unique_ptr<ipc::WeaponDiagnosticFrameV1> slot;
+            if(weaponDiagnosticHistoryV1_.size()>=8) {
+                const auto oldest=std::min_element(weaponDiagnosticHistoryV1_.begin(),weaponDiagnosticHistoryV1_.end(),
+                    [](const auto& a,const auto& b){return a.second->simTimeS<b.second->simTimeS;});
+                slot=std::move(oldest->second);
+                weaponDiagnosticHistoryCacheV1_.erase(oldest->first);
+                weaponDiagnosticHistoryV1_.erase(oldest);
+                resetFrameFull(*slot);
+            } else {
+                slot=std::make_unique<ipc::WeaponDiagnosticFrameV1>();
+            }
+            it=weaponDiagnosticHistoryV1_.emplace(selected->info.id,std::move(slot)).first;
+            weaponDiagnosticHistoryCacheV1_[selected->info.id]={};
+        } else if(it->second->generation!=selected->info.generation) {
+            resetFrameFull(*it->second);
+            weaponDiagnosticHistoryCacheV1_[selected->info.id]={};
+        }
+        out=it->second.get();
+        sensorCache=&weaponDiagnosticHistoryCacheV1_[selected->info.id];
         out->entity=selected->info.id;out->generation=selected->info.generation;
         text(out->name,selected->info.name);text(out->store,selected->origin.store);
         out->selectionStatus=Status::Available;
     } else if(requested&&request.entity) {
-        const auto retained=weaponDiagnosticHistoryV1_.find(request.entity);
-        if(retained!=weaponDiagnosticHistoryV1_.end()&&retained->second->generation==request.generation)*out=*retained->second;
+        auto retained=weaponDiagnosticHistoryV1_.find(request.entity);
+        if(retained!=weaponDiagnosticHistoryV1_.end()&&retained->second->generation==request.generation) {
+            out=retained->second.get();
+            sensorCache=&weaponDiagnosticHistoryCacheV1_[request.entity];
+        } else {
+            if(!weaponDiagnosticScratchV1_)weaponDiagnosticScratchV1_=std::make_unique<ipc::WeaponDiagnosticFrameV1>();
+            out=weaponDiagnosticScratchV1_.get();
+            sensorCache=&weaponDiagnosticScratchCacheV1_;
+            if(sensorCache->thermalPopulated||sensorCache->rfPopulated||sensorCache->entity!=0) {
+                resetFrameFull(*out);
+                *sensorCache={};
+            } else {
+                resetFrameNonSensor(*out);
+            }
+        }
         out->entity=request.entity;out->generation=request.generation;out->selectionStatus=Status::Removed;
+    } else {
+        if(!weaponDiagnosticScratchV1_)weaponDiagnosticScratchV1_=std::make_unique<ipc::WeaponDiagnosticFrameV1>();
+        out=weaponDiagnosticScratchV1_.get();
+        sensorCache=&weaponDiagnosticScratchCacheV1_;
+        if(sensorCache->thermalPopulated||sensorCache->rfPopulated||sensorCache->entity!=0) {
+            resetFrameFull(*out);
+            *sensorCache={};
+        } else {
+            resetFrameNonSensor(*out);
+            out->thermal.stamp={};out->rf.stamp={};
+        }
     }
     out->publisherPid=pid;out->publisherIncarnation=incarnation;out->worldFrame=frame;out->simTimeS=simTime_;
     out->selectionRequest=requested?request.request:0;out->rosterCount=out->totalWeaponCount=out->eventCount=0;
@@ -92,57 +166,50 @@ void World::publishWeaponDiagnosticsV1() {
     pruneWeaponEffectsDiagnosticsV1();
     for(const auto& item:weaponEffectsDiagnosticsV1_)
         addRoster(item.first.first,item.first.second,item.second.name,item.second.store,true);
-    if(selected&&!selected->weaponEnded)fillWeaponDiagnosticsV1(*selected,*out);
+    if(selected&&!selected->weaponEnded)fillWeaponDiagnosticsV1(*selected,*out,sensorCache);
     else if(out->entity) {
         // Both a terminal entry and a retained source with no entry are
         // historical. Neither can authorize access to a live component/FDM.
         // A terminal receiver may still retain both actual last exposures.
         // Display selection must not resample it or rebuild a missing image.
         if(const auto* dual=selected?dynamic_cast<const ms::components::ThermalDualBandSeekerExecutionV1*>(selected->seekerProvider.get()):nullptr;dual&&dual->thermalDualBandV1())
-            fillWeaponSensorDiagnosticsV1(*selected,*out);
+            fillWeaponSensorDiagnosticsV1(*selected,*out,sensorCache);
         out->selectionStatus=Status::Removed;
         ipc::WeaponDiagnosticStampV1* ended[]={&out->thermal.stamp,&out->rf.stamp,&out->navigation.stamp,&out->control.stamp,&out->propulsion.stamp,&out->guidance.stamp,&out->guidance.measurementStamp,&out->link.stamp};
         for(auto* component:ended)if(component->status==Status::Available)component->status=Status::Removed;
     }
     fillWeaponEffectsDiagnosticsV1(*out);
     if(out->entity) {
-        const auto belongs=[&](const ms::EngagementEvent& event) {
-            const auto generation=weaponEventGenerationsV1_.find(event.serial);
-            if(generation==weaponEventGenerationsV1_.end())return false;
-            return (event.entity==out->entity&&generation->second.source==out->generation)||
-                (event.target==out->entity&&generation->second.target==out->generation);
-        };
-        std::size_t first=combatEvents_.size();std::size_t count=0;
-        while(first&&count<ipc::kWeaponDiagnosticEventsV1){--first;if(belongs(combatEvents_[first]))++count;}
-        for(std::size_t i=first;i<combatEvents_.size()&&out->eventCount<ipc::kWeaponDiagnosticEventsV1;++i) {
-            const auto& e=combatEvents_[i];if(!belongs(e))continue;
-            const auto generation=weaponEventGenerationsV1_.at(e.serial);
-            auto& row=out->events[out->eventCount++];row={};row.serial=e.serial;row.timeS=e.timeS;row.source=e.entity;row.target=e.target;
-            row.sourceGeneration=generation.source;row.targetGeneration=generation.target;
-            if(e.entity&&generation.source)row.flags|=ipc::WeaponDiagnosticEventSourceGenerationV1;
-            if(e.target&&generation.target)row.flags|=ipc::WeaponDiagnosticEventTargetGenerationV1;
-            text(row.cause,e.kind+": "+e.reason);
+        if(const auto idxIt=weaponEventIndicesV1_.find({out->entity,out->generation});idxIt!=weaponEventIndicesV1_.end()) {
+            for(const std::size_t idx:idxIt->second) {
+                if(out->eventCount>=ipc::kWeaponDiagnosticEventsV1||idx>=combatEvents_.size())break;
+                const auto& e=combatEvents_[idx];
+                const auto genIt=weaponEventGenerationsV1_.find(e.serial);
+                if(genIt==weaponEventGenerationsV1_.end())continue;
+                const auto generation=genIt->second;
+                auto& row=out->events[out->eventCount++];row={};row.serial=e.serial;row.timeS=e.timeS;row.source=e.entity;row.target=e.target;
+                row.sourceGeneration=generation.source;row.targetGeneration=generation.target;
+                if(e.entity&&generation.source)row.flags|=ipc::WeaponDiagnosticEventSourceGenerationV1;
+                if(e.target&&generation.target)row.flags|=ipc::WeaponDiagnosticEventTargetGenerationV1;
+                text(row.cause,e.kind+": "+e.reason);
+            }
         }
     }
     const char* reason=nullptr;
-    if(!ipc::validateWeaponDiagnosticsV1(*out,&reason)) {
+    const bool skipThermal=sensorCache&&sensorCache->thermalValidated;
+    const bool skipRf=sensorCache&&sensorCache->rfValidated;
+    if(!ipc::validateWeaponDiagnosticsFastV1(*out,&reason,skipThermal,skipRf)) {
         if(weaponDiagnosticFailureV1_!=(reason?reason:"unknown")){weaponDiagnosticFailureV1_=reason?reason:"unknown";LOG_WARN("session")<<"weapon diagnostics refused: "<<weaponDiagnosticFailureV1_;}
         return;
     }
+    if(sensorCache){sensorCache->thermalValidated=true;sensorCache->rfValidated=true;}
     weaponDiagnosticFailureV1_.clear();
-    if(!weaponDiagnosticsV1_->publish(*out))return;
+    if(!weaponDiagnosticsV1_->publishValidated(*out))return;
     if(weaponDiagnosticsRecorderV1_&&!weaponDiagnosticsRecorderV1_->append(*out)) {
         LOG_WARN("session")<<"weapon diagnostics recording failed";weaponDiagnosticsRecorderV1_.reset();
     }
-    if(selected) {
-        if(!weaponDiagnosticHistoryV1_.count(out->entity)&&weaponDiagnosticHistoryV1_.size()>=8) {
-            const auto oldest=std::min_element(weaponDiagnosticHistoryV1_.begin(),weaponDiagnosticHistoryV1_.end(),[](const auto& a,const auto& b){return a.second->simTimeS<b.second->simTimeS;});
-            weaponDiagnosticHistoryV1_.erase(oldest);
-        }
-        weaponDiagnosticHistoryV1_[out->entity]=std::move(out);
-    }
 }
-void World::fillWeaponDiagnosticsV1(const Entry& e,ipc::WeaponDiagnosticFrameV1& out) {
+void World::fillWeaponDiagnosticsV1(const Entry& e,ipc::WeaponDiagnosticFrameV1& out,WeaponSensorCacheV1* sensorCache) {
     using namespace ipc;
     auto& model=pool_->vehicle(e.slot);const auto& s=pool_->states()[e.slot];
     // A property inventory prevents optional absent diagnostics from creating
@@ -174,7 +241,7 @@ void World::fillWeaponDiagnosticsV1(const Entry& e,ipc::WeaponDiagnosticFrameV1&
         if(e.origin.store=="aim-120d")n.flags|=WeaponDiagnosticGnssFittedV1;
         const auto& covariance=nav.errorCovariance();std::copy(covariance.begin(),covariance.end(),n.errorCovariance);
     } else stamp(out.navigation.stamp,out,simTime_,Status::Unavailable,"No V2 strapdown state installed for this release");
-    fillWeaponSensorDiagnosticsV1(e,out);
+    fillWeaponSensorDiagnosticsV1(e,out,sensorCache);
     auto& guidance=out.guidance;guidance={};
     const auto& observation=e.seekerResultV2;
     const bool decision=e.guidance&&std::isfinite(e.guidanceDecisionTimeS)&&e.guidanceDecisionTimeS<=simTime_;

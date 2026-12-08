@@ -15,18 +15,44 @@
 #include <array>
 #include <cmath>
 #include <fstream>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace fsim::io {
+
+#ifdef _WIN32
+static_assert(sizeof(SRWLOCK) == sizeof(void*) && alignof(SRWLOCK) == alignof(void*));
+void TerrainTiles::FastRwLock::lock_shared() noexcept { AcquireSRWLockShared(reinterpret_cast<PSRWLOCK>(&srw)); }
+void TerrainTiles::FastRwLock::unlock_shared() noexcept { ReleaseSRWLockShared(reinterpret_cast<PSRWLOCK>(&srw)); }
+void TerrainTiles::FastRwLock::lock() noexcept { AcquireSRWLockExclusive(reinterpret_cast<PSRWLOCK>(&srw)); }
+void TerrainTiles::FastRwLock::unlock() noexcept { ReleaseSRWLockExclusive(reinterpret_cast<PSRWLOCK>(&srw)); }
+#endif
 
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 }
 
 namespace {
-bool readPng(const std::filesystem::path& path, int channels, std::vector<std::uint8_t>& pixels, std::uint32_t& width, std::uint32_t& height) {
-    std::ifstream in(path, std::ios::binary);
+bool readFileBytes(const std::filesystem::path& path, std::vector<std::uint8_t>& out) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) return false;
-    const std::vector<std::uint8_t> png((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::streamoff sz = in.tellg();
+    if (sz <= 0 || sz > 64LL * 1024LL * 1024LL) return false;
+    out.resize(static_cast<std::size_t>(sz));
+    in.seekg(0, std::ios::beg);
+    return static_cast<bool>(in.read(reinterpret_cast<char*>(out.data()), sz));
+}
+
+bool readPng(const std::filesystem::path& path, int channels, std::vector<std::uint8_t>& pixels, std::uint32_t& width, std::uint32_t& height) {
+    std::vector<std::uint8_t> png;
+    if (!readFileBytes(path, png)) return false;
     int w = 0, h = 0, has = 0;
     unsigned char* data = stbi_load_from_memory(png.data(), static_cast<int>(png.size()), &w, &h, &has, channels);
     if (!data || w < 1 || h < 1) {
@@ -138,67 +164,237 @@ float ancestorBlend(const ElevationTile& raw, std::uint32_t x0, double tx, std::
 
 } // namespace
 
-TerrainTiles::Tile TerrainTiles::source(unsigned z, unsigned x, unsigned y) const {
+TerrainTiles::CompactTilePtr TerrainTiles::constantCompactTile(std::uint32_t size, float heightM) {
+    if (size == 256u && heightM == 0.0f) {
+        static const CompactTilePtr kZero256 = [] {
+            auto t = std::make_shared<CompactTile>();
+            t->kind = CompactTile::Kind::Constant;
+            t->size = 256u;
+            t->baseM = 0.0f;
+            return t;
+        }();
+        return kZero256;
+    }
+    auto t = std::make_shared<CompactTile>();
+    t->kind = CompactTile::Kind::Constant;
+    t->size = size;
+    t->baseM = heightM;
+    return t;
+}
+
+TerrainTiles::CompactTilePtr TerrainTiles::compactFromElevation(const ElevationTile& tile) {
+    if (!tile.valid()) return nullptr;
+    const std::size_t count = tile.heights.size();
+    float minH = tile.heights[0], maxH = minH;
+    for (std::size_t i = 1; i < count; ++i) {
+        const float v = tile.heights[i];
+        if (v < minH) minH = v;
+        if (v > maxH) maxH = v;
+    }
+    if (minH == maxH) return constantCompactTile(tile.size, minH);
+    if (maxH <= 16384.0f && (maxH - minH) <= 255.0f / 256.0f) {
+        bool exact = true;
+        std::vector<std::uint8_t> q(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const float h = tile.heights[i];
+            const long qi = std::lround((h - minH) * 256.0f);
+            if (qi < 0 || qi > 255 || minH + static_cast<float>(qi) * (1.0f / 256.0f) != h) {
+                exact = false;
+                break;
+            }
+            q[i] = static_cast<std::uint8_t>(qi);
+        }
+        if (exact) {
+            auto ct = std::make_shared<CompactTile>();
+            ct->kind = CompactTile::Kind::Quant8;
+            ct->size = tile.size;
+            ct->baseM = minH;
+            ct->q8 = std::move(q);
+            return ct;
+        }
+    }
+    if (maxH <= 16384.0f && (maxH - minH) <= 65535.0f / 256.0f) {
+        bool exact = true;
+        std::vector<std::uint16_t> q(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const float h = tile.heights[i];
+            const long qi = std::lround((h - minH) * 256.0f);
+            if (qi < 0 || qi > 65535 || minH + static_cast<float>(qi) * (1.0f / 256.0f) != h) {
+                exact = false;
+                break;
+            }
+            q[i] = static_cast<std::uint16_t>(qi);
+        }
+        if (exact) {
+            auto ct = std::make_shared<CompactTile>();
+            ct->kind = CompactTile::Kind::Quant16;
+            ct->size = tile.size;
+            ct->baseM = minH;
+            ct->q16 = std::move(q);
+            return ct;
+        }
+    }
+    auto ct = std::make_shared<CompactTile>();
+    ct->kind = CompactTile::Kind::Float32;
+    ct->size = tile.size;
+    ct->baseM = minH;
+    ct->f32 = tile.heights;
+    return ct;
+}
+
+TerrainTiles::CompactTilePtr TerrainTiles::decodeCompactTerrariumPng(const std::vector<std::uint8_t>& png) {
+    int w = 0, h = 0, channels = 0;
+    unsigned char* pixels = stbi_load_from_memory(png.data(), static_cast<int>(png.size()), &w, &h, &channels, 3);
+    if (!pixels || w < 2 || w != h) {
+        if (pixels) stbi_image_free(pixels);
+        return nullptr;
+    }
+    const std::size_t count = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    std::vector<float> heights(count);
+    float minH = std::numeric_limits<float>::infinity();
+    float maxH = -std::numeric_limits<float>::infinity();
+    for (std::size_t i = 0; i < count; ++i) {
+        const unsigned char* p = pixels + i * 3;
+        const float v = std::max(0.0f, static_cast<float>(p[0]) * 256.0f + static_cast<float>(p[1]) + static_cast<float>(p[2]) / 256.0f - 32768.0f);
+        heights[i] = v;
+        if (v < minH) minH = v;
+        if (v > maxH) maxH = v;
+    }
+    stbi_image_free(pixels);
+    if (minH == maxH) return constantCompactTile(static_cast<std::uint32_t>(w), minH);
+    // Terrarium heights in [0, 16384] m are exact multiples of 1/256 m in binary32 (<= 22 mantissa bits).
+    if (maxH <= 16384.0f && (maxH - minH) <= 255.0f / 256.0f) {
+        auto ct = std::make_shared<CompactTile>();
+        ct->kind = CompactTile::Kind::Quant8;
+        ct->size = static_cast<std::uint32_t>(w);
+        ct->baseM = minH;
+        ct->q8.resize(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            ct->q8[i] = static_cast<std::uint8_t>(std::lround((heights[i] - minH) * 256.0f));
+        }
+        return ct;
+    }
+    if (maxH <= 16384.0f && (maxH - minH) <= 65535.0f / 256.0f) {
+        auto ct = std::make_shared<CompactTile>();
+        ct->kind = CompactTile::Kind::Quant16;
+        ct->size = static_cast<std::uint32_t>(w);
+        ct->baseM = minH;
+        ct->q16.resize(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            ct->q16[i] = static_cast<std::uint16_t>(std::lround((heights[i] - minH) * 256.0f));
+        }
+        return ct;
+    }
+    auto ct = std::make_shared<CompactTile>();
+    ct->kind = CompactTile::Kind::Float32;
+    ct->size = static_cast<std::uint32_t>(w);
+    ct->baseM = minH;
+    ct->f32 = std::move(heights);
+    return ct;
+}
+
+TerrainTiles::CompactTilePtr TerrainTiles::source(unsigned z, unsigned x, unsigned y) const {
     // (an ancestor serves up to 4^d tiles of this level: read and decoded once, not once each)
     const std::uint64_t key = (static_cast<std::uint64_t>(z) << 48) | (static_cast<std::uint64_t>(x) << 24) | y;
     const std::size_t shardIdx = static_cast<std::size_t>((key ^ (key >> 11) ^ (key >> 24) ^ (key >> 48)) & (Sources::kShards - 1));
     SourceShard& s = sources_->shards[shardIdx];
     {
-        std::lock_guard<std::mutex> lock(s.mutex);
+        SharedReadGuard lock(s.mutex);
         if (s.missing.count(key)) return nullptr;
+        if (auto cit = s.constant.find(key); cit != s.constant.end()) {
+            return constantCompactTile(cit->second.size, cit->second.heightM);
+        }
         if (auto it = s.decoded.find(key); it != s.decoded.end()) {
-            if (it->second.second != s.lru.begin()) s.lru.splice(s.lru.begin(), s.lru, it->second.second);
-            return it->second.first;
+            return it->second;
         }
     }
-    std::ifstream in(cachePathAt(z, x, y), std::ios::binary);
-    Tile raw;
-    if (in) {
-        const std::vector<std::uint8_t> png{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-        raw = std::make_shared<ElevationTile>(decodeTerrariumPng(png));
+    std::vector<std::uint8_t> png;
+    CompactTilePtr raw;
+    if (readFileBytes(cachePathAt(z, x, y), png)) {
+        raw = decodeCompactTerrariumPng(png);
     }
-    std::lock_guard<std::mutex> lock(s.mutex);
-    if (!raw) {
-        if (s.missing.size() > 8192) s.missing.clear(); // (bounded per shard: >500k total missing keys)
+    UniqueWriteGuard lock(s.mutex);
+    if (!raw || !raw->valid()) {
+        if (s.missing.size() > 65536) s.missing.clear();
         s.missing.insert(key);
         return nullptr;
     }
-    if (auto it = s.decoded.find(key); it != s.decoded.end()) return it->second.first; // (another worker's)
-    s.lru.push_front(key);
-    s.decoded.emplace(key, std::make_pair(raw, s.lru.begin()));
-    while (s.decoded.size() > s.capacity) {
-        s.decoded.erase(s.lru.back());
-        s.lru.pop_back();
+    if (raw->kind == CompactTile::Kind::Constant) {
+        if (s.constant.size() > 16384) s.constant.clear();
+        s.constant.emplace(key, SourceShard::ConstantEntry{raw->size, raw->baseM});
+        return raw;
+    }
+    if (auto it = s.decoded.find(key); it != s.decoded.end()) return it->second; // (another worker's)
+    s.fifo.push_back(key);
+    s.decoded.emplace(key, raw);
+    while (s.decoded.size() > s.capacity && !s.fifo.empty()) {
+        s.decoded.erase(s.fifo.front());
+        s.fifo.pop_front();
     }
     return raw;
 }
 
-bool TerrainTiles::resolveSource(unsigned x, unsigned y, Tile& outTile, unsigned& outSd, unsigned& outSx, unsigned& outSy,
+bool TerrainTiles::resolveSource(unsigned x, unsigned y, CompactTilePtr& outTile, unsigned& outSd, unsigned& outSx, unsigned& outSy,
                                  bool* outWasNewMiss) const {
     if (outWasNewMiss) *outWasNewMiss = false;
     const unsigned z = options_.zoom;
     const std::uint64_t key0 = (static_cast<std::uint64_t>(z) << 48) | (static_cast<std::uint64_t>(x) << 24) | y;
     const std::size_t shard0 = static_cast<std::size_t>((key0 ^ (key0 >> 11) ^ (key0 >> 24) ^ (key0 >> 48)) & (Sources::kShards - 1));
     const std::uint64_t curGen = diskWriteGen_.load(std::memory_order_acquire);
+    int cachedAncestorDepth = -1;
     {
         SourceShard& s = sources_->shards[shard0];
-        std::lock_guard<std::mutex> lock(s.mutex);
-        if (auto it = s.decoded.find(key0); it != s.decoded.end() && it->second.first && it->second.first->valid()) {
-            if (it->second.second != s.lru.begin()) s.lru.splice(s.lru.begin(), s.lru, it->second.second);
-            outTile = it->second.first;
+        SharedReadGuard lock(s.mutex);
+        if (auto cit = s.constant.find(key0); cit != s.constant.end()) {
+            outTile = constantCompactTile(cit->second.size, cit->second.heightM);
             outSd = 0;
             outSx = x;
             outSy = y;
             return true;
         }
-        if (s.missingTreeGen == curGen && s.missingTree.count(key0)) {
-            outTile = nullptr;
-            return false;
+        if (auto it = s.decoded.find(key0); it != s.decoded.end() && it->second && it->second->valid()) {
+            outTile = it->second;
+            outSd = 0;
+            outSx = x;
+            outSy = y;
+            return true;
+        }
+        if (s.missingTreeGen == curGen) {
+            if (s.missingTree.count(key0)) {
+                outTile = nullptr;
+                return false;
+            }
+            if (auto ait = s.resolvedAncestor.find(key0); ait != s.resolvedAncestor.end()) {
+                cachedAncestorDepth = static_cast<int>(ait->second);
+            }
+        }
+    }
+    if (cachedAncestorDepth > 0 && static_cast<unsigned>(cachedAncestorDepth) <= z) {
+        const unsigned d = static_cast<unsigned>(cachedAncestorDepth);
+        CompactTilePtr c = source(z - d, x >> d, y >> d);
+        if (c && c->valid()) {
+            outTile = std::move(c);
+            outSd = d;
+            outSx = x >> d;
+            outSy = y >> d;
+            return true;
         }
     }
     for (unsigned d = 0; d <= z; ++d) {
-        Tile c = source(z - d, x >> d, y >> d);
+        CompactTilePtr c = source(z - d, x >> d, y >> d);
         if (c && c->valid()) {
+            if (d > 0) {
+                SourceShard& s = sources_->shards[shard0];
+                UniqueWriteGuard lock(s.mutex);
+                if (s.missingTreeGen != curGen) {
+                    s.missingTree.clear();
+                    s.resolvedAncestor.clear();
+                    s.missingTreeGen = curGen;
+                } else if (s.resolvedAncestor.size() > 16384) {
+                    s.resolvedAncestor.clear();
+                }
+                s.resolvedAncestor[key0] = static_cast<std::uint8_t>(d);
+            }
             outTile = std::move(c);
             outSd = d;
             outSx = x >> d;
@@ -208,11 +404,12 @@ bool TerrainTiles::resolveSource(unsigned x, unsigned y, Tile& outTile, unsigned
     }
     {
         SourceShard& s = sources_->shards[shard0];
-        std::lock_guard<std::mutex> lock(s.mutex);
+        UniqueWriteGuard lock(s.mutex);
         if (s.missingTreeGen != curGen) {
             s.missingTree.clear();
+            s.resolvedAncestor.clear();
             s.missingTreeGen = curGen;
-        } else if (s.missingTree.size() > 8192) {
+        } else if (s.missingTree.size() > 32768) {
             s.missingTree.clear();
         }
         s.missingTree.insert(key0);
@@ -225,13 +422,20 @@ bool TerrainTiles::resolveSource(unsigned x, unsigned y, Tile& outTile, unsigned
 TerrainTiles::Tile TerrainTiles::fromAncestor(unsigned x, unsigned y) const {
     for (unsigned d = 1; d <= options_.zoom; ++d) {
         const unsigned az = options_.zoom - d, ax = x >> d, ay = y >> d;
-        const Tile source = this->source(az, ax, ay);
+        const CompactTilePtr source = this->source(az, ax, ay);
         if (!source) continue;
-        const ElevationTile& raw = *source;
+        const CompactTile& raw = *source;
         if (!raw.valid()) return nullptr;
         const unsigned mask = (1u << d) - 1u, qx = x & mask, qy = y & mask;
         const double share = 1.0 / static_cast<double>(1u << d);
         auto tile = std::make_shared<ElevationTile>();
+
+        if (raw.kind == CompactTile::Kind::Constant) {
+            const std::uint32_t dim = (options_.meshDimension > 0 && raw.size > options_.meshDimension) ? options_.meshDimension : raw.size;
+            tile->size = dim;
+            tile->heights.assign(static_cast<std::size_t>(dim) * dim, raw.baseM);
+            return tile;
+        }
 
         if (options_.meshDimension > 0 && raw.size > options_.meshDimension) {
             // The camera: the ancestor's *drawn* surface, restricted to this
@@ -242,7 +446,17 @@ TerrainTiles::Tile TerrainTiles::fromAncestor(unsigned x, unsigned y) const {
             // over a smaller window and puts valley floors metres lower than
             // they are drawn.
             const std::uint32_t g = options_.meshDimension;
-            const auto grid = core::resampleHeightGrid(raw.heights.data(), raw.size, g);
+            std::vector<float> rawFloats;
+            const float* rawData = nullptr;
+            if (raw.kind == CompactTile::Kind::Float32) {
+                rawData = raw.f32.data();
+            } else {
+                const std::size_t count = static_cast<std::size_t>(raw.size) * raw.size;
+                rawFloats.resize(count);
+                for (std::size_t i = 0; i < count; ++i) rawFloats[i] = raw.at(i);
+                rawData = rawFloats.data();
+            }
+            const auto grid = core::resampleHeightGrid(rawData, raw.size, g);
             tile->size = g;
             tile->heights.resize(static_cast<std::size_t>(g) * g);
             const double last = static_cast<double>(g - 1);
@@ -277,7 +491,12 @@ TerrainTiles::Tile TerrainTiles::fromAncestor(unsigned x, unsigned y) const {
                     std::uint32_t x0;
                     double tx;
                     ancestorAxis(ancestorCoord(qx, i, n, share), n, x0, tx);
-                    tile->heights[static_cast<std::size_t>(j) * n + i] = ancestorBlend(raw, x0, tx, y0, ty);
+                    auto at = [&](std::uint32_t a, std::uint32_t b) {
+                        return static_cast<double>(raw.at(static_cast<std::size_t>(b) * n + a));
+                    };
+                    const double h = (at(x0, y0) * (1 - tx) + at(x0 + 1, y0) * tx) * (1 - ty) +
+                                     (at(x0, y0 + 1) * (1 - tx) + at(x0 + 1, y0 + 1) * tx) * ty;
+                    tile->heights[static_cast<std::size_t>(j) * n + i] = static_cast<float>(h);
                 }
             }
         }
@@ -291,11 +510,7 @@ TerrainTiles::Tile TerrainTiles::load(unsigned x, unsigned y) const {
     const auto path = cachePath(x, y);
     bool fromDisk = false;
     if (!fetch_) {
-        std::ifstream in(path, std::ios::binary);
-        if (in) {
-            png.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-            fromDisk = !png.empty();
-        }
+        fromDisk = readFileBytes(path, png);
     }
     if (!fromDisk && options_.offline) {
         // An offline set is partial: this level may be missing where a coarser
@@ -357,17 +572,24 @@ TerrainTiles::Tile TerrainTiles::load(unsigned x, unsigned y) const {
             const std::uint64_t srcKey = (static_cast<std::uint64_t>(options_.zoom) << 48) | (static_cast<std::uint64_t>(x) << 24) | y;
             const std::size_t shardIdx =
                 static_cast<std::size_t>((srcKey ^ (srcKey >> 11) ^ (srcKey >> 24) ^ (srcKey >> 48)) & (Sources::kShards - 1));
+            CompactTilePtr compact = options_.meshDimension == 0 ? compactFromElevation(*decoded) : nullptr;
             {
                 SourceShard& sh = sources_->shards[shardIdx];
-                std::lock_guard<std::mutex> lock(sh.mutex);
+                UniqueWriteGuard lock(sh.mutex);
                 sh.missing.erase(srcKey);
                 sh.missingTree.erase(srcKey);
-                if (options_.meshDimension == 0 && sh.decoded.find(srcKey) == sh.decoded.end()) {
-                    sh.lru.push_front(srcKey);
-                    sh.decoded.emplace(srcKey, std::make_pair(decoded, sh.lru.begin()));
-                    while (sh.decoded.size() > sh.capacity) {
-                        sh.decoded.erase(sh.lru.back());
-                        sh.lru.pop_back();
+                sh.resolvedAncestor.erase(srcKey);
+                if (compact && compact->valid()) {
+                    if (compact->kind == CompactTile::Kind::Constant) {
+                        if (sh.constant.size() > 16384) sh.constant.clear();
+                        sh.constant.emplace(srcKey, SourceShard::ConstantEntry{compact->size, compact->baseM});
+                    } else if (sh.decoded.find(srcKey) == sh.decoded.end()) {
+                        sh.fifo.push_back(srcKey);
+                        sh.decoded.emplace(srcKey, std::move(compact));
+                        while (sh.decoded.size() > sh.capacity && !sh.fifo.empty()) {
+                            sh.decoded.erase(sh.fifo.front());
+                            sh.fifo.pop_front();
+                        }
                     }
                 }
             }
@@ -424,12 +646,46 @@ double TerrainTiles::sample(const ElevationTile& t, double tx, double ty, bool c
                     [&](std::uint32_t x, std::uint32_t y) { return static_cast<double>(t.heights[static_cast<std::size_t>(y) * t.size + x]); });
 }
 
+double TerrainTiles::sampleCompact(const CompactTile& t, double tx, double ty, bool centres) noexcept {
+    if (t.kind == CompactTile::Kind::Constant) return static_cast<double>(t.baseM);
+    if (t.kind == CompactTile::Kind::Quant8) {
+        const std::uint32_t size = t.size;
+        const float base = t.baseM;
+        const std::uint8_t* q = t.q8.data();
+        return bilinear(size, tx, ty, centres,
+                        [=](std::uint32_t x, std::uint32_t y) { return static_cast<double>(base + static_cast<float>(q[static_cast<std::size_t>(y) * size + x]) * (1.0f / 256.0f)); });
+    }
+    if (t.kind == CompactTile::Kind::Quant16) {
+        const std::uint32_t size = t.size;
+        const float base = t.baseM;
+        const std::uint16_t* q = t.q16.data();
+        return bilinear(size, tx, ty, centres,
+                        [=](std::uint32_t x, std::uint32_t y) { return static_cast<double>(base + static_cast<float>(q[static_cast<std::size_t>(y) * size + x]) * (1.0f / 256.0f)); });
+    }
+    const std::uint32_t size = t.size;
+    const float* f = t.f32.data();
+    return bilinear(size, tx, ty, centres,
+                    [=](std::uint32_t x, std::uint32_t y) { return static_cast<double>(f[static_cast<std::size_t>(y) * size + x]); });
+}
+
 float TerrainTiles::ancestorTexel(const ElevationTile& raw, unsigned qx, unsigned qy, double share, std::uint32_t i, std::uint32_t j) noexcept {
     std::uint32_t x0, y0;
     double tx, ty;
     ancestorAxis(ancestorCoord(qy, j, raw.size, share), raw.size, y0, ty);
     ancestorAxis(ancestorCoord(qx, i, raw.size, share), raw.size, x0, tx);
     return ancestorBlend(raw, x0, tx, y0, ty);
+}
+
+float TerrainTiles::ancestorTexelCompact(const CompactTile& raw, unsigned qx, unsigned qy, double share, std::uint32_t i, std::uint32_t j) noexcept {
+    if (raw.kind == CompactTile::Kind::Constant) return raw.baseM;
+    std::uint32_t x0, y0;
+    double tx, ty;
+    const std::uint32_t n = raw.size;
+    ancestorAxis(ancestorCoord(qy, j, n, share), n, y0, ty);
+    ancestorAxis(ancestorCoord(qx, i, n, share), n, x0, tx);
+    auto at = [&](std::uint32_t a, std::uint32_t b) { return static_cast<double>(raw.at(static_cast<std::size_t>(b) * n + a)); };
+    const double h = (at(x0, y0) * (1 - tx) + at(x0 + 1, y0) * tx) * (1 - ty) + (at(x0, y0 + 1) * (1 - tx) + at(x0 + 1, y0 + 1) * tx) * ty;
+    return static_cast<float>(h);
 }
 
 double TerrainTiles::pointHeightAboveEllipsoidM(double latitudeRad, double longitudeRad) const {
@@ -452,11 +708,11 @@ double TerrainTiles::pointHeightAboveEllipsoidM(double latitudeRad, double longi
         std::uint64_t gen = 0;
         unsigned x = ~0u, y = ~0u;
         unsigned sd = 0;
-        Tile tile;
+        CompactTilePtr tile;
         bool valid = false;
     };
     thread_local TlsPointTile tls;
-    Tile resolved;
+    CompactTilePtr resolved;
     unsigned sd = 0, sx = 0, sy = 0;
     bool hit = false;
     if (tls.valid && tls.instanceId == instanceId_ && tls.gen == curGen && tls.x == x && tls.y == y) {
@@ -492,11 +748,12 @@ double TerrainTiles::pointHeightAboveEllipsoidM(double latitudeRad, double longi
         }
     }
     if (!hit || !resolved || !resolved->valid()) return finish(0.0);
-    if (sd == 0) return finish(sample(*resolved, tx, ty, centres));
+    if (resolved->kind == CompactTile::Kind::Constant) return finish(static_cast<double>(resolved->baseM));
+    if (sd == 0) return finish(sampleCompact(*resolved, tx, ty, centres));
     const unsigned mask = (1u << sd) - 1u, qx = x & mask, qy = y & mask;
     const double share = 1.0 / static_cast<double>(1u << sd);
     const double rawH = bilinear(resolved->size, tx, ty, centres, [&](std::uint32_t i, std::uint32_t j) {
-        return static_cast<double>(ancestorTexel(*resolved, qx, qy, share, i, j));
+        return static_cast<double>(ancestorTexelCompact(*resolved, qx, qy, share, i, j));
     });
     return finish(rawH);
 }
@@ -673,7 +930,7 @@ void TerrainTiles::profile(double lat0, double lon0, double lat1, double lon1, i
     unsigned missX = ~0u, missY = ~0u;
     bool missValid = false;
     bool tileHasRunway = false;
-    Tile t;
+    CompactTilePtr t;
     mercatorAlong(lat0, lon0, lat1, lon1, n, tiles, [&](int i, double tx, double ty) {
         ty = std::clamp(ty, 0.0, tiles - 1e-9);
         const auto x = static_cast<unsigned>(std::floor(tx)), y = static_cast<unsigned>(std::floor(ty));
@@ -700,9 +957,13 @@ void TerrainTiles::profile(double lat0, double lon0, double lat1, double lon1, i
             out[i] = 0.0;
             return;
         }
+        if (t->kind == CompactTile::Kind::Constant) {
+            out[i] = flattenIfNeeded(tx, ty, static_cast<double>(t->baseM), tileHasRunway);
+            return;
+        }
         const double scale = 1.0 / static_cast<double>(1u << sd); // (the point at the source's level)
         if (sd == 0) {
-            out[i] = flattenIfNeeded(tx, ty, sample(*t, tx, ty, centres), tileHasRunway); // (this level on disk: as heightAboveEllipsoidM reads it)
+            out[i] = flattenIfNeeded(tx, ty, sampleCompact(*t, tx, ty, centres), tileHasRunway); // (this level on disk: as heightAboveEllipsoidM reads it)
             return;
         }
         // an ancestor: at its texel centres, held to its edge texels as fromAncestor() holds a tile made from it - the
@@ -713,7 +974,7 @@ void TerrainTiles::profile(double lat0, double lon0, double lat1, double lon1, i
         const auto x0 = static_cast<std::uint32_t>(std::min(std::floor(fx), hi - 1.0));
         const auto y0 = static_cast<std::uint32_t>(std::min(std::floor(fy), hi - 1.0));
         const double ax = fx - x0, ay = fy - y0;
-        auto at = [&](std::uint32_t a, std::uint32_t b) { return static_cast<double>(t->heights[static_cast<std::size_t>(b) * t->size + a]); };
+        auto at = [&](std::uint32_t a, std::uint32_t b) { return static_cast<double>(t->at(static_cast<std::size_t>(b) * t->size + a)); };
         const double rawH = (at(x0, y0) * (1 - ax) + at(x0 + 1, y0) * ax) * (1 - ay) + (at(x0, y0 + 1) * (1 - ax) + at(x0 + 1, y0 + 1) * ax) * ay;
         out[i] = flattenIfNeeded(tx, ty, rawH, tileHasRunway);
     });

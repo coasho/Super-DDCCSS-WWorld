@@ -1007,17 +1007,30 @@ bool Exhaust::set(std::size_t slot, std::size_t k, double radiusY, double radius
     const double bendMag = std::hypot(bendY, bendZ);
     const double reachOut = std::max(outlineReach, 1.0);
 
-    // Record exact curved downstream flame-tail anchor in body coordinates so Airflow smoke / contrails
-    // hand off smoothly from the fading curved flame tip instead of splitting at the nozzle lip.
+    // Record exact continuous downstream flame-tail anchor in body coordinates so Airflow smoke / contrails
+    // hand off smoothly without binary 5-12 m head jumps when afterburner toggles or body rates spike.
     flames_[i].anchor = SmokeAnchor{};
     if (shows && !kind.exhaustStack && j.reach > 0.0) {
-        const double sTail = kind.rocket ? 0.72 : (ab > 0.0 ? 0.85 : 0.0);
-        if (sTail > 0.0) {
-            const double xTail = sTail * j.reach;
-            const double bendPow = std::pow(sTail, 1.6);
-            const vsg::dvec3 localTail(xTail, bendY * bendPow, bendZ * bendPow);
+        double xTail = 0.0;
+        double bendScale = 0.0;
+        if (kind.rocket) {
+            xTail = 0.72 * j.reach;
+            bendScale = std::pow(0.72, 1.6);
+        } else {
+            const double abRamp = std::clamp(ab / 0.30, 0.0, 1.0);
+            const double abEase = abRamp * abRamp * (3.0 - 2.0 * abRamp);
+            const double dryTail = std::min(0.5, 0.85 * j.reach);
+            const double wetTail = std::max(0.85 * j.reach, dryTail);
+            xTail = dryTail + abEase * (wetTail - dryTail);
+            bendScale = abEase * std::pow(std::clamp(xTail / std::max(j.reach, 1e-3), 0.0, 1.0), 1.6);
+        }
+        if (xTail > 0.0) {
+            const double maxAnchorBend = 0.22 * j.reach;
+            const double aBendY = std::clamp(bendY * bendScale, -maxAnchorBend, maxAnchorBend);
+            const double aBendZ = std::clamp(bendZ * bendScale, -maxAnchorBend, maxAnchorBend);
+            const vsg::dvec3 localTail(xTail, aBendY, aBendZ);
             const vsg::dvec3 bodyTail =
-                nozzleInBody ? ((*nozzleInBody) * localTail) : vsg::dvec3(-xTail, -bendY * bendPow, bendZ * bendPow);
+                nozzleInBody ? ((*nozzleInBody) * localTail) : vsg::dvec3(-xTail, -aBendY, aBendZ);
             const double tailR =
                 j.radius + j.spreadNear * std::min(xTail, j.coreLength) + j.spreadFar * std::max(xTail - j.coreLength, 0.0);
             flames_[i].anchor = SmokeAnchor{bodyTail, tailR, engine, kind.rocket, true};

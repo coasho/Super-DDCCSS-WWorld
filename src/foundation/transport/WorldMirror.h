@@ -58,6 +58,10 @@ public:
     double ageSeconds() const noexcept;
     std::uint64_t vehicleSteps() const noexcept { return header_ ? header_->vehicleSteps.load(std::memory_order_relaxed) : 0; }
     std::uint64_t worldSteps() const noexcept { return header_ ? header_->worldSteps.load(std::memory_order_relaxed) : 0; }
+    std::uint32_t simStepAvgUs() const noexcept { return header_ ? header_->simStepAvgUs.load(std::memory_order_relaxed) : 0; }
+    std::uint32_t simStepPeakUs() const noexcept { return header_ ? header_->simStepPeakUs.load(std::memory_order_relaxed) : 0; }
+    std::uint32_t simStepLastUs() const noexcept { return header_ ? header_->simStepLastUs.load(std::memory_order_relaxed) : 0; }
+    std::uint32_t simStepBudgetUs() const noexcept { return header_ ? header_->simStepBudgetUs.load(std::memory_order_relaxed) : 0; }
     /// The publisher's requests that viewers follow a vehicle: a count bumped by each, and the vehicle id the last named.
     std::uint32_t focusSequence() const noexcept { return header_ ? header_->focusSequence.load(std::memory_order_acquire) : 0; }
     std::uint32_t focusVehicle() const noexcept { return header_ ? header_->focusVehicle.load(std::memory_order_relaxed) : 0; }

@@ -54,7 +54,7 @@ void main() {
   vec3 A = a0.xyz, B = b0.xyz;
   vec3 axis = B - A;
   float L = length(axis);
-  if (L < 1e-3) { hide(); return; }
+  if (L < 0.05) { hide(); return; }
   vec3 T = axis / L;
   vec3 M = 0.5 * (A + B);
   vec3 Z = normalize(F_eye.xyz + M);
@@ -67,8 +67,28 @@ void main() {
   vec3 Zw = up - T * dot(up, T);
   Zw = length(Zw) > 1e-3 ? normalize(Zw) : Z;
   vec3 Yw = cross(T, Zw);
-  vec3 nA = before.w == a0.w - 1.0 && length(B - before.xyz) > 1e-3 ? normalize(B - before.xyz) : T;
-  vec3 nB = after.w == b0.w + 1.0 && length(after.xyz - A) > 1e-3 ? normalize(after.xyz - A) : T;
+  // Scale-invariant true unit-tangent bisectors: immune to unequal adjacent segment lengths
+  // (e.g., short growing live head next to 0.25 s committed segment) so planes never tilt or flip.
+  vec3 nA = T;
+  if (before.w == a0.w - 1.0) {
+    vec3 dPrev = A - before.xyz;
+    float lPrev = length(dPrev);
+    if (lPrev > 0.05) {
+      vec3 tPrev = dPrev / lPrev;
+      vec3 bisA = tPrev + T;
+      if (dot(tPrev, T) > 0.25 && length(bisA) > 1e-3) nA = normalize(bisA);
+    }
+  }
+  vec3 nB = T;
+  if (after.w == b0.w + 1.0) {
+    vec3 dNext = after.xyz - B;
+    float lNext = length(dNext);
+    if (lNext > 0.05) {
+      vec3 tNext = dNext / lNext;
+      vec3 bisB = T + tNext;
+      if (dot(T, tNext) > 0.25 && length(bisB) > 1e-3) nB = normalize(bisB);
+    }
+  }
 
   // prefiltered by the pixel: a part thinner than one is widened by it, its extinction kept
   float sigmaPixel = 0.5 * F_eye.w * max(length(A), length(B));

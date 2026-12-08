@@ -50,6 +50,7 @@ private:
     mutable ipc::WeaponDiagnosticsV1 reader_;
     mutable ipc::WeaponThermalBandV1 bandReader_;
     std::shared_ptr<const ipc::WeaponDiagnosticFrameV1> frame_;
+    std::array<std::shared_ptr<ipc::WeaponDiagnosticFrameV1>,2> framePool_;
     mutable std::uint32_t selectedEntity_=0;
     mutable std::uint64_t selectedGeneration_=0,selectionRequest_=0,lastRequestFrame_=0;
     mutable unsigned selectedBand_=0;

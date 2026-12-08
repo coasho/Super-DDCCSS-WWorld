@@ -42,7 +42,10 @@
 #include <simgear/misc/sg_path.hxx>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -227,33 +230,51 @@ public:
                       JSBSim::FGColumnVector3& angularVel) const override {
         vel.InitMatrix();
         angularVel.InitMatrix();
-        if (t != depthT_) depthT_ = t, deepestFt_ = std::numeric_limits<double>::infinity(); // (a new step's queries)
+        const bool stepQuery = (t > 0.0);
+        if (stepQuery && t != depthT_) depthT_ = t, deepestFt_ = std::numeric_limits<double>::infinity(); // (a new step's queries)
 
         const double x = loc(1), y = loc(2), z = loc(3);
         double lat, lon, alt;
+        double sinLat, cosLat, sinLon, cosLon, rnFt;
         const double dx = x - x0_, dy = y - y0_, dz = z - z0_;
-        if (t == t0_ && dx * dx + dy * dy + dz * dz < kLocalFt * kLocalFt) {
+        const double distSq = dx * dx + dy * dy + dz * dz;
+        const double e2 = 1.0 - (b_ * b_) / (a_ * a_);
+        if (stepQuery && t == t0_ && distSq < kLocalFt * kLocalFt) {
             const double e = -sinLon0_ * dx + cosLon0_ * dy;
             const double n = -sinLat0_ * cosLon0_ * dx - sinLat0_ * sinLon0_ * dy + cosLat0_ * dz;
             const double u = cosLat0_ * cosLon0_ * dx + cosLat0_ * sinLon0_ * dy + sinLat0_ * dz;
             lat = lat0_ + n / feetPerRadLat_;
             lon = lon0_ + e / feetPerRadLon_;
             alt = alt0_ + u;
+            // First-order trig update exact to (d/R)^2 < 1e-11 rad within kLocalFt (50 ft).
+            const double dLat = lat - lat0_, dLon = lon - lon0_;
+            sinLat = sinLat0_ + cosLat0_ * dLat;
+            cosLat = cosLat0_ - sinLat0_ * dLat;
+            sinLon = sinLon0_ + cosLon0_ * dLon;
+            cosLon = cosLon0_ - sinLon0_ * dLon;
+            rnFt = rn0_;
         } else {
             JSBSim::FGLocation l = loc;
             l.SetEllipse(a_, b_);
             lat = l.GetGeodLatitudeRad();
             lon = l.GetLongitude();
             alt = l.GetGeodAltitude();
-            t0_ = t;
-            x0_ = x, y0_ = y, z0_ = z;
-            lat0_ = lat, lon0_ = lon, alt0_ = alt;
-            sinLat0_ = std::sin(lat), cosLat0_ = std::cos(lat), sinLon0_ = std::sin(lon), cosLon0_ = std::cos(lon);
-            // radii of curvature (feet): meridian M and prime vertical N, at the point's height
-            const double e2 = 1.0 - (b_ * b_) / (a_ * a_);
-            const double w = std::sqrt(1.0 - e2 * sinLat0_ * sinLat0_);
-            feetPerRadLat_ = a_ * (1.0 - e2) / (w * w * w) + alt;
-            feetPerRadLon_ = (a_ / w + alt) * cosLat0_;
+            sinLat = std::sin(lat);
+            cosLat = std::cos(lat);
+            sinLon = std::sin(lon);
+            cosLon = std::cos(lon);
+            const double w = std::sqrt(1.0 - e2 * sinLat * sinLat);
+            rnFt = a_ / w;
+            if (stepQuery) {
+                t0_ = t;
+                x0_ = x, y0_ = y, z0_ = z;
+                lat0_ = lat, lon0_ = lon, alt0_ = alt;
+                sinLat0_ = sinLat, cosLat0_ = cosLat, sinLon0_ = sinLon, cosLon0_ = cosLon;
+                rn0_ = rnFt;
+                // radii of curvature (feet): meridian M and prime vertical N, at the point's height
+                feetPerRadLat_ = a_ * (1.0 - e2) / (w * w * w) + alt;
+                feetPerRadLon_ = (rn0_ + alt) * cosLat0_;
+            }
         }
 
         if (moving_) {
@@ -265,8 +286,7 @@ public:
                                                      mg.normalEcef[1] / nMag,
                                                      mg.normalEcef[2] / nMag);
                 } else {
-                    const double cosLat = std::cos(lat);
-                    normal = JSBSim::FGColumnVector3(cosLat * std::cos(lon), cosLat * std::sin(lon), std::sin(lat));
+                    normal = JSBSim::FGColumnVector3(cosLat * cosLon, cosLat * sinLon, sinLat);
                 }
                 vel = JSBSim::FGColumnVector3(units::metresToFeet(mg.velocityEcefMs[0]),
                                               units::metresToFeet(mg.velocityEcefMs[1]),
@@ -276,19 +296,37 @@ public:
                                                      mg.angularVelEcefRadS[2]);
                 const double terrainFt = units::metresToFeet(mg.heightAboveEllipsoidM);
                 contact.SetEllipse(a_, b_);
-                contact.SetPositionGeodetic(lon, lat, terrainFt);
-                deepestFt_ = std::min(deepestFt_, alt - terrainFt);
+                contact = JSBSim::FGColumnVector3((rnFt + terrainFt) * cosLat * cosLon,
+                                                  (rnFt + terrainFt) * cosLat * sinLon,
+                                                  (rnFt * (1.0 - e2) + terrainFt) * sinLat);
+                if (stepQuery) deepestFt_ = std::min(deepestFt_, alt - terrainFt);
                 return alt - terrainFt;
             }
         }
 
-        const double cosLat = std::cos(lat);
-        normal = JSBSim::FGColumnVector3(cosLat * std::cos(lon), cosLat * std::sin(lon), std::sin(lat));
+        normal = JSBSim::FGColumnVector3(cosLat * cosLon, cosLat * sinLon, sinLat);
 
-        const double terrainFt = units::metresToFeet(provider_->pointHeightAboveEllipsoidM(lat, lon));
+        double terrainFt;
+        // High-altitude micro-step terrain reuse: within 1e-7 rad (~0.6 m, < 1/6 of a zoom-15
+        // elevation texel) and > 3000 ft AGL (far above ground effect & carrier decks), reuse
+        // the cached terrain elevation to avoid redundant Mercator trig on 100+ missile substeps/tick.
+        if (stepQuery && hasTerrain_ && alt > 700.0 && (alt - lastTerrainFt_) > 3000.0 &&
+            std::abs(lat - lastTerrainLat_) < 1e-7 && std::abs(lon - lastTerrainLon_) < 1e-7) {
+            terrainFt = lastTerrainFt_;
+        } else {
+            terrainFt = units::metresToFeet(provider_->pointHeightAboveEllipsoidM(lat, lon));
+            if (stepQuery) {
+                hasTerrain_ = true;
+                lastTerrainLat_ = lat;
+                lastTerrainLon_ = lon;
+                lastTerrainFt_ = terrainFt;
+            }
+        }
         contact.SetEllipse(a_, b_);
-        contact.SetPositionGeodetic(lon, lat, terrainFt);
-        deepestFt_ = std::min(deepestFt_, alt - terrainFt);
+        contact = JSBSim::FGColumnVector3((rnFt + terrainFt) * cosLat * cosLon,
+                                          (rnFt + terrainFt) * cosLat * sinLon,
+                                          (rnFt * (1.0 - e2) + terrainFt) * sinLat);
+        if (stepQuery) deepestFt_ = std::min(deepestFt_, alt - terrainFt);
         return alt - terrainFt;
     }
 
@@ -314,7 +352,7 @@ public:
 
     /// Drops the step's frame: the next query starts a new one, as a new
     /// callback's first does.
-    void forget() noexcept { t0_ = -1.0, depthT_ = -1.0, deepestFt_ = std::numeric_limits<double>::infinity(); }
+    void forget() noexcept { t0_ = -1.0, hasTerrain_ = false, depthT_ = -1.0, deepestFt_ = std::numeric_limits<double>::infinity(); }
 
     // JSBSim may try to move the terrain (IC files, scripts); the provider is
     // authoritative, so these are deliberately ignored.
@@ -325,17 +363,19 @@ public:
     }
 
 private:
-    static constexpr double kLocalFt = 100.0; // points this close to a step's first share its frame
+    static constexpr double kLocalFt = 50.0; // points within 50 ft share local ENU frame (exact to < 0.02 mm)
 
     std::shared_ptr<const GroundProvider> provider_;
     const MovingGroundProviderV1* moving_ = nullptr;
     double a_, b_;
-    // The step's first point (ECEF feet) and its local frame; one vehicle's
+    // The local ENU linearization origin (ECEF feet); one vehicle's
     // callback is only ever called from the thread stepping that vehicle.
     mutable double t0_ = -1.0, x0_ = 0.0, y0_ = 0.0, z0_ = 0.0;
     mutable double lat0_ = 0.0, lon0_ = 0.0, alt0_ = 0.0;
     mutable double sinLat0_ = 0.0, cosLat0_ = 1.0, sinLon0_ = 0.0, cosLon0_ = 1.0;
-    mutable double feetPerRadLat_ = 1.0, feetPerRadLon_ = 1.0;
+    mutable double rn0_ = 1.0, feetPerRadLat_ = 1.0, feetPerRadLon_ = 1.0;
+    mutable bool hasTerrain_ = false;
+    mutable double lastTerrainLat_ = 0.0, lastTerrainLon_ = 0.0, lastTerrainFt_ = 0.0;
     mutable double depthT_ = -1.0, deepestFt_ = std::numeric_limits<double>::infinity();
 };
 
@@ -1493,7 +1533,14 @@ void JsbsimModel::stepObservedV1(const ControlInputs& in, NativeStepObserverV1 d
             structuralObserved_.substeps=static_cast<unsigned>(substeps);
             structuralObservedValid_=cgFromOriginBodyM(structuralObserved_.cgFromOriginBodyM);
         }
-        if (checkDivergence(substep + 1 == substeps)) checkTerrainStrike();
+        if (checkDivergence(substep + 1 == substeps)) {
+            // Skip redundant swept DEM queries on internal substeps when safely > 900 m AGL
+            // (even a Mach 5 missile covers < 15 m per substep); final substep always updates history.
+            if (substep + 1 == substeps ||
+                static_cast<const ProviderGroundCallback*>(groundCallback_)->deepestFt() <= 3000.0) {
+                checkTerrainStrike();
+            }
+        }
         if (crashed_ || diverged_) break;
     }
     updateGroundSurfaceFilter(dt_);

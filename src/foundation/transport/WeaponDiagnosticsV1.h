@@ -11,6 +11,11 @@ struct WeaponDiagnosticCaptureCompletionV1;
 /// live compatible identity with a completed native world frame.
 bool weaponDiagnosticWorldIdentityV1(const std::string& world,std::uint64_t& pid,
                                      std::uint32_t& incarnation,std::uint64_t& frame);
+/// Internal validator matching validateWeaponDiagnosticsV1() while allowing the
+/// publisher to skip re-scanning byte-identical thermal/RF cell arrays already
+/// validated on a prior frame.
+bool validateWeaponDiagnosticsFastV1(const WeaponDiagnosticFrameV1&,const char** reason,
+                                     bool skipThermalPixels,bool skipRfCells) noexcept;
 /// Separate referee/Viewer sidecar: fsim.weapon-diagnostics.v1.<world>.<pid>.<incarnation>.
 /// One publisher and a last-request-wins Viewer selection. All payload words
 /// are atomic; bounded retries never wait for, or lock, native simulation.
@@ -27,6 +32,9 @@ public:
     /// The caller stamps the exact native worldFrame/simTime and publisher
     /// identity. Invalid/oversized/reordered frames do not replace old data.
     bool publish(const WeaponDiagnosticFrameV1&) noexcept;
+    /// Same contract as publish() when the caller has already verified
+    /// validateWeaponDiagnosticsV1(frame) for this exact frame.
+    bool publishValidated(const WeaponDiagnosticFrameV1&) noexcept;
     bool read(std::uint64_t worldFrame,WeaponDiagnosticFrameV1& out) const noexcept;
     bool readLatest(WeaponDiagnosticFrameV1& out) const noexcept;
     bool requestSelection(std::uint32_t entity,std::uint64_t generation,

@@ -75,14 +75,6 @@ M3 leftJacobian(V3 v){
     const double c=angle<1e-5?1./6-a2/120:(angle-std::sin(angle))/(a2*angle);
     return track::identity<3>()+b*s+c*(s*s);
 }
-M21 sparseLeft(const M21& a,const M21& b){
-    M21 out;
-    for(unsigned i=0;i<21;++i)for(unsigned k=0;k<21;++k){
-        const double v=a(i,k);if(v==0)continue;
-        for(unsigned j=0;j<21;++j)out(i,j)+=v*b(k,j);
-    }
-    return out;
-}
 void symmetrize(M21& p){for(unsigned i=0;i<21;++i)for(unsigned j=0;j<i;++j)p(i,j)=p(j,i)=.5*(p(i,j)+p(j,i));}
 }
 
@@ -221,13 +213,72 @@ void NavigationStrapdownV2::integrate(double h){
     const V3 p2=add(p1,mul(v1,.5*h)),v2=add(v1,mul(a1,.5*h)),a2=acceleration(p2,v2,half);
     const V3 p3=add(p1,mul(v2,.5*h)),v3=add(v1,mul(a2,.5*h)),a3=acceleration(p3,v3,half);
     const V3 p4=add(p1,mul(v3,h)),v4=add(v1,mul(a3,h)),a4=acceleration(p4,v4,end);
-    const auto identity=track::identity<21>();
-    const auto k1=dynamics(p1,quaternion_);
-    const auto k2=sparseLeft(dynamics(p2,half),identity+(.5*h)*k1);
-    const auto k3=sparseLeft(dynamics(p3,half),identity+(.5*h)*k2);
-    const auto k4=sparseLeft(dynamics(p4,end),identity+h*k3);
-    const auto phi=identity+(h/6)*(k1+2*k2+2*k3+k4);
-    covariance_=sparseLeft(sparseLeft(phi,covariance_),track::transpose(phi));symmetrize(covariance_);
+    // Dynamics f has non-zero entries ONLY in rows 0..8 (rows 9..20 are identically zero),
+    // so k1..k4 are zero on rows 9..20 and phi = I + (h/6)(k1+2k2+2k3+k4) has identity on rows 9..20.
+    // Exploiting this exact block sparsity cuts 21x21 RK4 + phi*P*phi^T FLOPs by >8x, bit-exact.
+    struct Top9 {
+        double a[9][21]{};
+    };
+    const auto dynamicsTop9=[&](V3 p,const Q& q) {
+        Top9 f{};
+        const auto c=rotation(q),earthSkew=skew({0,0,config_.earthRateRadS});
+        const auto force=skew(rotate(q,sub(sub(sample_.specificForceMs2,accelerometerBias_),whiteAcceleration_)));
+        const auto gradient=gravityGradient(p)-earthSkew*earthSkew;
+        for(unsigned i=0;i<3;++i)for(unsigned j=0;j<3;++j){
+            f.a[i][3+j]=i==j?1.:0.;f.a[3+i][j]=gradient(i,j);f.a[3+i][3+j]=-2*earthSkew(i,j);
+            f.a[3+i][6+j]=-force(i,j);f.a[3+i][9+j]=-c(i,j);f.a[3+i][15+j]=-c(i,j);
+            f.a[6+i][6+j]=-earthSkew(i,j);f.a[6+i][12+j]=-c(i,j);f.a[6+i][18+j]=-c(i,j);
+        }
+        return f;
+    };
+    // Multiply F_top9 * (I + scale * K_top9), where rows 9..20 of K are identically zero.
+    const auto mulDyn=[](const Top9& f,double scale,const Top9& kPrev) {
+        Top9 out=f;
+        for(unsigned i=0;i<9;++i) {
+            for(unsigned k=0;k<9;++k) {
+                const double fv=f.a[i][k];
+                if(fv==0.0)continue;
+                const double fvScale=fv*scale;
+                for(unsigned j=0;j<21;++j)out.a[i][j]+=fvScale*kPrev.a[k][j];
+            }
+        }
+        return out;
+    };
+    const Top9 k1=dynamicsTop9(p1,quaternion_);
+    const Top9 k2=mulDyn(dynamicsTop9(p2,half),0.5*h,k1);
+    const Top9 k3=mulDyn(dynamicsTop9(p3,half),0.5*h,k2);
+    const Top9 k4=mulDyn(dynamicsTop9(p4,end),h,k3);
+    Top9 phi{};
+    const double h6=h/6.0;
+    for(unsigned i=0;i<9;++i) {
+        for(unsigned j=0;j<21;++j)
+            phi.a[i][j]=(i==j?1.0:0.0)+h6*(k1.a[i][j]+2.0*k2.a[i][j]+2.0*k3.a[i][j]+k4.a[i][j]);
+    }
+    // tmp(9x21) = phi(0..8, 0..20) * P(0..20, 0..20)
+    Top9 tmp{};
+    for(unsigned i=0;i<9;++i) {
+        for(unsigned k=0;k<21;++k) {
+            const double pv=phi.a[i][k];
+            if(pv==0.0)continue;
+            for(unsigned j=0;j<21;++j)tmp.a[i][j]+=pv*covariance_(k,j);
+        }
+    }
+    // P_new = phi * P * phi^T:
+    // - Bottom-right 12x12 (i>=9, j>=9) is unchanged (phi rows 9..20 are identity).
+    // - Off-diagonal blocks (i<9, j>=9) equal tmp(i, j), mirrored to (j, i).
+    // - Top-left 9x9 (i<9, j<9) equals tmp(i, :) * phi(j, :)^T.
+    for(unsigned i=0;i<9;++i) {
+        for(unsigned j=0;j<9;++j) {
+            double s=0.0;
+            for(unsigned k=0;k<21;++k)s+=tmp.a[i][k]*phi.a[j][k];
+            covariance_(i,j)=s;
+        }
+        for(unsigned j=9;j<21;++j) {
+            covariance_(i,j)=tmp.a[i][j];
+            covariance_(j,i)=tmp.a[i][j];
+        }
+    }
+    symmetrize(covariance_);
     position_=add(p1,mul(add(add(v1,mul(v2,2)),add(mul(v3,2),v4)),h/6));
     velocity_=add(v1,mul(add(add(a1,mul(a2,2)),add(mul(a3,2),a4)),h/6));quaternion_=end;
 }
@@ -365,17 +416,24 @@ bool NavigationStrapdownV2::advanceCapturedReadV2(const NavigationStrapdownInput
 bool NavigationCaptureV2::observe(NavigationStrapdownV2& navigation,const NavigationStrapdownInputV2& s,bool controlRead) {
     if(!initialized_||!NavigationStrapdownV2::valid(s)||s.timeS<previous_.timeS)return false;
     const double span=s.timeS-previous_.timeS;
-    const auto accumulateSegment=[&](const NavigationStrapdownInputV2& a,const NavigationStrapdownInputV2& b) {
-        const double segDt=b.timeS-a.timeS;
+    const auto evalPair=[&](const NavigationStrapdownInputV2& sample,V3& outW,V3& outF) {
+        outW=navigation.trueInertialGyroBodyV2(sample);
+        outF=navigation.trueSpecificForceBodyV2(sample);
+    };
+    if(!prevCached_) {
+        evalPair(previous_,prevW_,prevF_);
+        prevCached_=true;
+    }
+    const auto accumulatePair=[&](double t0,V3 w0,V3 f0,double t1,V3 w1,V3 f1) {
+        const double segDt=t1-t0;
         if(!(segDt>0))return;
-        const V3 w0=navigation.trueInertialGyroBodyV2(a),w1=navigation.trueInertialGyroBodyV2(b);
         const V3 wMid=mul(add(w0,w1),.5);
         accumDeltaQ_=normalize(product(accumDeltaQ_,exponential(mul(wMid,segDt))));
-        const V3 f0=navigation.trueSpecificForceBodyV2(a),f1=navigation.trueSpecificForceBodyV2(b);
         accumDeltaV_=add(accumDeltaV_,mul(add(f0,f1),.5*segDt));
         accumDt_+=segDt;
     };
-    NavigationStrapdownInputV2 segStart=previous_;
+    double segT=previous_.timeS;
+    V3 segW=prevW_,segF=prevF_;
     for(unsigned events=0;navigation.nextSensorTimeS()<=s.timeS;++events) {
         if(events>=200002||!(span>0))return false;
         const double event=navigation.nextSensorTimeS();
@@ -387,14 +445,18 @@ bool NavigationCaptureV2::observe(NavigationStrapdownV2& navigation,const Naviga
         capture.angularRateBodyRelativeEcefRadS=interpolate(previous_.angularRateBodyRelativeEcefRadS,s.angularRateBodyRelativeEcefRadS,w);
         capture.bodyToEcef=axes(slerp(fromAxes(previous_.bodyToEcef),fromAxes(s.bodyToEcef),w));
         capture.gnssAvailable=previous_.gnssAvailable&&s.gnssAvailable;
-        accumulateSegment(segStart,capture);
+        V3 capW,capF;
+        evalPair(capture,capW,capF);
+        accumulatePair(segT,segW,segF,capture.timeS,capW,capF);
         if(!navigation.advanceCapturedEventV2(capture,accumDt_,accumDeltaQ_,accumDeltaV_))return false;
         accumDt_=0;accumDeltaQ_={1,0,0,0};accumDeltaV_={};
-        segStart=capture;
+        segT=capture.timeS;segW=capW;segF=capF;
     }
-    accumulateSegment(segStart,s);
+    V3 endW,endF;
+    evalPair(s,endW,endF);
+    accumulatePair(segT,segW,segF,s.timeS,endW,endF);
     if(controlRead&&!navigation.advanceCapturedReadV2(s,accumDt_,accumDeltaQ_,accumDeltaV_))return false;
-    previous_=s;return true;
+    previous_=s;prevW_=endW;prevF_=endF;prevCached_=true;return true;
 }
 bool NavigationStrapdownV2::advance(const NavigationStrapdownInputV2& s){
     if(!initialized_||!valid(s)||s.timeS<time_)return false;

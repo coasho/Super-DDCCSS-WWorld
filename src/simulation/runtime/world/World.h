@@ -1367,16 +1367,32 @@ private:
     void stepDms();
     std::unique_ptr<ipc::WorldPublisher> publisher_;
     void publishWeaponDiagnosticsV1();
-    void fillWeaponDiagnosticsV1(const Entry&,ipc::WeaponDiagnosticFrameV1&);
-    void fillWeaponSensorDiagnosticsV1(const Entry&,ipc::WeaponDiagnosticFrameV1&);
+    struct WeaponSensorCacheV1 {
+        std::uint32_t entity = 0;
+        std::uint64_t generation = 0;
+        const void* provider = nullptr;
+        bool thermalPopulated = false;
+        bool thermalValidated = false;
+        double thermalTimeS = -1.0;
+        unsigned thermalBand = 0;
+        bool rfPopulated = false;
+        bool rfValidated = false;
+        double rfTimeS = -1.0;
+    };
+    void fillWeaponDiagnosticsV1(const Entry&,ipc::WeaponDiagnosticFrameV1&,WeaponSensorCacheV1* = nullptr);
+    void fillWeaponSensorDiagnosticsV1(const Entry&,ipc::WeaponDiagnosticFrameV1&,WeaponSensorCacheV1* = nullptr);
     std::unique_ptr<ipc::WeaponDiagnosticsV1> weaponDiagnosticsV1_;
     std::unique_ptr<ipc::WeaponThermalBandV1> weaponThermalBandV1_;
     std::unique_ptr<ipc::WeaponDiagnosticsRecorderV1> weaponDiagnosticsRecorderV1_;
+    std::unique_ptr<ipc::WeaponDiagnosticFrameV1> weaponDiagnosticScratchV1_;
+    WeaponSensorCacheV1 weaponDiagnosticScratchCacheV1_;
     std::map<std::uint32_t,std::unique_ptr<ipc::WeaponDiagnosticFrameV1>> weaponDiagnosticHistoryV1_;
+    std::map<std::uint32_t,WeaponSensorCacheV1> weaponDiagnosticHistoryCacheV1_;
     std::string weaponDiagnosticFailureV1_;
     struct WeaponEventGeneration {std::uint64_t source=0,target=0;};
     std::map<std::uint64_t,WeaponEventGeneration> weaponEventGenerationsV1_;
-    void recordWeaponEventGenerationV1(const ms::EngagementEvent&,std::uint64_t,std::uint64_t);
+    std::map<std::pair<std::uint32_t,std::uint64_t>,std::deque<std::size_t>> weaponEventIndicesV1_;
+    void recordWeaponEventGenerationV1(const ms::EngagementEvent&,std::uint64_t,std::uint64_t,std::size_t);
 
     struct WeaponEffectsDiagnosticCache {
         std::uint64_t generation=0,revision=0,publishedRevision=0;
@@ -1471,6 +1487,11 @@ private:
     std::size_t liveCount_ = 0;
     double simTime_ = 0.0;
     std::uint64_t vehicleSteps_ = 0, worldSteps_ = 0;
+    // Lock-free simulation-layer step timing telemetry published into WorldHeader.
+    double stepTimeEmaUs_ = 0.0;
+    std::uint32_t stepTimePeakWindowUs_ = 0;
+    std::uint32_t stepTimePeakHeldUs_ = 0;
+    std::int64_t stepPeakWindowStartNs_ = 0;
     std::unordered_map<std::uint32_t, std::unique_ptr<Answers>> views_; ///< each vehicle's host's view (AB-2c: its own data)
     /// A frame and its owner (AB-2c).
     struct KeptFrame {

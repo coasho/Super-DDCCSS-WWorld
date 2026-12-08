@@ -130,12 +130,14 @@ bool lookupBoomReceptacleBodyM(const std::string& rawType, vsg::dvec3& portOut) 
 bool lookupTankerPivotBodyM(const std::string& rawType, bool isDrogue, vsg::dvec3& pivOut) noexcept {
     const std::string key = normalizeRefuelTypeKey(rawType);
     if (key == "kc135r") {
-        pivOut = vsg::dvec3(-15.0, 0.0, 0.42);
+        // Flush into kc135r.glb ventral tailcone (measured z_belly = -0.01 m at x = -15.0 m)
+        pivOut = vsg::dvec3(-14.8, 0.0, -0.06);
         return true;
     }
     if (key == "kc46a") {
-        // Real Boeing KC-46A: CDS HDU exits forward ventral fuselage (-16.8 m), Flying Boom aft (-19.5 m)
-        pivOut = isDrogue ? vsg::dvec3(-16.8, 0.0, 1.05) : vsg::dvec3(-19.5, 0.0, 0.96);
+        // Real Boeing KC-46A: CDS HDU exits ventral belly (-16.8 m, z_belly = +0.85 m -> +0.78 m),
+        // Flying Boom exits aft ventral tailcone (-19.5 m, z_belly = +0.24 m -> +0.18 m).
+        pivOut = isDrogue ? vsg::dvec3(-16.8, 0.0, 0.78) : vsg::dvec3(-19.5, 0.0, 0.18);
         return true;
     }
     return false;
@@ -1584,13 +1586,15 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
             for (int i = 0; i <= kHoseSegs; ++i) {
                 const double t = static_cast<double>(i) / static_cast<double>(kHoseSegs);
                 const double sag = sagAmpM * std::sin(kPi * t) * (1.0 - 0.25 * t);
-                const double sway = swayAmpM * t * std::sin(wallTime * 3.8 - t * 5.0);
+                // Taper hose sway to exact zero at both endpoints (t=0 pivot and t=1 coupler tip)
+                // so the braided hose never detaches from the MA-2 basket coupler.
+                const double sway = swayAmpM * std::sin(kPi * t) * std::sin(wallTime * 3.8 - t * 5.0);
                 pts[i] = pivot + dir * (len * t) - bUp * sag + bRight * sway;
             }
 
-            // Tanker ventral Hose Drum Unit (HDU) pod exit fairing anchored flush to aft fuselage belly
+            // Tanker ventral Hose Drum Unit (HDU) pod exit fairing anchored flush inside aft fuselage belly
             const vsg::dvec3 pPodFront = haveTankerBasis
-                                             ? (pivot + refFwd * 0.48 + refUp * 0.10)
+                                             ? (pivot + refFwd * 0.55 + refUp * 0.22)
                                              : (pivot - dir * 0.36);
             const vsg::dvec3 pPodMid = pivot + dir * 0.36;
             const vsg::dvec3 pPodLip = pivot + dir * 0.58;
@@ -1600,35 +1604,8 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                          vsg::vec4(9.0f, 0.0f, 0.44f, 0.25f), 0.03f, 0.045f);
             pushCylinder(pPodLip - dir * 0.05, pPodLip + dir * 0.05, 0.132, 0.112, 12, brushedSteel,
                          vsg::vec4(9.0f, 0.0f, 0.72f, 0.10f), 0.045f, 0.05f);
-
-            // Real Boeing KC-46A Pegasus: while the forward Centerline Drogue System (CDS) reels out
-            // its hose from x = -16.8 m, the rigid flying boom remains physically stowed under the
-            // aft ventral tailcone (x = -19.5 m, el = -5 deg, stowed length 8.4 m)!
-            if (haveTankerBasis && tankerKey == "kc46a" && rf.tankerSlot < states.size()) {
-                const sim::VehicleState& ts = states[rf.tankerSlot];
-                const vsg::dvec3 tankerOrig(ts.positionEcef[0], ts.positionEcef[1], ts.positionEcef[2]);
-                const vsg::dvec3 sbPiv = tankerOrig + bodyToEcef(ts, vsg::dvec3(-19.5, 0.0, 0.96));
-                const double sbEl = -5.5 * (kPi / 180.0);
-                const vsg::dvec3 sbDir = vsg::normalize(bodyToEcef(ts, vsg::dvec3(-std::cos(sbEl), 0.0, -std::sin(sbEl))));
-                const vsg::dvec3 sbOuterEnd = sbPiv + sbDir * 7.2;
-                const vsg::dvec3 sbTip = sbPiv + sbDir * 8.4;
-                pushCylinder(sbPiv + refUp * 0.18 + refFwd * 0.16, sbPiv + sbDir * 0.70, 0.32, 0.25, 10, darkGunmetal,
-                             vsg::vec4(9.0f, 0.0f, 0.44f, 8.4f), 0.0f, 0.08f);
-                pushCylinder(sbPiv + sbDir * 0.70, sbOuterEnd, 0.25, 0.19, 10, boomGray,
-                             vsg::vec4(9.0f, 0.0f, 0.20f, 8.4f), 0.08f, 0.85f);
-                pushCylinder(sbOuterEnd, sbTip, 0.135, 0.085, 10, brushedSteel,
-                             vsg::vec4(9.0f, 0.0f, 0.72f, 8.4f), 0.85f, 1.0f);
-                const vsg::dvec3 sbFinAnchor = sbPiv + sbDir * 5.95;
-                for (const double side : {-1.0, 1.0}) {
-                    const vsg::dvec3 wa = vsg::normalize(refRight * (side * 0.927) + refUp * 0.375);
-                    const vsg::dvec3 fn = vsg::normalize(vsg::cross(sbDir, wa));
-                    const vsg::dvec3 r0 = sbFinAnchor + wa * 0.16;
-                    const vsg::dvec3 r1 = r0 + sbDir * 0.96;
-                    const vsg::dvec3 t0 = r0 + wa * 1.25 + sbDir * 0.42;
-                    const vsg::dvec3 t1 = t0 + sbDir * 0.46;
-                    pushAirfoilFin(r0, r1, t0, t1, fn, 0.036, finGray, vsg::vec4(9.0f, 0.0f, 0.20f, 1.25f));
-                }
-            }
+            // Note: kc46a.glb already carries its native fsim:stowed_boom node, which VehicleVisuals keeps
+            // visible whenever the centerline drogue is active — do NOT draw a duplicate procedural stowed boom.
 
             // 28-segment matte dark charcoal braided rubber hose (~#1E2227 sRGB) along smooth physical catenary
             const vsg::vec4 hoseRubberA(0.018f, 0.021f, 0.026f, 1.0f);
@@ -1738,25 +1715,33 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                     }
                     const sim::VehicleState& rSt = states[rs];
                     const vsg::dvec3 recOrig(rSt.positionEcef[0], rSt.positionEcef[1], rSt.positionEcef[2]);
-                    if (!isCoupledRec && vsg::length(recOrig - tip) > 95.0) continue;
+                    const double distToBasket = vsg::length(recOrig - tip);
+                    if (!isCoupledRec && distToBasket > 115.0) continue;
+                    // Smooth distance-based probe deployment (115 m -> 75 m) instead of abrupt 1-frame pop-in.
+                    const double rawExt = isCoupledRec ? 1.0 : std::clamp((115.0 - distToBasket) / 40.0, 0.0, 1.0);
+                    const double ext01 = rawExt * rawExt * (3.0 - 2.0 * rawExt);
+                    if (ext01 < 0.02) continue;
 
-                    // Anchor probe root cleanly into the forward nose bay skin and sweep outboard/forward
+                    // Anchor probe root cleanly inside the forward nose bay skin and smoothly deploy outboard/forward
                     // to the extended tip so the MA-2 basket always clears the canopy & forward fuselage.
                     const double sideSign = (tipBody.y >= 0.0) ? 1.0 : -1.0;
                     const vsg::dvec3 bayBody(tipBody.x - 1.55, tipBody.y - sideSign * 0.62, tipBody.z + 0.34);
-                    const vsg::dvec3 elbowBody(tipBody.x - 0.88, tipBody.y - sideSign * 0.04, tipBody.z + 0.03);
-                    const vsg::dvec3 neckBody(tipBody.x - 0.22, tipBody.y, tipBody.z);
-                    const vsg::dvec3 ringBody(tipBody.x - 0.15, tipBody.y, tipBody.z);
+                    const vsg::dvec3 elbowFull(tipBody.x - 0.88, tipBody.y - sideSign * 0.04, tipBody.z + 0.03);
+                    const vsg::dvec3 neckFull(tipBody.x - 0.22, tipBody.y, tipBody.z);
+                    const vsg::dvec3 ringFull(tipBody.x - 0.15, tipBody.y, tipBody.z);
                     const vsg::dvec3 strutRootBody(tipBody.x - 1.22, tipBody.y - sideSign * 0.56, tipBody.z + 0.36);
-                    const vsg::dvec3 strutTopBody(tipBody.x - 0.82, tipBody.y - sideSign * 0.08, tipBody.z + 0.06);
+                    const vsg::dvec3 strutTopFull(tipBody.x - 0.82, tipBody.y - sideSign * 0.08, tipBody.z + 0.06);
 
+                    const auto lerpBody = [&](const vsg::dvec3& dst) noexcept {
+                        return bayBody + (dst - bayBody) * ext01;
+                    };
                     const vsg::dvec3 pBay = recOrig + bodyToEcef(rSt, bayBody);
-                    const vsg::dvec3 pElbow = recOrig + bodyToEcef(rSt, elbowBody);
-                    const vsg::dvec3 pNeck = recOrig + bodyToEcef(rSt, neckBody);
-                    const vsg::dvec3 pRing = recOrig + bodyToEcef(rSt, ringBody);
-                    const vsg::dvec3 pTip = recOrig + bodyToEcef(rSt, tipBody);
+                    const vsg::dvec3 pElbow = recOrig + bodyToEcef(rSt, lerpBody(elbowFull));
+                    const vsg::dvec3 pNeck = recOrig + bodyToEcef(rSt, lerpBody(neckFull));
+                    const vsg::dvec3 pRing = recOrig + bodyToEcef(rSt, lerpBody(ringFull));
+                    const vsg::dvec3 pTip = recOrig + bodyToEcef(rSt, lerpBody(tipBody));
                     const vsg::dvec3 pStrutRoot = recOrig + bodyToEcef(rSt, strutRootBody);
-                    const vsg::dvec3 pStrutTop = recOrig + bodyToEcef(rSt, strutTopBody);
+                    const vsg::dvec3 pStrutTop = recOrig + bodyToEcef(rSt, strutRootBody + (strutTopFull - strutRootBody) * ext01);
 
                     // Recessed bay door collar + matte dark metallic forged mast + actuation strut
                     pushCylinder(pBay, pBay + (pElbow - pBay) * 0.35, 0.090, 0.068, 8, bayDark,
@@ -1780,7 +1765,7 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
         const double collarLen = std::min(0.48, std::max(0.24, len * 0.045));
         const double nozzleLen = std::min(0.60, std::max(0.28, len * 0.052));
         const vsg::dvec3 pMount = haveTankerBasis
-                                      ? (pivot + refUp * 0.20 + refFwd * 0.18)
+                                      ? (pivot + refUp * 0.24 + refFwd * 0.22)
                                       : (pivot - dir * 0.18);
         const vsg::dvec3 pFairing = pivot + dir * std::min(0.76, outerLen * 0.16);
         const vsg::dvec3 pOuterEnd = pivot + dir * outerLen;

@@ -5706,6 +5706,79 @@ void ScenarioHubGui::recordPlan2Shell() const {
                               : (telemFps >= 25.0) ? colAmber
                               : (telemFps > 0.1)   ? colRose
                                                    : colTextMut;
+
+        // Simulation-layer compute latency / stutter pill displayed immediately to the right of FPS.
+        const int simHealth = controls_->simHealthState.load(std::memory_order_relaxed);
+        const double simAvgMs = controls_->simStepAvgMs.load(std::memory_order_relaxed);
+        const double simPeakMs = controls_->simStepPeakMs.load(std::memory_order_relaxed);
+        const double simBudgetMs = controls_->simStepBudgetMs.load(std::memory_order_relaxed);
+        const double simRtfVal = controls_->simRtf.load(std::memory_order_relaxed);
+        const double simAgeS = controls_->simAgeSeconds.load(std::memory_order_relaxed);
+        char simTxt[64];
+        simTxt[0] = '\0';
+        char simTip[256];
+        simTip[0] = '\0';
+        ImU32 simDotCol = colTextMut;
+        ImU32 simTxtCol = colTextSec;
+        if (simHealth >= 1 && simHealth <= 4) {
+            const char* stateLbl = (simHealth == 1) ? "流畅"
+                                 : (simHealth == 2) ? "偏慢"
+                                 : (simHealth == 3) ? "卡顿"
+                                                    : "停滞";
+            if (simHealth == 1) {
+                simDotCol = colEmerald;
+                simTxtCol = colEmerald;
+                if (simAvgMs > 0.05) std::snprintf(simTxt, sizeof simTxt, "仿真流畅 %.1fms", simAvgMs);
+                else if (simRtfVal > 0.01) std::snprintf(simTxt, sizeof simTxt, "仿真流畅 %.2fx", simRtfVal);
+                else std::snprintf(simTxt, sizeof simTxt, "仿真流畅");
+            } else if (simHealth == 2) {
+                simDotCol = colAmber;
+                simTxtCol = colAmber;
+                if (simBudgetMs > 0.1 && simPeakMs >= 1.8 * simBudgetMs && simAvgMs < 0.85 * simBudgetMs) {
+                    std::snprintf(simTxt, sizeof simTxt, "仿真偶卡 %.0fms", simPeakMs);
+                } else if (simRtfVal > 0.01 && simRtfVal < 0.92 && simAvgMs > 0.05) {
+                    std::snprintf(simTxt, sizeof simTxt, "仿真偏慢 %.2fx·%.1fms", simRtfVal, simAvgMs);
+                } else if (simAvgMs > 0.05) {
+                    std::snprintf(simTxt, sizeof simTxt, "仿真偏慢 %.1fms", simAvgMs);
+                } else {
+                    std::snprintf(simTxt, sizeof simTxt, "仿真偏慢");
+                }
+            } else if (simHealth == 3) {
+                simDotCol = colRose;
+                simTxtCol = colRose;
+                if (simRtfVal > 0.01 && simRtfVal < 0.85 && simAvgMs > 0.05) {
+                    std::snprintf(simTxt, sizeof simTxt, "仿真卡顿 %.2fx·%.0fms", simRtfVal, simAvgMs);
+                } else if (simBudgetMs > 0.1 && simPeakMs >= 3.0 * simBudgetMs && simAvgMs < simBudgetMs) {
+                    std::snprintf(simTxt, sizeof simTxt, "仿真卡顿 峰值%.0fms", simPeakMs);
+                } else if (simAvgMs > 0.05) {
+                    std::snprintf(simTxt, sizeof simTxt, "仿真卡顿 %.0fms", simAvgMs);
+                } else if (simRtfVal > 0.01) {
+                    std::snprintf(simTxt, sizeof simTxt, "仿真卡顿 %.2fx", simRtfVal);
+                } else {
+                    std::snprintf(simTxt, sizeof simTxt, "仿真卡顿");
+                }
+            } else {
+                simDotCol = colRose;
+                simTxtCol = colRose;
+                std::snprintf(simTxt, sizeof simTxt, "仿真停滞 %.1fs", simAgeS);
+            }
+            const double loadPct = (simBudgetMs > 0.1 && simAvgMs > 0.0) ? (100.0 * simAvgMs / simBudgetMs) : 0.0;
+            if (simBudgetMs > 0.1 && simAvgMs > 0.0) {
+                std::snprintf(simTip, sizeof simTip,
+                              "仿真层状态: %s\n单步平均耗时: %.2f ms（预算 %.1f ms · 负载 %.0f%%）\n1秒峰值耗时: %.1f ms\n实时推进倍率: %.2fx · 快照延迟: %.0f ms",
+                              stateLbl, simAvgMs, simBudgetMs, loadPct, simPeakMs, simRtfVal, simAgeS * 1000.0);
+            } else {
+                std::snprintf(simTip, sizeof simTip,
+                              "仿真层状态: %s\n实时推进倍率: %.2fx · 快照延迟: %.0f ms",
+                              stateLbl, simRtfVal, simAgeS * 1000.0);
+            }
+        } else if (simHealth == 6) {
+            simDotCol = colAmber;
+            simTxtCol = colTextSec;
+            std::snprintf(simTxt, sizeof simTxt, "仿真暂停");
+            std::snprintf(simTip, sizeof simTip, "仿真层已暂停（按 Space 继续）");
+        }
+
         const ImU32 jetIconCol = (telemFaction == "red")    ? colRose
                                : (telemFaction == "blue")   ? colAccentSky
                                : (telemFaction == "weapon") ? colAmber
@@ -5719,23 +5792,28 @@ void ScenarioHubGui::recordPlan2Shell() const {
 
         const ImVec2 fpsSz = calcTierText(FontTier::Micro, s, fpsTxt);
         const ImVec2 sepSz = calcTierText(FontTier::Micro, s, " · ");
+        const ImVec2 simSz = (simTxt[0] != '\0') ? calcTierText(FontTier::Micro, s, simTxt) : ImVec2(0.0f, 0.0f);
         const std::string callsignDisp = telemCallsign.empty() ? "待机" : telemCallsign;
         const ImVec2 callSz = calcTierText(FontTier::Micro, s, callsignDisp.c_str());
         const ImVec2 kinSz = (kinTxt[0] != '\0') ? calcTierText(FontTier::Micro, s, kinTxt) : ImVec2(0.0f, 0.0f);
         const float dotSegW = 10.0f * s + fpsSz.x;
+        const float simSegW = (simTxt[0] != '\0') ? (sepSz.x + 10.0f * s + simSz.x) : 0.0f;
         const float jetSegW = sepSz.x + 13.0f * s + callSz.x;
         const float kinSegW = (kinTxt[0] != '\0') ? (6.0f * s + kinSz.x) : 0.0f;
 
         auto drawTelemetryLine = [&](ImDrawList* tdl, float x0, float cy, float availW, bool rightAlign) -> float {
             if (availW < dotSegW) return 0.0f;
-            int mode = 0; // 0 = fps only, 1 = fps + callsign, 2 = full
+            int mode = 0; // 0 = fps only, 1 = fps + sim, 2 = fps + sim + callsign, 3 = full
             float usedW = dotSegW;
-            if (availW >= dotSegW + jetSegW + kinSegW && kinTxt[0] != '\0') {
+            if (availW >= dotSegW + simSegW + jetSegW + kinSegW && kinTxt[0] != '\0') {
+                mode = 3;
+                usedW = dotSegW + simSegW + jetSegW + kinSegW;
+            } else if (availW >= dotSegW + simSegW + jetSegW) {
                 mode = 2;
-                usedW = dotSegW + jetSegW + kinSegW;
-            } else if (availW >= dotSegW + jetSegW) {
+                usedW = dotSegW + simSegW + jetSegW;
+            } else if (simSegW > 0.0f && availW >= dotSegW + simSegW) {
                 mode = 1;
-                usedW = dotSegW + jetSegW;
+                usedW = dotSegW + simSegW;
             }
             float curX = rightAlign ? (x0 + availW - usedW) : x0;
             const float microHLocal = fpsSz.y;
@@ -5743,7 +5821,23 @@ void ScenarioHubGui::recordPlan2Shell() const {
             curX += 10.0f * s;
             drawTierText(tdl, FontTier::Micro, s, ImVec2(curX, cy - microHLocal * 0.5f), colTextChip, fpsTxt);
             curX += fpsSz.x;
-            if (mode >= 1) {
+            if (mode >= 1 && simTxt[0] != '\0') {
+                drawTierText(tdl, FontTier::Micro, s, ImVec2(curX, cy - microHLocal * 0.5f), colTextMut, " · ");
+                curX += sepSz.x;
+                const float simStartX = curX;
+                tdl->AddCircleFilled(ImVec2(curX + 3.0f * s, cy), 2.8f * s, simDotCol, 10);
+                curX += 10.0f * s;
+                drawTierText(tdl, FontTier::Micro, s, ImVec2(curX, cy - microHLocal * 0.5f), simTxtCol, simTxt);
+                curX += simSz.x;
+                if (simTip[0] != '\0' &&
+                    ImGui::IsMouseHoveringRect(ImVec2(simStartX - 3.0f * s, cy - microHLocal * 0.75f),
+                                               ImVec2(curX + 3.0f * s, cy + microHLocal * 0.75f), false)) {
+                    ImGui::BeginTooltip();
+                    ImGui::TextUnformatted(simTip);
+                    ImGui::EndTooltip();
+                }
+            }
+            if (mode >= 2) {
                 drawTierText(tdl, FontTier::Micro, s, ImVec2(curX, cy - microHLocal * 0.5f), colTextMut, " · ");
                 curX += sepSz.x;
                 drawJetSilhouetteIcon(tdl, curX + 4.8f * s, cy, 4.6f * s, jetIconCol);
@@ -5752,7 +5846,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                              telemCallsign.empty() ? colTextMut : colTextPri, callsignDisp.c_str());
                 curX += callSz.x;
             }
-            if (mode >= 2) {
+            if (mode >= 3) {
                 curX += 6.0f * s;
                 drawTierText(tdl, FontTier::Micro, s, ImVec2(curX, cy - microHLocal * 0.5f), colTextSec, kinTxt);
             }
@@ -6882,10 +6976,12 @@ void ScenarioHubGui::recordPlan2Shell() const {
             const float maxAllowedW = isReplayNow ? std::max(80.0f * s, vpW * 0.36f) : std::max(100.0f * s, vpW - 24.0f * s);
             const float availContentW = std::max(40.0f * s, maxAllowedW - padX * 2.0f);
             float contentW = dotSegW;
-            if (availContentW >= dotSegW + jetSegW + kinSegW && kinTxt[0] != '\0') {
-                contentW = dotSegW + jetSegW + kinSegW;
-            } else if (availContentW >= dotSegW + jetSegW) {
-                contentW = dotSegW + jetSegW;
+            if (availContentW >= dotSegW + simSegW + jetSegW + kinSegW && kinTxt[0] != '\0') {
+                contentW = dotSegW + simSegW + jetSegW + kinSegW;
+            } else if (availContentW >= dotSegW + simSegW + jetSegW) {
+                contentW = dotSegW + simSegW + jetSegW;
+            } else if (simSegW > 0.0f && availContentW >= dotSegW + simSegW) {
+                contentW = dotSegW + simSegW;
             }
             if (availContentW >= dotSegW) {
                 const float pillW = std::round(contentW + padX * 2.0f);

@@ -55,6 +55,11 @@ WorldPublisher::WorldPublisher(const Options& options) : options_(options) {
     copyString(h->name, kNameLength, options_.name.c_str());
     h->dt = options_.dt;
     h->frameSkip = options_.frameSkip;
+    const double initBudgetUs = options_.dt * std::max(1, options_.frameSkip) * 1e6;
+    if (initBudgetUs > 0.0) {
+        h->simStepBudgetUs.store(static_cast<std::uint32_t>(std::min(initBudgetUs, 60000000.0)),
+                                 std::memory_order_relaxed);
+    }
     h->tableOffset = Layout::tableOffset();
     h->slotOffset = Layout::slotOffset(options_.capacity);
     h->slotStride = Layout::slotStride(options_.capacity);
@@ -263,6 +268,15 @@ void WorldPublisher::addSteps(std::uint64_t vehicleSteps, std::uint64_t worldSte
     if (!header_) return;
     header_->vehicleSteps.fetch_add(vehicleSteps, std::memory_order_relaxed);
     header_->worldSteps.fetch_add(worldSteps, std::memory_order_relaxed);
+}
+
+void WorldPublisher::recordStepTimingUs(std::uint32_t lastUs, std::uint32_t avgUs,
+                                        std::uint32_t peakUs, std::uint32_t budgetUs) noexcept {
+    if (!header_) return;
+    header_->simStepLastUs.store(lastUs, std::memory_order_relaxed);
+    header_->simStepAvgUs.store(avgUs, std::memory_order_relaxed);
+    header_->simStepPeakUs.store(peakUs, std::memory_order_relaxed);
+    header_->simStepBudgetUs.store(budgetUs, std::memory_order_relaxed);
 }
 
 } // namespace fsim::ipc

@@ -37,7 +37,19 @@ class Stream {
 public:
     explicit Stream(std::uint64_t seed = 1) noexcept { reseed(seed); }
     void reseed(std::uint64_t seed) noexcept;
-    std::uint64_t next() noexcept;
+    inline std::uint64_t next() noexcept {
+        const std::uint64_t x = s_[1] * 5;
+        const std::uint64_t result = ((x << 7) | (x >> 57)) * 9;
+        const std::uint64_t t = s_[1] << 17;
+        s_[2] ^= s_[0];
+        s_[3] ^= s_[1];
+        s_[1] ^= s_[2];
+        s_[0] ^= s_[3];
+        s_[2] ^= t;
+        const std::uint64_t s3 = s_[3];
+        s_[3] = (s3 << 45) | (s3 >> 19);
+        return result;
+    }
     double uniform() noexcept { return static_cast<double>(next() >> 11) * 0x1.0p-53; } ///< [0, 1)
     double normal() noexcept;
 

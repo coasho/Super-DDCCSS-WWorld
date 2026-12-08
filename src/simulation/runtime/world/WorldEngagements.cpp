@@ -23,6 +23,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <set>
@@ -175,14 +176,24 @@ bool opticalClear(V from,V to,const sim::GroundProvider* ground) {
         return true;
     }
     const auto ga=terminal(from),gb=terminal(to);
+    constexpr double kInv2R=0.5/6371000.0;
+    const double sagCoeff=range*range*kInv2R;
+    // Exact high-altitude real-Earth bypass: AWS Terrarium elevation never exceeds Mt. Everest (8,849 m),
+    // and moving carrier decks sit below 100 m. When the straight chord's conservative minimum height stays
+    // strictly above 9,200 m, no real-Earth terrain point can intersect the optical ray.
+    const sim::GroundProvider* baseGround=ground;
+    if(const auto* carrierGnd=dynamic_cast<const effects::CarrierGroundProvider*>(ground))
+        baseGround=carrierGnd->baseGround();
+    if(const auto* tiles=dynamic_cast<const io::TerrainTiles*>(baseGround); tiles && tiles->isRealEarth()) {
+        const double minChordH=std::min(ga.heightM,gb.heightM)-0.25*sagCoeff;
+        if(minChordH>9200.0)return true;
+    }
     const double dGround=geo::distanceM(ga.latitudeRad,ga.longitudeRad,gb.latitudeRad,gb.longitudeRad);
     const int n=static_cast<int>(count)+1;
     const double profSpacing=dGround/static_cast<double>(std::max(1,n-1));
     double stackProfile[2001];
     std::fill_n(stackProfile,n,0.0);
     ground->profile(ga.latitudeRad,ga.longitudeRad,gb.latitudeRad,gb.longitudeRad,n,profSpacing,stackProfile);
-    constexpr double kInv2R=0.5/6371000.0;
-    const double sagCoeff=range*range*kInv2R;
     for(unsigned i=1;i<count;++i) {
         const double height=stackProfile[i];
         if(!std::isfinite(height))return false;
@@ -448,7 +459,7 @@ void World::recordEngagement(const std::string& kind, const Entry& e, std::uint3
     ms::geom::velocityEcef(state, event.velocityEcef);
     event.destroyed = destroyed;
     const auto* targetEntry=entry(target);
-    recordWeaponEventGenerationV1(event,e.info.generation,targetEntry?targetEntry->info.generation:0);
+    recordWeaponEventGenerationV1(event,e.info.generation,targetEntry?targetEntry->info.generation:0,combatEvents_.size());
     combatEvents_.push_back(std::move(event));
 }
 
@@ -588,6 +599,351 @@ void World::prepareEngagements() {
     const bool useParallel = liveWeapons.size() > 1u && pool_->workers() > 1u;
     const bool allowDualParallel = pool_->workers() > liveWeapons.size();
     std::atomic<unsigned> remainingWeapons{static_cast<unsigned>(liveWeapons.size())};
+    // Phase 1: Fan out RF ground-clutter azimuth rays across all VehiclePool workers so a single
+    // overland weapon's 8 mountain azimuths never serialize the entire tick on one thread.
+    // Each (weapon, az) writes to a disjoint vector and is concatenated in deterministic az order.
+    struct ClutterBandGeom {
+        double range, down, horizontal, grazing, area;
+    };
+    struct FlatBandSlot {
+        std::atomic<int> state{0}; // 0=empty, 1=computing, 2=ready
+        bool valid = false;
+        double dGroundM = 0.0;
+        double excessDb = 0.0;
+    };
+    struct ClutterWeaponPlan {
+        V physicalPosition, physicalVelocity, up, east, north;
+        ms::rf::Terminal rxOrigin;
+        double rfFreqHz = 0.0, wavelength = 0.0, profStepM = 1000.0;
+        double sigma0Sea = 0.0, sigma0Land = 0.0, grazingExp = 0.0;
+        unsigned totalBands = 0, azSamples = 0;
+        bool hasTerrainProfile = false, semi = false;
+        const ms::radar::Radar* illuminator = nullptr;
+        const Entry* launcher = nullptr;
+        std::vector<ClutterBandGeom> bandGeom;
+        std::unique_ptr<FlatBandSlot[]> flatBandCache;
+        std::vector<std::vector<ms::components::RadioEchoSceneV1>> azPatches;
+    };
+    struct ClutterAzJob {
+        ClutterWeaponPlan* plan = nullptr;
+        unsigned az = 0;
+    };
+    std::vector<std::unique_ptr<ClutterWeaponPlan>> clutterPlans(liveWeapons.size());
+    std::vector<ClutterAzJob> clutterJobs;
+    if (pool_->workers() > 1u && !liveWeapons.empty()) {
+        const double baseResM = ground_ ? ground_->resolutionM() : std::numeric_limits<double>::infinity();
+        const bool hasTerrainProfile = ground_ && std::isfinite(baseResM);
+        const double profStepM = hasTerrainProfile ? std::max(30.0, std::min(baseResM, 1000.0)) : 1000.0;
+        for (std::size_t wi = 0; wi < liveWeapons.size(); ++wi) {
+            Entry* e = liveWeapons[wi];
+            if (!e || !e->seekerProvider || !dynamic_cast<ms::components::SeekerExecutionV2*>(e->seekerProvider.get())) continue;
+            ms::components::ReceiverConfiguration receiverScratch;
+            const auto* seekerDescriptor = e->payloadProfile ? e->payloadProfile->find("seeker") : nullptr;
+            const auto* receiver = resolvedReceiver(e->seekerProvider.get(), seekerDescriptor, receiverScratch);
+            if (!receiver || !receiver->isRadio() || receiver->scene.groundRangeBands == 0u || receiver->scene.groundAzimuthSamples == 0u) continue;
+            const auto* sceneClock = dynamic_cast<const ms::components::SeekerSceneClockV1*>(e->seekerProvider.get());
+            const bool captureDue = !sceneClock || sceneClock->sceneCaptureDueV1(simTime_);
+            if (!captureDue) continue;
+            const auto spec = e->guidance->spec();
+            const bool semi = spec.seeker == "semi_active_radar";
+            const Entry* launcher = entry(e->info.launcher);
+            const ms::radar::Radar* illuminator = nullptr;
+            bool illuminated = false;
+            if (semi) {
+                const auto* d = designation(e->origin.target);
+                if (d && launcher && d->valid) {
+                    if (d->fusedEntityV1) {
+                        if (const auto fused = fusedWeaponInputV1(d->owner, d->id)) {
+                            for (const auto& source : fused->sources) {
+                                if (source.kind != ms::FusionSourceKindV1::LocalRadar || source.payload > 65535) continue;
+                                const auto payload = static_cast<std::uint16_t>(source.payload);
+                                const auto status = launcher->ms.radarStatus(payload);
+                                if (status.illuminating && status.designatedTrack == source.track) {
+                                    illuminator = launcher->ms.radar(payload);
+                                    illuminated = true;
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        const auto r = launcher->ms.radarStatus(d->payload);
+                        illuminated = d->source == comm::kNoSystem && r.illuminating && r.designatedTrack == d->track;
+                        if (illuminated) illuminator = launcher->ms.radar(d->payload);
+                    }
+                }
+                if (!(illuminated && illuminator && launcher)) continue;
+            } else if (const auto* nativeSeeker = dynamic_cast<const ms::components::EngineeringSeekerV3*>(e->seekerProvider.get())) {
+                if (!nativeSeeker->radioExposureDueV1(simTime_)) continue;
+            }
+            const auto& s = pool_->states()[e->slot];
+            const V physicalPosition = point(s.positionEcef);
+            const double h = std::max(1., s.altitudeAglM), earth = length(physicalPosition) - h;
+            const double maximum = std::min(receiver->scene.groundRangeM, std::sqrt(std::max(0., (earth + h) * (earth + h) - earth * earth)));
+            if (!(maximum > h)) continue;
+            auto plan = std::make_unique<ClutterWeaponPlan>();
+            plan->physicalPosition = physicalPosition;
+            plan->physicalVelocity = velocity(s);
+            const V upRaw{std::cos(s.latitudeRad) * std::cos(s.longitudeRad), std::cos(s.latitudeRad) * std::sin(s.longitudeRad), std::sin(s.latitudeRad)};
+            plan->up = ms::components::measured::unit(upRaw);
+            plan->east = ms::components::measured::unit(ms::components::measured::cross(V{0, 0, 1}, plan->up));
+            if (length(plan->east) < .5) plan->east = V{s.rotationBodyToEcef[1], s.rotationBodyToEcef[4], s.rotationBodyToEcef[7]};
+            plan->north = ms::components::measured::cross(plan->up, plan->east);
+            plan->rxOrigin = ms::rf::Terminal{s.latitudeRad, s.longitudeRad, s.altitudeMslM};
+            const double radioFreqHz = semi && illuminator ? illuminator->spec().frequencyHz : receiver->radio.frequencyHz;
+            plan->wavelength = 299792458. / radioFreqHz;
+            plan->rfFreqHz = semi && illuminator ? illuminator->spec().frequencyHz : e->seekerProvider->config().engineering.frequencyHz;
+            plan->profStepM = profStepM;
+            plan->hasTerrainProfile = hasTerrainProfile;
+            plan->semi = semi;
+            plan->illuminator = illuminator;
+            plan->launcher = launcher;
+            plan->sigma0Sea = receiver->scene.groundSigma0Sea;
+            plan->sigma0Land = receiver->scene.groundSigma0Land;
+            plan->grazingExp = receiver->scene.groundGrazingExponent;
+            plan->totalBands = receiver->scene.groundRangeBands;
+            plan->azSamples = receiver->scene.groundAzimuthSamples;
+            const double dr = (maximum - h) / plan->totalBands;
+            plan->bandGeom.resize(plan->totalBands);
+            for (unsigned band = 0; band < plan->totalBands; ++band) {
+                const double range = h + (band + .5) * dr;
+                const double down = std::clamp(((earth + h) * (earth + h) + range * range - earth * earth) / (2 * (earth + h) * range), 0., 1.);
+                const double horizontal = std::sqrt(1.0 - down * down);
+                const double grazing = std::clamp(((earth + h) * (earth + h) - range * range - earth * earth) / (2 * earth * range), 0., 1.);
+                const double area = 2 * 3.14159265358979323846 * range * dr / plan->azSamples;
+                plan->bandGeom[band] = {range, down, horizontal, grazing, area};
+            }
+            plan->flatBandCache = std::make_unique<FlatBandSlot[]>(plan->totalBands);
+            plan->azPatches.resize(plan->azSamples);
+            ClutterWeaponPlan* rawPlan = plan.get();
+            clutterPlans[wi] = std::move(plan);
+            for (unsigned az = 0; az < rawPlan->azSamples; ++az) clutterJobs.push_back({rawPlan, az});
+        }
+        if (!clutterJobs.empty()) {
+            const auto runClutterAz = [&](std::size_t ji) {
+                const auto& job = clutterJobs[ji];
+                ClutterWeaponPlan& pl = *job.plan;
+                const unsigned az = job.az;
+                auto& patchesOut = pl.azPatches[az];
+                patchesOut.reserve(pl.totalBands);
+                constexpr double kEarthBulge = 1.0 / (2.0 * (6371e3 * 4.0 / 3.0));
+                const double phi = 2 * 3.14159265358979323846 * (az + .5) / pl.azSamples;
+                const double cosPhi = std::cos(phi), sinPhi = std::sin(phi);
+                const auto horizDir = ms::components::measured::add(
+                    ms::components::measured::scale(pl.north, cosPhi),
+                    ms::components::measured::scale(pl.east, sinPhi));
+                const auto& farG = pl.bandGeom[pl.totalBands - 1u];
+                const auto farRay = ms::components::measured::add(
+                    ms::components::measured::scale(pl.up, -farG.down),
+                    ms::components::measured::scale(horizDir, farG.horizontal));
+                const auto farPlace = terminal(ms::components::measured::add(
+                    pl.physicalPosition, ms::components::measured::scale(farRay, farG.range)));
+                const double dFar = geo::distanceM(pl.rxOrigin.latitudeRad, pl.rxOrigin.longitudeRad, farPlace.latitudeRad, farPlace.longitudeRad);
+                double rayHeights[2001];
+                int nRay = 3;
+                double raySpacing = 1.0;
+                bool rayFlat = true;
+                int firstNonFlat = 0;
+                double rayFlatH = 0.0;
+                if (pl.hasTerrainProfile && dFar > 0.0) {
+                    nRay = std::clamp(static_cast<int>(std::ceil(dFar / pl.profStepM)) + 1, 3, 2001);
+                    raySpacing = dFar / static_cast<double>(nRay - 1);
+                    firstNonFlat = nRay;
+                    std::fill_n(rayHeights, nRay, 0.0);
+                    ground_->profile(pl.rxOrigin.latitudeRad, pl.rxOrigin.longitudeRad, farPlace.latitudeRad, farPlace.longitudeRad,
+                                     nRay, raySpacing, rayHeights);
+                    rayFlatH = std::isfinite(rayHeights[0]) ? std::max(0.0, rayHeights[0]) : 0.0;
+                    for (int ri = 0; ri < nRay; ++ri) {
+                        const double hv = std::isfinite(rayHeights[ri]) ? std::max(0.0, rayHeights[ri]) : 0.0;
+                        rayHeights[ri] = hv;
+                        if (hv != rayFlatH) {
+                            if (rayFlat) firstNonFlat = ri;
+                            rayFlat = false;
+                        }
+                    }
+                } else if (ground_ && dFar > 0.0) {
+                    const double hv = ground_->pointHeightAboveEllipsoidM(pl.rxOrigin.latitudeRad, pl.rxOrigin.longitudeRad);
+                    rayFlatH = std::isfinite(hv) ? std::max(0.0, hv) : 0.0;
+                    rayFlat = true;
+                    firstNonFlat = nRay;
+                }
+                int prefixScanned = 0;
+                int maxObstIdx = -1;
+                double maxObstSlope = -std::numeric_limits<double>::infinity();
+                for (unsigned band = 0; band < pl.totalBands; ++band) {
+                    const auto& bg = pl.bandGeom[band];
+                    const auto ray = ms::components::measured::add(
+                        ms::components::measured::scale(pl.up, -bg.down),
+                        ms::components::measured::scale(horizDir, bg.horizontal));
+                    auto at = ms::components::measured::add(pl.physicalPosition, ms::components::measured::scale(ray, bg.range));
+                    const auto place = terminal(at);
+                    const double dBand = geo::distanceM(pl.rxOrigin.latitudeRad, pl.rxOrigin.longitudeRad, place.latitudeRad, place.longitudeRad);
+                    double terrain = rayFlatH;
+                    int kBand = 3;
+                    bool bandPrefixFlat = rayFlat;
+                    if (!rayFlat && pl.hasTerrainProfile && dFar > 0.0) {
+                        const double fIdx = std::clamp(dBand / dFar, 0.0, 1.0) * static_cast<double>(nRay - 1);
+                        const int i0 = std::clamp(static_cast<int>(std::floor(fIdx)), 0, nRay - 2);
+                        const double frac = fIdx - static_cast<double>(i0);
+                        terrain = rayHeights[i0] * (1.0 - frac) + rayHeights[i0 + 1] * frac;
+                        kBand = std::clamp(static_cast<int>(std::lround(fIdx)) + 1, 3, nRay);
+                        if (i0 + 1 < firstNonFlat && kBand <= firstNonFlat) {
+                            bandPrefixFlat = true;
+                            terrain = rayFlatH;
+                        }
+                    }
+                    if (!std::isfinite(terrain)) continue;
+                    if (!bandPrefixFlat && dBand > 0.0) {
+                        const int limitIdx = kBand - 2;
+                        for (int ri = std::max(1, prefixScanned + 1); ri <= limitIdx; ++ri) {
+                            const double di = raySpacing * static_cast<double>(ri);
+                            const double slope = (rayHeights[ri] - pl.rxOrigin.heightM) / di - di * kEarthBulge;
+                            if (slope > maxObstSlope) {
+                                maxObstSlope = slope;
+                                maxObstIdx = ri;
+                            }
+                        }
+                        if (limitIdx > prefixScanned) prefixScanned = limitIdx;
+                        if (maxObstIdx >= 1 && maxObstIdx <= limitIdx) {
+                            const double spBand = dBand / static_cast<double>(kBand - 1);
+                            const double diMax = spBand * static_cast<double>(maxObstIdx);
+                            const double clrMax = pl.rxOrigin.heightM + ((terrain - pl.rxOrigin.heightM) / dBand) * diMax -
+                                                  diMax * (dBand - diMax) * kEarthBulge - rayHeights[maxObstIdx];
+                            if (clrMax < 0.0) continue;
+                        }
+                    }
+                    double xyz[3];
+                    ms::rf::geodeticToEcef(place.latitudeRad, place.longitudeRad, terrain, xyz);
+                    at = point(xyz);
+                    const double sigma = (terrain <= 0 ? pl.sigma0Sea : pl.sigma0Land) *
+                                         std::pow(bg.grazing, pl.grazingExp) * bg.area;
+                    std::optional<ms::components::SeekerSceneV3> physical;
+                    if (!pl.semi && bandPrefixFlat && rayFlatH == 0.0) {
+                        const double rise = (0.0 - pl.rxOrigin.heightM) / std::max(dBand, 1e-9);
+                        const int nBand = std::clamp(static_cast<int>(std::ceil(dBand / pl.profStepM)) + 1, 3, 2001);
+                        const double spBand = dBand / static_cast<double>(nBand - 1);
+                        auto rayAt = [&](int idx) noexcept {
+                            const double di = spBand * idx;
+                            return pl.rxOrigin.heightM + rise * di - di * (dBand - di) * kEarthBulge;
+                        };
+                        double clr = std::min(rayAt(1), rayAt(nBand - 2));
+                        if (spBand > 0.0) {
+                            const double xStar = 0.5 * (dBand - rise / kEarthBulge);
+                            const int lo = std::clamp(static_cast<int>(std::floor(xStar / spBand)), 1, nBand - 2);
+                            for (int idx = std::max(1, lo - 1); idx <= std::min(nBand - 2, lo + 2); ++idx)
+                                clr = std::min(clr, rayAt(idx));
+                        }
+                        if (clr < 0.0) continue;
+                        auto& fc = pl.flatBandCache[band];
+                        double excessDb = 0.0;
+                        if (fc.state.load(std::memory_order_acquire) == 2 && std::abs(dBand - fc.dGroundM) <= 100.0) {
+                            if (!fc.valid) continue;
+                            excessDb = fc.excessDb;
+                        } else {
+                            ms::rf::PathOptions path;
+                            path.frequencyHz = pl.rfFreqHz;
+                            path.skipLossIfMasked = true;
+                            const auto pr = ms::rf::computePathFromProfile(
+                                pl.rxOrigin, {place.latitudeRad, place.longitudeRad, 0.0},
+                                path, nullptr, nBand, spBand, 0.0);
+                            const bool ok = !pr.terrainMasked && std::isfinite(pr.totalDb) && std::isfinite(pr.freeSpaceDb);
+                            int expected = 0;
+                            if (fc.state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
+                                fc.valid = ok;
+                                fc.dGroundM = dBand;
+                                fc.excessDb = ok ? std::max(0.0, pr.totalDb - pr.freeSpaceDb) : 0.0;
+                                fc.state.store(2, std::memory_order_release);
+                            }
+                            if (!ok) continue;
+                            excessDb = std::max(0.0, pr.totalDb - pr.freeSpaceDb);
+                        }
+                        ms::components::SeekerSceneV3 sc;
+                        sc.rangeM = length(delta(at, pl.physicalPosition));
+                        sc.rcsM2 = sigma;
+                        sc.receiverExcessLossDb = excessDb;
+                        physical = sc;
+                    } else {
+                        ms::rf::PathOptions path;
+                        path.ground = ground_.get();
+                        path.frequencyHz = pl.rfFreqHz;
+                        path.skipLossIfMasked = true;
+                        ms::rf::PathResult pr;
+                        if (bandPrefixFlat) {
+                            const int nBand = std::clamp(static_cast<int>(std::ceil(dBand / pl.profStepM)) + 1, 3, 2001);
+                            const double spBand = dBand / static_cast<double>(nBand - 1);
+                            pr = ms::rf::computePathFromProfile(
+                                pl.rxOrigin, {place.latitudeRad, place.longitudeRad, terrain},
+                                path, nullptr, nBand, spBand, rayFlatH);
+                        } else {
+                            const double savedEnd = rayHeights[kBand - 1];
+                            rayHeights[kBand - 1] = terrain;
+                            pr = ms::rf::computePathFromProfile(
+                                pl.rxOrigin, {place.latitudeRad, place.longitudeRad, terrain},
+                                path, rayHeights, kBand, dBand / static_cast<double>(kBand - 1));
+                            rayHeights[kBand - 1] = savedEnd;
+                        }
+                        if (pr.terrainMasked || !std::isfinite(pr.totalDb) || !std::isfinite(pr.freeSpaceDb)) continue;
+                        ms::components::SeekerSceneV3 sc;
+                        sc.rangeM = length(delta(at, pl.physicalPosition));
+                        sc.rcsM2 = sigma;
+                        sc.receiverExcessLossDb = std::max(0.0, pr.totalDb - pr.freeSpaceDb);
+                        if (pl.semi && pl.illuminator && pl.launcher) {
+                            const auto& tx = pool_->states()[pl.launcher->slot];
+                            const auto txDelta = delta(at, point(tx.positionEcef));
+                            const double raw[3] = {txDelta.x, txDelta.y, txDelta.z};
+                            double body[3];
+                            ms::geom::toBody(tx, raw, body);
+                            const auto transmitter = ms::rf::computePath(
+                                {tx.latitudeRad, tx.longitudeRad, tx.altitudeMslM},
+                                {place.latitudeRad, place.longitudeRad, terrain}, path);
+                            if (transmitter.terrainMasked || !std::isfinite(transmitter.totalDb) || !std::isfinite(transmitter.freeSpaceDb)) continue;
+                            sc.transmitterRangeM = length(txDelta);
+                            sc.transmitterPowerW = pl.illuminator->spec().averagePowerW;
+                            const double tAz = pl.illuminator->beamAzimuthRad(), tEl = pl.illuminator->beamElevationRad();
+                            const V beam{std::cos(tEl) * std::cos(tAz), std::cos(tEl) * std::sin(tAz), -std::sin(tEl)};
+                            const V direction = ms::components::measured::unit(V{body[0], body[1], body[2]});
+                            if (pl.illuminator->spec().aperture.electronic) {
+                                const double spacing = 2 * 3.14159265358979323846 / pl.illuminator->spec().azimuthFaces;
+                                const double centre = std::round(std::atan2(beam.y, beam.x) / spacing) * spacing;
+                                const double c = std::cos(centre), sn = std::sin(centre);
+                                const double local[3] = {c * direction.x + sn * direction.y, -sn * direction.x + c * direction.y, direction.z};
+                                sc.transmitterGainLinear = pl.illuminator->pattern().gain(local, -sn * beam.x + c * beam.y, beam.z);
+                            } else {
+                                const auto y = ms::components::measured::unit(V{-beam.y, beam.x, 0});
+                                const auto z = ms::components::measured::cross(beam, y);
+                                const double local[3] = {dot(direction, beam), dot(direction, y), dot(direction, z)};
+                                sc.transmitterGainLinear = pl.illuminator->pattern().gain(local);
+                            }
+                            sc.transmitterExcessLossDb = std::max(0.0, transmitter.totalDb - transmitter.freeSpaceDb);
+                            sc.transmitterFrequencyHz = pl.illuminator->spec().frequencyHz;
+                        }
+                        physical = sc;
+                    }
+                    if (!physical) continue;
+                    ms::components::RadioEchoSceneV1 echo;
+                    echo.direction = ms::components::measured::unit(delta(at, pl.physicalPosition));
+                    echo.receiverRangeM = physical->rangeM;
+                    echo.transmitterRangeM = physical->transmitterRangeM;
+                    echo.delayRangeM = pl.semi ? .5 * (echo.receiverRangeM + echo.transmitterRangeM) : echo.receiverRangeM;
+                    echo.dopplerHz = dot(pl.physicalVelocity, echo.direction) / pl.wavelength;
+                    if (pl.semi && pl.launcher) {
+                        const auto& tx = pool_->states()[pl.launcher->slot];
+                        echo.dopplerHz += dot(velocity(tx), ms::components::measured::unit(delta(at, point(tx.positionEcef)))) / pl.wavelength;
+                    } else echo.dopplerHz *= 2;
+                    echo.rcsM2 = sigma;
+                    echo.transmitterPowerW = physical->transmitterPowerW;
+                    echo.transmitterGainLinear = physical->transmitterGainLinear;
+                    echo.receiverExcessLossDb = physical->receiverExcessLossDb;
+                    echo.transmitterExcessLossDb = physical->transmitterExcessLossDb;
+                    patchesOut.push_back(echo);
+                }
+            };
+            if (clutterJobs.size() > 1u) {
+                pool_->forEach(clutterJobs.size(), runClutterAz);
+            } else {
+                runClutterAz(0u);
+            }
+        }
+    }
     const auto processWeapon = [&](std::size_t wi) {
         struct JobDoneGuard {
             std::atomic<unsigned>& counter;
@@ -1035,7 +1391,13 @@ void World::prepareEngagements() {
                 // Clutter paths are consumed only at an actual detector exposure.
                 // Keep the scene epoch/navigation and SARH illumination clock
                 // every control step; servo and delivery timing are unchanged.
-                if (captureGroundScene && receiver->scene.groundRangeBands > 0u && maximum > h) {
+                if (clutterPlans[wi]) {
+                    std::size_t totalPatches = 0;
+                    for (const auto& vp : clutterPlans[wi]->azPatches) totalPatches += vp.size();
+                    radioScene.groundPatches.reserve(radioScene.groundPatches.size() + totalPatches);
+                    for (const auto& vp : clutterPlans[wi]->azPatches)
+                        radioScene.groundPatches.insert(radioScene.groundPatches.end(), vp.begin(), vp.end());
+                } else if (captureGroundScene && receiver->scene.groundRangeBands > 0u && maximum > h) {
                     const unsigned totalBands = receiver->scene.groundRangeBands;
                     const unsigned azSamples = receiver->scene.groundAzimuthSamples;
                     const double dr = (maximum - h) / totalBands;
@@ -1073,8 +1435,8 @@ void World::prepareEngagements() {
                     // Single-sweep azimuth ray profiling: sample ground_->profile() ONCE per azimuth out to
                     // the farthest band (8 calls instead of 512 — 64x fewer terrain sweeps with full mountain accuracy!).
                     radioScene.groundPatches.reserve(radioScene.groundPatches.size() + static_cast<std::size_t>(totalBands) * azSamples);
+                    constexpr double kEarthBulge = 1.0 / (2.0 * (6371e3 * 4.0 / 3.0));
                     double rayHeights[2001];
-                    double subProfile[2001];
                     for (unsigned az = 0; az < azSamples; ++az) {
                         const double phi = 2 * 3.14159265358979323846 * (az + .5) / azSamples;
                         const double cosPhi = std::cos(phi), sinPhi = std::sin(phi);
@@ -1119,6 +1481,12 @@ void World::prepareEngagements() {
                             firstNonFlat = nRay;
                         }
 
+                        // Incremental O(1) prefix running maximum obstruction slope along this azimuth ray:
+                        // proves exact Path.cpp terrain masking in O(1) without scanning [1..kBand-2] per band.
+                        int prefixScanned = 0;
+                        int maxObstIdx = -1;
+                        double maxObstSlope = -std::numeric_limits<double>::infinity();
+
                         for (unsigned band = 0; band < totalBands; ++band) {
                             const auto& bg = bandGeom[band];
                             const auto ray = ms::components::measured::add(
@@ -1145,6 +1513,26 @@ void World::prepareEngagements() {
                                 }
                             }
                             if (!std::isfinite(terrain)) continue;
+                            if (!bandPrefixFlat && dBand > 0.0) {
+                                // Advance running max obstruction index over newly crossed interior samples [1..kBand-2].
+                                const int limitIdx = kBand - 2;
+                                for (int ri = std::max(1, prefixScanned + 1); ri <= limitIdx; ++ri) {
+                                    const double di = raySpacing * static_cast<double>(ri);
+                                    const double slope = (rayHeights[ri] - s.altitudeMslM) / di - di * kEarthBulge;
+                                    if (slope > maxObstSlope) {
+                                        maxObstSlope = slope;
+                                        maxObstIdx = ri;
+                                    }
+                                }
+                                if (limitIdx > prefixScanned) prefixScanned = limitIdx;
+                                if (maxObstIdx >= 1 && maxObstIdx <= limitIdx) {
+                                    const double spBand = dBand / static_cast<double>(kBand - 1);
+                                    const double diMax = spBand * static_cast<double>(maxObstIdx);
+                                    const double clrMax = s.altitudeMslM + ((terrain - s.altitudeMslM) / dBand) * diMax -
+                                                          diMax * (dBand - diMax) * kEarthBulge - rayHeights[maxObstIdx];
+                                    if (clrMax < 0.0) continue; // Exact proof of Path.cpp terrain masking!
+                                }
+                            }
                             double xyz[3];
                             ms::rf::geodeticToEcef(place.latitudeRad, place.longitudeRad, terrain, xyz);
                             at = point(xyz);
@@ -1156,7 +1544,7 @@ void World::prepareEngagements() {
                                 // Flat sea-level ray: exact O(1) analytic 4/3-earth horizon clearance check +
                                 // reuse band P.528 smooth-earth excess loss across flat-ocean azimuths.
                                 const double rise = (0.0 - s.altitudeMslM) / std::max(dBand, 1e-9);
-                                const double bulge = 1.0 / (2.0 * (6371e3 * 4.0 / 3.0));
+                                const double bulge = kEarthBulge;
                                 const int nBand = std::clamp(static_cast<int>(std::ceil(dBand / profStepM)) + 1, 3, 2001);
                                 const double spBand = dBand / static_cast<double>(nBand - 1);
                                 auto rayAt = [&](int idx) noexcept {
@@ -1200,7 +1588,7 @@ void World::prepareEngagements() {
                                 physical = sc;
                             } else {
                                 // Non-flat terrain (mountains/hills) or bistatic SARH: consume pre-sampled
-                                // azimuth terrain profile slice with zero redundant TerrainTiles lookups!
+                                // azimuth terrain profile slice in place with zero copy and zero redundant TerrainTiles lookups!
                                 ms::rf::PathOptions path;
                                 path.ground = ground_.get();
                                 path.frequencyHz = rfFreqHz;
@@ -1213,11 +1601,12 @@ void World::prepareEngagements() {
                                         rxOrigin, {place.latitudeRad, place.longitudeRad, terrain},
                                         path, nullptr, nBand, spBand, rayFlatH);
                                 } else {
-                                    std::copy_n(rayHeights, kBand, subProfile);
-                                    subProfile[kBand - 1] = terrain;
+                                    const double savedEnd = rayHeights[kBand - 1];
+                                    rayHeights[kBand - 1] = terrain;
                                     pr = ms::rf::computePathFromProfile(
                                         rxOrigin, {place.latitudeRad, place.longitudeRad, terrain},
-                                        path, subProfile, kBand, dBand / static_cast<double>(kBand - 1));
+                                        path, rayHeights, kBand, dBand / static_cast<double>(kBand - 1));
+                                    rayHeights[kBand - 1] = savedEnd;
                                 }
                                 if (pr.terrainMasked || !std::isfinite(pr.totalDb) || !std::isfinite(pr.freeSpaceDb)) continue;
                                 ms::components::SeekerSceneV3 sc;

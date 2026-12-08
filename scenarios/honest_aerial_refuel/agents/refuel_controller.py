@@ -43,9 +43,9 @@ _PORT_BODY_M: dict[str, tuple[str, tuple[float, float, float]]] = {
 }
 
 _TANKER_PIVOT_BODY_M: dict[str, tuple[float, float, float]] = {
-    "kc135r": (-15.0, 0.0, 0.42),
-    "kc46a": (-19.5, 0.0, 0.96),
-    "kc46a_drogue": (-16.8, 0.0, 1.05),
+    "kc135r": (-14.8, 0.0, -0.06),
+    "kc46a": (-19.5, 0.0, 0.18),
+    "kc46a_drogue": (-16.8, 0.0, 0.78),
 }
 
 # Nominal 1g cruise trim pitch (deg) at FL210-220 / 205 m/s so tick-0 attitude starts smoothly
@@ -229,8 +229,8 @@ class TankerRadioDirector:
                 self.anchor_leg_index += 1
                 sim.log(f"{self.callsign} all receivers clear; commencing AR anchor racetrack turn")
             elapsed_turn = max(0.0, t - self.anchor_turn_start_s)
-            # Standard AR anchor turn rate: ~1.5 deg/s (left-hand 180 deg turn over 120 s)
-            turn_deg = min(180.0, elapsed_turn * 1.5)
+            # Standard USAF/NATO AR anchor turn rate: 1.15 deg/s (~22 deg bank at 205 m/s, 180 deg turn over 156 s)
+            turn_deg = min(180.0, elapsed_turn * 1.15)
             target_hdg = (self.track_heading_deg - turn_deg) % 360.0
             try:
                 sim.command_hsa(
@@ -334,6 +334,11 @@ class ReceiverRefuelController:
         self.int_y: float = 0.0
         self.int_x: float = 0.0
 
+        # Filtered tanker turn-rate estimator strictly from consecutive legal PPLI peer headings
+        self.prev_peer_time_s: float = -1.0
+        self.prev_peer_hdg_rad: float = self.track_heading_rad
+        self.tanker_omega_z: float = 0.0
+
         # Filtered relative derivatives & telemetry diagnostics
         self.last_step_t: float = -1.0
         self.last_alt_err_m: float = 0.0
@@ -426,19 +431,45 @@ class ReceiverRefuelController:
             )
             return
 
-        # Exact WGS-84 dead-reckoning of tanker PPLI over link latency/age
-        dt_age = _clamp(float(own.time_s) - float(peer.time_s), 0.0, 2.0)
+        # Exact WGS-84 curved-arc dead-reckoning of tanker PPLI over link latency/age
+        peer_t = float(peer.time_s)
+        peer_hdg_raw = float(peer.heading_rad)
+        if self.prev_peer_time_s >= 0.0:
+            dt_peer = peer_t - self.prev_peer_time_s
+            if 0.04 <= dt_peer <= 1.5:
+                omega_meas = _clamp(_wrap_pi(peer_hdg_raw - self.prev_peer_hdg_rad) / dt_peer, -0.10, 0.10)
+                alpha_w = 1.0 - math.exp(-dt_peer / 0.60)
+                self.tanker_omega_z += alpha_w * (omega_meas - self.tanker_omega_z)
+                self.prev_peer_time_s = peer_t
+                self.prev_peer_hdg_rad = peer_hdg_raw
+            elif dt_peer > 1.5:
+                self.prev_peer_time_s = peer_t
+                self.prev_peer_hdg_rad = peer_hdg_raw
+        else:
+            self.prev_peer_time_s = peer_t
+            self.prev_peer_hdg_rad = peer_hdg_raw
+
+        omega_z = self.tanker_omega_z
+        dt_age = _clamp(float(own.time_s) - peer_t, 0.0, 2.0)
         p_vn = float(peer.velocity_ned_ms[0])
         p_ve = float(peer.velocity_ned_ms[1])
         p_vd = float(peer.velocity_ned_ms[2])
+        d_hdg_age = omega_z * dt_age
+        c_da, s_da = math.cos(d_hdg_age), math.sin(d_hdg_age)
+        c_dm, s_dm = math.cos(0.5 * d_hdg_age), math.sin(0.5 * d_hdg_age)
+        # Rotate horizontal tanker velocity smoothly along the turning arc over PPLI age
+        t_vn_mid = p_vn * c_dm - p_ve * s_dm
+        t_ve_mid = p_vn * s_dm + p_ve * c_dm
+        t_vn = p_vn * c_da - p_ve * s_da
+        t_ve = p_vn * s_da + p_ve * c_da
         t_alt_raw = float(peer.altitude_msl_m)
         p_lat = float(peer.latitude_rad)
         r_m, r_n = _wgs84_radii(p_lat)
         c_lat = max(math.cos(p_lat), 1e-6)
-        t_lat = p_lat + (p_vn * dt_age) / (r_m + t_alt_raw)
-        t_lon = float(peer.longitude_rad) + (p_ve * dt_age) / ((r_n + t_alt_raw) * c_lat)
+        t_lat = p_lat + (t_vn_mid * dt_age) / (r_m + t_alt_raw)
+        t_lon = float(peer.longitude_rad) + (t_ve_mid * dt_age) / ((r_n + t_alt_raw) * c_lat)
         t_alt = t_alt_raw - p_vd * dt_age
-        t_hdg = float(peer.heading_rad)
+        t_hdg = _wrap_pi(peer_hdg_raw + d_hdg_age)
         t_tas = float(peer.airspeed_true_ms)
         t_vz = -p_vd
 
@@ -462,8 +493,8 @@ class ReceiverRefuelController:
         own_ve = float(own.velocity_ned_ms[1])
         own_vd = float(own.velocity_ned_ms[2])
         own_vz = -own_vd
-        rel_along_v = (own_vn - p_vn) * fwd_n + (own_ve - p_ve) * fwd_e
-        rel_cross_v = (own_vn - p_vn) * rgt_n + (own_ve - p_ve) * rgt_e
+        rel_along_v = (own_vn - t_vn) * fwd_n + (own_ve - t_ve) * fwd_e
+        rel_cross_v = (own_vn - t_vn) * rgt_n + (own_ve - t_ve) * rgt_e
         rel_vz = own_vz - t_vz
         rel_spd = math.sqrt(rel_along_v * rel_along_v + rel_cross_v * rel_cross_v + rel_vz * rel_vz)
 
@@ -726,38 +757,46 @@ class ReceiverRefuelController:
             self.theta_trim + math.radians(8.5),
         )
 
-        # 2. LATERAL AXIS: cross_err -> bounded lateral speed -> damped roll angle directly to AttitudeLoop
+        # 2. LATERAL AXIS: rotating-frame slot velocity + coordinated turn feedforward -> damped roll angle
+        v_slot_along = -omega_z * slot_right
+        v_slot_cross = omega_z * slot_ahead
+        slot_rel_along_v = rel_along_v - v_slot_along
+        slot_rel_cross_v = rel_cross_v - v_slot_cross
+
         if self.phase == "CONTACT_HOLD":
             kp_y, k_vy, v_y_cap = 0.28, 0.85, 1.4
-            max_bank_rad = math.radians(8.0)
+            max_bank_rad = math.radians(10.0)
         elif self.phase in ("PRE_CONTACT", "CLOSURE"):
             kp_y, k_vy, v_y_cap = 0.30, 0.85, 2.8
-            max_bank_rad = math.radians(10.0)
+            max_bank_rad = math.radians(12.0)
         else:
-            kp_y, k_vy, v_y_cap = 0.24, 0.72, 16.0
-            max_bank_rad = math.radians(22.0)
+            kp_y, k_vy, v_y_cap = 0.28, 0.82, 24.0
+            max_bank_rad = math.radians(38.0)
 
         v_cross_des = _clamp(kp_y * cross_err, -v_y_cap, v_y_cap)
-        cross_v_err = v_cross_des - rel_cross_v
-        if abs(cross_err) < 6.0 and abs(rel_cross_v) < 1.8:
-            self.int_y = _clamp(self.int_y + 0.05 * cross_err * eff_dt, -0.7, 0.7)
+        cross_v_err = v_cross_des - slot_rel_cross_v
+        if abs(cross_err) < 8.0 and abs(slot_rel_cross_v) < 2.2:
+            self.int_y = _clamp(self.int_y + 0.05 * cross_err * eff_dt, -0.9, 0.9)
         else:
             self.int_y *= math.exp(-eff_dt * 0.6)
 
-        a_y_cmd = k_vy * cross_v_err + self.int_y
+        # Coordinated turn-rate feedforward (omega_z * V - omega_z^2 * slot_right) keeps receivers
+        # tightly tucked in staggered echelon throughout the full 180 deg AR anchor racetrack turn!
+        a_y_ff = omega_z * own_tas - (omega_z * omega_z) * slot_right
+        a_y_cmd = a_y_ff + k_vy * cross_v_err + self.int_y
         roll_cmd = _clamp(math.atan2(a_y_cmd, _G), -max_bank_rad, max_bank_rad)
 
         # 3. LONGITUDINAL AXIS: along_err -> smooth braking / bounded closure rate -> airspeed PI + trim
         if self.phase in ("ASTERN_JOIN", "OBSERVATION", "ECHELON_RIGHT"):
             if abs(along_err) > 12.0:
-                v_x_des = math.copysign(min(22.0, math.sqrt(2.0 * 0.72 * abs(along_err))), along_err)
+                v_x_des = math.copysign(min(24.0, math.sqrt(2.0 * 0.72 * abs(along_err))), along_err)
                 self.int_x *= math.exp(-eff_dt * 0.5)
-                spd_corr = _clamp(v_x_des + 0.85 * (v_x_des - rel_along_v), -18.0, 26.0)
+                spd_corr = _clamp(v_slot_along + v_x_des + 0.85 * (v_x_des - slot_rel_along_v), -20.0, 28.0)
             else:
-                v_x_des = _clamp(0.32 * along_err, -4.5, 4.5)
-                vel_err = v_x_des - rel_along_v
+                v_x_des = _clamp(0.32 * along_err, -5.0, 5.0)
+                vel_err = v_x_des - slot_rel_along_v
                 self.int_x = _clamp(self.int_x + 0.32 * vel_err * eff_dt, -6.0, 6.0)
-                spd_corr = _clamp(v_x_des + 1.15 * vel_err + self.int_x, -10.0, 10.0)
+                spd_corr = _clamp(v_slot_along + v_x_des + 1.15 * vel_err + self.int_x, -12.0, 12.0)
         elif self.phase == "PRE_CONTACT":
             v_x_des = _clamp(0.34 * along_err, -3.5, 3.5)
             vel_err = v_x_des - rel_along_v

@@ -54,6 +54,29 @@ static const double kMinStrutProjection = 0.70710678118654752;
 ]=])
 _fsim_jsbsim_edit(_text _old _new ${_src} "the bound")
 
+set(_old [=[  vFn.InitMatrix();
+
+  // Compute AGL
+]=])
+set(_new [=[  vFn.InitMatrix();
+
+  // flightsim patch: when cleanly airborne well above any terrain/structure reach
+  // (DistanceAGL > 500 ft > max contact-point offset), every contact point is
+  // guaranteed above ground (height > 0, WOW = false, zero force/moment). Skipping
+  // per-contact GetContactPoint() eliminates 9-10 redundant terrain queries per
+  // substep while preserving bit-exact airborne dynamics and contact reporting.
+  if (!fdmex->GetTrimStatus() && in.DistanceAGL > 500.0 &&
+      !WOW && !lastWOW && compressLength == 0.0 && compressSpeed == 0.0 &&
+      StrutForce == 0.0 && vWhlVelVec(eX) == 0.0 && SteerAngle == 0.0 &&
+      !StartedGroundRun && !FirstContact && (debug_lvl == 0 || TakeoffReported)) {
+    AGL = in.DistanceAGL;
+    return FGForce::GetBodyForces();
+  }
+
+  // Compute AGL
+]=])
+_fsim_jsbsim_edit(_text _old _new ${_src} "clean airborne fast path")
+
 set(_old [=[      LGearProj = -(mTGear.Transposed() * vGroundNormal)(eZ);
 ]=])
 set(_new [=[      LGearProj = -(mTGear.Transposed() * vGroundNormal)(eZ);
@@ -1705,10 +1728,10 @@ set(_new [=[struct TableHintSlot {
 
 static TableHintSlot& HintSlotFor(const void* table) noexcept
 {
-  static thread_local TableHintSlot cache[256];
+  static thread_local TableHintSlot cache[2048];
   const std::uintptr_t h = (reinterpret_cast<std::uintptr_t>(table) >> 6u) ^
-                           (reinterpret_cast<std::uintptr_t>(table) >> 14u);
-  TableHintSlot& slot = cache[h & 255u];
+                           (reinterpret_cast<std::uintptr_t>(table) >> 17u);
+  TableHintSlot& slot = cache[h & 2047u];
   if (slot.table != table) {
     slot.table = table;
     slot.lastRow = 2u;

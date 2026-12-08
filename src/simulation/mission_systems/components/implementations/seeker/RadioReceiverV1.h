@@ -18,6 +18,9 @@ public:
     void observeIlluminationV1(const RadioSceneFrameV1&);
     RadioReceiverResultV1 expose(const RadioSceneFrameV1&,weapon::V3 pointing,
         const std::array<weapon::V3,3>& bodyAxes,std::uint64_t seed,bool semiActive);
+    /// Zero-copy internal exposure path reusing persistent spectrum/diagnostics buffers in place.
+    const RadioReceiverResultV1* exposeInPlace(const RadioSceneFrameV1&,weapon::V3 pointing,
+        const std::array<weapon::V3,3>& bodyAxes,std::uint64_t seed,bool semiActive);
     const RadioReceiverResultV1* latest() const noexcept {return cached_.valid?&cached_:nullptr;}
     double beamwidthRad(bool vertical=false) const noexcept {return pattern_.beamwidthRad(vertical);}
 private:
@@ -27,6 +30,7 @@ private:
     radar::signal::Stream stream_;
     bool seeded_=false;
     RadioReceiverResultV1 cached_;
+    RadioReceiverResultV1 scratch_;
     RadioTemporalCoincidenceV1 temporal_;
     std::optional<radar::signal::Waveform> illuminationProgram_;
     std::optional<radar::IlluminationClockV1> illuminationClock_;

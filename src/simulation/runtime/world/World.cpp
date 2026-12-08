@@ -13,6 +13,7 @@
 #include "foundation/transport/WeaponDiagnosticCaptureBindingV1.h"
 #include "foundation/core/Units.h"
 #include "foundation/io/AssetResolver.h"
+#include "foundation/platform/Clock.h"
 #include "foundation/platform/Threads.h"
 #include "simulation/flight_control/Laws.h"
 #include "simulation/flight_control/CarrierOps.h"
@@ -2599,6 +2600,7 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
 
 void World::step(unsigned n) {
     for (unsigned k = 0; k < n; ++k) {
+        const std::int64_t stepStartNs = publisher_ ? platform::Clock::nanoseconds() : 0;
         if (environment_.revision != appliedEnvironment_) {
             for (std::size_t s = 0; s < entries_.size(); ++s)
                 if (entries_[s]) applyEnvironment(pool_->vehicle(s));
@@ -2769,10 +2771,40 @@ void World::step(unsigned n) {
                 publisher_->setCombatVfx(collectCombatVfxFrame());
                 publisher_->setTacticalOverlay(collectTacticalOverlayFrame());
                 publisher_->setAvionicsShowcase(collectAvionicsShowcaseFrame());
+                const auto wCtrls = collectWeaponControls();
                 if (publisher_->publish(simTime_, Span<const sim::VehicleState>(pubStates), Span<const sim::ControlInputs>(poolInputs_), false,
-                                        Span<const ipc::FlightStatus>(poolStatus_),collectWeaponControls()))
-                    {publishMission();publishWeaponDiagnosticsV1();}
+                                        Span<const ipc::FlightStatus>(poolStatus_), wCtrls)) {
+                    publishMission();
+                    publishWeaponDiagnosticsV1();
+                }
             }
+            const std::int64_t stepEndNs = platform::Clock::nanoseconds();
+            const std::int64_t elapsedNs = std::max<std::int64_t>(0, stepEndNs - stepStartNs);
+            const std::uint32_t lastUs = static_cast<std::uint32_t>(
+                std::min<std::int64_t>(elapsedNs / 1000, 60000000LL));
+            if (stepTimeEmaUs_ <= 0.0) stepTimeEmaUs_ = static_cast<double>(lastUs);
+            else stepTimeEmaUs_ = 0.88 * stepTimeEmaUs_ + 0.12 * static_cast<double>(lastUs);
+            if (stepPeakWindowStartNs_ == 0) {
+                stepPeakWindowStartNs_ = stepEndNs;
+                stepTimePeakWindowUs_ = lastUs;
+                stepTimePeakHeldUs_ = lastUs;
+            } else {
+                if (lastUs > stepTimePeakWindowUs_) stepTimePeakWindowUs_ = lastUs;
+                if (stepEndNs - stepPeakWindowStartNs_ >= 1000000000LL) {
+                    stepTimePeakHeldUs_ = stepTimePeakWindowUs_;
+                    stepTimePeakWindowUs_ = lastUs;
+                    stepPeakWindowStartNs_ = stepEndNs;
+                } else if (stepTimePeakWindowUs_ > stepTimePeakHeldUs_) {
+                    stepTimePeakHeldUs_ = stepTimePeakWindowUs_;
+                }
+            }
+            const std::uint32_t budgetUs = static_cast<std::uint32_t>(
+                std::clamp(options_.dt * std::max(1, options_.frameSkip) * 1e6, 1.0, 60000000.0));
+            publisher_->recordStepTimingUs(
+                lastUs,
+                static_cast<std::uint32_t>(stepTimeEmaUs_ + 0.5),
+                std::max(stepTimePeakHeldUs_, stepTimePeakWindowUs_),
+                budgetUs);
         }
     }
 }

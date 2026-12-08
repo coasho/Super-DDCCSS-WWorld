@@ -37,6 +37,9 @@ public:
     bool active() const noexcept { return header_ != nullptr; }
     const std::string& name() const noexcept { return options_.name; }
     std::uint32_t capacity() const noexcept { return options_.capacity; }
+    std::uint64_t publisherPid() const noexcept { return header_ ? header_->publisherPid : 0; }
+    std::uint32_t incarnation() const noexcept { return header_ ? header_->incarnation.load(std::memory_order_acquire) : 0; }
+    std::uint64_t publishSequence() const noexcept { return header_ ? header_->publishSequence.load(std::memory_order_acquire) : 0; }
 
     /// Vehicle table: create/reset (`alive` = 1) or remove (`alive` = 0).
     void setVehicle(std::uint32_t index, const VehicleRecord& record) noexcept;
@@ -72,6 +75,9 @@ public:
 
     /// Counters shown by the viewer's monitor.
     void addSteps(std::uint64_t vehicleSteps, std::uint64_t worldSteps = 1) noexcept;
+    /// Publish latest simulation-layer step compute timing (microseconds) for the viewer's stutter indicator.
+    void recordStepTimingUs(std::uint32_t lastUs, std::uint32_t avgUs,
+                            std::uint32_t peakUs, std::uint32_t budgetUs) noexcept;
 
 private:
     VehicleRecord* row(std::uint32_t index) noexcept;

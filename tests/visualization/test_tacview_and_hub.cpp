@@ -1570,11 +1570,11 @@ TEST_CASE("Plan-2 Wave-8 overhaul: zero activity bar, default full-3D, full top-
         pump();
     };
     const float topMidY = controls->topBarBottomPx.load() * 0.5f;
-    // Scan right-side dock toggle zone (osStartX - sepW - dockGrpW .. osStartX - sepW) to verify [航电], [底栏], [代码].
+    // Scan right-side dock toggle zone left of OS + system group ([离线地图][日志][更新]) to verify [航电], [底栏], [代码].
     bool toggledRight = false;
     bool toggledBottom = false;
     bool toggledCode = false;
-    for (float scanX = 1920.0f - 108.0f - 16.0f; scanX >= 1920.0f - 340.0f; scanX -= 12.0f) {
+    for (float scanX = 1920.0f - 108.0f - 16.0f; scanX >= 1920.0f - 580.0f; scanX -= 12.0f) {
         const bool beforeR = controls->rightDockOpen.load();
         const bool beforeB = controls->bottomTrayOpen.load();
         const int beforeC = controls->leftActivityTab.load();

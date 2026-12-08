@@ -12,13 +12,15 @@ V3 navigationGravityVerticalV2(V3 estimatedPosition) noexcept;
 class NavigationCaptureV2 {
 public:
     void reset(const NavigationStrapdownInputV2& release) noexcept {
-        previous_=release;initialized_=true;
+        previous_=release;initialized_=true;prevCached_=false;
         accumDt_=0;accumDeltaQ_={1,0,0,0};accumDeltaV_={};
     }
     bool observe(NavigationStrapdownV2&,const NavigationStrapdownInputV2&,bool controlRead);
 private:
     NavigationStrapdownInputV2 previous_;
+    V3 prevW_{},prevF_{};
     bool initialized_=false;
+    bool prevCached_=false;
     double accumDt_=0;
     std::array<double,4> accumDeltaQ_{{1,0,0,0}};
     V3 accumDeltaV_{};

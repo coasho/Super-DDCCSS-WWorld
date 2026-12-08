@@ -298,6 +298,15 @@ struct ViewerControls {
     std::atomic<double> simThroughput{0.0}; ///< vehicle-steps/s
     std::atomic<double> simTime{0.0};
     std::atomic<std::uint64_t> snapshotSequence{0};
+    // Simulation-layer compute latency & stutter telemetry displayed right next to FPS.
+    // simHealthState: 0 = idle/detached, 1 = smooth, 2 = elevated/mild stutter,
+    //                 3 = lagging/stuttering, 4 = stalled, 5 = replay.
+    std::atomic<int> simHealthState{0};
+    std::atomic<double> simStepAvgMs{0.0};
+    std::atomic<double> simStepPeakMs{0.0};
+    std::atomic<double> simStepBudgetMs{0.0};
+    std::atomic<double> simRtf{0.0};
+    std::atomic<double> simAgeSeconds{0.0};
 };
 
 /// Resolved per-frame rendering toggles combining ViewMode (Realistic vs Tacview) and individual checkboxes.

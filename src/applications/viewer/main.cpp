@@ -2596,6 +2596,11 @@ int main(int argc, char** argv) {
     int tileTick = 0;
     bool hadAnyBatch = false;
     double lastBatchSimTime = 0.0;
+    double simRtfAnchorWallS = -1.0;
+    double simRtfAnchorSimS = 0.0;
+    double simRtfSmoothed = 0.0;
+    bool simRtfValid = false;
+    bool prevSimHealthPaused = false;
     double lastDiskSyncWallS = -10.0;
     double lastMcpStatusWallS = -10.0;
     double lastRunnerStatusPollWallS = -10.0;
@@ -3987,6 +3992,9 @@ int main(int argc, char** argv) {
         if (frame.detachCameraPreview) cameraPreview->detach();
         if (frame.resetReason != app::SessionResetReason::None) {
             resetCoordinator.resetAll(frame.resetReason);
+            simRtfAnchorWallS = -1.0;
+            simRtfSmoothed = 0.0;
+            simRtfValid = false;
         }
         if (!frame.attachCameraPreviewWorld.empty()) {
             cameraPreview->attach(frame.attachCameraPreviewWorld);
@@ -4982,6 +4990,113 @@ int main(int argc, char** argv) {
         }
         controls->fps.store(viewer.fps(), std::memory_order_relaxed);
         controls->frameMs.store(viewer.frameSeconds() * 1e3, std::memory_order_relaxed);
+
+        // Update real-time simulation-layer compute latency & stutter telemetry shown next to FPS.
+        {
+            const bool uiPaused = controls->paused.load(std::memory_order_relaxed);
+            if (uiPaused != prevSimHealthPaused) {
+                prevSimHealthPaused = uiPaused;
+                simRtfAnchorWallS = -1.0;
+                simRtfValid = false;
+            }
+            const double speedMul = static_cast<double>(controls->replaySpeed.load(std::memory_order_relaxed));
+            const double expectedRtf = std::clamp(speedMul > 0.0 ? speedMul : 1.0, 0.1, 1.0);
+            if (isReplay) {
+                controls->simHealthState.store(5, std::memory_order_relaxed);
+                controls->simStepAvgMs.store(0.0, std::memory_order_relaxed);
+                controls->simStepPeakMs.store(0.0, std::memory_order_relaxed);
+                controls->simStepBudgetMs.store(0.0, std::memory_order_relaxed);
+                controls->simRtf.store(uiPaused ? 0.0 : speedMul,
+                                       std::memory_order_relaxed);
+                controls->simAgeSeconds.store(0.0, std::memory_order_relaxed);
+            } else if (const ipc::WorldMirror* lm = session->liveMirror(); lm && lm->valid()) {
+                const bool pubAlive = lm->publisherAlive();
+                const double ageS = std::clamp(lm->ageSeconds(), 0.0, 999.0);
+                const double avgMs = static_cast<double>(lm->simStepAvgUs()) * 1e-3;
+                const double peakMs = static_cast<double>(lm->simStepPeakUs()) * 1e-3;
+                double budgetMs = static_cast<double>(lm->simStepBudgetUs()) * 1e-3;
+                if (budgetMs <= 0.0 && lm->dt() > 0.0) {
+                    budgetMs = lm->dt() * static_cast<double>(std::max(1, lm->frameSkip())) * 1e3;
+                }
+                if (frame.hasBatch && pubAlive && !uiPaused) {
+                    if (simRtfAnchorWallS < 0.0) {
+                        simRtfAnchorWallS = wallSeconds;
+                        simRtfAnchorSimS = frame.simTime;
+                    } else if (wallSeconds - simRtfAnchorWallS >= 0.45) {
+                        const double dWall = wallSeconds - simRtfAnchorWallS;
+                        const double dSim = frame.simTime - simRtfAnchorSimS;
+                        if (dSim >= 0.0 && dSim < 60.0) {
+                            const double instRtf = dSim / dWall;
+                            simRtfSmoothed = simRtfValid ? (0.55 * simRtfSmoothed + 0.45 * instRtf) : instRtf;
+                            simRtfValid = true;
+                        }
+                        simRtfAnchorWallS = wallSeconds;
+                        simRtfAnchorSimS = frame.simTime;
+                    }
+                }
+                int health = 0;
+                if (!pubAlive || !frame.hasBatch) {
+                    health = 0;
+                } else if (uiPaused) {
+                    health = 6; // Paused by user
+                } else if (ageS >= 0.90) {
+                    health = 4; // Stalled
+                } else {
+                    const double loadRatio = (budgetMs > 0.1 && avgMs > 0.0) ? (avgMs / budgetMs) : 0.0;
+                    const double peakRatio = (budgetMs > 0.1 && peakMs > 0.0) ? (peakMs / budgetMs) : 0.0;
+                    const bool rtfSevere = simRtfValid && (simRtfSmoothed < expectedRtf * 0.72);
+                    const bool rtfMild = simRtfValid && (simRtfSmoothed < expectedRtf * 0.92);
+                    if (loadRatio >= 1.05 || peakRatio >= 3.0 || rtfSevere || ageS >= 0.45) {
+                        health = 3; // Lagging / Stuttering
+                    } else if (loadRatio >= 0.75 || peakRatio >= 1.8 || rtfMild || ageS >= 0.25) {
+                        health = 2; // Elevated / Mild stutter
+                    } else {
+                        health = 1; // Smooth
+                    }
+                }
+                controls->simHealthState.store(health, std::memory_order_relaxed);
+                controls->simStepAvgMs.store(avgMs, std::memory_order_relaxed);
+                controls->simStepPeakMs.store(peakMs, std::memory_order_relaxed);
+                controls->simStepBudgetMs.store(budgetMs, std::memory_order_relaxed);
+                controls->simRtf.store(simRtfValid ? simRtfSmoothed : 0.0, std::memory_order_relaxed);
+                controls->simAgeSeconds.store(ageS, std::memory_order_relaxed);
+            } else if (isDemo && frame.hasBatch) {
+                if (!uiPaused) {
+                    if (simRtfAnchorWallS < 0.0) {
+                        simRtfAnchorWallS = wallSeconds;
+                        simRtfAnchorSimS = frame.simTime;
+                    } else if (wallSeconds - simRtfAnchorWallS >= 0.45) {
+                        const double dWall = wallSeconds - simRtfAnchorWallS;
+                        const double dSim = frame.simTime - simRtfAnchorSimS;
+                        if (dSim >= 0.0 && dSim < 60.0) {
+                            const double instRtf = dSim / dWall;
+                            simRtfSmoothed = simRtfValid ? (0.55 * simRtfSmoothed + 0.45 * instRtf) : instRtf;
+                            simRtfValid = true;
+                        }
+                        simRtfAnchorWallS = wallSeconds;
+                        simRtfAnchorSimS = frame.simTime;
+                    }
+                }
+                int health = uiPaused ? 6 : 1;
+                if (!uiPaused && simRtfValid) {
+                    if (simRtfSmoothed < expectedRtf * 0.72) health = 3;
+                    else if (simRtfSmoothed < expectedRtf * 0.92) health = 2;
+                }
+                controls->simHealthState.store(health, std::memory_order_relaxed);
+                controls->simStepAvgMs.store(0.0, std::memory_order_relaxed);
+                controls->simStepPeakMs.store(0.0, std::memory_order_relaxed);
+                controls->simStepBudgetMs.store(0.0, std::memory_order_relaxed);
+                controls->simRtf.store(simRtfValid ? simRtfSmoothed : 0.0, std::memory_order_relaxed);
+                controls->simAgeSeconds.store(0.0, std::memory_order_relaxed);
+            } else {
+                controls->simHealthState.store(0, std::memory_order_relaxed);
+                controls->simStepAvgMs.store(0.0, std::memory_order_relaxed);
+                controls->simStepPeakMs.store(0.0, std::memory_order_relaxed);
+                controls->simStepBudgetMs.store(0.0, std::memory_order_relaxed);
+                controls->simRtf.store(0.0, std::memory_order_relaxed);
+                controls->simAgeSeconds.store(0.0, std::memory_order_relaxed);
+            }
+        }
 
         // Feed lightweight frame-time & stutter sample + periodic context into DiagnosticUploader & Update/Diag UI.
         {

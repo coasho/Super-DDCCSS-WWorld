@@ -792,14 +792,22 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
             }
             if (forms && (!src->forming || now - src->lastCommit >= kInterval)) {
                 if (src->samples.size() >= kSamples - 1) { // (one left for the head)
-                    // full: the oldest half thinned in-place to every other sample (their stretch of trail drawn coarser)
+                    // full: thin oldest half in-place while preserving gapBefore boundaries on kept samples
                     const std::size_t half = src->samples.size() / 2;
                     std::size_t write = 0;
-                    for (std::size_t k = 0; k < src->samples.size(); ++k)
+                    bool carryGap = false;
+                    for (std::size_t k = 0; k < src->samples.size(); ++k) {
                         if (k >= half || k % 2 == 0) {
                             if (write != k) src->samples[write] = src->samples[k];
+                            if (carryGap) {
+                                src->samples[write].gapBefore = true;
+                                carryGap = false;
+                            }
                             ++write;
+                        } else if (src->samples[k].gapBefore) {
+                            carryGap = true;
                         }
+                    }
                     src->samples.resize(write);
                 }
                 const cocip::Aircraft ac{span, mass, V, fuelFlow};
@@ -987,9 +995,25 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
         if (src.slot < 0) continue;
         drawnScratch_.clear();
         {
-            // the head: the newest sample again, at the jets now and just born
-            const bool head = src.used && src.forming && !src.samples.empty();
+            // the head: the newest sample again, at the jets now and just born.
+            // Guard against zero-length or momentarily reversed head chords right after a 0.25 s commit
+            // or exhaust-anchor shift so the live tip segment never flips its tangent 180 deg and twitches.
+            bool head = src.used && src.forming && !src.samples.empty();
             Sample h;
+            if (head) {
+                const Sample& back = src.samples.back();
+                const vsg::dvec3 headDelta = src.headAt - back.at;
+                const double headDist = vsg::length(headDelta);
+                if (headDist < 0.75) {
+                    head = false;
+                } else if (src.samples.size() >= 2 && !back.gapBefore) {
+                    const vsg::dvec3 prevDelta = back.at - src.samples[src.samples.size() - 2].at;
+                    const double prevDist = vsg::length(prevDelta);
+                    if (prevDist > 0.25 && vsg::dot(headDelta, prevDelta) < 0.35 * headDist * prevDist) {
+                        head = false;
+                    }
+                }
+            }
             if (head) {
                 h = src.samples.back();
                 h.flown += vsg::length(src.headAt - h.at);
@@ -1015,11 +1039,13 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
                 const vsg::dvec3 tA = unitTangent(hasPrev ? sampleAt(j - 1).at : a.at, hasPrev, a.at, b.at, true);
                 const vsg::dvec3 tB = unitTangent(a.at, true, b.at, hasNext ? sampleAt(j + 2).at : b.at, hasNext);
 
+                const double segLen = vsg::length(b.at - a.at);
+                const double minParamGap = segLen > 1.0 ? std::max(0.05, 0.75 / segLen) : 0.25;
                 std::size_t subCount = 0;
                 const auto pushUniqueParam = [&](double w) {
-                    if (!(w > 0.02 && w < 0.98) || subCount >= subParams.size()) return;
+                    if (!(w > minParamGap && w < 1.0 - minParamGap) || subCount >= subParams.size()) return;
                     for (std::size_t m = 0; m < subCount; ++m)
-                        if (std::abs(subParams[m] - w) < 0.07) return;
+                        if (std::abs(subParams[m] - w) < minParamGap) return;
                     subParams[subCount++] = w;
                 };
                 for (std::size_t g = std::size(kYoungAges); g-- > 0;) { // (oldest first)
@@ -1056,6 +1082,8 @@ void Airflow::update(Span<const sim::VehicleState> states, const std::vector<uns
                     v.flown = a.flown + (b.flown - a.flown) * w;
                     moveAlong(v, a.flightAltitude + (b.flightAltitude - a.flightAltitude) * w);
                     v.up = a.up + (b.up - a.up) * w;
+                    const double upLen = vsg::length(v.up);
+                    if (upLen > 1e-6) v.up /= upLen;
                     v.birth = a.birth + (b.birth - a.birth) * w;
                     v.plume.width = a.plume.width + (b.plume.width - a.plume.width) * w;
                     v.plume.depth = a.plume.depth + (b.plume.depth - a.plume.depth) * w;

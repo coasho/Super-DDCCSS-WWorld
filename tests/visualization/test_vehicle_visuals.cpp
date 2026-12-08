@@ -2215,5 +2215,30 @@ TEST_CASE("every wheel spins strictly around its geometric tire center and rolls
             INFO("aircraft=" << type << " joint=" << j << " wheel=" << pose.joints[j].wheel << " maxDriftM=" << maxDrift[j]);
             CHECK(maxDrift[j] < 1e-3);
         }
+
+        // Verify plastic airframe scrape/bump deformation NEVER warps spinning wheels off their (0,0) axle.
+        if (type == "f16c" || type == "fa18c" || type == "ea18g" || type == "su27s") {
+            ipc::VehicleDestructionWireV1 dmg{};
+            dmg.vehicleId = 7u;
+            dmg.overallDamage = 0.45f;
+            dmg.scorchIntensity = 0.35f;
+            dmg.sectionCount = 4u;
+            for (std::size_t k = 0; k < 4u; ++k) dmg.sectionDamage[k] = 0.45f;
+            visuals.setDestructionState(0, dmg);
+            st.simTime = 0.10;
+            visuals.update(Span<const sim::VehicleState>(&st, 1));
+            for (std::size_t j = 0; j < pose.joints.size(); ++j) {
+                if (pose.joints[j].kind != Joint::Wheel) continue;
+                CollectVerts cvLocal;
+                for (const auto& ch : pose.transforms[j]->children)
+                    if (ch) ch->accept(cvLocal);
+                vsg::dbox box;
+                for (const auto& p : cvLocal.pts) box.add(p);
+                const vsg::dvec3 cLocal = 0.5 * (box.min + box.max);
+                const double offYZ = std::hypot(cLocal.y, cLocal.z);
+                INFO("damaged aircraft=" << type << " joint=" << j << " localOffYZ=" << offYZ);
+                CHECK(offYZ < 1e-4);
+            }
+        }
     }
 }

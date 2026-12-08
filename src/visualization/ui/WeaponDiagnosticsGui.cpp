@@ -68,10 +68,13 @@ void WeaponDiagnosticsGui::update(){
     if(bandCount&&(!lastBandRequestFrame_||source_.worldFrame<lastBandRequestFrame_||source_.worldFrame-lastBandRequestFrame_>100))
         selectThermalBand(selectedBand_<bandCount?selectedBand_:0);
     if(selectedEntity_&&(!selectionRequest_||source_.worldFrame-lastRequestFrame_>100))selectWeapon(selectedEntity_,selectedGeneration_);
-    auto pending=std::make_shared<WeaponDiagnosticFrameV1>();
+    // Ping-pong between two persistent 2 MB buffers so live updates avoid per-frame VirtualAlloc/VirtualFree.
+    const std::size_t slotIdx=(frame_&&frame_.get()==framePool_[0].get())?1u:0u;
+    auto& pending=framePool_[slotIdx];
+    if(!pending||pending.use_count()>1)pending=std::make_shared<WeaponDiagnosticFrameV1>();
     if(reader_.read(source_.worldFrame,*pending)){
         if((!frame_||pending->worldFrame!=frame_->worldFrame)&&pending->entity==selectedEntity_&&pending->generation==selectedGeneration_)captureHistory(*pending);
-        frame_=std::move(pending);
+        frame_=pending;
     }
 }
 bool WeaponDiagnosticsGui::setReplayFrame(const WeaponDiagnosticFrameV1& frame,std::uint64_t expected,double time){

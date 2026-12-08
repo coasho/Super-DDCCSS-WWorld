@@ -16,13 +16,14 @@
 namespace fsim::ipc {
 namespace {
 constexpr std::uint32_t magic=0x57444731,logMagic=0x57444c31,endian=0x01020304;
-constexpr std::size_t frameWords=sizeof(WeaponDiagnosticFrameV1)/4;
+constexpr std::size_t frameWords=sizeof(WeaponDiagnosticFrameV1)/8;
 constexpr std::size_t selectionWords=sizeof(WeaponDiagnosticSelectionV1)/4;
+static_assert(sizeof(WeaponDiagnosticFrameV1)%8==0,"WeaponDiagnosticFrameV1 must be 8-byte aligned");
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free&&std::atomic<std::uint64_t>::is_always_lock_free,
               "Weapon diagnostics require lock-free shared integer atomics");
 struct alignas(64) AtomicFrame {
     std::atomic<std::uint64_t> guard{0};
-    std::atomic<std::uint32_t> words[frameWords]{};
+    std::atomic<std::uint64_t> words[frameWords]{};
 };
 struct LogHeader {
     std::uint32_t magic=logMagic,version=1,frameBytes=sizeof(WeaponDiagnosticFrameV1),byteOrder=endian;
@@ -57,11 +58,19 @@ bool validWorld(const std::string& world){
 }
 template<class T,std::size_t N> void atomicWrite(std::atomic<std::uint32_t> (&words)[N],const T& value){
     static_assert(sizeof(T)==4*N);const auto* bytes=reinterpret_cast<const unsigned char*>(&value);
-    for(std::size_t i=0;i<N;++i){std::uint32_t word;std::memcpy(&word,bytes+4*i,4);words[i].store(word,std::memory_order_release);}
+    for(std::size_t i=0;i<N;++i){std::uint32_t word;std::memcpy(&word,bytes+4*i,4);words[i].store(word,std::memory_order_relaxed);}
 }
 template<class T,std::size_t N> void atomicRead(const std::atomic<std::uint32_t> (&words)[N],T& value){
     static_assert(sizeof(T)==4*N);auto* bytes=reinterpret_cast<unsigned char*>(&value);
-    for(std::size_t i=0;i<N;++i){const auto word=words[i].load(std::memory_order_acquire);std::memcpy(bytes+4*i,&word,4);}
+    for(std::size_t i=0;i<N;++i){const auto word=words[i].load(std::memory_order_relaxed);std::memcpy(bytes+4*i,&word,4);}
+}
+template<class T,std::size_t N> void atomicWrite64(std::atomic<std::uint64_t> (&words)[N],const T& value){
+    static_assert(sizeof(T)==8*N);const auto* bytes=reinterpret_cast<const unsigned char*>(&value);
+    for(std::size_t i=0;i<N;++i){std::uint64_t word;std::memcpy(&word,bytes+8*i,8);words[i].store(word,std::memory_order_relaxed);}
+}
+template<class T,std::size_t N> void atomicRead64(const std::atomic<std::uint64_t> (&words)[N],T& value){
+    static_assert(sizeof(T)==8*N);auto* bytes=reinterpret_cast<unsigned char*>(&value);
+    for(std::size_t i=0;i<N;++i){const auto word=words[i].load(std::memory_order_relaxed);std::memcpy(bytes+8*i,&word,8);}
 }
 std::uint32_t crc32(const void* data,std::size_t size){
     const auto* bytes=static_cast<const unsigned char*>(data);std::uint32_t crc=0xffffffffu;
@@ -130,6 +139,9 @@ bool weaponDiagnosticFreshV1(const WeaponDiagnosticStampV1& s,double time) noexc
         s.sampleTimeS<=s.deliveredTimeS&&s.deliveredTimeS<=time&&time<=s.validUntilS;
 }
 bool validateWeaponDiagnosticsV1(const WeaponDiagnosticFrameV1& f,const char** reason) noexcept {
+    return validateWeaponDiagnosticsFastV1(f,reason,false,false);
+}
+bool validateWeaponDiagnosticsFastV1(const WeaponDiagnosticFrameV1& f,const char** reason,bool skipThermalPixels,bool skipRfCells) noexcept {
     const auto fail=[&](const char* why){if(reason)*reason=why;return false;};if(reason)*reason=nullptr;
     if(f.version!=1||!f.publisherPid||!f.publisherIncarnation||!f.worldFrame||!nonnegative(f.simTimeS)||f.reserved||
        !validStatus(f.selectionStatus)||!terminated(f.name)||!terminated(f.store)||
@@ -152,7 +164,7 @@ bool validateWeaponDiagnosticsV1(const WeaponDiagnosticFrameV1& f,const char** r
     if(t.width&&(!(t.horizontalHalfAngleRad>0&&t.horizontalHalfAngleRad<1.5707963267948966)||
                  !(t.verticalHalfAngleRad>0&&t.verticalHalfAngleRad<1.5707963267948966)))return fail("thermal angular field");
     if((t.flags&WeaponDiagnosticCentroidV1)&&(!t.width||t.centroidColumn<0||t.centroidColumn>=t.width||t.centroidRow<0||t.centroidRow>=t.height))return fail("thermal centroid");
-    for(std::size_t i=0;i<static_cast<std::size_t>(t.width)*t.height;++i)if(!std::isfinite(t.measuredElectrons[i])||((t.flags&WeaponDiagnosticExpectedPixelsV1)&&!std::isfinite(t.expectedElectrons[i])))return fail("thermal pixel");
+    if(!skipThermalPixels)for(std::size_t i=0;i<static_cast<std::size_t>(t.width)*t.height;++i)if(!std::isfinite(t.measuredElectrons[i])||((t.flags&WeaponDiagnosticExpectedPixelsV1)&&!std::isfinite(t.expectedElectrons[i])))return fail("thermal pixel");
     const auto& r=f.rf;
     if(r.rows>kWeaponDiagnosticRfRowsV1||r.columns>kWeaponDiagnosticRfColumnsV1||
        static_cast<std::size_t>(r.rows)*r.columns>kWeaponDiagnosticRfCellsV1||((r.rows==0)!=(r.columns==0))||r.peakCount>64||
@@ -161,8 +173,10 @@ bool validateWeaponDiagnosticsV1(const WeaponDiagnosticFrameV1& f,const char** r
     if(!finite(rfScalars)||!finite(r.pointingEcef)||
        ((r.flags&WeaponDiagnosticRangeAxisV1)&&(!nonnegative(r.firstRangeM)||r.rangeBinM<=0))||
        ((r.flags&WeaponDiagnosticDopplerAxisV1)&&r.closingBinMs<=0))return fail("RF axes");
-    for(std::size_t i=0;i<static_cast<std::size_t>(r.rows)*r.columns;++i)if(!nonnegative(r.powerNoiseRelative[i])||!nonnegative(r.thresholdNoiseRelative[i])||!nonnegative(r.localNoiseRelative[i]))return fail("RF cell");
-    if(r.flags&WeaponDiagnosticRfTestedCellsV1)for(std::size_t i=0;i<static_cast<std::size_t>(r.rows)*r.columns;++i)if(r.tested[i]>1)return fail("RF tested-cell mask");
+    if(!skipRfCells) {
+        for(std::size_t i=0;i<static_cast<std::size_t>(r.rows)*r.columns;++i)if(!nonnegative(r.powerNoiseRelative[i])||!nonnegative(r.thresholdNoiseRelative[i])||!nonnegative(r.localNoiseRelative[i]))return fail("RF cell");
+        if(r.flags&WeaponDiagnosticRfTestedCellsV1)for(std::size_t i=0;i<static_cast<std::size_t>(r.rows)*r.columns;++i)if(r.tested[i]>1)return fail("RF tested-cell mask");
+    }
     for(std::uint32_t i=0;i<r.peakCount;++i){
         const auto& p=r.peaks[i];if(p.row>=r.rows||p.column>=r.columns||p.reserved||!nonnegative(p.powerNoiseRelative)||!nonnegative(p.thresholdNoiseRelative)||
             !nonnegative(p.snrLinear)||!std::isfinite(p.rangeM)||!std::isfinite(p.closingMs))return fail("RF peak");
@@ -233,7 +247,7 @@ void WeaponDiagnosticsV1::close() noexcept {
 bool WeaponDiagnosticsV1::valid() const noexcept {
     return shared_&&shared_->ready.load(std::memory_order_acquire)==1&&shared_->magicValue.load(std::memory_order_relaxed)==magic&&
         shared_->version.load(std::memory_order_relaxed)==1&&shared_->frameBytes.load(std::memory_order_relaxed)==sizeof(WeaponDiagnosticFrameV1)&&
-        shared_->pid.load(std::memory_order_relaxed)==pid_&&shared_->incarnation.load(std::memory_order_relaxed)==incarnation_&&platform::processAlive(pid_);
+        shared_->pid.load(std::memory_order_relaxed)==pid_&&shared_->incarnation.load(std::memory_order_relaxed)==incarnation_&&(owner_||platform::processAlive(pid_));
 }
 bool WeaponDiagnosticsV1::create(const std::string& world,std::uint64_t pid,std::uint32_t incarnation){
     close();if(!validWorld(world)||pid!=platform::currentProcessId()||!incarnation||!memory_.create(segmentName(world,pid,incarnation),sizeof(Shared)))return false;
@@ -253,20 +267,24 @@ bool WeaponDiagnosticsV1::open(const std::string& world,std::uint64_t pid,std::u
     if(!valid()){close();return false;}return true;
 }
 bool WeaponDiagnosticsV1::publish(const WeaponDiagnosticFrameV1& f) noexcept {
-    if(!owner_||!valid()||f.publisherPid!=pid_||f.publisherIncarnation!=incarnation_||f.worldFrame<=lastFrame_||f.simTimeS<lastTimeS_||!validateWeaponDiagnosticsV1(f))return false;
+    if(!validateWeaponDiagnosticsV1(f))return false;
+    return publishValidated(f);
+}
+bool WeaponDiagnosticsV1::publishValidated(const WeaponDiagnosticFrameV1& f) noexcept {
+    if(!owner_||!valid()||f.publisherPid!=pid_||f.publisherIncarnation!=incarnation_||f.worldFrame<=lastFrame_||f.simTimeS<lastTimeS_)return false;
     auto& slot=shared_->slots[f.worldFrame%3];const auto guard=slot.guard.load(std::memory_order_relaxed);
     if((guard&1)||guard>std::numeric_limits<std::uint64_t>::max()-2)return false;
-    slot.guard.store(guard+1,std::memory_order_seq_cst);atomicWrite(slot.words,f);slot.guard.store(guard+2,std::memory_order_seq_cst);
+    slot.guard.store(guard+1,std::memory_order_seq_cst);atomicWrite64(slot.words,f);slot.guard.store(guard+2,std::memory_order_seq_cst);
     lastFrame_=f.worldFrame;lastTimeS_=f.simTimeS;shared_->latest.store(f.worldFrame,std::memory_order_release);return true;
 }
 bool WeaponDiagnosticsV1::read(std::uint64_t sequence,WeaponDiagnosticFrameV1& out) const noexcept {
     if(!sequence||!valid())return false;
     const auto& slot=shared_->slots[sequence%3];
-    std::unique_ptr<WeaponDiagnosticFrameV1> pending;
-    try{pending=std::make_unique<WeaponDiagnosticFrameV1>();}catch(...){return false;}
+    thread_local std::unique_ptr<WeaponDiagnosticFrameV1> pending;
+    if(!pending){try{pending=std::make_unique<WeaponDiagnosticFrameV1>();}catch(...){return false;}}
     for(unsigned attempt=0;attempt<8;++attempt){
         const auto before=slot.guard.load(std::memory_order_seq_cst);if(!before||(before&1))continue;
-        atomicRead(slot.words,*pending);
+        atomicRead64(slot.words,*pending);
         std::atomic_thread_fence(std::memory_order_seq_cst);
         if(before!=slot.guard.load(std::memory_order_seq_cst))continue;
         if(!valid()||pending->worldFrame!=sequence||pending->publisherPid!=pid_||pending->publisherIncarnation!=incarnation_||!validateWeaponDiagnosticsV1(*pending))return false;

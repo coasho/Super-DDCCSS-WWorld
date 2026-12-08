@@ -1542,6 +1542,103 @@ void MonitorGui::drawMonitor() const {
         curX += fpsBlockW;
     }
 
+    // Simulation-layer compute latency / stutter indicator directly to the right of FPS.
+    {
+        const int simHealth = controls_->simHealthState.load(std::memory_order_relaxed);
+        const double simAvgMs = controls_->simStepAvgMs.load(std::memory_order_relaxed);
+        const double simPeakMs = controls_->simStepPeakMs.load(std::memory_order_relaxed);
+        const double simBudgetMs = controls_->simStepBudgetMs.load(std::memory_order_relaxed);
+        const double simRtfVal = controls_->simRtf.load(std::memory_order_relaxed);
+        const double simAgeS = controls_->simAgeSeconds.load(std::memory_order_relaxed);
+        char simBuf[64];
+        simBuf[0] = '\0';
+        char simTip[256];
+        simTip[0] = '\0';
+        ImU32 simDotCol = colour(148, 163, 184, 255);
+        ImU32 simTxtCol = colour(186, 198, 214, 255);
+        if (simHealth >= 1 && simHealth <= 4) {
+            const char* stateLbl = (simHealth == 1) ? "流畅"
+                                 : (simHealth == 2) ? "偏慢"
+                                 : (simHealth == 3) ? "卡顿"
+                                                    : "停滞";
+            if (simHealth == 1) {
+                simDotCol = colour(61, 224, 131, 255);
+                simTxtCol = colour(156, 232, 188, 255);
+                if (simAvgMs > 0.05) {
+                    if (compact) std::snprintf(simBuf, sizeof simBuf, "仿真 %.1fms", simAvgMs);
+                    else std::snprintf(simBuf, sizeof simBuf, "仿真流畅 %.1fms", simAvgMs);
+                } else if (simRtfVal > 0.01) {
+                    std::snprintf(simBuf, sizeof simBuf, "仿真流畅 %.2fx", simRtfVal);
+                } else {
+                    std::snprintf(simBuf, sizeof simBuf, "仿真流畅");
+                }
+            } else if (simHealth == 2) {
+                simDotCol = colour(245, 182, 56, 255);
+                simTxtCol = colour(255, 204, 86, 255);
+                if (simBudgetMs > 0.1 && simPeakMs >= 1.8 * simBudgetMs && simAvgMs < 0.85 * simBudgetMs) {
+                    std::snprintf(simBuf, sizeof simBuf, "仿真偶卡 %.0fms", simPeakMs);
+                } else if (simRtfVal > 0.01 && simRtfVal < 0.92 && simAvgMs > 0.05) {
+                    std::snprintf(simBuf, sizeof simBuf, "仿真偏慢 %.2fx·%.1fms", simRtfVal, simAvgMs);
+                } else if (simAvgMs > 0.05) {
+                    std::snprintf(simBuf, sizeof simBuf, "仿真偏慢 %.1fms", simAvgMs);
+                } else {
+                    std::snprintf(simBuf, sizeof simBuf, "仿真偏慢");
+                }
+            } else if (simHealth == 3) {
+                simDotCol = colour(242, 87, 87, 255);
+                simTxtCol = colour(255, 118, 110, 255);
+                if (simRtfVal > 0.01 && simRtfVal < 0.85 && simAvgMs > 0.05) {
+                    std::snprintf(simBuf, sizeof simBuf, "仿真卡顿 %.2fx·%.0fms", simRtfVal, simAvgMs);
+                } else if (simBudgetMs > 0.1 && simPeakMs >= 3.0 * simBudgetMs && simAvgMs < simBudgetMs) {
+                    std::snprintf(simBuf, sizeof simBuf, "仿真卡顿 峰值%.0fms", simPeakMs);
+                } else if (simAvgMs > 0.05) {
+                    std::snprintf(simBuf, sizeof simBuf, "仿真卡顿 %.0fms", simAvgMs);
+                } else if (simRtfVal > 0.01) {
+                    std::snprintf(simBuf, sizeof simBuf, "仿真卡顿 %.2fx", simRtfVal);
+                } else {
+                    std::snprintf(simBuf, sizeof simBuf, "仿真卡顿");
+                }
+            } else {
+                simDotCol = colour(242, 87, 87, 255);
+                simTxtCol = colour(255, 118, 110, 255);
+                std::snprintf(simBuf, sizeof simBuf, "仿真停滞 %.1fs", simAgeS);
+            }
+            const double loadPct = (simBudgetMs > 0.1 && simAvgMs > 0.0) ? (100.0 * simAvgMs / simBudgetMs) : 0.0;
+            if (simBudgetMs > 0.1 && simAvgMs > 0.0) {
+                std::snprintf(simTip, sizeof simTip,
+                              "仿真层状态: %s\n单步平均耗时: %.2f ms（预算 %.1f ms · 负载 %.0f%%）\n1秒峰值耗时: %.1f ms\n实时推进倍率: %.2fx · 快照延迟: %.0f ms",
+                              stateLbl, simAvgMs, simBudgetMs, loadPct, simPeakMs, simRtfVal, simAgeS * 1000.0);
+            } else {
+                std::snprintf(simTip, sizeof simTip,
+                              "仿真层状态: %s\n实时推进倍率: %.2fx · 快照延迟: %.0f ms",
+                              stateLbl, simRtfVal, simAgeS * 1000.0);
+            }
+        } else if (simHealth == 6) {
+            simDotCol = colour(245, 182, 56, 255);
+            simTxtCol = colour(186, 198, 214, 255);
+            std::snprintf(simBuf, sizeof simBuf, "仿真暂停");
+            std::snprintf(simTip, sizeof simTip, "仿真层已暂停（按 Space 继续）");
+        }
+        if (simBuf[0] != '\0') {
+            const float dotR = 3.0f * s;
+            const float simTextW = ImGui::CalcTextSize(simBuf).x;
+            const float simBlockW = dotR * 2.0f + 5.0f * s + simTextW;
+            if (curX + sepPad * 2.0f + simBlockW <= leftHardLimitX) {
+                curX += sepPad;
+                drawStudioHairline(dl, curX, barH, s);
+                curX += sepPad;
+                ImGui::SetCursorPos(ImVec2(curX, btnY));
+                ImGui::InvisibleButton("##sim_health_ind", ImVec2(simBlockW, btnH));
+                if (ImGui::IsItemHovered() && simTip[0] != '\0') {
+                    studioTooltip(simTip);
+                }
+                dl->AddCircleFilled(ImVec2(curX + dotR, barH * 0.5f), dotR, simDotCol, 12);
+                dl->AddText(ImVec2(curX + dotR * 2.0f + 5.0f * s, textY), simTxtCol, simBuf);
+                curX += simBlockW;
+            }
+        }
+    }
+
     // Live Scenario Workbench quick-entry button ("场景工作台 [Esc]")
     {
         const char* hubTxt = compact ? "工作台" : "场景工作台";

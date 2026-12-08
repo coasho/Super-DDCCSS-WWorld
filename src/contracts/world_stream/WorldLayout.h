@@ -164,6 +164,13 @@ struct alignas(64) WorldHeader {
     std::uint64_t missionOffset = 0;     ///< MissionRecord[capacity], missionStride apart (layout 3)
     std::uint64_t missionStride = 0;
     std::uint64_t engagementOffset = 0;  ///< EngagementRing (layout 9)
+    /// Simulation-layer step compute telemetry in trailing alignas(64) padding:
+    /// no prior field moves, sizeof(WorldHeader) stays 384, older readers ignore these fields
+    /// and older publishers leave them 0.
+    std::atomic<std::uint32_t> simStepAvgUs{0};    ///< EMA C++ World::step(1) compute time (us)
+    std::atomic<std::uint32_t> simStepPeakUs{0};   ///< Rolling 1 s peak World::step(1) compute time (us)
+    std::atomic<std::uint32_t> simStepLastUs{0};   ///< Most recent World::step(1) compute time (us)
+    std::atomic<std::uint32_t> simStepBudgetUs{0}; ///< Real-time step budget (dt * frameSkip * 1e6 us)
 };
 
 // --- Mission Systems (ADR-30, MS-4) ---------------------------------------------

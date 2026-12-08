@@ -764,8 +764,9 @@ SeekerResultV2 EngineeringSeekerV3::sampleImpl(const SeekerFrameV2& f,const Ther
             }
         }
         if(radioFrame&&radioReady) {
-            const auto signal=radio_.expose(*radioFrame,pointing_,*f.bodyAxes,f.receiverSeed,semi);
-            if(!signal.valid)return {};
+            const auto* signalPtr=radio_.exposeInPlace(*radioFrame,pointing_,*f.bodyAxes,f.receiverSeed,semi);
+            if(!signalPtr||!signalPtr->valid)return {};
+            const auto& signal=*signalPtr;
             for(const auto& feature:signal.measurements) {
                 const auto reconstructed=feature.navigationReconstructed?feature.direction:
                     rotateFrame(feature.direction,*f.bodyAxes,navigation->bodyToEcef);

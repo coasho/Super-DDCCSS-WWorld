@@ -856,7 +856,7 @@ void CarrierGroundProvider::profile(double lat0, double lon0, double lat1, doubl
 
 double CarrierGroundProvider::pointHeightAboveEllipsoidM(double latitudeRad, double longitudeRad) const {
     double deckH = 0.0;
-    if (fleet_ && fleet_->deckElevationAt(latitudeRad, longitudeRad, deckH)) return deckH;
+    if (fleet_ && fleet_->carrierCount() > 0 && fleet_->deckElevationAt(latitudeRad, longitudeRad, deckH)) return deckH;
     return base_->pointHeightAboveEllipsoidM(latitudeRad, longitudeRad);
 }
 
@@ -867,7 +867,7 @@ double CarrierGroundProvider::resolutionM() const noexcept {
 bool CarrierGroundProvider::sampleMovingGroundV1(double latitudeRad, double longitudeRad, double altMslM,
                                                  sim::MovingGroundSampleV1& out) const noexcept {
     out = sim::MovingGroundSampleV1{};
-    if (fleet_) {
+    if (fleet_ && fleet_->carrierCount() > 0 && altMslM <= 200.0) {
         DeckContactSample sample{};
         if (fleet_->sampleDeckContact(latitudeRad, longitudeRad, altMslM, sample) && sample.isCarrierDeck) {
             out.active = true;
