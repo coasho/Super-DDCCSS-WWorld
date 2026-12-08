@@ -720,6 +720,29 @@ private:
     mutable float editorFontScale_ = 1.0f;
     mutable bool editorRequestIndentAction_ = false;
     mutable bool editorRequestAutoNewline_ = false;
+    // IDE chrome: collapsible explorer, minimap (token colour runs cached per buffer hash) and deferred scroll.
+    mutable bool editorExplorerCollapsed_ = false;
+    mutable float editorPendingScrollY_ = -1.0f;
+    struct MinimapRun {
+        int line = 0;
+        int col0 = 0;
+        int col1 = 0;
+        unsigned int col = 0; ///< packed ImU32 run colour
+    };
+    mutable std::vector<MinimapRun> minimapRuns_;
+    mutable std::size_t minimapHash_ = 0;
+    mutable int minimapLineCount_ = 0;
+    mutable bool minimapDragging_ = false;
+    // Standalone / detached floating & maximizable built-in code editor window
+    mutable bool editorStandaloneOpen_ = false;
+    mutable bool editorStandaloneMaximized_ = false;
+    mutable bool editorStandaloneGeomInit_ = false;
+    mutable bool editorStandaloneBringToFront_ = false;
+    mutable std::string editorStandaloneScenarioId_;
+    mutable float editorStandalonePosX_ = 0.0f;
+    mutable float editorStandalonePosY_ = 0.0f;
+    mutable float editorStandaloneW_ = 0.0f;
+    mutable float editorStandaloneH_ = 0.0f;
 
     mutable std::string extEditorPath_;
     mutable std::string extEditorArgs_;

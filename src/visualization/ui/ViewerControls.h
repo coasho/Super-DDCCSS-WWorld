@@ -255,7 +255,7 @@ struct ViewerControls {
     std::atomic<bool> plan2DockMode{false};
     std::atomic<int> activeWorkspaceTab{0};     ///< 0 = Scenario List, >= 1 = active open scenario project tab
     std::atomic<int> leftActivityTab{0};        ///< 0 = code dock closed (default), 1 = multi-file code dock open
-    std::atomic<float> leftDockWidthFrac{0.34f}; ///< Resizable left code dock width fraction [0.22..0.56]
+    std::atomic<float> leftDockWidthFrac{0.40f}; ///< Resizable left code dock width fraction [0.22..0.56]
     std::atomic<bool> rightDockOpen{true};      ///< Right avionics dock visibility
     std::atomic<int> rightTopPanelTab{0};       ///< 0 = HSD, 1 = Airborne Radar, 2 = Signal R-D
     std::atomic<int> rightBotPanelTab{0};       ///< 0 = 360° RWR, 1 = Cockpit PFD
