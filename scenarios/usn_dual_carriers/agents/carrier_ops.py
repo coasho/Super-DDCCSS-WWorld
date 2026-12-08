@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from fsim.world import Level
+from fsim.world import Level, Rejected
 
 
 class UsnDualCarrierAirboss:
@@ -60,18 +60,21 @@ class UsnDualCarrierAirboss:
                 )
                 st["stage"] = "orbit"
             elif role == "catapult":
-                ag.submit(
-                    Level.ACTUATOR,
-                    aileron=0.0,
-                    elevator=0.0,
-                    rudder=0.0,
-                    throttle=0.45,
-                    flaps=0.5,
-                    gear_down=1.0,
-                    brake_left=1.0,
-                    brake_right=1.0,
-                )
-                st["stage"] = "spool"
+                try:
+                    ag.submit(
+                        Level.ACTUATOR,
+                        aileron=0.0,
+                        elevator=0.0,
+                        rudder=0.0,
+                        throttle=0.45,
+                        flaps=0.5,
+                        gear_down=1.0,
+                        brake_left=1.0,
+                        brake_right=1.0,
+                    )
+                    st["stage"] = "spool"
+                except Rejected:
+                    st["stage"] = "inactive"
 
     def fire_now(self, sim: Any, callsign: str) -> bool:
         """Immediately launch the armed catapult aircraft `callsign`."""
@@ -99,35 +102,38 @@ class UsnDualCarrierAirboss:
             if not sim.is_alive(cs):
                 continue
             st = self._state.get(cs)
-            if st is None or st["role"] != "catapult":
+            if st is None or st["role"] != "catapult" or st.get("stage") == "inactive":
                 continue
             ag = sim.agent(cs)
             dly = float(cfg.get("fire_delay_s", 6.5))
 
-            if st["stage"] == "spool":
-                if t >= dly - 0.35:
-                    sim.command_behavior(
-                        cs,
-                        "launch",
-                        carrier_mode=1.0,
-                        carrier_id=float(st["carrier_id"]),
-                        catapult=float(int(cfg.get("slot_index", 0)) % 4),
-                        complete_agl_m=float(cfg.get("complete_agl_m", 140.0)),
-                    )
-                    st["stage"] = "launched"
-                else:
-                    thr = 0.45 if t < dly - 2.5 else min(0.80, 0.45 + 0.35 * ((t - (dly - 2.5)) / 2.15))
-                    ag.submit(
-                        Level.ACTUATOR,
-                        aileron=0.0,
-                        elevator=0.0,
-                        rudder=0.0,
-                        throttle=thr,
-                        flaps=0.5,
-                        gear_down=1.0,
-                        brake_left=1.0,
-                        brake_right=1.0,
-                    )
-            if not st["fired"] and t >= dly:
-                sim.fire_catapult(cs)
-                st["fired"] = True
+            try:
+                if st["stage"] == "spool":
+                    if t >= dly - 0.35:
+                        sim.command_behavior(
+                            cs,
+                            "launch",
+                            carrier_mode=1.0,
+                            carrier_id=float(st["carrier_id"]),
+                            catapult=float(int(cfg.get("slot_index", 0)) % 4),
+                            complete_agl_m=float(cfg.get("complete_agl_m", 140.0)),
+                        )
+                        st["stage"] = "launched"
+                    else:
+                        thr = 0.45 if t < dly - 2.5 else min(0.80, 0.45 + 0.35 * ((t - (dly - 2.5)) / 2.15))
+                        ag.submit(
+                            Level.ACTUATOR,
+                            aileron=0.0,
+                            elevator=0.0,
+                            rudder=0.0,
+                            throttle=thr,
+                            flaps=0.5,
+                            gear_down=1.0,
+                            brake_left=1.0,
+                            brake_right=1.0,
+                        )
+                if not st["fired"] and t >= dly:
+                    sim.fire_catapult(cs)
+                    st["fired"] = True
+            except Rejected:
+                st["stage"] = "inactive"

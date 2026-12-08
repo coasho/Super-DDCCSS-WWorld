@@ -180,6 +180,7 @@ void CarrierFleet::initEntryDynamics(Entry& e, const EnvState& env) noexcept {
     e.effectiveWaveDirRad = (env.configured && env.windSpeedMs >= 3.0)
                                 ? wrapTwoPi(env.windDirectionDeg * carrier_math::kDegToRad)
                                 : wrapTwoPi(e.spec.waveDirectionRad);
+    e.waveBlendActive = false;
     initWaveComponents(e);
 }
 
@@ -320,12 +321,12 @@ void CarrierFleet::evaluateStateAt(Entry& e, double simTimeS, const EnvState& en
     const double rollNatOmega = kTwoPi / std::max(rollNatPeriodS, 6.0);
     const double pitchNatOmega = kTwoPi / std::max(pitchNatPeriodS, 5.0);
 
-    double surge = 0.0, dSurge = 0.0;
-    double sway = 0.0, dSway = 0.0;
-    double heaveDown = 0.0, dHeaveDown = 0.0;
-    double roll = e.turnHeelRad, dRoll = e.turnHeelRateRadS;
-    double pitch = 0.0, dPitch = 0.0;
-    double yawOff = 0.0, dYawOff = e.yawRateRadS;
+    double wSurge = 0.0, dWSurge = 0.0;
+    double wSway = 0.0, dWSway = 0.0;
+    double wHeaveDown = 0.0, dWHeaveDown = 0.0;
+    double wRoll = 0.0, dWRoll = 0.0;
+    double wPitch = 0.0, dWPitch = 0.0;
+    double wYawOff = 0.0, dWYawOff = 0.0;
 
     if (st.seaState > 0 && st.significantWaveHeightM > 0.0) {
         for (const WaveComponent& w : e.waves) {
@@ -357,25 +358,51 @@ void CarrierFleet::evaluateStateAt(Entry& e, double simTimeS, const EnvState& en
             const double swayAmp = 0.28 * hAmp * sinRel;
             const double yawAmp = 0.10 * waveSlope * sinRel * cosRel;
 
-            heaveDown += -hAmp * sT;
-            dHeaveDown += -hAmp * omegaE * cT;
+            wHeaveDown += -hAmp * sT;
+            dWHeaveDown += -hAmp * omegaE * cT;
 
-            pitch += pAmp * cT;
-            dPitch += -pAmp * omegaE * sT;
+            wPitch += pAmp * cT;
+            dWPitch += -pAmp * omegaE * sT;
 
-            roll += rAmp * std::sin(theta + 0.55);
-            dRoll += rAmp * omegaE * std::cos(theta + 0.55);
+            wRoll += rAmp * std::sin(theta + 0.55);
+            dWRoll += rAmp * omegaE * std::cos(theta + 0.55);
 
-            surge += surgeAmp * cT;
-            dSurge += -surgeAmp * omegaE * sT;
+            wSurge += surgeAmp * cT;
+            dWSurge += -surgeAmp * omegaE * sT;
 
-            sway += swayAmp * std::sin(theta + 0.4);
-            dSway += swayAmp * omegaE * std::cos(theta + 0.4);
+            wSway += swayAmp * std::sin(theta + 0.4);
+            dWSway += swayAmp * omegaE * std::cos(theta + 0.4);
 
-            yawOff += yawAmp * cT;
-            dYawOff += -yawAmp * omegaE * sT;
+            wYawOff += yawAmp * cT;
+            dWYawOff += -yawAmp * omegaE * sT;
         }
     }
+
+    if (e.waveBlendActive) {
+        const double dur = std::max(e.waveBlendDurationS, 0.25);
+        const double u = std::clamp((simTimeS - e.waveBlendStartS) / dur, 0.0, 1.0);
+        const double w = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+        const double dw = (30.0 * u * u * (1.0 - u) * (1.0 - u)) / dur;
+        auto blendDof = [&](double fromVal, double& val, double& dVal) noexcept {
+            const double delta = val - fromVal;
+            dVal = dVal * w + delta * dw;
+            val = fromVal + delta * w;
+        };
+        blendDof(e.waveFromSurgeM, wSurge, dWSurge);
+        blendDof(e.waveFromSwayM, wSway, dWSway);
+        blendDof(e.waveFromHeaveDownM, wHeaveDown, dWHeaveDown);
+        blendDof(e.waveFromRollRad, wRoll, dWRoll);
+        blendDof(e.waveFromPitchRad, wPitch, dWPitch);
+        blendDof(e.waveFromYawOffRad, wYawOff, dWYawOff);
+        if (u >= 1.0) e.waveBlendActive = false;
+    }
+
+    const double surge = wSurge, dSurge = dWSurge;
+    const double sway = wSway, dSway = dWSway;
+    const double heaveDown = wHeaveDown, dHeaveDown = dWHeaveDown;
+    const double roll = e.turnHeelRad + wRoll, dRoll = e.turnHeelRateRadS + dWRoll;
+    const double pitch = wPitch, dPitch = dWPitch;
+    const double yawOff = wYawOff, dYawOff = e.yawRateRadS + dWYawOff;
 
     st.surgeM = surge;
     st.swayM = sway;
@@ -566,6 +593,18 @@ void CarrierFleet::setEnvironment(double windDirectionDeg, double windSpeedMs, d
                                   ? wrapTwoPi(env_.windDirectionDeg * carrier_math::kDegToRad)
                                   : wrapTwoPi(e.spec.waveDirectionRad);
         if (newSea != e.effectiveSeaState || std::abs(wrapPi(newDir - e.effectiveWaveDirRad)) > 0.05) {
+            // Capture current live 6-DOF wave displacement so the flight deck transitions smoothly
+            // over 3.5 s instead of instantaneously teleporting through parked aircraft.
+            e.waveFromSurgeM = e.state.surgeM;
+            e.waveFromSwayM = e.state.swayM;
+            e.waveFromHeaveDownM = e.state.heaveDownM;
+            e.waveFromRollRad = e.state.rollRad - e.turnHeelRad;
+            e.waveFromPitchRad = e.state.pitchRad;
+            e.waveFromYawOffRad = wrapPi(e.state.yawRad - e.meanHeadingRad);
+            e.waveBlendStartS = e.elapsedS;
+            e.waveBlendDurationS = 3.5;
+            e.waveBlendActive = true;
+
             e.effectiveSeaState = newSea;
             e.effectiveWaveDirRad = newDir;
             initWaveComponents(e);

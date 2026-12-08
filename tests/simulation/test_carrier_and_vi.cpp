@@ -1690,3 +1690,48 @@ TEST_CASE("carrier: STOBAR hydraulic wheel-chock holdbacks and 3-D curved ski-ju
         CHECK(!endVs->crashed);
     }
 }
+
+TEST_CASE("carrier: live Sea-State 3 -> 6 setEnvironment blends 6-DOF deck pose smoothly with zero discontinuity",
+          "[carrier_vi][seastate_transition]") {
+    CarrierFleet fleet;
+    CarrierSpec spec = makeCarrierPreset("CV-16");
+    spec.latitudeRad = 22.0 * kDeg2Rad;
+    spec.longitudeRad = 115.0 * kDeg2Rad;
+    spec.headingRad = 0.0;
+    spec.speedMs = 13.0;
+    spec.seaState = 3;
+    spec.seed = 1417672635ull;
+    const auto id = fleet.addCarrier(spec);
+
+    CarrierState before{};
+    REQUIRE(fleet.carrierState(id, before));
+    CHECK(before.seaState == 3);
+
+    // Jump instantaneously to Sea State 6 at t = 0 (mirrors Viewer restart env sync!)
+    fleet.setEnvironment(0.0, 22.0, 4.0, 0.4, 0.0);
+    CarrierState rightAfter{};
+    REQUIRE(fleet.carrierState(id, rightAfter));
+    CHECK(rightAfter.seaState == 6);
+    CHECK(std::abs(rightAfter.heaveDownM - before.heaveDownM) < 1e-6);
+    CHECK(std::abs(rightAfter.pitchRad - before.pitchRad) < 1e-6);
+    CHECK(std::abs(rightAfter.rollRad - before.rollRad) < 1e-6);
+
+    // Step across the full 3.5 s blend + a full Sea-State-6 wave period and verify zero deck teleportation spikes
+    CarrierState prev = rightAfter;
+    double maxStepHeaveJumpM = 0.0;
+    double maxHeaveAbsM = 0.0;
+    constexpr double kDt = 1.0 / 60.0;
+    for (int i = 0; i < 900; ++i) {
+        fleet.step(kDt);
+        CarrierState cur{};
+        REQUIRE(fleet.carrierState(id, cur));
+        maxStepHeaveJumpM = std::max(maxStepHeaveJumpM, std::abs(cur.heaveDownM - prev.heaveDownM));
+        maxHeaveAbsM = std::max(maxHeaveAbsM, std::abs(cur.heaveDownM));
+        prev = cur;
+        // Mid-run slider jump 6 -> 1 -> 6 also produces zero step discontinuity
+        if (i == 90) fleet.setEnvironment(45.0, 2.0, 0.0, 0.0, 0.0);
+        if (i == 120) fleet.setEnvironment(180.0, 24.0, 5.0, 0.5, 0.0);
+    }
+    CHECK(maxStepHeaveJumpM < 0.06); // < 3.6 m/s vertical heave rate at 60 Hz; zero teleport spike!
+    CHECK(maxHeaveAbsM > 0.15);      // Real Sea State 6 carrier heave develops smoothly!
+}

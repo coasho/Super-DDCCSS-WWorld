@@ -117,6 +117,17 @@ private:
         double cmdSpeedMs = 0.0;
         int effectiveSeaState = 0;
         double effectiveWaveDirRad = 0.0;
+        // Smooth C2 quintic cross-fade across live sea-state / wave-direction changes so a
+        // 100,000-tonne flight deck never teleports through parked aircraft at dt = 0.
+        bool waveBlendActive = false;
+        double waveBlendStartS = 0.0;
+        double waveBlendDurationS = 3.5;
+        double waveFromSurgeM = 0.0;
+        double waveFromSwayM = 0.0;
+        double waveFromHeaveDownM = 0.0;
+        double waveFromRollRad = 0.0;
+        double waveFromPitchRad = 0.0;
+        double waveFromYawOffRad = 0.0;
     };
 
     struct EnvState {

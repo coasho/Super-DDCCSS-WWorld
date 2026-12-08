@@ -231,7 +231,11 @@ public:
         vel.InitMatrix();
         angularVel.InitMatrix();
         const bool stepQuery = (t > 0.0);
-        if (stepQuery && t != depthT_) depthT_ = t, deepestFt_ = std::numeric_limits<double>::infinity(); // (a new step's queries)
+        if (stepQuery && t != depthT_) {
+            depthT_ = t;
+            deepestFt_ = std::numeric_limits<double>::infinity();
+            deepestMovingFt_ = std::numeric_limits<double>::infinity();
+        } // (a new step's queries)
 
         const double x = loc(1), y = loc(2), z = loc(3);
         double lat, lon, alt;
@@ -299,7 +303,7 @@ public:
                 contact = JSBSim::FGColumnVector3((rnFt + terrainFt) * cosLat * cosLon,
                                                   (rnFt + terrainFt) * cosLat * sinLon,
                                                   (rnFt * (1.0 - e2) + terrainFt) * sinLat);
-                if (stepQuery) deepestFt_ = std::min(deepestFt_, alt - terrainFt);
+                if (stepQuery) deepestMovingFt_ = std::min(deepestMovingFt_, alt - terrainFt);
                 return alt - terrainFt;
             }
         }
@@ -348,11 +352,21 @@ public:
 
     /// The lowest a point it was asked about stood above the terrain under it, in the last step's queries (feet; + above):
     /// its CG's and every contact point's - the gear's and the structure's.
-    double deepestFt() const noexcept { return deepestFt_; }
+    double deepestFt() const noexcept { return std::min(deepestFt_, deepestMovingFt_); }
+    /// Deepest penetration against static terrain/runway/ocean only (excludes moving carrier decks).
+    double deepestStaticFt() const noexcept { return deepestFt_; }
+    /// Deepest penetration against a moving carrier deck only.
+    double deepestMovingFt() const noexcept { return deepestMovingFt_; }
 
     /// Drops the step's frame: the next query starts a new one, as a new
     /// callback's first does.
-    void forget() noexcept { t0_ = -1.0, hasTerrain_ = false, depthT_ = -1.0, deepestFt_ = std::numeric_limits<double>::infinity(); }
+    void forget() noexcept {
+        t0_ = -1.0;
+        hasTerrain_ = false;
+        depthT_ = -1.0;
+        deepestFt_ = std::numeric_limits<double>::infinity();
+        deepestMovingFt_ = std::numeric_limits<double>::infinity();
+    }
 
     // JSBSim may try to move the terrain (IC files, scripts); the provider is
     // authoritative, so these are deliberately ignored.
@@ -377,12 +391,14 @@ private:
     mutable bool hasTerrain_ = false;
     mutable double lastTerrainLat_ = 0.0, lastTerrainLon_ = 0.0, lastTerrainFt_ = 0.0;
     mutable double depthT_ = -1.0, deepestFt_ = std::numeric_limits<double>::infinity();
+    mutable double deepestMovingFt_ = std::numeric_limits<double>::infinity();
 };
 
 bool finite(double v) noexcept { return std::isfinite(v); }
 
-constexpr double kGroundSpawnCgHeightM = 1.5; // CG start height for on-ground spawns before ground trim
-constexpr double kStrikeDepthM = 1.0;          // a point this far into the ground under it: the vehicle struck the terrain
+constexpr double kGroundSpawnCgHeightM = 1.5;   // CG start height for on-ground spawns before ground trim
+constexpr double kStrikeDepthM = 1.0;           // a point this far into static ground under it: the vehicle struck the terrain
+constexpr double kMovingDeckStrikeDepthM = 2.8; // moving pitching/heaving carrier deck: only catastrophic hull slam, not Sea-State-6 gear excursion
 
 #ifdef _WIN32
 constexpr const char* kNullDevice = "NUL";
@@ -1637,8 +1653,10 @@ void JsbsimModel::checkTerrainStrike() {
     // side. Stopped where it struck instead, lifted back onto the surface by that depth, its activities ended, until it
     // is reset (docs/architecture/modules/simulation/flight-autonomy.md, 4.68)
     const auto* ground = static_cast<const ProviderGroundCallback*>(groundCallback_);
-    const double depthM = -units::feetToMetres(ground->deepestFt());
-    if (depthM > kStrikeDepthM) {
+    const double staticDepthM = -units::feetToMetres(ground->deepestStaticFt());
+    const double movingDepthM = -units::feetToMetres(ground->deepestMovingFt());
+    if (staticDepthM > kStrikeDepthM || movingDepthM > kMovingDeckStrikeDepthM) {
+        const double depthM = (staticDepthM > kStrikeDepthM) ? staticDepthM : movingDepthM;
         structuralContact_ = true;
         const double speed = stopOnTerrain(depthM);
         LOG_WARN("sim") << "vehicle struck the terrain at step " << stepCount_ << ": " << depthM << " m into it at lat "

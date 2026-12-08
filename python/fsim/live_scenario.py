@@ -1914,8 +1914,10 @@ class LiveSimulation:
         speed_ms: float | None = None,
         altitude_m: float | None = None,
     ) -> None:
-        from .world import AltitudeReference, SpeedReference
+        from .world import AltitudeReference, Rejected, SpeedReference
 
+        if not self.is_alive(callsign):
+            return
         ag = self._agents[str(callsign)]
         kwargs: dict[str, Any] = {}
         if heading_deg is not None:
@@ -1927,15 +1929,27 @@ class LiveSimulation:
             kwargs["altitude_m"] = float(altitude_m)
             kwargs["altitude_reference"] = AltitudeReference.MSL
         if kwargs:
-            ag.submit_hsa(**kwargs)
+            try:
+                ag.submit_hsa(**kwargs)
+            except Rejected:
+                return
 
     def command_actuator(self, callsign: str, **fields: float) -> None:
-        from .world import Level
+        from .world import Level, Rejected
 
-        self._agents[str(callsign)].submit(Level.ACTUATOR, **fields)
+        if not self.is_alive(callsign):
+            return
+        try:
+            self._agents[str(callsign)].submit(Level.ACTUATOR, **fields)
+        except Rejected:
+            return
 
     def dispense(self, callsign: str, kind: str = "chaff") -> bool:
         """Dispense a chaff or flare countermeasure via the Agent handle if inventory remains."""
+        from .world import Rejected
+
+        if not self.is_alive(callsign):
+            return False
         ag = self._agents[str(callsign)]
         k = str(kind).lower()
         try:
@@ -1945,17 +1959,28 @@ class LiveSimulation:
                 return False
         except Exception:
             pass
-        ag.dispense(k)
-        return True
+        try:
+            ag.dispense(k)
+            return True
+        except Rejected:
+            return False
 
     def is_alive(self, callsign: str) -> bool:
-        """Return True when `callsign` still exists in the live simulation world."""
+        """Return True when `callsign` exists in the live simulation world and has not crashed."""
         if self._referee is None:
             return str(callsign) in self._vehicle_ids
         vid = self._vehicle_ids.get(str(callsign))
         if vid is None:
             return False
-        return vid in set(self._referee.vehicles())
+        if vid not in set(self._referee.vehicles()):
+            return False
+        try:
+            st = self._referee.state(vid)
+            if bool(getattr(st, "crashed", False)):
+                return False
+        except Exception:
+            return False
+        return True
 
     def agent_meta(self, callsign: str) -> dict[str, Any]:
         """Return a shallow copy of the spawn/setup metadata for `callsign`."""
@@ -1984,23 +2009,35 @@ class LiveSimulation:
         speed_ms: float = 180.0,
         clockwise: bool = True,
     ) -> None:
-        from .world import PatternKind, SpeedReference
+        from .world import PatternKind, Rejected, SpeedReference
 
-        self._agents[str(callsign)].submit_pattern(
-            pattern=PatternKind.ORBIT,
-            latitude_rad=math.radians(float(latitude_deg)),
-            longitude_rad=math.radians(float(longitude_deg)),
-            altitude_m=float(altitude_m),
-            radius_m=float(radius_m),
-            clockwise=bool(clockwise),
-            speed=float(speed_ms),
-            speed_reference=SpeedReference.TRUE_AIRSPEED,
-        )
+        if not self.is_alive(callsign):
+            return
+        try:
+            self._agents[str(callsign)].submit_pattern(
+                pattern=PatternKind.ORBIT,
+                latitude_rad=math.radians(float(latitude_deg)),
+                longitude_rad=math.radians(float(longitude_deg)),
+                altitude_m=float(altitude_m),
+                radius_m=float(radius_m),
+                clockwise=bool(clockwise),
+                speed=float(speed_ms),
+                speed_reference=SpeedReference.TRUE_AIRSPEED,
+            )
+        except Rejected:
+            return
 
     def command_behavior(self, callsign: str, behavior_name: str, **params: float) -> None:
         """Submit a native C++ flight behavior directly through `callsign`'s Agent handle."""
+        from .world import Rejected
+
+        if not self.is_alive(callsign):
+            return
         num_params = {k: float(v) for k, v in params.items() if isinstance(v, (int, float, bool))}
-        self._agents[str(callsign)].submit_behavior(str(behavior_name), **num_params)
+        try:
+            self._agents[str(callsign)].submit_behavior(str(behavior_name), **num_params)
+        except Rejected:
+            return
 
     def fire_catapult(self, callsign: str) -> bool:
         """Immediately release holdback and fire the armed carrier catapult/STOBAR launch for `callsign`."""
