@@ -103,11 +103,11 @@
       "note": "PBXN-3 (86 % HMX in nylon) is not in Cooper's table: as Comp B (2.70) - an estimate"
     },
     "drag_area_m2": {
-      "value": 0.0032568408449395038,
+      "value": 0.004813929778437007,
       "unit": "m2",
       "source": "hangar-vlm",
       "basis": "assumed",
-      "uncertainty": 0.0032568408449395038,
+      "uncertainty": 0.004813929778437007,
       "note": "Engineering estimate A_D = CD_simulated*S_geometry at neutral Mach .3. Inputs, dated model-specific searches and method limits are in hangar-vlm.simulation and the evidence catalog. Assumed one-sigma screening uncertainty is |A_D| in m2; its coverage probability is not established. Equipment drag error remains unknown; the table evidence basis is simulated."
     },
     "plant_actuator_lag_s": {
@@ -702,9 +702,9 @@
       "note": "Explicit engineering input with 50 percent screening uncertainty; no exact-variant measurement. Method: docs/sdk/weapon-sensing-engineering.md. IR equivalent broadband intensity normalizes inherited nominal reach at a declared reference band fraction 0.325."
     },
     "sensor_v3_ir_extinction_m_1": {
-      "value": 1e-05,
+      "value": 0.00034,
       "unit": "1/m",
-      "uncertainty": 5e-06,
+      "uncertainty": 0.00017,
       "basis": "assumed",
       "note": "Shared engineering assumption with 50 percent screening uncertainty, not fitted equipment. Method: docs/sdk/weapon-sensing-engineering.md."
     },
@@ -807,44 +807,44 @@
       "note": "Body-IMU strapdown engineering policy; not measured variant IMU performance. See docs/sdk/weapon-navigation-strapdown-v2.md. Noise densities use continuous covariance intensity convention."
     },
     "own_nav_accelerometer_noise_density": {
-      "value": 0.03,
+      "value": 0.005,
       "unit": "m/s^2 sqrt(s)",
-      "uncertainty": 0.015,
+      "uncertainty": 0.0025,
       "basis": "assumed",
       "note": "Body-IMU strapdown engineering policy; not measured variant IMU performance. See docs/sdk/weapon-navigation-strapdown-v2.md. Noise densities use continuous covariance intensity convention."
     },
     "own_nav_gyro_noise_density": {
-      "value": 0.0001,
+      "value": 2e-05,
       "unit": "rad/s sqrt(s)",
-      "uncertainty": 5e-05,
+      "uncertainty": 1e-05,
       "basis": "assumed",
       "note": "Body-IMU strapdown engineering policy; not measured variant IMU performance. See docs/sdk/weapon-navigation-strapdown-v2.md. Noise densities use continuous covariance intensity convention."
     },
     "own_nav_accelerometer_bias_sigma": {
-      "value": 0.01,
+      "value": 0.002,
       "unit": "m/s^2",
-      "uncertainty": 0.005,
+      "uncertainty": 0.001,
       "basis": "assumed",
       "note": "Body-IMU strapdown engineering policy; not measured variant IMU performance. See docs/sdk/weapon-navigation-strapdown-v2.md. Noise densities use continuous covariance intensity convention."
     },
     "own_nav_gyro_bias_sigma": {
-      "value": 0.0001,
+      "value": 5e-06,
       "unit": "rad/s",
-      "uncertainty": 5e-05,
+      "uncertainty": 2.5e-06,
       "basis": "assumed",
       "note": "Body-IMU strapdown engineering policy; not measured variant IMU performance. See docs/sdk/weapon-navigation-strapdown-v2.md. Noise densities use continuous covariance intensity convention."
     },
     "own_nav_accelerometer_bias_walk_density": {
-      "value": 0.0001,
+      "value": 1e-05,
       "unit": "m/s^2/sqrt(s)",
-      "uncertainty": 5e-05,
+      "uncertainty": 5e-06,
       "basis": "assumed",
       "note": "Body-IMU strapdown engineering policy; not measured variant IMU performance. See docs/sdk/weapon-navigation-strapdown-v2.md. Noise densities use continuous covariance intensity convention."
     },
     "own_nav_gyro_bias_walk_density": {
-      "value": 1e-06,
+      "value": 1e-07,
       "unit": "rad/s/sqrt(s)",
-      "uncertainty": 5e-07,
+      "uncertainty": 5e-08,
       "basis": "assumed",
       "note": "Body-IMU strapdown engineering policy; not measured variant IMU performance. See docs/sdk/weapon-navigation-strapdown-v2.md. Noise densities use continuous covariance intensity convention."
     },
@@ -968,9 +968,9 @@
       "note": "Explicit physical receiver/scene engineering policy. Software grid/waveform settings are selected model inputs; 50 percent screening intervals on physical assumptions are not measured equipment confidence bounds. See docs/sdk/weapon-thermal-image.md and weapon-radio-receiver.md. No scene outcome was used to fit this value."
     },
     "receiver_read_noise_electrons": {
-      "value": 12,
+      "value": 35.0,
       "unit": "electron",
-      "uncertainty": 6.0,
+      "uncertainty": 17.5,
       "basis": "assumed",
       "note": "Explicit physical receiver/scene engineering policy. Software grid/waveform settings are selected model inputs; 50 percent screening intervals on physical assumptions are not measured equipment confidence bounds. See docs/sdk/weapon-thermal-image.md and weapon-radio-receiver.md. No scene outcome was used to fit this value."
     },
@@ -1351,7 +1351,7 @@
     },
     "hangar-vlm": {
       "title": "Shared Hangar aircraft VLM tables",
-      "url": "aero/vlm-carriage-6c851e8596a960a0f5c665616b78c1b28f2dea8dfdb2961cb945e286d1285e78.json",
+      "url": "aero/vlm-carriage-3e0363757bcc0b80bf9e4e28dc265b5c5bc841ee9719ae74fe806bfdeec84b66.json",
       "evidence_kind": "game_reference",
       "note": "Same base, rate and Mach data as the released JSBSim model; no equipment calibration claim.",
       "simulation": {
@@ -1365,8 +1365,8 @@
           "span_m": 0.45,
           "mass_kg": 84.0
         },
-        "table_inputs_hash": "1e3fa3db9fc4c4ec",
-        "table_sha256": "6c851e8596a960a0f5c665616b78c1b28f2dea8dfdb2961cb945e286d1285e78",
+        "table_inputs_hash": "4d7abe843be13e9b",
+        "table_sha256": "3e0363757bcc0b80bf9e4e28dc265b5c5bc841ee9719ae74fe806bfdeec84b66",
         "input_geometry": "aircraft/aim9x/aim9x.toml",
         "domain": {
           "mach": [
@@ -1386,7 +1386,7 @@
           "Katz and Plotkin, Low-Speed Aerodynamics, vortex lattice",
           "Shared aero/model.py, tables.py and mach.py; engineering extensions are not equipment measurements"
         ],
-        "solver_sha256": "e63fd0b1c8850789db66888d6287eabb4870134b12c0fbd1ad5b64f5fa022750",
+        "solver_sha256": "6eaa7efd794d42c60d92906302daab8fadc9c26435f376f136eb31694c0c0cf2",
         "generic_validation": {
           "schema": "fsim.generic-vlm-validation.v1",
           "basis": "simulated",

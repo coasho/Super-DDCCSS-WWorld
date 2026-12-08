@@ -108,11 +108,11 @@
       "note": "HBX (RDX/TNT/aluminium) is not in Cooper's table: between Tritonal (2.32) and TNT (2.44) - an estimate"
     },
     "drag_area_m2": {
-      "value": 0.004918015784781503,
+      "value": 0.0072977985172136516,
       "unit": "m2",
       "source": "hangar-vlm",
       "basis": "assumed",
-      "uncertainty": 0.004918015784781503,
+      "uncertainty": 0.0072977985172136516,
       "note": "Engineering estimate A_D = CD_simulated*S_geometry at neutral Mach .3. Inputs, dated model-specific searches and method limits are in hangar-vlm.simulation and the evidence catalog. Assumed one-sigma screening uncertainty is |A_D| in m2; its coverage probability is not established. Equipment drag error remains unknown; the table evidence basis is simulated."
     },
     "plant_actuator_lag_s": {
@@ -691,9 +691,9 @@
       "note": "Explicit engineering input with 50 percent screening uncertainty; no exact-variant measurement. Method: docs/sdk/weapon-sensing-engineering.md. IR equivalent broadband intensity normalizes inherited nominal reach at a declared reference band fraction 0.325."
     },
     "sensor_v3_ir_extinction_m_1": {
-      "value": 1e-05,
+      "value": 0.00034,
       "unit": "1/m",
-      "uncertainty": 5e-06,
+      "uncertainty": 0.00017,
       "basis": "assumed",
       "note": "Shared engineering assumption with 50 percent screening uncertainty, not fitted equipment. Method: docs/sdk/weapon-sensing-engineering.md."
     },
@@ -796,44 +796,44 @@
       "note": "Body-IMU strapdown engineering policy; not measured variant IMU performance. See docs/sdk/weapon-navigation-strapdown-v2.md. Noise densities use continuous covariance intensity convention."
     },
     "own_nav_accelerometer_noise_density": {
-      "value": 0.03,
+      "value": 0.005,
       "unit": "m/s^2 sqrt(s)",
-      "uncertainty": 0.015,
+      "uncertainty": 0.0025,
       "basis": "assumed",
       "note": "Body-IMU strapdown engineering policy; not measured variant IMU performance. See docs/sdk/weapon-navigation-strapdown-v2.md. Noise densities use continuous covariance intensity convention."
     },
     "own_nav_gyro_noise_density": {
-      "value": 0.0001,
+      "value": 2e-05,
       "unit": "rad/s sqrt(s)",
-      "uncertainty": 5e-05,
+      "uncertainty": 1e-05,
       "basis": "assumed",
       "note": "Body-IMU strapdown engineering policy; not measured variant IMU performance. See docs/sdk/weapon-navigation-strapdown-v2.md. Noise densities use continuous covariance intensity convention."
     },
     "own_nav_accelerometer_bias_sigma": {
-      "value": 0.01,
+      "value": 0.002,
       "unit": "m/s^2",
-      "uncertainty": 0.005,
+      "uncertainty": 0.001,
       "basis": "assumed",
       "note": "Body-IMU strapdown engineering policy; not measured variant IMU performance. See docs/sdk/weapon-navigation-strapdown-v2.md. Noise densities use continuous covariance intensity convention."
     },
     "own_nav_gyro_bias_sigma": {
-      "value": 0.0001,
+      "value": 5e-06,
       "unit": "rad/s",
-      "uncertainty": 5e-05,
+      "uncertainty": 2.5e-06,
       "basis": "assumed",
       "note": "Body-IMU strapdown engineering policy; not measured variant IMU performance. See docs/sdk/weapon-navigation-strapdown-v2.md. Noise densities use continuous covariance intensity convention."
     },
     "own_nav_accelerometer_bias_walk_density": {
-      "value": 0.0001,
+      "value": 1e-05,
       "unit": "m/s^2/sqrt(s)",
-      "uncertainty": 5e-05,
+      "uncertainty": 5e-06,
       "basis": "assumed",
       "note": "Body-IMU strapdown engineering policy; not measured variant IMU performance. See docs/sdk/weapon-navigation-strapdown-v2.md. Noise densities use continuous covariance intensity convention."
     },
     "own_nav_gyro_bias_walk_density": {
-      "value": 1e-06,
+      "value": 1e-07,
       "unit": "rad/s/sqrt(s)",
-      "uncertainty": 5e-07,
+      "uncertainty": 5e-08,
       "basis": "assumed",
       "note": "Body-IMU strapdown engineering policy; not measured variant IMU performance. See docs/sdk/weapon-navigation-strapdown-v2.md. Noise densities use continuous covariance intensity convention."
     },
@@ -935,9 +935,9 @@
       "note": "Explicit physical receiver/scene engineering policy. Software grid/waveform settings are selected model inputs; 50 percent screening intervals on physical assumptions are not measured equipment confidence bounds. See docs/sdk/weapon-thermal-image.md and weapon-radio-receiver.md. No scene outcome was used to fit this value."
     },
     "receiver_adc_bits": {
-      "value": 14,
+      "value": 24,
       "unit": "1",
-      "uncertainty": 7.0,
+      "uncertainty": 12.0,
       "basis": "assumed",
       "note": "Explicit physical receiver/scene engineering policy. Software grid/waveform settings are selected model inputs; 50 percent screening intervals on physical assumptions are not measured equipment confidence bounds. See docs/sdk/weapon-thermal-image.md and weapon-radio-receiver.md. No scene outcome was used to fit this value."
     },
@@ -963,9 +963,9 @@
       "note": "Explicit physical receiver/scene engineering policy. Software grid/waveform settings are selected model inputs; 50 percent screening intervals on physical assumptions are not measured equipment confidence bounds. See docs/sdk/weapon-thermal-image.md and weapon-radio-receiver.md. No scene outcome was used to fit this value."
     },
     "receiver_aperture_area_m2": {
-      "value": 0.0012099549580989815,
+      "value": 0.0045000000000000005,
       "unit": "m^2",
-      "uncertainty": 0.0006049774790494908,
+      "uncertainty": 0.0022500000000000003,
       "basis": "assumed",
       "note": "Explicit physical receiver/scene engineering policy. Software grid/waveform settings are selected model inputs; 50 percent screening intervals on physical assumptions are not measured equipment confidence bounds. See docs/sdk/weapon-thermal-image.md and weapon-radio-receiver.md. No scene outcome was used to fit this value."
     },
@@ -1005,9 +1005,9 @@
       "note": "Explicit physical receiver/scene engineering policy. Software grid/waveform settings are selected model inputs; 50 percent screening intervals on physical assumptions are not measured equipment confidence bounds. See docs/sdk/weapon-thermal-image.md and weapon-radio-receiver.md. No scene outcome was used to fit this value."
     },
     "receiver_read_noise_electrons": {
-      "value": 12,
+      "value": 3.5,
       "unit": "electron",
-      "uncertainty": 6.0,
+      "uncertainty": 1.75,
       "basis": "assumed",
       "note": "Explicit physical receiver/scene engineering policy. Software grid/waveform settings are selected model inputs; 50 percent screening intervals on physical assumptions are not measured equipment confidence bounds. See docs/sdk/weapon-thermal-image.md and weapon-radio-receiver.md. No scene outcome was used to fit this value."
     },
@@ -1019,9 +1019,9 @@
       "note": "Explicit physical receiver/scene engineering policy. Software grid/waveform settings are selected model inputs; 50 percent screening intervals on physical assumptions are not measured equipment confidence bounds. See docs/sdk/weapon-thermal-image.md and weapon-radio-receiver.md. No scene outcome was used to fit this value."
     },
     "receiver_full_well_electrons": {
-      "value": 1000000.0,
+      "value": 2000000.0,
       "unit": "electron",
-      "uncertainty": 500000.0,
+      "uncertainty": 1000000.0,
       "basis": "assumed",
       "note": "Explicit physical receiver/scene engineering policy. Software grid/waveform settings are selected model inputs; 50 percent screening intervals on physical assumptions are not measured equipment confidence bounds. See docs/sdk/weapon-thermal-image.md and weapon-radio-receiver.md. No scene outcome was used to fit this value."
     },
@@ -1391,7 +1391,7 @@
     },
     "hangar-vlm": {
       "title": "Shared Hangar aircraft VLM tables",
-      "url": "aero/vlm-carriage-a30e2529c9f76acdcdd5c616afceeb375ed0f5eccb3db030516d03bbd1a39b5f.json",
+      "url": "aero/vlm-carriage-34b06d1efb471e30d4349f1f850c11e4051a91b28884b67d0a028d99d5b91d46.json",
       "evidence_kind": "game_reference",
       "note": "Same base, rate and Mach data as the released JSBSim model; no equipment calibration claim.",
       "simulation": {
@@ -1405,8 +1405,8 @@
           "span_m": 0.66,
           "mass_kg": 90.0
         },
-        "table_inputs_hash": "4f646ca1ba2febe8",
-        "table_sha256": "a30e2529c9f76acdcdd5c616afceeb375ed0f5eccb3db030516d03bbd1a39b5f",
+        "table_inputs_hash": "b36a765af7b48ba5",
+        "table_sha256": "34b06d1efb471e30d4349f1f850c11e4051a91b28884b67d0a028d99d5b91d46",
         "input_geometry": "aircraft/magic2/magic2.toml",
         "domain": {
           "mach": [
@@ -1426,7 +1426,7 @@
           "Katz and Plotkin, Low-Speed Aerodynamics, vortex lattice",
           "Shared aero/model.py, tables.py and mach.py; engineering extensions are not equipment measurements"
         ],
-        "solver_sha256": "e63fd0b1c8850789db66888d6287eabb4870134b12c0fbd1ad5b64f5fa022750",
+        "solver_sha256": "6eaa7efd794d42c60d92906302daab8fadc9c26435f376f136eb31694c0c0cf2",
         "generic_validation": {
           "schema": "fsim.generic-vlm-validation.v1",
           "basis": "simulated",

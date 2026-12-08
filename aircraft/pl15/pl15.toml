@@ -39,6 +39,27 @@ stations = [
   { x = 4, w = 0.1624, top = 0.0812, bottom = -0.0812, n = 2 },
 ]
 
+# The wings: fixed; root chord 0.7 m, tip 0.38 m, 0.1165 m out from the body (assumed from photographs)
+[[surface]]
+name = "wing upper"
+kind = "fin"
+mirror = true
+airfoil = "biconvex4"
+sections = [
+  { le = [1.66, 0.0696, 0.0696], chord = 0.7 },
+  { le = [1.98, 0.1541, 0.1541], chord = 0.38 },
+]
+
+[[surface]]
+name = "wing lower"
+kind = "fin"
+mirror = true
+airfoil = "biconvex4"
+sections = [
+  { le = [1.66, 0.0696, -0.0696], chord = 0.7 },
+  { le = [1.98, 0.1541, -0.1541], chord = 0.38 },
+]
+
 # The tail fins: all-moving about their spindles; root chord 0.38 m, tip 0.18 m, 0.1235 m out from the body, their tips across the card's span (assumed from photographs)
 [[surface]]
 name = "tail fin upper"
@@ -65,29 +86,6 @@ sections = [
 controls = [
   { name = "tail fin lower", channel = "elevator", mix = { rudder = 1.0, aileron = 1.0 }, span = [0.0, 1.0], chord_fraction = 1.0, pivot = 0.45, limits = [-28, 28] },
 ]
-
-# cropped cruciform mid-body wings (photographs; visual plate only)
-[[part]]
-name = "mid-body wing upper"
-prim = "plate"
-mirror = true
-fillet = 0.008
-origin = [1.66, 0.0, 0.0]
-axes = [[1, 0.0, 0.0], [0.0, 0.7071, 0.7071]]
-outline = [[0.0, 0.045], [0.32, 0.218], [0.7, 0.218], [0.7, 0.045]]
-thickness = 0.012
-round = 0.003
-
-[[part]]
-name = "mid-body wing lower"
-prim = "plate"
-mirror = true
-fillet = 0.008
-origin = [1.66, 0.0, 0.0]
-axes = [[1, 0.0, 0.0], [0.0, 0.7071, -0.7071]]
-outline = [[0.0, 0.045], [0.32, 0.218], [0.7, 0.218], [0.7, 0.045]]
-thickness = 0.012
-round = 0.003
 
 # The rocket motor: dual pulse (the card): a coast between. Its nozzle in the boattail, its exit 65 % of the base and its burn's phases assumed
 # (none published): only what a replay shows the plume with until a flight model burns it.

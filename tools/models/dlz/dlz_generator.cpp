@@ -29,6 +29,9 @@
 #include "simulation/flight/JsbsimModel.h"
 #include "simulation/mission_systems/Cards.h"
 #include "simulation/mission_systems/components/Profile.h"
+#include "simulation/mission_systems/components/implementations/seeker/ThermalImageReceiverV1.h"
+#include "simulation/mission_systems/components/implementations/seeker/ThermalReticleReceiverV1.h"
+#include "simulation/mission_systems/components/support/ReceiverConfiguration.h"
 #include "simulation/mission_systems/weapon/Autopilot.h"
 #include "simulation/mission_systems/weapon/Guidance.h"
 #include "simulation/mission_systems/weapon/LaunchZone.h"
@@ -70,7 +73,19 @@ constexpr double kFdmDtS = 1.0 / 120.0;
 constexpr int kFrameSkip = 4;
 constexpr double kOuterDtS = kFdmDtS * static_cast<double>(kFrameSkip);
 constexpr double kEscapeTurnG = 7.0;
-constexpr double kMinTerminalSpeedMs = 120.0;
+constexpr double kMinTerminalSpeedMs = 210.0;
+
+double isaTemperatureK(double altM) noexcept {
+    return std::max(216.65, 288.15 - 0.0065 * std::clamp(altM, 0.0, 20000.0));
+}
+
+double minTerminalSpeedForMax(double targetAltM) noexcept {
+    return std::max(kMinTerminalSpeedMs, 0.72 * fsim::ms::weapon::isaSoundSpeedMs(targetAltM));
+}
+
+double minTerminalSpeedForNe(double targetAltM, double targetSpeedMs) noexcept {
+    return std::max({230.0, 0.80 * fsim::ms::weapon::isaSoundSpeedMs(targetAltM), targetSpeedMs + 60.0});
+}
 
 using V3 = fsim::ms::weapon::V3;
 
@@ -147,6 +162,7 @@ struct MissileConfig {
 
     std::shared_ptr<const fsim::ms::StoreCard> card;
     fsim::ms::components::ProfileV1 profile;
+    fsim::ms::components::ReceiverConfiguration receiverConfig;
     fsim::ms::weapon::Spec guidanceSpec;
     fsim::ms::weapon::PlantAdapterV1 plantAdapter;
     std::optional<fsim::ms::weapon::PulsePolicyV1> pulsePolicy;
@@ -219,9 +235,28 @@ struct ReachParams {
     double launchMach = 0.9;
     double targetDhM = 0.0;
     double offBoresightDeg = 0.0;
+    bool useTactAim = false;
     double thrustScale = 1.0;
     double dragScale = 1.0;
     double lifeScale = 1.0;
+};
+
+struct InterceptParams {
+    double launchAltM = 12000.0;
+    double launchMach = 1.2;
+    double targetDhM = 0.0;
+    double targetMach = 0.9;
+    double aspectDeg = 0.0;
+    double rangeM = 30000.0;
+    double evadeG = 0.0;
+    double minTerminalSpeedMs = kMinTerminalSpeedMs;
+};
+
+struct InterceptResult {
+    bool hit = false;
+    double minCpaM = std::numeric_limits<double>::infinity();
+    double cpaTimeS = 0.0;
+    double cpaSpeedMs = 0.0;
 };
 
 class MissileFlyoutWorker {
@@ -306,15 +341,24 @@ public:
         const double azRad = p.offBoresightDeg * kDegToRad;
         const V3 horizDir = vAdd(vScale(launchNorth, std::cos(azRad)), vScale(launchEast, std::sin(azRad)));
         const V3 aimPos = vScale(vAdd(vScale(launchUp, std::cos(theta)), vScale(horizDir, std::sin(theta))), targetRadius);
+        const fsim::ms::weapon::Spec spec = cfg_.guidanceSpec;
+        const double minActiveSafeM = spec.inertialMidcourse
+                                          ? (1.35 * std::max(1.0, spec.activationRatio) * spec.acquireM + 5000.0)
+                                          : 8000.0;
+        const double tactDistM = std::max(std::clamp(cfg_.publishedRangeKm * 300.0, 8000.0, 30000.0), minActiveSafeM);
+        const double tactTheta = std::clamp(tactDistM / launchRadius, 0.0005, 0.03);
+        const V3 tactAimPos = vScale(vAdd(vScale(launchUp, std::cos(tactTheta)), vScale(horizDir, std::sin(tactTheta))), targetRadius);
+        const double minSpeedReq = minTerminalSpeedForMax(curve.targetAltM);
+        bool offBoreAligned = (!p.useTactAim && p.offBoresightDeg <= 1.0);
 
-        fsim::ms::weapon::Spec spec = cfg_.guidanceSpec;
         // Preserve authentic acquireM and loftRad so radar missiles fly genuine
         // Midcourse loft rather than prematurely activating terminal Homing at t=0.
-        // For LOBL-only IR missiles without midcourse, enable inertial steering with
-        // their own authored loftRad (0 deg) so they fly their climb/turn profile.
+        // For LOBL-only missiles without midcourse, enable inertial steering with
+        // loftRad = 0 so they fly their authentic flat non-lofted climb/turn profile.
         fsim::ms::weapon::Spec reachSpec = spec;
         if (!reachSpec.inertialMidcourse) {
             reachSpec.inertialMidcourse = true;
+            reachSpec.loftRad = 0.0;
         }
         reachSpec.launcherUpdates = true;
 
@@ -361,7 +405,7 @@ public:
 
             // Sample at 6 Hz (every 5th 30 Hz step) plus exact boundary steps.
             if (outerStep % 5 == 0 || ageS + kOuterDtS > effectiveLifeS) {
-                if (s.airspeedTrueMs >= kMinTerminalSpeedMs) {
+                if (s.airspeedTrueMs >= minSpeedReq) {
                     curve.maxDistM = std::max(curve.maxDistM, dist3d);
                 }
                 curve.samples.push_back({ageS, dist3d, s.airspeedTrueMs, s.altitudeMslM});
@@ -374,12 +418,18 @@ public:
             }
             const auto energy = model_->energy();
             const bool fuelEmpty = (!std::isfinite(energy.fuelKg) || energy.fuelKg <= 0.05);
-            if (ageS > 3.0 && totalThrustN < 1.0 && fuelEmpty && s.airspeedTrueMs < kMinTerminalSpeedMs * 0.90) {
+            if (ageS > 3.0 && totalThrustN < 1.0 && fuelEmpty && s.airspeedTrueMs < minSpeedReq * 0.88) {
                 break;
             }
             if (vNorm(vSub(aimPos, mPos)) < 500.0) {
                 break;
             }
+
+            const V3 boresight{s.rotationBodyToEcef[0], s.rotationBodyToEcef[3], s.rotationBodyToEcef[6]};
+            if (!offBoreAligned && (ageS >= 6.0 || (ageS >= 1.5 && vDot(boresight, horizDir) >= std::cos(5.0 * kDegToRad)))) {
+                offBoreAligned = true;
+            }
+            aimObs.position = offBoreAligned ? aimPos : tactAimPos;
 
             fsim::ms::weapon::Input gIn;
             gIn.position = mPos;
@@ -387,7 +437,7 @@ public:
             gIn.up = {std::cos(s.latitudeRad) * std::cos(s.longitudeRad),
                       std::cos(s.latitudeRad) * std::sin(s.longitudeRad),
                       std::sin(s.latitudeRad)};
-            gIn.boresight = {s.rotationBodyToEcef[0], s.rotationBodyToEcef[3], s.rotationBodyToEcef[6]};
+            gIn.boresight = boresight;
             gIn.ageS = ageS;
             gIn.dtS = kOuterDtS;
             gIn.supported = true;
@@ -415,7 +465,7 @@ public:
                     pIn.nativeAgeS = fin_.pulseAge.get();
                     pIn.speedMs = s.airspeedTrueMs;
                     pIn.fuelKg = model_->energy().fuelKg;
-                    if (std::isfinite(gOut.timeToGoS) && gOut.timeToGoS >= 0.0) {
+                    if (offBoreAligned && std::isfinite(gOut.timeToGoS) && gOut.timeToGoS >= 0.0) {
                         pIn.timeToGoS = gOut.timeToGoS;
                     }
                     const auto dec = pulseMgr->update(pIn);
@@ -549,6 +599,351 @@ public:
         return curve;
     }
 
+    // Full closed-loop 6-DOF JSBSim intercept verification against a moving target
+    // (constant velocity if evadeG <= 1, or immediate sustained evadeG level break
+    // turn to 180 deg tail-away escape if evadeG > 1). Measures true PN guidance,
+    // loft-dive, induced turn drag, and dual-pulse / ramjet terminal kinematics.
+    InterceptResult verifyClosedLoopIntercept(const InterceptParams& p) {
+        InterceptResult res;
+        if (p.rangeM <= 100.0) return res;
+
+        const double targetAltM = std::clamp(p.launchAltM + p.targetDhM, 500.0, 22000.0);
+        const double launchSpeedMs = p.launchMach * fsim::ms::weapon::isaSoundSpeedMs(p.launchAltM);
+        const double vT = p.targetMach * fsim::ms::weapon::isaSoundSpeedMs(targetAltM);
+
+        fsim::sim::InitialConditions ic;
+        ic.latitudeDeg = 0.0;
+        ic.longitudeDeg = 0.0;
+        ic.altitudeMslM = p.launchAltM;
+        ic.headingDeg = 0.0;
+        ic.pitchDeg = 0.0;
+        ic.rollDeg = 0.0;
+        ic.airspeedTrueMs = std::max(50.0, launchSpeedMs);
+        ic.enginesRunning = true;
+
+        const double zero3[3] = {0.0, 0.0, 0.0};
+        model_->setExternalForceBody(zero3, zero3);
+        bool resetOk = false;
+        if (resetMutex_) {
+            std::lock_guard<std::mutex> lock(*resetMutex_);
+            resetOk = model_->reset(ic);
+        } else {
+            resetOk = model_->reset(ic);
+        }
+        if (!resetOk) return res;
+        if (fin_.pulseSecondCmd.valid()) fin_.pulseSecondCmd.set(0.0);
+
+        fsim::sim::VehicleState s;
+        model_->state(s);
+        const V3 launchPos{s.positionEcef[0], s.positionEcef[1], s.positionEcef[2]};
+        const double launchRadius = vNorm(launchPos);
+        const double targetRadius = launchRadius + (targetAltM - p.launchAltM);
+
+        const double dh = targetAltM - p.launchAltM;
+        const double horiz0 = std::sqrt(std::max(1.0, p.rangeM * p.rangeM - dh * dh));
+        const double aspRad = p.aspectDeg * kDegToRad;
+        // Local tangent plane at (lat=0, lon=0): x=Up, y=East, z=North.
+        // Target starts at (n0 = horiz0, e0 = 0). Initial heading psi from North:
+        // aspect 0 (head-on) => psi = pi (South), aspect 180 (tail) => psi = 0 (North).
+        const double psi0 = std::clamp(kPi - aspRad, 0.0, kPi);
+        const double omega = (p.evadeG > 1.01 && vT > 10.0)
+                                 ? (std::sqrt(std::max(0.0, p.evadeG * p.evadeG - 1.0)) * kG0 / vT)
+                                 : 0.0;
+        const double rTurn = (omega > 1e-6) ? (vT / omega) : 0.0;
+        const double tTurn = (omega > 1e-6) ? (psi0 / omega) : 0.0;
+
+        auto targetStateAt = [&](double tS, V3& posOut, V3& velOut) {
+            double nM = horiz0;
+            double eM = 0.0;
+            double vn = 0.0;
+            double ve = 0.0;
+            if (p.evadeG <= 1.01 || omega <= 1e-6) {
+                vn = vT * std::cos(psi0);
+                ve = vT * std::sin(psi0);
+                nM = horiz0 + vn * tS;
+                eM = ve * tS;
+            } else if (tS <= tTurn) {
+                const double psi = psi0 - omega * tS;
+                nM = horiz0 + rTurn * (std::sin(psi0) - std::sin(psi));
+                eM = rTurn * (std::cos(psi) - std::cos(psi0));
+                vn = vT * std::cos(psi);
+                ve = vT * std::sin(psi);
+            } else {
+                nM = horiz0 + rTurn * std::sin(psi0) + vT * (tS - tTurn);
+                eM = rTurn * (1.0 - std::cos(psi0));
+                vn = vT;
+                ve = 0.0;
+            }
+            const double lat = nM / targetRadius;
+            const double lon = eM / targetRadius;
+            const double clat = std::cos(lat), slat = std::sin(lat);
+            const double clon = std::cos(lon), slon = std::sin(lon);
+            posOut = {targetRadius * clat * clon, targetRadius * clat * slon, targetRadius * slat};
+            const V3 north{-slat * clon, -slat * slon, clat};
+            const V3 east{-slon, clon, 0.0};
+            velOut = vAdd(vScale(north, vn), vScale(east, ve));
+        };
+
+        V3 tPos{}, tVel{};
+        targetStateAt(0.0, tPos, tVel);
+        fsim::ms::weapon::Observation tObs;
+        tObs.id = 1;
+        tObs.position = tPos;
+        tObs.velocity = tVel;
+        tObs.signal = 1.0;
+
+        const fsim::ms::weapon::Spec spec = cfg_.guidanceSpec;
+        fsim::ms::weapon::Guidance guidance(spec, tObs);
+        std::optional<fsim::ms::weapon::PulseManagerV1> pulseMgr;
+        if (cfg_.pulsePolicy) pulseMgr.emplace(*cfg_.pulsePolicy);
+
+        const bool isSemiActive = (spec.seeker == "semi_active_radar");
+        const double armingS = std::max(0.5, spec.armingS);
+        const double effectiveLifeS = std::max(armingS + 1.0, spec.lifeS);
+        const double derivativeVersion =
+            (cfg_.plantAdapter.configured &&
+             (cfg_.plantAdapter.implementations[0] == 2 || cfg_.plantAdapter.implementations[0] == 3))
+                ? 2.0
+                : 1.0;
+
+        fsim::sim::ControlInputs ctrl;
+        ctrl.setThrottleAll(1.0);
+        ctrl.gearDown = 0.0;
+
+        double ageS = 0.0;
+        double demandEcef[3] = {0.0, 0.0, 0.0};
+        bool havePrev = false;
+        V3 prevRel{};
+        double prevSpeed = launchSpeedMs;
+        double prevAge = 0.0;
+
+        while (ageS <= effectiveLifeS + 1e-9) {
+            model_->state(s);
+            if (s.crashed || s.diverged || !std::isfinite(s.airspeedTrueMs) || s.altitudeMslM < 30.0) {
+                break;
+            }
+            targetStateAt(ageS, tPos, tVel);
+            const V3 mPos{s.positionEcef[0], s.positionEcef[1], s.positionEcef[2]};
+            const V3 mVel = velocityEcef(s);
+            const V3 rel = vSub(tPos, mPos);
+            const double dist = vNorm(rel);
+
+            if (havePrev) {
+                const V3 dRel = vSub(rel, prevRel);
+                const double d2 = vDot(dRel, dRel);
+                double frac = 1.0;
+                if (d2 > 1e-9) {
+                    frac = std::clamp(-vDot(prevRel, dRel) / d2, 0.0, 1.0);
+                }
+                const V3 cpaRel = vAdd(prevRel, vScale(dRel, frac));
+                const double segCpa = vNorm(cpaRel);
+                const double segAge = prevAge + frac * (ageS - prevAge);
+                const double segSpeed = prevSpeed + frac * (s.airspeedTrueMs - prevSpeed);
+                if (segAge >= armingS && segCpa < res.minCpaM) {
+                    res.minCpaM = segCpa;
+                    res.cpaTimeS = segAge;
+                    res.cpaSpeedMs = segSpeed;
+                }
+            } else if (ageS >= armingS && dist < res.minCpaM) {
+                res.minCpaM = dist;
+                res.cpaTimeS = ageS;
+                res.cpaSpeedMs = s.airspeedTrueMs;
+            }
+            havePrev = true;
+            prevRel = rel;
+            prevSpeed = s.airspeedTrueMs;
+            prevAge = ageS;
+
+            if (res.minCpaM <= 25.0 && res.cpaTimeS >= armingS && res.cpaSpeedMs >= p.minTerminalSpeedMs) {
+                res.hit = true;
+                return res;
+            }
+
+            const double closing = -vDot(vSub(tVel, mVel), vUnit(rel));
+            if (ageS >= armingS + 1.0 && res.minCpaM < 3000.0 && dist > res.minCpaM + 600.0 && closing < -15.0) {
+                break;
+            }
+            double totalThrustN = 0.0;
+            for (int ei = 0; ei < s.engineCount && ei < fsim::sim::VehicleState::kMaxEngines; ++ei) {
+                totalThrustN += s.thrustN[ei];
+            }
+            const auto energy = model_->energy();
+            const bool fuelEmpty = (!std::isfinite(energy.fuelKg) || energy.fuelKg <= 0.05);
+            if (ageS > 3.0 && totalThrustN < 1.0 && fuelEmpty) {
+                if (s.airspeedTrueMs < p.minTerminalSpeedMs * 0.85) {
+                    break;
+                }
+                if (closing < -5.0 && dist > 1000.0) {
+                    break;
+                }
+                if (p.evadeG > 1.0 && ageS > tTurn + 2.0 && s.airspeedTrueMs < vT + 20.0 && dist > 300.0) {
+                    break;
+                }
+                const double remS = std::max(0.0, effectiveLifeS - ageS);
+                if (ageS > 10.0 && dist > (s.airspeedTrueMs + vT + 150.0) * remS * 1.08) {
+                    break;
+                }
+            }
+
+            tObs.position = tPos;
+            tObs.velocity = tVel;
+            fsim::ms::weapon::Input gIn;
+            gIn.position = mPos;
+            gIn.velocity = mVel;
+            gIn.up = {std::cos(s.latitudeRad) * std::cos(s.longitudeRad),
+                      std::cos(s.latitudeRad) * std::sin(s.longitudeRad),
+                      std::sin(s.latitudeRad)};
+            gIn.boresight = {s.rotationBodyToEcef[0], s.rotationBodyToEcef[3], s.rotationBodyToEcef[6]};
+            gIn.ageS = ageS;
+            gIn.dtS = kOuterDtS;
+            gIn.supported = spec.launcherUpdates;
+            gIn.illuminated = isSemiActive;
+            gIn.launchCue = (ageS < 0.05) ? 1u : 0u;
+            gIn.estimate = tObs;
+            if (!spec.inertialMidcourse || dist <= spec.acquireM) {
+                gIn.visible.push_back(tObs);
+            }
+
+            const auto gOut = guidance.update(gIn);
+            demandEcef[0] = gOut.acceleration.x;
+            demandEcef[1] = gOut.acceleration.y;
+            demandEcef[2] = gOut.acceleration.z;
+
+            for (int sub = 0; sub < kFrameSkip; ++sub) {
+                model_->state(s);
+                if (s.crashed || s.diverged) break;
+                const double subTimeS = ageS + static_cast<double>(sub) * kFdmDtS;
+
+                if (pulseMgr && fin_.pulseVersion.valid() && fin_.pulseVersion.get() == 1.0 &&
+                    fin_.pulseAge.valid() && fin_.pulseSecondCmd.valid()) {
+                    fsim::ms::weapon::PulseInputV1 pIn;
+                    pIn.timeS = subTimeS;
+                    pIn.nativeAgeS = fin_.pulseAge.get();
+                    pIn.speedMs = s.airspeedTrueMs;
+                    pIn.fuelKg = model_->energy().fuelKg;
+                    if (std::isfinite(gOut.timeToGoS) && gOut.timeToGoS >= 0.0) {
+                        pIn.timeToGoS = gOut.timeToGoS;
+                    }
+                    const auto dec = pulseMgr->update(pIn);
+                    fin_.pulseSecondCmd.set((dec.valid && dec.ignite) ? 1.0 : 0.0);
+                }
+
+                ctrl.aileron = ctrl.elevator = ctrl.rudder = 0.0;
+                double cg[3] = {0.0, 0.0, 0.0};
+                if (fin_.version.valid() && fin_.version.get() == derivativeVersion &&
+                    model_->cgFromOriginBodyM(cg)) {
+                    fsim::ms::weapon::AutopilotInput aIn;
+                    toBody(s, demandEcef, aIn.demandBody.data());
+                    const double grav[3] = {
+                        -kG0 * std::cos(s.latitudeRad) * std::cos(s.longitudeRad),
+                        -kG0 * std::cos(s.latitudeRad) * std::sin(s.longitudeRad),
+                        -kG0 * std::sin(s.latitudeRad)};
+                    toBody(s, grav, aIn.gravityBody.data());
+
+                    aIn.massKg = model_->energy().massKg;
+                    aIn.speedMs = s.airspeedTrueMs;
+                    aIn.alphaRad = s.alphaRad;
+                    aIn.betaRad = s.betaRad;
+                    aIn.actuatorLagS = (fin_.lag.valid() && fin_.lag.get() > 0.0) ? (1.0 / fin_.lag.get()) : 0.04;
+
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        aIn.ratesRadS[k] = s.angularRateBodyRadS[k];
+                        aIn.inertiaKgM2[k] = fin_.inertia[k].get() * kSlugFt2ToKgM2;
+                        aIn.limitsRad[k] = fin_.limits[k].get();
+                    }
+
+                    const double qS = fin_.qbar.get() * fin_.area.get() * kLbfToN;
+                    const double chord = fin_.diameter.get() * kFtToM;
+                    const double span = fin_.span.get() * kFtToM;
+                    const double qSc = qS * chord;
+                    const double qSb = qS * span;
+                    const double pitchDamp = qSc * chord / (2.0 * std::max(aIn.speedMs, 1.0));
+                    const double latDamp = qSb * span / (2.0 * std::max(aIn.speedMs, 1.0));
+                    const double lever =
+                        cg[0] - (fin_.referenceVersion.valid() ? fin_.aeroReferenceX.get() : 0.0);
+                    auto c = [&](std::size_t idx) { return fin_.derivatives[idx].get(); };
+                    aIn.pitch = {qS * c(0), qS * c(7), qSc * c(2) + lever * qS * c(0),
+                                 qSc * c(9) + lever * qS * c(7), pitchDamp * c(4)};
+                    aIn.yaw = {qS * c(1), qS * c(8), qSb * c(3) - lever * qS * c(1),
+                               qSb * c(10) - lever * qS * c(8), latDamp * c(5)};
+                    aIn.rollMomentPerRad = qSb * c(11);
+                    aIn.rollDamping = latDamp * c(6);
+
+                    fsim::ms::weapon::AeroFeedback measured;
+                    measured.controlRad = {s.aileronRad, s.elevatorRad, s.rudderRad};
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        measured.forceBodyN[k] = fin_.aeroForce[k].get() * kLbfToN;
+                        measured.momentBodyNm[k] = fin_.aeroMoment[k].get() * kLbFtToNm;
+                    }
+                    if (cfg_.plantAdapter.configured && cfg_.plantAdapter.control.version == 1 &&
+                        fin_.totalAxialForce.valid()) {
+                        measured.forceBodyN[0] = fin_.totalAxialForce.get() * kLbfToN;
+                    }
+                    aIn.measured = measured;
+
+                    const auto& controlCfg =
+                        cfg_.plantAdapter.configured ? cfg_.plantAdapter.control : spec.control;
+                    if (controlCfg.thrustVector && fin_.hasTvc && fin_.vectorVersion.valid() &&
+                        fin_.vectorVersion.get() == 1.0) {
+                        const double pitch = fin_.vectorPitch.get();
+                        const double yaw = fin_.vectorYaw.get();
+                        const double thrust = s.thrustN[0];
+                        const double pitchGain = fin_.vectorPitchGain.get();
+                        const double yawGain = fin_.vectorYawGain.get();
+                        const double arm = fin_.vectorExitX.get() - cg[0];
+                        if (std::isfinite(pitch) && std::isfinite(yaw) && std::isfinite(thrust) &&
+                            std::isfinite(pitchGain) && std::isfinite(yawGain) && std::isfinite(arm)) {
+                            const double fz = -thrust * std::cos(pitch) * pitchGain;
+                            const double fy = thrust * std::cos(pitch) * std::cos(yaw) * yawGain;
+                            aIn.pitch.forceControl += fz;
+                            aIn.pitch.momentControl -= arm * fz;
+                            aIn.yaw.forceControl += fy;
+                            aIn.yaw.momentControl += arm * fy;
+                            for (std::size_t k = 0; k < 3; ++k) {
+                                if (k != 0 || !(cfg_.plantAdapter.configured && cfg_.plantAdapter.control.version == 1)) {
+                                    aIn.measured->forceBodyN[k] += fin_.propulsionForce[k].get() * kLbfToN;
+                                }
+                                aIn.measured->momentBodyNm[k] += fin_.propulsionMoment[k].get() * kLbFtToNm;
+                            }
+                        }
+                    }
+
+                    fsim::ms::weapon::ControlStopsV1 stops;
+                    stops.version = (fin_.normalizationVersion.valid() && fin_.normalizationVersion.get() == 1.0) ? 1u : 0u;
+                    stops.actuatorVersion = (fin_.actuatorVersion.valid() && fin_.actuatorVersion.get() == 1.0) ? 1u : 0u;
+                    stops.channelRateRadS = fin_.channelRate.valid() ? fin_.channelRate.get() : std::numeric_limits<double>::quiet_NaN();
+                    for (std::size_t k = 0; k < 3; ++k) {
+                        stops.lowerRad[k] = fin_.lowerStops[k].valid() ? fin_.lowerStops[k].get() : -aIn.limitsRad[k];
+                        stops.upperRad[k] = fin_.upperStops[k].valid() ? fin_.upperStops[k].get() : aIn.limitsRad[k];
+                    }
+                    for (const auto& rh : fin_.finRates) {
+                        if (rh.valid()) stops.finRateRadS.push_back(rh.get());
+                    }
+
+                    fsim::ms::weapon::FinCommands cmd;
+                    if (controlCfg.version == 1 && stops.actuatorVersion == 1 &&
+                        cfg_.plantAdapter.configured && cfg_.plantAdapter.implementations[0] >= 2) {
+                        cmd = fsim::ms::weapon::actuatorAwareCommands(aIn, controlCfg, stops);
+                    } else {
+                        cmd = fsim::ms::weapon::finCommands(aIn, controlCfg, stops);
+                    }
+                    if (cmd.available) {
+                        ctrl.aileron = cmd.aileron;
+                        ctrl.elevator = cmd.elevator;
+                        ctrl.rudder = cmd.rudder;
+                    }
+                }
+
+                model_->step(ctrl);
+            }
+
+            ageS += kOuterDtS;
+        }
+
+        res.hit = (res.cpaTimeS >= armingS && res.minCpaM <= 25.0 && res.cpaSpeedMs >= p.minTerminalSpeedMs);
+        return res;
+    }
+
 private:
     void bindHandles() {
         auto& wm = *model_;
@@ -658,6 +1053,142 @@ struct KnotEnvelope {
     double tofMinS = 0.0;
 };
 
+double atmosphericIrTransmission(double seaLevelExtinctionPerM, double rangeM, double h1M, double h2M) {
+    if (!(seaLevelExtinctionPerM > 0.0) || !(rangeM > 0.0)) return 1.0;
+    const double z1 = std::max(0.0, h1M);
+    const double z2 = std::max(0.0, h2M);
+    const auto meanExp = [&](double scaleHeightM) {
+        const double dz = z2 - z1;
+        if (std::abs(dz) < 1e-2) return std::exp(-z1 / scaleHeightM);
+        return (std::exp(-z1 / scaleHeightM) - std::exp(-z2 / scaleHeightM)) * (scaleHeightM / dz);
+    };
+    const double kEff = seaLevelExtinctionPerM * (0.75 * meanExp(2200.0) + 0.25 * meanExp(7200.0));
+    return std::exp(-kEff * rangeM);
+}
+
+// Compute physical radiometric LOBL (Lock-On-Before-Launch) acquisition range for
+// missiles without inertial midcourse using the missile's own configured physical
+// thermal receiver (reticle or FPA image) against an ISA reference fighter target
+// (F-16C dimensions, dry-cruise 900 K nozzle). Returns +infinity when inertial
+// midcourse is available (LOAL).
+double computeLoblLockRangeM(const MissileConfig& cfg,
+                             double launchAltM,
+                             double targetAltM,
+                             double targetMach,
+                             double aspectDeg) {
+    if (cfg.guidanceSpec.inertialMidcourse) {
+        return std::numeric_limits<double>::infinity();
+    }
+    if (cfg.guidanceSpec.seeker == "semi_active_radar") {
+        return std::max(1000.0, 0.94 * cfg.guidanceSpec.acquireM);
+    }
+    if (!cfg.receiverConfig.isThermal()) {
+        return std::max(1000.0, cfg.guidanceSpec.acquireM);
+    }
+
+    using namespace fsim::ms::components;
+    const auto& policy = cfg.receiverConfig.primaryScene();
+    const double ambK = isaTemperatureK(targetAltM);
+    const double dryHotK = 900.0;
+    const double skinK = ambK * (1.0 + 0.2 * policy.skinRecoveryFactor * targetMach * targetMach) +
+                         policy.engineHeatFraction * std::max(0.0, dryHotK - ambK);
+    const double aspRad = aspectDeg * kDegToRad;
+    const double widthM = 9.45 * std::abs(std::cos(aspRad)) + 15.0 * std::abs(std::sin(aspRad));
+    const double heightM = 4.9;
+    const double tailVis = std::max(0.0, -std::cos(aspRad));
+    const double nozR = 0.55 * std::sqrt(std::max(1e-6, policy.exhaustAreaScale));
+
+    const double skyRad = ThermalImageReceiverV1::bandRadiance(policy.skyTemperatureK, 1.0, policy.lowUm, policy.highUm);
+    const double gndRad = ThermalImageReceiverV1::bandRadiance(policy.groundTemperatureK, 1.0, policy.lowUm, policy.highUm);
+    const double bodyRad = ThermalImageReceiverV1::bandRadiance(skinK, policy.bodyEmissivity, policy.lowUm, policy.highUm);
+    const double pathRad = skyRad;
+    const double hotRad = ThermalImageReceiverV1::bandRadiance(dryHotK, policy.exhaustEmissivity, policy.lowUm, policy.highUm);
+
+    const V3 pointing{1.0, 0.0, 0.0};
+    const V3 up{0.0, 0.0, 1.0};
+
+    auto makeScene = [&](double rangeM, double timeS) {
+        ThermalSceneFrameV1 frame;
+        frame.timeS = timeS;
+        frame.up = up;
+        frame.groundHorizonCosine = -1.0; // Clear-sky horizontal reference
+        frame.skyRadianceWm2Sr = skyRad;
+        frame.groundRadianceWm2Sr = gndRad;
+        ThermalRadiancePatchV1 body;
+        body.direction = pointing;
+        body.rangeM = rangeM;
+        body.widthRad = 2.0 * std::atan2(0.5 * widthM, rangeM);
+        body.heightRad = 2.0 * std::atan2(0.5 * heightM, rangeM);
+        body.radianceWm2Sr = bodyRad;
+        body.transmission = atmosphericIrTransmission(policy.extinctionPerM, rangeM, launchAltM, targetAltM);
+        body.pathRadianceWm2Sr = pathRad;
+        frame.patches.push_back(body);
+        frame.refereeAttributionIndices.push_back(0);
+        if (tailVis > 1e-3) {
+            ThermalRadiancePatchV1 hot = body;
+            hot.widthRad = 2.0 * std::atan2(nozR * tailVis, rangeM);
+            hot.heightRad = 2.0 * std::atan2(nozR, rangeM);
+            hot.radianceWm2Sr = hotRad;
+            frame.patches.push_back(hot);
+            frame.refereeAttributionIndices.push_back(0);
+        }
+        return frame;
+    };
+
+    double lo = 800.0;
+    double hi = std::max(60000.0, 2.5 * cfg.guidanceSpec.acquireM);
+    double best = 0.0;
+    std::string err;
+
+    if (cfg.receiverConfig.reticle) {
+        ReticleNestedPoolGuard guard(true);
+        ThermalReticleReceiverV1 rx;
+        if (!rx.configure(cfg.receiverConfig.reticle->policy, err)) {
+            return cfg.guidanceSpec.acquireM;
+        }
+        for (unsigned iter = 0; iter < 11u; ++iter) {
+            const double mid = 0.5 * (lo + hi);
+            rx.reset();
+            // Evaluate 3 independent noise draws at mid; require >= 2/3 reliable detections
+            int hits = 0;
+            for (unsigned trial = 0; trial < 3u; ++trial) {
+                const auto r = rx.expose(makeScene(mid, 0.1 * static_cast<double>(trial)), pointing,
+                                         1001u + 37u * trial + 13u * iter);
+                if (r.valid && r.bearingResolved && !r.features.empty()) ++hits;
+            }
+            if (hits >= 2) {
+                best = mid;
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+    } else {
+        ThermalImageReceiverV1 rx;
+        if (!rx.configure(cfg.receiverConfig.thermal, err)) {
+            return cfg.guidanceSpec.acquireM;
+        }
+        for (unsigned iter = 0; iter < 11u; ++iter) {
+            const double mid = 0.5 * (lo + hi);
+            rx.reset();
+            int hits = 0;
+            for (unsigned trial = 0; trial < 3u; ++trial) {
+                const auto r = rx.exposeFastBackgroundV1(makeScene(mid, 0.1 * static_cast<double>(trial)), pointing,
+                                                         2003u + 41u * trial + 17u * iter, true);
+                if (r.valid && !r.features.empty()) ++hits;
+            }
+            if (hits >= 2) {
+                best = mid;
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+    }
+    // Apply 0.92 settling/tracking margin so a launch inside DLZ reliably holds lock.
+    return std::max(1000.0, 0.92 * best);
+}
+
 // Derive exact (R_max, R_ne, R_min, tof_max, tof_ne, tof_min) for a given
 // (targetMach, aspectDeg) directly from the native 6-DOF JSBSim ReachCurve
 // and measured off-boresight turn-loss curve.
@@ -666,7 +1197,10 @@ KnotEnvelope evaluateEnvelopeFromReach(const ReachCurve& curve,
                                        double targetMach,
                                        double aspectDeg,
                                        const std::vector<double>& offBoreDeg,
-                                       const std::vector<double>& offBoreFactor) noexcept {
+                                       const std::vector<double>& offBoreFactor,
+                                       double etaMax = 1.0,
+                                       double etaNe = 1.0,
+                                       double loblCapM = std::numeric_limits<double>::infinity()) noexcept {
     KnotEnvelope env;
     if (curve.samples.empty()) return env;
 
@@ -677,6 +1211,8 @@ KnotEnvelope evaluateEnvelopeFromReach(const ReachCurve& curve,
     const double cosAsp = std::cos(aspRad);
     const double sinAsp = std::sin(aspRad);
     const double armingS = std::max(0.5, cfg.guidanceSpec.armingS);
+    const double minSpdMax = minTerminalSpeedForMax(curve.targetAltM);
+    const double minSpdNe = minTerminalSpeedForNe(curve.targetAltM, vT);
 
     // 1. R_max & R_min (constant-velocity non-maneuvering target)
     double bestRMax = 0.0;
@@ -688,7 +1224,7 @@ KnotEnvelope evaluateEnvelopeFromReach(const ReachCurve& curve,
     const double minSettleS = armingS + 0.35 + 0.35 * sinAsp;
 
     for (const auto& smp : curve.samples) {
-        if (smp.tS < armingS || smp.speedMs < kMinTerminalSpeedMs) continue;
+        if (smp.tS < armingS || smp.speedMs < minSpdMax) continue;
         if (smp.dist3dM <= absDh + 1.0) continue;
 
         const double dT = vT * smp.tS;
@@ -720,8 +1256,14 @@ KnotEnvelope evaluateEnvelopeFromReach(const ReachCurve& curve,
 
     if (bestRMax <= 0.0) return env;
 
-    env.rMaxM = bestRMax;
-    env.tofMaxS = bestTofMax;
+    env.rMaxM = bestRMax * std::clamp(etaMax, 0.40, 1.0);
+    env.tofMaxS = bestTofMax * std::clamp(etaMax, 0.40, 1.0);
+    if (std::isfinite(loblCapM) && loblCapM < env.rMaxM) {
+        const double frac = std::clamp(loblCapM / std::max(env.rMaxM, 1.0), 0.05, 1.0);
+        env.rMaxM = loblCapM;
+        env.tofMaxS = std::max(armingS, env.tofMaxS * frac);
+    }
+
     if (haveMin) {
         env.rMinM = std::clamp(firstRMin, std::max(400.0, absDh), env.rMaxM);
         env.tofMinS = std::clamp(firstTofMin, armingS, env.tofMaxS);
@@ -741,7 +1283,7 @@ KnotEnvelope evaluateEnvelopeFromReach(const ReachCurve& curve,
     double bestTofNe = 0.0;
 
     for (const auto& smp : curve.samples) {
-        if (smp.tS < armingS || smp.speedMs < kMinTerminalSpeedMs) continue;
+        if (smp.tS < armingS || smp.speedMs < minSpdNe) continue;
         if (smp.dist3dM <= absDh + 1.0) continue;
 
         double xAway = 0.0;
@@ -777,8 +1319,15 @@ KnotEnvelope evaluateEnvelopeFromReach(const ReachCurve& curve,
         }
     }
 
-    env.rNeM = std::clamp(bestRNe, 0.0, env.rMaxM);
-    env.tofNeS = std::clamp(bestTofNe, 0.0, env.tofMaxS);
+    env.rNeM = bestRNe * std::clamp(etaNe, 0.40, 1.0);
+    env.tofNeS = bestTofNe * std::clamp(etaNe, 0.40, 1.0);
+    if (std::isfinite(loblCapM) && loblCapM < env.rNeM) {
+        const double frac = std::clamp(loblCapM / std::max(env.rNeM, 1.0), 0.05, 1.0);
+        env.rNeM = loblCapM;
+        env.tofNeS = std::max(armingS, env.tofNeS * frac);
+    }
+    env.rNeM = std::clamp(env.rNeM, env.rMinM, env.rMaxM);
+    env.tofNeS = std::clamp(env.tofNeS, env.tofMinS, env.tofMaxS);
     return env;
 }
 
@@ -819,10 +1368,14 @@ bool loadMissileConfig(const std::filesystem::path& cardPath,
     if (!fsim::ms::weapon::configureGuidance(*card, spec, error)) {
         return false;
     }
+    fsim::ms::components::ReceiverConfiguration receiverCfg;
     if (const auto* seekerDesc = profile.find("seeker")) {
         if (!fsim::ms::weapon::configureSeeker(*seekerDesc, spec, error)) {
             return false;
         }
+        fsim::ms::components::DescriptorV1 scalarUnused;
+        std::string rxErr;
+        (void)fsim::ms::components::parseReceiverConfiguration(*seekerDesc, scalarUnused, receiverCfg, rxErr);
     }
     if (const auto* guidDesc = profile.find("guidance")) {
         if (!fsim::ms::weapon::configureGuidance(*guidDesc, spec, error)) {
@@ -866,6 +1419,7 @@ bool loadMissileConfig(const std::filesystem::path& cardPath,
     out.modelXmlSha256 = fsim::ms::weapon::computeSha256Hex(readFileBytes(xmlPath));
     out.card = card;
     out.profile = std::move(profile);
+    out.receiverConfig = std::move(receiverCfg);
     out.guidanceSpec = spec;
     out.plantAdapter = plant;
 
@@ -1066,12 +1620,13 @@ ComparisonRow generateForMissile(const MissileConfig& cfg,
         }
     }
     const std::size_t offBoreOffset = tasks.size();
-    for (std::size_t k = 1; k < tbl.offBoresightDeg.size(); ++k) {
+    for (std::size_t k = 0; k < tbl.offBoresightDeg.size(); ++k) {
         ReachParams p;
         p.launchAltM = 6000.0;
         p.launchMach = 0.9;
         p.targetDhM = 0.0;
         p.offBoresightDeg = tbl.offBoresightDeg[k];
+        p.useTactAim = true;
         tasks.push_back({p});
     }
 
@@ -1141,17 +1696,124 @@ ComparisonRow generateForMissile(const MissileConfig& cfg,
     }
 
     // 1. Extract off-boresight kinematic attenuation curve from real 6-DOF flyouts.
-    // Reference boresight curve is (i0=1: 6km, i1=1: M0.9, i2=1: dh=0).
-    const std::size_t refIdx = (1 * n1 + 1) * n2 + 1;
-    const double refMaxDist = curves[refIdx].maxDistM;
+    // Reference 0-deg curve shares the exact same tactical aimpoint handoff as off-boresight curves.
+    const double refMaxDist = curves[offBoreOffset].maxDistM;
     tbl.offBoresightFactor.assign(tbl.offBoresightDeg.size(), 1.0);
     double prevF = 1.0;
     for (std::size_t k = 1; k < tbl.offBoresightDeg.size(); ++k) {
-        const double offDist = curves[offBoreOffset + (k - 1)].maxDistM;
+        const double offDist = curves[offBoreOffset + k].maxDistM;
         double f = (refMaxDist > 100.0 && offDist > 0.0) ? (offDist / refMaxDist) : (prevF * 0.94);
         f = std::clamp(f, 0.25, prevF);
         tbl.offBoresightFactor[k] = f;
         prevF = f;
+    }
+
+    // 1b. Measure true closed-loop 6-DOF PN intercept & 7g-evasion pursuit efficiency
+    // (etaMax, etaNe) on two altitude anchors using actual Guidance + Autopilot + Pulse/Ramjet
+    // flyouts against a real moving/break-turning target.
+    struct ClAnchor {
+        std::size_t i0;
+        std::size_t i1;
+        double launchAltM;
+        double launchMach;
+        double targetMach;
+        double evadeG;
+        double curveRefM;
+        double clRangeM;
+    };
+    const auto& rcMidRef = curves[(1 * n1 + 1) * n2 + 1];  // 6 km, M0.9, dh=0
+    const auto& rcHiRef = curves[(2 * n1 + 2) * n2 + 1];   // 12 km, M1.4, dh=0
+    const KnotEnvelope envMidRef = evaluateEnvelopeFromReach(rcMidRef, cfg, 0.9, 0.0, tbl.offBoresightDeg, tbl.offBoresightFactor);
+    const KnotEnvelope envHiRef = evaluateEnvelopeFromReach(rcHiRef, cfg, 0.9, 0.0, tbl.offBoresightDeg, tbl.offBoresightFactor);
+    std::array<ClAnchor, 4> clAnchors = {{
+        {1, 1, 6000.0, 0.9, 0.9, 0.0, envMidRef.rMaxM, envMidRef.rMaxM},
+        {1, 1, 6000.0, 0.9, 0.9, kEscapeTurnG, envMidRef.rNeM, envMidRef.rNeM},
+        {2, 2, 12000.0, 1.4, 0.9, 0.0, envHiRef.rMaxM, envHiRef.rMaxM},
+        {2, 2, 12000.0, 1.4, 0.9, kEscapeTurnG, envHiRef.rNeM, envHiRef.rNeM},
+    }};
+    {
+        std::atomic<std::size_t> nextCl{0};
+        std::vector<std::thread> clThreads;
+        const unsigned clWorkers = std::min<unsigned>(workerCount, static_cast<unsigned>(clAnchors.size()));
+        clThreads.reserve(clWorkers);
+        for (unsigned t = 0; t < clWorkers; ++t) {
+            clThreads.emplace_back([&, t]() {
+                MissileFlyoutWorker& worker = *workers[t];
+                while (true) {
+                    const std::size_t aIdx = nextCl.fetch_add(1, std::memory_order_relaxed);
+                    if (aIdx >= clAnchors.size()) break;
+                    auto& a = clAnchors[aIdx];
+                    if (a.curveRefM <= 1500.0) continue;
+                    const double vT = a.targetMach * fsim::ms::weapon::isaSoundSpeedMs(a.launchAltM);
+                    const double minSpd = (a.evadeG > 1.0) ? minTerminalSpeedForNe(a.launchAltM, vT)
+                                                           : minTerminalSpeedForMax(a.launchAltM);
+                    double lo = 0.40 * a.curveRefM;
+                    double hi = 1.00 * a.curveRefM;
+                    double best = lo;
+                    for (int iter = 0; iter < 5; ++iter) {
+                        const double mid = 0.5 * (lo + hi);
+                        InterceptParams ip;
+                        ip.launchAltM = a.launchAltM;
+                        ip.launchMach = a.launchMach;
+                        ip.targetDhM = 0.0;
+                        ip.targetMach = a.targetMach;
+                        ip.aspectDeg = 0.0;
+                        ip.rangeM = mid;
+                        ip.evadeG = a.evadeG;
+                        ip.minTerminalSpeedMs = minSpd;
+                        const auto ir = worker.verifyClosedLoopIntercept(ip);
+                        if (ir.hit) {
+                            best = mid;
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    a.clRangeM = best;
+                }
+            });
+        }
+        for (auto& th : clThreads) th.join();
+    }
+    const auto ratioOf = [](const ClAnchor& a) {
+        if (a.curveRefM <= 1500.0) return 1.0;
+        // Retain a 4% margin for real-world seeker noise, launch rail settling, and radar quantization.
+        return std::clamp(0.96 * (a.clRangeM / a.curveRefM), 0.45, 1.00);
+    };
+    const double etaMaxMid = ratioOf(clAnchors[0]);
+    const double etaNeMid = ratioOf(clAnchors[1]);
+    const double etaMaxHigh = ratioOf(clAnchors[2]);
+    const double etaNeHigh = ratioOf(clAnchors[3]);
+    std::cout << "(etaMax=" << formatNumber(etaMaxMid, 2) << "/" << formatNumber(etaMaxHigh, 2)
+              << " etaNe=" << formatNumber(etaNeMid, 2) << "/" << formatNumber(etaNeHigh, 2)
+              << " ob60=" << formatNumber(tbl.offBoresightFactor.back(), 2) << ") " << std::flush;
+
+    // Precompute LOBL acquisition range table for non-midcourse missiles across
+    // (targetAlt x targetMach x aspectDeg) in parallel.
+    std::vector<double> loblCache(n0 * n2 * n3 * n4, std::numeric_limits<double>::infinity());
+    if (!cfg.guidanceSpec.inertialMidcourse) {
+        std::atomic<std::size_t> nextLobl{0};
+        const std::size_t totalLobl = loblCache.size();
+        std::vector<std::thread> loblThreads;
+        loblThreads.reserve(workerCount);
+        for (unsigned t = 0; t < workerCount; ++t) {
+            loblThreads.emplace_back([&]() {
+                while (true) {
+                    const std::size_t lIdx = nextLobl.fetch_add(1, std::memory_order_relaxed);
+                    if (lIdx >= totalLobl) break;
+                    const std::size_t i4 = lIdx % n4;
+                    const std::size_t rem1 = lIdx / n4;
+                    const std::size_t i3 = rem1 % n3;
+                    const std::size_t rem2 = rem1 / n3;
+                    const std::size_t i2 = rem2 % n2;
+                    const std::size_t i0 = rem2 / n2;
+                    const double lAlt = tbl.launchAltitudeM[i0];
+                    const double tAlt = std::clamp(lAlt + tbl.targetAltitudeDeltaM[i2], 500.0, 22000.0);
+                    loblCache[lIdx] = computeLoblLockRangeM(cfg, lAlt, tAlt, tbl.targetMach[i3], tbl.aspectDeg[i4]);
+                }
+            });
+        }
+        for (auto& th : loblThreads) th.join();
     }
 
     // 2. Populate the full 540-point 5-D grid deterministically from the 36 native 6-DOF reach curves.
@@ -1169,14 +1831,19 @@ ComparisonRow generateForMissile(const MissileConfig& cfg,
     const std::size_t s0 = n1 * s1;
 
     for (std::size_t i0 = 0; i0 < n0; ++i0) {
+        const double altFrac = std::clamp((tbl.launchAltitudeM[i0] - 6000.0) / 6000.0, 0.0, 1.0);
+        const double etaMax = etaMaxMid + altFrac * (etaMaxHigh - etaMaxMid);
+        const double etaNe = etaNeMid + altFrac * (etaNeHigh - etaNeMid);
         for (std::size_t i1 = 0; i1 < n1; ++i1) {
             for (std::size_t i2 = 0; i2 < n2; ++i2) {
                 const ReachCurve& rc = curves[(i0 * n1 + i1) * n2 + i2];
                 for (std::size_t i3 = 0; i3 < n3; ++i3) {
                     for (std::size_t i4 = 0; i4 < n4; ++i4) {
+                        const std::size_t lIdx = ((i0 * n2 + i2) * n3 + i3) * n4 + i4;
                         const KnotEnvelope env = evaluateEnvelopeFromReach(
                             rc, cfg, tbl.targetMach[i3], tbl.aspectDeg[i4],
-                            tbl.offBoresightDeg, tbl.offBoresightFactor);
+                            tbl.offBoresightDeg, tbl.offBoresightFactor,
+                            etaMax, etaNe, loblCache[lIdx]);
                         const std::size_t flat = i0 * s0 + i1 * s1 + i2 * s2 + i3 * s3 + i4;
                         tbl.rMaxM[flat] = env.rMaxM;
                         tbl.rNeM[flat] = env.rNeM;

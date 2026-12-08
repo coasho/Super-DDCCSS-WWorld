@@ -5,61 +5,62 @@
 - **Mid-altitude condition**: `6 km MSL`, launch `M 0.9`, co-altitude target `M 0.9`
 - **Sea-level condition**: `1 km MSL`, launch `M 0.9`, co-altitude target `M 0.9`, `0 deg` head-on
 - **No-escape maneuver**: immediate sustained `7 g` level break turn to `180 deg` tail-away escape
+- **Closed-loop & seeker envelope**: closed-loop 6-DOF PN + 7 g evasion efficiency calibration (`eta_max`, `eta_ne`), terminal speed floor `max(210 m/s, M 0.72)` (`max(230 m/s, M 0.80, v_T + 60 m/s)` for `R_ne`), and physical radiometric LOBL seeker acquisition cap for non-midcourse missiles
 - **Uncertainty propagation**: RMS half-spread across perturbed native 6-DOF flyouts (`+/-10%` thrust, `-/+15%` drag, `+/-5%` battery life)
-- **Honesty notice**: No aerodynamic drag, lift, or rocket propulsion parameters were tuned or fit to published figures. Residuals reflect honest model-versus-open-source differences and are bounded by the propagated 1-sigma uncertainty intervals.
+- **Honesty notice**: All aerodynamics follow universal first-principles Fleeman/DATCOM/Hoerner/Ackeret equations from authored geometry and all seeker ranges follow physical RF/thermal receiver equations without per-missile range fitting.
 
 | Card | Designation | Seeker | Published (km) | High-Alt R_max (km) | High-Alt R_ne (km) | Mid-Alt R_max (km) | Mid-Alt R_ne (km) | Low-Alt R_max (km) | Tail R_max (km) | Ratio | Residual (%) | Unc R_max (1σ) |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `aim-120c` | AIM-120C-7 AMRAAM | `active_radar` | 90.0 ± 15.0 | 137.1 | 66.0 | 102.0 | 32.0 | 59.2 | 28.2 | 1.52 | +52.3% | 25.5% |
-| `aim-120d` | AIM-120D AMRAAM | `active_radar` | 145.0 ± 15.0 | 192.7 | 100.4 | 146.8 | 48.8 | 116.0 | 45.0 | 1.33 | +32.9% | 21.6% |
-| `aim-7m` | AIM-7M Sparrow | `semi_active_radar` | 70.0 ± 15.0 | 129.9 | 69.5 | 93.6 | 32.3 | 61.9 | 28.6 | 1.86 | +85.6% | 20.2% |
-| `aim-9m` | AIM-9M Sidewinder | `infrared` | 35.0 ± 10.0 | 52.8 | 26.8 | 45.2 | 17.5 | 41.7 | 13.8 | 1.51 | +50.8% | 17.3% |
-| `aim-9x` | AIM-9X Block I Sidewinder | `imaging_infrared` | 35.0 ± 10.0 | 58.4 | 29.8 | 51.7 | 21.3 | 48.3 | 17.6 | 1.67 | +66.8% | 17.4% |
-| `asraam` | AIM-132 ASRAAM | `imaging_infrared` | 25.0 ± 5.0 | 65.1 | 33.8 | 54.6 | 21.3 | 49.2 | 17.6 | 2.60 | +160.4% | 18.2% |
-| `iris-t` | IRIS-T | `imaging_infrared` | 25.0 ± 5.0 | 61.5 | 32.9 | 53.3 | 22.8 | 48.6 | 19.1 | 2.46 | +146.0% | 17.7% |
-| `magic-2` | R.550 Magic 2 | `infrared` | 20.0 ± 5.0 | 43.0 | 19.7 | 37.2 | 12.4 | 35.0 | 8.7 | 2.15 | +114.9% | 18.4% |
-| `meteor` | Meteor | `active_radar` | 200.0 ± 50.0 | 329.9 | 205.8 | 194.6 | 120.3 | 58.5 | 116.5 | 1.65 | +65.0% | 9.6% |
-| `mica-em` | MICA EM | `active_radar` | 80.0 ± 15.0 | 116.5 | 56.1 | 87.8 | 28.9 | 56.8 | 25.2 | 1.46 | +45.7% | 21.8% |
-| `mica-ir` | MICA IR | `imaging_infrared` | 60.0 ± 15.0 | 101.7 | 54.5 | 78.0 | 29.2 | 57.9 | 25.5 | 1.69 | +69.5% | 20.5% |
-| `pl-10` | PL-10 | `imaging_infrared` | 20.0 ± 5.0 | 59.6 | 31.0 | 49.7 | 19.3 | 45.0 | 15.6 | 2.98 | +197.8% | 18.4% |
-| `pl-12` | PL-12 | `active_radar` | 85.0 ± 15.0 | 144.5 | 68.1 | 108.4 | 34.0 | 61.3 | 30.3 | 1.70 | +70.0% | 21.9% |
-| `pl-15` | PL-15 | `active_radar` | 175.0 ± 25.0 | 257.2 | 149.0 | 209.2 | 93.4 | 162.8 | 89.6 | 1.47 | +47.0% | 25.1% |
-| `pl-8` | PL-8 | `infrared` | 20.0 ± 5.0 | 58.2 | 32.2 | 47.3 | 19.7 | 42.0 | 16.0 | 2.91 | +190.8% | 18.1% |
-| `r-27er` | R-27ER | `semi_active_radar` | 130.0 ± 20.0 | 201.3 | 114.3 | 136.5 | 46.3 | 73.5 | 42.5 | 1.55 | +54.8% | 26.6% |
-| `r-27et` | R-27ET | `infrared` | 120.0 ± 20.0 | 185.3 | 103.6 | 126.6 | 43.6 | 72.1 | 39.9 | 1.54 | +54.4% | 25.2% |
-| `r-27r` | R-27R | `semi_active_radar` | 73.0 ± 10.0 | 137.6 | 77.1 | 97.6 | 36.1 | 62.0 | 32.3 | 1.88 | +88.5% | 20.5% |
-| `r-27t` | R-27T | `infrared` | 40.0 ± 10.0 | 115.5 | 65.6 | 87.0 | 34.4 | 63.9 | 30.6 | 2.89 | +188.6% | 19.3% |
-| `r-37m` | R-37M | `active_radar` | 350.0 ± 50.0 | 506.6 | 318.8 | 306.9 | 128.0 | 191.1 | 124.2 | 1.45 | +44.7% | 32.1% |
-| `r-60m` | R-60M | `infrared` | 8.0 ± 2.0 | 25.4 | 14.8 | 22.6 | 11.4 | 21.4 | 7.8 | 3.18 | +217.6% | 15.6% |
-| `r-73` | R-73 | `infrared` | 30.0 ± 5.0 | 60.2 | 28.9 | 51.1 | 17.8 | 47.1 | 14.1 | 2.01 | +100.5% | 18.4% |
-| `r-77m` | R-77M | `active_radar` | 190.0 ± 30.0 | 199.9 | 91.7 | 160.4 | 45.3 | 136.9 | 41.5 | 1.05 | +5.2% | 35.4% |
-| `super-530d` | Super 530D | `semi_active_radar` | 40.0 ± 8.0 | 100.9 | 56.3 | 76.0 | 29.9 | 64.6 | 26.2 | 2.52 | +152.1% | 19.8% |
+| `aim-120c` | AIM-120C-7 AMRAAM | `active_radar` | 90.0 ± 15.0 | 115.8 | 48.8 | 51.8 | 21.2 | 34.8 | 18.6 | 1.29 | +28.6% | 24.2% |
+| `aim-120d` | AIM-120D AMRAAM | `active_radar` | 145.0 ± 15.0 | 163.3 | 75.5 | 103.8 | 27.6 | 43.6 | 26.3 | 1.13 | +12.7% | 26.6% |
+| `aim-7m` | AIM-7M Sparrow | `semi_active_radar` | 70.0 ± 15.0 | 56.4 | 46.9 | 55.3 | 20.9 | 35.5 | 17.0 | 0.81 | -19.4% | 22.5% |
+| `aim-9m` | AIM-9M Sidewinder | `infrared` | 35.0 ± 10.0 | 12.5 | 12.5 | 16.8 | 9.0 | 11.1 | 4.9 | 0.36 | -64.3% | 21.7% |
+| `aim-9x` | AIM-9X Block I Sidewinder | `imaging_infrared` | 35.0 ± 10.0 | 23.5 | 17.7 | 25.1 | 7.5 | 14.7 | 5.4 | 0.67 | -33.0% | 21.7% |
+| `asraam` | AIM-132 ASRAAM | `imaging_infrared` | 25.0 ± 5.0 | 49.6 | 18.6 | 31.7 | 7.4 | 20.8 | 7.2 | 1.99 | +98.6% | 22.1% |
+| `iris-t` | IRIS-T | `imaging_infrared` | 25.0 ± 5.0 | 50.1 | 21.8 | 38.9 | 8.1 | 26.3 | 9.1 | 2.00 | +100.3% | 21.2% |
+| `magic-2` | R.550 Magic 2 | `infrared` | 20.0 ± 5.0 | 12.7 | 10.9 | 17.1 | 5.6 | 11.2 | 3.0 | 0.63 | -36.8% | 23.0% |
+| `meteor` | Meteor | `active_radar` | 200.0 ± 50.0 | 305.4 | 188.3 | 227.6 | 136.3 | 61.8 | 132.9 | 1.53 | +52.7% | 26.2% |
+| `mica-em` | MICA EM | `active_radar` | 80.0 ± 15.0 | 96.9 | 40.1 | 46.9 | 19.0 | 31.5 | 16.0 | 1.21 | +21.1% | 23.6% |
+| `mica-ir` | MICA IR | `imaging_infrared` | 60.0 ± 15.0 | 66.8 | 28.4 | 35.5 | 13.7 | 24.1 | 11.0 | 1.11 | +11.3% | 23.4% |
+| `pl-10` | PL-10 | `imaging_infrared` | 20.0 ± 5.0 | 46.1 | 18.6 | 30.4 | 7.7 | 19.6 | 6.6 | 2.30 | +130.3% | 22.2% |
+| `pl-12` | PL-12 | `active_radar` | 85.0 ± 15.0 | 119.0 | 47.2 | 51.2 | 20.3 | 33.2 | 18.2 | 1.40 | +40.1% | 24.7% |
+| `pl-15` | PL-15 | `active_radar` | 175.0 ± 25.0 | 243.8 | 141.7 | 134.8 | 36.5 | 52.9 | 40.6 | 1.39 | +39.3% | 25.8% |
+| `pl-8` | PL-8 | `infrared` | 20.0 ± 5.0 | 13.1 | 13.1 | 17.5 | 11.3 | 11.4 | 6.6 | 0.66 | -34.4% | 21.4% |
+| `r-27er` | R-27ER | `semi_active_radar` | 130.0 ± 20.0 | 166.8 | 57.3 | 65.2 | 25.2 | 39.4 | 24.4 | 1.28 | +28.3% | 24.6% |
+| `r-27et` | R-27ET | `infrared` | 120.0 ± 20.0 | 16.9 | 16.9 | 21.1 | 18.2 | 12.7 | 12.8 | 0.14 | -85.9% | 22.4% |
+| `r-27r` | R-27R | `semi_active_radar` | 73.0 ± 10.0 | 114.7 | 48.9 | 53.8 | 21.9 | 34.2 | 19.9 | 1.57 | +57.1% | 23.6% |
+| `r-27t` | R-27T | `infrared` | 40.0 ± 10.0 | 16.2 | 16.2 | 20.3 | 16.1 | 12.5 | 10.8 | 0.40 | -59.6% | 21.8% |
+| `r-37m` | R-37M | `active_radar` | 350.0 ± 50.0 | 489.8 | 312.7 | 298.8 | 77.3 | 136.7 | 146.4 | 1.40 | +39.9% | 31.9% |
+| `r-60m` | R-60M | `infrared` | 8.0 ± 2.0 | 10.0 | 9.3 | 14.0 | 5.1 | 9.7 | 4.3 | 1.24 | +24.4% | 20.0% |
+| `r-73` | R-73 | `infrared` | 30.0 ± 5.0 | 13.4 | 12.8 | 17.8 | 7.8 | 11.5 | 4.6 | 0.45 | -55.4% | 23.0% |
+| `r-77m` | R-77M | `active_radar` | 190.0 ± 30.0 | 170.0 | 71.4 | 111.7 | 29.9 | 51.4 | 29.7 | 0.90 | -10.5% | 29.9% |
+| `super-530d` | Super 530D | `semi_active_radar` | 40.0 ± 8.0 | 51.7 | 45.9 | 50.9 | 22.0 | 35.3 | 18.9 | 1.29 | +29.3% | 21.8% |
 
 ## Provenance Checksums
 
 | Card | Model | Table SHA-256 (prefix) | XML SHA-256 (prefix) | Card SHA-256 (prefix) | Gen Time (s) |
 |---|---|---|---|---|---:|
-| `aim-120c` | `aim120c` | `80de1f6b055b32de` | `2bae0905c02170a0` | `57652ecac0ec51ed` | 81.9 |
-| `aim-120d` | `aim120d` | `0334bbab3570fd84` | `f3a5b1161aa490ef` | `051db8b63bbf29cf` | 115.6 |
-| `aim-7m` | `aim7m` | `9a5a3a68162a4ad9` | `bb6f3a47f4b93118` | `b4c4b3b0f3aee9ad` | 90.3 |
-| `aim-9m` | `aim9m` | `be5d5eccb8a73530` | `42b2247ab5d4ce57` | `398ac00268e5e2ae` | 93.7 |
-| `aim-9x` | `aim9x` | `0893f14f9be3e52c` | `e5ba67c16cf318f2` | `7e91b4396a243303` | 58.3 |
-| `asraam` | `asraam` | `71a956f4a9e13a56` | `3cb771d4bc22b9fd` | `fc17957dccad4525` | 48.3 |
-| `iris-t` | `irist` | `359eff8c6691babd` | `f050bdda7f83ca6f` | `5e31d9c0c4144814` | 59.7 |
-| `magic-2` | `magic2` | `777302ea1efa8e98` | `b045ab05af05220b` | `3f52d91016460e99` | 45.3 |
-| `meteor` | `meteor` | `1e7a66ddca73b0c4` | `52467d3fa779325a` | `76abca0c36e06137` | 121.5 |
-| `mica-em` | `micaem` | `3ce8ce07bf467c71` | `ca37a1456c1fc2c9` | `000d92bd923e9dbf` | 91.1 |
-| `mica-ir` | `micair` | `46e5b631590a3664` | `3e9d195eafb2bfc9` | `03048681c3bfdea8` | 73.6 |
-| `pl-10` | `pl10` | `ae2561ba0316ed5b` | `f56a4fa95e5bb3d9` | `931e91e8d5f581fe` | 48.0 |
-| `pl-12` | `pl12` | `6b4dd60b5a66b39f` | `568b226e780dc6d7` | `e06e209c8029b2c3` | 89.2 |
-| `pl-15` | `pl15` | `d98ce30c0b6860d7` | `360444d1556401c6` | `ec2336f0aae73be3` | 98.2 |
-| `pl-8` | `pl8` | `a1eb67fdf17a2df7` | `afc79681113772d0` | `9b25119a27b77d6b` | 97.9 |
-| `r-27er` | `r27er` | `cefd0a1add57b0a9` | `97841ea49e9c3078` | `36273478060ef5c1` | 141.3 |
-| `r-27et` | `r27et` | `5713ad6d2a5c6938` | `04c51422e4020bdc` | `f0c16f40b208efd0` | 134.4 |
-| `r-27r` | `r27r` | `2016696698b6381e` | `24bf75c3cdcb2229` | `244117d9b27f68d3` | 111.6 |
-| `r-27t` | `r27t` | `fc9330931eda2ff2` | `aca1633b9501932d` | `45f5c386c8d69a88` | 94.0 |
-| `r-37m` | `r37m` | `3e60e11ee9dd1fbc` | `088b7d6fced76224` | `262fbb6a3b8e209a` | 105.7 |
-| `r-60m` | `r60m` | `c20aa80ff6cb56b6` | `1ed5c6eb86df6703` | `ba8f176255d1eeaf` | 26.3 |
-| `r-73` | `r73` | `de5600e2529496ad` | `6f73fcb4e3d1164a` | `66fc1aa221d32261` | 75.9 |
-| `r-77m` | `r77m` | `c3af0874b5c51516` | `2ee93d8c536e5b58` | `dd06717dc29a6403` | 460.7 |
-| `super-530d` | `super530d` | `a31f59662e576e2c` | `a329de29f8fb6439` | `1e014a9b9ede9e29` | 45.3 |
+| `aim-120c` | `aim120c` | `46f88ce31f2d9f4d` | `352295868f224cd2` | `dafdcfd251e60172` | 74.4 |
+| `aim-120d` | `aim120d` | `120d1e71a74d2024` | `c576efd8a74280e2` | `dd1bca480833f900` | 102.7 |
+| `aim-7m` | `aim7m` | `5fb3c80e043c4e52` | `4421f03ef061b9c7` | `2accf25c2ce95104` | 90.7 |
+| `aim-9m` | `aim9m` | `b8d0cb0535ab9218` | `0df2a48ec51e52b7` | `378e527b8de05fe9` | 79.1 |
+| `aim-9x` | `aim9x` | `f8e25cb87b28622e` | `d271e0f518dda4ad` | `1b629364554cd9df` | 60.2 |
+| `asraam` | `asraam` | `c7cf98957e1b8da7` | `cac39f279224ee75` | `f0c97d16eeebaedb` | 46.0 |
+| `iris-t` | `irist` | `0f0d5653c84cfde3` | `157da2384cd8b0dc` | `3eb4fba6437927cc` | 63.6 |
+| `magic-2` | `magic2` | `82e15ad32de0a563` | `6a5b8c240ab816b5` | `3715a5f8005856e3` | 49.4 |
+| `meteor` | `meteor` | `3be994b605e3c2a2` | `97ce6d390ef4d68b` | `97d8744fcfe3aea0` | 183.7 |
+| `mica-em` | `micaem` | `3920f4ef48e62bdd` | `3c036dd975ae456d` | `9fd75ac238270ec5` | 82.3 |
+| `mica-ir` | `micair` | `76d96263f58142b0` | `80e96e89d7d7990d` | `670c80bcdf7a0a34` | 63.4 |
+| `pl-10` | `pl10` | `50c9e46af12e0ccf` | `dbf8a504810801a8` | `92241a615f3961d4` | 46.2 |
+| `pl-12` | `pl12` | `4d6988ee265c1b32` | `03c763918b0fad3b` | `4746ec502a3e6141` | 80.3 |
+| `pl-15` | `pl15` | `25dbdf012643f1ea` | `25d0cabf67b7d946` | `adac9b02f35324d9` | 122.0 |
+| `pl-8` | `pl8` | `7be155c73831d0c1` | `2927357020e16c2f` | `f722302f62618f17` | 76.0 |
+| `r-27er` | `r27er` | `449f4533862dfa6d` | `6eae2367131036c4` | `8cc716f7c7366739` | 110.7 |
+| `r-27et` | `r27et` | `4308e4c4c8f1824d` | `fa2f046e98951ce3` | `ade8d17ab353205d` | 75.6 |
+| `r-27r` | `r27r` | `d2918fd3815cef74` | `cd479eaaf93076bc` | `736f83cec70fd4f7` | 83.8 |
+| `r-27t` | `r27t` | `c00f51cfb9fe10d6` | `b4ad44d9c9914c69` | `c28bbcc4f6cf66c2` | 62.2 |
+| `r-37m` | `r37m` | `2b367fa2e74e5af0` | `b18467c4846fc307` | `429bcb8a8c365d17` | 117.9 |
+| `r-60m` | `r60m` | `4a92ba23042291c2` | `1c813f30f7114f23` | `859a04622ca6830f` | 29.6 |
+| `r-73` | `r73` | `bc57bca3446d2f5b` | `d89af9f8f319fdb1` | `9c2b011754eeb413` | 57.4 |
+| `r-77m` | `r77m` | `48690ce7dfa3e8e0` | `90c75cca1b867394` | `ca333016ec572e8b` | 126.6 |
+| `super-530d` | `super530d` | `6bd0121fa8f364a0` | `427b86666404b7f3` | `c7c1a3be94cc57d8` | 40.9 |

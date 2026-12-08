@@ -7,30 +7,30 @@
   "files": [
     {
       "input": "assets/stores/aim-9m.json",
-      "input_sha256": "71a111c058536f8cb9eeaac6704cf6bc0f1bf671a2fbca3aa455f0fe5cdf1e02",
+      "input_sha256": "378e527b8de05fe9b2ffb48d854da1f2975b0f5815409c801c7a8a23d294ce0f",
       "fixture": "tests/simulation/fixtures/weapon-v2/aim-9m.json",
-      "fixture_sha256": "a3aab8150781afda4374932d70b566bc18a0fd136220183b27a2d769ff852eb7",
+      "fixture_sha256": "3243e28b4c4d2c063f7c6c9614d88f52689a2ec5375a4e70bdff21fc767a8604",
       "selected_seeker": "fsim.seeker.nonimaging_ir.v2"
     },
     {
       "input": "assets/stores/aim-9x.json",
-      "input_sha256": "c7644d021202c44542b4a5d7794ab7fe26fb3f1814ea15148a864992c4cf52bf",
+      "input_sha256": "1b629364554cd9df12ef01d4baeda50b2239748920e9ff650fbb3ffdd7105746",
       "fixture": "tests/simulation/fixtures/weapon-v2/aim-9x.json",
-      "fixture_sha256": "201cbf0ff482d942f92f63ae3ee20c4ce1bb251718a5b4edd194e9f3eab85f79",
+      "fixture_sha256": "faf8f77a5f8a9b580796f3b0b48f027ccc9692ca914d85edca835c3a07325c1d",
       "selected_seeker": "fsim.seeker.imaging_ir.v2"
     },
     {
       "input": "assets/stores/aim-7m.json",
-      "input_sha256": "29a03f854ae3aca32f8ac4de7ebf15eb2302b62e0436ed4bd653308ed388d318",
+      "input_sha256": "2accf25c2ce95104b988f69ff84ba6210264cc7c327d529d56cefb9d53155aa5",
       "fixture": "tests/simulation/fixtures/weapon-v2/aim-7m.json",
-      "fixture_sha256": "a97b3d16ec4a68a0d885b0e542f03785c1d97cae0d0dc951e0a690de828cba7c",
+      "fixture_sha256": "8581dd7baabadf0609bd002ebc5cbc5cfcef5a4cb05443d602ac193efd1a5577",
       "selected_seeker": "fsim.seeker.semi_active_radar.v2"
     },
     {
       "input": "assets/stores/aim-120c.json",
-      "input_sha256": "c065ff0f640fcff0b3819bf6f76f64554506e33b0111922b8da4f2b048062797",
+      "input_sha256": "dafdcfd251e601726ef20ed9bf9460f75a14391228cf577c8ec5d8166b7af2ef",
       "fixture": "tests/simulation/fixtures/weapon-v2/aim-120c.json",
-      "fixture_sha256": "d68c110613eed4f95a7f86d6bfd40c1d9cdbd676c8abc8e9e4cbdfc2194a8c7d",
+      "fixture_sha256": "c91749742d95595569e109e2a4224d1c7f55116499be5da6fdf3f0a76c83b71e",
       "selected_seeker": "fsim.seeker.active_radar.v2"
     }
   ],

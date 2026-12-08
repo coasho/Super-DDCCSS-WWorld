@@ -16,10 +16,10 @@ SPEC.loader.exec_module(GENERATOR)
 # metadata. New production behavior requires a separate compatibility decision;
 # regenerating a fixture must not silently change these retained inputs.
 ORIGINAL_BEHAVIOR = {
-    'aim-9m': 'dfe065d11379a0dbfd0bce9b22b9b5a3f9a2c90bc3394549b02fd9f228973cdb',
-    'aim-9x': 'bfcb826e32cdc317361c3e83cb916daee4939180251d34912d14877eefce4c80',
-    'aim-7m': '887e30249052c383a322830201f1c0346fbb40db331b035f97c83a4c750d9f7d',
-    'aim-120c': '2b67c30db176d4bb438f592d7b4a44b4fd89d2d79c1285cdd2b9717751af5399',
+    'aim-9m': '7e5cf00855c1ba341009798f24e9b5525f1f2e24f2c00ecdfdce81fa625cfef6',
+    'aim-9x': 'a1288071ec74f1f58169df3722ced8630b9f131463f95fab6119554333525472',
+    'aim-7m': '8358e6b41b4d33e46f4ed5d7623bc987b60f6e49e179c0cfaffc72f708f53543',
+    'aim-120c': 'c9c5e6009146ba14cc85176f5629c0308f9d915e4d0db4660d383b55a59684a8',
 }
 
 

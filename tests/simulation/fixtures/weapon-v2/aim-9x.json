@@ -103,11 +103,11 @@
       "note": "PBXN-3 (86 % HMX in nylon) is not in Cooper's table: as Comp B (2.70) - an estimate"
     },
     "drag_area_m2": {
-      "value": 0.0032568408449395038,
+      "value": 0.004813929778437007,
       "unit": "m2",
       "source": "hangar-vlm",
       "basis": "assumed",
-      "uncertainty": 0.0032568408449395038,
+      "uncertainty": 0.004813929778437007,
       "note": "Engineering estimate A_D = CD_simulated*S_geometry at neutral Mach .3. Inputs, dated model-specific searches and method limits are in hangar-vlm.simulation and the evidence catalog. Assumed one-sigma screening uncertainty is |A_D| in m2; its coverage probability is not established. Equipment drag error remains unknown; the table evidence basis is simulated."
     },
     "plant_actuator_lag_s": {
@@ -630,7 +630,7 @@
     },
     "hangar-vlm": {
       "title": "Shared Hangar aircraft VLM tables",
-      "url": "aero/vlm-carriage-6c851e8596a960a0f5c665616b78c1b28f2dea8dfdb2961cb945e286d1285e78.json",
+      "url": "aero/vlm-carriage-3e0363757bcc0b80bf9e4e28dc265b5c5bc841ee9719ae74fe806bfdeec84b66.json",
       "evidence_kind": "game_reference",
       "note": "Same base, rate and Mach data as the released JSBSim model; no equipment calibration claim.",
       "simulation": {
@@ -644,8 +644,8 @@
           "span_m": 0.45,
           "mass_kg": 84.0
         },
-        "table_inputs_hash": "1e3fa3db9fc4c4ec",
-        "table_sha256": "6c851e8596a960a0f5c665616b78c1b28f2dea8dfdb2961cb945e286d1285e78",
+        "table_inputs_hash": "4d7abe843be13e9b",
+        "table_sha256": "3e0363757bcc0b80bf9e4e28dc265b5c5bc841ee9719ae74fe806bfdeec84b66",
         "input_geometry": "aircraft/aim9x/aim9x.toml",
         "domain": {
           "mach": [
@@ -665,7 +665,7 @@
           "Katz and Plotkin, Low-Speed Aerodynamics, vortex lattice",
           "Shared aero/model.py, tables.py and mach.py; engineering extensions are not equipment measurements"
         ],
-        "solver_sha256": "e63fd0b1c8850789db66888d6287eabb4870134b12c0fbd1ad5b64f5fa022750",
+        "solver_sha256": "6eaa7efd794d42c60d92906302daab8fadc9c26435f376f136eb31694c0c0cf2",
         "generic_validation": {
           "schema": "fsim.generic-vlm-validation.v1",
           "basis": "simulated",

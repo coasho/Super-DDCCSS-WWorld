@@ -226,15 +226,31 @@ ms::components::ThermalSceneFrameV1 thermalBackground(const ms::components::Rece
     frame.groundRadianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(policy.groundTemperatureK,1,policy.lowUm,policy.highUm);
     return frame;
 }
+double atmosphericIrTransmission(double seaLevelExtinctionPerM, double rangeM, double h1M, double h2M) {
+    if (!(seaLevelExtinctionPerM > 0.0) || !(rangeM > 0.0)) return 1.0;
+    const double z1 = std::max(0.0, h1M);
+    const double z2 = std::max(0.0, h2M);
+    const auto meanExp = [&](double scaleHeightM) {
+        const double dz = z2 - z1;
+        if (std::abs(dz) < 1e-2) return std::exp(-z1 / scaleHeightM);
+        return (std::exp(-z1 / scaleHeightM) - std::exp(-z2 / scaleHeightM)) * (scaleHeightM / dz);
+    };
+    // MODTRAN clear-air MWIR/LWIR vertical column profile:
+    // ~75% lower-troposphere water vapor (H_w = 2.2 km) + ~25% dry molecular/aerosol (H_d = 7.2 km).
+    const double kEff = seaLevelExtinctionPerM * (0.75 * meanExp(2200.0) + 0.25 * meanExp(7200.0));
+    return std::exp(-kEff * rangeM);
+}
 void appendThermalFlare(ms::components::ThermalSceneFrameV1& frame,const ms::components::ReceiverScenePolicy& policy,
-    const ms::countermeasure::Decoy& decoy,V direction,V rate,double range,double age,std::size_t source) {
+    const ms::countermeasure::Decoy& decoy,V direction,V rate,double range,double age,double ownAltM,std::size_t source) {
     ms::components::ThermalRadiancePatchV1 flare;flare.direction=direction;flare.rangeM=range;flare.directionRate=rate;
     // Equal-area square half-width sqrt(pi)/2 * R_core so (2*radius)^2 == pi * R_core^2 preserves exact Stefan-Boltzmann W/sr.
     const double radius=std::max(0.04,ms::countermeasure::flareCoreRadiusM(decoy,age)*0.886226925452758);
     flare.widthRad=flare.heightRad=2*std::atan2(radius,range);
     const double temperature=ms::countermeasure::flareTemperatureK(decoy,age,policy.groundTemperatureK);
     flare.radianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(temperature,policy.flareEmissivity,policy.lowUm,policy.highUm);
-    flare.transmission=std::exp(-policy.extinctionPerM*range);flare.pathRadianceWm2Sr=frame.skyRadianceWm2Sr;
+    const double decoyAltM=terminal(V{decoy.position.x,decoy.position.y,decoy.position.z}).heightM;
+    flare.transmission=atmosphericIrTransmission(policy.extinctionPerM,range,ownAltM,decoyAltM);
+    flare.pathRadianceWm2Sr=frame.skyRadianceWm2Sr;
     frame.patches.push_back(flare);frame.refereeAttributionIndices.push_back(source);
 }
 void appendThermalDircmBeam(ms::components::ThermalSceneFrameV1& frame,const ms::components::ReceiverScenePolicy& policy,
@@ -395,8 +411,8 @@ void appendThermalAircraftFromSnapshot(ms::components::ThermalSceneFrameV1& fram
     body.directionRate=directionRate(relative,delta(velocity(target),velocity(own)));
     body.widthRad=extent.widthRad;body.heightRad=extent.heightRad;body.rangeM=range;
     body.radianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(skin,policy.bodyEmissivity,policy.lowUm,policy.highUm);
-    body.transmission=std::exp(-policy.extinctionPerM*range);
-    body.pathRadianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(temperatures.ambientTemperatureK,1,policy.lowUm,policy.highUm);
+    body.transmission=atmosphericIrTransmission(policy.extinctionPerM,range,own.altitudeMslM,target.altitudeMslM);
+    body.pathRadianceWm2Sr=frame.skyRadianceWm2Sr;
     frame.patches.push_back(body);frame.refereeAttributionIndices.push_back(source);
     if(!hasCg)return;
     const V forward{target.rotationBodyToEcef[0],target.rotationBodyToEcef[3],target.rotationBodyToEcef[6]};
@@ -413,7 +429,7 @@ void appendThermalAircraftFromSnapshot(ms::components::ThermalSceneFrameV1& fram
         hot.widthRad=2*std::atan2(radius*visibility,hot.rangeM);hot.heightRad=2*std::atan2(radius,hot.rangeM);
         hot.radianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(
             temperatures.engineGasTemperatureK[static_cast<std::size_t>(c.engine)],policy.exhaustEmissivity,policy.lowUm,policy.highUm);
-        hot.transmission=std::exp(-policy.extinctionPerM*hot.rangeM);
+        hot.transmission=atmosphericIrTransmission(policy.extinctionPerM,hot.rangeM,own.altitudeMslM,target.altitudeMslM);
         if(hot.widthRad>0&&hot.heightRad>0){frame.patches.push_back(hot);frame.refereeAttributionIndices.push_back(source);}
     }
 }
@@ -719,8 +735,7 @@ void World::prepareEngagements() {
             for (unsigned az = 0; az < rawPlan->azSamples; ++az) clutterJobs.push_back({rawPlan, az});
         }
         if (!clutterJobs.empty()) {
-            const auto runClutterAz = [&](std::size_t ji) {
-                const auto& job = clutterJobs[ji];
+            const auto runClutterAz = [&](const ClutterAzJob& job) {
                 ClutterWeaponPlan& pl = *job.plan;
                 const unsigned az = job.az;
                 auto& patchesOut = pl.azPatches[az];
@@ -937,10 +952,24 @@ void World::prepareEngagements() {
                     patchesOut.push_back(echo);
                 }
             };
-            if (clutterJobs.size() > 1u) {
-                pool_->forEach(clutterJobs.size(), runClutterAz);
-            } else {
-                runClutterAz(0u);
+            // Run az=0 per weapon first so flatBandCache is always seeded deterministically
+            // by az=0 identically to the single-worker path, eliminating thread-schedule races.
+            std::vector<ClutterAzJob> seedJobs, restJobs;
+            seedJobs.reserve(clutterPlans.size());
+            restJobs.reserve(clutterJobs.size());
+            for (const auto& job : clutterJobs) {
+                if (job.az == 0u) seedJobs.push_back(job);
+                else restJobs.push_back(job);
+            }
+            if (seedJobs.size() > 1u) {
+                pool_->forEach(seedJobs.size(), [&](std::size_t i) { runClutterAz(seedJobs[i]); });
+            } else if (seedJobs.size() == 1u) {
+                runClutterAz(seedJobs[0]);
+            }
+            if (restJobs.size() > 1u) {
+                pool_->forEach(restJobs.size(), [&](std::size_t i) { runClutterAz(restJobs[i]); });
+            } else if (restJobs.size() == 1u) {
+                runClutterAz(restJobs[0]);
             }
         }
     }
@@ -1247,8 +1276,8 @@ void World::prepareEngagements() {
                     } else for(const auto* dispenser:activeDispensers)for(const auto& decoy:dispenser->decoys())if(decoy.id==observation.id) {
                         const double age=std::max(0.,simTime_-decoy.launchTimeS);
                         const auto rate=directionRate(relative,delta(observation.velocity,physicalVelocity));
-                        appendThermalFlare(thermalScene,*thermalScenePolicy,decoy,sample.direction,rate,range,age,index);
-                        if(dualThermal)appendThermalFlare(secondThermalScene,*receiver->secondBandScene,decoy,sample.direction,rate,range,age,index);
+                        appendThermalFlare(thermalScene,*thermalScenePolicy,decoy,sample.direction,rate,range,age,s.altitudeMslM,index);
+                        if(dualThermal)appendThermalFlare(secondThermalScene,*receiver->secondBandScene,decoy,sample.direction,rate,range,age,s.altitudeMslM,index);
                     }
                 }
                 if(radioReceiver&&sample.scene) {
@@ -2607,8 +2636,8 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
         if(physicalThermal) {
             const double age=std::max(0.,simTime_-decoy.launchTimeS);
             const auto rate=directionRate(relative,delta(V{decoy.velocity.x,decoy.velocity.y,decoy.velocity.z},frame.velocity));
-            appendThermalFlare(thermalScene,*thermalScenePolicy,decoy,ray,rate,range,age,frame.samples.size());
-            if(dualThermal)appendThermalFlare(secondThermalScene,*receiver->secondBandScene,decoy,ray,rate,range,age,frame.samples.size());
+            appendThermalFlare(thermalScene,*thermalScenePolicy,decoy,ray,rate,range,age,own.altitudeMslM,frame.samples.size());
+            if(dualThermal)appendThermalFlare(secondThermalScene,*receiver->secondBandScene,decoy,ray,rate,range,age,own.altitudeMslM,frame.samples.size());
         }
         // Cartridge flame geometry/signatures are not invented. An absent
         // extent is unavailable imagery, never a semantic flare discriminator.

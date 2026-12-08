@@ -407,12 +407,22 @@ SeekerResultV2 EngineeringSeekerV3::sampleImpl(const SeekerFrameV2& f,const Ther
     bool navigationCue=false;
     const double detectorHalfAngle=thermalFrame?.5*std::min(thermalConfig_->width,thermalConfig_->height)*thermalConfig_->pixelPitchRad:
         radioFrame?.5*std::min(radio_.beamwidthRad(false),radio_.beamwidthRad(true)):p.fieldHalfAngleRad;
+    bool useMidcourseCue=false;
+    V midcourseDesired{};
+    if(cached_.midcourseEstimate) {
+        const auto rel=subtract(add(cached_.midcourseEstimate->position,
+            scale(cached_.midcourseEstimate->velocity,f.timeS-cached_.midcourseEstimate->sampleTimeS)),ownPosition);
+        if(finite(rel)&&positive(norm(rel))) {
+            midcourseDesired=unit(rel);
+            const auto physCue=navigation?rotateFrame(midcourseDesired,navigation->bodyToEcef,*f.bodyAxes):midcourseDesired;
+            useMidcourseCue=!cached_.active||(dot(physCue,unit(f.boresight))>=std::cos(config().gimbalRad));
+        }
+    }
     if(cached_.track&&f.timeS-cached_.track->sampleTimeS<=p.memoryS) {desired=unit(add(cached_.track->direction,
         scale(cached_.track->directionRate,std::max(0.,f.timeS-cached_.track->sampleTimeS))));navigationCue=true;}
     else if(spec_.launcherUpdates&&f.supported&&f.launcherEstimate) {desired=unit(subtract(add(f.launcherEstimate->position,
         scale(f.launcherEstimate->velocity,f.timeS-f.launcherEstimate->sampleTimeS)),ownPosition));navigationCue=true;}
-    else if(cached_.midcourseEstimate) {desired=unit(subtract(add(cached_.midcourseEstimate->position,
-        scale(cached_.midcourseEstimate->velocity,f.timeS-cached_.midcourseEstimate->sampleTimeS)),ownPosition));navigationCue=true;}
+    else if(useMidcourseCue) {desired=midcourseDesired;navigationCue=true;}
     else if(cached_.valid&&(!reticleConfig_||cached_.measurementTimeS.has_value())&&f.bodyAxes&&dt>0&&config().gimbalRad>detectorHalfAngle) {
         // Interleaved central raster: row spacing <= one detector diameter,
         // center revisited every two sweeps. Geometry derives the bar count;

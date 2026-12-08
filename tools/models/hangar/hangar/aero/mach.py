@@ -287,6 +287,146 @@ def _tail_downwash(aircraft, surf):
     return float(2.0 * cla / (math.pi * w.aspect_ratio) * (1.0 - 0.25 * min(arm / (0.5 * w.span), 1.0)))
 
 
+def _missile_zero_lift_drag(a, cd0, mach):
+    """First-principles supersonic/transonic zero-lift drag for rocket/ramjet
+    missiles (Fleeman 'Tactical Missile Design' Ch. 3, Hoerner 'Fluid-Dynamic
+    Drag', USAF Missile DATCOM, NASA TP-1078), derived purely from authored
+    body and cruciform-surface geometry without per-missile tuning:
+      1. Turbulent skin friction with compressibility decay.
+      2. Truncated aft base pressure suction (power-off coasting).
+      3. Forebody nose wave drag (tangent ogive radome or hemispherical IR
+         seeker dome + conical shroud).
+      4. Body diameter step wave drag and external ramjet intake cowl drag.
+      5. Individual cruciform fin/wing/canard supersonic thickness wave drag
+         (Ackeret biconvex with subsonic-LE relief, transonic peak, fin-body
+         junction interference and leading-edge bluntness).
+    Returns dCD0(M) = CD0_total(M) - cd0 relative to the low-speed VLM base."""
+    s_ref = a.S
+    body = next((b for b in a.bodies if b.kind == "fuselage"), None)
+    if body is None or s_ref <= 0.0:
+        return 0.85 * cd0 * ((1.0 + 0.144 * mach ** 2) ** -0.65 - 1.0)
+
+    d_max = float(max(body.w))
+    d_base = float(body.w[-1])
+    base_area_ratio = (0.25 * math.pi * d_base * d_base) / s_ref
+
+    # First full-cylinder station behind the nose (handles stepped bodies such
+    # as R-27ER/ET where the forward section diameter is narrower than D_max).
+    front_d = d_max
+    x_cyl = float(body.x[-1])
+    for idx in range(1, len(body.w)):
+        wi = float(body.w[idx])
+        if wi <= 0.5 * d_max:
+            continue
+        next_same = (idx + 1 < len(body.w) and abs(float(body.w[idx + 1]) - wi) <= 1e-3 * d_max)
+        if next_same or wi >= 0.99 * d_max:
+            front_d = wi
+            x_cyl = float(body.x[idx])
+            break
+    front_area_ratio = (0.25 * math.pi * front_d * front_d) / s_ref
+
+    dome_body = next((b for b in a.bodies if b.kind == "pod" and "dome" in b.name.lower()), None)
+    if dome_body is not None:
+        d_dome = float(max(dome_body.w))
+        dome_area_ratio = (0.25 * math.pi * d_dome * d_dome) / s_ref
+        l_cone = max(0.05 * front_d, x_cyl - 0.5 * d_dome)
+        theta_cone_deg = math.degrees(math.atan2(max(0.0, 0.5 * (front_d - d_dome)), l_cone))
+        annulus_ratio = max(0.0, front_area_ratio - dome_area_ratio)
+        theta_ogive = 0.0
+    else:
+        dome_area_ratio = 0.0
+        theta_cone_deg = 0.0
+        annulus_ratio = 0.0
+        l_nose = max(0.5 * front_d, x_cyl - float(body.x[0]))
+        theta_ogive = math.atan(0.5 / (l_nose / max(front_d, 1e-6)))
+
+    # Fuselage diameter step (e.g. wider booster/sustainer motor section)
+    step_area_ratio = 0.0
+    step_angle = 0.0
+    for idx in range(1, len(body.w) - 1):
+        if float(body.w[idx]) > float(body.w[idx - 1]) + 0.005 and float(body.x[idx - 1]) > 0.25 * body.length:
+            d0, d1 = float(body.w[idx - 1]), float(body.w[idx])
+            dx = max(0.01, float(body.x[idx] - body.x[idx - 1]))
+            step_area_ratio += (0.25 * math.pi * (d1 * d1 - d0 * d0)) / s_ref
+            step_angle = max(step_angle, math.atan2(0.5 * (d1 - d0), dx))
+
+    # External ramjet intake cowls
+    intake_area_ratio = 0.0
+    for b in a.bodies:
+        if b.kind == "intake":
+            intake_area_ratio += len(b.copies()) * float(max(b.area_at(x) for x in b.x)) / s_ref
+
+    fin_items = [(float(s.area), float(s.thickness_ratio), math.radians(s.sweep_deg(0.0))) for s in a.surfaces]
+
+    cd_total = np.zeros_like(mach, dtype=float)
+    for idx, mv in enumerate(mach):
+        m = float(mv)
+        # 1. Turbulent skin friction compressibility decay
+        cd_fric = cd0 * (0.05 + 0.95 * (1.0 + 0.144 * m * m) ** -0.65)
+
+        # 2. Power-off truncated aft base pressure drag (Fleeman eq. 3.16)
+        cd_base = ((0.12 + 0.13 * m * m) if m <= 1.0 else (0.25 / m)) * base_area_ratio
+
+        # 3. Forebody nose wave / blunt-dome pressure drag
+        if dome_body is not None:
+            if m <= 0.6:
+                cd_hemi = 0.30
+            elif m < 1.2:
+                t = (m - 0.6) / 0.6
+                cd_hemi = 0.30 + (0.92 - 0.30) * t * t * (3.0 - 2.0 * t)
+            else:
+                cd_hemi = 0.92
+            cd_dome = cd_hemi * dome_area_ratio
+            if m <= 0.80 or annulus_ratio <= 0.0:
+                cd_cone = 0.0
+            elif m < 1.15:
+                t = (m - 0.80) / 0.35
+                peak = (0.083 + 0.096 / (1.15 * 1.15)) * (theta_cone_deg / 10.0) ** 1.69
+                cd_cone = peak * t * t * (3.0 - 2.0 * t) * annulus_ratio
+            else:
+                cd_cone = (0.083 + 0.096 / (m * m)) * (theta_cone_deg / 10.0) ** 1.69 * annulus_ratio
+            cd_nose = cd_dome + cd_cone
+        else:
+            if m <= 0.85:
+                cd_nose = 0.0
+            elif m < 1.15:
+                t = (m - 0.85) / 0.30
+                peak = 0.85 * (1.586 + 1.834 / (1.15 * 1.15)) * (theta_ogive ** 1.69)
+                cd_nose = peak * t * t * (3.0 - 2.0 * t) * front_area_ratio
+            else:
+                cd_nose = 0.85 * (1.586 + 1.834 / (m * m)) * (theta_ogive ** 1.69) * front_area_ratio
+
+        # 4. Step wave drag & ramjet intake cowl external drag
+        cd_extra = 0.0
+        if step_area_ratio > 0.0 and m > 0.85:
+            t_s = min(1.0, (m - 0.85) / 0.30)
+            m_eff = max(m, 1.15)
+            cd_extra += t_s * t_s * (3.0 - 2.0 * t_s) * (1.586 + 1.834 / (m_eff * m_eff)) * (step_angle ** 1.69) * step_area_ratio
+        if intake_area_ratio > 0.0:
+            cd_extra += (0.12 if m <= 0.85 else (0.12 + 0.25 / max(m, 1.1))) * intake_area_ratio
+
+        # 5. Cruciform fin/wing/canard supersonic thickness wave drag + LE bluntness
+        cd_fins = 0.0
+        for s_area, tc, le_rad in fin_items:
+            if m <= 0.82:
+                continue
+            cos_le = max(0.25, math.cos(le_rad))
+            if m < 1.15:
+                t_f = (m - 0.82) / 0.33
+                c_w = t_f * t_f * (3.0 - 2.0 * t_f) * (16.0 / 3.0) * (tc * tc) / 0.57 * (0.65 + 0.35 * cos_le)
+            else:
+                beta = math.sqrt(m * m - 1.0)
+                tan_le = math.tan(le_rad)
+                le_factor = 1.0 if beta >= tan_le else (0.55 + 0.45 * beta / max(tan_le, 1e-6))
+                c_w = (16.0 / 3.0) * (tc * tc) / max(beta, 0.57) * le_factor
+            c_w = 1.20 * c_w + (0.0025 * cos_le * cos_le if m >= 1.0 else 0.0)
+            cd_fins += c_w * (s_area / s_ref)
+
+        cd_total[idx] = cd_fric + cd_base + cd_nose + cd_extra + cd_fins
+
+    return cd_total - cd0
+
+
 def _drag(a, base, table):
     """dCD0 (friction and wave drag) and dK (the induced-drag factor's
     change) over Mach."""
@@ -307,9 +447,7 @@ def _drag(a, base, table):
     k_wing = 1.0 / (math.pi * a.b ** 2 / a.S * 0.85)
     if CD0 <= 0.0 or not 0.5 * k_wing < K0 < 2.5 * k_wing:
         K0, CD0 = k_wing, float(np.min(CD))
-    # friction falls with Mach (most of the zero-lift drag is friction)
-    friction = 0.85 * CD0 * ((1.0 + 0.144 * mach ** 2) ** -0.65 - 1.0)
-    # wave drag: Sears-Haack from the area distribution, Raymer's E_WD
+    # wave drag geometry descriptors (kept for all airframes)
     area, length = area_distribution(a)
     amax = float(area.max())
     ewd = float(getattr(a, "calibration", {}).get("wave_drag_efficiency",
@@ -319,20 +457,27 @@ def _drag(a, base, table):
     kappa = korn_kappa(a)
     m_dd, m_cr = drag_rise_mach(a, kappa)
 
-    def wave(m):
-        if m >= 1.2:
-            return ewd * (1.0 - 0.2 * (m - 1.2) ** 0.57 * (1.0 - math.pi * le ** 0.77 / 100.0)) * sh
-        peak = ewd * sh
-        if m <= m_cr:
-            return 0.0
-        pts_m = [m_cr, m_dd, 1.05, 1.2]
-        pts_v = [0.0, 0.002, peak, peak]
-        return float(_fair(pts_m, pts_v, m))
-    dcd0 = friction + np.array([wave(float(m)) for m in mach])
-    # a flat pod - a rotodome, a radar's slab - is a thick section of its own:
-    # its drag diverges well before the wing's
-    for b in flat_bodies(a):
-        dcd0 = dcd0 + np.array([flat_body_rise(b, float(m)) for m in mach]) * b["planform_m2"] / a.S
+    is_rocket_missile = (a.category == "missile" and not any(e.type == "turbofan" for e in a.engines))
+    if is_rocket_missile:
+        dcd0 = _missile_zero_lift_drag(a, CD0, mach)
+    else:
+        # friction falls with Mach (most of the zero-lift drag is friction)
+        friction = 0.85 * CD0 * ((1.0 + 0.144 * mach ** 2) ** -0.65 - 1.0)
+        # wave drag: Sears-Haack from the area distribution, Raymer's E_WD
+        def wave(m):
+            if m >= 1.2:
+                return ewd * (1.0 - 0.2 * (m - 1.2) ** 0.57 * (1.0 - math.pi * le ** 0.77 / 100.0)) * sh
+            peak = ewd * sh
+            if m <= m_cr:
+                return 0.0
+            pts_m = [m_cr, m_dd, 1.05, 1.2]
+            pts_v = [0.0, 0.002, peak, peak]
+            return float(_fair(pts_m, pts_v, m))
+        dcd0 = friction + np.array([wave(float(m)) for m in mach])
+        # a flat pod - a rotodome, a radar's slab - is a thick section of its own:
+        # its drag diverges well before the wing's
+        for b in flat_bodies(a):
+            dcd0 = dcd0 + np.array([flat_body_rise(b, float(m)) for m in mach]) * b["planform_m2"] / a.S
     # induced drag: the base carries K0 CL_base^2; at Mach M, with the lift K_L
     # times the base's, the suction the leading edge keeps goes as it turns
     # supersonic (M cos(sweep) = 1): K(M) from K0 to 1/CL_alpha(M)
