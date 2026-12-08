@@ -42,6 +42,7 @@ void LiveMirrorSessionSource::detachWorld(SessionResetReason reason, SessionFram
     interpolator_.reset();
     interpolator_.setAutoPace(true);
     debrisInterpolator_.clear();
+    refuelHistory_.clear();
     hasBatch_ = false;
     rawBatch_.states.assign(slots_, sim::VehicleState{});
     interpBatch_.states.assign(slots_, sim::VehicleState{});
@@ -69,6 +70,7 @@ void LiveMirrorSessionSource::onWorldAttached(const std::string& name, double wa
     interpolator_.reset();
     interpolator_.setAutoPace(true);
     debrisInterpolator_.clear();
+    refuelHistory_.clear();
     hasBatch_ = false;
     rawBatch_.states.assign(slots_, sim::VehicleState{});
     interpBatch_.states.assign(slots_, sim::VehicleState{});
@@ -239,6 +241,27 @@ void LiveMirrorSessionSource::advance(const SessionAdvanceInput& input, SessionF
                 liveDebris.simTime = interpBatch_.simTime;
             }
             debrisInterpolator_.push(std::move(liveDebris));
+
+            const auto& liveTact = mirror_.tactical();
+            if (!liveTact.refuels.empty()) {
+                double rTime = (std::isfinite(liveTact.simTime) && liveTact.simTime > 0.0 &&
+                                std::abs(liveTact.simTime - interpBatch_.simTime) <= 0.25)
+                                   ? liveTact.simTime
+                                   : interpBatch_.simTime;
+                if (!refuelHistory_.empty() && rTime < refuelHistory_.back().simTime - 1.0) {
+                    refuelHistory_.clear();
+                }
+                if (refuelHistory_.empty() || rTime >= refuelHistory_.back().simTime) {
+                    if (!refuelHistory_.empty() && std::abs(rTime - refuelHistory_.back().simTime) < 1e-6) {
+                        refuelHistory_.back().refuels = liveTact.refuels;
+                    } else {
+                        refuelHistory_.push_back(RefuelInterpSample{rTime, liveTact.refuels});
+                        while (refuelHistory_.size() > 8u) refuelHistory_.pop_front();
+                    }
+                }
+            } else if (!refuelHistory_.empty()) {
+                refuelHistory_.clear();
+            }
         }
 
         // Expose unconsumed publisher focus request for CameraDirector evaluation.
@@ -279,7 +302,69 @@ void LiveMirrorSessionSource::advance(const SessionAdvanceInput& input, SessionF
             out.debrisFrame = &mirror_.debris();
         }
         out.combatVfxFrame = &mirror_.combatVfx();
-        out.tacticalFrame = &mirror_.tactical();
+        const auto& liveTact = mirror_.tactical();
+        if (input.interpolate && !liveTact.refuels.empty() && refuelHistory_.size() >= 2u) {
+            // Strictly time-synchronize refuel rig pose (boomLengthM/boomAzRad/boomElRad/hose modes)
+            // to `out.renderTime` (matching 160 Hz interpolated `drawnStates` with zero fake snapping!).
+            const double tTarget = out.renderTime;
+            std::size_t i1 = refuelHistory_.size() - 1u;
+            while (i1 > 1u && refuelHistory_[i1 - 1u].simTime > tTarget) --i1;
+            const auto& s0 = refuelHistory_[i1 - 1u];
+            const auto& s1 = refuelHistory_[i1];
+            const double span = s1.simTime - s0.simTime;
+            const double alpha = (span > 1e-6) ? std::clamp((tTarget - s0.simTime) / span, 0.0, 1.0) : 1.0;
+
+            activeTacticalFrame_ = liveTact;
+            activeTacticalFrame_.simTime = tTarget;
+            activeTacticalFrame_.refuels.clear();
+            activeTacticalFrame_.refuels.reserve(s1.refuels.size());
+            auto lerpI8 = [](std::int8_t a, std::int8_t b, double u) noexcept -> std::int8_t {
+                return static_cast<std::int8_t>(std::clamp(
+                    std::lround(static_cast<double>(a) + (static_cast<double>(b) - static_cast<double>(a)) * u),
+                    -127L, 127L));
+            };
+            for (const auto& r1 : s1.refuels) {
+                const ipc::TacticalRefuelWireV1* match0 = nullptr;
+                for (const auto& r0 : s0.refuels) {
+                    if (r0.tankerVehicleId == r1.tankerVehicleId && r0.method == r1.method) {
+                        match0 = &r0;
+                        break;
+                    }
+                }
+                if (!match0) {
+                    if (alpha >= 0.5) activeTacticalFrame_.refuels.push_back(r1);
+                    continue;
+                }
+                if (match0->state != r1.state) {
+                    // Never blend across discrete state transitions (Ready <-> Contact <-> Breakaway)
+                    activeTacticalFrame_.refuels.push_back(alpha < 0.5 ? *match0 : r1);
+                    continue;
+                }
+                ipc::TacticalRefuelWireV1 ri = (alpha < 0.5) ? *match0 : r1;
+                ri.boomLengthM = static_cast<float>(match0->boomLengthM + (r1.boomLengthM - match0->boomLengthM) * alpha);
+                ri.boomAzRad   = static_cast<float>(match0->boomAzRad   + (r1.boomAzRad   - match0->boomAzRad)   * alpha);
+                ri.boomElRad   = static_cast<float>(match0->boomElRad   + (r1.boomElRad   - match0->boomElRad)   * alpha);
+                ri.deployProgress01 = static_cast<float>(match0->deployProgress01 + (r1.deployProgress01 - match0->deployProgress01) * alpha);
+                for (int k = 0; k < 3; ++k) {
+                    ri.pivotEcef[k] = match0->pivotEcef[k] + (r1.pivotEcef[k] - match0->pivotEcef[k]) * alpha;
+                    ri.tipEcef[k]   = match0->tipEcef[k]   + (r1.tipEcef[k]   - match0->tipEcef[k])   * alpha;
+                }
+                if ((match0->flags & ipc::kTactRefuelFlagHasExt) && (r1.flags & ipc::kTactRefuelFlagHasExt)) {
+                    ri.mode1Vert25mm   = lerpI8(match0->mode1Vert25mm,   r1.mode1Vert25mm,   alpha);
+                    ri.mode1Lat20mm    = lerpI8(match0->mode1Lat20mm,    r1.mode1Lat20mm,    alpha);
+                    ri.mode2VertOrElev = lerpI8(match0->mode2VertOrElev, r1.mode2VertOrElev, alpha);
+                    ri.mode2LatOrRud   = lerpI8(match0->mode2LatOrRud,   r1.mode2LatOrRud,   alpha);
+                    if (ri.method == ipc::kTactRefuelMethodDrogue) {
+                        ri.basketPitchOrPdl = lerpI8(match0->basketPitchOrPdl, r1.basketPitchOrPdl, alpha);
+                        ri.basketYaw        = lerpI8(match0->basketYaw,        r1.basketYaw,        alpha);
+                    }
+                }
+                activeTacticalFrame_.refuels.push_back(ri);
+            }
+            out.tacticalFrame = &activeTacticalFrame_;
+        } else {
+            out.tacticalFrame = &liveTact;
+        }
         out.avionicsFrame = &mirror_.avionics();
     }
 

@@ -104,7 +104,7 @@ _REFUEL_PORT_BODY_M: dict[str, tuple[str, tuple[float, float, float]]] = {
     "rc135w": ("boom", (12.50, 0.0, -2.44)),
     "ea18g": ("drogue", (7.60, 0.95, -0.70)),
     "fa18c": ("drogue", (6.90, 1.13, -0.68)),
-    "gripen": ("drogue", (4.20, -0.68, -0.62)),
+    "gripen": ("drogue", (4.85, -1.15, -0.72)),
     "j10a": ("drogue", (6.80, 1.13, -0.82)),
     "j20a": ("drogue", (8.20, 1.17, -0.92)),
     "mirage2000": ("drogue", (5.45, 0.58, -0.56)),

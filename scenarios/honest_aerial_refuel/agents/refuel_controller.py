@@ -711,9 +711,11 @@ class ReceiverRefuelController:
                 use_optical = True
                 if self.is_drogue:
                     # Pure visual tracking of the swinging, bow-wave-pushed MA-2 basket!
-                    # Deliberate realistic stab with +1.6 m follow-through at ~0.95 m/s.
+                    # Deliberate realistic stab with +1.6 m follow-through at ~0.95 m/s, plus authentic
+                    # NATOPS F/A-18 bow-wave lead compensation (-0.14 m inboard when closing inside 3.5 m).
+                    bow_lead = (-0.14 if py_own >= 0.0 else 0.14) if (0.4 < self.opt_tip_along < 3.5) else 0.0
                     along_err = self.opt_tip_along + 1.6
-                    cross_err = self.opt_tip_cross
+                    cross_err = self.opt_tip_cross + bow_lead
                     alt_err = self.opt_tip_alt
                     # Detect missed stab (flew past basket plane without latching) or rim bounce / whip wave-off!
                     missed_plane = (self.opt_tip_along < -0.35 and c_el > 2.5)

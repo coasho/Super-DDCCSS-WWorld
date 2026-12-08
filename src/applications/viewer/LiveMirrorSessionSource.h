@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <string>
 #include <vector>
@@ -59,6 +60,13 @@ private:
     world::Interpolator interpolator_;
     ipc::DebrisInterpolatorV1 debrisInterpolator_;
     ipc::DebrisFrameV1 activeDebrisFrame_;
+
+    struct RefuelInterpSample {
+        double simTime = 0.0;
+        std::vector<ipc::TacticalRefuelWireV1> refuels;
+    };
+    std::deque<RefuelInterpSample> refuelHistory_;
+    ipc::TacticalOverlayFrameV1 activeTacticalFrame_;
 
     sim::SnapshotBatch rawBatch_;
     sim::SnapshotBatch interpBatch_;

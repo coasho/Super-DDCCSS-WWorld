@@ -23,14 +23,14 @@ constexpr double kBoomTrailElRad = -30.0 * kDegToRad;    ///< Nominal ready trai
 constexpr double kBoomTrailExtM = 2.6;                   ///< Mid-stroke operational trail extension when Ready (~10.8 m total)
 constexpr double kBoomMaxSlewRadS = 12.0 * kDegToRad;    ///< Ruddevator aerodynamic slew rate cap (12 deg/s)
 constexpr double kBoomMaxExtRateMs = 1.2;                ///< Telescoping tube actuator rate cap (1.2 m/s)
-constexpr double kBoomCaptureRadiusM = 0.35;             ///< Physical nozzle-to-UARRSI latch capture radius (m)
+constexpr double kBoomCaptureRadiusM = 0.28;             ///< Physical nozzle-to-UARRSI slipway latch capture radius (m)
 constexpr double kBoomLatchMaxRelSpeedMs = 0.80;         ///< Max relative closure speed for boom latch (m/s)
 constexpr double kBoomBreakawayElRad = -18.0 * kDegToRad;
 
 constexpr double kHoseReelRateMs = 1.5;                  ///< Hose-drum payout/retraction rate (~1.5 m/s)
 constexpr double kHoseReelTakeupRateMs = 0.95;           ///< Active constant-tension HDU take-up motor rate cap (m/s)
-constexpr double kDrogueCaptureRadiusM = 0.45;           ///< 32-in NATO MA-2 basket reception cone radius (m)
-constexpr double kDrogueRimOuterRadiusM = 0.82;          ///< Outer stabilization hoop + canopy rim-strike radius (m)
+constexpr double kDrogueCaptureRadiusM = 0.40;           ///< Factual 32-in (0.81 m dia) NATO MA-2 basket funnel capture radius (m)
+constexpr double kDrogueRimOuterRadiusM = 0.50;          ///< Factual 32-in outer stabilization hoop + probe collar impact radius (m)
 constexpr double kDrogueLatchMaxRelSpeedMs = 1.35;       ///< Safe probe-to-drogue stab closure cap (m/s)
 constexpr double kDrogueRimShearSpeedMs = 2.60;          ///< High-energy rim strike threshold that shears/jams probe (m/s)
 constexpr double kDrogueAzLimitRad = 22.0 * kDegToRad;   ///< Lateral hose cone breakaway limit
@@ -78,7 +78,7 @@ constexpr std::array<AircraftRefuelHardware, 35> kFleetHardware = {{
      "EA-18G Growler: retractable starboard forward nose refueling probe"},
     {"fa18c", ReceptacleKind::ProbeAndDrogue, {6.90, 1.13, -0.68}, 22.0, 0.64, 12.01,
      "F/A-18C Hornet: retractable starboard forward nose refueling probe"},
-    {"gripen", ReceptacleKind::ProbeAndDrogue, {4.85, -1.07, -0.72}, 18.0, 0.55, 8.82,
+    {"gripen", ReceptacleKind::ProbeAndDrogue, {4.85, -1.15, -0.72}, 18.0, 0.55, 8.82,
      "JAS 39 Gripen: retractable port (left) forward shoulder refueling probe"},
     {"j10a", ReceptacleKind::ProbeAndDrogue, {6.80, 1.13, -0.82}, 20.0, 0.58, 9.71,
      "J-10A: fixed starboard forward nose refueling probe"},
@@ -895,18 +895,16 @@ private:
         constexpr double kHoseDiamM = 0.08;         // m outer braided diameter
         constexpr double kCdNormal = 1.15;          // Hoerner cylinder crossflow drag
         constexpr double kCdTang = 0.030;           // braided skin friction drag
-        constexpr double kSegAxialK = 36000.0;      // N/m unilateral braided-hose segment stiffness (CFL-safe at 1.5 ms!)
-        constexpr double kSegAxialC = 420.0;        // N*s/m axial damping
+        constexpr double kSegAxialK = 24000.0;      // N/m unilateral braided-hose segment stiffness (CFL-safe at 2.8 ms!)
+        constexpr double kSegAxialC = 320.0;        // N*s/m axial damping
         constexpr double kBendK = 52.0;             // N/m pressurized hose flexural bending restoring stiffness
         constexpr double kBendC = 14.0;             // N*s/m bending damping
-        constexpr double kLatchK = 6800.0;          // N/m probe-in-MA-2 ball-socket mechanical latch stiffness
-        constexpr double kLatchC = 520.0;           // N*s/m latch damping
 
         // NASA Dryden flight-test paradrogue drag area (200-450 lbf free-trail, 22% drag relief in Contact!)
         const double drogueCdS = coupledContact ? (0.24 * 0.78) : 0.24;
 
         const double hStep = (dt > 0.0) ? dt : 0.0;
-        const int nSub = (hStep > 0.0) ? std::max(6, static_cast<int>(std::ceil(hStep / 0.0015))) : 1;
+        const int nSub = (hStep > 0.0) ? std::max(4, static_cast<int>(std::ceil(hStep / 0.0028))) : 1;
         const double subDt = hStep / static_cast<double>(nSub);
 
         double fRecSum[3] = {0.0, 0.0, 0.0};
@@ -1026,26 +1024,21 @@ private:
                 }
             }
 
-            // 4. Mechanical probe-in-MA-2 ball-socket latch compliance when coupled (Newton's 3rd law!)
+            // 4. Mechanical probe-in-MA-2 ball-socket lock when coupled:
+            //    Node 10 (MA-2 coupler) is physically locked onto the steel probe nozzle (0.00 m air gap!),
+            //    while interior hose nodes 1..9 evolve freely (real slack loops, Mode 1 sag, Mode 2 S-waves)
+            //    and the exact Lagrange reaction force fNode[10] (segment 9 tension + bending + basket drag + gravity)
+            //    is transferred 1:1 via Newton's 3rd law into the receiver nose probe!
             if (coupledContact && probeRelPivot != nullptr) {
-                const double ex = probeRelPivot[0] - nodePos_[kHoseSegments][0];
-                const double ey = probeRelPivot[1] - nodePos_[kHoseSegments][1];
-                const double ez = probeRelPivot[2] - nodePos_[kHoseSegments][2];
-                const double flx = kLatchK * ex - kLatchC * nodeVel_[kHoseSegments][0];
-                const double fly = kLatchK * ey - kLatchC * nodeVel_[kHoseSegments][1];
-                const double flz = kLatchK * ez - kLatchC * nodeVel_[kHoseSegments][2];
-                fNode[kHoseSegments][0] += flx;
-                fNode[kHoseSegments][1] += fly;
-                fNode[kHoseSegments][2] += flz;
-                // Equal-and-opposite reaction force felt by the receiver probe!
-                fRecSum[0] -= flx;
-                fRecSum[1] -= fly;
-                fRecSum[2] -= flz;
+                fRecSum[0] += fNode[kHoseSegments][0];
+                fRecSum[1] += fNode[kHoseSegments][1];
+                fRecSum[2] += fNode[kHoseSegments][2];
             }
 
-            // 5. Symplectic Euler integration + physical inextensibility guard
+            // 5. Symplectic Euler integration + physical braided-hose inextensibility projection
             if (subDt > 0.0) {
-                for (int i = 1; i < kHoseNodes; ++i) {
+                const int endFreeNode = (coupledContact && probeRelPivot != nullptr) ? kHoseSegments : kHoseNodes;
+                for (int i = 1; i < endFreeNode; ++i) {
                     const double m_i = (i == kHoseSegments) ? (kBasketMassKg + 0.5 * segMass) : segMass;
                     for (int c = 0; c < 3; ++c) {
                         const double acc = std::clamp(fNode[i][c] / m_i, -350.0, 350.0);
@@ -1055,29 +1048,58 @@ private:
                     // Keep every node physically behind the tanker HDU bulkhead
                     nodePos_[i][0] = std::min(nodePos_[i][0], -0.25 * static_cast<double>(i));
                 }
-                // Physical braided-steel hose inextensibility projection (4 Gauss-Seidel passes, unilateral T >= 0):
-                // keeps maximum elastic stretch <= 1.2% (~0.18 m over 15.2 m) while never constraining slack loops!
+                if (coupledContact && probeRelPivot != nullptr) {
+                    const double invSub = 1.0 / subDt;
+                    for (int c = 0; c < 3; ++c) {
+                        const double targetP = probeRelPivot[c];
+                        nodeVel_[kHoseSegments][c] = std::clamp((targetP - nodePos_[kHoseSegments][c]) * invSub, -12.0, 12.0);
+                        nodePos_[kHoseSegments][c] = targetP;
+                    }
+                }
+                // Physical braided-steel hose inextensibility projection (unilateral T >= 0):
+                //   - Free-trail: 1 exact root-to-tip pass guarantees <= 1.2% stretch (15.38 m max) in O(N)!
+                //   - Coupled Contact: 3 alternating passes enforce both HDU drum & probe-tip lock endpoints!
                 const double maxSeg = segLen * 1.012;
-                for (int iter = 0; iter < 4; ++iter) {
+                const bool pinTip = (coupledContact && probeRelPivot != nullptr);
+                if (!pinTip) {
                     for (int k = 0; k < kHoseSegments; ++k) {
                         const double dx = nodePos_[k + 1][0] - nodePos_[k][0];
                         const double dy = nodePos_[k + 1][1] - nodePos_[k][1];
                         const double dz = nodePos_[k + 1][2] - nodePos_[k][2];
                         const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
                         if (dist > maxSeg && dist > 1e-4) {
-                            const double excess = dist - maxSeg;
-                            const double ux = dx / dist, uy = dy / dist, uz = dz / dist;
-                            if (k == 0) {
-                                nodePos_[1][0] -= excess * ux;
-                                nodePos_[1][1] -= excess * uy;
-                                nodePos_[1][2] -= excess * uz;
-                            } else {
-                                nodePos_[k][0] += 0.45 * excess * ux;
-                                nodePos_[k][1] += 0.45 * excess * uy;
-                                nodePos_[k][2] += 0.45 * excess * uz;
-                                nodePos_[k + 1][0] -= 0.55 * excess * ux;
-                                nodePos_[k + 1][1] -= 0.55 * excess * uy;
-                                nodePos_[k + 1][2] -= 0.55 * excess * uz;
+                            const double s = maxSeg / dist;
+                            nodePos_[k + 1][0] = nodePos_[k][0] + dx * s;
+                            nodePos_[k + 1][1] = nodePos_[k][1] + dy * s;
+                            nodePos_[k + 1][2] = nodePos_[k][2] + dz * s;
+                        }
+                    }
+                } else {
+                    for (int iter = 0; iter < 3; ++iter) {
+                        for (int k = 0; k < kHoseSegments; ++k) {
+                            const double dx = nodePos_[k + 1][0] - nodePos_[k][0];
+                            const double dy = nodePos_[k + 1][1] - nodePos_[k][1];
+                            const double dz = nodePos_[k + 1][2] - nodePos_[k][2];
+                            const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                            if (dist > maxSeg && dist > 1e-4) {
+                                const double excess = dist - maxSeg;
+                                const double ux = dx / dist, uy = dy / dist, uz = dz / dist;
+                                if (k == 0) {
+                                    nodePos_[1][0] -= excess * ux;
+                                    nodePos_[1][1] -= excess * uy;
+                                    nodePos_[1][2] -= excess * uz;
+                                } else if (k == kHoseSegments - 1) {
+                                    nodePos_[k][0] += excess * ux;
+                                    nodePos_[k][1] += excess * uy;
+                                    nodePos_[k][2] += excess * uz;
+                                } else {
+                                    nodePos_[k][0] += 0.5 * excess * ux;
+                                    nodePos_[k][1] += 0.5 * excess * uy;
+                                    nodePos_[k][2] += 0.5 * excess * uz;
+                                    nodePos_[k + 1][0] -= 0.5 * excess * ux;
+                                    nodePos_[k + 1][1] -= 0.5 * excess * uy;
+                                    nodePos_[k + 1][2] -= 0.5 * excess * uz;
+                                }
                             }
                         }
                     }
@@ -1136,17 +1158,23 @@ private:
         const bool recentRim = std::isfinite(lastRimStrikeS_) && ((now - lastRimStrikeS_) < 1.2);
         hoseWhipActive_ = recentRim || (mode2Mag > (coupledContact ? 0.62 : 0.24));
 
-        // Live basket pitch & yaw attitude directly from aftmost hose segment tangent (node[10] - node[9])
-        // blended smoothly with aerodynamic shuttlecock freestream alignment!
+        // Live basket pitch & yaw attitude:
+        //   - Free-trail: weathervanes freely from aft hose tangent + shuttlecock flow (up to +-55 deg)
+        //   - Coupled Contact: mechanically constrained by the MA-2 probe ball-socket swivel (+-8 deg compliance)
         const double aftDx = std::max(-(nodePos_[kHoseSegments][0] - nodePos_[kHoseSegments - 1][0]), 0.15);
         const double aftDy = nodePos_[kHoseSegments][1] - nodePos_[kHoseSegments - 1][1];
         const double aftDz = nodePos_[kHoseSegments][2] - nodePos_[kHoseSegments - 1][2];
         const double segYaw = std::atan2(aftDy, aftDx);
         const double segPitch = std::atan2(-aftDz, aftDx);
-        const double velYaw = std::atan2(-nodeVel_[kHoseSegments][1], std::max(tankerTas, 80.0));
-        const double velPitch = std::atan2(nodeVel_[kHoseSegments][2], std::max(tankerTas, 80.0));
-        basketYawRad_ = std::clamp(0.45 * segYaw + 1.8 * velYaw, -55.0 * kDegToRad, 55.0 * kDegToRad);
-        basketPitchRad_ = std::clamp(0.45 * segPitch + 1.8 * velPitch, -55.0 * kDegToRad, 55.0 * kDegToRad);
+        if (coupledContact) {
+            basketYawRad_ = std::clamp(0.22 * segYaw, -8.0 * kDegToRad, 8.0 * kDegToRad);
+            basketPitchRad_ = std::clamp(0.22 * segPitch, -8.0 * kDegToRad, 8.0 * kDegToRad);
+        } else {
+            const double velYaw = std::atan2(-nodeVel_[kHoseSegments][1], std::max(tankerTas, 80.0));
+            const double velPitch = std::atan2(nodeVel_[kHoseSegments][2], std::max(tankerTas, 80.0));
+            basketYawRad_ = std::clamp(0.45 * segYaw + 1.8 * velYaw, -55.0 * kDegToRad, 55.0 * kDegToRad);
+            basketPitchRad_ = std::clamp(0.45 * segPitch + 1.8 * velPitch, -55.0 * kDegToRad, 55.0 * kDegToRad);
+        }
 
         bowWaveLatM_ = tipY - eqTip[1];
         bowWaveVertM_ = tipZ - eqTip[2];
@@ -1427,14 +1455,12 @@ private:
                 return;
             }
 
-            // Finite-bandwidth 2nd-order aerodynamic ruddervator servo + gimbal compliance (NO zero-error teleport!)
+            // Finite-bandwidth 2nd-order aerodynamic ruddervator servo evaluates true free-boom tracking shear!
             stepBoomRuddervator(now, dt,
                                 std::clamp(eval.boomAzRad, -env_.boomAzLimitRad, env_.boomAzLimitRad),
                                 std::clamp(eval.boomElRad, env_.boomElMinRad, env_.boomElMaxRad),
                                 std::clamp(reqExt, 0.0, boomMaxExtM_),
                                 tankerAltM, tankerTas, turb01, true);
-            syncTipFromActuators();
-            updatePdlBands();
 
             double deltaBody[3]{};
             computePivotAndPortDeltaBody(own, *recSt, pivotOriginBodyM_, tankerCgOriginM_,
@@ -1442,14 +1468,27 @@ private:
             double tipRel[3]{};
             computeBoomTipRelPivot(boomStowedLenM_ + boomExtM_, boomAzRad_, boomElRad_, tipRel);
             const double errVec[3] = {deltaBody[0] - tipRel[0], deltaBody[1] - tipRel[1], deltaBody[2] - tipRel[2]};
-            tipErrM_ = geom::norm3(errVec);
-            if (tipErrM_ > 0.62) {
+            const double shearErrM = geom::norm3(errVec);
+            if (shearErrM > 0.48) {
                 // Toggle latches shear/disconnect if receiver pulls away faster than ruddervator/telescoping servo can follow.
+                tipErrM_ = shearErrM;
+                syncTipFromActuators();
+                updatePdlBands();
                 refusalReason_ = RefuelRefusalReason::ExcessClosureRate;
                 triggerBreakaway(RefuelBreakawayReasonV1::ExcessRelativeVelocity, now);
                 publishTankerAeroDragOnly(&own, own, boomDragBody);
                 return;
             }
+
+            // While the mechanical steel toggle latches hold inside the UARRSI receptacle, the telescoping nozzle
+            // ball-joint IS physically seated in the socket (0.00 m air gap) and transmits exact Newton's 3rd law
+            // gimbal/latch elastic shear forces directly to both aircraft!
+            boomAzRad_ = std::clamp(eval.boomAzRad, -env_.boomAzLimitRad, env_.boomAzLimitRad);
+            boomElRad_ = std::clamp(eval.boomElRad, env_.boomElMinRad, env_.boomElMaxRad);
+            boomExtM_ = std::clamp(reqExt, 0.0, boomMaxExtM_);
+            syncTipFromActuators();
+            updatePdlBands();
+            tipErrM_ = 0.0;
 
             // Bidirectional Newton's 3rd law flying-boom gimbal & toggle-latch compliance force
             // (non-zero elastic load whenever turbulence/maneuvering deflects the receiver relative to boom inertia!)
@@ -1616,7 +1655,13 @@ private:
             return;
         }
 
-        // Physical nozzle arrived within 0.35 m and <= 0.80 m/s closure of open UARRSI receptacle: LATCH!
+        // Physical nozzle arrived within 0.28 m and <= 0.80 m/s closure of open UARRSI receptacle: LATCH & SEAT!
+        boomAzRad_ = std::clamp(trackEval.boomAzRad, -env_.boomAzLimitRad, env_.boomAzLimitRad);
+        boomElRad_ = std::clamp(trackEval.boomElRad, env_.boomElMinRad, env_.boomElMaxRad);
+        boomExtM_ = std::clamp(trackEval.boomLengthM - boomStowedLenM_, 0.0, boomMaxExtM_);
+        syncTipFromActuators();
+        updatePdlBands();
+        tipErrM_ = 0.0;
         state_ = RefuelStateV1::Contact;
         connectedReceiver_ = trackId;
         lastBreakaway_ = RefuelBreakawayReasonV1::None;
@@ -1753,14 +1798,12 @@ private:
             stepFlexibleHoseMultibody(now, dt, own, tankerAltM, tankerTas, turb01,
                                       deltaBody, zeroBow, true, fRecTankerBody, tankerDragBody);
 
-            const double latchErrVec[3] = {
-                deltaBody[0] - nodePos_[kHoseSegments][0],
-                deltaBody[1] - nodePos_[kHoseSegments][1],
-                deltaBody[2] - nodePos_[kHoseSegments][2]};
-            tipErrM_ = geom::norm3(latchErrVec);
             const double whipMagM = std::hypot(hoseMode2LatM_, hoseMode2VertM_);
-            if (tipErrM_ > 0.72 || whipMagM > 1.75 || peakHoseTensionStepN_ > 6400.0) {
-                // Coupling shears/pops out on severe hose whip or rebound tension spike!
+            const double recPullMag = geom::norm3(fRecTankerBody);
+            tipErrM_ = 0.0;
+            // Factual MA-2 emergency breakaway shear-pin load (~1,680 lbf = 7,500 N) & severe Mode 2 hose whip
+            if (whipMagM > 1.55 || peakHoseTensionStepN_ > 7800.0 || recPullMag > 7200.0) {
+                // Coupling toggle-latches shear/pop out on severe hose whip or rebound tension spike!
                 refusalReason_ = RefuelRefusalReason::ExcessClosureRate;
                 triggerBreakaway(RefuelBreakawayReasonV1::ExcessRelativeVelocity, now);
                 publishTankerAeroDragOnly(&own, own, tankerDragBody);
@@ -1858,6 +1901,7 @@ private:
         const AircraftRefuelHardware* bestHw = nullptr;
         VehicleRefuelBinding bestBind{};
         RefuelGeometryEvalV1 bestEval{};
+        double bestDeltaBody[3] = {0.0, 0.0, 0.0};
         double bestErrM = 45.0;
 
         RefuelRefusalReason nearestIncompatRefusal = RefuelRefusalReason::None;
@@ -1958,6 +2002,9 @@ private:
                 bestId = id;
                 bestHw = hw;
                 bestBind = recBind;
+                bestDeltaBody[0] = deltaBody[0];
+                bestDeltaBody[1] = deltaBody[1];
+                bestDeltaBody[2] = deltaBody[2];
                 RefuelRefusalReason evRef = RefuelRefusalReason::None;
                 bestEval = evaluateRefuelContact(
                     env_, RefuelMethodV1::ProbeAndDrogue, own, *st, *hw,
@@ -1989,7 +2036,8 @@ private:
         const bool latchSpeedOk = std::isfinite(bestEval.relativeSpeedMs) &&
                                   bestEval.relativeSpeedMs <= std::min(env_.maxRelativeSpeedMs, kDrogueLatchMaxRelSpeedMs);
 
-        if (bestErrM > kDrogueCaptureRadiusM) {
+        const double bestChordLen = geom::norm3(bestDeltaBody);
+        if (bestErrM > kDrogueCaptureRadiusM || bestChordLen > env_.drogueHoseLengthM + kDrogueMaxTautOverpullM - 0.05) {
             refusalReason_ = (bestErrM <= 4.0) ? RefuelRefusalReason::TipNotAligned
                                                : RefuelRefusalReason::OutOfMechanicalEnvelope;
             actualRateKgS_ = 0.0;
@@ -2006,7 +2054,23 @@ private:
             return;
         }
 
-        // Extended probe physically stabbed inside the 0.45 m drogue reception cone at safe closure speed: COUPLE!
+        // Extended probe physically stabbed inside the factual 32-in MA-2 reception cone at safe closure speed:
+        // smoothly seat the coupler & aft hose nodes onto the probe nozzle (eliminating artificial segment-9 jump stretch!)
+        const double seatDelta[3] = {
+            bestDeltaBody[0] - nodePos_[kHoseSegments][0],
+            bestDeltaBody[1] - nodePos_[kHoseSegments][1],
+            bestDeltaBody[2] - nodePos_[kHoseSegments][2]};
+        for (int i = 1; i <= kHoseSegments; ++i) {
+            const double u = static_cast<double>(i) / static_cast<double>(kHoseSegments);
+            const double w = u * u;
+            nodePos_[i][0] += seatDelta[0] * w;
+            nodePos_[i][1] += seatDelta[1] * w;
+            nodePos_[i][2] += seatDelta[2] * w;
+        }
+        nodeVel_[kHoseSegments][0] = nodeVel_[kHoseSegments][1] = nodeVel_[kHoseSegments][2] = 0.0;
+        setDrogueTipFromRel(bestDeltaBody[0], bestDeltaBody[1], bestDeltaBody[2],
+                            std::atan2(std::max(bestDeltaBody[2], 0.0), std::max(-bestDeltaBody[0], 0.5)));
+        tipErrM_ = 0.0;
         state_ = RefuelStateV1::Contact;
         connectedReceiver_ = bestId;
         lastBreakaway_ = RefuelBreakawayReasonV1::None;

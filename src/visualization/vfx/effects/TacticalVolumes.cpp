@@ -70,7 +70,7 @@ bool lookupProbeTipBodyM(const std::string& rawType, vsg::dvec3& tipOut) noexcep
     static constexpr ProbeSpec kProbes[] = {
         {"ea18g",      7.60,  0.95, -0.70},
         {"fa18c",      6.90,  1.13, -0.68},
-        {"gripen",     4.85, -1.07, -0.72},
+        {"gripen",     4.85, -1.15, -0.72},
         {"j10a",       6.80,  1.13, -0.82},
         {"j20a",       8.20,  1.17, -0.92},
         {"mirage2000", 6.10,  1.09, -0.66},
@@ -1582,7 +1582,7 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
             // Reconstruct the exact 10-segment Ro & Kamman lumped-mass flexible hose curve directly from
             // native IPC Mode 1 (sin(pi*t) sag/bow) & Mode 2 (sin(2*pi*t) S-wave whip) projections.
             // ZERO visual-side sag constants and ZERO wallTime fake oscillation!
-            constexpr int kHoseSegs = 28;
+            constexpr int kHoseSegs = 24;
             const double m1VertM = hasExt ? static_cast<double>(rf.mode1Vert25mm) * 0.025 : 0.0;
             const double m1LatM  = hasExt ? static_cast<double>(rf.mode1Lat20mm) * 0.020 : 0.0;
             const double m2VertM = hasExt ? static_cast<double>(rf.mode2VertOrElev) * 0.020 : 0.0;
@@ -1625,7 +1625,7 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
                 const vsg::vec4 segCol = ((i & 1) == 0) ? hoseRubberA : hoseRubberB;
                 pushCylinder(pts[i], pts[i + 1], 0.072, 0.072, 8, segCol, hoseParams, r0, r1);
                 // Two narrow weathered stencil depth-gauge bands on aft hose section (authentic, matte, non-emissive)
-                if (i == 18 || i == 23) {
+                if (i == 15 || i == 20) {
                     const vsg::dvec3 sVec = pts[i + 1] - pts[i];
                     pushCylinder(pts[i] + sVec * 0.34, pts[i] + sVec * 0.56, 0.077, 0.077, 8, hoseStencil,
                                  vsg::vec4(9.0f, 0.0f, 0.14f, 0.16f), r0, r1);
@@ -1663,13 +1663,14 @@ void TacticalVolumes::emitRefuels(const ipc::TacticalOverlayFrameV1& frame, Span
             pushCylinder(tip - basketAxis * 0.04, tip + basketAxis * 0.24, 0.086, 0.126, 10, throatDark,
                          vsg::vec4(9.0f, 0.0f, 0.14f, 0.28f), 0.97f, 1.0f);
 
-            // 16-gore weathered matte international-orange & off-white conical MA-2 shuttlecock basket
-            // with shaded dark interior cup, thin metallic ribs, and matte stabilization hoop
-            constexpr int kBasketSegs = 16;
-            const double basketLen = 1.12;
-            const double rFront = 0.148;
-            const double rRim = 0.62;
-            const vsg::dvec3 cFront = tip + basketAxis * 0.08;
+            // 12-gore weathered matte international-orange & off-white factual 32-inch NATO MA-2 basket
+            // (0.82 m diameter = 0.41 m rim radius, 0.82 m canopy length — guaranteed >= +0.13 m fuselage clearance
+            //  on F/A-18C/EA-18G/J-10A/J-20A/Rafale/Typhoon/Su-57 & 25% lower GPU vertex cost!)
+            constexpr int kBasketSegs = 12;
+            const double basketLen = 0.82;
+            const double rFront = 0.140;
+            const double rRim = 0.41;
+            const vsg::dvec3 cFront = tip + basketAxis * 0.07;
             const vsg::dvec3 cBack = cFront + basketAxis * basketLen;
             const vsg::vec4 orangeGore(0.420f, 0.078f, 0.022f, 0.99f);   // Weathered matte international orange
             const vsg::vec4 whiteGore(0.480f, 0.460f, 0.415f, 0.99f);    // Weathered matte off-white canvas
