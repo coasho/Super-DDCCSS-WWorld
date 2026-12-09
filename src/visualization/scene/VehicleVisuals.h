@@ -569,6 +569,8 @@ private:
     TacviewCamera tacviewCamera_{};
     std::vector<TacviewForce> slotForce_;
     std::vector<double> slotVisualScale_;
+    std::vector<vsg::ref_ptr<vsg::StateGroup>> slotTacviewState_;
+    std::vector<vsg::ref_ptr<vsg::vec4Array>> slotTacviewUbo_;
     std::vector<ShownFlame> shownFlames_;
     float daylight_ = 1.0f;
     vsg::dvec3 sunDirEcef_{0.0, 0.0, 1.0};

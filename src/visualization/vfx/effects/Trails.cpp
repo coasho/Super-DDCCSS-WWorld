@@ -813,11 +813,21 @@ void TacviewRibbon::rebuildGrid(const vsg::dvec3& eyeEcef,
     if (vsg::length2(refPos) < 1e10) return;
 
     const double camDist = (vsg::length2(eyeEcef) > 1e10) ? vsg::length(eyeEcef - refPos) : 15000.0;
-    const double spacingM = camDist < 8000.0   ? 1000.0
-                          : camDist < 28000.0  ? 5000.0
-                          : camDist < 90000.0  ? 10000.0
-                          : camDist < 220000.0 ? 25000.0
-                                               : 50000.0;
+    double spacingM = camDist < 8000.0   ? 1000.0
+                    : camDist < 28000.0  ? 5000.0
+                    : camDist < 90000.0  ? 10000.0
+                    : camDist < 220000.0 ? 25000.0
+                                         : 50000.0;
+    // ±15% hysteresis around tier boundaries prevents grid chatter during gentle mouse-wheel zooming.
+    if (!gridDirty_ && activeGridSpacingM_ > 0.0 && std::abs(spacingM - activeGridSpacingM_) >= 1.0) {
+        const bool keepCurrent =
+            (activeGridSpacingM_ == 1000.0  && camDist < 9200.0) ||
+            (activeGridSpacingM_ == 5000.0  && camDist >= 6800.0   && camDist < 32200.0) ||
+            (activeGridSpacingM_ == 10000.0 && camDist >= 23800.0  && camDist < 103500.0) ||
+            (activeGridSpacingM_ == 25000.0 && camDist >= 76500.0  && camDist < 253000.0) ||
+            (activeGridSpacingM_ == 50000.0 && camDist >= 187000.0);
+        if (keepCurrent) spacingM = activeGridSpacingM_;
+    }
 
     vsg::dvec3 anchorEcef = refPos;
     if (ellipsoid) {
@@ -877,16 +887,21 @@ void TacviewRibbon::rebuildGrid(const vsg::dvec3& eyeEcef,
     for (int idx = -kGridHalfCells; idx <= kGridHalfCells; ++idx) {
         const double off = static_cast<double>(idx) * spacingM;
         const vsg::vec4 col = (idx == 0) ? axisCol : ((idx % 4 == 0) ? majorCol : minorCol);
+        vsg::vec3 prevH = localPt(-halfExtent, off, 0.5, true);
+        vsg::vec3 prevV = localPt(off, -halfExtent, 0.5, true);
         for (int seg = 0; seg < segsPerLine; ++seg) {
-            const double t0 = -halfExtent + static_cast<double>(seg) * lineStep;
-            const double t1 = t0 + lineStep;
+            const double t1 = -halfExtent + static_cast<double>(seg + 1) * lineStep;
+            const vsg::vec3 curH = localPt(t1, off, 0.5, true);
+            const vsg::vec3 curV = localPt(off, t1, 0.5, true);
             if (out + 4 <= kMaxGridLineVerts) {
-                gridLineVerts_->set(out + 0, localPt(t0, off, 0.5, true)); gridLineCols_->set(out + 0, col);
-                gridLineVerts_->set(out + 1, localPt(t1, off, 0.5, true)); gridLineCols_->set(out + 1, col);
-                gridLineVerts_->set(out + 2, localPt(off, t0, 0.5, true)); gridLineCols_->set(out + 2, col);
-                gridLineVerts_->set(out + 3, localPt(off, t1, 0.5, true)); gridLineCols_->set(out + 3, col);
+                gridLineVerts_->set(out + 0, prevH); gridLineCols_->set(out + 0, col);
+                gridLineVerts_->set(out + 1, curH);  gridLineCols_->set(out + 1, col);
+                gridLineVerts_->set(out + 2, prevV); gridLineCols_->set(out + 2, col);
+                gridLineVerts_->set(out + 3, curV);  gridLineCols_->set(out + 3, col);
                 out += 4;
             }
+            prevH = curH;
+            prevV = curV;
         }
     }
 
@@ -896,14 +911,20 @@ void TacviewRibbon::rebuildGrid(const vsg::dvec3& eyeEcef,
     const vsg::vec4 ringCol(0.36f, 0.86f, 0.96f, 0.50f);
     for (int ri = 0; ri < kGridRings; ++ri) {
         const double rad = spacingM * kRingMult[ri];
+        const vsg::vec3 firstPt = localPt(rad, 0.0, 1.0, true);
+        vsg::vec3 prevPt = firstPt;
         for (int seg = 0; seg < kRingSegments && out + 2 <= kMaxGridLineVerts; ++seg) {
-            const double a0 = kTwoPi * static_cast<double>(seg) / static_cast<double>(kRingSegments);
-            const double a1 = kTwoPi * static_cast<double>(seg + 1) / static_cast<double>(kRingSegments);
-            gridLineVerts_->set(out + 0, localPt(rad * std::cos(a0), rad * std::sin(a0), 1.0, true));
+            const vsg::vec3 curPt = (seg + 1 == kRingSegments)
+                ? firstPt
+                : localPt(rad * std::cos(kTwoPi * static_cast<double>(seg + 1) / static_cast<double>(kRingSegments)),
+                          rad * std::sin(kTwoPi * static_cast<double>(seg + 1) / static_cast<double>(kRingSegments)),
+                          1.0, true);
+            gridLineVerts_->set(out + 0, prevPt);
             gridLineCols_->set(out + 0, ringCol);
-            gridLineVerts_->set(out + 1, localPt(rad * std::cos(a1), rad * std::sin(a1), 1.0, true));
+            gridLineVerts_->set(out + 1, curPt);
             gridLineCols_->set(out + 1, ringCol);
             out += 2;
+            prevPt = curPt;
         }
     }
 

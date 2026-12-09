@@ -102,10 +102,13 @@ public:
     /// Height if the tile is already decoded (never blocks); else nullopt and
     /// the tile is queued for background loading.
     std::optional<double> cachedHeightAboveEllipsoidM(double latitudeRad, double longitudeRad);
-    /// Non-blocking height for visual overlays / cloud shore queries: checks
-    /// the decoded LRU cache first, then already-on-disk/ancestor source tiles
-    /// without triggering synchronous or background HTTP downloads.
+    /// Non-blocking, strictly RAM-only height for visual overlays / cloud shore queries:
+    /// checks the decoded LRU cache and already-resident in-memory source/ancestor shards
+    /// without ever performing disk I/O, PNG decoding, or HTTP downloads on the caller thread.
     std::optional<double> cachedOrAncestorHeightAboveEllipsoidM(double latitudeRad, double longitudeRad) const;
+    /// Queue a 3x3 patch of coarse ancestor tiles (e.g. zoom 8) to be warmed from local
+    /// disk into in-memory source shards on the background loader thread (zero HTTP).
+    void warmCoarseAround(double latitudeRad, double longitudeRad, unsigned coarseZoom = 8);
 
     /// Load every tile within `radiusM` of a position (blocking, parallel).
     void prefetch(double latitudeRad, double longitudeRad, double radiusM, unsigned threads = 8);
@@ -223,6 +226,8 @@ private:
     /// only when a missing ancestor tree was freshly discovered (not already cached in missingTree).
     bool resolveSource(unsigned x, unsigned y, CompactTilePtr& outTile, unsigned& outSd, unsigned& outSx, unsigned& outSy,
                        bool* outWasNewMiss = nullptr) const;
+    /// Strictly in-memory source/ancestor lookup (never touches disk or network).
+    bool resolveSourceMemoryOnly(unsigned x, unsigned y, CompactTilePtr& outTile, unsigned& outSd, unsigned& outSx, unsigned& outSy) const;
 
     Tile tile(unsigned x, unsigned y) const;
     Tile load(unsigned x, unsigned y) const;
@@ -254,8 +259,13 @@ private:
 
     mutable std::mutex queueMutex_;
     mutable std::condition_variable queueCv_;
+    struct CoarseKey {
+        unsigned z, x, y;
+    };
     mutable std::deque<Key> queue_;
     mutable std::unordered_set<std::uint64_t> queued_;
+    mutable std::deque<CoarseKey> coarseQueue_;
+    mutable std::unordered_set<std::uint64_t> coarseSeen_;
     mutable std::vector<std::thread> loaders_;
     std::atomic<bool> stopLoaders_{false};
 

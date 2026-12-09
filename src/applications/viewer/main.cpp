@@ -2503,6 +2503,7 @@ int main(int argc, char** argv) {
     camera->setZoomToCursor(opt.zoomToCursor);
 
     std::shared_ptr<io::TerrainTiles> cameraGround;
+    std::shared_ptr<io::TerrainTiles> shoreGround;
     if (terrain) {
         io::TerrainTiles::Options to;
         to.urlTemplate = opt.earth.elevationUrl;
@@ -2535,7 +2536,7 @@ int main(int argc, char** argv) {
         io::TerrainTiles::Options so = to;
         so.meshDimension = 0;
         so.cacheTiles = 64;
-        auto shoreGround = std::make_shared<io::TerrainTiles>(so);
+        shoreGround = std::make_shared<io::TerrainTiles>(so);
         clouds.setShoreQuery([shoreGround](double lat, double lon) {
             return shoreGround->cachedOrAncestorHeightAboveEllipsoidM(lat, lon);
         });
@@ -5074,6 +5075,13 @@ int main(int argc, char** argv) {
         if (terrain && frame.rawBatch && ++tileTick % 60 == 0) {
             for (const auto& st : frame.rawBatch->states) {
                 if (app::isValidEcefPosition(st.positionEcef)) terrain->requestAround(st.latitudeRad, st.longitudeRad);
+            }
+            if (cameraGround || shoreGround) {
+                const vsg::dvec3 focusLla = ellipsoid->convertECEFToLatLongAltitude(viewer.lookAt()->center);
+                const double fLat = vsg::radians(focusLla.x);
+                const double fLon = vsg::radians(focusLla.y);
+                if (cameraGround) cameraGround->warmCoarseAround(fLat, fLon, 8u);
+                if (shoreGround) shoreGround->warmCoarseAround(fLat, fLon, 8u);
             }
         }
         gui->setBatch(frame.rawBatch);

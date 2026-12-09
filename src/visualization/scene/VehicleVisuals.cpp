@@ -1455,6 +1455,8 @@ VehicleVisuals::VehicleVisuals(std::size_t count, const Settings& settings, vsg:
     refuelBoomActive_.assign(count, 0u);
     slotForce_.assign(count, TacviewForce::Neutral);
     slotVisualScale_.assign(count, 1.0);
+    slotTacviewState_.resize(count);
+    slotTacviewUbo_.resize(count);
     for (std::size_t i = 0; i < count; ++i) {
         auto transform = vsg::MatrixTransform::create();
         // Shared subgraph under N transforms: one copy of the geometry on the GPU.
@@ -2337,6 +2339,8 @@ const VehicleVisuals::Model& VehicleVisuals::modelFor(const std::string& key) {
             if (compiler_ && !compiler_(m.normal)) LOG_WARN("world") << "could not compile vehicle model " << key;
             m.tacviewGeometry = stripTacviewGeometry(m.normal);
             m.tacviewRig = Rig::find(m.tacviewGeometry);
+            if (m.tacviewGeometry && compiler_ && !compiler_(m.tacviewGeometry))
+                LOG_WARN("world") << "could not compile Tacview geometry of " << key;
             if (segRoot_) {
                 m.geometry = stripState(m.normal);
                 m.geometryRig = Rig::find(m.geometry);
@@ -2829,7 +2833,10 @@ void VehicleVisuals::assign(std::size_t index, const Model& m) {
             // compiler it is compiled with the scene it is part of)
             const std::size_t f = index * Exhaust::kPerSlot + k;
             if (compiler_ && f < flameCompiled_.size() && !flameCompiled_[f]) {
-                if (!compiler_(flame)) LOG_WARN("world") << "could not compile an engine's exhaust";
+                auto flameGrp = flame.cast<vsg::Group>();
+                if (!flameGrp || !flameGrp->children.empty()) {
+                    if (!compiler_(flame)) LOG_WARN("world") << "could not compile an engine's exhaust";
+                }
                 flameCompiled_[f] = 1;
             }
             // B-57: legacy 8-engine GLBs (e.g. b52h.glb) repeat fsim:afterburner:0..3 for engines 4..7;
@@ -3595,9 +3602,23 @@ void VehicleVisuals::buildSlotTacviewNode(std::size_t index, const Model& m) {
         }
         const TacviewForce force = index < slotForce_.size() ? slotForce_[index] : TacviewForce::Neutral;
         const bool isSel = (static_cast<int>(index) == selected_);
-        pose.tacviewState = tacviewShaders_->createEntityInstance(slotGeom, pose.tacviewUbo, force, isSel);
-        if (pose.tacviewState && compiler_ && !compiler_(pose.tacviewState)) {
-            LOG_WARN("world") << "could not compile Tacview 3-D entity state for slot " << index;
+        const float scale = static_cast<float>(index < slotVisualScale_.size() ? slotVisualScale_[index] : 1.0);
+        if (index < slotTacviewState_.size() && slotTacviewState_[index] && slotTacviewUbo_[index]) {
+            // Reuse the slot's precompiled StateGroup + UBO descriptor set (compiled once at startup)
+            // so spawning missiles or swapping already-loaded models never triggers runtime viewer.compile().
+            slotTacviewState_[index]->children.assign(1, slotGeom);
+            TacviewEntityShaderLibrary::writeEntityUbo(*slotTacviewUbo_[index], force, isSel, scale);
+            pose.tacviewState = slotTacviewState_[index];
+            pose.tacviewUbo = slotTacviewUbo_[index];
+        } else {
+            pose.tacviewState = tacviewShaders_->createEntityInstance(slotGeom, pose.tacviewUbo, force, isSel);
+            if (index < slotTacviewState_.size()) {
+                slotTacviewState_[index] = pose.tacviewState;
+                slotTacviewUbo_[index] = pose.tacviewUbo;
+            }
+            if (pose.tacviewState && compiler_ && !compiler_(pose.tacviewState)) {
+                LOG_WARN("world") << "could not compile Tacview 3-D entity state for slot " << index;
+            }
         }
     }
     children[2].node = pose.tacviewState ? vsg::ref_ptr<vsg::Node>(pose.tacviewState) : children[0].node;

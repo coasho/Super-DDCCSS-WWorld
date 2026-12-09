@@ -408,6 +408,33 @@ bool TerrainTiles::resolveSource(unsigned x, unsigned y, CompactTilePtr& outTile
     return false;
 }
 
+bool TerrainTiles::resolveSourceMemoryOnly(unsigned x, unsigned y, CompactTilePtr& outTile, unsigned& outSd, unsigned& outSx, unsigned& outSy) const {
+    const unsigned z = options_.zoom;
+    for (unsigned d = 0; d <= z; ++d) {
+        const unsigned az = z - d, ax = x >> d, ay = y >> d;
+        const std::uint64_t key = (static_cast<std::uint64_t>(az) << 48) | (static_cast<std::uint64_t>(ax) << 24) | ay;
+        const std::size_t shardIdx = static_cast<std::size_t>((key ^ (key >> 11) ^ (key >> 24) ^ (key >> 48)) & (Sources::kShards - 1));
+        SourceShard& s = sources_->shards[shardIdx];
+        SharedReadGuard lock(s.mutex);
+        if (auto cit = s.constant.find(key); cit != s.constant.end()) {
+            outTile = constantCompactTile(cit->second.size, cit->second.heightM);
+            outSd = d;
+            outSx = ax;
+            outSy = ay;
+            return true;
+        }
+        if (auto it = s.decoded.find(key); it != s.decoded.end() && it->second && it->second->valid()) {
+            outTile = it->second;
+            outSd = d;
+            outSx = ax;
+            outSy = ay;
+            return true;
+        }
+    }
+    outTile = nullptr;
+    return false;
+}
+
 TerrainTiles::Tile TerrainTiles::fromAncestor(unsigned x, unsigned y) const {
     for (unsigned d = 1; d <= options_.zoom; ++d) {
         const unsigned az = options_.zoom - d, ax = x >> d, ay = y >> d;
@@ -1024,7 +1051,7 @@ std::optional<double> TerrainTiles::cachedOrAncestorHeightAboveEllipsoidM(double
     if (fetch_) return std::nullopt;
     CompactTilePtr resolved;
     unsigned sd = 0, sx = 0, sy = 0;
-    if (!resolveSource(x, y, resolved, sd, sx, sy, nullptr) || !resolved || !resolved->valid()) {
+    if (!resolveSourceMemoryOnly(x, y, resolved, sd, sx, sy) || !resolved || !resolved->valid()) {
         return std::nullopt;
     }
     if (resolved->kind == CompactTile::Kind::Constant) return finish(static_cast<double>(resolved->baseM));
@@ -1089,6 +1116,36 @@ void TerrainTiles::requestAround(double latitudeRad, double longitudeRad) {
     }
 }
 
+void TerrainTiles::warmCoarseAround(double latitudeRad, double longitudeRad, unsigned coarseZoom) {
+    if (fetch_ || stopLoaders_.load()) return;
+    const unsigned cz = std::min(coarseZoom, options_.zoom);
+    double tx, ty;
+    mercatorTile(latitudeRad, longitudeRad, cz, tx, ty);
+    const int n = static_cast<int>(1u << cz);
+    const int cx = static_cast<int>(tx), cy = static_cast<int>(ty);
+    bool any = false;
+    {
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        if (coarseSeen_.size() > 4096u) coarseSeen_.clear();
+        for (int dy = -1; dy <= 1 && coarseQueue_.size() < 32u; ++dy) {
+            for (int dx = -1; dx <= 1 && coarseQueue_.size() < 32u; ++dx) {
+                const int y = cy + dy;
+                if (y < 0 || y >= n) continue;
+                const unsigned ux = static_cast<unsigned>(((cx + dx) % n + n) % n);
+                const unsigned uy = static_cast<unsigned>(y);
+                const std::uint64_t id = (static_cast<std::uint64_t>(cz) << 48) | (static_cast<std::uint64_t>(ux) << 24) | uy;
+                if (!coarseSeen_.insert(id).second) continue;
+                coarseQueue_.push_back(CoarseKey{cz, ux, uy});
+                any = true;
+            }
+        }
+    }
+    if (any) {
+        ensureLoaders();
+        queueCv_.notify_one();
+    }
+}
+
 void TerrainTiles::ensureLoaders() const {
     std::lock_guard<std::mutex> lock(queueMutex_);
     if (!loaders_.empty()) return;
@@ -1097,13 +1154,26 @@ void TerrainTiles::ensureLoaders() const {
 
 void TerrainTiles::loaderLoop() const {
     for (;;) {
-        Key k;
+        Key k{};
+        CoarseKey ck{};
+        bool isCoarse = false;
         {
             std::unique_lock<std::mutex> lock(queueMutex_);
-            queueCv_.wait(lock, [&] { return stopLoaders_.load() || !queue_.empty(); });
+            queueCv_.wait(lock, [&] { return stopLoaders_.load() || !queue_.empty() || !coarseQueue_.empty(); });
             if (stopLoaders_.load()) return;
-            k = queue_.front();
-            queue_.pop_front();
+            if (!coarseQueue_.empty()) {
+                ck = coarseQueue_.front();
+                coarseQueue_.pop_front();
+                isCoarse = true;
+            } else {
+                k = queue_.front();
+                queue_.pop_front();
+            }
+        }
+        if (isCoarse) {
+            // Strictly local disk decode into in-memory source shards (never fetches over network).
+            (void)source(ck.z, ck.x, ck.y);
+            continue;
         }
         tile(k.x, k.y);
         std::lock_guard<std::mutex> lock(queueMutex_);
