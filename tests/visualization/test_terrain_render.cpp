@@ -926,7 +926,8 @@ TEST_CASE("switching from Orbit, Chase, or Overview to Free preserves airborne a
         REQUIRE_THAT(altAfterDrag, Catch::Matchers::WithinAbs(4800.0, 25.0));
     }
 
-    // 2. Overview -> Free: preserves the 10x overview viewing altitude & distance rather than suddenly zooming in 10x
+    // 2. Switching between Orbit / Overview / Free / Chase never alters the current camera distance,
+    //    and Overview -> Free preserves top-down north-up orientation (azimuth ±180 deg, not upside-down 0 deg).
     {
         Rig rig;
         const auto jetPos = rig.ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(37.65, -122.42, 4800.0));
@@ -934,17 +935,35 @@ TEST_CASE("switching from Orbit, Chase, or Overview to Free preserves airborne a
         st.positionEcef[0] = jetPos.x; st.positionEcef[1] = jetPos.y; st.positionEcef[2] = jetPos.z;
         st.rotationBodyToEcef[0] = 1.0; st.rotationBodyToEcef[4] = 1.0; st.rotationBodyToEcef[8] = 1.0;
 
+        rig.camera->setMode(Mode::Orbit);
+        rig.camera->setChaseOffset(2000.0, 22.0, 135.0);
+        for (int k = 0; k < 30; ++k) rig.camera->update(&st, 1.0 / 60.0);
+        const double orbitDist = vsg::length(rig.lookAt->eye - rig.lookAt->center);
+        REQUIRE_THAT(orbitDist, Catch::Matchers::WithinAbs(2000.0, 10.0));
+
         rig.camera->setMode(Mode::Overview);
-        rig.camera->setChaseOffset(2000.0, 14.0, 180.0);
-        for (int k = 0; k < 60; ++k) rig.camera->update(&st, 1.0 / 60.0);
+        for (int k = 0; k < 30; ++k) rig.camera->update(&st, 1.0 / 60.0);
         const double overviewEyeDist = vsg::length(rig.lookAt->eye - rig.lookAt->center);
+        REQUIRE_THAT(overviewEyeDist, Catch::Matchers::WithinAbs(2000.0, 15.0));
 
         rig.camera->setMode(Mode::Free);
         for (int k = 0; k < 10; ++k) rig.camera->update(&st, 1.0 / 60.0);
         const double freeEyeDist = vsg::length(rig.lookAt->eye - rig.lookAt->center);
         INFO("Overview->Free eye distance: " << overviewEyeDist << " m -> " << freeEyeDist << " m");
-        REQUIRE(freeEyeDist > overviewEyeDist * 0.85);
-        REQUIRE(freeEyeDist < overviewEyeDist * 1.15);
+        REQUIRE_THAT(freeEyeDist, Catch::Matchers::WithinAbs(2000.0, 15.0));
+        // North-up top-down check: azimuth is +-180 deg (south of target looking north-up), not 0 deg (upside-down).
+        REQUIRE_THAT(std::abs(rig.camera->azimuthDeg()), Catch::Matchers::WithinAbs(180.0, 2.0));
+
+        // Free -> Chase -> Orbit also strictly preserves the current distance.
+        rig.camera->setMode(Mode::Chase);
+        for (int k = 0; k < 30; ++k) rig.camera->update(&st, 1.0 / 60.0);
+        const double chaseEyeDist = vsg::length(rig.lookAt->eye - rig.lookAt->center);
+        REQUIRE_THAT(chaseEyeDist, Catch::Matchers::WithinAbs(2000.0, 15.0));
+
+        rig.camera->setMode(Mode::Orbit);
+        for (int k = 0; k < 10; ++k) rig.camera->update(&st, 1.0 / 60.0);
+        const double backOrbitDist = vsg::length(rig.lookAt->eye - rig.lookAt->center);
+        REQUIRE_THAT(backOrbitDist, Catch::Matchers::WithinAbs(2000.0, 15.0));
     }
 
     // 3. Airborne zoom-to-cursor in Free mode stays at the held entity altitude instead of plunging to sea level

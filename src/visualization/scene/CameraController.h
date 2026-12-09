@@ -255,6 +255,7 @@ private:
     double smoothedHeading_ = 0.0;
     double detachedHeading_ = 0.0;
     bool haveHeading_ = false;
+    bool adoptHeadingOnAttach_ = false;
     bool foldedHeadingOnDetach_ = false;
     // 3-D nose sightline basis (forward, right, dorsal up) when alignWithNose_ is enabled.
     bool alignWithNose_ = false;

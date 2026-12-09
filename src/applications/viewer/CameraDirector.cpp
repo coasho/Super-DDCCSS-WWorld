@@ -199,13 +199,7 @@ CameraFramePlan CameraDirector::evaluateFrame(const CameraFrameContext& ctx) {
                         plan.acknowledgeFocusSeq = req.sequence;
                         if (decision == world::WeaponFocusDecision::Switch) {
                             ctx.controls.selectedVehicle.store(requestedSlot, std::memory_order_relaxed);
-                            if (!reqIsWeapon && ctx.controls.cameraMode.load(std::memory_order_relaxed) == 3) {
-                                ctx.controls.cameraMode.store(0, std::memory_order_relaxed);
-                            }
-                            // Non-weapon focus from regional globe view pulls in; aircraft -> missile preserves framing.
-                            closeInPending_ = !reqIsWeapon &&
-                                              std::max(ctx.cameraDistanceM, ctx.cameraTargetDistanceM) >
-                                                  20.0 * config_.defaultChaseDistanceM;
+                            // Preserve the user's current camera mode and distance across target switches.
                         }
                         // Mark seen so Path B never double-evaluates the exact same weapon spawn.
                         if (static_cast<std::size_t>(requestedSlot) < autoFollowSeenVehicleId_.size()) {
@@ -345,13 +339,11 @@ CameraFramePlan CameraDirector::evaluateFrame(const CameraFrameContext& ctx) {
         plan.holdAtFocus = true;
         plan.jumpFreeFocus = true;
         plan.holdAtEcef = dstPos;
-        const double radM = (selected >= 0 && ctx.targetReachM) ? ctx.targetReachM(static_cast<std::size_t>(selected)) : 0.0;
-        const bool isWpn = (selected >= 0 && ctx.isRocketVisual) ? ctx.isRocketVisual(static_cast<std::size_t>(selected)) : false;
-        plan.jumpMaxDistanceM = isWpn ? 55.0 : std::clamp(radM > 1.0 ? radM * 5.5 : 120.0, 75.0, 260.0);
+        plan.jumpMaxDistanceM = 0.0; // Strictly preserve user's Free-camera distance & viewing direction
         if (vsg::length(dstPos - ctx.cameraCenterEcef) < 60000.0) {
             plan.beginVehicleTransition = true;
             plan.transitionDurationS = 0.45;
-            plan.transitionCarryVelEcef = lastLiveVelEcef_;
+            plan.transitionCarryVelEcef = vsg::dvec3(0.0, 0.0, 0.0);
         }
     }
     if (ctx.controls.focusJumpPointRequested.exchange(false, std::memory_order_relaxed) &&
@@ -364,7 +356,7 @@ CameraFramePlan CameraDirector::evaluateFrame(const CameraFrameContext& ctx) {
             plan.holdAtFocus = true;
             plan.jumpFreeFocus = true;
             plan.holdAtEcef = dstPt;
-            plan.jumpMaxDistanceM = 350.0;
+            plan.jumpMaxDistanceM = 0.0; // Strictly preserve user's Free-camera distance & viewing direction
             if (vsg::length(dstPt - ctx.cameraCenterEcef) < 60000.0) {
                 plan.beginVehicleTransition = true;
                 plan.transitionDurationS = 0.45;

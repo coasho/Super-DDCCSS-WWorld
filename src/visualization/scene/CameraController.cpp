@@ -101,11 +101,20 @@ void CameraController::beginVehicleTransition(double durationS, const vsg::dvec3
 void CameraController::setMode(Mode mode) {
     if (mode == mode_) return;
     const Mode prev = mode_;
-    // Keep the view where it is when switching between chase and orbit: the
-    // azimuth reference changes (heading vs north), so convert.
+    // Keep the view direction & exact distance where they are when switching modes.
     if (!alignWithNose_) {
-        if (prev == Mode::Chase && mode != Mode::Chase && haveHeading_) azimuth_ = wrapAngle(azimuth_ + smoothedHeading_);
-        if (prev != Mode::Chase && mode == Mode::Chase && haveHeading_) azimuth_ = wrapAngle(azimuth_ - smoothedHeading_);
+        if (prev == Mode::Chase && mode != Mode::Chase && haveHeading_) {
+            azimuth_ = wrapAngle(azimuth_ + smoothedHeading_);
+        }
+        if (prev != Mode::Chase && mode == Mode::Chase) {
+            if (prev == Mode::Free || !haveHeading_) {
+                // Adopt the newly followed vehicle's actual heading on attach so Free -> Chase never snaps direction.
+                adoptHeadingOnAttach_ = true;
+                haveHeading_ = false;
+            } else {
+                azimuth_ = wrapAngle(azimuth_ - smoothedHeading_);
+            }
+        }
     }
     if (mode == Mode::Free) {
         if (alignWithNose_ && (prev == Mode::Chase || prev == Mode::Orbit) && hasTarget_ && lookAt_ &&
@@ -118,10 +127,10 @@ void CameraController::setMode(Mode mode) {
             if (vsg::length(flat) > 1e-6) azimuth_ = wrapAngle(std::atan2(vsg::dot(flat, east), vsg::dot(flat, north)));
         }
         if (prev == Mode::Overview && hasTarget_) {
-            // Preserve the Overview camera's visual altitude instead of snapping 10x closer on detach.
-            distance_ = targetDistance_ = std::clamp(std::max(200.0, distance_ * 10.0), kMinDistance, kMaxDistance);
-            elevation_ = std::clamp(85.0 * kDeg, kMinElevation, kMaxElevation);
-            azimuth_ = 0.0;
+            // Match Overview's exact top-down north-up orientation (az = pi -> eye slightly south looking north-up)
+            // without ever altering the user's current camera distance.
+            elevation_ = kMaxElevation;
+            azimuth_ = kPi;
         }
         if (hasTarget_ && vsg::length(lastTargetPos_) > 1.0) {
             // Detach right at the followed vehicle's 3-D altitude (never drop 4-10 km onto the ground!).
@@ -129,23 +138,17 @@ void CameraController::setMode(Mode mode) {
             heldAltitude_ = true;
         } else if (lookAt_ && vsg::length(lookAt_->center) > 1.0) {
             focus_ = lookAt_->center;
-            const double curDist = vsg::length(lookAt_->eye - lookAt_->center);
-            if (std::isfinite(curDist) && curDist > 1.0) {
-                distance_ = targetDistance_ = std::clamp(curDist, kMinDistance, kMaxDistance);
-            }
             heldAltitude_ = true;
-        }
-        if (lookAt_ && vsg::length(lookAt_->eye - focus_) > 1.0 && prev != Mode::Overview) {
-            const double curDist = vsg::length(lookAt_->eye - focus_);
-            if (std::isfinite(curDist)) {
-                distance_ = targetDistance_ = std::clamp(curDist, kMinDistance, kMaxDistance);
-            }
         }
         transActive_ = false;
         savedBodyViewValid_ = false;
         resetWhileDetached_ = false;
+        adoptHeadingOnAttach_ = false;
+        haveHeading_ = false;
         zoomShare_ = 0.0;
         panRight_ = panUp_ = 0.0;
+    } else if (mode != Mode::Chase) {
+        adoptHeadingOnAttach_ = false;
     }
     mode_ = mode;
 }
@@ -153,6 +156,7 @@ void CameraController::setMode(Mode mode) {
 void CameraController::setFreeView(double latitudeDeg, double longitudeDeg, double altitudeM, double distanceM, double azimuthDeg, double elevationDeg) {
     mode_ = Mode::Free;
     transActive_ = false;
+    adoptHeadingOnAttach_ = false;
     foldedHeadingOnDetach_ = false;
     savedBodyViewValid_ = false;
     resetWhileDetached_ = false;
@@ -177,6 +181,7 @@ void CameraController::frameWholeEarth(double centerLatDeg, double centerLonDeg,
     mode_ = Mode::Free;
     hasTarget_ = false;
     transActive_ = false;
+    adoptHeadingOnAttach_ = false;
     foldedHeadingOnDetach_ = false;
     savedBodyViewValid_ = false;
     resetWhileDetached_ = false;
@@ -234,7 +239,9 @@ void CameraController::holdAtExplosion(const vsg::dvec3& ecef, double minDistanc
     }
 }
 
-void CameraController::jumpFreeFocusTo(const vsg::dvec3& ecef, double maxFramingDistanceM) noexcept {
+void CameraController::jumpFreeFocusTo(const vsg::dvec3& ecef, double /*maxFramingDistanceM*/) noexcept {
+    // Move detached Free focus to the requested 3-D point without ever modifying
+    // the user's current camera distance or viewing direction (azimuth / elevation).
     focus_ = ecef;
     lastTargetPos_ = ecef;
     heldAltitude_ = true;
@@ -242,15 +249,6 @@ void CameraController::jumpFreeFocusTo(const vsg::dvec3& ecef, double maxFraming
     zoomShare_ = 0.0;
     panRight_ = 0.0;
     panUp_ = 0.0;
-    if (distance_ > 2.0e5 || elevation_ > 1.25) {
-        elevation_ = std::clamp(0.32, kMinElevation, kMaxElevation);
-    }
-    if (maxFramingDistanceM > 0.0) {
-        const double clampedMax = std::clamp(maxFramingDistanceM, minDistance(), kMaxDistance);
-        if (targetDistance_ > clampedMax || distance_ > clampedMax) {
-            distance_ = targetDistance_ = clampedMax;
-        }
-    }
 }
 
 void CameraController::turn(double radians) noexcept {
@@ -285,6 +283,7 @@ void CameraController::resetView() noexcept {
     distance_ = targetDistance_ = defaultDistance_;
     hasPreHoldDistance_ = false;
     transActive_ = false;
+    adoptHeadingOnAttach_ = false;
     foldedHeadingOnDetach_ = false;
     savedBodyViewValid_ = false;
     resetWhileDetached_ = detached();
@@ -335,6 +334,7 @@ void CameraController::restoreViewSnapshot(const ViewSnapshot& snap) noexcept {
     haveHeading_ = snap.haveHeading;
     haveAttitude_ = false;
     transActive_ = false;
+    adoptHeadingOnAttach_ = false;
     hasPreHoldDistance_ = false;
     foldedHeadingOnDetach_ = false;
     savedBodyViewValid_ = false;
@@ -431,6 +431,7 @@ void CameraController::rotate(double dxNdc, double dyNdc) {
     // terrain has raised the view above what was last asked for.
     savedBodyViewValid_ = false;
     resetWhileDetached_ = false;
+    transActive_ = false;
     azimuth_ = wrapAngle(azimuth_ + dxNdc * kRotateRadPerNdc);
     elevation_ = std::clamp(shownElevation_ - dyNdc * kRotateRadPerNdc, kMinElevation, kMaxElevation);
 }
@@ -510,6 +511,7 @@ std::optional<vsg::dvec3> CameraController::horizontalPlanePoint(
 }
 
 void CameraController::moveFocus(int x0Px, int y0Px, int x1Px, int y1Px, double dxNdc, double dyNdc) {
+    transActive_ = false;
     vsg::dvec3 east, north, up;
     localFrame(focus_, east, north, up);
     vsg::dvec3 step(0.0, 0.0, 0.0);
@@ -898,6 +900,12 @@ void CameraController::update(const sim::VehicleState* target, double dtSeconds)
         if (!haveHeading_) {
             smoothedHeading_ = heading;
             haveHeading_ = true;
+            if (adoptHeadingOnAttach_) {
+                if (mode_ == Mode::Chase && !alignWithNose_) {
+                    azimuth_ = wrapAngle(azimuth_ - smoothedHeading_);
+                }
+                adoptHeadingOnAttach_ = false;
+            }
         } else {
             const double a = 1.0 - std::exp(-dtSeconds / 0.35);
             smoothedHeading_ = wrapAngle(smoothedHeading_ + wrapAngle(heading - smoothedHeading_) * a);
@@ -906,7 +914,7 @@ void CameraController::update(const sim::VehicleState* target, double dtSeconds)
 
     if (mode_ == Mode::Overview && followVehicle) {
         transActive_ = false;
-        const double height = std::max(200.0, distance_ * 10.0);
+        const double height = std::max(minDistance(), distance_);
         lookAt_->eye = pos + up * height;
         lookAt_->center = pos;
         lookAt_->up = north;

@@ -1476,22 +1476,26 @@ TEST_CASE("CameraDirector and CameraController jump Free camera focus cleanly on
         [](std::size_t) { return false; },
         [](std::size_t) { return 14.0; }, {}, ellipsoid.get(), nullptr, nullptr};
 
-    // 1. Entity jump in Free camera mode: keeps Free mode, jumps focus to p1, pulls distant zoom in, eases elevation
+    // 1. Entity jump in Free camera mode: keeps Free mode, jumps focus to p1, and strictly preserves
+    //    both the user's viewing distance and viewing direction (azimuth & elevation).
     const auto plan = director.evaluateFrame(ctx);
     CHECK(plan.jumpFreeFocus);
     CHECK(plan.holdAtFocus);
     CHECK(plan.beginVehicleTransition);
     CHECK(vsg::length(plan.holdAtEcef - p1) < 1e-3);
-    CHECK(plan.jumpMaxDistanceM <= 260.0);
+    CHECK(plan.jumpMaxDistanceM == Catch::Approx(0.0));
     CHECK_FALSE(controls.focusJumpRequested.load());
 
     CameraDirector::applyPlan(plan, *ctrl, 0.5);
     CHECK(ctrl->mode() == world::CameraController::Mode::Free);
     CHECK(vsg::length(ctrl->focus() - p1) < 1e-3);
-    CHECK(ctrl->distance() <= 260.0);
-    CHECK(ctrl->elevationDeg() < 30.0);
+    CHECK(ctrl->distance() == Catch::Approx(35000.0).margin(1.0));
+    CHECK(ctrl->targetDistance() == Catch::Approx(35000.0).margin(1.0));
+    CHECK(ctrl->elevationDeg() == Catch::Approx(82.0).margin(0.5));
+    CHECK(std::abs(ctrl->azimuthDeg()) == Catch::Approx(180.0).margin(0.5));
 
-    // 2. Arbitrary 3-D sensor track jump in Free mode: moves focus without mutating selectedVehicle
+    // 2. Arbitrary 3-D sensor track jump in Free mode: moves focus without mutating selectedVehicle,
+    //    distance, or camera direction.
     const vsg::dvec3 pTrack = ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(37.70, -122.75, 10200.0));
     controls.focusJumpPointEcefX.store(pTrack.x, std::memory_order_relaxed);
     controls.focusJumpPointEcefY.store(pTrack.y, std::memory_order_relaxed);
@@ -1500,13 +1504,27 @@ TEST_CASE("CameraDirector and CameraController jump Free camera focus cleanly on
 
     const auto ptPlan = director.evaluateFrame(ctx);
     CHECK(ptPlan.jumpFreeFocus);
+    CHECK(ptPlan.jumpMaxDistanceM == Catch::Approx(0.0));
     CHECK(vsg::length(ptPlan.holdAtEcef - pTrack) < 1e-3);
     CHECK(controls.selectedVehicle.load() == 1);
     CameraDirector::applyPlan(ptPlan, *ctrl, 0.5);
     CHECK(ctrl->mode() == world::CameraController::Mode::Free);
     CHECK(vsg::length(ctrl->focus() - pTrack) < 1e-3);
+    CHECK(ctrl->distance() == Catch::Approx(35000.0).margin(1.0));
+    CHECK(ctrl->elevationDeg() == Catch::Approx(82.0).margin(0.5));
+    CHECK(std::abs(ctrl->azimuthDeg()) == Catch::Approx(180.0).margin(0.5));
 
-    // 3. When a carrier is selected, CameraDirector leaves focusJumpRequested untouched for main.cpp carrier handling
+    // 3. Publisher focusViewer (non-weapon) while in Free mode must never hijack camera mode,
+    //    selectedVehicle, distance, or camera direction.
+    frame.pendingFocus = app::FocusRequest{99u, 1u};
+    const auto focusPlan = director.evaluateFrame(ctx);
+    CHECK(focusPlan.acknowledgeFocusSeq == 99u);
+    CHECK(controls.cameraMode.load() == static_cast<int>(world::CameraController::Mode::Free));
+    CHECK(controls.selectedVehicle.load() == 1);
+    CHECK_FALSE(focusPlan.resetView);
+    frame.pendingFocus.reset();
+
+    // 4. When a carrier is selected, CameraDirector leaves focusJumpRequested untouched for main.cpp carrier handling
     controls.selectedCarrierId.store(78u, std::memory_order_relaxed);
     controls.focusJumpRequested.store(true, std::memory_order_relaxed);
     const auto carPlan = director.evaluateFrame(ctx);

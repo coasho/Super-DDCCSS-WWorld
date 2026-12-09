@@ -155,6 +155,48 @@ class Carriage(unittest.TestCase):
         z_max = max(float(v[:, 2].max()) for v, _ in pieces[5])
         self.assertLess(z_max, z_roof - 0.10, f"Belly station 5 pierced toward dorsal roof: z_max={z_max:.3f}")
 
+    def test_conformal_pylon_trims_swept_leading_edge_and_thin_airfoil_roof(self):
+        # Swept thin wing plate covering x in [x_le, x_te] with only 40 mm airfoil thickness (thinner than EMBED=60mm):
+        # forward portion of nominal pylon chord lies ahead of x_le over empty air.
+        a = _design("f16c")
+        st = {s["number"]: s for s in carriage.stations(a)}
+        P = st[8]["at"]
+        top = P[2] + 0.5 * st[8]["diameter"]
+        x_le, x_te = P[0] - 0.45, P[0] + 0.70
+        y0, y1 = P[1] - 0.5, P[1] + 0.5
+        z_bot, z_roof = top + 0.50, top + 0.54  # 40 mm thin wing
+        p = np.array([
+            [x_le, y0, z_bot], [x_te, y0, z_bot], [x_te, y1, z_bot], [x_le, y1, z_bot],
+            [x_le, y0, z_roof], [x_te, y0, z_roof], [x_te, y1, z_roof], [x_le, y1, z_roof],
+        ], float)
+        t = np.array([[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7]])
+        pieces = dict(carriage.parts(a, p, t))
+        self.assertIn(8, pieces)
+        self.assertEqual(len(pieces[8]), 2)
+        pylon_v = pieces[8][1][0]
+        top_v = pylon_v[pylon_v[:, 2] > pylon_v[:, 2].min() + 0.05]
+        # Top root must not overhang the swept leading edge or trailing edge.
+        self.assertGreaterEqual(float(top_v[:, 0].min()), x_le - 1e-6)
+        self.assertLessEqual(float(top_v[:, 0].max()), x_te + 1e-6)
+        # Top root must embed into underside without piercing the 40 mm upper skin.
+        self.assertGreaterEqual(float(top_v[:, 2].min()), z_bot)
+        self.assertLess(float(top_v[:, 2].max()), z_roof - 0.005)
+
+    def test_missile_ejector_rack_clears_cruciform_fins(self):
+        # Missile-sized fuselage ejector stations (e.g. F/A-18C station 4, AIM-120C d=0.178 m) must use a
+        # slimmed rack narrower than the missile diameter so 45-deg cruciform fins never intersect the rack.
+        a = _design("fa18c")
+        st = {s["number"]: s for s in carriage.stations(a)}
+        s4 = st[4]
+        self.assertEqual(s4["kind"], "ejector")
+        self.assertLess(s4["diameter"], 0.24)
+        top = s4["at"][2] + 0.5 * s4["diameter"]
+        p, t = _plate(top + 0.45)
+        pieces = dict(carriage.parts(a, p, t))
+        rack_v = pieces[4][0][0]
+        rack_w = float(rack_v[:, 1].max() - rack_v[:, 1].min())
+        self.assertLess(rack_w, 0.75 * s4["diameter"])
+
 
 class Bays(unittest.TestCase):
     def test_bays_from_the_stations(self):

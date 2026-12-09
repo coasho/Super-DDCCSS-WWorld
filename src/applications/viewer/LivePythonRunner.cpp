@@ -40,6 +40,35 @@ constexpr std::size_t kMaxConsoleBytes = 24u * 1024u;
 
 #ifdef _WIN32
 
+void disableWindowsPowerThrottling(HANDLE processHandle) noexcept {
+    // Explicitly opt the real-time physics worker out of Windows 11 EcoQoS (Efficiency Mode)
+    // and timer-resolution throttling so hybrid P-core/E-core CPUs never starve CREATE_NO_WINDOW
+    // child processes for 300-2,300 ms while the fullscreen Vulkan viewer has foreground focus.
+    struct PowerThrottlingStateCompat {
+        ULONG Version;
+        ULONG ControlMask;
+        ULONG StateMask;
+    };
+    constexpr DWORD kProcessPowerThrottlingInfo = 4u; // ProcessPowerThrottling
+    constexpr ULONG kVersion1 = 1u;
+    constexpr ULONG kExecutionSpeed = 0x1u;          // PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+    constexpr ULONG kIgnoreTimerResolution = 0x4u;   // PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+    using SetProcessInformationFn = BOOL(WINAPI*)(HANDLE, DWORD, LPVOID, DWORD);
+    if (HMODULE k32 = ::GetModuleHandleW(L"kernel32.dll")) {
+        const FARPROC raw = ::GetProcAddress(k32, "SetProcessInformation");
+        SetProcessInformationFn fn = nullptr;
+        static_assert(sizeof(fn) == sizeof(raw));
+        std::memcpy(&fn, &raw, sizeof(fn));
+        if (fn) {
+            PowerThrottlingStateCompat st{kVersion1, kExecutionSpeed | kIgnoreTimerResolution, 0u};
+            if (!fn(processHandle, kProcessPowerThrottlingInfo, &st, sizeof(st))) {
+                st.ControlMask = kExecutionSpeed;
+                (void)fn(processHandle, kProcessPowerThrottlingInfo, &st, sizeof(st));
+            }
+        }
+    }
+}
+
 std::wstring utf8ToWide(const std::string& s) {
     if (s.empty()) return {};
     const int n = ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
@@ -923,7 +952,7 @@ bool LivePythonRunner::start(const LivePythonLaunchConfig& config, std::string& 
     si.hStdInput = ::GetStdHandle(STD_INPUT_HANDLE);
 
     PROCESS_INFORMATION pi{};
-    const DWORD flags = CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
+    const DWORD flags = CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | ABOVE_NORMAL_PRIORITY_CLASS;
     const BOOL ok = ::CreateProcessW(
         nullptr,
         mutableCmd.data(),
@@ -948,6 +977,7 @@ bool LivePythonRunner::start(const LivePythonLaunchConfig& config, std::string& 
         return false;
     }
 
+    disableWindowsPowerThrottling(pi.hProcess);
     if (job) {
         ::AssignProcessToJobObject(job, pi.hProcess);
     }

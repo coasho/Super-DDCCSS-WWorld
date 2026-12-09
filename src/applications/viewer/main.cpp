@@ -98,6 +98,54 @@
 #    endif
 #    include <windows.h>
 #    include <shellapi.h>
+
+namespace {
+struct ScopedWinRealtimeScheduling {
+    HMODULE winmm = nullptr;
+    using TimePeriodFn = UINT(WINAPI*)(UINT);
+    TimePeriodFn timeEnd = nullptr;
+    bool timerArmed = false;
+
+    ScopedWinRealtimeScheduling() noexcept {
+        // Opt out of Windows 11 EcoQoS / timer-resolution throttling on hybrid CPUs.
+        struct PowerThrottlingStateCompat {
+            ULONG Version;
+            ULONG ControlMask;
+            ULONG StateMask;
+        };
+        using SetProcessInfoFn = BOOL(WINAPI*)(HANDLE, DWORD, LPVOID, DWORD);
+        auto loadProc = [](HMODULE mod, const char* name, auto& outFn) noexcept {
+            const FARPROC raw = ::GetProcAddress(mod, name);
+            static_assert(sizeof(outFn) == sizeof(raw));
+            std::memcpy(&outFn, &raw, sizeof(outFn));
+        };
+        if (HMODULE k32 = ::GetModuleHandleW(L"kernel32.dll")) {
+            SetProcessInfoFn fn = nullptr;
+            loadProc(k32, "SetProcessInformation", fn);
+            if (fn) {
+                PowerThrottlingStateCompat st{1u, 0x1u | 0x4u, 0u};
+                if (!fn(::GetCurrentProcess(), 4u, &st, sizeof(st))) {
+                    st.ControlMask = 0x1u;
+                    (void)fn(::GetCurrentProcess(), 4u, &st, sizeof(st));
+                }
+            }
+        }
+        winmm = ::LoadLibraryW(L"winmm.dll");
+        if (winmm) {
+            TimePeriodFn timeBegin = nullptr;
+            loadProc(winmm, "timeBeginPeriod", timeBegin);
+            loadProc(winmm, "timeEndPeriod", timeEnd);
+            if (timeBegin && timeEnd && timeBegin(1u) == 0u) {
+                timerArmed = true;
+            }
+        }
+    }
+    ~ScopedWinRealtimeScheduling() noexcept {
+        if (timerArmed && timeEnd) (void)timeEnd(1u);
+        if (winmm) ::FreeLibrary(winmm);
+    }
+};
+} // namespace
 #endif
 
 #ifndef FSIM_VERSION_STRING
@@ -1549,6 +1597,9 @@ int main(int argc, char** argv) {
     // Present the aerospace brand splash screen IMMEDIATELY (< 25 ms from launch) in interactive modes
     // while Vulkan, Earth/Ocean maps, shaders, and scenarios initialize on the main thread.
     const auto bootStartTp = std::chrono::steady_clock::now();
+#ifdef _WIN32
+    ScopedWinRealtimeScheduling winRealtimeGuard;
+#endif
     auto bootMs = [&]() {
         return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - bootStartTp).count());
@@ -3381,7 +3432,8 @@ int main(int argc, char** argv) {
                 publishMcpStatusSnapshot();
             }
         }
-        if (!isReplay && liveRunner.isRunning() && (wallSeconds - lastRunnerStatusPollWallS >= 0.25)) {
+        const bool liveMirrorAttached = (!isReplay && session && session->liveMirror() != nullptr && session->liveMirror()->valid());
+        if (!isReplay && liveRunner.isRunning() && !liveMirrorAttached && (wallSeconds - lastRunnerStatusPollWallS >= 0.25)) {
             lastRunnerStatusPollWallS = wallSeconds;
             const std::filesystem::path stPath = liveRunner.statusFilePath();
             std::string stText;
@@ -3859,7 +3911,6 @@ int main(int argc, char** argv) {
                     break;
                 }
                 case ui::WorkbenchAction::Kind::UploadDiagnosticLog: {
-                    syncDiagRuntimeContext(controls->simTime.load(std::memory_order_relaxed), 0, 0, "", 0.0);
                     (void)diagUploader.uploadBundleAsync("manual", wbAct.note);
                     break;
                 }
@@ -4215,15 +4266,15 @@ int main(int argc, char** argv) {
                 controls->selectedVehicle.store(chReq.followSlot, std::memory_order_relaxed);
             }
             const int curCam = controls->cameraMode.load(std::memory_order_relaxed);
-            if (curCam == static_cast<int>(world::CameraController::Mode::Overview) ||
-                curCam == static_cast<int>(world::CameraController::Mode::Free)) {
-                controls->cameraMode.store(static_cast<int>(world::CameraController::Mode::Orbit), std::memory_order_relaxed);
+            if (curCam == static_cast<int>(world::CameraController::Mode::Free)) {
+                controls->focusJumpRequested.store(true, std::memory_order_relaxed);
+            } else {
+                pendingChapterCamera.active = true;
+                pendingChapterCamera.followSlot = chReq.followSlot;
+                pendingChapterCamera.distM = chReq.cameraDistM;
+                pendingChapterCamera.azDeg = chReq.cameraAzDeg;
+                pendingChapterCamera.elDeg = chReq.cameraElDeg;
             }
-            pendingChapterCamera.active = true;
-            pendingChapterCamera.followSlot = chReq.followSlot;
-            pendingChapterCamera.distM = chReq.cameraDistM;
-            pendingChapterCamera.azDeg = chReq.cameraAzDeg;
-            pendingChapterCamera.elDeg = chReq.cameraElDeg;
             pendingRealisticHeroFrame = false;
         }
 
@@ -4674,7 +4725,7 @@ int main(int argc, char** argv) {
                         camPlan.holdAtFocus = true;
                         camPlan.jumpFreeFocus = true;
                         camPlan.holdAtEcef = dstCarPos;
-                        camPlan.jumpMaxDistanceM = std::max(340.0, 1.15 * c.geometry.lengthM);
+                        camPlan.jumpMaxDistanceM = 0.0; // Strictly preserve user's Free-camera distance & viewing direction
                         if (vsg::length(dstCarPos - viewer.lookAt()->center) < 60000.0) {
                             camPlan.beginVehicleTransition = true;
                             camPlan.transitionDurationS = 0.45;
@@ -4684,10 +4735,6 @@ int main(int argc, char** argv) {
                         controls->focusJumpRequested.store(false, std::memory_order_relaxed);
                         camPlan.beginVehicleTransition = true;
                         camPlan.transitionDurationS = 0.55;
-                        const double minShipDist = std::max(320.0, 1.10 * c.geometry.lengthM);
-                        if (camera->targetDistance() < minShipDist) {
-                            camera->zoom(minShipDist / std::max(1.0, camera->targetDistance()));
-                        }
                     } else {
                         controls->focusJumpRequested.store(false, std::memory_order_relaxed);
                     }

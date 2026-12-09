@@ -30,6 +30,48 @@ import time
 from typing import Any
 
 
+def _arm_win32_realtime_scheduling() -> tuple[Any, bool]:
+    """Opt out of Windows 11 EcoQoS/timer-coalescing throttling and enable 1 ms timer resolution."""
+    if sys.platform != "win32":
+        return (None, False)
+    winmm = None
+    armed = False
+    try:
+        import ctypes
+
+        class _PowerThrottlingState(ctypes.Structure):
+            _fields_ = [
+                ("Version", ctypes.c_ulong),
+                ("ControlMask", ctypes.c_ulong),
+                ("StateMask", ctypes.c_ulong),
+            ]
+
+        k32 = ctypes.windll.kernel32
+        cur = k32.GetCurrentProcess()
+        # Disable EXECUTION_SPEED (EcoQoS) and IGNORE_TIMER_RESOLUTION throttling
+        state = _PowerThrottlingState(1, 0x1 | 0x4, 0)
+        if not k32.SetProcessInformation(cur, 4, ctypes.byref(state), ctypes.sizeof(state)):
+            state = _PowerThrottlingState(1, 0x1, 0)
+            k32.SetProcessInformation(cur, 4, ctypes.byref(state), ctypes.sizeof(state))
+        # Ensure ABOVE_NORMAL_PRIORITY_CLASS (0x8000) so fullscreen GPU viewer cannot starve physics
+        k32.SetPriorityClass(cur, 0x00008000)
+        winmm = ctypes.windll.winmm
+        if winmm.timeBeginPeriod(1) == 0:
+            armed = True
+    except Exception:
+        pass
+    return (winmm, armed)
+
+
+def _disarm_win32_realtime_scheduling(token: tuple[Any, bool]) -> None:
+    winmm, armed = token
+    if armed and winmm is not None:
+        try:
+            winmm.timeEndPeriod(1)
+        except Exception:
+            pass
+
+
 def _repo_root() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
@@ -358,6 +400,8 @@ def main(argv: list[str] | None = None) -> int:
     command_history: list[dict[str, Any]] = []
     final_summary: dict[str, Any] = {}
 
+    win_sched_token = _arm_win32_realtime_scheduling() if realtime else (None, False)
+
     def _write_status(*, state: str = "running") -> None:
         nonlocal last_status_write
         if status_path is None:
@@ -396,6 +440,7 @@ def main(argv: list[str] | None = None) -> int:
         if raw_cmd == "pause":
             paused = True
             sim.log("simulation paused")
+            _write_status(state="paused")
             return {"ok": True, "paused": True, "sim_time": sim.time}
 
         if raw_cmd == "resume":
@@ -403,6 +448,7 @@ def main(argv: list[str] | None = None) -> int:
             pace_wall_anchor = time.perf_counter()
             pace_sim_anchor = sim.time
             sim.log("simulation resumed")
+            _write_status(state="running")
             return {"ok": True, "paused": False, "sim_time": sim.time}
 
         if raw_cmd == "step":
@@ -503,8 +549,6 @@ def main(argv: list[str] | None = None) -> int:
                             pass
                     _write_status(state="paused")
                 else:
-                    if status_path is not None and (time.perf_counter() - last_status_write) >= 0.25:
-                        _write_status(state="paused")
                     time.sleep(0.015)
                 continue
 
@@ -512,16 +556,29 @@ def main(argv: list[str] | None = None) -> int:
             sim.step(chunk)
             steps_done += chunk
 
-            if status_path is not None and (time.perf_counter() - last_status_write) >= 0.25:
-                _write_status(state="running")
-
+            # Write status_path on state transitions (startup/pause/resume/stop) rather than thrashing
+            # %TEMP% with atomic file creation/rename 4x/sec during steady-state 60 Hz simulation.
             if realtime:
+                now_wall = time.perf_counter()
                 sim_elapsed = sim.time - pace_sim_anchor
                 target_wall = pace_wall_anchor + sim_elapsed
-                sleep_s = target_wall - time.perf_counter()
-                if sleep_s > 0.001:
-                    time.sleep(min(sleep_s, 0.02))
+                sleep_s = target_wall - now_wall
+                if sleep_s < -0.12:
+                    # Re-anchor cleanly after any transient OS hiccup or breakup spike so we resume
+                    # silky 60 Hz publishing immediately instead of blasting catch-up ticks that drop IPC frames.
+                    pace_wall_anchor = now_wall
+                    pace_sim_anchor = sim.time
+                elif sleep_s > 0.0025:
+                    time.sleep(min(sleep_s - 0.0015, 0.015))
+                    spin_end = min(target_wall, time.perf_counter() + 0.0025)
+                    while time.perf_counter() < spin_end:
+                        pass
+                elif sleep_s > 0.0001:
+                    spin_end = min(target_wall, now_wall + 0.0025)
+                    while time.perf_counter() < spin_end:
+                        pass
     finally:
+        _disarm_win32_realtime_scheduling(win_sched_token)
         if tcp_server is not None:
             tcp_server.close()
         final_summary = sim.close()

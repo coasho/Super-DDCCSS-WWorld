@@ -39,11 +39,10 @@ inline WeaponFocusDecision decideWeaponFocusSwitch(
     double proximityFallbackM = 200.0,
     bool isFreeCamera = false) noexcept {
     if (requestedSlot >= vehicles.size() || !vehicles[requestedSlot].alive) return WeaponFocusDecision::Ignore;
+    // Never hijack an active Free Camera onto any scenario-requested entity or launched weapon.
+    if (isFreeCamera) return WeaponFocusDecision::Ignore;
     const auto& req = vehicles[requestedSlot];
     if (!req.isWeapon) return WeaponFocusDecision::Switch;
-
-    // Never lock or hijack Free Camera mode onto a newly launched missile/weapon.
-    if (isFreeCamera) return WeaponFocusDecision::Ignore;
 
     if (!hadFollowedVehicle) return WeaponFocusDecision::Switch;
     if (!followLaunchedWeapon) return WeaponFocusDecision::Ignore;

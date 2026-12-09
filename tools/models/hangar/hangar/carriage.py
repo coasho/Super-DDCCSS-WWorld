@@ -315,8 +315,21 @@ def stations(aircraft, origin=None):
     return out
 
 
+def _slice_xy(positions, triangles, x0, x1, y0, y1):
+    """Filter triangles whose 2-D XY bounding box overlaps [x0, x1] x [y0, y1] (100x faster local ray queries)."""
+    if not len(triangles):
+        return triangles
+    v = positions[triangles]
+    xs = v[:, :, 0]
+    ys = v[:, :, 1]
+    keep = (xs.max(axis=1) >= x0) & (xs.min(axis=1) <= x1) & (ys.max(axis=1) >= y0) & (ys.min(axis=1) <= y1)
+    return triangles[keep]
+
+
 def _vertical_hits(positions, triangles, x, y):
     """Sorted (z, nz) of every airframe triangle crossed by the vertical line through (x, y) (design frame, m)."""
+    if not len(triangles):
+        return np.empty(0), np.empty(0)
     v = positions[triangles]  # (n, 3, 3)
     a, b, c = v[:, 0, :2], v[:, 1, :2], v[:, 2, :2]
     p = np.array([x, y])
@@ -387,6 +400,104 @@ def _blade(x0, x1, y, z0, z1, thick, n=12):
     return v, np.array(t)
 
 
+def _conformal_pylon_top_z(positions, triangles, x, y, z_bot, ref_skin, fallback_z):
+    """Safe conformal top height z(x, y) buried inside the local underside skin without piercing the upper roof."""
+    h, rf = _underside_and_roof(positions, triangles, x, y, z_bot - 0.05)
+    if h is None or h < z_bot + 0.002 or abs(h - ref_skin) > 0.45:
+        return fallback_z
+    z_target = h + EMBED
+    if rf is not None:
+        roof_cap = rf - 0.012
+        if roof_cap >= h + 0.003:
+            z_target = min(z_target, roof_cap)
+        elif rf > h:
+            # Thin outer-wing airfoil section (< 15 mm thick): park strictly at mid-camber so neither
+            # a gap appears below nor the pylon punches through the upper skin.
+            z_target = 0.5 * (h + rf)
+        else:
+            z_target = h
+    return max(z_bot + 0.01, float(z_target))
+
+
+def _conformal_blade(x_bot_0, x_bot_1, y, z0, thick, positions, triangles, ref_skin, x_ref, n=12):
+    """Swept, airfoil-conformal pylon blade whose top root stays strictly inside the overhead skin footprint
+    (never jutting forward of a swept leading edge, aft of a trailing edge, or punching through a thin upper skin)."""
+    xs_probe = np.linspace(x_bot_0, x_bot_1, 25)
+    half_t = 0.5 * thick
+    triangles = _slice_xy(positions, triangles, x_bot_0 - 0.1, x_bot_1 + 0.1, y - half_t - 0.1, y + half_t + 0.1)
+    covered = []
+    for x in xs_probe:
+        ok = True
+        for dy in (-half_t, 0.0, half_t):
+            h, rf = _underside_and_roof(positions, triangles, float(x), y + dy, z0 - 0.05)
+            if h is None or h < z0 + 0.002 or abs(h - ref_skin) > 0.45:
+                ok = False
+                break
+            if rf is not None and rf <= h + 0.003:
+                ok = False
+                break
+        covered.append(ok)
+
+    # Extract contiguous covered spans and choose the span containing (or closest to) x_ref.
+    spans = []
+    i = 0
+    while i < len(covered):
+        if covered[i]:
+            j = i
+            while j + 1 < len(covered) and covered[j + 1]:
+                j += 1
+            spans.append((float(xs_probe[i]), float(xs_probe[j]), i, j))
+            i = j + 1
+        else:
+            i += 1
+
+    if spans:
+        def _span_dist(sp):
+            a, b, _, _ = sp
+            if a <= x_ref <= b:
+                return (0.0, -(b - a))
+            return (min(abs(x_ref - a), abs(x_ref - b)), -(b - a))
+        xt0, xt1, i0, i1 = min(spans, key=_span_dist)
+        span_len = xt1 - xt0
+        # Inset any boundary that hit a true wing/fuselage edge so the tapered root stays cleanly inside the skin.
+        if i0 > 0 and span_len > 0.16:
+            xt0 += min(0.05, 0.12 * span_len)
+        if i1 < len(covered) - 1 and span_len > 0.16:
+            xt1 -= min(0.05, 0.12 * span_len)
+        if xt1 - xt0 < 0.12:
+            xm = 0.5 * (xt0 + xt1)
+            xt0, xt1 = xm - 0.06, xm + 0.06
+    else:
+        xt0, xt1 = x_bot_0, x_bot_1
+
+    u = np.linspace(0.0, 1.0, n)
+    xs_bot = x_bot_0 + (x_bot_1 - x_bot_0) * u
+    xs_top = xt0 + (xt1 - xt0) * u
+    half = 0.5 * thick * np.sqrt(np.clip(1.0 - (2.0 * u - 1.0) ** 2, 0.0, 1.0)) ** 0.8
+    bot_outline = [(xs_bot[k], y + half[k]) for k in range(n)] + [(xs_bot[k], y - half[k]) for k in range(n - 2, 0, -1)]
+    top_outline = [(xs_top[k], y + half[k]) for k in range(n)] + [(xs_top[k], y - half[k]) for k in range(n - 2, 0, -1)]
+
+    # Compute each top vertex's conformal height directly against the overhead skin at (px, py),
+    # falling back to the pylon centerline height only if an edge sample misses the local shell.
+    x_mid = 0.5 * (xt0 + xt1)
+    fallback_z = _conformal_pylon_top_z(positions, triangles, x_mid, y, z0, ref_skin, ref_skin + EMBED)
+    top_verts = []
+    for px, py in top_outline:
+        z_ctr = _conformal_pylon_top_z(positions, triangles, px, y, z0, ref_skin, fallback_z)
+        z_edge = _conformal_pylon_top_z(positions, triangles, px, py, z0, ref_skin, z_ctr)
+        top_verts.append([px, py, z_edge])
+
+    m = len(bot_outline)
+    v = np.array([[px, py, z0] for px, py in bot_outline] + top_verts, float)
+    t = []
+    for k in range(m):
+        j = (k + 1) % m
+        t += [(k, j, m + j), (k, m + j, m + k)]
+    for k in range(1, m - 1):  # the caps, as fans
+        t += [(0, k + 1, k), (m, m + k, m + k + 1)]
+    return v, np.array(t)
+
+
 def _rack(group, positions, triangles):
     """A multiple rack's beam and its one pylon (design frame): the beam along its places, between its upper stores (its
     under side on its lowest place's rack, its top above its highest stores'), and a pylon from the beam up into the
@@ -407,7 +518,8 @@ def _rack(group, positions, triangles):
     hits = [_skin_above(positions, triangles, x, y, top) for x in np.linspace(p0, p1, 5)]
     hits = [h for h in hits if h is not None]
     if hits:
-        pieces.append(_blade(p0, p1, y, top - 0.01, max(hits) + EMBED, 1.5 * PYLON_THICK))
+        pieces.append(_conformal_blade(p0, p1, y, top - 0.01, 1.5 * PYLON_THICK,
+                                       positions, triangles, float(np.median(hits)), xm))
     return pieces
 
 
@@ -479,7 +591,10 @@ def parts(aircraft, positions, triangles, origin=None):
         if s["kind"] == "rail":
             length, width, depth = RAIL["length_share"] * L, RAIL["width"], RAIL["depth"]
         else:
-            length, width, depth = RACK["length"], RACK["width"], RACK["depth"]
+            # Slim ejector racks on missile-sized stations (e.g. LAU-116 fuselage ejectors) so 45-deg cruciform
+            # missile fins sit cleanly outboard of the rack body without clipping its shoulders.
+            eff_w = min(RACK["width"], 0.72 * s["diameter"]) if s["diameter"] < 0.24 else RACK["width"]
+            length, width, depth = RACK["length"], eff_w, RACK["depth"]
         skin, roof = _underside_and_roof(positions, triangles, P[0], P[1], top)
         if skin is None:
             # Outboard rotorcraft stub-wing station (no main wing directly above): attach to cabin side via stub wing.
@@ -514,8 +629,18 @@ def parts(aircraft, positions, triangles, origin=None):
                 continue  # held by the airframe's own launcher (a wingtip's)
             # a rack in a tight gap (a fuselage station close under the belly): it fills it, up into the skin
             z_hi = max(skin + EMBED, top + 0.04)
+            roof_caps = []
+            local_t = _slice_xy(positions, triangles, P[0] - 0.5 * length - 0.1, P[0] + 0.5 * length + 0.1,
+                                P[1] - 0.5 * width - 0.1, P[1] + 0.5 * width + 0.1)
+            for rx in np.linspace(P[0] - 0.5 * length, P[0] + 0.5 * length, 5):
+                for ry in (P[1] - 0.5 * width, P[1], P[1] + 0.5 * width):
+                    rh, rrf = _underside_and_roof(positions, local_t, float(rx), float(ry), top)
+                    if rrf is not None and rrf > top + 0.02:
+                        roof_caps.append(rrf - 0.012)
             if roof is not None and roof > top + 0.02:
-                z_hi = min(z_hi, roof - 0.012)
+                roof_caps.append(roof - 0.012)
+            if roof_caps:
+                z_hi = min(z_hi, min(roof_caps))
             if z_hi <= top + 0.01:
                 continue
             bx, bt = _box([P[0] - 0.5 * length, P[1], 0.5 * (top + z_hi)], [P[0] + 0.5 * length, P[1], 0.5 * (top + z_hi)],
@@ -526,18 +651,15 @@ def parts(aircraft, positions, triangles, origin=None):
         # the launcher (or rack): its bottom on the store's top, centred on the store's CG
         bx, bt = _box([P[0] - 0.5 * length, P[1], top + 0.5 * depth], [P[0] + 0.5 * length, P[1], top + 0.5 * depth], width, depth)
         pieces.append((bx, bt))
-        # the pylon: up from the launcher to the skin, into it; its chord the skin's lowest over it
+        # the pylon: swept/conformal from the launcher up into the overhead skin, never overhanging a swept
+        # leading/trailing edge or piercing a thin upper airfoil surface.
         chord = float(np.clip(0.45 * L + 0.4, 0.8, 2.4))
         x0, x1 = P[0] - 0.55 * chord, P[0] + 0.45 * chord
-        samples = [_underside_and_roof(positions, triangles, x, P[1], top) for x in np.linspace(x0, x1, 5)]
-        hits = [h for h, _ in samples if h is not None and h <= skin + 0.35]
-        roofs = [rf for h, rf in samples if h is not None and rf is not None and h <= skin + 0.35]
-        z1 = (max(hits) if hits else skin) + EMBED
-        if roofs:
-            cap = min(roofs) - 0.012
-            if cap > top + depth + 0.01:
-                z1 = min(z1, cap)
-        pv, pt = _blade(x0, x1, P[1], top + depth - 0.01, z1, PYLON_THICK)
+        if s["kind"] == "rail":
+            x0 = max(x0, P[0] - 0.48 * length)
+            x1 = min(x1, P[0] + 0.48 * length)
+        pv, pt = _conformal_blade(x0, x1, P[1], top + depth - 0.01, PYLON_THICK,
+                                  positions, triangles, skin, P[0])
         pieces.append((pv, pt))
         out.append((s["number"], pieces))
     return out
