@@ -52,6 +52,7 @@ typedef struct {
     PyObject* owner;
     void* data;
     Py_ssize_t len;
+    Py_ssize_t itemsize;
     int readonly;
 } fsim_py_buffer;
 
@@ -66,11 +67,11 @@ static inline int fsim_py_buffer_get(PyObject* self, Py_buffer* view, int flags)
     view->buf = b->data;
     view->len = b->len;
     view->readonly = b->readonly;
-    view->itemsize = 1;
+    view->itemsize = b->itemsize;
     view->format = (flags & PyBUF_FORMAT) ? (char*)"B" : NULL;
     view->ndim = 1;
     view->shape = (flags & PyBUF_ND) ? &b->len : NULL;
-    view->strides = (flags & PyBUF_STRIDES) ? &view->itemsize : NULL;
+    view->strides = (flags & PyBUF_STRIDES) ? &b->itemsize : NULL;
     view->suboffsets = NULL;
     view->internal = NULL;
     return 0;
@@ -109,6 +110,7 @@ static inline PyObject* fsim_py_buffer_new(PyTypeObject* type, PyObject* owner, 
     b->owner = Py_NewRef(owner);
     b->data = (void*)data;
     b->len = len;
+    b->itemsize = 1;
     b->readonly = readonly;
     return (PyObject*)b;
 }

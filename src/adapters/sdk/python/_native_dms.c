@@ -120,7 +120,12 @@ PyObject* world_dms_nets(PyObject* o, PyObject* const* args, Py_ssize_t n) {
             Py_DECREF(list);
             return fail();
         }
-        PyList_SetItem(list, (Py_ssize_t)i, Py_BuildValue("(Is)", id, s.name ? s.name : ""));
+        PyObject* item = Py_BuildValue("(Is)", id, s.name ? s.name : "");
+        if (!item) {
+            Py_DECREF(list);
+            return NULL;
+        }
+        PyList_SetItem(list, (Py_ssize_t)i, item);
     }
     return list;
 }
@@ -133,6 +138,7 @@ PyObject* world_dms_send(PyObject* o, PyObject* const* args, Py_ssize_t n) {
     const Py_ssize_t count = PySequence_Size(args[3]);
     if (count < 0) return NULL;
     uint32_t* dest = count ? (uint32_t*)PyMem_Malloc(sizeof(uint32_t) * (size_t)count) : NULL;
+    if (count && !dest) return PyErr_NoMemory();
     for (Py_ssize_t i = 0; i < count; ++i) {
         PyObject* item = PySequence_GetItem(args[3], i);
         const int ok = item && as_u32(item, &dest[i]);
@@ -187,9 +193,17 @@ PyObject* world_dms_subscriptions(PyObject* o, PyObject* const* args, Py_ssize_t
     int32_t all = 0;
     const uint32_t count = fsim_dms_subscriptions(self->world, entity, NULL, 0, &all);
     uint32_t* topics = count ? (uint32_t*)PyMem_Malloc(sizeof(uint32_t) * count) : NULL;
+    if (count && !topics) return PyErr_NoMemory();
     fsim_dms_subscriptions(self->world, entity, topics, count, &all);
     PyObject* list = PyList_New((Py_ssize_t)count);
-    for (uint32_t i = 0; list && i < count; ++i) PyList_SetItem(list, (Py_ssize_t)i, PyLong_FromUnsignedLong(topics[i]));
+    for (uint32_t i = 0; list && i < count; ++i) {
+        PyObject* item = PyLong_FromUnsignedLong(topics[i]);
+        if (!item) {
+            Py_CLEAR(list);
+            break;
+        }
+        PyList_SetItem(list, (Py_ssize_t)i, item);
+    }
     PyMem_Free(topics);
     if (!list) return NULL;
     return Py_BuildValue("(NO)", list, all ? Py_True : Py_False);
@@ -240,7 +254,12 @@ PyObject* world_dms_transmission(PyObject* o, PyObject* const* args, Py_ssize_t 
         uint32_t system = 0;
         int32_t delivery = 0;
         fsim_dms_transmission_destination(self->world, entity, message, i, &system, &delivery);
-        PyList_SetItem(dests, (Py_ssize_t)i, Py_BuildValue("(Ii)", system, (int)delivery));
+        PyObject* item = Py_BuildValue("(Ii)", system, (int)delivery);
+        if (!item) {
+            Py_DECREF(dests);
+            return NULL;
+        }
+        PyList_SetItem(dests, (Py_ssize_t)i, item);
     }
     return Py_BuildValue("(KIdOOIN)", (unsigned long long)t.message, t.topic, t.time_sent, t.published ? Py_True : Py_False,
                          t.queue_dropped ? Py_True : Py_False, t.reached, dests);
@@ -318,7 +337,12 @@ PyObject* world_agent_c2_tasks(PyObject* o, PyObject* const* args, Py_ssize_t n)
             Py_DECREF(list);
             return fail();
         }
-        PyList_SetItem(list, (Py_ssize_t)i, c2_task_tuple(&t));
+        PyObject* item = c2_task_tuple(&t);
+        if (!item) {
+            Py_DECREF(list);
+            return NULL;
+        }
+        PyList_SetItem(list, (Py_ssize_t)i, item);
     }
     return list;
 }
@@ -350,7 +374,12 @@ PyObject* world_agent_overrides(PyObject* o, PyObject* const* args, Py_ssize_t n
         int32_t kind = 0;
         double value = 0, expiry = 0;
         fsim_agent_override_get(self->world, entity, i, &from, &kind, &value, &expiry);
-        PyList_SetItem(list, (Py_ssize_t)i, Py_BuildValue("(Iidd)", from, (int)kind, value, expiry));
+        PyObject* item = Py_BuildValue("(Iidd)", from, (int)kind, value, expiry);
+        if (!item) {
+            Py_DECREF(list);
+            return NULL;
+        }
+        PyList_SetItem(list, (Py_ssize_t)i, item);
     }
     return list;
 }
@@ -411,10 +440,15 @@ PyObject* world_c2_consents(PyObject* o, PyObject* const* args, Py_ssize_t n) {
         char store[25];
         memcpy(store, c.store, 24);
         store[24] = 0;
-        PyList_SetItem(list, (Py_ssize_t)i, Py_BuildValue("(IdOKKsIIIKdddd)", c.from, c.received_s, c.answered ? Py_True : Py_False,
-                                                          (unsigned long long)c.request_id, (unsigned long long)c.strike, store, c.quantity,
-                                                          c.target_source, c.target_payload, (unsigned long long)c.target_track,
-                                                          c.latitude_rad, c.longitude_rad, c.altitude_m, c.time_s));
+        PyObject* item = Py_BuildValue("(IdOKKsIIIKdddd)", c.from, c.received_s, c.answered ? Py_True : Py_False,
+                                       (unsigned long long)c.request_id, (unsigned long long)c.strike, store, c.quantity,
+                                       c.target_source, c.target_payload, (unsigned long long)c.target_track,
+                                       c.latitude_rad, c.longitude_rad, c.altitude_m, c.time_s);
+        if (!item) {
+            Py_DECREF(list);
+            return NULL;
+        }
+        PyList_SetItem(list, (Py_ssize_t)i, item);
     }
     return list;
 }
@@ -444,6 +478,11 @@ PyObject* world_set_rbac(PyObject* o, PyObject* const* args, Py_ssize_t n) {
     if (count < 0) return NULL;
     fsim_rbac_role* roles = count ? (fsim_rbac_role*)PyMem_Calloc((size_t)count, sizeof(fsim_rbac_role)) : NULL;
     PyObject** keep = count ? (PyObject**)PyMem_Calloc((size_t)count, sizeof(PyObject*)) : NULL;
+    if (count && (!roles || !keep)) {
+        PyMem_Free(keep);
+        PyMem_Free(roles);
+        return PyErr_NoMemory();
+    }
     int ok = 1;
     for (Py_ssize_t i = 0; ok && i < count; ++i) {
         PyObject* t = PySequence_GetItem(args[1], i);
@@ -480,7 +519,12 @@ PyObject* world_rbac(PyObject* o, PyObject* const* args, Py_ssize_t n) {
             Py_DECREF(list);
             return fail();
         }
-        PyList_SetItem(list, (Py_ssize_t)i, Py_BuildValue("(IsIO)", r.id, r.name, r.permissions, r.approves_strikes ? Py_True : Py_False));
+        PyObject* item = Py_BuildValue("(IsIO)", r.id, r.name, r.permissions, r.approves_strikes ? Py_True : Py_False);
+        if (!item) {
+            Py_DECREF(list);
+            return NULL;
+        }
+        PyList_SetItem(list, (Py_ssize_t)i, item);
     }
     return list;
 }
@@ -497,14 +541,24 @@ PyObject* world_agent_authority(PyObject* o, PyObject* const* args, Py_ssize_t n
     for (uint32_t i = 0; ops && i < a.operator_count; ++i) {
         uint32_t system = 0, role = 0;
         fsim_agent_authority_operator(self->world, entity, i, &system, &role);
-        PyList_SetItem(ops, (Py_ssize_t)i, Py_BuildValue("(IIs)", system, role, fsim_agent_role_name(self->world, entity, role)));
+        PyObject* item = Py_BuildValue("(IIs)", system, role, fsim_agent_role_name(self->world, entity, role));
+        if (!item) {
+            Py_CLEAR(ops);
+            break;
+        }
+        PyList_SetItem(ops, (Py_ssize_t)i, item);
     }
-    PyObject* cmds = PyList_New((Py_ssize_t)a.command_count);
+    PyObject* cmds = ops ? PyList_New((Py_ssize_t)a.command_count) : NULL;
     for (uint32_t i = 0; cmds && i < a.command_count; ++i) {
         uint64_t activity = 0, id = 0;
         uint32_t system = 0;
         fsim_agent_authority_command(self->world, entity, i, &activity, &system, &id);
-        PyList_SetItem(cmds, (Py_ssize_t)i, Py_BuildValue("(KIK)", (unsigned long long)activity, system, (unsigned long long)id));
+        PyObject* item = Py_BuildValue("(KIK)", (unsigned long long)activity, system, (unsigned long long)id);
+        if (!item) {
+            Py_CLEAR(cmds);
+            break;
+        }
+        PyList_SetItem(cmds, (Py_ssize_t)i, item);
     }
     if (!ops || !cmds) {
         Py_XDECREF(ops);
@@ -519,6 +573,10 @@ static int u32_list(PyObject* seq, uint32_t** out, Py_ssize_t* count) {
     *out = NULL;
     if (*count < 0) return 0;
     *out = *count ? (uint32_t*)PyMem_Malloc(sizeof(uint32_t) * (size_t)*count) : NULL;
+    if (*count && !*out) {
+        PyErr_NoMemory();
+        return 0;
+    }
     for (Py_ssize_t i = 0; i < *count; ++i) {
         PyObject* item = PySequence_GetItem(seq, i);
         const int ok = item && as_u32(item, &(*out)[i]);
@@ -546,7 +604,12 @@ PyObject* world_agent_comms(PyObject* o, PyObject* const* args, Py_ssize_t n) {
     for (uint32_t i = 0; members && i < a.member_count; ++i) {
         uint32_t m = 0;
         fsim_agent_package_member(self->world, entity, i, &m);
-        PyList_SetItem(members, (Py_ssize_t)i, PyLong_FromUnsignedLong(m));
+        PyObject* item = PyLong_FromUnsignedLong(m);
+        if (!item) {
+            Py_CLEAR(members);
+            break;
+        }
+        PyList_SetItem(members, (Py_ssize_t)i, item);
     }
     if (!members) return NULL;
     return Py_BuildValue("(OdKOdIIIN)", a.lost_comms_set ? Py_True : Py_False, a.lost_comms_threshold_s, (unsigned long long)a.lost_comms_plan,
@@ -686,8 +749,13 @@ PyObject* world_c2_command_statuses(PyObject* o, PyObject* const* args, Py_ssize
             Py_DECREF(list);
             return fail();
         }
-        PyList_SetItem(list, (Py_ssize_t)i, Py_BuildValue("(IdKIIIKdd)", s.from, s.received_s, (unsigned long long)s.command_id, s.topic, s.state,
-                                                          s.reason, (unsigned long long)s.activity, s.time_s, s.percent));
+        PyObject* item = Py_BuildValue("(IdKIIIKdd)", s.from, s.received_s, (unsigned long long)s.command_id, s.topic, s.state,
+                                       s.reason, (unsigned long long)s.activity, s.time_s, s.percent);
+        if (!item) {
+            Py_DECREF(list);
+            return NULL;
+        }
+        PyList_SetItem(list, (Py_ssize_t)i, item);
     }
     return list;
 }
@@ -717,6 +785,7 @@ PyObject* world_dms_publish(PyObject* o, PyObject* const* args, Py_ssize_t n) {
     const Py_ssize_t count = PySequence_Size(args[3]);
     if (count < 0) return NULL;
     uint32_t* dest = count ? (uint32_t*)PyMem_Malloc(sizeof(uint32_t) * (size_t)count) : NULL;
+    if (count && !dest) return PyErr_NoMemory();
     for (Py_ssize_t i = 0; i < count; ++i) {
         PyObject* item = PySequence_GetItem(args[3], i);
         const int ok = item && as_u32(item, &dest[i]);

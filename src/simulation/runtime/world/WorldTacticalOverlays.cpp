@@ -1114,7 +1114,9 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
             else if (ac.find("c172") != std::string::npos) pr.rotorRadiusM = 0.95f;
             else pr.rotorRadiusM = 1.8f;
         }
-        if (detectImpactSurface(own) == ms::damage::SurfaceKind::Water) pr.flags |= ipc::kTactPropOverWater;
+        if ((isRotor || isProp) && own.altitudeAglM < 150.0 && detectImpactSurface(own) == ms::damage::SurfaceKind::Water) {
+            pr.flags |= ipc::kTactPropOverWater;
+        }
         if (ipc::validTacticalPropulsionExtV1(pr)) out.propulsion.push_back(pr);
     }
 

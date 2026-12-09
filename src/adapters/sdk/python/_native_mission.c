@@ -169,20 +169,20 @@ PyObject* world_designation_truth(PyObject* o, PyObject* const* args, Py_ssize_t
 
 /* --- Mission Systems (ADR-30) --------------------------------------------------- */
 
-static PyObject* ms_options_from(PyObject* const* args, Py_ssize_t at, Py_ssize_t n, fsim_ms_options* o) {
+static int ms_options_from(PyObject* const* args, Py_ssize_t at, Py_ssize_t n, fsim_ms_options* o) {
     /* (..., source, controller, command_id) from args[at:] */
     int32_t source = 0;
     uint32_t controller = 0;
     unsigned long long command = 0;
     fsim_ms_options_init(o);
-    if (n > at && !as_int(args[at], &source)) return NULL;
-    if (n > at + 1 && !as_u32(args[at + 1], &controller)) return NULL;
+    if (n > at && !as_int(args[at], &source)) return 0;
+    if (n > at + 1 && !as_u32(args[at + 1], &controller)) return 0;
     if (n > at + 2) {
         command = PyLong_AsUnsignedLongLong(args[at + 2]);
-        if (PyErr_Occurred()) return NULL;
+        if (PyErr_Occurred()) return 0;
     }
     o->source = source, o->controller = controller, o->command_id = command;
-    Py_RETURN_NONE;
+    return 1;
 }
 
 static PyObject* ms_result_tuple(const fsim_ms_result* r) {
@@ -267,7 +267,6 @@ PyObject* world_payload_state(PyObject* o, PyObject* const* args, Py_ssize_t n) 
     fsim_ms_result r;
     if (!check_args(n, 3, 6, "payload_state") || !as_u32(args[0], &id) || !as_u32(args[1], &payload) || !as_int(args[2], &state)) return NULL;
     if (!ms_options_from(args, 3, n, &opts)) return NULL;
-    Py_DECREF(Py_None);
     fsim_ms_result_init(&r);
     if (fsim_vehicle_payload_state(self->world, id, payload, state, &opts, &r) != FSIM_OK) return fail();
     return ms_result_tuple(&r);
@@ -281,7 +280,6 @@ PyObject* world_payload_bit(PyObject* o, PyObject* const* args, Py_ssize_t n) {
     fsim_ms_result r;
     if (!check_args(n, 2, 5, "payload_bit") || !as_u32(args[0], &id) || !as_u32(args[1], &payload)) return NULL;
     if (!ms_options_from(args, 2, n, &opts)) return NULL;
-    Py_DECREF(Py_None);
     fsim_ms_result_init(&r);
     if (fsim_vehicle_payload_bit(self->world, id, payload, &opts, &r) != FSIM_OK) return fail();
     return ms_result_tuple(&r);
@@ -296,7 +294,6 @@ PyObject* world_ms_cancel(PyObject* o, PyObject* const* args, Py_ssize_t n) {
     const unsigned long long activity = PyLong_AsUnsignedLongLong(args[0]);
     if (PyErr_Occurred()) return NULL;
     if (!ms_options_from(args, 1, n, &opts)) return NULL;
-    Py_DECREF(Py_None);
     fsim_ms_result_init(&r);
     if (fsim_ms_activity_cancel(self->world, (fsim_activity_id)activity, &opts, &r) != FSIM_OK) return fail();
     return ms_result_tuple(&r);
@@ -619,7 +616,6 @@ PyObject* world_strike(PyObject* o, PyObject* const* args, Py_ssize_t n) {
     const int count = store_indices(args[4], indices, 256);
     if (count < 0) return NULL;
     if (!ms_options_from(args, 8, n, &opts)) return NULL;
-    Py_DECREF(Py_None);
     fsim_strike_command_init(&c);
     c.payload = payload, c.store = store, c.quantity = quantity, c.target = target, c.consent = consent, c.ripple_s = ripple;
     c.stores = count > 0 ? indices : NULL, c.store_count = (uint32_t)count;
@@ -640,7 +636,6 @@ PyObject* world_jettison(PyObject* o, PyObject* const* args, Py_ssize_t n) {
     const int count = store_indices(args[2], indices, 256);
     if (count < 0) return NULL;
     if (!ms_options_from(args, 4, n, &opts)) return NULL;
-    Py_DECREF(Py_None);
     fsim_jettison_command_init(&c);
     c.payload = payload, c.emergency = emergency;
     c.stores = count > 0 ? indices : NULL, c.store_count = (uint32_t)count;
@@ -676,8 +671,16 @@ PyObject* world_strike_status(PyObject* o, PyObject* const* args, Py_ssize_t n) 
         Py_XDECREF(wt);
         return NULL;
     }
-    for (uint32_t i = 0; i < s.store_count && i < 256; ++i) PyTuple_SetItem(st, (Py_ssize_t)i, PyLong_FromUnsignedLong(stores[i]));
-    for (uint32_t i = 0; i < s.weapon_count && i < 256; ++i) PyTuple_SetItem(wt, (Py_ssize_t)i, PyLong_FromUnsignedLong(weapons[i]));
+    for (uint32_t i = 0; i < s.store_count && i < 256; ++i) {
+        PyObject* v = PyLong_FromUnsignedLong(stores[i]);
+        if (!v) { Py_DECREF(st); Py_DECREF(wt); return NULL; }
+        PyTuple_SetItem(st, (Py_ssize_t)i, v);
+    }
+    for (uint32_t i = 0; i < s.weapon_count && i < 256; ++i) {
+        PyObject* v = PyLong_FromUnsignedLong(weapons[i]);
+        if (!v) { Py_DECREF(st); Py_DECREF(wt); return NULL; }
+        PyTuple_SetItem(wt, (Py_ssize_t)i, v);
+    }
     return Py_BuildValue("(iiINN)", s.phase, s.jettison, s.target, st, wt);
 }
 
@@ -759,7 +762,6 @@ PyObject* world_amti_search(PyObject* o, PyObject* const* args, Py_ssize_t n) {
         !as_doubles(args, 3, 3, v) || !as_int(args[6], &bars) || !as_doubles(args, 7, 1, &scale) || !as_int(args[8], &signal))
         return NULL;
     if (!ms_options_from(args, 9, n < 12 ? n : 12, &opts)) return NULL;
-    Py_DECREF(Py_None);
     if ((n > 12 && !as_int(args[12], &task)) || (n > 13 && !as_u64(args[13], &track)) || (n > 14 && !as_doubles(args, 14, 1, &tall)) ||
         (n > 15 && !as_int(args[15], &illuminate)))
         return NULL;
@@ -909,7 +911,6 @@ PyObject* world_payload_task(PyObject* o, PyObject* const* args, Py_ssize_t n) {
         return NULL;
     const Py_ssize_t opt_end = n < 18 ? n : 18;
     if (!ms_options_from(args, 15, opt_end, &opts)) return NULL;
-    Py_DECREF(Py_None);
     fsim_payload_task t;
     fsim_payload_task_init(&t);
     t.payload = payload;

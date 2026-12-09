@@ -608,6 +608,8 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
             LOG_ERROR("session") << "required liquid material input: " << refused->second;return 0;
         }
         slot = pool_->add(std::move(model));
+        sensedStates_.emplace_back();
+        slideStates_.emplace_back();
         entries_.emplace_back();
         slotAircraft_.push_back(aircraft);
         poolInputs_.emplace_back();
@@ -616,10 +618,12 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
         if (!pool_->vehicle(slot).reset(spec.initial)) return 0;
         if (validate && !validate(pool_->vehicle(slot))) return 0;
         freeSlots_.erase(std::find(freeSlots_.begin(),freeSlots_.end(),slot));
+        sensedStates_[slot] = effects::SensedState{};
+        slideStates_[slot] = sim::VehicleState{};
     }
 
     const std::uint32_t id = nextId_++;
-    auto e = std::make_unique<Entry>();
+    auto e = std::make_unique<Entry>(sensedStates_[slot], slideStates_[slot]);
     e->info.id = id;
     e->info.name = spec.name.empty() ? aircraft + "-" + std::to_string(id) : spec.name;
     e->info.type = family + ":" + aircraft;

@@ -199,6 +199,12 @@ bool Viewer::create(const ViewerSettings& settings) {
         std::memcpy(deviceUuid_, idProps.deviceUUID, sizeof(deviceUuid_));
         hasDeviceUuid_ = true;
     }
+#ifdef VK_EXT_MEMORY_BUDGET_EXTENSION_NAME
+    if (physical->supportsDeviceExtension(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
+        traits->deviceExtensionNames.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+        memoryBudgetSupported_ = true;
+    }
+#endif
 #ifdef _WIN32
     if (physical->supportsDeviceExtension(VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME) &&
         physical->supportsDeviceExtension(VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME)) {
@@ -1047,10 +1053,50 @@ bool Viewer::setScene(vsg::ref_ptr<vsg::Node> scene, vsg::ref_ptr<vsg::Ellipsoid
     closeHandler->closeKey = vsg::KEY_Undefined;
     viewer_->addEventHandler(closeHandler);
 
-    const auto result = viewer_->compile();
+    auto hints = vsg::ResourceHints::create();
+    // Pre-size TransferTask staging buffer (dynamic trails/UI/uniforms) and offload static
+    // DatabasePager Earth tile transfers + mipmap blits onto the pager background threads so
+    // the main render loop never stalls on staging reallocation or tile-upload fence waits.
+    hints->minimumStagingBufferSize = 64ull * 1024ull * 1024ull;
+    hints->numDatabasePagerReadThreads = 2u;
+    hints->dataTransferHint = vsg::COMPILE_TRAVERSAL_USE_TRANSFER_TASK;
+    if (memoryBudgetSupported_) {
+        hints->allocatedMemoryLimit = 0.78;
+    }
+
+    const auto result = viewer_->compile(hints);
     if (!result) {
         LOG_ERROR("render") << "vsg::Viewer::compile failed";
         return false;
+    }
+
+    // Scale DatabasePager high-res PagedLOD cache cap to actual GPU DEVICE_LOCAL VRAM so
+    // 8 GB GPUs (e.g. RTX 4060) never accumulate VSG's default 1500 PagedLODs (~3.4 GB VRAM)
+    // and thrash over WDDM PCIe shared memory during long flights.
+    {
+        auto physical = window_->getOrCreatePhysicalDevice();
+        VkPhysicalDeviceMemoryProperties memProps{};
+        vkGetPhysicalDeviceMemoryProperties(*physical, &memProps);
+        VkDeviceSize deviceLocalBytes = 0;
+        for (std::uint32_t hi = 0; hi < memProps.memoryHeapCount; ++hi) {
+            if ((memProps.memoryHeaps[hi].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0u) {
+                deviceLocalBytes = std::max(deviceLocalBytes, memProps.memoryHeaps[hi].size);
+            }
+        }
+        const double vramGiB = static_cast<double>(deviceLocalBytes) / (1024.0 * 1024.0 * 1024.0);
+        const std::uint32_t maxPagedLods = (vramGiB <= 8.5) ? 320u : ((vramGiB <= 12.5) ? 480u : 720u);
+        for (auto& task : viewer_->recordAndSubmitTasks) {
+            if (task && task->databasePager) {
+                task->databasePager->targetMaxNumPagedLODWithHighResSubgraphs = maxPagedLods;
+            }
+            if (task && task->transferTask) {
+                task->transferTask->minimumStagingBufferSize = 64ull * 1024ull * 1024ull;
+            }
+        }
+        LOG_INFO("render") << "Earth pager configured: vram=" << static_cast<int>(vramGiB * 1024.0 + 0.5)
+                           << " MiB, maxPagedLODs=" << maxPagedLods
+                           << ", readThreads=" << hints->numDatabasePagerReadThreads
+                           << ", stagingMiB=64, memBudget=" << (memoryBudgetSupported_ ? "0.78" : "off");
     }
     lastFrame_ = vsg::clock::now();
     return true;

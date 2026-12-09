@@ -471,7 +471,7 @@ def main(argv: list[str] | None = None) -> int:
             if paused:
                 pending_manual_steps += n
             else:
-                sim.step(n)
+                sim.step(n, return_status=False)
             return {"ok": True, "queued_steps": n, "paused": paused, "sim_time": sim.time}
 
         if raw_cmd == "stop":
@@ -554,7 +554,7 @@ def main(argv: list[str] | None = None) -> int:
             if paused:
                 if pending_manual_steps > 0:
                     take = min(batch, pending_manual_steps)
-                    sim.step(take)
+                    sim.step(take, return_status=False)
                     steps_done += take
                     pending_manual_steps -= take
                     if sim.published and sim._world is not None:
@@ -568,7 +568,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
 
             chunk = batch if max_steps is None else min(batch, max_steps - steps_done)
-            sim.step(chunk)
+            sim.step(chunk, return_status=False)
             steps_done += chunk
 
             # Write status_path on state transitions (startup/pause/resume/stop) rather than thrashing

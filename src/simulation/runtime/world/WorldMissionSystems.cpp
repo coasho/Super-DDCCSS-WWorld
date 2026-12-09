@@ -2129,7 +2129,7 @@ void World::stepGunProjectiles(double dt) {
             proj.velocityEcef[k] = v1[k];
         }
         ecefToGeodetic(proj.positionEcef, lat, lon, altM, up);
-        const double groundM = ground_ ? ground_->heightAboveEllipsoidM(lat, lon) : 0.0;
+        const double groundM = ground_ ? ground_->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
         if (altM <= groundM) {
             ipc::CombatVfxEventWireV1 surfEv{};
             surfEv.kind = static_cast<std::uint8_t>(ipc::CombatVfxEventKindV1::BulletSurfaceImpact);

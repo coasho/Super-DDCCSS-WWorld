@@ -205,6 +205,7 @@ private:
     vsg::ref_ptr<vsg::ImageInfo> sceneDepth_;
     bool sceneDepthCopied_ = false;
     bool coarseShading_ = false;
+    bool memoryBudgetSupported_ = false;
     bool externalMemoryWin32_ = false;
     bool hasDeviceUuid_ = false;
     std::uint8_t deviceUuid_[16]{};

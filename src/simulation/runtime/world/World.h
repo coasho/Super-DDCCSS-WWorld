@@ -830,6 +830,8 @@ public:
 
 private:
     struct Entry {
+        explicit Entry(effects::SensedState& sensedSlot, sim::VehicleState& slideSlot)
+            : sensed(sensedSlot), slideState(slideSlot) {}
         ms::track::Fusion fusion;
         VehicleInfo info;
         std::size_t slot = 0;
@@ -846,7 +848,7 @@ private:
         std::array<sim::PropertyHandle, 3> angularAcceleration;
         sim::EffectorInputs effectors;                       ///< as last written to the flight model
         std::vector<std::unique_ptr<effects::Effect>> effects;
-        effects::SensedState sensed;
+        effects::SensedState& sensed;
         struct PntCoupling {
             bool active = false;
             bool gnssDenied = false;
@@ -889,6 +891,7 @@ private:
         std::uint64_t missionSignature = ~0ull; ///< what its published Mission record shows (~0: not yet written)
         std::unique_ptr<ms::weapon::PulseManagerV1> pulseManagerV1;
         bool weaponEnded = false;          ///< a weapon whose end is recorded (MS-2)
+        bool seekerActivated = false;      ///< active seeker rising-edge event already emitted once
         /// Its damage (MS-7g), its own stream for its chances, what it reads to fly the damage on
         std::unique_ptr<ms::damage::VehicleDamage> damage;
         std::optional<int> damageOwnedSection;
@@ -941,7 +944,7 @@ private:
         } groundContactCache;
         bool slidePoseActive = false;
         std::uint32_t slideWreckBodyId = 0;
-        sim::VehicleState slideState{};
+        sim::VehicleState& slideState;
         double slidePositionEcef[3] = {};
         double impactCraterEcef[3] = {};
         double slideVelocityEcef[3] = {};
@@ -1106,6 +1109,11 @@ private:
     std::shared_ptr<sim::GroundProvider> ground_;
     std::shared_ptr<io::TerrainTiles> terrain_;              ///< set when options.terrain (ground_ aliases it)
     std::unique_ptr<sim::VehiclePool> pool_;
+    // Address-stable per-slot storage (never freed or reallocated while World lives)
+    // so zero-copy SDK buffers (fsim_vehicle_sensed_ptr / fsim_vehicle_state_ptr)
+    // cannot dangle after removeVehicle() or new vehicle spawns.
+    std::deque<effects::SensedState> sensedStates_;
+    std::deque<sim::VehicleState> slideStates_;
     std::vector<std::unique_ptr<Entry>> entries_;               ///< by slot (null when never used)
     std::unordered_map<std::uint32_t, std::size_t> idToSlot_;
     std::vector<std::size_t> freeSlots_;
@@ -1375,7 +1383,7 @@ private:
     };
     std::vector<C2Node> c2Nodes_; ///< by id - kC2Nodes - 1, never reused
     std::vector<AgentRecord> agents_; ///< (ADR-31) every agent made, in order
-    std::vector<Designation> designations_; ///< (ADR-31, AB-2b) by id - kDesignations - 1, never reused
+    std::deque<Designation> designations_; ///< (ADR-31, AB-2b) by id - kDesignations - 1, never reused; deque keeps &estimate stable
     /// Each live designation's estimate from its track now (the step's start), or lapsed.
     void refreshDesignations();
     void stepDms();

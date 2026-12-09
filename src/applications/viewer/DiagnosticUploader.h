@@ -97,7 +97,11 @@ public:
                            std::size_t carrierCount,
                            double cameraDistM,
                            const std::string& scenarioId,
-                           const std::string& focusedEntity);
+                           const std::string& focusedEntity,
+                           double advanceMs = 0.0,
+                           double updateMs = 0.0,
+                           double recordMs = 0.0,
+                           double presentMs = 0.0);
 
     /// Update snapshotable runtime context (called at ~2 Hz or on scenario changes).
     void updateContext(const DiagnosticRuntimeContext& ctx);
@@ -133,12 +137,20 @@ private:
         std::uint32_t carriers = 0;
         double camDistM = 0.0;
         double rssMb = 0.0;
+        double advanceMs = 0.0;
+        double updateMs = 0.0;
+        double recordMs = 0.0;
+        double presentMs = 0.0;
     };
 
     struct StutterEvent {
         double wallS = 0.0;
         double simTimeS = 0.0;
         double frameMs = 0.0;
+        double advanceMs = 0.0;
+        double updateMs = 0.0;
+        double recordMs = 0.0;
+        double presentMs = 0.0;
         std::uint32_t entities = 0;
         double camDistM = 0.0;
         double rssMb = 0.0;

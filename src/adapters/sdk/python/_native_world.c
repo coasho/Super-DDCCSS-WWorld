@@ -486,13 +486,16 @@ PyObject* world_carrier_overlay(PyObject* o, PyObject* const* args, Py_ssize_t n
         return NULL;
     }
     for (Py_ssize_t i = 0; i < 4; ++i) {
-        PyTuple_SetItem(we, i, PyBool_FromLong(ov.wire_engaged[i] != 0));
-        PyTuple_SetItem(cf, i, PyBool_FromLong(ov.catapult_firing[i] != 0));
+        PyObject* we_i = PyBool_FromLong(ov.wire_engaged[i] != 0);
+        PyObject* cf_i = PyBool_FromLong(ov.catapult_firing[i] != 0);
         PyObject* pt = double_tuple(ov.wire_hook_ship_local[i], 3);
-        if (!pt) {
+        if (!we_i || !cf_i || !pt) {
+            Py_XDECREF(we_i); Py_XDECREF(cf_i); Py_XDECREF(pt);
             Py_DECREF(we); Py_DECREF(wh); Py_DECREF(wt); Py_DECREF(cf); Py_DECREF(cp);
             return NULL;
         }
+        PyTuple_SetItem(we, i, we_i);
+        PyTuple_SetItem(cf, i, cf_i);
         PyTuple_SetItem(wh, i, pt);
     }
     return Py_BuildValue("(INNNNNdOO)", ov.carrier_id, we, wh, wt, cf, cp, ov.meatball_norm,

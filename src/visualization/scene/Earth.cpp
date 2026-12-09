@@ -71,6 +71,24 @@ vsg::ref_ptr<vsg::Data> replaceMissingImagery(vsg::ref_ptr<vsg::Data> data) {
             p.g = shade(i, kOceanG);
             p.b = shade(i, kOceanB);
         });
+        // Convert 3-byte RGB8 to 4-byte RGBA8 on the background DatabasePager read thread so
+        // Vulkan upload uses a direct memcpy instead of scalar byte-by-byte expansion into
+        // write-combined host-coherent staging memory.
+        const auto w = rgb->width();
+        const auto h = rgb->height();
+        if (w > 0 && h > 0) {
+            auto props = rgb->properties;
+            props.format = VK_FORMAT_R8G8B8A8_UNORM;
+            props.stride = static_cast<std::uint32_t>(sizeof(vsg::ubvec4));
+            auto rgbaOut = vsg::ubvec4Array2D::create(w, h, props);
+            const vsg::ubvec3* src = rgb->data();
+            vsg::ubvec4* dst = rgbaOut->data();
+            const std::size_t n = rgb->valueCount();
+            for (std::size_t i = 0; i < n; ++i) {
+                dst[i] = vsg::ubvec4(src[i].r, src[i].g, src[i].b, 255);
+            }
+            return rgbaOut;
+        }
     }
     return data;
 }

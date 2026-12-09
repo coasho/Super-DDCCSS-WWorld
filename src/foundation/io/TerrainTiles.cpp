@@ -340,7 +340,6 @@ bool TerrainTiles::resolveSource(unsigned x, unsigned y, CompactTilePtr& outTile
     const unsigned z = options_.zoom;
     const std::uint64_t key0 = (static_cast<std::uint64_t>(z) << 48) | (static_cast<std::uint64_t>(x) << 24) | y;
     const std::size_t shard0 = static_cast<std::size_t>((key0 ^ (key0 >> 11) ^ (key0 >> 24) ^ (key0 >> 48)) & (Sources::kShards - 1));
-    const std::uint64_t curGen = diskWriteGen_.load(std::memory_order_acquire);
     int cachedAncestorDepth = -1;
     {
         SourceShard& s = sources_->shards[shard0];
@@ -359,14 +358,12 @@ bool TerrainTiles::resolveSource(unsigned x, unsigned y, CompactTilePtr& outTile
             outSy = y;
             return true;
         }
-        if (s.missingTreeGen == curGen) {
-            if (s.missingTree.count(key0)) {
-                outTile = nullptr;
-                return false;
-            }
-            if (auto ait = s.resolvedAncestor.find(key0); ait != s.resolvedAncestor.end()) {
-                cachedAncestorDepth = static_cast<int>(ait->second);
-            }
+        if (s.missingTree.count(key0)) {
+            outTile = nullptr;
+            return false;
+        }
+        if (auto ait = s.resolvedAncestor.find(key0); ait != s.resolvedAncestor.end()) {
+            cachedAncestorDepth = static_cast<int>(ait->second);
         }
     }
     if (cachedAncestorDepth > 0 && static_cast<unsigned>(cachedAncestorDepth) <= z) {
@@ -386,11 +383,7 @@ bool TerrainTiles::resolveSource(unsigned x, unsigned y, CompactTilePtr& outTile
             if (d > 0) {
                 SourceShard& s = sources_->shards[shard0];
                 UniqueWriteGuard lock(s.mutex);
-                if (s.missingTreeGen != curGen) {
-                    s.missingTree.clear();
-                    s.resolvedAncestor.clear();
-                    s.missingTreeGen = curGen;
-                } else if (s.resolvedAncestor.size() > 16384) {
+                if (s.resolvedAncestor.size() > 16384) {
                     s.resolvedAncestor.clear();
                 }
                 s.resolvedAncestor[key0] = static_cast<std::uint8_t>(d);
@@ -405,11 +398,7 @@ bool TerrainTiles::resolveSource(unsigned x, unsigned y, CompactTilePtr& outTile
     {
         SourceShard& s = sources_->shards[shard0];
         UniqueWriteGuard lock(s.mutex);
-        if (s.missingTreeGen != curGen) {
-            s.missingTree.clear();
-            s.resolvedAncestor.clear();
-            s.missingTreeGen = curGen;
-        } else if (s.missingTree.size() > 32768) {
+        if (s.missingTree.size() > 32768) {
             s.missingTree.clear();
         }
         s.missingTree.insert(key0);
@@ -1009,6 +998,46 @@ std::optional<double> TerrainTiles::cachedHeightAboveEllipsoidM(double latitudeR
                : rawH;
 }
 
+std::optional<double> TerrainTiles::cachedOrAncestorHeightAboveEllipsoidM(double latitudeRad, double longitudeRad) const {
+    double tx, ty;
+    mercatorTile(latitudeRad, longitudeRad, options_.zoom, tx, ty);
+    const double n = static_cast<double>(1u << options_.zoom);
+    const unsigned x = static_cast<unsigned>(std::floor(tx));
+    const unsigned y = static_cast<unsigned>(std::clamp(std::floor(ty), 0.0, n - 1.0));
+    const Key key{x, y};
+    auto finish = [&](double rawH) noexcept {
+        return options_.flattenRunways
+                   ? core::RunwayCatalog::global().flattenHeightM(latitudeRad, longitudeRad, rawH, false)
+                   : rawH;
+    };
+    Tile t;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (auto it = cache_.find(key); it != cache_.end()) {
+            t = it->second.first;
+        }
+    }
+    if (t) {
+        if (!t->valid()) return 0.0;
+        return finish(sample(*t, tx, ty, options_.meshDimension == 0));
+    }
+    if (fetch_) return std::nullopt;
+    CompactTilePtr resolved;
+    unsigned sd = 0, sx = 0, sy = 0;
+    if (!resolveSource(x, y, resolved, sd, sx, sy, nullptr) || !resolved || !resolved->valid()) {
+        return std::nullopt;
+    }
+    if (resolved->kind == CompactTile::Kind::Constant) return finish(static_cast<double>(resolved->baseM));
+    const bool centres = options_.meshDimension == 0;
+    if (sd == 0) return finish(sampleCompact(*resolved, tx, ty, centres));
+    const unsigned mask = (1u << sd) - 1u, qx = x & mask, qy = y & mask;
+    const double share = 1.0 / static_cast<double>(1u << sd);
+    const double rawH = bilinear(resolved->size, tx, ty, centres, [&](std::uint32_t i, std::uint32_t j) {
+        return static_cast<double>(ancestorTexelCompact(*resolved, qx, qy, share, i, j));
+    });
+    return finish(rawH);
+}
+
 void TerrainTiles::prefetch(double latitudeRad, double longitudeRad, double radiusM, unsigned threads) {
     double tx, ty;
     mercatorTile(latitudeRad, longitudeRad, options_.zoom, tx, ty);
@@ -1042,8 +1071,8 @@ void TerrainTiles::requestAround(double latitudeRad, double longitudeRad) {
     {
         std::lock_guard<std::mutex> cacheLock(mutex_);
         std::lock_guard<std::mutex> queueLock(queueMutex_);
-        for (int dy = -1; dy <= 1; ++dy)
-            for (int dx = -1; dx <= 1; ++dx) {
+        for (int dy = -1; dy <= 1 && queue_.size() < 64u; ++dy)
+            for (int dx = -1; dx <= 1 && queue_.size() < 64u; ++dx) {
                 const int y = cy + dy;
                 if (y < 0 || y >= n) continue;
                 const Key k{static_cast<unsigned>(((cx + dx) % n + n) % n), static_cast<unsigned>(y)};

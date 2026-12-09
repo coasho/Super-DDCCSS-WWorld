@@ -1726,8 +1726,11 @@ void World::prepareEngagements() {
         e->origin.timeToGoS=output.timeToGoS; e->origin.timeToActiveS=output.timeToActiveS;
         e->origin.burning=e->plantProviders.propulsion ? e->plantProviders.propulsion->burning(totalWeaponThrust(s)) : totalWeaponThrust(s)>.1;
         e->guidanceDemand[0]=output.acceleration.x; e->guidanceDemand[1]=output.acceleration.y; e->guidanceDemand[2]=output.acceleration.z;
-        if (output.active && !heat && spec.seeker!="semi_active_radar" &&
-                (old.phase==ms::WeaponPhase::Midcourse || old.phase==ms::WeaponPhase::Unguided)) eventsOut.push_back({"activation", 0});
+        if (!e->seekerActivated && output.active && !heat && spec.seeker!="semi_active_radar" &&
+                (old.phase==ms::WeaponPhase::Midcourse || old.phase==ms::WeaponPhase::Unguided)) {
+            e->seekerActivated = true;
+            eventsOut.push_back({"activation", 0});
+        }
         if (old.tracking && !output.tracking) eventsOut.push_back({"track_loss", old.holding});
         if (!old.tracking && output.tracking) eventsOut.push_back({"acquisition", output.holding});
         if (output.holding!=old.holding && output.holding>=ms::kDecoyIds && output.holding<kDesignations)

@@ -968,10 +968,10 @@ void FlowVolumes::add(const ipc::EngagementEvent& event, const vsg::EllipsoidMod
     // a ground strike's spill (its Fire event has the ground's normal): its cloud of fuel stands on the surface,
     // bounded below by the solid ground collider (B-53), and leaves a burning surface pool slick.
     const vsg::dvec3 normal(event.normalEcef[0], event.normalEcef[1], event.normalEcef[2]);
-    const bool groundStrike = fire && event.amountKg > 0.0 && vsg::length(normal) > 0.5;
+    const bool groundStrike = fire && event.amountKg >= 1e-2 && vsg::length(normal) > 0.5;
     // Preserve exact physical EngagementEvent::amountKg while capping Flow's volumetric spill mass so 100+ ton bomber
     // crashes form towering ~71 m multi-lobe fireballs with black soot billows inside Flow's 4096-leaf sparse atlas!
-    const double visualSpillKg = fire ? std::min(event.amountKg, 1800.0) : event.amountKg;
+    const double visualSpillKg = fire ? (event.amountKg >= 1e-2 ? std::min(event.amountKg, 1800.0) : 0.0) : event.amountKg;
     const double visualPoolKg = std::min(event.amountKg, 2500.0);
     if (groundStrike)
         // Hug the terrain/sea/mountain surface so the lower expansion collides with groundPlane_ and rolls radially

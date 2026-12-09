@@ -1164,7 +1164,7 @@ std::vector<ipc::EngagementEvent> World::detonateAt(const Detonation& d, const C
         if (destructionMode_ != DestructionModeV1::LightweightDebris || !(warhead->tntKg >= 0.5)) return;
         double lat = 0.0, lon = 0.0, altM = 0.0;
         ms::damage::geodetic(b.at, lat, lon, altM);
-        const double groundH = ground_ ? ground_->heightAboveEllipsoidM(lat, lon) : 0.0;
+        const double groundH = ground_ ? ground_->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
         const double aglM = altM - groundH;
         const double craterReachM = std::max(5.0, 2.5 * std::cbrt(warhead->tntKg));
         if (!std::isfinite(aglM) || aglM > craterReachM) return;

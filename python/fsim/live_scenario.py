@@ -1249,6 +1249,8 @@ class LiveSimulation:
         }
         self._manual_wind_override: bool = False
         self._events: list[dict[str, Any]] = []
+        self._last_engagement_serial: int = 0
+        self._damaged_weapon_ids: set[int] = set()
         self._on_start_hook: Callable[..., Any] | None = None
         self._on_step_hook: Callable[..., Any] | None = None
         self._on_command_hook: Callable[..., Any] | None = None
@@ -2128,7 +2130,7 @@ class LiveSimulation:
     # ------------------------------------------------------------------
     # Stepping, live carrier export, and interactive commands
     # ------------------------------------------------------------------
-    def step(self, steps: int = 1) -> dict[str, Any]:
+    def step(self, steps: int = 1, *, return_status: bool = True) -> dict[str, Any]:
         """Advance native physics by `steps` world ticks, invoking scenario `on_step(sim, t, dt)`."""
         if not self._started or self._world is None:
             raise RuntimeError("LiveSimulation is not started")
@@ -2148,7 +2150,7 @@ class LiveSimulation:
             self._record_carrier_snapshot(force=False)
             remaining -= batch
 
-        return self.status()
+        return self.status() if return_status else {}
 
     def handle_command(self, cmd: Mapping[str, Any]) -> dict[str, Any]:
         """Execute a live runtime interaction command and forward custom actions to `on_command(sim, cmd)`."""
@@ -2423,11 +2425,15 @@ class LiveSimulation:
             for c in self._world.carriers()
         ]
         weapons = self._referee.weapons()
-        damaged_weapons = {
-            int(ev.entity)
-            for ev in self._world.engagement_events(0)
-            if getattr(ev, "kind", "") == "damage" and int(getattr(ev, "entity", 0)) > 0
-        }
+        for ev in self._world.engagement_events(self._last_engagement_serial):
+            serial = int(getattr(ev, "serial", 0))
+            if serial > self._last_engagement_serial:
+                self._last_engagement_serial = serial
+            if getattr(ev, "kind", "") == "damage":
+                ent_id = int(getattr(ev, "entity", 0))
+                if ent_id > 0:
+                    self._damaged_weapon_ids.add(ent_id)
+        damaged_weapons = self._damaged_weapon_ids
         hits = 0
         for w in weapons:
             if int(getattr(w, "id", 0)) in damaged_weapons:

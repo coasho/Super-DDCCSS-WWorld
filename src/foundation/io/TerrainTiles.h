@@ -102,6 +102,10 @@ public:
     /// Height if the tile is already decoded (never blocks); else nullopt and
     /// the tile is queued for background loading.
     std::optional<double> cachedHeightAboveEllipsoidM(double latitudeRad, double longitudeRad);
+    /// Non-blocking height for visual overlays / cloud shore queries: checks
+    /// the decoded LRU cache first, then already-on-disk/ancestor source tiles
+    /// without triggering synchronous or background HTTP downloads.
+    std::optional<double> cachedOrAncestorHeightAboveEllipsoidM(double latitudeRad, double longitudeRad) const;
 
     /// Load every tile within `radiusM` of a position (blocking, parallel).
     void prefetch(double latitudeRad, double longitudeRad, double radiusM, unsigned threads = 8);
@@ -199,12 +203,11 @@ private:
         };
         std::unordered_map<std::uint64_t, ConstantEntry> constant;
         std::unordered_set<std::uint64_t> missing;
-        /// Negative cache for tiles whose full ancestor chain (d = 0..zoom) has no file on disk,
-        /// invalidated automatically when `diskWriteGen_` advances after a background download lands.
+        /// Negative cache for tiles whose full ancestor chain (d = 0..zoom) has no file on disk;
+        /// leaf downloads remove their specific key directly under `mutex`.
         std::unordered_set<std::uint64_t> missingTree;
         /// Cached resolved ancestor depth `sd` (> 0) for tiles missing `options_.zoom` on disk.
         std::unordered_map<std::uint64_t, std::uint8_t> resolvedAncestor;
-        std::uint64_t missingTreeGen = 0;
         std::size_t capacity = 256; ///< 64 shards * 256 = 16384 non-flat terrain tiles max
     };
     struct Sources {

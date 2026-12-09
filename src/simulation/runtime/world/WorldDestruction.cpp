@@ -732,11 +732,11 @@ ms::damage::V3 World::terrainNormalAt(double latRad, double lonRad) const noexce
         const double h = std::clamp(ground_->resolutionM(), 5.0, 60.0);
         const double dn = h / 6371000.0;
         const double de = h / (6371000.0 * std::max(cl, 1e-6));
-        const double slopeN = (ground_->heightAboveEllipsoidM(latRad + dn, lonRad) -
-                               ground_->heightAboveEllipsoidM(latRad - dn, lonRad)) /
+        const double slopeN = (ground_->pointHeightAboveEllipsoidM(latRad + dn, lonRad) -
+                               ground_->pointHeightAboveEllipsoidM(latRad - dn, lonRad)) /
                               (2.0 * h);
-        const double slopeE = (ground_->heightAboveEllipsoidM(latRad, lonRad + de) -
-                               ground_->heightAboveEllipsoidM(latRad, lonRad - de)) /
+        const double slopeE = (ground_->pointHeightAboveEllipsoidM(latRad, lonRad + de) -
+                               ground_->pointHeightAboveEllipsoidM(latRad, lonRad - de)) /
                               (2.0 * h);
         if (std::isfinite(slopeN) && std::isfinite(slopeE)) {
             const ms::damage::V3 n = ms::damage::normalized(north * (-slopeN) + east * (-slopeE) + up);
@@ -753,7 +753,7 @@ ms::damage::SurfaceKind World::detectImpactSurfaceAt(double latRad, double lonRa
     bool haveGround = false;
     if (ground_) {
         // Terrain DEM stores WGS-84 ellipsoidal height (not EGM96 MSL); open-ocean tiles sit at <= 0.25 m.
-        groundH = ground_->heightAboveEllipsoidM(latRad, lonRad);
+        groundH = ground_->pointHeightAboveEllipsoidM(latRad, lonRad);
         haveGround = std::isfinite(groundH);
         if (terrain_ && haveGround && groundH <= 0.25) return ms::damage::SurfaceKind::Water;
     }
@@ -1341,7 +1341,7 @@ void World::stepWreckSlidesAndFuel(double dt) {
                 nextSpeed = ms::damage::length(vel);
                 double lat = 0.0, lon = 0.0, h = 0.0;
                 ms::damage::geodetic(pos, lat, lon, h);
-                const double groundH = ground_ ? ground_->heightAboveEllipsoidM(lat, lon) : 0.0;
+                const double groundH = ground_ ? ground_->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
                 const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
                 const ms::damage::V3 up{cl * co, cl * so, sl};
                 const ms::damage::V3 north{-sl * co, -sl * so, cl}, east{-so, co, 0.0}, down = up * (-1.0);

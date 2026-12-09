@@ -294,7 +294,11 @@ void DiagnosticUploader::recordFrameSample(double wallSeconds,
                                            std::size_t carrierCount,
                                            double cameraDistM,
                                            const std::string& scenarioId,
-                                           const std::string& focusedEntity) {
+                                           const std::string& focusedEntity,
+                                           double advanceMs,
+                                           double updateMs,
+                                           double recordMs,
+                                           double presentMs) {
     bool triggerAutoStutter = false;
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -317,9 +321,20 @@ void DiagnosticUploader::recordFrameSample(double wallSeconds,
             static_cast<std::uint32_t>(carrierCount),
             cameraDistM,
             cachedRssMb_,
+            advanceMs,
+            updateMs,
+            recordMs,
+            presentMs,
         };
         frameRing_.push_back(s);
         if (frameRing_.size() > kMaxFrameRingSamples) frameRing_.pop_front();
+
+        // Always expire severe hitches outside the sliding 30 s window on every frame so
+        // stale bursts from 15 minutes earlier can never re-trigger an auto_stutter upload.
+        while (!recentSevereHitchWallS_.empty() &&
+               (wallSeconds - recentSevereHitchWallS_.front()) > 30.0) {
+            recentSevereHitchWallS_.pop_front();
+        }
 
         const bool warmedUp = (wallSeconds - scenarioEnteredWallS_) >= 6.0 && wallSeconds >= 8.0;
         if (warmedUp) {
@@ -328,16 +343,16 @@ void DiagnosticUploader::recordFrameSample(double wallSeconds,
             if (frameMs >= 250.0) {
                 ++hitchCount250ms_;
                 recentSevereHitchWallS_.push_back(wallSeconds);
-                while (!recentSevereHitchWallS_.empty() &&
-                       (wallSeconds - recentSevereHitchWallS_.front()) > 30.0) {
-                    recentSevereHitchWallS_.pop_front();
-                }
             }
             if (frameMs >= 120.0) {
                 StutterEvent ev{};
                 ev.wallS = wallSeconds;
                 ev.simTimeS = simTimeS;
                 ev.frameMs = frameMs;
+                ev.advanceMs = advanceMs;
+                ev.updateMs = updateMs;
+                ev.recordMs = recordMs;
+                ev.presentMs = presentMs;
                 ev.entities = static_cast<std::uint32_t>(entityCount);
                 ev.camDistM = cameraDistM;
                 ev.rssMb = cachedRssMb_;
@@ -662,10 +677,11 @@ void DiagnosticUploader::uploadWorker(std::string trigger, std::string userNote,
     // 2. Build perf_frames.csv
     std::ostringstream csv;
     csv << std::fixed << std::setprecision(3);
-    csv << "wall_s,sim_time_s,frame_ms,fps,entities,carriers,cam_dist_m,rss_mb\n";
+    csv << "wall_s,sim_time_s,frame_ms,fps,entities,carriers,cam_dist_m,rss_mb,adv_ms,upd_ms,rec_ms,pres_ms\n";
     for (const auto& f : frames) {
         csv << f.wallS << "," << f.simTimeS << "," << f.frameMs << "," << f.fps << ","
-            << f.entities << "," << f.carriers << "," << f.camDistM << "," << f.rssMb << "\n";
+            << f.entities << "," << f.carriers << "," << f.camDistM << "," << f.rssMb << ","
+            << f.advanceMs << "," << f.updateMs << "," << f.recordMs << "," << f.presentMs << "\n";
     }
 
     // 3. Build stutter_events.json
@@ -674,7 +690,10 @@ void DiagnosticUploader::uploadWorker(std::string trigger, std::string userNote,
     for (std::size_t i = 0; i < stutters.size(); ++i) {
         const auto& ev = stutters[i];
         stJson << "  {\"wallS\": " << ev.wallS << ", \"simTimeS\": " << ev.simTimeS
-               << ", \"frameMs\": " << ev.frameMs << ", \"entities\": " << ev.entities
+               << ", \"frameMs\": " << ev.frameMs
+               << ", \"advMs\": " << ev.advanceMs << ", \"updMs\": " << ev.updateMs
+               << ", \"recMs\": " << ev.recordMs << ", \"presMs\": " << ev.presentMs
+               << ", \"entities\": " << ev.entities
                << ", \"camDistM\": " << ev.camDistM << ", \"rssMb\": " << ev.rssMb
                << ", \"scenario\": \"" << jsonEscape(ev.scenarioId) << "\""
                << ", \"focused\": \"" << jsonEscape(ev.focusedEntity) << "\""

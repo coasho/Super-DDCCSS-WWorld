@@ -348,7 +348,7 @@ struct DebrisField::JoltWorld {
         up = {cl * co, cl * so, sl};
         const V3 north{-sl * co, -sl * so, cl};
         south = north * (-1.0);
-        originGroundH = ground ? ground->heightAboveEllipsoidM(lat, lon) : 0.0;
+        originGroundH = ground ? ground->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
         // Place local origin on the ground surface directly underneath the event so terrain Y ~ 0.
         originEcef = v3(refEcef) + up * (originGroundH - h);
 
@@ -412,7 +412,7 @@ struct DebrisField::JoltWorld {
                     const V3 pEcef = originEcef + east * x + south * z;
                     double lat = 0.0, lon = 0.0, h = 0.0;
                     ms::damage::geodetic(pEcef, lat, lon, h);
-                    const double gh = ground->heightAboveEllipsoidM(lat, lon);
+                    const double gh = ground->pointHeightAboveEllipsoidM(lat, lon);
                     // Account for Earth curvature drop relative to tangent plane so ECEF altitude matches exact surface!
                     const double ySample = (std::isfinite(gh) ? gh : originGroundH) - h;
                     samples[static_cast<std::size_t>(iz) * kN + ix] = static_cast<float>(ySample);
@@ -1732,7 +1732,7 @@ std::uint32_t DebrisField::spawnGroundWreck(const GroundWreckSpawn& in, const si
     // Place fuselage cleanly ON TOP OF the actual terrain heightfield along the local slope normal!
     double lat = 0.0, lon = 0.0, h = 0.0;
     ms::damage::geodetic(v3(in.positionEcef), lat, lon, h);
-    const double groundH = ground ? ground->heightAboveEllipsoidM(lat, lon) : 0.0;
+    const double groundH = ground ? ground->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
     const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
     const V3 up{cl * co, cl * so, sl};
     V3 n = v3(in.normalEcef);
@@ -1965,7 +1965,7 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
 
             double lat = 0.0, lon = 0.0, h = 0.0;
             ms::damage::geodetic(pos, lat, lon, h);
-            const double gh = ground ? ground->heightAboveEllipsoidM(lat, lon) : 0.0;
+            const double gh = ground ? ground->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
             const double sl = std::sin(lat), cl = std::cos(lat), so = std::sin(lon), co = std::cos(lon);
             const V3 up{cl * co, cl * so, sl};
             const double agl = h - gh;
@@ -2014,7 +2014,7 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
             const V3 north{-sl * co, -sl * so, cl};
             const V3 east{-so, co, 0.0};
             const V3 windEcef = north * windNorth + east * windEast;
-            const double gh = ground ? ground->heightAboveEllipsoidM(lat, lon) : 0.0;
+            const double gh = ground ? ground->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
 
             if (isEjectionArchetype(b.archetype)) {
                 if (b.archetype == ipc::DebrisArchetypeV1::EjectionParachute) {
@@ -2065,7 +2065,7 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
                     const V3 fwdRef = length(vHoriz) > 0.5 ? normalized(vHoriz) : north;
                     surfaceFrameQuat(fwdRef, swayUp, b.quatBodyToEcef);
                     ms::damage::geodetic(pos, lat, lon, h);
-                    const double gh2 = ground ? ground->heightAboveEllipsoidM(lat, lon) : 0.0;
+                    const double gh2 = ground ? ground->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
                     if (h <= gh2 + 1.15) {
                         pos += up * (gh2 + 1.05 - h);
                         vel = {0.0, 0.0, 0.0};
@@ -2109,7 +2109,7 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
                     pos += vel * dt;
                     integrateQuat(b.quatBodyToEcef, v3(b.omegaBodyRadS), dt);
                     ms::damage::geodetic(pos, lat, lon, h);
-                    const double gh2 = ground ? ground->heightAboveEllipsoidM(lat, lon) : 0.0;
+                    const double gh2 = ground ? ground->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
                     if (h <= gh2 + 0.50) {
                         pos += up * (gh2 + 0.45 - h);
                         vel = {0.0, 0.0, 0.0};
@@ -2139,7 +2139,7 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
                 pos += vel * dt;
                 integrateQuat(b.quatBodyToEcef, v3(b.omegaBodyRadS), dt);
                 ms::damage::geodetic(pos, lat, lon, h);
-                const double gh2 = ground ? ground->heightAboveEllipsoidM(lat, lon) : 0.0;
+                const double gh2 = ground ? ground->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
                 if (h <= gh2 + 0.35) {
                     pos += up * (gh2 + 0.30 - h);
                     vel = {0.0, 0.0, 0.0};
@@ -2163,7 +2163,7 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
                 vel = vel * std::exp(-1.1 * dt);
                 pos += vel * dt;
                 ms::damage::geodetic(pos, lat, lon, h);
-                const double gh2 = ground ? ground->heightAboveEllipsoidM(lat, lon) : 0.0;
+                const double gh2 = ground ? ground->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
                 const double foamLift = std::clamp(0.15 + 0.14 * b.halfExtentsM[0], 0.12, 0.90);
                 pos += up * (gh2 + foamLift - h);
                 store(b.positionEcef, pos);
@@ -2177,7 +2177,7 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
                 vel += up * (0.45 * dt);
                 pos += vel * dt;
                 ms::damage::geodetic(pos, lat, lon, h);
-                const double gh2 = ground ? ground->heightAboveEllipsoidM(lat, lon) : 0.0;
+                const double gh2 = ground ? ground->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
                 const double dustMinClear = std::clamp(0.35 * b.halfExtentsM[0], 0.08, 0.8);
                 if (h < gh2 + dustMinClear) pos += up * (gh2 + dustMinClear - h);
                 store(b.positionEcef, pos);
@@ -2191,7 +2191,7 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
                 vel = vel * std::exp(-1.4 * dt);
                 pos += vel * dt;
                 ms::damage::geodetic(pos, lat, lon, h);
-                const double gh2 = ground ? ground->heightAboveEllipsoidM(lat, lon) : 0.0;
+                const double gh2 = ground ? ground->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
                 const double u = std::clamp(b.ageS / std::max(b.maxAgeS, 0.5), 0.0, 1.0);
                 // Asymmetric ballistic fountain profile: fast sharp shoot-up, smooth gravity rain-down collapse!
                 const double rise = u < 0.28 ? std::sin((u / 0.28) * (0.5 * kPi))
@@ -2221,7 +2221,7 @@ void DebrisField::step(double dt, const sim::GroundProvider* ground, const sim::
             pos += vel * dt;
             integrateQuat(b.quatBodyToEcef, v3(b.omegaBodyRadS), dt);
             ms::damage::geodetic(pos, lat, lon, h);
-            const double gh2 = ground ? ground->heightAboveEllipsoidM(lat, lon) : 0.0;
+            const double gh2 = ground ? ground->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
             if (h <= gh2 + 0.15) {
                 retire(b);
                 continue;

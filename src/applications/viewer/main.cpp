@@ -2530,14 +2530,14 @@ int main(int argc, char** argv) {
             return std::nullopt;
         });
         tacviewRibbon.setGroundQuery([cameraGround](double lat, double lon) {
-            return cameraGround->cachedHeightAboveEllipsoidM(lat, lon);
+            return cameraGround->cachedOrAncestorHeightAboveEllipsoidM(lat, lon);
         });
         io::TerrainTiles::Options so = to;
         so.meshDimension = 0;
         so.cacheTiles = 64;
         auto shoreGround = std::make_shared<io::TerrainTiles>(so);
         clouds.setShoreQuery([shoreGround](double lat, double lon) {
-            return shoreGround->knownHeightAboveEllipsoidM(lat, lon);
+            return shoreGround->cachedOrAncestorHeightAboveEllipsoidM(lat, lon);
         });
     }
     camera->setFocus(ellipsoid->convertLatLongAltitudeToECEF(vsg::dvec3(opt.latitudeDeg, opt.longitudeDeg, 0.0)));
@@ -5492,9 +5492,11 @@ int main(int argc, char** argv) {
                 : ((selected >= 0 && static_cast<std::size_t>(selected) < meta.size()) ? meta[static_cast<std::size_t>(selected)].name : std::string());
             const double camDistNow = camera ? camera->distance() : 0.0;
             const double simNow = frame.hasBatch ? frame.displaySimTime : 0.0;
+            const auto& vt = viewer.timing();
             diagUploader.recordFrameSample(wallSeconds, simNow, viewer.frameSeconds() * 1e3, viewer.fps(),
                                            liveEntCount, frameCarriers.size(), camDistNow,
-                                           currentOpenScenarioId(), focusLbl);
+                                           currentOpenScenarioId(), focusLbl,
+                                           vt.advance * 1e3, vt.update * 1e3, vt.record * 1e3, vt.present * 1e3);
             if (wallSeconds - lastDiagCtxSyncWallS >= 0.6) {
                 lastDiagCtxSyncWallS = wallSeconds;
                 syncDiagRuntimeContext(simNow, liveEntCount, frameCarriers.size(), focusLbl, camDistNow);

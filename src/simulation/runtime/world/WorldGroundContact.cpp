@@ -827,7 +827,7 @@ void World::stepGroundContacts(double dt) {
             } else {
                 double lat = 0.0, lon = 0.0, h = 0.0;
                 ms::damage::geodetic(pEcef, lat, lon, h);
-                const double groundH = ground_ ? ground_->heightAboveEllipsoidM(lat, lon) : 0.0;
+                const double groundH = ground_ ? ground_->pointHeightAboveEllipsoidM(lat, lon) : 0.0;
                 const ms::damage::V3 up = localUpEcef(lat, lon);
                 surfN = terrainNormalAt(lat, lon);
                 const double cosSlope = std::clamp(ms::damage::dot(surfN, up), 0.35, 1.0);
