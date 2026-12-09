@@ -9,7 +9,9 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from fsim.world import AltitudeReference, AmtiMode, EmitterMode, Level, PayloadState, SpeedReference
+from fsim.fusion import FusionSourceKindV1
+from fsim.weapon_link import WeaponLinksV1
+from fsim.world import AltitudeReference, AmtiMode, AmtiTask, EmitterMode, Level, PayloadState, SpeedReference
 
 _EARTH_R = 6371000.0
 
@@ -80,6 +82,10 @@ class BvrCombatController:
 
         self.phase = "commit"
         self.phase_until_s = 0.0
+        self.rail_hold_until_s = -1.0
+        self.guided_track_id = 0
+        self.guide_until_s = -1.0
+        self._track_seen: dict[tuple[str, int], tuple[float, float, int]] = {}
         self.shots = 0
         self.wvr_shots = 0
         self.crank_count = 0
@@ -220,12 +226,58 @@ class BvrCombatController:
                 pass
         return missile_warn, stt_lock, threat_brg
 
-    def _steer_radar(self, ag: Any, az_center_rad: float, half_width_deg: float = 48.0,
-                     range_scale_m: float = 180000.0, bars: int = 4) -> None:
+    def _record_track_obs(self, kind: str, obj: Any, obs_t: float) -> tuple[float, int]:
+        key = (kind, int(obj.id if kind == "radar" else obj.track))
+        rec = self._track_seen.get(key)
+        if rec is None:
+            self._track_seen[key] = (obs_t, obs_t, 1)
+            return 0.0, 1
+        first_t, last_t, count = rec
+        if obs_t > last_t + 1e-4:
+            count += 1
+            self._track_seen[key] = (first_t, obs_t, count)
+        return max(0.0, obs_t - first_t), count
+
+    def _designate_for_weapon(self, ag: Any, target: dict[str, Any]) -> int:
+        # Prefer platform-fused designation so midcourse datalink seamlessly spans radar + Link-16 handoffs.
+        try:
+            fused = ag.fused_tracks_v1()
+            if fused:
+                want_kind = FusionSourceKindV1.LOCAL_RADAR if target["kind"] == "radar" else FusionSourceKindV1.DELIVERED_LINK
+                want_trk = int(target["obj"].id if target["kind"] == "radar" else target["obj"].track)
+                want_pld = int(self.radar_idx if target["kind"] == "radar" else target["obj"].payload)
+                want_sys = 0 if target["kind"] == "radar" else int(target["obj"].source)
+                for fe in fused:
+                    for src in fe.sources:
+                        if src.kind == want_kind and int(src.payload) == want_pld and int(src.track) == want_trk:
+                            if want_kind == FusionSourceKindV1.LOCAL_RADAR or int(src.system) == want_sys:
+                                tid = int(WeaponLinksV1(ag).designate_fused(fe.id))
+                                if tid:
+                                    return tid
+        except Exception:
+            pass
+        try:
+            if target["kind"] == "radar" and self.radar_idx is not None:
+                return int(ag.designate(self.radar_idx, target["obj"].id))
+            lt = target["obj"]
+            return int(ag.designate_link(lt.source, lt.payload, lt.track))
+        except Exception:
+            return 0
+
+    def _steer_radar(self, ag: Any, az_center_rad: float, half_width_deg: float = 40.0,
+                     range_scale_m: float = 180000.0, bars: int = 3) -> None:
         if self.radar_idx is None or not self.radar_ready:
             return
+        # Never clobber an active focused TWS midcourse guidance track with a wide volume scan!
+        if self.guided_track_id:
+            try:
+                rs = ag.radar_status(self.radar_idx)
+                if rs is not None and rs.searching and rs.task == AmtiTask.TRACK and rs.designated_track == self.guided_track_id:
+                    return
+            except Exception:
+                pass
         az = _clamp(az_center_rad, -math.radians(52.0), math.radians(52.0))
-        if abs(az - self.last_radar_az) < math.radians(14.0) and self._last_radar_hw == (half_width_deg, bars):
+        if abs(az - self.last_radar_az) < math.radians(16.0) and self._last_radar_hw == (half_width_deg, bars):
             return
         try:
             ag.amti_search(
@@ -244,15 +296,24 @@ class BvrCombatController:
     def _fire_weapon(self, sim: Any, ag: Any, target: dict[str, Any], store: str, t: float, is_wvr: bool = False) -> bool:
         if self.stores_idx is None or ag.payloads[self.stores_idx].state != PayloadState.OPERATE:
             return False
-        tid = 0
-        try:
-            if target["kind"] == "radar" and self.radar_idx is not None:
-                tid = ag.designate(self.radar_idx, target["obj"].id)
-            else:
-                lt = target["obj"]
-                tid = ag.designate_link(lt.source, lt.payload, lt.track)
-        except Exception:
-            tid = 0
+        # Engage focused TWS track mode BEFORE firing BVR Fox-3 so midcourse RF datalink stays fresh (< 1.2 s gap < 2.0 s max age)
+        if not is_wvr and target["kind"] == "radar" and self.radar_idx is not None:
+            try:
+                trk_id = int(target["obj"].id)
+                ag.amti_track(
+                    trk_id,
+                    self.radar_idx,
+                    mode=AmtiMode.TRACK_WHILE_SCAN,
+                    illuminate=False,
+                    range_scale_m=max(160000.0, target["range_m"] * 1.4),
+                )
+                self.guided_track_id = trk_id
+                est_pitbull = _clamp((target["range_m"] - 22000.0) / 900.0 + 10.0, 14.0, 58.0)
+                self.guide_until_s = max(self.guide_until_s, t + est_pitbull)
+                self._last_radar_hw = None
+            except Exception:
+                pass
+        tid = self._designate_for_weapon(ag, target)
         if not tid:
             return False
         try:
@@ -262,6 +323,8 @@ class BvrCombatController:
                 self.wvr_shots += 1
             else:
                 self.shots += 1
+                # Hold nose hot for 1.8 s while missile completes 1.0 s power-up and leaves the rail cleanly
+                self.rail_hold_until_s = t + 1.8
             sim.log(f"{self.callsign} {'Fox-2' if is_wvr else 'Fox-3'} ({store}) at {target['range_m']/1000.0:.1f} km")
             return True
         except Exception:
@@ -284,16 +347,41 @@ class BvrCombatController:
                         self.radar_idx,
                         AmtiMode.TRACK_WHILE_SCAN,
                         azimuth_centre_rad=0.0,
-                        azimuth_half_width_rad=math.radians(48.0),
-                        bars=4,
+                        azimuth_half_width_rad=math.radians(40.0),
+                        bars=3,
                         range_scale_m=180000.0,
                     )
                     self.radar_ready = True
             except Exception:
                 pass
 
+        # Release focused TWS guidance track once missile reaches pitbull or track drops
+        if self.guided_track_id and self.radar_idx is not None:
+            still_ok = False
+            if t < self.guide_until_s:
+                try:
+                    rs = ag.radar_status(self.radar_idx)
+                    if rs is not None and rs.searching and rs.task == AmtiTask.TRACK and rs.designated_track == self.guided_track_id:
+                        still_ok = True
+                except Exception:
+                    pass
+            if not still_ok:
+                self.guided_track_id = 0
+                self.guide_until_s = -1.0
+                self._last_radar_hw = None
+
         candidates = self._gather_hostile_tracks(ag, own, t)
+        for c in candidates:
+            obs_t = float(getattr(c["obj"], "last_update_s", getattr(c["obj"], "time_s", t)))
+            age_s, cnt = self._record_track_obs(c["kind"], c["obj"], obs_t)
+            c["track_age_s"] = age_s
+            c["track_obs"] = cnt
         target = self._sort_target(candidates)
+        if self.guided_track_id:
+            for c in candidates:
+                if c["kind"] == "radar" and int(c["obj"].id) == self.guided_track_id:
+                    target = c
+                    break
         missile_warn, stt_lock, rwr_brg = self._scan_rwr(ag, psi)
 
         # WVR Transition (< 11 km)
@@ -347,19 +435,23 @@ class BvrCombatController:
                 self.crank_sign = -self.crank_sign
             return
 
-        # Post-launch F-Pole Crank (maintains datalink midcourse updates)
+        # Post-launch Rail Hold (1.8 s nose-hot for 1.0 s power-up) -> F-Pole Crank (maintains focused TWS midcourse datalink)
         if self.phase == "crank" and t < self.phase_until_s and target is not None:
-            crank_hdg = _wrap_2pi(target["brg"] + self.crank_sign * self.crank_rad)
-            crank_alt = _clamp(max(self.patrol_altitude_m - 500.0, target["alt"] + 200.0), 7500.0, 13800.0)
+            if t < self.rail_hold_until_s:
+                cmd_hdg = _wrap_2pi(target["brg"])
+            else:
+                safe_crank = min(self.crank_rad, math.radians(40.0))
+                cmd_hdg = _wrap_2pi(target["brg"] + self.crank_sign * safe_crank)
+            crank_alt = _clamp(max(self.patrol_altitude_m - 400.0, target["alt"] + 200.0), 7500.0, 13800.0)
             ag.submit_hsa(
-                heading_rad=crank_hdg,
-                speed=max(320.0, self.patrol_speed_ms - 10.0),
+                heading_rad=cmd_hdg,
+                speed=max(325.0, self.patrol_speed_ms - 10.0),
                 speed_reference=SpeedReference.TRUE_AIRSPEED,
                 altitude_m=crank_alt,
                 altitude_reference=AltitudeReference.MSL,
             )
-            if (t - self.last_shot_s) >= 2.2:
-                self._steer_radar(ag, _wrap_pi(target["brg"] - crank_hdg), half_width_deg=36.0, bars=4)
+            if not self.guided_track_id and (t - self.last_shot_s) >= 2.2:
+                self._steer_radar(ag, _wrap_pi(target["brg"] - psi), half_width_deg=28.0, bars=2)
             return
         elif self.phase == "crank" and t >= self.phase_until_s:
             self.phase = "recommit"
@@ -374,19 +466,21 @@ class BvrCombatController:
                 altitude_m=des_alt,
                 altitude_reference=AltitudeReference.MSL,
             )
-            self._steer_radar(ag, _wrap_pi(target["brg"] - psi), half_width_deg=42.0)
+            self._steer_radar(ag, _wrap_pi(target["brg"] - psi), half_width_deg=36.0, bars=3)
 
             eff_max_rng = self.r_pi_m if self.shots == 0 else self.r_tr_m
+            track_converged = target.get("track_obs", 1) >= 2 or target.get("track_age_s", 0.0) >= 1.5 or target["range_m"] < 45000.0
             if (
                 self.weapon_store
                 and self.shots < self.max_shots
+                and track_converged
                 and (t - self.last_shot_s) >= self.shot_interval_s
                 and 11500.0 < target["range_m"] <= eff_max_rng
-                and abs(target["ata"]) <= math.radians(40.0)
+                and abs(target["ata"]) <= math.radians(32.0)
             ):
                 if self._fire_weapon(sim, ag, target, self.weapon_store, t, is_wvr=False):
                     self.phase = "crank"
-                    self.phase_until_s = t + self.crank_duration_s
+                    self.phase_until_s = t + max(self.crank_duration_s, 18.0)
                     self.crank_count += 1
                     self.crank_sign = -self.crank_sign
         else:

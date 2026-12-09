@@ -75,6 +75,7 @@ class SarhFighterController:
         self.phase = "commit"
         self.illuminating_until_s = -1.0
         self.illuminated_track_id = 0
+        self.rail_hold_until_s = -1.0
         self.notch_until_s = -1.0
         self.sarh_shots = 0
         self.ir_shots = 0
@@ -270,12 +271,13 @@ class SarhFighterController:
             if illum_warn and (t - self.last_cm_s) >= 1.4:
                 if sim.dispense(self.callsign, "flare") or sim.dispense(self.callsign, "chaff"):
                     self.last_cm_s = t
+            wvr_max_ob = math.radians(34.0 if self.wvr_store == "r-73" else 22.0)
             if (
                 self.wvr_store
                 and self.wvr_shots < 2
                 and (t - self.last_shot_s) >= 5.5
-                and 750.0 <= target["range_m"] <= 6800.0
-                and abs(target["ata"]) <= math.radians(32.0)
+                and 900.0 <= target["range_m"] <= 6200.0
+                and abs(target["ata"]) <= wvr_max_ob
                 and self.stores_idx is not None
                 and ag.payloads[self.stores_idx].state == PayloadState.OPERATE
             ):
@@ -298,13 +300,17 @@ class SarhFighterController:
                         pass
             return
 
-        # While illuminating our own Fox-1, hold smooth F-Pole crank inside radar gimbal limits (<= 44 deg)!
+        # While illuminating our own Fox-1: hold nose hot during 1.8 s power-up, then smooth <= 34 deg F-Pole crank inside gimbal!
         if holding_illumination and target is not None:
             self.phase = "illuminate_crank"
-            crank_hdg = _wrap_2pi(target["brg"] + self.crank_sign * self.crank_rad)
+            if t < self.rail_hold_until_s:
+                cmd_hdg = _wrap_2pi(target["brg"])
+            else:
+                safe_crank = min(self.crank_rad, math.radians(34.0))
+                cmd_hdg = _wrap_2pi(target["brg"] + self.crank_sign * safe_crank)
             ag.submit_hsa(
-                heading_rad=crank_hdg,
-                speed=max(290.0, self.patrol_speed_ms - 15.0),
+                heading_rad=cmd_hdg,
+                speed=max(295.0, self.patrol_speed_ms - 15.0),
                 speed_reference=SpeedReference.TRUE_AIRSPEED,
                 altitude_m=_clamp(alt_m, 5000.0, 11800.0),
                 altitude_reference=AltitudeReference.MSL,
@@ -348,7 +354,7 @@ class SarhFighterController:
                 altitude_reference=AltitudeReference.MSL,
             )
 
-            # 1) SARH Fox-1 launch (requires own radar track -> STT illuminate=True!)
+            # 1) SARH Fox-1 launch (requires own radar track -> STT illuminate=True held until full flight time!)
             if (
                 self.sarh_store
                 and self.sarh_shots < self.max_sarh_shots
@@ -356,7 +362,7 @@ class SarhFighterController:
                 and self.radar_idx is not None
                 and (t - self.last_shot_s) >= 14.0
                 and 9000.0 <= target["range_m"] <= self.r_launch_m
-                and abs(target["ata"]) <= math.radians(38.0)
+                and abs(target["ata"]) <= math.radians(30.0)
                 and self.stores_idx is not None
                 and ag.payloads[self.stores_idx].state == PayloadState.OPERATE
             ):
@@ -373,7 +379,8 @@ class SarhFighterController:
                         ag.strike(store=self.sarh_store, quantity=1, target=tid, consent=False)
                         self.sarh_shots += 1
                         self.last_shot_s = t
-                        est_tof = _clamp(target["range_m"] / 750.0 + 8.0, 14.0, 42.0)
+                        self.rail_hold_until_s = t + 1.8
+                        est_tof = _clamp(target["range_m"] / 580.0 + 16.0, 18.0, 72.0)
                         self.illuminated_track_id = trk_id
                         self.illuminating_until_s = t + est_tof
                         self.crank_sign = -self.crank_sign

@@ -8,7 +8,9 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from fsim.world import AltitudeReference, AmtiMode, EmitterMode, PayloadState, SpeedReference
+from fsim.fusion import FusionSourceKindV1
+from fsim.weapon_link import WeaponLinksV1
+from fsim.world import AltitudeReference, AmtiMode, AmtiTask, EmitterMode, PayloadState, SpeedReference
 
 _EARTH_R = 6371000.0
 
@@ -74,6 +76,10 @@ class VlraamFighterController:
 
         self.phase = "commit"
         self.phase_until_s = -1.0
+        self.rail_hold_until_s = -1.0
+        self.guided_track_id = 0
+        self.guide_until_s = -1.0
+        self._track_seen: dict[tuple[str, int], tuple[float, float, int]] = {}
         self.shots = 0
         self.sec_shots = 0
         self.last_shot_s = -99.0
@@ -201,15 +207,59 @@ class VlraamFighterController:
                 pass
         return False, None
 
-    def _steer_radar(self, ag: Any, az_center_rad: float, range_scale_m: float = 280000.0) -> None:
+    def _record_track_obs(self, kind: str, obj: Any, obs_t: float) -> tuple[float, int]:
+        key = (kind, int(obj.id if kind == "radar" else obj.track))
+        rec = self._track_seen.get(key)
+        if rec is None:
+            self._track_seen[key] = (obs_t, obs_t, 1)
+            return 0.0, 1
+        first_t, last_t, count = rec
+        if obs_t > last_t + 1e-4:
+            count += 1
+            self._track_seen[key] = (first_t, obs_t, count)
+        return max(0.0, obs_t - first_t), count
+
+    def _designate_for_weapon(self, ag: Any, target: dict[str, Any]) -> int:
+        try:
+            fused = ag.fused_tracks_v1()
+            if fused:
+                want_kind = FusionSourceKindV1.LOCAL_RADAR if target["kind"] == "radar" else FusionSourceKindV1.DELIVERED_LINK
+                want_trk = int(target["obj"].id if target["kind"] == "radar" else target["obj"].track)
+                want_pld = int(self.radar_idx if target["kind"] == "radar" else target["obj"].payload)
+                want_sys = 0 if target["kind"] == "radar" else int(target["obj"].source)
+                for fe in fused:
+                    for src in fe.sources:
+                        if src.kind == want_kind and int(src.payload) == want_pld and int(src.track) == want_trk:
+                            if want_kind == FusionSourceKindV1.LOCAL_RADAR or int(src.system) == want_sys:
+                                tid = int(WeaponLinksV1(ag).designate_fused(fe.id))
+                                if tid:
+                                    return tid
+        except Exception:
+            pass
+        try:
+            if target["kind"] == "radar" and self.radar_idx is not None:
+                return int(ag.designate(self.radar_idx, target["obj"].id))
+            lt = target["obj"]
+            return int(ag.designate_link(lt.source, lt.payload, lt.track))
+        except Exception:
+            return 0
+
+    def _steer_radar(self, ag: Any, az_center_rad: float, range_scale_m: float = 260000.0) -> None:
         if self.radar_idx is None or not self.radar_ready:
             return
+        if self.guided_track_id:
+            try:
+                rs = ag.radar_status(self.radar_idx)
+                if rs is not None and rs.searching and rs.task == AmtiTask.TRACK and rs.designated_track == self.guided_track_id:
+                    return
+            except Exception:
+                pass
         az = _clamp(az_center_rad, -math.radians(52.0), math.radians(52.0))
         if abs(az - self.last_radar_az) < math.radians(16.0):
             return
         try:
-            hw = math.radians(40.0) if self.role == "hvaa_hunter" else math.radians(46.0)
-            el_c = math.radians(-2.0) if self.role == "hvaa_hunter" else math.radians(1.5)
+            hw = math.radians(32.0) if self.role == "hvaa_hunter" else math.radians(38.0)
+            el_c = math.radians(-1.5) if self.role == "hvaa_hunter" else math.radians(1.0)
             ag.amti_search(
                 self.radar_idx,
                 AmtiMode.TRACK_WHILE_SCAN,
@@ -239,17 +289,40 @@ class VlraamFighterController:
                         self.radar_idx,
                         AmtiMode.TRACK_WHILE_SCAN,
                         azimuth_centre_rad=0.0,
-                        azimuth_half_width_rad=math.radians(40.0 if self.role == "hvaa_hunter" else 46.0),
-                        elevation_centre_rad=math.radians(-2.0 if self.role == "hvaa_hunter" else 1.5),
+                        azimuth_half_width_rad=math.radians(34.0 if self.role == "hvaa_hunter" else 38.0),
+                        elevation_centre_rad=math.radians(-1.5 if self.role == "hvaa_hunter" else 1.0),
                         bars=3,
-                        range_scale_m=280000.0 if self.role == "hvaa_hunter" else 180000.0,
+                        range_scale_m=260000.0 if self.role == "hvaa_hunter" else 180000.0,
                     )
                     self.radar_ready = True
             except Exception:
                 pass
 
+        if self.guided_track_id and self.radar_idx is not None:
+            still_ok = False
+            if t < self.guide_until_s:
+                try:
+                    rs = ag.radar_status(self.radar_idx)
+                    if rs is not None and rs.searching and rs.task == AmtiTask.TRACK and rs.designated_track == self.guided_track_id:
+                        still_ok = True
+                except Exception:
+                    pass
+            if not still_ok:
+                self.guided_track_id = 0
+                self.guide_until_s = -1.0
+
         tracks = self._gather_tracks(ag, own, t)
+        for tr in tracks:
+            obs_t = float(getattr(tr["obj"], "last_update_s", getattr(tr["obj"], "time_s", t)))
+            age_s, cnt = self._record_track_obs(tr["kind"], tr["obj"], obs_t)
+            tr["track_age_s"] = age_s
+            tr["track_obs"] = cnt
         target = self._select_target(tracks)
+        if self.guided_track_id:
+            for tr in tracks:
+                if tr["kind"] == "radar" and int(tr["obj"].id) == self.guided_track_id:
+                    target = tr
+                    break
         nearest = min(tracks, key=lambda tr: tr["range_m"]) if tracks else None
         mws, rwr_brg = self._scan_rwr(ag, psi)
 
@@ -276,15 +349,19 @@ class VlraamFighterController:
             return
 
         if self.phase == "crank" and t < self.phase_until_s and target is not None:
-            crank_hdg = _wrap_2pi(target["brg"] + self.crank_sign * self.crank_rad)
+            if t < self.rail_hold_until_s:
+                cmd_hdg = _wrap_2pi(target["brg"])
+            else:
+                safe_crank = min(self.crank_rad, math.radians(34.0 if self.role == "hvaa_hunter" else 40.0))
+                cmd_hdg = _wrap_2pi(target["brg"] + self.crank_sign * safe_crank)
             ag.submit_hsa(
-                heading_rad=crank_hdg,
+                heading_rad=cmd_hdg,
                 speed=max(350.0, self.patrol_speed_ms - 30.0),
                 speed_reference=SpeedReference.TRUE_AIRSPEED,
                 altitude_m=self.patrol_altitude_m,
                 altitude_reference=AltitudeReference.MSL,
             )
-            if (t - self.last_shot_s) >= 2.2:
+            if not self.guided_track_id and (t - self.last_shot_s) >= 2.2:
                 self._steer_radar(ag, _wrap_pi(target["brg"] - psi))
             return
         elif self.phase == "crank":
@@ -301,12 +378,15 @@ class VlraamFighterController:
             self._steer_radar(ag, _wrap_pi(target["brg"] - psi))
 
             use_store = ""
+            # Require converged velocity estimate (>= 2 updates or >= 2.0 s) before launching VLRAAM > 60 km!
+            trk_conv = target.get("track_obs", 1) >= 2 or target.get("track_age_s", 0.0) >= 2.0
             if (
                 t >= 6.0
+                and trk_conv
                 and self.weapon_store
                 and self.shots < self.max_primary_shots
                 and 20000.0 <= target["range_m"] <= self.r_launch_m
-                and abs(target["ata"]) <= math.radians(38.0)
+                and abs(target["ata"]) <= math.radians(32.0)
             ):
                 use_store = self.weapon_store
             elif (
@@ -315,7 +395,7 @@ class VlraamFighterController:
                 and self.sec_shots < 2
                 and nearest is not None
                 and 10000.0 <= nearest["range_m"] <= self.r_secondary_m
-                and abs(nearest["ata"]) <= math.radians(40.0)
+                and abs(nearest["ata"]) <= math.radians(34.0)
             ):
                 target = nearest
                 use_store = self.secondary_store
@@ -326,25 +406,34 @@ class VlraamFighterController:
                 and self.stores_idx is not None
                 and ag.payloads[self.stores_idx].state == PayloadState.OPERATE
             ):
-                tid = 0
-                try:
-                    if target["kind"] == "radar" and self.radar_idx is not None:
-                        tid = ag.designate(self.radar_idx, target["obj"].id)
-                    else:
-                        lt = target["obj"]
-                        tid = ag.designate_link(lt.source, lt.payload, lt.track)
-                except Exception:
-                    tid = 0
+                if target["kind"] == "radar" and self.radar_idx is not None:
+                    try:
+                        trk_id = int(target["obj"].id)
+                        ag.amti_track(
+                            trk_id,
+                            self.radar_idx,
+                            mode=AmtiMode.TRACK_WHILE_SCAN,
+                            illuminate=False,
+                            range_scale_m=max(180000.0, target["range_m"] * 1.4),
+                        )
+                        self.guided_track_id = trk_id
+                    except Exception:
+                        pass
+                tid = self._designate_for_weapon(ag, target)
                 if tid:
                     try:
                         ag.strike(store=use_store, quantity=1, target=tid, consent=False)
                         if use_store == self.weapon_store:
                             self.shots += 1
+                            est_pitbull = _clamp((target["range_m"] - 40000.0) / 1050.0 + 18.0, 22.0, 95.0)
                         else:
                             self.sec_shots += 1
+                            est_pitbull = _clamp((target["range_m"] - 18000.0) / 880.0 + 12.0, 16.0, 48.0)
                         self.last_shot_s = t
+                        self.rail_hold_until_s = t + 1.8
+                        self.guide_until_s = max(self.guide_until_s, t + est_pitbull)
                         self.phase = "crank"
-                        self.phase_until_s = t + 22.0
+                        self.phase_until_s = t + min(est_pitbull, 42.0 if use_store == self.weapon_store else 22.0)
                         self.crank_sign = -self.crank_sign
                         sim.log(f"{self.callsign} Fox-3 ({use_store}) at {target['range_m']/1000.0:.1f} km")
                     except Exception:

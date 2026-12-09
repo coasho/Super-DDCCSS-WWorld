@@ -35,6 +35,9 @@ FLAGSHIP_IDS = (
     "bvr_coldwar_sarh",
     "bvr_ramjet_vs_dualpulse",
     "honest_aerial_refuel",
+    "missile_bvr_guidance_range",
+    "missile_sarh_illumination_test",
+    "missile_wvr_ir_eccm_test",
     "plan_carrier_group",
     "runway_and_midair_impact",
     "usn_dual_carriers",
@@ -922,6 +925,57 @@ class TestLiveNativeExecution(unittest.TestCase):
                                     self.assertEqual(getattr(c, "truth", 0), 0)
                         for lt in ag.link_tracks():
                             self.assertEqual(getattr(lt, "truth", 0), 0)
+
+
+    def test_three_missile_strike_test_ranges_guidance_chains_and_isolation(self) -> None:
+        # 1) SARH continuous STT illumination vs broken illumination control group
+        with _LIVE.LiveSimulation.from_script(
+            "missile_sarh_illumination_test", scenarios_dir=SCENARIOS_DIR, seed=42, publish=False, terrain=False, frame_skip=5
+        ) as sim:
+            for _ in range(240):  # ~40 s
+                sim.step(4)
+            sb = sim.user_state.get("range_scoreboard", {})
+            self.assertIn("blue-eagle-hold", sb)
+            self.assertIn("blue-eagle-drop", sb)
+            self.assertIn("blue-flanker-hold", sb)
+            self.assertGreaterEqual(sb["blue-eagle-hold"]["supported_pct"], 90.0)
+            self.assertEqual(sb["blue-eagle-hold"]["end"], "detonated")
+            self.assertLessEqual(sb["blue-eagle-drop"]["supported_pct"], 20.0)
+            self.assertNotEqual(sb["blue-eagle-drop"]["end"], "detonated")
+            self.assertGreaterEqual(sb["blue-flanker-hold"]["supported_pct"], 90.0)
+            self.assertEqual(sb["blue-flanker-hold"]["end"], "detonated")
+
+        # 2) BVR ARH midcourse datalink ON vs datalink OFF control group (fast check past launch + DL divergence)
+        with _LIVE.LiveSimulation.from_script(
+            "missile_bvr_guidance_range", scenarios_dir=SCENARIOS_DIR, seed=42, publish=False, terrain=False, frame_skip=5
+        ) as sim:
+            for _ in range(180):  # ~30 s: all 4 lanes launched, Lane 3 severed DL, Lanes 1/2/4 sustained DL
+                sim.step(4)
+            sb = sim.user_state.get("range_scoreboard", {})
+            self.assertGreaterEqual(len(sb), 4)
+            self.assertGreaterEqual(sb["blue-pl15-dl"]["supported_pct"], 85.0)
+            self.assertGreaterEqual(sb["blue-r37m-dl"]["supported_pct"], 85.0)
+            self.assertLessEqual(sb["blue-pl15-nodl"]["supported_pct"], 25.0)
+            for ag in sim.agents.values():
+                for p in ag.payloads:
+                    if p.family == "air_radar":
+                        for trk in ag.amti_tracks(p.index):
+                            self.assertEqual(getattr(trk, "truth", 0), 0)
+
+        # 3) WVR IIR vs classic IR flare rejection & HOBS
+        with _LIVE.LiveSimulation.from_script(
+            "missile_wvr_ir_eccm_test", scenarios_dir=SCENARIOS_DIR, seed=42, publish=False, terrain=False, frame_skip=5
+        ) as sim:
+            for _ in range(150):  # ~25 s
+                sim.step(4)
+            sb = sim.user_state.get("range_scoreboard", {})
+            self.assertGreaterEqual(len(sb), 4)
+            self.assertEqual(sb["blue-viper-9x"]["end"], "detonated")
+            self.assertGreaterEqual(sb["blue-viper-9x"]["tracking_pct"], 85.0)
+            self.assertEqual(sb["blue-typhoon-hobs"]["end"], "detonated")
+            self.assertGreaterEqual(sb["blue-typhoon-hobs"]["tracking_pct"], 85.0)
+            self.assertLessEqual(sb["blue-eagle-9m"]["tracking_pct"], 40.0)
+            self.assertLessEqual(sb["blue-flanker-73"]["tracking_pct"], 40.0)
 
 
 if __name__ == "__main__":

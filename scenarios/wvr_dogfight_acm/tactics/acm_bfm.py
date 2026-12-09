@@ -508,7 +508,7 @@ class AcmFighterController:
 
         # --- Post-Merge Disciplined HOBS Fox-2 & Lead-Compensated Gun Tracking ---
         post_merge_elapsed = t - (self.merge_time_s or t)
-        if post_merge_elapsed < 0.8:
+        if post_merge_elapsed < 2.4:
             return
 
         # True 3-D off-boresight angle to current bandit position (require fresh ACM/STT or Link track <= 2.5 s)
@@ -518,9 +518,9 @@ class AcmFighterController:
         true_ob = math.acos(_clamp(tbx / tmag, -1.0, 1.0))
 
         if fresh_track and not self._friendly_in_fire_cone(own, friendlies, bandit["brg"], rng):
-            # 1) HOBS Fox-2 (AIM-9X / R-73): inside launch FOV with 1.0 s power-up closing margin
-            max_ob_rad = math.radians(45.0 if self.weapon_store == "r-73" else 55.0)
-            min_rng = max(550.0, 420.0 + 0.9 * max(0.0, vc))
+            # 1) HOBS Fox-2 (AIM-9X / R-73): inside launch FOV with full 1.0 s power-up + arming closing margin
+            max_ob_rad = math.radians(42.0 if self.weapon_store == "r-73" else 52.0)
+            min_rng = max(750.0, 650.0 + 1.45 * max(0.0, vc))
             if (
                 self.weapon_store
                 and self.shots < self.max_shots
