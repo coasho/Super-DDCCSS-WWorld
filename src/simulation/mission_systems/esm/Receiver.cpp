@@ -323,7 +323,11 @@ public:
             case EmitterMode::Illumination: c.mode = mainBeam ? e.mode : EmitterMode::Search; break;
             default: c.mode = e.mode; break;
             }
-            c.warning = mainBeam && (c.mode == EmitterMode::Lock || c.mode == EmitterMode::Illumination || c.mode == EmitterMode::Seeker);
+            const std::uint32_t ownId = scene.ownEntity();
+            const bool ownWeaponSeeker = (c.mode == EmitterMode::Seeker && ownId != 0 &&
+                                          scene.launcher(e.entity) == ownId && e.target != ownId);
+            c.warning = !ownWeaponSeeker && mainBeam &&
+                        (c.mode == EmitterMode::Lock || c.mode == EmitterMode::Illumination || c.mode == EmitterMode::Seeker);
 
             // Moving-platform bearing-only triangulation (geolocation) for capable ESM suites.
             if (geolocation_ && newMeasurement) {

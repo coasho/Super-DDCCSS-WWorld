@@ -385,3 +385,132 @@ TEST_CASE("SIM-M06 spherical DAS continuous 360-deg coverage, flare visibility, 
     CHECK(!rearAgent.cancelMission(act.activity).accepted());
     CHECK(reportValue(f35Agent.payloadReport(eotsIdx), "searching") == 1.0);
 }
+
+TEST_CASE("AAR-56 MLD blanks own-ship flares and departing own missiles while warning on hostile launch; gun and CMDS payload reports",
+          "[sim-m06][optical][mld][ownship-blanking]") {
+    fsim::World world(makeOptions("mld_ownship_blanking", 83));
+    auto blue = createAircraft(world, "raptor-blue", "f22a", 0.0, 0.0, 9000.0, 90.0, 260.0);
+    auto red = createAircraft(world, "felon-red", "su57", 18.0, 0.0, 9000.0, 270.0, 260.0);
+
+    auto findByFamily = [](const fsim::Vehicle& v, fsim::ms::Family fam) -> std::uint16_t {
+        for (const auto& p : v.payloads()) {
+            if (p.family == fam) return p.index;
+        }
+        FAIL("payload family not found");
+        return 0;
+    };
+
+    const auto mldIdx = findPayload(blue, "mld");
+    const auto blueRadarIdx = findByFamily(blue, fsim::ms::Family::AirRadar);
+    const auto blueStoreIdx = findByFamily(blue, fsim::ms::Family::StoreStation);
+    const auto blueGunIdx = findByFamily(blue, fsim::ms::Family::Gun);
+    const auto blueCmIdx = findByFamily(blue, fsim::ms::Family::Countermeasures);
+    const auto redRadarIdx = findByFamily(red, fsim::ms::Family::AirRadar);
+    const auto redStoreIdx = findByFamily(red, fsim::ms::Family::StoreStation);
+
+    REQUIRE(blue.loadStore(blueStoreIdx, 1, "aim-120d") == fsim::ms::Reason::None);
+    REQUIRE(red.loadStore(redStoreIdx, 1, "r-77m") == fsim::ms::Reason::None);
+
+    powerToOperate(world, blue, mldIdx);
+    powerToOperate(world, blue, blueRadarIdx);
+    powerToOperate(world, blue, blueStoreIdx);
+    powerToOperate(world, blue, blueGunIdx);
+    powerToOperate(world, blue, blueCmIdx);
+    powerToOperate(world, red, redRadarIdx);
+    powerToOperate(world, red, redStoreIdx);
+
+    auto blueAgent = world.createAgent(blue, "blue-agent");
+    REQUIRE(blueAgent.valid());
+
+    // 1. Gun & Countermeasures payload_report fields expose live remaining inventory
+    const double initialRounds = reportValue(blueAgent.payloadReport(blueGunIdx), "rounds_remaining");
+    CHECK(initialRounds >= 400.0);
+    const double initialFlares = reportValue(blueAgent.payloadReport(blueCmIdx), "flares_remaining");
+    const double initialChaff = reportValue(blueAgent.payloadReport(blueCmIdx), "chaff_remaining");
+    CHECK(initialFlares > 0.0);
+    CHECK(initialChaff >= 0.0); // F-22A internal countermeasure bays carry flares only (0 chaff)
+
+    fsim::ms::PayloadTask gunFire;
+    gunFire.payload = blueGunIdx;
+    gunFire.kind = fsim::ms::TaskKind::Fire;
+    gunFire.durationS = 0.25;
+    REQUIRE(blueAgent.submit(gunFire).accepted());
+    world.step(15); // 0.5 s
+    const double afterRounds = reportValue(blueAgent.payloadReport(blueGunIdx), "rounds_remaining");
+    CHECK(afterRounds < initialRounds);
+
+    // 2. Own-ship flares are blanked on continuous all-round AAR-56 MLD (zero own-flare contacts / warnings)
+    REQUIRE(world.dispense(blue.id(), true) == fsim::ms::Reason::None);
+    world.step(12); // 0.4 s
+    CHECK(reportValue(blueAgent.payloadReport(blueCmIdx), "flares_remaining") < initialFlares);
+    for (const auto& c : blue.contacts(mldIdx)) {
+        CHECK(c.truth < fsim::ms::kDecoyIds);
+        CHECK(!c.warning);
+    }
+
+    // 3. Blue launches own AIM-120D -> AAR-56 MLD MUST NOT assert warning=true on own departing missile
+    fsim::ms::AmtiCommand blueScan;
+    blueScan.payload = blueRadarIdx;
+    blueScan.mode = fsim::ms::AmtiMode::TrackWhileScan;
+    blueScan.task = fsim::ms::AmtiTask::Volume;
+    blueScan.rangeScaleM = 120000.0;
+    blueScan.azimuthHalfWidthRad = 30.0 * kDeg;
+    blueScan.bars = 2;
+    REQUIRE(blue.submit(blueScan).accepted());
+
+    std::uint32_t blueDesig = 0;
+    for (int i = 0; i < 90 && blueDesig == 0; ++i) {
+        world.step(1);
+        const auto tracks = blue.amtiTracks(blueRadarIdx);
+        if (!tracks.empty()) blueDesig = blue.designate(blueRadarIdx, tracks.front().id);
+    }
+    REQUIRE(blueDesig != 0);
+
+    fsim::ms::StrikeCommand blueShot;
+    blueShot.payload = blueStoreIdx;
+    blueShot.store = "aim-120d";
+    blueShot.quantity = 1;
+    blueShot.target = blueDesig;
+    blueShot.consent = true;
+    REQUIRE(blue.submit(blueShot).accepted());
+
+    // Step across own missile ignition & boost phase (3 s): zero warning=true contacts on own MLD!
+    for (int i = 0; i < 90; ++i) {
+        world.step(1);
+        for (const auto& c : blueAgent.contacts(mldIdx)) {
+            CHECK(!c.warning);
+        }
+    }
+
+    // 4. Now Red fires an incoming R-77-1 toward Blue -> AAR-56 MLD MUST assert warning=true!
+    fsim::ms::AmtiCommand redScan = blueScan;
+    redScan.payload = redRadarIdx;
+    REQUIRE(red.submit(redScan).accepted());
+    std::uint32_t redDesig = 0;
+    for (int i = 0; i < 90 && redDesig == 0; ++i) {
+        world.step(1);
+        const auto tracks = red.amtiTracks(redRadarIdx);
+        if (!tracks.empty()) redDesig = red.designate(redRadarIdx, tracks.front().id);
+    }
+    REQUIRE(redDesig != 0);
+
+    fsim::ms::StrikeCommand redShot;
+    redShot.payload = redStoreIdx;
+    redShot.store = "r-77m";
+    redShot.quantity = 1;
+    redShot.target = redDesig;
+    redShot.consent = true;
+    REQUIRE(red.submit(redShot).accepted());
+
+    bool sawHostileWarning = false;
+    for (int i = 0; i < 90 && !sawHostileWarning; ++i) {
+        world.step(1);
+        for (const auto& c : blueAgent.contacts(mldIdx)) {
+            if (c.warning) {
+                sawHostileWarning = true;
+                break;
+            }
+        }
+    }
+    CHECK(sawHostileWarning);
+}

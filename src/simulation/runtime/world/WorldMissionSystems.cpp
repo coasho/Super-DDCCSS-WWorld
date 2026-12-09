@@ -196,7 +196,15 @@ void World::applyPntCouplingToSensed(Entry& e, double nowS) const noexcept {
 
 std::vector<ms::PayloadValue> World::payloadReport(std::uint32_t id, std::uint16_t payload) const {
     const Entry* e = entry(id);
-    return e ? e->ms.report(payload) : std::vector<ms::PayloadValue>{};
+    if (!e) return {};
+    auto rep = e->ms.report(payload);
+    const auto& list = e->ms.payloads();
+    if (payload < list.size() && list[payload].family == ms::Family::Countermeasures) {
+        const ms::CountermeasureInventory inv = countermeasures(id);
+        rep.push_back({"chaff_remaining", static_cast<double>(inv.chaff), "cartridges"});
+        rep.push_back({"flares_remaining", static_cast<double>(inv.flare), "cartridges"});
+    }
+    return rep;
 }
 
 std::vector<ms::StoreInfo> World::stores(std::uint32_t id) const {
@@ -1228,6 +1236,7 @@ void World::sense() {
         }
         const std::vector<ms::Emission>& emissions() const override { return world.emissions_; }
         const sim::EnvironmentState& environment() const override { return world.environment_; }
+        std::uint32_t ownEntity() const override { return own; }
         ms::Role role(std::uint32_t id) const override {
             if (id >= ms::kDecoyIds) return ms::Role::Debris;
             const Entry* e = world.entry(id);

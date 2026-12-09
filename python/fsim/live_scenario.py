@@ -2423,7 +2423,19 @@ class LiveSimulation:
             for c in self._world.carriers()
         ]
         weapons = self._referee.weapons()
-        hits = sum(1 for w in weapons if getattr(w, "end_reason", "") in ("hit", "proximity_detonation", "impact"))
+        damaged_weapons = {
+            int(ev.entity)
+            for ev in self._world.engagement_events(0)
+            if getattr(ev, "kind", "") == "damage" and int(getattr(ev, "entity", 0)) > 0
+        }
+        hits = 0
+        for w in weapons:
+            if int(getattr(w, "id", 0)) in damaged_weapons:
+                hits += 1
+                continue
+            end_state = str(getattr(w, "end", "") or getattr(w, "end_reason", "")).lower()
+            if end_state in ("detonated", "hit", "proximity_detonation") and int(getattr(w, "holding", 0)) < 0x70000000:
+                hits += 1
         empty_globe = (len(entities) == 0 and len(carriers) == 0)
         return {
             "scenario_id": self.scenario_id,

@@ -209,7 +209,10 @@ void World::publishWeaponDiagnosticsV1() {
     if(sensorCache){sensorCache->thermalValidated=true;sensorCache->rfValidated=true;}
     weaponDiagnosticFailureV1_.clear();
     if(!weaponDiagnosticsV1_->publishValidated(*out))return;
-    if(weaponDiagnosticsRecorderV1_&&!weaponDiagnosticsRecorderV1_->append(*out)) {
+    // Record .wdiag strictly on timestamps that actually exist in .fsrec (recordFrame() sets lastRecordedTime_ == simTime_),
+    // avoiding 3x unreachable intermediate 60 Hz writes when .fsrec records at 20 Hz while keeping 1:1 replay atTime() parity.
+    if(weaponDiagnosticsRecorderV1_&&lastRecordedTime_>=0.0&&lastRecordedTime_==out->simTimeS&&
+       !weaponDiagnosticsRecorderV1_->appendValidated(*out)) {
         LOG_WARN("session")<<"weapon diagnostics recording failed";weaponDiagnosticsRecorderV1_.reset();
     }
 }

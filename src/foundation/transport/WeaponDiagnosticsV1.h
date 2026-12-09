@@ -54,24 +54,39 @@ private:
 };
 
 /// Optional companion file, never a change to fsrec v8. Every record contains
-/// the original bounded frame and CRC32; no resimulation or image rebuilding.
+/// the original bounded frame (lossless v2 sensor-array dedup + zlib) and CRC32;
+/// no resimulation or image rebuilding.
+struct WeaponDiagnosticsSensorCacheV2;
 class WeaponDiagnosticsRecorderV1 {
 public:
+    WeaponDiagnosticsRecorderV1();
+    ~WeaponDiagnosticsRecorderV1();
+    WeaponDiagnosticsRecorderV1(const WeaponDiagnosticsRecorderV1&)=delete;
+    WeaponDiagnosticsRecorderV1& operator=(const WeaponDiagnosticsRecorderV1&)=delete;
     bool open(const std::string& path,std::uint64_t pid,std::uint32_t incarnation);
     bool append(const WeaponDiagnosticFrameV1&);
+    /// Same contract as append() when the caller has already verified
+    /// validateWeaponDiagnosticsFastV1(frame) for this exact frame.
+    bool appendValidated(const WeaponDiagnosticFrameV1&);
     bool close();
     /// Capture original publisher/actual intended length, then check flush AND
     /// close. Failure closes the writer and leaves completion unchanged.
     bool finishCaptureV1(WeaponDiagnosticCaptureCompletionV1& completion);
 private:
+    bool appendInternal(const WeaponDiagnosticFrameV1&);
     std::ofstream stream_;
     std::uint64_t pid_=0,lastFrame_=0;
     std::uint32_t incarnation_=0;
     double lastTimeS_=0;
+    std::unique_ptr<WeaponDiagnosticsSensorCacheV2> sensorCache_;
 };
 enum class WeaponDiagnosticsReplayResultV1 {Frame,End,Invalid};
 class WeaponDiagnosticsReplayV1 {
 public:
+    WeaponDiagnosticsReplayV1();
+    ~WeaponDiagnosticsReplayV1();
+    WeaponDiagnosticsReplayV1(const WeaponDiagnosticsReplayV1&)=delete;
+    WeaponDiagnosticsReplayV1& operator=(const WeaponDiagnosticsReplayV1&)=delete;
     bool open(const std::string& path);
     void close();
     bool rewind();
@@ -84,10 +99,11 @@ public:
 private:
     std::ifstream stream_;
     std::uint64_t pid_=0,lastFrame_=0;
-    std::uint32_t incarnation_=0;
+    std::uint32_t incarnation_=0,version_=0;
     double lastTimeS_=0;
     bool invalid_=false;
     std::unique_ptr<WeaponDiagnosticFrameV1> lookahead_;
+    std::unique_ptr<WeaponDiagnosticsSensorCacheV2> sensorCache_;
     double requestedTimeS_=-1;
 };
 }

@@ -1930,7 +1930,7 @@ WeaponControlSnapshotV1 = collections.namedtuple("WeaponControlSnapshotV1",
 WeaponRecord = collections.namedtuple(
     "WeaponRecord", "id launcher name type launch_time_s end_time_s end end_latitude_rad end_longitude_rad end_height_m end_speed_ms "
     "store station jettisoned activity target phase seeker holding miss_m burning tracking supported time_to_go_s time_to_active_s")
-WeaponRecord.__doc__ = """A weapon released into the world (ADR-30, MS-2): ``end`` "in_flight", "impact" or "removed";
+WeaponRecord.__doc__ = """A weapon released into the world (ADR-30, MS-2): ``end`` "in_flight", "impact", "removed", "detonated" or "expired";
 where it ended and how fast (NaN in flight). The store it was (MS-7), where an aircraft's store management released it:
 its card's id, station, the strike or jettison activity, the strike's target; ``jettisoned`` released unarmed (``store``
 "" where the platform launched it)."""

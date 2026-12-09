@@ -30,6 +30,7 @@ endif()
 target_sources(fsim_ipc PRIVATE WeaponThermalBandV1.h WeaponThermalBandV1.cpp)
 add_library(fsim::ipc ALIAS fsim_ipc)
 
+find_package(ZLIB REQUIRED)
 fsim_include_view(fsim_ipc)
-target_link_libraries(fsim_ipc PUBLIC fsim::contracts fsim::core fsim::platform)
+target_link_libraries(fsim_ipc PUBLIC fsim::contracts fsim::core fsim::platform PRIVATE ZLIB::ZLIB)
 fsim_set_warnings(fsim_ipc)

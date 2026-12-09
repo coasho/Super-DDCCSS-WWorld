@@ -1,6 +1,7 @@
 #include "foundation/transport/WeaponDiagnosticsV1.h"
 #include "foundation/transport/WeaponDiagnosticCaptureBindingV1.h"
 #include "contracts/world_stream/WorldLayout.h"
+#include <zlib.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -16,6 +17,11 @@
 namespace fsim::ipc {
 namespace {
 constexpr std::uint32_t magic=0x57444731,logMagic=0x57444c31,endian=0x01020304;
+constexpr std::uint32_t kLogVersionV1=1u,kLogVersionV2=2u;
+constexpr std::uint32_t kRecV2Compressed=1u<<0,kRecV2ReuseThermal=1u<<1,kRecV2ReuseRf=1u<<2,kRecV2ByteShuffled=1u<<3;
+constexpr std::uint32_t kRecV2AllFlags=kRecV2Compressed|kRecV2ReuseThermal|kRecV2ReuseRf|kRecV2ByteShuffled;
+constexpr std::uint32_t kThermalArrayFlagMask=WeaponDiagnosticExpectedPixelsV1|WeaponDiagnosticSegmentationV1;
+constexpr std::uint32_t kRfArrayFlagMask=WeaponDiagnosticRfThresholdsV1|WeaponDiagnosticRfLocalNoiseV1|WeaponDiagnosticRfTestedCellsV1;
 constexpr std::size_t frameWords=sizeof(WeaponDiagnosticFrameV1)/8;
 constexpr std::size_t selectionWords=sizeof(WeaponDiagnosticSelectionV1)/4;
 static_assert(sizeof(WeaponDiagnosticFrameV1)%8==0,"WeaponDiagnosticFrameV1 must be 8-byte aligned");
@@ -26,13 +32,15 @@ struct alignas(64) AtomicFrame {
     std::atomic<std::uint64_t> words[frameWords]{};
 };
 struct LogHeader {
-    std::uint32_t magic=logMagic,version=1,frameBytes=sizeof(WeaponDiagnosticFrameV1),byteOrder=endian;
+    std::uint32_t magic=logMagic,version=kLogVersionV2,frameBytes=sizeof(WeaponDiagnosticFrameV1),byteOrder=endian;
     std::uint64_t pid=0;
     std::uint32_t incarnation=0,reserved=0;
 };
 static_assert(sizeof(LogHeader)==32);
 struct LogRecord {std::uint32_t bytes=sizeof(WeaponDiagnosticFrameV1),crc=0;};
 static_assert(sizeof(LogRecord)==8);
+struct LogRecordV2 {std::uint32_t payloadBytes=0,rawBytes=0,crc=0,flags=0;};
+static_assert(sizeof(LogRecordV2)==16);
 bool validStatus(WeaponDiagnosticStatusV1 s){return static_cast<std::uint32_t>(s)<=7;}
 template<std::size_t N> bool terminated(const char (&text)[N]){return std::find(text,text+N,'\0')!=text+N;}
 template<std::size_t N> bool finite(const double (&data)[N]){return std::all_of(data,data+N,[](double v){return std::isfinite(v);});}
@@ -79,16 +87,162 @@ std::uint32_t crc32(const void* data,std::size_t size){
 }
 using Packet=std::vector<unsigned char>;
 void appendBytes(Packet& out,const void* value,std::size_t bytes){const auto* p=static_cast<const unsigned char*>(value);out.insert(out.end(),p,p+bytes);}
-Packet pack(const WeaponDiagnosticFrameV1& f){
-    Packet out;out.reserve(32768);
+}
+
+struct WeaponDiagnosticsSensorCacheV2 {
+    bool hasThermal=false;
+    std::uint32_t thermalWidth=0,thermalHeight=0,thermalArrayFlags=0;
+    std::vector<float> expectedElectrons,measuredElectrons;
+    std::vector<std::uint32_t> segmentation;
+
+    bool hasRf=false;
+    std::uint32_t rfRows=0,rfColumns=0,rfArrayFlags=0;
+    std::vector<float> powerNoiseRelative,thresholdNoiseRelative,localNoiseRelative;
+    std::vector<std::uint8_t> tested;
+
+    void clear() noexcept {
+        hasThermal=false;thermalWidth=thermalHeight=thermalArrayFlags=0;
+        expectedElectrons.clear();measuredElectrons.clear();segmentation.clear();
+        hasRf=false;rfRows=rfColumns=rfArrayFlags=0;
+        powerNoiseRelative.clear();thresholdNoiseRelative.clear();localNoiseRelative.clear();tested.clear();
+    }
+    bool matchesThermal(const WeaponDiagnosticThermalV1& t) const noexcept {
+        const std::size_t pixels=static_cast<std::size_t>(t.width)*t.height;
+        const std::uint32_t af=t.flags&kThermalArrayFlagMask;
+        if(!hasThermal||!pixels||t.width!=thermalWidth||t.height!=thermalHeight||af!=thermalArrayFlags)return false;
+        if(measuredElectrons.size()!=pixels||std::memcmp(measuredElectrons.data(),t.measuredElectrons,pixels*sizeof(float))!=0)return false;
+        if((af&WeaponDiagnosticExpectedPixelsV1)&&(expectedElectrons.size()!=pixels||std::memcmp(expectedElectrons.data(),t.expectedElectrons,pixels*sizeof(float))!=0))return false;
+        if((af&WeaponDiagnosticSegmentationV1)&&(segmentation.size()!=pixels||std::memcmp(segmentation.data(),t.segmentation,pixels*sizeof(std::uint32_t))!=0))return false;
+        return true;
+    }
+    void storeThermal(const WeaponDiagnosticThermalV1& t) {
+        const std::size_t pixels=static_cast<std::size_t>(t.width)*t.height;
+        if(!pixels){hasThermal=false;thermalWidth=thermalHeight=thermalArrayFlags=0;return;}
+        thermalWidth=t.width;thermalHeight=t.height;thermalArrayFlags=t.flags&kThermalArrayFlagMask;
+        measuredElectrons.assign(t.measuredElectrons,t.measuredElectrons+pixels);
+        if(thermalArrayFlags&WeaponDiagnosticExpectedPixelsV1)expectedElectrons.assign(t.expectedElectrons,t.expectedElectrons+pixels);
+        else expectedElectrons.clear();
+        if(thermalArrayFlags&WeaponDiagnosticSegmentationV1)segmentation.assign(t.segmentation,t.segmentation+pixels);
+        else segmentation.clear();
+        hasThermal=true;
+    }
+    bool applyThermal(WeaponDiagnosticThermalV1& t) const noexcept {
+        const std::size_t pixels=static_cast<std::size_t>(t.width)*t.height;
+        const std::uint32_t af=t.flags&kThermalArrayFlagMask;
+        if(!hasThermal||!pixels||t.width!=thermalWidth||t.height!=thermalHeight||af!=thermalArrayFlags||measuredElectrons.size()!=pixels)return false;
+        std::memcpy(t.measuredElectrons,measuredElectrons.data(),pixels*sizeof(float));
+        if(af&WeaponDiagnosticExpectedPixelsV1){
+            if(expectedElectrons.size()!=pixels)return false;
+            std::memcpy(t.expectedElectrons,expectedElectrons.data(),pixels*sizeof(float));
+        }
+        if(af&WeaponDiagnosticSegmentationV1){
+            if(segmentation.size()!=pixels)return false;
+            std::memcpy(t.segmentation,segmentation.data(),pixels*sizeof(std::uint32_t));
+        }
+        return true;
+    }
+    bool matchesRf(const WeaponDiagnosticRfV1& r) const noexcept {
+        const std::size_t cells=static_cast<std::size_t>(r.rows)*r.columns;
+        const std::uint32_t af=r.flags&kRfArrayFlagMask;
+        if(!hasRf||!cells||r.rows!=rfRows||r.columns!=rfColumns||af!=rfArrayFlags)return false;
+        if(powerNoiseRelative.size()!=cells||std::memcmp(powerNoiseRelative.data(),r.powerNoiseRelative,cells*sizeof(float))!=0)return false;
+        if((af&WeaponDiagnosticRfThresholdsV1)&&(thresholdNoiseRelative.size()!=cells||std::memcmp(thresholdNoiseRelative.data(),r.thresholdNoiseRelative,cells*sizeof(float))!=0))return false;
+        if((af&WeaponDiagnosticRfLocalNoiseV1)&&(localNoiseRelative.size()!=cells||std::memcmp(localNoiseRelative.data(),r.localNoiseRelative,cells*sizeof(float))!=0))return false;
+        if((af&WeaponDiagnosticRfTestedCellsV1)&&(tested.size()!=cells||std::memcmp(tested.data(),r.tested,cells)!=0))return false;
+        return true;
+    }
+    void storeRf(const WeaponDiagnosticRfV1& r) {
+        const std::size_t cells=static_cast<std::size_t>(r.rows)*r.columns;
+        if(!cells){hasRf=false;rfRows=rfColumns=rfArrayFlags=0;return;}
+        rfRows=r.rows;rfColumns=r.columns;rfArrayFlags=r.flags&kRfArrayFlagMask;
+        powerNoiseRelative.assign(r.powerNoiseRelative,r.powerNoiseRelative+cells);
+        if(rfArrayFlags&WeaponDiagnosticRfThresholdsV1)thresholdNoiseRelative.assign(r.thresholdNoiseRelative,r.thresholdNoiseRelative+cells);
+        else thresholdNoiseRelative.clear();
+        if(rfArrayFlags&WeaponDiagnosticRfLocalNoiseV1)localNoiseRelative.assign(r.localNoiseRelative,r.localNoiseRelative+cells);
+        else localNoiseRelative.clear();
+        if(rfArrayFlags&WeaponDiagnosticRfTestedCellsV1)tested.assign(r.tested,r.tested+cells);
+        else tested.clear();
+        hasRf=true;
+    }
+    bool applyRf(WeaponDiagnosticRfV1& r) const noexcept {
+        const std::size_t cells=static_cast<std::size_t>(r.rows)*r.columns;
+        const std::uint32_t af=r.flags&kRfArrayFlagMask;
+        if(!hasRf||!cells||r.rows!=rfRows||r.columns!=rfColumns||af!=rfArrayFlags||powerNoiseRelative.size()!=cells)return false;
+        std::memcpy(r.powerNoiseRelative,powerNoiseRelative.data(),cells*sizeof(float));
+        if(af&WeaponDiagnosticRfThresholdsV1){
+            if(thresholdNoiseRelative.size()!=cells)return false;
+            std::memcpy(r.thresholdNoiseRelative,thresholdNoiseRelative.data(),cells*sizeof(float));
+        }
+        if(af&WeaponDiagnosticRfLocalNoiseV1){
+            if(localNoiseRelative.size()!=cells)return false;
+            std::memcpy(r.localNoiseRelative,localNoiseRelative.data(),cells*sizeof(float));
+        }
+        if(af&WeaponDiagnosticRfTestedCellsV1){
+            if(tested.size()!=cells)return false;
+            std::memcpy(r.tested,tested.data(),cells);
+        }
+        return true;
+    }
+};
+
+namespace {
+void appendShuffled4(Packet& out,const void* data,std::size_t count){
+    if(!count)return;
+    const auto* src=static_cast<const unsigned char*>(data);
+    const std::size_t base=out.size();
+    out.resize(base+count*4);
+    unsigned char* dst=out.data()+base;
+    for(std::size_t i=0;i<count;++i){
+        dst[i]=src[i*4+0];
+        dst[count+i]=src[i*4+1];
+        dst[count*2+i]=src[i*4+2];
+        dst[count*3+i]=src[i*4+3];
+    }
+}
+bool takeShuffled4(const Packet& packet,std::size_t& at,void* out,std::size_t count){
+    const std::size_t bytes=count*4;
+    if(bytes>packet.size()-at)return false;
+    const unsigned char* src=packet.data()+at;
+    auto* dst=static_cast<unsigned char*>(out);
+    for(std::size_t i=0;i<count;++i){
+        dst[i*4+0]=src[i];
+        dst[i*4+1]=src[count+i];
+        dst[i*4+2]=src[count*2+i];
+        dst[i*4+3]=src[count*3+i];
+    }
+    at+=bytes;
+    return true;
+}
+Packet packV2(const WeaponDiagnosticFrameV1& f,bool reuseThermal,bool reuseRf,bool shuffled){
+    Packet out;out.reserve(reuseThermal&&reuseRf?8192:32768);
     appendBytes(out,&f,offsetof(WeaponDiagnosticFrameV1,roster));appendBytes(out,f.roster,f.rosterCount*sizeof(f.roster[0]));
-    const auto& t=f.thermal;appendBytes(out,&t,offsetof(WeaponDiagnosticThermalV1,expectedElectrons));const auto pixels=static_cast<std::size_t>(t.width)*t.height;
-    if(t.flags&WeaponDiagnosticExpectedPixelsV1)appendBytes(out,t.expectedElectrons,pixels*sizeof(float));
-    appendBytes(out,t.measuredElectrons,pixels*sizeof(float));if(t.flags&WeaponDiagnosticSegmentationV1)appendBytes(out,t.segmentation,pixels*sizeof(std::uint32_t));
-    const auto& r=f.rf;appendBytes(out,&r,offsetof(WeaponDiagnosticRfV1,powerNoiseRelative));const auto cells=static_cast<std::size_t>(r.rows)*r.columns;
-    appendBytes(out,r.powerNoiseRelative,cells*sizeof(float));if(r.flags&WeaponDiagnosticRfThresholdsV1)appendBytes(out,r.thresholdNoiseRelative,cells*sizeof(float));
-    if(r.flags&WeaponDiagnosticRfLocalNoiseV1)appendBytes(out,r.localNoiseRelative,cells*sizeof(float));
-    if(r.flags&WeaponDiagnosticRfTestedCellsV1)appendBytes(out,r.tested,cells);
+    const auto& t=f.thermal;appendBytes(out,&t,offsetof(WeaponDiagnosticThermalV1,expectedElectrons));
+    if(!reuseThermal){
+        const auto pixels=static_cast<std::size_t>(t.width)*t.height;
+        if(shuffled){
+            if(t.flags&WeaponDiagnosticExpectedPixelsV1)appendShuffled4(out,t.expectedElectrons,pixels);
+            appendShuffled4(out,t.measuredElectrons,pixels);
+            if(t.flags&WeaponDiagnosticSegmentationV1)appendShuffled4(out,t.segmentation,pixels);
+        }else{
+            if(t.flags&WeaponDiagnosticExpectedPixelsV1)appendBytes(out,t.expectedElectrons,pixels*sizeof(float));
+            appendBytes(out,t.measuredElectrons,pixels*sizeof(float));
+            if(t.flags&WeaponDiagnosticSegmentationV1)appendBytes(out,t.segmentation,pixels*sizeof(std::uint32_t));
+        }
+    }
+    const auto& r=f.rf;appendBytes(out,&r,offsetof(WeaponDiagnosticRfV1,powerNoiseRelative));
+    if(!reuseRf){
+        const auto cells=static_cast<std::size_t>(r.rows)*r.columns;
+        if(shuffled){
+            appendShuffled4(out,r.powerNoiseRelative,cells);
+            if(r.flags&WeaponDiagnosticRfThresholdsV1)appendShuffled4(out,r.thresholdNoiseRelative,cells);
+            if(r.flags&WeaponDiagnosticRfLocalNoiseV1)appendShuffled4(out,r.localNoiseRelative,cells);
+        }else{
+            appendBytes(out,r.powerNoiseRelative,cells*sizeof(float));
+            if(r.flags&WeaponDiagnosticRfThresholdsV1)appendBytes(out,r.thresholdNoiseRelative,cells*sizeof(float));
+            if(r.flags&WeaponDiagnosticRfLocalNoiseV1)appendBytes(out,r.localNoiseRelative,cells*sizeof(float));
+        }
+        if(r.flags&WeaponDiagnosticRfTestedCellsV1)appendBytes(out,r.tested,cells);
+    }
     appendBytes(out,r.peaks,r.peakCount*sizeof(r.peaks[0]));
     appendBytes(out,&f.navigation,sizeof(f.navigation));appendBytes(out,&f.guidance,sizeof(f.guidance));
     appendBytes(out,&f.link,offsetof(WeaponDiagnosticLinkV1,sources));appendBytes(out,f.link.sources,f.link.sourceCount*sizeof(f.link.sources[0]));
@@ -97,20 +251,41 @@ Packet pack(const WeaponDiagnosticFrameV1& f){
     appendBytes(out,f.effects.fragments,f.effects.fragmentCount*sizeof(f.effects.fragments[0]));appendBytes(out,f.effects.damage,f.effects.damageCount*sizeof(f.effects.damage[0]));
     appendBytes(out,f.events,f.eventCount*sizeof(f.events[0]));return out;
 }
-bool unpack(const Packet& packet,WeaponDiagnosticFrameV1& f){
+bool unpackV2(const Packet& packet,bool reuseThermal,bool reuseRf,bool shuffled,const WeaponDiagnosticsSensorCacheV2* cache,WeaponDiagnosticFrameV1& f){
     std::size_t at=0;
     const auto take=[&](void* out,std::size_t bytes){if(bytes>packet.size()-at)return false;std::memcpy(out,packet.data()+at,bytes);at+=bytes;return true;};
     if(!take(&f,offsetof(WeaponDiagnosticFrameV1,roster))||f.rosterCount>128||f.eventCount>128||!take(f.roster,f.rosterCount*sizeof(f.roster[0])))return false;
     auto& t=f.thermal;if(!take(&t,offsetof(WeaponDiagnosticThermalV1,expectedElectrons))||t.width>128||t.height>128)return false;
-    const auto pixels=static_cast<std::size_t>(t.width)*t.height;
-    if((t.flags&WeaponDiagnosticExpectedPixelsV1)&&!take(t.expectedElectrons,pixels*sizeof(float)))return false;
-    if(!take(t.measuredElectrons,pixels*sizeof(float)))return false;
-    if((t.flags&WeaponDiagnosticSegmentationV1)&&!take(t.segmentation,pixels*sizeof(std::uint32_t)))return false;
+    if(reuseThermal){
+        if(!cache||!cache->applyThermal(t))return false;
+    }else{
+        const auto pixels=static_cast<std::size_t>(t.width)*t.height;
+        if(shuffled){
+            if((t.flags&WeaponDiagnosticExpectedPixelsV1)&&!takeShuffled4(packet,at,t.expectedElectrons,pixels))return false;
+            if(!takeShuffled4(packet,at,t.measuredElectrons,pixels))return false;
+            if((t.flags&WeaponDiagnosticSegmentationV1)&&!takeShuffled4(packet,at,t.segmentation,pixels))return false;
+        }else{
+            if((t.flags&WeaponDiagnosticExpectedPixelsV1)&&!take(t.expectedElectrons,pixels*sizeof(float)))return false;
+            if(!take(t.measuredElectrons,pixels*sizeof(float)))return false;
+            if((t.flags&WeaponDiagnosticSegmentationV1)&&!take(t.segmentation,pixels*sizeof(std::uint32_t)))return false;
+        }
+    }
     auto& r=f.rf;if(!take(&r,offsetof(WeaponDiagnosticRfV1,powerNoiseRelative))||r.rows>2048||r.columns>256||r.peakCount>64)return false;
-    const auto cells=static_cast<std::size_t>(r.rows)*r.columns;if(cells>kWeaponDiagnosticRfCellsV1||!take(r.powerNoiseRelative,cells*sizeof(float)))return false;
-    if((r.flags&WeaponDiagnosticRfThresholdsV1)&&!take(r.thresholdNoiseRelative,cells*sizeof(float)))return false;
-    if((r.flags&WeaponDiagnosticRfLocalNoiseV1)&&!take(r.localNoiseRelative,cells*sizeof(float)))return false;
-    if((r.flags&WeaponDiagnosticRfTestedCellsV1)&&!take(r.tested,cells))return false;
+    const auto cells=static_cast<std::size_t>(r.rows)*r.columns;if(cells>kWeaponDiagnosticRfCellsV1)return false;
+    if(reuseRf){
+        if(!cache||!cache->applyRf(r))return false;
+    }else{
+        if(shuffled){
+            if(!takeShuffled4(packet,at,r.powerNoiseRelative,cells))return false;
+            if((r.flags&WeaponDiagnosticRfThresholdsV1)&&!takeShuffled4(packet,at,r.thresholdNoiseRelative,cells))return false;
+            if((r.flags&WeaponDiagnosticRfLocalNoiseV1)&&!takeShuffled4(packet,at,r.localNoiseRelative,cells))return false;
+        }else{
+            if(!take(r.powerNoiseRelative,cells*sizeof(float)))return false;
+            if((r.flags&WeaponDiagnosticRfThresholdsV1)&&!take(r.thresholdNoiseRelative,cells*sizeof(float)))return false;
+            if((r.flags&WeaponDiagnosticRfLocalNoiseV1)&&!take(r.localNoiseRelative,cells*sizeof(float)))return false;
+        }
+        if((r.flags&WeaponDiagnosticRfTestedCellsV1)&&!take(r.tested,cells))return false;
+    }
     if(!take(r.peaks,r.peakCount*sizeof(r.peaks[0]))||!take(&f.navigation,sizeof(f.navigation))||!take(&f.guidance,sizeof(f.guidance)))return false;
     if(!take(&f.link,offsetof(WeaponDiagnosticLinkV1,sources))||f.link.sourceCount>64||!take(f.link.sources,f.link.sourceCount*sizeof(f.link.sources[0])))return false;
     if(!take(&f.control,offsetof(WeaponDiagnosticControlV1,fins))||f.control.finCount>32||!take(f.control.fins,f.control.finCount*sizeof(f.control.fins[0])))return false;
@@ -337,21 +512,58 @@ bool WeaponDiagnosticsV1::selection(std::uint64_t frame,WeaponDiagnosticSelectio
     return false;
 }
 
+WeaponDiagnosticsRecorderV1::WeaponDiagnosticsRecorderV1()=default;
+WeaponDiagnosticsRecorderV1::~WeaponDiagnosticsRecorderV1()=default;
 bool WeaponDiagnosticsRecorderV1::open(const std::string& path,std::uint64_t pid,std::uint32_t incarnation){
     close();if(!pid||!incarnation)return false;stream_.open(path,std::ios::binary|std::ios::trunc);if(!stream_)return false;
-    LogHeader header;header.pid=pid;header.incarnation=incarnation;stream_.write(reinterpret_cast<const char*>(&header),sizeof(header));
-    if(!stream_){close();return false;}pid_=pid;incarnation_=incarnation;return true;
+    LogHeader header;header.version=kLogVersionV2;header.pid=pid;header.incarnation=incarnation;
+    stream_.write(reinterpret_cast<const char*>(&header),sizeof(header));
+    if(!stream_){close();return false;}
+    sensorCache_=std::make_unique<WeaponDiagnosticsSensorCacheV2>();
+    pid_=pid;incarnation_=incarnation;return true;
 }
 bool WeaponDiagnosticsRecorderV1::append(const WeaponDiagnosticFrameV1& frame){
     if(!stream_||frame.publisherPid!=pid_||frame.publisherIncarnation!=incarnation_||frame.worldFrame<=lastFrame_||frame.simTimeS<lastTimeS_||!validateWeaponDiagnosticsV1(frame))return false;
-    const auto packet=pack(frame);LogRecord record;record.bytes=static_cast<std::uint32_t>(packet.size());record.crc=crc32(packet.data(),packet.size());
-    stream_.write(reinterpret_cast<const char*>(&record),sizeof(record));stream_.write(reinterpret_cast<const char*>(packet.data()),static_cast<std::streamsize>(packet.size()));
+    return appendInternal(frame);
+}
+bool WeaponDiagnosticsRecorderV1::appendValidated(const WeaponDiagnosticFrameV1& frame){
+    if(!stream_||frame.publisherPid!=pid_||frame.publisherIncarnation!=incarnation_||frame.worldFrame<=lastFrame_||frame.simTimeS<lastTimeS_)return false;
+    return appendInternal(frame);
+}
+bool WeaponDiagnosticsRecorderV1::appendInternal(const WeaponDiagnosticFrameV1& frame){
+    if(!sensorCache_)sensorCache_=std::make_unique<WeaponDiagnosticsSensorCacheV2>();
+    const bool reuseThermal=sensorCache_->matchesThermal(frame.thermal);
+    const bool reuseRf=sensorCache_->matchesRf(frame.rf);
+    const auto rawPacket=packV2(frame,reuseThermal,reuseRf,true);
+    if(rawPacket.empty()||rawPacket.size()>sizeof(WeaponDiagnosticFrameV1))return false;
+    LogRecordV2 record;
+    record.rawBytes=static_cast<std::uint32_t>(rawPacket.size());
+    record.flags=kRecV2ByteShuffled;
+    if(reuseThermal)record.flags|=kRecV2ReuseThermal;
+    if(reuseRf)record.flags|=kRecV2ReuseRf;
+    Packet compressed;
+    const unsigned char* storedPtr=rawPacket.data();
+    std::size_t storedBytes=rawPacket.size();
+    uLongf destLen=compressBound(static_cast<uLong>(rawPacket.size()));
+    compressed.resize(static_cast<std::size_t>(destLen));
+    if(compress2(compressed.data(),&destLen,rawPacket.data(),static_cast<uLong>(rawPacket.size()),Z_BEST_SPEED)==Z_OK&&
+       static_cast<std::size_t>(destLen)<rawPacket.size()){
+        storedPtr=compressed.data();
+        storedBytes=static_cast<std::size_t>(destLen);
+        record.flags|=kRecV2Compressed;
+    }
+    record.payloadBytes=static_cast<std::uint32_t>(storedBytes);
+    record.crc=crc32(storedPtr,storedBytes);
+    stream_.write(reinterpret_cast<const char*>(&record),sizeof(record));
+    stream_.write(reinterpret_cast<const char*>(storedPtr),static_cast<std::streamsize>(storedBytes));
     if(!stream_)return false;
+    if(!reuseThermal)sensorCache_->storeThermal(frame.thermal);
+    if(!reuseRf)sensorCache_->storeRf(frame.rf);
     lastFrame_=frame.worldFrame;lastTimeS_=frame.simTimeS;return true;
 }
 bool WeaponDiagnosticsRecorderV1::close(){
     bool ok=true;if(stream_.is_open()){stream_.flush();ok=static_cast<bool>(stream_);stream_.close();ok=ok&&static_cast<bool>(stream_);}
-    stream_.clear();pid_=lastFrame_=0;incarnation_=0;lastTimeS_=0;return ok;
+    stream_.clear();pid_=lastFrame_=0;incarnation_=0;lastTimeS_=0;sensorCache_.reset();return ok;
 }
 bool WeaponDiagnosticsRecorderV1::finishCaptureV1(WeaponDiagnosticCaptureCompletionV1& completion){
     const auto pid=pid_;const auto incarnation=incarnation_;
@@ -363,26 +575,68 @@ bool WeaponDiagnosticsRecorderV1::finishCaptureV1(WeaponDiagnosticCaptureComplet
     completion.diagnosticsClosedSuccessfully=true;completion.diagnosticsBytes=bytes;
     completion.publisherPid=pid;completion.publisherIncarnation=incarnation;return true;
 }
+WeaponDiagnosticsReplayV1::WeaponDiagnosticsReplayV1()=default;
+WeaponDiagnosticsReplayV1::~WeaponDiagnosticsReplayV1()=default;
 bool WeaponDiagnosticsReplayV1::open(const std::string& path){
     close();stream_.open(path,std::ios::binary);if(!stream_)return false;
     LogHeader header;stream_.read(reinterpret_cast<char*>(&header),sizeof(header));
-    if(!stream_||header.magic!=logMagic||header.version!=1||header.frameBytes!=sizeof(WeaponDiagnosticFrameV1)||header.byteOrder!=endian||header.reserved||!header.pid||!header.incarnation){close();return false;}
-    pid_=header.pid;incarnation_=header.incarnation;return true;
+    if(!stream_||header.magic!=logMagic||(header.version!=kLogVersionV1&&header.version!=kLogVersionV2)||
+       header.frameBytes!=sizeof(WeaponDiagnosticFrameV1)||header.byteOrder!=endian||header.reserved||!header.pid||!header.incarnation){close();return false;}
+    pid_=header.pid;incarnation_=header.incarnation;version_=header.version;
+    if(version_==kLogVersionV2)sensorCache_=std::make_unique<WeaponDiagnosticsSensorCacheV2>();
+    return true;
 }
-void WeaponDiagnosticsReplayV1::close(){stream_.close();stream_.clear();pid_=lastFrame_=0;incarnation_=0;lastTimeS_=0;invalid_=false;lookahead_.reset();requestedTimeS_=-1;}
+void WeaponDiagnosticsReplayV1::close(){
+    stream_.close();stream_.clear();pid_=lastFrame_=0;incarnation_=0;version_=0;lastTimeS_=0;invalid_=false;
+    lookahead_.reset();sensorCache_.reset();requestedTimeS_=-1;
+}
 bool WeaponDiagnosticsReplayV1::rewind(){
     if(!stream_.is_open())return false;
-    stream_.clear();stream_.seekg(sizeof(LogHeader));lastFrame_=0;lastTimeS_=0;invalid_=false;lookahead_.reset();requestedTimeS_=-1;return static_cast<bool>(stream_);
+    stream_.clear();stream_.seekg(sizeof(LogHeader));lastFrame_=0;lastTimeS_=0;invalid_=false;lookahead_.reset();requestedTimeS_=-1;
+    if(sensorCache_)sensorCache_->clear();
+    return static_cast<bool>(stream_);
 }
 WeaponDiagnosticsReplayResultV1 WeaponDiagnosticsReplayV1::next(WeaponDiagnosticFrameV1& out){
     if(!stream_.is_open()||invalid_)return WeaponDiagnosticsReplayResultV1::Invalid;
-    LogRecord record;stream_.read(reinterpret_cast<char*>(&record),sizeof(record));
-    if(stream_.gcount()==0&&stream_.eof())return WeaponDiagnosticsReplayResultV1::End;
-    if(!stream_||!record.bytes||record.bytes>sizeof(WeaponDiagnosticFrameV1)){invalid_=true;return WeaponDiagnosticsReplayResultV1::Invalid;}
-    Packet packet(record.bytes);stream_.read(reinterpret_cast<char*>(packet.data()),static_cast<std::streamsize>(packet.size()));
     auto pending=std::make_unique<WeaponDiagnosticFrameV1>();
-    if(!stream_||record.crc!=crc32(packet.data(),packet.size())||!unpack(packet,*pending)||pending->publisherPid!=pid_||pending->publisherIncarnation!=incarnation_||
-       pending->worldFrame<=lastFrame_||pending->simTimeS<lastTimeS_||!validateWeaponDiagnosticsV1(*pending)){invalid_=true;return WeaponDiagnosticsReplayResultV1::Invalid;}
+    bool reuseThermal=false,reuseRf=false;
+    if(version_==kLogVersionV1){
+        LogRecord record;stream_.read(reinterpret_cast<char*>(&record),sizeof(record));
+        if(stream_.gcount()==0&&stream_.eof())return WeaponDiagnosticsReplayResultV1::End;
+        if(!stream_||!record.bytes||record.bytes>sizeof(WeaponDiagnosticFrameV1)){invalid_=true;return WeaponDiagnosticsReplayResultV1::Invalid;}
+        Packet packet(record.bytes);stream_.read(reinterpret_cast<char*>(packet.data()),static_cast<std::streamsize>(packet.size()));
+        if(!stream_||record.crc!=crc32(packet.data(),packet.size())||!unpackV2(packet,false,false,false,nullptr,*pending)){invalid_=true;return WeaponDiagnosticsReplayResultV1::Invalid;}
+    }else if(version_==kLogVersionV2){
+        LogRecordV2 record;stream_.read(reinterpret_cast<char*>(&record),sizeof(record));
+        if(stream_.gcount()==0&&stream_.eof())return WeaponDiagnosticsReplayResultV1::End;
+        if(!stream_||(record.flags&~kRecV2AllFlags)!=0||!record.payloadBytes||!record.rawBytes||
+           record.payloadBytes>sizeof(WeaponDiagnosticFrameV1)||record.rawBytes>sizeof(WeaponDiagnosticFrameV1)){invalid_=true;return WeaponDiagnosticsReplayResultV1::Invalid;}
+        Packet payload(record.payloadBytes);stream_.read(reinterpret_cast<char*>(payload.data()),static_cast<std::streamsize>(payload.size()));
+        if(!stream_||record.crc!=crc32(payload.data(),payload.size())){invalid_=true;return WeaponDiagnosticsReplayResultV1::Invalid;}
+        Packet rawPacket;
+        if(record.flags&kRecV2Compressed){
+            rawPacket.resize(record.rawBytes);
+            uLongf outLen=static_cast<uLongf>(record.rawBytes);
+            if(uncompress(rawPacket.data(),&outLen,payload.data(),static_cast<uLong>(payload.size()))!=Z_OK||
+               static_cast<std::uint32_t>(outLen)!=record.rawBytes){invalid_=true;return WeaponDiagnosticsReplayResultV1::Invalid;}
+        }else{
+            if(record.payloadBytes!=record.rawBytes){invalid_=true;return WeaponDiagnosticsReplayResultV1::Invalid;}
+            rawPacket=std::move(payload);
+        }
+        reuseThermal=(record.flags&kRecV2ReuseThermal)!=0;
+        reuseRf=(record.flags&kRecV2ReuseRf)!=0;
+        const bool shuffled=(record.flags&kRecV2ByteShuffled)!=0;
+        if(!unpackV2(rawPacket,reuseThermal,reuseRf,shuffled,sensorCache_.get(),*pending)){invalid_=true;return WeaponDiagnosticsReplayResultV1::Invalid;}
+    }else{
+        invalid_=true;return WeaponDiagnosticsReplayResultV1::Invalid;
+    }
+    if(pending->publisherPid!=pid_||pending->publisherIncarnation!=incarnation_||
+       pending->worldFrame<=lastFrame_||pending->simTimeS<lastTimeS_||
+       !validateWeaponDiagnosticsFastV1(*pending,nullptr,reuseThermal,reuseRf)){invalid_=true;return WeaponDiagnosticsReplayResultV1::Invalid;}
+    if(version_==kLogVersionV2&&sensorCache_){
+        if(!reuseThermal)sensorCache_->storeThermal(pending->thermal);
+        if(!reuseRf)sensorCache_->storeRf(pending->rf);
+    }
     lastFrame_=pending->worldFrame;lastTimeS_=pending->simTimeS;out=*pending;return WeaponDiagnosticsReplayResultV1::Frame;
 }
 bool WeaponDiagnosticsReplayV1::atTime(double time,WeaponDiagnosticFrameV1& out){

@@ -248,6 +248,7 @@ public:
             std::sin(own.latitudeRad)};
         double ownVelEcef[3];
         geom::velocityEcef(own, ownVelEcef);
+        const std::uint32_t ownId = scene.ownEntity();
 
         laserRanged_ = false;
         laserActive_ = (mode_ == Mode::Track && laserCapable_);
@@ -347,13 +348,19 @@ public:
             c.bearingSigmaRad = h->sigmaEff;
             c.strengthDb = 10.0 * std::log10(std::max(snr, 1e-6));
 
-            // Missile approach warning flag on closing / burning weapons
+            // Missile launch / approach warning with SMS own-weapon blanking:
+            //   - Flares and aircraft never assert missile warning.
+            //   - Own-ship launched weapons departing the carrier never false-warn via SMS blanking.
+            //   - Non-own burning missile launches warn when closing or crossing (rangeRate < +25 m/s);
+            //     any closing weapon (rangeRate < -10 m/s, burning or coasting) warns unconditionally.
             double tVelEcef[3];
             geom::velocityEcef(st, tVelEcef);
             const double rangeRate = (tVelEcef[0] - ownVelEcef[0]) * los[0] +
                                      (tVelEcef[1] - ownVelEcef[1]) * los[1] +
                                      (tVelEcef[2] - ownVelEcef[2]) * los[2];
-            c.warning = (!isFlare && role == Role::Weapon && (burning || rangeRate < -10.0));
+            const bool ownWeapon = (!isFlare && role == Role::Weapon && ownId != 0 && scene.launcher(id) == ownId);
+            c.warning = (!isFlare && role == Role::Weapon &&
+                         (rangeRate < -10.0 || (!ownWeapon && burning && rangeRate < 25.0)));
 
             // If in Track mode without a locked local ID yet, acquire the strongest contact inside the cue gate.
             if (mode_ == Mode::Track && trackedLocalId_ == 0) {
@@ -426,6 +433,8 @@ public:
         }
         for (const Decoy& flare : scene.flares()) {
             if (flare.kind != Decoy::Kind::Flare || !(flare.intensityWSr > 0.0)) continue;
+            // CMDS-integrated continuous all-round MLD/MAW/DAS blanks own-ship pyrotechnic flare ejections.
+            if (allRound_ && continuous_ && ownId != 0 && flare.owner == ownId) continue;
             evaluateCandidate(flare.id, flare.state, Role::Debris, false, true, flare.intensityWSr);
         }
 

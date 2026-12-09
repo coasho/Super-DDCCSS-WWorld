@@ -156,24 +156,39 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
             w.vehicleId = e->info.id;
             w.payloadIndex = p.index;
             w.mode = static_cast<std::uint8_t>(st.mode);
-            w.azimuthCentreRad = static_cast<float>(st.azimuthCentreRad);
-            w.azimuthHalfWidthRad = static_cast<float>(st.rotodome ? kPi : std::max(0.02, st.azimuthHalfWidthRad));
-            w.elevationCentreRad = static_cast<float>(st.elevationCentreRad);
-            const double elHalf = std::isfinite(rad->searching().elevationHalfWidthRad)
-                                      ? rad->searching().elevationHalfWidthRad
-                                      : std::max(0.04, 0.5 * std::max(st.bars, 1) * std::max(st.beamwidthElevationRad, 0.03));
-            w.elevationHalfWidthRad = static_cast<float>(std::clamp(elHalf, 0.02, 1.4));
+            const double limAz = rad->spec().azimuthLimitDeg * units::kDegreesToRadians;
+            const double limEl = rad->spec().elevationLimitDeg * units::kDegreesToRadians;
+            const double bwEl = std::max(rad->pattern().beamwidthRad(true), 0.015);
+            const double stepEl = 0.8 * bwEl;
+            const int bars = std::max(1, st.bars);
+            if (st.rotodome) {
+                w.azimuthCentreRad = 0.0f;
+                w.azimuthHalfWidthRad = static_cast<float>(kPi);
+            } else {
+                const double loAz = std::clamp(st.azimuthCentreRad - st.azimuthHalfWidthRad, -limAz, limAz);
+                const double hiAz = std::clamp(st.azimuthCentreRad + st.azimuthHalfWidthRad, -limAz, limAz);
+                w.azimuthCentreRad = static_cast<float>(0.5 * (loAz + hiAz));
+                w.azimuthHalfWidthRad = static_cast<float>(std::max(0.015, 0.5 * (hiAz - loAz)));
+            }
+            const double loBarEl = std::clamp(st.elevationCentreRad - 0.5 * (bars - 1) * stepEl, -limEl, limEl) - 0.5 * bwEl;
+            const double hiBarEl = std::clamp(st.elevationCentreRad + 0.5 * (bars - 1) * stepEl, -limEl, limEl) + 0.5 * bwEl;
+            const double clampedLoEl = std::max(loBarEl, -limEl - 0.5 * bwEl);
+            const double clampedHiEl = std::min(hiBarEl,  limEl + 0.5 * bwEl);
+            w.elevationCentreRad = static_cast<float>(0.5 * (clampedLoEl + clampedHiEl));
+            w.elevationHalfWidthRad = static_cast<float>(std::clamp(0.5 * (clampedHiEl - clampedLoEl), 0.015, 1.45));
             w.beamAzimuthRad = static_cast<float>(st.beamAzimuthRad);
             w.beamElevationRad = static_cast<float>(st.beamElevationRad);
-            w.rangeScaleM = static_cast<float>(std::max(1000.0, st.rangeScaleM));
+            const double scaleCapM = std::max(
+                1000.0,
+                (st.instrumentedRangeM > 0.0) ? std::min(st.rangeScaleM, st.instrumentedRangeM) : st.rangeScaleM);
+            w.rangeScaleM = static_cast<float>(scaleCapM);
             w.flags = ipc::kTactRadarSearching;
             if (st.rotodome) w.flags |= ipc::kTactRadarRotodome;
             if (st.electronic) w.flags |= ipc::kTactRadarElectronic;
             if (st.mode == ms::AmtiMode::SingleTargetTrack) w.flags |= ipc::kTactRadarSttLock;
             if (st.illuminating) w.flags |= ipc::kTactRadarIlluminating;
 
-            // Track / STT target & RCS-aware detection range (B-37 stealth contrast)
-            double refSigmaM2 = 5.0;
+            // Track / STT focus cue (strictly own radar track; never leaks target truth RCS into the search envelope)
             const auto tracks = e->ms.amtiTracks(p.index, simTime_, own);
             const ms::AmtiTrack* focusTrack = nullptr;
             if (st.designatedTrack != 0) {
@@ -188,18 +203,21 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
                 w.targetEcef[0] = focusTrack->stateEcef[0];
                 w.targetEcef[1] = focusTrack->stateEcef[2];
                 w.targetEcef[2] = focusTrack->stateEcef[4];
-                if (focusTrack->truth != 0) {
-                    const ms::RcsQuery rq{rad->spec().frequencyHz, rad->spec().polarizationRad, rad->spec().polarizationRad};
-                    if (const auto rcs = radarCrossSection(e->info.id, focusTrack->truth, rq);
-                        rcs && rcs->modelled && std::isfinite(rcs->sigmaM2) && rcs->sigmaM2 > 1e-6) {
-                        refSigmaM2 = rcs->sigmaM2;
-                    }
+            }
+            // Canonical 5.0 m^2 Pd=0.5 boresight detection range matching Radar::dwell() physics:
+            // includes rotodome bar dwell split (1/bars -> R * bars^-0.25) and active sector-stare boost;
+            // rangeScaleM carries the hard processing cutoff (Radar.cpp:637) separately so burn-through
+            // and planar AESA cos^0.75 off-boresight scaling stay 1:1 faithful to simulation detection.
+            double detRaw = rad->detectionRangeM(5.0, 0.5, 1, st.mode);
+            if (std::isfinite(detRaw) && detRaw > 0.0) {
+                if (st.rotodome && bars > 1) {
+                    detRaw *= std::pow(1.0 / static_cast<double>(bars), 0.25);
+                }
+                if (rad->searching().sectorStare && rad->spec().sectorStareBoostDb > 0.0) {
+                    detRaw *= std::pow(10.0, rad->spec().sectorStareBoostDb / 40.0);
                 }
             }
-            const double detRaw = rad->detectionRangeM(refSigmaM2, 0.5, 1, st.mode);
-            const double detM = std::isfinite(detRaw) && detRaw > 0.0
-                                    ? std::min(detRaw, std::max(st.instrumentedRangeM, st.rangeScaleM))
-                                    : st.rangeScaleM;
+            const double detM = (std::isfinite(detRaw) && detRaw > 0.0) ? detRaw : scaleCapM;
             w.detectionRangeM = static_cast<float>(std::max(0.0, detM));
 
             // Live EA jammer interference & burn-through range under (1 + J0/N0)^(-1/4)
@@ -416,9 +434,9 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
                     w.targetEcef[1] = own.positionEcef[1] + uy * (*tr.rangeM);
                     w.targetEcef[2] = own.positionEcef[2] + uz * (*tr.rangeM);
                 } else {
-                    // Passive IR / IIR bearing-only tracking: project along true seeker LOS without fabricating slant range
+                    // Passive IR / IIR bearing-only tracking: project along true seeker LOS to full seeker acquisition range
                     w.targetRangeM = 0.0f;
-                    const double rayLen = std::clamp(acqM * 0.70, 2500.0, 12000.0);
+                    const double rayLen = std::max(1000.0, acqM);
                     w.targetEcef[0] = own.positionEcef[0] + ux * rayLen;
                     w.targetEcef[1] = own.positionEcef[1] + uy * rayLen;
                     w.targetEcef[2] = own.positionEcef[2] + uz * rayLen;
@@ -794,22 +812,45 @@ ipc::TacticalOverlayFrameV1 World::collectTacticalOverlayFrame() const {
         if (haveTarget) {
             std::copy_n(targetPos, 3, w.targetEcef);
             if (targetId != 0) {
+                // Evaluate each unique available AAM store type and select the most relevant DLZ:
+                // prefer an actively selected/warmed store (PoweringUp/Ready), else in-NEZ, else in-range,
+                // else the longest-reach AAM (avoiding locking the overlay onto a short-range IR missile during BVR).
+                std::vector<std::string> seenStores;
+                bool haveBest = false;
+                int bestTier = -1;
+                double bestMaxM = -1.0;
+                ms::LaunchZoneV2 bestV2{};
+                const char* bestName = nullptr;
                 for (const auto& stInfo : e->ms.stores()) {
                     if (!stInfo.storeClass || std::strcmp(stInfo.storeClass, "aam") != 0) continue;
+                    if (!stInfo.store || !stInfo.store[0]) continue;
                     if (stInfo.status != ms::StoreStatus::Loaded && stInfo.status != ms::StoreStatus::PoweringUp &&
                         stInfo.status != ms::StoreStatus::Ready)
                         continue;
+                    const bool isActive = (stInfo.status == ms::StoreStatus::PoweringUp || stInfo.status == ms::StoreStatus::Ready);
+                    const std::string key = std::string(stInfo.store) + (isActive ? "#1" : "#0");
+                    if (std::find(seenStores.begin(), seenStores.end(), key) != seenStores.end()) continue;
+                    seenStores.push_back(key);
                     const ms::LaunchZoneV2 v2 = launchZoneV2(e->info.id, stInfo.store, targetId);
                     if (!v2.valid) continue;
-                    w.rAeroM = static_cast<float>(std::max(v2.maximumM * 1.15, v2.maximumM));
-                    w.rMaxM = static_cast<float>(std::max(0.0, v2.maximumM));
-                    w.rNeM = static_cast<float>(std::max(0.0, v2.noEscapeM));
-                    w.rMinM = static_cast<float>(std::max(0.0, v2.minimumM));
-                    copyName(w.storeName, sizeof w.storeName, stInfo.mnemonic && stInfo.mnemonic[0] ? stInfo.mnemonic : stInfo.store);
+                    const int tier = (isActive ? 8 : 0) + (v2.inNoEscape ? 4 : 0) + (v2.inRange ? 2 : 0);
+                    if (!haveBest || tier > bestTier || (tier == bestTier && v2.maximumM > bestMaxM)) {
+                        haveBest = true;
+                        bestTier = tier;
+                        bestMaxM = v2.maximumM;
+                        bestV2 = v2;
+                        bestName = (stInfo.mnemonic && stInfo.mnemonic[0]) ? stInfo.mnemonic : stInfo.store;
+                    }
+                }
+                if (haveBest) {
+                    w.rAeroM = static_cast<float>(std::max(bestV2.maximumM * 1.15, bestV2.maximumM));
+                    w.rMaxM = static_cast<float>(std::max(0.0, bestV2.maximumM));
+                    w.rNeM = static_cast<float>(std::max(0.0, bestV2.noEscapeM));
+                    w.rMinM = static_cast<float>(std::max(0.0, bestV2.minimumM));
+                    copyName(w.storeName, sizeof w.storeName, bestName);
                     w.flags |= ipc::kTactWeaponHasDlz;
-                    if (v2.inRange) w.flags |= ipc::kTactWeaponInRange;
-                    if (v2.inNoEscape) w.flags |= ipc::kTactWeaponInNez;
-                    break;
+                    if (bestV2.inRange) w.flags |= ipc::kTactWeaponInRange;
+                    if (bestV2.inNoEscape) w.flags |= ipc::kTactWeaponInNez;
                 }
             }
         }

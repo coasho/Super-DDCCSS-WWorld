@@ -238,9 +238,14 @@ void main() {
         float apexFade = smoothstep(4.2, 9.5, rMeters);
 
         float rangeKm = rMeters * 1e-3;
-        float ringStep = (scaleM > 28000.0) ? 10.0 : 5.0;
-        float ringDist = fract(rangeKm / ringStep + 0.5) - 0.5;
-        float ringAlias = 1.0 - smoothstep(0.24, 0.48, fwidth(rangeKm / ringStep));
+        // True-distance harmonic range rings (50 km major + 10 km minor + 5 km close) with smooth
+        // Nyquist fwidth anti-aliasing: zero scale jumps across curved AESA lobes from 10 km to 650 km!
+        float ring50Dist = fract(rangeKm / 50.0 + 0.5) - 0.5;
+        float ring50Alias = 1.0 - smoothstep(0.24, 0.48, fwidth(rangeKm / 50.0));
+        float ring10Dist = fract(rangeKm / 10.0 + 0.5) - 0.5;
+        float ring10Alias = 1.0 - smoothstep(0.22, 0.44, fwidth(rangeKm / 10.0));
+        float ring5Dist = fract(rangeKm / 5.0 + 0.5) - 0.5;
+        float ring5Alias = (1.0 - smoothstep(0.20, 0.40, fwidth(rangeKm / 5.0))) * (1.0 - smoothstep(28.0, 38.0, rangeKm));
         // Near-field spatial scale ticks (0.25 km, 0.75 km, 1.5 km, 2.5 km) so level Chase reads depth right off the nose
         float nearRingA = min(abs(rangeKm - 0.25), abs(rangeKm - 0.75));
         float nearRingB = min(abs(rangeKm - 1.50), abs(rangeKm - 2.50));
@@ -254,14 +259,21 @@ void main() {
         float alpha = (0.125 + 0.048 * pow(abs(uCoord), 2.2) + fresnel * 0.055) * bgAlphaBoost * apexFade;
 
         if (!inBlindZone) {
-            // Subtle near-field 0.25/0.75/1.5/2.5 km arcs + 5/10 km range arcs (Tier 0 scale grid)
+            // Subtle near-field 0.25/0.75/1.5/2.5 km arcs + harmonic 5/10/50 km true-distance arcs
             float nearMask = smoothstep(0.08, 0.16, rangeKm) * (1.0 - smoothstep(3.2, 4.0, rangeKm));
             addFramedStroke(col, alpha, nearArc, 0.85, 1.7, mix(vividCol, vec3(0.95, 0.99, 1.0), mix(0.22, 0.06, contrastNeed)),
                             0.52 * nearMask * apexFade, contrastNeed, dpiScale);
 
-            float ringMask = smoothstep(3.5, 4.8, rangeKm) * ringAlias;
-            addFramedStroke(col, alpha, ringDist, 1.10, 2.3, mix(vividCol, vec3(0.92, 0.98, 1.0), mix(0.30, 0.12, contrastNeed)),
-                            clamp(0.58 * grazingBoost, 0.0, 0.90) * ringMask * apexFade, contrastNeed, dpiScale);
+            vec3 ringTint = mix(vividCol, vec3(0.92, 0.98, 1.0), mix(0.30, 0.12, contrastNeed));
+            float ring5Mask = smoothstep(3.5, 4.8, rangeKm) * ring5Alias;
+            addFramedStroke(col, alpha, ring5Dist, 0.88, 1.8, ringTint,
+                            clamp(0.42 * grazingBoost, 0.0, 0.72) * ring5Mask * apexFade, contrastNeed, dpiScale);
+            float ring10Mask = smoothstep(7.5, 9.5, rangeKm) * ring10Alias;
+            addFramedStroke(col, alpha, ring10Dist, 1.02, 2.1, ringTint,
+                            clamp(0.52 * grazingBoost, 0.0, 0.82) * ring10Mask * apexFade, contrastNeed, dpiScale);
+            float ring50Mask = smoothstep(35.0, 46.0, rangeKm) * ring50Alias;
+            addFramedStroke(col, alpha, ring50Dist, 1.35, 2.7, mix(vividCol, vec3(0.96, 0.99, 1.0), mix(0.36, 0.16, contrastNeed)),
+                            clamp(0.72 * grazingBoost, 0.0, 0.94) * ring50Mask * apexFade, contrastNeed, dpiScale);
             addFramedStroke(col, alpha, centerAzDist, 0.90, 1.9, vividCol, 0.34 * apexFade, contrastNeed, dpiScale);
 
             // Tier 2 primary sector edges & far edge (when unjammed)
@@ -540,10 +552,13 @@ void main() {
                     float midCrease = exp(-abs(uCoord) * 5.5);
                     float railRim = smoothstep(0.76, 1.0, abs(uCoord));
                     float rangeKm = rMeters * 1e-3;
-                    float ringStep = (scaleM > 28000.0) ? 10.0 : 5.0;
-                    float ringDist = fract(rangeKm / ringStep + 0.5) - 0.5;
-                    float ringAlias = 1.0 - smoothstep(0.24, 0.48, fwidth(rangeKm / ringStep));
-                    float vRibFar = aaLine(ringDist, 1.20 * dpiScale) * smoothstep(3.5, 4.8, rangeKm) * ringAlias;
+                    float ring50Dist = fract(rangeKm / 50.0 + 0.5) - 0.5;
+                    float ring50Alias = 1.0 - smoothstep(0.24, 0.48, fwidth(rangeKm / 50.0));
+                    float ring10Dist = fract(rangeKm / 10.0 + 0.5) - 0.5;
+                    float ring10Alias = 1.0 - smoothstep(0.22, 0.44, fwidth(rangeKm / 10.0));
+                    float vRib50 = aaLine(ring50Dist, 1.35 * dpiScale) * smoothstep(35.0, 46.0, rangeKm) * ring50Alias;
+                    float vRib10 = aaLine(ring10Dist, 1.05 * dpiScale) * smoothstep(7.5, 9.5, rangeKm) * ring10Alias * 0.72;
+                    float vRibFar = max(vRib50, vRib10);
                     // Near-field vertical scale ribs at 0.25/0.75/1.5/2.5 km so level Chase foreground has immediate 3-D depth!
                     float nearMask = smoothstep(0.08, 0.16, rangeKm) * (1.0 - smoothstep(3.2, 4.0, rangeKm));
                     float nearRibD = min(min(abs(rangeKm - 0.25), abs(rangeKm - 0.75)), min(abs(rangeKm - 1.50), abs(rangeKm - 2.50)));

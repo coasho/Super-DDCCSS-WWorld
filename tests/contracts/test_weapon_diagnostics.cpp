@@ -150,3 +150,74 @@ TEST_CASE("Weapon diagnostic recording preserves radio provenance and rejects fu
     WeaponDiagnosticsReplayV1 replay;REQUIRE(replay.open(path.string()));auto out=std::make_unique<WeaponDiagnosticFrameV1>();
     REQUIRE(replay.atTime(1,*out));CHECK(out->link.sources[0].track==87);CHECK(out->link.sources[0].receivedTimeS==.8);CHECK(out->link.sent==3);CHECK(out->link.lost==1);
 }
+
+TEST_CASE("Weapon diagnostics v2 compact format deduplicates sensor arrays and compresses losslessly", "[weapon-diagnostics][recording]"){
+    const auto path=std::filesystem::temp_directory_path()/(uniqueName()+"-v2-compact.wdiag");
+    struct Cleanup{std::filesystem::path path;~Cleanup(){std::error_code error;std::filesystem::remove(path,error);}}cleanup{path};
+    const auto pid=fsim::platform::currentProcessId();
+    WeaponDiagnosticsRecorderV1 writer;REQUIRE(writer.open(path.string(),pid,7));
+
+    // Simulate 30 ticks (60 Hz) with 3 seeker dwell updates (10 ticks per dwell) carrying large 64x64 thermal + 256x64 RF matrices.
+    constexpr std::uint32_t kTw=64,kTh=64,kRr=256,kRc=64;
+    constexpr std::size_t kPixels=static_cast<std::size_t>(kTw)*kTh;
+    constexpr std::size_t kCells=static_cast<std::size_t>(kRr)*kRc;
+    for(std::uint64_t seq=1;seq<=30;++seq){
+        const std::uint64_t dwell=(seq-1)/10;
+        auto f=frame(seq);
+        auto& t=f->thermal;
+        t.width=kTw;t.height=kTh;
+        t.flags=WeaponDiagnosticCentroidV1|WeaponDiagnosticExpectedPixelsV1|WeaponDiagnosticSegmentationV1;
+        for(std::size_t i=0;i<kPixels;++i){
+            t.expectedElectrons[i]=100.0f+static_cast<float>((i+dwell)%17);
+            t.measuredElectrons[i]=102.5f+static_cast<float>((i+dwell*3)%19);
+            t.segmentation[i]=(i==100+dwell)?3u:0u;
+        }
+        auto& r=f->rf;
+        r.stamp=t.stamp;
+        r.rows=kRr;r.columns=kRc;
+        r.flags=WeaponDiagnosticRangeAxisV1|WeaponDiagnosticDopplerAxisV1|
+                WeaponDiagnosticRfThresholdsV1|WeaponDiagnosticRfLocalNoiseV1|WeaponDiagnosticRfTestedCellsV1;
+        r.firstRangeM=1000.0;r.rangeBinM=15.0;r.firstClosingMs=-1000.0;r.closingBinMs=25.0;
+        for(std::size_t i=0;i<kCells;++i){
+            r.powerNoiseRelative[i]=1.0f;
+            r.thresholdNoiseRelative[i]=12.0f;
+            r.localNoiseRelative[i]=1.0f;
+            r.tested[i]=1u;
+        }
+        r.powerNoiseRelative[40+dwell]=85.5f;
+        r.peakCount=1;
+        r.peaks[0].row=0;r.peaks[0].column=static_cast<std::uint32_t>(40+dwell);
+        r.peaks[0].powerNoiseRelative=85.5f;r.peaks[0].thresholdNoiseRelative=12.0f;
+        r.peaks[0].snrLinear=7.125f;r.peaks[0].rangeM=1000.0;r.peaks[0].closingMs=0.0;
+        REQUIRE(writer.append(*f));
+    }
+    REQUIRE(writer.close());
+
+    const auto compressedBytes=std::filesystem::file_size(path);
+    const std::uint64_t uncompressedApprox=30ull*(kPixels*12ull+kCells*13ull+4096ull);
+    INFO("v2 compact bytes="<<compressedBytes<<" vs raw~="<<uncompressedApprox);
+    // 30 frames of ~262 KB raw (~7.9 MB) should compress to well under 1/20th (< 400 KB) losslessly!
+    CHECK(compressedBytes*20ull<uncompressedApprox);
+
+    WeaponDiagnosticsReplayV1 replay;REQUIRE(replay.open(path.string()));
+    auto out=std::make_unique<WeaponDiagnosticFrameV1>();
+    for(std::uint64_t seq=1;seq<=30;++seq){
+        const std::uint64_t dwell=(seq-1)/10;
+        REQUIRE(replay.next(*out)==WeaponDiagnosticsReplayResultV1::Frame);
+        CHECK(out->worldFrame==seq);
+        CHECK(out->thermal.width==kTw);CHECK(out->thermal.height==kTh);
+        CHECK(out->thermal.expectedElectrons[7]==100.0f+static_cast<float>((7+dwell)%17));
+        CHECK(out->thermal.measuredElectrons[11]==102.5f+static_cast<float>((11+dwell*3)%19));
+        CHECK(out->thermal.segmentation[100+dwell]==3u);
+        CHECK(out->rf.rows==kRr);CHECK(out->rf.columns==kRc);
+        CHECK(out->rf.powerNoiseRelative[40+dwell]==85.5f);
+        CHECK(out->rf.thresholdNoiseRelative[0]==12.0f);
+        CHECK(out->rf.localNoiseRelative[0]==1.0f);
+        CHECK(out->rf.tested[kCells-1]==1u);
+    }
+    CHECK(replay.next(*out)==WeaponDiagnosticsReplayResultV1::End);
+    // Verify rewind + atTime seeking across deduped dwell boundaries!
+    REQUIRE(replay.rewind());
+    REQUIRE(replay.atTime(0.25,*out));CHECK(out->worldFrame==25);CHECK(out->rf.powerNoiseRelative[42]==85.5f);
+    REQUIRE(replay.atTime(0.05,*out));CHECK(out->worldFrame==5);CHECK(out->rf.powerNoiseRelative[40]==85.5f);
+}

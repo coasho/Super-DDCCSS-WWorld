@@ -547,13 +547,10 @@ void TacticalVolumes::emitRadars(const ipc::TacticalOverlayFrameV1& frame, Span<
             const bool hasTarget = (r.flags & ipc::kTactRadarHasTarget) != 0u;
             const bool hasRange = hasTarget && (r.targetRangeM > 50.0f);
             const double rawRange = std::max(1000.0, static_cast<double>(r.detectionRangeM > 100.0f ? r.detectionRangeM : r.rangeScaleM));
-            // Compact outer 3-D gimbal cone so the full 3-D envelope & rings read cleanly in both Chase and Orbit views
-            // without colliding with distant horizon terrain; active lock rays still reach full native target range.
-            const double coneRange = hasRange
-                                         ? std::clamp(std::min(static_cast<double>(r.targetRangeM) * 1.05, rawRange), 900.0, 6200.0)
-                                         : std::clamp(rawRange * 0.25, 1800.0, 4800.0);
-            const double gimbalAng = std::clamp(static_cast<double>(r.azimuthHalfWidthRad), 0.12, 1.32);
-            const double ifovAng = std::clamp(static_cast<double>(r.elevationHalfWidthRad), 0.035, std::min(gimbalAng * 0.48, 0.28));
+            // 1:1 true-physics missile seeker gimbal envelope (cfg.acquireM, cfg.gimbalRad, cfg.ifovRad).
+            const double coneRange = rawRange;
+            const double gimbalAng = std::clamp(static_cast<double>(r.azimuthHalfWidthRad), 0.05, 1.54);
+            const double ifovAng = std::clamp(static_cast<double>(r.elevationHalfWidthRad), 0.008, std::min(gimbalAng, 1.45));
 
             const vsg::vec3 outerRgb = isIr
                 ? (stt ? vsg::vec3(1.00f, 0.56f, 0.08f) : vsg::vec3(0.98f, 0.44f, 0.08f))
@@ -634,9 +631,10 @@ void TacticalVolumes::emitRadars(const ipc::TacticalOverlayFrameV1& frame, Span<
             const double bEl = static_cast<double>(r.beamElevationRad);
             const vsg::dvec3 seekerDir = vsg::normalize(
                 bFwd * (std::cos(bEl) * std::cos(bAz)) + bRight * (std::cos(bEl) * std::sin(bAz)) + bUp * std::sin(bEl));
-            const double beamLen = hasRange
-                                       ? std::clamp(static_cast<double>(r.targetRangeM), 60.0, std::min(rawRange, 16000.0))
-                                       : coneRange * 1.15;
+            const double beamLen = (hasRange && stt)
+                                       ? std::max(50.0, static_cast<double>(r.targetRangeM))
+                                       : (hasRange ? std::max(50.0, std::min(static_cast<double>(r.targetRangeM), rawRange))
+                                                   : rawRange);
             if (beamLen > 25.0) {
                 emitConeShell(seekerDir, ifovAng, beamLen, vsg::vec4(innerRgb.x, innerRgb.y, innerRgb.z, stt ? 0.96f : 0.82f), 24, 5, 1.0f);
                 vsg::dvec3 iu, iv;
@@ -671,31 +669,64 @@ void TacticalVolumes::emitRadars(const ipc::TacticalOverlayFrameV1& frame, Span<
             continue;
         }
 
-        const double rawRange = static_cast<double>(r.detectionRangeM > 100.0f ? r.detectionRangeM : r.rangeScaleM);
-        const bool hasBurn = jammed && r.burnThroughRangeM > 100.0f && r.burnThroughRangeM < static_cast<float>(rawRange) * 0.96f;
-        const double nomRange = hasBurn
-                                    ? std::clamp(std::max(static_cast<double>(r.burnThroughRangeM) * 2.0,
-                                                          static_cast<double>(r.burnThroughRangeM) + 9500.0),
-                                                 14000.0, std::min(rawRange, 42000.0))
-                                    : std::clamp(rawRange, 6000.0, 42000.0);
-        const float burnFrac = hasBurn
-                                   ? std::clamp(r.burnThroughRangeM / static_cast<float>(nomRange), 0.12f, 0.92f)
-                                   : 1.0f;
+        const bool elec = (r.flags & ipc::kTactRadarElectronic) != 0u;
+        const double scaleCap = (r.rangeScaleM > 100.0f) ? static_cast<double>(r.rangeScaleM) : 1.0e9;
+        const double detBoresight = (r.detectionRangeM > 100.0f) ? static_cast<double>(r.detectionRangeM) : scaleCap;
+        const double burnBoresight = (r.burnThroughRangeM > 100.0f) ? static_cast<double>(r.burnThroughRangeM) : detBoresight;
+        // 1:1 true-physics radar detection envelope:
+        //   - Single-face planar AESA suffers Antenna::scanLoss (G ~ cos(theta)^1.5 => two-way range ~ cos(theta)^0.75)
+        //   - Mechanically steered dishes and 360-deg rotodomes have uniform gain across gimbal scan angles
+        //   - Hard radar processing cutoff at search_.rangeScaleM (Radar.cpp:637)
+        auto aesaFactor = [&](double az, double el) noexcept -> double {
+            if (!elec || roto) return 1.0;
+            const double c = std::max(0.0, std::cos(el) * std::cos(az));
+            return std::pow(c, 0.75);
+        };
+        auto nomRangeAt = [&](double az, double el) noexcept -> double {
+            return std::max(500.0, std::min(detBoresight * aesaFactor(az, el), scaleCap));
+        };
+        auto activeRangeAt = [&](double az, double el) noexcept -> double {
+            const double nom = nomRangeAt(az, el);
+            if (!jammed) return nom;
+            return std::max(500.0, std::min(burnBoresight * aesaFactor(az, el), nom));
+        };
+        auto burnFracAt = [&](double az, double el) noexcept -> float {
+            const double nom = nomRangeAt(az, el);
+            const double act = activeRangeAt(az, el);
+            return (jammed && act < nom * 0.985) ? std::clamp(static_cast<float>(act / nom), 0.04f, 0.98f) : 1.0f;
+        };
+        auto pushQuadSplit = [&](const vsg::dvec3& p00, float r00, const vsg::dvec3& n00, float u00, const vsg::vec4& par00,
+                                 const vsg::dvec3& p10, float r10, const vsg::dvec3& n10, float u10, const vsg::vec4& par10,
+                                 const vsg::dvec3& p11, float r11, const vsg::dvec3& n11, float u11, const vsg::vec4& par11,
+                                 const vsg::dvec3& p01, float r01, const vsg::dvec3& n01, float u01, const vsg::vec4& par01,
+                                 const vsg::vec4& color) noexcept {
+            if (cursor_ + 6u > kMaxVertices) return;
+            pushVert(p00, r00, n00, u00, color, par00);
+            pushVert(p10, r10, n10, u10, color, par10);
+            pushVert(p11, r11, n11, u11, color, par11);
+            pushVert(p00, r00, n00, u00, color, par00);
+            pushVert(p11, r11, n11, u11, color, par11);
+            pushVert(p01, r01, n01, u01, color, par01);
+        };
 
         const vsg::vec3 rgb = radarSideColor(side, stt, illum);
         const vsg::vec4 col(rgb.x, rgb.y, rgb.z, 1.0f);
 
         if (roto) {
+            const double nomRange = nomRangeAt(0.0, 0.0);
+            const double activeEnd = activeRangeAt(0.0, 0.0);
+            const bool hasBurn = jammed && activeEnd < nomRange * 0.985;
+            const float burnFrac = burnFracAt(0.0, 0.0);
             vsg::dvec3 e, n, u;
             localEnu(origin, e, n, u);
             const double beamAz = std::atan2(std::sin(static_cast<double>(r.beamAzimuthRad)), std::cos(static_cast<double>(r.beamAzimuthRad)));
             const float beamNorm = static_cast<float>(beamAz / kPi);
             const vsg::vec4 params(0.0f, burnFrac, beamNorm, static_cast<float>(nomRange));
-            constexpr int kSegs = 40;
-            constexpr int kRings = 4;
+            constexpr int kSegs = 64;
+            constexpr int kRings = 6;
 
             // Subtle translucent cylindrical rim skirt giving AWACS coverage genuine 3-D volume depth
-            const double skirtHalfH = std::clamp(nomRange * 0.015, 160.0, 520.0);
+            const double skirtHalfH = std::clamp(nomRange * 0.012, 160.0, 1800.0);
             const vsg::vec4 skirtParams(7.0f, 1.0f, 1.0f, static_cast<float>(nomRange));
             const vsg::vec4 skirtCol(rgb.x, rgb.y, rgb.z, 0.85f);
             for (int i = 0; i < kSegs; ++i) {
@@ -712,8 +743,8 @@ void TacticalVolumes::emitRadars(const ipc::TacticalOverlayFrameV1& frame, Span<
                          skirtCol, skirtParams);
             }
 
-            const float rStartRoto = static_cast<float>(std::min(25.0 / std::max(nomRange, 100.0), 0.01));
-            const float rotoRad[5] = {rStartRoto, 0.08f, 0.25f, 0.58f, 1.0f};
+            const float rStartRoto = static_cast<float>(std::min(25.0 / std::max(nomRange, 100.0), 0.005));
+            const float rotoRad[7] = {rStartRoto, 0.04f, 0.12f, 0.28f, 0.50f, 0.75f, 1.0f};
             for (int ri = 0; ri < kRings; ++ri) {
                 const float r0 = rotoRad[ri];
                 const float r1 = rotoRad[ri + 1];
@@ -732,11 +763,14 @@ void TacticalVolumes::emitRadars(const ipc::TacticalOverlayFrameV1& frame, Span<
                 }
             }
 
-            // Crisp Tier-2 outer AWACS perimeter ring + True 3-D vertical rotating scan blade & Tier-4 scan ray
-            const double activeEnd = hasBurn ? static_cast<double>(r.burnThroughRangeM) : nomRange;
-            pushRingRibbon(origin + u * (skirtHalfH * 0.65), e, n, activeEnd, activeEnd, 1.0, 48,
+            // Crisp Tier-2 outer AWACS perimeter ring + optional dashed rangeScaleM boundary + 3-D rotating scan blade
+            pushRingRibbon(origin + u * (skirtHalfH * 0.65), e, n, activeEnd, activeEnd, 1.0, 64,
                            hasBurn ? vsg::vec4(1.00f, 0.82f, 0.20f, 0.96f) : vsg::vec4(rgb.x, rgb.y, rgb.z, 0.90f),
                            0.0f, hasBurn ? kRoleCritical : kRoleBoundary);
+            if (scaleCap > nomRange * 1.04 && scaleCap < 5.0e6) {
+                pushRingRibbon(origin, e, n, scaleCap, scaleCap, 1.0, 64,
+                               vsg::vec4(rgb.x, rgb.y, rgb.z, 0.45f), 40.0f, kRoleGrid);
+            }
             const vsg::dvec3 beamDir = e * std::sin(beamAz) + n * std::cos(beamAz);
             const vsg::dvec3 beamRight = e * std::cos(beamAz) - n * std::sin(beamAz);
             const vsg::vec4 bladeParams(8.0f, 0.0f, 0.0f, static_cast<float>(activeEnd));
@@ -758,12 +792,16 @@ void TacticalVolumes::emitRadars(const ipc::TacticalOverlayFrameV1& frame, Span<
                            vsg::vec4(rgb.x, rgb.y, rgb.z, 0.98f), 6.0f, 0.0f, kRoleCriticalFlow);
         } else {
             const double azC = static_cast<double>(r.azimuthCentreRad);
-            const double azH = std::clamp(static_cast<double>(r.azimuthHalfWidthRad), 0.08, 1.25);
+            const double azH = std::clamp(static_cast<double>(r.azimuthHalfWidthRad), 0.015, kPi);
             const double elC = static_cast<double>(r.elevationCentreRad);
-            const double elVisual = std::clamp(static_cast<double>(r.elevationHalfWidthRad), 0.050, 0.125);
-            const double activeEnd = hasBurn ? static_cast<double>(r.burnThroughRangeM) : nomRange;
-            const float beamAzNorm = std::clamp(static_cast<float>((static_cast<double>(r.beamAzimuthRad) - azC) / std::max(azH, 0.05)), -1.0f, 1.0f);
-            const vsg::vec4 params(0.0f, burnFrac, beamAzNorm, static_cast<float>(nomRange));
+            const double elH = std::clamp(static_cast<double>(r.elevationHalfWidthRad), 0.015, 1.45);
+            const double elTop = std::clamp(elC + elH, -1.48, 1.48);
+            const double elBot = std::clamp(elC - elH, -1.48, 1.48);
+            const double azPeak = std::clamp(0.0, azC - azH, azC + azH);
+            const double nomPeak = nomRangeAt(azPeak, elC);
+            const bool hasBurn = jammed && (activeRangeAt(azPeak, elC) < nomPeak * 0.985 ||
+                                            activeRangeAt(azC, elC) < nomRangeAt(azC, elC) * 0.985);
+            const float beamAzNorm = std::clamp(static_cast<float>((static_cast<double>(r.beamAzimuthRad) - azC) / std::max(azH, 0.015)), -1.0f, 1.0f);
 
             auto dirAt = [&](double az, double el) {
                 return bFwd * (std::cos(el) * std::cos(az)) + bRight * (std::cos(el) * std::sin(az)) + bUp * std::sin(el);
@@ -776,44 +814,43 @@ void TacticalVolumes::emitRadars(const ipc::TacticalOverlayFrameV1& frame, Span<
             };
 
             // 1. Subtle Translucent 3-D Volumetric Walls, Sloped Ceiling/Floor & Curved Portal Pane
-            //    Drawn before the mid-plane deck and border rails so crisp strokes stay razor-sharp.
-            //    Starts right at the nose radome tip (4.5 m; vehicleDepthTex cleanly occludes the fuselage!)
-            //    with near-dense radial steps so foreground shading, 0.25/0.75/1.5/2.5 km ticks, and
-            //    scan beam emerge seamlessly from the radome with ZERO floating gap in Chase views!
-            const float rStartSec = static_cast<float>(std::min(4.5 / std::max(nomRange, 100.0), 0.003));
-            const float secRad6[7] = {rStartSec, std::max(rStartSec * 3.0f, 0.008f), 0.028f, 0.09f, 0.25f, 0.58f, 1.0f};
-            const float roofRad4[5] = {rStartSec, std::max(rStartSec * 4.0f, 0.018f), 0.12f, 0.45f, 1.0f};
-            const vsg::vec4 sideWallParams(7.0f, burnFrac, 0.0f, static_cast<float>(nomRange));
-            const vsg::vec4 roofWallParams(7.0f, burnFrac, 0.5f, static_cast<float>(nomRange));
+            //    Every surface uses exact per-angle nomRangeAt(az, el) and activeRangeAt(az, el).
+            const float rStartSec = static_cast<float>(std::min(4.5 / std::max(nomPeak, 100.0), 0.002));
+            const float secRad8[9] = {rStartSec, std::max(rStartSec * 3.0f, 0.006f), 0.020f, 0.060f, 0.15f, 0.32f, 0.55f, 0.78f, 1.0f};
+            const float roofRad6[7] = {rStartSec, std::max(rStartSec * 4.0f, 0.012f), 0.055f, 0.18f, 0.42f, 0.72f, 1.0f};
             const vsg::vec4 sideWallCol(rgb.x, rgb.y, rgb.z, 0.92f);
             const vsg::vec4 roofWallCol(rgb.x, rgb.y, rgb.z, 0.78f);
 
             // 1a. Left and right elevation side walls (bottom rail -> top rail)
-            constexpr int kWallRadSteps = 6;
+            constexpr int kWallRadSteps = 8;
             for (const double sAz : {-1.0, 1.0}) {
                 const double az = azC + azH * sAz;
-                const vsg::dvec3 dTop = dirAt(az, elC + elVisual);
-                const vsg::dvec3 dBot = dirAt(az, elC - elVisual);
+                const vsg::dvec3 dTop = dirAt(az, elTop);
+                const vsg::dvec3 dBot = dirAt(az, elBot);
+                const double rTop = nomRangeAt(az, elTop);
+                const double rBot = nomRangeAt(az, elBot);
+                const vsg::vec4 parTop(7.0f, burnFracAt(az, elTop), 0.0f, static_cast<float>(rTop));
+                const vsg::vec4 parBot(7.0f, burnFracAt(az, elBot), 0.0f, static_cast<float>(rBot));
                 const vsg::dvec3 nOut = azRightAt(az) * sAz;
                 for (int ri = 0; ri < kWallRadSteps; ++ri) {
-                    const float rf0 = secRad6[ri];
-                    const float rf1 = secRad6[ri + 1];
-                    pushQuad(origin + dBot * (nomRange * rf0), rf0, nOut, -1.0f,
-                             origin + dBot * (nomRange * rf1), rf1, nOut, -1.0f,
-                             origin + dTop * (nomRange * rf1), rf1, nOut,  1.0f,
-                             origin + dTop * (nomRange * rf0), rf0, nOut,  1.0f,
-                             sideWallCol, sideWallParams);
+                    const float rf0 = secRad8[ri];
+                    const float rf1 = secRad8[ri + 1];
+                    pushQuadSplit(origin + dBot * (rBot * rf0), rf0, nOut, -1.0f, parBot,
+                                  origin + dBot * (rBot * rf1), rf1, nOut, -1.0f, parBot,
+                                  origin + dTop * (rTop * rf1), rf1, nOut,  1.0f, parTop,
+                                  origin + dTop * (rTop * rf0), rf0, nOut,  1.0f, parTop,
+                                  sideWallCol);
                 }
             }
 
             // 1b. Light top sloped ceiling & shaded bottom sloped floor shells
-            constexpr int kRoofAzSteps = 16;
-            constexpr int kRoofRadSteps = 4;
+            constexpr int kRoofAzSteps = 24;
+            constexpr int kRoofRadSteps = 6;
             for (const double sEl : {-1.0, 1.0}) {
-                const double el = elC + elVisual * sEl;
+                const double el = (sEl > 0.0) ? elTop : elBot;
                 for (int ri = 0; ri < kRoofRadSteps; ++ri) {
-                    const float rf0 = roofRad4[ri];
-                    const float rf1 = roofRad4[ri + 1];
+                    const float rf0 = roofRad6[ri];
+                    const float rf1 = roofRad6[ri + 1];
                     for (int ai = 0; ai < kRoofAzSteps; ++ai) {
                         const float u0 = -1.0f + 2.0f * static_cast<float>(ai) / static_cast<float>(kRoofAzSteps);
                         const float u1 = -1.0f + 2.0f * static_cast<float>(ai + 1) / static_cast<float>(kRoofAzSteps);
@@ -821,46 +858,56 @@ void TacticalVolumes::emitRadars(const ipc::TacticalOverlayFrameV1& frame, Span<
                         const double a1 = azC + azH * u1;
                         const vsg::dvec3 d0 = dirAt(a0, el);
                         const vsg::dvec3 d1 = dirAt(a1, el);
+                        const double rng0 = nomRangeAt(a0, el);
+                        const double rng1 = nomRangeAt(a1, el);
+                        const vsg::vec4 par0(7.0f, burnFracAt(a0, el), 0.5f, static_cast<float>(rng0));
+                        const vsg::vec4 par1(7.0f, burnFracAt(a1, el), 0.5f, static_cast<float>(rng1));
                         const vsg::dvec3 n0 = elUpAt(a0, el) * sEl;
                         const vsg::dvec3 n1 = elUpAt(a1, el) * sEl;
-                        pushQuad(origin + d0 * (nomRange * rf0), rf0, n0, u0,
-                                 origin + d1 * (nomRange * rf0), rf0, n1, u1,
-                                 origin + d1 * (nomRange * rf1), rf1, n1, u1,
-                                 origin + d0 * (nomRange * rf1), rf1, n0, u0,
-                                 roofWallCol, roofWallParams);
+                        pushQuadSplit(origin + d0 * (rng0 * rf0), rf0, n0, u0, par0,
+                                      origin + d1 * (rng1 * rf0), rf0, n1, u1, par1,
+                                      origin + d1 * (rng1 * rf1), rf1, n1, u1, par1,
+                                      origin + d0 * (rng0 * rf1), rf1, n0, u0, par0,
+                                      roofWallCol);
                     }
                 }
             }
 
-            // 1c. Delicate curved optical-glass portal curtain at activeEnd (ultra-clear center, beveled rim)
-            constexpr int kPortalSegs = 16;
+            // 1c. Delicate curved optical-glass portal curtain along the true active envelope boundary
+            constexpr int kPortalSegs = 24;
             const vsg::vec4 portalPaneCol = hasBurn ? vsg::vec4(1.00f, 0.80f, 0.20f, 0.90f)
                                                     : vsg::vec4(rgb.x, rgb.y, rgb.z, 0.78f);
-            const vsg::vec4 portalPaneParams(7.0f, 1.0f, 2.0f, static_cast<float>(activeEnd));
             for (int i = 0; i < kPortalSegs; ++i) {
                 const float t0 = static_cast<float>(i) / static_cast<float>(kPortalSegs);
                 const float t1 = static_cast<float>(i + 1) / static_cast<float>(kPortalSegs);
                 const double a0 = azC + azH * (-1.0 + 2.0 * static_cast<double>(t0));
                 const double a1 = azC + azH * (-1.0 + 2.0 * static_cast<double>(t1));
-                const vsg::dvec3 pBot0 = origin + dirAt(a0, elC - elVisual) * activeEnd;
-                const vsg::dvec3 pBot1 = origin + dirAt(a1, elC - elVisual) * activeEnd;
-                const vsg::dvec3 pTop1 = origin + dirAt(a1, elC + elVisual) * activeEnd;
-                const vsg::dvec3 pTop0 = origin + dirAt(a0, elC + elVisual) * activeEnd;
+                const double actBot0 = activeRangeAt(a0, elBot);
+                const double actBot1 = activeRangeAt(a1, elBot);
+                const double actTop0 = activeRangeAt(a0, elTop);
+                const double actTop1 = activeRangeAt(a1, elTop);
+                const vsg::dvec3 pBot0 = origin + dirAt(a0, elBot) * actBot0;
+                const vsg::dvec3 pBot1 = origin + dirAt(a1, elBot) * actBot1;
+                const vsg::dvec3 pTop1 = origin + dirAt(a1, elTop) * actTop1;
+                const vsg::dvec3 pTop0 = origin + dirAt(a0, elTop) * actTop0;
                 const vsg::dvec3 n0 = dirAt(a0, elC);
                 const vsg::dvec3 n1 = dirAt(a1, elC);
-                pushQuad(pBot0, t0, n0, -1.0f,
-                         pBot1, t1, n1, -1.0f,
-                         pTop1, t1, n1,  1.0f,
-                         pTop0, t0, n0,  1.0f,
-                         portalPaneCol, portalPaneParams);
+                const vsg::vec4 par0(7.0f, 1.0f, 2.0f, static_cast<float>(0.5 * (actBot0 + actTop0)));
+                const vsg::vec4 par1(7.0f, 1.0f, 2.0f, static_cast<float>(0.5 * (actBot1 + actTop1)));
+                pushQuadSplit(pBot0, t0, n0, -1.0f, par0,
+                              pBot1, t1, n1, -1.0f, par1,
+                              pTop1, t1, n1,  1.0f, par1,
+                              pTop0, t0, n0,  1.0f, par0,
+                              portalPaneCol);
             }
 
-            // 2. Clean mid-plane tactical sector deck (primary top-down / orbit readability)
-            constexpr int kAzSteps = 32;
-            constexpr int kRadSteps = 6;
+            // 2. Clean mid-plane tactical sector deck (primary top-down / orbit readability;
+            //    per-azimuth nomRangeAt(a, elC) yields exact circular true-km rings inside the curved AESA lobe)
+            constexpr int kAzSteps = 36;
+            constexpr int kRadSteps = 8;
             for (int ri = 0; ri < kRadSteps; ++ri) {
-                const float rf0 = secRad6[ri];
-                const float rf1 = secRad6[ri + 1];
+                const float rf0 = secRad8[ri];
+                const float rf1 = secRad8[ri + 1];
                 for (int ai = 0; ai < kAzSteps; ++ai) {
                     const float u0 = -1.0f + 2.0f * static_cast<float>(ai) / static_cast<float>(kAzSteps);
                     const float u1 = -1.0f + 2.0f * static_cast<float>(ai + 1) / static_cast<float>(kAzSteps);
@@ -868,21 +915,19 @@ void TacticalVolumes::emitRadars(const ipc::TacticalOverlayFrameV1& frame, Span<
                     const double a1 = azC + azH * u1;
                     const vsg::dvec3 d0 = dirAt(a0, elC);
                     const vsg::dvec3 d1 = dirAt(a1, elC);
-                    pushQuad(origin + d0 * (nomRange * rf0), rf0, bUp, u0,
-                             origin + d1 * (nomRange * rf0), rf0, bUp, u1,
-                             origin + d1 * (nomRange * rf1), rf1, bUp, u1,
-                             origin + d0 * (nomRange * rf1), rf1, bUp, u0,
-                             col, params);
+                    const double rng0 = nomRangeAt(a0, elC);
+                    const double rng1 = nomRangeAt(a1, elC);
+                    const vsg::vec4 par0(0.0f, burnFracAt(a0, elC), beamAzNorm, static_cast<float>(rng0));
+                    const vsg::vec4 par1(0.0f, burnFracAt(a1, elC), beamAzNorm, static_cast<float>(rng1));
+                    pushQuadSplit(origin + d0 * (rng0 * rf0), rf0, bUp, u0, par0,
+                                  origin + d1 * (rng1 * rf0), rf0, bUp, u1, par1,
+                                  origin + d1 * (rng1 * rf1), rf1, bUp, u1, par1,
+                                  origin + d0 * (rng0 * rf1), rf1, bUp, u0, par0,
+                                  col);
                 }
             }
 
-            // 3. True 3-D Stereoscopic Elevation Corridor Rails, Near-Field Scale Frames, Portal & Live 3-D Scan Beam:
-            // Clear semantic hierarchy:
-            //   - Tier 4 (CriticalFlow): Live sweeping radar scan beam ray + Style 8 3-D vertical scan blade
-            //   - Tier 3 (Critical):     Gold Burn-Through portal arch (when jammed)
-            //   - Tier 2 (Boundary):     Active upper corridor rails & unjammed far portal frame
-            //   - Tier 1 (Structural):   Active lower corridor rails & portal bottom bar
-            //   - Tier 0 (Grid):         Near-field 2/5 km 3-D scale arches & suppressed blind-zone dashed cage
+            // 3. True 3-D Stereoscopic Elevation Corridor Rails, Near-Field Scale Frames, Portal & Live 3-D Scan Beam
             const vsg::vec4 railActive(rgb.x, rgb.y, rgb.z, 0.94f);
             const vsg::vec4 railLower(rgb.x, rgb.y, rgb.z, 0.62f);
             const vsg::vec4 railScale(rgb.x, rgb.y, rgb.z, 0.46f);
@@ -891,99 +936,134 @@ void TacticalVolumes::emitRadars(const ipc::TacticalOverlayFrameV1& frame, Span<
             const float portalTopRole = hasBurn ? kRoleCritical : kRoleBoundary;
             const float portalBotRole = hasBurn ? kRoleBoundary : kRoleStruct;
 
-            // 4 corner elevation rails emerging cleanly right out of the radome (4.5 m; vehicleDepthTex masks fuselage!)
+            // 4 corner elevation rails emerging right out of the radome (4.5 m; vehicleDepthTex masks fuselage)
             for (const double sAz : {-1.0, 1.0}) {
                 const double az = azC + azH * sAz;
-                const vsg::dvec3 dTop = dirAt(az, elC + elVisual);
-                const vsg::dvec3 dBot = dirAt(az, elC - elVisual);
-                pushBeamRibbon(origin + dTop * 4.5, origin + dTop * activeEnd, 1.0, railActive, 6.0f, 0.0f, kRoleBoundary);
-                pushBeamRibbon(origin + dBot * 4.5, origin + dBot * activeEnd, 1.0, railLower,  6.0f, 0.0f, kRoleStruct);
-                if (hasBurn && nomRange > activeEnd + 600.0) {
-                    pushBeamRibbon(origin + dTop * activeEnd, origin + dTop * nomRange, 1.0, railBlind, 6.0f, 14.0f, kRoleGrid);
-                    pushBeamRibbon(origin + dBot * activeEnd, origin + dBot * nomRange, 1.0, railBlind, 6.0f, 14.0f, kRoleGrid);
+                const vsg::dvec3 dTop = dirAt(az, elTop);
+                const vsg::dvec3 dBot = dirAt(az, elBot);
+                const double actTop = activeRangeAt(az, elTop);
+                const double actBot = activeRangeAt(az, elBot);
+                const double nomTop = nomRangeAt(az, elTop);
+                const double nomBot = nomRangeAt(az, elBot);
+                pushBeamRibbon(origin + dTop * 4.5, origin + dTop * actTop, 1.0, railActive, 6.0f, 0.0f, kRoleBoundary);
+                pushBeamRibbon(origin + dBot * 4.5, origin + dBot * actBot, 1.0, railLower,  6.0f, 0.0f, kRoleStruct);
+                if (hasBurn && nomTop > actTop + 600.0) {
+                    pushBeamRibbon(origin + dTop * actTop, origin + dTop * nomTop, 1.0, railBlind, 6.0f, 14.0f, kRoleGrid);
+                }
+                if (hasBurn && nomBot > actBot + 600.0) {
+                    pushBeamRibbon(origin + dBot * actBot, origin + dBot * nomBot, 1.0, railBlind, 6.0f, 14.0f, kRoleGrid);
                 }
             }
 
             // Near-field 3-D corridor scale arches (2 km & 5 km) so level Chase views show crisp near-field depth framing
+            const double minActiveEdge = std::min(activeRangeAt(azC - azH, elC), activeRangeAt(azC + azH, elC));
             for (const double ringM : {2000.0, 5000.0}) {
-                if (ringM >= activeEnd * 0.82) continue;
+                if (ringM >= minActiveEdge * 0.82) continue;
                 constexpr int kNearSegs = 12;
                 for (int i = 0; i < kNearSegs; ++i) {
                     const double u0 = -1.0 + 2.0 * static_cast<double>(i) / static_cast<double>(kNearSegs);
                     const double u1 = -1.0 + 2.0 * static_cast<double>(i + 1) / static_cast<double>(kNearSegs);
                     const double a0 = azC + azH * u0;
                     const double a1 = azC + azH * u1;
-                    pushBeamRibbon(origin + dirAt(a0, elC + elVisual) * ringM,
-                                   origin + dirAt(a1, elC + elVisual) * ringM, 1.0, railScale, 6.0f, 0.0f, kRoleGrid);
-                    pushBeamRibbon(origin + dirAt(a0, elC - elVisual) * ringM,
-                                   origin + dirAt(a1, elC - elVisual) * ringM, 1.0, railScale, 6.0f, 0.0f, kRoleGrid);
+                    pushBeamRibbon(origin + dirAt(a0, elTop) * ringM,
+                                   origin + dirAt(a1, elTop) * ringM, 1.0, railScale, 6.0f, 0.0f, kRoleGrid);
+                    pushBeamRibbon(origin + dirAt(a0, elBot) * ringM,
+                                   origin + dirAt(a1, elBot) * ringM, 1.0, railScale, 6.0f, 0.0f, kRoleGrid);
                 }
             }
 
-            // Crisp 3-D curved elevation portal frame at activeEnd (Tier-3 Gold when jammed = Burn-Through Gate!)
+            // Crisp 3-D curved elevation portal frame along the active envelope (Tier-3 Gold when jammed = Burn-Through Gate!)
             for (int i = 0; i < kPortalSegs; ++i) {
                 const double u0 = -1.0 + 2.0 * static_cast<double>(i) / static_cast<double>(kPortalSegs);
                 const double u1 = -1.0 + 2.0 * static_cast<double>(i + 1) / static_cast<double>(kPortalSegs);
                 const double a0 = azC + azH * u0;
                 const double a1 = azC + azH * u1;
-                pushBeamRibbon(origin + dirAt(a0, elC + elVisual) * activeEnd,
-                               origin + dirAt(a1, elC + elVisual) * activeEnd, 1.0, portalCol, 6.0f, 0.0f, portalTopRole);
-                pushBeamRibbon(origin + dirAt(a0, elC - elVisual) * activeEnd,
-                               origin + dirAt(a1, elC - elVisual) * activeEnd, 1.0,
+                pushBeamRibbon(origin + dirAt(a0, elTop) * activeRangeAt(a0, elTop),
+                               origin + dirAt(a1, elTop) * activeRangeAt(a1, elTop), 1.0, portalCol, 6.0f, 0.0f, portalTopRole);
+                pushBeamRibbon(origin + dirAt(a0, elBot) * activeRangeAt(a0, elBot),
+                               origin + dirAt(a1, elBot) * activeRangeAt(a1, elBot), 1.0,
                                vsg::vec4(portalCol.x, portalCol.y, portalCol.z, portalCol.w * 0.78f), 6.0f, 0.0f, portalBotRole);
             }
             for (const double sAz : {-1.0, 1.0}) {
                 const double az = azC + azH * sAz;
-                pushBeamRibbon(origin + dirAt(az, elC - elVisual) * activeEnd,
-                               origin + dirAt(az, elC + elVisual) * activeEnd, 1.0, portalCol, 6.0f, 0.0f, portalTopRole);
-                if (hasBurn && nomRange > activeEnd + 600.0) {
-                    pushBeamRibbon(origin + dirAt(az, elC - elVisual) * nomRange,
-                                   origin + dirAt(az, elC + elVisual) * nomRange, 1.0, railBlind, 6.0f, 6.0f, kRoleGrid);
+                pushBeamRibbon(origin + dirAt(az, elBot) * activeRangeAt(az, elBot),
+                               origin + dirAt(az, elTop) * activeRangeAt(az, elTop), 1.0, portalCol, 6.0f, 0.0f, portalTopRole);
+                if (hasBurn && nomRangeAt(az, elC) > activeRangeAt(az, elC) + 600.0) {
+                    pushBeamRibbon(origin + dirAt(az, elBot) * nomRangeAt(az, elBot),
+                                   origin + dirAt(az, elTop) * nomRangeAt(az, elTop), 1.0, railBlind, 6.0f, 6.0f, kRoleGrid);
                 }
             }
-            if (hasBurn && nomRange > activeEnd + 600.0) {
+            if (hasBurn) {
                 for (int i = 0; i < kPortalSegs; ++i) {
                     const double u0 = -1.0 + 2.0 * static_cast<double>(i) / static_cast<double>(kPortalSegs);
                     const double u1 = -1.0 + 2.0 * static_cast<double>(i + 1) / static_cast<double>(kPortalSegs);
                     const double a0 = azC + azH * u0;
                     const double a1 = azC + azH * u1;
-                    pushBeamRibbon(origin + dirAt(a0, elC + elVisual) * nomRange,
-                                   origin + dirAt(a1, elC + elVisual) * nomRange, 1.0, railBlind, 6.0f, 4.0f, kRoleGrid);
+                    if (nomRangeAt(a0, elTop) <= activeRangeAt(a0, elTop) + 600.0 &&
+                        nomRangeAt(a1, elTop) <= activeRangeAt(a1, elTop) + 600.0) continue;
+                    pushBeamRibbon(origin + dirAt(a0, elTop) * nomRangeAt(a0, elTop),
+                                   origin + dirAt(a1, elTop) * nomRangeAt(a1, elTop), 1.0, railBlind, 6.0f, 4.0f, kRoleGrid);
                 }
             }
 
-            // 4. True 3-D Volumetric Live Radar Scan Sweep Blade (Style 8) + Tier-4 Scan Centerline Ray:
-            //    Always visible right in front of the nose in level behind-aircraft Chase views AND top-down Orbit!
+            // Subtle dashed outer rangeScaleM arc when configured radar range scale exceeds 5 m^2 detection range
+            if (scaleCap > nomPeak * 1.04 && scaleCap < 5.0e6) {
+                const vsg::vec4 scaleArcCol(rgb.x, rgb.y, rgb.z, 0.44f);
+                for (int i = 0; i < kPortalSegs; ++i) {
+                    const double u0 = -1.0 + 2.0 * static_cast<double>(i) / static_cast<double>(kPortalSegs);
+                    const double u1 = -1.0 + 2.0 * static_cast<double>(i + 1) / static_cast<double>(kPortalSegs);
+                    const double a0 = azC + azH * u0;
+                    const double a1 = azC + azH * u1;
+                    pushBeamRibbon(origin + dirAt(a0, elC) * scaleCap,
+                                   origin + dirAt(a1, elC) * scaleCap, 1.0, scaleArcCol, 6.0f, 4.0f, kRoleGrid);
+                }
+                for (const double sAz : {-1.0, 1.0}) {
+                    const double az = azC + azH * sAz;
+                    const double rNom = nomRangeAt(az, elC);
+                    if (scaleCap > rNom + 500.0) {
+                        const vsg::dvec3 dMid = dirAt(az, elC);
+                        pushBeamRibbon(origin + dMid * rNom, origin + dMid * scaleCap, 1.0, scaleArcCol, 6.0f, 16.0f, kRoleGrid);
+                    }
+                }
+            }
+
+            // 4. True 3-D Volumetric Live Radar Scan Sweep Blade (Style 8) + Tier-4 Live Beam Ray along (beamAz, beamEl)
             if ((r.flags & ipc::kTactRadarSearching) != 0u) {
-                const double beamAz = std::clamp(static_cast<double>(r.beamAzimuthRad), azC - azH, azC + azH);
-                const vsg::dvec3 bTop = dirAt(beamAz, elC + elVisual);
-                const vsg::dvec3 bMid = dirAt(beamAz, elC);
-                const vsg::dvec3 bBot = dirAt(beamAz, elC - elVisual);
+                const double beamAz = std::clamp(static_cast<double>(r.beamAzimuthRad), -kPi, kPi);
+                const double beamEl = std::clamp(static_cast<double>(r.beamElevationRad), -1.48, 1.48);
+                const double fanTop = std::max(elTop, beamEl);
+                const double fanBot = std::min(elBot, beamEl);
+                const vsg::dvec3 bTop = dirAt(beamAz, fanTop);
+                const vsg::dvec3 bMid = dirAt(beamAz, beamEl);
+                const vsg::dvec3 bBot = dirAt(beamAz, fanBot);
+                const double rTop = activeRangeAt(beamAz, fanTop);
+                const double rMid = activeRangeAt(beamAz, beamEl);
+                const double rBot = activeRangeAt(beamAz, fanBot);
                 const vsg::dvec3 bNormal = azRightAt(beamAz);
                 const vsg::vec4 scanBladeCol = (stt || illum)
                     ? vsg::vec4(1.00f, 0.86f, 0.24f, 0.98f)
                     : vsg::vec4(rgb.x, rgb.y, rgb.z, 0.96f);
-                const vsg::vec4 scanBladeParams(8.0f, 0.0f, 0.0f, static_cast<float>(activeEnd));
+                const vsg::vec4 scanBladeParams(8.0f, 0.0f, 0.0f, static_cast<float>(rMid));
                 constexpr int kScanSegs = 6;
-                const float rStartBlade = static_cast<float>(std::min(4.5 / std::max(activeEnd, 100.0), 0.004));
+                const float rStartBlade = static_cast<float>(std::min(4.5 / std::max(rMid, 100.0), 0.004));
                 const float bladeRad[7] = {rStartBlade, std::max(rStartBlade * 3.0f, 0.01f), 0.035f, 0.11f, 0.28f, 0.60f, 1.0f};
                 for (int bi = 0; bi < kScanSegs; ++bi) {
                     const float rf0 = bladeRad[bi];
                     const float rf1 = bladeRad[bi + 1];
-                    pushQuad(origin + bBot * (activeEnd * rf0), rf0, bNormal, -1.0f,
-                             origin + bBot * (activeEnd * rf1), rf1, bNormal, -1.0f,
-                             origin + bTop * (activeEnd * rf1), rf1, bNormal,  1.0f,
-                             origin + bTop * (activeEnd * rf0), rf0, bNormal,  1.0f,
+                    pushQuad(origin + bBot * (rBot * rf0), rf0, bNormal, -1.0f,
+                             origin + bBot * (rBot * rf1), rf1, bNormal, -1.0f,
+                             origin + bTop * (rTop * rf1), rf1, bNormal,  1.0f,
+                             origin + bTop * (rTop * rf0), rf0, bNormal,  1.0f,
                              scanBladeCol, scanBladeParams);
                 }
-                // Unmistakable Tier-4 live scan centerline ray + upper/lower scan-fan framing rays out of the radome
-                pushBeamRibbon(origin + bMid * 4.5, origin + bMid * activeEnd, 1.0,
+                // Unmistakable Tier-4 live scan centerline ray (true beam elevation!) + scan-fan framing rays
+                pushBeamRibbon(origin + bMid * 4.5, origin + bMid * rMid, 1.0,
                                scanBladeCol, 6.0f, 0.0f, kRoleCriticalFlow);
                 const vsg::vec4 scanEdgeCol(scanBladeCol.x, scanBladeCol.y, scanBladeCol.z, 0.72f);
-                pushBeamRibbon(origin + bTop * 4.5, origin + bTop * activeEnd, 1.0, scanEdgeCol, 6.0f, 0.0f, kRoleStruct);
-                pushBeamRibbon(origin + bBot * 4.5, origin + bBot * activeEnd, 1.0, scanEdgeCol, 6.0f, 0.0f, kRoleStruct);
-                // Crisp vertical scan cursor bar riding across the active portal frame
-                pushBeamRibbon(origin + bBot * activeEnd, origin + bTop * activeEnd, 1.0,
+                pushBeamRibbon(origin + bTop * 4.5, origin + bTop * rTop, 1.0, scanEdgeCol, 6.0f, 0.0f, kRoleStruct);
+                pushBeamRibbon(origin + bBot * 4.5, origin + bBot * rBot, 1.0, scanEdgeCol, 6.0f, 0.0f, kRoleStruct);
+                // Crisp vertical scan cursor bar riding flush along the active portal frame
+                pushBeamRibbon(origin + bBot * rBot, origin + bTop * rTop, 1.0,
                                scanBladeCol, 6.0f, 0.0f, kRoleBoundary);
             }
         }
@@ -1024,7 +1104,7 @@ void TacticalVolumes::emitJammers(const ipc::TacticalOverlayFrameV1& frame, Span
         if (dn < 1e-6) continue;
         dir /= dn;
 
-        const double beamRng = std::clamp(static_cast<double>(b.rangeM), 25.0, 14000.0);
+        const double beamRng = std::max(25.0, static_cast<double>(b.rangeM));
         vsg::dvec3 u, v;
         orthoBasis(dir, u, v);
         const double r0 = 0.14;
@@ -1082,13 +1162,13 @@ void TacticalVolumes::emitJammers(const ipc::TacticalOverlayFrameV1& frame, Span
                             : (side == Side::Blue ? vsg::vec3(0.46f, 0.30f, 0.96f)
                                                   : vsg::vec3(0.68f, 0.24f, 0.96f));
         const vsg::vec4 col(rgb.x, rgb.y, rgb.z, emph);
-        const double rng = std::clamp(static_cast<double>(j.rangeM), 14000.0, 32000.0);
+        const double rng = std::max(1000.0, static_cast<double>(j.rangeM));
         const vsg::vec4 params(1.0f, j.frequencyGhz, drfm ? 2.0f : (comms ? 1.0f : 0.0f), static_cast<float>(rng));
 
         if (allRound) {
             vsg::dvec3 e, n, u;
             localEnu(origin, e, n, u);
-            const double rad = rng * 0.45;
+            const double rad = rng;
             constexpr int kLat = 10;
             constexpr int kLon = 24;
             for (int li = 0; li < kLat; ++li) {
@@ -1115,7 +1195,7 @@ void TacticalVolumes::emitJammers(const ipc::TacticalOverlayFrameV1& frame, Span
         } else {
             vsg::dvec3 u, v;
             orthoBasis(dir, u, v);
-            const double halfAng = std::clamp(static_cast<double>(j.halfAngleRad), 0.08, 0.85);
+            const double halfAng = std::clamp(static_cast<double>(j.halfAngleRad), 0.04, 1.50);
             const double sinH = std::sin(halfAng);
             const double cosH = std::cos(halfAng);
             constexpr int kSlices = 28;
@@ -1190,8 +1270,8 @@ void TacticalVolumes::emitEsm(const ipc::TacticalOverlayFrameV1& frame, const st
                             : comint ? vsg::vec3(0.20f, 0.90f, 0.64f)
                                      : vsg::vec3(0.98f, 0.80f, 0.22f);
         const double len = hasGeo
-                               ? std::clamp(vsg::length(vsg::dvec3(e.geoPosEcef[0], e.geoPosEcef[1], e.geoPosEcef[2]) - origin), 500.0, 65000.0)
-                               : std::clamp(static_cast<double>(e.rayLengthM), 7000.0, 22000.0);
+                               ? std::max(50.0, vsg::length(vsg::dvec3(e.geoPosEcef[0], e.geoPosEcef[1], e.geoPosEcef[2]) - origin))
+                               : std::max(500.0, static_cast<double>(e.rayLengthM));
 
         // Clean Tier-1 dashed bearing line (or Tier-2 when warning/threat) emerging cleanly from fuselage
         const vsg::dvec3 esmStart = (len > 12.0) ? (origin + dir * 4.5) : origin;
@@ -1265,10 +1345,10 @@ void TacticalVolumes::emitWeapons(const ipc::TacticalOverlayFrameV1& frame, Span
                 // Two-tier architectural 3-D side walls along left/right fan edges:
                 //   uCoord in [-1, 0]: cool vertical drop-shadow skirt hanging beneath deckOrigin
                 //   uCoord in [ 0, 1]: upper vertical side wall rising cleanly toward the gate arches
-                const double riseIn  = std::clamp(rInner * 0.026, 65.0, 520.0) * 0.78;
-                const double riseOut = std::clamp(rOuter * 0.026, 75.0, 520.0) * 0.78;
-                const double dropIn  = std::clamp(rInner * 0.020, 55.0, 380.0);
-                const double dropOut = std::clamp(rOuter * 0.020, 65.0, 380.0);
+                const double riseIn  = std::clamp(rInner * 0.022, 65.0, 1200.0) * 0.78;
+                const double riseOut = std::clamp(rOuter * 0.022, 75.0, 1200.0) * 0.78;
+                const double dropIn  = std::clamp(rInner * 0.016, 55.0, 850.0);
+                const double dropOut = std::clamp(rOuter * 0.016, 65.0, 850.0);
                 const vsg::vec4 skirtParams(7.0f, 1.0f, 1.5f, static_cast<float>(rOuter));
                 const vsg::vec4 skirtCol(col.x, col.y, col.z, col.w * 0.92f);
                 for (const double s : {-1.0, 1.0}) {
@@ -1292,7 +1372,7 @@ void TacticalVolumes::emitWeapons(const ipc::TacticalOverlayFrameV1& frame, Span
                 }
 
                 const vsg::vec4 params(3.0f, zoneKind, 0.0f, static_cast<float>(rOuter));
-                constexpr int kSegs = 20;
+                constexpr int kSegs = 24;
                 for (int i = 0; i < kSegs; ++i) {
                     const float u0 = -1.0f + 2.0f * static_cast<float>(i) / static_cast<float>(kSegs);
                     const float u1 = -1.0f + 2.0f * static_cast<float>(i + 1) / static_cast<float>(kSegs);
@@ -1313,9 +1393,9 @@ void TacticalVolumes::emitWeapons(const ipc::TacticalOverlayFrameV1& frame, Span
             auto emitUprightRangeGate = [&](double distM, double gateHalfWScale, const vsg::vec4& gateCol, float archRole) {
                 if (!(distM > 150.0)) return;
                 const double gAng = halfAng * gateHalfWScale;
-                const double gateH = std::clamp(distM * 0.026, 65.0, 520.0);
-                const double dropH = std::clamp(distM * 0.020, 55.0, 380.0);
-                constexpr int kArcSegs = 12;
+                const double gateH = std::clamp(distM * 0.022, 65.0, 1200.0);
+                const double dropH = std::clamp(distM * 0.016, 55.0, 850.0);
+                constexpr int kArcSegs = 16;
                 const vsg::vec4 curtainParams(7.0f, 1.0f, 1.5f, static_cast<float>(distM));
                 const vsg::vec4 curtainCol(gateCol.x, gateCol.y, gateCol.z, gateCol.w * 0.92f);
                 for (int i = 0; i < kArcSegs; ++i) {
@@ -1356,7 +1436,7 @@ void TacticalVolumes::emitWeapons(const ipc::TacticalOverlayFrameV1& frame, Span
 
             const double rMin = std::max(200.0, static_cast<double>(w.rMinM));
             const double rNe  = std::max(rMin + 200.0, static_cast<double>(w.rNeM));
-            const double rMax = std::min(95000.0, std::max(rNe + 200.0, static_cast<double>(w.rMaxM)));
+            const double rMax = std::max(rNe + 200.0, static_cast<double>(w.rMaxM));
             const bool inNez = (w.flags & ipc::kTactWeaponInNez) != 0u;
 
             emitFanBand(rMin * 0.65, rMin, vsg::vec4(0.95f, 0.24f, 0.26f, 0.90f), 2.0f);

@@ -86,6 +86,8 @@ public:
     /// The decoy behind an id a `targets` call gave (null: an entity).
     virtual const Decoy* decoy(std::uint32_t id) const { (void)id; return nullptr; }
     virtual Role role(std::uint32_t id) const { (void)id; return Role::Aircraft; }
+    /// The carrier entity whose sensor is observing this scene (0: unspecified).
+    virtual std::uint32_t ownEntity() const { return 0; }
     /// Who released a weapon (0: not one).
     virtual std::uint32_t launcher(std::uint32_t id) const { (void)id; return 0; }
     /// Whether a weapon entity's rocket motor is burning now (false for non-weapons or coasting weapons).

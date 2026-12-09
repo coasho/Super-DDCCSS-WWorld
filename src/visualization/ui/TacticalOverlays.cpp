@@ -469,12 +469,9 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
                 selectedIsSeeker = true;
                 const bool isIr = (r.mode == 3u || r.mode == 4u);
                 const bool hasTarget = (r.flags & ipc::kTactRadarHasTarget) != 0u;
-                const bool hasRange = hasTarget && (r.targetRangeM > 50.0f);
                 const double rawRange = std::max(1000.0, static_cast<double>(r.detectionRangeM > 100.0f ? r.detectionRangeM : r.rangeScaleM));
-                const double coneRange = hasRange
-                                             ? std::clamp(std::min(static_cast<double>(r.targetRangeM) * 1.05, rawRange), 900.0, 6200.0)
-                                             : std::clamp(rawRange * 0.25, 1800.0, 4800.0);
-                const double gimbalAng = std::clamp(static_cast<double>(r.azimuthHalfWidthRad), 0.12, 1.32);
+                const double coneRange = rawRange;
+                const double gimbalAng = std::clamp(static_cast<double>(r.azimuthHalfWidthRad), 0.05, 1.54);
                 const double gimbalDeg = gimbalAng * (180.0 / 3.141592653589793);
                 const ZoneColor seekerCol = isIr
                     ? ZoneColor{255, 172, 54}
@@ -542,22 +539,35 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
                 continue;
             }
 
-            const double rawRange = static_cast<double>(r.detectionRangeM > 100.0f ? r.detectionRangeM : r.rangeScaleM);
-            const bool hasBurn = jammed && r.burnThroughRangeM > 100.0f && r.burnThroughRangeM < static_cast<float>(rawRange) * 0.96f;
-            const double nomRange = hasBurn
-                                        ? std::clamp(std::max(static_cast<double>(r.burnThroughRangeM) * 2.0,
-                                                              static_cast<double>(r.burnThroughRangeM) + 9500.0),
-                                                     14000.0, std::min(rawRange, 42000.0))
-                                        : std::clamp(rawRange, 6000.0, 42000.0);
+            const bool elec = (r.flags & ipc::kTactRadarElectronic) != 0u;
+            const double scaleCap = (r.rangeScaleM > 100.0f) ? static_cast<double>(r.rangeScaleM) : 1.0e9;
+            const double detBoresight = (r.detectionRangeM > 100.0f) ? static_cast<double>(r.detectionRangeM) : scaleCap;
+            const double burnBoresight = (r.burnThroughRangeM > 100.0f) ? static_cast<double>(r.burnThroughRangeM) : detBoresight;
             const double azC = static_cast<double>(r.azimuthCentreRad);
-            const double azH = std::clamp(static_cast<double>(r.azimuthHalfWidthRad), 0.08, 1.25);
+            const double azH = std::clamp(static_cast<double>(r.azimuthHalfWidthRad), 0.015, 3.141592653589793);
             const double elC = static_cast<double>(r.elevationCentreRad);
-            const double elVisual = std::clamp(static_cast<double>(r.elevationHalfWidthRad), 0.050, 0.125);
+            const double elH = std::clamp(static_cast<double>(r.elevationHalfWidthRad), 0.015, 1.45);
+            const double elTop = std::clamp(elC + elH, -1.48, 1.48);
+            auto aesaFactor = [&](double az, double el) noexcept -> double {
+                if (!elec || roto) return 1.0;
+                return std::pow(std::max(0.0, std::cos(el) * std::cos(az)), 0.75);
+            };
+            auto nomRangeAt = [&](double az, double el) noexcept -> double {
+                return std::max(500.0, std::min(detBoresight * aesaFactor(az, el), scaleCap));
+            };
+            auto activeRangeAt = [&](double az, double el) noexcept -> double {
+                const double nom = nomRangeAt(az, el);
+                if (!jammed) return nom;
+                return std::max(500.0, std::min(burnBoresight * aesaFactor(az, el), nom));
+            };
+            const double azPeak = roto ? 0.0 : std::clamp(0.0, azC - azH, azC + azH);
+            const double nomRange = nomRangeAt(azPeak, elC);
+            const double activeOuter = activeRangeAt(azPeak, elC);
+            const bool hasBurn = jammed && activeOuter < nomRange * 0.985;
             auto dirAt = [&](double az, double el) {
                 return bFwd * (std::cos(el) * std::cos(az)) + bRight * (std::cos(el) * std::sin(az)) + bUp * std::sin(el);
             };
 
-            const double activeOuter = hasBurn ? static_cast<double>(r.burnThroughRangeM) : nomRange;
             std::vector<vsg::dvec3> activeCands;
             if (roto) {
                 vsg::dvec3 e, n, u;
@@ -567,22 +577,33 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
                     activeCands.push_back(origin + (e * std::cos(a) + n * std::sin(a)) * (activeOuter * 0.65));
                 }
             } else {
-                activeCands.push_back(origin + dirAt(azC + azH * 0.92, elC + elVisual * 0.7) * (activeOuter * 0.68));
-                activeCands.push_back(origin + dirAt(azC + azH * 0.88, elC) * std::min(activeOuter * 0.55, 6500.0));
-                activeCands.push_back(origin + dirAt(azC - azH * 0.92, elC + elVisual * 0.7) * (activeOuter * 0.68));
-                activeCands.push_back(origin + dirAt(azC - azH * 0.88, elC) * std::min(activeOuter * 0.55, 6500.0));
+                const double azPos = azC + azH * 0.92;
+                const double azNeg = azC - azH * 0.92;
+                const double rPos = activeRangeAt(azPos, elTop);
+                const double rNeg = activeRangeAt(azNeg, elTop);
+                activeCands.push_back(origin + dirAt(azPos, elC + elH * 0.7) * (rPos * 0.68));
+                activeCands.push_back(origin + dirAt(azC + azH * 0.88, elC) * std::min(rPos * 0.55, 18000.0));
+                activeCands.push_back(origin + dirAt(azNeg, elC + elH * 0.7) * (rNeg * 0.68));
+                activeCands.push_back(origin + dirAt(azC - azH * 0.88, elC) * std::min(rNeg * 0.55, 18000.0));
             }
             float ax = 0.0f, ay = 0.0f;
             const std::uint64_t keyActive = makeLabelKey(r.slot, 1u, r.payloadIndex);
             if (pickStableAnchor(keyActive, activeCands, panelBoxes, k, ax, ay)) {
-                char buf[72];
+                char buf[96];
                 if (hasBurn) {
-                    std::snprintf(buf, sizeof buf, "雷达烧穿区 %.1f km", static_cast<double>(r.burnThroughRangeM) * 1e-3);
+                    std::snprintf(buf, sizeof buf, "雷达烧穿区 %.1f km", activeOuter * 1e-3);
                 } else {
                     const char* prefix = (side == world::TacticalVolumes::Side::Red)  ? "红方雷达区"
                                        : (side == world::TacticalVolumes::Side::Blue) ? "蓝方雷达区"
                                                                                       : "雷达搜索区";
-                    std::snprintf(buf, sizeof buf, "%s %.0f km", prefix, rawRange * 1e-3);
+                    if (scaleCap > nomRange * 1.04 && scaleCap < 5.0e6) {
+                        std::snprintf(buf, sizeof buf, "%s %.0f km (5m²) · 标尺 %.0f km",
+                                      prefix, nomRange * 1e-3, scaleCap * 1e-3);
+                    } else if (detBoresight > scaleCap * 1.04) {
+                        std::snprintf(buf, sizeof buf, "%s %.0f km (标尺截断)", prefix, nomRange * 1e-3);
+                    } else {
+                        std::snprintf(buf, sizeof buf, "%s %.0f km (5m²)", prefix, nomRange * 1e-3);
+                    }
                 }
                 const float sidePush = (ax >= midX) ? 26.0f * k : -26.0f * k;
                 drawZoneTag(dl, keyActive, ax, ay, sidePush, -14.0f * k, buf, radarCol,
@@ -590,18 +611,24 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
             }
 
             if (hasBurn) {
-                const double btR = static_cast<double>(r.burnThroughRangeM);
+                const double btR = activeOuter;
                 const double blindR = btR + (nomRange - btR) * 0.55;
                 std::vector<vsg::dvec3> btCands;
                 std::vector<vsg::dvec3> blindCands;
                 if (!roto) {
-                    btCands.push_back(origin + dirAt(azC - azH * 0.92, elC + elVisual * 0.9) * btR);
-                    btCands.push_back(origin + dirAt(azC + azH * 0.92, elC + elVisual * 0.9) * btR);
-                    btCands.push_back(origin + dirAt(azC - azH * 0.45, elC + elVisual * 0.8) * btR);
-                    btCands.push_back(origin + dirAt(azC + azH * 0.45, elC + elVisual * 0.8) * btR);
-                    blindCands.push_back(origin + dirAt(azC - azH * 0.72, elC + elVisual) * blindR);
-                    blindCands.push_back(origin + dirAt(azC + azH * 0.72, elC + elVisual) * blindR);
-                    blindCands.push_back(origin + dirAt(azC - azH * 0.90, elC) * (btR + (nomRange - btR) * 0.25));
+                    const double aL = azC - azH * 0.92;
+                    const double aR = azC + azH * 0.92;
+                    const double aML = azC - azH * 0.45;
+                    const double aMR = azC + azH * 0.45;
+                    btCands.push_back(origin + dirAt(aL, elC + elH * 0.9) * activeRangeAt(aL, elTop));
+                    btCands.push_back(origin + dirAt(aR, elC + elH * 0.9) * activeRangeAt(aR, elTop));
+                    btCands.push_back(origin + dirAt(aML, elC + elH * 0.8) * activeRangeAt(aML, elTop));
+                    btCands.push_back(origin + dirAt(aMR, elC + elH * 0.8) * activeRangeAt(aMR, elTop));
+                    const double aBL = azC - azH * 0.72;
+                    const double aBR = azC + azH * 0.72;
+                    blindCands.push_back(origin + dirAt(aBL, elTop) * (activeRangeAt(aBL, elTop) + (nomRangeAt(aBL, elTop) - activeRangeAt(aBL, elTop)) * 0.55));
+                    blindCands.push_back(origin + dirAt(aBR, elTop) * (activeRangeAt(aBR, elTop) + (nomRangeAt(aBR, elTop) - activeRangeAt(aBR, elTop)) * 0.55));
+                    blindCands.push_back(origin + dirAt(aL, elC) * (activeRangeAt(aL, elC) + (nomRangeAt(aL, elC) - activeRangeAt(aL, elC)) * 0.25));
                 } else {
                     vsg::dvec3 e, n, u;
                     localEnuVec(origin, e, n, u);
@@ -656,7 +683,7 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
             vsg::dvec3 dir(b.aimDirEcef[0], b.aimDirEcef[1], b.aimDirEcef[2]);
             if (vsg::length(dir) < 1e-6) continue;
             dir = vsg::normalize(dir);
-            const double rng = std::clamp(static_cast<double>(b.rangeM), 25.0, 14000.0);
+            const double rng = std::max(25.0, static_cast<double>(b.rangeM));
             const std::vector<vsg::dvec3> cands = {
                 origin + dir * (rng * 0.45),
                 origin + dir * (rng * 0.72),
@@ -681,16 +708,16 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
             dir = vsg::normalize(dir);
             const bool drfm = (j.flags & ipc::kTactJamDrfmDeceptive) != 0u;
             const bool comms = (j.flags & ipc::kTactJamComms) != 0u;
-            const double rng = std::clamp(static_cast<double>(j.rangeM), 14000.0, 32000.0);
+            const double rng = std::max(1000.0, static_cast<double>(j.rangeM));
             const vsg::dvec3 ref = std::abs(dir.z) < 0.9 ? vsg::dvec3(0.0, 0.0, 1.0) : vsg::dvec3(1.0, 0.0, 0.0);
             const vsg::dvec3 sideVec = vsg::normalize(vsg::cross(ref, dir));
-            const double halfAng = std::clamp(static_cast<double>(j.halfAngleRad), 0.08, 0.85);
+            const double halfAng = std::clamp(static_cast<double>(j.halfAngleRad), 0.04, 1.50);
 
             std::vector<vsg::dvec3> cands;
             if ((j.flags & ipc::kTactJamAllRound) != 0u) {
                 vsg::dvec3 e, n, u;
                 localEnuVec(origin, e, n, u);
-                const double rad = rng * 0.35;
+                const double rad = rng * 0.65;
                 cands = {origin + e * rad, origin - e * rad, origin + n * rad, origin - n * rad};
             } else {
                 const double d1 = rng * 0.42, w1 = d1 * std::tan(halfAng) * 0.88;
@@ -750,7 +777,7 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
                 const double dn = vsg::length(dir);
                 if (dn > 1e-6) {
                     dir /= dn;
-                    const double len = std::clamp(static_cast<double>(e.rayLengthM), 7000.0, 22000.0);
+                    const double len = std::max(500.0, static_cast<double>(e.rayLengthM));
                     // Anchor near the focused aircraft's own ESM ray origin (1.6..4.5 km out) rather than atop the enemy!
                     std::vector<vsg::dvec3> cands{
                         orig + dir * std::min(1600.0, len * 0.20),
@@ -789,13 +816,13 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
 
                 const double rMin = std::max(200.0, static_cast<double>(wCue.rMinM));
                 const double rNe  = std::max(rMin + 200.0, static_cast<double>(wCue.rNeM));
-                const double rMax = std::min(95000.0, std::max(rNe + 200.0, static_cast<double>(wCue.rMaxM)));
+                const double rMax = std::max(rNe + 200.0, static_cast<double>(wCue.rMaxM));
                 const bool inNez = (wCue.flags & ipc::kTactWeaponInNez) != 0u;
                 const double halfAng = 0.22;
 
                 auto gatePostTop = [&](double dist, double sideSign, double wScale) {
                     const double a = halfAng * wScale * sideSign;
-                    const double gateH = std::clamp(dist * 0.026, 65.0, 520.0);
+                    const double gateH = std::clamp(dist * 0.022, 65.0, 1200.0);
                     return deckOrigin + (horiz * std::cos(a) + right * std::sin(a)) * dist + up * (gateH * 0.7);
                 };
 
@@ -807,8 +834,12 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
                     gatePostTop(std::min(rNe, 9500.0), 1.0, 0.94),
                     gatePostTop(std::min(rNe, 5200.0), 1.0, 0.94)};
                 if (pickStableAnchor(keyNez, nezCands, panelBoxes, k, sx, sy)) {
-                    char buf[80];
-                    std::snprintf(buf, sizeof buf, "NEZ 不可逃逸 %.0f km%s", rNe * 1e-3, inNez ? " [可发射]" : "");
+                    char buf[96];
+                    if (wCue.storeName[0] != '\0') {
+                        std::snprintf(buf, sizeof buf, "%s NEZ %.0f km%s", wCue.storeName, rNe * 1e-3, inNez ? " [可发射]" : "");
+                    } else {
+                        std::snprintf(buf, sizeof buf, "NEZ 不可逃逸 %.0f km%s", rNe * 1e-3, inNez ? " [可发射]" : "");
+                    }
                     const float sidePush = (sx >= midX) ? 26.0f * k : -26.0f * k;
                     drawZoneTag(dl, keyNez, sx, sy, sidePush, 10.0f * k, buf, {58, 232, 138},
                                 panelBoxes, zonePlaced, placed, k, nowWallS, dtS, cameraChanged, true);
@@ -821,8 +852,12 @@ void TacticalOverlays::record(vsg::CommandBuffer&) const {
                         gatePostTop(rMax, 1.0, 1.0),
                         gatePostTop(std::min(rMax, std::max(rNe * 1.15, 14000.0)), -1.0, 1.0)};
                     if (pickStableAnchor(keyMax, maxCands, panelBoxes, k, sx, sy)) {
-                        char buf[64];
-                        std::snprintf(buf, sizeof buf, "Rmax 最大射程 %.0f km", rMax * 1e-3);
+                        char buf[96];
+                        if (wCue.storeName[0] != '\0') {
+                            std::snprintf(buf, sizeof buf, "%s Rmax %.0f km", wCue.storeName, rMax * 1e-3);
+                        } else {
+                            std::snprintf(buf, sizeof buf, "Rmax 最大射程 %.0f km", rMax * 1e-3);
+                        }
                         const float sidePush = (sx <= midX) ? -26.0f * k : 26.0f * k;
                         drawZoneTag(dl, keyMax, sx, sy, sidePush, 12.0f * k, buf, {248, 196, 68},
                                     panelBoxes, zonePlaced, placed, k, nowWallS, dtS, cameraChanged, true);
