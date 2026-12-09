@@ -383,18 +383,28 @@ void World::impacted(Entry& e, const sim::VehicleState& fallback, const sim::Veh
     // stored in its axial fuel pointmasses (hangar's storemodels.py: 3 compartments for tanks, 0 for cargo/pods).
     const bool stays = e.info.role != ms::Role::Weapon;
     if (!stays) {
-        const auto nComp = model.property("fsim/store/fuel-compartments");
-        if (nComp.valid()) {
-            const int count = std::max(0, static_cast<int>(std::lround(nComp.get())));
+        int fuelCompartments = -1;
+        for (const auto& kv : model.properties("fsim/store")) {
+            if (kv.first == "fuel-compartments" && std::isfinite(kv.second)) {
+                fuelCompartments = std::max(0, static_cast<int>(std::lround(kv.second)));
+                break;
+            }
+        }
+        if (fuelCompartments >= 0) {
             double fuelKg = 0.0;
-            for (int c = 0; c < count; ++c) {
+            for (int c = 0; c < fuelCompartments; ++c) {
                 const std::string prop = c == 0 ? "inertia/pointmass-weight-lbs"
                                                 : ("inertia/pointmass-weight-lbs[" + std::to_string(c) + "]");
                 if (const auto p = model.property(prop); p.valid()) fuelKg += std::max(p.get() * kLbsToKg, 0.0);
             }
             strike.fuelKg = fuelKg;
-        } else if (const auto fuel = model.property("inertia/pointmass-weight-lbs"); fuel.valid()) {
-            strike.fuelKg = std::max(fuel.get() * kLbsToKg, 0.0);
+        } else {
+            for (const auto& kv : model.properties("inertia")) {
+                if (kv.first == "pointmass-weight-lbs" && std::isfinite(kv.second)) {
+                    strike.fuelKg = std::max(kv.second * kLbsToKg, 0.0);
+                    break;
+                }
+            }
         }
     }
     if (destructionMode_ == DestructionModeV1::LightweightDebris)

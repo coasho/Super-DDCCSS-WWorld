@@ -237,7 +237,14 @@ static std::optional<ms::damage::SceneLiquidRecipient> freezeLiquidImpl(
             needed.insert(tank.index);
         }
         out.cells.reserve(data.cells.size());
-        std::map<int,std::vector<std::size_t>> tankCellIndices;
+        int maxTankId=-1;
+        for(const auto& tank:data.tanks)maxTankId=std::max(maxTankId,tank.index);
+        std::vector<int> tankToSlot(maxTankId>=0?static_cast<std::size_t>(maxTankId)+1u:0u,-1);
+        for(std::size_t ti=0;ti<data.tanks.size();++ti) {
+            if(data.tanks[ti].index>=0)tankToSlot[static_cast<std::size_t>(data.tanks[ti].index)]=static_cast<int>(ti);
+        }
+        std::vector<std::vector<std::size_t>> tankCellIndices(data.tanks.size());
+        std::map<int,std::vector<std::size_t>> overflowTankCellIndices;
         for(const auto& source:data.cells) {
             if(attached&&(source.componentIndex>=attachedMask.size()||!attachedMask[source.componentIndex]))continue;
             auto cell=source;
@@ -249,7 +256,11 @@ static std::optional<ms::damage::SceneLiquidRecipient> freezeLiquidImpl(
             cell.bodyBounds.low=cell.bodyBounds.low-shift;cell.bodyBounds.high=cell.bodyBounds.high-shift;
             const std::size_t outIdx=out.cells.size();
             out.cells.push_back(cell);
-            tankCellIndices[cell.nativeTank].push_back(outIdx);
+            if(cell.nativeTank>=0&&static_cast<std::size_t>(cell.nativeTank)<tankToSlot.size()&&tankToSlot[static_cast<std::size_t>(cell.nativeTank)]>=0) {
+                tankCellIndices[static_cast<std::size_t>(tankToSlot[static_cast<std::size_t>(cell.nativeTank)])].push_back(outIdx);
+            } else {
+                overflowTankCellIndices[cell.nativeTank].push_back(outIdx);
+            }
         }
         const double upSize=fluid::detail::norm(up);
         need(std::isfinite(upSize)&&upSize>0,"Invalid captured liquid recipient identity/frame");
@@ -259,27 +270,34 @@ static std::optional<ms::damage::SceneLiquidRecipient> freezeLiquidImpl(
             long double centreDotN;
             double extent;
             long double loProj;
+        };
+        struct SortKey {
             long double hiProj;
+            std::size_t idx;
         };
         std::vector<PreparedTankBox> prepBoxes;
+        std::vector<SortKey> sortKeys;
         std::vector<long double> prefixVol;
         std::vector<long double> suffixMinLo;
         for(const int tankId:needed) {
-            const auto found=std::find_if(data.tanks.begin(),data.tanks.end(),[&](const auto& row){return row.index==tankId;});
-            need(found!=data.tanks.end()&&tankId>=0&&static_cast<std::size_t>(tankId)<contents.size()&&contents[static_cast<std::size_t>(tankId)].has_value(),
+            const int slot=(tankId>=0&&static_cast<std::size_t>(tankId)<tankToSlot.size())?tankToSlot[static_cast<std::size_t>(tankId)]:-1;
+            need(slot>=0&&tankId>=0&&static_cast<std::size_t>(tankId)<contents.size()&&contents[static_cast<std::size_t>(tankId)].has_value(),
                 "Required captured native fuel contents are unavailable");
+            const auto& found=data.tanks[static_cast<std::size_t>(slot)];
             const double mass=*contents[static_cast<std::size_t>(tankId)];need(std::isfinite(mass)&&mass>=0,"Captured native fuel is invalid");
-            LiquidTankState tank;tank.nativeTank=tankId;tank.densityKgM3=found->densityKgM3;tank.actualContentsKg=mass;
+            LiquidTankState tank;tank.nativeTank=tankId;tank.densityKgM3=found.densityKgM3;tank.actualContentsKg=mass;
             // Explicit isotropic/tumbling pressure-drag engineering policy.
             // It is a separate liquid assumption, not the source's air Cd or
             // a fitted FAA/OEM coefficient. See the liquid method document.
             tank.dragCoefficient=data.dragCoefficient;tank.freeSurfaceBody.normal=up;
             long double capacity=0;double low=std::numeric_limits<double>::infinity(),high=-low;
-            const auto cellsIt=tankCellIndices.find(tankId);
+            const auto& cellIndices=tankCellIndices[static_cast<std::size_t>(slot)];
             prepBoxes.clear();
-            if(cellsIt!=tankCellIndices.end()) {
-                prepBoxes.reserve(cellsIt->second.size());
-                for(const std::size_t ci:cellsIt->second) {
+            sortKeys.clear();
+            if(!cellIndices.empty()) {
+                prepBoxes.reserve(cellIndices.size());
+                sortKeys.reserve(cellIndices.size());
+                for(const std::size_t ci:cellIndices) {
                     const auto& bb=out.cells[ci].bodyBounds;
                     capacity+=volume(bb);
                     low=std::min(low,lower(bb,up));high=std::max(high,upper(bb,up));
@@ -288,7 +306,9 @@ static std::optional<ms::damage::SceneLiquidRecipient> freezeLiquidImpl(
                     const long double cDotN=fluid::detail::scalar(upUnit,b->centre);
                     const double ext=std::abs(upUnit.x)*b->half.x+std::abs(upUnit.y)*b->half.y+std::abs(upUnit.z)*b->half.z;
                     need(std::isfinite(ext),"Liquid free-surface volume evaluation failed");
-                    prepBoxes.push_back({*b,cDotN,ext,cDotN-static_cast<long double>(ext),cDotN+static_cast<long double>(ext)});
+                    const std::size_t bi=prepBoxes.size();
+                    prepBoxes.push_back({*b,cDotN,ext,cDotN-static_cast<long double>(ext)});
+                    sortKeys.push_back({cDotN+static_cast<long double>(ext),bi});
                 }
             }
             const double target=mass/tank.densityKgM3,total=static_cast<double>(capacity);
@@ -298,29 +318,37 @@ static std::optional<ms::damage::SceneLiquidRecipient> freezeLiquidImpl(
             else if(target<=0)tank.freeSurfaceBody.offset=low;
             else if(target>=total)tank.freeSurfaceBody.offset=high;
             else {
-                // Sort by upper free-surface projection (hiProj) so fully submerged cells accumulate in O(1)
-                // via prefixVol, and suffixMinLo terminates the scan as soon as all remaining cells are dry.
-                std::sort(prepBoxes.begin(),prepBoxes.end(),[](const PreparedTankBox& a,const PreparedTankBox& b){
+                // Sort compact keys by upper free-surface projection (hiProj) so fully submerged cells
+                // accumulate in O(1) via prefixVol, and suffixMinLo terminates once remaining cells are dry.
+                std::sort(sortKeys.begin(),sortKeys.end(),[](const SortKey& a,const SortKey& b){
                     return a.hiProj<b.hiProj;
                 });
-                const std::size_t nBoxes=prepBoxes.size();
+                const std::size_t nBoxes=sortKeys.size();
                 prefixVol.resize(nBoxes+1);
                 prefixVol[0]=0.0L;
-                for(std::size_t i=0;i<nBoxes;++i)prefixVol[i+1]=prefixVol[i]+static_cast<long double>(prepBoxes[i].box.volume);
+                for(std::size_t i=0;i<nBoxes;++i)prefixVol[i+1]=prefixVol[i]+static_cast<long double>(prepBoxes[sortKeys[i].idx].box.volume);
                 suffixMinLo.resize(nBoxes+1);
                 suffixMinLo[nBoxes]=std::numeric_limits<long double>::infinity();
-                for(std::size_t i=nBoxes;i-- >0;)suffixMinLo[i]=std::min(prepBoxes[i].loProj,suffixMinLo[i+1]);
+                for(std::size_t i=nBoxes;i-- >0;)suffixMinLo[i]=std::min(prepBoxes[sortKeys[i].idx].loProj,suffixMinLo[i+1]);
                 bool solved=false;double level=low;
+                double volLow=0.0,volHigh=total;
                 for(unsigned iteration=0;iteration<100;++iteration) {
-                    level=low+(high-low)*.5;
+                    const double span=high-low;
+                    if((iteration%4u)!=3u&&volHigh>volLow) {
+                        const double frac=std::clamp((target-volLow)/(volHigh-volLow),0.05,0.95);
+                        level=low+span*frac;
+                    } else {
+                        level=low+span*.5;
+                    }
+                    if(!(level>low&&level<high))level=low+span*.5;
                     const long double offsetDiv=static_cast<long double>(level)/upSize;
-                    const auto it=std::upper_bound(prepBoxes.begin(),prepBoxes.end(),offsetDiv,
-                        [](long double val,const PreparedTankBox& b){return val<b.hiProj;});
-                    const std::size_t fullEnd=static_cast<std::size_t>(it-prepBoxes.begin());
+                    const auto it=std::upper_bound(sortKeys.begin(),sortKeys.end(),offsetDiv,
+                        [](long double val,const SortKey& k){return val<k.hiProj;});
+                    const std::size_t fullEnd=static_cast<std::size_t>(it-sortKeys.begin());
                     long double wet=prefixVol[fullEnd];
                     for(std::size_t i=fullEnd;i<nBoxes;++i) {
                         if(suffixMinLo[i]>=offsetDiv)break;
-                        const auto& pc=prepBoxes[i];
+                        const auto& pc=prepBoxes[sortKeys[i].idx];
                         const double h=static_cast<double>(offsetDiv-pc.centreDotN);
                         need(std::isfinite(h),"Liquid free-surface volume evaluation failed");
                         if(h<=-pc.extent)continue;
@@ -331,7 +359,7 @@ static std::optional<ms::damage::SceneLiquidRecipient> freezeLiquidImpl(
                     }
                     const double actual=static_cast<double>(wet);
                     if(std::abs(actual-target)<=tolerance){solved=true;break;}
-                    if(actual<target)low=level;else high=level;
+                    if(actual<target){low=level;volLow=actual;}else{high=level;volHigh=actual;}
                 }
                 need(solved,"Liquid free-surface solve exhausted its numerical budget");tank.freeSurfaceBody.offset=level;
             }

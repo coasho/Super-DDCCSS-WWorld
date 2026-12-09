@@ -46,16 +46,31 @@ def _arm_win32_realtime_scheduling() -> tuple[Any, bool]:
                 ("StateMask", ctypes.c_ulong),
             ]
 
-        k32 = ctypes.windll.kernel32
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        k32.GetCurrentThread.restype = ctypes.c_void_p
+        k32.SetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+        k32.SetProcessInformation.restype = ctypes.c_int
+        k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        k32.SetPriorityClass.restype = ctypes.c_int
+        k32.SetThreadInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+        k32.SetThreadInformation.restype = ctypes.c_int
         cur = k32.GetCurrentProcess()
         # Disable EXECUTION_SPEED (EcoQoS) and IGNORE_TIMER_RESOLUTION throttling
         state = _PowerThrottlingState(1, 0x1 | 0x4, 0)
         if not k32.SetProcessInformation(cur, 4, ctypes.byref(state), ctypes.sizeof(state)):
             state = _PowerThrottlingState(1, 0x1, 0)
             k32.SetProcessInformation(cur, 4, ctypes.byref(state), ctypes.sizeof(state))
+        # Also opt the simulation main thread out of ThreadPowerThrottling (EXECUTION_SPEED)
+        t_state = _PowerThrottlingState(1, 0x1, 0)
+        k32.SetThreadInformation(k32.GetCurrentThread(), 1, ctypes.byref(t_state), ctypes.sizeof(t_state))
         # Ensure ABOVE_NORMAL_PRIORITY_CLASS (0x8000) so fullscreen GPU viewer cannot starve physics
         k32.SetPriorityClass(cur, 0x00008000)
-        winmm = ctypes.windll.winmm
+        winmm = ctypes.WinDLL("winmm")
+        winmm.timeBeginPeriod.argtypes = [ctypes.c_uint]
+        winmm.timeBeginPeriod.restype = ctypes.c_uint
+        winmm.timeEndPeriod.argtypes = [ctypes.c_uint]
+        winmm.timeEndPeriod.restype = ctypes.c_uint
         if winmm.timeBeginPeriod(1) == 0:
             armed = True
     except Exception:

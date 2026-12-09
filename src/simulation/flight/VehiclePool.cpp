@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #if defined(__SSE2__) || defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
@@ -238,10 +239,38 @@ void VehiclePool::dispatch(const Job& job) {
 
 void VehiclePool::workerLoop(unsigned index) {
     platform::setCurrentThreadName("fsim-sim-" + std::to_string(index));
-    // Prefer spreading workers onto distinct physical cores (starting at core 1,
-    // leaving core 0 to the caller). On Windows use soft ideal-processor preference
-    // rather than a hard single-core affinity mask so a temporarily occupied core
-    // (Viewer / OS / background task) never stalls the lockstep barrier.
+#ifdef _WIN32
+    // Opt physics pool helper threads out of Windows 11 EcoQoS thread power throttling
+    // so hybrid P+E schedulers never stall a lockstep barrier on a throttled E-core.
+    {
+        struct ThreadPowerThrottlingCompat {
+            ULONG Version;
+            ULONG ControlMask;
+            ULONG StateMask;
+        };
+        using SetThreadInformationFn = BOOL(WINAPI*)(HANDLE, DWORD, LPVOID, DWORD);
+        static const auto setThreadInfoFn = []() noexcept -> SetThreadInformationFn {
+            if (HMODULE k32 = ::GetModuleHandleW(L"kernel32.dll")) {
+                const FARPROC raw = ::GetProcAddress(k32, "SetThreadInformation");
+                SetThreadInformationFn fn = nullptr;
+                if (raw) {
+                    static_assert(sizeof(fn) == sizeof(raw));
+                    std::memcpy(&fn, &raw, sizeof(fn));
+                }
+                return fn;
+            }
+            return nullptr;
+        }();
+        if (setThreadInfoFn) {
+            ThreadPowerThrottlingCompat st{1u, 0x1u, 0u}; // ThreadPowerThrottling = 1, EXECUTION_SPEED = 0x1
+            (void)setThreadInfoFn(::GetCurrentThread(), 1u, &st, sizeof(st));
+        }
+    }
+#endif
+    // Prefer spreading workers onto distinct physical cores (P-cores prioritized first via
+    // platform::logicalProcessorOfCore, leaving core 0 to the caller). On Windows use soft
+    // ideal-processor preference rather than a hard affinity mask so a temporarily occupied
+    // core (Viewer / OS / background task) never stalls the lockstep barrier.
     if (pinWorkers_) {
         const unsigned core = platform::logicalProcessorOfCore((1 + index) % platform::physicalCoreCount());
 #ifdef _WIN32

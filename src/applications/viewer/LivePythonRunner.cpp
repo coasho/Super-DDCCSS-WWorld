@@ -1055,23 +1055,48 @@ bool LivePythonRunner::start(const LivePythonLaunchConfig& config, std::string& 
 
 void LivePythonRunner::stop(int gracefulTimeoutMs) {
 #ifdef _WIN32
+    const bool keepSyncWait = recordingDerivedReplay_;
+    HANDLE procToReap = nullptr;
+    HANDLE jobToReap = nullptr;
     if (impl_->processHandle) {
         // Send graceful stop command over both control-file and TCP so `--record` flushes cleanly.
         const bool wasAlive = (::WaitForSingleObject(impl_->processHandle, 0) == WAIT_TIMEOUT);
         if (wasAlive) {
             (void)sendControlJson(R"({"cmd":"stop"})", nullptr);
-            const DWORD waitMs = static_cast<DWORD>(std::clamp(gracefulTimeoutMs, 100, 3000));
-            if (::WaitForSingleObject(impl_->processHandle, waitMs) == WAIT_TIMEOUT) {
-                if (impl_->jobHandle) {
-                    ::TerminateJobObject(impl_->jobHandle, 1u);
+            const DWORD fullWaitMs = static_cast<DWORD>(std::clamp(gracefulTimeoutMs, 100, 3000));
+            const DWORD syncWaitMs = keepSyncWait ? fullWaitMs : std::min<DWORD>(fullWaitMs, 40u);
+            if (::WaitForSingleObject(impl_->processHandle, syncWaitMs) == WAIT_TIMEOUT) {
+                if (keepSyncWait) {
+                    if (impl_->jobHandle) {
+                        ::TerminateJobObject(impl_->jobHandle, 1u);
+                    } else {
+                        ::TerminateProcess(impl_->processHandle, 1u);
+                    }
+                    ::WaitForSingleObject(impl_->processHandle, 500u);
                 } else {
-                    ::TerminateProcess(impl_->processHandle, 1u);
+                    // Hand off slow World teardown to a background reaper so restarting a live
+                    // scenario never freezes the Vulkan render loop for 400-900 ms.
+                    procToReap = impl_->processHandle;
+                    jobToReap = impl_->jobHandle;
+                    impl_->processHandle = nullptr;
+                    impl_->jobHandle = nullptr;
+                    const DWORD remWaitMs = fullWaitMs > syncWaitMs ? (fullWaitMs - syncWaitMs) : 200u;
+                    std::thread([procToReap, jobToReap, remWaitMs]() {
+                        if (::WaitForSingleObject(procToReap, remWaitMs) == WAIT_TIMEOUT) {
+                            if (jobToReap) ::TerminateJobObject(jobToReap, 1u);
+                            else ::TerminateProcess(procToReap, 1u);
+                            ::WaitForSingleObject(procToReap, 500u);
+                        }
+                        ::CloseHandle(procToReap);
+                        if (jobToReap) ::CloseHandle(jobToReap);
+                    }).detach();
                 }
-                ::WaitForSingleObject(impl_->processHandle, 500u);
             }
         }
-        ::CloseHandle(impl_->processHandle);
-        impl_->processHandle = nullptr;
+        if (impl_->processHandle) {
+            ::CloseHandle(impl_->processHandle);
+            impl_->processHandle = nullptr;
+        }
     }
     if (impl_->jobHandle) {
         ::CloseHandle(impl_->jobHandle);

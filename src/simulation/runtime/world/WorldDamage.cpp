@@ -1545,7 +1545,10 @@ void World::advanceDetonationEffects() {
                 const auto matter=engagementMatterAt(*e,offset);
                 std::string materialError;
                 bool canReach=true;
-                if(cloudBoundsValid&&!effect.field.applyBlast&&!liquidMaterialDiagnosticStateV1_&&!traceActive&&!unsectioned) {
+                // Blast overpressure (applyBlast) evaluates exterior skin panels only and never reads
+                // liquid capacity cells; unreachable aircraft still enter `victims` for blast while
+                // avoiding building/bisecting tens of thousands of distant fuel tank cells.
+                if(cloudBoundsValid&&!liquidMaterialDiagnosticStateV1_&&!traceActive&&!unsectioned) {
                     const double rad=entryMaxRadius(*e,false)+1.0;
                     if(std::isfinite(rad)) {
                         const double vxLo=vLow.x-rad,vxHi=vHigh.x+rad;

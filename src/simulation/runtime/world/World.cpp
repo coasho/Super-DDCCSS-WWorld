@@ -267,7 +267,7 @@ World::World(const WorldOptions& options)
     const unsigned physical = platform::physicalCoreCount();
     const unsigned logical = std::max(physical, std::thread::hardware_concurrency());
     const unsigned autoWorkers = logical > physical
-        ? std::min(12u, std::max(physical, logical > 4u ? logical - 4u : physical))
+        ? std::min(20u, std::max(physical, logical > 4u ? logical - 4u : physical))
         : std::max(1u, physical > 2u ? physical - 2u : 1u);
     const unsigned workers = options_.workers ? options_.workers : autoWorkers;
     pool_ = std::make_unique<sim::VehiclePool>(workers, options_.pinWorkers && workers < physical);

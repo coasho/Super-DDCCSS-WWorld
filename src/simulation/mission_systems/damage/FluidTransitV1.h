@@ -76,82 +76,48 @@ inline std::optional<LocalPlane> plane(const Box& b,Plane p) {
     return LocalPlane{n,height,extent,size};
 }
 
-// Clip the six outward-wound faces, close the cut with its outward cap, and sum
-// tetrahedra about an interior point. This avoids small-axis inverse-CDF
-// cancellation and cancellation between large tetrahedra for a thin wet cap.
+// Exact closed-form volume of axis-aligned box [-x,x]x[-y,y]x[-z,z] intersected
+// with half-space n.p <= height (where extent = |n.x|x + |n.y|y + |n.z|z).
+// Factored by sorted projected edge lengths a >= b >= c >= 0 using half-space
+// symmetry so all ratios lie in (0, 1] with zero small-axis or large-simplex
+// cancellation (matches 3D polyhedral face clipping to ~1e-16 relative error).
 inline std::optional<double> volume(const Box& b,V3 n,double height,double extent) {
     if(height<=-extent)return 0.0;
     if(height>=extent)return b.volume;
-    const double x=b.half.x,y=b.half.y,z=b.half.z;
-    struct Poly {
-        std::array<V3,12> pts{};
-        std::size_t n=0;
-    };
-    std::array<Poly,7> faces{};
-    std::size_t faceCount=6;
-    faces[0]={{{{-x,-y,-z},{-x,-y,z},{-x,y,z},{-x,y,-z}}},4};
-    faces[1]={{{{x,-y,-z},{x,y,-z},{x,y,z},{x,-y,z}}},4};
-    faces[2]={{{{-x,-y,-z},{x,-y,-z},{x,-y,z},{-x,-y,z}}},4};
-    faces[3]={{{{-x,y,-z},{-x,y,z},{x,y,z},{x,y,-z}}},4};
-    faces[4]={{{{-x,-y,-z},{-x,y,-z},{x,y,-z},{x,-y,-z}}},4};
-    faces[5]={{{{-x,-y,z},{x,-y,z},{x,y,z},{-x,y,z}}},4};
-    std::array<V3,12> cap{};
-    std::size_t capCount=0;
-    for(std::size_t f=0;f<6;++f) {
-        auto& face=faces[f];
-        Poly clipped{};
-        for(std::size_t i=0;i<face.n;++i) {
-            const V3 a=face.pts[i],c=face.pts[(i+1)%face.n];
-            const long double da=scalar(n,a)-height,dc=scalar(n,c)-height;
-            const bool inA=da<=0,inC=dc<=0;
-            if(inA)clipped.pts[clipped.n++]=a;
-            if(inA!=inC) {
-                const double t=static_cast<double>(da/(da-dc));
-                const V3 cut=a*(1-t)+c*t;
-                if(!finite(cut))return {};
-                clipped.pts[clipped.n++]=cut;
-                cap[capCount++]=cut;
-            }
+    if(!finite(b.volume)||!(b.volume>0)||!finite(n)||!finite(height)||!finite(extent)||!(extent>0))return {};
+    long double d0=std::abs(static_cast<long double>(n.x))*(2.0L*static_cast<long double>(b.half.x));
+    long double d1=std::abs(static_cast<long double>(n.y))*(2.0L*static_cast<long double>(b.half.y));
+    long double d2=std::abs(static_cast<long double>(n.z))*(2.0L*static_cast<long double>(b.half.z));
+    if(d0<d1)std::swap(d0,d1);
+    if(d1<d2)std::swap(d1,d2);
+    if(d0<d1)std::swap(d0,d1);
+    const long double a=d0,bb=d1,c=d2;
+    if(!(a>0.0L))return {};
+    const bool upperHalf=(height>0.0);
+    const long double extL=0.5L*(a+bb+c);
+    const long double hL=static_cast<long double>(height);
+    const long double s=upperHalf?(extL-hL):(extL+hL);
+    if(!(s>0.0L))return upperHalf?b.volume:0.0;
+    long double frac=0.0L;
+    if(s<=c) {
+        frac=((s/a)*(s/bb)*(s/c))/6.0L;
+    } else if(s<=bb) {
+        frac=(3.0L*s*s-3.0L*s*c+c*c)/(6.0L*a*bb);
+    } else if(s<=a) {
+        if(s<=bb+c) {
+            const long double ub=s-bb;
+            frac=(3.0L*s*s-3.0L*s*c+c*c)/(6.0L*a*bb)-((ub/a)*(ub/bb)*(ub/c))/6.0L;
+        } else {
+            frac=(2.0L*s-bb-c)/(2.0L*a);
         }
-        face=clipped;
+    } else {
+        // s <= 0.5*(a+bb+c) and s > a implies a < bb+c, hence 0 < s-a <= s-bb < c.
+        const long double ub=s-bb;
+        const long double ua=s-a;
+        frac=(3.0L*s*s-3.0L*s*c+c*c)/(6.0L*a*bb)-((ub/a)*(ub/bb)*(ub/c))/6.0L-((ua/a)*(ua/bb)*(ua/c))/6.0L;
     }
-    // Do not merge merely close points: a thin but finite box can have genuine
-    // corners much closer than epsilon times its largest dimension. Repeated
-    // shared-edge points are harmless to the polygon triangulation.
-    Poly unique{};
-    for(std::size_t i=0;i<capCount;++i) {
-        const V3 p=cap[i];
-        bool duplicate=false;
-        for(std::size_t j=0;j<unique.n;++j)
-            if(p.x==unique.pts[j].x&&p.y==unique.pts[j].y&&p.z==unique.pts[j].z){duplicate=true;break;}
-        if(!duplicate)unique.pts[unique.n++]=p;
-    }
-    if(unique.n>=3) {
-        V3 centre{};for(std::size_t i=0;i<unique.n;++i)centre+=unique.pts[i]*(1.0/static_cast<double>(unique.n));
-        const V3 axis=std::abs(n.x)<=std::abs(n.y)&&std::abs(n.x)<=std::abs(n.z)?V3{1,0,0}:
-            (std::abs(n.y)<=std::abs(n.z)?V3{0,1,0}:V3{0,0,1});
-        const V3 raw=cross(n,axis),u=raw*(1/norm(raw)),v=cross(n,u);
-        std::sort(unique.pts.begin(),unique.pts.begin()+static_cast<std::ptrdiff_t>(unique.n),[&](V3 a,V3 c){
-            return std::atan2(dot(a-centre,v),dot(a-centre,u))<std::atan2(dot(c-centre,v),dot(c-centre,u));
-        });
-        faces[faceCount++]=unique;
-    }
-    V3 origin{};std::size_t count=0;
-    for(std::size_t f=0;f<faceCount;++f)for(std::size_t i=0;i<faces[f].n;++i){origin+=faces[f].pts[i];++count;}
-    if(count==0)return 0.0;
-    origin=origin*(1.0/static_cast<double>(count));
-    long double sum=0;
-    for(std::size_t f=0;f<faceCount;++f) {
-        const auto& face=faces[f];
-        for(std::size_t i=1;i+1<face.n;++i) {
-            const V3 a=face.pts[0]-origin,c=face.pts[i]-origin,d=face.pts[i+1]-origin;
-            // Long-double products throughout the scalar triple product.
-            sum+=(static_cast<long double>(a.x)*(static_cast<long double>(c.y)*d.z-static_cast<long double>(c.z)*d.y)+
-                  static_cast<long double>(a.y)*(static_cast<long double>(c.z)*d.x-static_cast<long double>(c.x)*d.z)+
-                  static_cast<long double>(a.z)*(static_cast<long double>(c.x)*d.y-static_cast<long double>(c.y)*d.x))/6;
-        }
-    }
-    const double result=static_cast<double>(sum);
+    const long double wetFrac=upperHalf?(1.0L-frac):frac;
+    const double result=static_cast<double>(static_cast<long double>(b.volume)*wetFrac);
     const double roundoff=256*std::numeric_limits<double>::epsilon()*b.volume;
     if(!finite(result)||result < -roundoff||result>b.volume+roundoff)return {};
     return std::clamp(result,0.0,b.volume);

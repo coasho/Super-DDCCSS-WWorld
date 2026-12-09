@@ -4406,8 +4406,7 @@ ThermalReticleResultV1 ThermalReticleReceiverV1::exposeWithMeasuredPriorV2(
         FastDeltaScratch mainScratch;
         if(!computePhasePhotons(0u,mainScratch,initialBg,&background,phasePhotons[0]))return refuse();
         if(c.samplesPerScan>1u) {
-            const unsigned hw=gReticleNestedPoolBlocked
-                ?1u:std::min(16u,std::max(1u,std::thread::hardware_concurrency()));
+            const unsigned hw=ReticleNestedPoolGuard::maxWorkers(16u);
             std::fenv_t callerEnv{};
             if(!scene.patches.empty()&&hw>=2u&&std::fegetenv(&callerEnv)==0) {
 #if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)

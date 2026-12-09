@@ -78,6 +78,10 @@ double Host::storesMassKg() const noexcept {
     return kg;
 }
 
+bool Host::storeInWeaponBay(std::uint16_t store) const noexcept {
+    return store < stores_.size() && stores_[store].station != nullptr && !stores_[store].station->bay.empty();
+}
+
 Reason Host::load(std::uint16_t payload, int station, const std::string& store, int count, double roomKg, double massKg) {
     if (payload >= payloads_.size()) return Reason::UnknownPayload;
     const Card& card = *cards_[payload];

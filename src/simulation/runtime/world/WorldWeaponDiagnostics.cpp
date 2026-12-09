@@ -175,6 +175,10 @@ void World::publishWeaponDiagnosticsV1() {
         if(const auto* dual=selected?dynamic_cast<const ms::components::ThermalDualBandSeekerExecutionV1*>(selected->seekerProvider.get()):nullptr;dual&&dual->thermalDualBandV1())
             fillWeaponSensorDiagnosticsV1(*selected,*out,sensorCache);
         out->selectionStatus=Status::Removed;
+        if((out->link.flags&ipc::WeaponDiagnosticInputValidV1)&&
+           (out->link.fusionState>=2u||out->link.inputValidUntilS<out->simTimeS)) {
+            out->link.flags&=~static_cast<std::uint32_t>(ipc::WeaponDiagnosticInputValidV1);
+        }
         ipc::WeaponDiagnosticStampV1* ended[]={&out->thermal.stamp,&out->rf.stamp,&out->navigation.stamp,&out->control.stamp,&out->propulsion.stamp,&out->guidance.stamp,&out->guidance.measurementStamp,&out->link.stamp};
         for(auto* component:ended)if(component->status==Status::Available)component->status=Status::Removed;
     }

@@ -212,6 +212,8 @@ public:
     void carriedAirframesV1(std::vector<CarriedAirframeV1>& out) const;
     /// Bumped whenever a weapon bay's doors move (StoreInfo::bayDoors): what a viewer draws, nothing the flight sees.
     std::uint64_t doorsRevision() const noexcept { return doorsRevision_; }
+    /// True when the store occupies an internal weapon bay station (occluded when StoreInfo::bayDoors <= 0).
+    bool storeInWeaponBay(std::uint16_t store) const noexcept;
 
 private:
     bool refuseRelease(ActivityId,Reason,double,bool includeJettison);

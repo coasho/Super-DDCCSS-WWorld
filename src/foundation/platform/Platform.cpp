@@ -3,6 +3,7 @@
 #include "foundation/platform/Paths.h"
 #include "foundation/platform/Threads.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -161,25 +162,45 @@ double processCpuSeconds() noexcept {
 
 unsigned logicalProcessorOfCore(unsigned physicalCore) noexcept {
 #ifdef _WIN32
-    DWORD length = 0;
-    GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &length);
-    if (length == 0) return physicalCore;
-    std::vector<unsigned char> buffer(length);
-    auto* info = reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data());
-    if (!GetLogicalProcessorInformationEx(RelationProcessorCore, info, &length)) return physicalCore;
-    unsigned index = 0;
-    for (DWORD offset = 0; offset < length;) {
-        auto* entry = reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data() + offset);
-        if (entry->Relationship == RelationProcessorCore) {
-            if (index == physicalCore && entry->Processor.GroupCount > 0) {
+    // Order physical cores by descending EfficiencyClass (P-cores before E-cores on hybrid
+    // Intel/AMD CPUs) so lockstep physics workers prioritize high-IPC cores first.
+    static const std::vector<unsigned> orderedCores = []() {
+        std::vector<unsigned> out;
+        DWORD length = 0;
+        GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &length);
+        if (length == 0) return out;
+        std::vector<unsigned char> buffer(length);
+        auto* info = reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data());
+        if (!GetLogicalProcessorInformationEx(RelationProcessorCore, info, &length)) return out;
+        struct CoreInfo {
+            unsigned efficiency = 0;
+            unsigned ordinal = 0;
+            unsigned logicalBit = 0;
+        };
+        std::vector<CoreInfo> cores;
+        unsigned ordinal = 0;
+        for (DWORD offset = 0; offset < length;) {
+            auto* entry = reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data() + offset);
+            if (entry->Relationship == RelationProcessorCore && entry->Processor.GroupCount > 0) {
                 const KAFFINITY mask = entry->Processor.GroupMask[0].Mask;
-                for (unsigned bit = 0; bit < 64; ++bit)
-                    if (mask & (KAFFINITY{1} << bit)) return bit; // group 0 only
+                for (unsigned bit = 0; bit < 64; ++bit) {
+                    if (mask & (KAFFINITY{1} << bit)) {
+                        cores.push_back({static_cast<unsigned>(entry->Processor.EfficiencyClass), ordinal, bit});
+                        break;
+                    }
+                }
+                ++ordinal;
             }
-            ++index;
+            offset += entry->Size;
         }
-        offset += entry->Size;
-    }
+        std::stable_sort(cores.begin(), cores.end(), [](const CoreInfo& a, const CoreInfo& b) {
+            return a.efficiency > b.efficiency;
+        });
+        out.reserve(cores.size());
+        for (const auto& c : cores) out.push_back(c.logicalBit);
+        return out;
+    }();
+    if (physicalCore < orderedCores.size()) return orderedCores[physicalCore];
     return physicalCore;
 #else
     return physicalCore;

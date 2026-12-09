@@ -2811,6 +2811,9 @@ void World::sampleOnRailSeekers() {
                 store.status==ms::StoreStatus::PoweringDown;
             const bool attached=observable||storeActive;
             if(!attached)continue;
+            // A missile sealed inside a shut internal stealth weapon bay cannot passively
+            // receive external optical IR radiation until the bay doors open or a strike activates it.
+            if(!storeActive&&launcher->ms.storeInWeaponBay(store.index)&&store.bayDoors<=0.0)continue;
             const auto* card=launcher->ms.storeCard(store.index);if(!card||!infrared(card->seeker))continue;
             auto existingIt=launcher->onRailSeekers.find(store.index);
             const bool alreadyObserved=existingIt!=launcher->onRailSeekers.end()&&existingIt->second.card==card;
@@ -2890,7 +2893,7 @@ void World::sampleOnRailSeekers() {
     if(reticleJobCount>0u&&reticleJobCount<jobs.size()) {
         std::stable_partition(jobs.begin(),jobs.end(),[](const OnRailJob& j){return j.isReticle;});
     }
-    const bool useParallel=anyCaptureDue&&jobs.size()>1u&&pool_->workers()>1u;
+    const bool useParallel=anyNeedsScene&&jobs.size()>1u&&pool_->workers()>1u;
     const bool allowDualParallel=useParallel&&pool_->workers()>jobs.size();
     std::atomic<unsigned> remainingReticleJobs{reticleJobCount};
     const auto runJob=[&](std::size_t ji) {
