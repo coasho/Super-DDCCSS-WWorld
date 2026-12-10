@@ -71,7 +71,6 @@
         "aam",
         "bomb",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 1587.6,
@@ -94,7 +93,6 @@
         "bomb",
         "tank",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 2041.2,
@@ -118,7 +116,6 @@
         "tank",
         "pod",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 1050.0,
@@ -141,7 +138,6 @@
         "bomb",
         "tank",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 2041.2,
@@ -164,7 +160,6 @@
         "aam",
         "bomb",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 1587.6,

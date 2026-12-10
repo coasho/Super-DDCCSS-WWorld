@@ -392,42 +392,12 @@ Output Guidance::update(const Input& in) {
     }
     if (finite(in.up) && !std::isfinite(length(in.up))) return Output{};
     const V3 up = finite(in.up) ? unit(in.up) : V3{};
-    // Genuine radar-altimeter sea-skimming cruise guidance for anti-ship missiles:
-    // descends smoothly from launch altitude to seaSkimmingAltM (e.g. 15 m MSL) and holds
-    // wave-hugging height below the ship's Earth-curvature radar horizon until terminal attack.
-    if (spec_.seaSkimmingAltM > 0.0 && std::isfinite(in.altitudeAglM) && range > 2200.0 && speed > 1e-3 && length(up) > 0.5) {
-        const V3 relHoriz = subtract(relative, scale(up, dot(relative, up)));
-        const V3 velHoriz = subtract(in.velocity, scale(up, dot(in.velocity, up)));
-        const double hRange = length(relHoriz);
-        const double hSpeed = length(velHoriz);
-        V3 horizCmd{};
-        if (hRange > 1.0 && hSpeed > 1.0) {
-            const V3 hHeading = unit(velHoriz);
-            const V3 relVelHoriz = subtract(relativeVelocity, scale(up, dot(relativeVelocity, up)));
-            const double hClosing = std::max(10.0, -dot(relVelHoriz, unit(relHoriz)));
-            const V3 hNum = cross(relHoriz, relVelHoriz);
-            const double gain = (spec_.executionVersion == 1 ? spec_.navigationGain : 3.5) * hClosing;
-            const V3 hLineRate = scale(hNum, (1.0 / hRange) / hRange);
-            horizCmd = lateral(scale(cross(hLineRate, hHeading), gain), hHeading);
-            horizCmd = subtract(horizCmd, scale(up, dot(horizCmd, up)));
-        }
-        const double altErrM = spec_.seaSkimmingAltM - in.altitudeAglM;
-        const double vUp = dot(in.velocity, up);
-        const double maxClimbMs = 55.0;
-        const double maxDiveMs = -std::clamp(0.45 * std::max(in.altitudeAglM - spec_.seaSkimmingAltM, 0.0), 15.0, 145.0);
-        const double desiredVUp = std::clamp(altErrM * 0.55, maxDiveMs, maxClimbMs);
-        const double aVert = std::clamp((desiredVUp - vUp) * 1.85, -3.5 * gravity, 5.5 * gravity);
-        command = add(horizCmd, scale(up, aVert + gravity));
-        command = lateral(command, heading);
-        command = add(command, scale(up, gravity * (1.0 - dot(up, heading) * dot(up, heading))));
-    } else {
-        if (out.phase == WeaponPhase::Midcourse && spec_.loftRad > 0.0) {
-            const double loft = std::sin(std::clamp(spec_.loftRad, 0.0, 0.7)) *
-                (spec_.executionVersion==1 ? spec_.loftAccelerationG : 2) * gravity;
-            command = add(command, lateral(scale(up, loft), heading));
-        }
-        command = add(command, scale(up, gravity));
+    if (out.phase == WeaponPhase::Midcourse && spec_.loftRad > 0.0) {
+        const double loft = std::sin(std::clamp(spec_.loftRad, 0.0, 0.7)) *
+            (spec_.executionVersion==1 ? spec_.loftAccelerationG : 2) * gravity;
+        command = add(command, lateral(scale(up, loft), heading));
     }
+    command = add(command, scale(up, gravity));
     const double magnitude = length(command);
     if (!finite(command) || !std::isfinite(magnitude)) return Output{};
     if (magnitude > maximum && magnitude > 1e-9) command = scale(command, maximum / magnitude);

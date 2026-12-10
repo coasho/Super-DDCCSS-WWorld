@@ -41,8 +41,7 @@ struct Spec {
     double fuzeDelayS = 0;
     std::optional<V3> fuzeStationStructuralM{}; ///< x aft from nose, y right, z up.
     SeekerConfigV1 seekerModel{}; ///< Version zero leaves legacy seeker execution unchanged.
-    /// Additive surface-attack / SEAD / sea-skimming parameters (0 leaves AAM behavior unchanged).
-    double seaSkimmingAltM = 0.0;
+    /// Additive SEAD / anti-radiation parameters (0 leaves AAM behavior unchanged).
     double armBandMinHz = 2.0e9;
     double armBandMaxHz = 18.0e9;
     double armSensitivityDbm = -65.0;

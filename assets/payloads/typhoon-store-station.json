@@ -46,7 +46,6 @@
         "bomb",
         "aam",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 500.0,
@@ -70,7 +69,6 @@
         "tank",
         "aam",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 1000.0,
@@ -93,7 +91,6 @@
         "bomb",
         "tank",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 1500.0,
@@ -154,7 +151,6 @@
         "tank",
         "pod",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 1500.0,
@@ -215,7 +211,6 @@
         "bomb",
         "tank",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 1500.0,
@@ -239,7 +234,6 @@
         "tank",
         "aam",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 1000.0,
@@ -262,7 +256,6 @@
         "bomb",
         "aam",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 500.0,

@@ -213,5 +213,5 @@ TEST_CASE("Product glyph seed includes every Phase 2 & Phase 3 Simplified Chines
     const std::string_view seed = ui::ScenarioHubGui::productGlyphSeedText();
     CHECK(containsAllUtf8Codepoints(seed, "遥测曲线分析书签脱靶掠过交会几何接近信号能源"));
     CHECK(containsAllUtf8Codepoints(seed, "物理声学音效主音量静音座舱告警音多普勒传播延迟活跃声道"));
-    CHECK(containsAllUtf8Codepoints(seed, "野鼬鼠防空压制阵地咆哮者反辐射静默反舰突防掠海宙斯盾驱逐舰冷发射进水沉没"));
+    CHECK(containsAllUtf8Codepoints(seed, "野鼬鼠防空压制阵地咆哮者反辐射静默冷发射"));
 }

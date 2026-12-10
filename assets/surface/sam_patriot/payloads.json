@@ -40,19 +40,19 @@
       "stations": [
         {
           "station": 1,
-          "store": "sm-6"
+          "store": "mim-104"
         },
         {
           "station": 2,
-          "store": "sm-6"
+          "store": "mim-104"
         },
         {
           "station": 3,
-          "store": "sm-6"
+          "store": "mim-104"
         },
         {
           "station": 4,
-          "store": "sm-6"
+          "store": "mim-104"
         }
       ]
     }

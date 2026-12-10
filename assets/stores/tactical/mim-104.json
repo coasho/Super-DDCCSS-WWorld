@@ -1,71 +1,71 @@
 {
-  "id": "yj-12",
-  "designation": "YJ-12",
-  "class": "ashm",
-  "summary": "Supersonic ramjet sea-skimming anti-ship missile with heavy SAP warhead",
-  "maker": "CASIC",
-  "model": "jsbsim:yj12",
+  "id": "mim-104",
+  "designation": "MIM-104D Patriot PAC-2 GEM-T",
+  "class": "sam",
+  "summary": "Land-based long-range surface-to-air interceptor missile for Patriot battery",
+  "maker": "Raytheon",
+  "model": "jsbsim:mim104",
   "seeker": "active_radar",
   "powerable": true,
   "jettisonable": true,
   "parameters": {
     "mass_kg": {
-      "value": 2000.0,
+      "value": 900.0,
       "unit": "kg",
-      "uncertainty": 60.0,
+      "uncertainty": 39.0,
       "basis": "published",
       "source": "ref"
     },
     "length_m": {
-      "value": 7.0,
+      "value": 5.31,
       "unit": "m",
       "uncertainty": 0.05,
       "basis": "published",
       "source": "ref"
     },
     "diameter_m": {
-      "value": 0.65,
+      "value": 0.41,
       "unit": "m",
       "uncertainty": 0.01,
       "basis": "published",
       "source": "ref"
     },
     "span_m": {
-      "value": 1.4,
+      "value": 0.87,
       "unit": "m",
       "uncertainty": 0.03,
       "basis": "published",
       "source": "ref"
     },
     "drag_area_m2": {
-      "value": 0.09291260272991814,
+      "value": 0.04857844720245897,
       "unit": "m2",
-      "uncertainty": 0.026546457922833753,
+      "uncertainty": 0.013879556343559704,
       "basis": "assumed",
       "source": "ref",
-      "note": "Engineering screening estimate for YJ-12 drag_area_m2; not calibrated OEM specification."
+      "note": "Engineering screening estimate for MIM-104D Patriot PAC-2 GEM-T drag_area_m2; not calibrated OEM specification."
     },
     "warhead_kg": {
-      "value": 300.0,
+      "value": 90.0,
       "unit": "kg",
-      "uncertainty": 30.0,
+      "uncertainty": 18.0,
       "basis": "published",
       "source": "ref"
     },
     "explosive_kg": {
-      "value": 260.0,
+      "value": 45.0,
       "unit": "kg",
-      "uncertainty": 26.0,
+      "uncertainty": 9.0,
       "basis": "published",
       "source": "ref"
     },
     "fragments": {
-      "value": 2400,
+      "value": 4200,
       "unit": "1",
-      "uncertainty": 480.0,
+      "uncertainty": 840.0,
       "basis": "assumed",
       "source": "ref",
-      "note": "Engineering screening estimate for YJ-12 fragments; not calibrated OEM specification."
+      "note": "Engineering screening estimate for MIM-104D Patriot PAC-2 GEM-T fragments; not calibrated OEM specification."
     },
     "gurney_kms": {
       "value": 2.55,
@@ -73,55 +73,47 @@
       "uncertainty": 0.2,
       "basis": "assumed",
       "source": "ref",
-      "note": "Engineering screening estimate for YJ-12 gurney_kms; not calibrated OEM specification."
+      "note": "Engineering screening estimate for MIM-104D Patriot PAC-2 GEM-T gurney_kms; not calibrated OEM specification."
     },
     "seeker_acquire_m": {
-      "value": 32000.0,
+      "value": 24000.0,
       "unit": "m",
-      "uncertainty": 3200.0,
+      "uncertainty": 2400.0,
       "basis": "assumed",
       "source": "ref",
-      "note": "Engineering screening estimate for YJ-12 seeker_acquire_m; not calibrated OEM specification."
+      "note": "Engineering screening estimate for MIM-104D Patriot PAC-2 GEM-T seeker_acquire_m; not calibrated OEM specification."
     },
     "seeker_gimbal_deg": {
-      "value": 50.0,
+      "value": 60.0,
       "unit": "deg",
       "uncertainty": 5.0,
       "basis": "assumed",
       "source": "ref",
-      "note": "Engineering screening estimate for YJ-12 seeker_gimbal_deg; not calibrated OEM specification."
+      "note": "Engineering screening estimate for MIM-104D Patriot PAC-2 GEM-T seeker_gimbal_deg; not calibrated OEM specification."
     },
     "guidance_max_g": {
-      "value": 16.0,
+      "value": 32.0,
       "unit": "1",
       "uncertainty": 3.0,
       "basis": "assumed",
       "source": "ref",
-      "note": "Engineering screening estimate for YJ-12 guidance_max_g; not calibrated OEM specification."
+      "note": "Engineering screening estimate for MIM-104D Patriot PAC-2 GEM-T guidance_max_g; not calibrated OEM specification."
     },
     "guidance_life_s": {
-      "value": 220.0,
+      "value": 160.0,
       "unit": "s",
       "uncertainty": 10.0,
       "basis": "assumed",
       "source": "ref",
-      "note": "Engineering screening estimate for YJ-12 guidance_life_s; not calibrated OEM specification."
+      "note": "Engineering screening estimate for MIM-104D Patriot PAC-2 GEM-T guidance_life_s; not calibrated OEM specification."
     },
     "fuze_radius_m": {
-      "value": 15.0,
+      "value": 20.0,
       "unit": "m",
       "uncertainty": 2.0,
       "basis": "assumed",
       "source": "ref",
-      "note": "Engineering screening estimate for YJ-12 fuze_radius_m; not calibrated OEM specification."
-    },
-    "sea_skimming_alt_m": {
-      "value": 15.0,
-      "unit": "m",
-      "uncertainty": 0.75,
-      "basis": "assumed",
-      "source": "ref",
-      "note": "Engineering screening estimate for YJ-12 sea_skimming_alt_m; not calibrated OEM specification."
+      "note": "Engineering screening estimate for MIM-104D Patriot PAC-2 GEM-T fuze_radius_m; not calibrated OEM specification."
     },
     "airframe_aerodynamics_version": {
       "value": 1,
@@ -134,14 +126,14 @@
   },
   "sources": {
     "ref": {
-      "title": "YJ-12",
-      "publisher": "CASIC",
+      "title": "MIM-104D Patriot PAC-2 GEM-T",
+      "publisher": "Raytheon",
       "url": "https://en.wikipedia.org/",
       "date": "2026-12-09"
     },
     "hangar-vlm": {
       "title": "Slender-body + cruciform fin store carriage aerodynamic table",
-      "url": "aero/vlm-carriage-ec07dc400b50bfddefc396d6290141120baa7da035b7e1977512aac9f3ee0dbf.json",
+      "url": "aero/vlm-carriage-84126c2d8cf70ac4082332da368dee658698d081d18398abf3735d410ca6613f.json",
       "evidence_kind": "game_reference",
       "note": "Derived from published store diameter, length, span and subsonic/transonic wave-drag geometry; no calibrated OEM wind-tunnel claim."
     }

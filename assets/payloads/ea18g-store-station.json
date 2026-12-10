@@ -27,7 +27,6 @@
       "takes": [
         "missile_ag",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 500.0,
@@ -49,7 +48,6 @@
       "takes": [
         "pod",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 1000.0,
@@ -71,7 +69,6 @@
       "takes": [
         "tank",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 1600.0,
@@ -113,7 +110,6 @@
         "pod",
         "tank",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 1600.0,
@@ -154,7 +150,6 @@
       "takes": [
         "tank",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 1600.0,
@@ -176,7 +171,6 @@
       "takes": [
         "pod",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 1000.0,
@@ -198,7 +192,6 @@
       "takes": [
         "missile_ag",
         "arm",
-        "ashm",
         "pgm"
       ],
       "max_kg": 500.0,

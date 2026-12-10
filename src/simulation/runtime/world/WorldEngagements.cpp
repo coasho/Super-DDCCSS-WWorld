@@ -1058,7 +1058,7 @@ void World::prepareEngagements() {
         const bool passiveRf=spec.seeker=="passive_rf";
         const bool insGps=spec.seeker=="ins_gps";
         const bool semiLaser=spec.seeker=="semi_active_laser";
-        // For non-AAM tactical seekers (SAMs, ARMs, AShMs) with a live launcher radar track designation,
+        // For non-AAM tactical seekers (SAMs, ARMs) with a live launcher radar track designation,
         // propagate genuine datalink midcourse updates from the launcher's current track estimate (not truth).
         if(!in.supported && !deliveredInput && d && launcher && d->valid && !passiveRf && !insGps && !semiLaser) {
             sim::VehicleState est{};
@@ -1279,10 +1279,8 @@ void World::prepareEngagements() {
                 if(cross&&cross->modelled){
                     rcs=cross->sigmaM2;
                     if(!finiteSensor)acquire=e->seekerProvider->radarRange(acquire,cross->sigmaM2,true);
-                    if(spec.seaSkimmingAltM > 0.0) signal = std::max(0.1, std::sqrt(std::max(rcs, 1.0)));
                 }
-                // Sea-skimming anti-ship seekers use range-gated RCS discrimination (not airborne Doppler notch).
-                if (spec.seaSkimmingAltM <= 0.0 && !radioReceiver && e->seekerProvider->notched(dot(r,in.up)/range,dot(tv,r)/range)) continue;
+                if (!radioReceiver && e->seekerProvider->notched(dot(r,in.up)/range,dot(tv,r)/range)) continue;
             }
             if (!finiteSensor&&range>acquire) continue;
             // Terrain masking and the curved radio horizon also apply to the seeker's own sensor.
@@ -2405,8 +2403,8 @@ void World::finishEngagements() {
             if(e->weaponEnded){ended.push_back(e->info.id);continue;}
             if(pendingGround())continue;
         }
-        // Exact swept OBB hull/site impact & proximity fuze against native SurfaceUnitModel targets
-        // (warships 155-180 m long, SAM radar/TELAR complexes 20-22 m).
+        // Exact swept OBB site impact & proximity fuze against native ground SurfaceUnitModel targets
+        // (SAM radar/TELAR complexes 20-22 m).
         if (!burst && !e->origin.jettisoned && ms::weapon::armed(ageBefore, spec) && e->engagementPath.size() >= 2) {
             const V p0 = e->engagementPath.front().position;
             const V p1 = e->engagementPath.back().position;
@@ -2427,7 +2425,7 @@ void World::finishEngagements() {
                 };
                 const V a = toLocal(p0);
                 const V b = toLocal(p1);
-                const double pad = (spec.seeker == "passive_rf" || spec.seaSkimmingAltM > 0.0 ||
+                const double pad = (spec.seeker == "passive_rf" ||
                                     spec.seeker == "ins_gps" || spec.seeker == "semi_active_laser")
                                        ? std::max(3.0, std::min(spec.fuzeM, 14.0))
                                        : 2.0;
@@ -2464,10 +2462,9 @@ void World::finishEngagements() {
                 contactInitiation = true;
             }
         }
-        // Armed surface-attack munitions (JDAM, LGB, ARM, AShM) detonate on live terrain/sea impact.
+        // Armed surface-attack munitions (JDAM, LGB, ARM) detonate on live terrain impact.
         if (!burst && !e->origin.jettisoned && s.crashed && ms::weapon::armed(ageBefore, spec) &&
-            (spec.seeker == "passive_rf" || spec.seeker == "ins_gps" || spec.seeker == "semi_active_laser" ||
-             spec.seaSkimmingAltM > 0.0)) {
+            (spec.seeker == "passive_rf" || spec.seeker == "ins_gps" || spec.seeker == "semi_active_laser")) {
             burst = true;
             fraction = std::clamp(liveEnd / std::max(dt, 1e-6), 0.0, 1.0);
             contactInitiation = true;

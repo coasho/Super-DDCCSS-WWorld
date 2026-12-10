@@ -528,8 +528,7 @@ void World::flyReleases() {
             bool releaseTerrainContact=false;
             const bool isGuidedClass = releasedCard &&
                 (releasedCard->storeClass == "aam" || releasedCard->storeClass == "sam" ||
-                 releasedCard->storeClass == "arm" || releasedCard->storeClass == "ashm" ||
-                 releasedCard->storeClass == "pgm");
+                 releasedCard->storeClass == "arm" || releasedCard->storeClass == "pgm");
             bool guided=!r.launch.inert && isGuidedClass && !releasedCard->seeker.empty();
             if (releasedCard) {
                 releaseProfile=payloadProfile(*releasedCard,configurationError);

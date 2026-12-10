@@ -1,13 +1,13 @@
 <?xml version="1.0"?>
-<fdm_config name="yj12" version="2.0" release="ALPHA">
+<fdm_config name="mim104" version="2.0" release="ALPHA">
     <!-- Written by hangar; shared geometry/card aerodynamic pipeline; integration metadata v2. --><fileheader>
         <author> hangar </author>
         <description> R-37M, released </description>
     </fileheader>
     <metrics>
-        <wingarea unit="FT2"> 3.571796 </wingarea>
-        <wingspan unit="FT"> 2.132546 </wingspan>
-        <chord unit="FT"> 2.132546 </chord>
+        <wingarea unit="FT2"> 1.867479 </wingarea>
+        <wingspan unit="FT"> 1.541995 </wingspan>
+        <chord unit="FT"> 1.541995 </chord>
         <htailarea unit="FT2"> 0 </htailarea>
         <htailarm unit="FT"> 0 </htailarm>
         <vtailarea unit="FT2"> 0 </vtailarea>
@@ -29,10 +29,10 @@
         </location>
     </metrics>
     <mass_balance negated_crossproduct_inertia="false">
-        <ixx unit="SLUG*FT2"> 77.90500 </ixx>
-        <iyy unit="SLUG*FT2"> 6062.37672 </iyy>
-        <izz unit="SLUG*FT2"> 6062.37672 </izz>
-        <emptywt unit="LBS"> 2314.8538 </emptywt>
+        <ixx unit="SLUG*FT2"> 26.47572 </ixx>
+        <iyy unit="SLUG*FT2"> 3707.93252 </iyy>
+        <izz unit="SLUG*FT2"> 3707.93252 </izz>
+        <emptywt unit="LBS"> 1278.6811 </emptywt>
         <location name="CG" unit="IN">
             <x> 56.058023627140933 </x>
             <y> 0 </y>
@@ -138,9 +138,9 @@
         </contact>
     </ground_reactions>
     <propulsion>
-        <engine file="yj12_motor">
+        <engine file="mim104_motor">
             <feed> 0 </feed>
-            <thruster file="yj12_nozzle">
+            <thruster file="mim104_nozzle">
                 <location unit="IN">
                     <x> 159.843 </x>
                     <y> 0 </y>
@@ -164,8 +164,8 @@
                 <length unit="IN"> 64.1785 </length>
                 <bore_diameter unit="IN"> 5.2148 </bore_diameter>
             </grain_config>
-            <capacity unit="LBS"> 2094.3915 </capacity>
-            <contents unit="LBS"> 2094.3915 </contents>
+            <capacity unit="LBS"> 1587.3283 </capacity>
+            <contents unit="LBS"> 1587.3283 </contents>
         </tank>
     </propulsion>
     <flight_control name="Finite missile controls (engineering estimates)">

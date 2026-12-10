@@ -67,7 +67,6 @@ std::optional<ms::weapon::Spec> legacyWeaponSpec(const ms::StoreCard& card,std::
     const bool passiveRf=spec.seeker=="passive_rf";
     const bool insGps=spec.seeker=="ins_gps";
     const bool semiLaser=spec.seeker=="semi_active_laser";
-    spec.seaSkimmingAltM=card.value("sea_skimming_alt_m",0.0);
     spec.armBandMinHz=card.value("arm_band_min_hz",2.0e9);
     spec.armBandMaxHz=card.value("arm_band_max_hz",18.0e9);
     spec.armSensitivityDbm=card.value("arm_sensitivity_dbm",-65.0);
@@ -75,7 +74,7 @@ std::optional<ms::weapon::Spec> legacyWeaponSpec(const ms::StoreCard& card,std::
     spec.gimbalRad=card.value("seeker_gimbal_deg",infrared ? 45.0 : 60.0)*units::kPi/180;
     spec.maxG=card.value("guidance_max_g",(insGps || semiLaser) ? 6.0 : (infrared ? 40.0 : 35.0));
     spec.lifeS=card.value("guidance_life_s",infrared ? 45.0 : 110.0);
-    const double defaultLoftDeg=(infrared || insGps || semiLaser || spec.seaSkimmingAltM > 0.0) ? 0.0 : 20.0;
+    const double defaultLoftDeg=(infrared || insGps || semiLaser) ? 0.0 : 20.0;
     spec.loftRad=card.value("guidance_loft_deg",defaultLoftDeg)*units::kPi/180;
     spec.armingS=card.value("fuze_arming_s",1.0);
     spec.fuzeM=card.value("fuze_radius_m",7+std::sqrt(card.value("warhead_kg",12)));
@@ -2847,12 +2846,12 @@ void World::step(unsigned n) {
                 const auto* surf = dynamic_cast<const sim::SurfaceUnitModel*>(&pool_->vehicle(e->slot));
                 if (!surf) continue;
                 const auto& dm = surf->damageState();
-                if (dm.radarDisabled || dm.launcherDisabled || dm.sunk) {
+                if (dm.radarDisabled || dm.launcherDisabled || dm.destroyed) {
                     for (const auto& p : e->ms.payloads()) {
-                        if ((dm.radarDisabled || dm.sunk) && p.family == ms::Family::AirRadar && p.state != ms::PayloadState::Failed) {
+                        if ((dm.radarDisabled || dm.destroyed) && p.family == ms::Family::AirRadar && p.state != ms::PayloadState::Failed) {
                             e->ms.setFailed(p.index, true, simTime_);
                         }
-                        if ((dm.launcherDisabled || dm.sunk) && p.family == ms::Family::StoreStation && p.state != ms::PayloadState::Failed) {
+                        if ((dm.launcherDisabled || dm.destroyed) && p.family == ms::Family::StoreStation && p.state != ms::PayloadState::Failed) {
                             e->ms.setFailed(p.index, true, simTime_);
                         }
                     }

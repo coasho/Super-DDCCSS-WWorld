@@ -1,6 +1,6 @@
 {
   "id": "hq-9",
-  "designation": "HQ-9B / HHQ-9B",
+  "designation": "HQ-9B",
   "class": "sam",
   "summary": "Long-range high-speed active-radar surface-to-air missile",
   "maker": "CASIC",
@@ -43,7 +43,7 @@
       "uncertainty": 0.013879556343559704,
       "basis": "assumed",
       "source": "ref",
-      "note": "Engineering screening estimate for HQ-9B / HHQ-9B drag_area_m2; not calibrated OEM specification."
+      "note": "Engineering screening estimate for HQ-9B drag_area_m2; not calibrated OEM specification."
     },
     "warhead_kg": {
       "value": 180.0,
@@ -65,7 +65,7 @@
       "uncertainty": 840.0,
       "basis": "assumed",
       "source": "ref",
-      "note": "Engineering screening estimate for HQ-9B / HHQ-9B fragments; not calibrated OEM specification."
+      "note": "Engineering screening estimate for HQ-9B fragments; not calibrated OEM specification."
     },
     "gurney_kms": {
       "value": 2.55,
@@ -73,7 +73,7 @@
       "uncertainty": 0.2,
       "basis": "assumed",
       "source": "ref",
-      "note": "Engineering screening estimate for HQ-9B / HHQ-9B gurney_kms; not calibrated OEM specification."
+      "note": "Engineering screening estimate for HQ-9B gurney_kms; not calibrated OEM specification."
     },
     "seeker_acquire_m": {
       "value": 24000.0,
@@ -81,7 +81,7 @@
       "uncertainty": 2400.0,
       "basis": "assumed",
       "source": "ref",
-      "note": "Engineering screening estimate for HQ-9B / HHQ-9B seeker_acquire_m; not calibrated OEM specification."
+      "note": "Engineering screening estimate for HQ-9B seeker_acquire_m; not calibrated OEM specification."
     },
     "seeker_gimbal_deg": {
       "value": 60.0,
@@ -89,7 +89,7 @@
       "uncertainty": 5.0,
       "basis": "assumed",
       "source": "ref",
-      "note": "Engineering screening estimate for HQ-9B / HHQ-9B seeker_gimbal_deg; not calibrated OEM specification."
+      "note": "Engineering screening estimate for HQ-9B seeker_gimbal_deg; not calibrated OEM specification."
     },
     "guidance_max_g": {
       "value": 32.0,
@@ -97,7 +97,7 @@
       "uncertainty": 3.0,
       "basis": "assumed",
       "source": "ref",
-      "note": "Engineering screening estimate for HQ-9B / HHQ-9B guidance_max_g; not calibrated OEM specification."
+      "note": "Engineering screening estimate for HQ-9B guidance_max_g; not calibrated OEM specification."
     },
     "guidance_life_s": {
       "value": 160.0,
@@ -105,7 +105,7 @@
       "uncertainty": 10.0,
       "basis": "assumed",
       "source": "ref",
-      "note": "Engineering screening estimate for HQ-9B / HHQ-9B guidance_life_s; not calibrated OEM specification."
+      "note": "Engineering screening estimate for HQ-9B guidance_life_s; not calibrated OEM specification."
     },
     "fuze_radius_m": {
       "value": 20.0,
@@ -113,7 +113,7 @@
       "uncertainty": 2.0,
       "basis": "assumed",
       "source": "ref",
-      "note": "Engineering screening estimate for HQ-9B / HHQ-9B fuze_radius_m; not calibrated OEM specification."
+      "note": "Engineering screening estimate for HQ-9B fuze_radius_m; not calibrated OEM specification."
     },
     "airframe_aerodynamics_version": {
       "value": 1,
@@ -126,7 +126,7 @@
   },
   "sources": {
     "ref": {
-      "title": "HQ-9B / HHQ-9B",
+      "title": "HQ-9B",
       "publisher": "CASIC",
       "url": "https://en.wikipedia.org/",
       "date": "2026-12-09"
