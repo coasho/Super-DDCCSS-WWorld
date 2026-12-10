@@ -2651,6 +2651,35 @@ void MonitorGui::drawMonitor() const {
         if (ImGui::SliderFloat("##dock_width", &dockW, 280.0f, 520.0f, "%.0f px")) {
             controls_->rightDockWidthPx.store(dockW, std::memory_order_relaxed);
         }
+
+        ImGui::Separator();
+        ImGui::Text("3-D 物理声学音效（多普勒 / 音速延迟 / RWR）");
+        float audVolPct = std::clamp(controls_->audioVolume.load(std::memory_order_relaxed), 0.0f, 1.0f) * 100.0f;
+        bool audMuted = controls_->audioMuted.load(std::memory_order_relaxed);
+        bool audRwr = controls_->audioRwrEnabled.load(std::memory_order_relaxed);
+        if (ImGui::Checkbox("静音##top_aud_mute", &audMuted)) {
+            controls_->audioMuted.store(audMuted, std::memory_order_relaxed);
+        }
+        ImGui::SameLine(0.0f, 10.0f * s);
+        if (ImGui::Checkbox("座舱 RWR / 导弹告警音##top_aud_rwr", &audRwr)) {
+            controls_->audioRwrEnabled.store(audRwr, std::memory_order_relaxed);
+        }
+        ImGui::SetNextItemWidth(240.0f * s);
+        if (ImGui::SliderFloat("##top_aud_vol", &audVolPct, 0.0f, 100.0f, "主音量 %.0f%%")) {
+            controls_->audioVolume.store(std::clamp(audVolPct * 0.01f, 0.0f, 1.0f), std::memory_order_relaxed);
+        }
+        {
+            const bool devOpen = controls_->audioDeviceOpen.load(std::memory_order_relaxed);
+            const int voices = controls_->audioActiveVoices.load(std::memory_order_relaxed);
+            const float dop = controls_->audioFocusedDoppler.load(std::memory_order_relaxed);
+            const float delayS = controls_->audioLastExplDelayS.load(std::memory_order_relaxed);
+            if (devOpen) {
+                ImGui::TextDisabled("活跃声道 %d · 多普勒 %.2f× · 爆炸声传播 %.2fs",
+                                    voices, static_cast<double>(dop), static_cast<double>(delayS));
+            } else {
+                ImGui::TextDisabled("声学输出未就绪（无可用音频设备）");
+            }
+        }
         endStudioPopup();
     }
 
@@ -2840,6 +2869,13 @@ void MonitorGui::drawReplayBar() const {
         }
         ImGui::EndPopup();
     }
+
+    // Quick "+ 书签" button so analysts can drop timestamped debrief bookmarks during replay
+    ImGui::SameLine(0.0f, 4.0f * s);
+    if (ImGui::Button("+ 书签##rb_add_bm")) {
+        controls_->addBookmarkRequested.store(true, std::memory_order_relaxed);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("在当前时刻添加复盘书签（一键回跳聚焦）");
 
     // Optional Debrief Event List Popover button when recording has chronological events
     const bool hasEvents = !debriefEvents_.empty();

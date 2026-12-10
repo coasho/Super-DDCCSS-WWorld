@@ -124,6 +124,8 @@ public:
                              std::uint32_t width, std::uint32_t height, Label& out) noexcept;
     void setLabels(std::vector<Label> labels) { labels_ = std::move(labels); }
     void setDebriefEvents(std::vector<DebriefEvent> events) { debriefEvents_ = std::move(events); }
+    const std::vector<DebriefEvent>& debriefEvents() const noexcept { return debriefEvents_; }
+    void appendDebriefEvent(DebriefEvent ev) { debriefEvents_.push_back(std::move(ev)); }
     void setReplayChapters(std::vector<DebriefChapter> chapters) { debriefTimeline_.setChapters(std::move(chapters)); }
     const std::vector<DebriefChapter>& replayChapters() const noexcept { return debriefTimeline_.chapters(); }
     bool takeChapterSeekRequest(DebriefSeekRequest& out) const { return debriefTimeline_.takeSeekRequest(out); }

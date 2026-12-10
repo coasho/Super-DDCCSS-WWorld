@@ -22,6 +22,7 @@
 
 #include <vsg/all.h>
 
+#include <deque>
 #include <memory>
 #include <optional>
 #include <string>
@@ -68,7 +69,21 @@ public:
     void drawInlineHsdBody(float fontScale = 1.0f) const;
     void drawInlineWeaponsSmsBody(float fontScale = 1.0f) const;
     void drawInlineDatalinkC2Body(float fontScale = 1.0f) const;
+    void drawInlineTelemetryCurvesBody(float fontScale = 1.0f) const;
     const ipc::AvionicsSmsCgWireV1* ownSmsCg() const noexcept { return ownSmsCg_ ? &(*ownSmsCg_) : nullptr; }
+
+    struct TelemetryCurveSample {
+        double simTimeS = 0.0;
+        float mach = 0.0f;
+        float altKm = 0.0f;
+        float loadG = 1.0f;
+        float targetRangeKm = -1.0f;  ///< Nearest confirmed track / engagement slant range (km, < 0 = none)
+        float closingMs = 0.0f;       ///< Closing speed (+ approaching, m/s)
+        float cpaMinM = -1.0f;        ///< Closest live distance to nearest threat/target (m, < 0 = none)
+        float radarSnrDb = 0.0f;      ///< Peak confirmed radar track SNR (dB)
+        float fuelPct = -1.0f;        ///< Remaining internal fuel fraction [0..100], < 0 if N/A
+    };
+    const std::deque<TelemetryCurveSample>& telemetryHistory() const noexcept { return telemetryHistory_; }
 
     void record(vsg::CommandBuffer&) const override;
 
@@ -104,6 +119,14 @@ private:
     std::unique_ptr<ipc::MissionRecord> ownMission_;
     bool fusionValid_ = false;
     bool missionValid_ = false;
+
+    // Rolling real-telemetry history for TelemetryCurves widget (5 Hz sampling, up to 120 s = 600 points)
+    static constexpr std::size_t kMaxCurveSamples = 600u;
+    int historySlot_ = -1;
+    std::string historyName_;
+    double lastSampleSimTimeS_ = -1.0;
+    float runningMinCpaM_ = -1.0f;
+    std::deque<TelemetryCurveSample> telemetryHistory_;
 
     mutable int hsdRangeIdx_ = 1; ///< 0 = 40 km, 1 = 80 km, 2 = 160 km
 };

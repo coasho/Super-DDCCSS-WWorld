@@ -1842,7 +1842,9 @@ const char* ScenarioHubGui::productGlyphSeedText() noexcept {
            "不个为于仍供匹坏备容并情或所持按损提支有析盖看缩至获设详读足需链接直"
            "超远程拦截自定义查找替换跳行全部上一个下一个区分大小写匹配无匹配外部编辑器配置浏览可执行程序启动参数模板光标行号"
            "推荐恢复检测记事本初始化引擎进程大气云海实体模型初始视角取消返回推演加载请稍候正在准备就绪缩进空格"
-           "导出入拖拽放包压缩档支持享覆盖松开鼠标文件夹仅效归档批重名冲突编号跳过项总计字节限超拦截符号链接缺口也方式变更同步索引对象非法拒绝少";
+           "导出入拖拽放包压缩档支持享覆盖松开鼠标文件夹仅效归档批重名冲突编号跳过项总计字节限超拦截符号链接缺口也方式变更同步索引对象非法拒绝少"
+           "野鼬鼠防空压制阵地咆哮者波段反辐射静默反舰突防掠海宙斯盾驱逐舰曲率视界冷发射漏网舰体船进水沉没"
+           "曲线分析书签脱靶掠过交会几何接近信号能源声学音效音量静音座舱警报多普勒传播延迟活跃声道采集样本无锁控";
 }
 
 ProductFonts ScenarioHubGui::installProductFonts(ImGuiIO& io,
@@ -5278,6 +5280,35 @@ void ScenarioHubGui::recordPlan2Shell() const {
                         ImGui::SetNextItemWidth(240.0f * s);
                         if (ImGui::SliderFloat("##p2_dock_width", &dockWEdit, 280.0f, 640.0f, "%.0f px")) {
                             controls_->rightDockWidthPx.store(dockWEdit, std::memory_order_relaxed);
+                        }
+
+                        ImGui::Separator();
+                        ImGui::Text("3-D 物理声学音效（多普勒 / 音速延迟 / RWR）");
+                        float audVolPct = std::clamp(controls_->audioVolume.load(std::memory_order_relaxed), 0.0f, 1.0f) * 100.0f;
+                        bool audMuted = controls_->audioMuted.load(std::memory_order_relaxed);
+                        bool audRwr = controls_->audioRwrEnabled.load(std::memory_order_relaxed);
+                        if (ImGui::Checkbox("静音##p2_aud_mute", &audMuted)) {
+                            controls_->audioMuted.store(audMuted, std::memory_order_relaxed);
+                        }
+                        ImGui::SameLine(0.0f, 10.0f * s);
+                        if (ImGui::Checkbox("座舱 RWR / 导弹告警音##p2_aud_rwr", &audRwr)) {
+                            controls_->audioRwrEnabled.store(audRwr, std::memory_order_relaxed);
+                        }
+                        ImGui::SetNextItemWidth(240.0f * s);
+                        if (ImGui::SliderFloat("##p2_aud_vol", &audVolPct, 0.0f, 100.0f, "主音量 %.0f%%")) {
+                            controls_->audioVolume.store(std::clamp(audVolPct * 0.01f, 0.0f, 1.0f), std::memory_order_relaxed);
+                        }
+                        {
+                            const bool devOpen = controls_->audioDeviceOpen.load(std::memory_order_relaxed);
+                            const int voices = controls_->audioActiveVoices.load(std::memory_order_relaxed);
+                            const float dop = controls_->audioFocusedDoppler.load(std::memory_order_relaxed);
+                            const float delayS = controls_->audioLastExplDelayS.load(std::memory_order_relaxed);
+                            if (devOpen) {
+                                ImGui::TextDisabled("活跃声道 %d · 多普勒 %.2f× · 爆炸声传播 %.2fs",
+                                                    voices, static_cast<double>(dop), static_cast<double>(delayS));
+                            } else {
+                                ImGui::TextDisabled("声学输出未就绪（无可用音频设备）");
+                            }
                         }
 
                         ImGui::Separator();
@@ -9495,6 +9526,9 @@ void ScenarioHubGui::recordPlan2Shell() const {
                                     break;
                                 case RightWidgetId::EnvTerrain:
                                     drawEnvTerrainWidget();
+                                    break;
+                                case RightWidgetId::TelemetryCurves:
+                                    if (avionicsProvider_) avionicsProvider_->drawInlineTelemetryCurvesBody(curPanelScale);
                                     break;
                                 case RightWidgetId::Count:
                                 default:

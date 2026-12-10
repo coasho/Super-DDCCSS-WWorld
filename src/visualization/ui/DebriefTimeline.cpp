@@ -25,6 +25,8 @@ const char* debriefKindName(DebriefEventKind kind) noexcept {
     case DebriefEventKind::Detonation:     return "起爆";
     case DebriefEventKind::ComponentKill:  return "毁伤";
     case DebriefEventKind::BreakupImpact:  return "解体";
+    case DebriefEventKind::CpaMiss:        return "脱靶";
+    case DebriefEventKind::UserBookmark:   return "书签";
     }
     return "事件";
 }
@@ -41,6 +43,8 @@ std::uint32_t debriefKindColor(DebriefEventKind kind) noexcept {
     case DebriefEventKind::Detonation:     return colour(255, 76, 56, 255);
     case DebriefEventKind::ComponentKill:  return colour(242, 60, 88, 255);
     case DebriefEventKind::BreakupImpact:  return colour(216, 42, 52, 255);
+    case DebriefEventKind::CpaMiss:        return colour(96, 232, 192, 255);
+    case DebriefEventKind::UserBookmark:   return colour(252, 212, 74, 255);
     }
     return colour(180, 198, 218, 255);
 }
@@ -111,6 +115,81 @@ std::vector<DebriefEvent> extractDebriefEvents(
             } else if (kind == ipc::EngagementKind::Separated) {
                 pushUnique(e.simTime, e.slot, DebriefEventKind::BreakupImpact,
                            who + " 结构解体" + (detail.empty() ? "" : (" [" + detail + "]")), 0.6);
+            }
+        }
+    }
+
+    // 1b. Compute physical weapon Closest Point of Approach (CPA / near-miss < 450 m) from real recording trajectories
+    {
+        struct TrackedWpn {
+            bool active = false;
+            double minDistM = 1e9;
+            double minTimeS = 0.0;
+            std::uint32_t targetSlot = 0;
+            std::string wpnName;
+        };
+        std::unordered_map<std::uint32_t, bool> isWeaponSlot;
+        std::unordered_map<std::uint32_t, bool> slotAlive;
+        std::unordered_map<std::uint32_t, TrackedWpn> wpns;
+        for (const auto& f : frames) {
+            for (const auto& [slot, row] : f.tableChanges) {
+                const std::string nm(row.name, ::strnlen(row.name, ipc::kNameLength));
+                const std::string tp(row.type, ::strnlen(row.type, ipc::kTypeLength));
+                const auto glyph = MonitorGui::classifyVehicleGlyph(tp, nm);
+                const bool wpn = (glyph == MonitorGui::LabelGlyph::Missile || glyph == MonitorGui::LabelGlyph::BombStore);
+                isWeaponSlot[slot] = wpn;
+                slotAlive[slot] = (row.alive != 0u);
+                if (wpn && row.alive) {
+                    auto& tw = wpns[slot];
+                    if (!tw.active) {
+                        tw = TrackedWpn{true, 1e9, f.simTime, 0u, nm.empty() ? nameOf(slot) : nm};
+                    }
+                } else if (wpn && !row.alive) {
+                    auto it = wpns.find(slot);
+                    if (it != wpns.end() && it->second.active) {
+                        if (it->second.minDistM < 450.0) {
+                            char buf[120];
+                            std::snprintf(buf, sizeof buf, "%s 近距掠过 %s (CPA %.1fm)",
+                                          it->second.wpnName.c_str(), nameOf(it->second.targetSlot).c_str(),
+                                          it->second.minDistM);
+                            pushUnique(it->second.minTimeS, it->second.targetSlot, DebriefEventKind::CpaMiss, buf, 1.0);
+                        }
+                        it->second.active = false;
+                    }
+                }
+            }
+            std::unordered_map<std::uint32_t, std::array<double, 3>> framePos;
+            framePos.reserve(f.samples.size());
+            for (const auto& [sSlot, smp] : f.samples) {
+                framePos[sSlot] = std::array<double, 3>{
+                    smp.state.positionEcef[0], smp.state.positionEcef[1], smp.state.positionEcef[2]};
+            }
+            for (auto& [wSlot, tw] : wpns) {
+                if (!tw.active) continue;
+                const auto wIt = framePos.find(wSlot);
+                if (wIt == framePos.end()) continue;
+                const auto& wp = wIt->second;
+                for (const auto& [tSlot, tp] : framePos) {
+                    if (tSlot == wSlot || isWeaponSlot[tSlot] || !slotAlive[tSlot]) continue;
+                    const double dx = wp[0] - tp[0];
+                    const double dy = wp[1] - tp[1];
+                    const double dz = wp[2] - tp[2];
+                    const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (d > 2.0 && d < tw.minDistM) {
+                        tw.minDistM = d;
+                        tw.minTimeS = f.simTime;
+                        tw.targetSlot = tSlot;
+                    }
+                }
+            }
+        }
+        for (const auto& [wSlot, tw] : wpns) {
+            (void)wSlot;
+            if (tw.active && tw.minDistM < 300.0) {
+                char buf[120];
+                std::snprintf(buf, sizeof buf, "%s 最小交会 %s (CPA %.1fm)",
+                              tw.wpnName.c_str(), nameOf(tw.targetSlot).c_str(), tw.minDistM);
+                pushUnique(tw.minTimeS, tw.targetSlot, DebriefEventKind::CpaMiss, buf, 1.0);
             }
         }
     }
@@ -367,6 +446,163 @@ std::vector<DebriefChapter> DebriefTimeline::defaultChaptersForReplay(const std:
         };
     }
     return {};
+}
+
+void LiveDebriefTracker::reset() noexcept {
+    events_.clear();
+    prevAlive_.clear();
+    prevCrashed_.clear();
+    prevNames_.clear();
+    weaponCpa_.clear();
+    cooldowns_.clear();
+    lastSimTime_ = -1.0;
+    bookmarkSeq_ = 0;
+    ++revision_;
+}
+
+void LiveDebriefTracker::pushEvent(double simTime, std::uint32_t slot, DebriefEventKind kind,
+                                   std::string label, double cooldownS) {
+    if (!std::isfinite(simTime)) return;
+    if (cooldownS > 0.0) {
+        const std::uint64_t key = (static_cast<std::uint64_t>(slot) << 8u) | static_cast<std::uint64_t>(kind);
+        bool found = false;
+        for (auto& kv : cooldowns_) {
+            if (kv.first == key) {
+                if (std::abs(simTime - kv.second) < cooldownS) return;
+                kv.second = simTime;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            if (cooldowns_.size() >= 512u) cooldowns_.erase(cooldowns_.begin());
+            cooldowns_.emplace_back(key, simTime);
+        }
+    }
+    if (events_.size() >= kMaxEvents) {
+        events_.erase(events_.begin());
+    }
+    events_.push_back(DebriefEvent{simTime, slot, kind, std::move(label)});
+    ++revision_;
+}
+
+void LiveDebriefTracker::addUserBookmark(double simTime, std::uint32_t slot, const std::string& entityName) {
+    ++bookmarkSeq_;
+    char buf[128];
+    std::snprintf(buf, sizeof buf, "分析书签 #%d (%s)",
+                  bookmarkSeq_, entityName.empty() ? ("v" + std::to_string(slot)).c_str() : entityName.c_str());
+    pushEvent(simTime, slot, DebriefEventKind::UserBookmark, buf, 0.0);
+}
+
+void LiveDebriefTracker::observeLiveFrame(double simTime,
+                                          const std::vector<sim::VehicleState>& states,
+                                          const std::vector<unsigned char>& alive,
+                                          const std::vector<std::string>& names,
+                                          const std::vector<std::string>& types,
+                                          const ipc::TacticalOverlayFrameV1* tactical,
+                                          const ipc::CombatVfxFrameV1* combatVfx,
+                                          const ipc::AvionicsShowcaseFrameV1* avionics) {
+    if (!std::isfinite(simTime)) return;
+    // Reset cleanly if time jumped backward significantly (e.g. scenario restart)
+    if (lastSimTime_ >= 0.0 && simTime + 1.0 < lastSimTime_) {
+        reset();
+    }
+    lastSimTime_ = simTime;
+
+    const std::size_t n = std::min(states.size(), alive.size());
+    if (prevAlive_.size() < n) {
+        prevAlive_.resize(n, 0u);
+        prevCrashed_.resize(n, 0u);
+        prevNames_.resize(n);
+        weaponCpa_.resize(n);
+    }
+
+    auto nameAt = [&](std::size_t idx) -> std::string {
+        if (idx < names.size() && !names[idx].empty()) return names[idx];
+        if (idx < prevNames_.size() && !prevNames_[idx].empty()) return prevNames_[idx];
+        return "v" + std::to_string(idx);
+    };
+    auto isWeaponSlot = [&](std::size_t idx) -> bool {
+        const std::string_view tp = (idx < types.size()) ? std::string_view(types[idx]) : std::string_view{};
+        const std::string_view nm = (idx < names.size()) ? std::string_view(names[idx]) : std::string_view{};
+        const auto g = MonitorGui::classifyVehicleGlyph(tp, nm);
+        return g == MonitorGui::LabelGlyph::Missile || g == MonitorGui::LabelGlyph::BombStore;
+    };
+
+    for (std::size_t i = 0; i < n; ++i) {
+        const bool isAlive = (alive[i] != 0u);
+        const bool wasAlive = (prevAlive_[i] != 0u);
+        const bool isWpn = isWeaponSlot(i);
+        const std::string nm = nameAt(i);
+        if (isAlive && i < names.size() && !names[i].empty()) prevNames_[i] = names[i];
+
+        if (isAlive && !wasAlive && isWpn) {
+            weaponCpa_[i] = WeaponCpa{};
+            pushEvent(simTime, static_cast<std::uint32_t>(i), DebriefEventKind::Launch, nm + " 发射", 0.5);
+        }
+        if (isAlive && isWpn) {
+            // Track physical closest pass against non-weapon entities
+            const auto& ws = states[i];
+            for (std::size_t j = 0; j < n; ++j) {
+                if (j == i || !alive[j] || isWeaponSlot(j)) continue;
+                const auto& ts = states[j];
+                const double dx = ws.positionEcef[0] - ts.positionEcef[0];
+                const double dy = ws.positionEcef[1] - ts.positionEcef[1];
+                const double dz = ws.positionEcef[2] - ts.positionEcef[2];
+                const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (d > 2.0 && d < weaponCpa_[i].minDistM) {
+                    weaponCpa_[i].minDistM = d;
+                    weaponCpa_[i].minTimeS = simTime;
+                    weaponCpa_[i].targetSlot = static_cast<std::uint32_t>(j);
+                    weaponCpa_[i].hasPass = true;
+                }
+            }
+        }
+        if (!isAlive && wasAlive && isWpn && weaponCpa_[i].hasPass && weaponCpa_[i].minDistM < 450.0) {
+            char buf[120];
+            std::snprintf(buf, sizeof buf, "%s 交会 %s (CPA %.1fm)",
+                          nm.c_str(), nameAt(weaponCpa_[i].targetSlot).c_str(), weaponCpa_[i].minDistM);
+            pushEvent(weaponCpa_[i].minTimeS, weaponCpa_[i].targetSlot, DebriefEventKind::CpaMiss, buf, 0.8);
+            weaponCpa_[i] = WeaponCpa{};
+        }
+
+        const bool crashed = isAlive && (states[i].crashed != 0);
+        if (crashed && !prevCrashed_[i] && !isWpn) {
+            pushEvent(simTime, static_cast<std::uint32_t>(i), DebriefEventKind::BreakupImpact, nm + " 战损/坠毁", 2.0);
+        }
+        prevAlive_[i] = alive[i];
+        prevCrashed_[i] = crashed ? 1u : 0u;
+    }
+
+    if (tactical) {
+        for (const auto& r : tactical->radars) {
+            if ((r.flags & ipc::kTactRadarSeeker) != 0u) continue;
+            if ((r.flags & (ipc::kTactRadarSttLock | ipc::kTactRadarIlluminating)) != 0u) {
+                pushEvent(simTime, r.slot, DebriefEventKind::Lock, nameAt(r.slot) + " 雷达锁定/照射", 8.0);
+            }
+        }
+    }
+    if (combatVfx) {
+        for (const auto& ev : combatVfx->events) {
+            const auto ek = static_cast<ipc::CombatVfxEventKindV1>(ev.kind);
+            if (ek == ipc::CombatVfxEventKindV1::DetonationShockwave) {
+                char buf[96];
+                std::snprintf(buf, sizeof buf, "弹头起爆 (%.1f kg TNT)", static_cast<double>(ev.magnitude));
+                pushEvent(simTime, 0u, DebriefEventKind::Detonation, buf, 0.5);
+            }
+        }
+    }
+    if (avionics) {
+        for (const auto& k : avionics->terminalKills) {
+            char buf[120];
+            std::snprintf(buf, sizeof buf, "末段杀伤 · %s (脱靶 %.1fm · 破片 %.0f)",
+                          k.weaponName[0] ? k.weaponName : "弹药",
+                          static_cast<double>(k.missDistanceM),
+                          static_cast<double>(k.fragmentsStriking));
+            pushEvent(k.burstSimTimeS > 0.0 ? k.burstSimTimeS : simTime,
+                      k.victimSlot, DebriefEventKind::Detonation, buf, 0.5);
+        }
+    }
 }
 
 } // namespace fsim::ui

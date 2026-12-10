@@ -28,6 +28,8 @@ enum class DebriefEventKind : std::uint8_t {
     Detonation = 7,     ///< Proximity fuze / warhead detonation
     ComponentKill = 8,  ///< Fire / crew loss / internal component kill
     BreakupImpact = 9,  ///< Structural separation / breakup / impact
+    CpaMiss = 10,       ///< Closest point of approach / near-miss pass
+    UserBookmark = 11,  ///< Analyst-created manual bookmark
 };
 
 struct DebriefEvent {
@@ -115,5 +117,49 @@ std::vector<DebriefEvent> extractDebriefEvents(
     const ipc::TacticalOverlayReplayV1* tactical = nullptr,
     const ipc::CombatVfxReplayV1* combatVfx = nullptr,
     const ipc::AvionicsShowcaseReplayV1* avionics = nullptr);
+
+/// Real-time rolling debrief event & bookmark recorder for Live Simulation sessions.
+/// Captures genuine launches, locks, detonations/fires/breakups, weapon CPA passes,
+/// and analyst-dropped custom bookmarks in a bounded ring without heap churn.
+class LiveDebriefTracker {
+public:
+    static constexpr std::size_t kMaxEvents = 256;
+
+    void reset() noexcept;
+
+    void observeLiveFrame(double simTime,
+                          const std::vector<sim::VehicleState>& states,
+                          const std::vector<unsigned char>& alive,
+                          const std::vector<std::string>& names,
+                          const std::vector<std::string>& types,
+                          const ipc::TacticalOverlayFrameV1* tactical,
+                          const ipc::CombatVfxFrameV1* combatVfx,
+                          const ipc::AvionicsShowcaseFrameV1* avionics);
+
+    void addUserBookmark(double simTime, std::uint32_t slot, const std::string& entityName);
+
+    const std::vector<DebriefEvent>& events() const noexcept { return events_; }
+    std::uint64_t revision() const noexcept { return revision_; }
+
+private:
+    struct WeaponCpa {
+        std::uint32_t targetSlot = 0;
+        double minDistM = 1e9;
+        double minTimeS = 0.0;
+        bool hasPass = false;
+    };
+
+    void pushEvent(double simTime, std::uint32_t slot, DebriefEventKind kind, std::string label, double cooldownS);
+
+    std::vector<DebriefEvent> events_;
+    std::vector<unsigned char> prevAlive_;
+    std::vector<unsigned char> prevCrashed_;
+    std::vector<std::string> prevNames_;
+    std::vector<WeaponCpa> weaponCpa_;
+    std::vector<std::pair<std::uint64_t, double>> cooldowns_;
+    std::uint64_t revision_ = 0;
+    double lastSimTime_ = -1.0;
+    int bookmarkSeq_ = 0;
+};
 
 } // namespace fsim::ui

@@ -71,6 +71,9 @@ bool ViewerPrefs::operator==(const ViewerPrefs& o) const noexcept {
            manualStripSmoke == o.manualStripSmoke &&
            manualFlightRibbons == o.manualFlightRibbons &&
            rightDockLayout == o.rightDockLayout &&
+           nearlyEqual(audioVolume, o.audioVolume, 1e-3) &&
+           audioMuted == o.audioMuted &&
+           audioRwrEnabled == o.audioRwrEnabled &&
            externalEditorPath == o.externalEditorPath &&
            externalEditorArgs == o.externalEditorArgs;
 }
@@ -91,6 +94,7 @@ ViewerPrefs sanitizeViewerPrefs(ViewerPrefs p) noexcept {
     p.tacviewFlags &= kTacviewAllFlags;
     p.ribbonColorMode = std::clamp(p.ribbonColorMode, 0, kRibbonColorModeCount - 1);
     p.ribbonLengthSeconds = std::isfinite(p.ribbonLengthSeconds) ? std::clamp(p.ribbonLengthSeconds, 5.0f, 240.0f) : 60.0f;
+    p.audioVolume = std::isfinite(p.audioVolume) ? std::clamp(p.audioVolume, 0.0f, 1.0f) : 0.70f;
     if (!std::isfinite(p.solarLocalHours)) {
         p.solarLocalHours = 13.5;
     } else if (p.solarLocalHours < 0.0) {
@@ -142,6 +146,9 @@ ViewerPrefs captureViewerPrefs(const ViewerControls& controls, double fallbackSo
     p.manualStripClouds = controls.manualStripClouds.load(std::memory_order_relaxed);
     p.manualStripSmoke = controls.manualStripSmoke.load(std::memory_order_relaxed);
     p.manualFlightRibbons = controls.manualFlightRibbons.load(std::memory_order_relaxed);
+    p.audioVolume = controls.audioVolume.load(std::memory_order_relaxed);
+    p.audioMuted = controls.audioMuted.load(std::memory_order_relaxed);
+    p.audioRwrEnabled = controls.audioRwrEnabled.load(std::memory_order_relaxed);
     const double rawSolar = controls.solarLocalHours.load(std::memory_order_relaxed);
     p.solarLocalHours = (rawSolar <= -1.5) ? fallbackSolarHours : rawSolar;
     return sanitizeViewerPrefs(p);
@@ -171,6 +178,9 @@ void applyViewerPrefs(const ViewerPrefs& prefs, ViewerControls& controls) noexce
     controls.manualStripClouds.store(s.manualStripClouds, std::memory_order_relaxed);
     controls.manualStripSmoke.store(s.manualStripSmoke, std::memory_order_relaxed);
     controls.manualFlightRibbons.store(s.manualFlightRibbons, std::memory_order_relaxed);
+    controls.audioVolume.store(s.audioVolume, std::memory_order_relaxed);
+    controls.audioMuted.store(s.audioMuted, std::memory_order_relaxed);
+    controls.audioRwrEnabled.store(s.audioRwrEnabled, std::memory_order_relaxed);
     controls.solarLocalHours.store(s.solarLocalHours, std::memory_order_relaxed);
 }
 
@@ -271,6 +281,15 @@ bool loadViewerPrefs(const std::filesystem::path& path, ViewerPrefs& out) noexce
         if (doc.has("manualFlightRibbons")) {
             p.manualFlightRibbons = doc.boolean("manualFlightRibbons", p.manualFlightRibbons);
         }
+        if (doc.has("audioVolume")) {
+            p.audioVolume = static_cast<float>(doc.number("audioVolume", p.audioVolume));
+        }
+        if (doc.has("audioMuted")) {
+            p.audioMuted = doc.boolean("audioMuted", p.audioMuted);
+        }
+        if (doc.has("audioRwrEnabled")) {
+            p.audioRwrEnabled = doc.boolean("audioRwrEnabled", p.audioRwrEnabled);
+        }
         if (doc.has("externalEditorPath")) {
             p.externalEditorPath = doc.string("externalEditorPath", p.externalEditorPath);
         }
@@ -366,6 +385,17 @@ bool saveViewerPrefs(const std::filesystem::path& path, const ViewerPrefs& prefs
             payload += (ti + 1u < s.rightDockLayout.tabs.size()) ? "]},\n" : "]}\n";
         }
         payload += "    ]\n  },\n";
+        {
+            char audioBuf[160];
+            std::snprintf(audioBuf, sizeof audioBuf,
+                          "  \"audioVolume\": %.3f,\n"
+                          "  \"audioMuted\": %s,\n"
+                          "  \"audioRwrEnabled\": %s,\n",
+                          static_cast<double>(s.audioVolume),
+                          s.audioMuted ? "true" : "false",
+                          s.audioRwrEnabled ? "true" : "false");
+            payload += audioBuf;
+        }
         payload += "  \"externalEditorPath\": \"" + jsonEscape(s.externalEditorPath) + "\",\n";
         payload += "  \"externalEditorArgs\": \"" + jsonEscape(s.externalEditorArgs) + "\"\n";
         payload += "}\n";

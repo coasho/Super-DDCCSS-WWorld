@@ -68,6 +68,11 @@ void AvionicsMfdGui::reset() {
     missionValid_ = false;
     if (ownFusion_) *ownFusion_ = ipc::FusionRecordV1{};
     if (ownMission_) ownMission_ = std::make_unique<ipc::MissionRecord>();
+    historySlot_ = -1;
+    historyName_.clear();
+    lastSampleSimTimeS_ = -1.0;
+    runningMinCpaM_ = -1.0f;
+    telemetryHistory_.clear();
 }
 
 void AvionicsMfdGui::update(const ipc::WorldMirror* mirror,
@@ -176,6 +181,95 @@ void AvionicsMfdGui::update(const ipc::WorldMirror* mirror,
                 ownPeers_.push_back(std::move(ps));
             }
         }
+    }
+
+    // Record real-telemetry curve sample (5 Hz rolling ring buffer, strictly reset on entity switch or replay backward seek).
+    if (historySlot_ != slot || historyName_ != name ||
+        (lastSampleSimTimeS_ >= 0.0 && simTime + 0.5 < lastSampleSimTimeS_)) {
+        historySlot_ = slot;
+        historyName_ = name;
+        lastSampleSimTimeS_ = -1.0;
+        runningMinCpaM_ = -1.0f;
+        telemetryHistory_.clear();
+    }
+    if (std::isfinite(simTime) && (lastSampleSimTimeS_ < 0.0 || (simTime - lastSampleSimTimeS_) >= 0.18)) {
+        lastSampleSimTimeS_ = simTime;
+        TelemetryCurveSample smp{};
+        smp.simTimeS = simTime;
+        smp.mach = static_cast<float>(std::isfinite(ownState_.mach) ? std::max(0.0, ownState_.mach) : 0.0);
+        smp.altKm = static_cast<float>(std::isfinite(ownState_.altitudeMslM) ? (ownState_.altitudeMslM * 0.001) : 0.0);
+        smp.loadG = static_cast<float>(std::isfinite(ownState_.loadFactor) ? ownState_.loadFactor : 1.0);
+
+        // Best own-radar track slant range, closing speed, and peak SNR (strictly own sensor wire telemetry!)
+        float bestRangeM = -1.0f;
+        float bestCloseMs = 0.0f;
+        float peakSnrDb = 0.0f;
+        for (const auto& tr : ownRadarTracks_) {
+            if ((tr.flags & ipc::kTactTrackFalseTarget) != 0u) continue;
+            if (tr.snrDb > peakSnrDb) peakSnrDb = tr.snrDb;
+            if (tr.rangeM > 1.0f && (bestRangeM < 0.0f || tr.rangeM < bestRangeM)) {
+                bestRangeM = tr.rangeM;
+                bestCloseMs = -tr.rangeRateMs; // positive = closing
+            }
+        }
+        // In Referee Truth view, also allow live closest hostile/weapon CPA distance readout (NEVER leaked in Agent Fog-of-War!).
+        const bool fogOfWar = controls_ && controls_->fogOfWarMode.load(std::memory_order_relaxed) ==
+                                               static_cast<int>(FogOfWarMode::AgentFogOfWar);
+        if (!fogOfWar && allStates && alive && meta) {
+            const auto ownSide = world::TacticalVolumes::inferSide(name);
+            double minHostileM = 1e9;
+            double minHostileCloseMs = 0.0;
+            const double* Ro = ownState_.rotationBodyToEcef;
+            const double ownVel[3] = {
+                Ro[0] * ownState_.velocityBodyMs[0] + Ro[1] * ownState_.velocityBodyMs[1] + Ro[2] * ownState_.velocityBodyMs[2],
+                Ro[3] * ownState_.velocityBodyMs[0] + Ro[4] * ownState_.velocityBodyMs[1] + Ro[5] * ownState_.velocityBodyMs[2],
+                Ro[6] * ownState_.velocityBodyMs[0] + Ro[7] * ownState_.velocityBodyMs[1] + Ro[8] * ownState_.velocityBodyMs[2],
+            };
+            const std::size_t n = std::min(allStates->size(), alive->size());
+            for (std::size_t i = 0; i < n; ++i) {
+                if (static_cast<int>(i) == slot || !(*alive)[i]) continue;
+                const std::string otherName = (i < meta->size()) ? (*meta)[i].name : std::string();
+                const auto oSide = world::TacticalVolumes::inferSide(otherName);
+                if (ownSide != world::TacticalVolumes::Side::Neutral && oSide == ownSide) continue;
+                const auto& os = (*allStates)[i];
+                const double dx = os.positionEcef[0] - ownState_.positionEcef[0];
+                const double dy = os.positionEcef[1] - ownState_.positionEcef[1];
+                const double dz = os.positionEcef[2] - ownState_.positionEcef[2];
+                const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (d > 1.0 && d < minHostileM) {
+                    minHostileM = d;
+                    const double* R2 = os.rotationBodyToEcef;
+                    const double oVel[3] = {
+                        R2[0] * os.velocityBodyMs[0] + R2[1] * os.velocityBodyMs[1] + R2[2] * os.velocityBodyMs[2],
+                        R2[3] * os.velocityBodyMs[0] + R2[4] * os.velocityBodyMs[1] + R2[5] * os.velocityBodyMs[2],
+                        R2[6] * os.velocityBodyMs[0] + R2[7] * os.velocityBodyMs[1] + R2[8] * os.velocityBodyMs[2],
+                    };
+                    minHostileCloseMs = -((oVel[0] - ownVel[0]) * dx + (oVel[1] - ownVel[1]) * dy + (oVel[2] - ownVel[2]) * dz) / d;
+                }
+            }
+            if (minHostileM < 250000.0) {
+                if (bestRangeM < 0.0f) {
+                    bestRangeM = static_cast<float>(minHostileM);
+                    bestCloseMs = static_cast<float>(minHostileCloseMs);
+                }
+                if (runningMinCpaM_ < 0.0f || static_cast<float>(minHostileM) < runningMinCpaM_) {
+                    runningMinCpaM_ = static_cast<float>(minHostileM);
+                }
+                smp.cpaMinM = runningMinCpaM_;
+            }
+        }
+        smp.targetRangeKm = (bestRangeM >= 0.0f) ? (bestRangeM * 0.001f) : -1.0f;
+        smp.closingMs = bestCloseMs;
+        smp.radarSnrDb = peakSnrDb;
+        if (ownSmsCg_ && ownSmsCg_->fuelCapacityKg > 1.0f) {
+            smp.fuelPct = std::clamp(100.0f * ownSmsCg_->fuelKg / ownSmsCg_->fuelCapacityKg, 0.0f, 100.0f);
+        } else if (ownState_.fuelKg > 0.0) {
+            smp.fuelPct = static_cast<float>(std::clamp(ownState_.fuelKg * 0.01, 0.0, 100.0));
+        }
+        if (telemetryHistory_.size() >= kMaxCurveSamples) {
+            telemetryHistory_.pop_front();
+        }
+        telemetryHistory_.push_back(smp);
     }
 }
 
@@ -1242,6 +1336,172 @@ void AvionicsMfdGui::drawInlineDatalinkC2Body(float fontScale) const {
                       ownSmsCg_->c2Banner[0] ? ownSmsCg_->c2Banner : "ROLE_QB 武器释放许可");
         dl->AddText(ImVec2(b0.x + pad, b1.y - txtH - 2.0f * k), colour(254, 224, 96, 255), c2Buf);
     }
+}
+
+void AvionicsMfdGui::drawInlineTelemetryCurvesBody(float fontScale) const {
+    const float k = uiScale() * std::clamp(fontScale, 0.72f, 1.35f);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float w = std::max(160.0f * k, avail.x);
+    const float h = std::max(170.0f * k, avail.y);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 p1(p0.x + w, p0.y + h);
+    ImGui::Dummy(ImVec2(w, h));
+
+    if (!activeSession_ || telemetryHistory_.size() < 2u) {
+        dl->AddRectFilled(p0, p1, colour(10, 14, 22, 255), 5.0f * k);
+        dl->AddText(ImVec2(p0.x + 10.0f * k, p0.y + 10.0f * k), colour(148, 168, 192, 230),
+                    activeSession_ ? "正在采集真实仿真遥测样本..." : "请选择载具查看实时/回放多通道曲线");
+        return;
+    }
+
+    const float pad = 5.0f * k;
+    const float gap = 5.0f * k;
+    const float txtH = ImGui::GetTextLineHeight();
+    const float plotH = std::max(44.0f * k, (h - gap * 2.0f) / 3.0f);
+    const std::size_t n = telemetryHistory_.size();
+    const double t0 = telemetryHistory_.front().simTimeS;
+    const double t1 = std::max(t0 + 1.0, telemetryHistory_.back().simTimeS);
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+
+    // Shared hover crosshair index across all 3 synchronized plots
+    int hoverIdx = -1;
+    if (mouse.x >= p0.x + pad && mouse.x <= p1.x - pad && mouse.y >= p0.y && mouse.y <= p1.y) {
+        const float u = std::clamp((mouse.x - (p0.x + pad)) / std::max(10.0f, w - pad * 2.0f), 0.0f, 1.0f);
+        hoverIdx = std::clamp(static_cast<int>(std::lround(u * static_cast<float>(n - 1u))), 0, static_cast<int>(n - 1u));
+    }
+    const TelemetryCurveSample& disp = (hoverIdx >= 0) ? telemetryHistory_[static_cast<std::size_t>(hoverIdx)]
+                                                       : telemetryHistory_.back();
+
+    struct SeriesSpec {
+        const char* label;
+        ImU32 color;
+        float minV;
+        float maxV;
+        float (*extract)(const TelemetryCurveSample&);
+    };
+
+    auto drawMultiPlot = [&](float yTop, const char* title, const char* readout,
+                             const SeriesSpec* series, int count) {
+        const ImVec2 b0(p0.x, yTop);
+        const ImVec2 b1(p1.x, yTop + plotH);
+        dl->AddRectFilled(b0, b1, colour(9, 13, 21, 255), 4.0f * k);
+        dl->AddRect(b0, b1, palette::p2Divider(), 4.0f * k, 1.0f, ImDrawFlags_None);
+
+        const float headerH = txtH + 3.0f * k;
+        dl->AddText(ImVec2(b0.x + pad, b0.y + 2.0f * k), colour(198, 218, 240, 245), title);
+        const ImVec2 rsz = ImGui::CalcTextSize(readout);
+        if (b1.x - pad - rsz.x > b0.x + pad + 60.0f * k) {
+            dl->AddText(ImVec2(b1.x - pad - rsz.x, b0.y + 2.0f * k), colour(146, 206, 246, 245), readout);
+        }
+
+        const float xL = b0.x + pad;
+        const float xR = b1.x - pad;
+        const float yT = b0.y + headerH;
+        const float yB = b1.y - 3.0f * k;
+        const float pw = std::max(10.0f, xR - xL);
+        const float ph = std::max(10.0f, yB - yT);
+
+        // Subtle horizontal reference gridlines
+        for (int g = 1; g <= 3; ++g) {
+            const float gy = yT + ph * (static_cast<float>(g) / 4.0f);
+            dl->AddLine(ImVec2(xL, gy), ImVec2(xR, gy), colour(34, 48, 66, 110), 1.0f);
+        }
+
+        dl->PushClipRect(ImVec2(xL, yT), ImVec2(xR, yB), true);
+        for (int sIdx = 0; sIdx < count; ++sIdx) {
+            const SeriesSpec& sp = series[sIdx];
+            float lo = sp.minV;
+            float hi = sp.maxV;
+            for (const auto& smp : telemetryHistory_) {
+                const float v = sp.extract(smp);
+                if (std::isfinite(v) && v > -900.0f) {
+                    if (v < lo) lo = v;
+                    if (v > hi) hi = v;
+                }
+            }
+            const float span = std::max(1e-3f, hi - lo);
+            bool havePrev = false;
+            ImVec2 prevPt{};
+            for (std::size_t i = 0; i < n; ++i) {
+                const float v = sp.extract(telemetryHistory_[i]);
+                if (!std::isfinite(v) || v <= -900.0f) {
+                    havePrev = false;
+                    continue;
+                }
+                const float ux = static_cast<float>((telemetryHistory_[i].simTimeS - t0) / (t1 - t0));
+                const float uy = std::clamp((v - lo) / span, 0.0f, 1.0f);
+                const ImVec2 pt(xL + ux * pw, yB - uy * ph);
+                if (havePrev) {
+                    dl->AddLine(prevPt, pt, sp.color, 1.65f * k);
+                }
+                prevPt = pt;
+                havePrev = true;
+            }
+        }
+        if (hoverIdx >= 0) {
+            const float hx = xL + static_cast<float>((disp.simTimeS - t0) / (t1 - t0)) * pw;
+            dl->AddLine(ImVec2(hx, yT), ImVec2(hx, yB), colour(248, 224, 128, 170), 1.0f);
+        }
+        dl->PopClipRect();
+
+        // Compact bottom-left color legend chips
+        float legX = xL + 2.0f * k;
+        const float legY = yT + 1.0f * k;
+        for (int sIdx = 0; sIdx < count; ++sIdx) {
+            dl->AddRectFilled(ImVec2(legX, legY + txtH * 0.35f), ImVec2(legX + 7.0f * k, legY + txtH * 0.65f),
+                              series[sIdx].color, 1.0f);
+            legX += 9.0f * k;
+            dl->AddText(ImVec2(legX, legY), series[sIdx].color, series[sIdx].label);
+            legX += ImGui::CalcTextSize(series[sIdx].label).x + 7.0f * k;
+        }
+    };
+
+    // Plot 1: Flight Envelope (Mach, Altitude km, Normal Load G)
+    const SeriesSpec kFlightSeries[] = {
+        {"M", colour(56, 214, 248, 255), 0.0f, 2.2f, [](const TelemetryCurveSample& s) { return s.mach; }},
+        {"高km", colour(74, 232, 152, 255), 0.0f, 15.0f, [](const TelemetryCurveSample& s) { return s.altKm; }},
+        {"G", colour(252, 198, 64, 255), -1.0f, 9.0f, [](const TelemetryCurveSample& s) { return s.loadG; }},
+    };
+    char r1[96];
+    std::snprintf(r1, sizeof r1, "M%.2f · %.1fkm · %.1fG",
+                  static_cast<double>(disp.mach), static_cast<double>(disp.altKm), static_cast<double>(disp.loadG));
+    drawMultiPlot(p0.y, "飞行包线", r1, kFlightSeries, 3);
+
+    // Plot 2: Engagement Geometry (Slant Range km, Closing m/s, CPA m)
+    const SeriesSpec kEngageSeries[] = {
+        {"距km", colour(255, 158, 66, 255), 0.0f, 80.0f,
+         [](const TelemetryCurveSample& s) { return s.targetRangeKm >= 0.0f ? s.targetRangeKm : -1000.0f; }},
+        {"接近", colour(228, 114, 248, 255), -300.0f, 800.0f,
+         [](const TelemetryCurveSample& s) { return s.targetRangeKm >= 0.0f ? s.closingMs : -1000.0f; }},
+    };
+    char r2[96];
+    if (disp.targetRangeKm >= 0.0f && disp.cpaMinM >= 0.0f) {
+        std::snprintf(r2, sizeof r2, "%.1fkm · %+.0fm/s · CPA %.0fm",
+                      static_cast<double>(disp.targetRangeKm), static_cast<double>(disp.closingMs),
+                      static_cast<double>(disp.cpaMinM));
+    } else if (disp.targetRangeKm >= 0.0f) {
+        std::snprintf(r2, sizeof r2, "%.1fkm · %+.0fm/s",
+                      static_cast<double>(disp.targetRangeKm), static_cast<double>(disp.closingMs));
+    } else {
+        std::snprintf(r2, sizeof r2, "无锁控/近距目标");
+    }
+    drawMultiPlot(p0.y + plotH + gap, "交战几何", r2, kEngageSeries, 2);
+
+    // Plot 3: Radar Peak SNR (dB) & Remaining Fuel (%)
+    const SeriesSpec kSigSeries[] = {
+        {"SNR", colour(84, 224, 252, 255), 0.0f, 45.0f, [](const TelemetryCurveSample& s) { return s.radarSnrDb; }},
+        {"燃油%", colour(246, 212, 78, 255), 0.0f, 100.0f,
+         [](const TelemetryCurveSample& s) { return s.fuelPct >= 0.0f ? s.fuelPct : -1000.0f; }},
+    };
+    char r3[96];
+    if (disp.fuelPct >= 0.0f) {
+        std::snprintf(r3, sizeof r3, "T+%.1fs · SNR %.1fdB · 油%.0f%%",
+                      disp.simTimeS, static_cast<double>(disp.radarSnrDb), static_cast<double>(disp.fuelPct));
+    } else {
+        std::snprintf(r3, sizeof r3, "T+%.1fs · SNR %.1fdB", disp.simTimeS, static_cast<double>(disp.radarSnrDb));
+    }
+    drawMultiPlot(p0.y + (plotH + gap) * 2.0f, "信号能源", r3, kSigSeries, 2);
 }
 
 } // namespace fsim::ui

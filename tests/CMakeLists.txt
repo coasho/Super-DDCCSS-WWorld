@@ -1440,6 +1440,13 @@ if(TARGET fsim_ui)
     fsim_relax_third_party_warnings(fsim_vis_m15_ui_test)
     add_test(NAME vis_m15_ui COMMAND fsim_vis_m15_ui_test)
     set_tests_properties(vis_m15_ui PROPERTIES LABELS "render;vis-m15;ui;fog-of-war" TIMEOUT 60 RUN_SERIAL TRUE)
+
+    add_executable(fsim_phase3_audio_debrief_test visualization/test_phase3_audio_and_debrief.cpp)
+    target_link_libraries(fsim_phase3_audio_debrief_test PRIVATE fsim::ui fsim::world fsim::render fsim::ipc fsim::core Catch2::Catch2WithMain)
+    fsim_set_warnings(fsim_phase3_audio_debrief_test)
+    fsim_relax_third_party_warnings(fsim_phase3_audio_debrief_test)
+    add_test(NAME phase3_audio_debrief COMMAND fsim_phase3_audio_debrief_test)
+    set_tests_properties(phase3_audio_debrief PROPERTIES LABELS "render;ui;audio;debrief" TIMEOUT 60)
 endif()
 
 # Req #2 / #3: Physically grounded takeoff/landing wheel friction plumes, graded scrape & mid-air collision.

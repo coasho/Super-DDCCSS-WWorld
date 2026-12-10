@@ -24,8 +24,9 @@ enum class RightWidgetId : int {
     DatalinkC2 = 8,     ///< Link 16/DMS, C2 consent queue, Mode 5 IFF, GNSS/PNT & fused track table
     CarrierDeck = 9,    ///< Carrier 6-DOF hydrodynamics, sea state, true WOD, catapults & arresting wires
     AerialRefuel = 10,  ///< Live boom / probe-and-drogue refueling rigs, latch state & transfer rate
-    EnvTerrain = 11,    ///< Atmosphere (OAT/pressure/wind/clouds/sun) + DEM terrain clearance / TAWS
-    Count = 12,
+    EnvTerrain = 11,      ///< Atmosphere (OAT/pressure/wind/clouds/sun) + DEM terrain clearance / TAWS
+    TelemetryCurves = 12, ///< Real-time & replay multi-series curves (Mach/Alt/G, target range/CPA, SNR/fuel)
+    Count = 13,
 };
 
 inline constexpr int kRightWidgetCount = static_cast<int>(RightWidgetId::Count);
@@ -68,6 +69,8 @@ inline const std::array<RightWidgetMeta, static_cast<std::size_t>(kRightWidgetCo
          "硬管/软管加油编队对接状态、管长/偏角、实时输油率、累计输油量与相对间距", 220.0f, 155.0f},
         {RightWidgetId::EnvTerrain, "env_terrain", "大气环境与地形余度", "舰载与环境",
          "海平面/本地大气温压密、风速风向、云况太阳角与 DEM 地形高度/AGL 近地余度", 210.0f, 155.0f},
+        {RightWidgetId::TelemetryCurves, "telemetry_curves", "遥测曲线分析", "态势与感知",
+         "实时与回放多通道物理曲线：马赫数/高度/过载、目标斜距/接近率/脱靶量与雷达信噪比/燃油", 300.0f, 200.0f},
     }};
     return kCatalog;
 }
@@ -152,6 +155,11 @@ inline RightDockLayout defaultRightDockLayout() {
              {RightWidgetId::CarrierDeck, rightWidgetMeta(RightWidgetId::CarrierDeck).defaultHeightPx},
              {RightWidgetId::AerialRefuel, rightWidgetMeta(RightWidgetId::AerialRefuel).defaultHeightPx},
              {RightWidgetId::EnvTerrain, rightWidgetMeta(RightWidgetId::EnvTerrain).defaultHeightPx},
+         }},
+        {"曲线",
+         {
+             {RightWidgetId::TelemetryCurves, rightWidgetMeta(RightWidgetId::TelemetryCurves).defaultHeightPx},
+             {RightWidgetId::Pfd, rightWidgetMeta(RightWidgetId::Pfd).defaultHeightPx},
          }},
     };
     return layout;
