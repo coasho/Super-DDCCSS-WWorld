@@ -13,6 +13,7 @@
 // effects on the worker that owns each vehicle, the environment applied per
 // step, the message fabric, and the shared-memory publisher for viewers.
 
+#include "simulation/flight/PilotPhysiology.h"
 #include "simulation/communications/network/Comm.h"
 #include "simulation/flight_control/Adapter.h"
 #include "simulation/flight_control/CapabilityHost.h"
@@ -524,6 +525,8 @@ public:
     ms::CommandResult submit(std::uint32_t id, const ms::EaDeceptionCommandV1& command, const ms::CommandOptions& options = {});
     /// A payload's own reported numeric figures (e.g. jammer active/power/frequency/bandwidth/ERP).
     std::vector<ms::PayloadValue> payloadReport(std::uint32_t id, std::uint16_t payload) const;
+    /// Current physiological pilot G-LOC / greyout / blackout telemetry for `id`.
+    sim::PilotPhysiologyState pilotPhysiology(std::uint32_t id) const noexcept;
     /// A radar payload's picture (empty for an unknown vehicle or a payload that is not a radar).
     ms::RadarStatus radarStatus(std::uint32_t id, std::uint16_t payload) const noexcept;
     /// A radar payload's detections with serial >= `since` that it still keeps (its last 2048), oldest first.
@@ -911,6 +914,8 @@ private:
         double fireEmberAccumS = 0.0;      ///< throttle accumulator for in-flight burning sparks/embers
         bool crewLost = false;             ///< its controls held where they were
         bool crewEjected = false;          ///< VIS-M11: pilot ejection already triggered once for this life
+        sim::PilotPhysiology pilot;        ///< physiological G-tolerance, AGSM stamina & G-LOC state
+        std::uint8_t pilotEventMask = 0;   ///< bit0=entered G-LOC, bit1=recovered (flushed on main thread)
         ms::damage::VehicleDestructionState destruction;
         Rng destructionRng;
         VehicleGroundContactState groundContact;
@@ -1374,6 +1379,7 @@ private:
     }
     void gatherActiveEaEmissions(Span<const sim::VehicleState> states, std::vector<ms::Emission>& out) const;
     void gatherActiveDircmBeams(std::vector<ms::DircmBeam>& out) const;
+    void gatherActiveLaserSpots(std::vector<ms::LaserSpot>& out) const;
     void applyPntCouplingToSensed(Entry& e, double nowS) const noexcept;
     void evaluateWeaponGnssJamming();
     std::vector<std::size_t> sensing_;   ///< the slots whose sensors look this step

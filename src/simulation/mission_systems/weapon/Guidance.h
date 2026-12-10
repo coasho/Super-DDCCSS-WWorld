@@ -41,10 +41,11 @@ struct Spec {
     double fuzeDelayS = 0;
     std::optional<V3> fuzeStationStructuralM{}; ///< x aft from nose, y right, z up.
     SeekerConfigV1 seekerModel{}; ///< Version zero leaves legacy seeker execution unchanged.
-    /// Additive SEAD / anti-radiation parameters (0 leaves AAM behavior unchanged).
+    /// Additive SEAD / anti-radiation & laser-guided weapon parameters (0 leaves AAM behavior unchanged).
     double armBandMinHz = 2.0e9;
     double armBandMaxHz = 18.0e9;
     double armSensitivityDbm = -65.0;
+    std::uint16_t laserPrfCode = 1688;
 };
 /// Parse independent optional execution/fuze blocks from the existing numeric
 /// card parameters. An explicit invalid block leaves `spec` unchanged.

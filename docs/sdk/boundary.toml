@@ -1518,7 +1518,9 @@ principal = "value"
 note = "Executable Python Live Scenario catalog, AST metadata parser, code validator, and strict child-run store (scenarios/<id>/scenario.py); no live world"
 names = [
     "fsim.live_scenario.find_live_scenarios_dir",
+    "fsim.live_scenario.make_blank_scenario_code",
     "fsim.live_scenario.parse_scenario_meta",
+    "fsim.live_scenario.resolve_entry_script",
     "fsim.live_scenario.validate_scenario_code",
 ]
 globs = [
@@ -1533,6 +1535,52 @@ globs = [
 principal = "range"
 note = "Executable Python Live Scenario runtime (fsim.live_scenario.LiveSimulation): builds and seals a Range World, publishes live 60 Hz IPC snapshots, and drives aircraft through Agent handles"
 globs = ["fsim.live_scenario.LiveSimulation.*"]
+
+[[rule]]
+principal = "agent"
+note = "Ownship aerial refueling probe actuator/status and cockpit director visual cues (boom PDLs / drogue visual cue): strictly own-platform pilot perception and hardware actuation"
+names = [
+    "fsim_vehicle_set_refuel_probe",
+    "fsim_vehicle_refuel_probe_status",
+    "fsim_vehicle_refuel_visual_cue_v1",
+    "fsim::Agent::setRefuelProbe",
+    "fsim::Agent::refuelProbePosition",
+    "fsim::Agent::refuelProbeDamaged",
+    "fsim::Agent::refuelVisualCue",
+    "fsim::Vehicle::setRefuelProbe",
+    "fsim::Vehicle::refuelProbePosition",
+    "fsim::Vehicle::refuelProbeDamaged",
+    "fsim::Vehicle::refuelVisualCue",
+    "fsim.agent.Agent.set_refuel_probe",
+    "fsim.agent.Agent.refuel_probe_position",
+    "fsim.agent.Agent.refuel_probe_damaged",
+    "fsim.agent.Agent.refuel_visual_cue",
+    "fsim.world.Vehicle.set_refuel_probe",
+    "fsim.world.Vehicle.refuel_probe_position",
+    "fsim.world.Vehicle.refuel_probe_damaged",
+    "fsim.world.Vehicle.refuel_visual_cue",
+]
+
+[[rule]]
+principal = "value"
+note = "Arena multi-seed evaluation and VecEnv benchmark report data structures and Markdown/JSON formatters; no live world"
+names = [
+    "fsim.arena_benchmark.ArenaEvaluationReport.to_dict",
+    "fsim.arena_benchmark.EpisodeMetrics.to_dict",
+    "fsim.arena_benchmark.VecEnvBenchmarkReport.to_dict",
+    "fsim.arena_benchmark.format_arena_markdown",
+    "fsim.arena_benchmark.format_vecenv_markdown",
+    "fsim.arena_benchmark.write_report_files",
+]
+
+[[rule]]
+principal = "range"
+note = "Arena multi-seed headless live scenario evaluator and vectorized VecEnv throughput benchmark entrypoints"
+names = [
+    "fsim.arena_benchmark.evaluate_live_scenario",
+    "fsim.arena_benchmark.benchmark_vecenv",
+    "fsim.arena_benchmark.main",
+]
 
 [[rule]]
 principal = "referee"

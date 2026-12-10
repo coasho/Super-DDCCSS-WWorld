@@ -167,6 +167,15 @@ void World::gatherActiveDircmBeams(std::vector<ms::DircmBeam>& out) const {
     }
 }
 
+void World::gatherActiveLaserSpots(std::vector<ms::LaserSpot>& out) const {
+    out.clear();
+    for (std::size_t s = 0; s < entries_.size(); ++s) {
+        const Entry* e = entries_[s].get();
+        if (!e || !e->info.alive) continue;
+        e->ms.laserSpots(out);
+    }
+}
+
 void World::applyPntCouplingToSensed(Entry& e, double nowS) const noexcept {
     if (!e.pntCoupling.active) return;
     if (e.pntCoupling.gnssDenied) e.sensed.gnssValid = false;

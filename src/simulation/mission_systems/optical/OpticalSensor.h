@@ -28,6 +28,12 @@ double atmosphericTransmittance(double rangeM, double hSensorM, double hTargetM,
                                 double lowUm, double highUm,
                                 const sim::EnvironmentState& env) noexcept;
 
+/// Pure cloud-layer + precipitation optical/IR Beer-Lambert transmittance factor in [0, 1]
+/// along slant path `rangeM` between altitudes `hSensorM` and `hTargetM`.
+/// Returns exact 1.0 when `env.cloudCover <= 0` and `env.precipitation <= 0`.
+double weatherOpticalTransmittance(double rangeM, double hSensorM, double hTargetM,
+                                   const sim::EnvironmentState& env) noexcept;
+
 /// Physical contrast radiant intensity (W/sr) of an entity in passband [lowUm, highUm]
 /// toward `sensorPosEcef`, combining aerodynamic kinetic-heating skin contrast, aspect-
 /// dependent turbine nozzle/plume emission, and burning solid-rocket plumes.

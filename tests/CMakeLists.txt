@@ -1461,7 +1461,7 @@ add_custom_command(TARGET fsim_contact_collision_test POST_BUILD
 add_test(NAME contact_collision COMMAND fsim_contact_collision_test)
 set_tests_properties(contact_collision PROPERTIES LABELS "contact_collision;damage;debris" TIMEOUT 120 RUN_SERIAL TRUE)
 
-# Phase 2: Native Surface Combatant (DDG-51/Type-055) & SAM Battery (S-400/Patriot), SEAD ARM, Sea-Skimming AShM & PGM.
+# Phase 2: Native Ground SAM Battery (S-400/Patriot), SEAD ARM & PGM.
 add_executable(fsim_surface_combat_test simulation/test_surface_sam_sead_ashm.cpp)
 target_link_libraries(fsim_surface_combat_test PRIVATE fsim::session fsim::ms fsim::ipc Catch2::Catch2WithMain)
 target_compile_definitions(fsim_surface_combat_test PRIVATE
@@ -1472,4 +1472,18 @@ fsim_set_warnings(fsim_surface_combat_test)
 add_custom_command(TARGET fsim_surface_combat_test POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:libJSBSim> $<TARGET_FILE_DIR:fsim_surface_combat_test>)
 add_test(NAME surface_combat COMMAND fsim_surface_combat_test)
-set_tests_properties(surface_combat PROPERTIES LABELS "surface;sam;sead;ashm;pgm" TIMEOUT 120 RUN_SERIAL TRUE)
+set_tests_properties(surface_combat PROPERTIES LABELS "surface;sam;sead;pgm" TIMEOUT 120 RUN_SERIAL TRUE)
+
+# Priority #1 Physics Realism Closures: TGP Laser Designator -> LGB (Buddy Lasing/PRF/Clouds),
+# IR Missile Cloud Extinction, Pilot G-LOC Physiology, Wind Shear & MIL-F-8785C Dryden Turbulence.
+add_executable(fsim_physics_realism_test simulation/test_physics_realism_closures.cpp)
+target_link_libraries(fsim_physics_realism_test PRIVATE fsim::session fsim::ms fsim::effects fsim::ipc Catch2::Catch2WithMain)
+target_compile_definitions(fsim_physics_realism_test PRIVATE
+    FSIM_TEST_JSBSIM_ROOT="${FSIM_JSBSIM_DATA_DIR}"
+    FSIM_TEST_AIRCRAFT_DIR="${CMAKE_SOURCE_DIR}/aircraft")
+add_dependencies(fsim_physics_realism_test fsim_payload_cards)
+fsim_set_warnings(fsim_physics_realism_test)
+add_custom_command(TARGET fsim_physics_realism_test POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:libJSBSim> $<TARGET_FILE_DIR:fsim_physics_realism_test>)
+add_test(NAME physics_realism_closures COMMAND fsim_physics_realism_test)
+set_tests_properties(physics_realism_closures PROPERTIES LABELS "physics;lgb;ir;gloc;dryden" TIMEOUT 120 RUN_SERIAL TRUE)

@@ -15,6 +15,8 @@ add_library(fsim_sim STATIC
     PassiveRolleronV1.cpp
     NativeStepObservationV1.h
     NativeThermalSourceV1.h
+    PilotPhysiology.h
+    PilotPhysiology.cpp
     SimRunner.h
     SimRunner.cpp
     SnapshotBuffer.h

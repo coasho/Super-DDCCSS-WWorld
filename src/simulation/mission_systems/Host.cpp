@@ -1038,6 +1038,18 @@ void Host::dircmBeams(std::vector<DircmBeam>& out) const {
     }
 }
 
+void Host::laserSpots(std::vector<LaserSpot>& out) const {
+    for (std::size_t i = 0; i < models_.size(); ++i) {
+        if (!models_[i] || state_[i].state != PayloadState::Operate) continue;
+        LaserSpot spot;
+        if (models_[i]->laserSpot(spot)) {
+            spot.entity = vehicle_;
+            spot.payload = static_cast<std::uint16_t>(i);
+            out.push_back(spot);
+        }
+    }
+}
+
 bool Host::commLinkForFrequency(double frequencyHz, CommLinkParams& out) const noexcept {
     if (!std::isfinite(frequencyHz) || !(frequencyHz > 0.0)) return false;
     bool found = false;

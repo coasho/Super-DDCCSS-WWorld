@@ -99,6 +99,9 @@ public:
         laserNepW_ = card.value("laser_nep_w", def.laserNepW);
         laserMaxRangeM_ = card.value("laser_max_range_m", def.laserMaxRangeM);
         laserRangeSigmaM_ = card.value("laser_range_sigma_m", def.laserRangeSigmaM);
+        defaultLaserPrfCode_ = static_cast<std::uint16_t>(
+            std::clamp(std::llround(card.value("laser_prf_code", 1688.0)), 1111ll, 1788ll));
+        laserPrfCode_ = defaultLaserPrfCode_;
     }
 
     Reason begin(const PayloadTask& task, double now) override {
@@ -141,6 +144,7 @@ public:
             cueActive_ = false;
             laserActive_ = false;
             laserRanged_ = false;
+            hasLaserSpot_ = false;
             lastLaserRangeM_ = std::numeric_limits<double>::quiet_NaN();
             return Reason::None;
         }
@@ -154,6 +158,12 @@ public:
         durationS_ = std::isfinite(task.durationS) ? task.durationS : std::numeric_limits<double>::quiet_NaN();
         followContact_ = task.contact;
         trackedLocalId_ = 0;
+        // Optional STANAG 3733 laser PRF code selection (1111..1788) passed via frequencyHz.
+        if (std::isfinite(task.frequencyHz) && task.frequencyHz >= 1111.0 && task.frequencyHz <= 1788.0) {
+            laserPrfCode_ = static_cast<std::uint16_t>(std::llround(task.frequencyHz));
+        } else {
+            laserPrfCode_ = defaultLaserPrfCode_;
+        }
         // Check whether `task.contact` already corresponds to one of our own held contacts.
         const std::uint64_t lowId = task.contact & 0x0000FFFFFFFFFFFFull;
         for (const Held& h : held_) {
@@ -168,6 +178,7 @@ public:
         lastTrackSeenS_ = now;
         laserActive_ = laserCapable_;
         laserRanged_ = false;
+        hasLaserSpot_ = false;
         lastLaserRangeM_ = std::numeric_limits<double>::quiet_NaN();
         return Reason::None;
     }
@@ -180,6 +191,7 @@ public:
         cueActive_ = false;
         laserActive_ = false;
         laserRanged_ = false;
+        hasLaserSpot_ = false;
         lastLaserRangeM_ = std::numeric_limits<double>::quiet_NaN();
     }
 
@@ -251,6 +263,7 @@ public:
         const std::uint32_t ownId = scene.ownEntity();
 
         laserRanged_ = false;
+        hasLaserSpot_ = false;
         laserActive_ = (mode_ == Mode::Track && laserCapable_);
         bool trackedSeenThisStep = false;
 
@@ -390,8 +403,29 @@ public:
                 cueActive_ = true;
             }
 
-            // Active Optical Laser Rangefinder (LRF): ONLY during Track mode on LRF-capable payloads!
+            // Active Optical Laser Rangefinder (LRF) & Target Designator (LTD):
+            // ONLY during Track mode on laser-capable payloads when the tracked target is inside
+            // actual gimbal FOR and unmasked by terrain or airframe!
             if (isTracked && laserCapable_) {
+                const double tau1 = atmosphericTransmittance(
+                    rangeM, own.altitudeMslM, st.altitudeMslM,
+                    laserWavelengthUm_, laserWavelengthUm_ + 0.02, env);
+                if (!isFlare && rangeM <= laserMaxRangeM_ && tau1 > 1e-4) {
+                    activeSpot_ = LaserSpot{};
+                    activeSpot_.target = id;
+                    for (int k = 0; k < 3; ++k) {
+                        activeSpot_.originEcef[k] = own.positionEcef[k];
+                        activeSpot_.spotEcef[k] = st.positionEcef[k];
+                        activeSpot_.spotVelEcef[k] = tVelEcef[k];
+                    }
+                    activeSpot_.spotAltMslM = st.altitudeMslM;
+                    activeSpot_.wavelengthUm = laserWavelengthUm_;
+                    activeSpot_.peakPowerW = laserPeakPowerW_;
+                    activeSpot_.attenuatedPowerW = laserPeakPowerW_ * tau1;
+                    activeSpot_.prfCode = laserPrfCode_;
+                    activeSpot_.rangeM = rangeM;
+                    hasLaserSpot_ = (activeSpot_.attenuatedPowerW > 1e-3);
+                }
                 const double lrfSnr = laserReturnSnr(
                     rangeM, own.altitudeMslM, st.altitudeMslM,
                     laserPeakPowerW_, laserApertureM_, laserWavelengthUm_,
@@ -465,6 +499,7 @@ public:
             cueActive_ = false;
             laserActive_ = false;
             laserRanged_ = false;
+            hasLaserSpot_ = false;
             lastLaserRangeM_ = std::numeric_limits<double>::quiet_NaN();
             finished_ = Reason::ContactLost;
         }
@@ -473,6 +508,12 @@ public:
     void idle(double now) override {
         stop(now);
         held_.clear();
+    }
+
+    bool laserSpot(LaserSpot& out) const override {
+        if (!hasLaserSpot_) return false;
+        out = activeSpot_;
+        return true;
     }
 
     void contacts(std::vector<Contact>& out) const override {
@@ -488,6 +529,8 @@ public:
         out.push_back({"tracking", (mode_ == Mode::Track) ? 1.0 : 0.0, ""});
         out.push_back({"laser_capable", laserCapable_ ? 1.0 : 0.0, ""});
         out.push_back({"laser_active", laserActive_ ? 1.0 : 0.0, ""});
+        out.push_back({"laser_designating", hasLaserSpot_ ? 1.0 : 0.0, ""});
+        out.push_back({"laser_prf_code", static_cast<double>(laserPrfCode_), ""});
         out.push_back({"laser_ranged", laserRanged_ ? 1.0 : 0.0, ""});
         out.push_back({"laser_range", laserRanged_ ? lastLaserRangeM_ : std::numeric_limits<double>::quiet_NaN(), "m"});
         out.push_back({"wavelength_min", bandMinUm_, "um"});
@@ -579,6 +622,10 @@ private:
     double lastTrackSeenS_ = 0.0;
     bool laserActive_ = false;
     bool laserRanged_ = false;
+    bool hasLaserSpot_ = false;
+    std::uint16_t defaultLaserPrfCode_ = 1688;
+    std::uint16_t laserPrfCode_ = 1688;
+    LaserSpot activeSpot_{};
     double lastLaserRangeM_ = std::numeric_limits<double>::quiet_NaN();
 
     std::vector<Held> held_;
@@ -621,6 +668,28 @@ double kineticSkinTemperatureK(double ambientK, double mach, double recoveryFact
     const double m = std::max(0.0, std::isfinite(mach) ? mach : 0.0);
     const double r = std::clamp(std::isfinite(recoveryFactor) ? recoveryFactor : 0.85, 0.0, 1.0);
     return ambientK * (1.0 + r * 0.2 * m * m);
+}
+
+double weatherOpticalTransmittance(double rangeM, double hSensorM, double hTargetM,
+                                   const sim::EnvironmentState& env) noexcept {
+    if (!std::isfinite(rangeM) || !(rangeM > 0.0)) return 1.0;
+    const double cover = std::clamp(std::isfinite(env.cloudCover) ? env.cloudCover : 0.0, 0.0, 1.0);
+    const double precip = std::clamp(std::isfinite(env.precipitation) ? env.precipitation : 0.0, 0.0, 1.0);
+    if (cover <= 0.0 && precip <= 0.0) return 1.0;
+
+    const double rKm = rangeM * 1e-3;
+    const double cloudBase = std::isfinite(env.cloudBaseM) ? env.cloudBaseM : 2000.0;
+    double alphaKm = 0.0;
+    if (cover > 0.0) {
+        const double frac = cloudSlabFraction(hSensorM, hTargetM, cloudBase, cloudBase + 1500.0);
+        alphaKm += cover * frac * 12.0;
+    }
+    if (precip > 0.0) {
+        const double wetFrac = cloudSlabFraction(hSensorM, hTargetM, -500.0, cloudBase + 1500.0);
+        alphaKm += precip * wetFrac * 2.5;
+    }
+    if (alphaKm <= 0.0) return 1.0;
+    return std::exp(-std::min(alphaKm * rKm, 80.0));
 }
 
 double atmosphericTransmittance(double rangeM, double hSensorM, double hTargetM,

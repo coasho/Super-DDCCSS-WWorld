@@ -67,6 +67,22 @@ struct DircmBeam {
     std::uint32_t target = 0;                ///< tracked incoming threat entity (0: sector/unattributed)
 };
 
+/// An active laser target designation spot projected by an operating targeting pod / EOTS (e.g. AN/AAQ-28, AN/AAQ-40, EOTS-86).
+struct LaserSpot {
+    std::uint32_t entity = 0;           ///< designating aircraft entity ID
+    std::uint16_t payload = 0;          ///< designating payload index
+    std::uint32_t target = 0;           ///< tracked target entity ID (0 if ground coordinate)
+    double originEcef[3] = {0.0, 0.0, 0.0};
+    double spotEcef[3] = {0.0, 0.0, 0.0};
+    double spotVelEcef[3] = {0.0, 0.0, 0.0};
+    double spotAltMslM = 0.0;
+    double wavelengthUm = 1.064;        ///< Nd:YAG 1.064 um laser designator wavelength
+    double peakPowerW = 4.0e5;          ///< pulsed laser output power (W)
+    double attenuatedPowerW = 0.0;      ///< 1-way atmospherically attenuated power arriving at target spot (W)
+    std::uint16_t prfCode = 1688;       ///< STANAG 3733 laser PRF code (default 1688)
+    double rangeM = 0.0;                ///< designator-to-spot slant range (m)
+};
+
 /// A decoy in the air (MS-9a): a chaff cloud or a flare, flown by the world.
 struct Decoy {
     enum class Kind : std::uint8_t { Chaff, Flare };
@@ -226,6 +242,8 @@ public:
         DircmBeam b;
         if (dircmBeam(b)) out.push_back(b);
     }
+    /// Active laser target designation spot currently projected by an operating targeting pod / EOTS (false: not designating).
+    virtual bool laserSpot(LaserSpot& out) const { (void)out; return false; }
     /// Operating communications terminal RF parameters (false: not an operating comm terminal).
     virtual bool commLinkParams(CommLinkParams& out) const { (void)out; return false; }
     /// Whether this model's hardware includes a cooperative IFF transponder/interrogator, regardless of power state.

@@ -85,6 +85,44 @@ private:
     double bias_[2] = {0, 0};
 };
 
+/// Altitude-layered atmospheric wind shear profile combining a logarithmic surface
+/// boundary layer with Ekman veering and an upper-tropospheric Gaussian jet stream core.
+class FSIM_API WindShearProfile final : public Effect {
+public:
+    const char* id() const noexcept override { return "wind_shear"; }
+    void apply(EffectContext& ctx) override;
+
+    double surfaceWindMs = 6.0;      ///< 10 m AGL reference surface wind speed (m/s)
+    double surfaceFromDeg = 220.0;   ///< Surface wind FROM direction (deg true)
+    double surfaceRoughnessM = 0.03; ///< Aerodynamic roughness length z0 (m)
+    double ekmanVeerDeg = 25.0;      ///< Boundary-layer Ekman veering across 0..1000 m AGL (deg)
+    double jetAltitudeM = 10500.0;   ///< Jet stream core altitude (m MSL)
+    double jetHalfWidthM = 2500.0;   ///< Jet stream vertical Gaussian standard deviation (m)
+    double jetSpeedMs = 45.0;        ///< Peak jet stream wind speed (m/s)
+    double jetFromDeg = 270.0;       ///< Jet stream wind FROM direction (deg true)
+};
+
+/// Continuous deterministic MIL-F-8785C / MIL-HDBK-1797 Dryden atmospheric turbulence
+/// with altitude-scheduled integral scale lengths and exact discrete-time covariance.
+class FSIM_API DrydenTurbulence final : public Effect {
+public:
+    const char* id() const noexcept override { return "dryden_turbulence"; }
+    void apply(EffectContext& ctx) override;
+    void onReset() override {
+        ug_ = 0.0;
+        vx1_ = vx2_ = 0.0;
+        wx1_ = wx2_ = 0.0;
+    }
+
+    double wind20ftMs = 7.7;       ///< W20 reference wind at 20 ft AGL (7.7 light, 15.4 moderate, 23.1 severe)
+    double scaleMultiplier = 1.0;  ///< Optional dimensionless intensity multiplier
+
+private:
+    double ug_ = 0.0;
+    double vx1_ = 0.0, vx2_ = 0.0;
+    double wx1_ = 0.0, wx2_ = 0.0;
+};
+
 /// Create a built-in effect by id with named parameters (the public fields,
 /// snake_case: "position_sigma_m", "delay_steps", "force_n_x", ...). Null if unknown.
 FSIM_API std::unique_ptr<Effect> createBuiltinEffect(std::string_view id, const std::vector<std::pair<std::string, double>>& params = {});

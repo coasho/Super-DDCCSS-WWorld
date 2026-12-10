@@ -1,0 +1,136 @@
+#include "simulation/flight/PilotPhysiology.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace fsim::sim {
+
+void PilotPhysiology::configure(bool manned, bool hasGSuit, std::uint64_t seed) noexcept {
+    spec_ = PilotPhysiologySpec{};
+    if (!hasGSuit) {
+        spec_.gSuitBonusG = 0.0;
+        spec_.agsmMaxBonusG = 0.8;
+    }
+    // Small deterministic individual physiological variance (+/- 1.2 s around 11.5 s Whinnery mean)
+    const double u = static_cast<double>(seed % 1000ull) / 999.0; // [0, 1]
+    glocDurationJitterS_ = (u * 2.0 - 1.0) * 1.2;
+    state_ = PilotPhysiologyState{};
+    state_.manned = manned;
+    state_.effectiveToleranceG = spec_.restingToleranceG + spec_.gSuitBonusG + spec_.agsmMaxBonusG;
+    prevLoadFactorG_ = 1.0;
+    recoveryRampRemainingS_ = 0.0;
+    negReserve_ = 1.0;
+}
+
+void PilotPhysiology::reset() noexcept {
+    const bool m = state_.manned;
+    state_ = PilotPhysiologyState{};
+    state_.manned = m;
+    state_.effectiveToleranceG = spec_.restingToleranceG + spec_.gSuitBonusG + spec_.agsmMaxBonusG;
+    prevLoadFactorG_ = 1.0;
+    recoveryRampRemainingS_ = 0.0;
+    negReserve_ = 1.0;
+}
+
+bool PilotPhysiology::step(double loadFactorG, double dtS) noexcept {
+    if (!state_.manned || !std::isfinite(dtS) || !(dtS > 0.0)) return false;
+    const double nz = std::isfinite(loadFactorG) ? std::clamp(loadFactorG, -12.0, 20.0) : 1.0;
+    const double onsetRateGS = (nz - prevLoadFactorG_) / std::max(dtS, 1e-4);
+    prevLoadFactorG_ = nz;
+    state_.loadFactorG = nz;
+
+    const bool wasGloc = state_.gloc;
+
+    // 1. Anaerobic AGSM stamina drain under sustained high +Gz, recovery below 2.5 G
+    if (nz > spec_.restingToleranceG) {
+        const double drain = spec_.staminaDrainPerGs * (nz - spec_.restingToleranceG) * dtS;
+        state_.stamina = std::clamp(state_.stamina - drain, 0.0, 1.0);
+    } else if (std::abs(nz) <= 2.5) {
+        state_.stamina = std::clamp(state_.stamina + spec_.staminaRecoveryPerS * dtS, 0.0, 1.0);
+    }
+
+    // 2. Rapid G-onset baroreflex lag penalty (gradual onset lets heart-rate/vasoconstriction compensate)
+    const double rapidOnsetPenalty =
+        (onsetRateGS > 3.0) ? std::min(0.8, (onsetRateGS - 3.0) * spec_.onsetRatePenaltyGain) : 0.0;
+
+    // Effective instantaneous +Gz tolerance: resting + G-suit + stamina-scaled AGSM - rapid-onset lag
+    const double effTol =
+        spec_.restingToleranceG + spec_.gSuitBonusG + spec_.agsmMaxBonusG * state_.stamina - rapidOnsetPenalty;
+    state_.effectiveToleranceG = effTol;
+
+    // 3. Active G-LOC incapacitation countdown (consciousness only begins recovering once G relaxes < 3.0 G)
+    if (state_.gloc) {
+        if (nz < 3.0) {
+            state_.incapacitationRemainingS = std::max(0.0, state_.incapacitationRemainingS - dtS);
+            state_.bloodSupply = std::clamp(state_.bloodSupply + 0.12 * dtS, 0.0, 0.45);
+        } else {
+            // Still pulling heavy G while unconscious prevents cerebral reperfusion.
+            state_.bloodSupply = 0.0;
+        }
+        if (state_.incapacitationRemainingS <= 0.0 && nz < 3.0) {
+            state_.gloc = false;
+            recoveryRampRemainingS_ = spec_.glocRecoveryRampS;
+            state_.bloodSupply = std::max(state_.bloodSupply, 0.40);
+        }
+    } else {
+        // 4. Positive +Gz retinal/cerebral perfusion reserve (Stoll 1956 / Burton centrifuge excess-G curve)
+        if (nz > effTol) {
+            const double excess = nz - effTol;
+            // Calibrated to human centrifuge G-LOC times: ~8-10 s at sustained 9.0 G, ~5-7 s at 9.5 G
+            const double rate = (0.048 * excess + 0.022 * excess * excess) * (5.5 / std::max(spec_.perfusionReserveS, 1.0));
+            state_.bloodSupply = std::clamp(state_.bloodSupply - rate * dtS, 0.0, 1.0);
+        } else if (nz >= -0.5) {
+            const double headMargin = std::clamp((effTol - nz) / 3.0, 0.15, 1.5);
+            state_.bloodSupply = std::clamp(state_.bloodSupply + spec_.recoveryPerfusionPerS * headMargin * dtS, 0.0, 1.0);
+        }
+
+        // 5. Negative -Gz venous congestion / redout reserve
+        if (nz < spec_.negGToleranceG) {
+            const double negExcess = spec_.negGToleranceG - nz;
+            const double negDrain = (0.28 * negExcess + 0.12 * negExcess * negExcess) * dtS;
+            negReserve_ = std::clamp(negReserve_ - negDrain, 0.0, 1.0);
+        } else {
+            negReserve_ = std::clamp(negReserve_ + 0.45 * dtS, 0.0, 1.0);
+        }
+
+        if (recoveryRampRemainingS_ > 0.0) {
+            recoveryRampRemainingS_ = std::max(0.0, recoveryRampRemainingS_ - dtS);
+        }
+
+        // 6. Trigger G-LOC when cerebral perfusion drops to zero (or extreme -Gz incapacitation)
+        if (state_.bloodSupply <= 1e-6 || negReserve_ <= 1e-6) {
+            state_.gloc = true;
+            state_.incapacitationRemainingS = std::max(6.0, spec_.glocIncapacitationS + glocDurationJitterS_);
+            state_.bloodSupply = 0.0;
+            ++state_.glocEvents;
+        }
+    }
+
+    // 7. Visual & control-authority symptom mapping
+    state_.redout = (!state_.gloc && negReserve_ < 0.55);
+    state_.greyout = (!state_.gloc && state_.bloodSupply < 0.55);
+    state_.blackout = (!state_.gloc && state_.bloodSupply < 0.25);
+
+    if (state_.gloc) {
+        state_.controlAuthority = 0.0;
+    } else {
+        double auth = 1.0;
+        if (state_.bloodSupply < 0.35) {
+            // Conscious pilot retains most stick pull strength through greyout/blackout (down to ~0.75),
+            // allowing realistic over-pull right into G-LOC rather than artificially unloading early.
+            auth = std::min(auth, 0.75 + 0.25 * std::clamp(state_.bloodSupply / 0.35, 0.0, 1.0));
+        }
+        if (negReserve_ < 0.35) {
+            auth = std::min(auth, 0.75 + 0.25 * std::clamp(negReserve_ / 0.35, 0.0, 1.0));
+        }
+        if (recoveryRampRemainingS_ > 0.0 && spec_.glocRecoveryRampS > 0.0) {
+            const double rampFrac = 1.0 - std::clamp(recoveryRampRemainingS_ / spec_.glocRecoveryRampS, 0.0, 1.0);
+            auth = std::min(auth, 0.15 + 0.85 * rampFrac);
+        }
+        state_.controlAuthority = std::clamp(auth, 0.0, 1.0);
+    }
+
+    return (state_.gloc != wasGloc);
+}
+
+} // namespace fsim::sim

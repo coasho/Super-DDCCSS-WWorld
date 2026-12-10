@@ -70,6 +70,7 @@ std::optional<ms::weapon::Spec> legacyWeaponSpec(const ms::StoreCard& card,std::
     spec.armBandMinHz=card.value("arm_band_min_hz",2.0e9);
     spec.armBandMaxHz=card.value("arm_band_max_hz",18.0e9);
     spec.armSensitivityDbm=card.value("arm_sensitivity_dbm",-65.0);
+    spec.laserPrfCode=static_cast<std::uint16_t>(std::clamp(std::llround(card.value("laser_prf_code",1688.0)),1111ll,1788ll));
     spec.acquireM=card.value("seeker_acquire_m",infrared ? 13000.0 : (semi ? 60000.0 : (passiveRf ? 160000.0 : (semiLaser ? 20000.0 : 17000.0))));
     spec.gimbalRad=card.value("seeker_gimbal_deg",infrared ? 45.0 : 60.0)*units::kPi/180;
     spec.maxG=card.value("guidance_max_g",(insGps || semiLaser) ? 6.0 : (infrared ? 40.0 : 35.0));
@@ -757,6 +758,20 @@ std::uint32_t World::createVehicleChecked(const VehicleSpec& spec,const std::fun
         e->effects.push_back(std::move(deckFx));
     }
     sim::FlightModel& model = pool_->vehicle(slot);
+    if (family != "surface") {
+        bool hasCrew = false;
+        bool hasGSuit = false;
+        if (const auto afIt = airframes_.find(aircraft); afIt != airframes_.end() && afIt->second) {
+            for (const auto& c : afIt->second->components) {
+                if (c.kind == "crew") {
+                    hasCrew = true;
+                    break;
+                }
+            }
+            hasGSuit = (afIt->second->nLimit[1] >= 6.0);
+        }
+        e->pilot.configure(hasCrew, hasGSuit, options_.seed ^ (static_cast<std::uint64_t>(id) * 0x517CC1B727220A95ull));
+    }
     model.seed(e->rng.next());
     applyEnvironment(model);
     model.state(e->working);
@@ -915,6 +930,8 @@ bool World::resetVehicle(std::uint32_t id, const sim::InitialConditions* ic, std
     e->damage.reset();
     e->crewLost = false;
     e->crewEjected = false;
+    e->pilot.reset();
+    e->pilotEventMask = 0;
     e->damageReads = {};
     e->fireRates.clear();
     e->wreckFireUntilS = 0.0;
@@ -2644,11 +2661,21 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
         e->forceApplied = false;
     }
 
+    // Step physiological pilot G-tolerance & G-LOC model on manned aircraft.
+    if (e->info.role == ms::Role::Aircraft && e->pilot.manned() && !e->crewLost) {
+        const bool toggled = e->pilot.step(e->working.loadFactor, options_.dt);
+        if (toggled) {
+            e->pilotEventMask = static_cast<std::uint8_t>(
+                e->pilotEventMask | (e->pilot.state().gloc ? 0x01u : 0x02u));
+        }
+    }
+
     // Released weapons retain their launch/reset inputs. Their flight
     // capabilities are restricted; an empty aircraft cascade would replace
     // ignition throttle with neutral before the first native motor step.
-    // Aircraft control still runs at the configured FDM rate; lost crews hold.
-    if (e->info.role != ms::Role::Weapon && static_cast<unsigned>(subStep) % e->controlDivider == 0 && !e->crewLost) {
+    // Aircraft control still runs at the configured FDM rate; lost or G-LOC crews release the stick.
+    const bool pilotGloc = (e->info.role == ms::Role::Aircraft && e->pilot.manned() && e->pilot.state().gloc);
+    if (e->info.role != ms::Role::Weapon && static_cast<unsigned>(subStep) % e->controlDivider == 0 && !e->crewLost && !pilotGloc) {
         control::ControlContext ctx{e->info.id, e->working, e->sensed.state, options_.dt * e->controlDivider, &stepView_, &e->rng};
         control::OwnRotorPlant rotor;
         double acceleration[3],lag[3];
@@ -2686,6 +2713,15 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
         }
         control::OwnRotorPlantScope ownPlant(&stepView_,e->info.id,rotor);
         e->stack.update(ctx, e->inputs);
+        // Smooth stick authority attenuation during physiological greyout / blackout / post-GLOC confusion.
+        if (e->info.role == ms::Role::Aircraft && e->pilot.manned()) {
+            const double auth = e->pilot.state().controlAuthority;
+            if (auth < 0.999) {
+                e->inputs.aileron *= auth;
+                e->inputs.elevator *= auth;
+                e->inputs.rudder *= auth;
+            }
+        }
         // the effectors ControlInputs has no room for, when their demand changes
         const auto& fx = e->stack.effectors();
         auto differs = [](double a, double b) { return !(a == b || (std::isnan(a) && std::isnan(b))); };
@@ -2693,8 +2729,20 @@ void World::preStep(std::size_t slot, int subStep, sim::FlightModel& model, sim:
             model.setEffectors(fx);
             e->effectors = fx;
         }
+    } else if (pilotGloc) {
+        // Unconscious pilot releases stick toward neutral (throttle stays where left), unloading G naturally.
+        const double decay = std::exp(-options_.dt / 0.35);
+        e->inputs.aileron *= decay;
+        e->inputs.elevator *= decay;
+        e->inputs.rudder *= decay;
     }
     inputs = e->inputs;
+}
+
+sim::PilotPhysiologyState World::pilotPhysiology(std::uint32_t id) const noexcept {
+    const Entry* e = entry(id);
+    if (!e) return {};
+    return e->pilot.state();
 }
 
 void World::step(unsigned n) {
@@ -2838,11 +2886,24 @@ void World::step(unsigned n) {
                 if (Entry* e = entries_[s].get(); e && e->info.role != ms::Role::Weapon && after[s].crashed && !stepStates_[s].crashed &&
                     e->info.type.rfind("surface:", 0) != 0)
                     impacted(*e, stepStates_[s], after[s]);
-            // Enforce physical subsystem kill on damaged/sinking surface combatants & SAM sites:
-            // once radar or VLS is knocked out or the hull sinks, fail those payloads immediately.
+            // Enforce physical subsystem kill on damaged ground SAM sites:
+            // once radar or launcher is knocked out or site is destroyed, fail those payloads immediately.
             for (std::size_t s = 0; s < entries_.size(); ++s) {
                 Entry* e = entries_[s].get();
-                if (!e || e->info.type.rfind("surface:", 0) != 0) continue;
+                if (!e) continue;
+                if (e->pilotEventMask != 0) {
+                    if (e->pilotEventMask & 0x01u) {
+                        recordEngagement("pilot_gloc", *e, e->info.id, "gloc_onset", false);
+                        LOG_INFO("session") << e->info.name << ": pilot entered G-LOC (blood_supply=0, recovery="
+                                            << e->pilot.state().incapacitationRemainingS << " s)";
+                    }
+                    if (e->pilotEventMask & 0x02u) {
+                        recordEngagement("pilot_recovered", *e, e->info.id, "gloc_recovered", false);
+                        LOG_INFO("session") << e->info.name << ": pilot regained consciousness after G-LOC";
+                    }
+                    e->pilotEventMask = 0;
+                }
+                if (e->info.type.rfind("surface:", 0) != 0) continue;
                 const auto* surf = dynamic_cast<const sim::SurfaceUnitModel*>(&pool_->vehicle(e->slot));
                 if (!surf) continue;
                 const auto& dm = surf->damageState();

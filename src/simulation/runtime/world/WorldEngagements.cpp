@@ -227,22 +227,29 @@ ms::components::ThermalSceneFrameV1 thermalBackground(const ms::components::Rece
     frame.groundRadianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(policy.groundTemperatureK,1,policy.lowUm,policy.highUm);
     return frame;
 }
-double atmosphericIrTransmission(double seaLevelExtinctionPerM, double rangeM, double h1M, double h2M) {
-    if (!(seaLevelExtinctionPerM > 0.0) || !(rangeM > 0.0)) return 1.0;
-    const double z1 = std::max(0.0, h1M);
-    const double z2 = std::max(0.0, h2M);
-    const auto meanExp = [&](double scaleHeightM) {
-        const double dz = z2 - z1;
-        if (std::abs(dz) < 1e-2) return std::exp(-z1 / scaleHeightM);
-        return (std::exp(-z1 / scaleHeightM) - std::exp(-z2 / scaleHeightM)) * (scaleHeightM / dz);
-    };
-    // MODTRAN clear-air MWIR/LWIR vertical column profile:
-    // ~75% lower-troposphere water vapor (H_w = 2.2 km) + ~25% dry molecular/aerosol (H_d = 7.2 km).
-    const double kEff = seaLevelExtinctionPerM * (0.75 * meanExp(2200.0) + 0.25 * meanExp(7200.0));
-    return std::exp(-kEff * rangeM);
+double atmosphericIrTransmission(double seaLevelExtinctionPerM, double rangeM, double h1M, double h2M,
+                                 const sim::EnvironmentState& env) {
+    if (!(rangeM > 0.0)) return 1.0;
+    double clearTau = 1.0;
+    if (seaLevelExtinctionPerM > 0.0) {
+        const double z1 = std::max(0.0, h1M);
+        const double z2 = std::max(0.0, h2M);
+        const auto meanExp = [&](double scaleHeightM) {
+            const double dz = z2 - z1;
+            if (std::abs(dz) < 1e-2) return std::exp(-z1 / scaleHeightM);
+            return (std::exp(-z1 / scaleHeightM) - std::exp(-z2 / scaleHeightM)) * (scaleHeightM / dz);
+        };
+        // MODTRAN clear-air MWIR/LWIR vertical column profile:
+        // ~75% lower-troposphere water vapor (H_w = 2.2 km) + ~25% dry molecular/aerosol (H_d = 7.2 km).
+        const double kEff = seaLevelExtinctionPerM * (0.75 * meanExp(2200.0) + 0.25 * meanExp(7200.0));
+        clearTau = std::exp(-kEff * rangeM);
+    }
+    const double weatherTau = ms::optical::weatherOpticalTransmittance(rangeM, h1M, h2M, env);
+    return clearTau * weatherTau;
 }
 void appendThermalFlare(ms::components::ThermalSceneFrameV1& frame,const ms::components::ReceiverScenePolicy& policy,
-    const ms::countermeasure::Decoy& decoy,V direction,V rate,double range,double age,double ownAltM,std::size_t source) {
+    const ms::countermeasure::Decoy& decoy,V direction,V rate,double range,double age,double ownAltM,
+    const sim::EnvironmentState& env,std::size_t source) {
     ms::components::ThermalRadiancePatchV1 flare;flare.direction=direction;flare.rangeM=range;flare.directionRate=rate;
     // Equal-area square half-width sqrt(pi)/2 * R_core so (2*radius)^2 == pi * R_core^2 preserves exact Stefan-Boltzmann W/sr.
     const double radius=std::max(0.04,ms::countermeasure::flareCoreRadiusM(decoy,age)*0.886226925452758);
@@ -250,8 +257,16 @@ void appendThermalFlare(ms::components::ThermalSceneFrameV1& frame,const ms::com
     const double temperature=ms::countermeasure::flareTemperatureK(decoy,age,policy.groundTemperatureK);
     flare.radianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(temperature,policy.flareEmissivity,policy.lowUm,policy.highUm);
     const double decoyAltM=terminal(V{decoy.position.x,decoy.position.y,decoy.position.z}).heightM;
-    flare.transmission=atmosphericIrTransmission(policy.extinctionPerM,range,ownAltM,decoyAltM);
-    flare.pathRadianceWm2Sr=frame.skyRadianceWm2Sr;
+    const double weatherTau=ms::optical::weatherOpticalTransmittance(range,ownAltM,decoyAltM,env);
+    flare.transmission=atmosphericIrTransmission(policy.extinctionPerM,range,ownAltM,decoyAltM,env);
+    if (weatherTau < 0.999) {
+        const double bgRad = (ms::components::measured::dot(direction, frame.up) < frame.groundHorizonCosine)
+                                 ? frame.groundRadianceWm2Sr
+                                 : frame.skyRadianceWm2Sr;
+        flare.pathRadianceWm2Sr = weatherTau * frame.skyRadianceWm2Sr + (1.0 - weatherTau) * bgRad;
+    } else {
+        flare.pathRadianceWm2Sr = frame.skyRadianceWm2Sr;
+    }
     frame.patches.push_back(flare);frame.refereeAttributionIndices.push_back(source);
 }
 void appendThermalDircmBeam(ms::components::ThermalSceneFrameV1& frame,const ms::components::ReceiverScenePolicy& policy,
@@ -397,7 +412,8 @@ V directionRate(V relative,V relativeVelocity) {
 void appendThermalAircraftFromSnapshot(ms::components::ThermalSceneFrameV1& frame,const ms::components::ReceiverScenePolicy& policy,
     const sim::VehicleState& own,const sim::VehicleState& target,
     const sim::NativeThermalSnapshotV1& temperatures,bool hasCg,const double cg[3],
-    const ms::damage::AttachedGeometryView& geometry,const ms::components::ImageExtentV2& extent,std::size_t source) {
+    const ms::damage::AttachedGeometryView& geometry,const ms::components::ImageExtentV2& extent,
+    const sim::EnvironmentState& env,std::size_t source) {
     using namespace ms::components::measured;
     if(!temperatures.ambientAvailable)return;
     double hottest=temperatures.ambientTemperatureK;
@@ -412,8 +428,16 @@ void appendThermalAircraftFromSnapshot(ms::components::ThermalSceneFrameV1& fram
     body.directionRate=directionRate(relative,delta(velocity(target),velocity(own)));
     body.widthRad=extent.widthRad;body.heightRad=extent.heightRad;body.rangeM=range;
     body.radianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(skin,policy.bodyEmissivity,policy.lowUm,policy.highUm);
-    body.transmission=atmosphericIrTransmission(policy.extinctionPerM,range,own.altitudeMslM,target.altitudeMslM);
-    body.pathRadianceWm2Sr=frame.skyRadianceWm2Sr;
+    const double bodyWeatherTau=ms::optical::weatherOpticalTransmittance(range,own.altitudeMslM,target.altitudeMslM,env);
+    body.transmission=atmosphericIrTransmission(policy.extinctionPerM,range,own.altitudeMslM,target.altitudeMslM,env);
+    if (bodyWeatherTau < 0.999) {
+        const double bgRad = (dot(body.direction, frame.up) < frame.groundHorizonCosine)
+                                 ? frame.groundRadianceWm2Sr
+                                 : frame.skyRadianceWm2Sr;
+        body.pathRadianceWm2Sr = bodyWeatherTau * frame.skyRadianceWm2Sr + (1.0 - bodyWeatherTau) * bgRad;
+    } else {
+        body.pathRadianceWm2Sr = frame.skyRadianceWm2Sr;
+    }
     frame.patches.push_back(body);frame.refereeAttributionIndices.push_back(source);
     if(!hasCg)return;
     const V forward{target.rotationBodyToEcef[0],target.rotationBodyToEcef[3],target.rotationBodyToEcef[6]};
@@ -430,7 +454,16 @@ void appendThermalAircraftFromSnapshot(ms::components::ThermalSceneFrameV1& fram
         hot.widthRad=2*std::atan2(radius*visibility,hot.rangeM);hot.heightRad=2*std::atan2(radius,hot.rangeM);
         hot.radianceWm2Sr=ms::components::ThermalImageReceiverV1::bandRadiance(
             temperatures.engineGasTemperatureK[static_cast<std::size_t>(c.engine)],policy.exhaustEmissivity,policy.lowUm,policy.highUm);
-        hot.transmission=atmosphericIrTransmission(policy.extinctionPerM,hot.rangeM,own.altitudeMslM,target.altitudeMslM);
+        const double hotWeatherTau=ms::optical::weatherOpticalTransmittance(hot.rangeM,own.altitudeMslM,target.altitudeMslM,env);
+        hot.transmission=atmosphericIrTransmission(policy.extinctionPerM,hot.rangeM,own.altitudeMslM,target.altitudeMslM,env);
+        if (hotWeatherTau < 0.999) {
+            const double bgRad = (dot(hot.direction, frame.up) < frame.groundHorizonCosine)
+                                     ? frame.groundRadianceWm2Sr
+                                     : frame.skyRadianceWm2Sr;
+            hot.pathRadianceWm2Sr = hotWeatherTau * frame.skyRadianceWm2Sr + (1.0 - hotWeatherTau) * bgRad;
+        } else {
+            hot.pathRadianceWm2Sr = frame.skyRadianceWm2Sr;
+        }
         if(hot.widthRad>0&&hot.heightRad>0){frame.patches.push_back(hot);frame.refereeAttributionIndices.push_back(source);}
     }
 }
@@ -587,9 +620,11 @@ void World::prepareEngagements() {
     const auto activeDispensers = dispensers();
     std::vector<ms::Emission> activeJammers;
     std::vector<ms::DircmBeam> activeDircmBeams;
+    std::vector<ms::LaserSpot> activeLaserSpots;
     if (!liveWeapons.empty()) {
         gatherActiveEaEmissions(pool_->states(), activeJammers);
         gatherActiveDircmBeams(activeDircmBeams);
+        gatherActiveLaserSpots(activeLaserSpots);
     }
     std::vector<ThermalSnapshotV1> thermalSnapshots;
     if (needThermalSnapshots) {
@@ -1223,36 +1258,33 @@ void World::prepareEngagements() {
             }
         } else if (semiLaser) {
             // Genuine semi-active laser seeker (GBU-12 Paveway II):
-            // requires live designating launcher within 25 km and clear optical LOS from BOTH
-            // designator->target and bomb->target (attenuated by heavy precipitation).
-            if (launcher && launcher->info.alive && !pool_->states()[launcher->slot].crashed &&
-                environment_.precipitation < 0.85) {
-                const auto& lState = pool_->states()[launcher->slot];
-                const V lPos = point(lState.positionEcef);
-                sim::VehicleState tgtState{};
-                const Entry* tgtEntry = (e->origin.target > 0u && e->origin.target < kDesignations) ? entry(e->origin.target) : nullptr;
-                bool haveSpot = false;
-                V spotPos{}, spotVel{};
-                std::uint32_t spotId = e->origin.target;
-                if (tgtEntry && tgtEntry->info.alive && !pool_->states()[tgtEntry->slot].crashed) {
-                    tgtState = pool_->states()[tgtEntry->slot];
-                    spotPos = point(tgtState.positionEcef);
-                    spotVel = velocity(tgtState);
-                    haveSpot = true;
-                } else if (e->origin.target != 0u && resolveWeaponTarget(launcher->info.id, e->origin.target, tgtState)) {
-                    spotPos = point(tgtState.positionEcef);
-                    spotVel = velocity(tgtState);
-                    haveSpot = true;
-                }
-                if (haveSpot) {
-                    const double desigRange = length(delta(spotPos, lPos));
-                    const double bombRange = length(delta(spotPos, physicalPosition));
-                    if (desigRange <= 25000.0 && bombRange >= seeker.minimumRangeM && bombRange <= spec.acquireM &&
-                        opticalClear(lPos, spotPos, ground_.get()) &&
-                        opticalClear(physicalPosition, spotPos, ground_.get())) {
-                        in.visible.push_back({spotId ? spotId : 1u, spotPos, spotVel, false, 1.0, spec.acquireM});
-                    }
-                }
+            // Strictly observes live OpticalSensor laser designator spots (self-lasing OR buddy-lasing
+            // from any wingman/UAV/FAC with matching STANAG 3733 PRF code), enforcing real TGP gimbal
+            // field-of-regard masking, terrain LOS, and 2-way Beer-Lambert + cloud/precip extinction!
+            constexpr double kLgbApertureM = 0.06;
+            constexpr double kLgbRxAreaM2 = 0.25 * 3.14159265358979323846 * kLgbApertureM * kLgbApertureM;
+            constexpr double kTargetDiffuseReflectance = 0.15;
+            constexpr double kSeekerOpticalEta = 0.50;
+            constexpr double kLgbNepW = 2.0e-9;
+            constexpr double kLgbMinSnr = 6.0;
+            for (const ms::LaserSpot& spot : activeLaserSpots) {
+                if (spot.prfCode != spec.laserPrfCode) continue;
+                if (!(spot.attenuatedPowerW > 1e-3)) continue;
+                const V spotPos = point(spot.spotEcef);
+                const V spotVel = point(spot.spotVelEcef);
+                const double bombRange = length(delta(spotPos, physicalPosition));
+                if (bombRange < seeker.minimumRangeM || bombRange > spec.acquireM) continue;
+                if (!opticalClear(physicalPosition, spotPos, ground_.get())) continue;
+                const double tau2 = ms::optical::atmosphericTransmittance(
+                    bombRange, s.altitudeMslM, spot.spotAltMslM,
+                    spot.wavelengthUm, spot.wavelengthUm + 0.02, environment_);
+                const double prW = (spot.attenuatedPowerW * kTargetDiffuseReflectance *
+                                    kLgbRxAreaM2 * kSeekerOpticalEta * tau2) /
+                                   (3.14159265358979323846 * bombRange * bombRange);
+                const double snr = prW / kLgbNepW;
+                if (snr < kLgbMinSnr) continue;
+                const std::uint32_t obsId = spot.target ? spot.target : spot.entity;
+                in.visible.push_back({obsId ? obsId : 1u, spotPos, spotVel, false, snr, spec.acquireM});
             }
         } else if (insGps) {
             // Pure INS/GPS munition (GBU-31 JDAM): no terminal RF/optical seeker observations.
@@ -1270,8 +1302,10 @@ void World::prepareEngagements() {
             if (heat) {
                 const V targetForward{target.rotationBodyToEcef[0],target.rotationBodyToEcef[3],target.rotationBodyToEcef[6]};
                 const double aspect=finiteSensor?ms::components::EngineeringSeekerV3::sourceAspectCosineV3(r,targetForward):dot(r,tv)/(range*std::max(length(tv),seeker.aspectSpeedFloorMs));
-                acquire=e->seekerProvider->infraredRange(spec.acquireM,aspect,target.afterburner[0]>seeker.afterburnerThreshold);
+                const double weatherTau=ms::optical::weatherOpticalTransmittance(range,s.altitudeMslM,target.altitudeMslM,environment_);
+                acquire=e->seekerProvider->infraredRange(spec.acquireM,aspect,target.afterburner[0]>seeker.afterburnerThreshold)*std::sqrt(weatherTau);
                 if(finiteSensor&&spec.acquireM>0)signal*=std::pow(acquire/spec.acquireM,2);
+                else signal*=weatherTau;
             } else {
                 ms::RcsQuery query;
                 if(finiteSensor)query.frequencyHz=semi&&illuminator?illuminator->spec().frequencyHz:seeker.engineering.frequencyHz;
@@ -1317,9 +1351,12 @@ void World::prepareEngagements() {
                 if(!scene)continue;
             }
             else if(ms::rf::computePath({s.latitudeRad,s.longitudeRad,s.altitudeMslM},terminal(p),path).terrainMasked)continue;
+            const double flareWeatherTau = heat
+                ? ms::optical::weatherOpticalTransmittance(range, s.altitudeMslM, terminal(p).heightM, environment_)
+                : 1.0;
             const double signal = (!heat && radioReceiver)
                 ? (chaffRcs > 1e-4 ? 1.0 : 0.0)
-                : e->seekerProvider->decoySignal(age,heat);
+                : e->seekerProvider->decoySignal(age,heat) * flareWeatherTau;
             if(signal>0){in.visible.push_back({decoy.id,p,v,true,signal});if(scene)sensorScenes.push_back(*scene);}
         }
         }
@@ -1370,16 +1407,16 @@ void World::prepareEngagements() {
                             const auto& snap=thermalSnapshots[targetEntry->slot];
                             if(snap.hasThermal)if(const auto geometry=seekerGeometryV1(*targetEntry)) {
                                 appendThermalAircraftFromSnapshot(thermalScene,*thermalScenePolicy,s,
-                                    pool_->states()[targetEntry->slot],snap.thermal,snap.hasCg,snap.cg,*geometry,*cachedExtent,index);
+                                    pool_->states()[targetEntry->slot],snap.thermal,snap.hasCg,snap.cg,*geometry,*cachedExtent,environment_,index);
                                 if(dualThermal)appendThermalAircraftFromSnapshot(secondThermalScene,*receiver->secondBandScene,s,
-                                    pool_->states()[targetEntry->slot],snap.thermal,snap.hasCg,snap.cg,*geometry,*cachedExtent,index);
+                                    pool_->states()[targetEntry->slot],snap.thermal,snap.hasCg,snap.cg,*geometry,*cachedExtent,environment_,index);
                             }
                         }
                     } else for(const auto* dispenser:activeDispensers)for(const auto& decoy:dispenser->decoys())if(decoy.id==observation.id) {
                         const double age=std::max(0.,simTime_-decoy.launchTimeS);
                         const auto rate=directionRate(relative,delta(observation.velocity,physicalVelocity));
-                        appendThermalFlare(thermalScene,*thermalScenePolicy,decoy,sample.direction,rate,range,age,s.altitudeMslM,index);
-                        if(dualThermal)appendThermalFlare(secondThermalScene,*receiver->secondBandScene,decoy,sample.direction,rate,range,age,s.altitudeMslM,index);
+                        appendThermalFlare(thermalScene,*thermalScenePolicy,decoy,sample.direction,rate,range,age,s.altitudeMslM,environment_,index);
+                        if(dualThermal)appendThermalFlare(secondThermalScene,*receiver->secondBandScene,decoy,sample.direction,rate,range,age,s.altitudeMslM,environment_,index);
                     }
                 }
                 if(radioReceiver&&sample.scene) {
@@ -2788,13 +2825,15 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
         const auto tv=velocity(target);
         const V targetForward{target.rotationBodyToEcef[0],target.rotationBodyToEcef[3],target.rotationBodyToEcef[6]};
         const auto aspect=finiteSensor?ms::components::EngineeringSeekerV3::sourceAspectCosineV3(relative,targetForward):dot(relative,tv)/(range*std::max(length(tv),config.aspectSpeedFloorMs));
-        const auto reach=cached.provider->infraredRange(configured.acquireM,aspect,target.afterburner[0]>config.afterburnerThreshold);
+        const double weatherTau=ms::optical::weatherOpticalTransmittance(range,own.altitudeMslM,target.altitudeMslM,environment_);
+        const auto reach=cached.provider->infraredRange(configured.acquireM,aspect,target.afterburner[0]>config.afterburnerThreshold)*std::sqrt(weatherTau);
         if(!finiteSensor&&range>reach)continue;
         if(physicalThermal){if(!opticalClear(frame.position,point(target.positionEcef),ground_.get()))continue;}
         else {const auto path=radioPath(launcher.info.id,candidate->info.id,{});if(path&&path->terrainMasked)continue;}
         ms::components::SeekerSampleV2 sample;sample.direction=ray;sample.signal=config.aircraftSignal;
         if(finiteSensor){sample.scene=ms::components::SeekerSceneV3{};sample.scene->rangeM=range;
             if(configured.acquireM>0)sample.signal*=std::pow(reach/configured.acquireM,2);}
+        else sample.signal*=weatherTau;
         const bool snapAvailable=candidate->slot<thermalSnapshots.size()&&thermalSnapshots[candidate->slot].hasCg;
         std::optional<ms::components::ImageExtentV2> cachedExtent;
         if(snapAvailable&&(configured.seeker=="imaging_infrared"||physicalThermal)) {
@@ -2805,9 +2844,9 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
             const auto& snap=thermalSnapshots[candidate->slot];
             if(snap.hasThermal)if(const auto geometry=seekerGeometryV1(*candidate)) {
                 appendThermalAircraftFromSnapshot(thermalScene,*thermalScenePolicy,own,target,
-                    snap.thermal,snap.hasCg,snap.cg,*geometry,*cachedExtent,frame.samples.size());
+                    snap.thermal,snap.hasCg,snap.cg,*geometry,*cachedExtent,environment_,frame.samples.size());
                 if(dualThermal)appendThermalAircraftFromSnapshot(secondThermalScene,*receiver->secondBandScene,own,target,
-                    snap.thermal,snap.hasCg,snap.cg,*geometry,*cachedExtent,frame.samples.size());
+                    snap.thermal,snap.hasCg,snap.cg,*geometry,*cachedExtent,environment_,frame.samples.size());
             }
         }
         frame.samples.push_back(sample);cached.attributions.push_back(candidate->info.id);
@@ -2823,13 +2862,14 @@ void World::evaluateOnRailSeekerV1(const Entry& launcher,std::uint16_t store,Ent
         if(physicalThermal){if(!opticalClear(frame.position,at,ground_.get()))continue;}
         else if(ms::rf::computePath({own.latitudeRad,own.longitudeRad,own.altitudeMslM},terminal(at),path).terrainMasked)continue;
         ms::components::SeekerSampleV2 sample;sample.direction=ray;
-        sample.signal=cached.provider->decoySignal(std::max(0.,simTime_-decoy.launchTimeS),true);
+        const double flareWeatherTau=ms::optical::weatherOpticalTransmittance(range,own.altitudeMslM,terminal(at).heightM,environment_);
+        sample.signal=cached.provider->decoySignal(std::max(0.,simTime_-decoy.launchTimeS),true)*flareWeatherTau;
         if(finiteSensor){sample.scene=ms::components::SeekerSceneV3{};sample.scene->rangeM=range;}
         if(physicalThermal) {
             const double age=std::max(0.,simTime_-decoy.launchTimeS);
             const auto rate=directionRate(relative,delta(V{decoy.velocity.x,decoy.velocity.y,decoy.velocity.z},frame.velocity));
-            appendThermalFlare(thermalScene,*thermalScenePolicy,decoy,ray,rate,range,age,own.altitudeMslM,frame.samples.size());
-            if(dualThermal)appendThermalFlare(secondThermalScene,*receiver->secondBandScene,decoy,ray,rate,range,age,own.altitudeMslM,frame.samples.size());
+            appendThermalFlare(thermalScene,*thermalScenePolicy,decoy,ray,rate,range,age,own.altitudeMslM,environment_,frame.samples.size());
+            if(dualThermal)appendThermalFlare(secondThermalScene,*receiver->secondBandScene,decoy,ray,rate,range,age,own.altitudeMslM,environment_,frame.samples.size());
         }
         // Cartridge flame geometry/signatures are not invented. An absent
         // extent is unavailable imagery, never a semantic flare discriminator.
