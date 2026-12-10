@@ -557,6 +557,38 @@ void drawTrashIcon(ImDrawList* dl, float cx, float cy, float r, ImU32 col, float
     dl->AddLine(ImVec2(cx + r * 0.20f, cy - r * 0.22f), ImVec2(cx + r * 0.16f, cy + r * 0.54f), col, lw * 0.9f);
 }
 
+void drawImportIcon(ImDrawList* dl, float cx, float cy, float r, ImU32 col, float u) {
+    const float lw = std::max(1.15f, 1.25f * u);
+    // Open tray at bottom
+    const ImVec2 tray[4] = {
+        ImVec2(cx - r * 0.84f, cy + r * 0.18f),
+        ImVec2(cx - r * 0.84f, cy + r * 0.78f),
+        ImVec2(cx + r * 0.84f, cy + r * 0.78f),
+        ImVec2(cx + r * 0.84f, cy + r * 0.18f),
+    };
+    dl->AddPolyline(tray, 4, col, lw, ImDrawFlags_None);
+    // Downward arrow into tray
+    dl->AddLine(ImVec2(cx, cy - r * 0.84f), ImVec2(cx, cy + r * 0.34f), col, lw);
+    dl->AddLine(ImVec2(cx - r * 0.42f, cy - r * 0.06f), ImVec2(cx, cy + r * 0.36f), col, lw);
+    dl->AddLine(ImVec2(cx + r * 0.42f, cy - r * 0.06f), ImVec2(cx, cy + r * 0.36f), col, lw);
+}
+
+void drawExportIcon(ImDrawList* dl, float cx, float cy, float r, ImU32 col, float u) {
+    const float lw = std::max(1.15f, 1.25f * u);
+    // Open tray at bottom
+    const ImVec2 tray[4] = {
+        ImVec2(cx - r * 0.84f, cy + r * 0.18f),
+        ImVec2(cx - r * 0.84f, cy + r * 0.78f),
+        ImVec2(cx + r * 0.84f, cy + r * 0.78f),
+        ImVec2(cx + r * 0.84f, cy + r * 0.18f),
+    };
+    dl->AddPolyline(tray, 4, col, lw, ImDrawFlags_None);
+    // Upward arrow out of tray
+    dl->AddLine(ImVec2(cx, cy + r * 0.36f), ImVec2(cx, cy - r * 0.80f), col, lw);
+    dl->AddLine(ImVec2(cx - r * 0.42f, cy - r * 0.38f), ImVec2(cx, cy - r * 0.82f), col, lw);
+    dl->AddLine(ImVec2(cx + r * 0.42f, cy - r * 0.38f), ImVec2(cx, cy - r * 0.82f), col, lw);
+}
+
 void drawFolderIcon(ImDrawList* dl, float cx, float cy, float r, ImU32 col, float u) {
     const float lw = std::max(1.1f, 1.2f * u);
     const ImVec2 pts[6] = {
@@ -1809,7 +1841,8 @@ const char* ScenarioHubGui::productGlyphSeedText() noexcept {
            "离线高清资源卫星影像全球海陆掩膜云层体积包含文件瓦片磁盘可用空间剩余约分秒装完成删临时压包优先补齐联网未覆区重试清单刷修护"
            "不个为于仍供匹坏备容并情或所持按损提支有析盖看缩至获设详读足需链接直"
            "超远程拦截自定义查找替换跳行全部上一个下一个区分大小写匹配无匹配外部编辑器配置浏览可执行程序启动参数模板光标行号"
-           "推荐恢复检测记事本初始化引擎进程大气云海实体模型初始视角取消返回推演加载请稍候正在准备就绪缩进空格";
+           "推荐恢复检测记事本初始化引擎进程大气云海实体模型初始视角取消返回推演加载请稍候正在准备就绪缩进空格"
+           "导出入拖拽放包压缩档支持享覆盖松开鼠标文件夹仅效归档批重名冲突编号跳过项总计字节限超拦截符号链接缺口也";
 }
 
 ProductFonts ScenarioHubGui::installProductFonts(ImGuiIO& io,
@@ -3154,6 +3187,7 @@ void ScenarioHubGui::setActiveScenario(std::string scenarioId, std::string statu
     if (!statusMessage.empty()) {
         statusMessage_ = std::move(statusMessage);
         statusIsError_ = false;
+        statusJustUpdated_ = true;
     }
     for (auto& item : liveScenarios_) {
         item.isRunningLive = (!activeScenarioId_.empty() && item.id == activeScenarioId_);
@@ -3169,6 +3203,10 @@ void ScenarioHubGui::setActiveScenario(std::string scenarioId, std::string statu
 void ScenarioHubGui::setStatusMessage(std::string message, bool isError) {
     statusMessage_ = std::move(message);
     statusIsError_ = isError;
+    statusJustUpdated_ = !statusMessage_.empty();
+    if (statusMessage_.empty()) {
+        statusShownAtS_ = -1.0;
+    }
 }
 
 bool ScenarioHubGui::takeRefreshRequest() {
@@ -3892,18 +3930,17 @@ void ScenarioHubGui::recordPlan2Shell() const {
             const float popupY = topBarH + 3.0f * s;
 
             const float winBtnW = std::round(36.0f * s);
-            const float fsOnlyBtnW = std::round(calcTierText(FontTier::Micro, s, "全屏").x + 18.0f * s);
-            const float winGroupW = isFs ? (winBtnW * 3.0f) : (fsOnlyBtnW + std::round(8.0f * s));
+            const float winGroupW = isFs ? (winBtnW * 2.0f) : 0.0f;
             const float osStartX = disp.x - winGroupW;
             float rightZoneStartX = osStartX;
 
-            // Borderless fullscreen has no native OS titlebar: draw Minimize | Windowed | Close.
-            // In windowed mode, Windows already draws native — ❐ × on the OS titlebar, so NEVER
-            // render duplicate window buttons — show only a single compact [全屏] toggle pill.
+            // Borderless fullscreen has no native OS titlebar: draw Minimize | Close only.
+            // In windowed mode, Windows already draws native OS titlebar buttons.
             const ImU32 winHoverBg = srgbMix(16, 21, 30, 255, 255, 255, 0.09f);
             const ImU32 winActBg   = srgbMix(16, 21, 30, 255, 255, 255, 0.16f);
             if (isFs) {
-                for (int wi = 0; wi < 3; ++wi) {
+                for (int wi = 0; wi < 2; ++wi) {
+                    const bool isClose = (wi == 1);
                     const float bx = osStartX + static_cast<float>(wi) * winBtnW;
                     ImGui::SetCursorScreenPos(ImVec2(bx, 0.0f));
                     char wid[24];
@@ -3911,39 +3948,23 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     const bool clicked = ImGui::InvisibleButton(wid, ImVec2(winBtnW, topBarH - 1.0f));
                     const bool hov = ImGui::IsItemHovered();
                     const bool act = ImGui::IsItemActive();
-                    if (wi == 2) {
+                    if (isClose) {
                         if (act) dl->AddRectFilled(ImVec2(bx, 0.0f), ImVec2(bx + winBtnW, topBarH - 1.0f), colour(185, 28, 38, 255));
                         else if (hov) dl->AddRectFilled(ImVec2(bx, 0.0f), ImVec2(bx + winBtnW, topBarH - 1.0f), colour(220, 38, 48, 255));
                     } else {
                         if (act) dl->AddRectFilled(ImVec2(bx, 0.0f), ImVec2(bx + winBtnW, topBarH - 1.0f), winActBg);
                         else if (hov) dl->AddRectFilled(ImVec2(bx, 0.0f), ImVec2(bx + winBtnW, topBarH - 1.0f), winHoverBg);
                     }
-                    const ImU32 ic = (wi == 2 && hov) ? colTextPri : (hov ? colTextPri : colTextSec);
-                    drawWinCaptionIcon(dl, bx + winBtnW * 0.5f, topBarH * 0.5f, 5.2f * s, wi, isFs, ic, s);
+                    const ImU32 ic = (isClose && hov) ? colTextPri : (hov ? colTextPri : colTextSec);
+                    drawWinCaptionIcon(dl, bx + winBtnW * 0.5f, topBarH * 0.5f, 5.2f * s, isClose ? 2 : 0, isFs, ic, s);
                     if (clicked) {
-                        if (wi == 0) controls_->windowMinimizeRequested.store(true, std::memory_order_relaxed);
-                        else if (wi == 1) controls_->windowToggleModeRequested.store(true, std::memory_order_relaxed);
+                        if (!isClose) controls_->windowMinimizeRequested.store(true, std::memory_order_relaxed);
                         else controls_->quit.store(true, std::memory_order_relaxed);
                     }
                     if (hov) {
-                        ImGui::SetTooltip("%s", wi == 0 ? "最小化" : wi == 1 ? "窗口化" : "关闭");
+                        ImGui::SetTooltip("%s", isClose ? "关闭" : "最小化");
                     }
                 }
-            } else {
-                const float bx = osStartX;
-                ImGui::SetCursorScreenPos(ImVec2(bx, ctlY));
-                const bool clicked = ImGui::InvisibleButton("##p2_enter_fs", ImVec2(fsOnlyBtnW, ctlH));
-                const bool hov = ImGui::IsItemHovered();
-                const ImU32 bg = hov ? colChipHover : colChipBg;
-                const ImU32 bdr = hov ? colDividerStr : colChipBdr;
-                dl->AddRectFilled(ImVec2(bx, ctlY), ImVec2(bx + fsOnlyBtnW, ctlY + ctlH), bg, 6.0f * s);
-                dl->AddRect(ImVec2(bx, ctlY), ImVec2(bx + fsOnlyBtnW, ctlY + ctlH), bdr, 6.0f * s, 1.0f, ImDrawFlags_None);
-                const ImVec2 fSz = calcTierText(FontTier::Micro, s, "全屏");
-                drawTierText(dl, FontTier::Micro, s,
-                             ImVec2(bx + (fsOnlyBtnW - fSz.x) * 0.5f, ctlCy - fSz.y * 0.5f),
-                             hov ? colTextPri : colTextChip, "全屏");
-                if (hov) ImGui::SetTooltip("切换为无边框全屏模式");
-                if (clicked) controls_->windowToggleModeRequested.store(true, std::memory_order_relaxed);
             }
 
             // Helper for sleek studio pill buttons with optional active accent
@@ -7020,6 +7041,30 @@ void ScenarioHubGui::recordPlan2Shell() const {
                     hx -= 6.0f * s;
                 }
 
+                // [导入]
+                {
+                    const char* impLbl = "导入";
+                    const ImVec2 iSz = calcSizedText(FontTier::Micro, s, pxMeta, impLbl);
+                    const float impBtnW = std::round(iSz.x + 24.0f * s);
+                    hx -= impBtnW;
+                    ImGui::SetCursorScreenPos(ImVec2(hx, btnY));
+                    const bool impClicked = ImGui::InvisibleButton("##p2_list_import", ImVec2(impBtnW, btnH));
+                    const bool impHov = ImGui::IsItemHovered();
+                    if (impHov) dl->AddRectFilled(ImVec2(hx, btnY), ImVec2(hx + impBtnW, btnY + btnH), colGhostHov);
+                    drawImportIcon(dl, hx + 10.0f * s, btnCy, 4.0f * s, impHov ? colInkHero : colAccentSky, s);
+                    drawSizedText(dl, FontTier::Micro, s, pxMeta, ImVec2(hx + 18.5f * s, btnCy - iSz.y * 0.5f),
+                                  impHov ? colInkHero : colInkTitle, impLbl);
+                    if (impHov) {
+                        ImGui::SetTooltip("从 .fsimscene / .zip 场景包或 .py 脚本导入场景（也支持直接拖拽到列表）");
+                    }
+                    if (impClicked) {
+                        WorkbenchAction act{};
+                        act.kind = WorkbenchAction::Kind::ImportScenario;
+                        queueAction(std::move(act));
+                    }
+                    hx -= 6.0f * s;
+                }
+
                 // [+ 新建场景]
                 {
                     const char* newLbl = "新建场景";
@@ -7079,11 +7124,13 @@ void ScenarioHubGui::recordPlan2Shell() const {
 
             // Flush full-width continuous rows inside recessed well (zero floating cards, zero broken lines!)
             const float scrollTopY = topBarH + listHdrH + 1.0f;
+            const float dropFootH = std::round(36.0f * s);
+            const float masterListH = std::max(60.0f, disp.y - scrollTopY - dropFootH);
             ImGui::SetCursorScreenPos(ImVec2(0.0f, scrollTopY));
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
             ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, std::round(6.0f * s));
             if (ImGui::BeginChild("##p2_master_scroll",
-                                  ImVec2(masterW - 1.0f, std::max(60.0f, disp.y - scrollTopY)),
+                                  ImVec2(masterW - 1.0f, masterListH),
                                   false)) {
                 ImDrawList* mdl = ImGui::GetWindowDrawList();
                 const float availW = std::max(240.0f, ImGui::GetContentRegionAvail().x);
@@ -7198,6 +7245,40 @@ void ScenarioHubGui::recordPlan2Shell() const {
             }
             ImGui::EndChild();
             ImGui::PopStyleVar(2);
+
+            // Pinned Drag-and-Drop Import Strip at bottom of Scenario List
+            {
+                const float dzY = disp.y - dropFootH;
+                const float dzW = masterW - 1.0f;
+                ImGui::SetCursorScreenPos(ImVec2(0.0f, dzY));
+                const bool dzClicked = ImGui::InvisibleButton("##p2_drop_footer_import", ImVec2(dzW, dropFootH));
+                const bool dzHov = ImGui::IsItemHovered();
+                dl->AddRectFilled(ImVec2(0.0f, dzY), ImVec2(dzW, disp.y),
+                                  dzHov ? colGhostHov : colRecessWell);
+                drawDashedLine(dl, ImVec2(0.0f, dzY + 0.5f), ImVec2(dzW, dzY + 0.5f),
+                               dzHov ? colAccentSky : colRuleBox, 1.0f, 5.0f * s, 4.0f * s);
+                const char* dzTxt = "拖拽 .fsimscene / .zip 场景包或文件夹至此导入，或点击选择文件";
+                const std::string dzFit = truncateSizedUtf8(FontTier::Micro, s, pxMeta, dzTxt,
+                                                            std::max(80.0f, dzW - 44.0f * s));
+                const ImVec2 dzSz = calcSizedText(FontTier::Micro, s, pxMeta, dzFit.c_str());
+                const float icoGap = 15.0f * s;
+                const float totalDzW = icoGap + dzSz.x;
+                const float dzStartX = std::max(listPadX, (dzW - totalDzW) * 0.5f);
+                const float dzCy = dzY + dropFootH * 0.5f;
+                drawImportIcon(dl, dzStartX + 4.5f * s, dzCy, 4.1f * s,
+                               dzHov ? colAccentSky : colInkDim, s);
+                drawSizedText(dl, FontTier::Micro, s, pxMeta,
+                              ImVec2(dzStartX + icoGap, dzCy - dzSz.y * 0.5f),
+                              dzHov ? colInkHero : colInkDim, dzFit.c_str());
+                if (dzHov) {
+                    ImGui::SetTooltip("点击选择文件，或直接将 .fsimscene / .zip / .py / 场景文件夹拖拽到程序窗口中导入");
+                }
+                if (dzClicked) {
+                    WorkbenchAction act{};
+                    act.kind = WorkbenchAction::Kind::ImportScenario;
+                    queueAction(std::move(act));
+                }
+            }
 
             // =================================================================
             // RIGHT ~62%: CMO / SEA POWER GEOSPATIAL TACTICAL DISPLAY + CARBON BRIEFING SHEET
@@ -7825,6 +7906,7 @@ void ScenarioHubGui::recordPlan2Shell() const {
                                 if (iconKind == 1) drawExternalArrowIcon(idl, sx + 4.0f * s, utilCy, 3.9f * s, fg, s);
                                 else if (iconKind == 2) drawCloneIcon(idl, sx + 4.0f * s, utilCy, 4.0f * s, fg, s);
                                 else if (iconKind == 3) drawTrashIcon(idl, sx + 4.0f * s, utilCy, 4.0f * s, fg, s);
+                                else if (iconKind == 4) drawExportIcon(idl, sx + 4.0f * s, utilCy, 4.0f * s, fg, s);
                                 drawSizedText(idl, FontTier::Micro, s, pxMeta, ImVec2(sx + icoW, utilCy - hMeta * 0.5f), fg, lbl);
                             }
                             if (hv && tip && tip[0]) ImGui::SetTooltip("%s", tip);
@@ -7857,6 +7939,13 @@ void ScenarioHubGui::recordPlan2Shell() const {
                             act.scenarioId = insp->id;
                             act.newScenarioId = cloneId;
                             act.pythonCode = insp->pythonCode;
+                            queueAction(std::move(act));
+                        }
+                        if (drawGhostUtil("##p2_insp_export", "导出", 4, false, "将当前场景导出为可分享的 .fsimscene 场景包")) {
+                            confirmDeleteId_.clear();
+                            WorkbenchAction act{};
+                            act.kind = WorkbenchAction::Kind::ExportScenario;
+                            act.scenarioId = insp->id;
                             queueAction(std::move(act));
                         }
                         if (confirmingDel) {
@@ -10470,6 +10559,70 @@ void ScenarioHubGui::recordPlan2Shell() const {
         ImGui::PopStyleVar(3);
     }
 
+    // Plan-2 floating bottom-center status toast (Import / Export / Drag-Drop / CRUD feedback)
+    if (!statusMessage_.empty()) {
+        const double nowS = ImGui::GetTime();
+        if (statusJustUpdated_ || statusShownAtS_ < 0.0) {
+            statusShownAtS_ = nowS;
+            statusJustUpdated_ = false;
+        }
+        const double ttlS = statusIsError_ ? 10.0 : 6.5;
+        const float padX = std::round(14.0f * s);
+        const float padY = std::round(9.0f * s);
+        const float closeSz = std::round(22.0f * s);
+        const float maxTextW = std::min(std::round(640.0f * s), std::max(200.0f, disp.x * 0.62f));
+        const std::string fitMsg = truncateUtf8(FontTier::Body, s, statusMessage_, maxTextW);
+        const ImVec2 mSz = calcTierText(FontTier::Body, s, fitMsg.c_str());
+        const float toastW = std::round(padX + 14.0f * s + mSz.x + 12.0f * s + closeSz + 8.0f * s);
+        const float toastH = std::round(std::max(36.0f * s, mSz.y + padY * 2.0f));
+        const float toastX = std::round((disp.x - toastW) * 0.5f);
+        const float toastY = std::round(disp.y - toastH - 46.0f * s);
+
+        ImGui::SetNextWindowPos(ImVec2(toastX, toastY), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(toastW, toastH), ImGuiCond_Always);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f * s);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        constexpr ImGuiWindowFlags toastFlags =
+            ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
+        bool toastHovered = false;
+        bool dismissClicked = false;
+        if (ImGui::Begin("##plan2_status_toast", nullptr, toastFlags)) {
+            ImDrawList* tdl = ImGui::GetWindowDrawList();
+            const ImVec2 lo(toastX, toastY);
+            const ImVec2 hi(toastX + toastW, toastY + toastH);
+            const ImU32 accentCol = statusIsError_ ? colour(224, 82, 92, 255) : colour(52, 198, 134, 255);
+            const ImU32 bgCol = statusIsError_ ? colour(34, 16, 20, 246) : colour(14, 24, 34, 246);
+            drawSoftShadow(tdl, lo, hi, 6.0f * s, s, 96);
+            tdl->AddRectFilled(lo, hi, bgCol, 6.0f * s);
+            tdl->AddRect(lo, hi, accentCol, 6.0f * s, 1.0f, ImDrawFlags_None);
+            tdl->AddCircleFilled(ImVec2(lo.x + padX + 3.0f * s, lo.y + toastH * 0.5f), 3.4f * s, accentCol, 12);
+            drawTierText(tdl, FontTier::Body, s,
+                         ImVec2(lo.x + padX + 14.0f * s, lo.y + (toastH - mSz.y) * 0.5f),
+                         colour(242, 247, 252, 255), fitMsg.c_str());
+
+            const float cx = hi.x - closeSz - 7.0f * s;
+            const float cy = lo.y + (toastH - closeSz) * 0.5f;
+            ImGui::SetCursorScreenPos(ImVec2(cx, cy));
+            dismissClicked = ImGui::InvisibleButton("##p2_toast_close", ImVec2(closeSz, closeSz));
+            const bool cHov = ImGui::IsItemHovered();
+            drawCrossIcon(tdl, cx + closeSz * 0.5f, cy + closeSz * 0.5f, 3.6f * s,
+                          cHov ? colour(255, 255, 255, 255) : colour(168, 184, 204, 220), s);
+            toastHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+        }
+        ImGui::End();
+        ImGui::PopStyleColor(1);
+        ImGui::PopStyleVar(3);
+
+        if (dismissClicked || (!toastHovered && (nowS - statusShownAtS_) >= ttlS)) {
+            statusMessage_.clear();
+            statusShownAtS_ = -1.0;
+        }
+    }
+
     wasTextInputPrevFrame_ = io.WantTextInput;
     if (pushedBodyFont) ImGui::PopFont();
 }
@@ -10860,6 +11013,29 @@ void ScenarioHubGui::recordLegacyWorkbench() const {
                 if (ImGui::IsItemHovered()) {
                     ImGui::SetTooltip("删除选中的实时场景及其全部衍生回放");
                 }
+            }
+
+            // Secondary Package Toolbar Row: [导入场景] [导出场景]
+            ImGui::Dummy(ImVec2(0.0f, 3.0f * u));
+            const float pkgBtnW = std::round((cw - btnGap) * 0.5f);
+            if (drawStyledButton("导入场景##wb_import", ImVec2(pkgBtnW, std::round(26.0f * u)), palNeutral, u, ButtonGlyph::None, true)) {
+                WorkbenchAction act{};
+                act.kind = WorkbenchAction::Kind::ImportScenario;
+                queueAction(std::move(act));
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("导入 .fsimscene / .zip 场景包或 .py 脚本（也支持直接拖拽至窗口）");
+            }
+            ImGui::SameLine(0.0f, btnGap);
+            if (drawStyledButton("导出场景##wb_export", ImVec2(std::max(54.0f * u, ImGui::GetContentRegionAvail().x), std::round(26.0f * u)),
+                                 palNeutral, u, ButtonGlyph::None, hasSel)) {
+                WorkbenchAction act{};
+                act.kind = WorkbenchAction::Kind::ExportScenario;
+                act.scenarioId = curSel->id;
+                queueAction(std::move(act));
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("导出当前选中的场景为可分享的 .fsimscene 场景包");
             }
 
             ImGui::Dummy(ImVec2(0.0f, 3.0f * u));

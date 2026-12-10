@@ -1613,12 +1613,12 @@ void MonitorGui::drawMonitor() const {
     const float clockW = measureGhost(sunEl >= -2.0 ? StudioIcon::Sun : StudioIcon::Moon, clockText, true);
     const float gearW = measureGhost(StudioIcon::Gear, settingsText, false);
     const float winBtnW = std::round((compact ? 30.0f : 36.0f) * s);
-    const float winGroupW = isFullscreen ? (winBtnW * 3.0f) : winBtnW;
+    const float winGroupW = isFullscreen ? (winBtnW * 2.0f) : 0.0f;
 
     const float rightZoneW = (compact ? 0.0f : (mcpW + sepPad * 2.0f)) +
                              viewGroupW + sepPad * 2.0f + camW + gapTool + resetW + sepPad * 2.0f + layerW +
                              (compact ? 0.0f : (gapTool + fowW)) + sepPad * 2.0f +
-                             clockW + gapTool + gearW + sepPad * 2.0f + winGroupW;
+                             clockW + gapTool + gearW + (isFullscreen ? (sepPad * 2.0f + winGroupW) : (8.0f * s));
     const float rightZoneX = std::max(0.0f, barW - rightZoneW);
 
     // Pre-measure Center Zone (Workspace Underline Tabs + "+ 面板").
@@ -2654,46 +2654,37 @@ void MonitorGui::drawMonitor() const {
         endStudioPopup();
     }
 
-    // Flush Top-Right OS Window Controls: Minimize | Windowed/Fullscreen | Close
-    rx += sepPad;
-    drawStudioHairline(dl, rx, barH, s);
-    rx += sepPad;
-
-    auto drawWindowControl = [&](const char* id, float wx, StudioIcon icon, bool isClose, const char* tip) -> bool {
-        ImGui::SetCursorPos(ImVec2(wx, 0.0f));
-        const bool clicked = ImGui::InvisibleButton(id, ImVec2(winBtnW, barH));
-        const bool hov = ImGui::IsItemHovered();
-        const bool held = ImGui::IsItemActive();
-        if (isClose) {
-            if (held) dl->AddRectFilled(ImVec2(wx, 0.0f), ImVec2(wx + winBtnW, barH - 1.0f), colour(184, 34, 42, 245));
-            else if (hov) dl->AddRectFilled(ImVec2(wx, 0.0f), ImVec2(wx + winBtnW, barH - 1.0f), colour(216, 48, 56, 238));
-        } else {
-            if (held) dl->AddRectFilled(ImVec2(wx, 0.0f), ImVec2(wx + winBtnW, barH - 1.0f), colour(255, 255, 255, 36));
-            else if (hov) dl->AddRectFilled(ImVec2(wx, 0.0f), ImVec2(wx + winBtnW, barH - 1.0f), colour(255, 255, 255, 22));
-        }
-        const ImU32 icCol = (isClose && hov) ? colour(255, 255, 255, 255)
-                          : hov              ? colour(246, 250, 255, 255)
-                                             : colour(176, 194, 214, 224);
-        drawStudioIcon(dl, wx + winBtnW * 0.5f, barH * 0.5f, 5.4f * s, icon, icCol, s);
-        if (hov) studioTooltip(tip);
-        return clicked;
-    };
-
+    // Flush Top-Right OS Window Controls (borderless fullscreen only): Minimize | Close
     if (isFullscreen) {
+        rx += sepPad;
+        drawStudioHairline(dl, rx, barH, s);
+        rx += sepPad;
+
+        auto drawWindowControl = [&](const char* id, float wx, StudioIcon icon, bool isClose, const char* tip) -> bool {
+            ImGui::SetCursorPos(ImVec2(wx, 0.0f));
+            const bool clicked = ImGui::InvisibleButton(id, ImVec2(winBtnW, barH));
+            const bool hov = ImGui::IsItemHovered();
+            const bool held = ImGui::IsItemActive();
+            if (isClose) {
+                if (held) dl->AddRectFilled(ImVec2(wx, 0.0f), ImVec2(wx + winBtnW, barH - 1.0f), colour(184, 34, 42, 245));
+                else if (hov) dl->AddRectFilled(ImVec2(wx, 0.0f), ImVec2(wx + winBtnW, barH - 1.0f), colour(216, 48, 56, 238));
+            } else {
+                if (held) dl->AddRectFilled(ImVec2(wx, 0.0f), ImVec2(wx + winBtnW, barH - 1.0f), colour(255, 255, 255, 36));
+                else if (hov) dl->AddRectFilled(ImVec2(wx, 0.0f), ImVec2(wx + winBtnW, barH - 1.0f), colour(255, 255, 255, 22));
+            }
+            const ImU32 icCol = (isClose && hov) ? colour(255, 255, 255, 255)
+                              : hov              ? colour(246, 250, 255, 255)
+                                                 : colour(176, 194, 214, 224);
+            drawStudioIcon(dl, wx + winBtnW * 0.5f, barH * 0.5f, 5.4f * s, icon, icCol, s);
+            if (hov) studioTooltip(tip);
+            return clicked;
+        };
+
         if (drawWindowControl("##win_min", rx, StudioIcon::WinMinimize, false, "最小化窗口")) {
             controls_->windowMinimizeRequested.store(true, std::memory_order_relaxed);
         }
         rx += winBtnW;
-    }
 
-    if (drawWindowControl("##win_mode", rx,
-                          isFullscreen ? StudioIcon::WinToWindowed : StudioIcon::WinToFullscreen,
-                          false, isFullscreen ? "切换为窗口化" : "切换为全屏")) {
-        controls_->windowToggleModeRequested.store(true, std::memory_order_relaxed);
-    }
-    rx += winBtnW;
-
-    if (isFullscreen) {
         if (drawWindowControl("##win_close", rx, StudioIcon::WinClose, true, "关闭视图 [Shift+Esc]")) {
             controls_->quit.store(true, std::memory_order_relaxed);
         }

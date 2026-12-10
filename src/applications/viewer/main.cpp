@@ -15,6 +15,7 @@
 #include "applications/viewer/OfflineMapsManager.h"
 #include "applications/viewer/ReplaySessionSource.h"
 #include "applications/viewer/ScenarioLoader.h"
+#include "applications/viewer/ScenarioPackage.h"
 #include "applications/viewer/SessionSnapshot.h"
 #include "applications/viewer/SessionSource.h"
 #include "applications/viewer/StartupSplash.h"
@@ -3342,10 +3343,85 @@ int main(int argc, char** argv) {
 
     bool applyHotUpdateOnExit = false;
     bool splashMarkedReady = false;
+    bool skipNextDiagStutterSample = false;
     std::uint64_t renderedFrameCount = 0;
     double lastDiagCtxSyncWallS = -10.0;
     double lastSysUiSyncWallS = -10.0;
     std::string lastPythonConsoleText;
+
+    auto displayPathNameUtf8 = [](const std::filesystem::path& p) -> std::string {
+#ifdef _WIN32
+        const std::wstring ws = p.filename().empty() ? p.wstring() : p.filename().wstring();
+        if (ws.empty()) return {};
+        const int needed = ::WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()),
+                                                 nullptr, 0, nullptr, nullptr);
+        if (needed <= 0) return p.filename().string();
+        std::string out(static_cast<std::size_t>(needed), '\0');
+        ::WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()),
+                              out.data(), needed, nullptr, nullptr);
+        return out;
+#else
+        return p.filename().empty() ? p.string() : p.filename().string();
+#endif
+    };
+
+    auto importScenarioPathsAndRefresh = [&](const std::vector<std::filesystem::path>& paths, bool fromDragDrop) {
+        if (paths.empty()) return;
+        std::size_t okCount = 0u;
+        std::size_t failCount = 0u;
+        std::size_t renamedCount = 0u;
+        std::string lastId;
+        std::string lastTitle;
+        std::string firstErr;
+        for (const auto& srcPath : paths) {
+            app::ScenarioImportResult impRes{};
+            std::string impErr;
+            if (app::importScenarioPackage(srcPath, resolvedScenariosDir, pythonExe, impRes, impErr)) {
+                ++okCount;
+                if (impRes.renamedForCollision) ++renamedCount;
+                lastId = impRes.scenarioId;
+                lastTitle = impRes.title;
+                scenarioHub->setConsoleOutput(
+                    "[scenario] 已导入场景：" + impRes.title + " -> scenarios/" + impRes.scenarioId +
+                    "/" + impRes.entryFile + "（共 " + std::to_string(impRes.fileCount) + " 个文件）", false);
+                LOG_INFO("scenario") << "Imported scenario (" << (fromDragDrop ? "drag-drop" : "dialog")
+                                     << "): id=" << impRes.scenarioId
+                                     << " files=" << impRes.fileCount
+                                     << " renamed=" << (impRes.renamedForCollision ? "yes" : "no");
+            } else {
+                ++failCount;
+                if (firstErr.empty()) {
+                    firstErr = displayPathNameUtf8(srcPath) + "：" + impErr;
+                }
+                LOG_WARN("scenario") << "Import failed for " << displayPathNameUtf8(srcPath) << ": " << impErr;
+            }
+        }
+        if (okCount > 0u) {
+            refreshScenarioRegistry();
+            scenarioHub->selectScenarioById(lastId);
+            syncWatchedFileBaseline(lastId, scenarioHub->activeOpenFilePath());
+            if (controls->plan2DockMode.load(std::memory_order_relaxed) &&
+                controls->activeWorkspaceTab.load(std::memory_order_relaxed) != 0 &&
+                !liveRunner.isRunning() && !isReplay) {
+                controls->activeWorkspaceTab.store(0, std::memory_order_relaxed);
+            }
+            std::string msg;
+            if (okCount == 1u && failCount == 0u) {
+                msg = std::string(fromDragDrop ? "已拖拽导入场景：" : "已导入场景：") +
+                      lastTitle + " (" + lastId + ")";
+                if (renamedCount > 0u) msg += "（重名已自动编号）";
+            } else {
+                msg = std::string(fromDragDrop ? "已拖拽导入 " : "已导入 ") +
+                      std::to_string(okCount) + " 个场景";
+                if (renamedCount > 0u) msg += "（含自动编号）";
+                if (failCount > 0u) msg += "，" + std::to_string(failCount) + " 个失败：" + firstErr;
+            }
+            scenarioHub->setStatusMessage(msg, failCount > 0u);
+        } else if (failCount > 0u) {
+            scenarioHub->setStatusMessage("导入失败：" + firstErr, true);
+            scenarioHub->setConsoleOutput("[error] 导入场景失败：" + firstErr, true);
+        }
+    };
 
     auto syncDiagRuntimeContext = [&](double simTimeNow, std::size_t entCount, std::size_t carCount,
                                       const std::string& focusedLabel, double camDistNow) {
@@ -3948,9 +4024,60 @@ int main(int argc, char** argv) {
 #endif
                     break;
                 }
+                case ui::WorkbenchAction::Kind::ExportScenario: {
+                    if (!app::ViewerControlServer::isValidScenarioId(wbAct.scenarioId)) {
+                        scenarioHub->setStatusMessage("导出失败：非法场景 ID", true);
+                    } else {
+                        std::filesystem::path savePath;
+                        const bool picked = app::browseExportScenarioPackagePath(
+                            viewer.nativeWindowHandle(), wbAct.scenarioId + ".fsimscene", savePath);
+                        skipNextDiagStutterSample = true;
+                        if (picked) {
+                            app::ScenarioExportResult expRes{};
+                            std::string expErr;
+                            if (app::exportScenarioPackage(resolvedScenariosDir, wbAct.scenarioId, savePath,
+                                                           pythonExe, FSIM_VERSION_STRING, expRes, expErr)) {
+                                const std::string fileName = displayPathNameUtf8(expRes.packagePath);
+                                scenarioHub->setStatusMessage(
+                                    "已导出场景包：" + fileName + "（" + std::to_string(expRes.fileCount) + " 个文件）",
+                                    false);
+                                scenarioHub->setConsoleOutput(
+                                    "[scenario] 已导出 " + wbAct.scenarioId + " -> " + fileName +
+                                    "（" + std::to_string(expRes.fileCount) + " 个文件）", false);
+                            } else {
+                                scenarioHub->setStatusMessage("导出失败：" + expErr, true);
+                                scenarioHub->setConsoleOutput("[error] 导出场景包失败：" + expErr, true);
+                            }
+                        }
+                    }
+                    break;
+                }
+                case ui::WorkbenchAction::Kind::ImportScenario: {
+                    std::vector<std::filesystem::path> pickedPaths;
+                    const bool picked = app::browseImportScenarioPackagePaths(viewer.nativeWindowHandle(), pickedPaths);
+                    skipNextDiagStutterSample = true;
+                    if (picked && !pickedPaths.empty()) {
+                        importScenarioPathsAndRefresh(pickedPaths, /*fromDragDrop=*/false);
+                    }
+                    break;
+                }
                 case ui::WorkbenchAction::Kind::None:
                 default:
                     break;
+                }
+            }
+        }
+        // Handle OS drag-and-drop onto the Viewer window / Scenario List (WM_DROPFILES).
+        {
+            const auto dropEvents = viewer.takeDroppedFileEvents();
+            if (!dropEvents.empty()) {
+                std::vector<std::filesystem::path> droppedPaths;
+                for (const auto& ev : dropEvents) {
+                    droppedPaths.insert(droppedPaths.end(), ev.paths.begin(), ev.paths.end());
+                }
+                if (!droppedPaths.empty()) {
+                    importScenarioPathsAndRefresh(droppedPaths, /*fromDragDrop=*/true);
+                    skipNextDiagStutterSample = true;
                 }
             }
         }
@@ -5501,10 +5628,14 @@ int main(int argc, char** argv) {
             const double camDistNow = camera ? camera->distance() : 0.0;
             const double simNow = frame.hasBatch ? frame.displaySimTime : 0.0;
             const auto& vt = viewer.timing();
-            diagUploader.recordFrameSample(wallSeconds, simNow, viewer.frameSeconds() * 1e3, viewer.fps(),
-                                           liveEntCount, frameCarriers.size(), camDistNow,
-                                           currentOpenScenarioId(), focusLbl,
-                                           vt.advance * 1e3, vt.update * 1e3, vt.record * 1e3, vt.present * 1e3);
+            if (skipNextDiagStutterSample) {
+                skipNextDiagStutterSample = false;
+            } else {
+                diagUploader.recordFrameSample(wallSeconds, simNow, viewer.frameSeconds() * 1e3, viewer.fps(),
+                                               liveEntCount, frameCarriers.size(), camDistNow,
+                                               currentOpenScenarioId(), focusLbl,
+                                               vt.advance * 1e3, vt.update * 1e3, vt.record * 1e3, vt.present * 1e3);
+            }
             if (wallSeconds - lastDiagCtxSyncWallS >= 0.6) {
                 lastDiagCtxSyncWallS = wallSeconds;
                 syncDiagRuntimeContext(simNow, liveEntCount, frameCarriers.size(), focusLbl, camDistNow);

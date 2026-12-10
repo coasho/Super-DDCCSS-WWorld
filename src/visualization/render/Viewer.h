@@ -4,7 +4,9 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <string>
+#include <vector>
 
 namespace vsgImGui {
 class RenderImGui;
@@ -46,6 +48,9 @@ struct ViewerSettings {
 class Viewer {
 public:
     Viewer() = default;
+    ~Viewer();
+    Viewer(const Viewer&) = delete;
+    Viewer& operator=(const Viewer&) = delete;
 
     /// Create the window and Vulkan device. Returns false (and logs) on failure.
     bool create(const ViewerSettings& settings);
@@ -148,6 +153,19 @@ public:
     void toggleWindowedFullscreen();
     /// Whether the native window is currently in fullscreen mode.
     bool isFullscreen() const noexcept { return isFullscreen_; }
+    /// Native OS window handle (HWND on Windows, nullptr elsewhere).
+    void* nativeWindowHandle() const noexcept;
+
+    /// One OS drag-and-drop event delivered to the viewer window (WM_DROPFILES on Windows).
+    struct DroppedFilesEvent {
+        std::vector<std::filesystem::path> paths;
+        int clientX = 0;
+        int clientY = 0;
+    };
+    /// Drain all OS file/folder drop events received since the last poll.
+    std::vector<DroppedFilesEvent> takeDroppedFileEvents();
+    /// Internal hook invoked by the native window procedure on file drop.
+    void enqueueDroppedFiles(DroppedFilesEvent event);
 
     /// Close the window, stop the tile pager taking new work, and pause long
     /// enough for a cache write already under way to finish. Call before
@@ -181,6 +199,8 @@ private:
     VkExtent2D resolveActiveRenderExtent(VkExtent2D swapExtent) const noexcept;
     void applySceneViewport(VkExtent2D swapExtent) noexcept;
     void selectOverFramebuffer();
+    void installWin32DropTarget();
+    void uninstallWin32DropTarget() noexcept;
 
     ViewerSettings settings_;
     vsg::ref_ptr<vsg::Options> options_;
@@ -236,6 +256,9 @@ private:
     bool isFullscreen_ = true;
     bool hasSavedWindowRect_ = false;
     int savedWinLeft_ = 0, savedWinTop_ = 0, savedWinWidth_ = 1600, savedWinHeight_ = 900;
+    void* dropSubclassHwnd_ = nullptr;
+    std::mutex droppedFilesMutex_;
+    std::vector<DroppedFilesEvent> droppedFiles_;
 };
 
 } // namespace fsim::render

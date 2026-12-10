@@ -27,6 +27,8 @@ add_executable(flightsim-viewer
     LivePythonRunner.cpp
     ViewerControlServer.h
     ViewerControlServer.cpp
+    ScenarioPackage.h
+    ScenarioPackage.cpp
     HotUpdater.h
     HotUpdater.cpp
     OfflineMapsManager.h

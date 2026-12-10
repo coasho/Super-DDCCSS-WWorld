@@ -1392,6 +1392,21 @@ if(TARGET flightsim-viewer)
     fsim_relax_third_party_warnings(fsim_viewer_session_test)
     add_test(NAME viewer_session COMMAND fsim_viewer_session_test)
     set_tests_properties(viewer_session PROPERTIES LABELS "render;viewer;parity" TIMEOUT 60 RUN_SERIAL TRUE)
+
+    add_executable(fsim_scenario_package_test
+        visualization/test_scenario_package.cpp
+        ${CMAKE_SOURCE_DIR}/src/applications/viewer/ScenarioPackage.cpp
+        ${CMAKE_SOURCE_DIR}/src/applications/viewer/ViewerControlServer.cpp
+        ${CMAKE_SOURCE_DIR}/src/applications/viewer/LivePythonRunner.cpp)
+    target_include_directories(fsim_scenario_package_test PRIVATE $<TARGET_PROPERTY:flightsim-viewer,FSIM_INCLUDE_VIEW>)
+    target_link_libraries(fsim_scenario_package_test PRIVATE fsim::core fsim::platform Catch2::Catch2WithMain)
+    if(WIN32)
+        target_link_libraries(fsim_scenario_package_test PRIVATE comdlg32 ws2_32)
+    endif()
+    fsim_set_warnings(fsim_scenario_package_test)
+    fsim_relax_third_party_warnings(fsim_scenario_package_test)
+    add_test(NAME scenario_package COMMAND fsim_scenario_package_test)
+    set_tests_properties(scenario_package PROPERTIES LABELS "render;viewer;scenario-package" TIMEOUT 60)
 endif()
 
 # VIS-M15: Native AvionicsShowcaseLayoutV1 wire contracts, SHM/.m15 transport, B-37 RCS, SMS/CG & signal-level R-D parity.

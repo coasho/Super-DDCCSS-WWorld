@@ -293,6 +293,8 @@ struct WorkbenchAction {
         CancelSceneLoading,
         BrowseExternalEditor,
         SaveExternalEditorConfig,
+        ExportScenario,
+        ImportScenario,
     };
 
     Kind kind = Kind::None;
@@ -626,8 +628,10 @@ private:
     // Primary Live Scenario Registry state
     mutable std::vector<LiveScenarioItem> liveScenarios_;
     std::string activeScenarioId_;
-    std::string statusMessage_;
+    mutable std::string statusMessage_;
     bool statusIsError_ = false;
+    mutable double statusShownAtS_ = -1.0;
+    mutable bool statusJustUpdated_ = false;
     bool simulationRunning_ = false;
 
     std::string mcpEndpointUrl_ = "http://127.0.0.1:19540/mcp";

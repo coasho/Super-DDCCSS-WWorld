@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <mutex>
 #include <thread>
+#include <unordered_map>
 
 #include "foundation/core/Log.h"
 #include "foundation/platform/Clock.h"
@@ -16,6 +18,7 @@
 
 #ifdef _WIN32
 #include <vsg/platform/win32/Win32_Window.h>
+#include <shellapi.h>
 #include <vulkan/vulkan_win32.h>
 #endif
 
@@ -106,10 +109,176 @@ void applyWin32WindowIcon(const vsg::ref_ptr<vsg::Window>& window, bool recreate
                        << " small=" << (hSmall ? "ok" : "none")
                        << " rehide=" << (doRehide ? "yes" : "no");
 }
+
+struct Win32DropSubclassEntry {
+    Viewer* viewer = nullptr;
+    WNDPROC origProc = nullptr;
+    bool unicode = true;
+};
+
+std::mutex gWin32DropMutex;
+std::unordered_map<HWND, Win32DropSubclassEntry> gWin32DropMap;
+
+LRESULT CALLBACK viewerDropSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    Win32DropSubclassEntry entry{};
+    {
+        std::lock_guard<std::mutex> lock(gWin32DropMutex);
+        auto it = gWin32DropMap.find(hwnd);
+        if (it != gWin32DropMap.end()) {
+            entry = it->second;
+            if (msg == WM_NCDESTROY) {
+                gWin32DropMap.erase(it);
+            }
+        }
+    }
+
+    if (msg == WM_DROPFILES && wParam != 0) {
+        HDROP hDrop = reinterpret_cast<HDROP>(wParam);
+        POINT pt{};
+        ::DragQueryPoint(hDrop, &pt);
+        const UINT count = ::DragQueryFileW(hDrop, 0xFFFFFFFFu, nullptr, 0u);
+        Viewer::DroppedFilesEvent ev{};
+        ev.clientX = static_cast<int>(pt.x);
+        ev.clientY = static_cast<int>(pt.y);
+        if (count > 0u && count <= 256u) {
+            ev.paths.reserve(count);
+            for (UINT i = 0u; i < count; ++i) {
+                const UINT len = ::DragQueryFileW(hDrop, i, nullptr, 0u);
+                if (len == 0u || len > 32767u) continue;
+                std::wstring buf(static_cast<std::size_t>(len) + 1u, L'\0');
+                const UINT copied = ::DragQueryFileW(hDrop, i, buf.data(), len + 1u);
+                if (copied > 0u) {
+                    buf.resize(copied);
+                    ev.paths.emplace_back(std::filesystem::path(buf));
+                }
+            }
+        }
+        ::DragFinish(hDrop);
+        if (entry.viewer && !ev.paths.empty()) {
+            entry.viewer->enqueueDroppedFiles(std::move(ev));
+        }
+        return 0;
+    }
+
+    if (msg == WM_NCDESTROY && entry.origProc) {
+        if (entry.unicode) {
+            ::SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(entry.origProc));
+        } else {
+            ::SetWindowLongPtrA(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(entry.origProc));
+        }
+    }
+
+    if (entry.origProc) {
+        return entry.unicode
+            ? ::CallWindowProcW(entry.origProc, hwnd, msg, wParam, lParam)
+            : ::CallWindowProcA(entry.origProc, hwnd, msg, wParam, lParam);
+    }
+    return ::DefWindowProcW(hwnd, msg, wParam, lParam);
+}
 #endif
 } // namespace
 
+Viewer::~Viewer() {
+    uninstallWin32DropTarget();
+}
+
+void Viewer::installWin32DropTarget() {
+#ifdef _WIN32
+    uninstallWin32DropTarget();
+    auto* win32 = dynamic_cast<vsgWin32::Win32_Window*>(window_.get());
+    if (!win32) return;
+    HWND hwnd = *win32;
+    if (!hwnd || !::IsWindow(hwnd)) return;
+
+    ::DragAcceptFiles(hwnd, TRUE);
+
+    // Allow WM_DROPFILES across UIPI integrity boundaries when Explorer runs at medium IL.
+    if (HMODULE user32 = ::GetModuleHandleW(L"user32.dll")) {
+        using ChangeWindowMessageFilterExFn = BOOL(WINAPI*)(HWND, UINT, DWORD, void*);
+        void* rawSym = reinterpret_cast<void*>(::GetProcAddress(user32, "ChangeWindowMessageFilterEx"));
+        if (rawSym) {
+            auto fn = reinterpret_cast<ChangeWindowMessageFilterExFn>(rawSym);
+            constexpr DWORD kMsgFltAllow = 1u;
+            constexpr UINT kWmCopyGlobalData = 0x0049u;
+            fn(hwnd, WM_DROPFILES, kMsgFltAllow, nullptr);
+            fn(hwnd, WM_COPYDATA, kMsgFltAllow, nullptr);
+            fn(hwnd, kWmCopyGlobalData, kMsgFltAllow, nullptr);
+        }
+    }
+
+    const bool unicodeWin = (::IsWindowUnicode(hwnd) != FALSE);
+    const LONG_PTR prevProc = unicodeWin
+        ? ::SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&viewerDropSubclassProc))
+        : ::SetWindowLongPtrA(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&viewerDropSubclassProc));
+    if (prevProc != 0 && reinterpret_cast<WNDPROC>(prevProc) != &viewerDropSubclassProc) {
+        std::lock_guard<std::mutex> lock(gWin32DropMutex);
+        gWin32DropMap[hwnd] = Win32DropSubclassEntry{this, reinterpret_cast<WNDPROC>(prevProc), unicodeWin};
+        dropSubclassHwnd_ = static_cast<void*>(hwnd);
+        LOG_INFO("render") << "Win32 WM_DROPFILES drag-and-drop target installed";
+    }
+#endif
+}
+
+void Viewer::uninstallWin32DropTarget() noexcept {
+#ifdef _WIN32
+    HWND hwnd = static_cast<HWND>(dropSubclassHwnd_);
+    dropSubclassHwnd_ = nullptr;
+    if (!hwnd) return;
+    Win32DropSubclassEntry entry{};
+    bool found = false;
+    {
+        std::lock_guard<std::mutex> lock(gWin32DropMutex);
+        auto it = gWin32DropMap.find(hwnd);
+        if (it != gWin32DropMap.end()) {
+            entry = it->second;
+            gWin32DropMap.erase(it);
+            found = true;
+        }
+    }
+    if (::IsWindow(hwnd)) {
+        if (found && entry.origProc) {
+            const LONG_PTR curProc = entry.unicode
+                ? ::GetWindowLongPtrW(hwnd, GWLP_WNDPROC)
+                : ::GetWindowLongPtrA(hwnd, GWLP_WNDPROC);
+            if (reinterpret_cast<WNDPROC>(curProc) == &viewerDropSubclassProc) {
+                if (entry.unicode) {
+                    ::SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(entry.origProc));
+                } else {
+                    ::SetWindowLongPtrA(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(entry.origProc));
+                }
+            }
+        }
+        ::DragAcceptFiles(hwnd, FALSE);
+    }
+#endif
+}
+
+void* Viewer::nativeWindowHandle() const noexcept {
+#ifdef _WIN32
+    auto* win32 = dynamic_cast<vsgWin32::Win32_Window*>(window_.get());
+    if (!win32) return nullptr;
+    HWND hwnd = *win32;
+    return (hwnd && ::IsWindow(hwnd)) ? static_cast<void*>(hwnd) : nullptr;
+#else
+    return nullptr;
+#endif
+}
+
+void Viewer::enqueueDroppedFiles(DroppedFilesEvent event) {
+    if (event.paths.empty()) return;
+    std::lock_guard<std::mutex> lock(droppedFilesMutex_);
+    droppedFiles_.push_back(std::move(event));
+}
+
+std::vector<Viewer::DroppedFilesEvent> Viewer::takeDroppedFileEvents() {
+    std::vector<DroppedFilesEvent> out;
+    std::lock_guard<std::mutex> lock(droppedFilesMutex_);
+    out.swap(droppedFiles_);
+    return out;
+}
+
 void Viewer::quiesce(double graceSeconds) {
+    uninstallWin32DropTarget();
     if (!viewer_) return;
     viewer_->close(); // the window goes now, not after the scene has been freed
 
@@ -171,6 +340,7 @@ bool Viewer::create(const ViewerSettings& settings) {
     }
 #ifdef _WIN32
     applyWin32WindowIcon(window_, /*recreateTaskbarButton=*/true);
+    installWin32DropTarget();
 #endif
     viewer_->addWindow(window_);
 
